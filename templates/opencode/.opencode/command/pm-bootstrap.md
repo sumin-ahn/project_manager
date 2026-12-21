@@ -1,12 +1,12 @@
 ---
 name: pm-bootstrap
-description: "PM 세션 시작 부트스트랩 — board 실측 / git 상태 / 검증 상태(실행하지 않음) / log 마지막 entry / 첫 turn 권장 액션 template 채움. backbone CLI .project_manager/tools/pm_bootstrap.py thin wrapper. Triggers: 'PM 부트스트랩', 'PM 세션 시작', '첫 turn 권장 액션', 'pm-bootstrap'."
+description: "PM 세션 시작 부트스트랩 — board 실측 / git 상태 / 검증 상태(실행하지 않음) / log 마지막 entry / 첫 turn 권장 액션 template 채움. backbone CLI pm bootstrap thin wrapper. Triggers: 'PM 부트스트랩', 'PM 세션 시작', '첫 turn 권장 액션', 'pm-bootstrap'."
 audience: user-entrypoint
 ---
 
 # /pm-bootstrap — PM 세션 시작 부트스트랩
 
-`.project_manager/tools/pm_bootstrap.py`로 board·git·검증 상태(최근 회귀 기록, 실행하지 않음), 차수(`PM N차`), 마지막 handoff 본문 전체, 이 task 의 열린 todo(ID·등록일·묵은 일수)를 dump한다. PM은 결과를 요약·판단하고 옵션과 결정 요청을 제시한다.
+`pm bootstrap`로 board·git·검증 상태(최근 회귀 기록, 실행하지 않음), 차수(`PM N차`), 마지막 handoff 본문 전체, 이 task 의 열린 todo(ID·등록일·묵은 일수)를 dump한다. PM은 결과를 요약·판단하고 옵션과 결정 요청을 제시한다.
 
 환경별 명령 문법은 부트스트랩의 "현재 환경" 표시에 맞춰 [Windows 안내](../references/environment-windows.md) 또는 [Linux/macOS 안내](../references/environment-posix.md)를 참조한다.
 
@@ -33,7 +33,7 @@ skill은 기계 측정만 자동화하며 컨텍스트 인지·결정은 PM이 �
 `--task <task>`은 **필수**다 — 세션 정체성이 task 하나다. 슬롯은 정체성이 아니라 그 task가 빌린 작업 폴더이고, 인자 없이 부르면 엔진이 거부한다. skill은 받은 인자를 그대로 backbone에 넘긴다:
 
 ```bash
-python3 .project_manager/tools/pm_bootstrap.py --task <task>
+pm bootstrap --task <task>
 ```
 
 - 미등록 이름은 신규 task와 `.project_manager/.local/tasks/<task>/pm_state.md`를 즉시 만든다(작업공간 0개 가능).

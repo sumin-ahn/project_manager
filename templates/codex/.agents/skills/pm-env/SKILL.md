@@ -45,13 +45,13 @@ sidecar는 파생 캐시다.
   `$pm-bootstrap` 세션 시작 시 drift만 받아 반영한다.
 - **"보호 없음"은 지정 불가**: 빈 문자열은 거부되고 `default`로 안내한다. 브랜치 실재는 검증하지
   않는다. 아직 없는 `release`의 선보호도 정상이지만 bare에 없으면 경고 1줄.
-- `areas.md`에 같은 repo 행이 2개 이상이면 설정을 **부작용 없이 거부**한다. `board.py lint`도
+- `areas.md`에 같은 repo 행이 2개 이상이면 설정을 **부작용 없이 거부**한다. `pm board lint`도
   `areas-duplicate-repo`를 권고한다.
 
 ## verify
 
 저장소와 슬롯의 검증 방법을 보고 정한다. 묶음 종결의 묶음 검증, 보호 브랜치 push 훅, developer 라운드
-돌려받기, `board.py regression` 이 이 값을 읽는다.
+돌려받기, `pm board regression` 이 이 값을 읽는다.
 
 ```bash
 ./pm-config.sh verify <repo>                             # 저장소 값과 그 저장소 슬롯마다 적용 값·출처
@@ -69,7 +69,7 @@ sidecar는 파생 캐시다.
   명령으로 대신 돌지 않는다.
 - 명령은 대상 트리(슬롯 폴더)에서 셸 한 줄로 돈다. 줄바꿈은 안 되고 저장소 값에는 `|` 를 쓸 수 없다. 둘 다 필요하면
   저장소 안 스크립트로 감싼다. 저장소 값을 정하지 않음으로 되돌리는 형식은 없다(다른 값을 적어 바꾼다).
-- Windows 에서는 엔진이 이 명령을 `cmd.exe` 로 실행한다(`board.py regression run`, 묶음 검증, 보호 브랜치
+- Windows 에서는 엔진이 이 명령을 `cmd.exe` 로 실행한다(`pm board regression run`, 묶음 검증, 보호 브랜치
   push 의 self-test). POSIX 셸 문법(`$VAR`, 작은따옴표 인용, `./script.sh` 실행)으로 적은 값은 Windows 에서
   다르게 돈다. Windows 에서 쓰는 슬롯은 슬롯 값으로 따로 정하거나 두 환경에서 같은 뜻인 명령을 쓴다.
 
@@ -86,7 +86,7 @@ sidecar는 파생 캐시다.
 
 추가된 슬롯은 idle 이다. task 가 쓰려면 `./pm-config.sh alloc <repo> --task <task>` 로 빌린다(task 가
 없으면 먼저 `./pm-config.sh task new <task>`). 새 폴더는 브랜치 없이 만들어지므로 빌린 뒤 발행·claim·묶음 선언 전에
-`./pm-config.sh task branch <task> <slot> <branch> --from <base>` 로 작업 브랜치를 만든다(있는 브랜치면 `worktree_pool.py switch`). 처음부터 그 task 에 붙일 슬롯이면
+`./pm-config.sh task branch <task> <slot> <branch> --from <base>` 로 작업 브랜치를 만든다(있는 브랜치면 `pm worktree switch`). 처음부터 그 task 에 붙일 슬롯이면
 `./pm-config.sh worktree add <repo> --task <task> --user-ack <repo>` 로 만든다. 세션 시작(`$pm-bootstrap --task <task>`)은 사용자가 정한다.
 
 `--readonly`는 코드 읽기와 PM 홈 wiki(domain·architecture·status) 작성용 공유 기준면이다. detached
@@ -110,7 +110,7 @@ HEAD(released base), role=readonly, session/pid·배타 대여가 없다. 무소
 
 ```bash
 git -C <본인 슬롯 경로> sparse-checkout add <폴더…>
-python3 .project_manager/tools/worktree_pool.py sync --repo <repo> --slot <N>
+pm worktree sync --repo <repo> --slot <N>
 ```
 
 sync는 폴더 밖의 submodule을 제외하고 꺼냈으나 초기화되지 않은 경로를 받아온다. 이미 채워진 inactive·dev·dirty 작업은 보존한다. 별도 폴더 변경 엔진 명령을 만들지 않는다.
@@ -155,6 +155,6 @@ sync는 폴더 밖의 submodule을 제외하고 꺼냈으나 초기화되지 않
 
 `set`은 검증 후 `local.conf upstream.path=`을 타 키 보존·fail-closed로 atomic 재기록한다. URL은
 `git ls-remote` 도달성, 경로는 존재+checkout을 검증한다. https/ssh/file은 URL, 나머지는 경로로
-판별한다. URL이면 엔진([[pm-update]])이 `<PM 홈>/.project_manager/.local/upstream-cache/<URL 해시>/`에
-clone/fetch해 그 캐시를 소스로 쓰고, 경로면 그 checkout을 그대로 소스로 쓴다. 스킬이 판단하는 것은
-로컬 경로 upstream의 pull 여부뿐이다.
+판별한다. URL은 판 고정의 받는 곳으로 기록되어 엔진([[pm-update]])이 그 주소에서 실행 파일을 받고, 경로는 개발
+checkout(`upstream.path`)이라 그 checkout을 그대로 소스로 쓴다. 스킬이 판단하는 것은 로컬 경로 upstream의
+pull 여부뿐이다.

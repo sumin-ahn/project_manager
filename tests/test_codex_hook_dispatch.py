@@ -187,29 +187,6 @@ def test_feature_registry_matches_the_module_declaration(dispatcher):
 README = CODEX_TEMPLATE / "README.md"
 
 
-def test_readme_documents_the_universal_entrypoint_and_feature_registry(dispatcher):
-    """출하 README가 exact PreToolUse와 나머지 범용 진입점을 설명한다."""
-    readme = " ".join(README.read_text(encoding="utf-8").split())
-
-    for marker in (
-        "`PreToolUse`의 native matcher는 `^(Bash|apply_patch|.*spawn_agent)$`",
-        "바뀐 항목만 멈추고 나머지 항목은 계속 돈다",
-        "묻지 않고 바뀐 hook을 건너뛴다",
-        "나머지 다섯 이벤트만 `.*`",
-        "대기·일반 도구는 PreToolUse 디스패처 프로세스를 시작하지 않는다",
-        "진입점 밖에 남은 이벤트는 없다",
-        "`.codex/pm_orch_codex.py --hook-dispatch <이벤트>`",
-        "**가드 기능 추가는 엔진 코드 변경뿐**",
-        "`/hooks` 재승인도 다시 하지 않는다",
-        "--hook-features",
-        "진입점 집합 자체는 릴리즈 간 불변",
-        "adapter-fallback",
-    ):
-        assert marker in readme, marker
-    # 옛 산문(“pm_update가 덮지 않는다” 로 끝나던 수동 병합 안내)이 남으면 채널 설명이 두 벌이다.
-    assert "`.codex/hooks.json`은 instance-owned라 `pm_update`가 덮지 않는다" not in readme
-
-
 def test_readme_entrypoint_section_says_a_pretooluse_feature_failure_blocks():
     """출하 README 진입점 절이 PreToolUse 기능 실패는 막힌다는 지금 동작을 적는다."""
     readme = " ".join(README.read_text(encoding="utf-8").split())

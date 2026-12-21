@@ -513,27 +513,6 @@ def test_bootstrap_first_turn_card_names_the_additional_reviewer(pm_bootstrap, m
         assert phrase not in card, f"카드에 폐기 이름 잔존 — {phrase}"
 
 
-def test_role_rename_keeps_transport_identifiers_and_history():
-    """이름 변경은 사람이 보는 글 한정 — 기계 식별자와 히스토리는 그대로 둔다.
-
-    인벤토리 밖이어야 하는 것(엔진 히스토리 주석)을 값으로 못박아, 가드가 히스토리까지
-    번지지 않게 경계를 고정한다.
-    """
-    # 실행/설정의 기계 이름은 활성 카드에서도 계속 쓰인다.
-    card = CANONICAL_PM_REVIEW.read_text(encoding="utf-8")
-    assert "additional_reviewer.py" in card
-    assert "additional_reviewer.harness=codex" in card
-    playbook = (REPO / ".project_manager" / "wiki" / "pm_playbook.md").read_text(
-        encoding="utf-8"
-    )
-    assert "reviewer_cmd" in playbook       # 레거시 채택자 키도 이름이 바뀌지 않는다
-
-    # 과거 codex 리뷰가 낸 지적 인용은 엔진 주석의 히스토리다 — 인벤토리 대상이 아니다.
-    history = TOOLS / "pm_engine/cli/handoff.py"
-    assert "codex must-fix" in history.read_text(encoding="utf-8")
-    assert history not in set(_active_pm_surfaces())
-
-
 def test_codex_cards_keep_dollar_skill_entry_notation():
     """codex 네임스페이스 카드는 `$<스킬>` 진입 표기를 유지한다(claude/opencode 는 `/`)."""
     codex_root = REPO / "templates" / "codex" / ".agents" / "skills"

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 401,
+  "count": 353,
   "paths": {
     ".claude/agents/code-reviewer.md": [
       {
@@ -12,7 +12,7 @@
     ".claude/skills/pm-dev-delegate/SKILL.md": [
       {
         "kind": "session_stamp",
-        "hash": "7480ac4f2b224593a64a50b322b0fcb01ba18b12dff4e1408149d236f38fdecb",
+        "hash": "e8fd36c14380ac2744e81379939487172507a1a49e146ae933d6c0de1e07e247",
         "count": 1
       }
     ],
@@ -377,7 +377,7 @@
     "templates/claude_code/.claude/skills/pm-dev-delegate/SKILL.md": [
       {
         "kind": "session_stamp",
-        "hash": "7480ac4f2b224593a64a50b322b0fcb01ba18b12dff4e1408149d236f38fdecb",
+        "hash": "e8fd36c14380ac2744e81379939487172507a1a49e146ae933d6c0de1e07e247",
         "count": 1
       }
     ],
@@ -400,18 +400,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],
@@ -422,18 +412,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "6ea0c6cced8aa407b66379bfe45c9b6bb7cbe2ad75a969f8fc5dab08941faa82",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "5e832401d0cd1c76deafaf4074c0765acb8c5de4c399a4735eb1f02485b2d292",
         "count": 1
       },
       {
@@ -449,18 +429,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],
@@ -471,18 +441,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],
@@ -850,7 +810,7 @@
       },
       {
         "kind": "session_stamp",
-        "hash": "c9014125fb202bd77daafe236a583f79ec83a592f6e48aa7f7831e5b7cae06a7",
+        "hash": "a0cab35cee5f25e7744581b4cddf925b99b73a7f18a46f4d86c9a3fe90ad270b",
         "count": 1
       }
     ],
@@ -873,18 +833,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],
@@ -895,18 +845,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "6ea0c6cced8aa407b66379bfe45c9b6bb7cbe2ad75a969f8fc5dab08941faa82",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "5e832401d0cd1c76deafaf4074c0765acb8c5de4c399a4735eb1f02485b2d292",
         "count": 1
       },
       {
@@ -922,18 +862,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],
@@ -944,18 +874,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],
@@ -1325,7 +1245,7 @@
     "templates/opencode/.claude/skills/pm-dev-delegate/SKILL.md": [
       {
         "kind": "session_stamp",
-        "hash": "7480ac4f2b224593a64a50b322b0fcb01ba18b12dff4e1408149d236f38fdecb",
+        "hash": "e8fd36c14380ac2744e81379939487172507a1a49e146ae933d6c0de1e07e247",
         "count": 1
       }
     ],
@@ -1341,18 +1261,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],
@@ -1363,18 +1273,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "6ea0c6cced8aa407b66379bfe45c9b6bb7cbe2ad75a969f8fc5dab08941faa82",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "5e832401d0cd1c76deafaf4074c0765acb8c5de4c399a4735eb1f02485b2d292",
         "count": 1
       },
       {
@@ -1390,18 +1290,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],
@@ -1412,32 +1302,22 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],
     "templates/opencode/.opencode/command/pm-dev-delegate.md": [
       {
         "kind": "session_stamp",
-        "hash": "7480ac4f2b224593a64a50b322b0fcb01ba18b12dff4e1408149d236f38fdecb",
+        "hash": "e8fd36c14380ac2744e81379939487172507a1a49e146ae933d6c0de1e07e247",
         "count": 1
       }
     ],
     "templates/opencode/.opencode/pm-instructions.md": [
       {
         "kind": "session_stamp",
-        "hash": "4db5ba8f97028199f463d3c3e97218c6d1bbc0234507eec24dbde53274b89932",
+        "hash": "300e9bde3017bf1444e74c4f303e2c5ca638420722f0f1a5003cf536c54888af",
         "count": 1
       }
     ],
@@ -1460,18 +1340,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],
@@ -1482,18 +1352,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "6ea0c6cced8aa407b66379bfe45c9b6bb7cbe2ad75a969f8fc5dab08941faa82",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "2c68601134396a8602b3f70c66dbb57c16d4e759fbcfd9ecd25a529735fdcc59",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "5e832401d0cd1c76deafaf4074c0765acb8c5de4c399a4735eb1f02485b2d292",
         "count": 1
       },
       {
@@ -1509,18 +1369,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],
@@ -1531,18 +1381,8 @@
         "count": 2
       },
       {
-        "kind": "decision_label",
-        "hash": "f1ce3fe2a156912d6bc2f473fc2e3e4a317c36fed7f4a0138577ee3c1163bbd4",
-        "count": 2
-      },
-      {
         "kind": "session_stamp",
         "hash": "73731e4f54b17eba20ce41b9e84b572fb69e8a9689a255833a05010863ab7e58",
-        "count": 1
-      },
-      {
-        "kind": "session_stamp",
-        "hash": "bee2b6446b42bc7749bc08f9659e2df1020d218e968cd21af07221868f2d9c13",
         "count": 1
       }
     ],

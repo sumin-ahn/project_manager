@@ -4,7 +4,7 @@ LLM 코딩 에이전트의 작업을 대화가 아니라 repo 안의 `board/wiki
 Claude Code·opencode·codex가 같은 프로젝트를 안전하게 이어받고 병렬로 진행하게 하는
 harness-neutral PM 운영 프레임워크다.
 
-실행 환경은 **Python 3.11 이상**이 필요하다(`tomllib` 표준 라이브러리가 지배 제약). opencode 하네스는
+실행 환경에 별도 언어 런타임은 필요 없다(엔진은 실행 파일 하나다). opencode 하네스는
 **opencode 2.3.0 이상**(npm 패키지 `@opencode/cli`)이 필요하다(설치는 [`templates/opencode/README.md`](templates/opencode/README.md)).
 
 v2.0.0 엔진(`pm` 실행 파일)은 **git 2.25.1 이상**에서 돈다. 지원 OS 는 엔진이 Ubuntu 20.04 이상과 Windows,
@@ -111,7 +111,7 @@ flowchart TB
 ```
 
 그러면 PM 세션이 board, git, 최근 log, 남은 작업을 읽고 다음 선택지를 제안한다.
-사람이 `board.py` 플래그나 slot 명령을 외울 필요는 없다. 반복 절차는 PM 스킬과 엔진이 감싼다.
+사람이 `pm board` 플래그나 slot 명령을 외울 필요는 없다. 반복 절차는 PM 스킬과 엔진이 감싼다.
 
 ### 2. 자연어로 일 시키기
 
@@ -469,7 +469,7 @@ flowchart LR
 `--into` 는 고른 하네스와 상관없이 그 프로젝트에 깔린 하네스(설치 기록 `.project_manager/install.json`)를 engine.manifest 에서 빼지 않는다(이번에 다시 깔지 않은 하네스의 어댑터는 다음 `pm-update` 가 갱신한다). 하네스를 걷어내려면 `install.json` 의 `harnesses` 에서 뺀 뒤 남길 하네스를 `--harness` 로 주고 `--into` 를 다시 실행한다(`--harness` 를 생략하면 PATH 에 실행 파일이 있는 하네스를 다시 깐다).
 
 에이전트에게 채택 자체를 맡기려면 [`ADOPT.md`](ADOPT.md), 손으로 밟으려면
-[`docs/manual-import.md`](docs/manual-import.md)를 사용한다. 기존 프로젝트에는 `--into`로 넣는다.
+`pm import` 를 사용한다. 기존 프로젝트에는 `--into`로 넣는다.
 
 `--into` 와 `pm-config add-harness` 가 이미 있는 파일을 덮는 것은 engine.manifest 가 소유한 파일(`pm-update` 가 덮는 것)뿐이다. 이미 있는 `CLAUDE.md`·`AGENTS.md`·`.gitignore`·하네스 설정·wiki 상태 문서·`pm-config`·`pm-update` 실행 파일은 그대로 두고 계획에 `[keep] <경로>` 로 보인다. 그 가운데 이 홈의 PM 설치가 쓴 적 없고 출하본과 다른 파일(처음 설치하는 코드 저장소의 `CLAUDE.md` 등)은 출력의 마지막 ⚠️ 줄이 이름과 함께 알린다(루트 `.gitignore` 는 출하본에 PM 규칙이 없는 시작 파일이라 세지 않는다). 출하본 내용이 필요하면 `<manager>/templates/<판>/` 의 같은 경로에서 손으로 옮긴다. 하네스 설정 파일은 `./pm-config.sh sync-adapter-config --accept <경로>` 로 통째로 출하본으로 바꿀 수 있다(원래 파일은 백업).
 
@@ -482,9 +482,7 @@ flowchart LR
 ./pm-config.sh add-harness codex
 ```
 
-엔진 갱신은 채택자 루트에서 받는다. 갱신기는 먼저 엔진 코드(`.project_manager/tools/`)만 옮기고, 옮겨 받은 갱신기를 같은 인자로 새 Python 프로세스에서 실행해 렌더·진입 문서 이관·훅·어댑터 설정·기준 rev 기록을 끝낸다. 한 번의 실행으로 갱신이 끝나며 두 번째 실행은 변경 0 이다. 최신 관리자의 갱신 [적용]도 두 번 실행한다(첫 실행은 번들 갱신기, 아래 문단). 미리보기는 한 번만 실행하며, 실패 뒤 세 번째 실행을 자동으로 추가하지 않는다.
-
-관리자 앱의 [적용]은 번들 갱신기로 사본을 갱신하므로 사본의 판과 관계없이 최신판까지 올린다. 명령줄에서 옛 사본을 올릴 때도 최신판 checkout 의 갱신기를 `python3 <checkout>/.project_manager/tools/pm_update.py --into <PM 홈>` 으로 부르면 된다.
+엔진 갱신은 채택자 루트에서 받는다. `./pm-update.sh` 는 판 고정의 받는 곳에서 새 실행 파일을 받아 교체한 뒤, 그 실행 파일이 렌더·진입 문서 이관·훅·어댑터 설정 기록을 끝낸다. 한 번의 실행으로 갱신이 끝나며 두 번째 실행은 변경 0 이다. 미리보기는 한 번만 실행하며, 실패 뒤 다시 실행을 자동으로 추가하지 않는다. PM 홈마다 `./pm-update.sh` 를 한 번 실행한다.
 
 ```bash
 ./pm-update.sh --dry-run
@@ -492,7 +490,7 @@ flowchart LR
 ./pm-update.sh          # 변경 0 확인
 ```
 
-엔진 코드가 바뀌는 갱신의 `--dry-run` 은 받을 엔진 코드만 보여 준다. 렌더·훅·어댑터 설정 미리보기는 엔진 코드를 받은 뒤 다시 실행하면 나온다. 실패하면 실패 단계와 잔존 키를 보고하며 baseline 이 자동으로 되돌아간다고 안내하지 않는다.
+엔진 코드가 바뀌는 갱신의 `--dry-run` 은 받을 엔진 코드만 보여 준다. 렌더·훅·어댑터 설정 미리보기는 엔진 코드를 받은 뒤 다시 실행하면 나온다. 실패하면 실패 단계를 보고하며 자동으로 되돌아간다고 안내하지 않는다.
 
 `pm-update` 는 manifest 에 등록된 엔진 파일과 기본 하네스 어댑터만 갱신한다. 프로젝트의 board,
 wiki, ticket, log 같은 인스턴스 상태는 덮어쓰지 않는다. 나중에 `add-harness` 로 붙인 추가 하네스
@@ -509,7 +507,7 @@ opencode 를 codex 프로젝트에 붙일 때 opencode 가 소비하는 `.claude
 다시 만든다.
 
 엔진 버전 관리는 별도 `engine.version` 파일이 아니라 git 으로 한다. 릴리즈는 git tag 와
-CHANGELOG 로 식별하고, 채택자는 `local.conf` 의 `upstream.rev` baseline 으로 "어디까지 받았는지"를
+CHANGELOG 로 식별하고, 채택자는 판 고정(`.project_manager/engine.pin`)으로 "어느 판을 쓰는지"를
 추적한다. 그래서 갱신 전에는 `pm-update --dry-run` 으로 받을 변경을 보고, 갱신 후에는 test/lint 로
 현재 프로젝트에서 실제 동작을 확인한다.
 
@@ -517,7 +515,7 @@ CHANGELOG 로 식별하고, 채택자는 `local.conf` 의 `upstream.rev` baselin
 
 예전 고정 `both` 채택본에서 한쪽 어댑터가 manifest 선언 밖에 남으면 그 트리는 `pm-update` 갱신을 받지
 못한 채 오래된 상태로 동결될 수 있다. 채택자 루트에서 `./pm-update.sh --dry-run`
-(`pm_update --dry-run`)을 실행해 `미등재 하네스별 판 파일 관측` 경고와 관측 구성을 확인한다. 갱신은
+(`pm update --dry-run`)을 실행해 `미등재 하네스별 판 파일 관측` 경고와 관측 구성을 확인한다. 갱신은
 manifest 가 선언한 하네스(자기 자신 행의 `@source`, 행의 `@source=templates/<판>/`, 판 고유 경로)의 출하
 manifest 만 쓰고 파일 존재로 하네스를 더하지 않는다. 사용자 stray 파일이면 경고를 무시할 수 있다.
 
@@ -539,7 +537,7 @@ cd <project> && ./pm-update.sh
 
 **위임 설정** `delegate.<role>[.<tier>].{harness,model,reasoning}`은 native와 cross 위임이 함께
 읽는 라우팅 단일 진실이다. target harness가 현재 PM 하네스와 같으면 각 하네스의 native agent
-transport를 쓰고, 다르면 `pm_delegate.py` cross transport를 쓴다. `delegate.enabled`는 위임
+transport를 쓰고, 다르면 `pm delegate` cross transport를 쓴다. `delegate.enabled`는 위임
 전체의 마스터 스위치이고 **기본은 허용**이다(채널 무관). 끄려면 `delegate.enabled=false`를
 명시하며, 그때 막히는 것은 `pm_delegate` 실행(rc=3)·`ticket prepare`(rc=3)·훅이 깔린 하네스의
 역할 spawn(deny)이다 — 훅 등록은 채택자 소유 파일이라 훅을 깔지 않은 구성의 ad-hoc native
@@ -547,7 +545,7 @@ spawn까지 막지는 못한다. 역할 설정이 일부만 있거나(`harness`�
 지원 목록에 없으면 훅이 깔린 하네스의 그 역할 spawn 을 `pm_delegate` 와 같은 오류 문구로 거부한다.
 그 역할의 설정이 아예 없으면 카드에 모델 줄을 그리지 않아 하네스가 모델을 정한다(Codex 는 위임한 세션의 모델을 쓴다. codex-cli 실측). Claude native agent 카드의 `model:`이 설정과
 어긋나거나 카드가 지금 설정으로 렌더되지 않았으면 가드가 비차단 경고를 내고, 카드를 읽지 못하면(파일 없음·
-형식 오류·훅 실행기에 PyYAML 없음) 그 위임을 막는다. 설정이나 카드를 자동으로 고치지 않는다.
+형식 오류) 그 위임을 막는다. 설정이나 카드를 자동으로 고치지 않는다.
 
 역할·티어 카드는 세 하네스가 **같은 규칙**을 쓴다 — claude `.claude/agents/*.md` · codex
 `.codex/agents/*.toml` · opencode `.opencode/agents/*.md` 의 모델과 추론 강도(claude `effort` ·
@@ -567,13 +565,13 @@ opencode=`provider/model` · codex=사용자 codex config 가 인정하는 문�
 
 ### `local.conf` 설정
 
-`local.conf`에는 **이 clone이 실제로 정한 값만** 둔다(`board.py init`이 만드는 파일도 같다).
-키 목록·설명·기본값의 정본은 `local_conf.py` 레지스트리이며
-`python3 .project_manager/tools/local_conf.py --keys`로 본다. 표기는 전부 dot notation이고
+`local.conf`에는 **이 clone이 실제로 정한 값만** 둔다(`pm board init`이 만드는 파일도 같다).
+키 목록·설명·기본값의 정본은 `pm local-conf` 레지스트리이며
+`pm local-conf --keys`로 본다. 표기는 전부 dot notation이고
 세그먼트 안 철자는 그 식별자의 정본을 따른다(역할은 `code-reviewer`처럼 하이픈, 속성은
 `idle_timeout`처럼 snake_case).
 
-개발 회귀(`board.py regression run`)는 선택한 작업공간의 검증 방법을 따른다. 검증 방법은 `local.conf` 키가 아니라 저장소(`areas.md` 의 `verify` 칸)와 슬롯(대여 기록) 값이고 `pm-config verify` 로 정한다(슬롯 값이 먼저). 기존 하네스 백그라운드 기능을 사용하며 검증 트리의 코드와 HEAD를 고정한다. 실행 중에는 다른 작업 트리의 독립 개발을 계속하고, 해당 후보의 완료·통합 때 결과를 확인한다. 완료된 같은 HEAD·명령·작업공간의 전체 결과는 재사용한다.
+개발 회귀(`pm board regression run`)는 선택한 작업공간의 검증 방법을 따른다. 검증 방법은 `local.conf` 키가 아니라 저장소(`areas.md` 의 `verify` 칸)와 슬롯(대여 기록) 값이고 `pm-config verify` 로 정한다(슬롯 값이 먼저). 기존 하네스 백그라운드 기능을 사용하며 검증 트리의 코드와 HEAD를 고정한다. 실행 중에는 다른 작업 트리의 독립 개발을 계속하고, 해당 후보의 완료·통합 때 결과를 확인한다. 완료된 같은 HEAD·명령·작업공간의 전체 결과는 재사용한다.
 
 `qa.platforms`와 `test.<platform>.cmd`의 추가 플랫폼 전체 검증은 릴리즈 `live-test record`에서 실행한다. 같은 커밋의 core green을 확인한 뒤 선언 순서대로 검사하며, 플랫폼 실패·미실행·수집 또는 HEAD 불일치는 라이브 테스트 전에 거부한다. `live-test check`는 같은 커밋의 플랫폼 전부와 현재 선언·명령·좌표를 재확인한다. Windows 전체 검증은 모든 구현·통합이 끝난 릴리즈 직전에 실행한다. 개발 회귀에서는 wrapper를 호출하지 않는다.
 
@@ -629,7 +627,7 @@ additional_reviewer.reasoning=max
 설정한 희망 기준을 보존하며, 실제 적용 기준은 독립 근거로 확인한 모델의 가용 한도 이하로 제한합니다. C는
 적용(`pm-config apply`·설치·하네스 추가·`pm-update`·어댑터 설정 수용·관리자 저장) 때 한 번 조회해 압축
 한도 기록(`.project_manager/.local/ctx-budget.json`)에 고정한다. 시간이 지나거나 도구·캐시가 갱신돼도 기록
-값은 바뀌지 않으며, 같은 모델의 한도가 바뀌면 다시 적용한다. 체크포인트·압축 임박 경고·압축·relay와
+값은 바뀌지 않으며, 같은 모델의 한도가 바뀌면 다시 적용한다. 체크포인트·압축 임박 경고·압축과
 관리자 표시는 이 기록을 사용한다. 검증용 예시에서 W=600000토큰·C=200000토큰·공통 비율 80/90/94%이면
 E=200000토큰, 체크포인트160000토큰·압축 임박 경고180000토큰·압축188000토큰이다.
 
@@ -649,15 +647,14 @@ OpenCode의 모델별 `limit.input`(E) 및 `compaction.reserved`(E − P)에 쓴
 git 에서 뺀다), 추적 설정 파일
 (`.claude/settings.json`·`.opencode/opencode.jsonc`)에 남은 같은 키는 같은 반영 단계에서 지운다. Codex는 PC 전용
 설정 파일이 없어 추적 파일 `.codex/config.toml` 에 쓴다. OpenCode 원본 모델 목록과
-전역 설정 파일은 읽기 전용이다. 훅·상태줄·relay는 기록만 읽는다. 실행 중인 세션 모델이 기록 모델과
+전역 설정 파일은 읽기 전용이다. 훅·상태줄은 기록만 읽는다. 실행 중인 세션 모델이 기록 모델과
 다르면 경고하고 기록 값을 그대로 쓴다. 기록이 없거나 손상됐거나 이전 형식이거나 local.conf 입력이
 기록과 다르면 오류로 알리고 `pm-config apply` 재실행을 안내한다. 엔진 갱신에서 완료된 파일 배달과
 압축 설정 미적용은 구분해 보고한다.
 
 레지스트리와 옛 flat 표기 어느 쪽에도 없는 키(오타·폐기 키)는 조용히 무시되지 않는다 —
-`board.py lint`(그리고 `board.py init` 병합 경로)가 `local-conf-unknown-key` advisory 1줄로
-드러낸다. 필수 키(`runtime.py`)가 없으면 같은 자리에서 `local-conf-missing-required`
-1줄이 뜬다. 둘 다 push 를 막지는 않지만(`lint --blocking` 종료코드 비기여) 무인자 `board.py lint` 는
+`pm board lint`(그리고 `pm board init` 병합 경로)가 `local-conf-unknown-key` advisory 1줄로
+드러낸다. 이 advisory 는 push 를 막지는 않지만(`lint --blocking` 종료코드 비기여) 무인자 `pm board lint` 는
 그 줄을 보인다. 값을 자동으로 고치지 않으므로 오탈자면 직접 바로잡는다.
 
 ### 티켓의 수명
@@ -675,7 +672,7 @@ flowchart LR
 ```
 
 - **발행** — 티켓은 draft 로 시작한다. 목표와 완료 조건이 채워지기 전에는 공유 보드에
-  올라가지 않는다. 코드 트리 없는 draft 작성은 가능하며, 본문을 채운 뒤 기존 `board.py cluster new`로 실제 제품의 branch/base_branch와 멤버를 연결하고 promote한다. 연결되지 않은 상태의 승격·실행·종결은 첫 부작용 전에 거부한다. PM 홈과 제품의 동명 main은 연결 근거가 아니며 옛 branch 없는 묶음 기록은 같은 명령으로 다시 연결한다.
+  올라가지 않는다. 코드 트리 없는 draft 작성은 가능하며, 본문을 채운 뒤 기존 `pm board cluster new`로 실제 제품의 branch/base_branch와 멤버를 연결하고 promote한다. 연결되지 않은 상태의 승격·실행·종결은 첫 부작용 전에 거부한다. PM 홈과 제품의 동명 main은 연결 근거가 아니며 옛 branch 없는 묶음 기록은 같은 명령으로 다시 연결한다.
 - **claim** — 세션이 티켓을 잡으면 그 세션 명의로 귀속된다. 이미 잡힌 티켓은 다른 세션이
   잡을 수 없다 (병렬 충돌 방지). `depends_on` 으로 선후를 걸어 두면 선행이 끝나기 전에는
   잡지 않는다.
@@ -750,7 +747,7 @@ opencode 는 `.opencode/agents/<역할>.md`, codex 는 `.codex/agents/<역할>.t
 <프로젝트 루트>/
 ├── (진입 문서)                 # claude_code: CLAUDE.md · opencode/codex: AGENTS.md
 ├── .project_manager/           # 공유 엔진 (숨김 — ls -a)
-│   ├── tools/                  #   board.py · domain.py · ticket_finish.py · pm_*.py
+│   ├── bin/                    #   엔진 실행 파일 pm (pm board · pm domain · pm finish …)
 │   └── wiki/                   # 문서 위키
 │       ├── architecture.md     #   현재 아키텍처의 단일 진실
 │       ├── status.md           #   활성 모듈 매트릭스
@@ -772,7 +769,6 @@ opencode 는 `.opencode/agents/<역할>.md`, codex 는 `.codex/agents/<역할>.t
 
 | 필요한 것 | 위치 |
 |---|---|
-| 수동 도입 절차 | [`docs/manual-import.md`](docs/manual-import.md) |
 | placeholder 채우기 | [`docs/placeholders.md`](docs/placeholders.md) |
 | 이식성 등급 | [`docs/portability.md`](docs/portability.md) |
 | multi-repo 운용 | [`docs/multi-repo.md`](docs/multi-repo.md) |

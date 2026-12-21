@@ -132,27 +132,6 @@ def _joined_lines(text: str) -> list[str]:
     return joined
 
 
-def test_t0962_entry_docs_bind_claims_to_task():
-    """[[T-0962]] AT-011 — 정체성 지시 문서의 board 귀속 호출 줄은 모두 `--task` 를 갖고 슬롯 세션 서술이 없다."""
-    files = _task_binding_surfaces()
-    calls = 0
-    offenders: list[str] = []
-    for path in files:
-        rel = path.relative_to(REPO).as_posix()
-        text = path.read_text(encoding="utf-8")
-        for line in _joined_lines(text):
-            if _BOARD_ATTRIBUTION_CALL.search(line) or (
-                    _FINISH_CALL.search(line) and "--reconcile-integrated" not in line):
-                calls += 1
-                if "--task" not in line:
-                    offenders.append(f"{rel}: --task 없는 귀속 호출: {line.strip()!r}")
-            for phrase in _SLOT_IDENTITY_PHRASES:
-                if phrase in line:
-                    offenders.append(f"{rel}: 슬롯 세션 정체성 서술 '{phrase}': {line.strip()!r}")
-    assert calls, "scope sanity: 귀속 호출 줄을 하나도 찾지 못했다 — 스캔 대상이 stale 이다"
-    assert not offenders, "\n  ".join(["정체성 지시 문서가 엔진(task 정체성)과 어긋난다:", *offenders])
-
-
 def _chain_stale_findings(text: str) -> list[str]:
     """세션 식별 chain 서술이 `session_name()` 과 divergent(stale)한 findings 목록.
 

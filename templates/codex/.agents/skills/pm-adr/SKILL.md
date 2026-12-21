@@ -1,12 +1,12 @@
 ---
 name: pm-adr
-description: "ADR 발행/개정 명령어化 — 번호 자동 채번 + frontmatter scaffold + 개정(amends/supersedes) 대상 ADR 에 lifecycle back-ref(status·amended_by/superseded_by) 발행 시점 자동 기록 + decisions/README.md 색인(Accepted 삽입·개정 대상 Accepted→Amended/Superseded 이동) + log decide entry 를 한 trigger 로 원자화한다. 흩어진 손 단계의 누락 클래스(back-ref 미기록·README 미이동·log 누락)를 명령에서 닫는다. backbone CLI .project_manager/tools/pm_adr.py thin wrapper. Triggers: 'ADR 발행', 'ADR 작성', '결정 기록', 'ADR 개정', 'ADR amend', 'ADR supersede', 'ADR 번호', 'decisions 색인', 'pm-adr'."
+description: "ADR 발행/개정 명령어化 — 번호 자동 채번 + frontmatter scaffold + 개정(amends/supersedes) 대상 ADR 에 lifecycle back-ref(status·amended_by/superseded_by) 발행 시점 자동 기록 + decisions/README.md 색인(Accepted 삽입·개정 대상 Accepted→Amended/Superseded 이동) + log decide entry 를 한 trigger 로 원자화한다. 흩어진 손 단계의 누락 클래스(back-ref 미기록·README 미이동·log 누락)를 명령에서 닫는다. backbone CLI pm adr thin wrapper. Triggers: 'ADR 발행', 'ADR 작성', '결정 기록', 'ADR 개정', 'ADR amend', 'ADR supersede', 'ADR 번호', 'decisions 색인', 'pm-adr'."
 audience: pm-internal
 ---
 
 # $pm-adr — ADR 발행/개정 명령어化
 
-PM 에이전트가 사용자 지시로 ADR을 발행·개정할 때 `.project_manager/tools/pm_adr.py new`를 호출한다.
+PM 에이전트가 사용자 지시로 ADR을 발행·개정할 때 `pm adr new`를 호출한다.
 새 결정은 구조적·비가역적·다중 모듈 영향, 같은 질문의 재발, PM 내부 프로세스 결정
 (`--scope internal-process`)일 때 기록한다. 기존 결정을 부분 수정하면 `--amends`, 완전 대체하면
 `--supersedes`, 대상 불변 확장이면 `--refines`를 쓴다.
@@ -26,7 +26,7 @@ backbone이 self-location으로 해소한다.
 
 ```bash
 # 새 ADR 발행 (기본 scope=internal-process·status=accepted)
-python3 .project_manager/tools/pm_adr.py new \
+pm adr new \
   --title "결정 제목" --slug short-english-slug \
   --author "<user>/<pm-slot>" \
   [--scope internal-process|mission] [--status proposed|accepted] \
@@ -39,7 +39,7 @@ python3 .project_manager/tools/pm_adr.py new \
   `NNNN-<slug>.md` 파일명용 필수값.
   **영문 소문자로 시작하고 소문자/숫자/하이픈/언더스코어만** 허용한다. path separator·`..`·공백·선행
   `.`·대문자·특수문자는 부작용 전에 거부한다.
-- `--author`: provenance `<user>/<pm-slot>`. 생략하면 빈 값이고 `board.py lint`가 adr-author advisory를
+- `--author`: provenance `<user>/<pm-slot>`. 생략하면 빈 값이고 `pm board lint`가 adr-author advisory를
   권고하므로 명시한다.
 - `--amends`/`--supersedes`/`--refines`: 반복 지정(예: `--amends ADR-0061 --amends ADR-0062`) 또는
   콤마 묶음. amends/supersedes는 대상 frontmatter back-ref와 README 표 이동을 수행한다. refines는

@@ -19,7 +19,7 @@
   변경이 티켓 제목을 문안으로 커밋된다(변경이 없으면 커밋도 없다). 그래서 리뷰를 준비하는 시점의
   트리는 이미 확정돼 있고, PM 이 리뷰 전에 손으로 스테이지·커밋하는 절차는 없다.
 - **범위**는 `merge-base(<통합 브랜치>, <묶음 브랜치>)..<묶음 브랜치>` 의 변경 파일이다.
-- 추가 리뷰어 채널(`additional_reviewer.py`)은 staged diff 기반이라 이 검사와 별개다 — 검토 파일을
+- 추가 리뷰어 채널(`pm additional-reviewer`)은 staged diff 기반이라 이 검사와 별개다 — 검토 파일을
   다시 `git add` 한 뒤 실행하는 규율은 그대로다.
 
 ## 병렬 위임 touches cross-check
@@ -58,6 +58,6 @@ reviewer 결과를 그대로 믿지 말고 should-fix 전 코드 흐름을 PM이
 ## 참고
 
 - `.project_manager/wiki/pm_role.md` — 묶음 진행 패턴·dev/reviewer cycle·must-fix 분기
-- `.project_manager/tools/pm_delegate.py` — cross-harness 위임
+- `pm delegate` — cross-harness 위임
 - `.claude/agents/developer.md`
 - `.claude/agents/code-reviewer.md`

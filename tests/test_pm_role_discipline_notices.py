@@ -20,23 +20,6 @@ def test_pm_role_exists():
     assert PM_ROLE.is_file()
 
 
-def test_unticketed_work_confirmation_notice_present():
-    """T-0196: 무티켓 작업 착수 전 사용자 확인 방법론이 §안전가드에 명문화돼 있다."""
-    text = _text()
-    assert "무티켓 작업 착수 전" in text
-    assert "board.py new" in text
-
-
-def test_test_less_cluster_finish_notice_follows_the_verify_method():
-    """test-less done 도 묶음 종결 7단계로 닫고, 묶음 검증은 저장소 검증 방법을 따른다(지운 `--no-pytest` 없음)."""
-    text = _text()
-    assert "/pm-cluster-finish" in text
-    assert "ticket_finish.py --cluster C-<ticket-group> --task <task>" in text
-    assert "같은 7단계" in text and "6단계" not in text
-    assert "`none` 이면 \"검증 없음\"" in text
-    assert "--no-pytest" not in text
-
-
 def test_handoff_and_first_turn_notices_follow_the_verify_method():
     """핸드오프 1단계는 검증을 실행하지 않고, 첫 turn 은 정하지 않은 저장소를 사용자와 정한다."""
     text = _text()

@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "count": 262,
+  "count": 260,
   "surface_counts": {
-    "markdown": 178,
+    "markdown": 176,
     "python-non-prose": 20,
     "python-prose": 64
   },
@@ -28,7 +28,7 @@
       "kind": "work_item",
       "match": "T-0001",
       "surface": "markdown",
-      "hash": "7e4effe56940300c47234112a9e722af2c45f806c06a436de83dd5c273e938e1",
+      "hash": "7de68b7ea6a32b28f5dcd1ecd2e589a14fdc9109abd2595b888e3f0fa279616d",
       "count": 2
     },
     {
@@ -36,7 +36,7 @@
       "kind": "work_item",
       "match": "T-0002",
       "surface": "markdown",
-      "hash": "7e4effe56940300c47234112a9e722af2c45f806c06a436de83dd5c273e938e1",
+      "hash": "7de68b7ea6a32b28f5dcd1ecd2e589a14fdc9109abd2595b888e3f0fa279616d",
       "count": 2
     },
     {
@@ -212,7 +212,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "0fc579e50540842209b993d14c0f6ff9799e12864ab8552dbd68622652292f16",
+      "hash": "0f7213ce6aa0577b2ed5b076b9e18c572e24a1cb485b72d0feed4b712dbe110a",
       "count": 1
     },
     {
@@ -220,7 +220,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "36e6fee41151a6e3972479dd80aec0a04d9a67f7016d16b09aadf84e92840789",
+      "hash": "2a1b227e177064ed1de9bd2304b11388f70902eb54546cbfe9b8d03578ba3f28",
       "count": 1
     },
     {
@@ -228,7 +228,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "36f377bf1618c8dde2bda4925bf0ce4539603826dbd1afb56da59a29836383de",
+      "hash": "3d11dd3074ddbd0aec31ab76e037d7c871dbb07b4543e5dd4eeaa03fe074c199",
       "count": 1
     },
     {
@@ -236,7 +236,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "815f0f8f3ba77d1a648c949128edb0688fdffc26c340dfbf34e453b425d7e7fc",
+      "hash": "accf6956e379e35c7d4e17b11d3681ea31009765abb64343acc69e41a86d9274",
       "count": 1
     },
     {
@@ -244,7 +244,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "abe907211e013fdc76f69167b451b4fb304a1506e712c4b8bb95f52508a9bfaf",
+      "hash": "ad5d299c361657786bd2d6d8d3f6ec2dcef3ffb2e7071e963134530ba236eeda",
       "count": 1
     },
     {
@@ -252,7 +252,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "ea552676085b9ddc1f940f3d05d464941edf64a3a648d14738829d839ad367d2",
+      "hash": "d22aa6604b48f7a04a98c3a3ad66bc30b6945558784244114da56af5eb218972",
       "count": 1
     },
     {
@@ -276,7 +276,7 @@
       "kind": "work_item",
       "match": "T-0001",
       "surface": "markdown",
-      "hash": "7e4effe56940300c47234112a9e722af2c45f806c06a436de83dd5c273e938e1",
+      "hash": "7de68b7ea6a32b28f5dcd1ecd2e589a14fdc9109abd2595b888e3f0fa279616d",
       "count": 2
     },
     {
@@ -284,7 +284,7 @@
       "kind": "work_item",
       "match": "T-0002",
       "surface": "markdown",
-      "hash": "7e4effe56940300c47234112a9e722af2c45f806c06a436de83dd5c273e938e1",
+      "hash": "7de68b7ea6a32b28f5dcd1ecd2e589a14fdc9109abd2595b888e3f0fa279616d",
       "count": 2
     },
     {
@@ -588,7 +588,7 @@
       "kind": "work_item",
       "match": "ADR-0023",
       "surface": "markdown",
-      "hash": "593ff6acecc18d86434b7a881d91d652987c1ccda0fae36775b2e00618b185ab",
+      "hash": "382feb9f99b484f680772ed9a96272f86bf7a1a5866100277ef32f5bf42cd01a",
       "count": 1
     },
     {
@@ -604,7 +604,7 @@
       "kind": "work_item",
       "match": "ADR-0023",
       "surface": "markdown",
-      "hash": "0fdc87670e9f08daf7250c84f17a419c4cda2128825ae49206165d3422297546",
+      "hash": "b9dd498d6a24fe13a31c249f4554825570942824fc318ed4324df0d34e83bd83",
       "count": 1
     },
     {
@@ -612,7 +612,7 @@
       "kind": "work_item",
       "match": "ADR-0040",
       "surface": "markdown",
-      "hash": "41e4c886a21c1a63f2d0dc320ea1f1200d91cf6fed9249673164850bb32767b1",
+      "hash": "17569a145252ba4102c4f818dcadd643d5f595325184550d12c7e7c6758b76e2",
       "count": 1
     },
     {
@@ -628,7 +628,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "0fc579e50540842209b993d14c0f6ff9799e12864ab8552dbd68622652292f16",
+      "hash": "0896fab9f3ba71b86c379b0e643d506cd1d8da6b99234e1a6d40fb6d82626026",
       "count": 1
     },
     {
@@ -636,7 +636,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "36f377bf1618c8dde2bda4925bf0ce4539603826dbd1afb56da59a29836383de",
+      "hash": "0f7213ce6aa0577b2ed5b076b9e18c572e24a1cb485b72d0feed4b712dbe110a",
       "count": 1
     },
     {
@@ -644,7 +644,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "59dda28c3dd69438d079b63957ced13c5cd361dbe140bf7d5d7dde25f5b48df0",
+      "hash": "2a1b227e177064ed1de9bd2304b11388f70902eb54546cbfe9b8d03578ba3f28",
       "count": 1
     },
     {
@@ -652,7 +652,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "815f0f8f3ba77d1a648c949128edb0688fdffc26c340dfbf34e453b425d7e7fc",
+      "hash": "3d11dd3074ddbd0aec31ab76e037d7c871dbb07b4543e5dd4eeaa03fe074c199",
       "count": 1
     },
     {
@@ -660,7 +660,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "abe907211e013fdc76f69167b451b4fb304a1506e712c4b8bb95f52508a9bfaf",
+      "hash": "ad5d299c361657786bd2d6d8d3f6ec2dcef3ffb2e7071e963134530ba236eeda",
       "count": 1
     },
     {
@@ -668,7 +668,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "ea552676085b9ddc1f940f3d05d464941edf64a3a648d14738829d839ad367d2",
+      "hash": "d22aa6604b48f7a04a98c3a3ad66bc30b6945558784244114da56af5eb218972",
       "count": 1
     },
     {
@@ -676,7 +676,7 @@
       "kind": "work_item",
       "match": "T-0001",
       "surface": "markdown",
-      "hash": "58f6d5aaef921880290178093f806021dbc8e6980c57d976bff4fe5f93fa7bbf",
+      "hash": "f9f9316f09bfffd54bdfae0afeb552d8777a24b05052d9cdf31cd920e8ae94ac",
       "count": 1
     },
     {
@@ -772,7 +772,7 @@
       "kind": "work_item",
       "match": "T-0001",
       "surface": "markdown",
-      "hash": "7e4effe56940300c47234112a9e722af2c45f806c06a436de83dd5c273e938e1",
+      "hash": "7de68b7ea6a32b28f5dcd1ecd2e589a14fdc9109abd2595b888e3f0fa279616d",
       "count": 2
     },
     {
@@ -780,7 +780,7 @@
       "kind": "work_item",
       "match": "T-0002",
       "surface": "markdown",
-      "hash": "7e4effe56940300c47234112a9e722af2c45f806c06a436de83dd5c273e938e1",
+      "hash": "7de68b7ea6a32b28f5dcd1ecd2e589a14fdc9109abd2595b888e3f0fa279616d",
       "count": 2
     },
     {
@@ -1084,7 +1084,7 @@
       "kind": "work_item",
       "match": "ADR-0023",
       "surface": "markdown",
-      "hash": "593ff6acecc18d86434b7a881d91d652987c1ccda0fae36775b2e00618b185ab",
+      "hash": "382feb9f99b484f680772ed9a96272f86bf7a1a5866100277ef32f5bf42cd01a",
       "count": 1
     },
     {
@@ -1100,7 +1100,7 @@
       "kind": "work_item",
       "match": "ADR-0023",
       "surface": "markdown",
-      "hash": "0fdc87670e9f08daf7250c84f17a419c4cda2128825ae49206165d3422297546",
+      "hash": "b9dd498d6a24fe13a31c249f4554825570942824fc318ed4324df0d34e83bd83",
       "count": 1
     },
     {
@@ -1108,7 +1108,7 @@
       "kind": "work_item",
       "match": "ADR-0040",
       "surface": "markdown",
-      "hash": "41e4c886a21c1a63f2d0dc320ea1f1200d91cf6fed9249673164850bb32767b1",
+      "hash": "17569a145252ba4102c4f818dcadd643d5f595325184550d12c7e7c6758b76e2",
       "count": 1
     },
     {
@@ -1124,7 +1124,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "0fc579e50540842209b993d14c0f6ff9799e12864ab8552dbd68622652292f16",
+      "hash": "0896fab9f3ba71b86c379b0e643d506cd1d8da6b99234e1a6d40fb6d82626026",
       "count": 1
     },
     {
@@ -1132,7 +1132,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "36f377bf1618c8dde2bda4925bf0ce4539603826dbd1afb56da59a29836383de",
+      "hash": "0f7213ce6aa0577b2ed5b076b9e18c572e24a1cb485b72d0feed4b712dbe110a",
       "count": 1
     },
     {
@@ -1140,7 +1140,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "59dda28c3dd69438d079b63957ced13c5cd361dbe140bf7d5d7dde25f5b48df0",
+      "hash": "2a1b227e177064ed1de9bd2304b11388f70902eb54546cbfe9b8d03578ba3f28",
       "count": 1
     },
     {
@@ -1148,7 +1148,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "815f0f8f3ba77d1a648c949128edb0688fdffc26c340dfbf34e453b425d7e7fc",
+      "hash": "3d11dd3074ddbd0aec31ab76e037d7c871dbb07b4543e5dd4eeaa03fe074c199",
       "count": 1
     },
     {
@@ -1156,7 +1156,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "abe907211e013fdc76f69167b451b4fb304a1506e712c4b8bb95f52508a9bfaf",
+      "hash": "ad5d299c361657786bd2d6d8d3f6ec2dcef3ffb2e7071e963134530ba236eeda",
       "count": 1
     },
     {
@@ -1164,7 +1164,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "ea552676085b9ddc1f940f3d05d464941edf64a3a648d14738829d839ad367d2",
+      "hash": "d22aa6604b48f7a04a98c3a3ad66bc30b6945558784244114da56af5eb218972",
       "count": 1
     },
     {
@@ -1300,7 +1300,7 @@
       "kind": "work_item",
       "match": "T-0001",
       "surface": "markdown",
-      "hash": "7e4effe56940300c47234112a9e722af2c45f806c06a436de83dd5c273e938e1",
+      "hash": "7de68b7ea6a32b28f5dcd1ecd2e589a14fdc9109abd2595b888e3f0fa279616d",
       "count": 2
     },
     {
@@ -1308,7 +1308,7 @@
       "kind": "work_item",
       "match": "T-0002",
       "surface": "markdown",
-      "hash": "7e4effe56940300c47234112a9e722af2c45f806c06a436de83dd5c273e938e1",
+      "hash": "7de68b7ea6a32b28f5dcd1ecd2e589a14fdc9109abd2595b888e3f0fa279616d",
       "count": 2
     },
     {
@@ -1461,22 +1461,6 @@
       "match": "ADR-0006",
       "surface": "markdown",
       "hash": "d125472c47a2131bef35e3887af2f7045e9442353a08b48e48b346c2893e9e4a",
-      "count": 1
-    },
-    {
-      "path": "templates/opencode/.opencode/pm-instructions.md",
-      "kind": "work_item",
-      "match": "ADR-0009",
-      "surface": "markdown",
-      "hash": "2c85445c47b07e702e86542c9884a51d63cd11d96c06c9d4ac455f0f060bea78",
-      "count": 1
-    },
-    {
-      "path": "templates/opencode/.opencode/pm-instructions.md",
-      "kind": "work_item",
-      "match": "ADR-0020",
-      "surface": "markdown",
-      "hash": "09d0f5aa5ada6a93e00228d1edfa8502129ef9d7fc8460a5dc862e2c70858da4",
       "count": 1
     },
     {
@@ -1796,7 +1780,7 @@
       "kind": "work_item",
       "match": "ADR-0023",
       "surface": "markdown",
-      "hash": "593ff6acecc18d86434b7a881d91d652987c1ccda0fae36775b2e00618b185ab",
+      "hash": "382feb9f99b484f680772ed9a96272f86bf7a1a5866100277ef32f5bf42cd01a",
       "count": 1
     },
     {
@@ -1812,7 +1796,7 @@
       "kind": "work_item",
       "match": "ADR-0023",
       "surface": "markdown",
-      "hash": "0fdc87670e9f08daf7250c84f17a419c4cda2128825ae49206165d3422297546",
+      "hash": "b9dd498d6a24fe13a31c249f4554825570942824fc318ed4324df0d34e83bd83",
       "count": 1
     },
     {
@@ -1820,7 +1804,7 @@
       "kind": "work_item",
       "match": "ADR-0040",
       "surface": "markdown",
-      "hash": "41e4c886a21c1a63f2d0dc320ea1f1200d91cf6fed9249673164850bb32767b1",
+      "hash": "17569a145252ba4102c4f818dcadd643d5f595325184550d12c7e7c6758b76e2",
       "count": 1
     },
     {
@@ -1836,7 +1820,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "0fc579e50540842209b993d14c0f6ff9799e12864ab8552dbd68622652292f16",
+      "hash": "0896fab9f3ba71b86c379b0e643d506cd1d8da6b99234e1a6d40fb6d82626026",
       "count": 1
     },
     {
@@ -1844,7 +1828,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "36f377bf1618c8dde2bda4925bf0ce4539603826dbd1afb56da59a29836383de",
+      "hash": "0f7213ce6aa0577b2ed5b076b9e18c572e24a1cb485b72d0feed4b712dbe110a",
       "count": 1
     },
     {
@@ -1852,7 +1836,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "59dda28c3dd69438d079b63957ced13c5cd361dbe140bf7d5d7dde25f5b48df0",
+      "hash": "2a1b227e177064ed1de9bd2304b11388f70902eb54546cbfe9b8d03578ba3f28",
       "count": 1
     },
     {
@@ -1860,7 +1844,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "815f0f8f3ba77d1a648c949128edb0688fdffc26c340dfbf34e453b425d7e7fc",
+      "hash": "3d11dd3074ddbd0aec31ab76e037d7c871dbb07b4543e5dd4eeaa03fe074c199",
       "count": 1
     },
     {
@@ -1868,7 +1852,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "abe907211e013fdc76f69167b451b4fb304a1506e712c4b8bb95f52508a9bfaf",
+      "hash": "ad5d299c361657786bd2d6d8d3f6ec2dcef3ffb2e7071e963134530ba236eeda",
       "count": 1
     },
     {
@@ -1876,7 +1860,7 @@
       "kind": "work_item",
       "match": "T-0003",
       "surface": "markdown",
-      "hash": "ea552676085b9ddc1f940f3d05d464941edf64a3a648d14738829d839ad367d2",
+      "hash": "d22aa6604b48f7a04a98c3a3ad66bc30b6945558784244114da56af5eb218972",
       "count": 1
     },
     {
@@ -1892,7 +1876,7 @@
       "kind": "work_item",
       "match": "T-0001",
       "surface": "markdown",
-      "hash": "58f6d5aaef921880290178093f806021dbc8e6980c57d976bff4fe5f93fa7bbf",
+      "hash": "f9f9316f09bfffd54bdfae0afeb552d8777a24b05052d9cdf31cd920e8ae94ac",
       "count": 1
     },
     {

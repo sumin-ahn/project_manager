@@ -38,13 +38,13 @@ prefix는 task와 독립인 opt-in 분류 라벨이며 claim 경계가 아니다
   `$pm-bootstrap --task`에서만 한다.
 - **신규 카테고리 신설은 사용자 명시 승인이 필요하다.** 대상 라벨이 기존 카테고리 3소스
   (areas.md prefix · 기발행 티켓 prefix · task 지정 prefix)에 없으면 rc=1 로 거부하고
-  현재 카테고리 목록과 승인 요청 해결 방법을 낸다. 같은 통과 조건이 `board.py new --prefix`·
-  `board.py init --prefix`·`board.py prefix rename|merge` 의 새 라벨에도 걸린다. 기존 카테고리
+  현재 카테고리 목록과 승인 요청 해결 방법을 낸다. 같은 통과 조건이 `pm board new --prefix`·
+  `pm board init --prefix`·`pm board prefix rename|merge` 의 새 라벨에도 걸린다. 기존 카테고리
   사용(대소문자만 다른 표기 포함)은 무마찰이다. **세션이 스스로 `--user-ack` 을 붙여 카테고리를
   신설하지 않는다** — 승인 주체는 사용자다.
-- `board.py new` 해소 순서: 명시 `--prefix` > task 지정 prefix > 기본 없음. task 명의
+- `pm board new` 해소 순서: 명시 `--prefix` > task 지정 prefix > 기본 없음. task 명의
   (`--task <task>`) 발행에 지정 prefix가 자동 적용되고 명시값이 1회 우선한다.
-- prefix 카테고리 list/rename/merge는 별도 `board.py prefix`.
+- prefix 카테고리 list/rename/merge는 별도 `pm board prefix`.
 
 ## worktree add timeout 노브
 
@@ -70,6 +70,6 @@ opencode `run` 스타트업 fetch가 첫 이벤트 없이 stall하면 호출층�
 - `PM_OC_FIRST_EVENT_TIMEOUT`(기본 90초): 첫 json 이벤트까지 허용 시간.
 - `PM_OC_STALL_RETRIES`(기본 2): 소진 시 fail-loud, 각 재시도는 stderr 1줄.
 
-relay driver·pm_import `--fill auto`·release 라이브 테스트에 provider/원인 무관하게 적용된다.
+`pm import` 의 `--fill auto`·release 라이브 테스트에 provider/원인 무관하게 적용된다.
 
-backbone: `./pm-config.sh` → `pm_config.py`.
+backbone: `./pm-config.sh` → `pm config`.

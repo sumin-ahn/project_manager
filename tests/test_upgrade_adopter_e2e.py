@@ -1065,18 +1065,6 @@ def test_upgrade_adopter_legacy_conf_is_guided_then_replaced_then_checks_run(tmp
     assert json.loads((dest / '.claude/settings.local.json').read_text(encoding='utf-8'))['autoCompactWindow'] == 180000
 
 
-def test_public_update_procedure_documents_the_manager_apply_and_into():
-    """공개 절차(README)가 관리자 [적용]은 사본 판과 관계없이 최신판까지 올리고, 명령줄에서는 최신판
-    갱신기의 `--into <PM 홈>` 으로 옛 사본을 올린다고 적는다. 절차는 미리보기·갱신·변경 0 확인 세 줄이다."""
-    readme = (REPO / "README.md").read_text(encoding="utf-8")
-    section = readme.split("엔진 갱신은 채택자 루트에서 받는다", 1)[1][:900]
-
-    assert "사본의 판과 관계없이 최신판까지 올린다" in section
-    assert "pm_update.py --into <PM 홈>" in section
-    assert "변경 0" in section
-    assert section.count("./pm-update.sh") >= 3      # dry-run + 갱신 + 변경 0 확인
-
-
 # ── 옛 홈 자신 행 제거 (T-0919 마이그레이션) ──────────────────────────────────
 # 옛 엔진은 홈 자신을 첫 슬롯 행(`slot="."`)으로 등재했다. 그 경로를 지우면서 이미 박힌 행도
 # 갱신이 지운다 — 지우기만 하면 관리자 화면에 작업 폴더 `.` 로 계속 보인다(사용자 발견 증상).

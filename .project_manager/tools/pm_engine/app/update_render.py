@@ -259,7 +259,7 @@ def _render_codex_operational_detail(text: str, skill_name: str) -> str:
         )
     if skill_name == "pm-review":
         old = (
-            "**Claude PM은 이 문서의 `additional_reviewer.py` 실 실행 커맨드를 Bash 툴로 호출할 때\n"
+            "**Claude PM은 이 문서의 `pm additional-reviewer` 실 실행 커맨드를 Bash 툴로 호출할 때\n"
             "`timeout: 29300000`(ms)을 반드시 명시한다.** 이는 CLI `--timeout`(리뷰어 벽시계)이 아니라\n"
             "호출층 Bash 툴 파라미터다. Windows 진입 규약은 상시 `SKILL.md`에 남아 있다."
         )

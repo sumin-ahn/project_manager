@@ -12,7 +12,7 @@ type: index
 > 후속이 일부 개정·`amended_by` 가 가리킴) / `superseded`(완전 대체·비권위·`superseded_by`) / `deprecated`(철회).
 > **개정 동사**: `refines`(추가·확장 → 대상 불변) ≠ `amends`(부분 수정 → 대상 `amended`) ≠ `supersedes`(완전 대체).
 > ⚠️ 개정 시 **양쪽 갱신**(개정 ADR 의 `amends`/`supersedes` + 개정당한 ADR 의 status/`amended_by`) —
-> `board.py lint` advisory 가 누락을 잡는다.
+> `pm board lint` advisory 가 누락을 잡는다.
 
 ## Accepted (live · 완전 권위)
 

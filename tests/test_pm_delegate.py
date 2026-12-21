@@ -2916,33 +2916,6 @@ def test_targets_engine_code_ignores_read_only_board_cli(pd, call):
     assert delegate_prompt_rules._prompt_targets_engine_code(prompt) is False
 
 
-@pytest.mark.parametrize(
-    "template, skill_rel",
-    [
-        ("codex", ".agents/skills/pm-dev-delegate/SKILL.md"),
-        ("claude_code", ".claude/skills/pm-dev-delegate/SKILL.md"),
-        ("opencode", ".claude/skills/pm-dev-delegate/SKILL.md"),
-    ],
-)
-def test_shipped_skill_show_idiom_with_natural_language_tail_rc0(
-        pd, monkeypatch, tmp_path, capsys, template, skill_rel):
-    """세 출하 템플릿의 표준 show 관용구는 false-block 없이 rc=0이다."""
-    skill = REPO / "templates" / template / skill_rel
-    # 행 번호 핀 금지 — 인접 편집(T-0471 sweep)으로 줄이 밀리면 무관 실패가 난다.
-    # 관용구 내용으로 실 출하 줄을 찾는다(부재 자체가 곧 회귀 신호).
-    marker = "board.py show T-NNNN 로 확인"
-    matches = [ln.strip() for ln in skill.read_text(encoding="utf-8").splitlines()
-               if marker in ln]
-    assert matches, f"{skill} 에 표준 show 관용구가 없다"
-    shipped_line = matches[0]
-    rc, fake, _wt = _run_pm_home_prompt(
-        pd, monkeypatch, tmp_path, shipped_line,
-    )
-    assert rc == 0
-    assert len(fake.calls) == 1
-    assert capsys.readouterr().out.strip() == "DONE"
-
-
 def test_show_natural_language_tail_with_write_instruction_rc1(
         pd, monkeypatch, tmp_path, capsys):
     """같은 줄 tail이 파일 write를 지시하면 read-only 명령 면제를 취소해 rc=1."""

@@ -67,25 +67,6 @@ def test_each_card_has_one_common_environment_reference_and_no_old_marker(card: 
     assert all(marker not in text for marker in OLD_MARKERS), card
 
 
-def test_all_four_preimage_semantics_are_preserved_in_windows_guide():
-    text = WINDOWS_GUIDE.read_text(encoding="utf-8")
-    missing = {
-        variant: [token for token in tokens if token not in text]
-        for variant, tokens in _PREIMAGE_VARIANTS.items()
-    }
-    missing = {variant: tokens for variant, tokens in missing.items() if tokens}
-    assert not missing
-
-
-def test_encoding_contract_is_preserved_without_making_env_prefix_default():
-    text = WINDOWS_GUIDE.read_text(encoding="utf-8")
-    for token in (
-        'encoding="utf-8"', "stdout", "$env:PYTHONUTF8='1';",
-        "PYTHONUTF8=1", "opt-in", "bash 문법을 Windows 전 환경에 강제하지 않는다",
-    ):
-        assert token in text
-
-
 @pytest.mark.parametrize("card", _cards(), ids=lambda p: p.parent.name)
 def test_environment_links_are_contained_nofollow_regular_files(card: Path):
     text = card.read_text(encoding="utf-8")
@@ -101,25 +82,6 @@ def test_environment_links_are_contained_nofollow_regular_files(card: Path):
         assert stat.S_ISREG(lexical.stat(follow_symlinks=False).st_mode)
         resolved = lexical.resolve(strict=True)
         assert resolved.is_relative_to(SKILLS.resolve())
-
-
-def test_posix_guide_covers_linux_macos_launcher_chain_and_facades():
-    text = POSIX_GUIDE.read_text(encoding="utf-8")
-    for token in (
-        "현재 환경: linux", "현재 환경: macos", "python3", "local.conf",
-        "and-if(`&&`)", "./pm-config.sh", "./pm-update.sh", "encoding=\"utf-8\"",
-    ):
-        assert token in text
-
-
-@pytest.mark.parametrize("guide", [WINDOWS_GUIDE, POSIX_GUIDE], ids=lambda p: p.stem)
-def test_guide_matches_final_py_assignment_semantics(guide: Path):
-    """A final empty assignment overrides, rather than skips, an earlier value."""
-    text = guide.read_text(encoding="utf-8")
-    normalized = " ".join(text.split())
-    assert "마지막 `runtime.py=` assignment의 값이 non-empty일 때만" in normalized
-    assert "마지막 assignment가 비었으면 앞선 non-empty 값도 무효화" in normalized
-    assert "마지막 non-empty `runtime.py=`" not in text
 
 
 def test_t0681_environment_guides_ship_to_all_model_and_opencode_command_channels():

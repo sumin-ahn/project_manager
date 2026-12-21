@@ -18,7 +18,7 @@ engine은 `--review-ticket <T-NNNN>`별 라운드 기록을 세고, 실행 전�
 - `--review-ticket` 과 `--no-review-ticket` 동시 지정은 rc=1 로 거부된다(한 실행이 기록과 무기록을 동시에 뜻할 수 없다). 조회면(`--rounds-report`)·처분면(`--resolve-review`)에서는 집계가 없으므로 무시 경고 목록에 든다.
 - 티켓·리뷰 집계 티켓 없는 `--paths` 실 호출은 rc=1 로 거부된다. `--review-ticket <T-NNNN>` 또는 명시적 `--no-review-ticket` 중 하나를 반드시 선택한다(`--dry-run` 미리보기는 예외).
 
-기본값을 "기록"으로 둔 근거는 실측이다. `--ticket` 만으로 돈 라운드가 하루 8건 넘게 라운드 기록에 0건으로 남아, 반려 must-fix 가 릴리즈 차단 지점(`board.py live-test record`)에 도달하지 못했다.
+기본값을 "기록"으로 둔 근거는 실측이다. `--ticket` 만으로 돈 라운드가 하루 8건 넘게 라운드 기록에 0건으로 남아, 반려 must-fix 가 릴리즈 차단 지점(`pm board live-test record`)에 도달하지 못했다.
 
 - **라운드 상한 2회**(`local.conf`의 `additional_reviewer.rounds_max`) — 기록 라운드가 상한에 닿으면 must-fix 잔존과 무관하게 차단한다. 잔존 여부는 차단 사유 라벨만 가른다(`cap-unresolved` / `cap-reached`).
 - **발산 조기 차단** — 직전 라운드보다 must-fix가 늘면 상한 도달을 기다리지 않고 그 자리에서 차단한다. 줄지 않고 평탄한 추이(상한 3 override 예: 3→2→2)는 조기 차단이 아니라 상한에서 걸린다.
@@ -37,10 +37,10 @@ engine은 `--review-ticket <T-NNNN>`별 라운드 기록을 세고, 실행 전�
 
 ## 남은 must-fix 의 처분 선언
 
-상한으로 종결된 리뷰 집계 티켓에 must-fix 가 남았으면 리뷰 집계 티켓을 닫기 전에 남은 must-fix 의 처분을 라운드 기록에 선언한다. 선언되지 않은 남은 must-fix 는 릴리즈를 막는다 — `board.py live-test record`/`check` 가 실행 전에 차단하고 우회 플래그는 없다(그 자리에 "사소하니 넘어간다"는 판단이 들어가 실사고가 났다).
+상한으로 종결된 리뷰 집계 티켓에 must-fix 가 남았으면 리뷰 집계 티켓을 닫기 전에 남은 must-fix 의 처분을 라운드 기록에 선언한다. 선언되지 않은 남은 must-fix 는 릴리즈를 막는다 — `pm board live-test record`/`check` 가 실행 전에 차단하고 우회 플래그는 없다(그 자리에 "사소하니 넘어간다"는 판단이 들어가 실사고가 났다).
 
 ```bash
-python3 .project_manager/tools/additional_reviewer.py --resolve-review <T-NNNN> --pm-verified
+pm additional-reviewer --resolve-review <T-NNNN> --pm-verified
 ```
 
 - 처분은 현재 티켓 fix의 판정 범위와 기계 확인을 재검증하는 `pm-verified` 하나다.
@@ -61,4 +61,4 @@ python3 .project_manager/tools/additional_reviewer.py --resolve-review <T-NNNN> 
 - `must-fix 감지` → 반려; must-fix 해소 후 재검토.
 - `판정 불명확` → PM 확인 필요.
 - `FALLBACK_INTERNAL` → 내부 code-reviewer가 대신한다.
-- must-fix 전부 해소 → 묶음 종결(`ticket_finish.py --cluster C-<ticket-group>`) → push 하여 추가 리뷰어 교차검증을 끝낸다(내부 reviewer 쪽은 `pm_delegate.py` 가 소유).
+- must-fix 전부 해소 → 묶음 종결(`pm finish --cluster C-<ticket-group>`) → push 하여 추가 리뷰어 교차검증을 끝낸다(내부 reviewer 쪽은 `pm delegate` 가 소유).

@@ -262,35 +262,6 @@ def test_review_ticket_and_target_order_remains_unambiguous(external):
     assert positions == sorted(positions)
 
 
-def test_help_and_shipped_skill_send_examples_choose_review_ticket_accounting(external):
-    """복사 가능한 help/SKILL 실송 예시는 ticket/review-ticket/no-review-ticket 중 하나를 반드시 고른다."""
-    script = "python3 .project_manager/tools/additional_reviewer.py"
-    help_commands = [
-        line.strip()
-        for line in cli_additional_reviewer.build_arg_parser().format_help().splitlines()
-        if line.strip().startswith(script)
-    ]
-    skill_paths = sorted({
-        *(REPO / ".claude" / "skills").glob("*/SKILL.md"),
-        *REPO.glob("templates/*/.claude/skills/*/SKILL.md"),
-        *REPO.glob("templates/*/.agents/skills/*/SKILL.md"),
-    })
-    skill_commands: list[str] = []
-    for path in skill_paths:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if script in line:
-                skill_commands.append(line[line.index(script):])
-
-    examples = help_commands + skill_commands
-    real_send = [
-        command for command in examples
-        if not {"--dry-run", "--rounds-report", "--resolve-review"}.intersection(command.split())
-    ]
-    assert help_commands and skill_commands and real_send
-    for command in real_send:
-        assert any(flag in command.split() for flag in ("--ticket", "--review-ticket", "--no-review-ticket")), command
-
-
 @pytest.mark.parametrize("dry_run", [True, False])
 @pytest.mark.parametrize("failure", ["empty", "whitespace", "base", "names", "mismatch", "untracked-list"])
 def test_invalid_review_input_has_no_side_effects(

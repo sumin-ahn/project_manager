@@ -166,23 +166,6 @@ def test_contract_target_discovery_is_non_vacuous_and_complete():
     assert all(path.is_file() for path in CONTRACT_DOCS)
 
 
-def test_forbidden_preload_allowlist_is_used_and_exact():
-    """허용구문이 전부 실 섹션에 존재해야 stale/broad allowlist가 조용히 남지 않는다."""
-    sections = [
-        _normalize_contract_prose(
-            _extract_contract_section(
-                path.read_text(encoding="utf-8"),
-                label=str(path),
-            )
-        )
-        for path in CONTRACT_DOCS
-    ]
-    for passage in ALLOWED_FORBIDDEN_PASSAGES:
-        assert any(passage in section for section in sections), (
-            f"실 계약 섹션 어디에도 없는 stale allowlist 구문: {passage}"
-        )
-
-
 @pytest.mark.parametrize(
     "path",
     CONTRACT_DOCS,

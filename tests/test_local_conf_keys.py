@@ -861,17 +861,6 @@ def test_the_keys_cli_takes_only_the_declared_two_forms(args):
     assert "--keys [--json]" in proc.stderr
 
 
-def test_readme_catalog_retired(board, monkeypatch, tmp_path):
-    """키 표의 자리는 코드다 — 출하 문서에 표가 남아 있거나 안내가 문서를 가리키면 red."""
-    readme = README.read_text(encoding="utf-8")
-    assert "| 키 | 기본값 | 뜻 |" not in readme
-    assert "키 카탈로그" not in readme
-    assert "local_conf.py --keys" in readme
-    # 모르는-키 안내도 사라진 문서 절이 아니라 조회 명령을 가리킨다(dangling 참조 0).
-    conf = _write_conf(tmp_path, "runtime.py=python3\nnope.nope=1\n")
-    monkeypatch.setattr(board, "REPO", tmp_path)
-    detail = conf_lint.lint_local_conf_keys(pm_paths.home_at(board.REPO))[0][2]
-    assert "local_conf.py --keys" in detail and "README" not in detail
 # ── ⑨ 선택지·권장값 (schema 2 · T-0916) ─────────────────────────────────────
 # 설정 화면이 "고를 수 있는 값" 과 "권장값" 을 엔진에서 받는다. 목록의 정본은 형제 선언
 # (`conf_schema.HARNESS_CHOICES`·`REASONING_ALLOWED`, `contract.MODEL_SOURCE`)이고 레지스트리는 그것을

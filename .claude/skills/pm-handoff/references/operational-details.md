@@ -8,7 +8,7 @@
 1. **검증 기록** — 바뀐 보유 슬롯마다 적용 검증 값과 최근 회귀 기록의 상태를 출력하고 handoff entry 의 `- 검증:` 줄에 적는다. 검증 명령을 실행하지 않고, red 기록·정하지 않음·폴더 없음에서도 막지 않는다. 저장된 검증 값의 표기가 틀리면 어떤 파일도 쓰기 전에 `[중단]` rc 1 이다.
 2. **log/current.md handoff entry skeleton append** — `## [YYYY-MM-DD] handoff | PM N차 → 다음 PM 세션` 형식. 본문 = `<PM 손 채움>`.
 3. **pm_state.md sliding window 정리** — §세션 식별 표에 N차 entry 추가 + 가장 오래된 entry 제거. 자세히 → pm_role.md §핸드오프 절차 #4.
-4. **pm_state.md 길이 검증** — `wc -l` 700 라인 초과 시 warning (과거 누적 정리 누락 신호). + log/current.md entry 가 임계(40) 초과면 `pm_log.py archive` 권장 warning.
+4. **pm_state.md 길이 검증** — `wc -l` 700 라인 초과 시 warning (과거 누적 정리 누락 신호). + log/current.md entry 가 임계(40) 초과면 `pm log archive` 권장 warning.
 5. **인계 프롬프트(트리거) stdout 출력** — pm_playbook.md §"다음 PM 세션 부트스트랩 프롬프트 (템플릿)" 의 트리거(역할 framing + `/pm-bootstrap`). **인계 본문은 채우지 않는다** — log entry 가 carry·다음 세션 부트스트랩이 자동 dump(차수·인계 본문·남은작업).
 6. **git status dump** — `git status -s` 출력 + 변경 파일 카운트.
 7. **남은 PM 수동 작업 checklist 출력**.
@@ -21,8 +21,8 @@
    - **메타 학습** — ticket 상태에서 도출 불가한 교훈만. 없으면 "없음".
    - **pending user intent** — 다음 우선순위 + 사용자 결정 대기. PM 손.
    - **회귀/incident** — 엔진이 적은 `- 검증:` 줄로 알 수 없는 사정(red 원인 등)과 비-자명 incident. 없으면 "없음". 회귀 수는 적지 않는다.
-   - **FORBIDDEN (대량 재열거 금지 — source 가 답한다):** board done/open/claimed/blocked 카운트 (→ `board.py list`) · open ticket ID 목록 (→ `pm_bootstrap`) · commit 해시·push 상태 (→ `git log`/`git status`) · 직전 complete entry 산출물 재요약 (→ 자동 기록 목록의 헤더와 인접 log 원문이 답한다).
-2. **domain capture (채록) 검토** — `python3 .project_manager/tools/domain.py capture --tickets "T-0001,T-0002"`(이 세션 done ticket ID — 콤마분리 또는 공백 나열 `T-0001 T-0002`) 실행. 출력의 *영향 페이지*(`⚠ `=stale) 와 *coverage gap*(담당 페이지 없는 touched 경로)을 보고 관련 domain 페이지를 갱신하거나 신규 scaffold 한다. **갱신 = 현재-진실 교체** — 세션별 차이를 페이지에 덧붙이지 마라("언제 왜 바뀌었나"는 log/ADR 몫·domain lint `history` 기준이 검출). **surface-only** — 도구는 *무엇을 갱신/신설할지 띄울 뿐*, 본문 자동생성·`updated:` 자동스탬프는 안 한다(stale 탐지 거짓 방지). 갱신할 것 없으면 생략.
+   - **FORBIDDEN (대량 재열거 금지 — source 가 답한다):** board done/open/claimed/blocked 카운트 (→ `pm board list`) · open ticket ID 목록 (→ `pm_bootstrap`) · commit 해시·push 상태 (→ `git log`/`git status`) · 직전 complete entry 산출물 재요약 (→ 자동 기록 목록의 헤더와 인접 log 원문이 답한다).
+2. **domain capture (채록) 검토** — `pm domain capture --tickets "T-0001,T-0002"`(이 세션 done ticket ID — 콤마분리 또는 공백 나열 `T-0001 T-0002`) 실행. 출력의 *영향 페이지*(`⚠ `=stale) 와 *coverage gap*(담당 페이지 없는 touched 경로)을 보고 관련 domain 페이지를 갱신하거나 신규 scaffold 한다. **갱신 = 현재-진실 교체** — 세션별 차이를 페이지에 덧붙이지 마라("언제 왜 바뀌었나"는 log/ADR 몫·domain lint `history` 기준이 검출). **surface-only** — 도구는 *무엇을 갱신/신설할지 띄울 뿐*, 본문 자동생성·`updated:` 자동스탬프는 안 한다(stale 탐지 거짓 방지). 갱신할 것 없으면 생략.
 3. **git commit — pathspec 필수** — 공유 PM 홈에서 bare `git commit` 은 다른 슬롯 WIP도 싣는다. **이번 세션이 만든 것을 전부, 그리고 그것만** 나열한다:
 
    ```bash
@@ -39,4 +39,4 @@
    - `pm_state.md`(per-slot/per-task `.local/…`)는 **gitignored** 라 커밋 대상이 아니다. commit message 에만 남긴다. trailer `Co-Authored-By: Claude`.
 4. **마지막 응답에 인계 프롬프트(트리거) 코드블록 출력** — 다음 세션은 출력된 트리거(`/pm-bootstrap --task <task>` 형태)를 그대로 붙여넣어 실행한다. 인계 본문은 부트스트랩이 log entry 에서 자동 dump 하므로 손-채움 불요.
 
-참고: `.project_manager/tools/pm_handoff.py`(backbone CLI), `.project_manager/wiki/pm_role.md`(핸드오프 절차 7단계 단일 진실).
+참고: `pm handoff`(backbone CLI), `.project_manager/wiki/pm_role.md`(핸드오프 절차 7단계 단일 진실).

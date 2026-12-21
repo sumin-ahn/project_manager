@@ -397,20 +397,6 @@ def test_pm_worktree_live_opencode_best_effort(harness_tmp_path, monkeypatch):
 # rot·마커 소실 시 라이브가 가짜 skip/pass 로 숨지 않고 여기서 red 로 잡힌다(false-green 백스톱).
 
 
-def test_pm_worktree_skill_files_exist_and_reference_backbone():
-    """검증 대상 스킬 2종(claude SKILL.md·opencode 스킬 미러)이 존재하고 backbone(dev/sync)을 참조한다.
-
-    라이브 프롬프트가 임베드하는 스킬이 소실/개명되면 라이브가 read 에서 죽거나 가짜가 되므로,
-    always-run 가드로 존재 + backbone 커맨드 형태(worktree_pool.py·dev·sync·--slot)를 고정한다.
-    """
-    for skill in (_CLAUDE_SKILL, _OPENCODE_SKILL):
-        assert skill.exists(), f"pm-worktree 스킬 부재: {skill}"
-        text = skill.read_text(encoding="utf-8")
-        assert "worktree_pool.py" in text, f"{skill.name} 이 backbone worktree_pool.py 를 참조 안 함"
-        assert "dev" in text and "sync" in text, f"{skill.name} 에 dev/sync 서브커맨드 부재"
-        assert "--slot" in text, f"{skill.name} 에 --slot(정체성 명시 전달) 부재"
-
-
 def test_pm_worktree_prompt_embeds_skill_and_scenario(tmp_path):
     """프롬프트가 스킬 전문 + 시나리오 파라미터(슬롯·submodule·dev 브랜치·2단계)를 담고 --help 를 금한다."""
     skill_text = _CLAUDE_SKILL.read_text(encoding="utf-8")

@@ -1,13 +1,13 @@
 ---
 name: pm-worktree
-description: "worktree/submodule 운영중 관리 — submodule 을 dev 브랜치로 지정(pool selective resync 로부터 보호)·drift 난 detached submodule 을 pin 으로 수동 재동기·슬롯 git 구성 조회(status·단일/일괄·submodule pin/drift·dirty)·슬롯 부모 브랜치 rebase(단일/일괄·선-검사·충돌 그대로+loud·슬롯 대여 기록 원자 갱신·자동 rebase 없음)·readonly 공유 슬롯 갱신(refresh)·슬롯 lease git 상태 기록 명시 재동기(record — 0단계 diverged 정당 판단 시)·기존 브랜치 전환 + 상태 다시 기록 원자(switch). backbone CLI .project_manager/tools/worktree_pool.py (dev/sync/status/rebase/refresh/record/switch) thin wrapper. Triggers: 'submodule dev 지정', 'submodule 작업 중 선언', 'worktree submodule drift 재동기', 'worktree 브랜치 관리', 'worktree status', '슬롯 rebase', 'worktree rebase', '슬롯 부모 변경', 'readonly 슬롯 갱신', 'refresh', '슬롯 재동기', 'record', '슬롯 브랜치 전환', 'worktree switch', 'switch', 'main-참조 해소', 'pm-worktree'."
+description: "worktree/submodule 운영중 관리 — submodule 을 dev 브랜치로 지정(pool selective resync 로부터 보호)·drift 난 detached submodule 을 pin 으로 수동 재동기·슬롯 git 구성 조회(status·단일/일괄·submodule pin/drift·dirty)·슬롯 부모 브랜치 rebase(단일/일괄·선-검사·충돌 그대로+loud·슬롯 대여 기록 원자 갱신·자동 rebase 없음)·readonly 공유 슬롯 갱신(refresh)·슬롯 lease git 상태 기록 명시 재동기(record — 0단계 diverged 정당 판단 시)·기존 브랜치 전환 + 상태 다시 기록 원자(switch). backbone CLI pm worktree (dev/sync/status/rebase/refresh/record/switch) thin wrapper. Triggers: 'submodule dev 지정', 'submodule 작업 중 선언', 'worktree submodule drift 재동기', 'worktree 브랜치 관리', 'worktree status', '슬롯 rebase', 'worktree rebase', '슬롯 부모 변경', 'readonly 슬롯 갱신', 'refresh', '슬롯 재동기', 'record', '슬롯 브랜치 전환', 'worktree switch', 'switch', 'main-참조 해소', 'pm-worktree'."
 audience: pm-internal
 ---
 
 # /pm-worktree — worktree/submodule 운영중 관리
 
 슬롯의 worktree/submodule 운영중 관리용 **pm-internal** 스킬. backbone =
-`.project_manager/tools/worktree_pool.py`(`dev`/`sync`/`status`/`rebase`/`refresh`/`record`/`switch`);
+`pm worktree`(`dev`/`sync`/`status`/`rebase`/`refresh`/`record`/`switch`);
 비즈니스 로직 없는 thin wrapper다.
 
 환경별 명령 문법은 부트스트랩의 "현재 환경" 표시에 맞춰 [Windows 안내](../references/environment-windows.md) 또는 [Linux/macOS 안내](../references/environment-posix.md)를 참조한다.
@@ -54,27 +54,27 @@ audience: pm-internal
 
 ```bash
 # submodule 을 dev 브랜치로 지정 → 이후 selective resync 가 skip (dev 작업 보호)
-python3 .project_manager/tools/worktree_pool.py dev <submodule_path> <branch> --repo <repo> --slot <N>
+pm worktree dev <submodule_path> <branch> --repo <repo> --slot <N>
 
 # 현재 슬롯 submodule 수동 재동기 (detached=pin 재동기·on-branch=skip·dirty=skip+경고)
-python3 .project_manager/tools/worktree_pool.py sync --repo <repo> --slot <N>
+pm worktree sync --repo <repo> --slot <N>
 
 # 슬롯 git 구성 조회 (role·branch·head·부모·자식·stash·submodule pin/drift·dirty·단일/일괄)
-python3 .project_manager/tools/worktree_pool.py status [<slot>]              # 단일(무인자=내 task 전 슬롯)
-python3 .project_manager/tools/worktree_pool.py status --task <task>          # 그 task 보유 전 슬롯 일괄
+pm worktree status [<slot>]              # 단일(무인자=내 task 전 슬롯)
+pm worktree status --task <task>          # 그 task 보유 전 슬롯 일괄
 
 # 슬롯 부모 브랜치 rebase (선-검사·충돌 그대로+loud·성공 시 슬롯 대여 기록 원자 갱신·자동 rebase 없음)
-python3 .project_manager/tools/worktree_pool.py rebase <slot> [--onto <branch>]        # 단일
-python3 .project_manager/tools/worktree_pool.py rebase --task <task> [--onto <branch>]  # 일괄(그 task 전 슬롯)
+pm worktree rebase <slot> [--onto <branch>]        # 단일
+pm worktree rebase --task <task> [--onto <branch>]  # 일괄(그 task 전 슬롯)
 
 # readonly 공유 슬롯 갱신 (fetch → detached HEAD 이동 + submodule 재동기·dirty=거부+loud)
-python3 .project_manager/tools/worktree_pool.py refresh <slot> [--onto <branch>]
+pm worktree refresh <slot> [--onto <branch>]
 
 # 슬롯 도착 상태 기록(lease.git) 명시 재동기 (live 로 재기록·0단계 diverged 정당 판단 시)
-python3 .project_manager/tools/worktree_pool.py record <slot>
+pm worktree record <slot>
 
 # 기존 브랜치 전환 + 대여 기록의 브랜치·HEAD 다시 적기 (원자·보호브랜치 거부·새 브랜치는 pm-config task branch)
-python3 .project_manager/tools/worktree_pool.py switch <slot> <branch>
+pm worktree switch <slot> <branch>
 ```
 
 - `<submodule_path>` = 슬롯 worktree 상대 경로(=`git submodule status` 표기, 예 `vendor/sub`).

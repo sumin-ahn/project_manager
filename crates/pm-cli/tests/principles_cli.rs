@@ -71,6 +71,16 @@ fn judge_recall_shell_match_records_seen_and_dedups() {
     assert_eq!(keys(&judge(&h, "shell", "git push --force-with-lease", "ses-2")), keys(&first));
 }
 
+/// 출하 레지스트리의 shell 태그는 `pm` 실행 파일 꼴(`pm board new X`)을 잡고, 옛 Python 도구 꼴은 잡지 않는다(6장).
+#[test]
+fn judge_recall_shell_tags_follow_the_pm_program() {
+    let h = principles_home("pr-pm-tag");
+    let program = judge(&h, "shell", "pm board new X", "ses-t1");
+    assert!(count(&program) >= 1, "{program:?}");
+    let python_tool = judge(&h, "shell", "python3 .project_manager/tools/board.py new X", "ses-t2");
+    assert_eq!(count(&python_tool), 0, "{python_tool:?}");
+}
+
 /// edit·delegate 일치도 키를 기록에 합친다(앞 키를 지우지 않는다).
 #[test]
 fn judge_recall_edit_and_delegate_merge_into_seen() {

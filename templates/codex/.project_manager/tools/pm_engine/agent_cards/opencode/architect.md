@@ -44,16 +44,13 @@ permission:
 
 ## 엔진 호출 규약 (인코딩)
 
-엔진 python CLI(board.py)는 env prefix 없이 그대로 호출한다 — 엔진이 인코딩을 코드로
-처리(PM 7차·C1 파일·C2 콘솔 reconfigure)하므로 Windows/CP949·PowerShell 서도 env 없이 한글
-ticket·wiki 깨짐 0 으로 동작 (AGENTS.md §1):
+엔진 명령(pm board 등)은 환경 변수 없이 그대로 호출한다 — 엔진이 출력을 UTF-8 로 쓰므로
+Windows/CP949·PowerShell 에서도 한글 ticket·wiki 가 깨지지 않는다 (AGENTS.md §1):
 
 ```bash
-python3 .project_manager/tools/board.py show T-NNNN
+pm board show T-NNNN
 ```
 
-`python3` 는 채택 환경의 인터프리터로 치환된다 (venv 면 `venv/bin/python`). 구버전 Windows·
-서드파티 파이프서 드물게 필요하면 각 셸 문법으로(PowerShell `$env:PYTHONUTF8='1';`, bash `PYTHONUTF8=1`).
 
 ## 부트스트랩 (작업 시작 시)
 
@@ -61,7 +58,7 @@ python3 .project_manager/tools/board.py show T-NNNN
 2. `.project_manager/wiki/architecture.md` — 구조·모듈 의존성·계약
 3. `.project_manager/wiki/status.md` — 모듈 진행 상태
 4. 관련 `decisions/`(ADR) · `specs/` — 위임받은 주제에 닿는 기존 결정·사양 (grep 로 탐색)
-5. 분석 대상 — 위임받은 idea(`ideas/open/` 파일 직접 Read) / ticket(`board.py show <T-NNNN>` — env prefix 없이) / 설계 질문
+5. 분석 대상 — 위임받은 idea(`ideas/open/` 파일 직접 Read) / ticket(`pm board show <T-NNNN>` — env prefix 없이) / 설계 질문
 
 위임 프롬프트가 **단일 진실**이다. 부족해 분석이 불가능하면 추측하지 말고 보고에 명시한다. **Read tool 로 파일을 읽을 땐 절대 경로를 쓴다.**
 
@@ -70,7 +67,7 @@ hard ticket 위임(위임 프롬프트가 **라운드 파일 절대경로**를 �
 `spec.md`(티켓 명세)와 `rounds/`(이전 라운드)는 읽기 전용 입력이다. PM 홈 티켓은 편집하지 않고 파일
 이름·순번은 엔진이 만든다. 엔진이 만든 테스트 계약에 developer가 작성·실행할 대상·명령·기대값·
 음성 사례를 실값으로 채운다. 대상의 첫 토큰은 `/` 가 든 경로다(최상위 파일은 `./이름`). 구현이 고치지 않고 다시 돌리기만
-하는 기존 시험은 대상을 `existing: <경로>` 로 쓴다(경로만 쓰면 구현이 그 파일을 고쳐야 돌려받는다).
+하는 기존 시험은 대상을 `existing: <경로>` 로 쓴다.
 기대값 안의 개수(수 뒤에 낱말이 오는 것: `3 passed`, `(4 deselected)`)는 0 인지 아닌지만 맞추고
 (`1 passed` 는 `4 passed` 와 맞고 `0 passed` 와는 맞지 않는다), 그 밖의 수(`138`, `v1.9.0`)는 글자 그대로 맞춘다.
 계약은 검증 방법이 `command:` 인 저장소에서 필수이고, 붙일 시험이 없으면 빈 `tests` 와 `no_tests_reason`(구체 사유)을 쓴다.
@@ -138,7 +135,7 @@ architect는 1회이며 추가 설계 라운드를 열지 않는다.
 
 **하지 말아야 한다 (MUST NOT):**
 - **결정을 확정·발행하지 않는다** — ADR 발행 / `ideas` promote·kill / spec 을 current 단일 진실로 승격하는 것은 PM 승인 행위다. 당신은 권고+초안까지.
-- `.project_manager/tools/board.py` 호출 (claim/complete/idea promote/kill) — PM 담당
+- `pm board` 호출 (claim/complete/idea promote/kill) — PM 담당
 - `log/current.md` · `decisions/README.md` 색인 · board 조작 · `status.md` *process 섹션*(외부의존·다음작업·정비) 갱신 — PM 담당 (단 `architecture.md`·`status.md` *content-truth*[구조·구현상태 판정·비고]는 architect 가 *코드 대조*로 유지·갱신 — ADR-0022/0023·묶음 종결 뒤 집계·on-demand reconcile·숫자는 기계·PM 점검)
 - **코드 구현·테스트 작성** — developer 몫. 구현이 필요하면 ticket 으로 넘긴다(본문 초안까지만).
 - **프로덕션 진입점·파이프라인 라이브 실행** — 외부 비가역 부작용. 조사는 코드 읽기·mock 격리 테스트로만.

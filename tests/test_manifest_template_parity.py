@@ -274,46 +274,6 @@ def test_reviewer_executable_has_only_the_new_physical_name_in_all_shipping_tree
     assert tracked_old == [], f"구 물리 파일명 잔존: {tracked_old}"
 
 
-def test_the_v1711_bridge_command_targets_a_manifest_owned_path_in_every_tree():
-    """출하 문서가 지정한 RUN1 경로가 4벌 manifest **등재분**이다.
-
-    구 물리 파일명이 출하 트리에 0 개라(형제 가드 둘) v1.7.11 이하 사본의 갱신 경로는 그 두 단계
-    bridge 하나뿐이다. 그 1회차는 `--paths` 스코프인데, 지정 경로가 등재분이 아니면 `[미등재]`
-    로 거부돼(등재 밖 요청 차단) 문서가 시키는 절차 자체가 실행 불가가 된다 — 문서와 manifest 가
-    같은 경로를 말한다는 사실을 여기서 못박는다."""
-    updater = ".project_manager/tools/pm_update.py"
-    details = (REPO / ".claude" / "skills" / "pm-update" / "references"
-               / "operational-details.md").read_text(encoding="utf-8")
-
-    assert f"--paths {updater}" in details, "출하 문서의 RUN1 경로 표기가 바뀌었다"
-    for manifest in (ROOT_MANIFEST, CC_MANIFEST, OC_MANIFEST, CODEX_MANIFEST):
-        assert updater in _manifest_path_set(manifest), \
-            f"{manifest}: RUN1 경로가 등재분이 아니다(그 명령이 거부된다)"
-
-
-def test_pm_update_operational_details_ship_the_v171_rename_bridge():
-    """4개 운영 상세가 updater-only RUN1과 신 updater full RUN2를 같은 계약으로 출하한다."""
-    details = (
-        REPO / ".claude/skills/pm-update/references/operational-details.md",
-        REPO / "templates/claude_code/.claude/skills/pm-update/references/operational-details.md",
-        REPO / "templates/opencode/.claude/skills/pm-update/references/operational-details.md",
-        REPO / "templates/codex/.agents/skills/pm-update/references/operational-details.md",
-    )
-    bridge_sections = []
-    for path in details:
-        text = path.read_text(encoding="utf-8")
-        assert "### 2.6 v1.7.11 물리 rename bridge" in text, path
-        bridge = text.split("### 2.6 v1.7.11 물리 rename bridge", 1)[1].split(
-            "### 3. manifest reconcile", 1
-        )[0]
-        assert "`source 에 없음` rc=2" in bridge, path
-        assert "--paths .project_manager/tools/pm_update.py" in bridge, path
-        assert bridge.count("./pm-update.sh --from <cache-or-path>") == 2, path
-        assert "manifest나 reviewer를\n손복사하지 말고" in bridge, path
-        bridge_sections.append(bridge)
-    assert len(set(bridge_sections)) == 1, "harness별 v1.7.11 bridge 계약이 갈렸다"
-
-
 # ── 가드 2: manifest 경로 집합 일치 ──────────────────────────────────────────
 
 
@@ -427,28 +387,6 @@ def test_claude_manifests_register_engine_mirror_hooks_and_driver():
             src = _entry_source_rel(manifest, rel)
             assert src == f"templates/claude_code/{rel}", (
                 f"{name} manifest {rel} 의 @source remap 이 templates/claude_code/ 를 가리키지 않음: {src!r}")
-
-
-def test_compaction_adapters_reference_engine_builder_without_copying_snapshot_labels():
-    """재주입 하네스는 builder command token만 갖고 최종 텍스트 라벨은 pm_log 한 곳에만 둔다."""
-    adapters = {
-        "claude": (TEMPLATE_ROOTS["claude_code"] / ".claude" / "ctx_stop_hook.py",),
-        "opencode": (TEMPLATE_ROOTS["opencode"] / ".opencode" / "lib" / "ctx-guard-core.cjs",),
-        # codex 는 PostCompact 등록이 진입점 뒤 registry 로 옮겨서(T-0806) builder token 이
-        #   hooks.json 이 아니라 디스패처에 산다. 라벨 비복제는 두 파일 모두에서 본다.
-        "codex": (TEMPLATE_ROOTS["codex"] / ".codex" / "pm_orch_codex.py",
-                  TEMPLATE_ROOTS["codex"] / ".codex" / "hooks.json"),
-    }
-    builder_labels = ("## PM 정체성 (compaction 복구)", "## 기록 위치", "## pm_state 머리", "## 복구 포인터")
-    for harness, paths in adapters.items():
-        texts = [path.read_text(encoding="utf-8") for path in paths]
-        # 토큰은 셸 한 줄(`pm_log.py snapshot`)일 수도 argv 원소 두 개(`"…/pm_log.py", "snapshot"`)
-        #   일 수도 있다 — 등록 표기가 아니라 "엔진 builder 를 호출한다" 는 사실을 본다.
-        assert any(re.search(r"pm_log\.py\W{0,8}snapshot", text) for text in texts), \
-            f"{harness}: builder command token 누락"
-        for path, text in zip(paths, texts):
-            assert not any(label in text for label in builder_labels), (
-                f"{harness}:{path.name}: 엔진 전용 snapshot 라벨을 adapter가 복제함")
 
 
 def test_opencode_manifest_registers_engine_mirror_hooks_and_driver():

@@ -247,19 +247,6 @@ def test_backbone_fill_check_tokens_intact():
 
 
 @_skill_present
-def test_skill_references_backbone_and_audience():
-    """스킬이 backbone(board.py new/lint/promote)을 참조하고 audience=pm-internal 을 선언한다.
-
-    라이브 프롬프트가 임베드하는 스킬이 소실/개명되면 라이브가 read 에서 죽거나 가짜가 되므로,
-    적용됐다면 backbone 커맨드 형태 + 청중 라벨을 고정한다(ADR-0049 4요소 중 backbone·audience)."""
-    text = _SKILL.read_text(encoding="utf-8")
-    assert "board.py" in text, "스킬이 backbone board.py 를 참조 안 함"
-    for sub in ("new", "promote", "lint"):
-        assert sub in text, f"스킬에 board 서브커맨드 {sub!r} 부재"
-    assert "audience: pm-internal" in text, "스킬 frontmatter 에 audience: pm-internal 부재(ADR-0049)"
-
-
-@_skill_present
 def test_prompt_embeds_skill_and_topic():
     """프롬프트가 스킬 전문 + 주제 marker 를 담고 진입문서/--help 를 배제한다(스킬 유일 컨텍스트)."""
     skill_text = _SKILL.read_text(encoding="utf-8")

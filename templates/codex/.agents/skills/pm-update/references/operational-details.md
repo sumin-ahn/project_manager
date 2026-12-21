@@ -4,10 +4,10 @@
 
 ### 2.5 변경점 미리보기 (sync 전)
 
-baseline(local.conf `upstream.rev`)과 cache/경로 HEAD 사이 commit 수 및 받을 엔진파일을 read-only(`git log`/`diff`, fetch 0)로 본다.
+받을 곳(판 고정의 받는 곳 또는 개발 checkout)과 지금 홈 사이의 받을 엔진파일을 읽기만 하는 미리보기로 본다.
 
 ```bash
-./pm-update.sh --changes --from <cache-or-path>   # commit 수 + 4버킷 분리
+./pm-update.sh --changes   # 4버킷 분리
 ```
 
 출력 4버킷 (분류 기준은 실 sync의 계획 manifest와 같다 — 추가 하네스 절 행 합류 포함):
@@ -26,21 +26,6 @@ baseline(local.conf `upstream.rev`)과 cache/경로 HEAD 사이 commit 수 및 �
 - **변경 > 0**: "엔진 영향(이번 동기가 받는 것)" 목록을 PM에게 보고한 뒤 reconcile → sync.
 - baseline 미기록(첫 동기·구 import): "다음 sync 후 추적" 안내가 정상이며 그대로 진행.
 
-### 2.6 v1.7.11 물리 rename bridge
-
-v1.7.11 updater가 설치된 채택자는 source에서 사라진 구 reviewer 경로를 아직 일반 소유행으로
-읽으므로 첫 full sync가 `source 에 없음` rc=2로 멈추는 것이 정상이다. manifest나 reviewer를
-손복사하지 말고, 구 updater가 이미 소유하는 updater 파일 하나만 먼저 self-delivery한다.
-
-```bash
-./pm-update.sh --from <cache-or-path> --paths .project_manager/tools/pm_update.py
-./pm-update.sh --from <cache-or-path>
-```
-
-두 번째 명령은 설치된 신 updater의 full sync다. 이 한 번이 신 manifest와 replacement를 적용한 뒤
-구 경로를 backup/퇴역하고 baseline을 일치시킨다. 이 scoped `--paths`는 v1.7.11 물리 rename만의
-bridge이며, 이후 업데이트를 받아 반영하는 정상 단위는 항상 full sync다.
-
 ### 3. manifest reconcile (pm_update 전·PM 주도·사용자 개입 0)
 
 **기본 경로 = 선-cp 없이 4단계 sync 만 실행한다.** `@source` self-prop 채택자(현행 import 전원)는 엔진이 manifest 신 항목 도달을 스스로 처리한다 — 등재 행이 지워진 채택자도 sync 1회가 행 복구 + 파일 전파 + 추가 하네스 구획 재생성을 함께 수행한다(실측으로 확인해 기록).
@@ -48,7 +33,7 @@ bridge이며, 이후 업데이트를 받아 반영하는 정상 단위는 항상
 수동 cp 는 self-prop 이 없는 옛 버전 manifest 구성에서만 쓴다:
 
 ```bash
-cp <cache-or-path>/templates/<harness>/.project_manager/engine.manifest .project_manager/engine.manifest
+cp <checkout>/templates/<harness>/.project_manager/engine.manifest .project_manager/engine.manifest
 ```
 
 - ⚠️ **루트 manifest가 아니라 `templates/<harness>/` manifest**(`<harness>`=이 채택자의 claude_code | opencode)를 쓴다. 루트는 claude-scoped라 opencode 채택자를 clobber한다.
@@ -57,7 +42,7 @@ cp <cache-or-path>/templates/<harness>/.project_manager/engine.manifest .project
 ### 5. drift 드러내기
 
 ```bash
-python3 .project_manager/tools/board.py lint
+pm board lint
 ```
 
 `adapter-drift` advisory가 남으면 PM에게 보고하고 수기 검토를 안내한다(never-block). 이는 baseline↔관찰 rev 불일치로 manifest 제외 facade·진입문서 등이 낡았을 수 있음을 뜻한다. lint는 git을 하지 않아 어느 rev가 앞섰는지 판정하지 않는다. 자동전파는 customization을 clobber할 수 있어 금지하며, 실제 선후·변경분은 `--changes`로 본다.

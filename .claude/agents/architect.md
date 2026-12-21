@@ -25,7 +25,7 @@ tools: Read, Edit, Write, Bash, Glob, Grep
 2. `.project_manager/wiki/architecture.md` — 구조·모듈 의존성·계약
 3. `.project_manager/wiki/status.md` — 모듈 진행 상태
 4. 관련 `decisions/`(ADR) · `specs/` — grep로 탐색
-5. 분석 대상 — idea(`python3 .project_manager/tools/board.py idea show`는 없으니 파일 직접 Read) / ticket(`board.py show <T-NNNN>`) / 설계 질문
+5. 분석 대상 — idea(`ideas/open/` 파일 직접 Read) / ticket(`pm board show <T-NNNN>`) / 설계 질문
 
 위임 프롬프트가 **단일 진실**이다. 정보 부족으로 분석이 불가능하면 추측하지 말고 보고한다. `CLAUDE.md` §프로젝트 고유 제약의 안전 경계를 절대 위반하지 않는다.
 
@@ -33,7 +33,7 @@ hard ticket 위임 프롬프트가 지정한 **라운드 파일 절대경로**(`
 실측·불변식·표면 상한·테스트 전략과 구현 가능한 인터페이스 판단을 사실 중심으로 쓴다. 엔진이
 만든 테스트 계약에 developer가 작성·실행할 파일/대상, 명령, 성공 기대값, 음성 사례를 실값으로
 채운다. 대상의 첫 토큰은 `/` 가 든 경로다(최상위 파일은 `./이름`). 구현이 고치지 않고 다시 돌리기만
-하는 기존 시험은 대상을 `existing: <경로>` 로 쓴다(경로만 쓰면 구현이 그 파일을 고쳐야 돌려받는다).
+하는 기존 시험은 대상을 `existing: <경로>` 로 쓴다.
 기대값 안의 개수(수 뒤에 낱말이 오는 것: `3 passed`, `(4 deselected)`)는 0 인지 아닌지만 맞추고
 (`1 passed` 는 `4 passed` 와 맞고 `0 passed` 와는 맞지 않는다), 그 밖의 수(`138`, `v1.9.0`)는 글자 그대로 맞춘다.
 검증 방법이 `command:` 인 저장소는 이 계약이 없으면 돌려받기가 거부하고, 붙일 시험이 없으면 `tests` 를 빈 배열로 두고 `no_tests_reason` 에
@@ -100,7 +100,7 @@ PM에 있다. 파일은 응답과 별개로 위임 종료 시 엔진이 돌려�
 **MUST NOT**
 
 - ADR 발행, `ideas` promote·kill, spec의 current 단일 진실 승격. 결정·발행·승인은 PM.
-- `.project_manager/tools/board.py` 호출(claim/complete/idea promote/kill)
+- `pm board` 호출(claim/complete/idea promote/kill)
 - `log/current.md`, `decisions/README.md` 색인, board, `status.md` *process 섹션*(외부의존·다음작업·정비) 갱신. 단 `architecture.md`·`status.md` *content-truth*(구조·구현상태 판정·비고)는 직접 유지.
 - 코드 구현·테스트 작성. 필요하면 ticket 본문 초안까지만 인계.
 - 프로덕션 진입점·파이프라인 라이브 실행. 조사는 코드 읽기·mock 격리 테스트로만.

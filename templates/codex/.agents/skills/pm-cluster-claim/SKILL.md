@@ -18,28 +18,28 @@ audience: pm-internal
 ```bash
 # 1. 묶음 선언 → 승격 (이번 묶음의 운영 단위 · 통합 브랜치·설계 문서 연결 · 코드 트리는 명시 필수)
 #    <ticket-group> 은 새로 짓는 묶음 이름(영숫자와 . _ -, 예: login-fix). 티켓 ID 모양(T-NNNN)은 발행이 만든 크기 1 묶음 기록(C-T-NNNN)의 자리라 거부된다.
-python3 .project_manager/tools/board.py cluster new <ticket-group> --tickets <T-NNNN,T-NNNN> --spike <설계 문서 경로> --task <task>
+pm board cluster new <ticket-group> --tickets <T-NNNN,T-NNNN> --spike <설계 문서 경로> --task <task>
 #    승격 (멤버마다 · draft 를 claim 할 수 있는 open/ 으로 옮긴다 · 공유 board(board-git)면 본문과 묶음 연결을 다시 검사해 어긋나면 rc 1 · 이미 open 이면 그 검사를 통과할 때 이동 없이 rc 0)
-python3 .project_manager/tools/board.py promote T-NNNN
+pm board promote T-NNNN
 #    리뷰 없이 종결할 티켓만 (선택 · 멤버마다)
-python3 .project_manager/tools/board.py tier T-NNNN pm-direct
-python3 .project_manager/tools/board.py cluster show <ticket-group>   # 선언값 + 멤버 현재 status
+pm board tier T-NNNN pm-direct
+pm board cluster show <ticket-group>   # 선언값 + 멤버 현재 status
 
 # 2. ticket 본문 dump (멤버마다)
-python3 .project_manager/tools/board.py show T-NNNN
+pm board show T-NNNN
 
 # 3. lint (의존성 일관성 · 차단 항목만 rc 1)
-python3 .project_manager/tools/board.py lint --blocking
+pm board lint --blocking
 
 # 4. PM 검증 (아래 체크리스트 · 멤버마다)
 
 # 5. 통과 시 claim (멤버마다)
 # task 세션(부트스트랩 --task)의 claim. 귀속은 task 이고, task 의 폴더가 1개면 --repo/--slot 을 생략한다
-python3 .project_manager/tools/board.py claim T-NNNN --task <task> --repo <repo> --slot <N>
+pm board claim T-NNNN --task <task> --repo <repo> --slot <N>
 
 # 6. 작업 폴더를 묶음 브랜치로 전환: 코드 변경이 없어도 실행한다(종결이 이 브랜치를 든 폴더를 찾는다)
 #    같은 저장소의 폴더 1개면 그 폴더, 2개면 cluster new 에 지목하지 않은 폴더 · <slot> 은 work/<repo>_<N>
-python3 .project_manager/tools/worktree_pool.py switch <slot> task/<ticket-group>
+pm worktree switch <slot> task/<ticket-group>
 #    파일은 이 전환 뒤 그 폴더에서 고친다(전환 전에 고치면 switch 가 거부하고, 전환 전에 커밋한 변경은 묶음 브랜치에 없어 종결이 머지하지 않는다)
 ```
 

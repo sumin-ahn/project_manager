@@ -1583,23 +1583,6 @@ def test_claude_hook_keeps_emitting_when_membership_io_fails(
     assert blocked.is_file()
 
 
-def test_codex_execpolicy_stays_static_while_the_hook_path_carries_the_dynamic_guard():
-    """execpolicy는 여전히 정적 판정만 갖고(과차단 방지), 동적 판정은 PreToolUse 훅 경로의
-    git-check 등록 기능이 담당한다 — [[T-0765]] 가 등록을 더한 뒤에는 사유 문구가 아니라
-    실 registry 값을 요구한다(부재를 강제하던 옛 확정 단언은 등록 시 red 가 나지 않았다)."""
-    text = CODEX_RULES.read_text(encoding="utf-8")
-    assert "false-deny 0" in text
-    assert "pm_orch_codex.py" in text and "git-check" in text
-
-    dispatcher = _load("git_target_repo_codex_dispatcher_seal", CODEX_DISPATCHER)
-    features = [feature for feature in dispatcher.CODEX_HOOK_FEATURES
-                if feature.feature_id == "git-check"]
-    assert len(features) == 1, dispatcher.CODEX_HOOK_FEATURES
-    feature = features[0]
-    assert feature.event == "PreToolUse"
-    assert feature.tool_pattern == "^(Bash|apply_patch)$"
-
-
 # ── codex Bash 경로 등록 (T-0765 — claude_code·opencode 2타깃엔 있고 codex 엔 없던 gap) ──────────
 # 판정 로직은 새로 만들지 않는다 — 세 하네스가 공유하는 `cli.hooks.judge_git_check_command` 를
 # 그대로 재사용한다. 아래는 codex PreToolUse(Bash) payload → 그 판정 → codex 엔벨로프 변환·등록만

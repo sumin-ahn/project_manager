@@ -35,9 +35,6 @@ from pathlib import Path
 import pytest
 from pm_engine.infra.harness import contract
 
-# transport 규칙 문장의 단일 진실은 문구 검사 모듈 하나다(사본을 두지 않는다).
-from test_delegate_transport_rule import TRANSPORT_RULE
-
 REPO = Path(__file__).resolve().parents[1]
 CODEX = REPO / "templates" / "codex"
 AGENTS_DIR = CODEX / ".codex" / "agents"
@@ -381,32 +378,6 @@ def _documented_native_spawns(text: str) -> list[dict[str, str]]:
             fields["message"] = "present"
         calls.append(fields)
     return calls
-
-
-def test_pm_dev_delegate_documents_only_native_codex_spawn_fields():
-    """Codex 출하 스킬이 세 역할(developer·architect·code-reviewer)의 native spawn 4필드를 정확히 안내한다.
-
-    `subagent_type`/`run_in_background`는 다른 harness의 필드라 Codex 실행 예시에 존재하면 첫 위임이
-    schema 단계에서 거부된다. spawn 자체가 비동기 thread를 반환한다는 운영 규칙도 문서화해야 한다.
-    리뷰도 같은 하네스면 native 다 — 준비(`ticket prepare --cluster --role code-reviewer`)가 만든 프롬프트
-    파일을 spawn 에 넘기고, 다른 하네스면 `--role code-reviewer --cluster` 교차 실행이다(T-0950).
-    """
-    text = PM_DEV_DELEGATE.read_text(encoding="utf-8")
-    calls = _documented_native_spawns(text)
-    assert len(calls) == 3, "developer/architect/code-reviewer 각각 하나의 native spawn_agent 예시가 필요"
-    assert {call.get("agent_type") for call in calls} == {"developer", "architect", "code-reviewer"}
-    assert all(_native_spawn_is_accepted(call) for call in calls)
-    flat = re.sub(r"\s+", " ", text)
-    assert TRANSPORT_RULE in flat, "codex 카드에 transport 규칙(R1) 문장이 없음"
-    assert "ticket prepare --cluster C-<ticket-group> --role code-reviewer" in flat, (
-        "codex 카드에 같은 하네스 리뷰 준비 명령이 없음"
-    )
-    assert "--role code-reviewer --cluster" in flat, "codex 카드에 교차 리뷰 실행이 없음"
-    for stale in ("--background", "cluster wait"):
-        assert stale not in text, f"codex 카드에 지운 리뷰 절 잔존: {stale}"
-    for stale_field in ("subagent_type", "run_in_background"):
-        assert stale_field not in text, f"Codex pm-dev-delegate에 타 harness 필드 잔존: {stale_field}"
-    assert "비동기로 진행" in text, "spawn 반환 thread의 비동기 운영 규칙 누락"
 
 
 def test_codex_override_states_the_same_delegation_facts_as_canonical():

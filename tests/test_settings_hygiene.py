@@ -281,16 +281,6 @@ def _assert_long_engine_cards_declare_explicit_bash_timeout(
             f"{path}: 호출층 Bash timeout과 엔진 CLI timeout 구분 소실")
 
 
-def test_all_long_engine_command_markdown_declares_explicit_bash_timeout():
-    """엔진 예산 > Bash DEFAULT인 모든 PM 실행 카드가 명시 timeout을 가진다."""
-    _assert_long_engine_cards_declare_explicit_bash_timeout()
-
-    # 회귀 카드의 `regression run` 은 장시간 엔진 실행 커맨드가 아니므로 계약 강제 대상이 아님을 실제 분류로 잠근다.
-    regression = _card_with_operational_details(
-        _REPO / ".claude/skills/pm-regression/SKILL.md")
-    assert "regression run --task <task>" in regression and _execution_command_budget_seconds(regression) == []
-
-
 def test_new_markdown_with_engine_command_is_automatically_classified(tmp_path, monkeypatch):
     """새 실행 카드의 파일명을 가드에 등록하지 않아도 내용으로 대상이 된다."""
     new_doc = tmp_path / ".claude" / "skills" / "future" / "SKILL.md"

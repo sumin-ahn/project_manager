@@ -3,8 +3,8 @@ id: T-NNNN
 title: <한 줄 제목>
 status: open                 # open | claimed | blocked | done — 디렉토리와 일치해야 함
 created: YYYY-MM-DD
-created_by:                  # 생성 식별자 (board.py new 시 자동 — 슬롯 `<pm>` 또는 multi-user 시 `<user>/<pm-slot>`)
-claimed_by:                  # 작업자 식별자 (board.py claim 시 자동 — 슬롯 `<pm>` 또는 multi-user 시 `<user>/<pm-slot>`)
+created_by:                  # 생성 식별자 (pm board new 시 자동 — 슬롯 `<pm>` 또는 multi-user 시 `<user>/<pm-slot>`)
+claimed_by:                  # 작업자 식별자 (pm board claim 시 자동 — 슬롯 `<pm>` 또는 multi-user 시 `<user>/<pm-slot>`)
 claimed_at:
 completed_at:
 depends_on: []               # 선행 티켓 ID 들. 모두 done 되어야 claim 가능
@@ -13,12 +13,12 @@ touches:                     # 건드릴 파일·디렉토리 (다른 세션과 
   - path/to/file
 estimate: small              # small | medium | large
 design: n/a                  # required | done | n/a — 설계 단계 상태.
-                             # 발행 기본: estimate=large → required, 그 외 n/a (board.py new --design 로 override).
+                             # 발행 기본: estimate=large → required, 그 외 n/a (pm board new --design 로 override).
                              # required 면 아래 `## 설계` 절을 채우고 설계 검토를 마친 뒤 done 으로 승격해야 claim 된다.
                              # 면제 값은 없다 — 설계가 몇 줄이면 몇 줄로 쓰고 done 으로 올린다.
-cluster:                     # C-<ticket-group> — 이 ticket 이 속한 운영 단위(묶음). board.py new 가 자동으로 채운다:
+cluster:                     # C-<ticket-group> — 이 ticket 이 속한 운영 단위(묶음). pm board new 가 자동으로 채운다:
                              # 활성 묶음이 하나면 거기에 귀속, 없으면 `C-<티켓 ID>` 크기 1 묶음을 함께 만든다.
-                             # 비어 있으면 크기 1 묶음으로 읽는다(옛 버전 ticket 은 영향 없음 · board.py cluster show 로 조회).
+                             # 비어 있으면 크기 1 묶음으로 읽는다(옛 버전 ticket 은 영향 없음 · pm board cluster show 로 조회).
 tags: []                     # phase-1, infra 등 분류
 ---
 

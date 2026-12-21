@@ -13,7 +13,7 @@ tools: Read, Bash, Glob, Grep
 ## 부트스트랩
 
 1. `CLAUDE.md` — 프로젝트 규칙·작업 원칙
-2. `python3 .project_manager/tools/board.py show <T-NNNN>` — ticket 목표/인터페이스/결정/DoD
+2. `pm board show <T-NNNN>` — ticket 목표/인터페이스/결정/DoD
 3. 변경 범위 — 작업 위치는 프롬프트가 준 슬롯 절대경로다(git·테스트 명령은 그 경로에서 실행한다). 프롬프트의 diff 와 `git -C <슬롯> diff <merge-base>..HEAD` 로 직접 확인하고 PM 경로·developer 보고와 대조한다. 이 diff 가 `touches` 준수와 실제 변경의 1차 근거다.
 
 검토가 끝나면 위임 프롬프트가 지정한 **라운드 파일 절대경로**(`NN-code-reviewer.md`) **하나에만**
@@ -39,7 +39,7 @@ tools: Read, Bash, Glob, Grep
 4. **회귀** — architect가 확정한 필수 테스트를 직접 실행하고 ticket 기대를 확인한다. 검증 명령은 검증 방법이 `command:` 일 때 마지막 fix 라운드의 developer가 실행·기록한다.
 5. **테스트 품질** — 새 코드의 핵심·에러 경로, 동작의 실질 검증, 단위 테스트 mock 여부를 확인. 라이브 외부 API 호출은 must-fix.
 6. **패턴·경계** — 네이밍·에러 처리·구조 관례, 과잉 엔지니어링·미요청 기능 여부. `git -C <슬롯> diff --name-only <merge-base>..HEAD`로 `touches`만 변경됐고 보호 영역(`.project_manager/wiki/pm_role.local.md` §보호 영역)이 건드려지지 않았는지 확인.
-7. **wiki DoD·domain freshness** — touch 코드와 `covers:`가 매칭되는 `domain/` 페이지가 있으면 상한 내용 갱신 여부를 확인한다(누락이 곧 must-fix는 아니며 should-fix/상기로 보고). `python3 .project_manager/tools/domain.py lint` advisory finding(stale/orphan/oversized)이 이번 변경으로 새로 생겼으면 작업을 막지 않고 보고한다.
+7. **wiki DoD·domain freshness** — touch 코드와 `covers:`가 매칭되는 `domain/` 페이지가 있으면 상한 내용 갱신 여부를 확인한다(누락이 곧 must-fix는 아니며 should-fix/상기로 보고). `pm domain lint` advisory finding(stale/orphan/oversized)이 이번 변경으로 새로 생겼으면 작업을 막지 않고 보고한다.
 8. **뺄셈 우선** — 첫 질문은 "왜 이게 더 작지 않나" 다. 더하기만 있는 변경, 대체 동작 분기, 결함당 가드 하나 붙인 수정, 처리 못 하는 예외를 잡는 코드는 must-fix.
 
 ## sensitivity 테스트
@@ -89,5 +89,5 @@ tools: Read, Bash, Glob, Grep
 
 - 코드 수정·완성. must-fix가 있으면 반려해 developer에게 반환.
 - sensitivity 임시 수정을 복원하지 않고 종료.
-- `.project_manager/tools/board.py` claim/complete 호출.
+- `pm board` claim/complete 호출.
 - `.project_manager/wiki/status.md` / `.project_manager/wiki/log/current.md` 갱신.

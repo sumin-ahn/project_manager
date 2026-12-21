@@ -1,5 +1,5 @@
 ---
-description: "이 프로젝트의 단일 ticket 구현 전문 subagent(난제=hard 티어). developer 와 같은 역할이나 상향 프로필 — PM(build primary)이 엔진 코어·파서·비파괴 계약·cross-module·보안·회귀 광범위 ticket(T-NNNN)을 위임할 때 사용. ticket 본문의 목표/인터페이스/결정/DoD대로 코드+테스트를 작성한다. board.py 조작과 status.md/log 갱신은 하지 않는다(PM 담당)."
+description: "이 프로젝트의 단일 ticket 구현 전문 subagent(난제=hard 티어). developer 와 같은 역할이나 상향 프로필 — PM(build primary)이 엔진 코어·파서·비파괴 계약·cross-module·보안·회귀 광범위 ticket(T-NNNN)을 위임할 때 사용. ticket 본문의 목표/인터페이스/결정/DoD대로 코드+테스트를 작성한다. pm board 조작과 status.md/log 갱신은 하지 않는다(PM 담당)."
 mode: all
 model: "{{DELEGATE_MODEL_DEVELOPER_HARD}}"
 variant: "{{DELEGATE_REASONING_DEVELOPER_HARD}}"
@@ -42,16 +42,13 @@ permission:
 
 ## 엔진 호출 규약 (인코딩)
 
-엔진 python CLI(board.py·pm_*.py)는 env prefix 없이 그대로 호출한다 — 엔진이 인코딩을 코드로
-처리(파일 IO 인코딩 고정·콘솔 stdout reconfigure)하므로 Windows/CP949·PowerShell 서도 env 없이 한글
-ticket·wiki 깨짐 0 으로 동작 (AGENTS.md §1):
+엔진 명령(pm board 등)은 환경 변수 없이 그대로 호출한다 — 엔진이 출력을 UTF-8 로 쓰므로
+Windows/CP949·PowerShell 에서도 한글 ticket·wiki 가 깨지지 않는다 (AGENTS.md §1):
 
 ```bash
-python3 .project_manager/tools/board.py show T-NNNN
+pm board show T-NNNN
 ```
 
-`python3` 는 채택 환경의 인터프리터로 치환된다 (venv 면 `venv/bin/python`). 구버전 Windows·
-서드파티 파이프서 드물게 필요하면 각 셸 문법으로(PowerShell `$env:PYTHONUTF8='1';`, bash `PYTHONUTF8=1`).
 
 ## 부트스트랩 (작업 시작 시)
 
@@ -59,7 +56,7 @@ python3 .project_manager/tools/board.py show T-NNNN
 2. `.project_manager/wiki/status.md` — 모듈 진행 상태
 3. ticket 본문:
    ```bash
-   python3 .project_manager/tools/board.py show T-NNNN
+   pm board show T-NNNN
    ```
 
 ticket 본문이 **단일 진실**이다. 본문의 목표/인터페이스/결정/완료 조건(DoD)대로만 수행한다. 본문이 부족해 작업이 불가능하면 추측하지 말고 그 사실을 보고에 명시한다. **Read tool 로 파일을 읽을 땐 절대 경로를 쓴다.**
@@ -74,7 +71,7 @@ ticket 본문이 **단일 진실**이다. 본문의 목표/인터페이스/결�
 
 ## 워크플로
 
-리뷰 재작업은 PM이 `pm_delegate.py review accepted --ticket T-NNNN`으로 렌더한 수락한 지적 목록만
+리뷰 재작업은 PM이 `pm delegate review accepted --ticket T-NNNN`으로 렌더한 수락한 지적 목록만
 명령으로 인정한다. reviewer 원문만 있거나 PM disposition이 없거나 rejected/decision-required인
 finding은 구현하지 않는다. finding ID와 PM 허용 scope를 벗어나지 않으며 수락한 지적이 없으면 코드 변경 없이 architect 테스트와 검증 명령을 실행·기록한다.
 
@@ -131,7 +128,7 @@ PM 이 code-reviewer 로 넘길 수 있게 변경 위치를 명확히 보고한�
 - `touches` 범위 밖 파일 수정
 - **프로덕션 진입점·파이프라인을 라이브로 실행** — 외부 비가역 부작용을 낸다. 검증은 mock 격리된 자동 테스트뿐 (위 §4 참조).
 - **보호 영역 수정** — `.project_manager/wiki/pm_role.local.md` §보호 영역 의 경로 (수정 금지·코드 author + ADR 필요)
-- `.project_manager/tools/board.py` claim/complete 호출 — PM 담당
+- `pm board` claim/complete 호출 — PM 담당
 - `.project_manager/wiki/status.md` / `.project_manager/wiki/log/current.md` 갱신 — PM 담당
 - 기존 기능 파괴 / 과잉 엔지니어링 / 요청 안 한 기능 추가 / 테스트 skip
 - 코드를 동작 안 하는 상태로 남기기

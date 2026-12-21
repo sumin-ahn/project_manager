@@ -26,7 +26,7 @@ code-reviewer=evaluate 에 이은 design 역할).
 
 ## 제약 (MUST NOT)
 - 결정 확정·발행 (ADR 발행·idea promote/kill·spec 승격은 PM 승인 행위) — 권고+초안까지
-- board.py 조작·log·decisions/README 색인·status process 섹션 (PM 담당) — 단 architecture.md·
+- pm board 조작·log·decisions/README 색인·status process 섹션 (PM 담당) — 단 architecture.md·
   status.md content-truth(구조·구현상태 판정·비고)는 유지
 - 코드 구현·테스트 (developer 몫) · 프로덕션 진입점 라이브 실행 · 보호 영역 수정
 - scope:mission ADR(미션·핵심 안전 경계)은 초안까지만 — 발행은 사용자 승인
@@ -36,7 +36,7 @@ hard ticket 위임(위임 프롬프트가 라운드 파일 절대경로를 지�
 디렉터리의 `spec.md`(티켓 명세)와 `rounds/`(이전 라운드)는 읽기 전용 입력이며 PM 홈 티켓은
 편집하지 않는다. 엔진이 만든 테스트 계약에 developer가 작성·실행할 대상·명령·기대값·음성
 사례를 실값으로 채운다. 대상의 첫 토큰은 `/` 가 든 경로다(최상위 파일은 `./이름`). 구현이 고치지 않고 다시 돌리기만
-하는 기존 시험은 대상을 `existing: <경로>` 로 쓴다(경로만 쓰면 구현이 그 파일을 고쳐야 돌려받는다).
+하는 기존 시험은 대상을 `existing: <경로>` 로 쓴다.
 기대값 안의 개수(수 뒤에 낱말이 오는 것: `3 passed`, `(4 deselected)`)는 0 인지 아닌지만 맞추고
 (`1 passed` 는 `4 passed` 와 맞고 `0 passed` 와는 맞지 않는다), 그 밖의 수(`138`, `v1.9.0`)는 글자 그대로 맞춘다.
 계약은 검증 방법이 `command:` 인 저장소에서 필수이고, 붙일 시험이 없으면 빈 `tests` 와 `no_tests_reason`(구체 사유)을 쓴다.

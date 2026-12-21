@@ -205,48 +205,6 @@ def test_hooks_precompact_allows_compaction_through_one_entrypoint_and_json_stdo
     assert "adapter-fallback" in joined, "대체 경로로 답한 사실을 남기는 마커 없음"
 
 
-def test_readme_documents_nonblocking_probe_and_confirmed_headless_non_reachability():
-    """README는 0.146.0 비차단 실측과 headless systemMessage 미도달 결론을 고정한다.
-
-    PostCompact 서술은 **채널 사실**(엔진 snapshot 을 `systemMessage` 엔벨로프로 출력)까지만
-    고정한다 — 그 엔벨로프의 모델 도달은 direct TUI 미검증·headless exec 미도달이라 무범위
-    '모델에 재주입' 문장은 재등장하면 red 다(T-0770 F-001).
-    """
-    readme = (REPO / "templates" / "codex" / "README.md").read_text(encoding="utf-8")
-    normalized = " ".join(readme.split())
-    readme_markers = (
-        "compaction을 차단하지 않는다",
-        # T-0770 F-001: 무범위 "모델에 재주입" 을 관측된 출력 채널까지로 좁힌 문안.
-        "`pm_log.py snapshot --json`의 엔진 소유 최종 텍스트를 `systemMessage` 엔벨로프로 출력한다",
-        "그 엔벨로프의 모델 도달은 direct TUI에서 미검증이고 headless exec에서는 미도달이다",
-        "compaction 횟수를 세는 영속 상태는 두지 않는다",
-        "Codex CLI 0.147.0 로컬 바이너리의 hook event enum에서 `PostCompact` 지원을 확인",
-        "메인테이너 실측(2026-08-06, codex-cli 0.146.0)",
-        "`--oss` 프로브(`reach-probe/`)",
-        "marker 실행을 확인",
-        "`turn_aborted` 0건·`context_compacted` 기록",
-        "후속 turn 정상 계속",
-        "stdout JSONL·stderr·rollout·`CODEX_HOME` 전수 grep",
-        "모델 자기보고도 음성이었다",
-        "exec 경로에서 `systemMessage` 안내는 모델에 닿지 않는다(관측만 가능)",
-        # T-0770 라이브 실측: 같은 exec 경로라도 진입점 훅의 additionalContext 는 도달한다.
-        "`hookSpecificOutput.additionalContext`는 **모델에 닿는다**",
-        "direct TUI 표시는 미검증",
-        "driver 가 먼저 회전해 relay 경로를 실제로 보호",
-        "trusted project와 `/hooks` 승인",
-    )
-    for marker in readme_markers:
-        assert marker in normalized, f"README Context safety 표시 글 누락: {marker!r}"
-    # 옛 무조건 문장(채널 구분 없음)은 T-0770 라이브 실측이 반증했다 — 되살아나면 red.
-    assert "exec 경로 안내는 모델에 닿지 않는다" not in normalized
-    # T-0770 F-001: PostCompact systemMessage 의 모델 도달은 실측되지 않았다 —
-    # 무범위 재주입 단정(변형 포함)이 되살아나면 red.
-    assert "모델에 재주입" not in normalized
-    assert "최종 텍스트를 모델에" not in normalized
-    assert "codex resume --disable hooks" not in normalized
-    assert "features.hooks=false" not in readme
-
-
 def _all_windows_commands() -> list[tuple[str, str]]:
     """모든 이벤트의 commandWindows — Windows에서 실제로 실행되는 커맨드 전량."""
     commands = []

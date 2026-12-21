@@ -1,12 +1,12 @@
 ---
 name: pm-update
-description: "엔진 갱신 PM front door — pm-update.sh facade wrap + upstream freshness(경로 upstream 은 pull/경고 · URL 은 엔진이 캐시 clone/fetch) + manifest reconcile(harness-correct·PM-주도·사용자 개입 0) + adapter-drift 드러내기. 채택자가 upstream 프레임워크 변경을 받아 반영할 때. Triggers: '엔진 갱신', 'pm-update', '프레임워크 업데이트', 'upstream 동기'."
+description: "엔진 갱신 PM front door — pm-update.sh facade wrap + upstream freshness(경로 upstream 은 pull/경고 · URL 은 판 고정의 받는 곳) + manifest reconcile(harness-correct·PM-주도·사용자 개입 0) + adapter-drift 드러내기. 채택자가 upstream 프레임워크 변경을 받아 반영할 때. Triggers: '엔진 갱신', 'pm-update', '프레임워크 업데이트', 'upstream 동기'."
 audience: pm-internal
 ---
 
 # $pm-update — 엔진 갱신 (facade-기반 PM front door)
 
-upstream 엔진 변경을 raw `pm_update.py`가 아닌 facade(`./pm-update.sh`)로 받아 반영한다. URL upstream의 캐시 clone/fetch와 파일 복사는 엔진(`pm_update`)이 담당하고, 이 스킬은 로컬 경로 upstream의 pull 판단과 받아 반영하는 절차를 이끈다.
+upstream 엔진 변경을 raw `pm update`가 아닌 facade(`./pm-update.sh`)로 받아 반영한다. 판 고정의 받는 곳에서 실행 파일을 받아 교체하는 일과 파일 복사는 엔진(`pm update`)이 담당하고, 이 스킬은 개발 checkout 경로 upstream의 pull 판단과 받아 반영하는 절차를 이끈다.
 
 환경별 명령 문법은 부트스트랩의 "현재 환경" 표시에 맞춰 [Windows 안내](../references/environment-windows.md) 또는 [Linux/macOS 안내](../references/environment-posix.md)를 참조한다.
 
@@ -18,10 +18,10 @@ upstream 엔진 변경을 raw `pm_update.py`가 아닌 facade(`./pm-update.sh`)�
 - upstream 값 전환은 [[pm-env]], 세션 시작 상태점검은 [[pm-bootstrap]].
 - **두 하네스 구성의 추가 하네스**(`add-harness`로 얹은 `.opencode/*` 등)도 engine.manifest 추가 하네스 절째로 pm-update가 전파한다 — 한 줄의 `@render` 유무가 **전파 방식**을 정한다(채널은 하나다).
   - **어댑터 렌더물**(`@render @target-owned`, 예 `.opencode/agents`·`.claude/agents`): pm-update가 채택자 `local.conf` 값으로 **다시 렌더**한다. 카드의 `model`을 손으로 고쳐도 다음 pm-update가 conf 값으로 되돌린다 — 값을 바꾸는 자리는 `local.conf`의 `delegate.<role>[.<tier>].{model,reasoning}`다. 추가 하네스 구획은 pm-update가 갱신마다 그 하네스의 상류 manifest에서 다시 만들므로, 상류가 어댑터 파일을 더하거나 지워도 `add-harness`를 다시 실행하지 않는다.
-  - **어댑터 엔진 파일**(`@source=templates/<harness>/… @target-owned`, 예 `.opencode/lib`·`.codex/pm_orch_codex.py`·claude ctx 가드): pm-update가 byte-copy로 갱신한다. 엔진 패키지(`pm_engine`)와 짝인 파일들이라 이 채널이 없으면 코어↔드라이버 skew가 쌓인다.
+  - **어댑터 엔진 파일**(`@source=templates/<harness>/… @target-owned`, 예 `.opencode/lib`·`pm hook codex <이벤트>`·`pm hook claude <이름>`): pm-update가 byte-copy로 갱신한다. 엔진 실행 파일과 짝인 파일들이라 이 채널이 없으면 엔진↔어댑터 skew가 쌓인다.
 - 구획에 손으로 넣은 행은 갱신 때 관리에서 빠지고 파일은 그대로 남는다. 갱신 출력이 그 목록을 알린다.
 
-사용 시점: upstream 변경/주기적 freshness 점검 또는 `board.py lint`의 `adapter-drift` advisory 발생 시.
+사용 시점: upstream 변경/주기적 freshness 점검 또는 `pm board lint`의 `adapter-drift` advisory 발생 시.
 
 ## 실행 절차
 
@@ -35,9 +35,7 @@ URL(`https://`·`ssh://`·`file://`) 또는 로컬 경로 모양으로 분기한
 
 ### 2. upstream freshness
 
-- **URL**: 스킬이 할 일이 없다. `./pm-update.sh`가 `<PM 홈>/.project_manager/.local/upstream-cache/<URL 해시>/`에 clone(최초)/fetch(이후)한 뒤 그 캐시를 소스로 쓰고, `upstream.rev`·`upstream.seen_rev`를 함께 기록한다. git 안전 계약(protocol allowlist·credential 미경유·redirect 차단)도 엔진이 소유한다.
-  - clone/fetch 실패는 엔진이 rc≠0으로 멈춘다(옛 캐시로 진행하지 않는다) — 네트워크·URL·접근권한을 확인하고 다시 실행한다.
-  - 옛 절차가 만들던 `.git-cache/upstream`은 이제 읽지 않는다. 남아 있으면 지워도 된다.
+- **URL**: 판 고정의 받는 곳이다. 스킬이 할 일이 없다. 새 판이 있는지는 `./pm-update.sh --check` 로 보고, `./pm-update.sh`가 그 주소에서 실행 파일을 받아 교체한다. 받기가 실패하면 엔진이 rc≠0으로 멈춘다 — 네트워크·URL을 확인하고 다시 실행한다.
 
 - **로컬 경로**:
 
@@ -45,7 +43,6 @@ URL(`https://`·`ssh://`·`file://`) 또는 로컬 경로 모양으로 분기한
   git -C <path> pull          # 또는 "뒤처짐" 경고만 (공동개발 worktree 면 pull 생략 가능)
   ```
 
-  로컬 checkout rev가 seen이다.
 
 ### 3. 엔진 갱신
 
@@ -53,9 +50,7 @@ URL(`https://`·`ssh://`·`file://`) 또는 로컬 경로 모양으로 분기한
 ./pm-update.sh                      # local.conf upstream.path= 자동(URL·경로 모두)
 ```
 
-manifest 경로만 byte-overwrite하며 `@render` path는 operational 토큰을 재치환한다. pm_update가 sync rev를 `upstream.rev`(baseline)와 `upstream.seen_rev`(관찰값)에 함께 기록하므로 정상적으로 받아 반영한 직후 두 키가 같아져 drift가 clear된다. 다른 checkout에서 받을 때만 `--from <checkout>`을 명시한다.
-
-관리자 앱의 [적용]은 번들 갱신기 `pm_update.py --into <사본>` 으로 엔진 코드를 옮기고 사본이 받은 갱신기가 완료 단계를 끝낸 뒤, 사본 자신의 `pm-config update` 로 변경 0을 확인한다. 사본 판과 관계없이 같은 두 실행이다. 미리보기는 한 번이며 실패 뒤 자동 재실행은 없다. 구 CLI·구 facade·구 관리자 직접 진입도 같은 횟수로 실행한다. 최종 성공은 마지막 실행의 완료 결과로 판단한다. 실패는 baseline 자동 rollback 으로 설명하지 말고 실패 단계·잔존 키를 보고한다.
+manifest 경로만 byte-overwrite하며 `@render` path는 operational 토큰을 재치환한다. 다른 checkout에서 받을 때만 `--from <checkout>`을 명시한다.
 
 동기 뒤 managed config 완료 통과 조건을 확인한다. red면 안내된 `--accept <경로>` 또는 pm-update
 재실행으로 일치시킨 뒤 다시 검사하며, rc=0 전에는 받아 반영 완료로 기록하지 않는다.

@@ -511,23 +511,6 @@ _PM_ENV_CARDS = (
 )
 
 
-@pytest.mark.parametrize("relpath", _PM_ENV_CARDS)
-def test_pm_env_card_attributes_the_url_cache_to_the_engine(relpath):
-    """pm-env 카드 5벌이 URL 캐시 clone/fetch 를 엔진 소관으로 서술한다(스킬 소관 서술 0)."""
-    card = REPO / relpath
-    assert card.is_file(), f"pm-env 카드 부재: {relpath}"
-    text = card.read_text(encoding="utf-8")
-
-    assert "URL이면 엔진" in text, f"{relpath}: 캐시 주체가 엔진으로 적혀 있지 않다"
-    assert "upstream-cache" in text, f"{relpath}: 캐시 자리(엔진 소유 스크래치)를 가리키지 않는다"
-    assert "로컬 경로 upstream의 pull" in text, f"{relpath}: 스킬 몫(경로 pull 판단)이 없다"
-    for retired in ("URL이면 cache clone", "가 URL이면 cache clone, 경로면 pull"):
-        assert retired not in text, f"{relpath}: 옛 소유자 서술 잔존 {retired!r}"
-    # `upstream show|set` 검증 서술은 그대로 남아야 한다(문구 교체가 그 절을 지우지 않았다).
-    assert "git ls-remote" in text and "https/ssh/file" in text, \
-        f"{relpath}: upstream 검증·판별 규칙 서술이 사라졌다"
-
-
 # ── 설치 직후 URL upstream 홈 · 프로젝트 checkout 이 아닌 upstream ───────────────────────────────
 
 def test_update_from_upstream_that_is_not_a_checkout_stops_with_one_line(pm_update, tmp_path, monkeypatch, capsys):

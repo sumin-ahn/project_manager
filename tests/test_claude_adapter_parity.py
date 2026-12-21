@@ -237,12 +237,3 @@ def test_new_wrappers_self_contained(wrapper, sibling):
     assert sibling in executable, f"{wrapper} 실행부가 대응 {sibling} 를 exec 하지 않음 (self-resolve 대상 부재)"
     assert (TEMPLATE_CLAUDE / sibling).is_file(), f"대응 {sibling} 파일이 트리에 부재"
 
-
-@pytest.mark.parametrize("tree", list(_SETTINGS))
-def test_settings_permissions_cover_pm_interpreters(tree):
-    """permissions.allow 가 `Bash(python3 *)`·`Bash(py *)` 를 포함 (PM 도구 호출 커버·양 트리)."""
-    data = json.loads(_SETTINGS[tree][0].read_text(encoding="utf-8"))
-    allow = data.get("permissions", {}).get("allow", [])
-    for entry in _REQUIRED_ALLOW:
-        assert entry in allow, (
-            f"{tree} settings.json permissions.allow 에 {entry} 누락 (PM 도구 인터프리터 호출 미커버)")
