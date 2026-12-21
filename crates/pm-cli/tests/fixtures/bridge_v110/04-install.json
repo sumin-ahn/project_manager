@@ -1,0 +1,34 @@
+{
+  "harnesses": [
+    "claude",
+    "opencode",
+    "codex"
+  ],
+  "instance_owned_templates": {
+    ".claude/settings.json": {
+      "source": "templates/claude_code/.claude/settings.json",
+      "weight": "full"
+    },
+    ".codex/config.toml": {
+      "source": "templates/codex/.codex/config.toml",
+      "weight": "full"
+    },
+    ".codex/hooks.json": {
+      "source": "templates/codex/.codex/hooks.json",
+      "weight": "full"
+    },
+    ".opencode/opencode.jsonc": {
+      "source": "templates/opencode/.opencode/opencode.jsonc",
+      "weight": "full"
+    },
+    "AGENTS.md": {
+      "source": "templates/codex/AGENTS.md",
+      "weight": "full"
+    },
+    "CLAUDE.md": {
+      "source": "templates/claude_code/CLAUDE.md",
+      "weight": "full"
+    }
+  },
+  "schema": 2
+}

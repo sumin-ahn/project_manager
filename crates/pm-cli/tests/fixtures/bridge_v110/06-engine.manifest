@@ -1,0 +1,223 @@
+# engine.manifest — upstream(프레임워크) 소유 경로. `pm_update.py` 가 이 경로만 덮어쓴다(merge 아님).
+# 여기 없는 건 인스턴스 소유(상태: tickets/·status·log·decisions/*.md·areas.md…) 또는 per-clone
+# 로컬(board.md·pm_state·local.conf·.local) — pm_update 가 절대 건드리지 않음.
+# 한 줄 = 한 경로(파일/디렉토리), repo 루트 기준. '#' 주석. 디렉토리는 재귀 동기화.
+#
+# ⚠️ 커스터마이즈 가능한 엔진 문서 중 CLAUDE.md·README 스캐폴드·루트 .gitignore 는
+#    여기서 제외 — 덮어쓰면 채택자 커스터마이즈 손실. pm_role.md·pm_playbook.md 는
+#    포함(아래) — 프로젝트별 칸은 *.local.md / local.conf 오버레이로 분리.
+#    pm_playbook 누적 학습/도메인 사례는 pm_playbook.local.md 로 분리(manifest 밖·인스턴스 자산).
+# ⚠️ `.claude/settings.json` 은 **의도적 manifest 밖**: 사용자가 손대는 인스턴스 소유
+#    파일이라 pm_update 가 덮으면 커스터마이즈 손실. 대신 파일 자체가 portable-by-construction —
+#    치환 토큰·절대경로 0(${CLAUDE_PROJECT_DIR} + 래퍼 self-resolve)이라 import 복사만으로 어느
+#    머신/프로젝트에서든 정확 동작(재작성 채널 불요). 머신-특정 오버라이드는 settings.local.json
+#    (gitignore). ⚠️ **훅 스크립트/드라이버 7종은 manifest 안이다** — ctx_guard.py·ctx_stop_hook.py·
+#    ctx_stop_hook.sh·ctx_statusline.py·ctx_statusline.sh·pm_orch_claude.py·delegate_channel_guard_hook.sh
+#    (아래 "서브에이전트 훅/드라이버" 절 등재로 전환). settings.json 과 같은 취급이라던
+#    옛 서술은 실측과 어긋나 정정했다. `.claude/` 안에서 **미등재인 건 settings.json 뿐**이다.
+#    이 소유 분할이 곧 버전이 섞이는 구간이라(config 는 채택자·훅 파일은 엔진) pm_update 가 훅 세트
+#    버전 일치를 따로 검사한다.
+
+# ── 도구 (순수 엔진) ─────────────────────────────────────────────
+# pm_engine: 엔진 구현 패키지(디렉터리 행 하나). 갱신기는 이 디렉터리를 파일 단위로 덮지 않고 출하
+#   목록으로 만든 같은 부모의 완성 대기 트리로 통째 교체한다 — 상류에서 지우거나 이름을 바꾼 모듈과 대상
+#   에만 있던 모듈도 사라진다. 패키지 옆의 교체 락·stage·backup 은 출하하지 않는다(.gitignore). 평면
+#   엔진 파일 행보다 먼저 둔다 — 갱신기는 이 행을 먼저 전달한다(manifest_store.read_manifest 정렬). domain/conf_schema(local.conf 키
+#   레지스트리·설정 어휘·구표기 판정)·infra/console(전 CLI 공용 콘솔 인코딩)·infra/fs(배타 파일락·
+#   원자 추가/교체·공유 읽기·강제 삭제·소유자 전용 권한)·infra/repo_files(git 우선 repo 소유 파일
+#   열거·경로 적재기 load_module)·infra/conf_store(local.conf·압축 한도 기록 읽기)·cli/local_conf
+#   (키 표·JSON·어댑터 생성 블록 출력)·domain/git_policy·domain/shell_policy(git·셸 명령 판정 규칙)·
+#   infra/git(git 저장소 조회)·infra/process(실행 플랫폼 argv 분해)·app/hooks(도구 호출 판정 보조)·
+#   domain/identity_args(정체성 인자·슬롯·task 값 판정)·infra/lease_store(슬롯 대여 기록 읽기)·
+#   infra/repo_coordinates(티켓 경로 repo 좌표 정규화)·app/session/relay(세션 자동 회전)·
+#   infra/harness/contract·infra/harness/watchdog(하네스 CLI 계약·자식 프로세스 감시)·
+#   infra/raw_output(raw 출력 기록·임시 루트)·infra/review_rounds(리뷰 라운드 기록)·
+#   domain/manifest_rules(manifest 문법·경로 소유 판정)·infra/manifest_store(manifest 판독·배포 파일 목록)·
+#   domain/upstream_rules(상류 값 URL·경로 분류)·domain/home(실행 기준 경로 값)·infra/pm_paths(PM 홈 경로
+#   해소·소유 PM 홈 유도)·domain/ticket_rules·infra/ticket_store(티켓 문법·조회·읽기)·
+#   domain/areas_rules·infra/areas_store(areas.md 문법·읽기)·infra/python_env(
+#   Python 하한·인터프리터 탐지)·cli/task_args(실행 정체성 검증·task 작업공간 해소)·
+#   infra/pre_push_hook(PM 홈 pre-push 훅)·
+#   infra/regression_store(회귀·라이브 시험 통과 조건 기록)·infra/clock(현재 시각)·app/regression(회귀 통과 조건
+#   해소·판정)·app/release(라이브 시험 통과 조건 판정)·app/slot_resolution(회귀 작업 폴더 해소)·
+#   cli/regression_cmd(regression 명령)·domain/round_rules·infra/round_store·app/round_form(라운드 파일
+#   이름 규약·저장·빈 양식과 산출 없음 판정)·domain/review_form·domain/review_state·domain/review_verdict
+#   (리뷰 블록 양식·리뷰 상태 판정·리뷰어 판정 해석)·domain/delegate_errors(위임 오류 형식)·
+#   infra/delegate_records(위임 라운드 기록)·domain/design_rules(설계 단계 판정)·domain/markdown_text
+#   (마크다운 절·코드 판독)·domain/model_lint(위임 모델 설정 점검)·domain/gitattributes_rules
+#   (.gitattributes 판독)·infra/cluster_store(묶음 기록 읽기)·infra/log_store(운영 log 쓰기)·
+#   app/ticket_lint·app/body_lint·app/wikilink_lint·app/wiki_lint·app/freshness_lint·app/conf_lint·
+#   app/areas_lint(문서 lint 기준별)·app/lint_hooks(채택자 lint 훅 실행)·domain/adr_rules·app/adr_issue
+#   (ADR 문서 형식·발행)·app/adr_contradiction(결정 개정 뒤 남은 모순 lint)·domain/doc_pages·domain/doc_drafts
+#   (domain 페이지 문서 규칙·초안 양식)·infra/doc_page_store(domain 페이지 읽기·쓰기)·app/doc_staleness·
+#   app/doc_affected·app/doc_coverage·app/doc_lint(domain 페이지 판정)·app/freshness_pin(verified_at 핀 쓰기).
+.project_manager/tools/pm_engine
+# pm-retired-path: .project_manager/tools/file_lock.py -> .project_manager/tools/pm_engine/infra/fs.py
+# pm-retired-path: .project_manager/tools/console_encoding.py -> .project_manager/tools/pm_engine/infra/console.py
+# pm-retired-path: .project_manager/tools/repo_owned_files.py -> .project_manager/tools/pm_engine/infra/repo_files.py
+# pm-retired-path: .project_manager/tools/identity_args.py -> .project_manager/tools/pm_engine/domain/identity_args.py
+# pm-retired-path: .project_manager/tools/repo_coordinates.py -> .project_manager/tools/pm_engine/infra/repo_coordinates.py
+# pm-retired-path: .project_manager/tools/pm_relay.py -> .project_manager/tools/pm_engine/app/session/relay.py
+# pm-retired-path: .project_manager/tools/review_rounds.py -> .project_manager/tools/pm_engine/infra/review_rounds.py
+# pm-retired-path: .project_manager/tools/ticket_rounds.py -> .project_manager/tools/pm_engine/domain/round_rules.py
+.project_manager/tools/board.py
+# pm-retired-path: .project_manager/tools/engine_rev.py -> .project_manager/tools/pm_engine/__init__.py
+# python_floor: 실제 `py <script>` shebang 디스패치와 같은 구조인 Python 3.11 하한 probe.
+.project_manager/tools/python_floor.py
+# domain: v2 도메인 지식 레이어 엔진 (covers 파서·touches∩covers·staleness·freshness lint·capture). domain/ 페이지는 인스턴스 소유(manifest 밖)
+.project_manager/tools/domain.py
+.project_manager/tools/pm_bootstrap.py
+.project_manager/tools/pm_handoff.py
+.project_manager/tools/pm_log.py
+.project_manager/tools/ticket_finish.py
+.project_manager/tools/pm_update.py
+# pm_import: 채택자 홈 생성/임베드 import 엔진. manifest 편입→ pm_update 전파로 채택자 사본 stale 해소. 비-@render·verbatim copy2(tools/* 토큰치환 제외). manifest 진화(새 항목이 기존 채택자에 도달)는 pm-update 스킬 reconcile(self-list 아님·codex)
+.project_manager/tools/pm_import.py
+# pm-retired-path: .project_manager/tools/pm_render.py -> .project_manager/tools/pm_engine/app/adapter_render.py
+# additional_reviewer: 추가 리뷰어 어댑터 (기본 OFF). review_context.local.md·local.conf 는 인스턴스 소유(manifest 밖)
+.project_manager/tools/additional_reviewer.py
+# pm-retired-path: .project_manager/tools/external_review.py -> .project_manager/tools/additional_reviewer.py
+# pm-retired-path: .project_manager/tools/gate_snapshot.py -> .project_manager/tools/pm_delegate.py
+# pm-retired-path: .claude/precompact_capture_hook.sh -> .project_manager/tools/pm_log.py
+# worktree_pool: repo별 worktree 풀 대여 엔진 (multi-PM 모델). 순수 엔진(git 교체 지점)
+.project_manager/tools/worktree_pool.py
+# pm_config: multi-PM 셋업/관리 파사드 디스패처. 루트 forwarder pm-config.sh/.cmd 는
+#   per-harness 템플릿 트리(templates/<harness>/)에 두고 pm_import 가 채택자 루트로 복사(pm-update.sh/.cmd 와 같은 구조·manifest 밖)
+.project_manager/tools/pm_config.py
+# local_conf: CLI 진입 파일(--keys·--keys --json), 구현은 pm_engine
+#   (domain/conf_schema·infra/conf_store·cli/local_conf). 관리자가 프로젝트 사본마다 `--keys --json` 으로
+#   부른다.
+.project_manager/tools/local_conf.py
+# delegate_channel_guard: claude PreToolUse(Agent) 위임 채널 가드 — local.conf delegate 매핑 불일치 시 deny·판정을 얻지 못하면 막음. 래퍼 delegate_channel_guard_hook.sh 는 claude 어댑터층(ADAPTER_HOOK_SET)
+.project_manager/tools/delegate_channel_guard.py
+# delegate_scope: 위임 전/후 porcelain 상태를 비교해 ticket touches 밖 변경을 loud 경고로
+#   드러내는 비차단 판정기. PM-home 좌표는 repo_coordinates 공용 normalizer를 재사용.
+# pm-retired-path: .project_manager/tools/delegate_scope.py -> .project_manager/tools/pm_engine/infra/delegate_scope_git.py
+# pm_adr: ADR 발행/개정 명령어化 backbone (4요소 스키마·lifecycle). 채번·frontmatter
+#   scaffold·개정 대상 back-ref 기록·README 색인·log decide entry 원자화. 신설 도구라 등록 필수
+#   (미등록=전파 안 됨·pm_render 사례). ADR 실경로는 인스턴스 소유(decisions/·manifest 밖·self-location 해소)
+.project_manager/tools/pm_adr.py
+# contradiction_lint: 모순 lint — 결정 개정(amends/supersedes) 시점에 옛 결정을
+#   참조하는 문서의 남은 모순 후보를 드러냄(탐지 LLM DI·기본 dry / 판정 사람·advisory).
+#   pm_adr.py 발행 명령이 트리거로 호출(개정에만 실행).
+.project_manager/tools/contradiction_lint.py
+# pm_delegate: cross-harness 역할 위임 채널 (기본 OFF·delegate.enabled opt-in). 신설 도구라
+#   등록 필수(미등록=전파 안 됨). local.conf delegate.* 매핑은 인스턴스 소유(manifest 밖)
+.project_manager/tools/pm_delegate.py
+# 사설 참조 규칙과 출하 파일은 pm_engine 디렉터리로 배송한다.
+# pm-retired-path: .project_manager/tools/private_refs.py -> .project_manager/tools/pm_engine/domain/private_refs.py
+# 스킬 이름 변경(pm-wave-* -> pm-cluster-*): 옛 스킬 파일을 갱신 때 백업 폴더로 옮긴다. 새 스킬 파일은
+#   렌더 행이라 NEW 로 쓸 수 없어, 새 스킬 이름을 카드에 싣는 bootstrap_card.py 를 기준 파일로 둔다.
+# pm-retired-path: .claude/skills/pm-wave-claim/SKILL.md -> .project_manager/tools/pm_engine/cli/bootstrap_card.py
+# pm-retired-path: .claude/skills/pm-wave-claim/references/operational-details.md -> .project_manager/tools/pm_engine/cli/bootstrap_card.py
+# pm-retired-path: .claude/skills/pm-wave-finish/SKILL.md -> .project_manager/tools/pm_engine/cli/bootstrap_card.py
+# pm-retired-path: .claude/skills/pm-wave-finish/references/operational-details.md -> .project_manager/tools/pm_engine/cli/bootstrap_card.py
+# pm-retired-path: .agents/skills/pm-wave-claim/SKILL.md -> .project_manager/tools/pm_engine/cli/bootstrap_card.py
+# pm-retired-path: .agents/skills/pm-wave-claim/references/operational-details.md -> .project_manager/tools/pm_engine/cli/bootstrap_card.py
+# pm-retired-path: .agents/skills/pm-wave-finish/SKILL.md -> .project_manager/tools/pm_engine/cli/bootstrap_card.py
+# pm-retired-path: .agents/skills/pm-wave-finish/references/operational-details.md -> .project_manager/tools/pm_engine/cli/bootstrap_card.py
+# pm-retired-path: .opencode/command/pm-wave-claim.md -> .project_manager/tools/pm_engine/cli/bootstrap_card.py
+# pm-retired-path: .opencode/command/pm-wave-finish.md -> .project_manager/tools/pm_engine/cli/bootstrap_card.py
+# OpenCode git 명령 검사 플러그인 이름 변경(git-anchor -> git-check): 옛 두 파일을 갱신 때 백업 폴더로 옮긴다.
+#   새 파일은 @source 폴더 행 아래라 새 경로로 쓸 수 없어, 같은 판정을 하는 엔진 cli/hooks.py 를 기준 파일로 둔다.
+# pm-retired-path: .opencode/plugins/git-anchor.js -> .project_manager/tools/pm_engine/cli/hooks.py
+# pm-retired-path: .opencode/lib/git-anchor-core.cjs -> .project_manager/tools/pm_engine/cli/hooks.py
+# OpenCode stall-watchdog 플러그인 삭제: 옛 두 파일을 갱신 때 백업 폴더로 옮긴다. 대신할 파일이 없어
+#   OpenCode 플러그인 훅을 판정하는 엔진 cli/hooks.py 를 기준 파일로 둔다(git-anchor 와 같은 기준 파일).
+# pm-retired-path: .opencode/plugins/stall-watchdog.js -> .project_manager/tools/pm_engine/cli/hooks.py
+# pm-retired-path: .opencode/lib/stall-watchdog-core.cjs -> .project_manager/tools/pm_engine/cli/hooks.py
+# OpenCode 쓰기 가드(safe-write) 삭제: 진입 파일과 본체 두 파일을 갱신 때 백업 폴더로 옮긴다. 대신할 파일이
+#   없어 OpenCode 플러그인 훅을 판정하는 엔진 cli/hooks.py 를 기준 파일로 둔다.
+# pm-retired-path: .opencode/plugins/safe-write.js -> .project_manager/tools/pm_engine/cli/hooks.py
+# pm-retired-path: .opencode/lib/safe-write-core.cjs -> .project_manager/tools/pm_engine/cli/hooks.py
+# pm_principles: 판단 원칙 레지스트리 로더 + recall 판정. 출하층 `wiki/pm_principles.md`
+#   와 PM 홈 로컬층 `wiki/pm_principles.local.md`(미출하·manifest 미등재)를 합성해 세 어댑터가
+#   공유하는 `judge_recall` 하나로 판정한다. stdlib-only. 신설 도구라 등록 필수(미등록=전파 안 됨).
+.project_manager/tools/pm_principles.py
+
+# ── 방법론 문서 (엔진 · 프로젝트별 칸은 *.local.md / local.conf, manifest 밖) ──
+.project_manager/wiki/pm_role.md
+.project_manager/wiki/pm_playbook.md
+# pm_principles.md: 판단 원칙 레지스트리 출하층 — 위 로더가 파싱하는 기계 입력이자
+#   사람이 읽는 문서. PM 홈 로컬층 `pm_principles.local.md` 는 의도적으로 미등재(인스턴스 소유).
+.project_manager/wiki/pm_principles.md
+.project_manager/wiki/README.md
+
+# ── 템플릿 (도구·skill 이 소비) ──────────────────────────────────
+.project_manager/wiki/pm_state.template.md
+.project_manager/wiki/tickets/_template.md
+.project_manager/wiki/raw/spikes/_template.md
+# domain/ *페이지*는 인스턴스 소유(manifest 밖·domain.py 행 참조) — _template.md 만 엔진 소유 스캐폴드
+.project_manager/wiki/domain/_template.md
+
+# ── 서브에이전트 · skill (엔진·@render — operational 토큰만) ──
+# free-form 0(제거) → pm_update/pm_import 가 채택자 트리에서 operational 토큰 재유도(copy2 면 leak).
+# --target(루트→템플릿)은 render 무시·copy2 로 토큰-form 보존.
+.claude/agents    @render
+.claude/skills    @render
+
+# ── 서브에이전트 훅/드라이버 (엔진-미러·framework-owned 전파 결착) ──────
+# ctx-guard·checkpoint 경고·statusline·relay 드라이버는 board 상수/pm_engine 엔진의 미러라
+#   (test_ctx_default_mirror 가 board↔ctx_guard 상수 동기 강제) framework-owned 전파 대상이다 —
+#   engine safety-훅 fix 가 채택자에 닿게(frozen 근절). canonical 소스는 ship 템플릿
+#   `templates/claude_code/.claude/*` 라 `@source=<루트-상대>` 마커가 채택자 dest `.claude/*` 로
+#   remap 한다(프레임워크 루트 `.claude/` 는 ctx 훅 부재·`--target` self-copy no-op).
+#   치환 토큰 0·portable-by-construction 이라 byte-copy 안전(render 불요·.md 아님).
+#   ⚠️ instance-owned 예외(미등록): settings.json(권한)·CLAUDE.md(루트 doc)·local.conf.
+#   압축 기록은 ctx_stop_hook 이 맡는다(옛 압축 전 훅 스크립트는 위 pm-retired-path 지시로 지운다).
+.claude/ctx_guard.py       @source=templates/claude_code/.claude/ctx_guard.py
+.claude/ctx_stop_hook.py   @source=templates/claude_code/.claude/ctx_stop_hook.py
+.claude/ctx_stop_hook.sh   @source=templates/claude_code/.claude/ctx_stop_hook.sh
+.claude/ctx_statusline.py  @source=templates/claude_code/.claude/ctx_statusline.py
+.claude/ctx_statusline.sh  @source=templates/claude_code/.claude/ctx_statusline.sh
+.claude/pm_orch_claude.py  @source=templates/claude_code/.claude/pm_orch_claude.py
+.claude/delegate_channel_guard_hook.sh  @source=templates/claude_code/.claude/delegate_channel_guard_hook.sh
+# Claude Code PC 전용 설정 파일(`.claude/settings.local.json`)과 훅 바이트코드의 무시 규칙 — 엔진이 하네스 사용 한도처럼
+#   PC 마다 다른 값을 그 파일에 쓴다(추적 파일 `.claude/settings.json` 에 쓰지 않는다).
+.claude/.gitignore  @source=templates/claude_code/.claude/.gitignore
+
+# ── manifest 자기전파 (self-prop) ──────────────────
+# 매니페스트 자신을 전파해 신 엔트리(위 hook/driver)가 기존 채택자에 도달한다(frozen 근절의 전제).
+#   claude 채택자는 자기 하네스별 판 매니페스트(`templates/claude_code/.project_manager/engine.manifest`)를
+#   @source 로 byte-copy 받는다(매니페스트는 토큰 0 이라 @render 불요·content-parity 가드는 ROOT
+#   manifest 만 스캔하므로 이 하네스별 판 엔트리는 애초 대상 밖).
+.project_manager/engine.manifest    @source=templates/claude_code/.project_manager/engine.manifest
+
+# ── 설정 (엔진) ──────────────────────────────────────────────────
+.project_manager/.gitignore
+.gitattributes
+# .github/workflows/* — 비출하: PM 홈에는 제품 테스트가 없어 예시 CI가 영구 red가 된다.
+
+# ── 선택한 하네스별 판 합집합: opencode (pm_import/pm_update 생성) ──
+.opencode/agents    @render    @source=templates/opencode/.opencode/agents
+.opencode/command/pm-adr.md    @render    @source=.claude/skills/pm-adr/SKILL.md
+.opencode/command/pm-bootstrap.md    @render    @source=.claude/skills/pm-bootstrap/SKILL.md
+.opencode/command/pm-dev-delegate.md    @render    @source=.claude/skills/pm-dev-delegate/SKILL.md
+.opencode/command/pm-env.md    @render    @source=.claude/skills/pm-env/SKILL.md
+.opencode/command/pm-handoff.md    @render    @source=.claude/skills/pm-handoff/SKILL.md
+.opencode/command/pm-manager.md    @render    @source=.claude/skills/pm-manager/SKILL.md
+.opencode/command/pm-qa.md    @render    @source=.claude/skills/pm-qa/SKILL.md
+.opencode/command/pm-regression.md    @render    @source=.claude/skills/pm-regression/SKILL.md
+.opencode/command/pm-release.md    @render    @source=.claude/skills/pm-release/SKILL.md
+.opencode/command/pm-review.md    @render    @source=.claude/skills/pm-review/SKILL.md
+.opencode/command/pm-ticket.md    @render    @source=.claude/skills/pm-ticket/SKILL.md
+.opencode/command/pm-update.md    @render    @source=.claude/skills/pm-update/SKILL.md
+.opencode/command/pm-cluster-claim.md    @render    @source=.claude/skills/pm-cluster-claim/SKILL.md
+.opencode/command/pm-cluster-finish.md    @render    @source=.claude/skills/pm-cluster-finish/SKILL.md
+.opencode/command/pm-worktree.md    @render    @source=.claude/skills/pm-worktree/SKILL.md
+.opencode/command/spike-new.md    @render    @source=.claude/skills/spike-new/SKILL.md
+.opencode/references/environment-posix.md    @render    @source=.claude/skills/references/environment-posix.md
+.opencode/references/environment-windows.md    @render    @source=.claude/skills/references/environment-windows.md
+.opencode/pm-instructions.md    @render    @source=templates/opencode/.opencode/pm-instructions.md
+.opencode/.gitignore    @source=templates/opencode/.opencode/.gitignore
+.opencode/lib    @source=templates/opencode/.opencode/lib
+.opencode/plugins    @source=templates/opencode/.opencode/plugins
+.opencode/pm_orch_opencode.py    @source=templates/opencode/.opencode/pm_orch_opencode.py
+
+# ── 선택한 하네스별 판 합집합: codex (pm_import/pm_update 생성) ──
+.agents/skills    @render    @source=.claude/skills
+.agents/skills/pm-dev-delegate/SKILL.md    @render    @source=templates/codex/.agents/skills/pm-dev-delegate/SKILL.md
+.agents/skills/pm-review/SKILL.md    @render    @source=templates/codex/.agents/skills/pm-review/SKILL.md
+.codex/agents    @render    @source=templates/codex/.codex/agents
+.codex/pm_orch_codex.py    @source=templates/codex/.codex/pm_orch_codex.py
+.codex/rules/default.rules    @source=templates/codex/.codex/rules/default.rules

@@ -1,0 +1,55 @@
+#!/bin/sh
+# pm 보호 브랜치 pre-commit 가드 — PM 이 보호 브랜치(main 등)에서 자율로
+# commit 하지 못하게 한다. install_protected_hook() 가 pre-push 훅과 같은 디렉토리에 설치하고,
+# 보호목록 = 같은 디렉토리의 sidecar `protected`(줄당 1브랜치·pre-push 와 공유).
+case "$0" in
+    */*) hook_dir=${0%/*} ;;
+    *) hook_dir=. ;;
+esac
+protected_file="$hook_dir/protected"
+# 의도적 비대칭: 이 commit-time 우발 방지 가드는 sidecar 부재 시 전 commit 차단의 blast radius를
+# 피하려 통과한다. 보호목록 미해소의 하드 fail-closed 백스톱은 pre-push가 담당한다.
+[ -f "$protected_file" ] || exit 0
+
+# 현재 브랜치. 브랜치 없는 HEAD(symbolic-ref rc≠0)와 판정 불가는 한 분기로 거부한다 — 그 HEAD 의
+# 커밋은 어느 브랜치에도 남지 않는다. 사용자 명시 OK(PM_ALLOW_PROTECTED_COMMIT=1)만 통과.
+if ! command -v git >/dev/null 2>&1; then
+    echo "[pm 보호 가드] 현재 브랜치 판정에 필요한 git 명령을 찾을 수 없어 commit 거부." >&2
+    exit 1
+fi
+branch=$(git symbolic-ref -q --short HEAD 2>/dev/null)
+branch_rc=$?
+if [ "$branch_rc" -ne 0 ] || [ -z "$branch" ]; then
+    [ "$PM_ALLOW_PROTECTED_COMMIT" = "1" ] && exit 0
+    echo "[pm 보호 가드] 브랜치 없는 HEAD 에서의 commit 거부 — 이 커밋은 어느 브랜치에도 남지 않는다." >&2
+    echo "  새 작업 브랜치: pm-config task branch <task> <슬롯> <브랜치> --from <부모-브랜치>" >&2
+    echo "  기존 브랜치로: worktree_pool.py switch <슬롯> <브랜치>" >&2
+    echo "  사용자 명시 OK 면: PM_ALLOW_PROTECTED_COMMIT=1 git commit ..." >&2
+    exit 1
+fi
+
+# 이 브랜치가 sidecar 보호목록에 있나? (pre-commit이 직접 순회해 정확히 일치하는 행을 찾는다)
+is_protected=0
+while IFS= read -r protected_branch; do
+    [ -n "$protected_branch" ] || continue
+    if [ "$branch" = "$protected_branch" ]; then
+        is_protected=1
+        break
+    fi
+done < "$protected_file"
+[ "$is_protected" = "1" ] || exit 0   # 비보호 브랜치(feature) → 통과.
+
+# 보호 브랜치 — 승인(PM_ALLOW_PROTECTED_COMMIT=1) 없으면 거부.
+if [ "$PM_ALLOW_PROTECTED_COMMIT" != "1" ]; then
+    echo "[pm 보호 가드] 보호 브랜치 '$branch' 에서의 commit 거부." >&2
+    echo "  PM 은 보호 브랜치에 자율 commit/push 하지 않는다 — 작업 브랜치로 옮겨 커밋하라:" >&2
+    echo "    git switch -c <작업-브랜치>      # 새로 파거나" >&2
+    echo "    git switch <기존-작업-브랜치>    # 이미 있으면 그리로" >&2
+    echo "  릴리즈도 같다 — 릴리즈 커밋은 release 브랜치에서 하고 '$branch' 은 merge 로 받는다" >&2
+    echo "  (merge 커밋은 이 훅이 안 보므로 escape 불요)." >&2
+    echo "  사용자 명시 OK 면:" >&2
+    echo "    PM_ALLOW_PROTECTED_COMMIT=1 git commit ..." >&2
+    exit 1
+fi
+
+exit 0

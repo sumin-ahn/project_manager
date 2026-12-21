@@ -8,7 +8,12 @@
 //!
 //! 완료(`--finish`, 같은 정체): 잠금 안에서 판 고정 확인 → (`shipped` ≠ `commit` 이면) 진입 스크립트 계획 → R6-06 출하본 맞추기 →
 //! 성공이면 진입 스크립트 쓰기와 `shipped` = `commit`.
+//!
+//! 다리(R9-02, v2.1.0 에서 지운다): 쓰는 꼴(인자 없음·`--to`·`--from`·`--finish`)은 다리 중간 홈이면 인자 없음·`--finish` 는 `pm bridge`
+//! 와 같은 일을 하고 `--to`·`--from` 은 거절한다. 다리의 홈 단계를 마친 홈이면 잠금 안 첫머리에서 클론 단계를 돈다. `--dry-run`·
+//! `--check`·`--changes` 는 다리를 보지 않는다.
 
+use crate::bridge::{bridge_pending_line, bridge_state, clone_stage, run_bridge, v1_engine_present, BridgeState};
 use crate::conf_store::load;
 use crate::ctx::Ctx;
 use crate::engine_check::CheckForm;
@@ -149,6 +154,14 @@ pub fn run_engine_update(ctx: &Ctx, running: &EngineIdentity, options: &EngineUp
         ctx.out.line(&release_notes_line(&pin));
         return run_update_locked(ctx, UpdateOptions { dry_run: false, changes: true }, &interrupted, Some(interrupt)).map(UpdateRun::kept);
     }
+    if !options.dry_run && v1_engine_present(&ctx.home.root)? {
+        if let BridgeState::Pending(_) = bridge_state(&ctx.home.root)? {
+            if options.source.is_some() {
+                return Err(PmError::Reject(bridge_pending_line()));
+            }
+            return run_bridge(ctx, running, interrupt).map(UpdateRun::kept);
+        }
+    }
     if options.finish {
         return finish(ctx, running, options.dry_run, interrupt).map(UpdateRun::kept);
     }
@@ -195,11 +208,36 @@ pub fn finish(ctx: &Ctx, running: &EngineIdentity, dry_run: bool, interrupt: &In
         check_running(&ctx.home.root, running)?;
         return run_update_locked(ctx, UpdateOptions { dry_run: true, changes: false }, &interrupted, Some(interrupt));
     }
-    Ok(with_update_lock(ctx, &interrupted, || finish_locked(ctx, running, interrupt))?.unwrap_or(Exit::Interrupted))
+    Ok(with_update_lock(ctx, &interrupted, || {
+        clone_stage_if_home_done(ctx)?;
+        finish_locked(ctx, running, interrupt)
+    })?
+    .unwrap_or(Exit::Interrupted))
 }
 
-/// 잠금을 쥔 완료 — 판 고정 확인, 진입 스크립트 계획(쓰기 전), 출하본 맞추기, 진입 스크립트·`shipped` 쓰기.
+/// 다리의 홈 단계를 마친 홈이면 클론 단계를 돌고 낸 줄을 표준 출력에 쓴다(쓰는 `pm update` 의 잠금 안 첫머리, R9-02).
+fn clone_stage_if_home_done(ctx: &Ctx) -> Result<(), PmError> {
+    if let BridgeState::HomeDone(_) = bridge_state(&ctx.home.root)? {
+        for line in clone_stage(ctx)? {
+            ctx.out.line(&line);
+        }
+    }
+    Ok(())
+}
+
+/// 잠금을 쥔 완료(끝 단계 없음).
 fn finish_locked(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard) -> Result<Exit, PmError> {
+    finish_locked_then(ctx, running, interrupt, &mut |_| Ok(()))
+}
+
+/// 잠금을 쥔 완료 — 판 고정 확인, 진입 스크립트 계획(쓰기 전), 출하본 맞추기, 진입 스크립트 쓰기, 끝 단계(`last`, 다리의 B13·B01),
+/// `shipped` 쓰기. 출하본 맞추기가 성공이 아니면 진입 스크립트·끝 단계·`shipped` 를 하지 않는다.
+pub fn finish_locked_then(
+    ctx: &Ctx,
+    running: &EngineIdentity,
+    interrupt: &InterruptGuard,
+    last: &mut dyn FnMut(&DestRoot) -> Result<(), PmError>,
+) -> Result<Exit, PmError> {
     let interrupted = || interrupt.interrupted();
     let pin = check_running(&ctx.home.root, running)?;
     let root = DestRoot::pin(&ctx.home.root).map_err(|error| PmError::Engine(error.into()))?;
@@ -220,6 +258,10 @@ fn finish_locked(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard
             ctx.out.line(&format!("✓ 진입 스크립트 {}개를 이 판 본문으로 바꿨다: {}", written.len(), written.join(", ")));
         }
     }
+    if interrupted() {
+        return Ok(Exit::Interrupted);
+    }
+    last(&root)?;
     write_pin(&root, &EnginePin { shipped: pin.commit.clone(), ..pin })?;
     Ok(Exit::Success)
 }
@@ -404,6 +446,7 @@ fn preview(ctx: &Ctx, running: &EngineIdentity, source: Option<UpdateSource>, in
 /// 잠금 안의 받기·확인·교체(표 8-1 차례 1~9).
 fn transfer_locked(ctx: &Ctx, running: &EngineIdentity, source: Option<UpdateSource>, interrupt: &InterruptGuard) -> Result<Step, Halt> {
     let pin = read_pin(&ctx.home.root)?;
+    clone_stage_if_home_done(ctx)?;
     let root = DestRoot::pin(&ctx.home.root).map_err(|error| PmError::Engine(error.into()))?;
     refuse_unsafe_engine_places(&root, Os::CURRENT).map_err(unsafe_places)?;
     let bin_dir = home_path(&ctx.home.root, BIN_DIR_RELPATH);

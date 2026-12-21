@@ -1,0 +1,64 @@
+# 명령 줄 대응표(다리 R9-02 의 줄 바꾸기와 R9-08 의 문서 표기 고침이 읽는 단일 기준, v2.1.0 에서 다리와 함께 정리한다).
+# 탭 셋 칸: 종류 옛 새. `#` 로 시작하는 줄은 설명이다. 빈 칸은 `-`.
+# tool: Python 도구 이름 → pm 하위 명령. gone-tool: 대응 없는 도구. gone-sub: 도구와 없어진 하위 명령.
+# gone-arg: 도구(하위 명령이 붙으면 그 하위 명령일 때만)와 없어진 옵션. exact: JSON 글 토큰을 따옴표째 바꾼다(긴 것 먼저 적용).
+# mark: 바꾼 뒤에도 남으면 알리는 표지(tool·gone-tool 이름의 `<이름>.py` 도 표지다).
+tool	additional_reviewer	additional-reviewer
+tool	board	board
+tool	contradiction_lint	adr contradiction-lint
+tool	domain	domain
+tool	local_conf	local-conf
+tool	pm_adr	adr
+tool	pm_bootstrap	bootstrap
+tool	pm_config	config
+tool	pm_delegate	delegate
+tool	pm_handoff	handoff
+tool	pm_import	import
+tool	pm_log	log
+tool	pm_principles	principles
+tool	pm_update	update
+tool	ticket_finish	finish
+tool	worktree_pool	worktree
+gone-tool	python_floor	-
+gone-tool	delegate_channel_guard	-
+gone-sub	board	migrate-identity
+gone-sub	pm_log	migrate
+gone-sub	pm_principles	count
+gone-arg	ticket_finish	--section
+gone-arg	ticket_finish	--reconcile-integrated
+gone-arg	ticket_finish	--integrated-rev
+gone-arg	ticket_finish	--legacy-base-rev
+gone-arg	additional_reviewer	--ack-rounds
+gone-arg	pm_update	--target
+gone-arg	pm_update	--into
+gone-arg	pm_update	--all-targets
+gone-arg	pm_update	--paths
+gone-arg	pm_update	--count-only
+gone-arg	pm_update	--log
+gone-arg	pm_import	--from
+gone-arg	pm_import	--upstream
+gone-arg	pm_config status	--from
+gone-arg	pm_config add-harness	--from
+gone-arg	pm_config sync-adapter-config	--from
+gone-arg	pm_principles judge-recall	--root
+gone-arg	ticket_finish	--user-ack
+gone-arg	ticket_finish	--repo
+gone-arg	ticket_finish	--slot
+exact	"${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh --git-anchor-hook"	"\"${CLAUDE_PROJECT_DIR}/.project_manager/bin/pm\" --home \"${CLAUDE_PROJECT_DIR}\" hook claude git-check"
+exact	"${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh"	"\"${CLAUDE_PROJECT_DIR}/.project_manager/bin/pm\" --home \"${CLAUDE_PROJECT_DIR}\" hook claude ctx"
+exact	"${CLAUDE_PROJECT_DIR}/.claude/delegate_channel_guard_hook.sh"	"\"${CLAUDE_PROJECT_DIR}/.project_manager/bin/pm\" --home \"${CLAUDE_PROJECT_DIR}\" hook claude delegate-channel"
+exact	".claude/ctx_statusline.sh"	".project_manager/bin/pm --home . hook claude statusline"
+mark	.project_manager/tools	-
+mark	.project_manager\tools	-
+mark	ctx_guard.py	-
+mark	ctx_stop_hook.py	-
+mark	ctx_stop_hook.sh	-
+mark	ctx_statusline.py	-
+mark	ctx_statusline.sh	-
+mark	delegate_channel_guard_hook.sh	-
+mark	pm_orch_claude.py	-
+mark	pm_orch_codex.py	-
+mark	pm_orch_opencode.py	-
+mark	pm_engine	-
+mark	runtime.py	-
+mark	PYTHONUTF8	-

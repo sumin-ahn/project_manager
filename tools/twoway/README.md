@@ -19,7 +19,7 @@ python3 tools/twoway/twoway.py [--work <없는 폴더>] [--real-home <PM 홈>]
 | 파일 | 내용 |
 |---|---|
 | `twoway.py` | 홈 만들기, 사례 실행, 비교, 보고 |
-| `rules.py` | 알려진 차이 규칙(줄 끝, Windows ctypes 오류 글의 마침표, Windows 부모 종료 뒤 남은 손자, Windows 경로 정렬 차례, Windows 파일 열기 오류 글, Windows 우회 기록 경로의 구분자, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 옮기지 않는 키, 보호 훅 모형, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절, 출하 핵심의 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기, 부트스트랩의 명령 표기·KST 시각·기록 시각·현지 날짜, 핸드오프의 명령 표기·현지 날짜·기록 시각). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 둘은 아래 "lint 규칙" 절, R7-06 이 더한 하나는 "보호 훅 모형" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절, T-1140 이 더한 넷은 "부트스트랩 규칙" 절, T-1139 가 더한 셋은 "핸드오프 규칙" 절, R6-03 이 더한 셋(출하 파일 기록·어댑터 원본 표기·검사 끝 줄)은 "R6-03 규칙" 절, R6-06 이 더한 넷(판 기록·미룬 훅 세트 검사·갱신 잠금·임시 자리·사용자 수정 백업)은 "R6-06 규칙" 절, R6-05 가 더한 셋(출하 원본 줄·board 분리 복사 줄·local.conf 백업 줄)은 "R6-05 규칙" 절, R7-05 가 더한 하나(갱신 조회 한 번)와 넓힌 하나(명령 표기)는 "R7-05 규칙" 절, R6-07 이 더한 하나(진입 스크립트 본문)는 "R6-07 규칙" 절, R7-09 가 더한 하나(두 판 훅 판정 다름)는 "R7-09 규칙" 절 |
+| `rules.py` | 알려진 차이 규칙(줄 끝, Windows ctypes 오류 글의 마침표, Windows 부모 종료 뒤 남은 손자, Windows 경로 정렬 차례, Windows 파일 열기 오류 글, Windows 우회 기록 경로의 구분자, YAML 오류 문구, 엔진 오류 줄, 인자 해석 오류 문구, id 없는 티켓, 머리말이 매핑이 아님, prefix delete 커밋, idea 제목 꼴, 옮기지 않는 키, 보호 훅 모형, 닫힌 표준 출력 슬롯 만들기, 뒤 단계 현황 절, 출하 핵심의 엔진 사본 자리·진입 스크립트 자리·그리기 원본 표기, 부트스트랩의 명령 표기·KST 시각·기록 시각·현지 날짜, 핸드오프의 명령 표기·현지 날짜·기록 시각). YAML 오류 문구는 경고 줄 괄호 안과, 종료 코드 1·표준 출력 같음에서 PyYAML 예외(`yaml.…`)로 끝나는 traceback 하나와 같은 예외 이름의 Rust 엔진 오류 한 줄의 쌍을 본다. 규칙은 이 파일에만 둔다. T-1117 이 더한 둘은 아래 "lint 규칙" 절, R7-06 이 더한 하나는 "보호 훅 모형" 절, T-1119 가 더하거나 넓힌 넷은 "R3-06 규칙" 절, T-1140 이 더한 넷은 "부트스트랩 규칙" 절, T-1139 가 더한 셋은 "핸드오프 규칙" 절, R6-03 이 더한 셋(출하 파일 기록·어댑터 원본 표기·검사 끝 줄)은 "R6-03 규칙" 절, R6-06 이 더한 넷(판 기록·미룬 훅 세트 검사·갱신 잠금·임시 자리·사용자 수정 백업)은 "R6-06 규칙" 절, R6-05 가 더한 셋(출하 원본 줄·board 분리 복사 줄·local.conf 백업 줄)은 "R6-05 규칙" 절, R7-05 가 더한 하나(갱신 조회 한 번)와 넓힌 하나(명령 표기)는 "R7-05 규칙" 절, R6-07 이 더한 하나(진입 스크립트 본문)는 "R6-07 규칙" 절, R7-09 가 더한 하나(두 판 훅 판정 다름)는 "R7-09 규칙" 절, R9-02 가 더한 하나(다리 클론 단계)는 "R9-02 규칙" 절 |
 | `cases/stage2.json` | 사례 목록(list 37개, 홈의 티켓마다 show, 이상한 ID 8개)과 사례 묶음 다섯(인자 48, 홈 찾기, 닫힌 표준 출력 2, PowerShell, 소유 홈) |
 | `fm_roundtrip.py` | Python 판 머리말 왕복(Rust 쪽은 `crates/pm-infra/examples/fm_roundtrip.rs`) |
 | `conf_read.py` | Python 판 설정·등록부 읽기 결과 글(Rust 쪽은 `crates/pm-infra/examples/conf_read.rs`, 형식이 같다) |
@@ -370,3 +370,14 @@ Python 판은 보호 훅을 sidecar(`protected`·`engine-root`·`gate-contract`)
   `CODEX_HOME=<작업 폴더>/codex-home`(한 행), opencode 전역 설정은 작업 폴더 안 빈 `XDG_CONFIG_HOME` 을 본다(물려받은
   `OPENCODE_CONFIG_DIR`·`CLAUDE_CONFIG_DIR` 은 지운다). Python 쪽도 같은 가짜로 조회한다(`tests/_known_ctx_site` 를 쓰지 않는다).
   원본 PM 홈, 사용자 하네스 설정 폴더(`~/.claude`·`~/.codex`·`~/.config/opencode`)에는 닿지 않고 실제 하네스와 네트워크를 쓰지 않는다.
+
+## R9-02 규칙 (T-1173)
+
+- 갱신 대조의 Rust 쪽 사본(갱신 묶음, 하네스 설정 반영 묶음): 설치 기록을 바꾼 뒤 v1 엔진 사본 `.project_manager/tools/` 를 지운다
+  (`engine_pin.drop_engine_copy`). 판 고정과 v1 엔진 표시이 함께 있는 홈을 Rust `pm update` 는 멈춘 다리로 보고 다리를 잇기 때문이다.
+  규칙이 아니라 준비다(두 끝 트리의 그 자리는 '엔진 사본 자리' 가 뺀다).
+- 다리 클론 단계(v2.1.0 까지, 갱신 묶음과 하네스 설정 반영 묶음의 갱신 단계): 쓰는 Rust `pm update` 는 local.conf 의 v1 전용 키
+  (`runtime.py`·`upstream.path`·`upstream.rev`·`upstream.seen_rev`)를 백업 뒤 지운다. Rust 표준 출력의 `  [클론] local.conf 지움 …`
+  줄은 지운 키가 모두 v1 전용이고 옮김이 없을 때만 지우고, 그 줄이 있을 때만 같은 출력의 `  [클론] PM 홈 pre-push 훅 다시 씀` 줄도
+  지운다. 끝 트리에서는 Rust `local.conf` 에 v1 전용 키 줄이 없고 Python `local.conf` 에서 그 줄만 뺀 글이 Rust 글과 같을 때만 Python
+  쪽을 Rust 글로 두고, Python 트리에 없는 Rust 트리의 local.conf 백업과 그때의 `.pm_import_backups/.gitignore` 를 뺀다.

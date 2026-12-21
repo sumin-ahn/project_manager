@@ -25,6 +25,7 @@ mod board_regression;
 mod board_repin;
 mod board_round;
 mod board_ticket;
+mod bridge_cmd;
 mod clean_tmp;
 mod config_adapter;
 pub mod config_cli;
@@ -188,6 +189,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         PmCommand::Update(options) => return update::run(&ctx, &options),
         PmCommand::ConfigBare { .. } => return config_console::run_console(&ctx, input.reader.as_mut(), &config_console::CommandActions),
         PmCommand::CleanTmp(paths) => return clean_tmp::run(&ctx, &paths),
+        PmCommand::Bridge => return bridge_cmd::run(&ctx),
         PmCommand::Help { .. } | PmCommand::LocalConf { .. } | PmCommand::Import(_) => unreachable!("홈을 찾기 전에 끝났다"),
     };
     match &command {

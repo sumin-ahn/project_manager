@@ -336,6 +336,8 @@ pub enum PmCommand {
     Help { text: String, exit: Exit },
     /// `pm clean-tmp <경로>…` — 홈과 그 슬롯의 임시 폴더 아래만 지운다(T-1164).
     CleanTmp(Vec<PathBuf>),
+    /// `pm bridge` — v1.10.x 홈을 v2 로 올리는 다리(R9-02, 숨은 명령, 인자 없음).
+    Bridge,
 }
 
 /// 판 고정 확인을 하는가(R6-07 설계 7.3절). 하지 않는 명령은 갱신(스스로 본다)과 홈 찾기 앞에서 끝나는 명령(도움말, 키 표, 설치)이다.
@@ -351,6 +353,7 @@ impl PmCommand {
     pub fn pin_policy(&self) -> PinPolicy {
         match self {
             PmCommand::Update(_)
+            | PmCommand::Bridge
             | PmCommand::Config(ConfigCommand::Update(_))
             | PmCommand::Help { .. }
             | PmCommand::LocalConf { .. }
@@ -778,6 +781,7 @@ pub fn command() -> Command {
         .subcommand(crate::update::update_command())
         .subcommand(crate::import_cli::import_command())
         .subcommand(crate::clean_tmp::clean_tmp_command())
+        .subcommand(crate::bridge_cmd::bridge_command())
 }
 
 /// `argv`(실행 파일 이름 포함)를 해석한다. 해석 오류·도움말은 clap 오류로 돌려준다.
@@ -804,6 +808,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         crate::ticket_finish::FINISH_COMMAND => return Ok(Invocation { home, command: PmCommand::Finish(crate::ticket_finish::parse_finish(board)?) }),
         crate::principles::PRINCIPLES_COMMAND => return Ok(Invocation { home, command: crate::principles::parse_principles(board) }),
         crate::clean_tmp::CLEAN_TMP_COMMAND => return Ok(Invocation { home, command: PmCommand::CleanTmp(crate::clean_tmp::parse_clean_tmp(board)) }),
+        crate::bridge_cmd::BRIDGE_COMMAND => return Ok(Invocation { home, command: PmCommand::Bridge }),
         _ => {}
     }
     let (name, m) = board.subcommand().expect("board 의 하위 명령은 필수");

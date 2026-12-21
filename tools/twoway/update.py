@@ -2,7 +2,7 @@
 
 하네스마다(claude·codex·opencode·all) 홈을 Python `pm_import.py --new <홈> --harness <h> --from <슬롯>` 으로 만들어 커밋한다(설치 기록
 둘은 추적하지 않는다). 사례마다 그 홈을 두 판에 하나씩 복사한다. Rust 쪽 사본은 설치 기록을 schema 3 꼴로 바꾼다
-(`install_receipt_v3.convert`). Python 은 홈의 엔진 `pm_update.py`(`config update` 는 `pm_config.py update`)를, Rust 는
+(`install_receipt_v3.convert`)과 v1 엔진 사본을 지운 다리 뒤 꼴로 둔다(`engine_pin.drop_engine_copy`, R9-02). Python 은 홈의 엔진 `pm_update.py`(`config update` 는 `pm_config.py update`)를, Rust 는
 `pm --home <홈> update`(`pm --home <홈> config update`)를 돈다. 홈은 언제나 작업 폴더 안 사본이고 `--home` 을 준다.
 
 준비 동작: `@first`(그 판으로 한 번 갱신하고 커밋한다, 출력은 맞대지 않는다), `@write <경로> <글>`, `@rm <경로>`, `@commit`.
@@ -117,6 +117,7 @@ def run_side(side: str, base: Path, root: Path, steps: list[list[str]], environm
     home = root / HOME
     if side == "rs":
         install_receipt_v3.convert(home, REPO_ROOT, version)
+        engine_pin.drop_engine_copy(home)
     rows = []
     for step in steps:
         if step[0].startswith(PREP_PREFIX):

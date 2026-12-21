@@ -1,0 +1,6 @@
+#!/bin/sh
+# pm pre-push gate — 회귀 통과 조건(PM 홈이 담은 등록 저장소의 검증 방법) AND lint 통과 조건(항상). board.py init 이 설치.
+# pm-hook-rev: 5
+python3 .project_manager/tools/board.py regression check --cwd . || \
+  python3 .project_manager/tools/board.py regression run --cwd . || exit 1
+python3 .project_manager/tools/board.py lint --blocking || exit 1
