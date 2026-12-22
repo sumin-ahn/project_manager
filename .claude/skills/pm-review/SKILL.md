@@ -6,7 +6,7 @@ audience: pm-internal
 
 # /pm-review — 추가 리뷰어 교차검증
 
-backbone은 `pm additional-reviewer` 이며, PM이 추가 리뷰어 교차검증을 실행할 때 사용한다. 역할 이름은 **추가 리뷰어(additional reviewer)** 이고 설정 키도 `additional_reviewer.*` 로 통일돼 있다. 신규 CLI·모듈·설정·raw 인터페이스의 canonical은 `additional_reviewer`다. 개칭 전 `external_review`는 구 설정 키 이주표와 과거 raw header/prefix 판독을 위한 read-only 호환 이름으로만 남으며, 구 실행 파일도 라운드 role 별칭도 다시 만들지 않는다. 구키를 쓰는 `local.conf` 는 실행 시 안내 1줄을 받는다(마이그레이션 절차는 README).
+backbone은 `pm additional-reviewer` 이며, PM이 추가 리뷰어 교차검증을 실행할 때 사용한다. 역할 이름은 **추가 리뷰어(additional reviewer)** 이고 설정 키도 `additional_reviewer.*` 로 통일돼 있다. 신규 CLI·모듈·설정·raw 인터페이스의 canonical은 `additional_reviewer`다. 개칭 전 이름 `external_review` 는 받지 않는다: 구 실행 파일, 라운드 role 별칭, 과거 raw header 는 읽지 않고 다시 만들지도 않는다. 옛 설정 키(`external_review_*`)도 읽지 않으며, 1.x 에서 넘어온 홈의 `pm update` 가 `additional_reviewer.*` 키로 옮기거나 지운다.
 
 수신자 프로필은 `local.conf` 의 원자적 튜플 하나다.
 

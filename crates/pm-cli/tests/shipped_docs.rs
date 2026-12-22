@@ -131,11 +131,6 @@ const PENDING: &[(&str, &str)] = &[
     (".project_manager/.gitignore", "v2.1.0 1.x 넘어오기 지움"),
     ("templates/*/.project_manager/.gitignore", "v2.1.0 1.x 넘어오기 지움"),
     ("templates/claude_code/.claude/.gitignore", "v2.1.0 1.x 넘어오기 지움"),
-    ("templates/claude_code/.claude/skills/pm-release/*", "R9-10"),
-    ("templates/opencode/.claude/skills/pm-release/*", "R9-10"),
-    ("templates/opencode/.opencode/command/pm-release.md", "R9-10"),
-    ("templates/codex/.agents/skills/pm-release/*", "R9-10"),
-    (".claude/skills/pm-release/*", "R9-10"),
 ];
 
 fn pending_row(key: &str) -> Option<usize> {
@@ -1352,8 +1347,8 @@ const WORDING: &[Row] = &[
             "templates/opencode/.project_manager/wiki/pm_playbook.md",
             "templates/codex/.project_manager/wiki/pm_playbook.md",
         ],
-        has: &["canonical은 `additional_reviewer`", "개칭 전 `external_review`", "read-only 호환 이름", "구 실행 파일도 라운드 role 별칭도 다시 만들지 않는다"],
-        lacks: &["`additional_reviewer` 는 엔진 모듈 파일 이름"],
+        has: &["canonical은 `additional_reviewer`", "개칭 전 이름 `external_review` 는 받지 않는다"],
+        lacks: &["`additional_reviewer` 는 엔진 모듈 파일 이름", "read-only 호환 이름"],
         from: &["test_pm_ops_skill_discipline.py::test_review_operation_docs_keep_current_and_legacy_names_in_the_right_direction"],
     },
     // --- 위임 카드와 라운드 ---
@@ -1739,8 +1734,8 @@ const WORDING: &[Row] = &[
     },
     Row {
         files: skill_surfaces!("pm-regression"),
-        has: &["regression run --task <task>", "PM 홈 엔진", "검증 대상 아님", "`--task` 없이 부르면", "슬롯 대여 기록을 읽을 수 없다", "rc 1", "부를 때마다 검증 명령을 실행한다", "regression check --task"],
-        lacks: &["완료된 같은 HEAD·명령·작업공간의 전체 결과가 있으면 재사용한다"],
+        has: &["regression run --task <task>", "pm --home <PM 홈 절대경로>", "검증 대상 아님", "`--task` 없이 부르면", "슬롯 대여 기록을 읽을 수 없다", "rc 1", "부를 때마다 검증 명령을 실행한다", "regression check --task"],
+        lacks: &["완료된 같은 HEAD·명령·작업공간의 전체 결과가 있으면 재사용한다", "슬롯 안 엔진 사본"],
         from: &["test_verify_shipped_docs.py::test_regression_cards_name_the_pm_home_engine_and_task", "test_verify_shipped_docs.py::test_regression_card_says_run_always_executes_and_reuse_goes_through_check"],
     },
     Row {

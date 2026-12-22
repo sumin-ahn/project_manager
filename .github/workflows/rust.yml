@@ -1,10 +1,11 @@
-# Rust 판 빌드·시험과 관리자 화면 빌드·시험 (v2.0.0 전환 기간). task/v2.0.0 에서만 돈다.
+# 엔진 빌드·시험과 관리자 화면 빌드·시험. main 과 task 브랜치(`task/**`)의 push 와 그 브랜치로 가는 PR 에서 돈다. 릴리즈 태그는
+# release.yml 만 깨운다.
 name: rust
 on:
   push:
-    branches: ["task/v2.0.0"]
+    branches: ["main", "task/**"]
   pull_request:
-    branches: ["task/v2.0.0"]
+    branches: ["main", "task/**"]
 defaults:
   run:
     shell: bash

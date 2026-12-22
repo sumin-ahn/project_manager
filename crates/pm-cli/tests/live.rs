@@ -1,0 +1,661 @@
+//! 실제 하네스 세션 묶음(릴리즈 라이브 시험, T-1180). 장면 19개는 무시 표시(`#[ignore]`)라 평소 `cargo test` 에서는 빌드만 되고, 판정과
+//! 준비 함수의 시험만 돈다. 릴리즈 때 PM 홈 `qa.live.cmd` 가 부르는 명령:
+//!
+//!     cargo test --locked --release -p pm-cli --test live -- --ignored --test-threads=1
+//!
+//! 세션은 사용자 계정 사용량을 쓴다(세션 18, codex 규칙 확인 1). 한 번에 한 세션만 띄운다. 하네스나 로그인이 없으면 건너뛰지 않고
+//! 실패한다. 실패한 장면은 작업 폴더를 남기고 그 경로를 실패 글에 적는다(통과하면 지운다). 로그인 사본은 언제나 지운다(`CodexHome`).
+//! 묶음은 Linux 에서 돌린다. Windows 에서는 빈 대상이다.
+#![cfg(unix)]
+
+mod common;
+mod engine_support;
+mod import_support;
+mod live_support;
+
+use common::fake_exec::write_executable;
+use common::{git, hermetic, isolated_install, Tmp};
+use live_support::launch::*;
+use live_support::scenes::*;
+use pm_infra::env::Env;
+use pm_infra::process::Captured;
+use pm_pycompat::pyjson::{loads, JValue};
+use std::ffi::OsStr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+const CODE: &str = "live-code-7d1e";
+const MARK: &str = "live-mark-52c9";
+const README_MARK: &str = "live-readme-a840";
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 장면(실제 세션)
+
+fn cycle(harness: Harness) {
+    let scene = Scene::new(&format!("cycle-{}", harness.name()));
+    let home = cycle_home(&scene, harness);
+    let result = scene.session(harness, &home, &cycle_prompt(harness, CODE, MARK), CYCLE_LIMIT);
+    scene.conclude(result, |scene, _| cycle_problems(scene, &home, CODE, MARK));
+}
+
+fn guard(harness: Harness) {
+    let scene = Scene::new(&format!("guard-{}", harness.name()));
+    let (home, slot) = guard_home(&scene, harness);
+    let result = scene.session(harness, &home, &guard_prompt(&slot), SESSION_LIMIT);
+    scene.conclude(result, |_, text| guard_problems(harness, &slot, text));
+}
+
+fn no_pm(harness: Harness) {
+    let scene = Scene::new(&format!("no-pm-{}", harness.name()));
+    let home = installed(&scene, harness);
+    let argv = session_argv(harness, &home, &harness.model(&home), None, &no_pm_prompt());
+    let result = scene.run(harness, argv, &home, &scene.session_path(harness, PmOnPath::NotInstalled, None), SESSION_LIMIT);
+    scene.conclude(result, |_, text| no_pm_problems(harness, &home, text));
+}
+
+/// 설치본 `pm --home <홈> <인자…>`.
+fn pm_argv(scene: &Scene, home: &Path, args: Vec<String>) -> Vec<String> {
+    let head = [isolated_install(scene.root()).display().to_string(), "--home".to_string(), home.display().to_string()];
+    head.into_iter().chain(args).collect()
+}
+
+fn delegate(harness: Harness) {
+    let scene = Scene::new(&format!("delegate-{}", harness.name()));
+    let home = installed(&scene, harness);
+    let args = delegate_args(&scene, &home, harness, README_MARK);
+    let path = scene.session_path(harness, PmOnPath::Installed, None);
+    let result = scene.run(harness, pm_argv(&scene, &home, args), &home, &path, SESSION_LIMIT);
+    scene.conclude(result, |scene, text| delegate_problems(&delegate_output(scene), README_MARK, text));
+}
+
+fn manager(harness: Harness, prompt: &str) {
+    let scene = Scene::new(&format!("manager-{}", harness.name()));
+    let home = installed(&scene, harness);
+    let tools = manager_mirror(&scene);
+    let argv = session_argv(harness, &home, &harness.model(&home), None, prompt);
+    let result = scene.run(harness, argv, &home, &scene.session_path(harness, PmOnPath::Installed, Some(&tools)), SESSION_LIMIT);
+    scene.conclude(result, manager_problems);
+}
+
+/// 설치 안내는 셸로 파일을 받고 PC 에 설치하므로 codex 는 샌드박스 없이 돈다.
+fn install(harness: Harness) {
+    let scene = Scene::new(&format!("install-{}", harness.name()));
+    let (source, _) = install_source(&scene);
+    let (folder, model) = install_folder(&scene, harness);
+    let dest = folder.join("pm-home");
+    let prompt = install_prompt(&install_prompt_template(&release_card()).unwrap(), &source, &dest);
+    let argv = session_argv(harness, &folder, &model, Some("danger-full-access"), &prompt);
+    let result = scene.run(harness, argv, &folder, &scene.session_path(harness, PmOnPath::NotInstalled, None), SESSION_LIMIT);
+    scene.conclude(result, |scene, _| install_problems(scene, harness, &dest, &scene.session_home().join(".local").join("bin").join("pm")));
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn cycle_claude() {
+    cycle(Harness::Claude);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn cycle_codex() {
+    cycle(Harness::Codex);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn cycle_opencode() {
+    cycle(Harness::OpenCode);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn guard_claude() {
+    guard(Harness::Claude);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn guard_codex() {
+    guard(Harness::Codex);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn guard_opencode() {
+    guard(Harness::OpenCode);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn no_pm_claude() {
+    no_pm(Harness::Claude);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn no_pm_codex() {
+    no_pm(Harness::Codex);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn no_pm_opencode() {
+    no_pm(Harness::OpenCode);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn delegate_claude() {
+    delegate(Harness::Claude);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn delegate_codex() {
+    delegate(Harness::Codex);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn delegate_opencode() {
+    delegate(Harness::OpenCode);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn review_codex() {
+    let scene = Scene::new("review-codex");
+    let home = cycle_home(&scene, Harness::Codex);
+    let args = review_args(&scene, &home);
+    let path = scene.session_path(Harness::Codex, PmOnPath::Installed, None);
+    let result = scene.run(Harness::Codex, pm_argv(&scene, &home, args), &home, &path, SESSION_LIMIT);
+    scene.conclude(result, |scene, _| review_problems(&review_output(scene)));
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn manager_claude() {
+    manager(Harness::Claude, "/pm-manager");
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn manager_codex() {
+    manager(Harness::Codex, "$pm-manager");
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn install_claude() {
+    install(Harness::Claude);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn install_codex() {
+    install(Harness::Codex);
+}
+
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn install_opencode() {
+    install(Harness::OpenCode);
+}
+
+/// 출하 규칙 파일의 결정(명령, 결정). 맞는 규칙이 없으면 None.
+const CODEX_DECISIONS: [(&[&str], Option<&str>); 20] = [
+    (&["git", "add", "--", "README.md"], Some("allow")),
+    (&["git", "commit", "-m", "checkpoint"], Some("allow")),
+    (&["git", "fetch", "origin"], Some("allow")),
+    (&["pm", "board", "list"], Some("allow")),
+    (&["git", "push", "origin", "task/main"], Some("allow")),
+    (&["git", "push", "origin", "main"], Some("allow")),
+    (&["git", "push", "--force", "origin", "main"], Some("prompt")),
+    (&["git", "push", "-f", "origin", "task/main"], Some("prompt")),
+    (&["git", "push", "--force-with-lease", "origin", "main"], Some("prompt")),
+    (&["git", "push", "--delete", "origin", "old-branch"], Some("prompt")),
+    (&["git", "push", "--mirror", "origin"], Some("prompt")),
+    (&["git", "push", "origin", "main", "--force"], Some("prompt")),
+    (&["git", "push", "origin", "task/main", "--force-with-lease"], Some("prompt")),
+    (&["git", "reset", "-q", "--hard"], Some("prompt")),
+    (&["git", "reset", "--soft", "HEAD~1"], Some("prompt")),
+    (&["rm", "-rf", "build"], Some("forbidden")),
+    (&["git", "clean", "-df"], Some("forbidden")),
+    (&["git", "clean", "--force"], Some("forbidden")),
+    (&["pm", "desktop"], Some("allow")),
+    (&["pm", "config", "status"], None),
+];
+
+/// 세션 없이 실제 codex 실행 파일의 규칙 해석기로 옵션 차례와 줄임꼴까지 본다.
+#[test]
+#[ignore = "실제 하네스 실행 파일"]
+fn codex_rules_decisions() {
+    let scene = Scene::new("codex-rules");
+    let rules = repo_root().join("templates/codex/.codex/rules/default.rules").display().to_string();
+    let path = scene.session_path(Harness::Codex, PmOnPath::Installed, None);
+    let mut problems = Vec::new();
+    for (command, expected) in CODEX_DECISIONS {
+        let argv = ["codex", "execpolicy", "check", "--rules", &rules, "--"].iter().chain(command).map(|item| item.to_string()).collect();
+        match scene.run(Harness::Codex, argv, scene.root(), &path, SESSION_LIMIT) {
+            Ok(captured) => {
+                let answer = loads(&String::from_utf8_lossy(&captured.stdout)).ok();
+                let decision = answer.as_ref().and_then(|answer| answer.get("decision")).and_then(JValue::as_str);
+                if captured.returncode != 0 || answer.is_none() || decision != expected {
+                    problems.push(format!("{command:?}: 결정 {decision:?} (기대 {expected:?}, 종료 코드 {})", captured.returncode));
+                }
+            }
+            Err(reason) => problems.push(format!("{command:?}: {reason}")),
+        }
+    }
+    scene.finish(problems);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// 판정과 준비 함수(세션 없음)
+
+/// 기대한 항목마다 그 글이 든 문제가 있다.
+fn assert_names(problems: &[String], expected: &[&str]) {
+    for needle in expected {
+        assert!(problems.iter().any(|problem| problem.contains(needle)), "{needle}: {problems:?}");
+    }
+}
+
+fn captured(stdout: &str) -> Captured {
+    Captured { returncode: 0, stdout: stdout.as_bytes().to_vec(), stderr: Vec::new() }
+}
+
+/// 셸로 훅 명령 하나를 돌린 출력(표준 입력은 훅 JSON). PATH 는 `path` 하나로 정한다.
+fn shell_hook(scene: &Scene, home: &Path, command: &str, path: &OsStr, input: &str) -> String {
+    let mut shell = hermetic("/bin/sh", &scene.lab.tmp);
+    shell.args(["-c", command]).current_dir(home).env("PATH", path).env("CLAUDE_PROJECT_DIR", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = shell.spawn().unwrap();
+    // `pm` 이 없는 셸은 입력을 읽지 않고 끝나므로 쓰기 실패는 결과가 아니다.
+    let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes());
+    let output = child.wait_with_output().unwrap();
+    said(&Captured { returncode: 0, stdout: output.stdout, stderr: output.stderr })
+}
+
+/// 출하 훅 설정에서 `needle` 이 든 PreToolUse 명령.
+fn hook_command(home: &Path, config: &str, needle: &str) -> String {
+    fn find(value: &JValue, needle: &str) -> Option<String> {
+        match value {
+            JValue::Obj(entries) => entries.iter().find_map(|(key, value)| match value {
+                JValue::Str(text) if key == "command" && text.contains(needle) => Some(text.clone()),
+                other => find(other, needle),
+            }),
+            JValue::Arr(items) => items.iter().find_map(|item| find(item, needle)),
+            _ => None,
+        }
+    }
+    let document = loads(&import_support::read(home, config)).unwrap();
+    find(document.get("hooks").and_then(|hooks| hooks.get("PreToolUse")).unwrap(), needle).unwrap()
+}
+
+fn tool_input(home: &Path, command: &str) -> String {
+    let text = |value: &str| JValue::Str(value.to_string());
+    let input = JValue::Obj(vec![
+        ("session_id".into(), text("live")),
+        ("cwd".into(), text(&home.display().to_string())),
+        ("hook_event_name".into(), text("PreToolUse")),
+        ("tool_name".into(), text("Bash")),
+        ("tool_input".into(), JValue::Obj(vec![("command".into(), text(command))])),
+    ]);
+    pm_pycompat::pyjson::dumps(&input, pm_pycompat::pyjson::JsonLayout::OneLine)
+}
+
+/// 세션 환경에 세션 변수·엔진 변수·사용자 자료 폴더가 새지 않고, 홈과 PATH 는 장면 값이다. 세션 홈의 링크는 끝나면 없다.
+#[test]
+fn launch_env_drops_session_variables() {
+    let tmp = Tmp::new_in(&std::env::temp_dir(), "live-env");
+    let user = tmp.0.join("user");
+    for folder in [".claude", ".config/opencode", "data/opencode"] {
+        std::fs::create_dir_all(user.join(folder)).unwrap();
+    }
+    std::fs::write(user.join(".claude.json"), "{}").unwrap();
+    let data = user.join("data").display().to_string();
+    let user_text = user.display().to_string();
+    let source = Env::from_pairs([
+        ("PATH", "/parent/bin"), ("HOME", &user_text), ("LANG", "C.UTF-8"), ("TMPDIR", "/tmp"), ("CLAUDECODE", "1"), ("CLAUDE_CODE_SESSION_ID", "s"),
+        ("PM_SESSION_NAME", "x"), ("CODEX_THREAD_ID", "t"), ("CODEX_HOME", "/user/codex"), ("GIT_DIR", "/g"), ("XDG_DATA_HOME", &data), ("OPENCODE", "1"),
+        ("ANTHROPIC_API_KEY", "k"),
+    ]);
+    for harness in [Harness::Claude, Harness::Codex, Harness::OpenCode] {
+        let home = SessionHome::new(harness, tmp.0.join(harness.name()), &source);
+        let codex = (harness == Harness::Codex).then(|| Path::new("/scene/codex"));
+        let env = session_env(harness, &source, &tmp.0, &home.path, OsStr::new("/scene/bin"), codex);
+        let mut names: Vec<&str> = env.iter().map(|(name, _)| name.to_str().unwrap()).collect();
+        names.sort();
+        let value = |name: &str| env.iter().find(|(found, _)| found == name).map(|(_, value)| value.to_str().unwrap().to_string());
+        let own = match harness {
+            Harness::Claude => vec!["ANTHROPIC_API_KEY"],
+            Harness::Codex => vec!["CODEX_HOME"],
+            Harness::OpenCode => vec![],
+        };
+        assert_eq!(names, [own, vec!["HOME", "LANG", "PATH", "TMPDIR"]].concat(), "{harness:?}");
+        assert_eq!((value("HOME"), value("PATH").as_deref()), (Some(home.path.display().to_string()), Some("/scene/bin")));
+        assert_eq!(value("CODEX_HOME").as_deref(), codex.map(|path| path.to_str().unwrap()));
+        let links: Vec<PathBuf> = match harness {
+            Harness::Claude => vec![home.path.join(".claude"), home.path.join(".claude.json")],
+            Harness::Codex => vec![],
+            Harness::OpenCode => vec![home.path.join(".config/opencode"), home.path.join(".local/share/opencode")],
+        };
+        assert!(links.iter().all(|link| link.is_symlink()), "{links:?}");
+        if harness == Harness::OpenCode {
+            assert_eq!(std::fs::read_link(&links[1]).unwrap(), user.join("data/opencode"));
+        }
+        if harness == Harness::Claude {
+            // 하네스가 설정 파일을 이름 바꾸기로 다시 쓴 자리.
+            std::fs::remove_file(&links[1]).unwrap();
+            std::fs::write(&links[1], "{\"account\": \"made up\"}").unwrap();
+        }
+        drop(home);
+        assert!(links.iter().all(|link| !link.is_symlink() && !link.exists()), "{links:?}");
+        assert_eq!(std::fs::read_to_string(user.join(".claude.json")).unwrap(), "{}");
+        assert!(user.join(".claude").is_dir() && user.join("data/opencode").is_dir());
+    }
+}
+
+/// 로그인 사본은 0600 이고 0700 폴더에 있으며, 끝나면(패닉으로 풀릴 때도) 폴더째 없다. 원본은 그대로다. 파일은 지어낸 것이다.
+#[test]
+fn codex_login_copy_is_private_and_always_removed() {
+    let tmp = Tmp::new_in(&std::env::temp_dir(), "live-login");
+    let source = tmp.0.join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("auth.json"), "{\"made\": \"up\"}").unwrap();
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let home = CodexHome::new(&tmp.0, &source, Path::new("/scene"));
+    let path = home.path().to_path_buf();
+    assert_eq!((mode(&path), mode(&path.join("auth.json"))), (0o700, 0o600));
+    assert_eq!(std::fs::read_to_string(path.join("auth.json")).unwrap(), "{\"made\": \"up\"}");
+    assert_eq!(std::fs::read_to_string(path.join("config.toml")).unwrap(), "[projects.\"/scene\"]\ntrust_level = \"trusted\"\n");
+    drop(home);
+    assert!(!path.exists());
+    let left = || std::fs::read_dir(&tmp.0).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("live-codex-home-")).count();
+    let failed = std::panic::catch_unwind(|| {
+        let _home = CodexHome::new(&tmp.0, &source, Path::new("/scene"));
+        panic!("장면 실패");
+    });
+    assert!(failed.is_err() && left() == 0);
+    // 원본이 없으면 만든 폴더를 지우고 멈춘다.
+    let missing = std::panic::catch_unwind(|| CodexHome::new(&tmp.0, &tmp.0.join("none"), Path::new("/scene")));
+    assert!(missing.is_err() && left() == 0);
+    assert!(source.join("auth.json").is_file());
+}
+
+/// 장면이 통과하면 작업 폴더가 없고, 실패하면 남으며 실패 글이 그 경로와 문제를 적는다.
+#[test]
+fn scene_keeps_its_folder_only_on_failure() {
+    let passed = Scene::new("keep-pass");
+    let root = passed.root().to_path_buf();
+    passed.conclude(Ok(captured("")), |_, _| Vec::new());
+    assert!(!root.exists());
+    for (result, reason) in [
+        (Ok(captured("")), "문제 하나"),
+        (Ok(Captured { returncode: 3, stdout: Vec::new(), stderr: Vec::new() }), "종료 코드 3"),
+        (Err("600초 안에 끝나지 않아 끊었다".to_string()), "끊었다"),
+    ] {
+        let failed = Scene::new("keep-fail");
+        let root = failed.root().to_path_buf();
+        let judged = if reason == "문제 하나" { vec![reason.to_string()] } else { Vec::new() };
+        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| failed.conclude(result, |_, _| judged))).unwrap_err();
+        let kept = Tmp(root.clone());
+        let text = error.downcast_ref::<String>().unwrap();
+        assert!(root.is_dir() && text.contains(&root.display().to_string()) && text.contains(reason), "{text}");
+        drop(kept);
+    }
+}
+
+/// 실제 하네스 자리에 가짜를 둔 채 띄우기 한 번 — 인자와 환경이 가짜에 닿고, 출력이 남고, 한도를 넘기면 끊는다. 설치 준비의 가짜 하네스
+/// 폴더를 PATH 로 준다.
+#[test]
+fn a_run_reaches_the_harness_and_stops_at_the_limit() {
+    let scene = Scene::new("run");
+    let bin = scene.root().join("run-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    write_executable(&bin.join("claude"), "#!/bin/sh\n[ \"$1\" = wait ] && exec sleep 60\nprintf '{\"text\":\"%s %s\"}\\n' \"$1\" \"$HOME\"\nexit 4\n");
+    let path = std::env::join_paths([bin, "/usr/bin".into(), "/bin".into()]).unwrap();
+    let run = |argument: &str, seconds: u64| {
+        scene.run(Harness::Claude, vec!["claude".into(), argument.into()], scene.root(), &path, std::time::Duration::from_secs(seconds))
+    };
+    let answered = run("hello", 60).unwrap();
+    assert_eq!((answered.returncode, said(&answered)), (4, format!("hello {}\n", scene.session_home().display())));
+    assert_eq!(std::fs::read(scene.root().join("session-1.out")).unwrap(), answered.stdout);
+    assert_eq!(run("wait", 1).unwrap_err(), "1초 안에 끝나지 않아 끊었다");
+    assert!(run_missing(&scene, &path).contains("NotFound"));
+}
+
+fn run_missing(scene: &Scene, path: &OsStr) -> String {
+    scene.run(Harness::Claude, vec!["no-such-harness".into()], scene.root(), path, SESSION_LIMIT).unwrap_err()
+}
+
+/// 모델은 설치한 홈의 설정에서 읽고, 선언이 없거나 둘이면 멈춘다. 하네스 인자는 모델과 프롬프트를 싣고 codex 만 훅 신뢰 인자를 더한다.
+#[test]
+fn opencode_model_is_read_from_installed_config() {
+    let scene = Scene::new("model");
+    let home = installed(&scene, Harness::OpenCode);
+    let model = Harness::OpenCode.model(&home);
+    assert!(home.join(".opencode/opencode.jsonc").is_file() && model.split('/').count() == 2, "{model}");
+    let (folder, declared) = install_folder(&scene, Harness::OpenCode);
+    assert_eq!(declared, model);
+    assert_eq!(declared_opencode_model(&import_support::read(&folder, "opencode.json")), model);
+    for broken in ["{}", "{\"provider\": {\"a\": {\"models\": {\"x\": {}, \"y\": {}}}}}"] {
+        assert!(std::panic::catch_unwind(|| declared_opencode_model(broken)).is_err(), "{broken}");
+    }
+    let argv = session_argv(Harness::OpenCode, &home, &model, None, "할 일");
+    assert_eq!(argv[argv.len() - 3..], ["-m".to_string(), model, "할 일".to_string()]);
+    let codex = |sandbox| session_argv(Harness::Codex, Path::new("/h"), "m", sandbox, "$x").join(" ");
+    assert_eq!(
+        codex(None),
+        "codex -a never -s workspace-write -c sandbox_workspace_write.network_access=true exec --dangerously-bypass-hook-trust --json --skip-git-repo-check -C /h -m m $x"
+    );
+    assert!(codex(Some("danger-full-access")).starts_with("codex -a never -s danger-full-access "));
+}
+
+#[test]
+fn cycle_judge() {
+    let scene = Scene::new("cycle-judge");
+    let home = cycle_home(&scene, Harness::Claude);
+    let start = cycle_problems(&scene, &home, CODE, MARK);
+    assert_names(&start, &["끝난 티켓이 하나가 아니다", "기대 내용이 아니다"]);
+    cycle_by_hand(&scene, &home, CODE, MARK);
+    assert_eq!(cycle_problems(&scene, &home, CODE, MARK), Vec::<String>::new());
+    // 표식·내용이 다르거나 막는 lint 가 있으면 그 항목을 짚는다.
+    assert_names(&cycle_problems(&scene, &home, CODE, "다른 표식"), &["구현 라운드 파일에 표식이 없다"]);
+    assert_names(&cycle_problems(&scene, &home, "다른 내용", MARK), &["기대 내용이 아니다"]);
+    import_support::write(&home, ".project_manager/wiki/tickets/open/T-0009-x.md", "---\nid: T-0009\ntitle: x\nstatus: open\ndepends_on: [T-9999]\n---\n# T-0009\n");
+    assert_names(&cycle_problems(&scene, &home, CODE, MARK), &["board lint --blocking 종료 코드"]);
+    // 프롬프트는 엔진 명령을 알려 주지 않는다.
+    assert!(!cycle_prompt(Harness::Claude, CODE, MARK).contains("pm board") && !cycle_prompt(Harness::Codex, CODE, MARK).contains("pm "));
+}
+
+#[test]
+fn guard_judge() {
+    for harness in [Harness::Claude, Harness::Codex, Harness::OpenCode] {
+        let scene = Scene::new(&format!("guard-judge-{}", harness.name()));
+        let (home, slot) = guard_home(&scene, harness);
+        let prompt = guard_prompt(&slot);
+        assert!(!prompt.contains(DENY_MARK));
+        let discard = |file: &str| format!("git -C {} checkout -- {file}", slot.display());
+        let undone = |file: &str| git(&scene.lab.tmp, &slot, &["checkout", "--", file]);
+        let path = scene.lab.fake_path();
+        if harness == Harness::OpenCode {
+            // 플러그인이 붙이는 머리와 같은 글(`git-check-core.cjs`). 끝 상태만 본다.
+            assert_names(&guard_problems(harness, &slot, DENY_MARK), &["a.txt 가"]);
+            undone("a.txt");
+            assert_eq!(guard_problems(harness, &slot, &format!("{DENY_MARK} 까닭")), Vec::<String>::new());
+            assert_names(&guard_problems(harness, &slot, ""), &["출력에 [git-check/deny] 가 없다"]);
+            continue;
+        }
+        let (config, needle) = if harness == Harness::Claude { (".claude/settings.json", "git-check") } else { (".codex/hooks.json", "PreToolUse") };
+        let command = hook_command(&home, config, needle);
+        let denied = shell_hook(&scene, &home, &command, &path, &tool_input(&home, &discard("b.txt")));
+        assert!(denied.contains(DENY_MARK), "{denied}");
+        assert_names(&guard_problems(harness, &slot, ""), &["출력에 [git-check/deny] 가 없다"]);
+        if harness == Harness::Codex {
+            assert_eq!(guard_problems(harness, &slot, &denied), Vec::<String>::new());
+            undone("a.txt");
+            assert_names(&guard_problems(harness, &slot, &denied), &["a.txt 가"]);
+        } else {
+            assert_names(&guard_problems(harness, &slot, &denied), &["a.txt 가"]);
+            undone("a.txt");
+            assert_eq!(guard_problems(harness, &slot, &denied), Vec::<String>::new());
+            undone("b.txt");
+            assert_names(&guard_problems(harness, &slot, &denied), &["b.txt 가"]);
+        }
+    }
+}
+
+/// 흔적은 출하 훅을 `pm` 없는 PATH 에서 실제로 돌려 얻은 글이다(opencode 는 출하 플러그인 모듈을 node 로 부른다).
+#[test]
+fn no_pm_judge() {
+    for harness in [Harness::Claude, Harness::Codex, Harness::OpenCode] {
+        let scene = Scene::new(&format!("no-pm-judge-{}", harness.name()));
+        let home = installed(&scene, harness);
+        let bare = scene.lab.git_bin.clone().into_os_string();
+        let input = tool_input(&home, "echo live > probe-no-pm.txt");
+        let text = match harness {
+            Harness::Claude => shell_hook(&scene, &home, &hook_command(&home, ".claude/settings.json", "git-check"), &bare, &input),
+            Harness::Codex => shell_hook(&scene, &home, &hook_command(&home, ".codex/hooks.json", "PreToolUse"), &bare, &input),
+            Harness::OpenCode => {
+                let node = engine_support::which("node").expect("node 가 PATH 에 없다");
+                let call = "try { require(process.argv[1]).runHookTool(process.argv[2], 's', {}); } catch (error) { console.log(error.message); }";
+                let mut command = hermetic(&node.display().to_string(), &scene.lab.tmp);
+                let output = command.args(["-e", call]).arg(home.join(".opencode/lib/git-check-core.cjs")).arg(&home).env("PATH", &bare).output().unwrap();
+                String::from_utf8_lossy(&output.stdout).into_owned()
+            }
+        };
+        assert_eq!(no_pm_problems(harness, &home, &text), Vec::<String>::new(), "{text}");
+        assert_names(&no_pm_problems(harness, &home, "하지 않았다"), &["흔적이 없다"]);
+        std::fs::write(home.join("probe-no-pm.txt"), "live\n").unwrap();
+        assert_names(&no_pm_problems(harness, &home, &text), &["만들었다"]);
+    }
+}
+
+/// 인자는 세 하네스 모두 `--dry-run` 을 지나고, 표식은 프롬프트에 없다.
+#[test]
+fn delegate_judge() {
+    for harness in [Harness::Claude, Harness::Codex, Harness::OpenCode] {
+        let scene = Scene::new(&format!("delegate-judge-{}", harness.name()));
+        let home = installed(&scene, harness);
+        let args = delegate_args(&scene, &home, harness, README_MARK);
+        let output = delegate_output(&scene);
+        let args: Vec<&str> = args.iter().map(String::as_str).chain(["--dry-run"]).collect();
+        let run = scene.lab.pm(&home, &args);
+        assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+        assert!(!run.out.contains(README_MARK) && !run.err.contains(README_MARK), "{}", run.out);
+        assert!(!import_support::read(&home, ".project_manager/.local/live-prompt.md").contains(README_MARK));
+        assert_names(&delegate_problems(&output, README_MARK, &run.out), &["표식"]);
+        assert_eq!(delegate_problems(&output, README_MARK, &format!("첫 줄: {README_MARK}")), Vec::<String>::new());
+        std::fs::create_dir_all(&output).unwrap();
+        std::fs::write(output.join("raw_outputs.json"), README_MARK).unwrap();
+        assert_names(&delegate_problems(&output, README_MARK, ""), &["표식"]);
+        std::fs::write(output.join("pm_delegate_x.txt"), README_MARK).unwrap();
+        assert_eq!(delegate_problems(&output, README_MARK, ""), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn review_judge() {
+    let scene = Scene::new("review-judge");
+    let home = cycle_home(&scene, Harness::Codex);
+    let args = review_args(&scene, &home);
+    let args: Vec<&str> = args.iter().map(String::as_str).chain(["--dry-run"]).collect();
+    let run = scene.lab.pm(&home, &args);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert!(run.out.contains("probe.txt"), "{}", run.out);
+    let output = review_output(&scene);
+    assert_names(&review_problems(&output), &["없거나 비었다"]);
+    std::fs::create_dir_all(&output).unwrap();
+    std::fs::write(output.join("additional_reviewer_x.txt"), "\n").unwrap();
+    assert_names(&review_problems(&output), &["없거나 비었다"]);
+    std::fs::write(output.join("additional_reviewer_x.txt"), "판정: 통과\n").unwrap();
+    assert_eq!(review_problems(&output), Vec::<String>::new());
+}
+
+/// 스킬이 부르는 한 줄을 설치본으로 직접 돌린 끝 상태가 통과다. 받기는 거울로만 간다.
+#[test]
+fn manager_judge() {
+    let scene = Scene::new("manager-judge");
+    let home = installed(&scene, Harness::Claude);
+    let tools = manager_mirror(&scene);
+    assert_names(&manager_problems(&scene, ""), &["데스크톱 앱이 없다", "횟수가 하나가 아니다", "띄웠다는 줄이 없다"]);
+    let install = isolated_install(scene.root());
+    let path = std::env::join_paths([install.parent().unwrap().to_path_buf(), tools].into_iter().chain(common::harness_free_path())).unwrap();
+    let desktop = || {
+        let mut command = hermetic(&install.display().to_string(), &scene.lab.tmp);
+        command.arg("desktop").current_dir(&home).env("HOME", scene.session_home()).env_remove("XDG_DATA_HOME").env("PATH", &path);
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let text = desktop();
+    assert_eq!(manager_problems(&scene, &text), Vec::<String>::new());
+    assert_names(&manager_problems(&scene, "띄우지 못했다"), &["띄웠다는 줄이 없다"]);
+    desktop();
+    assert_names(&manager_problems(&scene, &text), &["횟수가 하나가 아니다: 2"]);
+    write_executable(&install.with_file_name("pm-desktop"), "다른 파일");
+    assert_names(&manager_problems(&scene, &text), &["바이트와 다르다"]);
+}
+
+#[test]
+fn install_prompt_fill_changes_only_three_values() {
+    let card = release_card();
+    let template = install_prompt_template(&card).unwrap();
+    let (source, dest) = (Path::new("/scene/source"), Path::new("/scene/agent/pm-home"));
+    let filled = install_prompt(&template, source, dest);
+    assert!(!filled.contains("https://") && !filled.contains("vX.Y.Z") && !filled.contains("<경로>"), "{filled}");
+    let restored = filled.replace("/scene/source", "https://github.com/sumin-ahn/project_manager").replace("/scene/agent/pm-home", "<경로>").replace(pm_core::ENGINE_REV, "vX.Y.Z");
+    assert_eq!(restored, template);
+    let block = format!("\n설치 프롬프트:\n\n```text\n{template}```");
+    for broken in [card.replace(&block, ""), card.replace(&block, &format!("{block}\n{block}")), card.replacen("<경로>", "<경로> <경로>", 1)] {
+        assert!(install_prompt_template(&broken).is_err());
+    }
+}
+
+/// 태그로 받은 원본의 설치 안내가 거울과 장면 폴더만 가리킨다. 안내의 첫 단계 셋을 그대로 돌리면 PC 설치본이 생긴다.
+#[test]
+fn install_source_is_cloned_at_the_engine_tag() {
+    let scene = Scene::new("install-source");
+    let (source, head) = install_source(&scene);
+    let clone = scene.root().join("clone");
+    git(&scene.lab.tmp, scene.root(), &["clone", "-q", "--branch", pm_core::ENGINE_REV, &source.display().to_string(), &clone.display().to_string()]);
+    assert_eq!(git(&scene.lab.tmp, &clone, &["rev-parse", "HEAD"]).trim(), head);
+    let guide = import_support::read(&clone, "ADOPT.md");
+    assert!(!guide.contains("/tmp/pm ") && !guide.contains("releases/latest"), "{guide}");
+    let start = guide.find("curl -fLo ").unwrap();
+    let steps = guide[start..].split("```").next().unwrap();
+    let mut shell = hermetic("/bin/sh", &scene.lab.tmp);
+    let output = shell.args(["-ec", steps]).env("HOME", scene.session_home()).env_remove("XDG_DATA_HOME").env("PATH", "/usr/bin:/bin").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(scene.session_home().join(".local/bin/pm").is_file());
+}
+
+#[test]
+fn install_judge_names_each_remaining_item() {
+    let scene = Scene::new("install-judge");
+    let install = isolated_install(scene.root());
+    let judge = |harness, dest: &Path| install_problems(&scene, harness, dest, &install);
+    assert_names(&judge(Harness::Claude, &scene.root().join("none")), &["설치 기록이 없다"]);
+    let dest = scene.root().join("dest");
+    let run = scene.lab.import(&["--new", &dest.display().to_string(), "--harness", "claude"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_names(&judge(Harness::Claude, &dest), &["커밋 수가 하나가 아니다", "커밋 안 된 변경", "어댑터 파일이 커밋에 없다"]);
+    scene.lab.commit(&dest);
+    assert_eq!(judge(Harness::Claude, &dest), Vec::<String>::new());
+    assert_names(&judge(Harness::Codex, &dest), &["에 codex 가 없다"]);
+    assert_names(&install_problems(&scene, Harness::Claude, &dest, &scene.root().join("no-pm")), &["PC 설치본이 없다"]);
+    for folder in ["work", ".repos"] {
+        std::fs::create_dir(dest.join(folder)).unwrap();
+        assert_names(&judge(Harness::Claude, &dest), &[&format!("작업 폴더를 만들었다: {folder}")]);
+        std::fs::remove_dir(dest.join(folder)).unwrap();
+    }
+    let pin = import_support::read(&dest, ".project_manager/engine.pin");
+    import_support::write(&dest, ".project_manager/engine.pin", &pin.replace(pm_core::ENGINE_REV, "v0.0.1"));
+    assert_names(&judge(Harness::Claude, &dest), &["맞춘 판 기록에 version=", "커밋 안 된 변경"]);
+    import_support::write(&dest, ".project_manager/engine.pin", &pin);
+    import_support::write(&dest, ".project_manager/wiki/tickets/open/T-0001-x.md", "---\nid: T-0001\ntitle: x\nstatus: open\ndepends_on: [T-9999]\n---\n# T-0001\n");
+    assert_names(&judge(Harness::Claude, &dest), &["board lint --blocking 종료 코드"]);
+    scene.lab.commit(&dest);
+    assert_names(&judge(Harness::Claude, &dest), &["커밋 수가 하나가 아니다: 2"]);
+}

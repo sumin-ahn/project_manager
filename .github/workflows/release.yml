@@ -1,19 +1,19 @@
-# 엔진 실행 파일 둘(Linux x86_64 musl, Windows x86_64)과 SHA256SUMS 를 만들어 그 릴리즈에 붙인다 (R6-07, T-1154).
-# 관리자 실행 파일 둘(Linux x86_64 는 ubuntu-22.04 에서 빌드, Windows x86_64)도 같은 릴리즈에 붙인다 (T-1159). 화면 산출물은 Linux
-# 관리자 작업에서 한 번 빌드해 Windows 관리자 작업이 받는다(두 실행 파일이 같은 화면 바이트를 넣는다). 관리자 작업은 창 확인을
-# 통과해야 발행 작업이 돈다.
-# 깨우는 것은 `gh release create` 다(Release 객체가 있어야 올린다). 자산 이름에는 판이 없다(`latest/download` 로 받는다).
-# 자산은 덮어쓰지 않는다(`--clobber` 없음). SHA256SUMS 는 엔진·관리자 실행 파일 모두 뒤에 올린다. 일부만 올라가고 실패했으면 다시
-# 돌리기 전에 올라간 자산을 손으로 지운다(`gh release delete-asset <태그> <자산>`).
-# VERSION(정체 한 줄 `pm <태그> (<커밋>)`, `pm update --check` 가 받는다)은 SHA256SUMS 에 넣지 않고 맨 뒤에 올린다(T-1167). 올리기 전에는
-# `latest/download/VERSION` 이 없어 확인 못 함이 된다.
+# 릴리즈 태그(`vX.Y.Z`)를 push 하면 깨어나 자산 6개를 만들어 초안 릴리즈에 올린다. 본문을 넣어 공개하는 일은 PM 이 한다(pm-release 스킬).
+#   엔진 실행 파일 둘    pm-x86_64-unknown-linux-musl, pm-x86_64-pc-windows-msvc.exe
+#   데스크톱 앱 둘       pm-desktop-linux-x86_64(ubuntu-22.04 에서 빌드), pm-desktop-windows-x86_64.exe
+#   SHA256SUMS           위 네 파일(한 줄씩)
+#   VERSION              정체 한 줄 `pm <태그> (<커밋>)`(`pm update` 가 최신 판을 정할 때 받는다). SHA256SUMS 에 넣지 않고 맨 뒤에 올린다
+# 화면 산출물은 Linux 데스크톱 앱 작업에서 한 번 빌드해 Windows 작업이 받는다(두 실행 파일이 같은 화면 바이트를 넣는다). 설치 확인과 창
+# 확인을 통과해야 발행 작업이 돈다.
+# 초안 릴리즈는 발행 작업이 만든다. 같은 태그의 릴리즈가 이미 있으면(초안이든 공개든) 만들기가 실패해 아무것도 올리지 않는다. 자산은
+# 덮어쓰지 않는다. 다시 돌릴 때는 초안을 먼저 지운다(`gh release delete <태그> --yes`, 태그는 남는다).
 name: release
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 permissions:
-  contents: write   # gh release upload
+  contents: write   # gh release create, gh release upload
 
 defaults:
   run:
@@ -34,7 +34,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             exe: ".exe"
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ github.ref_name }}
       ASSET: pm-${{ matrix.target }}${{ matrix.exe }}
     steps:
       # 줄 끝을 바꾸지 않는 checkout — 넣는 출하 파일의 바이트가 두 OS 에서 같다. `.git` 이 있어야 빌드 정체(커밋)와 출하 목록이 돈다.
@@ -56,52 +56,105 @@ jobs:
       - name: identity and paths
         run: |
           got=$("dist/$ASSET" --version)
-          want="pm $TAG ($GITHUB_SHA)"
+          want="pm $TAG ($(git rev-parse HEAD))"
           if [ "$got" != "$want" ]; then echo "정체 줄이 다르다: '$got' (기대 '$want', ENGINE_REV 가 태그와 같아야 한다)"; exit 1; fi
           cargo_home=${CARGO_HOME:-$HOME/.cargo}
           for path in "$GITHUB_WORKSPACE" "$cargo_home"; do
             if grep -aqF "$path" "dist/$ASSET"; then echo "빌드 PC 경로가 실행 파일에 남았다: $path"; exit 1; fi
           done
           if [ "$RUNNER_OS" = Linux ]; then file "dist/$ASSET" | tee /dev/stderr | grep -q 'static'; fi
-      - name: install and entry scripts
+      # 채택자의 차례를 네트워크 없이 돈다: 받은 자산으로 PC 설치 → 새 홈 → file 주소에서 `pm update` 로 받아 바꾸기 → 프로젝트 맞추기.
+      # 사용자 홈과 설치 자리는 러너 임시 폴더 안이다. 러너에는 하네스가 없어, 새 홈 설치의 모델 한도 조회에만 답하는 가짜 claude 를 둔다.
+      - name: install and update
         run: |
-          home="$RUNNER_TEMP/home"
+          pin_value() { sed -n "s/^$1=//p" "$home/.project_manager/engine.pin"; }
+          expect() { if [ "$2" != "$3" ]; then echo "$1: '$2' (기대 '$3')"; exit 1; fi; }
+          commit=$(git rev-parse HEAD)
+          identity="pm $TAG ($commit)"
+          asset="$PWD/dist/$ASSET"
+          if [ "$RUNNER_OS" = Windows ]; then temp=$(cygpath -u "$RUNNER_TEMP"); else temp=$RUNNER_TEMP; fi
+          user_home="$temp/user-home"
+          fake_bin="$temp/fake-bin"
+          home="$temp/home"
+          mkdir -p "$user_home" "$fake_bin"
+          if [ "$RUNNER_OS" = Windows ]; then
+            install_dir="$user_home/AppData/Local/project_manager/bin"
+            USERPROFILE=$(cygpath -w "$user_home")
+            LOCALAPPDATA=$(cygpath -w "$user_home/AppData/Local")
+            export USERPROFILE LOCALAPPDATA
+            sed 's/$/\r/' > "$fake_bin/claude.cmd" <<'FAKE'
+          @echo off
+          set "auto="
+          :args
+          if "%~1%~2"=="" goto done
+          if "%~1"=="--autocompact" set "auto=%~2"
+          shift
+          goto args
+          :done
+          if "%auto%"=="" exit /b 97
+          if "%auto%"=="auto" (set raw=1000000& set thr=967000) else (set /a raw=%auto% >nul & set /a thr=%auto%-33000 >nul)
+          echo {"type":"control_response","response":{"subtype":"success","request_id":"ctx-init","response":{"account":{"apiProvider":"firstParty"}}}}
+          echo {"type":"control_response","response":{"subtype":"success","request_id":"ctx-context","response":{"model":"claude-fixture","rawMaxTokens":%raw%,"autoCompactThreshold":%thr%}}}
+          findstr "^" > nul
+          FAKE
+          else
+            install_dir="$user_home/.local/bin"
+            cat > "$fake_bin/claude" <<'FAKE'
+          #!/bin/sh
+          auto=""; prev=""
+          for a in "$@"; do [ "$prev" = "--autocompact" ] && auto="$a"; prev="$a"; done
+          [ -n "$auto" ] || exit 97
+          if [ "$auto" = auto ]; then raw=1000000; thr=967000; else raw=$auto; thr=$((auto - 33000)); fi
+          printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"ctx-init","response":{"account":{"apiProvider":"firstParty"}}}}'
+          printf '{"type":"control_response","response":{"subtype":"success","request_id":"ctx-context","response":{"model":"claude-fixture","rawMaxTokens":%s,"autoCompactThreshold":%s}}}\n' "$raw" "$thr"
+          cat > /dev/null
+          FAKE
+            chmod +x "$fake_bin/claude"
+          fi
+          installed="$install_dir/pm${{ matrix.exe }}"
+          zeros=$(printf '0%.0s' $(seq 40))
+          # 이미 깔린 다른 판 pm 을 흉내 낼 실행 파일(정체 줄만 낸다). rustup 이 사용자 홈을 보므로 홈을 바꾸기 전에 만든다.
+          echo "fn main() { println!(\"pm v99.0.0 ($zeros)\"); }" > "$temp/other_pm.rs"
+          rustc --edition 2021 -o "$temp/other_pm${{ matrix.exe }}" "$temp/other_pm.rs"
+          export HOME="$user_home" PATH="$install_dir:$fake_bin:$PATH"
+          unset XDG_CONFIG_HOME XDG_DATA_HOME
           git config --global user.name release-check
           git config --global user.email release-check@example.invalid
-          "dist/$ASSET" import --new "$home" --harness claude --fill manual
-          if [ "$RUNNER_OS" = Windows ]; then
-            cmd //d //c "$(cygpath -w "$home")\\pm-config.cmd" status
-          else
-            sh "$home/pm-config.sh" status
-          fi
-          # file:// 거울에서 진입 스크립트가 고정 판을 받는다(네트워크 없이 받기·확인·교체 길을 돈다).
-          mirror="$RUNNER_TEMP/rel"
-          mkdir -p "$mirror/download/$TAG"
-          cp "dist/$ASSET" "$mirror/download/$TAG/$ASSET"
-          if command -v sha256sum >/dev/null; then hasher=sha256sum; else hasher='shasum -a 256'; fi
-          (cd "$mirror/download/$TAG" && $hasher "$ASSET" > SHA256SUMS)
-          if [ "$RUNNER_OS" = Windows ]; then url="file:///$(cygpath -m "$mirror")"; else url="file://$mirror"; fi
+
+          "$asset" import
+          expect "설치본 정체" "$("$installed" --version)" "$identity"
+          expect "PATH 의 pm 정체" "$(pm --version)" "$identity"
+          pm import --new "$home" --harness claude --fill manual
+          expect "맞춘 판 기록" "$(pin_value version) $(pin_value commit)" "$TAG $commit"
+          pm --home "$home" config status
+
+          # 설치본을 다른 판으로, 맞춘 판 기록의 커밋과 받는 곳을 바꾼 뒤 이 판을 받는다. 그다음 인자 없는 갱신은 VERSION 만 보고 받지 않는다.
+          release="$temp/release"
+          mkdir -p "$release/download/$TAG" "$release/latest/download"
+          cp "$asset" "$release/download/$TAG/$ASSET"
+          (cd "$release/download/$TAG" && sha256sum "$ASSET" > SHA256SUMS)
+          printf '%s\n' "$identity" > "$release/latest/download/VERSION"
+          if [ "$RUNNER_OS" = Windows ]; then url="file:///$(cygpath -m "$release")"; else url="file://$release"; fi
           pin="$home/.project_manager/engine.pin"
-          sed -i.bak "s|^release=.*|release=$url|" "$pin" && rm "$pin.bak"
-          rm "$home/.project_manager/bin/pm${{ matrix.exe }}"
-          if [ "$RUNNER_OS" = Windows ]; then
-            cmd //d //c "$(cygpath -w "$home")\\pm-config.cmd" status
-            cmd //d //c "$(cygpath -w "$home")\\pm-update.cmd" --finish
-          else
-            sh "$home/pm-config.sh" status
-            sh "$home/pm-update.sh" --finish
-          fi
+          sed -i.bak -e "s|^release=.*|release=$url|" -e "s|^commit=.*|commit=$zeros|" "$pin" && rm "$pin.bak"
+          cp "$temp/other_pm${{ matrix.exe }}" "$installed"
+          "$asset" --home "$home" update --to "$TAG"
+          expect "갱신한 설치본 정체" "$("$installed" --version)" "$identity"
+          expect "갱신한 맞춘 판 기록" "$(pin_value version) $(pin_value commit)" "$TAG $commit"
+          expect "받는 곳" "$(pin_value release)" "$url"
+          pm --home "$home" update
+          pm --home "$home" board lint --blocking
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.ASSET }}
           path: dist/${{ env.ASSET }}
 
   manager-linux:
-    # 관리자 앱의 Linux 바탕은 Ubuntu 22.04 이상이다(사용자 결정 2026-12-16): 가장 낮은 판에서 빌드해 그 glibc 에 묶는다.
+    # 데스크톱 앱의 Linux 바탕은 Ubuntu 22.04 이상이다(사용자 결정 2026-12-16): 가장 낮은 판에서 빌드해 그 glibc 에 묶는다.
     name: manager-linux-x86_64
     runs-on: ubuntu-22.04
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ github.ref_name }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
@@ -113,11 +166,12 @@ jobs:
           out="$RUNNER_TEMP/manager-out/manager"
           cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- dist --out "$out"
           cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- window-smoke --out "$out"
-      - name: version and paths
+      - name: identity and paths
         run: |
-          asset="$RUNNER_TEMP/manager-out/manager/pm-manager-linux-x86_64"
+          asset="$RUNNER_TEMP/manager-out/manager/pm-desktop-linux-x86_64"
           got=$("$asset" --version)
-          if [ "$got" != "pm-manager $TAG" ]; then echo "판 줄이 다르다: '$got' (기대 'pm-manager $TAG', ENGINE_REV 가 태그와 같아야 한다)"; exit 1; fi
+          want="pm-desktop $TAG ($(git rev-parse HEAD))"
+          if [ "$got" != "$want" ]; then echo "정체 줄이 다르다: '$got' (기대 '$want', ENGINE_REV 가 태그와 같아야 한다)"; exit 1; fi
           cargo_home=${CARGO_HOME:-$HOME/.cargo}
           for path in "$GITHUB_WORKSPACE" "$cargo_home"; do
             if grep -aqF "$path" "$asset"; then echo "빌드 PC 경로가 실행 파일에 남았다: $path"; exit 1; fi
@@ -126,7 +180,7 @@ jobs:
           cp -R manager-rs/target/ui-dist "$RUNNER_TEMP/ui-artifact/"
       - uses: actions/upload-artifact@v4
         with:
-          name: pm-manager-linux-x86_64
+          name: pm-desktop-linux-x86_64
           path: ${{ runner.temp }}/manager-out
       - uses: actions/upload-artifact@v4
         with:
@@ -138,7 +192,7 @@ jobs:
     needs: manager-linux
     runs-on: windows-latest
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ github.ref_name }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
@@ -151,9 +205,10 @@ jobs:
         run: |
           out="$RUNNER_TEMP/manager-out/manager"
           cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- dist --prebuilt-ui --out "$out"
-          asset="$out/pm-manager-windows-x86_64.exe"
+          asset="$out/pm-desktop-windows-x86_64.exe"
           got=$("$asset" --version)
-          if [ "$got" != "pm-manager $TAG" ]; then echo "판 줄이 다르다: '$got' (기대 'pm-manager $TAG')"; exit 1; fi
+          want="pm-desktop $TAG ($(git rev-parse HEAD))"
+          if [ "$got" != "$want" ]; then echo "정체 줄이 다르다: '$got' (기대 '$want', ENGINE_REV 가 태그와 같아야 한다)"; exit 1; fi
           cargo_home=${CARGO_HOME:-$HOME/.cargo}
           for path in "$GITHUB_WORKSPACE" "$cargo_home"; do
             if grep -aqF "$path" "$asset"; then echo "빌드 PC 경로가 실행 파일에 남았다: $path"; exit 1; fi
@@ -163,14 +218,14 @@ jobs:
           grep -q '^smoke ok' <<<"$smoke"
       - uses: actions/upload-artifact@v4
         with:
-          name: pm-manager-windows-x86_64
+          name: pm-desktop-windows-x86_64
           path: ${{ runner.temp }}/manager-out
 
   publish:
     needs: [build, manager-linux, manager-windows]
     runs-on: ubuntu-latest
     env:
-      TAG: ${{ github.event.release.tag_name }}
+      TAG: ${{ github.ref_name }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/download-artifact@v4
@@ -184,22 +239,26 @@ jobs:
           if [ "$count" != 2 ]; then ls -la; echo "자산이 둘이 아니다: $count"; exit 1; fi
           sha256sum pm-* > SHA256SUMS
           cat SHA256SUMS
-          printf 'pm %s (%s)\n' "$TAG" "$GITHUB_SHA" > VERSION
+          # VERSION 은 올릴 엔진 실행 파일이 내는 정체 줄 그대로다(받은 산출물에는 실행 권한이 없다).
+          chmod +x pm-x86_64-unknown-linux-musl
+          ./pm-x86_64-unknown-linux-musl --version > VERSION
           cat VERSION
-      # 관리자 자산 둘(dist/manager/)을 각 작업이 낸 `.sha256` 줄과 대조한 뒤 SHA256SUMS 에 더한다.
-      - name: manager sums
+      # 데스크톱 앱 자산 둘(dist/manager/)을 각 작업이 낸 `.sha256` 줄과 대조한 뒤 SHA256SUMS 에 더한다.
+      - name: desktop sums
         working-directory: dist/manager
         run: |
-          count=$(ls pm-manager-* | grep -cv '\.sha256$')
-          if [ "$count" != 2 ]; then ls -la; echo "관리자 자산이 둘이 아니다: $count"; exit 1; fi
-          for sum in pm-manager-*.sha256; do sha256sum -c "$sum"; done
-          rm pm-manager-*.sha256
-          sha256sum pm-manager-* >> ../SHA256SUMS
+          count=$(ls pm-desktop-* | grep -cv '\.sha256$')
+          if [ "$count" != 2 ]; then ls -la; echo "데스크톱 앱 자산이 둘이 아니다: $count"; exit 1; fi
+          for sum in pm-desktop-*.sha256; do sha256sum -c "$sum"; done
+          rm pm-desktop-*.sha256
+          sha256sum pm-desktop-* >> ../SHA256SUMS
           cat ../SHA256SUMS
+      - name: draft
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --notes "자산 확인 전 초안이다. PM 이 본문을 넣어 공개한다."
       - name: upload
         working-directory: dist
         run: |
           gh release upload "$TAG" pm-* --repo "$GITHUB_REPOSITORY"
-          gh release upload "$TAG" manager/pm-manager-* --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" manager/pm-desktop-* --repo "$GITHUB_REPOSITORY"
           gh release upload "$TAG" SHA256SUMS --repo "$GITHUB_REPOSITORY"
           gh release upload "$TAG" VERSION --repo "$GITHUB_REPOSITORY"
