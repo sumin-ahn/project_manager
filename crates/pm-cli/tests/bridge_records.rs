@@ -1,9 +1,9 @@
-//! 다리 본체 2(R9-03) — 기록 항목 B22~B33 과 옛 log 나누기(B15)를 실행 파일 `pm` 으로 본다. v1.10.0 고정 홈(`fixtures/bridge_v110`)에 옛 꼴
-//! 기록을 시험 글로 두고 `pm bridge` 전후 파일·출력 줄 차례·다시 돌리기를 보고(T21), log 나누기와 거절(T22), 다른 PC 의 클론 단계(T23), v2 새
-//! 홈(T24), 다리 뒤 옛 꼴이 엔진 오류나 건너뜀으로 끝나는 자리(T25), 구표기 키를 모르는 키로 읽는 명령(T26)을 본다. 하네스는 PATH 에 두지
-//! 않는다.
+//! 다리 본체 2(R9-03, N4) — 기록 항목 B22~B33 과 옛 log 나누기(B15)를 실행 파일 `pm` 으로 본다. v1.11.0 고정 홈(`fixtures/bridge_v111`)에
+//! 옛 꼴 기록을 시험 글로 두고 v1 홈 `pm update`(다리) 전후 파일·출력 줄 차례와 다리 끝 홈의 `pm update --finish` 를 보고(T21), log 나누기와
+//! 거절(T22), 다른 PC 의 클론 단계(T23), v2 새 홈(T24), 다리 뒤 옛 꼴이 엔진 오류나 건너뜀으로 끝나는 자리(T25), 구표기 키를 모르는 키로 읽는
+//! 명령(T26)을 본다. 하네스는 PATH 에 두지 않는다.
 
-use crate::bridge::{assert_same_tree, backup, pulled_pc2, start, status, v110_home, UNCHANGED_HEAD};
+use crate::bridge::{assert_same_tree, backup, pulled_pc2, status, v111_home};
 use crate::common::update_home::{write, UpdateHome, CONF};
 use pm_pycompat::pyjson::{loads, JValue};
 
@@ -76,14 +76,14 @@ fn rows<'a>(document: &'a JValue, key: &str) -> &'a [JValue] {
     }
 }
 
-/// T21: 옛 꼴 기록이 든 v1.10 홈 `pm bridge` — 항목 줄 차례, 파일마다 새 꼴, 백업. 커밋 뒤 두 번째 `pm bridge` 는 바꿀 것 없음(알림만).
+/// T21: 옛 꼴 기록이 든 v1.11 홈 `pm update`(다리) — 항목 줄 차례, 파일마다 새 꼴, 백업. 커밋 뒤 `pm update --finish` 는 트리를 바꾸지
+/// 않는다(알림만).
 #[test]
 fn old_records_become_new_shapes_and_second_run_is_quiet() {
-    let home = v110_home("brec-full");
+    let home = v111_home("brec-full");
     put_old_records(&home);
     home.commit();
-    start(&home);
-    let run = home.pm(&["bridge"]);
+    let run = home.pm(&["update"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     let state_side = home.path(&state_rel("side")).display().to_string();
     let observations = home.path(OBSERVATIONS).display().to_string();
@@ -133,14 +133,11 @@ fn old_records_become_new_shapes_and_second_run_is_quiet() {
 
     home.commit();
     let before = home.snapshot();
-    let again = home.pm(&["bridge"]);
+    let again = home.pm(&["update", "--finish"]);
     assert_eq!(again.code, 0, "{}", again.err);
-    let head = format!("{UNCHANGED_HEAD} ({})", pm_cli::engine_identity().short());
     let notice = format!("  [알림] 핸드오프가 읽지 못하는 pm_state: {} — ", home.path(&state_rel("odd")).display());
-    let lines: Vec<&str> = again.out.lines().collect();
-    assert_eq!(lines.len(), 2, "{}", again.out);
-    assert!(lines[0] == head && lines[1].starts_with(&notice), "{}", again.out);
-    assert_same_tree(&home.snapshot(), &before, "두 번째 다리");
+    assert!(again.out.lines().any(|line| line.starts_with(&notice)) && !again.out.contains("[클론] "), "{}", again.out);
+    assert_same_tree(&home.snapshot(), &before, "다리 뒤 update --finish");
     assert_eq!(status(&home), "");
 
     // 다리 뒤 옮긴 항목의 교차 검토 예약은 count 확인을 지나 세션 예산 거절(종료 4)에서 멈춘다 — 하네스를 부르지 않는다. 대여 기록의 슬롯은
@@ -161,11 +158,10 @@ fn old_records_become_new_shapes_and_second_run_is_quiet() {
 #[test]
 fn old_single_log_is_split() {
     const ORIGINAL: &[u8] = b"# old log\r\n\r\n## [2026-01-01] handoff | PM 1\xec\xb0\xa8\r\nend";
-    let home = v110_home("brec-log");
+    let home = v111_home("brec-log");
     write(&home.path(OLD_LOG), ORIGINAL);
     home.commit();
-    start(&home);
-    let run = home.pm(&["bridge"]);
+    let run = home.pm(&["update"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     assert!(run.out.contains(&format!("  [옮김] {OLD_LOG} → {ARCHIVE}\n")) && run.out.contains(&format!("  [만듦] {LOG}\n")), "{}", run.out);
     assert!(!home.path(OLD_LOG).exists());
@@ -174,30 +170,29 @@ fn old_single_log_is_split() {
     assert_eq!(std::fs::read(home.path(ARCHIVE_KEEP)).unwrap(), b"");
     assert!(!home.read(LOG).lines().any(|line| line.starts_with("## [")), "{}", home.read(LOG));
 
-    let dirty = v110_home("brec-log-dirty");
+    let dirty = v111_home("brec-log-dirty");
     write(&dirty.path(OLD_LOG), ORIGINAL);
     dirty.commit();
-    start(&dirty);
     write(&dirty.path(OLD_LOG), b"# old log\nuncommitted\n");
     let before = dirty.snapshot();
-    let run = dirty.pm(&["bridge"]);
+    let run = dirty.pm(&["update"]);
     assert_eq!(run.code, 1, "{}", run.out);
     assert!(run.err.starts_with("[중단] 다리가 바꿀 파일에 커밋 안 된 변경이 있다(1개).") && run.err.contains(&format!("  - {OLD_LOG}")), "{}", run.err);
     assert_same_tree(&dirty.snapshot(), &before, "거절에서 홈을 바꿨다");
 
-    let differ = v110_home("brec-log-differ");
+    let differ = v111_home("brec-log-differ");
     write(&differ.path(OLD_LOG), ORIGINAL);
     write(&differ.path(ARCHIVE), b"# someone else\n");
     differ.commit();
-    start(&differ);
-    let run = differ.pm(&["bridge"]);
+    let run = differ.pm(&["update"]);
     assert_eq!(run.code, 1, "{}", run.out);
     assert!(run.err.contains("[엔진 오류]") && run.err.contains("내용이 달라 덮지 않는다"), "{}", run.err);
     assert_eq!(std::fs::read(differ.path(OLD_LOG)).unwrap(), ORIGINAL);
     assert_eq!(differ.read(ARCHIVE), "# someone else\n");
 }
 
-/// T23: 판 고정이 끝난 홈을 받은 다른 PC — 읽기 명령(`pm board list`)은 옛 꼴 기록을 바꾸지 않고, `pm bridge` 는 클론 단계만 돌아 기록을 고친다.
+/// T23: 판 고정이 끝난 홈을 받은 다른 PC — 읽기 명령(`pm board list`)은 옛 꼴 기록을 바꾸지 않고, `pm update --finish` 는 다리 없이 클론
+/// 단계를 돌아 기록을 고친다.
 #[test]
 fn other_pc_bridge_runs_only_the_clone_stage() {
     let (pc1, pc2) = pulled_pc2("brec-pc");
@@ -207,9 +202,9 @@ fn other_pc_bridge_runs_only_the_clone_stage() {
     let read = pc2.pm(&["board", "list"]);
     assert_eq!(read.code, 0, "{}\n{}", read.out, read.err);
     assert_same_tree(&pc2.snapshot(), &before, "읽기 명령");
-    let run = pc2.pm(&["bridge"]);
+    let run = pc2.pm(&["update", "--finish"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    assert!(!run.out.contains("다리: v1.10 홈을") && !run.out.contains("✓ 다리 끝"), "{}", run.out);
+    assert!(!run.out.contains("다리: v1.11 홈을") && !run.out.contains("✓ 다리 끝"), "{}", run.out);
     assert_in_order(
         &run.out,
         &[
@@ -235,16 +230,18 @@ fn put_new_records(home: &UpdateHome) {
     write(&home.path(OBSERVATIONS), b"{\"event\": \"x\"}\n{broken\n");
 }
 
-/// T24: v2 로 설치한 홈은 새 꼴 기록이 있어도 `pm bridge` 가 바꿀 것 없음이고 홈 트리 바이트가 그대로다.
+/// T24: v2 로 설치한 홈은 새 꼴 기록이 있어도 `pm update --finish` 의 클론 단계가 바꿀 것이 없다 — 클론 줄 없음, `.local` 기록 바이트 그대로
+/// (하네스 설정 반영 기록은 맞추기가 쓰는 것이라 뺀다).
 #[test]
 fn v2_home_with_new_records_is_untouched() {
     let home = UpdateHome::new("brec-v2", CONF);
     put_new_records(&home);
-    let before = home.snapshot();
-    let run = home.pm(&["bridge"]);
+    let records = || home.snapshot().into_iter().filter(|(rel, _)| rel.starts_with(".project_manager/.local/") && !rel.ends_with(".lock") && rel != pm_infra::ctx_budget::CTX_BUDGET_RELPATH).collect::<Vec<_>>();
+    let before = records();
+    let run = home.pm(&["update", "--finish"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!(run.out, format!("{UNCHANGED_HEAD} ({})\n", pm_cli::engine_identity().short()));
-    assert_same_tree(&home.snapshot(), &before, "v2 홈");
+    assert!(!run.out.contains("[클론]") && !run.out.contains("다리"), "{}", run.out);
+    assert_same_tree(&records(), &before, "v2 홈의 기록");
 }
 
 /// T25: 다리 뒤 다시 생긴 옛 꼴 — 묶음 칸 없는 위임 행은 경고와 함께 빼고 0, 등록 시각이 빈 할 일은 엔진 오류 1, 리뷰 기록의 `acked_through` 는
@@ -288,7 +285,7 @@ fn legacy_conf_key_is_an_unknown_key() {
     let conf = document.get("conf").unwrap();
     assert!(conf.get("legacy").is_none());
     assert!(rows(conf, "unknown").contains(&JValue::Str("delegate_enabled".into())), "{}", status.out);
-    let run = home.pm(&["bridge"]);
+    let run = home.pm(&["update", "--finish"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(run.out.contains("  [클론] local.conf "), "{}", run.out);
     let text = home.read(CONF_REL);

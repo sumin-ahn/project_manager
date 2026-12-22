@@ -1,15 +1,18 @@
-//! v1.10.x 홈을 v2 로 올리는 다리(R9-02) — `pm bridge` 의 차례: 쓰기 전 거절, 홈 단계, 클론 단계, 안내. v2.1.0 에서 다리 갱신기와 함께
-//! 지운다.
+//! v1.11.x 홈을 v2 로 올리는 다리(R9-02, N4) — v1 홈의 `pm update` 가 PC 설치 뒤에 도는 차례: 쓰기 전 거절, 홈 단계, 클론 단계, 안내.
+//! v2.1.0 에서 다리와 맞춤 갈래의 채움 본문 지우기(`remove_entry_stubs`)를 함께 지운다.
 //!
-//! 홈 상태는 판 고정과 v1 엔진 표지 파일로 정한다: 판 고정 없음(올리기 전), 판 고정과 표지 파일(다리 중간), 판 고정만(홈 단계 끝).
-//! 클론 표시는 두지 않는다 — 쓰는 `pm update` 와 `pm bridge` 가 클론 단계 항목마다 옛 꼴을 보고 바꾼다(PM 판단 2026-12-20).
+//! v1 홈은 판 고정이 없고 `.project_manager/tools/` 폴더가 있는 홈(올리기 전, 1.8.0~1.8.3 처럼 표지 파일이 없는 홈 포함), 또는 판 고정과
+//! v1 엔진 표지 파일이 함께 있는 홈(다리 중간)이다. 판 고정만 있으면 홈 단계 끝이다. 클론 표시는 두지 않는다 — 쓰는 `pm update` 가 클론
+//! 단계 항목마다 옛 꼴을 보고 바꾼다(PM 판단 2026-12-20).
 //!
-//! 홈 단계(갱신 잠금 안): 거절(R1 판·B03, R2 커밋 안 된 변경, R3 쓸 자리) → 맞춘 판 기록(이 pm, 기본 받는 곳) → 인스턴스 소유 파일
-//! (받아들이기 또는 명령 줄 바꾸기, 바꾸기 전 백업) → 설치 기록(v1.10.0 출하본 기준) → manifest 자기 행 → 옛 log 나누기(B15) → 맞추기
-//! (`engine_update::sync_locked_then`: R6-06 → `hooks/README.md` → 엔진 사본 폴더 → 기록). v1 진입 스크립트는 바꾸지 않는다(N4 가
-//! 다룬다). 어느 자리에서 멈춰도 진입 스크립트 한 줄로 이어 간다. 다리는 커밋하지 않고 네트워크를 쓰지 않는다.
+//! 홈 단계(갱신 잠금 안): 거절(R1 판, 1.11 이 아니면 멈춤 줄과 같은 두 명령 안내 → B03 모양 → R2 커밋 안 된 변경(1.11 이 넘긴 목록이
+//! 있으면 그 목록만) → R3 쓸 자리) → 맞춘 판 기록(이 pm, 기본 받는 곳) → 인스턴스 소유 파일(받아들이기 또는 명령 줄 바꾸기, 바꾸기 전 백업)
+//! → 설치 기록(v1.11.0 출하본 기준) → manifest 자기 행 → 옛 log 나누기(B15) → 맞추기(`engine_update::sync_locked_then`: R6-06 → 진입
+//! 스크립트(B06) → `hooks/README.md` → 엔진 사본 폴더 → 기록). 어느 자리에서 멈춰도 `pm update` 한 줄로 이어 간다. 다리는 커밋하지 않고
+//! 네트워크를 쓰지 않는다.
 //!
-//! 클론 단계: C1~C6(local.conf·훅·옛 폴더) 뒤에 `.local` 기록 항목 B22~B33(`bridge_records`). 출력은 바꾼 것 줄 다음 알림 줄이다.
+//! 클론 단계: C1~C6(local.conf·훅·옛 폴더, 1.11 넘어가기가 `.local` 에 남긴 것) 뒤에 `.local` 기록 항목 B22~B33(`bridge_records`). 출력은
+//! 바꾼 것 줄 다음 알림 줄이다.
 
 use crate::adapter_config::{accept_adapter_config, adapter_config_targets, instance_owned_targets, template_dir, AcceptError, AdapterJudgment};
 use crate::clock::today_local;
@@ -22,12 +25,13 @@ use crate::git_hooks::{home_hook_needs_rewrite, install_home_hook, install_prote
 use crate::install_conf::write_conf_keys;
 use crate::install_files::{
     backup_before_inplace_edit, dest_leaf_kind, ensure_dest_dir, preflight_render_outputs, read_dest_bytes, read_dest_text_keeping_newlines, remove_dest_file,
-    write_dest_atomic, DestError, DestRoot,
+    write_dest_atomic, write_dest_text_keeping_newlines, DestError, DestRoot,
 };
 use crate::install_git::{require_git_dir, tracked_and_dirty};
 use crate::install_receipt::{edit_install_receipt, has_adapter_shape, load_install_receipt_document, read_install_receipt, INSTALL_RECEIPT_RELPATH};
 use crate::manifest_store::is_board_separated;
 use crate::paths::{bare_repo_path, display, repo_hooks_dir};
+use crate::pc_install::current_exe;
 use crate::process::InterruptGuard;
 use crate::shipped::{entry_shipping, file, merge_template_manifests, template_files, EntryShipping};
 use crate::stores::areas_rows;
@@ -37,8 +41,9 @@ use pm_core::adapter_judgment::{content_sha256, ConfigStatus};
 use pm_core::adapter_specs::{adapter_config_mode, ADAPTER_CONFIG_MANAGED};
 use pm_core::areas_rules::registered_repos;
 use pm_core::bridge_rules::{
-    bridge_conf_updates, current_log_header, is_v110, legacy_log_archive, legacy_replacement, rewrite_text, v110_table, v1_engine_rev, v1_marked,
-    PER_HARNESS_WINDOW_DISPLAY, V110_TABLE_VERSION, V1_ENGINE_INIT_REL, V1_TOOLS_REL,
+    bridge_conf_updates, current_log_header, dirty_blocked, entry_stub_text, is_entry_stub, is_handover_leftover, is_v111, legacy_log_archive, legacy_replacement,
+    parse_v1_dirty, rewrite_text, v111_table, v1_engine_rev, v1_marked, v1_stop_guide, DirtySource, ENTRY_STUB_SCRIPTS, PER_HARNESS_WINDOW_DISPLAY,
+    V111_TABLE_VERSION, V1_ENGINE_INIT_REL, V1_TOOLS_REL,
 };
 use pm_core::engine_pin::{EngineIdentity, EnginePin};
 use pm_core::exit::{EngineError, Exit, PmError};
@@ -65,10 +70,10 @@ const HOOKS_DIR_REL: &str = ".project_manager/hooks";
 const HOOKS_README_REL: &str = ".project_manager/hooks/README.md";
 const LINT_HOOK_PREFIX: &str = "lint_";
 const LINT_HOOK_SUFFIX: &str = ".py";
-/// 진입 스크립트 넷(홈 뿌리).
+/// 진입 스크립트 넷(홈 뿌리). B06 이 OS 마다 다룬다.
 const ENTRY_SCRIPTS: [&str; 4] = ["pm-config.cmd", "pm-config.sh", "pm-update.cmd", "pm-update.sh"];
-/// v1.10 전달 단계가 다리 앞에서 바꾸는 추적 파일(R2 에서 뺀다).
-const TRANSFER_TOUCHED: [&str; 1] = [MANIFEST_SELF_REL];
+/// Windows 에서 다리가 지우는 진입 스크립트(채움 본문으로 바꾸는 `.cmd` 둘은 `ENTRY_STUB_SCRIPTS`).
+const SHELL_ENTRY_SUFFIX: &str = ".sh";
 const CONF_REL: &str = ".project_manager/local.conf";
 /// 보호 훅 폴더의 v1 옆 파일(C2).
 const REPO_HOOK_SIDE_FILES: [&str; 3] = ["engine-root", "gate-contract", "protected"];
@@ -99,27 +104,14 @@ impl CloneReport {
     }
 }
 
-/// 진입 스크립트로 다시 돌리는 줄의 명령(OS 마다).
-fn rerun_command() -> &'static str {
-    match Os::CURRENT {
-        Os::Windows => ".\\pm-update.cmd",
-        Os::Other => "./pm-update.sh",
-    }
-}
-
-/// 다시 돌리기 안내 한 줄.
+/// 다시 돌리기 안내 한 줄(모든 OS, 이 PC 의 설치본을 PATH 에서 찾는다).
 pub fn rerun_line() -> String {
-    format!("  다시 돌리기: {}", rerun_command())
+    "  다시 돌리기: pm update".to_string()
 }
 
-/// 올리기 전 거절 뒤 안내 두 줄.
-fn before_pin_guides() -> String {
-    format!("{}\n  v1.10 에 머물기: git restore .project_manager/tools/pm_update.py 그리고 .project_manager/bin 폴더를 지운다", rerun_line())
-}
-
-/// 다리 중간 홈에서 `pm update --to`·`--from` 거절 글.
+/// v1 홈에 준 `--dry-run`·`--to`·`--from`·`--finish` 거절 글.
 pub fn bridge_pending_line() -> String {
-    format!("[중단] 다리가 끝나지 않았다. 인자 없이 {} 로 먼저 마친다", rerun_command())
+    "[중단] 다리가 끝나지 않았다. 인자 없이 pm update 로 먼저 마친다".to_string()
 }
 
 /// Ctrl+C 로 멈춘 글(다시 돌리기 줄 포함).
@@ -134,7 +126,7 @@ fn engine(error: impl Into<EngineError>) -> PmError {
 /// 홈 상태.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BridgeState {
-    /// 판 고정 없음(v1.10 홈이면 올리기 전).
+    /// 판 고정 없음(엔진 사본 폴더가 있으면 올리기 전의 v1 홈).
     BeforePin,
     /// 판 고정과 v1 엔진 표지 파일(다리 중간).
     Pending(EnginePin),
@@ -172,11 +164,29 @@ pub fn bridge_state(root: &Path) -> Result<BridgeState, PmError> {
     Ok(if v1_engine_present(root)? { BridgeState::Pending(pin) } else { BridgeState::HomeDone(pin) })
 }
 
-/// `pm bridge` — `.git` 이 없으면 git 0회로 엔진 오류. 갱신 잠금 안에서 상태별로 돈다. 잠금을 기다리다 Ctrl+C 면 130.
-pub fn run_bridge(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard) -> Result<Exit, PmError> {
+/// v1 홈인가(쓰기 0, 판 고정 꼴은 보지 않는다) — 판 고정이 없고 엔진 사본 폴더가 있음(올리기 전), 또는 판 고정과 v1 엔진 표지 파일(다리
+/// 중간). 표지 파일이 없는 1.8.0~1.8.3 홈도 v1 홈이라 R1 글이 1.11 로 안내한다(PM-9).
+pub fn v1_home(root: &Path) -> Result<bool, PmError> {
+    if read_pin_bytes(root)?.is_none() {
+        return is_dir(&home_path(root, V1_TOOLS_REL)).map_err(engine);
+    }
+    v1_engine_present(root)
+}
+
+/// 1.11 이 넘긴 변경 목록 파일을 읽는다. 읽기 실패는 OS 엔진 오류, 꼴 틀림은 ValueError 엔진 오류다.
+pub fn read_v1_dirty(path: &Path) -> Result<Vec<String>, PmError> {
+    let text = crate::fs::read_text(path).map_err(engine)?;
+    parse_v1_dirty(&text).map_err(|_| {
+        engine(EngineError::new("ValueError", format!("변경 목록 파일 꼴이 틀렸다(dirty 문자열 배열이 든 객체여야 한다): {}", display(path))))
+    })
+}
+
+/// 다리(v1 홈의 `pm update`, PC 설치 뒤) — `.git` 이 없으면 git 0회로 엔진 오류. 갱신 잠금 안에서 상태별로 돈다. 잠금을 기다리다 Ctrl+C 면
+/// 130. `listed` 는 1.11 이 넘긴 변경 목록(R2 가 그 목록만 본다), `install` 은 이 PC 의 설치본 자리(끝 안내).
+pub fn run_bridge(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>, install: &Path, interrupt: &InterruptGuard) -> Result<Exit, PmError> {
     require_git_dir(&ctx.home.root).map_err(PmError::Engine)?;
     let interrupted = || interrupt.interrupted();
-    Ok(with_update_lock(ctx, &interrupted, || bridge_locked(ctx, running, interrupt))?.unwrap_or(Exit::Interrupted))
+    Ok(with_update_lock(ctx, &interrupted, || bridge_locked(ctx, running, listed, install, interrupt))?.unwrap_or(Exit::Interrupted))
 }
 
 /// 다리가 다루는 하네스와 v1 기록의 인스턴스 소유 틀(경로 → (판 폴더, 무게)).
@@ -185,26 +195,28 @@ struct HomeShape {
     owned: BTreeMap<String, (String, Weight)>,
 }
 
-fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard) -> Result<Exit, PmError> {
+fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>, install: &Path, interrupt: &InterruptGuard) -> Result<Exit, PmError> {
     let root = &ctx.home.root;
     let interrupted = || interrupt.interrupted();
-    match bridge_state(root)? {
-        BridgeState::HomeDone(_) => {
-            let report = clone_stage(ctx)?;
-            if report.changed.is_empty() {
-                ctx.out.line(&format!("다리: 바꿀 것 없음 ({})", running.short()));
-            }
-            report.lines().for_each(|line| ctx.out.line(line));
+    // 잠금을 기다리는 동안 같은 홈의 앞 실행이 다리를 마쳤으면(판 고정만 남음) 할 일이 없다(클론 단계도 앞 실행이 했다).
+    let pending = match bridge_state(root)? {
+        BridgeState::BeforePin if is_dir(&home_path(root, V1_TOOLS_REL)).map_err(engine)? => None,
+        BridgeState::Pending(pin) => Some(pin),
+        BridgeState::BeforePin | BridgeState::HomeDone(_) => {
+            ctx.out.line(&format!("다리: 바꿀 것 없음 ({})", running.short()));
             return Ok(Exit::Success);
         }
-        BridgeState::BeforePin => {
-            ctx.out.line(&format!("다리: v1.10 홈을 {} 로 올린다: {}", running.short(), display(root)));
-            refuse_before_pin(ctx).map_err(|error| with_guides(error, &before_pin_guides()))?;
+    };
+    match pending {
+        None => {
+            refuse_not_v111(root)?;
+            ctx.out.line(&format!("다리: v1.11 홈을 {} 로 올린다: {}", running.short(), display(root)));
+            refuse_before_pin(ctx, listed).map_err(|error| with_guides(error, &rerun_line()))?;
             let pinned = DestRoot::pin(root).map_err(engine)?;
             let pin = EnginePin { version: running.version.clone(), commit: running.commit.clone(), release: DEFAULT_RELEASE_BASE.to_string() };
             write_pin(&pinned, &pin)?;
         }
-        BridgeState::Pending(pin) => {
+        Some(pin) => {
             ctx.out.line(&format!("다리: 멈춘 자리에서 이어 간다: {}", display(root)));
             let shape = home_shape(ctx)?;
             refuse_unsafe_places(ctx, &shape).map_err(|error| with_guides(error, &rerun_line()))?;
@@ -226,7 +238,7 @@ fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard
     }
     let (report, conf_backup) = clone_stage_with_backup(ctx).map_err(|error| with_guides(error, &rerun_line()))?;
     report.lines().for_each(|line| ctx.out.line(line));
-    print_guides(ctx, running, conf_backup.as_deref());
+    print_guides(ctx, running, install, conf_backup.as_deref());
     Ok(Exit::Success)
 }
 
@@ -238,14 +250,15 @@ fn with_guides(error: PmError, guides: &str) -> PmError {
     }
 }
 
-/// 끝 안내.
-fn print_guides(ctx: &Ctx, running: &EngineIdentity, conf_backup: Option<&str>) {
+/// 끝 안내 — 첫 줄은 이 PC 의 설치본 자리다(PC 설치가 바꿨든 그대로든, PM-8).
+fn print_guides(ctx: &Ctx, running: &EngineIdentity, install: &Path, conf_backup: Option<&str>) {
     ctx.out.line(&format!("✓ 다리 끝: {}", running.short()));
-    ctx.out.line("  - 하네스 세션을 모두 다시 시작한다(지운 옛 훅 파일을 부르는 세션은 막힌다)");
+    ctx.out.line(&format!("  - 이 PC 의 pm: {}", display(install)));
+    ctx.out.line("  - 하네스 세션을 모두 새로 연 터미널에서 다시 시작한다(지운 옛 훅 파일을 부르는 세션은 막힌다)");
     ctx.out.line("  - 바뀐 파일을 보고 커밋한다(다리는 커밋하지 않는다): git status");
-    ctx.out.line(&format!("  - 다른 PC 는 pull 한 뒤 {} 를 한 번 돌린다(그 PC 의 local.conf 와 git 훅을 바꾼다)", rerun_command()));
+    ctx.out.line("  - 다른 PC 는 pull 한 뒤 이 폴더에서 pm update --finish 를 한 번 실행한다(그 PC 에 pm 이 없으면 릴리즈에서 받은 파일로 실행한다)");
     let conf = conf_backup.map(|backup| format!(", local.conf 는 {backup}")).unwrap_or_default();
-    ctx.out.line(&format!("  - 되돌리기(커밋 전): 추적 파일은 git restore{conf}, 그리고 .project_manager/engine.pin 과 .project_manager/bin 을 지운다"));
+    ctx.out.line(&format!("  - 되돌리기(커밋 전): 추적 파일은 git restore{conf}, 그리고 .project_manager/engine.pin 을 지운다"));
 }
 
 // ── 거절 ──
@@ -263,7 +276,7 @@ fn home_shape(ctx: &Ctx) -> Result<HomeShape, PmError> {
                 }
             }
             if found.is_empty() {
-                return Err(PmError::Reject("[중단] install.json 이 없고 어댑터 모양도 없다(v1.10.x 홈이 아니다)".to_string()));
+                return Err(PmError::Reject("[중단] install.json 이 없고 어댑터 모양도 없다(v1.11 홈이 아니다)".to_string()));
             }
             found
         }
@@ -295,19 +308,25 @@ fn owned_template(root: &Path, rel: &str, entry: &JValue) -> Result<(String, Wei
     Ok((dir.ok_or_else(corrupt)?.to_string(), weight))
 }
 
-/// 올리기 전 거절 셋(R1 판·B03, R2, R3) — 모두 첫 쓰기 전이다.
-fn refuse_before_pin(ctx: &Ctx) -> Result<(), PmError> {
-    let root = &ctx.home.root;
-    let rev = match std::fs::read(home_path(root, V1_ENGINE_INIT_REL)) {
+/// R1 — v1 엔진 표지 파일의 판이 v1.11.x 가 아니면(표지 파일이나 판 줄이 없으면 판 모름) 멈춤 줄과 같은 두 명령 안내로 거절한다. 시작 줄
+/// 앞이라 1.11 이 아닌 홈에서 "올린다" 줄이 나오지 않는다.
+fn refuse_not_v111(root: &Path) -> Result<(), PmError> {
+    let marker = home_path(root, V1_ENGINE_INIT_REL);
+    let rev = match std::fs::read(&marker) {
         Ok(bytes) => v1_engine_rev(&String::from_utf8_lossy(&bytes)).map(str::to_string),
         Err(error) if is_absent(&error) => None,
-        Err(error) => return Err(engine(FsError::io(error, &home_path(root, V1_ENGINE_INIT_REL)))),
+        Err(error) => return Err(engine(FsError::io(error, &marker))),
     };
-    if !rev.as_deref().is_some_and(is_v110) {
-        return Err(PmError::Reject(format!("[중단] v1.10.x 홈이 아니다(엔진 판 {}). 먼저 v1.10.x 로 올린다", rev.as_deref().unwrap_or("없음"))));
+    if rev.as_deref().is_some_and(is_v111) {
+        return Ok(());
     }
+    Err(PmError::Reject(v1_stop_guide(rev.as_deref())))
+}
+
+/// 올리기 전 거절(B03 모양, R2, R3) — 모두 첫 쓰기 전이다. R1 은 시작 줄 앞에서 본다.
+fn refuse_before_pin(ctx: &Ctx, listed: Option<&[String]>) -> Result<(), PmError> {
     let shape = home_shape(ctx)?;
-    refuse_dirty(ctx, &shape)?;
+    refuse_dirty(ctx, &shape, listed)?;
     refuse_unsafe_places(ctx, &shape)
 }
 
@@ -322,7 +341,7 @@ fn bridge_targets(root: &Path, shape: &HomeShape) -> Result<BTreeSet<String>, Pm
     targets.extend(ENTRY_SCRIPTS.iter().map(|name| name.to_string()));
     targets.extend(instance_owned_targets(&shape.harnesses).into_iter().map(|target| target.relpath.to_string()));
     let board_separated = is_board_separated(root).map_err(engine)?;
-    targets.extend(v110_table().engine_bases(&shape.harnesses).into_iter().map(|(path, _)| dest_relpath_for(path, board_separated)));
+    targets.extend(v111_table().engine_bases(&shape.harnesses).into_iter().map(|(path, _)| dest_relpath_for(path, board_separated)));
     let dirs: Vec<&str> = shape
         .harnesses
         .iter()
@@ -334,18 +353,23 @@ fn bridge_targets(root: &Path, shape: &HomeShape) -> Result<BTreeSet<String>, Pm
             targets.extend(files.into_iter().map(|(dest, _)| dest));
         }
     }
-    targets.retain(|rel| !rel.starts_with(TOOLS_PREFIX) && !TRANSFER_TOUCHED.contains(&rel.as_str()));
+    targets.retain(|rel| !rel.starts_with(TOOLS_PREFIX));
     Ok(targets)
 }
 
-/// R2 — 대상의 커밋 안 된 변경과 엔진 사본 폴더의 추적 안 된 새 파일(무시 파일 빼고).
-fn refuse_dirty(ctx: &Ctx, shape: &HomeShape) -> Result<(), PmError> {
+/// R2 — 1.11 이 넘긴 목록이 있으면 그 경로만(git 상태를 읽지 않는다), 없으면 git 상태의 대상 변경과 엔진 사본 폴더의 추적 안 된 새 파일
+/// (무시 파일 빼고). 거절 글 끝에 다시 돌리기 줄은 부르는 쪽이 붙인다.
+fn refuse_dirty(ctx: &Ctx, shape: &HomeShape, listed: Option<&[String]>) -> Result<(), PmError> {
     let root = &ctx.home.root;
-    let (tracked, dirty) = tracked_and_dirty(ctx.git, root).map_err(PmError::Engine)?;
-    ctx.git.forget_remembered();
     let targets = bridge_targets(root, shape)?;
-    let blocked: Vec<&String> =
-        dirty.iter().filter(|rel| if rel.starts_with(TOOLS_PREFIX) { !tracked.contains(*rel) } else { targets.contains(*rel) }).collect();
+    let blocked = match listed {
+        Some(listed) => dirty_blocked(DirtySource::Listed(listed), &targets),
+        None => {
+            let (tracked, dirty) = tracked_and_dirty(ctx.git, root).map_err(PmError::Engine)?;
+            ctx.git.forget_remembered();
+            dirty_blocked(DirtySource::Status { dirty: &dirty, tracked: &tracked }, &targets)
+        }
+    };
     if blocked.is_empty() {
         return Ok(());
     }
@@ -405,19 +429,21 @@ fn home_stage(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard) -
     if interrupt.interrupted() {
         return Ok(Exit::Interrupted);
     }
+    // 표지 파일을 B01 마지막에 지우는 것이 다리 중간 → 끝의 경계라, 멈춘 뒤 다시 돌면 B06 도 다시 돈다.
     sync_locked_then(ctx, running, interrupt, &mut |root| {
+        settle_entry_scripts(ctx, root, Os::CURRENT)?;
         remove_hooks_readme(ctx, root.path())?;
         remove_engine_copy(ctx, root.path())
     })
     .map(|outcome| outcome.exit)
 }
 
-/// 인스턴스 소유 파일 하나의 틀 키와 v1.10.0 틀 해시.
+/// 인스턴스 소유 파일 하나의 틀 키와 v1.11.0 틀 해시.
 struct OwnedFile {
     rel: &'static str,
     harness: &'static str,
     key: &'static str,
-    v110_sha256: String,
+    v111_sha256: String,
 }
 
 fn owned_files(shape: &HomeShape) -> Result<Vec<OwnedFile>, PmError> {
@@ -430,8 +456,8 @@ fn owned_files(shape: &HomeShape) -> Result<Vec<OwnedFile>, PmError> {
         let missing = || engine(EngineError::new("RuntimeError", format!("인스턴스 소유 틀을 찾지 못했다: templates/{dir} 의 {}", target.relpath)));
         let shipped = template_files(&dir, weight).map_err(|_| missing())?;
         let key = shipped.into_iter().find(|(rel, _)| rel == target.relpath).map(|(_, file)| file.key).ok_or_else(missing)?;
-        let v110_sha256 = v110_table().template_sha256(key).ok_or_else(missing)?.to_string();
-        files.push(OwnedFile { rel: target.relpath, harness: target.harness, key, v110_sha256 });
+        let v111_sha256 = v111_table().template_sha256(key).ok_or_else(missing)?.to_string();
+        files.push(OwnedFile { rel: target.relpath, harness: target.harness, key, v111_sha256 });
     }
     Ok(files)
 }
@@ -473,18 +499,18 @@ fn instance_files(ctx: &Ctx, root: &DestRoot, shape: &HomeShape, running: &Engin
         let entry = match entry_kind(owned.rel) {
             EntryKind::AdapterConfig if current == v2 => config_entry(&v2, owned.key, &v2, &running.version),
             EntryKind::AdapterConfig if adapter_config_mode(owned.rel) == Some(ADAPTER_CONFIG_MANAGED) => {
-                config_entry(&current, owned.key, &owned.v110_sha256, V110_TABLE_VERSION)
+                config_entry(&current, owned.key, &owned.v111_sha256, V111_TABLE_VERSION)
             }
-            EntryKind::AdapterConfig if current == owned.v110_sha256 || baseline.get(owned.rel).is_some_and(|recorded| *recorded == current || *recorded == pm_core::sha256::sha256_hex(&bytes)) => {
+            EntryKind::AdapterConfig if current == owned.v111_sha256 || baseline.get(owned.rel).is_some_and(|recorded| *recorded == current || *recorded == pm_core::sha256::sha256_hex(&bytes)) => {
                 accept(ctx, root, &owned, bytes, current)?
             }
             EntryKind::AdapterConfig => {
                 let after = rewrite_owned(ctx, root, &owned, &bytes, &backup_root, &mut notices)?;
-                config_entry(&after, owned.key, &owned.v110_sha256, V110_TABLE_VERSION)
+                config_entry(&after, owned.key, &owned.v111_sha256, V111_TABLE_VERSION)
             }
             EntryKind::EntryDocument => {
                 rewrite_owned(ctx, root, &owned, &bytes, &backup_root, &mut notices)?;
-                ShippedEntry::EntryDocument { template: owned.key.to_string(), template_sha256: owned.v110_sha256.clone(), version: V110_TABLE_VERSION.to_string() }
+                ShippedEntry::EntryDocument { template: owned.key.to_string(), template_sha256: owned.v111_sha256.clone(), version: V111_TABLE_VERSION.to_string() }
             }
             EntryKind::EngineOwned => continue,
         };
@@ -537,12 +563,12 @@ fn rewrite_owned(ctx: &Ctx, root: &DestRoot, owned: &OwnedFile, bytes: &[u8], ba
     Ok(content_sha256(rewritten.text.as_bytes()))
 }
 
-/// H3 — 설치 기록: schema 3, 하네스, 출하 기록 전체(v1.10.0 기준), v1 칸 지움. 이어서 B04 는 부르는 쪽이 지운다.
+/// H3 — 설치 기록: schema 3, 하네스, 출하 기록 전체(v1.11.0 기준), v1 칸 지움. 이어서 B04 는 부르는 쪽이 지운다.
 fn write_receipt(ctx: &Ctx, root: &DestRoot, shape: &HomeShape, instance: Vec<(String, ShippedEntry)>) -> Result<(), PmError> {
     let board_separated = is_board_separated(root.path()).map_err(engine)?;
     let owned: BTreeSet<&str> = instance.iter().map(|(rel, _)| rel.as_str()).collect();
     let mut set: Vec<(String, ShippedEntry)> = Vec::new();
-    for (path, sha256) in v110_table().engine_bases(&shape.harnesses) {
+    for (path, sha256) in v111_table().engine_bases(&shape.harnesses) {
         let rel = dest_relpath_for(path, board_separated);
         if owned.contains(rel.as_str()) || !is_file_nofollow(&home_path(root.path(), &rel))? {
             continue;
@@ -560,7 +586,7 @@ fn write_receipt(ctx: &Ctx, root: &DestRoot, shape: &HomeShape, instance: Vec<(S
         }
         Ok(())
     })?;
-    ctx.out.line(&format!("  [기록] {INSTALL_RECEIPT_RELPATH} (출하 기록 {count}개, {V110_TABLE_VERSION} 기준)"));
+    ctx.out.line(&format!("  [기록] {INSTALL_RECEIPT_RELPATH} (출하 기록 {count}개, {V111_TABLE_VERSION} 기준)"));
     Ok(())
 }
 
@@ -656,6 +682,74 @@ fn split_old_log(ctx: &Ctx, root: &DestRoot, dir: &str) -> Result<(), PmError> {
     Ok(())
 }
 
+/// B06 — 홈 뿌리의 v1 진입 스크립트(R3 가 쓸 자리를 이미 봤다). Unix 는 있는 것을 모두 지운다. Windows 는 `.sh` 를 지우고, 있는 `.cmd` 는
+/// 채움 본문으로 제자리에 덮는다(그 `.cmd` 가 이 실행을 부른 cmd 일 수 있다. PM 실측 M11). 없는 `.cmd` 는 만들지 않는다. 채움 본문은 다음
+/// 맞춤 갈래 명령이 지운다(`remove_entry_stubs`).
+fn settle_entry_scripts(ctx: &Ctx, root: &DestRoot, os: Os) -> Result<(), PmError> {
+    let (mut removed, mut stubbed) = (Vec::new(), Vec::new());
+    for name in ENTRY_SCRIPTS {
+        if dest_leaf_kind(root, name).map_err(engine)?.is_none() {
+            continue;
+        }
+        if os == Os::Windows && ENTRY_STUB_SCRIPTS.contains(&name) {
+            stubbed.push(name);
+        } else if os == Os::Other || name.ends_with(SHELL_ENTRY_SUFFIX) {
+            removed.push(name);
+        }
+    }
+    for name in &removed {
+        remove_dest_file(root, name).map_err(engine)?;
+    }
+    if !removed.is_empty() {
+        ctx.out.line(&format!("  [지움] {}", removed.join(", ")));
+    }
+    let stub = entry_stub_text();
+    for name in &stubbed {
+        write_dest_text_keeping_newlines(root, name, &stub).map_err(engine)?;
+    }
+    if !stubbed.is_empty() {
+        ctx.out.line(&format!("  [비움] {} (다음 pm 명령이 지운다)", stubbed.join(", ")));
+    }
+    Ok(())
+}
+
+/// 홈 뿌리의 채움 본문 `.cmd` 이름(잠금 없이 읽는다). 일반 파일만 본다(링크·폴더는 채움이 아니다). 읽기 실패는 엔진 오류.
+fn entry_stub_names(root: &Path) -> Result<Vec<&'static str>, PmError> {
+    let mut names = Vec::new();
+    for name in ENTRY_STUB_SCRIPTS {
+        let path = root.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => continue,
+            Err(error) if is_absent(&error) => continue,
+            Err(error) => return Err(engine(FsError::io(error, &path))),
+        }
+        if is_entry_stub(&crate::fs::read_bytes(&path).map_err(engine)?) {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+/// 맞춤 갈래 명령의 채움 본문 지우기(기록 판정이 같음이거나 자동 맞추기가 성공한 뒤, 본 명령 앞). 채움 본문이 없으면 잠그지 않고 빈 목록.
+/// 있으면 홈 갱신 잠금 안에서 다시 읽어 맞는 것만 지우고 지운 이름을 돌려준다(다리가 잠금을 쥔 동안에는 지우지 않는다). None 은 잠금을
+/// 기다리다 Ctrl+C. 모든 OS 에서 돈다(다른 PC 가 커밋된 채움 본문을 pull 할 수 있다). v2.1.0 에서 다리와 함께 지운다.
+pub fn remove_entry_stubs(ctx: &Ctx, interrupt: &InterruptGuard) -> Result<Option<Vec<&'static str>>, PmError> {
+    let root = &ctx.home.root;
+    if entry_stub_names(root)?.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let interrupted = || interrupt.interrupted();
+    with_update_lock(ctx, &interrupted, || {
+        let pinned = DestRoot::pin(root).map_err(engine)?;
+        let names = entry_stub_names(root)?;
+        for name in &names {
+            remove_dest_file(&pinned, name).map_err(engine)?;
+        }
+        Ok(names)
+    })
+}
+
 /// B13 — `hooks/README.md`: `lint_*.py` 가 없으면 지우고(빈 폴더도), 있으면 두고 안내 줄.
 fn remove_hooks_readme(ctx: &Ctx, root: &Path) -> Result<(), PmError> {
     let readme = home_path(root, HOOKS_README_REL);
@@ -749,6 +843,8 @@ fn clone_stage_with_backup(ctx: &Ctx) -> Result<(CloneReport, Option<String>), P
             lines.push(format!("  [클론] 지움: {}", display(&dir)));
         }
     }
+    let running_dir = current_exe()?.parent().map(Path::to_path_buf);
+    remove_handover_leftovers(&ctx.home.local_dir, running_dir.as_deref(), lines)?;
     let root = &ctx.home.root;
     let tools = home_path(root, V1_TOOLS_REL);
     if exists(&tools)? && !v1_engine_present(root)? {
@@ -769,6 +865,31 @@ fn clone_stage_with_backup(ctx: &Ctx) -> Result<(CloneReport, Option<String>), P
     }
     crate::bridge_records::clone_records(ctx, v1_clone, &backup_root, &mut report)?;
     Ok((report, conf_backup))
+}
+
+/// C5 — 1.11 넘어가기가 `.local` 바로 아래에 남긴 것(받은 1.11 폴더, 받은 pm 임시 폴더, 목록 파일)을 지운다(1.11 은 끝날 때 지우지만
+/// Ctrl+C 로 끝난 1.x 부모가 남길 수 있다). 돌고 있는 pm 의 폴더(`running_dir`, 풀린 경로로 견준다)는 남긴다(Windows 는 돌고 있는 실행
+/// 파일을 지우지 못하고, 그 폴더는 1.11 이 pm 이 끝난 뒤 지운다). 이름 차례로 지운다.
+fn remove_handover_leftovers(local_dir: &Path, running_dir: Option<&Path>, lines: &mut Vec<String>) -> Result<(), PmError> {
+    let names = crate::fs::listed_names(local_dir).map_err(engine)?;
+    let running = running_dir.map(|dir| dir.canonicalize().map_err(|error| engine(FsError::io(error, dir)))).transpose()?;
+    let mut names: Vec<String> = names.into_iter().filter(|name| is_handover_leftover(name)).collect();
+    names.sort();
+    for name in names {
+        let path = local_dir.join(&name);
+        let metadata = std::fs::symlink_metadata(&path).map_err(|error| engine(FsError::io(error, &path)))?;
+        if metadata.is_dir() {
+            let resolved = path.canonicalize().map_err(|error| engine(FsError::io(error, &path)))?;
+            if running.as_ref() == Some(&resolved) {
+                continue;
+            }
+            force_rmtree(&path).map_err(engine)?;
+        } else {
+            crate::fs::force_unlink(&path, false).map_err(engine)?;
+        }
+        lines.push(format!("  [클론] 지움: {}", display(&path)));
+    }
+    Ok(())
 }
 
 /// C6 — 엔진 사본 폴더 아래 추적 안 되고 무시되지 않는 파일(홈 상대 `/` 경로, 정렬).
@@ -852,6 +973,7 @@ fn clone_protected_hooks(ctx: &Ctx, lines: &mut Vec<String>) -> Result<(), PmErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pm_core::bridge_rules::entry_stub_bytes;
     use crate::adapter_config::InstanceTarget;
     use crate::git::scripted::ScriptedGit;
     use crate::out::{Encoding, Out, Sink};
@@ -880,32 +1002,126 @@ mod tests {
     fn missing_git_dir_runs_no_git() {
         let dir = TempDir::new();
         let root = dir.path().join("home");
-        write(&root, V1_ENGINE_INIT_REL, b"ENGINE_REV = \"v1.10.0\"\n");
+        write(&root, V1_ENGINE_INIT_REL, b"ENGINE_REV = \"v1.11.0\"\n");
         let git = ScriptedGit::new();
         let (env, out) = (crate::env::Env::from_pairs(Vec::<(String, String)>::new()), null_out());
         let ctx = Ctx { home: crate::paths::home_at(&root, None, None).unwrap(), cwd: &root, env: &env, git: &git, out: &out, clock: &crate::clock::SystemClock };
         let guard = InterruptGuard::with_flag(Arc::new(AtomicBool::new(false)));
-        let Err(PmError::Engine(error)) = run_bridge(&ctx, &identity(), &guard) else { panic!("엔진 오류가 아니다") };
+        let Err(PmError::Engine(error)) = run_bridge(&ctx, &identity(), None, &root.join("pm"), &guard) else { panic!("엔진 오류가 아니다") };
         assert_eq!(error.detail, format!("git 저장소 최상위가 아닙니다(`.git` 없음): {}", display(&root)));
         assert!(git.calls.borrow().is_empty());
         assert!(!home_path(&root, ".project_manager/engine.pin").exists());
     }
 
-    /// U2: 상태 — 기록 없음은 올리기 전, 기록과 표지 파일은 다리 중간, 기록만은 홈 단계 끝, 꼴 틀린 기록은 거절.
+    /// U2: 상태 — 기록 없음은 올리기 전, 기록과 표지 파일은 다리 중간, 기록만은 홈 단계 끝, 꼴 틀린 기록은 거절. v1 홈은 판 고정 없음과
+    /// 엔진 사본 폴더(표지 파일 없어도), 또는 판 고정과 표지 파일이다. 판 고정도 폴더도 없거나 판 고정만 있으면 아니다(판 고정 꼴은 보지 않는다).
     #[test]
     fn state_from_pin_and_marker() {
         let dir = TempDir::new();
         let root = dir.path();
         assert_eq!(bridge_state(root).unwrap(), BridgeState::BeforePin);
-        write(root, V1_ENGINE_INIT_REL, b"ENGINE_REV = \"v1.10.0\"\n");
+        assert!(!v1_home(root).unwrap(), "판 고정도 엔진 사본 폴더도 없다");
+        std::fs::create_dir_all(home_path(root, V1_TOOLS_REL)).unwrap();
+        assert!(v1_home(root).unwrap(), "판 고정 없음과 엔진 사본 폴더(1.8.0~1.8.3 꼴)");
+        write(root, V1_ENGINE_INIT_REL, b"ENGINE_REV = \"v1.11.0\"\n");
         assert_eq!(bridge_state(root).unwrap(), BridgeState::BeforePin);
         let pin = EnginePin { version: "v2.0.0".into(), commit: "b".repeat(40), release: String::new() };
         write(root, ".project_manager/engine.pin", pm_core::engine_pin::render_pin(&pin).as_bytes());
         assert_eq!(bridge_state(root).unwrap(), BridgeState::Pending(pin.clone()));
+        assert!(v1_home(root).unwrap(), "판 고정과 표지 파일");
         std::fs::remove_file(home_path(root, V1_ENGINE_INIT_REL)).unwrap();
         assert_eq!(bridge_state(root).unwrap(), BridgeState::HomeDone(pin));
+        assert!(!v1_home(root).unwrap(), "판 고정만(폴더가 남아도)");
         write(root, ".project_manager/engine.pin", b"version=v2\n");
+        assert!(!v1_home(root).unwrap());
         assert!(matches!(bridge_state(root), Err(PmError::Reject(text)) if text.contains("맞춘 판 기록의 꼴이 틀렸다")));
+    }
+
+    /// 표준 출력 글을 모으는 맥락에서 `body` 를 돌린다.
+    fn with_out_ctx<T>(root: &Path, body: impl FnOnce(&Ctx) -> T) -> (T, String) {
+        let stdout = crate::board_git::testhome::Memory::default();
+        let sink = |writer: Box<dyn std::io::Write>| Sink { writer, terminal: false, encoding: Encoding::Utf8 };
+        let out = Out::new(sink(Box::new(stdout.clone())), sink(Box::new(std::io::sink())));
+        let git = ScriptedGit::new();
+        let env = crate::env::Env::from_pairs(Vec::<(String, String)>::new());
+        let ctx = Ctx { home: crate::paths::home_at(root, None, None).unwrap(), cwd: root, env: &env, git: &git, out: &out, clock: &crate::clock::SystemClock };
+        let value = body(&ctx);
+        out.flush();
+        (value, stdout.text())
+    }
+
+    /// U6: B06 Unix 갈래 — 있는 진입 스크립트를 모두 지우고 지운 것만 줄에 적는다.
+    #[test]
+    fn entry_scripts_are_removed_on_unix() {
+        let dir = TempDir::new();
+        let root = dir.path().join("home");
+        for name in ENTRY_SCRIPTS {
+            write(&root, name, b"v1\n");
+        }
+        let pinned = DestRoot::pin(&root).unwrap();
+        let (result, out) = with_out_ctx(&root, |ctx| settle_entry_scripts(ctx, &pinned, Os::Other));
+        result.unwrap();
+        assert_eq!(out, "  [지움] pm-config.cmd, pm-config.sh, pm-update.cmd, pm-update.sh\n");
+        assert!(ENTRY_SCRIPTS.iter().all(|name| !root.join(name).exists()));
+        write(&root, "pm-update.sh", b"v1\n");
+        let (result, out) = with_out_ctx(&root, |ctx| settle_entry_scripts(ctx, &pinned, Os::Other));
+        result.unwrap();
+        assert_eq!(out, "  [지움] pm-update.sh\n");
+        let (result, out) = with_out_ctx(&root, |ctx| settle_entry_scripts(ctx, &pinned, Os::Other));
+        result.unwrap();
+        assert_eq!(out, "", "지울 것이 없으면 줄도 없다");
+    }
+
+    /// U7: B06 Windows 갈래 — `.sh` 둘은 지우고 `.cmd` 둘은 채움 본문으로 제자리에 덮는다. 없는 `.cmd` 는 만들지 않는다.
+    #[test]
+    fn entry_scripts_on_windows_keep_stubbed_cmds() {
+        let dir = TempDir::new();
+        let root = dir.path().join("home");
+        for name in ENTRY_SCRIPTS {
+            write(&root, name, b"v1\r\n");
+        }
+        let pinned = DestRoot::pin(&root).unwrap();
+        let (result, out) = with_out_ctx(&root, |ctx| settle_entry_scripts(ctx, &pinned, Os::Windows));
+        result.unwrap();
+        assert_eq!(out, "  [지움] pm-config.sh, pm-update.sh\n  [비움] pm-config.cmd, pm-update.cmd (다음 pm 명령이 지운다)\n");
+        assert!(!root.join("pm-config.sh").exists() && !root.join("pm-update.sh").exists());
+        for name in ENTRY_STUB_SCRIPTS {
+            assert_eq!(std::fs::read(root.join(name)).unwrap(), entry_stub_bytes(), "{name}");
+        }
+        let only = dir.path().join("only");
+        write(&only, "pm-update.cmd", b"v1\r\n");
+        let pinned = DestRoot::pin(&only).unwrap();
+        let (result, out) = with_out_ctx(&only, |ctx| settle_entry_scripts(ctx, &pinned, Os::Windows));
+        result.unwrap();
+        assert_eq!(out, "  [비움] pm-update.cmd (다음 pm 명령이 지운다)\n");
+        assert!(!only.join("pm-config.cmd").exists(), "없는 .cmd 를 만들지 않는다");
+    }
+
+    /// U8: C5 — `.local` 바로 아래의 받은 1.11 폴더(읽기 전용 파일 포함), 받은 pm 임시 폴더, 목록 파일을 지우고 돌고 있는 pm 의 폴더와 이름이
+    /// 비슷한 것은 남긴다. 줄은 이름 차례.
+    #[test]
+    fn handover_leftovers_are_removed_except_the_running_folder() {
+        let dir = TempDir::new();
+        let local = dir.path().join("local");
+        for rel in ["pm-v1.11.0/objects/pack/p.pack", "pm-v2-old/pm", "pm-v2-run/pm", "pm-v1.11.1/x", "xpm-v2-a/x", "upstream-cache/x"] {
+            write(&local, rel, b"x");
+        }
+        write(&local, "v1-dirty.json", br#"{"dirty": []}"#);
+        let pack = local.join("pm-v1.11.0").join("objects").join("pack").join("p.pack");
+        let mut permissions = std::fs::metadata(&pack).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&pack, permissions).unwrap();
+        let mut lines = Vec::new();
+        let running = local.join("pm-v2-run").join(".");
+        remove_handover_leftovers(&local, Some(&running), &mut lines).unwrap();
+        let shown = |name: &str| format!("  [클론] 지움: {}", display(&local.join(name)));
+        assert_eq!(lines, [shown("pm-v1.11.0"), shown("pm-v2-old"), shown("v1-dirty.json")]);
+        let mut left = crate::fs::listed_names(&local).unwrap();
+        left.sort();
+        assert_eq!(left, ["pm-v1.11.1", "pm-v2-run", "upstream-cache", "xpm-v2-a"]);
+        let mut again = Vec::new();
+        remove_handover_leftovers(&dir.path().join("absent"), None, &mut again).unwrap();
+        assert!(again.is_empty());
     }
 
     /// U5: manifest 자기 행 판정이 엔진 오류(출하본에 없는 판)면 그 오류를 그대로 돌려주고 manifest 를 쓰지 않는다.
@@ -933,9 +1149,9 @@ mod tests {
         }
     }
 
-    /// U4: 하네스 셋·두 무게의 인스턴스 소유 틀 키마다 v1.10.0 표 행이 있다(다리가 기록할 틀 해시).
+    /// U4: 하네스 셋·두 무게의 인스턴스 소유 틀 키마다 v1.11.0 표 행이 있다(다리가 기록할 틀 해시).
     #[test]
-    fn every_instance_template_has_v110_row() {
+    fn every_instance_template_has_v111_row() {
         for harnesses in [&["claude"][..], &["opencode"], &["codex"], &["claude", "opencode", "codex"]] {
             for weight in [Weight::Full, Weight::Lite] {
                 let targets: Vec<InstanceTarget> = instance_owned_targets(harnesses);
@@ -949,7 +1165,7 @@ mod tests {
                     .collect();
                 let files = owned_files(&HomeShape { harnesses: harnesses.to_vec(), owned }).unwrap();
                 assert_eq!(files.len(), targets.len(), "{harnesses:?}");
-                assert!(files.iter().all(|file| file.v110_sha256.len() == 64));
+                assert!(files.iter().all(|file| file.v111_sha256.len() == 64));
             }
         }
     }

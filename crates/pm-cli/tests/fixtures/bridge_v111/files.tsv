@@ -1,4 +1,4 @@
-# 저장 이름	홈 경로	실행 비트. @HOME@ 은 시험 홈 절대경로, @UPSTREAM@ 은 v1.10.0 원본 checkout 자리다(v1.10.0 태그로 만든 PM 홈 꼴 홈에서 골랐다).
+# 저장 이름	홈 경로	실행 비트. @HOME@ 은 시험 홈 절대경로, @UPSTREAM@ 은 v1.11.0 원본 checkout 자리다(v1.11.0 태그로 만든 PM 홈 꼴 홈에서 골랐다).
 01-__init__.py	.project_manager/tools/pm_engine/__init__.py	0
 02-pm_update.py	.project_manager/tools/pm_update.py	0
 03-board.py	.project_manager/tools/board.py	1

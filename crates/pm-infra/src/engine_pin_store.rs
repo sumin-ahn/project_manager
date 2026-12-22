@@ -63,7 +63,7 @@ pub fn record_check(root: &Path, running: &EngineIdentity) -> Result<RecordCheck
 
 /// 기록 없음의 글 몸통.
 fn missing_body(root: &Path) -> String {
-    format!("맞춘 판 기록이 없다: {}. 이 홈은 v2 pm 으로 설치·갱신되지 않았다 (v1.10.x 홈은 그 홈의 pm-update 로 올린다)", pin_path_shown(root))
+    format!("맞춘 판 기록이 없다: {}. 이 홈은 v2 pm 으로 설치·갱신되지 않았다 (v1 홈은 pm update 로 다리를 건넌다)", pin_path_shown(root))
 }
 
 /// 기록 꼴 틀림의 글 몸통.
@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(record_check(root, &running).unwrap(), RecordCheck::Missing);
         assert_eq!(
             reject_text(read_pin(root)),
-            format!("[중단] 맞춘 판 기록이 없다: {shown}. 이 홈은 v2 pm 으로 설치·갱신되지 않았다 (v1.10.x 홈은 그 홈의 pm-update 로 올린다)")
+            format!("[중단] 맞춘 판 기록이 없다: {shown}. 이 홈은 v2 pm 으로 설치·갱신되지 않았다 (v1 홈은 pm update 로 다리를 건넌다)")
         );
 
         let pinned = DestRoot::pin(root).unwrap();

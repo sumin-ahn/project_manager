@@ -337,19 +337,16 @@ pub enum PmCommand {
     Help { text: String, exit: Exit },
     /// `pm clean-tmp <경로>…` — 홈과 그 슬롯의 임시 폴더 아래만 지운다(T-1164).
     CleanTmp(Vec<PathBuf>),
-    /// `pm bridge` — v1.10.x 홈을 v2 로 올리는 다리(R9-02, 숨은 명령, 인자 없음).
-    Bridge,
     /// `pm desktop` — 이 pm 과 같은 빌드의 데스크톱 앱을 띄운다(T-1182, 인자 없음). 홈을 찾지 않는다.
     Desktop,
 }
 
 impl PmCommand {
-    /// 명령 갈래(T-1181 표 S1-1) — 그대로: 갱신·설치·키 표·도움말·`config status`·다리(자기 흐름이 기록을 다룬다)·데스크톱 앱. 훅: 하네스 설정·
+    /// 명령 갈래(T-1181 표 S1-1) — 그대로: 갱신·설치·키 표·도움말·`config status`(자기 흐름이 기록을 다룬다)·데스크톱 앱. 훅: 하네스 설정·
     /// 플러그인·git 훅이 부르는 명령의 닫힌 목록(T-1162, 사용자 결정 2026-12-16). 맞춤: 나머지 전부(인자 없는 `pm config` 콘솔 포함).
     pub fn branch(&self) -> CommandBranch {
         match self {
             PmCommand::Update(_)
-            | PmCommand::Bridge
             | PmCommand::Config(ConfigCommand::Update(_) | ConfigCommand::Status { .. })
             | PmCommand::Help { .. }
             | PmCommand::LocalConf { .. }
@@ -778,7 +775,6 @@ pub fn command() -> Command {
         .subcommand(crate::update::update_command())
         .subcommand(crate::import_cli::import_command())
         .subcommand(crate::clean_tmp::clean_tmp_command())
-        .subcommand(crate::bridge_cmd::bridge_command())
         .subcommand(crate::desktop::desktop_command())
 }
 
@@ -806,7 +802,6 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         crate::ticket_finish::FINISH_COMMAND => return Ok(Invocation { home, command: PmCommand::Finish(crate::ticket_finish::parse_finish(board)?) }),
         crate::principles::PRINCIPLES_COMMAND => return Ok(Invocation { home, command: crate::principles::parse_principles(board) }),
         crate::clean_tmp::CLEAN_TMP_COMMAND => return Ok(Invocation { home, command: PmCommand::CleanTmp(crate::clean_tmp::parse_clean_tmp(board)) }),
-        crate::bridge_cmd::BRIDGE_COMMAND => return Ok(Invocation { home, command: PmCommand::Bridge }),
         crate::desktop::DESKTOP_COMMAND => return Ok(Invocation { home, command: PmCommand::Desktop }),
         _ => {}
     }
@@ -1605,7 +1600,7 @@ mod tests {
         }
     }
 
-    /// AT-008: 명령 갈래 — 훅 진입의 닫힌 목록은 훅, 갱신·설치·키 표·`config status`·다리는 그대로, 사람이 부르는 나머지는 맞춤.
+    /// AT-008: 명령 갈래 — 훅 진입의 닫힌 목록은 훅, 갱신·설치·키 표·`config status` 는 그대로, 사람이 부르는 나머지는 맞춤.
     #[test]
     fn branch_marks_hook_plain_and_sync_entries() {
         let branch = |args: &[&str]| parse(argv(args)).unwrap_or_else(|e| panic!("{args:?}: {e}")).command.branch();
@@ -1630,7 +1625,6 @@ mod tests {
             &["import", "--new", "x"],
             &["import"],
             &["local-conf", "--keys"],
-            &["bridge"],
             &["config", "repo"],
             &["desktop"],
             &["--home", "h", "desktop"],

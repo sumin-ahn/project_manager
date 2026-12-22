@@ -1,30 +1,34 @@
-//! v1.10.x 홈을 v2 로 올리는 다리(R9-02·R9-03)의 순수 규칙 — 판 읽기, 명령 줄 바꾸기(U2 C), local.conf 옮김·지움(v1.10 구표기 키 표는
-//! 여기에만 있다), v1.10.0 출하본 sha256 표, 옛 log 나누기와 기록 옛 꼴 바꾸기(위임 기록 묶음 칸, 리뷰 라운드 기록, Codex 관측 줄).
+//! v1.11.x 홈을 v2 로 올리는 다리(R9-02·R9-03, N4)의 순수 규칙 — 판 읽기, 명령 줄 바꾸기(U2 C), local.conf 옮김·지움(v1.10 구표기 키 표는
+//! 여기에만 있다. 1.11 의 기록 꼴은 1.10 과 같다), v1.11.0 출하본 sha256 표, 옛 log 나누기와 기록 옛 꼴 바꾸기(위임 기록 묶음 칸, 리뷰
+//! 라운드 기록, Codex 관측 줄), 1.11 이 아닌 v1 홈의 멈춤 글, 1.11 넘어가기가 넘기는 변경 목록과 남기는 자리, Windows 진입 스크립트의 채움
+//! 본문.
 //!
-//! 자료 둘은 실행 파일에 넣는다: 명령 줄 대응표 `bridge_command_map.tsv`(R9-08 의 문서 표기 고침도 읽는 단일 기준)와 v1.10.0 출하본
-//! 표 `bridge_v110_sha256.tsv`. 둘 다 v2.1.0 에서 다리와 함께 지운다. 자료 해석 실패는 시험이 막는다(실행 중 해석은 빌드에 넣은 자료다).
+//! 자료 둘은 실행 파일에 넣는다: 명령 줄 대응표 `bridge_command_map.tsv`(R9-08 의 문서 표기 고침도 읽는 단일 기준)와 v1.11.0 출하본
+//! 표 `bridge_v111_sha256.tsv`. 둘 다 v2.1.0 에서 다리와 함께 지운다. 자료 해석 실패는 시험이 막는다(실행 중 해석은 빌드에 넣은 자료다).
 //!
 //! 줄 바꾸기는 한 줄(줄 끝 문자 뺀 글)에 차례로 적용한다: `exact` 토큰 → 경로 꼴(`[해석기 ].project_manager/tools/<도구>.py`) → 맨 이름
 //! 꼴(`<도구>.py <인자>`). 없어진 도구·하위 명령·옵션이면 바꾸지 않는다. 인식 목록 밖 해석기(`python3.11`, `/usr/bin/python3`,
 //! `python3 -B` 꼴)가 앞에 남게 되는 자리도 바꾸지 않는다(돌지 않는 줄을 만들지 않는다). 바꾼 뒤에도 표지가 남으면 알림이다. 두 번 적용해도
 //! 같다.
 
+use crate::adapter_judgment::content_sha256;
 use crate::reviewer_budget::{recorded_round_outcomes, session_budget_frame_corruption, session_budget_spent_corruption, SESSION_BUDGET_SECTION_KEY};
 use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyjson::{loads, JValue, JsonErrorKind};
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 /// v1 엔진 표지 파일(홈 상대). 판 읽기와 다리 중간 판정에 쓴다. B01 이 마지막에 지운다.
 pub const V1_ENGINE_INIT_REL: &str = ".project_manager/tools/pm_engine/__init__.py";
 /// v1 엔진 사본 폴더(홈 상대).
 pub const V1_TOOLS_REL: &str = ".project_manager/tools";
-/// v1.10.0 출하본 표의 판(기록 항목의 `version`).
-pub const V110_TABLE_VERSION: &str = "v1.10.0";
+/// v1.11.0 출하본 표의 판(기록 항목의 `version`).
+pub const V111_TABLE_VERSION: &str = "v1.11.0";
 const ENGINE_REV_HEAD: &str = "ENGINE_REV = \"";
-const V110_PREFIX: &str = "v1.10.";
+const V111_PREFIX: &str = "v1.11.";
 
 const COMMAND_MAP_TEXT: &str = include_str!("bridge_command_map.tsv");
-const V110_TABLE_TEXT: &str = include_str!("bridge_v110_sha256.tsv");
+const V111_TABLE_TEXT: &str = include_str!("bridge_v111_sha256.tsv");
 
 /// 경로 꼴의 머리와 꼬리.
 const TOOLS_PATH_HEAD: &str = ".project_manager/tools/";
@@ -49,9 +53,99 @@ pub fn v1_engine_rev(init_py: &str) -> Option<&str> {
     init_py.lines().find_map(|line| line.trim_end_matches('\r').strip_prefix(ENGINE_REV_HEAD)?.strip_suffix('"'))
 }
 
-/// `v1.10.<수>` 꼴인가.
-pub fn is_v110(rev: &str) -> bool {
-    rev.strip_prefix(V110_PREFIX).is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|byte| byte.is_ascii_digit()))
+/// `v1.11.<수>` 꼴인가.
+pub fn is_v111(rev: &str) -> bool {
+    rev.strip_prefix(V111_PREFIX).is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+// ── 1.11 이 아닌 v1 홈의 멈춤 글(R1) ──
+
+/// 멈춤 줄 안내가 1.11.0 태그를 받는 폴더 이름(`.project_manager/.local` 아래). 다리 클론 단계가 남은 것을 지운다.
+pub const V111_CHECKOUT_DIR: &str = "pm-v1.11.0";
+/// 1.11 이 받은 pm 을 두는 임시 폴더 이름 머리(`.project_manager/.local` 아래).
+pub const V2_STAGING_PREFIX: &str = "pm-v2-";
+/// 1.11 같은 실행 넘어가기가 `--v1-dirty` 로 넘기는 목록 파일 이름(`.project_manager/.local` 아래).
+pub const V1_DIRTY_LIST_NAME: &str = "v1-dirty.json";
+/// 목록 파일의 경로 배열 키.
+const V1_DIRTY_KEY: &str = "dirty";
+/// 1.11.0 태그와 그 저장소(받는 곳 기본값 `DEFAULT_RELEASE_BASE` 의 저장소, 시험이 맞춘다).
+const V111_TAG: &str = "v1.11.0";
+const V1_REPOSITORY: &str = "https://github.com/sumin-ahn/project_manager.git";
+const LOCAL_REL: &str = ".project_manager/.local";
+/// 표지 파일이 없거나 판 줄이 없는 홈의 판 글.
+const UNKNOWN_REV: &str = "판 모름";
+
+/// 1.x 홈을 1.11 로 보내는 두 명령 글. 멈춤 줄 넷(뿌리·템플릿 셋 manifest 첫 줄)의 명령 부분과 같은 글자다.
+pub fn v1_stop_tail() -> String {
+    let checkout = format!("{LOCAL_REL}/{V111_CHECKOUT_DIR}");
+    format!(
+        "1.x 홈은 pm 1.11.0 을 거쳐 넘어간다. 이 홈 뿌리에서 차례로 실행한다: 1) git clone -q --single-branch -b {V111_TAG} {V1_REPOSITORY} {checkout} 2) ./pm-update.sh --from {checkout} (Windows PowerShell 은 ./pm-update.cmd)"
+    )
+}
+
+/// R1 — 1.11 판이 아닌 v1 홈의 거절 글(`rev` 는 표지 파일의 `ENGINE_REV`, 없으면 판 모름). 다시 돌리기 줄은 붙이지 않는다.
+pub fn v1_stop_guide(rev: Option<&str>) -> String {
+    format!("[중단] 이 홈의 v1 엔진은 {} 이다(다리는 v1.11.x 만 받는다). {}", rev.unwrap_or(UNKNOWN_REV), v1_stop_tail())
+}
+
+/// 1.11 넘어가기가 `.project_manager/.local` 바로 아래에 남기는 항목인가(받은 1.11 폴더, 받은 pm 임시 폴더, 목록 파일).
+pub fn is_handover_leftover(name: &str) -> bool {
+    name == V111_CHECKOUT_DIR || name.starts_with(V2_STAGING_PREFIX) || name == V1_DIRTY_LIST_NAME
+}
+
+/// 목록 파일 글 — `dirty` 문자열 배열이 든 JSON 객체(다른 키는 받는다). 꼴이 틀리면 Err.
+pub fn parse_v1_dirty(text: &str) -> Result<Vec<String>, String> {
+    let document = loads(text).map_err(|error| error.to_string())?;
+    let JValue::Obj(_) = &document else { return Err("객체가 아니다".to_string()) };
+    let Some(JValue::Arr(items)) = document.get(V1_DIRTY_KEY) else { return Err(format!("{V1_DIRTY_KEY} 배열이 없다")) };
+    items.iter().map(|item| item.as_str().map(str::to_string).ok_or_else(|| format!("{V1_DIRTY_KEY} 에 문자열 아닌 원소가 있다"))).collect()
+}
+
+/// R2 가 보는 커밋 안 된 변경 — 1.11 이 넘긴 목록, 또는 git 상태(바뀐·추적 안 된 경로)와 추적 집합.
+pub enum DirtySource<'a> {
+    Listed(&'a [String]),
+    Status { dirty: &'a BTreeSet<String>, tracked: &'a BTreeSet<String> },
+}
+
+/// R2 — 막는 경로(정렬). 목록이면 목록 경로 가운데 엔진 사본 폴더 아래이거나 다리 대상인 것. git 상태면 엔진 사본 폴더 아래는 추적 안 된
+/// 것(추적 파일 수정은 다리가 폴더째 지운다), 그 밖은 다리 대상인 것.
+pub fn dirty_blocked(source: DirtySource<'_>, targets: &BTreeSet<String>) -> Vec<String> {
+    let blocked: BTreeSet<&String> = match source {
+        DirtySource::Listed(listed) => listed.iter().filter(|rel| rel.starts_with(TOOLS_PATH_HEAD) || targets.contains(*rel)).collect(),
+        DirtySource::Status { dirty, tracked } => {
+            dirty.iter().filter(|rel| if rel.starts_with(TOOLS_PATH_HEAD) { !tracked.contains(*rel) } else { targets.contains(*rel) }).collect()
+        }
+    };
+    blocked.into_iter().cloned().collect()
+}
+
+// ── Windows 진입 스크립트의 채움 본문(B06) ──
+
+/// 다리가 Windows 에서 채움 본문으로 바꾸고 다음 맞춤 갈래 명령이 지우는 진입 스크립트(홈 뿌리). v2.1.0 에서 다리와 함께 지운다.
+pub const ENTRY_STUB_SCRIPTS: [&str; 2] = ["pm-config.cmd", "pm-update.cmd"];
+const ENTRY_STUB_HEAD: &str = "@echo off\r\n";
+/// 돌고 있는 cmd 가 다시 읽는 자리를 빈 줄로 덮는 줄 수(PM 실측 M11).
+const ENTRY_STUB_BLANK_LINES: usize = 2048;
+const ENTRY_STUB_BLANK: &str = "\r\n";
+const ENTRY_STUB_TAIL: &str = "exit /b %ERRORLEVEL%\r\n";
+
+/// 채움 본문 — `@echo off`, 빈 줄 2,048개, `exit /b %ERRORLEVEL%`(모두 CRLF, ASCII 4,129바이트). 돌고 있는 `.cmd` 를 이 본문으로 덮으면
+/// cmd 는 출력 없이 자식의 종료 코드로 끝난다.
+pub fn entry_stub_text() -> String {
+    let mut text = String::from(ENTRY_STUB_HEAD);
+    text.push_str(&ENTRY_STUB_BLANK.repeat(ENTRY_STUB_BLANK_LINES));
+    text.push_str(ENTRY_STUB_TAIL);
+    text
+}
+
+/// 채움 본문의 바이트(`entry_stub_text` 와 같다).
+pub fn entry_stub_bytes() -> Vec<u8> {
+    entry_stub_text().into_bytes()
+}
+
+/// 채움 본문인가 — 줄 끝을 뺀 내용으로 견준다(줄 끝 속성 없는 저장소를 받은 PC 는 LF 로 받는다, PM-1).
+pub fn is_entry_stub(bytes: &[u8]) -> bool {
+    content_sha256(bytes) == content_sha256(&entry_stub_bytes())
 }
 
 // ── 명령 줄 대응표 ──
@@ -493,22 +587,22 @@ pub fn bridge_conf_updates(values: &[(String, String)]) -> Result<Vec<(String, O
     Ok(updates)
 }
 
-// ── v1.10.0 출하본 표 ──
+// ── v1.11.0 출하본 표 ──
 
 /// 표의 행 종류.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct V110Row {
+pub struct V111Row {
     /// 하네스 칸(`*` 는 모두, copied 는 쉼표로 나눈 하네스, rendered 는 이름 차례로 정렬한 묶음).
     pub harnesses: String,
     pub path: String,
     pub sha256: String,
 }
 
-/// v1.10.0 출하본 sha256 표.
+/// v1.11.0 출하본 sha256 표.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct V110Table {
-    pub copied: Vec<V110Row>,
-    pub rendered: Vec<V110Row>,
+pub struct V111Table {
+    pub copied: Vec<V111Row>,
+    pub rendered: Vec<V111Row>,
     /// (출하 틀 키, 내용 해시)
     pub templates: Vec<(String, String)>,
 }
@@ -516,8 +610,8 @@ pub struct V110Table {
 const ALL_HARNESSES: &str = "*";
 
 /// 표 글을 읽는다. 꼴이 틀린 줄은 그 줄 번호와 사유.
-pub fn parse_v110_table(text: &str) -> Result<V110Table, String> {
-    let mut table = V110Table::default();
+pub fn parse_v111_table(text: &str) -> Result<V111Table, String> {
+    let mut table = V111Table::default();
     for (index, line) in text.lines().enumerate() {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -527,7 +621,7 @@ pub fn parse_v110_table(text: &str) -> Result<V110Table, String> {
         if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(format!("{}째 줄: sha256 꼴이 아니다", index + 1));
         }
-        let row = V110Row { harnesses: harnesses.to_string(), path: path.to_string(), sha256: sha256.to_string() };
+        let row = V111Row { harnesses: harnesses.to_string(), path: path.to_string(), sha256: sha256.to_string() };
         match kind {
             "copied" => table.copied.push(row),
             "rendered" => table.rendered.push(row),
@@ -538,13 +632,13 @@ pub fn parse_v110_table(text: &str) -> Result<V110Table, String> {
     Ok(table)
 }
 
-/// 실행 파일에 넣은 v1.10.0 표.
-pub fn v110_table() -> &'static V110Table {
-    static TABLE: OnceLock<V110Table> = OnceLock::new();
-    TABLE.get_or_init(|| parse_v110_table(V110_TABLE_TEXT).expect("빌드에 넣은 v1.10.0 표는 시험이 해석을 본다"))
+/// 실행 파일에 넣은 v1.11.0 표.
+pub fn v111_table() -> &'static V111Table {
+    static TABLE: OnceLock<V111Table> = OnceLock::new();
+    TABLE.get_or_init(|| parse_v111_table(V111_TABLE_TEXT).expect("빌드에 넣은 v1.11.0 표는 시험이 해석을 본다"))
 }
 
-impl V110Table {
+impl V111Table {
     /// 홈 하네스의 엔진 소유 기준값 (홈 경로, sha256) — copied 는 그 하네스의 행, 그리는 문서는 정렬한 묶음의 행(없으면 `*` 행).
     pub fn engine_bases<'a>(&'a self, harnesses: &[&str]) -> Vec<(&'a str, &'a str)> {
         let mut sorted: Vec<&str> = harnesses.to_vec();
@@ -567,7 +661,7 @@ impl V110Table {
         bases
     }
 
-    /// 인스턴스 소유 출하 틀 키의 v1.10.0 내용 해시.
+    /// 인스턴스 소유 출하 틀 키의 v1.11.0 내용 해시.
     pub fn template_sha256(&self, key: &str) -> Option<&str> {
         self.templates.iter().find(|(known, _)| known == key).map(|(_, sha256)| sha256.as_str())
     }
@@ -1038,15 +1132,15 @@ mod tests {
         assert!(parse_command_map("odd\tx\ty").is_err());
     }
 
-    /// v1.10.0 표 — 행 수 0 아님, 경로 겹침 없음, 그리는 문서 넷 × 다섯 묶음, 틀 9행, 묶음 고르기.
+    /// v1.11.0 표 — 행 수(copied 117, rendered 20, template 9), 경로 겹침 없음, 그리는 문서 넷 × 다섯 묶음, 묶음 고르기, 머리의 판.
     #[test]
-    fn v110_table_parses() {
-        let table = parse_v110_table(V110_TABLE_TEXT).unwrap();
-        assert!(!table.copied.is_empty());
+    fn v111_table_parses() {
+        let table = parse_v111_table(V111_TABLE_TEXT).unwrap();
+        assert_eq!((table.copied.len(), table.rendered.len(), table.templates.len()), (117, 20, 9));
         let copied: BTreeSet<&str> = table.copied.iter().map(|row| row.path.as_str()).collect();
         assert_eq!(copied.len(), table.copied.len());
         let documents: BTreeSet<&str> = table.rendered.iter().map(|row| row.path.as_str()).collect();
-        assert_eq!((documents.len(), table.rendered.len(), table.templates.len()), (4, 20, 9));
+        assert_eq!(documents.len(), 4);
         assert!(documents.iter().all(|path| !copied.contains(path)));
         let role = ".project_manager/wiki/pm_role.md";
         let base = |harnesses: &[&str]| table.engine_bases(harnesses).into_iter().find(|(path, _)| *path == role).unwrap().1.to_string();
@@ -1055,16 +1149,88 @@ mod tests {
         assert_eq!(base(&["codex", "claude", "opencode"]), base(&["claude", "opencode", "codex"]));
         assert!(table.engine_bases(&["codex"]).iter().all(|(path, _)| !path.starts_with(".claude/")));
         assert!(table.template_sha256("templates/claude_code/CLAUDE.lite.md").is_some());
-        assert!(parse_v110_table("copied\t*\tx\tnothex").is_err());
+        assert!(parse_v111_table("copied\t*\tx\tnothex").is_err());
+        let head: Vec<&str> = V111_TABLE_TEXT.lines().take_while(|line| line.starts_with('#')).collect();
+        assert_eq!(head.len(), 3);
+        assert!(head[0].starts_with(&format!("# {V111_TABLE_VERSION} 출하본")) && !V111_TABLE_TEXT.contains("v1.10.0"), "{head:?}");
     }
 
-    /// 판 읽기와 v1.10 판 꼴.
+    /// 판 읽기와 v1.11 판 꼴.
     #[test]
     fn engine_rev() {
-        assert_eq!(v1_engine_rev("\"\"\"doc\"\"\"\nENGINE_REV = \"v1.10.0\"\r\nX = 1\n"), Some("v1.10.0"));
+        assert_eq!(v1_engine_rev("\"\"\"doc\"\"\"\nENGINE_REV = \"v1.11.0\"\r\nX = 1\n"), Some("v1.11.0"));
         assert_eq!(v1_engine_rev("X = 1\n"), None);
-        assert!(is_v110("v1.10.0") && is_v110("v1.10.12"));
-        assert!(!is_v110("v1.9.3") && !is_v110("v1.10.") && !is_v110("v1.100.0") && !is_v110("v1.10.0-rc1"));
+        assert!(is_v111("v1.11.0") && is_v111("v1.11.12"));
+        for rev in ["v1.10.0", "v1.10.3", "v1.110.0", "v1.11.", "v1.11.0-rc1", "v1.9.3", "v2.0.0"] {
+            assert!(!is_v111(rev), "{rev}");
+        }
+    }
+
+    /// R1 글 — 판 있음·판 모름 바이트, 명령 부분의 저장소는 받는 곳 기본값의 저장소다.
+    #[test]
+    fn v1_stop_guide_bytes() {
+        let tail = "1.x 홈은 pm 1.11.0 을 거쳐 넘어간다. 이 홈 뿌리에서 차례로 실행한다: 1) git clone -q --single-branch -b v1.11.0 https://github.com/sumin-ahn/project_manager.git .project_manager/.local/pm-v1.11.0 2) ./pm-update.sh --from .project_manager/.local/pm-v1.11.0 (Windows PowerShell 은 ./pm-update.cmd)";
+        assert_eq!(v1_stop_tail(), tail);
+        assert_eq!(v1_stop_guide(Some("v1.10.0")), format!("[중단] 이 홈의 v1 엔진은 v1.10.0 이다(다리는 v1.11.x 만 받는다). {tail}"));
+        assert_eq!(v1_stop_guide(None), format!("[중단] 이 홈의 v1 엔진은 판 모름 이다(다리는 v1.11.x 만 받는다). {tail}"));
+        let repository = format!("{}.git", crate::release_rules::DEFAULT_RELEASE_BASE.strip_suffix("/releases").unwrap());
+        assert_eq!(V1_REPOSITORY, repository);
+    }
+
+    /// 1.11 넘어가기가 남기는 이름 셋만 고른다(이름이 비슷한 것은 아니다).
+    #[test]
+    fn handover_leftover_names() {
+        for name in ["pm-v1.11.0", "pm-v2-abc123", "pm-v2-run", "v1-dirty.json"] {
+            assert!(is_handover_leftover(name), "{name}");
+        }
+        for name in ["pm-v1.11.1", "xpm-v2-a", "pm-v2", "v1-dirty.json.bak", "upstream-cache", "update.lock"] {
+            assert!(!is_handover_leftover(name), "{name}");
+        }
+    }
+
+    /// 목록 파일 — 빈 배열·경로 둘·다른 키는 받고, JSON 아님·꼭대기 배열·`dirty` 없음·배열 아님·문자열 아닌 원소는 거절한다.
+    #[test]
+    fn v1_dirty_list() {
+        assert_eq!(parse_v1_dirty(r#"{"dirty": []}"#), Ok(Vec::new()));
+        assert_eq!(parse_v1_dirty(r#"{"dirty": ["CLAUDE.md", ".project_manager/tools/x.py"]}"#), Ok(vec!["CLAUDE.md".to_string(), ".project_manager/tools/x.py".to_string()]));
+        assert_eq!(parse_v1_dirty(r#"{"dirty": ["a"], "made_by": "1.11"}"#), Ok(vec!["a".to_string()]));
+        for bad in ["{broken", r#"["a"]"#, r#"{"other": []}"#, r#"{"dirty": "a"}"#, r#"{"dirty": [1]}"#, r#"{"dirty": null}"#] {
+            assert!(parse_v1_dirty(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// R2 — 목록이 있으면 목록 경로만 본다(목록 밖 상태 경로는 무시, tools 경로와 다리 대상은 막음, 대상 아닌 경로는 통과). 없으면 git 상태
+    /// (tools 추적 파일 수정은 통과, tools 추적 안 된 파일은 막음, manifest 처럼 대상인 tools 밖 경로는 막음).
+    #[test]
+    fn dirty_blocked_rules() {
+        let set = |items: &[&str]| items.iter().map(|item| item.to_string()).collect::<BTreeSet<String>>();
+        let targets = set(&["CLAUDE.md", ".project_manager/engine.manifest", ".claude/settings.json"]);
+        let listed = vec!["notes.md".to_string(), "CLAUDE.md".to_string(), ".project_manager/tools/mine.py".to_string()];
+        assert_eq!(dirty_blocked(DirtySource::Listed(&listed), &targets), [".project_manager/tools/mine.py", "CLAUDE.md"]);
+        assert_eq!(dirty_blocked(DirtySource::Listed(&[]), &targets), Vec::<String>::new());
+        let dirty = set(&[".project_manager/tools/board.py", ".project_manager/tools/mine.py", ".project_manager/engine.manifest", "notes.md"]);
+        let tracked = set(&[".project_manager/tools/board.py", ".project_manager/engine.manifest"]);
+        assert_eq!(
+            dirty_blocked(DirtySource::Status { dirty: &dirty, tracked: &tracked }, &targets),
+            [".project_manager/engine.manifest", ".project_manager/tools/mine.py"]
+        );
+    }
+
+    /// 채움 본문 — 4,129바이트 ASCII, CRLF 2,050개이고 홀로 선 LF 없음, 첫 줄과 끝 줄. LF 로 바꾼 본문도 채움이고, 빈 줄 하나 더한 본문과
+    /// v1 진입 스크립트 본문은 채움이 아니다.
+    #[test]
+    fn entry_stub_body() {
+        let stub = entry_stub_bytes();
+        assert_eq!(stub.len(), 4129);
+        assert!(stub.is_ascii());
+        let text = std::str::from_utf8(&stub).unwrap();
+        assert_eq!((text.matches("\r\n").count(), text.matches('\n').count()), (2050, 2050));
+        assert!(text.starts_with("@echo off\r\n\r\n") && text.ends_with("\r\nexit /b %ERRORLEVEL%\r\n"));
+        assert!(is_entry_stub(&stub));
+        assert!(is_entry_stub(text.replace("\r\n", "\n").as_bytes()));
+        assert!(!is_entry_stub(format!("\r\n{text}").as_bytes()));
+        assert!(!is_entry_stub(b"@echo off\r\npy -3 .project_manager\\tools\\pm_update.py %*\r\n"));
+        assert_eq!(ENTRY_STUB_SCRIPTS, ["pm-config.cmd", "pm-update.cmd"]);
     }
 
     /// B15: 옛 log 원문은 머리 뒤에 바이트 그대로(CRLF, 끝 줄바꿈 없음) 붙고, current 머리는 내장 씨앗의 첫 항목 줄 앞이다.

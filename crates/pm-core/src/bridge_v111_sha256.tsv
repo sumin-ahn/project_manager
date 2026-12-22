@@ -1,6 +1,6 @@
-# v1.10.0 출하본 sha256 표(다리 R9-02 가 읽는다, v2.1.0 에서 지운다). 탭 네 칸: 종류 하네스 경로 sha256(내용 해시).
+# v1.11.0 출하본 sha256 표(다리 R9-02 가 읽는다, v2.1.0 에서 지운다). 탭 네 칸: 종류 하네스 경로 sha256(내용 해시).
 # copied: 하네스(* 는 모두)의 엔진 소유 복사 파일. rendered: 그리는 문서, 하네스 칸은 이름 차례로 정렬한 묶음(* 는 codex 없는 묶음).
-# template: 인스턴스 소유 출하 틀 키의 내용 해시. v1.10.0 태그로 만든 홈들(하네스 셋·묶음·무게)에서 한 번 만들었다.
+# template: 인스턴스 소유 출하 틀 키의 내용 해시. v1.11.0 태그로 만든 홈들(하네스 셋·묶음·무게)에서 한 번 만들었다.
 copied	codex	.agents/skills/pm-adr/SKILL.md	8444e03715ce6597b9a943732e64bf40ed3315d5dab74ecee6febfbb7aef54eb
 copied	codex	.agents/skills/pm-adr/references/operational-details.md	628f85d0c629f4350b7b3d2563be14bd4c85dc79691461ae1fc1a0673d07d5b0
 copied	codex	.agents/skills/pm-bootstrap/SKILL.md	86a75742cb5516259d2946a65007a95e01abf1850a24a0bf7f37dc3de2250a4d

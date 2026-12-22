@@ -26,7 +26,6 @@ mod board_regression;
 mod board_repin;
 mod board_round;
 mod board_ticket;
-mod bridge_cmd;
 mod clean_tmp;
 mod config_adapter;
 pub mod config_cli;
@@ -193,7 +192,6 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         PmCommand::Principles(command) => return principles::run_principles(&ctx, &command),
         PmCommand::ConfigBare { .. } => return config_console::run_console(&ctx, input.reader.as_mut(), &config_console::CommandActions),
         PmCommand::CleanTmp(paths) => return clean_tmp::run(&ctx, &paths),
-        PmCommand::Bridge => return bridge_cmd::run(&ctx),
         PmCommand::Help { .. } | PmCommand::LocalConf { .. } | PmCommand::Import(_) | PmCommand::Update(_) | PmCommand::Desktop => {
             unreachable!("홈을 찾기 전에 끝났다")
         }
@@ -232,8 +230,9 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
 }
 
 /// 명령 갈래와 맞춘 판 기록 상태로 할 일(표 S1-1). 맞춤 갈래는 기록이 같으면 그대로, 옛 판이면 자동 맞추기(끝나지 않으면 그 종료 코드),
-/// 새 판·없음·깨짐이면 멈춤. 다리 중간 홈은 자동 맞추기를 하지 않는다(PM-9). 그대로 갈래는 기록을 보지 않는다(`config status` 는
-/// 스스로 보고한다). 훅 갈래는 경고만 낸다. 기록이 없는 코드 작업 폴더는 소유 홈으로 안내한다(F-004, 맞춤·그대로 갈래).
+/// 새 판·없음·깨짐이면 멈춤. 맞춤 갈래가 본 명령으로 가기 전에 다리가 비워 둔 진입 스크립트를 지운다(N4). 다리 중간 홈은 자동 맞추기를
+/// 하지 않는다(PM-9). 그대로 갈래는 기록을 보지 않는다(`config status` 는 스스로 보고한다). 훅 갈래는 경고만 낸다. 기록이 없는 코드
+/// 작업 폴더는 소유 홈으로 안내한다(F-004, 맞춤·그대로 갈래).
 #[allow(clippy::too_many_arguments)]
 fn apply_branch(
     command: &PmCommand,
@@ -256,12 +255,16 @@ fn apply_branch(
     }
     let running = engine_identity();
     let check = record_check(pinned, &running)?;
-    match record_action(branch, check.view()) {
-        RecordAction::Run => Ok(None),
-        RecordAction::Stop => Err(PmError::Reject(record_refusal(pinned, &check, &running).expect("멈추는 상태는 거절 글이 있다"))),
-        RecordAction::SyncThenRun if v1_engine_present(pinned)? => Err(PmError::Reject(bridge_pending_line())),
-        RecordAction::SyncThenRun => auto_sync::run(pinned, cwd, env, out, clock, runner, &running),
+    let stopped = match record_action(branch, check.view()) {
+        RecordAction::Run => None,
+        RecordAction::Stop => return Err(PmError::Reject(record_refusal(pinned, &check, &running).expect("멈추는 상태는 거절 글이 있다"))),
+        RecordAction::SyncThenRun if v1_engine_present(pinned)? => return Err(PmError::Reject(bridge_pending_line())),
+        RecordAction::SyncThenRun => auto_sync::run(pinned, cwd, env, out, clock, runner, &running)?,
         RecordAction::WarnThenRun => unreachable!("맞춤 갈래는 경고 갈래가 없다"),
+    };
+    match stopped {
+        Some(exit) => Ok(Some(exit)),
+        None => auto_sync::remove_entry_stubs(pinned, cwd, env, out, clock, runner),
     }
 }
 

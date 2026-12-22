@@ -109,7 +109,7 @@ fn present(path: &Path) -> Result<bool, PmError> {
 }
 
 /// 이 실행 파일의 경로.
-fn current_exe() -> Result<PathBuf, PmError> {
+pub(crate) fn current_exe() -> Result<PathBuf, PmError> {
     std::env::current_exe().map_err(|error| PmError::Engine(EngineError::new("OSError", format!("지금 실행 파일 경로를 찾지 못했다: {error}"))))
 }
 

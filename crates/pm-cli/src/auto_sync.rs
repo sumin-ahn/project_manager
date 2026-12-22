@@ -8,6 +8,7 @@ use pm_core::engine_pin::EngineIdentity;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::install_rules::ADD_HARNESS_ADAPTER;
 use pm_core::update_rules::backup_line;
+use pm_infra::bridge::remove_entry_stubs as remove_stub_files;
 use pm_infra::clock::Clock;
 use pm_infra::ctx::Ctx;
 use pm_infra::engine_update::{sync_for_command, CommandSync};
@@ -128,6 +129,19 @@ pub(crate) fn run(pinned: &Path, cwd: &Path, env: &Env, out: &Out, clock: &dyn C
             Err(error)
         }
     }
+}
+
+/// 다리가 비워 둔 진입 스크립트 지우기(맞춤 갈래, 기록이 같거나 자동 맞추기가 끝난 뒤 본 명령 앞) — 지웠으면 표준 오류에 한 줄(표준 출력
+/// 0바이트), 지울 것이 없으면 조용히 본 명령으로. 잠금을 기다리다 Ctrl+C 면 130. v2.1.0 에서 다리와 함께 지운다.
+pub(crate) fn remove_entry_stubs(pinned: &Path, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock, runner: &dyn GitRunner) -> Result<Option<Exit>, PmError> {
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
+    let git = CachingGit::new(runner);
+    let ctx = Ctx { home: home_at(pinned, None, None)?, cwd, env, git: &git, out, clock };
+    let Some(removed) = remove_stub_files(&ctx, &guard)? else { return Ok(Some(Exit::Interrupted)) };
+    if !removed.is_empty() {
+        out.err_line(&format!("[맞춤] 다리가 비워 둔 진입 스크립트를 지웠다: {}", removed.join(", ")));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
