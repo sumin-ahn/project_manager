@@ -150,16 +150,6 @@ impl Lab {
         self.command_with(&[])
     }
 
-    /// `command()` 의 자식이 받는 환경(라이브러리 함수를 직접 부를 때). 이 프로세스 환경에서 명령이 덮거나 지운 이름을 빼고 덮은 값을
-    /// 붙인다.
-    fn launch_env(&self) -> pm_infra::env::Env {
-        let command = self.command();
-        let names: Vec<String> = command.get_envs().map(|(name, _)| name.to_string_lossy().into_owned()).collect();
-        let inherited = pm_infra::env::Env::capture().without(&names);
-        let set = command.get_envs().filter_map(|(name, value)| Some((name, value?)));
-        pm_infra::env::Env::from_pairs(inherited.iter().chain(set))
-    }
-
     pub(crate) fn root(&self) -> &Path {
         &self.tmp.0
     }
@@ -534,7 +524,7 @@ fn no_address_in_time_ends_the_manager() {
         data_root: lab.data_root.clone(),
     };
     let place = pm_infra::manager_launch::place_beside(lab.pm.parent().unwrap(), places, target());
-    let env = lab.launch_env();
+    let env = pm_infra::env::Env::from_pairs(crate::fixture_isolation::child_env(&lab.command(), false));
     let copy = pm_infra::manager_launch::desktop_copy(&place, &pm_cli::engine_identity(), &env, &lab.work, None);
     assert!(matches!(copy, Ok(Some(DesktopCopy::Same))), "{copy:?}");
     let wait = Duration::from_millis(500);
