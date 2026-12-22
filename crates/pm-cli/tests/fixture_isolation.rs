@@ -47,7 +47,7 @@ const LISTED_LAUNCHES: [(&str, &str); 11] = [
 ];
 
 /// 자식이 받는 환경 — 물려받는 틀은 이 프로세스 환경 위에 명령이 덮은 값, 비우는 틀은 명령이 준 값만.
-fn child_env(cmd: &Command, cleared: bool) -> Vec<(OsString, OsString)> {
+pub(crate) fn child_env(cmd: &Command, cleared: bool) -> Vec<(OsString, OsString)> {
     let mut pairs: Vec<(OsString, OsString)> = if cleared { Vec::new() } else { std::env::vars_os().collect() };
     for (name, value) in cmd.get_envs() {
         pairs.retain(|(existing, _)| !same_name(existing, name));

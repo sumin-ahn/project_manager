@@ -4,7 +4,8 @@
 //! 옆이다. 자료 자리는 격리 사용자 홈 아래(`XDG_DATA_HOME`·`LOCALAPPDATA`)이고 작업 폴더는 홈이 아닌 시험 폴더다. 데스크톱 앱은 시험
 //! 전용 실행 파일 `pm-fake-manager` 이다(모드·`--version` 줄은 꼬리). 받는 곳은 언제나 기본 받는 곳이다: Unix 는 curl 감싸개가 그 주소를
 //! 시험 폴더의 `file://` 거울로 바꾸고(네트워크 0) 받기 호출을 기록한다. Windows 는 curl 을 찾지 못하는 PATH 만 쓴다(받기 사례 없음).
-//! 띄운 가짜는 시험이 끝날 때(실패 길 포함) 멈춤 파일과 pid 로 끝낸다.
+//! 띄운 가짜는 시험이 끝날 때(실패 길 포함) 멈춤 파일과 pid 로 끝낸다. 시험 프로세스 안에서 직접 띄우는 사례는 `pm desktop` 과 같은
+//! 환경과 차례(판 확인 뒤 띄우기)로 부른다.
 
 use crate::common;
 use crate::engine_support;
@@ -14,7 +15,7 @@ use engine_support::Mirror;
 use pm_core::engine_pin::{desktop_binary_name, staged_desktop_binary_name};
 #[cfg(unix)]
 use pm_core::engine_pin::EngineIdentity;
-use pm_core::manager_launch_rules::{manager_asset_name, manager_target, ManagerTarget};
+use pm_core::manager_launch_rules::{manager_asset_name, manager_target, DesktopCopy, ManagerTarget};
 use pm_core::platform::Os;
 use pm_core::release_rules::DEFAULT_RELEASE_BASE;
 #[cfg(unix)]
@@ -514,6 +515,7 @@ fn runs_started_together_fetch_once_and_each_launch() {
 #[test]
 fn no_address_in_time_ends_the_manager() {
     let lab = Lab::new("desk-silent");
+    lab.place(&fake("silent", None));
     let places = pm_core::engine_place_rules::PcPlaces {
         install_dir: lab.pm.parent().unwrap().to_path_buf(),
         install: lab.pm.clone(),
@@ -522,9 +524,11 @@ fn no_address_in_time_ends_the_manager() {
         data_root: lab.data_root.clone(),
     };
     let place = pm_infra::manager_launch::place_beside(lab.pm.parent().unwrap(), places, target());
-    common::fake_exec::write_executable(&place.desktop, fake("silent", None));
+    let env = pm_infra::env::Env::from_pairs(crate::fixture_isolation::child_env(&lab.command(), false));
+    let copy = pm_infra::manager_launch::desktop_copy(&place, &pm_cli::engine_identity(), &env, &lab.work, None);
+    assert!(matches!(copy, Ok(Some(DesktopCopy::Same))), "{copy:?}");
     let wait = Duration::from_millis(500);
-    let result = pm_infra::manager_launch::launch_and_wait(&place, &common::engine_env(&lab.tmp), &lab.work, wait, None);
+    let result = pm_infra::manager_launch::launch_and_wait(&place, &env, &lab.work, wait, None);
     let pids = lab.started();
     match result {
         Err(pm_infra::manager_launch::ManagerStop::Lines { lines, exit: pm_core::exit::Exit::Rejected }) => {
