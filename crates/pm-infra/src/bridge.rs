@@ -173,11 +173,11 @@ pub fn v1_home(root: &Path) -> Result<bool, PmError> {
     v1_engine_present(root)
 }
 
-/// 1.11 이 넘긴 변경 목록 파일을 읽는다. 읽기 실패는 OS 엔진 오류, 꼴 틀림은 ValueError 엔진 오류다.
+/// 1.11 이 넘긴 변경 목록 파일을 읽는다. 읽기 실패는 OS 엔진 오류, 꼴 틀림은 값 오류 엔진 오류다.
 pub fn read_v1_dirty(path: &Path) -> Result<Vec<String>, PmError> {
     let text = crate::fs::read_text(path).map_err(engine)?;
     parse_v1_dirty(&text).map_err(|_| {
-        engine(EngineError::new("ValueError", format!("변경 목록 파일 꼴이 틀렸다(dirty 문자열 배열이 든 객체여야 한다): {}", display(path))))
+        engine(EngineError::new("값 오류", format!("변경 목록 파일 꼴이 틀렸다(dirty 문자열 배열이 든 객체여야 한다): {}", display(path))))
     })
 }
 
@@ -347,7 +347,7 @@ fn bridge_targets(root: &Path, shape: &HomeShape) -> Result<BTreeSet<String>, Pm
         .iter()
         .flat_map(|harness| HARNESS_TEMPLATE_DIRS.iter().filter(move |(name, _)| name == harness).flat_map(|(_, dirs)| dirs.iter().copied()))
         .collect();
-    let merged = merge_template_manifests(&dirs).map_err(|error| engine(EngineError::new("RuntimeError", error.to_string())))?;
+    let merged = merge_template_manifests(&dirs).map_err(|error| engine(EngineError::new("실행 오류", error.to_string())))?;
     for shipping in entry_shipping(&merged.entries, board_separated) {
         if let EntryShipping::Files(files) = shipping {
             targets.extend(files.into_iter().map(|(dest, _)| dest));
@@ -453,7 +453,7 @@ fn owned_files(shape: &HomeShape) -> Result<Vec<OwnedFile>, PmError> {
             Some((dir, weight)) => (dir.clone(), *weight),
             None => (template_dir(target.harness).to_string(), Weight::Full),
         };
-        let missing = || engine(EngineError::new("RuntimeError", format!("인스턴스 소유 틀을 찾지 못했다: templates/{dir} 의 {}", target.relpath)));
+        let missing = || engine(EngineError::new("실행 오류", format!("인스턴스 소유 틀을 찾지 못했다: templates/{dir} 의 {}", target.relpath)));
         let shipped = template_files(&dir, weight).map_err(|_| missing())?;
         let key = shipped.into_iter().find(|(rel, _)| rel == target.relpath).map(|(_, file)| file.key).ok_or_else(missing)?;
         let v111_sha256 = v111_table().template_sha256(key).ok_or_else(missing)?.to_string();
@@ -470,7 +470,7 @@ fn baseline_hashes(root: &Path) -> Result<BTreeMap<String, String>, PmError> {
         Err(error) if is_absent(&error) => return Ok(BTreeMap::new()),
         Err(error) => return Err(engine(FsError::io(error, &path))),
     };
-    let document = loads(&text).map_err(|error| engine(EngineError::new("ValueError", format!("{}: {error}", display(&path)))))?;
+    let document = loads(&text).map_err(|error| engine(EngineError::new("값 오류", format!("{}: {error}", display(&path)))))?;
     let mut hashes = BTreeMap::new();
     if let Some(JValue::Obj(files)) = document.get("files") {
         for (rel, entry) in files {
@@ -494,7 +494,7 @@ fn instance_files(ctx: &Ctx, root: &DestRoot, shape: &HomeShape, running: &Engin
             Err(error) => return Err(engine(error)),
         };
         let current = content_sha256(&bytes);
-        let template = file(owned.key).ok_or_else(|| engine(EngineError::new("RuntimeError", format!("출하 틀이 실행 파일에 없다: {}", owned.key))))?;
+        let template = file(owned.key).ok_or_else(|| engine(EngineError::new("실행 오류", format!("출하 틀이 실행 파일에 없다: {}", owned.key))))?;
         let v2 = content_sha256(template.bytes);
         let entry = match entry_kind(owned.rel) {
             EntryKind::AdapterConfig if current == v2 => config_entry(&v2, owned.key, &v2, &running.version),
@@ -532,12 +532,12 @@ fn accept(ctx: &Ctx, root: &DestRoot, owned: &OwnedFile, bytes: Vec<u8>, current
     let target = adapter_config_targets(&[owned.harness])
         .into_iter()
         .find(|target| target.relpath == owned.rel)
-        .ok_or_else(|| engine(EngineError::new("RuntimeError", format!("어댑터 설정 대상이 아니다: {}", owned.rel))))?;
+        .ok_or_else(|| engine(EngineError::new("실행 오류", format!("어댑터 설정 대상이 아니다: {}", owned.rel))))?;
     let template_sha256 = content_sha256(target.template.bytes);
     let judgment = AdapterJudgment { target, status: ConfigStatus::Unedited, dest_bytes: bytes, dest_sha256: current, template_sha256, record_sha256: None };
     let accepted = accept_adapter_config(root, &judgment, ctx.clock).map_err(|error| match error {
         AcceptError::Refused(message) => PmError::Reject(format!("[중단] {message}")),
-        AcceptError::Raced { detail, .. } | AcceptError::Replace { detail, .. } => engine(EngineError::new("OSError", format!("{}: {detail}", owned.rel))),
+        AcceptError::Raced { detail, .. } | AcceptError::Replace { detail, .. } => engine(EngineError::new("OS 오류", format!("{}: {detail}", owned.rel))),
         AcceptError::Dest(error) => engine(error),
         AcceptError::Engine(error) => PmError::Engine(error),
     })?;
@@ -610,10 +610,10 @@ fn fix_manifest_self_row(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
         Ok(_) => return Ok(()),
         Err(PlanManifestError::NotVariant(_)) => {}
         Err(PlanManifestError::Engine(error)) => return Err(PmError::Engine(error)),
-        Err(PlanManifestError::Missing(path)) => return Err(engine(EngineError::new("RuntimeError", manifest_missing_line(&display(&path))))),
+        Err(PlanManifestError::Missing(path)) => return Err(engine(EngineError::new("실행 오류", manifest_missing_line(&display(&path))))),
     }
     let shape = home_shape(ctx)?;
-    let harness = shape.harnesses.first().ok_or_else(|| engine(EngineError::new("RuntimeError", "하네스가 없는 홈이다(어댑터 모양 없음)".to_string())))?;
+    let harness = shape.harnesses.first().ok_or_else(|| engine(EngineError::new("실행 오류", "하네스가 없는 홈이다(어댑터 모양 없음)".to_string())))?;
     let dir = template_dir(&harness[..]);
     let row = format!("{MANIFEST_SELF_REL}    {SOURCE_MARK}templates/{dir}/{MANIFEST_SELF_REL}");
     let mut replaced = false;
@@ -651,13 +651,13 @@ fn split_old_log(ctx: &Ctx, root: &DestRoot, dir: &str) -> Result<(), PmError> {
     if dest_leaf_kind(root, OLD_LOG_REL).map_err(engine)?.is_some() {
         let bytes = read_dest_bytes(root, OLD_LOG_REL).map_err(engine)?;
         let text = String::from_utf8(bytes)
-            .map_err(|error| engine(EngineError::new("UnicodeDecodeError", format!("{OLD_LOG_REL}: {error}"))))?;
+            .map_err(|error| engine(EngineError::new("UTF-8 오류", format!("{OLD_LOG_REL}: {error}"))))?;
         let archive = legacy_log_archive(&text);
         match read_dest_bytes(root, LEGACY_LOG_ARCHIVE_REL) {
             Ok(existing) if existing == archive.as_bytes() => {}
             Ok(_) => {
                 return Err(engine(EngineError::new(
-                    "RuntimeError",
+                    "실행 오류",
                     format!("{LEGACY_LOG_ARCHIVE_REL} 가 이미 있고 옮길 {OLD_LOG_REL} 와 내용이 달라 덮지 않는다. 둘을 손으로 합친 뒤 다시 돌린다"),
                 )))
             }
@@ -668,12 +668,12 @@ fn split_old_log(ctx: &Ctx, root: &DestRoot, dir: &str) -> Result<(), PmError> {
         ctx.out.line(&format!("  [옮김] {OLD_LOG_REL} → {LEGACY_LOG_ARCHIVE_REL}"));
     }
     let seed = template_files(dir, Weight::Full)
-        .map_err(|error| engine(EngineError::new("RuntimeError", error.to_string())))?
+        .map_err(|error| engine(EngineError::new("실행 오류", error.to_string())))?
         .into_iter()
         .find(|(rel, _)| rel == CURRENT_LOG_REL)
-        .ok_or_else(|| engine(EngineError::new("RuntimeError", format!("출하 씨앗이 실행 파일에 없다: templates/{dir}/{CURRENT_LOG_REL}"))))?
+        .ok_or_else(|| engine(EngineError::new("실행 오류", format!("출하 씨앗이 실행 파일에 없다: templates/{dir}/{CURRENT_LOG_REL}"))))?
         .1;
-    let seed = std::str::from_utf8(seed.bytes).map_err(|error| engine(EngineError::new("RuntimeError", format!("{}: {error}", seed.key))))?;
+    let seed = std::str::from_utf8(seed.bytes).map_err(|error| engine(EngineError::new("실행 오류", format!("{}: {error}", seed.key))))?;
     write_dest_atomic(root, CURRENT_LOG_REL, current_log_header(seed).as_bytes()).map_err(engine)?;
     if dest_leaf_kind(root, LOG_ARCHIVE_KEEP_REL).map_err(engine)?.is_none() {
         write_dest_atomic(root, LOG_ARCHIVE_KEEP_REL, b"").map_err(engine)?;

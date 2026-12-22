@@ -355,7 +355,7 @@ fn listed_dirty_paths_are_the_only_r2_input() {
         assert_eq!((run.code, run.out.as_str()), (1, ""), "{bad}: {}", run.err);
         assert_eq!(
             run.err,
-            format!("[엔진 오류] ValueError: 변경 목록 파일 꼴이 틀렸다(dirty 문자열 배열이 든 객체여야 한다): {}\n", pm_infra::paths::display(&home.path(DIRTY_LIST))),
+            format!("[엔진 오류] 값 오류: 변경 목록 파일 꼴이 틀렸다(dirty 문자열 배열이 든 객체여야 한다): {}\n", pm_infra::paths::display(&home.path(DIRTY_LIST))),
             "{bad}"
         );
         assert_same_tree(&home.snapshot(), &before, bad);

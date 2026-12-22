@@ -321,7 +321,7 @@ pub enum PmCommand {
     Log(crate::log::LogCommand),
     /// `pm adr new|contradiction-lint` (R5-02).
     Adr(crate::adr::AdrCommand),
-    /// `pm domain list|affected|capture|capture-draft|coverage|lint` (R5-02).
+    /// `pm domain list|affected|capture|capture-draft|lint` (R5-02).
     Domain(crate::domain::DomainCommand),
     /// `pm finish` — 묶음 종결(R4-13).
     Finish(crate::ticket_finish::FinishArgs),

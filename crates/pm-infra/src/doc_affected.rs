@@ -52,13 +52,8 @@ pub fn directory_touch_location(checkout: &Path, touch: &str) -> Result<Option<(
     Ok(Some((checkout, norm.to_string())))
 }
 
-/// `_files_for_directory_touch(home, touch)` — 폴더 touch 는 checkout 기준 파일들로, 그 밖은 touch 그대로. 펼친 결과는 명령
-/// 하나 안에서 다시 쓴다.
-fn files_for_directory_touch(ctx: &DocCtx, touch: &str) -> Result<Vec<String>, EngineError> {
-    files_for_directory_touch_in(ctx, &ctx.home.root, touch)
-}
-
-/// `_files_for_directory_touch` 의 checkout 을 정한 꼴(좌표 touch 는 슬롯 폴더 기준으로 편다).
+/// `_files_for_directory_touch(home, touch)` 의 checkout 을 정한 꼴(좌표 touch 는 슬롯 폴더 기준으로 편다) — 폴더 touch 는
+/// checkout 기준 파일들로, 그 밖은 touch 그대로. 펼친 결과는 명령 하나 안에서 다시 쓴다.
 pub fn files_for_directory_touch_in(ctx: &DocCtx, checkout: &Path, touch: &str) -> Result<Vec<String>, EngineError> {
     let Some((checkout, norm)) = directory_touch_location(checkout, touch)? else { return Ok(vec![touch.to_string()]) };
     let key = (checkout.clone(), norm.clone());
@@ -222,28 +217,6 @@ pub fn uncovered_path_groups(ctx: &DocCtx, touches: &[RepoPath], pages: &[Page])
     Ok(groups)
 }
 
-/// `uncovered_paths(home, touches, pages)` — 어느 페이지 covers 에도 잡히지 않은 파일 전체(발견 차례, 같은 경로는 하나).
-pub fn uncovered_paths(ctx: &DocCtx, touches: &[String], pages: &[Page]) -> Result<Vec<String>, EngineError> {
-    let mut seen: Vec<String> = Vec::new();
-    let mut uncovered = Vec::new();
-    for touch in touches {
-        let norm = py_strip(touch);
-        if norm.is_empty() {
-            continue;
-        }
-        for candidate in files_for_directory_touch(ctx, norm)? {
-            if seen.contains(&candidate) {
-                continue;
-            }
-            seen.push(candidate.clone());
-            if pages_for_path(ctx, &candidate, pages)?.is_empty() {
-                uncovered.push(candidate);
-            }
-        }
-    }
-    Ok(uncovered)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,55 +355,6 @@ mod tests {
         assert!(hits(&[page("domain-layer", &["missing/domain.py"])], "missing").is_empty());
     }
 
-    // ── test_domain.py: uncovered_paths ──
-
-    fn gaps(touches: &[&str], pages: &[Page]) -> Vec<String> {
-        let kit = Kit::bare();
-        let git = ScriptedGit::new();
-        let touches: Vec<String> = touches.iter().map(|touch| touch.to_string()).collect();
-        uncovered_paths(&ctx(&kit, &git), &touches, pages).unwrap()
-    }
-
-    fn gap_pages() -> Vec<Page> {
-        vec![page("analysis", &["src/analysis/**"])]
-    }
-
-    #[test]
-    fn uncovered_paths_excludes_covered() {
-        assert!(gaps(&["src/analysis/x.py"], &gap_pages()).is_empty());
-    }
-
-    #[test]
-    fn uncovered_paths_includes_uncovered() {
-        assert_eq!(gaps(&["src/core/y.py"], &gap_pages()), ["src/core/y.py"]);
-    }
-
-    #[test]
-    fn uncovered_paths_mixed_keeps_only_gaps() {
-        assert_eq!(gaps(&["src/analysis/x.py", "src/core/y.py", "docs/readme.md"], &gap_pages()), ["src/core/y.py", "docs/readme.md"]);
-    }
-
-    #[test]
-    fn uncovered_paths_dedups() {
-        assert_eq!(gaps(&["src/core/y.py", "src/core/y.py"], &gap_pages()), ["src/core/y.py"]);
-    }
-
-    #[test]
-    fn uncovered_paths_empty_returns_empty() {
-        assert!(gaps(&[], &gap_pages()).is_empty());
-    }
-
-    /// 바꿔 옮김: touch 는 글 목록이라 글 아닌 값은 형으로 막히고, 빈 글·공백 글은 건너뛴다.
-    #[test]
-    fn uncovered_paths_drops_non_string_and_blank() {
-        assert_eq!(gaps(&["src/core/y.py", "  ", ""], &gap_pages()), ["src/core/y.py"]);
-    }
-
-    #[test]
-    fn uncovered_paths_no_pages_all_uncovered() {
-        assert_eq!(gaps(&["a/b.py", "c/d.py"], &[]), ["a/b.py", "c/d.py"]);
-    }
-
     // ── test_domain.py: 폴더 touch 펼치기 ──
 
     /// 홈 뿌리를 커밋 하나 있는 저장소로 둔다(Python `_declare_repo`).
@@ -462,7 +386,7 @@ mod tests {
         let git = kit.git();
         let ctx = ctx(&kit, &git);
         assert_eq!(titles(&pages_for_path(&ctx, "src", &pages).unwrap()), ["owner"]);
-        assert_eq!(uncovered_paths(&ctx, &["src".to_string()], &pages).unwrap(), ["src/nested/new.py"]);
+        assert_eq!(uncovered_path_groups(&ctx, &plain(&["src"]), &pages).unwrap(), [("src".to_string(), vec!["src/nested/new.py".to_string()])]);
     }
 
     /// 호출을 남기는 실제 git.
@@ -549,8 +473,8 @@ mod tests {
         let recording = Recording { inner: kit.git(), calls: RefCell::new(Vec::new()) };
         let ctx = ctx(&kit, &recording);
         let want: Vec<&str> = if cfg!(windows) { vec!["src/tracked.py"] } else { vec!["src/tracked.py", "src/untracked\npart.py"] };
-        assert_eq!(files_for_directory_touch(&ctx, "src").unwrap(), want);
-        assert_eq!(files_for_directory_touch(&ctx, "src").unwrap(), want);
+        assert_eq!(files_for_directory_touch_in(&ctx, &ctx.home.root, "src").unwrap(), want);
+        assert_eq!(files_for_directory_touch_in(&ctx, &ctx.home.root, "src").unwrap(), want);
         let calls = recording.calls.borrow();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, resolve_lenient(kit.root()).unwrap());
@@ -575,8 +499,8 @@ mod tests {
         }
         let git = kit.git();
         assert_eq!(
-            uncovered_paths(&ctx(&kit, &git), &["entries".to_string()], &[]).unwrap(),
-            ["entries/dangling", "entries/directory-link", "entries/submodule"]
+            uncovered_path_groups(&ctx(&kit, &git), &plain(&["entries"]), &[]).unwrap(),
+            [("entries".to_string(), vec!["entries/dangling".to_string(), "entries/directory-link".to_string(), "entries/submodule".to_string()])]
         );
     }
 
@@ -589,7 +513,8 @@ mod tests {
         kit.write("pkga/decoy.py", "# glob decoy\n");
         kit.sh(kit.root(), &["add", "pkg*/literal.py", "pkga/decoy.py"]);
         let git = kit.git();
-        assert_eq!(files_for_directory_touch(&ctx(&kit, &git), "pkg*").unwrap(), ["pkg*/literal.py"]);
+        let ctx = ctx(&kit, &git);
+        assert_eq!(files_for_directory_touch_in(&ctx, &ctx.home.root, "pkg*").unwrap(), ["pkg*/literal.py"]);
     }
 
     // ── pages_for_touches·pages_for_repo_path (R4-12, test_domain.py) ──
@@ -660,7 +585,7 @@ mod tests {
         let git = kit.git();
         let ctx = ctx(&kit, &git);
         assert_eq!(titles(&pages_for_touches(&ctx, &plain(&[".project_manager/tools"]), &pages).unwrap()), ["domain-layer"]);
-        assert!(uncovered_paths(&ctx, &[".project_manager/tools".to_string()], &pages).unwrap().is_empty());
+        assert_eq!(uncovered_path_groups(&ctx, &plain(&[".project_manager/tools"]), &pages).unwrap(), [(".project_manager/tools".to_string(), vec![])]);
     }
 
     /// 여러 파일이 같은 페이지를 덮어도 결과는 페이지 하나다.

@@ -205,7 +205,7 @@ fn check(rule: fn(&str, &[JValue]) -> Option<J>) -> (Vec<usize>, Vec<String>) {
         };
         owned.push(index);
         let verdict = match (expected.get("raise"), expected.get("around"), &got) {
-            // Python 이 예외로 끝난 자리 — 같은 예외 이름으로 시작하는 패닉이어야 한다.
+            // Python 이 예외로 끝난 자리 — 자료의 종류로 시작하는 엔진 오류 패닉(`종류: 글`)이어야 한다.
             (Some(JValue::Str(exception)), _, Err(text)) => text.starts_with(&format!("{exception}:")),
             (Some(_), _, _) => false,
             (None, Some(JValue::Arr(around)), Ok(J::Str(text))) => {

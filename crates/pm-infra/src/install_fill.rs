@@ -262,7 +262,7 @@ fn write_fill_private_file(dest: &DestRoot, prefix: &str, suffix: &str, text: &s
     Err(engine_error("OS 오류", "fill raw 고유 파일명 생성 100회 충돌"))
 }
 
-/// OS 오류 → 엔진 오류(Python `OSError` 의 글 꼴 `[Errno N] 설명: '경로'`, Windows 는 `[WinError N]`).
+/// OS 오류 → 엔진 오류(종류 `OS 오류`, 글 꼴 `설명 (os error N): '경로'`).
 fn io_engine_error(error: &std::io::Error, path: Option<&Path>) -> EngineError {
     let text = os_error_text(error);
     let detail = match path {
@@ -945,7 +945,7 @@ mod tests {
 
     const BAD_FD: i32 = 9;
 
-    /// 모델 번호 입력 읽기 실패는 OS 오류 글 꼴(`[Errno 9] Bad file descriptor`, Windows 는 `[WinError 9]`)의 엔진 오류이고 파일은
+    /// 모델 번호 입력 읽기 실패는 OS 오류 글 꼴(`Bad file descriptor (os error 9)`, Windows 는 그 번호의 시스템 글)의 엔진 오류이고 파일은
     /// 그대로다(F-007).
     #[test]
     fn prompt_read_failure_reports_errno() {

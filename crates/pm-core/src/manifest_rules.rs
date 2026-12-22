@@ -1,10 +1,10 @@
 //! engine.manifest 문법 (Python `domain/manifest_rules.py`, `infra/manifest_store.py` 의 글 단위 부분): 한 줄 읽기와 행 끝
 //! 표지, 글 전체 읽기, 줄 만들기, 판 manifest 합치기, 호출 표기 판 표, 추가 하네스 구획, core 경로와 소유 판정, 읽기 경로와 기록
-//! 경로의 바꿈, board 분리 자리 바꿈과 가장 구체적인 항목, 출하 인벤토리 0건 오류 글. 파일 IO 가 없다.
+//! 경로의 바꿈, board 분리 자리 바꿈과 가장 구체적인 항목. 파일 IO 가 없다.
 
 use crate::install_rules::in_adapter_namespace;
 use crate::platform::Os;
-use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_splitlines, py_strip};
+use pm_pycompat::pyfmt::{py_isspace, py_splitlines, py_strip};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -15,9 +15,6 @@ pub const SOURCE_TAG_PREFIX: &str = "@source=";
 /// board 가 분리된 대상에서 옮기는 티켓 본문 템플릿 자리(`_TEMPLATE_REL` → `_BOARD_TEMPLATE_REL`).
 pub const TEMPLATE_REL: &str = ".project_manager/wiki/tickets/_template.md";
 pub const BOARD_TEMPLATE_REL: &str = ".project_manager/board/tickets/_template.md";
-/// 경고 이름(Python `SkippedRepoShippingEntryWarning`)과 오류 이름(`EmptyShippingInventoryError`).
-pub const SKIPPED_SHIPPING_ENTRY_WARNING: &str = "SkippedRepoShippingEntryWarning";
-pub const EMPTY_SHIPPING_INVENTORY_ERROR: &str = "EmptyShippingInventoryError";
 /// manifest 자기 행(`_MANIFEST_SELF_REL`).
 pub const MANIFEST_SELF_REL: &str = ".project_manager/engine.manifest";
 /// 추가 하네스 구획의 시작·끝 표시 — 채택자 manifest 에 적힌 바이트 그대로다(한 글자도 바꾸지 않는다).
@@ -305,16 +302,6 @@ pub fn remap_to_dest(rel: &str, source_rel: &str, manifest_path: &str) -> String
         Some(rest) => format!("{manifest_path}/{rest}"),
         None => rel.to_string(),
     }
-}
-
-/// `EmptyShippingInventoryError(checkout, subtree, filesystem_fallback=)` 의 글. `checkout` 은 `str(Path)` 표시다.
-pub fn empty_shipping_inventory_text(checkout: &str, subtree: &str, filesystem_fallback: bool) -> String {
-    let diagnosis = if filesystem_fallback {
-        "filesystem 으로 수준을 낮춘 상태이므로 소스 디렉토리가 비었는지와 checkout 루트가 올바른지 확인하라"
-    } else {
-        "checkout 루트가 올바른지와 git index에 이 경로가 등재됐는지 확인하라"
-    };
-    format!("pm update 출하 인벤토리가 0건임 (checkout={checkout}, subtree={}); {diagnosis}", py_repr_str(subtree))
 }
 
 #[cfg(test)]

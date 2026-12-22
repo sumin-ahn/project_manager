@@ -673,7 +673,7 @@ impl ProcessTree {
 pub enum DrainError {
     /// 기한 안에 부모·읽기·쓰기가 끝나지 않았다.
     TimedOut,
-    /// 기다리는 중 부모 상태 읽기 실패(그 글, 예 `하네스 상태 읽기 실패: [Errno 10] No child processes`).
+    /// 기다리는 중 부모 상태 읽기 실패(그 글, 예 `하네스 상태 읽기 실패: No child processes (os error 10)`).
     Status(String),
 }
 
@@ -1533,13 +1533,12 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(900), "기다리지 않고 돌려준다: {:?}", started.elapsed());
     }
 
-    /// E5: 처리기 걸기 실패는 설계 글(OSError)이다. OS 호출 실패는 꾸며 낼 수 없어 글 만들기만 본다.
+    /// E5: 처리기 걸기 실패는 설계 글이다(종류 `OS 오류` 는 부르는 쪽이 붙인다). OS 호출 실패는 꾸며 낼 수 없어 글 만들기만 본다.
     #[test]
     fn handler_install_failure_uses_the_design_message() {
         let error = handler_install_failed(io::Error::from_raw_os_error(22));
         assert!(error.to_string().starts_with("Ctrl+C 처리기를 걸지 못했다: "), "{error}");
         assert_eq!(error.to_string(), format!("Ctrl+C 처리기를 걸지 못했다: {}", os_error_text(&io::Error::from_raw_os_error(22))));
-        assert_eq!(OS_ERROR_KIND, "OS 오류");
     }
 
     /// 줄 나누기 — `\n`·`\r\n`·`\r` 셋 다 줄바꿈이고 청크 경계에 걸친 `\r\n` 도 하나다. 끝의 줄바꿈 없는 조각은 끝낼 때 한 줄이다.

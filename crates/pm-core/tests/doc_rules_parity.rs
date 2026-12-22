@@ -10,14 +10,14 @@ use pm_core::doc_pages::{
     covers_glob_pathspec, escape_glob_literals, history_detail, history_leadins, is_supported_covers_glob,
     markdown_without_fenced_code, page_slug, parse_commit_date, parse_updated_date, path_matches_covers, wikilink_targets,
 };
-use pm_core::manifest_rules::{empty_shipping_inventory_text, parse_manifest_line, remap_to_dest, source_root_rel};
+use pm_core::manifest_rules::{parse_manifest_line, remap_to_dest, source_root_rel};
 use pm_pycompat::pydate::{date_fromisoformat, PyDate};
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use pm_pycompat::pyyaml::{safe_load, Value};
 use std::path::Path;
 
 const FIXTURE: &str = include_str!("fixtures/doc_rules_cases.hex");
-const CORE_GROUPS: [&str; 16] = [
+const CORE_GROUPS: [&str; 15] = [
     "covers_glob_pathspec",
     "is_supported_covers_glob",
     "escape_glob_literals",
@@ -33,7 +33,6 @@ const CORE_GROUPS: [&str; 16] = [
     "parse_manifest_line",
     "remap_to_dest",
     "source_root_rel",
-    "empty_shipping_inventory_text",
 ];
 /// pm-infra 단위 시험이 대조하는 묶음.
 const INFRA_GROUPS: [&str; 5] = ["is_hex_sha", "unverifiable_sha_reason", "owner_reason", "upstream_kind", "expanduser"];
@@ -71,10 +70,6 @@ fn text(value: &JValue) -> &str {
 fn texts(value: &JValue) -> Vec<String> {
     let JValue::Arr(items) = value else { panic!("목록이 아님: {value:?}") };
     items.iter().map(|item| text(item).to_string()).collect()
-}
-
-fn flag(value: &JValue) -> bool {
-    matches!(value, JValue::Bool(true))
 }
 
 // ── Python json.dumps 와 같은 글 ──
@@ -141,7 +136,6 @@ fn rust(row: &Row) -> Option<String> {
         },
         "source_root_rel" => string(source_root_rel(&parse_manifest_line(text(&a[0])).expect("항목 줄"))),
         "remap_to_dest" => string(&remap_to_dest(text(&a[0]), text(&a[1]), text(&a[2]))),
-        "empty_shipping_inventory_text" => string(&empty_shipping_inventory_text(text(&a[0]), text(&a[1]), flag(&a[2]))),
         _ => return None,
     })
 }
@@ -161,7 +155,7 @@ fn doc_rules_match_python() {
     assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// 모든 줄이 알려진 묶음이고 묶음 스물하나가 모두 있으며, pm-core 묶음의 모든 줄이 이 시험의 대조를 지난다.
+/// 모든 줄이 알려진 묶음이고 묶음 스물이 모두 있으며, pm-core 묶음의 모든 줄이 이 시험의 대조를 지난다.
 #[test]
 fn every_fixture_row_is_checked() {
     let rows = rows();

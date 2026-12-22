@@ -48,7 +48,7 @@ fn engine(error: impl Into<EngineError>) -> PmError {
 }
 
 /// 쓰기 단계의 엔진 오류에 대상의 홈 상대 경로를 붙인다 — OS 오류 글은 임시 파일 이름이나 백업 자리만 말해 어느 파일인지 알 수 없다
-/// (`[엔진 오류] PermissionError: 쓰기 실패(.claude/skills/pm-bootstrap/SKILL.md): [Errno 13] …`). 오류 종류는 그대로다.
+/// (`[엔진 오류] OS 오류: 쓰기 실패(.claude/skills/pm-bootstrap/SKILL.md): Permission denied (os error 13) …`). 오류 종류는 그대로다.
 pub fn about_target(error: impl Into<EngineError>, step: &str, rel: &str) -> PmError {
     let mut error = error.into();
     error.detail = format!("{step} 실패({rel}): {}", error.detail);
@@ -819,7 +819,7 @@ pub(crate) mod tests {
         let edited = codex.update();
         assert_eq!(edited.exit, Exit::Rejected);
         assert!(edited.err.starts_with(&format!("⚠️  어댑터 config {hooks} — 채택자 편집이라 보존한다 (")), "{}", edited.err);
-        assert!(edited.err.ends_with("[중단] 엔진 manifest 변경은 0건이지만 managed 어댑터 config가 아직 일치하지 않는다 — 위 해결 방법을 적용한 뒤 pm-update를 다시 실행하고 `pm config sync-adapter-config --check`를 통과시켜라.\n"), "{}", edited.err);
+        assert!(edited.err.ends_with("[중단] 엔진 manifest 변경은 0건이지만 managed 어댑터 config가 아직 일치하지 않는다 — 위 해결 방법을 적용한 뒤 `pm update` 를 다시 실행하고 `pm config sync-adapter-config --check`를 통과시켜라.\n"), "{}", edited.err);
         assert_eq!(codex.read(hooks), b"{\"mine\": 1}\n");
     }
 

@@ -130,7 +130,7 @@ fn field_is_empty(fm: &Value, key: &str) -> bool {
     !fm.get(key).is_some_and(Value::truthy)
 }
 
-/// Python `str(OSError)` 꼴(`[Errno N] <글>: '<경로>'`).
+/// OS 오류 글 꼴(`<설명> (os error N): '<경로>'`).
 fn fs_text(error: std::io::Error, path: &Path) -> String {
     FsError::Io { error, path: Some(display(path)), path2: None }.to_string()
 }

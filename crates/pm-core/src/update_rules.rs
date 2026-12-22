@@ -28,8 +28,8 @@ pub const UNCHANGED_LINE: &str = "최신 — 변경 없음.";
 /// 카드 폴더 이름과 카드 경로의 성분 수(`<어댑터>/agents/<파일>`).
 const CARD_FOLDER: &str = "agents";
 const CARD_PATH_PARTS: usize = 3;
-/// 다시 실행하라는 안내의 명령 표기(진입 스크립트 이름, 9단계까지 그대로).
-const RERUN_HINT: &str = "위 해결 방법을 적용한 뒤 pm-update를 다시 실행하고 `pm config sync-adapter-config --check`를 통과시켜라.";
+/// 다시 실행하라는 안내의 명령 표기.
+const RERUN_HINT: &str = "위 해결 방법을 적용한 뒤 `pm update` 를 다시 실행하고 `pm config sync-adapter-config --check`를 통과시켜라.";
 
 /// 사용자 파일을 덮기 전 백업하는 까닭 — 기록과 다르게 고친 엔진 소유 파일(U4 가정 A), 기록이 없는 자리의 파일.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -74,10 +74,9 @@ fn expand_owned_touch_files(
 }
 
 /// `docs_only(repo, touches)` — touches 를 소유 파일로 편 결과가 있고, 풀지 못한 폴더가 없고, 모두 문서다. 소유 파일 열거는
-/// touches 와 무관하게 먼저 한 번 한다(열거 실패는 엔진 오류).
+/// 처음 펼 폴더 touch 가 나올 때 한 번 한다(열거 실패는 엔진 오류).
 pub fn docs_only(git: &dyn GitRunner, out: &Out, repo: &Path, touches: &[String]) -> Result<bool, EngineError> {
-    let owned = list_repo_owned_files(git, repo, WHOLE_REPO, RepoFileMode::Owned, out)?;
-    let expanded = expand_owned_touch_files(repo, touches, &|| Ok(owned.clone()))?;
+    let expanded = expand_touch_files(git, out, repo, touches)?;
     Ok(!expanded.paths.is_empty()
         && expanded.unresolved_directories.is_empty()
         && expanded.paths.iter().all(|path| is_tier_document(path)))

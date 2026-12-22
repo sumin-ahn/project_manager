@@ -64,9 +64,18 @@ fn docs_only_expands_skill_directory_touch_like_t0678() {
 
 #[test]
 fn docs_only_unresolved_directory_cannot_false_safe_yes() {
-    // 소유 파일 열거 실패(git 저장소가 아닌 폴더)는 전파한다 — "no" 로 접지 않는다.
+    // 펼 폴더가 있을 때 소유 파일 열거 실패(git 저장소가 아닌 폴더)는 전파한다 — "no" 로 접지 않는다.
     let tmp = Tmp::new("tier");
+    std::fs::create_dir_all(tmp.0.join(".claude/skills")).unwrap();
     assert!(docs_only(&tmp, &[".claude/skills/"]).is_err());
+}
+
+/// 폴더 touch 가 없으면 소유 파일을 열거하지 않는다 — git 저장소가 아닌 폴더에서도 파일 touch 만으로 판정한다.
+#[test]
+fn docs_only_file_touches_need_no_listing() {
+    let tmp = Tmp::new("tier");
+    assert!(docs_only(&tmp, &["README.md"]).unwrap());
+    assert!(!docs_only(&tmp, &["README.md", "main.rs"]).unwrap());
 }
 
 /// 홈 뿌리를 git 저장소로 두고 touches 를 가진 티켓을 둔 인라인 홈.

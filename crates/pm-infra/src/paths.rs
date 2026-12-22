@@ -125,11 +125,6 @@ pub fn domain_dir(home: &Home) -> PathBuf {
     wiki_dir(home).join("domain")
 }
 
-/// `engine_manifest` — 엔진 출하 목록(wiki 와 같은 PM 홈).
-pub fn engine_manifest(home: &Home) -> PathBuf {
-    pm_dir(home).join("engine.manifest")
-}
-
 /// `hooks_dir` — 채택자 lint 훅 폴더(wiki 와 같은 PM 홈).
 pub fn hooks_dir(home: &Home) -> PathBuf {
     pm_dir(home).join("hooks")
@@ -1048,7 +1043,6 @@ mod tests {
         assert_eq!(status_file(&home), wiki.join("status.md"));
         assert_eq!(architecture_file(&home), wiki.join("architecture.md"));
         assert_eq!(domain_dir(&home), wiki.join("domain"));
-        assert_eq!(engine_manifest(&home), pm.join("engine.manifest"));
         assert_eq!(hooks_dir(&home), pm.join("hooks"));
         assert_eq!(display(&slot_path(&home, "work/code_1")), display(&root.join("work").join("code_1")));
         // board 는 root 쪽에 남는다.

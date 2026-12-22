@@ -77,7 +77,7 @@ fn json_error(error: pm_pycompat::pyjson::JsonError) -> EngineError {
     EngineError::new(kind, error.message)
 }
 
-/// Claude 훅 표준 입력을 JSON 객체로 읽는다(UTF-8 아님 `UnicodeDecodeError`, JSON 아님 `JSONDecodeError`, 객체 아님 `TypeError`).
+/// Claude 훅 표준 입력을 JSON 객체로 읽는다(UTF-8 아님 `UTF-8 오류`, JSON 아님 `JSON 오류`, 객체 아님 `형식 오류`).
 pub fn read_claude_payload(raw: &[u8]) -> Result<JValue, EngineError> {
     let text = std::str::from_utf8(raw).map_err(|error| EngineError::new("UTF-8 오류", utf8_error_message(raw, &error)))?;
     match loads(text).map_err(json_error)? {

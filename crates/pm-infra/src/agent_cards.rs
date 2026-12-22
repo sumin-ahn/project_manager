@@ -30,7 +30,7 @@ const CARD_FOLDER: &str = "agents";
 const CARD_IGNORE_NAME: &str = ".gitignore";
 /// 부트스트랩 알림 줄에 적는 카드 경로 수(`_NOTICE_PATH_LIMIT`). 넘으면 ` …` 로 줄인다.
 const NOTICE_PATH_LIMIT: usize = 3;
-/// 다시 그리는 명령(Python 글 그대로, 9단계 교체에서 바꾼다).
+/// 다시 그리는 명령.
 const REDRAW_COMMAND: &str = "pm config init";
 const LF: &str = "\n";
 

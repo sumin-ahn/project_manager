@@ -79,8 +79,8 @@ impl AgentDecision {
     }
 }
 
-/// 훅 표준 입력 바이트 전체를 JSON 객체로 읽는다. UTF-8 아님은 `UnicodeDecodeError`, JSON 아님은 `JSONDecodeError`(Python 글),
-/// 겹침 상한 초과는 `RecursionError`, 짝 없는 대리 코드는 `훅 입력`, 객체가 아니면 `TypeError`.
+/// 훅 표준 입력 바이트 전체를 JSON 객체로 읽는다. UTF-8 아님은 `UTF-8 오류`, JSON 아님은 `JSON 오류`(해석기 글),
+/// 겹침 상한 초과는 `깊이 초과`, 짝 없는 대리 코드는 `훅 입력`, 객체가 아니면 `형식 오류`.
 pub fn read_hook_object(input: &[u8]) -> Result<JValue, EngineError> {
     let text = std::str::from_utf8(input).map_err(|error| EngineError::new("UTF-8 오류", utf8_error_message(input, &error)))?;
     let value = loads(text).map_err(|error| {

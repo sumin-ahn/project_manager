@@ -2,8 +2,7 @@
 //! 생략 글, `app/repo_protection.py` 의 낮춤 경고, `app/update_adapters.py` 의 다시 설치 요약 글).
 //!
 //! 훅 파일 셋(보호 pre-push, 보호 pre-commit, PM 홈 pre-push)은 `pm` 을 절대 경로로 부르는 세 줄 sh 파일이다(사용자 결정 U4 B 가정).
-//! 판정은 `pm hook git …` 가 한다. 셸 본문의 글은 셸 변수 자리만 값으로 바꾸고 바이트를 그대로 옮겼다. 글 안의 Python 명령
-//! 이름(`board.py`, `pm-config`, `worktree_pool.py`, `additional_reviewer.py`)은 9단계 문서 작업이 바꾼다.
+//! 판정은 `pm hook git …` 가 한다. 셸 본문의 글은 셸 변수 자리만 값으로 바꾸고 바이트를 그대로 옮겼다.
 
 use crate::ticket_rules::py_decimal_value;
 use std::path::Path;
