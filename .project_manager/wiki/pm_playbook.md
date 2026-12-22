@@ -229,7 +229,7 @@ pm additional-reviewer --resolve-review <T-NNNN> --pm-verified
 
 사용자에게 올리는 경우는 중대한 scope 확대·그 밖의 독립적 사용자 승인 사유다.
 
-리뷰어 대상은 구조화 키(`additional_reviewer.harness`·`.model`·`.reasoning`)로만 지정한다 — 옛 `reviewer_cmd` 통짜 커맨드 경로는 없어졌고, 엔진이 채택자 conf 를 대신 고쳐 쓰지 않으므로 그 키가 남아 있으면 소비 지점에서 멈추고 교체를 지목한다.
+리뷰어 대상은 구조화 키(`additional_reviewer.harness`·`.model`·`.reasoning`)로만 지정한다 — 옛 `reviewer_cmd` 통짜 커맨드 키는 읽지 않는다. 남아 있으면 `pm board lint` 가 막지 않는 경고 한 줄로 알린다.
 
 Claude Bash 도구로 아래 장시간 커맨드를 실행할 때는 호출층 `timeout: 29300000`(ms)을 반드시 명시한다. 엔진 CLI `--timeout`은 리뷰어 벽시계이고 Bash 호출층 timeout을 대신하지 않는다.
 
