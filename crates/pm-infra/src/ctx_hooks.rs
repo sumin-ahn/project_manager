@@ -169,7 +169,7 @@ pub fn judge_context(
     boundary: Option<&str>,
 ) -> Result<CtxDecision, PmError> {
     if boundary == Some("") {
-        return Err(EngineError::new("ValueError", "boundary 는 빈 문자열일 수 없다").into());
+        return Err(EngineError::new("값 오류", "boundary 는 빈 문자열일 수 없다").into());
     }
     if !main_thread {
         let status = CtxStatus { available: true, measured: false, used_pct: None, level: None, notice: None };
@@ -501,7 +501,7 @@ mod tests {
             Err(PmError::Engine(error)) => error,
             other => panic!("{other:?}"),
         };
-        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("ValueError", "boundary 는 빈 문자열일 수 없다"));
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("값 오류", "boundary 는 빈 문자열일 수 없다"));
         assert_eq!(local_files(&h), before);
     }
 
@@ -515,7 +515,7 @@ mod tests {
             Err(PmError::Engine(error)) => error,
             other => panic!("{other:?}"),
         };
-        assert_eq!(error.kind, "UnicodeDecodeError");
+        assert_eq!(error.kind, "UTF-8 오류");
         assert!(markers(&h).is_empty());
         std::fs::write(&h.local_conf, "").unwrap();
         assert!(judge(&h, 150_000, "ord", Some("b-order")).compaction_new);
@@ -529,7 +529,7 @@ mod tests {
         std::fs::create_dir_all(&h.local_conf).unwrap();
         for result in [judge_context(&h, CtxHarness::Opencode, "io", 150_000, None, true, None).map(|_| ()), context_status(&h, CtxHarness::Opencode, 1, None).map(|_| ())] {
             match result {
-                Err(PmError::Engine(error)) => assert!(["IsADirectoryError", "PermissionError"].contains(&error.kind.as_str())),
+                Err(PmError::Engine(error)) => assert!(["OS 오류", "OS 오류"].contains(&error.kind.as_str())),
                 other => panic!("{other:?}"),
             }
         }
@@ -677,7 +677,7 @@ mod tests {
         std::fs::create_dir_all(&blocked.local_dir).unwrap();
         std::fs::write(blocked.local_dir.join(CTX_MARKER_DIR), "marker 디렉토리 자리를 파일이 점유\n").unwrap();
         match claim_notice(&blocked, "sid-1", "abc123") {
-            NoticeClaim::Unavailable(cause) => assert!(cause.starts_with("FileExistsError: ") && cause.contains("ctx-stop"), "{cause}"),
+            NoticeClaim::Unavailable(cause) => assert!(cause.starts_with("OS 오류: ") && cause.contains("ctx-stop"), "{cause}"),
             other => panic!("{other:?}"),
         }
         let folder = home_at(&d.path().join("folder"), None, None).unwrap();

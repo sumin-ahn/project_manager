@@ -337,17 +337,17 @@ fn codex_git_check_deny_line_matches_the_recorded_python_ascii_bytes() {
 
 #[test]
 fn pretooluse_failure_blocks_and_other_events_warn() {
-    let blocked = hook_failure_envelope(PRE_TOOL_USE, "git-check", "ValueError: 기능 rc=1");
-    let line = "[hook-dispatch/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다(git-check 판정 불가: ValueError: 기능 rc=1). 같은 호출을 한 번 다시 실행하라. 다시 실행해도 이 문구가 나오면 멈추고 사용자에게 이 문구를 그대로 보여라.";
+    let blocked = hook_failure_envelope(PRE_TOOL_USE, "git-check", "값 오류: 기능 rc=1");
+    let line = "[hook-dispatch/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다(git-check 판정 불가: 값 오류: 기능 rc=1). 같은 호출을 한 번 다시 실행하라. 다시 실행해도 이 문구가 나오면 멈추고 사용자에게 이 문구를 그대로 보여라.";
     assert_eq!(keys(&blocked), ["decision", "reason", "hookSpecificOutput", "systemMessage", "suppressOutput"]);
     for path in [&["reason"][..], &["systemMessage"], &["hookSpecificOutput", "permissionDecisionReason"]] {
         assert_eq!(text_at(&blocked, path), Some(line));
     }
     assert!(is_blocking_envelope(&blocked));
-    let warning = hook_failure_envelope("PostToolUse", "fixture-fail", "ValueError: 기능 rc=3");
+    let warning = hook_failure_envelope("PostToolUse", "fixture-fail", "값 오류: 기능 rc=3");
     assert_eq!(
         dumps(&warning, JsonLayout::OneLine),
-        r#"{"systemMessage": "[hook-dispatch/warn] adapter-fallback: fixture-fail 판정 불가(ValueError: 기능 rc=3) — 가드 없이 통과(fail-open)", "suppressOutput": false}"#
+        r#"{"systemMessage": "[hook-dispatch/warn] adapter-fallback: fixture-fail 판정 불가(값 오류: 기능 rc=3) — 가드 없이 통과(fail-open)", "suppressOutput": false}"#
     );
     assert!(!is_blocking_envelope(&warning));
     // 두 기능이 모두 판정 불가면 막는 응답 둘이 하나로, 첫 원인이 앞에 온다.
@@ -390,10 +390,10 @@ fn claude_outputs_follow_the_python_shapes() {
 #[test]
 fn no_verdict_text_collapses_whitespace_and_spells_out_controls() {
     assert_eq!(
-        no_verdict_text("git-check", "JSONDecodeError", "Expecting value:\n line 1\u{7}"),
-        "[git-check/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다(JSONDecodeError: Expecting value: line 1\\u0007). 같은 호출을 한 번 다시 실행하라. 다시 실행해도 이 문구가 나오면 멈추고 사용자에게 이 문구를 그대로 보여라."
+        no_verdict_text("git-check", "JSON 오류", "Expecting value:\n line 1\u{7}"),
+        "[git-check/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다(JSON 오류: Expecting value: line 1\\u0007). 같은 호출을 한 번 다시 실행하라. 다시 실행해도 이 문구가 나오면 멈추고 사용자에게 이 문구를 그대로 보여라."
     );
-    assert_eq!(recall_failure_text("IsADirectoryError", "a\nb"), "[principle-recall] 판정 실패(IsADirectoryError: a b) — 원칙 recall 없이 진행");
+    assert_eq!(recall_failure_text("OS 오류", "a\nb"), "[principle-recall] 판정 실패(OS 오류: a b) — 원칙 recall 없이 진행");
 }
 
 #[test]

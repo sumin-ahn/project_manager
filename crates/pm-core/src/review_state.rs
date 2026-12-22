@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 /// 깊이 초과를 Python 이 깊이를 다 읽었을 때와 다르게 내는 엔진 오류 이름(T-1105 `load_rounds` 와 같다).
-const DEPTH_ERROR_NAME: &str = "RecursionError";
+const DEPTH_ERROR_NAME: &str = "깊이 초과";
 /// 리뷰 상태의 그 밖의 Err 이름(Python traceback 의 클래스 이름).
 const REVIEW_ERROR_NAME: &str = "PMReviewError";
 /// 확인 이력에서 남은 must-fix 로 세는 상태.
@@ -1236,13 +1236,13 @@ pub fn review_resolution_input_problem(ticket_text: &str, rounds: &[Round]) -> R
     };
     if last.pending {
         return Ok(Some(format!(
-            "code-reviewer 리뷰 라운드 {:02} 를 돌려받지 않았습니다(빈 양식 그대로) — `pm_delegate.py ticket collect --copy <run-dir> --cwd <슬롯>` 로 돌려받으세요(`pm_delegate.py ticket copies --uncollected` 가 사본 경로를 냅니다)",
+            "code-reviewer 리뷰 라운드 {:02} 를 돌려받지 않았습니다(빈 양식 그대로) — `pm delegate ticket collect --copy <run-dir> --cwd <슬롯>` 로 돌려받으세요(`pm delegate ticket copies --uncollected` 가 사본 경로를 냅니다)",
             last.ordinal
         )));
     }
     let Some(residual) = review_residual(rounds).map_err(review_engine_error)? else {
         return Ok(Some(format!(
-            "판정 범위에 오른 code-reviewer 리뷰 라운드가 없습니다(전부 폐기) — `pm_delegate.py ticket prepare --cluster C-<ticket-group> --role code-reviewer {PREPARE_REOPEN_ORDINAL_FLAG} {} --cwd <슬롯>` 로 재개방해 리뷰를 다시 돌려받으세요",
+            "판정 범위에 오른 code-reviewer 리뷰 라운드가 없습니다(전부 폐기) — `pm delegate ticket prepare --cluster C-<ticket-group> --role code-reviewer {PREPARE_REOPEN_ORDINAL_FLAG} {} --cwd <슬롯>` 로 재개방해 리뷰를 다시 돌려받으세요",
             last.ordinal
         )));
     };
@@ -1259,12 +1259,12 @@ fn review_absence_problem(ticket_text: &str) -> Result<Option<String>, EngineErr
     let (frontmatter, _) =
         parse_ticket_text(ticket_text, TICKET_TEXT_SOURCE).map_err(|error| EngineError::new(error.type_name(), error.to_string()))?;
     let Value::Map(_) = &frontmatter else {
-        return Err(EngineError::new("AttributeError", format!("'{}' object has no attribute 'get'", frontmatter.type_name())));
+        return Err(EngineError::new("형식 오류", format!("머리말이 매핑이 아니다 ({})", frontmatter.type_name())));
     };
     if frontmatter.get(TIER_KEY) == Some(&Value::Str(PM_DIRECT_TIER.to_string())) {
         return Ok(None);
     }
-    Ok(Some("code-reviewer 리뷰 라운드가 없습니다 — 묶음 종결은 돌려받은 리뷰가 있어야 진행합니다. 같은 하네스면 `pm_delegate.py ticket prepare --cluster C-<ticket-group> --role code-reviewer --cwd <슬롯>` 로 준비해 서브에이전트로, 다르면 `pm_delegate.py --role code-reviewer --cluster C-<ticket-group> --cwd <슬롯>` 로 리뷰하세요".to_string()))
+    Ok(Some("code-reviewer 리뷰 라운드가 없습니다 — 묶음 종결은 돌려받은 리뷰가 있어야 진행합니다. 같은 하네스면 `pm delegate ticket prepare --cluster C-<ticket-group> --role code-reviewer --cwd <슬롯>` 로 준비해 서브에이전트로, 다르면 `pm delegate --role code-reviewer --cluster C-<ticket-group> --cwd <슬롯>` 로 리뷰하세요".to_string()))
 }
 
 #[cfg(test)]
@@ -1454,7 +1454,7 @@ mod tests {
             .expect_err("깊이 초과");
         let message = deep.message.clone();
         let engine = review_engine_error(deep);
-        assert_eq!((engine.kind.as_str(), engine.detail), ("RecursionError", message));
+        assert_eq!((engine.kind.as_str(), engine.detail), ("깊이 초과", message));
         let other = review_engine_error(malformed("글"));
         assert_eq!((other.kind.as_str(), other.detail.as_str()), ("PMReviewError", "글"));
     }

@@ -46,7 +46,7 @@ const STAGE_RECEIPT: &str = "설치 기록";
 
 /// 명령 진입 — Ctrl+C 처리기를 걸고 차례를 돈다. 종료 코드는 `finish` 한 곳에서 정한다.
 pub(crate) fn run(ctx: &Ctx, harness: &str, dry_run: bool) -> Result<Exit, PmError> {
-    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     let stage = Cell::new(STAGE_PLAN);
     let result = add_harness(ctx, harness, dry_run, &guard, &stage);
     finish(ctx.out, result, guard.interrupted(), stage.get(), &Rerun::Same)

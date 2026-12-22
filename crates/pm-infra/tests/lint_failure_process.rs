@@ -96,7 +96,7 @@ fn kinds(findings: &[LintFinding]) -> Vec<(String, String)> {
 #[cfg(unix)]
 fn assert_permission_error<T: std::fmt::Debug>(case: &str, result: Result<T, PmError>) {
     match result {
-        Err(PmError::Engine(error)) => assert_eq!(error.kind, "PermissionError", "{case}: {error:?}"),
+        Err(PmError::Engine(error)) => assert_eq!(error.kind, "OS 오류", "{case}: {error:?}"),
         other => panic!("{case}: 엔진 오류여야 한다 — {other:?}"),
     }
 }

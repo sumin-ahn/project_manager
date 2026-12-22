@@ -27,8 +27,10 @@ pub const FORCE_DELETE_RETRY_WAIT: std::time::Duration = std::time::Duration::fr
 
 /// Win32 `ERROR_INVALID_PARAMETER` — POSIX 의미 이름 바꾸기를 모르는 환경.
 const ERROR_INVALID_PARAMETER: i32 = 87;
-/// Python `_atomic_replace_failure` 가 87 에 붙이는 글(앞 공백 포함).
-const UNSUPPORTED_RENAME_TAIL: &str = " (POSIX 의미 rename 미지원 환경 — Windows 10 1709 미만 또는 그 의미를 모르는 파일시스템). `os.replace` 로 내려앉지 않는다: 그 수단은 열린 리더가 있으면 WinError 5 로 막혀 락-free 읽기 보장을 내지 못한다";
+/// 87 실패 글에 붙이는 글(앞 공백 포함).
+const UNSUPPORTED_RENAME_TAIL: &str = " (POSIX 의미 rename 미지원 환경 — Windows 10 1709 미만 또는 그 의미를 모르는 파일시스템). 덮어쓰는 이름 바꾸기로 내려앉지 않는다: 그 수단은 열린 리더가 있으면 os error 5 로 막혀 락-free 읽기 보장을 내지 못한다";
+/// OS 오류의 분류 이름(엔진 오류 줄의 종류 칸).
+pub const OS_ERROR_KIND: &str = "OS 오류";
 
 /// 파이썬 `UnicodeDecodeError` 문구 (`'utf-8' codec can't decode ...`).
 pub fn utf8_error_message(bytes: &[u8], err: &std::str::Utf8Error) -> String {
@@ -58,7 +60,7 @@ pub fn utf8_error_message(bytes: &[u8], err: &std::str::Utf8Error) -> String {
     }
 }
 
-/// 파일 함수의 실패. 표시 글은 Python `str(exc)`, `type_name` 은 Python 예외 클래스 이름이다.
+/// 파일 함수의 실패. `type_name` 은 엔진 오류 줄의 분류 이름이다.
 #[derive(Debug)]
 pub enum FsError {
     /// OS 오류. 경로는 없음(write·sync), 하나(열기·읽기·지우기), 둘(Linux 교체) 가운데 하나다.
@@ -87,14 +89,10 @@ impl FsError {
 
     pub fn type_name(&self) -> &'static str {
         match self {
-            FsError::Io { error, .. } => io_type_name(error),
-            FsError::Decode(_) => "UnicodeDecodeError",
-            FsError::Lock { error, .. } => match Os::CURRENT {
-                Os::Windows => "OSError",
-                Os::Other => io_type_name(error),
-            },
-            FsError::Replace { .. } => "AtomicReplaceError",
-            FsError::ShortWrite { .. } | FsError::Cleanup { .. } => "OSError",
+            FsError::Io { .. } | FsError::Lock { .. } | FsError::Replace { .. } | FsError::ShortWrite { .. } | FsError::Cleanup { .. } => {
+                OS_ERROR_KIND
+            }
+            FsError::Decode(_) => "UTF-8 오류",
             FsError::TempLeft { error, .. } => error.type_name(),
         }
     }
@@ -151,116 +149,18 @@ impl From<FsError> for EngineError {
     }
 }
 
-/// Python 이 OS 오류 번호로 고르는 `OSError` 하위 클래스 이름.
-pub(crate) fn io_type_name(error: &std::io::Error) -> &'static str {
-    io_type_name_for(ErrorNumbering::CURRENT, error.kind(), error.raw_os_error())
-}
-
-/// OS 오류 번호의 틀. Windows 는 Win32 번호, Unix 는 errno 이고 errno 값은 Linux 와 그 밖의 Unix 가 일부 다르다.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ErrorNumbering {
-    Windows,
-    Linux,
-    OtherUnix,
-}
-
-impl ErrorNumbering {
-    pub const CURRENT: ErrorNumbering = if cfg!(windows) {
-        ErrorNumbering::Windows
-    } else if cfg!(target_os = "linux") {
-        ErrorNumbering::Linux
-    } else {
-        ErrorNumbering::OtherUnix
-    };
-}
-
-/// `io_type_name` 의 판정. Windows 는 Win32 번호가 있으면 번호 표, 없으면 오류 종류로 고른다. Unix 는 오류 종류(std 가
-/// 그 OS 의 errno 상수로 정한다)로 고르고, std 가 종류를 주지 않는데 Python 이 이름을 두는 errno 만 번호로 고른다. Python 3.12
-/// 실측 자료(`tests/fixtures/conf_cases.hex` 의 `os_error_*` 줄)와 Windows 0~65535, Linux 0~4095 전부가 같다.
-pub fn io_type_name_for(numbering: ErrorNumbering, kind: std::io::ErrorKind, raw: Option<i32>) -> &'static str {
-    match (numbering, raw) {
-        (ErrorNumbering::Windows, Some(code)) => win32_error_name(code),
-        (ErrorNumbering::Windows, None) => kind_name(kind).unwrap_or("OSError"),
-        (unix, _) => kind_name(kind).unwrap_or_else(|| unix_errno_name(unix, raw)),
-    }
-}
-
-/// Python 이 이름을 따로 두는 오류 종류.
-fn kind_name(kind: std::io::ErrorKind) -> Option<&'static str> {
-    use std::io::ErrorKind;
-    Some(match kind {
-        ErrorKind::NotFound => "FileNotFoundError",
-        ErrorKind::PermissionDenied => "PermissionError",
-        ErrorKind::AlreadyExists => "FileExistsError",
-        ErrorKind::IsADirectory => "IsADirectoryError",
-        ErrorKind::NotADirectory => "NotADirectoryError",
-        ErrorKind::Interrupted => "InterruptedError",
-        ErrorKind::WouldBlock => "BlockingIOError",
-        ErrorKind::BrokenPipe => "BrokenPipeError",
-        ErrorKind::ConnectionReset => "ConnectionResetError",
-        ErrorKind::ConnectionAborted => "ConnectionAbortedError",
-        ErrorKind::ConnectionRefused => "ConnectionRefusedError",
-        ErrorKind::TimedOut => "TimeoutError",
-        _ => return None,
-    })
-}
-
-/// std 가 종류를 주지 않는데 Python 이 이름을 두는 errno. ESRCH·ECHILD 는 Unix 공통 번호, ESHUTDOWN·EALREADY·EINPROGRESS 는
-/// Linux 번호다(다른 Unix 는 번호가 달라 `OSError`).
-fn unix_errno_name(numbering: ErrorNumbering, raw: Option<i32>) -> &'static str {
-    match (raw, numbering) {
-        (Some(3), _) => "ProcessLookupError",
-        (Some(10), _) => "ChildProcessError",
-        (Some(108), ErrorNumbering::Linux) => "BrokenPipeError",
-        (Some(114 | 115), ErrorNumbering::Linux) => "BlockingIOError",
-        _ => "OSError",
-    }
-}
-
-/// Python 3.12(Windows)의 `OSError(None, 글, None, Win32 번호)` 이름.
-fn win32_error_name(code: i32) -> &'static str {
-    match code {
-        2 | 3 | 15 | 18 | 53 | 67 | 161 | 206 => "FileNotFoundError",
-        5 | 16 | 19..=36 | 65 | 82 | 83 | 108 | 132 | 158 | 167 | 10013 => "PermissionError",
-        80 | 183 => "FileExistsError",
-        89 | 164 | 215 | 10035..=10037 => "BlockingIOError",
-        109 | 232 | 10058 => "BrokenPipeError",
-        128 | 129 => "ChildProcessError",
-        267 => "NotADirectoryError",
-        10004 => "InterruptedError",
-        10053 => "ConnectionAbortedError",
-        10054 => "ConnectionResetError",
-        10060 => "TimeoutError",
-        10061 => "ConnectionRefusedError",
-        _ => "OSError",
-    }
-}
-
-/// `[Errno N] 설명`(OS 번호가 있을 때) 또는 `설명` — std 표시 글에서 ` (os error N)` 을 뗀다.
-/// Windows 의 OS 번호는 Win32 오류 번호라 Python 처럼 `[WinError N] 설명` 이고, 설명은 `win32_message` 규칙으로 끝을 정리한다.
+/// OS 오류 글 — Rust 표준 꼴 `<설명> (os error N)`(번호 없는 오류는 설명만). Windows 의 설명은 시스템 언어 글이다.
 pub(crate) fn os_error_text(error: &std::io::Error) -> String {
-    let text = error.to_string();
-    let description = text.split(" (os error").next().unwrap_or(&text);
-    match (error.raw_os_error(), Os::CURRENT) {
-        (Some(number), Os::Windows) => format!("[WinError {number}] {}", win32_message(description)),
-        (Some(number), Os::Other) => format!("[Errno {number}] {description}"),
-        (None, _) => description.to_string(),
-    }
+    error.to_string()
 }
 
-/// Windows 시스템 글(FormatMessageW)의 끝 정리 — CPython `PyErr_SetExcFromWindowsErr` 처럼 끝에서 공백 이하 글자(U+0020 이하)와
-/// 마침표를 뗀다.
-fn win32_message(description: &str) -> &str {
-    description.trim_end_matches(|c: char| c <= ' ' || c == '.')
-}
-
-/// 잠금·해제 실패 글. Windows 는 Python 판의 LockFileEx·UnlockFileEx 글, 그 밖은 fcntl 꼴(경로 없음).
+/// 잠금·해제 실패 글. Windows 는 LockFileEx·UnlockFileEx 글, 그 밖은 fcntl 꼴(경로 없음).
 fn lock_failure_text(os: Os, release: bool, error: &std::io::Error) -> String {
     match os {
         Os::Windows => {
             let (step, call) = if release { ("해제", "UnlockFileEx") } else { ("획득", "LockFileEx") };
             match error.raw_os_error() {
-                Some(code) => format!("Windows 배타 파일락 {step} 실패 — {call} WinError {code}"),
+                Some(code) => format!("Windows 배타 파일락 {step} 실패 — {call} (os error {code})"),
                 None => format!("Windows 배타 파일락 {step} 실패 — {call} {error}"),
             }
         }
@@ -268,10 +168,9 @@ fn lock_failure_text(os: Os, release: bool, error: &std::io::Error) -> String {
     }
 }
 
-/// Python `_atomic_replace_failure` 의 `str(exc)`.
+/// Windows 원자 교체 실패 글.
 fn replace_failure_text(src: &str, dst: &str, code: i32) -> String {
-    let mut text =
-        format!("[WinError {code}] 원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) WinError {code}: {src} → {dst}");
+    let mut text = format!("원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) (os error {code}): {src} → {dst}");
     if code == ERROR_INVALID_PARAMETER {
         text.push_str(UNSUPPORTED_RENAME_TAIL);
     }
@@ -1041,7 +940,7 @@ mod tests {
         let _restore = RestoreModes(vec![locked.clone()]);
         chmod(&locked, 0o600);
         let error = force_rmtree_at(&parent, std::ffi::OsStr::new("attempt"), &locked.join("attempt")).unwrap_err();
-        assert_eq!(error.type_name(), "PermissionError", "{error}");
+        assert_eq!(error.type_name(), "OS 오류", "{error}");
         chmod(&locked, 0o700);
         assert!(locked.join("attempt").is_dir(), "stat 실패 뒤 지우기를 하지 않는다");
     }
@@ -1128,30 +1027,28 @@ mod tests {
         }
     }
 
-    /// Windows 시스템 글의 끝 정리는 CPython 규칙(끝의 U+0020 이하 글자와 마침표를 뗌)이다. 언어에 기대지 않게 꼴만 본다.
+    /// OS 오류 글은 Rust 표준 꼴 `<설명> (os error N): '<경로>'` 이고 종류는 `OS 오류` 다. UTF-8 해석 실패는 `UTF-8 오류`,
+    /// 원자 교체 실패 글에는 Win32 번호가 `(os error N)` 꼴로 든다.
     #[test]
-    fn win32_message_drops_trailing_dots_and_blanks_like_python() {
-        assert_eq!(win32_message("Access is denied.\r\n"), "Access is denied");
-        assert_eq!(win32_message("파일이 이미 있으므로 만들 수 없습니다."), "파일이 이미 있으므로 만들 수 없습니다");
-        assert_eq!(win32_message("끝. . \t\u{1}"), "끝");
-        assert_eq!(win32_message("가운데. 마침표는 둔다"), "가운데. 마침표는 둔다");
-        assert_eq!(win32_message("...\n"), "");
-        assert_eq!(win32_message("끝 공백 아님\u{a0}"), "끝 공백 아님\u{a0}", "U+00A0 은 U+0020 보다 커서 둔다");
-    }
-
-    /// Windows 의 실제 시스템 글(번호 2, 3, 5, 183) — `[WinError N] ` 뒤 글은 std 글에서 끝 정리만 한 것이고 마침표·공백으로 끝나지 않는다.
-    #[cfg(windows)]
-    #[test]
-    fn windows_error_text_ends_like_python() {
-        for code in [2, 3, 5, 183] {
-            let error = std::io::Error::from_raw_os_error(code);
-            let text = os_error_text(&error);
-            let std_text = error.to_string();
-            let description = std_text.split(" (os error").next().unwrap();
-            assert_eq!(text, format!("[WinError {code}] {}", win32_message(description)));
-            let last = text.chars().last().unwrap();
-            assert!(last != '.' && last > ' ', "{code}: {text:?}");
-        }
+    fn os_error_text_is_the_standard_form_and_kinds_are_classes() {
+        let d = TempDir::new();
+        let missing = d.path().join("missing.txt");
+        let error = read_text(&missing).unwrap_err();
+        assert_eq!(error.type_name(), OS_ERROR_KIND);
+        let shown = error.to_string();
+        assert!(shown.ends_with(&format!(" (os error 2): {}", py_repr_str(&crate::paths::display(&missing)))), "{shown}");
+        assert!(!shown.contains("[Errno") && !shown.contains("WinError"), "{shown}");
+        let engine = EngineError::from(error);
+        assert_eq!((engine.kind.as_str(), engine.detail.as_str()), (OS_ERROR_KIND, shown.as_str()));
+        let raw = std::io::Error::from_raw_os_error(2);
+        assert_eq!(os_error_text(&raw), raw.to_string());
+        assert_eq!(os_error_text(&std::io::Error::other("글만")), "글만");
+        assert_eq!(FsError::Decode("x".into()).type_name(), "UTF-8 오류");
+        let replace = FsError::Replace { src: "a".into(), dst: "b".into(), code: 87 };
+        assert_eq!(replace.type_name(), OS_ERROR_KIND);
+        let text = replace.to_string();
+        assert!(text.starts_with("원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) (os error 87): a → b (POSIX"), "{text}");
+        assert!(!text.contains("WinError") && !text.contains("os.replace"), "{text}");
     }
 
     #[test]
@@ -1193,10 +1090,10 @@ mod tests {
         let result = (is_dir(&locked.join("inner")), is_file(&locked.join("inner")));
         set_mode(&locked, 0o755);
         for error in [result.0.unwrap_err(), result.1.unwrap_err()] {
-            assert_eq!(error.type_name(), "PermissionError");
+            assert_eq!(error.type_name(), "OS 오류");
             assert_eq!(
                 error.to_string(),
-                format!("[Errno 13] Permission denied: {}", py_repr_str(&shown(&locked.join("inner"))))
+                format!("Permission denied (os error 13): {}", py_repr_str(&shown(&locked.join("inner"))))
             );
         }
     }
@@ -1269,11 +1166,11 @@ mod tests {
         assert!(!ran, "잠금을 못 잡으면 몸통이 돌지 않는다");
         #[cfg(target_os = "linux")]
         {
-            assert_eq!(error.kind, "IsADirectoryError");
-            assert_eq!(error.detail, format!("[Errno 21] Is a directory: {}", quoted(&lock)));
+            assert_eq!(error.kind, "OS 오류");
+            assert_eq!(error.detail, format!("Is a directory (os error 21): {}", quoted(&lock)));
         }
         #[cfg(windows)]
-        assert_eq!(error.kind, "PermissionError");
+        assert_eq!(error.kind, "OS 오류");
     }
 
     #[test]
@@ -1318,46 +1215,14 @@ mod tests {
         let error = |n| std::io::Error::from_raw_os_error(n);
         assert_eq!(
             lock_failure_text(Os::Windows, false, &error(33)),
-            "Windows 배타 파일락 획득 실패 — LockFileEx WinError 33"
+            "Windows 배타 파일락 획득 실패 — LockFileEx (os error 33)"
         );
         assert_eq!(
             lock_failure_text(Os::Windows, true, &error(158)),
-            "Windows 배타 파일락 해제 실패 — UnlockFileEx WinError 158"
+            "Windows 배타 파일락 해제 실패 — UnlockFileEx (os error 158)"
         );
         #[cfg(target_os = "linux")]
-        assert_eq!(lock_failure_text(Os::Other, false, &error(37)), "[Errno 37] No locks available");
-    }
-
-    #[test]
-    fn windows_sharing_and_lock_violations_are_permission_errors() {
-        use std::io::ErrorKind;
-        use ErrorNumbering::{Linux, Windows};
-        // 기대 이름은 Python 3.12 실측(번호 전 범위는 conf_parity 의 os_error_* 자료가 본다).
-        assert_eq!(io_type_name_for(Windows, ErrorKind::Other, Some(32)), "PermissionError");
-        assert_eq!(io_type_name_for(Windows, ErrorKind::Other, Some(33)), "PermissionError");
-        assert_eq!(io_type_name_for(Windows, ErrorKind::PermissionDenied, Some(5)), "PermissionError");
-        assert_eq!(io_type_name_for(Windows, ErrorKind::NotFound, Some(2)), "FileNotFoundError");
-        assert_eq!(io_type_name_for(Linux, ErrorKind::BrokenPipe, Some(32)), "BrokenPipeError");
-    }
-
-    #[test]
-    fn other_unix_errno_names_follow_error_kinds() {
-        use std::io::ErrorKind;
-        use ErrorNumbering::{Linux, OtherUnix};
-        // macOS 의 EAGAIN 35·ECONNRESET 54·ETIMEDOUT 60 은 std 가 종류를 준다. Python 3.12 는 각 하위 클래스다.
-        assert_eq!(io_type_name_for(OtherUnix, ErrorKind::WouldBlock, Some(35)), "BlockingIOError");
-        assert_eq!(io_type_name_for(OtherUnix, ErrorKind::ConnectionReset, Some(54)), "ConnectionResetError");
-        assert_eq!(io_type_name_for(OtherUnix, ErrorKind::TimedOut, Some(60)), "TimeoutError");
-        // 종류가 없는 ESRCH·ECHILD 는 Unix 공통 번호다.
-        assert_eq!(io_type_name_for(OtherUnix, ErrorKind::Other, Some(3)), "ProcessLookupError");
-        assert_eq!(io_type_name_for(OtherUnix, ErrorKind::Other, Some(10)), "ChildProcessError");
-        // ESHUTDOWN 108·EALREADY 114·EINPROGRESS 115 는 Linux 번호라 다른 Unix 에서는 이름을 바꾸지 않는다.
-        for errno in [108, 114, 115] {
-            assert_eq!(io_type_name_for(OtherUnix, ErrorKind::Other, Some(errno)), "OSError", "{errno}");
-        }
-        assert_eq!(io_type_name_for(Linux, ErrorKind::Other, Some(108)), "BrokenPipeError");
-        assert_eq!(io_type_name_for(Linux, ErrorKind::Other, Some(114)), "BlockingIOError");
-        assert_eq!(io_type_name_for(Linux, ErrorKind::Other, Some(115)), "BlockingIOError");
+        assert_eq!(lock_failure_text(Os::Other, false, &error(37)), "No locks available (os error 37)");
     }
 
     #[test]
@@ -1445,15 +1310,15 @@ mod tests {
         assert_eq!(short.calls, 1, "write 는 한 번만 부른다");
         assert!(matches!(error, FsError::ShortWrite { written: 3, expected: 4, .. }), "{error:?}");
         assert_eq!(error.to_string(), format!("덧붙이기가 일부만 쓰였습니다: {} (3/4 바이트)", shown(Path::new("/x/log.txt"))));
-        assert_eq!(error.type_name(), "OSError");
+        assert_eq!(error.type_name(), "OS 오류");
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn append_write_failure_propagates() {
         let error = append_atomic(Path::new("/dev/full"), "x\n").unwrap_err();
-        assert_eq!(error.to_string(), "[Errno 28] No space left on device");
-        assert_eq!(error.type_name(), "OSError");
+        assert_eq!(error.to_string(), "No space left on device (os error 28)");
+        assert_eq!(error.type_name(), "OS 오류");
     }
 
     #[test]
@@ -1461,9 +1326,9 @@ mod tests {
         let d = TempDir::new();
         let p = d.path().join("nodir/x.md");
         let error = append_atomic(&p, "x").unwrap_err();
-        assert_eq!(error.type_name(), "FileNotFoundError");
+        assert_eq!(error.type_name(), "OS 오류");
         #[cfg(target_os = "linux")]
-        assert_eq!(error.to_string(), format!("[Errno 2] No such file or directory: {}", quoted(&p)));
+        assert_eq!(error.to_string(), format!("No such file or directory (os error 2): {}", quoted(&p)));
         assert!(!d.path().join("nodir").exists());
     }
 
@@ -1517,16 +1382,16 @@ mod tests {
         assert!(dst.is_dir());
         #[cfg(target_os = "linux")]
         {
-            assert_eq!(error.type_name(), "IsADirectoryError");
-            assert_eq!(error.to_string(), format!("[Errno 21] Is a directory: {} -> {}", quoted(&src), quoted(&dst)));
+            assert_eq!(error.type_name(), "OS 오류");
+            assert_eq!(error.to_string(), format!("Is a directory (os error 21): {} -> {}", quoted(&src), quoted(&dst)));
         }
         #[cfg(windows)]
         {
-            assert_eq!(error.type_name(), "AtomicReplaceError");
+            assert_eq!(error.type_name(), "OS 오류");
             assert_eq!(
                 error.to_string(),
                 format!(
-                    "[WinError 5] 원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) WinError 5: {} → {}",
+                    "원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) (os error 5): {} → {}",
                     shown(&src),
                     shown(&dst)
                 )
@@ -1540,11 +1405,11 @@ mod tests {
         let (src, dst) = (d.path().join("absent.tmp"), d.path().join("absent.json"));
         std::fs::write(&dst, "OLD").unwrap();
         let error = atomic_replace(&src, &dst).unwrap_err();
-        assert_eq!(error.type_name(), "FileNotFoundError");
+        assert_eq!(error.type_name(), "OS 오류");
         #[cfg(target_os = "linux")]
         assert_eq!(
             error.to_string(),
-            format!("[Errno 2] No such file or directory: {} -> {}", quoted(&src), quoted(&dst))
+            format!("No such file or directory (os error 2): {} -> {}", quoted(&src), quoted(&dst))
         );
         assert_eq!(std::fs::read_to_string(&dst).unwrap(), "OLD");
     }
@@ -1554,16 +1419,16 @@ mod tests {
         let busy = FsError::Replace { src: r"C:\w\a.json.tmp".into(), dst: r"C:\w\a.json".into(), code: 32 };
         assert_eq!(
             busy.to_string(),
-            r"[WinError 32] 원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) WinError 32: C:\w\a.json.tmp → C:\w\a.json"
+            r"원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) (os error 32): C:\w\a.json.tmp → C:\w\a.json"
         );
-        assert_eq!(busy.type_name(), "AtomicReplaceError");
+        assert_eq!(busy.type_name(), "OS 오류");
         let unsupported = FsError::Replace { src: r"C:\a.tmp".into(), dst: r"C:\a".into(), code: 87 };
         assert_eq!(
             unsupported.to_string(),
-            "[WinError 87] 원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) WinError 87: C:\\a.tmp → C:\\a (POSIX 의미 rename 미지원 환경 — Windows 10 1709 미만 또는 그 의미를 모르는 파일시스템). `os.replace` 로 내려앉지 않는다: 그 수단은 열린 리더가 있으면 WinError 5 로 막혀 락-free 읽기 보장을 내지 못한다"
+            "원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) (os error 87): C:\\a.tmp → C:\\a (POSIX 의미 rename 미지원 환경 — Windows 10 1709 미만 또는 그 의미를 모르는 파일시스템). 덮어쓰는 이름 바꾸기로 내려앉지 않는다: 그 수단은 열린 리더가 있으면 os error 5 로 막혀 락-free 읽기 보장을 내지 못한다"
         );
         let engine = EngineError::from(unsupported);
-        assert_eq!(engine.kind, "AtomicReplaceError");
+        assert_eq!(engine.kind, "OS 오류");
     }
 
     #[test]
@@ -1602,12 +1467,12 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "[WinError 32] 원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) WinError 32: {} → {}",
+                "원자 교체 실패 — SetFileInformationByHandle(FileRenameInfoEx) (os error 32): {} → {}",
                 shown(&src),
                 shown(&dst)
             )
         );
-        assert_eq!(error.type_name(), "AtomicReplaceError");
+        assert_eq!(error.type_name(), "OS 오류");
         drop(reader);
         assert_eq!(std::fs::read_to_string(&dst).unwrap(), "OLD");
     }
@@ -1719,7 +1584,7 @@ mod tests {
     }
 
     /// T-1163 — `write_atomic` 은 임시 자리(`<이름>.tmp`)의 링크(홈 밖 파일, 끊긴 링크, 홈 밖 폴더)를 따라가지 않는다. 결과는 OS 오류
-    /// (`[Errno 40]`)이고 홈 밖은 그대로, 기록 파일은 옛 내용, 임시 자리는 여전히 링크다. `write_json_atomic` 도 같은 길이다.
+    /// (`(os error 40)`)이고 홈 밖은 그대로, 기록 파일은 옛 내용, 임시 자리는 여전히 링크다. `write_json_atomic` 도 같은 길이다.
     #[cfg(unix)]
     #[test]
     fn write_atomic_refuses_links_at_the_temp_place() {
@@ -1730,9 +1595,9 @@ mod tests {
         for (case, target) in places.targets() {
             place_link(&target, &temp);
             let error = write_atomic(&record, b"NEW").unwrap_err();
-            assert!(error.to_string().starts_with("[Errno 40] "), "{case}: {error}");
+            assert!(error.to_string().starts_with("Too many levels of symbolic links (os error 40): "), "{case}: {error}");
             let json = write_json_atomic(&record, &pm_pycompat::pyjson::JValue::Int(1)).unwrap_err();
-            assert!(json.to_string().starts_with("[Errno 40] "), "{case}: {json}");
+            assert!(json.to_string().starts_with("Too many levels of symbolic links (os error 40): "), "{case}: {json}");
             places.assert_outside_untouched(case);
             assert_eq!(std::fs::read_to_string(&record).unwrap(), "OLD", "{case}");
             assert!(temp.symlink_metadata().unwrap().file_type().is_symlink(), "{case}");
@@ -1755,13 +1620,13 @@ mod tests {
                 Ok(())
             });
             let Err(PmError::Engine(error)) = blocking else { panic!("{case}: 엔진 오류가 아니다: {blocking:?}") };
-            assert!(error.detail.starts_with("[Errno 40] "), "{case}: {error:?}");
+            assert!(error.detail.starts_with("Too many levels of symbolic links (os error 40): "), "{case}: {error:?}");
             let interruptible = exclusive_file_lock_interruptible(&lock, DEFAULT_LOCK_MODE, std::time::Duration::from_millis(1), &|| false, || {
                 ran.set(true);
                 Ok(())
             });
             let Err(PmError::Engine(error)) = interruptible else { panic!("{case}: 엔진 오류가 아니다: {interruptible:?}") };
-            assert!(error.detail.starts_with("[Errno 40] "), "{case}: {error:?}");
+            assert!(error.detail.starts_with("Too many levels of symbolic links (os error 40): "), "{case}: {error:?}");
             assert!(!ran.get(), "{case}: 몸통이 돌았다");
             places.assert_outside_untouched(case);
             assert!(lock.symlink_metadata().unwrap().file_type().is_symlink(), "{case}");
@@ -1778,9 +1643,9 @@ mod tests {
         for (case, target) in places.targets() {
             place_link(&target, &log);
             let error = append_atomic(&log, "덧붙임\n").unwrap_err();
-            assert!(error.to_string().starts_with("[Errno 40] "), "{case}: {error}");
+            assert!(error.to_string().starts_with("Too many levels of symbolic links (os error 40): "), "{case}: {error}");
             let error = append_atomic_mode(&log, "덧붙임\n", DEFAULT_LOCK_MODE).unwrap_err();
-            assert!(error.to_string().starts_with("[Errno 40] "), "{case}: {error}");
+            assert!(error.to_string().starts_with("Too many levels of symbolic links (os error 40): "), "{case}: {error}");
             places.assert_outside_untouched(case);
             assert!(log.symlink_metadata().unwrap().file_type().is_symlink(), "{case}");
             remove_link(&log);
@@ -1811,17 +1676,17 @@ mod tests {
                 link(at.as_path());
             }
             let written = write_atomic(&record, b"NEW").unwrap_err();
-            assert!(written.to_string().starts_with("[WinError 681] "), "{case}: {written}");
+            assert!(written.to_string().contains(" (os error 681)"), "{case}: {written}");
             let ran = std::cell::Cell::new(false);
             let locked = exclusive_file_lock(&lock, DEFAULT_LOCK_MODE, || {
                 ran.set(true);
                 Ok(())
             });
             let Err(PmError::Engine(error)) = locked else { panic!("{case}: 엔진 오류가 아니다: {locked:?}") };
-            assert!(error.detail.starts_with("[WinError 681] "), "{case}: {error:?}");
+            assert!(error.detail.contains(" (os error 681)"), "{case}: {error:?}");
             assert!(!ran.get(), "{case}: 몸통이 돌았다");
             let appended = append_atomic(&log, "x").unwrap_err();
-            assert!(appended.to_string().starts_with("[WinError 681] "), "{case}: {appended}");
+            assert!(appended.to_string().contains(" (os error 681)"), "{case}: {appended}");
             places.assert_outside_untouched(case);
             assert_eq!(std::fs::read_to_string(&record).unwrap(), "OLD", "{case}");
             for at in [&temp, &lock, &log] {
@@ -1878,9 +1743,9 @@ mod tests {
         std::fs::write(p.join("inside"), "x").unwrap();
         let error = write_atomic(&p, b"NEW").unwrap_err();
         #[cfg(target_os = "linux")]
-        assert_eq!(error.type_name(), "IsADirectoryError");
+        assert_eq!(error.type_name(), "OS 오류");
         #[cfg(windows)]
-        assert_eq!(error.type_name(), "AtomicReplaceError");
+        assert_eq!(error.type_name(), "OS 오류");
         assert!(!d.path().join("adir.tmp").exists(), "실패 뒤 임시 파일이 남지 않는다");
         assert_eq!(std::fs::read_to_string(p.join("inside")).unwrap(), "x");
     }
@@ -1899,8 +1764,8 @@ mod tests {
         let temp_exists = temp.exists();
         let content = std::fs::read_to_string(&p).unwrap();
         set_mode(&dir, 0o755);
-        assert_eq!(error.type_name(), "PermissionError");
-        assert_eq!(error.to_string(), format!("[Errno 13] Permission denied: {}", quoted(&temp)));
+        assert_eq!(error.type_name(), "OS 오류");
+        assert_eq!(error.to_string(), format!("Permission denied (os error 13): {}", quoted(&temp)));
         assert_eq!(content, "OLD");
         assert!(!temp_exists);
     }
@@ -1935,13 +1800,13 @@ mod tests {
         let content = std::fs::read_to_string(&p).unwrap();
         set_mode(&dir, 0o755);
         assert!(matches!(error, FsError::TempLeft { .. }), "{error:?}");
-        assert_eq!(error.type_name(), "PermissionError");
-        assert_eq!(error.to_string(), format!("[Errno 13] Permission denied: {} -> {}", quoted(&temp), quoted(&p)));
+        assert_eq!(error.type_name(), "OS 오류");
+        assert_eq!(error.to_string(), format!("Permission denied (os error 13): {} -> {}", quoted(&temp), quoted(&p)));
         let engine = EngineError::from(error);
         assert_eq!(
             engine.causes,
             [format!(
-                "임시 파일을 지우지 못했습니다: {} (PermissionError: [Errno 13] Permission denied: {})",
+                "임시 파일을 지우지 못했습니다: {} (OS 오류: Permission denied (os error 13): {})",
                 shown(&temp),
                 quoted(&temp)
             )]
@@ -1957,9 +1822,9 @@ mod tests {
         let p = d.path().join("missing");
         force_unlink(&p, true).unwrap();
         let error = force_unlink(&p, false).unwrap_err();
-        assert_eq!(error.type_name(), "FileNotFoundError");
+        assert_eq!(error.type_name(), "OS 오류");
         #[cfg(target_os = "linux")]
-        assert_eq!(error.to_string(), format!("[Errno 2] No such file or directory: {}", quoted(&p)));
+        assert_eq!(error.to_string(), format!("No such file or directory (os error 2): {}", quoted(&p)));
     }
 
     #[test]
@@ -2004,12 +1869,12 @@ mod tests {
         let elapsed = start.elapsed();
         assert!(elapsed >= FORCE_DELETE_RETRY_WAIT * (FORCE_DELETE_RETRIES - 1), "{elapsed:?}");
         assert!(matches!(error, FsError::Cleanup { attempts: 3, .. }), "{error:?}");
-        assert_eq!(error.type_name(), "OSError");
+        assert_eq!(error.type_name(), "OS 오류");
         #[cfg(target_os = "linux")]
         assert_eq!(
             error.to_string(),
             format!(
-                "파일 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (IsADirectoryError: [Errno 21] Is a directory: {})",
+                "파일 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (OS 오류: Is a directory (os error 21): {})",
                 shown(&p),
                 quoted(&p)
             )
@@ -2065,7 +1930,7 @@ mod tests {
         assert!(p.exists(), "지우지 못한 파일은 남는다");
         let engine = EngineError::from(error);
         for target in [&inner, &p] {
-            let line = format!("PermissionError: [Errno 13] Permission denied: {}", quoted(target));
+            let line = format!("OS 오류: Permission denied (os error 13): {}", quoted(target));
             assert!(engine.causes.contains(&line), "{line} / {:?}", engine.causes);
         }
         assert_eq!(engine.causes.len(), 2, "마지막 시도의 권한 풀기 실패만 싣는다: {:?}", engine.causes);
@@ -2099,7 +1964,7 @@ mod tests {
         assert_eq!(read_text(&p).unwrap(), "한글\n");
         std::fs::write(&p, b"ok \xff\xfe tail\n").unwrap();
         let error = read_text(&p).unwrap_err();
-        assert_eq!(error.type_name(), "UnicodeDecodeError");
+        assert_eq!(error.type_name(), "UTF-8 오류");
         assert_eq!(error.to_string(), "'utf-8' codec can't decode byte 0xff in position 3: invalid start byte");
     }
 
@@ -2146,9 +2011,9 @@ mod tests {
         let d = TempDir::new();
         let p = d.path().join("missing.md");
         for error in [read_text(&p).unwrap_err(), read_bytes(&p).unwrap_err(), read_text_lossy(&p).unwrap_err()] {
-            assert_eq!(error.type_name(), "FileNotFoundError");
+            assert_eq!(error.type_name(), "OS 오류");
             #[cfg(target_os = "linux")]
-            assert_eq!(error.to_string(), format!("[Errno 2] No such file or directory: {}", quoted(&p)));
+            assert_eq!(error.to_string(), format!("No such file or directory (os error 2): {}", quoted(&p)));
         }
     }
 
@@ -2166,7 +2031,7 @@ mod tests {
         std::fs::create_dir(&blocked).unwrap();
         std::fs::write(blocked.join("keep"), "k").unwrap();
         let error = write_json_atomic(&blocked, &record).unwrap_err();
-        assert!(matches!(error.type_name(), "IsADirectoryError" | "PermissionError" | "AtomicReplaceError" | "OSError"), "{}", error.type_name());
+        assert_eq!(error.type_name(), OS_ERROR_KIND);
         let mut names: Vec<String> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         assert_eq!(names, ["regression-x.json", "regression.json"]);
@@ -2196,8 +2061,8 @@ pub fn local_conf_write_lock<T>(conf_path: &Path, body: impl FnOnce() -> Result<
 /// `Cleanup` 글의 대상 이름(트리, 파일).
 const CLEANUP_TREE_WORD: &str = "디렉토리";
 const CLEANUP_FILE_WORD: &str = "파일";
-/// 링크 뿌리를 지우지 않을 때의 글(Python `shutil.rmtree` 의 `OSError`).
-const SYMLINK_ROOT_TEXT: &str = "Cannot call rmtree on a symbolic link";
+/// 링크 뿌리를 지우지 않을 때의 글.
+const SYMLINK_ROOT_TEXT: &str = "심볼릭 링크는 트리로 지우지 않는다";
 
 /// `force_rmtree(path)` — 트리를 지우거나 `FORCE_DELETE_RETRIES` 회 시도 뒤 `Cleanup { tree: true }` 다. 없음은 성공이다.
 ///
@@ -2596,14 +2461,14 @@ mod tree_tests {
         std::fs::write(&not_a_tree, "x").unwrap();
         let error = force_rmtree(&not_a_tree).unwrap_err();
         assert!(matches!(error, FsError::Cleanup { tree: true, attempts: 3, .. }), "{error:?}");
-        assert_eq!(error.type_name(), "OSError");
+        assert_eq!(error.type_name(), "OS 오류");
         assert!(error.to_string().contains(&shown(&not_a_tree)), "{error}");
         assert!(not_a_tree.exists());
         #[cfg(target_os = "linux")]
         assert_eq!(
             error.to_string(),
             format!(
-                "디렉토리 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (NotADirectoryError: [Errno 20] Not a directory: {})",
+                "디렉토리 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (OS 오류: Not a directory (os error 20): {})",
                 shown(&not_a_tree),
                 py_repr_str(&shown(&not_a_tree))
             )
@@ -2627,7 +2492,7 @@ mod tree_tests {
         assert!(waited >= FORCE_DELETE_RETRY_WAIT * 2, "시도 사이 두 번 기다린다: {waited:?}");
         assert_eq!(
             error.to_string(),
-            format!("디렉토리 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (PermissionError: 다른 프로세스가 파일을 사용 중)", shown(&target))
+            format!("디렉토리 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (OS 오류: 다른 프로세스가 파일을 사용 중)", shown(&target))
         );
         assert!(target.is_dir());
     }
@@ -2645,8 +2510,8 @@ mod tree_tests {
         set_mode(&d.path().join("closed"), 0o700);
         let error = result.unwrap_err();
         assert!(matches!(error, FsError::Io { .. }), "{error:?}");
-        assert_eq!(error.type_name(), "PermissionError");
-        assert_eq!(error.to_string(), format!("[Errno 13] Permission denied: {}", py_repr_str(&shown(&tree))));
+        assert_eq!(error.type_name(), "OS 오류");
+        assert_eq!(error.to_string(), format!("Permission denied (os error 13): {}", py_repr_str(&shown(&tree))));
         assert!(tree.is_dir());
     }
 
@@ -2662,7 +2527,7 @@ mod tree_tests {
         let error = force_rmtree(&link).unwrap_err();
         assert_eq!(
             error.to_string(),
-            format!("디렉토리 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (OSError: Cannot call rmtree on a symbolic link)", shown(&link))
+            format!("디렉토리 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (OS 오류: 심볼릭 링크는 트리로 지우지 않는다)", shown(&link))
         );
         assert!(link.symlink_metadata().is_ok() && outside.join("keep").exists());
         let tree = d.path().join("tree");
@@ -2699,7 +2564,7 @@ mod tree_tests {
         let error = force_rmtree(&root).unwrap_err();
         assert_eq!(
             error.to_string(),
-            format!("디렉토리 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (OSError: Cannot call rmtree on a symbolic link)", shown(&root))
+            format!("디렉토리 정리 실패 — 3회 시도 후에도 남아 있습니다: {} (OS 오류: 심볼릭 링크는 트리로 지우지 않는다)", shown(&root))
         );
         assert!(outside.join("keep.txt").exists());
         std::fs::remove_dir(&root).unwrap();
@@ -2726,7 +2591,7 @@ mod tree_tests {
             },
             other => panic!("Cleanup 이 아니다: {other:?}"),
         }
-        assert!(error.to_string().contains("(PermissionError: [WinError 32] "), "{error}");
+        assert!(error.to_string().contains("(OS 오류: ") && error.to_string().contains(" (os error 32)"), "{error}");
         drop(held);
         force_rmtree(&tree).unwrap();
         assert!(!tree.exists());
@@ -2749,17 +2614,17 @@ mod tree_tests {
             junction(at, &outside);
         }
         let written = write_atomic(&record, b"NEW").unwrap_err();
-        assert!(written.to_string().starts_with("[WinError 681] "), "{written}");
+        assert!(written.to_string().contains(" (os error 681)"), "{written}");
         let ran = std::cell::Cell::new(false);
         let locked = exclusive_file_lock(&lock, DEFAULT_LOCK_MODE, || {
             ran.set(true);
             Ok(())
         });
         let Err(PmError::Engine(error)) = locked else { panic!("엔진 오류가 아니다: {locked:?}") };
-        assert!(error.detail.starts_with("[WinError 681] "), "{error:?}");
+        assert!(error.detail.contains(" (os error 681)"), "{error:?}");
         assert!(!ran.get(), "몸통이 돌았다");
         let appended = append_atomic(&log, "x").unwrap_err();
-        assert!(appended.to_string().starts_with("[WinError 681] "), "{appended}");
+        assert!(appended.to_string().contains(" (os error 681)"), "{appended}");
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
         assert_eq!(std::fs::read_to_string(&record).unwrap(), "OLD");
         for at in [&temp, &lock, &log] {
@@ -2849,9 +2714,9 @@ enum AclRunError {
 impl From<AclRunError> for EngineError {
     fn from(error: AclRunError) -> Self {
         match error {
-            AclRunError::Os(error) => EngineError::new(io_type_name(&error), os_error_text(&error)),
+            AclRunError::Os(error) => EngineError::new(OS_ERROR_KIND, os_error_text(&error)),
             AclRunError::Timeout(argv) => EngineError::new(
-                "TimeoutExpired",
+                "시간 초과",
                 format!("Command '{}' timed out after {} seconds", pm_pycompat::pyfmt::py_repr_str_list(&argv), ACL_COMMAND_TIMEOUT.as_secs()),
             ),
         }
@@ -2965,7 +2830,7 @@ pub fn current_owner_principal(env: &crate::env::Env) -> Result<String, EngineEr
                 break;
             }
         }
-        user = found.ok_or_else(|| EngineError::new("OSError", "No username set in the environment"))?;
+        user = found.ok_or_else(|| EngineError::new("OS 오류", "No username set in the environment"))?;
     }
     let domain = value("USERDOMAIN")?;
     Ok(if domain.is_empty() || user.is_empty() { user } else { format!("{domain}\\{user}") })
@@ -3066,7 +2931,7 @@ fn restrict_acl(path: &Path, runner: &dyn AclRunner, grant: &str) -> Result<Resu
         )))),
         Err(AclRunError::Os(error)) => Ok(Err(AccessRestrictionError(format!(
             "접근 제한 실패 — icacls 실행 불가: {shown} ({}: {})",
-            io_type_name(&error),
+            OS_ERROR_KIND,
             os_error_text(&error)
         )))),
         Err(timeout) => Err(timeout.into()),
@@ -3147,7 +3012,7 @@ mod acl_tests {
         }
         let missing = d.path().join("none");
         let error = restrict_posix(&missing).unwrap_err();
-        assert!(error.to_string().starts_with(&format!("접근 제한 대상 확인 실패: {} (FileNotFoundError: ", crate::paths::display(&missing))), "{error}");
+        assert!(error.to_string().starts_with(&format!("접근 제한 대상 확인 실패: {} (OS 오류: ", crate::paths::display(&missing))), "{error}");
         assert_eq!(EngineError::from(error).kind, "AccessRestrictionError");
     }
 
@@ -3193,12 +3058,12 @@ mod acl_tests {
         let error = restrict_with(&target, &acl).unwrap().unwrap_err();
         assert_eq!(error.to_string(), format!("접근 제한 실패 — icacls rc=1332 (주체=*{PROBE_SID}): {shown}\n계정 이름과 보안 ID 간에 매핑이..."));
         let missing_tool = FakeAcl { icacls: Err(|| AclRunError::Os(std::io::Error::from_raw_os_error(2))), ..FakeAcl::new() };
-        assert!(restrict_with(&target, &missing_tool).unwrap().unwrap_err().to_string().starts_with(&format!("접근 제한 실패 — icacls 실행 불가: {shown} (FileNotFoundError: ")));
+        assert!(restrict_with(&target, &missing_tool).unwrap().unwrap_err().to_string().starts_with(&format!("접근 제한 실패 — icacls 실행 불가: {shown} (OS 오류: ")));
         let slow = FakeAcl { icacls: Err(|| AclRunError::Timeout(vec!["icacls".into(), "x".into()])), ..FakeAcl::new() };
         let error = restrict_with(&target, &slow).unwrap_err();
-        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("TimeoutExpired", "Command '['icacls', 'x']' timed out after 20 seconds"));
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("시간 초과", "Command '['icacls', 'x']' timed out after 20 seconds"));
         let slow_whoami = FakeAcl { whoami: Err(|| AclRunError::Timeout(vec!["whoami".into()])), ..FakeAcl::new() };
-        assert_eq!(restrict_with(&target, &slow_whoami).unwrap_err().kind, "TimeoutExpired");
+        assert_eq!(restrict_with(&target, &slow_whoami).unwrap_err().kind, "시간 초과");
         assert_eq!(restrict_acl(&target, &FakeAcl::new(), "").unwrap().unwrap_err().to_string(), format!("접근 제한 실패 — 현재 계정(SID·이름)을 확인하지 못했습니다: {shown}"));
     }
 

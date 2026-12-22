@@ -267,7 +267,7 @@ fn old_shapes_after_the_bridge_end_in_warnings_or_engine_errors() {
     write(&home.path("CLAUDE.md"), format!("{claude}\n검토할 줄\n").as_bytes());
     let review = home.pm(&["additional-reviewer", "--review-ticket", "T-0001"]);
     assert_eq!(review.code, 1, "{}\n{}", review.out, review.err);
-    assert!(review.err.contains("[엔진 오류] ValueError: 리뷰 라운드 기록에 옛 형식이 남아 있다: ") && review.err.contains("폐지 칸 `acked_through`"), "{}", review.err);
+    assert!(review.err.contains("[엔진 오류] 값 오류: 리뷰 라운드 기록에 옛 형식이 남아 있다: ") && review.err.contains("폐지 칸 `acked_through`"), "{}", review.err);
 }
 
 /// T26: 구표기 키(`delegate_enabled`)가 든 local.conf — `pm board list --mine` 은 멈추지 않고, lint 는 모르는 키 줄을 내고, 현황 JSON 은

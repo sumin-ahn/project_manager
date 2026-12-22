@@ -81,7 +81,7 @@ pub struct TouchesValueError {
 }
 
 impl TouchesValueError {
-    pub const TYPE_NAME: &'static str = "ValueError";
+    pub const TYPE_NAME: &'static str = "값 오류";
 }
 
 impl std::fmt::Display for TouchesValueError {
@@ -366,7 +366,7 @@ pub fn close_tree_ambiguous(branch: &str, count: usize, trees: &str) -> String {
 /// `_INTEGRATION_TIP_UNDECLARED.format(ticket=)`.
 pub fn integration_tip_undeclared(ticket: &str) -> String {
     format!(
-        "{ticket} 묶음 기록이 통합 브랜치(base_branch)를 선언하지 않았다 — 완료 기록의 측정 폭·사설 참조 판정·남은 변경 인구가 그 기준을 입력으로 받는다. `board.py cluster show <묶음>` 으로 묶음 기록을 확인하고 `base_branch` 를 채운 뒤 다시 실행하라."
+        "{ticket} 묶음 기록이 통합 브랜치(base_branch)를 선언하지 않았다 — 완료 기록의 측정 폭·사설 참조 판정·남은 변경 인구가 그 기준을 입력으로 받는다. `pm board cluster show <묶음>` 으로 묶음 기록을 확인하고 `base_branch` 를 채운 뒤 다시 실행하라."
     )
 }
 
@@ -494,8 +494,8 @@ mod tests {
         assert_eq!(touches("touches: 5").unwrap_err().to_string(), "touches 값이 글이나 글 목록이 아니다: int");
         assert_eq!(touches("touches: {a: 1}").unwrap_err().to_string(), "touches 값이 글이나 글 목록이 아니다: dict");
         assert_eq!(touches("touches: [a, 3]").unwrap_err().to_string(), "touches 목록에 글이 아닌 값이 있다: int");
-        assert_eq!(touches("touches: [a, null]").unwrap_err().to_string(), "touches 목록에 글이 아닌 값이 있다: NoneType");
-        assert_eq!(TouchesValueError::TYPE_NAME, "ValueError");
+        assert_eq!(touches("touches: [a, null]").unwrap_err().to_string(), "touches 목록에 글이 아닌 값이 있다: null");
+        assert_eq!(TouchesValueError::TYPE_NAME, "값 오류");
         // 지금 엔진이 쓰는 꼴(글 목록, 키 없음, null)은 Python 과 같다.
         assert_eq!(touches("touches: [a, ' b ', '', c]").unwrap(), ["a", "b", "c"]);
         assert!(touches("x: 1").unwrap().is_empty());

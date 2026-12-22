@@ -16,8 +16,6 @@ use pm_infra::process::InterruptGuard;
 use pm_infra::stores::local_config;
 use std::path::{Path, PathBuf};
 
-const OS_ERROR_TYPE: &str = "OSError";
-
 /// `pm delegate <하위 명령>` 실행.
 pub(crate) fn run_delegate_sub(ctx: &Ctx, command: &DelegateSub) -> Result<Exit, PmError> {
     match command {
@@ -52,7 +50,7 @@ pub(crate) fn print_error(out: &Out, error: &PmError) {
 /// Ctrl+C 처리기를 한 번 걸고 `body` 를 돌린다. 깃발이 섰으면 어느 갈래로 끝나든(오류면 그 글을 쓰고) 130 — 종료 코드를 정하는
 /// 한 자리다.
 pub(crate) fn interruptible(ctx: &Ctx, body: impl FnOnce(&InterruptGuard) -> Result<Exit, PmError>) -> Result<Exit, PmError> {
-    let guard = InterruptGuard::install().map_err(|error| EngineError::new(OS_ERROR_TYPE, error.to_string()))?;
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new(pm_infra::fs::OS_ERROR_KIND, error.to_string()))?;
     let result = body(&guard);
     if !guard.interrupted() {
         return result;

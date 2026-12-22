@@ -134,7 +134,7 @@ pub fn lease_owned_by_task(home: &Home, slot: &str, task: &str) -> Result<bool, 
 pub fn slots_for_task_strict(home: &Home, name: &str) -> Result<Vec<Lease>, PmError> {
     let leases = slots_for_task(home, name)?;
     let task = py_repr_str(name);
-    let value_error = |detail: String| PmError::Engine(EngineError::new("ValueError", detail));
+    let value_error = |detail: String| PmError::Engine(EngineError::new("값 오류", detail));
     for lease in &leases {
         let slot = py_repr_str(&lease.slot);
         match normalize_slot(home, &lease.slot) {
@@ -502,9 +502,9 @@ mod tests {
         std::fs::create_dir_all(&home.local_dir).unwrap();
         std::os::unix::fs::symlink(leases_file(&home), leases_file(&home)).unwrap();
         let error = engine(list_leases(&home).unwrap_err());
-        assert_eq!(error.kind, "OSError");
-        assert!(error.detail.starts_with("[Errno 40] Too many levels of symbolic links: ") || error.detail.starts_with("[Errno 62] "), "{}", error.detail);
-        assert_eq!(engine(list_tasks(&home).unwrap_err()).kind, "OSError");
+        assert_eq!(error.kind, "OS 오류");
+        assert!(error.detail.starts_with("Too many levels of symbolic links (os error 40): ") || error.detail.contains(" (os error 62): "), "{}", error.detail);
+        assert_eq!(engine(list_tasks(&home).unwrap_err()).kind, "OS 오류");
     }
 
     /// 다른 동작 8: 쓰기가 교체에서 실패하면 원본(여기서는 비지 않은 폴더)이 그대로이고 임시 파일이 남지 않는다.
@@ -515,7 +515,7 @@ mod tests {
         std::fs::create_dir_all(place.join("inside")).unwrap();
         let error = write_records_raw(&home, &[("leases".to_string(), JValue::Arr(Vec::new()))]).unwrap_err();
         #[cfg(unix)]
-        assert_eq!(error.kind, "IsADirectoryError");
+        assert_eq!(error.kind, "OS 오류");
         #[cfg(windows)]
         assert!(!error.kind.is_empty());
         assert!(place.join("inside").is_dir(), "원본 폴더 그대로");
@@ -604,7 +604,7 @@ mod tests {
         for (slot, repo) in [("../escape", "A"), ("/tmp/A_1", "A"), ("work/A_1", "B")] {
             seed(&home, &format!(r#"{{"leases": [{}], "tasks": [{{"name": "job", "prefix": null, "started": "t"}}]}}"#, lease_row(slot, repo)));
             let error = engine(slots_for_task_strict(&home, "job").unwrap_err());
-            assert_eq!(error.kind, "ValueError", "{slot}");
+            assert_eq!(error.kind, "값 오류", "{slot}");
             assert!(error.detail.starts_with("task 'job' 보유 슬롯"), "{slot}: {}", error.detail);
         }
         seed(&home, &format!(r#"{{"leases": [{}, {}]}}"#, lease_row("work/A_1", "A"), lease_row(".", "A")));

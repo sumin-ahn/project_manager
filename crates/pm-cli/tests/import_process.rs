@@ -802,7 +802,7 @@ fn into_keeps_readers_and_home_values() {
         full.extend(argv.iter());
         let run = lab.pm_with(lab.root(), lab.root(), &full, &path, &[]);
         assert_eq!(run.code, 0, "{case}: {}", run.err);
-        assert!(run.out.contains("  engine.manifest: 이 홈에 깔린 opencode, codex 의 판 절을 남깁니다(이번에 다시 깔지 않음 · 다음 pm-update 가 어댑터를 갱신)."), "{case}: {}", run.out);
+        assert!(run.out.contains("  engine.manifest: 이 홈에 깔린 opencode, codex 의 판 절을 남깁니다(이번에 다시 깔지 않음 · 다음 pm update 가 어댑터를 갱신)."), "{case}: {}", run.out);
         assert_eq!(read(&all, MANIFEST), manifest, "{case}");
     }
     let run = lab.import(&["--into", &shown(&all), "--harness", "all"]);
@@ -892,14 +892,14 @@ fn mid_run_failures_stop_before_the_records() {
     let path = std::env::join_paths([fake_git_dir.clone(), lab.fake_bin.clone()]).unwrap();
     let run = lab.pm_with(lab.root(), lab.root(), &["import", "--new", &shown(&target), "--harness", "claude"], &path, &[]);
     assert_eq!(run.code, 1, "{}", run.err);
-    assert!(run.err.contains("오류: git init 비0 종료(128) — import 미완(git repo 없이는 board.py init 의 pre-push 훅이 동작하지 않습니다)."), "{}", run.err);
+    assert!(run.err.contains("오류: git init 비0 종료(128) — import 미완(git repo 없이는 pm board init 의 pre-push 훅이 동작하지 않습니다)."), "{}", run.err);
     assert_eq!(snapshot(&target), Vec::<(String, Vec<u8>)>::new(), "git init 실패 뒤 복사했다");
 
     let home = lab.repo("initfail");
     write(&home, ".project_manager/areas.md", "# Area Registry\n\n| repo | prefix | owner | area_owner | git | base |\n|---|---|---|---|---|---|\n| initfail | | | | x | main |\n| initfail | | | | y | main |\n");
     let run = lab.import(&["--into", &shown(&home), "--harness", "claude"]);
     assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
-    assert!(run.err.trim_end().ends_with("오류: board.py init 비0 종료(1) — import 미완(local.conf·pm_state 확인 필요)."), "{}", run.err);
+    assert!(run.err.trim_end().ends_with("오류: pm board init 비0 종료(1) — import 미완(local.conf·pm_state 확인 필요)."), "{}", run.err);
     assert!(home.join("CLAUDE.md").is_file(), "board init 은 복사 뒤다");
     assert!(!rel(&home, RECEIPT).exists());
 

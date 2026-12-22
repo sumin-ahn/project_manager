@@ -134,12 +134,7 @@ fn dependency_ids(fm: &Value) -> Result<Vec<String>, PmError> {
         Value::Seq(items) => items.iter().map(py_str).collect(),
         Value::Map(entries) => entries.iter().map(|(key, _)| py_str(key)).collect(),
         other => {
-            let name = match other {
-                Value::Date { .. } => "datetime.date",
-                Value::DateTime(_) => "datetime.datetime",
-                other => other.type_name(),
-            };
-            return Err(EngineError::new("TypeError", format!("'{name}' object is not iterable")).into());
+            return Err(EngineError::new("형식 오류", format!("목록이 아니다 ({})", other.type_name())).into());
         }
     })
 }
@@ -147,7 +142,7 @@ fn dependency_ids(fm: &Value) -> Result<Vec<String>, PmError> {
 /// `cmd_claim`.
 pub(crate) fn cmd_claim(ctx: &Ctx, args: &ClaimArgs) -> Result<Exit, PmError> {
     let Some(identity) = execution_actor(ctx, args.repo.as_deref(), args.slot, args.task.as_deref())? else {
-        return Err(PmError::Reject(task_required("claim", &format!("board.py claim {}", args.id))));
+        return Err(PmError::Reject(task_required("claim", &format!("pm board claim {}", args.id))));
     };
     let task = identity.task.clone().expect("실행 정체성은 task 를 가진다");
     let assignee = identity_tag(&ctx.home, ctx.env, ctx.git, Some(&task), args.user.as_deref())?
@@ -285,7 +280,7 @@ fn complete_check(ctx: &Ctx, args: &CompleteArgs, body: &str, spec_text: &str) -
     }
     if !(args.tests_pass || args.allow_untested) {
         problems.push(
-            "verification not confirmed — close the ticket through ticket_finish.py --cluster (its verify step passes --tests-pass), or pass --allow-untested for a verification-irrelevant ticket"
+            "verification not confirmed — close the ticket through pm finish --cluster (its verify step passes --tests-pass), or pass --allow-untested for a verification-irrelevant ticket"
                 .to_string(),
         );
     }
@@ -316,7 +311,7 @@ fn binding_problem(ctx: &Ctx, args: &CompleteArgs, fm: &Value) -> Result<Option<
     let owner = cluster_id_for_name(binding);
     let shown = record.get("status").map(py_str).unwrap_or_else(|| "None".to_string());
     Ok(Some(format!(
-        "묶음 멤버의 완료는 종결 파이프라인 안에서만 한다 — {owner} 묶음 기록이 종결 중(closing)이 아니다(현재 {shown}). `ticket_finish.py --cluster {owner}` 로 닫아라"
+        "묶음 멤버의 완료는 종결 파이프라인 안에서만 한다 — {owner} 묶음 기록이 종결 중(closing)이 아니다(현재 {shown}). `pm finish --cluster {owner}` 로 닫아라"
     )))
 }
 
@@ -395,7 +390,7 @@ pub(crate) fn cmd_unclaim(ctx: &Ctx, args: &UnclaimArgs) -> Result<Exit, PmError
     let reason = py_strip(args.reason.as_deref().unwrap_or("")).to_string();
     let takeover_task = if takeover { actor_session_override(ctx, args.task.as_deref())? } else { None };
     if takeover && takeover_task.is_none() {
-        let command = format!("board.py unclaim {id} --takeover --reason <사유>");
+        let command = format!("pm board unclaim {id} --takeover --reason <사유>");
         return Ok(reject_line(ctx, &task_required(&format!("unclaim {id} --takeover"), &command)));
     }
     if takeover && reason.is_empty() {

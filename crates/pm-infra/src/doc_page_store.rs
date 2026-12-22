@@ -51,24 +51,9 @@ pub struct Page {
     pub repo: Owner,
 }
 
-/// Python 이 참인 비매핑 머리말에 `.get` 을 부를 때의 `AttributeError` 형 이름(`tp_name`).
-pub fn python_type_name(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "NoneType",
-        Value::Bool(_) => "bool",
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::Str(_) => "str",
-        Value::Date { .. } => "datetime.date",
-        Value::DateTime(_) => "datetime.datetime",
-        Value::Seq(_) => "list",
-        Value::Map(_) => "dict",
-    }
-}
-
-/// `'<형>' object has no attribute '<이름>'` 의 `AttributeError`.
-pub fn attribute_error(value: &Value, attribute: &str) -> EngineError {
-    EngineError::new("AttributeError", format!("'{}' object has no attribute '{attribute}'", python_type_name(value)))
+/// `<무엇>이 <기대>가 아니다 (<형>)` 꼴의 `형식 오류`.
+pub fn shape_error(what: &str, value: &Value) -> EngineError {
+    EngineError::new("형식 오류", format!("{what} ({})", value.type_name()))
 }
 
 /// 머리말 읽기 실패의 엔진 오류(Python 예외 이름과 글).
@@ -90,7 +75,7 @@ fn falsy_to_empty(value: Option<&Value>) -> Value {
 pub fn parse_page(path: &Path) -> Result<Page, EngineError> {
     let (fm, _) = load_ticket(path).map_err(load_error)?;
     if !matches!(fm, Value::Map(_)) {
-        return Err(attribute_error(&fm, "get"));
+        return Err(shape_error("머리말이 매핑이 아니다", &fm));
     }
     let covers = match fm.get("covers") {
         Some(Value::Str(text)) => vec![text.clone()],
@@ -152,7 +137,7 @@ fn collect_candidates(directory: &Path, relative: &[String], out: &mut Vec<(Vec<
             // UTF-8 이 아닌 폴더 이름은 페이지 파일 이름과 같이 엔진 오류다(마디는 정렬과 요약 줄에 쓴다).
             let name = entry.file_name().into_string().map_err(|raw| {
                 EngineError::new(
-                    "UnicodeDecodeError",
+                    "UTF-8 오류",
                     format!("폴더 이름이 UTF-8 이 아닙니다: {}", display(&directory.join(raw.to_string_lossy().as_ref()))),
                 )
             })?;
@@ -467,7 +452,7 @@ mod tests {
         std::fs::write(kit.domain().join("cp949.md"), [0xc7, 0xd1, 0xb1, 0xdb]).unwrap();
         page_file(&kit.domain(), "ok.md", "title: 정상\ntype: concept");
         let error = enumeration_error_path(&kit, "cp949.md");
-        assert!(format!("{error:?}").contains("UnicodeDecodeError") || error.detail.contains("decode"), "{error:?}");
+        assert!(format!("{error:?}").contains("UTF-8 오류") || error.detail.contains("decode"), "{error:?}");
         assert!(!kit.stderr().contains("frontmatter 없는 파일"));
     }
 
@@ -536,7 +521,7 @@ mod tests {
         let result = load(&kit);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         let error = result.unwrap_err();
-        assert!(error.kind == "PermissionError" || error.detail.contains("locked"), "{error:?}");
+        assert!(error.kind == "OS 오류" || error.detail.contains("locked"), "{error:?}");
     }
 
     /// 심볼릭 링크 폴더는 따라가지 않는다(Python `rglob` 과 같음). 링크 파일 `.md` 는 페이지 후보다.
@@ -561,7 +546,7 @@ mod tests {
         let folder = kit.domain().join(std::ffi::OsStr::from_bytes(b"area\xff"));
         page_file(&folder, "inner.md", "title: 안\ntype: concept");
         let error = load(&kit).unwrap_err();
-        assert_eq!(error.kind, "UnicodeDecodeError", "{error:?}");
+        assert_eq!(error.kind, "UTF-8 오류", "{error:?}");
         assert!(error.detail.contains("폴더 이름이 UTF-8 이 아닙니다"), "{error:?}");
     }
 
@@ -625,7 +610,7 @@ mod tests {
         let domain = kit.domain();
         std::fs::create_dir_all(&domain).unwrap();
         std::fs::write(domain.join(DOMAIN_TEMPLATE_FILE), b"\xff").unwrap();
-        assert_eq!(current_truth_guide_block(&domain).unwrap_err().kind, "UnicodeDecodeError");
+        assert_eq!(current_truth_guide_block(&domain).unwrap_err().kind, "UTF-8 오류");
         std::fs::remove_file(domain.join(DOMAIN_TEMPLATE_FILE)).unwrap();
         std::fs::create_dir_all(domain.join(DOMAIN_TEMPLATE_FILE)).unwrap();
         assert!(current_truth_guide_block(&domain).is_err());

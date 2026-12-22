@@ -402,7 +402,7 @@ mod tests {
             let result = read(&root).0;
             std::fs::set_permissions(receipt_path(&root), std::fs::Permissions::from_mode(0o644)).unwrap();
             assert!(denied, "권한이 읽기를 막지 않는 환경이다(root 등)");
-            assert!(result.unwrap_err().to_string().contains("[Errno 13] Permission denied: 'install.json'"));
+            assert!(result.unwrap_err().to_string().contains("Permission denied (os error 13): 'install.json'"));
         }
     }
 
@@ -513,7 +513,7 @@ mod tests {
         std::fs::set_permissions(&pm_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(blocked, "권한이 쓰기를 막지 않는 환경이다(root 등)");
         let PmError::Engine(error) = result.unwrap_err() else { panic!() };
-        assert_eq!(error.kind, "PermissionError");
+        assert_eq!(error.kind, "OS 오류");
         assert_eq!(std::fs::read(receipt_path(&root)).unwrap(), b"{\"harnesses\": [\"codex\"]}");
         assert!(!names.iter().any(|name| name.ends_with(".tmp")), "{names:?}");
     }

@@ -113,7 +113,7 @@ fn record_without_command_runs_and_writes_nothing() {
         code(&run, 1);
         assert_eq!(
             run.err,
-            "live-test: 릴리즈 라이브 시험 명령을 정하지 않았다(local.conf `qa.live.cmd`). 실행·기록하지 않는다. 정하는 명령: `pm-config apply --set \"qa.live.cmd=<명령>\"`.\n"
+            "live-test: 릴리즈 라이브 시험 명령을 정하지 않았다(local.conf `qa.live.cmd`). 실행·기록하지 않는다. 정하는 명령: `pm config apply --set \"qa.live.cmd=<명령>\"`.\n"
         );
         assert!(v.record("live-test.json").is_none());
     }
@@ -211,7 +211,7 @@ fn check_absent_record_blocks() {
     let v = live_home("lt-absent", Fake::Pass);
     let check = check_at(&v, "abcdef0", &v.slot);
     code(&check, 1);
-    assert_eq!(check.err, "live-test: 기록 없음 — `board.py live-test record` 필요 (릴리즈 차단).\n");
+    assert_eq!(check.err, "live-test: 기록 없음 — `pm board live-test record` 필요 (릴리즈 차단).\n");
 }
 
 #[test]
@@ -341,7 +341,7 @@ fn gitless_leased_slot_never_records_the_home_head() {
     std::fs::remove_dir_all(v.slot.join(".git")).unwrap();
     for run in [record_at(&v, &v.slot), check_at(&v, &v.head(&v.home.root), &v.slot)] {
         code(&run, 1);
-        assert!(run.err.contains("[엔진 오류] RuntimeError: "), "{run:?}");
+        assert!(run.err.contains("[엔진 오류] 실행 오류: "), "{run:?}");
         assert!(!run.out.contains("green") && !run.out.contains("pass"), "{run:?}");
     }
     assert!(v.record("live-test.json").is_none());
@@ -1036,7 +1036,7 @@ fn core_anchor_on_gitless_slot_is_an_engine_error() {
     }
     let run = record_at(&v, &release);
     code(&run, 1);
-    assert!(run.err.starts_with("[엔진 오류] RuntimeError: 슬롯 'work/app_1' 의 폴더 "), "{run:?}");
+    assert!(run.err.starts_with("[엔진 오류] 실행 오류: 슬롯 'work/app_1' 의 폴더 "), "{run:?}");
     assert!(run.err.contains("에 `.git` 이 없다"), "{run:?}");
     assert!(!run.out.contains("live-test: pass") && !run.err.contains("live-test: fail"), "{run:?}");
     let record = live_record(&v);
@@ -1075,7 +1075,7 @@ fn record_broken_engine_root_fails_loud_no_write() {
     v.home.git(&v.slot, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
     let run = record_at(&v, &v.slot);
     code(&run, 1);
-    assert!(run.err.starts_with("live-test: fail — 보호훅 engine-root sidecar 무효"), "{run:?}");
+    assert!(run.err.starts_with("live-test: fail — 보호 훅 폴더(core.hooksPath)의 뿌리에 PM 홈 표지(.project_manager/install.json)가 없다"), "{run:?}");
     assert!(v.record("live-test.json").is_none());
 }
 
@@ -1125,7 +1125,7 @@ fn check_broken_engine_root_fails_loud() {
     v.home.git(&v.slot, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
     let check = check_at(&v, "abcdef0", &v.slot);
     code(&check, 1);
-    assert!(check.err.starts_with("live-test: fail — 보호훅 engine-root sidecar 무효"), "{check:?}");
+    assert!(check.err.starts_with("live-test: fail — 보호 훅 폴더(core.hooksPath)의 뿌리에 PM 홈 표지(.project_manager/install.json)가 없다"), "{check:?}");
 }
 
 #[test]

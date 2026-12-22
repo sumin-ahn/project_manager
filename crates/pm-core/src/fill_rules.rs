@@ -29,7 +29,7 @@ type: playbook-local
 
 # PM Playbook — 프로젝트 누적 학습·도메인 사례
 
-> [[pm_playbook]] (엔진 · `pm_update` 가 자동 갱신하는 **순수 방법론**)의 **프로젝트별 칸**.
+> [[pm_playbook]] (엔진 · `pm update` 가 자동 갱신하는 **순수 방법론**)의 **프로젝트별 칸**.
 > 이 파일은 **인스턴스 소유** — 프레임워크 갱신이 안 건드린다(manifest 밖·tracked).
 > 이 프로젝트의 **누적 묶음 학습·도메인 사례**를 여기 적는다 (방법론 일반론은 [[pm_playbook]]).
 

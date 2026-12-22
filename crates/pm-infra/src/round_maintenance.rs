@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 const SECTION_ADD: &str = "section-add";
 
 /// `_ROUND_PENDING_UNCOLLECTED_QUERY`.
-pub const ROUND_PENDING_UNCOLLECTED_QUERY: &str = "python3 .project_manager/tools/pm_delegate.py ticket copies --uncollected";
+pub const ROUND_PENDING_UNCOLLECTED_QUERY: &str = "pm delegate ticket copies --uncollected";
 
 /// `_active_ticket_path(home, tid, action, role=)` — section-add·tier·design 대상 찾기. (상태, 경로) 또는 거절 종료(없음 2, 상태 밖 1).
 /// open/claimed 는 공통이고, `design` 은 draft 도, `section-add` 는 draft×architect 를 연다. `section-add` 는 묶음 기록이 라운드 수열을
@@ -56,7 +56,7 @@ pub fn active_ticket_path(
     if action == SECTION_ADD {
         if let Some(cluster) = section_add_owning_cluster(home, tid, &path, out)? {
             out.err_line(&format!(
-                "cannot section-add {tid}: 묶음 기록 {cluster} 가 이 티켓의 라운드 수열을 소유한다 — 라운드는 위임 준비가 연다(고정 예산 판정)\n  · python3 .project_manager/tools/pm_delegate.py ticket prepare --ticket {tid} --role {} --cwd <작업공간 절대경로>\n  · 이어 시키는 단계를 같은 순번에 다시 여는 인자는 그 명령의 --help 가 말한다.",
+                "cannot section-add {tid}: 묶음 기록 {cluster} 가 이 티켓의 라운드 수열을 소유한다 — 라운드는 위임 준비가 연다(고정 예산 판정)\n  · pm delegate ticket prepare --ticket {tid} --role {} --cwd <작업공간 절대경로>\n  · 이어 시키는 단계를 같은 순번에 다시 여는 인자는 그 명령의 --help 가 말한다.",
                 role.unwrap_or("None")
             ));
             return Ok(Err(Exit::Rejected));
@@ -70,7 +70,7 @@ pub fn active_ticket_path(
 pub fn section_add_owning_cluster(home: &Home, tid: &str, path: &Path, out: &Out) -> Result<Option<String>, EngineError> {
     let fm = load_ticket_soft(home, path, out).map(|(fm, _)| fm);
     let mapping = fm.filter(|fm| matches!(fm, Value::Map(_)));
-    let cluster = ticket_cluster(tid, mapping.as_ref());
+    let cluster = ticket_cluster(tid, mapping.as_ref())?;
     Ok(load_cluster(home, &cluster, out)?.map(|_| cluster))
 }
 
@@ -117,7 +117,7 @@ fn round_pending_abandon_command(
     let copy_path: PathBuf = components.iter().collect();
     let cwd: PathBuf = components[..components.len() - rel_parts.len()].iter().collect();
     Ok(Some(format!(
-        "python3 .project_manager/tools/pm_delegate.py ticket abandon --copy {} --cwd {} --assume-dead",
+        "pm delegate ticket abandon --copy {} --cwd {} --assume-dead",
         display(&copy_path),
         display(&cwd)
     )))

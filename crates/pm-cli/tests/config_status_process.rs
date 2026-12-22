@@ -35,10 +35,10 @@ fn scope_flags_without_json_are_usage_errors() {
     let home = SlotHome::new("status-usage", Layout::N);
     let run = home.pm(&["config", "status", "--with-remote"]);
     assert_eq!((run.code, run.out.as_str()), (2, ""));
-    assert_eq!(run.err, "[중단] --with-remote 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm-config status --json --with-remote` 로 다시 실행하라.\n");
+    assert_eq!(run.err, "[중단] --with-remote 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm config status --json --with-remote` 로 다시 실행하라.\n");
     let run = home.pm(&["config", "status", "--with-board"]);
     assert_eq!((run.code, run.out.as_str()), (2, ""));
-    assert_eq!(run.err, "[중단] --with-board 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm-config status --json --with-board` 로 다시 실행하라.\n");
+    assert_eq!(run.err, "[중단] --with-board 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm config status --json --with-board` 로 다시 실행하라.\n");
 }
 
 /// `test_a_fresh_home_lists_no_work_folder`(바꿔 옮김: 새 git 홈에 `pm board init` 뒤) — 슬롯 목록이 비고 홈 자신을 행으로 지어내지 않는다.

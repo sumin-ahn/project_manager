@@ -88,11 +88,11 @@ pub enum Expansion {
 fn utf8(value: OsString, what: &str) -> Result<String, EngineError> {
     value
         .into_string()
-        .map_err(|raw| EngineError::new("UnicodeDecodeError", format!("{what} 값이 UTF-8 이 아니다: {raw:?}")))
+        .map_err(|raw| EngineError::new("UTF-8 오류", format!("{what} 값이 UTF-8 이 아니다: {raw:?}")))
 }
 
 fn passwd_failure(error: io::Error) -> EngineError {
-    EngineError::new(crate::fs::io_type_name(&error), format!("passwd 조회 실패: {}", crate::fs::os_error_text(&error)))
+    EngineError::new(crate::fs::OS_ERROR_KIND, format!("passwd 조회 실패: {}", crate::fs::os_error_text(&error)))
 }
 
 // ── pathlib 파싱 ─────────────────────────────────────────────────────────
@@ -444,7 +444,7 @@ mod tests {
         let passwd = table(&[("bob", looped.to_str().unwrap())], None);
         let env = Env::from_pairs([("HOME", "/h")]);
         let error = expanded_user_path_for(Os::Other, &env, &passwd, "~bob").unwrap_err();
-        assert!(matches!(error, UserPathError::Engine(ref e) if e.kind == "OSError"), "{error:?}");
+        assert!(matches!(error, UserPathError::Engine(ref e) if e.kind == "OS 오류"), "{error:?}");
     }
 
     /// `test_foreign_cwd_notation_is_not_a_verdict_input` 바꿔 옮김 — 두 OS 의 대표 입력(전체 28입력은 `hook_channel_parity`).

@@ -50,7 +50,7 @@ pub fn seen_marker_path(home: &Home, session: &str) -> PathBuf {
 }
 
 fn damaged(path: &Path, detail: &str) -> EngineError {
-    EngineError::new("ValueError", format!("원칙 recall 기록 손상 ({}) — {detail}", display(path)))
+    EngineError::new("값 오류", format!("원칙 recall 기록 손상 ({}) — {detail}", display(path)))
 }
 
 /// `load_seen_marker(home, session)` — 이 세션에 이미 주입한 원칙 키. 기록이 없으면 빈 집합.
@@ -114,7 +114,7 @@ mod tests {
         write_registry(&h, "#### b\n- 판단.\n", None);
         std::fs::write(wiki_dir(&h).join(LOCAL_REGISTRY), b"\xff").unwrap();
         let error = load_registry(&h).unwrap_err();
-        assert_eq!(error.kind, "UnicodeDecodeError");
+        assert_eq!(error.kind, "UTF-8 오류");
         assert_eq!(error.causes, [format!("기록 파일: {}", display(&wiki_dir(&h).join(LOCAL_REGISTRY)))]);
         std::fs::write(wiki_dir(&h).join(LOCAL_REGISTRY), "").unwrap();
         std::fs::write(wiki_dir(&h).join(SHIPPED_REGISTRY), b"\xfe\xff").unwrap();
@@ -159,7 +159,7 @@ mod tests {
             let h = home(&d);
             std::fs::create_dir_all(wiki_dir(&h).join(name)).unwrap();
             let error = load_registry(&h).unwrap_err();
-            assert!(["IsADirectoryError", "PermissionError"].contains(&error.kind.as_str()), "{name}: {error:?}");
+            assert!(["OS 오류", "OS 오류"].contains(&error.kind.as_str()), "{name}: {error:?}");
         }
     }
 
@@ -170,7 +170,7 @@ mod tests {
         let h = home(&d);
         std::fs::create_dir_all(wiki_dir(&h)).unwrap();
         std::fs::write(wiki_dir(&h).join(SHIPPED_REGISTRY), b"#### x\n- \xff\n").unwrap();
-        assert_eq!(load_registry(&h).unwrap_err().kind, "UnicodeDecodeError");
+        assert_eq!(load_registry(&h).unwrap_err().kind, "UTF-8 오류");
     }
 
     /// 기록이 없으면 빈 집합. 쓰면 정렬된 한 줄 JSON(ASCII 이스케이프, 끝 줄바꿈 없음)이고 합친다. 빈 키는 쓰지 않는다.
@@ -212,7 +212,7 @@ mod tests {
         let d = TempDir::new();
         let h = home(&d);
         std::fs::create_dir_all(seen_marker_path(&h, "ses-3")).unwrap();
-        assert!(["IsADirectoryError", "PermissionError"].contains(&load_seen_marker(&h, "ses-3").unwrap_err().kind.as_str()));
+        assert!(["OS 오류", "OS 오류"].contains(&load_seen_marker(&h, "ses-3").unwrap_err().kind.as_str()));
     }
 
     /// 지우기 — 있으면 지우고 없으면 그대로, 지우지 못하면 엔진 오류.

@@ -509,7 +509,7 @@ pub fn slot_parent_status(
             let Some(branch_value) = base.get("branch").filter(|value| py_truthy(value)) else { return Ok(None) };
             let JValue::Str(name) = branch_value else {
                 return Err(pm_core::exit::EngineError::new(
-                    "TypeError",
+                    "형식 오류",
                     format!("슬롯 {} 대여 기록의 git.base.branch 가 글이 아니다", py_repr_str(&lease.slot)),
                 )
                 .into());
@@ -1016,9 +1016,9 @@ mod tests {
         let error = parent_ref(&slot_git, "main").unwrap_err();
         assert_eq!(error.type_name(), "BranchParentError");
         assert_eq!(error.to_string(), "`git rev-list --left-right --count origin/main...main` 실패 (rc=128): fatal: bad revision");
-        assert_eq!(local_branch_exists(&slot_git, "odd").unwrap_err().type_name(), "CalledProcessError");
+        assert_eq!(local_branch_exists(&slot_git, "odd").unwrap_err().type_name(), "명령 실패");
         let held = branch_checked_out_elsewhere(&home.home, &slot_git, "main", SLOT).unwrap_err();
-        assert_eq!(held.type_name(), "CalledProcessError");
+        assert_eq!(held.type_name(), "명령 실패");
     }
 
     #[test]
@@ -1101,7 +1101,7 @@ mod tests {
         assert_eq!(slot_parent_status(&slot, None, Some(&lease(None)), &mut shared).unwrap(), None);
         assert_eq!(slot_parent_status(&slot, None, Some(&lease(Some(r#"{"base": {"branch": ""}}"#))), &mut shared).unwrap(), None);
         let odd = lease(Some(r#"{"base": {"branch": 5}}"#));
-        assert_eq!(slot_parent_status(&slot, None, Some(&odd), &mut shared).unwrap_err().type_name(), "TypeError");
+        assert_eq!(slot_parent_status(&slot, None, Some(&odd), &mut shared).unwrap_err().type_name(), "형식 오류");
         assert_eq!(slot_parent_status(&slot, None, None, &mut shared).unwrap(), None);
     }
 
@@ -1115,10 +1115,10 @@ mod tests {
         let (out, _) = home.out();
         let git = ScriptedGit::new();
         let slot_git = SlotGit::new(&git, &home.env, &home.slot).unwrap();
-        assert_eq!(resolve_parent_ref(&slot_git, "--exec=x").unwrap_err().type_name(), "ValueError");
-        assert_eq!(parent_ref(&slot_git, "-p").unwrap_err().type_name(), "ValueError");
+        assert_eq!(resolve_parent_ref(&slot_git, "--exec=x").unwrap_err().type_name(), "값 오류");
+        assert_eq!(parent_ref(&slot_git, "-p").unwrap_err().type_name(), "값 오류");
         let ctx = home.ctx(&git, &out);
-        assert_eq!(resolve_base_commit(&ctx, SLOT, "--output=x").unwrap_err().type_name(), "ValueError");
+        assert_eq!(resolve_base_commit(&ctx, SLOT, "--output=x").unwrap_err().type_name(), "값 오류");
         assert!(git.calls.borrow().is_empty());
     }
 }

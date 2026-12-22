@@ -208,7 +208,7 @@ mod tests {
             "\n## 위임 모델 안내 (local.conf `delegate.<role>[.hard].model` 단일 진실):\n  (설치된 하네스 없음 — 안내할 대상이 없다. 하네스를 설치한 뒤 다시 보라.)\n  (`delegate.model_alias` 선언 없음 — 같은 기반 모델의 다른 표기를 묶을 때만 선언한다. 목록을 위해 만들 필요는 없다.)\n"
         );
         // 엔진 오류는 낮추지 않고 올린다.
-        let engine = || Err(ListingError::Engine(EngineError::new("KeyboardInterrupt", "x")));
+        let engine = || Err(ListingError::Engine(EngineError::new("중단", "x")));
         let (stdout, stderr) = (Recorder::default(), Recorder::default());
         let out = Out::new(Sink { writer: Box::new(stdout), terminal: false, encoding: Encoding::Utf8 }, Sink { writer: Box::new(stderr), terminal: false, encoding: Encoding::Utf8 });
         let mut lister = |_: &ModelSource, _: &Path| engine();
@@ -224,6 +224,6 @@ mod tests {
         std::fs::write(&ctx.home.local_conf, "delegate.model_alias.high=opus, claude-opus-5\n").unwrap();
         assert_eq!(guidance_conf(&ctx).unwrap(), [("delegate.model_alias.high".to_string(), "opus, claude-opus-5".to_string())]);
         std::fs::write(&ctx.home.local_conf, b"user=\xff\n").unwrap();
-        assert!(matches!(guidance_conf(&ctx), Err(PmError::Engine(error)) if error.kind == "UnicodeDecodeError"));
+        assert!(matches!(guidance_conf(&ctx), Err(PmError::Engine(error)) if error.kind == "UTF-8 오류"));
     }
 }

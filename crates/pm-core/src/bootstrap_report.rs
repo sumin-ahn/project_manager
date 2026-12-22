@@ -245,7 +245,7 @@ fn lint_clean_re() -> &'static Regex {
 }
 
 fn unreadable_lint() -> EngineError {
-    EngineError::new("RuntimeError", "board lint 출력을 읽지 못했다")
+    EngineError::new("실행 오류", "board lint 출력을 읽지 못했다")
 }
 
 /// Python `parse_lint_result` 앞에 해석 확인을 둔다 — 머리·issue 줄·clean 줄 어느 신호도 없으면 엔진 오류(Python 은
@@ -916,7 +916,7 @@ mod tests {
     fn lint_result_and_blocking_warning() {
         assert_eq!(lint_result("✓ no lint issues\n").unwrap(), "clean");
         assert_eq!(lint_result("⚠️  2 lint issue(s) (1 blocking 차단):\n  ✗ [cycle] a\n    [thin] b\n").unwrap(), "2 warnings");
-        assert_eq!(lint_result("board.py: boom\n").unwrap_err().kind, "RuntimeError");
+        assert_eq!(lint_result("board.py: boom\n").unwrap_err().kind, "실행 오류");
         let warning = blocking_lint_warning("⚠️  2 lint issue(s) (1 blocking 차단):\n    [thin] b\n  ✗ [cycle] a\n").unwrap();
         assert_eq!(
             warning,

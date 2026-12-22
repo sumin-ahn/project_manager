@@ -349,8 +349,8 @@ mod tests {
         // 표 판정 거절은 안쪽 결과다(쓰지 않는다).
         let refused = [
             (areas_set_cell(&home, "nope", "base", "x").unwrap(), "AreasRepoNotFound"),
-            (areas_set_cell(&home, "service-a", "colour", "x").unwrap(), "ValueError"),
-            (areas_set_cell(&home, "service-a", "base", "a|b").unwrap(), "ValueError"),
+            (areas_set_cell(&home, "service-a", "colour", "x").unwrap(), "값 오류"),
+            (areas_set_cell(&home, "service-a", "base", "a|b").unwrap(), "값 오류"),
         ];
         for (outcome, name) in refused {
             assert_eq!(outcome.unwrap_err().type_name(), name);
@@ -371,9 +371,9 @@ mod tests {
         let error = areas_set_cell(&home, "a", "base", "x").unwrap_err();
         match error {
             PmError::Engine(error) => {
-                assert_eq!(error.kind, "OSError");
+                assert_eq!(error.kind, "OS 오류");
                 #[cfg(target_os = "linux")]
-                assert!(error.detail.starts_with("[Errno 40] Too many levels of symbolic links: "), "{}", error.detail);
+                assert!(error.detail.starts_with("Too many levels of symbolic links (os error 40): "), "{}", error.detail);
             }
             other => panic!("{other:?}"),
         }

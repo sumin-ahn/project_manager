@@ -299,7 +299,7 @@ fn update_command(
 /// `pm board git-grant` — 표준 입력 전체를 읽어 허용 기록으로 넘긴다(R7-02).
 fn git_grant(ctx: &Ctx, args: &cli::GitGrantArgs) -> Result<Exit, PmError> {
     let mut prompt = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut prompt).map_err(|error| pm_core::exit::EngineError::new("OSError", error.to_string()))?;
+    std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut prompt).map_err(|error| pm_core::exit::EngineError::new("OS 오류", error.to_string()))?;
     pm_infra::guard::git_grant_command(ctx, &args.session, &args.cwd, &prompt)
 }
 

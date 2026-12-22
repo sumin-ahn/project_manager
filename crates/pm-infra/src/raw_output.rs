@@ -69,7 +69,7 @@ impl RawRecordError {
     pub fn type_name(&self) -> &str {
         match self {
             RawRecordError::AlreadyFinished(_) => "RawRecordAlreadyFinished",
-            RawRecordError::Invalid(_) => "ValueError",
+            RawRecordError::Invalid(_) => "값 오류",
             RawRecordError::Json(error, _) => json_error_name(error.kind),
             RawRecordError::Engine(error) => &error.kind,
         }
@@ -101,8 +101,8 @@ impl From<RawRecordError> for EngineError {
 /// JSON 읽기 실패의 Python 예외 이름. 깊이 초과와 짝 없는 대리 코드는 Rust 판만 읽지 못하는 입력이다.
 fn json_error_name(kind: JsonErrorKind) -> &'static str {
     match kind {
-        JsonErrorKind::Invalid => "JSONDecodeError",
-        JsonErrorKind::TooDeep => "RecursionError",
+        JsonErrorKind::Invalid => "JSON 오류",
+        JsonErrorKind::TooDeep => "깊이 초과",
         JsonErrorKind::LoneSurrogate => UNSUPPORTED_JSON_ERROR,
     }
 }
@@ -164,7 +164,7 @@ pub fn raw_storage_paths(repo: &Path, surface: &str, output_dir: Option<&Path>) 
     }
     if !is_dir(&repo.join(".project_manager"))? {
         return Err(EngineError::new(
-            "ValueError",
+            "값 오류",
             format!(
                 "raw 저장 위치를 해소하지 못했습니다 — 대상 저장소에 .project_manager 가 없습니다: {}. 위임 raw 출력과 라운드 기록은 \
                  보존 대상이라 임시 위치로 대체하지 않습니다. PM 홈이나 그 lease 에 등록된 슬롯에서 실행하고, 직전에 'PM 홈 해소 실패' \
@@ -200,7 +200,7 @@ fn with_raw_lock<T>(record_path: &Path, body: impl FnOnce() -> Result<T, RawReco
         Ok(result) => result,
         Err(PmError::Engine(error)) => Err(RawRecordError::Engine(error)),
         // 잠금 함수는 거절을 만들지 않는다(몸통의 실패는 위 `Ok` 안에 있다).
-        Err(PmError::Reject(text)) => Err(RawRecordError::Engine(EngineError::new("RuntimeError", text))),
+        Err(PmError::Reject(text)) => Err(RawRecordError::Engine(EngineError::new("실행 오류", text))),
     }
 }
 
@@ -504,11 +504,11 @@ fn judge_windows(pid: u32, open: WindowsOpen) -> Result<bool, EngineError> {
     match open {
         WindowsOpen::Handle { close_error: None } => Ok(true),
         WindowsOpen::Handle { close_error: Some(code) } => {
-            Err(EngineError::new("OSError", format!("[WinError {code}] 프로세스 핸들을 닫지 못했다 (pid {pid})")))
+            Err(EngineError::new("OS 오류", format!("프로세스 핸들을 닫지 못했다 (pid {pid}, os error {code})")))
         }
         WindowsOpen::Failed(WINDOWS_NO_SUCH_PROCESS) => Ok(false),
         WindowsOpen::Failed(WINDOWS_ACCESS_DENIED) => Ok(true),
-        WindowsOpen::Failed(code) => Err(EngineError::new("OSError", format!("[WinError {code}] OpenProcess 실패 (pid {pid})"))),
+        WindowsOpen::Failed(code) => Err(EngineError::new("OS 오류", format!("OpenProcess 실패 (pid {pid}, os error {code})"))),
     }
 }
 
@@ -520,7 +520,7 @@ fn judge_posix(result: std::io::Result<()>) -> Result<bool, EngineError> {
         Err(error) => match error.raw_os_error() {
             Some(crate::unix_sys::ESRCH) => Ok(false),
             Some(crate::unix_sys::EPERM) => Ok(true),
-            _ => Err(EngineError::new(crate::fs::io_type_name(&error), crate::fs::os_error_text(&error))),
+            _ => Err(EngineError::new(crate::fs::OS_ERROR_KIND, crate::fs::os_error_text(&error))),
         },
     }
 }
@@ -539,7 +539,7 @@ pub fn pid_is_alive(pid: Option<&JValue>) -> Result<bool, EngineError> {
 #[cfg(unix)]
 fn os_pid_is_alive(value: i128) -> Result<bool, EngineError> {
     let pid = libc::pid_t::try_from(value)
-        .map_err(|_| EngineError::new("OverflowError", "signed integer is greater than maximum"))?;
+        .map_err(|_| EngineError::new("범위 초과", "signed integer is greater than maximum"))?;
     judge_posix(crate::unix_sys::kill_probe(pid))
 }
 
@@ -552,7 +552,7 @@ fn os_pid_is_alive(value: i128) -> Result<bool, EngineError> {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
-    let pid = u32::try_from(value).map_err(|_| EngineError::new("OverflowError", "signed integer is greater than maximum"))?;
+    let pid = u32::try_from(value).map_err(|_| EngineError::new("범위 초과", "signed integer is greater than maximum"))?;
     // SAFETY: 값 인자만 넘긴다. 돌려받은 핸들은 아래에서 한 번 닫는다.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     let open = if handle.is_null() {
@@ -731,7 +731,7 @@ mod tests {
         assert_eq!(error.to_string(), format!("raw 출력 기록 항목은 이미 마감됨: {id}"));
         assert_eq!(std::fs::read(&record).unwrap(), before);
         let unknown = finish(&record, "nope", 0, None, &[], T1).unwrap_err();
-        assert_eq!((unknown.type_name(), unknown.to_string()), ("ValueError", "raw 출력 기록에 시작 항목 없음: nope".to_string()));
+        assert_eq!((unknown.type_name(), unknown.to_string()), ("값 오류", "raw 출력 기록에 시작 항목 없음: nope".to_string()));
     }
 
     #[test]
@@ -899,7 +899,7 @@ mod tests {
         let d = TempDir::new();
         let unresolved = d.path().join("adopter-without-pm-home");
         let error = raw_storage_paths(&unresolved, "delegate", None).unwrap_err();
-        assert_eq!(error.kind, "ValueError");
+        assert_eq!(error.kind, "값 오류");
         assert!(error.detail.starts_with(&format!("raw 저장 위치를 해소하지 못했습니다 — 대상 저장소에 .project_manager 가 없습니다: {}. ", display(&unresolved))));
         assert!(error.detail.ends_with("PM 홈이 아닌 저장소를 대상으로 삼는 실행이면 --output-dir <DIR> 로 저장 위치를 명시하세요."));
         let explicit = d.path().join("explicit-output");
@@ -953,7 +953,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o600);
         }
-        assert_eq!(create_exclusive(&dest).map_err(|e| e.type_name()), Err("FileExistsError"));
+        assert_eq!(create_exclusive(&dest).map_err(|e| e.type_name()), Err("OS 오류"));
         // 기본 자리는 소유 PM 홈의 `.local/delegate`.
         std::fs::create_dir_all(d.path().join(".project_manager")).unwrap();
         let default = reserve_raw_output(&home, "claude", None).unwrap();
@@ -1011,7 +1011,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let error = EngineError::from(start_raw_record(&folder, &RawStart { surface: "s", harness: "h", model: "m", role: "r", raw_path: &d.path().join("r"), attempt: "a", extra: &[] }, &at(T0)).unwrap_err());
         // Python 도 같은 갈래다: 폴더 열기는 Unix `IsADirectoryError`, Windows `PermissionError`.
-        assert_eq!(error.kind, if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" });
+        assert_eq!(error.kind, if cfg!(windows) { "OS 오류" } else { "OS 오류" });
         assert_eq!(names(&d.path().join("folder")), ["raw_outputs.json", "raw_outputs.json.lock"]);
         // 교체 단계의 실패(대상이 비지 않은 폴더): 임시 파일은 남지 않는다.
         let target = d.path().join("x.json");
@@ -1044,7 +1044,7 @@ mod tests {
                 finish(&record, "ok", 0, None, &[], T0),
             ] {
                 let error = EngineError::from(result.unwrap_err());
-                assert_eq!((error.kind.as_str(), error.detail), ("ValueError", format!("raw 출력 기록 형식 오류: {shown} records[1]")), "{row}");
+                assert_eq!((error.kind.as_str(), error.detail), ("값 오류", format!("raw 출력 기록 형식 오류: {shown} records[1]")), "{row}");
             }
             assert_eq!(std::fs::read_to_string(&record).unwrap(), body);
         }
@@ -1057,10 +1057,10 @@ mod tests {
         let bad = d.path().join("bad.json");
         let shown = display(&bad);
         let cases = [
-            ("[]", "ValueError", format!("raw 출력 기록 형식 오류: {shown}")),
-            (r#"{"records": {}}"#, "ValueError", format!("raw 출력 기록 형식 오류: {shown}")),
-            ("{", "JSONDecodeError", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)".into()),
-            ("", "JSONDecodeError", "Expecting value: line 1 column 1 (char 0)".into()),
+            ("[]", "값 오류", format!("raw 출력 기록 형식 오류: {shown}")),
+            (r#"{"records": {}}"#, "값 오류", format!("raw 출력 기록 형식 오류: {shown}")),
+            ("{", "JSON 오류", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)".into()),
+            ("", "JSON 오류", "Expecting value: line 1 column 1 (char 0)".into()),
         ];
         for (body, kind, detail) in cases {
             std::fs::write(&bad, body).unwrap();
@@ -1069,7 +1069,7 @@ mod tests {
             assert_eq!(EngineError::from(error).kind, kind);
         }
         std::fs::write(&bad, b"\xff").unwrap();
-        assert_eq!(raw_records(&bad, false, false).unwrap_err().type_name(), "UnicodeDecodeError");
+        assert_eq!(raw_records(&bad, false, false).unwrap_err().type_name(), "UTF-8 오류");
         assert_eq!(raw_records(&d.path().join("none.json"), false, false).unwrap(), Vec::<JValue>::new());
     }
 
@@ -1101,7 +1101,7 @@ mod tests {
         let limit: i128 = if cfg!(windows) { 1 << 32 } else { 1 << 31 };
         for value in [JValue::Int(limit), JValue::Int(1 << 63), JValue::BigInt("99999999999999999999999999999999999999999".into())] {
             let error = pid_is_alive(Some(&value)).unwrap_err();
-            assert_eq!((error.kind.as_str(), error.detail.as_str()), ("OverflowError", "signed integer is greater than maximum"), "{value:?}");
+            assert_eq!((error.kind.as_str(), error.detail.as_str()), ("범위 초과", "signed integer is greater than maximum"), "{value:?}");
         }
     }
 
@@ -1112,14 +1112,14 @@ mod tests {
         assert!(judge_windows(7, WindowsOpen::Failed(5)).unwrap());
         assert!(judge_windows(7, WindowsOpen::Handle { close_error: None }).unwrap());
         let error = judge_windows(7, WindowsOpen::Failed(1450)).unwrap_err();
-        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("OSError", "[WinError 1450] OpenProcess 실패 (pid 7)"));
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("OS 오류", "OpenProcess 실패 (pid 7, os error 1450)"));
         let error = judge_windows(7, WindowsOpen::Handle { close_error: Some(6) }).unwrap_err();
-        assert_eq!(error.detail, "[WinError 6] 프로세스 핸들을 닫지 못했다 (pid 7)");
+        assert_eq!(error.detail, "프로세스 핸들을 닫지 못했다 (pid 7, os error 6)");
         #[cfg(unix)]
         {
             assert!(!judge_posix(Err(std::io::Error::from_raw_os_error(crate::unix_sys::ESRCH))).unwrap());
             assert!(judge_posix(Err(std::io::Error::from_raw_os_error(crate::unix_sys::EPERM))).unwrap());
-            assert_eq!(judge_posix(Err(std::io::Error::from_raw_os_error(libc::EINVAL))).unwrap_err().kind, "OSError");
+            assert_eq!(judge_posix(Err(std::io::Error::from_raw_os_error(libc::EINVAL))).unwrap_err().kind, "OS 오류");
         }
     }
 }

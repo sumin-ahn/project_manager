@@ -20,7 +20,7 @@ const DEV_NULL_DIFF_OPERAND: &str = "/dev/null";
 /// `--no-index` 는 차이가 있으면 rc 1 이다.
 const NO_INDEX_DIFFERENCES_RC: i32 = 1;
 /// git 실패 글의 Python 예외 이름.
-const GIT_FAILURE_KIND: &str = "RuntimeError";
+const GIT_FAILURE_KIND: &str = "실행 오류";
 
 /// `_diff_bases(base)` — 한 폭을 이루는 단계(앞 단계가 비었을 때만 다음 단계). `HEAD` 는 작업 트리 다음 직전 커밋 한 칸이다.
 pub fn diff_bases(base: &str) -> Vec<&str> {
@@ -365,7 +365,7 @@ pub(crate) mod tests {
             assert_eq!(last[last.len() - 2..], ["/dev/null", "ls-files"]);
             let failing = Intercept::new(&real).on(&["ls-files"], |_, _, _| Ok(GitOutput { code: 128, stdout: String::new(), stderr: "untracked query failed\n".into() }));
             let error = extract_diff(&failing, &root, "HEAD", &paths(scope)).unwrap_err();
-            assert_eq!((error.kind.as_str(), error.detail.as_str()), ("RuntimeError", "git ls-files 실패 (rc=128): untracked query failed"));
+            assert_eq!((error.kind.as_str(), error.detail.as_str()), ("실행 오류", "git ls-files 실패 (rc=128): untracked query failed"));
         }
     }
 
@@ -376,7 +376,7 @@ pub(crate) mod tests {
         let root = git_repo(&fixture, "repo");
         let real = RealGit::new(&fixture.env).unwrap();
         let error = extract_diff(&real, &root, "missing-base", &paths(&["."])).unwrap_err();
-        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.kind, "실행 오류");
         assert!(error.detail.starts_with("git diff 실패 (rc=128): fatal: bad revision 'missing-base'"), "{}", error.detail);
         std::fs::write(root.join("seed.py"), "edited\n").unwrap();
         let failing = Intercept::new(&real).on(&["diff", "--name-only"], |_, _, _| Ok(GitOutput { code: 128, stdout: String::new(), stderr: "name query failed".into() }));
@@ -385,7 +385,7 @@ pub(crate) mod tests {
         let empty_names = Intercept::new(&real).on(&["diff", "--name-only"], |_, _, _| Ok(GitOutput { code: 0, stdout: String::new(), stderr: String::new() }));
         assert_eq!(extract_diff(&empty_names, &root, "HEAD", &paths(&["."])).unwrap_err().detail, "git diff 본문과 변경 파일 목록이 일치하지 않습니다");
         let missing = Intercept::new(&real).on(&["diff"], |_, _, _| Err(GitError::Missing));
-        assert_eq!(extract_diff(&missing, &root, "HEAD", &paths(&["."])).unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(extract_diff(&missing, &root, "HEAD", &paths(&["."])).unwrap_err().kind, "OS 오류");
     }
 
     /// 커밋 하나 저장소 — 작업 트리가 비면 `HEAD~1..HEAD`(rc 128)를 견뎌 "변경 없음" 이다. 바뀌지 않은 저장소의 단계 표.

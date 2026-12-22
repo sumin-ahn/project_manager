@@ -84,7 +84,7 @@ fn validate_prebound_task(ctx: &Ctx, task: &str) -> Result<Option<Exit>, PmError
         return Ok(Some(refuse(
             ctx,
             &format!(
-                "task {} 이(가) 아직 없다 — alloc/add 는 기존 task 에 슬롯을 붙일 뿐 정체성을 생성하지 않는다. 먼저 `pm-config task new \
+                "task {} 이(가) 아직 없다 — alloc/add 는 기존 task 에 슬롯을 붙일 뿐 정체성을 생성하지 않는다. 먼저 `pm config task new \
                  {task}`(정체성만) 또는 `{} --task {task}`(생성+진입) 로 task 를 만든 뒤 다시 시도하라.",
                 py_repr_str(task),
                 runtime_skill_entry(ctx.env, "pm-bootstrap")
@@ -162,14 +162,14 @@ fn print_created(ctx: &Ctx, lease: &Lease, readonly: bool, task: Option<&str>) {
         let quoted = py_repr_str(task);
         ctx.out.line(&format!(
             "✓ worktree 슬롯 생성 + task 대여: {slot} (repo={repo} · task={quoted}) → {path}\n  생성 직후 이 슬롯을 task {quoted} 명의로 \
-             leased — 코드 작업은 이 슬롯 cwd 에서. 보드/wiki 는 multi-PM 공유 `.project_manager`.\n  반납: `pm-config release {slot} --task \
+             leased — 코드 작업은 이 슬롯 cwd 에서. 보드/wiki 는 multi-PM 공유 `.project_manager`.\n  반납: `pm config release {slot} --task \
              {task}` (작업완료 시 idle 반납)."
         ));
     } else {
         ctx.out.line(&format!(
             "✓ worktree 슬롯 생성: {slot} (repo={repo}) → {path}\n  코드 작업은 이 슬롯 cwd 에서 — 보드/wiki 는 multi-PM 공유 \
-             `.project_manager`.\n  이 슬롯은 idle 이다. task 가 빌려 쓴다: `pm-config alloc {repo} --task <task>` (task 가 없으면 먼저 \
-             `pm-config task new <task>`)."
+             `.project_manager`.\n  이 슬롯은 idle 이다. task 가 빌려 쓴다: `pm config alloc {repo} --task <task>` (task 가 없으면 먼저 \
+             `pm config task new <task>`)."
         ));
         ctx.out.line(&format!(
             "  세션 시작은 사용자가 `{} --task <task>` 로 한다. 세션이 이 안내를 읽고 스스로 실행하지 않는다.",
@@ -318,7 +318,7 @@ fn removal_refused(ctx: &Ctx, slot: &str, error: SlotOpError) -> Result<Exit, Pm
                 ),
                 _ => format!(
                     "슬롯 {quoted} 의 트리 {} 는 git 이 worktree 로 등록하지 않았다 — 커밋 안 한 변경을 물을 수 없어 엔진이 지우지 않는다. \
-                     사용자가 그 경로를 직접 확인·삭제한 뒤 `pm-config worktree prune-stale` 로 슬롯 대여 기록을 정리하라.",
+                     사용자가 그 경로를 직접 확인·삭제한 뒤 `pm config worktree prune-stale` 로 슬롯 대여 기록을 정리하라.",
                     refused.path.as_deref().map_or_else(|| "None".to_string(), display)
                 ),
             };
@@ -439,7 +439,7 @@ pub(crate) fn alloc(ctx: &Ctx, repo: &str, task: &str, folders_arg: Option<&str>
                 ctx,
                 &format!(
                     "repo {quoted} 에 대여 가능한 idle 슬롯이 없다 — 풀 소진. 새 슬롯은 디스크(코드 전체 사본×슬롯·clone 시간)라 자동 생성하지 \
-                     않는다(물리층=사용자 승인). 사용자에게 repo {quoted} 슬롯 생성 승인을 요청하라. 승인한 사용자만 `pm-config worktree add \
+                     않는다(물리층=사용자 승인). 사용자에게 repo {quoted} 슬롯 생성 승인을 요청하라. 승인한 사용자만 `pm config worktree add \
                      {repo} --task {task}{folders_option} --user-ack {repo}` 를 직접 실행해 새 슬롯을 만들며 곧바로 이 task 명의로 대여한다(생성+대여 \
                      한 흐름·ⓓB·오슬롯 없음·세션 자동 실행 금지)."
                 ),
@@ -456,7 +456,7 @@ pub(crate) fn alloc(ctx: &Ctx, repo: &str, task: &str, folders_arg: Option<&str>
     let path = display(&slot_path(&ctx.home, &lease.slot));
     ctx.out.line(&format!(
         "✓ 슬롯 대여: {} (repo={} · task={task}) → {path}\n  이 슬롯은 task {} 명의로 leased — 코드 작업은 이 슬롯 cwd 에서. 보드/wiki 는 \
-         multi-PM 공유 `.project_manager`.\n  반납: `pm-config release {} --task {task}` (작업완료 시 idle 반납).",
+         multi-PM 공유 `.project_manager`.\n  반납: `pm config release {} --task {task}` (작업완료 시 idle 반납).",
         lease.slot,
         lease.repo,
         py_repr_str(task),
@@ -579,7 +579,7 @@ mod tests {
         assert!(
             out.ends_with(&format!(
                 "✓ worktree 슬롯 생성: work/code_1 (repo=code) → {path}\n  코드 작업은 이 슬롯 cwd 에서 — 보드/wiki 는 multi-PM 공유 \
-                 `.project_manager`.\n  이 슬롯은 idle 이다. task 가 빌려 쓴다: `pm-config alloc code --task <task>` (task 가 없으면 먼저 `pm-config \
+                 `.project_manager`.\n  이 슬롯은 idle 이다. task 가 빌려 쓴다: `pm config alloc code --task <task>` (task 가 없으면 먼저 `pm config \
                  task new <task>`).\n  세션 시작은 사용자가 `/pm-bootstrap --task <task>` 로 한다. 세션이 이 안내를 읽고 스스로 실행하지 \
                  않는다.\n  폴더: (제한 없음)\n✓ 보호 브랜치 pre-push + pre-commit 훅 (재)설치: code.\n"
             )),
@@ -653,7 +653,7 @@ mod tests {
         std::fs::remove_dir_all(&info).unwrap();
         std::fs::write(&info, "in the way").unwrap();
         let (code, out, _) = add(&home, &add_args("code"));
-        assert!(code.starts_with("[엔진 오류] ") && code.contains("슬롯 work/code_1 은 만들어졌고 쓸 수 있다") && code.contains("`pm-config repo add code`"), "{code}");
+        assert!(code.starts_with("[엔진 오류] ") && code.contains("슬롯 work/code_1 은 만들어졌고 쓸 수 있다") && code.contains("`pm config repo add code`"), "{code}");
         assert!(out.contains("✓ worktree 슬롯 생성: work/code_1"));
         assert!(home.lease("work/code_1").is_some() && home.path("work/code_1/top.txt").exists());
     }
@@ -693,14 +693,14 @@ mod tests {
         assert!(
             out.ends_with(
                 "  이 슬롯은 task 't1' 명의로 leased — 코드 작업은 이 슬롯 cwd 에서. 보드/wiki 는 multi-PM 공유 `.project_manager`.\n  반납: \
-                 `pm-config release work/code_1 --task t1` (작업완료 시 idle 반납).\n  폴더: (제한 없음)\n작업공간 (task 't1' 보유 1):\n  - \
+                 `pm config release work/code_1 --task t1` (작업완료 시 idle 반납).\n  폴더: (제한 없음)\n작업공간 (task 't1' 보유 1):\n  - \
                  work/code_1 · repo=code · branch=(detached) · leased\n"
             ),
             "{out}"
         );
         let (code, _, err) = run(&home, |ctx| alloc(ctx, "code", "t1", Some("a b,c")));
         assert_eq!(code, "1");
-        assert!(err.contains("`pm-config worktree add code --task t1 --folders 'a b,c' --user-ack code` 를 직접 실행해"), "{err}");
+        assert!(err.contains("`pm config worktree add code --task t1 --folders 'a b,c' --user-ack code` 를 직접 실행해"), "{err}");
         assert_eq!(add(&home, &add_args("code")).0, "0");
         let (code, out, _) = run(&home, |ctx| alloc(ctx, "code", "t1", Some("a")));
         assert_eq!(code, "0", "{out}");
@@ -877,7 +877,7 @@ mod tests {
         assert_eq!(removal_refused(&ctx, "work/A_1", SlotRefusal::Runtime("git worktree remove failed".into()).into()).unwrap(), Exit::Rejected);
         assert_eq!(home.take().1, "[중단] worktree 슬롯 제거 실패: git worktree remove failed\n");
         match removal_refused(&ctx, "work/A_1", SlotRefusal::Value("x".into()).into()) {
-            Err(PmError::Engine(error)) => assert_eq!(error.kind, "ValueError"),
+            Err(PmError::Engine(error)) => assert_eq!(error.kind, "값 오류"),
             other => panic!("{other:?}"),
         }
     }

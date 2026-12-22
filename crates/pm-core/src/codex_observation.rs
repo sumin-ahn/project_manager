@@ -120,7 +120,7 @@ pub const SEGMENT_MAX_BYTES: u64 = 262_144;
 /// 남기는 관측 파일 수(본 파일 포함). 크기 합 한도는 `SEGMENT_MAX_BYTES × SEGMENT_MAX_FILES` 다.
 pub const SEGMENT_MAX_FILES: usize = 4;
 /// SubagentStart 관측 줄의 사유.
-pub const SUBAGENT_START_REASON: &str = "[delegate-channel/record] SubagentStart 관측 기록 — PreToolUse 대조는 board.py lint의 멱등 스캔이 수행";
+pub const SUBAGENT_START_REASON: &str = "[delegate-channel/record] SubagentStart 관측 기록 — PreToolUse 대조는 pm board lint의 멱등 스캔이 수행";
 const OBSERVED_STATUS: &str = "observed";
 const DECISION_STATUS_PREFIX: &str = "decision_";
 const TOOL_INPUT_KEY: &str = "tool_input";
@@ -217,7 +217,7 @@ mod tests {
             ) + "\n"
         );
         let start = observation_line("T", &ObservedEvent::SubagentStart, &payload);
-        assert!(start.contains(r#""status":"observed","reason":"[delegate-channel/record] SubagentStart 관측 기록 — PreToolUse 대조는 board.py lint의 멱등 스캔이 수행""#));
+        assert!(start.contains(r#""status":"observed","reason":"[delegate-channel/record] SubagentStart 관측 기록 — PreToolUse 대조는 pm board lint의 멱등 스캔이 수행""#));
         assert!(start.ends_with("\"agent_id\":\"\",\"role\":\"\"}\n"), "{start}");
         assert_eq!(bounded_observation_text(Some(&"가".repeat(512)), 512), "가".repeat(512), "한도와 같으면 자르지 않음");
         assert_eq!(bounded_observation_text(Some(&"가".repeat(513)), 512), format!("{}…", "가".repeat(511)));

@@ -23,7 +23,7 @@ pub enum SplitError {
 }
 
 impl SplitError {
-    pub const TYPE_NAME: &'static str = "ValueError";
+    pub const TYPE_NAME: &'static str = "값 오류";
 }
 
 impl fmt::Display for SplitError {

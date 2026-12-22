@@ -30,7 +30,7 @@ pub(crate) fn cmd_idea(ctx: &Ctx, command: &IdeaCommand) -> Result<Exit, PmError
 }
 
 fn type_error(text: String) -> PmError {
-    EngineError::new("TypeError", text).into()
+    EngineError::new("형식 오류", text).into()
 }
 
 /// `(fm.get("title") or "")[:60]` 를 `{:60s}` 로 쓸 수 있는 글. 글이 아닌 참 값은 Python 이 값 꼴마다 다른 `TypeError`·`KeyError`
@@ -43,17 +43,8 @@ fn idea_title(home: &Home, path: &std::path::Path, fm: &Value) -> Result<String,
         Some(other) => Err(type_error(format!(
             "idea 머리말 title 이 글이 아닙니다 — {} ({})",
             rel_to_repo(home, path),
-            python_type_name(other)
+            other.type_name()
         ))),
-    }
-}
-
-/// Python 의 형 이름(날짜는 `datetime.date`·`datetime.datetime`).
-fn python_type_name(value: &Value) -> &'static str {
-    match value {
-        Value::Date { .. } => "datetime.date",
-        Value::DateTime(_) => "datetime.datetime",
-        other => other.type_name(),
     }
 }
 

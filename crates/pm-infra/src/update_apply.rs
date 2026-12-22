@@ -17,7 +17,7 @@ use crate::install_git::git_safe_relpaths;
 use crate::git::GitRunner;
 use crate::ticket_store::dominant_newline;
 use crate::update_plan::{DroppedFile, NewContent, PlannedFile, UpdatePlan};
-use pm_core::adapter_judgment::{adapter_config_drift_summary, content_sha256, ConfigStatus, ADAPTER_BACKUP_HINT, ADAPTER_CONFIG_ACCEPT_HINT, ADAPTER_CONFIG_WINDOWS_HINT};
+use pm_core::adapter_judgment::{adapter_config_drift_summary, content_sha256, ConfigStatus, ADAPTER_BACKUP_HINT, ADAPTER_CONFIG_ACCEPT_HINT};
 use pm_core::adapter_specs::{reapproval_note, ADAPTER_CONFIG_MANAGED};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::install_rules::BACKUP_DIR_NAME;
@@ -48,7 +48,7 @@ fn engine(error: impl Into<EngineError>) -> PmError {
 }
 
 /// 쓰기 단계의 엔진 오류에 대상의 홈 상대 경로를 붙인다 — OS 오류 글은 임시 파일 이름이나 백업 자리만 말해 어느 파일인지 알 수 없다
-/// (`[엔진 오류] PermissionError: 쓰기 실패(.claude/skills/pm-bootstrap/SKILL.md): [Errno 13] …`). 오류 종류는 그대로다.
+/// (`[엔진 오류] OS 오류: 쓰기 실패(.claude/skills/pm-bootstrap/SKILL.md): Permission denied (os error 13) …`). 오류 종류는 그대로다.
 pub fn about_target(error: impl Into<EngineError>, step: &str, rel: &str) -> PmError {
     let mut error = error.into();
     error.detail = format!("{step} 실패({rel}): {}", error.detail);
@@ -248,7 +248,7 @@ pub fn adapter_channel(
                 }
                 Err(AcceptError::Refused(message)) => return Err(about_target(EngineError::new("UnsafeDestPathError", message), ACCEPT_STEP, relpath)),
                 Err(AcceptError::Replace { detail, backup }) => {
-                    return Err(engine(EngineError::new("OSError", format!("어댑터 config 를 교체하지 못했습니다 ({relpath}: {detail}) — 원본은 그대로입니다. 백업: {backup}"))));
+                    return Err(engine(EngineError::new("OS 오류", format!("어댑터 config 를 교체하지 못했습니다 ({relpath}: {detail}) — 원본은 그대로입니다. 백업: {backup}"))));
                 }
                 Err(AcceptError::Dest(error)) => return Err(about_target(error, ACCEPT_STEP, relpath)),
                 Err(AcceptError::Engine(error)) => return Err(about_target(error, ACCEPT_STEP, relpath)),
@@ -260,7 +260,7 @@ pub fn adapter_channel(
         updated.extend(lines);
     }
     if !drift.is_empty() {
-        drift.push((false, format!("    위 파일은 채택자 소유라 갱신하지 않는다 — 상류 값을 받으려면 `{ADAPTER_CONFIG_ACCEPT_HINT} <경로>` ({ADAPTER_CONFIG_WINDOWS_HINT}).")));
+        drift.push((false, format!("    위 파일은 채택자 소유라 갱신하지 않는다 — 상류 값을 받으려면 `{ADAPTER_CONFIG_ACCEPT_HINT} <경로>`.")));
     }
     let lines = updated.into_iter().chain(preserved).chain(drift).collect();
     Ok(Some(AdapterOutcome { lines, accepted }))
@@ -269,7 +269,7 @@ pub fn adapter_channel(
 fn preserved_lines(relpath: &str, reason: &str, summary: &str) -> [Line; 2] {
     [
         (true, format!("⚠️  어댑터 config {relpath} — {reason}이라 보존한다 ({summary}).")),
-        (true, format!("    상류 값을 받으려면: {ADAPTER_CONFIG_ACCEPT_HINT} {relpath} (백업 후 교체 · {ADAPTER_CONFIG_WINDOWS_HINT})")),
+        (true, format!("    상류 값을 받으려면: {ADAPTER_CONFIG_ACCEPT_HINT} {relpath} (백업 후 교체)")),
     ]
 }
 
@@ -732,7 +732,7 @@ pub(crate) mod tests {
             let failed = home.update();
             std::fs::set_permissions(&skill_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
             assert_eq!(failed.exit, Exit::Rejected);
-            assert!(failed.err.starts_with("[엔진 오류] PermissionError: "), "{}", failed.err);
+            assert!(failed.err.starts_with("[엔진 오류] OS 오류: "), "{}", failed.err);
             assert!(!failed.out.contains("파일 동기화"), "{}", failed.out);
             assert_eq!((home.read(ROLE), home.read(SKILL), home.read(RECEIPT)), (new_role.clone(), b"edit\n".to_vec(), record_before));
             assert!(home.temps().is_empty(), "{:?}", home.temps());
@@ -819,7 +819,7 @@ pub(crate) mod tests {
         let edited = codex.update();
         assert_eq!(edited.exit, Exit::Rejected);
         assert!(edited.err.starts_with(&format!("⚠️  어댑터 config {hooks} — 채택자 편집이라 보존한다 (")), "{}", edited.err);
-        assert!(edited.err.ends_with("[중단] 엔진 manifest 변경은 0건이지만 managed 어댑터 config가 아직 일치하지 않는다 — 위 해결 방법을 적용한 뒤 pm-update를 다시 실행하고 `pm-config sync-adapter-config --check`를 통과시켜라.\n"), "{}", edited.err);
+        assert!(edited.err.ends_with("[중단] 엔진 manifest 변경은 0건이지만 managed 어댑터 config가 아직 일치하지 않는다 — 위 해결 방법을 적용한 뒤 `pm update` 를 다시 실행하고 `pm config sync-adapter-config --check`를 통과시켜라.\n"), "{}", edited.err);
         assert_eq!(codex.read(hooks), b"{\"mine\": 1}\n");
     }
 

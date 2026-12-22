@@ -433,7 +433,7 @@ fn read_log_text(home: &Home) -> Result<String, PmError> {
     match read_text_keep_newlines(&path) {
         Ok(text) => Ok(text),
         Err(FsError::Io { error, .. }) if is_absent(&error) => Err(EngineError::new(
-            "FileNotFoundError",
+            "OS 오류",
             format!("기록 파일 없음: {}", crate::paths::rel_to_repo(home, &path)),
         )
         .into()),
@@ -1179,7 +1179,7 @@ mod tests {
         };
         let ran = home.run_with(&real(&home), &request(false), &freeze_log);
         let error = ran.engine();
-        assert_eq!(error.kind, "PermissionError", "{error:?}");
+        assert_eq!(error.kind, "OS 오류", "{error:?}");
         assert!(ran.out.find("[세션] 종료 기록(닫힘)").unwrap() < ran.out.find("[2/7]").unwrap());
         assert!(home.leases().contains(r#""session": "",
       "started": "t""#), "task 행이 닫혔다: {}", home.leases());
@@ -1215,7 +1215,7 @@ mod tests {
         let failing = Intercept::new(&inner).on(&["symbolic-ref"], |_, _, _| Err(GitError::Missing));
         let before = home.snapshot();
         let ran = home.run_with(&failing, &request(false), &|| false);
-        assert_eq!(ran.engine().kind, "FileNotFoundError");
+        assert_eq!(ran.engine().kind, "OS 오류");
         assert_eq!(home.snapshot(), before);
     }
 
@@ -1257,7 +1257,7 @@ mod tests {
         home.open_session("sess-3");
         let before = home.snapshot();
         let ran = home.run(&request(false));
-        assert_eq!(ran.engine().kind, "ValueError");
+        assert_eq!(ran.engine().kind, "값 오류");
         assert_eq!(home.snapshot(), before);
         assert!(!ran.out.contains("[세션]"));
     }
@@ -1400,7 +1400,7 @@ mod tests {
         let before = home.snapshot();
         let ran = home.run_with(&silent, &request(false), &|| false);
         let error = ran.engine();
-        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.kind, "실행 오류");
         assert!(error.detail.contains("work/code_1") && error.detail.contains(".git"), "{error:?}");
         assert!(silent.calls.borrow().is_empty());
         assert_eq!(home.snapshot(), before);

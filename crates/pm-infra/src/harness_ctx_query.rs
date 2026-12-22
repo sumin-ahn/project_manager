@@ -194,7 +194,7 @@ fn converse(
             let line = match session.next(wait) {
                 LineRead::Line(line) => line,
                 LineRead::Pending | LineRead::Ended => {
-                    if session.exited().map_err(|message| QueryError::Engine(EngineError::new("OSError", message)))? {
+                    if session.exited().map_err(|message| QueryError::Engine(EngineError::new("OS 오류", message)))? {
                         return failed(format!("{name} 가 응답 전에 종료됨"));
                     }
                     continue;
@@ -344,7 +344,7 @@ pub fn codex_cache_path(env: &Env) -> Result<PathBuf, EngineError> {
 pub fn user_home(env: &Env) -> Result<PathBuf, EngineError> {
     crate::user_home::expanded_user_path(env, "~").map_err(|error| match error {
         crate::user_home::UserPathError::Engine(error) => error,
-        _ => EngineError::new("RuntimeError", "Could not determine home directory."),
+        _ => EngineError::new("실행 오류", "Could not determine home directory."),
     })
 }
 

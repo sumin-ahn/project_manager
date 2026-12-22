@@ -90,7 +90,7 @@ fn token_value(value: &JValue) -> Result<Option<i128>, EngineError> {
         JValue::Bool(flag) => Some(i128::from(*flag)),
         JValue::Float(number) if number.is_nan() => None,
         JValue::Float(number) if number.is_infinite() => {
-            return Err(EngineError::new("OverflowError", "cannot convert float infinity to integer"));
+            return Err(EngineError::new("범위 초과", "무한대는 정수로 바꿀 수 없다"));
         }
         JValue::Float(number) => Some(number.trunc() as i128),
         _ => None,
@@ -133,7 +133,7 @@ fn boundary_uuid(entry: &JValue) -> Result<String, EngineError> {
         Some(uuid) => Ok(uuid.to_string()),
         None => {
             let timestamp = entry.get("timestamp").map_or_else(|| "None".to_string(), py_repr_value);
-            Err(EngineError::new("ValueError", format!("compact 경계 항목에 uuid 가 없음(timestamp={timestamp})")))
+            Err(EngineError::new("값 오류", format!("compact 경계 항목에 uuid 가 없음(timestamp={timestamp})")))
         }
     }
 }

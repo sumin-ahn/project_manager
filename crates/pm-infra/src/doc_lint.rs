@@ -1,22 +1,23 @@
-//! domain 페이지 lint (Python `app/doc_lint.py`): stale·고립·크기·이력 누적·coverage 행과 `verified_at` 기준 freshness 행.
+//! domain 페이지 lint (Python `app/doc_lint.py`): stale·고립·크기·이력 누적 행과 `verified_at` 기준 freshness 행.
 //!
 //! R2-12 의 `lint`·`refresh` 는 `lint_domain`, `lint_architecture_freshness`, `lint_status_freshness`,
 //! `lint_domain_freshness` 를 이 차례로 부른다(T-1111 동작 규칙 1).
 
-use crate::doc_coverage::{coverage_findings, coverage_readme_text, numeric_prose_finding, CoverageFinding};
-use crate::doc_page_store::{attribute_error, load_pages, page_body, Page};
+use crate::doc_page_store::{load_pages, page_body, shape_error, Page};
 use crate::doc_staleness::{covers_pathspecs, page_stale};
 use crate::freshness_lint::{freshness_owner_repo, short_sha, unverifiable_sha_reason, DocCtx};
 use pm_core::lint_report::LintFinding;
 use crate::doc_git::Pin;
-use crate::paths::{domain_dir, engine_manifest};
-use pm_core::doc_coverage_rules::{claim_intent_count, has_engine_coverage_context, numeric_coverage_prose};
+use crate::paths::domain_dir;
 use pm_core::doc_pages::{history_detail, history_leadins, page_slug, wikilink_targets};
 use pm_core::exit::EngineError;
 use pm_pycompat::pyfmt::{py_splitlines, py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+/// lint 행 하나 — (종류, 라벨, 글).
+pub type PageFinding = (String, String, String);
 
 /// 본문 줄 수 임계(`OVERSIZED_LINES`).
 pub const OVERSIZED_LINES: usize = 200;
@@ -27,7 +28,7 @@ fn title_key(page: &Page) -> Result<String, EngineError> {
     match &page.title {
         Value::Str(title) => Ok(py_strip(title).to_lowercase()),
         other if !other.truthy() => Ok(String::new()),
-        other => Err(attribute_error(other, "strip")),
+        other => Err(shape_error("제목이 글이 아니다", other)),
     }
 }
 
@@ -37,17 +38,13 @@ fn page_label(page: &Page) -> String {
 }
 
 /// `lint_pages(home, pages, …)` — (종류, 라벨, 글). `owner_repo` 는 페이지마다 날짜 판정을 할 소유 저장소(None 은 미해소).
-/// `include_coverage` 가 None 이면 README 의 claim 의도를 따른다.
 pub fn lint_pages(
     ctx: &DocCtx,
     pages: &[Page],
     owner_repo: &dyn Fn(&Page) -> Result<Option<PathBuf>, EngineError>,
     oversized_lines: usize,
-    include_coverage: Option<bool>,
-    domain_dir: &Path,
-    manifest_path: &Path,
-) -> Result<Vec<CoverageFinding>, EngineError> {
-    let mut findings: Vec<CoverageFinding> = Vec::new();
+) -> Result<Vec<PageFinding>, EngineError> {
+    let mut findings: Vec<PageFinding> = Vec::new();
     // 같은 slug 의 페이지가 여럿이면 뒤 페이지의 본문이 남는다(Python dict 와 같음). 본문은 모두 읽는다.
     let mut bodies: HashMap<String, String> = HashMap::new();
     for page in pages {
@@ -91,21 +88,6 @@ pub fn lint_pages(
         if !leadins.is_empty() {
             findings.push(("history".into(), label, history_detail(&leadins)));
         }
-    }
-    let readme_body = coverage_readme_text(domain_dir)?;
-    let numeric = readme_body.as_deref().is_some_and(numeric_coverage_prose).then(numeric_prose_finding);
-    let filled = readme_body.as_deref().filter(|body| !body.is_empty());
-    let claim_intent = filled.is_some_and(|body| claim_intent_count(body) > 0);
-    let include_coverage = include_coverage.unwrap_or(claim_intent);
-    let numeric_in_scope = claim_intent || include_coverage || filled.is_some_and(has_engine_coverage_context);
-    if let Some(numeric) = &numeric {
-        if numeric_in_scope {
-            findings.push(numeric.clone());
-        }
-    }
-    if include_coverage {
-        let results = coverage_findings(ctx, pages, domain_dir, manifest_path, &[])?;
-        findings.extend(results.into_iter().filter(|finding| Some(finding) != numeric.as_ref()));
     }
     Ok(findings)
 }
@@ -166,13 +148,14 @@ pub fn lint_domain(ctx: &DocCtx) -> Result<Vec<LintFinding>, EngineError> {
     let domain = domain_dir(ctx.home);
     let pages = load_pages(&domain, ctx.out)?;
     let owner_repo = |page: &Page| -> Result<Option<PathBuf>, EngineError> { Ok(freshness_owner_repo(ctx, &page.repo)?.ok()) };
-    let findings = lint_pages(ctx, &pages, &owner_repo, OVERSIZED_LINES, None, &domain, &engine_manifest(ctx.home))?;
+    let findings = lint_pages(ctx, &pages, &owner_repo, OVERSIZED_LINES)?;
     Ok(findings.into_iter().map(|(kind, label, detail)| LintFinding { label, kind, detail }).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
     use crate::doc_page_store::load_pages;
     use crate::freshness_lint::testkit::{ctx, kinds, write_file, Kit};
     use crate::paths::display;
@@ -439,7 +422,7 @@ mod tests {
         let kit = Kit::bare();
         freshness_page(&kit, &["templates/codex/**"], Some("cafe0004"), "codex");
         let git = ScriptedGit::new().answer(&["rev-parse", "--verify", "--quiet", "cafe0004^{commit}"], || Err(GitError::Missing));
-        assert_eq!(lint_domain_freshness(&ctx(&kit, &git)).unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(lint_domain_freshness(&ctx(&kit, &git)).unwrap_err().kind, "OS 오류");
     }
 
     /// 호출을 남기는 실제 git.
@@ -499,13 +482,13 @@ mod tests {
     // ── test_domain.py: lint_pages ──
 
     /// 날짜 판정 없이(소유 저장소 None) `lint_pages` 의 (종류, 라벨, 글).
-    fn lint(kit: &Kit, oversized: usize) -> Vec<CoverageFinding> {
+    fn lint(kit: &Kit, oversized: usize) -> Vec<PageFinding> {
         let pages = load_pages(&kit.domain(), &kit.out).unwrap();
         let none = |_: &Page| -> Result<Option<PathBuf>, EngineError> { Ok(None) };
-        lint_pages(&ctx(kit, &ScriptedGit::new()), &pages, &none, oversized, None, &kit.domain(), &kit.dir.path().join("no-manifest")).unwrap()
+        lint_pages(&ctx(kit, &ScriptedGit::new()), &pages, &none, oversized).unwrap()
     }
 
-    fn history_details(findings: &[CoverageFinding]) -> Vec<String> {
+    fn history_details(findings: &[PageFinding]) -> Vec<String> {
         findings.iter().filter(|(kind, _, _)| kind == "history").map(|(_, _, detail)| detail.clone()).collect()
     }
 
@@ -629,7 +612,7 @@ mod tests {
         let pages = load_pages(&kit.domain(), &kit.out).unwrap();
         let root = kit.root().to_path_buf();
         let home_clock = move |_: &Page| -> Result<Option<PathBuf>, EngineError> { Ok(Some(root.clone())) };
-        let findings = lint_pages(&ctx(&kit, &git), &pages, &home_clock, OVERSIZED_LINES, None, &kit.domain(), &kit.dir.path().join("m")).unwrap();
+        let findings = lint_pages(&ctx(&kit, &git), &pages, &home_clock, OVERSIZED_LINES).unwrap();
         assert!(findings.iter().any(|(kind, _, _)| kind == "stale"));
     }
 
@@ -648,8 +631,8 @@ mod tests {
         kit.page("b.md", "title: B\ntype: concept", "\n[[a]]\n");
         let pages = load_pages(&kit.domain(), &kit.out).unwrap();
         let none = |_: &Page| -> Result<Option<PathBuf>, EngineError> { Ok(None) };
-        let error = lint_pages(&ctx(&kit, &ScriptedGit::new()), &pages, &none, OVERSIZED_LINES, None, &kit.domain(), &kit.domain()).unwrap_err();
-        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("AttributeError", "'int' object has no attribute 'strip'"));
+        let error = lint_pages(&ctx(&kit, &ScriptedGit::new()), &pages, &none, OVERSIZED_LINES).unwrap_err();
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("형식 오류", "제목이 글이 아니다 (int)"));
         let kit = Kit::bare();
         kit.page("a.md", "title: A\ntype: concept", "\n[[a]] [[A]]\n");
         kit.page("b.md", "title: B\ntype: concept", "\n[[a]]\n");

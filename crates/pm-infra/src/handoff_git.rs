@@ -88,7 +88,7 @@ pub fn tree_submodule_paths(git: &dyn GitRunner, tree: &Path) -> Result<Vec<Stri
     if entries.is_empty() && !py_strip(&output.stdout).is_empty() {
         let first = py_splitlines(&output.stdout, false).into_iter().find(|line| !py_strip(line).is_empty()).unwrap_or_default();
         return Err(EngineError::new(
-            "ValueError",
+            "값 오류",
             format!("submodule status --recursive 출력을 해석하지 못했다: {}", crate::paths::display(tree)),
         )
         .caused_by(first));
@@ -172,7 +172,7 @@ pub fn ahead_commit_count(git: &dyn GitRunner, tree: &Path) -> Result<Option<(u6
     let count = if !first.is_empty() && first.bytes().all(|byte| byte.is_ascii_digit()) { first.parse::<u64>().ok() } else { None };
     match count {
         Some(count) => Ok(Some((count, reference))),
-        None => Err(EngineError::new("ValueError", format!("rev-list --count {range} 의 출력이 수가 아니다: {first:?}"))),
+        None => Err(EngineError::new("값 오류", format!("rev-list --count {range} 의 출력이 수가 아니다: {first:?}"))),
     }
 }
 
@@ -367,14 +367,14 @@ mod tests {
     fn shipping_paths_unknown_when_diff_fails() {
         // 기준이 있는데 커밋된 미push diff 가 실패하면 엔진 오류(Python 은 분류 불명).
         let git = Stub { committed_rc: 128, ..Stub::default() }.git();
-        assert_eq!(type_name(shipping_paths(&git, tree())), "CalledProcessError");
+        assert_eq!(type_name(shipping_paths(&git, tree())), "명령 실패");
     }
 
     #[test]
     fn shipping_paths_failsoft_on_exception() {
         // git 띄우기 실패는 엔진 오류로 올라간다.
         let git = ScriptedGit::new().answer(&TRACKED_DIFF, || Err(GitError::Missing));
-        assert_eq!(type_name(shipping_paths(&git, tree())), "FileNotFoundError");
+        assert_eq!(type_name(shipping_paths(&git, tree())), "OS 오류");
     }
 
     #[test]
@@ -416,13 +416,13 @@ mod tests {
     fn shipping_paths_unknown_when_uncommitted_diff_fails() {
         // 커밋이 있는데 tracked diff 가 실패하면 엔진 오류(Python 은 분류 불명).
         let git = Stub { uncommitted_rc: 128, head_rc: 0, ..Stub::default() }.git();
-        assert_eq!(type_name(shipping_paths(&git, tree())), "CalledProcessError");
+        assert_eq!(type_name(shipping_paths(&git, tree())), "명령 실패");
     }
 
     #[test]
     fn shipping_paths_unknown_when_ls_files_fails() {
         let git = Stub { untracked_rc: 128, ..Stub::default() }.git();
-        assert_eq!(type_name(shipping_paths(&git, tree())), "CalledProcessError");
+        assert_eq!(type_name(shipping_paths(&git, tree())), "명령 실패");
     }
 
     // ── 미push 수 (test_pm_handoff) ──
@@ -448,7 +448,7 @@ mod tests {
                 .answer(&RP_UPSTREAM, || ok(0, "x\n", ""))
                 .answer(&["rev-list", "--count", "@{upstream}..HEAD"], move || ok(code, stdout, "fatal: x\n"));
             let kind = type_name(ahead_commit_count(&git, tree()));
-            assert_eq!(kind, if code == 0 { "ValueError" } else { "CalledProcessError" }, "{code} {stdout:?}");
+            assert_eq!(kind, if code == 0 { "값 오류" } else { "명령 실패" }, "{code} {stdout:?}");
         }
     }
 
@@ -457,13 +457,13 @@ mod tests {
         // I3: 기준 확인의 128(저장소 문제)은 기준 없음이 아니라 엔진 오류다. 첫 후보가 0 이면 둘째를 묻지 않는다.
         let broken = on_main_with_upstream().answer(&RP_UPSTREAM, || ok(128, "", "fatal: not a git repository\n"));
         let error = pending_baseline(&broken, tree()).unwrap_err();
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
         assert_eq!(error.causes, ["fatal: not a git repository"]);
         let first = on_main_with_upstream().answer(&RP_UPSTREAM, || ok(0, "x\n", ""));
         assert_eq!(pending_baseline(&first, tree()).unwrap(), Some("@{upstream}"));
         assert_eq!(first.count(&RP_ORIGIN), 0);
         let second = on_main_with_upstream().answer(&RP_UPSTREAM, || ok(1, "", "")).answer(&RP_ORIGIN, || ok(129, "", ""));
-        assert_eq!(pending_baseline(&second, tree()).unwrap_err().kind, "CalledProcessError");
+        assert_eq!(pending_baseline(&second, tree()).unwrap_err().kind, "명령 실패");
     }
 
     /// `@{upstream}` 후보는 git 의 종료 코드(2.25 는 128, 2.43 은 1)가 아니라 가지 ref → upstream ref → ref 확인으로 푼다. 풀리지 않는
@@ -496,10 +496,10 @@ mod tests {
         // 가지 조회 128, 목록 조회 0 아님은 엔진 오류.
         let symref_broken = ScriptedGit::new().answer(&HEAD_SYMREF, || ok(128, "", "fatal: bad config line 1\n"));
         let error = pending_baseline(&symref_broken, tree()).unwrap_err();
-        assert_eq!((error.kind.as_str(), error.causes.as_slice()), ("CalledProcessError", ["fatal: bad config line 1".to_string()].as_slice()));
+        assert_eq!((error.kind.as_str(), error.causes.as_slice()), ("명령 실패", ["fatal: bad config line 1".to_string()].as_slice()));
         let listing_broken =
             ScriptedGit::new().answer(&HEAD_SYMREF, || ok(0, "refs/heads/main\n", "")).answer(&FOR_EACH_MAIN, || ok(129, "", "fatal: x\n"));
-        assert_eq!(pending_baseline(&listing_broken, tree()).unwrap_err().kind, "CalledProcessError");
+        assert_eq!(pending_baseline(&listing_broken, tree()).unwrap_err().kind, "명령 실패");
     }
 
     // ── 커밋 안 한 변경 (test_pm_handoff_dirty_check 의 git 몫) ──
@@ -536,13 +536,13 @@ mod tests {
     fn unborn_head_staged_query_failure_is_unjudgeable() {
         // 커밋 없는 트리의 `diff --cached` 실패는 엔진 오류(Python 은 판정 불가 경고).
         let git = Stub { uncommitted_rc: 128, head_rc: 1, ..Stub::default() }.git().answer(&STAGED_DIFF, || ok(129, "", ""));
-        assert_eq!(type_name(tree_dirty_paths(&git, tree())), "CalledProcessError");
+        assert_eq!(type_name(tree_dirty_paths(&git, tree())), "명령 실패");
     }
 
     #[test]
     fn dirty_paths_in_tree_failsoft_on_exception() {
         let git = ScriptedGit::new().answer(&TRACKED_DIFF, || Err(GitError::Missing));
-        assert_eq!(type_name(tree_dirty_paths(&git, tree())), "FileNotFoundError");
+        assert_eq!(type_name(tree_dirty_paths(&git, tree())), "OS 오류");
     }
 
     #[test]
@@ -573,9 +573,9 @@ mod tests {
         assert!(tree_submodule_paths(&empty, tree()).unwrap().is_empty());
         let garbage = ScriptedGit::new().answer(&SUBMODULE_STATUS, || ok(0, "\nnonsense\n", ""));
         let error = tree_submodule_paths(&garbage, tree()).unwrap_err();
-        assert_eq!((error.kind.as_str(), error.causes.as_slice()), ("ValueError", ["nonsense".to_string()].as_slice()));
+        assert_eq!((error.kind.as_str(), error.causes.as_slice()), ("값 오류", ["nonsense".to_string()].as_slice()));
         let failing = ScriptedGit::new().answer(&SUBMODULE_STATUS, || ok(128, "", ""));
-        assert_eq!(type_name(tree_submodule_paths(&failing, tree())), "CalledProcessError");
+        assert_eq!(type_name(tree_submodule_paths(&failing, tree())), "명령 실패");
     }
 
     // ── 실제 git ──
@@ -629,9 +629,9 @@ mod tests {
         let repo = Repo::committed();
         let plain = repo.dir.path().join("plain");
         std::fs::create_dir_all(&plain).unwrap();
-        assert_eq!(type_name(tree_dirty_paths(&real(&repo), &plain)), "CalledProcessError");
-        assert_eq!(type_name(tree_submodule_paths(&real(&repo), &plain)), "CalledProcessError");
-        assert_eq!(type_name(pending_baseline(&real(&repo), &plain)), "CalledProcessError");
+        assert_eq!(type_name(tree_dirty_paths(&real(&repo), &plain)), "명령 실패");
+        assert_eq!(type_name(tree_submodule_paths(&real(&repo), &plain)), "명령 실패");
+        assert_eq!(type_name(pending_baseline(&real(&repo), &plain)), "명령 실패");
     }
 
     /// submodule 하나(`vendor/sub`)와 그 안의 submodule 하나(`inner/deep`)를 가진 저장소.

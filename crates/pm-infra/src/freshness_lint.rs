@@ -1,12 +1,12 @@
 //! 현재-진실 문서 freshness 검사와 소유 저장소 해소 (Python `app/freshness_lint.py`).
 //!
-//! `verified_at` 고정 커밋을 판정하고(`DocGit::pin`) 유효하면 그 뒤에 엔진 코드 트리(`.project_manager/tools`)에 커밋이
+//! `verified_at` 고정 커밋을 판정하고(`DocGit::pin`) 유효하면 그 뒤에 엔진 코드 트리(`crates`)에 커밋이
 //! 있는지 본다. 문서의 `repo:` 는 `self`(홈 뿌리)와 `upstream`(local.conf `upstream.path` 의 경로형 checkout)만 받는다.
 //! 문서 없음·머리말 없음·`verified_at` 없음은 건너뛰고, 읽기 실패와 깨진 머리말·환경 실패는 엔진 오류다(T-1111 다른 동작
 //! 8~10).
 
 use crate::doc_git::{DocGit, Identity, Pin};
-use crate::doc_page_store::{attribute_error, load_error, Owner, OWNER_SELF};
+use crate::doc_page_store::{load_error, shape_error, Owner, OWNER_SELF};
 use crate::env::Env;
 use crate::fs::is_dir;
 use crate::git::GitRunner;
@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// 현재-진실 문서의 매핑 경로(`_CURRENT_TRUTH_ENGINE_PATHS`).
-pub const CURRENT_TRUTH_ENGINE_PATHS: [&str; 1] = [".project_manager/tools"];
+pub const CURRENT_TRUTH_ENGINE_PATHS: [&str; 1] = ["crates"];
 pub const OWNER_UPSTREAM: &str = "upstream";
 const UPSTREAM_PATH_KEY: &str = "upstream.path";
 /// `load_ticket` 의 머리말 없음 글 머리(`ValueError("missing frontmatter: …")`).
@@ -202,7 +202,7 @@ fn current_truth_frontmatter(doc_file: &Path) -> Result<Option<Value>, EngineErr
 fn verified_at_finding(ctx: &DocCtx, doc_file: &Path, label: &str, kind: &str) -> Result<Vec<LintFinding>, EngineError> {
     let Some(fm) = current_truth_frontmatter(doc_file)? else { return Ok(Vec::new()) };
     if !matches!(fm, Value::Map(_)) {
-        return Err(attribute_error(&fm, "get"));
+        return Err(shape_error("머리말이 매핑이 아니다", &fm));
     }
     let sha = match fm.get("verified_at") {
         Some(value) if value.truthy() => py_strip(&py_str(value)).to_string(),
@@ -597,7 +597,7 @@ mod tests {
         let kit = Kit::bare();
         let owner = kit.dir.path().join("owner");
         kit.init(&owner);
-        write_file(&owner.join(".project_manager/tools/engine.py"), "VERSION = 1\n");
+        write_file(&owner.join("crates/engine.rs"), "VERSION = 1\n");
         let pin = kit.commit(&owner, "owner initial");
         let pm_home = kit.dir.path().join("pm-home");
         kit.sh(kit.dir.path(), &["clone", "-q", &display(&owner), &display(&pm_home)]);
@@ -605,16 +605,16 @@ mod tests {
         let wiki = pm_home.join(".project_manager/wiki");
         write_file(
             &wiki.join("domain/engine.md"),
-            &format!("---\ntitle: 엔진\ntype: concept\ncovers:\n  - \".project_manager/tools/**\"\nverified_at: {pin}\nrepo: upstream\n---\n\nbody\n"),
+            &format!("---\ntitle: 엔진\ntype: concept\ncovers:\n  - \"crates/**\"\nverified_at: {pin}\nrepo: upstream\n---\n\nbody\n"),
         );
         for (name, doc_type) in [("architecture.md", "architecture"), ("status.md", "status")] {
             write_file(&wiki.join(name), &format!("---\ntitle: {name}\ntype: {doc_type}\nrepo: upstream\nverified_at: {pin}\n---\n\nbody\n"));
         }
         write_file(&home.local_conf, &format!("upstream.path={}\n", display(&owner)));
         kit.commit(&pm_home, "PM docs only");
-        write_file(&owner.join(".project_manager/tools/engine.py"), "VERSION = 2\n");
+        write_file(&owner.join("crates/engine.rs"), "VERSION = 2\n");
         kit.commit(&owner, "owner engine change");
-        assert_eq!(std::fs::read_to_string(pm_home.join(".project_manager/tools/engine.py")).unwrap(), "VERSION = 1\n");
+        assert_eq!(std::fs::read_to_string(pm_home.join("crates/engine.rs")).unwrap(), "VERSION = 1\n");
         let git = kit.git();
         let ctx = DocCtx::new(&home, &kit.env, &kit.out, &git);
         // 홈 시계로는 사본 경로에 바뀜이 없다(대조군).
@@ -652,23 +652,23 @@ mod tests {
     #[test]
     fn current_truth_broken_documents_are_engine_errors() {
         for (text, kind) in [
-            ("---\ntitle: x\n닫힘 없음\n", "ValueError"),
-            ("---\n---\n", "ValueError"),
-            ("---\ntitle: [\n---\n", "ScannerError"),
-            ("---\n- a\n- b\n---\n", "AttributeError"),
+            ("---\ntitle: x\n닫힘 없음\n", "값 오류"),
+            ("---\n---\n", "값 오류"),
+            ("---\ntitle: [\n---\n", "YAML 오류"),
+            ("---\n- a\n- b\n---\n", "형식 오류"),
         ] {
             let kit = Kit::bare();
             architecture(&kit, text);
             let error = lint_architecture_freshness(&ctx(&kit, &no_git())).unwrap_err();
-            assert!(error.kind.contains(kind) || (kind == "ScannerError" && error.kind.ends_with("Error")), "{text:?}: {error:?}");
-            if kind == "AttributeError" {
-                assert_eq!(error.detail, "'list' object has no attribute 'get'");
+            assert_eq!(error.kind, kind, "{text:?}: {error:?}");
+            if kind == "형식 오류" {
+                assert_eq!(error.detail, "머리말이 매핑이 아니다 (list)");
             }
         }
         let kit = Kit::bare();
         write_file(&kit.root().join(".project_manager/wiki/status.md"), "");
         std::fs::write(kit.root().join(".project_manager/wiki/status.md"), b"---\ntitle: \xff\n---\n").unwrap();
-        assert_eq!(lint_status_freshness(&ctx(&kit, &no_git())).unwrap_err().kind, "UnicodeDecodeError");
+        assert_eq!(lint_status_freshness(&ctx(&kit, &no_git())).unwrap_err().kind, "UTF-8 오류");
         // 폴더인 문서(읽기 OS 오류).
         let kit = Kit::bare();
         std::fs::create_dir_all(kit.root().join(".project_manager/wiki/status.md")).unwrap();

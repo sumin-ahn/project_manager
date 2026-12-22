@@ -23,9 +23,11 @@ pub const SLIDING_WINDOW_SIZE: usize = 3;
 pub const DIRTY_CHECK_LIST_LIMIT: usize = 20;
 
 /// 출하 경로 glob(Python `fnmatch` 꼴). 정확 경로 다섯은 engine.manifest 의 갭을 1:1 로 닫는다.
-pub const SHIPPING_GLOBS: [&str; 25] = [
+pub const SHIPPING_GLOBS: [&str; 26] = [
     ".project_manager/tools/*",
-    ".project_manager/tools/**",
+    "crates/**",
+    "Cargo.toml",
+    "Cargo.lock",
     "templates/**",
     ".claude/**",
     ".opencode/**",
@@ -37,7 +39,6 @@ pub const SHIPPING_GLOBS: [&str; 25] = [
     "**/engine.manifest",
     "pm-*.sh",
     "pm-*.cmd",
-    "requirements*.txt",
     ".project_manager/wiki/pm_role.md",
     ".project_manager/wiki/pm_playbook.md",
     ".project_manager/wiki/pm_principles.md",
@@ -367,7 +368,7 @@ fn after_newline(text: &str, end: usize) -> usize {
 }
 
 fn value_error(detail: String) -> EngineError {
-    EngineError::new("ValueError", detail)
+    EngineError::new("값 오류", detail)
 }
 
 /// `update_session_window` — pm_state 세션 식별 절에 새 세션 entry 를 넣고 3개 창을 넘으면 최저 차수 entry 를 빼 이전 차 포인터로
@@ -766,14 +767,14 @@ mod tests {
     #[test]
     fn update_session_window_missing_anchor_raises() {
         let error = update_session_window("# no marker\n", 7, "2026-06-15", "x").unwrap_err();
-        assert_eq!(error.kind, "ValueError");
+        assert_eq!(error.kind, "값 오류");
         assert_eq!(error.detail, "절 제목 불일치: '## 세션 식별 (현재까지 사용된 이름)' 가 pm_state.md 에서 발견되지 않았다.");
     }
 
     #[test]
     fn update_session_window_no_existing_entry_raises() {
         let error = update_session_window(&state(&[], POINTER_1_3, true), 7, "2026-06-15", "x").unwrap_err();
-        assert_eq!(error.kind, "ValueError");
+        assert_eq!(error.kind, "값 오류");
         assert_eq!(error.detail, "절 형식 불일치: 세션 식별 절에 기존 pm 세션 entry (- **N차** ...) 가 없다.");
     }
 
@@ -861,7 +862,7 @@ mod tests {
     fn update_session_window_overflow_is_engine_error() {
         // D2: 21자리 차수는 OverflowError(Python 은 큰 정수).
         let huge = state(&["  - **184467440737095516150차** x\n"], "", true);
-        assert_eq!(update_session_window(&huge, 7, "d", "s").unwrap_err().kind, "OverflowError");
+        assert_eq!(update_session_window(&huge, 7, "d", "s").unwrap_err().kind, "범위 초과");
     }
 
     // ── test_pm_handoff_dirty_check ──
@@ -965,7 +966,7 @@ mod tests {
     #[test]
     fn shipping_windows_rule_folds_case_and_backslash() {
         // VM 실측(Python 3.12 `fnmatch.fnmatch` on Windows): 대소문자 무시, `\` 는 `/` 와 같다. Linux 규칙은 둘 다 구분한다.
-        for (path, windows) in [("TEMPLATES/x", true), ("Templates\\x", true), ("pm-x.SH", true), ("Requirements-dev.TXT", true), ("tests/x.py", false)] {
+        for (path, windows) in [("TEMPLATES/x", true), ("Templates\\x", true), ("pm-x.SH", true), ("CARGO.LOCK", true), ("Crates\\pm-cli\\x.RS", true), ("tests/x.py", false)] {
             assert_eq!(path_is_shipping(path, Os::Windows), windows, "{path}");
             assert!(!path_is_shipping(path, Os::Other), "{path}");
         }

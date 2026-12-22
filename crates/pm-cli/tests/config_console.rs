@@ -25,9 +25,9 @@ use std::time::{Duration, Instant};
 const AREAS: &str = ".project_manager/areas.md";
 const LEASES: &str = ".project_manager/.local/worktree-leases.json";
 const MENU: &str = "\n메뉴: [r] repo 추가 · [w] worktree 추가 · [m] 위임 모델 안내 · [u] 엔진 갱신 · [s] 새로고침 · [q] 종료\n선택: ";
-const HEADER: &str = "# pm-config 콘솔 — 세션: ";
+const HEADER: &str = "# pm config 콘솔 — 세션: ";
 const EMPTY_STATE: &str =
-    "\n# pm-config 콘솔 — 세션: (비바인딩)\n## repos (areas.md per-repo 레지스트리):\n  (등록된 repo 없음 — [r] 로 추가하라)\n## slots (worktree 풀 대여):\n  (슬롯 없음 — [w] 로 추가하라)\n";
+    "\n# pm config 콘솔 — 세션: (비바인딩)\n## repos (areas.md per-repo 레지스트리):\n  (등록된 repo 없음 — [r] 로 추가하라)\n## slots (worktree 풀 대여):\n  (슬롯 없음 — [w] 로 추가하라)\n";
 /// 프로세스 시험이 기다리는 상한(읽기를 기다리며 멈추면 넘는다).
 const NON_TERMINAL_LIMIT: Duration = Duration::from_secs(20);
 
@@ -204,7 +204,7 @@ fn console_cases() {
         r#"{"leases": [{"slot": "work/svc_1", "repo": "svc", "session": "s1", "started": "", "state": "leased", "verify": "command: ctest -R hil"}, {"slot": "work/svc_2", "repo": "svc", "session": "", "started": "", "state": "idle"}, {"slot": "work/web_1", "repo": "web", "session": "", "started": "", "state": "idle"}]}"#,
     );
     // 세션은 이 홈의 대여 기록에서 정한다(대여 중인 행 하나의 session).
-    let state = "\n# pm-config 콘솔 — 세션: s1\n## repos (areas.md per-repo 레지스트리):\n  - svc · prefix=svc · git=git@h:me/svc.git · verify=command: pytest -q · owner=me · base=(bare HEAD)\n  - web · prefix=- · git=git@h:me/web.git · verify=(정하지 않음) · owner=me · base=develop\n  - pfx · prefix=pfx · git=- · verify=(정하지 않음) · owner=- · base=(bare HEAD)\n## slots (worktree 풀 대여):\n  - work/svc_1 · repo=svc · verify=command: ctest -R hil (출처: 슬롯) · state=leased · session=s1\n  - work/svc_2 · repo=svc · verify=command: pytest -q (출처: 저장소) · state=idle · session=-\n  - work/web_1 · repo=web · verify=(정하지 않음) · state=idle · session=-\n  검증 방법 보기·정하기: pm-config verify <repo 또는 work/<repo>_<N>> [<값>]\n";
+    let state = "\n# pm config 콘솔 — 세션: s1\n## repos (areas.md per-repo 레지스트리):\n  - svc · prefix=svc · git=git@h:me/svc.git · verify=command: pytest -q · owner=me · base=(bare HEAD)\n  - web · prefix=- · git=git@h:me/web.git · verify=(정하지 않음) · owner=me · base=develop\n  - pfx · prefix=pfx · git=- · verify=(정하지 않음) · owner=- · base=(bare HEAD)\n## slots (worktree 풀 대여):\n  - work/svc_1 · repo=svc · verify=command: ctest -R hil (출처: 슬롯) · state=leased · session=s1\n  - work/svc_2 · repo=svc · verify=command: pytest -q (출처: 저장소) · state=idle · session=-\n  - work/web_1 · repo=web · verify=(정하지 않음) · state=idle · session=-\n  검증 방법 보기·정하기: pm config verify <repo 또는 work/<repo>_<N>> [<값>]\n";
     assert_eq!(home.quits("q\n", &none), format!("{state}{MENU}콘솔 종료.\n"));
     // CRLF 줄과 대문자 메뉴 키(case_insensitive_menu_key).
     assert!(home.quits("Q\r\n", &none).ends_with("선택: 콘솔 종료.\n"));
@@ -214,7 +214,7 @@ fn console_cases() {
     let (result, _) = home.console(b"q\n", &none);
     let Err(PmError::Engine(error)) = result else { panic!("엔진 오류여야 한다: {result:?}") };
     assert_eq!(error.kind, "VerifyNotationError");
-    assert!(error.detail.starts_with("work/app_1 의 슬롯 값 'pytest -q'") && error.detail.contains("`pm-config verify work/app_1 <값>`"), "{}", error.detail);
+    assert!(error.detail.starts_with("work/app_1 의 슬롯 값 'pytest -q'") && error.detail.contains("`pm config verify work/app_1 <값>`"), "{}", error.detail);
 
     // ── 빈 상태(empty_state_does_not_crash).
     home.clear();
@@ -226,7 +226,7 @@ fn console_cases() {
         let out = home.quits(&format!("r\nsvc\ngit@h:me/svc.git\n{base}\nq\n"), &actions);
         assert_eq!(*actions.calls.borrow(), [repo_add("svc", "git@h:me/svc.git", expected)], "{base:?}");
         assert_eq!(renders(&out), 2, "{out}");
-        assert!(out.contains("선택: repo 이름 (= prefix): git URL: base 브랜치 (빈 입력 = 기본 브랜치 사용): \n# pm-config 콘솔"), "{out}");
+        assert!(out.contains("선택: repo 이름 (= prefix): git URL: base 브랜치 (빈 입력 = 기본 브랜치 사용): \n# pm config 콘솔"), "{out}");
     }
     // 빈 이름·빈 URL 은 취소(r_empty_name_cancels).
     for (input, line) in [("r\n\nq\n", "  (repo 이름 비어 있음 — 취소)\n"), ("r\nsvc\n  \nq\n", "  (git URL 비어 있음 — 취소)\n")] {
@@ -261,7 +261,7 @@ fn console_cases() {
     let actions = Recorded::new();
     let out = home.quits("m\nq\n", &actions);
     assert_eq!(*actions.calls.borrow(), [Call::Models]);
-    assert!(out.contains("선택: (모델 안내)\n\n# pm-config") && renders(&out) == 2, "{out}");
+    assert!(out.contains("선택: (모델 안내)\n\n# pm config") && renders(&out) == 2, "{out}");
 
     // ── [u](u_routes_to_cmd_update·u_rerenders_after_update·u_eof_after_update_quits_gracefully): 인자 없는 갱신, 다시 그린다.
     let actions = Recorded::new();
@@ -270,8 +270,8 @@ fn console_cases() {
     assert!(out.ends_with(&format!("{EMPTY_STATE}{MENU}\n콘솔 종료.\n")) && renders(&out) == 2, "{out}");
     // 실행 파일을 바꿨으면 안내 줄과 그 종료 코드로 끝난다(D3). Ctrl+C 로 끝난 갱신은 130.
     for (run, exit, tail) in [
-        (UpdateRun { exit: Exit::Unsuccessful, replaced: true }, Exit::Unsuccessful, "선택: 콘솔 종료 — 엔진 실행 파일이 바뀌었다. pm-config 로 콘솔을 다시 연다.\n"),
-        (UpdateRun { exit: Exit::Success, replaced: true }, Exit::Success, "선택: 콘솔 종료 — 엔진 실행 파일이 바뀌었다. pm-config 로 콘솔을 다시 연다.\n"),
+        (UpdateRun { exit: Exit::Unsuccessful, replaced: true }, Exit::Unsuccessful, "선택: 콘솔 종료 — 엔진 실행 파일이 바뀌었다. pm config 로 콘솔을 다시 연다.\n"),
+        (UpdateRun { exit: Exit::Success, replaced: true }, Exit::Success, "선택: 콘솔 종료 — 엔진 실행 파일이 바뀌었다. pm config 로 콘솔을 다시 연다.\n"),
         (UpdateRun { exit: Exit::Interrupted, replaced: false }, Exit::Interrupted, "선택: "),
     ] {
         let actions = Recorded::updating(run);

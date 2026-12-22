@@ -67,7 +67,7 @@ fn judgment_inputs(ctx: &Ctx, ticket: &str) -> Result<Result<(String, Vec<Round>
     match load_rounds(&tickets_dir(&ctx.home), ticket) {
         Ok(rounds) => Ok(Ok((spec, rounds))),
         Err(RoundsLoadError::Rounds(error)) => Ok(Err(unreadable_input(ticket, &error.0))),
-        Err(RoundsLoadError::Engine(error)) if error.kind == "RecursionError" => Err(error.into()),
+        Err(RoundsLoadError::Engine(error)) if error.kind == "깊이 초과" => Err(error.into()),
         Err(RoundsLoadError::Engine(error)) => Ok(Err(unreadable_input(ticket, &error.detail))),
     }
 }
@@ -242,7 +242,7 @@ fn round_problem(ctx: &Ctx, tree: &Path, row: &JValue, text: &str, reserved: &st
         let board_name = row_text(row, "board_rel").rsplit('/').next().unwrap_or_default().to_string();
         let copy = expected_slot_round_path(tree, row)?;
         return Ok(Some(Problem::Stop(format!(
-            "developer 라운드 돌려받기 멈춤: 검증 방법이 정해지지 않았습니다(저장소 {repo}). `pm-config verify {repo} none` 또는 `pm-config verify {repo} \"command: <명령>\"` 로 정한 뒤 같은 경로로 다시 돌려받으세요. board 라운드 파일과 slot run-dir 은 그대로 보존했습니다: round={board_name} · copy={}. `command:` 로 정했다면 사본 끝에 `## 회귀` 절(커맨드 줄은 그 명령, 결과 줄은 그 명령을 돌린 `rc=0` 결과)을 적은 뒤 다시 돌려받으세요.",
+            "developer 라운드 돌려받기 멈춤: 검증 방법이 정해지지 않았습니다(저장소 {repo}). `pm config verify {repo} none` 또는 `pm config verify {repo} \"command: <명령>\"` 로 정한 뒤 같은 경로로 다시 돌려받으세요. board 라운드 파일과 slot run-dir 은 그대로 보존했습니다: round={board_name} · copy={}. `command:` 로 정했다면 사본 끝에 `## 회귀` 절(커맨드 줄은 그 명령, 결과 줄은 그 명령을 돌린 `rc=0` 결과)을 적은 뒤 다시 돌려받으세요.",
             display(&copy)
         ))));
     }
@@ -337,7 +337,7 @@ fn developer_round_problem(
     };
     let is_fix = rounds.iter().any(|item| item.role == INTERNAL_REVIEW_ROLE && item.ordinal < ordinal && !item.pending);
     let form_rows = dev_round_form_verify_rows(&normalized_newlines(reserved))
-        .map_err(|_| EngineError::new("RecursionError", format!("예약 빈 양식의 {PM_REVIEW_VERIFY_BLOCK} 블록 JSON 겹침 깊이 초과: ordinal={ordinal}")))?;
+        .map_err(|_| EngineError::new("깊이 초과", format!("예약 빈 양식의 {PM_REVIEW_VERIFY_BLOCK} 블록 JSON 겹침 깊이 초과: ordinal={ordinal}")))?;
     let Some(form_rows) = form_rows else {
         return Ok(Some(format!("예약 빈 양식의 {PM_REVIEW_VERIFY_BLOCK} 블록을 읽지 못해 돌려받기 판정을 낼 수 없습니다: ordinal={ordinal}")));
     };
@@ -583,6 +583,30 @@ mod tests {
         match result {
             Err(CopyError::Pm(error)) => assert!(format!("{error:?}").contains("locked/test_x.py"), "{error:?}"),
             other => panic!("엔진 오류가 아니다: {other:?}"),
+        }
+    }
+
+    /// 라운드 블록 JSON 겹침이 상한을 넘으면 판정 입력 읽기는 거절 글이 아니라 종류 `깊이 초과` 의 엔진 오류로 끝난다. 그 밖의
+    /// 라운드 읽기 실패(이름 문법을 벗어난 항목)는 거절 글이다.
+    #[test]
+    fn judgment_inputs_deep_round_block_is_engine_error() {
+        let fixture = crate::harness::delegate_fixture::Fixture::new();
+        let git = crate::git::RealGit::new(&fixture.env).unwrap();
+        let ctx = fixture.ctx(&git);
+        let tickets = tickets_dir(&ctx.home);
+        std::fs::create_dir_all(tickets.join("open")).unwrap();
+        std::fs::write(tickets.join("open/T-0001-deep.md"), "---\nid: T-0001\ntitle: t\nstatus: open\n---\n\n본문\n").unwrap();
+        let rounds = tickets.join("rounds/T-0001");
+        std::fs::create_dir_all(&rounds).unwrap();
+        std::fs::write(rounds.join("notes.md"), "x\n").unwrap();
+        let Ok(Err(refusal)) = judgment_inputs(&ctx, "T-0001") else { panic!("이름 문법 위반은 거절 글이어야 한다") };
+        assert!(refusal.starts_with("돌려받기 판정 입력을 읽지 못했습니다: T-0001: "), "{refusal}");
+        std::fs::remove_file(rounds.join("notes.md")).unwrap();
+        let deep = format!("## 리뷰 (code-reviewer · 2026-01-02)\n\n```pm-review-v1\n{{\"a\":{}{}}}\n```\n", "[".repeat(200), "]".repeat(200));
+        std::fs::write(rounds.join("01-code-reviewer.md"), deep).unwrap();
+        match judgment_inputs(&ctx, "T-0001") {
+            Err(CopyError::Pm(pm_core::exit::PmError::Engine(error))) => assert_eq!(error.kind, "깊이 초과", "{error:?}"),
+            other => panic!("깊이 초과 엔진 오류가 아니다: {other:?}"),
         }
     }
 }

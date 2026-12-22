@@ -24,9 +24,10 @@ use pm_pycompat::pyyaml::{safe_load, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const FIXTURE: &str = include_str!("fixtures/lint_rules_cases.hex");
-/// Rust 판에서 지운 권고 종류 — 어댑터 어긋남(`adapter-drift`)은 맞춘 판 기록에 `shipped=` 가 없어져 지웠다(T-1181 PM-2). Python 자료의
+/// Rust 판에서 지운 권고 종류 — 어댑터 어긋남(`adapter-drift`)은 맞춘 판 기록에 `shipped=` 가 없어져 지웠다(T-1181 PM-2). 문서 덮음
+/// (`coverage`)은 `pm domain coverage` 와 함께 지웠다(T-1174 PM-2). Python 자료의
 /// `advisory_kinds` 묶음에서만 뺀다.
-const REMOVED_ADVISORY_KINDS: [&str; 1] = ["adapter-drift"];
+const REMOVED_ADVISORY_KINDS: [&str; 2] = ["adapter-drift", "coverage"];
 const AREAS_REL: &str = ".project_manager/areas.md";
 /// 생성기의 고정 스킬 카드 이름.
 const SKILLS: [&str; 8] = ["pm-adr", "pm-bootstrap", "pm-cluster-claim", "pm-handoff", "spike-new", "pm", "pm-x", "pm x"];
@@ -168,7 +169,7 @@ fn rust_result(group: &str, input: &JValue) -> JValue {
                 .collect();
             match dependency_findings(&tickets) {
                 Ok(found) => findings(&found),
-                Err(error) => raised("TypeError", &error.0),
+                Err(error) => raised("형식 오류", &error.0),
             }
         }
         "claim_residue" => findings(&claim_residue_finding(&yaml(input)).into_iter().collect::<Vec<_>>()),

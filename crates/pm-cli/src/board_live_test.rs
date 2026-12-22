@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 /// Rust 판에만 있는 라이브 시험 기록 형식 오류의 이름.
 const LIVE_TEST_RECORD_ERROR: &str = "라이브 시험 기록";
-const BROKEN_SIDECAR: &str = "live-test: fail — 보호훅 engine-root sidecar 무효 (hooksPath 설치됐으나 PM 홈 board.py 미해소) — 기록 위치와 훅 read 위치가 갈릴 수 있어 거부(false-green 차단). engine-root sidecar 수리 또는 `pm-config repo add` 재실행. 릴리즈 차단.";
+const BROKEN_SIDECAR: &str = "live-test: fail — 보호 훅 폴더(core.hooksPath)의 뿌리에 PM 홈 표지(.project_manager/install.json)가 없다 — 기록 위치와 훅이 읽는 위치가 갈릴 수 있어 거부(false-green 차단). `pm config repo add` 재실행. 릴리즈 차단.";
 const CWD_WITH_IDENTITY: &str = "[중단] live-test record의 --cwd는 --task/--repo/--slot과 함께 쓸 수 없다. 외부 경로 override를 허용하지 않는다. 경로 핀은 --cwd <경로>만, task 작업공간은 --cwd 없이 --task <task> [--repo <repo> --slot <N>]로 실행하라.";
 const RECORD_EMPTY_CWD: &str = "[중단] live-test record의 --cwd 경로가 비어 있다. 검증할 코드 트리 경로를 지정하라.";
 const CHECK_EMPTY_CWD: &str = "[중단] live-test check 의 --cwd 경로가 비어 있다. 검증할 코드 트리 경로를 지정하라.";
@@ -277,7 +277,7 @@ fn check(ctx: &Ctx, args: &LiveTestArgs) -> Result<Exit, PmError> {
         return Ok(Exit::Rejected);
     }
     let Some(data) = read_live_record(&flag)? else {
-        ctx.out.err_line("live-test: 기록 없음 — `board.py live-test record` 필요 (릴리즈 차단).");
+        ctx.out.err_line("live-test: 기록 없음 — `pm board live-test record` 필요 (릴리즈 차단).");
         return Ok(Exit::Rejected);
     };
     let get = |key: &str| data.iter().find(|(name, _)| name == key).map(|(_, value)| value);

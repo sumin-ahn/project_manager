@@ -17,8 +17,8 @@ const CONTAMINATION_DISPLAY_LIMIT: usize = 5;
 const LIST_ITEM_MARKERS: [&str; 2] = ["- ", "* "];
 /// 목록 항목 앞에서 떼는 글자(Python `lstrip("-* ")`).
 const LIST_ITEM_LEAD: [char; 3] = ['-', '*', ' '];
-/// 기본값이 없는 키를 정수로 읽을 때의 Python 예외 글(`int(None)`).
-const INT_OF_NONE_MESSAGE: &str = "int() argument must be a string, a bytes-like object or a real number, not 'NoneType'";
+/// 기본값이 없는 키를 정수로 읽을 때의 오류 글.
+const INT_OF_NONE_MESSAGE: &str = "정수 칸이 비어 있다 (null)";
 
 macro_rules! cached_regex {
     ($name:ident, $pattern:expr) => {
@@ -210,11 +210,11 @@ pub fn knob_raw(conf: &[(String, String)], key: &str) -> String {
 /// 엔진 오류다(값을 지어내지 않는다).
 pub fn conf_default_int(key: &str) -> Result<u64, EngineError> {
     let Some(text) = conf_schema::default_for(key) else {
-        return Err(EngineError::new("TypeError", INT_OF_NONE_MESSAGE));
+        return Err(EngineError::new("형식 오류", INT_OF_NONE_MESSAGE));
     };
     py_strip(text)
         .parse()
-        .map_err(|_| EngineError::new("ValueError", format!("invalid literal for int() with base 10: {}", py_repr_str(text))))
+        .map_err(|_| EngineError::new("값 오류", format!("정수가 아니다: {}", py_repr_str(text))))
 }
 
 #[cfg(test)]

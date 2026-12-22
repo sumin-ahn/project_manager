@@ -62,8 +62,8 @@ const UNMERGED_ENTRIES: &str = "풀리지 않은 충돌 항목";
 /// 묶음 기록의 브랜치 칸.
 const BRANCH_KEY: &str = "branch";
 const BASE_BRANCH_KEY: &str = "base_branch";
-/// `rounds resolve` 를 부르는 명령 줄(안내 글의 스크립트 이름 바꾸기는 9단계).
-const DELEGATE_SCRIPT: &str = "pm_delegate.py";
+/// `rounds resolve` 를 부르는 명령 줄.
+const DELEGATE_SCRIPT: &str = "pm delegate";
 
 /// 단계 키.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,7 +280,7 @@ pub(crate) fn run_close(ctx: &Ctx, request: &CloseRequest, interrupted: &dyn Fn(
     let declared = cluster_members(&ctx.home, request.cluster, out)?;
     if declared.is_empty() {
         out.err_line(&format!(
-            "\n[중단] 묶음을 찾지 못했다: {} — 멤버 조회는 `board.py cluster show <ticket-group>` 이다.",
+            "\n[중단] 묶음을 찾지 못했다: {} — 멤버 조회는 `pm board cluster show <ticket-group>` 이다.",
             request.cluster
         ));
         return Ok(Exit::Rejected);
@@ -318,7 +318,7 @@ pub(crate) fn run_close(ctx: &Ctx, request: &CloseRequest, interrupted: &dyn Fn(
         let branches = declared_branches(ctx, request.cluster)?;
         let Some(branch) = branches.branch else {
             return Err(EngineError::new(
-                "RuntimeError",
+                "실행 오류",
                 format!("{} 묶음 기록의 branch 가 작업 트리를 찾은 뒤 사라졌다 — 다시 실행하라.", request.cluster),
             )
             .into());
@@ -615,7 +615,7 @@ impl<'a> Closer<'a> {
     /// 통합 브랜치 선언 없음 글.
     fn integration_undeclared(&self) -> String {
         format!(
-            "{} 묶음 기록이 통합 브랜치(base_branch)를 선언하지 않았다 — 재배치·머지의 대상이 그 선언이다. `board.py cluster show {}` 로 묶음 기록을 확인하고 `base_branch` 를 채운 뒤 다시 실행하라.",
+            "{} 묶음 기록이 통합 브랜치(base_branch)를 선언하지 않았다 — 재배치·머지의 대상이 그 선언이다. `pm board cluster show {}` 로 묶음 기록을 확인하고 `base_branch` 를 채운 뒤 다시 실행하라.",
             self.cluster, self.cluster
         )
     }
@@ -923,7 +923,7 @@ impl<'a> Closer<'a> {
         let rc = verification::run(self.ctx, tree, &command)?;
         if rc != 0 {
             return Ok(StepOutcome::Blocked(format!(
-                "검증 실패 (rc={rc}) — `{command}` (출처: {origin}). 완료 기록 전에 멈췄다(멤버는 claimed 그대로). 고친 뒤 다시 실행하라. 검증 방법을 바꾸려면 `pm-config verify {target} <값>`."
+                "검증 실패 (rc={rc}) — `{command}` (출처: {origin}). 완료 기록 전에 멈췄다(멤버는 claimed 그대로). 고친 뒤 다시 실행하라. 검증 방법을 바꾸려면 `pm config verify {target} <값>`."
             )));
         }
         out.line("  ✓ 검증 통과 (rc=0)");
@@ -1233,7 +1233,7 @@ impl<'a> Closer<'a> {
         board_lock(&ctx.home, || {
             let Some(mut record) = load_cluster(&ctx.home, self.cluster, ctx.out)? else { return Ok(()) };
             let Value::Map(entries) = &mut record else {
-                return Err(EngineError::new("TypeError", format!("{} 묶음 기록 머리말이 매핑이 아니다", self.cluster)).into());
+                return Err(EngineError::new("형식 오류", format!("{} 묶음 기록 머리말이 매핑이 아니다", self.cluster)).into());
             };
             match step.filter(|value| !matches!(value, Value::Null)) {
                 None => entries.retain(|(key, _)| key.as_str() != Some(CLOSE_STEP_KEY)),

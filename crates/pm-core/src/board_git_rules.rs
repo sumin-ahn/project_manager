@@ -372,7 +372,7 @@ pub fn claim_block_message(ticket_id: &str, blocked: &ClaimBlocked) -> String {
                 None => "뒤처진 커밋 수는 판정불가다(rev-list 실패·list/show 의 freshness 와 같은 판정)".to_string(),
             };
             format!(
-                "claim race lost on {ticket_id} — 원격 board 에서 이미 {place}/ 상태다(다른 세션이 먼저 잡았거나 이미 처리됨·로컬 변경 0). 로컬 사본이 stale 했다 — {gap}. `board.py list --all` 로 현황을 확인하라."
+                "claim race lost on {ticket_id} — 원격 board 에서 이미 {place}/ 상태다(다른 세션이 먼저 잡았거나 이미 처리됨·로컬 변경 0). 로컬 사본이 stale 했다 — {gap}. `pm board list --all` 로 현황을 확인하라."
             )
         }
         ClaimBlock::Dirty => format!(

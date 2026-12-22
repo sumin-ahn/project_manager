@@ -36,8 +36,8 @@ fn path_error(error: PathError) -> EngineError {
 fn slot_op_error(error: crate::worktree_pool::SlotOpError) -> EngineError {
     match error {
         crate::worktree_pool::SlotOpError::Pm(PmError::Engine(error)) => error,
-        crate::worktree_pool::SlotOpError::Pm(PmError::Reject(text)) => EngineError::new("RuntimeError", text),
-        crate::worktree_pool::SlotOpError::Refused(refusal) => EngineError::new("RuntimeError", format!("{refusal:?}")),
+        crate::worktree_pool::SlotOpError::Pm(PmError::Reject(text)) => EngineError::new("실행 오류", text),
+        crate::worktree_pool::SlotOpError::Refused(refusal) => EngineError::new("실행 오류", format!("{refusal:?}")),
     }
 }
 

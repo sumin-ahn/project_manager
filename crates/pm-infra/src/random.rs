@@ -49,7 +49,7 @@ fn fill_from_os(buffer: &mut [u8]) -> Result<(), EngineError> {
             BCryptGenRandom(std::ptr::null_mut(), chunk.as_mut_ptr(), chunk.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
         };
         if status != 0 {
-            return Err(EngineError::new("OSError", format!("BCryptGenRandom 실패: NTSTATUS 0x{:08x}", status as u32)));
+            return Err(EngineError::new("OS 오류", format!("BCryptGenRandom 실패: NTSTATUS 0x{:08x}", status as u32)));
         }
     }
     Ok(())

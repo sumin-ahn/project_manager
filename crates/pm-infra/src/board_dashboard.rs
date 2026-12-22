@@ -57,7 +57,7 @@ pub fn refresh_board_locked(home: &Home, clock: &dyn Clock, out: &Out) -> Result
 
 /// 머리말 값을 Python `json.dumps` 가 쓰는 JSON 값으로. 날짜·시각은 `TypeError`(JSON 으로 쓰지 못함)다.
 fn json_of(value: &Value) -> Result<JValue, EngineError> {
-    let not_serializable = |name: &str| EngineError::new("TypeError", format!("Object of type {name} is not JSON serializable"));
+    let not_serializable = |name: &str| EngineError::new("형식 오류", format!("JSON 으로 쓸 수 없는 값이다 ({name})"));
     Ok(match value {
         Value::Null => JValue::Null,
         Value::Bool(flag) => JValue::Bool(*flag),
@@ -75,7 +75,7 @@ fn json_of(value: &Value) -> Result<JValue, EngineError> {
                     Value::Int(number) => number.to_string(),
                     Value::Bool(flag) => (if *flag { "true" } else { "false" }).to_string(),
                     Value::Null => "null".to_string(),
-                    other => return Err(EngineError::new("TypeError", format!("keys must be str, int, float, bool or None, not {}", other.type_name()))),
+                    other => return Err(EngineError::new("형식 오류", format!("JSON 키로 쓸 수 없는 값이다 ({})", other.type_name()))),
                 };
                 object.push((key, json_of(item)?));
             }
@@ -194,7 +194,7 @@ mod tests {
         assert_eq!(dumps(document.get("regression").unwrap(), JsonLayout::OneLine), r#"{"verdict": "pass"}"#);
         std::fs::write(root.join(".project_manager/.local/live-test.json"), "{broken").unwrap();
         let (broken, _) = snapshot(&root);
-        assert!(matches!(broken, Err(PmError::Engine(ref error)) if error.kind == "JSONDecodeError"), "D14: {broken:?}");
+        assert!(matches!(broken, Err(PmError::Engine(ref error)) if error.kind == "JSON 오류"), "D14: {broken:?}");
         let keys: Vec<&str> = match &document { JValue::Obj(pairs) => pairs.iter().map(|(key, _)| key.as_str()).collect(), _ => unreachable!() };
         assert_eq!(keys, ["counts", "open", "lint", "regression", "live_test"]);
     }
@@ -218,6 +218,6 @@ mod tests {
         ticket(&root, "open", "T-0097", "");
         std::fs::write(open.join("T-0097-t.md"), "---\nid: T-0097\ntitle: 2026-12-10\n---\n").unwrap();
         let (error, _) = snapshot(&root);
-        assert!(matches!(error, Err(PmError::Engine(ref error)) if error.kind == "TypeError"), "{error:?}");
+        assert!(matches!(error, Err(PmError::Engine(ref error)) if error.kind == "형식 오류"), "{error:?}");
     }
 }

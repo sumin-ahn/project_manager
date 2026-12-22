@@ -22,10 +22,7 @@ pub fn str_or_empty(fm: &Value, key: &str) -> Result<String, PyTypeError> {
         None => Ok(String::new()),
         Some(v) if !v.truthy() => Ok(String::new()),
         Some(Value::Str(s)) => Ok(s.clone()),
-        Some(other) => Err(PyTypeError(format!(
-            "argument of type '{}' is not iterable",
-            other.type_name()
-        ))),
+        Some(other) => Err(PyTypeError(format!("글이 아니다 ({})", other.type_name()))),
     }
 }
 

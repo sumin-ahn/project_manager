@@ -19,10 +19,10 @@ use pm_core::upstream_rules::{classify_upstream, UpstreamKind};
 /// `local.conf` 의 upstream 키.
 const UPSTREAM_PATH_KEY: &str = "upstream.path";
 /// pathlib 이 홈을 정하지 못할 때의 예외(Python `RuntimeError("Could not determine home directory.")`).
-const RUNTIME_ERROR: &str = "RuntimeError";
+const RUNTIME_ERROR: &str = "실행 오류";
 const NO_HOME_TEXT: &str = "Could not determine home directory.";
 /// `urlsplit` 이 거절한 주소의 예외 이름.
-const VALUE_ERROR: &str = "ValueError";
+const VALUE_ERROR: &str = "값 오류";
 
 /// 검사 방식과 낮춤 경고(있으면 한 줄).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,15 +220,15 @@ mod tests {
         let kit = Kit::new(&[FRAMEWORK_ROW]);
         kit.conf("upstream.path=~nosuchuser-r706/code_3\n");
         let error = kit.mode("code").unwrap_err();
-        assert_eq!(error.kind, "RuntimeError");
-        assert!(error.detail.starts_with("upstream 경로 해소 실패(~nosuchuser-r706/code_3) — RuntimeError: "), "{error:?}");
+        assert_eq!(error.kind, "실행 오류");
+        assert!(error.detail.starts_with("upstream 경로 해소 실패(~nosuchuser-r706/code_3) — 실행 오류: "), "{error:?}");
         #[cfg(unix)]
         {
             let loop_root = kit.home.root.join("고리");
             std::os::unix::fs::symlink(&loop_root, &loop_root).unwrap();
             kit.conf("upstream.path=고리/x\n");
             let error = kit.mode("code").unwrap_err();
-            assert!(error.detail.starts_with("upstream 경로 해소 실패(고리/x) — RuntimeError: Symlink loop"), "{error:?}");
+            assert!(error.detail.starts_with("upstream 경로 해소 실패(고리/x) — 실행 오류: Symlink loop"), "{error:?}");
         }
     }
 

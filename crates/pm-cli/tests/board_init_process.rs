@@ -60,7 +60,7 @@ fn unreadable_conf_home_changes_nothing() {
     std::fs::write(home.home.join(LOCAL_CONF), b"identity.user=\xff\n").unwrap();
     let run = home.pm(&["board", "init", "--prefix", "qa", "--user-ack", "qa", "--area", "설명"]);
     assert_eq!(run.code, 1, "{run:?}");
-    assert!(run.err.starts_with("[엔진 오류] UnicodeDecodeError"), "{}", run.err);
+    assert!(run.err.starts_with("[엔진 오류] UTF-8 오류"), "{}", run.err);
     assert_eq!(std::fs::read_to_string(home.areas()).unwrap(), areas);
 }
 

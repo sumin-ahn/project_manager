@@ -479,8 +479,8 @@ fn fetch_failure(error: FetchError, url: &str, asset_url_text: &str, install_sho
         FetchError::NoCurl => reject(format!("[중단] curl 을 찾지 못했다 — curl 을 설치하거나 {asset_url_text} 를 받아 {install_shown} 에 둔다")),
         FetchError::Failed { code, stderr } => reject(format!("[중단] 받지 못했다: {url} (curl 종료 코드 {code}: {stderr})")),
         FetchError::TimedOut => reject(format!("[중단] 받지 못했다: {url} ({}초 안에 끝나지 않았다)", DOWNLOAD_TIMEOUT.as_secs())),
-        FetchError::Launch(text) => Halt::Error(PmError::Engine(EngineError::new("OSError", format!("curl 을 띄우지 못했다: {text}")))),
-        FetchError::OptionLike(value) => Halt::Error(PmError::Engine(EngineError::new("ValueError", format!("받기 인자가 옵션 꼴이다: {value}")))),
+        FetchError::Launch(text) => Halt::Error(PmError::Engine(EngineError::new("OS 오류", format!("curl 을 띄우지 못했다: {text}")))),
+        FetchError::OptionLike(value) => Halt::Error(PmError::Engine(EngineError::new("값 오류", format!("받기 인자가 옵션 꼴이다: {value}")))),
     }
 }
 
@@ -647,7 +647,7 @@ fn spawn_finish(ctx: &Ctx, exe: &Path) -> Result<Exit, PmError> {
         command.env(name, value);
     }
     let status = command.status().map_err(|error| {
-        PmError::Engine(EngineError::new("OSError", format!("완료 단계를 띄우지 못했다: {} ({error}) — pm update --finish 로 다시 한다", display(exe))))
+        PmError::Engine(EngineError::new("OS 오류", format!("완료 단계를 띄우지 못했다: {} ({error}) — pm update --finish 로 다시 한다", display(exe))))
     })?;
     match status.code() {
         Some(0) => Ok(Exit::Success),
@@ -655,7 +655,7 @@ fn spawn_finish(ctx: &Ctx, exe: &Path) -> Result<Exit, PmError> {
         Some(2) => Ok(Exit::UsageError),
         Some(130) => Ok(Exit::Interrupted),
         other => Err(PmError::Engine(EngineError::new(
-            "OSError",
+            "OS 오류",
             format!("완료 단계가 {} 로 끝났다 — pm update --finish 로 다시 한다", other.map_or_else(|| "신호".to_string(), |code| format!("종료 코드 {code}"))),
         ))),
     }

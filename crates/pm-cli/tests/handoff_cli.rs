@@ -494,7 +494,7 @@ fn playbook_missing_and_raw_corrupt_stop_before_writes() {
     let before = h.snapshot();
     let run = h.run(&REAL);
     assert_eq!(run.code, 1);
-    assert!(run.err.contains("FileNotFoundError") && run.err.contains("pm_playbook.md"), "{}", run.err);
+    assert!(run.err.contains("OS 오류") && run.err.contains("pm_playbook.md"), "{}", run.err);
     h.assert_unchanged(&before);
     assert!(!run.out.contains("[세션]"));
 
@@ -525,7 +525,7 @@ fn pm_state_missing_and_log_missing_stop_before_writes() {
     let run = h.run(&REAL);
     assert_eq!(run.code, 1);
     // 홈 기준 경로는 `str(Path)` 꼴이라 이 OS 의 구분자로 적힌다(Python `_rel_to_repo` 와 같다).
-    let missing = format!("FileNotFoundError: 기록 파일 없음: {}", LOG.replace('/', std::path::MAIN_SEPARATOR_STR));
+    let missing = format!("OS 오류: 기록 파일 없음: {}", LOG.replace('/', std::path::MAIN_SEPARATOR_STR));
     assert!(run.err.contains(&missing), "{}", run.err);
     h.assert_unchanged(&before);
 }
@@ -996,7 +996,7 @@ fn handoff_raw_sweep_propagates_corrupt_record_read_failure() {
     let before = h.snapshot();
     let run = h.run(&REAL);
     assert_eq!(run.code, 1);
-    assert!(run.err.contains("Error"), "{}", run.err);
+    assert!(run.err.starts_with("[엔진 오류] JSON 오류: "), "{}", run.err);
     assert!(!run.out.contains("미마감 raw 없음"));
     h.assert_unchanged_but_raw_lock(&before);
 }

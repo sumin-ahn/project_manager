@@ -89,7 +89,7 @@ fn check_hook_file_and_refresh() {
     assert_eq!(run.out.lines().last(), Some(format!("board refreshed: {board_md}").as_str()), "{run:?}");
     assert!(home.board_root.join("board.md").is_file());
     // 훅 파일은 세지 않는다(Python `cmd_refresh` 는 `lint_tickets` 건수만).
-    assert_eq!(run.err.lines().collect::<Vec<_>>(), ["⚠️  1 lint issue(s) — run `board.py lint` for detail"], "{run:?}");
+    assert_eq!(run.err.lines().collect::<Vec<_>>(), ["⚠️  1 lint issue(s) — run `pm board lint` for detail"], "{run:?}");
 
     let quiet = quiet_home("refresh-quiet");
     let run = pm_in(&quiet.tmp, &quiet.root, &quiet.root, &["refresh"], &[]);
@@ -148,7 +148,7 @@ fn check_codex_observation_home() {
     let run = lint(&home, &[]);
     assert_eq!(run.code, 1, "{run:?}");
     let shown = home.root.join(observations.replace('/', std::path::MAIN_SEPARATOR_STR));
-    let head = format!("[엔진 오류] RecursionError: Codex 관측 기록을 읽지 못했다: {}: line=2: ", shown.display());
+    let head = format!("[엔진 오류] 깊이 초과: Codex 관측 기록을 읽지 못했다: {}: line=2: ", shown.display());
     assert!(run.err.starts_with(&head), "{run:?}");
     assert_eq!(report_lines(&run), Vec::<&str>::new(), "{run:?}");
 }

@@ -155,10 +155,10 @@ pub(crate) mod tests {
         std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o000)).unwrap();
         let result = next_archive_index(&archive);
         std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(result.unwrap_err().kind, "PermissionError");
+        assert_eq!(result.unwrap_err().kind, "OS 오류");
         let looped = d.path().join("loop");
         std::os::unix::fs::symlink(&looped, &looped).unwrap();
-        assert_eq!(next_archive_index(&looped).unwrap_err().kind, "OSError", "고리 링크(ELOOP)");
+        assert_eq!(next_archive_index(&looped).unwrap_err().kind, "OS 오류", "고리 링크(ELOOP)");
     }
 
     #[test]
@@ -176,7 +176,7 @@ pub(crate) mod tests {
         // 부모 폴더는 만들지 않는다.
         let missing = d.path().join("none").join("current.md");
         let error = EngineError::from(replace_atomic(&missing, "x").unwrap_err());
-        assert_eq!(error.kind, "FileNotFoundError");
+        assert_eq!(error.kind, "OS 오류");
         assert!(!d.path().join("none").exists());
     }
 
@@ -231,7 +231,7 @@ pub(crate) mod tests {
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
         let result = replace_atomic(&ro.join("current.md"), "new");
         std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(EngineError::from(result.unwrap_err()).kind, "PermissionError");
+        assert_eq!(EngineError::from(result.unwrap_err()).kind, "OS 오류");
         assert_eq!(std::fs::read_to_string(ro.join("current.md")).unwrap(), "old");
         assert_eq!(names(&ro), ["current.md"]);
     }
@@ -245,7 +245,7 @@ pub(crate) mod tests {
         std::fs::create_dir(&target).unwrap();
         std::fs::write(target.join("keep"), "k").unwrap();
         let error = EngineError::from(replace_atomic(&target, "new").unwrap_err());
-        assert_eq!(error.kind, "IsADirectoryError", "{}", error.detail);
+        assert_eq!(error.kind, "OS 오류", "{}", error.detail);
         assert_eq!(names(d.path()), ["current.md"]);
         assert_eq!(names(&target), ["keep"]);
         assert_eq!(std::fs::read_to_string(target.join("keep")).unwrap(), "k");

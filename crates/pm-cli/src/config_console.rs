@@ -23,7 +23,7 @@ use std::io::BufRead;
 const CONSOLE_MENU: &str = "메뉴: [r] repo 추가 · [w] worktree 추가 · [m] 위임 모델 안내 · [u] 엔진 갱신 · [s] 새로고침 · [q] 종료";
 const MENU_PROMPT: &str = "선택: ";
 const QUIT_LINE: &str = "콘솔 종료.";
-const REPLACED_LINE: &str = "콘솔 종료 — 엔진 실행 파일이 바뀌었다. pm-config 로 콘솔을 다시 연다.";
+const REPLACED_LINE: &str = "콘솔 종료 — 엔진 실행 파일이 바뀌었다. pm config 로 콘솔을 다시 연다.";
 
 /// 콘솔 동작 — 실행은 기존 처리 함수를 부르고, 시험은 받은 인자를 적는다.
 pub trait ConsoleActions {
@@ -110,7 +110,7 @@ fn quit_on_eof(ctx: &Ctx) -> Exit {
 fn ask(ctx: &Ctx, input: &mut dyn BufRead, prompt: &str) -> Result<Option<String>, PmError> {
     ctx.out.prompt(prompt);
     let mut line = String::new();
-    let read = input.read_line(&mut line).map_err(|error| EngineError::new("OSError", format!("콘솔 입력을 읽지 못했다: {error}")))?;
+    let read = input.read_line(&mut line).map_err(|error| EngineError::new("OS 오류", format!("콘솔 입력을 읽지 못했다: {error}")))?;
     if read == 0 {
         return Ok(None);
     }
@@ -175,7 +175,7 @@ fn update(ctx: &Ctx, actions: &dyn ConsoleActions) -> Result<Step, PmError> {
 fn render_state(ctx: &Ctx) -> Result<(), PmError> {
     ctx.out.line("");
     let session = session_name(&ctx.home, ctx.env, None)?;
-    ctx.out.line(&format!("# pm-config 콘솔 — 세션: {}", session.as_deref().unwrap_or("(비바인딩)")));
+    ctx.out.line(&format!("# pm config 콘솔 — 세션: {}", session.as_deref().unwrap_or("(비바인딩)")));
     render_repos(ctx)?;
     render_slots(ctx)
 }

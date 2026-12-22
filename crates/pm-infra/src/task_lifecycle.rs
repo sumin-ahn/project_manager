@@ -219,7 +219,7 @@ pub fn add_task_todo(ctx: &Ctx, name: &str, text: &str) -> Result<Option<Vec<JVa
             JValue::Int(number) => number.checked_add(1).map(JValue::Int),
             _ => None,
         }
-        .ok_or_else(|| EngineError::new("OverflowError", "할 일 next_id 가 이 판이 다루는 정수 범위를 넘는다"))?;
+        .ok_or_else(|| EngineError::new("범위 초과", "할 일 next_id 가 이 판이 다루는 정수 범위를 넘는다"))?;
         let row = JValue::Obj(vec![
             ("id".to_string(), next_id),
             ("text".to_string(), JValue::Str(body.to_string())),
@@ -572,7 +572,7 @@ mod tests {
         let added = add_task_todo(&ctx, "t1", "셋째").unwrap().unwrap();
         assert_eq!(added.iter().map(|todo| todo.get("id").cloned().unwrap()).collect::<Vec<_>>(), [JValue::Int(2), JValue::Int(3)]);
         let missing = refusal(close_task_todo(&ctx, "t1", 9).unwrap_err());
-        assert_eq!((missing.type_name(), missing.to_string().as_str()), ("LookupError", "todo #9 는 task 't1' 에 없다 (열린 ID: #2, #3)"));
+        assert_eq!((missing.type_name(), missing.to_string().as_str()), ("값 오류", "todo #9 는 task 't1' 에 없다 (열린 ID: #2, #3)"));
         assert_eq!(refusal(add_task_todo(&ctx, "t1", " \t").unwrap_err()).to_string(), "task 't1' 에 넣을 todo 내용이 비어 있다");
         assert_eq!(add_task_todo(&ctx, "none", "x").unwrap(), None);
         assert_eq!(close_task_todo(&ctx, "none", 1).unwrap(), None);
@@ -1021,7 +1021,7 @@ mod tests {
             assert_eq!(error.refusal().map(SlotRefusal::type_name), Some("InvalidTaskName"), "{name:?}");
         }
         let error = bind_task(&home.ctx(&git), "job", "", &[], false).unwrap_err();
-        assert_eq!(error.refusal().map(SlotRefusal::type_name), Some("ValueError"));
+        assert_eq!(error.refusal().map(SlotRefusal::type_name), Some("값 오류"));
         assert!(tasks(&home).is_empty() && !tasks_dir(&home.home).exists());
     }
 

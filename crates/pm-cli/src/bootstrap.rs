@@ -111,7 +111,7 @@ pub fn run(ctx: &Ctx, args: &BootstrapArgs) -> Result<Exit, PmError> {
     if let Err(invalid) = validate_task_name(&args.task, &registered, Os::CURRENT) {
         return Ok(name_error(ctx, &invalid.to_string()));
     }
-    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     let request = BootstrapRequest { task: args.task.clone(), json: args.json, force: args.force };
     run_bootstrap(ctx, &request, &board_read, &|| guard.interrupted())
 }

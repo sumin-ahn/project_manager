@@ -32,7 +32,7 @@ pub struct RenderError {
 
 impl RenderError {
     fn type_error(text: impl Into<String>) -> RenderError {
-        RenderError { kind: "TypeError", text: text.into() }
+        RenderError { kind: "형식 오류", text: text.into() }
     }
 }
 
@@ -47,15 +47,6 @@ pub struct DashRow {
 pub fn file_ticket_id(file_name: &str) -> String {
     crate::ticket_rules::ticket_id_from_filename(file_name)
         .unwrap_or_else(|| file_name.strip_suffix(TICKET_SUFFIX).unwrap_or(file_name).to_string())
-}
-
-/// CPython 오류 글의 형 이름(`tp_name`) — 날짜 형은 모듈 이름이 붙는다.
-fn tp_name(value: &Value) -> &'static str {
-    match value {
-        Value::Date { .. } => "datetime.date",
-        Value::DateTime(_) => "datetime.datetime",
-        other => other.type_name(),
-    }
 }
 
 /// `fm['id']` — 키가 있으면 `str(값)`, 없으면 파일 이름 ID.
@@ -78,17 +69,14 @@ fn join_items(value: Option<&Value>) -> Result<String, RenderError> {
         Value::Str(text) => return Ok(text.chars().map(String::from).collect::<Vec<_>>().join(", ")),
         Value::Seq(items) => items.iter().collect(),
         Value::Map(entries) => entries.iter().map(|(key, _)| key).collect(),
-        _ => return Err(RenderError::type_error("can only join an iterable")),
+        other => return Err(RenderError::type_error(format!("목록이 아니다 ({})", other.type_name()))),
     };
     let mut parts = Vec::with_capacity(items.len());
     for (index, item) in items.into_iter().enumerate() {
         match item {
             Value::Str(text) => parts.push(text.clone()),
             other => {
-                return Err(RenderError::type_error(format!(
-                    "sequence item {index}: expected str instance, {} found",
-                    tp_name(other)
-                )))
+                return Err(RenderError::type_error(format!("{index}번째 항목이 글이 아니다 ({})", other.type_name())))
             }
         }
     }
@@ -120,8 +108,7 @@ fn timestamp_cell(fm: &Value, key: &str) -> Result<String, RenderError> {
     match value {
         Value::Str(text) => Ok(text.chars().take(TIMESTAMP_CHARS).collect()),
         Value::Seq(items) => Ok(py_repr(&Value::Seq(items.iter().take(TIMESTAMP_CHARS).cloned().collect()))),
-        Value::Map(_) => Err(RenderError { kind: "KeyError", text: "slice(None, 19, None)".into() }),
-        other => Err(RenderError::type_error(format!("'{}' object is not subscriptable", tp_name(other)))),
+        other => Err(RenderError::type_error(format!("글이 아니다 ({})", other.type_name()))),
     }
 }
 
@@ -184,7 +171,7 @@ fn py_eq(a: &Value, b: &Value) -> bool {
 }
 
 fn unsupported(a: &Value, b: &Value) -> RenderError {
-    RenderError::type_error(format!("'<' not supported between instances of '{}' and '{}'", tp_name(a), tp_name(b)))
+    RenderError::type_error(format!("정렬할 수 없는 두 값이다 ({}, {})", a.type_name(), b.type_name()))
 }
 
 /// Python `a < b` — 비교할 수 없는 형이면 `TypeError`.
@@ -201,12 +188,12 @@ pub fn py_lt(a: &Value, b: &Value) -> Result<bool, RenderError> {
             let (aware_x, key_x) = datetime_key(x);
             let (aware_y, key_y) = datetime_key(y);
             if aware_x != aware_y {
-                return Err(RenderError::type_error("can't compare offset-naive and offset-aware datetimes"));
+                return Err(RenderError::type_error("시간대가 있는 시각과 없는 시각은 정렬할 수 없다"));
             }
             Ok(key_x < key_y)
         }
         (Value::Date { .. }, Value::DateTime(_)) | (Value::DateTime(_), Value::Date { .. }) => {
-            Err(RenderError::type_error("can't compare datetime.datetime to datetime.date"))
+            Err(RenderError::type_error("날짜와 시각은 정렬할 수 없다"))
         }
         (Value::Seq(x), Value::Seq(y)) => {
             match x.iter().zip(y).find(|(p, q)| !py_eq(p, q)) {
@@ -262,7 +249,7 @@ pub fn render_board(updated: &str, sections: &[(&str, Vec<DashRow>)]) -> Result<
         String::new(),
         "# Ticket Board".into(),
         String::new(),
-        "> 자동 생성 파생물 (git-untracked) — `board.py` 변경 명령마다 로컬 갱신 · `board.py refresh` 로 재생성. 단일 진실은 `tickets/`, 라이브 상태는 `board.py list`. 수동 편집 금지.".into(),
+        "> 자동 생성 파생물 (git-untracked) — `pm board` 변경 명령마다 로컬 갱신 · `pm board refresh` 로 재생성. 단일 진실은 `tickets/`, 라이브 상태는 `pm board list`. 수동 편집 금지.".into(),
         "> 작업 흐름: [`tickets/README.md`](tickets/README.md).".into(),
         String::new(),
     ];
@@ -378,20 +365,21 @@ mod tests {
     #[test]
     fn join_and_slice_follow_python_types() {
         assert_eq!(join_items(Some(&s("ab"))).unwrap(), "a, b");
-        assert_eq!(join_items(Some(&Value::Int(5))).unwrap_err().text, "can only join an iterable");
+        assert_eq!(join_items(Some(&Value::Int(5))).unwrap_err().text, "목록이 아니다 (int)");
         let mixed = Value::Seq(vec![s("a"), Value::Date { year: 2026, month: 1, day: 2 }]);
-        assert_eq!(join_items(Some(&mixed)).unwrap_err().text, "sequence item 1: expected str instance, datetime.date found");
+        assert_eq!(join_items(Some(&mixed)).unwrap_err().text, "1번째 항목이 글이 아니다 (date)");
         let map = fm(&[("claimed_at", fm(&[("a", s("b"))]))]);
-        assert_eq!(timestamp_cell(&map, "claimed_at").unwrap_err().kind, "KeyError");
+        let error = timestamp_cell(&map, "claimed_at").unwrap_err();
+        assert_eq!((error.kind, error.text.as_str()), ("형식 오류", "글이 아니다 (dict)"));
         let int = fm(&[("claimed_at", Value::Int(3))]);
-        assert_eq!(timestamp_cell(&int, "claimed_at").unwrap_err().text, "'int' object is not subscriptable");
+        assert_eq!(timestamp_cell(&int, "claimed_at").unwrap_err().text, "글이 아니다 (int)");
     }
 
     #[test]
     fn done_sort_is_stable_descending_and_mixed_types_raise() {
         let keys = vec![s("b"), s("a"), s("b"), s("c")];
         assert_eq!(sorted_descending(&keys).unwrap(), [3, 0, 2, 1]);
-        assert!(sorted_descending(&[s("a"), Value::Int(1)]).unwrap_err().text.starts_with("'<' not supported"));
+        assert!(sorted_descending(&[s("a"), Value::Int(1)]).unwrap_err().text.starts_with("정렬할 수 없는 두 값이다"));
         assert!(py_lt(&Value::Bool(true), &Value::Float(1.5)).unwrap());
         assert!(py_lt(&Value::Seq(vec![Value::Int(1)]), &Value::Seq(vec![Value::Int(1), Value::Int(0)])).unwrap());
     }

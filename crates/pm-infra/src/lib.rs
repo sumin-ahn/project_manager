@@ -57,7 +57,6 @@ pub mod delegate_resolve;
 pub mod delegate_scope_audit;
 pub mod delegate_scope_git;
 pub mod doc_affected;
-pub mod doc_coverage;
 pub mod doc_git;
 pub mod doc_lint;
 pub mod doc_page_store;

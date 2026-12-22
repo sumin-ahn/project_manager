@@ -89,7 +89,7 @@ fn stripped(fm: &Value, key: &str) -> String {
 
 fn set_key(fm: &mut Value, key: &str, value: Value) -> Result<(), PmError> {
     let Value::Map(entries) = fm else {
-        return Err(EngineError::new("AttributeError", format!("'{}' object has no attribute 'get'", fm.type_name())).into());
+        return Err(EngineError::new("형식 오류", format!("머리말이 매핑이 아니다 ({})", fm.type_name())).into());
     };
     match entries.iter_mut().find(|(name, _)| matches!(name, Value::Str(k) if k == key)) {
         Some((_, slot)) => *slot = value,
@@ -130,7 +130,7 @@ fn field_is_empty(fm: &Value, key: &str) -> bool {
     !fm.get(key).is_some_and(Value::truthy)
 }
 
-/// Python `str(OSError)` 꼴(`[Errno N] <글>: '<경로>'`).
+/// OS 오류 글 꼴(`<설명> (os error N): '<경로>'`).
 fn fs_text(error: std::io::Error, path: &Path) -> String {
     FsError::Io { error, path: Some(display(path)), path2: None }.to_string()
 }

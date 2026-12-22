@@ -75,14 +75,14 @@ pub fn next_adr_number(decisions_dir: &Path) -> Result<u64, EngineError> {
         let digits = leading_digits(&name);
         let number = digits
             .parse::<u64>()
-            .map_err(|_| EngineError::new("ValueError", format!("ADR 파일 번호를 읽을 수 없음: {}", display(&decisions_dir.join(&name)))))?;
+            .map_err(|_| EngineError::new("값 오류", format!("ADR 파일 번호를 읽을 수 없음: {}", display(&decisions_dir.join(&name)))))?;
         highest = Some(highest.map_or(number, |known| known.max(number)));
     }
     match highest {
         None => Ok(1),
         Some(number) => number
             .checked_add(1)
-            .ok_or_else(|| EngineError::new("OverflowError", format!("다음 ADR 번호가 범위를 넘음: {number}"))),
+            .ok_or_else(|| EngineError::new("범위 초과", format!("다음 ADR 번호가 범위를 넘음: {number}"))),
     }
 }
 
@@ -99,7 +99,7 @@ fn verb_name(verb: LifecycleVerb) -> &'static str {
 }
 
 fn readme_rule(error: ReadmeRuleError) -> EngineError {
-    EngineError::new("ValueError", error.0)
+    EngineError::new("값 오류", error.0)
 }
 
 /// 개정 동사와 대상 번호(amends 다음 supersedes).
@@ -132,18 +132,18 @@ pub fn plan_adr(decisions_dir: &Path, readme: &Path, date: &str, input: &AdrInpu
     for (verb, target) in lifecycle_targets(input) {
         let Some(path) = find_target_file(decisions_dir, target)? else {
             return Err(EngineError::new(
-                "FileNotFoundError",
+                "OS 오류",
                 format!("{} 대상 {} 파일을 decisions/ 에서 못 찾음 — 발행 중단", verb_name(verb), adr_id(target)),
             ));
         };
         let original = read_text(&path)?;
         let Some(edited) = apply_lifecycle_backref(&original, &new_id, verb) else {
-            return Err(EngineError::new("ValueError", format!("{} frontmatter 파싱 실패 — 발행 중단", adr_id(target))));
+            return Err(EngineError::new("값 오류", format!("{} frontmatter 파싱 실패 — 발행 중단", adr_id(target))));
         };
         target_edits.push((path, edited));
     }
     if !is_file(readme)? {
-        return Err(EngineError::new("FileNotFoundError", format!("README({}) 부재 — 발행 중단", display(readme))));
+        return Err(EngineError::new("OS 오류", format!("README({}) 부재 — 발행 중단", display(readme))));
     }
     let mut readme_text = insert_accepted_row(&read_text(readme)?, number, &input.slug, &input.title, date, &input.tags).map_err(readme_rule)?;
     for (verb, target) in lifecycle_targets(input) {
@@ -192,7 +192,7 @@ pub fn apply_adr(plan: &AdrPlan, decisions_dir: &Path, readme: &Path, log_file: 
         if let Err(cause) = run_step(step, plan, readme, log_file) {
             let done: Vec<&str> = if index == 0 { vec![NONE_DONE] } else { STEPS[..index].to_vec() };
             return Err(EngineError::new(
-                "RuntimeError",
+                "실행 오류",
                 format!(
                     "ADR 발행 부분 실패 — '{step}' 단계에서 중단({cause}). 수행 완료: {} · 미수행: {}. 미수행 단계를 손으로 마저 적용하라 \
 (신규 ADR 파일은 가장 먼저 기록되므로 결정 본문은 보존됨).",
@@ -288,7 +288,7 @@ mod tests {
         let wiki = Wiki::new();
         std::fs::write(wiki.decisions.join("99999999999999999999999-x.md"), "").unwrap();
         let error = next_adr_number(&wiki.decisions).unwrap_err();
-        assert_eq!(error.kind, "ValueError", "{error:?}");
+        assert_eq!(error.kind, "값 오류", "{error:?}");
     }
 
     /// `test_issue_new_adr_amending_target_end_to_end` — 새 파일·대상 back-ref·README 이동·log 덧붙임의 바이트.
@@ -355,7 +355,7 @@ mod tests {
         std::fs::create_dir(&blocker).unwrap();
         std::fs::write(blocker.join("x"), "").unwrap();
         let error = apply_adr(&plan, &wiki.decisions, &wiki.readme(), &wiki.log).unwrap_err();
-        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.kind, "실행 오류");
         assert!(error.detail.starts_with("ADR 발행 부분 실패 — 'README 색인' 단계에서 중단("), "{}", error.detail);
         assert!(
             error.detail.contains(". 수행 완료: ['신규 ADR 파일', '대상 back-ref'] · 미수행: ['README 색인', 'log decide entry']. 미수행 단계를 손으로"),
@@ -374,10 +374,10 @@ mod tests {
         let wiki = Wiki::new();
         let before = wiki.snapshot();
         let missing = wiki.plan("x", &[99]).unwrap_err();
-        assert_eq!((missing.kind.as_str(), missing.detail.as_str()), ("FileNotFoundError", "amends 대상 ADR-0099 파일을 decisions/ 에서 못 찾음 — 발행 중단"));
+        assert_eq!((missing.kind.as_str(), missing.detail.as_str()), ("OS 오류", "amends 대상 ADR-0099 파일을 decisions/ 에서 못 찾음 — 발행 중단"));
         std::fs::write(wiki.decisions.join("0050-nofm.md"), "# 머리말 없음\n").unwrap();
         let nofm = wiki.plan("x", &[50]).unwrap_err();
-        assert_eq!((nofm.kind.as_str(), nofm.detail.as_str()), ("ValueError", "ADR-0050 frontmatter 파싱 실패 — 발행 중단"));
+        assert_eq!((nofm.kind.as_str(), nofm.detail.as_str()), ("값 오류", "ADR-0050 frontmatter 파싱 실패 — 발행 중단"));
         let norow = wiki.plan("x", &[7]).unwrap_err();
         assert_eq!(norow.detail, "README Accepted 표에서 ADR-0007 행을 못 찾음 — 발행 중단");
         std::fs::remove_file(wiki.readme()).unwrap();

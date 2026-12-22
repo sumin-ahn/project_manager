@@ -138,7 +138,7 @@ fn reopen_in(directory: &Path, ticket_id: &str, role: &str, ordinal: u64) -> Res
 pub fn temporary_round_path(target: &Path) -> Result<PathBuf, EngineError> {
     let name = target
         .file_name()
-        .ok_or_else(|| EngineError::new("ValueError", format!("라운드 파일 이름이 없는 경로: {}", display(target))))?;
+        .ok_or_else(|| EngineError::new("값 오류", format!("라운드 파일 이름이 없는 경로: {}", display(target))))?;
     let mut temporary = std::ffi::OsString::from(ROUND_TEMPORARY_PREFIX);
     temporary.push(name);
     temporary.push(format!(".{}.{}{ROUND_TEMPORARY_SUFFIX}", std::process::id(), crate::random::uuid4_hex()?));
@@ -463,7 +463,7 @@ mod tests {
         assert!(std::fs::read_to_string(&target).unwrap().ends_with("돌려받기\n"));
         let missing = b.tickets.join("nodir").join("01-developer.md");
         let error = replace_round(&missing, "x").unwrap_err();
-        assert_eq!(error.kind, "FileNotFoundError");
+        assert_eq!(error.kind, "OS 오류");
         // 오류 글의 경로는 Python repr 꼴이다(Windows 는 역사선이 둘).
         let prefix = format!("{}{}.01-developer.md.{}.", display(&b.tickets.join("nodir")), std::path::MAIN_SEPARATOR, std::process::id());
         assert!(error.detail.contains(&prefix.replace('\\', "\\\\")), "{}", error.detail);
@@ -502,8 +502,8 @@ mod tests {
         let error = replace_round(&path, "또").unwrap_err();
         permissions.set_readonly(false);
         std::fs::set_permissions(&path, permissions).unwrap();
-        assert_eq!(error.kind, "AtomicReplaceError");
-        assert!(error.detail.starts_with("[WinError 5]"), "{}", error.detail);
+        assert_eq!(error.kind, "OS 오류");
+        assert!(error.detail.contains(" (os error 5)"), "{}", error.detail);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), seed("developer"));
         assert_eq!(names(&folder(&b)), ["01-developer.md"]);
     }

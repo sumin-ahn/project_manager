@@ -323,14 +323,14 @@ mod tests {
         assert_eq!(paths(&docs.scope(&[1], &[gone, a.clone()])), ["a.md"]);
         let with_folder = collect_reference_scope(docs.dir.path(), &[1], &[folder, a.clone()]);
         if cfg!(windows) {
-            assert_eq!(with_folder.unwrap_err().kind, "PermissionError");
+            assert_eq!(with_folder.unwrap_err().kind, "OS 오류");
         } else {
             assert_eq!(paths(&with_folder.unwrap()), ["a.md"]);
         }
         let bad = docs.dir.path().join("bad.md");
         std::fs::write(&bad, b"[[ADR-0001]] \xff\n").unwrap();
         let error = collect_reference_scope(docs.dir.path(), &[1], &[a, bad]).unwrap_err();
-        assert_eq!(error.kind, "UnicodeDecodeError");
+        assert_eq!(error.kind, "UTF-8 오류");
     }
 
     /// 홈 밖 파일은 경로 그대로.

@@ -33,7 +33,7 @@ pub fn require_git_dir(root: &Path) -> Result<(), EngineError> {
     let marker = root.join(GIT_DIR_NAME);
     match std::fs::symlink_metadata(&marker) {
         Ok(_) => Ok(()),
-        Err(error) if is_absent(&error) => Err(EngineError::new("RuntimeError", format!("git 저장소 최상위가 아닙니다(`.git` 없음): {}", display(root)))),
+        Err(error) if is_absent(&error) => Err(EngineError::new("실행 오류", format!("git 저장소 최상위가 아닙니다(`.git` 없음): {}", display(root)))),
         Err(error) => Err(FsError::io(error, &marker).into()),
     }
 }
@@ -71,7 +71,7 @@ mod tests {
         let d = TempDir::new();
         let git = ScriptedGit::new();
         let error = git_safe_relpaths(&git, d.path()).unwrap_err();
-        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.kind, "실행 오류");
         assert_eq!(error.detail, format!("git 저장소 최상위가 아닙니다(`.git` 없음): {}", display(d.path())));
         assert!(git.calls.borrow().is_empty());
     }
@@ -100,12 +100,12 @@ mod tests {
         let d = TempDir::new();
         let root = repo(&d);
         let missing = ScriptedGit::new().answer(&["ls-files", "-z"], || Err(GitError::Missing));
-        assert_eq!(git_safe_relpaths(&missing, &root).unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(git_safe_relpaths(&missing, &root).unwrap_err().kind, "OS 오류");
         let failing = ScriptedGit::new()
             .answer(&["ls-files", "-z"], || ok(0, "a.md\0", ""))
             .answer(&["status", "--porcelain", "-z"], || ok(128, "", "fatal: bad\n"));
         let error = git_safe_relpaths(&failing, &root).unwrap_err();
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
         assert!(error.detail.ends_with("returned non-zero exit status 128."), "{}", error.detail);
     }
 }

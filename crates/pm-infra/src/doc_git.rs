@@ -510,7 +510,7 @@ mod tests {
         let git = ScriptedGit::new()
             .answer(&refs(&quiet("25b0abc")), || ok(1, "", ""))
             .answer(&refs(&loud("25b0abc")), || Err(GitError::Missing));
-        assert_eq!(DocGit::new(&git).pin(repo(), "25b0abc").unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(DocGit::new(&git).pin(repo(), "25b0abc").unwrap_err().kind, "OS 오류");
     }
 
     /// 바꿔 옮김(`sha_pin_status_unknown_empty_or_raise`): 빈 글은 부르는 쪽이 건너뛰고(여기서는 16진 아님), 실행기의 git 없음은
@@ -520,7 +520,7 @@ mod tests {
         let git = ScriptedGit::new();
         assert_eq!(DocGit::new(&git).pin(repo(), "").unwrap(), Pin::NonSha);
         let missing = ScriptedGit::new().answer(&refs(&quiet("cafe0001")), || Err(GitError::Missing));
-        assert_eq!(DocGit::new(&missing).pin(repo(), "cafe0001").unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(DocGit::new(&missing).pin(repo(), "cafe0001").unwrap_err().kind, "OS 오류");
     }
 
     /// 바꿔 옮김(`real_git_path_timeout_propagates`, 둘): 범위 질문의 이력 조각과 모호 판정의 시간 초과는 엔진 오류다.
@@ -528,11 +528,11 @@ mod tests {
     fn real_git_path_timeout_propagates() {
         let git = ScriptedGit::new().answer(&refs(&head_chunk()), || timed_out(Path::new(REPO), &["log"], DOC_GIT_TIMEOUT));
         let error = DocGit::new(&git).commits_between_literal(repo(), HEAD, &["a"]).unwrap_err();
-        assert_eq!(error.kind, "TimeoutExpired");
+        assert_eq!(error.kind, "시간 초과");
         let git = ScriptedGit::new()
             .answer(&refs(&quiet("cafe0001")), || ok(1, "", ""))
             .answer(&refs(&loud("cafe0001")), || timed_out(Path::new(REPO), &["rev-parse"], BOARD_GIT_TIMEOUT));
-        assert_eq!(DocGit::new(&git).pin(repo(), "cafe0001").unwrap_err().kind, "TimeoutExpired");
+        assert_eq!(DocGit::new(&git).pin(repo(), "cafe0001").unwrap_err().kind, "시간 초과");
     }
 
     /// 옮김(`domain_real_git_runner_wires_stdout_only_shared_policy`의 정책): 정체·잎·이력은 120초, 고정 커밋은 30초 제한이고
@@ -648,6 +648,6 @@ mod tests {
     #[test]
     fn missing_git_is_an_engine_error() {
         let git = ScriptedGit::new().answer(&IDENTITY_ARGS, || Err(GitError::Missing));
-        assert_eq!(DocGit::new(&git).identity(repo()).unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(DocGit::new(&git).identity(repo()).unwrap_err().kind, "OS 오류");
     }
 }

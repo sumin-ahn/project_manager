@@ -32,7 +32,7 @@ pub fn review_ticket_pm_verified_problem(ctx: &Ctx, tid: &str, entry: &JValue) -
     let floor = match review_ticket_residual_must_fix(entry) {
         None => None,
         Some(count) => Some(
-            usize::try_from(count).map_err(|_| EngineError::new("OverflowError", format!("남은 must-fix 수가 너무 크다: {count}")))?,
+            usize::try_from(count).map_err(|_| EngineError::new("범위 초과", format!("남은 must-fix 수가 너무 크다: {count}")))?,
         ),
     };
     pm_verified_evidence_problem(&spec, &rounds, ADDITIONAL_REVIEWER_ROLE, floor).map_err(review_engine_error)
@@ -92,7 +92,7 @@ pub fn sync_release_must_fix_marker(ctx: &Ctx, flag: &Path) -> Result<Vec<String
         Ok(Ok(problems)) => Ok(problems),
         Ok(Err(judgment)) => Err(MarkerSyncError::Judgment(judgment)),
         Err(PmError::Engine(error)) => Err(MarkerSyncError::Marker(error)),
-        Err(PmError::Reject(text)) => Err(MarkerSyncError::Marker(EngineError::new("OSError", text))),
+        Err(PmError::Reject(text)) => Err(MarkerSyncError::Marker(EngineError::new("OS 오류", text))),
     }
 }
 
@@ -119,7 +119,7 @@ mod tests {
         write(&home.root().join(".project_manager/.local/review_rounds.json"), "{broken");
         let error = sync_release_must_fix_marker(&ctx, &flag).unwrap_err();
         let MarkerSyncError::Judgment(judgment) = error else { panic!("판정 오류여야 한다: {error:?}") };
-        assert_eq!(judgment.kind, "JSONDecodeError");
+        assert_eq!(judgment.kind, "JSON 오류");
         assert_eq!(std::fs::read(&marker).unwrap(), b"blocked\n");
         assert!(home.root().join(".project_manager/.local/review_rounds.lock").exists());
     }

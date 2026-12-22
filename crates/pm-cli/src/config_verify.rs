@@ -139,7 +139,7 @@ fn write_repo(ctx: &Ctx, repo: &str, value: &str) -> Result<Exit, PmError> {
                 ctx,
                 &format!(
                     "areas.md 에 repo {} 행이 {count}개 있다(중복) — 어느 행을 고쳐야 하는지 기계가 정할 수 없다(리졸버는 first-match). \
-                     areas.md 는 바꾸지 않았다. 한 행만 남기고 수동 정리한 뒤 다시 실행하라(`board.py lint` 의 `areas-duplicate-repo` \
+                     areas.md 는 바꾸지 않았다. 한 행만 남기고 수동 정리한 뒤 다시 실행하라(`pm board lint` 의 `areas-duplicate-repo` \
                      권고가 같은 상태를 알린다).",
                     py_repr_str(repo)
                 ),
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!((code, commits), (0, 0));
         assert!(out.contains("저장소 app 검증 값: (정하지 않음)\n  work/app_1: (정하지 않음)\n  work/app_2: command: make two (출처: 슬롯)\n"), "{out}");
         assert!(!out.contains("work/web_1"));
-        assert!(out.contains("pm-config verify app none") && out.contains("pm-config verify app \"command: <명령>\""));
+        assert!(out.contains("pm config verify app none") && out.contains("pm config verify app \"command: <명령>\""));
         assert_eq!(f.snapshot(), before);
         assert_eq!(f.run("app", Some("command: make check")).0, 0);
         let (_, out, _, _) = f.run("app", None);
@@ -319,7 +319,7 @@ mod tests {
         );
         let (code, out, _, _) = f.run("work\\app_1/", None);
         assert_eq!(code, 0);
-        assert!(out.contains("슬롯 값: (물려받음)") && out.contains("적용 값: (정하지 않음)") && out.contains("정하는 명령: `pm-config verify work/app_1 none`"));
+        assert!(out.contains("슬롯 값: (물려받음)") && out.contains("적용 값: (정하지 않음)") && out.contains("정하는 명령: `pm config verify work/app_1 none`"));
         assert_eq!(f.snapshot(), before);
     }
 
@@ -414,9 +414,9 @@ mod tests {
         .unwrap();
         let (code, _, err, _) = f.run("app", None);
         assert_eq!(code, 1);
-        assert!(err.contains("[중단] app 의 저장소 값 'pytest -q'") && err.contains("pm-config verify app <값>"), "{err}");
+        assert!(err.contains("[중단] app 의 저장소 값 'pytest -q'") && err.contains("pm config verify app <값>"), "{err}");
         let (code, _, err, _) = f.run("work/app_1", None);
-        assert!(code == 1 && err.contains("pm-config verify app <값>"), "{err}");
+        assert!(code == 1 && err.contains("pm config verify app <값>"), "{err}");
         let (code, out, _, _) = f.run("app", Some("none"));
         assert_eq!(code, 0);
         assert!(out.contains("app  pytest -q → none"), "{out}");
@@ -424,9 +424,9 @@ mod tests {
         let text = g.home.read(LEASES).replacen("\"verify\": \"command: make two\"", "\"verify\": \"pytest -q\"", 1);
         std::fs::write(leases_file(&g.home.home), text).unwrap();
         let (code, _, err, _) = g.run("work/app_2", None);
-        assert!(code == 1 && err.contains("work/app_2 의 슬롯 값 'pytest -q'") && err.contains("pm-config verify work/app_2 <값>"), "{err}");
+        assert!(code == 1 && err.contains("work/app_2 의 슬롯 값 'pytest -q'") && err.contains("pm config verify work/app_2 <값>"), "{err}");
         let (code, _, err, _) = g.run("app", None);
-        assert!(code == 1 && err.contains("pm-config verify work/app_2 <값>"), "{err}");
+        assert!(code == 1 && err.contains("pm config verify work/app_2 <값>"), "{err}");
     }
 
     /// `test_duplicate_repo_rows_refuse_the_write`.

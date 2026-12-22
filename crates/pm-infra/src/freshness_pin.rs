@@ -460,7 +460,7 @@ mod tests {
         let before = read(&kit, ".project_manager/wiki/domain/a.md");
         let git = ScriptedGit::new();
         let error = repin_verified_at(&ctx(&kit, &git), SHA, "self", false, Some(&pages(&[".project_manager/wiki/domain/a.md", ".project_manager/wiki/domain/loop1.md"]))).unwrap_err();
-        assert_eq!(error.kind, "RuntimeError", "{error:?}");
+        assert_eq!(error.kind, "실행 오류", "{error:?}");
         assert!(error.detail.starts_with("Symlink loop from "), "{}", error.detail);
         assert_eq!(read(&kit, ".project_manager/wiki/domain/a.md"), before);
     }
@@ -483,7 +483,7 @@ mod tests {
         let results = run(&kit, false, Some(&pages(&[".project_manager/wiki/domain/list.md"])));
         assert_eq!(
             results[0].1,
-            "error:enumeration:--page '.project_manager/wiki/domain/list.md': domain 문서 실소비 파싱 실패:'list' object has no attribute 'get'"
+            "error:enumeration:--page '.project_manager/wiki/domain/list.md': domain 문서 실소비 파싱 실패:머리말이 매핑이 아니다 (list)"
         );
     }
 

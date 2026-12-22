@@ -108,7 +108,7 @@ pub fn dod_open_items(body: &str) -> Vec<String> {
         ));
     } else if deferred_count == checkbox_count {
         problems.push(format!(
-            "DoD 전량 이월(사유 있는 이월 {deferred_count} / 체크박스 {checkbox_count}개): 구현된 항목이 하나도 없다 — done 이 아니라 **처분**이다. 병합·폐기라면 `board.py discard <ID> {} --reason <사유>` 로 종결하라(부분 이월은 `[x]` 가 하나 이상일 때 통과한다)",
+            "DoD 전량 이월(사유 있는 이월 {deferred_count} / 체크박스 {checkbox_count}개): 구현된 항목이 하나도 없다 — done 이 아니라 **처분**이다. 병합·폐기라면 `pm board discard <ID> {} --reason <사유>` 로 종결하라(부분 이월은 `[x]` 가 하나 이상일 때 통과한다)",
             DISPOSITION_KINDS.join("|")
         ));
     }

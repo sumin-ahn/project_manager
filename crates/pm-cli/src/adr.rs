@@ -221,7 +221,7 @@ fn file_name(path: &std::path::Path) -> String {
 fn load_new_adr(ctx: &Ctx, number: u64) -> Result<(String, String), EngineError> {
     let decisions = decisions_dir(&ctx.home);
     let Some(path) = find_target_file(&decisions, number)? else {
-        return Err(EngineError::new("FileNotFoundError", format!("새 ADR {} 파일을 decisions/ 에서 못 찾음", adr_id(number))));
+        return Err(EngineError::new("OS 오류", format!("새 ADR {} 파일을 decisions/ 에서 못 찾음", adr_id(number))));
     };
     let text = read_text(&path)?;
     Ok((adr_title(&text), text))

@@ -7,7 +7,7 @@
 //! 만든다 — 그래서 기동 실패(`LaunchError`)면 그 시도에 살아 있는 자식이 없다. 시각은 바꿔 끼울 수 있는 단조 시계로 잰다.
 
 use crate::env::Env;
-use crate::fs::{io_type_name, os_error_text};
+use crate::fs::{os_error_text, OS_ERROR_KIND};
 use crate::paths::display;
 use pm_pycompat::pyfmt::{py_repr_str, py_strip};
 use std::ffi::{OsStr, OsString};
@@ -99,13 +99,15 @@ pub enum LaunchError {
 }
 
 impl LaunchError {
-    /// Python 예외 이름.
+    /// 엔진 오류 줄의 분류 이름.
     pub fn type_name(&self) -> &'static str {
         match self {
-            LaunchError::Empty | LaunchError::Nul { .. } => "ValueError",
-            LaunchError::NotFound { .. } => "FileNotFoundError",
-            LaunchError::Cwd { error, .. } | LaunchError::Exec { error, .. } => io_type_name(error),
-            LaunchError::Thread(_) | LaunchError::Tree { .. } => "OSError",
+            LaunchError::Empty | LaunchError::Nul { .. } => "값 오류",
+            LaunchError::NotFound { .. }
+            | LaunchError::Cwd { .. }
+            | LaunchError::Exec { .. }
+            | LaunchError::Thread(_)
+            | LaunchError::Tree { .. } => OS_ERROR_KIND,
         }
     }
 }
@@ -123,10 +125,10 @@ impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LaunchError::Empty => f.write_str("실행할 명령이 비었다 — argv 첫 토큰이 없다"),
-            LaunchError::Nul { place } => write!(f, "embedded null byte: {place}"),
+            LaunchError::Nul { place } => write!(f, "NUL 바이트가 들어 있다: {place}"),
             LaunchError::NotFound { name } => write!(
                 f,
-                "[Errno 2] {name} 실행 파일 PATH 부재 — 이 프로세스의 PATH 에서 찾지 못했다. {name} 를 설치하거나 PATH 에 넣은 뒤 다시 실행한다: {}",
+                "{name} 실행 파일 PATH 부재 — 이 프로세스의 PATH 에서 찾지 못했다. {name} 를 설치하거나 PATH 에 넣은 뒤 다시 실행한다: {}",
                 py_repr_str(name)
             ),
             LaunchError::Cwd { cwd, error } => f.write_str(&os_error_with_name(error, cwd)),
@@ -671,7 +673,7 @@ impl ProcessTree {
 pub enum DrainError {
     /// 기한 안에 부모·읽기·쓰기가 끝나지 않았다.
     TimedOut,
-    /// 기다리는 중 부모 상태 읽기 실패(그 글, 예 `하네스 상태 읽기 실패: [Errno 10] No child processes`).
+    /// 기다리는 중 부모 상태 읽기 실패(그 글, 예 `하네스 상태 읽기 실패: No child processes (os error 10)`).
     Status(String),
 }
 
@@ -778,7 +780,7 @@ pub enum CaptureError {
 }
 
 /// Ctrl+C 로 끊긴 실행의 종류 이름(Python `KeyboardInterrupt`).
-pub const INTERRUPTED_TYPE_NAME: &str = "KeyboardInterrupt";
+pub const INTERRUPTED_TYPE_NAME: &str = "중단";
 
 /// 띄워서 끝까지 기다려 출력을 받는다. `timeout`(시계 초)을 넘기면 트리째 끊고 `TimedOut`. `interrupt` 는 호출부가 명령마다
 /// 건 Ctrl+C 처리기다(여기서 따로 걸지 않는다). 확인 간격마다 잠자기 앞에서 깃발을 보고, 서 있으면 트리째 끊고 `Interrupted`.
@@ -1389,9 +1391,9 @@ mod tests {
             assert!(matches!(error, LaunchError::NotFound { .. }), "{error:?}");
             assert_eq!(
                 error.to_string(),
-                "[Errno 2] tool 실행 파일 PATH 부재 — 이 프로세스의 PATH 에서 찾지 못했다. tool 를 설치하거나 PATH 에 넣은 뒤 다시 실행한다: 'tool'"
+                "tool 실행 파일 PATH 부재 — 이 프로세스의 PATH 에서 찾지 못했다. tool 를 설치하거나 PATH 에 넣은 뒤 다시 실행한다: 'tool'"
             );
-            assert_eq!(error.type_name(), "FileNotFoundError");
+            assert_eq!(error.type_name(), "OS 오류");
         }
         assert!(matches!(resolve_executable("", &ExecSearch { path: None, pathext: None, base: d.path() }), Err(LaunchError::Empty)));
         // Python 은 PATH 가 없으면 `os.defpath`(`/bin:/usr/bin`)에서 `sh` 를 찾는다. Rust 는 찾지 않는다.
@@ -1457,15 +1459,15 @@ mod tests {
         let d = TempDir::new();
         let base = SpawnSpec { argv: vec!["x".into(), "a".into()], cwd: None, env: Vec::new(), stdin: None, grace: KILL_GRACE };
         let cases: Vec<(SpawnSpec, &str)> = vec![
-            (SpawnSpec { argv: vec!["x".into(), "a".into(), "b\0".into()], ..base.clone() }, "embedded null byte: argv[2]"),
-            (SpawnSpec { cwd: Some(d.path().join("a\0b")), ..base.clone() }, "embedded null byte: cwd"),
-            (SpawnSpec { env: vec![("K\0".into(), "v".into())], ..base.clone() }, "embedded null byte: env key 'K\\x00'"),
-            (SpawnSpec { env: vec![("K".into(), "v\0".into())], ..base.clone() }, "embedded null byte: env['K']"),
+            (SpawnSpec { argv: vec!["x".into(), "a".into(), "b\0".into()], ..base.clone() }, "NUL 바이트가 들어 있다: argv[2]"),
+            (SpawnSpec { cwd: Some(d.path().join("a\0b")), ..base.clone() }, "NUL 바이트가 들어 있다: cwd"),
+            (SpawnSpec { env: vec![("K\0".into(), "v".into())], ..base.clone() }, "NUL 바이트가 들어 있다: env key 'K\\x00'"),
+            (SpawnSpec { env: vec![("K".into(), "v\0".into())], ..base.clone() }, "NUL 바이트가 들어 있다: env['K']"),
         ];
         let search = ExecSearch { path: None, pathext: None, base: d.path() };
         for (spec, want) in cases {
             let error = ProcessTree::spawn(&spec, &search, Arc::new(SystemClock)).err().expect("거절");
-            assert_eq!((error.to_string().as_str(), error.type_name()), (want, "ValueError"));
+            assert_eq!((error.to_string().as_str(), error.type_name()), (want, "값 오류"));
         }
         let empty = SpawnSpec { argv: Vec::new(), ..base };
         assert!(matches!(ProcessTree::spawn(&empty, &search, Arc::new(SystemClock)), Err(LaunchError::Empty)));
@@ -1481,7 +1483,7 @@ mod tests {
         // 실행 파일 찾기가 먼저다(Python 차례): 없는 이름은 작업 폴더가 없어도 NotFound.
         let missing = SpawnSpec { argv: vec!["absent-tool".into()], cwd: Some(d.path().join("absent")), env: Vec::new(), stdin: None, grace: KILL_GRACE };
         assert!(matches!(ProcessTree::spawn(&missing, &search, Arc::new(SystemClock)), Err(LaunchError::NotFound { .. })));
-        for (cwd, kind) in [("absent", "FileNotFoundError"), ("file", "NotADirectoryError")] {
+        for (cwd, kind) in [("absent", "OS 오류"), ("file", "OS 오류")] {
             let spec = SpawnSpec { argv: vec!["x".into()], cwd: Some(d.path().join(cwd)), env: Vec::new(), stdin: None, grace: KILL_GRACE };
             let error = ProcessTree::spawn(&spec, &search, Arc::new(SystemClock)).err().expect("거절");
             assert!(matches!(error, LaunchError::Cwd { .. }), "{error:?}");
@@ -1527,17 +1529,16 @@ mod tests {
         let started = Instant::now();
         let error = tree.drain_bytes(Duration::from_secs(1)).unwrap_err();
         let DrainError::Status(message) = error else { panic!("상태 읽기 실패가 아니다: {error:?}") };
-        assert!(message.starts_with("하네스 상태 읽기 실패: [Errno 10]"), "{message}");
+        assert!(message.starts_with("하네스 상태 읽기 실패: ") && message.ends_with(" (os error 10)"), "{message}");
         assert!(started.elapsed() < Duration::from_millis(900), "기다리지 않고 돌려준다: {:?}", started.elapsed());
     }
 
-    /// E5: 처리기 걸기 실패는 설계 글(OSError)이다. OS 호출 실패는 꾸며 낼 수 없어 글 만들기만 본다.
+    /// E5: 처리기 걸기 실패는 설계 글이다(종류 `OS 오류` 는 부르는 쪽이 붙인다). OS 호출 실패는 꾸며 낼 수 없어 글 만들기만 본다.
     #[test]
     fn handler_install_failure_uses_the_design_message() {
         let error = handler_install_failed(io::Error::from_raw_os_error(22));
         assert!(error.to_string().starts_with("Ctrl+C 처리기를 걸지 못했다: "), "{error}");
         assert_eq!(error.to_string(), format!("Ctrl+C 처리기를 걸지 못했다: {}", os_error_text(&io::Error::from_raw_os_error(22))));
-        assert_eq!(io_type_name(&error), "OSError");
     }
 
     /// 줄 나누기 — `\n`·`\r\n`·`\r` 셋 다 줄바꿈이고 청크 경계에 걸친 `\r\n` 도 하나다. 끝의 줄바꿈 없는 조각은 끝낼 때 한 줄이다.

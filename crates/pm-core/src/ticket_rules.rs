@@ -28,18 +28,12 @@ pub const ID_SCAN_STATUSES: [&str; 6] = ["open", "claimed", "blocked", "done", "
 /// 티켓 등급(`TICKET_TIERS`). Python 은 frozenset 이라 순서가 없다.
 pub const TICKET_TIERS: [&str; 3] = ["pm-direct", "normal", "hard"];
 
-/// tier 판정에서 엔진 패키지 이름(`_ENGINE_PACKAGE`).
-pub const ENGINE_PACKAGE: &str = "pm_engine";
-
 /// 명시 `--prefix` 의 예약어(`_PREFIX_RESERVED`, 대소문자 무관).
 const PREFIX_RESERVED: [&str; 1] = ["none"];
 
 /// slug 최대 길이(글자 수).
 const SLUG_MAX_CHARS: usize = 40;
 const SLUG_FALLBACK: &str = "ticket";
-
-/// tier 판정의 도구 모듈 위치.
-const TIER_TOOL_PREFIX: &str = ".project_manager/tools/";
 
 /// 머리말 문법 실패 — 파이썬 예외 이름과 문구.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,7 +47,7 @@ pub enum TicketParseError {
 impl TicketParseError {
     pub fn type_name(&self) -> &'static str {
         match self {
-            TicketParseError::Value(_) => "ValueError",
+            TicketParseError::Value(_) => "값 오류",
             TicketParseError::Yaml(e) => e.kind,
         }
     }
@@ -207,7 +201,7 @@ pub fn tag_values(fm: &Value) -> Result<Vec<String>, PyTypeError> {
         Value::Seq(items) => Ok(items.iter().map(py_str).collect()),
         Value::Str(s) => Ok(s.chars().map(|c| c.to_string()).collect()),
         Value::Map(entries) => Ok(entries.iter().map(|(k, _)| py_str(k)).collect()),
-        other => Err(PyTypeError(format!("'{}' object is not iterable", other.type_name()))),
+        other => Err(PyTypeError(format!("목록이 아니다 ({})", other.type_name()))),
     }
 }
 
@@ -307,7 +301,7 @@ pub(crate) fn py_decimal_u64(digits: &str) -> Option<u64> {
 /// 파이썬 `int(text)` 로 `\d` 열(앞뒤 공백 허용)을 읽는다. u64 를 넘으면 `OverflowError` 엔진 오류(Rust 판만).
 fn decimal_number(tid: &str, text: &str) -> Result<u64, EngineError> {
     py_decimal_u64(py_strip(text))
-        .ok_or_else(|| EngineError::new("OverflowError", format!("티켓 순번이 u64 범위를 넘는다: {}", py_repr_str(tid))))
+        .ok_or_else(|| EngineError::new("범위 초과", format!("티켓 순번이 u64 범위를 넘는다: {}", py_repr_str(tid))))
 }
 
 /// `_ticket_id_number` — `T-NNNN` → NNNN, `T-<p>-NNN` → NNN, 그 밖은 None.
@@ -362,7 +356,7 @@ pub struct OwnershipVerdict {
 pub fn owner_session_fix(claimed_by: &str) -> String {
     let owner_token = claimed_by.rsplit('/').next().unwrap_or("");
     format!(
-        "소유 task 에서 `--task {owner_token}` 로 재실행하라(소유 표기가 옛 슬롯 이름이면 소유자가 먼저 `board.py migrate-identity --task <task>` 로 옮긴다)"
+        "소유 task 에서 `--task {owner_token}` 로 재실행하라"
     )
 }
 
@@ -381,10 +375,10 @@ pub fn ownership_rejection(action: &str, tid: &str, verdict: &OwnershipVerdict) 
     if verdict.unresolved {
         lines.push(format!("  → {fix}."));
     } else {
-        lines.push(format!("  → 이동: {fix} — `board.py unclaim {tid}` 후 이 세션에서 `board.py claim {tid} --task <task>`."));
+        lines.push(format!("  → 이동: {fix} — `pm board unclaim {tid}` 후 이 세션에서 `pm board claim {tid} --task <task>`."));
     }
     lines.push(format!(
-        "  → 소유 세션이 없으면: `board.py unclaim {tid} --takeover --reason <사유> --task <task>` (소유만 해제·사유는 티켓 본문과 board-git 에 남는다)."
+        "  → 소유 세션이 없으면: `pm board unclaim {tid} --takeover --reason <사유> --task <task>` (소유만 해제·사유는 티켓 본문과 board-git 에 남는다)."
     ));
     lines.join("\n")
 }
@@ -408,22 +402,6 @@ pub fn table_cell(value: &Value) -> String {
     let text = if value.truthy() { py_str(value) } else { String::new() };
     let joined = text.split(py_isspace).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
     if joined.is_empty() { "—".to_string() } else { joined.replace('|', "\\|") }
-}
-
-/// `TierSignals` — touches 에서 기계로 정해지는 tier 보조 신호.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TierSignals {
-    pub tool_modules: Vec<String>,
-    pub shared_code: Vec<String>,
-    pub docs_only: bool,
-    pub unresolved_directories: Vec<String>,
-}
-
-impl TierSignals {
-    /// 두 모듈 이상이거나 파일 수를 정하지 못한 선언이 있다(상향 기본값).
-    pub fn h1(&self) -> bool {
-        self.tool_modules.len() >= 2 || !self.unresolved_directories.is_empty()
-    }
 }
 
 /// `TouchFileExpansion` — 폴더 touches 를 파일로 편 결과와 정하지 못한 선언.
@@ -463,39 +441,16 @@ fn posix_suffix(name: &str) -> &str {
     }
 }
 
-/// `_is_tool_test_file` — tools 안의 시험 파일.
-pub fn is_tool_test_file(path: &str) -> bool {
-    let parts = posix_parts(path);
-    let name = parts.last().copied().unwrap_or("");
-    parts.contains(&"tests") || name.starts_with("test_") || name.ends_with("_test.py")
-}
-
-/// `_tier_tool_module_touches` — 도구 모듈 touches(시험 파일 제외), 정렬.
-pub fn tier_tool_module_touches(touches: &[String]) -> Vec<String> {
-    let mut modules: Vec<String> = touches
-        .iter()
-        .map(|raw| canonical_tier_touch(raw))
-        .filter(|path| {
-            path.starts_with(TIER_TOOL_PREFIX)
-                && path.ends_with(".py")
-                && !is_tool_test_file(&path[TIER_TOOL_PREFIX.len()..])
-        })
-        .collect();
-    modules.sort();
-    modules.dedup();
-    modules
-}
-
-/// `_is_tier_document` — tier 판정에서 문서로 보는 경로.
-///
-/// 정리한 경로가 `.` 처럼 마디가 없으면 Python 은 `IndexError` 로 끝난다. 이 함수도 같은 자리에서 패닉한다.
+/// `_is_tier_document` — tier 판정에서 문서로 보는 경로. 정리한 경로에 마디가 없으면(`.`, `./.`) 문서가 아니다.
 pub fn is_tier_document(path: &str) -> bool {
     let path = canonical_tier_touch(path);
     if path.is_empty() {
         return false;
     }
     let parts = posix_parts(&path);
-    let last = *parts.last().expect("IndexError: tuple index out of range");
+    let Some(&last) = parts.last() else {
+        return false;
+    };
     let name = last.to_uppercase();
     if ["README", "README.MD", "CHANGELOG", "CHANGELOG.MD"].contains(&name.as_str()) {
         return true;
@@ -510,14 +465,6 @@ pub fn is_tier_document(path: &str) -> bool {
         return true;
     }
     parts.contains(&"agents") && [".md", ".toml"].contains(&posix_suffix(last).to_lowercase().as_str())
-}
-
-/// Python `dict.get(key)` — 매핑이 아닌 값은 Python 이 `AttributeError` 로 끝나는 자리라 패닉한다.
-pub(crate) fn py_dict_get<'v>(mapping: &'v Value, key: &str) -> Option<&'v Value> {
-    match mapping {
-        Value::Map(_) => mapping.get(key),
-        other => panic!("AttributeError: '{}' object has no attribute 'get'", other.type_name()),
-    }
 }
 
 #[cfg(test)]
@@ -592,5 +539,16 @@ mod tests {
         assert_eq!(tag_values(&fm).unwrap(), vec!["2026", "cleanup"]);
         let (fm, _) = parse_ticket_text("---\ntags: ab\n---\n", "p").unwrap();
         assert_eq!(tag_values(&fm).unwrap(), vec!["a", "b"]);
+    }
+
+    /// 마디 없는 경로(`.`, `./.`)는 패닉 없이 문서가 아니다. 문서 경로 판정은 그대로다.
+    #[test]
+    fn is_tier_document_without_parts_is_not_document() {
+        for path in [".", "./.", "./", " . "] {
+            assert!(!is_tier_document(path), "{path:?}");
+        }
+        assert!(is_tier_document("README.md"));
+        assert!(is_tier_document(".project_manager/wiki/x.md"));
+        assert!(!is_tier_document("crates/pm-cli/src/main.rs"));
     }
 }

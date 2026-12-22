@@ -202,7 +202,7 @@ mod tests {
         let bare = fixture.dir.path().join("bare");
         std::fs::create_dir_all(&bare).unwrap();
         let error = reserve_review_raw(&bare, "codex", None, &FIXED_CLOCK).unwrap_err();
-        assert_eq!(error.kind, "ValueError");
+        assert_eq!(error.kind, "값 오류");
         assert!(error.detail.starts_with("raw 저장 위치를 해소하지 못했습니다"), "{}", error.detail);
         assert_eq!(std::fs::read_dir(&bare).unwrap().count(), 0);
     }
@@ -314,9 +314,9 @@ mod tests {
         let start = RawStart { surface: "additional-reviewer", harness: "codex", model: "m", role: "code-reviewer", raw_path: &raw, attempt: "primary", extra: &[] };
         let id = start_raw_record(&record_path, &start, &FIXED_CLOCK).unwrap();
         let abort = PreSpawnAbort { record_path: &record_path, record_id: Some(&id), raw_path: &raw, elapsed: 0.5, local_conf_path: None, resolved_profile: None, target: &resolved };
-        abort_pre_spawn(&ctx, &abort, "KeyboardInterrupt: ").unwrap();
+        abort_pre_spawn(&ctx, &abort, "중단: ").unwrap();
         let text = std::fs::read_to_string(&raw).unwrap();
-        assert!(text.ends_with("\n\n[스폰 전 중단 — 자식 프로세스 시작 없음(호출 0·과금 0): KeyboardInterrupt: ]"), "{text}");
+        assert!(text.ends_with("\n\n[스폰 전 중단 — 자식 프로세스 시작 없음(호출 0·과금 0): 중단: ]"), "{text}");
         let rows = raw_records(&record_path, false, true).unwrap();
         assert_eq!(rows[0].get("rc").and_then(JValue::as_int), Some(1));
         let orphan = reserve_review_raw(fixture.root(), "codex", None, &FIXED_CLOCK).unwrap();
@@ -324,7 +324,7 @@ mod tests {
         abort_pre_spawn(&ctx, &abort, "x").unwrap();
         assert!(!orphan.exists());
         abort_pre_spawn(&ctx, &abort, "x").unwrap();
-        let not_found_head = if cfg!(windows) { "[WinError 2]" } else { "[Errno 2]" };
-        assert!(fixture.stderr().contains(&format!("경고: 스폰 전 중단에서 먼저 차지한 raw 자리 정리 실패 (FileNotFoundError: {not_found_head}")), "{}", fixture.stderr());
+        assert!(fixture.stderr().contains("경고: 스폰 전 중단에서 먼저 차지한 raw 자리 정리 실패 (OS 오류: "), "{}", fixture.stderr());
+        assert!(fixture.stderr().contains(" (os error 2): "), "{}", fixture.stderr());
     }
 }

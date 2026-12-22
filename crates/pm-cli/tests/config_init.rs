@@ -91,7 +91,7 @@ fn render_error_is_a_stop_line_and_writes_no_card() {
     let run = home.pm(&["config", "init"]);
     assert_eq!(run.code, 1, "{run:?}");
     assert!(run.err.contains("[중단] 에이전트 카드를 그리지 못했습니다: "), "{}", run.err);
-    assert!(run.err.trim_end().ends_with("다시 그리는 명령: pm-config init"), "{}", run.err);
+    assert!(run.err.trim_end().ends_with("다시 그리는 명령: pm config init"), "{}", run.err);
     assert!(!home.home.join(".claude").exists());
 }
 

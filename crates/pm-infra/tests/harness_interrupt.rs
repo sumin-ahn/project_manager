@@ -118,7 +118,7 @@ fn sigint_kills_tree_and_returns_interrupted() {
     let results = results(&output);
     // pids: 첫 감시의 하네스·손자, 두 번째 감시(처리기 없음)의 하네스·손자. 두 번째 것은 도우미가 SIGINT 로 죽어 남으므로 끊는다.
     let (pids, leftovers) = reap_leftovers(&dir.0.join("pids"));
-    assert_eq!(results, ["KeyboardInterrupt true true"], "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert_eq!(results, ["중단 true true"], "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.signal(), Some(SIGINT), "처리기를 되돌리지 않았다: {:?}", output.status);
     assert_eq!(pids.len(), 4, "{pids:?}");
     assert!(!leftovers.contains(&pids[0]) && !leftovers.contains(&pids[1]), "첫 감시의 트리가 남았다: {leftovers:?}");

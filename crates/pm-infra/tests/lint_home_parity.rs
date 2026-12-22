@@ -41,7 +41,7 @@ const UNPORTED_KEY: &str = "`runtime.py`";
 const UNKNOWN_KEY_HEAD: &str = "엔진이 모르는 local.conf 키: ";
 const UNKNOWN_KEY_TAIL: &str = " (오타 또는 폐기 키";
 /// 생성기와 같은 YAML 오류 경고 자리 표시(두 판 대조 규칙 'YAML 오류 문구').
-const YAML_WARNING_PATTERN: &str = r"(?s)( — \S+ \()(?:Scanner|Parser|Composer|Constructor|Reader)Error: .*?\)(\n  · frontmatter)";
+const YAML_WARNING_PATTERN: &str = r"(?s)( — \S+ \()YAML 오류: .*?\)(\n  · frontmatter)";
 const YAML_WARNING_MARK: &str = "${1}YAML 오류)${2}";
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);

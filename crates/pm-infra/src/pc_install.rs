@@ -110,7 +110,7 @@ fn present(path: &Path) -> Result<bool, PmError> {
 
 /// 이 실행 파일의 경로.
 pub(crate) fn current_exe() -> Result<PathBuf, PmError> {
-    std::env::current_exe().map_err(|error| PmError::Engine(EngineError::new("OSError", format!("지금 실행 파일 경로를 찾지 못했다: {error}"))))
+    std::env::current_exe().map_err(|error| PmError::Engine(EngineError::new("OS 오류", format!("지금 실행 파일 경로를 찾지 못했다: {error}"))))
 }
 
 /// 이 실행 파일이 `install` 자리의 파일 자체인가(풀린 경로가 같다). 그 자리가 없거나 풀지 못하면 아니다.
@@ -283,7 +283,7 @@ pub fn place_verified(places: &PcPlaces, out: &Out) -> Result<(), PmError> {
         discard(&places.staged);
         return Err(match error {
             ReplaceError::Kept(text) => PmError::Reject(format!("[중단] 설치본을 바꾸지 못했다: {text}. 설치본은 그대로다")),
-            broken @ ReplaceError::Broken { .. } => PmError::Engine(EngineError::new("OSError", replace_error_text(&broken))),
+            broken @ ReplaceError::Broken { .. } => PmError::Engine(EngineError::new("OS 오류", replace_error_text(&broken))),
         });
     }
     if Os::CURRENT == Os::Windows {

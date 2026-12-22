@@ -12,7 +12,7 @@
 use crate::clock::{now_local_compact, Clock};
 use crate::conf_store;
 use crate::env::Env;
-use crate::fs::{io_type_name, os_error_text, utf8_error_message};
+use crate::fs::{os_error_text, utf8_error_message, OS_ERROR_KIND};
 use crate::harness::contract::{model_source, parse_codex_json, parse_opencode_json, ListingCtx, ListingError, OPENCODE_ATTACHED_MSG};
 use crate::harness::delegate_run::py_format_g;
 use crate::harness::watchdog::{
@@ -170,7 +170,7 @@ pub fn run_manual_fill(dest: &DestRoot, copied: &[String]) -> Result<FillReport,
 /// 모르는 채우기 하네스(Python `_build_runner_argv` 의 `ValueError`).
 fn unknown_fill_harness(harness: &str) -> EngineError {
     engine_error(
-        "ValueError",
+        "값 오류",
         format!(
             "_build_runner_argv: 미지원 fill harness {} — 지원: {}. 말없이 대체하지 않음(잘못된 바이너리 호출·오표기 방지·runner 매핑에 명시 등록 필요).",
             py_repr_str(harness),
@@ -187,7 +187,7 @@ pub fn fill_argv(harness: &str, dest_shown: &str, prompt_file_shown: Option<&str
     match driver.harness {
         "opencode" => {
             let prompt_file = prompt_file_shown
-                .ok_or_else(|| engine_error("ValueError", "opencode 채우기는 --file 프롬프트 파일이 있어야 한다"))?;
+                .ok_or_else(|| engine_error("값 오류", "opencode 채우기는 --file 프롬프트 파일이 있어야 한다"))?;
             argv.extend([OPENCODE_ATTACHED_MSG, "--file", prompt_file, "--format", "json", "--standalone"].map(str::to_string));
         }
         "codex" => argv.extend(["--json", "-s", "workspace-write", "--skip-git-repo-check", "-C", dest_shown].map(str::to_string)),
@@ -234,7 +234,7 @@ fn fill_local_conf(dest: &Path) -> Result<Vec<(String, String)>, EngineError> {
 fn resolve_limits(driver: &FillDriver, conf: &[(String, String)], env: &Env) -> Result<FillLimits, EngineError> {
     let profile = resolve_harness_profile(driver.harness, conf, None, None, None)?;
     let signal = if driver.emits_progress { profile.progress_signal } else { PROGRESS_SIGNAL_NONE };
-    let idle = idle_timeout_for_signal(signal, Some(profile.idle_timeout)).map_err(|error| engine_error("ValueError", error))?;
+    let idle = idle_timeout_for_signal(signal, Some(profile.idle_timeout)).map_err(|error| engine_error("값 오류", error))?;
     let (first_event, retries) =
         if profile.startup_watchdog { (Some(first_event_timeout_default(env)?), stall_retries_default(env)?) } else { (None, 0) };
     Ok(FillLimits { profile, idle, first_event, retries })
@@ -259,17 +259,17 @@ fn write_fill_private_file(dest: &DestRoot, prefix: &str, suffix: &str, text: &s
         file.write_all(text.as_bytes()).map_err(|error| io_engine_error(&error, Some(&dest_path(dest, &rel))))?;
         return Ok(rel);
     }
-    Err(engine_error("FileExistsError", "fill raw 고유 파일명 생성 100회 충돌"))
+    Err(engine_error("OS 오류", "fill raw 고유 파일명 생성 100회 충돌"))
 }
 
-/// OS 오류 → 엔진 오류(Python `OSError` 의 글 꼴 `[Errno N] 설명: '경로'`, Windows 는 `[WinError N]`).
+/// OS 오류 → 엔진 오류(종류 `OS 오류`, 글 꼴 `설명 (os error N): '경로'`).
 fn io_engine_error(error: &std::io::Error, path: Option<&Path>) -> EngineError {
     let text = os_error_text(error);
     let detail = match path {
         Some(path) => format!("{text}: {}", py_repr_str(&display(path))),
         None => text,
     };
-    engine_error(io_type_name(error), detail)
+    engine_error(OS_ERROR_KIND, detail)
 }
 
 /// 대상 기준 `/` 경로의 절대 경로(마디마다 잇는다).
@@ -489,7 +489,7 @@ fn prompt_model_choice(models: &[String], input: &mut dyn BufRead, out: &Out) ->
     if read == 0 {
         return Ok(None);
     }
-    let line = std::str::from_utf8(&bytes).map_err(|error| engine_error("UnicodeDecodeError", utf8_error_message(&bytes, &error)))?;
+    let line = std::str::from_utf8(&bytes).map_err(|error| engine_error("UTF-8 오류", utf8_error_message(&bytes, &error)))?;
     Ok(parse_model_choice(models, Some(line)))
 }
 
@@ -566,7 +566,7 @@ pub fn resolve_opencode_model(
     };
     let listed_text = if available.is_empty() { String::new() } else { format!(" 가용: {}.", available.join(", ")) };
     out.err_line(&format!(
-        "경고: {OPENCODE_MODEL_TOKEN} 미치환({reason}) — TODO 로 표시합니다. --opencode-model PROVIDER/MODEL 로 명시하거나 설치 뒤 pm-config apply --set harness.opencode.pro_model=PROVIDER/MODEL 을 실행하세요.{listed_text}"
+        "경고: {OPENCODE_MODEL_TOKEN} 미치환({reason}) — TODO 로 표시합니다. --opencode-model PROVIDER/MODEL 로 명시하거나 설치 뒤 pm config apply --set harness.opencode.pro_model=PROVIDER/MODEL 을 실행하세요.{listed_text}"
     ));
     Ok(ModelResolution { path: ModelPath::Todo, model: None, changed: 0, available, note: format!("치환 안 함({reason}) — TODO 표시로 대체.") })
 }
@@ -605,8 +605,8 @@ pub fn ensure_playbook_local_stub(dest: &DestRoot) -> Result<StubStatus, EngineE
     ensure_dest_dir(dest, parent)?;
     let Some(mut file) = create_new_nofollow(dest.path(), Path::new(PLAYBOOK_LOCAL_RELPATH), STUB_FILE_MODE, false)? else {
         return Err(engine_error(
-            "FileExistsError",
-            format!("[Errno 17] File exists: {} — 확인 뒤 스텁 자리에 파일이 생겼습니다", py_repr_str(PLAYBOOK_LOCAL_RELPATH)),
+            "OS 오류",
+            format!("{} 가 이미 있다 — 확인 뒤 스텁 자리에 파일이 생겼습니다", py_repr_str(PLAYBOOK_LOCAL_RELPATH)),
         ));
     };
     file.write_all(PLAYBOOK_LOCAL_STUB.as_bytes()).map_err(|error| io_engine_error(&error, Some(&dest_path(dest, PLAYBOOK_LOCAL_RELPATH))))?;
@@ -619,7 +619,7 @@ pub fn harness_binary_available(harness: &str, env: &Env, base: &Path) -> Result
     if !HARNESS_TEMPLATE_DIRS.iter().any(|(name, _)| *name == harness) {
         let known: Vec<&str> = HARNESS_TEMPLATE_DIRS.iter().map(|(name, _)| *name).collect();
         return Err(engine_error(
-            "ValueError",
+            "값 오류",
             format!("미등록 fill harness의 바이너리를 판정할 수 없습니다: {} — 지원: {}", py_repr_str(harness), known.join(", ")),
         ));
     }
@@ -821,7 +821,7 @@ mod tests {
         std::fs::remove_file(home.path(MANIFEST_SELF_REL)).unwrap();
         home.write("CLAUDE.md", text);
         let error = substitute_placeholders(&dest, &borrowed(&subs), &copied).unwrap_err();
-        assert_eq!(error.kind, "FileNotFoundError", "{error:?}");
+        assert_eq!(error.kind, "OS 오류", "{error:?}");
         assert_eq!(home.read("CLAUDE.md"), text);
     }
 
@@ -923,7 +923,7 @@ mod tests {
         let error =
             resolve_opencode_model(&home.pin(), &copied, None, None, ModelPrompt { tty: true, input: &mut input }, &mut no_listing, &memory_out().0)
                 .unwrap_err();
-        assert_eq!(error.kind, "UnicodeDecodeError");
+        assert_eq!(error.kind, "UTF-8 오류");
         assert_eq!(home.read("pm.md"), "{{OPENCODE_PRO_MODEL}}\n");
     }
 
@@ -945,7 +945,7 @@ mod tests {
 
     const BAD_FD: i32 = 9;
 
-    /// 모델 번호 입력 읽기 실패는 OS 오류 글 꼴(`[Errno 9] Bad file descriptor`, Windows 는 `[WinError 9]`)의 엔진 오류이고 파일은
+    /// 모델 번호 입력 읽기 실패는 OS 오류 글 꼴(`Bad file descriptor (os error 9)`, Windows 는 그 번호의 시스템 글)의 엔진 오류이고 파일은
     /// 그대로다(F-007).
     #[test]
     fn prompt_read_failure_reports_errno() {
@@ -957,9 +957,9 @@ mod tests {
         let expected = os_error_text(&std::io::Error::from_raw_os_error(BAD_FD));
         assert_eq!(error.detail, expected);
         if cfg!(windows) {
-            assert!(error.detail.starts_with("[WinError 9] "), "{error:?}");
+            assert!(error.detail.contains(" (os error 9)"), "{error:?}");
         } else {
-            assert_eq!((error.kind.as_str(), error.detail.as_str()), ("OSError", "[Errno 9] Bad file descriptor"));
+            assert_eq!((error.kind.as_str(), error.detail.as_str()), ("OS 오류", "Bad file descriptor (os error 9)"));
         }
         assert_eq!(home.read("pm.md"), "{{OPENCODE_PRO_MODEL}}\n");
     }
@@ -1008,10 +1008,10 @@ mod tests {
         let dest = home.pin();
         let subs = subs("P");
         let error = substitute_placeholders(&dest, &borrowed(&subs), &copied).unwrap_err();
-        assert_eq!(error.kind, "FileNotFoundError", "{error:?}");
+        assert_eq!(error.kind, "OS 오류", "{error:?}");
         assert_eq!((home.read("a.md"), home.read("c.md")), (format!("P {{{{USER_GATE_ITEMS}}}}\n"), text.to_string()));
         assert_eq!(home.names(""), [".project_manager", "a.md", "c.md", "outside.md"].map(String::from)[..3].to_vec());
-        assert_eq!(run_manual_fill(&dest, &copied).unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(run_manual_fill(&dest, &copied).unwrap_err().kind, "OS 오류");
         std::fs::create_dir(home.path("b.md")).unwrap();
         for error in [fill_targets(&dest, &copied).unwrap_err(), substitute_placeholders(&dest, &borrowed(&subs), &copied).unwrap_err()] {
             assert_eq!(error.kind, "UnsafeDestPathError", "{error:?}");
@@ -1034,10 +1034,10 @@ mod tests {
             return; // 관리자 권한에서는 권한 비트가 막지 않는다.
         }
         let subs = subs("P");
-        assert_eq!(substitute_placeholders(&dest, &borrowed(&subs), &copied).unwrap_err().kind, "PermissionError");
-        assert_eq!(fill_targets(&dest, &copied).unwrap_err().kind, "PermissionError");
+        assert_eq!(substitute_placeholders(&dest, &borrowed(&subs), &copied).unwrap_err().kind, "OS 오류");
+        assert_eq!(fill_targets(&dest, &copied).unwrap_err().kind, "OS 오류");
         set(&home.path("a.md"), 0o444);
-        assert_eq!(substitute_placeholders(&dest, &borrowed(&subs), &copied).unwrap_err().kind, "PermissionError");
+        assert_eq!(substitute_placeholders(&dest, &borrowed(&subs), &copied).unwrap_err().kind, "OS 오류");
         set(&home.path("a.md"), 0o644);
         assert_eq!(home.read("a.md"), text);
     }
@@ -1052,9 +1052,9 @@ mod tests {
             assert_eq!(argv[0], harness);
         }
         let error = fill_argv("gemini", "/d", None).unwrap_err();
-        assert_eq!(error.kind, "ValueError");
+        assert_eq!(error.kind, "값 오류");
         assert!(error.detail.contains("미지원 fill harness 'gemini' — 지원: claude·opencode·codex"), "{error:?}");
-        assert_eq!(fill_argv("opencode", "/d", None).unwrap_err().kind, "ValueError");
+        assert_eq!(fill_argv("opencode", "/d", None).unwrap_err().kind, "값 오류");
     }
 
     /// 시험용 시계(고정 현지 시각).
@@ -1084,7 +1084,7 @@ mod tests {
             ("harness.opencode.wall_timeout=abc\n", None, "opencode", "HarnessContractError"),
             ("", Some("bogus"), "opencode", "HarnessContractError"),
             (DIR, None, "claude", ""),
-            ("", None, "gemini", "ValueError"),
+            ("", None, "gemini", "값 오류"),
         ];
         for (conf, first_event, harness, kind) in cases {
             let (home, copied) = Home::new(&[("x.md", "{{PROTECTED_PATHS}}\n")]);
@@ -1092,8 +1092,7 @@ mod tests {
             if conf == DIR {
                 let conf_path = home.path(".project_manager/local.conf");
                 std::fs::create_dir_all(&conf_path).unwrap();
-                kind = io_type_name(&std::fs::read(&conf_path).unwrap_err()).to_string();
-                assert_eq!(kind, if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" });
+                kind = OS_ERROR_KIND.to_string();
             } else if !conf.is_empty() {
                 home.write(".project_manager/local.conf", conf);
             }
@@ -1227,11 +1226,11 @@ mod tests {
         let engine_cases = [
             (failure(WatchdogFailure::Cleanup("kill 실패".into()), None), "ProcessCleanupError"),
             (failure(WatchdogFailure::Timeout { axis: TimeoutAxis::Wall, threshold: 2.0, silence: None }, Some("정리 실패")), "WallTimeoutExpired"),
-            (failure(WatchdogFailure::Io("pipe".into()), None), "OSError"),
-            (failure(WatchdogFailure::Launch(LaunchError::Cwd { cwd: PathBuf::from("/x"), error: io() }), None), "FileNotFoundError"),
-            (failure(WatchdogFailure::Launch(LaunchError::Thread(io())), None), "OSError"),
-            (failure(WatchdogFailure::Launch(LaunchError::Empty), None), "ValueError"),
-            (failure(WatchdogFailure::Interrupted, None), "KeyboardInterrupt"),
+            (failure(WatchdogFailure::Io("pipe".into()), None), "OS 오류"),
+            (failure(WatchdogFailure::Launch(LaunchError::Cwd { cwd: PathBuf::from("/x"), error: io() }), None), "OS 오류"),
+            (failure(WatchdogFailure::Launch(LaunchError::Thread(io())), None), "OS 오류"),
+            (failure(WatchdogFailure::Launch(LaunchError::Empty), None), "값 오류"),
+            (failure(WatchdogFailure::Interrupted, None), "중단"),
         ];
         for (run, kind) in engine_cases {
             assert_eq!(classify_fill_run("claude", run).unwrap_err().kind, kind);
@@ -1287,7 +1286,7 @@ mod tests {
         let fill = AutoFill { interrupt: Some(&guard), ..auto_fill(&dest, &home.root, &copied, &env, "opencode") };
         let error = run_auto_fill(&fill, &memory_out().0).unwrap_err();
         setter.join().unwrap();
-        assert_eq!(error.kind, "KeyboardInterrupt", "{error:?}");
+        assert_eq!(error.kind, "중단", "{error:?}");
         assert!(home.names(FILL_DIR).is_empty(), "{:?}", home.names(FILL_DIR));
         assert_eq!(home.read("x.md"), "{{USER_GATE_ITEMS}}\n");
         #[cfg(unix)]
@@ -1305,7 +1304,7 @@ mod tests {
         let env = Env::from_pairs([("PATH", "")]);
         let base = std::env::temp_dir();
         assert!(!harness_binary_available("claude", &env, &base).unwrap());
-        assert_eq!(harness_binary_available("gemini", &env, &base).unwrap_err().kind, "ValueError");
+        assert_eq!(harness_binary_available("gemini", &env, &base).unwrap_err().kind, "값 오류");
         assert!(installed_harnesses(&env, &base).unwrap().is_empty());
     }
 }

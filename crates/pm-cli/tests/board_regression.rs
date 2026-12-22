@@ -130,7 +130,7 @@ fn bad_stored_slot_value_is_refused() {
     for action in ["run", "check"] {
         let run = v.pm(&["regression", action, "--task", TASK]);
         code(&run, 1);
-        assert!(run.err.starts_with("[중단] ") && run.err.contains(&format!("pm-config verify {SLOT} <값>")), "{action}: {run:?}");
+        assert!(run.err.starts_with("[중단] ") && run.err.contains(&format!("pm config verify {SLOT} <값>")), "{action}: {run:?}");
         assert!(v.record("regression.json").is_none(), "{action}: 기록을 썼다");
         assert!(workspace_records(&v).is_empty(), "{action}: 작업공간 기록을 썼다");
     }
@@ -168,7 +168,7 @@ fn check_without_record_is_missing() {
     let v = VerifyHome::new("reg-chk-missing", Fake::Pass);
     let check = v.pm(&["regression", "check", "--task", TASK]);
     code(&check, 1);
-    assert!(check.err.contains("regression: 기록 없음. `board.py regression run` 필요."), "{check:?}");
+    assert!(check.err.contains("regression: 기록 없음. `pm board regression run` 필요."), "{check:?}");
 }
 
 /// 바꿔 옮김(D3) — 옛 키 기록은 stale 이 아니라 엔진 오류다.
@@ -236,7 +236,7 @@ fn walk_with_one_unset_slot_runs_nothing() {
     let run = v.pm(&["regression", "run"]);
     code(&run, 1);
     assert!(run.err.contains("regression: 검증 방법을 정하지 않았다(work/app_2)."), "{run:?}");
-    assert!(run.err.contains("이 슬롯만 정하려면 `pm-config verify work/app_2 <값>`."), "{run:?}");
+    assert!(run.err.contains("이 슬롯만 정하려면 `pm config verify work/app_2 <값>`."), "{run:?}");
     assert!(!run.out.contains("$ "), "실행 0회: {run:?}");
     assert!(workspace_records(&v).is_empty());
     let _ = second;
@@ -966,7 +966,7 @@ fn gitless_leased_slot_never_records_the_home_head() {
     for action in ["run", "check"] {
         let run = v.pm(&["regression", action, "--cwd", v.slot.to_str().unwrap()]);
         code(&run, 1);
-        assert!(run.err.starts_with("[엔진 오류] RuntimeError: "), "{run:?}");
+        assert!(run.err.starts_with("[엔진 오류] 실행 오류: "), "{run:?}");
         assert!(!run.out.contains("pass") && !run.out.contains("green"), "{run:?}");
     }
     assert!(v.record("regression.json").is_none());
@@ -983,7 +983,7 @@ fn gitless_slot_in_the_walk_is_an_engine_error() {
     for action in ["run", "check"] {
         let run = v.pm(&["regression", action]);
         code(&run, 1);
-        assert!(run.err.contains("[엔진 오류] RuntimeError: "), "{run:?}");
+        assert!(run.err.contains("[엔진 오류] 실행 오류: "), "{run:?}");
     }
     assert!(workspace_record_for(&v, &second).is_none());
 }
@@ -1152,5 +1152,5 @@ fn slot_record_state_refuses_a_gitless_slot() {
     let v = VerifyHome::new("srs-gitless", Fake::Pass);
     ok(&v.pm(&["regression", "run", "--cwd", v.slot.to_str().unwrap()]));
     std::fs::remove_dir_all(v.slot.join(".git")).unwrap();
-    assert_eq!(slot_state(&v, SLOT, &v.fake(Fake::Pass)).unwrap_err().kind, "RuntimeError");
+    assert_eq!(slot_state(&v, SLOT, &v.fake(Fake::Pass)).unwrap_err().kind, "실행 오류");
 }

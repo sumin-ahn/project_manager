@@ -40,7 +40,7 @@ struct Judged {
 
 /// 명령 진입 — Ctrl+C 처리기를 걸고 갈래를 돈다. 깃발이 섰으면 갈래의 결과와 무관하게 130(엔진 오류는 그 줄을 낸 뒤).
 pub(crate) fn run(ctx: &Ctx, args: &SyncAdapterArgs) -> Result<Exit, PmError> {
-    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     let result = run_with(ctx, args, &|| guard.interrupted(), Some(&guard));
     finish(ctx, result, guard.interrupted())
 }
@@ -101,7 +101,7 @@ fn run_with(ctx: &Ctx, args: &SyncAdapterArgs, interrupted: &dyn Fn() -> bool, g
         return Ok(check_result(ctx, &judged.judgments, hook_set_failed));
     }
     ctx.out.line(&format!(
-        "  수용(백업 후 상류 값 채택): {FACADE_PROG} sync-adapter-config --accept <경로> · 무편집분 일괄은 --accept-all (Windows 는 `.\\pm-config.cmd`)"
+        "  수용(백업 후 상류 값 채택): {FACADE_PROG} sync-adapter-config --accept <경로> · 무편집분 일괄은 --accept-all"
     ));
     Ok(Exit::Success)
 }
@@ -134,7 +134,7 @@ fn check_result(ctx: &Ctx, judgments: &[AdapterJudgment], hook_set_failed: bool)
         let relpath = judgment.target.relpath;
         ctx.out.err_line(&format!("  - {relpath}: {status}"));
         if judgment.status == ConfigStatus::Unedited {
-            ctx.out.err_line("    → `pm-update`를 재실행해 백업·자동 갱신·기록 올림을 완료하라.");
+            ctx.out.err_line("    → `pm update`를 재실행해 백업·자동 갱신·기록 올림을 완료하라.");
         } else {
             ctx.out.err_line(&format!("    → `{FACADE_PROG} sync-adapter-config --accept {relpath}` (백업 후 상류 값 수용·기록에 올림)."));
         }
@@ -445,7 +445,7 @@ mod tests {
         assert_eq!(
             out,
             format!(
-                "# 어댑터 config 판정 (소스: pm {ENGINE_REV})\n  - .codex/config.toml · codex · report · 최신 (template 과 동일)\n  - .codex/hooks.json · codex · managed · 최신 (template 과 동일)\n  수용(백업 후 상류 값 채택): pm-config sync-adapter-config --accept <경로> · 무편집분 일괄은 --accept-all (Windows 는 `.\\pm-config.cmd`)\n"
+                "# 어댑터 config 판정 (소스: pm {ENGINE_REV})\n  - .codex/config.toml · codex · report · 최신 (template 과 동일)\n  - .codex/hooks.json · codex · managed · 최신 (template 과 동일)\n  수용(백업 후 상류 값 채택): pm config sync-adapter-config --accept <경로> · 무편집분 일괄은 --accept-all\n"
             )
         );
         let (exit, out, err) = run_args(&home, mode(false, true, None, false), false);
@@ -458,13 +458,13 @@ mod tests {
         home.write(".project_manager/install.json", &format!("{{\"harnesses\": [\"codex\"], \"shipped\": {}}}\n", hooks_entry(&content_sha256(b"{}\n"))));
         let (exit, _, err) = run_args(&home, mode(false, true, None, false), false);
         assert_eq!(exit, Exit::Rejected);
-        assert_eq!(err, "[중단] managed 어댑터 config 불일치:\n  - .codex/hooks.json: unedited\n    → `pm-update`를 재실행해 백업·자동 갱신·기록 올림을 완료하라.\n");
+        assert_eq!(err, "[중단] managed 어댑터 config 불일치:\n  - .codex/hooks.json: unedited\n    → `pm update`를 재실행해 백업·자동 갱신·기록 올림을 완료하라.\n");
         home.write(".project_manager/install.json", &format!("{{\"harnesses\": [\"codex\"], \"shipped\": {}}}\n", hooks_entry("other")));
         let (exit, _, err) = run_args(&home, mode(false, true, None, false), false);
         assert_eq!(exit, Exit::Rejected);
         assert_eq!(
             err,
-            "[중단] managed 어댑터 config 불일치:\n  - .codex/hooks.json: edited\n    → `pm-config sync-adapter-config --accept .codex/hooks.json` (백업 후 상류 값 수용·기록에 올림).\n"
+            "[중단] managed 어댑터 config 불일치:\n  - .codex/hooks.json: edited\n    → `pm config sync-adapter-config --accept .codex/hooks.json` (백업 후 상류 값 수용·기록에 올림).\n"
         );
         let (_, out, _) = run_args(&home, mode(false, false, None, false), false);
         assert!(out.contains("  - .codex/hooks.json · codex · managed · 채택자 편집 — 보존(수용은 --accept)\n"), "{out}");

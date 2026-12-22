@@ -899,7 +899,7 @@ fn write_command_finishes_dashboard_and_sync_with_an_id_less_ticket() {
     git(&h.tmp, &h.board_root, &["push", "-q"]);
     let run = h.pm_env(&["block", "T-0001", "--reason", "r"], &[SESSION]);
     assert_eq!(run.code, 0, "{run:?}");
-    assert!(!run.err.contains("KeyError"), "{}", run.err);
+    assert!(!run.err.contains("키 없음"), "{}", run.err);
     assert!(h.board_md().contains("T-0042"), "{}", h.board_md());
     assert_eq!(git(&h.tmp, &h.remote(), &["log", "-1", "--format=%s", "main"]).trim(), "block T-0001");
 }
@@ -924,7 +924,7 @@ fn non_mapping_frontmatter_stops_every_write_command_before_any_change() {
         let before = tree_snapshot(&h.tickets());
         let run = h.pm_env(argv, &[SESSION]);
         assert_eq!(run.code, 1, "{argv:?}: {run:?}");
-        assert!(run.err.trim_end().ends_with("(list)") && run.err.contains("[엔진 오류] TypeError: 티켓 frontmatter 가 매핑이 아닙니다"), "{argv:?}: {}", run.err);
+        assert!(run.err.trim_end().ends_with("(list)") && run.err.contains("[엔진 오류] 형식 오류: 티켓 frontmatter 가 매핑이 아닙니다"), "{argv:?}: {}", run.err);
         assert_eq!(tree_snapshot(&h.tickets()), before, "{argv:?}");
     }
 }
@@ -1012,7 +1012,7 @@ fn discard_stops_before_moving_when_rounds_cannot_be_read() {
 // ── OS 갈래(설계 "Windows 확인 방법"): 잠금 자리·`board.md` 자리 폴더, 읽기 전용 티켓(다른 동작 8) ─────────
 // 기대값은 Linux 와 Windows VM 에서 Python 판을 같은 입력으로 돌려 잰 것(2026-12-10). 오류 종류 이름은 같고 글은 OS 문구다.
 
-const DIRECTORY_IN_THE_WAY: &str = if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" };
+const DIRECTORY_IN_THE_WAY: &str = if cfg!(windows) { "OS 오류" } else { "OS 오류" };
 
 #[test]
 fn board_lock_place_taken_by_a_folder_stops_before_any_change() {

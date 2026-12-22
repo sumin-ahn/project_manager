@@ -74,7 +74,7 @@ pub(crate) fn run(ctx: &Ctx, sets: &[(String, String)], json: bool) -> Result<Ex
     let conf = &ctx.home.local_conf;
     let updates: Vec<(String, Option<String>)> = sets.iter().map(|(key, value)| (key.clone(), (!value.is_empty()).then(|| value.clone()))).collect();
     if !updates.is_empty() && !pm_infra::fs::is_file(conf).map_err(EngineError::from)? {
-        return Err(PmError::Reject(format!("[중단] local.conf 없음 ({}) — 먼저 `pm-config init` 으로 셋업하라.", pm_infra::paths::display(conf))));
+        return Err(PmError::Reject(format!("[중단] local.conf 없음 ({}) — 먼저 `pm config init` 으로 셋업하라.", pm_infra::paths::display(conf))));
     }
     let upstream: Vec<String> = updates
         .iter()
@@ -87,7 +87,7 @@ pub(crate) fn run(ctx: &Ctx, sets: &[(String, String)], json: bool) -> Result<Ex
     }
     let root = DestRoot::pin(&ctx.home.root).map_err(dest_failure)?;
     refuse_linked_temp_places(&root, &[LOCAL_CONF_REL])?;
-    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OSError", error.to_string()))?;
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     let outcome = match local_conf_write_lock(conf, || Ok(apply(ctx, &root, &updates, &guard))) {
         Ok(outcome) => outcome,
         Err(error) => Err(ApplyFailure::Other(error)),

@@ -186,7 +186,7 @@ mod tests {
         std::fs::create_dir_all(&output_dir).unwrap();
         std::fs::write(output_dir.join("raw_outputs.json"), "{broken").unwrap();
         let error = cold_reinjection_record(&fixture.home, TICKET, "developer", Some(&output_dir), &fixture.out).unwrap_err();
-        assert_eq!(error.kind, "JSONDecodeError");
+        assert_eq!(error.kind, "JSON 오류");
         assert!(!fixture.stderr().contains("fail-open"));
     }
 

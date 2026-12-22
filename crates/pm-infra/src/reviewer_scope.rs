@@ -330,7 +330,7 @@ mod tests {
         let home = ScopeHome::new(&["code_1", "code_2"]);
         let git = RealGit::new(&home.fixture.env).unwrap();
         let Err(PmError::Engine(error)) = home.resolve(&git, &home.pm_home, &["a.txt"], "missing-base", false) else { panic!("엔진 오류여야 한다") };
-        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.kind, "실행 오류");
         assert!(error.detail.starts_with("git diff 실패 (rc=128): "), "{}", error.detail);
     }
 
@@ -349,7 +349,7 @@ mod tests {
             let recording = Intercept::new(&real);
             let borrowed: Vec<&str> = paths.iter().map(String::as_str).collect();
             let Err(PmError::Engine(error)) = home.resolve(&recording, &home.pm_home, &borrowed, "HEAD", ticket) else { panic!("엔진 오류여야 한다: {paths:?}") };
-            assert_eq!(error.kind, "RuntimeError");
+            assert_eq!(error.kind, "실행 오류");
             assert!(error.detail.starts_with("슬롯 'work/code_3' 의 폴더 "), "{}", error.detail);
             assert_eq!(recording.calls.borrow().len(), 0, "git 0회");
         }

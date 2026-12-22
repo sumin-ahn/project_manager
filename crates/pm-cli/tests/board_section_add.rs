@@ -188,7 +188,7 @@ fn assert_refuses_record_ticket(tag: &str, status: &str, role: &str, tid: &str) 
     assert_eq!(std::fs::read(&path).unwrap(), before_spec);
     assert_eq!(head(&home), before);
     assert!(run.err.starts_with(&format!("cannot section-add {tid}: 묶음 기록 C-{tid} 가 이 티켓의 라운드 수열을 소유한다")), "{run:?}");
-    assert!(run.err.contains(&format!("pm_delegate.py ticket prepare --ticket {tid} --role {role} --cwd <작업공간 절대경로>")), "{run:?}");
+    assert!(run.err.contains(&format!("pm delegate ticket prepare --ticket {tid} --role {role} --cwd <작업공간 절대경로>")), "{run:?}");
 }
 
 #[test]

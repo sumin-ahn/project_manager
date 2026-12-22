@@ -114,7 +114,7 @@ fn cmd_prefix_rename(ctx: &Ctx, raw_src: &str, raw_dst: &str, user_ack: Option<&
         let collisions = detect_collisions(&id_map, &ids(&scanned))?;
         if !collisions.is_empty() {
             return Err(reject(format!(
-                "[중단] rename 충돌 — {raw_dst} 네임스페이스에 번호가 겹친다({}). 번호 유지 rename 불가. `board.py prefix merge {raw_src} --into {raw_dst}` 로 created 순 재번호 통합하라(append·무손실).",
+                "[중단] rename 충돌 — {raw_dst} 네임스페이스에 번호가 겹친다({}). 번호 유지 rename 불가. `pm board prefix merge {raw_src} --into {raw_dst}` 로 created 순 재번호 통합하라(append·무손실).",
                 collision_sample(&collisions)
             )));
         }
@@ -234,7 +234,7 @@ fn cmd_prefix_delete(ctx: &Ctx, raw: &str, dry_run: bool) -> Result<Exit, PmErro
     let count = scanned.iter().filter(|t| fold_key(t.ticket.prefix.as_deref()) == target_key).count();
     if count > 0 {
         return Err(reject(format!(
-            "[중단] prefix {raw} 에 티켓 {count}개 — delete 는 빈(0티켓) prefix 전용(무손실·물리삭제 없음). 개명은 `board.py prefix rename {raw} <B|none>`, 통합은 `board.py prefix merge {raw} --into <T|none>` 로. B/T가 새 라벨이면 1순위로 사용자에게 승인을 요청하고, 승인한 사용자만 대상값과 같은 `--user-ack <B|T>`를 붙인다(세션 자동 부착 금지)."
+            "[중단] prefix {raw} 에 티켓 {count}개 — delete 는 빈(0티켓) prefix 전용(무손실·물리삭제 없음). 개명은 `pm board prefix rename {raw} <B|none>`, 통합은 `pm board prefix merge {raw} --into <T|none>` 로. B/T가 새 라벨이면 1순위로 사용자에게 승인을 요청하고, 승인한 사용자만 대상값과 같은 `--user-ack <B|T>`를 붙인다(세션 자동 부착 금지)."
         )));
     }
     if !prefix_registered(&ctx.home, &target)? {
@@ -319,7 +319,7 @@ pub(crate) fn cmd_reid(ctx: &Ctx, args: &ReidArgs) -> Result<Exit, PmError> {
         if !collisions.is_empty() {
             let sample = collisions.iter().take(SAMPLE_LIMIT).cloned().collect::<Vec<_>>().join(", ");
             return Err(reject(format!(
-                "[중단] NEW-ID {new_id} collision — 이미 존재하는 티켓과 번호가 겹친다({sample}). 미사용 ID 로 재부여하라(`board.py prefix list` 로 현황 확인)."
+                "[중단] NEW-ID {new_id} collision — 이미 존재하는 티켓과 번호가 겹친다({sample}). 미사용 ID 로 재부여하라(`pm board prefix list` 로 현황 확인)."
             )));
         }
         Ok(MapOutcome::Map(id_map))

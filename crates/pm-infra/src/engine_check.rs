@@ -69,10 +69,10 @@ pub(crate) fn fetch_latest(env: &Env, cwd: &Path, release: &str, interrupt: &Int
         Err(CappedError::Fetch(FetchError::TimedOut)) => return Err(unreadable(&url, &format!("{}초 안에 끝나지 않았다", CHECK_TIMEOUT.as_secs()))),
         Err(CappedError::Fetch(FetchError::NoCurl)) => return Err(unreadable(&url, "curl 을 찾지 못했다")),
         Err(CappedError::Fetch(FetchError::Launch(text))) => {
-            return Err(Halt::Error(EngineError::new("OSError", format!("curl 을 띄우지 못했다: {text}")).into()))
+            return Err(Halt::Error(EngineError::new("OS 오류", format!("curl 을 띄우지 못했다: {text}")).into()))
         }
         Err(CappedError::Fetch(FetchError::OptionLike(value))) => {
-            return Err(Halt::Error(EngineError::new("ValueError", format!("받기 인자가 옵션 꼴이다: {value}")).into()))
+            return Err(Halt::Error(EngineError::new("값 오류", format!("받기 인자가 옵션 꼴이다: {value}")).into()))
         }
     };
     std::str::from_utf8(&bytes)

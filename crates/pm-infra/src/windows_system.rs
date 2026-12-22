@@ -9,7 +9,7 @@
 //! 물려받는다). 손으로 적은 kernel32 선언이다(다른 모듈과 같은 꼴, 의존 없음).
 #![cfg(windows)]
 
-use crate::fs::{io_type_name, os_error_text};
+use crate::fs::{os_error_text, OS_ERROR_KIND};
 use pm_core::exit::EngineError;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -34,19 +34,19 @@ extern "system" {
 pub fn system_dir() -> Result<PathBuf, EngineError> {
     let mut buffer = vec![0u16; SYSTEM_DIR_FIRST_BUFFER];
     for _attempt in 0..2 {
-        let size = u32::try_from(buffer.len()).map_err(|_| EngineError::new("OSError", "시스템 폴더 버퍼가 너무 크다"))?;
+        let size = u32::try_from(buffer.len()).map_err(|_| EngineError::new("OS 오류", "시스템 폴더 버퍼가 너무 크다"))?;
         // SAFETY: 버퍼는 size 칸이고 함수는 그 안에만 쓴다.
         let written = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), size) } as usize;
         if written == 0 {
             let error = std::io::Error::last_os_error();
-            return Err(EngineError::new(io_type_name(&error), os_error_text(&error)));
+            return Err(EngineError::new(OS_ERROR_KIND, os_error_text(&error)));
         }
         if written < buffer.len() {
             return Ok(PathBuf::from(OsString::from_wide(&buffer[..written])));
         }
         buffer = vec![0u16; written];
     }
-    Err(EngineError::new("OSError", "시스템 폴더 경로의 길이가 두 번 모두 버퍼보다 길다"))
+    Err(EngineError::new("OS 오류", "시스템 폴더 경로의 길이가 두 번 모두 버퍼보다 길다"))
 }
 
 /// 이 프로세스의 오류 표시 방식에 `SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX` 를 더한다(부모가 준 다른 비트는 남긴다). 자식이

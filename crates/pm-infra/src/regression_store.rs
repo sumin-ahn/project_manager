@@ -131,8 +131,8 @@ pub fn sidecar_document(path: &Path) -> Result<Option<JValue>, EngineError> {
     let shown = display(path);
     let data = loads(&text).map_err(|error| {
         let kind = match error.kind {
-            JsonErrorKind::Invalid => "JSONDecodeError",
-            JsonErrorKind::TooDeep => "RecursionError",
+            JsonErrorKind::Invalid => "JSON 오류",
+            JsonErrorKind::TooDeep => "깊이 초과",
             JsonErrorKind::LoneSurrogate => UNSUPPORTED_JSON_ERROR,
         };
         EngineError::new(kind, format!("기록 파일을 읽지 못했다: {shown}: {}", error.message))
@@ -140,7 +140,7 @@ pub fn sidecar_document(path: &Path) -> Result<Option<JValue>, EngineError> {
     match data {
         JValue::Obj(_) => Ok(Some(data)),
         other => Err(EngineError::new(
-            "ValueError",
+            "값 오류",
             format!("기록 파일 형식 오류: {shown} (최상위가 {} 다)", pm_core::reviewer_budget::python_type_name(&other)),
         )),
     }
@@ -279,12 +279,12 @@ mod tests {
         std::fs::write(t.worktree.join(".git").join("config"), "[core\n").unwrap();
         let runner = RealGit::new(&t.env).unwrap();
         let error = resolve_live_test_flag(&t.home, &runner, &t.worktree).unwrap_err();
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
         assert!(error.detail.ends_with("'config', '--get', 'core.hooksPath']' returned non-zero exit status 128."), "{}", error.detail);
         let absent = resolve_live_test_flag(&t.home, &runner, &t.dir.path().join("absent")).unwrap_err();
         assert!(absent.detail.ends_with("returned non-zero exit status 128."), "{}", absent.detail);
         let scripted = ScriptedGit::new().answer(&["config", "--get", "core.hooksPath"], || ok(2, "", ""));
-        assert_eq!(resolve_live_test_flag(&t.home, &scripted, &t.worktree).unwrap_err().kind, "CalledProcessError");
+        assert_eq!(resolve_live_test_flag(&t.home, &scripted, &t.worktree).unwrap_err().kind, "명령 실패");
         // 여러 값이면 마지막 값, 빈 값은 없음이다.
         let multi = ScriptedGit::new().answer(&["config", "--get", "k"], || ok(0, " hooks2 \n", ""));
         assert_eq!(git_config_get(&multi, &t.worktree, "k").unwrap().as_deref(), Some("hooks2"));
@@ -299,13 +299,13 @@ mod tests {
         let side = dir.path().join("regression.json");
         let shown = display(&side);
         let cases = [
-            ("{", "JSONDecodeError", format!("기록 파일을 읽지 못했다: {shown}: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)")),
-            ("[]", "ValueError", format!("기록 파일 형식 오류: {shown} (최상위가 list 다)")),
-            ("", "JSONDecodeError", format!("기록 파일을 읽지 못했다: {shown}: Expecting value: line 1 column 1 (char 0)")),
+            ("{", "JSON 오류", format!("기록 파일을 읽지 못했다: {shown}: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)")),
+            ("[]", "값 오류", format!("기록 파일 형식 오류: {shown} (최상위가 list 다)")),
+            ("", "JSON 오류", format!("기록 파일을 읽지 못했다: {shown}: Expecting value: line 1 column 1 (char 0)")),
             // 짝 없는 대리 코드: Python 은 읽지만 Rust 판은 글로 담지 못한다(raw 기록의 "raw 출력 기록" 과 같은 꼴의 종류).
             (r#"{"a": "\ud800"}"#, "기록 파일", format!("기록 파일을 읽지 못했다: {shown}: {}", loads(r#"{"a": "\ud800"}"#).unwrap_err().message)),
             // 겹침이 너무 깊음.
-            (&"[".repeat(100_000), "RecursionError", format!("기록 파일을 읽지 못했다: {shown}: {}", loads(&"[".repeat(100_000)).unwrap_err().message)),
+            (&"[".repeat(100_000), "깊이 초과", format!("기록 파일을 읽지 못했다: {shown}: {}", loads(&"[".repeat(100_000)).unwrap_err().message)),
         ];
         for (body, kind, detail) in cases {
             std::fs::write(&side, body).unwrap();

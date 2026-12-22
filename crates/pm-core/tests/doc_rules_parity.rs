@@ -1,24 +1,23 @@
 //! 파이썬 대조: `tools/twoway/gen_doc_rules_cases.py` 가 Python 판 문서 검사의 순수 규칙(covers 글롭, 날짜, 본문 이력 lead-in,
-//! coverage 산문, manifest 줄)을 입력마다 돌려 적은 결과와 Rust 결과가 같은가.
+//! manifest 줄)을 입력마다 돌려 적은 결과와 Rust 결과가 같은가.
 //!
 //! 자료 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. Rust 결과를 Python `json.dumps(..., ensure_ascii=False,
 //! separators=(",", ":"))` 와 같은 글로 만들어 결과 글과 맞댄다. pm-infra 함수 몫 묶음(`INFRA_GROUPS`)은 pm-infra 단위 시험
 //! (`freshness_lint::tests::doc_rules_fixture_infra_groups`)이 같은 파일로 대조하고, 이 시험은 그 밖의 모든 줄을 대조했는지와
 //! 묶음 이름이 두 목록 밖에 없는지를 본다.
 
-use pm_core::doc_coverage_rules::{claim_intent_count, claim_values, has_engine_coverage_context, numeric_coverage_prose};
 use pm_core::doc_pages::{
     covers_glob_pathspec, escape_glob_literals, history_detail, history_leadins, is_supported_covers_glob,
     markdown_without_fenced_code, page_slug, parse_commit_date, parse_updated_date, path_matches_covers, wikilink_targets,
 };
-use pm_core::manifest_rules::{empty_shipping_inventory_text, parse_manifest_line, remap_to_dest, source_root_rel};
+use pm_core::manifest_rules::{parse_manifest_line, remap_to_dest, source_root_rel};
 use pm_pycompat::pydate::{date_fromisoformat, PyDate};
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use pm_pycompat::pyyaml::{safe_load, Value};
 use std::path::Path;
 
 const FIXTURE: &str = include_str!("fixtures/doc_rules_cases.hex");
-const CORE_GROUPS: [&str; 20] = [
+const CORE_GROUPS: [&str; 15] = [
     "covers_glob_pathspec",
     "is_supported_covers_glob",
     "escape_glob_literals",
@@ -31,14 +30,9 @@ const CORE_GROUPS: [&str; 20] = [
     "wikilink_targets",
     "history_leadins",
     "history_detail",
-    "claim_values",
-    "claim_intent_count",
-    "numeric_coverage_prose",
-    "has_engine_coverage_context",
     "parse_manifest_line",
     "remap_to_dest",
     "source_root_rel",
-    "empty_shipping_inventory_text",
 ];
 /// pm-infra 단위 시험이 대조하는 묶음.
 const INFRA_GROUPS: [&str; 5] = ["is_hex_sha", "unverifiable_sha_reason", "owner_reason", "upstream_kind", "expanduser"];
@@ -76,10 +70,6 @@ fn text(value: &JValue) -> &str {
 fn texts(value: &JValue) -> Vec<String> {
     let JValue::Arr(items) = value else { panic!("목록이 아님: {value:?}") };
     items.iter().map(|item| text(item).to_string()).collect()
-}
-
-fn flag(value: &JValue) -> bool {
-    matches!(value, JValue::Bool(true))
 }
 
 // ── Python json.dumps 와 같은 글 ──
@@ -135,10 +125,6 @@ fn rust(row: &Row) -> Option<String> {
         }
         "history_leadins" => strings(history_leadins(text(&a[0]))),
         "history_detail" => string(&history_detail(&texts(&a[0]))),
-        "claim_values" => strings(claim_values(text(&a[0]))),
-        "claim_intent_count" => claim_intent_count(text(&a[0])).to_string(),
-        "numeric_coverage_prose" => boolean(numeric_coverage_prose(text(&a[0]))),
-        "has_engine_coverage_context" => boolean(has_engine_coverage_context(text(&a[0]))),
         "parse_manifest_line" => match parse_manifest_line(text(&a[0])) {
             None => null(),
             Some(entry) => list([
@@ -150,7 +136,6 @@ fn rust(row: &Row) -> Option<String> {
         },
         "source_root_rel" => string(source_root_rel(&parse_manifest_line(text(&a[0])).expect("항목 줄"))),
         "remap_to_dest" => string(&remap_to_dest(text(&a[0]), text(&a[1]), text(&a[2]))),
-        "empty_shipping_inventory_text" => string(&empty_shipping_inventory_text(text(&a[0]), text(&a[1]), flag(&a[2]))),
         _ => return None,
     })
 }
@@ -170,7 +155,7 @@ fn doc_rules_match_python() {
     assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// 모든 줄이 알려진 묶음이고 묶음 스물다섯이 모두 있으며, pm-core 묶음의 모든 줄이 이 시험의 대조를 지난다.
+/// 모든 줄이 알려진 묶음이고 묶음 스물이 모두 있으며, pm-core 묶음의 모든 줄이 이 시험의 대조를 지난다.
 #[test]
 fn every_fixture_row_is_checked() {
     let rows = rows();

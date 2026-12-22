@@ -85,7 +85,7 @@ pub fn read_records(path: &Path) -> Result<JValue, EngineError> {
     for (review_ticket, entry) in entries {
         if let Some(problem) = legacy_shape(entry) {
             return Err(EngineError::new(
-                "ValueError",
+                "값 오류",
                 format!("리뷰 라운드 기록에 옛 형식이 남아 있다: {shown} 리뷰 집계 티켓 {review_ticket}: {problem} — 옛 기록은 다리가 옮긴다"),
             ));
         }
@@ -103,15 +103,15 @@ pub(crate) fn read_records_raw(path: &Path) -> Result<JValue, EngineError> {
     let shown = display(path);
     let data = loads(&text).map_err(|error| {
         let kind = match error.kind {
-            JsonErrorKind::Invalid => "JSONDecodeError",
-            JsonErrorKind::TooDeep => "RecursionError",
+            JsonErrorKind::Invalid => "JSON 오류",
+            JsonErrorKind::TooDeep => "깊이 초과",
             JsonErrorKind::LoneSurrogate => UNSUPPORTED_JSON_ERROR,
         };
         EngineError::new(kind, format!("리뷰 라운드 기록을 읽지 못했다: {shown}: {}", error.message))
     })?;
     if !matches!(data, JValue::Obj(_)) {
         return Err(EngineError::new(
-            "ValueError",
+            "값 오류",
             format!("리뷰 라운드 기록 형식 오류: {shown} (최상위가 {} 다)", python_type_name(&data)),
         ));
     }
@@ -150,7 +150,7 @@ pub fn record_int(value: Option<&JValue>, field: &str) -> Result<i64, EngineErro
         None | Some(JValue::Null) => Ok(0),
         Some(JValue::Int(number)) if i64::try_from(*number).is_ok() => Ok(*number as i64),
         Some(other) => Err(EngineError::new(
-            "ValueError",
+            "값 오류",
             format!("리뷰 라운드 기록의 정수 칸이 정수가 아니다: {field}={}", py_repr_value(other)),
         )),
     }
@@ -164,7 +164,7 @@ pub fn utc_now_iso(clock: &dyn Clock) -> String {
 fn object_mut<'a>(value: &'a mut JValue, what: &str) -> Result<&'a mut Vec<(String, JValue)>, EngineError> {
     match value {
         JValue::Obj(pairs) => Ok(pairs),
-        other => Err(EngineError::new("ValueError", format!("{what} 가 객체가 아니다({})", python_type_name(other)))),
+        other => Err(EngineError::new("값 오류", format!("{what} 가 객체가 아니다({})", python_type_name(other)))),
     }
 }
 
@@ -201,7 +201,7 @@ pub fn normalize_review_ticket_entry<'a>(
         let mut keys = reserved_keys.to_vec();
         keys.sort();
         return Err(EngineError::new(
-            "ValueError",
+            "값 오류",
             format!(
                 "라운드 기록 예약 키를 리뷰 집계 티켓으로 쓸 수 없습니다: {} (예약 키: {})",
                 py_repr_str(review_ticket),
@@ -254,13 +254,13 @@ fn array_slot<'a>(entry: &'a mut JValue, key: &str) -> Result<&'a mut Vec<JValue
     };
     match &mut pairs[index].1 {
         JValue::Arr(rows) => Ok(rows),
-        other => Err(EngineError::new("ValueError", format!("리뷰 집계 티켓 항목의 {key} 가 배열이 아니다({})", python_type_name(other)))),
+        other => Err(EngineError::new("값 오류", format!("리뷰 집계 티켓 항목의 {key} 가 배열이 아니다({})", python_type_name(other)))),
     }
 }
 
 /// 1 을 더한 값(넘치면 엔진 오류).
 fn next_of(value: i64, field: &str) -> Result<i64, EngineError> {
-    value.max(0).checked_add(1).ok_or_else(|| EngineError::new("OverflowError", format!("리뷰 라운드 기록의 {field} 가 너무 크다")))
+    value.max(0).checked_add(1).ok_or_else(|| EngineError::new("범위 초과", format!("리뷰 라운드 기록의 {field} 가 너무 크다")))
 }
 
 /// `reserve_round` — 한 라운드를 단조 순번으로 예약하고 예약 행을 돌려준다(`count`·`sequence` 를 하나씩 올린다).
@@ -609,10 +609,10 @@ mod tests {
         let path = d.path().join("review_rounds.json");
         let shown = display(&path);
         let cases: [(&[u8], &str, String); 4] = [
-            (b"{", "JSONDecodeError", format!("리뷰 라운드 기록을 읽지 못했다: {shown}: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)")),
-            (b"", "JSONDecodeError", format!("리뷰 라운드 기록을 읽지 못했다: {shown}: Expecting value: line 1 column 1 (char 0)")),
-            (b"[1]", "ValueError", format!("리뷰 라운드 기록 형식 오류: {shown} (최상위가 list 다)")),
-            (b"\xff{}", "UnicodeDecodeError", "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte".into()),
+            (b"{", "JSON 오류", format!("리뷰 라운드 기록을 읽지 못했다: {shown}: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)")),
+            (b"", "JSON 오류", format!("리뷰 라운드 기록을 읽지 못했다: {shown}: Expecting value: line 1 column 1 (char 0)")),
+            (b"[1]", "값 오류", format!("리뷰 라운드 기록 형식 오류: {shown} (최상위가 list 다)")),
+            (b"\xff{}", "UTF-8 오류", "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte".into()),
         ];
         for (bytes, kind, detail) in cases {
             std::fs::write(&path, bytes).unwrap();
@@ -641,13 +641,13 @@ mod tests {
         ];
         for (value, shown) in cases {
             let error = record_int(Some(&value), "count").unwrap_err();
-            assert_eq!((error.kind.as_str(), error.detail), ("ValueError", format!("리뷰 라운드 기록의 정수 칸이 정수가 아니다: count={shown}")));
+            assert_eq!((error.kind.as_str(), error.detail), ("값 오류", format!("리뷰 라운드 기록의 정수 칸이 정수가 아니다: count={shown}")));
         }
         // 정규화와 예약도 같은 규칙으로 멈춘다.
         let mut records = json(r#"{"T-1": {"count": "3"}}"#);
         assert_eq!(normalize_review_ticket_entry(&mut records, "T-1", &[]).unwrap_err().detail, "리뷰 라운드 기록의 정수 칸이 정수가 아니다: count='3'");
         let mut entry = json(r#"{"sequence": 2.9}"#);
-        assert_eq!(reserve_round(&mut entry, "a", None, None, &FixedUtcClock(T0)).unwrap_err().kind, "ValueError");
+        assert_eq!(reserve_round(&mut entry, "a", None, None, &FixedUtcClock(T0)).unwrap_err().kind, "값 오류");
     }
 
     /// 옛 형식 셋(PM 판단: 받지 않음) — 폐지 칸 `acked_through`, 순번 없이 `number` 만 있는 예약 행은 파일과 항목을 말하는 엔진 오류다.
@@ -665,7 +665,7 @@ mod tests {
             let error = read_records(&path).unwrap_err();
             assert_eq!(
                 (error.kind.as_str(), error.detail),
-                ("ValueError", format!("리뷰 라운드 기록에 옛 형식이 남아 있다: {shown} 리뷰 집계 티켓 {problem} — 옛 기록은 다리가 옮긴다"))
+                ("값 오류", format!("리뷰 라운드 기록에 옛 형식이 남아 있다: {shown} 리뷰 집계 티켓 {problem} — 옛 기록은 다리가 옮긴다"))
             );
         }
         // 지금 작성기의 꼴(`deadline` 없음, 두 칸 다 있음, 세션 예산 절)은 받는다.
@@ -842,8 +842,8 @@ mod tests {
         let problem = review_ticket_disposition_problem("T-0786", &entry, true, Some(&|| Ok(Some("PM 판정 accepted 남은 것이 있습니다: F-001".into())))).unwrap();
         assert_eq!(problem, Some("  · T-0786: 최종 라운드 must_fix 1건 · pm-verified(PM 기계 확인 해소·reviewer 재투입 없음) 선언 — 발동 조건 재검증 실패: PM 판정 accepted 남은 것이 있습니다: F-001".into()));
         // 증거 확인의 엔진 오류는 그대로 올라간다.
-        let failed = review_ticket_disposition_problem("T-0786", &entry, true, Some(&|| Err(EngineError::new("OSError", "x")))).unwrap_err();
-        assert_eq!(failed.kind, "OSError");
+        let failed = review_ticket_disposition_problem("T-0786", &entry, true, Some(&|| Err(EngineError::new("OS 오류", "x")))).unwrap_err();
+        assert_eq!(failed.kind, "OS 오류");
     }
 
     #[test]
@@ -892,6 +892,6 @@ mod tests {
         assert_eq!(inflight_reservations(&entry, Some(3600), &now()).unwrap(), 1);
         let overflow = shift_seconds(crate::clock::SystemClock.now(), i64::MAX);
         assert!(overflow.is_err());
-        assert_eq!(inflight_reservations(&entry, Some(i64::MAX), &now()).unwrap_err().kind, "OverflowError");
+        assert_eq!(inflight_reservations(&entry, Some(i64::MAX), &now()).unwrap_err().kind, "범위 초과");
     }
 }

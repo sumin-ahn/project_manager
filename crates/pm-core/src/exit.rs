@@ -99,7 +99,7 @@ mod tests {
         assert_eq!(codes, [0, 1, 2, 3, 130]);
         assert_eq!(exit_code(&Ok(Exit::Unsuccessful)), 3);
         assert_eq!(exit_code(&Err(PmError::Reject("[중단] x".into()))), 1);
-        assert_eq!(exit_code(&Err(EngineError::new("KeyError", "'id'").into())), 1);
+        assert_eq!(exit_code(&Err(EngineError::new("키 없음", "'id'").into())), 1);
     }
 
     /// R4-11 — 라운드 상한 거절은 4, Ctrl+C 는 130.
@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn engine_error_lines_and_causes() {
-        assert_eq!(EngineError::new("KeyError", "'id'").lines(), ["[엔진 오류] KeyError: 'id'"]);
+        assert_eq!(EngineError::new("키 없음", "'id'").lines(), ["[엔진 오류] 키 없음: 'id'"]);
         let chained = EngineError::new("출력", "표준 출력에 쓰지 못했다").caused_by("디스크 가득 참").caused_by("둘째");
         assert_eq!(
             chained.lines(),

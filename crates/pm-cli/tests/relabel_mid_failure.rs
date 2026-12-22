@@ -76,7 +76,7 @@ fn relabel_readonly_ticket_folder_prints_revert_line_then_engine_error() {
     assert_eq!(run.code, 1, "{run:?}");
     assert!(run.out.lines().any(|line| line == REVERT_LINE), "{}", run.out);
     let first = run.err.lines().next().unwrap_or("");
-    assert!(first.starts_with("[엔진 오류] PermissionError"), "{}", run.err);
+    assert!(first.starts_with("[엔진 오류] OS 오류"), "{}", run.err);
     assert_eq!(open_names(&home), ["T-foo-001-slug.md", "T-foo-002-slug.md"]);
     for tid in ["T-foo-001", "T-foo-002"] {
         assert_eq!(load(&open.join(format!("{tid}-slug.md"))).0.get("id"), Some(&s(tid)));
@@ -101,7 +101,7 @@ fn relabel_readonly_rounds_parent_leaves_tickets_under_temp_names() {
     let run = home.pm(&["prefix", "rename", "foo", "bar", "--user-ack", "bar"]);
     assert_eq!(run.code, 1, "{run:?}");
     assert!(run.out.lines().any(|line| line == REVERT_LINE), "{}", run.out);
-    assert!(run.err.starts_with("[엔진 오류] PermissionError"), "{}", run.err);
+    assert!(run.err.starts_with("[엔진 오류] OS 오류"), "{}", run.err);
     let source = pm_infra::paths::display(&rounds.join("T-foo-001"));
     let target = pm_infra::paths::display(&rounds.join(".relabel-2.tmp"));
     assert!(run.err.contains(&source) && run.err.contains(&target), "{}", run.err);

@@ -189,7 +189,7 @@ pub fn run_log(ctx: &Ctx, command: &LogCommand) -> Result<Exit, PmError> {
 
 /// 기록 파일이 없을 때의 엔진 오류(다른 동작 9).
 fn missing_log(ctx: &Ctx, log: &Path) -> EngineError {
-    EngineError::new("FileNotFoundError", format!("기록 파일 없음: {}", rel_to_repo(&ctx.home, log)))
+    EngineError::new("OS 오류", format!("기록 파일 없음: {}", rel_to_repo(&ctx.home, log)))
 }
 
 /// `current.md` 를 바이트 그대로 읽는다. 없으면 엔진 오류.
@@ -219,7 +219,7 @@ enum Mode<'a> {
 
 /// 항목 날짜를 읽는다(못 읽으면 엔진 오류, 다른 동작 11).
 fn entry_date(date: &str) -> Result<PyDate, EngineError> {
-    date_fromisoformat(date).ok_or_else(|| EngineError::new("ValueError", format!("log 항목 날짜를 읽을 수 없음: {}", py_repr_str(date))))
+    date_fromisoformat(date).ok_or_else(|| EngineError::new("값 오류", format!("log 항목 날짜를 읽을 수 없음: {}", py_repr_str(date))))
 }
 
 /// `cmd_archive` — 갈래·날짜 검사 뒤 log 잠금 안에서 읽고 나눠 조각을 쓰고 `current.md` 를 교체한다.

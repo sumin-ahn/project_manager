@@ -231,7 +231,7 @@ pub fn slot_number_for_repo(repo: &str, text: &str) -> Result<Option<u64>, Engin
         number = number
             .checked_mul(10)
             .and_then(|n| n.checked_add(u64::from(digit)))
-            .ok_or_else(|| EngineError::new("OverflowError", format!("슬롯 번호가 u64 범위를 넘는다: {}", py_repr_str(text))))?;
+            .ok_or_else(|| EngineError::new("범위 초과", format!("슬롯 번호가 u64 범위를 넘는다: {}", py_repr_str(text))))?;
     }
     Ok(Some(number))
 }
@@ -425,12 +425,12 @@ pub fn resolve_workspace_rows(
 
 /// `no_work_folder_fix()` — 작업 폴더가 없는 홈에 붙이는 해결 방법 한 줄(모든 소비자가 같은 글을 쓴다).
 pub fn no_work_folder_fix() -> &'static str {
-    "작업 폴더가 없다 — `pm-config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라."
+    "작업 폴더가 없다 — `pm config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라."
 }
 
 /// `NO_WORK_FOLDER_FIX` — 대여 기록에 행이 없을 때의 안내(앞말 + [`no_work_folder_fix`]).
 pub const NO_WORK_FOLDER_FIX: &str =
-    "이 홈의 슬롯 대여 기록에 행이 하나도 없으면 작업 폴더가 없다 — `pm-config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라.";
+    "이 홈의 슬롯 대여 기록에 행이 하나도 없으면 작업 폴더가 없다 — `pm config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라.";
 
 /// `_identity_coordinates(key, rows)` — 정체성 키의 재접속 좌표 `(repo, 번호)`. 행이 있으면 행 값이 먼저이고, 행이 없으면 키를
 /// `rpartition("_")` 로 나눈다(꼬리가 10진 숫자일 때만). 행의 repo 가 하나가 아니면 둘 다 None, 번호가 하나가 아니면 번호만 None.
@@ -598,9 +598,9 @@ mod tests {
         }
         assert_eq!(slot_number_for_repo("A", &format!("A_{}", u64::MAX)).unwrap(), Some(u64::MAX));
         let error = slot_number_for_repo("A", &format!("A_{}", "9".repeat(20))).unwrap_err();
-        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("OverflowError", "슬롯 번호가 u64 범위를 넘는다: 'A_99999999999999999999'"));
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("범위 초과", "슬롯 번호가 u64 범위를 넘는다: 'A_99999999999999999999'"));
         let row = row_slot_numbers("A", Some(&JValue::Str(format!("work/A_{}", "9".repeat(20)))), None).unwrap_err();
-        assert_eq!(row.kind, "OverflowError");
+        assert_eq!(row.kind, "범위 초과");
     }
 
     #[test]
@@ -623,7 +623,7 @@ mod tests {
 
     #[test]
     fn no_work_folder_fix_text() {
-        assert_eq!(no_work_folder_fix(), "작업 폴더가 없다 — `pm-config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라.");
+        assert_eq!(no_work_folder_fix(), "작업 폴더가 없다 — `pm config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라.");
         assert_eq!(NO_WORK_FOLDER_FIX, format!("이 홈의 슬롯 대여 기록에 행이 하나도 없으면 {}", no_work_folder_fix()));
     }
 

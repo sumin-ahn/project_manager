@@ -68,7 +68,7 @@ fn branch_and_divergence(git: &SlotGit) -> Result<(Option<String>, Option<(i64, 
     let args = ["rev-list", "--left-right", "--count", "HEAD...@{u}"];
     let counted = checked(git, &args)?;
     let parsed = parse_git_ahead_behind(&counted).ok_or_else(|| {
-        EngineError::new("RuntimeError", format!("git {} 출력을 읽지 못했다: {}", args.join(" "), py_repr_str(&counted)))
+        EngineError::new("실행 오류", format!("git {} 출력을 읽지 못했다: {}", args.join(" "), py_repr_str(&counted)))
     })?;
     Ok((Some(branch), Some(parsed)))
 }
@@ -317,7 +317,7 @@ fn slot_verification(ctx: &Ctx, slot: &str) -> Result<(String, Resolved), Verify
     match tree_verification(ctx, &slot_path(&ctx.home, slot)) {
         Ok(judged) => match (judged.target, judged.resolved) {
             (Some((repo, _)), Some(resolved)) => Ok((repo, resolved)),
-            _ => Err(VerifyStop::Pm(EngineError::new("RuntimeError", format!("보유 슬롯 {} 이 검증 대상 트리가 아니다", py_repr_str(slot))).into())),
+            _ => Err(VerifyStop::Pm(EngineError::new("실행 오류", format!("보유 슬롯 {} 이 검증 대상 트리가 아니다", py_repr_str(slot))).into())),
         },
         Err(TreeVerificationError::Target(error)) => Err(VerifyStop::Refused(error.to_string())),
         Err(TreeVerificationError::Notation(error)) => Err(VerifyStop::Refused(error.to_string())),

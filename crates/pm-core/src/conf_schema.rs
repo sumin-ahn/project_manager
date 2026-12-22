@@ -64,7 +64,7 @@ mod tests {
             "qa.platforms 미선언 platform command: test.z.cmd, test.y.cmd"
         );
         assert_eq!(error(&[("qa.platforms", "a"), ("test.a.cmd", "   ")]), "qa.platforms 선언에 필요한 `test.a.cmd`가 없거나 비어 있다");
-        assert_eq!(PlatformCommandsError::TYPE_NAME, "ValueError");
+        assert_eq!(PlatformCommandsError::TYPE_NAME, "값 오류");
         // 이름과 명령은 Python strip 으로 다듬는다(U+001C~U+001F 포함).
         let resolved = platform_test_commands(&conf(&[("qa.platforms", "\x1fa\x1f, b"), ("test.a.cmd", "x"), ("test.b.cmd", "\x1cy\x1f")])).unwrap();
         assert_eq!(resolved, conf(&[("a", "x"), ("b", "y")]));
@@ -253,7 +253,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
         "qa.live.cmd",
         KeySpec {
             label: "릴리즈 라이브 시험 명령",
-            description: "릴리즈 기록(`board.py live-test record`)이 코드 트리에서 실행할 명령입니다. 종료 코드 0 이면 통과로 기록합니다.",
+            description: "릴리즈 기록(`pm board live-test record`)이 코드 트리에서 실행할 명령입니다. 종료 코드 0 이면 통과로 기록합니다.",
             default: None, required: false, group: "runtime", choices: None,
             unset: Some("릴리즈 기록이 아무것도 실행하지 않고 멈춥니다."), governed_by: None,
         },
@@ -389,7 +389,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
         KeySpec {
             label: "교차 검토할 폴더",
             description: "쉼표나 공백으로 구분한 경로 목록입니다.",
-            default: Some("src/,tests/,scripts/,.project_manager/tools/"), required: false, group: "additional_reviewer", choices: None,
+            default: Some("src/,tests/,scripts/"), required: false, group: "additional_reviewer", choices: None,
             unset: None, governed_by: Some("additional_reviewer.harness"),
         },
     ),
@@ -614,7 +614,7 @@ pub fn pattern_for(key: &str) -> Option<&'static str> {
 pub struct PlatformCommandsError(String);
 
 impl PlatformCommandsError {
-    pub const TYPE_NAME: &'static str = "ValueError";
+    pub const TYPE_NAME: &'static str = "값 오류";
 }
 
 impl std::fmt::Display for PlatformCommandsError {

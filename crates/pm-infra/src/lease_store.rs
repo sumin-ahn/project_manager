@@ -29,7 +29,7 @@ pub const GIT_USER_TIMEOUT: Duration = Duration::from_secs(5);
 /// 대여 기록 형식 실패와 Rust 판만 읽지 못하는 글의 엔진 오류 이름(Rust 판에만 있는 오류).
 const LEASE_RECORD_ERROR: &str = "대여 기록";
 /// 겹침 깊이 초과의 엔진 오류 이름 — Python 이 자기 한계에서 내는 것과 같은 이름(리뷰 기록 블록과 같다).
-const TOO_DEEP_ERROR: &str = "RecursionError";
+const TOO_DEEP_ERROR: &str = "깊이 초과";
 /// `git config user.email` 이 키 없음으로 끝날 때의 종료 코드.
 const GIT_CONFIG_KEY_ABSENT: i32 = 1;
 /// `git config user.email` 이 0·1 밖으로 끝났을 때의 엔진 오류 이름(Rust 판에만 있는 오류).
@@ -330,7 +330,7 @@ pub fn registered_worktrees(pm_home: &Path) -> Result<Vec<std::path::PathBuf>, c
             continue;
         }
         if !crate::board_git::path_exists(&candidate.join(crate::repo_coordinates::SLOT_GIT_MARKER)).map_err(EngineError::from)? {
-            return Err(EngineError::new("RuntimeError", crate::repo_coordinates::slot_without_git_detail(slot, &candidate)).into());
+            return Err(EngineError::new("실행 오류", crate::repo_coordinates::slot_without_git_detail(slot, &candidate)).into());
         }
         found.insert(candidate);
     }
@@ -759,7 +759,7 @@ mod tests {
         let (_d, p) = record(deep.as_bytes());
         let error = leased_sessions(&p).unwrap_err();
         assert!(matches!(error, LeaseReadError::Unsupported { .. }));
-        assert_eq!(error.type_name(), "RecursionError");
+        assert_eq!(error.type_name(), "깊이 초과");
         assert_eq!(
             error.to_string(),
             format!("대여 기록을 읽지 못했다: {}: JSON 겹침 깊이가 128 을 넘는다: line 1 column 148 (char 147)", display(&p))
@@ -780,7 +780,7 @@ mod tests {
     fn non_utf8_record_is_a_decode_error() {
         let (_d, p) = record(b"{\"leases\": [{\"state\": \"leased\", \"session\": \"\xff\"}]}");
         let error = EngineError::from(leased_sessions(&p).unwrap_err());
-        assert_eq!(error.kind, "UnicodeDecodeError");
+        assert_eq!(error.kind, "UTF-8 오류");
     }
 
     #[test]
@@ -800,9 +800,9 @@ mod tests {
         assert!(matches!(error, LeaseReadError::Fs(_)));
         #[cfg(unix)]
         assert_eq!((error.type_name(), error.to_string()),
-                   ("IsADirectoryError", format!("[Errno 21] Is a directory: {}", pm_pycompat::pyfmt::py_repr_str(&display(&p)))));
+                   ("OS 오류", format!("Is a directory (os error 21): {}", pm_pycompat::pyfmt::py_repr_str(&display(&p)))));
         #[cfg(windows)]
-        assert_eq!(error.type_name(), "PermissionError");
+        assert_eq!(error.type_name(), "OS 오류");
     }
 
     #[cfg(unix)]
@@ -814,8 +814,8 @@ mod tests {
         let result = leased_sessions(&p);
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         let error = result.unwrap_err();
-        assert_eq!(error.type_name(), "PermissionError");
-        assert!(error.to_string().starts_with("[Errno 13] Permission denied: "), "{error}");
+        assert_eq!(error.type_name(), "OS 오류");
+        assert!(error.to_string().starts_with("Permission denied (os error 13): "), "{error}");
     }
 
     #[test]
@@ -879,7 +879,7 @@ mod tests {
         assert_eq!(git_config_email(&home, &email(Err(vanished))).unwrap(), None);
         let timeout = GitError::Timeout { argv: vec!["git".into()], after: GIT_USER_TIMEOUT };
         let error = git_config_email(&home, &email(Err(timeout))).unwrap_err();
-        assert_eq!(error.kind, "TimeoutExpired");
+        assert_eq!(error.kind, "시간 초과");
     }
 
     // ── test_board_identity.py 의 함수 시험 9개 ──
@@ -1023,7 +1023,7 @@ mod tests {
         std::fs::create_dir_all(pm_home.join("work").join("bare_3")).unwrap();
         write_leases(&pm_home, r#"{"leases": [{"slot": "work/bare_3"}]}"#);
         let Err(crate::paths::PathError::Engine(error)) = registered_worktrees(&pm_home) else { panic!("엔진 오류여야 한다") };
-        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.kind, "실행 오류");
         assert_eq!(error.detail, crate::repo_coordinates::slot_without_git_detail("work/bare_3", &pm_home.join("work").join("bare_3")));
         assert!(error.detail.starts_with("슬롯 'work/bare_3' 의 폴더 "));
         let records = display(&pm_home.join(".project_manager").join(".local").join("worktree-leases.json"));

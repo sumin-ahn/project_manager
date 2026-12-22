@@ -137,7 +137,7 @@ fn slot_numbers(a: &[JValue]) -> JValue {
 fn pm_state_render(a: &[JValue]) -> JValue {
     match render_initial_task_pm_state(&arg_str(&a[0]), &arg_str(&a[1])) {
         Ok(rendered) => obj(vec![("text", text(rendered))]),
-        Err(detail) => obj(vec![("raise", text("ValueError")), ("text", text(detail))]),
+        Err(detail) => obj(vec![("raise", text("값 오류")), ("text", text(detail))]),
     }
 }
 

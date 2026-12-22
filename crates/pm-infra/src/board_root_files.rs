@@ -538,7 +538,7 @@ mod tests {
         let (out, _) = captured();
         let result = ensure_root_files(&RealGit::new(&h.env).unwrap(), &h.home, &out);
         std::fs::set_permissions(&ignore, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(result.unwrap_err().into_engine().kind, "PermissionError");
+        assert_eq!(result.unwrap_err().into_engine().kind, "OS 오류");
     }
 
     #[cfg(unix)]
@@ -552,7 +552,7 @@ mod tests {
         let result = ensure_gitignore(&RealGit::new(&h.env).unwrap(), &h.home, &out);
         std::fs::set_permissions(h.board(), std::fs::Permissions::from_mode(0o755)).unwrap();
         match result {
-            Err(StepError::Failed(error)) => assert_eq!(error.kind, "PermissionError"),
+            Err(StepError::Failed(error)) => assert_eq!(error.kind, "OS 오류"),
             other => panic!("엔진 오류여야 한다: {other:?}"),
         }
     }

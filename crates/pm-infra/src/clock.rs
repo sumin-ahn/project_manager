@@ -55,13 +55,13 @@ impl Clock for SystemClock {
 #[cfg(unix)]
 fn os_local_offset(secs: i64) -> Result<i32, EngineError> {
     let time = libc::time_t::try_from(secs)
-        .map_err(|_| EngineError::new("OverflowError", format!("timestamp out of range for platform time_t: {secs}")))?;
+        .map_err(|_| EngineError::new("범위 초과", format!("timestamp out of range for platform time_t: {secs}")))?;
     // SAFETY: `tm` 은 모든 칸이 정수·포인터인 C 구조체라 0 으로 채워도 된다.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: 두 포인터는 이 함수의 지역 값을 가리키고, `localtime_r` 은 `tm` 에만 쓴다.
     let result = unsafe { libc::localtime_r(&time, &mut tm) };
     if result.is_null() {
-        return Err(EngineError::new("OSError", crate::fs::os_error_text(&std::io::Error::last_os_error())));
+        return Err(EngineError::new("OS 오류", crate::fs::os_error_text(&std::io::Error::last_os_error())));
     }
     Ok(i32::try_from(tm.tm_gmtoff).expect("현지 오프셋은 i32 초 안이다(tzfile 오프셋은 32비트이고 glibc 는 TZ 규칙의 시를 24 로 자른다)"))
 }
@@ -91,7 +91,7 @@ fn os_local_offset(secs: i64) -> Result<i32, EngineError> {
     // SAFETY: 두 포인터는 이 함수의 지역 값을 가리키고, `_localtime64_s` 는 `tm` 에만 쓴다.
     let errno = unsafe { _localtime64_s(&mut tm, &secs) };
     if errno != 0 {
-        return Err(EngineError::new("OSError", format!("[Errno {errno}] _localtime64_s 가 시각을 바꾸지 못했다: {secs}")));
+        return Err(EngineError::new("OS 오류", format!("_localtime64_s 가 시각을 바꾸지 못했다 (errno {errno}): {secs}")));
     }
     let month = u32::try_from(tm.mon + 1).expect("달은 1~12");
     let day = u32::try_from(tm.mday).expect("날은 1~31");
@@ -152,29 +152,14 @@ pub fn now_utc(clock: &dyn Clock) -> String {
 }
 
 /// `clock._now_local()` — `datetime.now().astimezone().isoformat(timespec="seconds")`. 오프셋의 크기가 하루 이상이면(TZ 규칙의
-/// 시가 24 이상) Python `timezone` 처럼 `ValueError` 로 끝난다.
+/// 시가 24 이상) `값 오류` 로 끝난다.
 pub fn now_local(clock: &dyn Clock) -> Result<String, EngineError> {
     let now = clock.now();
     let offset = clock.local_offset(now)?;
     if i64::from(offset).abs() >= SECONDS_PER_DAY {
-        return Err(EngineError::new(
-            "ValueError",
-            format!(
-                "offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24), not {}.",
-                py_timedelta_repr(offset)
-            ),
-        ));
+        return Err(EngineError::new("값 오류", format!("지역 시간대 오프셋이 하루 이상이다: {offset}초")));
     }
     Ok(iso_seconds(now, offset))
-}
-
-/// Python `repr(timedelta(seconds=초))` — 날 수와 하루 안 초(0 이상)로 나누고 0 인 칸은 적지 않는다.
-fn py_timedelta_repr(seconds: i32) -> String {
-    let seconds = i64::from(seconds);
-    let (days, rest) = (seconds.div_euclid(SECONDS_PER_DAY), seconds.rem_euclid(SECONDS_PER_DAY));
-    let parts: Vec<String> =
-        [("days", days), ("seconds", rest)].iter().filter(|(_, value)| *value != 0).map(|(name, value)| format!("{name}={value}")).collect();
-    if parts.is_empty() { "datetime.timedelta(0)".to_string() } else { format!("datetime.timedelta({})", parts.join(", ")) }
 }
 
 /// `date.today().isoformat()`. Python `date.today` 는 `timezone` 을 만들지 않으므로 오프셋이 하루 이상이어도 날짜를 낸다.
@@ -258,7 +243,7 @@ pub fn instant_of(stamp: &pm_core::finish_rules::UtcStamp) -> UtcInstant {
 pub(crate) fn shift_seconds(at: UtcInstant, delta: i64) -> Result<UtcInstant, EngineError> {
     match at.secs.checked_add(delta) {
         Some(secs) if (DATETIME_MIN_SECS..=DATETIME_MAX_SECS).contains(&secs) => Ok(UtcInstant { secs, micros: at.micros }),
-        _ => Err(EngineError::new("OverflowError", "date value out of range")),
+        _ => Err(EngineError::new("범위 초과", "date value out of range")),
     }
 }
 
@@ -304,7 +289,7 @@ mod tests {
             UtcInstant { secs: 0, micros: 0 }
         }
         fn local_offset(&self, _at: UtcInstant) -> Result<i32, EngineError> {
-            Err(EngineError::new("OSError", "[Errno 75] Value too large for defined data type"))
+            Err(EngineError::new("OS 오류", "Value too large for defined data type (os error 75)"))
         }
     }
 
@@ -355,7 +340,7 @@ mod tests {
         let behind = FixedClock { at: at(1_781_049_600), offset: -3_600 };
         assert_eq!((today_local(&behind).unwrap(), utc_date_digits(&behind)), ("2026-06-09".to_string(), "20260610".to_string()));
         let error = now_local(&FailingClock).unwrap_err();
-        assert_eq!(error.kind, "OSError");
+        assert_eq!(error.kind, "OS 오류");
         // 하루 경계의 오프셋. 기대 글은 두 OS 의 Python 3.12 `datetime.fromtimestamp(1781000000).astimezone()` 과
         // `date.fromtimestamp(1781000000)` 실측이다(TZ=XXX-23:59:59, XXX+23:59:59, XXX-24, XXX+24, XXX-24:30, XXX+24:00:01).
         let within = [(86_399, "2026-06-10T10:13:19+23:59:59"), (-86_399, "2026-06-08T10:13:21-23:59:59")];
@@ -364,21 +349,14 @@ mod tests {
             assert_eq!(now_local(&clock).unwrap(), text);
             assert_eq!(today_local(&clock).unwrap(), &text[..DATE_TEXT_LENGTH]);
         }
-        let beyond = [
-            (86_400, "datetime.timedelta(days=1)", "2026-06-10"),
-            (-86_400, "datetime.timedelta(days=-1)", "2026-06-08"),
-            (88_200, "datetime.timedelta(days=1, seconds=1800)", "2026-06-10"),
-            (-86_401, "datetime.timedelta(days=-2, seconds=86399)", "2026-06-08"),
-        ];
-        for (offset, delta, date) in beyond {
+        let beyond = [(86_400, "2026-06-10"), (-86_400, "2026-06-08"), (88_200, "2026-06-10"), (-86_401, "2026-06-08")];
+        for (offset, date) in beyond {
             let clock = FixedClock { at: at(1_781_000_000), offset };
             let error = now_local(&clock).unwrap_err();
-            assert_eq!((error.kind, error.detail), ("ValueError".to_string(), format!(
-                "offset must be a timedelta strictly between -timedelta(hours=24) and timedelta(hours=24), not {delta}."
-            )));
+            assert_eq!((error.kind, error.detail), ("값 오류".to_string(), format!("지역 시간대 오프셋이 하루 이상이다: {offset}초")));
             assert_eq!(today_local(&clock).unwrap(), date);
         }
-        assert_eq!(today_local(&FailingClock).unwrap_err().kind, "OSError");
+        assert_eq!(today_local(&FailingClock).unwrap_err().kind, "OS 오류");
     }
 
     /// 부트스트랩 머리 시각은 현지 오프셋(`TZ`)을 묻지 않는 고정 KST 다(R5-04 3.5절, 측정 c16a·c16b). UTC+14·UTC-11 시계에서도 같다.
@@ -417,7 +395,7 @@ mod tests {
         assert_eq!(shift_seconds(t0, 600).unwrap(), UtcInstant { secs: 1_796_951_523, micros: 0 });
         for delta in [i64::MAX, i64::MIN, 300_000_000_000, -300_000_000_000] {
             let error = shift_seconds(t1, delta).unwrap_err();
-            assert_eq!((error.kind.as_str(), error.detail.as_str()), ("OverflowError", "date value out of range"), "{delta}");
+            assert_eq!((error.kind.as_str(), error.detail.as_str()), ("범위 초과", "date value out of range"), "{delta}");
         }
         assert!(shift_seconds(UtcInstant { secs: DATETIME_MAX_SECS, micros: 0 }, 0).is_ok());
     }

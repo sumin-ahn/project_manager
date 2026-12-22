@@ -22,7 +22,7 @@ fn engine(error: impl Into<EngineError>) -> PmError {
 /// 값에 줄바꿈이 있으면 쓰기 전에 거절한다(한 줄 `키=값` 형식이 깨진다).
 fn refuse_line_breaks(updates: &[(&str, Option<&str>)]) -> Result<(), PmError> {
     match updates.iter().find(|(_, value)| value.is_some_and(|value| value.contains(['\r', '\n']))) {
-        Some((key, _)) => Err(engine(EngineError::new("ValueError", format!("local.conf 값에 줄바꿈을 쓸 수 없습니다: {key}")))),
+        Some((key, _)) => Err(engine(EngineError::new("값 오류", format!("local.conf 값에 줄바꿈을 쓸 수 없습니다: {key}")))),
         None => Ok(()),
     }
 }
@@ -107,7 +107,7 @@ mod tests {
         let home = home(&d, Some("project.name=a\n"));
         for value in ["a\nb", "a\rb"] {
             let error = engine_message(write_conf_keys(&home.local_conf, &[("upstream.path", Some(value))]).unwrap_err());
-            assert_eq!(error, "ValueError: local.conf 값에 줄바꿈을 쓸 수 없습니다: upstream.path");
+            assert_eq!(error, "값 오류: local.conf 값에 줄바꿈을 쓸 수 없습니다: upstream.path");
         }
         assert_eq!(std::fs::read_to_string(&home.local_conf).unwrap(), "project.name=a\n");
     }
@@ -119,10 +119,10 @@ mod tests {
         let d = TempDir::new();
         let home = home(&d, None);
         let error = engine_message(record_opencode_model(&home, "prov/m").unwrap_err());
-        assert!(error.starts_with("FileNotFoundError: [Errno 2] ") || error.starts_with("FileNotFoundError: [WinError 2] "), "{error}");
+        assert!(error.starts_with("OS 오류: ") && error.contains(" (os error 2): "), "{error}");
         assert!(!home.local_conf.exists());
         assert!(!home.root.join(".project_manager/.local").exists());
-        assert!(engine_message(sync_local_conf(&home, "x").unwrap_err()).starts_with("FileNotFoundError"));
+        assert!(engine_message(sync_local_conf(&home, "x").unwrap_err()).starts_with("OS 오류"));
     }
 
     /// 키 기록은 겹친 키를 하나로, 다른 키·주석·모르는 키·CRLF 를 지키고 원자 교체한다(Python

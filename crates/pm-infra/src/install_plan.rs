@@ -161,7 +161,7 @@ pub fn selected_entry_doc_source_overrides(selected: &[&str], weight: Weight) ->
         let lite = if weight == Weight::Lite { shipped::file(&lite_key) } else { None };
         let source = lite
             .or_else(|| shipped::file(&full_key))
-            .ok_or_else(|| EngineError::new("FileNotFoundError", format!("공존용 중립 진입문서 없음/비정상 파일: {full_key}")))?;
+            .ok_or_else(|| EngineError::new("OS 오류", format!("공존용 중립 진입문서 없음/비정상 파일: {full_key}")))?;
         for member in members {
             for (_, dirs) in HARNESS_TEMPLATE_DIRS.iter().filter(|(name, _)| *name == member) {
                 for dir in *dirs {

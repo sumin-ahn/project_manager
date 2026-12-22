@@ -33,13 +33,13 @@ const LATEST_ROLES: [&str; 4] = ["developer", "code-reviewer", "additional-revie
 const RESOLUTION_FLOORS: [Option<usize>; 4] = [None, Some(0), Some(1), Some(3)];
 /// PyYAML 예외 이름(결과의 `"yaml": true` 꼴).
 const YAML_ERROR_NAMES: [&str; 10] = [
-    "YAMLError",
+    "YAML 오류",
     "MarkedYAMLError",
     "ReaderError",
-    "ScannerError",
-    "ParserError",
-    "ComposerError",
-    "ConstructorError",
+    "YAML 오류",
+    "YAML 오류",
+    "YAML 오류",
+    "YAML 오류",
     "EmitterError",
     "SerializerError",
     "RepresenterError",

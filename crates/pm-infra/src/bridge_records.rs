@@ -74,7 +74,7 @@ impl Run<'_> {
     fn rel(&self, path: &Path) -> Result<String, PmError> {
         let relative = path
             .strip_prefix(&self.ctx.home.root)
-            .map_err(|_| engine(EngineError::new("RuntimeError", format!("다리가 고칠 기록이 홈 밖에 있다: {}", display(path)))))?;
+            .map_err(|_| engine(EngineError::new("실행 오류", format!("다리가 고칠 기록이 홈 밖에 있다: {}", display(path)))))?;
         Ok(relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
     }
 
@@ -426,7 +426,7 @@ fn slot_round_records(run: &Run) -> Result<Vec<PathBuf>, PmError> {
 /// 옛 자리 기록 읽기 — UTF-8·JSON·객체가 아니면 그 파일을 적은 엔진 오류.
 fn read_old_round_record(path: &Path) -> Result<JValue, PmError> {
     let text = read_text(path).map_err(engine)?;
-    loads(&text).map_err(|error| engine(EngineError::new("ValueError", format!("옛 리뷰 라운드 기록을 읽지 못했다: {}: {}", display(path), error.message))))
+    loads(&text).map_err(|error| engine(EngineError::new("값 오류", format!("옛 리뷰 라운드 기록을 읽지 못했다: {}: {}", display(path), error.message))))
 }
 
 /// B28 — 슬롯의 옛 자리 기록을 지금 기록에 합치고(지금 기록에 없는 리뷰 집계 티켓만), 지금 기록을 쓴 뒤 옛 파일을 백업하고 지운다.
@@ -438,7 +438,7 @@ fn old_round_records(run: &Run, report: &mut CloneReport) -> Result<(), PmError>
             let mut current = read_round_records_raw(&current_path)?;
             let old = read_old_round_record(&old_path)?;
             let (moved, kept) = merge_old_round_records(&mut current, &old)
-                .map_err(|problem| engine(EngineError::new("ValueError", format!("옛 리뷰 라운드 기록 형식 오류: {} ({problem})", display(&old_path)))))?;
+                .map_err(|problem| engine(EngineError::new("값 오류", format!("옛 리뷰 라운드 기록 형식 오류: {} ({problem})", display(&old_path)))))?;
             let mut backups = Vec::new();
             if !moved.is_empty() {
                 if exists(&current_path)? {
@@ -845,7 +845,7 @@ mod tests {
         if readable {
             return; // 권한 검사를 건너뛰는 계정(root)에서는 이 갈래를 만들 수 없다.
         }
-        assert!(matches!(result, Err(PmError::Engine(error)) if error.kind == "PermissionError"));
+        assert!(matches!(result, Err(PmError::Engine(error)) if error.kind == "OS 오류"));
         assert!(path.exists() && fixture.backups().is_empty());
     }
 

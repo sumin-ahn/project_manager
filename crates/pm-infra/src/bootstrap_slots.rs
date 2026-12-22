@@ -16,7 +16,7 @@ use crate::submodule_git::upstream_status;
 use crate::worktree_git::current_branch_at;
 use crate::worktree_status::{slot_git_status, RepoReads};
 use pm_core::bootstrap_report::SlotRow;
-use pm_core::bootstrap_rules::{phase0_diverge_reason, CARD_TOOL_INVOKE, FIX_BRANCH_PREFIX, FIX_BRANCH_SUFFIX_LIMIT};
+use pm_core::bootstrap_rules::{phase0_diverge_reason, FIX_BRANCH_PREFIX, FIX_BRANCH_SUFFIX_LIMIT};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::worktree_records::Lease;
@@ -73,7 +73,7 @@ pub fn fix_branch_command(home: &Home, git: &dyn GitRunner, env: &Env, repo: &st
     let slot_git = SlotGit { home, git, how: Captured::worktree(env)?, slot_dir: display(&slot_path(home, slot)) };
     let branch = fix_branch_name(home, &slot_git, repo, owner)?;
     let base = repo_base(home, repo)?;
-    let command = format!("{CARD_TOOL_INVOKE}/pm_config.py task branch {owner} {slot}");
+    let command = format!("pm config task branch {owner} {slot}");
     let tail = format!(" --from {}", base.as_deref().filter(|b| !b.is_empty()).unwrap_or("<부모-브랜치>"));
     Ok(match branch {
         None => format!(
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn fix_branch_command_is_engine_mediated() {
         let line = command(&fix_home(), &git(&[]), "main");
-        assert_eq!(line, "python3 .project_manager/tools/pm_config.py task branch main work/X_1 task/main --from main");
+        assert_eq!(line, "pm config task branch main work/X_1 task/main --from main");
         assert!(!line.contains("&&") && !line.starts_with("git "));
     }
 
@@ -357,7 +357,7 @@ mod tests {
         let fault = slot_fault(&home.ctx(&checked_out), &row, "t1", Some(&path)).unwrap().unwrap();
         assert_eq!(fault.label, "main-참조 (보호브랜치 직접 checkout / origin-추적)");
         assert!(fault.reason.starts_with("보호 브랜치 `main` 를 직접 체크아웃한 상태입니다 — "), "{}", fault.reason);
-        assert!(fault.resolve.starts_with("python3 .project_manager/tools/pm_config.py task branch t1 work/R_1 "), "{}", fault.resolve);
+        assert!(fault.resolve.starts_with("pm config task branch t1 work/R_1 "), "{}", fault.resolve);
         let tracking = FakeGit::new().with_head("feat").on(upstream("origin/main"));
         let fault = slot_fault(&home.ctx(&tracking), &row, "t1", Some(&path)).unwrap().unwrap();
         assert!(fault.reason.starts_with("보호 브랜치 원격(`origin/main`)을 origin-추적하는 상태입니다"), "{}", fault.reason);

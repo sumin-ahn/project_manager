@@ -11,8 +11,6 @@ use pm_pycompat::pyjson::py_str_value;
 use regex::Regex;
 use std::sync::OnceLock;
 
-/// `_CARD_TOOL_INVOKE` — 안내 명령의 엔진 도구 호출 앞부분.
-pub const CARD_TOOL_INVOKE: &str = "python3 .project_manager/tools";
 /// `_FIX_BRANCH_PREFIX` — 브랜치 이름 후보의 접두.
 pub const FIX_BRANCH_PREFIX: &str = "task/";
 /// `_FIX_BRANCH_SUFFIX_LIMIT` — 접두 후보에 붙이는 번호의 상한.
@@ -124,7 +122,7 @@ pub fn is_blocking_lint_line(line: &str) -> bool {
 
 fn lint_number(digits: &str) -> Result<u64, EngineError> {
     py_decimal_u64(digits)
-        .ok_or_else(|| EngineError::new("OverflowError", format!("lint 수가 u64 범위를 넘는다: {}", py_repr_str(digits))))
+        .ok_or_else(|| EngineError::new("범위 초과", format!("lint 수가 u64 범위를 넘는다: {}", py_repr_str(digits))))
 }
 
 /// `parse_lint_counts` — 머리 `⚠️ N lint issue(s) (M blocking 차단):` 의 (N, M), 머리가 없으면 issue 줄 수와 그 가운데 차단 줄 수,
@@ -341,7 +339,7 @@ mod tests {
         assert_eq!(parse_lint_counts("⚠️ 3 lint issue(s) (1 blocking 차단):\n").unwrap(), Some((3, 1)));
         assert_eq!(parse_lint_counts("⚠️ ٣ lint issue(s) (١ blocking 차단):\n").unwrap(), Some((3, 1)), "아라비아-인도 숫자");
         let huge = parse_lint_counts("⚠️ 99999999999999999999999 lint issue(s) (1 blocking 차단):\n").unwrap_err();
-        assert_eq!((huge.kind.as_str(), huge.detail.as_str()), ("OverflowError", "lint 수가 u64 범위를 넘는다: '99999999999999999999999'"));
+        assert_eq!((huge.kind.as_str(), huge.detail.as_str()), ("범위 초과", "lint 수가 u64 범위를 넘는다: '99999999999999999999999'"));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! tier·design·tier-signals 시험 — Python `test_tier_signals.py`(11)를 옮겼다. `test_ticket_rounds.py` 의
+//! tier·design·tier-signals 시험 — Python `test_tier_signals.py` 의 docs-only 몫을 옮겼다(도구 모듈·공유 코드 신호는 지웠다). `test_ticket_rounds.py` 의
 //! `round_roles_match_the_delegate_round_role_authority` 는 `pm-infra` `delegate_records` 단위 시험이다.
 //!
 //! Python 은 소유 파일 열거(`list_owned`)를 대역으로 바꿔 넣는다. Rust 판은 그 열거가 git(`ls-files --cached --others
@@ -10,7 +10,7 @@ use crate::common;
 use common::{engine_env, null_out, s, seq, Home, Tmp};
 use pm_infra::git::RealGit;
 use pm_pycompat::pyyaml::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn git_repo(tmp: &Tmp, root: &Path) {
     common::git(tmp, root, &["init", "-q"]);
@@ -19,106 +19,23 @@ fn git_repo(tmp: &Tmp, root: &Path) {
     common::git(tmp, root, &["commit", "-qm", "fixture"]);
 }
 
-/// `_tool_tree` — `<뿌리>/.project_manager/tools` 의 Python 파일 다섯과 그 커밋.
-fn tool_tree(tmp: &Tmp, root: &Path) -> PathBuf {
-    let tools = root.join(".project_manager/tools");
-    std::fs::create_dir_all(&tools).unwrap();
-    for (name, text) in [
-        ("shared.py", "VALUE = 1\n"),
-        ("alpha.py", "import shared\n"),
-        ("beta.py", "from shared import VALUE\n"),
-        ("solo.py", "VALUE = 2\n"),
-        ("test_solo.py", "import solo\n"),
-    ] {
-        std::fs::write(tools.join(name), text).unwrap();
-    }
+/// 저장소 뿌리에 문서 아닌 파일 하나를 두고 커밋한다.
+fn code_tree(tmp: &Tmp, root: &Path) {
+    std::fs::write(root.join("main.rs"), "fn main() {}\n").unwrap();
     git_repo(tmp, root);
-    tools
 }
 
-fn signals(tmp: &Tmp, touches: &[&str], tools: &Path) -> Result<pm_core::ticket_rules::TierSignals, pm_core::exit::EngineError> {
+fn docs_only(tmp: &Tmp, touches: &[&str]) -> Result<bool, pm_core::exit::EngineError> {
     let env = engine_env(tmp);
     let git = RealGit::new(&env).unwrap();
     let touches: Vec<String> = touches.iter().map(|touch| touch.to_string()).collect();
-    pm_infra::tier_signals::tier_signals(&git, &null_out(), &touches, tools)
-}
-
-/// tools 아래 전체를 touches 로 두면 신호의 공용 코드 칸이 `_shared_tool_code` 전체다.
-fn shared_code(tmp: &Tmp, tools: &Path) -> Vec<String> {
-    signals(tmp, &[".project_manager/tools"], tools).unwrap().shared_code
-}
-
-#[test]
-fn tier_signals_tool_module_boundary_one_and_two() {
-    let tmp = Tmp::new("tier");
-    let tools = tool_tree(&tmp, &tmp.0);
-    let one = signals(&tmp, &[".project_manager/tools/alpha.py"], &tools).unwrap();
-    let two = signals(&tmp, &[".project_manager/tools/alpha.py", ".project_manager/tools/beta.py", ".project_manager/tools/test_helper.py"], &tools).unwrap();
-    assert_eq!(one.tool_modules.len(), 1);
-    assert_eq!(two.tool_modules.len(), 2);
-    assert!(!two.tool_modules.contains(&".project_manager/tools/test_helper.py".to_string()));
-}
-
-#[test]
-fn shared_code_list_is_derived_from_current_import_statements() {
-    let tmp = Tmp::new("tier");
-    let tools = tool_tree(&tmp, &tmp.0);
-    assert_eq!(shared_code(&tmp, &tools), [".project_manager/tools/shared.py"]);
-    std::fs::write(tools.join("beta.py"), "from solo import VALUE\n").unwrap();
-    assert!(shared_code(&tmp, &tools).is_empty());
-}
-
-#[test]
-fn shared_scan_skips_ignored_files() {
-    let tmp = Tmp::new("tier");
-    let tools = tmp.0.join(".project_manager/tools");
-    std::fs::create_dir_all(&tools).unwrap();
-    std::fs::write(tools.join("owned.py"), "VALUE = 1\n").unwrap();
-    std::fs::write(tools.join("alpha.py"), "import owned\nimport ignored\n").unwrap();
-    std::fs::write(tools.join("beta.py"), "import owned\nimport ignored\n").unwrap();
-    // 디스크에 있어도 소유 열거가 내지 않는 파일(무시 파일)은 훑지 않는다.
-    std::fs::write(tools.join("ignored.py"), "VALUE = 2\n").unwrap();
-    std::fs::write(tmp.0.join(".gitignore"), ".project_manager/tools/ignored.py\n").unwrap();
-    git_repo(&tmp, &tmp.0);
-    assert_eq!(shared_code(&tmp, &tools), [".project_manager/tools/owned.py"]);
-}
-
-#[test]
-fn tier_signals_marks_only_touched_shared_code() {
-    let tmp = Tmp::new("tier");
-    let tools = tool_tree(&tmp, &tmp.0);
-    let result = signals(&tmp, &[".project_manager/tools/shared.py", ".project_manager/tools/solo.py"], &tools).unwrap();
-    assert_eq!(result.shared_code, [".project_manager/tools/shared.py"]);
-}
-
-#[test]
-fn tool_directory_touch_expands_to_owned_python_modules() {
-    let tmp = Tmp::new("tier");
-    let tools = tmp.0.join(".project_manager/tools");
-    std::fs::create_dir_all(&tools).unwrap();
-    for name in ["alpha.py", "beta.py", "test_helper.py"] {
-        std::fs::write(tools.join(name), "VALUE = 1\n").unwrap();
-    }
-    git_repo(&tmp, &tmp.0);
-    let result = signals(&tmp, &[".project_manager/tools/"], &tools).unwrap();
-    assert_eq!(result.tool_modules, [".project_manager/tools/alpha.py", ".project_manager/tools/beta.py"]);
-    assert!(result.h1());
-}
-
-#[test]
-fn unresolved_tool_directory_uses_conservative_h1_default() {
-    // 소유 파일 열거 실패(git 저장소가 아닌 폴더)는 전파한다 — 미해소 폴더로 접지 않는다.
-    let tmp = Tmp::new("tier");
-    let tools = tmp.0.join(".project_manager/tools");
-    std::fs::create_dir_all(&tools).unwrap();
-    let result = signals(&tmp, &[".project_manager/tools/"], &tools);
-    assert!(result.is_err(), "{result:?}");
+    pm_infra::tier_signals::docs_only(&git, &null_out(), &tmp.0, &touches)
 }
 
 #[test]
 fn docs_only_accepts_cards_wiki_readme_and_changelog() {
     let tmp = Tmp::new("tier");
-    let tools = tool_tree(&tmp, &tmp.0);
+    code_tree(&tmp, &tmp.0);
     let docs = [
         ".claude/skills/pm-foo/SKILL.md",
         ".claude/agents/developer.md",
@@ -128,49 +45,63 @@ fn docs_only_accepts_cards_wiki_readme_and_changelog() {
         "README.md",
         "docs/CHANGELOG.md",
     ];
-    assert!(signals(&tmp, &docs, &tools).unwrap().docs_only);
+    assert!(docs_only(&tmp, &docs).unwrap());
     let mut with_code = docs.to_vec();
     with_code.push("pyproject.toml");
-    assert!(!signals(&tmp, &with_code, &tools).unwrap().docs_only);
-    assert!(!signals(&tmp, &[], &tools).unwrap().docs_only);
+    assert!(!docs_only(&tmp, &with_code).unwrap());
+    assert!(!docs_only(&tmp, &[]).unwrap());
 }
 
 #[test]
 fn docs_only_expands_skill_directory_touch_like_t0678() {
     let tmp = Tmp::new("tier");
-    let tools = tmp.0.join(".project_manager/tools");
-    std::fs::create_dir_all(&tools).unwrap();
     let skill = tmp.0.join(".claude/skills/pm-example/SKILL.md");
     std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
     std::fs::write(&skill, "# skill\n").unwrap();
     git_repo(&tmp, &tmp.0);
-    assert!(signals(&tmp, &[".claude/skills/"], &tools).unwrap().docs_only);
+    assert!(docs_only(&tmp, &[".claude/skills/"]).unwrap());
 }
 
 #[test]
 fn docs_only_unresolved_directory_cannot_false_safe_yes() {
+    // 펼 폴더가 있을 때 소유 파일 열거 실패(git 저장소가 아닌 폴더)는 전파한다 — "no" 로 접지 않는다.
     let tmp = Tmp::new("tier");
-    let tools = tmp.0.join(".project_manager/tools");
-    std::fs::create_dir_all(&tools).unwrap();
-    assert!(signals(&tmp, &[".claude/skills/"], &tools).is_err());
+    std::fs::create_dir_all(tmp.0.join(".claude/skills")).unwrap();
+    assert!(docs_only(&tmp, &[".claude/skills/"]).is_err());
 }
 
-/// 홈 뿌리를 git 저장소로 두고 tools 나무와 touches 를 가진 티켓을 둔 인라인 홈.
+/// 폴더 touch 가 없으면 소유 파일을 열거하지 않는다 — git 저장소가 아닌 폴더에서도 파일 touch 만으로 판정한다.
+#[test]
+fn docs_only_file_touches_need_no_listing() {
+    let tmp = Tmp::new("tier");
+    assert!(docs_only(&tmp, &["README.md"]).unwrap());
+    assert!(!docs_only(&tmp, &["README.md", "main.rs"]).unwrap());
+}
+
+/// 홈 뿌리를 git 저장소로 두고 touches 를 가진 티켓을 둔 인라인 홈.
 fn signals_home(touches: &[&str]) -> Home {
     let h = Home::inline("tier-cli", None);
     let fm = common::map(vec![("id", s("T-0677")), ("title", s("t")), ("status", s("claimed")), ("touches", seq(touches))]);
     h.put("T-0677", "claimed", &fm, "# T-0677\n");
-    tool_tree(&h.tmp, &h.root);
+    code_tree(&h.tmp, &h.root);
     h
 }
 
 #[test]
 fn tier_signals_cli_is_advisory_rc_zero() {
-    let h = signals_home(&[".project_manager/tools/shared.py"]);
+    let h = signals_home(&["main.rs"]);
     let run = h.pm(&["tier-signals", "T-0677"]);
     assert_eq!(run.code, 0, "{run:?}");
-    assert!(run.out.contains("advisory") && run.out.contains("h1 tool modules: 1"), "{}", run.out);
-    assert!(run.out.contains("h2 shared code: yes") && run.out.contains("docs-only: no"), "{}", run.out);
+    assert!(run.out.ends_with("\ntier signals T-0677 (advisory; PM confirms tier)\n  docs-only: no\n"), "{run:?}");
+}
+
+/// touches 가 `.` 뿐인 티켓은 패닉 없이 `docs-only: no`, 종료 0 이다.
+#[test]
+fn tier_signals_dot_touch_is_not_docs_only() {
+    let h = signals_home(&["."]);
+    let run = h.pm(&["tier-signals", "T-0677"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.out.ends_with("\ntier signals T-0677 (advisory; PM confirms tier)\n  docs-only: no\n"), "{run:?}");
 }
 
 // ── 설계 민감도 표의 명령 단위 확인(Python 시험 대응 밖) ─────────────────

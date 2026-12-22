@@ -358,7 +358,7 @@ pub(crate) fn repo_add(ctx: &Ctx, args: &RepoAddArgs) -> Result<Exit, PmError> {
                 "`.repos/{name}.git` 경로는 있으나 유효한 bare git repo 가 아니다 — 부분/깨진 bare (중단된 `git clone --bare` 잔존 가능성·\
                  하네스 타임아웃/Ctrl-C). 경로 존재만 보면 재사용으로 조용히 통과하지만 `git worktree add` 의 base 로 못 써 나중 날 git \
                  에러로 죽는다. 자동 삭제는 하지 않는다(사용자 데이터 오판 위험·삭제는 사용자 위임) — `.repos/{name}.git` 를 수동 삭제 후 \
-                 `pm-config repo add {name}`(--git 불요·areas 등록 URL 로 재hydrate·미등록이면 `--git <url>` 재제공)로 재생성하라 (부작용 \
+                 `pm config repo add {name}`(--git 불요·areas 등록 URL 로 재hydrate·미등록이면 `--git <url>` 재제공)로 재생성하라 (부작용 \
                  0·clone/등록/훅 전혀 하지 않았다)."
             ),
         ));
@@ -491,7 +491,7 @@ pub(crate) fn repo_protected(ctx: &Ctx, name: &str, value: Option<&str>) -> Resu
                 ctx,
                 &format!(
                     "areas.md 에 repo {} 행이 {count}개 있다(중복) — 어느 행을 고쳐야 하는지 기계가 정할 수 없다(리졸버는 first-match). \
-                     추측해서 한쪽만 고치지 않는다(areas.md 미변경·부작용 0). 한 행만 남기고 수동 정리한 뒤 다시 실행하라 (`board.py lint` \
+                     추측해서 한쪽만 고치지 않는다(areas.md 미변경·부작용 0). 한 행만 남기고 수동 정리한 뒤 다시 실행하라 (`pm board lint` \
                      의 `areas-duplicate-repo` 권고가 같은 상태를 늘 알린다).",
                     py_repr_str(name)
                 ),
@@ -639,7 +639,7 @@ mod tests {
         let home = TestHome::new();
         let git = ScriptedGit::new();
         assert_eq!(repo_list(&home.ctx(&git)).unwrap(), Exit::Success);
-        assert_eq!(home.take().0, "등록된 repo 없음 — `pm-config repo add <name> --git <url>` 로 등록하라.\n");
+        assert_eq!(home.take().0, "등록된 repo 없음 — `pm config repo add <name> --git <url>` 로 등록하라.\n");
         home.write(
             AREAS,
             "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n\
@@ -652,7 +652,7 @@ mod tests {
              ----  ------  ---  -------  ------------------------------  -------------------  ----------\n\
              aa    P       g    develop  (main,master,develop · 기본값)  command: make check  한글이름\n\
              bb    Q       g    main     main                            (정하지 않음)        ascii\n\
-             \n보호목록 조회/변경: `pm-config repo protected <repo> [<목록>|default]`\n"
+             \n보호목록 조회/변경: `pm config repo protected <repo> [<목록>|default]`\n"
         );
         assert!(git.argvs().is_empty(), "repo list 는 git 을 부르지 않는다");
         std::fs::write(home.path(AREAS), b"\xff\xfe").unwrap();
@@ -673,7 +673,7 @@ mod tests {
         // 셋째 줄(R7-06 설계 7.6절): 훅 파일이 없는 clone 은 `(미설치)` 와 설치 안내. git 은 부르지 않는다.
         let absent = |name: &str| {
             format!(
-                "  훅: {} → (미설치) ⚠ 이 clone 엔 보호 훅이 아직 없다\n    → 설치:  pm-config repo add {name}  (멱등·bare 존재 전제)\n",
+                "  훅: {} → (미설치) ⚠ 이 clone 엔 보호 훅이 아직 없다\n    → 설치:  pm config repo add {name}  (멱등·bare 존재 전제)\n",
                 display(&home.home.local_dir.join("repo-hooks").join(name))
             )
         };
@@ -760,7 +760,7 @@ mod tests {
             err,
             "  ⚠ board sync 보류 — pull --rebase 실패(offline/conflict). 로컬 commit 은 보존되며 다음 mutation 이 catch-up 한다.\n\
              [경고] `.repos/svc.git` 에 없는 브랜치를 보호목록에 넣었다: release — 아직 없는 브랜치를 미리 보호하는 것은 정상이지만 오타가 아닌지 \
-             확인하라(검증하지 않음·수정은 `pm-config repo protected svc <목록>`).\n"
+             확인하라(검증하지 않음·수정은 `pm config repo protected svc <목록>`).\n"
         );
         let ((code, out, err), _) = run("main,release");
         assert_eq!((code.as_str(), out.as_str()), ("0", "✓ areas.md `protected` 갱신: svc  main,release → main,release\n"));
@@ -789,7 +789,7 @@ mod tests {
         let bare = display(&bare_repo_path(&home.home, "svc"));
         let broken = ScriptedGit::new().answer(&["-C", &bare, "rev-parse", "--is-bare-repository"], || failed(128, "fatal: not a git repository"));
         match warn_missing_protected_branches(&home.ctx(&broken), "svc", &["main".into()]) {
-            Err(PmError::Engine(error)) => assert_eq!(error.kind, "CalledProcessError"),
+            Err(PmError::Engine(error)) => assert_eq!(error.kind, "명령 실패"),
             other => panic!("{other:?}"),
         }
         assert_eq!(home.take().1, "");
@@ -933,7 +933,7 @@ mod tests {
         assert_eq!(
             err,
             "[경고] `--protected 'main, rel'` 는 이미 등록된 repo 라 **반영되지 않았다** (등록 줄은 append-only·이 경로는 등록을 건너뛴다). 기존 행의 \
-             보호목록을 바꾸려면: `pm-config repo protected code \"main,rel\"`.\n"
+             보호목록을 바꾸려면: `pm config repo protected code \"main,rel\"`.\n"
         );
         assert_eq!(f.areas(), areas);
         let exclude = std::fs::read_to_string(f.bare("code").join("info/exclude")).unwrap();
@@ -1089,7 +1089,7 @@ mod tests {
             (result, git.argvs())
         };
         let ((code, _, _), argvs) = run(base(&|git| cloned(git).answer(&refspec, || failed(255, "error: could not lock config file"))));
-        assert!(code.starts_with("[엔진 오류] CalledProcessError: "), "W1 {code}");
+        assert!(code.starts_with("[엔진 오류] 명령 실패: "), "W1 {code}");
         assert!(!argvs.iter().any(|argv| argv.iter().any(|a| a == "fetch")), "W1 은 fetch 앞에서 멈춘다");
         let fetch_fail = |git: ScriptedGit| cloned(git).answer(&refspec, || ok(0, "")).answer(&["fetch", "origin"], || failed(128, "fatal: offline\n"));
         let hooks_dir = display(&home.home.local_dir.join("repo-hooks").join("code"));
@@ -1112,15 +1112,15 @@ mod tests {
         let ((code, _, _), _) = run(base(&|git| {
             fetch_fail(git).answer(&symref, || ok(0, "refs/heads/main\n")).answer(&remote_cfg, || failed(255, "error: could not lock"))
         }));
-        assert!(code.starts_with("[엔진 오류] CalledProcessError: "), "W4 {code}");
+        assert!(code.starts_with("[엔진 오류] 명령 실패: "), "W4 {code}");
         let ((code, _, _), _) = run(base(&|git| {
             fetch_fail(git)
                 .answer(&symref, || ok(1, ""))
                 .answer(&["-C", &bare, "rev-parse", "--abbrev-ref", "HEAD"], || failed(128, "fatal: bad"))
         }));
-        assert!(code.starts_with("[엔진 오류] CalledProcessError: "), "W3 {code}");
+        assert!(code.starts_with("[엔진 오류] 명령 실패: "), "W3 {code}");
         let ((code, _, _), _) = run(base(&|git| fetch_fail(git).answer(&symref, || failed(128, "fatal: not a git repository"))));
-        assert!(code.starts_with("[엔진 오류] CalledProcessError: "), "W5 {code}");
+        assert!(code.starts_with("[엔진 오류] 명령 실패: "), "W5 {code}");
         assert_eq!(home.read(AREAS).matches("| code |").count(), 1, "엔진 오류는 등록 앞에서 멈춘다(행은 fetch 경고 갈래의 하나뿐)");
     }
 

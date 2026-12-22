@@ -192,7 +192,7 @@ pub fn add_harness_refusal(harness: &str) -> Option<String> {
 /// `_board_areas_scaffold` — 신규 공유 board 의 첫 areas.md(정식 머리·구분선만, 데이터 행 없음).
 pub fn board_areas_scaffold() -> String {
     format!(
-        "# Area Registry\n\n> per-repo 레지스트리. `board.py init --prefix` / `pm-config repo add` 가 등록.\n\n{}\n{}\n",
+        "# Area Registry\n\n> per-repo 레지스트리. `pm board init --prefix` / `pm config repo add` 가 등록.\n\n{}\n{}\n",
         crate::areas_rules::areas_header_line(),
         crate::areas_rules::areas_separator_line()
     )

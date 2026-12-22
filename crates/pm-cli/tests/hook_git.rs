@@ -149,7 +149,7 @@ fn malformed_protected_cell_is_an_engine_error() {
         std::fs::write(&areas, original.replace("| main |  | me |\n", &format!("| main | {cell} | me |\n"))).unwrap();
         for run in [push(&v, &line("main", &head, "main"), &[]), push(&v, &line("t1", &head, "t1"), &[]), commit(&v, &v.slot, &[])] {
             rejected(&run);
-            assert!(run.err.starts_with("[엔진 오류] ValueError: "), "{cell}: {run:?}");
+            assert!(run.err.starts_with("[엔진 오류] 값 오류: "), "{cell}: {run:?}");
             assert!(run.err.contains(&format!("'{cell}'")) && run.err.contains(reason), "{cell}: {run:?}");
             assert!(!run.err.contains("보호 가드"), "{cell}: {run:?}");
         }
@@ -181,7 +181,7 @@ fn self_test_green_passes_and_warns_about_the_downgrade() {
     );
     // 경로는 `git rev-parse --show-toplevel` 의 답 그대로다(Python 훅의 `$repo_root`. Windows 의 git 은 `/` 로 적는다).
     let toplevel = v.home.git(&v.slot, &["rev-parse", "--show-toplevel"]);
-    assert_eq!(lines[1], format!("[pm 보호 가드] 채택자 자기 검증: board.py regression check --cwd {}", toplevel.trim_end()));
+    assert_eq!(lines[1], format!("[pm 보호 가드] 채택자 자기 검증: pm board regression check --cwd {}", toplevel.trim_end()));
     assert!(v.record("regression.json").is_some());
     assert!(!marker(&v).exists());
     // 비보호 push 에서는 경고를 내지 않는다(설치 때도 내지 않는다).
@@ -216,7 +216,7 @@ fn same_sha_protected_refs_run_the_verification_once() {
     let run = push(&v, &format!("{}{}{}", line("main", &head, "main"), line("main", &head, "develop"), line("t1", &head, "t1")), &[ALLOW]);
     ok(&run);
     assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 1);
-    assert_eq!(run.err.matches("채택자 자기 검증: board.py regression check").count(), 1);
+    assert_eq!(run.err.matches("채택자 자기 검증: pm board regression check").count(), 1);
 }
 
 /// 바꿔 옮김 `test_protected_set_updates_areas_then_sidecar`, `test_generated_hook_reads_sidecar_protected_list` — 보호 목록은 push 때
@@ -295,12 +295,12 @@ fn self_test_red_is_refused_even_with_the_live_skip() {
             tail,
             [
                 "[pm 보호 가드] 채택자 자기 검증 통과 못 함(rc=1) — 보호 push 거부. 사유는 위 regression 출력.",
-                "  검증 방법 보기·정하기: pm-config verify app",
+                "  검증 방법 보기·정하기: pm config verify app",
                 "  긴급 우회(감사 기록 필수): PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='사유' PM_ALLOW_PROTECTED_PUSH=1 git push ...",
             ],
             "{env:?}"
         );
-        assert!(run.err.contains("채택자 자기 검증: board.py regression check --cwd "), "{run:?}");
+        assert!(run.err.contains("채택자 자기 검증: pm board regression check --cwd "), "{run:?}");
     }
     // 검증 값을 정하지 않은 트리(P07) — check·run 이 같은 안내 줄을 내고 C5.
     v.areas(None, None);
@@ -458,7 +458,7 @@ fn release_reads_the_live_test_record() {
         "[pm 라이브 시험 통과 조건] 보호 브랜치 'main' push 거부 — 라이브 시험 통과 조건 미충족(green 아님).",
         "  릴리즈(main 머지)는 릴리즈 라이브 시험 묶음이 이 커밋에서 green 이어야 한다(위 사유 참조).",
         "  - 환경 문제(오프라인·LLM 서비스 장애/한도·통과 조건 검사 오작동)면 — 우회 아님·환경 복구 후 재실행:",
-        "      board.py live-test record",
+        "      pm board live-test record",
         "  - 라이브-무관 변경(docs 등)·긴급 hotfix 면 — 우회(현행 남은 must-fix 없음 표시 clear 필요·부재면 record 1회 선행):",
         "      PM_SKIP_LIVE_TEST=1 PM_ALLOW_PROTECTED_PUSH=1 git push ...",
     ];
@@ -536,11 +536,11 @@ fn malformed_input_and_repo_are_engine_errors() {
     for stdin in ["refs/heads/a sha refs/heads/main\n", "a b c d e\n", "\n\n"] {
         let run = push(&v, stdin, &[ALLOW]);
         rejected(&run);
-        assert!(run.err.starts_with("[엔진 오류] ValueError: pre-push 표준 입력 줄이 "), "{stdin:?}: {run:?}");
+        assert!(run.err.starts_with("[엔진 오류] 값 오류: pre-push 표준 입력 줄이 "), "{stdin:?}: {run:?}");
     }
     let run = hook(&v, &v.slot, &["pre-push", "--repo", "../x"], "", &[]);
     rejected(&run);
-    assert!(run.err.starts_with("[엔진 오류] ValueError: hook git --repo 값이 저장소 이름 규칙을 어긴다: '../x'"), "{run:?}");
+    assert!(run.err.starts_with("[엔진 오류] 값 오류: hook git --repo 값이 저장소 이름 규칙을 어긴다: '../x'"), "{run:?}");
     let run = hook(&v, &v.slot, &["pre-push"], "", &[]);
     assert_eq!(run.code, 2, "{run:?}");
 }
@@ -594,8 +594,8 @@ fn branchless_commit_needs_the_allow() {
         err_lines(&run),
         [
             "[pm 보호 가드] 브랜치 없는 HEAD 에서의 commit 거부 — 이 커밋은 어느 브랜치에도 남지 않는다.",
-            "  새 작업 브랜치: pm-config task branch <task> <슬롯> <브랜치> --from <부모-브랜치>",
-            "  기존 브랜치로: worktree_pool.py switch <슬롯> <브랜치>",
+            "  새 작업 브랜치: pm config task branch <task> <슬롯> <브랜치> --from <부모-브랜치>",
+            "  기존 브랜치로: pm worktree switch <슬롯> <브랜치>",
             "  사용자 명시 OK 면: PM_ALLOW_PROTECTED_COMMIT=1 git commit ...",
         ]
     );
@@ -621,7 +621,7 @@ fn self_test_without_git_or_outside_a_repository_is_refused() {
     let path = empty_path(&v);
     let run = push(&v, &stdin, &[ALLOW, ("PATH", &path)]);
     rejected(&run);
-    assert!(run.err.contains("[엔진 오류] FileNotFoundError"), "{run:?}");
+    assert!(run.err.contains("[엔진 오류] OS 오류"), "{run:?}");
     let plain = v.home.tmp.0.join("plain");
     std::fs::create_dir_all(&plain).unwrap();
     let run = hook(&v, &plain, &["pre-push", "--repo", "code"], &stdin, &[ALLOW]);
@@ -639,12 +639,12 @@ fn commit_judgement_failures_are_engine_errors() {
     let path = empty_path(&v);
     let run = commit(&v, &v.slot, &[("PATH", &path)]);
     rejected(&run);
-    assert!(run.err.starts_with("[엔진 오류] FileNotFoundError"), "{run:?}");
+    assert!(run.err.starts_with("[엔진 오류] OS 오류"), "{run:?}");
     let plain = v.home.tmp.0.join("plain");
     std::fs::create_dir_all(&plain).unwrap();
     let run = commit(&v, &plain, &[]);
     rejected(&run);
-    assert!(run.err.starts_with("[엔진 오류] CalledProcessError:"), "{run:?}");
+    assert!(run.err.starts_with("[엔진 오류] 명령 실패:"), "{run:?}");
     assert!(run.err.contains("returned non-zero exit status 128."), "{run:?}");
     #[cfg(unix)]
     {
@@ -653,7 +653,7 @@ fn commit_judgement_failures_are_engine_errors() {
         common::fake_exec::write_executable(&bin.join("git"), "#!/bin/sh\nexit 0\n");
         let run = commit(&v, &v.slot, &[("PATH", bin.to_str().unwrap())]);
         rejected(&run);
-        assert!(run.err.starts_with("[엔진 오류] ValueError: git symbolic-ref -q HEAD 가 브랜치 ref 가 아닌 값을 냈다: ''"), "빈 출력: {run:?}");
+        assert!(run.err.starts_with("[엔진 오류] 값 오류: git symbolic-ref -q HEAD 가 브랜치 ref 가 아닌 값을 냈다: ''"), "빈 출력: {run:?}");
         common::fake_exec::write_executable(&bin.join("git"), "#!/bin/sh\necho refs/tags/main\n");
         let run = commit(&v, &v.slot, &[("PATH", bin.to_str().unwrap())]);
         rejected(&run);

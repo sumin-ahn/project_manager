@@ -193,7 +193,7 @@ fn page_symlink_loop_is_engine_error() {
     std::os::unix::fs::symlink(domain.join("loop-a.md"), domain.join("loop-b.md")).unwrap();
     let run = h.run(&["board", "verified-at-repin", "--repo", "self", "--page", ".project_manager/wiki/domain/loop-a.md"]);
     assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("[엔진 오류] RuntimeError: Symlink loop from '"), "{run:?}");
+    assert!(run.err.starts_with("[엔진 오류] 실행 오류: Symlink loop from '"), "{run:?}");
 }
 
 /// 인자: `--repo` 필수·고정 값, `--page` 되풀이(해석 오류 2).

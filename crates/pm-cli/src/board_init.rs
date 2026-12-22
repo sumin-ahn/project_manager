@@ -68,7 +68,7 @@ fn init_repo_name(ctx: &Ctx, repo: Option<&str>) -> Result<String, PmError> {
     }
     if !validate_repo_name(&name) {
         ctx.out.line(&format!(
-            "  ⚠ 등록 repo 이름 {} 이 canonical 형식(`[A-Za-z0-9][A-Za-z0-9_-]*`)을 벗어난다 — 그대로 등록하지만, 폴더 이름(`<repo>_<N>`)과 `pm-config repo` 조작이 읽기 어려워진다. `board.py init --repo <repo>` 으로 등록명을 지정할 수 있다.",
+            "  ⚠ 등록 repo 이름 {} 이 canonical 형식(`[A-Za-z0-9][A-Za-z0-9_-]*`)을 벗어난다 — 그대로 등록하지만, 폴더 이름(`<repo>_<N>`)과 `pm config repo` 조작이 읽기 어려워진다. `pm board init --repo <repo>` 으로 등록명을 지정할 수 있다.",
             py_repr_str(&name)
         ));
     }
@@ -88,7 +88,7 @@ fn unregistered_clone_notice(ctx: &Ctx, repo_name: &str, rows: &[AreaRow]) -> Re
     let quoted = py_repr_str(repo_name);
     Ok(if same.is_empty() {
         format!(
-            "repo {quoted} 행이 areas.md 에 없고 이 홈과 같은 저장소(git 주소)를 가리키는 행도 없다. 행을 더하지 않았다(등록된 repo 행: {}). 이 홈을 저장소로 등록하려면 pm-config init --repo <이름> 을 실행한다.",
+            "repo {quoted} 행이 areas.md 에 없고 이 홈과 같은 저장소(git 주소)를 가리키는 행도 없다. 행을 더하지 않았다(등록된 repo 행: {}). 이 홈을 저장소로 등록하려면 pm config init --repo <이름> 을 실행한다.",
             registered_repo_names(rows)
         )
     } else {
@@ -119,7 +119,7 @@ pub(crate) fn board_init(ctx: &Ctx, args: &InitArgs) -> Result<Exit, PmError> {
         sync_best_effort(ctx.git, &ctx.home, ctx.env, ctx.out, SYNC_MESSAGE, &[areas_file(&ctx.home)?])?;
     }
     ctx.out.line(&registered.message);
-    ctx.out.line("✓ local.conf: py·ctx 비율 (세션·prefix 는 conf 키가 아니다 — 세션=슬롯 대여 기록 · prefix=areas.md)");
+    ctx.out.line("✓ local.conf: ctx 비율 (세션·prefix 는 conf 키가 아니다 — 세션=슬롯 대여 기록 · prefix=areas.md)");
     for finding in lint_local_conf_keys(&LintCtx::new(&ctx.home, ctx.env, ctx.out, ctx.git))? {
         ctx.out.line(&format!("  ⚠ {}", finding.detail));
     }
@@ -134,7 +134,7 @@ pub(crate) fn board_init(ctx: &Ctx, args: &InitArgs) -> Result<Exit, PmError> {
     completion_guide(ctx, &repo_name)?;
     if leased_sessions(&leases_file(&ctx.home)).map_err(EngineError::from)?.is_empty() {
         ctx.out.err_line(
-            "  ⚠ 이 홈은 아직 작업 폴더가 없다 — 귀속 조작(claim·complete)이 세션 미해소로 중단된다. `pm-config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라.",
+            "  ⚠ 이 홈은 아직 작업 폴더가 없다 — 귀속 조작(claim·complete)이 세션 미해소로 중단된다. `pm config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라.",
         );
     }
     Ok(Exit::Success)
@@ -162,7 +162,7 @@ fn register_locked(
     let quoted = py_repr_str(repo_name);
     if own_rows.len() > 1 {
         return Err(reject(format!(
-            "[중단] areas.md 에 repo {quoted} 행이 {}개다(중복) — 어느 행이 이 clone 인지 기계가 정할 수 없다. 한 행만 남기고 수동 정리한 뒤 다시 실행하라 ({}·`board.py lint` 의 areas-duplicate-repo 참조). {NOTHING_WRITTEN}.",
+            "[중단] areas.md 에 repo {quoted} 행이 {}개다(중복) — 어느 행이 이 clone 인지 기계가 정할 수 없다. 한 행만 남기고 수동 정리한 뒤 다시 실행하라 ({}·`pm board lint` 의 areas-duplicate-repo 참조). {NOTHING_WRITTEN}.",
             own_rows.len(),
             rel_to_repo(&ctx.home, &areas_file(&ctx.home)?)
         )));
@@ -174,7 +174,7 @@ fn register_locked(
             .find(|row| row_get(row, "prefix").unwrap_or_default().to_lowercase() == folded && row_get(row, "repo") != Some(repo_name))
         {
             return Err(reject(format!(
-                "[중단] 카테고리 {} 는 이미 repo {} 행에 등록돼 있다 — 두 repo 가 같은 ID 네임스페이스를 나눠 쓰면 순번이 충돌한다. 다른 카테고리를 쓰거나 `board.py prefix rename` 으로 먼저 정리하라 ({NOTHING_WRITTEN}).",
+                "[중단] 카테고리 {} 는 이미 repo {} 행에 등록돼 있다 — 두 repo 가 같은 ID 네임스페이스를 나눠 쓰면 순번이 충돌한다. 다른 카테고리를 쓰거나 `pm board prefix rename` 으로 먼저 정리하라 ({NOTHING_WRITTEN}).",
                 py_repr_str(prefix),
                 py_repr_str(row_get(taken, "repo").unwrap_or_default())
             )));
@@ -234,7 +234,7 @@ fn register_locked(
             format!("repo {quoted} 이 이미 카테고리 {} 로 등록됨 (areas.md) — 변경 없음.", py_repr_str(&registered_cell))
         } else if !registered_cell.is_empty() {
             return Err(reject(format!(
-                "[중단] repo {quoted} 행은 이미 카테고리 {} 다 — {} 로 바꾸려면 기발행 ID 까지 옮기는 `board.py prefix rename {registered_cell} {prefix}` 를 쓰라(init 은 카테고리를 갈아끼우지 않는다). {NOTHING_WRITTEN}.",
+                "[중단] repo {quoted} 행은 이미 카테고리 {} 다 — {} 로 바꾸려면 기발행 ID 까지 옮기는 `pm board prefix rename {registered_cell} {prefix}` 를 쓰라(init 은 카테고리를 갈아끼우지 않는다). {NOTHING_WRITTEN}.",
                 py_repr_str(&registered_cell),
                 py_repr_str(prefix)
             )));
@@ -276,13 +276,13 @@ fn completion_guide(ctx: &Ctx, repo_name: &str) -> Result<(), PmError> {
     let (mode, id_line) = if ambiguous {
         (
             format!("repo {repo_name} · 카테고리 모호(등록 카테고리 ≥2)"),
-            "무명시 `board.py new` 발행 불가 — 등록 카테고리가 여럿이다. `board.py new --prefix <PFX> --user-ack <PFX>` 로 명시하거나 task prefix 를 지정하라(`pm-config task prefix <task> <PFX>`).".to_string(),
+            "무명시 `pm board new` 발행 불가 — 등록 카테고리가 여럿이다. `pm board new --prefix <PFX> --user-ack <PFX>` 로 명시하거나 task prefix 를 지정하라(`pm config task prefix <task> <PFX>`).".to_string(),
         )
     } else {
         let idfmt = issued.as_deref().map_or_else(|| "T-NNNN (none 카테고리)".to_string(), |prefix| format!("T-{prefix}-NNN"));
         (
             format!("repo {repo_name} · 카테고리 {}", issued.as_deref().unwrap_or("none(무prefix)")),
-            format!("`board.py new` 로 {idfmt} 발행"),
+            format!("`pm board new` 로 {idfmt} 발행"),
         )
     };
     let guide = INIT_GUIDE.replace("{mode}", &mode).replace("{id_line}", &id_line);
@@ -359,16 +359,16 @@ mod tests {
             out,
             format!(
                 "✓ areas.md 등록: repo=home | prefix=(빈 칼럼 · none 카테고리) | owner=(미상 — --owner·--task 미지정) | area_owner=t@t | git={root} | \
-                 base=main\n✓ local.conf: py·ctx 비율 (세션·prefix 는 conf 키가 아니다 — 세션=슬롯 대여 기록 · prefix=areas.md)\n✓ pm_state.md 생성 \
+                 base=main\n✓ local.conf: ctx 비율 (세션·prefix 는 conf 키가 아니다 — 세션=슬롯 대여 기록 · prefix=areas.md)\n✓ pm_state.md 생성 \
                  ({template} 에서)\n✓ pre-push 훅 설치 — 자기 저장소의 .git/hooks (lint 통과 조건은 항상 · 회귀 통과 조건은 PM 홈이 담은 등록 저장소가 있을 \
                  때만)\n─ init 완료 — 이 clone setup 끝 (repo home · 카테고리 none(무prefix)) ─\n  3계층: \
                  엔진(upstream) / 공유상태(main: board·status·log·ADR) / per-clone 로컬(pm_state·local.conf · git-ignored)\n  규칙: 내구 진실은 공유 채널에만 · \
-                 pm_state 는 버려도 되는 로컬 · 공유 파일 직접 난편집 금지\n  ID:   `board.py new` 로 T-NNNN (none 카테고리) 발행\n\n"
+                 pm_state 는 버려도 되는 로컬 · 공유 파일 직접 난편집 금지\n  ID:   `pm board new` 로 T-NNNN (none 카테고리) 발행\n\n"
             )
         );
         assert_eq!(
             err,
-            "  ⚠ 이 홈은 아직 작업 폴더가 없다 — 귀속 조작(claim·complete)이 세션 미해소로 중단된다. `pm-config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라.\n"
+            "  ⚠ 이 홈은 아직 작업 폴더가 없다 — 귀속 조작(claim·complete)이 세션 미해소로 중단된다. `pm config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라.\n"
         );
         assert_eq!(rows(&home), [format!("| home |  | {root} |  |  | main |  | t@t |")]);
         let conf = home.read(LOCAL_CONF);
@@ -413,7 +413,7 @@ mod tests {
         assert_eq!(code, "0", "{out}");
         assert!(out.starts_with("[승인 감사]"), "{out}");
         assert!(out.contains("✓ areas.md 등록: repo=home | prefix=acct | "), "{out}");
-        assert!(out.contains("(repo home · 카테고리 acct) ─\n") && out.contains("  ID:   `board.py new` 로 T-acct-NNN 발행\n"), "{out}");
+        assert!(out.contains("(repo home · 카테고리 acct) ─\n") && out.contains("  ID:   `pm board new` 로 T-acct-NNN 발행\n"), "{out}");
         let conf = home.read(LOCAL_CONF);
         assert!(!conf.contains("identity.") && !conf.contains("prefix"), "{conf}");
         let (code, out, _) = init(&home, &InitArgs { prefix: Some("ACCT".into()), ..args() });
@@ -459,7 +459,7 @@ mod tests {
         home.write(AREAS, &format!("{}| other | ops |  |  | me |  |  |  |\n", home.read(AREAS)));
         let (areas, conf) = (home.read(AREAS), home.read(LOCAL_CONF));
         let (code, _, _) = init(&home, &prefixed("bill", Some("x")));
-        assert!(code.starts_with("거절: [중단] repo 'home' 행은 이미 카테고리 'acct' 다 — 'bill' 로 바꾸려면 기발행 ID 까지 옮기는 `board.py prefix rename acct bill`"), "{code}");
+        assert!(code.starts_with("거절: [중단] repo 'home' 행은 이미 카테고리 'acct' 다 — 'bill' 로 바꾸려면 기발행 ID 까지 옮기는 `pm board prefix rename acct bill`"), "{code}");
         let (code, _, _) = init(&home, &InitArgs { prefix: Some("OPS".into()), ..args() });
         assert!(code.starts_with("거절: [중단] 카테고리 'ops' 는 이미 repo 'other' 행에 등록돼 있다"), "{code}");
         assert_eq!((home.read(AREAS), home.read(LOCAL_CONF)), (areas, conf));
@@ -482,7 +482,7 @@ mod tests {
         assert_eq!(code, "0");
         assert!(out.starts_with(
             "repo 'home' 행이 areas.md 에 없고 이 홈과 같은 저장소(git 주소)를 가리키는 행도 없다. 행을 더하지 않았다(등록된 repo 행: svc, web). 이 홈을 \
-             저장소로 등록하려면 pm-config init --repo <이름> 을 실행한다.\n"
+             저장소로 등록하려면 pm config init --repo <이름> 을 실행한다.\n"
         ), "{out}");
         assert_eq!(home.read(AREAS), before);
         assert!(home.path(LOCAL_CONF).is_file());
@@ -587,7 +587,7 @@ mod tests {
         let areas = home.read(AREAS);
         std::fs::write(home.path(LOCAL_CONF), b"identity.user=\xff\n").unwrap();
         let (code, out, _) = init(&home, &prefixed("acct", Some("회계")));
-        assert!(code.starts_with("[엔진 오류] UnicodeDecodeError"), "{code}");
+        assert!(code.starts_with("[엔진 오류] UTF-8 오류"), "{code}");
         assert!(out.starts_with("[승인 감사]") && !out.contains("✓"), "{out}");
         assert_eq!(home.read(AREAS), areas);
         assert_eq!(std::fs::read(home.path(LOCAL_CONF)).unwrap(), b"identity.user=\xff\n");

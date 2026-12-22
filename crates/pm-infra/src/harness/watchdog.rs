@@ -112,7 +112,7 @@ pub struct TimeoutValueError {
 }
 
 impl TimeoutValueError {
-    pub const TYPE_NAME: &'static str = "ValueError";
+    pub const TYPE_NAME: &'static str = "값 오류";
 
     fn idle(value: f64) -> TimeoutValueError {
         TimeoutValueError { message: format!("idle_timeout={}: 유한한 정수 초(최소 1) 필요", float_repr(value)) }
@@ -375,7 +375,7 @@ impl WatchdogError {
             WatchdogFailure::Timeout { .. } => "WallTimeoutExpired",
             WatchdogFailure::Stall { .. } => "StallWatchdogError",
             WatchdogFailure::Cleanup(_) => "ProcessCleanupError",
-            WatchdogFailure::Io(_) => "OSError",
+            WatchdogFailure::Io(_) => "OS 오류",
             WatchdogFailure::Interrupted => INTERRUPTED_TYPE_NAME,
         }
     }
@@ -1017,7 +1017,7 @@ mod tests {
             let out = run_with(&run_of(&argv, None, 10.0, 0, Some(value), 1.0), &mut launcher, &clock, None);
             let error = out.result.unwrap_err();
             assert_eq!(error.to_string(), format!("idle_timeout={text}: 유한한 정수 초(최소 1) 필요"));
-            assert_eq!((error.type_name(), error.child_existed, launcher.launches, out.spawn_calls), ("ValueError", false, 0, 0));
+            assert_eq!((error.type_name(), error.child_existed, launcher.launches, out.spawn_calls), ("값 오류", false, 0, 0));
         }
     }
 
@@ -1075,7 +1075,7 @@ mod tests {
         let mut launcher = ScriptedLauncher::new(vec![Ok(ScriptedProc::new(&clock, &[], None)), Err(missing)]);
         let error = run_with(&run_of(&argv, Some(5.0), 100.0, 1, None, 1.0), &mut launcher, &clock, None).result.unwrap_err();
         assert!(matches!(error.failure, WatchdogFailure::Launch(LaunchError::NotFound { .. })));
-        assert_eq!((error.type_name(), error.child_existed), ("FileNotFoundError", true));
+        assert_eq!((error.type_name(), error.child_existed), ("OS 오류", true));
     }
 
     /// 기동 실패 넷(없음·실행 권한·폴더 아님·폴더)과 Python 표 밖 기동 실패(D10: ENOEXEC 등)는 모두 "자식 없음" 이다.
@@ -1090,7 +1090,7 @@ mod tests {
             LaunchError::Exec { program: "/x".into(), error: Error::other("Exec format error") },
             LaunchError::Thread(Error::other("스레드")),
         ];
-        let names = ["FileNotFoundError", "PermissionError", "NotADirectoryError", "IsADirectoryError", "OSError", "OSError"];
+        let names = ["OS 오류", "OS 오류", "OS 오류", "OS 오류", "OS 오류", "OS 오류"];
         for (failure, name) in failures.into_iter().zip(names) {
             let clock = Arc::new(FakeClock::default());
             let argv = argv();
@@ -1107,18 +1107,18 @@ mod tests {
         let d = crate::tempdir::TempDir::new();
         let clock: Arc<dyn MonotonicClock> = Arc::new(crate::process::SystemClock);
         let cases: Vec<(Vec<String>, Option<std::path::PathBuf>, Vec<(std::ffi::OsString, std::ffi::OsString)>, &str)> = vec![
-            (vec!["drv".into(), "a\0".into()], None, Vec::new(), "embedded null byte: argv[1]"),
-            (vec!["d\0rv".into()], None, Vec::new(), "embedded null byte: argv[0]"),
-            (vec!["drv".into()], Some(d.path().join("c\0")), Vec::new(), "embedded null byte: cwd"),
-            (vec!["drv".into()], None, vec![("K\0".into(), "v".into())], "embedded null byte: env key 'K\\x00'"),
-            (vec!["drv".into()], None, vec![("K".into(), "\0".into())], "embedded null byte: env['K']"),
+            (vec!["drv".into(), "a\0".into()], None, Vec::new(), "NUL 바이트가 들어 있다: argv[1]"),
+            (vec!["d\0rv".into()], None, Vec::new(), "NUL 바이트가 들어 있다: argv[0]"),
+            (vec!["drv".into()], Some(d.path().join("c\0")), Vec::new(), "NUL 바이트가 들어 있다: cwd"),
+            (vec!["drv".into()], None, vec![("K\0".into(), "v".into())], "NUL 바이트가 들어 있다: env key 'K\\x00'"),
+            (vec!["drv".into()], None, vec![("K".into(), "\0".into())], "NUL 바이트가 들어 있다: env['K']"),
         ];
         for (argv, cwd, env, want) in cases {
             let spec = SpawnSpec { argv: argv.clone(), cwd, env, stdin: None, grace: KILL_GRACE };
             let mut launcher = RealLauncher { spec, search: ExecSearch { path: None, pathext: None, base: d.path() }, clock: Arc::clone(&clock) };
             let run = run_of(&argv, None, 10.0, 0, None, 1.0);
             let error = run_with_first_event_watchdog(&run, &mut launcher, clock.as_ref(), &mut |_| {}, &mut || {}, None).unwrap_err();
-            assert_eq!((error.to_string().as_str(), error.type_name(), error.child_existed), (want, "ValueError", false));
+            assert_eq!((error.to_string().as_str(), error.type_name(), error.child_existed), (want, "값 오류", false));
         }
     }
 
@@ -1188,13 +1188,13 @@ mod tests {
     fn process_group_cleanup_failure_is_loud() {
         let clock = Arc::new(FakeClock::default());
         let mut proc = ScriptedProc::new(&clock, &[0.0], None);
-        proc.kill_error = Some("프로세스 그룹 kill 실패(pgid=7): [Errno 1] Operation not permitted");
+        proc.kill_error = Some("프로세스 그룹 kill 실패(pgid=7): Operation not permitted (os error 1)");
         let argv = argv();
         let error = run_with(&run_of(&argv, None, 100.0, 0, Some(10.0), 1.0), &mut ScriptedLauncher::new(vec![Ok(proc)]), &clock, None)
             .result
             .unwrap_err();
         assert_eq!(error.type_name(), "ProcessCleanupError");
-        assert_eq!(error.to_string(), "프로세스 그룹 kill 실패(pgid=7): [Errno 1] Operation not permitted");
+        assert_eq!(error.to_string(), "프로세스 그룹 kill 실패(pgid=7): Operation not permitted (os error 1)");
         assert_eq!((error.stdout.as_str(), error.child_existed), ("EVENT\n", true));
         // 거두기 시간 초과도 정리 실패다(부분 출력 실음).
         let clock = Arc::new(FakeClock::default());
@@ -1210,7 +1210,7 @@ mod tests {
     /// 거두기 중 상태 읽기 실패는 그 글을 그대로 싣는다(F-001): 끊은 뒤 거두기는 정리 실패, 끝난 자식 거두기는 `Io`.
     #[test]
     fn drain_status_failure_keeps_its_message() {
-        const STATUS: &str = "하네스 상태 읽기 실패: [Errno 10] No child processes";
+        const STATUS: &str = "하네스 상태 읽기 실패: No child processes (os error 10)";
         let argv = argv();
         let clock = Arc::new(FakeClock::default());
         let mut proc = ScriptedProc::new(&clock, &[0.0], None);
@@ -1225,7 +1225,7 @@ mod tests {
         let error = run_with(&run_of(&argv, None, 100.0, 0, None, 1.0), &mut ScriptedLauncher::new(vec![Ok(proc)]), &clock, None)
             .result
             .unwrap_err();
-        assert_eq!((error.type_name(), error.to_string().as_str(), error.child_existed), ("OSError", STATUS, true));
+        assert_eq!((error.type_name(), error.to_string().as_str(), error.child_existed), ("OS 오류", STATUS, true));
     }
 
     /// 읽기·쓰기·상태 읽기 오류는 트리를 끊고 `Io`(자식 있었음)다(D13). 첫 이벤트 창·거두기 고리 어느 쪽이든 같다.
@@ -1240,7 +1240,7 @@ mod tests {
             let error = run_with(&run_of(&argv, first, 100.0, 1, Some(50.0), 1.0), &mut ScriptedLauncher::new(vec![Ok(proc)]), &clock, None)
                 .result
                 .unwrap_err();
-            assert_eq!((error.type_name(), error.to_string().as_str(), error.child_existed), ("OSError", "상태 읽기 실패", true), "{first:?} {at}");
+            assert_eq!((error.type_name(), error.to_string().as_str(), error.child_existed), ("OS 오류", "상태 읽기 실패", true), "{first:?} {at}");
             assert_eq!(kills.load(Ordering::SeqCst), 1);
             assert!(error.cleanup.is_none());
         }
@@ -1257,7 +1257,7 @@ mod tests {
         let error = run_with(&run_of(&argv, None, 100.0, 0, Some(50.0), 1.0), &mut ScriptedLauncher::new(vec![Ok(proc)]), &clock, None)
             .result
             .unwrap_err();
-        assert_eq!((error.type_name(), error.cleanup.as_deref(), error.child_existed), ("OSError", Some("정리 실패"), true));
+        assert_eq!((error.type_name(), error.cleanup.as_deref(), error.child_existed), ("OS 오류", Some("정리 실패"), true));
     }
 
     /// Ctrl+C 깃발(PM 확인 3, D9): 띄우기 전이면 띄우지 않고, 감시 중이면 트리를 끊고 `Interrupted` 다.
@@ -1269,7 +1269,7 @@ mod tests {
         let argv = argv();
         let mut launcher = ScriptedLauncher::new(vec![Ok(ScriptedProc::new(&clock, &[], None))]);
         let error = run_with(&run_of(&argv, None, 100.0, 0, Some(50.0), 1.0), &mut launcher, &clock, Some(&guard)).result.unwrap_err();
-        assert_eq!((error.type_name(), error.child_existed, launcher.launches), ("KeyboardInterrupt", false, 0));
+        assert_eq!((error.type_name(), error.child_existed, launcher.launches), ("중단", false, 0));
         flag.store(false, Ordering::SeqCst);
         let proc = ScriptedProc::new(&clock, &[0.0], None);
         let kills = Arc::clone(&proc.kills);

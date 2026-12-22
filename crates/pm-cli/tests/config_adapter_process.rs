@@ -136,7 +136,7 @@ fn read_only_commands_write_nothing() {
     }
     let usage = home.pm(&["config", "status", "--with-adapters"]);
     assert_eq!((usage.code, usage.out.as_str()), (2, ""));
-    assert_eq!(usage.err, "[중단] --with-adapters 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm-config status --json --with-adapters` 로 다시 실행하라.\n");
+    assert_eq!(usage.err, "[중단] --with-adapters 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm config status --json --with-adapters` 로 다시 실행하라.\n");
     assert_eq!(usage.err.len(), 172);
     assert_eq!(home.pm(&["config", "status", "--json", "--from", "x"]).code, 2);
     std::fs::remove_file(home.path(".project_manager/install.json")).unwrap();
@@ -188,8 +188,8 @@ fn accept_all_selects_unedited_files() {
     assert_eq!(excluded.code, 1);
     assert_eq!(
         excluded.out,
-        "→ 세트 수용 제외(기록이 없어 편집 여부 판정 불가): .codex/config.toml · codex · report — 받으려면 `pm-config sync-adapter-config --accept .codex/config.toml`\n\
-         → 세트 수용 제외(기록이 없어 편집 여부 판정 불가): .codex/hooks.json · codex · managed — 받으려면 `pm-config sync-adapter-config --accept .codex/hooks.json`\n\
+        "→ 세트 수용 제외(기록이 없어 편집 여부 판정 불가): .codex/config.toml · codex · report — 받으려면 `pm config sync-adapter-config --accept .codex/config.toml`\n\
+         → 세트 수용 제외(기록이 없어 편집 여부 판정 불가): .codex/hooks.json · codex · managed — 받으려면 `pm config sync-adapter-config --accept .codex/hooks.json`\n\
          어댑터 config 세트 수용 대상 없음 (편집분 제외 후 남은 대상 없음).\n"
     );
     let shipped = format!("{{{}, {}}}", hooks_entry(&content_sha256(b"{}\n")), config_entry("other"));
@@ -197,7 +197,7 @@ fn accept_all_selects_unedited_files() {
     let run = home.sync(&["--accept-all"]);
     assert_eq!(run.code, 1, "{}", run.err);
     let lines: Vec<&str> = run.out.lines().collect();
-    assert_eq!(lines[0], "→ 세트 수용 제외(채택자 편집분): .codex/config.toml · codex · report — 받으려면 `pm-config sync-adapter-config --accept .codex/config.toml`");
+    assert_eq!(lines[0], "→ 세트 수용 제외(채택자 편집분): .codex/config.toml · codex · report — 받으려면 `pm config sync-adapter-config --accept .codex/config.toml`");
     assert_eq!(lines[1], format!("# 세트 수용 대상 1건 (소스: pm {ENGINE_REV})"));
     assert_eq!(lines[2], "  - .codex/hooks.json · codex · managed · 무편집 — 다음 동기가 자동 갱신");
     let (head, tail) = lines[3].split_once(".pm_import_backups/").unwrap();
@@ -229,7 +229,7 @@ fn accept_reports_record_failure() {
     assert!(blocked, "권한이 쓰기를 막지 않는 환경이다(root 등)");
     assert_eq!((run.code, run.out.as_str()), (1, ""));
     let lines: Vec<&str> = run.err.lines().collect();
-    assert!(lines[0].starts_with("오류: 어댑터 config 는 출하본으로 바꿨지만 설치 기록을 쓰지 못했다 (.codex/hooks.json: PermissionError: "), "{}", run.err);
+    assert!(lines[0].starts_with("오류: 어댑터 config 는 출하본으로 바꿨지만 설치 기록을 쓰지 못했다 (.codex/hooks.json: OS 오류: "), "{}", run.err);
     assert_eq!(lines[1], "  → 기록 파일 경로 권한을 고친 뒤 다시 실행하라(파일 내용은 이미 상류 값이다).");
     assert!(lines[2].starts_with("  백업: .pm_import_backups/") && lines[2].ends_with("/.codex/hooks.json"), "{}", run.err);
     assert_eq!(home.read(".project_manager/install.json"), record_before);

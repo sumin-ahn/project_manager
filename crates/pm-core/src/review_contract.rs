@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 /// 깊이 초과 엔진 오류 이름(리뷰 상태와 같다).
-const DEPTH_ERROR_NAME: &str = "RecursionError";
+const DEPTH_ERROR_NAME: &str = "깊이 초과";
 /// 내부 리뷰 형식 머리말의 must-fix 절 표준 제목.
 const INTERNAL_MUST_FIX_CANONICAL_HEADER: &str = "## must-fix";
 /// 관측 발췌를 줄인 자리 표시.
@@ -1229,16 +1229,16 @@ mod tests {
         let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
         let architect = architect_contract(&format!("{{\"version\":1,\"tests\":[],\"no_tests_reason\":{deep}}}"));
         match parse_architect_tests(&architect) {
-            Err(ContractError::Engine(error)) => assert_eq!(error.kind, "RecursionError"),
+            Err(ContractError::Engine(error)) => assert_eq!(error.kind, "깊이 초과"),
             other => panic!("엔진 오류가 아님: {other:?}"),
         }
         let reply = format!("```pm-review-v1\n{{\"version\":3,\"findings\":{deep},\"confirmations\":[]}}\n```\n");
-        assert_eq!(validate_review_block(&reply, INTERNAL_REVIEW_ROLE).unwrap_err().kind, "RecursionError");
-        assert_eq!(review_collect_problem(&reply, "", &[], INTERNAL_REVIEW_ROLE).unwrap_err().kind, "RecursionError");
+        assert_eq!(validate_review_block(&reply, INTERNAL_REVIEW_ROLE).unwrap_err().kind, "깊이 초과");
+        assert_eq!(review_collect_problem(&reply, "", &[], INTERNAL_REVIEW_ROLE).unwrap_err().kind, "깊이 초과");
         // 리뷰 오류에서 오는 깊이 초과(`From<ReviewError>`)도 Review 갈래가 아니라 엔진 오류다.
         let rounds = [round(INTERNAL_REVIEW_ROLE, 1, &format!("{REVIEW_ROUND_HEAD}{reply}"))];
         match render_pm_review_disposition_template("", &rounds, None, None) {
-            Err(ContractError::Engine(error)) => assert_eq!(error.kind, "RecursionError"),
+            Err(ContractError::Engine(error)) => assert_eq!(error.kind, "깊이 초과"),
             other => panic!("엔진 오류가 아님: {other:?}"),
         }
         // 깊이 128 까지는 읽어서 계약 거부 글이다.

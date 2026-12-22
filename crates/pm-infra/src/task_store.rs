@@ -27,10 +27,10 @@ pub fn with_task_todo_lock<T>(home: &Home, name: &str, body: impl FnOnce() -> Re
 /// 할 일 문서를 읽지 못한 JSON 오류 — Python 예외 이름과 글.
 fn json_error(kind: JsonErrorKind, message: String) -> EngineError {
     let name = match kind {
-        JsonErrorKind::Invalid => "JSONDecodeError",
-        JsonErrorKind::TooDeep => "RecursionError",
+        JsonErrorKind::Invalid => "JSON 오류",
+        JsonErrorKind::TooDeep => "깊이 초과",
         // Python 은 읽고 다시 쓸 때 `UnicodeEncodeError` 로 끝난다(Rust 판은 읽기에서 멈춘다).
-        JsonErrorKind::LoneSurrogate => "UnicodeEncodeError",
+        JsonErrorKind::LoneSurrogate => "UTF-8 오류",
     };
     EngineError::new(name, message)
 }
@@ -49,7 +49,7 @@ pub fn read_todo_doc(home: &Home, name: &str) -> Result<JValue, EngineError> {
         Err(error) => return Err(error.into()),
     };
     let doc = loads(&text).map_err(|error| json_error(error.kind, error.message))?;
-    validate_todo_doc(&display(&path), &doc).map_err(|text| EngineError::new("ValueError", text))?;
+    validate_todo_doc(&display(&path), &doc).map_err(|text| EngineError::new("값 오류", text))?;
     Ok(doc)
 }
 
@@ -178,12 +178,12 @@ pub fn ensure_task_pm_state(home: &Home, name: &str, clock: &dyn Clock) -> Resul
     let template = task_pm_state_template_file(home);
     if !exists(&template)? {
         return Err(EngineError::new(
-            "FileNotFoundError",
+            "OS 오류",
             format!("task pm_state template 부재: {} — task state를 만들 수 없다", display(&template)),
         ));
     }
     let rendered = render_initial_task_pm_state(&read_text(&template)?, &today_local(clock)?)
-        .map_err(|detail| EngineError::new("ValueError", detail))?;
+        .map_err(|detail| EngineError::new("값 오류", detail))?;
     let parent = target.parent().expect("pm_state 는 task 폴더 안에 있다");
     std::fs::create_dir_all(parent).map_err(|error| FsError::io(error, parent))?;
     write_atomic(&target, rendered.as_bytes())?;
@@ -198,7 +198,7 @@ const CLAIM_SESSION_KEY: &str = "session";
 
 /// 깨진 세션 기록 — `ValueError: 세션 기록 형식이 틀렸다: <경로> — <사유>`(Python 은 지우고 "기록 없음" 이거나 traceback, D3).
 fn malformed_claim(path: &Path, reason: &str) -> EngineError {
-    EngineError::new("ValueError", format!("세션 기록 형식이 틀렸다: {} — {reason}", display(path)))
+    EngineError::new("값 오류", format!("세션 기록 형식이 틀렸다: {} — {reason}", display(path)))
 }
 
 /// 세션 기록 한 파일을 엄격히 읽는다. 없으면 None. UTF-8 아님·JSON 아님·객체 아님·`task` 가 이름과 다름·`session` 이 비었거나 글
@@ -230,7 +230,7 @@ pub fn record_task_session_claim(home: &Home, name: &str, session: &str) -> Resu
     check_task_name(name)?;
     if session.is_empty() {
         return Err(EngineError::new(
-            "ValueError",
+            "값 오류",
             format!("task {} 세션 기록에 쓸 세션 ID 가 비어 있다", pm_pycompat::pyfmt::py_repr_str(name)),
         )
         .into());
@@ -308,7 +308,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, format!(r#"{{"next_id": 2, "todos": [{{"id": 1, "text": "t", "created": "{created}"}}]}}"#)).unwrap();
             let error = read_todo_doc(&home, "t1").unwrap_err();
-            assert_eq!((error.kind.as_str(), error.detail.clone()), ("ValueError", format!("할 일 파일의 todos[0] 형식이 어긋난다: {}", display(&path))), "{created:?}");
+            assert_eq!((error.kind.as_str(), error.detail.clone()), ("값 오류", format!("할 일 파일의 todos[0] 형식이 어긋난다: {}", display(&path))), "{created:?}");
             assert!(read_task_todos(&home, "t1").is_err());
         }
     }
@@ -331,7 +331,7 @@ mod tests {
         let error = read_task_todos(&home, "job").unwrap_err();
         assert_eq!(
             (error.kind.as_str(), error.detail.as_str()),
-            ("JSONDecodeError", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)")
+            ("JSON 오류", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)")
         );
         std::fs::write(leases_file(&home), "[]").unwrap();
         let error = read_records_raw(&home).unwrap_err();
@@ -377,9 +377,9 @@ mod tests {
         std::fs::create_dir_all(task_todo_file(&home, "job")).unwrap();
         let error = read_task_todos(&home, "job").unwrap_err();
         #[cfg(unix)]
-        assert_eq!(error.kind, "IsADirectoryError");
+        assert_eq!(error.kind, "OS 오류");
         #[cfg(windows)]
-        assert_eq!(error.kind, "PermissionError");
+        assert_eq!(error.kind, "OS 오류");
         assert_eq!(read_todo_doc(&home, "job").unwrap_err().kind, error.kind);
     }
 
@@ -390,7 +390,7 @@ mod tests {
         let (_d, home) = home();
         std::fs::create_dir_all(task_dir(&home, "job")).unwrap();
         std::os::unix::fs::symlink(task_todo_file(&home, "job"), task_todo_file(&home, "job")).unwrap();
-        assert_eq!(read_task_todos(&home, "job").unwrap_err().kind, "OSError");
+        assert_eq!(read_task_todos(&home, "job").unwrap_err().kind, "OS 오류");
     }
 
     #[test]
@@ -410,17 +410,17 @@ mod tests {
         let (_d, home) = home();
         put_todo(&home, "job", br#"{"todos": [], "next_id": 0}"#);
         let error = read_task_todos(&home, "job").unwrap_err();
-        assert_eq!(error.kind, "ValueError");
+        assert_eq!(error.kind, "값 오류");
         assert_eq!(
             error.detail,
             format!("할 일 파일의 next_id(0)가 이미 쓴 ID(0) 이하다 — 그대로 두면 한 번 쓴 번호를 다시 내준다: {}", display(&task_todo_file(&home, "job")))
         );
         put_todo(&home, "job", format!(r#"{{"todos": [], "next_id": 1, "x": {}{}}}"#, "[".repeat(129), "]".repeat(129)).as_bytes());
-        assert_eq!(read_task_todos(&home, "job").unwrap_err().kind, "RecursionError");
+        assert_eq!(read_task_todos(&home, "job").unwrap_err().kind, "깊이 초과");
         put_todo(&home, "job", br#"{"todos": [], "next_id": 1, "x": "\ud800"}"#);
-        assert_eq!(read_task_todos(&home, "job").unwrap_err().kind, "UnicodeEncodeError");
+        assert_eq!(read_task_todos(&home, "job").unwrap_err().kind, "UTF-8 오류");
         put_todo(&home, "job", b"{\"todos\": [], \"next_id\": 1, \"x\": \"\xff\"}");
-        assert_eq!(read_task_todos(&home, "job").unwrap_err().kind, "UnicodeDecodeError");
+        assert_eq!(read_task_todos(&home, "job").unwrap_err().kind, "UTF-8 오류");
     }
 
     use crate::worktree_git::slot_fixture::FIXED_CLOCK;
@@ -464,7 +464,7 @@ mod tests {
     fn ensure_task_pm_state_renders_once() {
         let (_d, home) = home();
         let missing = ensure_task_pm_state(&home, "job", &FIXED_CLOCK).unwrap_err();
-        assert_eq!(missing.kind, "FileNotFoundError");
+        assert_eq!(missing.kind, "OS 오류");
         assert!(!task_dir(&home, "job").exists());
         let template = task_pm_state_template_file(&home);
         std::fs::create_dir_all(template.parent().unwrap()).unwrap();
@@ -478,7 +478,7 @@ mod tests {
         ensure_task_pm_state(&home, "job", &FIXED_CLOCK).unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "손댄 글");
         std::fs::write(&template, "절 없음").unwrap();
-        assert_eq!(ensure_task_pm_state(&home, "other", &FIXED_CLOCK).unwrap_err().kind, "ValueError");
+        assert_eq!(ensure_task_pm_state(&home, "other", &FIXED_CLOCK).unwrap_err().kind, "값 오류");
     }
 
     // ── 세션 기록 (R5-04, 설계 19장 N08) ──
@@ -520,7 +520,7 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             let error = take_task_session_claim(&home, "t1").unwrap_err();
             let PmError::Engine(error) = error else { panic!() };
-            assert_eq!(error.kind, "ValueError");
+            assert_eq!(error.kind, "값 오류");
             assert!(error.detail.starts_with(&format!("세션 기록 형식이 틀렸다: {} — ", display(&path))), "{}", error.detail);
             assert_eq!(std::fs::read(&path).unwrap(), bytes);
         }
@@ -531,7 +531,7 @@ mod tests {
     fn claim_record_refuses_empty_session_and_bad_name() {
         let (_d, home) = home();
         let PmError::Engine(error) = record_task_session_claim(&home, "t1", "").unwrap_err() else { panic!() };
-        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("ValueError", "task 't1' 세션 기록에 쓸 세션 ID 가 비어 있다"));
+        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("값 오류", "task 't1' 세션 기록에 쓸 세션 ID 가 비어 있다"));
         let PmError::Engine(error) = record_task_session_claim(&home, "../evil", "s").unwrap_err() else { panic!() };
         assert_eq!(error.kind, "InvalidTaskName");
         assert!(!claim_path(&home).parent().unwrap().exists());

@@ -25,10 +25,9 @@ use pm_pycompat::pyfmt::py_repr_str;
 /// 하위 명령 이름.
 pub const FINISH_COMMAND: &str = "finish";
 /// 처리기 걸기 실패의 엔진 오류 종류(R4-05 E5).
-const OS_ERROR_TYPE: &str = "OSError";
 const TARGET_COUNT_ERROR: &str =
     "완료 기록 대상은 하나다 — ticket ID 를 주거나 `--cluster <ticket-group>` 으로 묶음을 종결하라(둘 다 지정하거나 둘 다 생략할 수 없다).";
-const TASK_REQUIRED_ERROR: &str = "정상 종결은 --task <task> 가 필요하다 — 종결의 정체성(log 머리말·소유 대조)은 task 하나다. `ticket_finish.py --cluster C-<ticket-group> --task <task>` 로 다시 실행하라.";
+const TASK_REQUIRED_ERROR: &str = "정상 종결은 --task <task> 가 필요하다 — 종결의 정체성(log 머리말·소유 대조)은 task 하나다. `pm finish --cluster C-<ticket-group> --task <task>` 로 다시 실행하라.";
 /// `rounds resolve` 와 같은 묶음 ID 꼴 거절 글(PM 판단 6).
 const CLUSTER_ID_FORM: &str = "--cluster는 board 묶음 기록 id 형식이어야 합니다";
 
@@ -88,7 +87,7 @@ pub fn parse_finish(matches: &ArgMatches) -> Result<FinishArgs, clap::Error> {
 
 /// 처리기를 건 뒤 가드·task 이름·묶음 해소를 거쳐 종결한다. 종료 코드는 `settle` 한 자리가 정한다.
 pub fn run_finish(ctx: &Ctx, args: &FinishArgs) -> Result<Exit, PmError> {
-    let guard = InterruptGuard::install().map_err(|error| EngineError::new(OS_ERROR_TYPE, error.to_string()))?;
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new(pm_infra::fs::OS_ERROR_KIND, error.to_string()))?;
     let interrupted = || guard.interrupted();
     settle(ctx, finish_after_handler(ctx, args, &interrupted), &interrupted)
 }

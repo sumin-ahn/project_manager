@@ -70,11 +70,11 @@ fn engine(kind: &str, detail: impl ToString) -> PlanManifestError {
 
 /// 홈 manifest 글과 출하본 판 manifest 로 계획 manifest 를 고른다.
 pub fn plan_manifest_from(root: &Path, home_text: &str) -> Result<PlanManifest, PlanManifestError> {
-    let variants = shipped_variant_manifests().map_err(|error| engine("RuntimeError", error))?;
+    let variants = shipped_variant_manifests().map_err(|error| engine("실행 오류", error))?;
     let pairs: Vec<(&str, &str)> = variants.iter().map(|(name, text)| (*name, text.as_str())).collect();
     select_plan_manifest(home_text, &pairs).map_err(|error| match error {
         SelectError::NotVariant => PlanManifestError::NotVariant(home_manifest_path(root)),
-        SelectError::UnknownVariant(_) => engine("RuntimeError", error),
+        SelectError::UnknownVariant(_) => engine("실행 오류", error),
         SelectError::Merge(merge) => engine(MergeManifestError::TYPE_NAME, merge),
     })
 }

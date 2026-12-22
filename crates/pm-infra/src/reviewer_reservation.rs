@@ -43,7 +43,7 @@ const SESSION_BUDGET_GENERATION_WARNING: &str =
 /// 남은 must-fix 표식이 기록 폴더에서 찾는 라이브 시험 기록 이름.
 const LIVE_TEST_RECORD_NAME: &str = "live-test.json";
 /// 기록 형식 오류의 종류 이름.
-const FORMAT_ERROR_KIND: &str = "ValueError";
+const FORMAT_ERROR_KIND: &str = "값 오류";
 /// 예약 잠금 안 확인 자리의 Ctrl+C 글.
 const INTERRUPTED_BEFORE_RESERVATION: &str = "Ctrl+C 로 멈췄다: 라운드 예약 전(리뷰어 호출 0, 기록 변경 0)";
 
@@ -235,7 +235,7 @@ pub fn round_counts(entry: &JValue) -> Result<RoundCounts, EngineError> {
         Some(JValue::Arr(rows)) => rows.iter().filter(|row| row.get("verdict").is_some_and(py_truthy)).count(),
         _ => 0,
     };
-    let verdicts = i64::try_from(verdicts).map_err(|_| EngineError::new("OverflowError", "판정 예약 행 수가 너무 크다"))?;
+    let verdicts = i64::try_from(verdicts).map_err(|_| EngineError::new("범위 초과", "판정 예약 행 수가 너무 크다"))?;
     Ok(RoundCounts { total, verdicts, incomplete: (total - verdicts).max(0) })
 }
 
@@ -258,7 +258,7 @@ fn verdict_code(outcome: &ReviewOutcome) -> i128 {
 /// 값은 예약 때의 것이다.
 pub fn round_outcome(outcome: &ReviewOutcome, reservation: &Reservation, clock: &dyn Clock) -> Result<JValue, EngineError> {
     let must_fix = match must_fix_count(&outcome_input(outcome)) {
-        Some(count) => JValue::Int(i128::try_from(count).map_err(|_| EngineError::new("OverflowError", "must-fix 수가 너무 크다"))?),
+        Some(count) => JValue::Int(i128::try_from(count).map_err(|_| EngineError::new("범위 초과", "must-fix 수가 너무 크다"))?),
         None => JValue::Null,
     };
     Ok(JValue::Obj(vec![
@@ -365,7 +365,7 @@ fn to_u64(value: i64) -> u64 {
 }
 
 fn usize_limit(value: u64) -> Result<usize, EngineError> {
-    usize::try_from(value).map_err(|_| EngineError::new("OverflowError", format!("{REVIEW_ROUNDS_MAX_KEY} 값이 너무 크다: {value}")))
+    usize::try_from(value).map_err(|_| EngineError::new("범위 초과", format!("{REVIEW_ROUNDS_MAX_KEY} 값이 너무 크다: {value}")))
 }
 
 /// `_reserve_round_budget` — 라운드 상한과 세션 예산을 한 잠금 안에서 확인하고 이번 호출을 예약한다(설계 6.1절). 리뷰 집계 티켓이
@@ -394,7 +394,7 @@ pub fn reserve_round_budget(ctx: &Ctx, home: &Home, req: &BudgetRequest) -> Resu
         };
         // 읽기와 손상 판정 바로 뒤의 Ctrl+C 확인 — 아무것도 쓰지 않는다(승인 저장도, 거절 갈래도).
         if req.interrupt.is_some_and(InterruptGuard::interrupted) {
-            out.err_line(&EngineError::new("KeyboardInterrupt", INTERRUPTED_BEFORE_RESERVATION).lines().join("\n"));
+            out.err_line(&EngineError::new("중단", INTERRUPTED_BEFORE_RESERVATION).lines().join("\n"));
             return Ok(BudgetDecision::Interrupted);
         }
         let approved = req.reset_session_budget;
@@ -561,7 +561,7 @@ pub(crate) mod tests {
     /// 설계 6.2절의 일곱 손상(D4·D5) — 다시 세지 않고 엔진 오류.
     #[test]
     fn session_budget_state_rejects_every_damaged_section() {
-        let head = "[엔진 오류] ValueError: 리뷰 라운드 기록 형식 오류: rec.json wave — ";
+        let head = "[엔진 오류] 값 오류: 리뷰 라운드 기록 형식 오류: rec.json wave — ";
         for (wave, tail) in [
             (r#"{"count": 1, "records": []}"#, "예약 키 `wave` 자리의 옛 리뷰 집계 티켓 항목"),
             (r#"[1]"#, "`wave` 절 형식 오류(list)"),
@@ -645,7 +645,7 @@ pub(crate) mod tests {
             let listed = vec![row; rows].join(", ");
             let mut data = records(&format!("{{\"T-1\": {{\"count\": {count}, \"records\": [{listed}]}}}}"));
             let error = review_ticket_entry(&mut data, "T-1", &path()).unwrap_err().lines().join("\n");
-            assert_eq!(error, format!("[엔진 오류] ValueError: 리뷰 라운드 기록 형식 오류: rec.json T-1 — count={count} 이 예약 행 수 {rows} 과 다르다"));
+            assert_eq!(error, format!("[엔진 오류] 값 오류: 리뷰 라운드 기록 형식 오류: rec.json T-1 — count={count} 이 예약 행 수 {rows} 과 다르다"));
         }
         let mut fine = records(r#"{"T-1": {"count": 1, "records": [{"id": "a", "sequence": 1, "verdict": true}]}}"#);
         let entry = review_ticket_entry(&mut fine, "T-1", &path()).unwrap().clone();
@@ -845,7 +845,7 @@ pub(crate) mod tests {
         let guard = InterruptGuard::with_flag(Arc::new(AtomicBool::new(true)));
         assert_eq!(ledger.reserve(&[], true, None, Some(&guard)), BudgetDecision::Interrupted);
         assert_eq!(std::fs::read(ledger.path()).unwrap(), before);
-        assert!(ledger.fixture.stderr().contains("[엔진 오류] KeyboardInterrupt: Ctrl+C 로 멈췄다: 라운드 예약 전(리뷰어 호출 0, 기록 변경 0)"));
+        assert!(ledger.fixture.stderr().contains("[엔진 오류] 중단: Ctrl+C 로 멈췄다: 라운드 예약 전(리뷰어 호출 0, 기록 변경 0)"));
         // F-003 — 거절 갈래(미마감 예약 행 하나로 미완 상한 1)로 가는 `--reset-session-budget` 실행도 깃발이 섰으면 승인(새 세대)을 쓰지 않는다.
         let refused = Ledger::new();
         refused.seed(r#"{"T-1": {"count": 1, "sequence": 1, "records": [{"id": "open", "number": 1, "sequence": 1, "started_at": "2026-12-01T00:00:00+00:00", "target_rev": null, "deadline": null}]}, "wave": {"id": "g", "started": null, "spent": 0}}"#);
@@ -861,11 +861,11 @@ pub(crate) mod tests {
     /// 빈 항목(count 0)으로 시작한다.
     #[test]
     fn damaged_review_ticket_entry_is_a_format_error() {
-        for (raw, kind) in [(r#""garbage""#, "str"), ("null", "NoneType"), ("[]", "list")] {
+        for (raw, kind) in [(r#""garbage""#, "str"), ("null", "null"), ("[]", "list")] {
             let mut data = records(&format!(r#"{{"R-1": {raw}}}"#));
             let before = data.clone();
             let error = review_ticket_entry(&mut data, "R-1", &path()).unwrap_err();
-            assert_eq!(error.lines().join("\n"), format!("[엔진 오류] ValueError: 리뷰 라운드 기록 형식 오류: rec.json R-1 — 리뷰 집계 티켓 항목 형식 오류({kind})"));
+            assert_eq!(error.lines().join("\n"), format!("[엔진 오류] 값 오류: 리뷰 라운드 기록 형식 오류: rec.json R-1 — 리뷰 집계 티켓 항목 형식 오류({kind})"));
             assert_eq!(data, before, "{raw}");
         }
         // 항목 안쪽 손상(R4-03 `review_ticket_entry_corruption` 의 꼴) — `rounds` 가 글·객체·수, 행이 글·수, `resolution` 이 글.
@@ -880,7 +880,7 @@ pub(crate) mod tests {
             let mut data = records(&format!(r#"{{"R-1": {inner}}}"#));
             let before = data.clone();
             let error = review_ticket_entry(&mut data, "R-1", &path()).unwrap_err();
-            assert_eq!(error.lines().join("\n"), format!("[엔진 오류] ValueError: 리뷰 라운드 기록 형식 오류: rec.json R-1 — {note}"), "{inner}");
+            assert_eq!(error.lines().join("\n"), format!("[엔진 오류] 값 오류: 리뷰 라운드 기록 형식 오류: rec.json R-1 — {note}"), "{inner}");
             assert_eq!(data, before, "{inner}");
         }
         // 정상 꼴: 키 없음은 빈 항목(count 0), `rounds`·`resolution` 이 null 이면 없음과 같다(R4-03 판정과 릴리즈 경로가 같게 본다).

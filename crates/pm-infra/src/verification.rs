@@ -61,7 +61,7 @@ pub fn effective_for(lease: &Lease, repo_text: Option<&str>) -> Result<Resolved,
 
 /// 원격 주소의 정체(Python `_git_remote_identity` 의 `ValueError` 는 엔진 오류).
 fn identity(value: &str) -> Result<pm_core::slot_git_rules::RemoteIdentity, EngineError> {
-    git_remote_identity(value).map_err(|detail| EngineError::new("ValueError", detail))
+    git_remote_identity(value).map_err(|detail| EngineError::new("값 오류", detail))
 }
 
 /// `home_rows(home)` — 이 PM 홈과 같은 저장소(git 좌표)를 가리키는 `areas.md` 행 이름(bare 가 있으면 bare 이름으로 좁힌다). 홈이
@@ -169,7 +169,7 @@ mod tests {
         let ctx = home.ctx(&git);
         let missing = resolve(&ctx, "R", Some("work/R_9")).unwrap_err();
         let refusal = missing.refusal().unwrap();
-        assert_eq!((refusal.type_name(), refusal.to_string().as_str()), ("KeyError", "'work/R_9'"));
+        assert_eq!((refusal.type_name(), refusal.to_string().as_str()), ("키 없음", "'work/R_9'"));
         let SlotRefusal::VerifyNotation(slot_error) = resolve(&ctx, "R", Some("work/R_1")).unwrap_err().refusal().unwrap().clone_notation() else { unreachable!() };
         assert_eq!(slot_error.target.as_deref(), Some("work/R_1"));
         let SlotRefusal::VerifyNotation(repo_error) = resolve(&ctx, "R", None).unwrap_err().refusal().unwrap().clone_notation() else { unreachable!() };

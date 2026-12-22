@@ -10,7 +10,7 @@
 
 use crate::console;
 use crate::env::Env;
-use crate::fs::{io_type_name, os_error_text};
+use crate::fs::{os_error_text, OS_ERROR_KIND};
 use crate::git::{ChildStream, ChildStreams};
 use pm_core::exit::EngineError;
 use std::cell::RefCell;
@@ -119,7 +119,7 @@ impl Stream {
         }
         if let Some(probe) = probe {
             let gone = probe().map_err(|error| {
-                EngineError::new(io_type_name(&error), format!("{}의 읽는 쪽을 살피지 못했다: {}", self.name, os_error_text(&error)))
+                EngineError::new(OS_ERROR_KIND, format!("{}의 읽는 쪽을 살피지 못했다: {}", self.name, os_error_text(&error)))
             })?;
             if gone {
                 self.pending.clear();

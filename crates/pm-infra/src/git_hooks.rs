@@ -98,7 +98,7 @@ fn bare_argv(bare: &Path, args: &[&str]) -> Vec<String> {
 pub fn install_protected_hooks(ctx: &Ctx, repo: &str) -> Result<(), PmError> {
     let bare = bare_repo_path(&ctx.home, repo);
     if !is_dir(&bare).map_err(fs_error)? {
-        return Err(EngineError::new("FileNotFoundError", format!("보호 훅을 이을 bare 저장소가 없다: {}", display(&bare))).into());
+        return Err(EngineError::new("OS 오류", format!("보호 훅을 이을 bare 저장소가 없다: {}", display(&bare))).into());
     }
     let artifacts = protected_hook_artifacts(&ctx.home, repo, &installed_pm(ctx.env)?)?;
     let dir = protected_hook_dir(&ctx.home, repo);
@@ -544,7 +544,7 @@ mod tests {
         // bare 자리가 저장소가 아닌 폴더 — 감싼 홈 저장소로 올라가지 않는다.
         std::fs::create_dir_all(kit.home.root.join(".repos").join("plain.git")).unwrap();
         let error = kit.with(|ctx| install_protected_hooks(ctx, "plain")).unwrap_err();
-        assert!(matches!(error, PmError::Engine(ref e) if e.kind == "CalledProcessError"), "{error:?}");
+        assert!(matches!(error, PmError::Engine(ref e) if e.kind == "명령 실패"), "{error:?}");
         assert_eq!(std::fs::read_to_string(kit.home.root.join(".git").join("config")).unwrap(), before_home);
     }
 
@@ -555,7 +555,7 @@ mod tests {
         let kit = Kit::new();
         let git = ScriptedGit::new();
         let error = kit.with_git(&git, |ctx| install_protected_hooks_reporting(ctx, "zeta", "설치")).unwrap_err();
-        assert!(matches!(error, PmError::Engine(ref e) if e.kind == "FileNotFoundError" && e.detail.contains(".repos")), "{error:?}");
+        assert!(matches!(error, PmError::Engine(ref e) if e.kind == "OS 오류" && e.detail.contains(".repos")), "{error:?}");
         assert!(!repo_hooks_dir(&kit.home).exists());
         assert!(git.calls.borrow().is_empty());
         assert_eq!(kit.stdout.text(), "");
@@ -577,7 +577,7 @@ mod tests {
         });
         let error = kit.with_git(&git, |ctx| install_protected_hooks(ctx, "code")).unwrap_err();
         let PmError::Engine(error) = error else { panic!("엔진 오류") };
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
         assert_eq!(error.causes, ["error: could not lock config file"]);
         assert!(kit.hook("pre-push").exists(), "파일은 연결 앞에 쓴다");
         assert_eq!(kit.hooks_path(), None);
@@ -647,7 +647,7 @@ mod tests {
         let real = RealGit::new(&kit.env).unwrap();
         let git = Intercept::new(&real).on(&["--git-dir"], |_, _, _| ok(128, "", "fatal: bad config line 1"));
         let Err(PmError::Engine(error)) = kit.with_git(&git, |ctx| protected_hook_state(ctx, "code")) else { panic!("엔진 오류가 아니다") };
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
     }
 
     /// 옮김 `test_reinstall_protected_hooks_missing_exec_bit_is_drift`(2 펼침의 Unix 몫), 새 시험(D6): CRLF 훅, 실행 비트만 빠진 훅,
@@ -686,7 +686,7 @@ mod tests {
         std::fs::create_dir(kit.hook("pre-push")).unwrap();
         let Err(PmError::Engine(error)) = kit.with(|ctx| protected_hook_state(ctx, "code")) else { panic!("엔진 오류가 아니다") };
         // 폴더를 파일로 열면 Linux 는 `IsADirectoryError`, Windows 는 접근 거부(`PermissionError`)다.
-        assert_eq!(error.kind, if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" });
+        assert_eq!(error.kind, if cfg!(windows) { "OS 오류" } else { "OS 오류" });
     }
 
     // ── 갱신의 다시 설치 ──
@@ -704,7 +704,7 @@ mod tests {
         assert_eq!(
             kit.stdout.text(),
             "→ 보호 브랜치 훅 (재)설치 예정: code (설치된 훅이 현 엔진과 불일치·적용 안 함)\n\
-             → 보호 훅 대상 아님(bare `.repos/<repo>.git` 부재): zeta — 미러를 만들면(`pm-config repo add <repo>`) 훅이 걸린다.\n"
+             → 보호 훅 대상 아님(bare `.repos/<repo>.git` 부재): zeta — 미러를 만들면(`pm config repo add <repo>`) 훅이 걸린다.\n"
         );
         let wrote = kit.with(|ctx| reinstall_protected_hooks(ctx, true)).unwrap();
         assert_eq!(wrote.drifted, ["code"]);
@@ -813,7 +813,7 @@ mod tests {
             kit.stderr.text(),
             format!(
                 "pre-push 훅: 설치 생략 — 이미 있는 pre-push 가 PM 훅이 아니라 그대로 둡니다({}). 이 상태로는 push 때 PM 의 회귀·lint 검사가 \
-                 돌지 않습니다. 검사를 쓰려면 그 파일을 다른 곳으로 옮긴 뒤 pm-config init 을 다시 실행하십시오.\n",
+                 돌지 않습니다. 검사를 쓰려면 그 파일을 다른 곳으로 옮긴 뒤 pm config init 을 다시 실행하십시오.\n",
                 display(&hook)
             )
         );
@@ -921,7 +921,7 @@ mod tests {
         kit.own_git();
         let git = ScriptedGit::new().answer(&["rev-parse", "--git-path", "hooks"], || ok(128, "", "fatal: bad config line 3"));
         let error = kit.with_git(&git, home_hook_place).unwrap_err();
-        assert_eq!(error.kind, "CalledProcessError");
+        assert_eq!(error.kind, "명령 실패");
         assert!(kit.with_git(&git, install_home_hook).is_err());
     }
 

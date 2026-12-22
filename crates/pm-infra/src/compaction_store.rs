@@ -355,7 +355,7 @@ mod tests {
         let h = home(&d);
         block_marker_dir(&h);
         let error = claim_ctx_marker(&h, "s-1", &CtxMarker::Level(LevelMarker::Warn)).unwrap_err();
-        assert_eq!(error.kind, "FileExistsError", "{error:?}");
+        assert_eq!(error.kind, "OS 오류", "{error:?}");
     }
 
     /// 사이클 다시 열기 — 구간 셋만 지우고 경계 표식은 두며 없는 표식은 넘긴다.

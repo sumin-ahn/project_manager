@@ -1,4 +1,4 @@
-//! `pm domain list|affected|capture|capture-draft|coverage|lint` (Python `cli/domain_cmd.py`).
+//! `pm domain list|affected|capture|capture-draft|lint` (Python `cli/domain_cmd.py`).
 //!
 //! 명령마다 `DocCtx` 하나를 만든다(Python `_repository_query_batch` 의 한 조회 묶음). Python 판과 다른 곳(R5-02 설계 10장):
 //! `--ticket`·`--tickets` 의 touch 좌표가 틀리면 안내 뒤 빼기가 아니라 엔진 오류(다른 동작 16), capture-draft 의 `--slug` 는 ADR
@@ -10,18 +10,16 @@
 use crate::cli::{flag, value, PmCommand};
 use clap::{ArgAction, ArgGroup, ArgMatches, Command};
 use pm_core::adr_rules::validate_slug;
-use pm_core::doc_coverage_rules::claim_intent_count;
 use pm_core::doc_drafts::DEFAULT_DRAFT_TYPE;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_infra::clock::today_local;
 use pm_infra::ctx::Ctx;
 use pm_infra::doc_affected::{directory_touch_location, files_for_directory_touch_in, pages_for_touches, touch_checkout, uncovered_path_groups};
-use pm_infra::doc_coverage::{coverage_readme_text, coverage_report, CoverageStatus, DOMAIN_COVERAGE_EXEMPTIONS};
 use pm_infra::doc_lint::{lint_pages, OVERSIZED_LINES};
 use pm_infra::doc_page_store::{load_error, load_pages, write_draft_page, DraftInput, Page};
 use pm_infra::doc_staleness::page_stale;
 use pm_infra::freshness_lint::{freshness_owner_repo, DocCtx};
-use pm_infra::paths::{display, domain_dir, engine_manifest};
+use pm_infra::paths::{display, domain_dir};
 use pm_infra::repo_coordinates::{normalize_repo_path, RepoCoordError, RepoPath};
 use pm_infra::ticket_store::{find_ticket, load_ticket, FindTicketError};
 use pm_pycompat::pyfmt::{py_repr_str, py_str, py_strip};
@@ -68,7 +66,6 @@ pub enum DomainCommand {
     Affected(AffectedTarget),
     Capture { target: CaptureTarget, all_gaps: bool },
     CaptureDraft(CaptureDraftArgs),
-    Coverage,
     Lint,
 }
 
@@ -106,8 +103,7 @@ pub fn domain_command() -> Command {
         .subcommand(affected)
         .subcommand(capture)
         .subcommand(draft)
-        .subcommand(Command::new("coverage").about("engine.manifest 출하 도구의 domain covers·면제·gap 기계 집계 (read-only·exit 0)"))
-        .subcommand(Command::new("lint").about("domain lint — freshness+coverage finding (advisory·exit 0)"))
+        .subcommand(Command::new("lint").about("domain lint — freshness finding (advisory·exit 0)"))
 }
 
 fn text(matches: &ArgMatches, id: &str) -> Option<String> {
@@ -136,7 +132,6 @@ pub fn parse_domain(matches: &ArgMatches) -> PmCommand {
             slug: text(m, "slug"),
             source: text(m, "source"),
         }),
-        "coverage" => DomainCommand::Coverage,
         "lint" => DomainCommand::Lint,
         other => unreachable!("정의하지 않은 domain 하위 명령: {other}"),
     })
@@ -149,7 +144,6 @@ pub fn run_domain(ctx: &Ctx, command: &DomainCommand) -> Result<Exit, PmError> {
         DomainCommand::Affected(target) => cmd_affected(&doc, target),
         DomainCommand::Capture { target, all_gaps } => cmd_capture(&doc, target, *all_gaps),
         DomainCommand::CaptureDraft(args) => cmd_capture_draft(ctx, args),
-        DomainCommand::Coverage => cmd_coverage(&doc),
         DomainCommand::Lint => cmd_lint(&doc),
     }
 }
@@ -203,7 +197,7 @@ fn cmd_list(doc: &DocCtx) -> Result<Exit, PmError> {
 fn touches_from_ticket(doc: &DocCtx, ticket: &str) -> Result<Vec<String>, EngineError> {
     let path = match find_ticket(doc.home, ticket, doc.out) {
         Ok((_, path)) => path,
-        Err(FindTicketError::NotFound(message)) => return Err(EngineError::new("FileNotFoundError", message)),
+        Err(FindTicketError::NotFound(message)) => return Err(EngineError::new("OS 오류", message)),
         Err(FindTicketError::Engine(error)) => return Err(error),
     };
     let (fm, _) = load_ticket(&path).map_err(load_error)?;
@@ -390,54 +384,12 @@ fn cmd_capture_draft(ctx: &Ctx, args: &CaptureDraftArgs) -> Result<Exit, PmError
     Ok(Exit::Success)
 }
 
-fn cmd_coverage(doc: &DocCtx) -> Result<Exit, PmError> {
-    let domain = domain_dir(doc.home);
-    let pages = pages_of(doc)?;
-    let exemptions: Vec<(String, Option<String>)> =
-        DOMAIN_COVERAGE_EXEMPTIONS.iter().map(|(path, reason)| (path.to_string(), Some(reason.to_string()))).collect();
-    let report = coverage_report(doc, &pages, &domain, &engine_manifest(doc.home), &exemptions)?;
-    if matches!(report.status, CoverageStatus::Skipped | CoverageStatus::Error) {
-        doc.out.line(&format!("domain coverage: {} — {}", report.status.name(), report.reason.as_deref().unwrap_or("None")));
-        return Ok(Exit::Success);
-    }
-    let out = doc.out;
-    out.line("domain coverage (denominator: engine.manifest shipped Python tools)");
-    if !coverage_readme_text(&domain)?.is_some_and(|body| claim_intent_count(&body) > 0) {
-        out.line("  claim: none (이 트리는 coverage 미주장; 아래 집계는 진단 전용)");
-    }
-    out.line(&format!("  tools: {}", report.tools.len()));
-    out.line(&format!("  covered: {}", report.covered.len()));
-    out.line(&format!("  exempt: {}", report.exemptions.len()));
-    out.line(&format!("  gaps: {}", report.gaps.len()));
-    out.line(&format!("  status: {}", report.status.name()));
-    if !report.exemptions.is_empty() {
-        out.line("  exemptions:");
-        for (path, reason) in &report.exemptions {
-            out.line(&format!("    {path} — {reason}"));
-        }
-    }
-    if !report.gaps.is_empty() {
-        out.line("  coverage gaps:");
-        for path in &report.gaps {
-            out.line(&format!("    {path}"));
-        }
-    }
-    if !report.exemption_errors.is_empty() {
-        out.line("  invalid exemptions:");
-        for detail in &report.exemption_errors {
-            out.line(&format!("    {detail}"));
-        }
-    }
-    Ok(Exit::Success)
-}
-
 fn cmd_lint(doc: &DocCtx) -> Result<Exit, PmError> {
-    let domain = domain_dir(doc.home);
     let pages = pages_of(doc)?;
     let owner_repo = |page: &Page| -> Result<Option<PathBuf>, EngineError> { Ok(freshness_owner_repo(doc, &page.repo)?.ok()) };
-    let findings = lint_pages(doc, &pages, &owner_repo, OVERSIZED_LINES, None, &domain, &engine_manifest(doc.home))?;
+    let findings = lint_pages(doc, &pages, &owner_repo, OVERSIZED_LINES)?;
     if findings.is_empty() {
-        doc.out.line("✓ domain freshness 양호 (coverage 포함·미주장 시 검사 제외)");
+        doc.out.line("✓ domain freshness 양호");
         return Ok(Exit::Success);
     }
     for (kind, page, detail) in &findings {

@@ -39,12 +39,12 @@ pub(crate) enum PinHome {
 fn wrong_repo_text(command: &PmCommand) -> Option<(String, &'static str, &'static str)> {
     match command {
         PmCommand::Board(board) if MUTATION_SUBCOMMANDS.contains(&board.name()) => Some((
-            format!("[중단] `board.py {}` 을(를)", board.name()),
+            format!("[중단] `pm board {}` 을(를)", board.name()),
             "board 상태는 PM 홈이 소유합니다",
             "이 worktree 에 stray 티켓/log 를 잘못 만듭니다",
         )),
         PmCommand::Finish(_) => {
-            Some(("[중단] `ticket_finish` 를".to_string(), "완료 기록(log·board·git)는 PM 홈이 소유합니다", "이 worktree 에 stray log/티켓을 잘못 만듭니다"))
+            Some(("[중단] `pm finish` 를".to_string(), "완료 기록(log·board·git)는 PM 홈이 소유합니다", "이 worktree 에 stray log/티켓을 잘못 만듭니다"))
         }
         PmCommand::Bootstrap(_) => {
             Some(("[중단·0단계] 부트스트랩을".to_string(), "세션 상태는 PM 홈이 소유합니다", "이 worktree 를 세션 진실로 잘못 dump 합니다"))

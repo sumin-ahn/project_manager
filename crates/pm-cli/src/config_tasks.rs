@@ -31,7 +31,7 @@ pub(crate) const TASK_PREFIX_NONE_LITERAL: &str = "none";
 /// 새 task 진입 스킬.
 const BOOTSTRAP_SKILL: &str = "pm-bootstrap";
 /// 접두 승인 확인의 표면 이름.
-const TASK_PREFIX_SURFACE: &str = "pm-config task prefix";
+const TASK_PREFIX_SURFACE: &str = "pm config task prefix";
 
 fn bootstrap(ctx: &Ctx) -> String {
     runtime_skill_entry(ctx.env, BOOTSTRAP_SKILL)
@@ -58,7 +58,7 @@ pub(crate) fn task_new(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
         }
         Err(SlotOpError::Refused(SlotRefusal::TaskArchived(archived))) => {
             refuse(ctx, &archived.to_string());
-            ctx.out.err_line(&format!("  → `pm-config task reopen {name}` (복수 후보면 `--archive <basename>` 추가) 로 같은 정체성을 복원하라."));
+            ctx.out.err_line(&format!("  → `pm config task reopen {name}` (복수 후보면 `--archive <basename>` 추가) 로 같은 정체성을 복원하라."));
             return Ok(Exit::Rejected);
         }
         Err(error) => return Err(unhandled(error)),
@@ -72,7 +72,7 @@ pub(crate) fn task_new(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
     }
     ctx.out.line(&format!("✓ task 생성: {quoted} (닫힘 · 슬롯 0) — 정체성만 만들었다(세션 묶기 없음)."));
     ctx.out.line(&format!("  다음 진입: `{entry} --task {name}` (이 정체성을 재개로 이어받는다)."));
-    ctx.out.line(&format!("  슬롯 대여: `pm-config alloc <repo> --task {name}` · prefix 지정: `pm-config task prefix {name} <p>`."));
+    ctx.out.line(&format!("  슬롯 대여: `pm config alloc <repo> --task {name}` · prefix 지정: `pm config task prefix {name} <p>`."));
     Ok(Exit::Success)
 }
 
@@ -217,7 +217,7 @@ fn todo_missing_task(ctx: &Ctx, name: &str) -> Exit {
     refuse(
         ctx,
         &format!(
-            "task {} 이(가) 슬롯 대여 기록에 없다 — todo 는 기존 task 레코드에 달린다. 먼저 `pm-config task new {name}`(정체성만) 또는 `{} --task {name}`(생성+진입) 로 task 를 만들어라.",
+            "task {} 이(가) 슬롯 대여 기록에 없다 — todo 는 기존 task 레코드에 달린다. 먼저 `pm config task new {name}`(정체성만) 또는 `{} --task {name}`(생성+진입) 로 task 를 만들어라.",
             py_repr_str(name),
             bootstrap(ctx)
         ),
@@ -256,7 +256,7 @@ pub(crate) fn todo_list(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
     let Some(Task { name, .. }) = find_task(&ctx.home, name)? else { return Ok(todo_missing_task(ctx, name)) };
     let todos = read_task_todos(&ctx.home, &name)?;
     if todos.is_empty() {
-        ctx.out.line(&format!("task {name} 열린 todo 없음 — `pm-config task todo add {name} <내용>`"));
+        ctx.out.line(&format!("task {name} 열린 todo 없음 — `pm config task todo add {name} <내용>`"));
         return Ok(Exit::Success);
     }
     print_open_todos(ctx, &name, &todos);
@@ -332,17 +332,17 @@ pub(crate) fn task_prefix(ctx: &Ctx, name: &str, value: &str, user_ack: Option<&
         return Ok(refuse(
             ctx,
             &format!(
-                "task {quoted} 이(가) 아직 없다 — prefix 설정은 기존 task 레코드를 갱신할 뿐 정체성을 생성하지 않는다. 먼저 `pm-config task new {name}`(정체성만) 또는 `{} --task {name}`(생성+진입) 로 task 를 만든 뒤 다시 설정하라.",
+                "task {quoted} 이(가) 아직 없다 — prefix 설정은 기존 task 레코드를 갱신할 뿐 정체성을 생성하지 않는다. 먼저 `pm config task new {name}`(정체성만) 또는 `{} --task {name}`(생성+진입) 로 task 를 만든 뒤 다시 설정하라.",
                 bootstrap(ctx)
             ),
         ));
     };
     match prefix {
         None => ctx.out.line(&format!(
-            "✓ task {quoted} prefix 해제 — 이후 `board.py new --task {name}` 은 무prefix(T-NNNN)로 발행 (명시 `--prefix` 는 여전히 1회 오버라이드)."
+            "✓ task {quoted} prefix 해제 — 이후 `pm board new --task {name}` 은 무prefix(T-NNNN)로 발행 (명시 `--prefix` 는 여전히 1회 오버라이드)."
         )),
         Some(prefix) => ctx.out.line(&format!(
-            "✓ task {quoted} prefix = {} — 이후 `board.py new --task {name}` 이 이 prefix 를 자동으로 단다(명시 `--prefix` 가 이김 3단 해소). 분류 라벨이지 경계 아님(claim 강제 없음).",
+            "✓ task {quoted} prefix = {} — 이후 `pm board new --task {name}` 이 이 prefix 를 자동으로 단다(명시 `--prefix` 가 이김 3단 해소). 분류 라벨이지 경계 아님(claim 강제 없음).",
             py_repr_str(&prefix)
         )),
     }
@@ -405,7 +405,7 @@ mod tests {
         assert_eq!(
             out,
             "✓ task 생성: 'job' (닫힘 · 슬롯 0) — 정체성만 만들었다(세션 묶기 없음).\n  다음 진입: `/pm-bootstrap --task job` (이 정체성을 재개로 \
-             이어받는다).\n  슬롯 대여: `pm-config alloc <repo> --task job` · prefix 지정: `pm-config task prefix job <p>`.\n"
+             이어받는다).\n  슬롯 대여: `pm config alloc <repo> --task job` · prefix 지정: `pm config task prefix job <p>`.\n"
         );
         assert_eq!(
             pm_pycompat::pyjson::dumps(&tasks_json(&home), pm_pycompat::pyjson::JsonLayout::OneLine),
@@ -441,7 +441,7 @@ mod tests {
         let (code, _, err) = run(&home, |ctx| task_new(ctx, "job"));
         assert_eq!(code, "1");
         assert!(err.contains("종료 archive로 보관됨"), "{err}");
-        assert!(err.ends_with("  → `pm-config task reopen job` (복수 후보면 `--archive <basename>` 추가) 로 같은 정체성을 복원하라.\n"), "{err}");
+        assert!(err.ends_with("  → `pm config task reopen job` (복수 후보면 `--archive <basename>` 추가) 로 같은 정체성을 복원하라.\n"), "{err}");
         assert!(!exists(&home, LEASES) && !exists(&home, ".project_manager/.local/tasks/job"));
         assert_eq!(home.read(".project_manager/.local/tasks/_ended/job-20260901/pm_state.md"), "old-state");
     }
@@ -467,7 +467,7 @@ mod tests {
         let home = TestHome::new();
         std::fs::write(home.path(AREAS), b"| repo |\n|---|\n| \xff |\n").unwrap();
         let (code, out, _) = run(&home, |ctx| task_new(ctx, "job"));
-        assert!(code.starts_with("[엔진 오류] UnicodeDecodeError: "), "{code}");
+        assert!(code.starts_with("[엔진 오류] UTF-8 오류: "), "{code}");
         assert_eq!(out, "");
         assert!(!exists(&home, LEASES));
     }
@@ -480,7 +480,7 @@ mod tests {
         let (code, _, err) = run(&home, |ctx| todo_add(ctx, "../x", "일"));
         assert_eq!(code, "1");
         assert!(err.starts_with("[중단] 부적합 task 명 '../x' — "), "{err}");
-        let missing = "[중단] task 'ghost' 이(가) 슬롯 대여 기록에 없다 — todo 는 기존 task 레코드에 달린다. 먼저 `pm-config task new ghost`(정체성만) \
+        let missing = "[중단] task 'ghost' 이(가) 슬롯 대여 기록에 없다 — todo 는 기존 task 레코드에 달린다. 먼저 `pm config task new ghost`(정체성만) \
                        또는 `/pm-bootstrap --task ghost`(생성+진입) 로 task 를 만들어라.\n";
         for result in [run(&home, |ctx| todo_add(ctx, "ghost", "일")), run(&home, |ctx| todo_done(ctx, "ghost", 1)), run(&home, |ctx| todo_list(ctx, "ghost"))] {
             assert_eq!(result, ("1".into(), String::new(), missing.into()));
@@ -493,7 +493,7 @@ mod tests {
     fn todo_round_trip() {
         let home = TestHome::new();
         home.task("t1");
-        assert_eq!(run(&home, |ctx| todo_list(ctx, "t1")).1, "task t1 열린 todo 없음 — `pm-config task todo add t1 <내용>`\n");
+        assert_eq!(run(&home, |ctx| todo_list(ctx, "t1")).1, "task t1 열린 todo 없음 — `pm config task todo add t1 <내용>`\n");
         run(&home, |ctx| todo_add(ctx, "t1", "할 일 하나"));
         let (code, out, _) = run(&home, |ctx| todo_add(ctx, "t1", "둘째 일"));
         assert_eq!(code, "0");
@@ -679,7 +679,7 @@ mod tests {
         let (code, out, _) = run(&home, |ctx| task_prefix(ctx, "job", "pay", Some("pay")));
         assert_eq!(code, "0");
         assert!(out.ends_with(
-            "✓ task 'job' prefix = 'pay' — 이후 `board.py new --task job` 이 이 prefix 를 자동으로 단다(명시 `--prefix` 가 이김 3단 해소). 분류 라벨이지 \
+            "✓ task 'job' prefix = 'pay' — 이후 `pm board new --task job` 이 이 prefix 를 자동으로 단다(명시 `--prefix` 가 이김 3단 해소). 분류 라벨이지 \
              경계 아님(claim 강제 없음).\n"
         ), "{out}");
         assert_eq!(pm_infra::pool_store::find_task(&home.home, "job").unwrap().unwrap().prefix.as_deref(), Some("pay"));
@@ -687,7 +687,7 @@ mod tests {
             run(&home, |ctx| task_prefix(ctx, "job", "pay", None));
             let (code, out, _) = run(&home, |ctx| task_prefix(ctx, "job", literal, None));
             assert_eq!(code, "0", "{literal}");
-            assert_eq!(out, "✓ task 'job' prefix 해제 — 이후 `board.py new --task job` 은 무prefix(T-NNNN)로 발행 (명시 `--prefix` 는 여전히 1회 오버라이드).\n");
+            assert_eq!(out, "✓ task 'job' prefix 해제 — 이후 `pm board new --task job` 은 무prefix(T-NNNN)로 발행 (명시 `--prefix` 는 여전히 1회 오버라이드).\n");
             assert_eq!(pm_infra::pool_store::find_task(&home.home, "job").unwrap().unwrap().prefix, None, "{literal}");
         }
     }
@@ -712,16 +712,16 @@ mod tests {
         let (code, _, err) = run(&home, |ctx| task_prefix(ctx, "ghost", "pay", Some("pay")));
         assert_eq!(code, "1");
         assert!(err.ends_with(
-            "[중단] task 'ghost' 이(가) 아직 없다 — prefix 설정은 기존 task 레코드를 갱신할 뿐 정체성을 생성하지 않는다. 먼저 `pm-config task new \
+            "[중단] task 'ghost' 이(가) 아직 없다 — prefix 설정은 기존 task 레코드를 갱신할 뿐 정체성을 생성하지 않는다. 먼저 `pm config task new \
              ghost`(정체성만) 또는 `/pm-bootstrap --task ghost`(생성+진입) 로 task 를 만든 뒤 다시 설정하라.\n"
         ), "{err}");
         assert!(!err.contains("()"));
         let (code, _, _) = run(&home, |ctx| task_prefix(ctx, "job", "fresh", None));
-        assert!(code.starts_with("거절: [중단] pm-config task prefix: 새 prefix 'fresh' 신설에는 사용자 명시 승인이 필요하다.\n  1순위: 사용자에게"), "{code}");
+        assert!(code.starts_with("거절: [중단] pm config task prefix: 새 prefix 'fresh' 신설에는 사용자 명시 승인이 필요하다.\n  1순위: 사용자에게"), "{code}");
         assert_eq!(home.read(LEASES), before);
         std::fs::write(home.path(AREAS), b"| repo |\n|---|\n| \xff |\n").unwrap();
         let (code, _, _) = run(&home, |ctx| task_prefix(ctx, "job", "none", None));
-        assert!(code.starts_with("[엔진 오류] UnicodeDecodeError: "), "{code}");
+        assert!(code.starts_with("[엔진 오류] UTF-8 오류: "), "{code}");
         assert_eq!(home.read(LEASES), before);
     }
 

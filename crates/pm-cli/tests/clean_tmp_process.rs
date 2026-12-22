@@ -164,7 +164,7 @@ fn control_characters_in_paths_are_folded() {
         let run = clean_tmp(&tmp, &home, &tmp.0, &[&arg]);
         assert_eq!((run.code, run.out.as_str()), (1, ""), "{run:?}");
         assert_eq!(run.err.lines().count(), 1, "{run:?}");
-        assert!(run.err.starts_with("[엔진 오류] RuntimeError: Symlink loop from ") && run.err.contains("loop\\nX"), "{run:?}");
+        assert!(run.err.starts_with("[엔진 오류] 실행 오류: Symlink loop from ") && run.err.contains("loop\\nX"), "{run:?}");
         assert!(!has_raw_control(&run.err), "{run:?}");
     }
 }

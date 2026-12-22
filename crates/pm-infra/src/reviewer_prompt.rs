@@ -260,11 +260,11 @@ mod tests {
         let path = fixture.root().join(".project_manager").join(REVIEW_CONTEXT_FILE);
         std::fs::write(&path, b"\xff\xfe").unwrap();
         let error = load_review_context(&fixture.home).unwrap_err();
-        assert_eq!(error.kind, "UnicodeDecodeError");
+        assert_eq!(error.kind, "UTF-8 오류");
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir_all(&path).unwrap();
         // 폴더를 파일로 열면 Unix 는 EISDIR, Windows 는 접근 거부(Python 도 `PermissionError`)다.
-        let directory_kind = if cfg!(windows) { "PermissionError" } else { "IsADirectoryError" };
+        let directory_kind = if cfg!(windows) { "OS 오류" } else { "OS 오류" };
         assert_eq!(load_review_context(&fixture.home).unwrap_err().kind, directory_kind);
     }
 

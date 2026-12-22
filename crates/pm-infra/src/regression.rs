@@ -284,7 +284,7 @@ fn workspace_parts(workspace: &Workspace) -> (&str, Option<&str>) {
     (workspace.slot.as_str(), workspace.session.as_deref())
 }
 
-/// `_regression_slot_state(home, workspace, command)` — 작업공간 기록의 상태와 기록 rc. 기록 자리가 무효면 `red`·`broken-sidecar`,
+/// `_regression_slot_state(home, workspace, command)` — 작업공간 기록의 상태와 기록 rc. 기록 자리가 무효면 `red`·`broken`,
 /// 기록이 없으면 missing, HEAD 를 읽지 못하거나 다른 트리·HEAD·명령·작업공간이면 stale. 명령은 실행하지 않는다.
 pub fn regression_slot_state(ctx: &Ctx, workspace: &Workspace, command: &str) -> Result<(SlotState, Option<JValue>), EngineError> {
     let (slot, session) = workspace_parts(workspace);
@@ -292,7 +292,7 @@ pub fn regression_slot_state(ctx: &Ctx, workspace: &Workspace, command: &str) ->
     slot_worktree_at(&tree).map_err(slot_check_error)?;
     let (base, mode) = resolve_regression_flag(&ctx.home, ctx.git, &tree)?;
     if mode == LiveTestMode::Broken {
-        return Ok((SlotState::Red, Some(JValue::Str("broken-sidecar".into()))));
+        return Ok((SlotState::Red, Some(JValue::Str(LiveTestMode::Broken.as_str().into()))));
     }
     let flag = regression_flag_for(&ctx.home, session, base.parent(), Some(slot));
     let Some(data) = read_core_record(&flag, true)? else { return Ok((SlotState::Missing, None)) };
@@ -308,7 +308,7 @@ pub fn regression_slot_state(ctx: &Ctx, workspace: &Workspace, command: &str) ->
 pub fn slot_check_error(error: SlotOpError) -> EngineError {
     match error {
         SlotOpError::Pm(PmError::Engine(error)) => error,
-        SlotOpError::Pm(PmError::Reject(text)) => EngineError::new("RuntimeError", text),
+        SlotOpError::Pm(PmError::Reject(text)) => EngineError::new("실행 오류", text),
         SlotOpError::Refused(refusal) => EngineError::new(refusal.type_name(), refusal.to_string()),
     }
 }
@@ -462,7 +462,7 @@ mod tests {
         write(&flag, "[1, 2]");
         assert!(read_core_record(&flag, false).unwrap_err().detail.ends_with("최상위가 list 다"));
         std::fs::write(&flag, b"{\"head\": \"\xff\"}").unwrap();
-        assert_eq!(read_core_record(&flag, false).unwrap_err().kind, "UnicodeDecodeError");
+        assert_eq!(read_core_record(&flag, false).unwrap_err().kind, "UTF-8 오류");
     }
 
     /// D3 — 키 모음이 다른 옛 기록(`scope`·`collected`, core 의 `platforms`, 작업공간 기록의 `session` 빠짐)은 엔진 오류.

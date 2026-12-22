@@ -10,7 +10,7 @@ use crate::out::Out;
 use crate::paths::display;
 use crate::render::{render_adapter, RenderCtx};
 use crate::shipped::{template_dirs, template_files, ShippedError};
-use pm_core::adapter_judgment::{ADAPTER_CONFIG_ACCEPT_HINT, ADAPTER_CONFIG_WINDOWS_HINT};
+use pm_core::adapter_judgment::ADAPTER_CONFIG_ACCEPT_HINT;
 use pm_core::adapter_specs::{adapter_config_mode, ADAPTER_CONFIG_MANAGED, ADAPTER_CONFIG_REPORT};
 use pm_core::exit::EngineError;
 use pm_core::fill_rules::{generated_template_sibling, path_order};
@@ -35,7 +35,7 @@ fn render_engine_error(error: RenderError) -> EngineError {
 fn shipped_engine_error(error: ShippedError) -> EngineError {
     match error {
         ShippedError::Render(error) => render_engine_error(error),
-        ShippedError::Merge(error) => EngineError::new("ValueError", error.to_string()),
+        ShippedError::Merge(error) => EngineError::new("값 오류", error.to_string()),
         other => EngineError::new("ShippedError", other.to_string()),
     }
 }
@@ -275,7 +275,7 @@ pub fn kept_notice_line(lacking: &BTreeMap<String, &'static str>) -> Option<Stri
     );
     if lacking.keys().any(|rel| adapter_config_mode(rel).is_some_and(|mode| mode == ADAPTER_CONFIG_MANAGED || mode == ADAPTER_CONFIG_REPORT)) {
         line.push_str(&format!(
-            "(하네스 설정 파일은 `{ADAPTER_CONFIG_ACCEPT_HINT} <경로>` 로 통째로 출하본으로 바꿀 수 있고 원래 파일은 백업된다. {ADAPTER_CONFIG_WINDOWS_HINT})"
+            "(하네스 설정 파일은 `{ADAPTER_CONFIG_ACCEPT_HINT} <경로>` 로 통째로 출하본으로 바꿀 수 있고 원래 파일은 백업된다)"
         ));
     }
     line.push('.');
@@ -420,7 +420,7 @@ mod tests {
         assert!(error.detail.contains("{{PROJECT_NAME}}") && error.detail.contains("local.conf `project.name=` 가 빈값이라 미해소"), "{error:?}");
         assert_eq!(home.read("CLAUDE.md"), "# {{PROJECT_NAME}}\n");
         std::fs::remove_file(home.path(MANIFEST_SELF_REL)).unwrap();
-        assert_eq!(render(&home, &[], &["CLAUDE.md"], &BTreeMap::new(), &[]).0.unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(render(&home, &[], &["CLAUDE.md"], &BTreeMap::new(), &[]).0.unwrap_err().kind, "OS 오류");
     }
 
     /// manifest 소유자가 없는 인스턴스 wiki 는 설치 하네스 전체 표기로 그리고 표준 오류 한 줄로 알린다. 사라진 복사분은 엔진 오류다(D7).
@@ -436,7 +436,7 @@ mod tests {
             "  ⚠️ manifest 미소유 인스턴스 wiki 1건 — 설치 하네스 전체(claude_code, codex) 표기로 대신 렌더: .project_manager/wiki/raw/README.md\n"
         );
         let (result, _) = render(&home, &[], &[".project_manager/wiki/raw/gone.md"], &BTreeMap::new(), &["codex"]);
-        assert_eq!(result.unwrap_err().kind, "FileNotFoundError");
+        assert_eq!(result.unwrap_err().kind, "OS 오류");
     }
 
     /// 링크인 engine.manifest 에 합집합을 쓰지 않고 거절한다(D13). 합친 manifest 가 없으면 0.
@@ -543,7 +543,7 @@ mod tests {
         let line = kept_notice_line(&lacking).unwrap();
         assert!(line.starts_with("⚠️  그대로 두는 파일 2개(.codex/config.toml, CLAUDE.md)는"), "{line}");
         assert!(line.contains("빈 폴더에 `pm import --new <빈 폴더> --harness claude` 또는 `pm import --new <빈 폴더> --harness codex` 로 설치하면"), "{line}");
-        assert!(line.ends_with("Windows 는 `.\\pm-config.cmd`)."), "{line}");
+        assert!(line.ends_with("원래 파일은 백업된다)."), "{line}");
         let plain = kept_notice_line(&[("CLAUDE.md".to_string(), "claude_code")].into()).unwrap();
         assert!(plain.ends_with("손으로 옮긴다."), "{plain}");
     }

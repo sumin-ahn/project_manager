@@ -51,7 +51,7 @@ const IDEA_GLOB: &str = "[0-9]*.md";
 const HOOK_GLOB: &str = "lint_*.py";
 const IDEA_STATUS_KIND: &str = "idea-status";
 /// Python 이 잡는 라운드 판정 실패 가운데 엔진 오류로 올라오는 종류.
-const UNICODE_DECODE_ERROR: &str = "UnicodeDecodeError";
+const UNICODE_DECODE_ERROR: &str = "UTF-8 오류";
 
 /// 명령 하나의 lint 맥락.
 pub struct LintCtx<'a> {
@@ -98,7 +98,7 @@ pub(crate) fn id_or_file_name(scanned: &Scanned) -> String {
 }
 
 fn type_error(error: pm_core::ticket_rules::PyTypeError) -> EngineError {
-    EngineError::new("TypeError", error.0)
+    EngineError::new("형식 오류", error.0)
 }
 
 /// `lint_dependencies` — 키는 머리말 `id`, 없으면 파일 이름 ID(Python 은 `KeyError: 'id'`, 다른 동작 4).

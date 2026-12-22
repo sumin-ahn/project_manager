@@ -28,7 +28,7 @@ fn bootstrap_calls(parsed: &ShellParseResult) -> Vec<(&ShellGitInvocation, Boots
 fn pm_error(error: PmError) -> EngineError {
     match error {
         PmError::Engine(error) => error,
-        PmError::Reject(text) => EngineError::new("RuntimeError", text),
+        PmError::Reject(text) => EngineError::new("실행 오류", text),
     }
 }
 

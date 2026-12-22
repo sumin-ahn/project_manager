@@ -452,7 +452,7 @@ pub fn sync(ctx: &Ctx, slot: &str) -> Result<(), SlotOpError> {
     refuse_readonly(ctx, slot, "sync")?;
     let Some(path) = slot_worktree(ctx, slot)? else {
         return Err(SlotOpError::engine(
-            "RuntimeError",
+            "실행 오류",
             format!("슬롯 {} 의 폴더 {} 가 없다 — submodule 을 맞출 작업 폴더가 없다", py_repr_str(slot), display(&slot_path(&ctx.home, slot))),
         ));
     };
@@ -579,7 +579,7 @@ mod tests {
                 if seen.get() > 1 { ok(128, "fatal\n") } else { ok(0, &format!("{HEAD_SHA}\n")) }
             })
         });
-        assert_eq!(engine_kind(refresh(&home.ctx(&git), "work/R_1", Some("main")).unwrap_err()), "CalledProcessError");
+        assert_eq!(engine_kind(refresh(&home.ctx(&git), "work/R_1", Some("main")).unwrap_err()), "명령 실패");
         assert_eq!(calls.get(), 2);
     }
 
@@ -637,7 +637,7 @@ mod tests {
         home.seed(&[owned("work/R_1")]);
         let git = FakeGit::new().with_head("feat").on(|args| args.starts_with(&["rev-parse", "--git-path"]).then(|| ok(128, "fatal\n")));
         let error = rebase(&home.ctx(&git), &["work/R_1".to_string()], None, Some("t1")).unwrap_err();
-        assert_eq!(engine_kind(error), "CalledProcessError");
+        assert_eq!(engine_kind(error), "명령 실패");
         std::fs::create_dir_all(path.join("gitdir/rebase-merge")).unwrap();
         let marker = path.join("gitdir/rebase-merge");
         let git = FakeGit::new().with_head("feat").on(move |args| {
@@ -795,14 +795,14 @@ mod tests {
         home.make_slot("work/R_1");
         home.seed(&[owned("work/R_1")]);
         let failing = FakeGit::new().on(|args| (args == ["submodule", "status"]).then(|| ok(128, "fatal\n")));
-        assert_eq!(engine_kind(dev(&home.ctx(&failing), "work/R_1", "vendor/sub", "d").unwrap_err()), "CalledProcessError");
+        assert_eq!(engine_kind(dev(&home.ctx(&failing), "work/R_1", "vendor/sub", "d").unwrap_err()), "명령 실패");
         let listed = || FakeGit { submodule_status: " a1 vendor/sub (heads/main)\n".into(), ..FakeGit::new() };
         let error = refusal(dev(&home.ctx(&listed()), "work/R_1", "../x", "d").unwrap_err());
         assert_eq!(error.to_string(), "submodule '../x' 이 슬롯 work/R_1 의 submodule 목록에 없다 (등록: ['vendor/sub']) — 슬롯 밖 경로·오타 거부(경계 보호).");
         let broken = listed()
             .on(|args| (args.get(2) == Some(&"checkout")).then(|| ok(128, "fatal: exists\n")))
             .on(|args| (args.get(2) == Some(&"show-ref")).then(|| ok(128, "")));
-        assert_eq!(engine_kind(dev(&home.ctx(&broken), "work/R_1", "vendor/sub", "d").unwrap_err()), "CalledProcessError");
+        assert_eq!(engine_kind(dev(&home.ctx(&broken), "work/R_1", "vendor/sub", "d").unwrap_err()), "명령 실패");
         let existing = listed()
             .on(|args| (args.get(2..4) == Some(&["checkout", "-b"])).then(|| ok(128, "fatal: exists\n")))
             .on(|args| (args.get(2) == Some(&"show-ref")).then(|| ok(0, "")));
@@ -834,7 +834,7 @@ mod tests {
         let git = FakeGit::new();
         let failure = sync(&home.ctx(&git), "work/R_1").unwrap_err();
         let error = failure.engine_error().expect("엔진 오류");
-        assert_eq!(error.kind, "RuntimeError");
+        assert_eq!(error.kind, "실행 오류");
         assert!(error.detail.contains("가 없다"), "{}", error.detail);
         assert!(git.calls.borrow().is_empty(), "{:?}", git.argvs());
         assert_eq!(std::fs::read(crate::paths::leases_file(&home.home)).unwrap(), before);
@@ -1172,7 +1172,7 @@ mod tests {
     fn switch_worktree_list_failure_is_engine_error() {
         let home = switch_home(Some(r#"{"branch": "dev/x", "head": "h"}"#));
         let git = FakeGit::new().with_head("dev/x").on(|args| (args == ["worktree", "list", "--porcelain"]).then(|| ok(1, "fatal\n")));
-        assert_eq!(engine_kind(switch(&home.ctx(&git), "work/R_1", "task/main").unwrap_err()), "CalledProcessError");
+        assert_eq!(engine_kind(switch(&home.ctx(&git), "work/R_1", "task/main").unwrap_err()), "명령 실패");
         assert!(!git.did(&["checkout"]));
         assert_eq!(home.lease("work/R_1").unwrap().git.unwrap().get("branch"), Some(&JValue::Str("dev/x".into())));
     }
@@ -1250,8 +1250,8 @@ mod tests {
         home.make_slot("work/R_1");
         home.seed(&[readonly("work/R_1", Some(r#"{"base": {"branch": "--upload-pack=touch MARK", "commit": "c"}}"#))]);
         let git = FakeGit::new();
-        assert_eq!(engine_kind(refresh(&home.ctx(&git), "work/R_1", None).unwrap_err()), "ValueError");
-        assert_eq!(engine_kind(refresh(&home.ctx(&git), "work/R_1", Some("--orphan=x")).unwrap_err()), "ValueError", "`--onto=` 값");
+        assert_eq!(engine_kind(refresh(&home.ctx(&git), "work/R_1", None).unwrap_err()), "값 오류");
+        assert_eq!(engine_kind(refresh(&home.ctx(&git), "work/R_1", Some("--orphan=x")).unwrap_err()), "값 오류", "`--onto=` 값");
         assert!(git.calls.borrow().is_empty(), "{:?}", git.argvs());
     }
 
@@ -1265,10 +1265,10 @@ mod tests {
         let git = rebase_git(vec![0]);
         git.config.borrow_mut()[0].1 = "--exec=touch MARK".into();
         let slots = ["work/R_1".to_string()];
-        assert_eq!(engine_kind(rebase(&home.ctx(&git), &slots, None, Some("job")).unwrap_err()), "ValueError");
+        assert_eq!(engine_kind(rebase(&home.ctx(&git), &slots, None, Some("job")).unwrap_err()), "값 오류");
         assert!(!git.did(&["rebase"]) && !git.did(&["fetch"]), "{:?}", git.argvs());
         let git = rebase_git(vec![0]);
-        assert_eq!(engine_kind(rebase(&home.ctx(&git), &slots, Some("--exec=x"), Some("job")).unwrap_err()), "ValueError", "`--onto=` 값");
+        assert_eq!(engine_kind(rebase(&home.ctx(&git), &slots, Some("--exec=x"), Some("job")).unwrap_err()), "값 오류", "`--onto=` 값");
         assert!(!git.did(&["rebase"]) && !git.did(&["rev-parse", "--verify"]), "{:?}", git.argvs());
         assert_eq!(home.leases(), before);
     }

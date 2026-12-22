@@ -176,7 +176,7 @@ pub fn slot_number(repo: &str, slot: &str) -> Result<Option<u64>, EngineError> {
     }
     tail.parse::<u64>()
         .map(Some)
-        .map_err(|_| EngineError::new("OverflowError", format!("슬롯 번호가 u64 범위를 넘는다: {}", py_repr_str(slot))))
+        .map_err(|_| EngineError::new("범위 초과", format!("슬롯 번호가 u64 범위를 넘는다: {}", py_repr_str(slot))))
 }
 
 /// `current_branch` 의 해석 — `refs/heads/<b>` 에서 접두를 정확히 뗀 이름. 그 꼴이 아니거나 이름이 비면 None.
@@ -865,7 +865,7 @@ mod tests {
             assert_eq!(slot_number("R", not_number).unwrap(), None, "{not_number}");
         }
         let error = slot_number("R", "work/R_99999999999999999999").unwrap_err();
-        assert_eq!(error.kind, "OverflowError");
+        assert_eq!(error.kind, "범위 초과");
     }
 
     #[test]

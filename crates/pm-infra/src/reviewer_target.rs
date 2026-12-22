@@ -159,7 +159,7 @@ fn knob(conf: &[(String, String)], key: &str) -> Result<u64, EngineError> {
         return conf_default_int(key);
     }
     py_int(&raw).and_then(|value| u64::try_from(value).ok()).ok_or_else(|| {
-        EngineError::new("ValueError", format!("local.conf {key}={} 은 0 이상의 정수가 아니다 — 고치거나 지운 뒤 다시 실행한다", py_repr_str(&raw)))
+        EngineError::new("값 오류", format!("local.conf {key}={} 은 0 이상의 정수가 아니다 — 고치거나 지운 뒤 다시 실행한다", py_repr_str(&raw)))
     })
 }
 
@@ -455,7 +455,7 @@ mod tests {
         for key in [ADDITIONAL_REVIEWER_SESSION_BUDGET_KEY, REVIEW_ROUNDS_MAX_KEY, ADDITIONAL_REVIEWER_INCOMPLETE_ROUND_LIMIT_KEY] {
             for raw in ["many", "-1", "2.5"] {
                 let error = knob(&conf(&[(key, raw)]), key).unwrap_err();
-                assert_eq!(error.kind, "ValueError");
+                assert_eq!(error.kind, "값 오류");
                 assert_eq!(error.detail, format!("local.conf {key}='{raw}' 은 0 이상의 정수가 아니다 — 고치거나 지운 뒤 다시 실행한다"));
             }
         }
@@ -467,9 +467,9 @@ mod tests {
     /// 검토 경로 — 선언 값의 쉼표·공백 나누기와 등록부 기본값.
     #[test]
     fn configured_paths_split_declared_or_default() {
-        assert_eq!(configured_paths(&[]), ["src/", "tests/", "scripts/", ".project_manager/tools/"]);
+        assert_eq!(configured_paths(&[]), ["src/", "tests/", "scripts/"]);
         assert_eq!(configured_paths(&conf(&[(ADDITIONAL_REVIEWER_PATHS_KEY, " a, b\tc,,d ")])), ["a", "b", "c", "d"]);
-        assert_eq!(configured_paths(&conf(&[(ADDITIONAL_REVIEWER_PATHS_KEY, "  ")])).len(), 4);
+        assert_eq!(configured_paths(&conf(&[(ADDITIONAL_REVIEWER_PATHS_KEY, "  ")])).len(), 3);
     }
 
     /// raw 머리(측정 A) — 줄 차례와 값, 추론 값이 없으면 `None`.

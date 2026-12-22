@@ -109,7 +109,7 @@ fn missing_conf_and_write_stage_failure() {
     let lab = Lab::new("apply-missing");
     let home = lab.installed("home", "claude", &[]);
     std::fs::remove_file(rel(&home, CONF)).unwrap();
-    let err = refused(&lab, &home, &["config", "apply", "--set", "x=1"], 1, &format!("[중단] local.conf 없음 ({}) — 먼저 `pm-config init` 으로 셋업하라.", rel(&home, CONF).display()));
+    let err = refused(&lab, &home, &["config", "apply", "--set", "x=1"], 1, &format!("[중단] local.conf 없음 ({}) — 먼저 `pm config init` 으로 셋업하라.", rel(&home, CONF).display()));
     assert_eq!(err.lines().count(), 1);
     assert!(!rel(&home, CONF).exists());
     let run = lab.pm(&home, &["config", "apply"]);
