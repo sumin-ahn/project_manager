@@ -13,6 +13,7 @@
 use crate::conf_schema::OPERATIONAL_CONF_KEYS;
 use crate::exit::EngineError;
 use crate::manifest_rules::ManifestEntry;
+use crate::markdown_text::normalized_newlines;
 use pm_pycompat::pyfmt::{py_lstrip, py_repr_str, py_splitlines};
 use regex::Regex;
 use std::collections::BTreeSet;
@@ -920,6 +921,25 @@ pub fn render_minimal(text: &str, source: &str, draw: &Draw, skill_names: &[Stri
     rewrite_after(text, draw)
 }
 
+/// 판 그리기 — 뿌리 원본 행이 판 폴더 자리에 내는 바이트(빌드가 출하 표에 넣는다). 행이 `@render` 이고 UTF-8 글이면 그 판의 호출
+/// 표기·평탄 명령·codex 상세만 그리고(개행은 LF), 아니면 바이트 그대로다. 운영 값 자리 표시는 남긴다.
+pub fn template_copy_bytes(
+    entry: &ManifestEntry,
+    dest_rel: &str,
+    source_key: &str,
+    template_dir: &str,
+    bytes: &[u8],
+    skill_names: &[String],
+) -> Result<Vec<u8>, RenderError> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) if entry.render => {
+            let draw = draw_for(entry, dest_rel, true, Some(&[template_dir.to_string()]));
+            Ok(render_minimal(&normalized_newlines(text), source_key, &draw, skill_names)?.into_bytes())
+        }
+        _ => Ok(bytes.to_vec()),
+    }
+}
+
 /// 전면 그리기(`_render_text` 의 글 부분) — conf 에서 운영 값·빈 키·위임 하네스를 얻어 `render_adapter` 뒤 평탄 명령·codex 상세를
 /// 고쳐 쓴다. 원본 글은 부르는 쪽이 UTF-8 로 읽고 개행을 LF 로 바꾼 것이다.
 #[allow(clippy::too_many_arguments)]
@@ -991,5 +1011,35 @@ mod tests {
                 assert!(table_get(&HARNESS_LABEL_BY_TEMPLATE_DIR, dir).is_some(), "{dir}");
             }
         }
+    }
+
+    /// 판 그리기: `@render` 행은 호출 표기·평탄 명령·codex 상세만 그리고 운영 값 자리 표시를 남기며, `@render` 아닌 행과 UTF-8 이 아닌
+    /// 바이트는 그대로다.
+    #[test]
+    fn template_copy_draws_only_the_template_notation() {
+        use crate::manifest_rules::parse_manifest_line;
+        let skills = names(&["pm-x", "pm-review"]);
+        let copy = |row: &str, dest: &str, dir: &str, text: &str| {
+            let entry = parse_manifest_line(row).unwrap();
+            String::from_utf8(template_copy_bytes(&entry, dest, "src.md", dir, text.as_bytes(), &skills).unwrap()).unwrap()
+        };
+        let card = "`/pm-x` {{PROJECT_NAME}}\r\n";
+        assert_eq!(copy(".agents/skills @render @source=.claude/skills", ".agents/skills/pm-x/SKILL.md", "codex", card), "`$pm-x` {{PROJECT_NAME}}\n");
+        assert_eq!(copy(".claude/skills @render", ".claude/skills/pm-x/SKILL.md", "opencode", card), "`/pm-x` {{PROJECT_NAME}}\n");
+        assert_eq!(copy(".project_manager/wiki/pm_role.md", ".project_manager/wiki/pm_role.md", "codex", card), card);
+
+        let command_row = ".opencode/command/pm-x.md @render @source=.claude/skills/pm-x/SKILL.md";
+        let linked = format!("see {FLAT_COMMAND_DETAIL_LINK}\n");
+        let command = copy(command_row, ".opencode/command/pm-x.md", "opencode", &linked);
+        assert!(command.contains("../../.claude/skills/pm-x/references/operational-details.md") && command.ends_with(FLAT_COMMAND_ARGUMENTS_SECTION), "{command}");
+        let row = parse_manifest_line(command_row).unwrap();
+        assert!(template_copy_bytes(&row, ".opencode/command/pm-x.md", "src.md", "opencode", b"no link\n", &skills).is_err());
+
+        let detail_row = ".agents/skills @render @source=.claude/skills";
+        let detail = copy(detail_row, CODEX_OPERATIONAL_PATHS.iter().find(|(skill, _)| *skill == "pm-review").unwrap().1, "codex", CODEX_REVIEW_REWRITE.0);
+        assert_eq!(detail, CODEX_REVIEW_REWRITE.1);
+
+        let row = parse_manifest_line(detail_row).unwrap();
+        assert_eq!(template_copy_bytes(&row, ".agents/skills/x.bin", "x.bin", "codex", b"\xff\r\n", &skills).unwrap(), b"\xff\r\n");
     }
 }

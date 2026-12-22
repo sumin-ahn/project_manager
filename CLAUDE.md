@@ -29,17 +29,18 @@ manager-rs/            # 데스크톱 관리자 (자체 작업공간)
   engine.manifest      # 뿌리 판 manifest (첫 줄은 1.x 갱신기를 멈추는 줄)
   wiki/                # 방법론 원본 (pm_role.md·pm_playbook.md·_template·domain/)
 templates/
-  claude_code/         # 출하 Claude Code 템플릿 (.claude 어댑터 + CLAUDE.md + 방법론 사본)
-  codex/               # 출하 Codex 템플릿 (.codex/.agents 어댑터 + AGENTS.md + 방법론 사본)
-  opencode/            # 출하 opencode 템플릿 (.opencode 어댑터 + AGENTS.md + 방법론 사본)
+  claude_code/         # 출하 Claude Code 템플릿 고유 파일 (.claude 설정 + CLAUDE.md + wiki 시작 파일)
+  codex/               # 출하 Codex 템플릿 고유 파일 (.codex 어댑터 + AGENTS.md + wiki 시작 파일)
+  opencode/            # 출하 opencode 템플릿 고유 파일 (.opencode 어댑터 + AGENTS.md + wiki 시작 파일)
 ```
 
 ## 핵심 규칙 (반드시)
 
 - **엔진은 이 공개 제품 repo(PM 홈에서 세션이 잡은 슬롯)에서 고친다.** 엔진 코드 + `wiki/` 방법론·`_template` 의
   **canonical 단일 진실 = 이 repo**. "고치는 곳 = 테스트하는 곳" — 여기서 고치고 `cargo test` 로 검증한다.
-- **뿌리 방법론 원본과 `templates/*/` 의 사본은 같은 변경에서 손으로 함께 고친다.** 출하 원본을 하나로 모으기 전까지
-  사본을 맞추는 도구가 없다.
+- **출하 원본은 파일마다 하나다.** `templates/<타깃>/` 의 `engine.manifest` 가 뿌리에서 읽는 행(`.claude/skills`, 방법론
+  문서 등)의 파일은 뿌리만 고친다. 빌드가 그 글로 타깃의 출하 파일을 만들며(`@render` 행은 그 타깃의 호출 표기로), 같은
+  자리에 사본이 추적되면 빌드가 실패한다.
 - **타깃별로 다른 건 어댑터층뿐** — claude=`.claude/`(agents·skills)+`CLAUDE.md` /
   codex=`.codex/`+`.agents/skills`+`AGENTS.md` / opencode=`.opencode/`(agents·command)+`AGENTS.md`.
   엔진은 공유.

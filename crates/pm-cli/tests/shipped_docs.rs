@@ -1,7 +1,7 @@
 //! 출하 글과 문서 면의 명령 표기 시험(T-1175, 9단계 R9-08).
 //!
-//! 검사 글은 실행 파일에 넣은 출하 파일(`pm_infra::shipped::files()` 의 UTF-8 글)과 저장소 뿌리의 `README.md`, `ADOPT.md`, `docs/*.md` 다.
-//! 템플릿 README 셋(출하 밖, R9-06 몫)과 `CHANGELOG.md`(기록)는 뺀다. Python→`pm` 대응은 `pm_core::bridge_rules`(대응표 한 곳)만 읽는다.
+//! 검사 글은 실행 파일에 넣은 출하 파일(`pm_infra::shipped::files()` 의 UTF-8 글)과 저장소 뿌리의 `README.md`, `ADOPT.md`, `docs/*.md`,
+//! 템플릿 README 셋(출하하지 않는 설명서)이다. `CHANGELOG.md`(기록)는 뺀다. Python→`pm` 대응은 `pm_core::bridge_rules`(대응표 한 곳)만 읽는다.
 //! 시험은 Python 해석기를 실행하지 않는다.
 //!
 //! 구성: 1 Python 표기 0, 2 문서의 `pm` 명령이 명령 나무에 있음, 3 스킬 참조, 4·6 문구 표(`WORDING`, 넘겨받은 Python 문구 시험을 한 곳으로),
@@ -22,15 +22,11 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
-fn is_template_readme(key: &str) -> bool {
-    key.starts_with("templates/") && key.ends_with("/README.md") && key.matches('/').count() == 2
-}
-
 fn docs() -> &'static [Doc] {
     static DOCS: OnceLock<Vec<Doc>> = OnceLock::new();
     DOCS.get_or_init(|| {
         let mut docs: Vec<Doc> = pm_infra::shipped::files()
-            .filter(|file| file.is_text() && !is_template_readme(file.key))
+            .filter(|file| file.is_text())
             .map(|file| Doc { key: file.key.to_string(), text: file.text().unwrap() })
             .collect();
         let root = repo_root();
@@ -43,6 +39,7 @@ fn docs() -> &'static [Doc] {
             .collect();
         doc_files.sort();
         names.extend(doc_files);
+        names.extend(["claude_code", "codex", "opencode"].map(|name| format!("templates/{name}/README.md")));
         for name in names {
             let text = std::fs::read_to_string(root.join(&name)).unwrap_or_else(|error| panic!("{name}: {error}"));
             docs.push(Doc { key: name, text: text.replace("\r\n", "\n") });
@@ -55,7 +52,7 @@ fn doc(key: &str) -> &'static str {
     if let Some(found) = docs().iter().find(|doc| doc.key == key) {
         return &found.text;
     }
-    // 템플릿 README 와 출하 목록 밖의 저장소 파일은 표기 검사 밖이지만 문구 표는 읽는다.
+    // 출하 목록 밖의 저장소 파일(뿌리 `CLAUDE.md` 등)은 표기 검사 밖이지만 문구 표는 읽는다.
     static READMES: OnceLock<std::sync::Mutex<Vec<(String, &'static str)>>> = OnceLock::new();
     let mut cache = READMES.get_or_init(Default::default).lock().unwrap();
     if let Some((_, text)) = cache.iter().find(|(name, _)| name == key) {
@@ -124,9 +121,10 @@ fn doc_only_mark(line: &str) -> Option<&'static str> {
 
 /// 다른 티켓 몫이라 이 시험이 아직 잡지 않는 키(키 또는 `*` 하나 거르개, 받는 티켓). 받는 티켓은 고칠 때 자기 행을 지운다.
 const PENDING: &[(&str, &str)] = &[
-    ("templates/*/.gitignore", "R9-06"),
-    (".claude/agents/.gitignore", "R9-06"),
-    (".project_manager/.gitignore", "R9-06"),
+    // 1.x 가 남긴 파일을 가리는 줄 — 넘어온 홈의 다른 PC 가 옛 엔진 폴더를 지울 때까지 둔다.
+    (".project_manager/.gitignore", "v2.1.0 1.x 넘어오기 지움"),
+    ("templates/*/.project_manager/.gitignore", "v2.1.0 1.x 넘어오기 지움"),
+    ("templates/claude_code/.claude/.gitignore", "v2.1.0 1.x 넘어오기 지움"),
     ("templates/claude_code/.claude/skills/pm-release/*", "R9-10"),
     ("templates/opencode/.claude/skills/pm-release/*", "R9-10"),
     ("templates/opencode/.opencode/command/pm-release.md", "R9-10"),
@@ -1688,6 +1686,28 @@ const WORDING: &[Row] = &[
         has: &["pm update --check"],
         lacks: &["./pm-update.sh", "$GIT", "protocol.allow", "credential.helper", "followRedirects", "fetch --all", "rev-parse HEAD"],
         from: &["test_pm_update_url_cache.py::test_skill_card_shell_procedure_retired"],
+    },
+    Row {
+        files: &["templates/opencode/.project_manager/wiki/tickets/README.md"],
+        has: &["--repo", "--slot", "harness-무관"],
+        lacks: &["1. `CLAUDE_SESSION_NAME` 환경변수"],
+        from: &["test_pm_import.py::test_opencode_tickets_readme_no_claude_specific_session_env"],
+    },
+    // 1.x 진입 스크립트는 없다. 채택과 갱신은 PC 에 설치한 `pm` 으로 한다.
+    Row {
+        files: &["README.md", "ADOPT.md", "CLAUDE.md", "templates/claude_code/README.md", "templates/codex/README.md", "templates/opencode/README.md"],
+        has: &[],
+        lacks: &["pm-import.sh", "pm-import.cmd", "pm-config.sh", "pm-config.cmd", "pm-update.sh", "pm-update.cmd", "<manager>", "--all-targets"],
+        from: &[],
+    },
+    Row {
+        files: &["README.md", "ADOPT.md"],
+        has: &[
+            "releases/latest/download/pm-x86_64-unknown-linux-musl", "chmod +x /tmp/pm", "/tmp/pm import",
+            "releases/latest/download/pm-x86_64-pc-windows-msvc.exe", "& \"$env:TEMP\\pm.exe\" import",
+        ],
+        lacks: &[],
+        from: &[],
     },
     Row {
         files: PC_INSTALL_GUIDES,

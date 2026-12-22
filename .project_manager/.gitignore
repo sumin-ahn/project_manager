@@ -1,36 +1,30 @@
 # 프레임워크 엔진 ignore 규칙 (nested · engine.manifest 로 sync).
 # 경로는 이 디렉토리(.project_manager/) 기준. 인스턴스 고유 ignore 는 루트 .gitignore 에.
 
-# board.md = tickets/ 에서 재생성되는 파생 대시보드 (board.py refresh). clone 간 공유 안 함.
+# board.md = tickets/ 에서 재생성되는 파생 대시보드 (pm board refresh). clone 간 공유 안 함.
 wiki/board.md
 
 # dashboard.md = 핸드오프가 런타임 lazy 생성하는 slot 대시보드 파생물 (수정형).
 #   board.md 와 같은 사유 — 파생·현재 상태 기록이라 git-untracked(공개 제품에 이물질 미출하).
 wiki/log/dashboard.md
 
-# pm_state.md = 로컬 핸드오프 상태 (pm-init 이 pm_state.template.md 에서 생성).
-#   solo = clone당 1개(wiki/pm_state.md). multi-PM = 슬롯별(.local/slots/<repo>_<N>/pm_state.md·
-#   pm_handoff 가 첫 핸드오프 시 graceful 이동). 둘 다 gitignored.
+# pm_state.md = 로컬 핸드오프 상태 (pm board init 이 pm_state.template.md 에서 생성).
+#   task 의 상태(.local/tasks/<task>/pm_state.md)는 아래 .local/ 규칙이 가린다.
 wiki/pm_state.md
 
-# local.conf = per-clone 설정 (prefix·session). pm-init 이 생성.
+# local.conf = per-clone 설정 (prefix·session). pm board init 이 생성.
 local.conf
 
-# review_context.local.md = additional_reviewer 가 읽는 인스턴스 소유 overlay (추가 리뷰어 프롬프트 보강).
+# review_context.local.md = pm additional-reviewer 가 읽는 인스턴스 소유 overlay (추가 리뷰어 프롬프트 보강).
 #   인스턴스마다 내용이 다른 per-clone 파일이라 공유하지 않는다.
 review_context.local.md
 
-# .local/ = per-clone·per-slot 스크래치 (회귀 통과 조건 플래그·worktree-leases·slots/<repo>_<N>/pm_state.md).
+# .local/ = per-clone·per-slot 스크래치 (회귀 통과 조건 플래그·worktree-leases·tasks/<task>/pm_state.md).
 .local/
 
-# 엔진 패키지(tools/pm_engine) 교체의 운영 산출물 — 같은 대상 writer 를 직렬화하는 락(지우지 않고 남는다)과
-#   실패 시 수동 복구 자료로 남는 완성 대기 트리·이전 패키지 보존 트리. 출하하지 않는다.
+# 1.x 엔진 사본 폴더(tools/)에 남은 잠금 파일·교체 폴더·바이트코드. pm 은 만들지 않는다.
+#   1.x 에서 넘어온 홈을 다른 PC 에서 받을 때 pm 이 그 폴더를 지울 수 있게 가린다. 1.x 넘어오기와 함께 v2.1.0 에 지운다.
 tools/.pm-engine-transfer.lock
 tools/.pm-engine-stage-*/
 tools/.pm-engine-backup-*/
-
-# 엔진 패키지(tools/pm_engine)를 import 할 때 Python 이 만드는 바이트코드 — clone 마다 생긴다.
 __pycache__/
-
-# 엔진 실행 파일 자리(.project_manager/bin/pm, Windows pm.exe) — 진입 스크립트·pm update 가 판 고정에 맞춰 받는다. 커밋하지 않는다.
-bin/

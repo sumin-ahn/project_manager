@@ -8,7 +8,7 @@ use crate::install_files::{check_ancestor_safe, place_kind, refuse_unwritable_pl
 use crate::out::Out;
 use crate::shipped::{self, ShippedError, ShippedFile};
 use pm_core::exit::EngineError;
-use pm_core::install_rules::{is_render_managed, neutral_shared_entry_docs, Weight, HARNESS_TEMPLATE_DIRS, LITE_SUFFIX, STARTER_FILES};
+use pm_core::install_rules::{is_render_managed, neutral_shared_entry_docs, Weight, HARNESS_TEMPLATE_DIRS, LITE_SUFFIX};
 use pm_core::manifest_rules::MergedManifest;
 use pm_core::shipped_rules::{template_key, TEMPLATES_DIR, TEMPLATE_MANIFEST_REL};
 use std::collections::{BTreeMap, BTreeSet};
@@ -104,7 +104,7 @@ fn key_tree(key: &'static str) -> &'static str {
 }
 
 /// `instance_owned_existing` — 재설치가 그대로 두는 기존 파일(판 manifest 가 소유하지 않는 출하 파일 가운데 대상에 무엇이든
-/// 있는 것)과, 그 가운데 이전 설치가 깐 것·시작 파일이 아니고 링크이거나 출하본과 다른 것 → 그 출하본의 판 이름.
+/// 있는 것)과, 그 가운데 이전 설치가 깐 것이 아니고 링크이거나 출하본과 다른 것 → 그 출하본의 판 이름.
 /// 파일마다 자리를 보기 전에 조상을 보아 조상 링크·조상 파일은 `plan_copy` 와 같은 조상 충돌로 거절한다(읽기는 성분마다 링크를
 /// 따라가지 않으므로 조상 링크 너머를 읽지 않는다).
 pub fn instance_owned_existing(
@@ -126,7 +126,7 @@ pub fn instance_owned_existing(
             check_ancestor_safe(root.path(), rel, &mut checked)?;
             let Some(kind) = place_kind(root.path(), rel)? else { continue };
             kept.insert(rel.clone());
-            if laid.contains(rel) || STARTER_FILES.contains(&rel.as_str()) {
+            if laid.contains(rel) {
                 continue;
             }
             let shipped_file = *overrides.get(&(*tree, rel.clone())).unwrap_or(file);
@@ -374,14 +374,14 @@ mod tests {
         assert_eq!(err.text(), "경고: 선택 manifest 중복 경로의 marker/@source 불일치 — registry 정규 순서상 첫 하네스별 판을 우선함 (2건): a, b\n");
     }
 
-    /// 재설치가 그대로 두는 파일과 출하본이 없는 파일(링크·다른 바이트), 이전 설치가 깐 것과 시작 파일은 뺀다. manifest 가 소유한
+    /// 재설치가 그대로 두는 파일과 출하본이 없는 파일(링크·다른 바이트), 이전 설치가 깐 것은 뺀다. manifest 가 소유한
     /// 경로는 그대로 두지 않는다.
     #[cfg(unix)]
     #[test]
     fn instance_owned_existing_keeps_unowned_and_reports_differing() {
         let d = TempDir::new();
         let home = home(&d);
-        for (rel, text) in [("same.md", "s"), ("diff.md", "mine"), ("laid.md", "filled"), (".gitignore", "x"), ("owned/a.md", "o")] {
+        for (rel, text) in [("same.md", "s"), ("diff.md", "mine"), ("laid.md", "filled"), ("owned/a.md", "o")] {
             std::fs::create_dir_all(home.join(rel).parent().unwrap()).unwrap();
             std::fs::write(home.join(rel), text).unwrap();
         }
@@ -391,7 +391,6 @@ mod tests {
             ("same.md".to_string(), shipped("templates/claude_code/same.md", b"s")),
             ("diff.md".to_string(), shipped("templates/claude_code/diff.md", b"shipped")),
             ("laid.md".to_string(), shipped("templates/claude_code/laid.md", b"t")),
-            (".gitignore".to_string(), shipped("templates/claude_code/.gitignore", b"g")),
             ("owned/a.md".to_string(), shipped("templates/claude_code/owned/a.md", b"z")),
             ("link.md".to_string(), shipped("templates/claude_code/link.md", b"l")),
             ("dir.md".to_string(), shipped("templates/claude_code/dir.md", b"d")),
@@ -401,7 +400,7 @@ mod tests {
         let laid: BTreeSet<String> = ["laid.md".to_string()].into();
         let root = DestRoot::pin(&home).unwrap();
         let (kept, lacking) = instance_owned_existing(&root, &[("claude_code", files)], &owned, None, &SourceOverrides::new(), &laid).unwrap();
-        assert_eq!(kept, ["same.md", "diff.md", "laid.md", ".gitignore", "link.md", "dir.md"].map(String::from).into());
+        assert_eq!(kept, ["same.md", "diff.md", "laid.md", "link.md", "dir.md"].map(String::from).into());
         assert_eq!(lacking, [("diff.md", "claude_code"), ("dir.md", "claude_code"), ("link.md", "claude_code")].map(|(r, t)| (r.to_string(), t)).into());
         assert_eq!(describe_kept("CLAUDE.md"), "  [keep] CLAUDE.md");
     }

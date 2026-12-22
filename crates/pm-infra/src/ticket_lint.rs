@@ -61,7 +61,6 @@ pub struct LintCtx<'a> {
     pub scan: TicketScan<'a>,
     pub(crate) conf: OnceCell<ConfRead>,
     pub(crate) links: OnceCell<Vec<FileLinks>>,
-    pub(crate) skills: OnceCell<Vec<String>>,
     pub(crate) adrs: OnceCell<Vec<AdrDoc>>,
 }
 
@@ -74,7 +73,6 @@ impl<'a> LintCtx<'a> {
             scan: TicketScan::new(home, out),
             conf: OnceCell::new(),
             links: OnceCell::new(),
-            skills: OnceCell::new(),
             adrs: OnceCell::new(),
         }
     }

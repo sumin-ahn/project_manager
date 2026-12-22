@@ -31,7 +31,7 @@ const DASHBOARD: &str = ".project_manager/wiki/log/dashboard.md";
 const STATE: &str = ".project_manager/.local/tasks/t1/pm_state.md";
 const LEASES: &str = ".project_manager/.local/worktree-leases.json";
 const RAW: &str = ".project_manager/.local/raw_outputs.json";
-const PLAYBOOK: &str = include_str!("../../../templates/codex/.project_manager/wiki/pm_playbook.md");
+const PLAYBOOK: &str = include_str!("../../../.project_manager/wiki/pm_playbook.md");
 const HOME_GITIGNORE: &str = ".project_manager/.local/\nwork/\n.repos/\n.project_manager/wiki/log/dashboard.md\n";
 /// 측정 시각 2026-12-11T02:30:00Z.
 const MEASURED_AT: UtcInstant = UtcInstant { secs: 1_796_956_200, micros: 0 };

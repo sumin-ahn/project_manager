@@ -211,9 +211,9 @@ mod tests {
     use pm_core::handoff_text::path_is_shipping;
     use pm_core::install_rules::{ADD_HARNESS_ADAPTER, INSTANCE_OWNED_ADAPTER_FILES, LITE_SUFFIX, REGISTERED_HARNESSES};
     use pm_core::platform::Os;
-    use pm_core::render_rules::SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR;
+    use pm_core::render_rules::{template_copy_bytes, SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR};
     use pm_core::sha256::sha256_hex;
-    use pm_core::shipped_rules::{is_template_file, root_sources, TEMPLATES_DIR};
+    use pm_core::shipped_rules::{is_template_file, root_sources, template_skill_name, TEMPLATES_DIR};
     use regex::Regex;
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
@@ -254,8 +254,25 @@ mod tests {
         files().filter_map(|file| template_rel(file.key, template_dir)).collect()
     }
 
-    /// 넣은 키마다 바이트·sha256 이 작업 트리 파일과 같고 실행 권한이 index mode 와 같으며, 시험이 따로 부른 git 목록의 템플릿
-    /// 파일·뿌리 원본 집합이 넣은 키 집합과 같다. 판 맨 위 README·진입 스크립트와 엔진 사본은 없고 뿌리 원본은 있다.
+    /// 판마다 뿌리 원본 행이 내는 키 → (그 판, 행, 뿌리 파일). 실행 때 항목 출하(`entry_shipping`)로 얻는다.
+    fn derived_keys() -> BTreeMap<String, (&'static str, ManifestEntry, ShippedFile)> {
+        let mut derived = BTreeMap::new();
+        for dir in registered_template_dirs() {
+            let manifest = template_manifest(dir).unwrap();
+            let roots = root_sources(&manifest);
+            for (entry, shipping) in manifest.iter().zip(entry_shipping(&manifest, false)) {
+                let EntryShipping::Files(shipped) = shipping else { continue };
+                for (dest, source) in shipped.into_iter().filter(|(_, source)| roots.iter().any(|root| is_under(source.key, root))) {
+                    derived.insert(template_key(dir, &dest), (dir, entry.clone(), source));
+                }
+            }
+        }
+        derived
+    }
+
+    /// 출하 표 = 추적 판 파일 ∪ 뿌리 원본 ∪ 뿌리 원본으로 만든 판 키(git 목록은 시험이 따로 부른다). 추적 키는 바이트가 작업 트리 파일과
+    /// 같고 실행 권한이 index mode 와 같으며, 만든 키는 뿌리 파일의 판 그리기 결과와 실행 권한이다. 만든 키 자리에 추적 파일이 없고(출하
+    /// 원본은 하나), 판 맨 위 README 와 엔진 사본은 없다.
     #[test]
     fn embedded_matches_working_tree() {
         let mut roots: Vec<String> = Vec::new();
@@ -268,7 +285,7 @@ mod tests {
         }
         let mut specs: Vec<String> = registered_template_dirs().iter().map(|dir| format!(":(literal){TEMPLATES_DIR}/{dir}")).collect();
         specs.extend(roots.iter().map(|source| format!(":(literal){source}")));
-        let expected: BTreeMap<String, bool> = ls_files(&specs)
+        let tracked: BTreeMap<String, bool> = ls_files(&specs)
             .into_iter()
             .filter(|(_, key)| {
                 registered_template_dirs().iter().any(|dir| template_rel(key, dir).is_some_and(is_template_file))
@@ -276,17 +293,51 @@ mod tests {
             })
             .map(|(mode, key)| (key, mode == "100755"))
             .collect();
+        let derived = derived_keys();
+        assert!(!derived.is_empty() && derived.keys().all(|key| !tracked.contains_key(key)));
+        let mut expected = tracked.clone();
+        expected.extend(derived.iter().map(|(key, (_, _, source))| (key.clone(), source.executable)));
         let embedded: BTreeMap<String, bool> = files().map(|file| (file.key.to_string(), file.executable)).collect();
         assert_eq!(embedded, expected);
+        let skills: BTreeSet<&str> = files().filter_map(|file| template_skill_name(file.key)).collect();
+        let skills: Vec<String> = skills.into_iter().map(str::to_string).collect();
         for shipped in files() {
-            let bytes = std::fs::read(root().join(shipped.key)).unwrap();
+            let bytes = match derived.get(shipped.key) {
+                Some((dir, entry, source)) => {
+                    let dest = template_rel(shipped.key, dir).unwrap();
+                    template_copy_bytes(entry, dest, source.key, dir, source.bytes, &skills).unwrap()
+                }
+                None => std::fs::read(root().join(shipped.key)).unwrap(),
+            };
             assert_eq!(shipped.bytes, bytes.as_slice(), "{}", shipped.key);
             assert_eq!(shipped.sha256, sha256_hex(&bytes), "{}", shipped.key);
             assert_eq!(file(shipped.key), Some(shipped));
         }
         assert!(file(".gitattributes").is_some() && files().any(|file| file.key.starts_with(".claude/skills/")));
         assert!(files().all(|file| !file.key.contains("/.project_manager/tools/") && !file.key.starts_with(".project_manager/tools/")));
-        assert_eq!(file("templates/claude_code/pm-config.sh"), None);
+    }
+
+    /// 뿌리 스킬마다 opencode 판에 같은 이름의 사람 명령이 있고, 그 밖의 명령은 없다. 명령은 뿌리 스킬 글로 만든 것이라 상세 링크가 그
+    /// 스킬 자리를 가리킨다(Python `test_manifest_maps_every_command_to_root_canonical_skill`,
+    /// `test_opencode_command_copy_channel_restored`).
+    #[test]
+    fn opencode_commands_pair_with_root_skills() {
+        let skills: BTreeSet<&str> = files().filter_map(|file| file.key.strip_prefix(".claude/skills/")?.strip_suffix("/SKILL.md")).collect();
+        let command = |rel: &'static str| rel.strip_prefix(".opencode/command/")?.strip_suffix(".md");
+        let commands: BTreeSet<&str> = template_rels("opencode").into_iter().filter_map(command).collect();
+        assert!(!skills.is_empty());
+        assert_eq!(commands, skills);
+        for name in commands {
+            let text = file(&template_key("opencode", &format!(".opencode/command/{name}.md"))).unwrap().text().unwrap();
+            assert!(text.contains(&format!("](../../.claude/skills/{name}/references/operational-details.md)")), "{name}");
+        }
+    }
+
+    /// 추적하는 Python 파일은 다리 시험이 읽기만 하는 1.x 홈 자료(`crates/*/tests/fixtures/`)뿐이다.
+    #[test]
+    fn no_tracked_python_outside_test_fixtures() {
+        let tracked = ls_files(&[":(glob)**/*.py".to_string(), ":(exclude,glob)crates/*/tests/fixtures/**".to_string()]);
+        assert_eq!(tracked, Vec::<(String, String)>::new());
     }
 
     /// 빌드가 넣은 표·내용 파일이 시험 때 다시 돌린 모으기와 바이트가 같다.

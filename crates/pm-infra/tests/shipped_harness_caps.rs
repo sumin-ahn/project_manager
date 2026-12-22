@@ -1,7 +1,7 @@
 //! 출하 Claude Code 설정의 Bash 시간 상한·자동 압축 토글과 엔진의 위임 최악 예산의 관계, 그 값을 말하는 출하 문서(T-1160 R9-04).
 //!
 //! Python `tests/test_settings_hygiene.py` 의 출하 설정 몫과 `tests/test_idle_progress_watchdog.py::test_pm_env_cards_match_shipped_bash_cap`
-//! 을 옮겼다. 저장소의 `templates/` 와 뿌리 `.claude/` 를 읽고, 엔진 예산은 설정이 없는 임시 홈에서 잰다(출하 기본값).
+//! 을 옮겼다. 저장소의 `templates/` 와 실행 파일에 넣은 출하 파일을 읽고, 엔진 예산은 설정이 없는 임시 홈에서 잰다(출하 기본값).
 
 use pm_infra::env::Env;
 use pm_infra::harness::delegate_env::{harness_timeout_budget, max_declared_execution_path_budget};
@@ -130,24 +130,19 @@ fn harness_bash_cap_margin_is_positive() {
     assert!(slack >= 2 * HARNESS_CAP_MARGIN_SEC, "남는 공간 {slack}s");
 }
 
-/// pm-env 카드 사본 넷(뿌리와 출하 셋, 딸린 참고 문서 포함)이 출하 settings 의 Bash 상한 값과 같은 글을 말한다(Python
+/// 출하 pm-env 카드 넷(뿌리 원본과 판 셋, 딸린 참고 문서 포함)이 출하 settings 의 Bash 상한 값과 같은 글을 말한다(Python
 /// `test_idle_progress_watchdog.py::test_pm_env_cards_match_shipped_bash_cap`).
 #[test]
 fn pm_env_cards_match_shipped_bash_cap() {
     let (_, cap_ms) = bash_timeouts_ms();
-    let cards: [&[&str]; 4] = [
-        &[".claude", "skills", "pm-env"],
-        &["templates", "claude_code", ".claude", "skills", "pm-env"],
-        &["templates", "codex", ".agents", "skills", "pm-env"],
-        &["templates", "opencode", ".claude", "skills", "pm-env"],
-    ];
-    for card in cards {
-        let mut text = read(&[card, &["SKILL.md"]].concat());
-        let details = card.iter().fold(repo(), |path, part| path.join(part)).join("references").join("operational-details.md");
-        if details.is_file() {
-            text.push('\n');
-            text.push_str(&std::fs::read_to_string(&details).unwrap());
-        }
+    let shipped = |key: String| pm_infra::shipped::file(&key).unwrap_or_else(|| panic!("출하 표에 없다: {key}")).text().unwrap();
+    for card in [
+        ".claude/skills/pm-env",
+        "templates/claude_code/.claude/skills/pm-env",
+        "templates/codex/.agents/skills/pm-env",
+        "templates/opencode/.claude/skills/pm-env",
+    ] {
+        let text = format!("{}\n{}", shipped(format!("{card}/SKILL.md")), shipped(format!("{card}/references/operational-details.md")));
         assert!(text.contains(&format!("출하 기본 {cap_ms}=")), "{card:?}");
         assert!(text.contains(&format!("`timeout: {cap_ms}`")) && !text.contains("OPENCODE_EXPERIMENTAL"), "{card:?}");
     }

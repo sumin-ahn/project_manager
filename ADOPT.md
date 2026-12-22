@@ -1,17 +1,33 @@
 # ADOPT.md — 이 프레임워크를 채택하기 (fresh 세션 온보딩 가이드)
 
 > 당신(target-harness LLM 세션·claude·opencode 또는 codex)이 **이 프레임워크(project_manager)를 다른 프로젝트에
-> 채택**하도록 안내한다. 사용자는 보통 **이 manager 의 경로(또는 git URL) 하나만** 준다 — 나머지는 이
-> 가이드와 `pm-import.sh --help` 를 읽고 당신이 자율 수행한다.
+> 채택**하도록 안내한다. 사용자는 보통 **이 저장소의 주소 하나만** 준다 — 나머지는 이
+> 가이드와 `pm import --help` 를 읽고 당신이 자율 수행한다.
 
-## 한 줄
+## 설치
 
-```
-<manager>/pm-import.sh --new <대상경로> [--harness <하니스|콤마조합|all>]
-```
+1. **이 PC 에 `pm` 설치** (PC 마다 한 번. `pm --version` 이 판을 내면 건너뛴다). 이 저장소를 clone 할 필요는 없다.
 
-`<manager>` = 이 repo(project_manager)의 루트(또는 그 clone). `pm-import.sh` 가 deep 경로를
-자기 위치로 해석하므로 cwd 무관하게 동작한다(Windows 는 `pm-import.cmd`).
+   ```bash
+   # Linux (x86_64)
+   curl -fLo /tmp/pm https://github.com/sumin-ahn/project_manager/releases/latest/download/pm-x86_64-unknown-linux-musl
+   chmod +x /tmp/pm
+   /tmp/pm import
+   ```
+
+   ```powershell
+   # Windows (PowerShell)
+   curl.exe -fLo "$env:TEMP\pm.exe" https://github.com/sumin-ahn/project_manager/releases/latest/download/pm-x86_64-pc-windows-msvc.exe
+   & "$env:TEMP\pm.exe" import
+   ```
+
+   받은 파일은 지워도 된다. 출력에 PATH 안내 줄이 있으면 그대로 한 뒤 이어 간다.
+
+2. **프로젝트에 넣기** — 어느 폴더에서 실행해도 된다.
+
+   ```
+   pm import --new <대상경로> [--harness <하니스|콤마조합|all>]
+   ```
 
 ## 자율 판단 3가지
 
@@ -51,5 +67,5 @@
 
 ## 참고
 
-- `pm-import.sh --help` — 전체 플래그(`--weight`·`--fill`·`--name`·`--opencode-model` 등).
+- `pm import --help` — 전체 플래그(`--weight`·`--fill`·`--name`·`--opencode-model` 등).
 - 설계 근거: ADR-0026(빈 홈 표준)·ADR-0027(import 의미·두 git)·ADR-0032(upstream 하이브리드·운영 스킬화).

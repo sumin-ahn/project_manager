@@ -61,7 +61,7 @@ fn shipped_rm_refusals_stay_and_only_clean_tmp_is_allowed() {
 
     // 출하 원칙 문서 셋이 지우는 명령을 말한다.
     for target in ["claude_code", "codex", "opencode"] {
-        let role = read(&[target, ".project_manager", "wiki", "pm_role.md"]);
+        let role = pm_infra::shipped::file(&format!("templates/{target}/.project_manager/wiki/pm_role.md")).unwrap().text().unwrap();
         assert!(role.contains("`pm clean-tmp <경로>…`"), "{target}");
     }
 }

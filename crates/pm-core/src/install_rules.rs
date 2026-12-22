@@ -160,8 +160,6 @@ pub fn lite_selection<'k>(rels: &[&'k str], weight: Weight) -> Vec<(String, &'k 
 
 /// `BACKUP_DIR_NAME` — 설치가 덮기 전 사본을 모으는 홈 뿌리 폴더(`<이름>/<날짜>/<상대 경로>`).
 pub const BACKUP_DIR_NAME: &str = ".pm_import_backups";
-/// `STARTER_FILES` — 출하본에 PM 지침·설정이 없는 프로젝트 시작 파일(그대로 두는 파일 안내에서 뺀다).
-pub const STARTER_FILES: [&str; 1] = [".gitignore"];
 /// `INSTANCE_SHARED_WIKI_PREFIX` — 설치 하네스 전원이 같은 물리 문서를 읽는 범위(인스턴스 wiki).
 pub const INSTANCE_SHARED_WIKI_PREFIX: &str = ".project_manager/wiki/";
 /// 둘 이상의 하네스가 함께 자동으로 읽는 진입 문서와 그 중립 원본을 가진 하네스(`NEUTRAL_SHARED_ENTRY_DOCS` 의 선언).
