@@ -31,7 +31,7 @@ use pm_pycompat::pyfmt::{py_repr_str, py_rstrip, py_splitlines, py_strip};
 use pm_pycompat::width::{display_width, pad_display};
 use std::path::Path;
 
-const TICKET_COPY_EXCLUDE_COMMENT: &str = "# pm_delegate ticket copy run-dir (engine-owned)";
+const TICKET_COPY_EXCLUDE_COMMENT: &str = "# pm delegate ticket copy run-dir (engine-owned)";
 /// git 이 쓰는 `*.lock` 과 겹치지 않는 제외 규칙 잠금 이름.
 const EXCLUDE_LOCK_NAME: &str = "pm-exclude.lock";
 const BARE_FETCH_REFSPEC: &str = "+refs/heads/*:refs/remotes/origin/*";
@@ -897,7 +897,7 @@ mod tests {
         assert_eq!(row, format!("| code |  | {remote} |  | t@t | main |  | t@t |"));
         assert_eq!(
             std::fs::read_to_string(f.bare("code").join("info/exclude")).unwrap().lines().rev().take(2).collect::<Vec<_>>(),
-            ["/.project_manager/.local/", "# pm_delegate ticket copy run-dir (engine-owned)"]
+            ["/.project_manager/.local/", "# pm delegate ticket copy run-dir (engine-owned)"]
         );
         assert_eq!(f.home.read(".repos/.gitignore"), "*\n");
         let config = f.home.git(&f.bare("code"), &["config", "--list", "--local"]);
@@ -1139,7 +1139,7 @@ mod tests {
         assert!(!bare.exists(), "없는 bare 자리에 폴더를 만들지 않는다");
         std::fs::create_dir_all(&bare).unwrap();
         assert!(ensure_bare_ticket_copy_exclude(&ctx, &bare).unwrap());
-        assert_eq!(std::fs::read_to_string(bare.join("info/exclude")).unwrap(), "# pm_delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n");
+        assert_eq!(std::fs::read_to_string(bare.join("info/exclude")).unwrap(), "# pm delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n");
         home.take();
         std::fs::write(bare.join("info/exclude"), "*.o\n  /.project_manager/.local/  ").unwrap();
         assert!(ensure_bare_ticket_copy_exclude(&ctx, &bare).unwrap());
@@ -1148,7 +1148,7 @@ mod tests {
         assert!(ensure_bare_ticket_copy_exclude(&ctx, &bare).unwrap());
         assert_eq!(
             std::fs::read_to_string(bare.join("info/exclude")).unwrap(),
-            "*.o\n# pm_delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n"
+            "*.o\n# pm delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n"
         );
         assert!(home.take().0.starts_with("✓ 사본 루트 ignore 규칙 설치: "));
         std::fs::remove_dir_all(bare.join("info")).unwrap();

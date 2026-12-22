@@ -81,6 +81,9 @@ fn collapse(text: &str) -> String {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // 1. 출하 글의 Python 표기 0
 
+/// 지운 도구 이름 — 지금 명령은 `pm <하위 명령>` 이다.
+const RETIRED_TOOLS: [&str; 9] = ["pm_bootstrap", "pm_config", "pm_delegate", "pm_handoff", "pm_import", "pm_log", "pm_update", "ticket_finish", "worktree_pool"];
+
 /// 출하 문서에만 쓰는 낱말 검사(대응표 `mark` 말고 Python 요구·해석기 안내). 정규식 없이 글자로 본다.
 fn doc_only_mark(line: &str) -> Option<&'static str> {
     let lower = line.to_lowercase();
@@ -109,6 +112,9 @@ fn doc_only_mark(line: &str) -> Option<&'static str> {
     }
     if words(line).iter().any(|word| word == "tomllib") {
         return Some("tomllib");
+    }
+    if ["pm-config", "pm-import", "pm-init"].iter().any(|name| line.contains(name)) || line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| RETIRED_TOOLS.contains(&word)) {
+        return Some("지운 명령 이름");
     }
     if line.contains("__pycache__") || line.contains(".py[cod]") {
         return Some("pycache");
@@ -215,9 +221,6 @@ fn start_word(token: &str, bare_ok: bool) -> Option<Vec<&'static str>> {
     let base = token.rsplit(['/', '\\']).next().unwrap_or(token);
     match base {
         "pm" | "pm.exe" if bare_ok && token == base => Some(Vec::new()),
-        "pm-config" | "pm-config.sh" | "pm-config.cmd" => Some(vec!["config"]),
-        "pm-update" | "pm-update.sh" | "pm-update.cmd" => Some(vec!["update"]),
-        "pm-import.sh" | "pm-import.cmd" => Some(vec!["import"]),
         _ => None,
     }
 }
@@ -353,7 +356,7 @@ fn command_check_names_missing_subcommands_and_options() {
     assert_eq!(command_problems("t.md", "`pm board lsit`\n", &root).len(), 1);
     assert_eq!(command_problems("t.md", "```bash\npm finish --cluster C-x --reconcile-integrated\n```\n", &root).len(), 1);
     assert!(command_problems("t.md", "```bash\npm board list\n```\n", &root).is_empty());
-    assert_eq!(command_problems("t.md", "`./pm-import.sh --new x --upstream u`\n", &root).len(), 1);
+    assert_eq!(command_problems("t.md", "`pm import --new x --upstream u`\n", &root).len(), 1);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -1391,7 +1394,7 @@ const WORDING: &[Row] = &[
         files: &["templates/codex/.codex/config.toml"],
         has: &[
             "대화형 PM의 기본값이다. on-request 승인 정책에서 네트워크 명령의 승격을 요청한다.",
-            "pm_delegate의 승인 없는 CLI 실행은 건별 승격을 요청할 수 없으므로 실행별 override로",
+            "pm delegate의 승인 없는 CLI 실행은 건별 승격을 요청할 수 없으므로 실행별 override로",
         ],
         lacks: &[],
         from: &["test_codex_adapter_delegation.py::test_default_permissions_allow_routine_work_and_auto_review_escalations"],
@@ -1658,7 +1661,7 @@ const WORDING: &[Row] = &[
     Row {
         files: &[".project_manager/wiki/pm_role.md"],
         has: &[
-            "검증 명령은 실행하지 않고", "pm-config verify <repo> <값>", "gh release create", "태그만으론 릴리즈 아님", "gh release view", "/pm-cluster-finish", "pm finish --cluster C-<ticket-group> --task <task>",
+            "검증 명령은 실행하지 않고", "pm config verify <repo> <값>", "gh release create", "태그만으론 릴리즈 아님", "gh release view", "/pm-cluster-finish", "pm finish --cluster C-<ticket-group> --task <task>",
             "같은 7단계", "`none` 이면 \"검증 없음\"", "무티켓 작업 착수 전", "pm board new", "list", "--repo", "--slot",
         ],
         lacks: &["핸드오프 불가", "test_cmd", "test.cmd", "6단계", "--no-pytest"],
@@ -1706,6 +1709,19 @@ const WORDING: &[Row] = &[
             "releases/latest/download/pm-x86_64-unknown-linux-musl", "chmod +x /tmp/pm", "/tmp/pm import",
             "releases/latest/download/pm-x86_64-pc-windows-msvc.exe", "& \"$env:TEMP\\pm.exe\" import",
         ],
+        lacks: &["그대로 한 뒤 새 터미널에서"],
+        from: &[],
+    },
+    // 설치 뒤 PATH 가 닿는 자리(Linux 는 그 셸, Windows 는 새 터미널)와 PC 마다 한 번인 갱신.
+    Row {
+        files: &["README.md"],
+        has: &["Linux 는 `export` 를 실행한 그 셸에서, Windows 는 새 터미널에서", "`pm update` 는 PC 마다 한 번이면 된다", "처음 실행할 때"],
+        lacks: &["PM 홈마다"],
+        from: &[],
+    },
+    Row {
+        files: &["ADOPT.md"],
+        has: &["출력의 설치본 전체 경로로 부른다"],
         lacks: &[],
         from: &[],
     },

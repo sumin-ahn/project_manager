@@ -174,26 +174,33 @@ fn executable_of(root: &Path, entry: &TrackedEntry) -> Result<bool, CollectError
 /// 작업 트리에서 읽은 추적 출하 파일 — 키 → (바이트, 실행 권한).
 type TrackedFiles = BTreeMap<String, (Vec<u8>, bool)>;
 
-/// 판마다 뿌리 원본 행이 소유한 자리의 키를 뿌리 바이트로 만든다(키, 바이트, 뿌리 키의 실행 권한). 그 자리에 추적 파일이 있으면
-/// 실패한다. 스킬 이름표는 추적 키와 만든 키의 합에서 뽑는다(실행 때 이름표와 같은 규칙).
+/// 행의 원본이 뿌리(판 폴더와 엔진 사본 자리 밖)면 그 경로.
+fn root_source(entry: &ManifestEntry) -> Option<String> {
+    let source = source_root_rel(entry).replace('\\', "/");
+    (!is_engine_copy(&source) && !is_under(&source, TEMPLATES_DIR)).then_some(source)
+}
+
+/// 판마다 뿌리 원본 행이 소유한 자리의 키를 뿌리 바이트로 만든다(키, 바이트, 뿌리 키의 실행 권한). 추적 판 파일의 소유 행이 뿌리 원본
+/// 행이면(뿌리에 같은 이름이 없어도) 실패한다: 설치 때만 깔리고 갱신에서 빠진다. 스킬 이름표는 추적 키와 만든 키의
+/// 합에서 뽑는다(실행 때 이름표와 같은 규칙).
 fn derived_template_files(manifests: &[(&str, Vec<ManifestEntry>)], tracked: &TrackedFiles) -> Result<Vec<(String, Vec<u8>, bool)>, CollectError> {
     let mut planned = Vec::new();
     for (dir, entries) in manifests {
-        for (index, entry) in entries.iter().enumerate() {
-            let source = source_root_rel(entry).replace('\\', "/");
-            if is_engine_copy(&source) || is_under(&source, TEMPLATES_DIR) {
-                continue;
+        let roots: Vec<Option<String>> = entries.iter().map(root_source).collect();
+        for key in tracked.keys() {
+            let owner = template_rel(key, dir).and_then(|rel| manifest_owner_index(entries, rel, false));
+            if owner.is_some_and(|index| roots[index].is_some()) {
+                return fail(format!("뿌리 원본의 판 사본이 남아 있다(원본은 뿌리 하나): {key}"));
             }
-            for (source_key, (bytes, executable)) in tracked.iter().filter(|(key, _)| is_under(key, &source)) {
-                let dest = remap_to_dest(source_key, &source, &entry.path);
+        }
+        for (index, (entry, source)) in entries.iter().zip(&roots).enumerate() {
+            let Some(source) = source else { continue };
+            for (source_key, (bytes, executable)) in tracked.iter().filter(|(key, _)| is_under(key, source)) {
+                let dest = remap_to_dest(source_key, source, &entry.path);
                 if manifest_owner_index(entries, &dest, false) != Some(index) || !is_template_file(&dest) {
                     continue;
                 }
-                let key = template_key(dir, &dest);
-                if tracked.contains_key(&key) {
-                    return fail(format!("뿌리 원본의 판 사본이 남아 있다(원본은 뿌리 하나): {key}"));
-                }
-                planned.push((key, dest, *dir, entry, source_key, bytes, *executable));
+                planned.push((template_key(dir, &dest), dest, *dir, entry, source_key, bytes, *executable));
             }
         }
     }
@@ -493,6 +500,13 @@ mod tests {
         fixture.write("templates/codex/.gitattributes", b"* text=auto\n");
         fixture.git(&["add", "-A"]);
         assert_eq!(fixture.error(), "뿌리 원본의 판 사본이 남아 있다(원본은 뿌리 하나): templates/codex/.gitattributes");
+        // 뿌리에 짝이 없는 이름도 같다.
+        let fixture = Fixture::new();
+        fixture.write("templates/codex/.project_manager/engine.manifest", b".gitattributes\n.agents/skills @render @source=.claude/skills\n");
+        fixture.write(".claude/skills/pm-x/SKILL.md", b"root\n");
+        fixture.write("templates/codex/.agents/skills/pm-y/SKILL.md", b"extra\n");
+        fixture.git(&["add", "-A"]);
+        assert_eq!(fixture.error(), "뿌리 원본의 판 사본이 남아 있다(원본은 뿌리 하나): templates/codex/.agents/skills/pm-y/SKILL.md");
     }
 
     /// B1: 추적 파일을 작업 트리에서 읽지 못하면 실패.

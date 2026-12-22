@@ -28,7 +28,7 @@ pm finish T-NNNN --task <task>
   첫 write 전에 거부한다. `ticket done`·`cluster closed`는 서로 다른 상태이며,
   정상 7단계가 두 상태를 각각 관측·기록한다.
 - **종결은 슬롯을 반납하지 않는다.** 코드 합치기·완료 표시·board 정리만 한다. 슬롯 반납은
-  task 종료(`pm-config task end`)나 사용자 반납(`pm-config release`) 때만 한다.
+  task 종료(`pm config task end`)나 사용자 반납(`pm config release`) 때만 한다.
 - 살아 있는 멤버의 작업 트리는 명시해 연결한 묶음 `branch`를 체크아웃한 작업 트리 하나다.
   branch 또는 base_branch가 비거나 작업 트리가 없거나 둘 이상이면 첫 부작용 전에 멈춘다.
   발행이 만든 크기 1 묶음 기록에는 branch 가 없으므로 `/pm-cluster-claim` 의 `cluster new` 로 연결하고
@@ -44,7 +44,7 @@ pm finish T-NNNN --task <task>
   커밋할 변경이 남았나 · 통합 브랜치의 조상인가). 실패 지점을 고치고 같은
   커맨드를 다시 부르면 끝난 단계는 반복하지 않는다.
 - **`--task <task>`** (필수): 종결의 정체성이다(log 머리말 `(task:이름)`·멤버 `claimed_by` 소유 대조). 없으면 첫 쓰기 전에 usage error(rc 2)로 멈춘다 — cwd·단일 활성 task 에서 유도하지 않는다. 작업 트리는 task 대여에서 고르지 않고 묶음 브랜치로 찾는다.
-- **묶음 검증**: 묶음 작업 트리의 검증 방법(`pm-config verify`)대로 묶음당 한 번 검증한다. 정하지 않음은 선검사에서 멈추고, `none` 은 건너뛰고, `command:` 는 실행해 rc 가 0 이 아니면 완료 기록 전에 멈춘다.
+- **묶음 검증**: 묶음 작업 트리의 검증 방법(`pm config verify`)대로 묶음당 한 번 검증한다. 정하지 않음은 선검사에서 멈추고, `none` 은 건너뛰고, `command:` 는 실행해 rc 가 0 이 아니면 완료 기록 전에 멈춘다.
 - **`--dry-run`**: 편집·board·git 없이 어느 단계가 무엇을 할지만 출력한다. 묶음 검증 명령은 실제로 실행한다(`command:` 값이면 그 명령이 돈다). 처음 도는 묶음은 switch 를 마친 뒤
   이걸 먼저 본다(switch 전이면 실제 종결과 같이 작업 트리 해소에서 rc 1).
 - **log entry는 티켓당 하나다.** 증거가 이미 확정됐으면 `| [[T-NNNN]] —` heading의 실제 entry를

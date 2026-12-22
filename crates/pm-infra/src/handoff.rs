@@ -185,7 +185,7 @@ fn plan(ctx: &Ctx, request: &HandoffRequest) -> Result<Result<Plan, Exit>, PmErr
         return Ok(Err(Exit::Rejected));
     }
     out.line(&format!(
-        "[pm_handoff] task {task} 핸드오프 시작 (dry_run={}, 보유 작업 폴더 {}개)",
+        "[pm handoff] task {task} 핸드오프 시작 (dry_run={}, 보유 작업 폴더 {}개)",
         if request.dry_run { "True" } else { "False" },
         held.len()
     ));
@@ -302,7 +302,7 @@ fn check_user_ack(ctx: &Ctx, task: &str, user_ack: Option<&str>, dry_run: bool) 
         return true;
     }
     if user_ack == Some(task) {
-        ctx.out.line(&format!("[승인 감사] pm_handoff: 사용자 승인 토큰이 task {shown} 대상값 {shown}에 연결됨."));
+        ctx.out.line(&format!("[승인 감사] pm handoff: 사용자 승인 토큰이 task {shown} 대상값 {shown}에 연결됨."));
         return true;
     }
     let mismatch = match user_ack {
@@ -311,7 +311,7 @@ fn check_user_ack(ctx: &Ctx, task: &str, user_ack: Option<&str>, dry_run: bool) 
     };
     ctx.out.err_line(&format!(
         concat!(
-            "[중단] pm_handoff task {shown}: 세션 핸드오프에는 사용자 명시 승인이 필요하다.{mismatch}\n",
+            "[중단] pm handoff task {shown}: 세션 핸드오프에는 사용자 명시 승인이 필요하다.{mismatch}\n",
             "  1순위: 사용자에게 핸드오프 여부를 확인하라.\n",
             "  부차 수단: 승인한 사용자만 `--user-ack {task}`를 대상값 그대로 붙여 실행하라(세션 자동 부착 금지)."
         ),
@@ -1293,7 +1293,7 @@ mod tests {
         assert_eq!(
             ran.err,
             concat!(
-                "[중단] pm_handoff task 't1': 세션 핸드오프에는 사용자 명시 승인이 필요하다.\n",
+                "[중단] pm handoff task 't1': 세션 핸드오프에는 사용자 명시 승인이 필요하다.\n",
                 "  1순위: 사용자에게 핸드오프 여부를 확인하라.\n",
                 "  부차 수단: 승인한 사용자만 `--user-ack t1`를 대상값 그대로 붙여 실행하라(세션 자동 부착 금지).\n"
             )
@@ -1308,7 +1308,7 @@ mod tests {
         request.user_ack = Some("T1".into());
         let ran = home.run_with(&ScriptedGit::new(), &request, &|| false);
         assert_eq!(ran.exit(), Exit::Rejected);
-        assert!(ran.err.starts_with("[중단] pm_handoff task 't1': 세션 핸드오프에는 사용자 명시 승인이 필요하다. 제공된 값 'T1'은 대상값 't1'에 연결되지 않았다.\n"), "{}", ran.err);
+        assert!(ran.err.starts_with("[중단] pm handoff task 't1': 세션 핸드오프에는 사용자 명시 승인이 필요하다. 제공된 값 'T1'은 대상값 't1'에 연결되지 않았다.\n"), "{}", ran.err);
     }
 
     // ── 대시보드 (test_slot_dashboard) ──

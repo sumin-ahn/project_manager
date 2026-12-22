@@ -260,7 +260,7 @@ fn all_and_combinations() {
     let pair = lab.at("pair");
     let run = lab.import(&["--new", &shown(&pair), "--harness", "opencode,claude,opencode"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(run.out.starts_with(&format!("[pm_import] --new {}  harness=claude,opencode  weight=full\n", shown(&pair))), "{}", run.out);
+    assert!(run.out.starts_with(&format!("[pm import] --new {}  harness=claude,opencode  weight=full\n", shown(&pair))), "{}", run.out);
     assert!(pair.join(".claude").is_dir() && pair.join("CLAUDE.md").is_file() && pair.join(".opencode").is_dir() && pair.join("AGENTS.md").is_file());
     assert!(read(&pair, "CLAUDE.md").contains(FULL_CLAUDE_MARKER) && read(&pair, "AGENTS.md").contains(FULL_AGENTS_MARKER));
     assert!(!pair.join("AGENTS.lite.md").exists() && !pair.join("CLAUDE.lite.md").exists());
@@ -366,12 +366,12 @@ fn harness_default_follows_path() {
     let only = lab.at("only");
     let run = lab.pm_with(lab.root(), lab.root(), &["import", "--new", &shown(&only)], &lab.path_with(&["claude"]), &[]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!(run.out.lines().next().unwrap(), "[pm_import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex.");
+    assert_eq!(run.out.lines().next().unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex.");
     assert_eq!(receipt_harnesses(&only), ["claude"]);
     assert!(!only.join(".codex").exists() && !only.join(".opencode").exists());
     let every = lab.at("every");
     let run = lab.import(&["--new", &shown(&every)]);
-    assert_eq!(run.out.lines().next().unwrap(), "[pm_import] 하네스(--harness 생략): PATH 에 있는 claude, opencode, codex 를 설치합니다.");
+    assert_eq!(run.out.lines().next().unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude, opencode, codex 를 설치합니다.");
     assert_eq!(receipt_harnesses(&every), HARNESSES);
 
     let none = lab.at("none");
@@ -390,7 +390,7 @@ fn harness_default_follows_path() {
     let kept: Vec<(&str, Vec<u8>)> = [".codex/agents/developer.toml", ".codex/config.toml", ".opencode/opencode.jsonc"].into_iter().map(|path| (path, std::fs::read(rel(&every, path)).unwrap())).collect();
     let run = lab.pm_with(lab.root(), lab.root(), &["import", "--into", &shown(&every)], &lab.path_with(&["claude"]), &[]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!(run.out.lines().next().unwrap(), "[pm_import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex.");
+    assert_eq!(run.out.lines().next().unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex.");
     for (path, bytes) in kept {
         assert_eq!(std::fs::read(rel(&every, path)).unwrap(), bytes, "{path}");
     }

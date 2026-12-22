@@ -13,7 +13,7 @@
 
 - submodule 역할은 live git HEAD로 판별한다: on-branch=dev(보호), detached=consume(재동기 대상).
 - 전역 `submodule.recurse=true`를 쓰지 않고 selective resync와 dirty 가드로 작업을 보호한다.
-- 브랜치 부모는 git 저장소 설정에 브랜치 단위로 기록한다. 브랜치를 만드는 명령(슬롯 생성·`pm-config task
+- 브랜치 부모는 git 저장소 설정에 브랜치 단위로 기록한다. 브랜치를 만드는 명령(슬롯 생성·`pm config task
   branch`·묶음 브랜치)이 적고 rebase만 바꾼다.
 - rebase는 부모 기록이 없으면 거부한다(`--onto`로 명시). 부모 기록 갱신은 성공
   시에만 하며, 충돌 상태는 abort하지 않고 사용자가 해소한다.

@@ -2,7 +2,7 @@
 //! 시험. 승인 확인 함수 자체의 시험은 `pm-infra/tests/prefix_registry.rs` 에 있다.
 //!
 //! Python 은 출처 셋 읽기 함수를 바꿔 끼워 명령마다 그 함수를 부른 횟수를 센다. Rust 시험은 실제 출처(등록부·티켓·대여 기록)를 두고
-//! 명령의 종료 코드·출력·남은 파일로 본다. `board init`·`pm-config task prefix` 의 매개변수(행렬 넷씩, 잠금 안 다시 확인 하나씩)는
+//! 명령의 종료 코드·출력·남은 파일로 본다. `board init`·`pm config task prefix` 의 매개변수(행렬 넷씩, 잠금 안 다시 확인 하나씩)는
 //! R3-06(T-1119)이 더했다(아래 `InitSurface`).
 //!
 //! 잠금 안 다시 확인은 이 시험이 board 잠금을 쥔 채 자식 `pm` 을 띄우고, 자식이 그 잠금을 기다리기 시작한 것(Linux `/proc/locks` 의

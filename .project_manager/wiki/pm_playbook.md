@@ -9,7 +9,7 @@ type: reference
 
 > [`pm_role.md`](pm_role.md)의 활동별 상세 레퍼런스. 부트스트랩 시 통째로 읽지 말고 해당 활동(위임 / 묶음 진행 / ticket 발행·분할 / 핸드오프) 절만 Read 한다.
 >
-> ⚙️ **엔진** (`pm_update` 자동 갱신). `{{DATE}}` 는 런타임 값으로 이해(리터럴 유지).
+> ⚙️ **엔진** (`pm update` 자동 갱신). `{{DATE}}` 는 런타임 값으로 이해(리터럴 유지).
 
 ## 메타 정책 (코드/spec/ADR 어디에도 안 적힌 운영 약속)
 
@@ -118,7 +118,7 @@ transport 규칙은 한 문장이다. 설계·구현·리뷰·조사는 target �
 
 `local.conf`의 `delegate.<role>[.<tier>].{harness,model,reasoning}`은 native transport와
 cross transport가 함께 읽는 위임 설정이다. `delegate.enabled`는 위임 전체의 마스터 스위치
-(기본 허용·채널 무관)이고, 끄면 `pm_delegate` 실행·`ticket prepare`·훅이 깔린 하네스의 역할
+(기본 허용·채널 무관)이고, 끄면 `pm delegate` 실행·`ticket prepare`·훅이 깔린 하네스의 역할
 spawn이 함께 막힌다. Claude native 카드의 `model:` drift는 가드가 비차단 경고로 드러내며
 설정·카드를 자동 수정하지 않는다.
 
@@ -355,7 +355,7 @@ handoff 는 board/git/log/ADR 에서 파생 가능한 상태를 재열거하지 
 **FORBIDDEN (본문 재열거 금지):**
 
 - ❌ board done/open/claimed/blocked **카운트** (→ `pm board list`[무인자=내 스트림·전체는 `--all`]·`/pm-bootstrap` 라이브).
-- ❌ **open ticket ID 목록** (→ `pm_bootstrap` 가 라이브로 출력).
+- ❌ **open ticket ID 목록** (→ `pm bootstrap` 가 라이브로 출력).
 - ❌ **commit 해시·push 상태** (→ `git log`/`git status`).
 - ❌ **직전 complete entry 산출물 재요약** (→ 자동 기록된 entry 헤더와 인접 원문을 따른다).
 
@@ -363,9 +363,9 @@ handoff 는 board/git/log/ADR 에서 파생 가능한 상태를 재열거하지 
 
 **검증 줄 규칙:** 핸드오프가 바뀐 슬롯마다 검증 상태를 `- 검증:` 줄에 적는다(엔진이 쓰는 줄). PM 은 `- 회귀/incident:` 줄에 그 줄로 알 수 없는 사정(red 원인 등)과 비-자명 incident 만 적고 회귀 수는 적지 않는다.
 
-## 프레임워크 갱신 (pm_update)
+## 프레임워크 갱신 (pm update)
 
-upstream 엔진 개선을 당기는 저빈도 유지보수. **메인테이너가 업그레이드당 1회** 실행 → 커밋 → push. 팀원은 `git pull`. `pm` 은 PC 마다 하나 설치되므로, 팀원 PC 의 pm 이 이 프로젝트를 맞춘 판보다 옛 판이면 명령이 `[중단] 이 프로젝트는 pm … 으로 맞춰져 있다` 로 멈추고 그 PC 에서 `pm update` 를 한 번 실행한다. 에이전트 카드(`<어댑터>/agents/` 의 PM 카드)는 git 이 추적하지 않고 clone 마다 그 PC 의 `local.conf` 값으로 그린다 — 새 clone 은 `pm-config init` 이 그리고, pull 뒤 없거나 낡은 카드는 다음 부트스트랩이 다시 그려 한 줄로 알린다(세션 전에 바로 그리려면 `git pull` 뒤 `pm-config init`).
+upstream 엔진 개선을 당기는 저빈도 유지보수. **메인테이너가 업그레이드당 1회** 실행 → 커밋 → push. 팀원은 `git pull`. `pm` 은 PC 마다 하나 설치되므로, 팀원 PC 의 pm 이 이 프로젝트를 맞춘 판보다 옛 판이면 명령이 `[중단] 이 프로젝트는 pm … 으로 맞춰져 있다` 로 멈추고 그 PC 에서 `pm update` 를 한 번 실행한다. 에이전트 카드(`<어댑터>/agents/` 의 PM 카드)는 git 이 추적하지 않고 clone 마다 그 PC 의 `local.conf` 값으로 그린다 — 새 clone 은 `pm config init` 이 그리고, pull 뒤 없거나 낡은 카드는 다음 부트스트랩이 다시 그려 한 줄로 알린다(세션 전에 바로 그리려면 `git pull` 뒤 `pm config init`).
 
 1. 개발 checkout 을 쓸 때만 upstream 체크아웃 확보 (reference repo 를 어딘가 clone/pull 한 뒤 그 checkout 에서 `cargo build --release --locked -p pm-cli`). 릴리즈 판은 맞춘 판 기록의 받는 곳에서 받으므로 이 단계가 없다.
 2. `pm update --from <upstream> --dry-run` → 이 PC 의 pm 이 바뀔 판 검토(프로젝트 파일 미리보기는 바꾼 뒤 `pm update --dry-run --finish`).

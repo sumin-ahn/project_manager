@@ -1,5 +1,5 @@
 //! 파이썬 대조: `tools/twoway/gen_dexec_cases.py` 가 Python 판 위임 시도 바탕(R4-06)을 입력마다 돌린 결과와 Rust 판 결과가 바이트까지
-//! 같은가.
+//! 같은가. raw 머리의 명령 이름은 지금 표기(`pm delegate`)로 맞췄다.
 //!
 //! 자료 한 줄은 `묶음<TAB>Rust 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 이 파일은 공개 함수로 닿는 묶음(render·env·classify·config·
 //! meta·budget·argv)을 대조한다. crate 안 함수로만 닿는 result·note 묶음은 `harness::delegate_run::tests::result_rows_match_python` 과

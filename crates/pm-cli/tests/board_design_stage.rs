@@ -9,7 +9,7 @@ use pm_pycompat::pyyaml::Value;
 use std::path::{Path, PathBuf};
 
 const TASK: &str = "pm-1";
-const DESIGN_FILLED: &str = "## 설계\n- **경계 실측**: `board.py new --design bogus` 실행 → rc=1 · `[중단]` 메시지 확인.\n- **불변식**: 필드 부재 티켓의 claim 은 어떤 본문에서도 rc=0 이다.\n- **표면 상한**: 입력은 frontmatter 문자열 하나 — 상태 5종으로 유한.\n- **테스트 전략**: 4상태 × (절 충전·미충전) 을 claim rc 로 고정.\n\n";
+const DESIGN_FILLED: &str = "## 설계\n- **경계 실측**: `pm board new --design bogus` 실행 → rc=1 · `[중단]` 메시지 확인.\n- **불변식**: 필드 부재 티켓의 claim 은 어떤 본문에서도 rc=0 이다.\n- **표면 상한**: 입력은 frontmatter 문자열 하나 — 상태 5종으로 유한.\n- **테스트 전략**: 4상태 × (절 충전·미충전) 을 claim rc 로 고정.\n\n";
 
 fn template_text() -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.project_manager/wiki/tickets/_template.md")).unwrap()

@@ -280,7 +280,7 @@ pub struct CtxBudgetMismatch {
     pub record: Value,
 }
 
-/// 키 레지스트리 (`local_conf.py --keys --json`, schema 6). 화면이 쓰는 칸만 읽는다.
+/// 키 레지스트리 (`pm local-conf --keys --json`, schema 6). 화면이 쓰는 칸만 읽는다.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ConfKeysDocument {
     /// 절 순서.
@@ -779,17 +779,17 @@ impl TryFrom<UpdateCheckWire> for UpdateCheckDocument {
 pub enum Call {
     ListProjects,
     Status { path: String, with_board: bool, with_adapters: bool, with_remote: bool },
-    /// 그 사본의 `pm-config <argv…>` 한 번 (현황 탭 행 동작, 구성 탭).
+    /// 그 사본의 `pm config <argv…>` 한 번 (현황 탭 행 동작, 구성 탭).
     Run { path: String, argv: Vec<String> },
-    /// 그 사본의 키 레지스트리 (`local_conf.py --keys --json`).
+    /// 그 사본의 키 레지스트리 (`pm local-conf --keys --json`).
     ConfKeys { path: String },
     /// 그 사본의 local.conf 값.
     ConfValues { path: String },
-    /// 바뀐 키만 저장한다(`pm-config apply --json --set 키=값 …`). 값이 None 인 키는 그 줄을 지운다.
+    /// 바뀐 키만 저장한다(`pm config apply --json --set 키=값 …`). 값이 None 인 키는 그 줄을 지운다.
     ConfSave { path: String, updates: Edits },
     /// 레지스트리 기본값으로 되돌린다.
     ConfReset { path: String, key: String },
-    /// 그 하네스의 모델 목록 (`pm-config delegate models --harness <h> --json`).
+    /// 그 하네스의 모델 목록 (`pm config delegate models --harness <h> --json`).
     DelegateModels { path: String, harness: String },
     /// 원본 위치 전환 (`pm config upstream set -- <값>`, 값 판정과 받아올 수 있는지는 그 홈의 pm 이 한다).
     UpstreamSet { path: String, value: String },
@@ -801,7 +801,7 @@ pub enum Call {
     UpdateCheck { path: String },
     /// 어댑터 파일 판정과 같은 호출의 설정 판정 (`status --json --with-adapters`).
     Adapters { path: String },
-    /// 상류 값 수용 (`pm-config sync-adapter-config --accept <경로>`).
+    /// 상류 값 수용 (`pm config sync-adapter-config --accept <경로>`).
     AdapterAccept { path: String, relpath: String },
     /// 등록 프로젝트 전부의 어댑터 판정.
     AdapterMatrix,

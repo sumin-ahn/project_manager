@@ -65,10 +65,10 @@ fn busy_sessions_count_only_live_leased_rows() {
 /// UT5·UT6 — 엔진 출력은 줄 하나 빼지 않고, 어댑터 drift 줄과 경고 줄만 강조한다.
 #[test]
 fn output_lines_keep_every_line_and_mark_drift_and_warning_only() {
-    let stdout = ["[pm_update] 위임 기본값이 허용으로 바뀝니다 — 위임을 원치 않으면 local.conf 에 …",
+    let stdout = ["[pm update] 위임 기본값이 허용으로 바뀝니다 — 위임을 원치 않으면 local.conf 에 …",
                   "  [update] .project_manager/tools/engine_rev.py",
                   "→ 어댑터 config drift(보고 전용) .claude/settings.json — 채택자 133줄 ↔ template 133줄",
-                  "⚠️  인스턴스 소유 템플릿 변경 — 해결 방법: pm-config sync-adapter-config --accept",
+                  "⚠️  인스턴스 소유 템플릿 변경 — 해결 방법: pm config sync-adapter-config --accept",
                   "→ 보호 훅 대상 아님(bare `.repos/<repo>.git` 부재): A",
                   "\u{26a0} 이체 선택자 없는 경고 머리", "  → 어댑터 config drift 들여쓴 줄"].join("\n");
     let result = CommandResult { rc: 0, stdout: format!("{stdout}\n"), stderr: "끝 오류".to_string() };
@@ -76,7 +76,7 @@ fn output_lines_keep_every_line_and_mark_drift_and_warning_only() {
     assert_eq!(lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n"), format!("{stdout}\n끝 오류"));
     let marked: Vec<&str> = lines.iter().filter(|line| line.marked).map(|line| line.text.as_str()).collect();
     assert_eq!(marked, ["→ 어댑터 config drift(보고 전용) .claude/settings.json — 채택자 133줄 ↔ template 133줄",
-                        "⚠️  인스턴스 소유 템플릿 변경 — 해결 방법: pm-config sync-adapter-config --accept"]);
+                        "⚠️  인스턴스 소유 템플릿 변경 — 해결 방법: pm config sync-adapter-config --accept"]);
     let only_stderr = output_lines(&CommandResult { rc: 1, stdout: String::new(), stderr: "오류: 없음".to_string() });
     assert_eq!(only_stderr.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["오류: 없음"]);
     assert_eq!(output_lines(&CommandResult { rc: 0, stdout: String::new(), stderr: String::new() }).len(), 1);

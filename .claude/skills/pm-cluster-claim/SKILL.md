@@ -52,7 +52,7 @@ pm worktree switch <slot> task/<ticket-group>
   첫 부작용 전에 rc 1 로 멈춘다. 같은 저장소의 폴더가 1개면 cluster new 에 지목한 그 폴더를 전환한다.
 - 코드를 고치는 묶음은 같은 저장소의 작업 폴더 2개가 필요하다. 종결의 머지는 base_branch 를 든 폴더(통합
   폴더)에서만 되기 때문이다. cluster new 에 통합 폴더를 지목하고 같은 저장소의 다른 폴더를 6단계로 전환해 그
-  폴더에서 고친다. 그 저장소의 폴더가 1개뿐이면 cluster new 전에 `pm-config alloc <repo> --task <task>` 로 그
+  폴더에서 고친다. 그 저장소의 폴더가 1개뿐이면 cluster new 전에 `pm config alloc <repo> --task <task>` 로 그
   저장소 폴더를 하나 더 빌린다(풀이 비면 alloc 이 사용자 승인 명령을 알려 준다). task 의 폴더가 2개 이상이면
   (저장소마다 1개씩이어도) `--task` 만으로 폴더를 고를 수 없으므로 new·cluster new·claim 에
   `--repo <repo> --slot <N>` 을 붙인다.

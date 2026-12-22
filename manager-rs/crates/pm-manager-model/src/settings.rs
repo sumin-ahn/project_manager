@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-/// 접기·안 정함 규칙표는 Python 시험(`tests/test_manager_settings_rule.py`)과 같은 파일 하나다(사본을 두지 않는다).
+/// 접기·안 정함 규칙표(사본을 두지 않는다).
 const RULES_JSON: &str = include_str!("settings-rows.json");
 
 /// 표에도 질문형에도 행이 없는 키 — 그 자리는 원본 위치 절(`upstream_set`) 하나다.
@@ -237,7 +237,7 @@ pub fn unset_hint(row: &SettingRow) -> String {
 }
 
 /// 그 절을 켜는 스위치가 꺼져 있으면 엔진이 준 그 한 줄, 켜져 있으면 None. 빈 값은 스위치의 기본값으로 읽고, 앞뒤 공백과
-/// 대소문자는 무시한다(엔진 `pm_delegate._is_enabled` 와 같다).
+/// 대소문자는 무시한다(엔진의 `delegate.enabled` 읽기와 같다).
 pub fn off_reason(governor: Option<&ConfGovernor>, value: &str, fallback: Option<&str>) -> Option<String> {
     let governor = governor?;
     let chosen = if trim_input(value).is_empty() { fallback.unwrap_or("") } else { value };

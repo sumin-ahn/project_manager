@@ -269,7 +269,7 @@ fn seed_pm_state(ctx: &Ctx) -> Result<(), PmError> {
     Ok(())
 }
 
-/// 완료 안내 — 이 클론에서 `board.py new` 가 실제로 낼 ID 꼴(등록 카테고리가 둘 이상이면 모호).
+/// 완료 안내 — 이 클론에서 `pm board new` 가 실제로 낼 ID 꼴(등록 카테고리가 둘 이상이면 모호).
 fn completion_guide(ctx: &Ctx, repo_name: &str) -> Result<(), PmError> {
     let issued = id_prefix(&ctx.home, None)?;
     let ambiguous = issued.is_none() && registered_prefixes(&ctx.home)?.len() >= AMBIGUOUS_CATEGORY_COUNT;

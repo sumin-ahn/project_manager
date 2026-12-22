@@ -68,7 +68,7 @@ pub(crate) fn checked_argv(argv: &[String]) -> Result<(), Failure> {
         let shown = if argv.is_empty() { EMPTY_ARGV.to_string() } else { argv.join(" ") };
         return Err(Failure::refused(
             ErrorKind::NotAllowed,
-            format!("화면이 부르는 pm-config 명령이 아니다: {shown} (허용: {})", command_list()),
+            format!("화면이 부르는 pm config 명령이 아니다: {shown} (허용: {})", command_list()),
         ));
     }
     if let Some(flag) = forbidden_flag(argv) {
@@ -147,12 +147,12 @@ mod tests {
     fn the_refusal_messages_are_byte_for_byte_the_python_ones() {
         let outside = checked_argv(&argv(&["repo", "remove", "x"])).unwrap_err();
         assert_eq!(outside.to_json().to_string(), concat!(
-            r#"{"error":{"kind":"not-allowed","message":"화면이 부르는 pm-config 명령이 아니다: repo remove x (허용: status · "#,
+            r#"{"error":{"kind":"not-allowed","message":"화면이 부르는 pm config 명령이 아니다: repo remove x (허용: status · "#,
             r#"repo list · repo add · repo protected · worktree add · worktree remove · worktree prune-stale · add-harness · "#,
             r#"alloc · release · task new · task close · task prefix · task end · task reopen · task todo · verify)","#,
             r#""stderr":"","rc":2}}"#));
         let empty = checked_argv(&[]).unwrap_err();
-        assert!(empty.message.starts_with("화면이 부르는 pm-config 명령이 아니다: (빈 인자) (허용: status · "), "{}", empty.message);
+        assert!(empty.message.starts_with("화면이 부르는 pm config 명령이 아니다: (빈 인자) (허용: status · "), "{}", empty.message);
         let force = checked_argv(&argv(&["worktree", "remove", "s", "--force=1"])).unwrap_err();
         assert_eq!(force.to_json().to_string(), concat!(
             r#"{"error":{"kind":"forbidden-flag","message":"--force 는 이 명령에서 화면에 없다 — 받은 토큰 '--force=1'. "#,

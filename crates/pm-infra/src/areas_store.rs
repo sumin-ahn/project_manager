@@ -20,7 +20,7 @@ use pm_pycompat::pyfmt::{py_splitlines, py_strip};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// 새 행의 칸. 빈 글은 빈 칸이다. `verify` 칸은 늘 비운다(검증 값을 쓰는 길은 `pm-config verify` 하나다).
+/// 새 행의 칸. 빈 글은 빈 칸이다. `verify` 칸은 늘 비운다(검증 값을 쓰는 길은 `pm config verify` 하나다).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NewAreaRow<'a> {
     pub repo: &'a str,

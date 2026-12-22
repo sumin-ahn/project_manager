@@ -313,7 +313,7 @@ mod run_call {
             let (kind, message, stderr, rc) = error_of(&response);
             assert_eq!((kind.as_str(), stderr.as_str(), rc), ("not-allowed", "", json!(2)), "{argv:?}");
             let shown = if argv.is_empty() { "(빈 인자)".to_string() } else { argv.join(" ") };
-            assert!(message.starts_with(&format!("화면이 부르는 pm-config 명령이 아니다: {shown} (허용: status · ")), "{message}");
+            assert!(message.starts_with(&format!("화면이 부르는 pm config 명령이 아니다: {shown} (허용: status · ")), "{message}");
         }
         assert!(home.calls().is_empty());
     }

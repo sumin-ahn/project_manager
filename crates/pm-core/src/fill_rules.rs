@@ -390,7 +390,7 @@ mod tests {
             ".claude/agents/developer.md",
             ".claude/settings.json",
             ".opencode/plugins/ctx-guard.js",
-            "pm-config.sh",
+            "run.sh",
             ".future/agents/developer.yaml",
             ".future/config.jsonc",
         ] {

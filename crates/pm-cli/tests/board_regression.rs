@@ -120,7 +120,7 @@ fn slot_value_overrides_the_repo_value() {
 }
 
 /// Python `test_regression_verify.py::test_bad_stored_slot_value_is_refused` — 대여 기록에 저장된 슬롯 검증 값이 표기 오류(`user`)면 run·check
-/// 모두 `[중단]` 과 `pm-config verify <슬롯> <값>` 안내로 1 이고, 아무것도 실행·기록하지 않는다.
+/// 모두 `[중단]` 과 `pm config verify <슬롯> <값>` 안내로 1 이고, 아무것도 실행·기록하지 않는다.
 #[test]
 fn bad_stored_slot_value_is_refused() {
     let v = VerifyHome::new("reg-badslot", Fake::Pass);

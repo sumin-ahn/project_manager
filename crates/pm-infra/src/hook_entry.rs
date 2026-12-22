@@ -46,8 +46,8 @@ const OS_OR_UNICODE_KINDS: [&str; 2] = ["OS 오류", "UTF-8 오류"];
 const NOT_OBJECT: &str = "훅 입력이 JSON 객체가 아님";
 /// 짝 없는 대리 코드가 든 입력의 오류 종류(R7-03 과 같다).
 const HOOK_INPUT_KIND: &str = "훅 입력";
-/// 압축 기록 실패 사유가 비었을 때(Python `pm_log rc=<rc>` 자리).
-const COMPACTION_NO_REASON: &str = "pm_log rc=1";
+/// 압축 기록 실패 사유가 비었을 때.
+const COMPACTION_NO_REASON: &str = "pm log rc=1";
 
 /// 실패 하나의 (종류, 내용) — 거절은 `거절`, 엔진 오류는 그 종류와 글(원인은 `; 원인: ` 으로 잇는다).
 pub fn failure_parts(error: &PmError) -> (String, String) {

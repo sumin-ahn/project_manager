@@ -214,7 +214,7 @@ mod tests {
     //! Python `test_ticket_design_stage.py` 의 설계 규칙 시험(이름 그대로, 매개변수는 루프). 앞 티켓이 옮긴 함수의 시험을 이 티켓이 옮긴다.
     use super::*;
 
-    const DESIGN_FILLED: &str = "## 설계\n- **경계 실측**: `board.py new --design bogus` 실행 → rc=1 · `[중단]` 메시지 확인.\n- **불변식**: 필드 부재 티켓의 claim 은 어떤 본문에서도 rc=0 이다.\n- **표면 상한**: 입력은 frontmatter 문자열 하나 — 상태 5종으로 유한.\n- **테스트 전략**: 4상태 × (절 충전·미충전) 을 claim rc 로 고정.\n\n";
+    const DESIGN_FILLED: &str = "## 설계\n- **경계 실측**: `pm board new --design bogus` 실행 → rc=1 · `[중단]` 메시지 확인.\n- **불변식**: 필드 부재 티켓의 claim 은 어떤 본문에서도 rc=0 이다.\n- **표면 상한**: 입력은 frontmatter 문자열 하나 — 상태 5종으로 유한.\n- **테스트 전략**: 4상태 × (절 충전·미충전) 을 claim rc 로 고정.\n\n";
 
     /// 출하 템플릿 원본(Python 시험과 같이 뼈대 문장을 시험이 복제하지 않는다).
     fn template_text() -> String {
@@ -471,7 +471,7 @@ mod tests {
 
     #[test]
     fn declared_item_without_a_value_is_a_gap() {
-        let section = "## 설계\n- **경계 실측**: `board.py lint` 실행 → rc=0 확인.\n- **불변식**:\n- **표면 상한**: 입력은 frontmatter 문자열 하나 — 유한.\n- **테스트 전략**:   \n\n";
+        let section = "## 설계\n- **경계 실측**: `pm board lint` 실행 → rc=0 확인.\n- **불변식**:\n- **표면 상한**: 입력은 frontmatter 문자열 하나 — 유한.\n- **테스트 전략**:   \n\n";
         assert_eq!(design_section_gaps(&body(section)), ["불변식 값 없음", "테스트 전략 값 없음"]);
     }
 

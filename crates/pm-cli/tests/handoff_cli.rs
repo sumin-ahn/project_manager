@@ -688,11 +688,11 @@ fn registered_identity_sources_enter_task_mode() {
     let h = H::new("ho-ident");
     let run = h.run(&["--dry-run"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(run.out.starts_with("[pm_handoff] 정체성 자동 해소: task=t1 (단일 활성 task; pm_log 공유 체인)\n"), "{}", run.out);
+    assert!(run.out.starts_with("[pm handoff] 정체성 자동 해소: task=t1 (단일 활성 task; pm log 공유 체인)\n"), "{}", run.out);
     h.s.task("t2");
     let run = h.run_in(&h.slot(), &["--dry-run"], &[], &CLOCK, true);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(run.out.starts_with("[pm_handoff] 정체성 자동 해소: task=t1 (cwd→lease; pm_log 공유 체인)\n"), "{}", run.out);
+    assert!(run.out.starts_with("[pm handoff] 정체성 자동 해소: task=t1 (cwd→lease; pm log 공유 체인)\n"), "{}", run.out);
 }
 
 /// 부적합 이름 열 개는 해석 오류 2 이고 아무것도 쓰지 않는다.
@@ -1213,7 +1213,7 @@ fn cli_passes_missing_user_ack_to_engine_without_validating() {
     let h = H::new("ho-noack");
     let run = h.run(&["--task", "t1"]);
     assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("[중단] pm_handoff task 't1': 세션 핸드오프에는 사용자 명시 승인이 필요하다.\n"), "{}", run.err);
+    assert!(run.err.starts_with("[중단] pm handoff task 't1': 세션 핸드오프에는 사용자 명시 승인이 필요하다.\n"), "{}", run.err);
 }
 
 #[test]

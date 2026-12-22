@@ -568,7 +568,7 @@ mod tests {
         let home_value = crate::harness::delegate_fixture::env_value(&spec.env, "HOME").unwrap();
         assert_eq!(home_value, crate::paths::display(&home.flow.tmp.join(copy_flow::GIT_HOME)));
         assert_eq!(spec.argv[0], "codex");
-        assert!(ran.err.contains(&format!("[additional-reviewer] 리뷰어 실행 조건: cwd={} · env=위임 채널과 같은 공용 함수(pm_delegate.build_env)", crate::paths::display(&home.slot()))), "{}", ran.err);
+        assert!(ran.err.contains(&format!("[additional-reviewer] 리뷰어 실행 조건: cwd={} · env=위임 채널(pm delegate)과 같은 공용 함수", crate::paths::display(&home.slot()))), "{}", ran.err);
     }
 
     /// 마무리 조건(종료 4) — 기본 상한 2 라운드 뒤 셋째는 호출 없이 거절, 기록 그대로(S10 의 흐름 몫, Python `test_default_cap_blocks_the_third_round`·

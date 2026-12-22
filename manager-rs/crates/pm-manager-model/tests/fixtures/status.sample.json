@@ -237,11 +237,11 @@
       },
       "codex": {
         "status": "error",
-        "reason": "codex 압축 한도 기록이 없습니다 (/projects/demo/.project_manager/.local/ctx-budget.json) — `pm_config.py apply` 를 다시 실행하십시오."
+        "reason": "codex 압축 한도 기록이 없습니다 (/projects/demo/.project_manager/.local/ctx-budget.json) — `pm config apply` 를 다시 실행하십시오."
       },
       "opencode": {
         "status": "error",
-        "reason": "opencode 압축 한도 기록이 없습니다 (/projects/demo/.project_manager/.local/ctx-budget.json) — `pm_config.py apply` 를 다시 실행하십시오."
+        "reason": "opencode 압축 한도 기록이 없습니다 (/projects/demo/.project_manager/.local/ctx-budget.json) — `pm config apply` 를 다시 실행하십시오."
       }
     },
     "missing_required": [],
@@ -361,7 +361,7 @@
       },
       {
         "kind": "adapter-drift",
-        "message": "adapter-layer: upstream.seen_rev 미기록 — upstream 관찰값이 없어 baseline(6b8d8f74d5f8) 이후 adapter-layer(settings·루트 doc·facade) drift 를 판정할 수 없음(관찰불가). `pm-update`(upstream fetch)로 관찰값을 기록하면 추적된다 (never-block·hooks/driver 는 전파됨)"
+        "message": "adapter-layer: upstream.seen_rev 미기록 — upstream 관찰값이 없어 baseline(6b8d8f74d5f8) 이후 adapter-layer(settings·루트 doc·facade) drift 를 판정할 수 없음(관찰불가). `pm update`(upstream fetch)로 관찰값을 기록하면 추적된다 (never-block·hooks/driver 는 전파됨)"
       }
     ],
     "regression": null,

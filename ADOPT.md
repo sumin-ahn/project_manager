@@ -21,7 +21,8 @@
    & "$env:TEMP\pm.exe" import
    ```
 
-   받은 파일은 지워도 된다. 출력에 PATH 안내 줄이 있으면 그대로 한 뒤 이어 간다.
+   받은 파일은 지워도 된다. 출력에 PATH 안내 줄이 있으면 그대로 한 뒤 이어 간다. 이 세션에서 `pm` 이
+   보이지 않으면(명령마다 새 셸을 여는 하네스, Windows 에서 이미 열려 있던 세션) 출력의 설치본 전체 경로로 부른다.
 
 2. **프로젝트에 넣기** — 어느 폴더에서 실행해도 된다.
 
@@ -42,7 +43,7 @@
      "프로젝트 PM 을 새로 시작" / "PM 홈 만들어" 류.
    - **`--into <dest>`** : **기존 프로젝트에 임베드**(비파괴·기존 파일 백업). "이 프로젝트에 프레임워크 얹어" 류.
 3. **upstream = future 갱신 소스** (설치 뒤 `pm config upstream set <url|path>`):
-   - **권장 기본 = 릴리즈 받는 곳(URL)** — 판 고정이 받는 곳을 기록하고 `pm update` 가 그 주소에서 실행 파일을 받는다. 로컬 clone 관리 불요.
+   - **권장 기본 = 릴리즈 받는 곳(URL)** — 맞춘 판 기록(`.project_manager/engine.pin`)이 받는 곳을 적고 `pm update` 가 그 주소에서 실행 파일을 받는다. 로컬 clone 관리 불요.
    - **엔진 공동개발**(프레임워크 자체를 같이 고치는 경우)이면 개발 checkout **경로**를 명시(`upstream.path`). 갱신은 `pm update --from <checkout>`.
    - 값은 self-describing(`https://`·`ssh://`·`file://`→URL · 그 외→경로)·안전 검증을 통과해야 한다 —
      scheme allowlist(https/ssh/file *만*·평문 비인증 `git://`·`http://` 는 거부) · credential-in-URL 거부 ·

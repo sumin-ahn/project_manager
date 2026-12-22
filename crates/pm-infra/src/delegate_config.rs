@@ -159,7 +159,7 @@ fn format_silence(silence_sec: Option<f64>, idle_killed: bool) -> String {
 /// `_format_meta` — raw 기록 본문(머리 + `## stdout` + `## stderr`). `# at:` 은 현지 시각과 오프셋이다(D8).
 pub fn format_meta(meta: &RawMeta, clock: &dyn Clock) -> Result<String, EngineError> {
     let mut header = vec![
-        "# pm_delegate raw 출력 (감사)".to_string(),
+        "# pm delegate raw 출력 (감사)".to_string(),
         format!("# harness: {}", meta.harness),
         format!("# model: {}", meta.model),
         format!("# attempt: {}", meta.attempt),
@@ -353,7 +353,7 @@ mod tests {
         let text = format_meta(&meta(&argv, 0, None, false), &FIXED_CLOCK).unwrap();
         assert_eq!(
             text,
-            "# pm_delegate raw 출력 (감사)\n# harness: codex\n# model: m\n# attempt: primary\n# argv: codex exec\n# rc: 0\n# elapsed_sec: 12.0\n\
+            "# pm delegate raw 출력 (감사)\n# harness: codex\n# model: m\n# attempt: primary\n# argv: codex exec\n# rc: 0\n# elapsed_sec: 12.0\n\
              # silence_sec: n/a (진행 신호 미관측)\n# at: 2026-12-10T09:00:00+09:00\n\n## stdout\n\n\n## stderr\n"
         );
     }

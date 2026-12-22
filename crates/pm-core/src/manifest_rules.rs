@@ -21,7 +21,7 @@ pub const MANIFEST_SELF_REL: &str = ".project_manager/engine.manifest";
 pub const ADDED_HARNESS_MANIFEST_BEGIN: &str = "# >>> pm add-harness @render (local·pm_update-preserved) >>>";
 pub const ADDED_HARNESS_MANIFEST_END: &str = "# <<< pm add-harness @render (local) <<<";
 /// 합친 manifest 의 생성 절 머리(`<판>` 자리).
-const MERGED_SECTION_HEAD: (&str, &str) = ("# ── 선택한 하네스별 판 합집합: ", " (pm_import/pm_update 생성) ──");
+const MERGED_SECTION_HEAD: (&str, &str) = ("# ── 선택한 하네스별 판 합집합: ", " (pm import/pm update 생성) ──");
 /// 줄 만들기의 경로·표지 사이(`"    ".join`).
 const ENTRY_LINE_JOINER: &str = "    ";
 

@@ -101,7 +101,7 @@ pub fn run_handoff_cmd(ctx: &Ctx, args: &HandoffArgs) -> Result<Exit, PmError> {
                 ));
                 return Ok(Exit::Rejected);
             };
-            ctx.out.line(&format!("[pm_handoff] 정체성 자동 해소: task={task} ({}; pm_log 공유 체인)", source.as_str()));
+            ctx.out.line(&format!("[pm handoff] 정체성 자동 해소: task={task} ({}; pm log 공유 체인)", source.as_str()));
             task
         }
     };

@@ -6,7 +6,7 @@
 >
 > 대응 관계: 이 파일 = Claude Code 타깃 CLAUDE.md 의 opencode-고유 부분. 그대로 번역이 아니라
 > opencode 실행 모델(pm primary + 네이티브 `subagent` 도구 위임)에 맞게 재서술했다.
-> **@source 전파** — 이 지침의 방법론 갱신은 pm_update 로 채택자에 도달한다(instance-owned
+> **@source 전파** — 이 지침의 방법론 갱신은 pm update 로 채택자에 도달한다(instance-owned
 > AGENTS.md 와 대비). (ADR-0006 · amended by ADR-0069 — 진입 doc 공통 코어 + 하네스별 전달 채널)
 
 ## 1. opencode 실행 모델 (PM 멘탈 모델)

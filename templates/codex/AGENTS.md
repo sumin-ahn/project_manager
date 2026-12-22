@@ -48,7 +48,7 @@ pm board list
   ```bash
   pm board claim T-NNNN --task <task>   # task 의 폴더가 2개 이상이면 --repo <repo> --slot <N> 추가
   ```
-  `--task`가 없으면 귀속 쓰기는 fail-loud 한다. 조회·소유 대조의 식별 우선순위는 `--task` > `$PM_SESSION_NAME`(구 `$CLAUDE_SESSION_NAME` deprecated alias) > 활성 슬롯 lease가 정확히 1개면 그 세션(단일-lease 유도) > 미해소다. 슬롯 대여 기록에 행이 하나도 없는 홈은 아직 작업 폴더가 없는 것이며, `pm-config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 만든 뒤 `pm-config alloc <repo> --task <task>` 로 task 에 빌리고 `pm-config task branch <task> <slot> <branch> --from <base>` 로 작업 브랜치를 만든다(새 폴더는 브랜치 없이 만들어진다).
+  `--task`가 없으면 귀속 쓰기는 fail-loud 한다. 조회·소유 대조의 식별 우선순위는 `--task` > `$PM_SESSION_NAME`(구 `$CLAUDE_SESSION_NAME` deprecated alias) > 활성 슬롯 lease가 정확히 1개면 그 세션(단일-lease 유도) > 미해소다. 슬롯 대여 기록에 행이 하나도 없는 홈은 아직 작업 폴더가 없는 것이며, `pm config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 만든 뒤 `pm config alloc <repo> --task <task>` 로 task 에 빌리고 `pm config task branch <task> <slot> <branch> --from <base>` 로 작업 브랜치를 만든다(새 폴더는 브랜치 없이 만들어진다).
 - 위임 식별 라벨: `orch-dev-TNNNN` / `orch-review-TNNNN`.
 
 ### 첫 turn 권장 보고 (부트스트랩 직후)
@@ -70,7 +70,7 @@ pm finish --cluster C-<ticket-group> --task <task>
 
 - `.project_manager/wiki/status.md` 해당 모듈 행 갱신.
 - log에 handoff entry append(`pm handoff`가 skeleton 생성).
-- 묶음 검증 통과 확인(red면 닫지 않는다 · 검증 방법은 `pm-config verify <repo>` 로 본다).
+- 묶음 검증 통과 확인(red면 닫지 않는다 · 검증 방법은 `pm config verify <repo>` 로 본다).
 - 논리적 체크포인트를 커밋하되 경로를 명시:
   ```bash
   git add <이번에 새로 만든 파일 경로들>          # 미추적 경로는 add 선행 필수
@@ -133,7 +133,7 @@ pm update --from <upstream> --dry-run
 
 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다. 도구·프롬프트·role 매핑은 하네스별 운영 지침이 단일 진실이다.
 
-컨텍스트 압축 기준은 하네스별 희망 기준 `harness.<name>.ctx_window_tokens`(기본 200000토큰)와 공통 비율 3개로 설정한다. 설정한 희망 기준을 보존하며, 실제 적용 기준은 독립 근거로 확인한 모델의 가용 한도 이하로 제한합니다. 모델 가용 한도 C는 적용(`$pm-update`·`pm-config apply`·관리자 저장) 때 한 번 조회해 압축 한도 기록에 고정하고, 실제 적용 기준 E=min(W,C)를 체크포인트·경고·압축이 함께 사용한다. 비율은 E 대비 사용률이며 `ctx.checkpoint_at_pct`(체크포인트·기본70%)·`ctx.precompact_at_pct`(압축 임박 경고·기본80%)·`ctx.compact_at_pct`(압축·기본90%)다. C를 조회하지 못하면 적용 전에 거부하고 설정 파일·기록을 바꾸지 않는다. 입력은 local.conf에서 설정한다. 실행 중에는 기록만 읽으며, 세션 모델이 기록 모델과 다르면 경고하고 기록이 없거나 local.conf 입력과 다르면 오류로 알린다. 같은 모델의 한도가 바뀌거나 경고·오류가 나면 `pm-config apply`를 다시 실행한다.
+컨텍스트 압축 기준은 하네스별 희망 기준 `harness.<name>.ctx_window_tokens`(기본 200000토큰)와 공통 비율 3개로 설정한다. 설정한 희망 기준을 보존하며, 실제 적용 기준은 독립 근거로 확인한 모델의 가용 한도 이하로 제한합니다. 모델 가용 한도 C는 적용(`$pm-update`·`pm config apply`·관리자 저장) 때 한 번 조회해 압축 한도 기록에 고정하고, 실제 적용 기준 E=min(W,C)를 체크포인트·경고·압축이 함께 사용한다. 비율은 E 대비 사용률이며 `ctx.checkpoint_at_pct`(체크포인트·기본70%)·`ctx.precompact_at_pct`(압축 임박 경고·기본80%)·`ctx.compact_at_pct`(압축·기본90%)다. C를 조회하지 못하면 적용 전에 거부하고 설정 파일·기록을 바꾸지 않는다. 입력은 local.conf에서 설정한다. 실행 중에는 기록만 읽으며, 세션 모델이 기록 모델과 다르면 경고하고 기록이 없거나 local.conf 입력과 다르면 오류로 알린다. 같은 모델의 한도가 바뀌거나 경고·오류가 나면 `pm config apply`를 다시 실행한다.
 
 ## 8. 핵심 디렉토리
 

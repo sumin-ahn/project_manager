@@ -1,6 +1,6 @@
 //! 파이썬 대조: `tools/twoway/gen_shipcore_rules_cases.py` 가 Python 판 출하 핵심 순수 규칙(그리기·중화·채우기·누출, 카드 하네스,
 //! local.conf 값, 평탄 명령·codex 상세, manifest 글 규칙, 하네스 고르기, lite 고르기, 표)을 입력마다 돌려 적은 결과와 Rust 결과가
-//! 같은가.
+//! 같은가. 합친 manifest 절 머리의 명령 이름은 지금 표기(`pm import/pm update`)로 맞췄다.
 //!
 //! 자료 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 입력은 `[함수 이름, 인자…]`, Python 예외는
 //! `{"raise": 이름, "message": 글}` 이다. 카드 추론 값의 허용집합은 claude·codex 정적 표와 opencode 의 "모델 값 없음" 거절만

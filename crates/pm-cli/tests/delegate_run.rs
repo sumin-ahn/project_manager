@@ -515,7 +515,7 @@ fn dry_run_previews_without_side_effects() {
     let before = home.flow.state();
     let run = home.run("developer", &["--dry-run"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(run.out.starts_with("=== [dry-run] pm_delegate 미리보기 (미실행) ===\nrole: developer · tier: normal · 권한 기준: write\n해소: harness=claude model=opus reasoning=None\n대체 하네스·모델: 미설정 (인프라 실패 시 기존 fail-loud)\n"), "{}", run.out);
+    assert!(run.out.starts_with("=== [dry-run] pm delegate 미리보기 (미실행) ===\nrole: developer · tier: normal · 권한 기준: write\n해소: harness=claude model=opus reasoning=None\n대체 하네스·모델: 미설정 (인프라 실패 시 기존 fail-loud)\n"), "{}", run.out);
     assert!(run.out.contains("\nargv: claude -p --output-format stream-json") && run.out.contains("--- 합성 프롬프트 ---\n너는 이 프로젝트의 developer"));
     assert!(run.out.ends_with("TASK 본문\n\n=== [dry-run] 위임 호출 생략 ===\n"), "{}", run.out);
     assert_eq!((home.flow.state(), home.calls(), home.raw_rows().len()), (before, 0, 0));

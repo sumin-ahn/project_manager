@@ -110,7 +110,7 @@ cross 역할은 주인 없는 빈 양식을 막기 위해 rc≠0 으로 거부�
 `--cluster C-<ticket-group>`, 그 밖 `--ticket <T-NNNN>`)이 자동 준비하라는 해결 방법을 낸다. 리뷰 준비는
 `--cluster` 로만 받는다(`--ticket` 리뷰 준비는 rc 2).
 
-## cross-harness 위임 판정 (native 단락 · pm_delegate 채널 · ADR-0075)
+## cross-harness 위임 판정 (native 단락 · pm delegate 채널 · ADR-0075)
 
 transport 규칙은 한 문장이다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면
 `pm delegate` cross 다.
@@ -150,7 +150,7 @@ pm delegate --dry-run \
 - **경계 애매 = hard 상향** — 어느 쪽인지 확실치 않으면 normal 로 내리지 말고 hard 를 고른다
   (난제를 약한 프로필로 돌리는 실패 비용 > 여유 프로필 비용).
 
-티어는 **`--tier hard`**(cross·pm_delegate) 또는 **native 경로의 hard 카드**로 선택한다.
+티어는 **`--tier hard`**(cross·pm delegate) 또는 **native 경로의 hard 카드**로 선택한다.
 codex native 단락에선 난제를 `agent_type="developer-hard"`(`.codex/agents/developer-hard.toml`)로
 spawn 한다(평시는 `agent_type="developer"`). 하드 카드는 **세 하네스가 모두 출하한다** —
 claude `.claude/agents/developer-hard.md` · opencode `.opencode/agents/developer-hard.md` 가
@@ -159,7 +159,7 @@ claude `.claude/agents/developer-hard.md` · opencode `.opencode/agents/develope
 `delegate.developer.hard.harness=claude`·`.model=opus`).
 
 - **hard 프로필 미설정 = fail-loud(대체 동작 없음)** — `delegate.developer.hard.*` 가 없으면
-  pm_delegate 는 `--tier hard` 를 normal 로 낮추지 않고 `rc=1` 로 거부한다(난제를 조용히 약한
+  pm delegate 는 `--tier hard` 를 normal 로 낮추지 않고 `rc=1` 로 거부한다(난제를 조용히 약한
   프로필로 돌리면 의도 왜곡). native 경로도 동일 — 하네스를 이유로 hard 를 normal 로
   대신하지 않으며, 카드가 없는 트리면 명시 추가한다.
 
@@ -169,7 +169,7 @@ claude `.claude/agents/developer-hard.md` · opencode `.opencode/agents/develope
 아래 §실행 패턴의 `spawn_agent` 네이티브 위임을 그대로 쓴다(다른 하네스가 PM 일 때는 각자의 네이티브
 서브에이전트 위임). 리뷰도 같다 — 준비가 낸 프롬프트 파일을 code-reviewer 에 넘긴다(§code-reviewer 위임).
 
-해소된 **target harness != 내 하네스**(cross)면 → 아래 §3 pm_delegate 호출(리뷰는 `--role code-reviewer --cluster`).
+해소된 **target harness != 내 하네스**(cross)면 → 아래 §3 pm delegate 호출(리뷰는 `--role code-reviewer --cluster`).
 
 ### 3. cross 위임 실행 (`pm delegate`)
 
@@ -196,9 +196,9 @@ pm delegate --role <역할> \
   build/plan으로 낮추지 않는다. Claude·OpenCode처럼 단일 경로 쓰기
   격리를 보장하지 못해도 경고 후 사용자가 고른 target으로 계속 실행하며, 역할 규약과 위임 전후
   git/touches 감사가 범위 밖 변경을 loud하게 드러낸다. target 자동 대체나 reviewer 추가 opt-in은 없다.
-- **병렬 위임** = PM 이 자기 하네스의 백그라운드 실행으로 pm_delegate 호출 자체를 병렬화한다.
-  pm_delegate 는 동기·stateless — 병렬은 호출측 책임이다.
-- 같은 세션이 claim 중인 다른 ticket과 `touches`가 겹치면(dry-run 포함) pm_delegate가 이미
+- **병렬 위임** = PM 이 자기 하네스의 백그라운드 실행으로 pm delegate 호출 자체를 병렬화한다.
+  pm delegate 는 동기·stateless — 병렬은 호출측 책임이다.
+- 같은 세션이 claim 중인 다른 ticket과 `touches`가 겹치면(dry-run 포함) pm delegate가 이미
   `=== 병렬 위임 touches 겹침 ===` 경고를 stderr에 낸다(never-block·해결 방법: 순차 실행 또는 슬롯
   분리). 이 경고 하나만으로 "겹치니 직렬"로 판단하지 않는다 — `pm board new`/`promote`가 발행
   시점에 낸 가용(idle) 슬롯 수 재료를 함께 보고, 슬롯이 남아 있으면 순차 대신 슬롯 분리로
@@ -219,7 +219,7 @@ pm delegate --role <역할> \
 delegate.enabled = false
 ```
 
-끄면 세 층이 막는다: `pm_delegate` 실행 `rc=3` · `pm_delegate ticket prepare` `rc=3`(run-dir·라운드
+끄면 세 층이 막는다: `pm delegate` 실행 `rc=3` · `pm delegate ticket prepare` `rc=3`(run-dir·라운드
 순번 미생성) · 훅이 깔린 하네스의 역할 spawn `deny`. `ticket collect`/`copies`와 `--dry-run`은 이 통과 조건
 밖이다(진행 중 라운드가 고아가 되지 않게).
 
@@ -295,7 +295,7 @@ spawn_agent(
 )
 ```
 
-> ⚠ **kill 되어도 산출은 남는다 — 단 `pm_delegate`/`additional_reviewer` 실행에 한한다.**
+> ⚠ **kill 되어도 산출은 남는다 — 단 `pm delegate`/`pm additional-reviewer` 실행에 한한다.**
 > **cross-harness** 위임(`pm delegate`)과 추가 리뷰(`pm additional-reviewer`)는 raw 를 실행 *전*에
 > 공유 JSON 기록 파일(`.project_manager/.local/raw_outputs.json`)에 등재하고 종료 시 감사 관측치
 > (`rc`·`elapsed_sec`·`silence_sec`)로 마감한다. 백그라운드 호출이 끊겨 stdout(그 안의 raw 경로)을
@@ -419,7 +419,7 @@ touches 경로의 실재(소유 repo 좌표 기준) · 묶음 안팎 다른 열�
 > 검증 방법이 `command:` 면 fix developer가 그 명령을 직접 실행하고 정확한 명령·`rc=0`을 라운드에
 > 기록한다(`none` 이면 기록하지 않는다). 돌려받기는 그 기록과 architect/reviewer targeted 계약만 검증하며 검증 명령을 다시 실행하지 않는다.
 > cross fix 라운드는
-> `pm_delegate --resume-from <T-NNNN>` 으로 **직전 dev 세션을 재사용**한다(cold 재투입은 티켓+코드
+> `pm delegate --resume-from <T-NNNN>` 으로 **직전 dev 세션을 재사용**한다(cold 재투입은 티켓+코드
 > 재섭취를 라운드마다 다시 낸다 — fresh 는 resume 미일치 때의 대체 동작·전사 과대 시에만). 실패 처리는
 > [`pm_principles.md`](../../../.project_manager/wiki/pm_principles.md) §"티켓과 위임"을 참조한다.
 

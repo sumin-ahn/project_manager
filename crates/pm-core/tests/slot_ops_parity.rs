@@ -1,5 +1,6 @@
 //! 파이썬 대조: `tools/twoway/gen_slot_ops_cases.py` 가 Python 판 슬롯·task 작업의 순수 규칙을 입력마다 돌려 적은 결과와 Rust 결과가
-//! 같은가(거절 형의 형 이름과 글, 슬롯 번호, 경로 마디 판정, task 첫 pm_state, 보관 이름 판정).
+//! 같은가(거절 형의 형 이름과 글, 슬롯 번호, 경로 마디 판정, task 첫 pm_state, 보관 이름 판정). pm_state 틀의 명령 이름은 지금 표기로
+//! 맞췄다.
 //!
 //! 자료 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다.
 
