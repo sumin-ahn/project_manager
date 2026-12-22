@@ -24,7 +24,7 @@ const USER_DIR_VARIABLES: [&str; 9] =
     ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR"];
 
 /// `pm` 을 띄우는 길로 허용하는 줄 꼴(파일, 줄에 든 글). 그 밖의 `CARGO_BIN_EXE_pm` 은 표 밖 틀이다.
-const LISTED_LAUNCHES: [(&str, &str); 11] = [
+const LISTED_LAUNCHES: [(&str, &str); 14] = [
     ("", "hermetic(env!(\"CARGO_BIN_EXE_pm\")"),
     ("common/mod.rs", "let mut cmd = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     ("delegate_support/mod.rs", "let mut command = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
@@ -44,6 +44,12 @@ const LISTED_LAUNCHES: [(&str, &str); 11] = [
     ("bridge.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm\"))"),
     // 1.11 이 받은 pm 자리(`.local/pm-v2-*`)의 hard link — 그 자리를 `hermetic` 으로 띄운다(N4, `bridge.rs`).
     ("bridge.rs", "std::fs::hard_link(env!(\"CARGO_BIN_EXE_pm\"), &received)"),
+    // 실제 세션 묶음의 시험 설치본 — 평소 시험은 `hermetic` 으로 띄운다. 무시 표시 장면만 실제 하네스가 보이는 PATH 로 띄우고, 그때도 홈은
+    // 장면 폴더 안이다(T-1180, `live.rs`).
+    ("live_support/launch.rs", "copy_executable(Path::new(env!(\"CARGO_BIN_EXE_pm\")), &install)"),
+    // 거울에 올리거나 바이트를 맞댄다 — 이 줄이 띄우지 않는다(T-1180, `live.rs`).
+    ("live_support/scenes.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm-fake-manager\"))"),
+    ("live_support/scenes.rs", "std::fs::read(env!(\"CARGO_BIN_EXE_pm\"))"),
 ];
 
 /// 자식이 받는 환경 — 물려받는 틀은 이 프로세스 환경 위에 명령이 덮은 값, 비우는 틀은 명령이 준 값만.

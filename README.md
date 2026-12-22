@@ -623,10 +623,9 @@ additional_reviewer.reasoning=max
 `local.conf` 키 표기는 **dot notation 하나로 통일**돼 있다(`additional_reviewer.harness`·
 `delegate.timeout`·`ctx.compact_at_pct`·`harness.opencode.pro_model` 형태). 옛 flat 표기
 (`external_review_enabled`·`additional_reviewer_enabled`·`reviewer_cmd`·`ctx_window_tokens_opencode`
-등)는 **읽히지 않고 조용히 무시되지도 않는다** — 그 conf 를 소비하는 도구가 실행 시점에 멈추고
-구키마다 대응 신키(또는 제거됨)를 한 줄씩 찍는다. 엔진은 인스턴스 소유인 `local.conf` 를 대신
-고쳐 쓰지 않으므로 안내대로 키 이름을 바꿔 주면 된다. `pm update` 의 파일 반영 자체는 이 검사에
-막히지 않아서, 구키가 남은 상태에서도 엔진 갱신을 받아 안내를 볼 수 있다.
+등)는 **읽지 않는다**. 옛 키가 남아 있다는 까닭으로 도구가 멈추지는 않고, `pm board lint` 가 모르는 키
+(`local-conf-unknown-key`)로 알린다. 1.x 에서 넘어온 홈의 옛 키는 `pm update` 가 새 키로 옮기거나, 대응하는
+새 키가 없으면 지운다.
 
 압축 기준은 하네스별 희망 토큰 수 3개와 공통 비율 3개로 설정한다. 입력은
 `harness.<name>.ctx_window_tokens`와 `ctx.checkpoint_at_pct`, `ctx.precompact_at_pct`,

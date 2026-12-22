@@ -204,7 +204,7 @@ code-reviewer는 슬롯에서 `git -C <슬롯> diff <merge-base>..HEAD`로 변�
 
 ### 추가 리뷰어 교차검증 (대상 튜플을 선언한 채택자)
 
-추가 리뷰어(additional reviewer)는 위임과 **같은 실행 조건**을 받는 역할이다 — 이 역할만 켜고 끄는 스위치는 없다. 대상 튜플(`additional_reviewer.harness`/`.model`)을 선언한 채택자만 code-reviewer 라운드에 이 역할을 병행한다. 역할 이름도 설정 키(`additional_reviewer.*`)도 추가 리뷰어로 통일돼 있다. 신규 CLI·모듈·설정·raw 인터페이스의 canonical은 `additional_reviewer`다. 개칭 전 `external_review`는 구 설정 키 이주표와 과거 raw header/prefix 판독을 위한 read-only 호환 이름으로만 남으며, 구 실행 파일도 라운드 role 별칭도 다시 만들지 않는다. 구키를 쓰는 채택자 `local.conf` 는 실행 시 안내 1줄을 받는다(마이그레이션 절차는 README).
+추가 리뷰어(additional reviewer)는 위임과 **같은 실행 조건**을 받는 역할이다 — 이 역할만 켜고 끄는 스위치는 없다. 대상 튜플(`additional_reviewer.harness`/`.model`)을 선언한 채택자만 code-reviewer 라운드에 이 역할을 병행한다. 역할 이름도 설정 키(`additional_reviewer.*`)도 추가 리뷰어로 통일돼 있다. 신규 CLI·모듈·설정·raw 인터페이스의 canonical은 `additional_reviewer`다. 개칭 전 이름 `external_review` 는 받지 않는다: 구 실행 파일, 라운드 role 별칭, 과거 raw header 는 읽지 않고 다시 만들지도 않는다. 옛 설정 키(`external_review_*`)도 읽지 않으며, 1.x 에서 넘어온 홈의 `pm update` 가 `additional_reviewer.*` 키로 옮기거나 지운다.
 
 전제는 `local.conf` 의 원자적 튜플 하나다(선언이 없으면 대상이 없어 fail-loud · 미리보기는 `--dry-run`).
 
@@ -229,7 +229,7 @@ pm additional-reviewer --resolve-review <T-NNNN> --pm-verified
 
 사용자에게 올리는 경우는 중대한 scope 확대·그 밖의 독립적 사용자 승인 사유다.
 
-리뷰어 대상은 구조화 키(`additional_reviewer.harness`·`.model`·`.reasoning`)로만 지정한다 — 옛 `reviewer_cmd` 통짜 커맨드 경로는 없어졌고, 엔진이 채택자 conf 를 대신 고쳐 쓰지 않으므로 그 키가 남아 있으면 소비 지점에서 멈추고 교체를 지목한다.
+리뷰어 대상은 구조화 키(`additional_reviewer.harness`·`.model`·`.reasoning`)로만 지정한다 — 옛 `reviewer_cmd` 통짜 커맨드 키는 읽지 않는다. 남아 있으면 `pm board lint` 가 막지 않는 경고 한 줄로 알린다.
 
 Claude Bash 도구로 아래 장시간 커맨드를 실행할 때는 호출층 `timeout: 29300000`(ms)을 반드시 명시한다. 엔진 CLI `--timeout`은 리뷰어 벽시계이고 Bash 호출층 timeout을 대신하지 않는다.
 

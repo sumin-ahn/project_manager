@@ -32,3 +32,8 @@ path = "tests/it.rs"
 [[test]]
 name = "build_identity"
 path = "tests/build_identity.rs"
+
+# 따로 둔다: 실제 하네스 세션 묶음이라 릴리즈 라이브 시험 명령(`qa.live.cmd`)이 이 이름으로 부른다. `it` 안의 거르개로 두면 이름이 바뀌었을 때 0개로 통과하지만, 대상 이름이 없으면 cargo 가 멈춘다. 장면은 무시 표시라 평소 `cargo test` 에서는 판정 함수 시험만 돈다.
+[[test]]
+name = "live"
+path = "tests/live.rs"

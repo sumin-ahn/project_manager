@@ -146,7 +146,11 @@ fn windows_fake(dir: &Path, name: &str, calls: &Path, code: i32) -> String {
 
 impl Lab {
     pub fn new(tag: &str) -> Lab {
-        let tmp = Tmp::new(tag);
+        Lab::with_tmp(Tmp::new(tag))
+    }
+
+    /// 주어진 임시 뿌리에 만든 틀.
+    pub fn with_tmp(tmp: Tmp) -> Lab {
         let fake_bin = tmp.0.join("fake-bin");
         let git_dir = tmp.0.join("git-bin");
         std::fs::create_dir_all(&fake_bin).unwrap();

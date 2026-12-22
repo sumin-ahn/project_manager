@@ -88,6 +88,7 @@ mod prefix_ack;
 mod principles_cli;
 mod project_sync;
 mod relabel_mid_failure;
+mod release_text;
 mod shipped_docs;
 mod shipped_hook_commands;
 mod test_file_registration;

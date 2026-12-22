@@ -329,15 +329,18 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 
 ### 릴리즈 절차 (순서)
 
-릴리즈 commit은 release 브랜치에서 하고 `main`은 merge로 받는다. 보호 브랜치에서 직접 commit하지 않는다. merge commit은 pre-commit 훅 비커버이며 push의 pre-push live-test가 막는다.
+릴리즈 commit은 release 브랜치에서 하고 `main`은 그 릴리즈 commit을 그대로 받는다(빨리 감기). 보호 브랜치에서 직접 commit하지 않는다. 명령과 확인 항목은 `/pm-release` 스킬이 단일 진실이다. 태그 push·공개·main push 는 저마다 사용자 승인을 받는다.
 
-1. **`pm board live-test record`** — 설정된 릴리즈 라이브 시험 명령을 실행해 green(rc 0)을 push 대상 rev에 기록. 손기록하지 않으며 보호훅이 소비한다.
-2. **CHANGELOG 절 확정** — 루트 `CHANGELOG.md`의 `[Unreleased]`를 `## [X.Y.Z] - YYYY-MM-DD`로 확정. 채택자 관점 Added/Changed/Fixed 3~8줄, ticket 번호·내부 세션 용어 금지. 위에 새 빈 `[Unreleased]` 추가.
+1. **PM 홈 미리 받기** — 프레임워크 저장소면 후보로 PM 홈을 먼저 갱신해 써 본다(`pm update --from <후보 checkout>`).
+2. **릴리즈 커밋** — 판 값과 `CHANGELOG.md`(`[Unreleased]` → `## [X.Y.Z] - YYYY-MM-DD`)를 한 커밋으로 확정. 채택자 관점 Added/Changed/Fixed 3~8줄, ticket 번호·내부 세션 용어 금지. 위에 새 빈 `[Unreleased]` 추가.
    재료는 손으로 모으지 않는다 — `pm delegate changelog material --since <직전 태그>` 가 그 태그 이후 완료된 티켓의 목표·결정·완료 조건을 티켓당 블록(분류 후보·채택자 영향 인용·근거 절)으로 낸다. **분류 확정과 문안은 PM이 쓴다**(도구는 판단하지 않는다).
-3. **main push** — 사용자 승인 + `PM_ALLOW_PROTECTED_PUSH=1`; 훅이 `live-test check` green을 요구.
-4. **annotated tag `vX.Y.Z`** push.
-5. **GitHub Release 생성 (필수 · 태그만으론 릴리즈 아님)** — `gh release create vX.Y.Z --notes-file <CHANGELOG 해당 절 추출> --verify-tag`. tag push와 별개이며 Release 객체 없이는 미완료다. gh 미인증이면 생략하지 말고 사용자에게 넘기며 "릴리즈 미완료"로 명시.
-6. **완결 확인** — `gh release view vX.Y.Z`로 Release 객체 존재를 확인해야 종료.
+3. **`pm board live-test record`** — 릴리즈 커밋에서 core 회귀 green 을 확인하고 설정된 릴리즈 라이브 시험 명령을 실행해 green(rc 0)을 기록. 손기록하지 않으며 보호훅이 소비한다. 기록 뒤 커밋을 바꾸면 다시 기록한다.
+4. **annotated tag `vX.Y.Z`** push — 사용자 승인.
+5. **초안 릴리즈 확인** — 태그가 깨운 워크플로가 만든 초안의 자산·합계·판을 확인한다(`gh release view vX.Y.Z`). 자산 워크플로가 없는 프로젝트는 `gh release create vX.Y.Z --draft --notes-file <CHANGELOG 해당 절 추출> --verify-tag` 로 초안을 만들고 자산 확인을 건너뛴다.
+6. **공개 (필수 · 태그만으론 릴리즈 아님)** — 사용자 승인 뒤 `gh release edit vX.Y.Z --notes-file <본문> --draft=false`. gh 미인증이면 생략하지 말고 사용자에게 넘기며 "릴리즈 미완료"로 명시.
+7. **main push** — 사용자 승인 + `PM_ALLOW_PROTECTED_PUSH=1`; 훅이 `live-test check` green을 요구.
+8. **PM 홈 받기** — 프레임워크 저장소면 공개한 판을 PM 홈에 받는다(`pm update --to vX.Y.Z`).
+9. **audience 라벨** — 새로 만들거나 바꾼 스킬·커맨드의 `audience` 를 확정한다.
 
 ## 부트스트랩 직후 첫 turn
 

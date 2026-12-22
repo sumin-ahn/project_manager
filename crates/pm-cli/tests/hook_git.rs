@@ -561,8 +561,8 @@ fn commit_on_a_protected_branch_needs_the_allow() {
             "  PM 은 보호 브랜치에 자율 commit/push 하지 않는다 — 작업 브랜치로 옮겨 커밋하라:",
             "    git switch -c <작업-브랜치>      # 새로 파거나",
             "    git switch <기존-작업-브랜치>    # 이미 있으면 그리로",
-            "  릴리즈도 같다 — 릴리즈 커밋은 release 브랜치에서 하고 'main' 은 merge 로 받는다",
-            "  (merge 커밋은 이 훅이 안 보므로 escape 불요).",
+            "  릴리즈도 같다 — 릴리즈 커밋은 release 브랜치에서 하고 'main' 은 그 커밋을 빨리 감기로 받는다",
+            "  (빨리 감기와 merge 는 이 훅이 안 보므로 escape 불요).",
             "  사용자 명시 OK 면:",
             "    PM_ALLOW_PROTECTED_COMMIT=1 git commit ...",
         ]
