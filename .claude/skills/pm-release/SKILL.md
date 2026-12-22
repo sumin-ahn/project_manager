@@ -77,7 +77,11 @@ pm board live-test record --task <task> --repo <repo> --slot <N>     # 플랫폼
 
 ### 4. 태그 push — 사용자 승인
 
+먼저 원격 main 이 릴리즈 커밋의 조상인지 본다. rc 0 이 아니면 7단계의 main push 가 공개한 뒤에 거절되므로 태그를 올리지 않는다. 통합 브랜치에 main 을 합치고 2단계부터 다시 한다.
+
 ```bash
+git fetch origin main
+git merge-base --is-ancestor FETCH_HEAD <릴리즈 커밋>
 # 사용자 승인 필요
 git tag -a vX.Y.Z -m vX.Y.Z <릴리즈 커밋>
 git push origin refs/tags/vX.Y.Z:refs/tags/vX.Y.Z
@@ -103,7 +107,7 @@ sha256sum -c SHA256SUMS                                  # 받은 폴더에서, 
   .\pm-desktop-windows-x86_64.exe --smoke --registry "<이번 확인 전용 projects.json 절대경로>"
   ```
 
-- 하나라도 어긋나면 공개하지 않는다. 고친 새 릴리즈 커밋을 만들고, 사용자 승인을 받아 `gh release delete vX.Y.Z --cleanup-tag --yes` 로 초안과 태그를 지운 뒤 3단계부터 다시 한다. 러너 사정으로만 실패했으면 초안을 지우고(`gh release delete vX.Y.Z --yes`, 태그는 남는다) 그 실행을 다시 돌린다. 초안이 남아 있으면 다시 돌린 실행이 초안 만들기에서 멈춘다.
+- 하나라도 어긋나면 공개하지 않는다. 고친 새 릴리즈 커밋을 만들고, 사용자 승인을 받아 `gh release delete vX.Y.Z --cleanup-tag --yes` 로 초안과 원격 태그를, `git tag -d vX.Y.Z` 로 이 PC 의 태그를 지운 뒤 3단계부터 다시 한다. 러너 사정으로만 실패했으면 그 실행을 다시 돌리기 전에 초안을 지운다(`gh release delete vX.Y.Z --yes`, 태그는 남는다). 지우지 않으면 초안이 둘이 될 수 있다.
 - 자산을 손으로 올리거나 덮어쓰지 않는다.
 
 ### 6. 공개 — 사용자 승인

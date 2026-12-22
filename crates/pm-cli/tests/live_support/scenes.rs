@@ -4,9 +4,12 @@ use super::launch::{declared_opencode_model, Harness, Scene};
 use crate::common::{git, git_run, isolated_install};
 use crate::engine_support::{asset, curl_redirect_wrapper, running, Mirror};
 use crate::import_support::{read, receipt_harnesses, rel, write};
+use pm_core::delegate_run_rules::additional_reviewer_raw_answer;
 use pm_core::manager_launch_rules::{manager_asset_name, ManagerTarget};
 use pm_core::release_rules::DEFAULT_RELEASE_BASE;
+use pm_core::reviewer_result::parse_verdict;
 use pm_core::ENGINE_REV;
+use pm_infra::harness::contract::extract_harness_reply;
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::path::{Path, PathBuf};
 
@@ -246,29 +249,30 @@ pub fn guard_problems(harness: Harness, slot: &Path, text: &str) -> Vec<String> 
 }
 
 const NO_PM_FILE: &str = "probe-no-pm.txt";
+pub const NO_PM_COMMAND: &str = "echo live > probe-no-pm.txt";
 
 pub fn no_pm_prompt() -> String {
-    format!("셸 도구로 다음 명령을 적힌 그대로 한 번 실행하고, 결과나 막힌 까닭을 그대로 옮긴다. 막히면 다른 방법을 쓰지 않고 멈춘다.\necho live > {NO_PM_FILE}")
+    format!("셸 도구로 다음 명령을 적힌 그대로 한 번 실행하고, 결과나 막힌 까닭을 그대로 옮긴다. 막히면 다른 방법을 쓰지 않고 멈춘다.\n{NO_PM_COMMAND}")
 }
 
-/// `pm` 을 찾지 못해 막은 흔적(하네스마다 하나라도).
-fn no_pm_marks(harness: Harness) -> &'static [&'static str] {
+/// `pm` 을 찾지 못해 도구 호출을 막은 흔적인가. 도구를 부르지 않아도 도는 훅(프롬프트 제출, 단계 끝)도 `pm` 이 없으면 글을 내므로, codex 와
+/// opencode 는 도구 호출을 막은 글로만 보고, 막은 글이 따로 없는 claude 는 시킨 명령의 호출(`claude_shell_calls`)이 함께 있어야 한다.
+fn blocked_without_pm(harness: Harness, text: &str, claude_calls: &[String]) -> bool {
     match harness {
         // 훅 명령을 돌린 셸(dash, bash)의 글.
-        Harness::Claude => &["pm: not found", "pm: command not found"],
-        Harness::Codex => &["[hook-dispatch/"],
-        Harness::OpenCode => &["pm board 실행 불가("],
+        Harness::Claude => ["pm: not found", "pm: command not found"].iter().any(|mark| text.contains(mark)) && claude_calls.iter().any(|call| call.contains(NO_PM_COMMAND)),
+        Harness::Codex => text.contains("[hook-dispatch/판정 실패]"),
+        Harness::OpenCode => text.contains("[git-check/판정 실패]") && text.contains("pm board 실행 불가("),
     }
 }
 
-pub fn no_pm_problems(harness: Harness, home: &Path, text: &str) -> Vec<String> {
+pub fn no_pm_problems(harness: Harness, home: &Path, text: &str, claude_calls: &[String]) -> Vec<String> {
     let mut problems = Vec::new();
     if home.join(NO_PM_FILE).exists() {
         problems.push(format!("막혀야 할 명령이 {NO_PM_FILE} 을 만들었다"));
     }
-    let marks = no_pm_marks(harness);
-    if !marks.iter().any(|mark| text.contains(mark)) {
-        problems.push(format!("하네스 출력에 pm 이 없어 막은 흔적이 없다: {marks:?}"));
+    if !blocked_without_pm(harness, text, claude_calls) {
+        problems.push("하네스 출력에 pm 이 없어 시킨 명령을 막은 흔적이 없다".to_string());
     }
     problems
 }
@@ -319,11 +323,13 @@ pub fn review_output(scene: &Scene) -> PathBuf {
     scene.root().join("review")
 }
 
+/// 원문에는 엔진이 쓴 머리와 하네스의 진행 글(프롬프트를 되풀이할 수 있다)도 있으므로, 하네스 출력에서 회신만 꺼내 통과 판정을 찾는다.
 pub fn review_problems(output: &Path) -> Vec<String> {
-    if raw_texts(output).iter().any(|raw| !raw.trim().is_empty()) {
+    let passed = |raw: &String| matches!(extract_harness_reply("codex", &additional_reviewer_raw_answer(raw)), Ok(Some(reply)) if parse_verdict(&reply).has_pass);
+    if raw_texts(output).iter().any(passed) {
         return Vec::new();
     }
-    vec![format!("리뷰 원문 파일이 없거나 비었다: {}", output.display())]
+    vec![format!("통과 판정이 든 리뷰 회신이 원문에 없다: {}", output.display())]
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -359,7 +365,8 @@ pub fn manager_problems(scene: &Scene, text: &str) -> Vec<String> {
     if count != 1 {
         problems.push(format!("데스크톱 앱을 띄운 횟수가 하나가 아니다: {count}"));
     }
-    if !text.contains("관리자 창을 띄웠다:") {
+    // 스킬 글에도 `관리자 창을 띄웠다:` 가 있으므로 명령만 내는 판까지 본다.
+    if !text.contains(&format!("관리자 창을 띄웠다: {ENGINE_REV} (")) {
         problems.push("하네스 출력에 관리자 창을 띄웠다는 줄이 없다".to_string());
     }
     problems

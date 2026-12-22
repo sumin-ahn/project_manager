@@ -5,7 +5,7 @@
 //! - 세션의 `HOME` 은 장면마다 새로 만든 폴더다. 사용자 홈을 그대로 주면 `pm import` 가 사용자의 설치본을 바꾸고, 하네스가 여는 로그인
 //!   셸이 사용자의 `~/.local/bin` 을 PATH 앞에 둔다. 하네스의 로그인·설정 폴더는 그 안에 링크로 잇는다(복사하지 않아 갱신된 인증이 원본에
 //!   남는다). 링크는 세션이 끝나면 지운다.
-//! - codex 는 임시 `CODEX_HOME` 에 `auth.json` 사본 하나를 두고 돈다(`CodexHome`).
+//! - codex 는 임시 `CODEX_HOME` 에서 돈다. 로그인 파일은 거기서도 원본 링크다(`CodexHome`).
 //! - PATH 는 시험 설치본(`pm`) 폴더, 하네스 하나와 `node` 로 가는 링크 폴더, 그리고 `pm` 이나 하네스가 든 폴더를 뺀 부모 PATH 다.
 
 use crate::common::{fake_exec, holds_harness, isolated_install, Tmp, ISOLATED_USER_HOME};
@@ -18,7 +18,7 @@ use pm_infra::harness::delegate_env::child_env;
 use pm_infra::process::{run_captured, CaptureError, Captured, ChildEnv, ExecSearch, InterruptGuard, SpawnSpec, SystemClock, KILL_GRACE};
 use pm_pycompat::pyjson::{loads, JValue};
 use std::ffi::{OsStr, OsString};
-use std::os::unix::fs::{symlink, DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{symlink, DirBuilderExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -35,7 +35,6 @@ const CODEX_MODEL: &str = "gpt-5.6-terra";
 const AUTH_FILE: &str = "auth.json";
 const CODEX_FOLDER: &str = ".codex";
 const PRIVATE_DIR_MODE: u32 = 0o700;
-const PRIVATE_FILE_MODE: u32 = 0o600;
 /// 세션 git 의 사용자(지어낸 값).
 const SESSION_GITCONFIG: &str = "[user]\n\tname = live\n\temail = live@example.invalid\n[core]\n\tautocrlf = false\n";
 
@@ -137,8 +136,8 @@ pub fn session_argv(harness: Harness, root: &Path, model: &str, codex_sandbox: O
     argv
 }
 
-/// 임시 `CODEX_HOME` — 인증 파일 사본(0600)과 장면 뿌리의 신뢰 설정. 장면 작업 폴더 밖의 새 폴더(0700)이고, 버려질 때(실패해 풀릴 때도)
-/// 폴더째 지운다. 지우지 못하면 시험이 실패한다.
+/// 임시 `CODEX_HOME` — 로그인 파일의 원본 링크와 장면 뿌리의 신뢰 설정. 장면 작업 폴더 밖의 새 폴더(0700)이고, 버려질 때(실패해 풀릴 때도)
+/// 폴더째 지운다. 지우기는 링크를 따라가지 않아 원본은 남는다. 지우지 못하면 시험이 실패한다.
 pub struct CodexHome(PathBuf);
 
 impl CodexHome {
@@ -147,9 +146,9 @@ impl CodexHome {
         let path = base.join(format!("live-codex-home-{}-{number}", std::process::id()));
         std::fs::DirBuilder::new().mode(PRIVATE_DIR_MODE).create(&path).unwrap();
         let home = CodexHome(path);
-        let bytes = std::fs::read(source.join(AUTH_FILE)).unwrap_or_else(|error| panic!("codex 로그인 파일을 읽지 못했다: {} ({error})", source.join(AUTH_FILE).display()));
-        let mut copy = std::fs::OpenOptions::new().write(true).create_new(true).mode(PRIVATE_FILE_MODE).open(home.0.join(AUTH_FILE)).unwrap();
-        std::io::Write::write_all(&mut copy, &bytes).unwrap();
+        let login = source.join(AUTH_FILE);
+        assert!(login.is_file(), "codex 로그인 파일이 없다: {}", login.display());
+        symlink(login, home.0.join(AUTH_FILE)).unwrap();
         // 출하 훅·규칙은 신뢰한 프로젝트에서만 읽힌다.
         std::fs::write(home.0.join("config.toml"), format!("[projects.\"{}\"]\ntrust_level = \"trusted\"\n", trusted.display())).unwrap();
         home
@@ -163,7 +162,7 @@ impl CodexHome {
 impl Drop for CodexHome {
     fn drop(&mut self) {
         if let Err(error) = std::fs::remove_dir_all(&self.0) {
-            let text = format!("codex 로그인 사본을 지우지 못했다. 손으로 지운다: {} ({error})", self.0.display());
+            let text = format!("codex 임시 홈을 지우지 못했다. 손으로 지운다: {} ({error})", self.0.display());
             if std::thread::panicking() {
                 eprintln!("{text}");
             } else {
@@ -254,6 +253,25 @@ pub fn said(captured: &Captured) -> String {
     text
 }
 
+/// claude 세션이 부른 셸 명령(`stream-json` 의 `assistant` 줄에 든 `Bash` 도구 호출). 훅이 막은 호출도 든다.
+pub fn claude_shell_calls(captured: &Captured) -> Vec<String> {
+    let text = |value: &JValue, key: &str| value.get(key).and_then(JValue::as_str).map(str::to_string);
+    let mut commands = Vec::new();
+    for line in String::from_utf8_lossy(&captured.stdout).lines() {
+        let Ok(event) = loads(line) else { continue };
+        if text(&event, "type").as_deref() != Some("assistant") {
+            continue;
+        }
+        let Some(JValue::Arr(items)) = event.get("message").and_then(|message| message.get("content")) else { continue };
+        for item in items {
+            if text(item, "type").as_deref() == Some("tool_use") && text(item, "name").as_deref() == Some("Bash") {
+                commands.extend(item.get("input").and_then(|input| text(input, "command")));
+            }
+        }
+    }
+    commands
+}
+
 /// 장면 하나 — 임시 뿌리와 시험 설치본(`user-home/.local/bin/pm`), 설치 준비에 쓰는 가짜 하네스.
 pub struct Scene {
     pub lab: Lab,
@@ -310,6 +328,7 @@ impl Scene {
     }
 
     /// 하네스나 하네스를 띄우는 `pm` 하나를 끝까지 돌린다. 출력은 작업 폴더에 남긴다. 띄우지 못하거나 한도를 넘기면 Err.
+    /// 한도를 넘기거나 Ctrl+C 를 받으면 프로세스 그룹을 끊는다. 하네스가 따로 세션을 연 자식은 그 그룹에 없어 끊지 않는다.
     pub fn run(&self, harness: Harness, argv: Vec<String>, cwd: &Path, path: &OsStr, limit: Duration) -> Result<Captured, String> {
         assert!(!INTERRUPTED.load(Ordering::SeqCst), "Ctrl+C 로 멈춘 실행이라 세션을 띄우지 않는다");
         let guard = InterruptGuard::install().unwrap();
@@ -337,7 +356,10 @@ impl Scene {
                 INTERRUPTED.store(true, Ordering::SeqCst);
                 panic!("Ctrl+C 로 멈췄다");
             }
-            Err(CaptureError::TimedOut) => Err(format!("{}초 안에 끝나지 않아 끊었다", limit.as_secs())),
+            Err(CaptureError::TimedOut) => Err(format!(
+                "{}초 안에 끝나지 않아 끊었다. 하네스가 따로 세션을 연 자식은 끊지 않으므로 남은 프로세스를 확인한다",
+                limit.as_secs()
+            )),
             Err(error) => Err(format!("{error:?}")),
         }
     }

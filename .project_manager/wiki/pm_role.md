@@ -329,7 +329,7 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 
 ### 릴리즈 절차 (순서)
 
-릴리즈 commit은 release 브랜치에서 하고 `main`은 merge로 받는다. 보호 브랜치에서 직접 commit하지 않는다. merge commit은 pre-commit 훅 비커버이며 push의 pre-push live-test가 막는다. 명령과 확인 항목은 `/pm-release` 스킬이 단일 진실이다. 태그 push·공개·main push 는 저마다 사용자 승인을 받는다.
+릴리즈 commit은 release 브랜치에서 하고 `main`은 그 릴리즈 commit을 그대로 받는다(빨리 감기). 보호 브랜치에서 직접 commit하지 않는다. 명령과 확인 항목은 `/pm-release` 스킬이 단일 진실이다. 태그 push·공개·main push 는 저마다 사용자 승인을 받는다.
 
 1. **PM 홈 미리 받기** — 프레임워크 저장소면 후보로 PM 홈을 먼저 갱신해 써 본다(`pm update --from <후보 checkout>`).
 2. **릴리즈 커밋** — 판 값과 `CHANGELOG.md`(`[Unreleased]` → `## [X.Y.Z] - YYYY-MM-DD`)를 한 커밋으로 확정. 채택자 관점 Added/Changed/Fixed 3~8줄, ticket 번호·내부 세션 용어 금지. 위에 새 빈 `[Unreleased]` 추가.

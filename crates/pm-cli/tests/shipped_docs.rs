@@ -1710,6 +1710,12 @@ const WORDING: &[Row] = &[
     // 설치 뒤 PATH 가 닿는 자리(Linux 는 그 셸, Windows 는 새 터미널)와 PC 마다 한 번인 갱신.
     Row {
         files: &["README.md"],
+        has: &["`pm board lint` 가 모르는 키 (`local-conf-unknown-key`)로 알린다", "`pm update` 가 새 키로 옮기거나"],
+        lacks: &["실행 시점에 멈추고", "대신 고쳐 쓰지 않으므로"],
+        from: &[],
+    },
+    Row {
+        files: &["README.md"],
         has: &["Linux 는 `export` 를 실행한 그 셸에서, Windows 는 새 터미널에서", "`pm update` 는 PC 마다 한 번이면 된다", "처음 실행할 때"],
         lacks: &["PM 홈마다"],
         from: &[],
