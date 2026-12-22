@@ -242,7 +242,7 @@ fn locked_new(ctx: &Ctx, identity: &Identity, cluster: &str, branch: &str, membe
         return Ok(Locked::Stop(reject(
             ctx,
             &format!(
-                "[중단] 코드 트리를 해소하지 못했다 — 정체성 (repo={} · slot={} · task={}) 이 슬롯 대여 기록의 활성 슬롯과 조인되지 않는다. `pm_handoff`/`worktree_pool` 로 슬롯을 확인한 뒤 다시 실행하라.",
+                "[중단] 코드 트리를 해소하지 못했다 — 정체성 (repo={} · slot={} · task={}) 이 슬롯 대여 기록의 활성 슬롯과 조인되지 않는다. `pm config status` 로 슬롯을 확인한 뒤 다시 실행하라.",
                 shown(identity.repo.as_deref()),
                 shown(identity.slot),
                 shown(identity.task.as_deref())

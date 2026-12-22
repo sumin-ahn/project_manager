@@ -218,7 +218,7 @@ impl Flow {
         let bare = home.join(".repos/code.git");
         Flow::git_in(&tmp, &tmp, &["clone", "-q", "--bare", source.to_str().unwrap(), bare.to_str().unwrap()]);
         std::fs::create_dir_all(bare.join("info")).unwrap();
-        std::fs::write(bare.join("info/exclude"), "# pm_delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n").unwrap();
+        std::fs::write(bare.join("info/exclude"), "# pm delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n").unwrap();
         let slot = home.join("work/code_1");
         Flow::git_in(&tmp, &bare, &["worktree", "add", "-q", "-b", "task/t1", slot.to_str().unwrap(), "main"]);
         std::fs::write(home.join(".gitignore"), "work/\n.repos/\n.project_manager/board/\n.project_manager/.local/\n").unwrap();

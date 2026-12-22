@@ -1,12 +1,12 @@
 ---
 name: pm-release
-description: "릴리즈 절차 명령어化 — adopter#0 sync 선행 → live-test record(readonly 슬롯 핀·설정된 라이브 시험 명령 rc 확인) → main push(대화 승인·자동 안 함) → tag → gh release create → 관리자 자산 3종 도착 확인(release-manager.yml) → gh release view 완결 확인 → adopter#0 받아 반영 → audience 라벨. backbone = board.py live-test record/check + pm_update(= pm-update 스킬). 공개 main push 는 사용자 승인 유지. Triggers: '릴리즈 내', 'release vX.Y.Z', '태그·GitHub Release', 'pm-release'."
+description: "릴리즈 절차 명령어化 — adopter#0 sync 선행 → live-test record(readonly 슬롯 핀·설정된 라이브 시험 명령 rc 확인) → main push(대화 승인·자동 안 함) → tag → gh release create → 관리자 자산 3종 도착 확인(release-manager.yml) → gh release view 완결 확인 → adopter#0 받아 반영 → audience 라벨. backbone = pm board live-test record/check + pm update(= pm-update 스킬). 공개 main push 는 사용자 승인 유지. Triggers: '릴리즈 내', 'release vX.Y.Z', '태그·GitHub Release', 'pm-release'."
 audience: pm-internal
 ---
 
 # /pm-release — 릴리즈 절차 (순서 고정·명령어化)
 
-기존 엔진 CLI(`board.py live-test record/check` · `pm_update`=[[pm-update]])와 `git`/`gh`를 순서대로 호출한다. **공개 main push는 사용자 승인을 유지하며 이 스킬이 대신 실행하지 않는다.** 청중은 릴리즈를 내는 PM(`pm-internal`)이다.
+기존 엔진 CLI(`pm board live-test record/check` · `pm update`=[[pm-update]])와 `git`/`gh`를 순서대로 호출한다. **공개 main push는 사용자 승인을 유지하며 이 스킬이 대신 실행하지 않는다.** 청중은 릴리즈를 내는 PM(`pm-internal`)이다.
 
 환경별 명령 문법은 부트스트랩의 "현재 환경" 표시에 맞춰 [Windows 안내](../references/environment-windows.md) 또는 [Linux/macOS 안내](../references/environment-posix.md)를 참조한다.
 
@@ -24,7 +24,7 @@ pm config sync-adapter-config --check
 ```
 
 두 번째 명령 rc=0이 adopter#0 받아 반영 완료 조건이다. red면 live-test/main push/tag/GitHub Release로
-진행하지 않고 `--accept` 또는 pm-update 재실행 해결 방법으로 먼저 일치시킨다.
+진행하지 않고 `--accept` 또는 pm update 재실행 해결 방법으로 먼저 일치시킨다.
 
 ### 2. live-test record (플랫폼·라이브 검증)
 
@@ -34,15 +34,15 @@ Windows 전체 검증은 모든 구현·통합이 끝난 릴리즈 직전에 실
 
 ```bash
 # main-참조 기준면 = readonly 슬롯(detached·origin/main 추적).
-python3 .project_manager/tools/board.py live-test record --cwd <readonly 슬롯 절대경로>
-#   readonly 슬롯 경로는 `pm-config status` 의 role=readonly 행에서 확인(`worktree` 서브커맨드는 add·prune-stale·remove 뿐).
+pm board live-test record --cwd <readonly 슬롯 절대경로>
+#   readonly 슬롯 경로는 `pm config status` 의 role=readonly 행에서 확인(`worktree` 서브커맨드는 add·prune-stale·remove 뿐).
 ```
 
-record는 릴리즈 라이브 시험 전에 추가 리뷰 라운드 기록의 미해소 must-fix를 차단한다(rc=1·우회 플래그 없음). 차단되면 현재 티켓 fix의 기계 확인이 끝난 리뷰 집계 티켓만 `additional_reviewer.py --resolve-review <T-NNNN> --pm-verified`로 선언한다. 다른 티켓이나 근거 리뷰 집계 티켓으로 남은 must-fix를 넘기는 처분은 없다. 상태는 `additional_reviewer.py --rounds-report`로 확인하며 `live-test check`도 같은 판정을 반복한다.
+record는 릴리즈 라이브 시험 전에 추가 리뷰 라운드 기록의 미해소 must-fix를 차단한다(rc=1·우회 플래그 없음). 차단되면 현재 티켓 fix의 기계 확인이 끝난 리뷰 집계 티켓만 `pm additional-reviewer --resolve-review <T-NNNN> --pm-verified`로 선언한다. 다른 티켓이나 근거 리뷰 집계 티켓으로 남은 must-fix를 넘기는 처분은 없다. 상태는 `pm additional-reviewer --rounds-report`로 확인하며 `live-test check`도 같은 판정을 반복한다.
 
 - 릴리즈 readonly 기준면은 기존 `--cwd <절대경로>`로 핀한다. 일반 task의 소유 작업공간에서 live-test를 기록하는 경우는 `--task <task> --repo <repo> --slot <N>`으로 실행 대상을 선택한다. task 귀속과 선택한 HEAD·브랜치·검증 값을 연결한다. 두 경로를 섞거나 다중 슬롯에서 암묵적으로 고르지 않는다.
-- 릴리즈 전 추가 리뷰어 교차검증(`additional_reviewer`)의 `--paths`도 같은 readonly 슬롯 worktree를 가리킨다.
-- record는 PM 홈 local.conf `qa.live.cmd`에 정한 릴리즈 라이브 시험 명령을 그 기준면에서 실행하고 rc로만 판정한다. 명령이 없으면 실행하지 않고 멈춘다(`pm-config apply --set "qa.live.cmd=<명령>"`로 정한다). rc가 0이 아니면 fail을 기록하고 릴리즈를 막는다.
+- 릴리즈 전 추가 리뷰어 교차검증(`pm additional-reviewer`)의 `--paths`도 같은 readonly 슬롯 worktree를 가리킨다.
+- record는 PM 홈 local.conf `qa.live.cmd`에 정한 릴리즈 라이브 시험 명령을 그 기준면에서 실행하고 rc로만 판정한다. 명령이 없으면 실행하지 않고 멈춘다(`pm config apply --set "qa.live.cmd=<명령>"`로 정한다). rc가 0이 아니면 fail을 기록하고 릴리즈를 막는다.
 - board 출력 `live-test: pass @ <커밋> (rc=0) ✓`을 확인해 보고한다.
 - live tier는 **release 단일**이고 **3 하네스 실측**이다 — claude·opencode 는 한 묶음 전 구간(부트스트랩~핸드오프·multi-repo·multi-user), codex 는 위임 완주와 relay 마커 정체성 2건으로 커버 깊이가 얕다. opencode 는 회사 기준 버전·격리 홈 폴더(실행 위치)·출하 `.opencode/opencode.jsonc` 가 선언한 모델로 돈다.
 

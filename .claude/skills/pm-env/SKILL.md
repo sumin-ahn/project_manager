@@ -15,7 +15,7 @@ audience: user-entrypoint
 ## 인접 스킬
 
 - **pm-env**: repo·worktree·slot·upstream 값 셋업/조회.
-- [[pm-update]]: 현재 upstream으로 엔진 갱신. 여기서 값을 바꾸면 pm-update가 적용한다.
+- [[pm-update]]: 현재 upstream으로 엔진 갱신. 여기서 값을 바꾸면 pm update가 적용한다.
 - [[pm-bootstrap]]: 세션 시작 시 task 진입·상태점검.
 
 ## repo add

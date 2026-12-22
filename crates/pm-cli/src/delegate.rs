@@ -604,7 +604,7 @@ fn dry_run(ctx: &Ctx, args: &RunArgs, preview: &Preview, argv: Vec<String>) -> R
     let role = plan.role.as_str();
     let (harness, model) = (plan.primary.harness.as_str(), plan.primary.model.as_str());
     let shown = |reasoning: Option<&str>| reasoning.unwrap_or("None").to_string();
-    out.line("=== [dry-run] pm_delegate 미리보기 (미실행) ===");
+    out.line("=== [dry-run] pm delegate 미리보기 (미실행) ===");
     out.line(&format!("role: {role} · tier: {} · 권한 기준: {}", plan.tier, perm_kind(role)));
     if let Some(sources) = &preview.seats.cluster_sources {
         let review = &sources.review;

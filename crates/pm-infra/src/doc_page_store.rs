@@ -754,15 +754,12 @@ mod tests {
         assert_eq!(read_source(Some("(none)"), kit.root(), &mut std::io::empty()).unwrap(), "");
     }
 
-    /// `test_domain_template_anchors_capture_draft_derivation` — 세 출하 템플릿의 `_template.md` 에서 안내 블록을 뽑는다.
+    /// `test_domain_template_anchors_capture_draft_derivation` — 출하 `_template.md`(뿌리 원본, 출하 판 셋도 이 글이다)에서 안내 블록을 뽑는다.
     #[test]
     fn domain_template_anchors_capture_draft_derivation() {
-        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-        for target in ["claude_code", "codex", "opencode"] {
-            let domain: PathBuf = [workspace.as_path(), Path::new("templates"), Path::new(target), Path::new(".project_manager"), Path::new("wiki"), Path::new("domain")].iter().collect();
-            let text = std::fs::read_to_string(domain.join(DOMAIN_TEMPLATE_FILE)).unwrap();
-            assert!(text.contains(CURRENT_TRUTH_GUIDE_MARKER), "{target}");
-            assert!(!current_truth_guide_block(&domain).unwrap().is_empty(), "{target}");
-        }
+        let domain = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join(".project_manager").join("wiki").join("domain");
+        let text = std::fs::read_to_string(domain.join(DOMAIN_TEMPLATE_FILE)).unwrap();
+        assert!(text.contains(CURRENT_TRUTH_GUIDE_MARKER));
+        assert!(!current_truth_guide_block(&domain).unwrap().is_empty());
     }
 }

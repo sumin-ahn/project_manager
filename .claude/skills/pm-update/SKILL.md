@@ -14,11 +14,11 @@ upstream 엔진 변경을 `pm update` 로 받아 반영한다. `pm` 은 이 PC �
 
 ## 범위
 
-- **pm-update** = 이 PC 의 pm + 이 프로젝트의 엔진 파일·기본 하네스 어댑터 갱신(upstream→채택자).
+- **pm update** = 이 PC 의 pm + 이 프로젝트의 엔진 파일·기본 하네스 어댑터 갱신(upstream→채택자).
 - upstream 값 전환은 [[pm-env]], 세션 시작 상태점검은 [[pm-bootstrap]].
-- **두 하네스 구성의 추가 하네스**(`add-harness`로 얹은 `.opencode/*` 등)도 engine.manifest 추가 하네스 절째로 pm-update가 전파한다 — 한 줄의 `@render` 유무가 **전파 방식**을 정한다(채널은 하나다).
-  - **어댑터 렌더물**(`@render @target-owned`, 예 `.opencode/agents`·`.claude/agents`): pm-update가 채택자 `local.conf` 값으로 **다시 렌더**한다. 카드의 `model`을 손으로 고쳐도 다음 pm-update가 conf 값으로 되돌린다 — 값을 바꾸는 자리는 `local.conf`의 `delegate.<role>[.<tier>].{model,reasoning}`다. 추가 하네스 구획은 pm-update가 갱신마다 그 하네스의 상류 manifest에서 다시 만들므로, 상류가 어댑터 파일을 더하거나 지워도 `add-harness`를 다시 실행하지 않는다.
-  - **어댑터 엔진 파일**(`@source=templates/<harness>/… @target-owned`, 예 `.opencode/lib`): pm-update가 byte-copy로 갱신한다. 엔진 실행 파일과 짝인 파일들이라 이 채널이 없으면 엔진↔어댑터 skew가 쌓인다.
+- **두 하네스 구성의 추가 하네스**(`add-harness`로 얹은 `.opencode/*` 등)도 engine.manifest 추가 하네스 절째로 pm update가 전파한다 — 한 줄의 `@render` 유무가 **전파 방식**을 정한다(채널은 하나다).
+  - **어댑터 렌더물**(`@render @target-owned`, 예 `.opencode/agents`·`.claude/agents`): pm update가 채택자 `local.conf` 값으로 **다시 렌더**한다. 카드의 `model`을 손으로 고쳐도 다음 pm update가 conf 값으로 되돌린다 — 값을 바꾸는 자리는 `local.conf`의 `delegate.<role>[.<tier>].{model,reasoning}`다. 추가 하네스 구획은 pm update가 갱신마다 그 하네스의 상류 manifest에서 다시 만들므로, 상류가 어댑터 파일을 더하거나 지워도 `add-harness`를 다시 실행하지 않는다.
+  - **어댑터 엔진 파일**(`@source=templates/<harness>/… @target-owned`, 예 `.opencode/lib`): pm update가 byte-copy로 갱신한다. 엔진 실행 파일과 짝인 파일들이라 이 채널이 없으면 엔진↔어댑터 skew가 쌓인다.
 - 구획에 손으로 넣은 행은 갱신 때 관리에서 빠지고 파일은 그대로 남는다. 갱신 출력이 그 목록을 알린다.
 
 사용 시점: upstream 변경/주기적 freshness 점검, 또는 `pm config status` 의 `## 맞춘 판:` 줄이 이 PC 의 pm 보다 새 판이라고 알릴 때.
@@ -53,7 +53,7 @@ pm update                      # local.conf upstream.path= 자동(URL·경로 �
 
 이 PC 의 pm 을 바꾼 뒤 이 프로젝트 파일을 맞춘다(manifest 경로만 byte-overwrite 하며 `@render` path 는 operational 토큰을 재치환한다). 다른 checkout 에서 받을 때만 `--from <checkout>` 을 명시한다. 하네스 설정이 바뀌었다는 줄이 나오면 하네스 세션을 다시 연다.
 
-동기 뒤 managed config 완료 통과 조건을 확인한다. red면 안내된 `--accept <경로>` 또는 pm-update
+동기 뒤 managed config 완료 통과 조건을 확인한다. red면 안내된 `--accept <경로>` 또는 pm update
 재실행으로 일치시킨 뒤 다시 검사하며, rc=0 전에는 받아 반영 완료로 기록하지 않는다.
 
 ```bash

@@ -26,7 +26,7 @@ self-driven 으로 구동한다. claude_code 의 `CLAUDE.md`+`.claude/`·opencod
   - **운영 규율** = canonical 스킬(`.agents/skills`·아래 §스킬).
   - **실행 모델·위임 규약** = `$pm-bootstrap` 커맨드 카드가 하네스 감지(`CODEX_THREAD_ID`/`CODEX_CI`
     env)로 codex 절을 내보낸다(아래 §PM 시작).
-  - **부수 이득**: 방법론이 전부 pm_update 갱신 도달 채널(TOML @source·스킬·엔진 카드)에 실려 —
+  - **부수 이득**: 방법론이 전부 `pm update` 갱신 도달 채널(TOML @source·스킬·엔진 카드)에 실려 —
     instance-owned 진입 doc 의 drift 지점이 codex 엔 애초에 생기지 않는다.
 - **`.codex/config.toml`·`.codex/hooks.json`** (instance-owned·채택자 소유) — ctx checkpoint 안내
   (문서화된 `model_auto_compact_token_limit` + 비차단 PreCompact 구조화 메시지). manifest 밖이라
@@ -115,7 +115,7 @@ instance-owned 어댑터 config는 manifest 밖이라 byte-copy 전파를 타지
 
 | 파일 | 분류 | 도달 방식 |
 | --- | --- | --- |
-| `.codex/hooks.json` | `managed` | 무편집이면 `pm_update`가 백업 후 자동 갱신 + `/hooks` 재승인 안내 |
+| `.codex/hooks.json` | `managed` | 무편집이면 `pm update` 가 백업 후 자동 갱신 + `/hooks` 재승인 안내 |
 | `.codex/config.toml` | `report` | 갱신 0 · drift 한 줄 보고 |
 | `.claude/settings.json` | `report` | 동상 |
 | `.opencode/opencode.jsonc` | `report` | 동상 |
@@ -134,29 +134,29 @@ instance-owned 어댑터 config는 manifest 밖이라 byte-copy 전파를 타지
 하네스가 Codex 로 위임한 실행 포함)는 묻지 않고 바뀐 hook을 건너뛴다(codex-cli 0.166.0 실측). 그
 사이 실행된 spawn은 `pm board lint`의 `codex-delegate-matcher-miss`로 드러난다.
 
-## 채택 (pm_import — 정규 경로)
+## 채택 (`pm import`)
 
-채택은 **manager 루트의 `pm-import.sh`(`/.cmd`) 파사드**(= `pm import` 호출)로 한다 — 어댑터
-복사·placeholder 치환·board init·git init(`--new`)까지 한 번에 처리한다.
+채택은 `pm import` 로 한다 — 어댑터 복사·placeholder 치환·board init·git init(`--new`)까지 한 번에 처리한다.
+이 PC 에 `pm` 이 없으면 루트 [`README.md`](../../README.md) §"도입과 엔진 관리" 의 설치 줄로 먼저 설치한다.
 
 ```bash
 # 신규 프로젝트 (디렉토리 생성 + git init)
-<manager>/pm-import.sh --new <PATH> --harness codex
+pm import --new <PATH> --harness codex
 
 # 기존 프로젝트에 도입 (비파괴·충돌 파일 백업)
-<manager>/pm-import.sh --into <PATH> --harness codex
+pm import --into <PATH> --harness codex
 
 # 적용 전 계획만 미리보기 (파일시스템 미변경) — 권장
-<manager>/pm-import.sh --new <PATH> --harness codex --dry-run
+pm import --new <PATH> --harness codex --dry-run
 ```
 
-> Windows 는 `pm-import.cmd`. `.codex/agents/*.toml` 의 `model`·`model_reasoning_effort` 는 렌더 토큰
+> `.codex/agents/*.toml` 의 `model`·`model_reasoning_effort` 는 렌더 토큰
 > (`{{DELEGATE_MODEL_<ROLE>}}`·`{{DELEGATE_REASONING_<ROLE>}}`)이다. 설치한 홈에서 이 카드들은 git 이
 > 추적하지 않는 파일이고, clone 마다 그 PC 의 local.conf `delegate.<role>.model`·`delegate.<role>.reasoning`
 > 값으로 그린다(developer-hard 는 `delegate.developer.hard.model`·`delegate.developer.hard.reasoning`).
-> 그리는 실행은 설치·`add-harness`·`pm update`·`pm-config init`·`pm-config apply`·부트스트랩이고, 새로 받은
-> clone 은 `pm-config init` 으로 그린다. 값이 없으면 그 줄이 주석(TODO)으로 바뀌어 사용자 config 기본 모델을
-> 상속한다. 값은 `pm-config apply --set <키>=<값>` 으로 정한다(카드를 손으로 고치면 다음 그리기가 되돌린다).
+> 그리는 실행은 설치·`add-harness`·`pm update`·`pm config init`·`pm config apply`·부트스트랩이고, 새로 받은
+> clone 은 `pm config init` 으로 그린다. 값이 없으면 그 줄이 주석(TODO)으로 바뀌어 사용자 config 기본 모델을
+> 상속한다. 값은 `pm config apply --set <키>=<값>` 으로 정한다(카드를 손으로 고치면 다음 그리기가 되돌린다).
 > opencode 의 `{{OPENCODE_PRO_MODEL}}` 조회 단계는 codex 에 없다. 기존 인스턴스에 codex 를 얹으려면
 > `add-harness codex`(이미 있는 `AGENTS.md` 는 덮지 않고 그대로 둔다).
 
@@ -283,25 +283,14 @@ spike-new … 전체는 `.agents/skills/` 디렉토리)은 codex 가 `.agents/sk
   `-c 'projects={"<절대경로>"={trust_level="trusted"}}'` 를 쓴다(codex-cli 0.166.0 실측, 역할 카드를 읽음).
   따옴표 키 꼴 `-c 'projects."<경로>".trust_level="trusted"'` 은 효과가 없다. 훅 신뢰(`/hooks`)는 대신하지 않는다.
 
-## 엔진 동기화 (메인테이너 · 루트 → 이 타깃)
+## 출하 파일의 원본 (메인테이너)
 
-루트에서 이 타깃으로 엔진을 동기화한다 (엔진 경로만 덮어씀 — 어댑터 보존·하네스별 판 manifest·ADR-0054).
-전체 엔진 변경은 이 타깃만 손으로 골라 실행하지 말고, 루트에서 `--all-targets`로 `templates/` 아래의
-**존재하는 모든 타깃**에 전파한다. 아래 `--target codex`는 이 타깃만 의도적으로 재동기화할 때 쓴다.
+이 폴더에는 이 타깃 고유 파일만 둔다. `.project_manager/engine.manifest` 가 저장소 뿌리에서 읽는 행(원본이 `templates/`
+밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만들며, `@render` 행은 이
+타깃의 호출 표기로 그린다. 그 자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
 
-**루트에서 전체 전파, 또는 이 타깃만 의도적으로 갱신 (`--target`):**
 ```bash
-# 루트 repo 에서
-python3 .project_manager/tools/pm_update.py --from . --all-targets --dry-run
-python3 .project_manager/tools/pm_update.py --from . --target codex --dry-run
-python3 .project_manager/tools/pm_update.py --from . --target codex
-```
-
-**타깃 내부에서 실행 (self-location):**
-```bash
-cd templates/codex
-pm update --from ../../ --dry-run
-pm update --from ../../
+cargo test --workspace --locked
 ```
 
 ## 참고

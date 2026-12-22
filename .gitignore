@@ -1,11 +1,5 @@
 # 모노레포 루트 ignore (인스턴스 소유 · D10).
-# 템플릿(templates/<target>/.gitignore 시작 파일·templates/claude_code/.claude/.gitignore)·엔진(.project_manager/.gitignore) 규칙은 각자.
-
-__pycache__/
-*.py[cod]
-.pytest_cache/
-venv/
-.venv/
+# 템플릿(templates/claude_code/.claude/.gitignore 등)·엔진(.project_manager/.gitignore) 규칙은 각자.
 
 # Claude Code 서브에이전트 격리 worktree 잔재 (PM 10차 — 코드 ticket 병렬 격리용·repo 사본).
 .claude/worktrees/
@@ -23,7 +17,6 @@ work/
 manager/ui/dist/
 /dist/
 /build/
-manager/_build_info.py
 *.tsbuildinfo
 
 # Rust 작업공간 빌드 산출물 (v2.0.0 전환).

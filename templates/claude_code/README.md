@@ -24,18 +24,18 @@ PM(메인 세션)이 `Agent` 툴을 `subagent_type=developer|architect|code-revi
 호출하면 `.claude/agents/*.md` 정의가 별도 자식 세션에서 구동된다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다. 표준 위임 프롬프트는
 `/pm-dev-delegate` skill. (위임 *개념*·generate≠evaluate 는 루트 README 사용법·특징 절.)
 
-## 채택 (pm_import — 정규 경로)
+## 채택 (`pm import`)
 
-manager 루트의 `pm-import.sh`(`/.cmd`) 파사드로 한다 (`--harness`를 생략하면 이 PC 의 PATH 에
-실행 파일이 있는 하네스의 어댑터만 채택하고, `--harness all` 은 등록 전부다):
+이 PC 에 `pm` 이 없으면 루트 [`README.md`](../../README.md) §"도입과 엔진 관리" 의 설치 줄로 먼저 설치한다.
+`--harness` 를 생략하면 이 PC 의 PATH 에 실행 파일이 있는 하네스의 어댑터만 채택하고, `--harness all` 은 등록 전부다:
 
 ```bash
-<manager>/pm-import.sh --new <dest>             # 신규 프로젝트 + PATH 에 있는 하네스의 어댑터
-<manager>/pm-import.sh --into <dest>            # 기존 프로젝트에 같은 어댑터 도입 (비파괴·충돌 백업)
-<manager>/pm-import.sh --new <dest> --dry-run   # 같은 어댑터 적용 계획만 — 파일 미변경 (권장)
+pm import --new <dest>             # 신규 프로젝트 + PATH 에 있는 하네스의 어댑터
+pm import --into <dest>            # 기존 프로젝트에 같은 어댑터 도입 (비파괴·충돌 백업)
+pm import --new <dest> --dry-run   # 같은 어댑터 적용 계획만 — 파일 미변경 (권장)
 ```
 
-(Windows 는 `pm-import.cmd`.) placeholder 표는 루트 [`docs/placeholders.md`](../../docs/placeholders.md).
+placeholder 표는 루트 [`docs/placeholders.md`](../../docs/placeholders.md).
 
 ### trust 확인 (미승인 시)
 
@@ -62,19 +62,14 @@ Claude Code의 native auto-compaction을 켠 채 사용한다. 메인 PM 세션�
 자동 빈 양식의 구간·서사 불릿은 PM이 채운다. instance-owned는 `settings.json`뿐이므로 기존 채택자는 자기 파일에 남은
 압축 전·압축 후 이벤트 훅 항목을 지운다(CHANGELOG 안내).
 
-## 엔진 동기화 (메인테이너 · 루트 → 이 타깃)
+## 출하 파일의 원본 (메인테이너)
 
-엔진 경로만 덮어쓴다 — 어댑터·CLAUDE.md·README 는 보존(manifest 밖). 전체 엔진 변경은 이 타깃만
-손으로 골라 실행하지 말고, 루트에서 `--all-targets`로 `templates/` 아래의 **존재하는 모든 타깃**에
-전파한다. 아래 `--target claude_code`는 이 타깃만 의도적으로 재동기화할 때 쓴다.
+이 폴더에는 이 타깃 고유 파일만 둔다. `.project_manager/engine.manifest` 가 저장소 뿌리에서 읽는 행(원본이 `templates/`
+밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만들며, `@render` 행은 이
+타깃의 호출 표기로 그린다. 그 자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
 
 ```bash
-# 루트에서 전체 전파, 또는 이 타깃만 의도적으로 갱신 (--target)
-python3 .project_manager/tools/pm_update.py --from . --all-targets --dry-run
-python3 .project_manager/tools/pm_update.py --from . --target claude_code --dry-run
-
-# 타깃 내부에서 (self-location)
-cd templates/claude_code && pm update --from ../../ --dry-run
+cargo test --workspace --locked
 ```
 
 ## 참고

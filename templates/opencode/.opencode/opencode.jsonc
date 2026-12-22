@@ -3,7 +3,7 @@
   // 진입 doc 공통 코어 + opencode-고유 운영 지침 로드. AGENTS.md(harness-neutral
   // 공통 코어)는 opencode 가 자동 로드하고, opencode-고유 실행 모델·위임 규약은 pm-instructions.md 로
   // 이관해 이 `instructions` 배열로 함께 로드한다 — 둘이 합쳐 PM 운영 매뉴얼이 된다. pm-instructions.md
-  // 는 @source 전파 등록(engine.manifest)이라 방법론 갱신이 pm_update 로 채택자에 도달한다(instance-owned
+  // 는 @source 전파 등록(engine.manifest)이라 방법론 갱신이 pm update 로 채택자에 도달한다(instance-owned
   // AGENTS.md 와 대비). 채택자는 자기 지침을 추가하려면 이 배열에 경로를 덧붙인다.
   "instructions": [
     ".opencode/pm-instructions.md"

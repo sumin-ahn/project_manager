@@ -1,18 +1,21 @@
 //! 출하 파일 모으기·확인·표 만들기 — 빌드 스크립트(`build.rs`, `#[path]` 로 넣음)와 이 crate 의 시험이 같은 파일을 쓴다.
 //!
 //! git 추적 목록(`git ls-files -s -z`, 한 번)으로 판 폴더 셋의 템플릿 파일과 판 manifest 가 뿌리에서 읽는 원본을 모으고
-//! (`pm_core::shipped_rules`), 작업 트리 바이트를 읽어 sha256 을 단다. 표 3.1(설계)의 조건 하나라도 맞으면 첫 실패의 글로 끝난다.
+//! (`pm_core::shipped_rules`), 작업 트리 바이트를 읽어 sha256 을 단다. 뿌리 원본은 하나이고 판 폴더에 사본을 두지 않는다: 판마다의
+//! 그 자리(`templates/<판>/<경로>`)는 뿌리 원본을 판 그리기(`pm_core::render_rules::template_copy_bytes`)로 만들어 표에 넣는다.
+//! 표 3.1(설계)의 조건 하나라도 맞으면 첫 실패의 글로 끝난다.
 //! 차례는 키 바이트 차례와 sha256 글 차례로만 정한다(폴더 나열 차례·OS·체크아웃 자리에 기대지 않는다). git 은 물려받은 환경에서
 //! `GIT_` 로 시작하는 변수를 지우고 부른다. 이 파일은 `std` 와 `pm_core` 만 쓴다.
 
 use pm_core::install_rules::HARNESS_TEMPLATE_DIRS;
-use pm_core::manifest_rules::{parse_manifest_text, ManifestEntry};
+use pm_core::manifest_rules::{manifest_owner_index, parse_manifest_text, remap_to_dest, source_root_rel, ManifestEntry};
+use pm_core::render_rules::template_copy_bytes;
 use pm_core::sha256::sha256_hex;
 use pm_core::shipped_rules::{
-    is_template_file, is_under, root_sources, shipped_sources, template_dirs, template_key, template_rel, uncovered_adapter_files,
-    unknown_placeholders, TEMPLATES_DIR, TEMPLATE_MANIFEST_REL,
+    is_engine_copy, is_template_file, is_under, root_sources, shipped_sources, template_dirs, template_key, template_rel,
+    template_skill_name, uncovered_adapter_files, unknown_placeholders, TEMPLATES_DIR, TEMPLATE_MANIFEST_REL,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -168,6 +171,52 @@ fn executable_of(root: &Path, entry: &TrackedEntry) -> Result<bool, CollectError
     }
 }
 
+/// 작업 트리에서 읽은 추적 출하 파일 — 키 → (바이트, 실행 권한).
+type TrackedFiles = BTreeMap<String, (Vec<u8>, bool)>;
+
+/// 행의 원본이 뿌리(판 폴더와 엔진 사본 자리 밖)면 그 경로.
+fn root_source(entry: &ManifestEntry) -> Option<String> {
+    let source = source_root_rel(entry).replace('\\', "/");
+    (!is_engine_copy(&source) && !is_under(&source, TEMPLATES_DIR)).then_some(source)
+}
+
+/// 판마다 뿌리 원본 행이 소유한 자리의 키를 뿌리 바이트로 만든다(키, 바이트, 뿌리 키의 실행 권한). 추적 판 파일의 소유 행이 뿌리 원본
+/// 행이면(뿌리에 같은 이름이 없어도) 실패한다: 설치 때만 깔리고 갱신에서 빠진다. 스킬 이름표는 추적 키와 만든 키의
+/// 합에서 뽑는다(실행 때 이름표와 같은 규칙).
+fn derived_template_files(manifests: &[(&str, Vec<ManifestEntry>)], tracked: &TrackedFiles) -> Result<Vec<(String, Vec<u8>, bool)>, CollectError> {
+    let mut planned = Vec::new();
+    for (dir, entries) in manifests {
+        let roots: Vec<Option<String>> = entries.iter().map(root_source).collect();
+        for key in tracked.keys() {
+            let owner = template_rel(key, dir).and_then(|rel| manifest_owner_index(entries, rel, false));
+            if owner.is_some_and(|index| roots[index].is_some()) {
+                return fail(format!("뿌리 원본의 판 사본이 남아 있다(원본은 뿌리 하나): {key}"));
+            }
+        }
+        for (index, (entry, source)) in entries.iter().zip(&roots).enumerate() {
+            let Some(source) = source else { continue };
+            for (source_key, (bytes, executable)) in tracked.iter().filter(|(key, _)| is_under(key, source)) {
+                let dest = remap_to_dest(source_key, source, &entry.path);
+                if manifest_owner_index(entries, &dest, false) != Some(index) || !is_template_file(&dest) {
+                    continue;
+                }
+                planned.push((template_key(dir, &dest), dest, *dir, entry, source_key, bytes, *executable));
+            }
+        }
+    }
+    let keys = tracked.keys().chain(planned.iter().map(|(key, ..)| key));
+    let skill_names: Vec<String> = keys.filter_map(|key| template_skill_name(key)).collect::<BTreeSet<_>>().into_iter().map(str::to_string).collect();
+    planned
+        .iter()
+        .map(|(key, dest, dir, entry, source_key, bytes, executable)| {
+            match template_copy_bytes(entry, dest, source_key, dir, bytes, &skill_names) {
+                Ok(drawn) => Ok((key.clone(), drawn, *executable)),
+                Err(error) => fail(format!("{key}: {error}")),
+            }
+        })
+        .collect()
+}
+
 /// 이 프로세스 환경으로 출하 파일을 모으고 확인한다.
 pub(crate) fn collect(root: &Path) -> Result<Collected, CollectError> {
     collect_with_env(root, &std::env::vars_os().collect::<Vec<_>>())
@@ -220,10 +269,15 @@ fn collect_with_env(root: &Path, inherited: &Inherited) -> Result<Collected, Col
             return fail(format!("manifest 에 없는 하네스별 판 파일: {}", template_key(dir, rel)));
         }
     }
-    let mut files = BTreeMap::new();
-    let mut contents = BTreeMap::new();
+    let mut sources = TrackedFiles::new();
     for (key, executable) in executables {
         let bytes = std::fs::read(root.join(&key)).or_else(|error| fail(format!("{key}: {error}")))?;
+        sources.insert(key, (bytes, executable));
+    }
+    let derived = derived_template_files(&manifests, &sources)?;
+    let mut files = BTreeMap::new();
+    let mut contents = BTreeMap::new();
+    for (key, bytes, executable) in sources.into_iter().map(|(key, (bytes, executable))| (key, bytes, executable)).chain(derived) {
         if let Ok(text) = std::str::from_utf8(&bytes) {
             let unknown = unknown_placeholders(text);
             if !unknown.is_empty() {
@@ -355,6 +409,12 @@ mod tests {
         }
     }
 
+    /// `BASE_FILES` 의 뿌리 `.gitattributes` 로 만든 판 키 셋을 더한 표의 키(바이트 차례).
+    fn base_keys() -> Vec<String> {
+        let derived = ["claude_code", "codex", "opencode"].map(|dir| format!("templates/{dir}/.gitattributes"));
+        BASE_FILES.iter().map(|(rel, _)| rel.to_string()).chain(derived).collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
     /// 같은 내용을 다른 폴더에 다른 만든 차례로 둔 두 저장소의 표 바이트가 같고, 실행 권한은 index mode 를 따른다.
     #[test]
     fn same_tree_in_two_places_gives_same_table() {
@@ -366,7 +426,7 @@ mod tests {
         assert_eq!(table_source(&one), table_source(&two));
         assert_eq!(one.contents, two.contents);
         let keys: Vec<&str> = one.files.keys().map(String::as_str).collect();
-        assert_eq!(keys, BASE_FILES.map(|(rel, _)| rel).iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>());
+        assert_eq!(keys, base_keys());
         assert!(one.files["templates/claude_code/.claude/run.sh"].1 && !one.files[".gitattributes"].1);
         assert!(one.rerun.iter().any(|path| path.ends_with("index")));
     }
@@ -394,17 +454,59 @@ mod tests {
         assert_eq!(table_source(&with_env), table_source(&fixture.collect().unwrap()));
     }
 
-    /// 추적돼 있어도 의존 설치물·낡은 바이트코드·판 맨 위 README·진입 스크립트는 넣지 않는다(Python
+    /// 추적돼 있어도 의존 설치물·낡은 바이트코드·판 맨 위 README 는 넣지 않는다(Python
     /// `test_tracked_source_inventory_still_applies_policy_exclusions`, R6-04 가 넘김).
     #[test]
     fn tracked_policy_exclusions_are_not_embedded() {
         let fixture = Fixture::new();
-        for rel in ["node_modules/pkg.js", "__pycache__/stale.pyc", "README.md", "pm-config.sh", "pm-update.cmd", "kept.txt", "a/README.md"] {
+        for rel in ["node_modules/pkg.js", "__pycache__/stale.pyc", "README.md", "kept.txt", "a/README.md"] {
             fixture.write(&format!("templates/codex/{rel}"), b"tracked\n");
         }
         fixture.git(&["add", "-A"]);
         let keys: Vec<String> = fixture.collect().unwrap().files.into_keys().filter(|key| key.starts_with("templates/codex/")).collect();
-        assert_eq!(keys, ["templates/codex/.project_manager/engine.manifest", "templates/codex/AGENTS.md", "templates/codex/a/README.md", "templates/codex/kept.txt"]);
+        assert_eq!(keys, ["templates/codex/.gitattributes", "templates/codex/.project_manager/engine.manifest", "templates/codex/AGENTS.md", "templates/codex/a/README.md", "templates/codex/kept.txt"]);
+    }
+
+    /// 뿌리 원본 행의 판 키는 뿌리 바이트로 만든다: `@render` 행은 그 판의 호출 표기와 평탄 명령으로, 아닌 행은 바이트 그대로. 실행 권한은
+    /// 뿌리 키를 따르고, 더 구체적인 행이 가진 자리는 그 행의 것이다.
+    #[test]
+    fn root_sources_make_the_template_keys() {
+        let fixture = Fixture::new();
+        fixture.write("templates/codex/.project_manager/engine.manifest", b".gitattributes\n.project_manager/wiki/role.md\n.agents/skills @render @source=.claude/skills\n.agents/skills/pm-y/SKILL.md @source=templates/codex/.agents/skills/pm-y/SKILL.md\n");
+        fixture.write("templates/opencode/.project_manager/engine.manifest", b".gitattributes\n.claude/skills @render\n.opencode/command/pm-x.md @render @source=.claude/skills/pm-x/SKILL.md\n");
+        let card = "`/pm-x` `/pm-y` {{PROJECT_NAME}} [references/operational-details.md](references/operational-details.md)\n";
+        fixture.write(".claude/skills/pm-x/SKILL.md", card.as_bytes());
+        fixture.write(".claude/skills/pm-x/run.sh", b"#!/bin/sh\n");
+        fixture.write(".claude/skills/pm-y/SKILL.md", b"root\n");
+        fixture.write("templates/codex/.agents/skills/pm-y/SKILL.md", b"codex own\n");
+        fixture.write(".project_manager/wiki/role.md", b"`/pm-x`\n");
+        fixture.git(&["add", "-A"]);
+        fixture.git(&["update-index", "--chmod=+x", ".claude/skills/pm-x/run.sh"]);
+        let collected = fixture.collect().unwrap();
+        let text = |key: &str| String::from_utf8(collected.contents[&collected.files[key].0].clone()).unwrap();
+        assert_eq!(text("templates/codex/.agents/skills/pm-x/SKILL.md"), card.replace("/pm-x`", "$pm-x`").replace("/pm-y`", "$pm-y`"));
+        assert_eq!(text("templates/codex/.agents/skills/pm-y/SKILL.md"), "codex own\n");
+        assert_eq!(text("templates/codex/.project_manager/wiki/role.md"), "`/pm-x`\n");
+        assert_eq!(text("templates/opencode/.claude/skills/pm-x/SKILL.md"), card);
+        assert!(text("templates/opencode/.opencode/command/pm-x.md").contains("](../../.claude/skills/pm-x/references/operational-details.md)"));
+        assert!(collected.files["templates/codex/.agents/skills/pm-x/run.sh"].1 && !collected.files["templates/codex/.agents/skills/pm-x/SKILL.md"].1);
+        assert!(!collected.files.contains_key("templates/claude_code/.project_manager/wiki/role.md"));
+    }
+
+    /// 만든 판 키 자리에 추적 파일이 남으면 실패한다(출하 원본은 뿌리 하나).
+    #[test]
+    fn leftover_template_copy_fails() {
+        let fixture = Fixture::new();
+        fixture.write("templates/codex/.gitattributes", b"* text=auto\n");
+        fixture.git(&["add", "-A"]);
+        assert_eq!(fixture.error(), "뿌리 원본의 판 사본이 남아 있다(원본은 뿌리 하나): templates/codex/.gitattributes");
+        // 뿌리에 짝이 없는 이름도 같다.
+        let fixture = Fixture::new();
+        fixture.write("templates/codex/.project_manager/engine.manifest", b".gitattributes\n.agents/skills @render @source=.claude/skills\n");
+        fixture.write(".claude/skills/pm-x/SKILL.md", b"root\n");
+        fixture.write("templates/codex/.agents/skills/pm-y/SKILL.md", b"extra\n");
+        fixture.git(&["add", "-A"]);
+        assert_eq!(fixture.error(), "뿌리 원본의 판 사본이 남아 있다(원본은 뿌리 하나): templates/codex/.agents/skills/pm-y/SKILL.md");
     }
 
     /// B1: 추적 파일을 작업 트리에서 읽지 못하면 실패.

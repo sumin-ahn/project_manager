@@ -126,7 +126,7 @@ pub fn affected_domain_titles(ctx: &Ctx, ticket: &str) -> Result<Vec<(String, Op
         match normalize_repo_path(touch, &ctx.home.root) {
             Ok(path) => normalized.push(path),
             Err(RepoCoordError::Coordinate(reason)) => {
-                return Err(EngineError::new("RepoCoordinateError", format!("ticket_finish: touch {} 좌표 정규화 실패 — {reason}", py_repr_str(touch))))
+                return Err(EngineError::new("RepoCoordinateError", format!("pm finish: touch {} 좌표 정규화 실패 — {reason}", py_repr_str(touch))))
             }
             Err(RepoCoordError::Engine(error)) => return Err(error),
         }
@@ -227,7 +227,7 @@ mod tests {
         let git = kit.git();
         let error = affected_domain_titles(&ctx(&kit, &git), "T-0473").unwrap_err();
         assert_eq!(error.kind, "RepoCoordinateError");
-        assert!(error.detail.starts_with("ticket_finish: touch 'work/project_manager_2/src/bad.py' 좌표 정규화 실패 — touches slot 불일치"), "{}", error.detail);
+        assert!(error.detail.starts_with("pm finish: touch 'work/project_manager_2/src/bad.py' 좌표 정규화 실패 — touches slot 불일치"), "{}", error.detail);
     }
 
     /// `affected_domain_titles_nonprefixed_touches_skip_coordinate_loader` 바꿔 옮김(동작으로) — 접두 없는 touch 만이면 대여 기록을 읽지

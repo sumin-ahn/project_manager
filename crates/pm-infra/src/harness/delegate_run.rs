@@ -794,7 +794,7 @@ pub fn run_attempt(ctx: &Ctx, spec: &AttemptSpec, rt: &mut Runtime) -> Result<De
             transport.launch_binding_mode.get_or_insert(PRE_SPAWN_BINDING_FAIL_CLOSED);
         }
         let elapsed = rt.clock.now() - started;
-        let stderr = format!("pm_delegate pre-spawn rejection: {}: {}", DelegateError::TYPE_NAME, error.message());
+        let stderr = format!("pm delegate pre-spawn rejection: {}: {}", DelegateError::TYPE_NAME, error.message());
         let transport = transport_texts(prompt.as_ref());
         let meta = raw_meta(
             spec,
@@ -1542,7 +1542,7 @@ mod attempt_tests {
         assert_eq!(row.get("rc").and_then(JValue::as_int), Some(1));
         assert_eq!(row.get("finish_note").and_then(JValue::as_str), Some("pre-spawn rejection"));
         let raw = std::fs::read_to_string(row.get("raw_path").and_then(JValue::as_str).unwrap()).unwrap();
-        assert!(raw.contains("pm_delegate pre-spawn rejection: DelegateError: codex read 역할 preflight 실패"));
+        assert!(raw.contains("pm delegate pre-spawn rejection: DelegateError: codex read 역할 preflight 실패"));
         assert_eq!(fixture.temp_leftovers(), Vec::<String>::new());
     }
 

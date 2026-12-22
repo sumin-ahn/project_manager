@@ -674,7 +674,7 @@ impl<'a> FinishRecord<'a> {
 
     fn run_steps(&self, ticket: &str, dry_run: bool) -> Result<Exit, FinishError> {
         let out = self.ctx.out;
-        out.line(&format!("[ticket_finish] {ticket} 완료 기록 시작 (dry_run={})", if dry_run { "True" } else { "False" }));
+        out.line(&format!("[pm finish] {ticket} 완료 기록 시작 (dry_run={})", if dry_run { "True" } else { "False" }));
         self.warn_pm_direct(ticket)?;
         if let Some(block) = self.dod_block(ticket)? {
             out.err_line(&format!("\n[중단] {block}"));

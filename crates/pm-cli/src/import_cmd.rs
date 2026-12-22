@@ -32,6 +32,7 @@ use pm_core::shipped_record::{entry_kind, EntryKind, ReceiptPatch, ShippedEntry}
 use pm_core::update_rules::is_agent_card;
 use pm_core::upstream_rules::validate_upstream_value;
 use pm_core::ENGINE_REV;
+use pm_core::shipped_rules::template_skill_name;
 use pm_infra::adapter_config::{in_sync_config_entries, judge_adapter_configs};
 use pm_infra::agent_cards::{card_targets, draw_agent_cards, CardError};
 use pm_infra::areas_store::{require_home_git_top, HomeGitError, HOME_GIT_RULE};
@@ -85,10 +86,6 @@ const OPENCODE_MODEL_KEY: &str = "harness.opencode.pro_model";
 const LOCAL_CONF_REL: &str = ".project_manager/local.conf";
 /// board init 이 `fs::write_atomic`(고정 이름 임시 파일 `<이름>.tmp`)으로 쓰는 자리 — 그 임시 자리가 링크면 쓰기 바탕도 거절하지만 그때는 앞 파일을 이미 썼으므로, 쓰기 전에 계획째 본다.
 const ATOMIC_WRITE_PLACES: [&str; 3] = [LOCAL_CONF_REL, ".project_manager/areas.md", ".project_manager/wiki/pm_state.md"];
-/// 스킬 카드 자리(판 기준 `<뿌리>/<하위>/<이름>/SKILL.md`).
-const SKILL_ROOTS: [(&str, &str); 2] = [(".claude", "skills"), (".agents", "skills")];
-const SKILL_CARD: &str = "SKILL.md";
-const TEMPLATES_PREFIX: &str = "templates/";
 
 /// 홈을 찾기 전의 실행 바탕 — 현재 폴더, 환경, 출력, 시계, git, Ctrl+C 처리기, 마지막으로 끝낸 차례 이름.
 pub(crate) struct RunBase<'a> {
@@ -196,17 +193,8 @@ pub(crate) fn render_failure(error: EngineError, head: &str, rerun: &Rerun) -> P
 
 /// 이 실행 파일이 출하하는 스킬 카드 이름(정렬, 겹침 없음) — 그리기의 스킬 이름표(U1-A. Python 은 실행 홈 checkout 의 스킬 폴더).
 pub(crate) fn shipped_skill_names() -> Vec<String> {
-    let mut names = BTreeSet::new();
-    for file in shipped::files() {
-        let Some(rest) = file.key.strip_prefix(TEMPLATES_PREFIX) else { continue };
-        let parts: Vec<&str> = rest.split('/').collect();
-        if let [_, top, sub, name, card] = parts.as_slice() {
-            if *card == SKILL_CARD && SKILL_ROOTS.contains(&(*top, *sub)) {
-                names.insert((*name).to_string());
-            }
-        }
-    }
-    names.into_iter().collect()
+    let names: BTreeSet<&str> = shipped::files().filter_map(|file| template_skill_name(file.key)).collect();
+    names.into_iter().map(str::to_string).collect()
 }
 
 /// 이 대상 뿌리의 모델 목록 조회 맥락(조회는 대상 폴더에서, 이 프로세스 환경, Ctrl+C 처리기를 넘긴다).
@@ -520,7 +508,7 @@ fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&D
 fn print_plan(base: &RunBase, args: &ImportArgs, target: &Target, selected: &[&'static str], plan: &Plan, fill_harness: &str, live: bool) -> Result<(), PmError> {
     let out = base.out;
     let mode = if target.is_new { "--new" } else { "--into" };
-    out.line(&format!("[pm_import] {mode} {}  harness={}  weight={}", target.shown, selected.join(","), args.weight.name()));
+    out.line(&format!("[pm import] {mode} {}  harness={}  weight={}", target.shown, selected.join(","), args.weight.name()));
     out.line(&format!("  소스: pm {ENGINE_REV} 에 든 출하 파일 (templates/{})", plan.trees.join("+")));
     for action in &plan.actions {
         out.line(&action.describe(&target.dest).map_err(EngineError::from)?);

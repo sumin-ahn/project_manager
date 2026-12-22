@@ -142,7 +142,7 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
             Err(failure) => return ctx_stop(ctx, stage, failure),
         }
     };
-    out.line(&format!("[pm_import add-harness] {harness} → {}", pm_infra::paths::display(&home_root)));
+    out.line(&format!("[pm import add-harness] {harness} → {}", pm_infra::paths::display(&home_root)));
     out.line(&format!("  소스: pm {ENGINE_REV} 에 든 출하 파일 (templates/{tree})"));
     out.line(&format!("  스코프: 어댑터 네임스페이스 + 하네스별 판 @render ({adapter_scope} + {root_doc} · host 실소유 경로 제외)"));
     for action in &actions {

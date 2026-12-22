@@ -1453,7 +1453,7 @@ fn finished_tail_counts_only_the_members_own_residue() {
     let fx = Fx::new("tail");
     let run = fx.close();
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    let segments: Vec<&str> = run.out.split("[ticket_finish] ").skip(1).collect();
+    let segments: Vec<&str> = run.out.split("[pm finish] ").skip(1).collect();
     assert_eq!(segments.len(), 2, "{}", run.out);
     for segment in segments {
         let ticket = &segment[..6];

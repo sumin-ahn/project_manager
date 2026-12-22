@@ -393,7 +393,7 @@ mod tests {
         let only_first = only_first.unwrap();
         // `second-only` 는 덮이지 않은 행이고 second 고유 경로라 second 를 더한다.
         assert_eq!(only_first.variants, ["first", "second"]);
-        assert!(only_first.text.starts_with(&first) && only_first.text.contains("# ── 선택한 하네스별 판 합집합: second (pm_import/pm_update 생성) ──\nsecond-only\n"));
+        assert!(only_first.text.starts_with(&first) && only_first.text.contains("# ── 선택한 하네스별 판 합집합: second (pm import/pm update 생성) ──\nsecond-only\n"));
         let plain = select_plan_manifest(&format!("{SELF_ROW}    @source=templates/first/.project_manager/engine.manifest\nshared.md\n"), &variants).unwrap();
         assert_eq!(plain.variants, ["first"]);
         assert_eq!(plain.text, first);

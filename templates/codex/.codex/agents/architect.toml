@@ -1,5 +1,5 @@
 # templates/codex/.codex/agents/architect.toml — codex custom agent (in-session spawn 대상)
-# @render 대상(engine.manifest) — 아래 토큰은 import/pm_update 가 채택자 값으로 치환.
+# @render 대상(engine.manifest) — 아래 토큰은 pm import/pm update 가 채택자 값으로 치환.
 name = "architect"
 description = "설계 노동 전문 subagent. PM(메인세션)이 설계 spike(idea promote/kill·ADR 초안·spec 추출·ticket 본문 가설·인터페이스 설계·cross-module 영향)을 in-session spawn 위임할 때. 산출=근거 있는 권고+DRAFT(발행·승인은 PM). board 조작·ADR 발행·idea promote 금지. 단 architecture.md·status.md content-truth 는 유지."
 # 모델·추론 강도의 **실값은 리터럴이 아니라 local.conf `delegate.architect.{model,reasoning}` 의

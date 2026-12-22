@@ -55,7 +55,7 @@ pub fn finish_command() -> Command {
             "묶음 종결(close) — 기계 확인·리뷰 집계 티켓 처분·티켓별 완료 기록·커밋·재배치·머지·board 기록을 고정 순서로 실행한다. 실패 지점에서 멈추고, 다시 실행하면 끝난 단계는 건너뛴다(재실행이 곧 재개).",
         ))
         .arg(value("task").long("task").value_name("이름").help(
-            "task 이름 — 작업 단위 정체성 기준이며 정체성 해소 체인 전반이 소비한다. 포맷 자유(prefix 아님)·`<등록 repo>_<N>` 예약 패턴은 거부. repo/slot과의 조합 허용 여부는 소비 도구 계약을 따른다. pm_bootstrap/pm_handoff에서는 task 단독만 허용하고 보유 슬롯 집합을 자동 해소한다.",
+            "task 이름 — 작업 단위 정체성 기준이며 정체성 해소 체인 전반이 소비한다. 포맷 자유(prefix 아님)·`<등록 repo>_<N>` 예약 패턴은 거부. repo/slot과의 조합 허용 여부는 소비 도구 계약을 따른다. pm bootstrap/pm handoff에서는 task 단독만 허용하고 보유 슬롯 집합을 자동 해소한다.",
         ))
         .arg(flag("dry_run", "dry-run").help("편집·board·git 없이 무엇을 바꿀지만 출력한다. 묶음 검증 명령은 실제로 실행한다."))
 }

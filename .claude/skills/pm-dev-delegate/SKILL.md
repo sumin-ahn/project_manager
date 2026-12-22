@@ -78,7 +78,7 @@ pm board regression run --task <task>
 - 출력된 `<worktree 절대경로>`를 developer 프롬프트의 **작업 위치**에 넣는다.
 - task가 슬롯을 여럿 보유하면 실행 대상을 `--task <task> --repo <repo> --slot <N>`으로 지정한다. 지목하는 폴더는 switch 로 묶음 브랜치에 옮긴 작업 폴더다(통합 폴더 아님). 예: `pm board regression run --task main --repo project_manager --slot 2`. 귀속은 main이며 실행 대상만 슬롯2(묶음 브랜치로 switch 한 작업 폴더)이다. 선택 없는 다중 슬롯, 같은 repo의 슬롯이 여럿인데 repo만 지정한 경우, 타 task·idle·쓰기용 readonly 슬롯은 부작용 전에 거부한다. 암묵 선택과 반납을 통한 위치 선택은 사용하지 않는다.
 
-## 위임 설정 조회와 transport 선택 (`pm_delegate`)
+## 위임 설정 조회와 transport 선택 (`pm delegate`)
 
 transport 규칙은 한 문장이다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면
 `pm delegate` cross 다.
@@ -171,7 +171,7 @@ cross는 **`--tier hard`**, native는 그 하네스의 hard 카드(`developer-ha
 ### 2. native/cross
 
 - **target harness == PM 하네스**: 아래 실행 패턴대로 native 위임(claude=Agent 툴 `subagent_type`, codex=`spawn_agent`, opencode=subagent). 리뷰도 같다 — 준비가 낸 프롬프트 파일을 code-reviewer 서브에이전트에 넘긴다(§code-reviewer 위임).
-- **target harness != PM 하네스**: 아래 `pm_delegate` 호출(리뷰는 `--role code-reviewer --cluster`).
+- **target harness != PM 하네스**: 아래 `pm delegate` 호출(리뷰는 `--role code-reviewer --cluster`).
 
 ### 3. cross 실행
 
@@ -191,8 +191,8 @@ pm delegate --role <역할> \
 - `--tier`: developer에만 사용.
 - role preamble(역할 정체성, commit/push 등 git 비가역·board 조작·어댑터 `.claude/.codex/.opencode` 수정 금지)은 엔진이 자동 합성한다. 프롬프트 파일에는 작업만 담고 금지 문구를 중복하지 않는다.
 - developer·architect의 정식 실행은 `--ticket`, code-reviewer 는 `--cluster` 를 받아 라운드 파일을 자동 준비하고, 그 절대경로만 편집한다. Codex reviewer는 실행 root를 격리 tmp로 옮긴 `workspace-write`와 정확한 copy run-dir `--add-dir`만 사용해 원 worktree를 read-only로 둔다. OpenCode는 native에서 `mode: all` custom 역할 카드, cross에서 `run --agent <role>`와 엔진 소유 런타임 role config를 쓴다. 수신 저장소에 `.opencode/agents`가 없어도 정제된 env에 이번 역할 하나의 mode/permission을 주입하고 모델은 CLI로 명시해 default build/plan 으로 대신하는 것을 막는다. reviewer는 라운드 파일 기록을 위해 edit 가능하며 추가-dir 기능이 없어 repo 쓰기 범위를 경고한다. Claude·OpenCode처럼 단일 경로 쓰기 격리를 보장하지 못해도 경고 후 사용자가 고른 target으로 계속 실행하며, 역할 규약과 위임 전후 git/touches 감사가 범위 밖 변경을 loud하게 드러낸다. target 자동 대체·새 reviewer opt-in·새 sandbox는 추가하지 않는다.
-- 병렬 위임은 호출측 PM 하네스의 background 실행(claude Bash `run_in_background` 등)으로 동기·stateless `pm_delegate` 호출을 병렬화한다.
-- 같은 세션이 claim 중인 다른 ticket과 `touches`가 겹치면(dry-run 포함) `pm_delegate`가 이미 `=== 병렬 위임 touches 겹침 ===` 경고를 stderr에 낸다(never-block·해결 방법: 순차 실행 또는 슬롯 분리). 이 경고 하나만으로 "겹치니 직렬"로 판단하지 않는다 — `pm board new`/`promote`가 발행 시점에 낸 가용(idle) 슬롯 수 재료를 함께 보고, 슬롯이 남아 있으면 순차 대신 슬롯 분리로 병렬을 유지한다.
+- 병렬 위임은 호출측 PM 하네스의 background 실행(claude Bash `run_in_background` 등)으로 동기·stateless `pm delegate` 호출을 병렬화한다.
+- 같은 세션이 claim 중인 다른 ticket과 `touches`가 겹치면(dry-run 포함) `pm delegate`가 이미 `=== 병렬 위임 touches 겹침 ===` 경고를 stderr에 낸다(never-block·해결 방법: 순차 실행 또는 슬롯 분리). 이 경고 하나만으로 "겹치니 직렬"로 판단하지 않는다 — `pm board new`/`promote`가 발행 시점에 낸 가용(idle) 슬롯 수 재료를 함께 보고, 슬롯이 남아 있으면 순차 대신 슬롯 분리로 병렬을 유지한다.
 - 결과: `rc=0` 성공(stdout 첫 줄=실행 provenance, 대체 하네스로 실행하면 실제 하네스 포함; 이후 최종 reply; raw 파일 기록), `rc=1` 실패(loud·raw 경로 stderr), `rc=3` 위임 스위치 off. PM이 reply를 검토하고 board를 갱신하며 위임 대상은 board를 조작하지 않는다.
 - `--ticket T-NNNN`은 해당 ticket `touches`를 허용 집합으로 전후 워크스페이스를 비교해 범위 밖 신규/변경/커밋을 stderr 경고한다(차단 아님·rc 불변). 생략 시 허용 0이라 모든 변경을 경고한다. **dev 위임에는 `--ticket`이 표준**.
 
@@ -210,7 +210,7 @@ pm delegate --role <역할> \
 delegate.enabled = false
 ```
 
-끄면 세 층이 막는다: `pm_delegate` 실행 `rc=3` · `pm_delegate ticket prepare` `rc=3`(run-dir·라운드
+끄면 세 층이 막는다: `pm delegate` 실행 `rc=3` · `pm delegate ticket prepare` `rc=3`(run-dir·라운드
 순번 미생성) · 훅이 깔린 하네스의 역할 spawn `deny`. `ticket collect`/`copies`와 `--dry-run`은 이 통과 조건
 밖이다(진행 중 라운드가 고아가 되지 않게).
 
@@ -286,7 +286,7 @@ Agent 툴 호출:
        단일 진실이다."
 ```
 
-> ⚠ **kill 되어도 산출은 남는다 — 단 `pm_delegate`/`additional_reviewer` 실행에 한한다.**
+> ⚠ **kill 되어도 산출은 남는다 — 단 `pm delegate`/`pm additional-reviewer` 실행에 한한다.**
 > **cross-harness** 위임(`pm delegate`)과 추가 리뷰(`pm additional-reviewer`)는 raw 를 실행 *전*에
 > 공유 JSON 기록 파일(`.project_manager/.local/raw_outputs.json`)에 등재하고 종료 시 감사 관측치
 > (`rc`·`elapsed_sec`·`silence_sec`)로 마감한다. 백그라운드 호출이 끊겨 stdout(그 안의 raw 경로)을
@@ -405,7 +405,7 @@ touches 경로의 실재(소유 repo 좌표 기준) · 묶음 안팎 다른 열�
 > 검증 방법이 `command:` 면 fix developer가 그 명령을 직접 실행하고 정확한 명령·`rc=0`을 라운드에
 > 기록한다(`none` 이면 기록하지 않는다). 돌려받기는 그 기록과 architect/reviewer targeted 계약만 검증하며 검증 명령을 다시 실행하지 않는다.
 > cross fix 라운드는
-> `pm_delegate --resume-from <T-NNNN>` 으로 **직전 dev 세션을 재사용**한다(cold 재투입은 티켓+코드
+> `pm delegate --resume-from <T-NNNN>` 으로 **직전 dev 세션을 재사용**한다(cold 재투입은 티켓+코드
 > 재섭취를 라운드마다 다시 낸다 — fresh 는 resume 미일치 때의 대체 동작·전사 과대 시에만). 실패 처리는
 > [`pm_principles.md`](../../../.project_manager/wiki/pm_principles.md) §"티켓과 위임"을 참조한다.
 

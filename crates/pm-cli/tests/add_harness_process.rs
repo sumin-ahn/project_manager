@@ -87,7 +87,7 @@ fn codex_onto_claude_home() {
     assert!(planned.iter().all(|path| in_namespace(path, "codex")), "범위 밖 계획: {planned:?}");
     assert!(dry.out.contains("  [rerender] .project_manager/wiki/pm_role.md") && dry.out.contains("공유 문서 재렌더"));
     assert!(dry.out.contains("  engine.manifest 추가 하네스 절 등재 예정 (") && dry.out.contains("    + .codex/agents    @render    @target-owned"));
-    assert!(dry.out.starts_with(&format!("[pm_import add-harness] codex → {}\n  소스: pm ", shown(&home))));
+    assert!(dry.out.starts_with(&format!("[pm import add-harness] codex → {}\n  소스: pm ", shown(&home))));
 
     let run = lab.pm(&home, &["config", "add-harness", "codex"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);

@@ -14,23 +14,23 @@ pub const TEMPLATES_DIR: &str = "templates";
 pub const COPY_EXCLUDE_DIR_NAMES: [&str; 3] = ["node_modules", "__pycache__", ".git"];
 /// 넣지 않는 판 기준 경로(`COPY_EXCLUDE_RELPATHS`): 판 맨 위 설명서.
 pub const COPY_EXCLUDE_RELPATHS: [&str; 1] = ["README.md"];
-/// 넣지 않는 판 맨 위 진입 스크립트 — 실행 파일 안 틀이 그 자리를 대신한다(R6-07 설계). 9단계에 템플릿에서 지울 때 함께 지운다.
-pub const TEMPLATE_ENTRY_SCRIPTS: [&str; 4] = ["pm-config.sh", "pm-config.cmd", "pm-update.sh", "pm-update.cmd"];
-/// 엔진 사본 자리(Python `_ENGINE_TOOLS_PREFIX`). Rust 판은 엔진 사본을 넣지 않는다.
+/// 1.x 엔진 사본 자리. 출하 표에 넣지 않고 1.x 에서 온 홈 manifest 의 그 행도 받지 않는다. 다리와 함께 지운다(v2.1.0).
 pub const ENGINE_COPY_PREFIX: &str = ".project_manager/tools/";
 /// 판 manifest 의 판 기준 자리.
 pub const TEMPLATE_MANIFEST_REL: &str = ".project_manager/engine.manifest";
+/// 스킬 카드 자리(판 기준 `<뿌리>/<하위>/<이름>/SKILL.md`).
+const SKILL_ROOTS: [(&str, &str); 2] = [(".claude", "skills"), (".agents", "skills")];
+const SKILL_CARD: &str = "SKILL.md";
 
 /// 경로가 엔진 사본인가(`_is_engine_code`, `\` 를 `/` 로).
 pub fn is_engine_copy(rel: &str) -> bool {
     rel.replace('\\', "/").starts_with(ENGINE_COPY_PREFIX)
 }
 
-/// 판 기준 경로가 넣는 템플릿 파일인가 — 엔진 사본, 판 맨 위 `README.md`·진입 스크립트, 이름이 넣지 않는 이름인 마디가 든 경로를 뺀다.
+/// 판 기준 경로가 넣는 템플릿 파일인가 — 엔진 사본, 판 맨 위 `README.md`, 이름이 넣지 않는 이름인 마디가 든 경로를 뺀다.
 pub fn is_template_file(template_rel: &str) -> bool {
     !is_engine_copy(template_rel)
         && !COPY_EXCLUDE_RELPATHS.contains(&template_rel)
-        && !TEMPLATE_ENTRY_SCRIPTS.contains(&template_rel)
         && !template_rel.split('/').any(|part| COPY_EXCLUDE_DIR_NAMES.contains(&part))
 }
 
@@ -55,6 +55,15 @@ pub fn template_key(template_dir: &str, template_rel: &str) -> String {
 /// 출하 파일 키가 그 판의 템플릿 파일 자리면 판 기준 경로.
 pub fn template_rel<'k>(key: &'k str, template_dir: &str) -> Option<&'k str> {
     key.strip_prefix(TEMPLATES_DIR)?.strip_prefix('/')?.strip_prefix(template_dir)?.strip_prefix('/')
+}
+
+/// 출하 키 `templates/<판>/{.claude,.agents}/skills/<이름>/SKILL.md` 의 이름(그리기의 스킬 이름표).
+pub fn template_skill_name(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix(TEMPLATES_DIR)?.strip_prefix('/')?;
+    match rest.split('/').collect::<Vec<_>>()[..] {
+        [_, top, sub, name, SKILL_CARD] if SKILL_ROOTS.contains(&(top, sub)) => Some(name),
+        _ => None,
+    }
 }
 
 /// 경로가 원본과 같거나 그 아래인가.
@@ -144,18 +153,35 @@ mod tests {
         lines.iter().filter_map(|line| parse_manifest_line(line)).collect()
     }
 
-    /// 템플릿 파일 규칙: 엔진 사본, 판 맨 위 README·진입 스크립트, 빼는 이름 마디를 뺀다(경로 경계를 지킨다).
+    /// 템플릿 파일 규칙: 엔진 사본, 판 맨 위 README, 빼는 이름 마디를 뺀다(경로 경계를 지킨다).
     #[test]
     fn template_file_rule() {
-        for rel in ["CLAUDE.md", "a/README.md", ".claude/x.sh", "pm-config.shx", "a/pm-config.sh", "node_modulesx/a"] {
+        for rel in ["CLAUDE.md", "a/README.md", ".claude/x.sh", "node_modulesx/a"] {
             assert!(is_template_file(rel), "{rel}");
         }
-        for rel in ["README.md", "pm-update.cmd", ".project_manager/tools/board.py", "a/node_modules/b", "__pycache__/x.pyc", ".git/HEAD"] {
+        for rel in ["README.md", ".project_manager/tools/board.py", "a/node_modules/b", "__pycache__/x.pyc", ".git/HEAD"] {
             assert!(!is_template_file(rel), "{rel}");
         }
         assert_eq!(template_rel("templates/codex/AGENTS.md", "codex"), Some("AGENTS.md"));
         assert_eq!(template_rel("templates/codexx/AGENTS.md", "codex"), None);
         assert!(is_under("a/b", "a") && !is_under("ab", "a"));
+    }
+
+    /// 스킬 이름은 판의 두 스킬 폴더 바로 아래 `SKILL.md` 에서만 나온다.
+    #[test]
+    fn template_skill_name_reads_only_skill_cards() {
+        assert_eq!(template_skill_name("templates/claude_code/.claude/skills/pm-x/SKILL.md"), Some("pm-x"));
+        assert_eq!(template_skill_name("templates/codex/.agents/skills/pm-y/SKILL.md"), Some("pm-y"));
+        for key in [
+            ".claude/skills/pm-x/SKILL.md",
+            "templates/claude_code/.claude/skills/SKILL.md",
+            "templates/claude_code/.claude/skills/pm-x/references/SKILL.md",
+            "templates/claude_code/.claude/skills/pm-x/README.md",
+            "templates/opencode/.opencode/skills/pm-x/SKILL.md",
+            "templates/opencode/.opencode/command/pm-x.md",
+        ] {
+            assert_eq!(template_skill_name(key), None, "{key}");
+        }
     }
 
     /// 뿌리 원본은 판 밖 원본만, 엔진 사본은 빼고, 자리 표시는 아는 열넷과 자유서술 셋만 받는다.

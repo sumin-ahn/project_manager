@@ -16,7 +16,7 @@ pm config worktree add <repo> --user-ack <repo>       # 사용자 승인값에 �
 pm config alloc <repo> --task <task>                  # idle 최소 번호 슬롯을 task 명의로 대여
 pm config status | whoami                             # 풀/대여 + 이 세션 repo/슬롯/branch
 pm config release <slot> [--force]                    # 작업완료 반납 / 수동 강제(백스톱)
-pm config update [--from <upstream>]                  # 엔진 갱신 (pm-update 로 받아 반영)
+pm config update [--from <upstream>]                  # 엔진 갱신 (pm update 로 받아 반영)
 ```
 
 `worktree add`는 `--readonly`·`--task` 변형을 포함해 물리 슬롯을 늘리므로 항상 사용자가 직접

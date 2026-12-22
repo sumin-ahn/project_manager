@@ -131,7 +131,7 @@ fn ticket_copy_exclude_waits_for_the_bare_lock() {
     assert_eq!(status.code(), Some(0));
     assert_eq!(
         std::fs::read_to_string(&exclude).unwrap(),
-        "# git default\n# pm_delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n"
+        "# git default\n# pm delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n"
     );
     std::fs::rename(&moved, &remote).unwrap();
     std::fs::write(&exclude, "").unwrap();

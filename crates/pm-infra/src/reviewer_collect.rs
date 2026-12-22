@@ -251,7 +251,7 @@ fn finish_round(ctx: &Ctx, home: &Home, reservation: &Reservation, outcome: &Rev
 pub fn run_review_round(ctx: &Ctx, home: &Home, req: &RoundRequest, rt: &mut Runtime) -> Result<Exit, PmError> {
     let out = ctx.out;
     out.err_line(&format!(
-        "[additional-reviewer] 리뷰어 실행 조건: cwd={} · env=위임 채널과 같은 공용 함수(pm_delegate.build_env)",
+        "[additional-reviewer] 리뷰어 실행 조건: cwd={} · env=위임 채널(pm delegate)과 같은 공용 함수",
         display(req.diff_root)
     ));
     out.err_line(&format!("추가 리뷰어 실행 중 (유료 호출): {}", req.reviewer_command));

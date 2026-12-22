@@ -124,7 +124,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         Ok(invocation) => invocation,
         Err(error) => return Ok(report_parse_error(&error, out)),
     };
-    // 하위 명령이 빠진 `pm config`·그룹 도움말은 홈을 찾지 않는다(Python `pm-config` 는 어느 폴더에서나 도움말이다).
+    // 하위 명령이 빠진 `pm config`·그룹 도움말은 홈을 찾지 않는다(어느 폴더에서나 도움말이다).
     if let PmCommand::Help { text, exit } = &command {
         for line in text.lines() {
             out.line(line);

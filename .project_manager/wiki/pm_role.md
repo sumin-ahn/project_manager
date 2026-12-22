@@ -10,8 +10,8 @@ type: handoff
 PM 역할의 정적 운영 매뉴얼이다. PM 역할은 보드 운영·분할·위임·spec/ADR 정비이며 개별 ticket
 구현과 다르다. 세션 시작 필독 계약은 아래 §부트스트랩이 단일 진실이다.
 
-⚙️ **이 파일은 엔진**(`pm_update`가 upstream에서 자동 갱신)이므로 프로젝트별 값을 넣지 않는다.
-`{{PROJECT_NAME}}`는 `local.conf`에서 해소되는 리터럴, 검증 방법은 저장소·슬롯마다 `pm-config verify` 로 정하고(`board regression`·묶음 종결·보호 push 가 읽는다), 보호 영역·사용자 승인 항목 등 프로젝트 내용은 [[pm_role.local.md]]가 소유하며 갱신이 건드리지 않는다.
+⚙️ **이 파일은 엔진**(`pm update`가 upstream에서 자동 갱신)이므로 프로젝트별 값을 넣지 않는다.
+`{{PROJECT_NAME}}`는 `local.conf`에서 해소되는 리터럴, 검증 방법은 저장소·슬롯마다 `pm config verify` 로 정하고(`board regression`·묶음 종결·보호 push 가 읽는다), 보호 영역·사용자 승인 항목 등 프로젝트 내용은 [[pm_role.local.md]]가 소유하며 갱신이 건드리지 않는다.
 
 ## 부트스트랩 (PM 세션 시작 시)
 
@@ -265,13 +265,13 @@ PM은 *어떻게*를 자율 결정하고, 사용자는 *무엇을·얼마의 비
 조회·소유 대조용 세션명은 저장하지 않고 다음 순서로 유도한다:
 `--task > $PM_SESSION_NAME(env·CLAUDE_SESSION_NAME alias) > 슬롯 대여 기록에 leased 슬롯이 정확히 1개면 그 세션(단일-lease 유도)`. ticket prefix 는 `--prefix > task prefix > 등록 prefix 가 정확히 1개면 그것` 순서로 해소한다(세션 이름을 분해하지 않는다).
 
-슬롯 대여 기록에 행이 하나도 없는 홈은 **아직 작업 폴더가 없는 것**이라 귀속 조작이 fail-loud 한다. `pm-config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 먼저 만든다(순서: 작업 폴더 생성 → 부트스트랩).
+슬롯 대여 기록에 행이 하나도 없는 홈은 **아직 작업 폴더가 없는 것**이라 귀속 조작이 fail-loud 한다. `pm config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 먼저 만든다(순서: 작업 폴더 생성 → 부트스트랩).
 
 `local.conf session=`/`prefix=` 대체 동작은 폐지되었다 — 진실은 슬롯 대여 기록과 areas 레지스트리다. 기존 채택자는 conf 에서 두 키를 제거하고 `board init` 재실행으로 이 clone 의 repo 행 등록을 갱신한다. 귀속 쓰기(new·claim·unclaim --takeover·정상 종결 `pm finish`)는 `--task <task>`를 요구하고 없으면 첫 쓰기 전에 **fail-loud**한다. init 의 owner 칸은 `--owner`, 다음 `--task`, 둘 다 없으면 빈 칸이다(환경변수·단일 대여에서 유도하지 않는다). 소유 대조(complete·block·unblock·unclaim·discard·reid)는 `--task` 또는 단일-lease 유도 세션으로 한다. 조회 whoami/status는 `(비바인딩)`을 표시한다. 동적 세션 목록은 [`pm_state.md`](pm_state.md) §"세션 식별 (현재까지 사용된 이름)"에 있고 `/pm-handoff`가 갱신한다.
 
 **`list` 스코핑:** `pm board list`의 `--task`/`--mine`/`--all`은 조회 필터다(`--repo`/`--slot`은 받지 않는다). 실행 명령(claim·new·cluster new·regression·live-test)의 `--repo`/`--slot`은 task가 보유한 폴더를 고르는 위치 인자이고 `--task`와 함께일 때만 받는다. 미해소 귀속 조작은 fail-loud하고 조회는 `(비바인딩)`으로 계속된다.
 
-areas.md에 repo를 정확히 1개 등록한 홈은 `--prefix` 없이도 그 repo의 `T-<prefix>-NNN`로 새 ticket을 발행한다. 기존 `T-NNNN`과 혼합되어도 disjoint라 충돌하지 않는다. repo 2개 이상 홈은 `--prefix` 또는 task prefix(`pm-config task prefix`)가 없으면 `new`가 fail-loud한다.
+areas.md에 repo를 정확히 1개 등록한 홈은 `--prefix` 없이도 그 repo의 `T-<prefix>-NNN`로 새 ticket을 발행한다. 기존 `T-NNNN`과 혼합되어도 disjoint라 충돌하지 않는다. repo 2개 이상 홈은 `--prefix` 또는 task prefix(`pm config task prefix`)가 없으면 `new`가 fail-loud한다.
 
 ## 티켓 prefix 사용 가이드
 
@@ -315,7 +315,7 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 
 ## 보호 브랜치 가드
 
-- PM은 보호 브랜치(`main`/`master`/`develop`, areas.md `protected` override)에 자율 commit/push하지 않고 feature 브랜치에서 작업한다. 새 슬롯은 브랜치 없이 repo base 끝 커밋에서 만들어지고, 작업 브랜치는 `pm-config task branch`로 만든다.
+- PM은 보호 브랜치(`main`/`master`/`develop`, areas.md `protected` override)에 자율 commit/push하지 않고 feature 브랜치에서 작업한다. 새 슬롯은 브랜치 없이 repo base 끝 커밋에서 만들어지고, 작업 브랜치는 `pm config task branch`로 만든다.
 - main 갱신은 사용자에게 묻고 사용자가 처리한다(PR/머지 권장). PM이 발의하지 않는다.
 - pre-commit 훅 `.project_manager/.local/repo-hooks/<repo>/pre-commit`은 보호 브랜치 commit을 차단한다. PM은 `PM_ALLOW_PROTECTED_COMMIT=1`을 스스로 쓰지 않는다(사용자 명시 OK escape hatch; `PM_ALLOW_PROTECTED_PUSH`와 같은 방식). 브랜치 없는 HEAD(새 슬롯·readonly 공유 슬롯)의 commit도 거부한다.
   - 범위는 풀 슬롯 worktree `work/<repo>_<N>`다. bare 미러 `.repos/<repo>.git`의 `core.hooksPath`를 공유하는 슬롯에서만 실행되며 PM 홈 clone의 `.git/hooks`에는 등록돼 있지 않다.
@@ -323,7 +323,7 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 - pre-push 훅 `.project_manager/.local/repo-hooks/<repo>/pre-push`은 보호 브랜치 push를 차단한다. PM은 `PM_ALLOW_PROTECTED_PUSH=1`을 스스로 쓰지 않는다(사용자 명시 OK escape hatch). 승인 후 증거 계약은 repo 구성에 따라 두 경로로 갈린다.
   - **프레임워크 release 경로:** push SHA에 `pm board live-test record`로 기록한 릴리즈 라이브 green을 `live-test check`로 확인한다. `PM_SKIP_LIVE_TEST=1`은 라이브 무관 변경·긴급 hotfix 두 사유만 허용하며 오프라인·API 장애에는 금지(복구 우선).
   - **채택자 self-test 경로:** 훅이 PM 홈 엔진의 `pm board regression check --cwd <슬롯>`, 실패면 `regression run --cwd <슬롯>` 으로 push SHA와 같은 clean checkout의 검증 방법(슬롯 값, 없으면 저장소 값)을 판정한다. 정하지 않음은 거부, `none` 은 통과, `command:` 는 green 만 통과한다. 그래서 현재 HEAD가 아닌 rev의 보호 push(예: `git push X HEAD~1:main`)와 보호 브랜치 삭제(`git push X --delete main`)는 검증용 clean HEAD를 고정할 수 없어 거부된다. 유일한 통로는 사용자 명시 승인 하의 감사 우회 `PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='<빈 값이 아닌 사유>' PM_ALLOW_PROTECTED_PUSH=1 git push ...`이며, repo·branch·SHA·dirty 상태·사유가 훅 감사 로그에 남는다. `PM_SKIP_LIVE_TEST`는 이 경로를 생략하지 않는다.
-  - 프레임워크 홈이라도 local.conf `upstream.path`과 areas registry git의 provenance가 미등록·불일치·미해소면 release 증거를 주장하지 않고 **self-test로 낮춘다**. 이때 release live-test 기록 대신 그 슬롯의 검증 방법 판정이 보호 push 증거가 된다. provenance를 복구하려면 `pm-config upstream set <url|path>`로 검증·기록하고 areas registry git도 같은 upstream identity로 정정한 뒤 훅 계약을 재설치한다. 긴급 통과는 위의 사유 필수 `PM_SKIP_SELF_TEST` 감사 우회만 쓴다.
+  - 프레임워크 홈이라도 local.conf `upstream.path`과 areas registry git의 provenance가 미등록·불일치·미해소면 release 증거를 주장하지 않고 **self-test로 낮춘다**. 이때 release live-test 기록 대신 그 슬롯의 검증 방법 판정이 보호 push 증거가 된다. provenance를 복구하려면 `pm config upstream set <url|path>`로 검증·기록하고 areas registry git도 같은 upstream identity로 정정한 뒤 훅 계약을 재설치한다. 긴급 통과는 위의 사유 필수 `PM_SKIP_SELF_TEST` 감사 우회만 쓴다.
   - 보호목록의 라이브 브랜치는 bootstrap identity surface에 🚫 경고한다.
 - 훅은 `.repos/<repo>.git`의 client-side 가드뿐이며 회사 서버 ref·사용자 clone은 바꾸지 않는다.
 
@@ -343,7 +343,7 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 
 CLI가 차수·인계 본문·남은작업을 이미 dump하므로 손 추출하지 않고 다음만 보고한다.
 1. board 1줄: `done N / open N / claimed N / blocked N` + 검증·lint·git. `PM N차`는 CLI가 이미 announce.
-   검증 방법을 정하지 않은 저장소가 있으면 저장소를 보고 후보를 제안해 사용자와 정하고 `pm-config verify <repo> <값>` 으로 적는다(`/pm-bootstrap` 스킬).
+   검증 방법을 정하지 않은 저장소가 있으면 저장소를 보고 후보를 제안해 사용자와 정하고 `pm config verify <repo> <값>` 으로 적는다(`/pm-bootstrap` 스킬).
 2. dump된 handoff entry의 핵심 산출물·메타 학습 3~5줄 요약.
 3. 열린 todo(CLI 가 dump) + open ticket 기반 다음 옵션 N개.
 4. "무엇부터 갈까요?"와 권장 시퀀스 1줄.
@@ -365,14 +365,14 @@ CLI가 차수·인계 본문·남은작업을 이미 dump하므로 손 추출하
 PM 수동 작업:
 - [[pm_playbook]] §handoff 철학의 lean 스키마를 따르고 재열거하지 않으며 source를 가리킨다.
 - `log/current.md` handoff entry의 `<PM 손>`을 채우고 "읽기 범위" 줄 확정.
-- `pm_state.md` "진행 중인 의사결정" 표 갱신. 남은 작업은 손으로 적지 않는다 — 끝낸 todo 를 `pm-config task todo done <task> <ID>` 로 닫고 남은 것은 그대로 승계한다.
+- `pm_state.md` "진행 중인 의사결정" 표 갱신. 남은 작업은 손으로 적지 않는다 — 끝낸 todo 를 `pm config task todo done <task> <ID>` 로 닫고 남은 것은 그대로 승계한다.
 - lint 경고 시 `status.md` 정비. 안정화된 ✅ 행은 `status_done.md`로 이동. `status.md`는 judgment-only라 테스트 수를 적지 않으며 상태/비고는 architect 유지·PM 점검.
 - **pathspec을 명시해 이번 세션 산출 전부와 그것만 commit.** bare `git commit` 금지. `log/current.md` + 갱신/신설 `wiki/domain/*.md` + 이번에 정비한 `status.md`·`status_done.md`를 [6/7] `git status -s`에서 직접 고른다. CLI가 직접 쓰는 파일은 `log/current.md`뿐이고 나머지는 PM 손 산출이며 핸드오프에는 finish식 스코프 밖 남은 변경 보고가 없다. 예: `git commit -m "PM 세션(N차) 핸드오프 — …" -- .project_manager/wiki/log/current.md .project_manager/wiki/domain/<페이지>.md .project_manager/wiki/status.md`. 신설 파일은 `git add` 선행 필수이며 아니면 `pathspec … did not match`로 전체 commit이 rc=1 실패한다. `pm_state.md`는 gitignored. `(Co-Authored-By: Claude 트레일러)`.
 - 마지막 응답에 인계 트리거를 코드블록으로 출력한다. 다음 세션은 그 트리거(`/pm-bootstrap --task <task>` 형태)를 그대로 실행한다; 인계 본문은 bootstrap이 log entry에서 dump한다.
 
 ## 동적 상태
 
-진행 중인 의사결정은 [`pm_state.md`](pm_state.md)에서 매 핸드오프 갱신한다. 남은 작업은 이 task 의 열린 todo(`.local/tasks/<task>/todo.json`)가 단일 진실이다 — `pm-config task todo add|list|done`. 파일을 고치기 전에 열린 todo 를 등록한다 — 없는 채로 파일을 고치면 쓰기 판정이 경고를 띄운다(막지는 않는다). pm_role에는 정적 매뉴얼만 둔다.
+진행 중인 의사결정은 [`pm_state.md`](pm_state.md)에서 매 핸드오프 갱신한다. 남은 작업은 이 task 의 열린 todo(`.local/tasks/<task>/todo.json`)가 단일 진실이다 — `pm config task todo add|list|done`. 파일을 고치기 전에 열린 todo 를 등록한다 — 없는 채로 파일을 고치면 쓰기 판정이 경고를 띄운다(막지는 않는다). pm_role에는 정적 매뉴얼만 둔다.
 
 ## 다음 PM 세션 부트스트랩 프롬프트
 

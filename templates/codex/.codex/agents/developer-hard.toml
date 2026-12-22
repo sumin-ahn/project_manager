@@ -1,5 +1,5 @@
 # templates/codex/.codex/agents/developer-hard.toml — codex custom agent (난제=hard 티어 프로필)
-# @render 대상(engine.manifest) — 아래 토큰은 import/pm_update 가 채택자 값으로 치환.
+# @render 대상(engine.manifest) — 아래 토큰은 pm import/pm update 가 채택자 값으로 치환.
 # developer.toml 의 hard 티어 변주 — 티어 판정 기준(pm-dev-delegate 카드)에서 hard 로 판정된 ticket
 #   (엔진 코어·파서·비파괴 계약·cross-module·보안·회귀 광범위)을 native 단락 경로로 위임할 때 쓴다.
 name = "developer-hard"

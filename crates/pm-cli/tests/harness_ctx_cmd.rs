@@ -204,7 +204,7 @@ fn import_plan_refusals_come_before_the_first_write() {
     let run = lab.import(&["--new", &shown(&target), "--harness", "claude"]);
     assert_eq!(run.code, 1, "{}", run.err);
     assert!(run.err.starts_with("오류: 사용 한도·압축 비율을 하네스 설정 파일에 반영하지 않았습니다 — 아래를 고친 뒤 다시 실행하십시오.\n  - Claude Code 모델 한도를 확인하지 못했습니다 (claude 가 context 요청을 거부함)."), "{}", run.err);
-    assert!(!run.out.contains("[pm_import]"), "계획을 냈다: {}", run.out);
+    assert!(!run.out.contains("[pm import]"), "계획을 냈다: {}", run.out);
     assert_eq!(snapshot(&target), Vec::<(String, Vec<u8>)>::new(), "--new 대상에 빈 폴더 밖의 것이 생겼다");
     lab.ctx_mode("claude", "");
 

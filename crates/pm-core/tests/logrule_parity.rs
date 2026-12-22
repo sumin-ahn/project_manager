@@ -1,5 +1,6 @@
 //! 파이썬 대조: `tools/twoway/gen_logrule_cases.py` 가 Python 판 기록·세션 순수 규칙(핸드오프 글, 구간 정리, 차수 추론, 대시보드 절,
-//! 부트스트랩 출력 해석, 슬롯 대조 판정, 신선도)을 입력마다 돌려 적은 결과와 Rust 결과가 같은가 (T-1121 설계 12장).
+//! 부트스트랩 출력 해석, 슬롯 대조 판정, 신선도)을 입력마다 돌려 적은 결과와 Rust 결과가 같은가 (T-1121 설계 12장). 출하 경로에서 뺀
+//! 진입 스크립트 두 줄은 자료에서 지웠다.
 //!
 //! 자료 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 결과는 반환값 JSON 또는 `{"raise": 예외 이름, "text": 글}` 이다.
 //! `entries_text` 묶음은 Python `_session_entries_text` 의 글을 Rust 뼈대의 기록 목록 자리에서 읽고, `section` 묶음은 Python 의 글자

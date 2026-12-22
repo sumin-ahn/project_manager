@@ -239,19 +239,14 @@ mod tests {
         judge_recall(&merge_layers(rules, Vec::new()), broken, on, input, &BTreeSet::new())
     }
 
-    /// 공개 제품과 세 출하 템플릿의 레지스트리.
-    fn shipped_registries() -> Vec<(String, String)> {
-        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-        let wiki = |base: PathBuf| base.join(".project_manager").join("wiki").join("pm_principles.md");
-        let mut paths = vec![("product".to_string(), wiki(repo.clone()))];
-        for target in ["claude_code", "codex", "opencode"] {
-            paths.push((target.to_string(), wiki(repo.join("templates").join(target))));
-        }
-        paths.into_iter().map(|(name, path)| (name, std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))).collect()
+    /// 출하 레지스트리의 뿌리 원본(출하 판 셋도 이 글이다).
+    fn shipped_registry() -> String {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join(".project_manager").join("wiki").join("pm_principles.md");
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
     }
 
     fn canonical() -> Vec<Rule> {
-        parse(&shipped_registries()[0].1)
+        parse(&shipped_registry())
     }
 
     /// `test_tagged_item_parses_as_recall_with_on_and_match`.
@@ -399,15 +394,13 @@ mod tests {
     }
 
     /// `test_canonical_registry_recall_and_judgment_counts`·`test_canonical_registry_loads_from_each_shipped_target` 합침(T2) —
-    /// Rust regex 로 네 레지스트리 모두 recall 15·판단 13·파손 0.
+    /// Rust regex 로 recall 15·판단 13·파손 0.
     #[test]
-    fn canonical_registries_load_with_rust_regex() {
-        for (name, text) in shipped_registries() {
-            let (rules, broken) = parse_registry(&text, RuleLayer::Shipped);
-            let rules = merge_layers(rules, Vec::new());
-            let recall = rules.iter().filter(|rule| rule.on.is_some()).count();
-            assert_eq!((rules.len(), recall, broken), (28, 15, 0), "{name}");
-        }
+    fn canonical_registry_loads_with_rust_regex() {
+        let (rules, broken) = parse_registry(&shipped_registry(), RuleLayer::Shipped);
+        let rules = merge_layers(rules, Vec::new());
+        let recall = rules.iter().filter(|rule| rule.on.is_some()).count();
+        assert_eq!((rules.len(), recall, broken), (28, 15, 0));
     }
 
     /// `test_canonical_registry_recall_matches_have_no_private_reference`.

@@ -786,7 +786,7 @@ fn tree_bytes(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 /// T-1162(T-1154 리뷰 F-004) — 맞춘 판 기록이 없는 코드 작업 폴더에서 가드가 없는 명령(`config apply`)과 갱신(`update --finish`)은 v1.10.x
-/// 홈의 pm-update 를 안내하지 않고 소유 PM 홈 경로를 담은 중단 한 줄과 1 이다. 슬롯 트리는 그대로다.
+/// 홈의 pm update 를 안내하지 않고 소유 PM 홈 경로를 담은 중단 한 줄과 1 이다. 슬롯 트리는 그대로다.
 #[test]
 fn code_slot_without_pin_points_to_the_owning_home() {
     use pm_infra::engine_pin_store::pin_path_shown;

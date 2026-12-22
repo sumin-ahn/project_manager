@@ -1,6 +1,6 @@
 //! 설치 규칙 (Python `domain/install_rules.py` 의 어댑터 등록부와 폴더 목록, 하네스 표·고르기, 설치 무게와 lite 고르기,
 //! 자유서술 토큰, 인스턴스 소유 파일 선언, `infra/install_source.py` 의 `_full_relpath_for_lite`·`_iter_source_files` 고르기).
-//! R6-02 몫: 백업 폴더·시작 파일·인스턴스 wiki 상수, 중립 진입 문서 그룹, manifest 소유 판정, `git status` 바뀐 경로 읽기, 카드
+//! R6-02 몫: 백업 폴더·인스턴스 wiki 상수, 중립 진입 문서 그룹, manifest 소유 판정, `git status` 바뀐 경로 읽기, 카드
 //! 다시 열기 알림(Python `install_files`·`install_git`·`agent_cards` 의 순수 함수).
 //!
 //! Python 은 등록부 값의 모양을 실행 때 확인한다. Rust 등록부는 형이 정해진 상수라 그 확인이 없다. 옛 하네스 별칭
@@ -160,8 +160,6 @@ pub fn lite_selection<'k>(rels: &[&'k str], weight: Weight) -> Vec<(String, &'k 
 
 /// `BACKUP_DIR_NAME` — 설치가 덮기 전 사본을 모으는 홈 뿌리 폴더(`<이름>/<날짜>/<상대 경로>`).
 pub const BACKUP_DIR_NAME: &str = ".pm_import_backups";
-/// `STARTER_FILES` — 출하본에 PM 지침·설정이 없는 프로젝트 시작 파일(그대로 두는 파일 안내에서 뺀다).
-pub const STARTER_FILES: [&str; 1] = [".gitignore"];
 /// `INSTANCE_SHARED_WIKI_PREFIX` — 설치 하네스 전원이 같은 물리 문서를 읽는 범위(인스턴스 wiki).
 pub const INSTANCE_SHARED_WIKI_PREFIX: &str = ".project_manager/wiki/";
 /// 둘 이상의 하네스가 함께 자동으로 읽는 진입 문서와 그 중립 원본을 가진 하네스(`NEUTRAL_SHARED_ENTRY_DOCS` 의 선언).

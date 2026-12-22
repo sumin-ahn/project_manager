@@ -256,7 +256,7 @@ pub fn read_ctx_budget(
 
 #[cfg(test)]
 pub(crate) mod testrecord {
-    //! 시험 기록 — 측정 홈(`pm_import` 새 홈, 고정 모델 한도)이 쓴 기록과 같은 꼴.
+    //! 시험 기록 — 측정 홈(`pm import` 새 홈, 고정 모델 한도)이 쓴 기록과 같은 꼴.
 
     /// 세 하네스 E 200,000·비율 70/80/90 기록(값은 측정 홈 그대로, 시각만 고정).
     pub const RECORD: &str = r#"{

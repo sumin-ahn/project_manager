@@ -32,8 +32,8 @@
 세션 정체성은 task 이름 하나다. 귀속 쓰기(new·claim 등)는 `--task <task>` 로 하고, 없으면
 fail-loud한다. 조회·소유 대조의 세션 식별 우선순위는 `--task` > `$PM_SESSION_NAME` > 활성 슬롯
 lease가 정확히 1개면 그 세션(단일-lease 유도) > 미해소다. lease 행이 0개인 홈은 아직 작업 폴더가
-없는 것이며 `pm-config worktree add <repo> --user-ack <repo>` 로 만든 뒤
-`pm-config alloc <repo> --task <task>` 로 task 에 빌리고 `pm-config task branch <task> <slot> <branch> --from <base>`
+없는 것이며 `pm config worktree add <repo> --user-ack <repo>` 로 만든 뒤
+`pm config alloc <repo> --task <task>` 로 task 에 빌리고 `pm config task branch <task> <slot> <branch> --from <base>`
 로 작업 브랜치를 만든다(새 폴더는 브랜치 없이 만들어진다).
 
 다중 작업공간에서는 claim 대상 저장소·regression run·live-test record·new/cluster new 코드 트리·rounds resolve에만 `--task <task> --repo <repo> --slot <N>`을 함께 준다(`--repo`/`--slot` 은 `--task` 와 함께일 때만 받는 위치 인자다). 자기 task의 소유 슬롯을 명시하고 HEAD·브랜치·검증 방법을 연결한다. bootstrap·handoff·init·reid는 task 단독 입력이고, finish 의 `--repo`/`--slot` 은 복구 문(`--reconcile-integrated`) 전용이며, finish 내부 확인은 묶음 브랜치로 트리를 찾는다.
@@ -60,7 +60,7 @@ pm board init --prefix pay --area "결제" --owner alice
 - `areas.md`(공유 레지스트리) prefix 등록 + `local.conf`(per-clone·git-ignored) 생성 + `pm_state.md` 로컬 생성.
 - 이후 `pm board new` 는 영역별 네임스페이스 `T-pay-NNN` 으로 발행한다.
 - **3계층:** 엔진(upstream) / 공유상태(main: board·status·log·ADR) / per-clone 로컬(pm_state·local.conf).
-- **repo 1개:** `pm-config init`(prefix 없이) → areas 행·pre-push 회귀 훅·`T-NNNN` setup. 그 다음 `pm-config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 만들고 `pm-config alloc <repo> --task <task>` 로 task 에 빌린 뒤 `pm-config task branch` 로 작업 브랜치를 만든다 — `pm board new`·`claim` 은 `--task` 와 작업 브랜치 위의 task 폴더가 있어야 한다.
+- **repo 1개:** `pm config init`(prefix 없이) → areas 행·pre-push 회귀 훅·`T-NNNN` setup. 그 다음 `pm config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 만들고 `pm config alloc <repo> --task <task>` 로 task 에 빌린 뒤 `pm config task branch` 로 작업 브랜치를 만든다 — `pm board new`·`claim` 은 `--task` 와 작업 브랜치 위의 task 폴더가 있어야 한다.
 
 ## 작업이 끝나면
 
@@ -72,7 +72,7 @@ pm board block T-NNNN --reason "..."
 추가 작업:
 - `.project_manager/wiki/status.md` 해당 모듈 행 갱신
 - `.project_manager/wiki/log/current.md` 에 entry append
-- 묶음 검증 통과 확인(검증 방법은 `pm-config verify <repo>` 로 본다)
+- 묶음 검증 통과 확인(검증 방법은 `pm config verify <repo>` 로 본다)
 - **git commit** — 논리적 체크포인트에서 **커밋 경로를 명시**:
   ```bash
   git add <이번에 새로 만든 파일 경로들>          # 미추적 경로는 add 선행 필수 (아래 주의)
@@ -127,7 +127,7 @@ pm board lint     # 의존성·thin-ticket 일관성 검사
 # 프레임워크 갱신 (메인테이너·업그레이드당 1회 — 절차는 pm_playbook §"프레임워크 갱신"):
 pm update --from <upstream-checkout> --dry-run   # 엔진만 당겨옴 → --dry-run 빼고 적용 → 검증 → 커밋·push
 
-# PM workflow 도구(pm_bootstrap·pm_handoff·ticket_finish)는 PM 세션 전용 — 용법·플래그·호출(/pm-*)의
+# PM workflow 도구(pm bootstrap·pm handoff·pm finish)는 PM 세션 전용 — 용법·플래그·호출(/pm-*)의
 # 단일 진실은 pm_role.md §"skill 카탈로그" + 각 .claude/skills/pm-*/SKILL.md. 여기에 재나열하지 않는다.
 # log 관리 도구만 여기 (전용 skill 없음):
 pm log tail                       # 마지막 entry 만 (의미단위 읽기)
@@ -140,7 +140,7 @@ pm domain capture --tickets T-NNNN   # 갱신 reminder (채록)
 pm domain lint                       # freshness — stale 페이지 검사
 ```
 
-> **컨텍스트 압축 기준:** 하네스별 희망 기준 `harness.<name>.ctx_window_tokens`(기본 200000토큰)와 공통 비율 3개로 설정한다. 설정한 희망 기준을 보존하며, 실제 적용 기준은 독립 근거로 확인한 모델의 가용 한도 이하로 제한합니다. 모델 가용 한도 C는 적용(`/pm-update`·`pm-config apply`·관리자 저장) 때 한 번 조회해 압축 한도 기록에 고정하고, 실제 적용 기준 E=min(W,C)를 체크포인트·경고·압축이 함께 사용한다. 비율은 E 대비 사용률이며 `ctx.checkpoint_at_pct`(체크포인트·기본70%)·`ctx.precompact_at_pct`(압축 임박 경고·기본80%)·`ctx.compact_at_pct`(압축·기본90%)다. C를 조회하지 못하면 적용 전에 거부하고 설정 파일·기록을 바꾸지 않는다. 입력은 local.conf에서 설정한다. 실행 중에는 기록만 읽으며, 세션 모델이 기록 모델과 다르면 경고하고 기록이 없거나 local.conf 입력과 다르면 오류로 알린다. 같은 모델의 한도가 바뀌거나 경고·오류가 나면 `pm-config apply`를 다시 실행한다.
+> **컨텍스트 압축 기준:** 하네스별 희망 기준 `harness.<name>.ctx_window_tokens`(기본 200000토큰)와 공통 비율 3개로 설정한다. 설정한 희망 기준을 보존하며, 실제 적용 기준은 독립 근거로 확인한 모델의 가용 한도 이하로 제한합니다. 모델 가용 한도 C는 적용(`/pm-update`·`pm config apply`·관리자 저장) 때 한 번 조회해 압축 한도 기록에 고정하고, 실제 적용 기준 E=min(W,C)를 체크포인트·경고·압축이 함께 사용한다. 비율은 E 대비 사용률이며 `ctx.checkpoint_at_pct`(체크포인트·기본70%)·`ctx.precompact_at_pct`(압축 임박 경고·기본80%)·`ctx.compact_at_pct`(압축·기본90%)다. C를 조회하지 못하면 적용 전에 거부하고 설정 파일·기록을 바꾸지 않는다. 입력은 local.conf에서 설정한다. 실행 중에는 기록만 읽으며, 세션 모델이 기록 모델과 다르면 경고하고 기록이 없거나 local.conf 입력과 다르면 오류로 알린다. 같은 모델의 한도가 바뀌거나 경고·오류가 나면 `pm config apply`를 다시 실행한다.
 
 ## 핵심 디렉토리
 

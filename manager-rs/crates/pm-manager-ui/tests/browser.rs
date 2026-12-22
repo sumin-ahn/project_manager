@@ -731,12 +731,12 @@ async fn failed_config_command_shows_stderr_verbatim() {
 /// ConfigTab 17 — 허용 목록 밖 거절은 오류 문구로 온다.
 #[wasm_bindgen_test]
 async fn config_refusal_shows_bridge_message() {
-    reset(Err(BridgeError { kind: "not-allowed".to_string(), message: "화면이 부르는 pm-config 명령이 아니다".to_string(),
+    reset(Err(BridgeError { kind: "not-allowed".to_string(), message: "화면이 부르는 pm config 명령이 아니다".to_string(),
                             stderr: String::new(), rc: Some(2) }));
     let root = mount(config_tab);
     settle().await;
     click(&root, "slot-prune").await;
-    assert!(text_of(&root, "command-error").contains("화면이 부르는 pm-config 명령이 아니다"));
+    assert!(text_of(&root, "command-error").contains("화면이 부르는 pm config 명령이 아니다"));
 }
 
 /// ConfigTab 21 — 저장소에 명령 실행 값을 정한다. 명령 칸이 비면 정하기가 닫혀 있고, 명령은 앞뒤 공백을 뺀다.
@@ -2727,7 +2727,7 @@ thread_local! {
 }
 
 /// 실측한 미리 보기 출력 — 강조할 두 줄이 들어 있다(화면은 이 글을 해석하지 않는다).
-const DRY_RUN: &str = "[pm_update] 위임 기본값이 허용으로 바뀝니다 — 위임을 원치 않으면 local.conf 에 …\n  [update] .project_manager/tools/engine_rev.py\n[dry-run] 1 파일 변경 예정 (적용 안 함).\n→ 어댑터 config drift(보고 전용) .claude/settings.json — 채택자 133줄 ↔ template 133줄\n⚠️  인스턴스 소유 템플릿 변경 — 해결 방법: pm-config sync-adapter-config --accept";
+const DRY_RUN: &str = "[pm update] 위임 기본값이 허용으로 바뀝니다 — 위임을 원치 않으면 local.conf 에 …\n  [update] .project_manager/tools/engine_rev.py\n[dry-run] 1 파일 변경 예정 (적용 안 함).\n→ 어댑터 config drift(보고 전용) .claude/settings.json — 채택자 133줄 ↔ template 133줄\n⚠️  인스턴스 소유 템플릿 변경 — 해결 방법: pm config sync-adapter-config --accept";
 
 fn adapter_json() -> serde_json::Value {
     let fixture: serde_json::Value =
@@ -2914,7 +2914,7 @@ async fn preview_shows_every_engine_line_and_marks_two() {
     assert_eq!(update_calls(), [("update_preview".to_string(), serde_json::json!([DEMO]))]);
     assert_eq!(text_of(&root, "update-output"), DRY_RUN);
     assert_eq!(marked_lines(&root), ["→ 어댑터 config drift(보고 전용) .claude/settings.json — 채택자 133줄 ↔ template 133줄",
-                                     "⚠️  인스턴스 소유 템플릿 변경 — 해결 방법: pm-config sync-adapter-config --accept"]);
+                                     "⚠️  인스턴스 소유 템플릿 변경 — 해결 방법: pm config sync-adapter-config --accept"]);
     assert_eq!(text_of(&root, "update-rc"), "rc 0");
     assert!(by_testid(&root, "update-rc").class_name().contains("text-slate-600"));
     assert!(!by_testid(&root, "update-rc").class_name().contains("text-red-600"));
@@ -4591,7 +4591,7 @@ async fn app_background_failure_shows_no_alert_and_keeps_last_value() {
 async fn app_explicit_failure_keeps_last_value_with_red_notice() {
     let fake = FakeApp::new();
     let old = BridgeError { kind: "old-generation".to_string(), message: "이 사본의 엔진은 `status --json` 을 모른다 — 먼저 갱신하라.".to_string(),
-                            stderr: "pm-config: error: unrecognized arguments: --json".to_string(), rc: Some(2) };
+                            stderr: "pm config: error: unrecognized arguments: --json".to_string(), rc: Some(2) };
     *fake.status.borrow_mut() = Rc::new(move |_, _, _, earlier| if earlier >= 1 { Err(old.clone()) } else { Ok(fixture()) });
     let root = mount_app(&fake).await;
     press_app(&root, "새로고침").await;

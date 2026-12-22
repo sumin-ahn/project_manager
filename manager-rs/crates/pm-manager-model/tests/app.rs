@@ -84,7 +84,7 @@ fn apply_reply_reads_the_measured_shapes() {
     assert_eq!((spawn_failed.error.rc, spawn_failed.steps.len(), spawn_failed.steps[0].name.as_str()), (None, 1, "import"));
 
     let done: ApplyReply = serde_json::from_value(json!({"steps": [
-        {"name": "import", "rc": 0, "stdout": "[pm_import] --new /w/homes/C", "stderr": "  ⚠ 이 홈은 아직 작업 폴더가 없다"},
+        {"name": "import", "rc": 0, "stdout": "[pm import] --new /w/homes/C", "stderr": "  ⚠ 이 홈은 아직 작업 폴더가 없다"},
         {"name": "init", "rc": 0, "stdout": "✓ local.conf", "stderr": ""},
         {"name": "register", "rc": 0, "stdout": "등록부에 추가: /w/homes/C", "stderr": ""}], "ok": true, "path": "/w/homes/C"}))
         .expect("성공");

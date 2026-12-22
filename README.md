@@ -454,24 +454,40 @@ flowchart LR
 ### 도입과 엔진 관리
 
 새 프로젝트에는 Claude Code, opencode, codex 중 하나만 넣거나 여러 하네스를 함께 넣을 수 있다.
-프레임워크 checkout 루트(`<manager>`)에서 실행한다:
+먼저 PC 마다 한 번 릴리즈의 실행 파일을 받아 설치한다. 이 저장소를 clone 할 필요는 없다.
 
 ```bash
-<manager>/pm-import.sh --new <project> --harness claude
-<manager>/pm-import.sh --new <project> --harness opencode
-<manager>/pm-import.sh --new <project> --harness codex
-<manager>/pm-import.sh --new <project> --harness claude,codex
-<manager>/pm-import.sh --new <project> --harness all
+# Linux (x86_64)
+curl -fLo /tmp/pm https://github.com/sumin-ahn/project_manager/releases/latest/download/pm-x86_64-unknown-linux-musl
+chmod +x /tmp/pm
+/tmp/pm import
+```
+
+```powershell
+# Windows (PowerShell)
+curl.exe -fLo "$env:TEMP\pm.exe" https://github.com/sumin-ahn/project_manager/releases/latest/download/pm-x86_64-pc-windows-msvc.exe
+& "$env:TEMP\pm.exe" import
+```
+
+`pm import` 는 받은 파일을 이 PC 의 설치 자리(Linux `~/.local/bin/pm`, Windows `%LOCALAPPDATA%\project_manager\bin\pm.exe`)에
+놓는다. 받은 파일은 지워도 된다. PATH 안내 줄이 나오면 그 줄대로 한 뒤
+프로젝트에 넣는다. Linux 는 `export` 를 실행한 그 셸에서, Windows 는 새 터미널에서 실행한다:
+
+```bash
+pm import --new <project> --harness claude
+pm import --new <project> --harness opencode
+pm import --new <project> --harness codex
+pm import --new <project> --harness claude,codex
+pm import --new <project> --harness all
 ```
 
 콤마 선택은 순서·중복과 무관한 집합이며, `all`은 현재 등록된 하네스 전체에서 자동 파생된다.
 `--harness` 를 생략하면 이 PC 의 PATH 에 실행 파일이 있는 하네스만 넣는다(하나도 없으면 멈춘다).
 `--into` 는 고른 하네스와 상관없이 그 프로젝트에 깔린 하네스(설치 기록 `.project_manager/install.json`)를 engine.manifest 에서 빼지 않는다(이번에 다시 깔지 않은 하네스의 어댑터는 다음 `pm update` 가 갱신한다). 하네스를 걷어내려면 `install.json` 의 `harnesses` 에서 뺀 뒤 남길 하네스를 `--harness` 로 주고 `--into` 를 다시 실행한다(`--harness` 를 생략하면 PATH 에 실행 파일이 있는 하네스를 다시 깐다).
 
-에이전트에게 채택 자체를 맡기려면 [`ADOPT.md`](ADOPT.md), 손으로 밟으려면
-`pm import` 를 사용한다. 기존 프로젝트에는 `--into`로 넣는다.
+에이전트에게 채택 자체를 맡기려면 [`ADOPT.md`](ADOPT.md)를 준다. 기존 프로젝트에는 `--into`로 넣는다.
 
-`--into` 와 `pm config add-harness` 가 이미 있는 파일을 덮는 것은 engine.manifest 가 소유한 파일(`pm update` 가 덮는 것)뿐이다. 이미 있는 `CLAUDE.md`·`AGENTS.md`·`.gitignore`·하네스 설정·wiki 상태 문서·`pm config`·`pm update` 실행 파일은 그대로 두고 계획에 `[keep] <경로>` 로 보인다. 그 가운데 이 홈의 PM 설치가 쓴 적 없고 출하본과 다른 파일(처음 설치하는 코드 저장소의 `CLAUDE.md` 등)은 출력의 마지막 ⚠️ 줄이 이름과 함께 알린다(루트 `.gitignore` 는 출하본에 PM 규칙이 없는 시작 파일이라 세지 않는다). 출하본 내용이 필요하면 `<manager>/templates/<판>/` 의 같은 경로에서 손으로 옮긴다. 하네스 설정 파일은 `./pm-config.sh sync-adapter-config --accept <경로>` 로 통째로 출하본으로 바꿀 수 있다(원래 파일은 백업).
+`--into` 와 `pm config add-harness` 가 이미 있는 파일을 덮는 것은 engine.manifest 가 소유한 파일(`pm update` 가 덮는 것)뿐이다. 이미 있는 `CLAUDE.md`·`AGENTS.md`·하네스 설정·wiki 상태 문서는 그대로 두고 계획에 `[keep] <경로>` 로 보인다. 그 가운데 이 홈의 PM 설치가 쓴 적 없고 출하본과 다른 파일(처음 설치하는 코드 저장소의 `CLAUDE.md` 등)은 출력의 마지막 ⚠️ 줄이 이름과 함께 알린다. 출하본 내용이 필요하면 빈 폴더에 `pm import --new <빈 폴더> --harness <하네스>` 로 설치해 같은 경로에서 손으로 옮긴다. 하네스 설정 파일은 `pm config sync-adapter-config --accept <경로>` 로 통째로 출하본으로 바꿀 수 있다(원래 파일은 백업).
 
 이미 도입된 프로젝트에 다른 하네스를 붙일 때는 변경 계획을 먼저 확인한다:
 
@@ -482,7 +498,7 @@ pm config add-harness codex --dry-run
 pm config add-harness codex
 ```
 
-엔진 갱신은 채택자 루트에서 받는다. `pm update` 는 판 고정의 받는 곳에서 새 실행 파일을 받아 교체한 뒤, 그 실행 파일이 렌더·진입 문서 이관·훅·어댑터 설정 기록을 끝낸다. 한 번의 실행으로 갱신이 끝나며 두 번째 실행은 변경 0 이다. 미리보기는 한 번만 실행하며, 실패 뒤 다시 실행을 자동으로 추가하지 않는다. PM 홈마다 `./pm-update.sh` 를 한 번 실행한다.
+엔진 갱신은 채택자 루트에서 받는다. `pm update` 는 맞춘 판 기록(`.project_manager/engine.pin`)의 받는 곳에서 새 실행 파일을 받아 교체한 뒤, 그 실행 파일이 렌더·진입 문서 이관·훅·어댑터 설정 기록을 끝낸다. 한 번의 실행으로 갱신이 끝나며 두 번째 실행은 변경 0 이다. 미리보기는 한 번만 실행하며, 실패 뒤 다시 실행을 자동으로 추가하지 않는다. `pm update` 는 PC 마다 한 번이면 된다. 다른 프로젝트는 그 프로젝트에서 `pm` 을 처음 실행할 때 파일을 맞춘다.
 
 ```bash
 pm update --dry-run
@@ -507,7 +523,7 @@ opencode 를 codex 프로젝트에 붙일 때 opencode 가 소비하는 `.claude
 다시 만든다.
 
 엔진 버전 관리는 별도 `engine.version` 파일이 아니라 git 으로 한다. 릴리즈는 git tag 와
-CHANGELOG 로 식별하고, 채택자는 판 고정(`.project_manager/engine.pin`)으로 "어느 판을 쓰는지"를
+CHANGELOG 로 식별하고, 채택자는 맞춘 판 기록(`.project_manager/engine.pin`)으로 "어느 판을 쓰는지"를
 추적한다. 그래서 갱신 전에는 `pm update --dry-run` 으로 받을 변경을 보고, 갱신 후에는 test/lint 로
 현재 프로젝트에서 실제 동작을 확인한다.
 
@@ -525,12 +541,12 @@ manifest 만 쓰고 파일 존재로 하네스를 더하지 않는다. 사용자
 전환하려면 아래 순서를 그대로 실행한다. `--into`는 engine.manifest 가 소유한 파일을 덮고(git 이 추적하고 바뀌지 않은 파일은 git 으로 되돌릴 수 있어 백업하지 않고, 그 밖의 충돌 파일은 `.pm_import_backups/<날짜>/`에 백업한다) 현재 두 하네스별 판의 manifest 합집합을 설치한다.
 
 ```bash
-<manager>/pm-import.sh --into <project> --harness claude,opencode --dry-run
-<manager>/pm-import.sh --into <project> --harness claude,opencode
+pm import --into <project> --harness claude,opencode --dry-run
+pm import --into <project> --harness claude,opencode
 cd <project> && pm update
 ```
 
-재-import는 이미 있는 `CLAUDE.md`/`AGENTS.md`를 덮지 않는다(계획에 `[keep] CLAUDE.md`). 새 출하본 내용은 `<manager>/templates/<판>/` 의 같은 파일에서 손으로 옮긴다.
+재-import는 이미 있는 `CLAUDE.md`/`AGENTS.md`를 덮지 않는다(계획에 `[keep] CLAUDE.md`). 새 출하본 내용은 빈 폴더에 `pm import --new <빈 폴더> --harness <하네스>` 로 설치해 같은 파일에서 손으로 옮긴다.
 
 이 절차 뒤 manifest에는 두 하네스별 판의 `@source` provenance가 들어가므로, 이후 `pm update`는
 `@render`뿐 아니라 `lib`/`plugins`를 포함한 두 하네스별 판 전체를 갱신한다.
@@ -539,10 +555,10 @@ cd <project> && pm update
 읽는 라우팅 단일 진실이다. target harness가 현재 PM 하네스와 같으면 각 하네스의 native agent
 transport를 쓰고, 다르면 `pm delegate` cross transport를 쓴다. `delegate.enabled`는 위임
 전체의 마스터 스위치이고 **기본은 허용**이다(채널 무관). 끄려면 `delegate.enabled=false`를
-명시하며, 그때 막히는 것은 `pm_delegate` 실행(rc=3)·`ticket prepare`(rc=3)·훅이 깔린 하네스의
+명시하며, 그때 막히는 것은 `pm delegate` 실행(rc=3)·`ticket prepare`(rc=3)·훅이 깔린 하네스의
 역할 spawn(deny)이다 — 훅 등록은 채택자 소유 파일이라 훅을 깔지 않은 구성의 ad-hoc native
 spawn까지 막지는 못한다. 역할 설정이 일부만 있거나(`harness`·`model` 중 하나만 있음) 하네스 이름이
-지원 목록에 없으면 훅이 깔린 하네스의 그 역할 spawn 을 `pm_delegate` 와 같은 오류 문구로 거부한다.
+지원 목록에 없으면 훅이 깔린 하네스의 그 역할 spawn 을 `pm delegate` 와 같은 오류 문구로 거부한다.
 그 역할의 설정이 아예 없으면 카드에 모델 줄을 그리지 않아 하네스가 모델을 정한다(Codex 는 위임한 세션의 모델을 쓴다. codex-cli 실측). Claude native agent 카드의 `model:`이 설정과
 어긋나거나 카드가 지금 설정으로 렌더되지 않았으면 가드가 비차단 경고를 내고, 카드를 읽지 못하면(파일 없음·
 형식 오류) 그 위임을 막는다. 설정이나 카드를 자동으로 고치지 않는다.

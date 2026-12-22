@@ -169,7 +169,7 @@ pub fn default_pick_line(pick: &HarnessPick) -> Option<String> {
     if !pick.defaulted {
         return None;
     }
-    let mut line = format!("[pm_import] 하네스(--harness 생략): PATH 에 있는 {} 를 설치합니다.", pick.selected.join(", "));
+    let mut line = format!("[pm import] 하네스(--harness 생략): PATH 에 있는 {} 를 설치합니다.", pick.selected.join(", "));
     if !pick.left_out.is_empty() {
         line.push_str(&format!(" PATH 에 없어 뺀 하네스: {}.", pick.left_out.join(", ")));
     }
@@ -221,10 +221,10 @@ mod tests {
         assert_eq!((pick.selected.as_slice(), pick.left_out.as_slice(), pick.defaulted), (&["claude", "codex"][..], &["opencode"][..], true));
         assert_eq!(
             default_pick_line(&pick).unwrap(),
-            "[pm_import] 하네스(--harness 생략): PATH 에 있는 claude, codex 를 설치합니다. PATH 에 없어 뺀 하네스: opencode."
+            "[pm import] 하네스(--harness 생략): PATH 에 있는 claude, codex 를 설치합니다. PATH 에 없어 뺀 하네스: opencode."
         );
         let all = pick_harnesses(None, &REGISTERED_HARNESSES).unwrap();
-        assert_eq!(default_pick_line(&all).unwrap(), "[pm_import] 하네스(--harness 생략): PATH 에 있는 claude, opencode, codex 를 설치합니다.");
+        assert_eq!(default_pick_line(&all).unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude, opencode, codex 를 설치합니다.");
         let error = pick_harnesses(Some(&["claude", "codex"]), &["claude"]).unwrap_err();
         assert_eq!(
             error.to_string(),

@@ -400,10 +400,10 @@ mod tests {
         let got = judged(Stub {
             committed: vec![".project_manager/tools/board.py", "CLAUDE.md"],
             uncommitted: vec!["CLAUDE.md", "engine.manifest"],
-            untracked: vec!["pm-import.sh", "notes.txt"],
+            untracked: vec!["crates/new/src/lib.rs", "pm-sync.sh", "notes.txt"],
             ..Stub::default()
         });
-        assert_eq!(got, judgement(&[".project_manager/tools/board.py", "CLAUDE.md", "engine.manifest", "pm-import.sh"], false));
+        assert_eq!(got, judgement(&[".project_manager/tools/board.py", "CLAUDE.md", "crates/new/src/lib.rs", "engine.manifest"], false));
     }
 
     #[test]

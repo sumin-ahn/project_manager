@@ -283,7 +283,7 @@ function takeCompactionSnapshot(root, sessionID) {
 
 function createCompactionBoundaryID(sessionID) {
   // count는 plugin 재시작 때 0으로 돌아가므로 dedup ID에 쓰지 않는다. UTC+UUID 를 앞에 두어
-  // pm_log의 marker 길이 상한에서도 재시작 불변 유일 성분이 잘리지 않게 한다.
+  // pm log의 marker 길이 상한에서도 재시작 불변 유일 성분이 잘리지 않게 한다.
   const utc = new Date().toISOString().replace(/[-:.]/g, "");
   return `opencode-${utc}-${crypto.randomUUID()}-${String(sessionID || "unknown")}`;
 }

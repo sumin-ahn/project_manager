@@ -23,7 +23,7 @@ pub const SLIDING_WINDOW_SIZE: usize = 3;
 pub const DIRTY_CHECK_LIST_LIMIT: usize = 20;
 
 /// 출하 경로 glob(Python `fnmatch` 꼴). 정확 경로 다섯은 engine.manifest 의 갭을 1:1 로 닫는다.
-pub const SHIPPING_GLOBS: [&str; 26] = [
+pub const SHIPPING_GLOBS: [&str; 24] = [
     ".project_manager/tools/*",
     "crates/**",
     "Cargo.toml",
@@ -37,8 +37,6 @@ pub const SHIPPING_GLOBS: [&str; 26] = [
     "**/AGENTS.md",
     "engine.manifest",
     "**/engine.manifest",
-    "pm-*.sh",
-    "pm-*.cmd",
     ".project_manager/wiki/pm_role.md",
     ".project_manager/wiki/pm_playbook.md",
     ".project_manager/wiki/pm_principles.md",
@@ -966,11 +964,11 @@ mod tests {
     #[test]
     fn shipping_windows_rule_folds_case_and_backslash() {
         // VM 실측(Python 3.12 `fnmatch.fnmatch` on Windows): 대소문자 무시, `\` 는 `/` 와 같다. Linux 규칙은 둘 다 구분한다.
-        for (path, windows) in [("TEMPLATES/x", true), ("Templates\\x", true), ("pm-x.SH", true), ("CARGO.LOCK", true), ("Crates\\pm-cli\\x.RS", true), ("tests/x.py", false)] {
+        for (path, windows) in [("TEMPLATES/x", true), ("Templates\\x", true), ("CARGO.LOCK", true), ("Crates\\pm-cli\\x.RS", true), ("tests/x.py", false)] {
             assert_eq!(path_is_shipping(path, Os::Windows), windows, "{path}");
             assert!(!path_is_shipping(path, Os::Other), "{path}");
         }
-        assert!(path_is_shipping("templates/x", Os::Other) && path_is_shipping("pm-x.sh", Os::Other));
+        assert!(path_is_shipping("templates/x", Os::Other) && !path_is_shipping("pm-x.sh", Os::Other));
     }
 
     // ── 같은 차수 다시 실행(설계 6.2절) ──

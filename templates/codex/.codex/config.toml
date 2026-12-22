@@ -1,6 +1,6 @@
 # templates/codex/.codex/config.toml — codex 어댑터 대화형 ctx 가드 (instance-owned).
 # 이 파일은 trusted project 로 승인된 뒤에만 로드된다(codex trust 모델·실측). manifest 미등록 =
-# 채택자 소유 노브(pm_update 미전파 — settings.json/opencode.jsonc 대칭·hook trust 재승인 churn 회피).
+# 채택자 소유 노브(pm update 미전파 — settings.json/opencode.jsonc 대칭·hook trust 재승인 churn 회피).
 # 반입 가능 키(실측): model·sandbox/approval·features·hooks·model_context_window·model_auto_compact_token_limit.
 # machine-local 키(model_provider*·profile/profiles·notify·otel)는 로드 시 무시되므로 기재하지 않는다.
 
@@ -24,5 +24,5 @@ hooks = true          # 비차단 PreCompact checkpoint 안내 실행 전제
 
 [sandbox_workspace_write]
 # 대화형 PM의 기본값이다. on-request 승인 정책에서 네트워크 명령의 승격을 요청한다.
-# pm_delegate의 승인 없는 CLI 실행은 건별 승격을 요청할 수 없으므로 실행별 override로 네트워크를 허용한다.
+# pm delegate의 승인 없는 CLI 실행은 건별 승격을 요청할 수 없으므로 실행별 override로 네트워크를 허용한다.
 network_access = false

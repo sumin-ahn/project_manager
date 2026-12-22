@@ -4,7 +4,7 @@
 
 /// 측정 c01(`--task t1 --dry-run`)의 표준 출력. 명령 표기는 Rust 판(설계 D15).
 pub const C01_STDOUT: &str = r##"[dry-run] 쓰기 0 미리보기는 사용자 ack 없이 허용한다. 실제 task 't1' 핸드오프를 실행하려면 사용자 명시 승인이 필요하다 — 먼저 사용자에게 핸드오프 여부를 확인하라. 승인한 사용자만 `--user-ack t1`를 대상값 그대로 붙여 실행하라(세션 자동 부착 금지).
-[pm_handoff] task t1 핸드오프 시작 (dry_run=True, 보유 작업 폴더 1개)
+[pm handoff] task t1 핸드오프 시작 (dry_run=True, 보유 작업 폴더 1개)
 
 [0/7] dirty-tree 통과 조건 (남은 미커밋 변경 — 첫 mutation 전 판정)...
   ✓ clean — 미커밋/untracked 없음 (판정 트리 3개).
@@ -79,8 +79,8 @@ pub const C01_STDOUT: &str = r##"[dry-run] 쓰기 0 미리보기는 사용자 ac
 "##;
 
 /// 측정 c02(`--task t1 --user-ack t1`)의 표준 출력. 명령 표기는 Rust 판(설계 D15).
-pub const C02_STDOUT: &str = r##"[승인 감사] pm_handoff: 사용자 승인 토큰이 task 't1' 대상값 't1'에 연결됨.
-[pm_handoff] task t1 핸드오프 시작 (dry_run=False, 보유 작업 폴더 1개)
+pub const C02_STDOUT: &str = r##"[승인 감사] pm handoff: 사용자 승인 토큰이 task 't1' 대상값 't1'에 연결됨.
+[pm handoff] task t1 핸드오프 시작 (dry_run=False, 보유 작업 폴더 1개)
 
 [0/7] dirty-tree 통과 조건 (남은 미커밋 변경 — 첫 mutation 전 판정)...
   ✓ clean — 미커밋/untracked 없음 (판정 트리 3개).
@@ -150,7 +150,7 @@ pub const INITIAL_LOG: &str = r##"# Project Log
 
 > 프로젝트 운영 작업의 시간순 기록. Append-only. 활성 로그는 이 파일(`log/current.md`).
 > 여러 세션/clone 이 동시에 append 해도 OK — `.gitattributes` 의 union merge 가 양쪽 entry 를 보존한다.
-> 오래된 entry 는 `pm_log.py archive` 로 `log/archive/` 에 옮겨져 확정된다.
+> 오래된 entry 는 `pm log archive` 로 `log/archive/` 에 옮겨져 확정된다.
 > 형식: `## [YYYY-MM-DD] action | subject`
 > Actions: create, update, decide (ADR), ticket, spec, split, handoff, checkpoint, lint
 
@@ -177,11 +177,11 @@ type: handoff-state
 >
 > [`pm_role.md`](pm_role.md)(정적 운영 매뉴얼)에서 분리한 **휘발성 상태**. 매 핸드오프마다 바뀐다.
 > PM 세션은 정적 매뉴얼(pm_role.md)을 매번 정독하지 않아도, 이 파일만 보면 "지금 어디까지 왔나"를 안다.
-> 일부 절은 `$pm-handoff` (backbone `pm_handoff.py`)가 자동 갱신한다 — 아래 찾는 제목·표 형식을 바꾸면 정규식도 같이.
+> 일부 절은 `$pm-handoff` (backbone `pm handoff`)가 자동 갱신한다 — 아래 찾는 제목·표 형식을 바꾸면 정규식도 같이.
 
 ## 세션 식별 (현재까지 사용된 이름)
 
-> ⚠️ `$pm-handoff` skill (backbone `pm_handoff.py`) 가 이 표를 sliding window 로
+> ⚠️ `$pm-handoff` skill (backbone `pm handoff`) 가 이 표를 sliding window 로
 > 자동 정리한다. 표 형식·찾는 제목 (`## 세션 식별 (현재까지 사용된 이름)`) 를
 > 바꾸면 backbone CLI 의 정규식도 같이 바꿔야 한다.
 > 역할 네이밍 규칙(PM 세션 / 구현 세션 / orchestrator)은 [`pm_role.md`](pm_role.md) §"세션 식별 규칙" 참조.
@@ -199,7 +199,7 @@ type: handoff-state
 | (예시) board | done 0 / open 0 / claimed 0 / blocked 0 |
 
 <!-- 남은 작업은 여기 적지 않는다 — 이 task 의 열린 todo 가 단일 진실이다.
-     `pm-config task todo add <task> <할 일 한 줄>` / `list` / `done <ID>`.
+     `pm config task todo add <task> <할 일 한 줄>` / `list` / `done <ID>`.
      부트스트랩 dump 와 압축 재주입이 그 목록을 같은 형식으로 보여준다. -->
 "##;
 
@@ -208,7 +208,7 @@ pub const C02_LOG: &str = r##"# Project Log
 
 > 프로젝트 운영 작업의 시간순 기록. Append-only. 활성 로그는 이 파일(`log/current.md`).
 > 여러 세션/clone 이 동시에 append 해도 OK — `.gitattributes` 의 union merge 가 양쪽 entry 를 보존한다.
-> 오래된 entry 는 `pm_log.py archive` 로 `log/archive/` 에 옮겨져 확정된다.
+> 오래된 entry 는 `pm log archive` 로 `log/archive/` 에 옮겨져 확정된다.
 > 형식: `## [YYYY-MM-DD] action | subject`
 > Actions: create, update, decide (ADR), ticket, spec, split, handoff, checkpoint, lint
 
@@ -243,11 +243,11 @@ type: handoff-state
 >
 > [`pm_role.md`](pm_role.md)(정적 운영 매뉴얼)에서 분리한 **휘발성 상태**. 매 핸드오프마다 바뀐다.
 > PM 세션은 정적 매뉴얼(pm_role.md)을 매번 정독하지 않아도, 이 파일만 보면 "지금 어디까지 왔나"를 안다.
-> 일부 절은 `$pm-handoff` (backbone `pm_handoff.py`)가 자동 갱신한다 — 아래 찾는 제목·표 형식을 바꾸면 정규식도 같이.
+> 일부 절은 `$pm-handoff` (backbone `pm handoff`)가 자동 갱신한다 — 아래 찾는 제목·표 형식을 바꾸면 정규식도 같이.
 
 ## 세션 식별 (현재까지 사용된 이름)
 
-> ⚠️ `$pm-handoff` skill (backbone `pm_handoff.py`) 가 이 표를 sliding window 로
+> ⚠️ `$pm-handoff` skill (backbone `pm handoff`) 가 이 표를 sliding window 로
 > 자동 정리한다. 표 형식·찾는 제목 (`## 세션 식별 (현재까지 사용된 이름)`) 를
 > 바꾸면 backbone CLI 의 정규식도 같이 바꿔야 한다.
 > 역할 네이밍 규칙(PM 세션 / 구현 세션 / orchestrator)은 [`pm_role.md`](pm_role.md) §"세션 식별 규칙" 참조.
@@ -265,7 +265,7 @@ type: handoff-state
 | (예시) board | done 0 / open 0 / claimed 0 / blocked 0 |
 
 <!-- 남은 작업은 여기 적지 않는다 — 이 task 의 열린 todo 가 단일 진실이다.
-     `pm-config task todo add <task> <할 일 한 줄>` / `list` / `done <ID>`.
+     `pm config task todo add <task> <할 일 한 줄>` / `list` / `done <ID>`.
      부트스트랩 dump 와 압축 재주입이 그 목록을 같은 형식으로 보여준다. -->
 "##;
 

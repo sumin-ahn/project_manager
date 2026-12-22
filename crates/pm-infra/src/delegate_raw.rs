@@ -149,7 +149,7 @@ mod tests {
     fn seed(output_dir: &Path, role: &str, completed: bool) {
         std::fs::create_dir_all(output_dir).unwrap();
         let raw_path = output_dir.join(format!("seed_{role}.txt"));
-        std::fs::write(&raw_path, "# pm_delegate raw 출력 (감사)\n").unwrap();
+        std::fs::write(&raw_path, "# pm delegate raw 출력 (감사)\n").unwrap();
         let extra = [(RESUME_FIELD_TICKET.to_string(), JValue::Str(TICKET.to_string()))];
         let start = RawStart { surface: DELEGATE_RAW_SURFACE, harness: "codex", model: "gpt-x", role, raw_path: &raw_path, attempt: "primary", extra: &extra };
         let record_path = output_dir.join("raw_outputs.json");
@@ -214,7 +214,7 @@ mod tests {
         std::fs::create_dir_all(&output_dir).unwrap();
         let raw_path = output_dir.join("pm_delegate_codex_1.txt");
         let stdout = "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"판정: 통과\\n- 없음\"}}";
-        std::fs::write(&raw_path, format!("# pm_delegate raw 출력 (감사)\n# harness: codex\n\n## stdout\n{stdout}\n\n## stderr\n")).unwrap();
+        std::fs::write(&raw_path, format!("# pm delegate raw 출력 (감사)\n# harness: codex\n\n## stdout\n{stdout}\n\n## stderr\n")).unwrap();
         let start = RawStart { surface: DELEGATE_RAW_SURFACE, harness: "codex", model: "m", role: "code-reviewer", raw_path: &raw_path, attempt: "primary", extra: &[] };
         let record_path = output_dir.join("raw_outputs.json");
         let id = start_raw_record(&record_path, &start, &FIXED_CLOCK).unwrap();

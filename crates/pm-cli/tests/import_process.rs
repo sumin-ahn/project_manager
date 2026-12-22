@@ -195,9 +195,10 @@ fn fresh_codex_home_lints_clean() {
         assert!(!text.contains("{{"), "{name}: {text}");
     }
     assert!(!rel(&home, ".codex/agents/pm.toml").exists());
-    for relpath in [".codex/config.toml", ".codex/hooks.json", ".gitignore"] {
+    for relpath in [".codex/config.toml", ".codex/hooks.json"] {
         assert!(rel(&home, relpath).is_file(), "{relpath}");
     }
+    assert!(!rel(&home, ".gitignore").exists(), "뿌리 `.gitignore` 는 프로젝트가 정한다");
     let lint = lab.pm(&home, &["board", "lint", "--blocking"]);
     assert_eq!(lint.code, 0, "{}\n{}", lint.out, lint.err);
 }
@@ -259,7 +260,7 @@ fn all_and_combinations() {
     let pair = lab.at("pair");
     let run = lab.import(&["--new", &shown(&pair), "--harness", "opencode,claude,opencode"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(run.out.starts_with(&format!("[pm_import] --new {}  harness=claude,opencode  weight=full\n", shown(&pair))), "{}", run.out);
+    assert!(run.out.starts_with(&format!("[pm import] --new {}  harness=claude,opencode  weight=full\n", shown(&pair))), "{}", run.out);
     assert!(pair.join(".claude").is_dir() && pair.join("CLAUDE.md").is_file() && pair.join(".opencode").is_dir() && pair.join("AGENTS.md").is_file());
     assert!(read(&pair, "CLAUDE.md").contains(FULL_CLAUDE_MARKER) && read(&pair, "AGENTS.md").contains(FULL_AGENTS_MARKER));
     assert!(!pair.join("AGENTS.lite.md").exists() && !pair.join("CLAUDE.lite.md").exists());
@@ -365,12 +366,12 @@ fn harness_default_follows_path() {
     let only = lab.at("only");
     let run = lab.pm_with(lab.root(), lab.root(), &["import", "--new", &shown(&only)], &lab.path_with(&["claude"]), &[]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!(run.out.lines().next().unwrap(), "[pm_import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex.");
+    assert_eq!(run.out.lines().next().unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex.");
     assert_eq!(receipt_harnesses(&only), ["claude"]);
     assert!(!only.join(".codex").exists() && !only.join(".opencode").exists());
     let every = lab.at("every");
     let run = lab.import(&["--new", &shown(&every)]);
-    assert_eq!(run.out.lines().next().unwrap(), "[pm_import] 하네스(--harness 생략): PATH 에 있는 claude, opencode, codex 를 설치합니다.");
+    assert_eq!(run.out.lines().next().unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude, opencode, codex 를 설치합니다.");
     assert_eq!(receipt_harnesses(&every), HARNESSES);
 
     let none = lab.at("none");
@@ -389,7 +390,7 @@ fn harness_default_follows_path() {
     let kept: Vec<(&str, Vec<u8>)> = [".codex/agents/developer.toml", ".codex/config.toml", ".opencode/opencode.jsonc"].into_iter().map(|path| (path, std::fs::read(rel(&every, path)).unwrap())).collect();
     let run = lab.pm_with(lab.root(), lab.root(), &["import", "--into", &shown(&every)], &lab.path_with(&["claude"]), &[]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!(run.out.lines().next().unwrap(), "[pm_import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex.");
+    assert_eq!(run.out.lines().next().unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex.");
     for (path, bytes) in kept {
         assert_eq!(std::fs::read(rel(&every, path)).unwrap(), bytes, "{path}");
     }
@@ -698,7 +699,7 @@ fn broken_existing_records_are_refused_before_writing() {
     refused(&lab, &["--into", &h, "--harness", "claude"], &home, "InstallReceiptError: 설치 기록 형식이 올바르지 않습니다");
 }
 
-/// `--into`: 빈 저장소·파일 있는 저장소에 설치, 기존 파일 중앙 백업, 시작 파일은 그대로(그대로 두는 파일 안내), 다시 설치는 board 를 건드리지
+/// `--into`: 빈 저장소·파일 있는 저장소에 설치, 기존 파일 중앙 백업, 프로젝트의 `.gitignore`·진입 문서는 그대로(그대로 두는 파일 안내), 다시 설치는 board 를 건드리지
 /// 않고 사용자 local.conf 키·추가 리뷰어 값을 지킨다, 기록은 기존 ∪ 고른 것, 진입 문서 백업 줄은 실제로 쓴 자리.
 /// Python `test_into_existing_dir_still_works`(빈 git 저장소), `test_into_backs_up_existing_files`, `test_idempotent_rerun_into`,
 /// `test_into_local_conf_init_keys_take_precedence`, `test_into_reimport_round_trips_additional_reviewer_profile`(2),
@@ -730,7 +731,8 @@ fn into_installs_backs_up_and_keeps_user_values() {
     assert_eq!(read(&project, ".gitignore"), "node_modules/\n");
     assert_eq!(read(&project, "CLAUDE.md"), "# 우리 프로젝트\n");
     let lines: Vec<&str> = run.out.lines().collect();
-    assert!(lines.contains(&"  [keep] .gitignore") && lines.contains(&"  [keep] CLAUDE.md"), "{}", run.out);
+    // 뿌리 `.gitignore` 는 출하하지 않으므로 프로젝트 것이 그대로이고 계획에도 나오지 않는다.
+    assert!(lines.contains(&"  [keep] CLAUDE.md") && !run.out.contains("] .gitignore"), "{}", run.out);
     let notice: Vec<&&str> = lines.iter().filter(|line| line.starts_with("⚠️  그대로 두는 파일 ")).collect();
     assert!(notice.len() == 1 && notice[0].starts_with("⚠️  그대로 두는 파일 1개(CLAUDE.md)는 "), "{notice:?}");
     assert_eq!(read(&project, &format!(".pm_import_backups/{today}/.gitattributes")), "sentinel\n");

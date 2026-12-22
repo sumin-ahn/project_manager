@@ -29,8 +29,8 @@ claude_code 의 `CLAUDE.md`+`.claude/` 에 대응하는 opencode 등가물 — �
   (`OPENCODE_DISABLE_CLAUDE_CODE_SKILLS` 미설정).
 - **`.opencode/command/`** — `/pm-bootstrap` 같은 사람 슬래시 팔레트 진입 16개. opencode 2.3.0
   에서 팔레트는 `{command,commands}/**/*.md`, 스킬은 별도 `skill` tool 진입점이므로 둘 다
-  출하한다. 각 `<name>.md`는 root canonical `.claude/skills/<name>/SKILL.md`에서 `pm_update`가
-  기계 생성하며 command 파일을 손으로 편집하지 않는다(T-0674·ADR-0065 개정 대기).
+  출하한다. 각 `<name>.md`는 root canonical `.claude/skills/<name>/SKILL.md`에서 빌드가
+  만들며 이 폴더에 command 파일을 두지 않는다(T-0674·ADR-0065 개정 대기).
 
 ### 위임 규약 단일 진실 = `.opencode/pm-instructions.md §2`
 
@@ -48,25 +48,22 @@ opencode **2.3.0 이상**을 쓴다(1.x 는 지원하지 않는다). 2.x 의 npm
 (`curl -fsSL https://opencode.ai/v2/install | bash`)로 설치하고, `opencode --version` 이 `opencode v2.` 로
 시작하는지 확인한다.
 
-## 채택 (pm_import — 정규 경로)
+## 채택 (`pm import`)
 
-채택은 **manager 루트의 `pm-import.sh`(`/.cmd`) 파사드**(= `pm import` 호출)로 한다 — 어댑터
-복사·placeholder 치환·board init·git init(`--new`)·**모델 결정적 해소**까지 한 번에 처리한다.
+채택은 `pm import` 로 한다 — 어댑터 복사·placeholder 치환·board init·git init(`--new`)·**모델 결정적 해소**까지
+한 번에 처리한다. 이 PC 에 `pm` 이 없으면 루트 [`README.md`](../../README.md) §"도입과 엔진 관리" 의 설치 줄로 먼저 설치한다.
 opencode 는 모델 placeholder 해소가 필수라 **수동 `cp -r` 은 불완전 — 쓰지 않는다**.
 
 ```bash
 # 신규 프로젝트 (디렉토리 생성 + git init)
-<manager>/pm-import.sh --new <PATH> --harness opencode
+pm import --new <PATH> --harness opencode
 
 # 기존 프로젝트에 도입 (비파괴·충돌 파일 백업)
-<manager>/pm-import.sh --into <PATH> --harness opencode
+pm import --into <PATH> --harness opencode
 
 # 적용 전 계획만 미리보기 (파일시스템·하니스 미호출) — 권장
-<manager>/pm-import.sh --new <PATH> --harness opencode --dry-run
+pm import --new <PATH> --harness opencode --dry-run
 ```
-
-> Windows 는 `pm-import.cmd`. 파사드 없이 직접 호출하려면
-> `pm import …`.
 
 ## Context safety: native compaction + checkpoint
 
@@ -79,14 +76,14 @@ system context에 verbatim 1회 주입하고 dedup checkpoint 빈 양식을 만�
 
 안내를 받은 PM은 현재 ticket 경계를 닫고 수동 checkpoint의 진행·결정·검증 상태를 기록한다.
 압축 경계 빈 양식은 기계 생성되며 PM은 구간·서사 불릿을 채운다. 기본 하네스로 채택한 인스턴스의 plugin은
-`pm_update` 갱신 대상이고, 추가 하네스로 붙인 plugin은 위 §갱신 채널대로 `add-harness opencode`를
+`pm update` 갱신 대상이고, 추가 하네스로 붙인 plugin은 위 §갱신 채널대로 `add-harness opencode`를
 다시 실행해 갱신한다.
 
 ### 모델 선택 (`{{OPENCODE_PRO_MODEL}}` 해소 · T-0033)
 
 opencode 어댑터의 PM primary 카드(`.opencode/agents/pm.md`) `model:` 필드는 placeholder
 `{{OPENCODE_PRO_MODEL}}` 로 출하된다.
-pm_import 가 이를 **추측 없이 opencode 모델 목록(`opencode api GET /api/model --standalone`) 결정적 조회**로 해소한다 (해소 순서):
+`pm import` 가 이를 **추측 없이 opencode 모델 목록(`opencode api GET /api/model --standalone`) 결정적 조회**로 해소한다 (해소 순서):
 
 1. **`--opencode-model PROVIDER/MODEL`** (비대화/CI) — 먼저 치환, 가용목록 대조는 best-effort 경고.
    ```bash
@@ -114,30 +111,19 @@ subagent 카드(architect·developer·developer-hard·code-reviewer·researcher)
   `pm update` 로 전파된다 (하네스별 판 manifest·ADR-0054). `AGENTS.md` 는 인스턴스
   소유라 유지된다 (claude `CLAUDE.md` 대칭).
 - **claude 인스턴스에 두 하네스 구성으로 얹은 opencode** (`add-harness opencode` — opencode 가 추가 하네스) —
-  이 `.opencode/*` 는 기본 하네스 manifest 의 추가 하네스 절에 등재돼 `pm_update` 가 함께 전파한다: 렌더물
+  이 `.opencode/*` 는 기본 하네스 manifest 의 추가 하네스 절에 등재돼 `pm update` 가 함께 전파한다: 렌더물
   (`@render`·agent 카드 등)은 채택자 `local.conf` 값으로 다시 렌더하고, 엔진 파일은 byte-copy 로
   갱신한다. `add-harness opencode` 재실행은 어댑터 파일이 새로 추가/폐기됐을 때 등재를 갱신하는
   용도다 (기존 인스턴스 위 live-safe·ADR-0048).
 
-## 엔진 동기화 (메인테이너 · 루트 → 이 타깃)
+## 출하 파일의 원본 (메인테이너)
 
-루트에서 이 타깃으로 엔진을 동기화하는 방법은 두 가지다 (엔진 경로만 덮어씀 — 어댑터 보존). 전체
-엔진 변경은 이 타깃만 손으로 골라 실행하지 말고, 루트에서 `--all-targets`로 `templates/` 아래의
-**존재하는 모든 타깃**에 전파한다. 아래 `--target opencode`는 이 타깃만 의도적으로 재동기화할 때 쓴다.
+이 폴더에는 이 타깃 고유 파일만 둔다. `.project_manager/engine.manifest` 가 저장소 뿌리에서 읽는 행(원본이 `templates/`
+밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만들며, `@render` 행은 이
+타깃의 호출 표기로 그린다. 그 자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
 
-**루트에서 전체 전파, 또는 이 타깃만 의도적으로 갱신 (`--target`):**
 ```bash
-# 루트 repo 에서
-python3 .project_manager/tools/pm_update.py --from . --all-targets --dry-run
-python3 .project_manager/tools/pm_update.py --from . --target opencode --dry-run
-python3 .project_manager/tools/pm_update.py --from . --target opencode
-```
-
-**타깃 내부에서 실행 (self-location):**
-```bash
-cd templates/opencode
-pm update --from ../../ --dry-run
-pm update --from ../../
+cargo test --workspace --locked
 ```
 
 ## 참고

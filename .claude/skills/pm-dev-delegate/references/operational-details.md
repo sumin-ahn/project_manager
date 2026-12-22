@@ -26,11 +26,11 @@
 
 dev N 동시 spawn 전 disjoint 확인은 **엔진이 계산한다** — 손으로 대조하지 않는다.
 
-- `pm_delegate --role developer --ticket T-NNNN`(dry-run 포함)은 호출 전에 **같은 세션이 claim
+- `pm delegate --role developer --ticket T-NNNN`(dry-run 포함)은 호출 전에 **같은 세션이 claim
   중인 다른 ticket** 의 touches 와의 교집합을 stderr 1블록으로 낸다:
   `=== ⚠ 병렬 위임 touches 겹침 ===` + `- T-XXXX(<상대 선언>) ∩ T-NNNN: <겹친 경로>`.
   차단하지 않으므로 그 블록을 읽고 PM 이 판정한다.
-  - 겹치면: 순차 실행하거나 `pm-config worktree add <repo>` 로 슬롯을 분리한다. 공통 통합
+  - 겹치면: 순차 실행하거나 `pm config worktree add <repo> --user-ack <repo>`(사용자 승인) 로 슬롯을 분리한다. 공통 통합
     파일의 함수 단위 추가는 완화 조건으로 허용하고, 같은 함수·같은 줄 동시 수정은 차단한다.
   - 블록이 없으면 겹침 0이다. `경고: 병렬 위임 touches 교집합 계산 실패 …` 1줄이 보이면
     판정 불능이므로 그때만 손으로 대조한다.

@@ -1,5 +1,5 @@
 # templates/codex/.codex/agents/code-reviewer.toml — codex custom agent (같은 하네스 리뷰는 PM 이 spawn_agent 로, 다른 하네스 PM 이면 엔진이 codex exec 로 띄운다)
-# @render 대상(engine.manifest) — 아래 토큰은 import/pm_update 가 채택자 값으로 치환.
+# @render 대상(engine.manifest) — 아래 토큰은 pm import/pm update 가 채택자 값으로 치환.
 name = "code-reviewer"
 description = "developer subagent 의 변경을 독립 검토하는 subagent. generate ≠ evaluate — 구현하지 않은 주체가 검토. DoD 충족/ADR·spec 일치/회귀/프로젝트 제약/테스트 품질 점검 → must-fix·suggestion·통과/반려. 지정된 라운드 파일 하나만 쓰며 코드·board·git은 수정하지 않는다."
 # 모델·추론 강도의 **실값은 리터럴이 아니라 local.conf `delegate.code-reviewer.{model,reasoning}` 의

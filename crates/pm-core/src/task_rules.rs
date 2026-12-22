@@ -147,7 +147,7 @@ pub fn todo_created_at(created: &str) -> Option<i128> {
 }
 
 /// pm_state 틀에서 바꾸는 머리 글과 그 자리 글.
-const TEMPLATE_ORIGIN_LINE: &str = "`pm_state.template.md` 에서 `pm-init` 이 생성.";
+const TEMPLATE_ORIGIN_LINE: &str = "`pm_state.template.md` 에서 `pm board init` 이 생성.";
 const TASK_ORIGIN_LINE: &str = "`pm_state.template.md` 에서 task 생성/재개 시 자동 생성.";
 /// 세션 식별 절 제목.
 const SESSION_SECTION_MARKER: &str = "## 세션 식별 (현재까지 사용된 이름)";

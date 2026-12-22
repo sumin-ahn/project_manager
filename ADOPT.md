@@ -1,17 +1,34 @@
 # ADOPT.md — 이 프레임워크를 채택하기 (fresh 세션 온보딩 가이드)
 
 > 당신(target-harness LLM 세션·claude·opencode 또는 codex)이 **이 프레임워크(project_manager)를 다른 프로젝트에
-> 채택**하도록 안내한다. 사용자는 보통 **이 manager 의 경로(또는 git URL) 하나만** 준다 — 나머지는 이
-> 가이드와 `pm-import.sh --help` 를 읽고 당신이 자율 수행한다.
+> 채택**하도록 안내한다. 사용자는 보통 **이 저장소의 주소 하나만** 준다 — 나머지는 이
+> 가이드와 `pm import --help` 를 읽고 당신이 자율 수행한다.
 
-## 한 줄
+## 설치
 
-```
-<manager>/pm-import.sh --new <대상경로> [--harness <하니스|콤마조합|all>]
-```
+1. **이 PC 에 `pm` 설치** (PC 마다 한 번. `pm --version` 이 판을 내면 건너뛴다). 이 저장소를 clone 할 필요는 없다.
 
-`<manager>` = 이 repo(project_manager)의 루트(또는 그 clone). `pm-import.sh` 가 deep 경로를
-자기 위치로 해석하므로 cwd 무관하게 동작한다(Windows 는 `pm-import.cmd`).
+   ```bash
+   # Linux (x86_64)
+   curl -fLo /tmp/pm https://github.com/sumin-ahn/project_manager/releases/latest/download/pm-x86_64-unknown-linux-musl
+   chmod +x /tmp/pm
+   /tmp/pm import
+   ```
+
+   ```powershell
+   # Windows (PowerShell)
+   curl.exe -fLo "$env:TEMP\pm.exe" https://github.com/sumin-ahn/project_manager/releases/latest/download/pm-x86_64-pc-windows-msvc.exe
+   & "$env:TEMP\pm.exe" import
+   ```
+
+   받은 파일은 지워도 된다. 출력에 PATH 안내 줄이 있으면 그대로 한 뒤 이어 간다. 이 세션에서 `pm` 이
+   보이지 않으면(명령마다 새 셸을 여는 하네스, Windows 에서 이미 열려 있던 세션) 출력의 설치본 전체 경로로 부른다.
+
+2. **프로젝트에 넣기** — 어느 폴더에서 실행해도 된다.
+
+   ```
+   pm import --new <대상경로> [--harness <하니스|콤마조합|all>]
+   ```
 
 ## 자율 판단 3가지
 
@@ -26,7 +43,7 @@
      "프로젝트 PM 을 새로 시작" / "PM 홈 만들어" 류.
    - **`--into <dest>`** : **기존 프로젝트에 임베드**(비파괴·기존 파일 백업). "이 프로젝트에 프레임워크 얹어" 류.
 3. **upstream = future 갱신 소스** (설치 뒤 `pm config upstream set <url|path>`):
-   - **권장 기본 = 릴리즈 받는 곳(URL)** — 판 고정이 받는 곳을 기록하고 `pm update` 가 그 주소에서 실행 파일을 받는다. 로컬 clone 관리 불요.
+   - **권장 기본 = 릴리즈 받는 곳(URL)** — 맞춘 판 기록(`.project_manager/engine.pin`)이 받는 곳을 적고 `pm update` 가 그 주소에서 실행 파일을 받는다. 로컬 clone 관리 불요.
    - **엔진 공동개발**(프레임워크 자체를 같이 고치는 경우)이면 개발 checkout **경로**를 명시(`upstream.path`). 갱신은 `pm update --from <checkout>`.
    - 값은 self-describing(`https://`·`ssh://`·`file://`→URL · 그 외→경로)·안전 검증을 통과해야 한다 —
      scheme allowlist(https/ssh/file *만*·평문 비인증 `git://`·`http://` 는 거부) · credential-in-URL 거부 ·
@@ -51,5 +68,5 @@
 
 ## 참고
 
-- `pm-import.sh --help` — 전체 플래그(`--weight`·`--fill`·`--name`·`--opencode-model` 등).
+- `pm import --help` — 전체 플래그(`--weight`·`--fill`·`--name`·`--opencode-model` 등).
 - 설계 근거: ADR-0026(빈 홈 표준)·ADR-0027(import 의미·두 git)·ADR-0032(upstream 하이브리드·운영 스킬화).
