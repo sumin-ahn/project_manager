@@ -52,12 +52,8 @@ fn home_git(home: &SlotHome) {
     home.git(&home.home, &["commit", "-q", "-m", "home init"]);
 }
 
-fn engine_home(home: &SlotHome) -> pm_core::home::Home {
-    pm_infra::paths::home_at(&home.home, None, None).unwrap()
-}
-
 fn boot(home: &SlotHome, task: &str) -> common::Run {
-    pm_infra::task_store::record_task_session_claim(&engine_home(home), task, SESSION).unwrap();
+    common::record_pm_claim(&home.home, task, SESSION);
     home.pm(&["bootstrap", "--task", task])
 }
 

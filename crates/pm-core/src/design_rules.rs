@@ -159,7 +159,7 @@ pub fn design_evidence_problem(tid: &str, ticket_text: &str, rounds: &[Round]) -
             py_repr_str(&py_str(&design))
         ));
     }
-    if rounds.iter().any(|round| round.role == "architect" && !round.pending) {
+    if state == DESIGN_NA || rounds.iter().any(|round| round.role == "architect" && !round.pending) {
         return None;
     }
     if state == DESIGN_DONE {

@@ -89,7 +89,11 @@ pub fn parse_finish(matches: &ArgMatches) -> Result<FinishArgs, clap::Error> {
 pub fn run_finish(ctx: &Ctx, args: &FinishArgs) -> Result<Exit, PmError> {
     let guard = InterruptGuard::install().map_err(|error| EngineError::new(pm_infra::fs::OS_ERROR_KIND, error.to_string()))?;
     let interrupted = || guard.interrupted();
-    settle(ctx, finish_after_handler(ctx, args, &interrupted), &interrupted)
+    let exit = settle(ctx, finish_after_handler(ctx, args, &interrupted), &interrupted)?;
+    if exit == Exit::Success && !args.dry_run {
+        crate::session_cmd::show_next_for_pm(ctx, &args.task)?;
+    }
+    Ok(exit)
 }
 
 fn finish_after_handler(ctx: &Ctx, args: &FinishArgs, interrupted: &dyn Fn() -> bool) -> Result<Exit, PmError> {

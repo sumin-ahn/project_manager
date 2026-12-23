@@ -23,7 +23,7 @@ pub const SLIDING_WINDOW_SIZE: usize = 3;
 pub const DIRTY_CHECK_LIST_LIMIT: usize = 20;
 
 /// 출하 경로 glob(Python `fnmatch` 꼴). 정확 경로 다섯은 engine.manifest 의 갭을 1:1 로 닫는다.
-pub const SHIPPING_GLOBS: [&str; 24] = [
+pub const SHIPPING_GLOBS: [&str; 26] = [
     ".project_manager/tools/*",
     "crates/**",
     "Cargo.toml",
@@ -41,6 +41,8 @@ pub const SHIPPING_GLOBS: [&str; 24] = [
     ".project_manager/wiki/pm_playbook.md",
     ".project_manager/wiki/pm_principles.md",
     ".project_manager/wiki/README.md",
+    ".project_manager/wiki/roles/developer.md",
+    ".project_manager/wiki/roles/code-reviewer.md",
     ".project_manager/wiki/_template/**",
     ".project_manager/wiki/domain/**",
     ".project_manager/wiki/tickets/_template.md",

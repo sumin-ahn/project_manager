@@ -212,7 +212,7 @@ pub fn git_grant_command(ctx: &Ctx, session: &str, cwd: &str, stdin: &[u8]) -> R
     let prompt = std::str::from_utf8(stdin)
         .map_err(|error| EngineError::new("UTF-8 오류", crate::fs::utf8_error_message(stdin, &error)))?;
     let passwd = crate::user_home::SystemPasswd;
-    let site = GuardSite { session, cwd: Path::new(cwd), main_thread: true, os: pm_core::platform::Os::CURRENT, passwd: &passwd };
+    let site = GuardSite { session, cwd: Path::new(cwd), main_thread: true, harness: "opencode", permission: None, os: pm_core::platform::Os::CURRENT, passwd: &passwd };
     match record_git_grants(ctx, &site, prompt) {
         Ok(granted) => {
             let value = JValue::Obj(vec![("granted".into(), JValue::Arr(granted.into_iter().map(JValue::Str).collect()))]);

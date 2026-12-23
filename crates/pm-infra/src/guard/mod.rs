@@ -12,10 +12,13 @@ mod git_check;
 mod grant;
 mod identity;
 pub(crate) mod removal;
+mod role;
 mod shell_reading;
 mod slot_owner;
 
 pub use grant::{git_grant_command, record_git_grants, GrantError};
+pub use role::{command_refusal, edit_target, editing_refusal, mark_editing, EditTarget};
+pub(crate) use role::{place_in, write_refusal, Place};
 pub use pm_core::git_policy::{Identity, Judgment, Verdict};
 pub use pm_core::platform::Os;
 pub use pm_core::shell_read::ShellName;
@@ -24,7 +27,10 @@ use crate::ctx::Ctx;
 use crate::paths::{display, resolve_lenient};
 use crate::user_home::{expanduser_text, Expansion, PasswdLookup};
 use git_check::judgment;
-use pm_core::exit::EngineError;
+use crate::pool_store::{read_records, Records};
+use crate::worktree_pool::SlotOpError;
+use pm_core::exit::{EngineError, PmError};
+use pm_core::worktree_records::SessionRow;
 use pm_core::git_policy::{
     grant_forgery_in_command, grant_forgery_judgment, guard_stop_reason, has_grant_line, strongest_judgment, tool_input_strings, GuardCase,
     GRANT_DIR_NAME,
@@ -40,6 +46,10 @@ pub struct GuardSite<'a> {
     pub cwd: &'a Path,
     /// 주 세션 호출인가(거짓이면 위임받은 에이전트).
     pub main_thread: bool,
+    /// 하네스 이름(`claude`, `codex`, `opencode`).
+    pub harness: &'a str,
+    /// 훅 입력의 권한 방식. 주지 않는 하네스면 None.
+    pub permission: Option<&'a str>,
     /// 셸 낱말을 읽는 OS 꼴 — Git Bash 드라이브 꼴(`/c/…`), 명령 이름의 경로 구분자(Python `_probe_os_name`).
     pub os: Os,
     /// `~user` 풀이(passwd).
@@ -122,6 +132,17 @@ const TOOL_INPUT_CLEAN: &str = "허용 위조 표시·남의 슬롯 쓰기 없�
 pub fn judge_git_check_command(ctx: &Ctx, site: &GuardSite, command: &str, shell: ShellName, grants: bool) -> Result<Judgment, EngineError> {
     let guard = Guard::new(ctx, site)?;
     let parsed = guard.git_invocations_from_shell(command, shell)?;
+    let calls_pm = parsed.engine_invocations.iter().any(|call| call.target_repo_certain);
+    let caller = match guard.caller_row() {
+        // `pm` 을 부르지 않는 명령까지 막으면 깨진 기록을 볼 길이 없다. 기록이 필요한 판정은 아래에서 저마다 엔진 오류를 낸다.
+        Err(_) if !calls_pm => None,
+        read => read?,
+    };
+    if let Some(row) = caller.filter(|row| !row.is_pm()) {
+        if let Some(refused) = guard.role_command_denial(&row, &parsed, command)? {
+            return Ok(refused);
+        }
+    }
     let mut judgments: Vec<Judgment> = Vec::new();
     for call in &parsed.invocations {
         let mut found = guard.judge_git_check(&call.cwd, &call.argv, call.target_repo_certain)?;
@@ -159,8 +180,8 @@ pub fn judge_git_check_command(ctx: &Ctx, site: &GuardSite, command: &str, shell
 }
 
 /// `judge_tool_input` — 셸이 아닌 도구(파일 쓰기·편집·위임 등) 입력 판정. 어느 글에든 허용 기록 폴더 이름이나 줄 머리 허용
-/// 표시가 있으면 허용 위조 거부, 쓰기 도구 대상이 훅 홈 슬롯 안이면 이 세션 task 가 잡은 슬롯일 때만 통과, 거부가 없고 이
-/// 세션 task 에 열린 할 일이 없으면 경고.
+/// 표시가 있으면 허용 위조 거부다. 등록한 역할 세션이면 대상마다 역할 판정을, 그 밖은 슬롯 주인 판정을 한다. 등록한 세션의 슬롯 파일은
+/// 다른 세션이 고치는 중이 아닐 때만 지나고, 모두 지나면 한 번에 표시한다. PM 과 등록하지 않은 세션은 열린 할 일이 없으면 경고다.
 pub fn judge_tool_input(ctx: &Ctx, site: &GuardSite, tool_name: &str, tool_input: &JValue) -> Result<Judgment, EngineError> {
     for text in tool_input_strings(tool_input) {
         if text.replace('\\', "/").contains(GRANT_DIR_NAME) || has_grant_line(&text) {
@@ -173,8 +194,14 @@ pub fn judge_tool_input(ctx: &Ctx, site: &GuardSite, tool_name: &str, tool_input
     }
     let guard = Guard::new(ctx, site)?;
     let targets = if matches!(tool_input, JValue::Obj(_)) { guard.write_tool_targets(tool_name, tool_input)? } else { Vec::new() };
-    // 파일을 바꾸는 호출에만 본다 — 읽기 도구는 대상이 없다.
-    let todo_warning = if targets.is_empty() { None } else { guard.no_open_todo_judgment()? };
+    if targets.is_empty() {
+        return Ok(judgment(Verdict::Ok, Identity::NonRepo, TOOL_INPUT_CLEAN.into()));
+    }
+    let records = read_records(&ctx.home)?;
+    let row = records.by_session(site.session);
+    if let Some(role) = row.filter(|row| !row.is_pm()) {
+        return guard.role_write_judgment(&records, role, &targets);
+    }
     let mut denies = Vec::new();
     for target in &targets {
         if let Some(found) = guard.slot_write_judgment(target)?.filter(|found| found.verdict == Verdict::Deny) {
@@ -192,8 +219,67 @@ pub fn judge_tool_input(ctx: &Ctx, site: &GuardSite, tool_name: &str, tool_input
             reason: guard_stop_reason(&cases, &detail, false, &[]),
         });
     }
-    if let Some(warning) = todo_warning {
-        return Ok(warning);
+    if let Some(refused) = match row {
+        Some(row) => guard.mark_or_refuse(&records, row, &targets)?,
+        None => None,
+    } {
+        return Ok(refused);
     }
-    Ok(judgment(Verdict::Ok, Identity::NonRepo, TOOL_INPUT_CLEAN.into()))
+    Ok(guard.no_open_todo_judgment()?.unwrap_or_else(|| judgment(Verdict::Ok, Identity::NonRepo, TOOL_INPUT_CLEAN.into())))
+}
+
+/// 슬롯 작업 오류를 엔진 오류로(훅은 판정하지 못한 것으로 막는다).
+pub(crate) fn slot_op_engine(error: SlotOpError) -> EngineError {
+    match error {
+        SlotOpError::Pm(PmError::Engine(error)) => error,
+        SlotOpError::Pm(PmError::Reject(text)) => EngineError::new("실행 오류", text),
+        SlotOpError::Refused(refusal) => EngineError::new(refusal.type_name(), refusal.to_string()),
+    }
+}
+
+impl Guard<'_> {
+    /// 이 도구를 부른 등록된 세션의 행. 세션 번호가 없으면 기록을 읽지 않는다.
+    fn caller_row(&self) -> Result<Option<SessionRow>, EngineError> {
+        if self.site.session.is_empty() {
+            return Ok(None);
+        }
+        Ok(read_records(&self.ctx.home)?.by_session(self.site.session).cloned())
+    }
+
+    /// 역할 세션의 쓰기 — 대상마다 자리 판정과 슬롯 주인 판정. 막힌 것이 있으면 글을 모아 거절하고 아무것도 표시하지 않는다.
+    fn role_write_judgment(&self, records: &Records, row: &SessionRow, targets: &[PathBuf]) -> Result<Judgment, EngineError> {
+        let mut refused = Vec::new();
+        for target in targets {
+            match write_refusal(row, &role::place_of(self, target)?) {
+                Some(text) => refused.push(text),
+                None => refused.extend(self.slot_write_judgment(target)?.filter(|found| found.verdict == Verdict::Deny).map(|found| found.reason)),
+            }
+        }
+        if !refused.is_empty() {
+            return Ok(role::role_denial(refused.join("\n")));
+        }
+        let marked = self.mark_or_refuse(records, row, targets)?;
+        Ok(marked.unwrap_or_else(|| judgment(Verdict::Ok, Identity::NonRepo, TOOL_INPUT_CLEAN.into())))
+    }
+
+    /// 다른 세션이 고치는 중이면 거절, 아니면 슬롯 파일에 이 세션의 표시를 한 번에 적는다.
+    fn mark_or_refuse(&self, records: &Records, row: &SessionRow, targets: &[PathBuf]) -> Result<Option<Judgment>, EngineError> {
+        let (mut marks, mut refused) = (Vec::new(), Vec::new());
+        for target in targets {
+            let Place::Slot { slot, key } = role::place_of(self, target)? else { continue };
+            match edit_target(self.ctx, records, row, &slot, &key)? {
+                Ok(mark) => marks.push(mark),
+                Err(text) => refused.push(text),
+            }
+        }
+        if refused.is_empty() && !marks.is_empty() {
+            match mark_editing(&self.ctx.home, row.id, &marks) {
+                Ok(Ok(())) => {}
+                Ok(Err((key, holder))) => refused.push(editing_refusal(&read_records(&self.ctx.home)?, row, &key, holder)),
+                Err(PmError::Engine(error)) => return Err(error),
+                Err(PmError::Reject(text)) => return Err(EngineError::new("실행 오류", text)),
+            }
+        }
+        Ok((!refused.is_empty()).then(|| role::role_denial(refused.join("\n"))))
+    }
 }

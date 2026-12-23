@@ -93,6 +93,18 @@ fn new_inline_issues_open_ticket_with_size_one_cluster() {
     assert!(home.board_md().contains("T-0001"));
 }
 
+/// 티어는 정한 값 셋만 받고, 주지 않으면 `normal` 이다.
+#[test]
+fn new_writes_the_tier() {
+    let home = inline_home("new-tier");
+    let tier = |id: &str| load(&home.at(id, "open")).0.get("tier").cloned();
+    assert_eq!(home.pm(&["new", "기본", "--task", TASK]).code, 0);
+    assert_eq!(home.pm(&["new", "난제", "--task", TASK, "--tier", "hard"]).code, 0);
+    assert_eq!((tier("T-0001"), tier("T-0002")), (Some(s("normal")), Some(s("hard"))));
+    assert_eq!(home.pm(&["new", "틀림", "--task", TASK, "--tier", "huge"]).code, 2);
+    assert_eq!(names(&home.tickets().join("open")).len(), 2);
+}
+
 /// 발행 번호는 상태 폴더와 `.drafts` 파일 이름의 최대 + 1 이다(번호 사이 빈 자리는 채우지 않는다).
 #[test]
 fn new_numbers_after_highest_file_name() {

@@ -10,7 +10,7 @@ use pm_core::platform::Os;
 use pm_core::task_rules::validate_task_name;
 use pm_infra::clock::{iso_seconds, UtcInstant};
 use pm_infra::paths::{display, home_at, leases_file, task_todo_file};
-use pm_infra::pool_store::{read_leases, read_tasks, with_lease_lock, write_leases, write_tasks};
+use pm_infra::pool_store::{read_leases, read_records, with_lease_lock, write_leases};
 use pm_infra::task_store::{read_todo_doc, with_task_todo_lock, write_todo_doc};
 use pm_pycompat::pyjson::{loads, py_str_or_empty, JValue};
 use std::path::{Path, PathBuf};
@@ -75,7 +75,8 @@ fn file_result(path: &Path) -> JValue {
     obj(vec![("file", text(std::fs::read_to_string(path).unwrap()))])
 }
 
-/// 잠금 안에서 `leases`·`tasks` 를 읽어 그대로 다시 쓴다(Python `_write_records(_read_records_strict)` 뒤 `_write_tasks`).
+/// 잠금 안에서 기록을 엄격히 읽고 `leases` 를 그대로 다시 쓴다(Python `_write_records(_read_records_strict)`). task 행이 든 자료는 두 판의
+/// 꼴이 달라 뺐다(Rust 는 연 세션을 `pm` 행에 둔다).
 fn rewrite_record(a: &[JValue]) -> JValue {
     let root = fresh_root();
     let home = home_at(&root, None, None).unwrap();
@@ -83,8 +84,8 @@ fn rewrite_record(a: &[JValue]) -> JValue {
         std::fs::write(leases_file(&home), bytes).unwrap();
     }
     let result = with_lease_lock(&home, || {
-        write_leases(&home, &read_leases(&home).map_err(EngineError::from)?)?;
-        Ok(write_tasks(&home, &read_tasks(&home).map_err(EngineError::from)?)?)
+        read_records(&home).map_err(EngineError::from)?;
+        Ok(write_leases(&home, &read_leases(&home).map_err(EngineError::from)?)?)
     });
     let value = match result {
         Ok(()) => file_result(&leases_file(&home)),

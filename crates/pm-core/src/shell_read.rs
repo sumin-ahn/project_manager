@@ -653,7 +653,8 @@ pub struct ShellGitInvocation {
     pub cwd: PathBuf,
     pub argv: Vec<String>,
     pub certain: bool,
-    /// 실행 위치만의 확실성. `certain` 은 여기에 셸 펼침까지 없어야 참이다.
+    /// 실행 위치만의 확실성. `certain` 은 여기에 셸 펼침까지 없어야 참이다. `pm` 호출에서는 `certain` 이면서 그 낱말이 명령 자리에 있을
+    /// 때만 참이다(`grep pm README` 의 `pm` 은 자료다).
     pub target_repo_certain: bool,
 }
 

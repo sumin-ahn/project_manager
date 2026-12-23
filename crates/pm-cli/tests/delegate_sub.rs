@@ -935,12 +935,12 @@ fn three_entry_points_report_the_same_design_refusal() {
     home.conf(OPENCODE_CONF);
     for ticket in ["T-0001", "T-0002"] {
         let spec = home.flow.board.join(format!("tickets/open/{ticket}-t.md"));
-        std::fs::write(&spec, delegate_support::copy_flow::spec_text(ticket, "open").replace("design: done\n", "")).unwrap();
+        std::fs::write(&spec, delegate_support::copy_flow::spec_text(ticket, "open").replace("design: done", "design: required")).unwrap();
     }
     // 진입점 3 은 묶음 기록이 없는 티켓의 길이다(두 길의 정의역이 겹치지 않아 대상 티켓이 다르다).
     std::fs::write(
         home.flow.board.join("tickets").join("open").join("T-0007-t.md"),
-        delegate_support::copy_flow::spec_text("T-0007", "open").replace("design: done\n", "").replace("cluster: C-gen\n", ""),
+        delegate_support::copy_flow::spec_text("T-0007", "open").replace("design: done", "design: required").replace("cluster: C-gen\n", ""),
     )
     .unwrap();
     home.flow.git(&home.flow.board, &["add", "-A"]);

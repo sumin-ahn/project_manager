@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 /// 대여 기록의 옛 칸(B22) — 대여 행과 task 행.
 const OLD_LEASE_KEYS: [&str; 2] = ["branch", "pid"];
-const OLD_TASK_KEYS: [&str; 3] = ["open", "pid", "todos"];
+const OLD_TASK_KEYS: [&str; 4] = ["open", "pid", "todos", "session"];
 const CLOSED_SESSION_KEY: &str = "closed_session";
 /// B25 가 핸드오프의 세션 구간 고치기를 미리 돌려 볼 때의 차수와 요약(쓰지 않는다).
 const WINDOW_CHECK_SESSION: u64 = 1;
@@ -179,8 +179,9 @@ struct LeaseChanges {
 /// 대여 기록에 B22·B23 을 적용한다. 바꾼 것이 없으면 None.
 fn lease_changes(top: &mut [(String, JValue)], log: Option<&str>) -> Result<Option<LeaseChanges>, PmError> {
     let leases = object_rows(top, "leases").into_iter().map(|fields| drop_keys(fields, &OLD_LEASE_KEYS)).filter(|dropped| *dropped).count();
-    let tasks = object_rows(top, "tasks").into_iter().map(|fields| drop_keys(fields, &OLD_TASK_KEYS)).filter(|dropped| *dropped).count();
+    // 닫은 차수 채우기는 옛 `session` 칸으로 닫힌 task 를 안다. 채운 뒤에 그 칸을 지운다.
     let filled = fill_closed_sessions(top, log)?;
+    let tasks = object_rows(top, "tasks").into_iter().map(|fields| drop_keys(fields, &OLD_TASK_KEYS)).filter(|dropped| *dropped).count();
     Ok((leases + tasks > 0 || !filled.is_empty()).then_some(LeaseChanges { leases, tasks, filled }))
 }
 
@@ -742,7 +743,7 @@ mod tests {
     /// v2 새 꼴 기록 전부(대여·task·pm_state·회귀·위임·리뷰·관측·할 일).
     fn new_shape_home(fixture: &Fixture) {
         fixture.template();
-        fixture.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [{"slot": "work/app_1", "repo": "app", "session": "", "started": "t", "state": "idle"}], "tasks": [{"name": "main", "prefix": null, "session": "", "started": "t", "closed_session": 2}]}"#);
+        fixture.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [{"slot": "work/app_1", "repo": "app", "session": "", "started": "t", "state": "idle"}], "tasks": [{"name": "main", "prefix": null, "started": "t", "closed_session": 2}]}"#);
         fixture.write(".project_manager/.local/tasks/main/pm_state.md", "2026-12-01\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - (아직 완료된 task 세션 없음)\n");
         fixture.write(".project_manager/.local/tasks/main/todo.json", "{\n  \"next_id\": 2,\n  \"todos\": [{\"id\": 1, \"text\": \"t\", \"created\": \"2026-12-01T00:00:00+00:00\"}]\n}\n");
         let row = old_row("T-0001", &fixture.copy("a.md"), Some("2026-01-02T00:00:00+00:00")).replace(r#""collected_at""#, r#""cluster":"C-T-0001","collected_at""#);
@@ -766,7 +767,7 @@ mod tests {
         assert!(fixture.backups().is_empty());
     }
 
-    /// B22·B23: 옛 칸을 지우고(대여 branch·pid, task open·pid·todos), v1 클론에서만 닫힌 task 행에 log 최고 차수를 닫은 차수로 넣는다.
+    /// B22·B23: 옛 칸을 지우고(대여 branch·pid, task open·pid·todos·session), v1 클론에서만 닫힌 task 행에 log 최고 차수를 닫은 차수로 넣는다.
     #[test]
     fn lease_record_old_fields_and_closed_session() {
         let fixture = Fixture::new();
@@ -778,7 +779,7 @@ mod tests {
             fixture.write(&format!(".project_manager/.local/tasks/{name}/pm_state.md"), "2026-12-01\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - (아직 완료된 task 세션 없음)\n");
         }
         let report = fixture.run(false).unwrap();
-        assert_eq!(report.changed, [format!("  [클론] 대여 기록 옛 칸 지움: 대여 1행, task 1행 (백업: {BACKUP_ROOT}/.project_manager/.local/worktree-leases.json)")]);
+        assert_eq!(report.changed, [format!("  [클론] 대여 기록 옛 칸 지움: 대여 1행, task 2행 (백업: {BACKUP_ROOT}/.project_manager/.local/worktree-leases.json)")]);
         let written = loads(&fixture.read(".project_manager/.local/worktree-leases.json")).unwrap();
         let JValue::Arr(tasks) = written.get("tasks").unwrap() else { panic!() };
         assert!(tasks[0].get("closed_session").is_none() && tasks[0].get("todos").is_none() && tasks[0].get("open").is_none());
@@ -786,8 +787,11 @@ mod tests {
         assert_eq!(std::fs::read_to_string(fixture.path(&format!("{BACKUP_ROOT}/.project_manager/.local/worktree-leases.json"))).unwrap(), leases);
         // v1 클론이 아니면 닫은 차수를 채우지 않는다. v1 클론이면 닫힌 행만(열린 live 는 두고) 채운다.
         assert!(fixture.run(false).unwrap().changed.is_empty());
+        assert!(tasks.iter().all(|task| task.get("session").is_none()));
+        fixture.write(".project_manager/.local/worktree-leases.json", leases);
         let report = fixture.run(true).unwrap();
-        assert_eq!(report.changed, ["  [클론] 닫은 차수 채움: main=4"]);
+        assert_eq!(report.changed.len(), 2, "{:?}", report.changed);
+        assert_eq!(report.changed[1], "  [클론] 닫은 차수 채움: main=4");
         let tasks = crate::pool_store::read_tasks(&home_at(&fixture.root(), None, None).unwrap()).unwrap();
         assert_eq!((tasks[0].closed_session, tasks[1].closed_session), (Some(4), None));
         assert!(fixture.run(true).unwrap().changed.is_empty());
@@ -798,7 +802,7 @@ mod tests {
     fn pm_state_created_and_unreadable_section_notice() {
         let fixture = Fixture::new();
         fixture.template();
-        fixture.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [], "tasks": [{"name": "a", "prefix": null, "session": "", "started": "t"}, {"name": "b", "prefix": null, "session": "", "started": "t"}]}"#);
+        fixture.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [], "tasks": [{"name": "a", "prefix": null, "started": "t"}, {"name": "b", "prefix": null, "started": "t"}]}"#);
         fixture.write(".project_manager/.local/tasks/b/pm_state.md", "# 세션 식별 절 없음\n");
         let report = fixture.run(false).unwrap();
         let state_a = fixture.path(".project_manager/.local/tasks/a/pm_state.md");
@@ -984,7 +988,7 @@ mod tests {
     fn todo_created_filled_for_registered_and_archived_tasks() {
         let fixture = Fixture::new();
         fixture.template();
-        fixture.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [], "tasks": [{"name": "main", "prefix": null, "session": "", "started": "t"}]}"#);
+        fixture.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [], "tasks": [{"name": "main", "prefix": null, "started": "t"}]}"#);
         fixture.write(".project_manager/.local/tasks/main/pm_state.md", "2026-12-01\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - (아직 완료된 task 세션 없음)\n");
         fixture.write(".project_manager/.local/tasks/main/todo.json", r#"{"next_id": 3, "todos": [{"id": 1, "text": "a", "created": ""}, {"id": 2, "text": "b", "created": "2026-12-01T00:00:00+00:00"}]}"#);
         fixture.write(".project_manager/.local/tasks/_ended/old-20261201/todo.json", r#"{"next_id": 2, "todos": [{"id": 1, "text": "c", "created": "2026-11-30"}]}"#);

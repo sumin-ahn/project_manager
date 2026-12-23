@@ -468,25 +468,25 @@ fn slot_records_path(pm_home: &Path) -> std::path::PathBuf {
     pm_home.join(".project_manager").join(".local").join("worktree-leases.json")
 }
 
-/// `_slot_record_rows(pm_home)` — 대여 기록(`records`)의 (leases 행, tasks 행). `leases` 가 배열이 아니거나 `tasks`(없으면 빈
+/// `_slot_record_rows(pm_home)` — 대여 기록(`records`)의 (leases 행, sessions 행). `leases` 가 배열이 아니거나 `sessions`(없으면 빈
 /// 목록)가 배열이 아니거나 객체가 아닌 행이 있으면 형식 오류다(빈 기록으로 흘려 쓰기를 통과시키지 않는다. Python 판은 객체가 아닌
 /// 행을 걸러 그 슬롯의 주인 판정이 꺼졌다, R7-02 D2). 파일이 없으면 OS 오류다(부르는 쪽이 먼저 있음을 본다).
 pub fn slot_record_rows(records: &Path) -> Result<(Vec<JValue>, Vec<JValue>), LeaseReadError> {
     let shown = display(records);
-    let not_lists = || LeaseReadError::Format { path: shown.clone(), detail: "leases·tasks 가 list 가 아니다".into() };
+    let not_lists = || LeaseReadError::Format { path: shown.clone(), detail: "leases·sessions 가 list 가 아니다".into() };
     let top = load_lease_record(records)?.ok_or_else(|| {
         LeaseReadError::Fs(FsError::io(std::io::Error::from(std::io::ErrorKind::NotFound), records))
     })?;
     let field = |name: &str| top.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
-    let (Some(JValue::Arr(leases)), Some(JValue::Arr(tasks))) = (field("leases"), field("tasks").or(Some(JValue::Arr(Vec::new())))) else {
+    let (Some(JValue::Arr(leases)), Some(JValue::Arr(sessions))) = (field("leases"), field("sessions").or(Some(JValue::Arr(Vec::new())))) else {
         return Err(not_lists());
     };
-    for (name, rows) in [("leases", &leases), ("tasks", &tasks)] {
+    for (name, rows) in [("leases", &leases), ("sessions", &sessions)] {
         if let Some(index) = rows.iter().position(|row| !matches!(row, JValue::Obj(_))) {
             return Err(LeaseReadError::Format { path: shown.clone(), detail: format!("{name}[{index}] 이 객체가 아니다") });
         }
     }
-    Ok((leases, tasks))
+    Ok((leases, sessions))
 }
 
 /// `repo_slot_numbers(repo, leases_file)` — `repo` 의 활성(`state` 가 `"leased"` 이거나 없음) 행이 점유한 슬롯 번호(경로 값과
@@ -510,7 +510,7 @@ pub fn repo_slot_numbers(repo: &str, leases_file: &Path) -> Result<Option<Vec<u6
     Ok(Some(numbers.into_iter().collect()))
 }
 
-/// `slot_containing(pm_home, path)` — `pm_home` 의 슬롯 가운데 `path` 를 담은 것의 (대여 기록 행, task 행들). 슬롯 밖이거나 대여
+/// `slot_containing(pm_home, path)` — `pm_home` 의 슬롯 가운데 `path` 를 담은 것의 (대여 기록 행, 세션 행들). 슬롯 밖이거나 대여
 /// 기록이 없거나 그 슬롯 행이 없으면 None. 두 경로는 실경로로 견준다. `path` 는 절대 경로다(부르는 쪽의 작업 폴더).
 pub fn slot_containing(pm_home: &Path, path: &Path) -> Result<Option<(JValue, Vec<JValue>)>, LeaseReadError> {
     let resolved = crate::paths::resolve_lenient(path).map_err(|error| LeaseReadError::Format { path: display(path), detail: error.detail })?;
@@ -522,16 +522,16 @@ pub fn slot_containing(pm_home: &Path, path: &Path) -> Result<Option<(JValue, Ve
     if !crate::fs::is_file(&records).map_err(LeaseReadError::Fs)? {
         return Ok(None);
     }
-    let (leases, tasks) = slot_record_rows(&records)?;
+    let (leases, sessions) = slot_record_rows(&records)?;
     let key = format!("{SLOT_ROOT_DIRNAME}/{}", first.as_os_str().to_string_lossy());
     let row = leases.into_iter().find(|row| row.get("slot").and_then(JValue::as_str) == Some(key.as_str()));
-    Ok(row.map(|row| (row, tasks)))
+    Ok(row.map(|row| (row, sessions)))
 }
 
 /// `_delegate_task_env(home, cwd)` — `cwd` 가 task 가 잡은(`leased`, 행의 session 이 task 이름인) 슬롯이면 그 task 이름. 슬롯 밖이거나
 /// 대여되지 않은 슬롯이면 None(그 위임의 슬롯 쓰기는 가드가 거부한다).
 pub fn slot_owner_task(pm_home: &Path, cwd: &Path) -> Result<Option<String>, LeaseReadError> {
-    let Some((row, tasks)) = slot_containing(pm_home, cwd)? else { return Ok(None) };
+    let Some((row, _)) = slot_containing(pm_home, cwd)? else { return Ok(None) };
     if row.get("state").and_then(JValue::as_str) != Some("leased") {
         return Ok(None);
     }
@@ -543,10 +543,11 @@ pub fn slot_owner_task(pm_home: &Path, cwd: &Path) -> Result<Option<String>, Lea
         }
         _ => return Ok(None),
     };
-    if !tasks.iter().any(|task| task.get("name").and_then(JValue::as_str) == Some(owner.as_str())) {
-        return Ok(None);
-    }
-    Ok(Some(owner.clone()))
+    let registered = load_lease_record(&slot_records_path(pm_home))?.unwrap_or_default().into_iter().any(|(key, value)| {
+        let named = |task: &JValue| task.get("name").and_then(JValue::as_str) == Some(owner.as_str());
+        key == "tasks" && matches!(&value, JValue::Arr(tasks) if tasks.iter().any(named))
+    });
+    Ok(registered.then(|| owner.clone()))
 }
 
 #[cfg(test)]
@@ -574,7 +575,8 @@ mod tests {
                 {"slot": "work/app_3", "repo": "app", "session": "", "state": "leased", "role": "readonly"},
                 {"slot": "work/app_4", "repo": "app", "session": "beta", "state": "leased"},
                 {"slot": "work/app_5", "repo": "app", "session": "alpha", "state": "idle"}],
-              "tasks": [{"name": "alpha", "session": "S-alpha"}, {"name": "beta", "session": ""}]}"#,
+              "tasks": [{"name": "alpha"}, {"name": "beta"}],
+              "sessions": [{"name": "pm", "task": "alpha", "session": "S-alpha"}, {"name": "pm", "task": "beta", "session": ""}]}"#,
         )
         .unwrap();
         root
@@ -593,9 +595,9 @@ mod tests {
         assert_eq!(slot_owner_task(&root, &root.join("work/app_5")).unwrap(), None, "task 이름이 남았어도 대여되지 않은 슬롯");
         assert_eq!(slot_owner_task(&root, &root).unwrap(), None);
         assert!(slot_containing(&root, &root.join("work")).unwrap().is_none(), "work 폴더 자신은 슬롯이 아니다");
-        let (row, tasks) = slot_containing(&root, &root.join("work/app_2")).unwrap().unwrap();
+        let (row, sessions) = slot_containing(&root, &root.join("work/app_2")).unwrap().unwrap();
         assert_eq!(row.get("state").and_then(JValue::as_str), Some("idle"));
-        assert_eq!(tasks.len(), 2);
+        assert_eq!(sessions.len(), 2);
     }
 
     /// 대여된 슬롯 행의 참인 session 이 글이 아니면 같은 값의 task 가 없어도 형식 오류다. 거짓 값(null, 빈 글)은 주인 없음.
@@ -616,13 +618,13 @@ mod tests {
         }
     }
 
-    /// 대여 기록이 없으면 슬롯이 없다. `leases`·`tasks` 가 배열이 아니면 빈 기록으로 읽지 않고 형식 오류다.
+    /// 대여 기록이 없으면 슬롯이 없다. `leases`·`sessions` 가 배열이 아니면 빈 기록으로 읽지 않고 형식 오류다.
     #[test]
     fn slot_containing_rejects_a_record_whose_lists_are_not_lists() {
         let d = TempDir::new();
         let root = slot_owner_home(&d);
         let records = root.join(".project_manager/.local/worktree-leases.json");
-        for body in [r#"{"leases": {}, "tasks": []}"#, r#"{"tasks": []}"#, r#"{"leases": [], "tasks": "x"}"#, "[]"] {
+        for body in [r#"{"leases": {}, "sessions": []}"#, r#"{"sessions": []}"#, r#"{"leases": [], "sessions": "x"}"#, "[]"] {
             std::fs::write(&records, body).unwrap();
             let error = slot_containing(&root, &root.join("work/app_1")).unwrap_err();
             assert!(matches!(error, LeaseReadError::Format { .. }), "{body}: {error}");
@@ -1180,13 +1182,13 @@ mod tests {
         }
     }
 
-    /// 대여 행·task 행에 객체가 아닌 값이 있으면 슬롯 주인 판정 기록 읽기는 형식 오류다(R7-02 D2).
+    /// 대여 행·세션 행에 객체가 아닌 값이 있으면 슬롯 주인 판정 기록 읽기는 형식 오류다(R7-02 D2).
     #[test]
     fn slot_record_rows_refuse_non_object_rows() {
         for (text, detail) in [
-            (&br#"{"leases": [1], "tasks": []}"#[..], "leases[0] 이 객체가 아니다"),
-            (br#"{"leases": [], "tasks": [{"name": "t"}, "x"]}"#, "tasks[1] 이 객체가 아니다"),
-            (br#"{"leases": [], "tasks": 1}"#, "leases·tasks 가 list 가 아니다"),
+            (&br#"{"leases": [1], "sessions": []}"#[..], "leases[0] 이 객체가 아니다"),
+            (br#"{"leases": [], "sessions": [{"name": "pm"}, "x"]}"#, "sessions[1] 이 객체가 아니다"),
+            (br#"{"leases": [], "sessions": 1}"#, "leases·sessions 가 list 가 아니다"),
         ] {
             let (_d, path) = record(text);
             let Err(LeaseReadError::Format { detail: found, .. }) = slot_record_rows(&path) else { panic!("형식 오류가 아니다") };

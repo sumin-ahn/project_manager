@@ -6,7 +6,7 @@
 
 use crate::config_cmd::{refuse, uncaught, unhandled};
 use crate::config_slots::render_task_slots;
-use pm_core::exit::{Exit, PmError};
+use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::platform::Os;
 use pm_core::task_rules::validate_task_name;
 use pm_core::ticket_rules::validate_prefix;
@@ -16,7 +16,7 @@ use pm_infra::ctx::Ctx;
 use pm_infra::fs::board_lock;
 use pm_infra::lease_store::{runtime_skill_entry, user_name};
 use pm_infra::paths::{display, normalize_slot, SlotValueError};
-use pm_infra::pool_store::find_task;
+use pm_infra::pool_store::{find_task, read_records};
 use pm_infra::prefix_registry::{require_prefix_user_ack, revalidate_prefix_user_ack};
 use pm_infra::task_lifecycle::{
     add_task_todo, close_task_session, close_task_todo, create_task, end_task, reopen_task, set_task_prefix,
@@ -102,10 +102,11 @@ pub(crate) fn task_branch(ctx: &Ctx, name: &str, slot: &str, branch: &str, paren
 /// `task close <task>` — 종료 기록 없이 열린 채 남은 task 세션 기록을 닫는다(기록만).
 pub(crate) fn task_close(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
     let quoted = py_repr_str(name);
-    let Some(record) = find_task(&ctx.home, name)? else {
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    if !records.tasks.iter().any(|task| task.name == name) {
         return Ok(refuse(ctx, &format!("등록 task 가 아니다 — {quoted}.")));
-    };
-    if !record.open() {
+    }
+    if !records.task_open(name) {
         ctx.out.line(&format!("  task {quoted} 은 이미 닫혀 있다 — 바꿀 기록 없음(무해)."));
         return Ok(Exit::Success);
     }
@@ -409,7 +410,7 @@ mod tests {
         );
         assert_eq!(
             pm_pycompat::pyjson::dumps(&tasks_json(&home), pm_pycompat::pyjson::JsonLayout::OneLine),
-            r#"[{"name": "job", "prefix": null, "session": "", "started": "2026-12-10T00:00:00+00:00"}]"#
+            r#"[{"name": "job", "prefix": null, "started": "2026-12-10T00:00:00+00:00"}]"#
         );
         let state = home.read(".project_manager/.local/tasks/job/pm_state.md");
         assert!(state.contains(pm_core::identity_args::TASK_PM_STATE_EMPTY_MARKER), "{state}");
@@ -516,11 +517,19 @@ mod tests {
         home.task("t1");
         assert_eq!(run(&home, |ctx| task_close(ctx, "t1")), ("0".into(), "  task 't1' 은 이미 닫혀 있다 — 바꿀 기록 없음(무해).\n".into(), String::new()));
         assert_eq!(run(&home, |ctx| task_close(ctx, "nope")), ("1".into(), String::new(), "[중단] 등록 task 가 아니다 — 'nope'.\n".into()));
-        home.write(LEASES, &home.read(LEASES).replace("\"session\": \"\"", "\"session\": \"sess-1\""));
+        let opened = |home: &TestHome| pm_infra::pool_store::read_records(&home.home).unwrap().task_open("t1");
+        pm_infra::pool_store::edit_records(&home.home, |records| {
+            let row = pm_core::worktree_records::SessionRow::new("t1", "pm", "claude", pm_core::worktree_records::OpenedBy::User, "t".into());
+            records.add_session(row);
+            records.named_mut("t1", "pm").unwrap().session = "sess-1".into();
+            Ok(())
+        })
+        .unwrap();
+        assert!(opened(&home));
         let (code, out, _) = run(&home, |ctx| task_close(ctx, "t1"));
         assert_eq!(code, "0");
         assert_eq!(out, "✓ task 't1' 세션 기록을 닫았다 (열림 → 닫힘) — 복원 없음(기록만).\n  이어서 진입하려면: `/pm-bootstrap --task t1`.\n");
-        assert!(!pm_infra::pool_store::find_task(&home.home, "t1").unwrap().unwrap().open());
+        assert!(!opened(&home));
     }
 
     /// `test_task_branch_calls_engine_with_normalized_slot_parent_and_owner`(바꿔 옮김) — `code_1` 꼴 슬롯을 `work/code_1` 로 풀어 새

@@ -166,10 +166,11 @@ function engineHome(label, {sessions = ["S-main"], principles = null, budget = t
   writeFile(path.join(pm, "wiki", "log", "current.md"), "# log\n");
   writeFile(path.join(pm, "local.conf"), conf);
   if (budget) writeFile(path.join(pm, ".local", "ctx-budget.json"), JSON.stringify(BUDGET_RECORD));
-  const tasks = sessions.map((session, index) => ({name: `t${index + 1}`, session}));
+  const tasks = sessions.map((_, index) => ({name: `t${index + 1}`}));
   // 슬롯 주인 = task t1(대여 행의 session 칸은 task 이름), 그 task 를 연 세션 = sessions[0].
   writeFile(path.join(pm, ".local", "worktree-leases.json"), JSON.stringify({
-    leases: [{slot: "work/code_1", repo: "code", state: "leased", session: "t1"}], tasks}));
+    leases: [{slot: "work/code_1", repo: "code", state: "leased", session: "t1"}], tasks,
+    sessions: sessions.map((session, index) => pmRow(index + 1, `t${index + 1}`, session))}));
   if (principles !== null) writeFile(path.join(pm, "wiki", "pm_principles.md"), principles);
   home.slot = path.join(home.root, "work", "code_1");
   if (topology) {
@@ -188,6 +189,12 @@ function engineHome(label, {sessions = ["S-main"], principles = null, budget = t
   }
   home.leases = path.join(pm, ".local", "worktree-leases.json");
   return home;
+}
+
+// 대여 기록 `sessions` 의 `pm` 행 — 그 task 를 연 하네스 세션.
+function pmRow(id, task, session) {
+  return {id, name: "pm", formerly: [], task, harness: "opencode", session, opened_by: "user", model: null, reasoning: null, permission: null,
+    work: [], forked_from: null, mail_to: 0, read_to: 0, woke_to: 0, joined: "t"};
 }
 
 function git(cwd, args) {
@@ -226,6 +233,6 @@ function nodeScriptPair(lib, scripts) {
 
 module.exports = {
   BASE_PATH, BUDGET_RECORD, FAKE_PM, FIXTURE_MODEL, GRANT_MARK, MARKER_DIR_PARTS, NO_VERDICT_HEAD, NO_VERDICT_TAIL, OPENCODE_DIR, PM_FILE,
-  REAL_PM, WORK_DIR, bareHome, behave, calls, engineHome, fakeHome, freshDir, git, nodeScript, nodeScriptPair,
+  REAL_PM, WORK_DIR, bareHome, behave, calls, engineHome, fakeHome, freshDir, git, nodeScript, nodeScriptPair, pmRow,
   realPm, run, sibling, test, writeFile,
 };

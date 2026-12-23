@@ -6,6 +6,7 @@
 
 use crate::exit::EngineError;
 use crate::identity_args::row_slot_numbers;
+use crate::session_rules::{read_tests, write_tests, PM_NAME};
 use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list};
 use pm_pycompat::pyjson::{py_truthy, JValue};
 use std::collections::BTreeSet;
@@ -20,9 +21,9 @@ pub const LEASE_ROLE_WORK: &str = "work";
 pub const LEASE_STATE_LEASED: &str = "leased";
 
 /// `_LEASE_CANONICAL_KEYS` — 이 판이 칸으로 읽는 대여 행 키.
-const LEASE_KEYS: [&str; 9] = ["slot", "repo", "session", "started", "state", "git", "role", "bound", "verify"];
+const LEASE_KEYS: [&str; 10] = ["slot", "repo", "session", "started", "state", "git", "role", "bound", "verify", "editing"];
 /// `_TASK_CANONICAL_KEYS` 가운데 칸으로 읽는 키(옛 칸 `open`·`pid`·`todos` 는 모르는 키다).
-const TASK_KEYS: [&str; 5] = ["name", "prefix", "session", "started", "closed_session"];
+const TASK_KEYS: [&str; 4] = ["name", "prefix", "started", "closed_session"];
 
 /// 대여 기록 한 행(Python `Lease`).
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +44,8 @@ pub struct Lease {
     pub bound: bool,
     /// 없거나 null 이면 None(쓰지 않는다).
     pub verify: Option<String>,
+    /// 고치는 중인 파일(슬롯 뿌리 기준 상대 경로, `/` 구분)과 그 세션의 등록 번호. 비면 쓰지 않는다.
+    pub editing: Vec<(String, u64)>,
     /// 정한 키 밖의 키(옛 칸 포함), 원래 순서.
     pub extra: Vec<(String, JValue)>,
 }
@@ -115,11 +118,20 @@ impl Lease {
             role: fields.text_or("role", LEASE_ROLE_WORK)?,
             bound: row.get("bound").is_some_and(py_truthy),
             verify: fields.optional_text("verify")?,
+            editing: match row.get("editing") {
+                None => Vec::new(),
+                Some(JValue::Obj(marks)) => marks
+                    .iter()
+                    .map(|(path, id)| unsigned(id).map(|id| (path.clone(), id)))
+                    .collect::<Option<_>>()
+                    .ok_or_else(|| format!("leases[{index}].editing 의 값이 등록 번호가 아니다"))?,
+                Some(_) => return Err(format!("leases[{index}].editing 이 객체가 아니다")),
+            },
             extra: extra_pairs(pairs, &LEASE_KEYS),
         })
     }
 
-    /// `Lease.to_dict` — slot, repo, session, started, state, (git), (role), (bound), (verify), extra 순.
+    /// `Lease.to_dict` — slot, repo, session, started, state, (git), (role), (bound), (verify), (editing), extra 순.
     pub fn to_row(&self) -> JValue {
         let text = |value: &str| JValue::Str(value.to_string());
         let mut pairs = vec![
@@ -140,6 +152,10 @@ impl Lease {
         }
         if let Some(verify) = &self.verify {
             pairs.push(("verify".to_string(), text(verify)));
+        }
+        if !self.editing.is_empty() {
+            let marks = self.editing.iter().map(|(path, id)| (path.clone(), JValue::Int((*id).into()))).collect();
+            pairs.push(("editing".to_string(), JValue::Obj(marks)));
         }
         pairs.extend(self.extra.iter().cloned());
         JValue::Obj(pairs)
@@ -168,8 +184,6 @@ pub struct Task {
     pub name: String,
     /// null 이면 None. 언제나 쓴다(`"prefix": null`).
     pub prefix: Option<String>,
-    /// 글이 아니면 ""(Python 과 같다).
-    pub session: String,
     /// 없으면 "".
     pub started: String,
     /// 닫은 차수 — 핸드오프 종료 기록만 쓰고 `bind_task` 가 지운다. 칸이 없거나 null 이면 None.
@@ -187,19 +201,17 @@ impl Task {
         Ok(Task {
             name: fields.required_text("name")?,
             prefix: fields.optional_text("prefix")?,
-            session: row.get("session").and_then(JValue::as_str).unwrap_or_default().to_string(),
             started: fields.text_or("started", "")?,
             closed_session: closed_session(index, row)?,
             extra: extra_pairs(pairs, &TASK_KEYS),
         })
     }
 
-    /// `Task.to_dict` — name, prefix, session, started, closed_session(있을 때만), extra 순.
+    /// `Task.to_dict` — name, prefix, started, closed_session(있을 때만), extra 순.
     pub fn to_row(&self) -> JValue {
         let mut pairs = vec![
             ("name".to_string(), JValue::Str(self.name.clone())),
             ("prefix".to_string(), self.prefix.clone().map_or(JValue::Null, JValue::Str)),
-            ("session".to_string(), JValue::Str(self.session.clone())),
             ("started".to_string(), JValue::Str(self.started.clone())),
         ];
         if let Some(closed) = self.closed_session {
@@ -208,10 +220,270 @@ impl Task {
         pairs.extend(self.extra.iter().cloned());
         JValue::Obj(pairs)
     }
+}
 
-    /// `Task.open` — 연 세션이 있다.
-    pub fn open(&self) -> bool {
-        !self.session.is_empty()
+// ── 세션 행 (4.2절) ───────────────────────────────────────────────────────
+
+const SESSION_KEYS: [&str; 16] = [
+    "id", "name", "formerly", "task", "harness", "session", "opened_by", "model", "reasoning", "permission", "work", "forked_from", "mail_to",
+    "read_to", "woke_to", "joined",
+];
+const WORK_KEYS: [&str; 13] = [
+    "message", "ticket", "cluster", "doc", "role", "module", "covers", "slot", "round", "approved", "commits", "since", "notice",
+];
+
+/// 세션을 띄운 쪽. `end` 가 사용자의 터미널을 끄지 않게 한다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenedBy {
+    Pm,
+    User,
+}
+
+impl OpenedBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OpenedBy::Pm => "pm",
+            OpenedBy::User => "user",
+        }
+    }
+}
+
+/// 라운드를 내기 전에 한 커밋 — 번호, `git patch-id` 값, 돌린 시험.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkCommit {
+    pub sha: String,
+    pub patch: String,
+    pub tests: Vec<(String, i64)>,
+}
+
+/// 열린 일 한 줄. 맡길 때 적고 제출하면 지운다.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Work {
+    /// 맡긴 편지의 번호. 그 일을 가리키는 번호로도 쓴다.
+    pub message: u64,
+    pub ticket: Option<String>,
+    pub cluster: Option<String>,
+    pub doc: Option<String>,
+    /// 라운드 파일 이름의 역할.
+    pub role: String,
+    pub module: Option<String>,
+    pub covers: Vec<String>,
+    /// 대여 행의 `slot` 글.
+    pub slot: Option<String>,
+    /// `rounds/` 아래의 상대 경로(`/` 구분).
+    pub round: Option<String>,
+    pub approved: Option<String>,
+    pub commits: Vec<WorkCommit>,
+    pub since: String,
+    /// 되묻기나 PM 알림을 보낸 까닭.
+    pub notice: Option<String>,
+    pub extra: Vec<(String, JValue)>,
+}
+
+/// 대여 기록 `sessions` 한 행. 편지함, 파일 목록, 잠금 파일은 `id` 로 세션을 가리킨다.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionRow {
+    pub id: u64,
+    pub name: String,
+    pub formerly: Vec<String>,
+    pub task: String,
+    pub harness: String,
+    /// 하네스의 세션 번호. 빈 글은 등록 전이거나 닫은 것이다.
+    pub session: String,
+    pub opened_by: OpenedBy,
+    pub model: Option<String>,
+    pub reasoning: Option<String>,
+    pub permission: Option<String>,
+    pub work: Vec<Work>,
+    pub forked_from: Option<u64>,
+    /// 이 세션에 온 마지막 편지, 읽은 편지, 깨우는 데 쓴 편지의 번호.
+    pub mail_to: u64,
+    pub read_to: u64,
+    pub woke_to: u64,
+    pub joined: String,
+    pub extra: Vec<(String, JValue)>,
+}
+
+/// 0 이상의 정수.
+pub(crate) fn unsigned(value: &JValue) -> Option<u64> {
+    value.as_int().and_then(|number| u64::try_from(number).ok())
+}
+
+fn optional_text_value(text: &Option<String>) -> JValue {
+    text.clone().map_or(JValue::Null, JValue::Str)
+}
+
+pub(crate) fn text_array(items: &[String]) -> JValue {
+    JValue::Arr(items.iter().cloned().map(JValue::Str).collect())
+}
+
+impl RowFields<'_> {
+    /// 있어야 하는 0 이상의 정수 칸.
+    fn number(&self, key: &str) -> Result<u64, String> {
+        self.row.get(key).and_then(unsigned).ok_or_else(|| format!("{}[{}].{key} 가 0 이상의 정수가 아니다", self.collection, self.index))
+    }
+
+    /// 있어야 하는 글 배열 칸.
+    fn texts(&self, key: &str) -> Result<Vec<String>, String> {
+        let bad = || format!("{}[{}].{key} 가 글의 배열이 아니다", self.collection, self.index);
+        let Some(JValue::Arr(items)) = self.row.get(key) else { return Err(bad()) };
+        items.iter().map(|item| item.as_str().map(str::to_string).ok_or_else(bad)).collect()
+    }
+}
+
+impl WorkCommit {
+    fn from_value(value: &JValue) -> Option<WorkCommit> {
+        let text = |key: &str| value.get(key).and_then(JValue::as_str).map(str::to_string);
+        Some(WorkCommit { sha: text("sha")?, patch: text("patch")?, tests: read_tests(value.get("tests"))? })
+    }
+
+    fn to_value(&self) -> JValue {
+        JValue::Obj(vec![
+            ("sha".to_string(), JValue::Str(self.sha.clone())),
+            ("patch".to_string(), JValue::Str(self.patch.clone())),
+            ("tests".to_string(), write_tests(&self.tests)),
+        ])
+    }
+}
+
+impl Work {
+    fn from_value(index: usize, row: &JValue) -> Result<Work, String> {
+        let Some(pairs) = pairs(row) else { return Err(format!("work[{index}] 가 객체가 아니다")) };
+        let fields = RowFields { collection: "work", index, row };
+        let commits = match row.get("commits") {
+            Some(JValue::Arr(items)) => items.iter().map(WorkCommit::from_value).collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        Ok(Work {
+            message: fields.number("message")?,
+            ticket: fields.optional_text("ticket")?,
+            cluster: fields.optional_text("cluster")?,
+            doc: fields.optional_text("doc")?,
+            role: fields.required_text("role")?,
+            module: fields.optional_text("module")?,
+            covers: fields.texts("covers")?,
+            slot: fields.optional_text("slot")?,
+            round: fields.optional_text("round")?,
+            approved: fields.optional_text("approved")?,
+            commits: commits.ok_or_else(|| format!("work[{index}].commits 를 읽을 수 없다"))?,
+            since: fields.required_text("since")?,
+            notice: fields.optional_text("notice")?,
+            extra: extra_pairs(pairs, &WORK_KEYS),
+        })
+    }
+
+    fn to_value(&self) -> JValue {
+        let mut pairs = vec![
+            ("message".to_string(), JValue::Int(self.message.into())),
+            ("ticket".to_string(), optional_text_value(&self.ticket)),
+            ("cluster".to_string(), optional_text_value(&self.cluster)),
+            ("doc".to_string(), optional_text_value(&self.doc)),
+            ("role".to_string(), JValue::Str(self.role.clone())),
+            ("module".to_string(), optional_text_value(&self.module)),
+            ("covers".to_string(), text_array(&self.covers)),
+            ("slot".to_string(), optional_text_value(&self.slot)),
+            ("round".to_string(), optional_text_value(&self.round)),
+            ("approved".to_string(), optional_text_value(&self.approved)),
+            ("commits".to_string(), JValue::Arr(self.commits.iter().map(WorkCommit::to_value).collect())),
+            ("since".to_string(), JValue::Str(self.since.clone())),
+            ("notice".to_string(), optional_text_value(&self.notice)),
+        ];
+        pairs.extend(self.extra.iter().cloned());
+        JValue::Obj(pairs)
+    }
+
+    /// 사람에게 보이는 대상 — 묶음으로 맡긴 일이면 묶음, 아니면 티켓이나 문서.
+    pub fn target(&self) -> &str {
+        self.cluster.as_deref().or(self.ticket.as_deref()).or(self.doc.as_deref()).unwrap_or("")
+    }
+}
+
+impl SessionRow {
+    /// 번호 없는 새 행. `id` 는 `Records::add_session` 이 정한다.
+    pub fn new(task: &str, name: &str, harness: &str, opened_by: OpenedBy, joined: String) -> SessionRow {
+        SessionRow {
+            id: 0,
+            name: name.to_string(),
+            formerly: Vec::new(),
+            task: task.to_string(),
+            harness: harness.to_string(),
+            session: String::new(),
+            opened_by,
+            model: None,
+            reasoning: None,
+            permission: None,
+            work: Vec::new(),
+            forked_from: None,
+            mail_to: 0,
+            read_to: 0,
+            woke_to: 0,
+            joined,
+            extra: Vec::new(),
+        }
+    }
+
+    pub fn is_pm(&self) -> bool {
+        self.name == PM_NAME
+    }
+
+    pub fn from_row(index: usize, row: &JValue) -> Result<SessionRow, String> {
+        let Some(pairs) = pairs(row) else { return Err(format!("sessions[{index}] 가 객체가 아니다")) };
+        let fields = RowFields { collection: "sessions", index, row };
+        let within = |detail: String| format!("sessions[{index}].{detail}");
+        let work = match row.get("work") {
+            Some(JValue::Arr(items)) => items.iter().enumerate().map(|(at, item)| Work::from_value(at, item).map_err(within)).collect::<Result<_, _>>()?,
+            _ => return Err(within("work 가 배열이 아니다".into())),
+        };
+        Ok(SessionRow {
+            id: fields.number("id")?,
+            name: fields.required_text("name")?,
+            formerly: fields.texts("formerly")?,
+            task: fields.required_text("task")?,
+            harness: fields.required_text("harness")?,
+            session: fields.required_text("session")?,
+            opened_by: match fields.required_text("opened_by")?.as_str() {
+                "pm" => OpenedBy::Pm,
+                "user" => OpenedBy::User,
+                _ => return Err(within("opened_by 가 pm 이나 user 가 아니다".into())),
+            },
+            model: fields.optional_text("model")?,
+            reasoning: fields.optional_text("reasoning")?,
+            permission: fields.optional_text("permission")?,
+            work,
+            forked_from: match row.get("forked_from") {
+                None | Some(JValue::Null) => None,
+                Some(_) => Some(fields.number("forked_from")?),
+            },
+            mail_to: fields.number("mail_to")?,
+            read_to: fields.number("read_to")?,
+            woke_to: fields.number("woke_to")?,
+            joined: fields.required_text("joined")?,
+            extra: extra_pairs(pairs, &SESSION_KEYS),
+        })
+    }
+
+    pub fn to_row(&self) -> JValue {
+        let text = |value: &str| JValue::Str(value.to_string());
+        let mut pairs = vec![
+            ("id".to_string(), JValue::Int(self.id.into())),
+            ("name".to_string(), text(&self.name)),
+            ("formerly".to_string(), text_array(&self.formerly)),
+            ("task".to_string(), text(&self.task)),
+            ("harness".to_string(), text(&self.harness)),
+            ("session".to_string(), text(&self.session)),
+            ("opened_by".to_string(), text(self.opened_by.as_str())),
+            ("model".to_string(), optional_text_value(&self.model)),
+            ("reasoning".to_string(), optional_text_value(&self.reasoning)),
+            ("permission".to_string(), optional_text_value(&self.permission)),
+            ("work".to_string(), JValue::Arr(self.work.iter().map(Work::to_value).collect())),
+            ("forked_from".to_string(), self.forked_from.map_or(JValue::Null, |id| JValue::Int(id.into()))),
+            ("mail_to".to_string(), JValue::Int(self.mail_to.into())),
+            ("read_to".to_string(), JValue::Int(self.read_to.into())),
+            ("woke_to".to_string(), JValue::Int(self.woke_to.into())),
+            ("joined".to_string(), text(&self.joined)),
+        ];
+        pairs.extend(self.extra.iter().cloned());
+        JValue::Obj(pairs)
     }
 }
 
@@ -929,6 +1201,7 @@ mod tests {
             role: LEASE_ROLE_WORK.into(),
             bound: false,
             verify: None,
+            editing: Vec::new(),
             extra: Vec::new(),
         };
         assert!(lease_is_open(&lease("leased", "t1")));
@@ -966,8 +1239,32 @@ mod tests {
             role: LEASE_ROLE_WORK.into(),
             bound: false,
             verify: None,
+            editing: Vec::new(),
             extra: Vec::new(),
         }
+    }
+
+    /// 고치는 중인 파일과 세션 행은 적었다 읽어도 같고 모르는 칸이 남는다. 빈 목록은 적지 않는다.
+    #[test]
+    fn editing_marks_and_session_rows_round_trip() {
+        let marked = r#"{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "editing": {"b.rs": 7, "a.rs": 5}, "later": 1}"#;
+        let row = lease(marked);
+        assert_eq!(row.editing, [("b.rs".to_string(), 7), ("a.rs".to_string(), 5)]);
+        assert_eq!(one_line(&row.to_row()), marked);
+        assert_eq!(one_line(&Lease { editing: Vec::new(), extra: Vec::new(), ..row }.to_row()), OLD);
+        for bad in [r#"{"slot": "s", "repo": "r", "editing": []}"#, r#"{"slot": "s", "repo": "r", "editing": {"a": "7"}}"#, r#"{"slot": "s", "repo": "r", "editing": {"a": -1}}"#] {
+            assert!(Lease::from_row(0, &json(bad)).unwrap_err().contains("editing"), "{bad}");
+        }
+        let session = r#"{"id": 7, "name": "developer", "formerly": ["dev"], "task": "main", "harness": "claude", "session": "48b4", "opened_by": "pm", "model": "sonnet", "reasoning": null, "permission": "acceptEdits", "work": [{"message": 128, "ticket": "T-0012", "cluster": null, "doc": null, "role": "developer", "module": null, "covers": ["api/**"], "slot": "work/shop_1", "round": "T-0012/02-developer.md", "approved": null, "commits": [{"sha": "3f2a", "patch": "8c1d", "tests": [["cargo test", 0]]}], "since": "2026-12-23T11:41:02+09:00", "notice": null, "x": [1]}], "forked_from": null, "mail_to": 131, "read_to": 128, "woke_to": 131, "joined": "2026-12-23T11:40:00+09:00", "renamed": []}"#;
+        let row = SessionRow::from_row(0, &json(session)).unwrap();
+        assert_eq!(one_line(&row.to_row()), session);
+        assert_eq!((row.is_pm(), row.work[0].target()), (false, "T-0012"));
+        for (from, to) in [("\"id\": 7", "\"id\": \"7\""), ("\"pm\", \"model\"", "\"root\", \"model\""), ("\"mail_to\": 131", "\"mail_to\": -1"), ("\"tests\": [[", "\"tests\": [\"a\", ["), ("\"formerly\": [\"dev\"]", "\"formerly\": [1]")] {
+            let broken = session.replace(from, to);
+            assert_ne!(broken, session, "{from}");
+            assert!(SessionRow::from_row(3, &json(&broken)).unwrap_err().contains("[3]") , "{to}");
+        }
+        assert!(SessionRow::from_row(0, &json("[]")).is_err());
     }
 
     const OLD: &str = r#"{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}"#;
@@ -1063,9 +1360,9 @@ mod tests {
 
     #[test]
     fn task_default_prefix_none() {
-        let task = Task { name: "job1".into(), prefix: None, session: String::new(), started: "t".into(), closed_session: None, extra: Vec::new() };
+        let task = Task { name: "job1".into(), prefix: None, started: "t".into(), closed_session: None, extra: Vec::new() };
         assert_eq!(task.to_row().get("prefix"), Some(&JValue::Null));
-        assert_eq!(one_line(&task.to_row()), r#"{"name": "job1", "prefix": null, "session": "", "started": "t"}"#);
+        assert_eq!(one_line(&task.to_row()), r#"{"name": "job1", "prefix": null, "started": "t"}"#);
     }
 
     #[test]
@@ -1073,13 +1370,12 @@ mod tests {
         let task = Task {
             name: "job1".into(),
             prefix: Some("PAY".into()),
-            session: "s-test".into(),
             started: "t".into(),
             closed_session: None,
             extra: vec![("future".into(), json(r#"{"k": 1}"#))],
         };
         let row = task.to_row();
-        assert_eq!(one_line(&row), r#"{"name": "job1", "prefix": "PAY", "session": "s-test", "started": "t", "future": {"k": 1}}"#);
+        assert_eq!(one_line(&row), r#"{"name": "job1", "prefix": "PAY", "started": "t", "future": {"k": 1}}"#);
         assert!(row.get("pid").is_none() && row.get("open").is_none());
         assert_eq!(Task::from_row(0, &row).unwrap(), task);
     }
@@ -1087,9 +1383,9 @@ mod tests {
     /// K4: 닫은 차수 칸은 있을 때만 `started` 뒤에 쓰고, 없거나 null 이면 None, 양의 정수가 아니면 형식 오류다.
     #[test]
     fn task_closed_session_field_place_and_values() {
-        let closed = Task::from_row(0, &json(r#"{"name": "j", "session": "", "started": "t", "closed_session": 7, "future": 1}"#)).unwrap();
+        let closed = Task::from_row(0, &json(r#"{"name": "j", "started": "t", "closed_session": 7, "future": 1}"#)).unwrap();
         assert_eq!(closed.closed_session, Some(7));
-        assert_eq!(one_line(&closed.to_row()), r#"{"name": "j", "prefix": null, "session": "", "started": "t", "closed_session": 7, "future": 1}"#);
+        assert_eq!(one_line(&closed.to_row()), r#"{"name": "j", "prefix": null, "started": "t", "closed_session": 7, "future": 1}"#);
         let open = Task { closed_session: None, ..closed.clone() };
         assert!(open.to_row().get("closed_session").is_none());
         assert_eq!(Task::from_row(0, &json(r#"{"name": "j", "closed_session": null}"#)).unwrap().closed_session, None);
@@ -1112,17 +1408,11 @@ mod tests {
         );
     }
 
-    /// 바꿔 옮김(다른 동작 6): 열림은 session 에서 정하고, 옛 `pid`·`open` 은 모르는 키로 남는다.
+    /// 바꿔 옮김(다른 동작 6): 옛 `pid`·`open`·`session` 은 모르는 키로 남는다(1.x 에서 올라오는 다리가 지운다).
     #[test]
-    fn the_task_record_has_only_two_values() {
-        let migrated = Task::from_row(0, &json(r#"{"name": "job", "prefix": null, "pid": 1613552, "open": true, "started": "t"}"#)).unwrap();
-        let bound = Task::from_row(0, &json(r#"{"name": "job", "prefix": null, "session": "ses-1", "started": "t"}"#)).unwrap();
-        assert!(!migrated.open() && bound.open());
-        assert_eq!(
-            one_line(&migrated.to_row()),
-            r#"{"name": "job", "prefix": null, "session": "", "started": "t", "pid": 1613552, "open": true}"#
-        );
-        assert_eq!(bound.to_row().get("session"), Some(&JValue::Str("ses-1".into())));
+    fn old_task_keys_stay_as_unknown_keys() {
+        let old = r#"{"name": "job", "prefix": null, "started": "t", "pid": 1613552, "open": true, "session": "ses-1"}"#;
+        assert_eq!(one_line(&Task::from_row(0, &json(old)).unwrap().to_row()), old);
     }
 
     // ── 다른 동작 7: 글이어야 하는 칸 ──
@@ -1157,9 +1447,7 @@ mod tests {
         for (row, detail) in task_cases {
             assert_eq!(Task::from_row(0, &json(row)).unwrap_err(), detail, "{row}");
         }
-        // 허용: 글 아닌 task session 은 ""(Python 과 같음), null verify·git 은 쓰지 않음, bound 는 Python bool.
-        let task = Task::from_row(0, &json(r#"{"name": "j", "session": 5}"#)).unwrap();
-        assert_eq!(task.session, "");
+        // 허용: null verify·git 은 쓰지 않음, bound 는 Python bool.
         let read = lease(r#"{"slot": "s", "repo": "A", "git": null, "verify": null, "bound": "x", "role": "work"}"#);
         assert_eq!(one_line(&read.to_row()), r#"{"slot": "s", "repo": "A", "session": "", "started": "", "state": "leased", "bound": true}"#);
         let falsy = lease(r#"{"slot": "s", "repo": "A", "bound": 0.0, "git": false}"#);

@@ -239,6 +239,21 @@ pub fn instant_of(stamp: &pm_core::finish_rules::UtcStamp) -> UtcInstant {
     UtcInstant { secs, micros: stamp.microsecond }
 }
 
+/// `iso_seconds` 가 적은 글의 순간. 꼴이 다르면 None 이다.
+pub fn parse_iso_seconds(text: &str) -> Option<UtcInstant> {
+    const ZONE: usize = "+HH:MM".len();
+    let (wall, zone) = text.split_at_checked(text.len().checked_sub(ZONE)?)?;
+    let at = instant_of(&pm_core::finish_rules::parse_utc_iso(&format!("{wall}Z"))?);
+    let (hours, minutes) = zone.get(1..)?.split_once(':')?;
+    let offset = hours.parse::<i64>().ok()? * SECONDS_PER_HOUR + minutes.parse::<i64>().ok()? * SECONDS_PER_MINUTE;
+    let secs = match zone.get(..1)? {
+        "+" => at.secs - offset,
+        "-" => at.secs + offset,
+        _ => return None,
+    };
+    Some(UtcInstant { secs, micros: at.micros })
+}
+
 /// `datetime + timedelta(seconds=delta)` — Python `datetime` 범위(1~9999년) 밖이면 Python 과 같은 `OverflowError` 다.
 pub(crate) fn shift_seconds(at: UtcInstant, delta: i64) -> Result<UtcInstant, EngineError> {
     match at.secs.checked_add(delta) {
@@ -324,6 +339,16 @@ mod tests {
         for days in [-719_162_i64, -1, 0, 1, 10_957, 47_482, 2_932_896] {
             let (year, month, day) = civil_from_days(days);
             assert_eq!(days_from_civil(year, month, day), days);
+        }
+    }
+
+    #[test]
+    fn iso_seconds_reads_back() {
+        for (secs, offset) in [(0, 0), (1_798_000_000, 32_400), (1_798_000_000, -34_200)] {
+            assert_eq!(parse_iso_seconds(&iso_seconds(at(secs), offset)), Some(UtcInstant { secs, micros: 0 }));
+        }
+        for bad in ["", "2026", "2026-12-23T11:41:02", "2026-12-23T11:41:02*09:00", "가나다라마바사아"] {
+            assert_eq!(parse_iso_seconds(bad), None, "{bad}");
         }
     }
 

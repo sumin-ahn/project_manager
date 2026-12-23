@@ -88,7 +88,7 @@ impl ReviewHome {
 
     #[cfg(unix)]
     fn no_leftover_processes(&self) {
-        assert!(self.inner.live_pids().is_empty(), "{:?}", self.inner.live_pids());
+        assert_eq!(self.inner.live_harnesses(), Vec::<String>::new());
     }
 }
 

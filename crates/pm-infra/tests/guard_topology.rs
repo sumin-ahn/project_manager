@@ -25,7 +25,11 @@ use std::time::Duration;
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 const MARK: &str = "git 허용:";
 const LEASES: &str = r#"{"leases": [{"slot": "work/code_1", "repo": "code", "session": "t1", "state": "leased"}],
- "tasks": [{"name": "t1", "prefix": null, "session": "S"}, {"name": "t2", "prefix": null, "session": "S2"}]}
+ "tasks": [{"name": "t1", "prefix": null}, {"name": "t2", "prefix": null}],
+ "sessions": [{"id": 1, "name": "pm", "formerly": [], "task": "t1", "harness": "claude", "session": "S", "opened_by": "user", "model": null, "reasoning": null,
+   "permission": null, "work": [], "forked_from": null, "mail_to": 0, "read_to": 0, "woke_to": 0, "joined": "t"},
+  {"id": 2, "name": "pm", "formerly": [], "task": "t2", "harness": "claude", "session": "S2", "opened_by": "user", "model": null, "reasoning": null,
+   "permission": null, "work": [], "forked_from": null, "mail_to": 0, "read_to": 0, "woke_to": 0, "joined": "t"}], "last_session_id": 2}
 "#;
 
 /// 실제 git 을 부르며 인자 줄을 세는 실행기. `missing` 이면 git 이 없는 것처럼 답한다(D1).
@@ -186,7 +190,7 @@ impl Rig {
     }
 
     fn claim(&self, home: &Path, task: &str) -> Option<String> {
-        std::fs::read_to_string(home.join(".project_manager/.local/task-session-claims").join(format!("{task}.json"))).ok()
+        std::fs::read_to_string(home.join(".project_manager/.local/session-claims").join(format!("{task}@pm.json"))).ok()
     }
 
     fn cwd(&self, key: &str) -> PathBuf {
@@ -197,6 +201,8 @@ impl Rig {
             "worktree" => self.home.join("work").join("code_9"),
             "foreign" => self.root.join("foreign"),
             "nonrepo" => self.root.join("nonrepo"),
+            // 시험 폴더는 이 저장소를 담은 PM 홈 아래일 수 있다. 위로 올라가도 홈이 없는 자리는 시스템 임시 폴더다.
+            "outside" => std::env::temp_dir(),
             other => self.root.join(other),
         }
     }
@@ -221,7 +227,7 @@ impl Rig {
         let ctx = Ctx { home: home_at(&self.home, None, None).unwrap(), cwd: &self.root, env: &env, git: &git, out: &out, clock: &SystemClock };
         let cwd = self.cwd(at.cwd);
         let passwd = SystemPasswd;
-        let site = GuardSite { session: at.session, cwd: &cwd, main_thread: at.main_thread, os: at.os, passwd: &passwd };
+        let site = GuardSite { session: at.session, cwd: &cwd, main_thread: at.main_thread, harness: "claude", permission: Some("auto"), os: at.os, passwd: &passwd };
         let result = judge_git_check_command(&ctx, &site, &self.fill(text), at.shell, at.grants);
         let calls = git.calls.into_inner();
         (result, calls)
@@ -243,7 +249,7 @@ impl Rig {
         let ctx = Ctx { home: home_at(&self.home, None, None).unwrap(), cwd: &self.root, env: &env, git: &git, out: &out, clock: &SystemClock };
         let cwd = self.cwd(at.cwd);
         let passwd = SystemPasswd;
-        let site = GuardSite { session: at.session, cwd: &cwd, main_thread: at.main_thread, os: at.os, passwd: &passwd };
+        let site = GuardSite { session: at.session, cwd: &cwd, main_thread: at.main_thread, harness: "claude", permission: Some("auto"), os: at.os, passwd: &passwd };
         judge_tool_input(&ctx, &site, name, &loads(&self.fill_with(input, json_path)).unwrap())
     }
 
@@ -253,7 +259,7 @@ impl Rig {
         let ctx = Ctx { home: home_at(&self.home, None, None).unwrap(), cwd: &self.root, env: &self.env, git: &git, out: &out, clock: &SystemClock };
         let cwd = self.cwd(cwd);
         let passwd = SystemPasswd;
-        let site = GuardSite { session, cwd: &cwd, main_thread: true, os: Os::CURRENT, passwd: &passwd };
+        let site = GuardSite { session, cwd: &cwd, main_thread: true, harness: "claude", permission: None, os: Os::CURRENT, passwd: &passwd };
         record_git_grants(&ctx, &site, prompt)
     }
 
@@ -706,7 +712,8 @@ fn bootstrap_calls_record_the_session_in_the_home_pm_finds() {
     let rig = Rig::new();
     let found = rig.command_with(&Call::at("home"), "pm bootstrap --task t1").0.unwrap();
     assert_eq!(found.verdict, Pass);
-    assert_eq!(rig.claim(&rig.home, "t1").as_deref(), Some("{\"task\": \"t1\", \"session\": \"S\"}\n"));
+    let claim = rig.claim(&rig.home, "t1").unwrap();
+    assert!(claim.starts_with(r#"{"task": "t1", "name": "pm", "harness": "claude", "session": "S", "permission": "auto", "hook_home": "#), "{claim}");
     // 감싸는 명령 뒤·`./pm`·줄임 옵션.
     rig.command_with(&Call::at("home"), "env A=1 ./pm bootstrap --ta t3").0.unwrap();
     assert!(rig.claim(&rig.home, "t3").is_some());
@@ -733,16 +740,17 @@ fn bootstrap_calls_record_the_session_in_the_home_pm_finds() {
     std::fs::create_dir_all(other.join(".project_manager")).unwrap();
     rig.command_with(&Call::at("home"), &format!("pm --home {} bootstrap --task t11", shell_path(&other))).0.unwrap();
     assert!(rig.claim(&other, "t11").is_some() && rig.claim(&rig.home, "t11").is_none());
-    rig.command_with(&Call::at("nonrepo"), "pm bootstrap --task t12").0.unwrap();
+    rig.command_with(&Call::at("outside"), "pm bootstrap --task t12").0.unwrap();
     assert!(rig.claim(&rig.home, "t12").is_none());
     // PowerShell·cmd 읽기의 역사선 경로와 `pm.exe`(R7-01 D7).
     for shell in [ShellName::PowerShell, ShellName::Cmd] {
         rig.command_with(&Call::at("home").shell(shell), ".\\.project_manager\\bin\\pm.exe bootstrap --task t13").0.unwrap();
         assert!(rig.claim(&rig.home, "t13").is_some(), "{shell:?}");
-        std::fs::remove_file(rig.home.join(".project_manager/.local/task-session-claims/t13.json")).unwrap();
+        std::fs::remove_file(rig.home.join(".project_manager/.local/session-claims/t13@pm.json")).unwrap();
     }
-    // 기록 쓰기의 오류(task 이름 검사)는 엔진 오류다.
-    assert!(rig.command_with(&Call::at("home"), "pm bootstrap --task 'a/b'").0.is_err());
+    // 파일 이름이 될 수 없는 task 는 남기지 않는다. 그 `pm` 이 스스로 거절한다.
+    assert_eq!(rig.command_with(&Call::at("home"), "pm bootstrap --task 'a/b'").0.unwrap().verdict, Pass);
+    assert!(!rig.home.join(".project_manager/.local/session-claims/a").exists());
 }
 
 /// 판정을 얻지 못하는 자리(7.3절, PM 판단 1)는 `Err` 이고 ok·warn 으로 바뀌지 않는다. 막는 범위는 그 기록·git 이 있어야 판정할 수
@@ -751,14 +759,14 @@ fn bootstrap_calls_record_the_session_in_the_home_pm_finds() {
 fn judgments_that_cannot_be_obtained_are_errors() {
     let rig = Rig::new();
     // D2 — 깨진 대여 기록: 슬롯·작업 폴더 git, 슬롯 실행 셸, 홈 교차 pathspec, 쓰기 도구는 오류.
-    for broken in ["{", r#"{"leases": {}, "tasks": []}"#, r#"{"leases": [1], "tasks": []}"#, r#"{"leases": [], "tasks": 1}"#] {
+    for broken in ["{", r#"{"leases": {}, "sessions": []}"#, r#"{"leases": [1], "sessions": []}"#, r#"{"leases": [], "sessions": 1}"#] {
         rig.write(&rig.leases(), broken);
-        // task 행만 깨졌으면 대여 행만 쓰는 홈 교차 pathspec 판정은 오류 없이 된다(PM 판단 1: 그 기록이 필요한 호출만 막는다).
+        // 세션 행만 깨졌으면 대여 행만 쓰는 홈 교차 pathspec 판정은 오류 없이 된다(PM 판단 1: 그 기록이 필요한 호출만 막는다).
         // 이 기록은 대여 행이 비어 등록 슬롯이 없으므로 경고다.
-        let tasks_only = broken.contains("\"tasks\": 1");
+        let sessions_only = broken.contains("\"sessions\": 1");
         for (cwd, text) in [("slot", "git status"), ("slot", "ls"), ("worktree", "git reset --hard"), ("home", "ls {SLOT}"), ("home", "git add tests/shared.txt")] {
             let result = rig.command_with(&Call::at(cwd), text).0;
-            if tasks_only && text == "git add tests/shared.txt" {
+            if sessions_only && text == "git add tests/shared.txt" {
                 assert_eq!(result.unwrap().verdict, Warn, "{broken}");
             } else {
                 assert!(result.is_err(), "{broken} {cwd}: {text}");

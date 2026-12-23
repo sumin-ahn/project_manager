@@ -30,6 +30,7 @@ const CODEX_HOOKS: &str = "templates/codex/.codex/hooks.json";
 const CTX_GUARD_CORE: &str = "templates/opencode/.opencode/lib/ctx-guard-core.cjs";
 const SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../pm-core/tests/data/codex_0_147_0_hook_io_schema.json");
 const HOOK_TIMEOUT_SECS: i128 = 15;
+const WAIT_TIMEOUT_SECS: i128 = 86_400;
 const CLAUDE_COMMAND_HEAD: &str = r#"pm --home "${CLAUDE_PROJECT_DIR}" hook claude "#;
 const STATUSLINE_COMMAND: &str = "pm hook claude statusline";
 /// Codex POSIX 명령 틀(T-1183 설계 표 S1-3). `FALLBACK` 은 그 이벤트의 대체 JSON, `EVENT` 는 이벤트 이름. 홈은 pm 이 위로 찾는다.
@@ -119,6 +120,7 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
                         "ctx" => &["ctx-guard", "principle-recall"],
                         "git-check" => &["git-check"],
                         "delegate-channel" => &["delegate-channel"],
+                        "stop" => &["mail-wait"],
                         _ => &[],
                     };
                     rows.extend(mapped.iter().map(|row| row.to_string()));
@@ -178,6 +180,8 @@ fn declared() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
     table.insert("lite-root-doc", ["claude", "opencode"].into());
     // 의도: 상태줄 명령을 바꿔 끼우는 설정은 claude 에만 있다.
     table.insert("statusline", ["claude"].into());
+    // 의도: 턴이 끝난 뒤 뒤에서 기다리는 훅은 claude 에만 있다.
+    table.insert("mail-wait", ["claude"].into());
     table
 }
 
@@ -205,7 +209,11 @@ fn shipped_hook_configs_call_the_home_binary() {
     // ── 모든 훅 명령이 PATH 의 pm 을 R7-07 의 이름으로 부르고, 래퍼·Python 낱말·절대경로가 없다(J-7) ──
     for (harness, doc, supported) in [("claude", &claude, &CLAUDE_HOOK_NAMES[..]), ("codex", &codex, &CODEX_ENTRYPOINT_EVENTS[..])] {
         for (event, _, item) in entries(doc) {
-            assert_eq!(item.get("timeout"), Some(&JValue::Int(HOOK_TIMEOUT_SECS)), "{harness} {event}");
+            // 기다리는 훅의 상한은 하루이고 턴 뒤에서 돈다. 다른 항목이 뒤에서 돌면 판정이 늦는다.
+            let waits = event == "Stop";
+            let timeout = if waits { WAIT_TIMEOUT_SECS } else { HOOK_TIMEOUT_SECS };
+            assert_eq!(item.get("timeout"), Some(&JValue::Int(timeout)), "{harness} {event}");
+            assert_eq!(item.get("asyncRewake"), waits.then_some(&JValue::Bool(true)), "{harness} {event}");
             assert_eq!(item.get("type").and_then(JValue::as_str), Some("command"));
             for key in ["command", "commandWindows"] {
                 let Some(command) = item.get(key).and_then(JValue::as_str) else { continue };
@@ -224,7 +232,7 @@ fn shipped_hook_configs_call_the_home_binary() {
         }
     }
 
-    // ── Claude: 명령 글자 그대로, 가드 두 항목만 onFailure block, 상태줄, 이벤트는 둘 ──
+    // ── Claude: 명령 글자 그대로, 가드 두 항목만 onFailure block, 상태줄, 이벤트는 셋 ──
     let found: Vec<(String, Option<String>, String, Option<String>)> = entries(&claude)
         .into_iter()
         .map(|(event, matcher, item)| {
@@ -237,10 +245,11 @@ fn shipped_hook_configs_call_the_home_binary() {
         found,
         [
             ("PreToolUse".into(), Some("*".into()), command("ctx"), None),
-            ("PreToolUse".into(), Some("Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent|Task".into()), command("git-check"), block.clone()),
+            ("PreToolUse".into(), Some("Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent|Task|SendMessage".into()), command("git-check"), block.clone()),
             ("PreToolUse".into(), Some("Agent".into()), command("delegate-channel"), block),
             ("UserPromptSubmit".into(), None, command("ctx"), None),
             ("UserPromptSubmit".into(), None, command("git-check"), None),
+            ("Stop".into(), None, command("stop"), None),
         ]
     );
     assert_eq!(claude.get("statusLine").and_then(|line| line.get("command")).and_then(JValue::as_str), Some(STATUSLINE_COMMAND));

@@ -14,7 +14,10 @@ use crate::fs::utf8_error_message;
 use crate::guard::{judge_git_check_command, judge_tool_input, record_git_grants, GrantError, GuardSite, Judgment, ShellName};
 use crate::hook_readers::{claude_transcript_reading, codex_rollout_tokens, statusline_tokens, TranscriptReading};
 use crate::paths::display;
+use crate::pool_store::read_records;
 use crate::session_snapshot::{build_snapshot, SnapshotOutcome};
+use crate::session_store::write_seen;
+use crate::session_wake::{wait_for_mail, WaitEnd, WaitFor, WaitTiming};
 use crate::user_home::{expanduser_text, Expansion, SystemPasswd};
 use pm_core::ctx_recovery::{build_ctx_guard_guidance, CheckpointTrigger, CtxHarness, GuidanceLevel};
 use pm_core::exit::{EngineError, PmError};
@@ -30,6 +33,7 @@ use pm_core::hook_wire::{check_wire_type, wire_shell, WireError, WireKind};
 use pm_core::platform::Os;
 use pm_core::principle_rules::{RecallOn, RecallResult};
 use pm_core::reviewer_budget::python_type_name;
+use pm_core::session_rules::wake_line;
 use pm_pycompat::pyfmt::py_splitlines;
 use pm_pycompat::pyjson::{dumps, loads, py_truthy, JValue, JsonErrorKind, JsonLayout};
 use regex::Regex;
@@ -38,6 +42,8 @@ use std::sync::LazyLock;
 
 /// 사용자 1회 허용 표시 — 사용자 프롬프트 훅이 허용 기록으로 갈지 고르는 데만 쓴다(Python `GIT_GRANT_MARKER`).
 static GRANT_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new("git[ \t]+허용[ \t]*:").expect("상수 정규식"));
+/// 일하는 중에 온 편지를 도구 사이에 알리는 줄.
+const UNREAD_NOTICE: &str = "읽지 않은 메시지가 있다. `pm session inbox` 를 실행한다";
 /// 거절(`PmError::Reject`)을 실패 글에 넣을 때의 종류.
 pub const REJECT_KIND: &str = "거절";
 /// OS 오류·UTF-8 오류 종류 — 보이는 경고로 남기는 실패 갈래.
@@ -113,8 +119,9 @@ fn cwd_or_root(ctx: &Ctx, payload: &JValue) -> String {
     payload.get("cwd").and_then(JValue::as_str).filter(|cwd| !cwd.is_empty()).map_or_else(|| display(&ctx.home.root), str::to_string)
 }
 
-fn site<'a>(session: &'a str, cwd: &'a Path, main_thread: bool, passwd: &'a SystemPasswd) -> GuardSite<'a> {
-    GuardSite { session, cwd, main_thread, os: Os::CURRENT, passwd }
+fn site<'a>(harness: &'a str, payload: &'a JValue, session: &'a str, cwd: &'a Path, main_thread: bool, passwd: &'a SystemPasswd) -> GuardSite<'a> {
+    let permission = payload.get("permission_mode").and_then(JValue::as_str).filter(|mode| !mode.is_empty());
+    GuardSite { session, cwd, main_thread, harness, permission, os: Os::CURRENT, passwd }
 }
 
 // ── Claude ───────────────────────────────────────────────────────────────
@@ -141,7 +148,7 @@ fn claude_tool_judgment(ctx: &Ctx, payload: &JValue) -> Result<Option<JValue>, P
     let cwd = cwd_or_root(ctx, payload);
     let passwd = SystemPasswd;
     let session = hook_session(payload);
-    let site = site(session, Path::new(&cwd), !claude_is_subagent(payload), &passwd);
+    let site = site("claude", payload, session, Path::new(&cwd), !claude_is_subagent(payload), &passwd);
     let tool = payload.get("tool_name").and_then(JValue::as_str).unwrap_or_default();
     let shell = match tool {
         "Bash" => ShellName::Bash,
@@ -159,9 +166,13 @@ fn output_of(judgment: &Judgment) -> Option<JValue> {
 /// `git_grant_prompt_evaluate` — 허용 표시가 든 프롬프트만 기록한다. 형식 오류는 프롬프트를 막는 응답이다.
 fn claude_grant_prompt(ctx: &Ctx, payload: &JValue) -> Result<Option<JValue>, PmError> {
     let Some(prompt) = payload.get("prompt").and_then(JValue::as_str).filter(|prompt| GRANT_MARKER.is_match(prompt)) else { return Ok(None) };
+    if let Some(role) = read_records(&ctx.home).map_err(EngineError::from)?.by_session(hook_session(payload)).filter(|row| !row.is_pm()) {
+        let text = format!("1회 허용은 PM 세션에 적는다. 이 세션은 {} 의 {} 라 기록하지 않았다.", role.task, role.name);
+        return Ok(Some(pm_core::hook_rules::with_system_message(None, &text)));
+    }
     let target = cwd_or_root(ctx, payload);
     let passwd = SystemPasswd;
-    let site = site(hook_session(payload), Path::new(&target), true, &passwd);
+    let site = site("claude", payload, hook_session(payload), Path::new(&target), true, &passwd);
     match record_git_grants(ctx, &site, prompt) {
         Ok(granted) if granted.is_empty() => Ok(None),
         Ok(granted) => Ok(Some(claude_grant_notice(&target, &granted))),
@@ -198,17 +209,54 @@ pub fn claude_ctx(ctx: &Ctx, payload: &JValue) -> Result<ClaudeCtxOutcome, PmErr
         None => TranscriptReading { tokens: 0, model: None, boundary: None },
     };
     let decision = judge_context(&ctx.home, CtxHarness::Claude, session, token_count(reading.tokens)?, reading.model.as_deref(), true, reading.boundary.as_deref())?;
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    let row = records.by_session(session);
     let mut stderr = Vec::new();
-    let mut output = match (&decision.compaction_new, &decision.compaction_boundary_id) {
-        (true, Some(boundary)) => Some(claude_compaction_output(ctx, event, session, boundary)?),
-        _ => None,
-    };
-    output = claude_combine_outputs(output, claude_ctx_levels(event, &decision, &mut stderr));
+    let mut output = None;
+    // 압축 기록과 찬 정도의 안내는 PM 의 것이다. 역할 세션은 그 기록을 이어받지 않는다.
+    if row.is_none_or(|row| row.is_pm()) {
+        if let (true, Some(boundary)) = (decision.compaction_new, &decision.compaction_boundary_id) {
+            output = Some(claude_compaction_output(ctx, event, session, boundary)?);
+        }
+        output = claude_combine_outputs(output, claude_ctx_levels(event, &decision, &mut stderr));
+    }
     let recall = claude_recall_text(ctx, payload)?;
     if !recall.is_empty() {
         output = Some(claude_merge_additional_context(output, event, &recall));
     }
+    if let Some(row) = row {
+        let permission = payload.get("permission_mode").and_then(JValue::as_str).filter(|mode| !mode.is_empty());
+        write_seen(&ctx.home, session, decision.status.used_pct, reading.model.as_deref(), permission)?;
+        if row.mail_to > row.read_to {
+            output = Some(claude_merge_additional_context(output, event, UNREAD_NOTICE));
+        }
+    }
     Ok(ClaudeCtxOutcome { output, stderr })
+}
+
+/// 하네스가 `Stop` 훅의 환경에 두는 진입 이름. 터미널과 창 없는 세션이 `cli` 다.
+const CLAUDE_ENTRY_ENV: &str = "CLAUDE_CODE_ENTRYPOINT";
+const CLAUDE_ENTRY_SESSION: &str = "cli";
+
+/// `pm hook claude stop` — 턴이 끝난 뒤 이 세션의 편지를 기다린다. 오면 깨우는 줄이고, 기다릴 까닭이 없거나 없어지면 None 이다. 한 번 답하고
+/// 끝나는 실행(`claude -p`)은 이 훅이 끝나야 끝나므로 기다리지 않는다. 입력의 `stop_hook_active` 는 보지 않는다. 깨어난 턴의 끝에서도 다음 편지를
+/// 기다려야 하고, 같은 편지로 다시 깨우지 않는 일은 `woke_to` 가 한다.
+pub fn claude_stop(
+    ctx: &Ctx,
+    payload: &JValue,
+    gone: &dyn Fn() -> Result<bool, EngineError>,
+    interrupted: &dyn Fn() -> bool,
+) -> Result<Option<String>, PmError> {
+    if ctx.env.get(CLAUDE_ENTRY_ENV)? != Some(CLAUDE_ENTRY_SESSION) {
+        return Ok(None);
+    }
+    let session = hook_session(payload);
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    let Some(row) = records.by_session(session) else { return Ok(None) };
+    Ok(match wait_for_mail(&ctx.home, row.id, session, WaitFor::Wake, &WaitTiming::standard(), gone, interrupted)? {
+        WaitEnd::Mail(mail) => Some(wake_line(&mail, &row.task)),
+        WaitEnd::Replaced | WaitEnd::Gone | WaitEnd::TimedOut | WaitEnd::Interrupted => None,
+    })
 }
 
 /// `_evaluate_ctx_levels` — 한도 기록 문제는 UserPromptSubmit 의 `systemMessage`, 그 밖 이벤트는 표준 오류 한 줄.
@@ -418,7 +466,7 @@ fn codex_git_check(ctx: &Ctx, payload: &JValue) -> Result<JValue, PmError> {
         }
     }
     let passwd = SystemPasswd;
-    let site = site(session, &target, !codex_is_subagent(payload), &passwd);
+    let site = site("codex", payload, session, &target, !codex_is_subagent(payload), &passwd);
     let judgment = if tool == "apply_patch" {
         judge_tool_input(ctx, &site, tool, &tool_input)?
     } else {
@@ -578,7 +626,7 @@ pub fn opencode_hook_tool(ctx: &Ctx, session: &str, raw: &[u8]) -> Result<WireOu
     };
     let passwd = SystemPasswd;
     let cwd = PathBuf::from(&request.cwd);
-    let site = site(session, &cwd, request.main_thread, &passwd);
+    let site = site("opencode", &JValue::Null, session, &cwd, request.main_thread, &passwd);
     let git = match &request.shell_command {
         Some(command) => judge_git_check_command(ctx, &site, command, request.shell, true)?,
         None => judge_tool_input(ctx, &site, &request.tool_name, &request.tool_input)?,

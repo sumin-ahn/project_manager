@@ -25,7 +25,7 @@ use pm_infra::ctx::Ctx;
 use pm_infra::git::{called_process_error, GitOutput, CLONE_GIT_TIMEOUT};
 use pm_infra::lease_store::{session_name, user_name};
 use pm_infra::paths::{display, resolve_lenient, slot_path};
-use pm_infra::pool_store::{list_leases, list_tasks, slots_for_task};
+use pm_infra::pool_store::{list_leases, list_tasks, read_records, slots_for_task};
 use pm_infra::stores::areas_rows;
 use pm_infra::task_store::read_task_todos;
 use pm_infra::verification::effective_for;
@@ -546,13 +546,14 @@ fn slots_json(ctx: &Ctx, leases: &[Lease], names: &[&str], remote: Option<&Vec<(
 
 /// `_status_json_tasks` — 정체성, 보유 슬롯, 열린 할 일.
 fn tasks_json(ctx: &Ctx, tasks: &[Task]) -> Result<JValue, StatusJsonError> {
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
     let mut rows = Vec::new();
     for task in tasks {
         let slots: Vec<JValue> = slots_for_task(&ctx.home, &task.name)?.into_iter().map(|lease| JValue::Str(lease.slot)).collect();
         rows.push(obj(vec![
             ("name", s(&task.name)),
             ("prefix", opt(task.prefix.as_deref().filter(|prefix| !prefix.is_empty()))),
-            ("alive", JValue::Bool(task.open())),
+            ("alive", JValue::Bool(records.task_open(&task.name))),
             ("started", opt(Some(task.started.as_str()).filter(|started| !started.is_empty()))),
             ("slots", JValue::Arr(slots)),
             ("todos", JValue::Arr(read_task_todos(&ctx.home, &task.name)?)),
@@ -1103,10 +1104,8 @@ mod tests {
                     for row in rows.iter_mut() {
                         if let JValue::Obj(cells) = row {
                             for (cell, value) in cells.iter_mut() {
-                                match cell.as_str() {
-                                    "prefix" => *value = s("app"),
-                                    "session" => *value = s("s-test"),
-                                    _ => {}
+                                if cell == "prefix" {
+                                    *value = s("app");
                                 }
                             }
                         }
@@ -1115,6 +1114,11 @@ mod tests {
             }
         }
         home.write(LEASES, &dumps(&records, JsonLayout::Indent2));
+        pm_infra::pool_store::edit_records(&home.home, |records| {
+            records.named_mut("main", "pm").expect("pm 행").session = "s-test".into();
+            Ok(())
+        })
+        .unwrap();
         let document = document(&home);
         assert_eq!(
             keys(&document),

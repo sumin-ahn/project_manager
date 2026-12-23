@@ -26,7 +26,7 @@ use pm_infra::cluster_binding::cluster_complete_binding_problem;
 use pm_infra::cluster_store::{cluster_members, resolve_code_tree};
 use pm_infra::ctx::Ctx;
 use pm_infra::finish_context::RepoStagePlan;
-use pm_infra::finish_git::{status_entries, unborn_baseline, worktree_list, FinishGitError};
+use pm_infra::finish_git::{current_branch, git_in_progress, status_entries, unborn_baseline, worktree_list, FinishGitError};
 use pm_infra::fs::{board_lock, is_absent, FsError};
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::display;
@@ -54,11 +54,6 @@ const BOARD_POINTER_PATH: &str = ".project_manager/board";
 const SUBMODULE_MODE: &str = "160000";
 /// `merge-base --is-ancestor` 의 "조상이 아니다" 종료 코드.
 const NOT_ANCESTOR: i32 = 1;
-/// git 이 도중에 멈춘 작업의 표지(`git rev-parse --git-path <이름>` 자리). 하나라도 있으면 그 트리에서 커밋·재배치·머지를 하지
-/// 않는다(D17, PM 판단 7). 색인의 풀리지 않은 충돌 항목은 `ls-files --unmerged` 로 따로 본다.
-const IN_PROGRESS_MARKERS: [&str; 6] = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
-/// 풀리지 않은 충돌 항목을 막는 글에 적는 이름.
-const UNMERGED_ENTRIES: &str = "풀리지 않은 충돌 항목";
 /// 묶음 기록의 브랜치 칸.
 const BRANCH_KEY: &str = "branch";
 const BASE_BRANCH_KEY: &str = "base_branch";
@@ -210,6 +205,14 @@ impl From<FinishError> for CloseError {
 
 fn observation(text: String) -> CloseError {
     CloseError::Observation(CloseObservationFailure(text))
+}
+
+/// 종결 관측 실패는 그대로, 그 밖은 엔진 오류다.
+fn finish_git_failure(error: FinishGitError) -> CloseError {
+    match error {
+        FinishGitError::Close(failure) => CloseError::Observation(failure),
+        other => EngineError::from(other).into(),
+    }
 }
 
 /// 단계가 끝난 뒤의 갈래 — 다음 단계로(None), 막힘 글, Ctrl+C 로 멈춤.
@@ -674,44 +677,8 @@ impl<'a> Closer<'a> {
     }
 
     /// 그 트리에 git 이 도중에 멈춘 작업이 있는가 — 있으면 표지 이름을 든 막는 사유(D17). 되돌리지 않는다(푸는 것은 사람이 한다).
-    /// `rev-parse`·`ls-files` 의 0 밖 종료와 표지 자리 읽기의 OS 오류는 "표지 없음" 이 아니라 관측 실패다.
     fn in_progress_reason(&self, tree: &Path) -> CloseResult<Option<String>> {
-        let mut args = vec!["rev-parse"];
-        for marker in IN_PROGRESS_MARKERS {
-            args.extend(["--git-path", marker]);
-        }
-        let (rc, out) = self.git_stdout(tree, &args)?;
-        let places: Vec<&str> = py_splitlines(&out, false);
-        if rc != 0 || places.len() != IN_PROGRESS_MARKERS.len() {
-            return Err(observation(format!(
-                "진행 중 표지 자리를 관측하지 못했다 ({} · git rev-parse rc={rc}): {}",
-                display(tree),
-                py_rstrip(&out)
-            )));
-        }
-        let mut found: Vec<&str> = Vec::new();
-        for (marker, place) in IN_PROGRESS_MARKERS.iter().zip(places) {
-            // git 은 작업 트리 기준 상대 경로나 절대 경로(`/` 구분)를 준다. `join` 은 절대 경로면 그 경로를 쓴다.
-            let path = tree.join(place);
-            match std::fs::symlink_metadata(&path) {
-                Ok(_) => found.push(marker),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(observation(format!("진행 중 표지 {marker} 를 읽지 못했다 ({}): {error}", display(&path))));
-                }
-            }
-        }
-        let (rc, out) = self.git_stdout(tree, &["ls-files", "--unmerged", "-z"])?;
-        if rc != 0 {
-            return Err(observation(format!(
-                "풀리지 않은 충돌 항목을 관측하지 못했다 ({} · git ls-files rc={rc}): {}",
-                display(tree),
-                py_rstrip(&out)
-            )));
-        }
-        if !out.is_empty() {
-            found.push(UNMERGED_ENTRIES);
-        }
+        let found = git_in_progress(self.ctx.git, tree).map_err(finish_git_failure)?;
         if found.is_empty() {
             return Ok(None);
         }
@@ -787,9 +754,7 @@ impl<'a> Closer<'a> {
         let target = format!("refs/heads/{branch}");
         let listed = match worktree_list(self.ctx.git, tree) {
             Ok(listed) => listed,
-            Err(FinishGitError::Close(failure)) => return Err(CloseError::Observation(failure)),
-            Err(FinishGitError::Status(error)) => return Err(EngineError::from(error).into()),
-            Err(FinishGitError::Engine(error)) => return Err(error.into()),
+            Err(error) => return Err(finish_git_failure(error)),
         };
         let holders: Vec<PathBuf> =
             listed.into_iter().filter(|(_, reference)| reference.as_deref() == Some(target.as_str())).map(|(path, _)| path).collect();
@@ -805,12 +770,11 @@ impl<'a> Closer<'a> {
 
     /// 이 코드 트리가 묶음 브랜치를 들고 있는가 — 아니면 사유(`_wrong_branch_reason`).
     fn wrong_branch_reason(&self, tree: &Path, source: &str) -> CloseResult<Option<String>> {
-        let (rc, out) = self.git_stdout(tree, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
-        let current = if rc == 0 { py_strip(&out).to_string() } else { String::new() };
-        if current == source {
+        let current = current_branch(self.ctx.git, tree).map_err(finish_git_failure)?;
+        if current.as_deref() == Some(source) {
             return Ok(None);
         }
-        let shown = if current.is_empty() { "detached HEAD" } else { current.as_str() };
+        let shown = current.as_deref().unwrap_or("detached HEAD");
         Ok(Some(format!(
             "이 코드 트리가 든 브랜치({shown})가 묶음 기록이 선언한 묶음 브랜치 {source} 와 다르다 ({}) — 종결은 묶음 브랜치를 체크아웃한 슬롯에서 돈다(다른 브랜치를 옮기지 않는다).",
             display(tree)

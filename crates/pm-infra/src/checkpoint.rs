@@ -184,8 +184,9 @@ mod tests {
         home
     }
 
-    fn tasks(home: &PoolHome, rows: &str) {
-        std::fs::write(crate::paths::leases_file(&home.home), format!(r#"{{"leases": [], "tasks": {rows}}}"#)).unwrap();
+    fn tasks(home: &PoolHome, rows: &[(&str, &str)]) {
+        let rows = crate::session_store::testclaim::open_tasks(rows);
+        std::fs::write(crate::paths::leases_file(&home.home), format!(r#"{{"leases": [], {rows}}}"#)).unwrap();
     }
 
     fn compaction<'a>(task: Option<&'a str>, session: Option<&'a str>, boundary: Option<&'a str>, phase: Option<CompactionPhase>) -> CheckpointRequest<'a> {
@@ -220,7 +221,7 @@ mod tests {
     #[test]
     fn compaction_checkpoint_uses_session_task_with_three_open_tasks() {
         let home = pm_home(Some(HEADER));
-        tasks(&home, r#"[{"name": "main", "session": "s-main"}, {"name": "hermes", "session": "s-hermes"}, {"name": "guard-check", "session": "ses_guard"}]"#);
+        tasks(&home, &[("main", "s-main"), ("hermes", "s-hermes"), ("guard-check", "ses_guard")]);
         let request = CheckpointRequest { breadcrumb: true, ..compaction(None, Some("s-main"), Some("claude-s-main-1"), None) };
         let report = run(&home, &request).unwrap();
         assert_eq!(report, CheckpointReport { outcome: CheckpointOutcome::Appended("main".into()), warnings: vec![] });
@@ -246,9 +247,9 @@ mod tests {
         ];
         for (session, reason) in cases {
             let home = pm_home(Some(HEADER));
-            tasks(&home, r#"[{"name": "main", "session": "s-main"}, {"name": "x", "session": "s-main"}]"#);
+            tasks(&home, &[("main", "s-main"), ("x", "s-main")]);
             if session == Some("s-zzz") {
-                tasks(&home, r#"[{"name": "main", "session": "s-main"}]"#);
+                tasks(&home, &[("main", "s-main")]);
             }
             std::fs::create_dir_all(home.home.local_dir.join("tasks").join("main")).unwrap();
             let report = run(&home, &compaction(None, session, Some("b-1"), None)).unwrap();

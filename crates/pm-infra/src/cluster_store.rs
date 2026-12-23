@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 /// 처분 종결 상태 폴더.
 const DISCARDED_STATUS: &str = "discarded";
 /// 묶음 기록의 브랜치 칸.
-const BRANCH_KEY: &str = "branch";
+pub const BRANCH_KEY: &str = "branch";
 
 /// `cluster_members(home, cluster)` — 묶음 기록이 선언한 멤버(묶음 기록이 없으면 빈 목록).
 pub fn cluster_members(home: &Home, cluster: &str, out: &Out) -> Result<Vec<String>, EngineError> {
@@ -48,14 +48,26 @@ fn lease_folder(root: &Path, slot: &str) -> PathBuf {
 /// 넘긴다)와 표준 출력 한 줄. 찾는 곳은 대여 기록 행 가운데 git 작업 폴더인 것이 속한 저장소의 작업 트리 전부다. 브랜치 없음·트리
 /// 없음·둘 이상은 안쪽 `Err(사유 글)`, 대여 기록 판독 불가와 목록 조회 실패는 `CloseObservationFailure` 다.
 pub fn resolve_code_tree(home: &Home, runner: &dyn GitRunner, cluster: &str, out: &Out) -> Result<Result<PathBuf, String>, FinishGitError> {
-    let record = load_cluster(home, cluster, out)?;
-    let branch = match record.as_ref().and_then(|fm| fm.get(BRANCH_KEY)) {
-        Some(Value::Str(text)) if !py_strip(text).is_empty() => py_strip(text).to_string(),
-        _ => {
-            return Ok(Err(format!(
-                "{cluster}는 제품 브랜치에 연결되지 않은 묶음 기록이다. 기존 `pm board cluster new <ticket-group> --tickets <티켓들> --task <task>`(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가)으로 명시적으로 다시 연결하라"
-            )))
-        }
+    Ok(find_code_tree(home, runner, cluster, out)?.map(|(tree, branch)| {
+        out.line(&format!("  작업 트리 → {} (묶음 기록 {BRANCH_KEY} {branch})", display(&tree)));
+        tree
+    }))
+}
+
+/// 묶음 기록의 비지 않은 글 칸(`branch`, `base_branch`). 기록이나 칸이 없으면 None 이다.
+pub fn cluster_field(home: &Home, cluster: &str, key: &str, out: &Out) -> Result<Option<String>, EngineError> {
+    Ok(match load_cluster(home, cluster, out)?.as_ref().and_then(|fm| fm.get(key)) {
+        Some(Value::Str(text)) if !py_strip(text).is_empty() => Some(py_strip(text).to_string()),
+        _ => None,
+    })
+}
+
+/// `resolve_code_tree` 의 판정 — (트리, 묶음 브랜치). 화면에 내지 않는다.
+pub fn find_code_tree(home: &Home, runner: &dyn GitRunner, cluster: &str, out: &Out) -> Result<Result<(PathBuf, String), String>, FinishGitError> {
+    let Some(branch) = cluster_field(home, cluster, BRANCH_KEY, out)? else {
+        return Ok(Err(format!(
+            "{cluster}는 제품 브랜치에 연결되지 않은 묶음 기록이다. 기존 `pm board cluster new <ticket-group> --tickets <티켓들> --task <task>`(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가)으로 명시적으로 다시 연결하라"
+        )));
     };
     let leases = leases_file(home);
     let (_status, rows) = read_lease_rows_status(&leases).map_err(|_| {
@@ -99,10 +111,7 @@ pub fn resolve_code_tree(home: &Home, runner: &dyn GitRunner, cluster: &str, out
     }
     match holders.as_slice() {
         [] => Ok(Err(close_code_tree_missing(BRANCH_KEY, &branch, folders.len()))),
-        [holder] => {
-            out.line(&format!("  작업 트리 → {} (묶음 기록 {BRANCH_KEY} {branch})", display(holder)));
-            Ok(Ok(holder.clone()))
-        }
+        [holder] => Ok(Ok((holder.clone(), branch))),
         several => {
             let trees: Vec<String> = several.iter().map(|tree| display(tree)).collect();
             Ok(Err(close_tree_ambiguous(&branch, several.len(), &trees.join(", "))))

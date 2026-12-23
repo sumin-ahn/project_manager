@@ -9,6 +9,8 @@ mod copy_flow;
 mod fake_exec;
 #[path = "support/ready_gate.rs"]
 mod ready_gate;
+#[path = "support/session_rig.rs"]
+mod session_rig;
 
 // 시험 파일.
 mod adapter_config_process;
@@ -49,6 +51,10 @@ mod relabel;
 mod render_process;
 mod reviewer_parity;
 mod reviewer_run;
+mod session_guard;
+mod session_records;
+mod session_wait;
+mod session_watch;
 mod shipped_harness_caps;
 mod shipped_hooks;
 mod shipped_ignore_rules;

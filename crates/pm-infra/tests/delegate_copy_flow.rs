@@ -841,7 +841,7 @@ fn prepare_review_over_a_seed_developer_round_is_loud() {
 fn prepare_developer_needs_design_evidence() {
     let flow = Flow::pool("design");
     let spec = flow.board.join("tickets/open/T-0001-t.md");
-    std::fs::write(&spec, spec_text("T-0001", "open").replace("design: done\n", "")).unwrap();
+    std::fs::write(&spec, spec_text("T-0001", "open").replace("design: done", "design: required")).unwrap();
     let architect = flow.prepare("T-0001", "architect").value.unwrap();
     let before = flow.state();
     let refused = refusal(flow.prepare("T-0001", "developer").value);
@@ -1162,7 +1162,7 @@ fn prepare_developer_design_evidence_table() {
     let flow = Flow::pool("design-cluster");
     for ticket in ["T-0001", "T-0002"] {
         let spec = flow.board.join("tickets/open").join(format!("{ticket}-t.md"));
-        std::fs::write(&spec, spec_text(ticket, "open").replace("design: done", "design: n/a")).unwrap();
+        std::fs::write(&spec, spec_text(ticket, "open").replace("design: done", "design: required")).unwrap();
         assert!(refusal(flow.prepare(ticket, "developer").value).contains("다음 라운드는 architect 인데 developer 을 요청했습니다"));
     }
     let members = ["T-0001".to_string(), "T-0002".to_string()];

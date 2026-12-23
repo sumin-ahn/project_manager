@@ -183,19 +183,21 @@ impl DelegateHome {
         self.pm(&args.iter().map(String::as_str).collect::<Vec<_>>())
     }
 
-    /// 가짜 하네스가 남긴 pid 가운데 아직 살아 있는 것 — 제품의 생존 판정(`pid_is_alive`: Unix `kill(pid, 0)`, Windows
-    /// `OpenProcess`)으로 본다. Linux 의 좀비(`/proc/<pid>/stat` 상태 `Z`)는 끝난 것으로 친다(`/proc` 이 없는 OS 는 좀비 판정이 없다).
-    pub fn live_pids(&self) -> Vec<String> {
-        let mut pids: Vec<String> = std::fs::read_to_string(self.state.join("pids")).unwrap_or_default().lines().map(str::to_string).collect();
-        pids.extend(std::fs::read_to_string(self.state.join("grandchild.pid")).ok());
-        pids.into_iter()
-            .filter(|pid| {
-                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-                let zombie = stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z'));
-                let number: i128 = pid.trim().parse().unwrap_or_else(|_| panic!("가짜 하네스 pid 가 정수가 아니다: {pid:?}"));
-                !zombie && pm_infra::raw_output::pid_is_alive(Some(&pm_pycompat::pyjson::JValue::Int(number))).unwrap()
-            })
-            .collect()
+    /// 아직 도는 가짜 하네스와 그 손자. 도는 동안 쥐는 잠금(`alive-<pid>`)으로 본다. 끊긴 프로세스가 끝나는 짧은 틈은 기다린다.
+    pub fn live_harnesses(&self) -> Vec<String> {
+        let started = std::time::Instant::now();
+        loop {
+            let live: Vec<String> = std::fs::read_dir(&self.state)
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("alive-") && pm_infra::fs::lock_is_held(&entry.path()).unwrap())
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            if live.is_empty() || started.elapsed() > std::time::Duration::from_secs(5) {
+                return live;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// raw 기록 행(최신순).

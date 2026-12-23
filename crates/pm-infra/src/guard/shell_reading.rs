@@ -394,10 +394,11 @@ impl Guard<'_> {
         for details in engine_invocations(&command, self.site.os) {
             let unresolved_program = !unexpanded_parameters(&details.program).is_empty();
             let certain = !details.quoted && (certainty.globally || unresolved_program) && cwd_certain && repos.len() == 1;
+            let runs = certain && command.len() - 1 - details.args.len() == command_word_index(&command, self.site.os);
             let mut argv = vec![details.program.clone()];
             argv.extend(details.args.iter().cloned());
             for repo in repos.paths() {
-                engine_calls.push(ShellGitInvocation { cwd: repo.clone(), argv: argv.clone(), certain, target_repo_certain: certain });
+                engine_calls.push(ShellGitInvocation { cwd: repo.clone(), argv: argv.clone(), certain, target_repo_certain: runs });
             }
         }
 
@@ -561,7 +562,7 @@ mod tests {
         let passwd = SystemPasswd;
         let mut missed = Vec::new();
         for os in [Os::Other, Os::Windows] {
-            let site = super::super::GuardSite { session: "S", cwd: dir.path(), main_thread: true, os, passwd: &passwd };
+            let site = super::super::GuardSite { session: "S", cwd: dir.path(), main_thread: true, harness: "claude", permission: None, os, passwd: &passwd };
             let guard = Guard::new(&ctx, &site).unwrap();
             for command in &commands {
                 for syntax in [Syntax::Bash, Syntax::PowerShell, Syntax::Cmd] {

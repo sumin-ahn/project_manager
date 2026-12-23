@@ -267,15 +267,23 @@ pub fn ps_literal(text: &str) -> String {
     out
 }
 
-/// WMI 로 관리자를 작업 개체 밖에서 멈춘 채 만들고 `ReturnValue`·`ProcessId` 를 내는 PowerShell 5.1 스크립트. 명령 줄은
-/// `"<데스크톱 앱 절대 경로>" --log desktop.log` 이고 작업 폴더는 데스크톱 자료 폴더다.
-pub fn windows_start_script(program: &str, folder: &str) -> String {
-    let command_line = format!("\"{program}\" --log {MANAGER_LOG_NAME}");
+/// 관리자의 명령 줄 — `"<데스크톱 앱 절대 경로>" --log desktop.log`.
+pub fn manager_command_line(program: &str) -> String {
+    format!("\"{program}\" --log {MANAGER_LOG_NAME}")
+}
+
+/// WMI 로 프로세스를 작업 개체 밖에서 멈춘 채 만들고 `ReturnValue`·`ProcessId` 를 내는 PowerShell 5.1 스크립트. `env` 를 주면 그 프로세스의
+/// 환경 전부다. 주지 않으면 WMI 가 정한 사용자의 환경이다.
+pub fn windows_start_script(command_line: &str, folder: &str, env: Option<&[(String, String)]>) -> String {
+    let env = env.map_or(String::new(), |env| {
+        let pairs: Vec<String> = env.iter().map(|(name, value)| ps_literal(&format!("{name}={value}"))).collect();
+        format!("; EnvironmentVariables = [string[]]@({})", pairs.join(", "))
+    });
     format!(
         "$ErrorActionPreference = 'Stop'; $s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property \
-         @{{CreateFlags = [uint32]{WINDOWS_CREATE_FLAGS}}}; $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments \
+         @{{CreateFlags = [uint32]{WINDOWS_CREATE_FLAGS}{env}}}; $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments \
          @{{CommandLine = {}; CurrentDirectory = {}; ProcessStartupInformation = $s}}; $r.ReturnValue; $r.ProcessId",
-        ps_literal(&command_line),
+        ps_literal(command_line),
         ps_literal(folder)
     )
 }
@@ -499,14 +507,18 @@ mod tests {
     fn windows_start_script_carries_the_program_and_folder_as_literals() {
         for folder in [r"C:\a b&c %USERNAME% 한글", r"C:\it's", "C:\\q\u{2019}s [x] (1)", r"C:\100% & ^!", r"C:\plain"] {
             let program = format!(r"{folder}\pm-desktop.exe");
-            let script = windows_start_script(&program, folder);
-            let command_line = format!("\"{program}\" --log desktop.log");
+            let command_line = manager_command_line(&program);
+            assert_eq!(command_line, format!("\"{program}\" --log desktop.log"));
+            let script = windows_start_script(&command_line, folder, None);
             assert!(script.contains(&format!("CommandLine = {};", ps_literal(&command_line))), "{script}");
             assert!(script.contains(&format!("CurrentDirectory = {};", ps_literal(folder))), "{script}");
             assert!(script.starts_with("$ErrorActionPreference = 'Stop'; "), "{script}");
             assert!(script.contains("@{CreateFlags = [uint32]16777228}"), "{script}");
             assert!(script.ends_with("ProcessStartupInformation = $s}; $r.ReturnValue; $r.ProcessId"), "{script}");
             assert!(!script.contains("cmd") && !script.contains("python"), "{script}");
+            let env = [("PATH".to_string(), r"C:\it's".to_string()), ("A".to_string(), String::new())];
+            let with_env = windows_start_script(&command_line, folder, Some(&env));
+            assert!(with_env.contains(r"@{CreateFlags = [uint32]16777228; EnvironmentVariables = [string[]]@('PATH=C:\it''s', 'A=')}"), "{with_env}");
         }
     }
 

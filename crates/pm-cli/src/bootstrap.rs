@@ -7,16 +7,19 @@
 use crate::board::cmd_list;
 use crate::board_lint::cmd_lint;
 use crate::cli::{flag, value, LintArgs, ListArgs, PmCommand};
+use crate::session_cmd::{show_next_for_pm, show_unread, watch_over};
 use clap::error::ErrorKind;
 use clap::{ArgMatches, Command};
 use pm_core::areas_rules::registered_repos;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::identity_args::validate_task_name;
 use pm_core::platform::Os;
+use pm_core::session_rules::PM_NAME;
 use pm_infra::bootstrap::{run_bootstrap, BoardOutput, BoardRead, BootstrapRequest};
 use pm_infra::ctx::Ctx;
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::process::InterruptGuard;
+use pm_infra::session_board::records_of;
 use pm_infra::stores::areas_rows;
 use std::cell::RefCell;
 use std::io::Write;
@@ -105,6 +108,16 @@ fn board_read(ctx: &Ctx, read: BoardRead) -> Result<BoardOutput, PmError> {
     Ok(BoardOutput { exit, text: stdout.text() + &stderr.text() })
 }
 
+/// PM 에게 온 안 읽은 메시지. 없으면 아무것도 내지 않는다.
+fn show_unread_to_pm(ctx: &Ctx, task: &str) -> Result<(), PmError> {
+    let records = records_of(ctx)?;
+    if let Some(row) = records.named(task, PM_NAME).filter(|row| row.mail_to > row.read_to) {
+        show_unread(ctx, row, "")?;
+        ctx.out.line("");
+    }
+    Ok(())
+}
+
 /// `pm bootstrap` 처리기.
 pub fn run(ctx: &Ctx, args: &BootstrapArgs) -> Result<Exit, PmError> {
     let registered: Vec<String> = registered_repos(&areas_rows(&ctx.home)?).into_iter().collect();
@@ -113,7 +126,14 @@ pub fn run(ctx: &Ctx, args: &BootstrapArgs) -> Result<Exit, PmError> {
     }
     let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     let request = BootstrapRequest { task: args.task.clone(), json: args.json, force: args.force };
-    run_bootstrap(ctx, &request, &board_read, &|| guard.interrupted())
+    let exit = run_bootstrap(ctx, &request, &board_read, &show_unread_to_pm, &|| guard.interrupted())?;
+    if exit != Exit::Interrupted {
+        watch_over(ctx, &args.task)?;
+        if !args.json {
+            show_next_for_pm(ctx, &args.task)?;
+        }
+    }
+    Ok(exit)
 }
 
 #[cfg(test)]

@@ -236,6 +236,7 @@ mod tests {
             role: "work".into(),
             bound: false,
             verify: verify.map(str::to_string),
+            editing: Vec::new(),
             extra: Vec::new(),
         }
     }

@@ -1092,6 +1092,7 @@ mod tests {
             role: LEASE_ROLE_READONLY.into(),
             bound: false,
             verify: None,
+            editing: Vec::new(),
             extra: Vec::new(),
         };
         let mut shared = SharedLookups::default();

@@ -107,6 +107,51 @@ pub fn status_entries(runner: &dyn GitRunner, cwd: &Path) -> Result<Vec<(String,
     Ok(pm_core::board_git_rules::parse_porcelain_z(&out))
 }
 
+/// 도중에 멈춘 git 작업의 표지(git 폴더 안의 이름).
+const IN_PROGRESS_MARKERS: [&str; 6] = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
+/// 풀리지 않은 충돌 항목을 부르는 이름.
+const UNMERGED_ENTRIES: &str = "풀리지 않은 충돌 항목";
+
+/// 그 트리에 git 이 도중에 멈춘 작업의 표지 이름들(없으면 빈 목록). `rev-parse`·`ls-files` 의 0 밖 종료와 표지 자리 읽기의 OS 오류는
+/// "표지 없음" 이 아니라 관측 실패다.
+pub fn git_in_progress(runner: &dyn GitRunner, tree: &Path) -> Result<Vec<&'static str>, FinishGitError> {
+    let observed = |text: String| FinishGitError::Close(CloseObservationFailure(text));
+    let mut args = vec!["rev-parse"];
+    for marker in IN_PROGRESS_MARKERS {
+        args.extend(["--git-path", marker]);
+    }
+    let (rc, out) = run_git_stdout_at(runner, tree, &args).map_err(EngineError::from)?;
+    let places: Vec<&str> = py_splitlines(&out, false);
+    if rc != 0 || places.len() != IN_PROGRESS_MARKERS.len() {
+        return Err(observed(format!("진행 중 표지 자리를 관측하지 못했다 ({} · git rev-parse rc={rc}): {}", display(tree), py_rstrip(&out))));
+    }
+    let mut found = Vec::new();
+    for (marker, place) in IN_PROGRESS_MARKERS.iter().zip(places) {
+        // git 은 작업 트리 기준 상대 경로나 절대 경로(`/` 구분)를 준다. `join` 은 절대 경로면 그 경로를 쓴다.
+        let path = tree.join(place);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => found.push(*marker),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(observed(format!("진행 중 표지 {marker} 를 읽지 못했다 ({}): {error}", display(&path)))),
+        }
+    }
+    let (rc, out) = run_git_stdout_at(runner, tree, &["ls-files", "--unmerged", "-z"]).map_err(EngineError::from)?;
+    if rc != 0 {
+        return Err(observed(format!("풀리지 않은 충돌 항목을 관측하지 못했다 ({} · git ls-files rc={rc}): {}", display(tree), py_rstrip(&out))));
+    }
+    if !out.is_empty() {
+        found.push(UNMERGED_ENTRIES);
+    }
+    Ok(found)
+}
+
+/// 그 트리가 든 브랜치. HEAD 가 브랜치에서 떨어졌으면 None 이다.
+pub fn current_branch(runner: &dyn GitRunner, tree: &Path) -> Result<Option<String>, FinishGitError> {
+    let (rc, out) = run_git_stdout_at(runner, tree, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map_err(EngineError::from)?;
+    let name = py_strip(&out);
+    Ok((rc == 0 && !name.is_empty()).then(|| name.to_string()))
+}
+
 /// `split_dirty(entries, pathspec)` — (선언 범위 밖 staged 줄, stage 안 된 남은 변경 줄). `.project_manager/.local` 아래는 뺀다.
 pub fn split_dirty(entries: &[(String, String)], pathspec: &[String]) -> Result<(Vec<String>, Vec<String>), EngineError> {
     let mut staged_out = Vec::new();

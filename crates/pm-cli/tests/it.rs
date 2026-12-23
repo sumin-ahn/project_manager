@@ -11,6 +11,7 @@ mod handoff_measured;
 mod hook_support;
 mod import_support;
 mod logadr_support;
+mod session_support;
 mod slot_home;
 
 // 시험 파일.
@@ -90,6 +91,12 @@ mod principles_cli;
 mod project_sync;
 mod relabel_mid_failure;
 mod release_text;
+mod session_cycle;
+mod session_empty_home;
+mod session_files;
+mod session_review;
+mod session_state;
+mod session_wake;
 mod shipped_docs;
 mod shipped_hook_commands;
 mod test_file_registration;

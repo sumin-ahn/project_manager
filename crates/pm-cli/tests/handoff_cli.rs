@@ -101,6 +101,7 @@ impl H {
         h.write(STATE, INITIAL_STATE);
         h.write(".project_manager/wiki/pm_playbook.md", PLAYBOOK);
         h.write(".gitignore", HOME_GITIGNORE);
+        crate::common::ship_settings(h.root());
         // `repo add` 가 bare 에 보호 훅 폴더를 이으므로(R7-06) 슬롯의 검증 기록 자리는 그 꼴의 뿌리(이 홈)다. 뿌리에 홈 표지가 있어야
         // 기록 자리가 무효가 아니다(설치된 홈에는 늘 있다).
         h.write(".project_manager/install.json", "{}");
@@ -1241,8 +1242,7 @@ fn readonly_pm_state_is_replaced_keeping_mode() {
 
 /// 실제 실행 파일로 `bootstrap --task t1`(세션 기록을 먼저 남긴다 — 진입 훅이 하는 일).
 fn bootstrap_task(h: &H, session: &str) -> Run {
-    let home = pm_infra::paths::home_at(h.root(), None, None).unwrap();
-    pm_infra::task_store::record_task_session_claim(&home, TASK, session).unwrap();
+    crate::common::record_pm_claim(h.root(), TASK, session);
     h.s.pm(&["bootstrap", "--task", TASK])
 }
 

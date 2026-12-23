@@ -1,5 +1,5 @@
 //! `pm delegate` 평면 실행의 명령 시험(설계 표 5-2 의 끝 갈래, Ctrl+C 밖은 여기, Ctrl+C 는 `delegate_interrupt.rs`). 실행 파일 `pm` 을
-//! 임시 홈에서 가짜 하네스로 돌린다. 끝날 때마다 가짜 하네스가 남긴 pid 가 모두 끝났는지 본다.
+//! 임시 홈에서 가짜 하네스로 돌린다. 끝날 때마다 가짜 하네스가 모두 끝났는지 본다.
 
 use crate::delegate_support;
 
@@ -14,7 +14,7 @@ fn attempts(home: &DelegateHome) -> Vec<String> {
 }
 
 fn no_leftovers(home: &DelegateHome) {
-    assert!(home.live_pids().is_empty(), "남은 가짜 하네스 프로세스: {:?}", home.live_pids());
+    assert_eq!(home.live_harnesses(), Vec::<String>::new(), "남은 가짜 하네스");
 }
 
 fn assert_loud(run: &Run, head: &str) {

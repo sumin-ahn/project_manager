@@ -14,11 +14,25 @@
 //!   `fill_review\t<글>`(사본이 있으면 첫 줄을 두고 그 아래를 글로 바꾸고, 하네스 최종 회신 글을 그 글로 바꾼다), `lock_prompt_dir\t-`(opencode
 //!   전달 파일 폴더를 읽기·탐색 전용으로, Unix).
 //! - 기록: `calls.jsonl`(하네스 이름, 인자, 현재 폴더, 받은 환경 키 이름(값은 적지 않음), 표준 입력과 opencode `--file` 의 길이·요약 값,
-//!   모드), `prompt-<n>.txt`, `pids`(자기 pid), `grandchild.pid`, `count`.
+//!   모드), `prompt-<n>.txt`, `alive-<pid>`(도는 동안 쥐는 잠금, 손자도), `count`.
 //!
 //! 모드 12: `ok`, `mismatch`(다른 세션 id), `fail`(rc 2), `quota`(rc 1, `rate_limit_exceeded`), `auth`(rc 1, 401), `missing`(하네스별
 //! "세션 없음" 글, rc 1), `empty`(rc 0 무출력), `idle`(한 줄 뒤 잠), `silent`(무출력 잠), `hang`(무출력으로 오래 잠), `child`(손자를
 //! 남기고 정상), `garbage`(rc 0, JSON 아닌 출력).
+//!
+//! `claude` 의 창 없는 세션 명령 넷(실제 2.1.357 로 확인한 동작)은 위 모드와 상관없이 답한다. 세션 하나가 `sessions/<번호>` 파일(한 줄에
+//! `<칸>\t<값>`: `name`, `status`, `waiting`, `cwd`, `stopped_at`)이고, 받은 띄우기는 `launches` 에 `<종류>\t<번호>\t<앞 번호>\t<인자 JSON>` 으로
+//! 남는다(종류 `new`, `resume`, `copy`).
+//! - `--bg [옵션] <글>`: 새 번호로 목록에 넣고 `busy` 다.
+//! - `--resume <번호> --bg <글>`: 옵션이 하나도 없고, 멈춘 지 1초가 넘었거나 목록에 없는 세션이면 같은 번호로 잇는다. 아니면 새 번호의
+//!   복사본이다.
+//! - `agents --json --all`: 멈춘 세션은 `state: stopped` 로 남고 `status` 가 없다. 외부 통신을 끄는 변수 없이 부르면 `loud` 에 적는다.
+//! - `stop <번호나 앞 8자>`.
+//! - `fail-<bg|agents|stop>` 파일이 있으면 그 명령은 파일의 글을 내고 종료 1 이다. `fail-next-<…>` 는 한 번만이다.
+//! - `hold-<bg|agents|stop>` 파일이 있으면 없어질 때까지(30초까지) 답하지 않는다. 받은 때 `began`, 답한 뒤 `answered` 에 종류를 한 줄 적는다.
+//! - `--bg` 는 받은 환경 가운데 `CLAUDE_CODE_` 로 시작하는 이름을 `launch-env` 에 적는다.
+//! `-p` 는 답을 낸 뒤 작업 폴더의 `.claude/settings.json` 에 기다리는 `Stop` 항목이 있으면 그 훅을 돌리고 끝나기를 기다린다. 출력도 그때까지
+//! 나오지 않는다.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -267,10 +281,167 @@ fn fail(text: &str, code: u8) -> ExitCode {
     ExitCode::from(code)
 }
 
+/// 멈춘 뒤 이어 하기가 같은 번호로 되기까지의 시간.
+const RESUME_AFTER_STOP_MS: u128 = 1_000;
+
+fn now_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("시각").as_millis()
+}
+
+/// 세션 파일의 칸들.
+fn session_fields(path: &Path) -> Vec<(String, String)> {
+    read_or(path, "").lines().filter_map(|line| line.split_once('\t')).map(|(key, value)| (key.to_string(), value.to_string())).collect()
+}
+
+fn field<'f>(fields: &'f [(String, String)], key: &str) -> Option<&'f str> {
+    fields.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str())
+}
+
+fn write_session(path: &Path, fields: &[(&str, &str)]) {
+    fs::write(path, fields.iter().map(|(key, value)| format!("{key}\t{value}\n")).collect::<String>()).expect("세션 쓰기");
+}
+
+fn session_names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder).expect("세션 폴더").map(|entry| entry.expect("세션").file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+fn list_sessions(folder: &Path) -> String {
+    let rows: Vec<String> = session_names(folder)
+        .iter()
+        .map(|id| {
+            let fields = session_fields(&folder.join(id));
+            let mut row = format!(
+                "{{\"id\": {}, \"kind\": \"background\", \"sessionId\": {}, \"name\": {}, \"cwd\": {}",
+                json_text(&id[..8]),
+                json_text(id),
+                json_text(field(&fields, "name").unwrap_or_default()),
+                json_text(field(&fields, "cwd").unwrap_or_default())
+            );
+            match field(&fields, "status") {
+                Some(status) => row.push_str(&format!(", \"status\": {}, \"state\": \"working\", \"pid\": 1", json_text(status))),
+                None => row.push_str(", \"state\": \"stopped\""),
+            }
+            if let Some(waiting) = field(&fields, "waiting") {
+                row.push_str(&format!(", \"waitingFor\": {}", json_text(waiting)));
+            }
+            row.push('}');
+            row
+        })
+        .collect();
+    format!("[{}]", rows.join(", "))
+}
+
+/// 창 없는 세션 명령이면 그 답. 아니면 None 이다.
+fn claude_session_command(state: &Path, args: &[String]) -> Option<ExitCode> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let kind = match words.as_slice() {
+        ["agents", "--json", "--all"] => "agents",
+        ["stop", _] => "stop",
+        words if words.contains(&"--bg") => "bg",
+        _ => return None,
+    };
+    append(&state.join("began"), &format!("{kind}\n"));
+    let hold = state.join(format!("hold-{kind}"));
+    for _ in 0..1500 {
+        if !hold.exists() {
+            break;
+        }
+        sleep(Duration::from_millis(20));
+    }
+    let code = answer_session_command(state, args, kind);
+    append(&state.join("answered"), &format!("{kind}\n"));
+    Some(code)
+}
+
+fn answer_session_command(state: &Path, args: &[String], kind: &str) -> ExitCode {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let once = state.join(format!("fail-next-{kind}"));
+    if let Ok(text) = fs::read_to_string(&once) {
+        fs::remove_file(once).expect("한 번 실패 지우기");
+        return fail(&text, 1);
+    }
+    if let Ok(text) = fs::read_to_string(state.join(format!("fail-{kind}"))) {
+        return fail(&text, 1);
+    }
+    let folder = state.join("sessions");
+    fs::create_dir_all(&folder).expect("세션 폴더");
+    if kind == "agents" {
+        if std::env::var_os("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC").is_none() {
+            append(&state.join("loud"), "agents\n");
+        }
+        println!("{}", list_sessions(&folder));
+        return ExitCode::SUCCESS;
+    }
+    let cwd = std::env::current_dir().expect("현재 폴더").display().to_string();
+    if kind == "stop" {
+        let Some(id) = session_names(&folder).into_iter().find(|id| id.starts_with(words[1])) else {
+            return fail(&format!("No job matching {}\n", words[1]), 1);
+        };
+        let path = folder.join(&id);
+        let fields = session_fields(&path);
+        write_session(&path, &[("name", field(&fields, "name").unwrap_or_default()), ("cwd", &cwd), ("stopped_at", &now_ms().to_string())]);
+        println!("stopped {}", &id[..8]);
+        return ExitCode::SUCCESS;
+    }
+    let started = read_or(&state.join("launches"), "").lines().count() + 1;
+    let fresh = format!("5e55{started:04x}-0000-4000-8000-{started:012x}");
+    let (how, id, from) = match words.as_slice() {
+        ["--resume", from, "--bg", _] => {
+            let fields = session_fields(&folder.join(from));
+            let running = field(&fields, "status").is_some();
+            let just_stopped = field(&fields, "stopped_at").and_then(|at| at.parse::<u128>().ok()).is_some_and(|at| now_ms() - at < RESUME_AFTER_STOP_MS);
+            if running || just_stopped { ("copy", fresh, *from) } else { ("resume", from.to_string(), *from) }
+        }
+        words => match words.iter().position(|word| *word == "--resume") {
+            Some(at) => ("copy", fresh, words[at + 1]),
+            None => ("new", fresh, ""),
+        },
+    };
+    let name = words.iter().position(|word| *word == "--name").map(|at| words[at + 1].to_string());
+    let name = name.unwrap_or_else(|| field(&session_fields(&folder.join(from)), "name").unwrap_or_default().to_string());
+    write_session(&folder.join(&id), &[("name", &name), ("status", "busy"), ("cwd", &cwd)]);
+    append(&state.join("launches"), &format!("{how}\t{id}\t{from}\t{}\n", json_list(args)));
+    let names: String = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).filter(|name| name.starts_with("CLAUDE_CODE_")).map(|name| format!("{name}\n")).collect();
+    append(&state.join("launch-env"), &names);
+    println!("backgrounded · {}\n  claude attach {}   open it\n  claude stop {}     stop it", &id[..8], &id[..8], &id[..8]);
+    ExitCode::SUCCESS
+}
+
+/// 작업 폴더의 설정에 기다리는 `Stop` 훅이 있으면 돌리고 끝나기를 기다린다.
+fn run_waiting_stop_hook(session: &str) {
+    let cwd = std::env::current_dir().expect("현재 폴더");
+    if !read_or(&cwd.join(".claude").join("settings.json"), "").contains("hook claude stop") {
+        return;
+    }
+    let mut hook = Command::new("pm")
+        .arg("--home")
+        .arg(&cwd)
+        .args(["hook", "claude", "stop"])
+        .env("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Stop 훅 띄우기");
+    let payload = format!("{{\"hook_event_name\": \"Stop\", \"session_id\": {}, \"cwd\": {}}}", json_text(session), json_text(&cwd.display().to_string()));
+    hook.stdin.take().expect("표준 입력").write_all(payload.as_bytes()).expect("훅 입력");
+    hook.wait_with_output().expect("Stop 훅");
+}
+
+/// 도는 동안 잠금을 쥔다. 끝난 프로세스의 번호는 다른 프로세스가 곧 다시 쓸 수 있어(Windows) 번호로는 남았는지 알 수 없다.
+fn hold_alive(state: &Path) -> fs::File {
+    let file = fs::File::create(state.join(format!("alive-{}", std::process::id()))).expect("도는 표시");
+    file.lock().expect("도는 표시의 잠금");
+    file
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().map(String::as_str) == Some(SLEEP_CHILD) {
-        sleep(Duration::from_secs(argv.get(1).and_then(|value| value.parse().ok()).unwrap_or(IDLE_SLEEP_SEC)));
+        let _alive = hold_alive(Path::new(&argv[1]));
+        sleep(Duration::from_secs(IDLE_SLEEP_SEC));
         return ExitCode::SUCCESS;
     }
     let [harness, state, args @ ..] = argv.as_slice() else {
@@ -278,7 +449,12 @@ fn main() -> ExitCode {
         return ExitCode::from(USAGE_EXIT);
     };
     let state = Path::new(state);
-    append(&state.join("pids"), &format!("{}\n", std::process::id()));
+    let _alive = hold_alive(state);
+    if harness == "claude" {
+        if let Some(exit) = claude_session_command(state, args) {
+            return exit;
+        }
+    }
     let count: usize = read_or(&state.join("count"), "0").trim().parse().unwrap_or(0);
     fs::write(state.join("count"), (count + 1).to_string()).expect("count");
     let modes: Vec<String> = read_or(&state.join("modes"), "").lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect();
@@ -324,6 +500,9 @@ fn main() -> ExitCode {
     fs::write(state.join(format!("prompt-{count}.txt")), &prompt).expect("프롬프트 기록");
     let reply = run_actions(state, &prompt).unwrap_or_else(|| DEFAULT_REPLY.to_string());
     let session_id = session.unwrap_or_else(|| default_session(harness).to_string());
+    if harness == "claude" {
+        run_waiting_stop_hook(&session_id);
+    }
     match mode.as_str() {
         "ok" => success(harness, &session_id, &reply),
         "mismatch" => success(harness, &other_session(harness), &reply),
@@ -349,8 +528,7 @@ fn main() -> ExitCode {
         "hang" => sleep(Duration::from_secs(HANG_SLEEP_SEC)),
         "child" => {
             let me = std::env::current_exe().expect("자기 경로");
-            let child = Command::new(me).args([SLEEP_CHILD, &IDLE_SLEEP_SEC.to_string()]).spawn().expect("손자 띄우기");
-            fs::write(state.join("grandchild.pid"), child.id().to_string()).expect("손자 pid");
+            Command::new(me).arg(SLEEP_CHILD).arg(state).spawn().expect("손자 띄우기");
             success(harness, &session_id, &reply);
         }
         other => return fail(&format!("모르는 모드 {other}\n"), UNKNOWN_MODE_EXIT),

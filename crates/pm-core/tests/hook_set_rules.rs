@@ -71,12 +71,12 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
     }
     assert_eq!(hook_set_for_config(".codex/hooks.json").map(|spec| spec.harness), Some("codex"));
 
-    // ── 출하본에서 뽑은 기대 진입점: Claude 5, Codex 6 ──
+    // ── 출하본에서 뽑은 기대 진입점: Claude 6, Codex 6 ──
     let claude = hook_set("claude").unwrap();
     let codex = hook_set("codex").unwrap();
     let claude_units = template(claude.template_key);
     let codex_units = template(codex.template_key);
-    let guarded = "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent|Task";
+    let guarded = "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent|Task|SendMessage";
     assert_eq!(
         expected_entrypoints(&claude_units, "claude"),
         [
@@ -85,6 +85,7 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
             entry("PreToolUse", Some("Agent"), "delegate-channel"),
             entry("UserPromptSubmit", None, "ctx"),
             entry("UserPromptSubmit", None, "git-check"),
+            entry("Stop", None, "stop"),
         ]
     );
     let codex_expected = expected_entrypoints(&codex_units, "codex");

@@ -1,29 +1,35 @@
-//! 실제 하네스 세션 묶음(릴리즈 라이브 시험, T-1180). 장면 19개는 무시 표시(`#[ignore]`)라 평소 `cargo test` 에서는 빌드만 되고, 판정과
+//! 실제 하네스 세션 묶음(릴리즈 라이브 시험, T-1180). 장면 20개는 무시 표시(`#[ignore]`)라 평소 `cargo test` 에서는 빌드만 되고, 판정과
 //! 준비 함수의 시험만 돈다. 릴리즈 때 PM 홈 `qa.live.cmd` 가 부르는 명령:
 //!
 //!     cargo test --locked --release -p pm-cli --test live -- --ignored --test-threads=1
 //!
-//! 세션은 사용자 계정 사용량을 쓴다(세션 18, codex 규칙 확인 1). 한 번에 한 세션만 띄운다. 하네스나 로그인이 없으면 건너뛰지 않고
+//! 세션은 사용자 계정 사용량을 쓴다(세션 18, codex 규칙 확인 1). `session_claude` 는 가짜 모델 서버에 붙어 쓰지 않는다. 한 번에 한 세션만 띄운다. 하네스나 로그인이 없으면 건너뛰지 않고
 //! 실패한다. 실패한 장면은 작업 폴더를 남기고 그 경로를 실패 글에 적는다(통과하면 지운다). 로그인은 복사하지 않고 원본 링크를 쓴다.
 //! 묶음은 Linux 에서 돌린다. Windows 에서는 빈 대상이다.
 #![cfg(unix)]
 
 mod common;
+mod delegate_support;
 mod engine_support;
 mod import_support;
 mod live_support;
+mod session_support;
+mod slot_home;
 
 use common::fake_exec::write_executable;
 use common::{git, hermetic, isolated_install, Tmp};
 use live_support::launch::*;
+use live_support::model_server::{command_in, ModelServer};
 use live_support::scenes::*;
 use pm_infra::env::Env;
 use pm_infra::process::Captured;
 use pm_pycompat::pyjson::{loads, JValue};
+use session_support::{SessionLab, PM_SESSION};
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 const CODE: &str = "live-code-7d1e";
 const MARK: &str = "live-mark-52c9";
@@ -143,6 +149,124 @@ fn no_pm_codex() {
 #[ignore = "실제 하네스 세션"]
 fn no_pm_opencode() {
     no_pm(Harness::OpenCode);
+}
+
+/// 가짜 모델 서버에 붙은 실제 `claude` 의 역할 세션. PM 은 시험이 흉내 낸다. 버려질 때 띄운 세션을 모두 멈춘다.
+struct RealClaude {
+    lab: SessionLab,
+    _server: ModelServer,
+}
+
+const REAL_LIMIT: Duration = Duration::from_secs(90);
+
+impl RealClaude {
+    fn new() -> RealClaude {
+        let real = std::env::split_paths(&std::env::var_os("PATH").expect("PATH")).map(|folder| folder.join("claude")).find(|path| path.is_file()).expect("PATH 의 claude");
+        let mut lab = SessionLab::new("live-session");
+        // 허용 대기를 보려고 묻는 권한 방식으로 띄운다.
+        lab.permission = "default";
+        let server = ModelServer::start();
+        // `pm` 은 시험 설치본이 이미 PATH 에 있다.
+        let link = lab.bin.join("claude");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(real, link).unwrap();
+        let config = lab.slots.tmp.0.join(common::ISOLATED_USER_HOME).join(".claude");
+        session_support::write(
+            &config.join("settings.json"),
+            &format!(r#"{{"env": {{"ANTHROPIC_BASE_URL": "{}", "ANTHROPIC_AUTH_TOKEN": "made-up", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}}}}"#, server.url()),
+        );
+        session_support::write(
+            &config.join(".claude.json"),
+            &format!(r#"{{"hasCompletedOnboarding": true, "projects": {{"{}": {{"hasTrustDialogAccepted": true}}}}}}"#, lab.home.display()),
+        );
+        RealClaude { lab, _server: server }
+    }
+
+    fn until(&self, what: &str, done: impl Fn(&SessionLab) -> bool) {
+        let started = Instant::now();
+        while !done(&self.lab) {
+            assert!(started.elapsed() < REAL_LIMIT, "{what} 을 {}초 안에 보지 못했다.\n{}\n{}", REAL_LIMIT.as_secs(), self.state(), self.lab.slots.leases());
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// `pm session list` 의 글. 끝의 다음 일은 뺀다.
+    fn state(&self) -> String {
+        let run = self.lab.pm(Some(PM_SESSION), &["session", "list"]).run.unwrap();
+        run.out + &run.err
+    }
+
+    fn agents(&self) -> Vec<(String, Option<String>)> {
+        let run = self.lab.run_with({ let mut command = self.lab.command("claude", None); command.args(["agents", "--json", "--all"]); command }, "");
+        let Ok(JValue::Arr(rows)) = loads(&run.out) else { panic!("{}{}", run.out, run.err) };
+        let cell = |row: &JValue, key: &str| row.get(key).and_then(JValue::as_str).map(str::to_string);
+        rows.iter().filter_map(|row| Some((cell(row, "sessionId")?, cell(row, "status")))).collect()
+    }
+
+    fn status(&self) -> Option<String> {
+        let session = self.lab.row("developer").session;
+        self.agents().into_iter().find(|(id, _)| *id == session).and_then(|(_, status)| status)
+    }
+
+    fn stop(&self, session: &str) {
+        let mut command = self.lab.command("claude", None);
+        command.args(["stop", session]);
+        self.lab.run_with(command, "");
+    }
+
+    /// PM 이 글을 보내고, 그 세션이 읽을 때까지 기다린다.
+    fn send(&self, text: &str) {
+        self.lab.shell(PM_SESSION, &format!("pm session send developer '{text}'")).ok();
+    }
+
+    fn until_read(&self, what: &str) {
+        self.until(what, |lab| lab.row("developer").read_to == lab.row("developer").mail_to);
+    }
+}
+
+impl Drop for RealClaude {
+    fn drop(&mut self) {
+        for (session, status) in self.agents() {
+            if status.is_some() {
+                self.stop(&session);
+            }
+        }
+    }
+}
+
+/// 띄우기와 등록, 쉬는 중과 일하는 중의 깨우기, 멈춘 뒤 이어 하기, 허용 대기.
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn session_claude() {
+    let real = RealClaude::new();
+    let idle = |real: &RealClaude| real.until("쉬는 세션", |_| real.status().as_deref() == Some("idle"));
+    real.lab.open_pm();
+    real.lab.shell(PM_SESSION, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
+    real.until("역할 세션의 등록", |lab| !lab.row("developer").session.is_empty());
+    let session = real.lab.row("developer").session;
+    idle(&real);
+
+    real.send("쉬는 중에 온 글");
+    real.until_read("쉬는 세션이 읽음");
+    idle(&real);
+
+    real.send("늦게 답한다");
+    real.until("일하는 세션", |lab| real.status().as_deref() == Some("busy") && lab.row("developer").read_to == lab.row("developer").mail_to);
+    real.send("일하는 중에 온 글");
+    real.until_read("일하던 세션이 읽음");
+    idle(&real);
+
+    real.stop(&session);
+    real.until("닫힌 세션", |_| real.status().is_none());
+    std::thread::sleep(Duration::from_secs(2));
+    real.send("멈춘 뒤에 온 글");
+    real.until_read("이어 연 세션이 읽음");
+    assert_eq!(real.lab.row("developer").session, session, "옵션 없이 이으면 같은 번호다");
+    idle(&real);
+
+    real.send("실행: touch asks-first");
+    real.until("허용 대기", |_| real.status().as_deref() == Some("waiting"));
+    assert!(real.state().contains("허용"), "{}", real.state());
 }
 
 #[test]
@@ -720,4 +844,28 @@ fn install_judge_names_each_remaining_item() {
     assert_names(&judge(Harness::Claude, &dest), &["board lint --blocking 종료 코드"]);
     scene.lab.commit(&dest);
     assert_names(&judge(Harness::Claude, &dest), &["커밋 수가 하나가 아니다: 2"]);
+}
+
+/// 가짜 모델 서버는 마지막 사용자 글의 명령을 도구 부르기로, 나머지를 글로 답한다.
+#[test]
+fn the_model_server_answers_with_the_named_command() {
+    use std::io::{Read, Write};
+    let server = ModelServer::start();
+    let ask = |body: &str| {
+        let mut stream = std::net::TcpStream::connect(server.url().trim_start_matches("http://")).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(stream, "POST /v1/messages?beta=true HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        reply
+    };
+    let named = r#""messages":[{"role":"user","content":"먼저 `pm session inbox`"},{"role":"assistant","content":"예"},{"role":"user","content":[{"type":"text","text":"`pm session join developer --task main` 을 실행한다"}]}]"#;
+    let streamed = ask(&format!(r#"{{"model":"m","stream":true,"tools":[{{"name":"Bash"}}],{named}}}"#));
+    assert!(streamed.contains("event: message_stop") && streamed.contains(r#""stop_reason":"tool_use""#), "{streamed}");
+    assert!(streamed.contains("pm session join developer --task main") && !streamed.contains("inbox"), "{streamed}");
+    let plain = ask(&format!(r#"{{"model":"m",{named}}}"#));
+    assert!(plain.contains(r#""stop_reason":"end_turn""#) && !plain.contains("tool_use"), "{plain}");
+    assert_eq!(command_in("다 했다. `pm session submit T-0001`"), None);
+    assert_eq!(command_in("pm: 실행: touch x"), Some("touch x".into()));
 }

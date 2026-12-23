@@ -791,10 +791,45 @@ pub fn run_captured(
     clock: Arc<dyn MonotonicClock>,
     interrupt: Option<&InterruptGuard>,
 ) -> Result<Captured, CaptureError> {
-    let started = clock.now();
     let mut tree = ProcessTree::spawn(spec, search, Arc::clone(&clock)).map_err(CaptureError::Launch)?;
+    wait_or_kill(&mut tree, timeout, clock.as_ref(), interrupt, ProcessTree::finished)?;
+    let (stdout, stderr) = tree.drain_bytes(KILL_GRACE).map_err(|error| match error {
+        DrainError::TimedOut => CaptureError::Io("끝난 자식의 파이프를 거두지 못했다".into()),
+        DrainError::Status(message) => CaptureError::Io(message),
+    })?;
+    let returncode = tree.returncode.expect("끝난 자식은 종료 코드가 있다");
+    Ok(Captured { returncode, stdout, stderr })
+}
+
+/// `run_captured` 와 같되 부모가 끝나면 돌아온다. 뒤에서 도는 서비스가 파이프를 물려받아 쥐고 있어도 `drain` 까지만 출력을 더 받고,
+/// 그 서비스는 그대로 둔다. 시간을 넘기거나 끊기면 트리째 끊는다.
+pub fn run_until_exit(
+    spec: &SpawnSpec,
+    search: &ExecSearch,
+    timeout: Duration,
+    clock: Arc<dyn MonotonicClock>,
+    interrupt: Option<&InterruptGuard>,
+    drain: Duration,
+) -> Result<Captured, CaptureError> {
+    let mut tree = ProcessTree::spawn(spec, search, Arc::clone(&clock)).map_err(CaptureError::Launch)?;
+    wait_or_kill(&mut tree, timeout, clock.as_ref(), interrupt, ProcessTree::exited)?;
+    tree.wait_until(drain, |tree| Ok(tree.threads_done())).map_err(CaptureError::Io)?;
+    let returncode = tree.returncode.expect("끝난 자식은 종료 코드가 있다");
+    let state = lock(&tree.shared);
+    Ok(Captured { returncode, stdout: state.stdout.bytes.clone(), stderr: state.stderr.bytes.clone() })
+}
+
+/// `done` 이 참이 될 때까지 기다린다. 시간을 넘기거나 끊기거나 읽지 못하면 트리째 끊고 그 까닭이다.
+fn wait_or_kill(
+    tree: &mut ProcessTree,
+    timeout: Duration,
+    clock: &dyn MonotonicClock,
+    interrupt: Option<&InterruptGuard>,
+    done: impl Fn(&mut ProcessTree) -> Result<bool, String>,
+) -> Result<(), CaptureError> {
+    let started = clock.now();
     let failure = loop {
-        match tree.finished() {
+        match done(tree) {
             Ok(true) => break None,
             Ok(false) => {}
             Err(error) => break Some(CaptureError::Io(error)),
@@ -819,12 +854,7 @@ pub fn run_captured(
         })?;
         return Err(failure);
     }
-    let (stdout, stderr) = tree.drain_bytes(KILL_GRACE).map_err(|error| match error {
-        DrainError::TimedOut => CaptureError::Io("끝난 자식의 파이프를 거두지 못했다".into()),
-        DrainError::Status(message) => CaptureError::Io(message),
-    })?;
-    let returncode = tree.returncode.expect("끝난 자식은 종료 코드가 있다");
-    Ok(Captured { returncode, stdout, stderr })
+    Ok(())
 }
 
 // ── 줄을 주고받는 자식(하네스 설정 반영의 조회) ─────────────────────────

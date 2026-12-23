@@ -674,12 +674,40 @@ pub fn slot_from_worktree_path(home: &Home, path: &str) -> Result<Option<String>
     }
 }
 
-/// `TASK_SESSION_CLAIMS_DIRNAME` — 세션 기록(task 를 연 하네스 세션) 파일 폴더 이름.
-pub const TASK_SESSION_CLAIMS_DIRNAME: &str = "task-session-claims";
+/// 검사 훅이 남기는 등록 기록 — `.local/session-claims/<task>@<세션 이름>.json`.
+pub fn session_claim_file(home: &Home, task: &str, name: &str) -> PathBuf {
+    home.local_dir.join("session-claims").join(format!("{task}@{name}.json"))
+}
 
-/// `_task_session_claim_path(home, name)` — `.local/task-session-claims/<name>.json`.
-pub fn task_session_claim_file(home: &Home, name: &str) -> PathBuf {
-    home.local_dir.join(TASK_SESSION_CLAIMS_DIRNAME).join(format!("{name}.json"))
+/// 편지함 — `.local/mail.jsonl`.
+pub fn mail_file(home: &Home) -> PathBuf {
+    home.local_dir.join("mail.jsonl")
+}
+
+/// 세션마다의 파일 폴더 — `.local/sessions`.
+pub fn sessions_dir(home: &Home) -> PathBuf {
+    home.local_dir.join("sessions")
+}
+
+/// 맡기기를 한 번에 하나만 돌리는 잠금 — `.local/sessions/assign.lock`. 대여 기록의 잠금보다 먼저만 잡는다.
+pub fn assign_lock_file(home: &Home) -> PathBuf {
+    sessions_dir(home).join("assign.lock")
+}
+
+/// 등록 번호로 이름 붙인 세션 파일 — `.local/sessions/<등록 번호>.<꼬리>`.
+pub fn session_file(home: &Home, id: u64, tail: &str) -> PathBuf {
+    sessions_dir(home).join(format!("{id}.{tail}"))
+}
+
+/// 하네스 세션의 마지막 움직임 — `.local/sessions/<안전한 세션 번호>.seen`.
+pub fn session_seen_file(home: &Home, session: &str) -> PathBuf {
+    sessions_dir(home).join(format!("{}.seen", pm_core::ctx_recovery::safe_session_id(session)))
+}
+
+/// 슬롯의 커밋 잠금 — `.local/slot-locks/<슬롯 끝 이름>.lock`. 쥔 세션의 번호는 옆의 `.by` 에 있다.
+pub fn slot_lock_file(home: &Home, slot: &str) -> PathBuf {
+    let name = slot.rsplit('/').next().unwrap_or(slot);
+    home.local_dir.join("slot-locks").join(format!("{name}.lock"))
 }
 
 /// `_resolve_log_file` — PM 운영 log(`wiki/log/current.md`). 슬롯 안 엔진 사본의 공유 log 갈래는 옮기지 않았다(설계 C2, D17).
@@ -1435,7 +1463,7 @@ mod tests {
         assert_eq!(log_file(&home), pm.join("wiki").join("log").join("current.md"));
         assert_eq!(dashboard_file(&home), pm.join("wiki").join("log").join("dashboard.md"));
         assert_eq!(dashboard_lock_file(&home), pm.join(".local").join("dashboard.lock"));
-        assert_eq!(task_session_claim_file(&home, "job"), pm.join(".local").join("task-session-claims").join("job.json"));
+        assert_eq!(session_claim_file(&home, "job", "pm"), pm.join(".local").join("session-claims").join("job@pm.json"));
         let shown = display(&dashboard_file(&home));
         let tail = if cfg!(windows) { r".project_manager\wiki\log\dashboard.md" } else { ".project_manager/wiki/log/dashboard.md" };
         assert!(shown.ends_with(tail), "{shown}");
