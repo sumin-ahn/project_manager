@@ -102,8 +102,20 @@ impl<'a> Claude<'a> {
         if !row.session.is_empty() {
             return Ok(agents.iter().find(|agent| agent.session == row.session));
         }
+        // 이름은 task 와 역할뿐이라 다른 PM 홈의 세션과 겹친다. 이 홈에서 도는 것만 본다.
         let title = session_title(&row.task, &row.name);
-        Ok(agents.iter().find(|agent| agent.status.is_some() && agent.name.as_deref() == Some(title.as_str())))
+        for agent in agents.iter().filter(|agent| agent.status.is_some() && agent.name.as_deref() == Some(title.as_str())) {
+            if agent.cwd.as_deref().map_or(Ok(false), |cwd| self.is_home(cwd))? {
+                return Ok(Some(agent));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 목록의 폴더가 이 PM 홈인가(링크와 Windows 의 대소문자를 풀어 견준다).
+    fn is_home(&self, cwd: &str) -> Result<bool, SessionError> {
+        let folder = Path::new(cwd);
+        Ok(folder.is_absolute() && resolve_lenient(folder)? == resolve_lenient(&self.ctx.home.root)?)
     }
 
     /// 띄우거나 이어 연 명령이 알려 준 세션 번호의 앞 8자. 읽지 못하면 실패이고 출력을 그대로 보인다.
@@ -160,7 +172,7 @@ impl SessionHarness for Claude<'_> {
     fn state(&self, row: &SessionRow) -> Result<SessionState, SessionError> {
         let Some(agent) = self.agent(row)? else { return Ok(SessionState::Closed) };
         if let Some(cwd) = agent.cwd.as_ref().filter(|_| agent.status.is_some()) {
-            if resolve_lenient(Path::new(cwd))? != resolve_lenient(&self.ctx.home.root)? {
+            if !self.is_home(cwd)? {
                 return Err(SessionError::OtherFolder(display(Path::new(cwd))));
             }
         }

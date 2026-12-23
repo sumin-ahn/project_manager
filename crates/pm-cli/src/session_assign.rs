@@ -2,10 +2,11 @@
 //!
 //! 확인(단계 1)에서 걸린 것은 모두 모아 한 번에 내고 아무것도 쓰지 않는다.
 
-use crate::session_cmd::{interrupt_guard, is_submitted, is_target, reach_note, registered, stop, stop_if_any, wake_or_reason, watch_over};
+use crate::session_cmd::{interrupt_guard, is_submitted, is_target, reach_note, registered, stop, stop_if_any, wake_or_reason, watch_over, Unreached};
 use crate::text_arg::read_text_arg;
-use pm_core::conf_schema::default_for;
 use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::harness_ctx_rules::ctx_value;
+use pm_core::review_state::PM_DIRECT_TIER;
 use pm_core::round_form::{render_round_form, RoundFormError};
 use pm_core::round_rules::previous_round_of_role;
 use pm_core::session_rules::{first_line, message_text_problem, name_for_tickets, parse_session_name, submit_records, MailKind, SessionName, SessionRole};
@@ -15,7 +16,8 @@ use pm_infra::clock::{now_local, today_local};
 use pm_infra::cluster_store::{cluster_live_members, find_code_tree};
 use pm_infra::ctx::Ctx;
 use pm_infra::delegate_config::{resolve_delegate, Resolved};
-use pm_infra::paths::{resolve_lenient, slot_path, tickets_dir};
+use pm_infra::fs::{exclusive_file_lock_interruptible, DEFAULT_LOCK_MODE};
+use pm_infra::paths::{assign_lock_file, resolve_lenient, slot_path, tickets_dir};
 use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::round_maintenance::rounds_mutation_sync_paths;
 use pm_infra::round_store::reserve_round;
@@ -26,6 +28,7 @@ use pm_infra::session_store::{post, read_seen, NewMail};
 use pm_infra::stores::local_config;
 use pm_infra::verification::resolve;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub struct AssignArgs {
     pub name: String,
@@ -40,11 +43,15 @@ pub struct AssignArgs {
 const DEFAULT_PERMISSION: &str = "acceptEdits";
 /// 계획만 세우는 방식. 물려주면 일을 할 수 없다.
 const PLAN_PERMISSION: &str = "plan";
+/// 앞의 맡기기가 끝났는지 다시 보는 간격.
+const ASSIGN_LOCK_POLL: Duration = Duration::from_millis(100);
 const CHECKPOINT_KEY: &str = "ctx.checkpoint_at_pct";
 
 /// 맡길 티켓 하나와 쓸 라운드.
 struct PlannedTicket {
     id: String,
+    /// 이 티켓에 라운드를 낸 세션들의 이름.
+    submitted_by: Vec<String>,
     round: PlannedRound,
 }
 
@@ -85,24 +92,27 @@ pub(crate) fn cmd_assign(ctx: &Ctx, args: &AssignArgs) -> Result<Exit, PmError> 
             return Ok(Exit::UsageError);
         }
     };
-    let plan = plan_assign(ctx, args, targets, read_text_arg(text)?)?;
-    let chosen = choose_session(ctx, args, &plan)?;
-    if guard.interrupted() {
-        return Ok(Exit::Interrupted);
+    let text = read_text_arg(text)?;
+    // 고른 세션이 띄우기까지 그대로이게 맡기기를 하나씩 돌린다. 다른 명령과 훅은 이 잠금을 잡지 않는다.
+    let done = exclusive_file_lock_interruptible(&assign_lock_file(&ctx.home), DEFAULT_LOCK_MODE, ASSIGN_LOCK_POLL, &|| guard.interrupted(), || {
+        let plan = plan_assign(ctx, args, targets, text)?;
+        let chosen = choose_session(ctx, args, &plan)?;
+        if guard.interrupted() {
+            return Ok(None);
+        }
+        let rounds = open_rounds(ctx, &plan)?;
+        let recorded = record_work(ctx, &plan, &chosen, &rounds)?;
+        let reached = reach_session(ctx, &plan, &chosen, &recorded)?;
+        assign_lines(ctx, &plan, &chosen, &rounds, &recorded, reached.is_ok())?;
+        Ok(Some((plan.pm.task, reached)))
+    })?;
+    let Some((task, reached)) = done.flatten() else { return Ok(Exit::Interrupted) };
+    watch_over(ctx, &task)?;
+    match reached {
+        Ok(()) => Ok(Exit::Success),
+        Err(Unreached::Interrupted) => Ok(Exit::Interrupted),
+        Err(Unreached::Reason(reason)) => Err(stop(reason)),
     }
-    let rounds = open_rounds(ctx, &plan)?;
-    let recorded = record_work(ctx, &plan, &chosen, &rounds)?;
-    if let Err(error) = reach_session(ctx, &plan, &chosen, &recorded)? {
-        assign_lines(ctx, &plan, &chosen, &rounds, &recorded, None)?;
-        watch_over(ctx, &plan.pm.task)?;
-        return match error {
-            Unreached::Interrupted => Ok(Exit::Interrupted),
-            Unreached::Reason(reason) => Err(stop(reason)),
-        };
-    }
-    assign_lines(ctx, &plan, &chosen, &rounds, &recorded, Some(()))?;
-    watch_over(ctx, &plan.pm.task)?;
-    Ok(Exit::Success)
 }
 
 // ── 단계 1 ───────────────────────────────────────────────────────────────
@@ -129,7 +139,7 @@ fn plan_assign(ctx: &Ctx, args: &AssignArgs, targets: &[String], text: String) -
         return Err(stop_all(&problems));
     }
     let records = records_of(ctx)?;
-    let (tickets, cluster) = target_tickets(ctx, &name, targets, &mut problems)?;
+    let (tickets, cluster) = target_tickets(ctx, &pm.task, &name, targets, &mut problems)?;
     for ticket in &tickets {
         problems.extend(ticket.claim_problem(ctx, &pm.task)?);
     }
@@ -151,7 +161,10 @@ fn plan_assign(ctx: &Ctx, args: &AssignArgs, targets: &[String], text: String) -
     let mut planned = Vec::new();
     for ticket in &tickets {
         match plan_round(ctx, role, ticket)? {
-            Ok(round) => planned.push(PlannedTicket { id: ticket.id.clone(), round }),
+            Ok(round) => {
+                let submitted_by = ticket.rounds.iter().flat_map(|round| submit_records(&round.text)).map(|record| record.by).collect();
+                planned.push(PlannedTicket { id: ticket.id.clone(), submitted_by, round });
+            }
             Err(problem) => problems.push(problem),
         }
     }
@@ -175,7 +188,7 @@ fn stop_all(problems: &[String]) -> PmError {
 }
 
 /// 대상의 티켓들과 그 묶음. 구현은 티켓으로, 리뷰는 묶음으로(티켓이 하나인 묶음이면 티켓 번호로도) 맡긴다.
-fn target_tickets(ctx: &Ctx, name: &SessionName, targets: &[String], problems: &mut Vec<String>) -> Result<(Vec<TicketFacts>, String), PmError> {
+fn target_tickets(ctx: &Ctx, task: &str, name: &SessionName, targets: &[String], problems: &mut Vec<String>) -> Result<(Vec<TicketFacts>, String), PmError> {
     let mut found: Vec<TicketFacts> = Vec::new();
     let mut load = |id: &str, problems: &mut Vec<String>| -> Result<(), PmError> {
         match TicketFacts::load(ctx, id)? {
@@ -224,6 +237,12 @@ fn target_tickets(ctx: &Ctx, name: &SessionName, targets: &[String], problems: &
     for member in &members {
         load(member, problems)?;
     }
+    // PM 이 직접 고치는 티켓에는 라운드를 열지 않는다. 그 변경은 범위의 diff 에 함께 보인다.
+    let loaded = found.len();
+    found.retain(|ticket| ticket.tier.as_deref() != Some(PM_DIRECT_TIER));
+    if loaded > 0 && found.is_empty() {
+        problems.push(format!("묶음 {cluster} 에 리뷰를 맡길 티켓이 없다. 모두 PM 이 직접 고치는 티켓(pm-direct)이다. 고친 것을 커밋한 뒤 `pm finish --cluster {cluster} --task {task}` 로 종결한다"));
+    }
     Ok((found, cluster))
 }
 
@@ -235,13 +254,21 @@ fn open_work_problems(records: &Records, task: &str, role: SessionRole, tickets:
         let reviewing = role == SessionRole::Developer && work.role == SessionRole::CodeReviewer.as_str() && work.cluster.as_deref() == Some(cluster);
         let label = SessionRole::work_label(&work.role);
         if same && !reviewing {
-            problems.push(format!("{} 는 {} 가 {label} 하는 중이다. 더 알릴 것은 `pm session send {} '<글>'`", work.target(), row.name, row.name));
+            problems.push(format!("{} 는 {} 가 {label} 하는 중이다. 더 알릴 것은 `pm session send {} '<글>'`{}", work.target(), row.name, row.name, dead_hint(row)));
         } else if reviewing {
             problems.push(format!("묶음 {cluster} 의 리뷰를 {} 가 하는 중이다. 리뷰가 끝난 뒤 맡긴다", row.name));
         }
     }
     problems.dedup();
     problems
+}
+
+/// 아직 등록하지 않은 세션에 붙이는 말. 뜨지 못하고 끝났으면 메시지로는 이어지지 않는다.
+fn dead_hint(row: &SessionRow) -> String {
+    if !row.session.is_empty() {
+        return String::new();
+    }
+    format!(". 아직 등록하지 않았다. 뜨지 않았으면 `pm session end {} --force` 로 거둔 뒤 다시 맡긴다", row.name)
 }
 
 /// 묶음 브랜치를 든 슬롯. 이 task 의 것이고 검증 방법이 정해져 있어야 한다.
@@ -375,23 +402,19 @@ fn choose_session(ctx: &Ctx, args: &AssignArgs, plan: &Plan) -> Result<Chosen, P
     if args.new {
         return Ok(Chosen::Start(Some(row)));
     }
-    let did_before = |ticket: &PlannedTicket| -> Result<bool, PmError> {
-        Ok(TicketFacts::load(ctx, &ticket.id)?.is_ok_and(|facts| facts.rounds.iter().any(|round| submit_records(&round.text).iter().any(|record| record.by == *name))))
-    };
-    for ticket in &plan.tickets {
-        if did_before(ticket)? {
-            return Ok(Chosen::Continue(row));
-        }
+    if plan.tickets.iter().any(|ticket| ticket.submitted_by.contains(name)) {
+        return Ok(Chosen::Continue(row));
     }
+    let limit = checkpoint_at(ctx)?;
     let pct = read_seen(&ctx.home, &row.session)?.and_then(|seen| seen.pct);
-    Ok(if pct.is_some_and(|pct| pct >= checkpoint_at(ctx).unwrap_or(i64::MAX)) { Chosen::Start(Some(row)) } else { Chosen::Continue(row) })
+    Ok(if pct.is_some_and(|pct| pct >= limit) { Chosen::Start(Some(row)) } else { Chosen::Continue(row) })
 }
 
-/// 새 대화로 바꾸는 기준(찬 정도 %). 설정이 숫자가 아니면 None 이다.
-fn checkpoint_at(ctx: &Ctx) -> Option<i64> {
-    let conf = local_config(&ctx.home).ok()?;
-    let value = conf.iter().rev().find(|(key, _)| key == CHECKPOINT_KEY).map(|(_, value)| value.as_str()).or_else(|| default_for(CHECKPOINT_KEY))?;
-    value.trim().parse().ok()
+/// 새 대화로 바꾸는 기준(찬 정도 %).
+fn checkpoint_at(ctx: &Ctx) -> Result<i64, PmError> {
+    let conf = local_config(&ctx.home).map_err(EngineError::from)?;
+    let value = ctx_value(&conf, CHECKPOINT_KEY);
+    value.parse().map_err(|_| stop(format!("설정 {CHECKPOINT_KEY} 의 값 {value:?} 가 정수가 아니다. local.conf 에서 고친 뒤 다시 부른다")))
 }
 
 // ── 단계 3 ───────────────────────────────────────────────────────────────
@@ -460,8 +483,9 @@ fn record_work(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String]) -> Re
     let since = now_local(ctx.clock)?;
     let review = plan.name.role == SessionRole::CodeReviewer;
     edit_records(&ctx.home, |records| {
-        if let Some((row, work)) = open_work(records, task).find(|(_, work)| work.ticket.as_deref().is_some_and(|id| plan.tickets.iter().any(|ticket| ticket.id == id))) {
-            return Err(stop(format!("그 사이에 {} 를 {} 에게 맡겼다", work.target(), row.name)));
+        // `end` 는 맡기기의 잠금을 잡지 않는다. 이어 쓰려던 등록이 없으면 띄우지 않은 행을 만들지 않고 멈춘다.
+        if matches!(chosen, Chosen::Continue(row) if records.by_id(row.id).is_none()) {
+            return Err(stop(format!("그 사이에 {name} 를 끝냈다. 같은 명령을 다시 부르면 새로 띄운다")));
         }
         let known = records.named(task, name).map(|row| row.id);
         let created = known.is_none();
@@ -515,11 +539,6 @@ fn inherited_permission(ctx: &Ctx, plan: &Plan) -> Result<String, PmError> {
 
 // ── 단계 5 ───────────────────────────────────────────────────────────────
 
-enum Unreached {
-    Interrupted,
-    Reason(String),
-}
-
 /// 새 세션은 띄우고 있는 세션은 깨운다. 띄우지 못하면 맡은 일을 지운다. 깨우지 못하면 일과 편지는 남는다.
 fn reach_session(ctx: &Ctx, plan: &Plan, chosen: &Chosen, recorded: &Recorded) -> Result<Result<(), Unreached>, PmError> {
     let Some(launch) = &recorded.launch else {
@@ -530,7 +549,8 @@ fn reach_session(ctx: &Ctx, plan: &Plan, chosen: &Chosen, recorded: &Recorded) -
                 }
                 Ok(())
             }
-            Err(reason) => Err(Unreached::Reason(format!("일은 맡겼으나 깨우지 못했다. {reason}"))),
+            Err(Unreached::Interrupted) => Err(Unreached::Interrupted),
+            Err(Unreached::Reason(reason)) => Err(Unreached::Reason(format!("일은 맡겼으나 깨우지 못했다. {reason}"))),
         });
     };
     let line = first_line(&plan.name.full, &plan.pm.task);
@@ -599,9 +619,9 @@ fn pct_text(pct: Option<i64>) -> String {
     pct.map_or("모름".to_string(), |pct| format!("{pct}%"))
 }
 
-fn assign_lines(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], recorded: &Recorded, done: Option<()>) -> Result<(), PmError> {
+fn assign_lines(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], recorded: &Recorded, reached: bool) -> Result<(), PmError> {
     let configured = values_text(&plan.configured.harness, Some(&plan.configured.model), plan.configured.reasoning.as_deref());
-    if done.is_none() && recorded.launch.is_some() {
+    if !reached && recorded.launch.is_some() {
         return Ok(());
     }
     ctx.out.line(&format!("맡김: {} ← {} ({}, 메시지 {})", plan.name.full, plan.target, plan.scale, recorded.message));
@@ -623,7 +643,7 @@ fn assign_lines(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], reco
             }
         }
     }
-    if done.is_some() {
+    if reached {
         ctx.out.line("결과나 문제는 메시지로 온다.");
     }
     Ok(())

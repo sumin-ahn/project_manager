@@ -689,6 +689,11 @@ pub fn sessions_dir(home: &Home) -> PathBuf {
     home.local_dir.join("sessions")
 }
 
+/// 맡기기를 한 번에 하나만 돌리는 잠금 — `.local/sessions/assign.lock`. 대여 기록의 잠금보다 먼저만 잡는다.
+pub fn assign_lock_file(home: &Home) -> PathBuf {
+    sessions_dir(home).join("assign.lock")
+}
+
 /// 등록 번호로 이름 붙인 세션 파일 — `.local/sessions/<등록 번호>.<꼬리>`.
 pub fn session_file(home: &Home, id: u64, tail: &str) -> PathBuf {
     sessions_dir(home).join(format!("{id}.{tail}"))

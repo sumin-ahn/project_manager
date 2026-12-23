@@ -255,3 +255,62 @@ fn next_lines_name_what_can_be_done() {
     assert!(text.contains("main 의 developer 다.") && text.contains("맡은 일\n  T-0001 구현") && text.contains("`pm session submit T-0001`"), "{text}");
     assert!(!text.contains("pm board") && !text.contains("pm session assign"), "{text}");
 }
+
+/// 다른 PM 홈에서 도는 같은 이름의 세션은 이 홈의 것이 아니다. 상태로 읽지도 끄지도 않는다.
+#[test]
+fn a_same_title_in_another_home_is_not_ours() {
+    let lab = SessionLab::new("state-title");
+    lab.open_pm();
+    lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").ok();
+    let ours = lab.launches().pop().unwrap().session;
+    lab.set_status(&ours, None);
+    let other = "77770000-0000-4000-8000-000000000001";
+    let elsewhere = lab.slots.tmp.0.join("other-home");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    crate::session_support::write(&lab.state.join("sessions").join(other), &format!("name\tmain developer\nstatus\tbusy\ncwd\t{}\n", elsewhere.display()));
+    assert_eq!(text(&listed(&lab, None)[1], "state"), Some("closed"));
+    let out = lab.shell(PM_SESSION, "pm session assign developer T-0002 '글'").ok();
+    assert!(out.contains("세션 새로 띄움"), "{out}");
+    assert_eq!(lab.launches().len(), 2);
+    lab.shell(PM_SESSION, "pm session end developer --force").ok();
+    let left = std::fs::read_to_string(lab.state.join("sessions").join(other)).unwrap();
+    assert!(left.contains("status\tbusy"), "{left}");
+}
+
+/// 등록하지 않고 끝난 세션에는 거두고 다시 맡기라고 알리고, 그대로 하면 이어진다.
+#[test]
+fn an_unregistered_dead_session_names_end() {
+    let lab = SessionLab::new("state-dead");
+    lab.open_pm();
+    lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").ok();
+    let launched = lab.launches().pop().unwrap().session;
+    let mut stop = lab.command("claude", None);
+    stop.args(["stop", &launched]);
+    assert_eq!(lab.run_with(stop, "").code, 0);
+    let rows = listed(&lab, None);
+    let attention = text(&rows[1], "attention").unwrap();
+    assert!(attention.contains("`pm session end developer --force`") && !attention.contains("이어 연다"), "{attention}");
+    let sent = lab.shell(PM_SESSION, "pm session send developer '글'").ok();
+    assert!(sent.starts_with("보냄: 메시지 2 → developer (등록할 때 읽는다)\n"), "{sent}");
+    let refused = lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").exits(1);
+    assert!(refused.contains("`pm session end developer --force`"), "{refused}");
+    lab.shell(PM_SESSION, "pm session end developer --force").ok();
+    lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").ok();
+    assert_eq!(lab.launches().len(), 2);
+}
+
+/// 새 대화로 바꾸는 기준을 읽을 수 없으면 까닭을 내고 아무것도 쓰지 않는다.
+#[test]
+fn a_bad_checkpoint_value_is_refused() {
+    let (lab, session) = opened("state-checkpoint");
+    lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
+    lab.shell(&session, "pm session submit").ok();
+    let conf = lab.home.join(".project_manager/local.conf");
+    let good = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, format!("{good}ctx.checkpoint_at_pct=많이\n")).unwrap();
+    let text = lab.shell(PM_SESSION, "pm session assign developer T-0002 '다른 일'").exits(1);
+    assert!(text.contains("ctx.checkpoint_at_pct") && text.contains("많이"), "{text}");
+    assert!(!lab.round("T-0002/01-developer.md").exists() && lab.row("developer").work.is_empty());
+    std::fs::write(&conf, good).unwrap();
+    lab.shell(PM_SESSION, "pm session assign developer T-0002 '다른 일'").ok();
+}

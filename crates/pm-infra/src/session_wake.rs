@@ -7,6 +7,7 @@ use crate::ctx::Ctx;
 use crate::fs::{exclusive_file_lock_interruptible, lock_is_held, read_text, write_atomic_shared, DEFAULT_LOCK_MODE};
 use crate::paths::session_file;
 use crate::pool_store::{edit_records, read_records};
+use crate::process::InterruptGuard;
 use crate::session_harness::{harness_for, SessionError, SessionState};
 use crate::session_store::{mail, mails_after};
 use crate::session_watch::MakeHarness;
@@ -102,6 +103,10 @@ pub fn wait_for_mail(
         stop
     };
     let ended = exclusive_file_lock_interruptible(&session_file(home, id, WAIT_LOCK), DEFAULT_LOCK_MODE, timing.poll, &stop_waiting, || loop {
+        // 편지보다 먼저 본다. 사라진 하네스의 훅이 깨우기를 써 버리면 그 편지로는 아무도 깨우지 않는다.
+        if let Some(end) = stopped()? {
+            return Ok(end);
+        }
         let records = read_records(home).map_err(EngineError::from)?;
         let Some(row) = records.by_id(id).filter(|row| row.session == session) else { return Ok(WaitEnd::Gone) };
         let found = match wait {
@@ -111,9 +116,6 @@ pub fn wait_for_mail(
         };
         if let Some(mail) = found {
             return Ok(WaitEnd::Mail(mail));
-        }
-        if let Some(end) = stopped()? {
-            return Ok(end);
         }
         std::thread::sleep(timing.poll);
     })?;
@@ -173,6 +175,8 @@ pub enum Missed {
     Approval(String),
     Unknown(String),
     Failed(String),
+    /// Ctrl+C 로 멈췄다. 편지와 맡은 일은 남는다.
+    Interrupted,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -188,11 +192,12 @@ impl ReachTiming {
     }
 }
 
-/// 하네스의 답을 판정 값으로. 끊김과 엔진 오류는 그대로 올린다.
+/// 하네스의 답을 판정 값으로. 끊김은 다른 까닭과 섞지 않고, 엔진 오류는 그대로 올린다.
 fn unless_stopped<T>(result: Result<T, SessionError>, missed: impl FnOnce(String) -> Missed) -> Result<Result<T, Missed>, PmError> {
     match result {
         Ok(value) => Ok(Ok(value)),
         Err(SessionError::Engine(error)) => Err(error.into()),
+        Err(SessionError::Interrupted) => Ok(Err(Missed::Interrupted)),
         Err(error) => Ok(Err(missed(error.to_string()))),
     }
 }
@@ -204,51 +209,51 @@ pub fn reach(ctx: &Ctx, id: u64, timing: &ReachTiming) -> Result<Result<Reach, M
 
 /// `reach` 와 같되 하네스를 고르는 방법을 받는다.
 pub(crate) fn reach_with(ctx: &Ctx, id: u64, timing: &ReachTiming, make: &MakeHarness) -> Result<Result<Reach, Missed>, PmError> {
-    let records = read_records(&ctx.home).map_err(EngineError::from)?;
-    let Some(row) = records.by_id(id) else {
-        return Err(EngineError::new("값 오류", format!("깨울 세션 {id} 이 기록에 없다")).into());
-    };
-    if row.session.is_empty() {
-        return Ok(match row.opened_by {
-            _ if row.is_pm() => Err(Missed::PmClosed),
-            OpenedBy::Pm => Ok(Reach::OnJoin),
-            OpenedBy::User => Err(Missed::UserClosed),
-        });
-    }
-    if waiter_present(&ctx.home, id)? {
-        return Ok(Ok(Reach::Waiting));
-    }
-    let harness = match unless_stopped(make(&row.harness), Missed::Unknown)? {
-        Ok(harness) => harness,
-        Err(missed) => return Ok(Err(missed)),
-    };
-    let state = match unless_stopped(harness.state(row), Missed::Unknown)? {
-        Ok(state) => state,
-        Err(missed) => return Ok(Err(missed)),
-    };
-    let by_pm = row.opened_by == OpenedBy::Pm;
-    match state {
-        SessionState::Working => return Ok(Ok(Reach::Working)),
-        SessionState::WaitingForUser(what) => return Ok(Err(Missed::Approval(what))),
-        SessionState::Unknown(reason) => return Ok(Err(Missed::Unknown(reason))),
-        SessionState::Idle => {
-            let started = Instant::now();
-            while started.elapsed() < timing.waiter {
-                std::thread::sleep(timing.poll);
-                if waiter_present(&ctx.home, id)? {
-                    return Ok(Ok(Reach::Waiting));
-                }
-            }
-            if !by_pm {
-                return Ok(Err(Missed::NotWaiting));
-            }
+    let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
+    let mut waited = false;
+    // 기다린 뒤에는 행과 상태를 처음부터 다시 본다. 그 사이에 턴을 시작한 세션을 멈추거나, 끝낸 세션을 다시 열지 않는다.
+    let (row, harness) = loop {
+        let records = read_records(&ctx.home).map_err(EngineError::from)?;
+        let Some(row) = records.by_id(id).cloned() else {
+            return Err(EngineError::new("값 오류", format!("깨울 세션 {id} 이 기록에 없다")).into());
+        };
+        let by_pm = row.opened_by == OpenedBy::Pm;
+        if row.session.is_empty() {
+            return Ok(if row.is_pm() { Err(Missed::PmClosed) } else if by_pm { Ok(Reach::OnJoin) } else { Err(Missed::UserClosed) });
         }
-        SessionState::Closed if !by_pm => return Ok(Err(if row.is_pm() { Missed::PmClosed } else { Missed::UserClosed })),
-        SessionState::Closed => {}
-    }
+        if waiter_present(&ctx.home, id)? {
+            return Ok(Ok(Reach::Waiting));
+        }
+        let harness = match unless_stopped(make(&row.harness), Missed::Unknown)? {
+            Ok(harness) => harness,
+            Err(missed) => return Ok(Err(missed)),
+        };
+        let state = match unless_stopped(harness.state(&row), Missed::Unknown)? {
+            Ok(state) => state,
+            Err(missed) => return Ok(Err(missed)),
+        };
+        match state {
+            SessionState::Working => return Ok(Ok(Reach::Working)),
+            SessionState::WaitingForUser(what) => return Ok(Err(Missed::Approval(what))),
+            SessionState::Unknown(reason) => return Ok(Err(Missed::Unknown(reason))),
+            SessionState::Idle if !waited => {
+                let started = Instant::now();
+                while started.elapsed() < timing.waiter && !waiter_present(&ctx.home, id)? {
+                    if guard.interrupted() {
+                        return Ok(Err(Missed::Interrupted));
+                    }
+                    std::thread::sleep(timing.poll);
+                }
+                waited = true;
+            }
+            SessionState::Idle if !by_pm => return Ok(Err(Missed::NotWaiting)),
+            SessionState::Closed if !by_pm => return Ok(Err(if row.is_pm() { Missed::PmClosed } else { Missed::UserClosed })),
+            SessionState::Idle | SessionState::Closed => break (row, harness),
+        }
+    };
     // 다른 쪽이 이 편지로 이미 깨웠다.
     let Some(woken) = take_wake(&ctx.home, id)? else { return Ok(Ok(Reach::Waiting)) };
-    match harness.wake(row, &wake_line(&woken.mail, &row.task)) {
+    match harness.wake(&row, &wake_line(&woken.mail, &row.task)) {
         Ok(_) => Ok(Ok(Reach::Resumed)),
         Err(error) => {
             undo_wake(&ctx.home, id, &woken)?;
@@ -272,6 +277,7 @@ pub fn missed_text(missed: &Missed, row: &SessionRow, open: Option<&str>) -> Str
         Missed::Approval(what) => format!("{name} 가 허용을 기다린다 ({what}). {}", opened("정한다")),
         Missed::Unknown(reason) => format!("{name} 의 상태를 모른다. {reason}"),
         Missed::Failed(reason) => format!("{name} 를 이어 열지 못했다. {reason}"),
+        Missed::Interrupted => format!("{name} 를 깨우다가 Ctrl+C 로 멈췄다"),
     }
 }
 

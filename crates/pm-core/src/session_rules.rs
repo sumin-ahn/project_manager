@@ -5,8 +5,10 @@
 
 use crate::conf_schema::is_platform_name;
 use crate::git_policy::has_grant_line;
+use crate::review_state::PM_DIRECT_TIER;
 use crate::shell_command::skip_root_options;
 use crate::ticket_rules::TICKET_TIERS;
+use crate::worktree_records::{text_array, unsigned};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::time::Duration;
 
@@ -19,7 +21,6 @@ pub const PM_NAME: &str = "pm";
 const DEVELOPER: &str = "developer";
 const HARD_SUFFIX: &str = "-hard";
 const HARD: &str = "hard";
-const TIER_PM_DIRECT: &str = "pm-direct";
 
 // ── 이름 (4.6절) ─────────────────────────────────────────────────────────
 
@@ -137,7 +138,7 @@ pub fn name_for_tickets(name: &SessionName, tickets: &[(String, Option<String>)]
     for (ticket, tier) in tickets {
         match tier.as_deref() {
             None => problems.push(format!("{ticket} 에 tier 가 없다. `pm board tier {ticket} normal` 이나 `pm board tier {ticket} hard` 로 정한다")),
-            Some(TIER_PM_DIRECT) => {
+            Some(PM_DIRECT_TIER) => {
                 problems.push(format!("{ticket} 는 pm-direct 라 PM 이 직접 고친다. 맡기려면 `pm board tier {ticket} normal`"));
             }
             Some(tier) if !TICKET_TIERS.contains(&tier) => {
@@ -263,11 +264,6 @@ pub struct Mail {
     pub text: String,
 }
 
-/// 양의 정수 칸(u64).
-fn number(value: Option<&JValue>) -> Option<u64> {
-    value.and_then(JValue::as_int).and_then(|number| u64::try_from(number).ok())
-}
-
 /// 글 배열 칸.
 fn texts(value: Option<&JValue>) -> Option<Vec<String>> {
     match value {
@@ -280,10 +276,6 @@ fn text_value(text: &str) -> JValue {
     JValue::Str(text.to_string())
 }
 
-fn text_array(items: &[String]) -> JValue {
-    JValue::Arr(items.iter().map(|item| text_value(item)).collect())
-}
-
 impl Mail {
     /// 편지함 한 줄을 읽는다. 오류는 까닭 글이다.
     pub fn from_line(line: &str) -> Result<Mail, String> {
@@ -294,14 +286,14 @@ impl Mail {
         let names = texts(row.get("names")).filter(|names| names.len() == 2).ok_or_else(|| bad("names"))?;
         let [from_name, to_name]: [String; 2] = names.try_into().map_err(|_| bad("names"))?;
         Ok(Mail {
-            n: number(row.get("n")).ok_or_else(|| bad("n"))?,
+            n: row.get("n").and_then(unsigned).ok_or_else(|| bad("n"))?,
             at: text("at")?,
             kind: MailKind::ALL.into_iter().find(|kind| kind.as_str() == kind_text).ok_or_else(|| bad("kind"))?,
             from: match row.get("from") {
                 Some(JValue::Null) => None,
-                value => Some(number(value).ok_or_else(|| bad("from"))?),
+                value => Some(value.and_then(unsigned).ok_or_else(|| bad("from"))?),
             },
-            to: number(row.get("to")).ok_or_else(|| bad("to"))?,
+            to: row.get("to").and_then(unsigned).ok_or_else(|| bad("to"))?,
             from_name,
             to_name,
             session: match row.get("session") {

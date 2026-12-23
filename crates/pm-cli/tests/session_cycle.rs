@@ -216,3 +216,83 @@ fn work_happens_only_on_the_cluster_branch() {
     assert_eq!(lab.row("developer").work.len(), 1);
     assert!(lab.shell(&pm, "pm session assign developer T-0002 '글'").exits(1).contains(BRANCH));
 }
+
+fn ended(child: std::process::Child) -> (i32, String) {
+    let output = child.wait_with_output().unwrap();
+    (output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr))
+}
+
+/// 같은 이름에 겹친 맡기기 둘은 차례로 돈다. 세션은 하나만 뜨고, 앞의 띄우기가 실패해도 뒤의 일은 남는다.
+#[test]
+fn overlapping_assigns_open_one_session() {
+    for (tag, fails) in [("cycle-overlap", false), ("cycle-overlap-fail", true)] {
+        let lab = SessionLab::new(tag);
+        lab.open_pm();
+        lab.slow_harness("bg", "2");
+        if fails {
+            std::fs::write(lab.state.join("fail-next-bg"), "한도").unwrap();
+        }
+        let first = lab.spawn_pm(PM_SESSION, &["session", "assign", "developer", "T-0001", "첫째"]);
+        lab.until("첫 띄우기", || lab.harness_calls("began", "bg") == 1);
+        let second = lab.spawn_pm(PM_SESSION, &["session", "assign", "developer", "T-0002", "둘째"]);
+        // 앞의 띄우기가 도는 동안에도 다른 명령은 막히지 않는다.
+        lab.shell(PM_SESSION, "pm session inbox").ok();
+        lab.shell(PM_SESSION, "pm session send developer '글'").ok();
+        assert_eq!(lab.harness_calls("answered", "bg"), 0, "inbox 와 send 가 띄우기를 기다리지 않는다");
+        let (first, second) = (ended(first), ended(second));
+        assert_eq!((first.0, second.0), (i32::from(fails), 0), "{first:?} {second:?}");
+        let row = lab.row("developer");
+        let tickets: Vec<&str> = row.work.iter().filter_map(|work| work.ticket.as_deref()).collect();
+        assert_eq!(lab.launches().len(), 1, "{:?}", lab.launches());
+        assert_eq!(tickets, if fails { vec!["T-0002"] } else { vec!["T-0001", "T-0002"] });
+    }
+}
+
+/// 띄운 역할 세션은 맡긴 세션의 번호를 물려받지 않는다.
+#[test]
+fn launched_sessions_do_not_inherit_the_caller() {
+    let lab = SessionLab::new("cycle-env");
+    lab.open_pm();
+    lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").ok();
+    let names = std::fs::read_to_string(lab.state.join("launch-env")).unwrap();
+    assert!(!names.lines().any(|name| name == "CLAUDE_CODE_SESSION_ID"), "{names}");
+}
+
+/// 제출 기록을 board 에 올리지 못하면 라운드가 처음 바이트로 돌아가고 일이 남는다. 다시 내면 커밋은 하나다.
+#[test]
+fn a_failed_round_push_restores_the_round() {
+    let lab = SessionLab::new("cycle-restore");
+    lab.open_pm();
+    let session = lab.assigned("developer", "T-0001");
+    lab.edit(&session, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
+    let round = lab.round("T-0001/01-developer.md");
+    let before = std::fs::read(&round).unwrap();
+    let lock = lab.board().join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    let text = lab.shell(&session, "pm session submit").exits(1);
+    assert!(text.contains("라운드를 board 저장소에 기록하지 못해 되돌렸다"), "{text}");
+    assert_eq!(std::fs::read(&round).unwrap(), before);
+    assert_eq!(lab.row("developer").work.len(), 1);
+    std::fs::remove_file(lock).unwrap();
+    lab.shell(&session, "pm session submit").ok();
+    assert_eq!(lab.slot_commits().len(), 1);
+}
+
+/// 안쪽 저장소의 파일을 고친 제출은 거절한다. 그 파일은 이 저장소의 커밋에 들지 못한다.
+#[test]
+fn a_nested_repository_file_is_refused() {
+    let lab = SessionLab::new("cycle-nested");
+    lab.open_pm();
+    let session = lab.assigned("developer", "T-0001");
+    let nested = lab.slot().join("inner");
+    write(&nested.join("f.txt"), "처음\n");
+    for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-q", "-m", "inner"]] {
+        lab.slots.git(&nested, args);
+    }
+    lab.edit(&session, &nested.join("f.txt"), "고침\n").ok();
+    lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
+    let text = lab.shell(&session, "pm session submit").exits(1);
+    assert!(text.contains("inner/f.txt 는 안쪽 저장소(submodule)의 파일이다"), "{text}");
+    assert!(lab.slot_commits().is_empty() && lab.row("developer").work.len() == 1);
+}

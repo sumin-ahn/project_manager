@@ -24,6 +24,8 @@ struct Script {
     asked: Cell<usize>,
     wakes: RefCell<Vec<String>>,
     wake_fails: bool,
+    /// 상태를 답하기 전에 하는 일.
+    on_state: Option<Box<dyn Fn()>>,
 }
 
 struct Scripted<'s>(&'s Script);
@@ -45,6 +47,9 @@ impl SessionHarness for Scripted<'_> {
     fn state(&self, row: &SessionRow) -> Result<SessionState, SessionError> {
         if row.is_pm() {
             return Ok(SessionState::Working);
+        }
+        if let Some(act) = &self.0.on_state {
+            act();
         }
         let woken = !self.0.after_wake.is_empty() && !self.0.wakes.borrow().is_empty();
         let states = if woken { &self.0.after_wake } else { &self.0.states };
@@ -72,7 +77,7 @@ impl Watched {
     fn new(tag: &str, states: &[SessionState]) -> Watched {
         let rig = SessionRig::new(tag);
         rig.change("developer", |row| row.work.push(work("T-0001", "developer", "work/code_1")));
-        Watched { rig, script: Script { states: states.to_vec(), after_wake: Vec::new(), asked: Cell::new(0), wakes: RefCell::new(Vec::new()), wake_fails: false } }
+        Watched { rig, script: Script { states: states.to_vec(), after_wake: Vec::new(), asked: Cell::new(0), wakes: RefCell::new(Vec::new()), wake_fails: false, on_state: None } }
     }
 
     /// 되풀이를 `rounds` 번 하고 끊는다.
@@ -235,4 +240,23 @@ fn engine_errors_are_written_to_the_log() {
     assert!(failed.is_err());
     let log = std::fs::read_to_string(watched.rig.home.local_dir.join("sessions/2.log")).unwrap();
     assert!(log.contains("지켜보기를 멈췄다.") && log.contains("worktree-leases.json"), "{log}");
+}
+
+/// 하네스에 묻는 동안 일을 냈거나 새 대화로 바뀐 세션은 PM 에게 문제로 알리지 않는다.
+#[test]
+fn work_submitted_while_asking_is_not_reported() {
+    let changes: [(&str, fn(&mut SessionRow)); 2] = [("watch-submitted", |row| row.work.clear()), ("watch-renewed", |row| row.session = "s-renewed".into())];
+    for (tag, change) in changes {
+        let mut watched = Watched::new(tag, &[SessionState::WaitingForUser("permission prompt".into())]);
+        let home = watched.rig.home.clone();
+        watched.script.on_state = Some(Box::new(move || {
+            edit_records(&home, |records| {
+                change(records.by_id_mut(DEVELOPER).unwrap());
+                Ok(())
+            })
+            .unwrap()
+        }));
+        watched.run(&QUICK, 1);
+        assert!(watched.to(PM).is_empty(), "{tag}: {:?}", watched.to(PM));
+    }
 }

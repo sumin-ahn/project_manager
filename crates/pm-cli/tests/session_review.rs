@@ -138,3 +138,85 @@ pub fn fixed(round: &str) -> String {
         .join("\n");
     format!("{filled}\n\n고쳤다.\n")
 }
+
+/// `pm session` 이 보인 명령 가운데 `start` 로 시작하는 것.
+fn shown_command(lab: &SessionLab, start: &str) -> String {
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    let command = shown.split('`').skip(1).step_by(2).find(|command| command.starts_with(start));
+    command.unwrap_or_else(|| panic!("`{start}` 가 없다\n{shown}")).replace("<글>", "전체를 본다")
+}
+
+/// PM 이 직접 고치는 티켓이 섞인 묶음은 보인 명령대로 리뷰와 종결까지 간다. 라운드는 맡기는 티켓에만 열린다.
+#[test]
+fn a_cluster_with_a_pm_direct_ticket_is_reviewed() {
+    let lab = SessionLab::new("review-direct");
+    lab.ticket("T-0002", "pm-direct", "n/a");
+    lab.commit_board("tier");
+    lab.open_pm();
+    let session = lab.assigned("developer", "T-0001");
+    lab.edit(&session, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
+    lab.shell(&session, "pm session submit").ok();
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    assert!(shown.contains("구현 1건이 모두 제출됨"), "{shown}");
+    let command = shown_command(&lab, "pm session assign code-reviewer");
+    let out = lab.shell(PM_SESSION, &command).ok();
+    assert!(out.contains("(티켓 1건, ") && !lab.round("T-0002/01-code-reviewer.md").exists(), "{out}");
+    let reviewer = lab.launches().pop().unwrap().session;
+    lab.join(&reviewer);
+    lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &[], &[]);
+    lab.shell(&reviewer, "pm session submit").ok();
+    finish_as_shown(&lab, &["T-0001", "T-0002"]);
+    // 끝난 티켓을 다시 맡기는 길은 잡기가 아니라 되돌리기다.
+    let refused = lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").exits(1);
+    assert!(refused.contains("pm board reopen T-0001 --reason") && !refused.contains("pm board claim T-0001"), "{refused}");
+}
+
+/// 남은 지적이 있는 티켓을 pm-direct 로 바꾸면 종결로 보내지 않고 되돌리는 명령을 보인다.
+#[test]
+fn a_pm_direct_ticket_with_open_findings_is_not_ready() {
+    let (lab, _) = developed("review-direct-open");
+    let reviewer = lab.assigned_review(CLUSTER);
+    lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
+    lab.write_review(&reviewer, "T-0002/02-code-reviewer.md", &[], &[]);
+    lab.shell(&reviewer, "pm session submit").ok();
+    lab.shell(PM_SESSION, "pm board tier T-0001 pm-direct").ok();
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    assert!(shown.contains("`pm board tier T-0001 normal`") && !shown.contains("pm finish"), "{shown}");
+    lab.shell(PM_SESSION, "pm board tier T-0001 normal").ok();
+    assert!(lab.shell(PM_SESSION, "pm session").ok().contains("disposition-template --ticket T-0001"));
+}
+
+/// 묶음이 모두 PM 이 직접 고치는 티켓이면 맡기라고 하지 않고 종결로 이어진다. 리뷰를 맡기면 까닭과 종결 명령을 낸다.
+#[test]
+fn a_cluster_of_pm_direct_tickets_goes_to_the_close() {
+    let lab = SessionLab::new("review-all-direct");
+    for id in ["T-0001", "T-0002"] {
+        lab.ticket(id, "pm-direct", "n/a");
+    }
+    lab.commit_board("tier");
+    lab.open_pm();
+    write(&lab.slot().join("a/x.txt"), "PM 이 고침\n");
+    lab.slots.git(&lab.slot(), &["commit", "-q", "-am", "PM 이 고침"]);
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    assert!(shown.contains("PM 이 직접 고치는 티켓뿐이다") && !shown.contains("리뷰가 끝났고") && !shown.contains("pm session assign"), "{shown}");
+    let refused = lab.shell(PM_SESSION, &format!("pm session assign code-reviewer {CLUSTER} '글'")).exits(1);
+    assert!(refused.contains("리뷰를 맡길 티켓이 없다") && refused.contains(&format!("pm finish --cluster {CLUSTER}")), "{refused}");
+    finish_as_shown(&lab, &["T-0001", "T-0002"]);
+}
+
+/// 완료 조건을 채우고 보인 종결 명령을 부른다.
+fn finish_as_shown(lab: &SessionLab, ids: &[&str]) {
+    let integration = lab.slots.tmp.0.join("integration").display().to_string();
+    lab.slots.git(&lab.slot(), &["worktree", "add", "-q", &integration, "main"]);
+    for id in ids {
+        let path = lab.board().join(format!("tickets/claimed/{id}-x.md"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("- [ ] 구현", "- [x] 구현")).unwrap();
+    }
+    let command = shown_command(lab, "pm finish --cluster");
+    lab.shell(PM_SESSION, &command).ok();
+    for id in ids {
+        assert!(lab.board().join(format!("tickets/done/{id}-x.md")).exists(), "{id}");
+    }
+}

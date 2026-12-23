@@ -10,7 +10,7 @@ use crate::paths::{display, rel_to_repo, session_file};
 use crate::pool_store::{edit_records, read_records, Records};
 use crate::session_harness::{session_env, SessionError, SessionHarness, SessionState};
 use crate::session_store::{post, read_seen, NewMail};
-use crate::session_wake::{missed_text, reach_with, ReachTiming};
+use crate::session_wake::{missed_text, reach_with, Missed, ReachTiming};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::session_rules::{watch_act, MailKind, NoticeReason, Observation, SeenState, WatchAct, WatchTiming, NOTICE_ASKED, PM_NAME};
 use pm_core::worktree_records::{SessionRow, Work};
@@ -57,7 +57,7 @@ fn watch(ctx: &Ctx, id: u64, timing: &WatchTiming, harness: &MakeHarness, interr
         let seen = observe(ctx, row, harness, &mut memory)?;
         if deliver_step(ctx, row, &seen, timing, harness, &mut memory)? {
             let previous = row.work.first().and_then(|work| work.notice.as_deref());
-            notify_step(ctx, &records, row, watch_act(previous, &seen, timing), timing, harness)?;
+            notify_step(ctx, row, watch_act(previous, &seen, timing), timing, harness)?;
         }
         if interrupted() {
             return Ok(Exit::Interrupted);
@@ -99,10 +99,12 @@ fn deliver_step(ctx: &Ctx, row: &SessionRow, seen: &Observation, timing: &WatchT
     }
     let missed = match reach_with(ctx, row.id, &reach_timing(timing), harness)? {
         Ok(_) => return Ok(true),
+        // 되풀이의 끝에서 멈춘다.
+        Err(Missed::Interrupted) => return Ok(false),
         Err(missed) => missed,
     };
     memory.undelivered = Some((row.mail_to, seen.state));
-    tell_pm(ctx, row, NoticeReason::Unreachable, &missed_text(&missed, row, open_command(row, harness).as_deref()), timing, harness)?;
+    tell_pm(ctx, row, NoticeReason::Unreachable, &missed_text(&missed, row, open_command(row, harness).as_deref()), &|_| true, timing, harness)?;
     Ok(false)
 }
 
@@ -127,9 +129,9 @@ fn targets(row: &SessionRow) -> String {
 }
 
 /// 판정대로 되묻거나 알리거나 풀린 표시를 지운다.
-fn notify_step(ctx: &Ctx, records: &Records, row: &SessionRow, act: WatchAct, timing: &WatchTiming, harness: &MakeHarness) -> Result<(), PmError> {
-    // 읽은 뒤에 낸 일에는 알리지 않는다. 되묻기나 알림은 지금도 열려 있는 일의 것이다.
-    let still_open = |records: &Records| records.by_id(row.id).is_some_and(|now| !now.work.is_empty() && now.work == row.work);
+fn notify_step(ctx: &Ctx, row: &SessionRow, act: WatchAct, timing: &WatchTiming, harness: &MakeHarness) -> Result<(), PmError> {
+    // 하네스에 묻는 동안 일을 냈거나 대화가 바뀌었으면 판정이 옛것이다. 적을 때 기록 잠금 안에서 다시 견준다.
+    let still_open = |records: &Records| records.by_id(row.id).is_some_and(|now| !now.work.is_empty() && now.work == row.work && now.session == row.session);
     match act {
         WatchAct::None => Ok(()),
         WatchAct::Clear => edit_records(&ctx.home, |records| {
@@ -152,7 +154,6 @@ fn notify_step(ctx: &Ctx, records: &Records, row: &SessionRow, act: WatchAct, ti
             }
             Ok(())
         }
-        WatchAct::Notify(_) if !still_open(records) => Ok(()),
         WatchAct::Notify(reason) => {
             let open = open_command(row, harness);
             let detail = match (reason, open) {
@@ -164,7 +165,7 @@ fn notify_step(ctx: &Ctx, records: &Records, row: &SessionRow, act: WatchAct, ti
                 (_, Some(open)) => format!("`{open}` 로 열어 본다. 이어 가게 하려면 `pm session send {} '<글>'`, 거두려면 `pm session end {} --force` 다", row.name, row.name),
                 (_, None) => format!("이어 가게 하려면 `pm session send {} '<글>'`, 거두려면 `pm session end {} --force` 다", row.name, row.name),
             };
-            tell_pm(ctx, row, reason, &detail, timing, harness)
+            tell_pm(ctx, row, reason, &detail, &still_open, timing, harness)
         }
     }
 }
@@ -179,9 +180,12 @@ fn set_notice(records: &mut Records, id: u64, notice: Option<&str>) {
     }
 }
 
-/// PM 의 편지함에 알림을 적고 PM 을 깨운다. PM 을 깨우지 못해도 다시 하지 않는다. 편지는 남아 다음 `bootstrap` 이 보인다.
-fn tell_pm(ctx: &Ctx, row: &SessionRow, reason: NoticeReason, detail: &str, timing: &WatchTiming, harness: &MakeHarness) -> Result<(), PmError> {
+/// `holds` 가 참이면 PM 의 편지함에 알림을 적고 PM 을 깨운다. PM 을 깨우지 못해도 다시 하지 않는다. 편지는 남아 다음 `bootstrap` 이 보인다.
+fn tell_pm(ctx: &Ctx, row: &SessionRow, reason: NoticeReason, detail: &str, holds: &dyn Fn(&Records) -> bool, timing: &WatchTiming, harness: &MakeHarness) -> Result<(), PmError> {
     let pm = edit_records(&ctx.home, |records| {
+        if !holds(records) {
+            return Ok(None);
+        }
         let Some(pm) = records.named(&row.task, PM_NAME).map(|pm| pm.id) else { return Ok(None) };
         set_notice(records, row.id, Some(reason.as_str()));
         let work = if row.work.is_empty() { String::new() } else { format!(" ({})", targets(row)) };

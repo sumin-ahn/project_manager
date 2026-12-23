@@ -27,7 +27,7 @@ use pm_infra::session_harness::{harness_for, SessionError, SessionState};
 use pm_infra::session_next::next_lines;
 use pm_infra::session_store::{caller, mail, mails_after, mark_read, post, sessions_in_env, take_claim, NewMail};
 use pm_infra::session_watch::{ensure_watchers, run_watch};
-use pm_infra::session_wake::{missed_text, reach, wait_for_mail, HarnessWatch, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
+use pm_infra::session_wake::{missed_text, Missed, reach, wait_for_mail, HarnessWatch, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -144,7 +144,7 @@ pub(crate) fn show_next(ctx: &Ctx, row: Option<&SessionRow>) -> Result<(), PmErr
 
 /// `pm bootstrap` 과 `pm finish` 의 끝 — 그 task 의 PM 이 지금 할 수 있는 일.
 pub(crate) fn show_next_for_pm(ctx: &Ctx, task: &str) -> Result<(), PmError> {
-    match records_of(ctx)?.named(task, PM) {
+    match records_of(ctx)?.named(task, PM_NAME) {
         Some(row) => show_next(ctx, Some(row)),
         None => Ok(()),
     }
@@ -228,20 +228,32 @@ pub(crate) fn watch_over(ctx: &Ctx, task: &str) -> Result<(), PmError> {
     ensure_watchers(ctx, task, &program)
 }
 
+/// 띄우거나 깨우지 못한 것.
+pub(crate) enum Unreached {
+    /// Ctrl+C. 종료 130 이다.
+    Interrupted,
+    Reason(String),
+}
+
 /// 받는 세션을 깨운다. 깨우지 못했으면 까닭 글이다.
-pub(crate) fn wake_or_reason(ctx: &Ctx, id: u64) -> Result<Result<Reach, String>, PmError> {
+pub(crate) fn wake_or_reason(ctx: &Ctx, id: u64) -> Result<Result<Reach, Unreached>, PmError> {
     let missed = match reach(ctx, id, &ReachTiming::standard())? {
         Ok(reached) => return Ok(Ok(reached)),
+        Err(Missed::Interrupted) => return Ok(Err(Unreached::Interrupted)),
         Err(missed) => missed,
     };
     let records = records_of(ctx)?;
     let row = records.by_id(id).ok_or_else(|| EngineError::new("값 오류", format!("세션 {id} 이 기록에 없다")))?;
-    Ok(Err(missed_text(&missed, row, open_command(ctx, row, false).as_deref())))
+    Ok(Err(Unreached::Reason(missed_text(&missed, row, open_command(ctx, row, false).as_deref()))))
 }
 
-/// 이어 열었을 때 붙이는 말.
+/// 바로 읽지 않는 길에 붙이는 말.
 pub(crate) fn reach_note(reached: Reach) -> &'static str {
-    if reached == Reach::Resumed { " (멈춘 세션을 이어 열었다)" } else { "" }
+    match reached {
+        Reach::Resumed => " (멈춘 세션을 이어 열었다)",
+        Reach::OnJoin => " (등록할 때 읽는다)",
+        Reach::Waiting | Reach::Working => "",
+    }
 }
 
 // ── 맡은 일 보이기 ────────────────────────────────────────────────────────
@@ -481,7 +493,11 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
             ctx.out.line(&format!("보냄: 메시지 {} → {name}{}", sent.n, reach_note(reached)));
             Exit::Success
         }
-        Err(reason) => {
+        Err(Unreached::Interrupted) => {
+            ctx.out.line(&format!("저장: 메시지 {} → {name}", sent.n));
+            return Ok(Exit::Interrupted);
+        }
+        Err(Unreached::Reason(reason)) => {
             ctx.out.line(&format!("저장: 메시지 {} → {name}", sent.n));
             ctx.out.err_line(&format!("멈춤: {reason}"));
             Exit::Rejected
@@ -501,7 +517,8 @@ fn cmd_inbox(ctx: &Ctx, wait: bool) -> Result<Exit, PmError> {
     let guard = interrupt_guard()?;
     let harness = HarnessWatch::new();
     match wait_for_mail(&ctx.home, row.id, &row.session, WaitFor::Read, &WaitTiming::standard(), &|| harness.gone(), &|| guard.interrupted())? {
-        WaitEnd::Mail(_) | WaitEnd::TimedOut => show_unread(ctx, &row, "새 메시지 없음"),
+        // 기다리는 동안 일이 맡겨졌을 수 있다. 행을 다시 읽는다.
+        WaitEnd::Mail(_) | WaitEnd::TimedOut => show_unread(ctx, &registered(ctx)?, "새 메시지 없음"),
         WaitEnd::Replaced | WaitEnd::Gone => {
             ctx.out.line("다른 기다림이 이어받았다");
             Ok(Exit::Success)
@@ -588,7 +605,7 @@ fn cmd_end(ctx: &Ctx, name: &str, task: Option<&str>, force: bool) -> Result<Exi
         for lease in &mut records.leases {
             lease.editing.retain(|(_, id)| *id != row.id);
         }
-        if let Some(pm) = records.named(&task, PM).map(|pm| pm.id).filter(|_| !now.work.is_empty()) {
+        if let Some(pm) = records.named(&task, PM_NAME).map(|pm| pm.id).filter(|_| !now.work.is_empty()) {
             let text = format!("{name} 를 끝내며 맡은 일을 취소했다: {}. 라운드와 고치던 변경은 남아 있다", open(&now));
             let tickets = now.work.iter().filter_map(|work| work.ticket.clone()).collect();
             post_known(ctx, records, asked_by, NewMail { kind: MailKind::Drop, from: None, to: pm, tickets, rounds: Vec::new(), text })?;
@@ -637,6 +654,3 @@ fn cmd_watch(ctx: &Ctx, id: u64) -> Result<Exit, PmError> {
 pub(crate) fn is_submitted(text: &str) -> bool {
     !submit_records(text).is_empty()
 }
-
-/// PM 행의 이름.
-pub(crate) const PM: &str = PM_NAME;

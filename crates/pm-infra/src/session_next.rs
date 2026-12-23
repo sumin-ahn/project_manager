@@ -186,9 +186,18 @@ enum Stage {
     Blocked(String),
 }
 
+/// PM 이 직접 고치는 티켓인가.
+fn is_pm_direct(ticket: &TicketFacts) -> bool {
+    ticket.tier.as_deref() == Some(PM_DIRECT_TIER)
+}
+
 fn stage(ticket: &TicketFacts) -> Result<Stage, EngineError> {
-    if ticket.tier.as_deref() == Some(PM_DIRECT_TIER) {
-        return Ok(Stage::Ready);
+    // 맡길 일이 없는 티켓이다. 앞서 맡겼을 때의 리뷰가 있으면 종결이 그 처분을 보므로 여기서도 본다.
+    if is_pm_direct(ticket) {
+        return Ok(match review_resolution_input_problem(&ticket.text, &ticket.rounds)? {
+            None => Stage::Ready,
+            Some(problem) => Stage::Blocked(format!("pm-direct 인데 앞서 맡긴 라운드가 끝나지 않았다. 이어 맡기려면 `pm board tier {} normal`. {}", ticket.id, problem.lines().next().unwrap_or_default())),
+        });
     }
     let Some(developed) = ticket.last_submitted(SessionRole::Developer.as_str()) else {
         return Ok(Stage::ToDevelop(format!("tier: {}", ticket.tier.as_deref().unwrap_or("없음"))));
@@ -254,7 +263,7 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &TicketFacts) 
         return Ok(vec![now("작업 폴더", format!("{cluster}: `pm worktree switch <슬롯> {branch}` ({slots})"))]);
     }
     let working = |ticket: &str| open_work(records, task).any(|(_, work)| work.ticket.as_deref() == Some(ticket));
-    let (mut items, mut stages) = (Vec::new(), Vec::new());
+    let (mut items, mut stages, mut assigned) = (Vec::new(), Vec::new(), 0);
     for member in cluster_live_members(&ctx.home, cluster, ctx.out)? {
         let ticket = match TicketFacts::load(ctx, &member)? {
             Ok(ticket) => ticket,
@@ -263,6 +272,7 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &TicketFacts) 
                 return Ok(items);
             }
         };
+        assigned += usize::from(!is_pm_direct(&ticket));
         if working(&member) || !matches!(ticket.status.as_str(), "claimed" | "done") {
             stages.push(None);
             continue;
@@ -277,12 +287,12 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &TicketFacts) 
         }
         stages.push(Some(stage));
     }
-    let count = stages.len();
     if !stages.is_empty() && stages.iter().all(|stage| matches!(stage, Some(Stage::ToReview | Stage::Ready))) {
         items.push(if stages.iter().all(|stage| matches!(stage, Some(Stage::Ready))) {
-            now("종결", format!("{cluster}. 리뷰가 끝났고 남은 지적이 없음: `pm finish --cluster {cluster} --task {task}`"))
+            let why = if assigned == 0 { "PM 이 직접 고치는 티켓뿐이다. 고친 것을 묶음 브랜치에 커밋한 뒤" } else { "리뷰가 끝났고 남은 지적이 없음:" };
+            now("종결", format!("{cluster}. {why} `pm finish --cluster {cluster} --task {task}`"))
         } else {
-            now("리뷰 맡기기", format!("{cluster}. 구현 {count}건이 모두 제출됨: `pm session assign code-reviewer {cluster} '<글>'`"))
+            now("리뷰 맡기기", format!("{cluster}. 구현 {assigned}건이 모두 제출됨: `pm session assign code-reviewer {cluster} '<글>'`"))
         });
     }
     Ok(items)

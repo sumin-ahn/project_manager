@@ -120,3 +120,22 @@ fn an_interrupt_ends_both_places() {
     let lock = rig.home.local_dir.join("sessions/2.wait.lock");
     pm_infra::fs::exclusive_file_lock(&lock, pm_infra::fs::DEFAULT_LOCK_MODE, || Ok::<_, PmError>(assert_eq!(stopped(&|| true), WaitEnd::Interrupted))).unwrap();
 }
+
+/// 하네스가 사라진 뒤에 온 편지는 사라진 세션의 훅이 가져가지 않는다. 다음 `send` 나 지켜보는 쪽이 그 편지로 깨운다.
+#[test]
+fn a_mail_after_the_harness_is_gone_is_left() {
+    let rig = SessionRig::new("wait-gone-mail");
+    let slow = WaitTiming { poll: Duration::from_secs(1), ..QUICK };
+    let gone = AtomicBool::new(false);
+    let end = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| wait(&rig, WaitFor::Wake, &slow, &gone).unwrap());
+        until_waiting(&rig);
+        // 첫 확인이 끝나고 다음 확인까지 쉬는 사이다.
+        std::thread::sleep(Duration::from_millis(200));
+        gone.store(true, Ordering::SeqCst);
+        send(&rig, "늦은 글");
+        waiting.join().unwrap()
+    });
+    assert_eq!(end, WaitEnd::Gone);
+    assert_eq!(rig.row("developer").woke_to, 0);
+}

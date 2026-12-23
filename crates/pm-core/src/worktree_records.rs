@@ -305,7 +305,7 @@ pub struct SessionRow {
 }
 
 /// 0 이상의 정수.
-fn unsigned(value: &JValue) -> Option<u64> {
+pub(crate) fn unsigned(value: &JValue) -> Option<u64> {
     value.as_int().and_then(|number| u64::try_from(number).ok())
 }
 
@@ -313,7 +313,7 @@ fn optional_text_value(text: &Option<String>) -> JValue {
     text.clone().map_or(JValue::Null, JValue::Str)
 }
 
-fn text_array(items: &[String]) -> JValue {
+pub(crate) fn text_array(items: &[String]) -> JValue {
     JValue::Arr(items.iter().cloned().map(JValue::Str).collect())
 }
 

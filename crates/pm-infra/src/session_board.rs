@@ -70,6 +70,9 @@ impl TicketFacts {
 
     /// 이 task 가 잡은 티켓이 아닌 까닭. 잡은 것이면 None 이다.
     pub fn claim_problem(&self, ctx: &Ctx, task: &str) -> Result<Option<String>, PmError> {
+        if self.status == "done" {
+            return Ok(Some(format!("{} 는 끝난 티켓이다. 다시 맡기려면 `pm board reopen {} --reason '<사유>'` 뒤에 잡는다", self.id, self.id)));
+        }
         if self.status != "claimed" {
             return Ok(Some(format!("{} 를 아직 잡지 않았다 ({}). `pm board claim {} --task {task}`", self.id, self.status, self.id)));
         }

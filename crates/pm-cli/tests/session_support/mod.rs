@@ -420,6 +420,30 @@ impl SessionLab {
         }
     }
 
+    /// 가짜 `claude` 가 명령 `kind` 에 답하는 데 걸리는 초.
+    pub fn slow_harness(&self, kind: &str, seconds: &str) {
+        std::fs::write(self.state.join(format!("slow-{kind}")), seconds).unwrap();
+    }
+
+    /// 가짜 `claude` 의 기록 `log`(`began`, `answered`)에 `kind` 가 적힌 수.
+    pub fn harness_calls(&self, log: &str, kind: &str) -> usize {
+        std::fs::read_to_string(self.state.join(log)).unwrap_or_default().lines().filter(|line| *line == kind).count()
+    }
+
+    /// `done` 이 참이 될 때까지 기다린다.
+    pub fn until(&self, what: &str, done: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < LIMIT, "{what}: 기다리는 시간을 넘겼다");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// `pm <args…>` 를 띄우기만 한다.
+    pub fn spawn_pm(&self, session: &str, args: &[&str]) -> Child {
+        self.pm_command(Some(session), args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    }
+
     /// `Stop` 훅 하나를 띄운다. 터미널이나 `--bg` 세션의 것이다.
     pub fn stop_hook(&self, session: &str) -> Waiting {
         self.stop_hook_from(session, "cli")

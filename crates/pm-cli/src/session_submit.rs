@@ -2,7 +2,7 @@
 //!
 //! 커밋은 자기가 고친 파일만 한다. 끊기거나 실패한 뒤 다시 부르면 이미 한 커밋을 건너뛰고 이어 간다.
 
-use crate::session_cmd::{interrupt_guard, is_target, registered, stop, stop_if_any, wake_or_reason, PM};
+use crate::session_cmd::{interrupt_guard, is_target, registered, stop, stop_if_any, wake_or_reason, Unreached};
 use crate::text_arg::read_text_arg;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::review_contract::review_collect_problem;
@@ -10,7 +10,7 @@ use pm_core::review_state::review_engine_error;
 use pm_core::review_verdict::round_verdict;
 use pm_core::round_form::developer_submit_problem;
 use pm_core::round_rules::{parse_round_filename, Round};
-use pm_core::session_rules::{message_text_problem, with_submit_record, MailKind, SessionRole, SubmitRecord};
+use pm_core::session_rules::{message_text_problem, with_submit_record, MailKind, SessionRole, SubmitRecord, PM_NAME};
 use pm_core::sha256::sha256_hex;
 use pm_core::worktree_records::{SessionRow, Work, WorkCommit};
 use pm_infra::clock::now_local;
@@ -168,13 +168,8 @@ fn round_problem(item: &Submitting) -> Result<Option<String>, PmError> {
 
 // ── 단계 2 ───────────────────────────────────────────────────────────────
 
-/// 커밋한 뒤의 요약. 편지에 적는다.
-struct Summary {
-    line: String,
-}
-
 /// 슬롯의 차례를 잡고 자기 변경을 시험하고 커밋한다. 끊기면 None 이다.
-fn commit_changes(ctx: &Ctx, args: &SubmitArgs, plan: &Plan, guard: &InterruptGuard) -> Result<Option<Summary>, PmError> {
+fn commit_changes(ctx: &Ctx, args: &SubmitArgs, plan: &Plan, guard: &InterruptGuard) -> Result<Option<String>, PmError> {
     let tree = slot_path(&ctx.home, &plan.slot);
     let done = with_slot_lock(ctx, &plan.slot, plan.row.id, &|| guard.interrupted(), || {
         if let Some(problem) = tree_problem(ctx, &tree, &plan.branch)? {
@@ -336,20 +331,19 @@ fn commits_of(records: &Records, plan: &Plan) -> Vec<WorkCommit> {
     commits
 }
 
-fn earlier_summary(records: &Records, plan: &Plan) -> Summary {
+fn earlier_summary(records: &Records, plan: &Plan) -> String {
     let commits = commits_of(records, plan);
-    let line = if commits.is_empty() {
+    if commits.is_empty() {
         "구현 제출. 커밋 없음".to_string()
     } else {
         let shas: Vec<&str> = commits.iter().map(|commit| short_sha(&commit.sha)).collect();
         let tested = if commits.iter().all(|commit| commit.tests.is_empty()) { "시험 없음" } else { "시험 통과" };
         format!("구현 제출. 커밋 {}. {tested}", shas.join(", "))
-    };
-    Summary { line }
+    }
 }
 
 /// 리뷰는 커밋하지 않는다. 슬롯에 변경이 있으면 거절이다.
-fn review_summary(ctx: &Ctx, plan: &Plan, tree: &Path) -> Result<Summary, PmError> {
+fn review_summary(ctx: &Ctx, plan: &Plan, tree: &Path) -> Result<String, PmError> {
     let changes: Vec<String> = slot_changes(ctx.git, tree)?.into_iter().map(|change| change.path).collect();
     if !changes.is_empty() {
         return Err(stop(format!("리뷰를 내려는데 {} 에 변경이 있다: {}. 되돌린 뒤 다시 부른다", plan.slot, changes.join(", "))));
@@ -363,7 +357,7 @@ fn review_summary(ctx: &Ctx, plan: &Plan, tree: &Path) -> Result<Summary, PmErro
     }
     let verdict = if rejected { "반려" } else { "통과" };
     ctx.out.line(&format!("판정: {verdict}, 필수 지적 {findings}건"));
-    Ok(Summary { line: format!("리뷰 제출. 판정 {verdict}, 필수 지적 {findings}건") })
+    Ok(format!("리뷰 제출. 판정 {verdict}, 필수 지적 {findings}건"))
 }
 
 // ── 단계 3, 4 ────────────────────────────────────────────────────────────
@@ -413,17 +407,17 @@ fn close_rounds(ctx: &Ctx, plan: &Plan) -> Result<(), PmError> {
 }
 
 /// 맡은 일을 지우고 PM 에게 알린다. PM 을 깨우지 못해도 제출은 끝난 것이다.
-fn finish_work(ctx: &Ctx, plan: &Plan, summary: &Summary) -> Result<Exit, PmError> {
+fn finish_work(ctx: &Ctx, plan: &Plan, summary: &str) -> Result<Exit, PmError> {
     let rounds: Vec<String> = plan.works.iter().filter_map(|item| item.work.round.clone()).collect();
     let text = match &plan.text {
-        Some(text) => format!("{}\n{text}", summary.line),
-        None => summary.line.clone(),
+        Some(text) => format!("{summary}\n{text}"),
+        None => summary.to_string(),
     };
     let sent = edit_records(&ctx.home, |records| {
         if let Some(row) = records.by_id_mut(plan.row.id) {
             row.work.retain(|work| !plan.is_mine(work));
         }
-        let Some(pm) = records.named(&plan.row.task, PM).map(|row| row.id) else { return Ok(None) };
+        let Some(pm) = records.named(&plan.row.task, PM_NAME).map(|row| row.id) else { return Ok(None) };
         let mail = NewMail { kind: MailKind::Submit, from: Some(&plan.row), to: pm, tickets: plan.targets(), rounds: rounds.clone(), text: text.clone() };
         Ok(Some((pm, post(&ctx.home, ctx.clock, records, mail)?.n)))
     })?;
@@ -433,8 +427,10 @@ fn finish_work(ctx: &Ctx, plan: &Plan, summary: &Summary) -> Result<Exit, PmErro
         return Ok(Exit::Success);
     };
     ctx.out.line(&format!("제출: {targets} → pm (메시지 {number})"));
-    if let Err(reason) = wake_or_reason(ctx, pm)? {
-        ctx.out.line(&format!("깨우지 못함: {reason}"));
+    match wake_or_reason(ctx, pm)? {
+        Ok(_) => {}
+        Err(Unreached::Interrupted) => return Ok(Exit::Interrupted),
+        Err(Unreached::Reason(reason)) => ctx.out.line(&format!("깨우지 못함: {reason}")),
     }
     ctx.out.line("다음 할 일: 이 턴을 끝낸다. 다음 일은 메시지로 온다.");
     Ok(Exit::Success)

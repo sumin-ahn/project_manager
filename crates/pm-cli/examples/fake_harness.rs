@@ -28,7 +28,9 @@
 //!   복사본이다.
 //! - `agents --json --all`: 멈춘 세션은 `state: stopped` 로 남고 `status` 가 없다. 외부 통신을 끄는 변수 없이 부르면 `loud` 에 적는다.
 //! - `stop <번호나 앞 8자>`.
-//! - `fail-<bg|agents|stop>` 파일이 있으면 그 명령은 파일의 글을 내고 종료 1 이다.
+//! - `fail-<bg|agents|stop>` 파일이 있으면 그 명령은 파일의 글을 내고 종료 1 이다. `fail-next-<…>` 는 한 번만이다.
+//! - `slow-<bg|agents|stop>` 파일이 있으면 그 초만큼 뒤에 답한다. 받은 때 `began`, 답한 뒤 `answered` 에 종류를 한 줄 적는다.
+//! - `--bg` 는 받은 환경 가운데 `CLAUDE_CODE_` 로 시작하는 이름을 `launch-env` 에 적는다.
 //! `-p` 는 답을 낸 뒤 작업 폴더의 `.claude/settings.json` 에 기다리는 `Stop` 항목이 있으면 그 훅을 돌리고 끝나기를 기다린다. 출력도 그때까지
 //! 나오지 않는다.
 
@@ -340,8 +342,24 @@ fn claude_session_command(state: &Path, args: &[String]) -> Option<ExitCode> {
         words if words.contains(&"--bg") => "bg",
         _ => return None,
     };
+    append(&state.join("began"), &format!("{kind}\n"));
+    if let Ok(seconds) = fs::read_to_string(state.join(format!("slow-{kind}"))) {
+        sleep(Duration::from_secs_f64(seconds.trim().parse().expect("초")));
+    }
+    let code = answer_session_command(state, args, kind);
+    append(&state.join("answered"), &format!("{kind}\n"));
+    Some(code)
+}
+
+fn answer_session_command(state: &Path, args: &[String], kind: &str) -> ExitCode {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let once = state.join(format!("fail-next-{kind}"));
+    if let Ok(text) = fs::read_to_string(&once) {
+        fs::remove_file(once).expect("한 번 실패 지우기");
+        return fail(&text, 1);
+    }
     if let Ok(text) = fs::read_to_string(state.join(format!("fail-{kind}"))) {
-        return Some(fail(&text, 1));
+        return fail(&text, 1);
     }
     let folder = state.join("sessions");
     fs::create_dir_all(&folder).expect("세션 폴더");
@@ -350,18 +368,18 @@ fn claude_session_command(state: &Path, args: &[String]) -> Option<ExitCode> {
             append(&state.join("loud"), "agents\n");
         }
         println!("{}", list_sessions(&folder));
-        return Some(ExitCode::SUCCESS);
+        return ExitCode::SUCCESS;
     }
     let cwd = std::env::current_dir().expect("현재 폴더").display().to_string();
     if kind == "stop" {
         let Some(id) = session_names(&folder).into_iter().find(|id| id.starts_with(words[1])) else {
-            return Some(fail(&format!("No job matching {}\n", words[1]), 1));
+            return fail(&format!("No job matching {}\n", words[1]), 1);
         };
         let path = folder.join(&id);
         let fields = session_fields(&path);
         write_session(&path, &[("name", field(&fields, "name").unwrap_or_default()), ("cwd", &cwd), ("stopped_at", &now_ms().to_string())]);
         println!("stopped {}", &id[..8]);
-        return Some(ExitCode::SUCCESS);
+        return ExitCode::SUCCESS;
     }
     let started = read_or(&state.join("launches"), "").lines().count() + 1;
     let fresh = format!("5e55{started:04x}-0000-4000-8000-{started:012x}");
@@ -381,8 +399,10 @@ fn claude_session_command(state: &Path, args: &[String]) -> Option<ExitCode> {
     let name = name.unwrap_or_else(|| field(&session_fields(&folder.join(from)), "name").unwrap_or_default().to_string());
     write_session(&folder.join(&id), &[("name", &name), ("status", "busy"), ("cwd", &cwd)]);
     append(&state.join("launches"), &format!("{how}\t{id}\t{from}\t{}\n", json_list(args)));
+    let names: String = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).filter(|name| name.starts_with("CLAUDE_CODE_")).map(|name| format!("{name}\n")).collect();
+    append(&state.join("launch-env"), &names);
     println!("backgrounded · {}\n  claude attach {}   open it\n  claude stop {}     stop it", &id[..8], &id[..8], &id[..8]);
-    Some(ExitCode::SUCCESS)
+    ExitCode::SUCCESS
 }
 
 /// 작업 폴더의 설정에 기다리는 `Stop` 훅이 있으면 돌리고 끝나기를 기다린다.

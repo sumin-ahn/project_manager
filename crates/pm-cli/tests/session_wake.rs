@@ -263,3 +263,76 @@ fn context_guidance_is_only_for_the_pm() {
     assert_eq!((seen.model.as_deref(), seen.permission.as_deref()), (Some("fixture-model"), Some("auto")));
     assert!(seen.pct.is_some_and(|pct| pct > 50), "{seen:?}");
 }
+
+/// 쉬는 것으로 읽은 세션이 기다리는 동안 일을 시작하면 멈추지 않는다.
+#[test]
+fn a_turn_started_while_waiting_is_not_stopped() {
+    let (lab, session) = opened("wake-started");
+    lab.set_status(&session, Some("idle"));
+    let known = lab.harness_calls("answered", "agents");
+    let send = lab.spawn_pm(PM_SESSION, &["session", "send", "developer", "글"]);
+    lab.until("첫 물음의 답", || lab.harness_calls("answered", "agents") > known);
+    lab.set_status(&session, Some("busy"));
+    let done = send.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&done.stdout).into_owned();
+    assert!(done.status.success() && out.starts_with("보냄: 메시지 2 → developer\n"), "{out}");
+    assert_eq!((lab.launches().len(), lab.harness_calls("began", "stop")), (1, 0), "{:?}", lab.launches());
+    assert_eq!(lab.row("developer").woke_to, 0, "턴 끝의 훅이 이 편지로 깨운다");
+}
+
+/// 턴이 끝난 뒤 훅이 뜨기까지의 틈에 온 편지는 늦게 뜬 훅이 읽게 한다. 그 세션을 다시 열지 않는다.
+#[test]
+fn a_waiter_that_starts_late_gets_the_mail() {
+    let (lab, session) = opened("wake-late");
+    lab.set_status(&session, Some("idle"));
+    let known = lab.harness_calls("answered", "agents");
+    let send = lab.spawn_pm(PM_SESSION, &["session", "send", "developer", "글"]);
+    lab.until("첫 물음의 답", || lab.harness_calls("answered", "agents") > known);
+    // 훅은 기다리는 3초 안에서 늦게 뜬다. 기다리지 않는 판이면 그 전에 세션을 멈춘다.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(lab.harness_calls("began", "stop"), 0);
+    assert_eq!(lab.stop_hook(&session).end().0, 2);
+    assert!(send.wait_with_output().unwrap().status.success());
+    assert_eq!((lab.launches().len(), lab.harness_calls("began", "stop")), (1, 0));
+}
+
+/// 기다리는 동안 맡은 일의 슬롯과 라운드가 나온다.
+#[test]
+fn waiting_inbox_shows_the_new_work() {
+    let lab = SessionLab::new("wake-new-work");
+    lab.open_pm();
+    lab.shell(USER_SESSION, "pm session join developer --task main").ok();
+    let wait = lab.spawn_pm(USER_SESSION, &["session", "inbox", "--wait"]);
+    let id = lab.row("developer").id;
+    lab.until("기다리는 inbox", || pm_infra::session_wake::waiter_present(&lab.engine_home(), id).unwrap());
+    lab.shell(PM_SESSION, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
+    let out = String::from_utf8_lossy(&wait.wait_with_output().unwrap().stdout).into_owned();
+    assert!(out.contains("쿠폰 칸을 더한다") && out.contains("  T-0001 구현, 슬롯 work/shop_1\n") && out.contains("rounds/T-0001/01-developer.md"), "{out}");
+}
+
+/// 하네스에 묻는 동안과 기다리는 쪽을 기다리는 동안의 Ctrl+C 는 종료 130 이다. 편지와 맡은 일은 남고 다음 부름이 깨운다.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_while_asking_the_harness_ends_130() {
+    let (lab, session) = opened("wake-interrupt");
+    let interrupted = |args: &[&str], log: &str| {
+        let known = lab.harness_calls(log, "agents");
+        let child = lab.spawn_pm(PM_SESSION, args);
+        lab.until("하네스 물음", || lab.harness_calls(log, "agents") > known);
+        assert!(std::process::Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap().success());
+        let done = child.wait_with_output().unwrap();
+        (done.status.code(), String::from_utf8_lossy(&done.stdout).into_owned() + &String::from_utf8_lossy(&done.stderr))
+    };
+    lab.set_status(&session, Some("idle"));
+    let (code, text) = interrupted(&["session", "send", "developer", "글"], "answered");
+    assert_eq!(code, Some(130), "3초 기다리는 동안: {text}");
+    lab.slow_harness("agents", "20");
+    let (code, text) = interrupted(&["session", "send", "developer", "글"], "began");
+    assert_eq!(code, Some(130), "send: {text}");
+    assert!(text.contains("저장: 메시지 3 → developer"), "{text}");
+    let (code, text) = interrupted(&["session", "assign", "developer", "T-0002", "글"], "began");
+    assert_eq!(code, Some(130), "assign: {text}");
+    let row = lab.row("developer");
+    assert_eq!((row.mail_to, row.woke_to, row.work.len()), (4, 0, 2));
+    assert_eq!(lab.launches().len(), 1);
+}

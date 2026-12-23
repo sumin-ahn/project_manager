@@ -107,6 +107,10 @@ fn attention(row: &SessionRow, state: &SessionState, unread: usize, waits: bool)
     let notice = row.work.iter().filter_map(|work| work.notice.as_deref()).find(|notice| *notice != NOTICE_ASKED).and_then(NoticeReason::from_notice);
     match state {
         SessionState::WaitingForUser(_) => Some("허용을 기다린다. 여는 명령으로 창을 열어 정한다".into()),
+        // 번호가 없으면 이어 열 대화가 없다. 메시지를 보내도 읽을 세션이 뜨지 않는다.
+        SessionState::Closed if row.session.is_empty() && row.opened_by == OpenedBy::Pm && (!row.work.is_empty() || unread > 0) => {
+            Some(format!("등록하지 않은 채 닫혔다. `pm session end {} --force` 로 거둔 뒤 다시 맡긴다", row.name))
+        }
         SessionState::Closed if !row.work.is_empty() => Some("닫혔는데 맡은 일이 있다. 메시지를 보내면 이어 연다".into()),
         SessionState::Closed if unread > 0 && row.is_pm() => Some(format!("닫혔는데 안 읽은 메시지가 {unread}건 있다. 다음 `pm bootstrap --task {}` 가 보인다", row.task)),
         SessionState::Closed if unread > 0 => Some(format!("닫혔는데 안 읽은 메시지가 {unread}건 있다")),
