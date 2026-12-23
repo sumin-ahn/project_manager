@@ -1,5 +1,4 @@
-//! OpenCode 플러그인(R7-09) — 출하 `templates/opencode/.opencode/lib` 의 엔진 호출(`pm board`·`pm log`·`pm principles`·
-//! `pm hook opencode delegate-channel`)을 node 로 돌려 본다. node 가 PATH 에 없으면 이 시험은 실패한다(PM 판단 6: 조용히
+//! OpenCode 플러그인(R7-09) — 출하 `templates/opencode/.opencode/lib` 의 엔진 호출(`pm hook opencode <이름>`)을 node 로 돌려 본다. node 가 PATH 에 없으면 이 시험은 실패한다(PM 판단 6: 조용히
 //! 건너뛰지 않는다).
 //!
 //! `tests/opencode/*.test.cjs` 마다 `node <시험 파일> <가짜 pm> <실제 pm> <출하 .opencode> <작업 폴더>` 를 띄워 종료 코드 0 과

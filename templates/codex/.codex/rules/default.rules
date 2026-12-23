@@ -35,11 +35,11 @@ prefix_rule(
 prefix_rule(
     pattern = [
         "pm",
-        ["board", "domain", "bootstrap", "handoff", "log", "update", "finish"],
+        ["board", "domain", "bootstrap", "handoff", "log", "update", "finish", "session", "adr"],
     ],
     decision = "allow",
     justification = "These PM engine commands are routine project-management entry points.",
-    match = ["pm board list", "pm finish --cluster C-x"],
+    match = ["pm board list", "pm finish --cluster C-x", "pm session inbox"],
 )
 
 # 사용자가 normal push를 상시 승인했다. fast-forward 원격 게시는 무질의로 실행하고,

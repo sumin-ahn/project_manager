@@ -7,10 +7,9 @@ use crate::ctx::Ctx;
 use crate::ctx_hooks::{claim_notice, level_guidance, recall_principles, reset_principles, NoticeClaim};
 use crate::guard::{judge_git_check_command, judge_tool_input, record_git_grants, write_tool_path_key, GrantError, ShellName, Verdict};
 use crate::home_lookup::find_root;
-use crate::hook_entry::{cwd_or_root, failure_parts, site, GRANT_MARKER};
+use crate::hook_entry::{cwd_or_root, recovery_or_reason, site, GRANT_MARKER};
 use crate::pool_store::read_records;
 use crate::session_notes::{leave, take, Note};
-use crate::session_snapshot::recovery_text;
 use crate::session_store::{read_fill, read_seen, session_home, write_fill, write_seen};
 use crate::stores::local_config;
 use crate::user_home::SystemPasswd;
@@ -21,7 +20,7 @@ use pm_core::ctx_recovery::{classify, CtxThresholds};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::harness_ctx_rules::thresholds;
 use pm_core::home::Home;
-use pm_core::hook_rules::{grant_notice_text, grant_refusal_text, recovery_failure_text, role_grant_text, statusline_line};
+use pm_core::hook_rules::{grant_notice_text, grant_refusal_text, role_grant_text, statusline_line};
 use pm_core::platform::Os;
 use pm_core::principle_rules::RecallOn;
 use pm_core::session_rules::{turn_line, unread_line};
@@ -105,7 +104,7 @@ pub fn agy_pre_invocation(ctx: &Ctx, payload: &JValue, call: &AgyCall, turn: &Ag
     if compacted {
         reset_ctx_cycle(home, call.conversation)?;
         reset_principles(home, call.conversation)?;
-        say(recovery_text(ctx, call.conversation).unwrap_or_else(|error| recovery_failure_text(&failure_parts(&error).1)));
+        say(recovery_or_reason(ctx, call.conversation));
     }
     write_seen(home, call.conversation, now, call.model, None)?;
     if let Some(line) = row.and_then(unread_line) {

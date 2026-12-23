@@ -1426,7 +1426,7 @@ const WORDING: &[Row] = &[
     Row {
         files: &["templates/codex/README.md"],
         has: &[
-            "compaction을 차단하지 않는다", "compaction 횟수를 세는 영속 상태는 두지 않는다", "그 엔벨로프의 모델 도달은 direct TUI에서 미검증이고 headless exec에서는 미도달이다",
+            "compaction을 차단하지 않는다", "compaction 횟수를 세는 영속 상태는 두지 않는다", "압축 뒤 글은 다음 도구 호출의 `additionalContext` 로 넣는다", "압축했다는 표시만 남긴다",
             "Codex CLI 0.147.0 로컬 바이너리의 hook event enum에서 `PostCompact` 지원을 확인", "메인테이너 실측(2026-08-06, codex-cli 0.146.0)", "`--oss` 프로브(`reach-probe/`)", "marker 실행을 확인",
             "`turn_aborted` 0건·`context_compacted` 기록", "후속 turn 정상 계속", "stdout JSONL·stderr·rollout·`CODEX_HOME` 전수 grep", "모델 자기보고도 음성이었다",
             "exec 경로에서 `systemMessage` 안내는 모델에 닿지 않는다(관측만 가능)", "`hookSpecificOutput.additionalContext`는 **모델에 닿는다**", "direct TUI 표시는 미검증", "trusted project와 `/hooks` 승인",

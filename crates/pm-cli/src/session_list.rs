@@ -117,6 +117,7 @@ fn attention(row: &SessionRow, state: &SessionState, unread: usize, waits: bool)
         SessionState::Idle if unread > 0 && !waits && row.opened_by == OpenedBy::User => {
             Some(format!("안 읽은 메시지가 {unread}건 있는데 기다리지 않아 깨울 수 없다. 그 창에 아무 말이나 하면 이어진다"))
         }
+        SessionState::Failed(reason) => Some(format!("턴이 오류로 끝났다: {reason}")),
         _ => notice.map(|reason| format!("{}. PM 이 이어 갈지 정한다", reason.describe())),
     }
 }
@@ -124,7 +125,7 @@ fn attention(row: &SessionRow, state: &SessionState, unread: usize, waits: bool)
 fn state_name(state: &SessionState) -> &'static str {
     match state {
         SessionState::Working => "working",
-        SessionState::Idle => "idle",
+        SessionState::Idle | SessionState::Failed(_) => "idle",
         SessionState::WaitingForUser(_) => "waiting",
         SessionState::Closed => "closed",
         SessionState::Unknown(_) => "unknown",
@@ -134,7 +135,7 @@ fn state_name(state: &SessionState) -> &'static str {
 fn state_text(state: &SessionState) -> &'static str {
     match state {
         SessionState::Working => "일하는 중",
-        SessionState::Idle => "쉼",
+        SessionState::Idle | SessionState::Failed(_) => "쉼",
         SessionState::WaitingForUser(_) => "허용 대기",
         SessionState::Closed => "닫힘",
         SessionState::Unknown(_) => "모름",

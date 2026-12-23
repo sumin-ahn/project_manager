@@ -2,29 +2,29 @@
 //!
 //! 확인(단계 1)에서 걸린 것은 모두 모아 한 번에 내고 아무것도 쓰지 않는다.
 
-use crate::session_cmd::{interrupt_guard, is_submitted, is_target, not_shared, reach_note, registered, stop, stop_if_any, wake_or_reason, watch_over, Unreached};
+use crate::session_cmd::{interrupt_guard, is_submitted, is_target, not_shared, problem_text, reach_note, registered, stop, stop_if_any, wake_or_reason, watch_over, Unreached};
 use crate::text_arg::read_text_arg;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::harness_ctx_rules::ctx_value;
 use pm_core::review_state::PM_DIRECT_TIER;
 use pm_core::round_form::{render_round_form, RoundFormError};
 use pm_core::round_rules::previous_round_of_role;
-use pm_core::session_rules::{first_line, message_text_problem, name_for_tickets, parse_session_name, submit_records, MailKind, SessionName, SessionRole};
+use pm_core::session_rules::{first_line, message_text_problem, name_for_tickets, parse_session_name, submit_records, with_handover_line, MailKind, SessionName, SessionRole};
 use pm_core::verify_rules::set_commands;
 use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
 use pm_infra::clock::{now_local, today_local};
 use pm_infra::cluster_store::{cluster_live_members, find_code_tree};
 use pm_infra::ctx::Ctx;
-use pm_infra::delegate_config::{resolve_delegate, Resolved};
+use pm_infra::delegate_config::resolve_delegate;
 use pm_infra::fs::{exclusive_file_lock_interruptible, DEFAULT_LOCK_MODE};
 use pm_infra::paths::{assign_lock_file, resolve_lenient, slot_path, tickets_dir};
 use pm_infra::pool_store::{edit_records, Records};
-use pm_infra::record_push::{push_record, Place, Planned};
+use pm_infra::record_push::{push_record, Edits, Place, Planned};
 use pm_infra::round_store::next_round_path;
 use pm_infra::session_board::{open_work, records_of, round_path, round_shown, TicketFacts};
 use pm_infra::session_commit::slot_changes;
-use pm_infra::session_harness::{harness_for, session_title, Launch, SessionError, SessionState};
-use pm_infra::session_store::{post, read_seen, NewMail};
+use pm_infra::session_harness::{harness_for, program_problem, session_title, Delivery, Launch, SessionError, SessionState};
+use pm_infra::session_store::{fork_name, give_back, move_work, post, read_seen, Moved, NewMail};
 use pm_infra::stores::local_config;
 use pm_infra::ticket_store::load_cluster;
 use pm_infra::verification::resolve;
@@ -39,12 +39,9 @@ pub struct AssignArgs {
     pub harness: Option<String>,
     pub model: Option<String>,
     pub new: bool,
+    pub fork: bool,
 }
 
-/// PM 의 권한 방식을 모르거나 물려줄 수 없을 때 역할 세션의 방식.
-const DEFAULT_PERMISSION: &str = "acceptEdits";
-/// 계획만 세우는 방식. 물려주면 일을 할 수 없다.
-const PLAN_PERMISSION: &str = "plan";
 /// 앞의 맡기기가 끝났는지 다시 보는 간격.
 const ASSIGN_LOCK_POLL: Duration = Duration::from_millis(100);
 const CHECKPOINT_KEY: &str = "ctx.checkpoint_at_pct";
@@ -66,6 +63,20 @@ enum PlannedRound {
     Open { round: String, form: String },
 }
 
+/// 다른 이름의 세션에서 넘겨받을 구현 일. 라운드는 이어 쓴다.
+struct Handover {
+    from: SessionRow,
+    ticket: String,
+    round: String,
+}
+
+/// 새로 띄울 때 쓰는 하네스, 모델, 추론.
+struct Values {
+    harness: String,
+    model: Option<String>,
+    reasoning: Option<String>,
+}
+
 /// 단계 1 의 결과.
 struct Plan {
     pm: SessionRow,
@@ -78,7 +89,10 @@ struct Plan {
     target: String,
     scale: String,
     tickets: Vec<PlannedTicket>,
-    configured: Resolved,
+    handovers: Vec<Handover>,
+    /// `--fork` 로 대화를 나눌 원래 세션.
+    fork: Option<SessionRow>,
+    values: Values,
     text: String,
 }
 
@@ -87,6 +101,8 @@ enum Chosen {
     Continue(SessionRow),
     /// 새 대화를 시작한다. 행이 있으면 그 행의 대화를 바꾼다.
     Start(Option<SessionRow>),
+    /// 이 세션의 대화를 나눈 새 세션이다.
+    Fork(SessionRow),
 }
 
 pub(crate) fn cmd_assign(ctx: &Ctx, args: &AssignArgs) -> Result<Exit, PmError> {
@@ -114,17 +130,18 @@ pub(crate) fn cmd_assign(ctx: &Ctx, args: &AssignArgs) -> Result<Exit, PmError> 
         if guard.interrupted() {
             return Ok(None);
         }
-        let recorded = record_work(ctx, &plan, &chosen, &rounds)?;
+        let recorded = record_work(ctx, &plan, &chosen, &rounds).inspect_err(|_| unmark_handover(ctx, &plan))?;
         let reached = reach_session(ctx, &plan, &chosen, &recorded)?;
         assign_lines(ctx, &plan, &chosen, &rounds, &recorded, reached.is_ok())?;
-        Ok(Some((plan.pm.task, reached)))
+        Ok(Some(reached))
     })?;
-    let Some((task, reached)) = done.flatten() else { return Ok(Exit::Interrupted) };
-    watch_over(ctx, &task)?;
-    match reached {
-        Ok(()) => Ok(Exit::Success),
-        Err(Unreached::Interrupted) => Ok(Exit::Interrupted),
-        Err(Unreached::Reason(reason)) => Err(stop(reason)),
+    match done.flatten() {
+        None => Ok(Exit::Interrupted),
+        Some(reached) => match reached {
+            Ok(()) => Ok(Exit::Success),
+            Err(Unreached::Interrupted) => Ok(Exit::Interrupted),
+            Err(Unreached::Reason(reason)) => Err(stop(reason)),
+        },
     }
 }
 
@@ -165,12 +182,17 @@ fn plan_assign(ctx: &Ctx, args: &AssignArgs, targets: &[String], text: String) -
             Err(found) => problems.extend(found),
         }
     }
-    problems.extend(open_work_problems(&records, &pm.task, name.role, &tickets, &cluster));
+    let handovers = plan_handovers(ctx, &records, &pm.task, &chosen, &tickets, &mut problems)?;
+    if args.fork && !handovers.is_empty() {
+        problems.push("하던 일을 넘기는 것과 `--fork` 는 함께 하지 않는다. `--fork` 없이 맡긴다".into());
+    }
+    problems.extend(open_work_problems(&records, &pm.task, name.role, &tickets, &cluster, &handovers));
     let slot = plan_slot(ctx, &records, &pm.task, &cluster, &mut problems)?;
     if let (Some(slot), SessionRole::CodeReviewer) = (&slot, name.role) {
         problems.extend(review_problems(ctx, &records, slot, &tickets)?);
     }
-    let configured = plan_launch(ctx, args, &chosen, &mut problems)?;
+    let fork = if args.fork { plan_fork(ctx, args, targets, &records, &pm.task, &name, &chosen, &mut problems)? } else { None };
+    let values = if args.fork { fork.as_ref().map(|row| fork_values(ctx, row, &mut problems)).transpose()? } else { plan_launch(ctx, args, &chosen, &mut problems)? };
     let mut planned = Vec::new();
     for ticket in &tickets {
         match plan_round(ctx, role, ticket)? {
@@ -192,7 +214,9 @@ fn plan_assign(ctx: &Ctx, args: &AssignArgs, targets: &[String], text: String) -
         cluster,
         name: chosen,
         tickets: planned,
-        configured: configured.expect("걸린 것이 없으면 하네스와 모델이 있다"),
+        handovers,
+        fork,
+        values: values.expect("걸린 것이 없으면 하네스와 모델이 있다"),
         text,
     })
 }
@@ -260,10 +284,95 @@ fn target_tickets(ctx: &Ctx, task: &str, name: &SessionName, targets: &[String],
     Ok((found, cluster))
 }
 
-/// 겹치는 열린 일 — 같은 티켓, 구현이면 그 묶음의 리뷰, 리뷰면 그 묶음의 구현.
-fn open_work_problems(records: &Records, task: &str, role: SessionRole, tickets: &[TicketFacts], cluster: &str) -> Vec<String> {
+/// 다른 이름의 세션이 하던 이 티켓들의 구현 일. 앞 세션이 쉬고 있고 그 슬롯에서 맡은 일이 그 하나일 때만 넘긴다.
+fn plan_handovers(ctx: &Ctx, records: &Records, task: &str, name: &SessionName, tickets: &[TicketFacts], problems: &mut Vec<String>) -> Result<Vec<Handover>, PmError> {
+    let mut found = Vec::new();
+    if name.role != SessionRole::Developer {
+        return Ok(found);
+    }
+    for (row, work) in open_work(records, task).filter(|(row, work)| row.name != name.full && work.role == SessionRole::Developer.as_str()) {
+        let (Some(ticket), Some(round)) = (&work.ticket, &work.round) else { continue };
+        if !tickets.iter().any(|asked| asked.id == *ticket) {
+            continue;
+        }
+        problems.extend(busy_reason(ctx, row)?.map(|reason| {
+            format!("{ticket} 는 {} 가 구현 하는 중이고 {reason}. 턴이 끝난 뒤 다시 맡기면 넘어간다. 바로 거두려면 `pm session end {} --force`", row.name, row.name)
+        }));
+        if row.work.iter().filter(|other| other.slot == work.slot).count() > 1 {
+            let others: Vec<&str> = row.work.iter().filter(|other| other.slot == work.slot).map(Work::target).collect();
+            problems.push(format!(
+                "{} 가 같은 슬롯에서 맡은 일이 여럿이라 ({}) 고친 파일을 티켓별로 나눌 수 없다. 하나만 남기고 제출하게 하거나 `pm session end {} --force` 뒤에 맡긴다",
+                row.name,
+                others.join(", "),
+                row.name
+            ));
+        }
+        found.push(Handover { from: row.clone(), ticket: ticket.clone(), round: round.clone() });
+    }
+    Ok(found)
+}
+
+/// 이 세션이 쉬고 있지 않은 까닭. 닫혔거나 턴이 실패해 끝난 것은 쉬는 것이다.
+fn busy_reason(ctx: &Ctx, row: &SessionRow) -> Result<Option<String>, PmError> {
+    let asked = harness_for(ctx, &row.harness).and_then(|harness| Ok((harness.state(row)?, harness.can(row).delivery)));
+    Ok(match asked {
+        // 넘긴 편지로 지켜보는 프로세스가 곧 턴을 띄운다.
+        Ok((SessionState::Idle, Delivery::ByWatcher)) if row.mail_to > row.woke_to.max(row.read_to) => Some("곧 턴이 시작된다".into()),
+        Ok((SessionState::Idle | SessionState::Failed(_) | SessionState::Closed, _)) => None,
+        Ok((SessionState::Working, _)) => Some("지금 일하고 있다".into()),
+        Ok((SessionState::WaitingForUser(reason), _)) => Some(format!("사용자를 기다린다({reason})")),
+        Ok((SessionState::Unknown(reason), _)) => Some(format!("상태를 모른다({reason})")),
+        Err(SessionError::Engine(error)) => return Err(error.into()),
+        Err(error) => Some(format!("상태를 모른다({error})")),
+    })
+}
+
+/// `--fork` 로 나눌 원래 세션. 티켓의 난이도로 정한 이름(`chosen`)의 세션이다.
+fn plan_fork(ctx: &Ctx, args: &AssignArgs, targets: &[String], records: &Records, task: &str, name: &SessionName, chosen: &SessionName, problems: &mut Vec<String>) -> Result<Option<SessionRow>, PmError> {
+    let plain = format!("`pm session assign {} {} '<글>'`", name.full, targets.join(" "));
+    if args.new || args.harness.is_some() || args.model.is_some() {
+        problems.push("`--fork` 는 원래 세션의 하네스와 모델로 대화를 나눈다. `--new`, `--harness`, `--model` 과 함께 쓰지 않는다".into());
+    }
+    if name.role != SessionRole::Developer || name.fork.is_some() {
+        problems.push(format!("나눌 수 있는 것은 번호가 없는 developer 세션이다. {} 에게는 나누지 않고 맡긴다: {plain}", name.full));
+        return Ok(None);
+    }
+    let Some(row) = records.named(task, &chosen.full) else {
+        problems.push(format!("{task} 에 나눌 {} 세션이 없다. 새로 띄우려면 {plain}", chosen.full));
+        return Ok(None);
+    };
+    let can_fork = match harness_for(ctx, &row.harness) {
+        Ok(harness) => harness.can(row).fork,
+        // 까닭은 아래의 상태 묻기가 낸다.
+        Err(_) => true,
+    };
+    if !can_fork {
+        problems.push(format!("{} 세션의 대화는 나눌 수 없다. 나누지 않고 맡긴다: {plain}", row.harness));
+    } else if row.session.is_empty() {
+        problems.push(format!("{} 가 아직 등록하지 않아 나눌 대화가 없다. 그 세션에 맡기려면 {plain}", row.name));
+    } else if let Some(reason) = busy_reason(ctx, row)? {
+        problems.push(format!("{} 의 대화를 나눌 수 없다. {reason}. 턴이 끝난 뒤 다시 맡기거나, 나누지 않고 그 세션에 맡긴다: {plain}", row.name));
+    }
+    Ok(Some(row.clone()))
+}
+
+/// 나눈 세션은 설정이 아니라 원래 세션의 값으로 띄운다.
+fn fork_values(ctx: &Ctx, row: &SessionRow, problems: &mut Vec<String>) -> Result<Values, PmError> {
+    match program_problem(ctx, &row.harness) {
+        Ok(problem) => problems.extend(problem),
+        Err(SessionError::Engine(error)) => return Err(error.into()),
+        Err(error) => problems.push(error.to_string()),
+    }
+    Ok(Values { harness: row.harness.clone(), model: running_model(ctx, row)?, reasoning: row.reasoning.clone() })
+}
+
+/// 겹치는 열린 일 — 같은 티켓, 구현이면 그 묶음의 리뷰, 리뷰면 그 묶음의 구현. 넘겨받을 일은 겹치는 것이 아니다.
+fn open_work_problems(records: &Records, task: &str, role: SessionRole, tickets: &[TicketFacts], cluster: &str, handovers: &[Handover]) -> Vec<String> {
     let mut problems = Vec::new();
     for (row, work) in open_work(records, task) {
+        if handovers.iter().any(|handover| handover.from.id == row.id && work.ticket.as_ref() == Some(&handover.ticket)) {
+            continue;
+        }
         let same = work.ticket.as_deref().is_some_and(|id| tickets.iter().any(|ticket| ticket.id == id));
         let reviewing = role == SessionRole::Developer && work.role == SessionRole::CodeReviewer.as_str() && work.cluster.as_deref() == Some(cluster);
         let label = SessionRole::work_label(&work.role);
@@ -341,7 +450,7 @@ fn review_problems(ctx: &Ctx, records: &Records, slot: &str, tickets: &[TicketFa
 }
 
 /// 이 역할과 난이도의 하네스, 모델, 추론. 그 하네스에 방법이 있어야 한다.
-fn plan_launch(ctx: &Ctx, args: &AssignArgs, name: &SessionName, problems: &mut Vec<String>) -> Result<Option<Resolved>, PmError> {
+fn plan_launch(ctx: &Ctx, args: &AssignArgs, name: &SessionName, problems: &mut Vec<String>) -> Result<Option<Values>, PmError> {
     let conf = local_config(&ctx.home).map_err(EngineError::from)?;
     let tier = if name.hard { "hard" } else { "normal" };
     let resolved = match resolve_delegate(&conf, name.role.as_str(), tier, args.harness.as_deref(), args.model.as_deref(), None) {
@@ -351,12 +460,12 @@ fn plan_launch(ctx: &Ctx, args: &AssignArgs, name: &SessionName, problems: &mut 
             return Ok(None);
         }
     };
-    match harness_for(ctx, &resolved.harness) {
-        Ok(_) => {}
+    match harness_for(ctx, &resolved.harness).and_then(|harness| Ok((program_problem(ctx, &resolved.harness)?, harness.model_problem(&resolved.model)))) {
+        Ok((program, model)) => problems.extend(program.into_iter().chain(model)),
         Err(SessionError::Engine(error)) => return Err(error.into()),
         Err(error) => problems.push(error.to_string()),
     }
-    Ok(Some(resolved))
+    Ok(Some(Values { harness: resolved.harness, model: Some(resolved.model), reasoning: resolved.reasoning }))
 }
 
 /// 이 티켓의 라운드 — 제출하지 않은 것이 있으면 이어 쓰고, 없으면 새 빈 양식을 만든다(아직 쓰지 않는다).
@@ -385,11 +494,14 @@ fn plan_round(ctx: &Ctx, role: &str, ticket: &TicketFacts) -> Result<Result<Plan
 
 /// 대화를 이어 쓸지 새로 시작할지(5.6절).
 fn choose_session(ctx: &Ctx, args: &AssignArgs, plan: &Plan) -> Result<Chosen, PmError> {
+    if let Some(row) = &plan.fork {
+        return Ok(Chosen::Fork(row.clone()));
+    }
     let name = &plan.name.full;
     let records = records_of(ctx)?;
     let Some(row) = records.named(&plan.pm.task, name).cloned() else { return Ok(Chosen::Start(None)) };
     let running = (row.harness.as_str(), row.model.as_deref());
-    if args.harness.is_some() && !args.new && running != (plan.configured.harness.as_str(), Some(plan.configured.model.as_str())) {
+    if args.harness.is_some() && !args.new && running != (plan.values.harness.as_str(), plan.values.model.as_deref()) {
         return Err(stop(format!(
             "{name} 는 {} 로 도는 중이다. 다른 하네스나 모델로 바꾸려면 `--new` 를 함께 준다",
             running_text(ctx, &row)?
@@ -404,7 +516,8 @@ fn choose_session(ctx: &Ctx, args: &AssignArgs, plan: &Plan) -> Result<Chosen, P
     if row.session.is_empty() {
         // 띄웠으나 아직 등록하지 않았다. 도는 것이 있으면 그 세션이 등록할 때 읽는다.
         return match harness_for(ctx, &row.harness).and_then(|harness| harness.state(&row)) {
-            Ok(SessionState::Closed) => Ok(Chosen::Start(Some(row))),
+            // 턴이 실패해 끝난 것도 등록할 세션이 없다.
+            Ok(SessionState::Closed | SessionState::Failed(_)) => Ok(Chosen::Start(Some(row))),
             Ok(_) => Ok(Chosen::Continue(row)),
             Err(SessionError::Engine(error)) => Err(error.into()),
             Err(error) => Err(stop(format!("{name} 의 상태를 알 수 없다. {error}"))),
@@ -437,10 +550,12 @@ fn checkpoint_at(ctx: &Ctx) -> Result<i64, PmError> {
 
 // ── 단계 3 ───────────────────────────────────────────────────────────────
 
-/// 라운드를 열고 올린다. 티켓 차례의 `<티켓>/<파일>` 이다. 올리지 못하면 연 라운드가 없다.
+/// 라운드를 열고, 넘기는 일의 라운드에는 넘긴 줄을 적어(앞 세션이 쓴 글과 함께) 한 번에 올린다. 티켓 차례의 `<티켓>/<파일>` 이다. 올리지
+/// 못하면 연 라운드도 넘긴 줄도 없다.
 fn open_rounds(ctx: &Ctx, plan: &Plan) -> Result<Vec<String>, PmError> {
     let opened = plan.tickets.iter().any(|ticket| matches!(ticket.round, PlannedRound::Open { .. }));
-    if opened {
+    if opened || !plan.handovers.is_empty() {
+        let at = now_local(ctx.clock)?;
         let recorded = push_record(ctx, Place::Board, &mut |edits| {
             // 원격을 받아 다시 불렸으면 단계 1 의 확인과 양식이 낡았을 수 있다.
             if load_cluster(&ctx.home, &plan.cluster, ctx.out)? != plan.cluster_record {
@@ -454,11 +569,40 @@ fn open_rounds(ctx: &Ctx, plan: &Plan) -> Result<Vec<String>, PmError> {
                     edits.write(&round_path(ctx, round), form.clone().into_bytes())?;
                 }
             }
+            add_handover_lines(ctx, plan, edits, &at, true)?;
             Ok(Planned::Go { message: format!("session assign {} {}", plan.name.full, plan.target), done: () })
         })?;
         recorded.unwrap_or_else(|_| unreachable!("멈추지 않는 plan 이다"));
     }
     Ok(plan.tickets.iter().map(|ticket| match &ticket.round { PlannedRound::Continue(round) | PlannedRound::Open { round, .. } => round.clone() }).collect())
+}
+
+/// 넘기는 일마다 라운드 끝에 넘긴 줄을 더한다. `forward` 가 거짓이면 되돌린 줄이다.
+fn add_handover_lines(ctx: &Ctx, plan: &Plan, edits: &mut Edits, at: &str, forward: bool) -> Result<(), PmError> {
+    for handover in &plan.handovers {
+        let path = round_path(ctx, &handover.round);
+        let text = edits.read_text(&path)?.ok_or_else(|| stop(format!("라운드 파일 {} 이 없다", round_shown(ctx, &handover.round))))?;
+        let (from, to) = if forward { (&handover.from.name, &plan.name.full) } else { (&plan.name.full, &handover.from.name) };
+        edits.write_text(&path, &with_handover_line(&text, at, from, to))?;
+    }
+    Ok(())
+}
+
+/// 넘긴 줄은 이미 원격에 있으므로, 그 뒤 등록 기록을 쓰지 못하거나 새 세션을 띄우지 못하면 거꾸로 넘긴 줄을 더 올린다. 명령은 이미
+/// 실패했으므로 이것의 실패는 줄로 알린다.
+fn unmark_handover(ctx: &Ctx, plan: &Plan) {
+    if plan.handovers.is_empty() {
+        return;
+    }
+    let undone = now_local(ctx.clock).map_err(PmError::from).and_then(|at| {
+        push_record(ctx, Place::Board, &mut |edits| {
+            add_handover_lines(ctx, plan, edits, &at, false)?;
+            Ok(Planned::Go { message: format!("session assign {} {} (되돌림)", plan.name.full, plan.target), done: () })
+        })
+    });
+    if let Err(error) = undone {
+        ctx.out.err_line(&format!("라운드에 넘긴 줄이 남았다. 일은 앞 세션에 있다. {}", problem_text(&error)));
+    }
 }
 
 fn file_name(path: &Path) -> String {
@@ -469,52 +613,65 @@ fn file_name(path: &Path) -> String {
 
 /// 적은 일. 띄우지 못하면 이 값으로 되돌린다.
 struct Recorded {
-    id: u64,
+    /// 적은 뒤의 행.
+    row: SessionRow,
     message: u64,
     created: bool,
     launch: Option<Launch>,
     /// 바꾼 앞 대화가 찬 정도.
     replaced: Option<Option<i64>>,
+    /// 다른 세션에서 옮긴 일.
+    moved: Vec<Moved>,
 }
 
 /// 행, 맡은 일, 편지를 한 번에 적는다. 새 대화로 바꿀 때는 앞 대화를 먼저 끈다.
 fn record_work(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String]) -> Result<Recorded, PmError> {
-    let (task, name) = (&plan.pm.task, &plan.name.full);
+    let task = &plan.pm.task;
     let mut replaced = None;
     if let Chosen::Start(Some(row)) = chosen {
         if !row.session.is_empty() {
             harness_for(ctx, &row.harness)
                 .and_then(|harness| harness.stop(row))
-                .map_err(|error| stop(format!("새 대화로 바꾸려고 {name} 의 앞 대화를 끄려 했으나 되지 않았다. {error}")))?;
+                .map_err(|error| stop(format!("새 대화로 바꾸려고 {} 의 앞 대화를 끄려 했으나 되지 않았다. {error}", row.name)))?;
             replaced = Some(read_seen(&ctx.home, &row.session)?.and_then(|seen| seen.pct));
         }
     }
-    let launch = match chosen {
+    let permission = match chosen {
         Chosen::Continue(_) => None,
-        Chosen::Start(_) => Some(Launch {
-            title: session_title(task, name),
-            model: Some(plan.configured.model.clone()),
-            reasoning: plan.configured.reasoning.clone(),
-            permission: Some(inherited_permission(ctx, plan)?),
-        }),
+        Chosen::Start(_) => inherited_permission(ctx, plan)?,
+        Chosen::Fork(row) => launch_permission(ctx, plan, row.permission.as_deref())?,
     };
     let since = now_local(ctx.clock)?;
     let review = plan.name.role == SessionRole::CodeReviewer;
     edit_records(&ctx.home, |records| {
+        // 이름의 번호는 이 안에서 정해 함께 나눈 둘이 겹치지 않는다.
+        let name = &match chosen {
+            Chosen::Fork(row) => fork_name(records, task, &row.name),
+            _ => plan.name.full.clone(),
+        };
         // `end` 는 맡기기의 잠금을 잡지 않는다. 이어 쓰려던 등록이 없으면 띄우지 않은 행을 만들지 않고 멈춘다.
         if matches!(chosen, Chosen::Continue(row) if records.by_id(row.id).is_none()) {
             return Err(stop(format!("그 사이에 {name} 를 끝냈다. 같은 명령을 다시 부르면 새로 띄운다")));
         }
         let known = records.named(task, name).map(|row| row.id);
         let created = known.is_none();
-        let id = known.unwrap_or_else(|| records.add_session(SessionRow::new(task, name, &plan.configured.harness, OpenedBy::Pm, since.clone())));
+        let id = known.unwrap_or_else(|| records.add_session(SessionRow::new(task, name, &plan.values.harness, OpenedBy::Pm, since.clone())));
+        let launch = (!matches!(chosen, Chosen::Continue(_))).then(|| Launch {
+            title: session_title(task, name),
+            model: plan.values.model.clone(),
+            reasoning: plan.values.reasoning.clone(),
+            permission: permission.clone(),
+        });
         if let Some(launch) = &launch {
             let row = records.by_id_mut(id).expect("방금 찾거나 만든 행");
             row.session.clear();
-            row.harness = plan.configured.harness.clone();
+            row.harness = plan.values.harness.clone();
+            row.forked_from = plan.fork.as_ref().map(|from| from.id);
             (row.model, row.reasoning, row.permission) = (launch.model.clone(), launch.reasoning.clone(), launch.permission.clone());
             row.joined = since.clone();
         }
+        let moving = plan.handovers.iter().map(|handover| move_work(records, handover.from.id, id, &handover.ticket));
+        let moved = moving.collect::<Result<Vec<Moved>, String>>().map_err(|reason| stop(format!("그 사이에 바뀌어 넘기지 않았다. {reason}. 같은 명령을 다시 부른다")))?;
         let mail = post(&ctx.home, ctx.clock, records, NewMail {
             kind: MailKind::Assign,
             from: Some(&plan.pm),
@@ -525,6 +682,10 @@ fn record_work(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String]) -> Re
         })?;
         let row = records.by_id_mut(id).expect("방금 찾거나 만든 행");
         for (ticket, round) in plan.tickets.iter().zip(rounds) {
+            if let Some(work) = row.work.iter_mut().find(|work| moved.iter().any(|moved| moved.work.ticket.as_ref() == Some(&ticket.id)) && work.ticket.as_ref() == Some(&ticket.id)) {
+                (work.message, work.since, work.notice) = (mail.n, since.clone(), None);
+                continue;
+            }
             row.work.push(Work {
                 message: mail.n,
                 ticket: Some(ticket.id.clone()),
@@ -542,28 +703,37 @@ fn record_work(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String]) -> Re
                 extra: Vec::new(),
             });
         }
-        Ok(Recorded { id, message: mail.n, created, launch: launch.clone(), replaced })
+        Ok(Recorded { row: records.by_id(id).cloned().expect("방금 찾거나 만든 행"), message: mail.n, created, launch, replaced, moved })
     })
 }
 
-/// PM 의 지금 권한 방식. PM 이 다른 하네스에 있거나 계획만 세우는 중이면 기본값이다.
-fn inherited_permission(ctx: &Ctx, plan: &Plan) -> Result<String, PmError> {
-    if plan.pm.harness != plan.configured.harness {
-        return Ok(DEFAULT_PERMISSION.into());
-    }
-    let seen = read_seen(&ctx.home, &plan.pm.session)?.and_then(|seen| seen.permission);
-    Ok(seen.or_else(|| plan.pm.permission.clone()).filter(|mode| mode != PLAN_PERMISSION).unwrap_or_else(|| DEFAULT_PERMISSION.into()))
+/// 새 세션의 권한 방식. PM 이 같은 하네스에 있으면 그 지금 방식을 하네스에 물려준다.
+fn inherited_permission(ctx: &Ctx, plan: &Plan) -> Result<Option<String>, PmError> {
+    let of_pm = if plan.pm.harness == plan.values.harness {
+        read_seen(&ctx.home, &plan.pm.session)?.and_then(|seen| seen.permission).or_else(|| plan.pm.permission.clone())
+    } else {
+        None
+    };
+    launch_permission(ctx, plan, of_pm.as_deref())
+}
+
+fn launch_permission(ctx: &Ctx, plan: &Plan, given: Option<&str>) -> Result<Option<String>, PmError> {
+    let harness = harness_for(ctx, &plan.values.harness).map_err(|error| EngineError::new("실행 오류", error.to_string()))?;
+    Ok(harness.permission(given))
 }
 
 // ── 단계 5 ───────────────────────────────────────────────────────────────
 
 /// 새 세션은 띄우고 있는 세션은 깨운다. 띄우지 못하면 맡은 일을 지운다. 깨우지 못하면 일과 편지는 남는다.
 fn reach_session(ctx: &Ctx, plan: &Plan, chosen: &Chosen, recorded: &Recorded) -> Result<Result<(), Unreached>, PmError> {
+    let watching = watch_over(ctx, &plan.pm.task);
     let Some(launch) = &recorded.launch else {
-        return Ok(match wake_or_reason(ctx, recorded.id)? {
+        watching?;
+        tell_former(ctx, plan, recorded)?;
+        return Ok(match wake_or_reason(ctx, recorded.row.id)? {
             Ok(reached) => {
                 if !reach_note(reached).is_empty() {
-                    ctx.out.err_line(&format!("{}{}", plan.name.full, reach_note(reached)));
+                    ctx.out.err_line(&format!("{}{}", recorded.row.name, reach_note(reached)));
                 }
                 Ok(())
             }
@@ -571,19 +741,31 @@ fn reach_session(ctx: &Ctx, plan: &Plan, chosen: &Chosen, recorded: &Recorded) -
             Err(Unreached::Reason(reason)) => Err(Unreached::Reason(format!("일은 맡겼으나 깨우지 못했다. {reason}"))),
         });
     };
-    let line = first_line(&plan.name.full, &plan.pm.task);
-    let error = match harness_for(ctx, &plan.configured.harness).and_then(|harness| harness.start(launch, None, &line)) {
-        Ok(_) => return Ok(Ok(())),
+    let started = match watching {
+        Ok(()) => launch_session(ctx, plan, chosen, recorded, launch)?,
+        Err(PmError::Engine(error)) => Err(SessionError::Engine(error)),
+        Err(PmError::Reject(text)) => Err(SessionError::Launch(text)),
+    };
+    let error = match started {
+        Ok(()) => {
+            tell_former(ctx, plan, recorded)?;
+            return Ok(Ok(()));
+        }
         Err(error) => error,
     };
     drop_work(ctx, plan, recorded, &error)?;
+    unmark_handover(ctx, plan);
     let kept = matches!(chosen, Chosen::Start(Some(_)));
     Ok(Err(match error {
         SessionError::Engine(error) => return Err(error.into()),
         SessionError::Interrupted => Unreached::Interrupted,
+        error if matches!(chosen, Chosen::Fork(_)) => {
+            Unreached::Reason(format!("{} 를 띄우지 못했다. {error}\n맡은 일은 지웠다. 원래 세션은 그대로다. `--fork` 없이 맡기면 그 세션이나 새 세션이 맡는다", recorded.row.name))
+        }
         error => Unreached::Reason(format!(
-            "{} 를 띄우지 못했다. {error}\n맡은 일은 지웠다{}. 하네스와 모델의 설정은 delegate.{}{}.harness, .model 이다. 고친 뒤 같은 명령을 다시 부른다",
+            "{} 를 띄우지 못했다. {error}\n{}{}. 하네스와 모델의 설정은 delegate.{}{}.harness, .model 이다. 고친 뒤 같은 명령을 다시 부른다",
             plan.name.full,
+            if recorded.moved.is_empty() { "맡은 일은 지웠다" } else { "넘기려던 일은 앞 세션에 되돌렸다" },
             if kept { "(등록은 남음)" } else { "" },
             plan.name.role.as_str(),
             if plan.name.hard { ".hard" } else { "" },
@@ -591,13 +773,60 @@ fn reach_session(ctx: &Ctx, plan: &Plan, chosen: &Chosen, recorded: &Recorded) -
     }))
 }
 
+/// 첫 턴을 시작한다. 턴을 지켜보는 프로세스가 돌리는 하네스면 그 프로세스가 떠 있는지만 본다.
+fn launch_session(ctx: &Ctx, plan: &Plan, chosen: &Chosen, recorded: &Recorded, launch: &Launch) -> Result<Result<(), SessionError>, PmError> {
+    let row = &recorded.row;
+    let harness = match harness_for(ctx, &row.harness) {
+        Ok(harness) => harness,
+        Err(error) => return Ok(Err(error)),
+    };
+    let from = if let Chosen::Fork(from) = chosen { Some(from) } else { None };
+    if harness.can(row).delivery != Delivery::ByWatcher {
+        return Ok(harness.start(launch, from, &first_line(&row.name, &plan.pm.task)).map(drop));
+    }
+    Ok(match wake_or_reason(ctx, row.id)? {
+        Ok(_) => Ok(()),
+        Err(Unreached::Interrupted) => Err(SessionError::Interrupted),
+        Err(Unreached::Reason(reason)) => Err(SessionError::Launch(reason)),
+    })
+}
+
+/// 앞 세션의 편지함에 넘겼다고 남긴다. 이 편지로는 깨우지 않는다.
+fn tell_former(ctx: &Ctx, plan: &Plan, recorded: &Recorded) -> Result<(), PmError> {
+    if recorded.moved.is_empty() {
+        return Ok(());
+    }
+    edit_records(&ctx.home, |records| {
+        for handover in &plan.handovers {
+            // 그 사이 끝낸 세션에는 남길 곳이 없다.
+            if records.by_id(handover.from.id).is_none() {
+                continue;
+            }
+            post_known(ctx, records, handover.from.id, NewMail {
+                kind: MailKind::Drop,
+                from: Some(&plan.pm),
+                to: handover.from.id,
+                tickets: vec![handover.ticket.clone()],
+                rounds: Vec::new(),
+                text: format!("{} 의 일을 {} 에게 넘겼다. 이 티켓에 더 할 일은 없다", handover.ticket, recorded.row.name),
+            })?;
+        }
+        Ok(())
+    })
+}
+
 /// 띄우지 못한 일을 지우고 PM 의 편지함에 남긴다. PM 은 이 명령의 출력으로 이미 알므로 읽은 것으로 적는다.
 fn drop_work(ctx: &Ctx, plan: &Plan, recorded: &Recorded, error: &SessionError) -> Result<(), PmError> {
     edit_records(&ctx.home, |records| {
+        for moved in &recorded.moved {
+            give_back(records, recorded.row.id, moved.clone());
+        }
         if recorded.created {
-            records.sessions.retain(|row| row.id != recorded.id);
-        } else if let Some(row) = records.by_id_mut(recorded.id) {
+            records.sessions.retain(|row| row.id != recorded.row.id);
+        } else if let Some(row) = records.by_id_mut(recorded.row.id) {
             row.work.retain(|work| work.message != recorded.message);
+            // 지운 일의 편지로 나중에 턴을 띄우지 않는다.
+            row.woke_to = row.woke_to.max(recorded.message);
         }
         post_known(ctx, records, plan.pm.id, NewMail {
             kind: MailKind::Drop,
@@ -605,18 +834,24 @@ fn drop_work(ctx: &Ctx, plan: &Plan, recorded: &Recorded, error: &SessionError) 
             to: plan.pm.id,
             tickets: plan.tickets.iter().map(|ticket| ticket.id.clone()).collect(),
             rounds: Vec::new(),
-            text: format!("{} 를 띄우지 못해 맡은 일을 지웠다. {error}", plan.name.full),
+            text: format!("{} 를 띄우지 못해 맡은 일을 지웠다. {error}", recorded.row.name),
         })
     })
 }
 
-/// 받는 쪽이 이 명령의 출력으로 이미 아는 편지. 앞의 것을 다 읽었으면 이것도 읽은 것으로 적는다.
+/// 받는 쪽(`reader`)이 따로 읽거나 깨어날 까닭이 없는 편지. 앞의 것을 다 읽었으면 이것도 읽은 것으로, 깨울 편지가 남아 있지 않았으면
+/// 깨운 것으로 적는다.
 pub(crate) fn post_known(ctx: &Ctx, records: &mut Records, reader: u64, mail: NewMail) -> Result<(), PmError> {
     let to = mail.to;
-    let had_read = records.by_id(to).is_some_and(|row| row.read_to >= row.mail_to);
+    let (had_read, had_woken) = records.by_id(to).map_or((false, false), |row| (row.read_to >= row.mail_to, row.read_to.max(row.woke_to) >= row.mail_to));
     let sent = post(&ctx.home, ctx.clock, records, mail)?;
-    if let Some(row) = records.by_id_mut(to).filter(|row| had_read && row.id == reader) {
-        row.read_to = sent.n;
+    if let Some(row) = records.by_id_mut(to).filter(|row| row.id == reader) {
+        if had_read {
+            row.read_to = sent.n;
+        }
+        if had_woken {
+            row.woke_to = sent.n;
+        }
     }
     Ok(())
 }
@@ -629,8 +864,14 @@ pub(crate) fn values_text(harness: &str, model: Option<&str>, reasoning: Option<
 
 /// 도는 세션의 하네스와 모델. 사용자가 띄운 세션은 하네스가 알려 준 모델이다.
 pub(crate) fn running_text(ctx: &Ctx, row: &SessionRow) -> Result<String, PmError> {
-    let seen = if row.model.is_none() { read_seen(&ctx.home, &row.session)?.and_then(|seen| seen.model) } else { None };
-    Ok(values_text(&row.harness, row.model.as_deref().or(seen.as_deref()), row.reasoning.as_deref()))
+    Ok(values_text(&row.harness, running_model(ctx, row)?.as_deref(), row.reasoning.as_deref()))
+}
+
+fn running_model(ctx: &Ctx, row: &SessionRow) -> Result<Option<String>, PmError> {
+    Ok(match &row.model {
+        Some(model) => Some(model.clone()),
+        None => read_seen(&ctx.home, &row.session)?.and_then(|seen| seen.model),
+    })
 }
 
 fn pct_text(pct: Option<i64>) -> String {
@@ -638,11 +879,14 @@ fn pct_text(pct: Option<i64>) -> String {
 }
 
 fn assign_lines(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], recorded: &Recorded, reached: bool) -> Result<(), PmError> {
-    let configured = values_text(&plan.configured.harness, Some(&plan.configured.model), plan.configured.reasoning.as_deref());
+    let configured = values_text(&plan.values.harness, plan.values.model.as_deref(), plan.values.reasoning.as_deref());
     if !reached && recorded.launch.is_some() {
         return Ok(());
     }
-    ctx.out.line(&format!("맡김: {} ← {} ({}, 메시지 {})", plan.name.full, plan.target, plan.scale, recorded.message));
+    ctx.out.line(&format!("맡김: {} ← {} ({}, 메시지 {})", recorded.row.name, plan.target, plan.scale, recorded.message));
+    for (handover, moved) in plan.handovers.iter().zip(&recorded.moved) {
+        ctx.out.line(&format!("넘김: {} {} → {} (이어받은 파일 {}개)", handover.ticket, handover.from.name, recorded.row.name, moved.files.len()));
+    }
     for round in rounds {
         ctx.out.line(&format!("  라운드 {}", round_shown(ctx, round)));
     }
@@ -652,6 +896,7 @@ fn assign_lines(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], reco
             Some(pct) => ctx.out.line(&format!("  세션 새 대화로 바꿈 ({configured}, 앞 대화 {})", pct_text(pct))),
             None => ctx.out.line(&format!("  세션 새로 띄움 ({configured})")),
         },
+        Chosen::Fork(from) => ctx.out.line(&format!("  세션 {} 의 대화를 나눠 띄움 ({configured})", from.name)),
         Chosen::Continue(row) => {
             let running = running_text(ctx, row)?;
             let pct = read_seen(&ctx.home, &row.session)?.and_then(|seen| seen.pct);

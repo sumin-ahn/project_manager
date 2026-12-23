@@ -618,8 +618,8 @@ mod tests {
             "templates/codex/.codex/hooks.json",
             "templates/codex/.codex/config.toml",
             "templates/codex/.codex/rules/default.rules",
-            "templates/opencode/.opencode/lib/ctx-guard-core.cjs",
-            "templates/opencode/.opencode/plugins/git-check.js",
+            "templates/opencode/.opencode/lib/pm-hook.cjs",
+            "templates/opencode/.opencode/plugins/pm.js",
         ] {
             assert!(file(key).is_some_and(|file| file.is_text()), "{key}");
         }

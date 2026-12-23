@@ -7,7 +7,7 @@ use pm_core::worktree_records::{OpenedBy, SessionRow};
 use pm_infra::clock::SystemClock;
 use pm_infra::pool_store::{edit_records, read_records};
 use pm_infra::session_commit::{commit_files, remove_files, slot_changes, split_changes, CommitOutcome, SlotChange};
-use pm_infra::session_store::{mail, mails_after, mark_read, post, NewMail};
+use pm_infra::session_store::{fork_name, give_back, mail, mails_after, mark_read, move_work, post, NewMail};
 
 fn message(to: u64, text: &str) -> NewMail<'static> {
     NewMail { kind: MailKind::Message, from: None, to, tickets: Vec::new(), rounds: Vec::new(), text: text.into() }
@@ -190,4 +190,89 @@ fn remove_deletes_only_what_git_or_the_session_can_restore() {
         remove(&["link"]).unwrap();
         assert!(std::fs::symlink_metadata(tree.join("link")).is_err() && tree.join("../code_2/a.txt").exists());
     }
+}
+
+fn add(records: &mut pm_infra::pool_store::Records, name: &str) -> u64 {
+    records.add_session(SessionRow::new(TASK, name, "claude", OpenedBy::Pm, "t".into()))
+}
+
+/// 옮긴 일은 그 슬롯에서 앞 세션의 표시만 데려가고, 되돌리면 처음과 같다. 모르는 칸도 남는다.
+#[test]
+fn moved_work_takes_only_its_own_marks() {
+    let rig = SessionRig::new("move");
+    edit_records(&rig.home, |records| {
+        let [from, to, third] = ["developer", "developer-hard", "developer-order"].map(|name| add(records, name));
+        let mut other = records.leases[0].clone();
+        other.slot = "work/code_2".into();
+        other.editing = vec![("a.txt".into(), from)];
+        records.leases.push(other);
+        records.leases[0].editing = vec![("a.txt".into(), from), ("b.txt".into(), third), ("dir/c.txt".into(), from)];
+        let mut moving = work("T-0001", "developer", "work/code_1");
+        moving.extra = vec![("x".into(), pm_pycompat::pyjson::JValue::Int(1))];
+        records.by_id_mut(from).unwrap().work = vec![work("T-0002", "developer", "work/code_2"), moving.clone()];
+        let before = (records.sessions.clone(), records.leases.clone());
+
+        for (ticket, target) in [("T-0009", to), ("T-0001", 99)] {
+            assert!(move_work(records, from, target, ticket).is_err());
+            assert_eq!((&records.sessions, &records.leases), (&before.0, &before.1), "{ticket}");
+        }
+        let moved = move_work(records, from, to, "T-0001").unwrap();
+        assert_eq!((moved.from, moved.files.as_slice()), (from, ["a.txt".to_string(), "dir/c.txt".to_string()].as_slice()));
+        assert_eq!(records.by_id(to).unwrap().work, [moving]);
+        assert_eq!(records.leases[0].editing, [("a.txt".to_string(), to), ("b.txt".to_string(), third), ("dir/c.txt".to_string(), to)]);
+        assert_eq!(records.leases.last().unwrap().editing, [("a.txt".to_string(), from)]);
+        give_back(records, to, moved.clone());
+        assert_eq!((&records.sessions, &records.leases), (&before.0, &before.1));
+
+        // 앞 세션이 그 사이 없어졌으면 일과 표시를 지운다.
+        let moved = move_work(records, from, to, "T-0001").unwrap();
+        records.sessions.retain(|row| row.id != from);
+        give_back(records, to, moved);
+        assert!(records.by_id(to).unwrap().work.is_empty());
+        assert_eq!(records.leases[0].editing, [("b.txt".to_string(), third)]);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn work_does_not_move_when_the_slot_holds_two() {
+    let rig = SessionRig::new("move-two");
+    edit_records(&rig.home, |records| {
+        let [from, to] = ["developer", "developer-hard"].map(|name| add(records, name));
+        records.leases[0].editing = vec![("a.txt".into(), from)];
+        records.by_id_mut(from).unwrap().work = ["T-0001", "T-0002"].map(|id| work(id, "developer", "work/code_1")).to_vec();
+        let before = (records.sessions.clone(), records.leases.clone());
+        assert!(move_work(records, from, to, "T-0001").unwrap_err().contains("하나가 아니다"));
+        assert_eq!((&records.sessions, &records.leases), (&before.0, &before.1));
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// 함께 나눠도 이름이 겹치지 않는다. 비운 번호는 다시 쓴다.
+#[test]
+fn parallel_forks_get_their_own_names() {
+    let rig = SessionRig::new("fork-name");
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                edit_records(&rig.home, |records| {
+                    let name = fork_name(records, TASK, "developer");
+                    Ok(add(records, &name))
+                })
+                .unwrap()
+            });
+        }
+    });
+    let mut names: Vec<String> = rig.records().sessions.into_iter().map(|row| row.name).filter(|name| name.contains('#')).collect();
+    names.sort();
+    assert_eq!(names, (2..10).map(|number| format!("developer#{number}")).collect::<Vec<_>>());
+    edit_records(&rig.home, |records| {
+        records.sessions.retain(|row| row.name != "developer#4");
+        assert_eq!(fork_name(records, TASK, "developer"), "developer#4");
+        assert_eq!(fork_name(records, "other", "developer"), "developer#2");
+        Ok(())
+    })
+    .unwrap();
 }

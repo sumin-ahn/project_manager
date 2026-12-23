@@ -1,6 +1,6 @@
-//! 세션 시험의 바탕 — 임시 PM 홈, board git, 코드 저장소와 슬롯, 출하 훅 설정, 묶음 하나와 티켓 둘, 가짜 `claude`.
+//! 세션 시험의 바탕 — 임시 PM 홈, board git, 코드 저장소와 슬롯, 출하 훅 설정, 묶음 하나와 티켓 둘, 가짜 하네스.
 //!
-//! 세션의 턴은 시험이 `shell` 과 `edit` 으로 차례대로 돌린다. 도구 하나는 실제 하네스처럼 `ctx` 훅, 검사 훅, 도구의 차례다. 뒤에서 도는
+//! 세션의 턴은 시험이 `shell` 과 `edit` 으로 차례대로 돌린다. 도구 하나는 실제 하네스처럼 훅, 도구의 차례다. 세션이 어느 하네스의 것인지는 하네스마다 다른 번호의 꼴로 안다. 뒤에서 도는
 //! 모델이 없어 결과가 시간에 기대지 않는다.
 #![allow(dead_code)]
 
@@ -25,6 +25,29 @@ const HOME_IGNORE: &str = ".project_manager/.local/\nwork/\n.repos/\n.project_ma
 const CONF: &str = "delegate.developer.harness=claude\ndelegate.developer.model=sonnet\ndelegate.developer.reasoning=high\n\
 delegate.developer.hard.harness=claude\ndelegate.developer.hard.model=opus\ndelegate.developer.hard.reasoning=high\n\
 delegate.code-reviewer.harness=claude\ndelegate.code-reviewer.model=fable\n";
+/// 시험이 연 Codex, OpenCode PM 의 번호.
+pub const CODEX_PM: &str = "019c0de0-9999-7000-8000-000000000001";
+pub const OPENCODE_PM: &str = "ses_pm0000000000000000000001";
+
+/// 하네스 세션 번호의 꼴로 안 하네스와 도구 명령의 환경에 두는 변수.
+pub fn harness_of(session: &str) -> (&'static str, &'static str) {
+    match session {
+        id if id.starts_with("019c0de0-") => ("codex", "CODEX_THREAD_ID"),
+        id if id.starts_with("ses_") => ("opencode", "OPENCODE_SESSION_ID"),
+        _ => ("claude", "CLAUDE_CODE_SESSION_ID"),
+    }
+}
+
+/// 하네스 하나로 모든 역할을 돌리는 설정.
+fn conf_of(harness: &str) -> String {
+    let [normal, hard, review] = match harness {
+        "codex" => ["gpt-5.5", "gpt-5.5-hard", "gpt-5.5-review"],
+        "opencode" => ["ollama/glm", "ollama/glm-hard", "ollama/glm-review"],
+        _ => return CONF.to_string(),
+    };
+    CONF.replace("=claude\n", &format!("={harness}\n")).replace("=sonnet\n", &format!("={normal}\n")).replace("=opus\n", &format!("={hard}\n")).replace("=fable\n", &format!("={review}\n"))
+}
+
 /// 언제나 통과하는 검증 명령.
 pub const PASSING_VERIFY: &str = "git --version";
 /// 훅과 명령이 끝나기를 기다리는 상한. 넘으면 시험 실패다.
@@ -38,6 +61,10 @@ pub struct SessionLab {
     pub state: PathBuf,
     /// 훅 입력의 권한 방식.
     pub permission: &'static str,
+    /// 이 홈에서 띄우는 명령에 더하는 환경 변수.
+    pub env: Vec<(&'static str, PathBuf)>,
+    /// 시험이 연 PM 의 번호.
+    pub pm_session: &'static str,
     /// 지켜보는 프로세스의 잠금. 시험이 쥐고 있으면 `pm` 이 그 프로세스를 띄우지 않아 결과가 시간에 기대지 않는다.
     watch_locks: Vec<std::fs::File>,
 }
@@ -74,6 +101,18 @@ impl ToolRun {
 
     pub fn denial(self) -> String {
         self.denied.unwrap_or_else(|| panic!("막히지 않았다: {:?}", self.run))
+    }
+}
+
+/// `pm hook opencode` 한 번의 결과.
+#[derive(Debug)]
+pub struct HookRun(pub Run);
+
+impl HookRun {
+    /// 종료 `code` 여야 한다. 표준 출력에서 끝 줄바꿈 하나를 뗀 글이다.
+    pub fn exits_with(self, code: i32) -> String {
+        assert_eq!(self.0.code, code, "{}{}", self.0.out, self.0.err);
+        self.0.out.trim_end_matches(['\r', '\n']).to_string()
     }
 }
 
@@ -186,11 +225,11 @@ pub fn shell_words(command: &str) -> Vec<String> {
     words
 }
 
-fn object(pairs: &[(&str, JValue)]) -> JValue {
+pub fn object(pairs: &[(&str, JValue)]) -> JValue {
     JValue::Obj(pairs.iter().map(|(key, value)| (key.to_string(), value.clone())).collect())
 }
 
-fn text(value: &str) -> JValue {
+pub fn text(value: &str) -> JValue {
     JValue::Str(value.to_string())
 }
 
@@ -198,24 +237,32 @@ fn text(value: &str) -> JValue {
 impl Drop for SessionLab {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(self.leases_path());
+        // 도는 가짜 Codex 의 턴을 끝낸다.
+        let _ = std::fs::write(self.state.join("turn-all.end"), "");
     }
 }
 
 impl SessionLab {
     pub fn new(tag: &str) -> SessionLab {
+        SessionLab::of("claude", tag)
+    }
+
+    /// PM 과 역할 세션이 모두 `harness` 인 홈.
+    pub fn of(harness: &str, tag: &str) -> SessionLab {
         let slots = SlotHome::new(tag, Layout::B);
         let home = slots.home.clone();
         write(&home.join(".gitignore"), HOME_IGNORE);
         // 홈 표지. 없으면 `pm` 과 훅이 위 폴더로 올라가 이 저장소를 담은 다른 홈을 잡는다.
         write(&home.join(".project_manager/install.json"), "{}");
         write(&home.join(".claude/settings.json"), &shipped("templates/claude_code/.claude/settings.json"));
-        write(&home.join(".project_manager/local.conf"), CONF);
+        write(&home.join(".project_manager/local.conf"), &conf_of(harness));
         write(&home.join(".project_manager/wiki/log/current.md"), "# 로그\n");
         for args in [&["init", "-q"][..], &["symbolic-ref", "HEAD", "refs/heads/main"], &["add", "-A"], &["commit", "-q", "-m", "home"]] {
             slots.git(&home, args);
         }
         let (bin, state) = (slots.tmp.0.join("fake-bin"), slots.tmp.0.join("fake-state"));
         install(&bin, &state, fake_harness_exe());
+        write(&state.join("session-mode"), "");
         let locked = |id: u64| {
             let path = home.join(format!(".project_manager/.local/sessions/{id}.watch.lock"));
             write(&path, "");
@@ -224,7 +271,12 @@ impl SessionLab {
             file
         };
         let watch_locks = (1..=LOCKED_IDS).map(locked).collect();
-        let lab = SessionLab { slots, home, bin, state, permission: "auto", watch_locks };
+        let pm_session = match harness {
+            "codex" => CODEX_PM,
+            "opencode" => OPENCODE_PM,
+            _ => PM_SESSION,
+        };
+        let lab = SessionLab { slots, home, bin, state, permission: "auto", env: Vec::new(), pm_session, watch_locks };
         lab.slots.registered("shop");
         lab.slots.task(TASK);
         lab.pm(None, &["config", "verify", "shop", &format!("command: {PASSING_VERIFY}")]).ok();
@@ -287,9 +339,9 @@ impl SessionLab {
         let mut command = hermetic(program, &self.slots.tmp);
         let inherited = isolated_path(&self.slots.tmp.0);
         let path: Vec<PathBuf> = std::iter::once(self.bin.clone()).chain(std::env::split_paths(&inherited)).collect();
-        command.env("PATH", std::env::join_paths(path).unwrap()).current_dir(&self.home);
+        command.env("PATH", std::env::join_paths(path).unwrap()).current_dir(&self.home).envs(self.env.iter().cloned());
         if let Some(session) = session {
-            command.env("CLAUDE_CODE_SESSION_ID", session);
+            command.env(harness_of(session).1, session);
         }
         command
     }
@@ -327,8 +379,8 @@ impl SessionLab {
 
     /// 훅과 `pm bootstrap` 으로 PM 을 연다. PM 의 하네스 세션 번호를 돌려준다.
     pub fn open_pm(&self) -> String {
-        self.shell(PM_SESSION, &format!("pm bootstrap --task {TASK}")).ok();
-        PM_SESSION.to_string()
+        self.shell(self.pm_session, &format!("pm bootstrap --task {TASK}")).ok();
+        self.pm_session.to_string()
     }
 
     fn payload(&self, event: &str, session: &str, extra: &[(&str, JValue)]) -> String {
@@ -353,6 +405,11 @@ impl SessionLab {
 
     /// 도구 하나의 두 훅. (`ctx` 가 붙인 글, 막은 까닭).
     fn before_tool(&self, session: &str, tool: &str, input: JValue) -> (String, Option<String>) {
+        match harness_of(session).0 {
+            "codex" => return self.before_codex_tool(session, tool, &input),
+            "opencode" => return self.before_opencode_tool(session, tool, input),
+            _ => {}
+        }
         let payload = self.payload("PreToolUse", session, &[("tool_name", text(tool)), ("tool_input", input)]);
         let specific = |run: Run, key: &str| -> Option<String> {
             assert_eq!(run.code, 0, "{}{}", run.out, run.err);
@@ -366,6 +423,78 @@ impl SessionLab {
         let checked = self.hook("git-check", &payload);
         let denied = checked.out.contains("\"permissionDecision\": \"deny\"").then(|| specific(checked, "permissionDecisionReason").unwrap());
         (context, denied)
+    }
+
+    /// Codex 의 도구 앞 훅. 글은 막힌 호출에서는 모델에 닿지 않는 것으로 본다.
+    fn before_codex_tool(&self, session: &str, tool: &str, input: &JValue) -> (String, Option<String>) {
+        let (tool, input) = match input.get("file_path").and_then(JValue::as_str) {
+            Some(path) => ("apply_patch", object(&[("command", text(&format!("*** Begin Patch\n*** Update File: {path}\n@@\n-a\n+b\n*** End Patch\n")))])),
+            None => (tool, input.clone()),
+        };
+        let answer = self.codex_hook("PreToolUse", session, &[("tool_name", text(tool)), ("tool_input", input)]);
+        let specific = |key: &str| answer.get("hookSpecificOutput").and_then(|part| part.get(key)).and_then(JValue::as_str).map(str::to_string);
+        let denied = (specific("permissionDecision").as_deref() == Some("deny")).then(|| specific("permissionDecisionReason").unwrap());
+        (specific("additionalContext").unwrap_or_default(), denied)
+    }
+
+    /// `pm hook codex <이벤트>` 한 번의 답.
+    pub fn codex_hook(&self, event: &str, session: &str, extra: &[(&str, JValue)]) -> JValue {
+        let run = self.run_with(self.pm_command(None, &["hook", "codex", event]), &self.payload(event, session, extra));
+        assert_eq!((run.code, run.err.as_str()), (0, ""), "{}", run.out);
+        loads(&run.out).unwrap()
+    }
+
+    /// OpenCode 의 모델 호출 앞 훅과 도구 앞 훅.
+    fn before_opencode_tool(&self, session: &str, tool: &str, input: JValue) -> (String, Option<String>) {
+        // 도구를 부르는 세션은 서비스의 도는 목록에 있다.
+        if !self.state.join("sessions").join(session).exists() {
+            self.set_status(session, Some("busy"));
+        }
+        let context = self.opencode_context(session);
+        let (tool, input) = match input.get("file_path").and_then(JValue::as_str) {
+            Some(path) => ("write", object(&[("path", text(path)), ("content", text("x"))])),
+            None => (if tool == "Bash" { "shell" } else { tool }, input),
+        };
+        let denied = self.opencode_hook("tool", session, session, &[("tool_name", text(tool)), ("tool_input", input)]).exits_with(0);
+        (context, (!denied.is_empty()).then_some(denied))
+    }
+
+    pub fn opencode_context(&self, session: &str) -> String {
+        let model = object(&[("providerID", text("ollama")), ("id", text("glm"))]);
+        self.opencode_hook("context", session, session, &[("model", model)]).exits_with(0)
+    }
+
+    /// `pm hook opencode <이름>` 한 번. `root` 가 `session` 과 다르면 자식 세션이다.
+    pub fn opencode_hook(&self, name: &str, session: &str, root: &str, extra: &[(&str, JValue)]) -> HookRun {
+        let mut pairs = vec![("session_id", text(session)), ("root_id", text(root)), ("cwd", text(&self.home.display().to_string()))];
+        pairs.retain(|(key, _)| !extra.iter().any(|(other, _)| other == key));
+        pairs.extend(extra.iter().cloned());
+        HookRun(self.run_with(self.pm_command(None, &["hook", "opencode", name]), &dumps(&object(&pairs), JsonLayout::OneLine)))
+    }
+
+    /// 압축이 끝났다는 이벤트를 훅에 넣는다. 바로 대화에 넣는 글이 있으면 그 글이다.
+    pub fn compact(&self, session: &str) -> String {
+        match harness_of(session).0 {
+            "codex" => {
+                self.codex_hook("PreCompact", session, &[("trigger", text("auto"))]);
+                self.codex_hook("PostCompact", session, &[("trigger", text("auto"))]);
+                String::new()
+            }
+            "opencode" => self.opencode_hook("event", session, session, &[("type", text("session.compaction.ended"))]).exits_with(0),
+            _ => {
+                let path = self.state.join(format!("transcript-{session}.jsonl"));
+                let count = std::fs::read_to_string(&path).unwrap_or_default().lines().count();
+                let row = format!("{{\"type\": \"system\", \"subtype\": \"compact_boundary\", \"uuid\": \"b-{count}\"}}\n");
+                let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+                file.write_all(row.as_bytes()).unwrap();
+                String::new()
+            }
+        }
+    }
+
+    /// 다음 도구 호출의 훅이 모델에 넣는 글.
+    pub fn next_text(&self, session: &str) -> String {
+        self.shell(session, "pm session").context
     }
 
     /// Bash 도구 하나. `pm …` 명령만 돌린다.
@@ -560,10 +689,10 @@ impl SessionLab {
 
     /// 리뷰를 맡기고, 뜬 세션이 등록한다. 그 세션의 번호다.
     pub fn assigned_review(&self, target: &str) -> String {
-        self.shell(PM_SESSION, &format!("pm session assign code-reviewer {target} '전체를 본다'")).ok();
+        self.shell(self.pm_session, &format!("pm session assign code-reviewer {target} '전체를 본다'")).ok();
         let session = self.row("code-reviewer").session;
         if session.is_empty() {
-            let launched = self.launches().pop().unwrap().session;
+            let launched = self.launched();
             self.join(&launched);
             return launched;
         }
@@ -575,19 +704,34 @@ impl SessionLab {
 
     /// PM 이 맡기고, 뜬 세션이 등록한다. 그 세션의 번호를 돌려준다.
     pub fn assigned(&self, name: &str, target: &str) -> String {
-        let known = self.launches().len();
-        self.shell(PM_SESSION, &format!("pm session assign {name} {target} '쿠폰 칸을 더한다'")).ok();
-        let launches = self.launches();
-        assert_eq!(launches.len(), known + 1, "{launches:?}");
-        let session = launches[known].session.clone();
+        self.shell(self.pm_session, &format!("pm session assign {name} {target} '쿠폰 칸을 더한다'")).ok();
+        let session = self.launched();
         self.join(&session);
         session
     }
 
+    /// 방금 맡겨 아직 등록하지 않은 세션의 번호. Codex 의 턴은 지켜보는 프로세스가 띄우므로(시험이 막아 둔다) 시험이 번호를 정한다.
+    pub fn launched(&self) -> String {
+        let row = self.unregistered();
+        if row.harness == "codex" {
+            return format!("019c0de0-aaaa-7000-{:04x}-{:012x}", row.id, self.mails().len());
+        }
+        let title = format!("name\t{TASK} {}", row.name);
+        let named = |session: &str| std::fs::read_to_string(self.state.join("sessions").join(session)).unwrap().lines().any(|line| line == title);
+        self.launches().into_iter().rev().find(|launch| named(&launch.session)).unwrap_or_else(|| panic!("{} 를 띄우지 않았다", row.name)).session
+    }
+
+    fn unregistered(&self) -> SessionRow {
+        self.records().sessions.into_iter().find(|row| row.session.is_empty()).unwrap_or_else(|| panic!("등록하지 않은 세션이 없다: {}", self.slots.leases()))
+    }
+
     /// 뜬 세션이 첫 글의 명령으로 등록한다.
     pub fn join(&self, session: &str) -> String {
-        let launched = self.launches().into_iter().find(|launched| launched.session == session).unwrap();
-        let command = launched.line().split('`').nth(1).expect("첫 글의 명령").to_string();
+        let launched = self.launches().into_iter().find(|launched| launched.session == session);
+        let command = match &launched {
+            Some(launched) => launched.line().split('`').nth(1).expect("첫 글의 명령").to_string(),
+            None => format!("pm session join {} --task {TASK}", self.unregistered().name),
+        };
         self.shell(session, &command).ok()
     }
 

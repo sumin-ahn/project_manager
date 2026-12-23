@@ -19,9 +19,8 @@ const PM_FILE = process.platform === "win32" ? "pm.exe" : "pm";
 for (const [name, value] of Object.entries({FAKE_PM, REAL_PM, OPENCODE_DIR, WORK_DIR})) {
   if (!value) throw new Error(`인자 없음: ${name}`);
 }
-const LIB_FILES = ["ctx-guard-core.cjs", "delegate-channel-core.cjs", "git-check-core.cjs",
-  "principle-recall-core.cjs", "warning-channel-core.cjs"];
-const PLUGIN_FILES = ["ctx-guard.js", "delegate-channel.js", "git-check.js", "principle-recall.js"];
+const LIB_FILES = ["delegate-channel-core.cjs", "pm-hook.cjs"];
+const PLUGIN_FILES = ["delegate-channel.js", "pm.js"];
 // 세 하네스 한도 200,000·비율 70/80/90 기록(`tests/hook_cli.rs` 의 `BUDGET_RECORD` 와 같은 값).
 const BUDGET_RECORD = {
   applied_at: "2026-12-10T20:00:00+00:00",
@@ -45,9 +44,7 @@ const BUDGET_RECORD = {
   schema: 5,
 };
 const FIXTURE_MODEL = "fixture-model";
-// 압축 기록 marker 폴더(홈 기준 마디, 제품 `CTX_STOP_REL` 과 같은 자리).
-const MARKER_DIR_PARTS = [".project_manager", ".local", "ctx-stop"];
-// 판정을 얻지 못한 호출을 막는 글의 앞뒤(`delegate-channel-core.cjs` 의 `noVerdict`).
+// 판정을 얻지 못한 호출을 막는 글의 앞뒤(`pm-hook.cjs` 의 `noVerdict`).
 const NO_VERDICT_HEAD = (guard) => `[${guard}/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다(`;
 const NO_VERDICT_TAIL = "). 같은 호출을 한 번 다시 실행하라. 다시 실행해도 이 문구가 나오면 멈추고 사용자에게 이 문구를 그대로 보여라.";
 // 사용자 허용 표시 — 판정 대상 글로만 쓴다.
@@ -209,30 +206,8 @@ function realPm(root, args, input = "") {
   return {status: result.status, stdout: result.stdout, stderr: result.stderr};
 }
 
-// 홈의 lib 폴더에서 node 스크립트를 따로 띄운다(프로세스 종료를 보는 시험). 앞에 context.cjs 를 싣는다.
-function nodeScript(lib, script, args = [], {expect = 0} = {}) {
-  const prelude = `Object.assign(global, require(${JSON.stringify(path.join(__dirname, "context.cjs"))}));\n`;
-  const result = childProcess.spawnSync(process.execPath, ["-e", prelude + script, ...args], {cwd: lib, encoding: "utf8"});
-  assert.strictEqual(result.status, expect, `node 스크립트 종료 ${result.status}: ${result.stdout}\n${result.stderr}`);
-  return result.stdout;
-}
-
-// 같은 스크립트를 두 프로세스로 함께 띄워 둘 다 끝나기를 기다린다.
-function nodeScriptPair(lib, scripts) {
-  const prelude = `Object.assign(global, require(${JSON.stringify(path.join(__dirname, "context.cjs"))}));\n`;
-  return Promise.all(scripts.map((script) => new Promise((resolve, reject) => {
-    const child = childProcess.spawn(process.execPath, ["-e", prelude + script], {cwd: lib});
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
-    child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("error", reject);
-    child.on("close", (code) => (code === 0 ? resolve(JSON.parse(stdout)) : reject(new Error(`code ${code}: ${stderr}`))));
-  })));
-}
-
 module.exports = {
-  BASE_PATH, BUDGET_RECORD, FAKE_PM, FIXTURE_MODEL, GRANT_MARK, MARKER_DIR_PARTS, NO_VERDICT_HEAD, NO_VERDICT_TAIL, OPENCODE_DIR, PM_FILE,
-  REAL_PM, WORK_DIR, bareHome, behave, calls, engineHome, fakeHome, freshDir, git, nodeScript, nodeScriptPair, pmRow,
+  BASE_PATH, BUDGET_RECORD, FAKE_PM, FIXTURE_MODEL, GRANT_MARK, NO_VERDICT_HEAD, NO_VERDICT_TAIL, OPENCODE_DIR, PM_FILE,
+  REAL_PM, WORK_DIR, bareHome, behave, calls, engineHome, fakeHome, freshDir, git, installPlugin, pmRow,
   realPm, run, sibling, test, writeFile,
 };

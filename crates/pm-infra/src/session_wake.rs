@@ -8,9 +8,10 @@ use crate::fs::{exclusive_file_lock_interruptible, lock_is_held, read_text, writ
 use crate::paths::session_file;
 use crate::pool_store::{edit_records, read_records};
 use crate::process::InterruptGuard;
-use crate::session_harness::{harness_for, SessionError, SessionState};
+use crate::session_board::shown;
+use crate::session_harness::{harness_for, Delivery, SessionError, SessionState};
 use crate::session_store::{mail, mails_after};
-use crate::session_watch::MakeHarness;
+use crate::session_watch::{watcher_present, MakeHarness, WATCH_LOG};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::session_rules::{wake_line, Mail};
@@ -160,6 +161,8 @@ pub enum Reach {
     Waiting,
     /// 일하는 중이다. 도구 사이의 알림 줄이나 턴 끝의 훅이 읽게 한다.
     Working,
+    /// 하네스가 줄을 받았다. 일하는 중이면 도구 사이나 턴이 끝난 뒤에 읽는다.
+    Delivered,
     /// 멈췄거나 기다리지 않는 세션을 이어 열었다.
     Resumed,
     /// 띄운 세션이 등록할 때 읽는다.
@@ -218,11 +221,21 @@ pub(crate) fn reach_with(ctx: &Ctx, id: u64, timing: &ReachTiming, make: &MakeHa
             return Err(EngineError::new("값 오류", format!("깨울 세션 {id} 이 기록에 없다")).into());
         };
         let by_pm = row.opened_by == OpenedBy::Pm;
+        let delivery = match unless_stopped(make(&row.harness), Missed::Unknown)? {
+            Ok(harness) => harness.can(&row).delivery,
+            Err(missed) => return Ok(Err(missed)),
+        };
+        if delivery == Delivery::ByWatcher {
+            return watcher_takes(ctx, id, timing, &guard);
+        }
         if row.session.is_empty() {
             return Ok(if row.is_pm() { Err(Missed::PmClosed) } else if by_pm { Ok(Reach::OnJoin) } else { Err(Missed::UserClosed) });
         }
         if waiter_present(&ctx.home, id)? {
             return Ok(Ok(Reach::Waiting));
+        }
+        if delivery == Delivery::AnyTime {
+            return deliver(ctx, &row, make);
         }
         let harness = match unless_stopped(make(&row.harness), Missed::Unknown)? {
             Ok(harness) => harness,
@@ -236,7 +249,7 @@ pub(crate) fn reach_with(ctx: &Ctx, id: u64, timing: &ReachTiming, make: &MakeHa
             SessionState::Working => return Ok(Ok(Reach::Working)),
             SessionState::WaitingForUser(what) => return Ok(Err(Missed::Approval(what))),
             SessionState::Unknown(reason) => return Ok(Err(Missed::Unknown(reason))),
-            SessionState::Idle if !waited => {
+            SessionState::Idle | SessionState::Failed(_) if !waited => {
                 let started = Instant::now();
                 while started.elapsed() < timing.waiter && !waiter_present(&ctx.home, id)? {
                     if guard.interrupted() {
@@ -246,9 +259,9 @@ pub(crate) fn reach_with(ctx: &Ctx, id: u64, timing: &ReachTiming, make: &MakeHa
                 }
                 waited = true;
             }
-            SessionState::Idle if !by_pm => return Ok(Err(Missed::NotWaiting)),
+            SessionState::Idle | SessionState::Failed(_) if !by_pm => return Ok(Err(Missed::NotWaiting)),
             SessionState::Closed if !by_pm => return Ok(Err(if row.is_pm() { Missed::PmClosed } else { Missed::UserClosed })),
-            SessionState::Idle | SessionState::Closed => break (row, harness),
+            SessionState::Idle | SessionState::Failed(_) | SessionState::Closed => break (row, harness),
         }
     };
     // 다른 쪽이 이 편지로 이미 깨웠다.
@@ -258,6 +271,46 @@ pub(crate) fn reach_with(ctx: &Ctx, id: u64, timing: &ReachTiming, make: &MakeHa
         Err(error) => {
             undo_wake(&ctx.home, id, &woken)?;
             unless_stopped(Err(error), Missed::Failed)
+        }
+    }
+}
+
+/// 지켜보는 프로세스가 있으면 그것이 편지를 턴으로 돌린다. 방금 띄웠으면 뜰 때까지 기다린다.
+fn watcher_takes(ctx: &Ctx, id: u64, timing: &ReachTiming, guard: &InterruptGuard) -> Result<Result<Reach, Missed>, PmError> {
+    let started = Instant::now();
+    while !watcher_present(ctx, id)? {
+        if guard.interrupted() {
+            return Ok(Err(Missed::Interrupted));
+        }
+        if started.elapsed() >= timing.waiter {
+            let log = shown(ctx, &session_file(&ctx.home, id, WATCH_LOG));
+            return Ok(Err(Missed::Failed(format!("지켜보는 프로세스가 뜨지 않았다. 기록 {log}"))));
+        }
+        std::thread::sleep(timing.poll);
+    }
+    Ok(Ok(Reach::Waiting))
+}
+
+/// 상태와 관계없이 줄을 받는 하네스에 바로 넣는다.
+fn deliver(ctx: &Ctx, row: &SessionRow, make: &MakeHarness) -> Result<Result<Reach, Missed>, PmError> {
+    let harness = match unless_stopped(make(&row.harness), Missed::Unknown)? {
+        Ok(harness) => harness,
+        Err(missed) => return Ok(Err(missed)),
+    };
+    // 다른 쪽이 이 편지로 이미 깨웠다.
+    let Some(woken) = take_wake(&ctx.home, row.id)? else { return Ok(Ok(Reach::Waiting)) };
+    match harness.wake(row, &wake_line(&woken.mail, &row.task)) {
+        Ok(_) => Ok(Ok(Reach::Delivered)),
+        // 줄은 하네스에 남아 있다. 되돌리면 같은 글을 두 번 넣는다.
+        Err(SessionError::Queued(reason)) => Ok(Err(Missed::Unknown(reason))),
+        Err(error) => {
+            undo_wake(&ctx.home, row.id, &woken)?;
+            Ok(Err(match error {
+                SessionError::Closed(_) if row.is_pm() => Missed::PmClosed,
+                SessionError::Closed(_) if row.opened_by == OpenedBy::User => Missed::UserClosed,
+                SessionError::Closed(reason) => Missed::Failed(format!("{reason}. 새 대화로 다시 맡기려면 `pm session end {} --force` 뒤에 `pm session assign` 을 부른다", row.name)),
+                error => return unless_stopped(Err(error), Missed::Failed),
+            }))
         }
     }
 }

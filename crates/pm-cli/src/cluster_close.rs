@@ -14,6 +14,7 @@
 use crate::board_ticket::{review_completion_of, review_resolution_input, round_completion_problems};
 use crate::delegate_review::rounds_resolve;
 use crate::finish_record::{CodeTree, FinishError, FinishRecord};
+use crate::session_cmd::end_forks;
 use pm_core::cluster_rules::{cluster_name_of, CLUSTER_STATUSES};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::finish_rules::{close_tree_ambiguous, CloseObservationFailure};
@@ -466,6 +467,7 @@ impl<'a> Closer<'a> {
         if self.dry_run {
             out.line(&format!("\n[dry-run] {} 종결 계획만 출력했다.", self.cluster));
         } else {
+            end_forks(self.ctx, &self.declared);
             out.line(&format!("\n[완료] {} 종결 완료.", self.cluster));
         }
         Ok(Exit::Success)

@@ -11,11 +11,40 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Note {
     Text(String),
+    /// 대화가 찬 정도의 안내. 그 뒤에 압축이 끝났으면 옛말이라 꺼내지 않는다.
+    Guidance(String),
+    /// 압축이 끝났다는 표시.
+    Compacted,
 }
 
-/// 꺼낸 것(담은 차례).
+impl Note {
+    fn to_line(&self) -> String {
+        let (kind, text) = match self {
+            Note::Text(text) => ("text", Some(text)),
+            Note::Guidance(text) => ("guidance", Some(text)),
+            Note::Compacted => ("compacted", None),
+        };
+        let mut pairs = vec![("kind".to_string(), JValue::Str(kind.into()))];
+        pairs.extend(text.map(|text| ("text".to_string(), JValue::Str(text.clone()))));
+        dumps(&JValue::Obj(pairs), JsonLayout::OneLine) + "\n"
+    }
+
+    fn from_line(line: &str) -> Option<Note> {
+        let row = loads(line).ok()?;
+        let text = || row.get("text").and_then(JValue::as_str).map(str::to_string);
+        match row.get("kind").and_then(JValue::as_str)? {
+            "text" => text().map(Note::Text),
+            "guidance" => text().map(Note::Guidance),
+            "compacted" => Some(Note::Compacted),
+            _ => None,
+        }
+    }
+}
+
+/// 꺼낸 것(담은 차례). 마지막 압축 표시보다 앞의 `Guidance` 는 빠져 있다.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Taken {
+    pub compacted: bool,
     pub texts: Vec<String>,
 }
 
@@ -32,10 +61,7 @@ fn engine(error: PmError) -> EngineError {
 
 /// 한 줄을 덧붙인다.
 pub fn leave(home: &Home, session: &str, note: &Note) -> Result<(), EngineError> {
-    let Note::Text(text) = note;
-    let row = JValue::Obj(vec![("kind".into(), JValue::Str("text".into())), ("text".into(), JValue::Str(text.clone()))]);
-    let line = dumps(&row, JsonLayout::OneLine) + "\n";
-    exclusive_file_lock(&lock_path(home, session), DEFAULT_LOCK_MODE, || Ok(append_atomic(&session_notes_file(home, session), &line).map_err(EngineError::from)?))
+    exclusive_file_lock(&lock_path(home, session), DEFAULT_LOCK_MODE, || Ok(append_atomic(&session_notes_file(home, session), &note.to_line()).map_err(EngineError::from)?))
         .map_err(engine)
 }
 
@@ -51,13 +77,18 @@ pub fn take(home: &Home, session: &str) -> Result<Taken, EngineError> {
             Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(Taken::default()),
             Err(error) => return Err(EngineError::from(error).into()),
         };
-        let mut texts = Vec::new();
+        let mut notes = Vec::new();
         for line in text.lines().filter(|line| !line.is_empty()) {
-            let row = loads(line).ok().and_then(|row| row.get("text").and_then(JValue::as_str).map(str::to_string));
-            texts.push(row.ok_or_else(|| EngineError::new("형식 오류", format!("담아 둔 글을 읽을 수 없다: {}", display(&path))))?);
+            notes.push(Note::from_line(line).ok_or_else(|| EngineError::new("형식 오류", format!("담아 둔 글을 읽을 수 없다: {}", display(&path))))?);
         }
         std::fs::remove_file(&path).map_err(|error| EngineError::from(FsError::io(error, &path)))?;
-        Ok(Taken { texts })
+        let compacted = notes.iter().rposition(|note| *note == Note::Compacted);
+        let texts = notes.into_iter().enumerate().filter_map(|(index, note)| match note {
+            Note::Text(text) => Some(text),
+            Note::Guidance(text) => compacted.is_none_or(|at| index > at).then_some(text),
+            Note::Compacted => None,
+        });
+        Ok(Taken { compacted: compacted.is_some(), texts: texts.collect() })
     })
     .map_err(engine)
 }

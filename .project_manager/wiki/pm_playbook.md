@@ -96,7 +96,7 @@ type: reference
 5. log/current.md 에 split entry append.
 
 ### 판단 원칙
-규칙의 단일 진실은 [`pm_principles.md`](pm_principles.md)(출하층) + PM 홈 로컬층 `pm_principles.local.md`(PM 홈 `.project_manager/wiki/` · 미출하)다. 행동 직전 훅(claude `pm hook claude ctx` · codex `pm hook codex <이벤트>` · opencode `plugins/principle-recall.js`)이 매칭 항목을 그 호출의 context 로 주입한다 — 규칙 본문을 여기서 복제하지 않는다.
+규칙의 단일 진실은 [`pm_principles.md`](pm_principles.md)(출하층) + PM 홈 로컬층 `pm_principles.local.md`(PM 홈 `.project_manager/wiki/` · 미출하)다. 행동 직전 훅(claude `pm hook claude ctx` · codex `pm hook codex <이벤트>` · opencode `plugins/pm.js`)이 매칭 항목을 그 호출의 context 로 주입한다 — 규칙 본문을 여기서 복제하지 않는다.
 
 ## 위임 — 두 가지 방식
 

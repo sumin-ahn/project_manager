@@ -1,5 +1,5 @@
 //! 사용자 1회 허용 (Python `app/hooks.py` 의 `_git_grant_argv`·`_git_grant_record`·`_git_grant_path`·`_use_git_grant`·
-//! `_finish_git_guard_judgment`, `cli/hooks.py` 의 `record_git_grants`·`cmd_git_grant`).
+//! `_finish_git_guard_judgment`, `cli/hooks.py` 의 `record_git_grants`).
 //!
 //! 허용 줄(`git 허용: <명령>`)은 사용자 프롬프트 훅만 기록한다. 기록은 (세션, 실행 폴더, argv) 의 sha256 이름 파일이고, 같은
 //! 세션·폴더·argv 의 ask-user 거부 한 번을 통과시킨다. 잠금은 없다: 동시 쓰기는 원자 교체가, 같은 기록의 동시 소비는 이름
@@ -9,7 +9,7 @@ use super::{Guard, GuardSite};
 use crate::ctx::Ctx;
 use crate::fs::{atomic_replace, FsError};
 use crate::paths::display;
-use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::exit::EngineError;
 use pm_core::git_policy::{grant_lines, guard_stop_reason, GrantShapeError, GuardCase, Judgment, Verdict, GRANT_DIR_NAME};
 use pm_core::sha256::sha256_hex;
 use pm_core::shell_policy::split_command_argv;
@@ -204,24 +204,6 @@ impl Guard<'_> {
 /// 사용자 프롬프트 훅의 허용 기록(`record_git_grants`). `site.cwd` 는 그 프롬프트의 실행 폴더다.
 pub fn record_git_grants(ctx: &Ctx, site: &GuardSite, prompt: &str) -> Result<Vec<String>, GrantError> {
     Guard::new(ctx, site)?.record_grants(prompt)
-}
-
-/// `pm board git-grant --session <ID> --cwd <경로>` — 표준 입력 전체(UTF-8)의 허용 줄을 기록하고 `{"granted": [...]}` 한 줄을
-/// 쓴다. 형식 오류·빈 세션은 `[중단] <글>` 과 종료 코드 1, UTF-8 이 아닌 입력과 쓰기 실패는 엔진 오류다.
-pub fn git_grant_command(ctx: &Ctx, session: &str, cwd: &str, stdin: &[u8]) -> Result<Exit, PmError> {
-    let prompt = std::str::from_utf8(stdin)
-        .map_err(|error| EngineError::new("UTF-8 오류", crate::fs::utf8_error_message(stdin, &error)))?;
-    let passwd = crate::user_home::SystemPasswd;
-    let site = GuardSite { session, cwd: Path::new(cwd), main_thread: true, harness: "opencode", permission: None, os: pm_core::platform::Os::CURRENT, passwd: &passwd };
-    match record_git_grants(ctx, &site, prompt) {
-        Ok(granted) => {
-            let value = JValue::Obj(vec![("granted".into(), JValue::Arr(granted.into_iter().map(JValue::Str).collect()))]);
-            ctx.out.machine_line(&dumps(&value, JsonLayout::OneLine));
-            Ok(Exit::Success)
-        }
-        Err(GrantError::Rejected(text)) => Err(PmError::Reject(format!("[중단] {text}"))),
-        Err(GrantError::Engine(error)) => Err(error.into()),
-    }
 }
 
 #[cfg(test)]

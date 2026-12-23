@@ -9,8 +9,8 @@
 //! - `<이름>.big`: 이 수만큼의 `x` 를 표준 출력에 낸다(출력 상한 시험).
 //! - 부를 때마다 `<이름>.calls` 에 위 JSON 한 줄을 덧붙인다(인자에 든 줄바꿈·따옴표는 JSON 이스케이프).
 //!
-//! 하위 명령마다 거동을 따로 줄 수 있다(OpenCode 플러그인 시험). 하위 명령 열쇠는 `--home <홈>` 뒤 두 낱말을 `-` 로 이은 것이다
-//! (`board-hook-tool`, `log-snapshot`, `principles-judge-recall`, `hook-opencode` 등). `<이름>.<열쇠>.<종류>` 파일이 하나라도
+//! 하위 명령마다 거동을 따로 줄 수 있다(OpenCode 플러그인 시험). 하위 명령 열쇠는 `--home <홈>` 뒤 두 낱말을 `-` 로 이은 것이고
+//! (`log-snapshot` 등), `hook opencode <이름>` 이면 셋째 낱말까지다(`hook-opencode-tool` 등). `<이름>.<열쇠>.<종류>` 파일이 하나라도
 //! 있으면 그 열쇠의 호출은 그 파일들(종류는 위와 같음)만 본다. 없고 `<이름>.real` 이 있으면 그 파일에 적힌 실행 파일(실제 `pm`)에
 //! 같은 인자와 표준 입력을 넘기고 그 표준 출력·표준 오류·종료 코드를 그대로 돌려준다. 둘 다 없으면 위의 이름 단위 거동이다.
 
@@ -42,10 +42,11 @@ fn sibling(exe: &Path, extension: &str) -> PathBuf {
     exe.with_extension(extension)
 }
 
-/// 하위 명령 열쇠 — `--home <홈>` 을 건너뛴 앞 두 낱말.
+/// 하위 명령 열쇠 — `--home <홈>` 을 건너뛴 앞 두 낱말. `hook opencode` 면 셋이다.
 fn subcommand_key(args: &[String]) -> Option<String> {
     let rest = if args.first().map(String::as_str) == Some("--home") { args.get(2..).unwrap_or(&[]) } else { args };
     match rest {
+        [first, second, third, ..] if first == "hook" && second == "opencode" => Some(format!("{first}-{second}-{third}")),
         [first, second, ..] => Some(format!("{first}-{second}")),
         [first] => Some(first.clone()),
         [] => None,

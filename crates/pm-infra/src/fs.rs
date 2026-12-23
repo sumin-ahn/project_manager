@@ -326,17 +326,28 @@ pub fn exclusive_file_lock_interruptible<T>(
     result
 }
 
-/// `exclusive_file_lock` 과 같되 다른 핸들이 쥐었으면 기다리지 않고 몸통도 돌리지 않는다(`Ok(None)`).
-pub fn try_file_lock<T>(lock_path: &Path, mode: u32, body: impl FnOnce() -> Result<T, PmError>) -> Result<Option<T>, PmError> {
-    let file = open_lock_file(lock_path, mode).map_err(EngineError::from)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
-        Err(std::fs::TryLockError::Error(error)) => return Err(lock_error_at(lock_path, false, error).into()),
+/// 쥐고 있는 잠금. 버리면 풀린다.
+#[derive(Debug)]
+pub struct HeldLock {
+    _file: std::fs::File,
+}
+
+/// 있는지 물어보는 쪽(`lock_is_held`)이 잠깐 함께 쥘 수 있어 다시 시도하는 시간과 간격.
+const HOLD_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+const HOLD_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// 잠금을 쥔다. 다른 쪽이 1초 넘게 쥐고 있으면 None 이다.
+pub fn try_hold(lock_path: &Path) -> Result<Option<HeldLock>, FsError> {
+    let file = open_lock_file(lock_path, DEFAULT_LOCK_MODE)?;
+    let started = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(HeldLock { _file: file })),
+            Err(std::fs::TryLockError::Error(error)) => return Err(FsError::Lock { release: false, error }),
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() >= HOLD_LIMIT => return Ok(None),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(HOLD_POLL),
+        }
     }
-    let result = body().map(Some);
-    file.unlock().map_err(|error| lock_error_at(lock_path, true, error))?;
-    result
 }
 
 /// 다른 핸들이 그 잠금 파일을 배타로 쥐고 있는가. 파일이 없으면 거짓이다. 함께 묻는 두 명령이 서로를 쥔 쪽으로 보지 않도록 나눠

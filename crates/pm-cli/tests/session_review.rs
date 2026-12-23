@@ -206,8 +206,8 @@ fn a_cluster_of_pm_direct_tickets_goes_to_the_close() {
     finish_as_shown(&lab, &["T-0001", "T-0002"]);
 }
 
-/// 완료 조건을 채우고 보인 종결 명령을 부른다.
-fn finish_as_shown(lab: &SessionLab, ids: &[&str]) {
+/// 완료 조건을 채우고 보인 종결 명령을 부른다. 그 출력이다.
+pub fn finish_as_shown(lab: &SessionLab, ids: &[&str]) -> String {
     let integration = lab.slots.tmp.0.join("integration").display().to_string();
     lab.slots.git(&lab.slot(), &["worktree", "add", "-q", &integration, "main"]);
     for id in ids {
@@ -216,8 +216,9 @@ fn finish_as_shown(lab: &SessionLab, ids: &[&str]) {
         std::fs::write(&path, text.replace("- [ ] 구현", "- [x] 구현")).unwrap();
     }
     let command = shown_command(lab, "pm finish --cluster");
-    lab.shell(PM_SESSION, &command).ok();
+    let out = lab.shell(PM_SESSION, &command).exits(0);
     for id in ids {
         assert!(lab.board().join(format!("tickets/done/{id}-x.md")).exists(), "{id}");
     }
+    out
 }

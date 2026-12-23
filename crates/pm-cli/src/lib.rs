@@ -56,7 +56,6 @@ mod hook_git;
 mod import_cli;
 mod import_cmd;
 pub mod log;
-pub mod principles;
 mod record;
 mod session_assign;
 mod session_cmd;
@@ -201,7 +200,6 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         PmCommand::AdditionalReviewer(args) => return additional_reviewer::cmd_additional_reviewer(&ctx, &args),
         PmCommand::Session(command) => return session_cmd::run(&ctx, &command),
         PmCommand::Finish(args) => return ticket_finish::run_finish(&ctx, &args),
-        PmCommand::Principles(command) => return principles::run_principles(&ctx, &command),
         PmCommand::ConfigBare { .. } => return config_console::run_console(&ctx, input.reader.as_mut(), &config_console::CommandActions),
         PmCommand::CleanTmp(paths) => return clean_tmp::run(&ctx, &paths),
         PmCommand::Help { .. } | PmCommand::LocalConf { .. } | PmCommand::Import(_) | PmCommand::Update(_) | PmCommand::Desktop => {
@@ -234,10 +232,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         BoardCommand::SectionAdd(args) => board_round::cmd_section_add(&ctx, args),
         BoardCommand::Regression(args) => board_regression::cmd_regression(&ctx, args),
         BoardCommand::LiveTest(args) => board_live_test::cmd_live_test(&ctx, args),
-        BoardCommand::GitGrant(args) => git_grant(&ctx, args),
         BoardCommand::VerifiedAtRepin(args) => board_repin::cmd_verified_at_repin(&ctx, args),
-        BoardCommand::HookTool { session } => hook::board_hook_tool(&ctx, session),
-        BoardCommand::HookContext { harness, session } => hook::board_hook_context(&ctx, harness, session),
     }
 }
 
@@ -275,7 +270,7 @@ fn apply_branch(
 ) -> Result<Option<Exit>, PmError> {
     let branch = command.branch();
     if branch == CommandBranch::Hook {
-        dispatch::warn_pin(command, home, pinned, out)?;
+        dispatch::warn_pin(command, pinned, out)?;
         return Ok(None);
     }
     dispatch::refuse_pinless_slot(home, pinned)?;
@@ -323,13 +318,6 @@ fn update_command(
     dispatch::refuse_pinless_slot(&home, &pinned)?;
     let ctx = Ctx { home, cwd, env, git: &git, out, clock };
     update::run(&ctx, options)
-}
-
-/// `pm board git-grant` — 표준 입력 전체를 읽어 허용 기록으로 넘긴다(R7-02).
-fn git_grant(ctx: &Ctx, args: &cli::GitGrantArgs) -> Result<Exit, PmError> {
-    let mut prompt = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut prompt).map_err(|error| pm_core::exit::EngineError::new("OS 오류", error.to_string()))?;
-    pm_infra::guard::git_grant_command(ctx, &args.session, &args.cwd, &prompt)
 }
 
 /// `pm local-conf --keys [--json]` — 사람 표(끝 줄바꿈 하나) 또는 기계 JSON 한 줄(언제나 UTF-8).

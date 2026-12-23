@@ -25,8 +25,20 @@ pub const MANAGER_WAIT: Duration = Duration::from_secs(60);
 pub const MANAGER_POLL: Duration = Duration::from_millis(100);
 /// Windows 에서 WMI 로 관리자를 만드는 PowerShell 의 상한.
 pub const WINDOWS_START_LIMIT: Duration = Duration::from_secs(60);
-/// `Win32_ProcessStartup.CreateFlags`: CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_SUSPENDED.
-pub const WINDOWS_CREATE_FLAGS: u32 = 0x0100_000C;
+/// `Win32_ProcessStartup.CreateFlags`: CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_SUSPENDED. 창을 여는 관리자의 것이다.
+const WINDOWS_WINDOWED_FLAGS: u32 = 0x0100_000C;
+/// CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_CONSOLE | CREATE_SUSPENDED. 콘솔이 없는 프로세스가 콘솔 프로그램을 띄우면 창이 새로 뜨므로, 뒤에서
+/// 도는 `pm` 에는 콘솔을 주고 숨긴다.
+const WINDOWS_HIDDEN_CONSOLE_FLAGS: u32 = 0x0100_0014;
+
+/// 작업 개체 밖에 띄우는 프로그램.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutsideProgram<'e> {
+    /// 자기 창이 있는 프로그램. 환경은 WMI 가 정한 사용자의 것이다.
+    Windowed,
+    /// 뒤에서 도는 콘솔 프로그램과 그 환경 전부.
+    HiddenConsole(&'e [(String, String)]),
+}
 /// 데스크톱 앱 자산 이름의 머리.
 pub const MANAGER_ASSET_PREFIX: &str = "pm-desktop-";
 const WINDOWS_SUFFIX: &str = ".exe";
@@ -272,16 +284,18 @@ pub fn manager_command_line(program: &str) -> String {
     format!("\"{program}\" --log {MANAGER_LOG_NAME}")
 }
 
-/// WMI 로 프로세스를 작업 개체 밖에서 멈춘 채 만들고 `ReturnValue`·`ProcessId` 를 내는 PowerShell 5.1 스크립트. `env` 를 주면 그 프로세스의
-/// 환경 전부다. 주지 않으면 WMI 가 정한 사용자의 환경이다.
-pub fn windows_start_script(command_line: &str, folder: &str, env: Option<&[(String, String)]>) -> String {
-    let env = env.map_or(String::new(), |env| {
-        let pairs: Vec<String> = env.iter().map(|(name, value)| ps_literal(&format!("{name}={value}"))).collect();
-        format!("; EnvironmentVariables = [string[]]@({})", pairs.join(", "))
-    });
+/// WMI 로 프로세스를 작업 개체 밖에서 멈춘 채 만들고 `ReturnValue`·`ProcessId` 를 내는 PowerShell 5.1 스크립트.
+pub fn windows_start_script(command_line: &str, folder: &str, program: OutsideProgram) -> String {
+    let startup = match program {
+        OutsideProgram::Windowed => format!("CreateFlags = [uint32]{WINDOWS_WINDOWED_FLAGS}"),
+        OutsideProgram::HiddenConsole(env) => {
+            let pairs: Vec<String> = env.iter().map(|(name, value)| ps_literal(&format!("{name}={value}"))).collect();
+            format!("CreateFlags = [uint32]{WINDOWS_HIDDEN_CONSOLE_FLAGS}; ShowWindow = [uint16]0; EnvironmentVariables = [string[]]@({})", pairs.join(", "))
+        }
+    };
     format!(
         "$ErrorActionPreference = 'Stop'; $s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property \
-         @{{CreateFlags = [uint32]{WINDOWS_CREATE_FLAGS}{env}}}; $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments \
+         @{{{startup}}}; $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments \
          @{{CommandLine = {}; CurrentDirectory = {}; ProcessStartupInformation = $s}}; $r.ReturnValue; $r.ProcessId",
         ps_literal(command_line),
         ps_literal(folder)
@@ -509,7 +523,7 @@ mod tests {
             let program = format!(r"{folder}\pm-desktop.exe");
             let command_line = manager_command_line(&program);
             assert_eq!(command_line, format!("\"{program}\" --log desktop.log"));
-            let script = windows_start_script(&command_line, folder, None);
+            let script = windows_start_script(&command_line, folder, OutsideProgram::Windowed);
             assert!(script.contains(&format!("CommandLine = {};", ps_literal(&command_line))), "{script}");
             assert!(script.contains(&format!("CurrentDirectory = {};", ps_literal(folder))), "{script}");
             assert!(script.starts_with("$ErrorActionPreference = 'Stop'; "), "{script}");
@@ -517,8 +531,8 @@ mod tests {
             assert!(script.ends_with("ProcessStartupInformation = $s}; $r.ReturnValue; $r.ProcessId"), "{script}");
             assert!(!script.contains("cmd") && !script.contains("python"), "{script}");
             let env = [("PATH".to_string(), r"C:\it's".to_string()), ("A".to_string(), String::new())];
-            let with_env = windows_start_script(&command_line, folder, Some(&env));
-            assert!(with_env.contains(r"@{CreateFlags = [uint32]16777228; EnvironmentVariables = [string[]]@('PATH=C:\it''s', 'A=')}"), "{with_env}");
+            let with_env = windows_start_script(&command_line, folder, OutsideProgram::HiddenConsole(&env));
+            assert!(with_env.contains(r"@{CreateFlags = [uint32]16777236; ShowWindow = [uint16]0; EnvironmentVariables = [string[]]@('PATH=C:\it''s', 'A=')}"), "{with_env}");
         }
     }
 

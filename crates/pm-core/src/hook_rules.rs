@@ -1,16 +1,15 @@
 //! 하네스 훅 진입의 규칙 (Python 어댑터 `.claude/pm_orch_claude.py`·`ctx_stop_hook.py`·`ctx_guard.py`·`ctx_statusline.py` 의 응답
-//! 꼴과 `.codex/pm_orch_codex.py` 의 기능 표·경로 고르기·실패 응답·응답 합치기, `cli/hooks.py` 의 기계 입력 검사).
+//! 꼴과 `.codex/pm_orch_codex.py` 의 기능 표·경로 고르기·실패 응답·응답 합치기)와 OpenCode 훅의 규칙.
 //!
 //! 판정 규칙은 이 모듈 밖이다(R7-02·R7-03·R7-04). 여기서는 하네스 입력 값에서 판정 입력을 고르고, 판정 결과를 하네스가 읽는 응답
 //! 값으로 옮긴다. 키 차례는 Python 사전 차례와 같다(쓰기는 부르는 쪽이 `JsonLayout` 을 고른다). camelCase 별칭은 읽지 않는다(K6).
 //! 상수 `CLAUDE_HOOK_NAMES`·`CODEX_ENTRYPOINT_EVENTS`·`CODEX_FEATURES` 는 R7-09 훅 세트 판정이 그대로 쓴다.
 
 use crate::ctx_recovery::inflight_safe_text;
-use crate::hook_wire::{check_wire_type, WireError, WireKind};
 use crate::principle_rules::RecallOn;
 use crate::reviewer_budget::python_type_name;
-use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_repr_str_list, py_strip};
-use pm_pycompat::pyjson::{py_repr_value, py_str_value, py_truthy, JValue};
+use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_strip};
+use pm_pycompat::pyjson::{py_str_value, py_truthy, JValue};
 use regex::Regex;
 
 /// `pm hook claude <이름>` 의 이름 다섯. 판 사이에 바꾸지 않는다(채택자 설정 파일이 부른다, I-10).
@@ -22,7 +21,18 @@ pub const CLAUDE_STATUSLINE: &str = "statusline";
 /// 턴이 끝난 뒤 뒤에서 편지를 기다리는 훅.
 pub const CLAUDE_STOP: &str = "stop";
 /// Codex 진입 이벤트 여섯(Python `CODEX_HOOK_ENTRYPOINT_EVENTS`).
-pub const CODEX_ENTRYPOINT_EVENTS: [&str; 6] = [PRE_TOOL_USE, USER_PROMPT_SUBMIT, "PostToolUse", "SubagentStart", PRE_COMPACT, POST_COMPACT];
+pub const POST_TOOL_USE: &str = "PostToolUse";
+pub const CODEX_ENTRYPOINT_EVENTS: [&str; 6] = [PRE_TOOL_USE, USER_PROMPT_SUBMIT, POST_TOOL_USE, "SubagentStart", PRE_COMPACT, POST_COMPACT];
+/// `pm hook opencode <이름>` 의 이름. 출하 플러그인(`.opencode/lib/pm-hook.cjs`)이 부른다.
+pub const OPENCODE_HOOK_NAMES: [&str; 4] = [OPENCODE_TOOL, OPENCODE_CONTEXT, OPENCODE_PROMPT, OPENCODE_EVENT];
+/// 도구 호출 전.
+pub const OPENCODE_TOOL: &str = "tool";
+/// 모델 호출 전.
+pub const OPENCODE_CONTEXT: &str = "context";
+/// 사용자 글을 세션에 넣기 전.
+pub const OPENCODE_PROMPT: &str = "prompt";
+/// 단계 끝과 압축 끝.
+pub const OPENCODE_EVENT: &str = "event";
 /// `pm hook codex features` — 기능 표를 내는 이름(이벤트 자리의 글).
 pub const CODEX_FEATURES_COMMAND: &str = "features";
 /// 판정을 다른 스레드에서 돌리는 진입(Codex, agy) 하나의 예산(초). 하네스 훅 항목 상한 15초보다 작다.
@@ -188,8 +198,7 @@ pub fn recovery_failure_text(reason: &str) -> String {
 
 /// 허용 기록 안내(UserPromptSubmit).
 pub fn claude_grant_notice(target: &str, granted: &[String]) -> JValue {
-    let notice = grant_notice_text(target, granted);
-    object(vec![(HOOK_SPECIFIC_OUTPUT, object(vec![(HOOK_EVENT_NAME, text(USER_PROMPT_SUBMIT)), (ADDITIONAL_CONTEXT, JValue::Str(notice))]))])
+    additional_context_envelope(USER_PROMPT_SUBMIT, &grant_notice_text(target, granted))
 }
 
 /// `_git_target_repo_advisory_text` — 세션 1회로 줄이는 PreToolUse 경고 글(거부·허용 안내는 None).
@@ -327,6 +336,37 @@ pub fn codex_recall_signal(payload: &JValue) -> Option<(RecallOn, String)> {
     (hook_event(payload) == Some(USER_PROMPT_SUBMIT)).then(|| field(payload, PROMPT_KEY)).flatten().map(|prompt| (RecallOn::Prompt, prompt.to_string()))
 }
 
+// ── OpenCode ─────────────────────────────────────────────────────────────
+
+/// OpenCode 도구 이름(소문자)의 recall 기준과 대조 글. `shell` 은 명령, `write`·`edit` 는 경로, `subagent` 는 역할(없으면 설명)이다.
+pub fn opencode_recall_signal(tool: &str, input: &JValue) -> Option<(RecallOn, String)> {
+    let text = |key: &str| field(input, key).map(str::to_string);
+    match tool {
+        "shell" => text("command").map(|command| (RecallOn::Shell, command)),
+        "write" | "edit" => text("path").map(|path| (RecallOn::Edit, path)),
+        "subagent" => Some((RecallOn::Delegate, ["agent", "description"].into_iter().filter_map(text).find(|role| !role.is_empty()).unwrap_or_default())),
+        _ => None,
+    }
+}
+
+/// 단계 하나가 끝났을 때 대화가 차지한 토큰 — input, output, reasoning, cache 의 read 와 write 의 합. 없는 칸은 0 이고, 음수나 정수가
+/// 아닌 칸은 까닭이다.
+pub fn opencode_step_tokens(tokens: &JValue) -> Result<u64, String> {
+    if pairs_of(tokens).is_none() {
+        return Err(format!("tokens 가 객체가 아니다({})", python_type_name(tokens)));
+    }
+    let cache = tokens.get("cache");
+    let cells = ["input", "output", "reasoning"].map(|key| (key, tokens.get(key)));
+    let cached = ["read", "write"].map(|key| (key, cache.and_then(|cache| cache.get(key))));
+    let mut total: u64 = 0;
+    for (key, value) in cells.into_iter().chain(cached) {
+        let Some(value) = value else { continue };
+        let count = value.as_int().and_then(|count| u64::try_from(count).ok()).ok_or_else(|| format!("tokens 의 {key} 칸이 0 이상의 정수가 아니다"))?;
+        total = total.checked_add(count).ok_or("tokens 의 합이 너무 크다")?;
+    }
+    Ok(total)
+}
+
 // ── 상태줄 ──────────────────────────────────────────────────────────────
 
 const ANSI_RESET: &str = "\x1b[0m";
@@ -383,6 +423,8 @@ pub enum FeatureKind {
     CheckpointPost,
     CompactionSnapshot,
     GitCheck,
+    SessionNote,
+    SessionSeen,
 }
 
 /// 진입 뒤에 등록된 기능 하나(Python `CodexHookFeature`).
@@ -402,8 +444,8 @@ const fn feature(id: &'static str, event: &'static str, tool_pattern: Option<&'s
     CodexFeature { id, event, tool_pattern, match_field: TOOL_NAME_KEY, side_effect_only, kind }
 }
 
-/// 등록된 기능 전부(Python `CODEX_HOOK_FEATURES` 의 차례와 판별식 그대로).
-pub const CODEX_FEATURES: [CodexFeature; 10] = [
+/// 등록된 기능 전부. 이벤트마다 이 차례로 돈다. `session-note` 는 담아 둔 글을 꺼내므로 막을 수 있는 `git-check` 뒤다.
+pub const CODEX_FEATURES: [CodexFeature; 12] = [
     feature("delegate-channel", PRE_TOOL_USE, Some("^.*spawn_agent$"), false, FeatureKind::DelegateChannel),
     feature("ctx-warn-userpromptsubmit", USER_PROMPT_SUBMIT, None, false, FeatureKind::CtxWarn),
     feature("principle-recall-userpromptsubmit", USER_PROMPT_SUBMIT, None, false, FeatureKind::PrincipleRecall),
@@ -412,8 +454,10 @@ pub const CODEX_FEATURES: [CodexFeature; 10] = [
     feature("compaction-checkpoint-pre", PRE_COMPACT, None, true, FeatureKind::CheckpointPre),
     feature("compaction-guidance", PRE_COMPACT, None, false, FeatureKind::CompactionGuidance),
     feature("compaction-checkpoint-post", POST_COMPACT, None, true, FeatureKind::CheckpointPost),
-    feature("compaction-snapshot", POST_COMPACT, None, false, FeatureKind::CompactionSnapshot),
+    feature("compaction-snapshot", POST_COMPACT, None, true, FeatureKind::CompactionSnapshot),
     feature("git-check", PRE_TOOL_USE, Some("^(Bash|apply_patch)$"), false, FeatureKind::GitCheck),
+    feature("session-note", PRE_TOOL_USE, Some("^(Bash|apply_patch)$"), false, FeatureKind::SessionNote),
+    feature("session-seen", POST_TOOL_USE, None, true, FeatureKind::SessionSeen),
 ];
 
 /// `--hook-features` 의 문서 — 키를 정렬한 객체(Python `indent=2, sort_keys=True`).
@@ -465,6 +509,11 @@ pub fn hook_failure_envelope(event: &str, subject: &str, detail: &str) -> JValue
     }
     let line = format!("[hook-dispatch/warn] {ADAPTER_FALLBACK_MARKER}: {subject} 판정 불가({detail}) — 가드 없이 통과(fail-open)");
     object(vec![(SYSTEM_MESSAGE, JValue::Str(line)), (SUPPRESS_OUTPUT, JValue::Bool(false))])
+}
+
+/// 그 도구 호출을 막는 응답인가.
+pub fn blocks_the_call(answer: &JValue) -> bool {
+    answer.get(DECISION).and_then(JValue::as_str) == Some(BLOCK)
 }
 
 /// Codex 의 막는 다섯 칸(세 사유 칸이 같다).
@@ -615,89 +664,6 @@ pub fn merge_hook_envelopes(answers: &[JValue]) -> JValue {
         set_key(&mut merged, SUPPRESS_OUTPUT, JValue::Bool(false));
     }
     cap_envelope(JValue::Obj(merged))
-}
-
-// ── 기계 입력(`board hook-tool`·`hook-context`) ──────────────────────────
-
-/// 기계 입력 형식 번호.
-pub const HOOK_WIRE_VERSION: i128 = 1;
-/// `hook-context` 입력 키.
-pub const HOOK_CONTEXT_KEYS: [&str; 5] = ["version", "tokens", "model", "main_thread", "boundary"];
-/// `hook-tool` 입력 키.
-pub const HOOK_TOOL_KEYS: [&str; 9] = ["version", "cwd", "tool_name", "tool_input", "shell_command", "shell", "main_thread", "context", "recall"];
-/// `hook-tool` 의 `context`·`recall` 칸 키.
-pub const HOOK_TOOL_CONTEXT_KEYS: [&str; 5] = ["session", "tokens", "model", "main_thread", "boundary"];
-pub const HOOK_RECALL_KEYS: [&str; 4] = ["session", "on", "text", "main_thread"];
-
-fn sorted_keys(keys: impl Iterator<Item = String>) -> String {
-    let mut keys: Vec<String> = keys.collect();
-    keys.sort();
-    keys.dedup();
-    py_repr_str_list(&keys)
-}
-
-/// 키 집합이 `expected` 와 같은가. 다르면 `<앞말> 키 집합이 다름: [보낸 키] (기대 [기대 키])`.
-pub fn check_key_set(value: &JValue, expected: &[&str], prefix: &str) -> Result<(), WireError> {
-    let pairs = pairs_of(value).expect("객체를 넘긴다");
-    let mut sent: Vec<&str> = pairs.iter().map(|(key, _)| key.as_str()).collect();
-    sent.sort_unstable();
-    sent.dedup();
-    let mut wanted: Vec<&str> = expected.to_vec();
-    wanted.sort_unstable();
-    if sent == wanted {
-        return Ok(());
-    }
-    let shown = |keys: Vec<&str>| sorted_keys(keys.into_iter().map(str::to_string));
-    Err(WireError::Value(format!("{prefix}키 집합이 다름: {} (기대 {})", shown(sent), shown(wanted))))
-}
-
-/// `_read_wire_object` 의 객체 갈래 뒤 — 키 집합과 version(정수 1·실수 1.0, 불은 거절).
-pub fn check_wire_object(value: &JValue, keys: &[&str]) -> Result<(), WireError> {
-    if !matches!(value, JValue::Obj(_)) {
-        return Err(WireError::Value(format!("JSON 객체가 아님: {}", python_type_name(value))));
-    }
-    check_key_set(value, keys, "")?;
-    let version = value.get("version").expect("키 집합에 있다");
-    let accepted = match version {
-        JValue::Int(number) => *number == HOOK_WIRE_VERSION,
-        JValue::Float(number) => *number == HOOK_WIRE_VERSION as f64,
-        _ => false,
-    };
-    if !accepted {
-        return Err(WireError::Value(format!("지원하지 않는 version: {}", py_repr_value(version))));
-    }
-    Ok(())
-}
-
-/// `_check_context_input` 의 하네스 밖 몫(세션·토큰·모델·주 스레드·경계). 토큰은 u64 로 돌려준다.
-pub fn check_context_input(session: &JValue, tokens: &JValue, model: &JValue, main_thread: &JValue, boundary: &JValue) -> Result<u64, WireError> {
-    check_wire_type("session", session, &[WireKind::Str])?;
-    check_wire_type("tokens", tokens, &[WireKind::Int])?;
-    let count = match tokens {
-        JValue::Int(count) => *count,
-        JValue::BigInt(text) if text.starts_with('-') => -1,
-        _ => i128::MAX,
-    };
-    if count < 0 {
-        return Err(WireError::Value(format!("tokens 는 음수일 수 없다: {}", py_repr_value(tokens))));
-    }
-    check_wire_type("model", model, &[WireKind::Str, WireKind::None])?;
-    check_wire_type("main_thread", main_thread, &[WireKind::Bool])?;
-    check_wire_type("boundary", boundary, &[WireKind::Str, WireKind::None])?;
-    if boundary.as_str() == Some("") {
-        return Err(WireError::Value("boundary 는 빈 문자열일 수 없다".into()));
-    }
-    u64::try_from(count).map_err(|_| WireError::Value(format!("tokens 가 너무 크다: {}", py_repr_value(tokens))))
-}
-
-/// `_check_recall_input` — 기준은 `RecallOn` 으로 돌려준다.
-pub fn check_recall_input(session: &JValue, on: &JValue, text_value: &JValue, main_thread: &JValue) -> Result<RecallOn, WireError> {
-    check_wire_type("session", session, &[WireKind::Str])?;
-    check_wire_type("on", on, &[WireKind::Str])?;
-    let parsed = on.as_str().unwrap_or_default().parse::<RecallOn>().map_err(|()| WireError::Value(format!("지원하지 않는 recall 기준: {}", py_repr_value(on))))?;
-    check_wire_type("text", text_value, &[WireKind::Str])?;
-    check_wire_type("main_thread", main_thread, &[WireKind::Bool])?;
-    Ok(parsed)
 }
 
 #[cfg(test)]

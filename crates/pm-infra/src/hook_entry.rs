@@ -1,9 +1,9 @@
-//! 하네스 훅 진입의 몸통 (Python 어댑터 훅의 판정 연결과 `cli/hooks.py` 의 `cmd_hook_tool`·`cmd_hook_context`·`_read_wire_object`).
+//! 하네스 훅 진입의 몸통 (Python 어댑터 훅의 판정 연결).
 //!
 //! 판정은 R7-02(`guard`)·R7-03(`delegate_channel_hook`)·R7-04(`ctx_hooks`·`checkpoint`·`session_snapshot`)의 공개 함수에 맡긴다. 여기서는
 //! 하네스 입력에서 판정 입력을 고르고, 판정 결과를 응답 값(`pm_core::hook_rules`)으로 옮긴다. 출력기에 쓰지 않는다 — 실패 경계와
 //! 쓰기는 명령 층(`pm-cli` 의 `hook.rs`)이 진입마다 정한다. 판정을 얻지 못하면 `Err` 이고 다른 값으로 바꾸지 않는다. 보이는 경고로
-//! 남기는 실패는 둘이다: Claude ctx 의 원칙 recall 판독 실패(Q-08)와 `hook-tool` 의 `context_error`·`recall_error` 칸.
+//! 남기는 실패는 원칙 recall 의 판독 실패(Q-08)다. OpenCode 의 몸통은 `hook_opencode` 다.
 
 use crate::checkpoint::{append_checkpoint, CheckpointOutcome, CheckpointRequest};
 use crate::compaction_store::{new_implicit_boundary_id, CompactionPhase};
@@ -15,6 +15,7 @@ use crate::guard::{judge_git_check_command, judge_tool_input, record_git_grants,
 use crate::hook_readers::{claude_transcript_reading, codex_rollout_tokens, statusline_tokens, TranscriptReading};
 use crate::paths::display;
 use crate::pool_store::read_records;
+use crate::session_notes::{leave, take, Note};
 use crate::session_snapshot::recovery_text;
 use crate::session_store::write_seen;
 use crate::session_wake::{wait_for_mail, WaitEnd, WaitFor, WaitTiming};
@@ -22,20 +23,18 @@ use crate::user_home::{expanduser_text, Expansion, SystemPasswd};
 use pm_core::ctx_recovery::{build_ctx_guard_guidance, CheckpointTrigger, CtxHarness, GuidanceLevel};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::hook_rules::{
-    additional_context_envelope, check_context_input, check_key_set, check_recall_input, check_wire_object, claude_advisory_text,
-    claude_combine_outputs, claude_compaction_failure, claude_grant_notice, claude_grant_refusal, claude_is_subagent,
-    claude_merge_additional_context, claude_pre_tool_use_output, claude_recall_signal, claude_warn_output, codex_ctx_warn_envelope,
-    codex_git_check_envelope, codex_is_subagent, codex_recall_signal, hook_event, hook_session, model_text_field, recall_failure_text,
-    statusline_line, statusline_unavailable, statusline_with_notice, system_message_envelope, tool_input_object, CodexFeature, FeatureKind,
-    HOOK_CONTEXT_KEYS, HOOK_RECALL_KEYS, HOOK_TOOL_CONTEXT_KEYS, HOOK_TOOL_KEYS, HOOK_WIRE_VERSION, PRE_TOOL_USE, USER_PROMPT_SUBMIT,
+    additional_context_envelope, claude_advisory_text, claude_combine_outputs, claude_compaction_failure, claude_grant_notice, claude_grant_refusal,
+    claude_is_subagent, claude_merge_additional_context, claude_pre_tool_use_output, claude_recall_signal, claude_warn_output,
+    codex_ctx_warn_envelope, codex_git_check_envelope, codex_is_subagent, codex_recall_signal, hook_event, hook_session, model_text_field,
+    recall_failure_text, recovery_failure_text, role_grant_text, statusline_line, statusline_unavailable, statusline_with_notice, system_message_envelope,
+    tool_input_object, CodexFeature, FeatureKind, PRE_TOOL_USE, USER_PROMPT_SUBMIT,
 };
-use pm_core::hook_wire::{check_wire_type, wire_shell, WireError, WireKind};
 use pm_core::platform::Os;
-use pm_core::principle_rules::{RecallOn, RecallResult};
+use pm_core::principle_rules::RecallOn;
 use pm_core::reviewer_budget::python_type_name;
 use pm_core::session_rules::{unread_line, wake_line};
 use pm_pycompat::pyfmt::py_splitlines;
-use pm_pycompat::pyjson::{dumps, loads, py_truthy, JValue, JsonErrorKind, JsonLayout};
+use pm_pycompat::pyjson::{loads, py_truthy, JValue, JsonErrorKind};
 use regex::Regex;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
@@ -68,7 +67,7 @@ pub fn failure_parts(error: &PmError) -> (String, String) {
     }
 }
 
-fn is_os_or_unicode(error: &PmError) -> bool {
+pub(crate) fn is_os_or_unicode(error: &PmError) -> bool {
     matches!(error, PmError::Engine(error) if OS_OR_UNICODE_KINDS.contains(&error.kind.as_str()))
 }
 
@@ -165,7 +164,7 @@ fn output_of(judgment: &Judgment) -> Option<JValue> {
 fn claude_grant_prompt(ctx: &Ctx, payload: &JValue) -> Result<Option<JValue>, PmError> {
     let Some(prompt) = payload.get("prompt").and_then(JValue::as_str).filter(|prompt| GRANT_MARKER.is_match(prompt)) else { return Ok(None) };
     if let Some(role) = read_records(&ctx.home).map_err(EngineError::from)?.by_session(hook_session(payload)).filter(|row| !row.is_pm()) {
-        return Ok(Some(pm_core::hook_rules::with_system_message(None, &pm_core::hook_rules::role_grant_text(&role.task, &role.name))));
+        return Ok(Some(pm_core::hook_rules::with_system_message(None, &role_grant_text(&role.task, &role.name))));
     }
     let target = cwd_or_root(ctx, payload);
     let passwd = SystemPasswd;
@@ -216,8 +215,10 @@ pub fn claude_ctx(ctx: &Ctx, payload: &JValue) -> Result<ClaudeCtxOutcome, PmErr
             output = Some(claude_compaction_output(ctx, event, session, boundary)?);
         }
         output = claude_combine_outputs(output, claude_ctx_levels(event, &decision, &mut stderr));
+    } else if decision.compaction_new {
+        output = Some(claude_merge_additional_context(output, event, &recovery_or_reason(ctx, session)));
     }
-    let recall = claude_recall_text(ctx, payload)?;
+    let recall = recall_text(ctx, session, claude_recall_signal(payload))?;
     if !recall.is_empty() {
         output = Some(claude_merge_additional_context(output, event, &recall));
     }
@@ -313,10 +314,10 @@ fn claude_compaction_output(ctx: &Ctx, event: &str, session: &str, boundary: &st
     })
 }
 
-/// `_principle_recall_text` — 맞는 원칙 글(없으면 빈 글). 판독·기록의 OS·UTF-8 실패는 보이는 경고 글이다(Q-08).
-fn claude_recall_text(ctx: &Ctx, payload: &JValue) -> Result<String, PmError> {
-    let Some((on, text)) = claude_recall_signal(payload) else { return Ok(String::new()) };
-    match recall_principles(&ctx.home, hook_session(payload), on, &text, true) {
+/// 맞는 원칙 글(없으면 빈 글). 판독·기록의 OS·UTF-8 실패는 보이는 경고 글이다(Q-08).
+pub(crate) fn recall_text(ctx: &Ctx, session: &str, signal: Option<(RecallOn, String)>) -> Result<String, PmError> {
+    let Some((on, text)) = signal else { return Ok(String::new()) };
+    match recall_principles(&ctx.home, session, on, &text, true) {
         Ok(result) => Ok(result.map(|result| result.text).unwrap_or_default()),
         Err(error) if is_os_or_unicode(&error) => {
             let (kind, detail) = failure_parts(&error);
@@ -351,6 +352,11 @@ pub fn claude_statusline(ctx: &Ctx, payload: &JValue) -> Result<String, PmError>
 pub fn codex_feature_answer(ctx: &Ctx, feature: &CodexFeature, payload: &JValue) -> Result<JValue, PmError> {
     let session = hook_session(payload);
     let empty = || JValue::Obj(Vec::new());
+    // 찬 정도의 안내와 압축 기록은 PM 의 것이다. 역할 세션은 그 기록을 이어받지 않는다.
+    let for_pm = matches!(feature.kind, FeatureKind::CtxWarn | FeatureKind::CheckpointPre | FeatureKind::CheckpointPost | FeatureKind::CompactionGuidance);
+    if for_pm && read_records(&ctx.home).map_err(EngineError::from)?.by_session(session).is_some_and(|row| !row.is_pm()) {
+        return Ok(empty());
+    }
     match feature.kind {
         FeatureKind::DelegateChannel => Ok(codex_pretooluse(&ctx.home, payload, ctx.env, ctx.clock)?),
         FeatureKind::CtxWarn => codex_ctx_warn(ctx, payload),
@@ -369,9 +375,51 @@ pub fn codex_feature_answer(ctx: &Ctx, feature: &CodexFeature, payload: &JValue)
         FeatureKind::CheckpointPre => codex_checkpoint(ctx, session, CompactionPhase::Pre),
         FeatureKind::CheckpointPost => codex_checkpoint(ctx, session, CompactionPhase::Post),
         FeatureKind::CompactionGuidance => Ok(system_message_envelope(&build_ctx_guard_guidance(GuidanceLevel::Precompact, None, None))),
-        FeatureKind::CompactionSnapshot => Ok(system_message_envelope(&recovery_text(ctx, session)?)),
+        // 이 이벤트의 글은 모델에 닿지 않는다. 다음 도구 호출 전의 `session-note` 가 넣는다.
+        FeatureKind::CompactionSnapshot => {
+            leave(&ctx.home, session, &Note::Compacted)?;
+            Ok(empty())
+        }
+        FeatureKind::SessionNote => codex_session_note(ctx, payload),
+        FeatureKind::SessionSeen => codex_session_seen(ctx, payload),
         FeatureKind::GitCheck => codex_git_check(ctx, payload),
     }
+}
+
+/// 다음 요청에 넣을 글 — 압축했으면 그 안내, 담아 둔 글, 읽지 않은 메시지의 줄. 서브에이전트의 호출은 꺼내지도 지우지도 않는다.
+fn codex_session_note(ctx: &Ctx, payload: &JValue) -> Result<JValue, PmError> {
+    if codex_is_subagent(payload) {
+        return Ok(JValue::Obj(Vec::new()));
+    }
+    let session = hook_session(payload);
+    let taken = take(&ctx.home, session)?;
+    let mut texts = Vec::new();
+    if taken.compacted {
+        texts.push(recovery_or_reason(ctx, session));
+    }
+    texts.extend(taken.texts);
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    texts.extend(records.by_session(session).and_then(unread_line).map(str::to_string));
+    Ok(if texts.is_empty() { JValue::Obj(Vec::new()) } else { additional_context_envelope(PRE_TOOL_USE, &texts.join("\n")) })
+}
+
+/// 등록한 세션의 마지막 움직임 — 대화가 찬 정도, 모델, 권한 방식.
+fn codex_session_seen(ctx: &Ctx, payload: &JValue) -> Result<JValue, PmError> {
+    let empty = JValue::Obj(Vec::new());
+    let session = hook_session(payload);
+    if codex_is_subagent(payload) || read_records(&ctx.home).map_err(EngineError::from)?.by_session(session).is_none() {
+        return Ok(empty);
+    }
+    let text = |key: &str| payload.get(key).and_then(JValue::as_str).filter(|text| !text.is_empty());
+    let tokens = text("transcript_path").map(codex_rollout_tokens).transpose()?.unwrap_or(0);
+    let status = context_status(&ctx.home, CtxHarness::Codex, token_count(tokens)?, text("model"))?;
+    write_seen(&ctx.home, session, status.used_pct, text("model"), text("permission_mode"))?;
+    Ok(empty)
+}
+
+/// 압축 뒤의 안내. 만들지 못하면 까닭과 다시 볼 명령이다. 모든 하네스가 함께 쓰고, 도구 호출을 막지 않는다.
+pub(crate) fn recovery_or_reason(ctx: &Ctx, session: &str) -> String {
+    recovery_text(ctx, session).unwrap_or_else(|error| recovery_failure_text(&failure_parts(&error).1))
 }
 
 /// `ctx_warn_envelope` — 주 스레드 UserPromptSubmit 의 rollout 점유로 판정한다.
@@ -406,7 +454,7 @@ fn codex_checkpoint(ctx: &Ctx, session: &str, phase: CompactionPhase) -> Result<
 }
 
 /// `os.path.abspath(os.path.expanduser(text))` 를 `base` 기준으로 — `~` 를 풀고, 상대면 `base` 에 잇고, 글자로 `.`·`..` 를 정리한다.
-fn absolute_lexical(ctx: &Ctx, base: &Path, text: &str) -> Result<PathBuf, EngineError> {
+pub(crate) fn absolute_lexical(ctx: &Ctx, base: &Path, text: &str) -> Result<PathBuf, EngineError> {
     let expanded = if text.starts_with('~') {
         match expanduser_text(Os::CURRENT, ctx.env, &SystemPasswd, text)? {
             Expansion::Path(path) => path,
@@ -470,200 +518,6 @@ fn codex_git_check(ctx: &Ctx, payload: &JValue) -> Result<JValue, PmError> {
     Ok(envelope)
 }
 
-// ── OpenCode 기계 입력(`board hook-tool`·`hook-context`) ─────────────────
-
-/// 기계 입력 명령의 결과 — 응답 한 줄 또는 입력 형식 오류 글(종료 코드 2, 판정을 돌리지 않음).
-#[derive(Debug, PartialEq, Eq)]
-pub enum WireOutcome {
-    Line(String),
-    Malformed(String),
-}
-
-fn wire(error: WireError) -> String {
-    error.message().to_string()
-}
-
-/// `_read_wire_object` — 표준 입력 바이트를 UTF-8 JSON 객체 하나로 읽고 키 집합·version 을 본다.
-pub fn read_wire_object(raw: &[u8], keys: &[&str]) -> Result<JValue, String> {
-    let text = std::str::from_utf8(raw).map_err(|error| format!("UTF-8 JSON 이 아님: {}", utf8_error_message(raw, &error)))?;
-    let value = loads(text).map_err(|error| format!("UTF-8 JSON 이 아님: {}", error.message))?;
-    check_wire_object(&value, keys).map_err(wire)?;
-    Ok(value)
-}
-
-fn get<'a>(value: &'a JValue, key: &str) -> &'a JValue {
-    value.get(key).expect("키 집합을 확인했다")
-}
-
-/// 확인한 `context` 칸.
-struct ContextInput {
-    session: String,
-    tokens: u64,
-    model: Option<String>,
-    main_thread: bool,
-    boundary: Option<String>,
-}
-
-fn context_input(value: &JValue) -> Result<ContextInput, WireError> {
-    let tokens = check_context_input(get(value, "session"), get(value, "tokens"), get(value, "model"), get(value, "main_thread"), get(value, "boundary"))?;
-    let text = |key: &str| get(value, key).as_str().map(str::to_string);
-    Ok(ContextInput {
-        session: text("session").unwrap_or_default(),
-        tokens,
-        model: text("model"),
-        main_thread: get(value, "main_thread") == &JValue::Bool(true),
-        boundary: text("boundary"),
-    })
-}
-
-/// 확인한 `recall` 칸.
-struct RecallInput {
-    session: String,
-    on: RecallOn,
-    text: String,
-    main_thread: bool,
-}
-
-/// 확인한 `hook-tool` 입력.
-struct ToolRequest {
-    cwd: String,
-    tool_name: String,
-    tool_input: JValue,
-    shell_command: Option<String>,
-    shell: ShellName,
-    main_thread: bool,
-    context: Option<ContextInput>,
-    recall: Option<RecallInput>,
-}
-
-/// `_hook_tool_request` — 판정 전에 모든 칸을 확인한다(차례와 글은 Python 과 같다).
-fn tool_request(value: &JValue) -> Result<ToolRequest, WireError> {
-    check_wire_type("cwd", get(value, "cwd"), &[WireKind::Str])?;
-    check_wire_type("tool_name", get(value, "tool_name"), &[WireKind::Str])?;
-    check_wire_type("shell_command", get(value, "shell_command"), &[WireKind::Str, WireKind::None])?;
-    check_wire_type("main_thread", get(value, "main_thread"), &[WireKind::Bool])?;
-    let shell = wire_shell(get(value, "shell"))?;
-    let shell_command = get(value, "shell_command").as_str().map(str::to_string);
-    let tool_input = get(value, "tool_input");
-    if let Some(command) = &shell_command {
-        check_wire_type("tool_input", tool_input, &[WireKind::Dict])?;
-        if tool_input.get("command").and_then(JValue::as_str) != Some(command.as_str()) {
-            return Err(WireError::Value("shell_command 가 tool_input.command 와 다르다".into()));
-        }
-    }
-    let context = match get(value, "context") {
-        JValue::Null => None,
-        context => {
-            check_wire_type("context", context, &[WireKind::Dict])?;
-            check_key_set(context, &HOOK_TOOL_CONTEXT_KEYS, "context ")?;
-            Some(context_input(context)?)
-        }
-    };
-    let recall = match get(value, "recall") {
-        JValue::Null => None,
-        recall => {
-            check_wire_type("recall", recall, &[WireKind::Dict])?;
-            check_key_set(recall, &HOOK_RECALL_KEYS, "recall ")?;
-            let on = check_recall_input(get(recall, "session"), get(recall, "on"), get(recall, "text"), get(recall, "main_thread"))?;
-            let text = |key: &str| get(recall, key).as_str().unwrap_or_default().to_string();
-            Some(RecallInput { session: text("session"), on, text: text("text"), main_thread: get(recall, "main_thread") == &JValue::Bool(true) })
-        }
-    };
-    Ok(ToolRequest {
-        cwd: get(value, "cwd").as_str().unwrap_or_default().to_string(),
-        tool_name: get(value, "tool_name").as_str().unwrap_or_default().to_string(),
-        tool_input: tool_input.clone(),
-        shell_command,
-        shell,
-        main_thread: get(value, "main_thread") == &JValue::Bool(true),
-        context,
-        recall,
-    })
-}
-
-fn optional_text(value: Option<String>) -> JValue {
-    value.map_or(JValue::Null, JValue::Str)
-}
-
-fn recall_value(result: &RecallResult) -> JValue {
-    let mut pairs = vec![
-        ("count".to_string(), JValue::Int(result.count as i128)),
-        ("keys".to_string(), JValue::Arr(result.keys.iter().cloned().map(JValue::Str).collect())),
-        ("text".to_string(), JValue::Str(result.text.clone())),
-    ];
-    if let Some(broken) = result.broken {
-        pairs.push(("broken".to_string(), JValue::Int(broken as i128)));
-    }
-    JValue::Obj(pairs)
-}
-
-/// 실패를 `*_error` 칸 글로 싣는가(그 밖은 엔진 오류).
-fn error_text(error: PmError) -> Result<String, PmError> {
-    if !is_os_or_unicode(&error) {
-        return Err(error);
-    }
-    let (kind, detail) = failure_parts(&error);
-    Ok(format!("{kind}: {}", model_text_field(&detail)))
-}
-
-/// `pm board hook-tool --session S` — 도구 호출 한 번의 git 판정·ctx 판정·원칙 recall 을 6키 한 줄로. git 거부면 ctx·recall 을 돌리지 않는다.
-pub fn opencode_hook_tool(ctx: &Ctx, session: &str, raw: &[u8]) -> Result<WireOutcome, PmError> {
-    let request = match read_wire_object(raw, &HOOK_TOOL_KEYS).and_then(|value| tool_request(&value).map_err(wire)) {
-        Ok(request) => request,
-        Err(message) => return Ok(WireOutcome::Malformed(message)),
-    };
-    let passwd = SystemPasswd;
-    let cwd = PathBuf::from(&request.cwd);
-    let site = site("opencode", &JValue::Null, session, &cwd, request.main_thread, &passwd);
-    let git = match &request.shell_command {
-        Some(command) => judge_git_check_command(ctx, &site, command, request.shell, true)?,
-        None => judge_tool_input(ctx, &site, &request.tool_name, &request.tool_input)?,
-    };
-    let (mut context, mut context_error, mut recall, mut recall_error) = (JValue::Null, None, JValue::Null, None);
-    if git.verdict.as_str() != "deny" {
-        if let Some(input) = &request.context {
-            let judged = judge_context(&ctx.home, CtxHarness::Opencode, &input.session, input.tokens, input.model.as_deref(), input.main_thread, input.boundary.as_deref());
-            match judged {
-                Ok(decision) => context = decision.to_json(),
-                Err(error) => context_error = Some(error_text(error)?),
-            }
-        }
-        if let Some(input) = &request.recall {
-            match recall_principles(&ctx.home, &input.session, input.on, &input.text, input.main_thread) {
-                Ok(result) => recall = result.as_ref().map_or(JValue::Null, recall_value),
-                Err(error) => recall_error = Some(error_text(error)?),
-            }
-        }
-    }
-    let line = JValue::Obj(vec![
-        ("version".into(), JValue::Int(HOOK_WIRE_VERSION)),
-        ("git".into(), git.to_json()),
-        ("context".into(), context),
-        ("context_error".into(), optional_text(context_error)),
-        ("recall".into(), recall),
-        ("recall_error".into(), optional_text(recall_error)),
-    ]);
-    Ok(WireOutcome::Line(dumps(&line, JsonLayout::OneLine)))
-}
-
-/// `pm board hook-context --harness H --session S` — ctx 관측 하나를 판정해 11키 한 줄로.
-pub fn opencode_hook_context(ctx: &Ctx, harness: CtxHarness, session: &str, raw: &[u8]) -> Result<WireOutcome, PmError> {
-    let checked = read_wire_object(raw, &HOOK_CONTEXT_KEYS).and_then(|value| {
-        let session_value = JValue::Str(session.to_string());
-        let tokens = check_context_input(&session_value, get(&value, "tokens"), get(&value, "model"), get(&value, "main_thread"), get(&value, "boundary")).map_err(wire)?;
-        Ok((value, tokens))
-    });
-    let (value, tokens) = match checked {
-        Ok(checked) => checked,
-        Err(message) => return Ok(WireOutcome::Malformed(message)),
-    };
-    let model = get(&value, "model").as_str();
-    let boundary = get(&value, "boundary").as_str();
-    let main_thread = get(&value, "main_thread") == &JValue::Bool(true);
-    let decision = judge_context(&ctx.home, harness, session, tokens, model, main_thread, boundary)?;
-    Ok(WireOutcome::Line(dumps(&decision.to_json(), JsonLayout::OneLine)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -675,20 +529,6 @@ mod tests {
         assert_eq!(parse_hook_payload(b"[]").unwrap_err(), "payload 가 JSON 객체가 아님(list)");
         assert_eq!(parse_hook_payload(b"\xff").unwrap_err(), "UTF-8 오류: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte");
         assert!(parse_hook_payload(b"{\"a\": 1}").is_ok());
-    }
-
-    #[test]
-    fn wire_object_errors_follow_python_read_wire_object() {
-        assert_eq!(read_wire_object(b"", &HOOK_CONTEXT_KEYS).unwrap_err(), "UTF-8 JSON 이 아님: Expecting value: line 1 column 1 (char 0)");
-        assert_eq!(read_wire_object(b"[1]", &HOOK_CONTEXT_KEYS).unwrap_err(), "JSON 객체가 아님: list");
-        assert_eq!(
-            read_wire_object(b"{\"version\": 1}", &HOOK_CONTEXT_KEYS).unwrap_err(),
-            "키 집합이 다름: ['version'] (기대 ['boundary', 'main_thread', 'model', 'tokens', 'version'])"
-        );
-        let with = |version: &str| format!("{{\"version\": {version}, \"tokens\": 0, \"model\": null, \"main_thread\": true, \"boundary\": null}}");
-        assert_eq!(read_wire_object(with("true").as_bytes(), &HOOK_CONTEXT_KEYS).unwrap_err(), "지원하지 않는 version: True");
-        assert_eq!(read_wire_object(with("2").as_bytes(), &HOOK_CONTEXT_KEYS).unwrap_err(), "지원하지 않는 version: 2");
-        assert!(read_wire_object(with("1.0").as_bytes(), &HOOK_CONTEXT_KEYS).is_ok());
     }
 
     /// 만드는 쪽(파일 함수의 OS·UTF-8 실패)의 분류 이름이 보이는 경고 갈래로 간다. 다른 분류와 거절은 그 갈래가 아니다.

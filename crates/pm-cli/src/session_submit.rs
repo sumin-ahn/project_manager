@@ -24,6 +24,7 @@ use pm_infra::process::InterruptGuard;
 use pm_infra::record_push::{push_record, Place, Planned};
 use pm_infra::session_board::{records_of, round_path, shown, TicketFacts};
 use pm_infra::session_commit::{commit_files, run_submit_tests, slot_changes, split_changes, tree_problem, with_slot_lock, CommitOutcome};
+use pm_infra::session_harness::{harness_for, Delivery};
 use pm_infra::session_store::{post, read_seen, NewMail};
 use std::path::Path;
 
@@ -278,6 +279,10 @@ fn file_values(tree: &Path, files: &[String]) -> Result<Vec<Option<String>>, Eng
 fn tested(ctx: &Ctx, plan: &Plan, tree: &Path, files: &[String], guard: &InterruptGuard) -> Result<Option<Vec<(String, i64)>>, PmError> {
     let before = file_values(tree, files)?;
     let log = session_file(&ctx.home, plan.row.id, "log");
+    let turns_end_commands = harness_for(ctx, &plan.row.harness).is_ok_and(|harness| harness.can(&plan.row).delivery == Delivery::ByWatcher);
+    if turns_end_commands {
+        ctx.out.err_line("시험이 도는 동안 턴을 끝내지 않는다. 턴이 끝나면 이 명령도 끊긴다");
+    }
     ctx.out.flush();
     let ran = run_submit_tests(ctx, &plan.slot, tree, files, &log)?;
     if guard.interrupted() {

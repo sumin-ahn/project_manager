@@ -598,6 +598,15 @@ impl ProcessTree {
         self.pid
     }
 
+    pub fn argv(&self) -> &[String] {
+        &self.argv
+    }
+
+    /// 두 출력이 끝나기를 `limit` 까지 기다린다. 자손이 파이프를 쥐고 있으면 끝나지 않은 채 돌아온다.
+    pub fn settle(&mut self, limit: Duration) -> Result<(), String> {
+        self.wait_until(limit, |tree| Ok(tree.threads_done())).map(drop)
+    }
+
     fn io_error(&self) -> Option<String> {
         lock(&self.shared).io_error.clone()
     }

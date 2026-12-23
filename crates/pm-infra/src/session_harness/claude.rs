@@ -5,7 +5,7 @@
 //! - 이어 하기는 옵션을 하나도 주지 않고, 멈춘 뒤 1초가 넘어야 같은 번호로 이어진다. 옵션을 주면 같은 값이어도 새 번호의 복사본이 된다.
 //!   그래도 새 번호가 나오면(앞 대화는 그대로 들어 있다) 행의 번호를 새 번호로 바꾼다.
 
-use super::{session_env, session_title, Call, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
+use super::{session_env, session_title, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
 use crate::ctx::Ctx;
 use crate::paths::{display, resolve_lenient};
 use crate::pool_store::edit_records;
@@ -26,6 +26,9 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
 const AFTER_STOP: Duration = Duration::from_millis(1_500);
 /// 조회가 바깥과 통신하지 않게 한다.
 const QUIET_ENV: (&str, &str) = ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+const DEFAULT_PERMISSION: &str = "acceptEdits";
+/// 계획만 세우는 방식. 물려주면 일을 할 수 없다.
+const PLAN_PERMISSION: &str = "plan";
 const SHORT_ID_CHARS: usize = 8;
 
 static BACKGROUNDED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"backgrounded\s+\S\s+([0-9a-fA-F]{8})").expect("상수 정규식"));
@@ -127,22 +130,26 @@ impl<'a> Claude<'a> {
 
 impl SessionHarness for Claude<'_> {
     fn can(&self, row: &SessionRow) -> HarnessCan {
-        HarnessCan { fork: true, reads_between_tools: false, wake_from_outside: row.opened_by == OpenedBy::Pm }
+        HarnessCan { fork: true, reads_between_tools: false, wake_from_outside: row.opened_by == OpenedBy::Pm, delivery: Delivery::WhenIdle, output_bytes: None }
     }
 
     fn start(&self, launch: &Launch, from: Option<&SessionRow>, line: &str) -> Result<Turn, SessionError> {
-        if from.is_some() {
-            return Err(SessionError::NotSupported("대화를 나눠 띄우는 방법이 아직 없다".into()));
+        let mut argv = vec![NAME.to_string()];
+        if let Some(from) = from {
+            argv.extend(["--resume".into(), from.session.clone(), "--fork-session".into()]);
         }
-        let mut argv = vec![NAME.to_string(), "--bg".into(), "--name".into(), launch.title.clone()];
+        argv.extend(["--bg".into(), "--name".into(), launch.title.clone()]);
         for (option, value) in [("--model", &launch.model), ("--effort", &launch.reasoning), ("--permission-mode", &launch.permission)] {
             if let Some(value) = value {
                 argv.extend([option.to_string(), value.clone()]);
             }
         }
         argv.push(line.to_string());
-        self.backgrounded(&self.call().until_exit(argv, LAUNCH_TIMEOUT)?)?;
-        Ok(Turn::ByHarness)
+        let id = self.backgrounded(&self.call().until_exit(argv, LAUNCH_TIMEOUT)?)?;
+        match from {
+            Some(from) if from.session.starts_with(&id) => Err(SessionError::Launch(format!("대화가 나뉘지 않고 원래 세션 {id} 가 이어졌다"))),
+            _ => Ok(Turn::ByHarness),
+        }
     }
 
     fn wake(&self, row: &SessionRow, line: &str) -> Result<Turn, SessionError> {
@@ -191,6 +198,11 @@ impl SessionHarness for Claude<'_> {
             _ => return Ok(()),
         };
         self.call().finished([NAME, "stop", &session].map(str::to_string).to_vec(), QUERY_TIMEOUT).map(|_| ())
+    }
+
+    /// PM 의 지금 방식을 물려준다. 모르거나 계획만 세우는 방식이면 기본값이다.
+    fn permission(&self, of_pm: Option<&str>) -> Option<String> {
+        Some(of_pm.filter(|mode| *mode != PLAN_PERMISSION).unwrap_or(DEFAULT_PERMISSION).to_string())
     }
 
     fn open_command(&self, row: &SessionRow) -> Option<String> {

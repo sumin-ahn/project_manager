@@ -1,4 +1,4 @@
-//! 압축 뒤 다시 넣을 세션 복구 글 (Python `app/session_snapshot.py`).
+//! 압축 뒤 다시 넣을 세션 복구 글 (Python `app/session_snapshot.py`). 역할 세션의 것은 `role_snapshot` 이고 아래는 PM 의 것이다.
 //!
 //! 정체성은 하네스 세션 ID 로 그 세션이 연 task 하나다(`resolve_session_task`, cwd 와 열린 task 수를 보지 않는다). 절 차례는 정체성 →
 //! 전언 경고(늘 남김) → 기록 위치 → 진행 중 작업 → 열린 할 일 → 복구 포인터이고, 전체 3초 안에 못 끝내면 정체성과 전언 경고만 낸다.
@@ -23,16 +23,20 @@ use crate::lease_store::lease_dict_rows;
 use crate::paths::{display, leases_file, resolve_lenient, task_pm_state_file, tickets_dir};
 use crate::raw_output::{raw_records, raw_storage_paths};
 use crate::repo_coordinates::{slot_without_git_detail, SLOT_GIT_MARKER};
+use crate::session_board::{records_of, role_card, round_shown, shown, work_summary};
 use crate::session_identity::{active_tasks, lease_slot_path, resolve_session_task, text_field};
+use crate::session_next::next_lines;
+use crate::session_store::{mail, mails_after};
 use crate::task_store::{format_todo_line, read_task_todos};
 use pm_core::ctx_recovery::{
     cap_snapshot_sections, claimed_tickets_line, fold_join, inflight_capped_line, inflight_safe_text, uncollected_copies_line,
     unfinished_raw_line, CTX_GUARD_CONTINUITY_GUIDANCE, INFLIGHT_MAX_LINES, INFLIGHT_SLOT_SHOWN, SNAPSHOT_HEARSAY_WARNING,
-    SNAPSHOT_IDENTITY_HEADING, SNAPSHOT_TIMEOUT_SECS, TODO_MAX_SHOWN, WIP_PROBE_MAX_CALLS, WIP_PROBE_TIMEOUT_SECS,
+    SNAPSHOT_IDENTITY_HEADING, SNAPSHOT_MAX_CHARS, SNAPSHOT_TIMEOUT_SECS, TODO_MAX_SHOWN, WIP_PROBE_MAX_CALLS, WIP_PROBE_TIMEOUT_SECS,
 };
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::ticket_rules::STATUS_DIRS;
+use pm_core::worktree_records::SessionRow;
 use pm_pycompat::pyfmt::{py_splitlines, py_strip};
 use pm_pycompat::pyjson::{py_str_or_empty, JValue};
 use std::collections::BTreeMap;
@@ -55,9 +59,8 @@ const LEASED_STATE: &str = "leased";
 
 /// 압축 뒤에 그 세션의 모델에 넣는 글.
 pub fn recovery_text(ctx: &Ctx, session: &str) -> Result<String, PmError> {
-    let records = crate::pool_store::read_records(&ctx.home).map_err(EngineError::from)?;
-    if let Some(row) = records.by_session(session).filter(|row| !row.is_pm()) {
-        return Ok(pm_core::session_rules::turn_line(&row.task, &row.name));
+    if let Some(row) = records_of(ctx)?.by_session(session).filter(|row| !row.is_pm()) {
+        return role_snapshot(ctx, row);
     }
     let started = std::time::Instant::now();
     match build_snapshot(ctx, Some(session), &|| started.elapsed().as_secs_f64())? {
@@ -358,6 +361,51 @@ pub fn build_snapshot(ctx: &Ctx, session_id: Option<&str>, monotonic: &dyn Fn() 
     }
     sections.push(recovery_section(&task));
     Ok(SnapshotOutcome::Text(cap_snapshot_sections(&identity, &sections, always_keep)))
+}
+
+/// 맡긴 글을 싣는 상한과, 다른 절과 함께 압축 뒤 글의 상한 안에 두려고 남기는 자리(글자 수).
+const LETTER_CHARS: usize = 6_000;
+const LETTER_MARGIN_CHARS: usize = 300;
+
+/// 역할 세션이 `join` 을 다시 부르지 않고 이어 가는 데 드는 것 — 이 세션, 맡은 일과 맡긴 글, 메시지, 다음 할 일. git 을 부르지 않는다.
+fn role_snapshot(ctx: &Ctx, row: &SessionRow) -> Result<String, PmError> {
+    let records = records_of(ctx)?;
+    let identity = format!(
+        "{} 의 {} 다 (등록 번호 {}). 압축으로 앞 대화가 줄었다. 등록은 그대로라 다시 하지 않는다.\n역할 카드 {}\n",
+        row.task,
+        row.name,
+        row.id,
+        shown(ctx, &role_card(ctx, &row.name))
+    );
+    // 맡긴 글 하나씩의 (요약 줄, 글).
+    let mut works: Vec<(Vec<String>, Option<String>)> = Vec::new();
+    for group in row.work.chunk_by(|work, next| work.message == next.message) {
+        let mut lines = Vec::new();
+        for work in group {
+            lines.extend(work_summary(ctx, &records, row, work)?);
+            lines.extend(work.round.as_deref().map(|round| format!("  라운드 {}", round_shown(ctx, round))));
+        }
+        works.push((lines, mail(&ctx.home, group[0].message)?.map(|mail| mail.text)));
+    }
+    let unread = mails_after(&ctx.home, row.id, row.read_to)?.len();
+    let messages = if unread == 0 { "안 읽은 메시지 없음\n".to_string() } else { format!("안 읽은 메시지 {unread}통. `pm session inbox` 로 읽는다\n") };
+    let next = next_lines(ctx, Some(row))?.iter().map(|line| format!("{line}\n")).collect::<String>();
+    let fixed = identity.chars().count() + messages.chars().count() + next.chars().count() + works.iter().flat_map(|(lines, _)| lines).map(|line| line.chars().count() + 1).sum::<usize>();
+    let mut left = LETTER_CHARS.min(SNAPSHOT_MAX_CHARS.saturating_sub(fixed + LETTER_MARGIN_CHARS));
+    let mut work = if works.is_empty() { "맡은 일 없음\n".to_string() } else { format!("맡은 일 {}건\n", row.work.len()) };
+    for (lines, letter) in works {
+        lines.iter().for_each(|line| work.push_str(&format!("{line}\n")));
+        match letter {
+            Some(letter) if letter.chars().count() <= left => {
+                left -= letter.chars().count();
+                work.push_str(&format!("  글: {letter}\n"));
+            }
+            Some(_) => work.push_str(&format!("  글이 길어 싣지 않음. `pm session join {} --task {}` 을 부르면 다시 나온다\n", row.name, row.task)),
+            None => {}
+        }
+    }
+    let sections = [work, messages, next];
+    Ok(cap_snapshot_sections(&identity, &sections, sections.len()))
 }
 
 #[cfg(test)]

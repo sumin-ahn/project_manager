@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const MAIN: &str = "aaaa0000-0000-4000-8000-000000000001";
-const OTHER: &str = "bbbb0000-0000-4000-8000-000000000002";
+pub const OTHER: &str = "bbbb0000-0000-4000-8000-000000000002";
 const EMAIL: &str = "someone@example.invalid";
 const GRANT_HEAD: &str = concat!("git ", "허용:");
 /// 엔진 예산 12초보다 조금 길고, agy 가 끊는 15초보다 짧다.
@@ -25,20 +25,20 @@ fn object(pairs: &[(&str, JValue)]) -> JValue {
     JValue::Obj(pairs.iter().map(|(key, value)| (key.to_string(), value.clone())).collect())
 }
 
-struct Agy {
-    lab: SessionLab,
+pub struct Agy {
+    pub lab: SessionLab,
     home: Home,
 }
 
 /// `pre-invocation` 의 답 — 모델에 넣은 글과 턴을 멈춘 글.
 #[derive(Debug, Default, PartialEq)]
-struct Said {
-    model: String,
-    stopped: Option<String>,
+pub struct Said {
+    pub model: String,
+    pub stopped: Option<String>,
 }
 
 impl Agy {
-    fn new(tag: &str) -> Agy {
+    pub fn new(tag: &str) -> Agy {
         let lab = SessionLab::new(tag);
         let home = lab.engine_home();
         Agy { lab, home }
@@ -70,7 +70,7 @@ impl Agy {
     }
 
     /// 도구 호출 하나의 거부 글.
-    fn tool_in(&self, conversation: &str, root: &str, name: &str, args: JValue) -> Option<String> {
+    pub fn tool_in(&self, conversation: &str, root: &str, name: &str, args: JValue) -> Option<String> {
         let call = object(&[("args", args), ("id", text("t1")), ("name", text(name))]);
         let answer = self.answer("pre-tool", &dumps(&self.payload(conversation, root, &[("toolCall", call)]), JsonLayout::OneLine));
         match answer.get("decision").and_then(JValue::as_str) {
@@ -92,7 +92,7 @@ impl Agy {
         self.shell_in(MAIN, MAIN, command)
     }
 
-    fn turn_in(&self, conversation: &str, root: &str, invocation: i128, input: &str) -> Said {
+    pub fn turn_in(&self, conversation: &str, root: &str, invocation: i128, input: &str) -> Said {
         let extra = [("invocationNum", JValue::Int(invocation)), ("initialNumSteps", JValue::Int(1)), ("lastUserInput", text(input))];
         let answer = self.answer("pre-invocation", &dumps(&self.payload(conversation, root, &extra), JsonLayout::OneLine));
         let Some(JValue::Arr(steps)) = answer.get("injectSteps") else {
@@ -113,7 +113,7 @@ impl Agy {
     }
 
     /// 상태줄 한 번. 화면에 낸 줄을 돌려준다.
-    fn status_in(&self, conversation: &str, used: f64) -> String {
+    pub fn status_in(&self, conversation: &str, used: f64) -> String {
         let window = object(&[("current_usage", object(&[("input_tokens", JValue::Int(1))])), ("used_percentage", JValue::Float(used))]);
         let payload = object(&[
             ("cwd", text(&self.lab.home.display().to_string())),
@@ -143,7 +143,7 @@ impl Agy {
         assert_eq!(run.code, 0, "{}{}", run.out, run.err);
     }
 
-    fn open_developer(&self) {
+    pub fn open_developer(&self) {
         assert_eq!(self.shell_in(OTHER, OTHER, &format!("pm session join developer --task {TASK}")), None);
         let run = self.pm(OTHER, &["session", "join", "developer", "--task", TASK]);
         assert_eq!(run.code, 0, "{}{}", run.out, run.err);
@@ -457,14 +457,15 @@ fn registered_sessions_get_their_own_lines() {
         assert!(agy.said(0, "x").starts_with("[pm-session]"));
         assert_eq!(agy.said(1, "x"), "");
     }
-    // 역할로 등록한 세션: 구간 안내가 없고, 압축 뒤 글은 한 줄이다.
+    // 역할로 등록한 세션: 구간 안내가 없고, 압축 뒤 글이 나온 호출에는 세션을 알리는 한 줄을 겹쳐 내지 않는다.
     agy.open_developer();
     let said = |invocation| agy.turn_in(OTHER, OTHER, invocation, "x").model;
     agy.status_in(OTHER, 95.0);
     assert_eq!(said(1), "");
     agy.status_in(OTHER, 30.0);
     let after = said(0);
-    assert!(after.contains("의 developer") && after.matches("[pm-session]").count() == 1, "{after}");
+    assert!(after.starts_with("main 의 developer 다") && !after.contains("[pm-session]"), "{after}");
+    assert_eq!(said(1), "", "압축 하나에 한 번");
     // 읽지 않은 메시지: 메시지마다 한 번.
     for _ in 0..2 {
         agy.change("developer", |row| row.mail_to = row.mail_to.max(row.read_to) + 1);

@@ -15,7 +15,7 @@ tool	pm_delegate	delegate
 tool	pm_handoff	handoff
 tool	pm_import	import
 tool	pm_log	log
-tool	pm_principles	principles
+gone-tool	pm_principles	-
 tool	pm_update	update
 tool	ticket_finish	finish
 tool	worktree_pool	worktree
@@ -23,7 +23,6 @@ gone-tool	python_floor	-
 gone-tool	delegate_channel_guard	-
 gone-sub	board	migrate-identity
 gone-sub	pm_log	migrate
-gone-sub	pm_principles	count
 gone-sub	pm_config	manager
 gone-arg	ticket_finish	--section
 gone-arg	ticket_finish	--reconcile-integrated
@@ -41,7 +40,6 @@ gone-arg	pm_import	--upstream
 gone-arg	pm_config status	--from
 gone-arg	pm_config add-harness	--from
 gone-arg	pm_config sync-adapter-config	--from
-gone-arg	pm_principles judge-recall	--root
 gone-arg	ticket_finish	--user-ack
 gone-arg	ticket_finish	--repo
 gone-arg	ticket_finish	--slot

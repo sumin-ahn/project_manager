@@ -1,5 +1,6 @@
 //! 라운드 "빈 양식 그대로(산출 없음)" 판정 (Python `app/round_form.py` 의 판정 부분 — 파일·프로세스 없음).
 
+use crate::session_rules::without_engine_lines;
 use pm_pycompat::pyfmt::{py_splitlines, py_strip};
 use pm_pycompat::pyjson::{JValue, JSON_MAX_NESTING_DEPTH};
 use crate::review::{
@@ -51,7 +52,7 @@ pub fn text_is_pending(role: &str, text: &str) -> Result<bool, JsonDepthExceeded
     let Some(body) = body.strip_prefix('\n') else {
         return Ok(false);
     };
-    ticket_round_body_is_pending(role, body)
+    ticket_round_body_is_pending(role, without_engine_lines(body))
 }
 
 /// `ticket_round_body_is_pending(role, body)`. 블록 JSON 의 깊이 초과만 오류다.
