@@ -448,10 +448,7 @@ fn codex_work(event: String, home: Option<PathBuf>, cwd: PathBuf, env: Env) -> i
                             match catch_guarded(|| codex_feature_answer(ctx, feature, payload)) {
                                 Ok(Ok(answer)) => answer,
                                 Ok(Err(error)) => hook_failure_envelope(&event, feature.id, &error_detail(&error)),
-                                Err(panic) => {
-                                    let (kind, detail) = panic_parts(panic);
-                                    hook_failure_envelope(&event, feature.id, &format!("{kind}: {}", model_text_field(&detail)))
-                                }
+                                Err(panic) => hook_failure_envelope(&event, feature.id, &panic_detail(panic)),
                             }
                         }
                     };
@@ -468,10 +465,7 @@ fn codex_work(event: String, home: Option<PathBuf>, cwd: PathBuf, env: Env) -> i
         };
         match catch_guarded(body) {
             Ok(envelope) => envelope,
-            Err(panic) => {
-                let (kind, detail) = panic_parts(panic);
-                partial_envelope(&event, &shared, &format!("{kind}: {}", model_text_field(&detail)))
-            }
+            Err(panic) => partial_envelope(&event, &shared, &panic_detail(panic)),
         }
     }
 }

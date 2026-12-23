@@ -270,10 +270,10 @@ fn tools_are_judged_like_the_other_harnesses() {
     }
 
     // 서브에이전트의 호출은 주 대화의 위임받은 호출이고, 주 대화의 기록을 바꾸지 않는다.
-    let before = std::fs::read(pm_infra::paths::session_seen_file(&agy.home, MAIN)).unwrap();
+    let before = read_seen(&agy.home, MAIN).unwrap();
     assert!(agy.shell_in("sub", MAIN, &format!("pm bootstrap --task {TASK}")).is_some());
     assert_eq!(agy.shell_in("sub", MAIN, "git status"), None);
-    assert_eq!(std::fs::read(pm_infra::paths::session_seen_file(&agy.home, MAIN)).unwrap(), before);
+    assert_eq!(read_seen(&agy.home, MAIN).unwrap(), before, "마지막 움직임의 시각까지 그대로다");
     assert_eq!(read_seen(&agy.home, "sub").unwrap(), None);
 }
 
@@ -293,6 +293,10 @@ fn deletions_are_refused_even_after_a_grant() {
             assert!(reason.starts_with("[git-check/deny] 셸로 파일을 지우지 않는다") && reason.contains("`pm session remove <경로>`"), "{reason}");
         }
     }
+    // 큰 명령도 시간 한도 안에 판정한다. 넘기면 까닭의 글이 판정 실패다.
+    let large = format!("echo {}\ncat <<EOF\nrm a\nEOF\n", "$(date) ".repeat(5_000));
+    assert_eq!(agy.shell(&large), None);
+    assert!(agy.shell(&format!("{large}rm x")).unwrap().starts_with("[git-check/deny] 셸로 파일을 지우지 않는다"));
     assert_eq!(agy.shell(&agy.reset_slot()), None, "기록한 허용은 그대로 남아 있다");
 }
 
@@ -394,10 +398,11 @@ fn compaction_and_levels_are_told_once() {
     let after = used(47.3, 4);
     assert!(after.contains("## ") && !after.contains("[ctx-warn"), "{after}");
     assert_eq!(agy.said(5, "x"), "", "압축 하나에 한 번");
-    assert_eq!(used(38.3, 6), "", "9 내려간 것은 압축이 아니다");
+    assert_eq!(used(43.3, 6), "", "4 내려간 것은 압축이 아니다");
     assert!(used(72.7, 7).starts_with("[ctx-warn]"), "압축 뒤에 구간이 다시 열린다");
 
-    // `/compact` 의 호출에는 글도 표시도 없다. 사용률은 다음 답 뒤에 내려간다.
+    // 실제 agy 의 차례: 63.4, `/compact`, 다음 메시지, 55.9. `/compact` 의 호출에는 글도 표시도 없다. 사용률은 다음 답 뒤에 내려간다.
+    used(63.4, 8);
     leave(&agy.home, MAIN, &Note::Text("담아 둔 글".into())).unwrap();
     agy.change("pm", |row| row.mail_to = row.read_to + 1);
     let files = || {
@@ -422,7 +427,7 @@ fn compaction_and_levels_are_told_once() {
         assert!(next.contains(part), "{part}: {next}");
     }
     assert!(!next.contains("## "), "아직 압축을 모른다: {next}");
-    let after = used(30.0, 1);
+    let after = used(55.9, 1);
     assert!(after.contains("## "), "{after}");
     assert_eq!(agy.said(2, "x"), "");
     // 원칙은 사용자 글의 첫 호출에서만 되새기고, 압축 뒤에 다시 나온다.

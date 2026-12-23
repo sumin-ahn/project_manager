@@ -8,11 +8,12 @@ use crate::git_policy::GuardCase;
 use crate::platform::Os;
 use crate::shell_command::{command_name, command_word_index, indirect_executor, is_assignment, COMMAND_WRAPPERS};
 use crate::shell_read::{
-    nested_commands, normalize_line_continuations, normalize_path_notation, shell_segments, strip_heredoc_bodies, without_redirections,
+    heredoc_declarations, nested_commands, normalize_line_continuations, normalize_path_notation, shell_segments, strip_comments, without_redirections,
     ShellGitInvocation, ShellName, Syntax, PY_SPACE_CLASS, RESERVED_WORDS,
 };
 use pm_pycompat::pyfnmatch::fnmatchcase;
 use regex::Regex;
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -432,24 +433,52 @@ const XARGS_VALUE_OPTIONS: &[&str] =
 /// 셸 명령 글에서 파일을 지우는 첫 간단 명령의 글(없으면 None). 무엇을 지우는지는 보지 않는다. 명령 자리의 낱말만 보고, 인자와 따옴표 속
 /// 글은 자료로 둔다.
 pub fn deletion_command(command: &str, shell: ShellName, os: Os) -> Option<String> {
-    let executable = without_heredocs(command);
-    shell.readings().iter().find_map(|syntax| Reader { syntax: *syntax, os, depth: 0 }.text(&executable))
+    shell.readings().iter().find_map(|syntax| Reader { syntax: *syntax, os, depth: 0 }.text(command))
 }
 
-/// heredoc 본문을 지운 글. 따옴표 속 `$(cat <<'EOF' … )` 의 본문도 지운다.
+/// heredoc 본문을 줄바꿈만 남기고 지운 글. 따옴표 속 `$(cat <<'EOF' … )` 의 본문도 지운다. 끝말 줄이 뒤에 없는 `<<` 는 자리 옮김 따위라 heredoc 으로
+/// 보지 않는다.
 fn without_heredocs(command: &str) -> String {
-    let mut text = strip_heredoc_bodies(command).0;
-    let mut from = 0;
-    while let Some(start) = text[from..].find("$(").map(|at| from + at + 2).filter(|start| text[*start..].contains("<<")) {
-        let inner = strip_heredoc_bodies(&text[start..]).0;
-        text.replace_range(start.., &inner);
-        from = start;
+    if !command.contains("<<") {
+        return command.to_string();
     }
-    text
+    let lines: Vec<&str> = command.split_inclusive('\n').collect();
+    // 끝말 후보(줄 끝을 뗀 글, 앞 탭까지 뗀 글)마다 줄 번호.
+    let (mut whole, mut untabbed): (HashMap<&str, Vec<usize>>, HashMap<&str, Vec<usize>>) = Default::default();
+    for (at, line) in lines.iter().enumerate() {
+        let line = line.trim_end_matches(['\r', '\n']);
+        whole.entry(line).or_default().push(at);
+        untabbed.entry(line.trim_start_matches('\t')).or_default().push(at);
+    }
+    let mut output = String::with_capacity(command.len());
+    let mut at = 0;
+    while let Some(line) = lines.get(at) {
+        output.push_str(line);
+        at += 1;
+        for (word, strip_tabs) in declared_heredocs(line) {
+            let ends = if strip_tabs { &untabbed } else { &whole };
+            let end = ends.get(word.as_str()).and_then(|found| found.get(found.partition_point(|end| *end < at)));
+            if let Some(end) = end {
+                output.push_str(&"\n".repeat(end + 1 - at));
+                at = end + 1;
+            }
+        }
+    }
+    output
 }
 
-/// PowerShell 의 부르기 기호 `&`(따옴표 밖의 홑 `&`)를 명령 구분으로 바꾼 글. 나누기는 이 기호를 모른다.
-fn without_call_operators(command: &str) -> String {
+/// 줄이 여는 heredoc 의 (끝말, 앞 탭을 떼는가). 따옴표가 열린 채 끝난 줄은 마지막 명령 치환 속을 읽는다.
+fn declared_heredocs(line: &str) -> Vec<(String, bool)> {
+    let (found, unreadable) = heredoc_declarations(line);
+    let inside = line.rfind("$(").map(|at| at + 2).max(line.rfind('`').map(|at| at + 1));
+    match inside {
+        Some(start) if unreadable => heredoc_declarations(&line[start..]).0,
+        _ => found,
+    }
+}
+
+/// 따옴표 밖의 홑 `&`(bash 의 뒤에서 돌리기, PowerShell 의 부르기)를 명령 구분으로 바꾼 글. 나누기는 이 기호를 모른다.
+fn without_single_ampersands(command: &str, escape: char) -> String {
     let mut output = String::with_capacity(command.len());
     let (mut quote, mut previous) = (None, ' ');
     let mut chars = command.chars().peekable();
@@ -457,7 +486,7 @@ fn without_call_operators(command: &str) -> String {
         match quote {
             Some(mark) if c == mark => quote = None,
             None if c == '\'' || c == '"' => quote = Some(c),
-            None if c == '&' && !['&', '>'].contains(&previous) && chars.peek() != Some(&'&') => {
+            None if c == '&' && !['&', '>', '<', '|'].contains(&previous) && !matches!(chars.peek(), Some('&' | '>' | '<')) => {
                 output.push_str(" ; ");
                 previous = c;
                 continue;
@@ -466,7 +495,7 @@ fn without_call_operators(command: &str) -> String {
         }
         output.push(c);
         previous = c;
-        if c == '`' && quote != Some('\'') {
+        if c == escape && quote != Some('\'') {
             output.extend(chars.next());
         }
     }
@@ -483,13 +512,16 @@ struct Reader {
 
 impl Reader {
     fn text(self, command: &str) -> Option<String> {
-        let text = normalize_line_continuations(command, self.syntax);
+        let text = normalize_line_continuations(&without_heredocs(command), self.syntax);
         // 나눌 수 없는 글은 지우기 낱말이 있으면 지우기로 본다.
         let hidden = |text: &str| indirect_words(text).into_iter().find(|word| self.is_removal(word));
         let Ok(nested) = nested_commands(&text, self.syntax) else { return hidden(&text) };
         let powershell = self.syntax == Syntax::PowerShell;
         std::iter::once(text).chain(nested).find_map(|part| {
-            let part = if powershell { without_call_operators(&part) } else { part };
+            let part = match self.syntax {
+                Syntax::Cmd => part,
+                Syntax::Bash | Syntax::PowerShell => without_single_ampersands(&strip_comments(&part, self.syntax), self.syntax.escape()),
+            };
             match shell_segments(&part, self.syntax) {
                 Some(parsed) => parsed.segments.iter().find_map(|segment| self.words(segment, powershell)),
                 None => hidden(&part),
@@ -685,6 +717,31 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         assert_eq!(counts.keys().copied().collect::<Vec<_>>(), ["아님", "읽지 못함", "지우기"]);
         assert_eq!(deletion_command("cd a && rm -r b", ShellName::Bash, Os::Other).as_deref(), Some("rm -r b"));
+        // 지우지 않는 조각 셋을 어떤 차례로 이어도, 뒤에 지우기가 있을 때만 지우기다.
+        let harmless = [
+            "ts=$(date +%s)",
+            "n=$((1 << 3))",
+            "cat > a <<EOF\nit's (rm a) & rm b\nEOF",
+            "cat <<-'EOF' | wc -l\n\trm \"a\n\tEOF",
+            "msg=$(cat <<'EOF'\nrm a\nEOF\n)",
+            "git commit -m \"$(cat <<'EOF'\nit's rm `x`\nEOF\n)\"",
+            "sleep 5 &",
+            "a 2>&1 | grep 'rm x' &",
+            "echo \"a & rm b; $(date)\" it\\'s",
+            "git rm a # it's & rm b",
+            "echo `date` <<< 'rm a'",
+        ];
+        for first in harmless {
+            for second in harmless {
+                for third in harmless {
+                    let text = [first, second, third].join("\n");
+                    assert_eq!(deletion_command(&text, ShellName::Bash, Os::Other), None, "{text}");
+                    for end in ["rm x", "true & rm x", "true && (rm x)", "echo $(rm x)"] {
+                        assert_eq!(deletion_command(&format!("{text}\n{end}"), ShellName::Bash, Os::Other).as_deref(), Some("rm x"), "{text}\n{end}");
+                    }
+                }
+            }
+        }
         // 너무 깊은 글과 나눌 수 없는 글은 낱말이 있으면 지우기다.
         let deep = format!("{}rm x{}", "$(".repeat(20), ")".repeat(20));
         assert!(deletion_command(&deep, ShellName::Bash, Os::Other).is_some());

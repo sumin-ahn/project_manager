@@ -531,7 +531,7 @@ fn hook_wire_subcommands() -> Vec<Command> {
     ]
 }
 
-/// 기계 입력 진입인가 — 뿌리 `--home <값>`·`--home=<값>` 을 건너뛴 첫 하위 명령이 `hook claude|codex|opencode`·`principles` 이거나
+/// 기계 입력 진입인가 — 뿌리 `--home <값>`·`--home=<값>` 을 건너뛴 첫 하위 명령이 `hook claude|codex|opencode|agy`·`principles` 이거나
 /// `board` 다음이 기계 입력 셋이면 참. 참이면 실행 파일은 콘솔 판정·안내 줄 없는 UTF-8 출력기(`Out::plain`)를 쓴다.
 pub fn machine_entry(argv: &[OsString]) -> bool {
     let mut words = argv.iter().skip(1).map(|word| word.to_str().unwrap_or_default());

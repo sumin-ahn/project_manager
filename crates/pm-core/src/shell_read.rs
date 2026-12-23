@@ -32,7 +32,7 @@ impl Syntax {
     }
 
     /// 따옴표 밖에서 다음 글자를 글자 그대로 만드는 글자(줄 이음 포함).
-    fn escape(self) -> char {
+    pub(crate) fn escape(self) -> char {
         match self {
             Syntax::Bash => '\\',
             Syntax::PowerShell => '`',
@@ -199,7 +199,7 @@ fn protect_cmd_text(command: &str) -> String {
 
 /// heredoc 선언 읽기: 주석을 지운 줄에서 `<<` 기호 낱말 뒤 낱말(끝말, 탭 떼기)을 모은다. `<<` 뒤에 낱말이 없거나 나누기가
 /// 실패하면 불확실이다. 따옴표 친 `<<` 는 기호가 아니다(D8).
-fn heredoc_declarations(line: &str) -> (Vec<(String, bool)>, bool) {
+pub(crate) fn heredoc_declarations(line: &str) -> (Vec<(String, bool)>, bool) {
     let Ok(tokens) = lex(&strip_comments(line, Syntax::Bash), &HEREDOC) else { return (Vec::new(), true) };
     let mut found = Vec::new();
     let mut unknown = false;

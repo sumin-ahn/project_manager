@@ -20,7 +20,7 @@ pub const AGY_STATUSLINE_SETUP: &str = r#""statusLine": {"type": "command", "com
 /// 사용자가 압축을 시키는 입력. 이때도 `PreInvocation` 이 돈다.
 const COMPACT_COMMAND: &str = "/compact";
 /// 찬 정도가 이만큼 내려가면 압축으로 본다(%p).
-pub const COMPACTION_DROP_PCT: i64 = 10;
+pub const COMPACTION_DROP_PCT: i64 = 5;
 /// 거부 글에 보이는 명령의 글자 수.
 const SHOWN_COMMAND_CHARS: usize = 200;
 
@@ -239,7 +239,7 @@ mod tests {
         }
         assert_eq!(used("null", "44.4"), None, "첫 답 앞");
         assert_eq!(agy_used_pct(&JValue::Obj(Vec::new())), None);
-        assert!(looks_compacted(Some(50), Some(40)) && !looks_compacted(Some(50), Some(41)) && !looks_compacted(Some(40), Some(50)));
+        assert!(looks_compacted(Some(50), Some(45)) && !looks_compacted(Some(50), Some(46)) && !looks_compacted(Some(40), Some(50)));
         assert!(!looks_compacted(None, Some(1)) && !looks_compacted(Some(90), None));
     }
 }

@@ -59,6 +59,34 @@ Bash	지우기	bash -c "bash -c 'rm x'"
 Bash	지우기	find build -type f -execdir unlink {} \;
 Bash	지우기	pwsh -Command "Remove-Item x"
 Bash	지우기	git commit -m "$(cat <<'EOF'\nit's done\nEOF\n)" && rm x
+Bash	지우기	ts=$(date +%s)\ncat > a.txt <<EOF\nhi\nEOF\nrm -rf build
+Bash	지우기	echo $(date) <<EOF\nhi\nEOF\nrm x
+Bash	지우기	msg=$(cat <<'EOF'\nit's done\nEOF\n)\nrm x
+Bash	지우기	n=$((1 << 3))\nrm x
+Bash	지우기	x=$((1<<3)) && rm x
+Bash	지우기	cat <<A <<B\na\nA\nb\nB\nrm x
+Bash	지우기	cat <<-EOF\n\ta\n\tEOF\nrm x
+Bash	지우기	cat <<EOF\n$(date)\nEOF\nrm x
+Bash	지우기	echo "$(date)" && cat <<'EOF' > a\nit's\nEOF\nrm x
+Bash	지우기	git commit -m "$(cat <<'EOF'\nit's\nEOF\n)"\nrm x
+Bash	지우기	a=$(cat <<A\na\nA\n); b=$(cat <<B\nb\nB\n); rm x
+Bash	지우기	echo "a <<EOF"\nrm x\nEOF
+Bash	지우기	cat <<< "a"\nrm x
+Bash	지우기	grep x <<EOF | wc -l; rm y\nx\nEOF
+Bash	지우기	sleep 5 & rm x
+Bash	지우기	sleep 5 &\nrm x
+Bash	지우기	a & b & rm x &
+Bash	지우기	rm x &> log
+Bash	지우기	a 2>&1 & rm x
+Bash	지우기	(sleep 5 & rm x)
+Bash	지우기	a |& rm x
+Bash	지우기	echo "a & b" & rm x
+Bash	지우기	# it's\nrm x
+Bash	지우기	echo a # it's & b\nrm x
+Bash	지우기	echo it\'s & rm x
+Bash	지우기	bash -c "sleep 1 & rm x"
+Bash	지우기	echo `cat <<EOF\na\nEOF\n`; rm x
+Bash	지우기	x=$((a & 1)); rm y
 Bash	아님	find . -type f -exec mv {} /tmp \;
 Bash	아님	find . -name '*.rs' -exec grep foo {} +
 Bash	아님	rm
@@ -137,6 +165,26 @@ Bash	아님	printf '%s\n' rm x
 Bash	아님	type rm
 Bash	아님	gh pr create --title a --body "$(cat <<'EOF'\nit's (rm x)\nrm y\nEOF\n)"
 Bash	아님	git commit -F - <<'EOF'\nrm x\nEOF
+Bash	아님	cargo run &\ngit rm x
+Bash	아님	sleep 5 &\ngit commit -m "drop rm wrapper"
+Bash	아님	git rm x & git commit -m "a & rm b"
+Bash	아님	echo "a & rm x"
+Bash	아님	echo 'a & rm x' &
+Bash	아님	echo a \& rm x
+Bash	아님	cargo test &> rm
+Bash	아님	cargo test 2>&1 | grep rm &
+Bash	아님	cat <<'EOF' > a.sh &\nrm x\nEOF
+Bash	아님	ts=$(date)\ncat <<'EOF' > a.sh\nrm x\nEOF\ngit add a.sh
+Bash	아님	cat <<A <<B\nrm a\nA\nrm b\nB\ngit status
+Bash	아님	cat <<-EOF\n\trm x\n\tEOF\ngit status
+Bash	아님	git commit -m "$(cat <<'EOF'\nrm x & rm y\n\nsize 1 << 3\nEOF\n)" && git log -1
+Bash	아님	gh pr create -b "$(cat <<'A'\nrm x\nA\n)" -t "$(cat <<'B'\ndrop rm\nrm y\nB\n)"
+Bash	아님	git commit -m "`cat <<EOF\nrm x\nEOF\n`"
+Bash	아님	bash -c "cat > a.sh <<'EOF'\nrm x\nEOF"
+Bash	아님	python3 - <<EOF &\ndel x\nEOF
+Bash	아님	echo $((1 << 3)) & git rm x
+Bash	아님	npm run dev & npx wait-on http://x/?a=1\&b=rm
+Bash	아님	echo a # it's & rm x\ngit status
 Bash	읽지 못함	f() { rm x; }; f
 Bash	읽지 못함	python3 -c "import os; os.remove('x')"
 Bash	읽지 못함	node -e "fs.rmSync('x')"
@@ -154,6 +202,9 @@ Bash	읽지 못함	watch 'rm x'
 Bash	읽지 못함	tar --remove-files -cf a.tar a
 Bash	읽지 못함	> x
 Bash	읽지 못함	truncate -s 0 x
+Bash	읽지 못함	trap 'rm x' EXIT
+Bash	읽지 못함	env -u X rm x
+Bash	읽지 못함	setsid rm x
 PowerShell	지우기	Remove-Item x
 PowerShell	지우기	Remove-Item -Recurse -Force .\build
 PowerShell	지우기	Remove-Item -Path x -Force
@@ -214,6 +265,9 @@ PowerShell	지우기	& "cmd" /c del x
 PowerShell	지우기	if (Test-Path x) { & 'Remove-Item' x }
 PowerShell	지우기	if ($x) { $t = @{ a = 1 }; Remove-Item ${y} }
 PowerShell	지우기	ls | select @{ n = 'a'; e = { Remove-Item $_ } }
+PowerShell	지우기	Start-Sleep 1; & { Remove-Item x } # it's
+PowerShell	지우기	echo "$(Get-Date)"; & Remove-Item x
+PowerShell	지우기	& "a b.exe" x; Remove-Item y
 PowerShell	아님	Write-Output "Remove-Item x"
 PowerShell	아님	Get-Help Remove-Item
 PowerShell	아님	Get-Command rm
@@ -262,6 +316,9 @@ PowerShell	아님	& git rm x
 PowerShell	아님	cd a; & git commit -m "rm x"
 PowerShell	아님	& "C:\Program Files\Git\bin\\git.exe" log -- rm
 PowerShell	아님	cargo test 2>&1 | Select-String rm
+PowerShell	아님	& git commit -m "it's & rm x"
+PowerShell	아님	& git status # it's a & rm x
+PowerShell	아님	curl.exe "http://x/?a=1&rm=2"
 PowerShell	읽지 못함	$null = Remove-Item x
 PowerShell	읽지 못함	[System.IO.File]::Delete("x")
 PowerShell	읽지 못함	(Get-Item x).Delete()
@@ -273,3 +330,6 @@ PowerShell	읽지 못함	Start-Process cmd -ArgumentList '/c del x'
 PowerShell	읽지 못함	$n = 'rm'; & $n x
 PowerShell	읽지 못함	Clear-Content x
 PowerShell	읽지 못함	cmd /c "call del x"
+PowerShell	읽지 못함	cmd /c "del/q x"
+PowerShell	읽지 못함	cmd /c "rd/s/q build"
+PowerShell	읽지 못함	cmd /c "@del x"

@@ -60,7 +60,7 @@ agy 는 대화가 찬 정도를 상태줄 명령에만 알려 준다. agy 설정
 | 기계가 느려 15초 안에 답이 없음 | 같다. `pm` 은 12초에 스스로 거부하므로 프로세스가 제때 뜨지 못한 때만 남는다 |
 | 폴더 신뢰를 거절한 세션, `/btw`, 슬롯 폴더에서 연 agy | 이 홈의 훅 파일을 읽지 않는다 |
 | `send_command_input`, `run_workflow`, `schedule`, `manage_task`, `define_subagent`, `browser_subagent`, `notebook_edit`, MCP 도구 | 허용 줄을 지어낸 글만 막는다. 하는 일은 판정하지 않는다. 권한 자원이 없는 도구의 거부는 터미널 세션에서 사용자에게 한 번 묻는 창이 된다(agy 변경 기록) |
-| 해석기에 넘긴 지우는 코드, 스크립트 파일, `cat … \| sh` 의 본문, 변수에 든 명령 이름, 함수 본문 | 셸 글로 읽지 않는다 |
+| 해석기에 넘긴 지우는 코드, 스크립트 파일, `cat … \| sh` 의 본문, 변수에 든 명령 이름, 함수 본문, `trap` 의 글, 값을 받는 감싸는 명령(`timeout 5s`, `sudo -u 이름`, `env -u 이름`)과 `setsid` 처럼 `pm` 이 모르는 감싸는 명령 뒤의 지우기, 옵션 없이 `powershell` 에 넘긴 글, 스위치를 붙여 쓴 cmd 명령(`del/q x`) | 셸 글로 읽지 않는다 |
 
 지우기를 agy 의 규칙으로도 막으려면 agy 설정 파일의 `permissions.deny` 에 규칙을 직접 넣는다. Linux 는 `command(rm)`, Windows 는 다음
 규칙이다.

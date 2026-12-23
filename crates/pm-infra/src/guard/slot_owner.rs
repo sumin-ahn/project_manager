@@ -171,7 +171,7 @@ impl Guard<'_> {
     pub(crate) fn write_tool_targets(&self, tool_name: &str, tool_input: &JValue) -> Result<Vec<PathBuf>, EngineError> {
         let mut raw: Vec<String> = Vec::new();
         let text_of = |key: &str| tool_input.get(key).and_then(JValue::as_str).map(str::to_string);
-        if let Some((_, key)) = WRITE_TOOL_PATH_KEYS.iter().find(|(name, _)| *name == tool_name) {
+        if let Some(key) = write_tool_path_key(tool_name) {
             raw.extend(text_of(key));
         }
         if let Some((_, key)) = PATCH_TOOL_TEXT_KEYS.iter().find(|(name, _)| *name == tool_name) {
