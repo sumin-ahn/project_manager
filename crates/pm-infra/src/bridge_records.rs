@@ -133,7 +133,9 @@ pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
     if drafts.is_empty() && held.is_empty() && !(split && has_unsent(ctx, Place::Board)?) {
         return Ok(Vec::new());
     }
+    let mut shared: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let recorded = push_record(ctx, Place::Board, &mut |edits| {
+        shared.clear();
         for path in &held {
             edits.include(path)?;
         }
@@ -155,7 +157,8 @@ pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
                     display(other)
                 )));
             }
-            edits.write(&place, bytes)?;
+            edits.write(&place, bytes.clone())?;
+            shared.push((place, bytes));
         }
         if split {
             let ignore = ctx.home.board_root.join(".gitignore");
@@ -168,8 +171,13 @@ pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
     })?
     .expect("멈추지 않는 plan 이다");
     let mut lines = Vec::new();
-    for draft in &drafts {
-        force_unlink(draft, true).map_err(engine)?;
+    for (draft, (place, bytes)) in drafts.iter().zip(&shared) {
+        if read_bytes(draft).map_err(engine)? == *bytes {
+            force_unlink(draft, true).map_err(engine)?;
+        } else {
+            // 올리는 동안 고친 글은 새 자리의 고치던 글이 된다.
+            crate::fs::atomic_replace(draft, place).map_err(engine)?;
+        }
         lines.push(format!("  [board] 초안을 {DRAFT_DIR}/ 로 옮겼다: {}{}", draft.file_name().unwrap_or_default().to_string_lossy(), recorded.note));
     }
     if !held.is_empty() {

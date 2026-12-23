@@ -100,6 +100,8 @@ pub(crate) fn publish_base_branch(ctx: &Ctx, identity: Option<&Identity>) -> Res
 /// 발행 접두 — 명시값, task 접두, 하나뿐인 등록 접두 순. 명시값은 형식을 먼저 본다.
 struct PrefixChoice {
     prefix: Option<String>,
+    /// 명시값도 task 접두도 없어 등록부에서 정했는가.
+    from_registry: bool,
     surface: &'static str,
 }
 
@@ -115,11 +117,12 @@ fn choose_prefix(ctx: &Ctx, args: &NewArgs, task: &str) -> Result<PrefixChoice, 
         }
         None => task_prefix(&ctx.home, task).map_err(EngineError::from)?,
     };
+    let from_registry = explicit.is_none();
     let prefix = match explicit {
         Some(prefix) => Some(prefix),
         None => id_prefix(&ctx.home, None)?,
     };
-    Ok(PrefixChoice { prefix, surface })
+    Ok(PrefixChoice { prefix, from_registry, surface })
 }
 
 /// 만든 티켓. ID, 경로, 머리말, draft 인가.
@@ -144,7 +147,8 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
         prefix = Some(require_prefix_user_ack(&ctx.home, ctx.out, requested, args.user_ack.as_deref(), choice.surface)?);
     }
     let precheck = prefix.clone();
-    if registered_prefixes(&ctx.home)?.len() >= MULTI_REPO_THRESHOLD && prefix.is_none() {
+    let registered = registered_prefixes(&ctx.home)?;
+    if registered.len() >= MULTI_REPO_THRESHOLD && prefix.is_none() {
         return Ok(reject_line(ctx, MULTI_REPO_MESSAGE));
     }
     let design = resolve_design(args.design.as_deref(), Some(&args.estimate));
@@ -173,6 +177,10 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
     }
     let recorded = push_record_saying(ctx, Place::Board, &mut |ctx, edits| {
         let mut prefix = prefix.clone();
+        // 명시한 접두도 task 의 접두도 없는 발행은 등록부에서 접두를 정했다. 원격을 받아 다시 짤 때 등록부가 달라졌으면 처음부터 다시 정한다.
+        if choice.from_registry && registered_prefixes(&ctx.home)? != registered {
+            return Ok(Planned::Stop(reject_line(ctx, "[중단] 그 사이 다른 PC 가 등록부의 접두를 바꿨다. 만든 것은 없다. 같은 명령을 다시 부른다")));
+        }
         if let Some(requested) = &prefix {
             let expected = precheck.as_deref().expect("잠금 밖 판정이 있는 접두");
             prefix = Some(revalidate_prefix_user_ack(&ctx.home, ctx.out, requested, args.user_ack.as_deref(), expected, choice.surface)?);
@@ -364,16 +372,16 @@ pub(crate) fn cmd_promote_scope(ctx: &Ctx, args: &PromoteScopeArgs) -> Result<Ex
             &format!("refusing to retag {shown}: scope 승격은 decisions/·specs/ 문서만 대상 (ADR/spec scope 승격 명령)."),
         ));
     }
-    if !exists(&path)? {
-        ctx.out.err_line(&format!("file not found: {shown}"));
-        return Ok(Exit::UsageError);
-    }
     record(ctx, Place::Home, &mut |ctx, edits| scope_plan(ctx, edits, &path, &shown, &new_scope))
 }
 
 fn scope_plan(ctx: &Ctx, edits: &mut Edits, path: &Path, shown: &str, new_scope: &str) -> Result<Planned<String>, PmError> {
     // Python 은 `ValueError`(머리말 문법, UTF-8 아님)를 거절로 바꾼다. YAML 문법 오류도 같은 거절로 낸다(다른 동작 11).
-    edits.read(path)?; // 바탕을 먼저 기억한다. 아래 읽기 뒤에 저장된 글도 합쳐진다.
+    // 바탕을 먼저 기억한다. 아래 읽기 뒤에 저장된 글도 합쳐진다.
+    if edits.read(path)?.is_none() {
+        ctx.out.err_line(&format!("file not found: {shown}"));
+        return Ok(Planned::Stop(Exit::UsageError));
+    }
     let (mut fm, body) = match load_ticket(path) {
         Ok(loaded) => loaded,
         Err(error @ (LoadError::Parse(_) | LoadError::Read(FsError::Decode(_)))) => {

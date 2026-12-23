@@ -224,3 +224,38 @@ fn synced_files_reach_the_remote() {
     assert_eq!(on_remote(ROLE), shipped);
     assert_eq!(std::fs::read_to_string(home.join("CLAUDE.md")).unwrap(), mine);
 }
+
+/// 받아들인 하네스 설정과 `config apply` 가 바꾼 설정은 원격에 오르고, git 이 무시하는 파일과 사용자의 다른 변경은 들지 않는다. 닿지 못하면
+/// 1 이고 같은 명령이 마저 올린다.
+#[test]
+fn accepted_adapter_settings_reach_the_remote() {
+    const SETTINGS: &str = ".claude/settings.json";
+    let lab = Lab::new("project-sync-accept");
+    let home = lab.installed("home", "claude", &[]);
+    let remote = give_remote(&lab, &home);
+    let shipped = std::fs::read_to_string(home.join(SETTINGS)).unwrap();
+    std::fs::write(home.join(SETTINGS), "{}\n").unwrap();
+    git(&lab.tmp, &home, &["commit", "-qam", "mine"]);
+    git(&lab.tmp, &home, &["push", "-q"]);
+    let entry = std::fs::read_to_string(home.join("CLAUDE.md")).unwrap() + "내가 고친 줄\n";
+    std::fs::write(home.join("CLAUDE.md"), entry).unwrap();
+    let status = || git(&lab.tmp, &home, &["status", "--porcelain"]);
+    let on_remote = || git(&lab.tmp, &remote, &["show", &format!("main:{SETTINGS}")]);
+    let accept = ["config", "sync-adapter-config", "--accept", SETTINGS];
+    let away = lab.at("away.git");
+    std::fs::rename(&remote, &away).unwrap();
+    let run = lab.pm(&home, &accept);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.err.contains("오류: 바뀐 파일을 올리지 못했다. 파일은 그대로 있고 같은 명령이나 pm update 가 올린다: "), "{run:?}");
+    std::fs::rename(&away, &remote).unwrap();
+    let run = lab.pm(&home, &accept);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.out.contains("✓ 바뀐 파일을 기록했다\n"), "{run:?}");
+    assert_eq!((on_remote(), status().as_str()), (shipped, " M CLAUDE.md\n"));
+
+    let limit = ["config", "apply", "--json", "--set", "ctx.checkpoint_at_pct=41"];
+    let run = lab.pm(&home, &limit);
+    assert_eq!((run.code, run.err.as_str()), (0, ""), "{run:?}");
+    assert_eq!(run.out.lines().count(), 1, "{run:?}");
+    assert_eq!(status(), " M CLAUDE.md\n");
+}

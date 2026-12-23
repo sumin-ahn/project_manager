@@ -204,7 +204,6 @@ pub fn kill_probe(pid: libc::pid_t) -> io::Result<()> {
     Ok(())
 }
 
-/// 권한 없음(`kill` 의 EPERM — 프로세스는 있다).
 /// 폴더에 쓰고 들어갈 수 있는가(실제 사용자가 아니라 지금 권한으로 묻는다).
 pub fn access_write_dir(path: &Path) -> io::Result<()> {
     let name = c_name(path.as_os_str())?;
@@ -215,6 +214,7 @@ pub fn access_write_dir(path: &Path) -> io::Result<()> {
     }
 }
 
+/// 권한 없음(`kill` 의 EPERM — 프로세스는 있다).
 pub const EPERM: i32 = libc::EPERM;
 
 /// 시험용: 그 pid 의 자식을 이 프로세스가 먼저 거둔다(std `Child` 밖 경로, 상태 읽기 실패 재현).

@@ -21,12 +21,14 @@ use pm_infra::paths::{assign_lock_file, resolve_lenient, slot_path, tickets_dir}
 use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::record_push::{push_record, Place, Planned};
 use pm_infra::round_store::next_round_path;
-use pm_infra::session_board::{open_work, records_of, round_shown, TicketFacts};
+use pm_infra::session_board::{open_work, records_of, round_path, round_shown, TicketFacts};
 use pm_infra::session_commit::slot_changes;
 use pm_infra::session_harness::{harness_for, session_title, Launch, SessionError, SessionState};
 use pm_infra::session_store::{post, read_seen, NewMail};
 use pm_infra::stores::local_config;
+use pm_infra::ticket_store::load_cluster;
 use pm_infra::verification::resolve;
+use pm_pycompat::pyyaml::Value;
 use std::path::Path;
 use std::time::Duration;
 
@@ -50,6 +52,8 @@ const CHECKPOINT_KEY: &str = "ctx.checkpoint_at_pct";
 /// 맡길 티켓 하나와 쓸 라운드.
 struct PlannedTicket {
     id: String,
+    /// 단계 1 이 본 것.
+    facts: TicketFacts,
     /// 이 티켓에 라운드를 낸 세션들의 이름.
     submitted_by: Vec<String>,
     round: PlannedRound,
@@ -68,6 +72,8 @@ struct Plan {
     name: SessionName,
     slot: String,
     cluster: String,
+    /// 단계 1 이 본 묶음 기록.
+    cluster_record: Option<Value>,
     /// 출력 첫 줄의 대상과 난이도.
     target: String,
     scale: String,
@@ -170,7 +176,7 @@ fn plan_assign(ctx: &Ctx, args: &AssignArgs, targets: &[String], text: String) -
         match plan_round(ctx, role, ticket)? {
             Ok(round) => {
                 let submitted_by = ticket.rounds.iter().flat_map(|round| submit_records(&round.text)).map(|record| record.by).collect();
-                planned.push(PlannedTicket { id: ticket.id.clone(), submitted_by, round });
+                planned.push(PlannedTicket { id: ticket.id.clone(), facts: ticket.clone(), submitted_by, round });
             }
             Err(problem) => problems.push(problem),
         }
@@ -182,6 +188,7 @@ fn plan_assign(ctx: &Ctx, args: &AssignArgs, targets: &[String], text: String) -
         slot: slot.expect("걸린 것이 없으면 슬롯이 있다"),
         target: if review { cluster.clone() } else { targets.join(" ") },
         scale: if review { format!("티켓 {}건", planned.len()) } else { format!("tier: {}", if chosen.hard { "hard" } else { "normal" }) },
+        cluster_record: load_cluster(&ctx.home, &cluster, ctx.out)?,
         cluster,
         name: chosen,
         tickets: planned,
@@ -434,17 +441,18 @@ fn checkpoint_at(ctx: &Ctx) -> Result<i64, PmError> {
 fn open_rounds(ctx: &Ctx, plan: &Plan) -> Result<Vec<String>, PmError> {
     let opened = plan.tickets.iter().any(|ticket| matches!(ticket.round, PlannedRound::Open { .. }));
     if opened {
-        let tickets = tickets_dir(&ctx.home);
-        let role = plan.name.role.as_str();
         let recorded = push_record(ctx, Place::Board, &mut |edits| {
+            // 원격을 받아 다시 불렸으면 단계 1 의 확인과 양식이 낡았을 수 있다.
+            if load_cluster(&ctx.home, &plan.cluster, ctx.out)? != plan.cluster_record {
+                return Err(stop(format!("그 사이 묶음 기록 {} 이 바뀌었다", plan.cluster)));
+            }
             for ticket in &plan.tickets {
-                let PlannedRound::Open { round, form } = &ticket.round else { continue };
-                // 원격이 앞서 다시 불렸으면 양식을 만든 뒤에 라운드가 더해졌을 수 있다.
-                let path = next_round_path(&tickets, &ticket.id, role)?.map_err(|error| stop(format!("{} 의 라운드를 열지 못했다. {error}", ticket.id)))?;
-                if format!("{}/{}", ticket.id, file_name(&path)) != *round {
-                    return Err(stop(format!("그 사이 {} 에 다른 라운드가 열렸다", ticket.id)));
+                if !TicketFacts::load(ctx, &ticket.id)?.is_ok_and(|now| now.same(&ticket.facts)) {
+                    return Err(stop(format!("그 사이 {} 이 바뀌었다", ticket.id)));
                 }
-                edits.write(&path, form.clone().into_bytes())?;
+                if let PlannedRound::Open { round, form } = &ticket.round {
+                    edits.write(&round_path(ctx, round), form.clone().into_bytes())?;
+                }
             }
             Ok(Planned::Go { message: format!("session assign {} {}", plan.name.full, plan.target), done: () })
         })?;

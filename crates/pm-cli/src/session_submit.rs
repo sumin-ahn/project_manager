@@ -391,6 +391,11 @@ fn close_rounds(ctx: &Ctx, plan: &Plan) -> Result<(), PmError> {
     };
     let recorded = push_record(ctx, Place::Board, &mut |edits| {
         for item in &plan.works {
+            // 원격을 받아 다시 불렸으면 라운드나 티켓이 달라졌을 수 있다.
+            let ticket = TicketFacts::load(ctx, &item.ticket.id)?.map_err(stop)?;
+            if let Some(problem) = round_problem(&Submitting { work: item.work.clone(), ticket })? {
+                return Err(stop(problem));
+            }
             let path = round_path(ctx, item.work.round.as_deref().unwrap_or_default());
             let text = edits.read_text(&path)?.ok_or_else(|| stop(format!("라운드 파일 {} 이 없다", shown(ctx, &path))))?;
             edits.write_text(&path, &with_submit_record(&text, &record))?;

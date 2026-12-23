@@ -7,6 +7,7 @@
 //! 마친 뒤 깃발을 보면 기록을 쓰지 않고 멈추며, 깃발이 선 뒤의 종료 코드는 어느 갈래든 130 이다.
 
 use crate::config_cli::{SyncAdapterArgs, FACADE_PROG};
+use crate::record::push_files;
 use pm_core::adapter_judgment::{list_label, ConfigStatus};
 use pm_core::adapter_specs::{adapter_config_mode, reapproval_note, ADAPTER_CONFIG_NO_CHANNEL};
 use pm_core::exit::{EngineError, Exit, PmError};
@@ -41,7 +42,15 @@ struct Judged {
 /// 명령 진입 — Ctrl+C 처리기를 걸고 갈래를 돈다. 깃발이 섰으면 갈래의 결과와 무관하게 130(엔진 오류는 그 줄을 낸 뒤).
 pub(crate) fn run(ctx: &Ctx, args: &SyncAdapterArgs) -> Result<Exit, PmError> {
     let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
-    let result = run_with(ctx, args, &|| guard.interrupted(), Some(&guard));
+    let mut written = Vec::new();
+    let mut result = run_with(ctx, args, &|| guard.interrupted(), Some(&guard), &mut written);
+    if !written.is_empty() && result.is_ok() && !guard.interrupted() {
+        // 일부만 받아들였어도 받아들인 것은 올린다.
+        match push_files(ctx, &written, &format!("sync-adapter-config {}", written.join(" "))) {
+            Ok(note) => ctx.out.line(&format!("✓ 바뀐 파일을 기록했다{note}")),
+            Err(error) => result = Err(error),
+        }
+    }
     finish(ctx, result, guard.interrupted())
 }
 
@@ -71,7 +80,8 @@ fn judge(ctx: &Ctx) -> Result<Option<Judged>, PmError> {
     Ok(Some(Judged { receipt, harnesses, judgments }))
 }
 
-fn run_with(ctx: &Ctx, args: &SyncAdapterArgs, interrupted: &dyn Fn() -> bool, guard: Option<&InterruptGuard>) -> Result<Exit, PmError> {
+/// 갈래 하나. 바꾼 파일(홈 기준 경로)을 `written` 에 더한다.
+fn run_with(ctx: &Ctx, args: &SyncAdapterArgs, interrupted: &dyn Fn() -> bool, guard: Option<&InterruptGuard>, written: &mut Vec<String>) -> Result<Exit, PmError> {
     let Some(judged) = judge(ctx)? else {
         ctx.out.err_line(&format!("[중단] {}", crate::config_status::receipt_missing_text(ctx)));
         return Ok(Exit::Rejected);
@@ -82,10 +92,10 @@ fn run_with(ctx: &Ctx, args: &SyncAdapterArgs, interrupted: &dyn Fn() -> bool, g
         }
     }
     if let Some(relpath) = &args.accept {
-        return accept_one(ctx, &judged, relpath, interrupted, guard);
+        return accept_one(ctx, &judged, relpath, interrupted, guard, written);
     }
     if args.accept_all {
-        return accept_set(ctx, &judged, interrupted, guard);
+        return accept_set(ctx, &judged, interrupted, guard, written);
     }
     if judged.judgments.is_empty() {
         // 훅 세트 검사는 여기서 돌지 않는다: 판정 대상이 0 이면 훅 세트 설정(채널 대상의 부분집합)도 없다(Python 의 이 자리 검사는 닿지 않는 갈래, C4).
@@ -199,7 +209,7 @@ fn success_lines(accepted: &Accepted) -> Vec<String> {
 }
 
 /// `--accept <경로>` — 대상 확인(채널 밖·진입 문서·없는 파일) → 받아들이기 → 기록.
-fn accept_one(ctx: &Ctx, judged: &Judged, relpath: &str, interrupted: &dyn Fn() -> bool, guard: Option<&InterruptGuard>) -> Result<Exit, PmError> {
+fn accept_one(ctx: &Ctx, judged: &Judged, relpath: &str, interrupted: &dyn Fn() -> bool, guard: Option<&InterruptGuard>, written: &mut Vec<String>) -> Result<Exit, PmError> {
     let targets: Vec<&str> = adapter_config_targets(&judged.harnesses).iter().map(|target| target.relpath).collect();
     if !targets.contains(&relpath) {
         let mut listed = targets.clone();
@@ -231,11 +241,12 @@ fn accept_one(ctx: &Ctx, judged: &Judged, relpath: &str, interrupted: &dyn Fn() 
     if !record_accepted(ctx, std::slice::from_ref(&accepted)) {
         return Ok(Exit::Rejected);
     }
+    written.push(accepted.relpath.clone());
     for line in success_lines(&accepted) {
         ctx.out.line(&line);
     }
     match ctx_plan {
-        Some(planned) => write_planned(ctx, &planned),
+        Some(planned) => write_planned(ctx, &planned, written),
         None => Ok(Exit::Success),
     }
 }
@@ -255,10 +266,13 @@ fn plan_for_accept(ctx: &Ctx, judgment: &AdapterJudgment, guard: Option<&Interru
 }
 
 /// 계획한 반영을 쓴다(알림, 잠금 안 쓰기, `  ✓ 하네스 설정 반영:` 줄).
-fn write_planned(ctx: &Ctx, planned: &HarnessCtxPlan) -> Result<Exit, PmError> {
+fn write_planned(ctx: &Ctx, planned: &HarnessCtxPlan, written: &mut Vec<String>) -> Result<Exit, PmError> {
     let root = DestRoot::pin(&ctx.home.root).map_err(engine)?;
     match write_and_print(&ctx.home, &root, ctx.out, planned, ctx.clock) {
-        Ok(_) => Ok(Exit::Success),
+        Ok(changed) => {
+            written.extend(changed);
+            Ok(Exit::Success)
+        }
         Err(failure) => ctx_stop(ctx, failure),
     }
 }
@@ -286,7 +300,7 @@ fn excluded_reason(status: ConfigStatus) -> Option<&'static str> {
 
 /// `--accept-all` — in-sync 가 아닌 판정 가운데 편집분·기록 없음을 알리고 빼고, 남은 무편집분을 먼저 보인 뒤 파일마다 다시 판정해 받아들인다.
 /// 기록은 끝에 한 번 쓴다. 실패나 제외가 있으면 1.
-fn accept_set(ctx: &Ctx, judged: &Judged, interrupted: &dyn Fn() -> bool, guard: Option<&InterruptGuard>) -> Result<Exit, PmError> {
+fn accept_set(ctx: &Ctx, judged: &Judged, interrupted: &dyn Fn() -> bool, guard: Option<&InterruptGuard>, written: &mut Vec<String>) -> Result<Exit, PmError> {
     let candidates: Vec<&AdapterJudgment> = judged.judgments.iter().filter(|judgment| judgment.status != ConfigStatus::InSync).collect();
     let (excluded, targets): (Vec<&AdapterJudgment>, Vec<&AdapterJudgment>) =
         candidates.into_iter().partition(|judgment| excluded_reason(judgment.status).is_some());
@@ -344,11 +358,12 @@ fn accept_set(ctx: &Ctx, judged: &Judged, interrupted: &dyn Fn() -> bool, guard:
         return Ok(Exit::Rejected);
     }
     for (item, ctx_plan) in &accepted {
+        written.push(item.relpath.clone());
         for line in success_lines(item) {
             ctx.out.line(&line);
         }
         if let Some(planned) = ctx_plan {
-            match write_planned(ctx, planned)? {
+            match write_planned(ctx, planned, written)? {
                 Exit::Success => {}
                 Exit::Interrupted => return Ok(Exit::Interrupted),
                 _ => failed += 1,
@@ -419,7 +434,7 @@ mod tests {
     fn run_args(home: &TestHome, args: SyncAdapterArgs, interrupted: bool) -> (Exit, String, String) {
         let git = ScriptedGit::new();
         let ctx = home.ctx(&git);
-        let exit = finish(&ctx, run_with(&ctx, &args, &|| interrupted, None), interrupted).unwrap();
+        let exit = finish(&ctx, run_with(&ctx, &args, &|| interrupted, None, &mut Vec::new()), interrupted).unwrap();
         assert!(git.argvs().is_empty(), "git 을 불렀다(D19)");
         let (out, err) = home.take();
         (exit, out, err)

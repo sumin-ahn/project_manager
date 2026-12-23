@@ -771,6 +771,7 @@ mod win {
     const FILE_RENAME_INFO_EX: i32 = 22; // FILE_INFO_BY_HANDLE_CLASS::FileRenameInfoEx
     const FILE_RENAME_FLAG_REPLACE_IF_EXISTS: u32 = 0x1;
     const FILE_RENAME_FLAG_POSIX_SEMANTICS: u32 = 0x2;
+    const FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE: u32 = 0x40; // 읽기 전용 대상도 Unix 처럼 바꾼다
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000; // 폴더도 연다
     pub(super) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000; // 링크를 따라가지 않는다
     /// 링크를 만나 멈췄다(winerror.h `ERROR_STOPPED_ON_SYMLINK`).
@@ -804,7 +805,7 @@ mod win {
     /// `target` 은 `std::path::absolute` 를 거친 경로다. 버퍼에는 `\\?\` 접두를 붙인 꼴을 넣는다.
     pub(super) fn rename_posix(src: &Path, target: &Path, mode: RenameMode) -> Result<(), RenameFailure> {
         let (open_flags, rename_flags) = match mode {
-            RenameMode::Replace => (0, FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS),
+            RenameMode::Replace => (0, FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS | FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE),
             RenameMode::NoReplace => (FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_FLAG_POSIX_SEMANTICS),
         };
         let source = std::fs::OpenOptions::new()

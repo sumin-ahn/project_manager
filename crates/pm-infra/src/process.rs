@@ -1133,7 +1133,8 @@ fn handler_install_failed(error: io::Error) -> io::Error {
     io::Error::other(format!("Ctrl+C 처리기를 걸지 못했다: {}", os_error_text(&error)))
 }
 
-fn os_interrupt_raised() -> bool {
+/// 건 처리기가 Ctrl+C 를 받았는가. 처리기를 걸지 않은 명령에서는 거짓이다(신호가 프로세스를 끝낸다).
+pub(crate) fn os_interrupt_raised() -> bool {
     #[cfg(unix)]
     {
         crate::unix_sys::sigint_raised()

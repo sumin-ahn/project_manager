@@ -121,15 +121,6 @@ pub fn enabled(home: &Home, env: &Env) -> Result<bool, EngineError> {
 
 // ── HEAD·브랜치·설정 ─────────────────────────────────────────────────────
 
-fn head_from(output: &GitOutput) -> Option<String> {
-    (output.code == 0).then(|| py_strip(&output.stdout).to_string())
-}
-
-/// `_board_git_head` — 실패는 HEAD 없음(None).
-pub fn head(runner: &dyn GitRunner, home: &Home) -> Result<Option<String>, EngineError> {
-    Ok(head_from(&query(runner, home, &["rev-parse", "HEAD"])?))
-}
-
 /// `_board_git_head_detached` — `symbolic-ref -q HEAD` 의 0 은 거짓, 1 은 참, 그 밖은 엔진 오류.
 pub fn head_detached(runner: &dyn GitRunner, home: &Home) -> Result<bool, EngineError> {
     let args = ["symbolic-ref", "-q", "HEAD"];
@@ -270,11 +261,6 @@ fn net(runner: &dyn GitRunner, home: &Home, args: &[&str], timeout: Duration) ->
         Err(error @ GitError::Timeout { .. }) => Ok(Net::TimedOut(error)),
         Err(error) => Err(error.into()),
     }
-}
-
-/// `_board_git_fetch` — 성공이면 참. 시간 초과·종료 코드 실패는 닿지 않음(거짓).
-pub fn fetch(runner: &dyn GitRunner, home: &Home, remote: &str) -> Result<bool, EngineError> {
-    Ok(matches!(net(runner, home, &["fetch", remote], BOARD_GIT_TIMEOUT)?, Net::Done(output) if output.code == 0))
 }
 
 /// `_board_git_remote_ticket_status` — 원격-추적 트리에서 그 티켓의 상태 폴더. 추적 ref 가 없으면(종료 코드 실패) None.

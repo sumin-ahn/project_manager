@@ -137,11 +137,12 @@ pub fn has_conflict_mark(bytes: &[u8]) -> bool {
     bytes.split(|byte| *byte == b'\n').any(|line| marks.iter().any(|mark| line.starts_with(mark.as_bytes())))
 }
 
-/// 거절 까닭으로 싣는 git 글 — 까닭이 아닌 줄을 뺀 마지막 세 줄.
-pub fn refusal_lines(stderr: &str) -> String {
-    const NOISE: [&str; 3] = ["To ", "hint:", "error: failed to push some refs"];
+/// 거절 까닭으로 싣는 git 글 — 까닭이 아닌 줄을 뺀 마지막 세 줄. `push --porcelain` 의 ref 줄은 탭으로 나뉘어 있다.
+pub fn refusal_lines(text: &str) -> String {
+    const NOISE: [&str; 4] = ["To ", "hint:", "error: failed to push some refs", "Done"];
     const SHOWN: usize = 3;
-    let lines: Vec<&str> = stderr
+    let text = text.replace('\t', " ");
+    let lines: Vec<&str> = text
         .lines()
         .map(|line| py_strip(line.strip_prefix("remote:").unwrap_or(line)))
         .filter(|line| !line.is_empty() && !NOISE.iter().any(|noise| line.starts_with(noise)))
@@ -243,6 +244,7 @@ mod tests {
     fn refusal_lines_drop_what_is_not_a_reason() {
         let text = "remote: 규칙: 서명 필요        \nTo /x.git\n ! [remote rejected] a -> main (pre-receive hook declined)\nerror: failed to push some refs to '/x.git'\nhint: x\n";
         assert_eq!(refusal_lines(text), "규칙: 서명 필요 / ! [remote rejected] a -> main (pre-receive hook declined)");
+        assert_eq!(refusal_lines("To /x.git\n!\tabc:refs/heads/main\t[rejected] (fetch first)\nDone\n"), "! abc:refs/heads/main [rejected] (fetch first)");
         assert_eq!(refusal_lines("1\n2\n3\n4\n"), "2 / 3 / 4");
         assert_eq!(refusal_lines("error: failed to push some refs to x\n"), "");
     }

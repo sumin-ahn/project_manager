@@ -23,7 +23,7 @@ use crate::engine_fetch::{download, download_bytes, probe_identity, FetchError, 
 use crate::engine_files_push::{push_engine_files, Pushed};
 use crate::engine_pin_store::{read_pin, record_ahead_line, record_check, record_refusal, write_pin, RecordCheck};
 use crate::env::Env;
-use crate::git::GitRunner;
+use crate::git::{GitError, GitRunner, CLONE_GIT_TIMEOUT};
 use crate::install_files::DestRoot;
 use crate::out::Out;
 use crate::paths::display;
@@ -43,6 +43,7 @@ use pm_core::release_rules::{asset_url, release_asset, release_notes_url, sums_e
 use pm_core::sha256::sha256_hex;
 use pm_core::upstream_rules::{classify_upstream, UpstreamKind};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// local.conf 의 개발 checkout 키.
 const UPSTREAM_PATH_KEY: &str = "upstream.path";
@@ -641,21 +642,38 @@ fn checkout_state(place: &UpdatePlace<'_>, checkout: &Path, interrupt: &Interrup
 
 /// checkout 에서 git 한 번. 종료 코드 0 의 표준 출력, 아니면 git 의 글.
 fn checkout_git(place: &UpdatePlace<'_>, checkout: &Path, args: &[&str]) -> Result<Result<String, String>, Halt> {
-    let output = place.git().run_fresh(checkout, args, &[("GIT_TERMINAL_PROMPT", "0")], None).map_err(engine_halt)?;
+    checkout_git_within(place, checkout, args, None)
+}
+
+/// `checkout_git` 에 시간 한도를 준 것. 한도를 넘기면 그 글이다.
+fn checkout_git_within(place: &UpdatePlace<'_>, checkout: &Path, args: &[&str], timeout: Option<Duration>) -> Result<Result<String, String>, Halt> {
+    let output = match place.git().run_fresh(checkout, args, &[("GIT_TERMINAL_PROMPT", "0")], timeout) {
+        Ok(output) => output,
+        Err(error @ GitError::Timeout { .. }) => return Ok(Err(EngineError::from(error).detail)),
+        Err(error) => return Err(engine_halt(error)),
+    };
     Ok(if output.code == 0 { Ok(output.stdout.trim().to_string()) } else { Err(output.stderr.trim().to_string()) })
 }
 
 /// 올릴 곳이 있는 브랜치면 원격을 받아 앞으로만 옮긴다. 브랜치가 없거나 올릴 곳이 없으면 그대로다.
-fn receive_checkout(place: &UpdatePlace<'_>, checkout: &Path) -> Result<(), Halt> {
+fn receive_checkout(place: &UpdatePlace<'_>, checkout: &Path, interrupt: &InterruptGuard) -> Result<(), Halt> {
     let Ok(branch) = checkout_git(place, checkout, &["symbolic-ref", "-q", "HEAD"])? else { return Ok(()) };
     let listed = checkout_git(place, checkout, &["for-each-ref", "--format=%(upstream)", &branch])?;
     if listed.map_err(|why| reject(format!("[중단] {} 의 브랜치를 읽지 못했다: {why}", display(checkout))))?.is_empty() {
         return Ok(());
     }
-    if let Err(why) = checkout_git(place, checkout, &["fetch", "-q"])? {
+    let fetched = checkout_git_within(place, checkout, &["fetch", "-q"], Some(CLONE_GIT_TIMEOUT))?;
+    if interrupt.interrupted() {
+        return Err(Halt::Interrupted);
+    }
+    if let Err(why) = fetched {
         return Err(reject(format!("[중단] {} 의 원격에 닿지 못했다: {why}", display(checkout))));
     }
-    if let Err(why) = checkout_git(place, checkout, &["merge", "-q", "--ff-only", "@{upstream}"])? {
+    let merged = checkout_git(place, checkout, &["merge", "-q", "--ff-only", "@{upstream}"])?;
+    if interrupt.interrupted() {
+        return Err(Halt::Interrupted);
+    }
+    if let Err(why) = merged {
         return Err(reject(format!("[중단] {} 를 원격의 최신으로 옮기지 못했다: {why}", display(checkout))));
     }
     Ok(())
@@ -664,7 +682,7 @@ fn receive_checkout(place: &UpdatePlace<'_>, checkout: &Path) -> Result<(), Halt
 /// 원격을 받고, HEAD 를 빌드한 파일이 없으면 빌드한다. 돌려준 정체는 언제나 있다.
 fn checkout_build(place: &UpdatePlace<'_>, checkout: &Path, interrupt: &InterruptGuard) -> Result<CheckoutBuild, Halt> {
     require_checkout(checkout)?;
-    receive_checkout(place, checkout)?;
+    receive_checkout(place, checkout, interrupt)?;
     let ready = checkout_state(place, checkout, interrupt)?;
     if ready.identity.is_some() {
         return Ok(ready);
@@ -843,6 +861,42 @@ mod tests {
         std::fs::remove_file(pin_path(&home)).unwrap();
         let (result, _, _) = with_ctx(&home, |ctx, guard| sync_locked_then(ctx, &running(), guard, &mut |_| Ok(())));
         assert!(matches!(result, Err(PmError::Reject(line)) if line.starts_with("[중단] 맞춘 판 기록이 없다: ")));
+    }
+
+    /// 개발 checkout 의 fetch 에는 한도가 있고, 한도를 넘기면 원격에 닿지 못한 것이며, 끊겼으면 원격 탓을 하지 않는다.
+    #[test]
+    fn a_checkout_fetch_has_a_time_limit() {
+        struct Limits<'a>(&'a RealGit<'a>, std::cell::RefCell<Vec<Option<Duration>>>, bool);
+        impl GitRunner for Limits<'_> {
+            fn run(&self, cwd: &Path, args: &[&str], env: &[(&str, &str)], timeout: Option<Duration>) -> Result<crate::git::GitOutput, GitError> {
+                if args.first() == Some(&"fetch") {
+                    self.1.borrow_mut().push(timeout);
+                    if self.2 {
+                        return crate::git::scripted::timed_out(cwd, args, timeout.expect("한도"));
+                    }
+                }
+                self.0.run(cwd, args, env, timeout)
+            }
+        }
+        let home = UpdateHome::new("claude", "claude_code");
+        home.commit();
+        let sh = |args: &[&str]| crate::board_git::testhome::sh(&home.env, &home.home.root, args);
+        let branch = sh(&["rev-parse", "--abbrev-ref", "HEAD"]);
+        sh(&["remote", "add", "origin", &display(&home.home.root)]);
+        sh(&["fetch", "-q", "origin"]);
+        sh(&["branch", "-q", &format!("--set-upstream-to=origin/{}", branch.trim())]);
+        let receive = |late: bool, stopped: bool| {
+            let real = RealGit::new(&home.env).unwrap();
+            let git = Limits(&real, Default::default(), late);
+            let (out, _) = Out::capture();
+            let ctx = Ctx { home: home.home.clone(), cwd: &home.home.root, env: &home.env, git: &git, out: &out, clock: &FIXED_CLOCK };
+            let result = receive_checkout(&UpdatePlace::Project(&ctx), &home.home.root, &InterruptGuard::with_flag(Arc::new(AtomicBool::new(stopped))));
+            assert_eq!(*git.1.borrow(), [Some(CLONE_GIT_TIMEOUT)]);
+            result
+        };
+        assert!(receive(false, false).is_ok());
+        assert!(matches!(receive(true, false), Err(Halt::Error(PmError::Reject(text))) if text.contains("의 원격에 닿지 못했다: ")));
+        assert!(matches!(receive(true, true), Err(Halt::Interrupted)));
     }
 
     /// AT-005: 맞추기가 실패하면(설치 기록 없음 → 출하본 맞추기 거절) 끝 단계를 돌지 않고 기록을 바꾸지 않는다.

@@ -40,7 +40,7 @@ pub struct RoundProblem {
 }
 
 /// 라운드 파일 하나 (`Round`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Round {
     pub ordinal: u64,
     pub role: String,

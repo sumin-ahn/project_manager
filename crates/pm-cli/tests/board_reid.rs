@@ -597,3 +597,50 @@ fn reid_without_rounds_is_unaffected() {
     assert_eq!(ids_on_disk(&home), ids(&["T-0250"]));
     assert!(!rounds_dir(&home, "T-0250").exists());
 }
+
+const PM_STATE: &str = ".project_manager/wiki/pm_state.md";
+
+/// 원격이 있는 홈. `pm_state.md` 는 git 이 무시한다.
+fn shared_board() -> Home {
+    let home = board();
+    seed_ticket(&home, "T-0050");
+    home.write(".gitignore", "pm_state.md\nwiki/board.md\n.project_manager/.local/\nlocal.conf\n");
+    home.write(PM_STATE, "T-0050 을 하는 중\n");
+    home.with_home_remote();
+    home
+}
+
+/// 올리는 동안 다른 세션이 저장한 글은 남는다(push 훅이 그 세션이다).
+#[cfg(unix)]
+#[test]
+fn text_saved_in_an_ignored_document_during_the_push_stays() {
+    let home = shared_board();
+    let state = home.root.join(PM_STATE);
+    common::fake_exec::write_executable(&home.root.join(".git/hooks/pre-push"), &format!("#!/bin/sh\necho '나중 줄 T-0050' >> '{}'\n", state.display()));
+    let run = home.pm(&["reid", "T-0050", "T-0060"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), "T-0060 을 하는 중\n나중 줄 T-0060\n");
+    // 올리지 못하면 그대로다.
+    common::fake_exec::write_executable(&home.root.join(".git/hooks/pre-push"), "#!/bin/sh\nexit 1\n");
+    assert_eq!(home.pm(&["reid", "T-0060", "T-0070"]).code, 1);
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), "T-0060 을 하는 중\n나중 줄 T-0060\n");
+}
+
+/// 원격이 앞서 다시 짜도 같은 경고는 한 번이다.
+#[test]
+fn a_replanned_renumber_warns_once() {
+    let home = shared_board();
+    let bad = home.root.join(".project_manager/wiki/bad.md");
+    std::fs::write(&bad, b"\xff\xfe T-0050").unwrap();
+    home.share(&bad);
+    let other = home.tmp.0.join("other");
+    home.git(&home.tmp.0, &["clone", "-q", home.tmp.0.join("home-remote.git").to_str().unwrap(), other.to_str().unwrap()]);
+    std::fs::write(other.join("note.md"), "다른 PC\n").unwrap();
+    for args in [&["add", "-A"][..], &["commit", "-q", "-m", "other"], &["push", "-q"]] {
+        home.git(&other, args);
+    }
+    let run = home.pm(&["reid", "T-0050", "T-0060"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.err.matches("rewrite skip bad.md").count(), 1, "{}", run.err);
+    assert!(home.root.join("note.md").is_file());
+}

@@ -322,7 +322,7 @@ fn an_assignment_follows_what_another_pc_pushed() {
     assert!(lab.board().join("note.md").exists());
     push("tickets/rounds/T-0002/01-developer.md", "## 구현 (developer · 2026-12-01)\n");
     let text = lab.shell(&pm, "pm session assign developer T-0002 '글'").exits(1);
-    assert!(text.contains("그 사이 T-0002 에 다른 라운드가 열렸다") && text.contains("맡기지 않았다"), "{text}");
+    assert!(text.contains("그 사이 T-0002 이 바뀌었다") && text.contains("맡기지 않았다"), "{text}");
     assert_eq!(lab.row("developer").work.len(), 1);
     lab.shell(&pm, "pm session assign developer T-0002 '글'").ok();
     assert_eq!(lab.row("developer").work[1].round.as_deref(), Some("T-0002/01-developer.md"));

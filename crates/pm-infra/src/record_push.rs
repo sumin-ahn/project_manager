@@ -12,10 +12,11 @@
 use crate::areas_store::require_home_git_top;
 use crate::board_git::{self, rebase_in_progress, BoardGitConfig, Net, Upstream};
 use crate::ctx::Ctx;
-use crate::fs::{atomic_replace, board_lock, exclusive_file_lock, file_identity_nofollow, force_rmtree, is_absent, FsError, DEFAULT_LOCK_MODE};
+use crate::fs::{atomic_replace, board_lock, exclusive_file_lock_interruptible, file_identity_nofollow, force_rmtree, is_absent, FsError, DEFAULT_LOCK_MODE};
 use crate::git::{called_process_error, GitError, GitOutput, GitRunner, BOARD_GIT_TIMEOUT};
 use crate::git_scope::{ignored, scope_relpath};
 use crate::log_store::log_write_lock;
+use crate::process::os_interrupt_raised;
 use crate::paths::{areas_file, display, log_file, record_lock_file, record_marker_file, record_tmp_dir, tickets_dir};
 use crate::ticket_store::dominant_newline;
 use crate::verification::home_row_names;
@@ -547,7 +548,11 @@ impl<'a> Repo<'a> {
 
     /// 저장소 잠금 안에서 `body` 를 돌리고, 임시 폴더를 치우고, board 의 파일이 바뀌었으면 현황 파일을 다시 쓴다.
     fn session<T>(&self, body: impl FnOnce() -> Result<T, PmError>) -> Result<T, PmError> {
-        exclusive_file_lock(&record_lock_file(&self.ctx.home, self.board), DEFAULT_LOCK_MODE, || {
+        // 이미 끊긴 명령이 뒷정리로 올리는 기록은 기다린다. 기다리는 동안 온 Ctrl+C 만 멈춘다.
+        let already = os_interrupt_raised();
+        let interrupted = || !already && os_interrupt_raised();
+        let lock = record_lock_file(&self.ctx.home, self.board);
+        exclusive_file_lock_interruptible(&lock, DEFAULT_LOCK_MODE, LOCK_WAIT, &interrupted, || {
             self.ctx.git.forget_remembered();
             let result = self.check_state().and_then(|()| body());
             if let Some(tmp) = self.tmp.take() {
@@ -560,7 +565,8 @@ impl<'a> Repo<'a> {
                 }
             }
             result
-        })
+        })?
+        .ok_or_else(|| stopped("앞 명령을 기다리다 끊겼다. 바뀐 것은 없다"))
     }
 
     /// 이 저장소의 파일을 쓰는 명령들의 잠금.
@@ -1072,7 +1078,12 @@ impl<'a> Repo<'a> {
         let row = [("commit", made.commit.as_str()), ("base", &made.base), ("needs", needs)];
         let row = JValue::Obj(row.iter().map(|(key, value)| (key.to_string(), JValue::Str(value.to_string()))).collect());
         let path = record_marker_file(&self.ctx.home, self.board);
-        crate::fs::write_json_atomic(&path, &row).map_err(fs_error)?;
+        let new = self.fresh_tmp()?.join("marker");
+        let text = pm_pycompat::pyjson::dumps_ascii(&row, pm_pycompat::pyjson::JsonLayout::OneLine);
+        std::fs::File::create(&new)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()).and_then(|()| file.sync_all()))
+            .map_err(|error| io_error(error, &new))?;
+        atomic_replace(&new, &path).map_err(fs_error)?;
         self.point("pending");
         Ok(())
     }
@@ -1284,20 +1295,23 @@ impl<'a> Repo<'a> {
         let commit = &made.commit.commit;
         self.point("before-push");
         let refspec = format!("{commit}:{}", up.merge_ref);
-        let pushed = self.git().net(&["push", "-q", "--no-follow-tags", "--recurse-submodules=no", &up.remote, &refspec])?;
+        let pushed = self.git().net(&["push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", &up.remote, &refspec])?;
         self.point("after-push");
         let refused = match &pushed {
             Net::Done(output) if output.code == 0 => return Ok(self.accepted(made, up)),
-            Net::Done(output) => Some(refusal_lines(&output.stderr)),
+            // `--porcelain` 은 거절한 ref 의 줄을 표준 출력에 낸다.
+            Net::Done(output) => Some(refusal_lines(&format!("{}\n{}", output.stderr, output.stdout))),
             Net::TimedOut(_) => None,
         };
+        // 원격과 이야기했으면 표준 출력에 글이 있다(ref 줄이나 `Done`). 처음부터 닿지 못했으면 비어 있다.
+        let talked = matches!(&pushed, Net::Done(output) if !output.stdout.trim().is_empty());
         let fetched = self.fetch(up)?;
         let git = self.git();
         let tracking = up.tracking();
         if fetched.is_ok() && git.contains(&tracking, commit)? {
             return Ok(self.accepted(made, up)); // 받아들여진 뒤에 연결이 끊겼다.
         }
-        let Some(refused) = refused else {
+        let Some(refused) = refused.filter(|_| fetched.is_ok() || !talked) else {
             let subject = git.text(None, &["log", "-1", "--format=%s", commit])?;
             return Err(stopped(format!(
                 "올라갔는지 모른다: {subject}. 다음에 쓰는 pm 명령이 원격을 보고 이어 간다. 다시 부르기 전에 그 명령의 알림을 본다"
@@ -1418,7 +1432,10 @@ fn pending(marker: &Path) -> Result<Option<Marker>, PmError> {
         Err(error) if is_absent(&error) => return Ok(None),
         Err(error) => return Err(io_error(error, marker)),
     };
-    let broken = || EngineError::new("값 오류", format!("기록 표식을 읽지 못했다: {}", display(marker)));
+    let broken = || {
+        let marker = display(marker);
+        stopped(format!("앞 명령이 남긴 기록 표식이 깨졌다: {marker}. 이 파일을 지우고 다시 부른다. 원격이 받은 기록은 다음 받기가 가져온다"))
+    };
     let row = pm_pycompat::pyjson::loads(&String::from_utf8_lossy(&bytes)).map_err(|_| broken())?;
     let text = |key: &str| match row.get(key) {
         Some(JValue::Str(text)) => Ok(text.clone()),
@@ -1426,7 +1443,7 @@ fn pending(marker: &Path) -> Result<Option<Marker>, PmError> {
     };
     let left = Marker { commit: text("commit")?, base: text("base")?, needs: text("needs")? };
     if left.commit.len() < 7 || !left.commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(broken().into());
+        return Err(broken());
     }
     Ok(Some(left))
 }
@@ -1481,16 +1498,26 @@ pub fn push_record<T>(ctx: &Ctx, place: Place, plan: &mut dyn FnMut(&mut Edits) 
 pub fn push_record_saying<T>(ctx: &Ctx, place: Place, plan: &mut dyn FnMut(&Ctx, &mut Edits) -> Result<Planned<T>, PmError>)
     -> Result<Result<Recorded<T>, Exit>, PmError> {
     let mut said = Vec::new();
-    let result = push_record(ctx, place, &mut |edits| {
-        let (out, captured) = crate::out::Out::capture();
-        let planned = plan(&Ctx { home: ctx.home.clone(), cwd: ctx.cwd, env: ctx.env, git: ctx.git, out: &out, clock: ctx.clock }, edits);
-        said = captured.lines();
-        planned
-    });
+    let result = push_record(ctx, place, &mut |edits| hold_lines(ctx, &mut said, |ctx| plan(ctx, edits)));
+    say_lines(ctx, said);
+    result
+}
+
+/// 출력기에 낼 줄. 앞이 참이면 표준 오류다.
+pub(crate) type Lines = Vec<(bool, String)>;
+
+/// `body` 가 낸 줄을 `said` 에 모은다. 앞서 모은 줄은 버린다.
+pub(crate) fn hold_lines<T>(ctx: &Ctx, said: &mut Lines, body: impl FnOnce(&Ctx) -> T) -> T {
+    let (out, captured) = crate::out::Out::capture();
+    let done = body(&Ctx { home: ctx.home.clone(), cwd: ctx.cwd, env: ctx.env, git: ctx.git, out: &out, clock: ctx.clock });
+    *said = captured.lines();
+    done
+}
+
+pub(crate) fn say_lines(ctx: &Ctx, said: Lines) {
     for (error, line) in said {
         if error { ctx.out.err_line(&line) } else { ctx.out.line(&line) }
     }
-    result
 }
 
 /// board 와 PM 홈 문서를 함께 바꾸는 명령. `home` 은 board plan 의 `done` 을 받는다. board 를 떼지 않은 홈은 커밋 하나다. PM 홈 몫을 만들고
@@ -1644,8 +1671,8 @@ pub fn has_unsent(ctx: &Ctx, place: Place) -> Result<bool, PmError> {
 }
 
 /// 올라갔는지 모르거나 이 PC 를 못 맞춘 기록이 남았는가. 다음에 쓰는 명령이 잇는다.
-pub fn record_pending(home: &pm_core::home::Home, place: Place) -> Result<bool, PmError> {
-    lexists(&record_marker_file(home, matches!(place, Place::Board)))
+pub fn record_pending(ctx: &Ctx, place: Place) -> Result<bool, PmError> {
+    Ok(Repo::open(ctx, place)?.pending()?.is_some())
 }
 
 /// 티켓이 원격에 한 번 있는가. 이 PC 가 마지막으로 받은 원격의 내용에서 찾으므로 오가지 않는다. 커밋이 끝인 홈은 HEAD 를 본다.

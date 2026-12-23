@@ -158,7 +158,7 @@ fn cmd_cluster_new(ctx: &Ctx, args: &ClusterNewArgs) -> Result<Exit, PmError> {
     let recorded = push_record_saying(ctx, Place::Board, &mut |ctx, edits| {
         new_plan(ctx, edits, &identity, &cluster, &branch, &members, spike.as_deref(), &mut made)
     });
-    if let (false, Some(made)) = (matches!(recorded, Ok(Ok(_))) || record_pending(&ctx.home, Place::Board)?, &made) {
+    if let (false, Some(made)) = (matches!(recorded, Ok(Ok(_))) || record_pending(ctx, Place::Board)?, &made) {
         if let Err(error) = cluster_drop_branch(ctx, &made.tree, &branch, &made.commit) {
             ctx.out.err_line(&format!("  ⚠ 방금 만든 통합 브랜치 {branch} 를 지우지 못했다: {}", crate::record::reason(&error)));
         }

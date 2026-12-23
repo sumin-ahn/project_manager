@@ -479,13 +479,20 @@ fn add_appends_an_entry_and_pushes_it() {
     h.with_remote();
     h.set_log(&format!("{LOG_HEADER}쓰던 글\n"));
     let run = h.ok(&["log", "add", "fix", "쿠폰 만료 오류", "만료일을 하루 늦게 읽었다.", "--task", "main"]);
-    assert_eq!((run.out.as_str(), run.err.as_str()), ("✓ log 에 적고 올렸다: 2026-12-11 fix\n", ""));
+    assert_eq!((run.out.as_str(), run.err.as_str()), ("✓ log 에 적었다: 2026-12-11 fix\n", ""));
     let entry = "\n## [2026-12-11] fix | (task:main) — 쿠폰 만료 오류\n\n만료일을 하루 늦게 읽었다.\n";
     assert_eq!(h.on_remote(LOG), format!("{LOG_HEADER}쓰던 글\n{entry}"));
     assert_eq!(h.on_remote(LOG), h.log());
 }
 
 /// `-` 는 표준 입력을 읽고 CRLF 를 LF 로 맞춘다. 글을 주지 않으면 표준 입력에 글이 있어도 읽지 않고 멈춘다.
+#[test]
+fn add_on_a_home_without_a_remote_does_not_say_pushed() {
+    let h = LHome::new("log-add-local");
+    let run = h.ok(&["log", "add", "fix", "제목", "글"]);
+    assert_eq!(run.out, "✓ log 에 적었다: 2026-12-11 fix (원격이 없어 커밋까지)\n");
+}
+
 #[test]
 fn add_reads_stdin_only_when_asked() {
     let h = LHome::new("log-add-stdin");

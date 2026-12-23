@@ -157,3 +157,23 @@ fn prefix_list_counts_drafts() {
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(run.out.contains("abc") && run.out.contains("zzz                  1  T-zzz-001"), "{}", run.out);
 }
+
+/// 아직 받지 않은 다른 PC 의 티켓이 쓰는 접두는 지우지 않는다.
+#[test]
+fn a_prefix_used_on_another_pc_is_not_deleted() {
+    let home = Home::board_git("pdelother", Some("alice"), true);
+    std::fs::write(home.board_root.join("areas.md"), "| repo | prefix |\n|---|---|\n| zrepo | PAY |\n").unwrap();
+    home.git(&home.board_root, &["commit", "-qam", "PAY"]);
+    home.git(&home.board_root, &["push", "-q"]);
+    let other = home.tmp.0.join("other");
+    home.git(&home.tmp.0, &["clone", "-q", home.remote().to_str().unwrap(), other.to_str().unwrap()]);
+    std::fs::create_dir_all(other.join("tickets/draft")).unwrap();
+    std::fs::write(other.join("tickets/draft/T-PAY-001-t.md"), "---\nid: T-PAY-001\ntitle: t\nstatus: draft\n---\n\n본문\n").unwrap();
+    for args in [&["add", "-A"][..], &["commit", "-q", "-m", "other"], &["push", "-q"]] {
+        home.git(&other, args);
+    }
+    let run = home.pm(&["prefix", "delete", "PAY"]);
+    assert_eq!((run.code, run.out.as_str()), (1, ""), "{run:?}");
+    assert!(run.err.contains("prefix PAY 에 티켓 1개"), "{}", run.err);
+    assert!(home.git(&home.remote(), &["show", "main:areas.md"]).contains("| PAY |"));
+}

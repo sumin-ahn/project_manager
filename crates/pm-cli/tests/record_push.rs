@@ -197,3 +197,54 @@ fn a_killed_command_is_continued_by_the_next_one() {
         assert_eq!(git_run(&w.a.tmp, &w.a.board_root, &["rev-parse", "-q", "--verify", "HEAD~3"]).code, i32::from(!accepted));
     }
 }
+
+/// 접두를 주지 않은 발행은 등록부에서 접두를 정한다. 받아 보니 등록부가 바뀌었으면 만들지 않고, 다시 부르면 새 등록부로 정한다.
+#[test]
+fn a_ticket_follows_the_registry_another_pc_changed() {
+    let w = Pcs::new("rp-registry");
+    std::fs::write(w.b.board_root.join("areas.md"), "| repo | prefix |\n|---|---|\n| shop | PAY |\n").unwrap();
+    w.b.git(&w.b.board_root, &["commit", "-qam", "areas"]);
+    w.b.git(&w.b.board_root, &["push", "-q"]);
+    let before = w.on_remote();
+    let run = new(&w.a, "one");
+    assert_eq!((run.code, run.out.as_str()), (1, ""), "{run:?}");
+    assert!(run.err.contains("등록부의 접두를 바꿨다"), "{run:?}");
+    assert_eq!(w.on_remote(), before);
+    let run = new(&w.a, "one");
+    assert!(run.code == 0 && run.out.starts_with("created T-PAY-"), "{run:?}");
+}
+
+/// 앞 명령이 저장소 잠금을 쥔 동안의 Ctrl+C 는 잠금을 놓기 전에 130 으로 끝낸다.
+#[cfg(target_os = "linux")]
+#[test]
+fn ctrl_c_ends_a_command_that_waits_for_the_record_lock() {
+    use pm_infra::fs::{exclusive_file_lock, DEFAULT_LOCK_MODE};
+    use std::time::{Duration, Instant};
+    const LIMIT: Duration = Duration::from_secs(60);
+    let lab = crate::import_support::Lab::new("rp-ctrl-c");
+    let home = lab.installed("home", "claude", &[]);
+    let lock = pm_infra::paths::record_lock_file(&pm_infra::paths::home_at(&home, None, None).unwrap(), false);
+    let output = exclusive_file_lock(&lock, DEFAULT_LOCK_MODE, || {
+        let mut command = hermetic(env!("CARGO_BIN_EXE_pm"), &lab.tmp);
+        command.arg("--home").arg(&home).args(["update", "--finish"]).current_dir(&home);
+        let mut child = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let started = Instant::now();
+        let fds = format!("/proc/{}/fd", child.id());
+        let waits = || std::fs::read_dir(&fds).is_ok_and(|names| names.flatten().any(|name| std::fs::read_link(name.path()).is_ok_and(|to| to == lock)));
+        while !waits() && child.try_wait().unwrap().is_none() && started.elapsed() < LIMIT {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let waited = waits();
+        assert!(std::process::Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap().success());
+        while child.try_wait().unwrap().is_none() && started.elapsed() < LIMIT {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let ended = child.try_wait().unwrap().is_some();
+        let _ = child.kill();
+        let output = child.wait_with_output().unwrap();
+        assert!(waited && ended, "기다리지 않았거나 끝나지 않았다: {output:?}");
+        Ok::<_, pm_core::exit::PmError>(output)
+    })
+    .unwrap();
+    assert_eq!(output.status.code(), Some(130), "{}", String::from_utf8_lossy(&output.stderr));
+}

@@ -1045,10 +1045,9 @@ fn board_md_place_taken_by_a_folder_is_a_notice() {
 }
 
 #[test]
-fn read_only_ticket_follows_each_os_rule() {
+fn a_read_only_ticket_moves_on_every_os() {
     let h = owner_home();
     let path = seed(&h, "open");
-    let before = std::fs::read(&path).unwrap();
     let mut permissions = std::fs::metadata(&path).unwrap().permissions();
     permissions.set_readonly(true);
     std::fs::set_permissions(&path, permissions).unwrap();
@@ -1059,16 +1058,19 @@ fn read_only_ticket_follows_each_os_rule() {
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     std::fs::set_permissions(&moved, permissions).unwrap();
-    if cfg!(windows) {
-        // 원자 교체가 읽기 전용 대상을 바꾸지 못한다 — 이동 뒤 엔진 오류, 새 폴더에 옛 내용(Python 판의 PermissionError 와 같은 남는 상태).
-        assert_eq!(run.code, 1, "{run:?}");
-        assert!(run.err.contains("[엔진 오류]"), "{}", run.err);
-        assert_eq!(after, before);
-    } else {
-        // Unix 는 폴더 쓰기 권한으로 교체가 된다(Python 판은 그 자리에서 PermissionError, 다른 동작 8).
-        assert_eq!(run.code, 0, "{run:?}");
-        assert!(String::from_utf8(after).unwrap().contains("## Blocked"));
-    }
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(String::from_utf8(after).unwrap().contains("## Blocked"));
+    // 이미 있는 읽기 전용 파일을 바꿔 끼운다.
+    let areas = h.pm_dir().join("areas.md");
+    std::fs::write(&areas, "| repo | prefix |\n|---|---|\n| zrepo | zzz |\n").unwrap();
+    h.share(&areas);
+    let mut permissions = std::fs::metadata(&areas).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&areas, permissions).unwrap();
+    let run = h.pm(&["prefix", "delete", "zzz"]);
+    assert_eq!((run.code, run.err.as_str()), (0, ""), "{run:?}");
+    assert!(!std::fs::read_to_string(&areas).unwrap().contains("zzz"));
+    assert!(!pm_infra::paths::record_marker_file(&h.engine_home(), false).exists());
 }
 
 /// 이동 뒤 처음 시각을 읽는 순간 board 잠금이 잡혀 있는지 엿보는 시계. 도착 폴더에 티켓이 생긴 뒤 첫 `now` 에서 다른 스레드가

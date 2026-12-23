@@ -25,7 +25,7 @@ use pm_infra::areas_store::require_home_git_top;
 use pm_infra::clock::today_local;
 use pm_core::harness_ctx_rules::HARNESS_CTX_FILES;
 use pm_infra::ctx::Ctx;
-use pm_infra::engine_files_push::push_engine_files;
+use crate::record::push_files;
 use pm_infra::harness_ctx::{failure_text, plan_in_process, write_and_print, CtxFailure};
 use pm_infra::stores::local_config_file;
 use pm_infra::harness::contract::ModelListings;
@@ -277,11 +277,7 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
         out.line(&line);
     }
     let changed: Vec<String> = copied.iter().chain(&rerender).chain(&applied).map(|rel| rel.to_string()).collect();
-    match push_engine_files(ctx, &changed, &format!("add-harness {harness}"))? {
-        Ok(note) => {
-            out.line(&format!("✓ 바뀐 파일을 기록했다{note}"));
-            Ok(Exit::Success)
-        }
-        Err(why) => Err(PmError::Reject(format!("오류: 바뀐 파일을 올리지 못했다. 파일은 그대로 있고 같은 명령이나 pm update 가 올린다: {why}"))),
-    }
+    let note = push_files(ctx, &changed, &format!("add-harness {harness}"))?;
+    out.line(&format!("✓ 바뀐 파일을 기록했다{note}"));
+    Ok(Exit::Success)
 }

@@ -231,6 +231,30 @@ fn resolve_clone_git_url(ctx: &Ctx, name: &str, cli_git: Option<&str>, already_r
     Ok(None)
 }
 
+/// 대소문자만 다른 이름이 등록돼 있으면 그 까닭.
+fn case_conflict<'r>(registered: impl IntoIterator<Item = &'r String>, name: &str) -> Option<String> {
+    let fold = name.to_lowercase();
+    let conflict = registered.into_iter().find(|known| known.to_lowercase() == fold)?;
+    Some(format!(
+        "repo {} 은 이미 등록된 {} 과 대소문자만 다르다 (repo명·prefix 동일성은 case-insensitive). 등록된 case {} 를 그대로 쓰라",
+        py_repr_str(name),
+        py_repr_str(conflict),
+        py_repr_str(conflict)
+    ))
+}
+
+fn say_already_registered(ctx: &Ctx, args: &RepoAddArgs, protected_cell: &str) {
+    let name = &args.name;
+    ctx.out.line(&format!("✓ repo {} 이미 areas.md 등록됨 — 등록 건너뜀.", py_repr_str(name)));
+    if let Some(protected) = &args.protected {
+        ctx.out.err_line(&format!(
+            "[경고] `--protected {}` 는 이미 등록된 repo 라 **반영되지 않았다** (등록 줄은 append-only·이 경로는 등록을 건너뛴다). 기존 \
+             행의 보호목록을 바꾸려면: `{FACADE_PROG} repo protected {name} \"{protected_cell}\"`.",
+            py_repr_str(protected)
+        ));
+    }
+}
+
 /// bare 가 없을 때 원본을 조회하고 받는다. 멈추면 그 종료(안내는 이미 썼다).
 fn clone_bare(ctx: &Ctx, name: &str, git_url: &str, bare: &Path) -> Result<Option<Exit>, PmError> {
     let probe = run_git(ctx, &["ls-remote", "--exit-code", "--", git_url, "HEAD"])?;
@@ -320,18 +344,8 @@ pub(crate) fn repo_add(ctx: &Ctx, args: &RepoAddArgs) -> Result<Exit, PmError> {
     let registered = registered_repos(&areas_rows(&ctx.home)?);
     let already_registered = registered.contains(name);
     if !already_registered {
-        let fold = name.to_lowercase();
-        if let Some(conflict) = registered.iter().find(|known| known.to_lowercase() == fold) {
-            return Ok(refuse(
-                ctx,
-                &format!(
-                    "repo {} 은 이미 등록된 {} 과 대소문자만 다르다 (repo명·prefix 동일성은 case-insensitive). 등록된 case {} 를 그대로 쓰라 \
-                     (clone/등록/훅 전혀 하지 않았다·부작용 0).",
-                    py_repr_str(name),
-                    py_repr_str(conflict),
-                    py_repr_str(conflict)
-                ),
-            ));
+        if let Some(reason) = case_conflict(&registered, name) {
+            return Ok(refuse(ctx, &format!("{reason} (clone/등록/훅 전혀 하지 않았다·부작용 0).")));
         }
     }
     let owner = match args.owner.as_deref().filter(|owner| !owner.is_empty()) {
@@ -384,14 +398,7 @@ pub(crate) fn repo_add(ctx: &Ctx, args: &RepoAddArgs) -> Result<Exit, PmError> {
         Err(error) => return Err(EngineError::from(error).into()),
     }
     if already_registered {
-        ctx.out.line(&format!("✓ repo {} 이미 areas.md 등록됨 — 등록 건너뜀.", py_repr_str(name)));
-        if let Some(protected) = &args.protected {
-            ctx.out.err_line(&format!(
-                "[경고] `--protected {}` 는 이미 등록된 repo 라 **반영되지 않았다** (등록 줄은 append-only·이 경로는 등록을 건너뛴다). 기존 \
-                 행의 보호목록을 바꾸려면: `{FACADE_PROG} repo protected {name} \"{protected_cell}\"`.",
-                py_repr_str(protected)
-            ));
-        }
+        say_already_registered(ctx, args, &protected_cell);
         install_protected_hooks_reporting(ctx, name, "(재)설치")?;
         return Ok(Exit::Success);
     }
@@ -416,10 +423,28 @@ pub(crate) fn repo_add(ctx: &Ctx, args: &RepoAddArgs) -> Result<Exit, PmError> {
         "✓ areas.md 등록: {name} | git={git_url} | owner={owner} | base={base_shown} | protected={protected_shown} | area_owner={area_owner_shown}"
     );
     let row = NewAreaRow { repo: name, prefix: "", git: &git_url, owner: &owner, base: &base, protected: &protected_cell, area_owner: &area_owner_cell };
-    record(ctx, Place::Board, &mut |ctx, edits| {
+    let exit = record(ctx, Place::Board, &mut |ctx, edits| {
+        // 원격이 앞서 다시 불렸으면 다른 PC 가 먼저 등록했을 수 있다.
+        let registered = registered_repos(&areas_rows(&ctx.home)?);
+        if registered.contains(name) {
+            say_already_registered(ctx, args, &protected_cell);
+            let theirs = areas_git_url(&ctx.home, name)?.unwrap_or_default();
+            if theirs != git_url {
+                ctx.out.err_line(&format!(
+                    "[경고] 등록된 주소({theirs})가 받은 주소({git_url})와 다르다. 등록된 주소에서 다시 받으려면 `.repos/{name}.git` 를 지우고 `{FACADE_PROG} repo add {name}` 를 다시 부른다."
+                ));
+            }
+            return Ok(Planned::Stop(Exit::Success));
+        }
+        if let Some(reason) = case_conflict(&registered, name) {
+            return Ok(Planned::Stop(refuse(ctx, &format!("{reason}. 등록과 훅은 하지 않았다. 받은 `.repos/{name}.git` 은 남아 있다."))));
+        }
         append_row(edits, &ctx.home, &row)?;
         Ok(Planned::Go { message: format!("repo add {name}"), done: done.clone() })
     })?;
+    if exit != Exit::Success {
+        return Ok(exit);
+    }
     install_protected_hooks_reporting(ctx, name, "설치")?;
     warn_missing_protected_branches(ctx, name, &protected_tokens)?;
     Ok(Exit::Success)

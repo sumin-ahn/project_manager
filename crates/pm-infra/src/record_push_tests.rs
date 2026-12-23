@@ -694,6 +694,49 @@ fn a_push_timeout_asks_the_remote() {
     assert_eq!((w.a.head(), w.a.status()), (w.remote_head(), Vec::new()));
 }
 
+/// 원격이 받은 뒤 원격이 사라졌다. 표준 출력은 원격에 따라 ref 의 줄이거나(파일, ssh) `Done` 한 줄뿐이다(http).
+#[test]
+fn a_push_that_landed_before_the_remote_went_away_keeps_the_marker() {
+    let prefix: Vec<&str> = GIT_SETTINGS.iter().copied().chain(["push"]).collect();
+    for only_done in [false, true] {
+        let w = World::new();
+        let real = RealGit::new(&w.env).unwrap();
+        let (remote, away) = (w.remote(), w.dir.path().join("away.git"));
+        let gone = (remote.clone(), away.clone());
+        let git = Intercept::new(&real).on(&prefix, move |inner, cwd, args| {
+            let output = inner.run(cwd, args, &[], None)?;
+            assert!(output.code == 0 && output.stdout.contains('\t'), "{output:?}");
+            std::fs::rename(&gone.0, &gone.1).unwrap();
+            let stdout = if only_done { "Done\n".to_string() } else { output.stdout };
+            Ok(GitOutput { code: 1, stdout, ..output })
+        });
+        let why = w.a.push_with(&git, &mut *new("x")).0.unwrap_err();
+        assert!(why.contains("올라갔는지 모른다: new x") && !why.contains("바뀐 것은 없다"), "{why}");
+        assert!(w.a.marker().is_some() && w.a.status().is_empty());
+        std::fs::rename(&away, &remote).unwrap();
+        w.a.done(&mut *new("y"));
+        assert_eq!(w.remote_subjects(), ["new y", "new x", "init"], "같은 기록이 둘이 되지 않는다");
+        assert!(w.a.marker().is_none() && w.a.status().is_empty());
+    }
+}
+
+/// 전원이 나가 깨진 표식은 멈추고 할 일을 말한다. 스스로 지우지 않는다.
+#[test]
+fn a_broken_marker_stops_and_says_what_to_do() {
+    let w = World::new();
+    let marker = record_marker_file(&w.a.home, true);
+    for broken in ["", "{}", r#"{"commit": "zz", "base": "", "needs": ""}"#] {
+        put(&marker, broken);
+        let before = w.a.state();
+        let why = w.a.refused(&mut *new("x"));
+        assert!(why.contains(&display(&marker)) && why.contains("이 파일을 지우고 다시 부른다"), "{why}");
+        assert_eq!((w.a.state(), text_at(&marker).as_deref()), (before, Some(broken)));
+    }
+    std::fs::remove_file(&marker).unwrap();
+    w.a.done(&mut *new("x"));
+    assert_eq!(w.remote_subjects(), ["new x", "init"]);
+}
+
 #[test]
 fn five_losses_in_a_row_stop() {
     let w = World::new();
@@ -1747,6 +1790,33 @@ fn whole_home(dir: &Path, env: &Rc<Env>, name: &str) -> Pc {
     std::fs::create_dir_all(root.join(".project_manager/wiki/tickets")).unwrap();
     let home = crate::paths::home_at(&root, None, None).unwrap();
     Pc { env: env.clone(), home }
+}
+
+/// board 를 떼지 않은 홈의 board 기록은 PM 홈 저장소의 표식에 남는다.
+#[test]
+fn a_pending_record_of_an_unsplit_home_is_found() {
+    let dir = PlainDir::new();
+    let env = Rc::new(hermetic_env(dir.path()));
+    let remote = dir.path().join("home.git");
+    bare(&env, &remote);
+    let a = whole_home(dir.path(), &env, "a");
+    init(&env, a.root());
+    put(&a.root().join(".gitignore"), ".local/\nboard.md\n");
+    a.home_git(&["add", "-A"]);
+    a.home_git(&["commit", "-qm", "init"]);
+    a.home_git(&["remote", "add", "origin", &display(&remote)]);
+    a.home_git(&["push", "-q", "-u", "origin", "main"]);
+    let note = a.root().join(".project_manager/wiki/tickets/note.md");
+    let mut plan = |edits: &mut Edits| edits.write(&note, b"x\n".to_vec()).and_then(|()| go("note"));
+    let waiting = || a.real(|ctx| record_pending(ctx, Place::Board)).0.unwrap();
+    assert!(!waiting());
+    let real = RealGit::new(&env).unwrap();
+    let prefix: Vec<&str> = GIT_SETTINGS.iter().copied().chain(["push"]).collect();
+    let git = Intercept::new(&real).on(&prefix, |_, cwd, args| timed_out(cwd, args, BOARD_GIT_TIMEOUT));
+    assert!(a.push_with(&git, &mut plan).0.unwrap_err().contains("올라갔는지 모른다"));
+    assert!(waiting());
+    a.push(&mut plan).0.unwrap();
+    assert!(!waiting());
 }
 
 #[test]

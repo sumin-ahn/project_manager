@@ -345,6 +345,19 @@ fn bridge_shares_drafts_and_held_changes() {
     assert_in_order(&run.out, &["  [board] 초안을 draft/ 로 옮겼다: T-0003-c.md".to_string(), "  [board] 올리지 않은 변경 1개를 올렸다".to_string(), "✓ 다리 끝: ".to_string()]);
 }
 
+/// 초안을 올리는 동안 그 옛 파일에 저장한 글은 새 자리에 남는다(push 훅이 편집기다).
+#[cfg(unix)]
+#[test]
+fn text_saved_in_an_old_draft_during_the_push_stays() {
+    let home = v111_board_home("brec-late");
+    let old = home.path(&format!("{TICKETS}/.drafts/T-0003-c.md"));
+    crate::common::fake_exec::write_executable(&home.path(&format!("{BOARD}/.git/hooks/pre-push")), &format!("#!/bin/sh\necho 나중 줄 >> '{}'\n", old.display()));
+    let run = home.pm(&["update"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert_eq!(home.read(&format!("{TICKETS}/draft/T-0003-c.md")), format!("{}나중 줄\n", ticket("T-0003", "draft")));
+    assert!(!old.exists());
+}
+
 /// 엔진이 board 에 까는 양식은 board 의 원격으로, 나머지는 PM 홈의 원격으로 올라간다.
 #[test]
 fn update_pushes_board_files_to_the_board_remote() {

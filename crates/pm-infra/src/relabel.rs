@@ -8,7 +8,7 @@
 use crate::ctx::Ctx;
 use crate::fs::{file_identity_nofollow, is_absent, read_text_keep_newlines, write_atomic, FsError};
 use crate::paths::{display, tickets_dir};
-use crate::record_push::{push_board_and_home, Edits, Planned};
+use crate::record_push::{hold_lines, push_board_and_home, say_lines, Edits, Lines, Planned};
 use crate::stores::rounds_dir_for_ticket;
 use crate::ticket_store::{canonical_ticket_id, sorted_glob};
 use pm_core::exit::{EngineError, Exit, PmError};
@@ -274,12 +274,13 @@ fn board_part(ctx: &Ctx, edits: &mut Edits, targets: &[PathBuf], id_map: IdMap) 
     Ok(Ok(BoardPart { id_map, scale, renames: renames.len() }))
 }
 
-/// `_prefix_relabel` — 맵을 적용하는 공통 경로. 반환은 종료.
+/// `_prefix_relabel` — 맵을 적용하는 공통 경로. 반환은 종료. `build_map` 과 `pre_write_check` 는 원격을 받아 다시 짤 때마다 불린다.
+/// 받은 출력기에 쓴 줄은 마지막 부름의 것만 나온다.
 pub fn prefix_relabel(
     ctx: &Ctx,
     plan: &RelabelPlan,
-    build_map: &mut dyn FnMut() -> Result<MapOutcome, PmError>,
-    pre_write_check: Option<&dyn Fn() -> Result<(), PmError>>,
+    build_map: &mut dyn FnMut(&Ctx) -> Result<MapOutcome, PmError>,
+    pre_write_check: Option<&dyn Fn(&Ctx) -> Result<(), PmError>>,
 ) -> Result<Exit, PmError> {
     let title = format!("{} {}", plan.op, plan.label);
     let tickets = tickets_dir(&ctx.home);
@@ -287,7 +288,7 @@ pub fn prefix_relabel(
         Ok(collect_rewrite_targets(&ctx.home.root.join(".project_manager"))?.into_iter().partition(|path| path.starts_with(&tickets)))
     };
     if plan.dry_run {
-        let id_map = match build_map()? {
+        let id_map = match build_map(ctx)? {
             MapOutcome::Map(id_map) => id_map,
             MapOutcome::Stop(exit) => return Ok(exit),
         };
@@ -302,15 +303,16 @@ pub fn prefix_relabel(
         return Ok(Exit::Success);
     }
     let mut documents = RewriteScale::default();
-    // git 이 무시하는 문서(`pm_state.md` 등)는 올릴 수 없어, 올린 뒤에 이 PC 의 파일만 고친다.
-    let mut unshared: Rewritten = Vec::new();
+    // git 이 무시하는 문서(`pm_state.md` 등)는 올릴 수 없다. 올린 뒤에 이 PC 의 파일을 다시 읽어 고친다.
+    let mut unshared: Vec<PathBuf> = Vec::new();
+    let (mut board_lines, mut home_lines): (Lines, Lines) = Default::default();
     let recorded = push_board_and_home(
         ctx,
-        &mut |edits| {
+        &mut |edits| hold_lines(ctx, &mut board_lines, |ctx| {
             if let Some(check) = pre_write_check {
-                check()?;
+                check(ctx)?;
             }
-            let id_map = match build_map()? {
+            let id_map = match build_map(ctx)? {
                 MapOutcome::Map(id_map) => id_map,
                 MapOutcome::Stop(exit) => return Ok(Planned::Stop(exit)),
             };
@@ -321,24 +323,25 @@ pub fn prefix_relabel(
                     Planned::Stop(Exit::Rejected)
                 }
             })
-        },
-        &mut |board: &BoardPart, edits| {
+        }),
+        &mut |board: &BoardPart, edits| hold_lines(ctx, &mut home_lines, |ctx| {
             let (scale, rewritten) = rewrite_refs(ctx, edits, &split_targets()?.1, &board.id_map)?;
             let paths: Vec<PathBuf> = rewritten.iter().map(|(path, _)| path.clone()).collect();
             let ignored = edits.ignored(ctx.git, &paths)?;
-            let (local, shared) = rewritten.into_iter().partition(|(path, _)| ignored.contains(path));
-            (documents, unshared) = (scale, local);
-            shared.into_iter().try_for_each(|(path, bytes): (PathBuf, Vec<u8>)| edits.write(&path, bytes))
-        },
-    )?;
-    let recorded = match recorded {
+            (documents, unshared) = (scale, ignored);
+            rewritten.into_iter().filter(|(path, _)| !unshared.contains(path)).try_for_each(|(path, bytes)| edits.write(&path, bytes))
+        }),
+    );
+    say_lines(ctx, board_lines);
+    say_lines(ctx, home_lines);
+    let recorded = match recorded? {
         Ok(recorded) => recorded,
         Err(exit) => return Ok(exit),
     };
-    for (path, bytes) in unshared {
+    let BoardPart { id_map, scale, renames } = recorded.done;
+    for (path, bytes) in rewrite_refs(ctx, &mut Edits::in_repo(&ctx.home.root), &unshared, &id_map)?.1 {
         write_atomic(&path, &bytes).map_err(fs_engine)?;
     }
-    let BoardPart { id_map, scale, renames } = recorded.done;
     let line = scale_line(id_map.len(), scale.refs + documents.refs, scale.files + documents.files, renames);
     ctx.out.line(&format!("{title} — {line} 적용 완료.{}", recorded.note));
     Ok(Exit::Success)

@@ -159,3 +159,34 @@ fn ticket_copy_exclude_waits_for_the_bare_lock() {
     assert!(run.err.starts_with("[엔진 오류] ") && run.err.contains("pm-exclude.lock"), "{}", run.err);
     assert_eq!(std::fs::read_to_string(&exclude).unwrap(), "");
 }
+
+/// 다른 PC 가 같은 저장소를 먼저 등록했으면 행을 더하지 않고 이 PC 의 bare 와 보호 훅만 갖춘다. 대소문자만 다른 이름이면 멈춘다.
+#[test]
+fn two_pcs_adding_the_same_repo_leave_one_row() {
+    let home = SlotHome::new("cfg-two-pcs", Layout::B);
+    let remote = home.code_remote("code-remote");
+    let other = home.tmp.0.join("other");
+    let board = home.tmp.0.join("board-remote.git");
+    home.git(&home.tmp.0, &["clone", "-q", "-b", "main", board.to_str().unwrap(), other.to_str().unwrap()]);
+    let row = |name: &str| format!("| {name} | | {} | | | main | | |\n", remote.display());
+    let head = "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n";
+    let push = |text: &str| {
+        std::fs::write(other.join("areas.md"), text).unwrap();
+        for args in [&["add", "-A"][..], &["commit", "-q", "-m", "other"], &["push", "-q"]] {
+            home.git(&other, args);
+        }
+    };
+    push(&format!("{head}{}", row("code")));
+    let git = remote.to_str().unwrap();
+    let run = home.ok(&["config", "repo", "add", "code", "--git", git]);
+    assert!(run.out.contains("✓ repo 'code' 이미 areas.md 등록됨 — 등록 건너뜀.") && !run.out.contains("✓ areas.md 등록:"), "{run:?}");
+    assert_eq!(std::fs::read_to_string(home.areas()).unwrap().matches("| code |").count(), 1);
+    assert!(home.bare("code").is_dir() && home.home.join(".project_manager/.local/repo-hooks/code/pre-push").is_file());
+    home.ok(&["config", "repo", "protected", "code", "main"]);
+    home.git(&other, &["pull", "-q"]);
+    push(&format!("{}{}", std::fs::read_to_string(other.join("areas.md")).unwrap(), row("Shop")));
+    let run = home.pm(&["config", "repo", "add", "shop", "--git", git]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.err.contains("대소문자만 다르다") && run.err.contains("등록과 훅은 하지 않았다"), "{}", run.err);
+    assert!(!home.home.join(".project_manager/.local/repo-hooks/shop").exists());
+}

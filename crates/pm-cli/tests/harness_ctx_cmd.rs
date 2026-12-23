@@ -649,7 +649,7 @@ fn accept_all_counts_a_settings_file_the_reflection_brought_back_to_upstream() {
 }
 
 /// Python `test_engine_ignore_files.py::test_tracked_pc_settings_file_stays_tracked` — 사용자가 커밋해 둔 PC 전용 설정 파일
-/// (`.claude/settings.local.json`)은 엔진이 추적에서 빼지 않는다. 적용이 그 파일에 이 PC 값을 쓰고 git 은 그 변경을 보인다.
+/// (`.claude/settings.local.json`)은 엔진이 추적에서 빼지 않는다. 적용이 그 파일에 이 PC 값을 쓰고, 추적 파일이므로 커밋한다.
 #[test]
 fn tracked_pc_settings_file_stays_tracked() {
     let lab = Lab::new("ctx-tracked-local");
@@ -662,7 +662,9 @@ fn tracked_pc_settings_file_stays_tracked() {
     assert_eq!(applied.code, 0, "{}\n{}", applied.out, applied.err);
     assert!(applied_lines(&applied.out).iter().any(|line| line.starts_with("✓ 반영: .claude/settings.local.json autoCompactWindow 213000 → ")), "{}", applied.out);
     assert_eq!(crate::common::git(&lab.tmp, &home, &["ls-files", CLAUDE_LOCAL]), format!("{CLAUDE_LOCAL}\n"));
-    assert_eq!(lab.status(&home), format!(" M {CLAUDE_LOCAL}\n"));
+    assert_eq!(lab.status(&home), "");
+    assert_eq!(applied.err, "✓ 바뀐 파일을 기록했다 (홈이 등록된 저장소 home 이라 커밋까지)\n");
+    assert!(crate::common::git(&lab.tmp, &home, &["show", "--name-only", "--format=%s", "HEAD"]).starts_with(&format!("config apply\n\n{CLAUDE_LOCAL}\n")));
 }
 
 // ── 갱신 ────────────────────────────────────────────────────────────────────

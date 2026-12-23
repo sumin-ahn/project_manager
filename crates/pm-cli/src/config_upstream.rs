@@ -118,6 +118,10 @@ fn set_release(ctx: &Ctx, value: &str, guard: &InterruptGuard) -> Result<Exit, P
         return Ok(refuse(ctx, &format!("{base} 에서 고정 판 {} 의 SHA256SUMS {problem}", pin.version)));
     }
     record(ctx, Place::Home, &mut |ctx, edits| {
+        // 확인한 SHA256SUMS 는 앞에서 읽은 판의 것이다.
+        if read_pin(&ctx.home.root)?.version != pin.version {
+            return Ok(Planned::Stop(refuse(ctx, "그 사이 다른 PC 가 고정 판을 바꿨다. 바뀐 것은 없다. 같은 명령을 다시 부른다")));
+        }
         let pin = read_pin(&ctx.home.root)?;
         let path = ENGINE_PIN_RELPATH.split('/').fold(ctx.home.root.clone(), |path, part| path.join(part));
         edits.write(&path, render_pin(&EnginePin { release: base.clone(), ..pin }).into_bytes())?;

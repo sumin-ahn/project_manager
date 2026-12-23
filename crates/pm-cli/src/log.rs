@@ -274,7 +274,7 @@ fn cmd_add(ctx: &Ctx, args: &AddArgs) -> Result<Exit, PmError> {
             return Err(missing_log(ctx, &log).into());
         }
         append_entry(edits, &log, &entry)?;
-        Ok(Planned::Go { message: format!("log {}: {title}", args.kind), done: format!("✓ log 에 적고 올렸다: {date} {}", args.kind) })
+        Ok(Planned::Go { message: format!("log {}: {title}", args.kind), done: format!("✓ log 에 적었다: {date} {}", args.kind) })
     })
 }
 
