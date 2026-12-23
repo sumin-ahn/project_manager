@@ -251,6 +251,7 @@
   },
   "board": {
     "counts": {
+      "draft": 0,
       "open": 3,
       "claimed": 0,
       "blocked": 0,
