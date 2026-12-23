@@ -34,7 +34,7 @@ fn hooks_without_a_reason_to_wait_end_at_once() {
     assert_eq!(lab.stop_hook(USER_SESSION).end().0, 0);
     assert_eq!(lab.stop_hook_from(&session, "sdk-cli").end().0, 0);
     // 등록된 세션이 `claude -p` 로 답해도 끝난다. 기다리는 훅이 돌면 이 명령은 끝나지 않는다.
-    let mut one_shot = lab.command(lab.bin.join("claude").to_str().unwrap(), Some(&session));
+    let mut one_shot = lab.command(lab.harness().to_str().unwrap(), Some(&session));
     one_shot.args(["-p", "--session-id", &session]);
     let mut child = one_shot.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
     let started = std::time::Instant::now();
@@ -89,9 +89,7 @@ fn an_idle_session_without_a_waiter_is_resumed_with_its_number() {
 fn a_copied_conversation_keeps_its_registration() {
     let (lab, session) = opened("wake-copy");
     // 다른 쪽이 방금 멈춘 세션이다. 엔진은 자기가 멈춘 것이 아니라 닫힌 것으로 본다.
-    let mut stop = lab.command(lab.bin.join("claude").to_str().unwrap(), None);
-    stop.args(["stop", &session]);
-    assert_eq!(lab.run_with(stop, "").code, 0);
+    lab.stop_outside(&session);
     lab.shell(PM_SESSION, "pm session send developer '이어서 하라'").ok();
     let last = lab.launches().pop().unwrap();
     let row = lab.row("developer");
@@ -326,7 +324,7 @@ fn ctrl_c_while_asking_the_harness_ends_130() {
     lab.set_status(&session, Some("idle"));
     let (code, text) = interrupted(&["session", "send", "developer", "글"], "answered");
     assert_eq!(code, Some(130), "3초 기다리는 동안: {text}");
-    lab.slow_harness("agents", "20");
+    lab.hold_harness("agents");
     let (code, text) = interrupted(&["session", "send", "developer", "글"], "began");
     assert_eq!(code, Some(130), "send: {text}");
     assert!(text.contains("저장: 메시지 3 → developer"), "{text}");

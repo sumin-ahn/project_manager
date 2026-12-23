@@ -16,7 +16,7 @@ use pm_core::session_rules::submit_records;
 use pm_core::worktree_records::{SessionRow, Work};
 use pm_pycompat::pyfmt::{py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 티켓 하나.
 #[derive(Clone, Debug)]
@@ -102,9 +102,14 @@ pub fn round_path(ctx: &Ctx, round: &str) -> PathBuf {
     round.split('/').fold(rounds_dir(&tickets_dir(&ctx.home)), |path, part| path.join(part))
 }
 
-/// 사람에게 보이는 라운드 파일의 경로.
+/// 세션에 보이는 경로. 하네스의 셸이 Git Bash 일 수도 있어 Windows 에서도 `/` 로 적는다.
+pub fn shown(ctx: &Ctx, path: &Path) -> String {
+    rel_to_repo(&ctx.home, path).replace('\\', "/")
+}
+
+/// 세션에 보이는 라운드 파일의 경로.
 pub fn round_shown(ctx: &Ctx, round: &str) -> String {
-    rel_to_repo(&ctx.home, &round_path(ctx, round)).replace('\\', "/")
+    shown(ctx, &round_path(ctx, round))
 }
 
 /// 한 task 의 세션들이 맡은 열린 일.

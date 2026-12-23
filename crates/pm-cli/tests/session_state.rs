@@ -52,9 +52,7 @@ fn the_list_shows_state_work_and_files() {
     assert_eq!(developer.get("editing"), Some(&JValue::Arr(vec![JValue::Str(format!("{SLOT}/a/x.txt"))])));
     assert!(text(developer, "last_move").unwrap().starts_with("20"));
     // 멈춘 세션은 하네스의 목록에 `status` 없이 남는다. 닫힌 것으로 읽는다.
-    let mut stop = lab.command("claude", None);
-    stop.args(["stop", &session]);
-    assert_eq!(lab.run_with(stop, "").code, 0);
+    lab.stop_outside(&session);
     let stopped = listed(&lab, None);
     assert_eq!(text(&stopped[1], "state"), Some("closed"));
     assert!(text(&stopped[1], "attention").is_some(), "{stopped:?}");
@@ -84,7 +82,7 @@ fn attention_and_unknown_states_carry_a_reason() {
     let row = listed(&lab, None).remove(1);
     assert!(text(&row, "attention").unwrap().contains("깨울 수 없다"), "{row:?}");
     assert_eq!(text(&row, "open_command"), None, "도는 사용자의 세션을 한 번 더 열면 복사본이 생긴다");
-    std::fs::remove_file(lab.bin.join("claude")).unwrap();
+    std::fs::remove_file(lab.harness()).unwrap();
     let row = listed(&lab, None).remove(1);
     assert_eq!(text(&row, "state"), Some("unknown"));
     assert!(lab.shell(PM_SESSION, "pm session list").ok().contains("상태를 모르는 세션: developer. `claude` 를 띄우지 못했다"));
@@ -284,9 +282,7 @@ fn an_unregistered_dead_session_names_end() {
     lab.open_pm();
     lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").ok();
     let launched = lab.launches().pop().unwrap().session;
-    let mut stop = lab.command("claude", None);
-    stop.args(["stop", &launched]);
-    assert_eq!(lab.run_with(stop, "").code, 0);
+    lab.stop_outside(&launched);
     let rows = listed(&lab, None);
     let attention = text(&rows[1], "attention").unwrap();
     assert!(attention.contains("`pm session end developer --force`") && !attention.contains("이어 연다"), "{attention}");

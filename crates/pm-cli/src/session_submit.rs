@@ -18,12 +18,12 @@ use pm_infra::cluster_store::{cluster_field, BRANCH_KEY};
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::{is_absent, read_bytes, read_text_keep_newlines, FsError};
 use pm_infra::git_scope::nested_git;
-use pm_infra::paths::{rel_to_repo, session_file, slot_path};
+use pm_infra::paths::{session_file, slot_path};
 use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::process::InterruptGuard;
 use pm_infra::round_maintenance::rounds_mutation_sync_paths;
 use pm_infra::round_store::replace_round;
-use pm_infra::session_board::{records_of, round_path, TicketFacts};
+use pm_infra::session_board::{records_of, round_path, shown, TicketFacts};
 use pm_infra::session_commit::{commit_files, run_submit_tests, slot_changes, split_changes, tree_problem, with_slot_lock, CommitOutcome};
 use pm_infra::session_store::{post, read_seen, NewMail};
 use std::path::Path;
@@ -292,7 +292,7 @@ fn tested(ctx: &Ctx, plan: &Plan, tree: &Path, files: &[String], guard: &Interru
             .map(|(path, id)| format!("{path} ({})", records.by_id(*id).map_or("끝난 세션", |row| row.name.as_str())))
             .collect();
         let others = if editing.is_empty() { String::new() } else { format!("\n다른 세션이 고치는 중인 파일: {}", editing.join(", ")) };
-        return Err(stop(format!("시험이 실패해 커밋하지 않았다. {}. 출력은 {}{others}", failed.join(", "), rel_to_repo(&ctx.home, &ran.log))));
+        return Err(stop(format!("시험이 실패해 커밋하지 않았다. {}. 출력은 {}{others}", failed.join(", "), shown(ctx, &ran.log))));
     }
     if ran.tests.is_empty() {
         ctx.out.line("시험: 없음 (검증하지 않기로 한 저장소)");

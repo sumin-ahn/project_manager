@@ -228,7 +228,7 @@ fn overlapping_assigns_open_one_session() {
     for (tag, fails) in [("cycle-overlap", false), ("cycle-overlap-fail", true)] {
         let lab = SessionLab::new(tag);
         lab.open_pm();
-        lab.slow_harness("bg", "2");
+        lab.hold_harness("bg");
         if fails {
             std::fs::write(lab.state.join("fail-next-bg"), "한도").unwrap();
         }
@@ -239,6 +239,7 @@ fn overlapping_assigns_open_one_session() {
         lab.shell(PM_SESSION, "pm session inbox").ok();
         lab.shell(PM_SESSION, "pm session send developer '글'").ok();
         assert_eq!(lab.harness_calls("answered", "bg"), 0, "inbox 와 send 가 띄우기를 기다리지 않는다");
+        lab.release_harness("bg");
         let (first, second) = (ended(first), ended(second));
         assert_eq!((first.0, second.0), (i32::from(fails), 0), "{first:?} {second:?}");
         let row = lab.row("developer");

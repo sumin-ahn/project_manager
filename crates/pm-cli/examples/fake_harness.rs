@@ -29,7 +29,7 @@
 //! - `agents --json --all`: 멈춘 세션은 `state: stopped` 로 남고 `status` 가 없다. 외부 통신을 끄는 변수 없이 부르면 `loud` 에 적는다.
 //! - `stop <번호나 앞 8자>`.
 //! - `fail-<bg|agents|stop>` 파일이 있으면 그 명령은 파일의 글을 내고 종료 1 이다. `fail-next-<…>` 는 한 번만이다.
-//! - `slow-<bg|agents|stop>` 파일이 있으면 그 초만큼 뒤에 답한다. 받은 때 `began`, 답한 뒤 `answered` 에 종류를 한 줄 적는다.
+//! - `hold-<bg|agents|stop>` 파일이 있으면 없어질 때까지(30초까지) 답하지 않는다. 받은 때 `began`, 답한 뒤 `answered` 에 종류를 한 줄 적는다.
 //! - `--bg` 는 받은 환경 가운데 `CLAUDE_CODE_` 로 시작하는 이름을 `launch-env` 에 적는다.
 //! `-p` 는 답을 낸 뒤 작업 폴더의 `.claude/settings.json` 에 기다리는 `Stop` 항목이 있으면 그 훅을 돌리고 끝나기를 기다린다. 출력도 그때까지
 //! 나오지 않는다.
@@ -343,8 +343,12 @@ fn claude_session_command(state: &Path, args: &[String]) -> Option<ExitCode> {
         _ => return None,
     };
     append(&state.join("began"), &format!("{kind}\n"));
-    if let Ok(seconds) = fs::read_to_string(state.join(format!("slow-{kind}"))) {
-        sleep(Duration::from_secs_f64(seconds.trim().parse().expect("초")));
+    let hold = state.join(format!("hold-{kind}"));
+    for _ in 0..1500 {
+        if !hold.exists() {
+            break;
+        }
+        sleep(Duration::from_millis(20));
     }
     let code = answer_session_command(state, args, kind);
     append(&state.join("answered"), &format!("{kind}\n"));

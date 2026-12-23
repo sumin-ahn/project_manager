@@ -24,7 +24,8 @@ fn a_cluster_review_opens_a_round_per_ticket() {
     assert!(out.contains("rounds/T-0001/02-code-reviewer.md") && out.contains("rounds/T-0002/02-code-reviewer.md"), "{out}");
     let session = lab.launches().pop().unwrap().session;
     let joined = lab.join(&session);
-    assert!(joined.contains(&format!("  범위: git -C {} diff ", lab.slot().display())) && joined.contains("..task/coupon\n"), "{joined}");
+    let slot = lab.slot().display().to_string().replace('\\', "/");
+    assert!(joined.contains(&format!("  범위: git -C {slot} diff ")) && joined.contains("..task/coupon\n"), "{joined}");
     assert!(joined.contains("# Code Reviewer") || joined.contains("wiki/roles/code-reviewer.md (없음)"), "{joined}");
 
     // 빈 양식은 내지 못한다. 리뷰어는 코드를 고치지도 검증을 다시 돌리지도 않는다.

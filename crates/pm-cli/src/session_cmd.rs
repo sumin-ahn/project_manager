@@ -9,8 +9,10 @@ use crate::session_list::cmd_list;
 use crate::session_submit::{cmd_submit, SubmitArgs};
 use crate::text_arg::read_text_arg;
 use clap::{ArgAction, ArgMatches, Command};
+use pm_core::bootstrap_report::posix_path_text;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::session_rules::{copula, mail_head, message_text_problem, parse_session_name, submit_records, Mail, MailKind, SessionRole, CONTENT_LIMIT_CHARS, PM_NAME, WatchTiming};
+use pm_core::shell_render::shlex_quote;
 use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
 use pm_infra::clock::now_local;
 use pm_infra::cluster_store::{cluster_field, BRANCH_KEY};
@@ -18,10 +20,10 @@ use pm_infra::ctx::Ctx;
 use pm_infra::harness::delegate_env::harness_profile;
 use pm_infra::fs::{is_absent, read_text, FsError};
 use pm_infra::hook_sets::wait_hook_problem;
-use pm_infra::paths::{display, rel_to_repo, resolve_lenient, slot_path, wiki_dir};
+use pm_infra::paths::{display, resolve_lenient, slot_path, wiki_dir};
 use pm_infra::pool_store::edit_records;
 use pm_infra::process::InterruptGuard;
-use pm_infra::session_board::{records_of, round_path, round_shown, TicketFacts};
+use pm_infra::session_board::{records_of, round_path, round_shown, shown, TicketFacts};
 use pm_infra::session_commit::remove_files;
 use pm_infra::session_harness::{harness_for, SessionError, SessionState};
 use pm_infra::session_next::next_lines;
@@ -301,7 +303,7 @@ fn work_parts(ctx: &Ctx, works: &[Work], content: &mut Content) -> Result<(Vec<S
         if let Some(ticket) = &work.ticket {
             match TicketFacts::load(ctx, ticket)? {
                 Ok(facts) => {
-                    lines.push(format!("  티켓 {}", rel_to_repo(&ctx.home, &facts.path)));
+                    lines.push(format!("  티켓 {}", shown(ctx, &facts.path)));
                     let earlier = facts.rounds.iter().map(|round| format!("{ticket}/{}", round.file_name)).filter(|round| work.round.as_deref() != Some(round));
                     lines.extend(earlier.map(|round| format!("  앞 라운드 {}", round_shown(ctx, &round))));
                 }
@@ -333,7 +335,7 @@ fn review_range(ctx: &Ctx, work: &Work) -> Result<Option<String>, PmError> {
     if found.code != 0 {
         return Err(pm_infra::git::called_process_error(&tree, &args, &found).into());
     }
-    Ok(Some(format!("git -C {} diff {}..{branch}", display(&tree), found.stdout.trim())))
+    Ok(Some(format!("git -C {} diff {}..{branch}", shlex_quote(&posix_path_text(&tree)), found.stdout.trim())))
 }
 
 fn role_card(ctx: &Ctx, name: &str) -> PathBuf {
@@ -436,7 +438,7 @@ fn show_joined_work(ctx: &Ctx, row: &SessionRow) -> Result<Exit, PmError> {
         files.iter().for_each(|line| ctx.out.line(line));
     }
     let card = role_card(ctx, &row.name);
-    for line in content.file(&card, &rel_to_repo(&ctx.home, &card).replace('\\', "/"))? {
+    for line in content.file(&card, &shown(ctx, &card))? {
         ctx.out.line(&line);
     }
     let assigned = |mail: &Mail| mail.kind == MailKind::Assign && row.work.iter().any(|work| work.message == mail.n);

@@ -420,9 +420,25 @@ impl SessionLab {
         }
     }
 
-    /// 가짜 `claude` 가 명령 `kind` 에 답하는 데 걸리는 초.
-    pub fn slow_harness(&self, kind: &str, seconds: &str) {
-        std::fs::write(self.state.join(format!("slow-{kind}")), seconds).unwrap();
+    /// 가짜 `claude` 의 실행 파일.
+    pub fn harness(&self) -> PathBuf {
+        self.bin.join(if cfg!(windows) { "claude.cmd" } else { "claude" })
+    }
+
+    /// 엔진이 아닌 쪽이 세션을 멈춘다.
+    pub fn stop_outside(&self, session: &str) {
+        let mut stop = self.command(self.harness().to_str().unwrap(), None);
+        stop.args(["stop", session]);
+        assert_eq!(self.run_with(stop, "").code, 0);
+    }
+
+    /// 가짜 `claude` 가 명령 `kind` 에 답하지 않고 기다리게 한다. `release_harness` 를 부르면 답한다.
+    pub fn hold_harness(&self, kind: &str) {
+        std::fs::write(self.state.join(format!("hold-{kind}")), "").unwrap();
+    }
+
+    pub fn release_harness(&self, kind: &str) {
+        std::fs::remove_file(self.state.join(format!("hold-{kind}"))).unwrap();
     }
 
     /// 가짜 `claude` 의 기록 `log`(`began`, `answered`)에 `kind` 가 적힌 수.

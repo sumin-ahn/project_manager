@@ -128,7 +128,7 @@ struct Viewed {
 fn viewed(ctx: &Ctx, inputs: &ViewInputs, status: &str, folder: PathBuf) -> Result<Vec<Result<Viewed, String>>, PmError> {
     let mut found = Vec::new();
     for path in sorted_glob(&folder, "T-*.md")? {
-        let shown = crate::paths::rel_to_repo(&ctx.home, &path);
+        let shown = crate::session_board::shown(ctx, &path);
         let front = match load_ticket(&path) {
             Ok((front, _)) => front,
             Err(error) => {
