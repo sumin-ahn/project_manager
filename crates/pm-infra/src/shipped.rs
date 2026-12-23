@@ -209,7 +209,7 @@ mod tests {
     use super::*;
     use crate::shipped_collect::{collect, table_source, write_out, CONTENT_DIR, TABLE_FILE};
     use pm_core::handoff_text::path_is_shipping;
-    use pm_core::install_rules::{ADD_HARNESS_ADAPTER, INSTANCE_OWNED_ADAPTER_FILES, LITE_SUFFIX, REGISTERED_HARNESSES};
+    use pm_core::install_rules::{shared_path_readers, ADD_HARNESS_ADAPTER, INSTANCE_OWNED_ADAPTER_FILES, LITE_SUFFIX, REGISTERED_HARNESSES};
     use pm_core::platform::Os;
     use pm_core::render_rules::{template_copy_bytes, SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR};
     use pm_core::sha256::sha256_hex;
@@ -419,13 +419,12 @@ mod tests {
         }
     }
 
-    /// 여럿 설치에서 합쳐지는 공유 판 기준 경로 가운데 둘 이상의 판에 있고 바이트가 다른 것(manifest·AGENTS.md 는 뺀다).
+    /// 여럿 설치에서 합쳐지는 공유 판 기준 경로 가운데 둘 이상의 판에 있고 바이트가 다른 것(manifest 와 원본 하네스를 고르는 공유 자리는 뺀다).
     fn shared_drift(trees: &[Vec<(String, &[u8])>]) -> Vec<String> {
-        const MERGED: [&str; 2] = [".project_manager/engine.manifest", "AGENTS.md"];
         let mut sources: BTreeMap<&str, Vec<&[u8]>> = BTreeMap::new();
         for tree in trees {
             for (rel, bytes) in tree {
-                if !MERGED.contains(&rel.as_str()) {
+                if rel != TEMPLATE_MANIFEST_REL && shared_path_readers(rel).is_empty() {
                     sources.entry(rel).or_default().push(bytes);
                 }
             }
@@ -500,7 +499,7 @@ mod tests {
             .collect()
     }
 
-    /// 판 셋의 미소유 출하 wiki 합집합이 기록과 같고 판마다도 기록 안이다(Python 시험 둘).
+    /// 판 넷의 미소유 출하 wiki 합집합이 기록과 같고 판마다도 기록 안이다(Python 시험 둘).
     #[test]
     fn unowned_shipped_wiki_matches_records() {
         let records: BTreeSet<String> = UNOWNED_SHIPPED_WIKI_RECORDS.iter().map(|rel| rel.to_string()).collect();

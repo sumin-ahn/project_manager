@@ -7,31 +7,38 @@
 use crate::install_files::{check_ancestor_safe, place_kind, refuse_unwritable_place, CopyAction, DestError, DestRoot, LeafKind};
 use crate::out::Out;
 use crate::shipped::{self, ShippedError, ShippedFile};
-use pm_core::exit::EngineError;
-use pm_core::install_rules::{is_render_managed, neutral_shared_entry_docs, Weight, HARNESS_TEMPLATE_DIRS, LITE_SUFFIX};
-use pm_core::manifest_rules::MergedManifest;
-use pm_core::shipped_rules::{template_key, TEMPLATES_DIR, TEMPLATE_MANIFEST_REL};
+use pm_core::install_rules::{is_render_managed, shared_path_source, Weight, SHARED_ADAPTER_PATHS};
+use pm_core::manifest_rules::{path_owned_by, MergedManifest};
+use pm_core::shipped_rules::{TEMPLATES_DIR, TEMPLATE_MANIFEST_REL};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 판 하나의 출하 파일(판 이름, (대상 상대 경로, 출하 파일)들, 열거 차례).
 pub type TreeFiles = (&'static str, Vec<(String, ShippedFile)>);
-/// (판, 대상 상대 경로) → 그 자리에 대신 놓을 출하 파일(중립 진입 문서).
-pub type SourceOverrides = BTreeMap<(&'static str, String), ShippedFile>;
-/// 진입 문서 lite 변종의 이름 꼬리(`X.md` → `X.lite.md`).
-const MARKDOWN_SUFFIX: &str = ".md";
 
-/// 계획의 선택 — 백업 뿌리(홈 상대, `None` 이면 백업 없음), git 안전 집합, 그대로 두는 경로, 범위 거르개, 원본 바꾸기.
+/// 계획의 선택 — 백업 뿌리(홈 상대, `None` 이면 백업 없음), git 안전 집합, 그대로 두는 경로, 범위 거르개.
 pub struct PlanOptions<'a> {
     pub backup_root_rel: Option<&'a str>,
     pub git_safe: &'a BTreeSet<String>,
     pub skip_existing: &'a BTreeSet<String>,
     pub include: Option<&'a dyn Fn(&str) -> bool>,
-    pub overrides: &'a SourceOverrides,
 }
 
-/// 고른 판들(등록 차례)의 출하 파일 — `_iter_source_files(template_root, weight)` 를 판마다.
-pub fn tree_files(trees: &[&'static str], weight: Weight) -> Result<Vec<TreeFiles>, ShippedError> {
-    trees.iter().map(|tree| Ok((*tree, shipped::template_files(tree, weight)?))).collect()
+/// 깔 판들(등록 차례)의 출하 파일 — `_iter_source_files(template_root, weight)` 를 판마다. 함께 읽는 자리(`SHARED_ADAPTER_PATHS`)의 파일은
+/// 깔린 뒤의 하네스 전체(`harnesses`)로 정한 원본 하네스 판의 것이다.
+pub fn tree_files(trees: &[&'static str], harnesses: &[&str], weight: Weight) -> Result<Vec<TreeFiles>, ShippedError> {
+    let mut found = Vec::new();
+    for tree in trees {
+        let mut files = shipped::template_files(tree, weight)?;
+        for (path, _) in SHARED_ADAPTER_PATHS {
+            let Some(source) = shared_path_source(path, harnesses) else { continue };
+            let originals: BTreeMap<String, ShippedFile> = shipped::template_files(shipped::template_dirs(&[source])?[0], weight)?.into_iter().collect();
+            for (rel, file) in files.iter_mut().filter(|(rel, _)| path_owned_by(rel, &[path])) {
+                *file = originals.get(rel).copied().unwrap_or(*file);
+            }
+        }
+        found.push((*tree, files));
+    }
+    Ok(found)
 }
 
 /// 고른 판 manifest 들의 항목 경로 합집합(`\` 를 `/` 로) — 재설치가 덮는 파일의 소유 판정.
@@ -61,7 +68,7 @@ pub fn plan_copy_at(root_path: &std::path::Path, trees: &[TreeFiles], options: &
     let mut actions = Vec::new();
     for (tree, files) in trees {
         for (rel, file) in files {
-            let source = *options.overrides.get(&(*tree, rel.clone())).unwrap_or(file);
+            let source = *file;
             if !included(options.include, rel) {
                 continue;
             }
@@ -112,13 +119,12 @@ pub fn instance_owned_existing(
     trees: &[TreeFiles],
     owned: &BTreeSet<String>,
     include: Option<&dyn Fn(&str) -> bool>,
-    overrides: &SourceOverrides,
     laid: &BTreeSet<String>,
 ) -> Result<(BTreeSet<String>, BTreeMap<String, &'static str>), DestError> {
     let mut kept = BTreeSet::new();
     let mut lacking = BTreeMap::new();
     let mut checked = BTreeSet::new();
-    for (tree, files) in trees {
+    for (_, files) in trees {
         for (rel, file) in files {
             if kept.contains(rel) || !included(include, rel) || is_render_managed(rel, owned) {
                 continue;
@@ -129,13 +135,12 @@ pub fn instance_owned_existing(
             if laid.contains(rel) {
                 continue;
             }
-            let shipped_file = *overrides.get(&(*tree, rel.clone())).unwrap_or(file);
             let differs = match kind {
-                LeafKind::Regular => crate::install_files::read_dest_bytes(root, rel)? != shipped_file.bytes,
+                LeafKind::Regular => crate::install_files::read_dest_bytes(root, rel)? != file.bytes,
                 LeafKind::Link | LeafKind::Directory | LeafKind::Other => true,
             };
             if differs {
-                lacking.insert(rel.clone(), key_tree(shipped_file.key));
+                lacking.insert(rel.clone(), key_tree(file.key));
             }
         }
     }
@@ -145,32 +150,6 @@ pub fn instance_owned_existing(
 /// `describe_kept` — 그대로 두는 기존 파일의 계획 줄.
 pub fn describe_kept(rel: &str) -> String {
     format!("  [keep] {rel}")
-}
-
-/// `_selected_entry_doc_source_overrides` — 중립 진입 문서 그룹의 하네스가 모두 골라졌을 때만, 그룹 하네스의 판마다 그 문서의
-/// 원본을 중립 하네스 판의 것(lite 이면 lite 변종이 있으면 그것)으로 바꾼다.
-pub fn selected_entry_doc_source_overrides(selected: &[&str], weight: Weight) -> Result<SourceOverrides, EngineError> {
-    let mut overrides = SourceOverrides::new();
-    for (rel, members, neutral) in neutral_shared_entry_docs() {
-        if !members.iter().all(|member| selected.contains(member)) {
-            continue;
-        }
-        let neutral_dir = HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| *name == neutral).map_or("", |(_, dirs)| dirs[0]);
-        let full_key = template_key(neutral_dir, rel);
-        let lite_key = template_key(neutral_dir, &format!("{}{LITE_SUFFIX}", rel.trim_end_matches(MARKDOWN_SUFFIX)));
-        let lite = if weight == Weight::Lite { shipped::file(&lite_key) } else { None };
-        let source = lite
-            .or_else(|| shipped::file(&full_key))
-            .ok_or_else(|| EngineError::new("OS 오류", format!("공존용 중립 진입문서 없음/비정상 파일: {full_key}")))?;
-        for member in members {
-            for (_, dirs) in HARNESS_TEMPLATE_DIRS.iter().filter(|(name, _)| *name == member) {
-                for dir in *dirs {
-                    overrides.insert((*dir, rel.to_string()), source);
-                }
-            }
-        }
-    }
-    Ok(overrides)
 }
 
 /// `_prepare_selected_manifest_union` — 판이 둘 이상이면 manifest 합집합(복사 전에 실패를 본다), 하나면 None.
@@ -242,9 +221,8 @@ mod tests {
         out
     }
 
-    fn options<'a>(backup: Option<&'a str>, git_safe: &'a BTreeSet<String>, skip: &'a BTreeSet<String>, overrides: &'a SourceOverrides)
-        -> PlanOptions<'a> {
-        PlanOptions { backup_root_rel: backup, git_safe, skip_existing: skip, include: None, overrides }
+    fn options<'a>(backup: Option<&'a str>, git_safe: &'a BTreeSet<String>, skip: &'a BTreeSet<String>) -> PlanOptions<'a> {
+        PlanOptions { backup_root_rel: backup, git_safe, skip_existing: skip, include: None }
     }
 
     const BACKUP_ROOT: &str = ".pm_import_backups/2026-12-10";
@@ -258,7 +236,6 @@ mod tests {
         let outside = d.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         let empty = BTreeSet::new();
-        let overrides = SourceOverrides::new();
         let cases: [(&str, &str, &str); 5] = [
             ("file-vs-dir", "wiki/a.md", "FileVsDirConflict"),
             ("ancestor-link", "wiki/a.md", "AncestorConflict"),
@@ -284,7 +261,7 @@ mod tests {
             let root = DestRoot::pin(&home).unwrap();
             let trees = vec![("claude_code", vec![(rel.to_string(), shipped("templates/claude_code/x", b"shipped\n"))])];
             let (out, err) = captured();
-            let error = plan_copy(&root, &trees, &options(Some(BACKUP_ROOT), &empty, &empty, &overrides), &out).unwrap_err();
+            let error = plan_copy(&root, &trees, &options(Some(BACKUP_ROOT), &empty, &empty), &out).unwrap_err();
             assert_eq!(error.type_name(), kind, "{name}: {error}");
             assert_eq!(snapshot(&home), before, "{name}");
             assert!(err.text().is_empty(), "{name}");
@@ -305,7 +282,6 @@ mod tests {
         let root = DestRoot::pin(&home).unwrap();
         let git_safe: BTreeSet<String> = ["safe.md".to_string()].into();
         let empty = BTreeSet::new();
-        let overrides = SourceOverrides::new();
         let trees = vec![(
             "claude_code",
             vec![
@@ -315,7 +291,7 @@ mod tests {
             ],
         )];
         let (out, _) = captured();
-        let plan = plan_copy(&root, &trees, &options(Some(BACKUP_ROOT), &git_safe, &empty, &overrides), &out).unwrap();
+        let plan = plan_copy(&root, &trees, &options(Some(BACKUP_ROOT), &git_safe, &empty), &out).unwrap();
         assert_eq!(plan.len(), 3);
         assert!(plan[0].existed && plan[0].git_safe_skip && plan[0].backup_rel.is_none());
         assert_eq!(plan[1].backup_rel.as_deref(), Some(".pm_import_backups/2026-12-10/dirty.md"));
@@ -325,7 +301,7 @@ mod tests {
         assert_eq!(lines[1], format!("  [backup+copy] {}  (→ .pm_import_backups/2026-12-10/dirty.md.1)", shown_path(&home, "dirty.md")));
         assert_eq!(lines[2], format!("  [copy] {}  (CLAUDE.lite.md → CLAUDE.md, lite)", shown_path(&home, "CLAUDE.md")));
         let (out, _) = captured();
-        let fresh = plan_copy(&root, &trees, &options(None, &empty, &empty, &overrides), &out).unwrap();
+        let fresh = plan_copy(&root, &trees, &options(None, &empty, &empty), &out).unwrap();
         assert!(fresh.iter().all(|action| action.backup_rel.is_none() && !action.git_safe_skip));
     }
 
@@ -351,9 +327,8 @@ mod tests {
         let trees = vec![("opencode", first), ("codex", second)];
         let empty = BTreeSet::new();
         let skip: BTreeSet<String> = ["kept.md".to_string()].into();
-        let overrides = SourceOverrides::new();
         let (out, err) = captured();
-        let plan = plan_copy(&root, &trees, &options(Some(BACKUP_ROOT), &empty, &skip, &overrides), &out).unwrap();
+        let plan = plan_copy(&root, &trees, &options(Some(BACKUP_ROOT), &empty, &skip), &out).unwrap();
         assert_eq!(plan.iter().map(|action| (action.rel.as_str(), action.tree)).collect::<Vec<_>>(), [
             ("same.md", "opencode"),
             ("diff.md", "opencode"),
@@ -399,7 +374,7 @@ mod tests {
         let owned: BTreeSet<String> = ["owned".to_string()].into();
         let laid: BTreeSet<String> = ["laid.md".to_string()].into();
         let root = DestRoot::pin(&home).unwrap();
-        let (kept, lacking) = instance_owned_existing(&root, &[("claude_code", files)], &owned, None, &SourceOverrides::new(), &laid).unwrap();
+        let (kept, lacking) = instance_owned_existing(&root, &[("claude_code", files)], &owned, None, &laid).unwrap();
         assert_eq!(kept, ["same.md", "diff.md", "laid.md", "link.md", "dir.md"].map(String::from).into());
         assert_eq!(lacking, [("diff.md", "claude_code"), ("dir.md", "claude_code"), ("link.md", "claude_code")].map(|(r, t)| (r.to_string(), t)).into());
         assert_eq!(describe_kept("CLAUDE.md"), "  [keep] CLAUDE.md");
@@ -421,30 +396,31 @@ mod tests {
         let files = vec![(".project_manager/wiki/status.md".to_string(), shipped("templates/claude_code/.project_manager/wiki/status.md", b"s"))];
         let root = DestRoot::pin(&home).unwrap();
         let empty = BTreeSet::new();
-        let error = instance_owned_existing(&root, &[("claude_code", files)], &empty, None, &SourceOverrides::new(), &empty).unwrap_err();
+        let error = instance_owned_existing(&root, &[("claude_code", files)], &empty, None, &empty).unwrap_err();
         assert_eq!(error.type_name(), "AncestorConflict", "{error}");
         assert!(error.to_string().starts_with("dst 조상 경로가 symlink 입니다: "), "{error}");
         assert_eq!(std::fs::read(outside.join("wiki/status.md")).unwrap(), "밖\n".as_bytes());
         assert_eq!(std::fs::read_dir(outside.join("wiki")).unwrap().count(), 1);
         let files = vec![(".claude/a.md".to_string(), shipped("templates/claude_code/.claude/a.md", b"a"))];
-        let error = instance_owned_existing(&root, &[("claude_code", files)], &empty, None, &SourceOverrides::new(), &empty).unwrap_err();
+        let error = instance_owned_existing(&root, &[("claude_code", files)], &empty, None, &empty).unwrap_err();
         assert_eq!(error.type_name(), "AncestorConflict", "{error}");
         assert!(error.to_string().starts_with("dst 조상 경로에 디렉토리가 아닌 파일이 있습니다: "), "{error}");
     }
 
-    /// 중립 진입 문서는 그룹 하네스가 모두 골라졌을 때만 바뀐다(lite 변종이 없으면 full 원본).
+    /// 함께 읽는 자리의 파일은 깔린 하네스로 정한 원본 하네스 판의 것이다(lite 변종이 없으면 full 원본). 독자가 하나면 자기 판 것이다.
     #[test]
-    fn neutral_entry_doc_overrides_need_every_member() {
-        assert!(selected_entry_doc_source_overrides(&["codex"], Weight::Full).unwrap().is_empty());
-        assert!(selected_entry_doc_source_overrides(&["claude", "opencode"], Weight::Full).unwrap().is_empty());
+    fn shared_places_come_from_the_source_harness() {
         for weight in [Weight::Full, Weight::Lite] {
-            let overrides = selected_entry_doc_source_overrides(&["opencode", "codex"], weight).unwrap();
-            let keys: Vec<&(&str, String)> = overrides.keys().collect();
-            assert_eq!(keys, [&("codex", "AGENTS.md".to_string()), &("opencode", "AGENTS.md".to_string())]);
-            let source = overrides.values().next().unwrap().key;
-            let lite = shipped::file("templates/codex/AGENTS.lite.md").is_some();
-            let expected = if weight == Weight::Lite && lite { "templates/codex/AGENTS.lite.md" } else { "templates/codex/AGENTS.md" };
-            assert_eq!(source, expected, "{weight:?}");
+            let of = |trees: &[&'static str], harnesses: &[&str], rel: &str| -> Vec<&'static str> {
+                tree_files(trees, harnesses, weight).unwrap().iter().filter_map(|(_, files)| files.iter().find(|(known, _)| known == rel)).map(|(_, file)| file.key).collect()
+            };
+            let skill = ".agents/skills/pm-qa/SKILL.md";
+            assert_eq!(of(&["opencode", "codex"], &["opencode", "codex"], "AGENTS.md"), ["templates/codex/AGENTS.md"; 2], "{weight:?}");
+            assert_eq!(of(&["codex", "agy"], &["codex", "agy"], "AGENTS.md"), ["templates/codex/AGENTS.md"; 2], "{weight:?}");
+            assert_eq!(of(&["codex", "agy"], &["codex", "agy"], skill), ["templates/codex/.agents/skills/pm-qa/SKILL.md"; 2], "{weight:?}");
+            assert_eq!(of(&["agy"], &["codex", "agy"], skill), ["templates/codex/.agents/skills/pm-qa/SKILL.md"], "이미 깔린 하네스도 본다");
+            assert_eq!(of(&["agy"], &["opencode", "agy"], skill), ["templates/agy/.agents/skills/pm-qa/SKILL.md"], "{weight:?}");
+            assert_eq!(of(&["agy"], &["claude", "agy"], "AGENTS.md"), ["templates/agy/AGENTS.md"], "{weight:?}");
         }
     }
 

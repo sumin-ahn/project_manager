@@ -151,6 +151,8 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
             let prefix = format!("{root}.opencode/plugins/");
             rows.extend(keys.iter().filter_map(|key| key.strip_prefix(&prefix)).filter_map(|name| name.strip_suffix(".js")).map(str::to_string));
         }
+        // 훅은 T-1202 가 더한다. 역할 카드와 lite 진입 문서는 출하하지 않는다.
+        "agy" => {}
         other => return Err(format!("기능 판독기가 없는 하네스: {other}")),
     }
     let agents = format!("{root}{}/agents/", adapter_dirs[0]);
@@ -165,7 +167,7 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
 
 /// 기능 표 선언 — 기능 → 보유 하네스(전부가 아닌 행은 의도 사유와 함께).
 fn declared() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
-    let all: BTreeSet<&str> = REGISTERED_HARNESSES.into_iter().collect();
+    let all: BTreeSet<&str> = REGISTERED_HARNESSES.into_iter().filter(|name| *name != "agy").collect();
     let mut table = BTreeMap::new();
     for row in ["ctx-guard", "principle-recall", "delegate-channel", "git-check", "architect", "code-reviewer", "developer", "developer-hard", "researcher"] {
         table.insert(row, all.clone());

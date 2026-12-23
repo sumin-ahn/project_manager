@@ -40,10 +40,11 @@ pub struct HarnessSession {
     pub cap_env: Option<&'static str>,
 }
 
-pub const HARNESS_SESSIONS: [(&str, HarnessSession); 3] = [
+pub const HARNESS_SESSIONS: [(&str, HarnessSession); 4] = [
     ("codex", HarnessSession { markers: &["CODEX_THREAD_ID", "CODEX_CI"], cap_env: None }),
     ("claude", HarnessSession { markers: &["CLAUDECODE"], cap_env: Some("BASH_MAX_TIMEOUT_MS") }),
     ("opencode", HarnessSession { markers: &["OPENCODE", "OPENCODE_PID"], cap_env: None }),
+    ("agy", HarnessSession { markers: &["ANTIGRAVITY_CONVERSATION_ID"], cap_env: None }),
 ];
 /// 감시 기록 줄 머리.
 const LOG_PREFIX: &str = "[pm-orch]";
@@ -1351,7 +1352,9 @@ mod tests {
     fn session_table_covers_every_harness() {
         let mut names: Vec<&str> = HARNESS_SESSIONS.iter().map(|(name, _)| *name).collect();
         names.sort_unstable();
-        assert_eq!(names, pm_core::conf_schema::HARNESS_CHOICES);
+        let mut registered = pm_core::install_rules::REGISTERED_HARNESSES;
+        registered.sort_unstable();
+        assert_eq!(names, registered);
         assert!(HARNESS_SESSIONS.iter().all(|(_, session)| !session.markers.is_empty()));
     }
 

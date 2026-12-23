@@ -1,6 +1,6 @@
 //! `pm config add-harness HARNESS [--dry-run]` (Python `app/add_harness.add_harness`·`add_harness_cli`, R6-05 설계 4.2절).
 //!
-//! 차례: 1 이름(등록 하네스 하나, `all`·모르는 이름은 Python 글과 1) → 2 홈(자기 git 저장소 최상위, 설치 기록 읽기, `engine.manifest`
+//! 차례: 1 이름(등록 하네스 하나, `all`·모르는 이름은 Python 글과 1) → 2 홈(자기 git 저장소 최상위, 설치 기록 읽기(없거나 등록되지 않은 이름이 있으면 거절), `engine.manifest`
 //! 자리) → 3 계획(그 하네스 출하 판의 복사 계획을 어댑터 범위로 좁힘, manifest 추가 하네스 구획, 공유 문서 다시 그리기) → 4 적용(복사,
 //! 구획 쓰기, 공유 문서 백업 뒤 그리기, 치환·opencode 모델·그리기·TODO 표시, 설치 기록, 카드, 하네스 설정 반영, 안내). 1~3 은 홈에 아무것도
 //! 쓰지 않는다. 출하 판은 이 실행 파일 안의 것이다(U1-A, Python 은 local.conf upstream 이나 홈 checkout 에서 찾았다). 하네스 설정 반영(R7-05)의
@@ -11,10 +11,13 @@ use crate::import_cmd::{
     render_failure, shared_agents_readers, shipped_error, shipped_skill_names, conf_value, CopyStop, Rerun,
 };
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::fill_rules::{claude_trust_lines, codex_trust_lines, substitution_map};
+use pm_core::fill_rules::{first_use_lines, substitution_map};
 use pm_core::import_rules::{add_harness_refusal, variant_render_relpaths};
-use pm_core::install_rules::{in_adapter_namespace, session_reopen_notice, Weight, ADD_HARNESS_ADAPTER, BACKUP_DIR_NAME, REGISTERED_HARNESSES};
+use pm_core::install_rules::{
+    in_adapter_namespace, session_reopen_notice, shared_path_source, Weight, ADD_HARNESS_ADAPTER, BACKUP_DIR_NAME, REGISTERED_HARNESSES,
+};
 use pm_core::manifest_rules::added_harness_manifest_lines;
+use pm_core::update_rules::receipt_missing_line;
 use pm_core::ENGINE_REV;
 use pm_infra::added_harness_manifest::{added_harness_sync_plan, dest_manifest_core_paths, manifest_place_refusal, write_added_harness_block};
 use pm_infra::agent_cards::{card_targets, draw_agent_cards, CardError};
@@ -28,8 +31,8 @@ use pm_infra::harness::contract::ModelListings;
 use pm_infra::install_files::{backup_before_inplace_edit, byte_identical_skipped, CopyAction, DestRoot};
 use pm_infra::install_fill::{list_install_models, resolve_opencode_model, run_manual_fill, substitute_placeholders, ModelPrompt};
 use pm_infra::install_git::git_safe_relpaths;
-use pm_infra::install_plan::{describe_kept, instance_owned_existing, owned_manifest_paths, plan_copy, tree_files, PlanOptions, SourceOverrides};
-use pm_infra::install_receipt::{earlier_install_relpaths, installed_harnesses, load_install_receipt, INSTALL_RECEIPT_RELPATH};
+use pm_infra::install_plan::{describe_kept, instance_owned_existing, owned_manifest_paths, plan_copy, tree_files, PlanOptions};
+use pm_infra::install_receipt::{earlier_install_relpaths, installed_harnesses, load_install_receipt_to_rewrite, INSTALL_RECEIPT_RELPATH};
 use pm_infra::install_render::{kept_notice_line, notation_rerender_contexts, render_managed_files, shared_notation_rerender_plan, unowned_shipped_wiki_relpaths, RenderRun};
 use pm_infra::process::{child_env_of, InterruptGuard};
 use pm_infra::render::RenderCtx;
@@ -84,11 +87,10 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
     if let Some(refusal) = manifest_place_refusal(&root)? {
         return Err(PmError::Reject(format!("오류: {refusal}")));
     }
-    let receipt = load_install_receipt(&home_root, out).map_err(EngineError::from)?;
-    let preexisting = match &receipt {
-        Some(receipt) => installed_harnesses(&home_root, receipt, out).map_err(EngineError::from)?,
-        None => Vec::new(),
+    let Some(receipt) = load_install_receipt_to_rewrite(&home_root, out)? else {
+        return Err(PmError::Reject(receipt_missing_line(&pm_infra::paths::display(&home_root))));
     };
+    let preexisting = installed_harnesses(&home_root, &receipt, out).map_err(EngineError::from)?;
     let selected: Vec<&'static str> = REGISTERED_HARNESSES.into_iter().filter(|name| preexisting.contains(name) || *name == harness).collect();
     // local.conf 는 첫 쓰기 전에 읽는다 — 읽지 못하면(UTF-8 아님·폴더·권한) 홈을 바꾸기 전에 엔진 오류 1(R6-05 F-003). 막는 옛 키도 여기서
     // 엔진 오류다(하네스 설정 반영이 이 값을 쓴다, R7-05 D1).
@@ -102,7 +104,9 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
     }
     let notation_dirs: Vec<String> = notation_trees.iter().map(|dir| dir.to_string()).collect();
     let adapter_scope = adapter_dirs.iter().map(|dir| format!("{dir}/**")).collect::<Vec<_>>().join(" + ");
-    let dest_owned = dest_manifest_core_paths(&root)?;
+    // 함께 읽는 자리는 이미 깔린 독자가 있어도 다시 깐다 — 원본 하네스의 판을 모든 독자의 표기로 그린다.
+    let mut dest_owned = dest_manifest_core_paths(&root)?;
+    dest_owned.retain(|path| shared_path_source(path, &selected).is_none());
     let tree = first_template_dir(harness);
     let manifest = template_manifest(tree).map_err(shipped_error)?;
     let render_paths = variant_render_relpaths(&manifest);
@@ -114,14 +118,13 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
     let contexts = notation_rerender_contexts(&notation, &unowned, &notation_dirs);
     let mut rerender = shared_notation_rerender_plan(&root, &contexts, &skills, Some(&backup_rel), Some(&git_safe)).map_err(plan_failure)?;
     let in_scope = |rel: &str| in_adapter_namespace(rel, adapter_dirs, root_doc, &dest_owned, &render_paths);
-    let files = tree_files(&[tree], Weight::Full).map_err(shipped_error)?;
+    let files = tree_files(&[tree], &selected, Weight::Full).map_err(shipped_error)?;
     let owned = owned_manifest_paths(&[tree]).map_err(shipped_error)?;
     let laid = earlier_install_relpaths(&preexisting).map_err(shipped_error)?;
-    let no_overrides = SourceOverrides::new();
-    let (kept, lacking) = instance_owned_existing(&root, &files, &owned, Some(&in_scope), &no_overrides, &laid).map_err(dest_failure)?;
+    let (kept, lacking) = instance_owned_existing(&root, &files, &owned, Some(&in_scope), &laid).map_err(dest_failure)?;
     refuse_kept_non_files(&root, &kept)?;
     let options =
-        PlanOptions { backup_root_rel: Some(&backup_rel), git_safe: &git_safe, skip_existing: &kept, include: Some(&in_scope), overrides: &no_overrides };
+        PlanOptions { backup_root_rel: Some(&backup_rel), git_safe: &git_safe, skip_existing: &kept, include: Some(&in_scope) };
     let actions = plan_copy(&root, &files, &options, out).map_err(dest_failure)?;
     let planned: BTreeSet<&str> = actions.iter().map(|action| action.rel.as_str()).collect();
     rerender.retain(|rel| !planned.contains(rel.as_str()));
@@ -244,7 +247,7 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
         return stop(stage);
     }
     let copied_actions: Vec<CopyAction> = actions.clone();
-    if record_install(&ctx.home, &root, receipt.as_ref(), &selected, &copied_actions)? {
+    if record_install(&ctx.home, &root, Some(&receipt), &selected, &copied_actions)? {
         out.line(&format!("  ✓ 설치 기록 갱신 ({INSTALL_RECEIPT_RELPATH}): {}", selected.join(", ")));
     }
     stage.set(STAGE_RECEIPT);
@@ -263,12 +266,7 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
         "✓ add-harness 완료: {harness} 어댑터 {} 파일 복사 · {substituted} 파일 토큰 치환 (스코프: {adapter_scope} + {root_doc})",
         copied.len()
     ));
-    if harness == "claude" {
-        claude_trust_lines().iter().for_each(|line| out.line(line));
-    }
-    if harness == "codex" {
-        codex_trust_lines().iter().for_each(|line| out.line(line));
-    }
+    first_use_lines(harness).iter().for_each(|line| out.line(line));
     let written: Vec<&String> = copied.iter().chain(&drawn).collect();
     if let Some(notice) = session_reopen_notice(&written) {
         out.line(notice);

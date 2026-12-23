@@ -2,7 +2,7 @@
 //! 맞춘다(R6-07 의 완료 단계). 받기·교체·판 고정·`--from` 은 R6-07 `engine_update` 다(K1). `upstream.rev`·`upstream.seen_rev` 를 쓰지
 //! 않는다(K3).
 //!
-//! 차례: git 최상위 확인 → (쓰는 실행이면) 갱신 잠금 → 읽기(설치 기록, 홈 manifest, local.conf) → 추론 값 정리 판정 → 계획 → 어댑터 설정
+//! 차례: git 최상위 확인 → (쓰는 실행이면) 갱신 잠금 → 읽기(설치 기록(없거나 등록되지 않은 하네스 이름이 있으면 거절), 홈 manifest, local.conf) → 추론 값 정리 판정 → 계획 → 어댑터 설정
 //! 판정 → 막는 조건(자리 거절, 그리기 실패) → 출력 → (`--changes`·`--dry-run` 은 여기서 끝, 아무것도 쓰지 않는다) → Ctrl+C 깃발 → 백업 →
 //! 추론 값 정리 쓰기 → 파일 쓰기·지우기 → 어댑터 채널 → 훅 세트 검사(R7-09) → 출하 파일 기록 한 번 → 하네스 설정 반영(R7-05) → 훅 세트
 //! 정방향 소견이면 `[중단]` → managed 미수렴이면 `[중단]`. 막는 조건은 모두 첫 쓰기 전이다. 하네스 설정 반영의 계획(값 검사·조회)은 어댑터
@@ -20,7 +20,7 @@ use crate::hook_sets::{check_hook_sets, print_update_report, update_gate_after_a
 use crate::harness::contract::{ListingCtx, ModelListings};
 use crate::harness_ctx::{failure_text, plan_in_process, print_preview, write_and_print, CtxFailure, HarnessCtxPlan};
 use crate::install_files::{create_new_nofollow, dest_leaf_kind, ensure_dest_dir, DestError, DestRoot, LeafKind};
-use crate::install_receipt::{installed_harnesses, load_install_receipt, write_install_receipt};
+use crate::install_receipt::{installed_harnesses, load_install_receipt_document, parse_install_receipt, unregistered_harness_refusal, write_install_receipt};
 use crate::paths::display;
 use crate::stores::local_config_file;
 use crate::process::{child_env_of, InterruptGuard, SystemClock};
@@ -187,9 +187,13 @@ fn run_steps(
     done: &mut Written,
 ) -> Result<Exit, PmError> {
     let home_root = root.path();
-    let Some(receipt) = load_install_receipt(home_root, ctx.out).map_err(engine)? else {
+    let Some(document) = load_install_receipt_document(home_root).map_err(engine)? else {
         return Ok(refuse(ctx, &[receipt_missing_line(&display(home_root))]));
     };
+    if let Some(line) = unregistered_harness_refusal(&document, home_root) {
+        return Ok(refuse(ctx, &[line]));
+    }
+    let receipt = parse_install_receipt(document, home_root, ctx.out).map_err(engine)?;
     let harnesses = installed_harnesses(home_root, &receipt, ctx.out).map_err(engine)?;
     let conf = load(&ctx.home.local_conf).map_err(engine)?.values;
     // 하네스 설정 반영의 검사·조회 — 첫 파일 변경(백업) 앞이다. 쓰는 실행이면 갱신 잠금 안이다.

@@ -1,6 +1,6 @@
 //! 출하 파일 모으기·확인·표 만들기 — 빌드 스크립트(`build.rs`, `#[path]` 로 넣음)와 이 crate 의 시험이 같은 파일을 쓴다.
 //!
-//! git 추적 목록(`git ls-files -s -z`, 한 번)으로 판 폴더 셋의 템플릿 파일과 판 manifest 가 뿌리에서 읽는 원본을 모으고
+//! git 추적 목록(`git ls-files -s -z`, 한 번)으로 판 폴더 넷의 템플릿 파일과 판 manifest 가 뿌리에서 읽는 원본을 모으고
 //! (`pm_core::shipped_rules`), 작업 트리 바이트를 읽어 sha256 을 단다. 뿌리 원본은 하나이고 판 폴더에 사본을 두지 않는다: 판마다의
 //! 그 자리(`templates/<판>/<경로>`)는 뿌리 원본을 판 그리기(`pm_core::render_rules::template_copy_bytes`)로 만들어 표에 넣는다.
 //! 표 3.1(설계)의 조건 하나라도 맞으면 첫 실패의 글로 끝난다.
@@ -327,12 +327,12 @@ mod tests {
     use super::*;
     use crate::tempdir::TempDir;
 
-    /// 작은 출하 저장소 — 판 셋(manifest, 뿌리 문서)과 뿌리 원본 `.gitattributes`, claude_code 의 `@source` 카드 폴더.
+    /// 작은 출하 저장소 — 판 넷(manifest, 뿌리 문서)과 뿌리 원본 `.gitattributes`, claude_code 의 `@source` 카드 폴더.
     struct Fixture {
         dir: TempDir,
     }
 
-    const BASE_FILES: [(&str, &str); 9] = [
+    const BASE_FILES: [(&str, &str); 11] = [
         (".gitattributes", "* text=auto\n"),
         ("templates/claude_code/.project_manager/engine.manifest", "# 판\n.gitattributes\n.claude/agents @render @source=templates/claude_code/.claude/agents\n.claude/run.sh @source=templates/claude_code/.claude/run.sh\n"),
         ("templates/claude_code/.claude/agents/a.md", "name: {{PROJECT_NAME}}\n"),
@@ -342,6 +342,8 @@ mod tests {
         ("templates/codex/AGENTS.md", "codex {{PROTECTED_PATHS}}\n"),
         ("templates/opencode/.project_manager/engine.manifest", ".gitattributes\n"),
         ("templates/opencode/AGENTS.md", "opencode\n"),
+        ("templates/agy/.project_manager/engine.manifest", ".gitattributes\n"),
+        ("templates/agy/AGENTS.md", "agy\n"),
     ];
 
     const EXECUTABLE_FIXTURE: &str = "templates/claude_code/.claude/run.sh";
@@ -411,7 +413,7 @@ mod tests {
 
     /// `BASE_FILES` 의 뿌리 `.gitattributes` 로 만든 판 키 셋을 더한 표의 키(바이트 차례).
     fn base_keys() -> Vec<String> {
-        let derived = ["claude_code", "codex", "opencode"].map(|dir| format!("templates/{dir}/.gitattributes"));
+        let derived = ["claude_code", "codex", "opencode", "agy"].map(|dir| format!("templates/{dir}/.gitattributes"));
         BASE_FILES.iter().map(|(rel, _)| rel.to_string()).chain(derived).collect::<BTreeSet<_>>().into_iter().collect()
     }
 

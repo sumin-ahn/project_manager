@@ -14,18 +14,18 @@ use crate::install_receipt::InstallReceipt;
 use crate::manifest_store::is_board_separated;
 use crate::process::{ChildEnv, SystemClock};
 use crate::render::RenderCtx;
-use crate::shipped::{entry_shipping, render_shipped, EntryShipping, ShippedError, ShippedFile};
+use crate::shipped::{entry_shipping, notation_templates, render_shipped, template_dirs, EntryShipping, ShippedError, ShippedFile};
 use crate::skill_inventory::installed_skill_entry_names;
 use crate::ticket_store::dominant_newline;
-use crate::update_manifest::{load_plan_manifest, notation_map, notation_template_dirs, PlanManifestError};
+use crate::update_manifest::{load_plan_manifest, PlanManifestError};
 use pm_core::adapter_judgment::content_sha256;
 use pm_core::exit::{EngineError, PmError};
-use pm_core::manifest_rules::{manifest_owner_index, source_root_rel, ManifestEntry, MANIFEST_SELF_REL};
+use pm_core::manifest_rules::{manifest_owner_index, source_root_rel, ManifestEntry, MergedManifest, MANIFEST_SELF_REL};
 use pm_core::render_rules::{draw_for, render_minimal, Draw, DrawKind, RenderError};
 use pm_core::shipped_record::{entry_kind, EntryKind, ShippedEntry};
 use pm_core::shipped_rules::is_engine_copy;
 use pm_core::update_rules::{
-    is_agent_card, judge_dropped, judge_shipped, plan_line, BackupReason, FileAction, PlanManifest, KIND_DELETE, KIND_NEW, KIND_RENDER, KIND_UPDATE,
+    is_agent_card, judge_dropped, judge_shipped, plan_line, BackupReason, FileAction, KIND_DELETE, KIND_NEW, KIND_RENDER, KIND_UPDATE,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,7 +81,7 @@ pub struct DroppedFile {
 /// 계획 — 계획 manifest, 출하 파일(계획 차례), 빠진 경로(경로 차례), 기록에서만 지울 경로(기록에 든 카드), 자리 거절 글, 그리기 실패 글.
 #[derive(Clone, Debug)]
 pub struct UpdatePlan {
-    pub manifest: PlanManifest,
+    pub manifest: MergedManifest,
     pub files: Vec<PlannedFile>,
     pub dropped: Vec<DroppedFile>,
     pub record_only: Vec<String>,
@@ -125,7 +125,7 @@ impl UpdatePlan {
 /// `plan_files` 의 입력 — 계획 manifest 와 항목별 출하(같은 차례), 항목 경로 → 표기 판, 출하 파일 기록, 홈 manifest 항목(지우기 범위),
 /// board 분리 여부, 그리기 conf.
 pub struct PlanInputs<'a> {
-    pub manifest: PlanManifest,
+    pub manifest: MergedManifest,
     pub shipping: Vec<EntryShipping>,
     pub notation: BTreeMap<String, Vec<String>>,
     pub records: &'a BTreeMap<String, ShippedEntry>,
@@ -215,7 +215,7 @@ pub fn skill_names_after(installed: Vec<String>, shipping: &[EntryShipping]) -> 
 }
 
 /// 출하 파일 하나의 new — 자기 행 manifest 는 계획 manifest 글, 그리지 않는 파일은 출하 바이트.
-fn new_content(manifest: &PlanManifest, entry: &ManifestEntry, dest: &str, file: &ShippedFile, inputs: &PlanInputs, render: &RenderCtx)
+fn new_content(manifest: &MergedManifest, entry: &ManifestEntry, dest: &str, file: &ShippedFile, inputs: &PlanInputs, render: &RenderCtx)
     -> Result<Result<(NewContent, Draw), String>, PmError> {
     if dest == MANIFEST_SELF_REL {
         let draw = Draw { kind: DrawKind::Copy, notation: None, flat_command: None, codex_detail: None };
@@ -408,7 +408,7 @@ pub fn plan_update(
     harnesses: &[&str],
     conf: &[(String, String)],
 ) -> Result<UpdatePlan, PlanStop> {
-    let (manifest, home_entries) = match load_plan_manifest(root.path()) {
+    let (manifest, home_entries) = match load_plan_manifest(root.path(), harnesses) {
         Ok(loaded) => loaded,
         Err(error) => {
             return Err(match error.refusal_line() {
@@ -421,7 +421,7 @@ pub fn plan_update(
         }
     };
     let board_separated = is_board_separated(root.path()).map_err(engine)?;
-    let notation = notation_map(&notation_template_dirs(&manifest, harnesses)).map_err(|error| engine(EngineError::new("실행 오류", error.to_string())))?;
+    let notation = template_dirs(harnesses).and_then(|dirs| notation_templates(&dirs)).map_err(|error| engine(EngineError::new("실행 오류", error.to_string())))?;
     let shipping = entry_shipping(&manifest.entries, board_separated);
     let skill_names = skill_names_after(installed_skill_entry_names(&ctx.home).map_err(engine)?, &shipping);
     let listing = ListingCtx { listings: RefCell::new(listings), env: ctx.env, base: &ctx.home.root, clock: Arc::new(SystemClock), interrupt: None };
@@ -456,7 +456,7 @@ mod tests {
         let child_env: ChildEnv = Vec::new();
         let names = vec!["pm-x".to_string()];
         let render = RenderCtx { home_root: root, child_env: &child_env, listing: &listing, skill_names: &names };
-        let manifest = PlanManifest { entries, text: "# m\n".into(), variants: vec!["claude_code".into()], added: Vec::new(), conflicts: Vec::new() };
+        let manifest = MergedManifest { entries, text: "# m\n".into(), conflicts: Vec::new() };
         let home_entries = manifest.entries.clone();
         plan_files(&pinned, &render, PlanInputs { manifest, shipping, notation: BTreeMap::new(), records, home_entries: &home_entries, board_separated: false, conf })
     }

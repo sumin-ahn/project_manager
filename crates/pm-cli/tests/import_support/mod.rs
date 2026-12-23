@@ -1,6 +1,6 @@
 //! `pm import`·`pm config add-harness`·`pm config apply` 프로세스 시험의 공통 틀(R6-05).
 //!
-//! - 임시 뿌리(`Tmp`) 안에 가짜 하네스 폴더(`fake-bin`: claude·codex·opencode 와 git 하나)와 git 만 든 폴더(`git-bin`)를 둔다. PATH 는
+//! - 임시 뿌리(`Tmp`) 안에 가짜 하네스 폴더(`fake-bin`: claude·codex·opencode·agy 와 git 하나)와 git 만 든 폴더(`git-bin`)를 둔다. PATH 는
 //!   언제나 이 둘 가운데 하나다(Windows 는 `git-bin` 대신 Git 설치 뿌리의 `cmd` 폴더를 git 폴더로 쓴다)(시스템 폴더와 실제 하네스 폴더를 넣지 않는다). 가짜 하네스는 부르면 `calls` 파일에 이름과 인자를 적는다.
 //!   하네스 설정 반영(R7-05)의 모델 한도 조회에는 프로토콜대로 답한다(claude `--autocompact` 조회, codex `app-server --stdio`, opencode
 //!   `OPENCODE_DISABLE_PROJECT_CONFIG=1` 의 모델 목록). 그 밖의 부름은 97 로 끝난다(Python 판 측정의 가짜 하네스와 같은 코드). 조회의
@@ -14,14 +14,14 @@ use std::path::{Path, PathBuf};
 
 /// 가짜 하네스가 끝나는 코드(Python 판 측정과 같다).
 pub const FAKE_HARNESS_CODE: i32 = 97;
-pub const HARNESSES: [&str; 3] = ["claude", "opencode", "codex"];
+pub const HARNESSES: [&str; 4] = ["claude", "opencode", "codex", "agy"];
 pub const RECEIPT: &str = ".project_manager/install.json";
 pub const MANIFEST: &str = ".project_manager/engine.manifest";
 pub const CONF: &str = ".project_manager/local.conf";
 
 pub struct Lab {
     pub tmp: Tmp,
-    /// 가짜 하네스 셋과 git.
+    /// 가짜 하네스 넷과 git.
     pub fake_bin: PathBuf,
     /// git 만(Windows 는 Git 설치 뿌리의 `cmd` 폴더).
     pub git_bin: PathBuf,
@@ -107,6 +107,7 @@ fn unix_fake(dir: &Path, name: &str, calls: &Path, code: i32) -> String {
             "[ \"$1 $2\" = \"app-server --stdio\" ] || exit {code}\n[ \"$mode\" = exit ] && exit 3\n{}\ncat > /dev/null\n",
             CODEX_LINES.iter().map(|line| format!("printf '%s\\n' '{line}'")).collect::<Vec<_>>().join("\n")
         ),
+        "agy" => format!("exit {code}\n"),
         _ => format!(
             "[ \"$OPENCODE_DISABLE_PROJECT_CONFIG\" = 1 ] && [ \"$*\" = \"api GET /api/model --standalone\" ] || exit {code}\n\
              [ -f '{dir}/opencode.listing' ] || {{ echo boom >&2; exit 1; }}\ncat '{dir}/opencode.listing'\n"
@@ -136,6 +137,7 @@ fn windows_fake(dir: &Path, name: &str, calls: &Path, code: i32) -> String {
             "if not \"%1 %2\"==\"app-server --stdio\" exit /b {code}\r\nif \"%mode%\"==\"exit\" exit /b 3\r\n{}\r\nfindstr \"^\" > nul\r\n",
             CODEX_LINES.iter().map(|line| format!("echo {line}")).collect::<Vec<_>>().join("\r\n")
         ),
+        "agy" => format!("exit /b {code}\r\n"),
         _ => format!(
             "if not \"%OPENCODE_DISABLE_PROJECT_CONFIG%\"==\"1\" exit /b {code}\r\nif not \"%*\"==\"api GET /api/model --standalone\" exit /b {code}\r\n\
              if not exist \"{dir}\\opencode.listing\" (echo boom 1>&2 & exit /b 1)\r\ntype \"{dir}\\opencode.listing\"\r\n"
@@ -372,6 +374,15 @@ pub fn receipt_harnesses(home: &Path) -> Vec<String> {
         pm_pycompat::pyjson::JValue::Str(name) => name,
         other => panic!("{other:?}"),
     }).collect()
+}
+
+/// 설치 기록의 하네스 목록에서 하나를 뺀다(사용자가 파일을 손으로 고치는 꼴).
+pub fn drop_harness(home: &Path, name: &str) {
+    let text = read(home, RECEIPT);
+    let line = format!("    \"{name}\"");
+    let kept: Vec<&str> = text.lines().filter(|found| found.trim_end_matches(',') != line).collect();
+    let joined = kept.join("\n") + "\n";
+    write(home, RECEIPT, &joined.replace("\",\n  ]", "\"\n  ]"));
 }
 
 /// local.conf 의 키 값(마지막 줄).

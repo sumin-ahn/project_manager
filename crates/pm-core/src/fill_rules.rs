@@ -345,6 +345,26 @@ pub fn fill_report_lines(report: &FillReport) -> Vec<String> {
     }
 }
 
+/// 설치와 하네스 추가의 출력 끝에 내는, 사용자가 처음 한 번 직접 할 일. 없는 하네스는 빈 목록이다.
+pub fn first_use_lines(harness: &str) -> &'static [&'static str] {
+    match harness {
+        "claude" => claude_trust_lines(),
+        "codex" => codex_trust_lines(),
+        "agy" => agy_first_use_lines(),
+        _ => &[],
+    }
+}
+
+/// agy 안내(첫 줄은 빈 줄).
+fn agy_first_use_lines() -> &'static [&'static str] {
+    &[
+        "",
+        "⚠️  agy 를 처음 쓰기 전에 직접 할 일:",
+        "  1) 이 PC 에서 agy 를 처음 쓰면, 먼저 `agy` 를 한 번 열어 약관과 자료 사용을 직접 정한다. 세션이 대신 고르지 않는다.",
+        "  2) 이 폴더에서 agy 를 처음 열면 폴더를 신뢰하는지 묻는다. 신뢰를 고른다.",
+    ]
+}
+
 /// `_print_codex_trust_guidance` 의 줄(첫 줄은 빈 줄).
 pub fn codex_trust_lines() -> &'static [&'static str] {
     &[

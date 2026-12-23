@@ -6,10 +6,11 @@
 //! conf 값이고 허용집합 밖 값은 쓰기 전에 멈추며(`test_apply_writes_claude_card_effort_and_stops_outside_ladder`), 추가 하네스 구획의
 //! 렌더물·엔진 행이 같은 갱신으로 오고 구획은 한 번 다시 써진 뒤 조용하다(`test_added_harness_*` 셋).
 
-use crate::common;
+use crate::{common, import_support};
 
 use common::git;
 use common::update_home::{write, UpdateHome, CONF, MANIFEST};
+use import_support::{drop_harness, matching_newlines, read, receipt_harnesses, rel, snapshot, Lab, RECEIPT};
 use pm_core::install_rules::Weight;
 use pm_core::manifest_rules::{ADDED_HARNESS_MANIFEST_BEGIN, ADDED_HARNESS_MANIFEST_END};
 use pm_infra::shipped::template_files;
@@ -135,4 +136,54 @@ fn update_renders_every_card_before_writing_any() {
     write(&home.path(".project_manager/local.conf"), conf("sonnet", "high").as_bytes());
     assert_eq!(home.pm(&["update", "--finish"]).code, 0);
     assert!(cards.iter().all(|card| line_of(&home.read(card), "model:") == "model: \"sonnet\""));
+}
+
+/// 갱신은 설치 기록의 하네스만 맞춘다. 기록에서 하나를 빼고 갱신한 홈의 엔진 파일과 manifest 는 남은 하네스만 새로 깐 홈과 같고(낡은 글도
+/// 되돌린다), 뺀 하네스의 설정은 남으며 엔진 전용 파일은 지워진다. 두 번째 갱신은 조용하다.
+#[test]
+fn removing_a_harness_leaves_engine_files_like_a_new_home() {
+    let lab = Lab::new("update-remove");
+    // (하네스, 그 하네스만 쓰는 엔진 파일, 남는 설정)
+    let owned = [
+        ("claude", ".claude/.gitignore", ".claude/settings.json"),
+        ("opencode", ".opencode/plugins/git-check.js", ".opencode/opencode.jsonc"),
+        ("codex", ".codex/rules/default.rules", ".codex/config.toml"),
+    ];
+    let stale = ".project_manager/wiki/pm_role.md";
+    for installed in ["claude,codex", "claude,opencode,codex"] {
+        for (removed, engine, config) in owned.iter().filter(|(name, _, _)| installed.split(',').any(|found| found == *name)) {
+            let left: Vec<&str> = installed.split(',').filter(|name| name != removed).collect();
+            let case = format!("{installed} - {removed}");
+            let tag = format!("{}-{removed}", installed.replace(',', "-"));
+            let home = lab.installed(&format!("{tag}-home"), installed, &["--name", "Same"]);
+            let fresh = lab.installed(&format!("{tag}-fresh"), &left.join(","), &["--name", "Same"]);
+            let original = read(&home, stale);
+            import_support::write(&home, stale, &matching_newlines("stale\n", original.as_bytes()));
+            drop_harness(&home, removed);
+            assert_eq!(receipt_harnesses(&home), left, "{case}");
+            lab.commit(&home);
+            let run = lab.pm(&home, &["update", "--finish"]);
+            assert_eq!(run.code, 0, "{case}: {}", run.err);
+            assert!(!rel(&home, engine).exists() && rel(&home, config).is_file(), "{case}: {}", run.out);
+            let manifest = read(&fresh, MANIFEST);
+            assert_eq!(read(&home, MANIFEST), manifest, "{case}");
+            let rows = pm_core::manifest_rules::parse_manifest_text(&manifest);
+            let paths: Vec<&str> = rows.iter().map(|row| row.path.as_str()).collect();
+            let engine_files = |home: &std::path::Path| -> Vec<(String, Vec<u8>)> {
+                snapshot(home).into_iter().filter(|(path, bytes)| bytes != b"<dir>" && pm_core::manifest_rules::path_owned_by(path, &paths)).collect()
+            };
+            let expected = engine_files(&fresh);
+            assert!(expected.iter().any(|(path, _)| path == stale));
+            let found = engine_files(&home);
+            let names = |files: &[(String, Vec<u8>)]| files.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>();
+            assert_eq!(names(&found), names(&expected), "{case}");
+            for ((path, bytes), (_, wanted)) in found.iter().zip(&expected) {
+                assert!(bytes == wanted, "{case}: {path} 가 새로 깐 홈과 다르다");
+            }
+            assert!(!read(&home, RECEIPT).contains(&format!("\"{engine}\"")), "{case}: 지운 파일이 기록에 남았다");
+            lab.commit(&home);
+            let again = lab.pm(&home, &["update", "--finish"]);
+            assert!(again.out.ends_with(UNCHANGED), "{case}: {}", again.out);
+        }
+    }
 }

@@ -37,7 +37,7 @@ impl AdapterHome {
                 }
             }
         }
-        std::fs::create_dir_all(home.join(".agents")).unwrap();
+        std::fs::create_dir_all(home.join(".agents/skills")).unwrap();
         let names: Vec<String> = harnesses.iter().map(|(name, _)| format!("\"{name}\"")).collect();
         write(&home.join(".project_manager/install.json"), format!("{{\"harnesses\": [{}], \"shipped\": {shipped}}}\n", names.join(", ")).as_bytes());
         write(&home.join(".gitignore"), HOME_GITIGNORE.as_bytes());

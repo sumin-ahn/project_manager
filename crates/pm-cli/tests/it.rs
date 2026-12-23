@@ -15,6 +15,7 @@ mod slot_home;
 
 // 시험 파일.
 mod add_harness_process;
+mod agy_home;
 mod additional_reviewer;
 mod adr_cli;
 mod apply_process;

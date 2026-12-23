@@ -117,7 +117,7 @@ static COUNTER: AtomicUsize = AtomicUsize::new(0);
 /// 고정 시각(2026-12-10T00:00:00Z) — 출력과 기록에 시각이 들어가도 시험마다 같다.
 const FIXED_SECS: i64 = 1_796_860_800;
 /// 시험이 지우는 물려받은 환경 변수의 접두(하네스 세션 값과 git 설정 탐색 값).
-const CLEARED_PREFIXES: [&str; 6] = ["GIT_", "PM_", "CLAUDE", "CODEX_", "OPENCODE", "LC_"];
+const CLEARED_PREFIXES: [&str; 7] = ["GIT_", "PM_", "CLAUDE", "CODEX_", "OPENCODE", "ANTIGRAVITY", "LC_"];
 const GITCONFIG_TEXT: &str = "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n";
 
 pub(crate) struct FixedClock;
@@ -365,7 +365,7 @@ pub(crate) fn calls_in(git: &RecordingGit, slot_dir: &Path) -> Vec<Vec<String>> 
 /// 시험 홈 사용자 폴더 — 임시 뿌리 아래 이 이름(없어도 된다).
 const ISOLATED_USER_HOME: &str = "user-home";
 /// 실제 하네스 실행 파일 이름과 찾는 확장자.
-const REAL_HARNESSES: [&str; 3] = ["claude", "codex", "opencode"];
+const REAL_HARNESSES: [&str; 4] = ["claude", "codex", "opencode", "agy"];
 const HARNESS_EXTENSIONS: [&str; 5] = ["", ".exe", ".cmd", ".bat", ".ps1"];
 
 /// 폴더에 실제 하네스 실행 파일이 있는가.

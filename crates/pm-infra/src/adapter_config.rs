@@ -20,7 +20,7 @@ use pm_core::adapter_judgment::{
 };
 use pm_core::adapter_specs::{harness_channel, ADAPTER_CONFIG_MANAGED, ADAPTER_CONFIG_NO_CHANNEL};
 use pm_core::exit::EngineError;
-use pm_core::install_rules::{neutral_shared_entry_docs, Weight, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS, INSTANCE_OWNED_ADAPTER_FILES, LITE_SUFFIX};
+use pm_core::install_rules::{shared_path_source, Weight, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS, INSTANCE_OWNED_ADAPTER_FILES, LITE_SUFFIX};
 use pm_core::shipped_record::ShippedEntry;
 use pm_core::ENGINE_REV;
 use pm_pycompat::pydifflib::unified_diff;
@@ -146,26 +146,16 @@ pub struct InstanceTarget {
     pub mode: &'static str,
 }
 
-/// `instance_owned_template_targets` — 하네스 차례로 소유 파일을 이름 차례로. 함께 읽는 진입 문서는 중립 소유 하네스 한 줄이다.
+/// `instance_owned_template_targets` — 하네스 차례로 소유 파일을 이름 차례로. 함께 읽는 자리는 원본 하네스 한 줄이다.
 pub fn instance_owned_targets(harnesses: &[&str]) -> Vec<InstanceTarget> {
-    let neutral: Vec<(&'static str, &'static str)> = neutral_shared_entry_docs()
-        .into_iter()
-        .filter(|(_, members, _)| members.iter().all(|member| harnesses.contains(member)))
-        .map(|(doc, _, owner)| (doc, owner))
-        .collect();
-    let mut seen = BTreeSet::new();
     let mut targets = Vec::new();
-    for harness in harnesses {
-        let Some((registered, files)) = INSTANCE_OWNED_ADAPTER_FILES.iter().find(|(name, _)| name == harness) else { continue };
-        let mut files: Vec<&'static str> = files.to_vec();
-        files.sort_unstable();
-        for relpath in files {
-            let owner = neutral.iter().find(|(doc, _)| *doc == relpath).map_or(*registered, |(_, owner)| *owner);
-            if owner != *registered || !seen.insert(relpath) {
+    for (harness, files) in harnesses.iter().filter_map(|harness| INSTANCE_OWNED_ADAPTER_FILES.iter().find(|(name, _)| name == harness)) {
+        for relpath in *files {
+            if shared_path_source(relpath, harnesses).is_some_and(|source| source != *harness) {
                 continue;
             }
-            let mode = harness_channel(owner).iter().find(|(path, _)| *path == relpath).map(|(_, mode)| *mode).expect("소유 선언 경로는 채널 표에 있다");
-            targets.push(InstanceTarget { relpath, harness: owner, mode });
+            let mode = harness_channel(harness).iter().find(|(path, _)| path == relpath).map(|(_, mode)| *mode).expect("소유 선언 경로는 채널 표에 있다");
+            targets.push(InstanceTarget { relpath, harness, mode });
         }
     }
     targets

@@ -39,7 +39,7 @@ fn docs() -> &'static [Doc] {
             .collect();
         doc_files.sort();
         names.extend(doc_files);
-        names.extend(["claude_code", "codex", "opencode"].map(|name| format!("templates/{name}/README.md")));
+        names.extend(["claude_code", "codex", "opencode", "agy"].map(|name| format!("templates/{name}/README.md")));
         for name in names {
             let text = std::fs::read_to_string(root.join(&name)).unwrap_or_else(|error| panic!("{name}: {error}"));
             docs.push(Doc { key: name, text: text.replace("\r\n", "\n") });
@@ -894,7 +894,7 @@ fn adopt_and_entry_docs_enumerate_every_template_target() {
         .iter()
         .filter_map(|doc| doc.key.strip_prefix("templates/").and_then(|rest| rest.split('/').next()).map(str::to_string))
         .collect();
-    assert_eq!(targets, ["claude_code", "codex", "opencode"].map(str::to_string).into_iter().collect::<BTreeSet<_>>());
+    assert_eq!(targets, ["claude_code", "codex", "opencode", "agy"].map(str::to_string).into_iter().collect::<BTreeSet<_>>());
     // 루트 README 의 `templates/<이름>/` 열거는 존재하는 타깃과 같다.
     let readme = doc("README.md");
     let mut listed = BTreeSet::new();
@@ -906,8 +906,18 @@ fn adopt_and_entry_docs_enumerate_every_template_target() {
     }
     assert_eq!(listed, targets, "README.md 의 출하 타깃 열거");
     let adopt = doc("ADOPT.md");
-    for (target, harness) in [("claude_code", "claude"), ("codex", "codex"), ("opencode", "opencode")] {
+    for (target, harness) in [("claude_code", "claude"), ("codex", "codex"), ("opencode", "opencode"), ("agy", "agy")] {
         assert!(adopt.contains(harness), "ADOPT.md 에 하네스 '{harness}'({target}) 언급이 없다");
+    }
+}
+
+/// agy 는 규칙 파일 하나를 24,000바이트에서 자른다. agy 가 함께 읽는 자리의 `AGENTS.md` 판은 모두 그보다 작다.
+#[test]
+fn agents_md_fits_the_agy_rule_file_limit() {
+    const RULE_FILE_LIMIT: usize = 24_000;
+    for harness in pm_core::install_rules::shared_path_readers("AGENTS.md") {
+        let text = doc(&format!("templates/{harness}/AGENTS.md"));
+        assert!(text.len() < RULE_FILE_LIMIT, "{harness}: {}바이트", text.len());
     }
 }
 
@@ -916,7 +926,7 @@ fn adopt_and_entry_docs_enumerate_every_template_target() {
 fn shipped_wiki_has_domain_skeleton_and_resolvable_links() {
     // 홈을 만든 뒤에 생기는 파일(출하하지 않는다).
     const RUNTIME_TARGETS: [&str; 1] = ["pm_state.md"];
-    for name in ["claude_code", "codex", "opencode"] {
+    for name in ["claude_code", "codex", "opencode", "agy"] {
         let wiki = format!("templates/{name}/.project_manager/wiki/");
         for file in ["README.md", "_template.md"] {
             let key = format!("{wiki}domain/{file}");
@@ -1003,7 +1013,7 @@ fn cluster_finish_cards_state_the_engine_close_steps() {
 /// 진입 문서와 방법론 문서는 직접 `pm board complete` 를 해결 방법으로 내지 않고 묶음 종결 진입을 말한다. Claude 진입 문서는 틀 기록(`[[ADR-<숫자>]]` 등)을 링크하지 않는다.
 #[test]
 fn guidance_uses_cluster_finish_and_does_not_wikilink_framework_records() {
-    let guides = ["templates/claude_code/CLAUDE.md", "templates/claude_code/CLAUDE.lite.md", "templates/codex/AGENTS.md", "templates/opencode/AGENTS.md", "templates/opencode/AGENTS.lite.md"];
+    let guides = ["templates/claude_code/CLAUDE.md", "templates/claude_code/CLAUDE.lite.md", "templates/codex/AGENTS.md", "templates/opencode/AGENTS.md", "templates/opencode/AGENTS.lite.md", "templates/agy/AGENTS.md"];
     let methodology = [".project_manager/wiki/pm_role.md", ".project_manager/wiki/pm_playbook.md", ".project_manager/wiki/tickets/README.md"];
     for key in guides.iter().chain(methodology.iter()) {
         let text = doc(key);
@@ -1693,7 +1703,7 @@ const WORDING: &[Row] = &[
     },
     // 1.x 진입 스크립트는 없다. 채택과 갱신은 PC 에 설치한 `pm` 으로 한다.
     Row {
-        files: &["README.md", "ADOPT.md", "CLAUDE.md", "templates/claude_code/README.md", "templates/codex/README.md", "templates/opencode/README.md"],
+        files: &["README.md", "ADOPT.md", "CLAUDE.md", "templates/claude_code/README.md", "templates/codex/README.md", "templates/opencode/README.md", "templates/agy/README.md"],
         has: &[],
         lacks: &["pm-import.sh", "pm-import.cmd", "pm-config.sh", "pm-config.cmd", "pm-update.sh", "pm-update.cmd", "<manager>", "--all-targets"],
         from: &[],
@@ -1712,6 +1722,13 @@ const WORDING: &[Row] = &[
         files: &["README.md"],
         has: &["`pm board lint` 가 모르는 키 (`local-conf-unknown-key`)로 알린다", "`pm update` 가 새 키로 옮기거나"],
         lacks: &["실행 시점에 멈추고", "대신 고쳐 쓰지 않으므로"],
+        from: &[],
+    },
+    // 기록에서 뺀 하네스의 엔진 파일은 갱신이 지우고, 기록에 모르는 이름이 있으면 갱신이 멈춘다.
+    Row {
+        files: &["README.md"],
+        has: &["엔진이 깔았고 고치지 않은 파일만 지우고", "등록되지 않은 이름이 있으면"],
+        lacks: &["하네스의 파일이 홈에 있어도 건드리지 않고"],
         from: &[],
     },
     Row {
@@ -1813,6 +1830,7 @@ const WORDING: &[Row] = &[
             "templates/codex/AGENTS.md",
             "templates/opencode/AGENTS.md",
             "templates/opencode/AGENTS.lite.md",
+            "templates/agy/AGENTS.md",
         ],
         has: &["pm finish"],
         lacks: &[],

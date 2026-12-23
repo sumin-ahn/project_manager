@@ -224,7 +224,7 @@ fn engine_and_render_files_sync_on_update(lab: &Lab, home: &Path, engine_rows: &
             engine.push((file, original));
         }
     }
-    assert!(!engine.is_empty(), "{base}->{added}: 대조할 엔진 파일 없음");
+    assert_eq!(engine.is_empty(), engine_rows.is_empty(), "{base}->{added}: 대조할 엔진 파일 없음");
     let engine_paths: Vec<&str> = engine.iter().map(|(path, _)| path.as_str()).collect();
     let render: Vec<String> = snapshot(home)
         .into_iter()
@@ -238,13 +238,14 @@ fn engine_and_render_files_sync_on_update(lab: &Lab, home: &Path, engine_rows: &
         write(home, path, &matching_newlines(STALE, &original));
     }
     let mut planted = Vec::new();
-    for path in [".claude/settings.json", ".opencode/opencode.jsonc"] {
+    for path in [".claude/settings.json", ".opencode/opencode.jsonc", ".codex/config.toml"] {
         if rel(home, path).is_file() {
             // `settings.json` 은 JSON 이라 주석을 심으면 깨진 설정이 되고 갱신이 엔진 오류로 끝난다(R7-09 D6). 값 하나를 심는다.
             let text = if path.ends_with(".json") {
                 read(home, path).replacen('{', "{\n  \"localAdopterConfig\": \"must not be touched by update\",", 1)
             } else {
-                format!("// LOCAL ADOPTER CONFIG (must not be touched by update)\n{}", read(home, path))
+                let comment = if path.ends_with(".toml") { "#" } else { "//" };
+                format!("{comment} LOCAL ADOPTER CONFIG (must not be touched by update)\n{}", read(home, path))
             };
             write(home, path, &text);
             planted.push((path, text));
@@ -306,11 +307,12 @@ fn every_host_and_added_pair() {
                 }
             }
             assert!(home.join(doc).is_file());
-            // 공유 진입 문서는 codex·opencode 쌍에서만 두 표기를 병기하고, 그 밖에서 미리 있던 것은 그대로다.
+            // 공유 진입 문서는 codex 와 `/` 표기 독자(opencode·agy)의 쌍에서만 두 표기를 병기하고, 그 밖에서 미리 있던 것은 그대로다.
             if let Some(doc_before) = before.get(doc) {
                 let doc_after = std::str::from_utf8(&after[doc]).unwrap();
-                if [base, added].contains(&"codex") && [base, added].contains(&"opencode") {
-                    assert!(doc_after.contains("`$pm-bootstrap`(codex)") && doc_after.contains("`/pm-bootstrap`(opencode)"), "{base}->{added}");
+                let other = if base == "codex" { added } else { base };
+                if [base, added].contains(&"codex") && ["opencode", "agy"].contains(&other) {
+                    assert!(doc_after.contains("`$pm-bootstrap`(codex)") && doc_after.contains(&format!("`/pm-bootstrap`({other})")), "{base}->{added}");
                 } else {
                     assert_eq!(doc_before, &after[doc], "{base}->{added}: {doc} 를 바꿨다");
                 }
@@ -344,16 +346,17 @@ fn every_host_and_added_pair() {
             let manifest_before = std::str::from_utf8(&before[MANIFEST]).unwrap();
             assert!(read(&home, MANIFEST).starts_with(manifest_before), "{base}->{added}: manifest 앞부분을 바꿨다");
             let block = added_block_paths(&home);
-            assert!(!block.is_empty() || base == added, "{base}->{added}: 구획 없음");
+            // agy 가 더하는 행은 `.agents/skills` 하나이고 codex 홈은 이미 가진다.
+            assert_eq!(block.is_empty(), (base, added) == ("codex", "agy"), "{base}->{added}: {block:?}");
             for path in &block {
                 assert!(in_namespace(path, added) || owned_by_variant(path), "{base}->{added}: 구획 밖 행 {path}");
                 assert!(rel(&home, path).exists(), "{base}->{added}: 구획 행이 디스크에 없다 {path}");
             }
             assert!(manifest_rows.iter().filter(|entry| block.contains(&entry.path)).all(|entry| entry.target_owned));
-            // 엔진 행(비 `@render`) 수는 더한 하네스별로 정해져 있다(codex 1·opencode 3·claude 1).
+            // 엔진 행(비 `@render`) 수는 더한 하네스별로 정해져 있다(codex 1·opencode 3·claude 1·agy 0).
             let engine_rows: Vec<String> =
                 manifest_rows.iter().filter(|entry| block.contains(&entry.path) && !entry.render).map(|entry| entry.path.clone()).collect();
-            let expected_rows = match added { "codex" => 1, "opencode" => 3, _ => 1 };
+            let expected_rows = match added { "agy" => 0, "opencode" => 3, _ => 1 };
             assert_eq!(engine_rows.len(), expected_rows, "{base}->{added}: {engine_rows:?}");
             if added == "codex" {
                 assert!(engine_rows.iter().any(|row| CODEX_RULES == row || CODEX_RULES.starts_with(&format!("{row}/"))), "{engine_rows:?}");
@@ -378,7 +381,9 @@ fn every_host_and_added_pair() {
                 assert_eq!(lab.pm(&home, &["config", "add-harness", added]).code, 0);
                 assert!(!added_block_paths(&home).contains(&format!("{}/obsolete_engine.py", dirs[0])), "{base}->{added}: 폐기 행이 남았다");
             }
-            engine_and_render_files_sync_on_update(&lab, &home, &engine_rows, &block, base, added);
+            // 구획이 빈 쌍(codex 홈의 agy)은 그 판의 `@render` 행으로 본다.
+            let managed = if block.is_empty() { &variant_render } else { &block };
+            engine_and_render_files_sync_on_update(&lab, &home, &engine_rows, managed, base, added);
         }
     }
 }
@@ -578,7 +583,7 @@ fn refusals_leave_the_home_unchanged() {
     let lab = Lab::new("ah-refuse");
     let home = lab.installed("home", "claude", &[]);
     for name in ["bogus", "all", "both"] {
-        let err = refused(&lab, &home, &["config", "add-harness", name], "오류: add_harness: harness 는 ('claude', 'opencode', 'codex') 중 하나여야 한다");
+        let err = refused(&lab, &home, &["config", "add-harness", name], "오류: add_harness: harness 는 ('claude', 'opencode', 'codex', 'agy') 중 하나여야 한다");
         assert!(err.trim_end().ends_with(&format!("(단일 harness 추가·집합 선택은 최초 import 소관): '{name}'")), "{err}");
     }
     let empty = lab.at("empty");
@@ -599,8 +604,24 @@ fn refusals_leave_the_home_unchanged() {
     }
     refused(&lab, &plain, &["config", "add-harness", "codex"], "PM 홈은 자기 git 저장소의 최상위여야 합니다");
 
-    write(&home, RECEIPT, "{broken");
-    refused(&lab, &home, &["config", "add-harness", "codex"], "InstallReceiptError");
+    let recorded = read(&home, RECEIPT);
+    let misspelled = recorded.replace("\"claude\"", "\"claude\", \"codx\"");
+    assert_ne!(misspelled, recorded);
+    // 설치 기록이 없거나 깨졌으면 깔린 하네스를 알 수 없다. 더하는 하네스만 적은 기록을 만들지 않는다. 등록되지 않은 이름을
+    // 뺀 기록도 만들지 않는다.
+    for added in ["codex", "agy"] {
+        for args in [&["config", "add-harness", added][..], &["config", "add-harness", added, "--dry-run"]] {
+            std::fs::remove_file(rel(&home, RECEIPT)).unwrap();
+            refused(&lab, &home, args, "[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: ");
+            for broken in ["{broken", "{\"harnesses\": []}"] {
+                write(&home, RECEIPT, broken);
+                refused(&lab, &home, args, "InstallReceiptError");
+            }
+            write(&home, RECEIPT, &misspelled);
+            let err = refused(&lab, &home, args, "[중단] 설치 기록에 등록되지 않은 하네스 이름이 있어 프로젝트 파일을 바꾸지 않았다: codx. ");
+            assert!(err.contains(" 를 고친 뒤 같은 명령을 다시 실행한다 (") && !err.contains("판정에서 제외합니다"), "{err}");
+        }
+    }
     common::git(&lab.tmp, &home, &["checkout", "--", RECEIPT]);
 
     let manifest = read(&home, MANIFEST);

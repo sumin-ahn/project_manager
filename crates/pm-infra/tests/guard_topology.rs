@@ -68,7 +68,7 @@ fn isolated_env(dir: &Path, extra: &[(&str, &str)]) -> Env {
     let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {
             let upper = name.to_string_lossy().to_ascii_uppercase();
-            !["GIT_", "PM_", "CLAUDE", "CODEX", "OPENCODE"].iter().any(|prefix| upper.starts_with(prefix))
+            !["GIT_", "PM_", "CLAUDE", "CODEX", "OPENCODE", "ANTIGRAVITY"].iter().any(|prefix| upper.starts_with(prefix))
                 && !["AI_AGENT", "HOME", "XDG_CONFIG_HOME"].contains(&upper.as_str())
         })
         .collect();

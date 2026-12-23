@@ -11,13 +11,14 @@ pub const ADAPTER_CONFIG_REPORT: &str = "report";
 pub const ADAPTER_CONFIG_NO_CHANNEL: &str = "none";
 
 /// `ADAPTER_CONFIG_CHANNEL` — 하네스 → (경로, 채널). Python 표 차례.
-pub const ADAPTER_CONFIG_CHANNEL: [(&str, &[(&str, &str)]); 3] = [
+pub const ADAPTER_CONFIG_CHANNEL: [(&str, &[(&str, &str)]); 4] = [
     ("claude", &[("CLAUDE.md", ADAPTER_CONFIG_NO_CHANNEL), (".claude/settings.json", ADAPTER_CONFIG_REPORT)]),
     ("opencode", &[("AGENTS.md", ADAPTER_CONFIG_NO_CHANNEL), (".opencode/opencode.jsonc", ADAPTER_CONFIG_REPORT)]),
     (
         "codex",
         &[("AGENTS.md", ADAPTER_CONFIG_NO_CHANNEL), (".codex/config.toml", ADAPTER_CONFIG_REPORT), (".codex/hooks.json", ADAPTER_CONFIG_MANAGED)],
     ),
+    ("agy", &[("AGENTS.md", ADAPTER_CONFIG_NO_CHANNEL)]),
 ];
 
 /// `ADAPTER_CONFIG_REAPPROVAL_NOTE` — managed 갱신 뒤 채택자가 할 일(Python 글 그대로).

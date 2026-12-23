@@ -9,7 +9,7 @@ use pm_core::codex_observation::{matcher_miss_finding, observation_misses};
 use pm_core::conf_lint::restated_conf_comments;
 use pm_core::lint_report::{render_lint_report, LintFinding, ADVISORY_LINT_KINDS};
 use pm_core::model_lint::lint_same_model;
-use pm_core::render_rules::{render_skill_entry_notation, render_tokens, HARNESS_LABEL_BY_TEMPLATE_DIR, SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR};
+use pm_core::render_rules::{render_skill_entry_notation, render_tokens};
 use pm_core::ticket_lint::{claim_residue_finding, dependency_findings, find_cycles, has_legacy_growth_markers, DepTicket};
 use pm_core::wiki_lint::{
     adr_author_finding, adr_id_from_file_name, adr_lifecycle_findings, as_id_list, parse_adr_author, scope_finding, status_done_rows,
@@ -31,8 +31,8 @@ const REMOVED_ADVISORY_KINDS: [&str; 2] = ["adapter-drift", "coverage"];
 const AREAS_REL: &str = ".project_manager/areas.md";
 /// 생성기의 고정 스킬 카드 이름.
 const SKILLS: [&str; 8] = ["pm-adr", "pm-bootstrap", "pm-cluster-claim", "pm-handoff", "spike-new", "pm", "pm-x", "pm x"];
-const GROUPS: [&str; 24] = [
-    "advisory_kinds", "entry_tables", "find_cycles", "dependency_findings", "claim_residue", "legacy_markers", "link_facts",
+const GROUPS: [&str; 23] = [
+    "advisory_kinds", "find_cycles", "dependency_findings", "claim_residue", "legacy_markers", "link_facts",
     "leading_num", "is_scaffold_src", "wikilinks", "unstable_refs", "status", "as_id_list", "parse_adr_author", "adr_lifecycle",
     "adr_author", "scope", "same_model", "restated", "render_tokens", "render", "duplicate_repo", "codex", "report",
 ];
@@ -143,14 +143,6 @@ fn rust_result(group: &str, input: &JValue) -> JValue {
             let mut kinds = ADVISORY_LINT_KINDS.to_vec();
             kinds.sort_unstable();
             strings(kinds)
-        }
-        "entry_tables" => {
-            let table = |rows: &[(&str, &str)]| {
-                let mut rows = rows.to_vec();
-                rows.sort_unstable();
-                arr(rows.into_iter().map(|(k, v)| strings([k, v])))
-            };
-            arr([table(&SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR), table(&HARNESS_LABEL_BY_TEMPLATE_DIR)])
         }
         "find_cycles" => {
             let names: Vec<String> = items(input).iter().map(|node| text(&items(node)[0]).to_string()).collect();

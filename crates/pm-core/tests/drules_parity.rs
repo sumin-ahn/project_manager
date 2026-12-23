@@ -10,13 +10,13 @@ use pm_core::verify_rules::{parse, Layer, Resolved};
 use pm_core::{
     cluster_rules, conf_schema, delegate_channel_rules as channel, delegate_errors::DelegateError, delegate_prompt_rules as prompt,
     delegate_rounds as rounds, delegate_run_rules as run, delegate_scope_rules as scope, finish_rules as finish, identity_args,
-    install_rules, review_diff_rules,
+    review_diff_rules,
 };
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use pm_pycompat::pyyaml::{safe_load, Value};
 
 const FIXTURE: &str = include_str!("fixtures/drules_cases.hex");
-const BUNDLES: [&str; 13] = ["const", "cluster", "conf", "channel", "prompt", "rounds", "run", "scope", "finish", "diff", "identity", "install", "fuzz"];
+const BUNDLES: [&str; 12] = ["const", "cluster", "conf", "channel", "prompt", "rounds", "run", "scope", "finish", "diff", "identity", "fuzz"];
 /// 묶음 예산 거절 줄의 고정 인자(생성기와 같다).
 const REFUSAL_CLUSTER: &str = "C-x";
 const REFUSAL_TICKET: &str = "T-1";
@@ -184,12 +184,6 @@ fn constant(name: &str) -> Option<JValue> {
         "finish_rules::COMMITTED_ENTRY_CODE" => text(finish::COMMITTED_ENTRY_CODE),
         "finish_rules::PRIVATE_REF_UNCOMMITTED_NOTE" => text(finish::PRIVATE_REF_UNCOMMITTED_NOTE),
         "identity_args::NO_WORK_FOLDER_FIX" => text(identity_args::NO_WORK_FOLDER_FIX),
-        "install_rules::ADD_HARNESS_ADAPTER" => Some(JValue::Arr(
-            install_rules::ADD_HARNESS_ADAPTER
-                .iter()
-                .map(|(harness, dirs, doc)| JValue::Arr(vec![s(*harness), JValue::Arr(vec![strings(dirs), s(*doc)])]))
-                .collect(),
-        )),
         _ => None,
     }
 }
@@ -340,7 +334,6 @@ fn call(name: &str, args: &Args) -> Option<JValue> {
         "finish_rules::private_ref_unmerged_note" => s(finish::private_ref_unmerged_note(args.keyword_text("sha"))),
         "review_diff_rules::diff_block_path" => opt_s(review_diff_rules::diff_block_path(&args.texts(0))),
         "identity_args::no_work_folder_fix" => s(identity_args::no_work_folder_fix()),
-        "install_rules::adapter_directories" => strings(&install_rules::adapter_directories()),
         _ => return None,
     })
 }
@@ -450,11 +443,6 @@ fn diff_rows_match_python() {
 #[test]
 fn identity_rows_match_python() {
     assert_bundle("identity");
-}
-
-#[test]
-fn install_rows_match_python() {
-    assert_bundle("install");
 }
 
 #[test]

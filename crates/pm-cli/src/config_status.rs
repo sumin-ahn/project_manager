@@ -429,7 +429,7 @@ pub(crate) fn status_json_document(ctx: &Ctx, with_remote: bool, with_board: boo
 
 /// 기록이 없는 홈의 거절 글(`[중단]` 뒤, `sync-adapter-config` 와 같다).
 pub(crate) fn receipt_missing_text(ctx: &Ctx) -> String {
-    format!("홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {}", display(&ctx.home.root))
+    pm_core::update_rules::receipt_missing_text(&display(&ctx.home.root))
 }
 
 fn usize_json(value: Option<usize>) -> JValue {
@@ -1266,7 +1266,7 @@ mod tests {
         assert_eq!(err, "[중단] --with-adapters 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm config status --json --with-adapters` 로 다시 실행하라.\n");
         let (code, out, err) = run_adapters(true);
         assert_eq!((code.as_str(), out.as_str()), ("1", ""));
-        assert_eq!(err, format!("[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {}\n", display(&home.home.root)));
+        assert_eq!(err, format!("[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {}. git 이 추적하는 파일이므로 git 에서 되살린 뒤 같은 명령을 다시 실행한다 (예: git checkout HEAD -- .project_manager/install.json). 1.x 에서 올리다 멈춘 홈이면 pm update 를 다시 실행한다\n", display(&home.home.root)));
         home.write(".project_manager/install.json", "{\"harnesses\": [\"zzz\", \"claude\"]}\n");
         home.write(".claude/settings.json", "{\"env\": {}}\n");
         home.write("CLAUDE.md", "x\n");

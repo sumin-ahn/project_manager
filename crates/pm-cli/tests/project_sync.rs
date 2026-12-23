@@ -128,10 +128,17 @@ fn sync_branch_commands_sync_behind_homes_first() {
     assert_eq!(ahead.err, format!("[중단] 이 프로젝트는 pm v{}.0.0 으로 맞춰져 있다. 이 PC 의 pm 은 {} 이다. pm update 로 올린다\n", major + 1, me.version));
     assert_eq!(files(&home), before);
 
-    // ── 맞추기 실패(설치 기록 없음): 본 명령을 돌지 않고(표준 출력 0바이트) 기록을 바꾸지 않는다.
+    // ── 맞추기 실패(설치 기록에 등록되지 않은 이름, 설치 기록 없음): 본 명령을 돌지 않고(표준 출력 0바이트) 기록을 바꾸지 않는다.
     std::fs::write(pin_path(&home), &synced_pin).unwrap();
     set_version(&home, "v0.0.1");
     let receipt = home.join(".project_manager").join("install.json");
+    let recorded = std::fs::read_to_string(&receipt).unwrap();
+    std::fs::write(&receipt, recorded.replace("\"claude\"", "\"claude\", \"codx\"")).unwrap();
+    let before = files(&home);
+    let misspelled = lab.pm(&home, &["board", "list"]);
+    assert_eq!((misspelled.code, misspelled.out.as_str()), (1, ""), "{misspelled:?}");
+    assert!(misspelled.err.starts_with("[중단] 설치 기록에 등록되지 않은 하네스 이름이 있어 프로젝트 파일을 바꾸지 않았다: codx. "), "{misspelled:?}");
+    assert_eq!(files(&home), before);
     std::fs::remove_file(&receipt).unwrap();
     let pin_before = std::fs::read(pin_path(&home)).unwrap();
     let failed = lab.pm(&home, &["board", "list"]);
