@@ -1,7 +1,7 @@
 //! 실제 실행 파일 `pm --home <홈> bootstrap --task <이름>` 시험(R5-04 설계 18장 pm-cli 몫·19장 N01~N03·N09·N10·N12·N13).
 //!
 //! 홈은 `slot_home` 의 홈 B(board 폴더가 따로 git 저장소이고 임시 bare 원격이 있다) 위에 홈 뿌리 git 저장소를 더한 것이다. 세션 기록은
-//! 가드 훅 대신 `pm_infra::task_store::record_task_session_claim` 으로 쓴다(하네스를 띄우지 않는다). fetch 는 시험이 만든 임시 bare
+//! 가드 훅 대신 `common::record_pm_claim` 으로 쓴다(하네스를 띄우지 않는다). fetch 는 시험이 만든 임시 bare
 //! 원격에만 간다. 출력 글의 Python 바이트 대조는 `tools/twoway/bootstrap.py` 가 한다. 여기서는 갈래·쓰기·종료 코드를 본다.
 
 use crate::common;
@@ -29,6 +29,7 @@ impl Boot {
     fn with_layout(tag: &str, layout: Layout) -> Boot {
         let s = SlotHome::new(tag, layout);
         std::fs::write(s.home.join(".gitignore"), HOME_GITIGNORE).unwrap();
+        common::ship_settings(&s.home);
         s.git(&s.home, &["init", "-q"]);
         s.git(&s.home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         s.git(&s.home, &["add", "-A"]);
@@ -53,7 +54,7 @@ impl Boot {
     }
 
     fn claim_file(&self, task: &str) -> PathBuf {
-        self.local(&format!("task-session-claims/{task}.json"))
+        self.local(&format!("session-claims/{task}@pm.json"))
     }
 
     fn log(&self) -> PathBuf {
@@ -81,7 +82,7 @@ impl Boot {
     }
 
     fn claim(&self, task: &str, session: &str) {
-        pm_infra::task_store::record_task_session_claim(&self.engine_home(), task, session).unwrap();
+        crate::common::record_pm_claim(&self.s.home, task, session);
     }
 
     fn boot(&self, task: &str, extra: &[&str]) -> Run {
@@ -464,7 +465,7 @@ fn handover_only_reads() {
     boot.claim("job1", OTHER_SESSION);
     let mut before = boot.snapshot();
     assert_eq!(boot.boot("job1", &[]).code, 1);
-    before.remove(".project_manager/.local/task-session-claims/job1.json").unwrap();
+    before.remove(".project_manager/.local/session-claims/job1@pm.json").unwrap();
     assert_eq!(boot.snapshot(), before);
 }
 
@@ -912,7 +913,7 @@ fn rejected_runs_write_nothing_but_the_claim() {
         let run = boot.boot(task, &[]);
         assert_eq!(run.code, 1, "{label}: {}", run.out);
         assert!(run.out.is_empty(), "{label}: {}", run.out);
-        before.remove(&format!(".project_manager/.local/task-session-claims/{task}.json")).unwrap();
+        before.remove(&format!(".project_manager/.local/session-claims/{task}@pm.json")).unwrap();
         assert_eq!(boot.snapshot(), before, "{label}");
     };
     // 다른 창.

@@ -171,6 +171,7 @@ mod tests {
             role: role.into(),
             bound: false,
             verify: None,
+            editing: Vec::new(),
             extra: Vec::new(),
         }
     }

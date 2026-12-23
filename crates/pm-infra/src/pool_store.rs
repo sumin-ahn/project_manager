@@ -14,7 +14,8 @@ use crate::paths::{display, leases_file, leases_lock, normalize_slot, SlotValueE
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::identity_args::slot_path_name;
-use pm_core::worktree_records::{Lease, Task, LEASE_ROLE_READONLY, LEASE_ROLE_WORK, LEASE_STATE_LEASED};
+use pm_core::session_rules::PM_NAME;
+use pm_core::worktree_records::{Lease, SessionRow, Task, LEASE_ROLE_READONLY, LEASE_ROLE_WORK, LEASE_STATE_LEASED};
 use pm_pycompat::pyfmt::py_repr_str;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 
@@ -63,24 +64,131 @@ pub fn read_tasks(home: &Home) -> Result<Vec<Task>, LeaseReadError> {
     rows.iter().enumerate().map(|(index, row)| Task::from_row(index, row).map_err(row_format(home))).collect()
 }
 
-/// 다시 읽은 최상위에서 `key` 의 값만 바꿔 쓴다(그 자리 그대로, 없으면 끝에 더한다. 다른 키는 그대로).
-fn write_collection(home: &Home, key: &str, rows: Vec<JValue>) -> Result<(), EngineError> {
+/// `_write_records(home, leases)` — 다시 읽은 최상위에서 `leases` 만 바꿔 쓴다(그 자리 그대로, 없으면 끝에 더한다. 다른 키는 그대로).
+/// 잠금 보유 전제.
+pub fn write_leases(home: &Home, leases: &[Lease]) -> Result<(), EngineError> {
+    let rows = JValue::Arr(leases.iter().map(Lease::to_row).collect());
     let mut top = read_records_raw(home)?;
-    match top.iter_mut().find(|(existing, _)| existing == key) {
-        Some((_, value)) => *value = JValue::Arr(rows),
-        None => top.push((key.to_string(), JValue::Arr(rows))),
+    match top.iter_mut().find(|(existing, _)| existing == LEASES_KEY) {
+        Some((_, value)) => *value = rows,
+        None => top.push((LEASES_KEY.to_string(), rows)),
     }
     write_records_raw(home, &top)
 }
 
-/// `_write_records(home, leases)` — `leases` 만 바꿔 쓴다. 잠금 보유 전제.
-pub fn write_leases(home: &Home, leases: &[Lease]) -> Result<(), EngineError> {
-    write_collection(home, LEASES_KEY, leases.iter().map(Lease::to_row).collect())
+// ── 세 배열을 함께 고치는 자리 ────────────────────────────────────────────
+
+const SESSIONS_KEY: &str = "sessions";
+const LAST_SESSION_ID_KEY: &str = "last_session_id";
+
+/// 대여 기록의 세 배열. 슬롯, task, 세션을 한 번 읽어 한 번에 고친다.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Records {
+    pub leases: Vec<Lease>,
+    pub tasks: Vec<Task>,
+    pub sessions: Vec<SessionRow>,
+    /// 지금까지 준 가장 큰 등록 번호. 행을 지워도 번호를 다시 쓰지 않게 한다.
+    pub last_session_id: u64,
+    /// 읽은 최상위 칸(모르는 칸 포함).
+    top: Vec<(String, JValue)>,
 }
 
-/// `_write_tasks(home, tasks)` — `tasks` 만 바꿔 쓴다. 잠금 보유 전제.
-pub fn write_tasks(home: &Home, tasks: &[Task]) -> Result<(), EngineError> {
-    write_collection(home, TASKS_KEY, tasks.iter().map(Task::to_row).collect())
+/// 대여 기록을 잠금 없이 읽는다. 쓰기가 이름 바꾸기라 반쯤 쓴 글은 없다.
+pub fn read_records(home: &Home) -> Result<Records, LeaseReadError> {
+    let top = read_records_raw(home)?;
+    let bad = row_format(home);
+    let rows = |key: &str| match top.iter().find(|(name, _)| name == key) {
+        None => Ok(&[][..]),
+        Some((_, JValue::Arr(rows))) => Ok(rows.as_slice()),
+        Some(_) => Err(bad(format!("{key} 가 배열이 아니다"))),
+    };
+    fn read_rows<T>(rows: &[JValue], read: fn(usize, &JValue) -> Result<T, String>) -> Result<Vec<T>, String> {
+        rows.iter().enumerate().map(|(index, row)| read(index, row)).collect()
+    }
+    let leases = read_rows(rows(LEASES_KEY)?, Lease::from_row).map_err(&bad)?;
+    let tasks = read_rows(rows(TASKS_KEY)?, Task::from_row).map_err(&bad)?;
+    let sessions = read_rows(rows(SESSIONS_KEY)?, SessionRow::from_row).map_err(&bad)?;
+    let last_session_id = match top.iter().find(|(name, _)| name == LAST_SESSION_ID_KEY) {
+        None => 0,
+        Some((_, value)) => value
+            .as_int()
+            .and_then(|number| u64::try_from(number).ok())
+            .ok_or_else(|| bad(format!("{LAST_SESSION_ID_KEY} 가 0 이상의 정수가 아니다")))?,
+    };
+    let highest = sessions.iter().map(|row| row.id).max().unwrap_or(0);
+    Ok(Records { leases, tasks, sessions, last_session_id: last_session_id.max(highest), top })
+}
+
+/// 잠금 한 번 안에서 읽고, 고치고, 한 번 쓴다. `change` 가 `Err` 면 쓰지 않는다. 몸통에서 git, 하네스, board 잠금, 같은 잠금을 잡는
+/// 함수를 부르지 않는다.
+pub fn edit_records<T>(home: &Home, change: impl FnOnce(&mut Records) -> Result<T, PmError>) -> Result<T, PmError> {
+    with_lease_lock(home, || {
+        let before = read_records(home).map_err(EngineError::from)?;
+        let mut records = before.clone();
+        let value = change(&mut records)?;
+        records.write_changes(home, &before)?;
+        Ok(value)
+    })
+}
+
+impl Records {
+    /// 바뀐 배열만 다시 적는다. 나머지는 읽은 그대로다. 바뀐 것이 없으면 쓰지 않는다. 잠금 보유 전제.
+    pub(crate) fn write_changes(&self, home: &Home, before: &Records) -> Result<(), EngineError> {
+        if self == before {
+            return Ok(());
+        }
+        let mut top = self.top.clone();
+        let mut set = |key: &str, value: JValue| match top.iter_mut().find(|(name, _)| name == key) {
+            Some((_, slot)) => *slot = value,
+            None => top.push((key.to_string(), value)),
+        };
+        if self.leases != before.leases {
+            set(LEASES_KEY, JValue::Arr(self.leases.iter().map(Lease::to_row).collect()));
+        }
+        if self.tasks != before.tasks {
+            set(TASKS_KEY, JValue::Arr(self.tasks.iter().map(Task::to_row).collect()));
+        }
+        if self.sessions != before.sessions {
+            set(SESSIONS_KEY, JValue::Arr(self.sessions.iter().map(SessionRow::to_row).collect()));
+        }
+        if self.last_session_id != before.last_session_id {
+            set(LAST_SESSION_ID_KEY, JValue::Int(self.last_session_id.into()));
+        }
+        write_records_raw(home, &top)
+    }
+
+    pub fn named(&self, task: &str, name: &str) -> Option<&SessionRow> {
+        self.sessions.iter().find(|row| row.task == task && row.name == name)
+    }
+
+    pub fn named_mut(&mut self, task: &str, name: &str) -> Option<&mut SessionRow> {
+        self.sessions.iter_mut().find(|row| row.task == task && row.name == name)
+    }
+
+    pub fn by_id(&self, id: u64) -> Option<&SessionRow> {
+        self.sessions.iter().find(|row| row.id == id)
+    }
+
+    pub fn by_id_mut(&mut self, id: u64) -> Option<&mut SessionRow> {
+        self.sessions.iter_mut().find(|row| row.id == id)
+    }
+
+    /// 하네스 세션 번호로 찾은 행. 빈 번호는 아무 행도 아니다.
+    pub fn by_session(&self, session: &str) -> Option<&SessionRow> {
+        self.sessions.iter().find(|row| !session.is_empty() && row.session == session)
+    }
+
+    /// 행을 더하고 새 등록 번호를 준다.
+    pub fn add_session(&mut self, row: SessionRow) -> u64 {
+        self.last_session_id += 1;
+        self.sessions.push(SessionRow { id: self.last_session_id, ..row });
+        self.last_session_id
+    }
+
+    /// task 가 열려 있는가 — `pm` 행에 하네스 세션 번호가 있다.
+    pub fn task_open(&self, task: &str) -> bool {
+        self.named(task, PM_NAME).is_some_and(|row| !row.session.is_empty())
+    }
 }
 
 /// 잠금 안에서 대여 행을 읽는다.
@@ -350,14 +458,14 @@ mod tests {
     }
 
     #[test]
-    fn write_tasks_preserves_sibling_leases_collection() {
+    fn edits_preserve_sibling_leases_collection() {
         let (_d, home) = home();
         seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}]}"#);
-        let task = Task { name: "job1".into(), prefix: None, session: String::new(), started: "t".into(), closed_session: None, extra: Vec::new() };
-        with_lease_lock(&home, || Ok(write_tasks(&home, &[task])?)).unwrap();
+        let task = Task { name: "job1".into(), prefix: None, started: "t".into(), closed_session: None, extra: Vec::new() };
+        edit_records(&home, |records| Ok(records.tasks.push(task))).unwrap();
         assert_eq!(
             dumps(&json(&written(&home)), JsonLayout::OneLine),
-            r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}], "tasks": [{"name": "job1", "prefix": null, "session": "", "started": "t"}]}"#
+            r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}], "tasks": [{"name": "job1", "prefix": null, "started": "t"}]}"#
         );
     }
 
@@ -440,12 +548,12 @@ mod tests {
         write_leases(&home, &[]).unwrap();
         assert_eq!(dumps(&json(&written(&home)), JsonLayout::OneLine), r#"{"tasks": [], "z": 1, "leases": []}"#);
         seed(&home, r#"{"z": 1, "leases": [], "a": 2}"#);
-        let task = Task { name: "가".into(), prefix: Some("P".into()), session: "s".into(), started: "t".into(), closed_session: None, extra: Vec::new() };
-        write_tasks(&home, &[task]).unwrap();
+        let task = Task { name: "가".into(), prefix: Some("P".into()), started: "t".into(), closed_session: None, extra: Vec::new() };
+        edit_records(&home, |records| Ok(records.tasks.push(task))).unwrap();
         write_leases(&home, &[]).unwrap();
         assert_eq!(
             written(&home),
-            "{\n  \"z\": 1,\n  \"leases\": [],\n  \"a\": 2,\n  \"tasks\": [\n    {\n      \"name\": \"가\",\n      \"prefix\": \"P\",\n      \"session\": \"s\",\n      \"started\": \"t\"\n    }\n  ]\n}\n"
+            "{\n  \"z\": 1,\n  \"leases\": [],\n  \"a\": 2,\n  \"tasks\": [\n    {\n      \"name\": \"가\",\n      \"prefix\": \"P\",\n      \"started\": \"t\"\n    }\n  ]\n}\n"
         );
     }
 
@@ -488,7 +596,7 @@ mod tests {
             // 쓰기도 다시 읽기에서 같은 오류로 멈추고 파일을 바꾸지 않는다(최상위가 깨진 경우).
             if breaks_leases && breaks_tasks {
                 assert_eq!(write_leases(&home, &[]).unwrap_err().detail, expected);
-                assert_eq!(write_tasks(&home, &[]).unwrap_err().detail, expected);
+                assert_eq!(engine(edit_records(&home, |_| Ok(())).unwrap_err()).detail, expected);
                 assert_eq!(written(&home), text);
             }
         }
@@ -570,6 +678,7 @@ mod tests {
             role: role.into(),
             bound: false,
             verify: None,
+            editing: Vec::new(),
             extra: Vec::new(),
         };
         with_lease_lock(&home, || Ok(write_leases(&home, &[row("work/R_1", LEASE_ROLE_READONLY), row("work/R_2", LEASE_ROLE_WORK)])?))

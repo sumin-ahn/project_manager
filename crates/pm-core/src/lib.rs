@@ -86,6 +86,7 @@ pub mod round_form;
 pub mod round_rules;
 pub mod session_history;
 pub mod session_identity;
+pub mod session_rules;
 pub mod sha256;
 pub mod shell_command;
 pub mod shell_lex;

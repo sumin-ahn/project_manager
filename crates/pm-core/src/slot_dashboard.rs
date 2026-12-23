@@ -1,4 +1,4 @@
-//! 슬롯 대시보드 절 읽기·그리기·고쳐 쓰기 (Python `domain/dashboard.py`). 파일 잠금은 pm-infra `session_store::dashboard_lock` 이다.
+//! 슬롯 대시보드 절 읽기·그리기·고쳐 쓰기 (Python `domain/dashboard.py`). 파일 잠금은 pm-infra `handoff_claims::dashboard_lock` 이다.
 //!
 //! 대시보드 절은 `## <열쇠>` 머리부터 다음 `## ` 머리 앞까지다. 고쳐 쓰기는 자기 절 밖 바이트를 바꾸지 않는다.
 

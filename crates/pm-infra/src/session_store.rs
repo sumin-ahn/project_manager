@@ -1,246 +1,413 @@
-//! 세션 기록 관측과 대시보드 잠금 (Python `infra/session_store.py` 의 `_dashboard_lock`·`_claimed_tickets_for_session`).
-//! 대여 행 읽기는 `lease_store::lease_dict_rows`, task 폴더 읽기는 `session_identity` 가 한다.
+//! 세션 기록, 등록 기록, 편지함 (ADR-0116).
+//!
+//! 세션 행은 대여 기록의 `sessions` 칸이고 `pool_store::edit_records` 로만 고친다. 편지는 그 몸통 안에서 `post` 로만 적는다. 편지함에
+//! 먼저 덧붙이고 그 다음에 기록을 쓰므로, 기록 쓰기가 실패하면 아무도 가리키지 않는 줄이 남을 뿐 번호가 겹치지 않는다.
 
-use crate::fnmatch::glob_names;
-use crate::fs::{exclusive_file_lock, is_absent, is_dir, read_text, FsError, DEFAULT_LOCK_MODE};
-use crate::paths::{dashboard_lock_file, tickets_dir};
+use crate::clock::{now_local, Clock};
+use crate::env::Env;
+use crate::fs::{append_atomic, is_absent, read_text, write_atomic, write_atomic_shared, FsError};
+use crate::paths::{display, home_at, mail_file, pm_home_declaration, resolve_lenient, session_claim_file, session_seen_file, PathError};
+use crate::pool_store::{edit_records, read_records, with_lease_lock, Records};
+use crate::task_store::check_task_name;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
-use pm_pycompat::pyfmt::py_strip;
-use regex::Regex;
-use std::sync::OnceLock;
+use pm_core::session_rules::{notice_cleared_by_mail, parse_session_name, Mail, MailKind};
+use pm_core::worktree_records::SessionRow;
+use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
-/// claim 티켓의 머리말만 보는 앞부분 글자 수(바이트가 아니다).
-const TICKET_HEAD_CHARS: usize = 2000;
-/// 상태 폴더 레이아웃의 claim 폴더.
-const CLAIMED_DIR_NAME: &str = "claimed";
-const TICKET_GLOB: &str = "*.md";
+/// 도구 명령의 환경에 하네스가 두는 세션 번호 — (하네스, 변수).
+pub const HARNESS_SESSION_ENV: [(&str, &str); 3] =
+    [("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID"), ("opencode", "OPENCODE_SESSION_ID")];
 
-fn ticket_id_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?m)^id:\s*(\S+)").expect("상수 정규식"))
-}
-
-fn ticket_claimed_by_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?m)^claimed_by:\s*(\S+)").expect("상수 정규식"))
-}
-
-/// `_dashboard_lock(home)` — 대시보드 읽기·고치기·쓰기를 한 구간으로 묶는 배타 잠금(`.local/dashboard.lock`, unix 0o644 에서
-/// umask 를 뺀 권한). 잠금 파일은 남는다. 다시 들어가지 않는다.
-pub fn dashboard_lock<T>(home: &Home, body: impl FnOnce() -> Result<T, PmError>) -> Result<T, PmError> {
-    exclusive_file_lock(&dashboard_lock_file(home), DEFAULT_LOCK_MODE, body)
-}
-
-/// `_strip_yaml_scalar` — 앞뒤 공백을 떼고 같은 따옴표(`"`·`'`)로 둘러싸였으면 벗긴다.
-fn strip_yaml_scalar(value: &str) -> &str {
-    let value = py_strip(value);
-    let mut chars = value.chars();
-    match (chars.next(), chars.next_back()) {
-        (Some(first), Some(last)) if first == last && (first == '"' || first == '\'') => &value[1..value.len() - 1],
-        _ => value,
+/// 세션 명령과 훅이 기록을 쓰는 홈 — `root` 가 다른 PM 홈의 작업 폴더면 그 PM 홈, 아니면 `root`. 슬롯에 `.project_manager` 가 있는
+/// 저장소에서도 PM 홈의 기록을 쓴다.
+pub fn session_home(root: &Path) -> Result<Home, PmError> {
+    let owner = match pm_home_declaration(root) {
+        Ok(owner) => owner,
+        // `.git` 이 PM 홈을 가리키지 않거나 읽을 수 없는 저장소는 자기가 홈이다.
+        Err(PathError::PmHome(_) | PathError::TargetRepo(_)) => None,
+        Err(PathError::Engine(error)) => return Err(error.into()),
+    };
+    match owner {
+        Some(owner) if owner != resolve_lenient(root)? => Ok(home_at(&owner, None, None)?),
+        _ => Ok(home_at(root, None, None)?),
     }
 }
 
-/// Python `Path(name).stem` — 마지막 `.` 앞(첫 글자의 `.` 나 끝의 `.` 는 마디가 아니다).
-fn stem(name: &str) -> &str {
-    match name.rfind('.') {
-        Some(dot) if dot > 0 && dot < name.len() - 1 => &name[..dot],
-        _ => name,
-    }
-}
-
-/// `_claimed_tickets_for_session(home, session)` — `tickets/claimed/*.md`(숨은 이름 포함, Windows 는 대소문자 무시) 가운데 앞 2000글자의
-/// `claimed_by:` 값(따옴표를 벗김)의 마지막 `/` 뒤가 `session` 인 티켓의 `id:`(없으면 파일 이름 줄기), 정렬·중복 제거. `tickets/` 나
-/// `claimed/` 가 폴더가 아니면 빈 목록이다(평면 board 갈래는 옮기지 않았다, D13). 티켓 읽기 실패는 엔진 오류다(D3).
-pub fn claimed_tickets_for_session(home: &Home, session: &str) -> Result<Vec<String>, EngineError> {
-    let tickets = tickets_dir(home);
-    let claimed = tickets.join(CLAIMED_DIR_NAME);
-    if !is_dir(&tickets)? || !is_dir(&claimed)? {
-        return Ok(Vec::new());
-    }
+/// 이 프로세스의 환경에 든 하네스 세션 번호들.
+pub fn sessions_in_env(env: &Env) -> Result<Vec<(&'static str, String)>, EngineError> {
     let mut found = Vec::new();
-    for name in glob_names(&claimed, TICKET_GLOB)? {
-        // 나열 뒤 사라진 파일(다른 세션이 옮김, 끊어진 링크)은 더는 claim 이 아니라 건너뛴다. 그 밖의 읽기 실패는 엔진 오류다.
-        let text = match read_text(&claimed.join(&name)) {
-            Ok(text) => text,
-            Err(FsError::Io { error, .. }) if is_absent(&error) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        let head: String = text.chars().take(TICKET_HEAD_CHARS).collect();
-        let Some(claimed_by) = ticket_claimed_by_re().captures(&head) else { continue };
-        let owner = strip_yaml_scalar(&claimed_by[1]);
-        if owner.rsplit('/').next() != Some(session) {
-            continue;
+    for (harness, name) in HARNESS_SESSION_ENV {
+        if let Some(value) = env.get(name)?.filter(|value| !value.is_empty()) {
+            found.push((harness, value.to_string()));
         }
-        let id = ticket_id_re().captures(&head).map_or_else(|| stem(&name).to_string(), |caps| strip_yaml_scalar(&caps[1]).to_string());
-        found.push(id);
     }
-    found.sort();
-    found.dedup();
     Ok(found)
+}
+
+/// 이 명령을 부른 등록된 세션. 등록하지 않았으면 None, 환경의 번호 둘이 서로 다른 행을 가리키면 거절이다.
+pub fn caller(home: &Home, env: &Env) -> Result<Option<SessionRow>, PmError> {
+    let numbers = sessions_in_env(env)?;
+    if numbers.is_empty() {
+        return Ok(None);
+    }
+    let records = read_records(home).map_err(EngineError::from)?;
+    let mut found: Option<&SessionRow> = None;
+    for row in numbers.iter().filter_map(|(_, session)| records.by_session(session)) {
+        match found {
+            Some(other) if other.id != row.id => {
+                return Err(PmError::Reject(format!(
+                    "멈춤: 이 명령의 환경에 등록된 세션 둘의 번호가 있다 ({} 의 {}, {} 의 {}). 한 세션의 도구 명령에서 다시 부른다",
+                    other.task, other.name, row.task, row.name
+                )));
+            }
+            _ => found = Some(row),
+        }
+    }
+    Ok(found.cloned())
+}
+
+// ── 등록 기록 (7.1절) ─────────────────────────────────────────────────────
+
+/// 검사 훅이 등록 명령을 보고 남기는 기록. 등록하는 프로세스가 가져간다. 훅이 돌지 않는 세션에는 이 기록이 없다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionClaim {
+    pub task: String,
+    pub name: String,
+    pub harness: String,
+    pub session: String,
+    /// 훅 입력의 권한 방식.
+    pub permission: Option<String>,
+    /// 기록을 남긴 훅이 보는 홈.
+    pub hook_home: String,
+}
+
+/// 파일 이름이 되는 두 값을 확인한다.
+fn check_claim_names(task: &str, name: &str) -> Result<(), PmError> {
+    check_task_name(task)?;
+    parse_session_name(name).map(|_| ()).map_err(|detail| EngineError::new("값 오류", detail).into())
+}
+
+fn malformed_claim(path: &Path, reason: &str) -> EngineError {
+    EngineError::new("값 오류", format!("등록 기록 형식이 틀렸다: {}. {reason}", display(path)))
+}
+
+/// 등록 기록을 대여 기록 잠금 안에서 쓴다(검사 훅만 부른다).
+pub fn record_claim(home: &Home, claim: &SessionClaim) -> Result<(), PmError> {
+    check_claim_names(&claim.task, &claim.name)?;
+    if claim.session.is_empty() {
+        return Err(EngineError::new("값 오류", format!("{} 의 {} 등록 기록에 쓸 세션 번호가 비어 있다", claim.task, claim.name)).into());
+    }
+    let path = session_claim_file(home, &claim.task, &claim.name);
+    let text = |value: &str| JValue::Str(value.to_string());
+    let row = JValue::Obj(vec![
+        ("task".into(), text(&claim.task)),
+        ("name".into(), text(&claim.name)),
+        ("harness".into(), text(&claim.harness)),
+        ("session".into(), text(&claim.session)),
+        ("permission".into(), claim.permission.as_deref().map_or(JValue::Null, text)),
+        ("hook_home".into(), text(&claim.hook_home)),
+    ]);
+    let line = dumps(&row, JsonLayout::OneLine) + "\n";
+    with_lease_lock(home, || {
+        let parent = path.parent().expect("등록 기록은 폴더 안에 있다");
+        std::fs::create_dir_all(parent).map_err(|error| EngineError::from(FsError::io(error, parent)))?;
+        Ok(write_atomic(&path, line.as_bytes()).map_err(EngineError::from)?)
+    })
+}
+
+/// 등록 기록 한 파일을 엄격히 읽는다. 없으면 None. 깨진 기록은 건드리지 않고 엔진 오류다.
+fn read_claim(path: &Path, task: &str, name: &str) -> Result<Option<SessionClaim>, EngineError> {
+    let text = match read_text(path) {
+        Ok(text) => text,
+        Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(None),
+        Err(FsError::Decode(_)) => return Err(malformed_claim(path, "UTF-8 이 아니다")),
+        Err(error) => return Err(error.into()),
+    };
+    let row = loads(&text).map_err(|error| malformed_claim(path, &format!("JSON 이 아니다 ({})", error.message)))?;
+    let field = |key: &str| {
+        row.get(key).and_then(JValue::as_str).map(str::to_string).ok_or_else(|| malformed_claim(path, &format!("{key} 칸이 글이 아니다")))
+    };
+    let claim = SessionClaim {
+        task: field("task")?,
+        name: field("name")?,
+        harness: field("harness")?,
+        session: field("session")?,
+        permission: match row.get("permission") {
+            Some(JValue::Null) => None,
+            _ => Some(field("permission")?),
+        },
+        hook_home: field("hook_home")?,
+    };
+    if claim.task != task || claim.name != name {
+        return Err(malformed_claim(path, &format!("task, name 칸이 {task}, {name} 이 아니다")));
+    }
+    if claim.session.is_empty() {
+        return Err(malformed_claim(path, "session 칸이 비었다"));
+    }
+    Ok(Some(claim))
+}
+
+/// 등록 기록을 읽고 지운다. 없으면 None 이다.
+pub fn take_claim(home: &Home, task: &str, name: &str) -> Result<Option<SessionClaim>, PmError> {
+    check_claim_names(task, name)?;
+    let path = session_claim_file(home, task, name);
+    with_lease_lock(home, || {
+        let Some(claim) = read_claim(&path, task, name)? else { return Ok(None) };
+        std::fs::remove_file(&path).map_err(|error| EngineError::from(FsError::io(error, &path)))?;
+        Ok(Some(claim))
+    })
+}
+
+// ── 편지함 (4.3절) ────────────────────────────────────────────────────────
+
+/// 새 편지. `from` 이 None 이면 엔진이 보낸 것이다.
+pub struct NewMail<'a> {
+    pub kind: MailKind,
+    pub from: Option<&'a SessionRow>,
+    pub to: u64,
+    pub tickets: Vec<String>,
+    pub rounds: Vec<String>,
+    pub text: String,
+}
+
+/// 편지 하나를 편지함에 덧붙이고 받는 행의 `mail_to` 를 올린다. `edit_records` 의 몸통에서만 부른다. 번호는 편지함의 마지막 줄과 모든
+/// 행의 `mail_to` 보다 하나 크다. 엔진이 아닌 쪽의 편지는 받는 세션의 되묻기 표시를 지운다.
+pub fn post(home: &Home, clock: &dyn Clock, records: &mut Records, mail: NewMail) -> Result<Mail, PmError> {
+    let mut last = records.sessions.iter().map(|row| row.mail_to).max().unwrap_or(0);
+    visit_from_end(home, |line| {
+        last = last.max(line.n);
+        false
+    })?;
+    let to = records
+        .by_id_mut(mail.to)
+        .ok_or_else(|| EngineError::new("값 오류", format!("편지를 받을 세션 {} 이 기록에 없다", mail.to)))?;
+    let written = Mail {
+        n: last + 1,
+        at: now_local(clock)?,
+        kind: mail.kind,
+        from: mail.from.map(|row| row.id),
+        to: mail.to,
+        from_name: mail.from.map(|row| row.name.clone()).unwrap_or_default(),
+        to_name: to.name.clone(),
+        session: mail.from.map(|row| row.session.clone()).filter(|session| !session.is_empty()),
+        tickets: mail.tickets,
+        rounds: mail.rounds,
+        text: mail.text,
+    };
+    let path = mail_file(home);
+    append_atomic(&path, &(written.to_line() + "\n")).map_err(EngineError::from)?;
+    to.mail_to = written.n;
+    if mail.from.is_some() {
+        for work in to.work.iter_mut().filter(|work| work.notice.as_deref().is_some_and(notice_cleared_by_mail)) {
+            work.notice = None;
+        }
+    }
+    Ok(written)
+}
+
+/// 끝에서부터 읽는 조각의 처음 크기.
+const FIRST_WINDOW: u64 = 64 * 1024;
+
+/// 편지함을 마지막 줄부터 앞으로 읽는다. `visit` 가 거짓이면 멈춘다. 읽을 수 없는 줄은 파일 이름을 적은 엔진 오류다.
+fn visit_from_end(home: &Home, mut visit: impl FnMut(Mail) -> bool) -> Result<(), EngineError> {
+    let path = mail_file(home);
+    let failed = |error| EngineError::from(FsError::io(error, &path));
+    let mut file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(error) if is_absent(&error) => return Ok(()),
+        Err(error) => return Err(failed(error)),
+    };
+    // 덧붙이는 중인 파일이라 끝은 처음 본 길이로 고정한다.
+    let mut end = file.metadata().map_err(failed)?.len();
+    let mut window = FIRST_WINDOW;
+    while end > 0 {
+        let start = end.saturating_sub(window);
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(start)).map_err(failed)?;
+        Read::by_ref(&mut file).take(end - start).read_to_end(&mut bytes).map_err(failed)?;
+        // 조각이 줄 가운데서 시작하면 첫 줄바꿈 뒤부터가 온전한 줄이다.
+        let whole = if start == 0 { Some(0) } else { bytes.iter().position(|byte| *byte == b'\n').map(|at| at + 1) };
+        let Some(whole) = whole.filter(|at| *at < bytes.len()) else {
+            window = window.saturating_mul(2);
+            continue;
+        };
+        let bad = |reason: String| EngineError::new("형식 오류", format!("편지함을 읽을 수 없다: {}. {reason}", display(&path)));
+        let text = std::str::from_utf8(&bytes[whole..]).map_err(|_| bad("UTF-8 이 아니다".into()))?;
+        for line in text.lines().rev().filter(|line| !line.trim().is_empty()) {
+            if !visit(Mail::from_line(line).map_err(bad)?) {
+                return Ok(());
+            }
+        }
+        end = start + whole as u64;
+        window = FIRST_WINDOW;
+    }
+    Ok(())
+}
+
+/// 세션 `to` 에 온 편지 가운데 번호가 `after` 보다 큰 것, 번호 차례.
+pub fn mails_after(home: &Home, to: u64, after: u64) -> Result<Vec<Mail>, PmError> {
+    let mut found = Vec::new();
+    visit_from_end(home, |mail| {
+        if mail.n <= after {
+            return false;
+        }
+        if mail.to == to {
+            found.push(mail);
+        }
+        true
+    })?;
+    found.reverse();
+    Ok(found)
+}
+
+/// 번호로 찾은 편지.
+pub fn mail(home: &Home, n: u64) -> Result<Option<Mail>, PmError> {
+    let mut found = None;
+    visit_from_end(home, |mail| {
+        let more = mail.n > n;
+        if mail.n == n {
+            found = Some(mail);
+        }
+        more
+    })?;
+    Ok(found)
+}
+
+/// 세션 `id` 가 `up_to` 까지 읽었다고 적는다. 온 편지보다 앞서가지 않고 뒤로 가지 않는다.
+pub fn mark_read(home: &Home, id: u64, up_to: u64) -> Result<(), PmError> {
+    edit_records(home, |records| {
+        if let Some(row) = records.by_id_mut(id) {
+            row.read_to = row.read_to.max(up_to.min(row.mail_to));
+        }
+        Ok(())
+    })
+}
+
+// ── 마지막 움직임 ─────────────────────────────────────────────────────────
+
+/// 하네스의 `ctx` 훅이 도구를 부를 때마다 고쳐 쓰는 값. 파일 시각이 마지막 움직임이다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    /// 대화가 찬 정도. 모르면 None.
+    pub pct: Option<i64>,
+    pub model: Option<String>,
+    pub permission: Option<String>,
+    pub at: std::time::SystemTime,
+}
+
+/// 이 세션이 방금 움직였다고 적는다.
+pub fn write_seen(home: &Home, session: &str, pct: Option<i64>, model: Option<&str>, permission: Option<&str>) -> Result<(), EngineError> {
+    let text = |value: Option<&str>| value.map_or(JValue::Null, |value| JValue::Str(value.to_string()));
+    let row = JValue::Obj(vec![
+        ("pct".into(), pct.map_or(JValue::Null, |pct| JValue::Int(pct.into()))),
+        ("model".into(), text(model)),
+        ("permission".into(), text(permission)),
+    ]);
+    Ok(write_atomic_shared(&session_seen_file(home, session), dumps(&row, JsonLayout::OneLine).as_bytes())?)
+}
+
+/// 마지막 움직임. 아직 도구를 부르지 않은 세션이면 None 이다.
+pub fn read_seen(home: &Home, session: &str) -> Result<Option<Seen>, EngineError> {
+    if session.is_empty() {
+        return Ok(None);
+    }
+    let path = session_seen_file(home, session);
+    let text = match read_text(&path) {
+        Ok(text) => text,
+        Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let at = std::fs::metadata(&path).and_then(|metadata| metadata.modified()).map_err(|error| FsError::io(error, &path))?;
+    let row = loads(&text).map_err(|error| EngineError::new("형식 오류", format!("{} 를 읽을 수 없다: {}", display(&path), error.message)))?;
+    let field = |key: &str| row.get(key).and_then(JValue::as_str).map(str::to_string);
+    let pct = row.get("pct").and_then(JValue::as_int).and_then(|pct| i64::try_from(pct).ok());
+    Ok(Some(Seen { pct, model: field("model"), permission: field("permission"), at }))
+}
+
+#[cfg(test)]
+pub(crate) mod testclaim {
+    use super::SessionClaim;
+
+    /// `pm bootstrap` 앞에 검사 훅이 남기는 기록.
+    pub(crate) fn pm_claim(task: &str, session: &str) -> SessionClaim {
+        SessionClaim {
+            task: task.into(),
+            name: "pm".into(),
+            harness: "claude".into(),
+            session: session.into(),
+            permission: None,
+            hook_home: String::new(),
+        }
+    }
+
+    /// 대여 기록 `sessions` 의 `pm` 행 하나(JSON 글).
+    pub(crate) fn pm_row(id: u64, task: &str, session: &str) -> String {
+        use pm_core::worktree_records::{OpenedBy, SessionRow};
+        let row = SessionRow { id, session: session.into(), ..SessionRow::new(task, "pm", "claude", OpenedBy::User, "t".into()) };
+        pm_pycompat::pyjson::dumps(&row.to_row(), pm_pycompat::pyjson::JsonLayout::OneLine)
+    }
+
+    /// (task, 연 하네스 세션) 들의 대여 기록 칸 둘(`"tasks": […], "sessions": […]`, 바깥 괄호 없음).
+    pub(crate) fn open_tasks(tasks: &[(&str, &str)]) -> String {
+        let names: Vec<String> = tasks.iter().map(|(task, _)| format!(r#"{{"name": {}}}"#, pm_pycompat::pyjson::dumps_str(task))).collect();
+        let rows: Vec<String> = tasks.iter().zip(1..).map(|((task, session), id)| pm_row(id, task, session)).collect();
+        format!(r#""tasks": [{}], "sessions": [{}]"#, names.join(", "), rows.join(", "))
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    //! Python `test_file_lock.py` 1개(바꿔 옮김)와 `test_slot_dashboard.py` 4개, claim 수집의 저장 측정 값과 D3·D13.
     use super::*;
-    use crate::paths::{dashboard_lock_file, home_at};
     use crate::tempdir::TempDir;
-    use std::path::Path;
-
-    const SESSION: &str = "project_manager_1";
 
     fn home() -> (TempDir, Home) {
-        let d = TempDir::new();
-        let home = home_at(d.path(), None, None).unwrap();
-        (d, home)
+        let folder = TempDir::new();
+        let home = home_at(folder.path(), None, None).unwrap();
+        (folder, home)
     }
 
-    /// Python `_write_ticket`. 메일은 예시 주소다.
-    fn ticket(path: &Path, id: &str, status: &str, claimed_by: &str) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, format!("---\nid: {id}\ntitle: t\nstatus: {status}\nclaimed_by: {claimed_by}\n---\n# body\n")).unwrap();
-    }
-
-    fn claimed(home: &Home) -> std::path::PathBuf {
-        tickets_dir(home).join("claimed")
-    }
-
-    #[test]
-    fn handoff_dashboard_lock_keeps_its_path_and_permission_convention() {
-        #[cfg(unix)]
-        crate::log_store::tests::rerun_under_umask_0002("session_store::tests::handoff_dashboard_lock_keeps_its_path_and_permission_convention");
-        let (d, home) = home();
-        let lock = d.path().join(".project_manager").join(".local").join("dashboard.lock");
-        assert!(!lock.exists());
-        dashboard_lock(&home, || Ok(())).unwrap();
-        assert!(lock.is_file(), "잠금 파일은 남는다");
-        assert_eq!(dashboard_lock_file(&home), lock);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let umask = crate::log_store::tests::current_umask();
-            assert_eq!(std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777, 0o644 & !umask);
+    fn claim(session: &str) -> SessionClaim {
+        SessionClaim {
+            task: "t1".into(),
+            name: "developer".into(),
+            harness: "claude".into(),
+            session: session.into(),
+            permission: Some("auto".into()),
+            hook_home: "/홈".into(),
         }
     }
 
+    /// 나중 기록이 앞 것을 대신하고, 가져가면 없어진다. 이름이 다르면 다른 기록이다.
     #[test]
-    fn dashboard_lock_creates_lock_file() {
-        let (_d, home) = home();
-        let seen = dashboard_lock(&home, || Ok(dashboard_lock_file(&home).exists())).unwrap();
-        assert!(seen);
-        dashboard_lock(&home, || Ok(())).unwrap();
-        // 몸통의 실패는 그대로 올라온다.
-        let error = dashboard_lock(&home, || Err::<(), _>(PmError::Reject("x".into()))).unwrap_err();
-        assert!(matches!(error, PmError::Reject(text) if text == "x"));
+    fn claims_are_taken_once() {
+        let (_folder, home) = home();
+        record_claim(&home, &claim("a")).unwrap();
+        record_claim(&home, &claim("세션-b")).unwrap();
+        assert_eq!(take_claim(&home, "t1", "pm").unwrap(), None);
+        assert_eq!(take_claim(&home, "t1", "developer").unwrap(), Some(claim("세션-b")));
+        assert_eq!(take_claim(&home, "t1", "developer").unwrap(), None);
     }
 
+    /// 깨진 기록은 지우지 않고 파일 이름을 적은 엔진 오류다. 파일 이름이 될 수 없는 값은 아무것도 쓰지 않는다.
     #[test]
-    fn claimed_tickets_status_subdir_layout() {
-        let (_d, home) = home();
-        ticket(&claimed(&home).join("T-0260.md"), "T-0260", "claimed", "alice@example.com/project_manager_1");
-        ticket(&claimed(&home).join("T-0299.md"), "T-0299", "claimed", "bob@example.com/billing_2");
-        assert_eq!(claimed_tickets_for_session(&home, SESSION).unwrap(), ["T-0260"]);
-    }
-
-    #[test]
-    fn claimed_tickets_absent_dir_failsoft() {
-        let (_d, home) = home();
-        assert!(claimed_tickets_for_session(&home, SESSION).unwrap().is_empty());
-        // D13: `claimed/` 없는 평면 board 는 빈 목록이다(Python 은 `status: claimed` 파일을 센다).
-        ticket(&tickets_dir(&home).join("T-0001.md"), "T-0001", "claimed", "alice@example.com/project_manager_1");
-        assert!(claimed_tickets_for_session(&home, SESSION).unwrap().is_empty());
-    }
-
-    #[test]
-    fn claimed_tickets_quoted_claimed_by() {
-        let (_d, home) = home();
-        ticket(&claimed(&home).join("T-0260.md"), "\"T-0260\"", "claimed", "\"alice@example.com/project_manager_1\"");
-        assert_eq!(claimed_tickets_for_session(&home, SESSION).unwrap(), ["T-0260"]);
-    }
-
-    #[test]
-    fn claimed_tickets_reads_head_and_keys_like_python() {
-        // 저장 측정 `claimed.subdir`(Python 실측과 같은 목록): ID 없음은 줄기, `\\s*` 가 줄을 넘어 다음 줄 값을 읽음, 앞 2000글자 안의
-        // claimed_by 만 읽음(T-0263 은 2,000바이트 밖·2,000글자 안이라 글자로 세야 읽힌다, T-0264 는 2,000글자 밖), 다른 세션·들여 쓴
-        // 키·`.txt` 는 아님, `/` 없는 값은 같음, 숨은 `.md` 는 읽음, CRLF 는 범용 개행, 같은 ID 는 하나.
-        let (_d, home) = home();
-        let dir = claimed(&home);
-        std::fs::create_dir_all(&dir).unwrap();
-        let w = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
-        w("T-0261.md", "---\ntitle: id 없음\nclaimed_by: alice@example.com/project_manager_1\n---\n");
-        w("T-0262.md", "---\nid: T-0262\nclaimed_by:\n  project_manager_1\n---\n");
-        w("T-0263.md", &format!("---\nid: T-0263\ntitle: {}\nclaimed_by: a/project_manager_1\n---\n", "가".repeat(700)));
-        w("T-0264.md", &format!("---\nid: T-0264\ntitle: {}\nclaimed_by: a/project_manager_1\n---\n", "가".repeat(2000)));
-        w("T-0265.md", "---\nid: T-0265\nclaimed_by: a/project_manager_12\n---\n");
-        w("T-0266.md", "---\nid: T-0266\n  claimed_by: a/project_manager_1\n---\n");
-        w("T-0267.txt", "---\nid: T-0267\nclaimed_by: a/project_manager_1\n---\n");
-        w("T-0268.md", "---\nid: T-0268\nclaimed_by: project_manager_1\n---\n");
-        w(".hidden.md", "---\nid: T-0269\nclaimed_by: a/project_manager_1\n---\n");
-        w("T-0270.md", "---\r\nid: T-0270\r\nclaimed_by: a/project_manager_1\r\n---\r\n");
-        w("T-0271.md", "---\nid: T-0260\nclaimed_by: a/project_manager_1\n---\n");
-        ticket(&dir.join("T-0260.md"), "T-0260", "claimed", "a/project_manager_1");
-        assert_eq!(
-            claimed_tickets_for_session(&home, SESSION).unwrap(),
-            ["T-0260", "T-0261", "T-0262", "T-0263", "T-0268", "T-0269", "T-0270"]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn claimed_ticket_read_failure_is_engine_error() {
-        // D3: Python 은 읽지 못한 티켓을 건너뛴다(측정 `claimed.unreadable`·`claimed.dir_named_md`).
-        use std::os::unix::fs::PermissionsExt;
-        let (_d, home) = home();
-        let dir = claimed(&home);
-        ticket(&dir.join("T-0260.md"), "T-0260", "claimed", "a/project_manager_1");
-        let locked = dir.join("T-0300.md");
-        ticket(&locked, "T-0300", "claimed", "a/project_manager_1");
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let result = claimed_tickets_for_session(&home, SESSION);
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(result.unwrap_err().kind, "OS 오류");
-        std::fs::remove_file(&locked).unwrap();
-        std::fs::create_dir(dir.join("T-0301.md")).unwrap();
-        assert_eq!(claimed_tickets_for_session(&home, SESSION).unwrap_err().kind, "OS 오류");
-        std::fs::remove_dir(dir.join("T-0301.md")).unwrap();
-        std::fs::write(dir.join("T-0302.md"), b"---\nid: T-0302\n\xff\n").unwrap();
-        assert_eq!(claimed_tickets_for_session(&home, SESSION).unwrap_err().kind, "UTF-8 오류");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn claimed_ticket_vanished_after_listing_is_skipped() {
-        // 나열 뒤 사라진 티켓(끊어진 링크로 재현)은 건너뛴다(Python 과 같다). 권한·폴더·UTF-8 실패는 그대로 엔진 오류(D3).
-        let (d, home) = home();
-        let dir = claimed(&home);
-        ticket(&dir.join("T-0001.md"), "T-0001", "claimed", "a/s1");
-        std::os::unix::fs::symlink(d.path().join("moved").join("T-0002.md"), dir.join("T-0002.md")).unwrap();
-        assert_eq!(claimed_tickets_for_session(&home, "s1").unwrap(), ["T-0001"]);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn claimed_tickets_windows_folds_suffix_case() {
-        // VM 측정: `T-0001.MD`(CRLF)도 읽는다.
-        let (_d, home) = home();
-        let dir = claimed(&home);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("T-0001.MD"), "---\r\nid: T-0001\r\nclaimed_by: a/project_manager_1\r\n---\r\n").unwrap();
-        assert_eq!(claimed_tickets_for_session(&home, SESSION).unwrap(), ["T-0001"]);
-    }
-
-    #[test]
-    fn yaml_scalar_and_stem_follow_python() {
-        assert_eq!(strip_yaml_scalar("\"a\""), "a");
-        assert_eq!(strip_yaml_scalar("'a'"), "a");
-        assert_eq!(strip_yaml_scalar("\"a'"), "\"a'");
-        assert_eq!(strip_yaml_scalar("\""), "\"");
-        assert_eq!(strip_yaml_scalar("\"\""), "");
-        assert_eq!(stem("T-0001.md"), "T-0001");
-        assert_eq!(stem(".hidden.md"), ".hidden");
-        assert_eq!(stem(".md"), ".md");
-        assert_eq!(stem("a.b.md"), "a.b");
+    fn broken_claims_stay_and_bad_names_write_nothing() {
+        let (_folder, home) = home();
+        let path = session_claim_file(&home, "t1", "developer");
+        record_claim(&home, &claim("a")).unwrap();
+        let good = std::fs::read_to_string(&path).unwrap();
+        for broken in ["", "[]", "{}", &good.replace("\"t1\"", "\"t2\""), &good.replace("\"a\"", "\"\""), &good.replace("\"a\"", "1")] {
+            std::fs::write(&path, broken).unwrap();
+            let PmError::Engine(error) = take_claim(&home, "t1", "developer").unwrap_err() else { panic!("{broken}") };
+            assert!(error.detail.contains("t1@developer.json"), "{}", error.detail);
+            assert!(path.exists(), "{broken}");
+        }
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        for bad in [SessionClaim { session: String::new(), ..claim("a") }, SessionClaim { task: "../evil".into(), ..claim("a") }, SessionClaim { name: "../x".into(), ..claim("a") }] {
+            assert!(record_claim(&home, &bad).is_err(), "{bad:?}");
+        }
+        assert!(!path.parent().unwrap().exists());
     }
 }

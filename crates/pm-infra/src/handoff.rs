@@ -15,11 +15,11 @@ use crate::handoff_git::{ahead_commit_count, shipping_paths, status_short_lines}
 use crate::handoff_log::{commit_handoff_log_change, preview_handoff_log_change, LogCommit, LogPlanInput};
 use crate::lease_store::{runtime_skill_entry, runtime_skill_entry_prefix};
 use crate::paths::{dashboard_file, display, log_file, slot_path, task_pm_state_file, wiki_dir};
-use crate::pool_store::{find_task, read_leases, slots_for_task_strict, with_lease_lock, write_leases};
+use crate::pool_store::{find_task, read_leases, read_records, slots_for_task_strict, with_lease_lock, write_leases};
 use crate::raw_output::{raw_records, raw_storage};
 use crate::regression::{applied_command, slot_check_error, slot_record_state, tree_verification, TreeVerificationError};
 use crate::session_identity::validate_task_name_engine;
-use crate::session_store::{claimed_tickets_for_session, dashboard_lock};
+use crate::handoff_claims::{claimed_tickets_for_session, dashboard_lock};
 use crate::slot_snapshot::{compare_slot_git, snapshot_slot_git};
 use crate::task_lifecycle::close_task_session_after_handoff;
 use crate::task_store::task_archive_candidates;
@@ -223,7 +223,7 @@ fn plan(ctx: &Ctx, request: &HandoffRequest) -> Result<Result<Plan, Exit>, PmErr
         Err(error) => return Err(EngineError::from(error).into()),
     };
     let log_text = read_log_text(&ctx.home)?;
-    let Some(session_num) = infer_next_task_session_num(Some(&state_text), Some(&log_text), task, if record.open() { None } else { record.closed_session })? else {
+    let Some(session_num) = infer_next_task_session_num(Some(&state_text), Some(&log_text), task, if read_records(&ctx.home).map_err(EngineError::from)?.task_open(task) { None } else { record.closed_session })? else {
         out.err_line(&format!(
             "\n[중단] task {} pm_state에서 현재 차수를 추론할 수 없다 — task state를 복구하라.",
             py_repr_str(task)
@@ -746,6 +746,7 @@ pub(crate) mod testhome {
     //! 핸드오프 시험 홈 — 홈 뿌리가 git 저장소이고(커밋 하나, `.local`·`work` 는 ignore), 코드 원격을 clone 한 슬롯 `work/code_1`
     //! (브랜치 `t1`)을 task `t1` 이 보유한다. 대여 기록의 슬롯 상태는 처음에 live 와 같다. 시계는 2026-12-11T02:30:00Z, 현지 +09:00.
     use super::*;
+    use pm_core::worktree_records::{OpenedBy, SessionRow};
     use crate::board_git::testhome::{sh, Memory, PlainDir};
     use crate::clock::UtcInstant;
     use crate::env::Env;
@@ -871,7 +872,7 @@ pub(crate) mod testhome {
             &self.home.root
         }
 
-        /// 대여 기록 — 슬롯 행(슬롯, 저장소, session, state)과 task `t1` 행(session).
+        /// 대여 기록 — 슬롯 행(슬롯, 저장소, session, state)과 task `t1` 행, 그 `pm` 행(session).
         pub fn write_leases(&self, rows: &[(&str, &str, &str, &str)], task_session: &str) {
             let leases: Vec<String> = rows
                 .iter()
@@ -879,8 +880,11 @@ pub(crate) mod testhome {
                     format!(r#"{{"slot": "{slot}", "repo": "{repo}", "session": "{session}", "started": "t", "state": "{state}"}}"#)
                 })
                 .collect();
+            let mut pm = SessionRow::new(TASK, "pm", "claude", OpenedBy::User, "t".into());
+            (pm.id, pm.session) = (1, task_session.to_string());
+            let pm = pm_pycompat::pyjson::dumps(&pm.to_row(), pm_pycompat::pyjson::JsonLayout::OneLine);
             let text = format!(
-                r#"{{"leases": [{}], "tasks": [{{"name": "{TASK}", "prefix": null, "session": "{task_session}", "started": "t"}}]}}"#,
+                r#"{{"leases": [{}], "tasks": [{{"name": "{TASK}", "prefix": null, "started": "t"}}], "sessions": [{pm}], "last_session_id": 1}}"#,
                 leases.join(", ")
             );
             std::fs::write(leases_file(&self.home), text).unwrap();
@@ -917,22 +921,23 @@ pub(crate) mod testhome {
             std::fs::read_to_string(leases_file(&self.home)).unwrap()
         }
 
-        /// task 행의 session 칸을 열고 닫은 차수를 지운다(부트스트랩의 `bind_task` 가 세션을 연 상태).
-        pub fn open_session(&self, session: &str) {
-            let mut tasks = crate::pool_store::read_tasks(&self.home).unwrap();
-            let row = tasks.iter_mut().find(|task| task.name == TASK).expect("task 행");
-            row.session = session.to_string();
-            row.closed_session = None;
-            crate::pool_store::write_tasks(&self.home, &tasks).unwrap();
+        fn set_session(&self, session: &str, closed: Option<u64>) {
+            crate::pool_store::edit_records(&self.home, |records| {
+                records.tasks.iter_mut().find(|task| task.name == TASK).expect("task 행").closed_session = closed;
+                records.named_mut(TASK, "pm").expect("pm 행").session = session.to_string();
+                Ok(())
+            })
+            .unwrap();
         }
 
-        /// task 행을 닫고 닫은 차수를 적는다(핸드오프 종료 기록 뒤 상태).
+        /// `pm` 행의 session 칸을 열고 닫은 차수를 지운다(부트스트랩의 `bind_task` 가 세션을 연 상태).
+        pub fn open_session(&self, session: &str) {
+            self.set_session(session, None);
+        }
+
+        /// task 를 닫고 닫은 차수를 적는다(핸드오프 종료 기록 뒤 상태).
         pub fn close_with_session(&self, number: u64) {
-            let mut tasks = crate::pool_store::read_tasks(&self.home).unwrap();
-            let row = tasks.iter_mut().find(|task| task.name == TASK).expect("task 행");
-            row.session = String::new();
-            row.closed_session = Some(number);
-            crate::pool_store::write_tasks(&self.home, &tasks).unwrap();
+            self.set_session("", Some(number));
         }
 
         /// 홈 저장소 커밋(다음 핸드오프의 커밋 안 한 변경 확인 통과).
@@ -997,9 +1002,7 @@ mod tests {
         let ran = home.run(&request(false));
         assert_eq!(ran.exit(), Exit::Success, "{}{}", ran.out, ran.err);
         let leases = home.leases();
-        assert!(leases.contains(r#""name": "t1",
-      "prefix": null,
-      "session": """#), "{leases}");
+        assert!(!crate::pool_store::read_records(&home.home).unwrap().task_open("t1"), "{leases}");
         assert!(leases.contains(r#""state": "leased""#) && leases.contains(r#""session": "t1""#), "{leases}");
         assert!(ran.out.contains("  ✓ task 종료 기록: t1 → 닫힘 (재실행=같은 차수·다음 bootstrap=재개/N+1)"));
     }
@@ -1181,8 +1184,7 @@ mod tests {
         let error = ran.engine();
         assert_eq!(error.kind, "OS 오류", "{error:?}");
         assert!(ran.out.find("[세션] 종료 기록(닫힘)").unwrap() < ran.out.find("[2/7]").unwrap());
-        assert!(home.leases().contains(r#""session": "",
-      "started": "t""#), "task 행이 닫혔다: {}", home.leases());
+        assert!(!crate::pool_store::read_records(&home.home).unwrap().task_open("t1"), "{}", home.leases());
         assert_eq!(home.log(), log_before);
         let mut permissions = std::fs::metadata(&log_path).unwrap().permissions();
         #[allow(clippy::permissions_set_readonly_false)]

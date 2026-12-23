@@ -326,6 +326,34 @@ pub fn exclusive_file_lock_interruptible<T>(
     result
 }
 
+/// `exclusive_file_lock` 과 같되 다른 핸들이 쥐었으면 기다리지 않고 몸통도 돌리지 않는다(`Ok(None)`).
+pub fn try_file_lock<T>(lock_path: &Path, mode: u32, body: impl FnOnce() -> Result<T, PmError>) -> Result<Option<T>, PmError> {
+    let file = open_lock_file(lock_path, mode).map_err(EngineError::from)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => return Err(lock_error_at(lock_path, false, error).into()),
+    }
+    let result = body().map(Some);
+    file.unlock().map_err(|error| lock_error_at(lock_path, true, error))?;
+    result
+}
+
+/// 다른 핸들이 그 잠금 파일을 배타로 쥐고 있는가. 파일이 없으면 거짓이다. 함께 묻는 두 명령이 서로를 쥔 쪽으로 보지 않도록 나눠
+/// 쥐는 잠금으로 물어본다.
+pub fn lock_is_held(lock_path: &Path) -> Result<bool, FsError> {
+    let file = match std::fs::OpenOptions::new().read(true).write(true).open(lock_path) {
+        Ok(file) => file,
+        Err(error) if is_absent(&error) => return Ok(false),
+        Err(error) => return Err(FsError::io(error, lock_path)),
+    };
+    match file.try_lock_shared() {
+        Ok(()) => file.unlock().map(|()| false).map_err(|error| FsError::Lock { release: true, error }),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(error)) => Err(FsError::Lock { release: false, error }),
+    }
+}
+
 /// 잠금·해제 실패 글(경로 없는 fcntl·LockFileEx 꼴) 끝에 잠금 파일 경로를 붙인다.
 fn lock_error_at(lock_path: &Path, release: bool, error: std::io::Error) -> EngineError {
     let mut engine = EngineError::from(FsError::Lock { release, error });
@@ -521,9 +549,26 @@ fn hook_temp_path(path: &Path) -> PathBuf {
 /// 바꾸기라 돌고 있는 훅은 옛 파일을 끝까지 읽는다. 실패하면 임시 파일을 지우고 오류를 올린다(지우기도 실패하면 `TempLeft`). 부모
 /// 폴더는 만들지 않는다. 상대 경로는 현재 폴더 기준이다.
 pub fn write_hook_atomic(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    write_through_new_temp(path, bytes, HOOK_FILE_MODE, set_hook_mode)
+}
+
+/// 새 상태 파일의 권한(Unix, umask 적용).
+const SHARED_FILE_MODE: u32 = 0o666;
+
+/// `write_atomic` 과 같되 임시 이름에 프로세스 번호와 차례가 들어, 잠금 없이 여러 프로세스가 같은 파일을 바꿔도 서로의 임시 파일을
+/// 건드리지 않는다. 부모 폴더를 만든다.
+pub fn write_atomic_shared(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| FsError::io(error, parent))?;
+    }
+    write_through_new_temp(path, bytes, SHARED_FILE_MODE, |_| Ok(()))
+}
+
+/// 새 임시 파일에 다 쓰고 `finish` 를 거쳐 바꿔 끼운다. 실패하면 임시 파일을 지운다.
+fn write_through_new_temp(path: &Path, bytes: &[u8], mode: u32, finish: impl FnOnce(&Path) -> Result<(), FsError>) -> Result<(), FsError> {
     let target = absolute_path(path)?;
     let temp = hook_temp_path(&target);
-    let written = write_new_temp(&temp, bytes, HOOK_FILE_MODE).and_then(|()| set_hook_mode(&temp)).and_then(|()| atomic_replace(&temp, &target));
+    let written = write_new_temp(&temp, bytes, mode).and_then(|()| finish(&temp)).and_then(|()| atomic_replace(&temp, &target));
     match written {
         Ok(()) => Ok(()),
         Err(error) => match std::fs::remove_file(&temp) {

@@ -1849,3 +1849,15 @@ const WORDING: &[Row] = &[
         from: &["test_spike_lifecycle_parity.py::test_raw_readme_contains_lifecycle_exception"],
     },
 ];
+
+/// 역할 카드는 판마다 출하되고 짧으며, 명령의 차례와 치환 표시를 싣지 않는다.
+#[test]
+fn role_cards_ship_with_every_harness_and_stay_short() {
+    for name in ["claude_code", "codex", "opencode"] {
+        for role in ["developer", "code-reviewer"] {
+            let key = format!("templates/{name}/.project_manager/wiki/roles/{role}.md");
+            let card = &docs().iter().find(|doc| doc.key == key).unwrap_or_else(|| panic!("출하 목록에 없다: {key}")).text;
+            assert!(card.lines().count() <= 50 && !card.contains("{{") && !card.contains("pm session"), "{key}");
+        }
+    }
+}

@@ -9,7 +9,7 @@ use pm_core::engine_place_rules::CommandBranch;
 use pm_core::exit::Exit;
 use pm_core::design_rules::DESIGN_VALUE_FORMS;
 use pm_core::round_rules::ROLE_LABELS;
-use pm_core::ticket_rules::{DISPOSITION_KINDS, IDEA_STATUS_DIRS, STATUS_DIRS};
+use pm_core::ticket_rules::{DISPOSITION_KINDS, IDEA_STATUS_DIRS, STATUS_DIRS, TICKET_TIERS};
 use pm_pycompat::pyfmt::{py_int, py_repr_str};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -25,6 +25,8 @@ const DISPOSITION_VALUE_NAME: &str = "merged|dropped";
 /// `new --estimate` 의 가능한 값과 기본값.
 const ESTIMATE_VALUES: [&str; 3] = ["small", "medium", "large"];
 const ESTIMATE_DEFAULT: &str = "small";
+/// `new --tier` 의 기본값.
+const TIER_DEFAULT: &str = "normal";
 const DESIGN_VALUE_NAME: &str = "값";
 const USER_ACK_VALUE_NAME: &str = "<prefix>";
 /// `cluster new|show` 의 이름 위치 인자 표기.
@@ -111,6 +113,7 @@ pub struct NewArgs {
     pub tag: Option<String>,
     pub estimate: String,
     pub design: Option<String>,
+    pub tier: String,
     pub prefix: Option<String>,
     pub user_ack: Option<String>,
     pub user: Option<String>,
@@ -323,6 +326,8 @@ pub enum PmCommand {
     Adr(crate::adr::AdrCommand),
     /// `pm domain list|affected|capture|capture-draft|lint` (R5-02).
     Domain(crate::domain::DomainCommand),
+    /// `pm session …` — 역할 세션(ADR-0116).
+    Session(crate::session_cmd::SessionCommand),
     /// `pm finish` — 묶음 종결(R4-13).
     Finish(crate::ticket_finish::FinishArgs),
     /// `pm principles judge-recall` (R7-04).
@@ -633,6 +638,7 @@ fn r210_subcommands() -> Vec<Command> {
         .arg(value("depends").long("depends"))
         .arg(value("tag").long("tag"))
         .arg(value("estimate").long("estimate").value_parser(ESTIMATE_VALUES).default_value(ESTIMATE_DEFAULT))
+        .arg(value("tier").long("tier").value_parser(TICKET_TIERS).default_value(TIER_DEFAULT))
         .arg(value("design").long("design").value_name(DESIGN_VALUE_NAME))
         .arg(value("prefix").long("prefix"))
         .arg(user_ack())
@@ -685,6 +691,7 @@ fn parse_r210(name: &str, m: &ArgMatches) -> Option<BoardCommand> {
             depends: text(m, "depends"),
             tag: text(m, "tag"),
             estimate: required(m, "estimate"),
+            tier: required(m, "tier"),
             design: text(m, "design"),
             prefix: text(m, "prefix"),
             user_ack: text(m, "user_ack"),
@@ -776,6 +783,7 @@ pub fn command() -> Command {
         .subcommand(crate::import_cli::import_command())
         .subcommand(crate::clean_tmp::clean_tmp_command())
         .subcommand(crate::desktop::desktop_command())
+        .subcommand(crate::session_cmd::session_command())
 }
 
 /// `argv`(실행 파일 이름 포함)를 해석한다. 해석 오류·도움말은 clap 오류로 돌려준다.
@@ -802,6 +810,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         crate::ticket_finish::FINISH_COMMAND => return Ok(Invocation { home, command: PmCommand::Finish(crate::ticket_finish::parse_finish(board)?) }),
         crate::principles::PRINCIPLES_COMMAND => return Ok(Invocation { home, command: crate::principles::parse_principles(board) }),
         crate::clean_tmp::CLEAN_TMP_COMMAND => return Ok(Invocation { home, command: PmCommand::CleanTmp(crate::clean_tmp::parse_clean_tmp(board)) }),
+        crate::session_cmd::SESSION_COMMAND => return Ok(Invocation { home, command: crate::session_cmd::parse_session(board) }),
         crate::desktop::DESKTOP_COMMAND => return Ok(Invocation { home, command: PmCommand::Desktop }),
         _ => {}
     }
@@ -954,7 +963,7 @@ mod tests {
             ("tier", &[], &["T-NNNN", "pm-direct|normal|hard"]),
             ("design", &[], &["T-NNNN", "required | done | n/a"]),
             ("tier-signals", &[], &["T-NNNN"]),
-            ("new", &["depends", "design", "estimate", "prefix", "repo", "slot", "tag", "task", "touches", "user", "user-ack"], &["title"]),
+            ("new", &["depends", "design", "estimate", "prefix", "repo", "slot", "tag", "task", "tier", "touches", "user", "user-ack"], &["title"]),
             ("promote", &[], &["T-NNNN"]),
             ("promote-scope", &["to"], &["file"]),
             ("idea", &[], &[]),
@@ -1202,24 +1211,24 @@ mod tests {
     // ── R2-10 하위 명령(설계 "인자 해석" 절, 실측 6 의 Python 값) ──
 
     const R210_OK: [(&[&str], &str); 53] = [
-        (&["new", "제목", "--task", "t1"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=\"t1\";title=\"제목\";touches=null;user=null;user_ack=null"),
-        (&["new", "제목", "--to", "a.py"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=\"a.py\";user=null;user_ack=null"),
-        (&["new", "제목", "--des", "done"], "cmd=\"new\";depends=null;design=\"done\";estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
-        (&["new", "제목", "--dep", "T-1"], "cmd=\"new\";depends=\"T-1\";design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
-        (&["new", "제목", "--p", "abc"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=\"abc\";repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
-        (&["new", "제목", "--user-a", "abc"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=\"abc\""),
-        (&["new", "제목", "--user", "me", "--user-ack", "abc"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=\"me\";user_ack=\"abc\""),
-        (&["new", "제목", "--e", "large"], "cmd=\"new\";depends=null;design=null;estimate=\"large\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
-        (&["new", "제목", "--estimate=medium"], "cmd=\"new\";depends=null;design=null;estimate=\"medium\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
-        (&["new", "제목", "--slot", " 2 "], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=2;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
-        (&["new", "제목", "--slot", "-1"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=-1;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
-        (&["new", "제목", "--r", "code"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=\"code\";slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
-        (&["new", "-1"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"-1\";touches=null;user=null;user_ack=null"),
-        (&["new", "--", "-x"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"-x\";touches=null;user=null;user_ack=null"),
-        (&["new", ""], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;title=\"\";touches=null;user=null;user_ack=null"),
-        (&["new", "제목", "--tag", "-1"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=\"-1\";task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
-        (&["new", "제목", "--prefix="], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=\"\";repo=null;slot=null;tag=null;task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
-        (&["new", "제목", "--tag", "a", "--tag", "b"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=\"b\";task=null;title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--task", "t1"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=\"t1\";tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--to", "a.py"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=\"a.py\";user=null;user_ack=null"),
+        (&["new", "제목", "--des", "done"], "cmd=\"new\";depends=null;design=\"done\";estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--dep", "T-1"], "cmd=\"new\";depends=\"T-1\";design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--p", "abc"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=\"abc\";repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--user-a", "abc"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=\"abc\""),
+        (&["new", "제목", "--user", "me", "--user-ack", "abc"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=null;user=\"me\";user_ack=\"abc\""),
+        (&["new", "제목", "--e", "large"], "cmd=\"new\";depends=null;design=null;estimate=\"large\";prefix=null;repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--estimate=medium"], "cmd=\"new\";depends=null;design=null;estimate=\"medium\";prefix=null;repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--slot", " 2 "], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=2;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--slot", "-1"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=-1;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--r", "code"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=\"code\";slot=null;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "-1"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"-1\";touches=null;user=null;user_ack=null"),
+        (&["new", "--", "-x"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"-x\";touches=null;user=null;user_ack=null"),
+        (&["new", ""], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--tag", "-1"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=\"-1\";task=null;tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--prefix="], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=\"\";repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
+        (&["new", "제목", "--tag", "a", "--tag", "b"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=\"b\";task=null;tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
         (&["promote", "T-0001"], "cmd=\"promote\";id=\"T-0001\""),
         (&["promote", "-1"], "cmd=\"promote\";id=\"-1\""),
         (&["promote", "--", "T-0001"], "cmd=\"promote\";id=\"T-0001\""),
@@ -1328,6 +1337,7 @@ mod tests {
                 ("depends", json(a.depends.as_deref())),
                 ("tag", json(a.tag.as_deref())),
                 ("estimate", json(Some(&a.estimate))),
+                ("tier", json(Some(&a.tier))),
                 ("design", json(a.design.as_deref())),
                 ("prefix", json(a.prefix.as_deref())),
                 ("user_ack", json(a.user_ack.as_deref())),

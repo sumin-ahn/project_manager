@@ -212,7 +212,7 @@ fn hook_sets_read_judge_and_match_python_frames() {
     big.push_str("{\"hooks\": []}]}}");
     put(broken.path(), ".claude/settings.json", big.as_bytes());
     let report = check_hook_sets(broken.path(), &["claude"]).unwrap();
-    assert!(report.findings.is_empty() && report.entrypoints.len() == 5, "아주 큰 파일: {}", report.entrypoints.len());
+    assert!(report.findings.is_empty() && report.entrypoints.len() == 6, "아주 큰 파일: {}", report.entrypoints.len());
     std::fs::remove_file(path_of(broken.path(), ".claude/settings.json")).unwrap();
     std::fs::create_dir_all(path_of(broken.path(), ".claude/settings.json")).unwrap();
     let error = check_hook_sets(broken.path(), &["claude"]).expect_err("폴더");

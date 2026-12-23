@@ -15,11 +15,13 @@ use crate::clock::kst_minute_text;
 use crate::ctx::Ctx;
 use crate::git_hooks::{home_hook_needs_rewrite, install_home_hook, reconcile_protected_hooks};
 use crate::lease_store::runtime_skill_entry_prefix;
-use crate::paths::{display, leases_file, log_file, task_pm_state_file, task_session_claim_file};
-use crate::pool_store::{list_tasks, slots_for_task_strict};
+use crate::paths::{display, leases_file, log_file, session_claim_file, task_pm_state_file};
+use crate::pool_store::{read_records, slots_for_task_strict};
+use crate::hook_sets::wait_hook_problem;
+use crate::session_store::{take_claim, SessionClaim};
 use crate::stores::areas_rows;
 use crate::task_lifecycle::{bind_task, BindRefusal};
-use crate::task_store::{read_task_todos, take_task_session_claim, task_archive_candidates, format_todo_line};
+use crate::task_store::{read_task_todos, task_archive_candidates, format_todo_line};
 use crate::worktree_pool::slot_worktree;
 use crate::worktree_status::RepoReads;
 use crate::areas_store::require_home_git_top;
@@ -32,10 +34,11 @@ use pm_core::bootstrap_report::{
 };
 use pm_core::bootstrap_rules::{parse_board_counts, parse_claimed_tickets, parse_open_tickets};
 use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::session_rules::PM_NAME;
 use pm_core::git_hook_rules::HOME_HOOK_REWRITTEN_BOOTSTRAP;
 use pm_core::session_history::{infer_next_session_num, infer_next_task_session_num};
 use pm_core::task_rules::no_task_session_claim_text;
-use pm_core::worktree_records::{Lease, Task};
+use pm_core::worktree_records::Lease;
 use pm_pycompat::pyfmt::py_repr_str;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use std::path::PathBuf;
@@ -65,6 +68,9 @@ pub struct BoardOutput {
 /// board 조회 함수(pm-cli 가 준다).
 pub type BoardFn<'b> = dyn Fn(&Ctx, BoardRead) -> Result<BoardOutput, PmError> + 'b;
 
+/// 안 읽은 메시지를 내는 함수(task 이름을 받는다).
+pub type UnreadFn<'u> = dyn Fn(&Ctx, &str) -> Result<(), PmError> + 'u;
+
 /// 계획 단계 끝 깃발의 글.
 const INTERRUPTED_BEFORE_WRITES: &str = "[중단] Ctrl+C — 쓰기 전에 멈췄다. 대여 기록·pm_state·작업 폴더는 바꾸지 않았다.";
 /// 쓰기 단계 뒤 깃발의 글.
@@ -85,7 +91,7 @@ enum Plan {
 
 /// 계획 단계가 모은 값.
 struct Planned {
-    session: String,
+    claim: SessionClaim,
     /// 보유 슬롯(이름 순)과 그 폴더(없으면 None — 결함 확인을 지났으면 언제나 Some).
     slots: Vec<(Lease, Option<PathBuf>)>,
     /// 재개면 계획 단계에서 읽은 pm_state 와 할 일(새 task 는 열고 나서 읽는다).
@@ -100,7 +106,8 @@ fn refused(ctx: &Ctx, text: &str) -> Exit {
 }
 
 /// `pm bootstrap --task <t> [--json] [--force]` — 0 성공, 1 거절·엔진 오류·lint 막힘, 130 Ctrl+C.
-pub fn run_bootstrap(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, interrupted: &dyn Fn() -> bool) -> Result<Exit, PmError> {
+/// `unread` 는 이 task 의 PM 에게 온 안 읽은 메시지를 내는 함수다(pm-cli 가 준다). 사람이 읽는 출력의 맨 앞에서 부른다.
+pub fn run_bootstrap(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &UnreadFn, interrupted: &dyn Fn() -> bool) -> Result<Exit, PmError> {
     let timestamp = kst_minute_text(ctx.clock);
     // 계획 단계의 git 이 Ctrl+C 로 끊기면 거절이나 오류로 끝난다. 깃발이 서 있으면 그 글을 쓰고 130(I10).
     let planned = match plan(ctx, request, board) {
@@ -117,7 +124,7 @@ pub fn run_bootstrap(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, int
         ctx.out.err_line(INTERRUPTED_BEFORE_WRITES);
         return Ok(Exit::Interrupted);
     }
-    match write_stage(ctx, request, board, *planned, timestamp) {
+    match write_stage(ctx, request, board, unread, *planned, timestamp) {
         Ok(_) if interrupted() => {
             ctx.out.err_line(INTERRUPTED_AFTER_WRITES);
             Ok(Exit::Interrupted)
@@ -160,14 +167,18 @@ fn plan(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn) -> Result<Plan, 
         slots.push((lease, path));
     }
     require_home_git_top(ctx.git, &ctx.home)?;
-    let Some(session) = take_task_session_claim(&ctx.home, task)? else {
-        let path = display(&task_session_claim_file(&ctx.home, task));
+    let Some(claim) = take_claim(&ctx.home, task, PM_NAME)? else {
+        let path = display(&session_claim_file(&ctx.home, task, PM_NAME));
         return Ok(Plan::Refused(format!("[중단] {}", no_task_session_claim_text(task, &path))));
     };
-    let row: Option<Task> = list_tasks(&ctx.home)?.into_iter().find(|row| row.name == task);
+    if let Some(problem) = wait_hook_problem(&ctx.home.root, &claim.harness)? {
+        return Ok(Plan::Refused(format!("[중단] {problem}")));
+    }
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    let row = records.tasks.iter().find(|row| row.name == task);
     let mut handover = None;
     let mut resumed_state = None;
-    match &row {
+    match row {
         None => {
             let archives = task_archive_candidates(&ctx.home, task)?;
             if !archives.is_empty() {
@@ -177,7 +188,7 @@ fn plan(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn) -> Result<Plan, 
             }
         }
         Some(row) => {
-            let elsewhere = !row.session.is_empty() && row.session != session;
+            let elsewhere = records.named(task, PM_NAME).is_some_and(|pm| !pm.session.is_empty() && pm.session != claim.session);
             if elsewhere {
                 let materials = handover_materials(ctx, task, &slots, board)?;
                 if !request.force {
@@ -204,7 +215,7 @@ fn plan(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn) -> Result<Plan, 
         Err(VerifyStop::Refused(text)) => return Ok(Plan::Refused(format!("[중단] {text}"))),
         Err(VerifyStop::Pm(error)) => return Err(error),
     }
-    Ok(Plan::Ready(Box::new(Planned { session, slots, resumed_state, handover })))
+    Ok(Plan::Ready(Box::new(Planned { claim, slots, resumed_state, handover })))
 }
 
 /// 보유 슬롯 전수의 0단계 결함 — 하나라도 있으면 전부를 적은 거절 글(머리와 슬롯마다 세 줄).
@@ -254,11 +265,11 @@ fn checked_list(output: &BoardOutput) -> Result<String, PmError> {
 }
 
 /// 쓰기 단계(설계 11.2절).
-fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, planned: Planned, timestamp: String) -> Result<Exit, PmError> {
+fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &UnreadFn, planned: Planned, timestamp: String) -> Result<Exit, PmError> {
     let task = request.task.as_str();
-    let Planned { session, slots, resumed_state, handover } = planned;
+    let Planned { claim, slots, resumed_state, handover } = planned;
     let registered: Vec<String> = registered_repos(&areas_rows(&ctx.home)?).into_iter().collect();
-    let outcome = match bind_task(ctx, task, &session, &registered, request.force).map_err(slot_op_error)? {
+    let outcome = match bind_task(ctx, task, &claim, &registered, request.force).map_err(slot_op_error)? {
         Ok(outcome) => outcome,
         Err(BindRefusal::Elsewhere(elsewhere)) => {
             let materials = handover_materials(ctx, task, &slots, board)?;
@@ -272,6 +283,9 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, planned: 
                 .collect();
             return Ok(refused(ctx, &archived_refusal(task, &names, runtime_skill_entry_prefix(ctx.env))));
         }
+        Err(BindRefusal::RoleSession(owner, name)) => {
+            return Ok(refused(ctx, &format!("[중단] 이 세션은 {owner} 의 {name} 로 등록돼 있어 PM 이 될 수 없다. 새 세션을 열어 `pm bootstrap --task {task}` 를 실행한다.")));
+        }
         Err(BindRefusal::PmStateMissing(path)) => {
             return Ok(refused(
                 ctx,
@@ -279,12 +293,12 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, planned: 
             ));
         }
     };
-    if let Some(forced) = &outcome.forced {
+    if outcome.forced {
         let materials = match handover {
             Some(materials) => materials,
             None => handover_materials(ctx, task, &slots, board)?,
         };
-        ctx.out.err_line(&force_handover_notice(task, &forced.started, &materials));
+        ctx.out.err_line(&force_handover_notice(task, &outcome.task.started, &materials));
     }
     if !outcome.switched.is_empty() {
         ctx.out.err_line(&switched_notice(&outcome.switched));
@@ -385,6 +399,7 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, planned: 
     if request.json {
         ctx.out.machine_line(&dumps(&build_json(&report), JsonLayout::Indent2));
     } else {
+        unread(ctx, task)?;
         ctx.out.line(&build_markdown(&report));
     }
     if lint_blocking {
@@ -423,7 +438,7 @@ mod tests {
     use super::*;
     use crate::git::{GitError, GitOutput, GitRunner};
     use crate::paths::{leases_file, task_pm_state_template_file};
-    use crate::task_store::record_task_session_claim;
+    use crate::session_store::{record_claim, testclaim::pm_claim};
     use crate::worktree_pool::fake::PoolHome;
     use std::cell::Cell;
     use std::path::Path;
@@ -474,7 +489,9 @@ mod tests {
         let home = PoolHome::new();
         std::fs::write(task_pm_state_template_file(&home.home), "{{DATE}}\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n")
             .unwrap();
-        record_task_session_claim(&home.home, "t9", "sess-A").unwrap();
+        record_claim(&home.home, &pm_claim("t9", "sess-A")).unwrap();
+        std::fs::create_dir_all(home.root().join(".claude")).unwrap();
+        std::fs::write(home.root().join(".claude/settings.json"), crate::shipped::file("templates/claude_code/.claude/settings.json").unwrap().bytes).unwrap();
         home
     }
 
@@ -487,11 +504,11 @@ mod tests {
     fn interrupt_before_writes_changes_nothing_but_the_claim() {
         let home = home_with_claim();
         let git = HomeGit { root: home.root().to_path_buf(), fail_log: false };
-        let exit = run_bootstrap(&home.ctx(&git), &request(), &board, &|| true).unwrap();
+        let exit = run_bootstrap(&home.ctx(&git), &request(), &board, &|_, _| Ok(()), &|| true).unwrap();
         assert_eq!(exit, Exit::Interrupted);
         assert_eq!(home.stderr(), format!("{INTERRUPTED_BEFORE_WRITES}\n"));
         assert!(!leases_file(&home.home).exists() && !task_pm_state_file(&home.home, "t9").exists());
-        assert!(!task_session_claim_file(&home.home, "t9").exists());
+        assert!(!session_claim_file(&home.home, "t9", PM_NAME).exists());
     }
 
     /// 쓰기 단계 뒤 깃발은 끝까지 한 뒤(task 를 열고 출력) 알림과 130.
@@ -504,7 +521,7 @@ mod tests {
             calls.set(calls.get() + 1);
             calls.get() > 1
         };
-        let exit = run_bootstrap(&home.ctx(&git), &request(), &board, &flag).unwrap();
+        let exit = run_bootstrap(&home.ctx(&git), &request(), &board, &|_, _| Ok(()), &flag).unwrap();
         assert_eq!(exit, Exit::Interrupted);
         assert_eq!(home.stderr(), format!("{INTERRUPTED_AFTER_WRITES}\n"));
         assert!(task_pm_state_file(&home.home, "t9").exists());
@@ -521,13 +538,13 @@ mod tests {
             calls.set(calls.get() + 1);
             calls.get() > 1
         };
-        let exit = run_bootstrap(&home.ctx(&git), &request(), &board, &flag).unwrap();
+        let exit = run_bootstrap(&home.ctx(&git), &request(), &board, &|_, _| Ok(()), &flag).unwrap();
         assert_eq!(exit, Exit::Interrupted);
         assert!(home.stderr().starts_with("[엔진 오류] 명령 실패: "), "{}", home.stderr());
         // 깃발이 없으면 같은 실패는 엔진 오류로 올라간다.
         let home = home_with_claim();
         let git = HomeGit { root: home.root().to_path_buf(), fail_log: true };
-        assert!(matches!(run_bootstrap(&home.ctx(&git), &request(), &board, &|| false), Err(PmError::Engine(_))));
+        assert!(matches!(run_bootstrap(&home.ctx(&git), &request(), &board, &|_, _| Ok(()), &|| false), Err(PmError::Engine(_))));
     }
 
     /// 세션 기록이 없으면 `[중단]` 과 1, 아무것도 쓰지 않는다(git 은 홈 확인 한 번).
@@ -535,7 +552,7 @@ mod tests {
     fn missing_claim_refuses_without_writes() {
         let home = PoolHome::new();
         let git = HomeGit { root: home.root().to_path_buf(), fail_log: false };
-        let exit = run_bootstrap(&home.ctx(&git), &request(), &board, &|| false).unwrap();
+        let exit = run_bootstrap(&home.ctx(&git), &request(), &board, &|_, _| Ok(()), &|| false).unwrap();
         assert_eq!(exit, Exit::Rejected);
         assert!(home.stderr().starts_with("[중단] task 't9' 의 하네스 세션 기록이 없다."), "{}", home.stderr());
         assert!(!leases_file(&home.home).exists());
@@ -561,7 +578,7 @@ mod tests {
             crate::task_lifecycle::create_task(&ctx, "t9", &[]).unwrap();
             crate::task_lifecycle::add_task_todo(&ctx, "t9", "한글 할 일").unwrap();
             let request = BootstrapRequest { json, ..request() };
-            assert_eq!(run_bootstrap(&ctx, &request, &board, &|| false).unwrap(), Exit::Success);
+            assert_eq!(run_bootstrap(&ctx, &request, &board, &|_, _| Ok(()), &|| false).unwrap(), Exit::Success);
             out.finish().unwrap();
             let written = memory.text();
             if json {
@@ -577,17 +594,17 @@ mod tests {
     #[test]
     fn plan_error_after_interrupt_is_130() {
         let home = home_with_claim();
-        let exit = run_bootstrap(&home.ctx(&BrokenTopGit), &request(), &board, &|| true).unwrap();
+        let exit = run_bootstrap(&home.ctx(&BrokenTopGit), &request(), &board, &|_, _| Ok(()), &|| true).unwrap();
         assert_eq!(exit, Exit::Interrupted);
         assert!(home.stderr().starts_with("[중단] PM 홈이 git 저장소가 아닙니다"), "{}", home.stderr());
         assert!(!leases_file(&home.home).exists());
         // 깃발이 없으면 지금 동작 그대로(거절 글과 오류 꼴).
         let home = home_with_claim();
-        assert!(matches!(run_bootstrap(&home.ctx(&BrokenTopGit), &request(), &board, &|| false), Err(PmError::Reject(_))));
+        assert!(matches!(run_bootstrap(&home.ctx(&BrokenTopGit), &request(), &board, &|_, _| Ok(()), &|| false), Err(PmError::Reject(_))));
         // 거절(세션 기록 없음)도 깃발이면 130.
         let home = PoolHome::new();
         let git = HomeGit { root: home.root().to_path_buf(), fail_log: false };
-        assert_eq!(run_bootstrap(&home.ctx(&git), &request(), &board, &|| true).unwrap(), Exit::Interrupted);
+        assert_eq!(run_bootstrap(&home.ctx(&git), &request(), &board, &|_, _| Ok(()), &|| true).unwrap(), Exit::Interrupted);
         assert!(home.stderr().starts_with("[중단] task 't9' 의 하네스 세션 기록이 없다."), "{}", home.stderr());
     }
 }

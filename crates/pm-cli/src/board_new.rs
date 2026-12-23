@@ -201,6 +201,7 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
         set_key(&mut fm, "tags", split_list(args.tag.as_deref()));
         set_key(&mut fm, "estimate", text(&args.estimate));
         set_key(&mut fm, "design", design_value.clone());
+        set_key(&mut fm, "tier", text(&args.tier));
         // 판정이 잠금 안에서 처음 제품 연결을 요구하면 그때 구한다(보통은 잠금 밖에서 구한 값을 그대로 쓴다).
         let mut cluster_record = None;
         if !is_draft || positional {

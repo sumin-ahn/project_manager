@@ -86,7 +86,7 @@ fn open_task(home: &SlotHome, name: &str) {
     let engine = pm_infra::paths::home_at(&home.home, None, None).unwrap();
     let real = pm_infra::git::RealGit::new(&env).unwrap();
     let ctx = pm_infra::ctx::Ctx { home: engine, cwd: &home.home, env: &env, git: &real, out: &out, clock: &pm_infra::clock::SystemClock };
-    pm_infra::task_lifecycle::bind_task(&ctx, name, "s-test", &[], false).unwrap().unwrap();
+    pm_infra::task_lifecycle::bind_task(&ctx, name, &common::pm_claim(name, "s-test"), &[], false).unwrap().unwrap();
 }
 
 fn todo_file(home: &SlotHome, name: &str) -> std::path::PathBuf {

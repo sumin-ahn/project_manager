@@ -105,7 +105,7 @@ fn under(repo: &Path, rel: &str) -> PathBuf {
 }
 
 /// `_git_scope_nested_git` — 조상 폴더 가운데 `.git` 을 가진 것이 있는가(경로 자신은 제외).
-fn nested_git(repo: &Path, rel: &str) -> Result<bool, EngineError> {
+pub fn nested_git(repo: &Path, rel: &str) -> Result<bool, EngineError> {
     let relative = Path::new(rel);
     let mut parent = relative.parent();
     while let Some(folder) = parent.filter(|folder| !folder.as_os_str().is_empty() && *folder != Path::new(".")) {

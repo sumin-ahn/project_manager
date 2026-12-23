@@ -1,0 +1,193 @@
+//! 편지의 번호, 등록 번호, 깨진 기록, 자기 파일만 커밋하기(AT-003).
+
+use crate::session_rig::{work, write, SessionRig, TASK};
+use pm_core::exit::PmError;
+use pm_core::session_rules::MailKind;
+use pm_core::worktree_records::{OpenedBy, SessionRow};
+use pm_infra::clock::SystemClock;
+use pm_infra::pool_store::{edit_records, read_records};
+use pm_infra::session_commit::{commit_files, remove_files, slot_changes, split_changes, CommitOutcome, SlotChange};
+use pm_infra::session_store::{mail, mails_after, mark_read, post, NewMail};
+
+fn message(to: u64, text: &str) -> NewMail<'static> {
+    NewMail { kind: MailKind::Message, from: None, to, tickets: Vec::new(), rounds: Vec::new(), text: text.into() }
+}
+
+/// 스레드 여덟이 함께 보내도 번호가 1부터 이어지고 빠진 편지가 없다.
+#[test]
+fn parallel_posts_number_every_mail_once() {
+    let rig = SessionRig::new("post");
+    const EACH: usize = 5;
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            let home = &rig.home;
+            scope.spawn(move || {
+                for index in 0..EACH {
+                    edit_records(home, |records| post(home, &SystemClock, records, message(2, &format!("{thread}-{index}")))).unwrap();
+                }
+            });
+        }
+    });
+    let mails = mails_after(&rig.home, 2, 0).unwrap();
+    assert_eq!(mails.iter().map(|mail| mail.n).collect::<Vec<_>>(), (1..=8 * EACH as u64).collect::<Vec<_>>());
+    let mut texts: Vec<&str> = mails.iter().map(|mail| mail.text.as_str()).collect();
+    texts.sort_unstable();
+    texts.dedup();
+    assert_eq!(texts.len(), 8 * EACH);
+    assert_eq!(rig.row("developer").mail_to, 8 * EACH as u64);
+    assert_eq!(mail(&rig.home, 7).unwrap().unwrap().text, mails[6].text);
+    assert!(mail(&rig.home, 400).unwrap().is_none());
+    mark_read(&rig.home, 2, 12).unwrap();
+    mark_read(&rig.home, 2, 3).unwrap();
+    assert_eq!(rig.row("developer").read_to, 12, "읽은 자리는 뒤로 가지 않는다");
+}
+
+/// 편지를 적은 뒤 기록 쓰기가 실패하면 그 줄은 아무도 가리키지 않고, 다음 번호는 그 뒤부터다.
+#[test]
+fn a_mail_without_its_record_never_shares_a_number() {
+    let rig = SessionRig::new("orphan");
+    let failed = edit_records(&rig.home, |records| {
+        post(&rig.home, &SystemClock, records, message(2, "버려진 줄"))?;
+        Err::<(), _>(PmError::Reject("쓰기 실패".into()))
+    });
+    assert!(failed.is_err());
+    assert_eq!(rig.row("developer").mail_to, 0);
+    let sent = edit_records(&rig.home, |records| post(&rig.home, &SystemClock, records, message(3, "다음"))).unwrap();
+    assert_eq!(sent.n, 2);
+}
+
+/// 행을 지워도 등록 번호를 다시 쓰지 않는다. 앞 세션의 표시나 편지가 새 세션의 것이 되지 않는다.
+#[test]
+fn session_ids_are_never_reused() {
+    let rig = SessionRig::new("ids");
+    let add = |name: &str| {
+        edit_records(&rig.home, |records| {
+            records.sessions.retain(|row| row.name != "code-reviewer" && row.name != "qa");
+            Ok(records.add_session(SessionRow::new(TASK, name, "claude", OpenedBy::Pm, "t".into())))
+        })
+        .unwrap()
+    };
+    assert_eq!((add("qa"), add("qa")), (5, 6));
+}
+
+/// 읽을 수 없는 기록과 편지함은 빈 것으로 보지 않고 파일 이름을 적은 오류다.
+#[test]
+fn damaged_records_are_errors_with_the_file_name() {
+    let rig = SessionRig::new("damaged");
+    let whole = std::fs::read_to_string(rig.leases_path()).unwrap();
+    for broken in [&whole[..whole.len() / 2], r#"{"sessions": {}}"#, r#"{"sessions": [1]}"#, r#"{"sessions": [{"id": 1}]}"#] {
+        std::fs::write(rig.leases_path(), broken).unwrap();
+        let error = read_records(&rig.home).unwrap_err().to_string();
+        assert!(error.contains("worktree-leases.json"), "{error}");
+        assert!(edit_records(&rig.home, |_| Ok(())).is_err());
+        assert_eq!(std::fs::read_to_string(rig.leases_path()).unwrap(), broken, "읽지 못한 기록을 고쳐 쓰지 않는다");
+    }
+    std::fs::write(rig.leases_path(), &whole).unwrap();
+    write(&rig.home.local_dir.join("mail.jsonl"), "{\"n\": 1\n");
+    let error = mails_after(&rig.home, 2, 0).unwrap_err();
+    assert!(matches!(&error, PmError::Engine(error) if error.detail.contains("mail.jsonl")), "{error:?}");
+}
+
+/// 자기 파일만 커밋한다. 남이 고치던 변경, 남이 index 에 올린 것, 새 파일은 그대로다. 지운 파일과 이상한 이름의 파일도 커밋된다.
+#[test]
+fn commit_takes_only_the_given_files() {
+    let rig = SessionRig::new("commit");
+    let tree = rig.slot();
+    write(&tree.join("a.txt"), "내 것\n");
+    write(&tree.join("새 [파일].txt"), "내 새 것\n");
+    std::fs::remove_file(tree.join("dir/c.txt")).unwrap();
+    write(&tree.join("b.txt"), "남의 것\n");
+    write(&tree.join("others.txt"), "남의 새 것\n");
+    rig.git(&tree, &["add", "b.txt"]);
+    write(&tree.join("b.txt"), "남이 더 고침\n");
+    let files: Vec<String> = ["a.txt", "dir/c.txt", "새 [파일].txt"].map(String::from).to_vec();
+    let scratch = rig.home.local_dir.join("sessions/2.paths");
+    let made = rig.with_ctx(|ctx| commit_files(ctx, &tree, &files, "T-0001 #1 내 것", &scratch)).unwrap();
+    let CommitOutcome::Made { sha, patch } = made else { panic!("{made:?}") };
+    assert_eq!(rig.git(&tree, &["rev-parse", "HEAD"]).trim(), sha);
+    assert_eq!(patch.len(), 40);
+    assert_eq!(rig.git(&tree, &["-c", "core.quotepath=false", "show", "--format=%s", "--name-status", "HEAD"]), "T-0001 #1 내 것\n\nM\ta.txt\nD\tdir/c.txt\nA\t새 [파일].txt\n");
+    assert_eq!(rig.git(&tree, &["status", "--porcelain"]), "MM b.txt\n?? others.txt\n");
+    assert_eq!(rig.git(&tree, &["show", ":b.txt"]), "남의 것\n");
+    assert!(!scratch.exists());
+    // 메시지와 부모가 달라도 변경이 같으면 값이 같다.
+    rig.git(&tree, &["commit", "-q", "--amend", "--only", "-m", "다른 말"]);
+    let amended = pm_infra::git::RealGit::new(&rig.env).unwrap().patch_id(&tree, "HEAD").unwrap();
+    assert_eq!(amended, patch);
+}
+
+/// git 이 커밋을 거부하면 index 와 새 파일의 상태가 처음과 같다.
+#[test]
+fn refused_commit_restores_the_index() {
+    let rig = SessionRig::new("refused");
+    let tree = rig.slot();
+    write(&tree.join("a.txt"), "고침\n");
+    write(&tree.join("new.txt"), "새것\n");
+    let hook = tree.join(".git/hooks/pre-commit");
+    write(&hook, "#!/bin/sh\necho 막음 >&2\nexit 1\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let before = rig.git(&tree, &["status", "--porcelain"]);
+    let files = ["a.txt".to_string(), "new.txt".to_string()];
+    let outcome = rig.with_ctx(|ctx| commit_files(ctx, &tree, &files, "x", &rig.home.local_dir.join("paths"))).unwrap();
+    assert!(matches!(&outcome, CommitOutcome::Refused(text) if text.contains("막음")), "{outcome:?}");
+    assert_eq!(rig.git(&tree, &["status", "--porcelain"]), before);
+}
+
+/// 변경 가르기의 표 — 자기 표시, 남의 표시, 표시 없음, 혼자일 때, `--add` 와 `--leave` 의 잘못.
+#[test]
+fn changes_are_split_by_their_marks() {
+    let changes: Vec<SlotChange> = ["mine", "theirs", "loose"].map(|path| SlotChange { code: " M".into(), path: path.into() }).to_vec();
+    let editing = [("mine".to_string(), 2), ("theirs".to_string(), 3), ("reverted".to_string(), 2)];
+    let split = |alone, add: &[&str], leave: &[&str]| {
+        let owned = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect::<Vec<_>>();
+        split_changes(&changes, &editing, 2, alone, &owned(add), &owned(leave)).map(|split| (split.mine.join(","), split.unmarked.join(",")))
+    };
+    assert_eq!(split(false, &[], &[]).unwrap(), ("mine".into(), "loose".into()));
+    assert_eq!(split(true, &[], &[]).unwrap(), ("mine,loose".into(), String::new()), "혼자 일하면 묻지 않는다");
+    assert_eq!(split(false, &["loose"], &[]).unwrap(), ("mine,loose".into(), String::new()));
+    assert_eq!(split(false, &[], &["loose"]).unwrap(), ("mine".into(), String::new()));
+    assert_eq!(split(true, &[], &["loose"]).unwrap(), ("mine".into(), String::new()));
+    assert_eq!(split(false, &["theirs", "none"], &["mine", "gone"]).unwrap_err().len(), 4);
+    assert_eq!(split(false, &["loose"], &["loose"]).unwrap_err().len(), 1);
+}
+
+/// 추적하는 파일과 자기가 만든 새 파일만 지운다. 하나라도 걸리면 아무것도 지우지 않는다.
+#[test]
+fn remove_deletes_only_what_git_or_the_session_can_restore() {
+    let rig = SessionRig::new("remove");
+    rig.change("developer", |row| row.work.push(work("T-0001", "developer", "work/code_1")));
+    let tree = rig.slot();
+    write(&tree.join("loose.txt"), "누구 것인지 모름\n");
+    let remove = |paths: &[&str]| {
+        let paths: Vec<_> = paths.iter().map(|path| tree.join(path)).collect();
+        rig.with_ctx(|ctx| remove_files(ctx, &rig.row("developer"), &paths)).unwrap()
+    };
+    let problems = remove(&["a.txt", "loose.txt", "dir", "none.txt", "../code_2/a.txt"]).unwrap_err();
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    assert!(tree.join("a.txt").exists() && rig.editing().is_empty());
+    remove(&["a.txt", "dir/c.txt"]).unwrap();
+    assert_eq!(rig.editing(), [("a.txt".to_string(), 2), ("dir/c.txt".to_string(), 2)]);
+    let changes = rig.with_ctx(|ctx| slot_changes(ctx.git, &tree)).unwrap();
+    assert_eq!(changes.iter().filter(|change| change.code == " D").count(), 2);
+    // 남이 고치는 중인 파일은 지우지 않는다.
+    write(&tree.join("b.txt"), "남이 고침\n");
+    edit_records(&rig.home, |records| {
+        records.leases[0].editing.push(("b.txt".into(), 3));
+        Ok(())
+    })
+    .unwrap();
+    let problems = remove(&["b.txt"]).unwrap_err();
+    assert!(problems[0].contains("developer-order 가 고치는 중이다"), "{problems:?}");
+    #[cfg(unix)]
+    {
+        // 링크는 가리키는 쪽이 아니라 링크를 지운다.
+        std::os::unix::fs::symlink("../code_2/a.txt", tree.join("link")).unwrap();
+        rig.git(&tree, &["add", "link"]);
+        remove(&["link"]).unwrap();
+        assert!(std::fs::symlink_metadata(tree.join("link")).is_err() && tree.join("../code_2/a.txt").exists());
+    }
+}

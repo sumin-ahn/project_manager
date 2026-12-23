@@ -641,6 +641,16 @@ pub fn render_pm_review_disposition_template(
     Ok(format!("```{PM_REVIEW_DISPOSITION_BLOCK}\n{}\n```\n", render_json(&payload)))
 }
 
+/// 이 리뷰 라운드에 PM 이 판정하지 않은 지적이 있는가. 지적이 없는 라운드는 거짓이다. 읽을 수 없으면 까닭 글이다.
+pub fn has_undecided_findings(ticket_text: &str, rounds: &[Round], review: &Round) -> Result<bool, String> {
+    match render_pm_review_disposition_template(ticket_text, rounds, Some(review.ordinal), Some(&review.role)) {
+        Ok(form) => Ok(!form.contains(FINDING_ZERO_KEY)),
+        // 모두 판정했거나, 앞 지적의 확인만 한 라운드다.
+        Err(ContractError::Review(ReviewError { code: ReviewErrorCode::Pending, .. }) | ContractError::Delegate(_)) => Ok(false),
+        Err(error) => Err(error.message().to_string()),
+    }
+}
+
 // ── 수락 목록 글 ─────────────────────────────────────────────────────────
 
 /// `render_pm_review_accepted(ticket, review_accepted)` — developer 프롬프트에 붙이는 수락한 지적 글. 0건이면 빈 글.

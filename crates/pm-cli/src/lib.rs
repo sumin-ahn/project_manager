@@ -57,7 +57,12 @@ mod import_cli;
 mod import_cmd;
 pub mod log;
 pub mod principles;
+mod session_assign;
+mod session_cmd;
+mod session_list;
+mod session_submit;
 mod task_args;
+mod text_arg;
 pub mod ticket_finish;
 #[cfg(test)]
 mod test_git;
@@ -70,6 +75,7 @@ use pm_core::conf_keys::{key_registry_json, render_key_table};
 use pm_core::engine_pin::EngineIdentity;
 use pm_core::engine_place_rules::{record_action, CommandBranch, RecordAction};
 use pm_core::exit::{Exit, PmError};
+use pm_core::session_rules::{command_access, CommandAccess};
 use pm_infra::bridge::{bridge_pending_line, v1_engine_present};
 use pm_infra::clock::Clock;
 use pm_infra::ctx::Ctx;
@@ -77,9 +83,11 @@ use pm_infra::engine_pin_store::{record_check, record_refusal};
 use pm_infra::env::Env;
 use pm_infra::exit_report::run_guarded;
 use pm_infra::git::{CachingGit, GitRunner, RealGit};
+use pm_infra::guard::command_refusal;
 use pm_infra::home_lookup::{find_root, locate_root};
 use pm_infra::out::Out;
 use pm_infra::paths::home_at;
+use pm_infra::session_store::{caller, session_home, sessions_in_env};
 use pm_pycompat::pyjson::{dumps, JsonLayout};
 use std::ffi::OsString;
 use std::io::BufRead;
@@ -120,10 +128,11 @@ pub fn main_with(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, input: I
 }
 
 fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, clock: &dyn Clock, wrap_git: &WrapGit) -> Result<Exit, PmError> {
-    let Invocation { home, command } = match cli::parse(argv) {
+    let Invocation { home, command } = match cli::parse(argv.iter().cloned()) {
         Ok(invocation) => invocation,
         Err(error) => return Ok(report_parse_error(&error, out)),
     };
+    refuse_for_role(&command, &argv, home.as_deref(), cwd, env)?;
     // 하위 명령이 빠진 `pm config`·그룹 도움말은 홈을 찾지 않는다(어느 폴더에서나 도움말이다).
     if let PmCommand::Help { text, exit } = &command {
         for line in text.lines() {
@@ -163,7 +172,8 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         return update_command(options, home.as_deref(), cwd, env, out, clock, wrap_git);
     }
     let root = locate_root(cwd, home.as_deref())?;
-    let home = home_at(&root, None, None)?;
+    // 세션 명령은 슬롯에 `.project_manager` 가 있는 저장소에서 불러도 PM 홈의 기록을 쓴다.
+    let home = if matches!(command, PmCommand::Session(_)) { session_home(&root)? } else { home_at(&root, None, None)? };
     // 가드·소유 홈 해석이 먼저다(가드 글이 기록 글보다 이긴다). 맞춘 판 기록은 명령이 기록을 읽고 쓰는 홈에서 본다.
     let pinned = match dispatch::pin_home(&command, &home, out)? {
         dispatch::PinHome::Stop(exit) => return Ok(exit),
@@ -188,6 +198,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         PmCommand::Adr(command) => return adr::run_adr(&ctx, &command),
         PmCommand::Domain(command) => return domain::run_domain(&ctx, &command),
         PmCommand::AdditionalReviewer(args) => return additional_reviewer::cmd_additional_reviewer(&ctx, &args),
+        PmCommand::Session(command) => return session_cmd::run(&ctx, &command),
         PmCommand::Finish(args) => return ticket_finish::run_finish(&ctx, &args),
         PmCommand::Principles(command) => return principles::run_principles(&ctx, &command),
         PmCommand::ConfigBare { .. } => return config_console::run_console(&ctx, input.reader.as_mut(), &config_console::CommandActions),
@@ -226,6 +237,23 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         BoardCommand::VerifiedAtRepin(args) => board_repin::cmd_verified_at_repin(&ctx, args),
         BoardCommand::HookTool { session } => hook::board_hook_tool(&ctx, session),
         BoardCommand::HookContext { harness, session } => hook::board_hook_context(&ctx, harness, session),
+    }
+}
+
+/// 역할 세션이 부를 수 없는 명령이면 거절한다. 훅이 없어도 `pm` 이 스스로 지키는 자리다. 하네스와 git 이 부르는 훅은 그 환경에도 세션
+/// 번호가 있어 보지 않는다. 등록된 세션을 찾을 때만 홈을 찾으므로 홈 없이 도는 명령은 그대로다.
+fn refuse_for_role(command: &PmCommand, argv: &[OsString], home: Option<&Path>, cwd: &Path, env: &Env) -> Result<(), PmError> {
+    if command.branch() == CommandBranch::Hook || sessions_in_env(env)?.is_empty() {
+        return Ok(());
+    }
+    let args: Vec<String> = argv.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    if command_access(&args) == CommandAccess::Allowed {
+        return Ok(());
+    }
+    let Some(root) = find_root(cwd, home)? else { return Ok(()) };
+    match caller(&session_home(&root)?, env)?.and_then(|row| command_refusal(&row, &args)) {
+        Some(text) => Err(PmError::Reject(text)),
+        None => Ok(()),
     }
 }
 

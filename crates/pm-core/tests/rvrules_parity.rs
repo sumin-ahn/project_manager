@@ -925,6 +925,18 @@ fn architect_placeholder_difference(name: &str, want: &str, got: &JValue) -> boo
     text.starts_with("architect test.id 형식 불일치: ") || row_rule || skeleton
 }
 
+/// 알려진 차이(T-1187 PM 판단 2026-12-23): `design: n/a` 는 developer 라운드를 막지 않는다. Python 이 그 까닭으로 거부한 `developer_form`
+/// 만 견주지 않는다(같은 줄의 다른 칸은 그대로 견준다).
+fn design_not_needed_difference(want: &JValue, got: JValue) -> JValue {
+    let refused = want.get("developer_form").and_then(|form| form.get("text")).and_then(JValue::as_str).is_some_and(|text| text.contains("(design: n/a)"));
+    match got {
+        JValue::Obj(pairs) if refused => {
+            JValue::Obj(pairs.into_iter().map(|(key, item)| if key == "developer_form" { (key, want.get("developer_form").cloned().expect("칸")) } else { (key, item) }).collect())
+        }
+        other => other,
+    }
+}
+
 /// `bundle` 줄을 모두 대조해 (줄 수, 불일치 글) 을 돌려준다.
 fn check(bundle: &str) -> (usize, Vec<String>) {
     let table = if bundle == "state" { text_table() } else { Vec::new() };
@@ -939,8 +951,10 @@ fn check(bundle: &str) -> (usize, Vec<String>) {
         rows += 1;
         let input = unhex(parts[2]);
         let args = loads(&input).expect("입력 JSON");
-        let want = compact(&expand(loads(&unhex(parts[3])).expect("결과 JSON"), &table));
-        match rust_result(bundle, parts[1], list(&args)) {
+        let want = expand(loads(&unhex(parts[3])).expect("결과 JSON"), &table);
+        let got = rust_result(bundle, parts[1], list(&args)).map(|got| design_not_needed_difference(&want, got));
+        let want = compact(&want);
+        match got {
             Some(got) if compact(&got) == want => {}
             Some(got) if architect_placeholder_difference(parts[1], &want, &got) => {}
             Some(got) => {

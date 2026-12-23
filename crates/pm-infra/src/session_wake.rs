@@ -1,0 +1,367 @@
+//! 편지를 기다리는 쪽과 받는 세션을 깨우는 쪽 (ADR-0116).
+//!
+//! 기다리는 쪽(`Stop` 훅, `inbox --wait`)은 세션마다 하나만 잠금을 쥔다. 새로 온 쪽이 자기 표식을 적으면 앞의 쪽이 그것을 보고 끝난다.
+//! 편지 하나로는 한 번만 깨운다. 깨우는 쪽은 언제나 `take_wake` 로 `woke_to` 를 먼저 올린다.
+
+use crate::ctx::Ctx;
+use crate::fs::{exclusive_file_lock_interruptible, lock_is_held, read_text, write_atomic_shared, DEFAULT_LOCK_MODE};
+use crate::paths::session_file;
+use crate::pool_store::{edit_records, read_records};
+use crate::session_harness::{harness_for, SessionError, SessionState};
+use crate::session_store::{mail, mails_after};
+use crate::session_watch::MakeHarness;
+use pm_core::exit::{EngineError, PmError};
+use pm_core::home::Home;
+use pm_core::session_rules::{wake_line, Mail};
+use pm_core::worktree_records::{OpenedBy, SessionRow};
+use std::cell::RefCell;
+use std::hash::{BuildHasher, Hasher};
+use std::time::{Duration, Instant};
+
+const WAIT_MARK: &str = "wait";
+const WAIT_LOCK: &str = "wait.lock";
+
+/// 무엇이 오면 끝나는가.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitFor {
+    /// 아직 깨우는 데 쓰지 않은 편지(`Stop` 훅).
+    Wake,
+    /// 읽지 않은 편지(`inbox --wait`).
+    Read,
+}
+
+/// 기다림의 끝.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WaitEnd {
+    Mail(Mail),
+    /// 새로 뜬 쪽이 이어받았다.
+    Replaced,
+    /// 하네스가 사라졌거나 이 세션의 등록이 바뀌었다.
+    Gone,
+    TimedOut,
+    Interrupted,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct WaitTiming {
+    pub poll: Duration,
+    pub limit: Duration,
+}
+
+impl WaitTiming {
+    /// 확인 1초, 상한 24시간(출하 `Stop` 항목의 시간 제한과 같다).
+    pub fn standard() -> WaitTiming {
+        WaitTiming { poll: Duration::from_secs(1), limit: Duration::from_secs(24 * 60 * 60) }
+    }
+}
+
+/// 깨우는 데 쓰기로 한 편지와 그 앞의 `woke_to`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Woken {
+    pub mail: Mail,
+    before: u64,
+}
+
+/// 이 기다림만의 표식.
+fn new_mark() -> String {
+    let random = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    format!("{}-{random:016x}", std::process::id())
+}
+
+/// 등록 번호 `id`(하네스 번호 `session`)에 편지가 오기를 기다린다. `gone` 은 하네스가 사라졌는가다.
+pub fn wait_for_mail(
+    home: &Home,
+    id: u64,
+    session: &str,
+    wait: WaitFor,
+    timing: &WaitTiming,
+    gone: &dyn Fn() -> Result<bool, EngineError>,
+    interrupted: &dyn Fn() -> bool,
+) -> Result<WaitEnd, PmError> {
+    let (mark_path, mark) = (session_file(home, id, WAIT_MARK), new_mark());
+    write_atomic_shared(&mark_path, mark.as_bytes()).map_err(EngineError::from)?;
+    let started = Instant::now();
+    // 잠금을 기다리는 동안과 쥔 동안에 함께 보는 것.
+    let stopped = || -> Result<Option<WaitEnd>, EngineError> {
+        if read_text(&mark_path)? != mark {
+            return Ok(Some(WaitEnd::Replaced));
+        }
+        if gone()? {
+            return Ok(Some(WaitEnd::Gone));
+        }
+        if interrupted() {
+            return Ok(Some(WaitEnd::Interrupted));
+        }
+        Ok((started.elapsed() >= timing.limit).then_some(WaitEnd::TimedOut))
+    };
+    let early: RefCell<Option<Result<WaitEnd, EngineError>>> = RefCell::new(None);
+    let stop_waiting = || {
+        let end = stopped().transpose();
+        let stop = end.is_some();
+        *early.borrow_mut() = end;
+        stop
+    };
+    let ended = exclusive_file_lock_interruptible(&session_file(home, id, WAIT_LOCK), DEFAULT_LOCK_MODE, timing.poll, &stop_waiting, || loop {
+        let records = read_records(home).map_err(EngineError::from)?;
+        let Some(row) = records.by_id(id).filter(|row| row.session == session) else { return Ok(WaitEnd::Gone) };
+        let found = match wait {
+            WaitFor::Wake if row.mail_to > row.read_to.max(row.woke_to) => take_wake(home, id)?.map(|woken| woken.mail),
+            WaitFor::Read if row.mail_to > row.read_to => mails_after(home, id, row.read_to)?.into_iter().next(),
+            _ => None,
+        };
+        if let Some(mail) = found {
+            return Ok(WaitEnd::Mail(mail));
+        }
+        if let Some(end) = stopped()? {
+            return Ok(end);
+        }
+        std::thread::sleep(timing.poll);
+    })?;
+    match ended {
+        Some(end) => Ok(end),
+        None => Ok(early.into_inner().expect("멈춘 까닭은 적은 뒤에 멈춘다")?),
+    }
+}
+
+/// 깨울 편지가 있으면 `woke_to` 를 올리고 그 편지와 앞의 값을 돌려준다. 없으면 None 이다.
+pub fn take_wake(home: &Home, id: u64) -> Result<Option<Woken>, PmError> {
+    edit_records(home, |records| {
+        let Some(row) = records.by_id_mut(id).filter(|row| row.mail_to > row.read_to.max(row.woke_to)) else { return Ok(None) };
+        let found = mail(home, row.mail_to)?
+            .ok_or_else(|| EngineError::new("형식 오류", format!("편지함에 메시지 {} 이 없다. 세션 {} 에 온 마지막 번호다", row.mail_to, row.name)))?;
+        let before = std::mem::replace(&mut row.woke_to, row.mail_to);
+        Ok(Some(Woken { mail: found, before }))
+    })
+}
+
+/// 깨우지 못했을 때 앞의 값으로 되돌린다. 그 사이 다른 편지로 더 올랐으면 그대로 둔다.
+pub fn undo_wake(home: &Home, id: u64, woken: &Woken) -> Result<(), PmError> {
+    edit_records(home, |records| {
+        if let Some(row) = records.by_id_mut(id).filter(|row| row.woke_to == woken.mail.n) {
+            row.woke_to = woken.before;
+        }
+        Ok(())
+    })
+}
+
+/// 이 세션의 편지를 기다리는 쪽이 있는가.
+pub fn waiter_present(home: &Home, id: u64) -> Result<bool, EngineError> {
+    Ok(lock_is_held(&session_file(home, id, WAIT_LOCK))?)
+}
+
+// ── 깨우기 (6.7절, 7.4절) ─────────────────────────────────────────────────
+
+/// 편지가 닿는 길.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// 기다리는 쪽이 읽는다.
+    Waiting,
+    /// 일하는 중이다. 도구 사이의 알림 줄이나 턴 끝의 훅이 읽게 한다.
+    Working,
+    /// 멈췄거나 기다리지 않는 세션을 이어 열었다.
+    Resumed,
+    /// 띄운 세션이 등록할 때 읽는다.
+    OnJoin,
+}
+
+/// 깨우지 못한 까닭.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Missed {
+    PmClosed,
+    UserClosed,
+    NotWaiting,
+    Approval(String),
+    Unknown(String),
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ReachTiming {
+    /// 쉬는 세션에 기다리는 쪽이 뜨기를 기다리는 시간(턴이 끝난 뒤 훅이 뜨기까지의 틈).
+    pub waiter: Duration,
+    pub poll: Duration,
+}
+
+impl ReachTiming {
+    pub fn standard() -> ReachTiming {
+        ReachTiming { waiter: Duration::from_secs(3), poll: Duration::from_millis(100) }
+    }
+}
+
+/// 하네스의 답을 판정 값으로. 끊김과 엔진 오류는 그대로 올린다.
+fn unless_stopped<T>(result: Result<T, SessionError>, missed: impl FnOnce(String) -> Missed) -> Result<Result<T, Missed>, PmError> {
+    match result {
+        Ok(value) => Ok(Ok(value)),
+        Err(SessionError::Engine(error)) => Err(error.into()),
+        Err(error) => Ok(Err(missed(error.to_string()))),
+    }
+}
+
+/// 받는 세션 `id` 의 지금 상태를 보고 편지가 닿게 한다. 도는 세션에 다시 열기를 하지 않는다.
+pub fn reach(ctx: &Ctx, id: u64, timing: &ReachTiming) -> Result<Result<Reach, Missed>, PmError> {
+    reach_with(ctx, id, timing, &|name| harness_for(ctx, name))
+}
+
+/// `reach` 와 같되 하네스를 고르는 방법을 받는다.
+pub(crate) fn reach_with(ctx: &Ctx, id: u64, timing: &ReachTiming, make: &MakeHarness) -> Result<Result<Reach, Missed>, PmError> {
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    let Some(row) = records.by_id(id) else {
+        return Err(EngineError::new("값 오류", format!("깨울 세션 {id} 이 기록에 없다")).into());
+    };
+    if row.session.is_empty() {
+        return Ok(match row.opened_by {
+            _ if row.is_pm() => Err(Missed::PmClosed),
+            OpenedBy::Pm => Ok(Reach::OnJoin),
+            OpenedBy::User => Err(Missed::UserClosed),
+        });
+    }
+    if waiter_present(&ctx.home, id)? {
+        return Ok(Ok(Reach::Waiting));
+    }
+    let harness = match unless_stopped(make(&row.harness), Missed::Unknown)? {
+        Ok(harness) => harness,
+        Err(missed) => return Ok(Err(missed)),
+    };
+    let state = match unless_stopped(harness.state(row), Missed::Unknown)? {
+        Ok(state) => state,
+        Err(missed) => return Ok(Err(missed)),
+    };
+    let by_pm = row.opened_by == OpenedBy::Pm;
+    match state {
+        SessionState::Working => return Ok(Ok(Reach::Working)),
+        SessionState::WaitingForUser(what) => return Ok(Err(Missed::Approval(what))),
+        SessionState::Unknown(reason) => return Ok(Err(Missed::Unknown(reason))),
+        SessionState::Idle => {
+            let started = Instant::now();
+            while started.elapsed() < timing.waiter {
+                std::thread::sleep(timing.poll);
+                if waiter_present(&ctx.home, id)? {
+                    return Ok(Ok(Reach::Waiting));
+                }
+            }
+            if !by_pm {
+                return Ok(Err(Missed::NotWaiting));
+            }
+        }
+        SessionState::Closed if !by_pm => return Ok(Err(if row.is_pm() { Missed::PmClosed } else { Missed::UserClosed })),
+        SessionState::Closed => {}
+    }
+    // 다른 쪽이 이 편지로 이미 깨웠다.
+    let Some(woken) = take_wake(&ctx.home, id)? else { return Ok(Ok(Reach::Waiting)) };
+    match harness.wake(row, &wake_line(&woken.mail, &row.task)) {
+        Ok(_) => Ok(Ok(Reach::Resumed)),
+        Err(error) => {
+            undo_wake(&ctx.home, id, &woken)?;
+            unless_stopped(Err(error), Missed::Failed)
+        }
+    }
+}
+
+/// 깨우지 못한 까닭과 할 일. `open` 은 그 세션을 여는 명령이다.
+pub fn missed_text(missed: &Missed, row: &SessionRow, open: Option<&str>) -> String {
+    let name = &row.name;
+    let opened = |then: &str| match open {
+        Some(command) => format!("사용자가 `{command}` 로 열어 {then}"),
+        None => format!("사용자가 그 창을 열어 {then}"),
+    };
+    match missed {
+        Missed::PmClosed => format!("PM 세션이 닫혀 있다. 다음 `pm bootstrap --task {}` 가 보인다. 다시 보내지 않는다", row.task),
+        Missed::UserClosed => format!("{name} 세션이 닫혀 있다. 사용자가 다시 열어 `pm session join {name} --task {}` 을 실행하면 읽는다", row.task),
+        Missed::NotWaiting => format!("{name} 가 쉬는데 메시지를 기다리지 않는다. 사용자가 그 창에 아무 말이나 하면 턴이 끝날 때 다시 이어진다"),
+        Missed::Approval(what) if what.is_empty() => format!("{name} 가 허용을 기다린다. {}", opened("정한다")),
+        Missed::Approval(what) => format!("{name} 가 허용을 기다린다 ({what}). {}", opened("정한다")),
+        Missed::Unknown(reason) => format!("{name} 의 상태를 모른다. {reason}"),
+        Missed::Failed(reason) => format!("{name} 를 이어 열지 못했다. {reason}"),
+    }
+}
+
+// ── 하네스가 사라졌는지 ───────────────────────────────────────────────────
+
+/// 훅을 띄운 하네스가 아직 있는가를 본다. Unix 는 표준 오류의 읽는 쪽이 있는지, Windows 는 셸을 건너뛴 조상 프로세스가 사는지다.
+pub struct HarnessWatch {
+    #[cfg(windows)]
+    ancestor: Option<win::ProcessHandle>,
+}
+
+impl Default for HarnessWatch {
+    fn default() -> HarnessWatch {
+        HarnessWatch::new()
+    }
+}
+
+#[cfg(unix)]
+impl HarnessWatch {
+    pub fn new() -> HarnessWatch {
+        HarnessWatch {}
+    }
+
+    pub fn gone(&self) -> Result<bool, EngineError> {
+        const STDERR_FD: i32 = 2;
+        crate::unix_sys::reader_gone(STDERR_FD).map_err(|error| EngineError::new("OS 오류", format!("표준 오류의 상태를 보지 못했다: {error}")))
+    }
+}
+
+#[cfg(windows)]
+impl HarnessWatch {
+    /// 조상을 찾지 못하면 사라지지 않은 것으로 보고 시간 상한에 맡긴다. 사라진 것으로 보면 그 PC 에서는 기다리기가 되지 않는다.
+    pub fn new() -> HarnessWatch {
+        HarnessWatch { ancestor: win::harness_ancestor() }
+    }
+
+    pub fn gone(&self) -> Result<bool, EngineError> {
+        Ok(self.ancestor.as_ref().is_some_and(win::ProcessHandle::ended))
+    }
+}
+
+#[cfg(windows)]
+#[allow(non_snake_case)]
+mod win {
+    //! 훅을 띄운 하네스 프로세스를 찾아 손잡이를 쥔다. 번호가 다시 쓰여도 손잡이는 처음 프로세스를 가리킨다.
+
+    use std::ffi::c_void;
+
+    type Handle = *mut c_void;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_OBJECT_0: u32 = 0;
+    /// 하네스와 훅 사이에 끼는 셸.
+    const SHELLS: [&str; 5] = ["cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe"];
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    pub(super) struct ProcessHandle(Handle);
+
+    impl ProcessHandle {
+        pub(super) fn ended(&self) -> bool {
+            // SAFETY: 이 값이 쥔 살아 있는 손잡이다. 기다리지 않고 묻는다.
+            unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
+        }
+    }
+
+    impl Drop for ProcessHandle {
+        fn drop(&mut self) {
+            // SAFETY: 이 값이 연 손잡이를 한 번 닫는다.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    pub(super) fn harness_ancestor() -> Option<ProcessHandle> {
+        let rows = crate::console::win::processes().ok()?;
+        let mut pid = std::process::id();
+        for _ in 0..rows.len() {
+            let parent = rows.iter().find(|(own, _, _)| *own == pid)?.1;
+            let (_, _, name) = rows.iter().find(|(own, _, _)| *own == parent)?;
+            if !SHELLS.contains(&name.to_lowercase().as_str()) {
+                // SAFETY: 값 인자만 넘긴다. 돌려받은 손잡이는 이 값이 닫는다.
+                let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, parent) };
+                return (!handle.is_null()).then_some(ProcessHandle(handle));
+            }
+            pid = parent;
+        }
+        None
+    }
+}

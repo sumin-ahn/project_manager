@@ -5,9 +5,8 @@
 //! OS 오류이면 오류다(Python 판은 `is_file()` 이 거짓인 모든 경우를 빈 문서로 본다. 설계 "Python 판과 다른 동작" 4·5).
 
 use crate::clock::{today_local, utc_date_digits, Clock, UtcInstant};
-use crate::fs::{exclusive_file_lock, is_absent, is_dir, read_bytes, read_text, write_atomic, FsError, DEFAULT_LOCK_MODE};
-use crate::paths::{display, task_pm_state_file, task_pm_state_template_file, task_session_claim_file, task_todo_file, task_todo_lock_file, tasks_dir};
-use crate::pool_store::with_lease_lock;
+use crate::fs::{exclusive_file_lock, is_absent, is_dir, read_text, write_atomic, FsError, DEFAULT_LOCK_MODE};
+use crate::paths::{display, task_pm_state_file, task_pm_state_template_file, task_todo_file, task_todo_lock_file, tasks_dir};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::platform::Os;
@@ -108,7 +107,7 @@ pub const ENDED_DIR_NAME: &str = "_ended";
 const SECOND_ARCHIVE_ORDINAL: u32 = 2;
 
 /// task 이름 검사(등록 저장소 없이)의 실패를 Python `InvalidTaskName` 엔진 오류로.
-fn check_task_name(name: &str) -> Result<(), EngineError> {
+pub(crate) fn check_task_name(name: &str) -> Result<(), EngineError> {
     validate_task_name(name, &[], Os::CURRENT).map_err(|error| EngineError::new("InvalidTaskName", error.to_string()))
 }
 
@@ -188,85 +187,6 @@ pub fn ensure_task_pm_state(home: &Home, name: &str, clock: &dyn Clock) -> Resul
     std::fs::create_dir_all(parent).map_err(|error| FsError::io(error, parent))?;
     write_atomic(&target, rendered.as_bytes())?;
     Ok(target)
-}
-
-// ── 세션 기록 (가드 훅이 쓰고 부트스트랩이 가져간다) ─────────────────────────
-
-/// 세션 기록의 칸.
-const CLAIM_TASK_KEY: &str = "task";
-const CLAIM_SESSION_KEY: &str = "session";
-
-/// 깨진 세션 기록 — `ValueError: 세션 기록 형식이 틀렸다: <경로> — <사유>`(Python 은 지우고 "기록 없음" 이거나 traceback, D3).
-fn malformed_claim(path: &Path, reason: &str) -> EngineError {
-    EngineError::new("값 오류", format!("세션 기록 형식이 틀렸다: {} — {reason}", display(path)))
-}
-
-/// 세션 기록 한 파일을 엄격히 읽는다. 없으면 None. UTF-8 아님·JSON 아님·객체 아님·`task` 가 이름과 다름·`session` 이 비었거나 글
-/// 아님은 엔진 오류이고 파일을 건드리지 않는다.
-fn read_claim_file(path: &Path, name: &str) -> Result<Option<String>, EngineError> {
-    let bytes = match read_bytes(path) {
-        Ok(bytes) => bytes,
-        Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let text = String::from_utf8(bytes).map_err(|_| malformed_claim(path, "UTF-8 이 아니다"))?;
-    let value = loads(&text).map_err(|error| malformed_claim(path, &format!("JSON 이 아니다 ({})", error.message)))?;
-    if !matches!(value, JValue::Obj(_)) {
-        return Err(malformed_claim(path, "객체가 아니다"));
-    }
-    if value.get(CLAIM_TASK_KEY) != Some(&JValue::Str(name.to_string())) {
-        return Err(malformed_claim(path, &format!("task 칸이 {} 가 아니다", pm_pycompat::pyfmt::py_repr_str(name))));
-    }
-    match value.get(CLAIM_SESSION_KEY) {
-        Some(JValue::Str(session)) if !session.is_empty() => Ok(Some(session.clone())),
-        _ => Err(malformed_claim(path, "session 칸이 비지 않은 글이 아니다")),
-    }
-}
-
-/// `record_task_session_claim(home, name, session)` — 가드 훅 전용(7단계 훅이 같은 프로세스에서 부른다, P9). `name` task 를
-/// `session` 이 부트스트랩하려 한다는 기록을 대여 기록 잠금 안 원자 교체로 쓴다(`{"task": …, "session": …}` 와 LF, Python 과 같은
-/// 바이트). 쓴 경로를 돌려준다.
-pub fn record_task_session_claim(home: &Home, name: &str, session: &str) -> Result<PathBuf, PmError> {
-    check_task_name(name)?;
-    if session.is_empty() {
-        return Err(EngineError::new(
-            "값 오류",
-            format!("task {} 세션 기록에 쓸 세션 ID 가 비어 있다", pm_pycompat::pyfmt::py_repr_str(name)),
-        )
-        .into());
-    }
-    let path = task_session_claim_file(home, name);
-    let record = JValue::Obj(vec![
-        (CLAIM_TASK_KEY.to_string(), JValue::Str(name.to_string())),
-        (CLAIM_SESSION_KEY.to_string(), JValue::Str(session.to_string())),
-    ]);
-    let text = dumps(&record, JsonLayout::OneLine) + "\n";
-    with_lease_lock(home, || {
-        let parent = path.parent().expect("세션 기록은 폴더 안에 있다");
-        std::fs::create_dir_all(parent).map_err(|error| EngineError::from(FsError::io(error, parent)))?;
-        write_atomic(&path, text.as_bytes()).map_err(EngineError::from)?;
-        Ok(())
-    })?;
-    Ok(path)
-}
-
-/// 세션 기록의 세션 ID(지우지 않는다). 없으면 None, 깨졌으면 엔진 오류.
-pub fn read_task_session_claim(home: &Home, name: &str) -> Result<Option<String>, PmError> {
-    check_task_name(name)?;
-    let path = task_session_claim_file(home, name);
-    with_lease_lock(home, || Ok(read_claim_file(&path, name)?))
-}
-
-/// `take_task_session_claim(home, name)` — 부트스트랩 전용. 대여 기록 잠금 안에서 엄격히 읽고 맞으면 지운 뒤 세션 ID 를 돌려준다.
-/// 없으면 None(부르는 쪽이 `[중단]` 글), 깨졌으면 지우지 않고 엔진 오류.
-pub fn take_task_session_claim(home: &Home, name: &str) -> Result<Option<String>, PmError> {
-    check_task_name(name)?;
-    let path = task_session_claim_file(home, name);
-    with_lease_lock(home, || {
-        let Some(session) = read_claim_file(&path, name)? else { return Ok(None) };
-        std::fs::remove_file(&path).map_err(|error| EngineError::from(FsError::io(error, &path)))?;
-        Ok(Some(session))
-    })
 }
 
 #[cfg(test)]
@@ -479,61 +399,5 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "손댄 글");
         std::fs::write(&template, "절 없음").unwrap();
         assert_eq!(ensure_task_pm_state(&home, "other", &FIXED_CLOCK).unwrap_err().kind, "값 오류");
-    }
-
-    // ── 세션 기록 (R5-04, 설계 19장 N08) ──
-
-    fn claim_path(home: &Home) -> PathBuf {
-        task_session_claim_file(home, "t1")
-    }
-
-    /// N08 — 쓰기 바이트는 Python 과 같은 `{"task": "t1", "session": "sess-A"}` 와 LF, 읽기는 지우지 않고 가져가기는 지운다.
-    #[test]
-    fn claim_bytes_and_take() {
-        let (_d, home) = home();
-        let path = record_task_session_claim(&home, "t1", "sess-A").unwrap();
-        assert_eq!(path, claim_path(&home));
-        assert_eq!(std::fs::read(&path).unwrap(), b"{\"task\": \"t1\", \"session\": \"sess-A\"}\n");
-        record_task_session_claim(&home, "t1", "세션-B").unwrap();
-        assert_eq!(read_task_session_claim(&home, "t1").unwrap().as_deref(), Some("세션-B"));
-        assert!(path.exists());
-        assert_eq!(take_task_session_claim(&home, "t1").unwrap().as_deref(), Some("세션-B"));
-        assert!(!path.exists());
-        assert_eq!(take_task_session_claim(&home, "t1").unwrap(), None);
-    }
-
-    /// N08 — 깨진 기록 다섯 꼴(UTF-8 아님, JSON 아님, 객체 아님, 다른 task, 빈 세션)은 없음이 아니라 엔진 오류이고 파일이 남는다(D3).
-    #[test]
-    fn claim_strict_shapes_keep_the_file() {
-        let (_d, home) = home();
-        let path = claim_path(&home);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let broken: [&[u8]; 6] = [
-            b"\xff\xfe",
-            b"{broken",
-            b"[\"t1\", \"s\"]",
-            b"{\"task\": \"t2\", \"session\": \"s\"}",
-            b"{\"task\": \"t1\", \"session\": \"\"}",
-            b"{\"task\": \"t1\", \"session\": 5}",
-        ];
-        for bytes in broken {
-            std::fs::write(&path, bytes).unwrap();
-            let error = take_task_session_claim(&home, "t1").unwrap_err();
-            let PmError::Engine(error) = error else { panic!() };
-            assert_eq!(error.kind, "값 오류");
-            assert!(error.detail.starts_with(&format!("세션 기록 형식이 틀렸다: {} — ", display(&path))), "{}", error.detail);
-            assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        }
-    }
-
-    /// 빈 세션 ID 와 부적합 이름은 쓰기 전에 거절한다(파일을 만들지 않는다).
-    #[test]
-    fn claim_record_refuses_empty_session_and_bad_name() {
-        let (_d, home) = home();
-        let PmError::Engine(error) = record_task_session_claim(&home, "t1", "").unwrap_err() else { panic!() };
-        assert_eq!((error.kind.as_str(), error.detail.as_str()), ("값 오류", "task 't1' 세션 기록에 쓸 세션 ID 가 비어 있다"));
-        let PmError::Engine(error) = record_task_session_claim(&home, "../evil", "s").unwrap_err() else { panic!() };
-        assert_eq!(error.kind, "InvalidTaskName");
-        assert!(!claim_path(&home).parent().unwrap().exists());
     }
 }

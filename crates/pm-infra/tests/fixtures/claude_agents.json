@@ -1,0 +1,7 @@
+[
+  {"id": "48b41ee8", "kind": "background", "sessionId": "48b41ee8-a8e4-4953-adc3-e24e5db8cc7f", "name": "main developer", "status": "busy", "state": "working", "pid": 4101, "cwd": "/home/dev/shop-pm", "startedAt": 1766457660000},
+  {"id": "9d2f7c10", "kind": "background", "sessionId": "9d2f7c10-0d3e-4c0e-8a55-0f6f2b8f8b11", "name": "main code-reviewer", "status": "idle", "state": "working", "pid": 4102, "cwd": "/home/dev/shop-pm", "startedAt": 1766457661000},
+  {"id": "1c9e4a77", "kind": "background", "sessionId": "1c9e4a77-6a86-4f0c-9c37-2a0b7a6f7d22", "name": "main developer-hard", "status": "waiting", "waitingFor": "permission prompt", "state": "blocked", "pid": 4103, "cwd": "/home/dev/shop-pm", "startedAt": 1766457662000},
+  {"id": "77ab0c3d", "kind": "background", "sessionId": "77ab0c3d-1f0b-4c62-bb0e-5f9d5c1a9e33", "name": "main developer-order", "state": "stopped", "cwd": "/home/dev/shop-pm", "startedAt": 1766457663000},
+  {"kind": "interactive", "sessionId": "4cede52f-2a83-430e-8ac7-61548d7dba1e", "name": "shop-pm", "status": "idle", "pid": 4105, "cwd": "/home/dev/shop-pm", "startedAt": 1766457664000}
+]

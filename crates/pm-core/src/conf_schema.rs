@@ -664,7 +664,7 @@ pub fn platform_test_commands(values: &[(String, String)]) -> Result<Vec<(String
 }
 
 /// `_PLATFORM_NAME_RE` 전체 일치 — 1~32 글자, 첫 글자 ASCII 소문자·숫자, 나머지는 거기에 `_`·`-`.
-fn is_platform_name(name: &str) -> bool {
+pub fn is_platform_name(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else { return false };
     name.chars().count() <= PLATFORM_NAME_MAX

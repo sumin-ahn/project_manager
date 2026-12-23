@@ -311,15 +311,22 @@ fn spawn_manager(place: &ManagerPlace, env: &Env, _cwd: &Path, _interrupt: Optio
 #[cfg(windows)]
 fn spawn_manager(place: &ManagerPlace, env: &Env, cwd: &Path, interrupt: Option<&InterruptGuard>) -> Result<Box<dyn LaunchedManager>, ManagerStop> {
     let asset_shown = display(&place.desktop);
-    let Some(system_root) = env.get("SystemRoot")?.filter(|value| !value.is_empty()) else {
+    let Some(powershell) = powershell_path(env)? else {
         return Err(rejected(windows_start_failed_lines("SystemRoot 환경 변수가 없다", &asset_shown)));
     };
-    let powershell = POWERSHELL_UNDER_SYSTEM_ROOT.iter().fold(PathBuf::from(system_root), |path, part| path.join(part));
-    let script = pm_core::manager_launch_rules::windows_start_script(&asset_shown, &display(&place.data));
+    let command_line = pm_core::manager_launch_rules::manager_command_line(&asset_shown);
+    let script = pm_core::manager_launch_rules::windows_start_script(&command_line, &display(&place.data), None);
     let pid = start_outside_job(&powershell, &script, env, cwd, pm_core::manager_launch_rules::WINDOWS_START_LIMIT, interrupt, &asset_shown)?;
     crate::manager_launch_win::OutsideProcess::open_and_resume(pid)
         .map(|child| Box::new(child) as Box<dyn LaunchedManager>)
         .map_err(|reason| rejected(windows_start_failed_lines(&reason, &asset_shown)))
+}
+
+/// Windows PowerShell 5.1 의 자리. `SystemRoot` 가 없으면 None.
+#[cfg(windows)]
+pub(crate) fn powershell_path(env: &Env) -> Result<Option<PathBuf>, EngineError> {
+    let root = env.get("SystemRoot")?.filter(|value| !value.is_empty());
+    Ok(root.map(|root| POWERSHELL_UNDER_SYSTEM_ROOT.iter().fold(PathBuf::from(root), |path, part| path.join(part))))
 }
 
 /// 띄운 PowerShell 의 출력 바이트 → 글(Windows 는 OEM 코드 페이지, 그 밖은 UTF-8 손실 풀기).
@@ -345,22 +352,43 @@ pub fn start_outside_job(
     interrupt: Option<&InterruptGuard>,
     asset_shown: &str,
 ) -> Result<u32, ManagerStop> {
-    let failed = |reason: &str| rejected(windows_start_failed_lines(reason, asset_shown));
+    outside_job_pid(powershell, script, env, cwd, limit, interrupt).map_err(|error| match error {
+        OutsideJobError::Reason(reason) => rejected(windows_start_failed_lines(&reason, asset_shown)),
+        OutsideJobError::Interrupted => ManagerStop::Interrupted { lines: interrupted_lines(false) },
+        OutsideJobError::Engine(error) => error.into(),
+    })
+}
+
+/// 작업 개체 밖에 만들지 못한 까닭.
+pub(crate) enum OutsideJobError {
+    Reason(String),
+    Interrupted,
+    Engine(EngineError),
+}
+
+/// `script` 가 만든 프로세스의 pid.
+pub(crate) fn outside_job_pid(
+    powershell: &Path,
+    script: &str,
+    env: &Env,
+    cwd: &Path,
+    limit: Duration,
+    interrupt: Option<&InterruptGuard>,
+) -> Result<u32, OutsideJobError> {
     let child_env = child_env_of(env);
-    let pathext = env.get("PATHEXT")?;
+    let pathext = env.get("PATHEXT").map_err(OutsideJobError::Engine)?;
     let search = ExecSearch { path: child_path(&child_env), pathext, base: cwd };
     let mut argv = vec![display(powershell)];
     argv.extend(POWERSHELL_ARGS.iter().map(|part| part.to_string()));
     argv.push(script.to_string());
     let spec = SpawnSpec { argv, cwd: None, env: child_env.clone(), stdin: None, grace: KILL_GRACE };
-    let captured = match run_captured(&spec, &search, limit, Arc::new(SystemClock), interrupt) {
-        Ok(captured) => captured,
-        Err(CaptureError::TimedOut) => return Err(failed(&format!("PowerShell 이 {}초 안에 끝나지 않았다", limit.as_secs()))),
-        Err(CaptureError::Interrupted) => return Err(ManagerStop::Interrupted { lines: interrupted_lines(false) }),
-        Err(CaptureError::Launch(error)) => return Err(failed(&format!("PowerShell 을 띄우지 못했다: {error}"))),
-        Err(CaptureError::Cleanup(text) | CaptureError::Io(text)) => return Err(EngineError::new("OS 오류", text).into()),
-    };
-    parse_start_output(captured.returncode, &console_text(&captured.stdout), &console_text(&captured.stderr)).map_err(|reason| failed(&reason))
+    let captured = run_captured(&spec, &search, limit, Arc::new(SystemClock), interrupt).map_err(|error| match error {
+        CaptureError::TimedOut => OutsideJobError::Reason(format!("PowerShell 이 {}초 안에 끝나지 않았다", limit.as_secs())),
+        CaptureError::Interrupted => OutsideJobError::Interrupted,
+        CaptureError::Launch(error) => OutsideJobError::Reason(format!("PowerShell 을 띄우지 못했다: {error}")),
+        CaptureError::Cleanup(text) | CaptureError::Io(text) => OutsideJobError::Engine(EngineError::new("OS 오류", text)),
+    })?;
+    parse_start_output(captured.returncode, &console_text(&captured.stdout), &console_text(&captured.stderr)).map_err(OutsideJobError::Reason)
 }
 
 #[cfg(unix)]

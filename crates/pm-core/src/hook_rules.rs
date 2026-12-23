@@ -13,12 +13,14 @@ use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_repr_str_list, py_strip};
 use pm_pycompat::pyjson::{py_repr_value, py_str_value, py_truthy, JValue};
 use regex::Regex;
 
-/// `pm hook claude <이름>` 의 이름 넷. 판 사이에 바꾸지 않는다(채택자 설정 파일이 부른다, I-10).
-pub const CLAUDE_HOOK_NAMES: [&str; 4] = [CLAUDE_CTX, CLAUDE_GIT_CHECK, CLAUDE_DELEGATE_CHANNEL, CLAUDE_STATUSLINE];
+/// `pm hook claude <이름>` 의 이름 다섯. 판 사이에 바꾸지 않는다(채택자 설정 파일이 부른다, I-10).
+pub const CLAUDE_HOOK_NAMES: [&str; 5] = [CLAUDE_CTX, CLAUDE_GIT_CHECK, CLAUDE_DELEGATE_CHANNEL, CLAUDE_STATUSLINE, CLAUDE_STOP];
 pub const CLAUDE_CTX: &str = "ctx";
 pub const CLAUDE_GIT_CHECK: &str = "git-check";
 pub const CLAUDE_DELEGATE_CHANNEL: &str = "delegate-channel";
 pub const CLAUDE_STATUSLINE: &str = "statusline";
+/// 턴이 끝난 뒤 뒤에서 편지를 기다리는 훅.
+pub const CLAUDE_STOP: &str = "stop";
 /// Codex 진입 이벤트 여섯(Python `CODEX_HOOK_ENTRYPOINT_EVENTS`).
 pub const CODEX_ENTRYPOINT_EVENTS: [&str; 6] = [PRE_TOOL_USE, USER_PROMPT_SUBMIT, "PostToolUse", "SubagentStart", PRE_COMPACT, POST_COMPACT];
 /// `pm hook codex features` — 기능 표를 내는 이름(이벤트 자리의 글).

@@ -1,8 +1,8 @@
 //! 슬롯 쓰기 주인과 열린 할 일 (Python `app/hooks.py` 의 `_session_task`·`_slot_write_judgment`·`_slot_owner_judgment`·
 //! `_write_tool_targets`·`_shell_slot_warnings`, `app/engine_guard.py` 의 `_no_open_todo_judgment`·`_open_todo_count`).
 //!
-//! 슬롯(`work/<repo>_<N>`) 안에는 그 슬롯을 잡은 task 의 세션만 쓴다. 이 세션의 task 는 task 기록 가운데 `session` 이 훅 세션
-//! ID 와 같은 단 하나이고, 세션이 없거나 연 task 가 없으면 위임 환경 변수(`PM_DELEGATE_TASK`)의 열린 task 다.
+//! 슬롯(`work/<repo>_<N>`) 안에는 그 슬롯을 잡은 task 의 세션만 쓴다. 이 세션의 task 는 세션 기록 가운데 `session` 이 훅 세션
+//! ID 와 같은 행의 것이고, 세션이 없거나 연 task 가 없으면 위임 환경 변수(`PM_DELEGATE_TASK`)의 열린 task 다.
 
 use super::git_check::judgment;
 use super::{absolute_text, Guard};
@@ -12,6 +12,7 @@ use crate::task_store::read_task_todos;
 use pm_core::exit::EngineError;
 use pm_core::git_policy::{GuardCase, Identity, Judgment, Verdict};
 use pm_core::session_identity::{session_task, SessionTaskMiss};
+use pm_core::session_rules::PM_NAME;
 use pm_pycompat::pyfmt::py_isspace;
 use pm_pycompat::pyjson::{py_str_value, py_truthy, JValue};
 use regex::Regex;
@@ -82,10 +83,17 @@ fn shell_absolute_paths(command: &str) -> Vec<String> {
 }
 
 impl Guard<'_> {
-    /// `_session_task(session, tasks)` — 이 세션이 연 task 또는 찾지 못한 사유. 세션 ID 가 없거나 그 세션이 연 task 가 없으면
-    /// 위임 환경 변수의 task(그 task 행에 참인 session 이 있을 때만)로 찾는다. 연 task 가 여럿이면 환경 변수를 보지 않는다.
-    pub(crate) fn session_task(&self, tasks: &[JValue]) -> Result<Result<String, String>, EngineError> {
-        let miss = match session_task(tasks, Some(self.site.session)) {
+    /// `_session_task(session, sessions)` — 이 세션이 연 task 또는 찾지 못한 사유. 역할로 등록한 세션이면 그 행의 task 다. 세션 ID 가
+    /// 없거나 그 세션이 연 task 가 없으면 위임 환경 변수의 task(그 task 의 `pm` 행이 열려 있을 때만)로 찾는다. 연 task 가 여럿이면 환경
+    /// 변수를 보지 않는다.
+    pub(crate) fn session_task(&self, sessions: &[JValue]) -> Result<Result<String, String>, EngineError> {
+        let text = |row: &JValue, key: &str| row.get(key).and_then(JValue::as_str).map(str::to_string);
+        let registered = |row: &&JValue| !self.site.session.is_empty() && text(row, "session").as_deref() == Some(self.site.session);
+        let role = sessions.iter().filter(registered).find(|row| text(row, "name").as_deref() != Some(PM_NAME));
+        if let Some(task) = role.and_then(|row| text(row, "task")) {
+            return Ok(Ok(task));
+        }
+        let miss = match session_task(sessions, Some(self.site.session)) {
             Ok(task) => return Ok(Ok(task)),
             Err(miss) => miss,
         };
@@ -93,7 +101,9 @@ impl Guard<'_> {
             return Ok(Err(miss.reason()));
         }
         if let Some(delegated) = self.ctx.env.get(SLOT_WRITE_DELEGATE_TASK_ENV)?.filter(|value| !value.is_empty()) {
-            let open = tasks.iter().any(|row| row.get("name").and_then(JValue::as_str) == Some(delegated) && row.get("session").is_some_and(py_truthy));
+            let open = sessions.iter().any(|row| {
+                text(row, "name").as_deref() == Some(PM_NAME) && text(row, "task").as_deref() == Some(delegated) && row.get("session").is_some_and(py_truthy)
+            });
             if open {
                 return Ok(Ok(delegated.to_string()));
             }
@@ -106,15 +116,15 @@ impl Guard<'_> {
     pub(crate) fn slot_write_judgment(&self, target: &Path) -> Result<Option<Judgment>, EngineError> {
         let absolute = absolute_text(self.ctx, self.site, &display(target))?;
         match slot_containing(&self.ctx.home.root, &absolute)? {
-            Some((row, tasks)) => Ok(Some(self.slot_owner_judgment(&row, &tasks, &display(target))?)),
+            Some((row, sessions)) => Ok(Some(self.slot_owner_judgment(&row, &sessions, &display(target))?)),
             None => Ok(None),
         }
     }
 
     /// `_slot_owner_judgment` — 슬롯 행(`state` 가 leased, 역할이 work, `session` 이 이 세션 task)일 때만 ok.
-    fn slot_owner_judgment(&self, row: &JValue, tasks: &[JValue], shown: &str) -> Result<Judgment, EngineError> {
+    fn slot_owner_judgment(&self, row: &JValue, sessions: &[JValue], shown: &str) -> Result<Judgment, EngineError> {
         let slot = py_str_value(row.get("slot"));
-        let task = match self.session_task(tasks)? {
+        let task = match self.session_task(sessions)? {
             Ok(task) => task,
             Err(unresolved) => {
                 return Ok(Judgment {
@@ -178,13 +188,13 @@ impl Guard<'_> {
         let raws = std::iter::once(super::display_text(self.site.cwd)).chain(shell_absolute_paths(command));
         for raw in raws {
             let target = absolute_text(self.ctx, self.site, &raw)?;
-            let Some((row, tasks)) = slot_containing(&self.ctx.home.root, &target)? else { continue };
+            let Some((row, sessions)) = slot_containing(&self.ctx.home.root, &target)? else { continue };
             let slot = py_str_value(row.get("slot"));
             if seen.contains(&slot) {
                 continue;
             }
             seen.push(slot.clone());
-            let owner = self.slot_owner_judgment(&row, &tasks, &raw)?;
+            let owner = self.slot_owner_judgment(&row, &sessions, &raw)?;
             if owner.verdict == Verdict::Ok {
                 continue;
             }
@@ -209,8 +219,8 @@ impl Guard<'_> {
         if !crate::fs::is_file(&records)? {
             return Ok(None);
         }
-        let (_leases, tasks) = slot_record_rows(&records)?;
-        let Ok(task) = self.session_task(&tasks)? else { return Ok(None) };
+        let (_leases, sessions) = slot_record_rows(&records)?;
+        let Ok(task) = self.session_task(&sessions)? else { return Ok(None) };
         if !read_task_todos(home, &task)?.is_empty() {
             return Ok(None);
         }

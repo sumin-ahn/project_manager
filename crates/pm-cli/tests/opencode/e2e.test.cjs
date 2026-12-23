@@ -38,7 +38,8 @@ function leases(home, change) {
 function guardOwner(home, mode) {
   leases(home, (data) => {
     const row = data.leases[0];
-    data.tasks.push({name: "t2", session: "F"});
+    data.tasks.push({name: "t2"});
+    data.sessions.push(h.pmRow(9, "t2", "F"));
     if (mode === "foreign") row.session = "t2";
     else if (mode === "idle") Object.assign(row, {state: "idle", session: ""});
     else if (mode === "readonly") Object.assign(row, {role: "readonly", session: ""});

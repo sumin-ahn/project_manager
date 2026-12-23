@@ -350,6 +350,7 @@ pub fn build_snapshot(ctx: &Ctx, session_id: Option<&str>, monotonic: &dyn Fn() 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session_store::testclaim::open_tasks;
     use crate::git::{GitError, GitOutput};
     use crate::paths::task_dir;
     use crate::worktree_pool::fake::{ok, FakeGit, PoolHome};
@@ -373,12 +374,13 @@ mod tests {
             std::fs::create_dir_all(state.parent().unwrap()).unwrap();
             std::fs::write(state, format!("# {task} state\n")).unwrap();
         }
-        let rows: Vec<String> = tasks.iter().map(|task| format!(r#"{{"name": "{task}", "session": "s-{task}"}}"#)).collect();
+        let sessions: Vec<String> = tasks.iter().map(|task| format!("s-{task}")).collect();
+        let rows: Vec<(&str, &str)> = tasks.iter().copied().zip(sessions.iter().map(String::as_str)).collect();
         std::fs::write(
             leases_file(&home.home),
             format!(
-                r#"{{"leases": [{{"slot": "work/product_1", "state": "leased", "session": "{lease_session}"}}, {{"slot": "work/product_2", "state": "idle", "session": ""}}], "tasks": [{}]}}"#,
-                rows.join(", ")
+                r#"{{"leases": [{{"slot": "work/product_1", "state": "leased", "session": "{lease_session}"}}, {{"slot": "work/product_2", "state": "idle", "session": ""}}], {}}}"#,
+                open_tasks(&rows)
             ),
         )
         .unwrap();
@@ -461,10 +463,10 @@ mod tests {
             std::fs::write(
                 leases_file(&home.home),
                 format!(
-                    r#"{{"leases": [{{"slot": {}, "state": "leased", "session": "main"}}, {{"slot": "work/q", "state": {}, "session": ""}}], "tasks": [{{"name": "main", "session": {}}}]}}"#,
+                    r#"{{"leases": [{{"slot": {}, "state": "leased", "session": "main"}}, {{"slot": "work/q", "state": {}, "session": ""}}], {}}}"#,
                     as_json(&slot),
                     as_json(&forged),
-                    as_json(&session)
+                    open_tasks(&[("main", &session)])
                 ),
             )
             .unwrap();
@@ -540,7 +542,7 @@ mod tests {
     fn empty_board_folder_does_not_move_tickets() {
         let home = PoolHome::new();
         std::fs::create_dir_all(home.root().join(".git")).unwrap();
-        std::fs::write(leases_file(&home.home), r#"{"leases": [], "tasks": [{"name": "main", "session": "s-main"}]}"#).unwrap();
+        std::fs::write(leases_file(&home.home), &format!(r#"{{"leases": [], {}}}"#, open_tasks(&[("main", "s-main")]))).unwrap();
         let wiki_tickets = home.root().join(".project_manager").join("wiki").join("tickets").join("open");
         std::fs::create_dir_all(&wiki_tickets).unwrap();
         std::fs::write(wiki_tickets.join("T-0001-x.md"), "x").unwrap();
@@ -618,7 +620,7 @@ mod tests {
         std::fs::write(task_dir(&todo.home, "main").join("todo.json"), "[").unwrap();
         assert!(snapshot_with(&todo, &FakeGit::new(), Some("s-main"), &zero).is_err());
         let slot = snapshot_home(&["main"], "main");
-        std::fs::write(leases_file(&slot.home), r#"{"leases": [{"slot": 7, "state": "leased", "session": "main"}], "tasks": [{"name": "main", "session": "s-main"}]}"#).unwrap();
+        std::fs::write(leases_file(&slot.home), &format!(r#"{{"leases": [{{"slot": 7, "state": "leased", "session": "main"}}], {}}}"#, open_tasks(&[("main", "s-main")]))).unwrap();
         assert!(snapshot_with(&slot, &FakeGit::new(), Some("s-main"), &zero).is_err());
         let broken = snapshot_home(&["main"], "main");
         std::fs::write(leases_file(&broken.home), "{broken").unwrap();
@@ -730,7 +732,7 @@ mod tests {
     fn wip_targets_reserve_pm_home_seat_and_count_skipped() {
         let home = snapshot_home(&["main"], "main");
         let slots: Vec<String> = ["a", "b", "c", "d"].iter().map(|letter| format!(r#"{{"slot": "work/slot-{letter}", "state": "leased", "session": "main"}}"#)).collect();
-        std::fs::write(leases_file(&home.home), format!(r#"{{"leases": [{}], "tasks": [{{"name": "main", "session": "s-main"}}]}}"#, slots.join(", "))).unwrap();
+        std::fs::write(leases_file(&home.home), format!(r#"{{"leases": [{}], {}}}"#, slots.join(", "), open_tasks(&[("main", "s-main")]))).unwrap();
         for letter in ["a", "b", "c", "d"] {
             home.make_slot(&format!("work/slot-{letter}"));
         }
@@ -745,7 +747,7 @@ mod tests {
     #[test]
     fn pm_home_same_as_slot_is_not_probed_twice() {
         let home = snapshot_home(&["main"], "main");
-        std::fs::write(leases_file(&home.home), format!(r#"{{"leases": [{{"slot": "{}", "state": "leased", "session": "main"}}], "tasks": [{{"name": "main", "session": "s-main"}}]}}"#, display(home.root()).replace('\\', "\\\\"))).unwrap();
+        std::fs::write(leases_file(&home.home), format!(r#"{{"leases": [{{"slot": "{}", "state": "leased", "session": "main"}}], {}}}"#, display(home.root()).replace('\\', "\\\\"), open_tasks(&[("main", "s-main")]))).unwrap();
         let git = FakeGit::new();
         let text = text_of(snapshot_with(&home, &git, Some("s-main"), &zero).unwrap());
         assert_eq!(git.argvs().len(), 1);
@@ -876,7 +878,7 @@ mod tests {
     fn oversized_identity_is_capped_and_log_is_not_read() {
         let home = snapshot_home(&["main"], "main");
         let session = format!("s-{}", "🧭".repeat(30_000));
-        std::fs::write(leases_file(&home.home), format!(r#"{{"leases": [], "tasks": [{{"name": "main", "session": "{session}"}}]}}"#)).unwrap();
+        std::fs::write(leases_file(&home.home), format!(r#"{{"leases": [], {}}}"#, open_tasks(&[("main", &session)]))).unwrap();
         let log = crate::paths::log_file(&home.home);
         std::fs::create_dir_all(&log).unwrap();
         let text = text_of(snapshot_with(&home, &FakeGit::new(), Some(&session), &zero).unwrap());
@@ -889,7 +891,7 @@ mod tests {
     fn two_homes_resolve_their_own_task() {
         for label in ["alpha", "beta"] {
             let home = snapshot_home(&[label], label);
-            std::fs::write(leases_file(&home.home), format!(r#"{{"leases": [], "tasks": [{{"name": "{label}", "session": "same-harness"}}]}}"#)).unwrap();
+            std::fs::write(leases_file(&home.home), format!(r#"{{"leases": [], {}}}"#, open_tasks(&[(label, "same-harness")]))).unwrap();
             let text = text_of(snapshot_with(&home, &FakeGit::new(), Some("same-harness"), &zero).unwrap());
             assert!(text.contains(&format!("- task: {label}\n")) && text.contains(&display(&task_pm_state_file(&home.home, label))));
         }

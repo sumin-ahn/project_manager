@@ -116,22 +116,22 @@ pub fn resolve_snapshot_identity(home: &Home, cwd: &Path) -> Result<(Option<Stri
     }
 }
 
-/// 대여 기록 최상위의 task 기록 키.
-const TASKS_KEY: &str = "tasks";
+/// 대여 기록 최상위의 세션 기록 키.
+const SESSIONS_KEY: &str = "sessions";
 
 /// `resolve_session_task(home, session_id)` — 압축 경로(checkpoint·snapshot)의 정체성. 하네스 세션 ID 로 그 세션이 연 task 를
 /// 찾는다(규칙은 pm-core `session_task`). 세션 ID 가 없으면 기록을 읽지 않는다. 기록 파일이 없을 때만 "task 없음" 이고, 읽기
-/// 실패·JSON 아님·최상위가 객체 아님·`tasks` 가 배열 아님은 대여 기록 오류다(D9). `tasks` 키가 없으면 행이 없는 것과 같다.
+/// 실패·JSON 아님·최상위가 객체 아님·`sessions` 가 배열 아님은 대여 기록 오류다(D9). `sessions` 키가 없으면 행이 없는 것과 같다.
 pub fn resolve_session_task(home: &Home, session_id: Option<&str>) -> Result<Result<String, SessionTaskMiss>, LeaseReadError> {
     if let Err(SessionTaskMiss::NoSession) = session_task(&[], session_id) {
         return Ok(Err(SessionTaskMiss::NoSession));
     }
     let path = leases_file(home);
     let Some(top) = load_lease_record(&path)? else { return Ok(session_task(&[], session_id)) };
-    let rows = match top.into_iter().find(|(key, _)| key == TASKS_KEY).map(|(_, value)| value) {
+    let rows = match top.into_iter().find(|(key, _)| key == SESSIONS_KEY).map(|(_, value)| value) {
         None => Vec::new(),
         Some(JValue::Arr(rows)) => rows,
-        Some(_) => return Err(LeaseReadError::Format { path: display(&path), detail: "tasks 가 배열이 아니다".into() }),
+        Some(_) => return Err(LeaseReadError::Format { path: display(&path), detail: "sessions 가 배열이 아니다".into() }),
     };
     Ok(session_task(&rows, session_id))
 }
@@ -306,15 +306,15 @@ mod tests {
         assert_eq!(resolved(&home, &upper), (Some("s".into()), "cwd→lease"));
     }
 
-    fn task_records(home: &Home, tasks: &str) {
-        leases(home, &format!(r#"{{"leases": [], "tasks": {tasks}}}"#));
+    fn task_records(home: &Home, tasks: &[(&str, &str)]) {
+        leases(home, &format!(r#"{{"leases": [], {}}}"#, crate::session_store::testclaim::open_tasks(tasks)));
     }
 
     fn session(home: &Home, id: Option<&str>) -> Result<String, String> {
         resolve_session_task(home, id).unwrap().map_err(|miss| miss.reason())
     }
 
-    const T0953_TASKS: &str = r#"[{"name": "main", "prefix": null, "session": "s-main", "started": "t"}, {"name": "hermes", "prefix": null, "session": "s-hermes", "started": "t"}, {"name": "guard-check", "prefix": null, "session": "ses_guard", "started": "t"}, {"name": "closed", "prefix": null, "session": "", "started": "t"}]"#;
+    const T0953_TASKS: [(&str, &str); 4] = [("main", "s-main"), ("hermes", "s-hermes"), ("guard-check", "ses_guard"), ("closed", "")];
 
     /// Python 시험 `test_pm_log.py::test_t0953_session_task_lookup_rules` 와 `test_worktree_pool.py::
     /// test_bind_task_moves_the_session_off_its_other_task` 의 세션 찾기 절반(같은 세션 행을 옮긴 기록을 손으로 쓴다).
@@ -322,21 +322,21 @@ mod tests {
     fn session_task_lookup_reads_task_records() {
         let d = TempDir::new();
         let home = home(&d);
-        task_records(&home, T0953_TASKS);
+        task_records(&home, &T0953_TASKS);
         assert_eq!(session(&home, Some("s-main")), Ok("main".into()));
         assert_eq!(session(&home, Some("  s-main \n")), Ok("main".into()));
         assert_eq!(session(&home, Some("s-zzz")), Err("이 세션이 연 task 없음 (세션 s-zzz)".into()));
         for missing in [None, Some(""), Some("   ")] {
             assert_eq!(session(&home, missing), Err("세션 ID 없음".into()));
         }
-        task_records(&home, &T0953_TASKS.replace("]", r#", {"name": "x", "session": "s-hermes"}]"#));
+        task_records(&home, &[&T0953_TASKS[..], &[("x", "s-hermes")]].concat());
         assert_eq!(session(&home, Some("s-hermes")), Err("이 세션이 연 task 여럿 (세션 s-hermes: hermes, x)".into()));
-        // 한 세션이 다른 task 를 열면 앞 task 행의 세션이 비고 새 행이 그 세션을 갖는다(bind_task 가 쓰는 꼴).
-        task_records(&home, r#"[{"name": "a", "session": ""}, {"name": "b", "session": "s-1"}]"#);
+        // 한 세션이 다른 task 를 열면 앞 task 의 `pm` 행이 비고 새 task 의 행이 그 세션을 갖는다(bind_task 가 쓰는 꼴).
+        task_records(&home, &[("a", ""), ("b", "s-1")]);
         assert_eq!(session(&home, Some("s-1")), Ok("b".into()));
-        task_records(&home, r#"[{"name": "a", "session": "s-1"}, {"name": "b", "session": ""}, {"name": "c", "session": "s-2"}]"#);
+        task_records(&home, &[("a", "s-1"), ("b", ""), ("c", "s-2")]);
         assert_eq!(session(&home, Some("s-1")), Ok("a".into()));
-        // `tasks` 키가 없으면 행이 없다. 기록 파일이 없으면 task 없음이다.
+        // `sessions` 키가 없으면 행이 없다. 기록 파일이 없으면 task 없음이다.
         leases(&home, r#"{"leases": []}"#);
         assert_eq!(session(&home, Some("s-1")), Err("이 세션이 연 task 없음 (세션 s-1)".into()));
         std::fs::remove_file(leases_file(&home)).unwrap();
@@ -350,7 +350,7 @@ mod tests {
         let home = home(&d);
         for (text, detail) in [
             ("[1]", "최상위 값이 객체가 아니다"),
-            (r#"{"tasks": {}}"#, "tasks 가 배열이 아니다"),
+            (r#"{"sessions": {}}"#, "sessions 가 배열이 아니다"),
             ("{", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"),
         ] {
             leases(&home, text);

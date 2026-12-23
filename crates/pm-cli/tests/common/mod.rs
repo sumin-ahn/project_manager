@@ -562,3 +562,46 @@ pub fn pm_command(root: &Path) -> Command {
     isolate_user(&mut cmd, root);
     cmd
 }
+
+/// 검사 훅이 `pm bootstrap` 앞에 남기는 등록 기록. 하네스를 띄우지 않는 시험이 쓴다.
+pub fn pm_claim(task: &str, session: &str) -> pm_infra::session_store::SessionClaim {
+    pm_infra::session_store::SessionClaim {
+        task: task.into(),
+        name: "pm".into(),
+        harness: "claude".into(),
+        session: session.into(),
+        permission: None,
+        hook_home: String::new(),
+    }
+}
+
+/// `pm bootstrap` 이 보는 출하 훅 설정을 둔다(있으면 그대로).
+pub fn ship_settings(root: &Path) {
+    let settings = root.join(".claude").join("settings.json");
+    if !settings.exists() {
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/claude_code/.claude/settings.json");
+        std::fs::copy(shipped, settings).unwrap();
+    }
+}
+
+/// 홈에 PM 의 등록 기록과 출하 훅 설정을 둔다.
+pub fn record_pm_claim(root: &Path, task: &str, session: &str) {
+    ship_settings(root);
+    let home = pm_infra::paths::home_at(root, None, None).unwrap();
+    pm_infra::session_store::record_claim(&home, &pm_claim(task, session)).unwrap();
+}
+
+/// 대여 기록 `sessions` 의 열린 `pm` 행 하나(JSON 글).
+pub fn pm_row(id: u64, task: &str, session: &str) -> String {
+    use pm_core::worktree_records::{OpenedBy, SessionRow};
+    let row = SessionRow { id, session: session.into(), ..SessionRow::new(task, "pm", "claude", OpenedBy::User, "t".into()) };
+    pm_pycompat::pyjson::dumps(&row.to_row(), pm_pycompat::pyjson::JsonLayout::OneLine)
+}
+
+/// (task, 연 하네스 세션) 들의 대여 기록 칸 둘(`"tasks": […], "sessions": […]`, 바깥 괄호 없음).
+pub fn open_tasks(tasks: &[(&str, &str)]) -> String {
+    let names: Vec<String> = tasks.iter().map(|(task, _)| format!(r#"{{"name": {}}}"#, pm_pycompat::pyjson::dumps_str(task))).collect();
+    let rows: Vec<String> = tasks.iter().zip(1..).map(|((task, session), id)| pm_row(id, task, session)).collect();
+    format!(r#""tasks": [{}], "sessions": [{}]"#, names.join(", "), rows.join(", "))
+}

@@ -192,6 +192,27 @@ impl<'a> RealGit<'a> {
     pub fn new(env: &'a Env) -> Result<RealGit<'a>, EngineError> {
         Ok(RealGit { env, program: which(GIT_PROGRAM, env)? })
     }
+
+    /// 커밋 하나의 변경 내용의 값(`git patch-id --stable`). 재배치로 번호가 바뀌어도 같다. 변경이 없는 커밋이면 빈 글이다. diff 가 UTF-8
+    /// 이 아닐 수 있어 두 git 을 파이프로 바로 잇는다.
+    pub fn patch_id(&self, cwd: &Path, commit: &str) -> Result<String, EngineError> {
+        let Some(program) = &self.program else { return Err(GitError::Missing.into()) };
+        let git = |args: &[&str]| {
+            let mut command = Command::new(program);
+            command.arg("-C").arg(cwd).args(args).env_clear().envs(self.env.iter()).stderr(Stdio::null());
+            command
+        };
+        let failed = |error| EngineError::from(GitError::Spawn { program: program.clone(), error });
+        let mut show = git(&["show", "--format=", commit]).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(failed)?;
+        let diff = show.stdout.take().expect("piped 로 띄운 표준 출력");
+        let read = git(&["patch-id", "--stable"]).stdin(diff).output().map_err(failed);
+        let shown = show.wait().map_err(failed)?;
+        let read = read?;
+        if !shown.success() || !read.status.success() {
+            return Err(EngineError::new("명령 실패", format!("커밋 {commit} 의 변경 내용의 값을 구하지 못했다 (git show {shown}, git patch-id {})", read.status)));
+        }
+        Ok(String::from_utf8_lossy(&read.stdout).split_whitespace().next().unwrap_or_default().to_string())
+    }
 }
 
 /// Python 이 보이는 argv — `git -C <cwd> <args>`.

@@ -11,8 +11,10 @@ use pm_core::adapter_documents::parse_adapter_config;
 use pm_core::exit::EngineError;
 use pm_core::hook_set_rules::{
     entrypoint_detail, entrypoint_fix_lines, expected_entrypoints, finding_detail, finding_fix_lines, hook_set,
-    hook_units, judge_config, judge_entrypoints, EntrypointFinding, HookSetFinding, HookSetSpec, HookUnit,
+    hook_units, invoked_names, invokes_pm, judge_config, judge_entrypoints, EntrypointFinding, HookSetFinding, HookSetSpec, HookUnit,
 };
+use pm_core::hook_rules::CLAUDE_STOP;
+use pm_pycompat::pyjson::JValue;
 use std::path::Path;
 
 /// 막는 문 A — 엔진 파일 변경이 없는 실행에서 정방향 소견이 남았다.
@@ -72,6 +74,41 @@ pub fn check_hook_sets(home_root: &Path, harnesses: &[&str]) -> Result<HookSetRe
         report.entrypoints.extend(judge_entrypoints(spec, &units, &expected));
     }
     Ok(report)
+}
+
+/// 메시지를 기다리는 `Stop` 항목이 없는 까닭과 할 일. 그 항목이 없는 세션은 받은 메시지로 깨어나지 못한다. `asyncRewake` 없이 있으면 메시지가
+/// 올 때까지 턴이 끝나지 않으므로 없는 것과 같게 본다. 훅으로 기다리지 않는 하네스는 None 이다.
+pub fn wait_hook_problem(home_root: &Path, harness: &str) -> Result<Option<String>, EngineError> {
+    const CLAUDE: &str = "claude";
+    let Some(spec) = hook_set(harness).filter(|spec| spec.harness == CLAUDE) else { return Ok(None) };
+    let ready = match read_dest(home_root, spec.config_relpath)? {
+        Some(bytes) => {
+            let document = parse_adapter_config(spec.config_relpath, &bytes).map_err(|error| EngineError::from(AdapterReadError::Document(error)))?;
+            waits_for_mail(&document, spec.harness)
+        }
+        None => false,
+    };
+    Ok((!ready).then(|| {
+        format!(
+            "{} 에 메시지를 기다리는 `Stop` 훅(`pm hook claude {CLAUDE_STOP}`, asyncRewake 켬)이 없다. `pm config sync-adapter-config --accept {}` 를 실행하고, \
+             세션을 새로 열어 같은 명령을 다시 부른다(훅 설정은 세션이 시작할 때 읽는다)",
+            spec.config_relpath, spec.config_relpath
+        )
+    }))
+}
+
+fn waits_for_mail(document: &JValue, harness: &str) -> bool {
+    fn items(value: Option<&JValue>) -> &[JValue] {
+        match value {
+            Some(JValue::Arr(items)) => items,
+            _ => &[],
+        }
+    }
+    let groups = items(document.get("hooks").and_then(|hooks| hooks.get("Stop")));
+    groups.iter().flat_map(|group| items(group.get("hooks"))).any(|item| {
+        let command = item.get("command").and_then(JValue::as_str).unwrap_or_default();
+        invokes_pm(command) && invoked_names(command, harness).iter().any(|name| name == CLAUDE_STOP) && item.get("asyncRewake") == Some(&JValue::Bool(true))
+    })
 }
 
 /// 소견 하나의 줄 틀 — `{머리}({하네스}) — {사유}.` 와 고칠 줄마다 `    → {줄}`(Python 출력 틀과 같다).

@@ -25,6 +25,9 @@
 #   사람이 읽는 문서. PM 홈 로컬층 `pm_principles.local.md` 는 의도적으로 미등재(인스턴스 소유).
 .project_manager/wiki/pm_principles.md
 .project_manager/wiki/README.md
+# roles/: `pm session join` 이 싣는 역할 카드. 채택자의 `*.local.md` 가 섞이지 않게 파일마다 적는다.
+.project_manager/wiki/roles/developer.md
+.project_manager/wiki/roles/code-reviewer.md
 
 # ── 템플릿 (엔진·skill 이 소비) ──────────────────────────────────
 .project_manager/wiki/pm_state.template.md

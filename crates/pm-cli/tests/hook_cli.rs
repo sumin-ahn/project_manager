@@ -31,7 +31,7 @@ const FIXTURE_MODEL: &str = "fixture-model";
 const WATCHDOG_LIMIT: Duration = Duration::from_secs(13);
 const CODEX_EVENTS: [&str; 7] = ["PreToolUse", "UserPromptSubmit", "PostToolUse", "SubagentStart", "PreCompact", "PostCompact", "Stop"];
 /// 세 하네스 한도 200,000·비율 70/80/90 기록(`pm-infra` 의 시험 기록과 같은 꼴).
-const BUDGET_RECORD: &str = r#"{"applied_at": "2026-12-10T20:00:00+00:00", "harnesses": {
+pub const BUDGET_RECORD: &str = r#"{"applied_at": "2026-12-10T20:00:00+00:00", "harnesses": {
   "claude": {"C": 200000, "E": 200000, "P": 180000, "W": 200000, "checkpoint": 140000,
     "models": [{"C": 200000, "basis": {"auto_compact_threshold": 200000, "model_window": 200000}, "id": "fixture-model", "provider": "firstParty"}],
     "precompact": 160000, "settings": {"autoCompactWindow": 180000, "idleCompaction": false}},
@@ -84,7 +84,8 @@ impl Hk {
         hk.write(
             ".project_manager/.local/worktree-leases.json",
             &format!(
-                r#"{{"leases": [{{"slot": "{SLOT}", "repo": "code", "session": "", "started": "", "state": "leased", "task": "{TASK}"}}], "tasks": [{{"name": "{TASK}", "session": "{SESSION}"}}]}}"#
+                r#"{{"leases": [{{"slot": "{SLOT}", "repo": "code", "session": "", "started": "", "state": "leased", "task": "{TASK}"}}], {}}}"#,
+                common::open_tasks(&[(TASK, SESSION)])
             ),
         );
         let slot = hk.path(SLOT);
@@ -360,7 +361,7 @@ fn machine_entries_print_no_console_hint() {
 fn unknown_claude_name_and_broken_ctx_or_statusline_input_exit_1() {
     let hk = Hk::new("hook-exit1");
     let unknown = hk.claude("nope", b"{}");
-    assert_eq!((unknown.code, unknown.stderr.as_str()), (1, "[중단] 모르는 Claude 훅 이름: nope (ctx·git-check·delegate-channel·statusline)\n"));
+    assert_eq!((unknown.code, unknown.stderr.as_str()), (1, "[중단] 모르는 Claude 훅 이름: nope (ctx·git-check·delegate-channel·statusline·stop)\n"));
     for name in ["ctx", "statusline"] {
         for input in [&b"{"[..], b"[1]", b"\xff"] {
             let output = hk.claude(name, input);
@@ -721,7 +722,7 @@ fn argument_values_in_assembled_text_are_folded() {
     let hk = Hk::new("hook-fold");
     let unknown = hk.claude("x\x1b[31m\ny", b"{}");
     assert_eq!(unknown.code, 1, "{unknown:?}");
-    assert_eq!(unknown.stderr, "[중단] 모르는 Claude 훅 이름: x [31m y (ctx·git-check·delegate-channel·statusline)\n");
+    assert_eq!(unknown.stderr, "[중단] 모르는 Claude 훅 이름: x [31m y (ctx·git-check·delegate-channel·statusline·stop)\n");
     let codex = hk.codex("St\nop\x1b", b"{}");
     assert_codex_line(&codex);
     let message = codex.json().get("systemMessage").and_then(JValue::as_str).unwrap().to_string();

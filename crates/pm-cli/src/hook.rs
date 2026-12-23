@@ -6,6 +6,8 @@
 //! - Claude 가드(`git-check`, `delegate-channel`): 프로세스가 뜬 뒤의 어떤 실패(표준 입력, 홈 찾기, git 실행기, 입력, 판정, 출력
 //!   쓰기, 패닉)도 표준 출력 0바이트, 종료 코드 2, 표준 오류에 판정 실패 글 한 줄이다(I-1). 응답은 끝에서 한 번 쓴다.
 //! - Claude `ctx`·`statusline`, OpenCode 명령: 실패는 엔진 오류 1(막지 않음, I-3). 입력 형식 오류는 2.
+//! - Claude `stop`: 깨울 편지가 오면 깨우는 줄을 표준 오류에 쓰고 2(턴 뒤에서 도는 훅의 2 는 그 글로 세션을 깨운다), 기다릴 것이 없으면 0,
+//!   실패는 엔진 오류 1.
 //! - Codex: 이벤트 인자가 있으면 언제나 0 과 압축 ASCII JSON 한 줄(I-2). 작업 스레드가 표준 입력 읽기부터 기능 차례 실행까지 맡고,
 //!   주 스레드는 12초까지 기다린 뒤 끝난 기능의 답과 돌던 기능의 실패 응답을 합쳐 낸다(감시 스레드, 멈춘 작업 스레드는 기다리지 않는다).
 
@@ -16,7 +18,7 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::hook_rules::{
     claude_combine_outputs, claude_system_message, codex_features_document, codex_is_subagent, feature_route, hook_failure_envelope, hook_session,
     merge_hook_envelopes, model_text_field, no_verdict_text, statusline_with_notice, system_message_envelope, Route, CLAUDE_CTX,
-    CLAUDE_DELEGATE_CHANNEL, CLAUDE_GIT_CHECK, CLAUDE_HOOK_NAMES, CLAUDE_STATUSLINE, CODEX_DISPATCH_BUDGET_SECS, CODEX_ENTRYPOINT_EVENTS,
+    CLAUDE_DELEGATE_CHANNEL, CLAUDE_GIT_CHECK, CLAUDE_HOOK_NAMES, CLAUDE_STATUSLINE, CLAUDE_STOP, CODEX_DISPATCH_BUDGET_SECS, CODEX_ENTRYPOINT_EVENTS,
     CODEX_FEATURES, CODEX_FEATURES_COMMAND, DISPATCH_TIMEOUT_DETAIL, PIN_DRIFT_STATUSLINE, POST_COMPACT, PRE_COMPACT, PRE_TOOL_USE,
     USER_PROMPT_SUBMIT,
 };
@@ -31,11 +33,13 @@ use pm_infra::fs::FsError;
 use pm_infra::git::{CachingGit, RealGit};
 use pm_infra::home_lookup::locate_root;
 use pm_infra::hook_entry::{
-    claude_ctx, claude_delegate_channel, claude_git_check, claude_statusline, codex_feature_answer, failure_parts, opencode_hook_context,
+    claude_ctx, claude_delegate_channel, claude_git_check, claude_statusline, claude_stop, codex_feature_answer, failure_parts, opencode_hook_context,
     opencode_hook_tool, parse_hook_payload, read_claude_payload, WireOutcome,
 };
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::home_at;
+use pm_infra::process::InterruptGuard;
+use pm_infra::session_wake::HarnessWatch;
 use pm_pycompat::pyjson::{dumps, dumps_ascii, JValue, JsonLayout};
 use std::ffi::OsString;
 use std::io::Read;
@@ -58,7 +62,7 @@ const WORKER_GONE_DETAIL: &str = "작업 스레드가 답 없이 끝났다";
 /// `pm hook` 의 하네스 갈래.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HarnessHook {
-    /// `pm hook claude <이름>` — 이름은 값 목록이 아닌 글로 받는다(넷 밖은 거절 1, I-3).
+    /// `pm hook claude <이름>` — 이름은 값 목록이 아닌 글로 받는다(다섯 밖은 거절 1, I-3).
     Claude { name: String },
     /// `pm hook codex <이벤트>` — 이벤트는 아무 글이나 받는다(여섯 밖은 실패 응답 하나). `features` 는 기능 표.
     Codex { event: String },
@@ -70,7 +74,7 @@ pub enum HarnessHook {
 pub fn harness_subcommands() -> Vec<Command> {
     vec![
         Command::new(CLAUDE)
-            .about("Claude Code 훅 진입(ctx·git-check·delegate-channel·statusline). 표준 입력은 훅 JSON.")
+            .about("Claude Code 훅 진입(ctx·git-check·delegate-channel·statusline·stop). 표준 입력은 훅 JSON.")
             .arg(value("name").value_name("이름").required(true)),
         Command::new(CODEX)
             .about("Codex 훅 진입. 이벤트 하나를 받고 표준 입력은 훅 JSON. `features` 는 등록 기능 표.")
@@ -156,6 +160,20 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
                     })
                 })?);
                 Ok(Exit::Success)
+            }
+            CLAUDE_STOP => {
+                let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
+                let harness = HarnessWatch::new();
+                let payload = read_claude_payload(&read_stdin()?)?;
+                let wake = with_ctx(home, cwd, env, out, clock, |ctx| claude_stop(ctx, &payload, &|| harness.gone(), &|| guard.interrupted()))?;
+                Ok(match wake {
+                    _ if guard.interrupted() => Exit::Interrupted,
+                    Some(line) => {
+                        out.err_line(&line);
+                        Exit::UsageError
+                    }
+                    None => Exit::Success,
+                })
             }
             other => Err(PmError::Reject(format!("[중단] 모르는 Claude 훅 이름: {} ({})", inflight_safe_text(other), CLAUDE_HOOK_NAMES.join("·")))),
         },

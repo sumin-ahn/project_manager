@@ -1,0 +1,275 @@
+//! `pm session list` — 세션마다의 상태, 맡은 일, 고치는 중인 파일을 표나 JSON 으로 보인다.
+//!
+//! 상태는 하네스마다 한 번 물어 답한다. 관리자 앱이 JSON(`schema` 1)을 그대로 그린다.
+
+use crate::session_assign::{running_text, values_text};
+use crate::session_cmd::open_command;
+use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::session_rules::{parse_session_name, NoticeReason, SessionRole, NOTICE_ASKED};
+use pm_core::worktree_records::{OpenedBy, SessionRow};
+use pm_infra::clock::{iso_seconds, parse_iso_seconds, UtcInstant};
+use pm_infra::ctx::Ctx;
+use pm_infra::delegate_config::{resolve_delegate, Resolved};
+use pm_infra::pool_store::Records;
+use pm_infra::session_board::records_of;
+use pm_infra::session_harness::{harness_for, SessionError, SessionHarness, SessionState};
+use pm_infra::session_store::{caller, mails_after, read_seen, Seen};
+use pm_infra::session_wake::waiter_present;
+use pm_infra::stores::local_config;
+use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
+use pm_pycompat::width::{display_width, pad_display};
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const SCHEMA: i128 = 1;
+const HEADERS: [&str; 6] = ["이름", "하네스와 모델", "상태", "대화", "맡은 일", "마지막 움직임"];
+
+/// 한 세션을 보인 것.
+struct Shown<'r> {
+    row: &'r SessionRow,
+    state: SessionState,
+    seen: Option<Seen>,
+    unread: usize,
+    /// 지금 설정의 값. 사용자가 띄운 세션이면 None 이다.
+    configured: Option<Resolved>,
+    /// 슬롯과 그 안의 경로.
+    editing: Vec<(String, String)>,
+    attention: Option<String>,
+    open_command: Option<String>,
+}
+
+pub(crate) fn cmd_list(ctx: &Ctx, json: bool) -> Result<Exit, PmError> {
+    let records = records_of(ctx)?;
+    let task = caller(&ctx.home, ctx.env)?.map(|row| row.task);
+    let rows: Vec<&SessionRow> = records.sessions.iter().filter(|row| task.as_ref().is_none_or(|task| row.task == *task)).collect();
+    let shown = observe(ctx, &records, &rows)?;
+    if json {
+        ctx.out.machine_line(&dumps(&document(ctx, &shown)?, JsonLayout::OneLine));
+        return Ok(Exit::Success);
+    }
+    let mut tasks: Vec<&str> = rows.iter().map(|row| row.task.as_str()).collect();
+    tasks.sort_unstable();
+    tasks.dedup();
+    if tasks.is_empty() {
+        ctx.out.line("등록한 세션 없음");
+    }
+    for name in &tasks {
+        if task.is_none() {
+            ctx.out.line(&format!("task {name}"));
+        }
+        let rows: Vec<&Shown> = shown.iter().filter(|shown| shown.row.task == *name).collect();
+        for line in table(ctx, &rows)? {
+            ctx.out.line(&line);
+        }
+    }
+    Ok(Exit::Success)
+}
+
+/// 하네스마다 값 하나를 만들어 모든 행을 묻는다. 묻지 못하면 모름과 까닭이다.
+fn observe<'r>(ctx: &Ctx, records: &Records, rows: &[&'r SessionRow]) -> Result<Vec<Shown<'r>>, PmError> {
+    let mut harnesses: BTreeMap<&str, Result<Box<dyn SessionHarness + '_>, SessionError>> = BTreeMap::new();
+    let conf = local_config(&ctx.home).map_err(EngineError::from)?;
+    let mut shown = Vec::new();
+    for row in rows {
+        let harness = harnesses.entry(&row.harness).or_insert_with(|| harness_for(ctx, &row.harness));
+        let state = match harness {
+            _ if row.session.is_empty() && row.opened_by == OpenedBy::User => SessionState::Closed,
+            Ok(harness) => match harness.state(row) {
+                Ok(state) => state,
+                Err(SessionError::Engine(error)) => return Err(error.into()),
+                Err(error) => SessionState::Unknown(error.to_string()),
+            },
+            Err(error) => SessionState::Unknown(error.to_string()),
+        };
+        let unread = mails_after(&ctx.home, row.id, row.read_to)?.len();
+        let waits = waiter_present(&ctx.home, row.id)?;
+        let configured = parse_session_name(&row.name).ok().filter(|_| row.opened_by == OpenedBy::Pm).and_then(|name| {
+            resolve_delegate(&conf, name.role.as_str(), if name.hard { "hard" } else { "normal" }, None, None, None).ok()
+        });
+        let editing = records.leases.iter().flat_map(|lease| lease.editing.iter().filter(|(_, id)| *id == row.id).map(|(path, _)| (lease.slot.clone(), path.clone()))).collect();
+        shown.push(Shown {
+            attention: attention(row, &state, unread, waits),
+            // 사용자가 띄워 돌고 있는 세션을 한 번 더 열면 대화의 복사본이 생긴다.
+            open_command: open_command(ctx, row, state == SessionState::Closed),
+            seen: read_seen(&ctx.home, &row.session)?,
+            row,
+            state,
+            unread,
+            configured,
+            editing,
+        });
+    }
+    Ok(shown)
+}
+
+/// 확인이 필요한 까닭과 할 일. 없으면 None 이다.
+fn attention(row: &SessionRow, state: &SessionState, unread: usize, waits: bool) -> Option<String> {
+    let notice = row.work.iter().filter_map(|work| work.notice.as_deref()).find(|notice| *notice != NOTICE_ASKED).and_then(NoticeReason::from_notice);
+    match state {
+        SessionState::WaitingForUser(_) => Some("허용을 기다린다. 여는 명령으로 창을 열어 정한다".into()),
+        SessionState::Closed if !row.work.is_empty() => Some("닫혔는데 맡은 일이 있다. 메시지를 보내면 이어 연다".into()),
+        SessionState::Closed if unread > 0 && row.is_pm() => Some(format!("닫혔는데 안 읽은 메시지가 {unread}건 있다. 다음 `pm bootstrap --task {}` 가 보인다", row.task)),
+        SessionState::Closed if unread > 0 => Some(format!("닫혔는데 안 읽은 메시지가 {unread}건 있다")),
+        SessionState::Idle if unread > 0 && !waits && row.opened_by == OpenedBy::User => {
+            Some(format!("안 읽은 메시지가 {unread}건 있는데 기다리지 않아 깨울 수 없다. 그 창에 아무 말이나 하면 이어진다"))
+        }
+        _ => notice.map(|reason| format!("{}. PM 이 이어 갈지 정한다", reason.describe())),
+    }
+}
+
+fn state_name(state: &SessionState) -> &'static str {
+    match state {
+        SessionState::Working => "working",
+        SessionState::Idle => "idle",
+        SessionState::WaitingForUser(_) => "waiting",
+        SessionState::Closed => "closed",
+        SessionState::Unknown(_) => "unknown",
+    }
+}
+
+fn state_text(state: &SessionState) -> &'static str {
+    match state {
+        SessionState::Working => "일하는 중",
+        SessionState::Idle => "쉼",
+        SessionState::WaitingForUser(_) => "허용 대기",
+        SessionState::Closed => "닫힘",
+        SessionState::Unknown(_) => "모름",
+    }
+}
+
+fn configured_text(configured: &Resolved) -> String {
+    values_text(&configured.harness, Some(&configured.model), configured.reasoning.as_deref())
+}
+
+/// 띄울 때의 값이 지금 설정과 다르면 설정의 값.
+fn differs(shown: &Shown) -> Option<String> {
+    let row = shown.row;
+    let configured = shown.configured.as_ref().map(configured_text)?;
+    (configured != values_text(&row.harness, row.model.as_deref(), row.reasoning.as_deref())).then_some(configured)
+}
+
+// ── 표 ───────────────────────────────────────────────────────────────────
+
+fn table(ctx: &Ctx, rows: &[&Shown]) -> Result<Vec<String>, PmError> {
+    let now = ctx.clock.now();
+    let mut cells = vec![HEADERS.map(str::to_string)];
+    for shown in rows {
+        let row = shown.row;
+        let works: Vec<String> = row
+            .work
+            .iter()
+            .map(|work| {
+                let minutes = parse_iso_seconds(&work.since).map(|since| format!(" ({}분)", (now.secs - since.secs).max(0) / 60)).unwrap_or_default();
+                format!("{} {}{minutes}", work.target(), SessionRole::work_label(&work.role))
+            })
+            .collect();
+        cells.push([
+            row.name.clone(),
+            running_text(ctx, row)?,
+            state_text(&shown.state).to_string(),
+            shown.seen.as_ref().and_then(|seen| seen.pct).map_or("모름".into(), |pct| format!("{pct}%")),
+            if works.is_empty() { "없음".into() } else { works.join(", ") },
+            shown.seen.as_ref().map_or("모름".into(), |seen| moved_text(seen.at)),
+        ]);
+    }
+    let widths: Vec<usize> = (0..HEADERS.len()).map(|column| cells.iter().map(|row| display_width(&row[column])).max().unwrap_or(0)).collect();
+    let mut lines: Vec<String> =
+        cells.iter().map(|row| row.iter().zip(&widths).map(|(cell, width)| pad_display(cell, *width)).collect::<Vec<_>>().join("  ").trim_end().to_string()).collect();
+    lines.extend(editing_lines(rows));
+    for shown in rows {
+        if let SessionState::Unknown(reason) = &shown.state {
+            lines.push(format!("상태를 모르는 세션: {}. {reason}", shown.row.name));
+        }
+        if let Some(attention) = &shown.attention {
+            let open = shown.open_command.as_ref().map(|command| format!(". 여는 명령 `{command}`")).unwrap_or_default();
+            lines.push(format!("확인할 세션: {}. {attention}{open}", shown.row.name));
+        }
+        if let Some(configured) = differs(shown) {
+            lines.push(format!("설정과 다른 값으로 도는 세션: {} (설정은 {configured}). 새로 띄울 때부터 쓴다.", shown.row.name));
+        }
+    }
+    Ok(lines)
+}
+
+fn editing_lines(rows: &[&Shown]) -> Vec<String> {
+    let mut slots: Vec<&str> = rows.iter().flat_map(|shown| shown.editing.iter().map(|(slot, _)| slot.as_str())).collect();
+    slots.sort_unstable();
+    slots.dedup();
+    let width = rows.iter().filter(|shown| !shown.editing.is_empty()).map(|shown| display_width(&shown.row.name)).max().unwrap_or(0);
+    let mut lines = Vec::new();
+    for slot in slots {
+        lines.push(format!("고치는 중인 파일 ({slot})"));
+        for shown in rows {
+            let files: Vec<&str> = shown.editing.iter().filter(|(own, _)| own == slot).map(|(_, path)| path.as_str()).collect();
+            if !files.is_empty() {
+                lines.push(format!("  {}  {}", pad_display(&shown.row.name, width), files.join(", ")));
+            }
+        }
+    }
+    lines
+}
+
+/// 마지막 움직임이 얼마나 지났는지.
+fn moved_text(at: SystemTime) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    // PC 의 시계가 뒤로 갔으면 방금이다.
+    match at.elapsed().unwrap_or(Duration::ZERO).as_secs() {
+        seconds if seconds < MINUTE => "방금".into(),
+        seconds if seconds < HOUR => format!("{}분 전", seconds / MINUTE),
+        seconds if seconds < DAY => format!("{}시간 전", seconds / HOUR),
+        seconds => format!("{}일 전", seconds / DAY),
+    }
+}
+
+// ── JSON ─────────────────────────────────────────────────────────────────
+
+fn text(value: Option<&str>) -> JValue {
+    value.map_or(JValue::Null, |value| JValue::Str(value.to_string()))
+}
+
+fn object(pairs: Vec<(&str, JValue)>) -> JValue {
+    JValue::Obj(pairs.into_iter().map(|(key, value)| (key.to_string(), value)).collect())
+}
+
+fn values(harness: &str, model: Option<&str>, reasoning: Option<&str>) -> JValue {
+    object(vec![("harness", text(Some(harness))), ("model", text(model)), ("reasoning", text(reasoning))])
+}
+
+fn local_iso(ctx: &Ctx, at: SystemTime) -> Result<Option<String>, EngineError> {
+    let Ok(since) = at.duration_since(UNIX_EPOCH) else { return Ok(None) };
+    let at = UtcInstant { secs: i64::try_from(since.as_secs()).unwrap_or(i64::MAX), micros: 0 };
+    Ok(Some(iso_seconds(at, ctx.clock.local_offset(at)?)))
+}
+
+fn document(ctx: &Ctx, shown: &[Shown]) -> Result<JValue, PmError> {
+    let sessions = shown.iter().map(|shown| session(ctx, shown)).collect::<Result<Vec<_>, _>>()?;
+    Ok(object(vec![("schema", JValue::Int(SCHEMA)), ("sessions", JValue::Arr(sessions))]))
+}
+
+fn session(ctx: &Ctx, shown: &Shown) -> Result<JValue, PmError> {
+    let row = shown.row;
+    let model = row.model.as_deref().or(shown.seen.as_ref().and_then(|seen| seen.model.as_deref()));
+    let works = row.work.iter().map(|work| object(vec![("target", text(Some(work.target()))), ("role", text(Some(&work.role))), ("since", text(Some(&work.since)))])).collect();
+    let last_move = match &shown.seen {
+        Some(seen) => local_iso(ctx, seen.at)?,
+        None => None,
+    };
+    Ok(object(vec![
+        ("id", JValue::Int(row.id.into())),
+        ("task", text(Some(&row.task))),
+        ("name", text(Some(&row.name))),
+        ("opened_by", text(Some(row.opened_by.as_str()))),
+        ("state", text(Some(state_name(&shown.state)))),
+        ("running", values(&row.harness, model, row.reasoning.as_deref())),
+        ("configured", shown.configured.as_ref().map_or(JValue::Null, |set| values(&set.harness, Some(&set.model), set.reasoning.as_deref()))),
+        ("full_pct", shown.seen.as_ref().and_then(|seen| seen.pct).map_or(JValue::Null, |pct| JValue::Int(pct.into()))),
+        ("unread", JValue::Int(shown.unread as i128)),
+        ("last_move", text(last_move.as_deref())),
+        ("work", JValue::Arr(works)),
+        ("editing", JValue::Arr(shown.editing.iter().map(|(slot, path)| JValue::Str(format!("{slot}/{path}"))).collect())),
+        ("attention", text(shown.attention.as_deref())),
+        ("open_command", text(shown.open_command.as_deref())),
+    ]))
+}

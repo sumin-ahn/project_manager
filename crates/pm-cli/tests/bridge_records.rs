@@ -41,7 +41,7 @@ fn put_old_records(home: &UpdateHome) {
     write(&home.path(LOG), "# log\n\n## [2026-12-01] handoff | PM 4차 (task:main) → 다음\n".as_bytes());
     write(
         &home.path(LEASES),
-        br#"{"leases": [{"slot": "work/app_1", "repo": "app", "branch": "x", "pid": 1, "session": "", "started": "t", "state": "idle"}], "tasks": [{"name": "main", "prefix": null, "session": "", "started": "t", "open": false, "pid": 2, "todos": []}, {"name": "side", "prefix": null, "session": "", "started": "t"}, {"name": "odd", "prefix": null, "session": "", "started": "t"}]}"#,
+        br#"{"leases": [{"slot": "work/app_1", "repo": "app", "branch": "x", "pid": 1, "session": "", "started": "t", "state": "idle"}], "tasks": [{"name": "main", "prefix": null, "session": "", "started": "t", "open": false, "pid": 2, "todos": []}, {"name": "side", "prefix": null, "started": "t"}, {"name": "odd", "prefix": null, "started": "t"}]}"#,
     );
     write(&home.path(&state_rel("main")), STATE_HEAD.as_bytes());
     write(&home.path(&state_rel("odd")), "# 세션 식별 절 없음\n".as_bytes());
@@ -109,8 +109,8 @@ fn old_records_become_new_shapes_and_second_run_is_quiet() {
     let leases = json(&home, LEASES);
     assert!(rows(&leases, "leases")[0].get("branch").is_none() && rows(&leases, "leases")[0].get("pid").is_none());
     let JValue::Obj(main) = &rows(&leases, "tasks")[0] else { panic!() };
-    assert_eq!(main.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["name", "prefix", "session", "started", "closed_session"]);
-    assert_eq!(main[4].1, JValue::Int(4));
+    assert_eq!(main.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["name", "prefix", "started", "closed_session"]);
+    assert_eq!(main[3].1, JValue::Int(4));
     assert_eq!(home.read(&state_rel("odd")), "# 세션 식별 절 없음\n");
     assert!(home.path(&state_rel("side")).is_file());
     assert!(!home.path(REGRESSION).exists() && backup(&home, REGRESSION).is_file());
@@ -221,7 +221,7 @@ fn other_pc_bridge_runs_only_the_clone_stage() {
 
 /// v2 새 꼴 기록 전부.
 fn put_new_records(home: &UpdateHome) {
-    write(&home.path(LEASES), br#"{"leases": [{"slot": "work/app_1", "repo": "app", "session": "", "started": "t", "state": "idle"}], "tasks": [{"name": "main", "prefix": null, "session": "", "started": "t", "closed_session": 2}]}"#);
+    write(&home.path(LEASES), br#"{"leases": [{"slot": "work/app_1", "repo": "app", "session": "", "started": "t", "state": "idle"}], "tasks": [{"name": "main", "prefix": null, "started": "t", "closed_session": 2}]}"#);
     write(&home.path(&state_rel("main")), STATE_HEAD.as_bytes());
     write(&home.path(TODO), "{\n  \"next_id\": 2,\n  \"todos\": [{\"id\": 1, \"text\": \"t\", \"created\": \"2026-12-01T00:00:00+00:00\"}]\n}\n".as_bytes());
     let row = old_delegate_row(home, "T-0001").replace(r#""collected_at":null"#, r#""cluster":"C-T-0001","collected_at":"2026-01-02T00:00:00+00:00""#);

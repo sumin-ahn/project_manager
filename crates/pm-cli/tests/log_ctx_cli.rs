@@ -49,8 +49,9 @@ fn markers(h: &LHome, prefix: &str) -> Vec<String> {
 /// 세션 `s-<이름>` 이 연 task 들과 그 pm_state 를 둔 홈.
 fn session_home(tag: &str, tasks: &[&str]) -> LHome {
     let h = LHome::new(tag);
-    let rows: Vec<String> = tasks.iter().map(|task| format!(r#"{{"name": "{task}", "session": "s-{task}"}}"#)).collect();
-    h.write(LEASES, &format!(r#"{{"leases": [], "tasks": [{}]}}"#, rows.join(", ")));
+    let sessions: Vec<String> = tasks.iter().map(|task| format!("s-{task}")).collect();
+    let rows: Vec<(&str, &str)> = tasks.iter().copied().zip(sessions.iter().map(String::as_str)).collect();
+    h.write(LEASES, &format!(r#"{{"leases": [], {}}}"#, common::open_tasks(&rows)));
     for task in tasks {
         h.write(&format!(".project_manager/.local/tasks/{task}/pm_state.md"), &format!("# {task}\n"));
     }
@@ -282,7 +283,7 @@ fn checkpoint_manual_breadcrumb_ignores_compaction_args() {
 #[test]
 fn checkpoint_unresolved_session_fails_loud() {
     let h = session_home("cp-unresolved", &["main"]);
-    h.write(LEASES, r#"{"leases": [], "tasks": [{"name": "main", "session": "s-main"}, {"name": "x", "session": "s-main"}]}"#);
+    h.write(LEASES, &format!(r#"{{"leases": [], {}}}"#, common::open_tasks(&[("main", "s-main"), ("x", "s-main")])));
     let before = h.tree();
     for (args, reason) in [
         (&[][..], "세션 ID 없음"),
@@ -435,7 +436,7 @@ fn snapshot_record_section_lists_tasks_leases_and_tickets() {
     h.write(".project_manager/.local/tasks/doc/pm_state.md", "# doc\n");
     h.write(
         LEASES,
-        r#"{"leases": [{"slot": "work/product_1", "state": "leased", "session": "main"}, {"slot": "work/product_2", "state": "idle", "session": ""}], "tasks": [{"name": "main", "session": "s-main"}]}"#,
+        &format!(r#"{{"leases": [{{"slot": "work/product_1", "state": "leased", "session": "main"}}, {{"slot": "work/product_2", "state": "idle", "session": ""}}], {}}}"#, common::open_tasks(&[("main", "s-main")])),
     );
     std::fs::create_dir_all(h.path("work/product_1")).unwrap();
     std::fs::write(h.path("work/product_1/.git"), "gitdir: x\n").unwrap();
@@ -474,7 +475,7 @@ fn snapshot_json_is_single_ascii_envelope() {
 fn snapshot_unresolved_identity_returns_one() {
     let empty = LHome::new("snap-empty");
     let multi = session_home("snap-multi", &["main"]);
-    multi.write(LEASES, r#"{"leases": [], "tasks": [{"name": "main", "session": "s-main"}, {"name": "x", "session": "s-main"}]}"#);
+    multi.write(LEASES, &format!(r#"{{"leases": [], {}}}"#, common::open_tasks(&[("main", "s-main"), ("x", "s-main")])));
     for (h, args, reason) in [
         (&empty, &["--session-id", "s-main"][..], "이 세션이 연 task 없음 (세션 s-main)"),
         (&empty, &[][..], "세션 ID 없음"),
@@ -538,7 +539,7 @@ fn snapshot_inflight_section_reads_records() {
 #[test]
 fn snapshot_slot_without_git_is_engine_error() {
     let h = snapshot_home("snap-nogit");
-    h.write(LEASES, r#"{"leases": [{"slot": "work/product_1", "state": "leased", "session": "main"}], "tasks": [{"name": "main", "session": "s-main"}]}"#);
+    h.write(LEASES, &format!(r#"{{"leases": [{{"slot": "work/product_1", "state": "leased", "session": "main"}}], {}}}"#, common::open_tasks(&[("main", "s-main")])));
     std::fs::create_dir_all(h.path("work/product_1")).unwrap();
     let run = h.run(&["log", "snapshot", "--session-id", "s-main"]);
     assert_eq!((run.code, run.out.as_str()), (1, ""), "{run:?}");
@@ -549,7 +550,7 @@ fn snapshot_slot_without_git_is_engine_error() {
 #[test]
 fn snapshot_slot_folder_missing_is_named() {
     let h = snapshot_home("snap-missing");
-    h.write(LEASES, r#"{"leases": [{"slot": "work/product_1", "state": "leased", "session": "main"}], "tasks": [{"name": "main", "session": "s-main"}]}"#);
+    h.write(LEASES, &format!(r#"{{"leases": [{{"slot": "work/product_1", "state": "leased", "session": "main"}}], {}}}"#, common::open_tasks(&[("main", "s-main")])));
     let run = h.ok(&["log", "snapshot", "--session-id", "s-main"]);
     assert!(run.out.contains("- 슬롯 WIP: work/product_1 폴더 없음 · PM 홈 staged 0"), "{}", run.out);
     assert!(run.out.contains("- 현재 task 슬롯: work/product_1\n"));
@@ -599,7 +600,7 @@ fn snapshot_text_path_follows_code_page_and_json_stays_ascii() {
 fn snapshot_two_homes_resolve_own_task() {
     for task in ["alpha", "beta"] {
         let h = LHome::new("snap-homes");
-        h.write(LEASES, &format!(r#"{{"leases": [], "tasks": [{{"name": "{task}", "session": "same-harness"}}]}}"#));
+        h.write(LEASES, &format!(r#"{{"leases": [], {}}}"#, common::open_tasks(&[(task, "same-harness")])));
         h.git_init();
         let run = h.ok(&["log", "snapshot", "--session-id", "same-harness"]);
         assert!(run.out.contains(&format!("- task: {task}\n")), "{}", run.out);

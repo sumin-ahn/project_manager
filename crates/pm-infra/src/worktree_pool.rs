@@ -422,12 +422,13 @@ fn normalized_folders(folders: Option<&[String]>, repo: &str) -> Result<Option<V
     }
 }
 
-/// `release`·`force_release`·`end_task` 의 반납 꼴(state idle, session 빈 글, git 없음, bound 거짓).
+/// `release`·`force_release`·`end_task` 의 반납 꼴(state idle, session 빈 글, git 없음, bound 거짓, 고치는 중인 파일 없음).
 pub(crate) fn mark_released(lease: &mut Lease) {
     lease.state = STATE_IDLE.to_string();
     lease.session = String::new();
     lease.git = None;
     lease.bound = false;
+    lease.editing.clear();
 }
 
 /// 슬롯 폴더가 있으면 커밋 안 한 변경이 있는가(`.git` 없는 폴더는 E1).
@@ -694,6 +695,7 @@ pub fn create_slot(ctx: &Ctx, request: &CreateSlot) -> Result<Lease, SlotOpError
             role: LEASE_ROLE_WORK.to_string(),
             bound: false,
             verify: None,
+            editing: Vec::new(),
             extra: Vec::new(),
         };
         let mut progress = CreateProgress { provisional_recorded: folders.is_none(), worktree_created: false };
@@ -1211,6 +1213,7 @@ pub(crate) mod fake {
             role: LEASE_ROLE_WORK.to_string(),
             bound: false,
             verify: None,
+            editing: Vec::new(),
             extra: Vec::new(),
         }
     }

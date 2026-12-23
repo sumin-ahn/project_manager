@@ -24,9 +24,10 @@ const USER_DIR_VARIABLES: [&str; 9] =
     ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR"];
 
 /// `pm` 을 띄우는 길로 허용하는 줄 꼴(파일, 줄에 든 글). 그 밖의 `CARGO_BIN_EXE_pm` 은 표 밖 틀이다.
-const LISTED_LAUNCHES: [(&str, &str); 14] = [
+const LISTED_LAUNCHES: [(&str, &str); 15] = [
     ("", "hermetic(env!(\"CARGO_BIN_EXE_pm\")"),
     ("common/mod.rs", "let mut cmd = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
+    ("session_support/mod.rs", "self.command(env!(\"CARGO_BIN_EXE_pm\"), "),
     ("delegate_support/mod.rs", "let mut command = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     // 홈 `bin/pm` 사본 — git 훅이 띄우고, 그 git 은 `hermetic` 으로 뜬다(`hook_git_e2e.rs`).
     ("hook_git_e2e.rs", "copy_executable(Path::new(env!(\"CARGO_BIN_EXE_pm\"))"),
@@ -126,6 +127,9 @@ fn rows() -> Vec<Row> {
     let delegate = DelegateHome::new("iso-delegate");
     let cmd = delegate.command(&["--help"], &[]);
     rows.push(Row { fixture: "delegate_support::DelegateHome::command·pm_cleared", root: delegate.flow.tmp.clone(), env: child_env(&cmd, true), _keep: Box::new(delegate) });
+    let session = crate::session_support::SessionLab::new("iso-session");
+    let cmd = session.pm_command(None, &["--help"]);
+    rows.push(Row { fixture: "session_support::SessionLab::command", root: session.slots.tmp.0.clone(), env: child_env(&cmd, false), _keep: Box::new(session) });
     rows
 }
 

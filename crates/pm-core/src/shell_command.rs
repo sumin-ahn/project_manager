@@ -4,6 +4,7 @@
 //! 낱말이다(Python 판의 `.project_manager/tools/<이름>.py` 에서 모양 바뀜). 파일·환경을 보지 않고 OS 는 인자로 받는다.
 
 use crate::platform::Os;
+use crate::session_rules::PM_NAME;
 use crate::shell_read::is_ascii_number;
 use crate::shell_removal::indirect_words;
 use regex::Regex;
@@ -336,11 +337,13 @@ pub fn engine_invocations(argv: &[String], os: Os) -> Vec<EngineInvocation> {
     found
 }
 
-/// `pm [--home <경로>] bootstrap --task <task>` 의 값(글 그대로. 미확장 여부는 부르는 쪽이 `unexpanded_parameters` 로 본다).
+/// 하네스 세션을 task 의 이름 하나로 등록하는 `pm` 호출의 값(글 그대로. 미확장 여부는 부르는 쪽이 `unexpanded_parameters` 로
+/// 본다). `pm bootstrap --task <task>` 의 이름은 `pm`, `pm session join <이름> --task <task>` 는 그 이름이다.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BootstrapCall {
+pub struct SessionCall {
     pub home: Option<String>,
     pub task: String,
+    pub name: String,
 }
 
 /// 긴 옵션 `given` 이 `name` 의 줄임(최소 `min_len` 글자)이거나 그 자체인가. 값이 `=` 로 붙었으면 그 값도 낸다.
@@ -357,53 +360,56 @@ fn option_value(args: &[String], index: usize) -> Option<&String> {
     args.get(index).filter(|value| !(value.starts_with('-') && value.len() > 1))
 }
 
-/// `pm` 뒤 낱말(`args`)이 부트스트랩 호출이면 그 `--home`·`--task` 값(clap `infer_long_args`·`args_override_self` 와 같게 줄임
-/// 인자를 받고 마지막 값을 쓴다, D3). 뿌리에 모르는 옵션이나 도움말이 있거나, 하위 명령이 `bootstrap` 이 아니거나, `--task`
-/// 값이 없거나, 부트스트랩 도움말이면 None(clap 이 실행하지 않는다). `--` 뒤는 보지 않는다.
-pub fn bootstrap_call(args: &[String]) -> Option<BootstrapCall> {
+/// `pm` 뒤 낱말(`args`)에서 뿌리 옵션(`--home`, 줄임 `--ho` 부터. `--h` 는 `--help` 와 모호하다)을 떼고 그 값과 나머지를 준다.
+/// 도움말, 판 번호, 모르는 옵션, 값 없는 `--home` 이면 None(clap 이 명령을 실행하지 않는다).
+pub fn skip_root_options(args: &[String]) -> Option<(Option<String>, &[String])> {
     let mut home: Option<String> = None;
     let mut index = 0;
-    loop {
-        let token = args.get(index)?.as_str();
-        if !token.starts_with('-') {
-            break;
-        }
-        // 뿌리 옵션: `--home`(줄임 `--ho` 부터. `--h` 는 `--help` 와 모호하다)과 도움말.
-        match long_option(token, "--home", 4) {
-            Some(Some(value)) => {
+    while let Some(token) = args.get(index).filter(|token| token.starts_with('-')) {
+        match long_option(token, "--home", 4)? {
+            Some(value) => {
                 home = Some(value.to_string());
                 index += 1;
             }
-            Some(None) => {
+            None => {
                 home = Some(option_value(args, index + 1)?.clone());
                 index += 2;
             }
-            None => return None,
         }
     }
-    if args[index] != "bootstrap" {
-        return None;
-    }
+    Some((home, &args[index..]))
+}
+
+/// `pm` 뒤 낱말(`args`)이 세션을 등록하는 호출이면 그 값(clap `infer_long_args`·`args_override_self` 와 같게 줄임 인자를 받고
+/// 마지막 값을 쓴다). 등록 명령이 아니거나, `--task` 값이나 이름이 없거나, 도움말이면 None(clap 이 실행하지 않는다). `--` 뒤는
+/// 보지 않는다.
+pub fn session_call(args: &[String]) -> Option<SessionCall> {
+    let (home, rest) = skip_root_options(args)?;
+    let words: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let (mut names, options) = match words.as_slice() {
+        ["bootstrap", ..] => (vec![PM_NAME.to_string()], &rest[1..]),
+        ["session", "join", ..] => (Vec::new(), &rest[2..]),
+        _ => return None,
+    };
     let mut task: Option<String> = None;
-    let mut position = index + 1;
-    while let Some(token) = args.get(position) {
-        if token == "--" {
-            break;
-        }
+    let mut position = 0;
+    while let Some(token) = options.get(position).filter(|token| *token != "--") {
         if token == "-h" || long_option(token, "--help", 3).is_some() {
             return None;
         }
         match long_option(token, "--task", 3) {
             Some(Some(value)) => task = Some(value.to_string()),
             Some(None) => {
-                task = Some(option_value(args, position + 1)?.clone());
+                task = Some(option_value(options, position + 1)?.clone());
                 position += 1;
             }
-            None => {}
+            None if token.starts_with('-') => {}
+            None => names.push(token.clone()),
         }
         position += 1;
     }
-    task.map(|task| BootstrapCall { home, task })
+    let [name]: [String; 1] = names.try_into().ok()?;
+    Some(SessionCall { home, task: task?, name })
 }
 
 /// 글에 이름이 `pm` 인 낱말이 있는지(앞 거르기). 역사선도 경로 구분자로 본다(PowerShell·cmd 표기).
@@ -450,7 +456,14 @@ mod tests {
     }
 
     fn bootstrap(text: &str) -> Option<(Option<String>, String)> {
-        bootstrap_call(&words(text)).map(|call| (call.home, call.task))
+        session_call(&words(text)).map(|call| {
+            assert_eq!(call.name, "pm", "{text}");
+            (call.home, call.task)
+        })
+    }
+
+    fn join(text: &str) -> Option<(String, String)> {
+        session_call(&words(text)).map(|call| (call.name, call.task))
     }
 
     /// 기대값은 Python 판 실측(감싸는 명령 X36~X43 포함)이고, 다른 곳은 D 번호·PM 확인 번호를 적었다.
@@ -549,6 +562,13 @@ mod tests {
         assert_eq!(bootstrap("--home"), None);
         assert_eq!(bootstrap("bootstrap -- --task t"), None);
         assert_eq!(bootstrap(""), None);
+        // 역할 등록: 이름과 옵션의 차례는 관계없고, 이름이 하나가 아니면 clap 이 실행하지 않는다.
+        let developer = Some(("developer".to_string(), "t1".to_string()));
+        assert_eq!(join("session join developer --task t1"), developer);
+        assert_eq!(join("--home=/h session join --ta=t1 developer"), developer);
+        for refused in ["session join --task t1", "session join developer", "session join a b --task t1", "session join developer --task t1 --help", "session inbox --task t1"] {
+            assert_eq!(join(refused), None, "{refused}");
+        }
 
         // 앞 거르기: 이름이 `pm` 인 낱말(역사선 경로 포함).
         assert!(pm_word_present("cd x && .\\.project_manager\\bin\\pm.exe bootstrap --task t", Os::Other));

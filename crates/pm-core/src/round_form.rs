@@ -13,7 +13,9 @@ use crate::design_rules::design_evidence_problem;
 use crate::exit::EngineError;
 use crate::review::{malformed, pm_review_prescription, ReviewError};
 use crate::review_contract::ContractError;
-use crate::review_state::{next_review_finding_id, parse_pm_review_accepted, pm_review_verify_template, rejected_finding_ids, round_ids};
+use crate::review_state::{
+    next_review_finding_id, parse_pm_review_accepted, pm_review_verify_template, rejected_finding_ids, review_engine_error, round_ids, verify_round_declarations,
+};
 use crate::round_rules::{latest_round_of_role, render_round_header, round_filename, round_header_matches, Round, RoundsError};
 use crate::markdown_text::normalized_newlines;
 use regex::Regex;
@@ -338,6 +340,43 @@ fn developer_verify_rows(ticket_text: &str, rounds: &[Round]) -> Result<Vec<(Str
         return Err(malformed(format!("fix 입력 reviewer 수정·테스트 계약 누락: {}", missing_contracts.join(", "))));
     }
     Ok(pm_review_verify_template(ticket_text, rounds, None)?.form_prefill_rows())
+}
+
+/// 구현 라운드 `ordinal` 을 제출할 수 없는 까닭 — 빈 양식 그대로, 양식이 실은 확인 행을 지움, 확인 블록을 읽을 수 없음. 양식이 실었던
+/// 행은 그 라운드보다 앞의 라운드로 다시 구한다.
+pub fn developer_submit_problem(ticket_text: &str, rounds: &[Round], ordinal: u64) -> Result<Option<String>, EngineError> {
+    let Some(round) = rounds.iter().find(|round| round.ordinal == ordinal && round.role == REVIEW_SUBJECT_ROLE) else {
+        return Ok(Some(format!("구현 라운드 {ordinal} 이 없다")));
+    };
+    if round.pending {
+        return Ok(Some(format!("{} 이 빈 양식 그대로다. 한 일과 확인한 것을 적는다", round.file_name)));
+    }
+    let unreadable = |error: ReviewError| -> Result<Option<String>, EngineError> {
+        if error.json_too_deep {
+            return Err(review_engine_error(error));
+        }
+        Ok(Some(format!("{} 의 {PM_REVIEW_VERIFY_BLOCK} 블록을 읽을 수 없다: {}", round.file_name, error.message)))
+    };
+    let earlier: Vec<Round> = rounds.iter().filter(|round| round.ordinal < ordinal).cloned().collect();
+    let form_rows = if earlier.is_empty() {
+        Vec::new()
+    } else {
+        match developer_verify_rows(ticket_text, &earlier) {
+            Ok(rows) => rows,
+            // 라운드를 열 때도 경고 뒤 확인 행 없는 양식을 만든 경우다.
+            Err(error) if !error.json_too_deep => Vec::new(),
+            Err(error) => return Err(review_engine_error(error)),
+        }
+    };
+    let (filled, unfilled) = match verify_round_declarations(ordinal, &round.text) {
+        Ok(declared) => declared,
+        Err(error) => return unreadable(error),
+    };
+    let deleted: Vec<&str> =
+        form_rows.iter().map(|(id, _)| id.as_str()).filter(|id| !filled.contains_key(*id) && !unfilled.iter().any(|seen| seen == id)).collect();
+    Ok((!deleted.is_empty()).then(|| {
+        format!("{} 에서 양식에 실린 확인 행을 지웠다: {}. 행은 지우지 말고 값만 고친다", round.file_name, deleted.join(", "))
+    }))
 }
 
 fn developer_form(
