@@ -411,7 +411,7 @@ mod tests {
                 home.write(&rel, std::str::from_utf8(file.bytes).unwrap());
             }
         }
-        std::fs::create_dir_all(home.path(".agents")).unwrap();
+        std::fs::create_dir_all(home.path(".agents/skills")).unwrap();
         home.write(".project_manager/install.json", &format!("{{\"harnesses\": [\"codex\"], \"schema\": 3, \"shipped\": {shipped}}}\n"));
         home
     }

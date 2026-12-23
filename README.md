@@ -1,11 +1,12 @@
 # Project Manager Framework
 
 LLM 코딩 에이전트의 작업을 대화가 아니라 repo 안의 `board/wiki/log/ADR/domain`에 영속화해,
-Claude Code·opencode·codex가 같은 프로젝트를 안전하게 이어받고 병렬로 진행하게 하는
+Claude Code·opencode·codex·agy가 같은 프로젝트를 안전하게 이어받고 병렬로 진행하게 하는
 harness-neutral PM 운영 프레임워크다.
 
 실행 환경에 별도 언어 런타임은 필요 없다(엔진은 실행 파일 하나다). opencode 하네스는
 **opencode 2.3.0 이상**(npm 패키지 `@opencode/cli`)이 필요하다(설치는 [`templates/opencode/README.md`](templates/opencode/README.md)).
+agy(Google Antigravity CLI) 하네스는 **agy 1.5.30 이상**이 필요하다([`templates/agy/README.md`](templates/agy/README.md)).
 
 v2.0.0 엔진(`pm` 실행 파일)은 **git 2.25.1 이상**에서 돈다. 지원 OS 는 엔진이 Ubuntu 20.04 이상과 Windows,
 관리자 앱이 Ubuntu 22.04 이상과 Windows 이며 macOS 판은 내지 않는다. 작업 폴더의 폴더 제한(`--folders`)만
@@ -19,7 +20,7 @@ LLM 으로 하루짜리 수정은 쉽게 끝난다. 문제는 며칠짜리 프�
 운영 방식을 도메인 무관 템플릿으로 추출했다.
 
 이 문서는 사람을 위한 개요다. 에이전트의 진입점은 [`CLAUDE.md`](CLAUDE.md)(Claude Code) 와
-`AGENTS.md`(opencode·codex) 이고, 세부 절차는 [`docs/`](docs/) 와 각 타깃 README 에 있다.
+`AGENTS.md`(opencode·codex·agy) 이고, 세부 절차는 [`docs/`](docs/) 와 각 타깃 README 에 있다.
 
 ---
 
@@ -60,7 +61,7 @@ opencode 의 대용량 응답 잘림과 startup stall, Claude Code 의 컨텍스
 | 특정 제품이나 하네스의 session 이 중심 | repo 안의 PM 홈이 중심 |
 | 작업 흐름이 UI/대화 기록에 남음 | board/wiki/log/ADR/domain 파일에 남음 |
 | agent 를 실행하고 결과를 받음 | PM 이 ticket 을 쪼개고, 역할을 위임하고, 검토와 핸드오프를 남김 |
-| 한 도구의 장애·토큰·권한 모델에 묶이기 쉬움 | Claude Code, opencode, codex 가 같은 상태를 공유해 교차 사용 |
+| 한 도구의 장애·토큰·권한 모델에 묶이기 쉬움 | Claude Code, opencode, codex, agy 가 같은 상태를 공유해 교차 사용 |
 | 병렬 실행은 가능해도 소유·인계 규칙은 별도 설계 필요 | claim, task, slot, readonly slot, handoff 가 기본 운영 규칙 |
 
 즉, agent 를 대체하거나 실행하는 제품이 아니라 agent 들이 오래 함께 일할 수 있게 만드는
@@ -103,7 +104,7 @@ flowchart TB
 
 ### 1. 세션 열고 부트스트랩하기
 
-새 프로젝트 폴더에서 `claude`, `opencode`, `codex` 중 원하는 하네스를 실행한 뒤 이 세션이 맡을
+새 프로젝트 폴더에서 `claude`, `opencode`, `codex`, `agy` 중 원하는 하네스를 실행한 뒤 이 세션이 맡을
 작업 이름(task)을 준다. 처음 쓰는 이름이면 새로 만든다:
 
 ```text
@@ -151,7 +152,7 @@ PM 은 ticket 을 발행하고, 필요하면 설계 spike 나 ADR 로 결정을 
 
 ```mermaid
 flowchart TB
-    Start["세션 시작<br/>claude / opencode / codex"]
+    Start["세션 시작<br/>claude / opencode / codex / agy"]
     Boot["/pm-bootstrap<br/>board · git · log · 남은 작업"]
     Pick["다음 작업 선택<br/>open ticket · 사용자 요청"]
     Claim["claim<br/>한 세션이 소유"]
@@ -225,7 +226,7 @@ flowchart TB
 위임 프롬프트, 테스트, 완료 기록과 지식 채록을 실행한다.
 
 그래서 작업의 단위는 "한 대화"가 아니라 "파일에 남은 ticket 과 인계 상태"가 된다. Claude Code,
-opencode, codex 중 어느 하네스로 다음 세션을 열어도 같은 board/wiki/log 를 읽기 때문에 이어받는
+opencode, codex, agy 중 어느 하네스로 다음 세션을 열어도 같은 board/wiki/log 를 읽기 때문에 이어받는
 기준이 같다.
 
 ---
@@ -416,8 +417,8 @@ flowchart TB
 
 ## 하네스 교차 사용
 
-하네스는 LLM 실행 환경 어댑터다. Claude Code, opencode, codex 를 같은 PM 홈에 붙일 수 있고,
-셋 모두 같은 엔진(`.project_manager/`)과 같은 board/wiki 를 공유한다. 그래서 한 프로젝트에서
+하네스는 LLM 실행 환경 어댑터다. Claude Code, opencode, codex, agy 를 같은 PM 홈에 붙일 수 있고,
+넷 모두 같은 엔진(`.project_manager/`)과 같은 board/wiki 를 공유한다. 그래서 한 프로젝트에서
 하네스를 섞어 쓸 수 있다.
 
 이게 중요한 이유는 하네스마다 강점과 실패 모드가 다르기 때문이다. PM 대화는 Claude Code 로
@@ -431,10 +432,12 @@ flowchart LR
     Claude["Claude Code<br/>대화형 PM · 설계"]
     OpenCode["opencode<br/>대용량 산출"]
     Codex["codex<br/>실행 하네스 · 추가 리뷰"]
+    Agy["agy<br/>대화형 PM"]
 
     Claude --> Home
     OpenCode --> Home
     Codex --> Home
+    Agy --> Home
     Home --> Ticket["같은 ticket · 같은 log · 같은 ADR"]
 ```
 
@@ -453,7 +456,7 @@ flowchart LR
 
 ### 도입과 엔진 관리
 
-새 프로젝트에는 Claude Code, opencode, codex 중 하나만 넣거나 여러 하네스를 함께 넣을 수 있다.
+새 프로젝트에는 Claude Code, opencode, codex, agy 중 하나만 넣거나 여러 하네스를 함께 넣을 수 있다.
 먼저 PC 마다 한 번 릴리즈의 실행 파일을 받아 설치한다. 이 저장소를 clone 할 필요는 없다.
 
 ```bash
@@ -477,13 +480,14 @@ curl.exe -fLo "$env:TEMP\pm.exe" https://github.com/sumin-ahn/project_manager/re
 pm import --new <project> --harness claude
 pm import --new <project> --harness opencode
 pm import --new <project> --harness codex
+pm import --new <project> --harness agy
 pm import --new <project> --harness claude,codex
 pm import --new <project> --harness all
 ```
 
 콤마 선택은 순서·중복과 무관한 집합이며, `all`은 현재 등록된 하네스 전체에서 자동 파생된다.
 `--harness` 를 생략하면 이 PC 의 PATH 에 실행 파일이 있는 하네스만 넣는다(하나도 없으면 멈춘다).
-`--into` 는 고른 하네스와 상관없이 그 프로젝트에 깔린 하네스(설치 기록 `.project_manager/install.json`)를 engine.manifest 에서 빼지 않는다(이번에 다시 깔지 않은 하네스의 어댑터는 다음 `pm update` 가 갱신한다). 하네스를 걷어내려면 `install.json` 의 `harnesses` 에서 뺀 뒤 남길 하네스를 `--harness` 로 주고 `--into` 를 다시 실행한다(`--harness` 를 생략하면 PATH 에 실행 파일이 있는 하네스를 다시 깐다).
+`--into` 는 고른 하네스와 상관없이 그 프로젝트에 깔린 하네스(설치 기록 `.project_manager/install.json`)를 engine.manifest 에서 빼지 않는다(이번에 다시 깔지 않은 하네스의 어댑터는 다음 `pm update` 가 갱신한다). 하네스를 걷어내려면 `install.json` 의 `harnesses` 에서 뺀 뒤 `pm update` 를 실행한다. 그 하네스만 쓰던 엔진 파일 가운데 고치지 않은 것은 지우고, 다른 하네스와 함께 쓰던 파일은 남은 하네스의 판으로 다시 만든다. 하네스 설정·역할 카드·진입 문서와 고친 파일은 남는다.
 
 에이전트에게 채택 자체를 맡기려면 [`ADOPT.md`](ADOPT.md)를 준다. 기존 프로젝트에는 `--into`로 넣는다.
 
@@ -527,29 +531,11 @@ CHANGELOG 로 식별하고, 채택자는 맞춘 판 기록(`.project_manager/eng
 추적한다. 그래서 갱신 전에는 `pm update --dry-run` 으로 받을 변경을 보고, 갱신 후에는 test/lint 로
 현재 프로젝트에서 실제 동작을 확인한다.
 
-#### frozen 다중 하네스 진단과 마이그레이션
+#### 갱신하는 하네스
 
-예전 고정 `both` 채택본에서 한쪽 어댑터가 manifest 선언 밖에 남으면 그 트리는 `pm update` 갱신을 받지
-못한 채 오래된 상태로 동결될 수 있다. 채택자 루트에서 `pm update --dry-run`
-(`pm update --dry-run`)을 실행해 `미등재 하네스별 판 파일 관측` 경고와 관측 구성을 확인한다. 갱신은
-manifest 가 선언한 하네스(자기 자신 행의 `@source`, 행의 `@source=templates/<판>/`, 판 고유 경로)의 출하
-manifest 만 쓰고 파일 존재로 하네스를 더하지 않는다. 사용자 stray 파일이면 경고를 무시할 수 있다.
-
-`pm update`는 manifest 가 선언한 하네스별 판만 갱신한다. 고정
-쌍의 누락된 하네스별 판은 사용자 stray 파일과 구별할 수 없어 자동으로 더하지 않는다. `add-harness`도 그
-하네스 어댑터만 등재하므로 완전 마이그레이션이 아니다. frozen Claude+opencode 채택본을 완전히
-전환하려면 아래 순서를 그대로 실행한다. `--into`는 engine.manifest 가 소유한 파일을 덮고(git 이 추적하고 바뀌지 않은 파일은 git 으로 되돌릴 수 있어 백업하지 않고, 그 밖의 충돌 파일은 `.pm_import_backups/<날짜>/`에 백업한다) 현재 두 하네스별 판의 manifest 합집합을 설치한다.
-
-```bash
-pm import --into <project> --harness claude,opencode --dry-run
-pm import --into <project> --harness claude,opencode
-cd <project> && pm update
-```
-
-재-import는 이미 있는 `CLAUDE.md`/`AGENTS.md`를 덮지 않는다(계획에 `[keep] CLAUDE.md`). 새 출하본 내용은 빈 폴더에 `pm import --new <빈 폴더> --harness <하네스>` 로 설치해 같은 파일에서 손으로 옮긴다.
-
-이 절차 뒤 manifest에는 두 하네스별 판의 `@source` provenance가 들어가므로, 이후 `pm update`는
-`@render`뿐 아니라 `lib`/`plugins`를 포함한 두 하네스별 판 전체를 갱신한다.
+`pm update` 는 설치 기록(`.project_manager/install.json` 의 `harnesses`)에 있는 하네스의 파일만 갱신한다. 기록에 없는
+하네스의 파일이 홈에 있어도 건드리지 않고, 하네스를 스스로 더하지도 않는다. 그 하네스를 쓰려면
+`pm config add-harness <하네스>` 로 더한다.
 
 **위임 설정** `delegate.<role>[.<tier>].{harness,model,reasoning}`은 native와 cross 위임이 함께
 읽는 라우팅 단일 진실이다. target harness가 현재 PM 하네스와 같으면 각 하네스의 native agent
@@ -760,7 +746,7 @@ opencode 는 `.opencode/agents/<역할>.md`, codex 는 `.codex/agents/<역할>.t
 
 ```
 <프로젝트 루트>/
-├── (진입 문서)                 # claude_code: CLAUDE.md · opencode/codex: AGENTS.md
+├── (진입 문서)                 # claude_code: CLAUDE.md · opencode/codex/agy: AGENTS.md
 ├── .project_manager/           # 공유 엔진 (숨김 — ls -a)
 │   ├── bin/                    #   엔진 실행 파일 pm (pm board · pm domain · pm finish …)
 │   └── wiki/                   # 문서 위키
@@ -772,13 +758,14 @@ opencode 는 `.opencode/agents/<역할>.md`, codex 는 `.codex/agents/<역할>.t
 │       ├── log/                #   작업 일지 — current.md + archive/
 │       ├── tickets/            #   open/ claimed/ blocked/ done/ + _template
 │       └── specs/ · ideas/ · raw/                       # 사양 · 아이디어 · 상태 기록
-└── (어댑터층)                  # claude_code: .claude/ · opencode: .opencode/ · codex: .codex/ + 진입 문서
+└── (어댑터층)                  # claude_code: .claude/ · opencode: .opencode/ · codex: .codex/·.agents/ · agy: .agents/ + 진입 문서
 ```
 
 어댑터층은 그 하니스의 에이전트와 skill 정의, 진입 문서다. 세부는
 [`templates/claude_code/README.md`](templates/claude_code/README.md),
 [`templates/opencode/README.md`](templates/opencode/README.md),
-[`templates/codex/README.md`](templates/codex/README.md) 를 본다.
+[`templates/codex/README.md`](templates/codex/README.md),
+[`templates/agy/README.md`](templates/agy/README.md) 를 본다.
 
 ### 문서
 
@@ -790,7 +777,7 @@ opencode 는 `.opencode/agents/<역할>.md`, codex 는 `.codex/agents/<역할>.t
 | 에이전트용 채택 가이드 | [`ADOPT.md`](ADOPT.md) |
 | 에이전트 진입점 | [`CLAUDE.md`](CLAUDE.md) · `AGENTS.md` |
 | PM 운영 매뉴얼 | `.project_manager/wiki/pm_role.md` · `pm_state.md` · `pm_playbook.md` |
-| 하니스별 어댑터 세부 | [`templates/claude_code/`](templates/claude_code/README.md) · [`templates/opencode/`](templates/opencode/README.md) · [`templates/codex/`](templates/codex/README.md) |
+| 하니스별 어댑터 세부 | [`templates/claude_code/`](templates/claude_code/README.md) · [`templates/opencode/`](templates/opencode/README.md) · [`templates/codex/`](templates/codex/README.md) · [`templates/agy/`](templates/agy/README.md) |
 
 ---
 

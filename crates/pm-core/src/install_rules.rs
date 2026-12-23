@@ -12,18 +12,19 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 /// `ADD_HARNESS_ADAPTER` — (하네스, 어댑터 폴더, 뿌리 문서). 등록 순서 그대로.
-pub const ADD_HARNESS_ADAPTER: [(&str, &[&str], &str); 3] = [
+pub const ADD_HARNESS_ADAPTER: [(&str, &[&str], &str); 4] = [
     ("claude", &[".claude"], "CLAUDE.md"),
     ("opencode", &[".opencode"], "AGENTS.md"),
-    ("codex", &[".codex", ".agents"], "AGENTS.md"),
+    ("codex", &[".codex", ".agents/skills"], "AGENTS.md"),
+    ("agy", &[".agents/skills"], "AGENTS.md"),
 ];
 
 /// `HARNESS_TEMPLATE_DIRS` — 하네스 → `templates/` 아래 판 폴더 이름들(Python 표 차례).
-pub const HARNESS_TEMPLATE_DIRS: [(&str, &[&str]); 3] =
-    [("claude", &["claude_code"]), ("opencode", &["opencode"]), ("codex", &["codex"])];
+pub const HARNESS_TEMPLATE_DIRS: [(&str, &[&str]); 4] =
+    [("claude", &["claude_code"]), ("opencode", &["opencode"]), ("codex", &["codex"]), ("agy", &["agy"])];
 
 /// `REGISTERED_HARNESSES` — 등록 하네스(표 차례).
-pub const REGISTERED_HARNESSES: [&str; 3] = ["claude", "opencode", "codex"];
+pub const REGISTERED_HARNESSES: [&str; 4] = ["claude", "opencode", "codex", "agy"];
 
 /// `HARNESS_ALL` — 등록 하네스 전부를 고르는 낱말.
 pub const HARNESS_ALL: &str = "all";
@@ -36,10 +37,11 @@ pub const FREE_FORM_TOKENS: [&str; 3] = ["{{PROJECT_CONSTRAINTS}}", "{{PROTECTED
 
 /// `INSTANCE_OWNED_ADAPTER_FILES` — 하네스 → 채택자 소유로 출하하는 판 기준 경로(하네스별 판 manifest 에 등재하지 않는다).
 /// 경로는 이름 차례다(Python frozenset 을 `sorted()` 로 보이는 차례).
-pub const INSTANCE_OWNED_ADAPTER_FILES: [(&str, &[&str]); 3] = [
+pub const INSTANCE_OWNED_ADAPTER_FILES: [(&str, &[&str]); 4] = [
     ("claude", &[".claude/settings.json", "CLAUDE.md"]),
     ("opencode", &[".opencode/opencode.jsonc", "AGENTS.md"]),
     ("codex", &[".codex/config.toml", ".codex/hooks.json", "AGENTS.md"]),
+    ("agy", &["AGENTS.md"]),
 ];
 
 /// 설치 무게(`WEIGHT_CHOICES` 의 `full`·`lite`).
@@ -162,9 +164,8 @@ pub fn lite_selection<'k>(rels: &[&'k str], weight: Weight) -> Vec<(String, &'k 
 pub const BACKUP_DIR_NAME: &str = ".pm_import_backups";
 /// `INSTANCE_SHARED_WIKI_PREFIX` — 설치 하네스 전원이 같은 물리 문서를 읽는 범위(인스턴스 wiki).
 pub const INSTANCE_SHARED_WIKI_PREFIX: &str = ".project_manager/wiki/";
-/// 둘 이상의 하네스가 함께 자동으로 읽는 진입 문서와 그 중립 원본을 가진 하네스(`NEUTRAL_SHARED_ENTRY_DOCS` 의 선언).
-const NEUTRAL_SHARED_ENTRY_DOC: &str = "AGENTS.md";
-const NEUTRAL_SHARED_ENTRY_OWNER: &str = "codex";
+/// 둘 이상의 하네스가 함께 읽는 출하 자리와 독자. 독자 차례가 원본을 고르는 차례다.
+pub const SHARED_ADAPTER_PATHS: [(&str, &[&str]); 2] = [("AGENTS.md", &["codex", "opencode", "agy"]), (".agents/skills", &["codex", "agy"])];
 /// 카드를 쓴 실행의 다시 열기 알림(`SESSION_REOPEN_NOTICE`). 이 문장은 여기 한 곳에서만 나온다.
 pub const SESSION_REOPEN_NOTICE: &str = "Claude·Codex 세션은 새로 열면 새 카드를 쓴다.";
 /// 열린 세션이 시작 때 읽은 카드로 위임하는 하네스(`_REOPEN_HARNESSES`).
@@ -173,11 +174,15 @@ const REOPEN_HARNESSES: [&str; 2] = ["claude", "codex"];
 const CARD_FOLDER: &str = "agents";
 const CARD_PATH_PARTS: usize = 3;
 
-/// `NEUTRAL_SHARED_ENTRY_DOCS` — (진입 문서, 그 문서를 함께 읽는 하네스(등록 차례), 중립 원본 하네스). 하네스 목록은
-/// `ADD_HARNESS_ADAPTER` 에서 뿌리 문서가 그 문서인 하네스로 뽑는다.
-pub fn neutral_shared_entry_docs() -> Vec<(&'static str, Vec<&'static str>, &'static str)> {
-    let members = ADD_HARNESS_ADAPTER.iter().filter(|(_, _, root_doc)| *root_doc == NEUTRAL_SHARED_ENTRY_DOC).map(|(name, _, _)| *name).collect();
-    vec![(NEUTRAL_SHARED_ENTRY_DOC, members, NEUTRAL_SHARED_ENTRY_OWNER)]
+/// 경로가 공유 자리이거나 그 아래면 그 자리의 독자(원본을 고르는 차례). 공유 자리 밖이면 비어 있다.
+pub fn shared_path_readers(rel: &str) -> &'static [&'static str] {
+    SHARED_ADAPTER_PATHS.iter().find(|(path, _)| rel == *path || rel.starts_with(&format!("{path}/"))).map_or(&[], |(_, readers)| *readers)
+}
+
+/// 고른 하네스 가운데 그 자리의 독자가 둘 이상이면 차례의 첫 독자(원본 하네스), 하나 이하면 None.
+pub fn shared_path_source(rel: &str, harnesses: &[&str]) -> Option<&'static str> {
+    let chosen: Vec<&'static str> = shared_path_readers(rel).iter().copied().filter(|reader| harnesses.contains(reader)).collect();
+    (chosen.len() > 1).then(|| chosen[0])
 }
 
 /// `_is_render_managed(rel, managed)` — 경로가 manifest 경로와 같거나(파일) 그 폴더 아래인가.
@@ -247,13 +252,33 @@ pub fn session_reopen_notice<S: AsRef<str>>(relpaths: &[S]) -> Option<&'static s
 mod tests {
     use super::*;
 
-    /// 중립 진입 문서 그룹은 등록부에서 뿌리 문서가 `AGENTS.md` 인 하네스로 뽑는다(Python
-    /// `test_neutral_shared_entry_members_are_derived_from_adapter_registry`).
+    /// 공유 자리의 원본은 고른 독자가 둘 이상일 때 차례(codex, opencode, agy)의 첫 하네스다. 독자 표는 등록부에서 그 자리를 어댑터 자리나
+    /// 뿌리 문서로 가진 하네스와 같다(하네스를 더하고 독자 표를 빠뜨리면 걸린다).
     #[test]
-    fn neutral_shared_entry_members_follow_the_adapter_registry() {
-        assert_eq!(neutral_shared_entry_docs(), vec![("AGENTS.md", vec!["opencode", "codex"], "codex")]);
-        let derived: Vec<&str> = ADD_HARNESS_ADAPTER.iter().filter(|(_, _, doc)| *doc == "AGENTS.md").map(|(name, _, _)| *name).collect();
-        assert_eq!(neutral_shared_entry_docs()[0].1, derived);
+    fn shared_path_source_follows_the_reader_order() {
+        for (harnesses, agents_md, skills) in [
+            (&["claude"][..], None, None),
+            (&["codex"], None, None),
+            (&["opencode"], None, None),
+            (&["agy"], None, None),
+            (&["opencode", "codex"], Some("codex"), None),
+            (&["codex", "agy"], Some("codex"), Some("codex")),
+            (&["opencode", "agy"], Some("opencode"), None),
+            (&["claude", "opencode", "codex", "agy"], Some("codex"), Some("codex")),
+        ] {
+            assert_eq!(shared_path_source("AGENTS.md", harnesses), agents_md, "{harnesses:?}");
+            assert_eq!(shared_path_source(".agents/skills/pm-qa/SKILL.md", harnesses), skills, "{harnesses:?}");
+            assert_eq!(shared_path_source(".agents/skillsX/a", harnesses), None);
+            assert_eq!(shared_path_source(".codex/config.toml", harnesses), None);
+        }
+        for (path, readers) in SHARED_ADAPTER_PATHS {
+            let mut registered: Vec<&str> =
+                ADD_HARNESS_ADAPTER.iter().filter(|(_, dirs, root_doc)| dirs.contains(&path) || *root_doc == path).map(|(name, _, _)| *name).collect();
+            let mut readers = readers.to_vec();
+            registered.sort_unstable();
+            readers.sort_unstable();
+            assert_eq!(readers, registered, "{path}");
+        }
     }
 
     /// manifest 소유 판정은 파일 정확 일치와 폴더 접두(경계 지킴)다.
@@ -290,7 +315,7 @@ mod tests {
 
     #[test]
     fn adapter_directories_keep_registry_order_without_duplicates() {
-        assert_eq!(adapter_directories(), [".claude", ".opencode", ".codex", ".agents"]);
+        assert_eq!(adapter_directories(), [".claude", ".opencode", ".codex", ".agents/skills"]);
     }
 
     /// `all` 은 입력 차례와 무관하게 등록 표 차례로 펼친다(Python `test_all_is_derived_from_registry_and_auto_includes_fourth_harness`

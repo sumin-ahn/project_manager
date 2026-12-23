@@ -40,7 +40,7 @@ impl HookHome {
                 }
             }
         }
-        std::fs::create_dir_all(home.join(".agents")).unwrap();
+        std::fs::create_dir_all(home.join(".agents/skills")).unwrap();
         write(&home.join(".project_manager/install.json"), b"{\"harnesses\": [\"claude\", \"codex\"], \"shipped\": {}}\n");
         // 홈을 읽는 명령은 판 고정을 본다(R6-07).
         common::write_engine_pin(&home);

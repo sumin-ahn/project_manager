@@ -825,7 +825,7 @@ mod tests {
         assert_eq!(home.read("CLAUDE.md"), text);
     }
 
-    /// 세 판 출하 manifest 에서 얻은 제외는 방법론 문서 셋이고(Python `test_sed_exclude_floor_and_canonical_derivation` 를 바꿔 옮김),
+    /// 네 판 출하 manifest 에서 얻은 제외는 방법론 문서 셋이고(Python `test_sed_exclude_floor_and_canonical_derivation` 를 바꿔 옮김),
     /// bare 등재 출하 파일의 운영 토큰은 모두 소유자가 하나다(설치가 건드리지 않거나 소비 시점 소유, Python
     /// `test_bare_registered_tokens_have_a_single_owner` 를 출하 파일 표로 바꿔 옮김).
     #[test]

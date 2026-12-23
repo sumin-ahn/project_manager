@@ -215,16 +215,16 @@ mod tests {
         assert_eq!(pick_harnesses(None, &[]), Err(HarnessPickError::NoneOnPath));
         assert_eq!(
             HarnessPickError::NoneOnPath.to_string(),
-            "오류: 이 PC 의 PATH 에 하네스 실행 파일(claude, opencode, codex)이 하나도 없습니다. 쓸 하네스를 설치하거나 그 실행 파일 폴더를 PATH 에 넣은 뒤 다시 실행하십시오."
+            "오류: 이 PC 의 PATH 에 하네스 실행 파일(claude, opencode, codex, agy)이 하나도 없습니다. 쓸 하네스를 설치하거나 그 실행 파일 폴더를 PATH 에 넣은 뒤 다시 실행하십시오."
         );
         let pick = pick_harnesses(None, &["claude", "codex"]).unwrap();
-        assert_eq!((pick.selected.as_slice(), pick.left_out.as_slice(), pick.defaulted), (&["claude", "codex"][..], &["opencode"][..], true));
+        assert_eq!((pick.selected.as_slice(), pick.left_out.as_slice(), pick.defaulted), (&["claude", "codex"][..], &["opencode", "agy"][..], true));
         assert_eq!(
             default_pick_line(&pick).unwrap(),
-            "[pm import] 하네스(--harness 생략): PATH 에 있는 claude, codex 를 설치합니다. PATH 에 없어 뺀 하네스: opencode."
+            "[pm import] 하네스(--harness 생략): PATH 에 있는 claude, codex 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, agy."
         );
         let all = pick_harnesses(None, &REGISTERED_HARNESSES).unwrap();
-        assert_eq!(default_pick_line(&all).unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude, opencode, codex 를 설치합니다.");
+        assert_eq!(default_pick_line(&all).unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude, opencode, codex, agy 를 설치합니다.");
         let error = pick_harnesses(Some(&["claude", "codex"]), &["claude"]).unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -283,7 +283,7 @@ mod tests {
         assert_eq!(add_harness_refusal("codex"), None);
         assert_eq!(
             add_harness_refusal("bogus").unwrap(),
-            "오류: add_harness: harness 는 ('claude', 'opencode', 'codex') 중 하나여야 한다 (단일 harness 추가·집합 선택은 최초 import 소관): 'bogus'"
+            "오류: add_harness: harness 는 ('claude', 'opencode', 'codex', 'agy') 중 하나여야 한다 (단일 harness 추가·집합 선택은 최초 import 소관): 'bogus'"
         );
         assert!(add_harness_refusal("all").unwrap().ends_with(": 'all'"));
         assert!(add_harness_refusal("claude,codex").is_some());

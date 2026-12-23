@@ -19,7 +19,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const STATUS_DIRS: [&str; 5] = ["open", "claimed", "blocked", "done", "discarded"];
-const CLEARED_PREFIXES: [&str; 5] = ["PM_", "CLAUDE_", "CODEX_", "OPENCODE", "GIT_"];
+const CLEARED_PREFIXES: [&str; 6] = ["PM_", "CLAUDE_", "CODEX_", "OPENCODE", "ANTIGRAVITY", "GIT_"];
 const GIT_IDENTITY: [(&str, &str); 4] =
     [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")];
 const GITCONFIG_TEXT: &str = "[core]\n\tautocrlf = false\n";
@@ -476,7 +476,7 @@ pub fn today_utc() -> String {
 /// 시험 자식의 사용자 홈 — 임시 뿌리 아래 이 이름의 폴더(없어도 된다. 제품이 쓰면 그때 생긴다).
 pub const ISOLATED_USER_HOME: &str = "user-home";
 /// 실제 하네스 실행 파일 이름(확장자 없는 꼴과 Windows 확장자 꼴로 찾는다).
-pub const REAL_HARNESSES: [&str; 3] = ["claude", "codex", "opencode"];
+pub const REAL_HARNESSES: [&str; 4] = ["claude", "codex", "opencode", "agy"];
 const HARNESS_EXTENSIONS: [&str; 5] = ["", ".exe", ".cmd", ".bat", ".ps1"];
 
 /// 이 프로세스 PATH 에서 실제 하네스(`claude`·`codex`·`opencode`)가 든 폴더를 뺀 목록.

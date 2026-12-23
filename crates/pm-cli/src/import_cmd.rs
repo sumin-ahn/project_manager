@@ -20,11 +20,11 @@ use crate::import_cli::{ImportArgs, ImportTarget};
 use crate::WrapGit;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::fill_rules::{
-    claude_trust_lines, codex_trust_lines, fill_report_lines, live_harness_opted_in, resolve_fill_harness, substitution_map, FillReport,
+    fill_report_lines, first_use_lines, live_harness_opted_in, resolve_fill_harness, substitution_map, FillReport,
     LIVE_HARNESS_ENV, OPENCODE_MODEL_TOKEN, PLAYBOOK_LOCAL_RELPATH,
 };
 use pm_core::import_rules::{default_pick_line, option_value_refusal, pick_harnesses, target_path_refusal, FillMode};
-use pm_core::install_rules::{neutral_shared_entry_docs, session_reopen_notice, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
+use pm_core::install_rules::{session_reopen_notice, shared_path_readers, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
 use pm_core::manifest_rules::MergedManifest;
 use pm_core::render_rules::RenderError;
 use pm_core::adapter_judgment::content_sha256;
@@ -57,7 +57,7 @@ use pm_infra::install_fill::{
 };
 use pm_infra::install_git::git_safe_relpaths;
 use pm_infra::install_plan::{
-    describe_kept, instance_owned_existing, owned_manifest_paths, plan_copy_at, prepare_selected_manifest_union, selected_entry_doc_source_overrides,
+    describe_kept, instance_owned_existing, owned_manifest_paths, plan_copy_at, prepare_selected_manifest_union,
     tree_files, warn_selected_manifest_union_conflicts, PlanOptions, TreeFiles,
 };
 use pm_infra::install_receipt::{earlier_install_relpaths, installed_harnesses as recorded_harnesses, instance_owned_entries, load_install_receipt, write_install_receipt, InstallReceipt, INSTALL_RECEIPT_RELPATH};
@@ -227,8 +227,7 @@ pub(crate) fn first_template_dir(harness: &str) -> &'static str {
 
 /// 공유 `AGENTS.md` 를 읽는 하네스의 첫 판(독자 집합 차례).
 pub(crate) fn shared_agents_readers(harnesses: &[&str]) -> Vec<String> {
-    let members: Vec<&str> = neutral_shared_entry_docs().into_iter().flat_map(|(_, members, _)| members).collect();
-    harnesses.iter().filter(|harness| members.contains(harness)).map(|harness| first_template_dir(harness).to_string()).collect()
+    harnesses.iter().filter(|harness| shared_path_readers("AGENTS.md").contains(harness)).map(|harness| first_template_dir(harness).to_string()).collect()
 }
 
 /// conf 값(마지막 줄이 이김)의 앞뒤 공백 뗀 값.
@@ -251,15 +250,15 @@ pub(crate) fn record_install(
     let planned = InstallReceipt { document: pm_pycompat::pyjson::JValue::Obj(Vec::new()), harnesses: harnesses.to_vec(), shipped };
     let judgments = judge_adapter_configs(root.path(), &planned, harnesses).map_err(EngineError::from)?;
     set.extend(in_sync_config_entries(&judgments, &planned.shipped));
-    set.extend(engine_owned_entries(root)?);
+    set.extend(engine_owned_entries(root, harnesses)?);
     write_install_receipt(home, &ReceiptPatch { harnesses: Some(harnesses.to_vec()), set, remove: Vec::new() })
 }
 
-/// 홈 manifest 가 고르는 엔진 소유 출하 파일(카드·설정·진입 문서·엔진 사본 제외)마다 지금 dest 내용 해시 — R6-06 `receipt_patch` 가
+/// 깔린 하네스의 계획 manifest 가 고르는 엔진 소유 출하 파일(카드·설정·진입 문서·엔진 사본 제외)마다 지금 dest 내용 해시 — R6-06 `receipt_patch` 가
 /// 같은 내용의 홈에 쓰는 항목과 같다(`plan_files` 의 차례·board 분리 판정을 그대로 쓴다). dest 에 없는 경로는 적지 않는다.
-fn engine_owned_entries(root: &DestRoot) -> Result<Vec<(String, ShippedEntry)>, PmError> {
+fn engine_owned_entries(root: &DestRoot, harnesses: &[&str]) -> Result<Vec<(String, ShippedEntry)>, PmError> {
     // 홈 manifest 가 없거나 판을 가리키지 않으면 갱신과 같은 거절 줄(`[중단] …`)이다.
-    let (manifest, _) = load_plan_manifest(root.path()).map_err(|error| match (error.refusal_line(), error) {
+    let (manifest, _) = load_plan_manifest(root.path(), harnesses).map_err(|error| match (error.refusal_line(), error) {
         (_, PlanManifestError::Engine(error)) => PmError::Engine(error),
         (Some(line), _) => PmError::Reject(line),
         (None, _) => unreachable!("거절 줄이 없는 갈래는 엔진 오류다"),
@@ -440,16 +439,17 @@ fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&D
     let trees = template_dirs(selected).map_err(shipped_error)?;
     let mut merged = prepare_selected_manifest_union(&trees).map_err(|error| union_failure(error.to_string()))?;
     warn_selected_manifest_union_conflicts(merged.as_ref(), base.out);
-    let overrides = selected_entry_doc_source_overrides(selected, args.weight).map_err(|error| union_failure(error.detail))?;
     let today = today_local(base.clock)?;
     let backup_rel = (!target.is_new).then(|| format!("{BACKUP_DIR_NAME}/{today}"));
     let git_safe = if target.is_new { BTreeSet::new() } else { git_safe_relpaths(base.git, &target.dest)? };
-    let files = tree_files(&trees, args.weight).map_err(shipped_error)?;
+    let notation_harnesses: Vec<&'static str> =
+        REGISTERED_HARNESSES.into_iter().filter(|name| existing.harnesses.contains(name) || selected.contains(name)).collect();
+    let files = tree_files(&trees, &notation_harnesses, args.weight).map_err(shipped_error)?;
     let (kept_files, lacking) = match root {
         Some(root) => {
             let owned = owned_manifest_paths(&trees).map_err(shipped_error)?;
             let laid = earlier_install_relpaths(&existing.harnesses).map_err(shipped_error)?;
-            let kept = instance_owned_existing(root, &files, &owned, None, &overrides, &laid).map_err(dest_failure)?;
+            let kept = instance_owned_existing(root, &files, &owned, None, &laid).map_err(dest_failure)?;
             refuse_kept_non_files(root, &kept.0)?;
             kept
         }
@@ -457,11 +457,9 @@ fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&D
     };
     let board_only = |rel: &str| !rel.starts_with(TICKETS_PREFIX);
     let include: Option<&dyn Fn(&str) -> bool> = if args.board_submodule { Some(&board_only) } else { None };
-    let options = PlanOptions { backup_root_rel: backup_rel.as_deref(), git_safe: &git_safe, skip_existing: &kept_files, include, overrides: &overrides };
+    let options = PlanOptions { backup_root_rel: backup_rel.as_deref(), git_safe: &git_safe, skip_existing: &kept_files, include };
     let actions = plan_copy_at(&target.dest, &files, &options, base.out).map_err(dest_failure)?;
 
-    let notation_harnesses: Vec<&'static str> =
-        REGISTERED_HARNESSES.into_iter().filter(|name| existing.harnesses.contains(name) || selected.contains(name)).collect();
     let kept_harnesses: Vec<&'static str> = existing.harnesses.iter().copied().filter(|name| !selected.contains(name)).collect();
     let notation_failure =
         |detail: String| PmError::Reject(format!("오류: 선택된 어댑터의 스킬 표기 context를 만들 수 없어 복사 전에 중단합니다 — {detail}"));
@@ -1003,12 +1001,7 @@ fn apply(
         "  다음: (--fill auto 했으면) 자유서술 placeholder 제안 검토·반영 → 기준 커밋 → `pm config worktree add <repo> --user-ack <repo>` → `{} --task <task>`.",
         runtime_skill_entry(base.env, "pm-bootstrap")
     ));
-    if selected.contains(&"claude") {
-        claude_trust_lines().iter().for_each(|line| out.line(line));
-    }
-    if selected.contains(&"codex") {
-        codex_trust_lines().iter().for_each(|line| out.line(line));
-    }
+    selected.iter().flat_map(|harness| first_use_lines(harness)).for_each(|line| out.line(line));
     let written: Vec<&String> = copied.iter().chain(&drawn).collect();
     if let Some(notice) = session_reopen_notice(&written) {
         out.line(notice);
@@ -1193,7 +1186,7 @@ mod tests {
         let names = shipped_skill_names();
         assert!(names.contains(&"pm-bootstrap".to_string()) && names.contains(&"spike-new".to_string()), "{names:?}");
         assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(shared_agents_readers(&["claude", "opencode", "codex"]), ["opencode", "codex"]);
+        assert_eq!(shared_agents_readers(&REGISTERED_HARNESSES), ["opencode", "codex", "agy"]);
         assert_eq!(shared_agents_readers(&["claude"]), Vec::<String>::new());
     }
 }

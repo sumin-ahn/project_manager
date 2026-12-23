@@ -11,9 +11,11 @@ use crate::import_cmd::{
     render_failure, shared_agents_readers, shipped_error, shipped_skill_names, conf_value, CopyStop, Rerun,
 };
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::fill_rules::{claude_trust_lines, codex_trust_lines, substitution_map};
+use pm_core::fill_rules::{first_use_lines, substitution_map};
 use pm_core::import_rules::{add_harness_refusal, variant_render_relpaths};
-use pm_core::install_rules::{in_adapter_namespace, session_reopen_notice, Weight, ADD_HARNESS_ADAPTER, BACKUP_DIR_NAME, REGISTERED_HARNESSES};
+use pm_core::install_rules::{
+    in_adapter_namespace, session_reopen_notice, shared_path_source, Weight, ADD_HARNESS_ADAPTER, BACKUP_DIR_NAME, REGISTERED_HARNESSES,
+};
 use pm_core::manifest_rules::added_harness_manifest_lines;
 use pm_core::ENGINE_REV;
 use pm_infra::added_harness_manifest::{added_harness_sync_plan, dest_manifest_core_paths, manifest_place_refusal, write_added_harness_block};
@@ -28,7 +30,7 @@ use pm_infra::harness::contract::ModelListings;
 use pm_infra::install_files::{backup_before_inplace_edit, byte_identical_skipped, CopyAction, DestRoot};
 use pm_infra::install_fill::{list_install_models, resolve_opencode_model, run_manual_fill, substitute_placeholders, ModelPrompt};
 use pm_infra::install_git::git_safe_relpaths;
-use pm_infra::install_plan::{describe_kept, instance_owned_existing, owned_manifest_paths, plan_copy, tree_files, PlanOptions, SourceOverrides};
+use pm_infra::install_plan::{describe_kept, instance_owned_existing, owned_manifest_paths, plan_copy, tree_files, PlanOptions};
 use pm_infra::install_receipt::{earlier_install_relpaths, installed_harnesses, load_install_receipt, INSTALL_RECEIPT_RELPATH};
 use pm_infra::install_render::{kept_notice_line, notation_rerender_contexts, render_managed_files, shared_notation_rerender_plan, unowned_shipped_wiki_relpaths, RenderRun};
 use pm_infra::process::{child_env_of, InterruptGuard};
@@ -102,7 +104,9 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
     }
     let notation_dirs: Vec<String> = notation_trees.iter().map(|dir| dir.to_string()).collect();
     let adapter_scope = adapter_dirs.iter().map(|dir| format!("{dir}/**")).collect::<Vec<_>>().join(" + ");
-    let dest_owned = dest_manifest_core_paths(&root)?;
+    // 함께 읽는 자리는 이미 깔린 독자가 있어도 다시 깐다 — 원본 하네스의 판을 모든 독자의 표기로 그린다.
+    let mut dest_owned = dest_manifest_core_paths(&root)?;
+    dest_owned.retain(|path| shared_path_source(path, &selected).is_none());
     let tree = first_template_dir(harness);
     let manifest = template_manifest(tree).map_err(shipped_error)?;
     let render_paths = variant_render_relpaths(&manifest);
@@ -114,14 +118,13 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
     let contexts = notation_rerender_contexts(&notation, &unowned, &notation_dirs);
     let mut rerender = shared_notation_rerender_plan(&root, &contexts, &skills, Some(&backup_rel), Some(&git_safe)).map_err(plan_failure)?;
     let in_scope = |rel: &str| in_adapter_namespace(rel, adapter_dirs, root_doc, &dest_owned, &render_paths);
-    let files = tree_files(&[tree], Weight::Full).map_err(shipped_error)?;
+    let files = tree_files(&[tree], &selected, Weight::Full).map_err(shipped_error)?;
     let owned = owned_manifest_paths(&[tree]).map_err(shipped_error)?;
     let laid = earlier_install_relpaths(&preexisting).map_err(shipped_error)?;
-    let no_overrides = SourceOverrides::new();
-    let (kept, lacking) = instance_owned_existing(&root, &files, &owned, Some(&in_scope), &no_overrides, &laid).map_err(dest_failure)?;
+    let (kept, lacking) = instance_owned_existing(&root, &files, &owned, Some(&in_scope), &laid).map_err(dest_failure)?;
     refuse_kept_non_files(&root, &kept)?;
     let options =
-        PlanOptions { backup_root_rel: Some(&backup_rel), git_safe: &git_safe, skip_existing: &kept, include: Some(&in_scope), overrides: &no_overrides };
+        PlanOptions { backup_root_rel: Some(&backup_rel), git_safe: &git_safe, skip_existing: &kept, include: Some(&in_scope) };
     let actions = plan_copy(&root, &files, &options, out).map_err(dest_failure)?;
     let planned: BTreeSet<&str> = actions.iter().map(|action| action.rel.as_str()).collect();
     rerender.retain(|rel| !planned.contains(rel.as_str()));
@@ -263,12 +266,7 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
         "✓ add-harness 완료: {harness} 어댑터 {} 파일 복사 · {substituted} 파일 토큰 치환 (스코프: {adapter_scope} + {root_doc})",
         copied.len()
     ));
-    if harness == "claude" {
-        claude_trust_lines().iter().for_each(|line| out.line(line));
-    }
-    if harness == "codex" {
-        codex_trust_lines().iter().for_each(|line| out.line(line));
-    }
+    first_use_lines(harness).iter().for_each(|line| out.line(line));
     let written: Vec<&String> = copied.iter().chain(&drawn).collect();
     if let Some(notice) = session_reopen_notice(&written) {
         out.line(notice);

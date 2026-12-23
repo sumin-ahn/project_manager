@@ -36,7 +36,7 @@ use crate::process::InterruptGuard;
 use crate::shipped::{entry_shipping, file, merge_template_manifests, template_files, EntryShipping};
 use crate::stores::areas_rows;
 use crate::update::with_update_lock;
-use crate::update_manifest::{plan_manifest_from, PlanManifestError};
+use crate::update_manifest::{check_self_row, PlanManifestError};
 use pm_core::adapter_judgment::{content_sha256, ConfigStatus};
 use pm_core::adapter_specs::{adapter_config_mode, ADAPTER_CONFIG_MANAGED};
 use pm_core::areas_rules::registered_repos;
@@ -48,7 +48,8 @@ use pm_core::bridge_rules::{
 use pm_core::engine_pin::{EngineIdentity, EnginePin};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::git_hook_rules::reinstall_no_bare;
-use pm_core::install_rules::{parse_status_dirty, Weight, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
+use pm_core::install_rules::{parse_status_dirty, Weight, ADD_HARNESS_ADAPTER, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS};
+use pm_core::shipped_rules::template_key;
 use pm_core::manifest_rules::{dest_relpath_for, MANIFEST_SELF_REL};
 use pm_core::platform::Os;
 use pm_core::release_rules::DEFAULT_RELEASE_BASE;
@@ -270,8 +271,10 @@ fn home_shape(ctx: &Ctx) -> Result<HomeShape, PmError> {
         Some(harnesses) => harnesses,
         None => {
             let mut found = Vec::new();
-            for harness in REGISTERED_HARNESSES {
-                if has_adapter_shape(root, harness).map_err(engine)? {
+            for (harness, _, root_doc) in ADD_HARNESS_ADAPTER {
+                // v1.11.0 이 출하하지 않은 하네스는 1.x 홈에 있을 수 없다(어댑터 자리를 Codex 와 함께 쓰는 agy).
+                let in_v111 = v111_table().template_sha256(&template_key(&template_dir(harness), root_doc)).is_some();
+                if in_v111 && has_adapter_shape(root, harness).map_err(engine)? {
                     found.push(harness);
                 }
             }
@@ -606,8 +609,8 @@ fn fix_manifest_self_row(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
         Err(error) if error.is_absent() => return Ok(()),
         Err(error) => return Err(engine(error)),
     };
-    match plan_manifest_from(root.path(), &text) {
-        Ok(_) => return Ok(()),
+    match check_self_row(root.path(), &text) {
+        Ok(()) => return Ok(()),
         Err(PlanManifestError::NotVariant(_)) => {}
         Err(PlanManifestError::Engine(error)) => return Err(PmError::Engine(error)),
         Err(PlanManifestError::Missing(path)) => return Err(engine(EngineError::new("실행 오류", manifest_missing_line(&display(&path))))),

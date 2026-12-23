@@ -89,13 +89,13 @@ impl Drop for Scratch {
     }
 }
 
-/// 출하 `.project_manager/.gitignore` 전부(엔진 원본과 판 셋) — (키, 글).
+/// 출하 `.project_manager/.gitignore` 전부(엔진 원본과 판 넷) — (키, 글).
 fn shipped_project_gitignores() -> Vec<(&'static str, String)> {
     let found: Vec<(&'static str, String)> = pm_infra::shipped::files()
         .filter(|file| file.key == PROJECT_GITIGNORE || (file.key.starts_with("templates/") && file.key.ends_with(&format!("/{PROJECT_GITIGNORE}"))))
         .map(|file| (file.key, file.text().unwrap()))
         .collect();
-    assert!(found.len() >= 4, "엔진 원본과 판 셋: {:?}", found.iter().map(|(key, _)| *key).collect::<Vec<_>>());
+    assert!(found.len() >= 5, "엔진 원본과 판 넷: {:?}", found.iter().map(|(key, _)| *key).collect::<Vec<_>>());
     found
 }
 

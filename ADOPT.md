@@ -1,6 +1,6 @@
 # ADOPT.md — 이 프레임워크를 채택하기 (fresh 세션 온보딩 가이드)
 
-> 당신(target-harness LLM 세션·claude·opencode 또는 codex)이 **이 프레임워크(project_manager)를 다른 프로젝트에
+> 당신(target-harness LLM 세션·claude·opencode·codex 또는 agy)이 **이 프레임워크(project_manager)를 다른 프로젝트에
 > 채택**하도록 안내한다. 사용자는 보통 **이 저장소의 주소 하나만** 준다 — 나머지는 이
 > 가이드와 `pm import --help` 를 읽고 당신이 자율 수행한다.
 
@@ -34,7 +34,7 @@
 
 1. **harness — 사용자가 지정하지 않았으면 `--harness` 를 주지 않는다.** 생략하면 이 PC 의 PATH 에
    실행 파일이 있는 하네스만 설치되고, 고른 하네스와 PATH 에 없어 뺀 하네스를 설치 출력이 한 줄로 알린다.
-   사용자가 하네스를 지정했으면 그 값을 준다(`--harness claude` | `opencode` | `codex`, 조합은 콤마
+   사용자가 하네스를 지정했으면 그 값을 준다(`--harness claude` | `opencode` | `codex` | `agy`, 조합은 콤마
    `--harness claude,codex`, 등록 전부는 `all`). 지정한 하네스의 실행 파일이 PATH 에 없으면 설치는 파일을
    만들기 전에 멈추고 할 일을 한 줄로 알린다. 기존 채택본에 나중에 추가할 때는 `add-harness` 채널이다.
    (자명하므로 사용자에게 묻지 않는다.)
@@ -64,7 +64,7 @@
 5. 관리자 앱(프로젝트 관리 창)이 필요할 때 **`/pm-manager`**(Codex 는 `$pm-manager`)로 이 PC 의 pm 과 같은 판의 앱을 띄운다. 판 확인·받기·띄우기는 `pm desktop` 한 줄이 한다.
 
 설치된 하네스 목록은 `.project_manager/install.json`(git 추적)이 기록한다 — 하네스를 제거했거나
-목록을 고치려면 그 파일의 `harnesses` 배열을 편집한다(엔진 경고문에도 같은 경로가 병기된다).
+목록을 고치려면 그 파일의 `harnesses` 배열을 편집하고 `pm update` 를 실행한다(엔진 경고문에도 같은 경로가 병기된다).
 
 ## 참고
 

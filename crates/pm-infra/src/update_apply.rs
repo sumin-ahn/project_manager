@@ -357,7 +357,7 @@ pub(crate) mod tests {
             .filter(|(name, _)| {
                 let upper = name.to_string_lossy().to_ascii_uppercase();
                 !upper.starts_with("GIT_")
-                    && !["CODEX", "CLAUDE", "OPENCODE"].iter().any(|prefix| upper.starts_with(prefix))
+                    && !["CODEX", "CLAUDE", "OPENCODE", "ANTIGRAVITY"].iter().any(|prefix| upper.starts_with(prefix))
                     && !["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "LC_ALL"].contains(&upper.as_str())
             })
             .collect();
@@ -371,7 +371,7 @@ pub(crate) mod tests {
         }
         // 하네스 설정 반영(R7-05)의 조회가 실제 하네스를 띄우지 않게 PATH 에서 하네스가 든 폴더를 뺀다(반영은 PATH 부재 알림으로 건너뛴다).
         let free = std::env::join_paths(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|dir| {
-            !["claude", "codex", "opencode"].iter().any(|name| ["", ".exe", ".cmd", ".bat", ".ps1"].iter().any(|ext| dir.join(format!("{name}{ext}")).exists()))
+            !["claude", "codex", "opencode", "agy"].iter().any(|name| ["", ".exe", ".cmd", ".bat", ".ps1"].iter().any(|ext| dir.join(format!("{name}{ext}")).exists()))
         }))
         .unwrap();
         pairs.retain(|(name, _)| !name.eq_ignore_ascii_case("PATH"));

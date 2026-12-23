@@ -21,11 +21,11 @@ use std::fmt;
 use std::sync::OnceLock;
 
 /// 스킬 호출 표기 — 키는 `templates/` 아래 실제 폴더 이름.
-pub const SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR: [(&str, &str); 3] = [("claude_code", "/"), ("codex", "$"), ("opencode", "/")];
+pub const SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR: [(&str, &str); 4] = [("claude_code", "/"), ("codex", "$"), ("opencode", "/"), ("agy", "/")];
 /// 병기 라벨.
-pub const HARNESS_LABEL_BY_TEMPLATE_DIR: [(&str, &str); 3] = [("claude_code", "claude"), ("codex", "codex"), ("opencode", "opencode")];
-/// 병기 라벨 자리에 올 수 있는 이름(`(?:claude|codex|opencode)`).
-const LABEL_WORDS: [&str; 3] = ["claude", "codex", "opencode"];
+pub const HARNESS_LABEL_BY_TEMPLATE_DIR: [(&str, &str); 4] = [("claude_code", "claude"), ("codex", "codex"), ("opencode", "opencode"), ("agy", "agy")];
+/// 병기 라벨 자리에 올 수 있는 이름(`(?:claude|codex|opencode|agy)`).
+const LABEL_WORDS: [&str; 4] = ["claude", "codex", "opencode", "agy"];
 const LABEL_JOINER: &str = "·";
 const GROUP_JOINER: &str = " / ";
 
@@ -94,7 +94,7 @@ fn args_then_backtick(text: &str, pos: usize) -> Option<(usize, String)> {
     (rest[args_len..].starts_with('`')).then(|| (pos + args_len + 1, rest[..args_len].to_string()))
 }
 
-/// `\((?:claude|codex|opencode)(?:·(?:claude|codex|opencode))*\)` — 맞으면 끝 자리.
+/// `\((?:claude|codex|opencode|agy)(?:·(?:claude|codex|opencode|agy))*\)` — 맞으면 끝 자리.
 fn label_group(text: &str, pos: usize) -> Option<usize> {
     let mut at = pos + text[pos..].strip_prefix('(').map(|_| 1)?;
     let label = |at: usize| LABEL_WORDS.iter().find(|word| text[at..].starts_with(*word)).map(|word| at + word.len());

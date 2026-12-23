@@ -6,7 +6,7 @@
 > `project_manager_dev` 가 **adopter#0** 로 수행하며, PM 홈의 슬롯(`work/project_manager_<N>`)이 이 repo 의
 > working checkout 이다. **엔진은 세션이 잡은 슬롯에서 고치고 `cargo test` 로 검증한다**
 > ("고치는 곳 = 테스트하는 곳"). (채택자용 출하 템플릿은 `templates/` 직계 하위의 **모든 타깃** — 현재
-> `templates/claude_code/`·`templates/codex/`·`templates/opencode/` —
+> `templates/claude_code/`·`templates/codex/`·`templates/opencode/`·`templates/agy/` —
 > 그쪽 CLAUDE.md/AGENTS.md 는 출하 스캐폴드이고, 이 문서는 *엔진 개발자(=PM 세션)* 용이다.)
 
 ## 새 세션 부트스트랩
@@ -32,6 +32,7 @@ templates/
   claude_code/         # 출하 Claude Code 템플릿 고유 파일 (.claude 설정 + CLAUDE.md + wiki 시작 파일)
   codex/               # 출하 Codex 템플릿 고유 파일 (.codex 어댑터 + AGENTS.md + wiki 시작 파일)
   opencode/            # 출하 opencode 템플릿 고유 파일 (.opencode 어댑터 + AGENTS.md + wiki 시작 파일)
+  agy/                 # 출하 agy 템플릿 고유 파일 (AGENTS.md + wiki 시작 파일)
 ```
 
 ## 핵심 규칙 (반드시)
@@ -42,7 +43,7 @@ templates/
   문서 등)의 파일은 뿌리만 고친다. 빌드가 그 글로 타깃의 출하 파일을 만들며(`@render` 행은 그 타깃의 호출 표기로), 같은
   자리에 사본이 추적되면 빌드가 실패한다.
 - **타깃별로 다른 건 어댑터층뿐** — claude=`.claude/`(agents·skills)+`CLAUDE.md` /
-  codex=`.codex/`+`.agents/skills`+`AGENTS.md` / opencode=`.opencode/`(agents·command)+`AGENTS.md`.
+  codex=`.codex/`+`.agents/skills`+`AGENTS.md` / opencode=`.opencode/`(agents·command)+`AGENTS.md` / agy=`.agents/skills`+`AGENTS.md`.
   엔진은 공유.
 - **설계 산출(ADR·roadmap·spike)은 PM 홈 `.project_manager/wiki/`**(decisions/·raw/spikes/·roadmap)에
   둔다 — 이 제품 repo 의 wiki 는 엔진 방법론(pm_role·pm_playbook·_template·domain)만.

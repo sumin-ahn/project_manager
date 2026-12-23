@@ -192,7 +192,7 @@ pub(crate) mod testgit {
 
     /// 하네스·엔진 세션 변수(`CODEX_*`·`CLAUDE*`·`OPENCODE*`·`PM_*`·`AI_AGENT`)를 뺀 격리 환경.
     pub fn quiet_env(dir: &Path) -> Env {
-        let session = ["CODEX_", "CLAUDE", "OPENCODE", "PM_", "AI_AGENT"];
+        let session = ["CODEX_", "CLAUDE", "OPENCODE", "ANTIGRAVITY", "PM_", "AI_AGENT"];
         let pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> = hermetic_env(dir)
             .iter()
             .filter(|(name, _)| !session.iter().any(|prefix| name.to_string_lossy().to_ascii_uppercase().starts_with(prefix)))

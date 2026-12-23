@@ -8,14 +8,12 @@
 use crate::install_rules::{ADD_HARNESS_ADAPTER, HARNESS_TEMPLATE_DIRS};
 use crate::manifest_rules::{
     added_harness_manifest_lines, extract_added_harness_block, merge_manifest_texts, parse_manifest_line, parse_manifest_text, path_owned_by,
-    source_root_rel, strip_added_harness_block, ManifestEntry, MergeManifestError, ADDED_HARNESS_MANIFEST_BEGIN, ADDED_HARNESS_MANIFEST_END,
+    source_root_rel, ManifestEntry, MergeManifestError, MergedManifest, ADDED_HARNESS_MANIFEST_BEGIN, ADDED_HARNESS_MANIFEST_END,
     MANIFEST_SELF_REL,
 };
 use crate::render_rules::CARD_HARNESS_BY_ADAPTER_DIR;
 use crate::shipped_rules::{TEMPLATES_DIR, TEMPLATE_MANIFEST_REL};
-use crate::ticket_rules::touch_paths_overlap;
-use pm_pycompat::pyfmt::py_splitlines;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// 계획 줄의 종류.
@@ -85,16 +83,6 @@ pub fn is_agent_card(rel: &str) -> bool {
         && CARD_HARNESS_BY_ADAPTER_DIR.iter().any(|(dir, _)| *dir == parts[0])
 }
 
-/// 계획 manifest — 항목(구획 포함), 홈에 쓸 글, 핵심 판(자기 행의 판이 먼저), 추가 하네스 구획의 판, 합집합 표지 충돌.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PlanManifest {
-    pub entries: Vec<ManifestEntry>,
-    pub text: String,
-    pub variants: Vec<String>,
-    pub added: Vec<String>,
-    pub conflicts: Vec<String>,
-}
-
 /// 고르기 실패 — 자기 행이 하네스별 판을 가리키지 않음(N7), 행이 가리킨 판이 출하본에 없음, 합치기 실패.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelectError {
@@ -120,117 +108,76 @@ fn manifest_variant(source: &str) -> Option<&str> {
     (tail == TEMPLATE_MANIFEST_REL && !name.is_empty()).then_some(name)
 }
 
-/// `_variant_exclusive_paths` — 다른 어떤 판의 경로와도 겹치지 않는(같음·위·아래) 이 판의 경로(선언 차례).
-fn exclusive_paths(own: &[String], others: &BTreeSet<String>) -> Vec<String> {
-    own.iter().filter(|rel| !others.iter().any(|other| touch_paths_overlap(rel, other))).cloned().collect()
-}
-
-/// 행들이 가리키는 판 — 덮인 경로 아래 행은 건너뛰고, `@source=templates/<판>/…` 면 그 판, 아니면 고유 경로에 걸치는 판(처음 나온 차례).
-fn named(rows: &[ManifestEntry], covered: &[&str], exclusive: &[(String, Vec<String>)]) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for row in rows {
-        let rel = row.path.replace('\\', "/");
-        if path_owned_by(&rel, covered) {
-            continue;
-        }
-        let source = row.source_rel.as_deref().unwrap_or("").replace('\\', "/");
-        let found: Vec<String> = match source.strip_prefix(&format!("{TEMPLATES_DIR}/")) {
-            Some(rest) => vec![rest.split('/').next().unwrap_or("").to_string()],
-            None => exclusive.iter().filter(|(_, paths)| paths.iter().any(|path| touch_paths_overlap(&rel, path))).map(|(name, _)| name.clone()).collect(),
-        };
-        for name in found {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-    }
-    names
-}
-
 /// 판 이름의 하네스(등록 표).
 fn harness_of(template_dir: &str) -> Option<&'static str> {
     HARNESS_TEMPLATE_DIRS.iter().find(|(_, dirs)| dirs.contains(&template_dir)).map(|(harness, _)| *harness)
 }
 
-/// `shipped_manifest` 의 고르기 — 홈 manifest 글(`home_text`)의 자기 행이 가리키는 판에, 그것이 덮지 않는 핵심 행이 가리키는 판을
-/// 더해 합치고, 추가 하네스 구획은 구획 행이 가리키는 판의 manifest 로 다시 만든다(핵심이 가진 경로는 뺀다). `variants` 는 (판 이름,
-/// 판 manifest 글)이고 이름 차례다. 홈 행은 어떤 하네스가 설치됐는지만 알린다(계획에 쓰지 않는다).
-pub fn select_plan_manifest(home_text: &str, variants: &[(&str, &str)]) -> Result<PlanManifest, SelectError> {
-    let core_rows: Vec<ManifestEntry> = py_splitlines(&strip_added_harness_block(home_text), false).into_iter().filter_map(parse_manifest_line).collect();
-    let added_rows: Vec<ManifestEntry> =
-        extract_added_harness_block(home_text).map(|block| py_splitlines(&block, false).into_iter().filter_map(parse_manifest_line).collect()).unwrap_or_default();
-    let manifest_of = |name: &str| variants.iter().find(|(known, _)| *known == name).map(|(_, text)| *text);
-    let variant_paths: Vec<(String, Vec<String>)> = variants
-        .iter()
-        .map(|(name, text)| (name.to_string(), parse_manifest_text(text).into_iter().map(|entry| entry.path.replace('\\', "/")).collect()))
-        .collect();
-    let exclusive: Vec<(String, Vec<String>)> = variant_paths
-        .iter()
-        .map(|(name, paths)| {
-            let others: BTreeSet<String> = variant_paths.iter().filter(|(other, _)| other != name).flat_map(|(_, paths)| paths.iter().cloned()).collect();
-            (name.clone(), exclusive_paths(paths, &others))
-        })
-        .collect();
+/// 홈 manifest 의 자기 행이 가리키는 판 이름. 자기 행이 없거나 판을 가리키지 않으면 N7, 출하본에 없는 판이면 오류다.
+pub fn self_variant(home_text: &str, variants: &[(&str, &str)]) -> Result<String, SelectError> {
+    let row = parse_manifest_text(home_text).into_iter().find(|row| row.path.replace('\\', "/") == MANIFEST_SELF_REL).ok_or(SelectError::NotVariant)?;
+    let source = source_root_rel(&row).replace('\\', "/");
+    let name = manifest_variant(&source).ok_or(SelectError::NotVariant)?;
+    if !variants.iter().any(|(known, _)| *known == name) {
+        return Err(SelectError::UnknownVariant(name.to_string()));
+    }
+    Ok(name.to_string())
+}
 
-    let mut core: Vec<String> = Vec::new();
-    for row in core_rows.iter().filter(|row| row.path.replace('\\', "/") == MANIFEST_SELF_REL) {
-        let source = source_root_rel(row).replace('\\', "/");
-        let name = manifest_variant(&source).ok_or(SelectError::NotVariant)?;
-        if manifest_of(name).is_none() {
-            return Err(SelectError::UnknownVariant(name.to_string()));
-        }
-        if !core.iter().any(|known| known == name) {
-            core.push(name.to_string());
+/// 계획 manifest — 깔린 하네스(설치 기록)의 판(`installed`, 등록 차례)을 합친다. 첫 판은 홈 자기 행의 판이고, 그 판이 깔린 하네스의 것이
+/// 아니면 `installed` 의 처음이다. 홈의 추가 하네스 구획에 오른 판은 그 판 manifest 로 구획을 다시 만들고(핵심이 가진 경로는 뺀다),
+/// 나머지는 핵심 합집합이다. 홈 행의 글은 계획에 쓰지 않는다. `variants` 는 (판 이름, 판 manifest 글)이다.
+pub fn select_plan_manifest(home_text: &str, installed: &[&str], variants: &[(&str, &str)]) -> Result<MergedManifest, SelectError> {
+    let own = self_variant(home_text, variants)?;
+    let parsed = |name: &str| -> Result<(&str, Vec<ManifestEntry>), SelectError> {
+        let (_, text) = variants.iter().find(|(known, _)| *known == name).ok_or_else(|| SelectError::UnknownVariant(name.to_string()))?;
+        Ok((text, parse_manifest_text(text)))
+    };
+    let first = installed.iter().copied().find(|name| *name == own).or(installed.first().copied());
+    let first_paths = match first {
+        Some(name) => manifest_paths(&parsed(name)?.1),
+        None => BTreeSet::new(),
+    };
+    let block = parse_manifest_text(&extract_added_harness_block(home_text).unwrap_or_default());
+    let block: BTreeSet<String> = manifest_paths(&block).difference(&first_paths).cloned().collect();
+    let mut core = Vec::new();
+    let mut added = Vec::new();
+    for name in first.into_iter().chain(installed.iter().copied().filter(|name| Some(*name) != first)) {
+        let (text, entries) = parsed(name)?;
+        if Some(name) != first && !manifest_paths(&entries).is_disjoint(&block) {
+            added.push((name, entries));
+        } else {
+            core.push((name, text));
         }
     }
-    if core.is_empty() {
-        return Err(SelectError::NotVariant);
-    }
-    let covered: Vec<String> = core
-        .iter()
-        .flat_map(|name| parse_manifest_text(manifest_of(name).unwrap_or_default()).into_iter().map(|entry| entry.path.replace('\\', "/")))
-        .collect();
-    let covered: Vec<&str> = covered.iter().map(String::as_str).collect();
-    for name in named(&core_rows, &covered, &exclusive) {
-        if manifest_of(&name).is_none() {
-            return Err(SelectError::UnknownVariant(name));
-        }
-        if !core.contains(&name) {
-            core.push(name);
-        }
-    }
-    let pairs: Vec<(&str, &str)> = core.iter().map(|name| (name.as_str(), manifest_of(name).unwrap_or_default())).collect();
-    let merged = merge_manifest_texts(&pairs).map_err(SelectError::Merge)?;
-
-    let core_paths: BTreeSet<String> = merged.entries.iter().map(|entry| entry.path.replace('\\', "/")).collect();
+    let merged = merge_manifest_texts(&core).map_err(SelectError::Merge)?;
+    let core_paths = manifest_paths(&merged.entries);
     let core_list: Vec<&str> = core_paths.iter().map(String::as_str).collect();
-    let added = named(&added_rows, &core_list, &exclusive);
-    let mut block_lines: Vec<(String, String)> = Vec::new();
-    for name in &added {
-        let text = manifest_of(name).ok_or_else(|| SelectError::UnknownVariant(name.clone()))?;
-        let Some((_, adapter_dirs, root_doc)) = harness_of(name).and_then(|harness| ADD_HARNESS_ADAPTER.iter().find(|(known, _, _)| *known == harness)) else {
-            return Err(SelectError::UnknownVariant(name.clone()));
-        };
-        for line in added_harness_manifest_lines(&parse_manifest_text(text), adapter_dirs, root_doc, &core_paths) {
+    let mut lines: BTreeMap<String, String> = BTreeMap::new();
+    for (name, entries) in &added {
+        let (_, adapter_dirs, root_doc) = harness_of(name)
+            .and_then(|harness| ADD_HARNESS_ADAPTER.iter().find(|(known, _, _)| *known == harness))
+            .ok_or_else(|| SelectError::UnknownVariant(name.to_string()))?;
+        for line in added_harness_manifest_lines(entries, adapter_dirs, root_doc, &core_paths) {
             let path = line.split_whitespace().next().unwrap_or("").to_string();
-            if !block_lines.iter().any(|(known, _)| *known == path) {
-                block_lines.push((path, line));
+            if !path_owned_by(&path, &core_list) {
+                lines.entry(path).or_insert(line);
             }
         }
     }
-    block_lines.sort_by(|left, right| left.0.cmp(&right.0));
-    let block: Vec<String> = block_lines.into_iter().filter(|(path, _)| !path_owned_by(path, &core_list)).map(|(_, line)| line).collect();
-    let mut text = merged.text.clone();
-    if !block.is_empty() {
-        let mut parts = vec![text.trim_end_matches('\n').to_string(), String::new(), ADDED_HARNESS_MANIFEST_BEGIN.to_string()];
-        parts.extend(block.iter().cloned());
-        parts.push(ADDED_HARNESS_MANIFEST_END.to_string());
-        parts.push(String::new());
-        text = parts.join("\n");
+    if lines.is_empty() {
+        return Ok(merged);
     }
+    let block: Vec<&str> = lines.values().map(String::as_str).collect();
+    let text = format!("{}\n\n{ADDED_HARNESS_MANIFEST_BEGIN}\n{}\n{ADDED_HARNESS_MANIFEST_END}\n", merged.text.trim_end_matches('\n'), block.join("\n"));
     let mut entries = merged.entries;
     entries.extend(block.iter().filter_map(|line| parse_manifest_line(line)));
-    Ok(PlanManifest { entries, text, variants: core, added, conflicts: merged.conflicts })
+    Ok(MergedManifest { entries, text, conflicts: merged.conflicts })
+}
+
+/// 항목 경로 집합(`\` 를 `/` 로).
+fn manifest_paths(entries: &[ManifestEntry]) -> BTreeSet<String> {
+    entries.iter().map(|entry| entry.path.replace('\\', "/")).collect()
 }
 
 // ── 출력 줄 (10장) ──
@@ -344,7 +291,7 @@ mod tests {
         text
     }
 
-    fn paths(plan: &PlanManifest) -> Vec<String> {
+    fn paths(plan: &MergedManifest) -> Vec<String> {
         plan.entries.iter().map(manifest_entry_line).collect()
     }
 
@@ -388,22 +335,19 @@ mod tests {
         let first = variant("first", &["shared.md", "first-only    @render", ".first/agents    @render"]);
         let second = variant("second", &["shared.md", "second-only", ".second/tool.py    @source=templates/second/.second/tool.py"]);
         let variants = [("first", first.as_str()), ("second", second.as_str())];
-        // 자기 행이 가리킨 판 하나 — 그 판 글 그대로, 다른 판 경로는 섞이지 않는다.
-        let only_first = select_plan_manifest(&format!("{SELF_ROW}    @source=templates/first/.project_manager/engine.manifest\nsecond-only\n"), &variants);
-        let only_first = only_first.unwrap();
-        // `second-only` 는 덮이지 않은 행이고 second 고유 경로라 second 를 더한다.
-        assert_eq!(only_first.variants, ["first", "second"]);
-        assert!(only_first.text.starts_with(&first) && only_first.text.contains("# ── 선택한 하네스별 판 합집합: second (pm import/pm update 생성) ──\nsecond-only\n"));
-        let plain = select_plan_manifest(&format!("{SELF_ROW}    @source=templates/first/.project_manager/engine.manifest\nshared.md\n"), &variants).unwrap();
-        assert_eq!(plain.variants, ["first"]);
-        assert_eq!(plain.text, first);
-        assert!(paths(&plain).iter().all(|line| !line.contains("second")), "{:?}", paths(&plain));
-        // 공유 경로는 고유 경로가 아니다 — 덮이지 않은 `shared.md/x` 행은 판을 더하지 않고, 고유 경로 아래 행은 더한다.
-        let second_home = format!("{SELF_ROW}    @source=templates/second/.project_manager/engine.manifest\n");
-        let shared = select_plan_manifest(&format!("{second_home}shared.md/x\n"), &variants).unwrap();
-        assert_eq!(shared.variants, ["second"]);
-        let under = select_plan_manifest(&format!("{second_home}first-only/x\n"), &variants).unwrap();
-        assert_eq!(under.variants, ["second", "first"]);
+        let own = |name: &str| format!("{SELF_ROW}    @source=templates/{name}/.project_manager/engine.manifest\n");
+        // 깔린 판 하나 — 그 판 글 그대로. 홈에 다른 판의 행이 있어도 섞이지 않는다.
+        let only_first = select_plan_manifest(&format!("{}second-only\n", own("first")), &["first"], &variants).unwrap();
+        assert_eq!(only_first.text, first);
+        assert!(paths(&only_first).iter().all(|line| !line.contains("second")), "{:?}", paths(&only_first));
+        // 깔린 판은 홈 행이 없어도 더한다. 첫 판은 자기 행의 판이다.
+        let both = select_plan_manifest(&own("second"), &["first", "second"], &variants).unwrap();
+        assert!(both.text.starts_with(&second) && both.text.contains("# ── 선택한 하네스별 판 합집합: first (pm import/pm update 생성) ──\nfirst-only    @render\n"));
+        // 자기 행의 판이 깔린 하네스의 것이 아니면(하네스를 뺀 홈) 깔린 첫 판이 첫 판이다.
+        let removed = select_plan_manifest(&own("first"), &["second"], &variants).unwrap();
+        assert_eq!(removed.text, second);
+        // 깔린 판이 없으면 합칠 것이 없다는 오류다.
+        assert_eq!(select_plan_manifest(&own("first"), &[], &variants), Err(SelectError::Merge(MergeManifestError::Empty)));
         // 추가 하네스 구획: 구획 행이 가리키는 판 manifest 로 다시 만들고 홈 사본의 줄은 쓰지 않는다. 핵심이 가진 경로는 뺀다.
         let claude = variant("claude_code", &["shared.md", ".claude/agents    @render", ".claude/ctx.py    @source=templates/claude_code/.claude/ctx.py", "wiki/x.md"]);
         let codex = variant("codex", &["shared.md", ".codex/agents    @render @source=templates/codex/.codex/agents", "wiki/x.md"]);
@@ -411,8 +355,7 @@ mod tests {
         let home = format!(
             "{SELF_ROW}    @source=templates/codex/.project_manager/engine.manifest\n\n{ADDED_HARNESS_MANIFEST_BEGIN}\n.claude/agents    @render @target-owned\n.claude/stale.md    @target-owned\n{ADDED_HARNESS_MANIFEST_END}\n"
         );
-        let plan = select_plan_manifest(&home, &real).unwrap();
-        assert_eq!((plan.variants.clone(), plan.added.clone()), (vec!["codex".to_string()], vec!["claude_code".to_string()]));
+        let plan = select_plan_manifest(&home, &["claude_code", "codex"], &real).unwrap();
         assert!(plan.text.ends_with(&format!(
             "\n\n{ADDED_HARNESS_MANIFEST_BEGIN}\n.claude/agents    @render    @target-owned\n.claude/ctx.py    @target-owned    @source=templates/claude_code/.claude/ctx.py\n{ADDED_HARNESS_MANIFEST_END}\n"
         )), "{}", plan.text);
@@ -421,17 +364,18 @@ mod tests {
         // 충돌 목록은 합집합 표지 차이다.
         let marked = variant("second", &["shared.md    @render", "second-only"]);
         let conflicted = select_plan_manifest(
-            &format!("{SELF_ROW}    @source=templates/first/.project_manager/engine.manifest\nsecond-only\n"),
+            &own("first"),
+            &["first", "second"],
             &[("first", first.as_str()), ("second", marked.as_str())],
         )
         .unwrap();
         assert_eq!(conflicted.conflicts, ["shared.md"]);
         // N7: 자기 행 없음, `@source` 없음(공개 제품 뿌리 manifest 꼴), 판이 아닌 원본. 없는 판은 따로.
         for home in ["shared.md\n", &format!("{SELF_ROW}\nfirst-only\n"), &format!("{SELF_ROW}    @source=.project_manager/engine.manifest\n")] {
-            assert_eq!(select_plan_manifest(home, &variants), Err(SelectError::NotVariant), "{home}");
+            assert_eq!(select_plan_manifest(home, &["first"], &variants), Err(SelectError::NotVariant), "{home}");
         }
         assert_eq!(
-            select_plan_manifest(&format!("{SELF_ROW}    @source=templates/nope/.project_manager/engine.manifest\n"), &variants),
+            select_plan_manifest(&own("nope"), &["first"], &variants),
             Err(SelectError::UnknownVariant("nope".into()))
         );
 

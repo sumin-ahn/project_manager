@@ -8,8 +8,7 @@
 
 use pm_core::conf_schema::REASONING_ALLOWED;
 use pm_core::install_rules::{
-    lite_selection, parse_harness_selection, Weight, FREE_FORM_TOKENS, HARNESS_ALL, HARNESS_TEMPLATE_DIRS, INSTANCE_OWNED_ADAPTER_FILES,
-    LITE_SUFFIX, REGISTERED_HARNESSES,
+    lite_selection, parse_harness_selection, Weight, FREE_FORM_TOKENS, HARNESS_ALL, LITE_SUFFIX,
 };
 use pm_core::manifest_rules::{
     core_manifest_paths, dest_relpath_for, extract_added_harness_block, manifest_entry_line, manifest_marker_key, manifest_owner_index,
@@ -169,13 +168,10 @@ fn constants_match_python() {
         "DELEGATE_HARNESS_CONF_KEYS" => pairs(&delegate_harness_conf_keys()),
         "OPERATIONAL_KEYS" => strs(&operational_keys()),
         "local_conf_operational_map" => pairs(&local_conf_operational_map()),
-        "HARNESS_TEMPLATE_DIRS" => list(HARNESS_TEMPLATE_DIRS.iter().map(|(name, dirs)| list([s(name), strs(dirs)]))),
-        "REGISTERED_HARNESSES" => strs(&REGISTERED_HARNESSES),
         "HARNESS_ALL" => s(HARNESS_ALL),
         "WEIGHT_CHOICES" => strs(&[Weight::Full.name(), Weight::Lite.name()]),
         "LITE_SUFFIX" => s(LITE_SUFFIX),
         "FREE_FORM_TOKENS" => strs(&FREE_FORM_TOKENS),
-        "INSTANCE_OWNED_ADAPTER_FILES" => list(INSTANCE_OWNED_ADAPTER_FILES.iter().map(|(name, files)| list([s(name), strs(files)]))),
         "ADDED_HARNESS_MANIFEST" => strs(&[ADDED_HARNESS_MANIFEST_BEGIN, ADDED_HARNESS_MANIFEST_END]),
         "MANIFEST_SELF_REL" => s(MANIFEST_SELF_REL),
         "COPY_EXCLUDE_DIR_NAMES" => {

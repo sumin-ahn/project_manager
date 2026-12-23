@@ -1,0 +1,25 @@
+# engine.manifest: 상류(프레임워크) 소유 경로. `pm update` 가 이 경로만 덮어쓴다(merge 아님).
+# 한 줄 = 한 경로(파일/디렉토리), repo 루트 기준. '#' 주석. 디렉토리는 재귀 동기화.
+# 여기 없는 것은 인스턴스 소유(진입 문서 AGENTS.md, 상태 문서)이거나 PC 마다 다른 파일이라 `pm update` 가 건드리지 않는다.
+
+# 방법론 문서 (엔진. 프로젝트별 칸은 *.local.md / local.conf)
+.project_manager/wiki/pm_role.md
+.project_manager/wiki/pm_playbook.md
+.project_manager/wiki/pm_principles.md
+.project_manager/wiki/README.md
+
+# 빈 양식 (엔진·skill 이 소비)
+.project_manager/wiki/pm_state.template.md
+.project_manager/wiki/tickets/_template.md
+.project_manager/wiki/raw/spikes/_template.md
+.project_manager/wiki/domain/_template.md
+
+# 설정 (엔진)
+.project_manager/.gitignore
+.gitattributes
+
+# PM 스킬. 원본은 저장소 뿌리의 `.claude/skills` 하나다.
+.agents/skills    @render @source=.claude/skills
+
+# 이 manifest
+.project_manager/engine.manifest    @source=templates/agy/.project_manager/engine.manifest

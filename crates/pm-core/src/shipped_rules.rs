@@ -124,7 +124,7 @@ fn manifest_covered(template_dir: &str, manifest: &[ManifestEntry]) -> Vec<Strin
     covered
 }
 
-/// 판 하네스의 어댑터 폴더와 뿌리 문서 아래 파일 가운데 그 판 manifest 에도 인스턴스 소유 선언에도 없는 판 기준 경로(입력 차례).
+/// 판 하네스의 어댑터 자리의 맨 위 폴더와 뿌리 문서 아래 파일 가운데 그 판 manifest 에도 인스턴스 소유 선언에도 없는 판 기준 경로(입력 차례).
 pub fn uncovered_adapter_files(template_dir: &str, template_rels: &[&str], manifest: &[ManifestEntry]) -> Vec<String> {
     let covered = manifest_covered(template_dir, manifest);
     let harnesses = template_harnesses(template_dir);
@@ -135,7 +135,7 @@ pub fn uncovered_adapter_files(template_dir: &str, template_rels: &[&str], manif
                 let in_namespace = ADD_HARNESS_ADAPTER
                     .iter()
                     .filter(|(name, _, _)| name == harness)
-                    .any(|(_, dirs, root_doc)| *rel == root_doc || dirs.iter().any(|dir| is_under(rel, dir)));
+                    .any(|(_, dirs, root_doc)| *rel == root_doc || dirs.iter().any(|dir| is_under(rel, dir.split('/').next().unwrap_or(dir))));
                 let owned = INSTANCE_OWNED_ADAPTER_FILES.iter().any(|(name, files)| name == harness && files.contains(rel));
                 in_namespace && !owned && !covered.iter().any(|path| is_under(rel, path))
             })
@@ -200,5 +200,8 @@ mod tests {
         let entries = manifest(&[".codex/agents @render @source=templates/codex/.codex/agents", ".codex/pm_orch_codex.py", ".agents/skills @source=.claude/skills"]);
         let rels = [".codex/agents/a.toml", ".codex/agentsX/b.toml", ".codex/pm_orch_codex.py", ".codex/config.toml", "AGENTS.md", ".agents/skills/x/SKILL.md", ".agents/other", "docs/x"];
         assert_eq!(uncovered_adapter_files("codex", &rels, &entries), [".codex/agentsX/b.toml", ".agents/other"]);
+        // 어댑터 자리가 `.agents/skills` 하나인 판도 `.agents` 전체를 본다.
+        let entries = manifest(&[".agents/skills @render @source=.claude/skills"]);
+        assert_eq!(uncovered_adapter_files("agy", &["AGENTS.md", ".agents/skills/x/SKILL.md", ".agents/hooks.json"], &entries), [".agents/hooks.json"]);
     }
 }

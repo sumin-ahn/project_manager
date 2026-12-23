@@ -22,7 +22,7 @@ use std::process::Command;
 
 const PM_BIN_VARIABLE: &str = "PM_BIN";
 /// 실제 하네스 이름 — 그 실행 파일이 든 PATH 폴더는 넣지 않는다.
-const REAL_HARNESSES: [&str; 3] = ["claude", "codex", "opencode"];
+const REAL_HARNESSES: [&str; 4] = ["claude", "codex", "opencode", "agy"];
 const SCHEMA_KEY: &str = "schema";
 /// 화면 시험 자료의 하네스별 `ctx_budget` 행에 있으면 안 되는 칸(옛 Python 대조 `test_section_keys_match_the_engine` 이 막던 칸).
 const NOT_BUDGET_FIELDS: [&str; 5] = ["metadata", "identity", "binding", "environment", "receipt"];

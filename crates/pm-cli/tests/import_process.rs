@@ -221,17 +221,17 @@ fn all_and_combinations() {
     assert!(all.join("CLAUDE.md").is_file() && all.join("AGENTS.md").is_file());
     assert_eq!(receipt_harnesses(&all), HARNESSES);
     let agents = read(&all, "AGENTS.md");
-    assert!(agents.contains("`/pm-bootstrap`(opencode) / `$pm-bootstrap`(codex)"), "{agents}");
+    assert!(agents.contains("`/pm-bootstrap`(opencode·agy) / `$pm-bootstrap`(codex)"), "{agents}");
     assert!(read(&all, RECEIPT).contains("\"template\": \"templates/codex/AGENTS.md\""), "공유 AGENTS.md 는 중립 하네스 원본");
     let role = read(&all, ".project_manager/wiki/pm_role.md");
-    assert!(role.contains("(codex)") && role.contains("(claude·opencode)"), "공유 wiki 병기 표기");
+    assert!(role.contains("(codex)") && role.contains("(claude·opencode·agy)"), "공유 wiki 병기 표기");
     assert!(rel(&all, ".claude/agents/architect.md").is_file() && rel(&all, ".codex/agents/architect.toml").is_file());
     assert_eq!(run.out.matches(SESSION_REOPEN_NOTICE).count(), 1);
     let manifest = read(&all, MANIFEST);
     for path in [".claude/agents", ".codex/agents", ".opencode/agents"] {
         assert!(manifest.lines().any(|line| line.starts_with(path)), "합집합에 {path} 가 없다");
     }
-    assert!(run.out.contains("  engine.manifest: 선택된 3개 트리 선언의 합집합"));
+    assert!(run.out.contains("  engine.manifest: 선택된 4개 트리 선언의 합집합"));
     lab.commit(&all);
     let without_receipt = |tree: Vec<(String, Vec<u8>)>| tree.into_iter().filter(|(path, _)| !path.starts_with(".project_manager/.local")).collect::<Vec<_>>();
     let before = snapshot(&all);
@@ -239,7 +239,7 @@ fn all_and_combinations() {
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
     assert_eq!(without_receipt(snapshot(&all)), without_receipt(before), "합집합 설치 뒤 갱신이 파일을 바꿨다");
     assert!(added_block_paths(&all).is_empty(), "추가 하네스 구획이 생겼다");
-    assert_manifest_is_selected_union(&all, &["claude_code", "opencode", "codex"]);
+    assert_manifest_is_selected_union(&all, &["claude_code", "opencode", "codex", "agy"]);
     // 엔진 소유 파일을 내용만 망가뜨리면(줄 끝 표기는 그대로) 갱신 한 번이 설치 직후 바이트로 되돌린다.
     restores_after_one_update(&lab, &all, &[".claude/.gitignore", ".opencode/plugins/git-check.js", ".codex/agents/developer.toml"]);
     let claude_codex = lab.at("claude-codex");
@@ -249,7 +249,7 @@ fn all_and_combinations() {
     // 공유 wiki 의 진입 표기는 설치한 하네스만 든다.
     let codex_opencode = lab.at("codex-opencode");
     assert_eq!(lab.import(&["--new", &shown(&codex_opencode), "--harness", "codex,opencode", "--name", "Shared Entry"]).code, 0);
-    for (home, labels) in [(&claude_codex, &["claude", "codex"][..]), (&codex_opencode, &["codex", "opencode"]), (&all, &["claude", "codex", "opencode"])] {
+    for (home, labels) in [(&claude_codex, &["claude", "codex"][..]), (&codex_opencode, &["codex", "opencode"]), (&all, &["claude", "codex", "opencode", "agy"])] {
         let (prefixes, found) = entry_notation(&read(home, ".project_manager/wiki/pm_role.md"));
         assert_eq!(prefixes, ['$', '/'].into_iter().collect::<std::collections::BTreeSet<_>>(), "{}", shown(home));
         assert_eq!(found, labels.iter().map(|label| label.to_string()).collect::<std::collections::BTreeSet<_>>(), "{}", shown(home));
@@ -324,7 +324,7 @@ fn entry_notation(text: &str) -> (std::collections::BTreeSet<char>, std::collect
         let Some(end) = tail.find(')') else { continue };
         let grouped = &tail[..end];
         let names: Vec<&str> = grouped.split('·').collect();
-        if names.iter().all(|name| ["claude", "codex", "opencode"].contains(name)) && !rest[..close].contains(char::is_whitespace) {
+        if names.iter().all(|name| HARNESSES.contains(name)) && !rest[..close].contains(char::is_whitespace) {
             prefixes.insert(prefix);
             labels.extend(names.iter().map(|name| name.to_string()));
         }
@@ -366,18 +366,18 @@ fn harness_default_follows_path() {
     let only = lab.at("only");
     let run = lab.pm_with(lab.root(), lab.root(), &["import", "--new", &shown(&only)], &lab.path_with(&["claude"]), &[]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!(run.out.lines().next().unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex.");
+    assert_eq!(run.out.lines().next().unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex, agy.");
     assert_eq!(receipt_harnesses(&only), ["claude"]);
     assert!(!only.join(".codex").exists() && !only.join(".opencode").exists());
     let every = lab.at("every");
     let run = lab.import(&["--new", &shown(&every)]);
-    assert_eq!(run.out.lines().next().unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude, opencode, codex 를 설치합니다.");
+    assert_eq!(run.out.lines().next().unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude, opencode, codex, agy 를 설치합니다.");
     assert_eq!(receipt_harnesses(&every), HARNESSES);
 
     let none = lab.at("none");
     let run = lab.pm_with(lab.root(), lab.root(), &["import", "--new", &shown(&none)], &lab.git_path(), &[]);
     assert_eq!((run.code, run.out.as_str()), (1, ""));
-    assert_eq!(run.err, "오류: 이 PC 의 PATH 에 하네스 실행 파일(claude, opencode, codex)이 하나도 없습니다. 쓸 하네스를 설치하거나 그 실행 파일 폴더를 PATH 에 넣은 뒤 다시 실행하십시오.\n");
+    assert_eq!(run.err, "오류: 이 PC 의 PATH 에 하네스 실행 파일(claude, opencode, codex, agy)이 하나도 없습니다. 쓸 하네스를 설치하거나 그 실행 파일 폴더를 PATH 에 넣은 뒤 다시 실행하십시오.\n");
     assert!(!none.exists());
     for (harness, missing) in [("claude,codex", "codex"), ("opencode", "opencode")] {
         let run = lab.pm_with(lab.root(), lab.root(), &["import", "--new", &shown(&none), "--harness", harness], &lab.path_with(&["claude"]), &[]);
@@ -390,7 +390,7 @@ fn harness_default_follows_path() {
     let kept: Vec<(&str, Vec<u8>)> = [".codex/agents/developer.toml", ".codex/config.toml", ".opencode/opencode.jsonc"].into_iter().map(|path| (path, std::fs::read(rel(&every, path)).unwrap())).collect();
     let run = lab.pm_with(lab.root(), lab.root(), &["import", "--into", &shown(&every)], &lab.path_with(&["claude"]), &[]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!(run.out.lines().next().unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex.");
+    assert_eq!(run.out.lines().next().unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex, agy.");
     for (path, bytes) in kept {
         assert_eq!(std::fs::read(rel(&every, path)).unwrap(), bytes, "{path}");
     }
@@ -804,7 +804,7 @@ fn into_keeps_readers_and_home_values() {
         full.extend(argv.iter());
         let run = lab.pm_with(lab.root(), lab.root(), &full, &path, &[]);
         assert_eq!(run.code, 0, "{case}: {}", run.err);
-        assert!(run.out.contains("  engine.manifest: 이 홈에 깔린 opencode, codex 의 판 절을 남깁니다(이번에 다시 깔지 않음 · 다음 pm update 가 어댑터를 갱신)."), "{case}: {}", run.out);
+        assert!(run.out.contains("  engine.manifest: 이 홈에 깔린 opencode, codex, agy 의 판 절을 남깁니다(이번에 다시 깔지 않음 · 다음 pm update 가 어댑터를 갱신)."), "{case}: {}", run.out);
         assert_eq!(read(&all, MANIFEST), manifest, "{case}");
     }
     let run = lab.import(&["--into", &shown(&all), "--harness", "all"]);
@@ -825,13 +825,13 @@ fn into_keeps_readers_and_home_values() {
     assert_eq!((update.code, update.out.as_str()), (0, format!("{}최신 — 변경 없음.\n", common::dry_kept_install_line(lab.root())).as_str()), "{}", update.err);
 
     // 기록에서 codex 를 빼면 다음 `--into` 가 codex 판 manifest 절을 깔지 않는다.
-    let receipt = read(&all, RECEIPT).replace("\"opencode\",\n    \"codex\"\n", "\"opencode\"\n");
+    let receipt = read(&all, RECEIPT).replace("    \"codex\",\n    \"agy\"\n", "    \"agy\"\n");
     write(&all, RECEIPT, &receipt);
-    assert_eq!(receipt_harnesses(&all), ["claude", "opencode"]);
+    assert_eq!(receipt_harnesses(&all), ["claude", "opencode", "agy"]);
     let run = lab.import(&["--into", &shown(&all), "--harness", "claude"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(!read(&all, MANIFEST).contains("@source=templates/codex/"), "{}", read(&all, MANIFEST));
-    assert_eq!(receipt_harnesses(&all), ["claude", "opencode"]);
+    assert_eq!(receipt_harnesses(&all), ["claude", "opencode", "agy"]);
 }
 
 /// opencode 모델: `--opencode-model` 은 카드에 넣고 local.conf 에 적는다. 다른 키는 그대로.

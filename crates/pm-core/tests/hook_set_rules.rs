@@ -67,7 +67,7 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
     assert_eq!(supported_names("codex"), CODEX_ENTRYPOINT_EVENTS);
     assert!(supported_names("opencode").is_empty());
     for (harness, _) in ADAPTER_CONFIG_CHANNEL {
-        assert_eq!(hook_set(harness).is_some(), harness != "opencode", "{harness}");
+        assert_eq!(hook_set(harness).is_some(), !["opencode", "agy"].contains(&harness), "{harness}");
     }
     assert_eq!(hook_set_for_config(".codex/hooks.json").map(|spec| spec.harness), Some("codex"));
 

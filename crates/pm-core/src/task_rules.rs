@@ -227,7 +227,7 @@ pub fn archive_candidate_name(name: &str, entry: &str) -> bool {
 /// Python `task_store.NoTaskSessionClaim` 의 글 — 부트스트랩할 task 의 하네스 세션 기록이 없다. `claim_path` 는 기록 경로의 표시 글이다.
 pub fn no_task_session_claim_text(task: &str, claim_path: &str) -> String {
     format!(
-        "task {} 의 하네스 세션 기록이 없다. 부트스트랩은 하네스(claude·codex·opencode) 안에서 셸 도구로 실행해야 가드 훅이 세션 ID 를 남긴다.\n  \
+        "task {} 의 하네스 세션 기록이 없다. 부트스트랩은 하네스 세션 안에서 셸 도구로 실행해야 가드 훅이 세션 ID 를 남긴다.\n  \
          가드 훅은 명령을 실행하기 전에 판단하므로, 부트스트랩 호출의 실행 위치와 인자를 확정하지 못하거나 명령에 셸 확장(`$`·백틱)이 하나라도 \
          보이면 기록을 남기지 않는다. 셸 확장은 부트스트랩과 상관없는 자리에 있어도 그렇다(예: 뒤에 붙인 `; echo rc=$?`).\n  → 셸 확장 없이 \
          부트스트랩 호출만 따로 다시 실행하라. 그래도 같으면 가드 훅 설치와 하네스가 그 훅을 실행하는지 확인하라 (기록 경로: {claim_path}).",
