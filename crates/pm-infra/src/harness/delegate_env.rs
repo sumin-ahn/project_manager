@@ -374,11 +374,11 @@ mod tests {
         assert_eq!(python_temp_dir(Os::Other, &relative, dir.path()).unwrap(), usable);
     }
 
-    /// Python `test_build_env_passes_xdg_config_home_only_to_opencode`.
+    /// OpenCode 의 서비스는 `XDG_STATE_HOME` 아래에 자기 자리를 적는다. 넘기지 않으면 떠 있는 서비스를 찾지 못하고 하나 더 띄운다.
     #[test]
-    fn passes_xdg_config_home_only_to_opencode() {
-        let xdg = [("XDG_CONFIG_HOME", "/custom/config"), ("XDG_DATA_HOME", "/custom/data")];
-        let unpassed = [("XDG_CACHE_HOME", "/custom/cache"), ("XDG_STATE_HOME", "/custom/state")];
+    fn passes_the_opencode_places_only_to_opencode() {
+        let xdg = [("XDG_CONFIG_HOME", "/custom/config"), ("XDG_DATA_HOME", "/custom/data"), ("XDG_STATE_HOME", "/custom/state")];
+        let unpassed = [("XDG_CACHE_HOME", "/custom/cache")];
         let posix_base = vec![("PATH", "/usr/bin"), ("HOME", "/home/u"), ("TMPDIR", "/tmp")];
         for (os, base) in [(Os::Other, posix_base), (Os::Windows, windows_sample())] {
             let mut full = base.clone();
