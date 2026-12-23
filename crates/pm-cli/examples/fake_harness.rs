@@ -14,7 +14,7 @@
 //!   `fill_review\t<글>`(사본이 있으면 첫 줄을 두고 그 아래를 글로 바꾸고, 하네스 최종 회신 글을 그 글로 바꾼다), `lock_prompt_dir\t-`(opencode
 //!   전달 파일 폴더를 읽기·탐색 전용으로, Unix).
 //! - 기록: `calls.jsonl`(하네스 이름, 인자, 현재 폴더, 받은 환경 키 이름(값은 적지 않음), 표준 입력과 opencode `--file` 의 길이·요약 값,
-//!   모드), `prompt-<n>.txt`, `pids`(자기 pid), `grandchild.pid`, `count`.
+//!   모드), `prompt-<n>.txt`, `alive-<pid>`(도는 동안 쥐는 잠금, 손자도), `count`.
 //!
 //! 모드 12: `ok`, `mismatch`(다른 세션 id), `fail`(rc 2), `quota`(rc 1, `rate_limit_exceeded`), `auth`(rc 1, 401), `missing`(하네스별
 //! "세션 없음" 글, rc 1), `empty`(rc 0 무출력), `idle`(한 줄 뒤 잠), `silent`(무출력 잠), `hang`(무출력으로 오래 잠), `child`(손자를
@@ -430,10 +430,18 @@ fn run_waiting_stop_hook(session: &str) {
     hook.wait_with_output().expect("Stop 훅");
 }
 
+/// 도는 동안 잠금을 쥔다. 끝난 프로세스의 번호는 다른 프로세스가 곧 다시 쓸 수 있어(Windows) 번호로는 남았는지 알 수 없다.
+fn hold_alive(state: &Path) -> fs::File {
+    let file = fs::File::create(state.join(format!("alive-{}", std::process::id()))).expect("도는 표시");
+    file.lock().expect("도는 표시의 잠금");
+    file
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().map(String::as_str) == Some(SLEEP_CHILD) {
-        sleep(Duration::from_secs(argv.get(1).and_then(|value| value.parse().ok()).unwrap_or(IDLE_SLEEP_SEC)));
+        let _alive = hold_alive(Path::new(&argv[1]));
+        sleep(Duration::from_secs(IDLE_SLEEP_SEC));
         return ExitCode::SUCCESS;
     }
     let [harness, state, args @ ..] = argv.as_slice() else {
@@ -441,7 +449,7 @@ fn main() -> ExitCode {
         return ExitCode::from(USAGE_EXIT);
     };
     let state = Path::new(state);
-    append(&state.join("pids"), &format!("{}\n", std::process::id()));
+    let _alive = hold_alive(state);
     if harness == "claude" {
         if let Some(exit) = claude_session_command(state, args) {
             return exit;
@@ -520,8 +528,7 @@ fn main() -> ExitCode {
         "hang" => sleep(Duration::from_secs(HANG_SLEEP_SEC)),
         "child" => {
             let me = std::env::current_exe().expect("자기 경로");
-            let child = Command::new(me).args([SLEEP_CHILD, &IDLE_SLEEP_SEC.to_string()]).spawn().expect("손자 띄우기");
-            fs::write(state.join("grandchild.pid"), child.id().to_string()).expect("손자 pid");
+            Command::new(me).arg(SLEEP_CHILD).arg(state).spawn().expect("손자 띄우기");
             success(harness, &session_id, &reply);
         }
         other => return fail(&format!("모르는 모드 {other}\n"), UNKNOWN_MODE_EXIT),

@@ -20,7 +20,7 @@ fn interrupt_during_an_attempt_exits_130_and_still_cleans_up() {
     let rows = home.raw_rows();
     assert_eq!(rows.len(), 1);
     assert!(matches!(rows[0].get("finished_at"), None | Some(JValue::Null)), "{:?}", rows[0]);
-    assert!(home.live_pids().is_empty(), "{:?}", home.live_pids());
+    assert_eq!(home.live_harnesses(), Vec::<String>::new());
 }
 
 /// 띄우기 전 Ctrl+C — board 준비 커밋(`ticket-prepare`) 뒤에만 부모 `pm` 에 SIGINT 를 보내는 git 감싸개를 PATH 앞에 둔다. 환불(board
