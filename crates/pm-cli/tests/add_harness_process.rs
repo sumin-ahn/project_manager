@@ -604,8 +604,24 @@ fn refusals_leave_the_home_unchanged() {
     }
     refused(&lab, &plain, &["config", "add-harness", "codex"], "PM 홈은 자기 git 저장소의 최상위여야 합니다");
 
-    write(&home, RECEIPT, "{broken");
-    refused(&lab, &home, &["config", "add-harness", "codex"], "InstallReceiptError");
+    let recorded = read(&home, RECEIPT);
+    let misspelled = recorded.replace("\"claude\"", "\"claude\", \"codx\"");
+    assert_ne!(misspelled, recorded);
+    // 설치 기록이 없거나 깨졌으면 깔린 하네스를 알 수 없다. 더하는 하네스만 적은 기록을 만들지 않는다. 등록되지 않은 이름을
+    // 뺀 기록도 만들지 않는다.
+    for added in ["codex", "agy"] {
+        for args in [&["config", "add-harness", added][..], &["config", "add-harness", added, "--dry-run"]] {
+            std::fs::remove_file(rel(&home, RECEIPT)).unwrap();
+            refused(&lab, &home, args, "[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: ");
+            for broken in ["{broken", "{\"harnesses\": []}"] {
+                write(&home, RECEIPT, broken);
+                refused(&lab, &home, args, "InstallReceiptError");
+            }
+            write(&home, RECEIPT, &misspelled);
+            let err = refused(&lab, &home, args, "[중단] 설치 기록에 등록되지 않은 하네스 이름이 있어 프로젝트 파일을 바꾸지 않았다: codx. ");
+            assert!(err.contains(" 를 고친 뒤 같은 명령을 다시 실행한다 (") && !err.contains("판정에서 제외합니다"), "{err}");
+        }
+    }
     common::git(&lab.tmp, &home, &["checkout", "--", RECEIPT]);
 
     let manifest = read(&home, MANIFEST);

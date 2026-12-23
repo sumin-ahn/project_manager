@@ -96,6 +96,19 @@ fn update_fills_refuses_and_follows_conf() {
     std::fs::remove_file(home.path(RECEIPT)).unwrap();
     home.refused(&["update", "--finish"], "[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: ");
     home.refused(&["update", "--finish", "--dry-run"], "[중단] 홈에 .project_manager/install.json 이 없어 ");
+    // 등록되지 않은 이름이 섞인 기록: 그 하네스를 뺀 것으로 보고 엔진 파일을 지우지 않는다. 미리보기도 같은 줄로 멈춘다.
+    let misspelled = receipt.replace("\"claude\"", "\"claude\",\n    \"codx\"");
+    assert_ne!(misspelled, receipt);
+    write(&home.path(RECEIPT), misspelled.as_bytes());
+    let line = format!(
+        "[중단] 설치 기록에 등록되지 않은 하네스 이름이 있어 프로젝트 파일을 바꾸지 않았다: codx. {} 의 `harnesses` 를 고친 뒤 같은 명령을 다시 실행한다 (쓸 수 있는 이름: claude, opencode, codex, agy)\n",
+        pm_infra::paths::display(&home.path(RECEIPT))
+    );
+    for args in [&["update", "--finish"][..], &["config", "update", "--finish"], &["update", "--finish", "--dry-run"]] {
+        home.refused(args, &line);
+    }
+    let changes = home.pm(&["update", "--changes"]);
+    assert_eq!((changes.code, changes.out.as_str(), changes.err.as_str()), (1, "릴리즈 안내: (받을 곳 없음 — 개발 판)\n", line.as_str()));
     write(&home.path(RECEIPT), receipt.as_bytes());
     let dot_git = home.home.join(".git");
     std::fs::rename(&dot_git, home.tmp.0.join("moved.git")).unwrap();

@@ -28,7 +28,7 @@ use crate::install_files::{
     write_dest_atomic, write_dest_text_keeping_newlines, DestError, DestRoot,
 };
 use crate::install_git::{require_git_dir, tracked_and_dirty};
-use crate::install_receipt::{edit_install_receipt, has_adapter_shape, load_install_receipt_document, read_install_receipt, INSTALL_RECEIPT_RELPATH};
+use crate::install_receipt::{edit_install_receipt, has_adapter_shape, load_install_receipt_document, read_install_receipt, unregistered_harness_refusal, INSTALL_RECEIPT_RELPATH};
 use crate::manifest_store::is_board_separated;
 use crate::paths::{bare_repo_path, display, repo_hooks_dir};
 use crate::pc_install::current_exe;
@@ -264,9 +264,13 @@ fn print_guides(ctx: &Ctx, running: &EngineIdentity, install: &Path, conf_backup
 
 // ── 거절 ──
 
-/// 하네스(기록 또는 B03 추론)와 v1 기록의 인스턴스 소유 틀. 기록도 어댑터 모양도 없으면 R1 거절.
+/// 하네스(기록 또는 B03 추론)와 v1 기록의 인스턴스 소유 틀. 기록도 어댑터 모양도 없으면 R1 거절, 기록에 등록되지 않은 이름이 있으면 거절.
 fn home_shape(ctx: &Ctx) -> Result<HomeShape, PmError> {
     let root = &ctx.home.root;
+    let document = load_install_receipt_document(root).map_err(engine)?;
+    if let Some(line) = document.as_ref().and_then(|document| unregistered_harness_refusal(document, root)) {
+        return Err(PmError::Reject(line));
+    }
     let harnesses = match read_install_receipt(root, ctx.out).map_err(engine)? {
         Some(harnesses) => harnesses,
         None => {
@@ -285,7 +289,7 @@ fn home_shape(ctx: &Ctx) -> Result<HomeShape, PmError> {
         }
     };
     let mut owned = BTreeMap::new();
-    if let Some(JValue::Obj(entries)) = load_install_receipt_document(root).map_err(engine)?.as_ref().and_then(|document| document.get(INSTANCE_OWNED_KEY)) {
+    if let Some(JValue::Obj(entries)) = document.as_ref().and_then(|document| document.get(INSTANCE_OWNED_KEY)) {
         for (rel, entry) in entries {
             owned.insert(rel.clone(), owned_template(root, rel, entry)?);
         }

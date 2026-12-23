@@ -547,10 +547,17 @@ fn edited_configs() {
     assert_eq!(std::fs::read(backup(&home, ".codex/hooks.json")).unwrap(), before_hooks);
 }
 
-/// T08: 설치 기록이 없는 홈은 어댑터 모양으로 하네스를 정하고(등록 차례) 인스턴스 기록을 만든다.
+/// T08: 설치 기록이 없는 홈은 어댑터 모양으로 하네스를 정하고(등록 차례) 인스턴스 기록을 만든다. 기록에 등록되지 않은 이름이 있으면 그
+/// 하네스를 뺀 기록을 만들지 않고 첫 쓰기 전에 멈춘다.
 #[test]
 fn missing_receipt_infers_harnesses() {
     let home = v111_home("bridge-noreceipt");
+    let recorded = home.read(RECEIPT);
+    write(&home.path(RECEIPT), recorded.replace("\"codex\"\n", "\"codx\"\n").as_bytes());
+    home.commit();
+    refused(&home, &["update"], &started(&home), &|err| {
+        assert!(err.starts_with("[중단] 설치 기록에 등록되지 않은 하네스 이름이 있어 프로젝트 파일을 바꾸지 않았다: codx. ") && err.ends_with(&format!("\n{RERUN}\n")), "{err}")
+    });
     std::fs::remove_file(home.path(RECEIPT)).unwrap();
     home.commit();
     let run = home.pm(&["update"]);

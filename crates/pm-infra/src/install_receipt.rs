@@ -22,6 +22,7 @@ use pm_core::shipped_record::{
     apply_receipt_patch, entry_kind, new_receipt_document, parse_shipped, render_install_receipt, EntryKind, ReceiptPatch, ShippedEntry,
     RECEIPT_SCHEMA_WRITTEN,
 };
+use pm_core::update_rules::unregistered_harness_line;
 use pm_core::ENGINE_REV;
 use pm_pycompat::pyjson::{loads, py_str_value, JValue};
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,13 +121,25 @@ pub fn load_install_receipt_document(root: &Path) -> Result<Option<JValue>, Rece
     read_receipt_text(root)?.map(|text| parse_receipt_text(root, &text)).transpose()
 }
 
+/// 기록의 `harnesses` 가운데 등록되지 않은 값(적힌 차례). 목록이 아니면 빈 목록이다(꼴은 `receipt_harnesses` 가 거절한다).
+fn unregistered_harnesses(document: &JValue) -> Vec<String> {
+    let Some(JValue::Arr(recorded)) = document.get(HARNESSES_KEY) else { return Vec::new() };
+    let registered = |value: &JValue| value.as_str().is_some_and(|name| REGISTERED_HARNESSES.contains(&name));
+    recorded.iter().filter(|value| !registered(value)).map(|value| py_str_value(Some(value))).collect()
+}
+
+/// 기록의 하네스 목록으로 홈을 바꾸는 명령(갱신, 자동 맞추기, 다리, 설치, 하네스 더하기)이 첫 쓰기 전에 보는 거절 줄 — 등록되지 않은 이름이 있으면 그 줄, 없으면 None.
+pub fn unregistered_harness_refusal(document: &JValue, root: &Path) -> Option<String> {
+    let unknown = unregistered_harnesses(document);
+    (!unknown.is_empty()).then(|| unregistered_harness_line(&unknown, &crate::paths::display(&receipt_path(root))))
+}
+
 /// 기록 문서의 하네스 검사 — 미등록 이름은 표준 오류 한 줄로 알리고 빼며, 등록 이름이 0 이면 `Corrupt`. 등록 차례로 돌려준다.
 fn receipt_harnesses(document: &JValue, root: &Path, out: &Out) -> Result<Vec<&'static str>, ReceiptError> {
     let Some(JValue::Arr(recorded)) = document.get(HARNESSES_KEY) else {
         return Err(corrupt(root, "harnesses 는 목록이어야 합니다"));
     };
-    let registered = |value: &JValue| value.as_str().is_some_and(|name| REGISTERED_HARNESSES.contains(&name));
-    let unknown: Vec<String> = recorded.iter().filter(|value| !registered(value)).map(|value| py_str_value(Some(value))).collect();
+    let unknown = unregistered_harnesses(document);
     if !unknown.is_empty() {
         out.err_line(&format!(
             "경고: 설치 기록에 미등록 하네스가 있어 판정에서 제외합니다: {} ({}).",
@@ -170,10 +183,23 @@ pub struct InstallReceipt {
 
 /// 기록을 한 번 읽는다(하네스 검사와 출하 파일 기록 검사). 기록이 없으면 None. 미등록 경고는 이 한 번만 난다.
 pub fn load_install_receipt(root: &Path, out: &Out) -> Result<Option<InstallReceipt>, ReceiptError> {
-    let Some(document) = load_install_receipt_document(root)? else { return Ok(None) };
+    load_install_receipt_document(root)?.map(|document| parse_install_receipt(document, root, out)).transpose()
+}
+
+/// 하네스 목록을 새로 쓰는 명령(설치, 하네스 더하기)의 기록 읽기 — 등록되지 않은 이름이 있으면 거절한다. 기록이 없으면 None.
+pub fn load_install_receipt_to_rewrite(root: &Path, out: &Out) -> Result<Option<InstallReceipt>, PmError> {
+    let Some(document) = load_install_receipt_document(root).map_err(engine)? else { return Ok(None) };
+    if let Some(line) = unregistered_harness_refusal(&document, root) {
+        return Err(PmError::Reject(line));
+    }
+    parse_install_receipt(document, root, out).map(Some).map_err(engine)
+}
+
+/// 읽은 기록 문서의 하네스 검사와 출하 파일 기록 검사.
+pub fn parse_install_receipt(document: JValue, root: &Path, out: &Out) -> Result<InstallReceipt, ReceiptError> {
     let harnesses = receipt_harnesses(&document, root, out)?;
     let shipped = parse_shipped(&document).map_err(|reason| shipped_corrupt(root, &reason))?;
-    Ok(Some(InstallReceipt { document, harnesses, shipped }))
+    Ok(InstallReceipt { document, harnesses, shipped })
 }
 
 fn engine(error: impl Into<EngineError>) -> PmError {

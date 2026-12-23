@@ -697,6 +697,27 @@ fn broken_existing_records_are_refused_before_writing() {
     std::fs::remove_file(rel(&home, CONF)).unwrap();
     write(&home, RECEIPT, "{broken");
     refused(&lab, &["--into", &h, "--harness", "claude"], &home, "InstallReceiptError: 설치 기록 형식이 올바르지 않습니다");
+
+    // 깔린 홈의 기록에 등록되지 않은 이름이 있으면 그 이름을 뺀 기록을 새로 쓰지 않는다.
+    let installed = lab.installed("installed", "claude", &[]);
+    let recorded = read(&installed, RECEIPT);
+    let misspelled = recorded.replace("\"claude\"", "\"claude\", \"codx\"");
+    assert_ne!(misspelled, recorded);
+    write(&installed, RECEIPT, &misspelled);
+    for args in [&["--into", &shown(&installed), "--harness", "agy"][..], &["--into", &shown(&installed), "--harness", "agy", "--dry-run"]] {
+        let err = refused(&lab, args, &installed, "[중단] 설치 기록에 등록되지 않은 하네스 이름이 있어 프로젝트 파일을 바꾸지 않았다: codx. ");
+        assert!(err.contains(" 를 고친 뒤 같은 명령을 다시 실행한다 (") && !err.contains("판정에서 제외합니다"), "{err}");
+    }
+    // 설치를 마친 홈(맞춘 판 기록이 있음)이 기록을 잃었으면 고른 하네스만 적은 기록을 새로 만들지 않는다. 줄이 알리는 대로 되살리면 된다.
+    std::fs::remove_file(rel(&installed, RECEIPT)).unwrap();
+    for args in [&["--into", &shown(&installed), "--harness", "agy"][..], &["--into", &shown(&installed), "--harness", "agy", "--dry-run"]] {
+        let err = refused(&lab, args, &installed, "[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: ");
+        assert!(err.contains("(예: git checkout HEAD -- .project_manager/install.json)") && err.contains("1.x 에서 올리다 멈춘 홈이면 pm update 를 다시 실행한다"), "{err}");
+    }
+    common::git(&lab.tmp, &installed, &["checkout", "HEAD", "--", RECEIPT]);
+    assert_eq!(read(&installed, RECEIPT), recorded);
+    let again = lab.import(&["--into", &shown(&installed), "--harness", "agy"]);
+    assert_eq!((again.code, receipt_harnesses(&installed)), (0, vec!["claude".to_string(), "agy".to_string()]), "{}", again.err);
 }
 
 /// `--into`: 빈 저장소·파일 있는 저장소에 설치, 기존 파일 중앙 백업, 프로젝트의 `.gitignore`·진입 문서는 그대로(그대로 두는 파일 안내), 다시 설치는 board 를 건드리지

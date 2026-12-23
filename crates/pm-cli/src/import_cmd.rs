@@ -30,6 +30,7 @@ use pm_core::render_rules::RenderError;
 use pm_core::adapter_judgment::content_sha256;
 use pm_core::shipped_record::{entry_kind, EntryKind, ReceiptPatch, ShippedEntry};
 use pm_core::update_rules::is_agent_card;
+use pm_core::update_rules::receipt_missing_line;
 use pm_core::upstream_rules::validate_upstream_value;
 use pm_core::ENGINE_REV;
 use pm_core::shipped_rules::template_skill_name;
@@ -41,7 +42,7 @@ use pm_infra::clock::{today_local, Clock};
 use pm_infra::conf_store::load;
 use pm_infra::ctx::Ctx;
 use pm_infra::engine_install::{apply_engine, plan_engine, EnginePlan};
-use pm_infra::engine_pin_store::{record_ahead_line, record_check, RecordCheck};
+use pm_infra::engine_pin_store::{read_pin_bytes, record_ahead_line, record_check, RecordCheck};
 use pm_infra::pc_install::{apply_pc_install, plan_pc_install, preview_lines, PcPlan};
 use pm_infra::env::Env;
 use pm_infra::git::{CachingGit, GitRunner, RealGit};
@@ -60,7 +61,7 @@ use pm_infra::install_plan::{
     describe_kept, instance_owned_existing, owned_manifest_paths, plan_copy_at, prepare_selected_manifest_union,
     tree_files, warn_selected_manifest_union_conflicts, PlanOptions, TreeFiles,
 };
-use pm_infra::install_receipt::{earlier_install_relpaths, installed_harnesses as recorded_harnesses, instance_owned_entries, load_install_receipt, write_install_receipt, InstallReceipt, INSTALL_RECEIPT_RELPATH};
+use pm_infra::install_receipt::{earlier_install_relpaths, installed_harnesses as recorded_harnesses, instance_owned_entries, load_install_receipt_to_rewrite, write_install_receipt, InstallReceipt, INSTALL_RECEIPT_RELPATH};
 use pm_infra::install_render::{
     install_selected_manifest_union, kept_notice_line, notation_rerender_contexts, render_managed_files, shared_notation_rerender_plan,
     unowned_shipped_wiki_relpaths, RenderRun,
@@ -417,10 +418,14 @@ struct Existing {
     conf: Vec<(String, String)>,
 }
 
-/// 차례 5 — `--into` 의 기존 기록(설치 기록 읽기 오류는 엔진 오류, board init 임시 자리 링크는 거절).
+/// 차례 5 — `--into` 의 기존 기록(설치 기록 읽기 오류는 엔진 오류, 등록되지 않은 하네스 이름과 맞춘 판 기록만 남은 홈은 거절, board init 임시 자리 링크는 거절).
 fn read_existing(base: &RunBase, target: &Target, root: Option<&DestRoot>) -> Result<Existing, PmError> {
     let Some(root) = root else { return Ok(Existing { receipt: None, harnesses: Vec::new(), conf: Vec::new() }) };
-    let receipt = load_install_receipt(&target.dest, base.out).map_err(EngineError::from)?;
+    let receipt = load_install_receipt_to_rewrite(&target.dest, base.out)?;
+    // 맞춘 판 기록은 설치의 끝 차례에서 쓴다. 그것만 있으면 끊긴 설치가 아니라 설치 기록을 잃은 홈이다.
+    if receipt.is_none() && read_pin_bytes(&target.dest)?.is_some() {
+        return Err(PmError::Reject(receipt_missing_line(&target.shown)));
+    }
     let harnesses = match &receipt {
         Some(receipt) => recorded_harnesses(&target.dest, receipt, base.out).map_err(EngineError::from)?,
         None => Vec::new(),

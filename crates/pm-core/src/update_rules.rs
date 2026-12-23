@@ -5,7 +5,7 @@
 //! manifest 글을 인자로 받는다(시험은 합성 판을 넘긴다). 자기 행이 하네스별 판을 가리키지 않는 홈은 거절한다(K9, 출하본에 뿌리 manifest 가
 //! 없다). 은퇴 지시와 미등재 판 경고는 옮기지 않는다(C1, C4).
 
-use crate::install_rules::{ADD_HARNESS_ADAPTER, HARNESS_TEMPLATE_DIRS};
+use crate::install_rules::{ADD_HARNESS_ADAPTER, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
 use crate::manifest_rules::{
     added_harness_manifest_lines, extract_added_harness_block, merge_manifest_texts, parse_manifest_line, parse_manifest_text, path_owned_by,
     source_root_rel, ManifestEntry, MergeManifestError, MergedManifest, ADDED_HARNESS_MANIFEST_BEGIN, ADDED_HARNESS_MANIFEST_END,
@@ -257,7 +257,23 @@ pub fn manifest_missing_line(shown: &str) -> String {
 
 /// N6 — 설치 기록 없음.
 pub fn receipt_missing_line(shown: &str) -> String {
-    format!("[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {shown}")
+    format!("[중단] {}", receipt_missing_text(shown))
+}
+
+/// 설치 기록 없음의 글(`[중단]` 뒤) — 되살리는 방법을 함께 적는다.
+pub fn receipt_missing_text(shown: &str) -> String {
+    format!(
+        "홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {shown}. git 이 추적하는 파일이므로 git 에서 되살린 뒤 같은 명령을 다시 실행한다 (예: git checkout HEAD -- .project_manager/install.json). 1.x 에서 올리다 멈춘 홈이면 pm update 를 다시 실행한다"
+    )
+}
+
+/// 설치 기록에 등록되지 않은 하네스 이름이 있음 — 그 하네스를 뺀 것으로 보고 기록을 새로 쓰거나 파일을 지우지 않게 명령 전체를 멈춘다.
+pub fn unregistered_harness_line(names: &[String], shown_receipt: &str) -> String {
+    format!(
+        "[중단] 설치 기록에 등록되지 않은 하네스 이름이 있어 프로젝트 파일을 바꾸지 않았다: {}. {shown_receipt} 의 `harnesses` 를 고친 뒤 같은 명령을 다시 실행한다 (쓸 수 있는 이름: {})",
+        names.join(", "),
+        REGISTERED_HARNESSES.join(", ")
+    )
 }
 
 /// N7 — 자기 행이 하네스별 판을 가리키지 않음.
@@ -396,7 +412,7 @@ mod tests {
         assert_eq!(unsafe_place_lines(&["x".into()]), ["[중단] 출하 파일 자리가 안전하지 않아 아무것도 쓰지 않았다:", "    x", "  고친 뒤 pm update 를 다시 실행하십시오."]);
         assert_eq!(render_failure_line("누출."), "[중단] 갱신을 마치지 못했습니다: 누출. 고친 뒤 pm update 를 다시 실행하십시오.");
         assert_eq!(manifest_missing_line("/h"), "[중단] 홈에 .project_manager/engine.manifest 가 없어 설치된 하네스별 판을 알 수 없다: /h");
-        assert_eq!(receipt_missing_line("/h"), "[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: /h");
+        assert_eq!(receipt_missing_line("/h"), "[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: /h. git 이 추적하는 파일이므로 git 에서 되살린 뒤 같은 명령을 다시 실행한다 (예: git checkout HEAD -- .project_manager/install.json). 1.x 에서 올리다 멈춘 홈이면 pm update 를 다시 실행한다");
         assert_eq!(not_variant_line("/h/m"), "[중단] 홈 engine.manifest 의 자기 행이 하네스별 판을 가리키지 않아 이 실행 파일의 출하본으로 맞출 수 없다: /h/m");
         assert!(unconverged_line(0).starts_with("[중단] 엔진 manifest 변경은 0건이지만 managed 어댑터 config가 아직 일치하지 않는다 — 위 해결 방법을"));
         assert!(unconverged_line(2).starts_with("[중단] 엔진 파일 2건은 적용됐지만 managed 어댑터 config가"));

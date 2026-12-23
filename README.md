@@ -533,9 +533,10 @@ CHANGELOG 로 식별하고, 채택자는 맞춘 판 기록(`.project_manager/eng
 
 #### 갱신하는 하네스
 
-`pm update` 는 설치 기록(`.project_manager/install.json` 의 `harnesses`)에 있는 하네스의 파일만 갱신한다. 기록에 없는
-하네스의 파일이 홈에 있어도 건드리지 않고, 하네스를 스스로 더하지도 않는다. 그 하네스를 쓰려면
-`pm config add-harness <하네스>` 로 더한다.
+`pm update` 는 설치 기록(`.project_manager/install.json` 의 `harnesses`)에 있는 하네스의 파일만 갱신한다. 기록에서
+뺀 하네스는 엔진이 깔았고 고치지 않은 파일만 지우고, 그 밖의 파일은 건드리지 않는다. 기록에 없는 하네스를 스스로 더하지 않는다.
+하네스를 더하려면 `pm config add-harness <하네스>` 를 쓴다. `harnesses` 에 등록되지 않은 이름이 있으면 `pm update`,
+`pm config add-harness`, `pm import --into` 는 프로젝트 파일을 바꾸지 않고 종료 1 로 멈춘다. 이름을 고친 뒤 같은 명령을 다시 실행한다.
 
 **위임 설정** `delegate.<role>[.<tier>].{harness,model,reasoning}`은 native와 cross 위임이 함께
 읽는 라우팅 단일 진실이다. target harness가 현재 PM 하네스와 같으면 각 하네스의 native agent
