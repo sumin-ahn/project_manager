@@ -255,27 +255,12 @@ mod tests {
     use super::*;
     use crate::clock::SystemClock as WallClock;
     use crate::env::Env;
+    #[cfg(unix)]
+    use crate::fake_exec;
     use crate::git::RealGit;
     use crate::out::{Encoding, Out, Sink};
     use crate::tempdir::TempDir;
     use std::cell::Cell;
-
-    /// 가짜 실행 파일 쓰기(`tests/support/fake_exec.rs` 와 같은 방식): 쓰기를 자식 `cat` 에 맡겨 다른 시험 스레드의 fork 가 쓰기
-    /// 기술자를 물려받지 않게 한다(ETXTBSY).
-    #[cfg(unix)]
-    mod fake_exec {
-        pub fn write_executable(path: &std::path::Path, contents: &str) {
-            use std::io::Write;
-            let mut child = std::process::Command::new("/bin/sh")
-                .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-                .arg(path)
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            child.stdin.take().unwrap().write_all(contents.as_bytes()).unwrap();
-            assert!(child.wait().unwrap().success());
-        }
-    }
 
     fn with_ctx<T>(body: impl FnOnce(&Ctx, &Path) -> T) -> T {
         let d = TempDir::new();

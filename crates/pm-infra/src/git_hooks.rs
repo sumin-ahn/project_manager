@@ -596,12 +596,13 @@ mod tests {
             std::fs::metadata(kit.hook("pre-commit")).unwrap().ino()
         };
         kit.install();
-        kit.install();
+        // 한 번 더 설치하면 지워진 옛 파일의 번호가 새 파일에 다시 쓰일 수 있어, 그 앞에서 견준다.
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
             assert_ne!(std::fs::metadata(kit.hook("pre-commit")).unwrap().ino(), before);
         }
+        kit.install();
         let artifacts = protected_hook_artifacts(&kit.home, "code", &installed_pm(&kit.env).unwrap()).unwrap();
         assert_eq!(std::fs::read(kit.hook("pre-push")).unwrap(), artifacts[0].bytes);
         // 실행 파일 경로가 다른 옛 본문(홈의 `bin/pm` 을 부르던 꼴)은 다른 파일이다 — 맞추기가 다시 쓴다.

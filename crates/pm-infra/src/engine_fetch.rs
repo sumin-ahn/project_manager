@@ -267,20 +267,17 @@ mod tests {
         let dir = crate::tempdir::TempDir::new();
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        crate::fake_exec::write_executable(&bin.join(CURL), "#!/bin/sh\nPATH=/bin:/usr/bin exec sleep 30\n");
+        crate::fake_exec::write_executable(&bin.join(CURL), "#!/bin/sh\nwhile [ \"$1\" != --output ]; do shift; done\nprintf %s \"$2\" > \"$0.out\"\nPATH=/bin:/usr/bin exec sleep 30\n");
         let env = Env::from_pairs([("PATH", bin.display().to_string())]);
         let started = Instant::now();
         let result = download_bytes(&env, dir.path(), "file:///nowhere/VERSION", Duration::from_secs(1), None).unwrap();
         assert_eq!(result, Err(FetchError::TimedOut));
         assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-        let prefix = format!("{TEMP_PREFIX}{}-", std::process::id());
-        let left: Vec<String> = std::fs::read_dir(std::env::temp_dir())
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.starts_with(&prefix))
-            .collect();
-        assert!(left.is_empty(), "{left:?}");
+        // 이 받기의 폴더만 본다(같은 프로세스의 다른 시험도 같은 앞말의 폴더를 쓴다).
+        let output = std::fs::read_to_string(bin.join("curl.out")).unwrap();
+        let folder = std::path::Path::new(&output).parent().unwrap();
+        assert!(folder.file_name().unwrap().to_string_lossy().starts_with(TEMP_PREFIX), "{output}");
+        assert!(!folder.exists(), "{output}");
     }
 
     /// 크기 상한: curl 에 `--max-filesize` 를 주고, curl 이 상한을 걸지 않고 큰 파일을 놓아도(가짜 curl 이 출력 자리에 sparse 파일을 만들고

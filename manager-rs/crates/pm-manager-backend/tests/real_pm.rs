@@ -37,16 +37,14 @@ fn pm_bin() -> PathBuf {
 /// 가짜 claude — 모델 한도 조회(`--autocompact`)에는 프로토콜대로 답하고 그 밖은 91 로 끝난다(R7-05 9.4절 꼴).
 #[cfg(unix)]
 fn write_fake_claude(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join("claude");
-    std::fs::write(&path, concat!(
+    fake_exec::write_executable(&path, concat!(
         "#!/bin/sh\nauto=\"\"; prev=\"\"\nfor a in \"$@\"; do [ \"$prev\" = \"--autocompact\" ] && auto=\"$a\"; prev=\"$a\"; done\n",
         "[ -n \"$auto\" ] || exit 91\n",
         "if [ \"$auto\" = auto ]; then raw=1000000; thr=967000; else raw=$auto; thr=$((auto - 33000)); fi\n",
         "printf '%s\\n' '{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"ctx-init\",\"response\":{\"account\":{\"apiProvider\":\"firstParty\"}}}}'\n",
         "printf '{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"ctx-context\",\"response\":{\"model\":\"claude-fixture\",\"rawMaxTokens\":%s,\"autoCompactThreshold\":%s}}}\\n' \"$raw\" \"$thr\"\n",
-        "cat > /dev/null\n")).expect("가짜 claude");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("권한");
+        "cat > /dev/null\n"));
 }
 
 #[cfg(windows)]

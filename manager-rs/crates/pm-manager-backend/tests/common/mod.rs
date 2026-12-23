@@ -2,6 +2,9 @@
 //! 등록부는 언제나 시험 폴더의 파일이다.
 #![allow(dead_code)]
 
+#[path = "../../../../../crates/pm-infra/tests/support/fake_exec.rs"]
+pub mod fake_exec;
+
 use pm_manager_backend::{Assets, FolderPicker, Limits, Server, ServerOptions};
 use serde_json::Value;
 use std::borrow::Cow;
