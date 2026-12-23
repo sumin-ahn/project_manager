@@ -45,7 +45,7 @@ pub fn duplicate_repo_findings(rows: &[AreaRow], areas_rel: &str) -> Vec<LintFin
 
 /// 분리 구성(board 자체 git)의 고치는 법 — `attrs_rel` 은 board 뿌리 `.gitattributes` 의 홈 기준 표시.
 pub fn separated_fix(attrs_rel: &str) -> String {
-    format!("`{attrs_rel}` 에 `areas.md merge=union` 을 추가하라 — 다음 board mutation(claim/new/complete 등)이 자동 보강해 그 commit 으로 함께 push 한다.")
+    format!("`{attrs_rel}` 에 `areas.md merge=union` 을 추가하라.")
 }
 
 /// 인라인 구성의 고치는 법 — `attrs_rel` 은 루트 `.gitattributes` 의 홈 기준 표시.

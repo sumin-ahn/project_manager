@@ -84,7 +84,9 @@ fn session(h: &Home, env: &[(&str, &str)], override_: Option<&str>) -> Option<St
 
 fn append_area(h: &Home, prefix: &str, repo: &str) {
     let row = pm_infra::areas_store::NewAreaRow { repo, prefix, git: "", owner: "alice", base: "", protected: "", area_owner: "" };
-    pm_infra::areas_store::areas_append(&h.engine_home(), &row).unwrap();
+    let mut edits = pm_infra::record_push::Edits::in_repo(&h.root);
+    pm_infra::areas_store::append_row(&mut edits, &h.engine_home(), &row).unwrap();
+    edits.write_files().unwrap();
 }
 
 fn area_rows(h: &Home) -> (Vec<String>, Vec<AreaRow>) {

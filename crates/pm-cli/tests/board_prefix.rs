@@ -64,34 +64,29 @@ fn rename_dry_run_writes_nothing() {
     assert_eq!(names(&home.tickets().join("open")), ["T-abc-001-t.md", "T-abc-002-t.md"]);
 }
 
-/// 다른 동작 10 — 홈이 git 저장소가 아니면 고쳐 쓰기는 쓰기 전에 엔진 오류로 끝난다.
+/// 다른 동작 10 — 홈이 git 저장소가 아니면 고쳐 쓰기는 쓰기 전에 거절로 끝난다.
 #[test]
 fn relabel_without_home_git_fails_before_write() {
     let home = Home::inline("pnogit", Some("alice"));
     ticket(&home, "T-abc-001", "open", "2026-01-01");
+    std::fs::remove_dir_all(home.root.join(".git")).unwrap();
     let run = home.pm(&["prefix", "merge", "abc", "--into", "none"]);
     assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("[엔진 오류]"), "{}", run.err);
+    assert!(run.err.starts_with("[중단] PM 홈이 git 저장소가 아닙니다"), "{}", run.err);
     assert_eq!(names(&home.tickets().join("open")), ["T-abc-001-t.md"]);
 }
 
-/// board git 홈의 merge 는 옛·새 경로를 커밋하되 올리지 않는다(Python `_board_git_stage_and_commit` 만, 다음 동기가 올린다).
+/// board git 홈의 merge 는 옛·새 경로를 커밋 하나로 올린다.
 #[test]
 fn rename_on_board_git_commits_touched_paths() {
     let home = Home::board_git("pboard", Some("alice"), true);
     ticket(&home, "T-abc-001", "open", "2026-01-01");
-    home.git(&home.board_root, &["add", "-A"]);
-    home.git(&home.board_root, &["commit", "-qm", "seed"]);
-    home.git(&home.board_root, &["push", "-q"]);
-    home.git(&home.root, &["init", "-q"]);
-    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     let run = home.pm(&["prefix", "merge", "abc", "--into", "none"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(run.out.contains("board-git 백업 rev"), "{}", run.out);
     let pushed = home.git(&home.remote(), &["rev-parse", "refs/heads/main"]);
     let files = home.git(&home.board_root, &["show", "--no-renames", "--name-only", "--format=", "HEAD"]);
     assert!(files.contains("tickets/open/T-0001-t.md") && files.contains("tickets/open/T-abc-001-t.md"), "{files}");
-    assert_eq!(home.git(&home.board_root, &["rev-parse", "HEAD~1"]), pushed);
+    assert_eq!(home.git(&home.board_root, &["rev-parse", "HEAD"]), pushed);
 }
 
 struct Spawned(Child);
@@ -152,13 +147,13 @@ fn delete_writes_inside_board_lock() {
     assert!(!std::fs::read_to_string(&areas).unwrap().contains("zzz"));
 }
 
-/// `prefix list` 는 `.drafts` 의 티켓을 세지 않는다(설계 표 13-1, Python `_scan_prefix_tickets` 의 상태 폴더만).
+/// `prefix list` 는 `draft` 의 티켓도 센다.
 #[test]
-fn prefix_list_skips_drafts() {
+fn prefix_list_counts_drafts() {
     let home = home("plistdraft");
     let fm = map(vec![("id", s("T-zzz-001")), ("title", s("t")), ("status", s("open")), ("depends_on", seq(&[]))]);
-    common::dump(&home.tickets().join(".drafts").join("T-zzz-001-t.md"), &fm, "\n# T-zzz-001 — t\n");
+    common::dump(&home.tickets().join("draft").join("T-zzz-001-t.md"), &fm, "\n# T-zzz-001 — t\n");
     let run = home.pm(&["prefix", "list"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(run.out.contains("abc") && !run.out.contains("zzz"), "{}", run.out);
+    assert!(run.out.contains("abc") && run.out.contains("zzz                  1  T-zzz-001"), "{}", run.out);
 }

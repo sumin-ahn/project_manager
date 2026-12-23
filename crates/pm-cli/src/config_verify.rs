@@ -4,16 +4,16 @@
 //! 쓰기다. 쓰기는 `verify_rules::parse` 를 통과한 값의 `render` 만 저장하고, 틀리면 아무 파일도 바꾸지 않는다. 저장소 값 쓰기만
 //! board 동기를 부른다(경로는 등록부 하나).
 
+use crate::record::record;
 use crate::config_cli::FACADE_PROG;
 use crate::config_cmd::{refuse, unhandled};
 use pm_core::areas_rules::{row_get, AreasCellError};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::identity_args::normalize_slot_value;
 use pm_core::verify_rules::{parse, render, set_commands, Layer, Resolved, VerifyValue};
-use pm_infra::areas_store::{areas_set_cell, repo_verify};
-use pm_infra::board_sync::sync_best_effort;
+use pm_infra::areas_store::{repo_verify, set_cell};
+use pm_infra::record_push::{Place, Planned};
 use pm_infra::ctx::Ctx;
-use pm_infra::paths::areas_file;
 use pm_infra::pool_store::{list_leases, read_lease};
 use pm_infra::stores::areas_rows;
 use pm_infra::verification::{effective_for, resolve};
@@ -26,7 +26,6 @@ pub(crate) const UNSET_LABEL: &str = "(정하지 않음)";
 const INHERITED_LABEL: &str = "(물려받음)";
 /// 대상 글에 이 글자가 있으면 슬롯이다.
 const SLOT_TARGET_SEPARATORS: [char; 2] = ['/', '\\'];
-const SYNC_MESSAGE: &str = "verify";
 
 /// `describe(resolved)` — 적용 값과 출처 한 줄. 정하지 않음이면 `(정하지 않음)`.
 pub(crate) fn describe(resolved: &Resolved) -> String {
@@ -131,26 +130,26 @@ fn write_repo(ctx: &Ctx, repo: &str, value: &str) -> Result<Exit, PmError> {
         Err(error) => return Ok(refuse(ctx, &error.to_string())),
     };
     let new_text = render(&parsed);
-    let old_text = match areas_set_cell(&ctx.home, repo, "verify", &new_text)? {
-        Ok((old, _new)) => old,
-        Err(AreasCellError::RepoNotFound { .. }) => return Ok(repo_missing(ctx, repo)),
-        Err(AreasCellError::DuplicateRepo { count, .. }) => {
-            return Ok(refuse(
-                ctx,
-                &format!(
-                    "areas.md 에 repo {} 행이 {count}개 있다(중복) — 어느 행을 고쳐야 하는지 기계가 정할 수 없다(리졸버는 first-match). \
-                     areas.md 는 바꾸지 않았다. 한 행만 남기고 수동 정리한 뒤 다시 실행하라(`pm board lint` 의 `areas-duplicate-repo` \
-                     권고가 같은 상태를 알린다).",
-                    py_repr_str(repo)
-                ),
-            ))
-        }
-        Err(other) => return Err(EngineError::new(other.type_name(), other.to_string()).into()),
-    };
-    sync_best_effort(ctx.git, &ctx.home, ctx.env, ctx.out, SYNC_MESSAGE, &[areas_file(&ctx.home)?])?;
-    let old_shown = if old_text.is_empty() { UNSET_LABEL } else { old_text.as_str() };
-    ctx.out.line(&format!("✓ areas.md verify 갱신: {repo}  {old_shown} → {new_text}"));
-    Ok(Exit::Success)
+    record(ctx, Place::Board, &mut |ctx, edits| {
+        let old_text = match set_cell(edits, &ctx.home, repo, "verify", &new_text)? {
+            Ok((old, _new)) => old,
+            Err(AreasCellError::RepoNotFound { .. }) => return Ok(Planned::Stop(repo_missing(ctx, repo))),
+            Err(AreasCellError::DuplicateRepo { count, .. }) => {
+                return Ok(Planned::Stop(refuse(
+                    ctx,
+                    &format!(
+                        "areas.md 에 repo {} 행이 {count}개 있다(중복) — 어느 행을 고쳐야 하는지 기계가 정할 수 없다(리졸버는 first-match). \
+                         areas.md 는 바꾸지 않았다. 한 행만 남기고 수동 정리한 뒤 다시 실행하라(`pm board lint` 의 `areas-duplicate-repo` \
+                         권고가 같은 상태를 알린다).",
+                        py_repr_str(repo)
+                    ),
+                )))
+            }
+            Err(other) => return Err(EngineError::new(other.type_name(), other.to_string()).into()),
+        };
+        let old_shown = if old_text.is_empty() { UNSET_LABEL } else { old_text.as_str() };
+        Ok(Planned::Go { message: "verify".to_string(), done: format!("✓ areas.md verify 갱신: {repo}  {old_shown} → {new_text}") })
+    })
 }
 
 fn write_slot(ctx: &Ctx, slot: &str, value: &str) -> Result<Exit, PmError> {
@@ -263,7 +262,7 @@ mod tests {
                 Ok(exit) => exit.code(),
                 Err(error) => panic!("엔진 오류: {error:?}"),
             };
-            let commits = git.argvs().iter().filter(|argv| argv.first().map(String::as_str) == Some("commit")).count();
+            let commits = git.argvs().iter().filter(|argv| argv.iter().any(|arg| arg == "commit-tree")).count();
             let (out, err) = self.home.take();
             (code, out, err, commits)
         }
@@ -325,14 +324,14 @@ mod tests {
     }
 
     /// `test_write_repo_sets_the_cell_and_syncs_once`, `test_write_repo_again_shows_the_old_value` — 칸만 바뀌고(CRLF·다른 행·표 밖 글
-    /// 그대로) board 동기는 쓰기마다 한 번.
+    /// 그대로) 커밋은 쓰기마다 하나.
     #[test]
     fn write_repo_sets_the_cell_and_syncs_once() {
         let f = Fixture::new();
         let old = f.home.read(AREAS);
         let (code, out, _, commits) = f.run("app", Some("command :  make check  "));
         assert_eq!((code, commits), (0, 1));
-        assert_eq!(out, "✓ areas.md verify 갱신: app  (정하지 않음) → command: make check\n");
+        assert_eq!(out, "✓ areas.md verify 갱신: app  (정하지 않음) → command: make check (원격이 없어 커밋까지)\n");
         let new = f.home.read(AREAS);
         let (old_lines, new_lines): (Vec<&str>, Vec<&str>) = (old.split("\r\n").collect(), new.split("\r\n").collect());
         assert!(new_lines[6].starts_with("| app |  | git@h:me/app.git | command: make check | me |"), "{new}");
@@ -341,7 +340,7 @@ mod tests {
         }
         let (code, out, _, commits) = f.run("app", Some("none"));
         assert_eq!((code, commits), (0, 1));
-        assert_eq!(out, "✓ areas.md verify 갱신: app  command: make check → none\n");
+        assert_eq!(out, "✓ areas.md verify 갱신: app  command: make check → none (원격이 없어 커밋까지)\n");
     }
 
     /// `test_write_slot_stores_the_rendered_value`, `test_write_slot_accepts_a_pipe`, `test_inherit_removes_the_slot_value`,

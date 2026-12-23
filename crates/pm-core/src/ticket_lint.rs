@@ -335,7 +335,7 @@ pub fn round_temporary_detail(names: &[String]) -> String {
 
 /// 묶음 기록이 가리키는 티켓이 board 에 없다.
 pub fn cluster_member_missing_detail(tid: &str) -> String {
-    format!("멤버 티켓 부재: {tid} — 묶음 기록이 board 에 없는 티켓을 가리킨다(draft 는 승격 전까지 공유 board 밖이다)")
+    format!("멤버 티켓 부재: {tid} — 묶음 기록이 board 에 없는 티켓을 가리킨다")
 }
 
 /// 한 티켓을 둘 이상의 묶음이 선언했다(`declared` 는 글 정렬).

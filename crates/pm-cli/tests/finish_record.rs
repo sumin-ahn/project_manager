@@ -87,6 +87,7 @@ fn real_run_prints_the_steps_and_records_log_board_and_both_indexes() {
     write(&fx.code.join("new_dir").join("n.py"), "n = 1\n");
     fx.ticket("T-0002", "claimed", "[x.py, new_dir/]", "", true);
     fx.commit_board("touches");
+    let home_head = fx.git(fx.root(), &["rev-parse", "HEAD"]);
     let outcome = fx.run("T-0002", false);
     assert_eq!(outcome.exit(), Exit::Success, "{}", outcome.err);
     let root = fx.root().display().to_string();
@@ -102,7 +103,7 @@ fn real_run_prints_the_steps_and_records_log_board_and_both_indexes() {
     assert_eq!(fx.git(&fx.home.board_root, &["log", "-1", "--format=%s"]).trim(), "complete T-0002");
     assert_eq!(fx.staged(fx.root()), s(&[LOG_REL]));
     assert_eq!(fx.staged(&fx.code), s(&["new_dir/n.py"]));
-    assert_eq!(fx.git(fx.root(), &["rev-list", "--count", "HEAD"]).trim(), "1", "PM 홈 HEAD 는 그대로");
+    assert_eq!(fx.git(fx.root(), &["rev-parse", "HEAD"]), home_head, "PM 홈 HEAD 는 그대로");
 }
 
 /// 설계 5.4절 — 다시 실행하면 머리 기록을 건너뛰고 board 완료가 done 을 거절한다(들여 쓴 한 덩이, 표준 오류의 중단 글, 종료 1).
@@ -761,19 +762,16 @@ fn interrupt_after_a_failed_step_still_ends_130() {
 
 // ── D3 · `.git` 없는 대여 슬롯 (D11) ─────────────────────────────────────
 
-/// D3 — board 완료가 엔진 오류로 끝나면 받아 둔 출력을 낸 뒤 그 오류를 그대로 올린다(done 폴더에 쓸 수 없게 해 이동을 실패시킨다).
-#[cfg(unix)]
+/// D3 — board 완료가 엔진 오류로 끝나면 받아 둔 출력을 낸 뒤 그 오류를 그대로 올린다(임시 폴더 자리에 파일을 두어 실패시킨다).
 #[test]
 fn board_complete_engine_error_is_raised_after_its_output() {
-    use std::os::unix::fs::PermissionsExt;
     let fx = Fx::separated();
-    let done = fx.home.tickets().join("done");
-    std::fs::set_permissions(&done, std::fs::Permissions::from_mode(0o555)).unwrap();
-    if std::fs::write(done.join("probe"), "x").is_ok() {
-        return; // 권한을 무시하는 실행자(root)에서는 재현되지 않는다.
+    let temporary = fx.home.pm_dir().join(".local/tmp");
+    if temporary.exists() {
+        std::fs::remove_dir_all(&temporary).unwrap();
     }
+    std::fs::write(&temporary, "파일").unwrap();
     let outcome = fx.run("T-0002", false);
-    std::fs::set_permissions(&done, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(outcome.out.contains("\n[2/4] pm board complete...\n"), "{}", outcome.out);
     assert!(!outcome.out.contains("✓ board:"), "{}", outcome.out);
     assert!(!outcome.engine().kind.is_empty());
@@ -907,7 +905,8 @@ fn finish_stages_only_declared_paths() {
     let fx = embedded_with("[src/a.py]");
     dirty_the_tree(&fx);
     assert_eq!(fx.run("T-0001", false).exit(), Exit::Success);
-    assert_eq!(fx.staged(fx.root()), s(&[LOG_REL, DONE_TICKET, TOUCHED]));
+    assert_eq!(fx.staged(fx.root()), s(&[LOG_REL, TOUCHED]));
+    assert!(head_paths(&fx, fx.root()).contains(&DONE_TICKET.to_string()), "티켓은 board 완료가 커밋한다");
     assert!(fx.status(fx.root()).contains(&format!("?? {OTHERS_UNTRACKED}")));
 }
 
@@ -976,17 +975,17 @@ fn finish_reports_preexisting_staged_out_of_scope() {
 }
 
 #[test]
-fn finish_stages_ticket_move_in_legacy_layout() {
+fn ticket_move_is_committed_by_the_board_step_in_legacy_layout() {
     let fx = embedded_with("[src/a.py]");
     write(&root_rel(&fx, TOUCHED), "x = 2\n");
     assert_eq!(fx.run("T-0001", false).exit(), Exit::Success);
     let old_path = ".project_manager/wiki/tickets/claimed/T-0001-x.md";
-    assert!(fx.staged(fx.root()).contains(&DONE_TICKET.to_string()));
+    assert_eq!(fx.staged(fx.root()), s(&[LOG_REL, TOUCHED]));
+    let head = head_paths(&fx, fx.root());
+    assert!(head.contains(&DONE_TICKET.to_string()) && !head.contains(&old_path.to_string()));
     let plan = plans(&fx, "T-0001").remove(0);
-    assert!(plan.scope.pathspec.contains(&old_path.to_string()), "{:?}", plan.scope);
     assert_eq!(commit_pathspec(&fx, fx.root(), &plan.scope.pathspec).code, 0);
-    assert!(!head_paths(&fx, fx.root()).contains(&old_path.to_string()));
-    assert!(!fx.staged(fx.root()).contains(&old_path.to_string()));
+    assert_eq!(fx.status(fx.root()), "");
 }
 
 #[test]
@@ -1119,7 +1118,7 @@ fn finish_stages_deletion_of_declared_directory() {
     write(&root_rel(&fx, OTHERS_WIP), "# 남의 편집\n");
     let outcome = fx.run("T-0001", false);
     assert_eq!(outcome.exit(), Exit::Success, "{}", outcome.err);
-    assert!(outcome.out.contains("  선언 삭제 3개 — stage 하지 않고 커밋이 경로로 기록한다:\n      src/pkg/old.py\n      src/pkg/old2.py\n"), "{}", outcome.out);
+    assert!(outcome.out.contains("  선언 삭제 2개 — stage 하지 않고 커밋이 경로로 기록한다:\n      src/pkg/old.py\n      src/pkg/old2.py\n"), "{}", outcome.out);
     let plan = plans(&fx, "T-0001").remove(0);
     for deleted in ["src/pkg/old.py", "src/pkg/old2.py"] {
         assert!(plan.scope.pathspec.contains(&deleted.to_string()), "{:?}", plan.scope);
@@ -1140,9 +1139,8 @@ fn finish_commits_git_rm_staged_deletion_of_declared_paths() {
     write(&root_rel(&fx, TOUCHED), "x = 2\n");
     let outcome = fx.run("T-0001", false);
     assert_eq!(outcome.exit(), Exit::Success, "{}", outcome.err);
-    // 선언 삭제는 git rm 한 둘과 board 완료가 옮긴 티켓의 옛 경로다(Python 시험은 board 완료를 대역으로 두어 둘).
     assert!(!outcome.out.contains("스코프 밖 staged"), "{}", outcome.out);
-    assert!(outcome.out.contains("  선언 삭제 3개 — stage 하지 않고 커밋이 경로로 기록한다:\n      .project_manager/wiki/tickets/claimed/T-0001-x.md\n      src/gone.py\n      src/pkg/old.py\n"), "{}", outcome.out);
+    assert!(outcome.out.contains("  선언 삭제 2개 — stage 하지 않고 커밋이 경로로 기록한다:\n      src/gone.py\n      src/pkg/old.py\n"), "{}", outcome.out);
     let plan = plans(&fx, "T-0001").remove(0);
     assert_eq!(commit_pathspec(&fx, fx.root(), &plan.scope.pathspec).code, 0);
     assert!(!head_paths(&fx, fx.root()).iter().any(|path| path == "src/gone.py" || path == "src/pkg/old.py"));

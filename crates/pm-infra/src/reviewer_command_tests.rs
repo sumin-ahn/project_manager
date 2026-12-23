@@ -793,7 +793,7 @@ mod tests {
         let home = ReviewFlow::new("ar-int5");
         home.ticket("T-0001", "open", "touches:\n  - work/code_1/x.py\n", "본문\n");
         let reply = format!("{PASS}\n```pm-review-v1\n{{\"version\": 3, \"findings\": [], \"confirmations\": []}}\n```\n");
-        let ran = home.run_with(&AdditionalReviewArgs { ticket: some("T-0001"), ..base_args() }, vec![answers(&reply)], Raise::AfterGit(&["commit"]), home.home());
+        let ran = home.run_with(&AdditionalReviewArgs { ticket: some("T-0001"), ..base_args() }, vec![answers(&reply)], Raise::AfterGit(&["commit-tree"]), home.home());
         assert_eq!(ran.exit(), Exit::Interrupted);
         assert!(ran.err.contains("[additional-reviewer] 라운드 돌려받음: T-0001 additional-reviewer[1] → "), "{}", ran.err);
         assert!(ran.err.ends_with("[엔진 오류] 중단: Ctrl+C 를 받았다: 명령은 끝까지 돌았다(출력과 기록은 그대로다)\n"), "{}", ran.err);

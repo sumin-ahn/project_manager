@@ -198,7 +198,7 @@ mod tests {
     impl Board {
         fn new() -> Board {
             let fixture = Fixture::new();
-            for status in STATUS_DIRS.iter().chain([".drafts"].iter()) {
+            for status in STATUS_DIRS.iter() {
                 std::fs::create_dir_all(fixture.root().join(".project_manager/board/tickets").join(status)).unwrap();
             }
             Board { fixture }
@@ -219,14 +219,15 @@ mod tests {
         format!("---\nid: {id}\ntitle: 제목\n{extra}---\n# {id}\n본문\n")
     }
 
-    /// Python `test_ticket_body_real_board_lookup_is_exact_across_status_dirs` — 앞이 같은 다른 id 를 고르지 않고, 초안 폴더는 보지 않는다.
+    /// Python `test_ticket_body_real_board_lookup_is_exact_across_status_dirs` — 앞이 같은 다른 id 를 고르지 않고, 상태 폴더마다 찾는다.
     #[test]
     fn ticket_body_real_board_lookup_is_exact_across_status_dirs() {
         let board = Board::new();
         board.put("open", "T-0001-001-a.md", &ticket("T-0001-001", ""));
         let exact = board.put("done", "T-0001-b.md", &ticket("T-0001", ""));
         assert_eq!(find_ticket_file(&board.home(), "T-0001").unwrap().unwrap(), exact);
-        board.put(".drafts", "T-0009-d.md", &ticket("T-0009", ""));
+        let draft = board.put("draft", "T-0008-d.md", &ticket("T-0008", ""));
+        assert_eq!(find_ticket_file(&board.home(), "T-0008").unwrap().unwrap(), draft);
         let refusal = find_ticket_file(&board.home(), "T-0009").unwrap().unwrap_err().0;
         assert!(refusal.starts_with("ticket T-0009 을 해소된 board에서 찾지 못했습니다: "), "{refusal}");
     }

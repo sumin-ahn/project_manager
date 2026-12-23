@@ -11,6 +11,7 @@ use pm_core::update_rules::backup_line;
 use pm_infra::bridge::remove_entry_stubs as remove_stub_files;
 use pm_infra::clock::Clock;
 use pm_infra::ctx::Ctx;
+use pm_infra::engine_files_push::Pushed;
 use pm_infra::engine_update::{sync_for_command, CommandSync};
 use pm_infra::env::Env;
 use pm_infra::git::{CachingGit, GitRunner};
@@ -39,9 +40,10 @@ fn shown_versions(from: &EngineIdentity, to: &EngineIdentity) -> (String, String
 }
 
 /// 요약 줄 — 바뀐 파일 수는 맞추기가 쓴 파일(같은 바이트로 다시 쓴 파일 포함)에 기록 파일을 더한 값이다.
-pub(crate) fn summary_line(from: &EngineIdentity, to: &EngineIdentity, changed: usize) -> String {
+/// `note` 는 올리지 않고 커밋까지만 했을 때의 까닭이다.
+pub(crate) fn summary_line(from: &EngineIdentity, to: &EngineIdentity, changed: usize, note: &str) -> String {
     let (from, to) = shown_versions(from, to);
-    format!("[맞춤] 이 프로젝트 파일을 pm {from} → {to} 으로 맞췄다 (바뀐 파일 {}개). 커밋은 직접 한다: git status", changed + RECORD_FILES)
+    format!("[맞춤] 이 프로젝트 파일을 pm {from} → {to} 으로 맞췄다 (바뀐 파일 {}개){note}", changed + RECORD_FILES)
 }
 
 /// 하네스 줄 — 바뀐 파일 가운데 어댑터 폴더 아래 경로가 있을 때만.
@@ -68,10 +70,13 @@ fn replay_all(out: &Out, captured: &Captured) {
 }
 
 /// 성공한 맞추기의 줄 — 모은 줄 가운데 표준 오류 줄, 백업 줄, 요약, 하네스 줄(모두 표준 오류).
-fn report_success(out: &Out, captured: &Captured, from: &EngineIdentity, running: &EngineIdentity, outcome: &UpdateOutcome) {
+fn report_success(out: &Out, captured: &Captured, from: &EngineIdentity, running: &EngineIdentity, outcome: &UpdateOutcome, pushed: &Pushed) {
     captured.lines().iter().filter(|(stderr, _)| *stderr).for_each(|(_, line)| out.err_line(line));
     outcome.backups.iter().for_each(|(rel, target)| out.err_line(&backup_line(rel, target)));
-    out.err_line(&summary_line(from, running, outcome.changed.len()));
+    out.err_line(&summary_line(from, running, outcome.changed.len(), pushed.as_deref().unwrap_or_default()));
+    if let Err(why) = pushed {
+        out.err_line(&format!("[맞춤] 맞춘 파일을 올리지 못했다. 파일은 그대로 있고 pm update 가 올린다: {why}"));
+    }
     if let Some(line) = harness_line(&outcome.changed) {
         out.err_line(&line);
     }
@@ -103,9 +108,9 @@ pub(crate) fn run(pinned: &Path, cwd: &Path, env: &Env, out: &Out, clock: &dyn C
             replay_all(out, &captured);
             Ok(None)
         }
-        Ok(Some(CommandSync::Synced { from, outcome })) => match outcome.exit {
+        Ok(Some(CommandSync::Synced { from, outcome, pushed })) => match outcome.exit {
             Exit::Success => {
-                report_success(out, &captured, &from, running, &outcome);
+                report_success(out, &captured, &from, running, &outcome, &pushed);
                 Ok(None)
             }
             Exit::Interrupted => {
@@ -156,12 +161,12 @@ mod tests {
     #[test]
     fn sync_lines() {
         assert_eq!(
-            summary_line(&identity("v2.0.0", 'a'), &identity("v2.1.0", 'b'), 11),
-            "[맞춤] 이 프로젝트 파일을 pm v2.0.0 → v2.1.0 으로 맞췄다 (바뀐 파일 12개). 커밋은 직접 한다: git status"
+            summary_line(&identity("v2.0.0", 'a'), &identity("v2.1.0", 'b'), 11, ""),
+            "[맞춤] 이 프로젝트 파일을 pm v2.0.0 → v2.1.0 으로 맞췄다 (바뀐 파일 12개)"
         );
         assert_eq!(
-            summary_line(&identity("v1.10.0", 'a'), &identity("v1.10.0", 'b'), 0),
-            "[맞춤] 이 프로젝트 파일을 pm v1.10.0 (aaaaaaaaaaaa) → v1.10.0 (bbbbbbbbbbbb) 으로 맞췄다 (바뀐 파일 1개). 커밋은 직접 한다: git status"
+            summary_line(&identity("v1.10.0", 'a'), &identity("v1.10.0", 'b'), 0, " (원격이 없어 커밋까지)"),
+            "[맞춤] 이 프로젝트 파일을 pm v1.10.0 (aaaaaaaaaaaa) → v1.10.0 (bbbbbbbbbbbb) 으로 맞췄다 (바뀐 파일 1개) (원격이 없어 커밋까지)"
         );
         let changed = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect::<Vec<_>>();
         assert_eq!(harness_line(&changed(&["CLAUDE.md", ".project_manager/wiki/pm_role.md", ".claudex/a"])), None);

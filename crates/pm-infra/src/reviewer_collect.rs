@@ -182,11 +182,14 @@ pub fn collect_additional_reviewer_section(ctx: &Ctx, home: &Home, ticket: &str,
     let file_name = round_path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let ordinal = parse_round_filename(&file_name).map_or_else(String::new, |(ordinal, _)| ordinal.to_string());
     let message = format!("additional-reviewer {ticket} {role}");
-    let ready = rounds_mutation_sync_paths(home, ctx.git, ctx.env, ctx.clock, ctx.out, &message, std::slice::from_ref(&round_path))?;
+    let at_home = Ctx { home: home.clone(), cwd: ctx.cwd, env: ctx.env, git: ctx.git, out: ctx.out, clock: ctx.clock };
+    match rounds_mutation_sync_paths(&at_home, &message, std::slice::from_ref(&round_path)) {
+        Err(PmError::Reject(text)) => return Ok(Some(format!("{text}. 회신은 라운드 파일에 있습니다: {}", display(&round_path)))),
+        result => result?,
+    }
     ctx.out.err_line(&format!(
-        "[additional-reviewer] 라운드 돌려받음: {ticket} {role}[{ordinal}] → {}{}",
-        display(&round_path),
-        if ready { "" } else { " (board-git 동기 미준비)" }
+        "[additional-reviewer] 라운드 돌려받음: {ticket} {role}[{ordinal}] → {}",
+        display(&round_path)
     ));
     Ok(None)
 }

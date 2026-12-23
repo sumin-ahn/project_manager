@@ -171,7 +171,7 @@ fn upstream_show_and_set() {
     let calls = lab.calls();
     let set = lab.run(&["set", &format!("{url}/")]);
     assert_eq!(set.code, 0, "{set:?}");
-    assert_eq!(set.out, format!("✓ 릴리즈 받는 곳 설정: {url} — pm update 가 이 주소에서 받는다. .project_manager/engine.pin 을 커밋한다.\n"));
+    assert_eq!(set.out, format!("✓ 릴리즈 받는 곳 설정: {url} — pm update 가 이 주소에서 받는다 (원격이 없어 커밋까지)\n"));
     assert_eq!(lab.home.read(PIN), pin_before.replace("release=\n", &format!("release={url}\n")));
     assert_eq!(lab.conf(), conf_before);
     if cfg!(unix) {

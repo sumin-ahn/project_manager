@@ -18,7 +18,7 @@ use pm_core::exit::PmError;
 use pm_core::home::Home;
 use pm_core::verify_rules::{effective, parse, render, Layer, VerifyNotationError, VerifyValue};
 use pm_infra::areas_store::{
-    areas_append, areas_set_cell, repo_base, repo_protected, repo_verify, self_repo_coordinates, NewAreaRow,
+    repo_base, repo_protected, repo_verify, self_repo_coordinates, NewAreaRow,
 };
 use pm_infra::git::{GitError, GitOutput, GitRunner};
 use pm_infra::conf_store::{load, write_init_local_conf};
@@ -318,7 +318,7 @@ fn file_rule(name: &str, a: &[JValue]) -> Option<J> {
                     protected: cells[5],
                     area_owner: cells[6],
                 };
-                outcome = areas_append(&home, &new_row);
+                outcome = crate::areas_edit::append(&home, &new_row);
                 if outcome.is_err() {
                     break;
                 }
@@ -328,7 +328,7 @@ fn file_rule(name: &str, a: &[JValue]) -> Option<J> {
                 Err(error) => pm_raised(error, &home),
             }
         }
-        "areas_set_cell" => match areas_set_cell(&home, arg_str(&a[1]), arg_str(&a[2]), arg_str(&a[3])) {
+        "areas_set_cell" => match crate::areas_edit::set(&home, arg_str(&a[1]), arg_str(&a[2]), arg_str(&a[3])) {
             Ok(Ok((old, new))) => J::Obj(vec![
                 ("result", strs([old, new])),
                 ("bytes", if target.exists() { s(hex(&std::fs::read(&target).unwrap())) } else { J::Null }),

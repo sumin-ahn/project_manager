@@ -509,7 +509,7 @@ mod tests {
         assert_eq!(
             section(&text, "## 기록 위치"),
             format!(
-                "- 활성 tasks (2): doc, main\n- worktree leases: idle 1, leased 1\n- 현재 task 슬롯: work/product_1\n- board tickets: open 2 / claimed 1 / blocked 0 / done 3 / discarded 0\n- tickets 경로: {}\n",
+                "- 활성 tasks (2): doc, main\n- worktree leases: idle 1, leased 1\n- 현재 task 슬롯: work/product_1\n- board tickets: draft 0 / open 2 / claimed 1 / blocked 0 / done 3 / discarded 0\n- tickets 경로: {}\n",
                 display(&tickets_dir(&home.home))
             )
         );
@@ -533,8 +533,8 @@ mod tests {
             std::fs::write(folder.join("note.md"), "x").unwrap();
         }
         let (_, counts) = ticket_counts(&home.home).unwrap();
-        assert_eq!(counts, [("open", 1), ("claimed", 2), ("blocked", 3), ("done", 4), ("discarded", 5)]);
-        assert!(snapshot(&home).contains("- board tickets: open 1 / claimed 2 / blocked 3 / done 4 / discarded 5\n"));
+        assert_eq!(counts, [("draft", 1), ("open", 2), ("claimed", 3), ("blocked", 4), ("done", 5), ("discarded", 6)]);
+        assert!(snapshot(&home).contains("- board tickets: draft 1 / open 2 / claimed 3 / blocked 4 / done 5 / discarded 6\n"));
     }
 
     /// 빈 `board/` 폴더 하나로 티켓 자리·수가 바뀌지 않는다(다른 동작 10, Python 결함 D3).
@@ -548,7 +548,7 @@ mod tests {
         std::fs::write(wiki_tickets.join("T-0001-x.md"), "x").unwrap();
         std::fs::create_dir_all(home.root().join(".project_manager").join("board")).unwrap();
         let text = snapshot(&home);
-        assert!(text.contains("- board tickets: open 1 / claimed 0"), "{text}");
+        assert!(text.contains("- board tickets: draft 0 / open 1 / claimed 0"), "{text}");
         assert!(text.contains(&format!("- tickets 경로: {}\n", display(&wiki_tickets.parent().unwrap()))));
     }
 
@@ -568,7 +568,7 @@ mod tests {
         }
         std::fs::remove_dir_all(tickets_dir(&home.home).join("blocked")).unwrap();
         std::fs::write(tickets_dir(&home.home).join("blocked"), "x").unwrap();
-        assert_eq!(ticket_counts(&home.home).unwrap().1[2], ("blocked", 0));
+        assert_eq!(ticket_counts(&home.home).unwrap().1[3], ("blocked", 0));
     }
 
     /// `test_inflight_section_surfaces_uncollected_raw_claimed_and_wip`.

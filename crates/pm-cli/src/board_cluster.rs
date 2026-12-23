@@ -1,8 +1,7 @@
 //! `cluster new` / `cluster show` (Python `cli/board_cluster.py`).
 //!
 //! `cluster new` 의 거절은 모두 첫 쓰기 앞이다. 통합 브랜치를 만들 수 없으면(기준 브랜치를 정하지 못함, `git branch` 실패) 묶음
-//! 기록을 쓰기 전에 거절한다(Python 은 기록을 쓰고 rc 0, 다른 동작 D1). 쓰기는 board 잠금 안이고, 출력·board git 동기·재료는 잠금
-//! 밖이다. `cluster show` 의 `budget` 이 매핑이 아니면 묶음 기록 형식 오류다(D11).
+//! 기록을 쓰기 전에 거절한다(Python 은 기록을 쓰고 rc 0, 다른 동작 D1). 기록을 올리지 못하면 방금 만든 브랜치도 지운다. `cluster show` 의 `budget` 이 매핑이 아니면 묶음 기록 형식 오류다(D11).
 
 use crate::board::read_home;
 use crate::board_new::publish_base_branch;
@@ -15,16 +14,16 @@ use pm_core::cluster_rules::{
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::identity_args::Identity;
 use pm_core::ticket_rules::is_valid_ticket_id;
-use pm_infra::board_sync::sync_best_effort;
-use pm_infra::cluster_binding::{cluster_ensure_branch, cluster_new_base_branch, cluster_overlap_material, slot_material_repo};
+use pm_infra::cluster_binding::{cluster_drop_branch, cluster_ensure_branch, cluster_new_base_branch, cluster_overlap_material, slot_material_repo};
 use pm_infra::cluster_store::cluster_members;
 use pm_infra::ctx::Ctx;
-use pm_infra::fs::{board_lock, is_absent, FsError};
+use pm_infra::fs::{is_absent, FsError};
 use pm_infra::lease_store::read_lease_rows_once;
 use pm_infra::paths::{display, rel_to_repo};
+use pm_infra::record_push::{push_record_saying, record_pending, Edits, Place, Planned};
 use pm_infra::ticket_store::{
-    cluster_of_record, cluster_record_path, cluster_tickets, dump_cluster, dump_ticket, find_ticket_exact, load_cluster, load_ticket_mapping,
-    load_ticket_soft,
+    cluster_of_record, cluster_record_path, cluster_tickets, find_ticket_exact, load_cluster, load_ticket_soft, read_ticket, write_cluster,
+    write_ticket,
 };
 use pm_pycompat::pyfmt::{py_repr_str, py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
@@ -64,7 +63,7 @@ fn parse_members(raw: &str) -> Result<Vec<String>, String> {
     Ok(members)
 }
 
-/// 잠금 안에서 확인한 멤버 — ID, 경로, 머리말, 본문, 옛 묶음.
+/// 확인한 멤버 — ID, 경로, 머리말, 본문, 옛 묶음.
 struct Member {
     tid: String,
     path: PathBuf,
@@ -73,10 +72,18 @@ struct Member {
     owner: Option<String>,
 }
 
-/// 잠금 안 몫의 결과.
-enum Locked {
-    Stop(Exit),
-    Written { members: Vec<Member>, drafts: Vec<String>, touched: Vec<PathBuf>, branch_note: String },
+/// 만든 묶음. 멤버, draft 인 멤버, 통합 브랜치의 설명.
+struct NewCluster {
+    members: Vec<Member>,
+    drafts: Vec<String>,
+    branch_note: String,
+}
+
+/// 이 명령이 새로 만든 통합 브랜치.
+struct MadeBranch {
+    tree: PathBuf,
+    commit: String,
+    note: String,
 }
 
 /// `str(fm.get(key) or '').strip()`.
@@ -99,40 +106,20 @@ fn set_key(fm: &mut Value, key: &str, value: Value) -> Result<(), PmError> {
 }
 
 /// `_cluster_release_member(home, cluster, tid)` — 옛 묶음 기록에서 멤버를 뺀다. 발행이 만든 크기 1 묶음 기록(이름이 티켓 ID, 브랜치
-/// 없음)이 비면 파일을 지운다(없음은 이미 원하는 상태). 지운 뒤에도 있으면 `OSError`. 고친·지운 경로를 돌려준다.
-fn release_member(ctx: &Ctx, owner: &str, tid: &str) -> Result<Result<Option<PathBuf>, String>, PmError> {
-    let Some(mut fm) = load_cluster(&ctx.home, owner, ctx.out)? else { return Ok(Ok(None)) };
+/// 없음)이 비면 파일을 지운다(없음은 이미 원하는 상태).
+fn release_member(ctx: &Ctx, edits: &mut Edits, owner: &str, tid: &str) -> Result<(), PmError> {
+    let Some(mut fm) = load_cluster(&ctx.home, owner, ctx.out)? else { return Ok(()) };
     let members: Vec<String> = cluster_tickets(&fm).into_iter().filter(|member| member != tid).collect();
     set_key(&mut fm, "tickets", Value::Seq(members.iter().map(|member| Value::Str(member.clone())).collect()))?;
-    let path = cluster_record_path(&ctx.home, owner);
-    let auto_shape = members.is_empty() && is_auto_cluster_id(owner).is_some() && field_is_empty(&fm, "branch");
-    if auto_shape {
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Ok(Err(fs_text(error, &path))),
-        }
-        match std::fs::symlink_metadata(&path) {
-            Ok(_) => return Ok(Err(format!("자동 묶음 기록 삭제 뒤에도 파일이 남아 있다: {}", display(&path)))),
-            Err(error) if is_absent(&error) => {}
-            Err(error) => return Ok(Err(fs_text(error, &path))),
-        }
-        return Ok(Ok(Some(path)));
+    if members.is_empty() && is_auto_cluster_id(owner).is_some() && field_is_empty(&fm, "branch") {
+        return edits.remove(&cluster_record_path(&ctx.home, owner));
     }
-    match dump_cluster(&ctx.home, &fm) {
-        Ok(written) => Ok(Ok(Some(written))),
-        Err(error) => Ok(Err(error.to_string())),
-    }
+    write_cluster(edits, &ctx.home, &fm).map(|_| ())
 }
 
 /// `not fm.get(key)` — 칸이 없거나 거짓 값인가.
 fn field_is_empty(fm: &Value, key: &str) -> bool {
     !fm.get(key).is_some_and(Value::truthy)
-}
-
-/// OS 오류 글 꼴(`<설명> (os error N): '<경로>'`).
-fn fs_text(error: std::io::Error, path: &Path) -> String {
-    FsError::Io { error, path: Some(display(path)), path2: None }.to_string()
 }
 
 /// Python `f"{value}"` — None 은 `None`.
@@ -167,13 +154,21 @@ fn cmd_cluster_new(ctx: &Ctx, args: &ClusterNewArgs) -> Result<Exit, PmError> {
     let spike = args.spike.as_deref().map(py_strip).filter(|spike| !spike.is_empty()).map(str::to_string);
     let branch = cluster_branch_name(&cluster);
     let leases = read_lease_rows_once(&ctx.home).map_err(EngineError::from)?;
-    let locked = board_lock(&ctx.home, || locked_new(ctx, &identity, &cluster, &branch, &members, spike.as_deref()))?;
-    let (members_found, drafts, touched, branch_note) = match locked {
-        Locked::Stop(exit) => return Ok(exit),
-        Locked::Written { members, drafts, touched, branch_note } => (members, drafts, touched, branch_note),
+    let mut made: Option<MadeBranch> = None;
+    let recorded = push_record_saying(ctx, Place::Board, &mut |ctx, edits| {
+        new_plan(ctx, edits, &identity, &cluster, &branch, &members, spike.as_deref(), &mut made)
+    });
+    if let (false, Some(made)) = (matches!(recorded, Ok(Ok(_))) || record_pending(&ctx.home, Place::Board)?, &made) {
+        if let Err(error) = cluster_drop_branch(ctx, &made.tree, &branch, &made.commit) {
+            ctx.out.err_line(&format!("  ⚠ 방금 만든 통합 브랜치 {branch} 를 지우지 못했다: {}", crate::record::reason(&error)));
+        }
+    }
+    let (NewCluster { members: members_found, drafts, branch_note }, note) = match recorded? {
+        Ok(recorded) => (recorded.done, recorded.note),
+        Err(exit) => return Ok(exit),
     };
     ctx.out.line(&format!(
-        "created {cluster} ({}) — 멤버 {}: {}",
+        "created {cluster} ({}) — 멤버 {}: {}{note}",
         rel_to_repo(&ctx.home, &cluster_record_path(&ctx.home, &cluster)),
         members.len(),
         members.join(", ")
@@ -182,15 +177,8 @@ fn cmd_cluster_new(ctx: &Ctx, args: &ClusterNewArgs) -> Result<Exit, PmError> {
     if let Some(spike) = &spike {
         ctx.out.line(&format!("  설계 spike: {spike}"));
     }
-    if !sync_best_effort(ctx.git, &ctx.home, ctx.env, ctx.out, &format!("cluster new {cluster}"), &touched)? {
-        ctx.out.err_line("  ⚠ board-git 기록 보류: local-only/uncommitted");
-    }
     if !drafts.is_empty() {
-        ctx.out.err_line(&format!(
-            "  ⚠ draft 멤버 {}건({}) — 묶음 기록은 공유 board 에 있으나 draft 명세는 승격 전까지 공유되지 않는다(다른 클론에서 멤버 부재 advisory). `promote` 로 승격하라.",
-            drafts.len(),
-            drafts.join(", ")
-        ));
+        ctx.out.err_line(&format!("  ⚠ draft 멤버 {}건({}) — 본문의 빈 절을 채운 뒤 `pm board promote` 로 승격한다.", drafts.len(), drafts.join(", ")));
     }
     let repo = slot_material_repo(&ctx.home, &leases, identity.repo.as_deref(), identity.task.as_deref())?;
     let touches: Vec<(String, Option<Value>)> = members_found.iter().map(|member| (member.tid.clone(), member.fm.get("touches").cloned())).collect();
@@ -200,11 +188,21 @@ fn cmd_cluster_new(ctx: &Ctx, args: &ClusterNewArgs) -> Result<Exit, PmError> {
     Ok(Exit::Success)
 }
 
-/// board 잠금 안 — 묶음 기록 유무, 멤버 확인, 기준·통합 브랜치, 기록과 명세 쓰기.
-fn locked_new(ctx: &Ctx, identity: &Identity, cluster: &str, branch: &str, members: &[String], spike: Option<&str>) -> Result<Locked, PmError> {
+/// 묶음 기록 유무, 멤버 확인, 기준·통합 브랜치, 기록과 명세 쓰기.
+#[allow(clippy::too_many_arguments)]
+fn new_plan(
+    ctx: &Ctx,
+    edits: &mut Edits,
+    identity: &Identity,
+    cluster: &str,
+    branch: &str,
+    members: &[String],
+    spike: Option<&str>,
+    made: &mut Option<MadeBranch>,
+) -> Result<Planned<NewCluster>, PmError> {
     let record_path = cluster_record_path(&ctx.home, cluster);
     if path_exists(&record_path)? {
-        return Ok(Locked::Stop(reject(
+        return Ok(Planned::Stop(reject(
             ctx,
             &format!("[중단] 이미 있는 묶음 기록: {} (멤버 조회는 `cluster show`)", rel_to_repo(&ctx.home, &record_path)),
         )));
@@ -214,17 +212,17 @@ fn locked_new(ctx: &Ctx, identity: &Identity, cluster: &str, branch: &str, membe
     for tid in members {
         let Some((status, path)) = find_ticket_exact(&ctx.home, tid)? else {
             ctx.out.err_line(&format!("[중단] ticket not found: {tid}"));
-            return Ok(Locked::Stop(Exit::UsageError));
+            return Ok(Planned::Stop(Exit::UsageError));
         };
         if CLUSTER_MEMBER_REJECT_STATUSES.contains(&status.as_str()) {
-            return Ok(Locked::Stop(reject(ctx, &format!("[중단] 종결 티켓은 클러스터 멤버가 아니다: {tid} ({status}/)"))));
+            return Ok(Planned::Stop(reject(ctx, &format!("[중단] 종결 티켓은 클러스터 멤버가 아니다: {tid} ({status}/)"))));
         }
-        let (fm, body) = load_ticket_mapping(&ctx.home, &path)?;
+        let (fm, body) = read_ticket(edits, &ctx.home, &path)?;
         let owner = cluster_of_record(&ctx.home, tid, ctx.out)?;
         if let Some(owner) = owner.as_deref().filter(|owner| *owner != cluster) {
             let size = cluster_members(&ctx.home, owner, ctx.out)?.len();
             if size > 1 {
-                return Ok(Locked::Stop(reject(
+                return Ok(Planned::Stop(reject(
                     ctx,
                     &format!(
                         "[중단] {tid} 는 이미 다른 묶음의 멤버다: {owner}(멤버 {size}) — 소속 이동은 엔진이 조용히 하지 않는다(옛 묶음을 먼저 정리하라)."
@@ -239,7 +237,7 @@ fn locked_new(ctx: &Ctx, identity: &Identity, cluster: &str, branch: &str, membe
     }
     let (tree, current) = publish_base_branch(ctx, Some(identity))?;
     let Some(tree) = tree else {
-        return Ok(Locked::Stop(reject(
+        return Ok(Planned::Stop(reject(
             ctx,
             &format!(
                 "[중단] 코드 트리를 해소하지 못했다 — 정체성 (repo={} · slot={} · task={}) 이 슬롯 대여 기록의 활성 슬롯과 조인되지 않는다. `pm config status` 로 슬롯을 확인한 뒤 다시 실행하라.",
@@ -251,37 +249,30 @@ fn locked_new(ctx: &Ctx, identity: &Identity, cluster: &str, branch: &str, membe
     };
     let base = match cluster_new_base_branch(ctx, &tree, branch, current.as_deref())? {
         Ok(base) => base,
-        Err(reason) => return Ok(Locked::Stop(reject(ctx, &format!("[중단] {reason}")))),
+        Err(reason) => return Ok(Planned::Stop(reject(ctx, &format!("[중단] {reason}")))),
     };
     let branch_note = match cluster_ensure_branch(ctx, &tree, branch, &base)? {
-        Ok(note) => note,
-        Err(reason) => return Ok(Locked::Stop(reject(ctx, &format!("[중단] {reason}")))),
+        // 다시 짤 때는 앞에서 만든 브랜치가 이미 있다.
+        Ok((note, None)) => made.as_ref().map_or(note, |made| made.note.clone()),
+        Ok((note, Some(commit))) => {
+            *made = Some(MadeBranch { tree: tree.clone(), commit, note: note.clone() });
+            note
+        }
+        Err(reason) => return Ok(Planned::Stop(reject(ctx, &format!("[중단] {reason}")))),
     };
     let tid_list: Vec<String> = members.to_vec();
     let record = new_cluster_fm(cluster, &tid_list, Some(&base), Some(branch), spike);
-    let mut touched = vec![dump_cluster(&ctx.home, &record).map_err(EngineError::from)?];
+    write_cluster(edits, &ctx.home, &record)?;
     for member in &mut resolved {
         if stripped(&member.fm, "cluster") != cluster {
             set_key(&mut member.fm, "cluster", Value::Str(cluster.to_string()))?;
-            dump_ticket(&member.path, &member.fm, &member.body).map_err(EngineError::from)?;
-            touched.push(member.path.clone());
+            write_ticket(edits, &member.path, &member.fm, &member.body)?;
         }
-        let Some(owner) = member.owner.as_deref().filter(|owner| *owner != cluster) else { continue };
-        match release_member(ctx, owner, &member.tid)? {
-            Ok(released) => touched.extend(released),
-            Err(text) => {
-                return Ok(Locked::Stop(reject(
-                    ctx,
-                    &format!(
-                        "[중단] 옛 묶음 기록에서 {} 를 빼지 못했다: {}: {text} — {cluster} 와 중복 귀속 상태다. 옛 묶음 기록을 정리한 뒤 `lint` 로 확인하라(새 묶음 기록·티켓 명세는 이미 갱신됐다).",
-                        member.tid,
-                        rel_to_repo(&ctx.home, &cluster_record_path(&ctx.home, owner))
-                    ),
-                )));
-            }
+        if let Some(owner) = member.owner.as_deref().filter(|owner| *owner != cluster) {
+            release_member(ctx, edits, owner, &member.tid)?;
         }
     }
-    Ok(Locked::Written { members: resolved, drafts, touched, branch_note })
+    Ok(Planned::Go { message: format!("cluster new {cluster}"), done: NewCluster { members: resolved, drafts, branch_note } })
 }
 
 /// 링크를 따라가는 있음 확인 — 없음은 `NotFound`·`NotADirectory` 뿐.

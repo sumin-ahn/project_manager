@@ -4,6 +4,7 @@
 //! 새 스캔으로 만든다. 새 접두는 같은 값의 `--user-ack` 없이는 쓰이지 않고 잠금 안에서 다시 확인한다. `prefix delete` 는 등록부
 //! 접두 칸만 비운다.
 
+use crate::record::record;
 use crate::board::read_home;
 use crate::cli::{PrefixCommand, ReidArgs};
 use pm_core::exit::{Exit, PmError};
@@ -20,6 +21,7 @@ use pm_infra::paths::tickets_dir;
 use pm_infra::prefix_registry::{
     clear_prefix_cell, prefix_scan, prefix_target_snapshot, require_prefix_user_ack, revalidate_prefix_user_ack, ScannedTicket,
 };
+use pm_infra::record_push::{Place, Planned};
 use pm_infra::relabel::{prefix_relabel, MapOutcome, RelabelPlan};
 use pm_infra::ticket_access::ticket_ownership;
 use pm_infra::ticket_store::{issued_id_from, load_ticket, load_ticket_soft, sorted_glob};
@@ -51,7 +53,7 @@ fn ids(scanned: &[ScannedTicket]) -> Vec<String> {
 
 // ── prefix list ─────────────────────────────────────────────────────────
 
-/// `cmd_prefix_list` — 읽기 명령. 상태 폴더 다섯(`.drafts` 는 세지 않는다)의 발행 ID 를 접두별로 모은다.
+/// `cmd_prefix_list` — 읽기 명령. 상태 폴더의 발행 ID 를 접두별로 모은다.
 fn cmd_prefix_list(ctx: &Ctx) -> Result<Exit, PmError> {
     let home = read_home(&ctx.home, "prefix list", ctx.out)?;
     let mut buckets: Vec<PrefixBucket> = Vec::new();
@@ -224,7 +226,7 @@ fn cmd_prefix_merge(
 
 // ── prefix delete ───────────────────────────────────────────────────────
 
-/// `cmd_prefix_delete` — 티켓이 없는(대소문자 접어 셈) 접두의 등록부 칸을 비운다. 등록부 변경은 board git 에 커밋하지 않는다(Python 과 같다).
+/// `cmd_prefix_delete` — 티켓이 없는(대소문자 접어 셈) 접두의 등록부 칸을 비운다.
 fn cmd_prefix_delete(ctx: &Ctx, raw: &str, dry_run: bool) -> Result<Exit, PmError> {
     let Some(target) = parse_prefix_arg(raw) else {
         return Err(reject("[중단] none(무prefix) 네임스페이스는 delete 불가 — 기준 네임스페이스다.".into()));
@@ -247,9 +249,11 @@ fn cmd_prefix_delete(ctx: &Ctx, raw: &str, dry_run: bool) -> Result<Exit, PmErro
         ));
         return Ok(Exit::Success);
     }
-    let cleared = clear_prefix_cell(ctx, &target, &format!("prefix delete {raw}"))?;
-    ctx.out.line(&format!("prefix {raw} — 0 티켓·areas 등록 셀 {cleared}행 비움(행·repo 등록 보존·무손실)."));
-    Ok(Exit::Success)
+    record(ctx, Place::Board, &mut |ctx, edits| {
+        let cleared = clear_prefix_cell(edits, &ctx.home, &target)?;
+        let done = format!("prefix {raw} — 0 티켓·areas 등록 셀 {cleared}행 비움(행·repo 등록 보존·무손실).");
+        Ok(Planned::Go { message: format!("prefix delete {raw}"), done })
+    })
 }
 
 // ── reid ────────────────────────────────────────────────────────────────

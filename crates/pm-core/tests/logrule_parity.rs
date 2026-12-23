@@ -258,7 +258,8 @@ fn section(pm_state: &str) -> JValue {
 }
 
 fn board(output: &str) -> JValue {
-    let counts = parse_board_counts(output).into_iter().map(|(status, count)| JValue::Arr(vec![s(status), int(count)])).collect();
+    // Python 판에는 `draft` 상태가 없다. 자료에도 그 구역이 없어 언제나 0 이다.
+    let counts = parse_board_counts(output).into_iter().filter(|(status, count)| *status != "draft" || *count != 0).map(|(status, count)| JValue::Arr(vec![s(status), int(count)])).collect();
     JValue::Arr(vec![JValue::Arr(counts), strings(&parse_open_tickets(output))])
 }
 

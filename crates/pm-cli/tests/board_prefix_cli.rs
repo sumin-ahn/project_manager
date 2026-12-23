@@ -54,10 +54,10 @@ fn seed_broken(home: &Home) -> PathBuf {
     path
 }
 
-/// 상태 폴더와 `.drafts` 의 파일 이름에서 읽은 ID(머리말 `id` 가 있는 것만).
+/// 상태 폴더와 `draft` 의 파일 이름에서 읽은 ID(머리말 `id` 가 있는 것만).
 fn ids_on_disk(home: &Home) -> Vec<String> {
     let mut found = Vec::new();
-    for status in ["open", "claimed", "blocked", "done", ".drafts"] {
+    for status in ["open", "claimed", "blocked", "done", "draft"] {
         let Ok(entries) = std::fs::read_dir(home.tickets().join(status)) else { continue };
         for entry in entries {
             let path = entry.unwrap().path();
@@ -404,18 +404,6 @@ fn delete_none_rejected() {
 // ── 홈 git·board git ────────────────────────────────────────────────────
 
 #[test]
-fn home_git_dirty_does_not_abort_relabel() {
-    let home = board();
-    seed_ticket(&home, "T-foo-001");
-    commit_all(&home);
-    home.write(".project_manager/wiki/x.md", "남의 변경\n");
-    let result = home.pm(&["prefix", "rename", "foo", "bar", "--user-ack", "bar"]);
-    assert_eq!(result.code, 0, "{}", result.err);
-    assert!(result.out.contains("무관한 미커밋 변경") && !result.out.contains("[중단]"), "{}", result.out);
-    assert_eq!(ids_on_disk(&home), ids(&["T-bar-001"]));
-}
-
-#[test]
 fn home_git_dirty_does_not_block_dry_run() {
     let home = board();
     seed_ticket(&home, "T-foo-001");
@@ -424,16 +412,11 @@ fn home_git_dirty_does_not_block_dry_run() {
     assert!(result.out.contains("[dry-run]"));
 }
 
-/// Python 은 board git 함수를 바꿔 끼운다. 여기서는 실제 board git 홈에서 커밋 글·범위·백업 rev 줄을 본다.
+/// Python 은 board git 함수를 바꿔 끼운다. 여기서는 실제 board git 홈에서 커밋 글과 범위를 본다.
 #[test]
-fn board_git_backup_commit_when_separated() {
+fn board_git_commit_when_separated() {
     let home = Home::board_git("pcli-bg", Some("alice"), false);
     let ticket = seed_ticket(&home, "T-foo-001");
-    home.git(&home.board_root, &["add", "-A"]);
-    home.git(&home.board_root, &["commit", "-qm", "seed"]);
-    let backup = home.git(&home.board_root, &["rev-parse", "HEAD"]);
-    home.git(&home.root, &["init", "-q"]);
-    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     let result = home.pm(&["prefix", "rename", "foo", "bar", "--user-ack", "bar"]);
     assert_eq!(result.code, 0, "{}", result.err);
     let shown = home.git(&home.board_root, &["-c", "core.quotepath=false", "show", "--no-renames", "--name-only", "--format=%s", "HEAD"]);
@@ -442,17 +425,6 @@ fn board_git_backup_commit_when_separated() {
     let files: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
     let old = format!("tickets/open/{}", ticket.file_name().unwrap().to_string_lossy());
     assert!(files.contains(&old.as_str()) && files.iter().any(|f| f.starts_with("tickets/open/T-bar-001")), "{files:?}");
-    assert!(result.out.contains("백업 rev") && result.out.contains(&backup[..12]), "{}", result.out);
-}
-
-#[test]
-fn board_git_legacy_skips_with_guidance() {
-    let home = board();
-    seed_ticket(&home, "T-foo-001");
-    let result = run(&home, &["prefix", "rename", "foo", "bar", "--user-ack", "bar"]);
-    assert_eq!(result.code, 0);
-    assert!(result.out.contains("legacy"), "{}", result.out);
-    assert_eq!(ids_on_disk(&home), ids(&["T-bar-001"]));
 }
 
 struct Spawned(Child);
@@ -521,9 +493,9 @@ fn relabel_dry_run_takes_no_lock() {
 fn relabel_includes_drafts_dir() {
     let home = board();
     seed_ticket(&home, "T-foo-001");
-    let draft = seed(&home, "T-foo-002", "2026-07-01", ".drafts", "slug", "");
+    let draft = seed(&home, "T-foo-002", "2026-07-01", "draft", "slug", "");
     assert_eq!(run(&home, &["prefix", "rename", "foo", "bar", "--user-ack", "bar"]).code, 0);
-    let renamed = home.tickets().join(".drafts/T-bar-002-slug.md");
+    let renamed = home.tickets().join("draft/T-bar-002-slug.md");
     assert!(renamed.exists() && !draft.exists());
     assert_eq!(load(&renamed).0.get("id"), Some(&s("T-bar-002")));
 }

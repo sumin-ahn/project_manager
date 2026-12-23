@@ -4,10 +4,10 @@
 
 ## 핵심 약속
 
-- **디렉토리 = 상태.** 한 ticket 파일은 `open/`, `claimed/`, `blocked/`, `done/`, `discarded/` 중 정확히 한 곳에 있다.
+- **디렉토리 = 상태.** 한 ticket 파일은 `draft/`, `open/`, `claimed/`, `blocked/`, `done/`, `discarded/` 중 정확히 한 곳에 있다.
 - **종결은 둘이다.** `done/` 은 작업이 실제로 끝난 완료, `discarded/` 는 **처분**(다른 ticket 으로 병합했거나 폐기·취소). 처분을 done 으로 닫으면 done 이 "작업 완료" 를 뜻하지 못한다.
 - **claimed ticket 은 소유자만 만진다.** `complete`·`block`·`unclaim`·`unblock`·`discard` 는 `claimed_by` 와 실행 세션 정체성을 대조하고, 어긋나면 거부하며 이동 경로를 안내한다.
-- **`mv` 가 atomic 한 lock.** POSIX rename(2) 은 동일 파일시스템에서 atomic 이라, 두 세션이 동시에 claim 시도해도 한 쪽만 성공한다 (`pm board claim` 이 wrapping).
+- **원격이 받은 하나만 이긴다.** 티켓을 바꾸는 명령은 원격에 올린 뒤에 성공한다. 두 PC 가 동시에 claim 해도 한 쪽만 성공하고, 진 쪽은 rc 1 이며 바뀐 것이 없다.
 - **`pm board list` 가 라이브 상태.** tickets/ 디렉토리가 단일 진실이고 `pm board list` 는 항상 그걸 직접 읽는다. `board.md` 는 `pm board` 명령마다 갱신되는 로컬 파생 대시보드(git-untracked) — clone 간 공유 안 됨.
 - **frontmatter 가 진실.** 본문 변경은 자유, 헤더는 `pm board` 가 관리.
 
@@ -41,7 +41,7 @@ pm board unblock T-0003
 # 잘못 잡았으면 원위치
 pm board unclaim T-0003
 
-# 소유 세션이 없어 손댈 수 없으면 — 소유자 이전의 유일한 문 (사유는 본문·board-git 에 남는다)
+# 소유 세션이 없어 손댈 수 없으면 — 소유자 이전의 유일한 문 (사유는 티켓 본문에 남는다)
 pm board unclaim T-NNNN --takeover --reason "소유 세션 종료" --task <task>
 ```
 
@@ -78,6 +78,7 @@ pm board refresh                 # board.md 강제 재생성
 tickets/
 ├── README.md               ← 이 파일
 ├── _template.md            ← 새 ticket 만들 때 pm board 가 복사
+├── draft/                  본문을 채우는 중 — claim 불가 (`pm board promote` 로 open/ 에 옮긴다)
 ├── open/                   누구든 claim 가능 (depends_on 모두 done 일 때)
 ├── claimed/                작업 중 (frontmatter.claimed_by 가 작업자 식별 — 슬롯 `<pm>` 또는 multi-user 시 `<user>/<pm-slot>`)
 ├── blocked/                의존성/외부 대기 — claim 불가
@@ -114,7 +115,7 @@ tickets/
 
 ## 한계 (의도된 단순성)
 
-- **분산 락 아님.** 같은 파일시스템 한 클론에서만 atomic. 두 머신이 동시에 쓰면 깨질 수 있음 — 운영상 1 머신 기준.
+- **원격이 있어야 여러 PC 가 나눠 쓴다.** 원격이 없는 홈은 커밋까지만 하므로 한 PC 에서만 겹침을 막는다. 원격에 닿지 못하면 티켓을 바꿀 수 없다.
 - **자동 unclaim 없음.** TTL 기반 자동 반납은 일부러 빼놨다. 사람이 결정.
 - **의존성 그래프 검증.** `depends_on` 은 claim 시점에 한 번 검사. 순환 의존은 `pm board lint` 가 검출.
 - **complete 동기화 통과 조건.** `pm board complete` 는 `done/` 으로 옮기기 전에 세 기준을 확인한다 — `log/current.md` entry · 묶음 검증 단계를 지난 뒤 (`--tests-pass`) · **DoD 기록**. DoD 기준은 본문 `## 완료 조건` 절의 체크박스를 보고 `- [x] <원문>` 또는 `- [>] <원문> (이월: <사유·귀속>)` 만 통과시킨다 (미체크·사유 없는 이월은 차단). 앞 두 기준의 정당한 예외는 `--allow-missing-log` / `--allow-untested` 로 우회하고, DoD 기준엔 우회 플래그가 없다 — 이월 표기가 그 자리다. **`## 완료 조건` 절 부재 · 체크박스 0개 (산문 DoD) · 전량 이월도 차단한다** — 전량 이월(체크박스가 전부 사유 있는 `- [>]`)은 완료가 아니라 처분이라, 거부 문구가 `pm board discard` 를 지목한다. 부분 이월(`- [x]` 하나 이상)은 통과한다.

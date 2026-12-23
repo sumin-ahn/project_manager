@@ -25,6 +25,9 @@ pub struct UpdateHome {
 }
 
 /// 하네스의 판 폴더 이름(`claude` → `claude_code`).
+/// 기록을 올린 명령이 이 PC 에 남기는 것(저장소 잠금, 임시 폴더의 자리, 시각이 든 상황판).
+const LEFT_BY_RECORDS: [&str; 3] = [".project_manager/.local/home-git.lock", ".project_manager/.local/tmp", ".project_manager/wiki/board.md"];
+
 pub fn template_dir_of(harness: &str) -> &'static str {
     HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| *name == harness).expect("등록 하네스").1[0]
 }
@@ -120,13 +123,13 @@ impl UpdateHome {
         std::fs::read_to_string(self.path(rel)).unwrap()
     }
 
-    /// 홈 트리 바이트(`.git`·갱신 잠금 제외, 링크는 표지).
+    /// 홈 트리 바이트(`.git`·갱신 잠금과 기록이 남기는 것 제외, 링크는 표지).
     pub fn snapshot(&self) -> Vec<(String, Vec<u8>)> {
         fn walk(base: &Path, dir: &Path, found: &mut Vec<(String, Vec<u8>)>) {
             for entry in std::fs::read_dir(dir).unwrap().flatten() {
                 let path = entry.path();
                 let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
-                if rel == ".git" || rel.ends_with("update.lock") {
+                if rel == ".git" || LEFT_BY_RECORDS.contains(&rel.as_str()) || rel.ends_with("update.lock") {
                     continue;
                 }
                 let meta = std::fs::symlink_metadata(&path).unwrap();

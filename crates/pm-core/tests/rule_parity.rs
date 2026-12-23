@@ -12,7 +12,7 @@ use pm_core::round_rules::Round;
 use pm_core::ticket_rules::{
     canonical_tier_touch, fold_key, fold_lookup, is_tier_document, is_valid_ticket_id, normalized_touches,
     owner_session_fix, ownership_rejection, slugify, table_cell, ticket_id_number, touch_notation, touch_paths_overlap,
-    validate_prefix, OwnershipVerdict, DISPOSITION_KINDS, ID_SCAN_STATUSES, IDEA_STATUS_DIRS, TICKET_TIERS,
+    validate_prefix, OwnershipVerdict, DISPOSITION_KINDS, IDEA_STATUS_DIRS, TICKET_TIERS,
 };
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use pm_pycompat::pyyaml::{safe_load, Value};
@@ -234,7 +234,6 @@ fn ticket_rules_match_python() {
     let as_list = |v: &JValue| arg_str_list(v);
     assert_eq!(as_list(&values[0]), DISPOSITION_KINDS);
     assert_eq!(as_list(&values[1]), IDEA_STATUS_DIRS);
-    assert_eq!(as_list(&values[2]), ID_SCAN_STATUSES);
     assert_eq!(as_list(&values[3]), tiers);
     let (_, failures) = check(ticket_rule);
     assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n"));

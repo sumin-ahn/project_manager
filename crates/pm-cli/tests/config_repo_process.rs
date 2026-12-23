@@ -24,20 +24,19 @@ fn help_comes_before_home_lookup() {
 }
 
 /// 홈 B: 실제 clone 으로 등록(`test_pm_config_repo_add_*` 의 실제 git 갈래), `repo protected` 쓰기와 `verify <저장소> <값>` 은
-/// board 커밋 하나씩을 만들어 원격에 올린다. `repo add` 는 board 동기를 부르지 않아 등록부가 커밋되지 않은 채 남고(설계 6.2절)
-/// 다음 동기가 함께 담는다. 보호 훅 폴더는 만들지 않는다(설계 D1).
+/// board 커밋 하나씩을 만들어 원격에 올린다.
 #[test]
 fn board_sync_after_registry_writes_on_home_b() {
     let home = SlotHome::new("cfg-b", Layout::B);
     home.registered("code");
-    assert_eq!(home.board_commits(), 1);
-    assert_eq!(home.git(&home.board(), &["status", "--porcelain"]), "?? areas.md\n");
+    assert_eq!(home.board_commits(), 2);
+    assert!(home.git(&home.tmp.0.join("board-remote.git"), &["show", "main:areas.md"]).contains("| code |"));
     let run = home.ok(&["config", "repo", "protected", "code", "main,develop"]);
     assert_eq!(run.err, "");
-    assert_eq!(home.board_commits(), 2);
+    assert_eq!(home.board_commits(), 3);
     let run = home.ok(&["config", "verify", "code", "command: make check"]);
     assert_eq!(run.out, "✓ areas.md verify 갱신: code  (정하지 않음) → command: make check\n");
-    assert_eq!(home.board_commits(), 3);
+    assert_eq!(home.board_commits(), 4);
     assert_eq!(home.git(&home.board(), &["status", "--porcelain"]), "");
     let remote_head = home.git(&home.tmp.0.join("board-remote.git"), &["rev-parse", "main"]);
     assert_eq!(remote_head, home.git(&home.board(), &["rev-parse", "HEAD"]));
@@ -51,19 +50,36 @@ fn board_sync_after_registry_writes_on_home_b() {
     assert_eq!(wired.trim_end(), hooks.to_str().unwrap());
 }
 
-/// 홈 N(board 원격 없음): 쓰기는 로컬 커밋을 남기고 동기 보류 한 줄과 함께 0(사용자 결정 2026-12-10, 대조 시나리오 6).
+/// 원격에 닿지 못하면 등록부가 그대로고 종료 1 이다. 원격이 돌아온 뒤 같은 명령은 받아 둔 bare 에서 이어 끝난다.
 #[test]
-fn home_without_board_remote_keeps_the_local_commit() {
+fn repo_add_with_an_unreachable_board_remote_leaves_no_row() {
+    let home = SlotHome::new("cfg-away", Layout::B);
+    let remote = home.code_remote("code-remote");
+    let (board, away) = (home.tmp.0.join("board-remote.git"), home.tmp.0.join("away.git"));
+    std::fs::rename(&board, &away).unwrap();
+    let add = ["config", "repo", "add", "code", "--git", remote.to_str().unwrap()];
+    let run = home.pm(&add);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.err.contains("원격에 닿지 못했다. 바뀐 것은 없다"), "{}", run.err);
+    assert!(!home.areas().exists() && home.bare("code").is_dir());
+    std::fs::rename(&away, &board).unwrap();
+    home.ok(&add);
+    assert!(std::fs::read_to_string(home.areas()).unwrap().contains("| code |"));
+}
+
+/// 홈 N(board 원격 없음): 쓰기는 커밋까지 하고 그렇다고 적는다.
+#[test]
+fn home_without_board_remote_stops_at_the_commit() {
     let home = SlotHome::new("cfg-n", Layout::N);
     home.registered("code");
-    let run = home.pm(&["config", "repo", "protected", "code", "main"]);
-    assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!(run.err, "  ⚠ board sync 보류 — pull --rebase 실패(offline/conflict). 로컬 commit 은 보존되며 다음 mutation 이 catch-up 한다.\n");
-    assert_eq!(home.board_commits(), 2);
+    let run = home.ok(&["config", "repo", "protected", "code", "main"]);
+    assert_eq!(run.err, "");
+    assert!(run.out.ends_with(" (원격이 없어 커밋까지)\n"), "{}", run.out);
+    assert_eq!(home.board_commits(), 3);
 }
 
 /// `test_pm_config_repo_add_writes_board_resolved_areas_legacy`(홈 A): board 폴더가 없으면 등록부는 `.project_manager/areas.md` 다.
-/// board git 이 없어 쓰기는 동기 없이 끝난다.
+/// 등록부는 PM 홈 저장소에 커밋한다.
 #[test]
 fn board_less_home_writes_the_legacy_registry() {
     let home = SlotHome::new("cfg-a", Layout::A);

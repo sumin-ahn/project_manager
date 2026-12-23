@@ -4,6 +4,7 @@
 
 use crate::import_support;
 
+use crate::common::git;
 use import_support::Lab;
 use std::path::{Path, PathBuf};
 
@@ -86,7 +87,7 @@ fn sync_branch_commands_sync_behind_homes_first() {
     assert!(!run.out.contains("[맞춤]"));
     let summary = run.err.lines().find(|line| line.starts_with(SYNCED_HEAD)).unwrap_or_else(|| panic!("맞춤 줄 없음: {run:?}"));
     assert!(summary.starts_with(&format!("{SYNCED_HEAD}v0.0.1 → {} 으로 맞췄다 (바뀐 파일 ", me.version)), "{summary}");
-    assert!(summary.ends_with("). 커밋은 직접 한다: git status"), "{summary}");
+    assert!(summary.ends_with("개)"), "{summary}");
     assert_eq!(std::fs::read_to_string(pin_path(&home)).unwrap(), synced_pin);
     // 다음 명령은 맞추지 않는다.
     let again = lab.pm(&home, &["board", "list"]);
@@ -148,4 +149,78 @@ fn sync_branch_commands_sync_behind_homes_first() {
         "{failed:?}"
     );
     assert_eq!(std::fs::read(pin_path(&home)).unwrap(), pin_before);
+}
+
+/// `--new` 로 만든 홈에 올릴 원격을 붙인다.
+fn give_remote(lab: &Lab, home: &Path) -> PathBuf {
+    let remote = lab.at("home-remote.git");
+    git(&lab.tmp, lab.root(), &["init", "-q", "--bare", "--initial-branch=main", remote.to_str().unwrap()]);
+    git(&lab.tmp, home, &["branch", "-M", "main"]);
+    git(&lab.tmp, home, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&lab.tmp, home, &["push", "-q", "-u", "origin", "main"]);
+    remote
+}
+
+/// 옛 판이 맞춘 홈을 원격까지 만든다.
+fn share_old_version(lab: &Lab, home: &Path) {
+    set_version(home, "v0.0.1");
+    std::fs::write(home.join(ROLE), "옛 판의 글\n").unwrap();
+    git(&lab.tmp, home, &["add", ".project_manager/engine.pin", ROLE]);
+    git(&lab.tmp, home, &["commit", "-q", "-m", "old"]);
+    git(&lab.tmp, home, &["push", "-q", "origin", "main"]);
+}
+
+const ROLE: &str = ".project_manager/wiki/pm_role.md";
+
+/// 맞춘 파일은 커밋되어 원격에 오르고, 사용자가 고친 진입 문서와 git 이 무시하는 파일은 들지 않는다. 다른 clone 은 받기만 한다. 원격에
+/// 닿지 못하면 자동 맞추기는 알리고 본 명령을 돌며, `pm update` 는 1 이고 원격이 돌아온 뒤의 `pm update` 가 마저 올린다.
+#[test]
+fn synced_files_reach_the_remote() {
+    let lab = Lab::new("project-sync-push");
+    let home = lab.installed("home", "claude", &[]);
+    let version = pm_cli::engine_identity().version;
+    let remote = give_remote(&lab, &home);
+    let on_remote = |rel: &str| git(&lab.tmp, &remote, &["show", &format!("main:{rel}")]);
+    let shipped = std::fs::read_to_string(home.join(ROLE)).unwrap();
+    let mine = std::fs::read_to_string(home.join("CLAUDE.md")).unwrap() + "내가 고친 줄\n";
+
+    share_old_version(&lab, &home);
+    let other = lab.at("other");
+    git(&lab.tmp, lab.root(), &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
+    std::fs::write(home.join("CLAUDE.md"), &mine).unwrap();
+    let run = lab.pm(&home, &["board", "list"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.err.lines().any(|line| line.starts_with(SYNCED_HEAD) && line.ends_with("개)")), "{run:?}");
+    assert!(!run.err.contains("올리지 못했다"), "{run:?}");
+    assert_eq!(on_remote(ROLE), shipped);
+    assert!(on_remote(".project_manager/engine.pin").contains(&format!("version={version}")));
+    assert_eq!(git(&lab.tmp, &remote, &["log", "-1", "--format=%s", "main"]), format!("pm update {version}\n"));
+    assert_eq!(git(&lab.tmp, &remote, &["show", "--name-only", "--format=", "main"]), ".project_manager/engine.pin\n.project_manager/wiki/pm_role.md\n");
+    assert_eq!(std::fs::read_to_string(home.join("CLAUDE.md")).unwrap(), mine);
+
+    // 다른 clone 은 앞에서 올린 것을 받아 쓴다. 커밋을 더 만들지 않는다.
+    let landed = git(&lab.tmp, &remote, &["rev-parse", "main"]);
+    let received = lab.pm(&other, &["board", "list"]);
+    assert_eq!(received.code, 0, "{received:?}");
+    assert!(!received.err.contains(SYNCED_HEAD), "{received:?}");
+    assert_eq!((git(&lab.tmp, &other, &["rev-parse", "HEAD"]), git(&lab.tmp, &remote, &["rev-parse", "main"])), (landed.clone(), landed));
+
+    // 원격에 닿지 못한다.
+    share_old_version(&lab, &home);
+    let away = lab.at("away.git");
+    std::fs::rename(&remote, &away).unwrap();
+    let head = git(&lab.tmp, &home, &["rev-parse", "HEAD"]);
+    let run = lab.pm(&home, &["board", "list"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.err.contains("[맞춤] 맞춘 파일을 올리지 못했다. 파일은 그대로 있고 pm update 가 올린다: "), "{run:?}");
+    let run = lab.pm(&home, &["update", "--finish"]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.err.contains("[중단] 맞춘 파일을 올리지 못했다. "), "{run:?}");
+    assert_eq!(git(&lab.tmp, &home, &["rev-parse", "HEAD"]), head);
+    assert_eq!(std::fs::read_to_string(home.join(ROLE)).unwrap(), shipped);
+    std::fs::rename(&away, &remote).unwrap();
+    let run = lab.pm(&home, &["update", "--finish"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(on_remote(ROLE), shipped);
+    assert_eq!(std::fs::read_to_string(home.join("CLAUDE.md")).unwrap(), mine);
 }

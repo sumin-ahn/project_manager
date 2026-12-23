@@ -24,10 +24,9 @@ fn ticket_text(tid: &str, status: &str, tier: Option<&str>) -> String {
 }
 
 fn write_ticket(home: &Home, tid: &str, status: &str, tier: Option<&str>) -> PathBuf {
-    let target = if status == "draft" { ".drafts" } else { status };
-    let path = home.tickets().join(target).join(format!("{tid}-growth.md"));
+    let path = home.tickets().join(status).join(format!("{tid}-growth.md"));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, ticket_text(tid, if status == "draft" { "open" } else { status }, tier)).unwrap();
+    std::fs::write(&path, ticket_text(tid, status, tier)).unwrap();
     path
 }
 
@@ -142,21 +141,6 @@ fn growth_commands_missing_ticket_are_rc2() {
     assert!(run.err.contains("ticket not found"), "{}", run.err);
 }
 
-#[test]
-fn growth_commands_commit_failure_preserves_local_mutation() {
-    let home = board_env();
-    let path = seed_ticket(&home, "T-1006", "open", None);
-    let hook = home.board_root.join(".git/hooks/pre-commit");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    common::fake_exec::write_executable(&hook, "#!/bin/sh\nexit 1\n");
-    let before_head = head(&home);
-    let run = home.pm(&["tier", "T-1006", "hard"]);
-    assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!(head(&home), before_head);
-    assert_eq!(load(&path).0.get("tier").and_then(Value::as_str), Some("hard"));
-    assert!(run.err.contains("board local commit 실패") && run.out.contains("local-only/uncommitted"), "{}\n{}", run.out, run.err);
-}
-
 // ── design ──────────────────────────────────────────────────────────────
 
 #[test]
@@ -180,11 +164,11 @@ fn design_cli_records_updates_and_preserves_unrelated_frontmatter() {
 fn design_allows_every_active_state_including_draft() {
     for status in ["open", "claimed", "draft"] {
         let home = board_env();
-        let path = if status == "draft" { write_ticket(&home, "T-1020", status, None) } else { seed_ticket(&home, "T-1020", status, None) };
+        let path = seed_ticket(&home, "T-1020", status, None);
         let before = commit_count(&home);
         assert_eq!(home.pm(&["design", "T-1020", "done"]).code, 0, "{status}");
         assert_eq!(load(&path).0.get("design").and_then(Value::as_str), Some("done"));
-        assert_eq!(commit_count(&home), if status == "draft" { before } else { before + 1 }, "{status}");
+        assert_eq!(commit_count(&home), before + 1, "{status}");
     }
 }
 
@@ -201,18 +185,6 @@ fn design_rejects_non_active_states_without_writes() {
         assert_eq!(head(&home), before_head);
         assert!(run.err.contains("open/claimed/draft 티켓"), "{}", run.err);
     }
-}
-
-/// Python 은 동기 함수 호출 0 을 본다. Rust 는 결과로 본다 — board git HEAD 와 원격이 그대로다.
-#[test]
-fn design_draft_never_syncs() {
-    let home = board_env();
-    let path = write_ticket(&home, "T-1022", "draft", None);
-    let before_head = head(&home);
-    let remote_before = home.git(&home.remote(), &["rev-parse", "main"]);
-    assert_eq!(home.pm(&["design", "T-1022", "done"]).code, 0);
-    assert_eq!(load(&path).0.get("design").and_then(Value::as_str), Some("done"));
-    assert_eq!((head(&home), home.git(&home.remote(), &["rev-parse", "main"])), (before_head, remote_before));
 }
 
 #[test]

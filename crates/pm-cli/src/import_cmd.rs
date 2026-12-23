@@ -6,7 +6,7 @@
 //! `--new` 대상 폴더만 만든다, 조회의 작업 폴더). `--dry-run` 은 7 에서 PC 설치 미리보기와 함께 끝나 대상 폴더도 만들지 않고 조회하지
 //! 않는다. 쓰기 차례: PC 설치 → 8 `--new` 폴더와 `git init` → 9 board submodule(복사 전) → 10 복사(파일마다 R6-02 적용) → 11 합친
 //! manifest·치환·opencode 모델·기존 문서 백업·그리기 → 12 board init(같은 프로세스 `config init`) → 13 local.conf → 14 설치 기록 → 15 카드 →
-//! 15b 하네스 설정 반영(R7-05) → 16 채우기·playbook 스텁 → 17 맞춘 판 기록 → 18 안내. `--into` 대상의 기록이 이 pm 보다 새 판이면 차례 5
+//! 15b 하네스 설정 반영(R7-05) → 16 채우기·playbook 스텁 → 17 맞춘 판 기록 → `--new` 면 첫 커밋 → 18 안내. `--into` 대상의 기록이 이 pm 보다 새 판이면 차례 5
 //! 에서 멈춘다(기록을 낮추지 않는다).
 //!
 //! 막는 조건(git 저장소가 아니거나 최상위가 아닌 `--into`, 막는 옛 키, 줄 나눔·제어 문자 값, 깨진 설치 기록, 계획 자리 거절, local.conf·
@@ -17,6 +17,7 @@
 use crate::cli::InitArgs;
 use crate::config_cli::FACADE_PROG;
 use crate::import_cli::{ImportArgs, ImportTarget};
+use crate::record::record;
 use crate::WrapGit;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::fill_rules::{
@@ -70,6 +71,7 @@ use pm_infra::lease_store::runtime_skill_entry;
 use pm_infra::out::Out;
 use pm_infra::paths::{display, home_at, resolve_lenient};
 use pm_infra::process::{child_env_of, InterruptGuard, SystemClock};
+use pm_infra::record_push::{changed_paths, Place, Planned};
 use pm_infra::render::RenderCtx;
 use pm_infra::manifest_store::is_board_separated;
 use pm_infra::shipped::{self, entry_shipping, notation_templates, template_dirs, EntryShipping, ShippedError};
@@ -82,6 +84,7 @@ use std::sync::Arc;
 
 /// 인스턴스 wiki 의 티켓 폴더(board 분리면 board 몫이라 복사 계획에서 뺀다).
 const TICKETS_PREFIX: &str = ".project_manager/wiki/tickets/";
+const FIRST_COMMIT: &str = "PM 홈 시작";
 const PROJECT_NAME_KEY: &str = "project.name";
 const OPENCODE_MODEL_KEY: &str = "harness.opencode.pro_model";
 const LOCAL_CONF_REL: &str = ".project_manager/local.conf";
@@ -326,6 +329,7 @@ const STAGE_HARNESS_CTX: &str = "하네스 설정 반영";
 const STAGE_FILL: &str = "채우기";
 const STAGE_PC: &str = "PC 설치";
 const STAGE_ENGINE: &str = "맞춘 판 기록";
+const STAGE_COMMIT: &str = "첫 커밋";
 
 /// 대상 — 절대 경로(현재 폴더 기준으로 풀고 링크를 푼다), 표시 글, `--new` 인가.
 struct Target {
@@ -365,6 +369,11 @@ fn check_target(base: &RunBase, target: &Target) -> Result<(), PmError> {
         Err(error) => return Err(PmError::Engine(pm_infra::fs::FsError::io(error, &target.dest).into())),
     };
     if target.is_new {
+        // 새 홈은 끝에 첫 커밋을 만든다. 커밋할 이름과 메일이 없으면 폴더를 만들기 전에 멈춘다.
+        let identity = base.git.run(base.cwd, &["var", "GIT_COMMITTER_IDENT"], &[], None).map_err(EngineError::from)?;
+        if identity.code != 0 {
+            return Err(PmError::Reject(format!("오류: git 에 커밋할 이름과 메일이 없습니다. git config --global user.name 과 user.email 을 정한 뒤 다시 실행하세요.\n{}", identity.stderr.trim())));
+        }
         let Some(metadata) = metadata else { return Ok(()) };
         if !metadata.is_dir() {
             return Err(PmError::Reject(format!("오류: --new 대상이 디렉토리가 아닌 기존 파일입니다: {shown}. 다른 경로를 지정하거나 해당 파일을 직접 옮긴 뒤 다시 시도하세요.")));
@@ -892,7 +901,7 @@ fn substitute_and_render(
 fn board_init(ctx: &Ctx) -> Result<(), PmError> {
     let args = InitArgs { prefix: None, user_ack: None, area: None, owner: None, user: None, repo: None, task: None };
     let failed = || PmError::Reject(format!("오류: pm board init 비0 종료({}) — import 미완(local.conf·pm_state 확인 필요).", Exit::Rejected.code()));
-    match crate::config_init::config_init(ctx, &args) {
+    match crate::config_init::config_init(ctx, &args, true) {
         Ok(Exit::Success) => Ok(()),
         Ok(_) => Err(failed()),
         Err(PmError::Reject(text)) => {
@@ -1001,9 +1010,16 @@ fn apply(
     if let Some(stopped) = base.finish_stage(STAGE_ENGINE) {
         return Ok(stopped);
     }
+    if target.is_new {
+        first_commit(&ctx)?;
+        if let Some(stopped) = base.finish_stage(STAGE_COMMIT) {
+            return Ok(stopped);
+        }
+    }
     out.line(&format!("✓ import 완료: {}", target.shown));
+    let commit_step = if target.is_new { "" } else { "기준 커밋 → " };
     out.line(&format!(
-        "  다음: (--fill auto 했으면) 자유서술 placeholder 제안 검토·반영 → 기준 커밋 → `pm config worktree add <repo> --user-ack <repo>` → `{} --task <task>`.",
+        "  다음: (--fill auto 했으면) 자유서술 placeholder 제안 검토·반영 → {commit_step}`pm config worktree add <repo> --user-ack <repo>` → `{} --task <task>`.",
         runtime_skill_entry(base.env, "pm-bootstrap")
     ));
     selected.iter().flat_map(|harness| first_use_lines(harness)).for_each(|line| out.line(line));
@@ -1018,6 +1034,16 @@ fn apply(
         Some(reason) => Err(PmError::Reject(format!("오류: --fill auto 제안을 얻지 못했습니다({reason}). 자유서술 자리는 TODO 로 표시했습니다."))),
         None => Ok(Exit::Success),
     }
+}
+
+/// 새 홈의 첫 커밋. git 이 무시하는 PC 별 파일은 들지 않는다.
+fn first_commit(ctx: &Ctx) -> Result<(), PmError> {
+    let changed = changed_paths(ctx, Place::Home, None)?;
+    record(ctx, Place::Home, &mut |_, edits| {
+        changed.iter().try_for_each(|path| edits.include(path))?;
+        Ok(Planned::Go { message: FIRST_COMMIT.to_string(), done: format!("✓ 첫 커밋: {FIRST_COMMIT}") })
+    })
+    .map(|_| ())
 }
 
 /// 차례 17 — 맞춘 판 기록을 쓴다(이 pm 의 판·커밋, 받는 곳은 있던 값 또는 기본). `--new` 대상은 여기서 자리를 본다(빈 폴더에 만든 홈이라

@@ -22,16 +22,13 @@ fn board_env(tag: &str) -> Home {
     Home::board_git(tag, None, true)
 }
 
-/// `<상태>/<tid>-growth.md` 에 명세를 쓰고 board git 에 커밋한다(draft 는 `.drafts`, 커밋하지 않는다).
+/// `<상태>/<tid>-growth.md` 에 명세를 쓰고 board git 에 커밋한다.
 fn seed(home: &Home, tid: &str, status: &str) -> PathBuf {
-    let fm = map(vec![("id", s(tid)), ("title", s("성장")), ("status", s(if status == "draft" { "open" } else { status })), ("claimed_by", pm_pycompat::pyyaml::Value::Null), ("estimate", s("medium")), ("design", s("done"))]);
-    let folder = if status == "draft" { ".drafts" } else { status };
-    let path = home.tickets().join(folder).join(format!("{tid}-growth.md"));
+    let fm = map(vec![("id", s(tid)), ("title", s("성장")), ("status", s(status)), ("claimed_by", pm_pycompat::pyyaml::Value::Null), ("estimate", s("medium")), ("design", s("done"))]);
+    let path = home.tickets().join(status).join(format!("{tid}-growth.md"));
     common::dump(&path, &fm, BODY);
-    if status != "draft" {
-        home.git(&home.board_root, &["add", "-A"]);
-        home.git(&home.board_root, &["commit", "-qm", &format!("seed {tid}")]);
-    }
+    home.git(&home.board_root, &["add", "-A"]);
+    home.git(&home.board_root, &["commit", "-qm", &format!("seed {tid}")]);
     path
 }
 
@@ -54,6 +51,7 @@ fn round_names(home: &Home, tid: &str) -> Vec<String> {
 }
 
 fn head(home: &Home) -> String {
+    common::share_seeds(&home.tmp, &home.root);
     home.git(&home.board_root, &["rev-parse", "HEAD"])
 }
 
@@ -148,17 +146,16 @@ fn growth_commands_reject_non_active_states_without_writes() {
 }
 
 #[test]
-fn draft_section_add_allows_only_architect_and_never_syncs() {
+fn draft_section_add_pushes_an_architect_round() {
     let home = board_env("sa-draft");
     let path = seed(&home, "T-1011", "draft");
     let before_spec = std::fs::read(&path).unwrap();
-    let before = head(&home);
     let run = home.pm(&["section-add", "T-1011", "--role", "architect"]);
     ok(&run);
     assert_eq!(round_names(&home, "T-1011"), ["01-architect.md"]);
     assert_eq!(std::fs::read(&path).unwrap(), before_spec);
-    assert_eq!(head(&home), before);
-    assert!(run.out.contains("local draft; promote가 출하 소유"), "{run:?}");
+    let remote = home.git(&home.remote(), &["show", "main:tickets/rounds/T-1011/01-architect.md"]);
+    assert_eq!(remote, std::fs::read_to_string(rounds_dir(&home, "T-1011").join("01-architect.md")).unwrap());
 }
 
 #[test]
@@ -227,12 +224,9 @@ fn section_add_still_opens_a_ledgerless_draft_architect_round() {
     let home = board_env("sa-ledgerless");
     seed(&home, "T-1018", "draft");
     cluster_record(&home, "C-other", &["T-1019"]);
-    let before = head(&home);
     let run = home.pm(&["section-add", "T-1018", "--role", "architect"]);
     ok(&run);
     assert_eq!(round_names(&home, "T-1018"), ["01-architect.md"]);
-    assert_eq!(head(&home), before);
-    assert!(run.out.contains("local draft; promote가 출하 소유"), "{run:?}");
 }
 
 #[test]
@@ -242,23 +236,6 @@ fn growth_commands_missing_ticket_are_rc2() {
     code(&run, 2);
     assert!(run.err.contains("ticket not found"), "{run:?}");
     assert!(round_names(&home, "T-9999").is_empty());
-}
-
-#[cfg(unix)]
-#[test]
-fn growth_commands_commit_failure_preserves_local_mutation() {
-    let home = board_env("sa-hook");
-    seed(&home, "T-1006", "open");
-    let hook = home.board_root.join(".git/hooks/pre-commit");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    common::fake_exec::write_executable(&hook, "#!/bin/sh\nexit 1\n");
-    let before = head(&home);
-    let run = home.pm(&["section-add", "T-1006", "--role", "code-reviewer"]);
-    ok(&run);
-    assert_eq!(head(&home), before);
-    assert_eq!(round_names(&home, "T-1006"), ["01-code-reviewer.md"]);
-    assert!(run.err.contains("board local commit 실패"), "{run:?}");
-    assert!(run.out.contains("local-only/uncommitted"), "{run:?}");
 }
 
 /// 빈 이름표와 줄바꿈 이름표는 거절이다.

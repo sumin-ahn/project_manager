@@ -1,13 +1,14 @@
 //! areas.md 행 더하기·칸 고치기·저장소별 읽기와 PM 홈 자기 행 좌표 (Python `infra/areas_store.py` 의 쓰기·저장소별 읽기,
 //! `app/areas_registry.py` 의 `areas_append`·`areas_set_cell`·`self_repo_git`·`self_repo_coordinates`).
 //!
-//! areas.md 를 쓰는 자리는 보드 잠금 안이다(`_locked` 꼴은 잠금을 쥔 호출부용). PM 홈은 자기 git 저장소의 최상위여야 하고
+//! areas.md 는 `record_push` 의 편집에 쓴다. PM 홈은 자기 git 저장소의 최상위여야 하고
 //! 원격 연결은 없어도 된다(사용자 결정 2026-12-10). 그래서 홈 git 을 묻는 자리는 저장소가 아니거나 최상위가 아니거나 git 명령이
 //! 실패하면 `HomeGitError` 로 멈춘다(Python 은 None 으로 넘긴다, D14).
 
-use crate::fs::{append_atomic, board_lock, is_absent, read_bytes, read_text_keep_newlines, write_atomic, FsError};
+use crate::fs::{utf8_error_message, FsError};
 use crate::git::{GitError, GitOutput, GitRunner, BOARD_GIT_TIMEOUT};
 use crate::paths::{areas_file, display, resolve_lenient};
+use crate::record_push::Edits;
 use crate::stores::areas_rows;
 use pm_core::areas_rules::{
     areas_new_file_text, areas_set_cell_text, origin_has_secret_userinfo, protected_branches, registered_repos, row_for_prefix,
@@ -50,41 +51,25 @@ fn fs_engine(error: FsError) -> EngineError {
     error.into()
 }
 
-/// `areas_append(home, …)` — 보드 잠금 안에서 행 하나를 더한다(파일이 없으면 머리와 함께 만든다).
-pub fn areas_append(home: &Home, row: &NewAreaRow) -> Result<(), PmError> {
-    board_lock(home, || areas_append_locked(home, row).map_err(PmError::from))
-}
-
-/// `_areas_append_locked` — 보드 잠금을 쥔 호출부용. 없으면 새 파일 글과 행을 한 번에 원자 쓰기, 있으면 행을 덧붙인다. 파일이
-/// 비지 않았고 `\n` 으로 끝나지 않으면 행 앞에 `\n` 을 쓴다(Python 판은 마지막 행에 붙인다, D13).
-pub fn areas_append_locked(home: &Home, row: &NewAreaRow) -> Result<(), EngineError> {
+/// 등록부에 행 하나를 더한다. 파일이 없으면 머리와 함께 만들고, `\n` 으로 끝나지 않으면 행 앞에 `\n` 을 둔다(Python 판은 마지막 행에
+/// 붙인다, D13).
+pub fn append_row(edits: &mut Edits, home: &Home, row: &NewAreaRow) -> Result<(), PmError> {
     let af = areas_file(home)?;
     let line = format!(
         "| {} | {} | {} |  | {} | {} | {} | {} |\n",
         row.repo, row.prefix, row.git, row.owner, row.base, row.protected, row.area_owner
     );
-    let current = match read_bytes(&af) {
-        Ok(current) => current,
-        Err(FsError::Io { error, .. }) if is_absent(&error) => {
-            return write_atomic(&af, format!("{}{line}", areas_new_file_text()).as_bytes()).map_err(fs_engine);
-        }
-        Err(error) => return Err(fs_engine(error)),
-    };
-    let text = match current.last() {
-        Some(last) if *last != b'\n' => format!("\n{line}"),
-        _ => line,
-    };
-    append_atomic(&af, &text).map_err(fs_engine)
+    let mut bytes = edits.read(&af)?.unwrap_or_else(|| areas_new_file_text().into_bytes());
+    if bytes.last().is_some_and(|last| *last != b'\n') {
+        bytes.push(b'\n');
+    }
+    bytes.extend(line.into_bytes());
+    edits.write(&af, bytes)
 }
 
-/// `areas_set_cell(home, repo, column, value)` — 보드 잠금 안에서 `repo` 행의 `column` 칸을 `value`(앞뒤 공백을 뗀 값)로 바꾼다.
-pub fn areas_set_cell(home: &Home, repo: &str, column: &str, value: &str) -> Result<CellOutcome, PmError> {
-    board_lock(home, || areas_set_cell_locked(home, repo, column, value).map_err(PmError::from))
-}
-
-/// `_areas_set_cell_locked` — 보드 잠금을 쥔 호출부용. 칸 이름과 값을 먼저 보고, 글이 바뀔 때만 원자 쓰기 한다(같은 값이면
-/// 쓰지 않는다. 행 꼴이 정식이 아니면 같은 값이라도 다시 쓴다). 접두 목록을 프로세스 안에 담아 두지 않으므로 지울 것이 없다.
-pub fn areas_set_cell_locked(home: &Home, repo: &str, column: &str, value: &str) -> Result<CellOutcome, EngineError> {
+/// `repo` 행의 `column` 칸을 `value`(앞뒤 공백을 뗀 값)로 바꾼다. 칸 이름과 값을 먼저 보고, 글이 바뀔 때만 쓴다(행 꼴이 정식이
+/// 아니면 같은 값이라도 다시 쓴다).
+pub fn set_cell(edits: &mut Edits, home: &Home, repo: &str, column: &str, value: &str) -> Result<CellOutcome, PmError> {
     if !AREAS_COLUMNS.contains(&column) {
         return Ok(Err(AreasCellError::UnknownColumn(column.to_string())));
     }
@@ -93,17 +78,14 @@ pub fn areas_set_cell_locked(home: &Home, repo: &str, column: &str, value: &str)
     }
     let value = py_strip(value);
     let af = areas_file(home)?;
-    let text = match read_text_keep_newlines(&af) {
-        Ok(text) => text,
-        Err(FsError::Io { error, .. }) if is_absent(&error) => String::new(),
-        Err(error) => return Err(error.into()),
-    };
+    let text = String::from_utf8(edits.read(&af)?.unwrap_or_default())
+        .map_err(|error| fs_engine(FsError::Decode(utf8_error_message(error.as_bytes(), &error.utf8_error()))))?;
     let (new_text, old_value) = match areas_set_cell_text(&text, repo, column, value) {
         Ok(changed) => changed,
         Err(refused) => return Ok(Err(refused)),
     };
     if new_text != text {
-        write_atomic(&af, new_text.as_bytes()).map_err(fs_engine)?;
+        edits.write(&af, new_text.into_bytes())?;
     }
     Ok(Ok((old_value, value.to_string())))
 }
@@ -309,6 +291,20 @@ mod tests {
         std::fs::read_to_string(areas_file(home).unwrap()).unwrap()
     }
 
+    /// 편집을 git 없이 파일에 쓴다.
+    fn areas_append(home: &Home, row: &NewAreaRow) -> Result<(), PmError> {
+        let mut edits = Edits::in_repo(&home.root);
+        append_row(&mut edits, home, row)?;
+        edits.write_files()
+    }
+
+    fn areas_set_cell(home: &Home, repo: &str, column: &str, value: &str) -> Result<CellOutcome, PmError> {
+        let mut edits = Edits::in_repo(&home.root);
+        let outcome = set_cell(&mut edits, home, repo, column, value)?;
+        edits.write_files()?;
+        Ok(outcome)
+    }
+
     /// 보드 폴더가 분리된 홈은 board 안 areas.md 에 쓰고 바깥 자리에는 쓰지 않는다(test_board_root 옮김). 끝 줄바꿈 없는 파일에
     /// 행을 더하면 줄바꿈 뒤에 쓴다(D13).
     #[test]
@@ -360,39 +356,18 @@ mod tests {
         assert_eq!(repo_base(&home, "service-a").unwrap(), None);
     }
 
-    /// D7: 고리 링크 areas.md 는 OS 오류다(Python 은 없는 파일로 보아 `repo 행이 없다`).
+    /// 링크인 areas.md 는 고치지 않고 멈춘다(링크도 대상도 그대로).
     #[cfg(unix)]
     #[test]
-    fn looped_areas_file_is_an_os_error() {
-        let d = TempDir::new();
-        let home = home_in(d.path());
-        let af = areas_file(&home).unwrap();
-        std::os::unix::fs::symlink(&af, &af).unwrap();
-        let error = areas_set_cell(&home, "a", "base", "x").unwrap_err();
-        match error {
-            PmError::Engine(error) => {
-                assert_eq!(error.kind, "OS 오류");
-                #[cfg(target_os = "linux")]
-                assert!(error.detail.starts_with("Too many levels of symbolic links (os error 40): "), "{}", error.detail);
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(areas_append(&home, &row("a", "A")).is_err());
-    }
-
-    /// areas.md 가 끊긴 링크면 링크를 따라가지 않고 일반 파일(머리와 행)로 바꾼다. 링크 대상(홈 밖)은 생기지 않는다(Python 판은
-    /// 링크를 따라 대상에 쓴다, 수정 라운드 F-003 의 다른 동작 행).
-    #[cfg(unix)]
-    #[test]
-    fn dangling_link_areas_file_is_replaced_not_followed() {
+    fn dangling_link_areas_file_is_refused() {
         let d = TempDir::new();
         let home = home_in(&d.path().join("home"));
         let af = areas_file(&home).unwrap();
         let outside = d.path().join("outside.md");
         std::os::unix::fs::symlink(&outside, &af).unwrap();
-        areas_append(&home, &row("a", "A")).unwrap();
-        assert!(!std::fs::symlink_metadata(&af).unwrap().file_type().is_symlink(), "링크가 남았다");
-        assert_eq!(areas_text(&home), format!("{}| a | A |  |  | me |  |  |  |\n", areas_new_file_text()));
+        let PmError::Reject(text) = areas_append(&home, &row("a", "A")).unwrap_err() else { panic!("거절이어야 한다") };
+        assert!(text.contains("링크"), "{text}");
+        assert!(std::fs::symlink_metadata(&af).unwrap().file_type().is_symlink());
         assert!(std::fs::symlink_metadata(&outside).is_err(), "링크 대상이 생겼다");
     }
 

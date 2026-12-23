@@ -1,12 +1,11 @@
 //! 티켓 상태를 바꾸는 명령 — claim·complete·block·unclaim·unblock·discard·reopen (Python `cli/board_ticket.py` 1~570행).
 //!
-//! 상태 이동과 머리말 쓰기는 board 잠금 안에서만 한다. claim 은 board git 잠금 → board 잠금 순서로 둘 다 쥔 채 미리 받기부터
-//! 확인·되돌리기와 대시보드까지 한다. 그 밖의 명령은 board 잠금을 놓은 뒤 대시보드를 다시 쓰고(자기 board 잠금) 이번 경로만
-//! 동기한다(board git 잠금). 거절은 Python 과 같은 순서로 확인해 같은 첫 거절 글을 낸다.
+//! 확인과 편집은 `record` 의 plan 안에서 한다(board 잠금을 쥐고 부른다). 원격이 받아들인 뒤에만 이 PC 의 파일이 바뀐다. 원격이
+//! 앞서 있으면 받은 뒤 plan 이 다시 불려 새 상태로 확인한다. 거절은 Python 과 같은 순서로 확인해 같은 첫 거절 글을 낸다.
 
 use crate::cli::{BlockArgs, ClaimArgs, CompleteArgs, DiscardArgs, ReopenArgs, UnblockArgs, UnclaimArgs};
+use crate::record::record;
 use crate::task_args::{actor_session_override, claim_head_rev, execution_actor, frontmatter_with_claimed_rev, task_required};
-use pm_core::board_git_rules::{claim_block_message, mutation_state_suffix};
 use pm_core::cluster_rules::{cluster_id_for_name, new_cluster_fm, CLUSTER_ID_PREFIX};
 use pm_core::completion_rules::{dod_open_items, log_mentions};
 use pm_core::design_rules::design_issues;
@@ -14,22 +13,19 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::review_state::{review_completion_problem, review_engine_error, review_resolution_input_problem};
 use pm_core::round_rules::{PROBLEM_DUPLICATE, PROBLEM_GAP};
 use pm_core::ticket_rules::{ownership_rejection, ACTIVE_STATUS_DIRS, TERMINAL_STATUS_DIRS};
-use pm_infra::board_claim::{claim_confirm, claim_prefetch, ClaimFiles, Prefetch};
-use pm_infra::board_dashboard::{refresh_board, refresh_board_locked};
-use pm_infra::board_git::board_git_lock;
-use pm_infra::board_sync::sync_best_effort;
 use pm_infra::clock::{now_utc, today_local};
 use pm_infra::cluster_binding::cluster_complete_binding_problem;
 use pm_infra::ctx::Ctx;
-use pm_infra::fs::{board_lock, read_bytes, read_text, read_text_keep_newlines, FsError};
+use pm_infra::fs::{read_text, read_text_keep_newlines, FsError};
 use pm_infra::lease_store::identity_tag;
 use pm_infra::paths::{rel_to_repo, tickets_dir, wiki_dir};
+use pm_infra::record_push::{require_shared_ticket, Edits, Place, Planned};
 use pm_infra::round_maintenance::discard_round_pending_notice;
 use pm_infra::stores::{load_rounds, verify_rounds, RoundsLoadError};
 use pm_infra::ticket_access::ticket_ownership;
 use pm_infra::ticket_store::{
-    cluster_of_record, dump_cluster, dump_ticket, find_ticket_exact, find_ticket_for_mutation, load_cluster, load_error, load_ticket,
-    load_ticket_mapping, move_ticket, require_mapping, FindTicketError, LoadError,
+    cluster_of_record, find_ticket_exact, find_ticket_for_mutation, load_cluster, move_ticket_edit, read_ticket, write_cluster, write_ticket,
+    FindTicketError,
 };
 use pm_pycompat::pyfmt::{py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
@@ -37,10 +33,7 @@ use std::path::PathBuf;
 
 /// unclaim 이 받는 출발 상태.
 const UNCLAIM_SOURCE_STATUSES: [&str; 2] = ["claimed", "blocked"];
-/// discard 가 받는 출발 상태(`ACTIVE_STATUS_DIRS` 와 draft).
 const DRAFT_STATUS: &str = "draft";
-/// draft 격리 폴더 이름(reopen 의 draft 복귀 자리).
-const DRAFTS_DIR_NAME: &str = ".drafts";
 
 // ── 공용 ────────────────────────────────────────────────────────────────
 
@@ -71,6 +64,7 @@ fn find(ctx: &Ctx, id: &str) -> Result<Result<(String, PathBuf), Exit>, PmError>
             ctx.out.err_line(&message);
             Ok(Err(Exit::UsageError))
         }
+        Err(FindTicketError::Duplicate(message)) => Ok(Err(reject_line(ctx, &message))),
         Err(FindTicketError::Engine(error)) => Err(error.into()),
     }
 }
@@ -86,45 +80,11 @@ fn ownership_problem(ctx: &Ctx, action: &str, id: &str, fm: &Value, task: Option
     Ok((!verdict.ok).then(|| reject_line(ctx, &ownership_rejection(action, id, &verdict))))
 }
 
-/// 잠금 밖 마무리 — 대시보드를 다시 쓰고 이번 경로만 동기한 뒤 성공 줄에 접미를 붙여 낸다.
-fn publish(ctx: &Ctx, message: &str, paths: &[PathBuf], done_line: &str) -> Result<Exit, PmError> {
-    refresh_board(&ctx.home, ctx.clock, ctx.out)?;
-    let ready = sync_best_effort(ctx.git, &ctx.home, ctx.env, ctx.out, message, paths)?;
-    ctx.out.line(&format!("{done_line}{}", mutation_state_suffix(ready)));
-    Ok(Exit::Success)
-}
-
 fn fs_error(error: FsError) -> PmError {
     EngineError::from(error).into()
 }
 
-/// 잠금 안 단계의 결과 — 거절 종료이거나 잠금 밖으로 넘길 값.
-enum Locked<T> {
-    Stop(Exit),
-    Go(T),
-}
-
 // ── claim ───────────────────────────────────────────────────────────────
-
-/// claim 의 이동·쓰기 구간 실패 — 없음(`NotFound`)은 claim 경합에서 진 것, 그 밖은 엔진 오류.
-enum RaceStep {
-    Lost,
-    Failed(PmError),
-}
-
-fn race_fs(error: FsError) -> RaceStep {
-    match &error {
-        FsError::Io { error: io, .. } if io.kind() == std::io::ErrorKind::NotFound => RaceStep::Lost,
-        _ => RaceStep::Failed(fs_error(error)),
-    }
-}
-
-fn race_load(error: LoadError) -> RaceStep {
-    match error {
-        LoadError::Read(error) => race_fs(error),
-        other => RaceStep::Failed(load_error(other).into()),
-    }
-}
 
 /// `fm.get("depends_on") or []` 의 원소(글은 글자마다, 매핑은 키). 순회가 안 되는 값은 `TypeError`.
 fn dependency_ids(fm: &Value) -> Result<Vec<String>, PmError> {
@@ -149,73 +109,48 @@ pub(crate) fn cmd_claim(ctx: &Ctx, args: &ClaimArgs) -> Result<Exit, PmError> {
         .expect("task 가 있으면 소유 표기가 있다");
     // 코드 트리 HEAD — 잠금 밖(읽기 전용 git 조회)이라 board 쓰기 창을 넓히지 않는다.
     let claimed_rev = claim_head_rev(ctx, &identity)?;
-    board_git_lock(&ctx.home, ctx.env, || board_lock(&ctx.home, || claim_locked(ctx, &args.id, &assignee, &claimed_rev)))
+    record(ctx, Place::Board, &mut |ctx, edits| claim_plan(ctx, edits, &args.id, &assignee, &claimed_rev))
 }
 
-/// `_cmd_claim_locked` — board git 잠금과 board 잠금 보유 전제.
-fn claim_locked(ctx: &Ctx, id: &str, assignee: &str, claimed_rev: &str) -> Result<Exit, PmError> {
-    let ready = match claim_prefetch(ctx.git, &ctx.home, ctx.env, id)? {
-        Prefetch::Blocked(blocked) => return Ok(reject_line(ctx, &claim_block_message(id, &blocked))),
-        Prefetch::Disabled => None,
-        Prefetch::Ready(ready) => Some(ready),
-    };
-    let (path, new_path, original) = match claim_write(ctx, id, assignee, claimed_rev) {
-        Ok(Locked::Go(written)) => written,
-        Ok(Locked::Stop(exit)) => return Ok(exit),
-        Err(RaceStep::Lost) => return Ok(reject_line(ctx, &format!("claim race lost on {id}"))),
-        Err(RaceStep::Failed(error)) => return Err(error),
-    };
-    if let Some(ready) = ready {
-        let files = ClaimFiles { old: path, new: new_path, original };
-        if !claim_confirm(ctx.git, &ctx.home, ctx.out, &ready, &files)? {
-            ctx.out.err_line(&format!("claim race lost on {id} (board push 충돌·소유 미확정·롤백됨)"));
-            refresh_board_locked(&ctx.home, ctx.clock, ctx.out)?;
-            return Ok(Exit::Rejected);
-        }
-    }
-    ctx.out.line(&format!("claimed {id} as {assignee}"));
-    refresh_board_locked(&ctx.home, ctx.clock, ctx.out)?;
-    Ok(Exit::Success)
-}
-
-/// claim 의 찾기·확인·이동·쓰기 — (옛 경로, 새 경로, 이동 전 원본 바이트).
-fn claim_write(ctx: &Ctx, id: &str, assignee: &str, claimed_rev: &str) -> Result<Locked<(PathBuf, PathBuf, Vec<u8>)>, RaceStep> {
-    let (status, path) = match find(ctx, id).map_err(RaceStep::Failed)? {
+/// claim 의 확인(상태, 의존, 설계, 원격에 있음)과 이동.
+fn claim_plan(ctx: &Ctx, edits: &mut Edits, id: &str, assignee: &str, claimed_rev: &str) -> Result<Planned<String>, PmError> {
+    let (status, path) = match find(ctx, id)? {
         Ok(found) => found,
-        Err(exit) => return Ok(Locked::Stop(exit)),
+        Err(exit) => return Ok(Planned::Stop(exit)),
     };
     if status != "open" {
-        return Ok(Locked::Stop(reject_line(ctx, &format!("cannot claim {id}: currently in {status}/"))));
+        return Ok(Planned::Stop(reject_line(ctx, &format!("cannot claim {id}: currently in {status}/"))));
     }
-    let (mut fm, body) = load_ticket(&path).map_err(race_load)?;
-    require_mapping(&ctx.home, &path, &fm).map_err(|error| RaceStep::Failed(error.into()))?;
-    for dep in dependency_ids(&fm).map_err(RaceStep::Failed)? {
+    let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
+    for dep in dependency_ids(&fm)? {
         // 의존 티켓도 정확 일치만 — 다른 티켓의 done 으로 통과 조건이 열리면 안 된다.
         let dep_status = match find_ticket_for_mutation(&ctx.home, &dep) {
             Ok((dep_status, _)) => dep_status,
             Err(FindTicketError::NotFound(_)) => {
-                return Ok(Locked::Stop(reject_line(ctx, &format!("dependency {dep} not found"))));
+                return Ok(Planned::Stop(reject_line(ctx, &format!("dependency {dep} not found"))));
             }
-            Err(FindTicketError::Engine(error)) => return Err(RaceStep::Failed(error.into())),
+            Err(FindTicketError::Duplicate(message)) => return Ok(Planned::Stop(reject_line(ctx, &message))),
+            Err(FindTicketError::Engine(error)) => return Err(error.into()),
         };
         if dep_status != "done" {
-            return Ok(Locked::Stop(reject_line(ctx, &format!("dependency {dep} is {dep_status}/, not done"))));
+            return Ok(Planned::Stop(reject_line(ctx, &format!("dependency {dep} is {dep_status}/, not done"))));
         }
     }
     let verdict = design_issues(id, &body, fm.get("design").unwrap_or(&Value::Null));
     if let Some((_, _, reason)) = verdict.first() {
         ctx.out.err_line(&format!("cannot claim {id}: 설계 단계 미완 — {reason}"));
         ctx.out.err_line("  → 설계 절(경계 실측·불변식·표면 상한·테스트 전략)을 채우고 설계 검토를 마친 뒤 frontmatter 를 승격하라.");
-        return Ok(Locked::Stop(Exit::Rejected));
+        return Ok(Planned::Stop(Exit::Rejected));
     }
-    let original = read_bytes(&path).map_err(race_fs)?;
-    let new_path = move_ticket(&ctx.home, &path, "claimed").map_err(race_fs)?;
+    if let Err(refusal) = require_shared_ticket(ctx, id)? {
+        return Ok(Planned::Stop(reject_line(ctx, &refusal)));
+    }
     set_key(&mut fm, "status", text("claimed"));
     set_key(&mut fm, "claimed_by", text(assignee));
     set_key(&mut fm, "claimed_at", text(&now_utc(ctx.clock)));
     let fm = frontmatter_with_claimed_rev(fm, claimed_rev);
-    dump_ticket(&new_path, &fm, &body).map_err(race_fs)?;
-    Ok(Locked::Go((path, new_path, original)))
+    move_ticket_edit(edits, &path, "claimed", &fm, &body)?;
+    Ok(Planned::Go { message: format!("claim {id}"), done: format!("claimed {id} as {assignee}") })
 }
 
 // ── complete ────────────────────────────────────────────────────────────
@@ -318,21 +253,21 @@ fn binding_problem(ctx: &Ctx, args: &CompleteArgs, fm: &Value) -> Result<Option<
 /// `cmd_complete`.
 pub(crate) fn cmd_complete(ctx: &Ctx, args: &CompleteArgs) -> Result<Exit, PmError> {
     let id = args.id.as_str();
-    let locked = board_lock(&ctx.home, || {
+    record(ctx, Place::Board, &mut |ctx, edits| {
         let (status, path) = match find(ctx, id)? {
             Ok(found) => found,
-            Err(exit) => return Ok(Locked::Stop(exit)),
+            Err(exit) => return Ok(Planned::Stop(exit)),
         };
         if status != "claimed" {
-            return Ok(Locked::Stop(reject_line(ctx, &format!("cannot complete {id}: in {status}/, must be claimed"))));
+            return Ok(Planned::Stop(reject_line(ctx, &format!("cannot complete {id}: in {status}/, must be claimed"))));
         }
         let spec_text = read_text_keep_newlines(&path).map_err(fs_error)?;
-        let (mut fm, body) = load_ticket_mapping(&ctx.home, &path)?;
+        let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
         if let Some(problem) = binding_problem(ctx, args, &fm)? {
-            return Ok(Locked::Stop(reject_line(ctx, &format!("cannot complete {id}: {problem}"))));
+            return Ok(Planned::Stop(reject_line(ctx, &format!("cannot complete {id}: {problem}"))));
         }
         if let Some(exit) = ownership_problem(ctx, "complete", id, &fm, args.task.as_deref())? {
-            return Ok(Locked::Stop(exit));
+            return Ok(Planned::Stop(exit));
         }
         let problems = complete_check(ctx, args, &body, &spec_text)?;
         if !problems.is_empty() {
@@ -340,18 +275,13 @@ pub(crate) fn cmd_complete(ctx: &Ctx, args: &CompleteArgs) -> Result<Exit, PmErr
             for problem in problems {
                 ctx.out.err_line(&format!("  ✗ {problem}"));
             }
-            return Ok(Locked::Stop(Exit::Rejected));
+            return Ok(Planned::Stop(Exit::Rejected));
         }
-        let new_path = move_ticket(&ctx.home, &path, "done").map_err(fs_error)?;
         set_key(&mut fm, "status", text("done"));
         set_key(&mut fm, "completed_at", text(&now_utc(ctx.clock)));
-        dump_ticket(&new_path, &fm, &body).map_err(fs_error)?;
-        Ok(Locked::Go(vec![path, new_path]))
-    })?;
-    match locked {
-        Locked::Stop(exit) => Ok(exit),
-        Locked::Go(paths) => publish(ctx, &format!("complete {id}"), &paths, &format!("completed {id}")),
-    }
+        move_ticket_edit(edits, &path, "done", &fm, &body)?;
+        Ok(Planned::Go { message: format!("complete {id}"), done: format!("completed {id}") })
+    })
 }
 
 // ── block · unclaim · unblock ──────────────────────────────────────────
@@ -359,28 +289,23 @@ pub(crate) fn cmd_complete(ctx: &Ctx, args: &CompleteArgs) -> Result<Exit, PmErr
 /// `cmd_block`. 사유는 다듬지 않는다(빈 사유도 받는다).
 pub(crate) fn cmd_block(ctx: &Ctx, args: &BlockArgs) -> Result<Exit, PmError> {
     let id = args.id.as_str();
-    let locked = board_lock(&ctx.home, || {
+    record(ctx, Place::Board, &mut |ctx, edits| {
         let (status, path) = match find(ctx, id)? {
             Ok(found) => found,
-            Err(exit) => return Ok(Locked::Stop(exit)),
+            Err(exit) => return Ok(Planned::Stop(exit)),
         };
         if status != "open" && status != "claimed" {
-            return Ok(Locked::Stop(reject_line(ctx, &format!("cannot block from {status}/"))));
+            return Ok(Planned::Stop(reject_line(ctx, &format!("cannot block from {status}/"))));
         }
-        let (mut fm, body) = load_ticket_mapping(&ctx.home, &path)?;
+        let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
         if let Some(exit) = ownership_problem(ctx, "block", id, &fm, args.task.as_deref())? {
-            return Ok(Locked::Stop(exit));
+            return Ok(Planned::Stop(exit));
         }
-        let new_path = move_ticket(&ctx.home, &path, "blocked").map_err(fs_error)?;
         set_key(&mut fm, "status", text("blocked"));
         let note = format!("\n## Blocked\n{} — {}\n", args.reason, today_local(ctx.clock)?);
-        dump_ticket(&new_path, &fm, &format!("{body}{note}")).map_err(fs_error)?;
-        Ok(Locked::Go(vec![path, new_path]))
-    })?;
-    match locked {
-        Locked::Stop(exit) => Ok(exit),
-        Locked::Go(paths) => publish(ctx, &format!("block {id}"), &paths, &format!("blocked {id}: {}", args.reason)),
-    }
+        move_ticket_edit(edits, &path, "blocked", &fm, &format!("{body}{note}"))?;
+        Ok(Planned::Go { message: format!("block {id}"), done: format!("blocked {id}: {}", args.reason) })
+    })
 }
 
 /// `cmd_unclaim`. `--takeover` 는 소유 대조 없이 소유를 푸는 유일한 문이다(`--task`·`--reason` 필수).
@@ -399,23 +324,22 @@ pub(crate) fn cmd_unclaim(ctx: &Ctx, args: &UnclaimArgs) -> Result<Exit, PmError
             &format!("[중단] unclaim {id}: `--takeover` 는 `--reason <사유>` 가 필수다 — 소유자 부재 이전의 근거가 티켓 본문과 board-git 에 남아야 한다."),
         ));
     }
-    let locked = board_lock(&ctx.home, || {
+    record(ctx, Place::Board, &mut |ctx, edits| {
         let (status, path) = match find(ctx, id)? {
             Ok(found) => found,
-            Err(exit) => return Ok(Locked::Stop(exit)),
+            Err(exit) => return Ok(Planned::Stop(exit)),
         };
         if !UNCLAIM_SOURCE_STATUSES.contains(&status.as_str()) {
             let allowed = UNCLAIM_SOURCE_STATUSES.join("/");
-            return Ok(Locked::Stop(reject_line(ctx, &format!("cannot unclaim {id}: in {status}/, must be {allowed}"))));
+            return Ok(Planned::Stop(reject_line(ctx, &format!("cannot unclaim {id}: in {status}/, must be {allowed}"))));
         }
-        let (mut fm, mut body) = load_ticket_mapping(&ctx.home, &path)?;
+        let (mut fm, mut body) = read_ticket(edits, &ctx.home, &path)?;
         let verdict = ticket_ownership(&ctx.home, ctx.env, ctx.git, ctx.out, &fm, args.task.as_deref(), None)?;
         if !verdict.ok && !takeover {
-            return Ok(Locked::Stop(reject_line(ctx, &ownership_rejection("unclaim", id, &verdict))));
+            return Ok(Planned::Stop(reject_line(ctx, &ownership_rejection("unclaim", id, &verdict))));
         }
         // blocked 는 상태를 유지한다 — unclaim 은 소유 해제이지 차단 해제가 아니다.
         let dest = if status == "claimed" { "open".to_string() } else { status.clone() };
-        let new_path = if dest != status { move_ticket(&ctx.home, &path, &dest).map_err(fs_error)? } else { path.clone() };
         set_key(&mut fm, "status", text(&dest));
         let previous_owner = fm.get("claimed_by").map(py_str).unwrap_or_else(|| "None".to_string());
         set_key(&mut fm, "claimed_by", Value::Null);
@@ -427,44 +351,38 @@ pub(crate) fn cmd_unclaim(ctx: &Ctx, args: &UnclaimArgs) -> Result<Exit, PmError
                 now_utc(ctx.clock)
             ));
         }
-        dump_ticket(&new_path, &fm, &body).map_err(fs_error)?;
-        Ok(Locked::Go((vec![path, new_path], dest)))
-    })?;
-    let (paths, dest) = match locked {
-        Locked::Stop(exit) => return Ok(exit),
-        Locked::Go(done) => done,
-    };
-    let message = if takeover { format!("unclaim {id} (takeover: {reason})") } else { format!("unclaim {id}") };
-    let detail = if dest != "open" { format!(" → {dest}/") } else { String::new() };
-    let note = if takeover { format!(" (takeover: {reason})") } else { String::new() };
-    publish(ctx, &message, &paths, &format!("unclaimed {id}{detail}{note}"))
+        if dest == status {
+            write_ticket(edits, &path, &fm, &body)?;
+        } else {
+            move_ticket_edit(edits, &path, &dest, &fm, &body)?;
+        }
+        let message = if takeover { format!("unclaim {id} (takeover: {reason})") } else { format!("unclaim {id}") };
+        let detail = if dest != "open" { format!(" → {dest}/") } else { String::new() };
+        let note = if takeover { format!(" (takeover: {reason})") } else { String::new() };
+        Ok(Planned::Go { message, done: format!("unclaimed {id}{detail}{note}") })
+    })
 }
 
 /// `cmd_unblock` — 소유자가 있으면 claimed, 없으면 open 으로.
 pub(crate) fn cmd_unblock(ctx: &Ctx, args: &UnblockArgs) -> Result<Exit, PmError> {
     let id = args.id.as_str();
-    let locked = board_lock(&ctx.home, || {
+    record(ctx, Place::Board, &mut |ctx, edits| {
         let (status, path) = match find(ctx, id)? {
             Ok(found) => found,
-            Err(exit) => return Ok(Locked::Stop(exit)),
+            Err(exit) => return Ok(Planned::Stop(exit)),
         };
         if status != "blocked" {
-            return Ok(Locked::Stop(reject_line(ctx, &format!("cannot unblock {id}: in {status}/, must be blocked"))));
+            return Ok(Planned::Stop(reject_line(ctx, &format!("cannot unblock {id}: in {status}/, must be blocked"))));
         }
-        let (mut fm, body) = load_ticket_mapping(&ctx.home, &path)?;
+        let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
         if let Some(exit) = ownership_problem(ctx, "unblock", id, &fm, args.task.as_deref())? {
-            return Ok(Locked::Stop(exit));
+            return Ok(Planned::Stop(exit));
         }
         let dest = if fm.get("claimed_by").is_some_and(Value::truthy) { "claimed" } else { "open" };
-        let new_path = move_ticket(&ctx.home, &path, dest).map_err(fs_error)?;
         set_key(&mut fm, "status", text(dest));
-        dump_ticket(&new_path, &fm, &body).map_err(fs_error)?;
-        Ok(Locked::Go((vec![path, new_path], dest)))
-    })?;
-    match locked {
-        Locked::Stop(exit) => Ok(exit),
-        Locked::Go((paths, dest)) => publish(ctx, &format!("unblock {id}"), &paths, &format!("unblocked {id} → {dest}/")),
-    }
+        move_ticket_edit(edits, &path, dest, &fm, &body)?;
+        Ok(Planned::Go { message: format!("unblock {id}"), done: format!("unblocked {id} → {dest}/") })
+    })
 }
 
 // ── discard · reopen ───────────────────────────────────────────────────
@@ -480,52 +398,41 @@ pub(crate) fn cmd_discard(ctx: &Ctx, args: &DiscardArgs) -> Result<Exit, PmError
         ));
     }
     let disposition = args.disposition.as_str();
-    let locked = board_lock(&ctx.home, || {
+    record(ctx, Place::Board, &mut |ctx, edits| {
         let (status, path) = match find(ctx, id)? {
             Ok(found) => found,
-            Err(exit) => return Ok(Locked::Stop(exit)),
+            Err(exit) => return Ok(Planned::Stop(exit)),
         };
-        let allowed: Vec<&str> = ACTIVE_STATUS_DIRS.iter().copied().chain([DRAFT_STATUS]).collect();
-        if !allowed.contains(&status.as_str()) {
-            return Ok(Locked::Stop(reject_line(
+        if !ACTIVE_STATUS_DIRS.contains(&status.as_str()) {
+            return Ok(Planned::Stop(reject_line(
                 ctx,
                 &format!(
                     "cannot discard {id}: in {status}/, must be {} (이미 종결된 티켓은 `reopen` 후 다시 처분하라)",
-                    allowed.join("/")
+                    ACTIVE_STATUS_DIRS.join("/")
                 ),
             )));
         }
-        let (mut fm, body) = load_ticket_mapping(&ctx.home, &path)?;
+        let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
         if let Some(exit) = ownership_problem(ctx, "discard", id, &fm, args.task.as_deref())? {
-            return Ok(Locked::Stop(exit));
+            return Ok(Planned::Stop(exit));
         }
         discard_round_pending_notice(&ctx.home, ctx.out, id)?;
-        let new_path = move_ticket(&ctx.home, &path, "discarded").map_err(fs_error)?;
         set_key(&mut fm, "status", text("discarded"));
         set_key(&mut fm, "disposition", text(disposition));
         set_key(&mut fm, "disposition_reason", text(&reason));
         set_key(&mut fm, "discarded_from", text(&status));
         let note = format!("\n## Discarded\n{disposition} — {reason} — {}\n", now_utc(ctx.clock));
-        dump_ticket(&new_path, &fm, &format!("{body}{note}")).map_err(fs_error)?;
-        Ok(Locked::Go(vec![path, new_path]))
-    })?;
-    match locked {
-        Locked::Stop(exit) => Ok(exit),
-        Locked::Go(paths) => publish(
-            ctx,
-            &format!("discard {id} ({disposition}: {reason})"),
-            &paths,
-            &format!("discarded {id} as {disposition}: {reason}"),
-        ),
-    }
+        move_ticket_edit(edits, &path, "discarded", &fm, &format!("{body}{note}"))?;
+        Ok(Planned::Go { message: format!("discard {id} ({disposition}: {reason})"), done: format!("discarded {id} as {disposition}: {reason}") })
+    })
 }
 
 /// `_cluster_auto_attach(home, tid)` 의 reopen 갈래 — 크기 1 묶음 기록 `C-<티켓>`(기준 브랜치 없음)을 쓴다.
-fn cluster_auto_attach(ctx: &Ctx, tid: &str) -> Result<(String, PathBuf), PmError> {
+fn cluster_auto_attach(ctx: &Ctx, edits: &mut Edits, tid: &str) -> Result<String, PmError> {
     let fm = new_cluster_fm(&format!("{CLUSTER_ID_PREFIX}{tid}"), &[tid.to_string()], None, None, None);
     let id = fm.get("id").map(py_str).expect("새 묶음 기록은 id 를 가진다");
-    let path = dump_cluster(&ctx.home, &fm).map_err(fs_error)?;
-    Ok((id, path))
+    write_cluster(edits, &ctx.home, &fm)?;
+    Ok(id)
 }
 
 /// `cmd_reopen` — 종결(done·discarded)을 open(또는 draft)으로 되돌린다. 소유 대조는 하지 않는다.
@@ -538,21 +445,20 @@ pub(crate) fn cmd_reopen(ctx: &Ctx, args: &ReopenArgs) -> Result<Exit, PmError> 
             &format!("[중단] reopen {id}: `--reason <사유>` 가 필수다 — 종결을 되돌린 근거가 남아야 한다."),
         ));
     }
-    let locked = board_lock(&ctx.home, || {
+    record(ctx, Place::Board, &mut |ctx, edits| {
         let (status, path) = match find(ctx, id)? {
             Ok(found) => found,
-            Err(exit) => return Ok(Locked::Stop(exit)),
+            Err(exit) => return Ok(Planned::Stop(exit)),
         };
         if !TERMINAL_STATUS_DIRS.contains(&status.as_str()) {
-            return Ok(Locked::Stop(reject_line(
+            return Ok(Planned::Stop(reject_line(
                 ctx,
                 &format!("cannot reopen {id}: in {status}/, must be {}", TERMINAL_STATUS_DIRS.join("/")),
             )));
         }
-        let (mut fm, body) = load_ticket_mapping(&ctx.home, &path)?;
+        let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
         let to_draft = fm.get("discarded_from") == Some(&text(DRAFT_STATUS));
         let dest = if to_draft { DRAFT_STATUS } else { "open" };
-        let new_path = move_ticket(&ctx.home, &path, if to_draft { DRAFTS_DIR_NAME } else { "open" }).map_err(fs_error)?;
         set_key(&mut fm, "status", text(dest));
         for field in ["completed_at", "claimed_by", "claimed_at"] {
             set_key(&mut fm, field, Value::Null);
@@ -561,7 +467,6 @@ pub(crate) fn cmd_reopen(ctx: &Ctx, args: &ReopenArgs) -> Result<Exit, PmError> 
             pop_key(&mut fm, field);
         }
         // open 복귀는 묶음에 귀속한다 — 그 티켓을 담은 묶음 기록이 있으면 그 id, 없으면 새 크기 1 기록.
-        let mut record_path: Option<PathBuf> = None;
         let declared = match fm.get("cluster") {
             Some(value) if value.truthy() => py_strip(&py_str(value)).to_string(),
             _ => String::new(),
@@ -570,27 +475,15 @@ pub(crate) fn cmd_reopen(ctx: &Ctx, args: &ReopenArgs) -> Result<Exit, PmError> 
             match cluster_of_record(&ctx.home, id, ctx.out)? {
                 Some(owner) => set_key(&mut fm, "cluster", text(&owner)),
                 None => {
-                    let (cluster, written) = cluster_auto_attach(ctx, id)?;
+                    let cluster = cluster_auto_attach(ctx, edits, id)?;
                     set_key(&mut fm, "cluster", text(&cluster));
-                    record_path = Some(written);
                 }
             }
         }
         let note = format!("\n## Reopened\n{reason} — {} (이전 상태 {status}/)\n", now_utc(ctx.clock));
-        dump_ticket(&new_path, &fm, &format!("{body}{note}")).map_err(fs_error)?;
-        let mut touched = vec![path, new_path];
-        touched.extend(record_path);
-        Ok(Locked::Go((touched, status)))
-    })?;
-    match locked {
-        Locked::Stop(exit) => Ok(exit),
-        Locked::Go((paths, status)) => publish(
-            ctx,
-            &format!("reopen {id} (from {status}: {reason})"),
-            &paths,
-            &format!("reopened {id} (was {status}/): {reason}"),
-        ),
-    }
+        move_ticket_edit(edits, &path, dest, &fm, &format!("{body}{note}"))?;
+        Ok(Planned::Go { message: format!("reopen {id} (from {status}: {reason})"), done: format!("reopened {id} (was {status}/): {reason}") })
+    })
 }
 
 // ── 종결(R4-13)이 부르는 리뷰 판정 ─────────────────────────────────────
@@ -626,27 +519,4 @@ pub(crate) fn review_resolution_input(ctx: &Ctx, tid: &str) -> Result<Option<Str
         Err(RoundsLoadError::Engine(error)) => return Err(error.into()),
     };
     Ok(review_resolution_input_problem(&spec_text, &rounds)?)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Python `claim_load_window_race_lost_cleanly` 의 창 — 조회 뒤 읽기 전에 승자가 파일을 옮겼을 때 읽기의 NotFound 는
-    /// `claim race lost`(종료 코드 1)로 가는 `Lost` 이고, 그 밖의 읽기 실패는 엔진 오류로 남는다.
-    #[test]
-    fn claim_load_window_race_lost_cleanly() {
-        struct Dir(std::path::PathBuf);
-        impl Drop for Dir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let dir = Dir(std::env::temp_dir().join(format!("pm-cli-race-{}", std::process::id())));
-        std::fs::create_dir_all(&dir.0).unwrap();
-        let missing = load_ticket(&dir.0.join("T-0001-gone.md")).unwrap_err();
-        assert!(matches!(race_load(missing), RaceStep::Lost));
-        let directory = load_ticket(&dir.0).unwrap_err();
-        assert!(matches!(race_load(directory), RaceStep::Failed(_)));
-    }
 }

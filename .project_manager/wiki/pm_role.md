@@ -161,7 +161,7 @@ developer/fix는 검증 방법이 `command:` 면 라운드 `## 회귀`에 그 �
 돌려받기가 성공하면 엔진이 그 슬롯의 코드 변경을 티켓 제목을 문안으로 커밋한다(변경이 없으면 커밋도
 없다) — 그래서 다음 단계인 리뷰의 입력이 확정된 트리이고 PM의 손 git은 0이다.
 산출이 빈 양식 그대로면 board를 바꾸지 않고 경고만 낸다. draft에서는 architect 역할만 `section-add`와
-prepare/collect가 허용되며 이 로컬 authoring 경로는 board-git sync를 0회 수행한다.
+prepare/collect가 허용된다.
 developer/code-reviewer draft 실행과 blocked/done 전 역할은 예약 전에 거부되고, promote/claim 통과 조건은
 그대로다. 라운드 디렉터리는 고정 위치라 티켓 상태 이동을 따라가지 않는다. 실 위임에서는
 `/pm-dev-delegate`가 prepare/collect를 감싼다. **종결은 한 커맨드다** — `pm finish --cluster`가
@@ -289,7 +289,7 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 
 **운영 수칙:**
 - 신설 전 `pm board prefix list`로 현황·개수·번호범위를 확인하고 유사 카테고리를 재사용한다. prefix는 짧은 소문자(`[a-z0-9_]`, 첫 글자 영숫자), 예약어 `none` 금지.
-- 난립·번호 재시작은 `pm board prefix rename/strip/merge/delete`로 정리한다. **반드시 `--dry-run` 먼저** N ID·M refs·K 파일 규모를 preview하고 홈 git clean 상태에서 실행한다(board-git이 백업 rev 자동 기록). 물리삭제 없이 relabel한다.
+- 난립·번호 재시작은 `pm board prefix rename/strip/merge/delete`로 정리한다. **반드시 `--dry-run` 먼저** N ID·M refs·K 파일 규모를 preview하고 홈 git clean 상태에서 실행한다(한 커밋으로 올리고, 올리지 못하면 바뀐 것이 없다). 물리삭제 없이 relabel한다.
   - `rename <A|none> <B|none>`: 개명, `none`→A, A→`none`; 무충돌이면 번호 유지.
   - `strip <A>`: `rename A none` 별칭.
   - `merge <A> [B...] --into <T|none>`: created 순 통합. 기본 append는 대상 max 뒤이며 기존 번호 불변; `--reorder-chronological`은 전체 재번호하는 opt-in 고위험.
@@ -299,7 +299,7 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 1. `/pm-update`로 prefix 도구를 받아 반영.
 2. `pm board prefix list`.
 3. `pm board prefix merge|rename ... --dry-run`.
-4. 홈 git clean 확인 후 실행(board-git 자동 백업). 예: finance_dev `pm board prefix merge finance --into none` → `T-finance-*`를 created 순 무prefix로 합친다.
+4. 홈 git clean 확인 후 실행(한 커밋이라 되돌릴 때는 그 커밋을 `git revert` 한다). 예: finance_dev `pm board prefix merge finance --into none` → `T-finance-*`를 created 순 무prefix로 합친다.
 
 ## 운영 레퍼런스
 

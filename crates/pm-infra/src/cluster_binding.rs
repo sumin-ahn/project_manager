@@ -15,7 +15,7 @@ use crate::fs::{is_absent, is_dir, FsError};
 use crate::git::{GitRunner, BOARD_GIT_TIMEOUT};
 use crate::lease_store::{repo_slot_state_counts, session_coordinates, LeaseRows};
 use crate::out::Out;
-use crate::paths::{display, drafts_dir, resolve_lenient, tickets_dir};
+use crate::paths::{display, resolve_lenient, tickets_dir};
 use crate::repo_coordinates::{canonicalize_path_notation, normalize_repo_path, RepoCoordError};
 use crate::ticket_store::{
     all_clusters_strict, cluster_tickets, find_ticket_exact, load_cluster, load_ticket_soft, record_id, sorted_glob,
@@ -240,12 +240,10 @@ fn fold_publish_touches(home: &Home, items: &[String]) -> Result<Vec<String>, En
     Ok(folded)
 }
 
-/// `_publish_overlap_candidates(home, (tid,))` — 활성 세 상태와 draft 의 다른 티켓(이름 순, 못 읽으면 경고 뒤 건너뜀).
+/// `_publish_overlap_candidates(home, (tid,))` — 활성 상태의 다른 티켓(이름 순, 못 읽으면 경고 뒤 건너뜀).
 fn overlap_candidates(home: &Home, out: &Out, exclude: &[&str]) -> Result<Vec<(String, Value)>, EngineError> {
-    let mut dirs: Vec<std::path::PathBuf> = ACTIVE_STATUS_DIRS.iter().map(|status| tickets_dir(home).join(status)).collect();
-    dirs.push(drafts_dir(home));
     let mut candidates = Vec::new();
-    for dir in dirs {
+    for dir in ACTIVE_STATUS_DIRS.iter().map(|status| tickets_dir(home).join(status)) {
         if !is_dir(&dir).map_err(EngineError::from)? {
             continue;
         }
@@ -433,12 +431,12 @@ fn last_line(text: &str) -> String {
     text.lines().map(py_strip).filter(|line| !line.is_empty()).last().unwrap_or_default().to_string()
 }
 
-/// `_cluster_ensure_branch(tree, branch, base)` — 통합 브랜치를 만들고(있으면 그대로) 사람이 읽는 한 줄을 돌려준다. `git branch` 가
+/// `_cluster_ensure_branch(tree, branch, base)` — 통합 브랜치를 만들고(있으면 그대로) 사람이 읽는 한 줄과 새로 만들었으면 그 커밋을 돌려준다. `git branch` 가
 /// 실패하면 `Ok(Err(거절 글))`(아무것도 쓰지 않았다, D1). 만든 뒤 기준 커밋을 읽지 못하면 `BranchParentError` 엔진 오류다.
-pub fn cluster_ensure_branch(ctx: &Ctx, tree: &Path, branch: &str, base: &str) -> Result<Result<String, String>, PmError> {
+pub fn cluster_ensure_branch(ctx: &Ctx, tree: &Path, branch: &str, base: &str) -> Result<Result<(String, Option<String>), String>, PmError> {
     let shown = display(tree);
     if cluster_branch_state(ctx.git, tree, branch)? == Some(true) {
-        return Ok(Ok(format!("이미 있음 ({shown})")));
+        return Ok(Ok((format!("이미 있음 ({shown})"), None)));
     }
     let created = ctx.git.run(tree, &["branch", branch, base], &[], Some(BOARD_GIT_TIMEOUT)).map_err(EngineError::from)?;
     if created.code != 0 {
@@ -457,8 +455,23 @@ pub fn cluster_ensure_branch(ctx: &Ctx, tree: &Path, branch: &str, base: &str) -
         )
         .into());
     }
-    record_branch_parent(&git, branch, base, py_strip(&fork.stdout))?;
-    Ok(Ok(format!("생성됨 (기점 {base} · 부모 기록 · {shown})")))
+    let commit = py_strip(&fork.stdout).to_string();
+    record_branch_parent(&git, branch, base, &commit)?;
+    Ok(Ok((format!("생성됨 (기점 {base} · 부모 기록 · {shown})"), Some(commit))))
+}
+
+/// 방금 만든 통합 브랜치를 지운다(묶음 기록을 올리지 못했다). 그사이 커밋이 얹혔으면 둔다. 부모 기록도 함께 지워진다.
+pub fn cluster_drop_branch(ctx: &Ctx, tree: &Path, branch: &str, commit: &str) -> Result<(), PmError> {
+    let run = |args: &[&str]| ctx.git.run_fresh(tree, args, &[], Some(BOARD_GIT_TIMEOUT)).map_err(EngineError::from);
+    let tip = run(&["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")])?;
+    if py_strip(&tip.stdout) != commit {
+        return Ok(());
+    }
+    let deleted = run(&["branch", "-D", branch])?;
+    if deleted.code != 0 {
+        return Err(EngineError::new("명령 실패", format!("방금 만든 통합 브랜치 {branch} 를 지우지 못했다: {}", last_line(&received(&deleted)))).into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -504,7 +517,7 @@ mod tests {
         let tree = home.root().join("work/R_1");
         let existing = FakeGit::new().on(show_ref(0));
         let note = cluster_ensure_branch(&home.ctx(&existing), &tree, "task/x", "main").unwrap().unwrap();
-        assert!(note.starts_with("이미 있음 ("), "{note}");
+        assert!(note.0.starts_with("이미 있음 (") && note.1.is_none(), "{note:?}");
         assert!(!existing.did(&["branch"]));
         let failing = FakeGit::new().on(show_ref(1)).on(|args| {
             args.starts_with(&["branch"]).then(|| Ok(GitOutput { code: 128, stdout: String::new(), stderr: "hint: x\nfatal: cannot lock ref\n\n".into() }))

@@ -6,11 +6,12 @@
 
 use crate::doc_page_store::{load_pages_checked, parse_page};
 use crate::freshness_lint::DocCtx;
-use crate::fs::{is_file, read_text, rewrite_keep_mode};
+use crate::fs::{is_file, read_text};
+use crate::record_push::Edits;
 use crate::manifest_store::strict_exists;
 use crate::paths::{architecture_file, display, domain_dir, resolve_lenient, status_file};
 use pm_core::doc_pages::{DRAFT_STATUS, NON_PAGE_FILES};
-use pm_core::exit::EngineError;
+use pm_core::exit::{EngineError, PmError};
 use pm_core::ticket_rules::parse_ticket_text;
 use pm_pycompat::pyfmt::{py_isspace, py_repr, py_repr_str, py_splitlines, py_strip};
 use pm_pycompat::pyyaml::{safe_load, Value};
@@ -22,12 +23,10 @@ pub enum RepinState {
     Updated,
     Same,
     NotWrittenValidationFailed,
-    NotWrittenWriteFailed,
     ErrorRead(String),
     ErrorNoFrontmatter,
     ErrorYaml(String),
     ErrorEnumeration(String),
-    ErrorWrite(String),
 }
 
 impl RepinState {
@@ -35,7 +34,7 @@ impl RepinState {
     pub fn is_error(&self) -> bool {
         matches!(
             self,
-            RepinState::ErrorRead(_) | RepinState::ErrorNoFrontmatter | RepinState::ErrorYaml(_) | RepinState::ErrorEnumeration(_) | RepinState::ErrorWrite(_)
+            RepinState::ErrorRead(_) | RepinState::ErrorNoFrontmatter | RepinState::ErrorYaml(_) | RepinState::ErrorEnumeration(_)
         )
     }
 }
@@ -46,12 +45,10 @@ impl std::fmt::Display for RepinState {
             RepinState::Updated => f.write_str("updated"),
             RepinState::Same => f.write_str("same"),
             RepinState::NotWrittenValidationFailed => f.write_str("not-written:validation-failed"),
-            RepinState::NotWrittenWriteFailed => f.write_str("not-written:write-failed"),
             RepinState::ErrorRead(text) => write!(f, "error:read:{text}"),
             RepinState::ErrorNoFrontmatter => f.write_str("error:no-frontmatter"),
             RepinState::ErrorYaml(text) => write!(f, "error:yaml:{text}"),
             RepinState::ErrorEnumeration(text) => write!(f, "error:enumeration:{text}"),
-            RepinState::ErrorWrite(text) => write!(f, "error:write:{text}"),
         }
     }
 }
@@ -279,17 +276,27 @@ fn prepare(path: &Path, sha: &str, owner: &str) -> Result<Prepared, EngineError>
     Ok(Prepared::Ready(new_text))
 }
 
-/// `repin_verified_at(home, sha, owner, dry_run=, pages=)` — 모두 검사한 뒤 차례로 쓴다. 검사 오류가 하나라도 있으면 쓰지 않고
-/// 준비된 문서는 `not-written:validation-failed`. 쓰기가 실패하면 그 문서는 `error:write:`, 뒤의 준비된 문서는
-/// `not-written:write-failed` 다. 미리보기는 준비된 문서를 `updated` 로 적는다.
-pub fn repin_verified_at(ctx: &DocCtx, sha: &str, owner: &str, dry_run: bool, pages: Option<&[String]>) -> Result<Vec<(PathBuf, RepinState)>, EngineError> {
+/// `repin_verified_at(home, sha, owner, dry_run=, pages=)` — 모두 검사한 뒤 편집에 쓴다. 검사 오류가 하나라도 있으면 쓰지 않고
+/// 준비된 문서는 `not-written:validation-failed`. 미리보기는 준비된 문서를 `updated` 로 적는다.
+pub fn repin_verified_at(
+    ctx: &DocCtx,
+    edits: &mut Edits,
+    sha: &str,
+    owner: &str,
+    dry_run: bool,
+    pages: Option<&[String]>,
+) -> Result<Vec<(PathBuf, RepinState)>, PmError> {
     let targets = match verified_at_targets(ctx, pages)? {
         Ok(targets) => targets,
         Err((path, message)) => return Ok(vec![(path, RepinState::ErrorEnumeration(message))]),
     };
     let mut prepared = Vec::new();
     for path in targets {
-        let state = prepare(&path, sha, owner)?;
+        // 바탕을 먼저 기억한다. 읽지 못하면 아래 검사가 그 상태를 적는다.
+        let state = match edits.read(&path) {
+            Err(PmError::Engine(error)) => Prepared::Done(RepinState::ErrorRead(error.detail)),
+            result => result.and_then(|_| Ok(prepare(&path, sha, owner)?))?,
+        };
         prepared.push((path, state));
     }
     let blocked = prepared.iter().any(|(_, state)| matches!(state, Prepared::Done(state) if state.is_error()));
@@ -302,20 +309,11 @@ pub fn repin_verified_at(ctx: &DocCtx, sha: &str, owner: &str, dry_run: bool, pa
         return Ok(prepared.into_iter().map(|(path, state)| (path, settle(state, ready.clone()))).collect());
     }
     let mut results = Vec::new();
-    let mut failed = false;
     for (path, state) in prepared {
-        let state = match state {
-            Prepared::Ready(_) if failed => RepinState::NotWrittenWriteFailed,
-            Prepared::Ready(text) => match rewrite_keep_mode(&path, text.as_bytes()) {
-                Ok(()) => RepinState::Updated,
-                Err(error) => {
-                    failed = true;
-                    RepinState::ErrorWrite(error.to_string())
-                }
-            },
-            Prepared::Done(state) => state,
-        };
-        results.push((path, state));
+        if let Prepared::Ready(text) = &state {
+            edits.write_text(&path, text)?;
+        }
+        results.push((path, settle(state, RepinState::Updated)));
     }
     Ok(results)
 }
@@ -353,7 +351,10 @@ mod tests {
     fn run(kit: &Kit, dry_run: bool, pages: Option<&[String]>) -> Vec<(String, String)> {
         let git = ScriptedGit::new();
         let ctx = ctx(kit, &git);
-        repin_verified_at(&ctx, SHA, "self", dry_run, pages).unwrap().into_iter().map(|(path, state)| (shown_path(kit.root(), &path), state.to_string())).collect()
+        let mut edits = Edits::in_repo(kit.root());
+        let results = repin_verified_at(&ctx, &mut edits, SHA, "self", dry_run, pages).unwrap();
+        edits.write_files().unwrap();
+        results.into_iter().map(|(path, state)| (shown_path(kit.root(), &path), state.to_string())).collect()
     }
 
     fn read(kit: &Kit, rel: &str) -> String {
@@ -459,7 +460,8 @@ mod tests {
         std::os::unix::fs::symlink(kit.domain().join("loop1.md"), kit.domain().join("loop2.md")).unwrap();
         let before = read(&kit, ".project_manager/wiki/domain/a.md");
         let git = ScriptedGit::new();
-        let error = repin_verified_at(&ctx(&kit, &git), SHA, "self", false, Some(&pages(&[".project_manager/wiki/domain/a.md", ".project_manager/wiki/domain/loop1.md"]))).unwrap_err();
+        let error = repin_verified_at(&ctx(&kit, &git), &mut Edits::in_repo(kit.root()), SHA, "self", false, Some(&pages(&[".project_manager/wiki/domain/a.md", ".project_manager/wiki/domain/loop1.md"]))).unwrap_err();
+        let PmError::Engine(error) = error else { panic!("{error:?}") };
         assert_eq!(error.kind, "실행 오류", "{error:?}");
         assert!(error.detail.starts_with("Symlink loop from "), "{}", error.detail);
         assert_eq!(read(&kit, ".project_manager/wiki/domain/a.md"), before);
@@ -554,50 +556,6 @@ mod tests {
         assert_eq!(results[0].0, ".project_manager/wiki/domain/broken.md");
         assert!(results[0].1.starts_with(&format!("error:enumeration:{}: ", display(&broken))), "{results:?}");
         assert_eq!(read(&kit, ".project_manager/wiki/architecture.md"), before);
-    }
-
-    /// `test_atomic_write_text_flush_failure_preserves_original_bytes_and_cleans_temp` 바꿔 옮김 — 임시 이름 자리에 폴더를 두면 교체가
-    /// 실패하고 원래 바이트가 남는다.
-    #[test]
-    fn rewrite_failure_preserves_original_bytes() {
-        let kit = kit();
-        let target = kit.root().join(".project_manager").join("wiki").join("architecture.md");
-        let blocker = target.with_file_name(format!(".architecture.md.{}.tmp", std::process::id()));
-        std::fs::create_dir(&blocker).unwrap();
-        std::fs::write(blocker.join("x"), "").unwrap();
-        let before = std::fs::read_to_string(&target).unwrap();
-        assert!(rewrite_keep_mode(&target, b"new").is_err());
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), before);
-    }
-
-    /// `test_repin_write_failure_reports_changed_prefix_and_stops` 바꿔 옮김 — 둘째 문서 쓰기가 실패하면 첫째는 바뀌고 뒤는 쓰지 않는다.
-    #[test]
-    fn repin_write_failure_reports_changed_prefix_and_stops() {
-        let kit = kit();
-        let status = kit.root().join(".project_manager").join("wiki").join("status.md");
-        let blocker = status.with_file_name(format!(".status.md.{}.tmp", std::process::id()));
-        std::fs::create_dir(&blocker).unwrap();
-        std::fs::write(blocker.join("x"), "").unwrap();
-        let before_status = read(&kit, ".project_manager/wiki/status.md");
-        let before_a = read(&kit, ".project_manager/wiki/domain/a.md");
-        let states: Vec<String> = run(&kit, false, None).into_iter().map(|(_, state)| state).collect();
-        assert_eq!(states[0], "updated");
-        assert!(states[1].starts_with("error:write:"), "{states:?}");
-        assert_eq!(&states[2..], ["not-written:write-failed", "not-written:write-failed"]);
-        assert_eq!(read(&kit, ".project_manager/wiki/status.md"), before_status);
-        assert_eq!(read(&kit, ".project_manager/wiki/domain/a.md"), before_a);
-    }
-
-    /// 권한 유지(다른 동작 23) — 읽기 전용 아닌 0o640 문서가 교체 뒤에도 0o640.
-    #[cfg(unix)]
-    #[test]
-    fn rewrite_keeps_mode() {
-        use std::os::unix::fs::PermissionsExt;
-        let kit = kit();
-        let target = kit.root().join(".project_manager").join("wiki").join("architecture.md");
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
-        run(&kit, false, None);
-        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o640);
     }
 
     /// 미리보기는 쓰지 않고 준비된 문서를 `updated` 로 적는다.

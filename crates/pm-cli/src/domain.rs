@@ -197,7 +197,7 @@ fn cmd_list(doc: &DocCtx) -> Result<Exit, PmError> {
 fn touches_from_ticket(doc: &DocCtx, ticket: &str) -> Result<Vec<String>, EngineError> {
     let path = match find_ticket(doc.home, ticket, doc.out) {
         Ok((_, path)) => path,
-        Err(FindTicketError::NotFound(message)) => return Err(EngineError::new("OS 오류", message)),
+        Err(FindTicketError::NotFound(message) | FindTicketError::Duplicate(message)) => return Err(EngineError::new("OS 오류", message)),
         Err(FindTicketError::Engine(error)) => return Err(error),
     };
     let (fm, _) = load_ticket(&path).map_err(load_error)?;

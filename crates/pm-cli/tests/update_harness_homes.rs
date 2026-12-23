@@ -51,6 +51,7 @@ fn harness_homes_render_copy_and_added_blocks() {
     assert_eq!(opencode.read(command), drawn);
     // `core.autocrlf=true` 체크아웃 흉내: git 이 추적하는 UTF-8 글 파일을 모두 CRLF 로 바꿔도 다음 갱신은 계획 줄이 없다(K5).
     opencode.commit();
+    git(&opencode.tmp, &opencode.home, &["config", "core.autocrlf", "true"]);
     for rel in git(&opencode.tmp, &opencode.home, &["ls-files"]).lines() {
         let bytes = std::fs::read(opencode.path(rel)).unwrap();
         if let Ok(text) = String::from_utf8(bytes) {

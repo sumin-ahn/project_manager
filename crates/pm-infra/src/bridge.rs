@@ -8,13 +8,15 @@
 //! 홈 단계(갱신 잠금 안): 거절(R1 판, 1.11 이 아니면 멈춤 줄과 같은 두 명령 안내 → B03 모양 → R2 커밋 안 된 변경(1.11 이 넘긴 목록이
 //! 있으면 그 목록만) → R3 쓸 자리) → 맞춘 판 기록(이 pm, 기본 받는 곳) → 인스턴스 소유 파일(받아들이기 또는 명령 줄 바꾸기, 바꾸기 전 백업)
 //! → 설치 기록(v1.11.0 출하본 기준) → manifest 자기 행 → 옛 log 나누기(B15) → 맞추기(`engine_update::sync_locked_then`: R6-06 → 진입
-//! 스크립트(B06) → `hooks/README.md` → 엔진 사본 폴더 → 기록). 어느 자리에서 멈춰도 `pm update` 한 줄로 이어 간다. 다리는 커밋하지 않고
-//! 네트워크를 쓰지 않는다.
+//! 스크립트(B06) → `hooks/README.md` → 엔진 사본 폴더 → 기록). 어느 자리에서 멈춰도 `pm update` 한 줄로 이어 간다. 맞춘 판 기록을 쓰기 전에
+//! 1.11 이 이 PC 에만 둔 초안과 올리지 않은 board 변경을 원격에 올린다(할 것이 없으면 네트워크를 쓰지 않는다). 그 밖의 바뀐 파일은 커밋하지
+//! 않는다.
 //!
 //! 클론 단계: C1~C6(local.conf·훅·옛 폴더, 1.11 넘어가기가 `.local` 에 남긴 것) 뒤에 `.local` 기록 항목 B22~B33(`bridge_records`). 출력은
 //! 바꾼 것 줄 다음 알림 줄이다.
 
 use crate::adapter_config::{accept_adapter_config, adapter_config_targets, instance_owned_targets, template_dir, AcceptError, AdapterJudgment};
+use crate::bridge_records::{old_drafts, share_board_records};
 use crate::clock::today_local;
 use crate::conf_store::load;
 use crate::ctx::Ctx;
@@ -213,6 +215,7 @@ fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>,
             refuse_not_v111(root)?;
             ctx.out.line(&format!("다리: v1.11 홈을 {} 로 올린다: {}", running.short(), display(root)));
             refuse_before_pin(ctx, listed).map_err(|error| with_guides(error, &rerun_line()))?;
+            share_board_records(ctx).map_err(|error| with_guides(error, &rerun_line()))?.iter().for_each(|line| ctx.out.line(line));
             let pinned = DestRoot::pin(root).map_err(engine)?;
             let pin = EnginePin { version: running.version.clone(), commit: running.commit.clone(), release: DEFAULT_RELEASE_BASE.to_string() };
             write_pin(&pinned, &pin)?;
@@ -256,7 +259,7 @@ fn print_guides(ctx: &Ctx, running: &EngineIdentity, install: &Path, conf_backup
     ctx.out.line(&format!("✓ 다리 끝: {}", running.short()));
     ctx.out.line(&format!("  - 이 PC 의 pm: {}", display(install)));
     ctx.out.line("  - 하네스 세션을 모두 새로 연 터미널에서 다시 시작한다(지운 옛 훅 파일을 부르는 세션은 막힌다)");
-    ctx.out.line("  - 바뀐 파일을 보고 커밋한다(다리는 커밋하지 않는다): git status");
+    ctx.out.line("  - 바뀐 파일을 보고 커밋한다(다리는 이 파일들을 커밋하지 않는다): git status");
     ctx.out.line("  - 다른 PC 는 pull 한 뒤 이 폴더에서 pm update --finish 를 한 번 실행한다(그 PC 에 pm 이 없으면 릴리즈에서 받은 파일로 실행한다)");
     let conf = conf_backup.map(|backup| format!(", local.conf 는 {backup}")).unwrap_or_default();
     ctx.out.line(&format!("  - 되돌리기(커밋 전): 추적 파일은 git restore{conf}, 그리고 .project_manager/engine.pin 을 지운다"));
@@ -827,9 +830,17 @@ fn remove_engine_copy(ctx: &Ctx, root: &Path) -> Result<(), PmError> {
 // ── 클론 단계 ──
 
 /// 클론 단계(C1~C6, 기록 항목 B22~B33) — 항목마다 옛 꼴이 있을 때만 쓴다. 낸 줄을 돌려준다(부르는 쪽이 표준 출력에 쓴다). 정수 아닌 %
-/// 옛 값은 쓰기 전 거절.
+/// 옛 값은 쓰기 전 거절. 다른 PC 가 홈 단계를 마친 clone 이면 이 PC 의 옛 초안과 올리지 않은 board 변경부터 올린다(홈 단계를 도는 PC 는 맞춘 판
+/// 기록을 쓰기 전에 올렸다).
 pub fn clone_stage(ctx: &Ctx) -> Result<CloneReport, PmError> {
-    clone_stage_with_backup(ctx).map(|(report, _)| report)
+    let shared = if v1_marked(&load(&ctx.home.local_conf).map_err(engine)?.values) || !old_drafts(&ctx.home)?.is_empty() {
+        share_board_records(ctx)?
+    } else {
+        Vec::new()
+    };
+    let (mut report, _) = clone_stage_with_backup(ctx)?;
+    report.changed.splice(0..0, shared);
+    Ok(report)
 }
 
 /// 클론 단계와 local.conf 백업 자리(바꿨을 때). v1 클론(C1 앞 local.conf 에 v1 표지 키)은 C1 이 그 키를 지우므로 클론마다 한 번만 참이다.

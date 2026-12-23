@@ -182,14 +182,14 @@ impl Flow {
         Flow::git_in(&tmp, &home, &["init", "-q"]);
         Flow::git_in(&tmp, &home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         let board = home.join(".project_manager/board");
-        for status in ["open", "claimed", "blocked", "done", "discarded", ".drafts", "clusters"] {
+        for status in ["open", "claimed", "blocked", "done", "discarded", "draft", "clusters"] {
             std::fs::create_dir_all(board.join("tickets").join(status)).unwrap();
             std::fs::write(board.join("tickets").join(status).join(".gitkeep"), "").unwrap();
         }
         for (id, status) in [("T-0001", "open"), ("T-0002", "open"), ("T-0003", "blocked"), ("T-0005", "discarded")] {
             std::fs::write(board.join("tickets").join(status).join(format!("{id}-t.md")), spec_text(id, status)).unwrap();
         }
-        std::fs::write(board.join("tickets/.drafts/T-0006-t.md"), spec_text("T-0006", "draft")).unwrap();
+        std::fs::write(board.join("tickets/draft/T-0006-t.md"), spec_text("T-0006", "draft")).unwrap();
         std::fs::write(
             board.join("tickets/clusters/C-gen.md"),
             format!("---\nid: C-gen\ntickets:\n- T-0001\n- T-0002\n- T-0003\n- T-0005\n- T-0006\n{BUDGET}---\n# C-gen\n"),

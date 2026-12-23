@@ -1356,6 +1356,7 @@ mod tests {
     #[test]
     fn json_home_git_section() {
         let home = TestHome::new();
+        std::fs::remove_dir_all(home.home.root.join(".git")).unwrap();
         let (code, out, err) = run(&home, "status", true, false);
         let root = display(&home.home.root);
         assert!(code.starts_with(&format!("거절: [중단] PM 홈이 git 저장소가 아닙니다: {root}.")), "{code}");

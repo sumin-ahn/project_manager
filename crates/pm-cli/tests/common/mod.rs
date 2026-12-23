@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-pub const STATUS_DIRS: [&str; 5] = ["open", "claimed", "blocked", "done", "discarded"];
+pub const STATUS_DIRS: [&str; 6] = ["draft", "open", "claimed", "blocked", "done", "discarded"];
 const CLEARED_PREFIXES: [&str; 6] = ["PM_", "CLAUDE_", "CODEX_", "OPENCODE", "ANTIGRAVITY", "GIT_"];
 const GIT_IDENTITY: [(&str, &str); 4] =
     [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")];
@@ -147,12 +147,38 @@ pub fn null_out() -> pm_infra::out::Out {
 
 /// `pm --home <home> board <args…>` 를 `cwd` 에서 돌린다.
 pub fn pm_in(tmp: &Tmp, home: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Run {
+    share_seeds(tmp, home);
     let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), tmp);
     cmd.arg("--home").arg(home).arg("board").args(args).current_dir(cwd);
     for (key, value) in env {
         cmd.env(key, value);
     }
     finish(cmd)
+}
+
+/// 시험이 직접 쓴 티켓과 묶음 기록은 `pm board` 로 만든 것으로 친다. 커밋하고, 올릴 곳이 있으면 올린다(명령은 기록에 없는 티켓을 받지
+/// 않는다). 이미 추적하는 파일의 고침과 `git add` 표시, 다른 파일은 건드리지 않는다.
+pub fn share_seeds(tmp: &Tmp, home: &Path) {
+    let board = home.join(".project_manager/board");
+    let (repo, tickets) =
+        if board.join(".git").exists() { (board, "tickets") } else { (home.to_path_buf(), ".project_manager/*/tickets") };
+    if !repo.join(".git").exists() {
+        return;
+    }
+    let mut specs: Vec<String> = STATUS_DIRS.iter().map(|status| format!(":(glob){tickets}/{status}/T-*.md")).collect();
+    specs.push(format!(":(glob){tickets}/clusters/C-*.md"));
+    let mut args = vec!["ls-files", "--others", "-z", "--"];
+    args.extend(specs.iter().map(String::as_str));
+    let found = git(tmp, &repo, &args);
+    let seeds: Vec<&str> = found.split('\0').filter(|path| !path.is_empty()).collect();
+    if seeds.is_empty() {
+        return;
+    }
+    git(tmp, &repo, &[&["add", "-f", "--"], seeds.as_slice()].concat());
+    git(tmp, &repo, &[&["commit", "-q", "-m", "fixture", "--only", "--"], seeds.as_slice()].concat());
+    if git_run(tmp, &repo, &["rev-parse", "-q", "--verify", "@{u}"]).code == 0 {
+        git(tmp, &repo, &["push", "-q"]);
+    }
 }
 
 /// `pm board <args…>` 를 `--home` 없이 `cwd` 에서 돌린다(홈 찾기·틀린 저장소 가드 시험).
@@ -236,6 +262,15 @@ pub fn dump(path: &Path, fm: &Value, body: &str) {
     pm_infra::ticket_store::dump_ticket(path, fm, body).unwrap();
 }
 
+/// PM 홈은 자기 git 저장소의 최상위다. 지금까지 만든 것을 첫 커밋으로 둔다(원격은 없다).
+fn start_home_git(tmp: &Tmp, root: &Path) {
+    std::fs::write(root.join(".project_manager/.gitignore"), ".local/\nlocal.conf\nwiki/board.md\n").unwrap();
+    git(tmp, root, &["init", "-q"]);
+    git(tmp, root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    git(tmp, root, &["add", "-A"]);
+    git(tmp, root, &["commit", "-qm", "home init"]);
+}
+
 /// 임시 PM 홈 — `<tmp>/proj`. 티켓 자리는 `board_root/tickets`(인라인은 `.project_manager/wiki`, board git 은
 /// `.project_manager/board`).
 pub struct Home {
@@ -264,6 +299,7 @@ impl Home {
             std::fs::write(pm.join("local.conf"), format!("identity.user={user}\n")).unwrap();
         }
         write_engine_pin(&root);
+        start_home_git(&tmp, &root);
         Home { tmp, root, board_root }
     }
 
@@ -277,6 +313,7 @@ impl Home {
             std::fs::write(pm.join("local.conf"), format!("identity.user={user}\n")).unwrap();
         }
         write_engine_pin(&root);
+        start_home_git(&tmp, &root);
         Home { tmp, board_root: pm.join("board"), root }
     }
 
@@ -297,7 +334,9 @@ impl Home {
         let board = home.root.join(".project_manager").join("board");
         for status in STATUS_DIRS {
             std::fs::create_dir_all(board.join("tickets").join(status)).unwrap();
-            std::fs::write(board.join("tickets").join(status).join(".gitkeep"), "").unwrap();
+            if status != "draft" {
+                std::fs::write(board.join("tickets").join(status).join(".gitkeep"), "").unwrap();
+            }
         }
         std::fs::write(board.join("areas.md"), "# Area Registry\n").unwrap();
         home.board_root = board.clone();
@@ -331,11 +370,36 @@ impl Home {
         self.pm_dir().join(".local").join("worktree-leases.json")
     }
 
-    /// `<상태>/<tid>-t.md` 에 머리말·본문을 쓴다.
+    /// `<상태>/<tid>-t.md` 에 머리말·본문을 쓰고 기록에 올린다(명령은 기록에 없는 티켓을 받지 않는다).
     pub fn put(&self, tid: &str, status: &str, fm: &Value, body: &str) -> PathBuf {
         let path = self.tickets().join(status).join(format!("{tid}-t.md"));
         dump(&path, fm, body);
+        self.share(&path);
         path
+    }
+
+    /// PM 홈 저장소에 원격 `<tmp>/home-remote.git` 을 달고 지금 글을 모두 커밋해 올린다.
+    pub fn with_home_remote(&self) -> PathBuf {
+        let bare = self.tmp.0.join("home-remote.git");
+        self.git(&self.tmp.0, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        self.git(&self.tmp.0, &["--git-dir", bare.to_str().unwrap(), "symbolic-ref", "HEAD", "refs/heads/main"]);
+        self.git(&self.root, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        self.git(&self.root, &["add", "-A"]);
+        self.git(&self.root, &["commit", "-q", "--allow-empty", "-m", "fixture"]);
+        self.git(&self.root, &["push", "-q", "-u", "origin", "main"]);
+        bare
+    }
+
+    /// 티켓 저장소에 이 파일을 커밋하고, 올릴 곳이 있으면 올린다.
+    pub fn share(&self, path: &Path) {
+        let root = if self.board_root.join(".git").exists() { &self.board_root } else { &self.root };
+        self.git(root, &["add", "-A", "-f", "--", path.to_str().unwrap()]);
+        if git_run(&self.tmp, root, &["diff", "--cached", "--quiet"]).code != 0 {
+            self.git(root, &["commit", "-qm", "fixture"]);
+        }
+        if git_run(&self.tmp, root, &["rev-parse", "-q", "--verify", "@{u}"]).code == 0 {
+            self.git(root, &["push", "-q"]);
+        }
     }
 
     /// 그 상태 폴더의 `<tid>-*.md` 파일(하나여야 한다).

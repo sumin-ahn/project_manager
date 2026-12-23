@@ -753,7 +753,7 @@ fn bootstrap_instance_areas_file_follows_board_root() {
 // ── board 조회 (`test_pm_bootstrap_parsers.py`·`test_pm_bootstrap_failsoft.py`·`test_status_dirs_single_truth.py`) ──
 
 /// `test_task_board_lens_excludes_other_task_claim`·`test_collect_board_done_count_positive_via_separate_query`·
-/// `test_pm_bootstrap_dump_counts_and_renders_every_status_dir` — 수는 이 task 렌즈이고 done 은 따로 조회한다. 다섯 상태가 모두 나온다.
+/// `test_pm_bootstrap_dump_counts_and_renders_every_status_dir` — 수는 이 task 렌즈이고 done 은 따로 조회한다. 여섯 상태가 모두 나온다.
 #[test]
 fn board_counts_use_the_task_lens_and_a_separate_done_query() {
     let boot = Boot::new("boot-counts");
@@ -763,7 +763,7 @@ fn board_counts_use_the_task_lens_and_a_separate_done_query() {
     boot.ticket("T-0100", "done", "끝난 일", "t1");
     boot.ticket("T-0101", "done", "끝난 일 둘", "t1");
     let run = boot.ok("t1", SESSION, &[]);
-    assert!(run.out.contains("- done: 2 (task t1) / open: 0 (task t1) / claimed: 1 (task t1) / blocked: 0 (task t1) / discarded: 0 (task t1)"), "{}", run.out);
+    assert!(run.out.contains("- done: 2 (task t1) / draft: 0 (task t1) / open: 0 (task t1) / claimed: 1 (task t1) / blocked: 0 (task t1) / discarded: 0 (task t1)"), "{}", run.out);
     assert!(!run.out.contains("T-9999"), "{}", run.out);
 }
 

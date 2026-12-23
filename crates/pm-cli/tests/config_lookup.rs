@@ -153,7 +153,7 @@ fn with_board_section() {
     let document = pm_pycompat::pyjson::loads(run.out.trim_end()).unwrap();
     let board = document.get("board").unwrap();
     let dumped = |key: &str| pm_pycompat::pyjson::dumps(board.get(key).unwrap(), pm_pycompat::pyjson::JsonLayout::OneLine);
-    assert_eq!(dumped("counts"), r#"{"open": 2, "claimed": 0, "blocked": 0, "done": 0, "discarded": 0}"#);
+    assert_eq!(dumped("counts"), r#"{"draft": 0, "open": 2, "claimed": 0, "blocked": 0, "done": 0, "discarded": 0}"#);
     assert_eq!(dumped("open"), r#"[{"id": "T-0001", "title": "첫째", "claimed_by": null}, {"id": "T-0002", "title": null, "claimed_by": null}]"#);
     assert!(dumped("lint").contains("T-0002"), "{}", dumped("lint"));
     assert_eq!((dumped("regression"), dumped("live_test")), ("null".to_string(), "null".to_string()));

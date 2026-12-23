@@ -116,19 +116,14 @@ fn tier_signals_missing_ticket_is_rc_one() {
 }
 
 #[test]
-fn design_on_a_draft_writes_without_dashboard_or_sync() {
+fn design_on_a_draft_is_pushed_like_any_other_ticket() {
     let h = Home::board_git("design-draft", Some("me"), true);
-    let drafts = h.tickets().join(".drafts");
-    std::fs::create_dir_all(&drafts).unwrap();
     let fm = common::map(vec![("id", s("T-0001")), ("title", s("t")), ("status", s("draft")), ("design", Value::Null)]);
-    common::dump(&drafts.join("T-0001-t.md"), &fm, "# T-0001\n");
-    let head = h.git(&h.board_root, &["rev-parse", "HEAD"]);
+    h.put("T-0001", "draft", &fm, "# T-0001\n");
     let run = h.pm(&["design", "T-0001", "n/a"]);
-    assert_eq!(run.code, 0, "{run:?}");
-    assert!(run.out.contains("local draft"), "{}", run.out);
-    assert_eq!(common::load(&drafts.join("T-0001-t.md")).0.get("design"), Some(&s("n/a")));
-    assert_eq!(h.git(&h.board_root, &["rev-parse", "HEAD"]), head, "draft 의 design 이 board git 동기를 불렀다");
-    assert!(!h.pm_dir().join("wiki/board.md").exists(), "draft 의 design 이 대시보드를 썼다");
+    assert_eq!((run.code, run.out.as_str()), (0, "design set T-0001: n/a\n"), "{run:?}");
+    assert!(h.git(&h.remote(), &["show", "main:tickets/draft/T-0001-t.md"]).contains("\ndesign: n/a\n"));
+    assert!(h.board_md().contains("T-0001"));
 }
 
 #[test]
@@ -136,9 +131,6 @@ fn tier_and_design_commit_the_ticket_on_a_board_git_home() {
     let h = Home::board_git("tier-design", Some("me"), true);
     let fm = common::map(vec![("id", s("T-0001")), ("title", s("t")), ("status", s("open")), ("claimed_by", Value::Null)]);
     h.put("T-0001", "open", &fm, "# T-0001\n");
-    h.git(&h.board_root, &["add", "-A"]);
-    h.git(&h.board_root, &["commit", "-qm", "seed"]);
-    h.git(&h.board_root, &["push", "-q"]);
     let run = h.pm(&["tier", "T-0001", "hard"]);
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(h.git(&h.board_root, &["log", "-1", "--format=%s"]).trim(), "tier T-0001 hard");

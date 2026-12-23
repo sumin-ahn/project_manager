@@ -1,4 +1,4 @@
-//! 다리 클론 단계의 기록 항목(R9-03, B22~B33) — v1.10 이 남긴 `.local` 기록의 옛 꼴을 v2 꼴로 바꾼다. v2.1.0 에서 다리와 함께 지운다.
+//! 다리의 board 기록 올리기(`share_board_records`)와 클론 단계의 기록 항목(R9-03, B22~B33) — v1.10 이 남긴 `.local` 기록의 옛 꼴을 v2 꼴로 바꾼다. v2.1.0 에서 다리와 함께 지운다.
 //!
 //! 항목마다 자기 옛 꼴이 없으면 아무것도 쓰지 않는다(새 홈과 두 번째 실행에서 바뀐 파일·백업·잠금 파일 0). 잠금 없이 먼저 읽어 바꿀 것이
 //! 있을 때만 잠금을 쥐고 다시 읽어 바꾼다. 바꾸는 파일은 먼저 실행의 백업 뿌리에
@@ -6,24 +6,28 @@
 //! 쥔다. 읽기·쓰기·백업 실패는 엔진 오류이고 앞 항목 결과는 남는다(다음 실행이 남은 것만 한다). 객체가 아닌 행과 이 항목들이 다루지
 //! 않는 손상은 건드리지 않고 그 기록을 읽는 명령의 엔진 오류로 남긴다.
 
+use crate::board_git;
 use crate::bridge::CloneReport;
 use crate::clock::{iso_utc_auto, now_utc, today_local};
 use crate::codex_observation::{audit_paths, observation_dir, replace_observation_file, with_observation_lock, OBSERVATION_FILE_NAME};
 use crate::ctx::Ctx;
 use crate::delegate_copy_store::{pm_home_root, replace_record, sorted_row, with_record_lock};
 use crate::delegate_records::{check_row, record_path};
-use crate::fs::{is_absent, is_dir, read_bytes, read_text, FsError};
+use crate::fs::{force_unlink, is_absent, is_dir, read_bytes, read_text, FsError};
 use crate::install_files::{backup_before_inplace_edit, DestRoot};
-use crate::paths::{display, leases_file, log_file, slot_path, task_pm_state_file, task_todo_file, tasks_dir};
+use crate::paths::{areas_file, display, leases_file, log_file, slot_path, task_pm_state_file, task_todo_file, tasks_dir, tickets_dir};
 use crate::pool_store::{read_records_raw, read_tasks, with_lease_lock, write_records_raw};
 use crate::random::uuid4_hex;
+use crate::record_push::{changed_paths, has_unsent, push_record, Place, Planned};
 use crate::regression::{classify_core_record, CoreRecord};
 use crate::review_rounds::{read_records_raw as read_round_records_raw, round_record_lock, round_record_path, write_records};
+use crate::ticket_store::{canonical_ticket_id, sorted_glob, ticket_files};
 use crate::task_store::{ensure_task_pm_state, with_task_todo_lock, write_todo_doc_at, ENDED_DIR_NAME};
 use pm_core::bridge_rules::{
     convert_round_records, merge_old_round_records, old_row_cluster, rust_unreadable_json_line, RoundNotes, BRIDGE_CLOSE_REASON,
 };
 use pm_core::exit::{EngineError, PmError};
+use pm_core::home::Home;
 use pm_core::handoff_text::update_session_window;
 use pm_core::session_history::task_log_highest_session;
 use pm_core::task_rules::todo_created_at;
@@ -98,6 +102,83 @@ pub(crate) fn clone_records(ctx: &Ctx, v1_clone: bool, backup_root: &str, report
     observation_lines(&run, report)?;
     todo_created(&run, &tasks, report)?;
     Ok(())
+}
+
+// ── board 기록 올리기 ──
+
+/// 1.11 이 초안을 두던 자리(`tickets/` 아래). git 에 넣지 않던 폴더라 그 PC 에만 있다.
+const OLD_DRAFTS_DIR: &str = ".drafts";
+const DRAFT_DIR: &str = "draft";
+/// 1.11 이 board `.gitignore` 에 넣던 글.
+const OLD_DRAFTS_IGNORE: &str = "# tickets/.drafts/ = 미충전 draft 티켓 — 설계상 board-git 미커밋(promote 가 open/ 으로 옮긴다).\n\
+    # 선언하지 않으면 draft 가 untracked 로 남아 dirty-tree 관측이 매번 남은 미커밋 변경으로 오탐한다.\n\
+    tickets/.drafts/\n";
+
+/// 옛 초안 폴더의 티켓 파일(이름 차례). 폴더가 없으면 빈 목록.
+pub(crate) fn old_drafts(home: &Home) -> Result<Vec<PathBuf>, PmError> {
+    sorted_glob(&tickets_dir(home).join(OLD_DRAFTS_DIR), "T-*.md").map_err(engine)
+}
+
+/// 1.11 은 초안을 그 PC 에만 두었고, 올리지 못한 board 변경을 남겨 두기도 했다. 2.x 는 원격에 있는 티켓만 잡으므로 이전할 때 모두 올린다.
+/// 올린 뒤에 옛 초안 폴더를 비운다. 올릴 것이 없으면 원격에 가지 않는다. 올리지 못하면 아무것도 바뀌지 않는다.
+pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
+    let tickets = tickets_dir(&ctx.home);
+    let split = board_git::enabled(&ctx.home, ctx.env)?;
+    let drafts = old_drafts(&ctx.home)?;
+    let old_folder = tickets.join(OLD_DRAFTS_DIR);
+    // board 를 떼지 않은 홈은 사용자의 저장소라 기록 자리만 본다.
+    let among = [tickets.clone(), areas_file(&ctx.home)?];
+    let mut held = changed_paths(ctx, Place::Board, (!split).then_some(&among[..]))?;
+    held.retain(|path| !path.starts_with(&old_folder));
+    if drafts.is_empty() && held.is_empty() && !(split && has_unsent(ctx, Place::Board)?) {
+        return Ok(Vec::new());
+    }
+    let recorded = push_record(ctx, Place::Board, &mut |edits| {
+        for path in &held {
+            edits.include(path)?;
+        }
+        let mut taken: BTreeMap<String, &Path> = BTreeMap::new();
+        for draft in &drafts {
+            let name = draft.file_name().expect("폴더 안의 파일이다");
+            let place = tickets.join(DRAFT_DIR).join(name);
+            let bytes = read_bytes(draft).map_err(engine)?;
+            let id = canonical_ticket_id(draft).map_err(engine)?.unwrap_or_else(|| name.to_string_lossy().into_owned());
+            let mut others: Vec<PathBuf> = ticket_files(&ctx.home, &id).map_err(engine)?.into_iter().map(|(_, path)| path).filter(|path| *path != place).collect();
+            others.extend(taken.insert(id.clone(), draft).map(Path::to_path_buf));
+            if edits.read(&place)?.is_some_and(|there| there != bytes) {
+                others.push(place.clone());
+            }
+            if let Some(other) = others.first() {
+                return Err(PmError::Reject(format!(
+                    "[중단] 옛 초안과 번호가 같은 티켓이 있다: {}, {}. 옛 초안의 파일 이름과 `id:` 를 안 쓴 번호로 바꾼 뒤 다시 돌린다",
+                    display(draft),
+                    display(other)
+                )));
+            }
+            edits.write(&place, bytes)?;
+        }
+        if split {
+            let ignore = ctx.home.board_root.join(".gitignore");
+            if let Some(text) = edits.read_text(&ignore)?.filter(|text| text.contains(OLD_DRAFTS_IGNORE)) {
+                let rest = text.replace(OLD_DRAFTS_IGNORE, "");
+                if rest.trim().is_empty() { edits.remove(&ignore)? } else { edits.write_text(&ignore, &rest)? }
+            }
+        }
+        Ok(Planned::Go { message: "1.x 기록 올리기".to_string(), done: () })
+    })?
+    .expect("멈추지 않는 plan 이다");
+    let mut lines = Vec::new();
+    for draft in &drafts {
+        force_unlink(draft, true).map_err(engine)?;
+        lines.push(format!("  [board] 초안을 {DRAFT_DIR}/ 로 옮겼다: {}{}", draft.file_name().unwrap_or_default().to_string_lossy(), recorded.note));
+    }
+    if !held.is_empty() {
+        lines.push(format!("  [board] 올리지 않은 변경 {}개를 올렸다{}", held.len(), recorded.note));
+    }
+    if exists(&old_folder)? && std::fs::read_dir(&old_folder).map_err(|error| engine(FsError::io(error, &old_folder)))?.next().is_none() {
+        std::fs::remove_dir(&old_folder).map_err(|error| engine(FsError::io(error, &old_folder)))?;
+    }
+    Ok(lines)
 }
 
 // ── B22·B23 대여 기록 ──

@@ -75,10 +75,10 @@ fn seed_round(home: &Home, tid: &str, name: &str, text: &str) -> PathBuf {
     path
 }
 
-/// 상태 폴더와 `.drafts` 의 파일 이름에서 읽은 ID(Python `_ids_on_disk` 와 같이 파일 이름 기준).
+/// 상태 폴더와 `draft` 의 파일 이름에서 읽은 ID(Python `_ids_on_disk` 와 같이 파일 이름 기준).
 fn ids_on_disk(home: &Home) -> Vec<String> {
     let mut found = Vec::new();
-    for status in ["open", "claimed", "blocked", "done", "discarded", ".drafts"] {
+    for status in ["open", "claimed", "blocked", "done", "discarded", "draft"] {
         let Ok(entries) = std::fs::read_dir(home.tickets().join(status)) else { continue };
         for entry in entries {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
@@ -210,9 +210,9 @@ fn reid_ticket_in_done_status() {
 #[test]
 fn reid_ticket_in_drafts() {
     let home = board();
-    let draft = seed_status(&home, "T-0036", ".drafts");
+    let draft = seed_status(&home, "T-0036", "draft");
     assert_eq!(reid(&home, &["T-0036", "T-0250"]).code, 0);
-    assert!(home.tickets().join(".drafts/T-0250-slug.md").exists() && !draft.exists());
+    assert!(home.tickets().join("draft/T-0250-slug.md").exists() && !draft.exists());
 }
 
 // ── 참조 고쳐 쓰기 ──────────────────────────────────────────────────────
@@ -360,7 +360,7 @@ fn reid_collision_normalizes_zero_pad_width() {
 #[test]
 fn reid_collision_with_draft_ticket_aborts() {
     let home = board();
-    seed_status(&home, "T-0250", ".drafts");
+    seed_status(&home, "T-0250", "draft");
     seed_ticket(&home, "T-0036");
     let result = reid(&home, &["T-0036", "T-0250"]);
     assert_eq!(result.code, 1);
@@ -446,18 +446,6 @@ fn reid_second_identical_run_is_noop() {
 }
 
 #[test]
-fn reid_home_git_dirty_does_not_abort() {
-    let home = board();
-    seed_ticket(&home, "T-0036");
-    commit_all(&home);
-    home.write(".project_manager/wiki/x.md", "남의 변경\n");
-    let result = home.pm(&["reid", "T-0036", "T-0250"]);
-    assert_eq!(result.code, 0);
-    assert!(result.out.contains("무관한 미커밋 변경"), "{}", result.out);
-    assert_eq!(ids_on_disk(&home), ids(&["T-0250"]));
-}
-
-#[test]
 fn reid_home_git_dirty_does_not_block_dry_run() {
     let home = board();
     seed_ticket(&home, "T-0036");
@@ -466,16 +454,11 @@ fn reid_home_git_dirty_does_not_block_dry_run() {
     assert!(result.out.contains("[dry-run]"));
 }
 
-/// Python 은 board git 함수를 바꿔 끼운다. 여기서는 실제 board git 홈에서 커밋 글·범위·백업 rev 줄을 본다.
+/// Python 은 board git 함수를 바꿔 끼운다. 여기서는 실제 board git 홈에서 커밋 글과 범위를 본다.
 #[test]
-fn reid_board_git_backup_commit_when_separated() {
+fn reid_board_git_commit_when_separated() {
     let home = Home::board_git("reid-bg", Some("me"), false);
     let ticket = seed_ticket(&home, "T-0036");
-    home.git(&home.board_root, &["add", "-A"]);
-    home.git(&home.board_root, &["commit", "-qm", "seed"]);
-    let backup = home.git(&home.board_root, &["rev-parse", "HEAD"]);
-    home.git(&home.root, &["init", "-q"]);
-    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     let result = home.pm(&["reid", "T-0036", "T-0250"]);
     assert_eq!(result.code, 0, "{}", result.err);
     let shown = home.git(&home.board_root, &["show", "--no-renames", "--name-only", "--format=%s", "HEAD"]);
@@ -484,17 +467,6 @@ fn reid_board_git_backup_commit_when_separated() {
     let files: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
     let old = format!("tickets/open/{}", ticket.file_name().unwrap().to_string_lossy());
     assert!(files.contains(&old.as_str()) && files.contains(&"tickets/open/T-0250-slug.md"), "{files:?}");
-    assert!(result.out.contains("백업 rev") && result.out.contains(&backup[..12]), "{}", result.out);
-}
-
-#[test]
-fn reid_board_git_legacy_skips_with_guidance() {
-    let home = board();
-    seed_ticket(&home, "T-0036");
-    let result = reid(&home, &["T-0036", "T-0250"]);
-    assert_eq!(result.code, 0);
-    assert!(result.out.contains("legacy"));
-    assert_eq!(ids_on_disk(&home), ids(&["T-0250"]));
 }
 
 struct Spawned(Child);

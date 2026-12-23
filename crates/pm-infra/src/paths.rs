@@ -57,9 +57,6 @@ pub fn template_file(home: &Home) -> PathBuf {
     tickets_dir(home).join("_template.md")
 }
 
-pub fn drafts_dir(home: &Home) -> PathBuf {
-    tickets_dir(home).join(".drafts")
-}
 
 /// `home.local_dir.parent.parent` — 기록을 가진 소유 PM 홈 뿌리(위임 원문·리뷰 라운드 기록의 기준). Python `Path.parent` 처럼 뿌리의
 /// 부모는 뿌리 자신이다.
@@ -70,6 +67,21 @@ pub(crate) fn local_owner_root(home: &Home) -> PathBuf {
 
 pub fn leases_file(home: &Home) -> PathBuf {
     home.local_dir.join("worktree-leases.json")
+}
+
+/// 기록을 올리는 명령들의 저장소 잠금(`board` 는 따로 뗀 board 저장소).
+pub fn record_lock_file(home: &Home, board: bool) -> PathBuf {
+    home.local_dir.join(if board { "board-git.lock" } else { "home-git.lock" })
+}
+
+/// 올리던 기록의 표식. 원격이 받았는지 모르거나 이 PC 를 맞추지 못한 동안만 있다.
+pub fn record_marker_file(home: &Home, board: bool) -> PathBuf {
+    home.local_dir.join(if board { "record-board.json" } else { "record-home.json" })
+}
+
+/// 기록을 만드는 임시 폴더들의 자리와 이름의 앞부분. 실행마다 새 이름이다.
+pub fn record_tmp_dir(home: &Home, board: bool) -> (PathBuf, String) {
+    (home.local_dir.join("tmp"), if board { "record-board-" } else { "record-home-" }.to_string())
 }
 
 /// `regression_flag` — 회귀 기록(단일 대여 공유 기록).

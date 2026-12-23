@@ -28,6 +28,12 @@ pub fn split_entries(text: &str) -> (&str, Vec<(&str, &str)>) {
     (&text[..first], entries)
 }
 
+/// `pm log add` 가 더하는 항목 글(앞의 빈 줄 포함). 머리의 꼴은 checkpoint 와 같다.
+pub fn build_log_entry(kind: &str, task: Option<&str>, title: &str, body: &str, date: &str) -> String {
+    let subject = task.map_or_else(|| title.to_string(), |task| format!("(task:{task}) — {title}"));
+    format!("\n## [{date}] {kind} | {subject}\n\n{body}\n")
+}
+
 #[cfg(test)]
 mod tests {
     //! Python `test_pm_log.py` 의 `split_entries` 시험 4개.
@@ -37,6 +43,16 @@ mod tests {
     const ENTRY_A: &str = "## [2026-06-10] ticket | T-0001 첫 작업\n본문 A\n\n";
     const ENTRY_B: &str = "## [2026-06-12] handoff | PM 인계 — 한글\n본문 B\n\n";
     const ENTRY_C: &str = "## [2026-06-14] lint | board lint clean\n본문 C\n";
+
+    /// 더한 항목은 앞 항목과 섞이지 않고 하나로 읽힌다.
+    #[test]
+    fn built_entry_is_one_entry() {
+        assert_eq!(build_log_entry("fix", Some("main"), "제목", "본문", "2026-12-23"), "\n## [2026-12-23] fix | (task:main) — 제목\n\n본문\n");
+        let entry = build_log_entry("release-note", None, "제목", "본문\n둘", "2026-12-23");
+        let text = format!("{HEADER}{ENTRY_A}{entry}");
+        let (_, entries) = split_entries(&text);
+        assert_eq!(entries, vec![("2026-06-10", &*format!("{ENTRY_A}\n")), ("2026-12-23", "## [2026-12-23] release-note | 제목\n\n본문\n둘\n")]);
+    }
 
     #[test]
     fn split_entries_zero() {

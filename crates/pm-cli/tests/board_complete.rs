@@ -447,7 +447,9 @@ fn live_git_board() -> Home {
     h
 }
 
+/// board 저장소의 커밋 수. 시험이 심은 티켓은 먼저 커밋한다.
 fn commits(h: &Home) -> usize {
+    common::share_seeds(&h.tmp, &h.root);
     git(&h.tmp, &h.board_root, &["rev-list", "--count", "HEAD"]).trim().parse().unwrap()
 }
 
@@ -490,6 +492,7 @@ fn cluster_close_binding_requires_closing_records() {
     let h = live_git_board();
     let tid = "T-9886";
     let claimed = seed_member(&h, tid);
+    seed_cluster(&h, "C-check", &[tid], "open");
     let commits_before = commits(&h);
     for status in ["open", "review", "fix", "closed"] {
         let record = seed_cluster(&h, "C-check", &[tid], status);
@@ -536,9 +539,9 @@ fn cluster_binding_rejects_unreadable_record_catalog() {
     let tid = "T-9885";
     let claimed = seed_member(&h, tid);
     let record = seed_cluster(&h, "C-check", &[tid], "closing");
-    let (ticket_before, record_before, commits_before) = (std::fs::read(&claimed).unwrap(), std::fs::read(&record).unwrap(), commits(&h));
     let broken = h.tickets().join("clusters/C-broken.md");
     std::fs::write(&broken, "---\nid: C-broken\ntickets: [T-9885\n---\n").unwrap();
+    let (ticket_before, record_before, commits_before) = (std::fs::read(&claimed).unwrap(), std::fs::read(&record).unwrap(), commits(&h));
     let run = complete(&h, tid, &["--cluster-close", "C-check"]);
     assert_eq!(run.code, 1);
     assert!(run.err.contains("전수 확인할 수 없어"), "{}", run.err);
@@ -733,7 +736,7 @@ fn check_without_rounds_directory_is_silent() {
 // ── test_board_git_sync.py ───────────────────────────────────────────────
 
 #[test]
-fn complete_best_effort_offline_still_completes() {
+fn complete_with_an_unreachable_remote_changes_nothing() {
     let h = Home::board_git("offline", Some("me"), true);
     let task = "binding-task";
     h.product_slot("binding", 1, task);
@@ -742,13 +745,18 @@ fn complete_best_effort_offline_still_completes() {
         ("claimed_by", pm_pycompat::pyyaml::Value::Null), ("depends_on", common::seq(&[])),
     ]);
     h.put("T-0001", "open", &fm, "# T-0001 — t\n\n## 목표\nx\n\n## 완료 조건 (Definition of Done)\n- [x] 구현\n");
-    h.git(&h.board_root, &["add", "-A"]);
-    h.git(&h.board_root, &["commit", "-qm", "seed"]);
-    h.git(&h.board_root, &["push", "-q"]);
     assert_eq!(h.pm(&["claim", "T-0001", "--task", task, "--user", "me"]).code, 0);
-    std::fs::remove_dir_all(h.remote()).unwrap();
-    let run = h.pm(&["complete", "T-0001", "--tests-pass", "--allow-missing-log", "--task", task]);
-    assert_eq!(run.code, 0, "{run:?}");
+    let claimed = std::fs::read(h.at("T-0001", "claimed")).unwrap();
+    let away = h.tmp.0.join("away.git");
+    std::fs::rename(h.remote(), &away).unwrap();
+    let args = ["complete", "T-0001", "--tests-pass", "--allow-missing-log", "--task", task];
+    let run = h.pm(&args);
+    assert_eq!((run.code, run.out.as_str()), (1, ""), "{run:?}");
+    assert!(run.err.contains("원격에 닿지 못했다. 바뀐 것은 없다"), "{}", run.err);
+    assert_eq!(std::fs::read(h.at("T-0001", "claimed")).unwrap(), claimed);
+    assert!(h.find("T-0001", "done").is_none());
+    // 원격이 돌아오면 같은 명령이 그대로 된다.
+    std::fs::rename(&away, h.remote()).unwrap();
+    assert_eq!(h.pm(&args).code, 0);
     assert!(h.find("T-0001", "done").is_some());
-    assert!(run.err.contains("보류") || run.err.contains("sync"), "{}", run.err);
 }

@@ -3,22 +3,23 @@
 //!
 //! `show`: 첫 줄은 Python 셋 가운데 하나(local.conf 없음·미등록·`<값>  (<url|path>)`, local.conf 는 엄격 읽기 PD2), 둘째 줄은 판 고정의
 //! 받는 곳(`release:`, D7). `set`: local.conf 없음 → 형태 안전 검증 → 줄 나눔·제어 문자 → URL 이면 받는 곳 꼴(7.2절)과 고정 판의
-//! `SHA256SUMS` 받기(자산 셋이 한 줄씩) 뒤 판 고정 `release=` 만 쓴다(D4), 경로면 홈 뿌리 기준 폴더·git checkout 확인(D5) 뒤 local.conf
+//! `SHA256SUMS` 받기(자산 셋이 한 줄씩) 뒤 판 고정 `release=` 만 바꿔 올린다(D4), 경로면 홈 뿌리 기준 폴더·git checkout 확인(D5) 뒤 local.conf
 //! `upstream.path` 를 쓴다. 막는 조건은 모두 쓰기 전에 보고 거절은 `[중단] upstream 값 거부 (기록 안 함) — <사유>` 와 1 이다. 보호 검사
 //! 계약 다시 설치는 하지 않는다(7단계, D6). `ls-remote` 도달성 확인은 옮기지 않는다(U1-A).
 
-use pm_core::engine_pin::EnginePin;
+use crate::record::record;
+use pm_core::engine_pin::{render_pin, EnginePin, ENGINE_PIN_RELPATH};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::platform::Os;
 use pm_core::release_rules::{asset_url, sums_entry, validate_release_base, SumsError, RELEASE_ASSETS, SUMS_NAME};
 use pm_core::upstream_rules::{classify_upstream, validate_upstream_value, UpstreamKind};
 use pm_infra::ctx::Ctx;
 use pm_infra::engine_fetch::{download_bytes, FetchError, DOWNLOAD_TIMEOUT};
-use pm_infra::engine_pin_store::{read_pin, write_pin};
+use pm_infra::engine_pin_store::read_pin;
 use pm_infra::install_conf::write_conf_keys;
-use pm_infra::install_files::DestRoot;
 use pm_infra::paths::display;
 use pm_infra::process::InterruptGuard;
+use pm_infra::record_push::{Place, Planned};
 use pm_infra::stores::local_config_file;
 use pm_infra::user_home::{expanduser_text, Expansion, SystemPasswd};
 use pm_pycompat::pyfmt::py_repr_str;
@@ -116,12 +117,12 @@ fn set_release(ctx: &Ctx, value: &str, guard: &InterruptGuard) -> Result<Exit, P
         };
         return Ok(refuse(ctx, &format!("{base} 에서 고정 판 {} 의 SHA256SUMS {problem}", pin.version)));
     }
-    let root = DestRoot::pin(&ctx.home.root).map_err(|error| PmError::Engine(error.into()))?;
-    write_pin(&root, &EnginePin { release: base.clone(), ..pin })?;
-    ctx.out.line(&format!(
-        "✓ 릴리즈 받는 곳 설정: {base} — pm update 가 이 주소에서 받는다. .project_manager/engine.pin 을 커밋한다."
-    ));
-    Ok(Exit::Success)
+    record(ctx, Place::Home, &mut |ctx, edits| {
+        let pin = read_pin(&ctx.home.root)?;
+        let path = ENGINE_PIN_RELPATH.split('/').fold(ctx.home.root.clone(), |path, part| path.join(part));
+        edits.write(&path, render_pin(&EnginePin { release: base.clone(), ..pin }).into_bytes())?;
+        Ok(Planned::Go { message: format!("config upstream {base}"), done: format!("✓ 릴리즈 받는 곳 설정: {base} — pm update 가 이 주소에서 받는다") })
+    })
 }
 
 /// 경로 — `~` 를 푼 값(글에 쓴다)을 홈 뿌리 기준으로 확인(폴더 → git checkout) 뒤 local.conf `upstream.path` 를 쓴다.

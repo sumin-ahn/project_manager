@@ -261,7 +261,7 @@ pub fn read_text_lossy(path: &Path) -> Result<String, FsError> {
     Ok(universal_newlines(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-fn universal_newlines(text: String) -> String {
+pub(crate) fn universal_newlines(text: String) -> String {
     if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text }
 }
 

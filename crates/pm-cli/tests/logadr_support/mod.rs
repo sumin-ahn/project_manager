@@ -82,6 +82,8 @@ impl LHome {
         crate::common::write_engine_pin(&home.root);
         home.write(".project_manager/wiki/log/current.md", LOG_HEADER);
         std::fs::create_dir_all(home.path(".project_manager/.local")).unwrap();
+        home.write(".project_manager/.gitignore", ".local/\nlocal.conf\nwiki/board.md\n");
+        home.git_init();
         home
     }
 
@@ -145,6 +147,11 @@ impl LHome {
         out
     }
 
+    /// `.local`(잠금 파일이 생긴다) 밖의 모든 파일.
+    pub fn documents(&self) -> Vec<(String, Vec<u8>)> {
+        self.tree().into_iter().filter(|(path, _)| !path.starts_with(".project_manager/.local/")).collect()
+    }
+
     /// 홈 뿌리를 git 저장소로(커밋 하나).
     pub fn git_init(&self) -> String {
         git(&self.tmp, &self.root, &["init", "-q"]);
@@ -156,6 +163,33 @@ impl LHome {
         git(&self.tmp, &self.root, &["add", "-A"]);
         git(&self.tmp, &self.root, &["commit", "-q", "--allow-empty", "-m", message]);
         git(&self.tmp, &self.root, &["rev-parse", "HEAD"]).trim().to_string()
+    }
+
+    /// 원격 `<임시>/remote.git` 을 달고 지금 커밋을 올린다.
+    pub fn with_remote(&self) {
+        let bare = self.tmp.0.join("remote.git");
+        let bare = bare.to_str().unwrap();
+        git(&self.tmp, &self.tmp.0, &["init", "-q", "--bare", bare]);
+        git(&self.tmp, &self.tmp.0, &["--git-dir", bare, "symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(&self.tmp, &self.root, &["remote", "add", "origin", bare]);
+        git(&self.tmp, &self.root, &["push", "-q", "-u", "origin", "main"]);
+    }
+
+    /// 원격 main 의 파일 글.
+    pub fn on_remote(&self, relative: &str) -> String {
+        git(&self.tmp, &self.tmp.0.join("remote.git"), &["show", &format!("main:{relative}")])
+    }
+
+    /// 다른 PC 의 clone 이 파일 하나를 써서 올린다.
+    pub fn other_clone_writes(&self, relative: &str, text: &str) {
+        let other = self.tmp.0.join("other");
+        if !other.exists() {
+            git(&self.tmp, &self.tmp.0, &["clone", "-q", self.tmp.0.join("remote.git").to_str().unwrap(), other.to_str().unwrap()]);
+        }
+        std::fs::write(other.join(relative), text).unwrap();
+        git(&self.tmp, &other, &["add", "-A"]);
+        git(&self.tmp, &other, &["commit", "-q", "-m", "other"]);
+        git(&self.tmp, &other, &["push", "-q"]);
     }
 
     pub fn env(&self, extra: &[(&str, &str)]) -> Env {
@@ -206,7 +240,8 @@ impl LHome {
             Some(bytes) => {
                 cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
                 let mut child = cmd.spawn().unwrap();
-                child.stdin.take().unwrap().write_all(bytes).unwrap();
+                // 읽지 않고 끝나는 명령이면 관이 먼저 닫힌다.
+                let _ = child.stdin.take().unwrap().write_all(bytes);
                 child.wait_with_output().unwrap()
             }
         };

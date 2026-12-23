@@ -166,7 +166,7 @@ mod tests {
         std::fs::write(dir.join(format!("{id}-t.md")), format!("---\nid: {id}\ntitle: 제목 {id}\nstatus: {status}\n{extra}---\n# {id}\n\n## 목표\nx\n")).unwrap();
     }
 
-    /// `test_status_snapshot_counts_open_rows_and_check_records` — 상태 폴더 다섯만 세고(.drafts 밖), open 행은 id 차례, 기록 파일이
+    /// `test_status_snapshot_counts_open_rows_and_check_records` — 상태 폴더마다 세고, open 행은 id 차례, 기록 파일이
     /// 없으면 null, 있으면 그 객체.
     #[test]
     fn counts_open_rows_and_check_records() {
@@ -176,11 +176,11 @@ mod tests {
         ticket(&root, "open", "T-0001", "claimed_by: null\n");
         ticket(&root, "claimed", "T-0003", "claimed_by: s1\n");
         ticket(&root, "done", "T-0004", "");
-        ticket(&root, ".drafts", "T-0005", "");
+        ticket(&root, "draft", "T-0005", "");
         std::fs::create_dir_all(root.join(".project_manager/.local")).unwrap();
         let (document, _) = snapshot(&root);
         let document = document.unwrap();
-        assert_eq!(dumps(document.get("counts").unwrap(), JsonLayout::OneLine), r#"{"open": 2, "claimed": 1, "blocked": 0, "done": 1, "discarded": 0}"#);
+        assert_eq!(dumps(document.get("counts").unwrap(), JsonLayout::OneLine), r#"{"draft": 1, "open": 2, "claimed": 1, "blocked": 0, "done": 1, "discarded": 0}"#);
         assert_eq!(
             dumps(document.get("open").unwrap(), JsonLayout::OneLine),
             r#"[{"id": "T-0001", "title": "제목 T-0001", "claimed_by": null}, {"id": "T-0002", "title": "제목 T-0002", "claimed_by": null}]"#

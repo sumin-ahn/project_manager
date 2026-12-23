@@ -450,7 +450,7 @@ fn snapshot_record_section_lists_tasks_leases_and_tickets() {
     let tickets = pm_infra::paths::display(&h.path(".project_manager/wiki/tickets"));
     assert_eq!(
         section(&run.out),
-        format!("- 활성 tasks (2): doc, main\n- worktree leases: idle 1, leased 1\n- 현재 task 슬롯: work/product_1\n- board tickets: open 0 / claimed 0 / blocked 0 / done 1 / discarded 0\n- tickets 경로: {tickets}\n")
+        format!("- 활성 tasks (2): doc, main\n- worktree leases: idle 1, leased 1\n- 현재 task 슬롯: work/product_1\n- board tickets: draft 0 / open 0 / claimed 0 / blocked 0 / done 1 / discarded 0\n- tickets 경로: {tickets}\n")
     );
 }
 
@@ -563,7 +563,7 @@ fn snapshot_empty_board_dir_keeps_tickets() {
     h.write(".project_manager/wiki/tickets/open/T-0001-x.md", "x\n");
     std::fs::create_dir_all(h.path(".project_manager/board")).unwrap();
     let run = h.ok(&["log", "snapshot", "--session-id", "s-main"]);
-    assert!(run.out.contains("- board tickets: open 1 / claimed 0 / blocked 0 / done 0 / discarded 0\n"), "{}", run.out);
+    assert!(run.out.contains("- board tickets: draft 0 / open 1 / claimed 0 / blocked 0 / done 0 / discarded 0\n"), "{}", run.out);
     let tickets = h.path(".project_manager/wiki/tickets");
     assert!(run.out.contains(&format!("- tickets 경로: {}\n", pm_infra::paths::display(&tickets))), "{}", run.out);
 }

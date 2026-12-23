@@ -5,6 +5,7 @@
 //! 쓴다. 허용·우회 변수는 이 시험이 띄운 `pm` 프로세스의 환경에만 준다.
 
 use crate::common;
+use crate::slot_home::{Layout, SlotHome};
 
 use common::verify_home::{Fake, VerifyHome, SLOT};
 use common::{hermetic, Run};
@@ -683,6 +684,44 @@ fn home_pre_push_runs_regression_then_lint() {
     let run = hook(&v, &v.home.root, &["home-pre-push"], "", &[]);
     rejected(&run);
     assert!(run.out.contains("lint-hook-removed"), "{run:?}");
+}
+
+/// `pm` 이 만든 기록은 lint 가 막는 홈에서도 올라간다(다른 세션이 쓰던 문서 하나가 모든 기록을 막지 않는다). 같은 훅이 사람의 push 는
+/// 그대로 막고, 사용자가 표식을 흉내 내도 커밋이 다르면 막는다.
+#[test]
+fn own_records_pass_the_home_hook_and_hand_pushes_do_not() {
+    let home = SlotHome::new("hook-own", Layout::A);
+    home.ok(&["board", "init"]);
+    std::fs::create_dir_all(home.home.join(".project_manager/wiki/log")).unwrap();
+    std::fs::write(home.home.join(".project_manager/wiki/log/current.md"), "# log\n").unwrap();
+    let server = home.tmp.0.join("server.git");
+    home.git(&home.tmp.0, &["init", "-q", "--bare", server.to_str().unwrap()]);
+    home.git(&home.home, &["add", "-A", "--", ".", ":!.project_manager/board"]);
+    home.git(&home.home, &["commit", "-q", "--allow-empty", "-m", "home"]);
+    home.git(&home.home, &["remote", "add", "origin", server.to_str().unwrap()]);
+    home.git(&home.home, &["push", "-q", "-u", "origin", "HEAD:main"]);
+    // 손 push 를 막는 것: 지운 lint 훅이 남아 있다.
+    std::fs::create_dir_all(home.home.join(".project_manager/hooks")).unwrap();
+    std::fs::write(home.home.join(".project_manager/hooks/lint_demo.py"), "def check(home):\n    return ['x']\n").unwrap();
+    let on_server = || home.git(&server, &["rev-parse", "main"]);
+    let push = || {
+        let output = hermetic("git", &home.tmp).arg("-C").arg(&home.home).args(["push", "-q", "origin", "HEAD:main"]).output().unwrap();
+        (output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let before = on_server();
+    home.ok(&["log", "add", "note", "제목", "글"]);
+    assert_ne!(on_server(), before, "기록이 올라갔다");
+    assert_eq!(on_server(), home.git(&home.home, &["rev-parse", "HEAD"]));
+
+    home.git(&home.home, &["commit", "-q", "--allow-empty", "-m", "hand"]);
+    let before = on_server();
+    let marker = home.home.join(".project_manager/.local/record-home.json");
+    let (pushed, err) = push();
+    assert!(!pushed && !marker.exists(), "{err}");
+    std::fs::write(&marker, format!("{{\"commit\": \"{0}\", \"base\": \"{0}\", \"needs\": \"\"}}", before.trim())).unwrap();
+    let (pushed, err) = push();
+    assert!(!pushed, "{err}");
+    assert_eq!(on_server(), before);
 }
 
 /// 새 시험 D12(9-1 표 14번) — `regression check` 의 엔진 오류는 `run` 으로 넘어가지 않고 그대로 올라간다.

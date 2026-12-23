@@ -1861,3 +1861,33 @@ fn role_cards_ship_with_every_harness_and_stay_short() {
         }
     }
 }
+
+/// 초안 폴더의 옛 이름은 1.x 이전 코드(`bridge_records.rs`) 한 곳에만 있다. 제품 코드와 출하 문서 어디에도 없다.
+#[test]
+fn the_old_draft_folder_name_lives_only_in_the_bridge() {
+    let old = concat!(".", "drafts");
+    let mut found: Vec<String> = docs().iter().filter(|doc| doc.text.contains(old)).map(|doc| doc.key.clone()).collect();
+    // `src` 바로 아래에서는 `lib.rs` 가 이름을 적은 파일만 빌드에 든다.
+    let built = |path: &std::path::Path| {
+        let library = path.with_file_name("lib.rs");
+        let stem = path.file_stem().unwrap().to_string_lossy();
+        !library.is_file() || std::fs::read_to_string(library).unwrap().contains(&format!("mod {stem};"))
+    };
+    let mut folders: Vec<PathBuf> = ["pm-core", "pm-infra", "pm-cli", "pm-pycompat"].iter().map(|name| repo_root().join("crates").join(name).join("src")).collect();
+    let mut sources = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") && built(&path) {
+                sources += 1;
+                if std::fs::read_to_string(&path).unwrap().contains(old) {
+                    found.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    assert!(sources > 100 && docs().len() > 50, "{sources} {}", docs().len());
+    assert_eq!(found, ["bridge_records.rs"]);
+}

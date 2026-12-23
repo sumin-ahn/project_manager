@@ -8,7 +8,6 @@
 //! 놓기는 되돌릴 수 없는 삭제를 마지막에 두고 앞을 모두 멱등 기록으로 만든다(다시 실행은 남은 일을 끝낸다).
 //! `_refund_check_rejected_ticket_copy` 는 R4-09 가 옮긴다.
 
-use crate::board_git;
 use crate::clock::{iso_utc_auto, today_local};
 use crate::cluster_store::cluster_live_members;
 use crate::ctx::Ctx;
@@ -259,8 +258,8 @@ fn prepare_cluster_copy_with(
         let message = format!("ticket-prepare {cluster} {role}");
         let synced = fault(Stage::Sync)
             .map_err(|error| PmError::from(EngineError::new("OS 오류", error.to_string())))
-            .and_then(|()| rounds_mutation_sync_paths(&ctx.home, ctx.git, ctx.env, ctx.clock, ctx.out, &message, &form_sync_paths));
-        let ready = synced.map_err(|error| {
+            .and_then(|()| rounds_mutation_sync_paths(ctx, &message, &form_sync_paths));
+        synced.map_err(|error| {
             let detail = match error {
                 PmError::Engine(error) => error.detail,
                 PmError::Reject(text) => text,
@@ -268,13 +267,6 @@ fn prepare_cluster_copy_with(
             let residue: Vec<String> = reserved.iter().map(|record| reserved_round_residue(&record.board_rel, record.ordinal)).collect();
             CopyError::delegate(format!("준비 완료 후 보드 기록 실패: {detail}; run-dir={}{}", display(&run_dir), residue.join(" · ")))
         })?;
-        ctx.out.err_line(if !board_git::enabled(&ctx.home, ctx.env)? {
-            "ticket prepare: 별도 board-git 없음 (기존 no-op 기록)"
-        } else if ready {
-            "ticket prepare: 새 빈 양식 로컬 기록 완료 (원격 동기 보류는 board sync 경고로 안내)"
-        } else {
-            "ticket prepare: 새 빈 양식 로컬 기록 보류 (local-only/uncommitted)"
-        });
     }
     Ok(ClusterCopyPlan { run_dir, cluster: cluster.to_string(), run_id, role: role.to_string(), rounds: plans })
 }
@@ -412,7 +404,6 @@ fn lay_down(
     let mut form_sync_paths = Vec::new();
     locked(&ctx.home, || {
         let sequence = budget_sequence(ctx, cluster)?;
-        let mut formal = Vec::new();
         for (ticket, spec) in judged.members.iter().zip(&judged.specs) {
             let _ = spec;
             let Some((status, _)) = find_ticket_exact(&ctx.home, ticket)? else {
@@ -421,7 +412,6 @@ fn lay_down(
             if let Some(refusal) = status_refusal(ticket, role, &status) {
                 return Err(refusal);
             }
-            formal.push(status != DRAFT_STATUS);
             if request.reopen_ordinal.is_some() {
                 continue;
             }
@@ -448,7 +438,7 @@ fn lay_down(
             }
             record.board_rel = board_relative_path(&ctx.home, &board_path)?;
             fault(Stage::Reserved).map_err(|error| FsError::io(error, &board_path))?;
-            if request.reopen_ordinal.is_none() && formal[index] {
+            if request.reopen_ordinal.is_none() {
                 form_sync_paths.push(board_path);
             }
         }
@@ -688,7 +678,8 @@ fn abandon_ticket_copy_with(ctx: &Ctx, request: &AbandonRequest, fault: Fault) -
     if (!board_present && (unlinked || run_dir_present)) || (baseline.is_some() && (marker_issued || run_dir_present)) {
         let message = format!("ticket-abandon {ticket} {role}");
         fault(Stage::AbandonSync).map_err(|error| EngineError::new("실행 오류", error.to_string()))?;
-        sync_ready = rounds_mutation_sync_paths(&ctx.home, ctx.git, ctx.env, ctx.clock, ctx.out, &message, std::slice::from_ref(&board_path))?;
+        rounds_mutation_sync_paths(ctx, &message, std::slice::from_ref(&board_path))?;
+        sync_ready = true;
     }
     if lexists(&run_dir)? {
         fault(Stage::AbandonBeforeRecheck).map_err(|error| FsError::io(error, &expected))?;
@@ -933,27 +924,18 @@ mod tests {
         }
     }
 
-    /// 동기 대상은 마지막 예약 때의 상태로 정한다 — draft 멤버는 동기하지 않고, 판정 뒤 상태가 바뀌면 바뀐 상태를 따른다(Python
-    /// `test_t0928_prepare_boundaries_use_final_reservation_status`(4)).
+    /// 예약한 라운드는 티켓의 상태(판정 뒤 바뀐 것 포함)와 상관없이 모두 올린다. draft 도 board 에 있는 티켓이다.
     #[test]
-    fn prepare_sync_targets_follow_the_final_reservation_status() {
+    fn prepare_shares_the_rounds_of_draft_and_open_tickets() {
         let set_status = |flow: &Flow, ticket: &str, to: &str| {
-            let board = &flow.board;
-            let (from_dir, to_dir) = if to == "draft" { ("open", ".drafts") } else { (".drafts", "open") };
-            let from = board.join("tickets").join(from_dir).join(format!("{ticket}-t.md"));
-            if from.exists() {
-                std::fs::write(&from, spec_text_status(ticket, to)).unwrap();
-                std::fs::rename(&from, board.join("tickets").join(to_dir).join(format!("{ticket}-t.md"))).unwrap();
-            }
+            let folder = |status: &str| flow.board.join("tickets").join(status).join(format!("{ticket}-t.md"));
+            std::fs::remove_file(folder(if to == "draft" { "open" } else { "draft" })).unwrap();
+            std::fs::write(folder(to), spec_text_status(ticket, to)).unwrap();
         };
-        // (상태, 처음 draft 인 멤버, 판정 뒤 T-0002 를 옮길 상태, 동기 커밋에 오르는 멤버)
-        let cases: [(&str, &[&str], Option<&str>, &[&str]); 4] = [
-            ("draft", &["T-0001", "T-0002"], None, &[]),
-            ("mixed", &["T-0002"], None, &["T-0001"]),
-            ("final-draft", &[], Some("draft"), &["T-0001"]),
-            ("final-formal", &["T-0002"], Some("open"), &["T-0001", "T-0002"]),
-        ];
-        for (name, drafts, later, synced) in cases {
+        // (이름, 처음 draft 인 멤버, 판정 뒤 T-0002 를 옮길 상태)
+        let cases: [(&str, &[&str], Option<&str>); 4] =
+            [("draft", &["T-0001", "T-0002"], None), ("mixed", &["T-0002"], None), ("final-draft", &[], Some("draft")), ("final-formal", &["T-0002"], Some("open"))];
+        for (name, drafts, later) in cases {
             let flow = Flow::pool("status");
             for ticket in drafts {
                 set_status(&flow, ticket, "draft");
@@ -966,18 +948,12 @@ mod tests {
                 Ok(())
             };
             prepare_cluster_with(&flow, &["T-0001", "T-0002"], "architect", &fault).value.unwrap();
-            let logs = flow.board_log();
-            if synced.is_empty() {
-                assert_eq!(logs.len(), log, "{name}");
-                continue;
-            }
-            assert_eq!(logs.len(), log + 1, "{name}");
-            let expected: Vec<String> = synced.iter().map(|ticket| format!("tickets/rounds/{ticket}/01-architect.md")).collect();
-            assert_eq!(committed_rounds(&flow), expected, "{name}");
+            assert_eq!(flow.board_log().len(), log + 1, "{name}");
+            assert_eq!(committed_rounds(&flow), ["tickets/rounds/T-0001/01-architect.md", "tickets/rounds/T-0002/01-architect.md"], "{name}");
         }
     }
 
-    /// board HEAD 커밋이 올린 라운드 파일(첫 동기가 함께 올리는 board 설정 파일 둘은 뺀다).
+    /// board HEAD 커밋이 올린 라운드 파일.
     fn committed_rounds(flow: &Flow) -> Vec<String> {
         let names = flow.git(&flow.board, &["show", "--format=", "--name-only", "HEAD"]);
         names.lines().filter(|name| name.starts_with("tickets/rounds/")).map(str::to_string).collect()

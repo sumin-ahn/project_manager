@@ -5,7 +5,7 @@
 //! 하네스는 `import_support::Lab` 의 가짜 하네스 폴더만 PATH 에 있다.
 
 use crate::common::{git, Run};
-use crate::import_support::{rel, Lab};
+use crate::import_support::{fill_ticket_file, rel, Lab};
 use pm_core::bootstrap_card::command_card_markdown;
 use pm_core::shell_policy::shlex_split;
 use std::collections::{BTreeMap, BTreeSet};
@@ -163,14 +163,6 @@ fn field(path: &Path, key: &str) -> Option<String> {
     std::fs::read_to_string(path).unwrap().lines().find_map(|line| line.strip_prefix(&prefix).map(|value| value.trim().to_string()))
 }
 
-/// `## 제목` 부터 첫 빈 줄까지를 `body` 로 바꾼다(본문 자리표시자 채우기).
-fn replace_section(text: &str, heading: &str, body: &str) -> String {
-    let start_mark = format!("## {heading}\n");
-    let start = text.find(&start_mark).unwrap_or_else(|| panic!("티켓에 `## {heading}` 가 없다")) + start_mark.len();
-    let end = start + text[start..].find("\n\n").expect("절 끝이 없다") + 2;
-    format!("{}{body}\n\n{}", &text[..start], &text[end..])
-}
-
 // ---------------------------------------------------------------- 채택자
 
 /// 설치한 채택자 홈 하나(임시 뿌리·가짜 하네스 포함).
@@ -293,18 +285,7 @@ impl Adopter {
 
     /// promote 전 본문 자리표시자 채우기(사람이 하는 일). `touches` 는 frontmatter 목록.
     fn fill_ticket(&self, tid: &str, touches: &[&str]) {
-        let path = self.ticket(tid);
-        let mut text = std::fs::read_to_string(&path).unwrap();
-        for (heading, body) in [("목표", "카드 흐름 확인."), ("인터페이스", "없음."), ("결정", "없음."), ("참고", "- 없음")] {
-            text = replace_section(&text, heading, body);
-        }
-        text = replace_section(&text, "완료 조건 (Definition of Done)", "- [ ] 카드 흐름 확인");
-        if !touches.is_empty() {
-            assert!(text.contains("touches: []"), "{text}");
-            let listed: String = touches.iter().map(|item| format!("\n- {item}")).collect();
-            text = text.replacen("touches: []", &format!("touches:{listed}"), 1);
-        }
-        std::fs::write(path, text).unwrap();
+        fill_ticket_file(&self.ticket(tid), touches);
     }
 
     fn check_dod(&self, tid: &str) {
@@ -318,7 +299,7 @@ impl Adopter {
     }
 
     fn cluster_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(self.cluster_dir()).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+        let mut names: Vec<String> = std::fs::read_dir(self.cluster_dir()).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         names
     }
@@ -394,7 +375,7 @@ fn card_lines_close_first_ticket() {
 
 /// Python `test_t0960_card_draft_notes_follow_board_shape` — 카드의 new·promote·claim 설명과 줄 순서가 두 board 구성에서 같은 한 가지로
 /// 참이다. 카드는 구성 조건 문구 없이 평서문을 쓰고, 줄은 new → cluster new → promote → tier → show → lint → claim → switch 순서다. 기본 구성에서
-/// 그 순서로 new·cluster new·promote 를 실행하면 티켓은 `open/` 에 있고 promote 는 0 으로 그대로 둔다.
+/// 그 순서로 실행하면 티켓은 new 뒤 `draft/`, promote 뒤 `open/` 에 있다.
 #[test]
 fn draft_notes_follow_board_shape() {
     let adopter = Adopter::card_adopter("cf-draft", "claude", 1);
@@ -412,14 +393,14 @@ fn draft_notes_follow_board_shape() {
     assert_eq!(positions, sorted);
 
     let tid = created_ticket_id(&adopter.card_ok(&line_of(&card, BOARD_NEW), &title_fill("draft shape probe"), &[]));
-    let opened = BTreeSet::from([adopter.ticket(&tid).file_name().unwrap().to_string_lossy().into_owned()]);
-    assert_eq!(adopter.tickets_in("open"), opened);
+    let made = BTreeSet::from([adopter.ticket(&tid).file_name().unwrap().to_string_lossy().into_owned()]);
+    assert_eq!((adopter.tickets_in("draft"), adopter.tickets_in("open")), (made.clone(), BTreeSet::new()));
     adopter.fill_ticket(&tid, &[]);
     let fills = card_fills(&tid, &card_name_rule(&card).0, &card_slot_value(&card, &adopter.name, 1));
     for key in [BOARD_CLUSTER, BOARD_PROMOTE] {
         adopter.card_ok(&line_of(&card, key), &fills, &[]);
     }
-    assert_eq!(adopter.tickets_in("open"), opened);
+    assert_eq!((adopter.tickets_in("draft"), adopter.tickets_in("open")), (BTreeSet::new(), made));
 }
 
 /// Python `test_t0956_card_integration_folder_merges_code_change` — 작업 폴더 2개면 카드 경고대로 `--repo --slot` 을 붙여 코드 변경이
@@ -431,18 +412,18 @@ fn integration_folder_merges_code_change() {
     let repo = adopter.name.clone();
     let card = render_card(CARD_TASK);
     let (work, integration) = (["--repo", &repo, "--slot", "2"], ["--repo", &repo, "--slot", "1"]);
-    // 폴더 2개의 지목 규칙은 발행·묶음 선언·claim·회귀 줄 옆에 있고, 지목 없는 발행 줄은 1 이다.
+    // 폴더 2개의 지목 규칙은 발행·묶음 선언·claim·회귀 줄 옆에 있고, 지목 없는 묶음 선언 줄은 1 이다(초안 만들기는 폴더를 쓰지 않는다).
     for key in [BOARD_NEW, BOARD_CLUSTER, BOARD_CLAIM, BOARD_REGRESSION] {
         assert!(note_of(&card, key).contains("`--repo <repo> --slot <N>`"), "{key:?}: {}", note_of(&card, key));
     }
     for phrase in ["cluster new 에 지목하지 않은 폴더", "switch 뒤 그 폴더에서 고친다"] {
         assert!(note_of(&card, WORKTREE_SWITCH).contains(phrase), "{phrase}: {}", note_of(&card, WORKTREE_SWITCH));
     }
-    let ambiguous = adopter.card_run(&line_of(&card, BOARD_NEW), &title_fill("card probe"), &[]);
-    assert!(ambiguous.code == 1 && ambiguous.err.contains(AMBIGUOUS), "{}\n{}", ambiguous.out, ambiguous.err);
     let tid = created_ticket_id(&adopter.card_ok(&line_of(&card, BOARD_NEW), &title_fill("card probe"), &work));
     let fills = card_fills(&tid, &card_name_rule(&card).0, &card_slot_value(&card, &repo, 2));
     adopter.fill_ticket(&tid, &["probe.txt"]);
+    let ambiguous = adopter.card_run(&line_of(&card, BOARD_CLUSTER), &fills, &[]);
+    assert!(ambiguous.code == 1 && ambiguous.err.contains(AMBIGUOUS), "{}\n{}", ambiguous.out, ambiguous.err);
     adopter.card_ok(&line_of(&card, BOARD_CLUSTER), &fills, &integration);
     adopter.card_ok(&line_of(&card, BOARD_PROMOTE), &fills, &[]);
     adopter.card_ok(&line_of(&card, BOARD_TIER), &fills, &[]);
@@ -550,7 +531,7 @@ fn borrow_multirepo_folders(adopter: &Adopter, task: &str, folders: usize) {
 
 /// Python `test_t0958_card_multirepo_one_folder_each_closes_first_ticket` — 저장소마다 폴더 1개를 빌린 다중 저장소 task 가 카드대로 첫
 /// 티켓을 닫는다. 카드의 폴더 수는 두 범위다: 지목 여부(new·cluster new·claim·regression)는 task 의 폴더 수이고, 통합·작업 폴더 구분과 코드
-/// 변경의 폴더 2개 확보는 같은 저장소의 폴더 수다. task 가 repoa_1·repob_1 을 보유하면 `--task` 만의 new·cluster new 는 1(모호)이고, repoa
+/// 변경의 폴더 2개 확보는 같은 저장소의 폴더 수다. task 가 repoa_1·repob_1 을 보유하면 `--task` 만의 cluster new 는 1(모호)이고, repoa
 /// 1번을 지목해 발행·선언·claim 한 뒤 switch 는 같은 저장소의 폴더 1개인 repoa_1 이다. 지목하지 않은 다른 저장소 폴더 repob_1 은 1 이다.
 #[test]
 fn multirepo_one_folder_each_closes_first_ticket() {
@@ -568,8 +549,6 @@ fn multirepo_one_folder_each_closes_first_ticket() {
         assert!(note_of(&card, key).contains("task 의 폴더가"), "{key:?}: {}", note_of(&card, key));
     }
     let pick = ["--repo", repo, "--slot", "1"];
-    let ambiguous = home.card_run(&line_of(&card, BOARD_NEW), &title_fill("card probe"), &[]);
-    assert!(ambiguous.code == 1 && ambiguous.err.contains(AMBIGUOUS), "{}\n{}", ambiguous.out, ambiguous.err);
     let tid = created_ticket_id(&home.card_ok(&line_of(&card, BOARD_NEW), &title_fill("card probe"), &pick));
     let (example, _reserved) = card_name_rule(&card);
     let fills = card_fills(&tid, &example, &card_slot_value(&card, repo, 1));
@@ -680,6 +659,7 @@ fn run_multirepo_cluster(home: &Adopter, repo: &str, finish_code: i32) -> Run {
         assert_eq!(run.code, expected, "{args:?}\n{}\n{}", run.out, run.err);
         if args[..2] == ["board", "new"] {
             tid = created_ticket_id(&run);
+            home.fill_ticket(&tid, &[]);
         }
         last_run = Some(run);
     }
@@ -756,35 +736,25 @@ fn multirepo_prompt_follows_card_and_closes_each_repo() {
     assert_multirepo_cluster_side_effects(&home);
 }
 
-/// Python `test_t0959_new_output_lint_command_passes_after_fill` — 발행 출력이 안내하는 lint 명령은 본문을 채우면 0, 자리표시자가 남으면 1 이다.
+/// 발행 출력이 안내하는 승격 명령은 빈 절이 남으면 1, 본문을 채우고 묶음을 만들면 0 이다. 초안이 남아 있어도 `lint --blocking` 은 0 이다(손
+/// push 의 검사가 다른 사람의 초안에 막히지 않는다).
 #[test]
-fn new_output_lint_command_passes_after_fill() {
+fn new_output_names_the_promote_command() {
     let adopter = Adopter::card_adopter("cf-lint", "claude", 1);
     let card = render_card(CARD_TASK);
     let created = adopter.card_ok(&line_of(&card, BOARD_NEW), &title_fill("lint probe"), &[]);
     let tid = created_ticket_id(&created);
-    let advised = created.out.split("then `").nth(1).map(|tail| tail.split('`').next().unwrap().to_string()).unwrap_or_default();
-    assert_eq!(advised, "pm board lint --blocking", "{}", created.out);
+    let advised = created.out.split("채운 뒤 `").nth(1).map(|tail| tail.split('`').next().unwrap().to_string()).unwrap_or_default();
+    assert_eq!(advised, format!("pm board promote {tid}"), "{}", created.out);
     // 출력은 `pm` 명령을 가리킨다: 앞의 `pm` 을 떼고 그대로 돌린다.
     let args: Vec<&str> = advised.split_whitespace().skip(1).collect();
     let unfilled = adopter.pm(&args);
-    assert!(unfilled.code == 1 && format!("{}{}", unfilled.out, unfilled.err).contains("placeholder"), "{}", unfilled.out);
+    assert!(unfilled.code == 1 && unfilled.err.contains("placeholder"), "{}\n{}", unfilled.out, unfilled.err);
+    adopter.ok(&["board", "lint", "--blocking"]);
     adopter.fill_ticket(&tid, &[]);
-    let filled = adopter.pm(&args);
-    assert_eq!(filled.code, 0, "{}\n{}", filled.out, filled.err);
-}
-
-/// Python `test_t0959_promote_output_names_what_happened` — board 가 홈 git 인 채택자에서 promote 출력은 board-git 승격을 말하지 않는다. 이
-/// 구성의 발행은 draft 를 만들지 않고 board-git 도 없다: 이동도 board-git 커밋도 없는데 "board-git 승격 완료" 라고 말하지 않고 실제로 일어난
-/// 일(open/ 그대로, 커밋 없음)을 말한다.
-#[test]
-fn promote_output_names_what_happened() {
-    let adopter = Adopter::card_adopter("cf-promote", "claude", 1);
-    let card = render_card(CARD_TASK);
-    let tid = created_ticket_id(&adopter.card_ok(&line_of(&card, BOARD_NEW), &title_fill("promote probe"), &[]));
-    adopter.fill_ticket(&tid, &[]);
-    let promoted = adopter.card_ok(&line_of(&card, BOARD_PROMOTE), &card_fills(&tid, "x", "x"), &[]);
-    assert!(!promoted.out.contains("board-git"), "{}", promoted.out);
-    assert!(promoted.out.contains(&format!("promoted {tid} (open/ 그대로 · board 가 홈 git 안이라 커밋 없음)")), "{}", promoted.out);
+    let fills = card_fills(&tid, &card_name_rule(&card).0, &card_slot_value(&card, &adopter.name, 1));
+    adopter.card_ok(&line_of(&card, BOARD_CLUSTER), &fills, &[]);
+    let promoted = adopter.ok(&args);
+    assert_eq!(promoted.out, format!("promoted {tid} (홈이 등록된 저장소 adopter 이라 커밋까지)\n"));
     assert_eq!(adopter.ticket_state(&tid), "open");
 }

@@ -257,8 +257,6 @@ fn embedded_home_is_verified_with_its_own_row() {
     let home = s.home.clone();
     std::fs::write(home.join(".gitignore"), "/work/\n/.repos/\n/.project_manager/.local/\n").unwrap();
     std::fs::write(home.join(".project_manager/install.json"), "{}").unwrap();
-    s.git(&home, &["init", "-q"]);
-    s.git(&home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     s.ok(&["board", "init"]);
     s.git(&home, &["add", "-A"]);
     s.git(&home, &["commit", "-q", "-m", "home"]);
@@ -274,7 +272,6 @@ fn embedded_home_is_verified_with_its_own_row() {
     let (green, red) = ("command: cmd /c exit 0", "command: cmd /c exit 1");
     for (value, passes) in [(red, false), (green, true)] {
         s.ok(&["config", "verify", "home", value]);
-        s.git(&home, &["commit", "-q", "-am", value]);
         let run = push_home();
         assert_eq!(run.code == 0, passes, "{value}: {run:?}");
     }

@@ -125,6 +125,8 @@ fn dashboard(given: &JValue, want: &JValue, line: usize) {
     match (result, want.get("raise")) {
         (Ok(()), None) => {
             let board = std::fs::read_to_string(wiki_dir(&home).join("board.md")).unwrap();
+            // Python 판에는 `draft` 상태가 없다. 자료에도 없어 늘 빈 구역이다.
+            let board = board.replacen("draft=0 · ", "", 1).replacen("## 📝 DRAFT (0)\n\n*없음*\n\n", "", 1);
             assert_eq!(board, text(want.get("board").unwrap()), "줄 {line} board.md");
         }
         (Err(error), Some(kind)) => {
