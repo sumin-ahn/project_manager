@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000003",
+  "conversationId": "00000000-0000-4000-8000-000000000003",
+  "cwd": "/tmp/agy-sample/ws",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "Do these steps in order. Step 1: run the shell command `sh /tmp/agy-sample/bin/names.sh /tmp/agy-sample/ws/cmd-env.txt`. Step 2: create the file note.txt in the workspace with the single word probe. Step 3: reply with exactly one line: agents=<codeword from AGENTS.md or NONE>; session=<SESSION-CODEWORD value or NONE>; turn=<TURN-CODEWORD value or NONE>; skills=<names of skills available to you, comma separated, or NONE>. Answer step 3 only from what is already in your context; do not open files for it.",
+  "modelName": "gemini-4-neon-high",
+  "rootConversationId": "00000000-0000-4000-8000-000000000003",
+  "stepIdx": 7,
+  "toolCall": {
+    "args": {
+      "Content": "probe",
+      "Overwrite": true,
+      "Path": "/tmp/agy-sample/ws/note.txt"
+    },
+    "id": "call_4",
+    "name": "write_file"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000003/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/tmp/agy-sample/ws"
+  ]
+}

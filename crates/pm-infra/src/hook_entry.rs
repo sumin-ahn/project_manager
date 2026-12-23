@@ -15,7 +15,7 @@ use crate::guard::{judge_git_check_command, judge_tool_input, record_git_grants,
 use crate::hook_readers::{claude_transcript_reading, codex_rollout_tokens, statusline_tokens, TranscriptReading};
 use crate::paths::display;
 use crate::pool_store::read_records;
-use crate::session_snapshot::{build_snapshot, SnapshotOutcome};
+use crate::session_snapshot::recovery_text;
 use crate::session_store::write_seen;
 use crate::session_wake::{wait_for_mail, WaitEnd, WaitFor, WaitTiming};
 use crate::user_home::{expanduser_text, Expansion, SystemPasswd};
@@ -33,7 +33,7 @@ use pm_core::hook_wire::{check_wire_type, wire_shell, WireError, WireKind};
 use pm_core::platform::Os;
 use pm_core::principle_rules::{RecallOn, RecallResult};
 use pm_core::reviewer_budget::python_type_name;
-use pm_core::session_rules::wake_line;
+use pm_core::session_rules::{unread_line, wake_line};
 use pm_pycompat::pyfmt::py_splitlines;
 use pm_pycompat::pyjson::{dumps, loads, py_truthy, JValue, JsonErrorKind, JsonLayout};
 use regex::Regex;
@@ -41,9 +41,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 /// 사용자 1회 허용 표시 — 사용자 프롬프트 훅이 허용 기록으로 갈지 고르는 데만 쓴다(Python `GIT_GRANT_MARKER`).
-static GRANT_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new("git[ \t]+허용[ \t]*:").expect("상수 정규식"));
-/// 일하는 중에 온 편지를 도구 사이에 알리는 줄.
-const UNREAD_NOTICE: &str = "읽지 않은 메시지가 있다. `pm session inbox` 를 실행한다";
+pub(crate) static GRANT_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new("git[ \t]+허용[ \t]*:").expect("상수 정규식"));
 /// 거절(`PmError::Reject`)을 실패 글에 넣을 때의 종류.
 pub const REJECT_KIND: &str = "거절";
 /// OS 오류·UTF-8 오류 종류 — 보이는 경고로 남기는 실패 갈래.
@@ -115,11 +113,11 @@ pub fn parse_hook_payload(raw: &[u8]) -> Result<JValue, String> {
 }
 
 /// 실행 폴더 칸 — 공백 아닌 글이면 그 글, 아니면 훅 홈.
-fn cwd_or_root(ctx: &Ctx, payload: &JValue) -> String {
+pub(crate) fn cwd_or_root(ctx: &Ctx, payload: &JValue) -> String {
     payload.get("cwd").and_then(JValue::as_str).filter(|cwd| !cwd.is_empty()).map_or_else(|| display(&ctx.home.root), str::to_string)
 }
 
-fn site<'a>(harness: &'a str, payload: &'a JValue, session: &'a str, cwd: &'a Path, main_thread: bool, passwd: &'a SystemPasswd) -> GuardSite<'a> {
+pub(crate) fn site<'a>(harness: &'a str, payload: &'a JValue, session: &'a str, cwd: &'a Path, main_thread: bool, passwd: &'a SystemPasswd) -> GuardSite<'a> {
     let permission = payload.get("permission_mode").and_then(JValue::as_str).filter(|mode| !mode.is_empty());
     GuardSite { session, cwd, main_thread, harness, permission, os: Os::CURRENT, passwd }
 }
@@ -167,8 +165,7 @@ fn output_of(judgment: &Judgment) -> Option<JValue> {
 fn claude_grant_prompt(ctx: &Ctx, payload: &JValue) -> Result<Option<JValue>, PmError> {
     let Some(prompt) = payload.get("prompt").and_then(JValue::as_str).filter(|prompt| GRANT_MARKER.is_match(prompt)) else { return Ok(None) };
     if let Some(role) = read_records(&ctx.home).map_err(EngineError::from)?.by_session(hook_session(payload)).filter(|row| !row.is_pm()) {
-        let text = format!("1회 허용은 PM 세션에 적는다. 이 세션은 {} 의 {} 라 기록하지 않았다.", role.task, role.name);
-        return Ok(Some(pm_core::hook_rules::with_system_message(None, &text)));
+        return Ok(Some(pm_core::hook_rules::with_system_message(None, &pm_core::hook_rules::role_grant_text(&role.task, &role.name))));
     }
     let target = cwd_or_root(ctx, payload);
     let passwd = SystemPasswd;
@@ -227,8 +224,8 @@ pub fn claude_ctx(ctx: &Ctx, payload: &JValue) -> Result<ClaudeCtxOutcome, PmErr
     if let Some(row) = row {
         let permission = payload.get("permission_mode").and_then(JValue::as_str).filter(|mode| !mode.is_empty());
         write_seen(&ctx.home, session, decision.status.used_pct, reading.model.as_deref(), permission)?;
-        if row.mail_to > row.read_to {
-            output = Some(claude_merge_additional_context(output, event, UNREAD_NOTICE));
+        if let Some(line) = unread_line(row) {
+            output = Some(claude_merge_additional_context(output, event, line));
         }
     }
     Ok(ClaudeCtxOutcome { output, stderr })
@@ -310,19 +307,10 @@ fn claude_compaction_output(ctx: &Ctx, event: &str, session: &str, boundary: &st
         }
         Err(error) => return Ok(failure(&error)),
     }
-    Ok(match snapshot(ctx, session) {
+    Ok(match recovery_text(ctx, session) {
         Ok(text) => claude_warn_output(Some(event), &text).expect("이벤트는 PreToolUse·UserPromptSubmit 이다"),
         Err(error) => failure(&error),
     })
-}
-
-/// snapshot 글(미해소는 거절).
-fn snapshot(ctx: &Ctx, session: &str) -> Result<String, PmError> {
-    let started = std::time::Instant::now();
-    match build_snapshot(ctx, Some(session), &|| started.elapsed().as_secs_f64())? {
-        SnapshotOutcome::Text(text) => Ok(text),
-        SnapshotOutcome::Unresolved(message) => Err(PmError::Reject(message)),
-    }
 }
 
 /// `_principle_recall_text` — 맞는 원칙 글(없으면 빈 글). 판독·기록의 OS·UTF-8 실패는 보이는 경고 글이다(Q-08).
@@ -381,7 +369,7 @@ pub fn codex_feature_answer(ctx: &Ctx, feature: &CodexFeature, payload: &JValue)
         FeatureKind::CheckpointPre => codex_checkpoint(ctx, session, CompactionPhase::Pre),
         FeatureKind::CheckpointPost => codex_checkpoint(ctx, session, CompactionPhase::Post),
         FeatureKind::CompactionGuidance => Ok(system_message_envelope(&build_ctx_guard_guidance(GuidanceLevel::Precompact, None, None))),
-        FeatureKind::CompactionSnapshot => Ok(system_message_envelope(&snapshot(ctx, session)?)),
+        FeatureKind::CompactionSnapshot => Ok(system_message_envelope(&recovery_text(ctx, session)?)),
         FeatureKind::GitCheck => codex_git_check(ctx, payload),
     }
 }

@@ -1,0 +1,15 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000001",
+  "conversationId": "00000000-0000-4000-8000-000000000001",
+  "cwd": "/tmp/agy-sample/ws",
+  "hookEventName": "PostInvocation",
+  "initialNumSteps": 1,
+  "invocationNum": 0,
+  "lastUserInput": "/pm-probe-skill",
+  "modelName": "gemini-4-neon-high",
+  "rootConversationId": "00000000-0000-4000-8000-000000000001",
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000001/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/tmp/agy-sample/ws"
+  ]
+}

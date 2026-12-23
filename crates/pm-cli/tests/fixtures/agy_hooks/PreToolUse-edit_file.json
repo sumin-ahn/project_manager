@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000002",
+  "conversationId": "00000000-0000-4000-8000-000000000002",
+  "cwd": "/tmp/agy-sample/ws",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "Do these steps in order. 1) Use edit_file to change the word probe to probe2 in note.txt. 2) Use read_file to read note.txt. Then reply with one line: the final content of note.txt.",
+  "modelName": "gemini-4-neon-high",
+  "rootConversationId": "00000000-0000-4000-8000-000000000002",
+  "stepIdx": 4,
+  "toolCall": {
+    "args": {
+      "Path": "/tmp/agy-sample/ws/note.txt",
+      "Replacement": "probe2",
+      "Target": "probe"
+    },
+    "id": "call_1",
+    "name": "edit_file"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000002/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/tmp/agy-sample/ws"
+  ]
+}

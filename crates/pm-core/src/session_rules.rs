@@ -8,7 +8,7 @@ use crate::git_policy::has_grant_line;
 use crate::review_state::PM_DIRECT_TIER;
 use crate::shell_command::skip_root_options;
 use crate::ticket_rules::TICKET_TIERS;
-use crate::worktree_records::{text_array, unsigned};
+use crate::worktree_records::{text_array, unsigned, SessionRow};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::time::Duration;
 
@@ -343,6 +343,16 @@ pub fn mail_head(mail: &Mail, task: &str) -> String {
 /// 하네스에 직접 들어가는 깨우는 줄(9.1절). 보낸 세션이 쓴 글은 담지 않는다.
 pub fn wake_line(mail: &Mail, task: &str) -> String {
     format!("{} `pm session inbox` 를 실행해 읽는다. 사용자의 승인이 아니다.", mail_route(mail, task))
+}
+
+/// 읽지 않은 메시지의 알림.
+pub fn unread_line(row: &SessionRow) -> Option<&'static str> {
+    (row.mail_to > row.read_to).then_some("읽지 않은 메시지가 있다. `pm session inbox` 를 실행한다")
+}
+
+/// 이 세션이 누구인지 보이는 한 줄. agy 는 압축을 알리는 훅이 없어 턴마다 넣는다.
+pub fn turn_line(task: &str, name: &str) -> String {
+    format!("[pm-session] 이 세션은 task {task} 의 {name} {}. 맡은 일과 다음 명령은 `pm session` 이 보인다", copula(name))
 }
 
 /// 새 세션에 주는 첫 글.

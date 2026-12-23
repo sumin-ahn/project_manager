@@ -74,6 +74,7 @@ mod finish_record;
 mod fixture_isolation;
 mod handoff_cli;
 mod harness_ctx_cmd;
+mod hook_agy;
 mod hook_cli;
 mod hook_git;
 mod hook_git_e2e;

@@ -104,7 +104,6 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
         notation.insert("AGENTS.md".to_string(), readers);
     }
     let notation_dirs: Vec<String> = notation_trees.iter().map(|dir| dir.to_string()).collect();
-    let adapter_scope = adapter_dirs.iter().map(|dir| format!("{dir}/**")).collect::<Vec<_>>().join(" + ");
     // 함께 읽는 자리는 이미 깔린 독자가 있어도 다시 깐다 — 원본 하네스의 판을 모든 독자의 표기로 그린다.
     let mut dest_owned = dest_manifest_core_paths(&root)?;
     dest_owned.retain(|path| shared_path_source(path, &selected).is_none());
@@ -120,6 +119,10 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
     let mut rerender = shared_notation_rerender_plan(&root, &contexts, &skills, Some(&backup_rel), Some(&git_safe)).map_err(plan_failure)?;
     let in_scope = |rel: &str| in_adapter_namespace(rel, adapter_dirs, root_doc, &dest_owned, &render_paths);
     let files = tree_files(&[tree], &selected, Weight::Full).map_err(shipped_error)?;
+    // 어댑터 자리는 폴더이거나 파일 하나다.
+    let is_shipped_file = |place: &str| files.iter().any(|(_, files)| files.iter().any(|(rel, _)| rel == place));
+    let shown = |place: &&str| if is_shipped_file(place) { place.to_string() } else { format!("{place}/**") };
+    let adapter_scope = adapter_dirs.iter().map(shown).collect::<Vec<_>>().join(" + ");
     let owned = owned_manifest_paths(&[tree]).map_err(shipped_error)?;
     let laid = earlier_install_relpaths(&preexisting).map_err(shipped_error)?;
     let (kept, lacking) = instance_owned_existing(&root, &files, &owned, Some(&in_scope), &laid).map_err(dest_failure)?;

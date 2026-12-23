@@ -46,9 +46,9 @@ pub(crate) fn summary_line(from: &EngineIdentity, to: &EngineIdentity, changed: 
     format!("[맞춤] 이 프로젝트 파일을 pm {from} → {to} 으로 맞췄다 (바뀐 파일 {}개){note}", changed + RECORD_FILES)
 }
 
-/// 하네스 줄 — 바뀐 파일 가운데 어댑터 폴더 아래 경로가 있을 때만.
+/// 하네스 줄 — 바뀐 파일 가운데 어댑터 자리(폴더 아래나 그 파일)가 있을 때만.
 pub(crate) fn harness_line(changed: &[String]) -> Option<String> {
-    let under_adapter = |rel: &str| ADD_HARNESS_ADAPTER.iter().flat_map(|(_, dirs, _)| dirs.iter()).any(|dir| rel.starts_with(&format!("{dir}/")));
+    let under_adapter = |rel: &str| ADD_HARNESS_ADAPTER.iter().flat_map(|(_, dirs, _)| dirs.iter()).any(|dir| rel == *dir || rel.starts_with(&format!("{dir}/")));
     let paths: Vec<&str> = changed.iter().map(String::as_str).filter(|rel| under_adapter(rel)).collect();
     if paths.is_empty() {
         return None;
@@ -170,6 +170,8 @@ mod tests {
         );
         let changed = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect::<Vec<_>>();
         assert_eq!(harness_line(&changed(&["CLAUDE.md", ".project_manager/wiki/pm_role.md", ".claudex/a"])), None);
+        assert!(harness_line(&changed(&[".agents/hooks.json"])).unwrap().contains("(.agents/hooks.json). 하네스 세션을 다시 시작한다"));
+        assert_eq!(harness_line(&changed(&[".agents/hooks.json.bak", ".agents/x"])), None);
         assert_eq!(
             harness_line(&changed(&[".claude/settings.json", "CLAUDE.md"])).unwrap(),
             "[맞춤] 하네스 설정이 바뀌었다 (.claude/settings.json). 하네스 세션을 다시 시작한다 (Codex 는 /hooks 에서 다시 신뢰)"

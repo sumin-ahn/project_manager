@@ -10,6 +10,7 @@
 //! `windows_command_key_is_scanned_like_the_posix_one`(바꿔 옮김: 래퍼·드라이버·플래그 대신 pm 낱말과 `hook <하네스> <이름>`).
 
 use pm_core::adapter_specs::ADAPTER_CONFIG_CHANNEL;
+use pm_core::agy_hook_rules::AGY_HOOK_NAMES;
 use pm_core::hook_rules::{CLAUDE_HOOK_NAMES, CODEX_ENTRYPOINT_EVENTS};
 use pm_core::hook_set_rules::*;
 use pm_pycompat::pyjson::{dumps_str, loads};
@@ -18,7 +19,8 @@ use std::path::PathBuf;
 fn template(key: &str) -> Vec<HookUnit> {
     let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     path.extend(key.split('/'));
-    hook_units(&loads(&std::fs::read_to_string(&path).expect("출하 설정")).expect("출하 설정 JSON"))
+    let spec = HOOK_SETS.iter().find(|spec| spec.template_key == key).expect("훅 세트");
+    hook_units(spec.config_relpath, &loads(&std::fs::read_to_string(&path).expect("출하 설정")).expect("출하 설정 JSON"))
 }
 
 fn unit(event: &str, matcher: Option<&str>, command: &str) -> HookUnit {
@@ -65,13 +67,14 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
     // ── 지원 이름과 훅 세트 표 ──
     assert_eq!(supported_names("claude"), CLAUDE_HOOK_NAMES);
     assert_eq!(supported_names("codex"), CODEX_ENTRYPOINT_EVENTS);
+    assert_eq!(supported_names("agy"), AGY_HOOK_NAMES);
     assert!(supported_names("opencode").is_empty());
     for (harness, _) in ADAPTER_CONFIG_CHANNEL {
-        assert_eq!(hook_set(harness).is_some(), !["opencode", "agy"].contains(&harness), "{harness}");
+        assert_eq!(hook_set(harness).is_some(), harness != "opencode", "{harness}");
     }
     assert_eq!(hook_set_for_config(".codex/hooks.json").map(|spec| spec.harness), Some("codex"));
 
-    // ── 출하본에서 뽑은 기대 진입점: Claude 6, Codex 6 ──
+    // ── 출하본에서 뽑은 기대 진입점: Claude 6, Codex 6, agy 2 ──
     let claude = hook_set("claude").unwrap();
     let codex = hook_set("codex").unwrap();
     let claude_units = template(claude.template_key);
@@ -97,8 +100,16 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
         assert_eq!(invoked_names(&unit.command, "codex"), [unit.event.clone()], "command·commandWindows 가 같은 이름: {}", unit.event);
     }
 
+    let agy = hook_set("agy").unwrap();
+    let agy_units = template(agy.template_key);
+    let agy_expected = expected_entrypoints(&agy_units, "agy");
+    assert_eq!(agy_expected, [entry("PreInvocation", None, "pre-invocation"), entry("PreToolUse", Some(""), "pre-tool")]);
+    let unknown = [unit("PreToolUse", Some(""), "pm --home .. hook agy pre-tools")];
+    assert_eq!(judge_config(agy, &unknown).len(), 1, "모르는 이름");
+    assert_eq!(judge_entrypoints(agy, &unknown, &agy_expected).len(), 2);
+
     // ── 출하본과 같은 설정은 소견 0 ──
-    for (spec, units) in [(claude, &claude_units), (codex, &codex_units)] {
+    for (spec, units) in [(claude, &claude_units), (codex, &codex_units), (agy, &agy_units)] {
         assert!(judge_config(spec, units).is_empty(), "{}", spec.harness);
         assert!(judge_entrypoints(spec, units, &expected_entrypoints(units, spec.harness)).is_empty(), "{}", spec.harness);
     }
@@ -162,6 +173,6 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
         c = dumps_str(&format!("{CLAUDE_PM}ctx"))
     ))
     .unwrap();
-    let matchers: Vec<Matcher> = hook_units(&document).into_iter().map(|unit| unit.matcher).collect();
+    let matchers: Vec<Matcher> = hook_units(".claude/settings.json", &document).into_iter().map(|unit| unit.matcher).collect();
     assert_eq!(matchers, [Matcher::Absent, Matcher::Absent, Matcher::Other]);
 }

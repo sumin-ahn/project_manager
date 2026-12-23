@@ -18,7 +18,7 @@ pub const ADAPTER_CONFIG_CHANNEL: [(&str, &[(&str, &str)]); 4] = [
         "codex",
         &[("AGENTS.md", ADAPTER_CONFIG_NO_CHANNEL), (".codex/config.toml", ADAPTER_CONFIG_REPORT), (".codex/hooks.json", ADAPTER_CONFIG_MANAGED)],
     ),
-    ("agy", &[("AGENTS.md", ADAPTER_CONFIG_NO_CHANNEL)]),
+    ("agy", &[("AGENTS.md", ADAPTER_CONFIG_NO_CHANNEL), (".agents/hooks.json", ADAPTER_CONFIG_MANAGED)]),
 ];
 
 /// `ADAPTER_CONFIG_REAPPROVAL_NOTE` — managed 갱신 뒤 채택자가 할 일(Python 글 그대로).

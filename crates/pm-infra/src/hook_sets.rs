@@ -58,7 +58,7 @@ pub fn shipped_units(spec: &HookSetSpec) -> Result<Vec<HookUnit>, EngineError> {
     let shipped = file(spec.template_key)
         .ok_or_else(|| EngineError::new("ShippedError", format!("실행 파일에 넣은 출하 파일이 없다: {}", spec.template_key)))?;
     let document = parse_adapter_config(spec.config_relpath, shipped.bytes).map_err(|error| EngineError::from(AdapterReadError::Document(error)))?;
-    Ok(hook_units(&document))
+    Ok(hook_units(spec.config_relpath, &document))
 }
 
 /// 설치 하네스(`installed_harnesses` 차례)마다 훅 세트를 판정한다. 소견은 하네스 차례, 하네스 안에서는 이름이 처음 나온 차례다.
@@ -68,7 +68,7 @@ pub fn check_hook_sets(home_root: &Path, harnesses: &[&str]) -> Result<HookSetRe
         let Some(spec) = hook_set(harness) else { continue };
         let Some(bytes) = read_dest(home_root, spec.config_relpath)? else { continue };
         let document = parse_adapter_config(spec.config_relpath, &bytes).map_err(|error| EngineError::from(AdapterReadError::Document(error)))?;
-        let units = hook_units(&document);
+        let units = hook_units(spec.config_relpath, &document);
         report.findings.extend(judge_config(spec, &units));
         let expected = expected_entrypoints(&shipped_units(spec)?, spec.harness);
         report.entrypoints.extend(judge_entrypoints(spec, &units, &expected));

@@ -27,7 +27,14 @@ const WRITE_TOOL_PATH_KEYS: &[(&str, &str)] = &[
     ("write", "path"),
     ("edit", "path"),
     ("experimental_image_generate", "path"),
+    ("write_file", "Path"),
+    ("edit_file", "Path"),
 ];
+
+/// 파일 쓰기 도구의 대상 경로 칸.
+pub fn write_tool_path_key(tool: &str) -> Option<&'static str> {
+    WRITE_TOOL_PATH_KEYS.iter().find(|(name, _)| *name == tool).map(|(_, key)| *key)
+}
 /// 패치 본문 도구 이름과 본문 키(codex `apply_patch`, opencode `patch`). 대상 경로는 본문의 파일 머리 줄에 있다.
 const PATCH_TOOL_TEXT_KEYS: &[(&str, &str)] = &[("apply_patch", "command"), ("patch", "patchText")];
 /// 슬롯 행의 역할 기본값과 주인 판정이 받는 상태.

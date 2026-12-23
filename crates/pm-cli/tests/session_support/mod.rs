@@ -305,6 +305,13 @@ impl SessionLab {
         command
     }
 
+    /// 하네스가 사용자의 상태줄 설정을 돌리듯, `--home` 없이 PM 홈 밖의 폴더에서 `pm <args…>`.
+    pub fn outside(&self, args: &[&str], input: &str) -> Run {
+        let mut command = self.command(env!("CARGO_BIN_EXE_pm"), None);
+        command.args(args).current_dir(&self.slots.tmp.0);
+        self.run_with(command, input)
+    }
+
     /// 표준 입력에 `input` 을 주고 끝까지 돌린다.
     pub fn run_with(&self, mut command: Command, input: &str) -> Run {
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();

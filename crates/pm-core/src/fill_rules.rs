@@ -362,6 +362,9 @@ fn agy_first_use_lines() -> &'static [&'static str] {
         "⚠️  agy 를 처음 쓰기 전에 직접 할 일:",
         "  1) 이 PC 에서 agy 를 처음 쓰면, 먼저 `agy` 를 한 번 열어 약관과 자료 사용을 직접 정한다. 세션이 대신 고르지 않는다.",
         "  2) 이 폴더에서 agy 를 처음 열면 폴더를 신뢰하는지 묻는다. 신뢰를 고른다.",
+        "  3) agy 설정 파일(~/.gemini/antigravity-cli/settings.json)의 맨 위 객체에 다음 줄을 직접 넣는다. pm 은 그 파일을 읽지도 쓰지도 않는다.",
+        "     \"statusLine\": {\"type\": \"command\", \"command\": \"pm hook agy statusline\"}",
+        "     압축이 가까울 때의 안내와 압축 뒤의 맡은 일이 저절로 들어온다.",
     ]
 }
 
@@ -587,5 +590,15 @@ mod tests {
         assert!(fill_prompt("/x", &["{{A}}"]).contains("이 저장소(/x)를 분석해"));
         assert_eq!(codex_trust_lines().len(), 6);
         assert_eq!(claude_trust_lines()[0], "");
+    }
+
+    /// 설치 출력과 훅의 글이 같은 줄을 넣으라고 한다.
+    #[test]
+    fn agy_first_use_shows_the_statusline_setup() {
+        let lines = first_use_lines("agy");
+        assert_eq!(lines.iter().filter(|line| line.trim() == crate::agy_hook_rules::AGY_STATUSLINE_SETUP).count(), 1);
+        for harness in ["claude", "codex", "opencode"] {
+            assert!(!first_use_lines(harness).concat().contains("statusline"), "{harness}");
+        }
     }
 }

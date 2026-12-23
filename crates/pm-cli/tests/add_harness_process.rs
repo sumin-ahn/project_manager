@@ -300,7 +300,11 @@ fn every_host_and_added_pair() {
             }
             let (dirs, doc) = adapter(added);
             for dir in dirs {
-                assert!(rel(&home, dir).is_dir(), "{base}->{added}: {dir}");
+                let place = rel(&home, dir);
+                assert!(place.is_dir() || place.is_file(), "{base}->{added}: {dir}");
+                let shown = if place.is_file() { dir.to_string() } else { format!("{dir}/**") };
+                let scope = run.out.lines().find(|line| line.contains("스코프:")).unwrap();
+                assert!(scope.split([' ', '(', ')', ',']).any(|word| word == shown), "{base}->{added}: {shown}: {scope}");
             }
             for (path, bytes) in after.iter().filter(|(path, _)| in_namespace(path, added) && !path.ends_with(".py")) {
                 if let Ok(text) = std::str::from_utf8(bytes) {

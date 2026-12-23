@@ -13,7 +13,7 @@ use crate::fs::{append_atomic, read_bytes, FsError};
 use crate::principle_store::{load_registry, load_seen_marker, record_seen_marker, reset_seen_marker};
 use crate::stores::local_config;
 use pm_core::ctx_recovery::{
-    build_ctx_guard_guidance, classify, context_used_pct, safe_session_id, CtxHarness, CtxLevel, GuidanceLevel,
+    build_ctx_guard_guidance, classify, context_used_pct, safe_session_id, CtxHarness, CtxLevel, CtxThresholds, GuidanceLevel,
 };
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
@@ -140,16 +140,15 @@ fn claim_compaction(home: &Home, session: &str, boundary: &str) -> Result<Option
     Ok(Some((guidance, boundary.to_string())))
 }
 
-/// `_level_guidance` — 사이클당 구간마다 한 번. 양수 토큰의 ok 는 사이클을 다시 열고, 토큰 0 은 표식을 둔다.
-fn level_guidance(home: &Home, session: &str, tokens: u64, status: &CtxStatus, budget: &CtxBudget) -> Result<Option<String>, PmError> {
-    let level = status.level.expect("한도가 있으면 구간이 있다");
-    let Some(guidance_level) = level.guidance_level() else {
-        if tokens > 0 {
+/// `_level_guidance` — 사이클당 구간마다 한 번. 찬 정도를 아는(`measured`) ok 는 사이클을 다시 열고, 모르면 표식을 둔다.
+pub fn level_guidance(home: &Home, session: &str, used_pct: i64, measured: bool, thresholds: CtxThresholds) -> Result<Option<String>, PmError> {
+    let Some(guidance_level) = classify(used_pct, thresholds).guidance_level() else {
+        if measured {
             reset_ctx_cycle(home, session)?;
         }
         return Ok(None);
     };
-    let guidance = build_ctx_guard_guidance(guidance_level, status.used_pct, Some(budget.thresholds.precompact_at_pct));
+    let guidance = build_ctx_guard_guidance(guidance_level, Some(used_pct), Some(thresholds.precompact_at_pct));
     let marker = match guidance_level {
         GuidanceLevel::Warn => LevelMarker::Warn,
         GuidanceLevel::Warn2 => LevelMarker::Warn2,
@@ -181,7 +180,7 @@ pub fn judge_context(
         None => None,
     };
     let guidance = match &budget {
-        Some(budget) => level_guidance(home, session, tokens, &status, budget)?,
+        Some(budget) => level_guidance(home, session, status.used_pct.unwrap_or(0), status.measured, budget.thresholds)?,
         None => None,
     };
     let (compaction_guidance, compaction_boundary_id) = compaction.map_or((None, None), |(guidance, id)| (Some(guidance), Some(id)));
@@ -421,6 +420,19 @@ mod tests {
                 assert_eq!(marker_names(&h), after, "{tokens}");
             }
         }
+    }
+
+    /// 한도 기록이 없는 하네스가 % 를 바로 줄 때 — 구간마다 한 번이고, 내려가면 다시 열린다.
+    #[test]
+    fn level_guidance_takes_a_percentage() {
+        let d = TempDir::new();
+        let h = home_at(&d.path().join("home"), None, None).unwrap();
+        let thresholds = CtxThresholds { checkpoint_at_pct: 60, precompact_at_pct: 80 };
+        let heads: Vec<Option<String>> = [44, 66, 67, 92, 95, 47, 66]
+            .map(|pct| level_guidance(&h, "s", pct, true, thresholds).unwrap().map(|text| text.split(' ').next().unwrap().to_string()))
+            .to_vec();
+        let shown: Vec<Option<&str>> = heads.iter().map(Option::as_deref).collect();
+        assert_eq!(shown, [None, Some("[ctx-warn]"), None, Some("[ctx-warn/최종]"), None, None, Some("[ctx-warn]")]);
     }
 
     /// `test_durable_compaction_is_idempotent` 바꿔 옮김(하위 프로세스 대신 새 호출) — 새 경계는 구간 표식과 원칙 기록을 지우고 같은 경계는

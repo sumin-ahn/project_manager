@@ -22,6 +22,7 @@ pub(crate) use role::{place_in, write_refusal, Place};
 pub use pm_core::git_policy::{Identity, Judgment, Verdict};
 pub use pm_core::platform::Os;
 pub use pm_core::shell_read::ShellName;
+pub use slot_owner::write_tool_path_key;
 
 use crate::ctx::Ctx;
 use crate::paths::{display, resolve_lenient};

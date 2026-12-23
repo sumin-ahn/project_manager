@@ -54,6 +54,7 @@ mod render_process;
 mod reviewer_parity;
 mod reviewer_run;
 mod session_guard;
+mod session_notes;
 mod session_records;
 mod session_wait;
 mod session_watch;

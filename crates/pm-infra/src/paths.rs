@@ -715,6 +715,16 @@ pub fn session_seen_file(home: &Home, session: &str) -> PathBuf {
     sessions_dir(home).join(format!("{}.seen", pm_core::ctx_recovery::safe_session_id(session)))
 }
 
+/// 상태줄이 적는 대화의 찬 정도 — `.local/sessions/<안전한 세션 번호>.fill`.
+pub fn session_fill_file(home: &Home, session: &str) -> PathBuf {
+    sessions_dir(home).join(format!("{}.fill", pm_core::ctx_recovery::safe_session_id(session)))
+}
+
+/// 담아 둔 글 — `.local/sessions/<안전한 세션 번호>.notes`.
+pub fn session_notes_file(home: &Home, session: &str) -> PathBuf {
+    sessions_dir(home).join(format!("{}.notes", pm_core::ctx_recovery::safe_session_id(session)))
+}
+
 /// 슬롯의 커밋 잠금 — `.local/slot-locks/<슬롯 끝 이름>.lock`. 쥔 세션의 번호는 옆의 `.by` 에 있다.
 pub fn slot_lock_file(home: &Home, slot: &str) -> PathBuf {
     let name = slot.rsplit('/').next().unwrap_or(slot);

@@ -1,4 +1,4 @@
-//! `pm hook claude|codex|opencode …` 와 `pm board hook-tool|hook-context` — 하네스 훅 진입의 명령, 출력 바이트, 실패 경계 (Python 어댑터
+//! `pm hook claude|codex|opencode|agy …` 와 `pm board hook-tool|hook-context` — 하네스 훅 진입의 명령, 출력 바이트, 실패 경계 (Python 어댑터
 //! `.claude/pm_orch_claude.py`·`ctx_stop_hook.py`·`ctx_statusline.py` 의 `main`, `.codex/pm_orch_codex.py` 의 `run_hook_dispatch`·
 //! `dispatch_hook`, `cli/hooks.py` 의 `cmd_hook_tool`·`cmd_hook_context`, `delegate_channel_guard.py decide`).
 //!
@@ -8,18 +8,23 @@
 //! - Claude `ctx`·`statusline`, OpenCode 명령: 실패는 엔진 오류 1(막지 않음, I-3). 입력 형식 오류는 2.
 //! - Claude `stop`: 깨울 편지가 오면 깨우는 줄을 표준 오류에 쓰고 2(턴 뒤에서 도는 훅의 2 는 그 글로 세션을 깨운다), 기다릴 것이 없으면 0,
 //!   실패는 엔진 오류 1.
+//! - agy `pre-tool`·`pre-invocation`: 언제나 0 과 압축 ASCII JSON 한 줄. agy 는 실패한 훅을 없는 것으로 보고 도구를 실행하므로 판정 실패도 거부
+//!   답으로 낸다. `statusline` 은 언제나 0 과 한 줄이다.
 //! - Codex: 이벤트 인자가 있으면 언제나 0 과 압축 ASCII JSON 한 줄(I-2). 작업 스레드가 표준 입력 읽기부터 기능 차례 실행까지 맡고,
 //!   주 스레드는 12초까지 기다린 뒤 끝난 기능의 답과 돌던 기능의 실패 응답을 합쳐 낸다(감시 스레드, 멈춘 작업 스레드는 기다리지 않는다).
 
 use crate::cli::value;
 use clap::{ArgMatches, Command};
+use pm_core::agy_hook_rules::{
+    agy_allow, agy_call, agy_deny, agy_say, agy_stop, agy_turn, say_failure_text, AGY_PRE_INVOCATION, AGY_PRE_TOOL, AGY_STATUSLINE,
+};
 use pm_core::ctx_recovery::{inflight_safe_text, CtxHarness};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::hook_rules::{
-    claude_combine_outputs, claude_system_message, codex_features_document, codex_is_subagent, feature_route, hook_failure_envelope, hook_session,
-    merge_hook_envelopes, model_text_field, no_verdict_text, statusline_with_notice, system_message_envelope, Route, CLAUDE_CTX,
-    CLAUDE_DELEGATE_CHANNEL, CLAUDE_GIT_CHECK, CLAUDE_HOOK_NAMES, CLAUDE_STATUSLINE, CLAUDE_STOP, CODEX_DISPATCH_BUDGET_SECS, CODEX_ENTRYPOINT_EVENTS,
-    CODEX_FEATURES, CODEX_FEATURES_COMMAND, DISPATCH_TIMEOUT_DETAIL, PIN_DRIFT_STATUSLINE, POST_COMPACT, PRE_COMPACT, PRE_TOOL_USE,
+    claude_combine_outputs, claude_system_message, codex_features_document, codex_is_subagent, feature_route, hook_failure_envelope, hook_refusal_text,
+    hook_session, merge_hook_envelopes, model_text_field, no_verdict_text, statusline_failure, statusline_with_notice, system_message_envelope, Route,
+    CLAUDE_CTX, CLAUDE_DELEGATE_CHANNEL, CLAUDE_GIT_CHECK, CLAUDE_HOOK_NAMES, CLAUDE_STATUSLINE, CLAUDE_STOP, CODEX_ENTRYPOINT_EVENTS,
+    CODEX_FEATURES, CODEX_FEATURES_COMMAND, DISPATCH_TIMEOUT_DETAIL, HOOK_BUDGET_SECS, PIN_DRIFT_STATUSLINE, POST_COMPACT, PRE_COMPACT, PRE_TOOL_USE,
     USER_PROMPT_SUBMIT,
 };
 use pm_infra::clock::{Clock, SystemClock};
@@ -32,6 +37,7 @@ use pm_infra::exit_report::{catch_guarded, PanicText};
 use pm_infra::fs::FsError;
 use pm_infra::git::{CachingGit, RealGit};
 use pm_infra::home_lookup::locate_root;
+use pm_infra::hook_agy::{agy_pre_invocation, agy_pre_tool, agy_statusline};
 use pm_infra::hook_entry::{
     claude_ctx, claude_delegate_channel, claude_git_check, claude_statusline, claude_stop, codex_feature_answer, failure_parts, opencode_hook_context,
     opencode_hook_tool, parse_hook_payload, read_claude_payload, WireOutcome,
@@ -50,6 +56,7 @@ use std::time::Duration;
 const CLAUDE: &str = "claude";
 const CODEX: &str = "codex";
 const OPENCODE: &str = "opencode";
+const AGY: &str = "agy";
 const DELEGATE_CHANNEL: &str = "delegate-channel";
 /// OpenCode 위임 채널 판정의 자기 하네스.
 const OPENCODE_HARNESS: &str = "opencode";
@@ -64,17 +71,22 @@ const WORKER_GONE_DETAIL: &str = "작업 스레드가 답 없이 끝났다";
 pub enum HarnessHook {
     /// `pm hook claude <이름>` — 이름은 값 목록이 아닌 글로 받는다(다섯 밖은 거절 1, I-3).
     Claude { name: String },
+    /// `pm hook agy <이름>` — 이름은 글로 받는다. 모르는 이름은 거부 답이다.
+    Agy { name: String },
     /// `pm hook codex <이벤트>` — 이벤트는 아무 글이나 받는다(여섯 밖은 실패 응답 하나). `features` 는 기능 표.
     Codex { event: String },
     /// `pm hook opencode delegate-channel --role R --cwd C [--tier T]`.
     OpencodeDelegateChannel { role: String, cwd: String, tier: Option<String> },
 }
 
-/// `hook` 아래 하네스 하위 명령 셋.
+/// `hook` 아래 하네스 하위 명령.
 pub fn harness_subcommands() -> Vec<Command> {
     vec![
         Command::new(CLAUDE)
             .about("Claude Code 훅 진입(ctx·git-check·delegate-channel·statusline·stop). 표준 입력은 훅 JSON.")
+            .arg(value("name").value_name("이름").required(true)),
+        Command::new(AGY)
+            .about("agy 훅 진입(pre-tool·pre-invocation)과 상태줄(statusline). 표준 입력은 agy 의 JSON.")
             .arg(value("name").value_name("이름").required(true)),
         Command::new(CODEX)
             .about("Codex 훅 진입. 이벤트 하나를 받고 표준 입력은 훅 JSON. `features` 는 등록 기능 표.")
@@ -94,6 +106,7 @@ pub fn parse_harness(group: &str, matches: &ArgMatches) -> HarnessHook {
     let text = |m: &ArgMatches, id: &str| m.get_one::<String>(id).cloned();
     match group {
         CLAUDE => HarnessHook::Claude { name: text(matches, "name").expect("필수 인자") },
+        AGY => HarnessHook::Agy { name: text(matches, "name").expect("필수 인자") },
         CODEX => HarnessHook::Codex { event: text(matches, "event").expect("필수 인자") },
         OPENCODE => {
             let (_, m) = matches.subcommand().expect("opencode 의 하위 명령은 필수");
@@ -132,7 +145,7 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
                 with_ctx(home, cwd, env, out, clock, |ctx| {
                     let payload = read_claude_payload(&raw)?;
                     let verdict = claude_git_check(ctx, &payload)?;
-                    Ok(claude_combine_outputs(verdict, pin_warning_once(ctx, &payload)?.map(|warning| claude_system_message(&warning))))
+                    Ok(claude_combine_outputs(verdict, pin_warning_once(ctx, hook_session(&payload))?.map(|warning| claude_system_message(&warning))))
                 })
             })),
             CLAUDE_DELEGATE_CHANNEL => Ok(claude_guard(CLAUDE_DELEGATE_CHANNEL, true, out, || {
@@ -177,14 +190,29 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
             }
             other => Err(PmError::Reject(format!("[중단] 모르는 Claude 훅 이름: {} ({})", inflight_safe_text(other), CLAUDE_HOOK_NAMES.join("·")))),
         },
+        HarnessHook::Agy { name } if name == AGY_STATUSLINE => {
+            let line = catch_guarded(|| agy_statusline(home, cwd, &read_payload()?));
+            Ok(agy_statusline_exit(out, match line {
+                Ok(Ok(line)) => line,
+                Ok(Err(error)) => statusline_failure(&error_detail(&error)),
+                Err(panic) => statusline_failure(&panic_detail(panic)),
+            }))
+        }
+        HarnessHook::Agy { name } => {
+            let work = agy_work(name.clone(), home.map(Path::to_path_buf), cwd.to_path_buf(), Env::from_pairs(env.iter()));
+            let answer = run_with_budget(Duration::from_secs(HOOK_BUDGET_SECS), work, |shared, detail| agy_failed(name, shared, detail));
+            out.machine_line(&dumps_ascii(&answer, JsonLayout::Compact));
+            Ok(final_exit(out, Exit::Success))
+        }
         HarnessHook::Codex { event } => {
             if event == CODEX_FEATURES_COMMAND {
                 out.machine_line(&dumps(&codex_features_document(), JsonLayout::Indent2));
                 return Ok(final_exit(out, Exit::Success));
             }
-            let budget = Duration::from_secs(CODEX_DISPATCH_BUDGET_SECS);
+            let budget = Duration::from_secs(HOOK_BUDGET_SECS);
             let work = codex_work(event.clone(), home.map(Path::to_path_buf), cwd.to_path_buf(), Env::from_pairs(env.iter()));
-            out.machine_line(&dumps_ascii(&run_with_budget(event, budget, work), JsonLayout::Compact));
+            let answer = run_with_budget(budget, work, |shared, detail| partial_envelope(event, shared, detail));
+            out.machine_line(&dumps_ascii(&answer, JsonLayout::Compact));
             // Codex 진입은 언제나 0 과 표준 오류 0바이트다(I-2). 응답을 쓰지 못한 실패를 알릴 길이 없다.
             Ok(final_exit(out, Exit::Success))
         }
@@ -202,9 +230,9 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
 
 /// 맞춘 판 기록이 새 판·없음·깨짐인 홈의 경고를 이 세션에서 처음 낼 때만 돌려준다(같음·옛 판이거나 이미 냈으면 None, 1회 기록을
 /// 쓸 수 없으면 낸다). 기록 읽기의 OS 오류는 그 진입의 실패 경계로 올린다(T-1162).
-fn pin_warning_once(ctx: &Ctx, payload: &JValue) -> Result<Option<String>, PmError> {
+fn pin_warning_once(ctx: &Ctx, session: &str) -> Result<Option<String>, PmError> {
     let Some(warning) = hook_record_warning(&ctx.home.root, &crate::engine_identity())? else { return Ok(None) };
-    Ok((claim_notice(&ctx.home, hook_session(payload), &warning) != NoticeClaim::Seen).then_some(warning))
+    Ok((claim_notice(&ctx.home, session, &warning) != NoticeClaim::Seen).then_some(warning))
 }
 
 /// 하네스가 읽는 종료 코드를 진입이 정한다 — 출력기를 여기서 비우고, 쓰기 실패는 그 진입의 종료 코드를 바꾸지 않는다(I-1·I-2). 실패를
@@ -273,7 +301,11 @@ fn partial_envelope(event: &str, shared: &Shared, detail: &str) -> JValue {
 
 /// 작업을 다른 스레드에서 돌리고 `budget` 까지 기다린다. 넘기면 끝난 답과 돌던 주체의 실패 응답을 합쳐 돌려준다(멈춘 스레드는 두고
 /// 간다 — 프로세스가 끝나면 함께 끝난다). 스레드를 띄우지 못하거나 답 없이 끝나도 실패 응답이다.
-pub fn run_with_budget(event: &str, budget: Duration, work: impl FnOnce(Shared) -> JValue + Send + 'static) -> JValue {
+fn run_with_budget(
+    budget: Duration,
+    work: impl FnOnce(Shared) -> JValue + Send + 'static,
+    failed: impl FnOnce(&Shared, &str) -> JValue,
+) -> JValue {
     let shared: Shared = Arc::new(Mutex::new(Progress::default()));
     let (sender, receiver) = mpsc::channel();
     let worker_shared = Arc::clone(&shared);
@@ -283,12 +315,89 @@ pub fn run_with_budget(event: &str, budget: Duration, work: impl FnOnce(Shared) 
         let _unread_after_timeout = sender.send(answer);
     });
     if let Err(error) = spawned {
-        return hook_failure_envelope(event, &dispatch_subject(event), &format!("OS 오류: {}", model_text_field(&error.to_string())));
+        return failed(&shared, &format!("OS 오류: {}", model_text_field(&error.to_string())));
     }
     match receiver.recv_timeout(budget) {
-        Ok(envelope) => envelope,
-        Err(mpsc::RecvTimeoutError::Timeout) => partial_envelope(event, &shared, DISPATCH_TIMEOUT_DETAIL),
-        Err(mpsc::RecvTimeoutError::Disconnected) => partial_envelope(event, &shared, WORKER_GONE_DETAIL),
+        Ok(answer) => answer,
+        Err(mpsc::RecvTimeoutError::Timeout) => failed(&shared, DISPATCH_TIMEOUT_DETAIL),
+        Err(mpsc::RecvTimeoutError::Disconnected) => failed(&shared, WORKER_GONE_DETAIL),
+    }
+}
+
+// ── agy ──────────────────────────────────────────────────────────────────
+
+/// 표준 입력의 JSON 객체.
+fn read_payload() -> Result<JValue, PmError> {
+    parse_hook_payload(&read_stdin()?).map_err(|detail| EngineError::new("값 오류", detail).into())
+}
+
+fn panic_detail(panic: PanicText) -> String {
+    let (kind, detail) = panic_parts(panic);
+    format!("{kind}: {}", model_text_field(&detail))
+}
+
+/// 상태줄 한 줄과 0. 0 이 아니면 agy 가 30번 뒤 이 명령을 끄고 까닭도 보이지 않는다.
+fn agy_statusline_exit(out: &Out, line: String) -> Exit {
+    out.machine_line(&line);
+    final_exit(out, Exit::Success)
+}
+
+/// 진행 기록에 쌓인 글.
+fn said(shared: &Shared) -> Vec<String> {
+    locked(shared).answers.iter().filter_map(JValue::as_str).map(str::to_string).collect()
+}
+
+/// 답을 얻지 못했을 때 — `pre-invocation` 은 이미 정한 글 뒤에 까닭을 붙이고, 그 밖의 이름은 거부다.
+fn agy_failed(name: &str, shared: &Shared, detail: &str) -> JValue {
+    if name != AGY_PRE_INVOCATION {
+        return agy_deny(&hook_refusal_text(&format!("agy {}", model_text_field(name)), detail));
+    }
+    let mut texts = said(shared);
+    texts.push(say_failure_text(detail));
+    agy_say(&texts)
+}
+
+/// agy 작업. 모델에 넣을 글은 정해지는 대로 진행 기록에 쌓아, 늦어져도 이미 꺼낸 글을 잃지 않는다.
+fn agy_work(name: String, home: Option<PathBuf>, cwd: PathBuf, env: Env) -> impl FnOnce(Shared) -> JValue + Send + 'static {
+    move |shared: Shared| {
+        let body = || -> Result<JValue, PmError> {
+            let payload = read_payload()?;
+            let out = discarding_out();
+            with_ctx(home.as_deref(), &cwd, &env, &out, &SystemClock, |ctx| match name.as_str() {
+                AGY_PRE_TOOL => Ok(agy_pre_tool(ctx, &payload)?.map_or_else(agy_allow, |reason| agy_deny(&reason))),
+                AGY_PRE_INVOCATION => {
+                    let unreadable = |detail| EngineError::new("값 오류", detail);
+                    let (call, turn) = (agy_call(&payload).map_err(unreadable)?, agy_turn(&payload).map_err(unreadable)?);
+                    if turn.is_compaction() {
+                        return Ok(agy_say(&[]));
+                    }
+                    let say = |text: String| locked(&shared).answers.push(JValue::Str(text));
+                    match agy_pre_invocation(ctx, &payload, &call, &turn, &say) {
+                        Ok(Some(stop)) => Ok(agy_stop(&stop)),
+                        Ok(None) => {
+                            if call.is_main() {
+                                pin_warning_once(ctx, call.conversation)?.into_iter().for_each(&say);
+                            }
+                            Ok(agy_say(&said(&shared)))
+                        }
+                        // 같은 까닭은 대화마다 한 번만 넣는다. 넣은 글은 대화에 남는다.
+                        Err(error) => {
+                            let detail = error_detail(&error);
+                            Ok(match claim_notice(&ctx.home, call.conversation, &detail) {
+                                NoticeClaim::Seen => agy_say(&said(&shared)),
+                                _ => agy_failed(&name, &shared, &detail),
+                            })
+                        }
+                    }
+                }
+                _ => Err(PmError::Reject(UNKNOWN_EVENT_DETAIL.into())),
+            })
+        };
+        match catch_guarded(body) {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(error)) => agy_failed(&name, &shared, &error_detail(&error)),
+            Err(panic) => agy_failed(&name, &shared, &panic_detail(panic)),
+        }
     }
 }
 
@@ -326,7 +435,7 @@ fn codex_work(event: String, home: Option<PathBuf>, cwd: PathBuf, env: Env) -> i
             let ran = with_ctx(home.as_deref(), &cwd, &env, &out, &SystemClock, |ctx| {
                 // 판이 어긋난 홈의 경고는 사용자 글·도구 호출 이벤트에서 세션에 한 번, 기능 답 목록 맨 앞에 싣는다(T-1162).
                 if [USER_PROMPT_SUBMIT, PRE_TOOL_USE].contains(&event.as_str()) {
-                    if let Some(warning) = pin_warning_once(ctx, payload)? {
+                    if let Some(warning) = pin_warning_once(ctx, hook_session(payload))? {
                         locked(&shared).answers.push(system_message_envelope(&warning));
                     }
                 }
@@ -380,6 +489,12 @@ pub fn early_failure(argv: &[OsString], out: &Out, error: &EngineError) -> Optio
             out.err_line(&no_verdict_text(&name, &error.kind, &error.detail));
             Some(final_exit(out, Exit::UsageError).code())
         }
+        HarnessHook::Agy { name } if name == AGY_STATUSLINE => Some(agy_statusline_exit(out, statusline_failure(&detail)).code()),
+        HarnessHook::Agy { name } => {
+            let answer = agy_failed(&name, &Shared::default(), &model_text_field(&detail));
+            out.machine_line(&dumps_ascii(&answer, JsonLayout::Compact));
+            Some(final_exit(out, Exit::Success).code())
+        }
         HarnessHook::Codex { event } if event != CODEX_FEATURES_COMMAND => {
             out.machine_line(&dumps_ascii(&hook_failure_envelope(&event, &dispatch_subject(&event), &model_text_field(&detail)), JsonLayout::Compact));
             Some(final_exit(out, Exit::Success).code())
@@ -425,6 +540,10 @@ mod tests {
     const SHORT: Duration = Duration::from_millis(50);
     const LONG: Duration = Duration::from_secs(30);
 
+    fn codex_run(event: &str, budget: Duration, work: impl FnOnce(Shared) -> JValue + Send + 'static) -> JValue {
+        run_with_budget(budget, work, |shared, detail| partial_envelope(event, shared, detail))
+    }
+
     fn text(value: &JValue, key: &str) -> String {
         value.get(key).and_then(JValue::as_str).unwrap_or_default().to_string()
     }
@@ -433,7 +552,7 @@ mod tests {
     #[test]
     fn budget_overrun_blocks_pretooluse_naming_the_running_feature() {
         let (release, wait) = mpsc::channel::<()>();
-        let envelope = run_with_budget("PreToolUse", SHORT, move |shared| {
+        let envelope = codex_run("PreToolUse", SHORT, move |shared| {
             locked(&shared).answers.push(pm_core::hook_rules::codex_git_check_envelope("warn", "앞 기능 경고"));
             locked(&shared).running = Some("git-check");
             let _released = wait.recv();
@@ -450,7 +569,7 @@ mod tests {
     #[test]
     fn budget_overrun_outside_features_warns_with_dispatch_subject() {
         let (release, wait) = mpsc::channel::<()>();
-        let envelope = run_with_budget("PreCompact", SHORT, move |_| {
+        let envelope = codex_run("PreCompact", SHORT, move |_| {
             let _released = wait.recv();
             JValue::Obj(Vec::new())
         });
@@ -465,14 +584,14 @@ mod tests {
     /// 예산 안에 끝나면 작업의 답 그대로다.
     #[test]
     fn answer_within_budget_is_returned_as_is() {
-        let envelope = run_with_budget("PreToolUse", LONG, |_| JValue::Obj(vec![("k".into(), JValue::Bool(true))]));
+        let envelope = codex_run("PreToolUse", LONG, |_| JValue::Obj(vec![("k".into(), JValue::Bool(true))]));
         assert_eq!(envelope, JValue::Obj(vec![("k".into(), JValue::Bool(true))]));
     }
 
     /// 작업이 답 없이 끝나면(보낼 쪽이 사라짐) 실패 응답이다.
     #[test]
     fn worker_without_answer_is_a_failure() {
-        let envelope = run_with_budget("PreToolUse", LONG, |_| panic!("작업 패닉"));
+        let envelope = codex_run("PreToolUse", LONG, |_| panic!("작업 패닉"));
         assert!(text(&envelope, "systemMessage").contains("작업 스레드가 답 없이 끝났다"), "{envelope:?}");
     }
 }

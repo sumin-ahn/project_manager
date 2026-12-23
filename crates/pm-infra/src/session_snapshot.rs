@@ -53,6 +53,19 @@ const RAW_SURFACE: &str = "delegate";
 /// 대여 행 칸.
 const LEASED_STATE: &str = "leased";
 
+/// 압축 뒤에 그 세션의 모델에 넣는 글.
+pub fn recovery_text(ctx: &Ctx, session: &str) -> Result<String, PmError> {
+    let records = crate::pool_store::read_records(&ctx.home).map_err(EngineError::from)?;
+    if let Some(row) = records.by_session(session).filter(|row| !row.is_pm()) {
+        return Ok(pm_core::session_rules::turn_line(&row.task, &row.name));
+    }
+    let started = std::time::Instant::now();
+    match build_snapshot(ctx, Some(session), &|| started.elapsed().as_secs_f64())? {
+        SnapshotOutcome::Text(text) => Ok(text),
+        SnapshotOutcome::Unresolved(message) => Err(PmError::Reject(message)),
+    }
+}
+
 /// snapshot 결과 — 다시 넣을 글(늘 `\n` 으로 끝난다), 또는 세션 task 미해소의 표준 오류 한 줄(종료 코드 1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SnapshotOutcome {

@@ -6,6 +6,7 @@
 //! i128 을 넘는 정수는 양의 정수로 보지 않는다(설계 D10).
 
 pub use crate::ctx_recovery::CtxHarness;
+use crate::ctx_recovery::CtxThresholds;
 use crate::conf_schema::default_for;
 use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyjson::{py_eq, JValue};
@@ -238,6 +239,13 @@ pub fn validate(values: &[(String, String)], present: &[CtxHarness]) -> Result<(
 /// 검사를 지난 값의 정수(검사 뒤에만 부른다 — 아니면 0).
 fn checked_integer(values: &[(String, String)], key: &str) -> i128 {
     integer(&ctx_value(values, key)).and_then(Result::ok).unwrap_or_default()
+}
+
+/// conf 의 두 경고 비율. 틀린 비율은 `validate` 의 오류다.
+pub fn thresholds(values: &[(String, String)]) -> Result<CtxThresholds, HarnessCtxError> {
+    validate(values, &[])?;
+    let [checkpoint_at_pct, precompact_at_pct, _] = RATIO_KEYS.map(|key| checked_integer(values, key) as i64);
+    Ok(CtxThresholds { checkpoint_at_pct, precompact_at_pct })
 }
 
 /// `_harness_ctx_entry` 의 계산 — 하네스 C 는 행 C 의 최솟값, E = min(W, C), P·두 경고 지점은 내림. 행의 C 가 양수가 아니면 형식 위반이다.
@@ -986,6 +994,18 @@ mod tests {
         for (harness, relpath) in HARNESS_CTX_FILES {
             assert!(crate::adapter_specs::harness_channel(harness.as_str()).iter().any(|(path, _)| *path == relpath), "{relpath}");
             assert_eq!(rule(harness).tracked, relpath);
+        }
+    }
+
+    /// 두 경고 비율만 낸다. 틀린 비율은 기본값으로 바꾸지 않고 오류다.
+    #[test]
+    fn thresholds_come_from_checked_ratios() {
+        let of = |pairs: &[(&str, &str)]| thresholds(&values(pairs)).map(|found| (found.checkpoint_at_pct, found.precompact_at_pct));
+        let defaults = thresholds(&[]).unwrap();
+        assert!(0 < defaults.checkpoint_at_pct && defaults.checkpoint_at_pct < defaults.precompact_at_pct);
+        assert_eq!(of(&[("ctx.checkpoint_at_pct", "50"), ("ctx.precompact_at_pct", "60")]).unwrap(), (50, 60));
+        for bad in [&[("ctx.checkpoint_at_pct", "x")][..], &[("ctx.checkpoint_at_pct", "90"), ("ctx.precompact_at_pct", "60")], &[("ctx.precompact_at_pct", "0")]] {
+            assert!(of(bad).is_err(), "{bad:?}");
         }
     }
 }

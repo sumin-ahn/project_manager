@@ -1,0 +1,275 @@
+# 셸<탭>지우기, 아님, 읽지 못함<탭>명령(\n 은 줄바꿈). `읽지 못함` 은 지우지만 deletion_command 가 지나보내는 꼴이다.
+Bash	지우기	rm a.txt
+Bash	지우기	rm -rf build
+Bash	지우기	/bin/rm -f x
+Bash	지우기	\rm x
+Bash	지우기	command rm x
+Bash	지우기	env X=1 rm x
+Bash	지우기	sudo rm x
+Bash	지우기	time rm x
+Bash	지우기	nice -n 5 rm x
+Bash	지우기	X=1 rm x
+Bash	지우기	ls && rm x
+Bash	지우기	false || rm x
+Bash	지우기	false && rm x
+Bash	지우기	cd a && rm -r b
+Bash	지우기	(rm x)
+Bash	지우기	echo $(rm x)
+Bash	지우기	echo `rm x`
+Bash	지우기	{ rm x; }
+Bash	지우기	if [ -f x ]; then rm x; fi
+Bash	지우기	for f in *.tmp; do rm "$f"; done
+Bash	지우기	while read f; do rm "$f"; done < list
+Bash	지우기	case a in a) rm x;; esac
+Bash	지우기	find . -name '*.log' -delete
+Bash	지우기	find . -name '*.pyc' -exec rm {} +
+Bash	지우기	find . -type f -exec rm -f {} \;
+Bash	지우기	find . -name '*.pyc' -print0 | xargs -0 rm -f
+Bash	지우기	ls *.tmp | xargs rm
+Bash	지우기	bash -c "rm -rf x"
+Bash	지우기	sh -c 'rm x'
+Bash	지우기	bash -c "find . -name a -delete"
+Bash	지우기	eval "rm x"
+Bash	지우기	unlink x
+Bash	지우기	shred -u x
+Bash	지우기	rmdir x
+Bash	지우기	rm --help
+Bash	지우기	rm x &
+Bash	지우기	rm x > /dev/null 2>&1
+Bash	지우기	! rm x
+Bash	지우기	rm -- x
+Bash	지우기	"rm" x
+Bash	지우기	r\m x
+Bash	지우기	(cd a; rm b)
+Bash	지우기	nohup rm x &
+Bash	지우기	timeout 5 rm x
+Bash	지우기	ls | xargs -n1 rm -f
+Bash	지우기	ls | xargs -I{} rm {}
+Bash	지우기	ls | xargs -I {} sh -c 'rm {}'
+Bash	지우기	find . -name '*.o' -exec sh -c 'rm "$1"' _ {} \;
+Bash	지우기	bash -lc "rm x"
+Bash	지우기	bash -euo pipefail -c "rm x"
+Bash	지우기	bash -c -x "rm x"
+Bash	지우기	test -f x && rm x
+Bash	지우기	echo a\nrm x
+Bash	지우기	rm \\n  -rf x
+Bash	지우기	for f in a b; do echo $f; rm $f; done
+Bash	지우기	if true; then echo a; else rm x; fi
+Bash	지우기	bash -c "bash -c 'rm x'"
+Bash	지우기	find build -type f -execdir unlink {} \;
+Bash	지우기	pwsh -Command "Remove-Item x"
+Bash	지우기	git commit -m "$(cat <<'EOF'\nit's done\nEOF\n)" && rm x
+Bash	아님	find . -type f -exec mv {} /tmp \;
+Bash	아님	find . -name '*.rs' -exec grep foo {} +
+Bash	아님	rm
+Bash	아님	python3 -c "l=[1]; l.remove(1)"
+Bash	아님	python3 -c "d={}; del d['b']"
+Bash	아님	python3 -c "s.replace('a','b')"
+Bash	아님	mv a b
+Bash	아님	cat > a.sh <<EOF\nrm x\nEOF
+Bash	아님	echo rm x
+Bash	아님	echo "rm -rf x" > notes.txt
+Bash	아님	grep -rn "rm " .
+Bash	아님	git rm x
+Bash	아님	git rm --cached x
+Bash	아님	git commit -m "rm x"
+Bash	아님	pm session remove a.txt
+Bash	아님	pm clean-tmp .project_manager/.local/tmp/x
+Bash	아님	cargo rm serde
+Bash	아님	npm rm x
+Bash	아님	docker rm c
+Bash	아님	docker run --rm img
+Bash	아님	aws s3 rm s3://b/k
+Bash	아님	man rm
+Bash	아님	which rm
+Bash	아님	sed -i '/rm/d' f
+Bash	아님	find . -name rm
+Bash	아님	alias ll='ls -l'
+Bash	아님	alias rm='rm -i'
+Bash	아님	bash -c "echo remove x"
+Bash	아님	bash -c "echo del x"
+Bash	아님	bash scripts/rm.sh
+Bash	아님	for rm in a b; do echo $rm; done
+Bash	아님	ssh host rm x
+Bash	아님	xargs echo rm
+Bash	아님	make clean
+Bash	아님	eval "$(ssh-agent)"
+Bash	아님	bash -c "npm run del"
+Bash	아님	bash -c "git rm x"
+Bash	아님	bash -c "cat rm/readme"
+Bash	아님	watch -n1 'ls rm'
+Bash	아님	timeout 5 grep rm f
+Bash	아님	env | grep rm
+Bash	아님	command -v rm
+Bash	아님	exec grep del f
+Bash	아님	echo x # rm x
+Bash	아님	# rm x
+Bash	아님	git commit -m "$(cat <<'EOF'\nrm x\nEOF\n)"
+Bash	아님	python3 - <<'EOF'\ndel x\nEOF
+Bash	아님	python3 -c "\nimport os\ndel x\n"
+Bash	아님	bash run.sh -c "rm x"
+Bash	아님	bash build.sh --clean rm
+Bash	아님	sh -c 'echo "$1"' rm x
+Bash	아님	ri String
+Bash	아님	del x
+Bash	아님	jq 'del(.a)' f.json
+Bash	아님	awk '{ del = 1 } END { print del }' f
+Bash	아님	sed -e 's/a/b/' -e '/rm x/d' f
+Bash	아님	git branch -d topic
+Bash	아님	git worktree remove w
+Bash	아님	git restore a.txt
+Bash	아님	git clean -n
+Bash	아님	cargo clean
+Bash	아님	kubectl delete pod p
+Bash	아님	pip uninstall -y x
+Bash	아님	trash-put x
+Bash	아님	ls rm
+Bash	아님	test -f rm && echo yes
+Bash	아님	make rm
+Bash	아님	curl -X DELETE http://localhost/x
+Bash	아님	find . -newer rm
+Bash	아님	find . -type f -exec chmod 644 {} +
+Bash	아님	xargs -n1 echo < list
+Bash	아님	pm session submit "rm x 를 지웠다"
+Bash	아님	echo "a; rm x"
+Bash	아님	echo 'rm x' | tee a.txt
+Bash	아님	printf '%s\n' rm x
+Bash	아님	type rm
+Bash	아님	gh pr create --title a --body "$(cat <<'EOF'\nit's (rm x)\nrm y\nEOF\n)"
+Bash	아님	git commit -F - <<'EOF'\nrm x\nEOF
+Bash	읽지 못함	f() { rm x; }; f
+Bash	읽지 못함	python3 -c "import os; os.remove('x')"
+Bash	읽지 못함	node -e "fs.rmSync('x')"
+Bash	읽지 못함	perl -e 'unlink "x"'
+Bash	읽지 못함	python3 -c "import subprocess; subprocess.run(['rm','x'])"
+Bash	읽지 못함	rsync -a --delete a/ b/
+Bash	읽지 못함	busybox rm x
+Bash	읽지 못함	x=rm; $x file
+Bash	읽지 못함	cat <<EOF | sh\nrm x\nEOF
+Bash	읽지 못함	sudo -u user rm x
+Bash	읽지 못함	timeout 5s rm x
+Bash	읽지 못함	bash <<'EOF'\nrm x\nEOF
+Bash	읽지 못함	find . -name x | parallel rm
+Bash	읽지 못함	watch 'rm x'
+Bash	읽지 못함	tar --remove-files -cf a.tar a
+Bash	읽지 못함	> x
+Bash	읽지 못함	truncate -s 0 x
+PowerShell	지우기	Remove-Item x
+PowerShell	지우기	Remove-Item -Recurse -Force .\build
+PowerShell	지우기	Remove-Item -Path x -Force
+PowerShell	지우기	rm x
+PowerShell	지우기	del x
+PowerShell	지우기	ri x
+PowerShell	지우기	rd x
+PowerShell	지우기	erase x
+PowerShell	지우기	rmdir x
+PowerShell	지우기	Get-ChildItem *.log | Remove-Item
+PowerShell	지우기	Get-ChildItem -Recurse | Remove-Item -Force
+PowerShell	지우기	gci | ri
+PowerShell	지우기	Get-ChildItem | ForEach-Object { Remove-Item $_.FullName }
+PowerShell	지우기	Get-ChildItem | % { del $_ }
+PowerShell	지우기	"x" | Remove-Item
+PowerShell	지우기	cmd /c del x
+PowerShell	지우기	cmd /c "del /q x"
+PowerShell	지우기	cmd.exe /c rd /s /q build
+PowerShell	지우기	if (Test-Path x) { Remove-Item x }
+PowerShell	지우기	if (Test-Path x) { Remove-Item -Recurse -Force x }; echo ok
+PowerShell	지우기	try { Remove-Item x } catch {}
+PowerShell	지우기	& Remove-Item x
+PowerShell	지우기	& 'Remove-Item' x
+PowerShell	지우기	Remove-Item x; echo ok
+PowerShell	지우기	$p = "x"; Remove-Item $p
+PowerShell	지우기	powershell -Command "Remove-Item x"
+PowerShell	지우기	Microsoft.PowerShell.Management\Remove-Item x
+PowerShell	지우기	Remove-Item `\n  -Recurse x
+PowerShell	지우기	foreach ($f in $files) { Remove-Item $f }
+PowerShell	지우기	& { Remove-Item x }
+PowerShell	지우기	Get-ChildItem | ForEach-Object -Process { rm $_ }
+PowerShell	지우기	1..2 | % { if ($_) { rm $_ } }
+PowerShell	지우기	do { del x } while ($false)
+PowerShell	지우기	switch (1) { 1 { Remove-Item x } }
+PowerShell	지우기	(Remove-Item x)
+PowerShell	지우기	Write-Output $(Remove-Item x)
+PowerShell	지우기	REMOVE-ITEM x
+PowerShell	지우기	Remove-Item -LiteralPath 'C:\a b\x'
+PowerShell	지우기	Remove-Item env:X,x
+PowerShell	지우기	gci -r | where { $_.Name -like '*.log' } | del
+PowerShell	지우기	iex "Remove-Item x"
+PowerShell	지우기	powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item x"
+PowerShell	지우기	bash -c "rm x"
+PowerShell	지우기	cmd /c 'del x'
+PowerShell	지우기	cmd /s /c "del x"
+PowerShell	지우기	cmd.exe /C "RMDIR /S /Q build"
+PowerShell	지우기	cmd /c "erase x"
+PowerShell	지우기	cmd /c "cd a && del x"
+PowerShell	지우기	cmd /c "echo a & del x"
+PowerShell	지우기	cmd /c "if exist x del x"
+PowerShell	지우기	cmd /c "if not exist y (echo a) else (del x)"
+PowerShell	지우기	cmd /c "if /i a==A rd x"
+PowerShell	지우기	cmd /c "for %f in (*.tmp) do del %f"
+PowerShell	지우기	cmd /c "(del x)"
+PowerShell	지우기	cmd /k del x
+PowerShell	지우기	cd a; & Remove-Item x
+PowerShell	지우기	& "cmd" /c del x
+PowerShell	지우기	if (Test-Path x) { & 'Remove-Item' x }
+PowerShell	지우기	if ($x) { $t = @{ a = 1 }; Remove-Item ${y} }
+PowerShell	지우기	ls | select @{ n = 'a'; e = { Remove-Item $_ } }
+PowerShell	아님	Write-Output "Remove-Item x"
+PowerShell	아님	Get-Help Remove-Item
+PowerShell	아님	Get-Command rm
+PowerShell	아님	Select-String "Remove-Item" *.ps1
+PowerShell	아님	git rm x
+PowerShell	아님	pm session remove a.txt
+PowerShell	아님	pm clean-tmp x
+PowerShell	아님	Remove-Variable x
+PowerShell	아님	docker rm c
+PowerShell	아님	Get-ChildItem | Where-Object { $_.Name -eq 'rm' }
+PowerShell	아님	Get-Content del.txt
+PowerShell	아님	echo del
+PowerShell	아님	$x = @{ rm = 1 }
+PowerShell	아님	Remove-Item Env:FOO
+PowerShell	아님	Remove-Item -Path Env:\FOO -ErrorAction SilentlyContinue
+PowerShell	아님	Remove-Item function:prompt
+PowerShell	아님	Remove-ItemProperty -Path HKCU:\x -Name y
+PowerShell	아님	Remove-Module x
+PowerShell	아님	$a = @{ del = 1; b = @{ rm = 2 } }
+PowerShell	아님	git stash show stash@{0}
+PowerShell	아님	"${rm} x"
+PowerShell	아님	Test-Path rm
+PowerShell	아님	Get-ChildItem rm
+PowerShell	아님	Copy-Item a b
+PowerShell	아님	Move-Item a b
+PowerShell	아님	if (Test-Path x) { Get-Content x }
+PowerShell	아님	Get-Process | ForEach-Object { $_.Name }
+PowerShell	아님	Write-Output 'if (x) { rm y }'
+PowerShell	아님	Write-Output "{ rm y }"
+PowerShell	아님	cmd /c dir
+PowerShell	아님	cmd /c "dir /b"
+PowerShell	아님	cmd /c "echo del x"
+PowerShell	아님	cmd /c "type del.txt"
+PowerShell	아님	cmd /c "findstr del x"
+PowerShell	아님	cmd /c "if exist del echo a"
+PowerShell	아님	cmd /c "git rm x"
+PowerShell	아님	cmd /c build.cmd /c del
+PowerShell	아님	powershell -File build.ps1 -Config rm
+PowerShell	아님	powershell -Command "Get-Help Remove-Item"
+PowerShell	아님	python -c "del x"
+PowerShell	아님	node -e "delete a.b"
+PowerShell	아님	cargo test -- rm
+PowerShell	아님	Get-Content a.txt | Select-String 'del '
+PowerShell	아님	Select-Object -Property @{ n = 'rm'; e = { $_.Name } }
+PowerShell	아님	& git rm x
+PowerShell	아님	cd a; & git commit -m "rm x"
+PowerShell	아님	& "C:\Program Files\Git\bin\\git.exe" log -- rm
+PowerShell	아님	cargo test 2>&1 | Select-String rm
+PowerShell	읽지 못함	$null = Remove-Item x
+PowerShell	읽지 못함	[System.IO.File]::Delete("x")
+PowerShell	읽지 못함	(Get-Item x).Delete()
+PowerShell	읽지 못함	powershell "Remove-Item x"
+PowerShell	읽지 못함	powershell -EncodedCommand cgBtACAAeAA=
+PowerShell	읽지 못함	Get-ChildItem | ForEach-Object { $_.Delete() }
+PowerShell	읽지 못함	Get-ChildItem | ForEach-Object Delete
+PowerShell	읽지 못함	Start-Process cmd -ArgumentList '/c del x'
+PowerShell	읽지 못함	$n = 'rm'; & $n x
+PowerShell	읽지 못함	Clear-Content x
+PowerShell	읽지 못함	cmd /c "call del x"

@@ -6,6 +6,7 @@ use import_support::*;
 use std::path::Path;
 
 const SKILL: &str = ".agents/skills/pm-qa/SKILL.md";
+const HOOKS: &str = ".agents/hooks.json";
 const RULES: &str = ".codex/rules/default.rules";
 const QUIET: &str = "최신 — 변경 없음.";
 
@@ -38,6 +39,8 @@ fn new_homes_are_recorded_and_the_first_update_is_quiet() {
         assert_eq!(run.code, 0, "{harness}: {}", run.err);
         assert!(!run.err.contains("내용 불일치"), "{harness}: {}", run.err);
         assert!(run.out.contains("이 PC 에서 agy 를 처음 쓰면, 먼저 `agy` 를 한 번 열어 약관과 자료 사용을 직접 정한다. 세션이 대신 고르지 않는다."), "{}", run.out);
+        assert!(run.out.contains(pm_core::agy_hook_rules::AGY_STATUSLINE_SETUP), "{}", run.out);
+        assert!(read(&home, HOOKS).contains("pm --home .. hook agy pre-tool"), "{harness}");
         assert_eq!(receipt_harnesses(&home).last().map(String::as_str), Some("agy"));
         assert_eq!(skill_records(&home), skill_files(&home), "{harness}: 스킬이 설치 기록에 없다");
         assert!(skill_files(&home) > 0);
@@ -46,7 +49,7 @@ fn new_homes_are_recorded_and_the_first_update_is_quiet() {
         assert!(finish(&lab, &home).ends_with(&format!("{QUIET}\n")), "{harness}");
     }
     let run = lab.import(&["--new", &lab.at("plain").display().to_string(), "--harness", "claude"]);
-    assert!(run.code == 0 && !run.out.contains("agy 를 처음 쓰"), "{}", run.out);
+    assert!(run.code == 0 && !run.out.contains("agy 를 처음 쓰") && !run.out.contains("statusLine") && !rel(&lab.at("plain"), HOOKS).exists(), "{}", run.out);
 }
 
 /// 갱신은 설치 기록의 하네스로 판을 고른다 — 함께 읽는 자리만 가진 agy 의 스킬도 되돌리고 manifest 행을 지우지 않는다.
@@ -67,6 +70,13 @@ fn update_refreshes_agy_skills_in_every_combination() {
     write(&home, SKILL, &matching_newlines("stale\n", original.as_bytes()));
     finish(&lab, &home);
     assert_eq!((read(&home, SKILL), read(&home, MANIFEST)), (original, manifest));
+    // 고친 훅 파일은 갱신이 덮지 않는다.
+    let edited = read(&home, HOOKS).replacen("{", "{\n  \"mine\": {},", 1);
+    write(&home, HOOKS, &edited);
+    lab.commit(&home);
+    let run = lab.pm(&home, &["update", "--finish"]);
+    assert!((run.out + &run.err).contains(".agents/hooks.json — 채택자 편집이라 보존한다"));
+    assert_eq!(read(&home, HOOKS), edited);
 }
 
 /// 함께 읽는 자리에 뒤에 더한 하네스: 두 순서 모두 두 표기, 고친 스킬은 백업, 사용자 스킬은 그대로, 설치와 더하기에서 없던 AGENTS.md 는 원본 하네스의 것.
@@ -122,6 +132,7 @@ fn removing_one_harness_from_the_record() {
     drop_harness(&home, "agy");
     finish(&lab, &home);
     assert!(title(&home).starts_with("# $pm-qa") && rel(&home, RULES).is_file());
+    assert!(rel(&home, HOOKS).is_file(), "하네스 설정은 남는다");
     let home = lab.installed("keep-claude", "claude,agy", &[]);
     drop_harness(&home, "agy");
     finish(&lab, &home);
