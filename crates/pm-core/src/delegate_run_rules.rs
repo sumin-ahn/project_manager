@@ -117,7 +117,7 @@ pub const TEMP_ENV_KEYS_WINDOWS: [&str; 2] = ["TEMP", "TMP"];
 pub const HARNESS_AUTH_ENV: [(&str, &[&str]); 3] = [
     ("codex", &["CODEX_HOME", "OPENAI_API_KEY"]),
     ("claude", &["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"]),
-    ("opencode", &["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]),
+    ("opencode", &["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]),
 ];
 
 /// `--attach-raw` 로 확정한 마감 기록 행 id 와 그 실행의 최종 회신 원문.

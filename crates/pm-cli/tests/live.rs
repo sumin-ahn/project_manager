@@ -161,8 +161,8 @@ struct RealSessions {
 const REAL_LIMIT: Duration = Duration::from_secs(90);
 /// 압축한 대화의 요청에만 드는 글.
 const AFTER_COMPACTION: &str = "압축으로 앞 대화가 줄었다";
-/// 자동 압축을 일으키는 Codex 의 토큰 수. 가짜 모델의 `가득` 이 이것을 넘는다.
-const CODEX_COMPACT_LIMIT: u64 = 100_000;
+/// 자동 압축을 일으키는 토큰 수(Claude 와 Codex). 가짜 모델의 `가득` 이 이것을 넘는다.
+const COMPACT_LIMIT: u64 = 100_000;
 
 impl RealSessions {
     fn new(harness: Harness) -> RealSessions {
@@ -192,7 +192,7 @@ impl RealSessions {
                 link(real("claude"), place);
                 session_support::write(
                     &user.join(".claude/settings.json"),
-                    &format!(r#"{{"env": {{"ANTHROPIC_BASE_URL": "{}", "ANTHROPIC_AUTH_TOKEN": "made-up", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}}}}"#, server.url()),
+                    &format!(r#"{{"env": {{"ANTHROPIC_BASE_URL": "{}", "ANTHROPIC_AUTH_TOKEN": "made-up", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "{COMPACT_LIMIT}"}}}}"#, server.url()),
                 );
                 session_support::write(
                     &user.join(".claude/.claude.json"),
@@ -210,7 +210,7 @@ impl RealSessions {
                 session_support::write(
                     &user.join(".codex/config.toml"),
                     &format!(
-                        "model_provider = \"fake\"\nmodel_auto_compact_token_limit = {CODEX_COMPACT_LIMIT}\n[model_providers.fake]\nname = \"fake\"\nbase_url = \"{}/v1\"\nwire_api = \"responses\"\nrequest_max_retries = 1\nstream_max_retries = 1\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+                        "model_provider = \"fake\"\nmodel_auto_compact_token_limit = {COMPACT_LIMIT}\n[model_providers.fake]\nname = \"fake\"\nbase_url = \"{}/v1\"\nwire_api = \"responses\"\nrequest_max_retries = 1\nstream_max_retries = 1\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
                         server.url(),
                         lab.home.display()
                     ),

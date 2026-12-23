@@ -18,10 +18,11 @@ use std::time::Duration;
 pub const SLOW: Duration = Duration::from_secs(5);
 const SLOW_COMMAND: &str = "pm session list";
 const DONE: &str = "알았다.";
-/// 압축을 일으키는 토큰 수(claude 의 창 200,000 안).
+/// 압축을 일으키는 토큰 수. 장면이 Claude 와 Codex 에 정해 주는 한도(100,000)를 넘는다.
 const FULL_TOKENS: u64 = 190_000;
+/// 요약을 청하는 글: OpenCode, Claude.
+const SUMMARY_ASKED: [&str; 2] = ["You MUST use this format", "REMINDER: Do NOT call any tools. Respond with plain text only"];
 /// OpenCode 는 압축한 글이 이 꼴이 아니면 압축을 실패로 본다.
-const SUMMARY_ASKED: &str = "You MUST use this format";
 const SUMMARY: &str = "## Objective\n- lab\n\n## Requirements\n- (none)\n\n## Decisions\n- (none)\n\n## Work State\n### Completed\n- (none)\n\n### Active\n- (none)\n\n### Blocked\n- (none)\n\n## Next Move\n1. (none)\n\n## Relevant Files\n(none)\n\n## Important Context\n- (none)";
 
 pub struct ModelServer {
@@ -170,13 +171,14 @@ fn respond(shape: Shape, body: &str) -> (&'static str, String) {
     let number = NUMBER.fetch_add(1, Ordering::SeqCst);
     let request = loads(body).unwrap_or(JValue::Null);
     let said = last_said(shape, &request);
-    // 도구를 주지 않은 요청은 제목 짓기나 압축 같은 곁일이다.
-    let call = command_in(&said).and_then(|command| shell_call(&request, &command));
+    // 도구를 주지 않은 요청은 제목 짓기 같은 곁일이다. 압축은 도구를 함께 주어도 요약만 받는다.
+    let summary = SUMMARY_ASKED.iter().any(|asked| body.contains(asked));
+    let call = command_in(&said).filter(|_| !summary).and_then(|command| shell_call(&request, &command));
     if call.is_some() && said.contains("늦게") {
         std::thread::sleep(SLOW);
     }
     let tokens = if call.is_some() && said.contains("가득") { FULL_TOKENS } else { 1 };
-    let text = if body.contains(SUMMARY_ASKED) { SUMMARY } else { DONE };
+    let text = if summary { SUMMARY } else { DONE };
     let stream = matches!(request.get("stream"), Some(JValue::Bool(true)));
     let model = quoted(request.get("model").and_then(JValue::as_str).unwrap_or("fake"));
     let events = match shape {

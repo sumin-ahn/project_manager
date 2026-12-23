@@ -280,6 +280,15 @@ mod tests {
         Launch { title: "main developer".into(), model: model.map(str::to_string), reasoning: reasoning.map(str::to_string), permission: None }
     }
 
+    /// 서비스는 `XDG_STATE_HOME` 아래에 자기 자리를 적는다. 줄인 환경에 이 변수가 없으면 떠 있는 서비스를 찾지 못하고 하나 더 띄운다.
+    #[test]
+    fn the_narrowed_environment_finds_the_running_service() {
+        let source = crate::session_harness::Env::from_pairs([("PATH", "/bin"), ("HOME", "/h"), ("XDG_STATE_HOME", "/state"), ("OTHER", "x")]);
+        let env = crate::session_harness::session_env(NAME, &source, std::path::Path::new("/")).unwrap();
+        let names: Vec<_> = env.iter().map(|(name, _)| name.to_string_lossy().into_owned()).collect();
+        assert!(names.contains(&"XDG_STATE_HOME".to_string()) && !names.contains(&"OTHER".to_string()), "{names:?}");
+    }
+
     #[test]
     fn creation_bodies() {
         let body = |launch: &Launch| creation(launch, "/h").map(|body| dumps(&body, JsonLayout::OneLine));
