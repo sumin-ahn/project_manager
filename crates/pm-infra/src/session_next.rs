@@ -6,7 +6,7 @@
 use crate::cluster_store::{cluster_field, cluster_live_members, find_code_tree, BRANCH_KEY};
 use crate::ctx::Ctx;
 use crate::lease_store::user_name;
-use crate::paths::{drafts_dir, tickets_dir};
+use crate::paths::tickets_dir;
 use crate::pool_store::Records;
 use crate::session_board::{open_work, records_of, TicketFacts};
 use crate::session_harness::harness_for;
@@ -155,7 +155,7 @@ fn board_items(ctx: &Ctx, records: &Records, task: &str) -> Result<Vec<NextItem>
     let multi_user = distinct_ticket_users(&ctx.home, ctx.out)? > 1 || distinct_area_owners(&areas) > 1;
     let inputs = ViewInputs { areas: &areas, my_user: user.as_deref(), my_slot: Some(task), area_owner_in_use: area_owner_in_use(&areas), multi_user };
     let mut items = Vec::new();
-    for draft in viewed(ctx, &inputs, "open", drafts_dir(&ctx.home))? {
+    for draft in viewed(ctx, &inputs, "draft", tickets_dir(&ctx.home).join("draft"))? {
         items.push(match draft {
             Err(problem) => stuck(problem),
             // 올리기는 제품 브랜치에 이어진 묶음을 요구한다.

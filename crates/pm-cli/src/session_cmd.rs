@@ -193,6 +193,14 @@ pub(crate) fn stop(reason: impl std::fmt::Display) -> PmError {
     PmError::Reject(format!("멈춤: {reason}"))
 }
 
+/// 기록을 올리지 못한 거절에 이 명령의 지금 상태와 다음 할 일을 붙인다.
+pub(crate) fn not_shared(error: PmError, state: &str) -> PmError {
+    match error {
+        PmError::Reject(text) => PmError::Reject(format!("{text}\n{state}. 위의 까닭을 풀고 같은 명령을 다시 부른다")),
+        error => error,
+    }
+}
+
 /// 걸린 것이 있으면 한 번에 거절한다.
 pub(crate) fn stop_if_any(problems: &[String]) -> Result<(), PmError> {
     match problems {

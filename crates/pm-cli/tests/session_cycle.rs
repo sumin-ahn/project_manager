@@ -259,25 +259,128 @@ fn launched_sessions_do_not_inherit_the_caller() {
     assert!(!names.lines().any(|name| name == "CLAUDE_CODE_SESSION_ID"), "{names}");
 }
 
-/// 제출 기록을 board 에 올리지 못하면 라운드가 처음 바이트로 돌아가고 일이 남는다. 다시 내면 커밋은 하나다.
+/// 제출 기록을 올리지 못하면 종료 1 이고 라운드는 처음 바이트 그대로이며 일이 남는다. 다시 내면 슬롯의 커밋은 하나다.
 #[test]
-fn a_failed_round_push_restores_the_round() {
+fn a_failed_round_push_leaves_the_round_and_the_work() {
     let lab = SessionLab::new("cycle-restore");
+    let remote = lab.board_remote();
     lab.open_pm();
     let session = lab.assigned("developer", "T-0001");
     lab.edit(&session, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
     lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
     let round = lab.round("T-0001/01-developer.md");
-    let before = std::fs::read(&round).unwrap();
-    let lock = lab.board().join(".git/index.lock");
-    std::fs::write(&lock, "").unwrap();
+    let (before, commits, mails) = (std::fs::read(&round).unwrap(), lab.slots.board_commits(), lab.mails().len());
+    let away = remote.with_extension("away");
+    std::fs::rename(&remote, &away).unwrap();
     let text = lab.shell(&session, "pm session submit").exits(1);
-    assert!(text.contains("라운드를 board 저장소에 기록하지 못해 되돌렸다"), "{text}");
-    assert_eq!(std::fs::read(&round).unwrap(), before);
-    assert_eq!(lab.row("developer").work.len(), 1);
-    std::fs::remove_file(lock).unwrap();
+    assert!(text.contains("board 저장소의 원격에 닿지 못했다. 바뀐 것은 없다") && text.contains("맡은 일은 그대로다"), "{text}");
+    assert_eq!((std::fs::read(&round).unwrap(), lab.slots.board_commits(), lab.mails().len()), (before, commits, mails));
+    assert_eq!((lab.row("developer").work.len(), lab.slot_commits().len()), (1, 1));
+    std::fs::rename(&away, &remote).unwrap();
     lab.shell(&session, "pm session submit").ok();
     assert_eq!(lab.slot_commits().len(), 1);
+    let shared = lab.slots.git(&remote, &["show", "main:tickets/rounds/T-0001/01-developer.md"]);
+    assert_eq!(submit_records(&shared).len(), 1, "{shared}");
+    assert!(lab.row("developer").work.is_empty());
+}
+
+/// 라운드를 올리지 못하면 맡기지 않은 것이다. 세션, 일, 편지, 라운드 파일이 없다.
+#[test]
+fn an_assignment_that_cannot_be_shared_leaves_nothing() {
+    let lab = SessionLab::new("cycle-unshared");
+    let remote = lab.board_remote();
+    let pm = lab.open_pm();
+    let commits = lab.slots.board_commits();
+    let away = remote.with_extension("away");
+    std::fs::rename(&remote, &away).unwrap();
+    let text = lab.shell(&pm, "pm session assign developer T-0001 '글'").exits(1);
+    assert!(text.contains("원격에 닿지 못했다. 바뀐 것은 없다") && text.contains("맡기지 않았다"), "{text}");
+    assert!(lab.records().named(TASK, "developer").is_none() && lab.launches().is_empty() && lab.mails().is_empty());
+    assert!(!lab.round("T-0001").exists());
+    assert_eq!(lab.slots.board_commits(), commits);
+    std::fs::rename(&away, &remote).unwrap();
+    lab.assigned("developer", "T-0001");
+    assert!(lab.slots.git(&remote, &["ls-tree", "-r", "--name-only", "main"]).contains("tickets/rounds/T-0001/01-developer.md"));
+}
+
+/// 다른 PC 가 먼저 올린 board 위에도 맡긴다. 같은 티켓에 라운드가 열렸으면 멈추고, 다시 부르면 그 라운드를 이어 쓴다.
+#[test]
+fn an_assignment_follows_what_another_pc_pushed() {
+    let lab = SessionLab::new("cycle-behind");
+    let remote = lab.board_remote();
+    let pm = lab.open_pm();
+    let other = lab.slots.tmp.0.join("other-pc");
+    lab.slots.git(&lab.home, &["clone", "-q", "-b", "main", &remote.display().to_string(), &other.display().to_string()]);
+    let push = |rel: &str, text: &str| {
+        write(&other.join(rel), text);
+        for args in [&["pull", "-q", "--rebase", "--autostash"][..], &["add", "-A"], &["commit", "-q", "-m", "other"], &["push", "-q"]] {
+            lab.slots.git(&other, args);
+        }
+    };
+    push("note.md", "다른 PC\n");
+    lab.shell(&pm, "pm session assign developer T-0001 '글'").ok();
+    assert!(lab.board().join("note.md").exists());
+    push("tickets/rounds/T-0002/01-developer.md", "## 구현 (developer · 2026-12-01)\n");
+    let text = lab.shell(&pm, "pm session assign developer T-0002 '글'").exits(1);
+    assert!(text.contains("그 사이 T-0002 에 다른 라운드가 열렸다") && text.contains("맡기지 않았다"), "{text}");
+    assert_eq!(lab.row("developer").work.len(), 1);
+    lab.shell(&pm, "pm session assign developer T-0002 '글'").ok();
+    assert_eq!(lab.row("developer").work[1].round.as_deref(), Some("T-0002/01-developer.md"));
+    assert!(!lab.round("T-0002/02-developer.md").exists());
+    // 제출하는 라운드가 원격의 글과 겹치면 두 글을 모두 남기고 멈춘다. 일은 남는다.
+    let session = lab.launches()[0].session.clone();
+    lab.join(&session);
+    lab.fill_round(&session, "T-0001/01-developer.md", "이 PC 의 글");
+    let round = lab.round("T-0001/01-developer.md");
+    let ours = std::fs::read_to_string(&round).unwrap();
+    push("tickets/rounds/T-0001/01-developer.md", &ours.replace("이 PC 의 글", "다른 PC 의 글"));
+    let text = lab.shell(&session, "pm session submit T-0001").exits(1);
+    let marked = std::fs::read_to_string(&round).unwrap();
+    assert!(text.contains("맡은 일은 그대로다") && marked.contains("이 PC 의 글") && marked.contains("다른 PC 의 글") && marked.contains("<<<<<<<"), "{text}\n{marked}");
+    assert!(submit_records(&marked).is_empty() && lab.row("developer").work.len() == 2);
+    std::fs::write(&round, &ours).unwrap();
+    lab.shell(&session, "pm session submit T-0001").ok();
+    assert_eq!(lab.row("developer").work.len(), 1);
+}
+
+/// 맡기기와 제출이 원격을 기다리는 동안 `send`, `inbox`, 훅은 막히지 않고, 같은 슬롯의 다른 제출은 커밋까지 간다.
+#[test]
+fn waiting_for_the_remote_blocks_only_the_records() {
+    use pm_infra::fs::{exclusive_file_lock, DEFAULT_LOCK_MODE};
+    let lab = SessionLab::new("cycle-waiting");
+    lab.ticket("T-0002", "hard", "n/a");
+    lab.ticket("T-0003", "hard", "n/a");
+    lab.cluster(&["T-0001", "T-0002", "T-0003"]);
+    lab.commit_board("셋");
+    lab.open_pm();
+    let normal = lab.assigned("developer", "T-0001");
+    let hard = lab.assigned("developer-hard", "T-0002");
+    lab.edit(&normal, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.edit(&hard, &lab.slot().join("a/y.txt"), "칸\n").ok();
+    lab.fill_round(&normal, "T-0001/01-developer.md", "한 일");
+    lab.fill_round(&hard, "T-0002/01-developer.md", "한 일");
+    let home = lab.engine_home();
+    let running = exclusive_file_lock(&pm_infra::paths::record_lock_file(&home, true), DEFAULT_LOCK_MODE, || {
+        let assigning = lab.spawn_pm(PM_SESSION, &["session", "assign", "developer-hard", "T-0003", "글"]);
+        lab.until("맡기기의 잠금", || pm_infra::fs::lock_is_held(&pm_infra::paths::assign_lock_file(&home)).unwrap());
+        let first = lab.spawn_pm(&normal, &["session", "submit"]);
+        lab.until("첫 커밋", || lab.slot_commits().len() == 1);
+        let second = lab.spawn_pm(&hard, &["session", "submit"]);
+        lab.until("둘째 커밋", || lab.slot_commits().len() == 2);
+        lab.shell(PM_SESSION, "pm session send developer '글'").ok();
+        lab.shell(&normal, "pm session inbox").ok();
+        lab.edit(&normal, &lab.slot().join("a/z.txt"), "다음\n").ok();
+        assert_eq!(lab.row("developer").work.len(), 1, "올리기 전에는 일이 끝나지 않는다");
+        Ok::<_, pm_core::exit::PmError>([assigning, first, second])
+    })
+    .unwrap();
+    for child in running {
+        let (code, text) = ended(child);
+        assert_eq!(code, 0, "{text}");
+    }
+    assert!(lab.row("developer").work.is_empty());
+    let open: Vec<_> = lab.row("developer-hard").work.iter().map(|work| work.ticket.clone().unwrap()).collect();
+    assert_eq!(open, ["T-0003"]);
 }
 
 /// 안쪽 저장소의 파일을 고친 제출은 거절한다. 그 파일은 이 저장소의 커밋에 들지 못한다.

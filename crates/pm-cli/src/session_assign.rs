@@ -2,7 +2,7 @@
 //!
 //! 확인(단계 1)에서 걸린 것은 모두 모아 한 번에 내고 아무것도 쓰지 않는다.
 
-use crate::session_cmd::{interrupt_guard, is_submitted, is_target, reach_note, registered, stop, stop_if_any, wake_or_reason, watch_over, Unreached};
+use crate::session_cmd::{interrupt_guard, is_submitted, is_target, not_shared, reach_note, registered, stop, stop_if_any, wake_or_reason, watch_over, Unreached};
 use crate::text_arg::read_text_arg;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::harness_ctx_rules::ctx_value;
@@ -19,15 +19,15 @@ use pm_infra::delegate_config::{resolve_delegate, Resolved};
 use pm_infra::fs::{exclusive_file_lock_interruptible, DEFAULT_LOCK_MODE};
 use pm_infra::paths::{assign_lock_file, resolve_lenient, slot_path, tickets_dir};
 use pm_infra::pool_store::{edit_records, Records};
-use pm_infra::round_maintenance::rounds_mutation_sync_paths;
-use pm_infra::round_store::reserve_round;
+use pm_infra::record_push::{push_record, Place, Planned};
+use pm_infra::round_store::next_round_path;
 use pm_infra::session_board::{open_work, records_of, round_shown, TicketFacts};
 use pm_infra::session_commit::slot_changes;
 use pm_infra::session_harness::{harness_for, session_title, Launch, SessionError, SessionState};
 use pm_infra::session_store::{post, read_seen, NewMail};
 use pm_infra::stores::local_config;
 use pm_infra::verification::resolve;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 pub struct AssignArgs {
@@ -59,7 +59,7 @@ enum PlannedRound {
     /// 제출하지 않은 라운드를 이어 쓴다.
     Continue(String),
     /// 단계 1 에서 만든 빈 양식으로 새 라운드를 연다.
-    Open(String),
+    Open { round: String, form: String },
 }
 
 /// 단계 1 의 결과.
@@ -100,7 +100,14 @@ pub(crate) fn cmd_assign(ctx: &Ctx, args: &AssignArgs) -> Result<Exit, PmError> 
         if guard.interrupted() {
             return Ok(None);
         }
-        let rounds = open_rounds(ctx, &plan)?;
+        let rounds = match open_rounds(ctx, &plan) {
+            Ok(rounds) => rounds,
+            Err(PmError::Reject(_)) if guard.interrupted() => return Ok(None),
+            Err(error) => return Err(not_shared(error, "맡기지 않았다")),
+        };
+        if guard.interrupted() {
+            return Ok(None);
+        }
         let recorded = record_work(ctx, &plan, &chosen, &rounds)?;
         let reached = reach_session(ctx, &plan, &chosen, &recorded)?;
         assign_lines(ctx, &plan, &chosen, &rounds, &recorded, reached.is_ok())?;
@@ -356,7 +363,11 @@ fn plan_round(ctx: &Ctx, role: &str, ticket: &TicketFacts) -> Result<Result<Plan
             for warning in &form.warnings {
                 ctx.out.err_line(warning);
             }
-            Ok(Ok(PlannedRound::Open(form.text)))
+            let path = match next_round_path(&tickets_dir(&ctx.home), &ticket.id, role)? {
+                Ok(path) => path,
+                Err(error) => return Ok(Err(format!("{}: {error}", ticket.id))),
+            };
+            Ok(Ok(PlannedRound::Open { round: format!("{}/{}", ticket.id, file_name(&path)), form: form.text }))
         }
         Err(RoundFormError::Rounds(error)) => Ok(Err(format!("{}: {}", ticket.id, error.to_string().replace("<T-NNNN>", &ticket.id)))),
         Err(RoundFormError::Engine(error)) => Err(error.into()),
@@ -419,28 +430,27 @@ fn checkpoint_at(ctx: &Ctx) -> Result<i64, PmError> {
 
 // ── 단계 3 ───────────────────────────────────────────────────────────────
 
-/// 라운드를 열고 올린다. 티켓 차례의 `<티켓>/<파일>` 이다. 올리지 못해도 연 파일은 남아 다음 `assign` 이 이어 쓴다.
+/// 라운드를 열고 올린다. 티켓 차례의 `<티켓>/<파일>` 이다. 올리지 못하면 연 라운드가 없다.
 fn open_rounds(ctx: &Ctx, plan: &Plan) -> Result<Vec<String>, PmError> {
-    let tickets = tickets_dir(&ctx.home);
-    let role = plan.name.role.as_str();
-    let (mut rounds, mut opened): (Vec<String>, Vec<PathBuf>) = (Vec::new(), Vec::new());
-    for ticket in &plan.tickets {
-        match &ticket.round {
-            PlannedRound::Continue(round) => rounds.push(round.clone()),
-            PlannedRound::Open(form) => {
-                let path = reserve_round(&ctx.home, &tickets, &ticket.id, role, form)?.map_err(|error| stop(format!("{} 의 라운드를 열지 못했다. {error}", ticket.id)))?;
-                rounds.push(format!("{}/{}", ticket.id, file_name(&path)));
-                opened.push(path);
+    let opened = plan.tickets.iter().any(|ticket| matches!(ticket.round, PlannedRound::Open { .. }));
+    if opened {
+        let tickets = tickets_dir(&ctx.home);
+        let role = plan.name.role.as_str();
+        let recorded = push_record(ctx, Place::Board, &mut |edits| {
+            for ticket in &plan.tickets {
+                let PlannedRound::Open { round, form } = &ticket.round else { continue };
+                // 원격이 앞서 다시 불렸으면 양식을 만든 뒤에 라운드가 더해졌을 수 있다.
+                let path = next_round_path(&tickets, &ticket.id, role)?.map_err(|error| stop(format!("{} 의 라운드를 열지 못했다. {error}", ticket.id)))?;
+                if format!("{}/{}", ticket.id, file_name(&path)) != *round {
+                    return Err(stop(format!("그 사이 {} 에 다른 라운드가 열렸다", ticket.id)));
+                }
+                edits.write(&path, form.clone().into_bytes())?;
             }
-        }
+            Ok(Planned::Go { message: format!("session assign {} {}", plan.name.full, plan.target), done: () })
+        })?;
+        recorded.unwrap_or_else(|_| unreachable!("멈추지 않는 plan 이다"));
     }
-    if !opened.is_empty() {
-        let message = format!("session assign {} {}", plan.name.full, plan.target);
-        if !rounds_mutation_sync_paths(&ctx.home, ctx.git, ctx.env, ctx.clock, ctx.out, &message, &opened)? {
-            return Err(stop("연 라운드를 board 저장소에 기록하지 못했다. 위의 까닭을 풀고 같은 명령을 다시 부르면 그 라운드를 이어 쓴다"));
-        }
-    }
-    Ok(rounds)
+    Ok(plan.tickets.iter().map(|ticket| match &ticket.round { PlannedRound::Continue(round) | PlannedRound::Open { round, .. } => round.clone() }).collect())
 }
 
 fn file_name(path: &Path) -> String {
