@@ -958,7 +958,6 @@ fn cmd_end(ctx: &Ctx, name: &str, task: Option<&str>, force: bool) -> Result<Exi
     Ok(Exit::Success)
 }
 
-/// 끝낸 세션이 하던 일과, 하네스에서 끄지 못한 까닭.
 fn withdrawn_text(cluster: &str) -> String {
     format!("거둠: {cluster} 의 리뷰를 맡기지 않는다. 도는 전체 시험은 멈춘다")
 }
@@ -979,6 +978,7 @@ fn withdraw_review(ctx: &Ctx, task: &str, name: &str, force: bool) -> Result<Opt
     Ok(Some(cluster))
 }
 
+/// 끝낸 세션이 하던 일과, 하네스에서 끄지 못한 까닭.
 struct Ended {
     dropped: String,
     left: Option<String>,

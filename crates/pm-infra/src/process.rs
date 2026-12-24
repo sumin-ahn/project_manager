@@ -494,6 +494,8 @@ pub struct ProcessTree {
     argv: Vec<String>,
     grace: Duration,
     returncode: Option<i32>,
+    #[cfg(unix)]
+    guardian: Option<Guardian>,
 }
 
 /// 띄우기 직전의 `Command`(작업 폴더·환경·입출력·트리 묶기).
@@ -547,17 +549,80 @@ fn bind_tree(command: &mut Command) {
     }
 }
 
+/// 묶음을 끊는 셸.
+#[cfg(unix)]
+const GUARDIAN_SHELL: &str = "/bin/sh";
+
+/// 이 프로세스가 밖에서 강제로 죽으면 자식 묶음을 끊는 작은 셸. 자식보다 먼저 띄우고, 자식은 프로그램이 되기 전에 자기 번호를 셸에 적는다. 셸의 표준
+/// 입력을 쓰는 쪽은 이 프로세스만 쥐므로, 어떻게 죽든 커널이 닫아 입력이 끝난다. 표준 출력과 오류는 물려주지 않고, 이 프로세스가 연 파일과 잠금은
+/// 실행할 때 닫힌다. 버리면 묶음을 건드리지 않고 끝난다. 묶음의 번호가 다른 프로세스에 다시 쓰이지 않게, 자식을 거두기 전에 버린다.
+#[cfg(unix)]
+struct Guardian(Child);
+
+#[cfg(unix)]
+impl Guardian {
+    fn start(shell: &str) -> Result<Guardian, LaunchError> {
+        use std::os::unix::process::CommandExt;
+        let mut command = Command::new(shell);
+        command.args(["-c", "read -r group || exit 0; read -r end; kill -9 \"-$group\""]).env_clear().current_dir("/");
+        command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+        // SAFETY: 닫힘은 fork 뒤 exec 전에 비동기 신호 안전 함수(setsid) 하나만 부른다.
+        unsafe {
+            command.pre_exec(crate::unix_sys::setsid_in_child);
+        }
+        command.spawn().map(Guardian).map_err(|error| LaunchError::Tree { step: "묶음을 지킬 셸 띄우기", error })
+    }
+
+    /// `bind_tree` 로 묶은 `command` 의 자식을 지킨다.
+    fn watch(&self, command: &mut Command) {
+        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        let input = self.0.stdin.as_ref().expect("piped 로 띄운 표준 입력").as_raw_fd();
+        // SAFETY: 닫힘은 비동기 신호 안전 함수(getpid, write)만 부른다. 기술자는 이 값이 띄우기가 끝날 때까지 열어 둔다.
+        unsafe {
+            command.pre_exec(move || crate::unix_sys::write_own_pid(input));
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Guardian {
+    fn drop(&mut self) {
+        // 셸이 끝난 뒤에 입력을 닫는다. 먼저 닫으면 셸이 묶음을 끊는다. 돌려줄 자리가 없고, 내 자식을 끊고 거두는 일은 실패하지 않는다.
+        let input = self.0.stdin.take();
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        drop(input);
+    }
+}
+
+/// 지키는 자식이 끝났으면 상태를 거둔다. 지키던 셸을 먼저 끝낸다.
+#[cfg(unix)]
+fn reap(child: &mut Child, guardian: &mut Option<Guardian>) -> io::Result<Option<std::process::ExitStatus>> {
+    if guardian.is_some() && !crate::unix_sys::has_exited(child.id())? {
+        return Ok(None);
+    }
+    *guardian = None;
+    child.try_wait()
+}
+
 /// 끝났는지와 끊을지를 보는 간격.
 const TREE_POLL: Duration = Duration::from_millis(100);
 const TREE_STOP_POLL: Duration = Duration::from_secs(1);
 
 /// 입출력을 정해 둔 명령을 돌리고 끝나기를 기다린다. `stop` 이 참이면 자손까지 끊고 None 이다. 스스로 끝났어도 남긴 자손은 끊는다.
+/// 이 프로세스가 강제로 죽어도 자손은 남지 않는다.
 pub fn run_tree(mut command: Command, stop: &dyn Fn() -> bool) -> Result<Option<std::process::ExitStatus>, LaunchError> {
     bind_tree(&mut command);
+    #[cfg(unix)]
+    let mut guardian = {
+        let guardian = Guardian::start(GUARDIAN_SHELL)?;
+        guardian.watch(&mut command);
+        Some(guardian)
+    };
     let program = PathBuf::from(command.get_program());
     let mut child = command.spawn().map_err(|error| LaunchError::Exec { program, error })?;
     #[cfg(windows)]
-    let job = win::ChildJob::adopt_suspended(&mut child)?;
+    let job = win::ChildJob::adopt_suspended(&mut child, true)?;
     #[cfg(unix)]
     let pid = child.id();
     let kill = || -> io::Result<()> {
@@ -575,18 +640,21 @@ pub fn run_tree(mut command: Command, stop: &dyn Fn() -> bool) -> Result<Option<
         }
     };
     let broken = |step| move |error| LaunchError::Tree { step, error };
-    let mut asked = Instant::now();
+    let (mut asked, mut cut) = (Instant::now(), false);
     loop {
-        if let Some(status) = child.try_wait().map_err(broken("상태 읽기"))? {
+        #[cfg(unix)]
+        let ended = reap(&mut child, &mut guardian);
+        #[cfg(windows)]
+        let ended = child.try_wait();
+        if let Some(status) = ended.map_err(broken("상태 읽기"))? {
             kill().map_err(broken("남은 자손 끊기"))?;
-            return Ok(Some(status));
+            return Ok((!cut).then_some(status));
         }
-        if asked.elapsed() >= TREE_STOP_POLL {
+        if !cut && asked.elapsed() >= TREE_STOP_POLL {
             asked = Instant::now();
             if stop() {
                 kill().map_err(broken("끊기"))?;
-                child.wait().map_err(broken("거두기"))?;
-                return Ok(None);
+                cut = true;
             }
         }
         std::thread::sleep(TREE_POLL);
@@ -596,6 +664,15 @@ pub fn run_tree(mut command: Command, stop: &dyn Fn() -> bool) -> Result<Option<
 impl ProcessTree {
     /// 자식을 프로세스 트리로 띄운다. NUL 검사 → 실행 파일 찾기 → 작업 폴더 → 입출력 스레드 → 띄우기 → (Windows) 작업 개체·깨우기 → 파이프 넘김.
     pub fn spawn(spec: &SpawnSpec, search: &ExecSearch, clock: Arc<dyn MonotonicClock>) -> Result<ProcessTree, LaunchError> {
+        ProcessTree::spawn_tree(spec, search, clock, false)
+    }
+
+    /// `spawn` 과 같되, 이 프로세스가 강제로 죽으면 트리도 함께 끝난다. 자식이 스스로 끝난 뒤에 남은 자손은 두고, 값을 버려도 끊지 않는다.
+    pub fn spawn_bound(spec: &SpawnSpec, search: &ExecSearch, clock: Arc<dyn MonotonicClock>) -> Result<ProcessTree, LaunchError> {
+        ProcessTree::spawn_tree(spec, search, clock, true)
+    }
+
+    fn spawn_tree(spec: &SpawnSpec, search: &ExecSearch, clock: Arc<dyn MonotonicClock>, bound: bool) -> Result<ProcessTree, LaunchError> {
         let first = spec.argv.first().ok_or(LaunchError::Empty)?;
         preflight(spec)?;
         // Python 과 같은 차례: NUL 검사 → 실행 파일 찾기 → 작업 폴더(`Popen` 의 chdir).
@@ -603,9 +680,16 @@ impl ProcessTree {
         if let Some(cwd) = &spec.cwd {
             check_cwd(cwd)?;
         }
+        let mut command = command_for(&program, spec);
+        #[cfg(unix)]
+        let guardian = bound.then(|| Guardian::start(GUARDIAN_SHELL)).transpose()?;
+        #[cfg(unix)]
+        if let Some(guardian) = &guardian {
+            guardian.watch(&mut command);
+        }
         let shared = Arc::new(Mutex::new(Shared::default()));
         let threads = IoThreads::start(spec.stdin.as_deref(), &shared, &clock).map_err(LaunchError::Thread)?;
-        let mut child = match command_for(&program, spec).spawn() {
+        let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
                 threads.abandon();
@@ -613,7 +697,7 @@ impl ProcessTree {
             }
         };
         #[cfg(windows)]
-        let job = match win::ChildJob::adopt_suspended(&mut child) {
+        let job = match win::ChildJob::adopt_suspended(&mut child, bound) {
             Ok(job) => job,
             Err(error) => {
                 threads.abandon();
@@ -642,6 +726,8 @@ impl ProcessTree {
             argv: spec.argv.clone(),
             grace: spec.grace,
             returncode: None,
+            #[cfg(unix)]
+            guardian,
         })
     }
 
@@ -666,7 +752,14 @@ impl ProcessTree {
         if self.returncode.is_some() {
             return Ok(true);
         }
-        match self.child.try_wait() {
+        #[cfg(unix)]
+        let ended = reap(&mut self.child, &mut self.guardian);
+        #[cfg(windows)]
+        let ended = self.child.try_wait().and_then(|status| match status {
+            Some(status) => self.job.end_on_close(false).map(|()| Some(status)),
+            None => Ok(None),
+        });
+        match ended {
             Ok(Some(status)) => {
                 self.returncode = Some(crate::git::exit_code(status));
                 Ok(true)
@@ -1022,7 +1115,7 @@ impl LineSession {
             }
         };
         #[cfg(windows)]
-        let job = match win::ChildJob::adopt_suspended(&mut child) {
+        let job = match win::ChildJob::adopt_suspended(&mut child, false) {
             Ok(job) => job,
             Err(error) => {
                 let _ = pipe_sender.send(None);
@@ -1235,6 +1328,7 @@ pub(crate) mod win {
     //! 손으로 적은 kernel32 선언(의존 없음) — 작업 개체, 멈춘 자식 깨우기, 콘솔 Ctrl 처리기. git 실행기와 하네스 실행이 함께 쓴다.
     #![allow(non_snake_case)]
     use super::LaunchError;
+    use std::cell::Cell;
     use std::ffi::c_void;
     use std::io;
     use std::os::windows::io::AsRawHandle;
@@ -1277,10 +1371,35 @@ pub(crate) mod win {
         dwFlags: u32,
     }
 
+    /// `SetInformationJobObject` 의 확장 한도(`JobObjectExtendedLimitInformation`).
+    const EXTENDED_LIMITS: i32 = 9;
+    /// 마지막 핸들이 닫히면 안의 프로세스를 모두 끝낸다(`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
+    const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+    /// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`. 표지 말고는 모두 0 이다.
+    #[repr(C)]
+    struct ExtendedLimits {
+        PerProcessUserTimeLimit: i64,
+        PerJobUserTimeLimit: i64,
+        LimitFlags: u32,
+        MinimumWorkingSetSize: usize,
+        MaximumWorkingSetSize: usize,
+        ActiveProcessLimit: u32,
+        Affinity: usize,
+        PriorityClass: u32,
+        SchedulingClass: u32,
+        IoInfo: [u64; 6],
+        ProcessMemoryLimit: usize,
+        JobMemoryLimit: usize,
+        PeakProcessMemoryUsed: usize,
+        PeakJobMemoryUsed: usize,
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn SetInformationJobObject(job: Handle, class: i32, info: *const c_void, size: u32) -> i32;
         fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
         fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
@@ -1300,7 +1419,11 @@ pub(crate) mod win {
     }
 
     /// 이름 없는 작업 개체. 정상 경로는 `close` 로 닫고 결과를 돌려준다. 그 밖은 `Drop` 이 닫는다.
-    pub(crate) struct ChildJob(Option<Handle>);
+    pub(crate) struct ChildJob {
+        handle: Option<Handle>,
+        /// 끝내기 표지를 달았는가.
+        ends: Cell<bool>,
+    }
 
     // SAFETY: 작업 개체 핸들은 어느 스레드에서 써도 되는 커널 핸들이다.
     unsafe impl Send for ChildJob {}
@@ -1309,11 +1432,26 @@ pub(crate) mod win {
         pub(crate) fn create() -> io::Result<ChildJob> {
             // SAFETY: 보안 특성·이름 없음.
             let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
-            if handle.is_null() { Err(io::Error::last_os_error()) } else { Ok(ChildJob(Some(handle))) }
+            if handle.is_null() { Err(io::Error::last_os_error()) } else { Ok(ChildJob { handle: Some(handle), ends: Cell::new(false) }) }
         }
 
         fn handle(&self) -> Handle {
-            self.0.expect("닫기 전의 작업 개체")
+            self.handle.expect("닫기 전의 작업 개체")
+        }
+
+        /// 끝내기 표지를 달거나(참) 뗀다. 달아 두면 이 프로세스가 어떻게 죽든 커널이 마지막 핸들을 닫으며 안의 프로세스를 모두 끝낸다.
+        pub(crate) fn end_on_close(&self, on: bool) -> io::Result<()> {
+            if self.ends.get() == on {
+                return Ok(());
+            }
+            // SAFETY: 정수만 든 C 구조체라 0 이 빈 값이다.
+            let mut limits: ExtendedLimits = unsafe { std::mem::zeroed() };
+            limits.LimitFlags = if on { KILL_ON_JOB_CLOSE } else { 0 };
+            let size = std::mem::size_of::<ExtendedLimits>() as u32;
+            // SAFETY: 살아 있는 핸들과, 종류에 맞는 구조체와 그 크기다.
+            checked(unsafe { SetInformationJobObject(self.handle(), EXTENDED_LIMITS, std::ptr::from_ref(&limits).cast(), size) })?;
+            self.ends.set(on);
+            Ok(())
         }
 
         /// 띄운 자식을 넣는다(git 실행기는 띄운 직후 넣는다).
@@ -1332,18 +1470,20 @@ pub(crate) mod win {
             checked(unsafe { TerminateJobObject(self.handle(), TERMINATED_EXIT_CODE) })
         }
 
-        /// 핸들만 닫는다(끝내기 표지가 없어 남은 프로세스는 그대로다).
+        /// 핸들만 닫는다(git 의 작업 개체에는 끝내기 표지를 달지 않아 남은 프로세스는 그대로다).
         pub(crate) fn close(mut self) -> io::Result<()> {
-            let handle = self.0.take().expect("한 번만 닫는다");
+            let handle = self.handle.take().expect("한 번만 닫는다");
             // SAFETY: 이 값이 가진 핸들이고 한 번만 닫는다.
             checked(unsafe { CloseHandle(handle) })
         }
 
-        /// 멈춘 채 띄운 자식을 새 작업 개체에 넣고 스레드를 깨운다. 준비가 실패하면 멈춘 자식을 끊고 거둔 뒤 E2·E3 이다.
-        pub(crate) fn adopt_suspended(child: &mut Child) -> Result<ChildJob, LaunchError> {
+        /// 멈춘 채 띄운 자식을 새 작업 개체에 넣고 스레드를 깨운다. `ends` 가 참이면 깨우기 전에 끝내기 표지를 단다. 준비가 실패하면 멈춘 자식을
+        /// 끊고 거둔 뒤 E2·E3 이다.
+        pub(crate) fn adopt_suspended(child: &mut Child, ends: bool) -> Result<ChildJob, LaunchError> {
             let prepared = ChildJob::create()
                 .map_err(|error| ("작업 개체 만들기", error))
                 .and_then(|job| job.assign(child).map(|()| job).map_err(|error| ("작업 개체 넣기", error)))
+                .and_then(|job| job.end_on_close(ends).map(|()| job).map_err(|error| ("작업 개체에 끝내기 표지 달기", error)))
                 .and_then(|job| resume_threads(child.id()).map(|()| job).map_err(|error| ("스레드 깨우기", error)));
             prepared.map_err(|(step, error)| match child.kill().and_then(|()| child.wait().map(|_| ())) {
                 Ok(()) => LaunchError::Tree { step, error },
@@ -1354,7 +1494,11 @@ pub(crate) mod win {
 
     impl Drop for ChildJob {
         fn drop(&mut self) {
-            if let Some(handle) = self.0.take() {
+            if self.handle.is_some() {
+                // 표지를 떼고 닫아야 남은 프로세스가 그대로다. 살아 있는 핸들이라 실패하지 않는다.
+                let _ = self.end_on_close(false);
+            }
+            if let Some(handle) = self.handle.take() {
                 // 끝나는 값의 핸들을 닫을 뿐이다(남은 프로세스는 그대로다). 돌려줄 자리가 없고 닫기는 살아 있는 핸들에서 실패하지 않는다.
                 // SAFETY: 이 값이 가진 핸들이다.
                 unsafe { CloseHandle(handle) };
@@ -1603,6 +1747,20 @@ mod tests {
         assert_eq!(decode_stream(&broken), "a\u{fffd}b\r\n");
         assert_eq!(incomplete_tail(b"\xf0\x9f\x98"), 3);
         assert_eq!(incomplete_tail(b"\xe0\x80"), 0);
+    }
+
+    /// 끝났는지 보는 것은 자식을 거두지 않는다. 그래서 지키던 셸이 자식을 거두기 전에 끝날 수 있다.
+    #[cfg(unix)]
+    #[test]
+    fn looking_at_the_exit_does_not_reap() {
+        assert!(matches!(Guardian::start("/no-such-folder/sh"), Err(LaunchError::Tree { step: "묶음을 지킬 셸 띄우기", .. })));
+        let mut child = Command::new("/bin/sleep").arg("300").spawn().unwrap();
+        assert!(!crate::unix_sys::has_exited(child.id()).unwrap());
+        child.kill().unwrap();
+        while !crate::unix_sys::has_exited(child.id()).unwrap() {
+            std::thread::sleep(WAIT_POLL);
+        }
+        assert!(child.try_wait().unwrap().is_some());
     }
 
     /// F-001: 거두기 중 상태 읽기 실패는 시간 초과가 아니라 그 글(`Status`)이다. 자식을 std 밖 경로로 먼저 거둬 `try_wait` 가

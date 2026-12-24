@@ -120,6 +120,24 @@ fn an_unclean_or_moving_tree_leaves_no_row() {
     assert!(v.rows().is_empty());
 }
 
+/// 도는 동안 세션이 만든 새 파일(고치는 중 표시가 있다)에 기댄 결과는 적지 않는다. 표시 없는 새 파일은 시험이 남긴 것이라 막지 않는다.
+#[test]
+fn a_new_file_of_a_session_leaves_no_row() {
+    let v = VerifyHome::new("reg-new-file", Fake::Pass);
+    v.areas(None, Some("git config -f a/half.txt a.b c"));
+    std::fs::create_dir_all(v.slot.join("a")).unwrap();
+    let leases = |editing: &str| v.leases(&format!(r#"{{"leases": [{{"slot": "{SLOT}", "repo": "app", "session": "{TASK}", "state": "leased", "role": "work"{editing}}}], "tasks": [{{"name": "{TASK}"}}]}}"#));
+    leases(r#", "editing": {"a/half.txt": 3}"#);
+    let run = v.pm(&["regression", "run", "--task", TASK]);
+    code(&run, 1);
+    assert!(run.err.starts_with("멈춤: 시험하는 동안 바뀌었다: a/half.txt."), "{run:?}");
+    assert!(v.rows().is_empty());
+    std::fs::remove_file(v.slot.join("a/half.txt")).unwrap();
+    leases("");
+    ok(&v.pm(&["regression", "run", "--task", TASK]));
+    assert!(v.slot.join("a/half.txt").exists() && v.rows().len() == 1);
+}
+
 // ── 검증 값 ───────────────────────────────────────────────────────────
 
 /// 슬롯의 값이 저장소의 값을 가린다. `none` 은 돌리지 않고 통과이고, 틀린 값과 정하지 않은 값은 정하는 명령을 알리고 거절이다.

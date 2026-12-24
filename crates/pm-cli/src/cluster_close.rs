@@ -7,6 +7,7 @@
 //! 다시 부르면 멈춘 데서 이어진다. 관측 실패는 "됨" 이나 "안 됨" 으로 바꾸지 않고 멈춘다. 슬롯의 변경은 커밋하지 않고(제출만 커밋한다),
 //! 재배치 충돌과 합치기 실패는 그대로 둔다.
 
+use crate::assign_plan::slot_error;
 use crate::board_regression::{changed_text, retry_commands};
 use crate::board_ticket::{complete_edit, complete_problems, review_completion_of, review_resolution_input, round_completion_problems};
 use crate::delegate_review::rounds_resolve;
@@ -33,10 +34,13 @@ use pm_infra::record_push::{push_record, receive, require_shared_ticket, Place, 
 use pm_infra::regression::{full_tests, judged, subject, NoSubject, Ran, Shown, Subject};
 use pm_infra::session_board::{committed_review_stage, TicketFacts};
 use pm_infra::session_commit::with_slot_lock;
+use pm_infra::session_store::lessons_handed;
 use pm_infra::submitted_commits::{cluster_submitted, loose_commits};
+use pm_infra::submodule_git::resync_submodules_selective;
 use pm_infra::test_copy;
 use pm_infra::ticket_access::ticket_ownership;
 use pm_infra::ticket_store::{cluster_record_path, find_ticket_exact, load_cluster, load_ticket_mapping, read_ticket, write_ticket};
+use pm_infra::worktree_git::SlotGit;
 use pm_pycompat::pyfmt::{py_rstrip, py_splitlines, py_strip};
 use pm_pycompat::pyyaml::Value;
 use std::cell::RefCell;
@@ -278,7 +282,7 @@ pub(crate) fn run_close(ctx: &Ctx, request: &CloseRequest, interrupted: &dyn Fn(
             }
         }
     };
-    Closer { ctx, cluster: request.cluster, task: request.task, dry_run: request.dry_run, interrupted, declared, live, code }.run()
+    Closer { ctx, cluster: request.cluster, task: request.task, dry_run: request.dry_run, interrupted, declared, live, code, tested: RefCell::default() }.run()
 }
 
 /// 그 티켓이 놓인 board 상태(없으면 None). 조회 실패는 엔진 오류다.
@@ -351,6 +355,8 @@ struct Closer<'a> {
     live: Vec<String>,
     /// 살아 있는 멤버가 있을 때만.
     code: Option<Code<'a>>,
+    /// 전체 시험이 통과한 커밋. 합치기가 브랜치의 끝과 견준다.
+    tested: RefCell<Option<String>>,
 }
 
 /// 여러 단계를 이어 밟은 결과.
@@ -395,7 +401,7 @@ impl<'a> Closer<'a> {
             out.line(&format!("\n[dry-run] {} 종결 계획만 출력했다.", self.cluster));
             return Ok(Exit::Success);
         }
-        self.after_close(&closing);
+        self.after_close();
         out.line(&format!("\n[완료] {} 종결 완료.", self.cluster));
         if !closing.is_empty() {
             out.line("  PM 이 할 일: log/current.md 의 <!-- PM: 무엇을·왜 서술 --> 를 실제 내용으로 바꾼다.");
@@ -404,13 +410,14 @@ impl<'a> Closer<'a> {
         Ok(if (self.interrupted)() { Exit::Interrupted } else { Exit::Success })
     }
 
-    /// 이 종결이 완료로 옮기는 멤버. 앞 실행이 완료로 적은 뒤 PM 홈 커밋 앞에서 멈췄으면 그 티켓도 든다. 배운 점은 이 티켓들의 것만 맡긴다.
+    /// 이 종결이 완료로 옮기는 멤버. 앞 실행이 완료로 적은 뒤 배운 점을 맡기기 앞에서 멈췄으면 그 티켓도 든다.
     fn closing(&self) -> CloseResult<Vec<String>> {
         let closed = self.cluster_is_closed()?;
+        let handed = lessons_handed(&self.ctx.home, &self.live)?;
         let mut closing = Vec::new();
         for ticket in &self.live {
             let done = ticket_status(self.ctx, ticket)?.as_deref() == Some(TICKET_STATUS_DONE);
-            if !done || (closed && !self.code().finisher.entry_is_committed(ticket)?) {
+            if !done || (closed && !handed.iter().any(|(of, _)| of == ticket)) {
                 closing.push(ticket.clone());
             }
         }
@@ -482,13 +489,13 @@ impl<'a> Closer<'a> {
     }
 
     /// 종결이 끝난 뒤의 일 — 배운 점 맡기기, 나눈 세션 끝내기, 시험 사본 지우기. 종결은 이미 끝났으므로 실패는 까닭과 남은 자리의 줄이다.
-    fn after_close(&self, closing: &[String]) {
+    fn after_close(&self) {
         let (ctx, out) = (self.ctx, self.out());
         end_forks(ctx, &self.declared);
         let Some(code) = &self.code else { return };
-        match assign_lessons(ctx, self.task, closing, &code.repo, &code.tree, self.interrupted) {
+        match assign_lessons(ctx, self.task, &self.live, &code.repo, &code.tree, self.interrupted) {
             Ok(lines) => lines.iter().for_each(|line| out.line(line)),
-            Err(error) => out.err_line(&format!("배운 점을 맡기지 못함 ({}). 구현 라운드의 `## 배운 점` 에 남아 있다: {}", problem_text(&error), closing.join(", "))),
+            Err(error) => out.err_line(&format!("배운 점을 맡기지 못함 ({}). 구현 라운드의 `## 배운 점` 에 남아 있다: {}", problem_text(&error), self.live.join(", "))),
         }
         if let Err(error) = test_copy::remove(&ctx.home, &code.slot) {
             out.err_line(&format!("시험 사본을 지우지 못함: {} ({})", display(&test_copy::copy_path(&ctx.home, &code.slot)), problem_text(&error)));
@@ -868,6 +875,8 @@ impl<'a> Closer<'a> {
                 py_rstrip(&text)
             )));
         }
+        // 재배치는 안쪽 저장소의 폴더를 옮기지 않는다. 그대로 두면 통합 브랜치가 올린 것이 고치던 변경으로 보인다.
+        resync_submodules_selective(self.ctx, &SlotGit::new(self.ctx.git, self.ctx.env, tree)?).map_err(|error| slot_error(error.into()))?;
         out.line(&format!("  ✓ {integration} 위로 재배치"));
         Ok(StepOutcome::Done)
     }
@@ -902,6 +911,7 @@ impl<'a> Closer<'a> {
             ))),
             Ran::Kept(verdict) | Ran::Judged(verdict) => {
                 out.line(&format!("  ✓ {}", subject.verdict_text(&verdict)));
+                self.tested.replace(Some(subject.head.clone()));
                 Ok(StepOutcome::Done)
             }
         }
@@ -939,6 +949,13 @@ impl<'a> Closer<'a> {
         if self.dry_run {
             out.line(&format!("  [dry-run] cwd={} git merge --no-ff -m \"{message}\" {branch}", display(target.path())));
             return Ok(StepOutcome::Done);
+        }
+        let (rc, tip) = self.git_stdout(tree, &["rev-parse", "--verify", "-q", branch])?;
+        if rc != 0 {
+            return Err(observation(format!("{branch} 의 끝을 읽지 못했다 ({} · git rev-parse rc={rc})", display(tree))));
+        }
+        if self.tested.borrow().as_deref() != Some(tip.trim()) {
+            return Ok(StepOutcome::Blocked(format!("전체 시험을 마친 뒤 {branch} 에 커밋이 더해졌다. 합치지 않았다. 같은 명령을 다시 부르면 그 커밋부터 본다")));
         }
         if !self.is_ancestor(tree, integration, branch)? {
             return Ok(StepOutcome::Behind);
@@ -1086,7 +1103,8 @@ impl<'a> Closer<'a> {
             out.line(&format!("  [dry-run] cwd={} git commit -m \"{message}\" -- {}", display(&root), pathspec.join(" ")));
             return Ok(StepOutcome::Done);
         }
-        if self.pending_paths(&root, &pathspec)?.is_empty() {
+        let pending = self.pending_paths(&root, &pathspec)?;
+        if pending.is_empty() {
             out.line("  PM 홈에 커밋할 변경 없음 — 건너뜀");
             return Ok(StepOutcome::Done);
         }
@@ -1112,6 +1130,9 @@ impl<'a> Closer<'a> {
             return Ok(StepOutcome::Blocked(format!("PM 홈 커밋 실패 (rc={rc}): {}", py_rstrip(&text))));
         }
         out.line(&format!("  ✓ PM 홈 커밋 ({message})"));
+        for path in pending.iter().filter(|path| !path.starts_with(".project_manager/")) {
+            out.line(&format!("  기록 폴더 밖의 파일도 PM 홈에 커밋했다: {path}. 코드 저장소의 파일이면 잘못 만든 것이니 슬롯으로 옮긴다"));
+        }
         Ok(StepOutcome::Done)
     }
 }

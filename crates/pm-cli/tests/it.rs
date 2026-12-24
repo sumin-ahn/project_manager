@@ -104,6 +104,7 @@ mod session_fork;
 mod session_full_test;
 mod session_handover;
 mod session_harnesses;
+mod session_killed;
 mod session_modules;
 mod session_review;
 mod session_state;

@@ -292,6 +292,18 @@ pub fn mails_after(home: &Home, to: u64, after: u64) -> Result<Vec<Mail>, PmErro
     Ok(found)
 }
 
+/// 이 티켓들의 배운 점을 맡긴 편지마다의 (티켓, 받은 세션의 이름). 라운드가 없는 맡김은 문서의 일뿐이다.
+pub fn lessons_handed(home: &Home, tickets: &[String]) -> Result<Vec<(String, String)>, PmError> {
+    let mut found = Vec::new();
+    visit_from_end(home, |mail| {
+        if mail.kind == MailKind::Assign && mail.rounds.is_empty() {
+            found.extend(mail.tickets.iter().filter(|ticket| tickets.contains(ticket)).map(|ticket| (ticket.clone(), mail.to_name.clone())));
+        }
+        true
+    })?;
+    Ok(found)
+}
+
 /// 번호로 찾은 편지.
 pub fn mail(home: &Home, n: u64) -> Result<Option<Mail>, PmError> {
     let mut found = None;

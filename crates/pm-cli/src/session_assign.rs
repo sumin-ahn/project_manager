@@ -13,7 +13,6 @@ use pm_core::harness_ctx_rules::ctx_value;
 use pm_core::round_form::lessons;
 use pm_core::regression_rules::{last_seconds, Verdict};
 use pm_core::session_rules::{commit_pairs_value, first_line, message_text_problem, parse_session_name, submit_records, with_handover_line, read_lesson_checks, MailKind, SessionRole, PM_NAME, UNSUBMITTED_KEY};
-use pm_core::shell_render::shlex_quote;
 use pm_core::worktree_records::{OpenedBy, SessionRow, Waiting, Work};
 use pm_infra::branch_checkout::switch;
 use pm_infra::clock::now_local;
@@ -24,7 +23,7 @@ use pm_infra::freshness_lint::DocCtx;
 use pm_infra::fs::{exclusive_file_lock_interruptible, DEFAULT_LOCK_MODE};
 use pm_infra::git::{called_process_error, BOARD_GIT_TIMEOUT};
 use pm_infra::lease_store::read_lease_rows_once;
-use pm_infra::paths::{assign_lock_file, display, domain_dir, slot_path};
+use pm_infra::paths::{assign_lock_file, domain_dir, slot_path};
 use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::process::InterruptGuard;
 use pm_infra::record_push::{push_record, Edits, Place, Planned};
@@ -34,7 +33,7 @@ use pm_infra::repo_coordinates::RepoPath;
 use pm_infra::session_board::{records_of, round_path, round_shown, TicketFacts};
 use pm_infra::session_commit::{content_of, with_slot_lock};
 use pm_infra::session_harness::{harness_for, session_title, Delivery, Launch, SessionError, SessionState};
-use pm_infra::session_store::{fork_name, give_back, move_work, post, read_seen, Moved, NewMail};
+use pm_infra::session_store::{lessons_handed, fork_name, give_back, move_work, post, read_seen, Moved, NewMail};
 use pm_infra::session_wake::forget_ended_turn;
 use pm_infra::stores::local_config;
 use pm_infra::test_copy::prepare;
@@ -120,7 +119,10 @@ fn approve_open_work(ctx: &Ctx, pm: &SessionRow, request: &Request, repo: &str) 
     let approved = now_local(ctx.clock)?;
     let sent = edit_records(&ctx.home, |records| {
         let row = records.by_id_mut(id).filter(|row| row.work.iter().any(asked)).ok_or_else(|| stop(format!("그 사이에 {} 의 일이 끝났다. 같은 명령을 다시 부르면 새로 맡긴다", request.name)))?;
-        row.work.iter_mut().filter(|work| asked(work)).for_each(|work| work.approved = Some(approved.clone()));
+        row.work.iter_mut().filter(|work| asked(work)).for_each(|work| {
+            // 앞서 허락한 시각은 그대로 둔다. 제출은 그 시각이 적힌 시험 결과를 옮긴다.
+            work.approved.get_or_insert_with(|| approved.clone());
+        });
         post(&ctx.home, ctx.clock, records, NewMail { kind: MailKind::Message, from: Some(pm), to: id, tickets: Vec::new(), rounds: Vec::new(), text: request.text.clone() })
     })?;
     watch_over(ctx, &pm.task)?;
@@ -187,9 +189,6 @@ pub(crate) fn assign_request(ctx: &Ctx, pm: &SessionRow, request: &Request, wait
 /// 리뷰를 기다리게 하고 전체 시험을 띄운다. 띄우지 못하면 아무것도 남기지 않는다.
 fn wait_for_tests(ctx: &Ctx, request: &Request, plan: &Plan, subject: &Subject) -> Result<(), PmError> {
     let command = subject.command.as_deref().expect("명령이 있어야 기록이 없을 수 있다");
-    if request.fork {
-        return Err(stop(format!("전체 시험의 기록이 없어 대화를 나눠 맡길 수 없다. `pm board regression run --cwd {}` 로 먼저 돌리거나 `--fork` 없이 맡긴다", shlex_quote(&display(&subject.folder)))));
-    }
     let waiting = Waiting {
         cluster: plan.cluster.clone(),
         name: plan.name.full.clone(),
@@ -756,10 +755,13 @@ struct DocLessons {
 
 const LESSONS_HEAD: &str = "배운 점을 맡은 문서에 반영한다. 지금의 사실로 고쳐 쓰고, 이미 있거나 틀린 것은 뺀다.";
 
-/// 닫은 묶음의 티켓 `live` 에 적힌 배운 점을, 커밋한 파일을 담은 문서를 고칠 세션에 맡긴다. 돌려주는 것은 낼 줄이다. 맡기지 못한 것은 라운드에 남아 있고
+/// 닫은 묶음의 티켓 `live` 에 적힌 배운 점을, 커밋한 파일을 담은 문서를 고칠 세션에 맡긴다. 앞서 맡긴 것은 편지로 알아보고 다시 맡기지 않는다. 돌려주는 것은 낼 줄이다. 맡기지 못한 것은 라운드에 남아 있고
 /// 그 자리를 줄로 알린다.
 pub(crate) fn assign_lessons(ctx: &Ctx, task: &str, live: &[String], repo: &str, tree: &Path, interrupted: &dyn Fn() -> bool) -> Result<Vec<String>, PmError> {
-    let (learned, wrong) = learned_in(ctx, live, tree)?;
+    let handed = lessons_handed(&ctx.home, live)?;
+    let first_time = |ticket: &str| !handed.iter().any(|(of, _)| of == ticket);
+    let (learned, mut wrong) = learned_in(ctx, live, tree)?;
+    wrong.retain(|(review, _)| first_time(review.split('/').next().unwrap_or(review)));
     let (mut lines, mut receivers) = (Vec::new(), Vec::<(String, Vec<DocLessons>)>::new());
     if !wrong.is_empty() {
         let count: usize = wrong.iter().map(|(_, count)| count).sum();
@@ -773,9 +775,10 @@ pub(crate) fn assign_lessons(ctx: &Ctx, task: &str, live: &[String], repo: &str,
         let files: Vec<RepoPath> = round.files.iter().cloned().map(RepoPath::Plain).collect();
         let found = pages_for_work(&docs, &files, repo, tree, &pages)?;
         let (count, at) = (round.lessons.len(), round.round());
-        if round.files.is_empty() {
+        let first = first_time(&round.ticket);
+        if first && round.files.is_empty() {
             lines.push(format!("배운 점 {count}건은 커밋한 파일이 없어 맡길 문서를 정하지 못했다. {at} 에 남아 있다"));
-        } else if found.is_empty() {
+        } else if first && found.is_empty() {
             lines.push(format!("담은 문서가 없는 파일: {} (배운 점 {count}건은 {at} 에 남아 있다)", round.files.join(", ")));
         }
         for page in found {
@@ -785,6 +788,9 @@ pub(crate) fn assign_lessons(ctx: &Ctx, task: &str, live: &[String], repo: &str,
                 Some(module) => format!("{}-{}", SessionRole::Developer.as_str(), module.name),
                 None => SessionRole::Developer.as_str().to_string(),
             };
+            if handed.iter().any(|(ticket, to)| *ticket == round.ticket && *to == name) {
+                continue;
+            }
             if !receivers.iter().any(|(known, _)| *known == name) {
                 receivers.push((name.clone(), Vec::new()));
             }

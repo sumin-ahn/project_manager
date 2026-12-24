@@ -9,6 +9,7 @@ use crate::finish_git::current_branch;
 use crate::fs::is_dir;
 use crate::git::git_head_at;
 use crate::paths::{display, normalize_absolute};
+use crate::pool_store::read_records;
 use crate::record_push::{push_record, Place, Planned};
 use crate::regression_store::{add_row, read_rows};
 use crate::session_commit::{git_ok, slot_changes, SlotChange, UNTRACKED};
@@ -309,9 +310,11 @@ fn new_row(ctx: &Ctx, subject: &Subject, command: &str, rc: i64, seconds: u64, a
     })
 }
 
-/// 시험하는 동안 바뀐 파일들. 시험이 남긴 추적하지 않는 파일은 보지 않는다.
+/// 시험하는 동안 바뀐 파일들. 추적하지 않는 파일은 세션이 고치는 중이라고 표시한 것만 본다. 나머지는 시험이 남긴 것이다.
 pub fn changed_since(ctx: &Ctx, subject: &Subject) -> Result<Vec<String>, PmError> {
-    let changes = slot_changes(ctx.git, &subject.folder)?.into_iter().filter(|change| change.code != UNTRACKED).collect();
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    let marked = |path: &str| records.lease(&subject.place).is_some_and(|lease| lease.editing.iter().any(|(key, _)| key == path));
+    let changes = slot_changes(ctx.git, &subject.folder)?.into_iter().filter(|change| change.code != UNTRACKED || marked(&change.path)).collect();
     let mut found = subject.mine(changes);
     if content_key(ctx, &subject.folder, "HEAD", subject.without_records)? != subject.key {
         let names = git_ok(ctx.git, &subject.folder, &["diff-tree", "-r", "-z", "--name-only", "--no-renames", &subject.head, "HEAD"])?;

@@ -195,6 +195,37 @@ pub fn killpg_sigkill(pgid: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// 이 프로세스의 번호 한 줄을 기술자 `fd` 에 쓴다. fork 와 exec 사이에서 부르므로 메모리를 잡지 않는다.
+pub fn write_own_pid(fd: std::os::fd::RawFd) -> io::Result<()> {
+    // SAFETY: getpid 는 인자가 없고 실패하지 않는다.
+    let mut left = unsafe { libc::getpid() };
+    let mut line = [b'\n'; 12];
+    let mut at = line.len() - 1;
+    while left > 0 {
+        at -= 1;
+        line[at] = b'0' + (left % 10) as u8;
+        left /= 10;
+    }
+    let line = &line[at..];
+    // SAFETY: line 은 이 함수의 지역 값이다. 한 줄은 파이프의 원자 쓰기 한도보다 짧아 나뉘지 않는다.
+    if unsafe { libc::write(fd, line.as_ptr().cast(), line.len()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// 자식 `pid` 가 끝났는가. 거두지 않으므로 그 번호와 묶음 번호는 아직 다른 프로세스에 다시 쓰이지 않는다.
+pub fn has_exited(pid: u32) -> io::Result<bool> {
+    // SAFETY: siginfo_t 는 0 이 빈 값인 C 구조체다.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: info 는 이 함수의 지역 값이다.
+    if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // 끝난 자식이 없으면 구조체는 0 그대로다.
+    Ok(info.si_signo != 0)
+}
+
 /// 신호 0 으로 `pid` 가 있는지만 묻는다(Python `os.kill(pid, 0)`). 판정은 부르는 쪽이 오류 번호로 한다.
 pub fn kill_probe(pid: libc::pid_t) -> io::Result<()> {
     // SAFETY: kill 은 값 인자만 받고 신호 0 은 아무것도 보내지 않는다.

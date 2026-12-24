@@ -651,13 +651,13 @@ fn fork_values(ctx: &Ctx, row: &SessionRow, problems: &mut Vec<String>) -> Resul
     Ok(Values { harness: row.harness.clone(), model: running_model(ctx, row)?, reasoning: row.reasoning.clone() })
 }
 
-/// 겹치는 열린 일. 같은 티켓의 일과, 이 묶음의 구현을 보는 리뷰. 조사는 다른 일과 겹치지 않는다. 넘겨받을 일도 겹치는 것이 아니다.
 /// 허락한 저장소가 시험할 슬롯의 저장소와 다르면 그 까닭.
 pub(crate) fn ack_problem(records: &Records, slot: Option<&str>, repo: &str) -> Option<String> {
     let lease = records.lease(slot?)?;
     (lease.repo != repo).then(|| format!("`--user-ack` 의 값 {repo} 가 시험할 저장소 {} 와 다르다. 사용자가 허락한 저장소의 이름을 그대로 적는다", lease.repo))
 }
 
+/// 겹치는 열린 일. 같은 티켓의 일과, 이 묶음의 구현을 보는 리뷰. 조사는 다른 일과 겹치지 않는다. 넘겨받을 일도 겹치는 것이 아니다.
 fn open_work_problems(records: &Records, task: &str, kind: Kind, tickets: &[TicketFacts], cluster: &str, handovers: &[Handover]) -> Vec<String> {
     let researcher = SessionRole::Researcher.as_str();
     let mut problems = Vec::new();

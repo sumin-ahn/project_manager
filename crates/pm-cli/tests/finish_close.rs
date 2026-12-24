@@ -724,7 +724,7 @@ fn the_rebased_content_is_tested_once() {
     assert_eq!(regression(), 2, "합친 내용의 기록을 쓴다");
 }
 
-/// 시험하는 동안 통합 브랜치에 새 커밋이 오면 다시 재배치하고 시험한 뒤 합친다.
+/// 시험하지 않은 커밋은 합치지 않는다. 시험하는 동안 통합 브랜치에 새 커밋이 오면 다시 재배치하고 시험한 뒤 합친다.
 #[test]
 fn a_commit_during_the_tests_repeats_the_rebase() {
     let fx = Fx::new("moved");
@@ -742,6 +742,58 @@ fn a_commit_during_the_tests_repeats_the_rebase() {
     assert!(fx.work.join("late.txt").exists(), "새 커밋 위에서 시험하지 않았다");
     assert_eq!(fx.git(&fx.integration, &["rev-parse", "HEAD^{tree}"]), fx.git(&fx.work, &["rev-parse", "HEAD^{tree}"]));
     assert_side_effects_once(&fx);
+
+    // 시험을 마친 뒤 통합 슬롯을 기다리는 동안 묶음 브랜치에 온 커밋은 합치지 않는다. 다시 부르면 제출을 거치지 않은 커밋으로 막힌다.
+    use std::io::{BufRead, Read};
+    let fx = Fx::new("late");
+    fx.counted("");
+    let home = pm_infra::paths::home_at(&fx.root, None, None).unwrap();
+    let held = pm_infra::fs::try_hold(&pm_infra::paths::slot_lock_file(&home, INTEGRATION_SLOT)).unwrap().unwrap();
+    let mut command = hermetic(env!("CARGO_BIN_EXE_pm"), &fx.tmp);
+    command.arg("--home").arg(&fx.root).args(["finish", "--cluster", CLUSTER, "--task", TASK]).current_dir(&fx.root);
+    let mut child = command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut seen = String::new();
+    while !seen.contains(&format!("{INTEGRATION_SLOT} 을 쓰는 중이다")) {
+        assert_ne!(out.read_line(&mut seen).unwrap(), 0, "기다리지 않고 끝났다\n{seen}");
+    }
+    write(&fx.work.join("late.txt"), "시험하지 않은 것\n");
+    fx.commit_all(&fx.work, "손 커밋");
+    drop(held);
+    out.read_to_string(&mut seen).unwrap();
+    let ended = child.wait_with_output().unwrap();
+    let error = String::from_utf8_lossy(&ended.stderr);
+    assert!(ended.status.code() == Some(1) && error.contains("전체 시험을 마친 뒤 task/rc 에 커밋이 더해졌다"), "{seen}\n{error}");
+    assert!(!fx.git(&fx.integration, &["ls-tree", "--name-only", "HEAD"]).contains("late.txt"));
+    assert_eq!((fx.runs(), fx.status_of("T-0008")), (1, "claimed"));
+    let again = fx.close();
+    assert!(again.code == 1 && again.err.contains("제출을 거치지 않은 커밋이 있다"), "{}", again.err);
+}
+
+/// 통합 브랜치가 안쪽 저장소(submodule)의 커밋을 올렸으면 재배치한 뒤 그 폴더도 맞춰 이어 간다.
+#[test]
+fn a_moved_submodule_follows_the_rebase() {
+    let fx = Fx::new("submodule");
+    let (source, shared) = (fx.tmp.0.join("lib-source"), fx.tmp.0.join("lib.git"));
+    std::fs::create_dir_all(&source).unwrap();
+    fx.git(&source, &["init", "-q"]);
+    write(&source.join("lib.txt"), "1\n");
+    fx.commit_all(&source, "lib 1");
+    fx.git(&fx.tmp.0, &["clone", "-q", "--bare", source.to_str().unwrap(), shared.to_str().unwrap()]);
+    const LOCAL: [&str; 2] = ["-c", "protocol.file.allow=always"];
+    fx.git(&fx.integration, &[&LOCAL[..], &["submodule", "add", "-q", shared.to_str().unwrap(), "lib"]].concat());
+    fx.commit_all(&fx.integration, "안쪽 저장소");
+    fx.git(&fx.work, &["rebase", "-q", INTEGRATION]);
+    fx.git(&fx.work, &[&LOCAL[..], &["submodule", "update", "-q", "--init"]].concat());
+    fx.git(&fx.work.join("lib"), &["config", "protocol.file.allow", "always"]);
+    write(&fx.integration.join("lib/lib.txt"), "2\n");
+    fx.commit_all(&fx.integration.join("lib"), "lib 2");
+    fx.git(&fx.integration.join("lib"), &["push", "-q", "origin", "HEAD"]);
+    fx.commit_all(&fx.integration, "안쪽 저장소를 올림");
+    let run = fx.close();
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert_eq!(std::fs::read_to_string(fx.work.join("lib/lib.txt")).unwrap().trim(), "2");
+    assert_eq!(fx.porcelain(&fx.work), "");
 }
 
 /// 설계를 본 리뷰만 있으면 막는다. 그 뒤의 구현을 다시 리뷰하면 간다.
@@ -1592,10 +1644,16 @@ fn with_home_touch(tag: &str) -> Fx {
 #[test]
 fn home_resident_touch_is_staged_in_pm_home() {
     let fx = with_home_touch("hometouch");
+    fx.ticket("T-0008", "claimed", &["src/b.py", HOME_TOUCH, "src/lost.py"], true, "");
+    fx.commit_board("lost touch");
     write(&under(&fx.root, HOME_TOUCH), "# roadmap\n- 바뀜\n");
+    // 코드 파일을 실수로 PM 홈에 만들었다. 막지 않고 알린다.
+    write(&under(&fx.root, "src/lost.py"), "x\n");
     let run = fx.close();
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    assert_eq!(fx.head_paths(&fx.root, "HEAD"), [".project_manager/board", ".project_manager/wiki/log/current.md", HOME_TOUCH]);
+    assert_eq!(fx.head_paths(&fx.root, "HEAD"), [".project_manager/board", ".project_manager/wiki/log/current.md", HOME_TOUCH, "src/lost.py"]);
+    let told: Vec<&str> = run.out.lines().filter(|line| line.contains("기록 폴더 밖의 파일도")).collect();
+    assert_eq!(told, ["  기록 폴더 밖의 파일도 PM 홈에 커밋했다: src/lost.py. 코드 저장소의 파일이면 잘못 만든 것이니 슬롯으로 옮긴다"]);
     assert_eq!(fx.head_paths(&fx.work, "HEAD"), ["src/b.py"]);
     assert_eq!(fx.porcelain(&fx.root), "");
 }

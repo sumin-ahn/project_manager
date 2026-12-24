@@ -161,11 +161,9 @@ fn a_session_needs_the_users_approval() {
     assert!(record("s-pm").err.contains("  지난번  0초, 통과 (20"));
 }
 
-/// PM 이 `--user-ack` 로 다시 맡기면 하던 QA 의 일에 허락이 적혀 시험이 돌고, 그 결과가 QA 의 제출 기록으로 옮겨진다. 다른 저장소의
-/// 이름이나 QA 가 아닌 역할에는 주지 못한다.
-#[test]
-fn the_pm_passes_the_approval_to_the_open_work() {
-    let lab = SessionLab::new("lt-ack");
+/// 구현을 낸 홈. 실제 환경 시험의 명령과 QA 의 하네스가 정해져 있다.
+fn submitted_lab(tag: &str) -> SessionLab {
+    let lab = SessionLab::new(tag);
     lab.pm(None, &["config", "verify", "shop", "none"]).ok();
     let conf = lab.home.join(".project_manager/local.conf");
     let text = std::fs::read_to_string(&conf).unwrap_or_default();
@@ -177,6 +175,31 @@ fn the_pm_passes_the_approval_to_the_open_work() {
     lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
     lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
     lab.shell(&developer, "pm session submit").ok();
+    lab
+}
+
+/// QA 의 라운드를 채워 제출하고, 제출 기록의 실제 환경 시험 결과를 준다.
+fn submitted_live(lab: &SessionLab, qa: &str) -> Vec<pm_pycompat::pyjson::JValue> {
+    let work = lab.row("qa").work.remove(0);
+    assert_eq!(work.slot.as_deref(), Some(SHOP_SLOT));
+    let round = lab.round(&work.round.unwrap());
+    let form = std::fs::read_to_string(&round).unwrap();
+    let answered = form.lines().map(|line| if line.starts_with("- <") { "- 확인했다" } else { line }).collect::<Vec<_>>().join("\n") + "\n";
+    lab.edit(qa, &round, &answered).ok();
+    lab.shell(qa, "pm session submit").ok();
+    let submitted = std::fs::read_to_string(&round).unwrap();
+    let record = pm_core::session_rules::submit_records(&submitted).pop().unwrap();
+    match record.extra.into_iter().find(|(key, _)| key == pm_core::session_rules::LIVE_KEY) {
+        Some((_, pm_pycompat::pyjson::JValue::Arr(live))) => live,
+        other => panic!("{other:?}\n{submitted}"),
+    }
+}
+
+/// PM 이 `--user-ack` 로 다시 맡기면 하던 QA 의 일에 허락이 적혀 시험이 돌고, 그 결과가 QA 의 제출 기록으로 옮겨진다. 다른 저장소의
+/// 이름이나 QA 가 아닌 역할에는 주지 못한다.
+#[test]
+fn the_pm_passes_the_approval_to_the_open_work() {
+    let lab = submitted_lab("lt-ack");
     let refused = lab.shell(PM_SESSION, "pm session assign developer T-0001 '글' --user-ack shop").exits(1);
     assert!(refused.contains("`--user-ack` 는 `qa` 에게"), "{refused}");
     let refused = lab.shell(PM_SESSION, &format!("pm session assign qa {CLUSTER} '글' --user-ack other")).exits(1);
@@ -199,16 +222,7 @@ fn the_pm_passes_the_approval_to_the_open_work() {
     lab.shell(&qa, "pm session inbox").ok();
     record().ok();
 
-    let work = lab.row("qa").work.remove(0);
-    assert_eq!(work.slot.as_deref(), Some(SHOP_SLOT));
-    let round = lab.round(&work.round.unwrap());
-    let form = std::fs::read_to_string(&round).unwrap();
-    let answered = form.lines().map(|line| if line.starts_with("- <") { "- 확인했다" } else { line }).collect::<Vec<_>>().join("\n") + "\n";
-    lab.edit(&qa, &round, &answered).ok();
-    lab.shell(&qa, "pm session submit").ok();
-    let submitted = std::fs::read_to_string(&round).unwrap();
-    let record = pm_core::session_rules::submit_records(&submitted).pop().unwrap();
-    let Some(pm_pycompat::pyjson::JValue::Arr(live)) = record.extra.iter().find(|(key, _)| key == pm_core::session_rules::LIVE_KEY).map(|(_, value)| value) else { panic!("{submitted}") };
+    let live = submitted_live(&lab, &qa);
     let cell = |key: &str| live[0].get(key).and_then(|value| value.as_str()).unwrap().to_string();
     let head = lab.slots.git(&lab.slot(), &["rev-parse", "HEAD"]).trim().to_string();
     assert_eq!((live.len(), cell("head"), cell("command"), cell("status")), (1, head, "git --version".into(), "pass".into()));
@@ -217,6 +231,29 @@ fn the_pm_passes_the_approval_to_the_open_work() {
     assert_eq!(rows.last().unwrap().approved, Some(Some(approved)));
     lab.shell(PM_SESSION, &format!("pm session assign qa {CLUSTER} '한 번 더'")).ok();
     assert_eq!(lab.row("qa").work[0].approved, None);
+}
+
+/// 실제 환경 시험을 마친 뒤 허락을 한 번 더 받아도 그 결과가 QA 의 제출 기록에 있다.
+#[test]
+fn a_second_approval_keeps_the_result() {
+    let lab = submitted_lab("lt-ack-again");
+    lab.shell(PM_SESSION, &format!("pm session assign qa {CLUSTER} '글' --user-ack shop")).ok();
+    let qa = lab.launched();
+    lab.join(&qa);
+    // 허락한 시각은 초까지다. 두 허락의 시각이 갈리게 앞의 것을 옛 시각으로 둔다.
+    const FIRST: &str = "2026-12-24T10:00:00+09:00";
+    pm_infra::pool_store::edit_records(&lab.engine_home(), |records| {
+        let row = records.sessions.iter_mut().find(|row| row.name == "qa").unwrap();
+        assert!(row.work[0].approved.replace(FIRST.into()).is_some());
+        Ok(())
+    })
+    .unwrap();
+    lab.shell(&qa, &format!("pm board live-test record --cwd {}", lab.slot().display())).ok();
+    lab.shell(PM_SESSION, &format!("pm session assign qa {CLUSTER} '한 번 더 허락했다' --user-ack shop")).ok();
+    assert_eq!(lab.mails().pop().unwrap().text, "한 번 더 허락했다");
+    assert_eq!(lab.row("qa").work[0].approved.as_deref(), Some(FIRST));
+    lab.shell(&qa, "pm session inbox").ok();
+    assert_eq!(submitted_live(&lab, &qa).len(), 1);
 }
 
 // ── 플랫폼 칸 ─────────────────────────────────────────────────────────

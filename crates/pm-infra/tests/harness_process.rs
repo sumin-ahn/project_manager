@@ -342,6 +342,44 @@ fn wait_dead(pid: u32) -> bool {
     false
 }
 
+/// 이 프로세스에 묶은 트리도, 자식이 스스로 끝났거나 값을 버린 때에는 남은 자손을 끊지 않는다.
+#[test]
+fn a_bound_tree_keeps_its_descendants_when_it_is_let_go() {
+    for finishes in [true, false] {
+        let dir = work("let-go");
+        let (beat, stop, done) = (dir.join("beat.txt"), dir.join("stop"), dir.join("done"));
+        // 자손은 `stop` 이 생길 때까지(길어도 1분) 한 줄씩 적는다. 시험이 실패해도 스스로 끝난다.
+        let ping = r#""%SystemRoot%\System32\ping.exe" -n 2 127.0.0.1 >nul"#;
+        let body = format!("@echo off\r\nfor /l %%i in (1,1,60) do (\r\nif exist \"{0}\" goto end\r\necho x>>\"{1}\"\r\n{ping}\r\n)\r\n:end\r\necho x>\"{2}\"\r\n", stop.display(), beat.display(), done.display());
+        std::fs::write(dir.join("loop.cmd"), body).unwrap();
+        let (unix_wait, windows_wait) = if finishes { ("exit 0", "exit /b 0") } else { ("wait", r#""%SystemRoot%\System32\ping.exe" -n 60 127.0.0.1 >nul"#) };
+        let unix = format!("(n=0; while [ ! -e '{}' ] && [ $n -lt 1200 ]; do echo x >> '{}'; n=$((n+1)); sleep 0.05; done; echo x > '{}') > /dev/null 2>&1 &\n{unix_wait}", stop.display(), beat.display(), done.display());
+        let windows = format!("start \"\" /b \"%SystemRoot%\\System32\\cmd.exe\" /c \"{}\" >nul 2>&1\n{windows_wait}", dir.join("loop.cmd").display());
+        let program = script(&dir, "leaves", &unix, &windows);
+        let search_path = pm_infra::process::child_path(&child_env(&dir)).map(|p| p.to_os_string());
+        let pathext = pathext();
+        let search = ExecSearch { path: search_path.as_deref(), pathext: pathext.as_deref(), base: &dir };
+        let size = || std::fs::metadata(&beat).map_or(0, |file| file.len());
+        let until = |what: &str, met: &mut dyn FnMut() -> bool| {
+            let started = Instant::now();
+            while !met() {
+                assert!(started.elapsed() < Duration::from_secs(50), "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let mut tree = ProcessTree::spawn_bound(&spec(&[&program], &dir, GRACE), &search, ScaledClock::new(1.0)).unwrap();
+        until("자손이 시작하지 않았다", &mut || size() > 0);
+        if finishes {
+            until("자식이 끝나지 않았다", &mut || tree.exited().unwrap());
+        }
+        drop(tree);
+        let before = size();
+        until("남은 자손이 끊겼다", &mut || size() > before);
+        std::fs::write(&stop, "").unwrap();
+        until("자손이 끝나지 않았다", &mut || done.exists());
+    }
+}
+
 // ── 진행 신호·첫 이벤트·입력 ──
 
 /// stdout·stderr 조각 도착이 진행 시각을 찍고, stderr 만으로는 첫 이벤트가 아니다(Python `test_watched_popen_tracks_last_event_*`,

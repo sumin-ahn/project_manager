@@ -308,7 +308,8 @@ impl Call<'_> {
     fn begin(&self, argv: Vec<String>, line: &str) -> Result<ProcessTree, SessionError> {
         let program = argv.first().cloned().unwrap_or_default();
         let spec = SpawnSpec { argv, cwd: Some(self.ctx.home.root.clone()), env: self.env.clone(), stdin: Some(line.to_string()), grace: KILL_GRACE };
-        ProcessTree::spawn(&spec, &self.search()?, Arc::new(SystemClock)).map_err(|error| SessionError::Launch(format!("`{program}` 를 띄우지 못했다: {error}")))
+        // 이 프로세스가 죽은 뒤 턴만 남아 같은 대화를 둘이 이어 가지 않게 묶는다.
+        ProcessTree::spawn_bound(&spec, &self.search()?, Arc::new(SystemClock)).map_err(|error| SessionError::Launch(format!("`{program}` 를 띄우지 못했다: {error}")))
     }
 
     fn search(&self) -> Result<ExecSearch<'_>, SessionError> {

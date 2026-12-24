@@ -253,18 +253,6 @@ impl<'a> FinishRecord<'a> {
             Err(error) => Err(PmError::Engine(error.into())),
         }
     }
-
-    /// 머리 기록이 PM 홈의 커밋에 들었는가. 보관한 log 도 본다.
-    pub fn entry_is_committed(&self, ticket: &str) -> Result<bool, FinishError> {
-        let [canonical, legacy] = entry_markers(ticket);
-        let folder = display(self.log_file.parent().expect("log 폴더 안의 파일이다"));
-        let output = self.ctx.git.run(self.home_root(), &["grep", "-q", "-F", "-e", &canonical, "-e", &legacy, "HEAD", "--", &folder], &[], None)?;
-        match output.code {
-            0 => Ok(true),
-            1 => Ok(false),
-            code => Err(observation(format!("PM 홈의 커밋에서 {ticket} 의 log 머리 기록을 찾지 못했다 (git grep rc={code}): {}", output.stderr.trim()))),
-        }
-    }
 }
 
 fn unmeasured(ticket: &str, reason: &str) -> String {
