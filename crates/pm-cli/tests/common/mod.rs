@@ -200,6 +200,12 @@ fn finish(mut cmd: Command) -> Run {
     }
 }
 
+/// 기본 브랜치가 `main` 인 빈 원격 저장소. git 2.28 앞에는 `init --initial-branch` 가 없다.
+pub fn bare_remote(tmp: &Tmp, at: &Path) {
+    git(tmp, &tmp.0, &["init", "-q", "--bare", at.to_str().unwrap()]);
+    git(tmp, at, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+}
+
 /// 실패하면 멈추는 git.
 pub fn git(tmp: &Tmp, cwd: &Path, args: &[&str]) -> String {
     let run = git_run(tmp, cwd, args);
@@ -346,8 +352,7 @@ impl Home {
         git(&home.tmp, &board, &["commit", "-qm", "board init"]);
         if remote {
             let bare = home.remote();
-            git(&home.tmp, &home.tmp.0, &["init", "-q", "--bare", bare.to_str().unwrap()]);
-            git(&home.tmp, &home.tmp.0, &["--git-dir", bare.to_str().unwrap(), "symbolic-ref", "HEAD", "refs/heads/main"]);
+            bare_remote(&home.tmp, &bare);
             git(&home.tmp, &board, &["remote", "add", "origin", bare.to_str().unwrap()]);
             git(&home.tmp, &board, &["push", "-q", "-u", "origin", "main"]);
         }
@@ -381,8 +386,7 @@ impl Home {
     /// PM 홈 저장소에 원격 `<tmp>/home-remote.git` 을 달고 지금 글을 모두 커밋해 올린다.
     pub fn with_home_remote(&self) -> PathBuf {
         let bare = self.tmp.0.join("home-remote.git");
-        self.git(&self.tmp.0, &["init", "-q", "--bare", bare.to_str().unwrap()]);
-        self.git(&self.tmp.0, &["--git-dir", bare.to_str().unwrap(), "symbolic-ref", "HEAD", "refs/heads/main"]);
+        bare_remote(&self.tmp, &bare);
         self.git(&self.root, &["remote", "add", "origin", bare.to_str().unwrap()]);
         self.git(&self.root, &["add", "-A"]);
         self.git(&self.root, &["commit", "-q", "--allow-empty", "-m", "fixture"]);

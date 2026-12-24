@@ -4,7 +4,7 @@
 
 use crate::import_support;
 
-use crate::common::git;
+use crate::common::{bare_remote, git};
 use import_support::Lab;
 use std::path::{Path, PathBuf};
 
@@ -154,7 +154,7 @@ fn sync_branch_commands_sync_behind_homes_first() {
 /// `--new` 로 만든 홈에 올릴 원격을 붙인다.
 fn give_remote(lab: &Lab, home: &Path) -> PathBuf {
     let remote = lab.at("home-remote.git");
-    git(&lab.tmp, lab.root(), &["init", "-q", "--bare", "--initial-branch=main", remote.to_str().unwrap()]);
+    bare_remote(&lab.tmp, &remote);
     git(&lab.tmp, home, &["branch", "-M", "main"]);
     git(&lab.tmp, home, &["remote", "add", "origin", remote.to_str().unwrap()]);
     git(&lab.tmp, home, &["push", "-q", "-u", "origin", "main"]);

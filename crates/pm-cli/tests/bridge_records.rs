@@ -4,7 +4,7 @@
 //! 명령(T26)을 본다. 하네스는 PATH 에 두지 않는다.
 
 use crate::bridge::{assert_same_tree, backup, pulled_pc2, status, v111_home};
-use crate::common::git;
+use crate::common::{bare_remote, git};
 use crate::common::update_home::{write, UpdateHome, CONF};
 use pm_pycompat::pyjson::{loads, JValue};
 
@@ -309,7 +309,7 @@ fn ticket(id: &str, status: &str) -> String {
 fn v111_board_home(tag: &str) -> UpdateHome {
     let home = v111_home(tag);
     let (remote, board) = (home.tmp.0.join("board.git"), home.path(BOARD));
-    git(&home.tmp, &home.tmp.0, &["init", "-q", "--bare", "--initial-branch=main", remote.to_str().unwrap()]);
+    bare_remote(&home.tmp, &remote);
     write(&home.path(".gitignore"), format!("{}/{BOARD}/\n", home.read(".gitignore")).as_bytes());
     home.commit();
     git(&home.tmp, &home.home, &["clone", "-q", remote.to_str().unwrap(), BOARD]);

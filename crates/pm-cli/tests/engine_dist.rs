@@ -341,7 +341,7 @@ fn checkout_is_received_and_built() {
     let tmp = &lab.home.tmp;
     let git = |dir: &Path, args: &[&str]| common::git(tmp, dir, args);
     let (origin, seed, checkout) = (lab.dir.join("origin.git"), lab.dir.join("seed"), lab.dir.join("dev"));
-    git(&lab.dir, &["init", "-q", "--bare", "--initial-branch=main", origin.to_str().unwrap()]);
+    common::bare_remote(tmp, &origin);
     git(&lab.dir, &["clone", "-q", origin.to_str().unwrap(), seed.to_str().unwrap()]);
     let advance = |name: &str| {
         git(&seed, &["commit", "-q", "--allow-empty", "-m", name]);

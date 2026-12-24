@@ -691,7 +691,7 @@ fn first_commit_needs_an_identity_and_into_never_commits() {
     let (repo, remote) = (lab.repo("existing"), lab.at("existing.git"));
     write(&repo, "a.txt", "a\n");
     lab.commit(&repo);
-    git(&lab.tmp, lab.root(), &["init", "-q", "--bare", "--initial-branch=main", &shown(&remote)]);
+    common::bare_remote(&lab.tmp, &remote);
     git(&lab.tmp, &repo, &["remote", "add", "origin", &shown(&remote)]);
     git(&lab.tmp, &repo, &["push", "-q", "-u", "origin", "main"]);
     let head = git(&lab.tmp, &repo, &["rev-parse", "HEAD"]);
