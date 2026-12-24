@@ -24,13 +24,12 @@ use crate::harness::watchdog::{CapAdvisoryText, HARNESS_SESSIONS};
 use crate::out::Out;
 use crate::paths::{display, resolve_lenient};
 use crate::raw_output::{raw_records, raw_storage};
-use pm_core::conf_schema::HARNESS_CHOICES;
 use pm_core::delegate_errors::DelegateError;
 use pm_core::delegate_rounds::{ClusterCopyPlan, TicketCopyPlan, ABANDON_ASSUME_DEAD_FLAG};
 use pm_core::delegate_run_rules::{
     build_resume_change_payload, resume_unusable_reason, select_resume_record, ResumePlan, NO_SILENT_SUBSTITUTE_NOTE, RESUME_ATTEMPT,
     RESUME_FIELD_BASE_REV, RESUME_FIELD_MUST_FIX, RESUME_FIELD_SESSION_ID, RESUME_FIELD_TICKET, RESUME_FRESH_FALLBACK_ATTEMPT,
-    RESUME_MUTATING_ROLES,
+    RESUME_MUTATING_ROLES, RUN_HARNESSES,
 };
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
@@ -74,7 +73,7 @@ pub fn session_harness(env: &Env) -> Option<&'static str> {
 
 /// `native_advisory(harness, role)` — 대상 하네스가 PM 하네스와 같으면 native 위임 규칙 안내 한 줄(막지 않음). 공개 하네스 밖은 None.
 pub fn native_advisory(env: &Env, harness: &str, _role: &str) -> Option<String> {
-    if !HARNESS_CHOICES.contains(&harness) {
+    if !RUN_HARNESSES.contains(&harness) {
         return None;
     }
     (session_harness(env) == Some(harness)).then(|| {

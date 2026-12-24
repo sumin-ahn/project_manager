@@ -47,7 +47,10 @@ pub const READ_TMP_SUFFIX_HEX: usize = 12;
 /// 정리가 끝내 실패해 잔재가 남은 시도의 종료 코드(rc 0 일 때만 바꾼다. 대체 하네스 대상이 아니다).
 pub const READ_TMP_RESIDUE_RC: i32 = 1;
 
-/// 하네스별 읽기 역할 실행 표(설치본 실측). 하네스 이름은 `conf_schema::HARNESS_CHOICES` 와 같다.
+/// `pm delegate` 와 추가 리뷰가 띄우는 하네스. 세션으로만 도는 하네스는 여기에 없다.
+pub const RUN_HARNESSES: [&str; 3] = ["claude", "codex", "opencode"];
+
+/// 하네스별 읽기 역할 실행 표(설치본 실측). 하네스 이름은 `RUN_HARNESSES` 와 같다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadTmpHarness {
     /// 임시 뿌리 아래 하네스 전용 부모(`_READ_TMP_PARENT_COMPONENT_BY_HARNESS`).
@@ -115,11 +118,19 @@ pub const REQUIRED_CHILD_ENV_KEYS_POSIX: [&str; 1] = ["PATH"];
 pub const REQUIRED_CHILD_ENV_KEYS_WINDOWS: [&str; 3] = ["PATH", "SystemRoot", "ComSpec"];
 pub const TEMP_ENV_KEYS_POSIX: [&str; 1] = ["TMPDIR"];
 pub const TEMP_ENV_KEYS_WINDOWS: [&str; 2] = ["TEMP", "TMP"];
-/// 하네스별 인증·설정 위치 키(부모에 있을 때만 넘긴다).
-pub const HARNESS_AUTH_ENV: [(&str, &[&str]); 3] = [
+/// 하네스별 인증·설정 위치 키(부모에 있을 때만 넘긴다). agy 는 SSH 로 접속한 환경인지에 따라 로그인을 두는 자리가 다르다. 빼면
+/// 사용자의 터미널에서 되는 로그인을 찾지 못한다.
+pub const HARNESS_AUTH_ENV: [(&str, &[&str]); 4] = [
     ("codex", &["CODEX_HOME", "CODEX_SQLITE_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"]),
     ("claude", &["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"]),
     ("opencode", &["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]),
+    (
+        "agy",
+        &[
+            "GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_LOCATION",
+            "SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY",
+        ],
+    ),
 ];
 
 /// `--attach-raw` 로 확정한 마감 기록 행 id 와 그 실행의 최종 회신 원문.

@@ -14,7 +14,7 @@ use crate::session_store::{mail, mails_after};
 use crate::session_watch::{watcher_present, MakeHarness, WATCH_LOG};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
-use pm_core::session_rules::{notice_cleared_by_turn, wake_line, Mail};
+use pm_core::session_rules::{notice_cleared_by_turn, quoted_command, wake_line, Mail};
 use pm_core::worktree_records::{OpenedBy, SessionRow};
 use std::cell::RefCell;
 use std::hash::{BuildHasher, Hasher};
@@ -366,13 +366,13 @@ pub fn failed_before_joining(ctx: &Ctx, row: &SessionRow) -> Result<Option<Strin
 pub fn missed_text(missed: &Missed, row: &SessionRow, open: Option<&str>) -> String {
     let name = &row.name;
     let opened = |then: &str| match open {
-        Some(command) => format!("사용자가 `{command}` 로 열어 {then}"),
+        Some(command) => format!("사용자가 {} 로 열어 {then}", quoted_command(command)),
         None => format!("사용자가 그 창을 열어 {then}"),
     };
     match missed {
         Missed::PmClosed => format!("PM 세션이 닫혀 있다. 다음 `pm bootstrap --task {}` 가 보인다. 다시 보내지 않는다", row.task),
         Missed::UserClosed => format!("{name} 세션이 닫혀 있다. 사용자가 다시 열어 `pm session join {name} --task {}` 을 실행하면 읽는다", row.task),
-        Missed::NotWaiting => format!("{name} 가 쉬는데 메시지를 기다리지 않는다. 사용자가 그 창에 아무 말이나 하면 턴이 끝날 때 다시 이어진다"),
+        Missed::NotWaiting => format!("{name} 가 쉬는데 메시지를 기다리지 않는다. 사용자가 그 창에 아무 말이나 하면 턴이 끝날 때 다시 이어진다. 창을 닫았으면 그 대화를 다시 연 뒤에 한다"),
         Missed::Approval(what) if what.is_empty() => format!("{name} 가 허용을 기다린다. {}", opened("정한다")),
         Missed::Approval(what) => format!("{name} 가 허용을 기다린다 ({what}). {}", opened("정한다")),
         Missed::Unknown(reason) => format!("{name} 의 상태를 모른다. {reason}"),

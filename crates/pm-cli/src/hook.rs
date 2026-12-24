@@ -10,14 +10,14 @@
 //! - Claude `stop`: 깨울 편지가 오면 깨우는 줄을 표준 오류에 쓰고 2(턴 뒤에서 도는 훅의 2 는 그 글로 세션을 깨운다), 기다릴 것이 없으면 0,
 //!   실패는 엔진 오류 1.
 //! - agy `pre-tool`·`pre-invocation`: 언제나 0 과 압축 ASCII JSON 한 줄. agy 는 실패한 훅을 없는 것으로 보고 도구를 실행하므로 판정 실패도 거부
-//!   답으로 낸다. `statusline` 은 언제나 0 과 한 줄이다.
+//!   답으로 낸다. `statusline` 은 언제나 0 과 한 줄이다. `stop` 은 0 과 한 줄이고, 실패는 엔진 오류 1 이다(agy 가 턴을 그대로 끝낸다).
 //! - Codex: 이벤트 인자가 있으면 언제나 0 과 압축 ASCII JSON 한 줄(I-2). 작업 스레드가 표준 입력 읽기부터 기능 차례 실행까지 맡고,
 //!   주 스레드는 12초까지 기다린 뒤 끝난 기능의 답과 돌던 기능의 실패 응답을 합쳐 낸다(감시 스레드, 멈춘 작업 스레드는 기다리지 않는다).
 
 use crate::cli::value;
 use clap::{ArgMatches, Command};
 use pm_core::agy_hook_rules::{
-    agy_allow, agy_call, agy_deny, agy_say, agy_stop, agy_turn, say_failure_text, AGY_PRE_INVOCATION, AGY_PRE_TOOL, AGY_STATUSLINE,
+    agy_allow, agy_call, agy_continue, agy_deny, agy_say, agy_stop, agy_turn, say_failure_text, AGY_PRE_INVOCATION, AGY_PRE_TOOL, AGY_STATUSLINE, AGY_STOP,
 };
 use pm_core::ctx_recovery::inflight_safe_text;
 use pm_core::exit::{EngineError, Exit, PmError};
@@ -38,7 +38,7 @@ use pm_infra::exit_report::{catch_guarded, PanicText};
 use pm_infra::fs::FsError;
 use pm_infra::git::{CachingGit, RealGit};
 use pm_infra::home_lookup::locate_root;
-use pm_infra::hook_agy::{agy_pre_invocation, agy_pre_tool, agy_statusline};
+use pm_infra::hook_agy::{agy_pre_invocation, agy_pre_tool, agy_statusline, agy_turn_end};
 use pm_infra::hook_entry::{
     claude_ctx, claude_delegate_channel, claude_git_check, claude_statusline, claude_stop, codex_feature_answer, failure_parts, parse_hook_payload,
     read_claude_payload,
@@ -90,7 +90,7 @@ pub fn harness_subcommands() -> Vec<Command> {
             .about("Claude Code 훅 진입(ctx·git-check·delegate-channel·statusline·stop). 표준 입력은 훅 JSON.")
             .arg(value("name").value_name("이름").required(true)),
         Command::new(AGY)
-            .about("agy 훅 진입(pre-tool·pre-invocation)과 상태줄(statusline). 표준 입력은 agy 의 JSON.")
+            .about("agy 훅 진입(pre-tool·pre-invocation·stop)과 상태줄(statusline). 표준 입력은 agy 의 JSON.")
             .arg(value("name").value_name("이름").required(true)),
         Command::new(CODEX)
             .about("Codex 훅 진입. 이벤트 하나를 받고 표준 입력은 훅 JSON. `features` 는 등록 기능 표.")
@@ -209,6 +209,12 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
                 Ok(Err(error)) => statusline_failure(&error_detail(&error)),
                 Err(panic) => statusline_failure(&panic_detail(panic)),
             }))
+        }
+        HarnessHook::Agy { name } if name == AGY_STOP => {
+            let payload = read_payload()?;
+            let more = with_ctx(home, cwd, env, out, clock, |ctx| agy_turn_end(ctx, &payload))?;
+            out.machine_line(&dumps_ascii(&more.map_or(JValue::Obj(Vec::new()), |reason| agy_continue(&reason)), JsonLayout::Compact));
+            Ok(Exit::Success)
         }
         HarnessHook::Agy { name } => {
             let work = agy_work(name.clone(), home.map(Path::to_path_buf), cwd.to_path_buf(), Env::from_pairs(env.iter()));
@@ -512,7 +518,7 @@ pub fn early_failure(argv: &[OsString], out: &Out, error: &EngineError) -> Optio
             Some(final_exit(out, Exit::UsageError).code())
         }
         HarnessHook::Agy { name } if name == AGY_STATUSLINE => Some(agy_statusline_exit(out, statusline_failure(&detail)).code()),
-        HarnessHook::Agy { name } => {
+        HarnessHook::Agy { name } if name != AGY_STOP => {
             let answer = agy_failed(&name, &Shared::default(), &model_text_field(&detail));
             out.machine_line(&dumps_ascii(&answer, JsonLayout::Compact));
             Some(final_exit(out, Exit::Success).code())

@@ -92,6 +92,7 @@ mod project_sync;
 mod record_push;
 mod relabel_mid_failure;
 mod release_text;
+mod session_agy_turn;
 mod session_codex_turn;
 mod session_compaction;
 mod session_cycle;

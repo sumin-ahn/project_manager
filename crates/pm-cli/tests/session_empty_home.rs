@@ -128,6 +128,22 @@ fn printed_commands_alone_finish_a_cluster() {
     assert_eq!(pm.called.borrow().len(), 22, "{:?}", pm.called.borrow());
 }
 
+/// agy 세션도 첫 글과 출력의 명령만으로 제출까지 간다.
+#[test]
+fn an_agy_session_submits_from_printed_commands() {
+    let lab = SessionLab::of("agy", "empty-agy");
+    emptied(&lab);
+    let pm = Follower { lab: &lab, called: RefCell::default() };
+    lab.open_pm();
+    lab.shell(lab.pm_session, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
+    let developer = lab.launched();
+    let shown = pm.follow(&developer, &pm_core::session_rules::first_line("developer", "main"), "pm session join developer");
+    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
+    pm.follow(&developer, &shown, "pm session submit T-0001");
+    assert_eq!(lab.files_of("HEAD"), ["a/x.txt"]);
+}
+
 /// 규칙을 어긴 자리마다 거절 글이 할 일을 알려 주고, 그 글의 명령만으로 배운 점을 문서에 반영하는 데까지 간다.
 #[test]
 fn refusals_alone_lead_through_modules_and_lessons() {

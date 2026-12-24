@@ -98,8 +98,10 @@ fn check_bundle(bundle: &str, run: fn(&Row) -> JValue) {
     for row in rows().iter().filter(|row| row.bundle == bundle) {
         count += 1;
         let actual = compact(&run(row));
-        if actual != row.expected {
-            failures.push(format!("{}번째 줄 {} {:?}\n  Python {}\n  Rust   {}", row.line, row.name, row.args, row.expected, actual));
+        // 채우는 하네스의 목록에는 1.x 에 없던 agy 가 있다.
+        let expected = row.expected.replace("지원: claude·opencode·codex.", "지원: claude·opencode·codex·agy.");
+        if actual != expected {
+            failures.push(format!("{}번째 줄 {} {:?}\n  Python {}\n  Rust   {}", row.line, row.name, row.args, expected, actual));
         }
     }
     assert!(count > 0, "{bundle} 묶음에 줄이 없다");

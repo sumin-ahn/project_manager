@@ -1,9 +1,8 @@
 //! 압축 뒤에 넣는 글(AT-013) — 네 하네스의 역할 세션이 다시 등록하지 않고 맡은 일을 안다.
 
-use crate::hook_agy::{Agy, OTHER};
 use crate::session_support::{harness_of, object, text, SessionLab, TASK};
 
-const HARNESSES: [&str; 3] = ["claude", "codex", "opencode"];
+const HARNESSES: [&str; 4] = ["claude", "codex", "opencode", "agy"];
 
 /// 고치던 파일과 안 읽은 메시지가 있는 역할 세션.
 fn working(harness: &str, tag: &str, letter: &str) -> (SessionLab, String) {
@@ -109,23 +108,4 @@ fn the_pm_text_and_failures() {
     assert_eq!(told.denied, None);
     assert!(told.context.contains("[pm-snapshot] 압축 뒤 안내를 만들지 못했다(") && told.context.contains("pm session"), "{}", told.context);
     assert_eq!(harness_of(&session).0, "claude");
-}
-
-/// agy 의 역할 세션도 같은 글을 받는다. 압축은 상태줄이 적은 찬 정도가 크게 내려간 것으로 안다.
-#[test]
-fn an_agy_role_session_gets_the_same_text() {
-    let agy = Agy::new("compact-agy");
-    let pm = agy.lab.open_pm();
-    agy.open_developer();
-    // 사용자가 띄운 agy 를 깨우는 방법은 없다. 일과 편지는 남는다.
-    agy.lab.shell(&pm, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").exits(1);
-    let path = agy.lab.slot().join("a/x.txt").display().to_string();
-    assert_eq!(agy.tool_in(OTHER, OTHER, "write_file", object(&[("Path", text(&path)), ("Content", text("쿠폰"))])), None);
-    let said = |used: f64, invocation: i128| {
-        agy.status_in(OTHER, used);
-        agy.turn_in(OTHER, OTHER, invocation, "x").model
-    };
-    assert!(!said(90.0, 1).contains("압축으로"));
-    assert_role_text("agy", &said(30.0, 2), agy.lab.row("developer").id);
-    assert!(!said(31.0, 3).contains("압축으로"));
 }

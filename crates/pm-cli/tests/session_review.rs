@@ -2,6 +2,7 @@
 
 use crate::session_support::{object, text, write, SessionLab, CLUSTER, LESSON_BLANK, PM_SESSION, SLOT};
 use pm_core::session_rules::submit_records;
+use pm_pycompat::pyjson::JValue;
 
 /// 묶음의 두 티켓을 한 세션이 구현해 낸 홈. 개발 세션의 번호를 돌려준다.
 fn developed(tag: &str) -> (SessionLab, String) {
@@ -74,7 +75,7 @@ fn reviewing(harness: &str, tag: &str) -> (SessionLab, String, String) {
 /// 판정을 내기 전에는 `pm` 의 어느 출력과 훅의 글에도 구현 라운드가 없고, 도구로도 열지 못한다. 낸 뒤에는 막지 않는다.
 #[test]
 fn developer_rounds_stay_hidden_until_the_verdict() {
-    for harness in ["claude", "codex", "opencode"] {
+    for harness in ["claude", "codex", "opencode", "agy"] {
         let (lab, reviewer, joined) = reviewing(harness, "review-hidden");
         let hidden = |what: &str, shown: &str| {
             assert!(!shown.contains(SECRET) && !shown.contains("첫째 사실") && !shown.contains("01-developer.md"), "{harness} {what}\n{shown}");
@@ -109,6 +110,11 @@ fn developer_rounds_stay_hidden_until_the_verdict() {
         match harness {
             "claude" => calls.extend([path("Read", "file_path", round.display().to_string()), path("Grep", "path", round.display().to_string()), path("Glob", "pattern", format!("{folder}/01-*.md"))]),
             "opencode" => calls.push(path("read", "path", round.display().to_string())),
+            // 이름을 모르는 읽는 도구는 인자의 글을 모두 본다.
+            "agy" => calls.extend([
+                path("read_file", "Path", round.display().to_string()),
+                ("some_reader", object(&[("Requests", JValue::Arr(vec![object(&[("Target", text(&round.display().to_string()))])]))])),
+            ]),
             _ => {}
         }
         for (tool, input) in &calls {
@@ -120,6 +126,11 @@ fn developer_rounds_stay_hidden_until_the_verdict() {
         // 막지 않아야 할 것 — 자기 라운드, 티켓, 코드, 다른 세션.
         for (tool, input) in [command(format!("cat {}", lab.round(REVIEW_ROUND).display())), command(format!("git -C {} diff", lab.slot().display()))] {
             assert_eq!(lab.blocked(&reviewer, tool, input, false), None);
+        }
+        if harness == "agy" {
+            // 자기 라운드에 구현 라운드의 이름을 적는 것은 여는 것이 아니다.
+            let own = object(&[("file_path", text(&lab.round(REVIEW_ROUND).display().to_string())), ("content", text("T-0001/01-developer.md"))]);
+            assert_eq!(lab.blocked(&reviewer, "Write", own, false), None);
         }
         assert_eq!(lab.blocked(lab.pm_session, calls[0].0, calls[0].1.clone(), false), None);
 

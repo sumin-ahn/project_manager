@@ -427,7 +427,7 @@ mod tests {
         let harness = keys.iter().find(|row| key(row) == HARNESS_PATTERN).unwrap();
         let rule = "설정한 희망 기준을 보존하며, 실제 적용 기준은 독립 근거로 확인한 모델의 가용 한도 이하로 제한합니다.";
         assert!(harness.get("description").and_then(JValue::as_str).unwrap().contains(rule));
-        for name in HARNESS_CHOICES {
+        for name in crate::ctx_recovery::CtxHarness::ALL.map(|harness| harness.as_str()) {
             let member = format!("harness.{name}.ctx_window_tokens");
             assert_eq!(harness.get("unit_labels").unwrap().get(&member), Some(&s(&format!("{name} 사용 한도 (토큰)"))));
             let JValue::Arr(members) = harness.get("members").unwrap() else { panic!() };

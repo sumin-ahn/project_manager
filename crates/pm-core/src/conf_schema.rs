@@ -3,6 +3,7 @@
 //! 값은 모두 글이다. 키는 앞뒤 공백만 떼고(대소문자·점은 그대로) 같은 키는 뒤 값이 이긴다(첫 자리 유지).
 //! v1.10 구표기 키는 다리(`bridge_rules`)만 안다. 엔진은 그 키를 모르는 키로 보고 값을 읽지 않는다(다음 쓰는 `pm update` 가 옮긴다).
 
+use crate::ctx_recovery::CtxHarness;
 use crate::session_rules::module_name_ok;
 use pm_pycompat::pyfmt::{py_lstrip, py_repr_str, py_splitlines, py_strip};
 
@@ -108,10 +109,12 @@ mod tests {
             assert!(combinations.contains(&name.to_string()), "{name}");
             assert_eq!(suffixes.map(|(suffix, _)| suffix), ROLE_SUFFIXES, "{name}");
         }
-        for harness in HARNESS_CHOICES {
-            let key = format!("harness.{harness}.ctx_window_tokens");
+        for harness in CtxHarness::ALL {
+            let key = format!("harness.{}.ctx_window_tokens", harness.as_str());
             assert_eq!((default_for(&key), unset_for(&key)), (Some("200000"), None), "{key}");
         }
+        assert_eq!(harness_suffixes("agy"), ["idle_timeout", "wall_timeout"]);
+        assert_eq!(unknown_keys(&[("harness.agy.ctx_window_tokens".into(), "1".into()), ("harness.agy.idle_timeout".into(), "9".into())]), ["harness.agy.ctx_window_tokens"]);
         assert_eq!(unset_for("harness.claude.idle_timeout"), Some(TOOL_DEFAULT_TIME));
         assert_eq!(unset_for("nope.nope"), None);
         for (_, spec) in KEY_REGISTRY.iter().chain(PATTERN_REGISTRY) {
@@ -129,7 +132,7 @@ mod tests {
 // 키 표는 Python 선언 순서와 글을 바이트 그대로 옮겼다(비교 자료 `key_spec`·`registry` 묶음이 본다). `runtime.py` 는 두지
 // 않는다(3단계 설계 PM 결정 P4: Rust 판은 파이썬 실행 파일 설정을 쓰지 않는다). 그래서 필수 키가 없다.
 
-pub const HARNESS_CHOICES: [&str; 3] = ["claude", "codex", "opencode"];
+pub const HARNESS_CHOICES: [&str; 4] = ["claude", "codex", "opencode", "agy"];
 pub const ROLE_CHOICES: [&str; 5] = ["developer", "researcher", "architect", "code-reviewer", "qa"];
 /// 티어(`delegate.<role>.hard.*`)를 갖는 역할.
 pub const TIERED_ROLES: [&str; 1] = ["developer"];
@@ -162,7 +165,8 @@ pub const MASTER_SWITCHES: [(&str, &str); 2] = [
 /// 도구·모델·생각 깊이를 한 세트로 읽는 교차 검토 묶음의 이름(`_REVIEWER_UNIT`).
 pub const REVIEWER_UNIT: &str = "additional_reviewer";
 /// 도구 키의 접미(`_HARNESS_SUFFIXES`).
-const HARNESS_SUFFIXES: [&str; 4] = ["idle_timeout", "wall_timeout", "ctx_window_tokens", "pro_model"];
+const HARNESS_SUFFIXES: [&str; 4] = ["idle_timeout", "wall_timeout", WINDOW_HARNESS_SUFFIX, "pro_model"];
+const WINDOW_HARNESS_SUFFIX: &str = "ctx_window_tokens";
 /// 도구 키 가운데 안내 문서 렌더만 읽는 접미 — 렌더 표(`OPERATIONAL_CONF_KEYS`)에 그 도구 키가 있을 때만 있다.
 const RENDERED_HARNESS_SUFFIX: &str = "pro_model";
 pub const HARNESS_PATTERN: &str = "harness.<name>.{idle_timeout,wall_timeout,ctx_window_tokens,pro_model}";
@@ -724,13 +728,18 @@ fn delegate_pattern_for(rest: &[&str]) -> Option<&'static str> {
     (tail.len() == 1 && ROLE_SUFFIXES.contains(&tail[0])).then_some(DELEGATE_ROLE_PATTERN)
 }
 
-/// `_harness_suffixes(name)` — 그 도구에서 실제로 읽히는 접미. 모델 칸은 렌더 표에 그 도구 키가 있을 때만 있다.
+/// `_harness_suffixes(name)` — 그 도구에서 실제로 읽히는 접미. 모델 칸은 렌더 표에 그 도구 키가 있을 때만, 사용 한도 칸은 `pm` 이 그 도구의 압축
+/// 지점을 정할 때만 있다.
 pub fn harness_suffixes(name: &str) -> Vec<&'static str> {
     let rendered = format!("harness.{name}.{RENDERED_HARNESS_SUFFIX}");
     HARNESS_SUFFIXES
         .iter()
         .copied()
-        .filter(|suffix| *suffix != RENDERED_HARNESS_SUFFIX || OPERATIONAL_CONF_KEYS.iter().any(|(_, key)| *key == rendered))
+        .filter(|suffix| match *suffix {
+            RENDERED_HARNESS_SUFFIX => OPERATIONAL_CONF_KEYS.iter().any(|(_, key)| *key == rendered),
+            WINDOW_HARNESS_SUFFIX => name.parse::<CtxHarness>().is_ok(),
+            _ => true,
+        })
         .collect()
 }
 

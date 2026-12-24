@@ -8,6 +8,7 @@ use slot_home::{Layout, SlotHome};
 use std::path::{Path, PathBuf};
 
 const CODEX_LIST: &str = r#"{"models": [{"slug": "gpt-a"}, {"slug": "gpt-b"}]}"#;
+const AGY_LIST: &str = "gemini-a-high\tGemini A (High)\ngemini-a-low\tGemini A (Low)\n";
 const OPENCODE_LIST: &str = r#"{"data": [{"providerID": "p", "id": "m1", "variants": [{"id": "high"}, {"id": "low"}], "limit": {"context": 1}}, {"providerID": "p", "id": "m2", "variants": [], "limit": {"context": 2}}]}"#;
 
 /// `bin` 에 가짜 조회기 하나(표준 출력 `stdout`, 종료 코드 `code`, 부른 인자를 `calls` 에 덧붙임).
@@ -72,6 +73,7 @@ fn live_harness_lists_models_and_variants() {
     let bin = home.home.join("../fake-bin");
     fake_lister(&bin, "codex", CODEX_LIST, 0);
     fake_lister(&bin, "opencode", OPENCODE_LIST, 0);
+    fake_lister(&bin, "agy", AGY_LIST, 0);
     let codex = models(&home, &bin, "codex");
     assert_eq!(codex.code, 0, "{}", codex.err);
     assert_eq!(codex.out, "{\"harness\": \"codex\", \"kind\": \"live\", \"models\": [\"gpt-a\", \"gpt-b\"], \"variants\": null}\n");
@@ -81,8 +83,11 @@ fn live_harness_lists_models_and_variants() {
         opencode.out,
         "{\"harness\": \"opencode\", \"kind\": \"live\", \"models\": [\"p/m1\", \"p/m2\"], \"variants\": {\"p/m1\": [\"high\", \"low\"], \"p/m2\": []}}\n"
     );
+    let agy = models(&home, &bin, "agy");
+    assert_eq!(agy.code, 0, "{}", agy.err);
+    assert_eq!(agy.out, "{\"harness\": \"agy\", \"kind\": \"live\", \"models\": [\"gemini-a-high\", \"gemini-a-low\"], \"variants\": {\"gemini-a-high\": [], \"gemini-a-low\": []}}\n");
     let calls = std::fs::read_to_string(bin.join("calls")).unwrap();
-    assert_eq!(calls.lines().map(str::trim).collect::<Vec<_>>(), ["debug models", "api GET /api/model --standalone"]);
+    assert_eq!(calls.lines().map(str::trim).collect::<Vec<_>>(), ["debug models", "api GET /api/model --standalone", "models"]);
 }
 
 /// `test_an_unsupported_harness_is_rejected_with_the_usage_return_code` — 지원 밖·대소문자 다른 이름은 2.
@@ -93,7 +98,7 @@ fn unsupported_harness_is_a_usage_error() {
     for name in ["Claude", "gemini"] {
         let run = models(&home, &bin, name);
         assert_eq!((run.code, run.out.as_str()), (2, ""));
-        assert_eq!(run.err, format!("[중단] 미지원 harness '{name}' — 지원: claude, codex, opencode.\n"));
+        assert_eq!(run.err, format!("[중단] 미지원 harness '{name}' — 지원: claude, codex, opencode, agy.\n"));
     }
 }
 

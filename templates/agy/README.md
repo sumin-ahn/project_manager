@@ -12,12 +12,12 @@ Claude Project Framework 의 **agy(Google Antigravity CLI) 어댑터** 타깃. �
   홈에 `GEMINI.md` 가 있으면 agy 가 그것도 함께 읽는다. 엔진은 그 파일을 만들거나 고치지 않는다.
 - **`.agents/skills/`**: PM 스킬. `/<이름>` 으로 부른다. 원본은 저장소 뿌리의 `.claude/skills/` 다.
 
-- **`.agents/hooks.json`**: `pm hook agy` 를 부르는 훅. 도구 호출을 막고, 모델을 부르기 전에 알릴 글을 넣는다. 고치지 않은 파일은
-  `pm update` 가 새 판으로 바꾼다.
+- **`.agents/hooks.json`**: `pm hook agy` 를 부르는 훅. 도구 호출을 막고, 모델을 부르기 전에 알릴 글을 넣고, 턴이
+  끝날 때 메시지를 기다리는 명령이 도는지 본다. 고치지 않은 파일은 `pm update` 가 새 판으로 바꾼다.
 
 ## 지원 판과 설치 자리
 
-확인한 판은 Linux 1.5.32, Windows 1.6.2 다. 1.5.30 보다 낮은 판은 지원하지 않는다. `pm` 은 PATH 에서 `agy` 를 찾는다.
+확인한 판은 Linux 와 Windows 모두 1.6.4 다. 1.5.30 보다 낮은 판은 지원하지 않는다. `pm` 은 PATH 에서 `agy` 를 찾는다.
 
 | OS | 실행 파일 |
 |---|---|
@@ -33,6 +33,12 @@ Claude Project Framework 의 **agy(Google Antigravity CLI) 어댑터** 타깃. �
 ## 권한
 
 agy 는 권한을 사용자 설정에서만 읽어 저장소에 실어 보낼 수 없다. 명령 실행과 파일 쓰기를 허용할지는 agy 가 물을 때 정한다.
+
+## `pm` 이 띄우는 세션
+
+`pm session assign` 이 agy 로 띄우는 세션은 메시지마다 창 없는 `agy` 하나를 돌린다. 설정은 `.project_manager/.local/agy-settings.json`
+으로만 주고, 턴을 띄울 때마다 `pm` 이 맞춰 쓴다. 이 설정은 묻지 않고 도구를 실행하게 하며, 막는 일은 `pm` 의 훅과 그 안의 지우기 규칙이
+한다. 사용자의 agy 설정은 바꾸지 않는다. 찬 정도는 답에 든 사용량으로 알므로 상태줄이 필요 없다.
 
 ## 상태줄
 
@@ -62,11 +68,18 @@ agy 는 대화가 찬 정도를 상태줄 명령에만 알려 준다. agy 설정
 | `send_command_input`, `run_workflow`, `schedule`, `manage_task`, `define_subagent`, `browser_subagent`, `notebook_edit`, MCP 도구 | 허용 줄을 지어낸 글만 막는다. 하는 일은 판정하지 않는다. 권한 자원이 없는 도구의 거부는 터미널 세션에서 사용자에게 한 번 묻는 창이 된다(agy 변경 기록) |
 | 해석기에 넘긴 지우는 코드, 스크립트 파일, `cat … \| sh` 의 본문, 변수에 든 명령 이름, 함수 본문, `trap` 의 글, 값을 받는 감싸는 명령(`timeout 5s`, `sudo -u 이름`, `env -u 이름`)과 `setsid` 처럼 `pm` 이 모르는 감싸는 명령 뒤의 지우기, 옵션 없이 `powershell` 에 넘긴 글, 스위치를 붙여 쓴 cmd 명령(`del/q x`) | 셸 글로 읽지 않는다 |
 
-지우기를 agy 의 규칙으로도 막으려면 agy 설정 파일의 `permissions.deny` 에 규칙을 직접 넣는다. Linux 는 `command(rm)`, Windows 는 다음
-규칙이다.
+터미널에서 연 세션의 지우기를 agy 의 규칙으로도 막으려면 agy 설정 파일의 `permissions.deny` 에 규칙을 직접 넣는다. Linux 는 넷, Windows
+는 하나다. JSON 에 넣을 때는 `\` 를 `\\` 로 적는다.
 
 ```text
-command(regex:(?i)(.*[;&|{(]\s*|cmd(\.exe)?\s+/c\s+)?(rm|del|erase|rd|rmdir|ri|remove-item)(\.exe)?(\s.*)?)
+command(rm)
+command(rmdir)
+command(unlink)
+command(shred)
+```
+
+```text
+command(regex:(?i)\s*(.*[;&|{(]\s*|cmd(\.exe)?\s+/c\s+)?(rm|rmdir|unlink|shred|remove-item|ri|rd|del|erase)(\.exe)?(\s(?s:.*))?)
 ```
 
 ## 채택 (`pm import`)

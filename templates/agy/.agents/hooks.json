@@ -5,6 +5,9 @@
     ],
     "PreToolUse": [
       {"matcher": "", "hooks": [{"type": "command", "command": "pm --home .. hook agy pre-tool", "timeout": 15}]}
+    ],
+    "Stop": [
+      {"type": "command", "command": "pm --home .. hook agy stop", "timeout": 15}
     ]
   }
 }

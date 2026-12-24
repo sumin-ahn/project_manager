@@ -178,7 +178,9 @@ fn hook_sets_read_judge_and_match_python_frames() {
     assert!(missing.findings.is_empty());
     let lines = update_report_lines(&missing, false);
     assert!(lines.iter().any(|line| line.contains("누락(agy)") && line.contains("pm hook agy pre-tool")), "{lines:?}");
-    assert_eq!(judged(&hooks.replacen("\"pm\": {", "\"pm\": { \"enabled\": false,", 1)).entrypoints.len(), 2);
+    assert_eq!(judged(&hooks.replacen("\"pm\": {", "\"pm\": { \"enabled\": false,", 1)).entrypoints.len(), 3);
+    let lines = update_report_lines(&judged(&hooks.replacen("\"Stop\"", "\"PostToolUse\"", 1)), false);
+    assert!(lines.iter().any(|line| line.contains("누락(agy)") && line.contains("pm hook agy stop")), "{lines:?}");
     let added = hooks.replacen("\"pm\": {", "\"mine\": {\"Stop\": [{\"type\": \"command\", \"command\": \"./x.sh\"}]},\n  \"pm\": {", 1);
     assert_eq!(judged(&added), HookSetReport::default(), "채택자가 더한 훅");
     assert_eq!(kinds(&judged(&hooks.replacen("agy pre-tool", "agy pre-tools", 1))), [("agy", HookSetKind::UnsupportedName, "pre-tools".to_string())]);

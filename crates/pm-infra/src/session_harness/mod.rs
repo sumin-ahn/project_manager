@@ -3,6 +3,7 @@
 //! 명령과 지켜보는 프로세스는 `SessionHarness` 만 부르고 하네스 이름으로 갈라지지 않는다. 이름으로 고르는 자리는 `harness_for`
 //! 하나다.
 
+mod agy;
 mod claude;
 mod codex;
 mod opencode;
@@ -14,10 +15,11 @@ use crate::harness::delegate_env::child_env;
 use crate::paths::{display, resolve_lenient, session_file};
 use crate::process::{child_path, resolve_executable, run_captured, run_until_exit, CaptureError, Captured, ChildEnv, ExecSearch, InterruptGuard, ProcessTree, SpawnSpec, SystemClock, KILL_GRACE};
 use crate::session_store::{SessionClaim, HARNESS_SESSION_ENV};
+use pm_core::conf_schema::HARNESS_CHOICES;
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
 use pm_core::platform::Os;
-use pm_core::worktree_records::SessionRow;
+use pm_core::worktree_records::{OpenedBy, SessionRow};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::path::Path;
 use std::sync::Arc;
@@ -32,6 +34,8 @@ pub enum Delivery {
     AnyTime,
     /// 명령이 넣지 않는다. 지켜보는 프로세스가 턴으로 돌린다.
     ByWatcher,
+    /// 명령이 넣지 않는다. 세션이 뒤에서 돌리는 `pm session inbox --wait` 가 읽는다.
+    ByCommand,
 }
 
 /// 세션에 되는 것.
@@ -82,7 +86,6 @@ pub enum SessionState {
 /// 하네스를 부르지 못한 까닭.
 #[derive(Debug)]
 pub enum SessionError {
-    NotSupported(String),
     Launch(String),
     Failed { code: i32, text: String },
     Unreadable(String),
@@ -100,8 +103,7 @@ pub enum SessionError {
 impl std::fmt::Display for SessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SessionError::NotSupported(text)
-            | SessionError::Launch(text)
+            SessionError::Launch(text)
             | SessionError::Unreadable(text)
             | SessionError::Closed(text)
             | SessionError::Queued(text) => f.write_str(text),
@@ -136,8 +138,8 @@ pub trait SessionHarness {
     fn permission(&self, _of_pm: Option<&str>) -> Option<String> {
         None
     }
-    /// 이 하네스가 받지 못하는 모델 이름이면 까닭.
-    fn model_problem(&self, _model: &str) -> Option<String> {
+    /// 이 하네스가 받지 못하는 모델 이름이나 추론 값이면 까닭. `settings` 는 값을 읽은 설정 묶음(`delegate.developer.hard`)이다.
+    fn values_problem(&self, _settings: &str, _model: &str, _reasoning: Option<&str>) -> Option<String> {
         None
     }
     /// 도구 명령에서 부른 세션 `session` 을 밖에서 깨울 수 없으면 그 까닭.
@@ -148,6 +150,10 @@ pub trait SessionHarness {
     fn turn_error(&self, code: i32, _stdout: &str, stderr: &str) -> Option<String> {
         failed_turn(code, last_text_line(stderr))
     }
+    /// 도는 턴이나 끝난 턴의 표준 출력으로 안 대화 `session` 의 찬 정도(%). 하네스가 훅이나 상태줄로 알려 주면 None 이다.
+    fn used_pct(&self, _session: &str, _stdout: &str) -> Option<i64> {
+        None
+    }
     /// 사용자가 연 창이 그 대화를 쥐고 있어 턴이 돌지 못했으면 그 창에 `line` 을 보낸 결과. `error` 는 `turn_error` 의 글이다. 다른 실패면
     /// None 이다.
     fn hand_to_window(&self, _row: &SessionRow, _error: &str, _line: &str) -> Option<Result<(), SessionError>> {
@@ -155,11 +161,10 @@ pub trait SessionHarness {
     }
 }
 
-/// 등록하려는 세션에 보낸 메시지가 닿지 않을 까닭. PM 과 역할의 등록이 함께 쓴다. 띄우거나 깨우는 방법이 없는 하네스는 물을 것이 없다.
+/// 등록하려는 세션에 보낸 메시지가 닿지 않을 까닭. PM 과 역할의 등록이 함께 쓴다.
 pub fn unreachable_problem(ctx: &Ctx, claim: &SessionClaim) -> Result<Option<String>, EngineError> {
     match harness_for(ctx, &claim.harness).and_then(|harness| harness.unreachable_reason(&claim.session)) {
         Ok(reason) => Ok(reason),
-        Err(SessionError::NotSupported(_)) => Ok(None),
         Err(SessionError::Engine(error)) => Err(error),
         Err(error) => Ok(Some(format!("이 세션을 밖에서 깨울 수 있는지 확인하지 못했다. {error}"))),
     }
@@ -171,8 +176,13 @@ pub fn harness_for<'a>(ctx: &'a Ctx<'a>, harness: &str) -> Result<Box<dyn Sessio
         claude::NAME => Ok(Box::new(claude::Claude::new(ctx)?)),
         codex::NAME => Ok(Box::new(codex::Codex::new(ctx)?)),
         opencode::NAME => Ok(Box::new(opencode::Opencode::new(ctx)?)),
-        other => Err(SessionError::NotSupported(format!("{other} 세션을 띄우거나 깨우는 방법이 아직 없다. `claude`, `codex`, `opencode` 가운데 하나를 쓴다"))),
+        agy::NAME => Ok(Box::new(agy::Agy::new(ctx)?)),
+        other => Err(SessionError::Launch(format!("{other} 세션을 띄우거나 깨우는 방법이 없다. `{}` 가운데 하나를 쓴다", HARNESS_CHOICES.join("`, `")))),
     }
+}
+
+fn by_pm(row: &SessionRow) -> bool {
+    row.opened_by == OpenedBy::Pm
 }
 
 /// 하네스와 떼어 낸 `pm` 프로세스가 받는 환경 — 허용 목록만 남긴다. 부모 세션의 번호가 섞이지 않는다.
@@ -344,6 +354,7 @@ mod tests {
         let source = Env::from_pairs(pairs.map(|name| (std::ffi::OsString::from(name), std::ffi::OsString::from("x"))));
         let names = |env: ChildEnv| env.into_iter().map(|(name, _)| name.into_string().unwrap()).collect::<Vec<_>>();
         assert_eq!(names(watch_env(&source)), ["PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG", "PROVIDER_KEY", "SystemRoot", "ComSpec", "TEMP"]);
+        assert_eq!(HARNESS_CHOICES, [claude::NAME, codex::NAME, opencode::NAME, agy::NAME]);
         for (harness, own) in [(claude::NAME, "CLAUDE_CONFIG_DIR"), (codex::NAME, "CODEX_HOME"), (opencode::NAME, "OPENCODE_CONFIG")] {
             let names = names(session_env(harness, &source, Path::new("/")).unwrap());
             assert!(names.iter().any(|name| name == own), "{names:?}");

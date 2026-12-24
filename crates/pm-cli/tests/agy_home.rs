@@ -139,9 +139,9 @@ fn removing_one_harness_from_the_record() {
     assert!(!rel(&home, SKILL).exists() && rel(&home, ".claude/skills/pm-qa/SKILL.md").is_file() && !read(&home, MANIFEST).contains(".agents/skills"));
 }
 
-/// 아직 없는 기능은 어느 하네스도 띄우지 않고 거절한다 — 위임, 추가 리뷰, 자동 채우기.
+/// 위임과 추가 리뷰는 agy 를 띄우지 않고 거절한다. 자동 채우기는 한 번 띄우고, 답을 얻지 못하면 TODO 로 남긴다.
 #[test]
-fn unsupported_features_refuse_without_launching() {
+fn delegation_refuses_and_filling_runs_once() {
     let lab = Lab::new("agy-refuse");
     let home = lab.installed("home", "agy", &[]);
     let shown = home.display().to_string();
@@ -152,14 +152,15 @@ fn unsupported_features_refuse_without_launching() {
     assert_eq!(direct.code, 2, "{}", direct.err);
     let conf = read(&home, CONF);
     write(&home, CONF, &format!("{conf}delegate.developer.harness=agy\ndelegate.developer.model=x\nadditional_reviewer.harness=agy\nadditional_reviewer.model=x\nadditional_reviewer.reasoning=high\n"));
-    let refusal = "미지원 harness 'agy' — 지원: claude, codex, opencode.";
+    let refusal = "이 명령은 agy 를 띄우지 않는다(띄우는 하네스: claude, codex, opencode). agy 는 세션으로만 돈다. `pm session assign` 으로 맡긴다.";
     let run = lab.pm(&home, &["delegate", "--role", "developer", "--cwd", &shown, "--prompt-file", &prompt]);
     assert!(run.code == 1 && run.err.contains(refusal), "{} {}", run.code, run.err);
     write(&home, "AGENTS.md", "x\n");
     let run = lab.pm(&home, &["additional-reviewer", "--no-review-ticket", "--paths", "AGENTS.md"]);
     assert!(run.code == 1 && run.err.contains(refusal), "{} {}", run.code, run.err);
+    assert_eq!(lab.harness_calls(), Vec::<String>::new(), "하네스를 띄웠다");
     let filled = lab.at("filled");
     let run = lab.import_env(&["--new", &filled.display().to_string(), "--harness", "agy", "--fill", "auto"], &[("PM_IMPORT_LIVE_HARNESS", "1")]);
-    assert!(run.code == 1 && run.err.contains("미지원 fill harness 'agy'") && !filled.join(".project_manager").exists(), "{} {}", run.code, run.err);
-    assert_eq!(lab.harness_calls(), Vec::<String>::new(), "하네스를 띄웠다");
+    assert!(run.code == 1 && run.err.contains("오류: --fill auto 제안을 얻지 못했습니다") && read(&filled, "AGENTS.md").contains("TODO"), "{} {}", run.code, run.err);
+    assert_eq!(lab.harness_calls(), ["agy --input-format stream-json --output-format stream-json"]);
 }

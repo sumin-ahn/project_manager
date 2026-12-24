@@ -1,9 +1,9 @@
-//! 실제 하네스 세션 묶음(릴리즈 라이브 시험, T-1180). 장면 22개는 무시 표시(`#[ignore]`)라 평소 `cargo test` 에서는 빌드만 되고, 판정과
+//! 실제 하네스 세션 묶음(릴리즈 라이브 시험, T-1180). 장면 23개는 무시 표시(`#[ignore]`)라 평소 `cargo test` 에서는 빌드만 되고, 판정과
 //! 준비 함수의 시험만 돈다. 릴리즈 때 PM 홈 `qa.live.cmd` 가 부르는 명령:
 //!
 //!     cargo test --locked --release -p pm-cli --test live -- --ignored --test-threads=1
 //!
-//! 세션은 사용자 계정 사용량을 쓴다(세션 18, codex 규칙 확인 1). `session_*` 는 가짜 모델 서버에 붙어 쓰지 않는다. 한 번에 한 세션만 띄운다. 하네스나 로그인이 없으면 건너뛰지 않고
+//! 세션은 사용자 계정 사용량을 쓴다(세션 18, codex 규칙 확인 1, agy 의 턴 2). 나머지 `session_*` 는 가짜 모델 서버에 붙어 쓰지 않는다. 한 번에 한 세션만 띄운다. 하네스나 로그인이 없으면 건너뛰지 않고
 //! 실패한다. 실패한 장면은 작업 폴더를 남기고 그 경로를 실패 글에 적는다(통과하면 지운다). 로그인은 복사하지 않고 원본 링크를 쓴다.
 //! 묶음은 Linux 에서 돌린다. Windows 에서는 빈 대상이다.
 #![cfg(unix)]
@@ -402,6 +402,60 @@ fn session_codex() {
 #[ignore = "실제 하네스 세션"]
 fn session_opencode() {
     RealSessions::new(Harness::OpenCode).walk();
+}
+
+/// 실제 agy 의 턴 둘이 한 대화로 이어진다. 가짜 모델 서버에 붙일 수 없어 사용자 계정으로 돈다. 실패 갈래, 제출, 감춘 라운드는 가짜 하네스의
+/// 시험이 본다.
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn session_agy() {
+    const TURN_LIMIT: Duration = Duration::from_secs(300);
+    let mut lab = SessionLab::of("agy", "live-agy");
+    lab.open_pm();
+    let conf = lab.home.join(".project_manager/local.conf");
+    let text = std::fs::read_to_string(&conf).unwrap().replace(".model=gemini-a\n", ".model=gemini-helium-low\n");
+    std::fs::write(&conf, text).unwrap();
+    session_support::write(&lab.home.join(".agents/hooks.json"), &session_support::shipped("templates/agy/.agents/hooks.json"));
+    // agy 만 사용자의 로그인을 쓴다. agy 가 부르는 `pm` 은 시험의 사용자 폴더로 되돌린다.
+    let home = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} 이 없다"));
+    let real = std::env::split_paths(&std::env::var_os("PATH").expect("PATH")).map(|folder| folder.join("agy")).find(|path| path.is_file()).expect("PATH 에 agy 가 없다");
+    let isolated = lab.slots.tmp.0.join(common::ISOLATED_USER_HOME);
+    let script = |home: &str, program: &Path| format!("#!/bin/sh\nHOME='{home}' exec '{}' \"$@\"\n", program.display());
+    let place = lab.bin.join("agy");
+    std::fs::remove_file(&place).unwrap();
+    write_executable(&place, script(&home("HOME"), &real));
+    write_executable(&lab.bin.join("pm"), script(&isolated.display().to_string(), &common::isolated_install(&lab.slots.tmp.0)));
+    lab.allow_watchers();
+
+    let id = std::cell::Cell::new(0);
+    let log = || std::fs::read_to_string(pm_infra::paths::session_file(&lab.engine_home(), id.get(), "log")).unwrap_or_default();
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < TURN_LIMIT, "{what} 을 {}초 안에 보지 못했다.\n{}\n{}", TURN_LIMIT.as_secs(), lab.slots.leases(), log());
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    };
+    let target = lab.slot().join("a/x.txt");
+    let letter = format!("파일 {} 의 내용을 coupon 한 낱말로 바꾼다. 다른 파일은 고치지 않고, 제출하지 않고 턴을 끝낸다", target.display());
+    lab.shell(lab.pm_session, &format!("pm session assign developer T-0001 '{letter}'")).ok();
+    id.set(lab.row("developer").id);
+    until("첫 턴의 끝", &|| log().contains("→ 종료"));
+    let session = lab.row("developer").session;
+    assert!(!session.is_empty(), "등록하지 않았다\n{}", log());
+    assert_eq!((std::fs::read_to_string(&target).unwrap().trim(), lab.editing()), ("coupon", vec![("a/x.txt".to_string(), id.get())]));
+
+    let from_role = || lab.mails().into_iter().filter(|mail| mail.from.is_some() && mail.to == lab.row("pm").id).map(|mail| mail.text).collect::<Vec<_>>();
+    assert!(from_role().is_empty());
+    lab.shell(lab.pm_session, "pm session send developer '앞 턴에서 고친 파일의 경로를 pm session send pm 으로 보내고 턴을 끝낸다. 파일을 다시 찾아보지 않는다'").ok();
+    until("둘째 턴의 끝", &|| log().matches("→ 종료").count() == 2);
+    assert!(from_role().iter().any(|text| text.contains("x.txt")), "{:?}\n{}", from_role(), log());
+    assert_eq!(lab.row("developer").session, session, "이어도 같은 번호다");
+    let log = log();
+    assert!(log.matches("→ 종료 0").count() == 2 && log.contains(&format!("--conversation {session}")), "{log}");
+    let used = pm_infra::session_store::read_fill(&lab.engine_home(), &session).unwrap();
+    assert!(used.is_some_and(|used| (1..=100).contains(&used)), "{used:?}");
+    lab.shell(lab.pm_session, "pm session end developer --force").ok();
 }
 
 #[test]

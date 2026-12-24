@@ -19,7 +19,7 @@ use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
 use pm_infra::clock::{now_local, today_local};
 use pm_infra::cluster_store::{cluster_live_members, find_code_tree};
 use pm_infra::ctx::Ctx;
-use pm_infra::delegate_config::resolve_delegate;
+use pm_infra::delegate_config::{resolve_delegate, tier_key};
 use pm_infra::doc_affected::pages_for_work;
 use pm_infra::doc_page_store::{load_pages, module_docs, page_shown};
 use pm_infra::freshness_lint::DocCtx;
@@ -482,7 +482,7 @@ fn plan_fork(ctx: &Ctx, args: &AssignArgs, targets: &[String], records: &Records
         Err(_) => true,
     };
     if !can_fork {
-        problems.push(format!("{} 세션의 대화는 나눌 수 없다. 나누지 않고 맡긴다: {plain}", row.harness));
+        problems.push(format!("{} 세션의 대화는 나눌 수 없다. 이어서 맡기려면 {plain}. 끝에 `--new` 를 붙이면 새 대화가 모듈 문서를 읽고 시작한다", row.harness));
     } else if row.session.is_empty() {
         problems.push(format!("{} 가 아직 등록하지 않아 나눌 대화가 없다. 그 세션에 맡기려면 {plain}", row.name));
     } else if let Some(reason) = busy_reason(ctx, row)? {
@@ -596,15 +596,16 @@ pub(crate) fn launch_unit(conf: &[(String, String)], name: &SessionName) -> Stri
 fn plan_launch(ctx: &Ctx, args: &AssignArgs, name: &SessionName, problems: &mut Vec<String>) -> Result<Option<Values>, PmError> {
     let conf = local_config(&ctx.home).map_err(EngineError::from)?;
     let tier = if name.hard { "hard" } else { "normal" };
-    let resolved = match resolve_delegate(&conf, &launch_unit(&conf, name), tier, args.harness.as_deref(), args.model.as_deref(), None) {
+    let unit = launch_unit(&conf, name);
+    let resolved = match resolve_delegate(&conf, &unit, tier, args.harness.as_deref(), args.model.as_deref(), None) {
         Ok(resolved) => resolved,
         Err(error) => {
             problems.push(error.message().to_string());
             return Ok(None);
         }
     };
-    match harness_for(ctx, &resolved.harness).and_then(|harness| Ok((program_problem(ctx, &resolved.harness)?, harness.model_problem(&resolved.model)))) {
-        Ok((program, model)) => problems.extend(program.into_iter().chain(model)),
+    match harness_for(ctx, &resolved.harness).and_then(|harness| Ok((program_problem(ctx, &resolved.harness)?, harness.values_problem(&tier_key(&unit, tier), &resolved.model, resolved.reasoning.as_deref())))) {
+        Ok((program, values)) => problems.extend(program.into_iter().chain(values)),
         Err(SessionError::Engine(error)) => return Err(error.into()),
         Err(error) => problems.push(error.to_string()),
     }

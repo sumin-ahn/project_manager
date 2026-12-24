@@ -5,16 +5,19 @@
 use crate::compaction_store::reset_ctx_cycle;
 use crate::ctx::Ctx;
 use crate::ctx_hooks::{claim_notice, level_guidance, recall_principles, reset_principles, NoticeClaim};
-use crate::guard::{judge_git_check_command, judge_tool_input, record_git_grants, write_tool_path_key, GrantError, ShellName, Verdict};
+use crate::guard::{hidden_round_refusal, judge_git_check_command, judge_tool_input, record_git_grants, write_tool_path_key, GrantError, ShellName, Verdict};
 use crate::home_lookup::find_root;
 use crate::hook_entry::{cwd_or_root, recovery_or_reason, site, GRANT_MARKER};
 use crate::pool_store::read_records;
+use crate::session_harness::{read_turn, write_turn};
 use crate::session_notes::{leave, take, Note};
 use crate::session_store::{read_fill, read_seen, session_home, write_fill, write_seen};
+use crate::session_wake::waiter_present;
 use crate::stores::local_config;
 use crate::user_home::SystemPasswd;
 use pm_core::agy_hook_rules::{
-    agy_call, agy_tool, agy_used_pct, deletion_refusal, looks_compacted, statusline_missing_text, AgyCall, AgyTool, AgyTurn,
+    agy_call, agy_end, agy_tool, agy_used_pct, deletion_refusal, looks_compacted, named_text, statusline_missing_text, AgyCall, AgyTool, AgyTurn,
+    NOT_WAITING_TEXT, WORK_LEFT_TEXT,
 };
 use pm_core::ctx_recovery::{classify, CtxThresholds};
 use pm_core::exit::{EngineError, PmError};
@@ -28,11 +31,16 @@ use pm_core::shell_removal::deletion_command;
 use pm_core::worktree_records::{OpenedBy, SessionRow};
 use pm_pycompat::pyjson::JValue;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const AGY: &str = "agy";
 const SAME_TEXT_ONCE: &str = "같은 글은 다시 보내도 기록하지 않으므로, 또 허용하려면 사용자가 글을 조금 바꿔 보낸다";
 /// agy 가 명령을 돌리는 셸.
 const SHELL: ShellName = if cfg!(windows) { ShellName::PowerShell } else { ShellName::Bash };
+
+/// 턴이 끝날 때 기다리는 명령이 뜨기를 기다리는 시간. 방금 띄운 명령은 아직 잠금을 쥐지 않았을 수 있다.
+const WAITER_LIMIT: Duration = Duration::from_secs(2);
+const WAITER_POLL: Duration = Duration::from_millis(100);
 
 fn bad_input(detail: String) -> PmError {
     EngineError::new("값 오류", detail).into()
@@ -50,19 +58,33 @@ pub fn agy_pre_tool(ctx: &Ctx, payload: &JValue) -> Result<Option<String>, PmErr
     let cwd = cwd_or_root(ctx, payload);
     let passwd = SystemPasswd;
     let site = site(AGY, &JValue::Null, call.root, Path::new(&cwd), call.is_main(), &passwd);
-    let judgment = match &tool {
+    let path_key = match &tool {
         AgyTool::Shell(command) => {
             if let Some(found) = deletion_command(command, SHELL, Os::CURRENT) {
                 return Ok(Some(format!("[git-check/deny] {}", deletion_refusal(&found))));
             }
-            judge_git_check_command(ctx, &site, command, SHELL, true)?
+            None
         }
         AgyTool::Other { name, input } => {
-            if let Some(key) = write_tool_path_key(name).filter(|key| input.get(key).and_then(JValue::as_str).is_none()) {
+            let key = write_tool_path_key(name);
+            if let Some(key) = key.filter(|key| input.get(key).and_then(JValue::as_str).is_none()) {
                 return Err(bad_input(format!("{name} 의 {key} 가 글이 아니다")));
             }
-            judge_tool_input(ctx, &site, name, input)?
+            key
         }
+    };
+    // 기록을 읽지 못하면 `pm` 을 부르지 않는 명령과 읽는 도구는 지나간다. 막으면 깨진 기록을 볼 길이 없다. 파일 쓰기와 `pm` 명령은 아래의
+    // 판정이 같은 기록을 읽다가 거부한다.
+    let records = read_records(&ctx.home);
+    if let Some(row) = records.as_ref().ok().and_then(|records| records.by_session(call.root)) {
+        let named = JValue::Obj(vec![("command".into(), JValue::Str(named_text(&tool, path_key)))]);
+        if let Some(reason) = hidden_round_refusal(ctx, row, &named)? {
+            return Ok(Some(format!("[git-check/deny] {reason}")));
+        }
+    }
+    let judgment = match &tool {
+        AgyTool::Shell(command) => judge_git_check_command(ctx, &site, command, SHELL, true)?,
+        AgyTool::Other { name, input } => judge_tool_input(ctx, &site, name, input)?,
     };
     if judgment.verdict == Verdict::Deny {
         return Ok(Some(format!("[git-check/deny] {}", judgment.reason)));
@@ -92,6 +114,12 @@ pub fn agy_pre_invocation(ctx: &Ctx, payload: &JValue, call: &AgyCall, turn: &Ag
     }
     let records = read_records(home).map_err(EngineError::from)?;
     let row = records.by_session(call.conversation);
+    let users = row.filter(|row| row.opened_by == OpenedBy::User);
+    if let Some(row) = users {
+        if !matches!(read_turn(home, row.id)?, Some((true, _))) {
+            write_turn(home, row.id, true, None)?;
+        }
+    }
     let first = turn.is_first();
     if first && GRANT_MARKER.is_match(turn.user_input) {
         if let Some(refusal) = grant(ctx, payload, call, row, turn.user_input, say)? {
@@ -113,8 +141,7 @@ pub fn agy_pre_invocation(ctx: &Ctx, payload: &JValue, call: &AgyCall, turn: &Ag
             say(line.to_string());
         }
     }
-    let by_pm = row.is_some_and(|row| row.opened_by == OpenedBy::Pm);
-    if let Some(row) = row.filter(|_| first && !compacted && !by_pm) {
+    if let Some(row) = users.filter(|_| first && !compacted) {
         say(turn_line(&row.task, &row.name));
     }
     match now {
@@ -122,7 +149,7 @@ pub fn agy_pre_invocation(ctx: &Ctx, payload: &JValue, call: &AgyCall, turn: &Ag
             level_guidance(home, call.conversation, used, true, limits(home)?)?.into_iter().for_each(say);
         }
         // 상태줄은 첫 답이 끝난 뒤에 값을 갖는다. 그 틈이 있었던 때만 안내한다.
-        None if !by_pm && (turn.invocation >= 2 || (first && before.is_some())) => {
+        None if users.is_some() && (turn.invocation >= 2 || (first && before.is_some())) => {
             let text = statusline_missing_text();
             if first_time(home, call.conversation, &text) {
                 say(text);
@@ -135,6 +162,36 @@ pub fn agy_pre_invocation(ctx: &Ctx, payload: &JValue, call: &AgyCall, turn: &Ag
         recalled.into_iter().for_each(|recalled| say(recalled.text));
     }
     Ok(None)
+}
+
+/// `pm hook agy stop` — 이 턴을 한 번 더 이을 글이고, None 이면 멈추게 둔다. `pm` 이 띄운 세션은 뒤에 남긴 일을, 사용자가 연 세션은 메시지를
+/// 기다리는 명령을 본다. 사용자가 연 세션의 턴이 끝난 것도 여기서 적는다.
+pub fn agy_turn_end(ctx: &Ctx, payload: &JValue) -> Result<Option<String>, PmError> {
+    let call = agy_call(payload).map_err(bad_input)?;
+    let end = agy_end(payload);
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    let Some(row) = records.by_session(call.conversation).filter(|_| call.is_main()) else { return Ok(None) };
+    if row.opened_by == OpenedBy::Pm {
+        return Ok((end.can_continue && end.work_left).then(|| WORK_LEFT_TEXT.to_string()));
+    }
+    if end.can_continue && !waiter_comes(&ctx.home, row.id)? {
+        return Ok(Some(NOT_WAITING_TEXT.to_string()));
+    }
+    write_turn(&ctx.home, row.id, false, None)?;
+    Ok(None)
+}
+
+fn waiter_comes(home: &Home, id: u64) -> Result<bool, EngineError> {
+    let started = Instant::now();
+    loop {
+        if waiter_present(home, id)? {
+            return Ok(true);
+        }
+        if started.elapsed() >= WAITER_LIMIT {
+            return Ok(false);
+        }
+        std::thread::sleep(WAITER_POLL);
+    }
 }
 
 fn limits(home: &Home) -> Result<CtxThresholds, PmError> {

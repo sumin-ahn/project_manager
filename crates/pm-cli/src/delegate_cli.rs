@@ -7,8 +7,8 @@
 use crate::cli::{flag, value};
 use clap::error::ErrorKind;
 use clap::{Arg, ArgMatches, Command};
-use pm_core::conf_schema::{HARNESS_CHOICES, TIERED_ROLES};
-use pm_core::delegate_run_rules::{RUN_ROLES, TIER_CHOICES};
+use pm_core::conf_schema::TIERED_ROLES;
+use pm_core::delegate_run_rules::{RUN_HARNESSES, RUN_ROLES, TIER_CHOICES};
 use pm_core::review::INTERNAL_REVIEW_ROLE;
 use pm_infra::delegate_records::is_valid_cluster_id;
 use pm_pycompat::pyfmt::py_strip;
@@ -77,7 +77,7 @@ pub fn delegate_command() -> Command {
         .arg(opt("prompt_file", "prompt-file", "PATH").help("PM 이 만든 task 프롬프트 파일(자족·repo 경계 안). code-reviewer 묶음 리뷰는 엔진이 프롬프트를 조립하므로 주지 않는다").value_parser(clap::value_parser!(PathBuf)))
         .arg(opt("cwd", "cwd", "ABSPATH").help("위임 대상 작업공간(절대경로·모든 역할 필수)").required(true).value_parser(clap::value_parser!(PathBuf)))
         .arg(opt("tier", "tier", "TIER").help("developer 2티어(normal/hard·비-개발 역할 지정 시 usage error)").value_parser(TIER_CHOICES))
-        .arg(opt("harness", "harness", "HARNESS").help("CLI override(--model 동반 필수·원자 tuple)").value_parser(HARNESS_CHOICES))
+        .arg(opt("harness", "harness", "HARNESS").help("CLI override(--model 동반 필수·원자 tuple)").value_parser(RUN_HARNESSES))
         .arg(opt("model", "model", "PROFILE").help("CLI override(--harness 동반 필수)"))
         .arg(opt("reasoning", "reasoning", "VAL").help("reasoning override(--harness/--model 동반 시만·드라이버별 허용값)"))
         .arg(opt("timeout", "timeout", "SEC").help("위임 turn 벽시계 백스톱(초·기본은 하네스 프로필: 클라우드 하네스(codex/claude) 3600 · 로컬 GPU 하네스(opencode) 14400). 주 판정은 무진행이며 배포별 조정은 local.conf harness.<name>.wall_timeout/.idle_timeout").value_parser(clap::value_parser!(u64)))
