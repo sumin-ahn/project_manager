@@ -784,6 +784,29 @@ fn a_ref_lock_left_by_a_killed_git_is_cleared_and_a_live_one_is_waited_for() {
     assert_eq!(w.a.head(), w.remote_head());
 }
 
+/// 받기가 다른 git 의 잠금에 걸려 실패했는데, 그 잠금이 이어서 보기 전에 풀렸다. 한 번 더 받는다.
+#[test]
+fn a_ref_lock_freed_right_after_the_failed_fetch_is_tried_again() {
+    let w = World::new();
+    w.b.done(&mut *new("b"));
+    let lock = w.a.board().join(".git/refs/remotes/origin/main.lock");
+    let first = std::cell::Cell::new(true);
+    let real = RealGit::new(&w.env).unwrap();
+    let prefix: Vec<&str> = GIT_SETTINGS.iter().copied().chain(["fetch"]).collect();
+    let git = Intercept::new(&real).on(&prefix, move |inner, cwd, args| {
+        if !first.replace(false) {
+            return inner.run(cwd, args, &[], None);
+        }
+        std::fs::write(&lock, "").unwrap();
+        let output = inner.run(cwd, args, &[], None)?;
+        std::fs::remove_file(&lock).unwrap();
+        assert_ne!(output.code, 0, "{output:?}");
+        Ok(output)
+    });
+    w.a.push_with(&git, &mut *new("a")).0.unwrap();
+    assert!(w.a.head() == w.remote_head() && w.a.marker().is_none());
+}
+
 #[test]
 fn an_index_lock_is_not_removed() {
     let w = World::new();

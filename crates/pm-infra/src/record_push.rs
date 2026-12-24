@@ -699,18 +699,23 @@ impl<'a> Repo<'a> {
 
     // ── 원격 ──
 
-    /// 받았으면 참. 끊긴 git 이 남긴 추적 ref 의 잠금이 있으면 치우고 한 번 더 한다.
+    /// 받았으면 참. 추적 ref 의 잠금에 걸렸으면 풀리기를 기다리거나 끊긴 git 이 남긴 것을 치우고 한 번 더 한다. 잠금은 보러 온 사이에 풀렸을
+    /// 수도 있으므로 git 의 글로도 가른다.
     fn fetch(&self, up: &Upstream) -> Result<Result<(), String>, PmError> {
+        let (tracking, locked) = (up.tracking(), Cell::new(false));
         let run = || -> Result<Result<(), String>, PmError> {
             Ok(match self.git().net(&["fetch", "-q", "--no-recurse-submodules", &up.remote])? {
                 Net::Done(output) if output.code == 0 => Ok(()),
-                Net::Done(output) => Err(refusal_lines(&output.stderr)),
+                Net::Done(output) => {
+                    locked.set(output.stderr.contains(&format!("{tracking}.lock")));
+                    Err(refusal_lines(&output.stderr))
+                }
                 Net::TimedOut(error) => Err(error.to_string()),
             })
         };
         match run()? {
             Ok(()) => Ok(Ok(())),
-            Err(_) if self.unlock(&[&up.tracking()])? => run(),
+            Err(_) if self.unlock(&[&tracking])? || locked.get() => run(),
             Err(why) => Ok(Err(why)),
         }
     }
