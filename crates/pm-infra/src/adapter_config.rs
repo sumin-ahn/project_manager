@@ -455,7 +455,7 @@ mod tests {
         let targets: Vec<(&str, &str, &str)> = adapter_config_targets(&REGISTERED_HARNESSES).iter().map(|t| (t.relpath, t.harness, t.mode)).collect();
         assert_eq!(
             targets,
-            [(".claude/settings.json", "claude", "report"), (".opencode/opencode.jsonc", "opencode", "report"), (".codex/config.toml", "codex", "report"), (".codex/hooks.json", "codex", "managed")]
+            [(".claude/settings.json", "claude", "report"), (".opencode/opencode.jsonc", "opencode", "report"), (".codex/config.toml", "codex", "report"), (".codex/hooks.json", "codex", "managed"), (".agents/hooks.json", "agy", "managed")]
         );
         let owned: Vec<(&str, &str)> = instance_owned_targets(&["opencode", "codex"]).iter().map(|t| (t.relpath, t.harness)).collect();
         assert_eq!(owned, [(".opencode/opencode.jsonc", "opencode"), (".codex/config.toml", "codex"), (".codex/hooks.json", "codex"), ("AGENTS.md", "codex")]);

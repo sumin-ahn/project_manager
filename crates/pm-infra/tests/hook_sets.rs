@@ -51,7 +51,7 @@ fn put(root: &Path, rel: &str, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
 }
 
-/// 출하본 설정 둘을 둔 홈.
+/// 출하본 설정을 모두 둔 홈.
 fn home() -> TempDir {
     let dir = TempDir::new();
     for spec in HOOK_SETS {
@@ -134,7 +134,7 @@ fn d7(text: &str) -> String {
 
 #[test]
 fn hook_sets_read_judge_and_match_python_frames() {
-    let harnesses = ["claude", "codex"];
+    let harnesses = ["claude", "codex", "agy"];
 
     // ── 출하본 그대로: 소견 0(홈에 실행 파일이 없어도). 설치 안 된 하네스는 건너뜀 ──
     let healthy = home();
@@ -166,6 +166,22 @@ fn hook_sets_read_judge_and_match_python_frames() {
         ]
     );
     assert!(check_report_lines(&report).is_empty(), "--check 는 진입점 소견을 내지 않는다");
+
+    // ── agy: 진입점 하나를 지우거나 훅을 끄면 알림, 모르는 이름은 막음 ──
+    let agy = home();
+    let hooks = file(hook_set("agy").unwrap().template_key).unwrap().text().unwrap();
+    let judged = |text: &str| {
+        put(agy.path(), ".agents/hooks.json", text.as_bytes());
+        check_hook_sets(agy.path(), &["agy"]).unwrap()
+    };
+    let missing = judged(&hooks.replacen("PreToolUse", "PostToolUse", 1));
+    assert!(missing.findings.is_empty());
+    let lines = update_report_lines(&missing, false);
+    assert!(lines.iter().any(|line| line.contains("누락(agy)") && line.contains("pm hook agy pre-tool")), "{lines:?}");
+    assert_eq!(judged(&hooks.replacen("\"pm\": {", "\"pm\": { \"enabled\": false,", 1)).entrypoints.len(), 2);
+    let added = hooks.replacen("\"pm\": {", "\"mine\": {\"Stop\": [{\"type\": \"command\", \"command\": \"./x.sh\"}]},\n  \"pm\": {", 1);
+    assert_eq!(judged(&added), HookSetReport::default(), "채택자가 더한 훅");
+    assert_eq!(kinds(&judged(&hooks.replacen("agy pre-tool", "agy pre-tools", 1))), [("agy", HookSetKind::UnsupportedName, "pre-tools".to_string())]);
 
     // ── 모르는 이름은 정방향 소견(막음, dry-run 표시) ──
     let unknown = home();
@@ -230,7 +246,7 @@ fn hook_sets_read_judge_and_match_python_frames() {
         assert!(error.detail.contains("어댑터 config 를 읽을 수 없다"), "{}", error.detail);
     }
 
-    // ── 출하본 단위: 두 하네스 모두 읽힌다 ──
+    // ── 출하본 단위: 모든 하네스가 읽힌다 ──
     for spec in HOOK_SETS {
         assert!(!shipped_units(&spec).unwrap().is_empty(), "{}", spec.harness);
     }

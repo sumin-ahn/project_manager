@@ -260,12 +260,13 @@ pub fn edit_install_receipt(home: &Home, edit: &mut dyn FnMut(&mut Option<JValue
     })
 }
 
-/// `_has_adapter_shape(root, harness)` — 어댑터 폴더가 모두 폴더이고 뿌리 문서가 파일인가(링크는 따라간다). 없음은 거짓, 그 밖의 OS
+/// `_has_adapter_shape(root, harness)` — 어댑터 자리(폴더나 파일)가 모두 있고 뿌리 문서가 파일인가(링크는 따라간다). 없음은 거짓, 그 밖의 OS
 /// 오류는 오류다(Python `is_dir` 은 모두 거짓).
 pub fn has_adapter_shape(root: &Path, harness: &str) -> Result<bool, FsError> {
     let Some((_, dirs, root_doc)) = ADD_HARNESS_ADAPTER.iter().find(|(name, _, _)| *name == harness) else { return Ok(false) };
     for dir in *dirs {
-        if !is_dir(&root.join(dir))? {
+        let place = root.join(dir);
+        if !is_dir(&place)? && !is_file(&place)? {
             return Ok(false);
         }
     }
@@ -560,6 +561,13 @@ mod tests {
             format!("경고: 설치 기록의 codex 어댑터가 트리에 없습니다 — 기록을 진실로 쓰므로 표기 독자에는 그대로 남습니다. 제거하려면 {}.\n", install_receipt_fix_hint(&root))
         );
         assert!(has_adapter_shape(&root, "claude").unwrap() && !has_adapter_shape(&root, "opencode").unwrap());
+        // agy 의 훅 자리는 파일 하나다.
+        let agy = d.path().join("agy");
+        std::fs::create_dir_all(agy.join(".agents/skills")).unwrap();
+        std::fs::write(agy.join("AGENTS.md"), "x").unwrap();
+        assert!(!has_adapter_shape(&agy, "agy").unwrap(), "훅 파일이 없다");
+        std::fs::write(agy.join(".agents/hooks.json"), "{}").unwrap();
+        assert!(has_adapter_shape(&agy, "agy").unwrap());
         assert_eq!(established_harnesses(&root, &["claude", "codex"], &["codex"]).unwrap(), (vec!["claude", "codex"], vec![]));
         assert_eq!(established_harnesses(&root, &["opencode"], &[]).unwrap(), (vec![], vec!["opencode"]));
         let earlier = earlier_install_relpaths(&["codex"]).unwrap();

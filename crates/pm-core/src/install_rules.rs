@@ -16,7 +16,7 @@ pub const ADD_HARNESS_ADAPTER: [(&str, &[&str], &str); 4] = [
     ("claude", &[".claude"], "CLAUDE.md"),
     ("opencode", &[".opencode"], "AGENTS.md"),
     ("codex", &[".codex", ".agents/skills"], "AGENTS.md"),
-    ("agy", &[".agents/skills"], "AGENTS.md"),
+    ("agy", &[".agents/skills", ".agents/hooks.json"], "AGENTS.md"),
 ];
 
 /// `HARNESS_TEMPLATE_DIRS` — 하네스 → `templates/` 아래 판 폴더 이름들(Python 표 차례).
@@ -41,7 +41,7 @@ pub const INSTANCE_OWNED_ADAPTER_FILES: [(&str, &[&str]); 4] = [
     ("claude", &[".claude/settings.json", "CLAUDE.md"]),
     ("opencode", &[".opencode/opencode.jsonc", "AGENTS.md"]),
     ("codex", &[".codex/config.toml", ".codex/hooks.json", "AGENTS.md"]),
-    ("agy", &["AGENTS.md"]),
+    ("agy", &[".agents/hooks.json", "AGENTS.md"]),
 ];
 
 /// 설치 무게(`WEIGHT_CHOICES` 의 `full`·`lite`).
@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn adapter_directories_keep_registry_order_without_duplicates() {
-        assert_eq!(adapter_directories(), [".claude", ".opencode", ".codex", ".agents/skills"]);
+        assert_eq!(adapter_directories(), [".claude", ".opencode", ".codex", ".agents/skills", ".agents/hooks.json"]);
     }
 
     /// `all` 은 입력 차례와 무관하게 등록 표 차례로 펼친다(Python `test_all_is_derived_from_registry_and_auto_includes_fourth_harness`

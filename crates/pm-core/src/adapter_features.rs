@@ -96,7 +96,7 @@ fn provider_without_model_limits(value: Option<&JValue>) -> Option<JValue> {
 /// 그 설정의 훅 세트 하네스와 기대 진입점(최신 문서 = 출하본에서 뽑는다). 훅 세트가 아닌 설정은 빈 목록.
 fn expected_for(relpath: &str, latest: &JValue) -> (&'static str, Vec<Entrypoint>) {
     match hook_set_for_config(relpath) {
-        Some(spec) => (spec.harness, expected_entrypoints(&hook_units(latest), spec.harness)),
+        Some(spec) => (spec.harness, expected_entrypoints(&hook_units(relpath, latest), spec.harness)),
         None => ("", Vec::new()),
     }
 }
@@ -110,7 +110,7 @@ fn hook_event_units(
     entrypoints: &[Entrypoint],
 ) -> Result<BTreeMap<String, BTreeSet<String>>, AdapterDocError> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (event, commands) in hook_event_commands(document) {
+    for (event, commands) in hook_event_commands(relpath, document) {
         let mut units = BTreeSet::new();
         for (matcher, command) in commands {
             let tokens = split_hook_command(&command).map_err(|error| AdapterDocError::HookCommand {
@@ -126,7 +126,7 @@ fn hook_event_units(
         }
         out.insert(event, units);
     }
-    let units = hook_units(document);
+    let units = hook_units(relpath, document);
     for entrypoint in entrypoints {
         if entrypoint_is_present(&units, harness, entrypoint) {
             out.entry(entrypoint.event.clone()).or_default().insert(feature_unit(entrypoint, harness));

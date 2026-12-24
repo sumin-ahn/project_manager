@@ -1,0 +1,18 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000004",
+  "continuationActive": false,
+  "conversationId": "00000000-0000-4000-8000-000000000004",
+  "cwd": "/tmp/agy-sample/ws",
+  "error": "",
+  "executionNum": 0,
+  "fullyIdle": true,
+  "hookEventName": "Stop",
+  "lastUserInput": "hi",
+  "modelName": "gemini-4-neon-low",
+  "rootConversationId": "00000000-0000-4000-8000-000000000004",
+  "terminationReason": "TERMINAL_CUSTOM_HOOK",
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000004/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/tmp/agy-sample/ws"
+  ]
+}

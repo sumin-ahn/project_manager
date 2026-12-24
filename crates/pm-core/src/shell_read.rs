@@ -32,7 +32,7 @@ impl Syntax {
     }
 
     /// 따옴표 밖에서 다음 글자를 글자 그대로 만드는 글자(줄 이음 포함).
-    fn escape(self) -> char {
+    pub(crate) fn escape(self) -> char {
         match self {
             Syntax::Bash => '\\',
             Syntax::PowerShell => '`',
@@ -199,7 +199,7 @@ fn protect_cmd_text(command: &str) -> String {
 
 /// heredoc 선언 읽기: 주석을 지운 줄에서 `<<` 기호 낱말 뒤 낱말(끝말, 탭 떼기)을 모은다. `<<` 뒤에 낱말이 없거나 나누기가
 /// 실패하면 불확실이다. 따옴표 친 `<<` 는 기호가 아니다(D8).
-fn heredoc_declarations(line: &str) -> (Vec<(String, bool)>, bool) {
+pub(crate) fn heredoc_declarations(line: &str) -> (Vec<(String, bool)>, bool) {
     let Ok(tokens) = lex(&strip_comments(line, Syntax::Bash), &HEREDOC) else { return (Vec::new(), true) };
     let mut found = Vec::new();
     let mut unknown = false;
@@ -499,19 +499,23 @@ pub const MAX_NESTING_DEPTH: usize = 16;
 pub struct NestingTooDeep;
 
 /// bash 에서 뒤에 오는 `(` 를 명령 자리로 만드는 예약어.
-const RESERVED_WORDS: &[&str] = &["if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"];
+pub(crate) const RESERVED_WORDS: &[&str] = &["if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Frame {
     Paren,
     Backtick,
+    /// PowerShell 의 `{ … }`.
+    Block,
+    /// PowerShell 의 `${이름}` 과 표 `@{ … }`. 닫는 글자의 짝만 맞추고 명령으로 내지 않는다.
+    Braces,
 }
 
 /// 괄호 묶음·명령 치환·백틱 속 명령 글을 여는 자리 차례로 꺼낸다(모든 깊이를 펼친다, D10). 주석을 지운 글을 한 번 훑는다.
 ///
 /// - bash: 명령 자리의 `(`, `$(`·`<(`·`>(`(큰따옴표 안 `$(` 포함), 백틱(큰따옴표 안 포함). 명령 자리는 틀 머리, 따옴표 밖
 ///   `;` `&` `|` 줄바꿈 뒤, 예약어 뒤다.
-/// - PowerShell: 따옴표 밖 `(`(`$(`·`@(` 포함), 큰따옴표 안 `$(`.
+/// - PowerShell: 따옴표 밖 `(`(`$(`·`@(` 포함)와 `{`(`${이름}`·표 `@{ }` 제외), 큰따옴표 안 `$(`.
 /// - cmd: 따옴표 밖 `(`.
 ///
 /// 틀 안은 따옴표 상태를 새로 시작한다. 닫는 글자가 없으면 글 끝까지가 안쪽이다. 짝 없는 `)` 는 무시한다. 깊이가
@@ -632,6 +636,17 @@ pub fn nested_commands(command: &str, syntax: Syntax) -> Result<Vec<String>, Nes
             index += 1;
             continue;
         }
+        if syntax == Syntax::PowerShell && c == '{' {
+            let named = index > 0 && matches!(chars[index - 1], '$' | '@');
+            open!(if named { Frame::Braces } else { Frame::Block }, index + 1);
+        } else if c == '}' && matches!(top, Some(Frame::Block | Frame::Braces)) {
+            if let Some((frame, start, saved)) = stack.pop() {
+                if frame == Frame::Block {
+                    found.push((start, text(start, index)));
+                }
+                quote = saved;
+            }
+        }
         if bash && !" \t;&|\n".contains(c) {
             if c != '$' {
                 at_start = false;
@@ -640,8 +655,10 @@ pub fn nested_commands(command: &str, syntax: Syntax) -> Result<Vec<String>, Nes
         }
         index += 1;
     }
-    while let Some((_, start, _)) = stack.pop() {
-        found.push((start, text(start, chars.len())));
+    while let Some((frame, start, _)) = stack.pop() {
+        if frame != Frame::Braces {
+            found.push((start, text(start, chars.len())));
+        }
     }
     found.sort_by_key(|(start, _)| *start);
     Ok(found.into_iter().map(|(_, inner)| inner).collect())
@@ -868,6 +885,18 @@ mod tests {
         assert_eq!(nested_commands("echo '(git reset --hard)'", Cmd).unwrap(), ["git reset --hard"]);
         assert_eq!(nested_commands("echo \"$(git reset --hard)\"", Cmd).unwrap(), Vec::<String>::new());
         assert_eq!(nested_commands("if exist x (git reset --hard)", Cmd).unwrap(), ["git reset --hard"]);
+        // PowerShell 의 `{ }`. 변수 `${x}` 와 표 `@{ }` 는 명령이 아니다.
+        let powershell = |command: &str| nested_commands(command, PowerShell).unwrap();
+        assert_eq!(powershell("if (Test-Path x) { git clean -fd }"), ["Test-Path x", " git clean -fd "]);
+        assert_eq!(powershell("1..2 | ForEach-Object { git clean -fd }"), [" git clean -fd "]);
+        assert_eq!(powershell("ls | % {if ($_) {git clean -fd}}"), ["if ($_) {git clean -fd}", "$_", "git clean -fd"]);
+        assert_eq!(powershell("try { a } catch { b"), [" a ", " b"], "닫히지 않으면 글 끝까지");
+        assert_eq!(powershell("{ \"x}\"; 'y}'; ${z}; @{ k = 1 }; a }"), [" \"x}\"; 'y}'; ${z}; @{ k = 1 }; a "]);
+        for quiet in ["echo '{ git clean }'", "echo \"{ git clean }\"", "echo ${git}", "$t = @{ git = 1 }", "echo `{git`}", "a }"] {
+            assert!(powershell(quiet).is_empty(), "{quiet:?}: {:?}", powershell(quiet));
+        }
+        assert!(nested_commands("{ git clean }", Cmd).unwrap().is_empty() && bash("{ git clean; }").is_empty());
+        assert_eq!(nested_commands(&"{".repeat(17), PowerShell), Err(NestingTooDeep));
         // 깊이: 16 은 받고 17 은 오류. 매우 긴 글과 아무 글자도 panic 없이 끝난다.
         let deep = |n: usize| format!("{}x{}", "$(".repeat(n), ")".repeat(n));
         assert_eq!(nested_commands(&deep(16), Bash).map(|found| found.len()), Ok(16));

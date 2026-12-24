@@ -25,8 +25,8 @@ pub const CLAUDE_STOP: &str = "stop";
 pub const CODEX_ENTRYPOINT_EVENTS: [&str; 6] = [PRE_TOOL_USE, USER_PROMPT_SUBMIT, "PostToolUse", "SubagentStart", PRE_COMPACT, POST_COMPACT];
 /// `pm hook codex features` — 기능 표를 내는 이름(이벤트 자리의 글).
 pub const CODEX_FEATURES_COMMAND: &str = "features";
-/// Codex 진입 하나의 예산(초, Python `CODEX_HOOK_DISPATCH_BUDGET_SEC`). 하네스 훅 항목 상한 15초보다 작다.
-pub const CODEX_DISPATCH_BUDGET_SECS: u64 = 12;
+/// 판정을 다른 스레드에서 돌리는 진입(Codex, agy) 하나의 예산(초). 하네스 훅 항목 상한 15초보다 작다.
+pub const HOOK_BUDGET_SECS: u64 = 12;
 /// `additionalContext` 최종 길이 상한(코드 포인트 수).
 pub const ADDITIONAL_CONTEXT_MAX_CHARS: usize = 10_000;
 /// 어느 층이 답했는지 보이는 표지.
@@ -155,23 +155,40 @@ pub fn claude_pre_tool_use_output(verdict: &str, reason: &str) -> Option<JValue>
     Some(object(vec![(HOOK_SPECIFIC_OUTPUT, object(inner))]))
 }
 
-/// 허용 줄 형식 오류 — 그 프롬프트를 막는다.
-pub fn claude_grant_refusal(refusal: &str) -> JValue {
-    object(vec![
-        (DECISION, text(BLOCK)),
-        (REASON, JValue::Str(format!("[git-check/허용 거부] {refusal} — `git 허용: <명령 원문>` 한 줄에 한 명령을 값 그대로 적어 다시 보낸다"))),
-    ])
+/// 허용 줄의 꼴이 틀렸을 때의 글.
+pub fn grant_refusal_text(refusal: &str) -> String {
+    format!("[git-check/허용 거부] {refusal} — `git 허용: <명령 원문>` 한 줄에 한 명령을 값 그대로 적어 다시 보낸다")
 }
 
-/// 허용 기록 안내(UserPromptSubmit).
+/// 허용 줄 형식 오류 — 그 프롬프트를 막는다.
+pub fn claude_grant_refusal(refusal: &str) -> JValue {
+    object(vec![(DECISION, text(BLOCK)), (REASON, JValue::Str(grant_refusal_text(refusal)))])
+}
+
+/// 허용을 기록했다는 안내.
 /// 폴더는 훅 입력의 cwd(셸의 `cd` 로 바뀌는 값)라 줄 나눔·제어 문자를 접어 넣는다(`inflight_safe_text`). 명령 목록은 사용자 프롬프트 원문이다.
-pub fn claude_grant_notice(target: &str, granted: &[String]) -> JValue {
+pub fn grant_notice_text(target: &str, granted: &[String]) -> String {
     let listed: Vec<String> = granted.iter().map(|command| format!("`{command}`")).collect();
-    let notice = format!(
+    format!(
         "[git-check/허용] 사용자가 폴더 {} 에서 다음 명령의 1회 실행을 허용했다: {} — 그 명령을 원문 그대로 한 번만 실행한다",
         inflight_safe_text(target),
         listed.join(", ")
-    );
+    )
+}
+
+/// 역할로 등록한 세션에 온 허용 줄의 답.
+pub fn role_grant_text(task: &str, name: &str) -> String {
+    format!("1회 허용은 PM 세션에 적는다. 이 세션은 {task} 의 {name} 라 기록하지 않았다.")
+}
+
+/// 압축 뒤 글을 만들지 못한 때의 글.
+pub fn recovery_failure_text(reason: &str) -> String {
+    format!("[pm-snapshot] 압축 뒤 안내를 만들지 못했다({}). `pm session` 으로 맡은 일을 본다", model_text_field(reason))
+}
+
+/// 허용 기록 안내(UserPromptSubmit).
+pub fn claude_grant_notice(target: &str, granted: &[String]) -> JValue {
+    let notice = grant_notice_text(target, granted);
     object(vec![(HOOK_SPECIFIC_OUTPUT, object(vec![(HOOK_EVENT_NAME, text(USER_PROMPT_SUBMIT)), (ADDITIONAL_CONTEXT, JValue::Str(notice))]))])
 }
 
@@ -333,6 +350,11 @@ pub fn statusline_unavailable(notice: &str) -> String {
     format!("{ANSI_RED}ctx 한도 기록 오류 — {}{ANSI_RESET}", inflight_safe_text(notice))
 }
 
+/// 상태줄을 만들지 못한 까닭의 빨강 줄.
+pub fn statusline_failure(detail: &str) -> String {
+    format!("{ANSI_RED}ctx 알 수 없음: {}{ANSI_RESET}", inflight_safe_text(detail))
+}
+
 /// 홈의 고정 판과 실행 파일 정체가 어긋났을 때 상태줄에 덧붙이는 꼬리(T-1162).
 pub const PIN_DRIFT_STATUSLINE: &str = "판 어긋남: 터미널에서 pm config status 로 본다";
 
@@ -431,18 +453,18 @@ pub fn feature_route(feature: &CodexFeature, payload: Result<&JValue, &str>) -> 
     }
 }
 
+/// 판정을 얻지 못한 도구 호출을 막는 글.
+pub fn hook_refusal_text(subject: &str, detail: &str) -> String {
+    format!("[hook-dispatch/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다({subject} 판정 불가: {detail}). {NO_VERDICT_TAIL}")
+}
+
 /// 기능을 돌리지 못했을 때의 응답. PreToolUse 는 그 도구 호출을 막는 다섯 칸, 그 밖은 표지 붙은 두 칸 경고다.
 pub fn hook_failure_envelope(event: &str, subject: &str, detail: &str) -> JValue {
     if event == PRE_TOOL_USE {
-        let line = format!(
-            "[hook-dispatch/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다({subject} 판정 불가: {detail}). {NO_VERDICT_TAIL}"
-        );
-        return codex_block_envelope(&line);
+        return codex_block_envelope(&hook_refusal_text(subject, detail));
     }
-    object(vec![
-        (SYSTEM_MESSAGE, JValue::Str(format!("[hook-dispatch/warn] {ADAPTER_FALLBACK_MARKER}: {subject} 판정 불가({detail}) — 가드 없이 통과(fail-open)"))),
-        (SUPPRESS_OUTPUT, JValue::Bool(false)),
-    ])
+    let line = format!("[hook-dispatch/warn] {ADAPTER_FALLBACK_MARKER}: {subject} 판정 불가({detail}) — 가드 없이 통과(fail-open)");
+    object(vec![(SYSTEM_MESSAGE, JValue::Str(line)), (SUPPRESS_OUTPUT, JValue::Bool(false))])
 }
 
 /// Codex 의 막는 다섯 칸(세 사유 칸이 같다).

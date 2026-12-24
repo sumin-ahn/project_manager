@@ -23,9 +23,10 @@ pub struct HookSetSpec {
 }
 
 /// 훅 명령을 설정에 담는 하네스(OpenCode 는 설정에 훅 명령이 없다).
-pub const HOOK_SETS: [HookSetSpec; 2] = [
+pub const HOOK_SETS: [HookSetSpec; 3] = [
     HookSetSpec { harness: "claude", config_relpath: ".claude/settings.json", template_key: "templates/claude_code/.claude/settings.json" },
     HookSetSpec { harness: "codex", config_relpath: ".codex/hooks.json", template_key: "templates/codex/.codex/hooks.json" },
+    HookSetSpec { harness: "agy", config_relpath: crate::agy_hook_rules::AGY_HOOKS_RELPATH, template_key: "templates/agy/.agents/hooks.json" },
 ];
 
 /// 그 하네스의 훅 세트.
@@ -91,8 +92,8 @@ pub struct HookUnit {
 }
 
 /// 설정 문서의 훅 명령 줄(문서 차례). 구조가 어긋난 항목은 빠진다(R6-03 `hook_event_commands`).
-pub fn hook_units(document: &JValue) -> Vec<HookUnit> {
-    hook_event_commands(document)
+pub fn hook_units(config_relpath: &str, document: &JValue) -> Vec<HookUnit> {
+    hook_event_commands(config_relpath, document)
         .into_iter()
         .flat_map(|(event, commands)| {
             commands.into_iter().map(move |(matcher, command)| HookUnit { event: event.clone(), matcher: Matcher::of(&matcher), command })
@@ -132,6 +133,7 @@ pub fn supported_names(harness: &str) -> &'static [&'static str] {
     match harness {
         "claude" => &crate::hook_rules::CLAUDE_HOOK_NAMES,
         "codex" => &crate::hook_rules::CODEX_ENTRYPOINT_EVENTS,
+        "agy" => &crate::agy_hook_rules::AGY_HOOK_NAMES,
         _ => &[],
     }
 }

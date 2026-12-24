@@ -91,24 +91,46 @@ pub fn parse_adapter_config(relpath: &str, bytes: &[u8]) -> Result<JValue, Adapt
     Ok(document)
 }
 
-/// 그 그룹이 실행하는 명령(POSIX·Windows 키, 빈 글·공백만은 뺀다).
+/// 항목 하나의 명령(POSIX·Windows 키, 빈 글·공백만은 뺀다).
+fn entry_commands(entry: &JValue) -> Vec<String> {
+    let texts = HOOK_COMMAND_KEYS.iter().filter_map(|key| entry.get(key).and_then(JValue::as_str));
+    texts.filter(|command| !py_strip(command).is_empty()).map(str::to_string).collect()
+}
+
+/// 그 그룹이 실행하는 명령.
 fn group_commands(group: &JValue) -> Vec<String> {
     let Some(JValue::Arr(entries)) = group.get("hooks") else { return Vec::new() };
-    let mut commands = Vec::new();
-    for entry in entries.iter().filter(|entry| matches!(entry, JValue::Obj(_))) {
-        for key in HOOK_COMMAND_KEYS {
-            if let Some(JValue::Str(command)) = entry.get(key) {
-                if !py_strip(command).is_empty() {
-                    commands.push(command.clone());
-                }
+    entries.iter().flat_map(entry_commands).collect()
+}
+
+/// agy 의 훅 파일 `{"<훅 이름>": {"<이벤트>": [항목…]}}` 의 명령. 도구 이벤트의 항목은 `matcher` 와 `hooks`, 그 밖의 항목은 `command` 를 갖는다.
+/// `"enabled": false` 인 훅은 돌지 않으므로 없는 것이다.
+fn agy_event_commands(document: &JValue) -> Vec<(String, Vec<(JValue, String)>)> {
+    let mut out: Vec<(String, Vec<(JValue, String)>)> = Vec::new();
+    let JValue::Obj(hooks) = document else { return out };
+    for (_, hook) in hooks.iter().filter(|(_, hook)| hook.get("enabled") != Some(&JValue::Bool(false))) {
+        let JValue::Obj(events) = hook else { continue };
+        for (event, items) in events {
+            let JValue::Arr(items) = items else { continue };
+            let commands = items.iter().flat_map(|item| {
+                let matcher = item.get("matcher").cloned().unwrap_or(JValue::Null);
+                let found = if item.get("hooks").is_some() { group_commands(item) } else { entry_commands(item) };
+                found.into_iter().map(move |command| (matcher.clone(), command))
+            });
+            match out.iter_mut().find(|(name, _)| name == event) {
+                Some(slot) => slot.1.extend(commands),
+                None => out.push((event.clone(), commands.collect())),
             }
         }
     }
-    commands
+    out
 }
 
-/// `_hook_event_commands(document)` — 이벤트(문서 차례)마다 [(그룹 matcher 값 또는 Null, 명령)]. 꼴이 어긋난 항목은 건너뛴다.
-pub fn hook_event_commands(document: &JValue) -> Vec<(String, Vec<(JValue, String)>)> {
+/// 훅 설정 파일 `relpath` 의 문서에서 이벤트(문서 차례)마다 [(그룹 matcher 값 또는 Null, 명령)]. 꼴이 어긋난 항목은 건너뛴다. agy 의 파일만 꼴이 다르다.
+pub fn hook_event_commands(relpath: &str, document: &JValue) -> Vec<(String, Vec<(JValue, String)>)> {
+    if relpath == crate::agy_hook_rules::AGY_HOOKS_RELPATH {
+        return agy_event_commands(document);
+    }
     let Some(JValue::Obj(events)) = document.get("hooks") else { return Vec::new() };
     let mut out: Vec<(String, Vec<(JValue, String)>)> = Vec::new();
     for (event, groups) in events {
@@ -200,7 +222,31 @@ mod tests {
         assert_eq!(hook_script_and_arguments(&strings(&["py", "-3"])), (None, Vec::new()));
         assert_eq!(hook_script_and_arguments(&strings(&["$HOME/x.sh"])), (None, Vec::new()));
         assert_eq!(hook_script_and_arguments(&strings(&["../x.sh"])), (None, Vec::new()));
-        let events = hook_event_commands(&loads(r#"{"hooks": {"A": "x", "B": [{"hooks": [{"command": " "}, {"commandWindows": "w"}]}, 3]}}"#).unwrap());
+        let events = hook_event_commands("x.json", &loads(r#"{"hooks": {"A": "x", "B": [{"hooks": [{"command": " "}, {"commandWindows": "w"}]}, 3]}}"#).unwrap());
         assert_eq!(events, vec![("A".to_string(), Vec::new()), ("B".to_string(), vec![(JValue::Null, "w".to_string())])]);
+    }
+
+    /// agy 의 훅 파일 — 두 항목 꼴, 훅 이름 여럿의 같은 이벤트, 꺼진 훅, 꼴이 어긋난 항목.
+    #[test]
+    fn agy_hook_events() {
+        use crate::agy_hook_rules::AGY_HOOKS_RELPATH;
+        let document = loads(
+            r#"{"pm": {"enabled": true, "PreInvocation": [{"type": "command", "command": "a"}], "PreToolUse": [{"matcher": "", "hooks": [{"command": "b"}, 1]}]},
+                "off": {"enabled": false, "PreToolUse": [{"command": "x"}]},
+                "mine": {"PreToolUse": [{"command": "c"}, 7, {"hooks": 3}, {"command": " "}], "Stop": "x"}, "bad": 3, "hooks": []}"#,
+        )
+        .unwrap();
+        let text = |text: &str| JValue::Str(text.into());
+        assert_eq!(
+            hook_event_commands(AGY_HOOKS_RELPATH, &document),
+            [
+                ("PreInvocation".to_string(), vec![(JValue::Null, "a".to_string())]),
+                ("PreToolUse".to_string(), vec![(text(""), "b".to_string()), (JValue::Null, "c".to_string())]),
+            ]
+        );
+        assert!(hook_event_commands(AGY_HOOKS_RELPATH, &JValue::Arr(Vec::new())).is_empty());
+        // 다른 하네스의 설정은 `hooks` 키만 읽는다.
+        let claude = loads(r#"{"permissions": {"deny": [{"command": "x"}]}, "hooks": {"Stop": [{"hooks": [{"command": "a"}]}]}}"#).unwrap();
+        assert_eq!(hook_event_commands(".claude/settings.json", &claude), [("Stop".to_string(), vec![(JValue::Null, "a".to_string())])]);
     }
 }

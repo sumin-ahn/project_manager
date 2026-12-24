@@ -137,6 +137,7 @@ pm update --from <upstream> --dry-run
 | `.project_manager/engine.pin` | 이 프로젝트를 맞춘 pm 판 기록 (pm 이 쓴다 · 손으로 고치지 않는다) |
 | `.project_manager/wiki/` | 비-코드 산출물(작업/결정/사양/상태/domain 지식 레이어(§10)/pm_role·pm_state·pm_playbook/log/raw) |
 | `.agents/skills/` | PM 스킬. `/<이름>` 으로 부른다 |
+| `.agents/hooks.json` | `pm hook agy` 를 부르는 훅 |
 | `AGENTS.md` | 이 파일: PM 부트스트랩·공통 코어 |
 
 ## 9. 막혔을 때
@@ -173,6 +174,10 @@ pm domain lint                      # freshness — stale 페이지 검사
 - 이 폴더를 agy 로 처음 열면 폴더를 신뢰하는지 묻는다. 신뢰를 고른다.
 - 이 저장소에는 agy 권한 설정이 없다(agy 는 권한을 사용자 설정에서만 읽는다). 명령 실행과 파일 쓰기를 허용할지는 agy 가 물을 때 정한다.
 - 확인한 판은 Linux 1.5.32, Windows 1.6.2 다. 1.5.30 보다 낮은 판은 지원하지 않는다.
+- 훅은 이 폴더의 `.agents/hooks.json` 이다. 슬롯 폴더에서 agy 를 열면 이 훅이 돌지 않으므로 언제나 이 폴더에서 연다.
+- 셸로 파일을 지우는 명령은 거부된다. 거부 글이 대신할 명령을 보인다.
+- 대화가 찬 정도를 알려면 사용자가 agy 설정 파일의 맨 위 객체에 `"statusLine": {"type": "command", "command": "pm hook agy statusline"}` 을
+  직접 넣는다. 세션이 대신 고치지 않는다.
 
 ## 참고
 

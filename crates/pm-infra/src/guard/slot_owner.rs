@@ -27,7 +27,14 @@ const WRITE_TOOL_PATH_KEYS: &[(&str, &str)] = &[
     ("write", "path"),
     ("edit", "path"),
     ("experimental_image_generate", "path"),
+    ("write_file", "Path"),
+    ("edit_file", "Path"),
 ];
+
+/// 파일 쓰기 도구의 대상 경로 칸.
+pub fn write_tool_path_key(tool: &str) -> Option<&'static str> {
+    WRITE_TOOL_PATH_KEYS.iter().find(|(name, _)| *name == tool).map(|(_, key)| *key)
+}
 /// 패치 본문 도구 이름과 본문 키(codex `apply_patch`, opencode `patch`). 대상 경로는 본문의 파일 머리 줄에 있다.
 const PATCH_TOOL_TEXT_KEYS: &[(&str, &str)] = &[("apply_patch", "command"), ("patch", "patchText")];
 /// 슬롯 행의 역할 기본값과 주인 판정이 받는 상태.
@@ -164,7 +171,7 @@ impl Guard<'_> {
     pub(crate) fn write_tool_targets(&self, tool_name: &str, tool_input: &JValue) -> Result<Vec<PathBuf>, EngineError> {
         let mut raw: Vec<String> = Vec::new();
         let text_of = |key: &str| tool_input.get(key).and_then(JValue::as_str).map(str::to_string);
-        if let Some((_, key)) = WRITE_TOOL_PATH_KEYS.iter().find(|(name, _)| *name == tool_name) {
+        if let Some(key) = write_tool_path_key(tool_name) {
             raw.extend(text_of(key));
         }
         if let Some((_, key)) = PATCH_TOOL_TEXT_KEYS.iter().find(|(name, _)| *name == tool_name) {

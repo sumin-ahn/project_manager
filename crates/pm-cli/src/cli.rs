@@ -520,7 +520,7 @@ const CTX_HARNESS_VALUES: [&str; 3] = ["claude", "codex", "opencode"];
 /// 기계 입력을 받는 board 하위 명령(표준 입력이 하네스 어댑터의 JSON·프롬프트다).
 const MACHINE_BOARD_SUBCOMMANDS: [&str; 3] = ["git-grant", "hook-context", "hook-tool"];
 /// 기계 입력 진입인 `pm hook` 갈래(git 훅 `hook git` 은 사람 출력이다).
-const MACHINE_HOOK_GROUPS: [&str; 3] = ["claude", "codex", "opencode"];
+const MACHINE_HOOK_GROUPS: [&str; 4] = ["claude", "codex", "opencode", "agy"];
 
 /// R7-07 하위 명령 — 하네스 어댑터의 기계 입력 둘(`hook-tool`·`hook-context`). 어댑터만 부르므로 도움말에서 숨긴다.
 fn hook_wire_subcommands() -> Vec<Command> {
@@ -531,7 +531,7 @@ fn hook_wire_subcommands() -> Vec<Command> {
     ]
 }
 
-/// 기계 입력 진입인가 — 뿌리 `--home <값>`·`--home=<값>` 을 건너뛴 첫 하위 명령이 `hook claude|codex|opencode`·`principles` 이거나
+/// 기계 입력 진입인가 — 뿌리 `--home <값>`·`--home=<값>` 을 건너뛴 첫 하위 명령이 `hook claude|codex|opencode|agy`·`principles` 이거나
 /// `board` 다음이 기계 입력 셋이면 참. 참이면 실행 파일은 콘솔 판정·안내 줄 없는 UTF-8 출력기(`Out::plain`)를 쓴다.
 pub fn machine_entry(argv: &[OsString]) -> bool {
     let mut words = argv.iter().skip(1).map(|word| word.to_str().unwrap_or_default());

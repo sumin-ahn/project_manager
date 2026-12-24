@@ -1,7 +1,7 @@
 # agy 어댑터 타깃
 
 Claude Project Framework 의 **agy(Google Antigravity CLI) 어댑터** 타깃. 루트 엔진(`.project_manager/`)을 공유하고
-어댑터층(`.agents/skills/`·`AGENTS.md`)만 이 타깃에서 다르다.
+어댑터층(`.agents/skills/`·`.agents/hooks.json`·`AGENTS.md`)만 이 타깃에서 다르다.
 
 > 프레임워크 **전체 가이드**는 하네스 무관 공통 문서인 **루트 [`README.md`](../../README.md)** 다. 이 문서는 *agy 어댑터
 > 고유분*만 담는다.
@@ -11,6 +11,9 @@ Claude Project Framework 의 **agy(Google Antigravity CLI) 어댑터** 타깃. �
 - **`AGENTS.md`** (진입): agy 가 자동으로 읽는다. agy 는 규칙 파일 하나를 24,000바이트에서 자르므로 그 안에 둔다.
   홈에 `GEMINI.md` 가 있으면 agy 가 그것도 함께 읽는다. 엔진은 그 파일을 만들거나 고치지 않는다.
 - **`.agents/skills/`**: PM 스킬. `/<이름>` 으로 부른다. 원본은 저장소 뿌리의 `.claude/skills/` 다.
+
+- **`.agents/hooks.json`**: `pm hook agy` 를 부르는 훅. 도구 호출을 막고, 모델을 부르기 전에 알릴 글을 넣는다. 고치지 않은 파일은
+  `pm update` 가 새 판으로 바꾼다.
 
 ## 지원 판과 설치 자리
 
@@ -30,6 +33,41 @@ Claude Project Framework 의 **agy(Google Antigravity CLI) 어댑터** 타깃. �
 ## 권한
 
 agy 는 권한을 사용자 설정에서만 읽어 저장소에 실어 보낼 수 없다. 명령 실행과 파일 쓰기를 허용할지는 agy 가 물을 때 정한다.
+
+## 상태줄
+
+agy 는 대화가 찬 정도를 상태줄 명령에만 알려 준다. agy 설정 파일(`~/.gemini/antigravity-cli/settings.json`)의 맨 위 객체에 다음 줄을 직접
+넣는다.
+
+```json
+"statusLine": {"type": "command", "command": "pm hook agy statusline"}
+```
+
+- 아래쪽에 `ctx 44%` 처럼 보인다. 100 은 agy 가 대화를 자동으로 압축하는 자리다.
+- 이 줄이 있어야 압축이 가까울 때의 안내와 압축 뒤의 맡은 일이 저절로 들어온다. `/compact` 로 압축했으면 맡은 일은 다음 답 뒤에
+  들어온다.
+- agy 의 기본 상태줄이나 전에 정한 명령을 대신한다. 기본 줄도 함께 보려면 `statusLine` 에 `"stack_with_default": true` 를 더한다.
+  되돌리려면 `statusLine` 을 지운다.
+- `pm` 은 agy 설정 파일을 읽지도 쓰지도 않는다. 상태줄 입력에 든 계정 정보는 적지 않는다.
+
+## 차단 범위의 한계
+
+`pm hook agy pre-tool` 은 다른 하네스와 같은 규칙으로 도구 호출을 막고, 셸로 파일을 지우는 명령도 막는다. 다음은 막지 못한다.
+
+| 막지 못하는 경우 | 까닭 |
+|---|---|
+| PATH 에 `pm` 이 없음, `.agents/hooks.json` 을 지우거나 `enabled` 를 끔 | agy 는 실패한 훅을 없는 것으로 보고 도구를 실행한다 |
+| 기계가 느려 15초 안에 답이 없음 | 같다. `pm` 은 12초에 스스로 거부하므로 프로세스가 제때 뜨지 못한 때만 남는다 |
+| 폴더 신뢰를 거절한 세션, `/btw`, 슬롯 폴더에서 연 agy | 이 홈의 훅 파일을 읽지 않는다 |
+| `send_command_input`, `run_workflow`, `schedule`, `manage_task`, `define_subagent`, `browser_subagent`, `notebook_edit`, MCP 도구 | 허용 줄을 지어낸 글만 막는다. 하는 일은 판정하지 않는다. 권한 자원이 없는 도구의 거부는 터미널 세션에서 사용자에게 한 번 묻는 창이 된다(agy 변경 기록) |
+| 해석기에 넘긴 지우는 코드, 스크립트 파일, `cat … \| sh` 의 본문, 변수에 든 명령 이름, 함수 본문, `trap` 의 글, 값을 받는 감싸는 명령(`timeout 5s`, `sudo -u 이름`, `env -u 이름`)과 `setsid` 처럼 `pm` 이 모르는 감싸는 명령 뒤의 지우기, 옵션 없이 `powershell` 에 넘긴 글, 스위치를 붙여 쓴 cmd 명령(`del/q x`) | 셸 글로 읽지 않는다 |
+
+지우기를 agy 의 규칙으로도 막으려면 agy 설정 파일의 `permissions.deny` 에 규칙을 직접 넣는다. Linux 는 `command(rm)`, Windows 는 다음
+규칙이다.
+
+```text
+command(regex:(?i)(.*[;&|{(]\s*|cmd(\.exe)?\s+/c\s+)?(rm|del|erase|rd|rmdir|ri|remove-item)(\.exe)?(\s.*)?)
+```
 
 ## 채택 (`pm import`)
 

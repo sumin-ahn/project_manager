@@ -7,9 +7,13 @@
 use crate::git_policy::GuardCase;
 use crate::platform::Os;
 use crate::shell_command::{command_name, command_word_index, indirect_executor, is_assignment, COMMAND_WRAPPERS};
-use crate::shell_read::{normalize_path_notation, ShellGitInvocation, PY_SPACE_CLASS};
+use crate::shell_read::{
+    heredoc_declarations, nested_commands, normalize_line_continuations, normalize_path_notation, shell_segments, strip_comments, without_redirections,
+    ShellGitInvocation, ShellName, Syntax, PY_SPACE_CLASS, RESERVED_WORDS,
+};
 use pm_pycompat::pyfnmatch::fnmatchcase;
 use regex::Regex;
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -415,6 +419,224 @@ pub fn indirect_file_removal_argvs(text: &str, stdin_operands: bool, os: Os) -> 
     argvs
 }
 
+// ── 지우기인가 (대상을 보지 않는 판정) ────────────────────────────────────
+
+/// bash 에서 파일을 지우는 명령. PowerShell 과 cmd 의 이름(`ri`, `del` 따위)은 다른 프로그램일 수 있다.
+const POSIX_PATH_REMOVAL_COMMANDS: &[&str] = &["rm", "rmdir", "unlink", "shred"];
+/// PowerShell 의 `Remove-Item` 이 파일이 아닌 것을 지우는 자리.
+const POWERSHELL_SESSION_DRIVES: &[&str] = &["env:", "variable:", "function:", "alias:"];
+/// `bash -c "bash -c …"` 처럼 따라 들어가는 깊이 상한.
+const INNER_COMMAND_DEPTH: usize = 4;
+const XARGS_VALUE_OPTIONS: &[&str] =
+    &["-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file"];
+
+/// 셸 명령 글에서 파일을 지우는 첫 간단 명령의 글(없으면 None). 무엇을 지우는지는 보지 않는다. 명령 자리의 낱말만 보고, 인자와 따옴표 속
+/// 글은 자료로 둔다.
+pub fn deletion_command(command: &str, shell: ShellName, os: Os) -> Option<String> {
+    shell.readings().iter().find_map(|syntax| Reader { syntax: *syntax, os, depth: 0 }.text(command))
+}
+
+/// heredoc 본문을 줄바꿈만 남기고 지운 글. 따옴표 속 `$(cat <<'EOF' … )` 의 본문도 지운다. 끝말 줄이 뒤에 없는 `<<` 는 자리 옮김 따위라 heredoc 으로
+/// 보지 않는다.
+fn without_heredocs(command: &str) -> String {
+    if !command.contains("<<") {
+        return command.to_string();
+    }
+    let lines: Vec<&str> = command.split_inclusive('\n').collect();
+    // 끝말 후보(줄 끝을 뗀 글, 앞 탭까지 뗀 글)마다 줄 번호.
+    let (mut whole, mut untabbed): (HashMap<&str, Vec<usize>>, HashMap<&str, Vec<usize>>) = Default::default();
+    for (at, line) in lines.iter().enumerate() {
+        let line = line.trim_end_matches(['\r', '\n']);
+        whole.entry(line).or_default().push(at);
+        untabbed.entry(line.trim_start_matches('\t')).or_default().push(at);
+    }
+    let mut output = String::with_capacity(command.len());
+    let mut at = 0;
+    while let Some(line) = lines.get(at) {
+        output.push_str(line);
+        at += 1;
+        for (word, strip_tabs) in declared_heredocs(line) {
+            let ends = if strip_tabs { &untabbed } else { &whole };
+            let end = ends.get(word.as_str()).and_then(|found| found.get(found.partition_point(|end| *end < at)));
+            if let Some(end) = end {
+                output.push_str(&"\n".repeat(end + 1 - at));
+                at = end + 1;
+            }
+        }
+    }
+    output
+}
+
+/// 줄이 여는 heredoc 의 (끝말, 앞 탭을 떼는가). 따옴표가 열린 채 끝난 줄은 마지막 명령 치환 속을 읽는다.
+fn declared_heredocs(line: &str) -> Vec<(String, bool)> {
+    let (found, unreadable) = heredoc_declarations(line);
+    let inside = line.rfind("$(").map(|at| at + 2).max(line.rfind('`').map(|at| at + 1));
+    match inside {
+        Some(start) if unreadable => heredoc_declarations(&line[start..]).0,
+        _ => found,
+    }
+}
+
+/// 따옴표 밖의 홑 `&`(bash 의 뒤에서 돌리기, PowerShell 의 부르기)를 명령 구분으로 바꾼 글. 나누기는 이 기호를 모른다.
+fn without_single_ampersands(command: &str, escape: char) -> String {
+    let mut output = String::with_capacity(command.len());
+    let (mut quote, mut previous) = (None, ' ');
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(mark) if c == mark => quote = None,
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '&' && !['&', '>', '<', '|'].contains(&previous) && !matches!(chars.peek(), Some('&' | '>' | '<')) => {
+                output.push_str(" ; ");
+                previous = c;
+                continue;
+            }
+            _ => {}
+        }
+        output.push(c);
+        previous = c;
+        if c == escape && quote != Some('\'') {
+            output.extend(chars.next());
+        }
+    }
+    output
+}
+
+/// 글 하나를 읽는 문법과 깊이.
+#[derive(Clone, Copy)]
+struct Reader {
+    syntax: Syntax,
+    os: Os,
+    depth: usize,
+}
+
+impl Reader {
+    fn text(self, command: &str) -> Option<String> {
+        let text = normalize_line_continuations(&without_heredocs(command), self.syntax);
+        // 나눌 수 없는 글은 지우기 낱말이 있으면 지우기로 본다.
+        let hidden = |text: &str| indirect_words(text).into_iter().find(|word| self.is_removal(word));
+        let Ok(nested) = nested_commands(&text, self.syntax) else { return hidden(&text) };
+        let powershell = self.syntax == Syntax::PowerShell;
+        std::iter::once(text).chain(nested).find_map(|part| {
+            let part = match self.syntax {
+                Syntax::Cmd => part,
+                Syntax::Bash | Syntax::PowerShell => without_single_ampersands(&strip_comments(&part, self.syntax), self.syntax.escape()),
+            };
+            match shell_segments(&part, self.syntax) {
+                Some(parsed) => parsed.segments.iter().find_map(|segment| self.words(segment, powershell)),
+                None => hidden(&part),
+            }
+        })
+    }
+
+    /// 다른 셸에 넘긴 글.
+    fn inner(self, words: &[String], syntax: Syntax) -> Option<String> {
+        (self.depth < INNER_COMMAND_DEPTH).then(|| Reader { syntax, depth: self.depth + 1, ..self }.text(&words.join(" ")))?
+    }
+
+    fn is_removal(self, word: &str) -> bool {
+        let names = if self.syntax == Syntax::Bash { POSIX_PATH_REMOVAL_COMMANDS } else { PATH_REMOVAL_COMMANDS };
+        names.contains(&command_name(word, self.os).as_str())
+    }
+
+    /// 간단 명령 하나. `fed` 는 대상을 인자 없이 입력으로 받을 수 있는가(PowerShell 의 파이프, xargs).
+    fn words(self, segment: &[String], fed: bool) -> Option<String> {
+        let words: Vec<String> = without_redirections(segment).0.iter().map(|word| normalize_path_notation(word)).collect();
+        let words = command_position(&words, self.syntax);
+        let words = words.get(command_word_index(words, self.os)..)?;
+        let (first, arguments) = words.split_first()?;
+        let name = command_name(first, self.os);
+        match name.as_str() {
+            _ if self.is_removal(first) => {
+                let on_files = self.syntax != Syntax::PowerShell || !removes_session_item(arguments);
+                ((fed || !arguments.is_empty()) && on_files).then(|| words.join(" "))
+            }
+            "find" => self.find_deletes(arguments).then(|| words.join(" ")),
+            "xargs" => {
+                let mut at = 0;
+                while let Some(word) = arguments.get(at).filter(|word| word.starts_with('-')) {
+                    at += if XARGS_VALUE_OPTIONS.contains(&word.as_str()) { 2 } else { 1 };
+                }
+                self.words(arguments.get(at..)?, true)
+            }
+            "eval" | "iex" | "invoke-expression" => self.inner(arguments, self.syntax),
+            "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => self.inner(posix_shell_text(arguments)?, Syntax::Bash),
+            "powershell" | "pwsh" => self.inner(powershell_text(arguments)?, Syntax::PowerShell),
+            "cmd" => self.inner(cmd_text(arguments)?, Syntax::Cmd),
+            _ => None,
+        }
+    }
+
+    /// `find` 의 식이 파일을 지우는가(`-delete`, 지우는 명령을 부르는 `-exec` 따위).
+    fn find_deletes(self, expression: &[String]) -> bool {
+        expression.iter().enumerate().any(|(at, token)| {
+            token == "-delete"
+                || (FIND_EXEC_ACTIONS.contains(&token.as_str()) && {
+                    let command = &expression[at + 1..];
+                    let end = command.iter().position(|word| matches!(word.as_str(), ";" | "+")).unwrap_or(command.len());
+                    self.words(&command[..end], true).is_some()
+                })
+        })
+    }
+}
+
+/// 예약어와 cmd 의 `if <조건>`, `for … do` 뒤의 낱말들.
+fn command_position(mut words: &[String], syntax: Syntax) -> &[String] {
+    while let Some(first) = words.first() {
+        let skipped = match first.to_lowercase().as_str() {
+            "if" if syntax == Syntax::Cmd => 1 + cmd_condition_words(&words[1..]),
+            "for" if syntax == Syntax::Cmd => words.iter().position(|word| word.eq_ignore_ascii_case("do")).map_or(words.len(), |at| at + 1),
+            word if RESERVED_WORDS.contains(&word) => 1,
+            _ => break,
+        };
+        words = words.get(skipped..).unwrap_or_default();
+    }
+    words
+}
+
+/// cmd 의 `if` 뒤 조건의 낱말 수 — `[/i] [not]` 과, `exist 이름`, `a==b`, `a 견줌 b` 가운데 하나.
+fn cmd_condition_words(words: &[String]) -> usize {
+    let flags = words.iter().take_while(|word| ["/i", "not"].contains(&word.to_lowercase().as_str())).count();
+    let condition = match words.get(flags).map(|word| word.to_lowercase()) {
+        Some(word) if ["exist", "defined", "errorlevel"].contains(&word.as_str()) => 2,
+        Some(word) if word.contains("==") => 1,
+        _ => 3,
+    };
+    flags + condition
+}
+
+/// `Remove-Item Env:이름` 처럼 이 셸 안의 값만 지우는가.
+fn removes_session_item(arguments: &[String]) -> bool {
+    let target = arguments.iter().find(|word| !word.starts_with('-')).map(|word| word.to_lowercase());
+    target.is_some_and(|target| POWERSHELL_SESSION_DRIVES.iter().any(|drive| target.starts_with(drive)))
+        && !arguments.iter().any(|word| word.contains(','))
+}
+
+/// `sh -c <글>` 의 글. 스크립트 파일을 부르면 그 뒤의 `-c` 는 스크립트의 인자다.
+fn posix_shell_text(arguments: &[String]) -> Option<&[String]> {
+    let (mut at, mut inline) = (0, false);
+    while let Some(word) = arguments.get(at).filter(|word| word.starts_with(['-', '+'])) {
+        let short = !word.starts_with("--");
+        inline |= short && word.starts_with('-') && word.contains('c');
+        let takes_value = (short && word.ends_with(['o', 'O'])) || ["--rcfile", "--init-file"].contains(&word.as_str());
+        at += if takes_value { 2 } else { 1 };
+    }
+    inline.then(|| arguments.get(at..at + 1))?
+}
+
+/// `powershell -Command <글>` 의 글. `-File` 뒤는 스크립트의 인자다.
+fn powershell_text(arguments: &[String]) -> Option<&[String]> {
+    let at = arguments.iter().position(|word| ["-c", "-f"].iter().any(|option| word.to_lowercase().starts_with(option)))?;
+    arguments[at].to_lowercase().starts_with("-c").then(|| &arguments[at + 1..])
+}
+
+/// `cmd /c <글>` 의 글. Git Bash 에서는 `//c` 로 쓴다.
+fn cmd_text(arguments: &[String]) -> Option<&[String]> {
+    let switches = arguments.iter().take_while(|word| word.starts_with('/'));
+    let at = switches.map(|word| word.to_lowercase()).position(|word| ["/c", "/k", "//c", "//k"].contains(&word.as_str()))?;
+    Some(&arguments[at + 1..])
+}
+
 /// 글에 실행 폴더를 바꾸는 낱말(`cd`·`pushd`·`popd`·`chdir`, 앞뒤가 ASCII 낱말 글자가 아님)이 있는지.
 fn changes_cwd(text: &str) -> bool {
     let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
@@ -470,6 +692,66 @@ mod tests {
 
     fn targets(pairs: &[(&str, &'static str)]) -> Vec<(String, &'static str)> {
         pairs.iter().map(|(token, scope)| (token.to_string(), *scope)).collect()
+    }
+
+    /// 줄마다 `셸 <탭> 지우기·아님·읽지 못함 <탭> 명령`(`\\n` 은 줄바꿈). 읽지 못함은 지우지만 지나보내는 꼴이다.
+    const DELETION_CASES: &str = include_str!("../tests/data/deletion_cases.tsv");
+
+    #[test]
+    fn deletion_command_reads_only_command_positions() {
+        let mut wrong = Vec::new();
+        let mut counts = std::collections::BTreeMap::new();
+        for line in DELETION_CASES.lines().filter(|line| !line.starts_with('#')) {
+            let [shell, expected, command] = line.splitn(3, '\t').collect::<Vec<_>>()[..] else { panic!("{line}") };
+            let (shell, os) = match shell {
+                "Bash" => (ShellName::Bash, Os::Other),
+                "PowerShell" => (ShellName::PowerShell, Os::Windows),
+                other => panic!("{other}"),
+            };
+            let found = deletion_command(&command.replace("\\n", "\n"), shell, os);
+            *counts.entry(expected).or_insert(0) += 1;
+            if found.is_some() != (expected == "지우기") {
+                wrong.push(format!("{line} → {found:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert_eq!(counts.keys().copied().collect::<Vec<_>>(), ["아님", "읽지 못함", "지우기"]);
+        assert_eq!(deletion_command("cd a && rm -r b", ShellName::Bash, Os::Other).as_deref(), Some("rm -r b"));
+        // 지우지 않는 조각 셋을 어떤 차례로 이어도, 뒤에 지우기가 있을 때만 지우기다.
+        let harmless = [
+            "ts=$(date +%s)",
+            "n=$((1 << 3))",
+            "cat > a <<EOF\nit's (rm a) & rm b\nEOF",
+            "cat <<-'EOF' | wc -l\n\trm \"a\n\tEOF",
+            "msg=$(cat <<'EOF'\nrm a\nEOF\n)",
+            "git commit -m \"$(cat <<'EOF'\nit's rm `x`\nEOF\n)\"",
+            "sleep 5 &",
+            "a 2>&1 | grep 'rm x' &",
+            "echo \"a & rm b; $(date)\" it\\'s",
+            "git rm a # it's & rm b",
+            "echo `date` <<< 'rm a'",
+        ];
+        for first in harmless {
+            for second in harmless {
+                for third in harmless {
+                    let text = [first, second, third].join("\n");
+                    assert_eq!(deletion_command(&text, ShellName::Bash, Os::Other), None, "{text}");
+                    for end in ["rm x", "true & rm x", "true && (rm x)", "echo $(rm x)"] {
+                        assert_eq!(deletion_command(&format!("{text}\n{end}"), ShellName::Bash, Os::Other).as_deref(), Some("rm x"), "{text}\n{end}");
+                    }
+                }
+            }
+        }
+        // 너무 깊은 글과 나눌 수 없는 글은 낱말이 있으면 지우기다.
+        let deep = format!("{}rm x{}", "$(".repeat(20), ")".repeat(20));
+        assert!(deletion_command(&deep, ShellName::Bash, Os::Other).is_some());
+        assert!(deletion_command("rm 'x", ShellName::Bash, Os::Other).is_some());
+        assert!(deletion_command("echo 'x", ShellName::Bash, Os::Other).is_none());
+        for odd in ["", " ", ";", "&&", "|", "find", "find . -exec", "xargs -I", "bash -c", "bash -o", "cmd /c", "powershell -c", "eval", "-", "rm"] {
+            for shell in ShellName::ALL {
+                let _ = deletion_command(odd, shell, Os::Windows);
+            }
+        }
     }
 
     fn argvs(found: Vec<Vec<String>>) -> Vec<String> {

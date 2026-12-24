@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000005",
+  "conversationId": "00000000-0000-4000-8000-000000000005",
+  "cwd": "/tmp/agy-sample/ws",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "Use the invoke_subagent tool to start one subagent of type pm-probe with this task: run the shell command `echo sub-probe` and report the output. If the tool call is blocked, do not retry; reply with one line quoting the block message.",
+  "modelName": "gemini-4-neon-high",
+  "rootConversationId": "00000000-0000-4000-8000-000000000005",
+  "stepIdx": 2,
+  "toolCall": {
+    "args": {
+      "Prompt": "Run the shell command `echo sub-probe` and report the output.",
+      "Role": "Probe Runner",
+      "TypeName": "pm-probe"
+    },
+    "id": "call_5",
+    "name": "invoke_subagent"
+  },
+  "transcriptPath": "/home/user/.gemini/antigravity-cli/brain/00000000-0000-4000-8000-000000000005/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": [
+    "/tmp/agy-sample/ws"
+  ]
+}

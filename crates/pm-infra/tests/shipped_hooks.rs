@@ -17,7 +17,7 @@
 use pm_core::adapter_documents::parse_adapter_config;
 use pm_core::adapter_features::{feature_rows, FEATURE_SAME};
 use pm_core::ctx_recovery::SNAPSHOT_MAX_BYTES;
-use pm_core::hook_rules::{CLAUDE_HOOK_NAMES, CODEX_DISPATCH_BUDGET_SECS, CODEX_ENTRYPOINT_EVENTS, CODEX_FEATURES};
+use pm_core::hook_rules::{CLAUDE_HOOK_NAMES, CODEX_ENTRYPOINT_EVENTS, CODEX_FEATURES, HOOK_BUDGET_SECS};
 use pm_core::hook_set_rules::{expected_entrypoints, hook_set, invoked_names, invokes_pm, judge_config, judge_entrypoints, HookUnit};
 use pm_core::install_rules::{ADD_HARNESS_ADAPTER, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
 use pm_infra::hook_sets::shipped_units;
@@ -114,7 +114,7 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
     match harness {
         "claude" => {
             let settings = document(CLAUDE_SETTINGS);
-            for unit in pm_core::hook_set_rules::hook_units(&settings) {
+            for unit in pm_core::hook_set_rules::hook_units(".claude/settings.json", &settings) {
                 for name in invoked_names(&unit.command, "claude") {
                     let mapped: &[&str] = match name.as_str() {
                         "ctx" => &["ctx-guard", "principle-recall"],
@@ -153,8 +153,15 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
             let prefix = format!("{root}.opencode/plugins/");
             rows.extend(keys.iter().filter_map(|key| key.strip_prefix(&prefix)).filter_map(|name| name.strip_suffix(".js")).map(str::to_string));
         }
-        // 훅은 T-1202 가 더한다. 역할 카드와 lite 진입 문서는 출하하지 않는다.
-        "agy" => {}
+        "agy" => {
+            for unit in shipped_units(hook_set("agy").unwrap()).unwrap() {
+                rows.extend(invoked_names(&unit.command, "agy").into_iter().flat_map(|name| match name.as_str() {
+                    "pre-tool" => vec!["git-check".to_string()],
+                    "pre-invocation" => vec!["ctx-guard".into(), "principle-recall".into()],
+                    _ => vec![name],
+                }));
+            }
+        }
         other => return Err(format!("기능 판독기가 없는 하네스: {other}")),
     }
     let agents = format!("{root}{}/agents/", adapter_dirs[0]);
@@ -169,10 +176,13 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
 
 /// 기능 표 선언 — 기능 → 보유 하네스(전부가 아닌 행은 의도 사유와 함께).
 fn declared() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
-    let all: BTreeSet<&str> = REGISTERED_HARNESSES.into_iter().filter(|name| *name != "agy").collect();
     let mut table = BTreeMap::new();
-    for row in ["ctx-guard", "principle-recall", "delegate-channel", "git-check", "architect", "code-reviewer", "developer", "developer-hard", "researcher"] {
-        table.insert(row, all.clone());
+    for row in ["ctx-guard", "principle-recall", "git-check"] {
+        table.insert(row, REGISTERED_HARNESSES.into_iter().collect::<BTreeSet<_>>());
+    }
+    // 의도: agy 에는 위임 통로와 역할 카드를 싣지 않는다.
+    for row in ["delegate-channel", "architect", "code-reviewer", "developer", "developer-hard", "researcher"] {
+        table.insert(row, ["claude", "codex", "opencode"].into());
     }
     // 의도: orchestrator 가 PM 세션을 띄우는 카드는 opencode 에서만 동작한다.
     table.insert("pm", ["opencode"].into());
@@ -301,8 +311,24 @@ fn shipped_hook_configs_call_the_home_binary() {
             assert_eq!(parsed.get("suppressOutput"), Some(&JValue::Bool(false)));
         }
     }
+    // ── agy: 이벤트 둘, 같은 상한. 명령은 `sh -c` 와 `cmd /c` 에서 같은 글이다(따옴표, 변수, 이음 기호가 없다) ──
+    let agy_units = shipped_units(hook_set("agy").unwrap()).unwrap();
+    let agy_found: Vec<(&str, &str)> = agy_units.iter().map(|unit| (unit.event.as_str(), unit.command.as_str())).collect();
+    assert_eq!(agy_found, [("PreInvocation", "pm --home .. hook agy pre-invocation"), ("PreToolUse", "pm --home .. hook agy pre-tool")]);
+    let agy = document("templates/agy/.agents/hooks.json");
+    assert_eq!((keys(&agy), keys(agy.get("pm").unwrap())), (vec!["pm"], vec!["PreInvocation", "PreToolUse"]));
+    let item = |value: &JValue| match value {
+        JValue::Arr(items) if items.len() == 1 => items[0].clone(),
+        other => panic!("항목 하나가 아님: {other:?}"),
+    };
+    let group = item(agy.get("pm").and_then(|hook| hook.get("PreToolUse")).unwrap());
+    assert_eq!(group.get("matcher").and_then(JValue::as_str), Some(""), "모든 도구");
+    for entry in [item(agy.get("pm").and_then(|hook| hook.get("PreInvocation")).unwrap()), item(group.get("hooks").unwrap())] {
+        assert_eq!((entry.get("type").and_then(JValue::as_str), entry.get("timeout")), (Some("command"), Some(&JValue::Int(HOOK_TIMEOUT_SECS))));
+    }
+
     // 시간 층: 진입 예산(R7-07) < 하네스 훅 상한.
-    assert!((CODEX_DISPATCH_BUDGET_SECS as i128) < HOOK_TIMEOUT_SECS);
+    assert!((HOOK_BUDGET_SECS as i128) < HOOK_TIMEOUT_SECS);
     // 등록 기능마다 진입 이벤트가 있다. 복사한 스키마 자료가 진입 이벤트 여섯을 덮는다.
     for feature in CODEX_FEATURES {
         assert!(CODEX_ENTRYPOINT_EVENTS.contains(&feature.event), "{}", feature.id);
@@ -313,11 +339,11 @@ fn shipped_hook_configs_call_the_home_binary() {
     }
 
     // ── 출하본은 소견 0, 기대 진입점이 비지 않는다 ──
-    for harness in ["claude", "codex"] {
+    for (harness, least) in [("claude", 5), ("codex", 5), ("agy", 2)] {
         let spec = hook_set(harness).unwrap();
         let units: Vec<HookUnit> = shipped_units(spec).unwrap();
         let expected = expected_entrypoints(&units, harness);
-        assert!(expected.len() >= 5, "{harness}");
+        assert!(expected.len() >= least, "{harness}");
         assert!(judge_config(spec, &units).is_empty());
         assert!(judge_entrypoints(spec, &units, &expected).is_empty());
     }

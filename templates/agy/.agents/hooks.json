@@ -1,0 +1,10 @@
+{
+  "pm": {
+    "PreInvocation": [
+      {"type": "command", "command": "pm --home .. hook agy pre-invocation", "timeout": 15}
+    ],
+    "PreToolUse": [
+      {"matcher": "", "hooks": [{"type": "command", "command": "pm --home .. hook agy pre-tool", "timeout": 15}]}
+    ]
+  }
+}

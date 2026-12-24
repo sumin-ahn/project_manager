@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn prohibition_joins_directories_with_slash_and_omits_empty_scope() {
-        assert!(prohibition(&adapter_directories()).contains("어댑터 디렉토리(엔진 등록 통합 루트 전체: .claude/.opencode/.codex/.agents/skills) 수정을"));
+        assert!(prohibition(&adapter_directories()).contains("어댑터 디렉토리(엔진 등록 통합 루트 전체: .claude/.opencode/.codex/.agents/skills/.agents/hooks.json) 수정을"));
         let none: [&str; 0] = [];
         assert!(prohibition(&none).contains("어댑터 디렉토리(엔진 등록 통합 루트 전체) 수정을"));
         assert_eq!(prohibition(&[""]), prohibition(&none));

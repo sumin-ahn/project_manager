@@ -200,8 +200,8 @@ mod tests {
         let entries = manifest(&[".codex/agents @render @source=templates/codex/.codex/agents", ".codex/pm_orch_codex.py", ".agents/skills @source=.claude/skills"]);
         let rels = [".codex/agents/a.toml", ".codex/agentsX/b.toml", ".codex/pm_orch_codex.py", ".codex/config.toml", "AGENTS.md", ".agents/skills/x/SKILL.md", ".agents/other", "docs/x"];
         assert_eq!(uncovered_adapter_files("codex", &rels, &entries), [".codex/agentsX/b.toml", ".agents/other"]);
-        // 어댑터 자리가 `.agents/skills` 하나인 판도 `.agents` 전체를 본다.
+        // 어댑터 자리가 `.agents` 의 일부인 판도 `.agents` 전체를 본다.
         let entries = manifest(&[".agents/skills @render @source=.claude/skills"]);
-        assert_eq!(uncovered_adapter_files("agy", &["AGENTS.md", ".agents/skills/x/SKILL.md", ".agents/hooks.json"], &entries), [".agents/hooks.json"]);
+        assert_eq!(uncovered_adapter_files("agy", &["AGENTS.md", ".agents/skills/x/SKILL.md", ".agents/hooks.json", ".agents/x.json"], &entries), [".agents/x.json"]);
     }
 }

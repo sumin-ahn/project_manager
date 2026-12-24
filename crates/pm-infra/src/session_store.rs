@@ -5,8 +5,8 @@
 
 use crate::clock::{now_local, Clock};
 use crate::env::Env;
-use crate::fs::{append_atomic, is_absent, read_text, write_atomic, write_atomic_shared, FsError};
-use crate::paths::{display, home_at, mail_file, pm_home_declaration, resolve_lenient, session_claim_file, session_seen_file, PathError};
+use crate::fs::{append_atomic, is_absent, read_bytes, read_text, write_atomic, write_atomic_shared, FsError};
+use crate::paths::{display, home_at, mail_file, pm_home_declaration, resolve_lenient, session_claim_file, session_fill_file, session_seen_file, PathError};
 use crate::pool_store::{edit_records, read_records, with_lease_lock, Records};
 use crate::task_store::check_task_name;
 use pm_core::exit::{EngineError, PmError};
@@ -18,8 +18,12 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// 도구 명령의 환경에 하네스가 두는 세션 번호 — (하네스, 변수).
-pub const HARNESS_SESSION_ENV: [(&str, &str); 3] =
-    [("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID"), ("opencode", "OPENCODE_SESSION_ID")];
+pub const HARNESS_SESSION_ENV: [(&str, &str); 4] = [
+    ("claude", "CLAUDE_CODE_SESSION_ID"),
+    ("codex", "CODEX_THREAD_ID"),
+    ("opencode", "OPENCODE_SESSION_ID"),
+    ("agy", "ANTIGRAVITY_ROOT_CONVERSATION_ID"),
+];
 
 /// 세션 명령과 훅이 기록을 쓰는 홈 — `root` 가 다른 PM 홈의 작업 폴더면 그 PM 홈, 아니면 `root`. 슬롯에 `.project_manager` 가 있는
 /// 저장소에서도 PM 홈의 기록을 쓴다.
@@ -356,6 +360,27 @@ pub(crate) mod testclaim {
         let rows: Vec<String> = tasks.iter().zip(1..).map(|((task, session), id)| pm_row(id, task, session)).collect();
         format!(r#""tasks": [{}], "sessions": [{}]"#, names.join(", "), rows.join(", "))
     }
+}
+
+/// 상태줄이 본 찬 정도를 적는다. 상태줄은 초마다 여러 번 불리므로 같은 값이면 쓰지 않는다.
+pub fn write_fill(home: &Home, session: &str, pct: i64) -> Result<(), EngineError> {
+    let path = session_fill_file(home, session);
+    let text = format!("{pct}\n");
+    if matches!(read_bytes(&path), Ok(bytes) if bytes == text.as_bytes()) {
+        return Ok(());
+    }
+    Ok(write_atomic_shared(&path, text.as_bytes())?)
+}
+
+/// 상태줄이 적은 찬 정도. 적은 적이 없으면 None 이다.
+pub fn read_fill(home: &Home, session: &str) -> Result<Option<i64>, EngineError> {
+    let path = session_fill_file(home, session);
+    let text = match read_text(&path) {
+        Ok(text) => text,
+        Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    text.trim().parse().map(Some).map_err(|_| EngineError::new("형식 오류", format!("{} 가 정수가 아니다", display(&path))))
 }
 
 #[cfg(test)]
