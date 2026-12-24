@@ -14,7 +14,7 @@ use pm_infra::pool_store::Records;
 use pm_infra::session_board::records_of;
 use pm_infra::session_harness::{harness_for, SessionError, SessionHarness, SessionState};
 use pm_infra::session_store::{caller, mails_after, read_seen, Seen};
-use pm_infra::session_wake::waiter_present;
+use pm_infra::session_wake::{dead_end, waiter_present};
 use pm_infra::stores::local_config;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use pm_pycompat::width::{display_width, pad_display};
@@ -81,6 +81,10 @@ fn observe<'r>(ctx: &Ctx, records: &Records, rows: &[&'r SessionRow]) -> Result<
             },
             Err(error) => SessionState::Unknown(error.to_string()),
         };
+        let lost = match (&state, harness) {
+            (SessionState::Closed | SessionState::Failed(_), Ok(harness)) if !row.is_pm() => dead_end(row, harness.can(row).delivery, state == SessionState::Closed),
+            _ => None,
+        };
         let unread = mails_after(&ctx.home, row.id, row.read_to)?.len();
         let waits = waiter_present(&ctx.home, row.id)?;
         let configured = parse_session_name(&row.name).ok().filter(|_| row.opened_by == OpenedBy::Pm).and_then(|name| {
@@ -88,9 +92,9 @@ fn observe<'r>(ctx: &Ctx, records: &Records, rows: &[&'r SessionRow]) -> Result<
         });
         let editing = records.leases.iter().flat_map(|lease| lease.editing.iter().filter(|(_, id)| *id == row.id).map(|(path, _)| (lease.slot.clone(), path.clone()))).collect();
         shown.push(Shown {
-            attention: attention(row, &state, unread, waits),
-            // 사용자가 띄워 돌고 있는 세션을 한 번 더 열면 대화의 복사본이 생긴다.
-            open_command: open_command(ctx, row, state == SessionState::Closed),
+            attention: attention(row, &state, unread, waits, lost.as_deref()),
+            // 사용자가 띄워 돌고 있는 세션을 한 번 더 열면 대화의 복사본이 생긴다. `pm` 이 띄운 세션의 대화가 없어졌으면 열 것이 없다.
+            open_command: open_command(ctx, row, state == SessionState::Closed).filter(|_| lost.is_none() || row.opened_by == OpenedBy::User),
             seen: read_seen(&ctx.home, &row.session)?,
             row,
             state,
@@ -102,22 +106,18 @@ fn observe<'r>(ctx: &Ctx, records: &Records, rows: &[&'r SessionRow]) -> Result<
     Ok(shown)
 }
 
-/// 확인이 필요한 까닭과 할 일. 없으면 None 이다.
-fn attention(row: &SessionRow, state: &SessionState, unread: usize, waits: bool) -> Option<String> {
+/// 확인이 필요한 까닭과 할 일. 없으면 None 이다. `lost` 는 메시지로 이어지지 않는 세션의 할 일이다.
+fn attention(row: &SessionRow, state: &SessionState, unread: usize, waits: bool, lost: Option<&str>) -> Option<String> {
     let notice = row.work.iter().filter_map(|work| work.notice.as_deref()).find(|notice| *notice != NOTICE_ASKED).and_then(NoticeReason::from_notice);
     match state {
         SessionState::WaitingForUser(_) => Some("허용을 기다린다. 여는 명령으로 창을 열어 정한다".into()),
-        // 번호가 없으면 이어 열 대화가 없다. 메시지를 보내도 읽을 세션이 뜨지 않는다.
-        SessionState::Closed if row.session.is_empty() && row.opened_by == OpenedBy::Pm && (!row.work.is_empty() || unread > 0) => {
-            Some(format!("등록하지 않은 채 닫혔다. `pm session end {} --force` 로 거둔 뒤 다시 맡긴다", row.name))
-        }
-        SessionState::Closed if !row.work.is_empty() => Some("닫혔는데 맡은 일이 있다. 메시지를 보내면 이어 연다".into()),
+        SessionState::Closed if !row.work.is_empty() => Some(format!("닫혔는데 맡은 일이 있다. {}", lost.unwrap_or("메시지를 보내면 이어 연다"))),
         SessionState::Closed if unread > 0 && row.is_pm() => Some(format!("닫혔는데 안 읽은 메시지가 {unread}건 있다. 다음 `pm bootstrap --task {}` 가 보인다", row.task)),
-        SessionState::Closed if unread > 0 => Some(format!("닫혔는데 안 읽은 메시지가 {unread}건 있다")),
+        SessionState::Closed if unread > 0 => Some(format!("닫혔는데 안 읽은 메시지가 {unread}건 있다{}", lost.map(|then| format!(". {then}")).unwrap_or_default())),
         SessionState::Idle if unread > 0 && !waits && row.opened_by == OpenedBy::User => {
             Some(format!("안 읽은 메시지가 {unread}건 있는데 기다리지 않아 깨울 수 없다. 그 창에 아무 말이나 하면 이어진다"))
         }
-        SessionState::Failed(reason) => Some(format!("턴이 오류로 끝났다: {reason}")),
+        SessionState::Failed(reason) => Some(format!("턴이 오류로 끝났다: {reason}{}", lost.map(|then| format!(". {then}")).unwrap_or_default())),
         _ => notice.map(|reason| format!("{}. PM 이 이어 갈지 정한다", reason.describe())),
     }
 }

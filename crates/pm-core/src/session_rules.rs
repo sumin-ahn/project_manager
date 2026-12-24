@@ -666,6 +666,11 @@ pub fn notice_cleared_by_mail(notice: &str) -> bool {
     notice == NOTICE_ASKED || notice == NoticeReason::Idle.as_str() || notice == NoticeReason::Unreachable.as_str()
 }
 
+/// 새 턴이 시작되면 지우는 표시인가. 앞 턴이나 앞 대화의 끝을 알린 것이라, 남겨 두면 새 턴이 같은 까닭으로 끝나도 알리지 않는다.
+pub fn notice_cleared_by_turn(notice: &str) -> bool {
+    [NoticeReason::Failed, NoticeReason::Unregistered, NoticeReason::Closed].iter().any(|reason| reason.as_str() == notice)
+}
+
 /// 본 것으로 할 일.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WatchAct {

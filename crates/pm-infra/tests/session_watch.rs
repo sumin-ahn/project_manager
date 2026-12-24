@@ -33,7 +33,7 @@ struct Scripted<'s>(&'s Script);
 
 impl SessionHarness for Scripted<'_> {
     fn can(&self, _row: &SessionRow) -> HarnessCan {
-        HarnessCan { fork: false, reads_between_tools: false, wake_from_outside: true, delivery: self.0.delivery, output_bytes: None }
+        HarnessCan { fork: false, delivery: self.0.delivery, output_bytes: None }
     }
     fn start(&self, _launch: &Launch, _from: Option<&SessionRow>, _line: &str) -> Result<Turn, SessionError> {
         panic!("지켜보는 프로세스는 세션을 띄우지 않는다")
@@ -206,6 +206,40 @@ fn unread_mail_is_delivered_or_reported_once() {
     assert_eq!(watched.script.wakes.borrow().len(), 2, "새 편지면 다시 깨운다");
 }
 
+/// 깨운 세션이 또 닫히면 또 알린다. 깨운 직후에는 앞 턴의 시간으로 움직임이 없다고 하지 않는다.
+#[test]
+fn a_woken_session_is_judged_anew() {
+    let send = |watched: &Watched| {
+        let pm = watched.rig.row("pm");
+        let mail = NewMail { kind: pm_core::session_rules::MailKind::Message, from: Some(&pm), to: DEVELOPER, tickets: Vec::new(), rounds: Vec::new(), text: "글".into() };
+        edit_records(&watched.rig.home, |records| post(&watched.rig.home, &pm_infra::clock::SystemClock, records, mail)).unwrap();
+    };
+    let mut watched = Watched::new("watch-closed-again", &[SessionState::Closed]);
+    watched.script.after_wake = vec![SessionState::Closed];
+    watched.run_with(&QUICK, &|round| {
+        if round == 8 {
+            assert_eq!(watched.to(PM).len(), 1);
+            send(&watched);
+        }
+        round > 40
+    });
+    assert_eq!((watched.to(PM).len(), watched.script.wakes.borrow().len()), (2, 1), "{:?}", watched.to(PM));
+
+    let stalled = MS(100);
+    let mut watched = Watched::new("watch-quiet", &[SessionState::Idle]);
+    watched.script.after_wake = vec![SessionState::Working];
+    let after = Cell::new(0);
+    watched.run_with(&WatchTiming { ask_again: NEVER, stalled, ..QUICK }, &|round| {
+        if round == 1 {
+            std::thread::sleep(stalled);
+            send(&watched);
+        }
+        after.set(after.get() + usize::from(!watched.script.wakes.borrow().is_empty()));
+        after.get() == 3
+    });
+    assert!(watched.to(PM).is_empty(), "{:?}", watched.to(PM));
+}
+
 /// 할 일이 없으면 바로 끝난다. 둘째 프로세스도 바로 끝난다. 일을 내면 되풀이가 끝난다.
 #[test]
 fn the_watch_ends_with_the_work() {
@@ -290,7 +324,11 @@ fn turn_child() {
         child.args(["session_watch::turn_child", "--exact", "--ignored", "--nocapture"]).env_remove(TURN_HEIR).env(TURN_END, heir);
         child.spawn().unwrap();
     }
-    let told = wait_for(std::path::Path::new(&std::env::var_os(TURN_END).unwrap()));
+    let end = std::path::PathBuf::from(std::env::var_os(TURN_END).unwrap());
+    // 끝날 때까지 쥔다. 프로세스가 남았는지는 이 잠금으로 본다.
+    let alive = std::fs::File::create(end.with_extension("alive")).unwrap();
+    alive.lock().unwrap();
+    let told = wait_for(&end);
     let (code, error) = told.split_once('\n').unwrap();
     eprint!("{error}");
     std::process::exit(code.parse().unwrap());
@@ -303,6 +341,8 @@ struct Turns {
     heir: bool,
     /// 프로세스를 띄우지 않고 바로 끝난 것으로 답한다.
     at_once: bool,
+    /// 띄우지 못한 것으로 답한다.
+    launch_fails: Cell<bool>,
 }
 
 struct TurnHarness<'t> {
@@ -317,7 +357,7 @@ impl Turns {
             row.harness = "codex".into();
             row.work.push(work("T-0001", "developer", "work/code_1"));
         });
-        Turns { rig, started: RefCell::new(Vec::new()), heir: false, at_once: false }
+        Turns { rig, started: RefCell::new(Vec::new()), heir: false, at_once: false, launch_fails: Cell::new(false) }
     }
 
     fn send(&self, words: &str) {
@@ -372,13 +412,16 @@ impl Turns {
 
     /// `step` 이 참일 때까지 돌리고 끊는다. `step` 은 되풀이마다 한 번 부른다.
     fn run(&self, step: &dyn Fn() -> bool) -> Exit {
+        self.run_at(&QUICK, step).unwrap()
+    }
+
+    fn run_at(&self, timing: &WatchTiming, step: &dyn Fn() -> bool) -> Result<Exit, pm_core::exit::PmError> {
         let started = std::time::Instant::now();
         self.rig.with_ctx(|ctx| {
-            run_watch(ctx, DEVELOPER, &QUICK, &|name| Ok(Box::new(TurnHarness { turns: self, codex: pm_infra::session_harness::harness_for(ctx, name)? }) as Box<dyn SessionHarness + '_>), &|| {
+            run_watch(ctx, DEVELOPER, timing, &|name| Ok(Box::new(TurnHarness { turns: self, codex: pm_infra::session_harness::harness_for(ctx, name)? }) as Box<dyn SessionHarness + '_>), &|| {
                 assert!(started.elapsed() < LIMIT, "턴 {}개, {} {:?}", self.count(), self.turn_text(), self.told());
                 step()
             })
-            .unwrap()
         })
     }
 }
@@ -387,6 +430,9 @@ impl TurnHarness<'_> {
     fn turn(&self, how: &str, line: &str) -> Result<Turn, SessionError> {
         let mut started = self.turns.started.borrow_mut();
         started.push(format!("{how} {line}"));
+        if self.turns.launch_fails.get() {
+            return Err(SessionError::Launch("띄우지 못함".into()));
+        }
         if self.turns.at_once {
             return Ok(Turn::ByHarness);
         }
@@ -481,6 +527,121 @@ fn a_failed_turn_is_reported_once() {
     assert_eq!(turns.told().len(), 1);
 }
 
+/// 지켜보기 한 번에서 다시 돌린 턴이 또 실패하거나 또 등록하지 않고 끝나면 또 알린다. 확인 간격은 턴보다 길다. 도는 턴은 앞 턴의 시간으로 알리지
+/// 않는다.
+#[test]
+fn each_ended_turn_is_told_and_a_running_one_is_not() {
+    let slow = WatchTiming { poll: NEVER, unregistered: NEVER, ..QUICK };
+    for (tag, code, reason) in [("turn-again", 3, "failed"), ("turn-join-again", 0, "unregistered")] {
+        let turns = Turns::new(tag);
+        if code == 0 {
+            turns.rig.change("developer", |row| row.session.clear());
+        }
+        turns.end(1, code, "까닭");
+        turns.end(2, code, "까닭");
+        turns.send("글");
+        let after = Cell::new(0);
+        turns
+            .run_at(&slow, &|| {
+                if turns.told().len() == 1 && turns.count() == 1 {
+                    turns.send("다시");
+                }
+                after.set(after.get() + usize::from(turns.count() == 2 && !turns.holds()));
+                after.get() > 10
+            })
+            .unwrap();
+        assert_eq!((turns.told().len(), turns.count(), turns.notice().as_deref()), (2, 2, Some(reason)), "{:?}", turns.told());
+    }
+
+    let late = MS(100);
+    let turns = Turns::new("turn-running");
+    turns.rig.change("developer", |row| row.session.clear());
+    turns.end(1, 3, "까닭");
+    turns.send("글");
+    let sent = Cell::new(false);
+    turns
+        .run_at(&WatchTiming { unregistered: late, ..QUICK }, &|| {
+            if turns.told().len() == 1 && !sent.replace(true) {
+                std::thread::sleep(late);
+                turns.send("다시");
+            }
+            // 둘째 턴을 띄운 되풀이가 상태도 보았다.
+            turns.count() == 2
+        })
+        .unwrap();
+    assert_eq!(turns.told().len(), 1, "{:?}", turns.told());
+}
+
+/// 맡은 일이 없는 세션의 턴이 실패해도 한 번 알린다. 성공이면 알리지 않는다. 어느 쪽이든 지켜보기는 끝난다.
+#[test]
+fn a_failed_turn_without_work_is_told() {
+    for (tag, code, told) in [("turn-idle-failed", 3, 1), ("turn-idle-done", 0, 0)] {
+        let turns = Turns::new(tag);
+        turns.rig.change("developer", |row| row.work.clear());
+        turns.send("물음");
+        turns.end(1, code, "한도 초과");
+        assert_eq!(turns.run(&|| false), Exit::Success);
+        assert_eq!((turns.told().len(), turns.count()), (told, 1), "{:?}", turns.told());
+        assert!(turns.told().iter().all(|text| text.starts_with("developer: 턴이 오류로 끝났다. 종료 3. 한도 초과.")), "{:?}", turns.told());
+    }
+}
+
+/// 띄우지 못한 턴은 한 번 알리고 같은 편지로 다시 띄우지 않는다. 새 편지면 다시 띄운다. 도는 동안 새 대화로 바뀐 행의 턴은 끊는다.
+#[test]
+fn a_turn_that_cannot_start_is_told() {
+    let turns = Turns::new("turn-launch");
+    turns.launch_fails.set(true);
+    let rounds = Cell::new(0);
+    let again = |count: usize| {
+        turns.send("글");
+        rounds.set(0);
+        turns.run(&|| {
+            rounds.set(rounds.get() + usize::from(turns.count() == count));
+            rounds.get() > 20
+        });
+        assert_eq!((turns.count(), turns.told().len(), turns.notice().as_deref()), (count, count, Some("failed")), "{:?}", turns.told());
+        assert!(turns.told()[count - 1].contains("턴이 오류로 끝났다. 띄우지 못함."), "{:?}", turns.told());
+    };
+    again(1);
+    again(2);
+    turns.rig.change("developer", |row| row.work.clear());
+    turns.send("일이 없을 때");
+    assert_eq!(turns.run(&|| false), Exit::Success);
+    assert_eq!((turns.count(), turns.told().len()), (3, 3), "{:?}", turns.told());
+
+    turns.launch_fails.set(false);
+    turns.rig.change("developer", |row| row.work.push(work("T-0001", "developer", "work/code_1")));
+    turns.send("글");
+    let renewed = Cell::new(false);
+    turns.run(&|| {
+        if turns.holds() && !renewed.replace(true) {
+            turns.rig.change("developer", |row| row.session.clear());
+        }
+        renewed.get() && !turns.holds()
+    });
+    assert_eq!(turns.turn_text(), "{\"running\": false, \"error\": null}");
+}
+
+/// 기록 파일에 쓸 수 없는 오류로 멈춰도 도는 턴은 끊긴다. 돌려주는 것은 처음 오류다.
+#[test]
+fn an_unwritable_log_still_cuts_the_turn() {
+    let turns = Turns::new("turn-unlogged");
+    turns.send("글");
+    let alive = turns.end_file(1).with_extension("alive");
+    let held = || alive.exists() && pm_infra::fs::lock_is_held(&alive).unwrap();
+    let failed = turns.run_at(&QUICK, &|| {
+        if held() {
+            std::fs::create_dir_all(turns.local("2.log")).unwrap();
+            std::fs::write(turns.rig.leases_path(), "{").unwrap();
+        }
+        false
+    });
+    let text = format!("{:?}", failed.unwrap_err());
+    assert!(text.contains("worktree-leases.json"), "{text}");
+    assert!(turns.released() && !held(), "턴의 프로세스가 남았다");
+    assert!(turns.turn_text().contains("지켜보는 프로세스가 오류로 멈췄다"), "{}", turns.turn_text());
+}
+
 /// 부탁받으면 끊고, 까닭 없이 쉬는 것으로 적는다. 행이 없어지면 끊고 끝난다. 이 프로세스가 끊기면 까닭을 적는다.
 #[test]
 fn turns_are_cut() {
@@ -550,7 +711,7 @@ fn watch_child() {
     let root = std::path::PathBuf::from(std::env::var_os(WATCH_HOME).unwrap());
     let home = pm_infra::paths::home_at(&root.join("H"), None, None).unwrap();
     let rig = SessionRig { root, env: pm_infra::env::Env::from_pairs(std::env::vars_os()), home };
-    let turns = Turns { rig, started: RefCell::new(Vec::new()), heir: false, at_once: true };
+    let turns = Turns { rig, started: RefCell::new(Vec::new()), heir: false, at_once: true, launch_fails: Cell::new(false) };
     let end = turns.run(&|| false);
     // 폴더는 띄운 시험의 것이라 지우지 않고 끝낸다.
     std::process::exit(i32::from(end != Exit::Success));

@@ -5,13 +5,13 @@
 //! - 이어 하기는 옵션을 하나도 주지 않고, 멈춘 뒤 1초가 넘어야 같은 번호로 이어진다. 옵션을 주면 같은 값이어도 새 번호의 복사본이 된다.
 //!   그래도 새 번호가 나오면(앞 대화는 그대로 들어 있다) 행의 번호를 새 번호로 바꾼다.
 
-use super::{session_env, session_title, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
+use super::{is_home, session_env, session_title, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
 use crate::ctx::Ctx;
-use crate::paths::{display, resolve_lenient};
+use crate::paths::display;
 use crate::pool_store::edit_records;
 use crate::process::ChildEnv;
 use pm_core::exit::PmError;
-use pm_core::worktree_records::{OpenedBy, SessionRow};
+use pm_core::worktree_records::SessionRow;
 use pm_pycompat::pyjson::{loads, JValue};
 use regex::Regex;
 use std::cell::OnceCell;
@@ -108,17 +108,11 @@ impl<'a> Claude<'a> {
         // 이름은 task 와 역할뿐이라 다른 PM 홈의 세션과 겹친다. 이 홈에서 도는 것만 본다.
         let title = session_title(&row.task, &row.name);
         for agent in agents.iter().filter(|agent| agent.status.is_some() && agent.name.as_deref() == Some(title.as_str())) {
-            if agent.cwd.as_deref().map_or(Ok(false), |cwd| self.is_home(cwd))? {
+            if agent.cwd.as_deref().map_or(Ok(false), |cwd| is_home(self.ctx, cwd))? {
                 return Ok(Some(agent));
             }
         }
         Ok(None)
-    }
-
-    /// 목록의 폴더가 이 PM 홈인가(링크와 Windows 의 대소문자를 풀어 견준다).
-    fn is_home(&self, cwd: &str) -> Result<bool, SessionError> {
-        let folder = Path::new(cwd);
-        Ok(folder.is_absolute() && resolve_lenient(folder)? == resolve_lenient(&self.ctx.home.root)?)
     }
 
     /// 띄우거나 이어 연 명령이 알려 준 세션 번호의 앞 8자. 읽지 못하면 실패이고 출력을 그대로 보인다.
@@ -129,8 +123,8 @@ impl<'a> Claude<'a> {
 }
 
 impl SessionHarness for Claude<'_> {
-    fn can(&self, row: &SessionRow) -> HarnessCan {
-        HarnessCan { fork: true, reads_between_tools: false, wake_from_outside: row.opened_by == OpenedBy::Pm, delivery: Delivery::WhenIdle, output_bytes: None }
+    fn can(&self, _row: &SessionRow) -> HarnessCan {
+        HarnessCan { fork: true, delivery: Delivery::WhenIdle, output_bytes: None }
     }
 
     fn start(&self, launch: &Launch, from: Option<&SessionRow>, line: &str) -> Result<Turn, SessionError> {
@@ -179,7 +173,7 @@ impl SessionHarness for Claude<'_> {
     fn state(&self, row: &SessionRow) -> Result<SessionState, SessionError> {
         let Some(agent) = self.agent(row)? else { return Ok(SessionState::Closed) };
         if let Some(cwd) = agent.cwd.as_ref().filter(|_| agent.status.is_some()) {
-            if !self.is_home(cwd)? {
+            if !is_home(self.ctx, cwd)? {
                 return Err(SessionError::OtherFolder(display(Path::new(cwd))));
             }
         }

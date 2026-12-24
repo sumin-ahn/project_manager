@@ -131,7 +131,7 @@ pub fn agy_pre_invocation(ctx: &Ctx, payload: &JValue, call: &AgyCall, turn: &Ag
         _ => {}
     }
     if first && !turn.user_input.is_empty() {
-        let recalled = recall_principles(home, call.conversation, RecallOn::Prompt, turn.user_input, true)?;
+        let recalled = recall_principles(home, call.conversation, RecallOn::Prompt, turn.user_input)?;
         recalled.into_iter().for_each(|recalled| say(recalled.text));
     }
     Ok(None)

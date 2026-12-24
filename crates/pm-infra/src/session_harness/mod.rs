@@ -11,7 +11,7 @@ use crate::ctx::Ctx;
 use crate::env::Env;
 use crate::fs::{lock_is_held, read_text, write_atomic_shared, FsError};
 use crate::harness::delegate_env::child_env;
-use crate::paths::{display, session_file};
+use crate::paths::{display, resolve_lenient, session_file};
 use crate::process::{child_path, resolve_executable, run_captured, run_until_exit, CaptureError, Captured, ChildEnv, ExecSearch, InterruptGuard, ProcessTree, SpawnSpec, SystemClock, KILL_GRACE};
 use crate::session_store::{SessionClaim, HARNESS_SESSION_ENV};
 use pm_core::exit::EngineError;
@@ -38,9 +38,6 @@ pub enum Delivery {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HarnessCan {
     pub fork: bool,
-    /// 도구 호출 사이에 새 글을 스스로 읽는다.
-    pub reads_between_tools: bool,
-    pub wake_from_outside: bool,
     pub delivery: Delivery,
     /// 하네스가 도구 출력의 가운데를 자르지 않는 바이트 수. 자르지 않으면 None 이다.
     pub output_bytes: Option<usize>,
@@ -158,14 +155,11 @@ pub trait SessionHarness {
     }
 }
 
-/// 등록하려는 세션에 보낸 메시지가 닿지 않을 까닭. PM 과 역할의 등록이 함께 쓴다. 다른 서버에서 도는 창이 있는 것은 OpenCode 뿐이라 그 밖의
-/// 하네스는 프로그램을 찾지 않는다.
+/// 등록하려는 세션에 보낸 메시지가 닿지 않을 까닭. PM 과 역할의 등록이 함께 쓴다. 띄우거나 깨우는 방법이 없는 하네스는 물을 것이 없다.
 pub fn unreachable_problem(ctx: &Ctx, claim: &SessionClaim) -> Result<Option<String>, EngineError> {
-    if claim.harness != opencode::NAME {
-        return Ok(None);
-    }
     match harness_for(ctx, &claim.harness).and_then(|harness| harness.unreachable_reason(&claim.session)) {
         Ok(reason) => Ok(reason),
+        Err(SessionError::NotSupported(_)) => Ok(None),
         Err(SessionError::Engine(error)) => Err(error),
         Err(error) => Ok(Some(format!("이 세션을 밖에서 깨울 수 있는지 확인하지 못했다. {error}"))),
     }
@@ -274,6 +268,12 @@ pub(crate) fn stop_turn(home: &Home, id: u64) -> Result<(), SessionError> {
     Ok(())
 }
 
+/// 하네스가 알려 준 폴더가 이 PM 홈인가(링크와 Windows 의 대소문자를 풀어 견준다).
+fn is_home(ctx: &Ctx, folder: &str) -> Result<bool, SessionError> {
+    let folder = Path::new(folder);
+    Ok(folder.is_absolute() && resolve_lenient(folder)? == resolve_lenient(&ctx.home.root)?)
+}
+
 /// 하네스 명령 하나의 부르기.
 struct Call<'c> {
     ctx: &'c Ctx<'c>,
@@ -286,12 +286,12 @@ const DRAIN_AFTER_EXIT: Duration = Duration::from_millis(500);
 impl Call<'_> {
     /// 끝까지 기다려 받는다. 종료 코드가 0 이 아니면 `Failed` 다.
     fn finished(&self, argv: Vec<String>, timeout: Duration) -> Result<String, SessionError> {
-        self.run(argv, timeout, false)
+        self.outputs(argv, timeout, false).map(|(stdout, _)| stdout)
     }
 
     /// 뒤에서 도는 서비스를 남기는 명령 — 부모가 끝나면 돌아온다.
     fn until_exit(&self, argv: Vec<String>, timeout: Duration) -> Result<String, SessionError> {
-        self.run(argv, timeout, true)
+        self.outputs(argv, timeout, true).map(|(stdout, _)| stdout)
     }
 
     /// 표준 입력에 `line` 을 주고 띄우기만 한다.
@@ -303,10 +303,6 @@ impl Call<'_> {
 
     fn search(&self) -> Result<ExecSearch<'_>, SessionError> {
         Ok(ExecSearch { path: child_path(self.env), pathext: self.ctx.env.get("PATHEXT")?, base: self.ctx.cwd })
-    }
-
-    fn run(&self, argv: Vec<String>, timeout: Duration, leaves_service: bool) -> Result<String, SessionError> {
-        self.outputs(argv, timeout, leaves_service).map(|(stdout, _)| stdout)
     }
 
     /// 두 출력을 받는다.

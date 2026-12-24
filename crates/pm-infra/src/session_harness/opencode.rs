@@ -5,15 +5,14 @@
 //!   좁은 환경으로 띄우면 사용자의 다음 창이 모델을 부르지 못한다.
 //! - 목록의 `directory` 와 `search` 는 걸러 주지 않는다. 답의 폴더와 제목을 직접 견주고 다음 쪽을 끝까지 본다.
 
-use super::{session_env, session_title, watch_env, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
+use super::{is_home, session_env, session_title, watch_env, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
 use crate::ctx::Ctx;
-use crate::paths::{display, resolve_lenient};
+use crate::paths::display;
 use crate::process::ChildEnv;
 use pm_core::shell_render::shlex_quote;
 use pm_core::worktree_records::SessionRow;
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::cell::{Cell, OnceCell};
-use std::path::Path;
 use std::time::Duration;
 
 pub(super) const NAME: &str = "opencode";
@@ -137,11 +136,6 @@ impl<'a> Opencode<'a> {
         }
     }
 
-    fn is_home(&self, session: &JValue) -> Result<bool, SessionError> {
-        let Some(folder) = session.get("location").and_then(|location| location.get("directory")).and_then(JValue::as_str).map(Path::new) else { return Ok(false) };
-        Ok(folder.is_absolute() && resolve_lenient(folder)? == resolve_lenient(&self.ctx.home.root)?)
-    }
-
     /// 이 홈에서 제목이 같은 세션. 목록은 새것부터다.
     fn find_by_title(&self, title: &str) -> Result<Option<String>, SessionError> {
         let mut cursor: Option<String> = None;
@@ -151,7 +145,8 @@ impl<'a> Opencode<'a> {
             let answer = self.api("GET", SESSIONS, &more)?;
             let JValue::Arr(sessions) = data("목록", &answer)? else { return Err(unreadable("목록", &answer)) };
             for session in &sessions {
-                if session.get("title").and_then(JValue::as_str) == Some(title) && self.is_home(session)? {
+                let folder = session.get("location").and_then(|location| location.get("directory")).and_then(JValue::as_str);
+                if session.get("title").and_then(JValue::as_str) == Some(title) && folder.map_or(Ok(false), |folder| is_home(self.ctx, folder))? {
                     return Ok(session.get("id").and_then(JValue::as_str).map(str::to_string));
                 }
             }
@@ -204,7 +199,7 @@ fn is_missing(error: &SessionError) -> bool {
 
 impl SessionHarness for Opencode<'_> {
     fn can(&self, _row: &SessionRow) -> HarnessCan {
-        HarnessCan { fork: true, reads_between_tools: true, wake_from_outside: true, delivery: Delivery::AnyTime, output_bytes: None }
+        HarnessCan { fork: true, delivery: Delivery::AnyTime, output_bytes: None }
     }
 
     fn start(&self, launch: &Launch, from: Option<&SessionRow>, line: &str) -> Result<Turn, SessionError> {

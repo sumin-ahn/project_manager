@@ -98,7 +98,7 @@ fn by_pm(row: &SessionRow) -> bool {
 impl SessionHarness for Codex<'_> {
     fn can(&self, row: &SessionRow) -> HarnessCan {
         let delivery = if by_pm(row) { Delivery::ByWatcher } else { Delivery::AnyTime };
-        HarnessCan { fork: true, reads_between_tools: false, wake_from_outside: true, delivery, output_bytes: Some(OUTPUT_BYTES) }
+        HarnessCan { fork: true, delivery, output_bytes: Some(OUTPUT_BYTES) }
     }
 
     fn start(&self, launch: &Launch, from: Option<&SessionRow>, line: &str) -> Result<Turn, SessionError> {

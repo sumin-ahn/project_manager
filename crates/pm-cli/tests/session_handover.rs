@@ -295,3 +295,22 @@ fn a_handover_checks_again_after_receiving() {
     lab.shell(lab.pm_session, "pm session assign developer T-0001 '글'").exits(1);
     assert_eq!((round_text(&lab), lab.row("developer").work.len()), (before, 1));
 }
+
+/// 넘긴 줄을 올린 직후의 Ctrl+C 는 되돌린 줄을 올리고 일이 어느 세션에 있는지 말한 뒤 130 으로 끝난다.
+#[cfg(unix)]
+#[test]
+fn a_ctrl_c_after_the_push_takes_the_line_back() {
+    let (lab, _) = halfway("claude", "move-interrupt", "developer");
+    lab.shell(lab.pm_session, "pm board tier T-0001 hard").ok();
+    let before = (lab.slots.leases(), lab.mails().len(), lab.launches().len());
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|folder| folder.join("git")).find(|path| path.is_file()).unwrap();
+    // 첫 push 를 마친 뒤 부모인 `pm` 에 INT 를 보낸다.
+    let script = format!("#!/bin/sh\nfor word in \"$@\"; do [ \"$word\" = push ] && pushing=1; done\n'{0}' \"$@\" || exit $?\n[ -z \"$pushing\" ] || [ -e '{1}' ] || {{ : > '{1}'; kill -INT $PPID; }}\n", real.display(), lab.state.join("interrupted").display());
+    write_executable(&lab.bin.join("git"), script.as_bytes());
+    let text = lab.shell(lab.pm_session, "pm session assign developer T-0001 '글'").exits(130);
+    assert!(text.contains("Ctrl+C 로 멈췄다. 맡기지 않았다. T-0001 는 그대로 developer 에게 있다"), "{text}");
+    assert_eq!((lab.slots.leases(), lab.mails().len(), lab.launches().len()), before);
+    let [there, back] = &handover_lines(&lab)[..] else { panic!("{}", round_text(&lab)) };
+    assert!(there.contains("\"to\": \"developer-hard\"") && back.contains("\"to\": \"developer\""), "{there}\n{back}");
+    assert_eq!(lab.slots.git(&lab.board_remote(), &["show", &format!("main:tickets/rounds/{ROUND}")]), round_text(&lab));
+}

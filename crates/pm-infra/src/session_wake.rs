@@ -9,12 +9,12 @@ use crate::paths::session_file;
 use crate::pool_store::{edit_records, read_records};
 use crate::process::InterruptGuard;
 use crate::session_board::shown;
-use crate::session_harness::{harness_for, Delivery, SessionError, SessionState};
+use crate::session_harness::{harness_for, Delivery, SessionError, SessionHarness, SessionState};
 use crate::session_store::{mail, mails_after};
 use crate::session_watch::{watcher_present, MakeHarness, WATCH_LOG};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
-use pm_core::session_rules::{wake_line, Mail};
+use pm_core::session_rules::{notice_cleared_by_turn, wake_line, Mail};
 use pm_core::worktree_records::{OpenedBy, SessionRow};
 use std::cell::RefCell;
 use std::hash::{BuildHasher, Hasher};
@@ -147,6 +147,17 @@ pub fn undo_wake(home: &Home, id: u64, woken: &Woken) -> Result<(), PmError> {
     })
 }
 
+/// 새 턴을 시작했으므로 앞 턴의 끝을 알린 표시를 지운다. 편지가 온 때 지우면 앞 턴의 실패를 한 번 더 알린다.
+pub fn forget_ended_turn(home: &Home, id: u64) -> Result<(), PmError> {
+    edit_records(home, |records| {
+        let works = records.by_id_mut(id).map(|row| row.work.as_mut_slice()).unwrap_or_default();
+        for work in works.iter_mut().filter(|work| work.notice.as_deref().is_some_and(notice_cleared_by_turn)) {
+            work.notice = None;
+        }
+        Ok(())
+    })
+}
+
 /// 이 세션의 편지를 기다리는 쪽이 있는가.
 pub fn waiter_present(home: &Home, id: u64) -> Result<bool, EngineError> {
     Ok(lock_is_held(&session_file(home, id, WAIT_LOCK))?)
@@ -221,10 +232,11 @@ pub(crate) fn reach_with(ctx: &Ctx, id: u64, timing: &ReachTiming, make: &MakeHa
             return Err(EngineError::new("값 오류", format!("깨울 세션 {id} 이 기록에 없다")).into());
         };
         let by_pm = row.opened_by == OpenedBy::Pm;
-        let delivery = match unless_stopped(make(&row.harness), Missed::Unknown)? {
-            Ok(harness) => harness.can(&row).delivery,
+        let harness = match unless_stopped(make(&row.harness), Missed::Unknown)? {
+            Ok(harness) => harness,
             Err(missed) => return Ok(Err(missed)),
         };
+        let delivery = harness.can(&row).delivery;
         if delivery == Delivery::ByWatcher {
             return watcher_takes(ctx, id, timing, &guard);
         }
@@ -235,12 +247,8 @@ pub(crate) fn reach_with(ctx: &Ctx, id: u64, timing: &ReachTiming, make: &MakeHa
             return Ok(Ok(Reach::Waiting));
         }
         if delivery == Delivery::AnyTime {
-            return deliver(ctx, &row, make);
+            return deliver(ctx, &row, harness.as_ref());
         }
-        let harness = match unless_stopped(make(&row.harness), Missed::Unknown)? {
-            Ok(harness) => harness,
-            Err(missed) => return Ok(Err(missed)),
-        };
         let state = match unless_stopped(harness.state(&row), Missed::Unknown)? {
             Ok(state) => state,
             Err(missed) => return Ok(Err(missed)),
@@ -264,15 +272,24 @@ pub(crate) fn reach_with(ctx: &Ctx, id: u64, timing: &ReachTiming, make: &MakeHa
             SessionState::Idle | SessionState::Failed(_) | SessionState::Closed => break (row, harness),
         }
     };
-    // 다른 쪽이 이 편지로 이미 깨웠다.
-    let Some(woken) = take_wake(&ctx.home, id)? else { return Ok(Ok(Reach::Waiting)) };
-    match harness.wake(&row, &wake_line(&woken.mail, &row.task)) {
-        Ok(_) => Ok(Ok(Reach::Resumed)),
-        Err(error) => {
-            undo_wake(&ctx.home, id, &woken)?;
-            unless_stopped(Err(error), Missed::Failed)
-        }
+    match wake_once(ctx, &row, harness.as_ref())? {
+        None => Ok(Ok(Reach::Waiting)),
+        Some(Ok(())) => Ok(Ok(Reach::Resumed)),
+        Some(Err(error)) => unless_stopped(Err(error), Missed::Failed),
     }
+}
+
+/// 깨울 편지로 하네스를 한 번 깨운다. 다른 쪽이 그 편지로 이미 깨웠으면 None 이다.
+fn wake_once(ctx: &Ctx, row: &SessionRow, harness: &dyn SessionHarness) -> Result<Option<Result<(), SessionError>>, PmError> {
+    let Some(woken) = take_wake(&ctx.home, row.id)? else { return Ok(None) };
+    let woke = harness.wake(row, &wake_line(&woken.mail, &row.task)).map(drop);
+    match &woke {
+        Ok(()) => forget_ended_turn(&ctx.home, row.id)?,
+        // 줄은 하네스에 남아 있다. 되돌리면 같은 글을 두 번 넣는다.
+        Err(SessionError::Queued(_)) => {}
+        Err(_) => undo_wake(&ctx.home, row.id, &woken)?,
+    }
+    Ok(Some(woke))
 }
 
 /// 지켜보는 프로세스가 있으면 그것이 편지를 턴으로 돌린다. 방금 띄웠으면 뜰 때까지 기다린다.
@@ -292,26 +309,56 @@ fn watcher_takes(ctx: &Ctx, id: u64, timing: &ReachTiming, guard: &InterruptGuar
 }
 
 /// 상태와 관계없이 줄을 받는 하네스에 바로 넣는다.
-fn deliver(ctx: &Ctx, row: &SessionRow, make: &MakeHarness) -> Result<Result<Reach, Missed>, PmError> {
-    let harness = match unless_stopped(make(&row.harness), Missed::Unknown)? {
-        Ok(harness) => harness,
-        Err(missed) => return Ok(Err(missed)),
+fn deliver(ctx: &Ctx, row: &SessionRow, harness: &dyn SessionHarness) -> Result<Result<Reach, Missed>, PmError> {
+    let error = match wake_once(ctx, row, harness)? {
+        None => return Ok(Ok(Reach::Waiting)),
+        Some(Ok(())) => return Ok(Ok(Reach::Delivered)),
+        Some(Err(error)) => error,
     };
-    // 다른 쪽이 이 편지로 이미 깨웠다.
-    let Some(woken) = take_wake(&ctx.home, row.id)? else { return Ok(Ok(Reach::Waiting)) };
-    match harness.wake(row, &wake_line(&woken.mail, &row.task)) {
-        Ok(_) => Ok(Ok(Reach::Delivered)),
-        // 줄은 하네스에 남아 있다. 되돌리면 같은 글을 두 번 넣는다.
-        Err(SessionError::Queued(reason)) => Ok(Err(Missed::Unknown(reason))),
-        Err(error) => {
-            undo_wake(&ctx.home, row.id, &woken)?;
-            Ok(Err(match error {
-                SessionError::Closed(_) if row.is_pm() => Missed::PmClosed,
-                SessionError::Closed(_) if row.opened_by == OpenedBy::User => Missed::UserClosed,
-                SessionError::Closed(reason) => Missed::Failed(format!("{reason}. 새 대화로 다시 맡기려면 `pm session end {} --force` 뒤에 `pm session assign` 을 부른다", row.name)),
-                error => return unless_stopped(Err(error), Missed::Failed),
-            }))
+    Ok(Err(match error {
+        SessionError::Queued(reason) => Missed::Unknown(reason),
+        SessionError::Closed(_) if row.is_pm() => Missed::PmClosed,
+        SessionError::Closed(_) if row.opened_by == OpenedBy::User => Missed::UserClosed,
+        SessionError::Closed(reason) => Missed::Failed(format!("{reason}. {}", assign_again(row))),
+        error => return unless_stopped(Err(error), Missed::Failed),
+    }))
+}
+
+/// 거두고 다시 맡기는 두 명령.
+fn assign_again(row: &SessionRow) -> String {
+    let mut targets: Vec<&str> = Vec::new();
+    for work in &row.work {
+        if !targets.contains(&work.target()) {
+            targets.push(work.target());
         }
+    }
+    let targets = if targets.is_empty() { "<티켓>".to_string() } else { targets.join(" ") };
+    let name = &row.name;
+    format!("메시지로는 이어지지 않는다. 거둔 뒤 다시 맡긴다\n  `pm session end {name} --force`\n  `pm session assign {name} {targets} '<글>'`")
+}
+
+/// 턴이 실패했거나(`closed` 거짓) 닫힌 역할 세션이 메시지를 보내도 이어지지 않으면 할 일. 이어지면 None 이다.
+pub fn dead_end(row: &SessionRow, delivery: Delivery, closed: bool) -> Option<String> {
+    if row.opened_by == OpenedBy::User {
+        return closed.then(|| missed_text(&Missed::UserClosed, row, None));
+    }
+    // 지켜보는 프로세스가 턴을 돌리는 하네스는 등록 전이어도 새 메시지로 새 대화를 띄운다.
+    let lost = delivery != Delivery::ByWatcher && row.session.is_empty() || delivery == Delivery::AnyTime && closed;
+    lost.then(|| assign_again(row))
+}
+
+/// 띄운 세션의 첫 턴이 등록 전에 실패해 메시지를 읽을 세션이 없으면 까닭과 할 일. 메시지를 적기 전에 본다.
+pub fn failed_before_joining(ctx: &Ctx, row: &SessionRow) -> Result<Option<String>, PmError> {
+    if row.opened_by != OpenedBy::Pm || !row.session.is_empty() {
+        return Ok(None);
+    }
+    match harness_for(ctx, &row.harness).and_then(|harness| Ok((harness.state(row)?, harness.can(row).delivery))) {
+        Ok((SessionState::Failed(reason), delivery)) => {
+            Ok(dead_end(row, delivery, false).map(|then| format!("{} 의 첫 턴이 등록하기 전에 오류로 끝났다. {reason}. {then}", row.name)))
+        }
+        Err(SessionError::Engine(error)) => Err(error.into()),
+        // 상태를 묻지 못했으면 등록할 때 읽게 둔다.
+        _ => Ok(None),
     }
 }
 

@@ -184,7 +184,7 @@ impl Call<'_> {
         let status = if self.role_row()?.is_some() {
             context_status(home, CtxHarness::Opencode, tokens, model.as_deref())?
         } else {
-            let decision = judge_context(home, CtxHarness::Opencode, self.session, tokens, model.as_deref(), true, None)?;
+            let decision = judge_context(home, CtxHarness::Opencode, self.session, tokens, model.as_deref(), None)?;
             if let Some(notice) = decision.status.notice.as_deref().map(|notice| ctx_budget_line(Some(notice))) {
                 if claim_notice(home, self.session, &notice) != NoticeClaim::Seen {
                     self.leave_text(notice)?;

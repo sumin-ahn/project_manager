@@ -149,7 +149,8 @@ fn opencode_states_come_from_the_service() {
     lab.set_status(&session, Some("failed"));
     assert_eq!(state_of("developer"), ("idle".into(), Some("턴이 오류로 끝났다: 한도 초과".into())));
     lab.set_status(&session, None);
-    assert_eq!(state_of("developer").0, "closed");
+    // 없어진 대화는 메시지로 이어지지 않는다.
+    assert!(matches!(state_of("developer"), (state, Some(why)) if state == "closed" && why.contains("`pm session end developer --force`") && !why.contains("이어 연다")));
     write(&lab.state.join("service-stopped"), "");
     assert_eq!(state_of("developer").0, "idle");
     assert!(lab.state.join("service-stopped").exists(), "묻느라 서비스를 켰다");
@@ -325,4 +326,53 @@ fn a_pm_in_another_harness_is_woken() {
     // 편지의 받는 쪽이 다른 하네스여도 알림 줄은 Codex 의 것이다.
     lab.shell(&pm, "pm session send developer '답'").ok();
     assert!(lab.next_text(CODEX_ROLE).contains(NOTICE));
+}
+
+/// 첫 턴이 등록 전에 실패한 세션은 메시지로 이어지지 않는다. 알림도 `send` 도 거두고 다시 맡기는 명령을 말하고, 글을 받아 두지 않는다. 새로 띄운 턴의
+/// 실패는 또 알린다.
+#[test]
+fn a_turn_that_failed_before_joining_names_end() {
+    let mut lab = SessionLab::of("opencode", "oc-failed");
+    lab.allow_watchers();
+    let pm = lab.open_pm();
+    // 하네스의 제목으로 찾으므로 상태 줄만 바꾼다.
+    let fail = |lab: &SessionLab| {
+        let path = lab.state.join("sessions").join(lab.launched());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("status\tbusy"), "{text}");
+        std::fs::write(&path, text.replace("status\tbusy", "status\tfailed")).unwrap();
+    };
+    let told = |lab: &SessionLab| lab.mails().into_iter().filter(|mail| mail.to_name == "pm").map(|mail| mail.text).collect::<Vec<_>>();
+    let commands = |tickets: &str| format!("  `pm session end developer --force`\n  `pm session assign developer {tickets} '<글>'`");
+    lab.shell(&pm, "pm session assign developer T-0001 '글'").ok();
+    fail(&lab);
+    lab.until("첫 알림", || told(&lab).len() == 1);
+    let text = &told(&lab)[0];
+    assert!(text.contains("한도 초과") && text.contains(&commands("T-0001")) && !text.contains("pm session send"), "{text}");
+
+    let mails = lab.mails().len();
+    let out = lab.shell(&pm, "pm session send developer '이어서 하라'").exits(1);
+    assert!(out.contains("메시지를 보내지 않았다") && out.contains("한도 초과") && out.contains(&commands("T-0001")) && !out.contains("보냄"), "{out}");
+    assert_eq!(lab.mails().len(), mails);
+    assert!(lab.shell(&pm, "pm session list").ok().contains(&commands("T-0001")));
+
+    lab.shell(&pm, "pm session assign developer T-0002 '둘째'").ok();
+    fail(&lab);
+    lab.until("둘째 알림", || told(&lab).len() == 2);
+    assert!(told(&lab)[1].contains(&commands("T-0001 T-0002")), "{:?}", told(&lab));
+
+    lab.shell(&pm, "pm session end developer --force").ok();
+    lab.shell(&pm, "pm session assign developer T-0001 '글'").ok();
+    lab.join(&lab.launched());
+}
+
+/// 사용자가 띄운 Codex 는 상태를 물을 수 없다. 둘째 창의 등록은 거절하되 앞의 창이 살아 있다고 하지 않는다.
+#[test]
+fn a_second_codex_window_hears_the_state_is_unknown() {
+    let lab = SessionLab::of("codex", "codex-second");
+    lab.open_pm();
+    lab.shell(CODEX_ROLE, "pm session join developer --task main").ok();
+    let out = lab.shell("019c0de0-bbbb-7000-8000-000000000002", "pm session join developer --task main").exits(1);
+    assert!(out.contains("살아 있는지 알 수 없다") && !out.contains("살아 있다") && out.contains("`pm session end developer`"), "{out}");
+    assert_eq!(lab.row("developer").session, CODEX_ROLE);
 }

@@ -490,7 +490,10 @@ mod tests {
     }
 
     fn home_with_claim() -> PoolHome {
-        let home = PoolHome::new();
+        let mut home = PoolHome::new();
+        // 실제 프로세스에 늘 있는 변수. 하네스의 방법을 만들 때 쓴다.
+        let folder = home.root().as_os_str().to_os_string();
+        home.env = crate::env::Env::from_pairs(["PATH", "SystemRoot", "ComSpec", "TEMP"].map(|name| (std::ffi::OsString::from(name), folder.clone())));
         std::fs::write(task_pm_state_template_file(&home.home), "{{DATE}}\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n")
             .unwrap();
         record_claim(&home.home, &pm_claim("t9", "sess-A")).unwrap();

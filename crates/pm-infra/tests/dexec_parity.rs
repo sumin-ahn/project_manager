@@ -170,6 +170,9 @@ fn render_rows_match_python() {
     });
 }
 
+/// 1.x 의 허용 목록에 더한 이름.
+const ADDED_ENV: [&str; 4] = ["XDG_STATE_HOME", "CODEX_SQLITE_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+
 #[test]
 fn env_rows_match_python() {
     let dir = scratch("env");
@@ -177,8 +180,8 @@ fn env_rows_match_python() {
         assert_eq!(row.name, "delegate_env::child_env");
         let source = Env::from_pairs(pairs_of(&row.args[2]));
         match delegate_env::child_env(os(&row.args[0]), text(&row.args[1]), &source, &dir).expect("엔진 오류 없음") {
-            // `XDG_STATE_HOME` 은 1.x 가 넘기지 않던 것이다. 넘기는지는 `delegate_env` 의 시험이 본다.
-            Ok(env) => JValue::Arr(env.iter().map(|(name, _)| name.to_string_lossy()).filter(|name| name != "XDG_STATE_HOME").map(s).collect()),
+            // 1.x 가 넘기지 않던 이름은 빼고 견준다. 넘기는지는 `delegate_env` 의 시험이 본다.
+            Ok(env) => JValue::Arr(env.iter().map(|(name, _)| name.to_string_lossy()).filter(|name| !ADDED_ENV.contains(&name.as_ref())).map(s).collect()),
             Err(error) => raised("DelegateError", error.message()),
         }
     });

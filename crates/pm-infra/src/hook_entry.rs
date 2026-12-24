@@ -204,7 +204,7 @@ pub fn claude_ctx(ctx: &Ctx, payload: &JValue) -> Result<ClaudeCtxOutcome, PmErr
         Some(path) => claude_transcript_reading(Path::new(path))?,
         None => TranscriptReading { tokens: 0, model: None, boundary: None },
     };
-    let decision = judge_context(&ctx.home, CtxHarness::Claude, session, token_count(reading.tokens)?, reading.model.as_deref(), true, reading.boundary.as_deref())?;
+    let decision = judge_context(&ctx.home, CtxHarness::Claude, session, token_count(reading.tokens)?, reading.model.as_deref(), reading.boundary.as_deref())?;
     let records = read_records(&ctx.home).map_err(EngineError::from)?;
     let row = records.by_session(session);
     let mut stderr = Vec::new();
@@ -317,7 +317,7 @@ fn claude_compaction_output(ctx: &Ctx, event: &str, session: &str, boundary: &st
 /// 맞는 원칙 글(없으면 빈 글). 판독·기록의 OS·UTF-8 실패는 보이는 경고 글이다(Q-08).
 pub(crate) fn recall_text(ctx: &Ctx, session: &str, signal: Option<(RecallOn, String)>) -> Result<String, PmError> {
     let Some((on, text)) = signal else { return Ok(String::new()) };
-    match recall_principles(&ctx.home, session, on, &text, true) {
+    match recall_principles(&ctx.home, session, on, &text) {
         Ok(result) => Ok(result.map(|result| result.text).unwrap_or_default()),
         Err(error) if is_os_or_unicode(&error) => {
             let (kind, detail) = failure_parts(&error);
@@ -362,7 +362,7 @@ pub fn codex_feature_answer(ctx: &Ctx, feature: &CodexFeature, payload: &JValue)
         FeatureKind::CtxWarn => codex_ctx_warn(ctx, payload),
         FeatureKind::PrincipleRecall => {
             let Some((on, text)) = codex_recall_signal(payload).filter(|_| !codex_is_subagent(payload)) else { return Ok(empty()) };
-            Ok(match recall_principles(&ctx.home, session, on, &text, true)? {
+            Ok(match recall_principles(&ctx.home, session, on, &text)? {
                 Some(result) => additional_context_envelope(USER_PROMPT_SUBMIT, &result.text),
                 None => empty(),
             })
@@ -432,7 +432,7 @@ fn codex_ctx_warn(ctx: &Ctx, payload: &JValue) -> Result<JValue, PmError> {
         None => 0,
     };
     let model = payload.get("model").and_then(JValue::as_str);
-    let decision = judge_context(&ctx.home, CtxHarness::Codex, hook_session(payload), token_count(tokens)?, model, true, None)?;
+    let decision = judge_context(&ctx.home, CtxHarness::Codex, hook_session(payload), token_count(tokens)?, model, None)?;
     let status = &decision.status;
     Ok(codex_ctx_warn_envelope(USER_PROMPT_SUBMIT, status.available, decision.guidance.as_deref(), status.notice.as_deref()))
 }

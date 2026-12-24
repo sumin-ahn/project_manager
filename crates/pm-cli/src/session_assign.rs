@@ -25,6 +25,7 @@ use pm_infra::session_board::{open_work, records_of, round_path, round_shown, Ti
 use pm_infra::session_commit::slot_changes;
 use pm_infra::session_harness::{harness_for, program_problem, session_title, Delivery, Launch, SessionError, SessionState};
 use pm_infra::session_store::{fork_name, give_back, move_work, post, read_seen, Moved, NewMail};
+use pm_infra::session_wake::forget_ended_turn;
 use pm_infra::stores::local_config;
 use pm_infra::ticket_store::load_cluster;
 use pm_infra::verification::resolve;
@@ -124,10 +125,15 @@ pub(crate) fn cmd_assign(ctx: &Ctx, args: &AssignArgs) -> Result<Exit, PmError> 
         }
         let rounds = match open_rounds(ctx, &plan) {
             Ok(rounds) => rounds,
-            Err(PmError::Reject(_)) if guard.interrupted() => return Ok(None),
+            Err(PmError::Reject(reason)) if guard.interrupted() => {
+                ctx.out.err_line(&format!("{reason}\n{}", stopped_text(&plan)));
+                return Ok(None);
+            }
             Err(error) => return Err(not_shared(error, "맡기지 않았다")),
         };
         if guard.interrupted() {
+            unmark_handover(ctx, &plan);
+            ctx.out.err_line(&stopped_text(&plan));
             return Ok(None);
         }
         let recorded = record_work(ctx, &plan, &chosen, &rounds).inspect_err(|_| unmark_handover(ctx, &plan))?;
@@ -143,6 +149,12 @@ pub(crate) fn cmd_assign(ctx: &Ctx, args: &AssignArgs) -> Result<Exit, PmError> 
             Err(Unreached::Reason(reason)) => Err(stop(reason)),
         },
     }
+}
+
+/// 적기 전에 Ctrl+C 로 멈췄을 때 일이 어디 있는지.
+fn stopped_text(plan: &Plan) -> String {
+    let kept: String = plan.handovers.iter().map(|handover| format!(". {} 는 그대로 {} 에게 있다", handover.ticket, handover.from.name)).collect();
+    format!("Ctrl+C 로 멈췄다. 맡기지 않았다{kept}. 맡기려면 같은 명령을 다시 부른다")
 }
 
 // ── 단계 1 ───────────────────────────────────────────────────────────────
@@ -317,7 +329,7 @@ fn busy_reason(ctx: &Ctx, row: &SessionRow) -> Result<Option<String>, PmError> {
     let asked = harness_for(ctx, &row.harness).and_then(|harness| Ok((harness.state(row)?, harness.can(row).delivery)));
     Ok(match asked {
         // 넘긴 편지로 지켜보는 프로세스가 곧 턴을 띄운다.
-        Ok((SessionState::Idle, Delivery::ByWatcher)) if row.mail_to > row.woke_to.max(row.read_to) => Some("곧 턴이 시작된다".into()),
+        Ok((SessionState::Idle | SessionState::Failed(_), Delivery::ByWatcher)) if row.mail_to > row.woke_to.max(row.read_to) => Some("곧 턴이 시작된다".into()),
         Ok((SessionState::Idle | SessionState::Failed(_) | SessionState::Closed, _)) => None,
         Ok((SessionState::Working, _)) => Some("지금 일하고 있다".into()),
         Ok((SessionState::WaitingForUser(reason), _)) => Some(format!("사용자를 기다린다({reason})")),
@@ -377,7 +389,8 @@ fn open_work_problems(records: &Records, task: &str, role: SessionRole, tickets:
         let reviewing = role == SessionRole::Developer && work.role == SessionRole::CodeReviewer.as_str() && work.cluster.as_deref() == Some(cluster);
         let label = SessionRole::work_label(&work.role);
         if same && !reviewing {
-            problems.push(format!("{} 는 {} 가 {label} 하는 중이다. 더 알릴 것은 `pm session send {} '<글>'`{}", work.target(), row.name, row.name, dead_hint(row)));
+            let hint = dead_hint(row).map(|hint| format!(". {hint}")).unwrap_or_default();
+            problems.push(format!("{} 는 {} 가 {label} 하는 중이다. 더 알릴 것은 `pm session send {} '<글>'`{hint}", work.target(), row.name, row.name));
         } else if reviewing {
             problems.push(format!("묶음 {cluster} 의 리뷰를 {} 가 하는 중이다. 리뷰가 끝난 뒤 맡긴다", row.name));
         }
@@ -387,11 +400,8 @@ fn open_work_problems(records: &Records, task: &str, role: SessionRole, tickets:
 }
 
 /// 아직 등록하지 않은 세션에 붙이는 말. 뜨지 못하고 끝났으면 메시지로는 이어지지 않는다.
-fn dead_hint(row: &SessionRow) -> String {
-    if !row.session.is_empty() {
-        return String::new();
-    }
-    format!(". 아직 등록하지 않았다. 뜨지 않았으면 `pm session end {} --force` 로 거둔 뒤 다시 맡긴다", row.name)
+pub(crate) fn dead_hint(row: &SessionRow) -> Option<String> {
+    row.session.is_empty().then(|| format!("아직 등록하지 않았다. 뜨지 않았으면 `pm session end {} --force` 로 거둔 뒤 다시 맡긴다", row.name))
 }
 
 /// 묶음 브랜치를 든 슬롯. 이 task 의 것이고 검증 방법이 정해져 있어야 한다.
@@ -748,6 +758,8 @@ fn reach_session(ctx: &Ctx, plan: &Plan, chosen: &Chosen, recorded: &Recorded) -
     };
     let error = match started {
         Ok(()) => {
+            // 앞 대화가 등록하지 못한 채 남긴 일이 있으면 그 표시는 새 대화의 것이 아니다.
+            forget_ended_turn(&ctx.home, recorded.row.id)?;
             tell_former(ctx, plan, recorded)?;
             return Ok(Ok(()));
         }
@@ -756,16 +768,19 @@ fn reach_session(ctx: &Ctx, plan: &Plan, chosen: &Chosen, recorded: &Recorded) -
     drop_work(ctx, plan, recorded, &error)?;
     unmark_handover(ctx, plan);
     let kept = matches!(chosen, Chosen::Start(Some(_)));
+    let work = if recorded.moved.is_empty() { "맡은 일은 지웠다" } else { "넘기려던 일은 앞 세션에 되돌렸다" };
     Ok(Err(match error {
         SessionError::Engine(error) => return Err(error.into()),
-        SessionError::Interrupted => Unreached::Interrupted,
+        SessionError::Interrupted => {
+            ctx.out.err_line(&format!("Ctrl+C 로 멈췄다. {} 를 띄우지 않았다. {work}", recorded.row.name));
+            Unreached::Interrupted
+        }
         error if matches!(chosen, Chosen::Fork(_)) => {
             Unreached::Reason(format!("{} 를 띄우지 못했다. {error}\n맡은 일은 지웠다. 원래 세션은 그대로다. `--fork` 없이 맡기면 그 세션이나 새 세션이 맡는다", recorded.row.name))
         }
         error => Unreached::Reason(format!(
-            "{} 를 띄우지 못했다. {error}\n{}{}. 하네스와 모델의 설정은 delegate.{}{}.harness, .model 이다. 고친 뒤 같은 명령을 다시 부른다",
+            "{} 를 띄우지 못했다. {error}\n{work}{}. 하네스와 모델의 설정은 delegate.{}{}.harness, .model 이다. 고친 뒤 같은 명령을 다시 부른다",
             plan.name.full,
-            if recorded.moved.is_empty() { "맡은 일은 지웠다" } else { "넘기려던 일은 앞 세션에 되돌렸다" },
             if kept { "(등록은 남음)" } else { "" },
             plan.name.role.as_str(),
             if plan.name.hard { ".hard" } else { "" },

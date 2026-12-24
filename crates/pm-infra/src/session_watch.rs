@@ -16,7 +16,7 @@ use crate::session_harness::{
     harness_for, read_turn, session_title, watch_env, write_turn, Delivery, Launch, SessionError, SessionHarness, SessionState, Turn, STOP_FILE, TURN_LOCK,
 };
 use crate::session_store::{post, read_seen, NewMail};
-use crate::session_wake::{missed_text, reach_with, take_wake, Missed, ReachTiming};
+use crate::session_wake::{dead_end, forget_ended_turn, missed_text, reach_with, take_wake, Missed, ReachTiming};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
 use pm_core::session_rules::{first_line, wake_line, watch_act, MailKind, NoticeReason, Observation, SeenState, WatchAct, WatchTiming, NOTICE_ASKED, PM_NAME};
@@ -32,7 +32,9 @@ pub type MakeHarness<'a> = dyn Fn(&str) -> Result<Box<dyn SessionHarness + 'a>, 
 
 /// 되풀이 사이에 기억하는 것.
 struct Memory {
-    /// 처음 본 때. 등록 전이면 띄운 뒤의 시간으로 센다.
+    /// 지금 턴을 시작한 것 — 마지막으로 깨운 편지와 띄우거나 등록한 때. 바뀌면 시간을 새로 센다.
+    turn: (u64, String),
+    /// 이 턴을 처음 본 때. 등록 전이면 띄운 뒤의 시간으로 센다.
     started: Instant,
     state: SeenState,
     /// 지금 상태가 시작된 때.
@@ -50,15 +52,14 @@ pub fn run_watch(ctx: &Ctx, id: u64, timing: &WatchTiming, harness: &MakeHarness
     let mut turn = None;
     let watched = watch(ctx, id, timing, harness, interrupted, lock, &mut turn);
     if let Err(error) = &watched {
-        let text = match error {
+        let text = |error: &PmError| match error {
             PmError::Reject(text) => text.clone(),
             PmError::Engine(error) => error.lines().join("\n"),
         };
-        append_atomic(&session_file(&ctx.home, id, WATCH_LOG), &format!("지켜보기를 멈췄다. {text}\n")).map_err(EngineError::from)?;
-        // 더 볼 쪽이 없는 턴을 남기지 않는다.
-        if let Some(turn) = &mut turn {
-            cut_turn(ctx, id, turn, Some("지켜보는 프로세스가 오류로 멈췄다"))?;
-        }
+        // 더 볼 쪽이 없는 턴을 남기지 않는다. 적지 못하는 PC 에서도 끊기게 먼저 끊는다. 돌려주는 것은 처음 오류다.
+        let cut = turn.as_mut().map_or(Ok(()), |turn| cut_turn(ctx, id, turn, Some("지켜보는 프로세스가 오류로 멈췄다")));
+        let uncut = cut.err().map(|error| format!("턴을 정리하지 못했다. {}\n", text(&error))).unwrap_or_default();
+        let _ = append_atomic(&session_file(&ctx.home, id, WATCH_LOG), &format!("지켜보기를 멈췄다. {}\n{uncut}", text(error)));
     }
     watched
 }
@@ -73,13 +74,13 @@ fn watch(
     turn: &mut Option<RunningTurn>,
 ) -> Result<Exit, PmError> {
     let started = Instant::now();
-    let mut memory = Memory { started, state: SeenState::Unknown, since: started, undelivered: None, failure: None };
+    let mut memory = Memory { turn: Default::default(), started, state: SeenState::Unknown, since: started, undelivered: None, failure: None };
     let mut looked: Option<Instant> = None;
     loop {
         let records = read_records(&ctx.home).map_err(EngineError::from)?;
         let row = records.by_id(id);
         let stopped = interrupted();
-        let mut ended = end_turn(ctx, row, harness, turn, stopped)?;
+        let mut ended = end_turn(ctx, row, timing, harness, turn, stopped)?;
         if turn.is_none() && row.is_none_or(is_done) {
             match finish_watch(&ctx.home, id, lock)? {
                 Some(kept) => lock = kept,
@@ -95,7 +96,7 @@ fn watch(
         let Some(row) = row else { continue };
         let by_watcher = runs_turns(row, harness)?;
         if by_watcher && turn.is_none() && row.mail_to > row.read_to.max(row.woke_to) {
-            *turn = begin_turn(ctx, &records, row, harness)?;
+            *turn = begin_turn(ctx, &records, row, timing, harness)?;
             ended = turn.is_none();
         }
         // 턴의 끝과 새 편지는 자주 보고, 상태의 판정은 확인 간격마다 한다. 방금 끝난 턴은 바로 본다.
@@ -155,11 +156,12 @@ fn runs_turns(row: &SessionRow, harness: &MakeHarness) -> Result<bool, PmError> 
 
 /// 깨울 편지로 턴 하나를 띄운다. 번호가 빈 행은 새 대화, 나눈 행은 원래 대화를 나눈 것, 그 밖은 이어 하기다. 띄우지 못하면 까닭을 적고, 같은
 /// 편지로 다시 띄우지 않는다.
-fn begin_turn(ctx: &Ctx, records: &Records, row: &SessionRow, harness: &MakeHarness) -> Result<Option<RunningTurn>, PmError> {
+fn begin_turn(ctx: &Ctx, records: &Records, row: &SessionRow, timing: &WatchTiming, harness: &MakeHarness) -> Result<Option<RunningTurn>, PmError> {
     let (home, id) = (&ctx.home, row.id);
     let lock = try_hold(&session_file(home, id, TURN_LOCK)).map_err(EngineError::from)?;
     let lock = lock.ok_or_else(|| EngineError::new("실행 오류", format!("세션 {} 의 턴을 다른 프로세스가 쥐고 있다", row.name)))?;
     let Some(woken) = take_wake(home, id)? else { return Ok(None) };
+    forget_ended_turn(home, id)?;
     let stop = session_file(home, id, STOP_FILE);
     match std::fs::remove_file(&stop) {
         Err(error) if !is_absent(&error) => return Err(EngineError::from(FsError::io(error, &stop)).into()),
@@ -189,14 +191,23 @@ fn begin_turn(ctx: &Ctx, records: &Records, row: &SessionRow, harness: &MakeHarn
             Err(error.into())
         }
         Err(error) => {
-            write_turn(home, id, false, Some(&error.to_string()))?;
+            let reason = error.to_string();
+            write_turn(home, id, false, Some(&reason))?;
+            tell_failure_without_work(ctx, row, &reason, timing, harness)?;
             Ok(None)
         }
     }
 }
 
 /// 도는 턴이 끝났거나 끊어야 하면 정리하고 참이다. 오류면 턴은 그대로 두어 부르는 쪽이 끊는다.
-fn end_turn(ctx: &Ctx, row: Option<&SessionRow>, harness: &MakeHarness, turn: &mut Option<RunningTurn>, interrupted: bool) -> Result<bool, PmError> {
+fn end_turn(
+    ctx: &Ctx,
+    row: Option<&SessionRow>,
+    timing: &WatchTiming,
+    harness: &MakeHarness,
+    turn: &mut Option<RunningTurn>,
+    interrupted: bool,
+) -> Result<bool, PmError> {
     let failed = |text: String| EngineError::new("실행 오류", text);
     let Some(running) = turn.as_mut() else { return Ok(false) };
     if let (true, Some(row)) = (running.tree.exited().map_err(failed)?, row) {
@@ -204,15 +215,22 @@ fn end_turn(ctx: &Ctx, row: Option<&SessionRow>, harness: &MakeHarness, turn: &m
         let code = running.tree.returncode().unwrap_or(-1);
         let (stdout, stderr) = running.tree.partial_output();
         log_turn(ctx, row.id, running, &format!("종료 {code}"))?;
-        let harness = harness(&running.harness).map_err(|error| failed(error.to_string()))?;
-        let mut error = harness.turn_error(code, &stdout, &stderr);
+        let own = harness(&running.harness).map_err(|error| failed(error.to_string()))?;
+        let mut error = own.turn_error(code, &stdout, &stderr);
         // 사용자가 그 대화를 창으로 열어 두었으면 줄을 그 창에 보낸다. 까닭은 그대로 적어, 다음 턴이 돌 때까지 상태를 모르는 것으로 본다.
-        match error.as_deref().and_then(|text| harness.hand_to_window(row, text, &running.line)) {
-            None | Some(Ok(()) | Err(SessionError::Queued(_))) => {}
-            Some(Err(unsent)) => error = Some(unsent.to_string()),
-        }
+        let handed = match error.as_deref().and_then(|text| own.hand_to_window(row, text, &running.line)) {
+            None => false,
+            Some(Ok(()) | Err(SessionError::Queued(_))) => true,
+            Some(Err(unsent)) => {
+                error = Some(unsent.to_string());
+                false
+            }
+        };
         write_turn(&ctx.home, row.id, false, error.as_deref())?;
         *turn = None;
+        if let Some(reason) = error.filter(|_| !handed) {
+            tell_failure_without_work(ctx, row, &reason, timing, harness)?;
+        }
         return Ok(true);
     }
     let Some(row) = row else {
@@ -225,16 +243,20 @@ fn end_turn(ctx: &Ctx, row: Option<&SessionRow>, harness: &MakeHarness, turn: &m
     if !(interrupted || replaced || session_file(&ctx.home, row.id, STOP_FILE).exists()) {
         return Ok(false);
     }
-    cut_turn(ctx, row.id, running, interrupted.then_some("지켜보는 프로세스가 끊겼다"))?;
+    let reason = interrupted.then_some("지켜보는 프로세스가 끊겼다");
+    cut_turn(ctx, row.id, running, reason)?;
     *turn = None;
+    if let Some(reason) = reason {
+        tell_failure_without_work(ctx, row, reason, timing, harness)?;
+    }
     Ok(true)
 }
 
 /// 턴을 끊고 적는다. 부탁받아 끊은 것이면 까닭이 없다.
 fn cut_turn(ctx: &Ctx, id: u64, turn: &mut RunningTurn, reason: Option<&str>) -> Result<(), PmError> {
     turn.tree.kill_tree().map_err(|text| EngineError::new("실행 오류", text))?;
-    log_turn(ctx, id, turn, "끊음")?;
-    Ok(write_turn(&ctx.home, id, false, reason)?)
+    write_turn(&ctx.home, id, false, reason)?;
+    log_turn(ctx, id, turn, "끊음")
 }
 
 /// 턴의 명령(글 제외)과 두 출력을 기록 파일에 덧붙인다.
@@ -249,6 +271,10 @@ fn log_turn(ctx: &Ctx, id: u64, turn: &RunningTurn, ended: &str) -> Result<(), P
 /// 하네스에 물은 상태와 그 상태가 이어진 시간. 묻지 못한 것은 닫힘이 아니라 모름이다.
 fn observe(ctx: &Ctx, row: &SessionRow, harness: &MakeHarness, memory: &mut Memory) -> Result<Observation, PmError> {
     let registered = !row.session.is_empty();
+    let turn = (row.woke_to, row.joined.clone());
+    if turn != memory.turn {
+        (memory.turn, memory.started, memory.since) = (turn, Instant::now(), Instant::now());
+    }
     let state = match harness(&row.harness).and_then(|harness| harness.state(row)) {
         Ok(SessionState::Failed(reason)) => {
             memory.failure = Some(reason);
@@ -343,24 +369,42 @@ fn notify_step(ctx: &Ctx, row: &SessionRow, act: WatchAct, failure: Option<&str>
         WatchAct::Notify(reason) => {
             let open = open_command(row, harness);
             let detail = match (reason, open) {
+                (NoticeReason::Failed, _) => failed_detail(ctx, row, failure, harness),
+                (NoticeReason::Closed, _) if lost(row, true, harness).is_some() => lost(row, true, harness).unwrap_or_default(),
                 (NoticeReason::Approval, Some(open)) => format!("사용자가 `{open}` 로 열어 정한다"),
                 (NoticeReason::Idle, _) => format!("되물었으나 제출이 없다. `pm session send {} '<글>'` 로 묻거나 `pm session end {} --force` 로 거둔다", row.name, row.name),
                 (NoticeReason::Unregistered, _) => {
                     format!("하네스가 이 폴더와 훅을 믿는지(Codex 는 `/hooks`), 로그인했는지 본다. 거두려면 `pm session end {} --force` 다. 기록 {}", row.name, shown(ctx, &session_file(&ctx.home, row.id, WATCH_LOG)))
                 }
-                (NoticeReason::Failed, _) => format!(
-                    "{}. 이어 가게 하려면 `pm session send {} '<글>'`, 거두려면 `pm session end {} --force` 다. 기록 {}",
-                    failure.unwrap_or("까닭을 읽지 못했다"),
-                    row.name,
-                    row.name,
-                    shown(ctx, &session_file(&ctx.home, row.id, WATCH_LOG))
-                ),
                 (_, Some(open)) => format!("`{open}` 로 열어 본다. 이어 가게 하려면 `pm session send {} '<글>'`, 거두려면 `pm session end {} --force` 다", row.name, row.name),
                 (_, None) => format!("이어 가게 하려면 `pm session send {} '<글>'`, 거두려면 `pm session end {} --force` 다", row.name, row.name),
             };
             tell_pm(ctx, row, reason, &detail, &still_open, timing, harness)
         }
     }
+}
+
+/// 메시지를 보내도 이어지지 않는 세션이면 할 일.
+fn lost(row: &SessionRow, closed: bool, harness: &MakeHarness) -> Option<String> {
+    harness(&row.harness).ok().and_then(|harness| dead_end(row, harness.can(row).delivery, closed))
+}
+
+fn failed_detail(ctx: &Ctx, row: &SessionRow, failure: Option<&str>, harness: &MakeHarness) -> String {
+    let (reason, name) = (failure.unwrap_or("까닭을 읽지 못했다"), &row.name);
+    if let Some(then) = lost(row, false, harness) {
+        return format!("{reason}. {then}");
+    }
+    let log = shown(ctx, &session_file(&ctx.home, row.id, WATCH_LOG));
+    format!("{reason}. 이어 가게 하려면 `pm session send {name} '<글>'`, 거두려면 `pm session end {name} --force` 다. 기록 {log}")
+}
+
+/// 맡은 일이 없는 세션의 방금 끝난 턴이 실패했으면 알린다. 표시를 붙일 일이 없고 지켜보기도 곧 끝나므로, 턴이 끝난 자리에서 한 번만 부른다.
+fn tell_failure_without_work(ctx: &Ctx, row: &SessionRow, reason: &str, timing: &WatchTiming, harness: &MakeHarness) -> Result<(), PmError> {
+    if !row.work.is_empty() {
+        return Ok(());
+    }
+    let detail = failed_detail(ctx, row, Some(reason), harness);
+    tell_pm(ctx, row, NoticeReason::Failed, &detail, &|records| records.by_id(row.id).is_some_and(|now| now.work.is_empty()), timing, harness)
 }
 
 fn tickets(row: &SessionRow) -> Vec<String> {

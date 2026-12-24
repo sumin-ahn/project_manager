@@ -4,7 +4,7 @@
 //! 앞에서 하고 글은 `멈춤: <까닭>` 과 다음에 칠 명령이다.
 
 use crate::cli::{flag, value, PmCommand};
-use crate::session_assign::{cmd_assign, post_known, AssignArgs};
+use crate::session_assign::{cmd_assign, dead_hint, post_known, AssignArgs};
 use crate::session_list::cmd_list;
 use crate::session_submit::{cmd_submit, SubmitArgs};
 use crate::text_arg::read_text_arg;
@@ -29,7 +29,7 @@ use pm_infra::session_harness::{harness_for, unreachable_problem, SessionError, 
 use pm_infra::session_next::next_lines;
 use pm_infra::session_store::{caller, mail, mails_after, mark_read, post, sessions_in_env, take_claim, NewMail};
 use pm_infra::session_watch::{ensure_watchers, run_watch};
-use pm_infra::session_wake::{missed_text, Missed, reach, wait_for_mail, HarnessWatch, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
+use pm_infra::session_wake::{failed_before_joining, missed_text, Missed, reach, wait_for_mail, HarnessWatch, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -437,6 +437,7 @@ fn cmd_join(ctx: &Ctx, name: &str, task: &str) -> Result<Exit, PmError> {
         if !matches!(state, Ok(SessionState::Closed)) {
             let shown = match &state {
                 Err(error) => format!("상태를 알 수 없다 ({error})"),
+                Ok(SessionState::Unknown(reason)) => format!("살아 있는지 알 수 없다. {reason}"),
                 Ok(_) => "살아 있다".to_string(),
             };
             return Err(stop(format!("같은 이름의 세션이 {shown}. 끝내려면 `pm session end {name}`")));
@@ -541,6 +542,9 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
     }
     stop_if_any(&problems)?;
     let to = to.expect("걸린 것이 없으면 받는 세션이 있다");
+    if let Some(reason) = failed_before_joining(ctx, &to)? {
+        return Err(stop(format!("메시지를 보내지 않았다. {reason}")));
+    }
     if guard.interrupted() {
         return Ok(Exit::Interrupted);
     }
@@ -559,6 +563,9 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
     let exit = match wake_or_reason(ctx, to.id)? {
         Ok(reached) => {
             ctx.out.line(&format!("보냄: 메시지 {} → {name}{}", sent.n, reach_note(reached)));
+            if let Some(hint) = dead_hint(&to).filter(|_| reached == Reach::OnJoin) {
+                ctx.out.line(&hint);
+            }
             Exit::Success
         }
         Err(Unreached::Interrupted) => {

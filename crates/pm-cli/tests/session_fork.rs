@@ -229,3 +229,29 @@ fn the_close_ends_the_forks_of_its_cluster() {
         assert_eq!(records.named(TASK, "developer").unwrap().session, source);
     }
 }
+
+/// 실패한 Codex 세션에 새 글을 보낸 직후는 곧 턴이 도는 때다. 나누지도 넘기지도 않는다. 그 글로 턴을 돌린 뒤에는 나눈다.
+#[test]
+fn a_codex_session_about_to_retry_is_not_forked() {
+    let lab = SessionLab::of("codex", "fork-retry");
+    let pm = lab.open_pm();
+    lab.assigned("developer", "T-0001");
+    let id = lab.row("developer").id;
+    std::fs::write(lab.home.join(format!(".project_manager/.local/sessions/{id}.turn")), "{\"running\": false, \"error\": \"종료 1. 한도 초과\"}").unwrap();
+    lab.shell(&pm, "pm session send developer '이어서'").ok();
+    let before = (lab.slots.leases(), lab.mails().len());
+    let fork = "pm session assign developer T-0002 '둘째' --fork";
+    lab.pm(None, &["board", "tier", "T-0001", "hard"]).ok();
+    for command in [fork, "pm session assign developer T-0001 '글'"] {
+        let text = lab.shell(&pm, command).exits(1);
+        assert!(text.contains("곧 턴이 시작된다"), "{command}\n{text}");
+        assert_eq!((lab.slots.leases(), lab.mails().len()), before, "{command}");
+    }
+    edit_records(&lab.engine_home(), |records| {
+        let row = records.by_id_mut(id).unwrap();
+        row.woke_to = row.mail_to;
+        Ok(())
+    })
+    .unwrap();
+    lab.shell(&pm, fork).ok();
+}
