@@ -15,9 +15,10 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_infra::clock::today_local;
 use pm_infra::ctx::Ctx;
 use pm_infra::doc_affected::{directory_touch_location, files_for_directory_touch_in, pages_for_touches, touch_checkout, uncovered_path_groups};
-use pm_infra::doc_lint::{lint_pages, OVERSIZED_LINES};
+use pm_infra::doc_lint::{lint_modules, lint_pages, ModuleLint, OVERSIZED_LINES};
 use pm_infra::doc_page_store::{load_error, load_pages, write_draft_page, DraftInput, Page};
 use pm_infra::doc_staleness::page_stale;
+use pm_infra::finish_store::touches_of;
 use pm_infra::freshness_lint::{freshness_owner_repo, DocCtx};
 use pm_infra::paths::{display, domain_dir};
 use pm_infra::repo_coordinates::{normalize_repo_path, RepoCoordError, RepoPath};
@@ -103,7 +104,7 @@ pub fn domain_command() -> Command {
         .subcommand(affected)
         .subcommand(capture)
         .subcommand(draft)
-        .subcommand(Command::new("lint").about("domain lint — freshness finding (advisory·exit 0)"))
+        .subcommand(Command::new("lint").about("페이지의 낡음·크기·이력(알림)과 모듈 문서의 문제·겹침(있으면 종료 1)"))
 }
 
 fn text(matches: &ArgMatches, id: &str) -> Option<String> {
@@ -192,8 +193,7 @@ fn cmd_list(doc: &DocCtx) -> Result<Exit, PmError> {
     Ok(Exit::Success)
 }
 
-/// `_touches_from_ticket` — 티켓 머리말 `touches`(글이면 하나, 목록이면 글 원소만, 앞뒤 공백 떼고 빈 것 제외). 없는 티켓·깨진
-/// 티켓은 엔진 오류다.
+/// `_touches_from_ticket` — 티켓 머리말 `touches`. 없는 티켓, 깨진 티켓, 꼴이 틀린 값은 엔진 오류다.
 fn touches_from_ticket(doc: &DocCtx, ticket: &str) -> Result<Vec<String>, EngineError> {
     let path = match find_ticket(doc.home, ticket, doc.out) {
         Ok((_, path)) => path,
@@ -201,14 +201,7 @@ fn touches_from_ticket(doc: &DocCtx, ticket: &str) -> Result<Vec<String>, Engine
         Err(FindTicketError::Engine(error)) => return Err(error),
     };
     let (fm, _) = load_ticket(&path).map_err(load_error)?;
-    Ok(match fm.get("touches") {
-        Some(Value::Str(touch)) => Some(py_strip(touch).to_string()).filter(|touch| !touch.is_empty()).into_iter().collect(),
-        Some(Value::Seq(items)) => items
-            .iter()
-            .filter_map(|item| item.as_str().map(py_strip).filter(|touch| !touch.is_empty()).map(str::to_string))
-            .collect(),
-        _ => Vec::new(),
-    })
+    touches_of(&path, &fm)
 }
 
 /// `_touches_from_tickets` — 쉼표로 나눈 티켓마다 touches 를 처음 나온 차례로 합친다(같은 글은 하나).
@@ -388,14 +381,21 @@ fn cmd_lint(doc: &DocCtx) -> Result<Exit, PmError> {
     let pages = pages_of(doc)?;
     let owner_repo = |page: &Page| -> Result<Option<PathBuf>, EngineError> { Ok(freshness_owner_repo(doc, &page.repo)?.ok()) };
     let findings = lint_pages(doc, &pages, &owner_repo, OVERSIZED_LINES)?;
-    if findings.is_empty() {
+    let modules = lint_modules(doc)?;
+    if findings.is_empty() && modules == ModuleLint::default() {
         doc.out.line("✓ domain freshness 양호");
         return Ok(Exit::Success);
     }
     for (kind, page, detail) in &findings {
         doc.out.line(&format!("  {kind}  ·  {page}  ·  {detail}"));
     }
-    Ok(Exit::Success)
+    for problem in &modules.problems {
+        doc.out.line(&format!("  {}  ·  {}  ·  {}", problem.kind, problem.path, problem.text));
+    }
+    for (path, reason) in &modules.unchecked {
+        doc.out.line(&format!("  module-unchecked  ·  {path}  ·  {reason}"));
+    }
+    Ok(if modules.problems.is_empty() { Exit::Success } else { Exit::Rejected })
 }
 
 #[cfg(test)]

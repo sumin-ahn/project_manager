@@ -1,7 +1,8 @@
 //! 현재-진실 문서 freshness 검사와 소유 저장소 해소 (Python `app/freshness_lint.py`).
 //!
 //! `verified_at` 고정 커밋을 판정하고(`DocGit::pin`) 유효하면 그 뒤에 엔진 코드 트리(`crates`)에 커밋이
-//! 있는지 본다. 문서의 `repo:` 는 `self`(홈 뿌리)와 `upstream`(local.conf `upstream.path` 의 경로형 checkout)만 받는다.
+//! 있는지 본다. 문서의 `repo:` 는 `self`(홈 뿌리), `upstream`(local.conf `upstream.path` 의 경로형 checkout),
+//! areas.md 에 등록한 저장소 이름(`.repos/<이름>.git`)을 받는다.
 //! 문서 없음·머리말 없음·`verified_at` 없음은 건너뛰고, 읽기 실패와 깨진 머리말·환경 실패는 엔진 오류다(T-1111 다른 동작
 //! 8~10).
 
@@ -12,7 +13,8 @@ use crate::fs::is_dir;
 use crate::git::GitRunner;
 use crate::manifest_store::strict_exists;
 use crate::out::Out;
-use crate::paths::{architecture_file, display, resolve_lenient, status_file};
+use crate::areas_store::registered_repo_names;
+use crate::paths::{architecture_file, bare_repo_path, display, resolve_lenient, status_file};
 use crate::stores::local_config;
 use crate::ticket_store::{load_ticket, LoadError};
 use crate::user_home::{expanded_user_path, UserPathError};
@@ -124,6 +126,12 @@ pub fn freshness_owner_repo(ctx: &DocCtx, owner: &Owner) -> Result<Result<PathBu
 }
 
 fn resolve_owner(ctx: &DocCtx, owner: &Owner) -> Result<Result<PathBuf, String>, EngineError> {
+    if let Owner::Text(name) = owner {
+        if ![OWNER_SELF, OWNER_UPSTREAM].contains(&name.as_str()) && registered_repo_names(ctx.home)?.contains(name) {
+            let bare = bare_repo_path(ctx.home, name);
+            return Ok(if is_dir(&bare)? { Ok(bare) } else { Err(format!("등록한 저장소 {name} 의 {} 가 없다", display(&bare))) });
+        }
+    }
     match owner_value_reason(owner) {
         Some(Ok(())) => return Ok(Ok(ctx.home.root.clone())),
         Some(Err(reason)) => return Ok(Err(reason)),

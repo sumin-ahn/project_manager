@@ -11,7 +11,7 @@ use crate::ctx::Ctx;
 use crate::ctx_hooks::{claim_notice, context_status, judge_context, recall_principles, reset_principles, CtxDecision, NoticeClaim};
 use crate::delegate_channel_hook::{claude_delegate_hook, codex_pretooluse, codex_subagent_start, read_hook_object};
 use crate::fs::utf8_error_message;
-use crate::guard::{judge_git_check_command, judge_tool_input, record_git_grants, GrantError, GuardSite, Judgment, ShellName};
+use crate::guard::{hidden_round_refusal, judge_git_check_command, judge_tool_input, record_git_grants, GrantError, GuardSite, Judgment, ShellName};
 use crate::hook_readers::{claude_transcript_reading, codex_rollout_tokens, statusline_tokens, TranscriptReading};
 use crate::paths::display;
 use crate::pool_store::read_records;
@@ -27,7 +27,7 @@ use pm_core::hook_rules::{
     claude_is_subagent, claude_merge_additional_context, claude_pre_tool_use_output, claude_recall_signal, claude_warn_output,
     codex_ctx_warn_envelope, codex_git_check_envelope, codex_is_subagent, codex_recall_signal, hook_event, hook_session, model_text_field,
     recall_failure_text, recovery_failure_text, role_grant_text, statusline_line, statusline_unavailable, statusline_with_notice, system_message_envelope,
-    tool_input_object, CodexFeature, FeatureKind, PRE_TOOL_USE, USER_PROMPT_SUBMIT,
+    tool_input_object, CodexFeature, FeatureKind, DENY, PRE_TOOL_USE, USER_PROMPT_SUBMIT,
 };
 use pm_core::platform::Os;
 use pm_core::principle_rules::RecallOn;
@@ -193,8 +193,23 @@ fn token_count(tokens: i128) -> Result<u64, EngineError> {
     u64::try_from(tokens).map_err(|_| EngineError::new("값 오류", format!("토큰 수를 다룰 수 없다: {tokens}")))
 }
 
-/// `pm hook claude ctx` — 주 스레드의 PreToolUse·UserPromptSubmit 만 판정한다. 압축 경계 처리, 구간 안내, 원칙 recall 을 합친다(모두 막지 않음).
+/// 판정을 내지 않은 리뷰 세션이 구현 라운드를 열려는 호출의 거절 글.
+pub(crate) fn refused_reading(ctx: &Ctx, session: &str, payload: &JValue) -> Result<Option<String>, PmError> {
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    match (records.by_session(session), tool_input_object(payload)) {
+        (Some(row), Some(tool_input)) => hidden_round_refusal(ctx, row, &tool_input),
+        _ => Ok(None),
+    }
+}
+
+/// `pm hook claude ctx` — 주 스레드의 PreToolUse·UserPromptSubmit 만 판정한다. 압축 경계 처리, 구간 안내, 원칙 recall 을 합친다(모두
+/// 막지 않음). 막는 것은 하나다. 판정을 내지 않은 리뷰가 구현 라운드를 여는 호출은 서브에이전트의 것도 막는다. 읽기 도구까지 받는 훅이 이것뿐이다.
 pub fn claude_ctx(ctx: &Ctx, payload: &JValue) -> Result<ClaudeCtxOutcome, PmError> {
+    if hook_event(payload) == Some(PRE_TOOL_USE) {
+        if let Some(refused) = refused_reading(ctx, hook_session(payload), payload)? {
+            return Ok(ClaudeCtxOutcome { output: claude_pre_tool_use_output(DENY, &refused), stderr: Vec::new() });
+        }
+    }
     let event = match hook_event(payload) {
         Some(event @ (PRE_TOOL_USE | USER_PROMPT_SUBMIT)) if !claude_is_subagent(payload) => event,
         _ => return Ok(ClaudeCtxOutcome::default()),
@@ -507,6 +522,9 @@ fn codex_git_check(ctx: &Ctx, payload: &JValue) -> Result<JValue, PmError> {
         judge_tool_input(ctx, &site, tool, &tool_input)?
     } else {
         let Some(command) = tool_input.get("command").and_then(JValue::as_str) else { return Ok(empty()) };
+        if let Some(refused) = refused_reading(ctx, session, payload)? {
+            return Ok(codex_git_check_envelope(DENY, &refused));
+        }
         // Codex 훅 입력에는 셸이 없다 — Windows 는 어느 셸이 돌릴지 몰라 unknown, 그 밖은 bash 문법 셸.
         let shell = if Os::CURRENT == Os::Windows { ShellName::Unknown } else { ShellName::Bash };
         judge_git_check_command(ctx, &site, command, shell, false)?

@@ -51,10 +51,13 @@ const LOCK_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 fn wait_on_lock(child: &mut std::process::Child, lock: &Path) {
     let lock = lock.canonicalize().unwrap();
     let fds = PathBuf::from(format!("/proc/{}/fd", child.id()));
+    // 막 실행되는 자식에는 이 시험이 쥔 잠금 파일의 손잡이가 잠깐 남아 있다. 명령 줄이 `pm` 의 것이 된 뒤의 손잡이만 본다.
+    let command = PathBuf::from(format!("/proc/{}/cmdline", child.id()));
+    let runs = || std::fs::read(&command).is_ok_and(|text| text.split(|byte| *byte == 0).next().is_some_and(|program| program.ends_with(b"/pm")));
     let started = std::time::Instant::now();
     loop {
         assert!(child.try_wait().unwrap().is_none(), "잠금을 쥔 동안 명령이 끝났다");
-        let holds = std::fs::read_dir(&fds).map(|entries| entries.flatten().any(|entry| std::fs::read_link(entry.path()).is_ok_and(|target| target == lock))).unwrap_or(false);
+        let holds = runs() && std::fs::read_dir(&fds).map(|entries| entries.flatten().any(|entry| std::fs::read_link(entry.path()).is_ok_and(|target| target == lock))).unwrap_or(false);
         if holds {
             return;
         }

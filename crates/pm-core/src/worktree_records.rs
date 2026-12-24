@@ -254,6 +254,8 @@ pub struct WorkCommit {
     pub sha: String,
     pub patch: String,
     pub tests: Vec<(String, i64)>,
+    /// 고친 모듈 가운데 시험이 없는 것의 이름. 비면 적지 않는다.
+    pub no_tests: Vec<String>,
 }
 
 /// 열린 일 한 줄. 맡길 때 적고 제출하면 지운다.
@@ -334,15 +336,24 @@ impl RowFields<'_> {
 impl WorkCommit {
     fn from_value(value: &JValue) -> Option<WorkCommit> {
         let text = |key: &str| value.get(key).and_then(JValue::as_str).map(str::to_string);
-        Some(WorkCommit { sha: text("sha")?, patch: text("patch")?, tests: read_tests(value.get("tests"))? })
+        let no_tests = match value.get("no_tests") {
+            None => Vec::new(),
+            Some(JValue::Arr(names)) => names.iter().map(|name| name.as_str().map(str::to_string)).collect::<Option<_>>()?,
+            Some(_) => return None,
+        };
+        Some(WorkCommit { sha: text("sha")?, patch: text("patch")?, tests: read_tests(value.get("tests"))?, no_tests })
     }
 
     fn to_value(&self) -> JValue {
-        JValue::Obj(vec![
+        let mut pairs = vec![
             ("sha".to_string(), JValue::Str(self.sha.clone())),
             ("patch".to_string(), JValue::Str(self.patch.clone())),
             ("tests".to_string(), write_tests(&self.tests)),
-        ])
+        ];
+        if !self.no_tests.is_empty() {
+            pairs.push(("no_tests".to_string(), text_array(&self.no_tests)));
+        }
+        JValue::Obj(pairs)
     }
 }
 

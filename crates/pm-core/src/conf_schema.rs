@@ -3,6 +3,7 @@
 //! 값은 모두 글이다. 키는 앞뒤 공백만 떼고(대소문자·점은 그대로) 같은 키는 뒤 값이 이긴다(첫 자리 유지).
 //! v1.10 구표기 키는 다리(`bridge_rules`)만 안다. 엔진은 그 키를 모르는 키로 보고 값을 읽지 않는다(다음 쓰는 `pm update` 가 옮긴다).
 
+use crate::session_rules::module_name_ok;
 use pm_pycompat::pyfmt::{py_lstrip, py_repr_str, py_splitlines, py_strip};
 
 /// `parse` — `키=값` 줄. 뒤 값이 이긴다(파이썬 dict 대입: 첫 자리 유지).
@@ -129,7 +130,7 @@ mod tests {
 // 않는다(3단계 설계 PM 결정 P4: Rust 판은 파이썬 실행 파일 설정을 쓰지 않는다). 그래서 필수 키가 없다.
 
 pub const HARNESS_CHOICES: [&str; 3] = ["claude", "codex", "opencode"];
-pub const ROLE_CHOICES: [&str; 4] = ["developer", "researcher", "architect", "code-reviewer"];
+pub const ROLE_CHOICES: [&str; 5] = ["developer", "researcher", "architect", "code-reviewer", "qa"];
 /// 티어(`delegate.<role>.hard.*`)를 갖는 역할.
 pub const TIERED_ROLES: [&str; 1] = ["developer"];
 /// 안내 문서 자리 글 → 키 (`OPERATIONAL_CONF_KEYS`, 선언 순서 4개).
@@ -683,7 +684,22 @@ fn platform_command_name(key: &str) -> Option<&str> {
         .then(|| segments[1])
 }
 
-/// `_delegate_pattern_for(rest)` — `delegate.` 아래 닫힌 문법(역할 키와 모델 별칭 표).
+/// 이 난이도의 설정 묶음 이름 — 그 모듈의 칸이 하나라도 적혀 있으면 `developer.<모듈>`, 아니면 `developer`. 반만 찬 묶음을 다른 묶음의 값으로
+/// 메우지 않게 하려고 하나라도 있으면 모듈의 것이다.
+pub fn developer_unit(conf: &[(String, String)], module: Option<&str>, hard: bool) -> String {
+    const DEVELOPER: &str = "developer";
+    let tier = if hard { ".hard" } else { "" };
+    let filled = |module: &str| {
+        let written = |suffix: &str| get(conf, &format!("delegate.{DEVELOPER}.{module}{tier}.{suffix}")).is_some_and(|value| !py_strip(value).is_empty());
+        ROLE_SUFFIXES.into_iter().any(written)
+    };
+    match module.filter(|module| filled(module)) {
+        Some(module) => format!("{DEVELOPER}.{module}"),
+        None => DEVELOPER.to_string(),
+    }
+}
+
+/// `_delegate_pattern_for(rest)` — `delegate.` 아래 닫힌 문법(역할 키와 모델 별칭 표). `developer` 뒤에는 모듈 이름 하나가 올 수 있다.
 fn delegate_pattern_for(rest: &[&str]) -> Option<&'static str> {
     let (&role, mut tail) = rest.split_first()?;
     if role == "model_alias" {
@@ -692,13 +708,17 @@ fn delegate_pattern_for(rest: &[&str]) -> Option<&'static str> {
     if !ROLE_CHOICES.contains(&role) {
         return None;
     }
+    let of_module = TIERED_ROLES.contains(&role) && tail.len() > 1 && !["hard", "fallback"].contains(&tail[0]) && module_name_ok(tail[0]);
+    if of_module {
+        tail = &tail[1..];
+    }
     if tail.first() == Some(&"hard") {
         if !TIERED_ROLES.contains(&role) {
             return None; // 티어가 없는 역할의 hard 칸은 어디서도 읽히지 않는다.
         }
         tail = &tail[1..];
     }
-    if tail.first() == Some(&"fallback") {
+    if tail.first() == Some(&"fallback") && !of_module {
         tail = &tail[1..];
     }
     (tail.len() == 1 && ROLE_SUFFIXES.contains(&tail[0])).then_some(DELEGATE_ROLE_PATTERN)
@@ -775,6 +795,22 @@ mod key_table_tests {
     use super::*;
 
     const CTX_KEYS: [&str; 3] = ["ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct"];
+
+    /// 모듈마다의 구현 값과 `qa` 의 값. 하나라도 적은 모듈은 그 묶음을 통째로 쓴다.
+    #[test]
+    fn module_and_qa_keys() {
+        for known in ["delegate.developer.order.harness", "delegate.developer.web-admin.hard.model", "delegate.qa.reasoning", "delegate.developer.hard.model", "delegate.developer.fallback.model"] {
+            assert_eq!(pattern_for(known), Some(DELEGATE_ROLE_PATTERN), "{known}");
+        }
+        for unknown in ["delegate.developer.x-hard.model", "delegate.qa.hard.model", "delegate.architect.order.model", "delegate.developer.order.fallback.model", "delegate.developer.order", "delegate.developer.Order.model"] {
+            assert_eq!(pattern_for(unknown), None, "{unknown}");
+        }
+        let conf = parse("delegate.developer.order.model=opus\ndelegate.developer.pay.harness=\n");
+        assert_eq!(developer_unit(&conf, Some("order"), false), "developer.order");
+        for (module, hard) in [(Some("order"), true), (Some("pay"), false), (Some("web"), false), (None, false)] {
+            assert_eq!(developer_unit(&conf, module, hard), "developer", "{module:?} {hard}");
+        }
+    }
 
     /// P4 와 표의 생성자 규칙, ctx 기본값, `unknown()`, D11 줄 끝을 한 번에 본다(계약 시험 한 행).
     #[test]

@@ -7,8 +7,8 @@
 use crate::cli::{flag, value};
 use clap::error::ErrorKind;
 use clap::{Arg, ArgMatches, Command};
-use pm_core::conf_schema::{HARNESS_CHOICES, ROLE_CHOICES, TIERED_ROLES};
-use pm_core::delegate_run_rules::TIER_CHOICES;
+use pm_core::conf_schema::{HARNESS_CHOICES, TIERED_ROLES};
+use pm_core::delegate_run_rules::{RUN_ROLES, TIER_CHOICES};
 use pm_core::review::INTERNAL_REVIEW_ROLE;
 use pm_infra::delegate_records::is_valid_cluster_id;
 use pm_pycompat::pyfmt::py_strip;
@@ -73,7 +73,7 @@ pub fn delegate_command() -> Command {
         .disable_help_subcommand(true)
         .args_conflicts_with_subcommands(true)
         .subcommand_negates_reqs(true)
-        .arg(opt("role", "role", "ROLE").help("위임 역할(권한 기준 자동 매핑)").required(true).value_parser(ROLE_CHOICES))
+        .arg(opt("role", "role", "ROLE").help("위임 역할(권한 기준 자동 매핑)").required(true).value_parser(RUN_ROLES))
         .arg(opt("prompt_file", "prompt-file", "PATH").help("PM 이 만든 task 프롬프트 파일(자족·repo 경계 안). code-reviewer 묶음 리뷰는 엔진이 프롬프트를 조립하므로 주지 않는다").value_parser(clap::value_parser!(PathBuf)))
         .arg(opt("cwd", "cwd", "ABSPATH").help("위임 대상 작업공간(절대경로·모든 역할 필수)").required(true).value_parser(clap::value_parser!(PathBuf)))
         .arg(opt("tier", "tier", "TIER").help("developer 2티어(normal/hard·비-개발 역할 지정 시 usage error)").value_parser(TIER_CHOICES))

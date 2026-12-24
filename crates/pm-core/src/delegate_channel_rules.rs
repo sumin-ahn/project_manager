@@ -1,7 +1,7 @@
 //! 위임 채널 판정이 쓰는 이름과 카드 model 값 규칙 (Python `domain/delegate_channel_rules.py` 의 R4-01 몫).
 //!
 //! 판정 표(`app/delegate_channel.py::decide`)와 훅 응답 꼴(`_result`)은 R4-10 이 옮긴다. 같은 값 상수 넷(`DELEGATE_ROLES`,
-//! `DELEGATE_TIERS`, `_DELEGATE_SWITCH_KEY`, `_REVIEW_ROLE`)은 두지 않고 `conf_schema::ROLE_CHOICES`,
+//! `DELEGATE_TIERS`, `_DELEGATE_SWITCH_KEY`, `_REVIEW_ROLE`)은 두지 않고 `delegate_run_rules::RUN_ROLES`,
 //! `delegate_run_rules::{TIER_CHOICES, DELEGATE_ENABLED_KEY}`, `review::INTERNAL_REVIEW_ROLE` 를 쓴다.
 
 use crate::conf_schema::get;

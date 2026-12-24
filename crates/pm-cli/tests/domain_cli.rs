@@ -134,10 +134,14 @@ fn affected_ticket_reads_and_strips_touches() {
     simple(&h, "a.md", "A", "src/a.py");
     simple(&h, "b.md", "B", "src/b.py");
     simple(&h, "c.md", "C", "src/c.py");
-    ticket(&h, "T-9999", r#"["src/a.py", " src/b.py", "  ", "	src/c.py ", 7]"#);
+    ticket(&h, "T-9999", r#"["src/a.py", " src/b.py", "  ", "	src/c.py ", "none"]"#);
     assert_eq!(h.ok(&["domain", "affected", "--ticket", "T-9999"]).out, "  A  ·  src/a.py\n  B  ·  src/b.py\n  C  ·  src/c.py\n");
     ticket(&h, "T-0001", r#""  src/c.py  ""#);
     assert_eq!(h.ok(&["domain", "affected", "--ticket", "T-0001"]).out, "  C  ·  src/c.py\n");
+    // 글이 아닌 값은 말없이 빼지 않고 티켓의 경로와 까닭으로 멈춘다.
+    ticket(&h, "T-0002", r#"["src/a.py", 7]"#);
+    let run = h.run(&["domain", "affected", "--ticket", "T-0002"]);
+    assert!(run.code == 1 && run.err.contains("T-0002") && run.err.contains("글이 아닌 값이 있다: int"), "{}{}", run.out, run.err);
 }
 
 /// `test_affected_ticket_no_touches_prints_none` — touches 없음·빈 글.
@@ -655,4 +659,42 @@ fn broken_page_is_engine_error_for_every_subcommand() {
         assert_eq!((run.code, run.out.as_str()), (1, ""), "{args:?}");
         assert!(run.err.starts_with("[엔진 오류] DomainPageEnumerationError: "), "{args:?} {}", run.err);
     }
+}
+
+// ── 모듈 문서 ──
+
+fn module_page(h: &LHome, name: &str, covers: &str) {
+    page(h, name, &format!("title: {name}\ntype: module\nrepo: project_manager\ncovers: [{covers}]\n{FRESH}"), &format!("\n[[{}]]\n", if name == "one.md" { "two" } else { "one" }));
+}
+
+/// 모듈 문서의 문제와 겹침은 종료 1 이다. 그 밖의 지적만 있으면 0 이고, 파일 목록을 얻지 못한 저장소는 확인하지 못했다고만 알린다.
+#[test]
+fn lint_refuses_broken_module_documents() {
+    let h = slot_home("dom-lint-module");
+    let slot = h.path(SLOT);
+    h.write(&format!("{SLOT}/src/a.rs"), "a\n");
+    h.write(".project_manager/areas.md", "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| project_manager |  |  | none |  | main |  |  |\n");
+    common::git(&h.tmp, &slot, &["add", "-A"]);
+    common::git(&h.tmp, &slot, &["commit", "-q", "-m", "a"]);
+    let bare = h.path(".repos/project_manager.git");
+    common::git(&h.tmp, &h.path("."), &["clone", "-q", "--bare", &slot.display().to_string(), &bare.display().to_string()]);
+    module_page(&h, "one.md", "src/**");
+    module_page(&h, "two.md", "docs/**");
+    let lint = |h: &LHome| {
+        let run = h.run(&["domain", "lint"]);
+        (run.code, run.out + &run.err)
+    };
+    let (code, out) = lint(&h);
+    assert_eq!(code, 0, "{out}");
+    module_page(&h, "two.md", "src/a.rs");
+    let (code, out) = lint(&h);
+    assert!(code == 1 && out.contains("src/a.rs") && out.contains("one.md") && out.contains("two.md"), "{code} {out}");
+    module_page(&h, "two.md", "");
+    let (code, out) = lint(&h);
+    assert!(code == 1 && out.contains("two.md"), "{code} {out}");
+    // 등록한 저장소가 아직 없으면 겹침을 파일로 확인할 수 없다.
+    module_page(&h, "two.md", "src/a.rs");
+    std::fs::rename(&bare, h.path("moved.git")).unwrap();
+    let (code, out) = lint(&h);
+    assert!(code == 0 && out.contains("module-unchecked"), "{code} {out}");
 }

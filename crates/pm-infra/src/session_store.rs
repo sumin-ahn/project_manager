@@ -5,7 +5,7 @@
 
 use crate::clock::{now_local, Clock};
 use crate::env::Env;
-use crate::fs::{append_atomic, is_absent, read_bytes, read_text, write_atomic, write_atomic_shared, FsError};
+use crate::fs::{append_atomic, is_absent, read_bytes, read_text, when_free, write_atomic, write_atomic_shared, FsError};
 use crate::paths::{display, home_at, mail_file, pm_home_declaration, resolve_lenient, session_claim_file, session_fill_file, session_seen_file, PathError};
 use crate::pool_store::{edit_records, read_records, with_lease_lock, Records};
 use crate::task_store::check_task_name;
@@ -324,7 +324,7 @@ pub fn read_seen(home: &Home, session: &str) -> Result<Option<Seen>, EngineError
         Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    let at = std::fs::metadata(&path).and_then(|metadata| metadata.modified()).map_err(|error| FsError::io(error, &path))?;
+    let at = when_free(|| std::fs::metadata(&path)?.modified()).map_err(|error| FsError::io(error, &path))?;
     let row = loads(&text).map_err(|error| EngineError::new("형식 오류", format!("{} 를 읽을 수 없다: {}", display(&path), error.message)))?;
     let field = |key: &str| row.get(key).and_then(JValue::as_str).map(str::to_string);
     let pct = row.get("pct").and_then(JValue::as_int).and_then(|pct| i64::try_from(pct).ok());
@@ -344,9 +344,12 @@ pub struct Moved {
     pub from: u64,
     pub work: Work,
     pub files: Vec<String>,
+    /// 함께 옮긴 PM 홈 문서.
+    pub docs: Vec<String>,
 }
 
-/// 티켓의 열린 일 한 줄(라운드, 커밋, 허락 포함)과 그 슬롯에서 `from` 의 표시를 `to` 로 옮긴다. 일이 이미 없거나 그 슬롯의 일이 하나가
+/// 티켓의 열린 일 한 줄(라운드, 커밋, 허락 포함)과 그 슬롯에서 `from` 의 표시를 `to` 로 옮긴다. PM 홈 문서의 표시는 `from` 에 다른 일이
+/// 없을 때만 옮긴다. 있으면 `from` 이 그 일을 낼 때 함께 낸다. 일이 이미 없거나 그 슬롯의 일이 하나가
 /// 아니면 까닭이고 아무것도 바꾸지 않는다.
 pub fn move_work(records: &mut Records, from: u64, to: u64, ticket: &str) -> Result<Moved, String> {
     if records.by_id(to).is_none() {
@@ -360,9 +363,15 @@ pub fn move_work(records: &mut Records, from: u64, to: u64, ticket: &str) -> Res
         return Err(format!("{} 가 같은 슬롯에서 맡은 일이 하나가 아니다", row.name));
     }
     let work = row.work.remove(at);
+    let last = row.work.is_empty();
     let files = remark(records, &work, from, Some(to));
+    let mut docs = Vec::new();
+    for (path, holder) in records.home_editing.iter_mut().filter(|(_, holder)| last && *holder == from) {
+        *holder = to;
+        docs.push(path.clone());
+    }
     records.by_id_mut(to).expect("앞에서 본 행").work.push(work.clone());
-    Ok(Moved { from, work, files })
+    Ok(Moved { from, work, files, docs })
 }
 
 /// 옮긴 것을 원래대로 되돌린다. 앞 세션의 행이 그 사이 없어졌으면 일과 표시를 지운다.
@@ -372,6 +381,13 @@ pub fn give_back(records: &mut Records, to: u64, moved: Moved) {
     }
     let kept = records.by_id(moved.from).is_some();
     remark(records, &moved.work, to, kept.then_some(moved.from));
+    records.home_editing.retain_mut(|(path, holder)| {
+        if *holder != to || !moved.docs.contains(path) {
+            return true;
+        }
+        *holder = moved.from;
+        kept
+    });
     if let Some(row) = records.by_id_mut(moved.from) {
         row.work.push(moved.work);
     }

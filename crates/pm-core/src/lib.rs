@@ -68,6 +68,7 @@ pub mod manager_launch_rules;
 pub mod manifest_rules;
 pub mod markdown_text;
 pub mod model_lint;
+pub mod module_rules;
 pub mod platform;
 pub mod prefix_rules;
 pub mod principle_rules;

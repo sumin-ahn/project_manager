@@ -11,6 +11,8 @@ use crate::text_arg::read_text_arg;
 use clap::{ArgAction, ArgMatches, Command};
 use pm_core::bootstrap_report::posix_path_text;
 use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::finish_rules::is_changed_test_path;
+use pm_core::review_state::{rejected_findings, review_engine_error};
 use pm_core::session_rules::{copula, mail_head, message_text_problem, parse_session_name, submit_records, Mail, MailKind, SessionRole, CONTENT_LIMIT_CHARS, PM_NAME, WatchTiming};
 use pm_core::shell_render::shlex_quote;
 use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
@@ -18,9 +20,13 @@ use pm_infra::clock::now_local;
 use pm_infra::cluster_store::{cluster_field, BRANCH_KEY};
 use pm_infra::ctx::Ctx;
 use pm_infra::harness::delegate_env::harness_profile;
-use pm_infra::fs::{is_absent, read_text, FsError};
+use pm_infra::doc_affected::{pages_for_work, work_touches};
+use pm_infra::doc_page_store::{load_pages, module_docs};
+use pm_infra::freshness_lint::DocCtx;
+use pm_infra::fs::{is_absent, is_dir, is_file, read_text, FsError};
+use pm_infra::guard::reviewer_notes;
 use pm_infra::hook_sets::wait_hook_problem;
-use pm_infra::paths::{display, resolve_lenient, session_file, session_fill_file, session_notes_file, session_seen_file, slot_path};
+use pm_infra::paths::{display, domain_dir, resolve_lenient, session_file, session_fill_file, session_notes_file, session_seen_file, slot_path};
 use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::process::InterruptGuard;
 use pm_infra::session_board::{records_of, role_card, round_path, round_shown, shown, work_summary, TicketFacts};
@@ -30,6 +36,7 @@ use pm_infra::session_next::next_lines;
 use pm_infra::session_store::{caller, mail, mails_after, mark_read, post, sessions_in_env, take_claim, NewMail};
 use pm_infra::session_watch::{ensure_watchers, run_watch};
 use pm_infra::session_wake::{failed_before_joining, missed_text, Missed, reach, wait_for_mail, HarnessWatch, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
+use pm_infra::test_copy::copy_path;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -307,7 +314,7 @@ pub(crate) fn reach_note(reached: Reach) -> &'static str {
 // ── 맡은 일 보이기 ────────────────────────────────────────────────────────
 
 /// 상한까지만 내용을 싣는 자리.
-struct Content {
+pub(crate) struct Content {
     left: usize,
     /// 하네스가 도구 출력의 가운데를 자르면, 자르지 않는 바이트 수에서 남은 것.
     bytes_left: Option<usize>,
@@ -317,7 +324,7 @@ struct Content {
 const CLOSING_BYTES: usize = 2_000;
 
 impl Content {
-    fn new(ctx: &Ctx, row: &SessionRow) -> Content {
+    pub(crate) fn new(ctx: &Ctx, row: &SessionRow) -> Content {
         let limit = harness_for(ctx, &row.harness).ok().and_then(|harness| harness.can(row).output_bytes);
         Content { left: CONTENT_LIMIT_CHARS, bytes_left: limit.map(|limit| limit.saturating_sub(CLOSING_BYTES)) }
     }
@@ -349,7 +356,7 @@ impl Content {
     }
 
     /// 파일의 제목 줄과 내용. 길면 경로만, 없으면 없다고 적는다.
-    fn file(&mut self, path: &Path, shown: &str) -> Result<Vec<String>, EngineError> {
+    pub(crate) fn file(&mut self, path: &Path, shown: &str) -> Result<Vec<String>, EngineError> {
         let text = match read_text(path) {
             Ok(text) => text,
             Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(vec![format!("=== {shown} (없음)")]),
@@ -362,37 +369,125 @@ impl Content {
     }
 }
 
-/// 맡은 일들의 요약 줄과 리뷰의 범위.
+/// 한 번에 맡은 일들의 요약 줄. 리뷰와 시험이면 볼 범위가, 리뷰면 사본과 볼 곳이 이어진다.
 fn work_lines(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) -> Result<Vec<String>, PmError> {
     let mut lines = Vec::new();
     for work in works {
         lines.extend(work_summary(ctx, records, row, work)?);
-        lines.extend(review_range(ctx, work)?.map(|range| format!("  범위: {range}")));
+    }
+    let Some(work) = works.first().filter(|work| [SessionRole::CodeReviewer, SessionRole::Qa].iter().any(|role| role.as_str() == work.role)) else { return Ok(lines) };
+    let mut tickets = Vec::new();
+    for ticket in works.iter().filter_map(|work| work.ticket.as_deref()) {
+        tickets.extend(TicketFacts::load(ctx, ticket)?.ok());
+    }
+    let (Some(cluster), Some(slot)) = (work.cluster.clone().or_else(|| tickets.first().map(|ticket| ticket.cluster.clone())), &work.slot) else { return Ok(lines) };
+    let tree = slot_path(&ctx.home, slot);
+    let range = match change_range(ctx, &cluster, &tree)? {
+        Ok(range) => range,
+        Err(problem) => {
+            lines.push(format!("  범위: {problem}"));
+            return Ok(lines);
+        }
+    };
+    let quoted = |path: &Path| shlex_quote(&posix_path_text(path));
+    lines.push(format!("  범위: git -C {} diff {range}", quoted(&tree)));
+    if work.role == SessionRole::CodeReviewer.as_str() {
+        let copy = copy_path(&ctx.home, slot);
+        if is_dir(&copy).map_err(EngineError::from)? {
+            let commit = git_text(ctx, &copy, &["rev-parse", "--short", "HEAD"])?;
+            lines.push(format!("  시험 사본: {} (커밋 {}). 결함을 넣어 볼 때는 슬롯이 아니라 여기에 넣는다", quoted(&copy), commit.trim()));
+        }
+        lines.extend(places_to_look(ctx, &tree, &range, &tickets)?);
+        for ticket in &tickets {
+            match readable_rejections(ticket)? {
+                Ok(found) => lines.extend(found.iter().map(|(id, reason)| format!("  받아들여지지 않은 지적: {} {id}. {reason}", ticket.id))),
+                // 리뷰하는 세션은 티켓을 고칠 수 없다. 나머지는 모두 보인다.
+                Err(reason) => lines.push(format!("  받아들여지지 않은 지적: {} 의 판정을 읽을 수 없다({reason}). PM 에게 알린다: `pm session send pm '<글>'`", ticket.id)),
+            }
+        }
     }
     Ok(lines)
 }
 
-/// 맡은 라운드의 (파일, 보이는 경로).
-fn work_rounds<'w>(ctx: &'w Ctx, works: &'w [Work]) -> impl Iterator<Item = (PathBuf, String)> + 'w {
-    works.iter().filter_map(|work| work.round.as_deref()).map(|round| (round_path(ctx, round), round_shown(ctx, round)))
+/// 이 티켓에서 PM 이 받아들이지 않은 지적의 번호와 까닭. 판정 블록을 읽을 수 없으면 그 까닭이다. 너무 깊은 JSON 은 엔진 오류다.
+pub(crate) fn readable_rejections(ticket: &TicketFacts) -> Result<Result<Vec<(String, String)>, String>, PmError> {
+    match rejected_findings(&ticket.text, &ticket.rounds) {
+        Err(error) if error.json_too_deep => Err(review_engine_error(error).into()),
+        found => Ok(found.map_err(|error| error.message)),
+    }
 }
 
-/// 리뷰 일의 변경 범위를 보는 명령. 리뷰가 아니면 None 이다.
-fn review_range(ctx: &Ctx, work: &Work) -> Result<Option<String>, PmError> {
-    let (Some(cluster), Some(slot)) = (&work.cluster, &work.slot) else { return Ok(None) };
-    if work.role != SessionRole::CodeReviewer.as_str() {
-        return Ok(None);
+/// 리뷰가 볼 곳을 정하는 데 쓸 사실. 해당하는 것이 없으면 줄이 없다.
+fn places_to_look(ctx: &Ctx, tree: &Path, range: &str, tickets: &[TicketFacts]) -> Result<Option<String>, PmError> {
+    let mut facts = Vec::new();
+    let changed = git_text(ctx, tree, &["diff", "--name-only", "--no-renames", "-z", range])?;
+    if !changed.split('\0').any(is_changed_test_path) {
+        facts.push("시험 파일의 변경이 없음".to_string());
     }
+    if !tickets.iter().any(|ticket| ticket.last_submitted(SessionRole::Qa.as_str()).is_some()) {
+        facts.push("QA 라운드가 없음".to_string());
+    }
+    let mut untested: Vec<String> = tickets.iter().flat_map(|ticket| &ticket.rounds).flat_map(|round| submit_records(&round.text)).flat_map(|record| record.no_tests()).collect();
+    untested.sort_unstable();
+    untested.dedup();
+    if !untested.is_empty() {
+        facts.push(format!("시험이 없는 모듈: {}", untested.join(", ")));
+    }
+    Ok((!facts.is_empty()).then(|| format!("  볼 곳: {}", facts.join(", "))))
+}
+
+fn git_text(ctx: &Ctx, tree: &Path, args: &[&str]) -> Result<String, PmError> {
+    let found = ctx.git.run(tree, args, &[], Some(pm_infra::git::BOARD_GIT_TIMEOUT)).map_err(EngineError::from)?;
+    if found.code != 0 {
+        return Err(pm_infra::git::called_process_error(tree, args, &found).into());
+    }
+    Ok(found.stdout)
+}
+
+/// 묶음이 바꾼 범위(`<갈라진 커밋>..<묶음 브랜치>`). 정할 수 없으면 까닭이다.
+fn change_range(ctx: &Ctx, cluster: &str, tree: &Path) -> Result<Result<String, String>, PmError> {
     let branch = cluster_field(&ctx.home, cluster, BRANCH_KEY, ctx.out)?;
     let base = cluster_field(&ctx.home, cluster, "base_branch", ctx.out)?;
-    let (Some(branch), Some(base)) = (branch, base) else { return Ok(Some(format!("묶음 기록 {cluster} 에 branch 나 base_branch 가 없어 정할 수 없다"))) };
-    let tree = slot_path(&ctx.home, slot);
-    let args = ["merge-base", &base, &branch];
-    let found = ctx.git.run(&tree, &args, &[], Some(pm_infra::git::BOARD_GIT_TIMEOUT)).map_err(EngineError::from)?;
-    if found.code != 0 {
-        return Err(pm_infra::git::called_process_error(&tree, &args, &found).into());
+    let (Some(branch), Some(base)) = (branch, base) else { return Ok(Err(format!("묶음 기록 {cluster} 에 branch 나 base_branch 가 없어 정할 수 없다"))) };
+    Ok(Ok(format!("{}..{branch}", git_text(ctx, tree, &["merge-base", &base, &branch])?.trim())))
+}
+
+/// 맡은 일에 내용으로 실을 파일들 — 맡은 라운드, 자기 모듈 문서(QA 는 QA 문서), 맡은 문서, Developer 면 티켓의 touches 가 드는 문서. 같은 파일은
+/// 한 번이다.
+fn work_files(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) -> Result<Vec<PathBuf>, PmError> {
+    let mut files: Vec<PathBuf> = works.iter().filter_map(|work| work.round.as_deref()).map(|round| round_path(ctx, round)).collect();
+    files.extend(works.iter().filter_map(|work| work.doc.as_deref()).map(|doc| ctx.home.root.join(doc)));
+    let name = parse_session_name(&row.name).ok();
+    let role = name.as_ref().map(|name| name.role);
+    if !matches!(role, Some(SessionRole::Developer | SessionRole::Qa)) || works.iter().all(|work| work.ticket.is_none()) {
+        return Ok(files);
     }
-    Ok(Some(format!("git -C {} diff {}..{branch}", shlex_quote(&posix_path_text(&tree)), found.stdout.trim())))
+    let modules = module_docs(&ctx.home)?;
+    let doc_ctx = DocCtx::new(&ctx.home, ctx.env, ctx.out, ctx.git);
+    let pages = load_pages(&domain_dir(&ctx.home), ctx.out)?;
+    let mut docs = Vec::new();
+    for work in works {
+        let (Some(ticket), Some(slot)) = (&work.ticket, &work.slot) else { continue };
+        let Some(repo) = records.lease(slot).map(|lease| lease.repo.as_str()) else { continue };
+        let own = match name.as_ref().and_then(|name| name.module.as_deref()) {
+            Some(module) => modules.named(repo, module),
+            None if role == Some(SessionRole::Qa) => modules.qa(repo),
+            None => None,
+        };
+        docs.extend(own.map(|doc| ctx.home.root.join(&doc.path)));
+        if role == Some(SessionRole::Developer) {
+            if let Ok(facts) = TicketFacts::load(ctx, ticket)? {
+                let touches = work_touches(&doc_ctx, &facts.touches()?)?;
+                docs.extend(pages_for_work(&doc_ctx, &touches.paths, repo, &slot_path(&ctx.home, slot), &pages)?.into_iter().map(|page| page.path.clone()));
+            }
+        }
+    }
+    for doc in docs {
+        if !files.contains(&doc) {
+            files.push(doc);
+        }
+    }
+    Ok(files)
 }
 
 // ── join ─────────────────────────────────────────────────────────────────
@@ -406,6 +501,13 @@ fn cmd_join(ctx: &Ctx, name: &str, task: &str) -> Result<Exit, PmError> {
     let records = records_of(ctx)?;
     if !records.tasks.iter().any(|known| known.name == task) {
         return Err(stop(format!("task {task} 가 없다. PM 세션에서 `pm bootstrap --task {task}` 으로 먼저 연다")));
+    }
+    let taken = match &parsed.module {
+        Some(module) => module_docs(&ctx.home)?.docs.into_iter().find(|doc| doc.qa && doc.name == *module),
+        None => None,
+    };
+    if let Some(doc) = taken {
+        return Err(stop(format!("{} 는 QA 의 몫을 적은 문서다. QA 로 등록한다: `pm session join qa --task {task}`", doc.path)));
     }
     let claim = take_claim(&ctx.home, task, name)?.ok_or_else(|| {
         stop(format!(
@@ -472,7 +574,41 @@ fn cmd_join(ctx: &Ctx, name: &str, task: &str) -> Result<Exit, PmError> {
         Ok(row.clone())
     })?;
     ctx.out.line(&format!("{name} 로 등록했다 (등록 번호 {}, task {task}, {}).", row.id, row.harness));
+    for line in covered_lines(ctx, &records_of(ctx)?, &row, parsed.module.as_deref())? {
+        ctx.out.line(&line);
+    }
     show_joined_work(ctx, &row)
+}
+
+/// 모듈 Developer 와 QA 가 고칠 수 있는 파일. 슬롯의 열린 일이 있으면 맡길 때의 범위이고, 없으면 지금 문서의 것이다.
+fn covered_lines(ctx: &Ctx, records: &Records, row: &SessionRow, module: Option<&str>) -> Result<Vec<String>, PmError> {
+    let qa = row.name.split('#').next() == Some(SessionRole::Qa.as_str());
+    if !qa && module.is_none() {
+        return Ok(Vec::new());
+    }
+    let shared = if qa { "" } else { " 와 공용 파일" };
+    let mut lines: Vec<String> = Vec::new();
+    for work in row.work.iter().filter(|work| !work.covers.is_empty()) {
+        let Some(lease) = work.slot.as_deref().and_then(|slot| records.lease(slot)) else { continue };
+        let line = format!("  맡은 파일 {}: {}{shared}", lease.repo, work.covers.join(" "));
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    if !lines.is_empty() {
+        return Ok(lines);
+    }
+    let docs = module_docs(&ctx.home)?.docs;
+    let mine: Vec<String> = docs
+        .iter()
+        .filter(|doc| if qa { doc.qa } else { !doc.qa && module == Some(&doc.name) })
+        .map(|doc| format!("  맡은 파일 {}: {}{shared}", doc.repo, doc.covers.join(" ")))
+        .collect();
+    if !mine.is_empty() || qa {
+        return Ok(mine);
+    }
+    let names: Vec<&str> = docs.iter().filter(|doc| !doc.qa).map(|doc| doc.name.as_str()).collect();
+    Ok(vec![format!("  모듈 {} 의 문서가 없다. 있는 모듈: {}", module.unwrap_or_default(), if names.is_empty() { "없음".into() } else { names.join(", ") })])
 }
 
 /// 등록한 세션이 이어받는 것 — 맡은 일과 그 글, 라운드와 역할 카드, 그 밖의 안 읽은 메시지. 하네스가 자르는 길이를 넘는 메시지는 안 읽은 채로
@@ -492,13 +628,20 @@ fn show_joined_work(ctx: &Ctx, row: &SessionRow) -> Result<Exit, PmError> {
             if let Some(mail) = mail(&ctx.home, works[0].message)? {
                 content.line(ctx, &format!("  글: {}", mail.text));
             }
-            files.extend(work_rounds(ctx, works));
+            files.extend(work_files(ctx, &records, row, works)?);
         }
     }
-    let card = role_card(ctx, &row.name);
-    files.push((card.clone(), shown(ctx, &card)));
-    for (path, shown) in &files {
-        content.file(path, shown)?.iter().for_each(|line| ctx.out.line(line));
+    files.push(role_card(ctx, &row.name));
+    let notes = reviewer_notes(&ctx.home);
+    if row.work.iter().any(|work| work.role == SessionRole::CodeReviewer.as_str()) && is_file(&notes).map_err(EngineError::from)? {
+        files.push(notes);
+    }
+    let mut seen = Vec::new();
+    for path in files {
+        if !seen.contains(&path) {
+            content.file(&path, &shown(ctx, &path))?.iter().for_each(|line| ctx.out.line(line));
+            seen.push(path);
+        }
     }
     let assigned = |mail: &Mail| mail.kind == MailKind::Assign && row.work.iter().any(|work| work.message == mail.n);
     let unread: Vec<Mail> = mails_after(&ctx.home, row.id, row.read_to)?.into_iter().filter(|mail| !assigned(mail)).collect();
@@ -628,8 +771,8 @@ pub(crate) fn show_unread(ctx: &Ctx, row: &SessionRow, none: &str) -> Result<Exi
         for line in work_lines(ctx, &records, row, &works)? {
             content.line(ctx, &line);
         }
-        for (path, shown) in work_rounds(ctx, &works) {
-            content.file(&path, &shown)?.iter().for_each(|line| ctx.out.line(line));
+        for path in work_files(ctx, &records, row, &works)? {
+            content.file(&path, &shown(ctx, &path))?.iter().for_each(|line| ctx.out.line(line));
         }
         read = Some(mail.n);
     }
@@ -707,6 +850,7 @@ fn end_session(ctx: &Ctx, row: &SessionRow, force: bool) -> Result<Ended, PmErro
         for lease in &mut records.leases {
             lease.editing.retain(|(_, id)| *id != row.id);
         }
+        records.clear_home_marks(row.id);
         if let Some(pm) = records.named(&row.task, PM_NAME).map(|pm| pm.id).filter(|_| !now.work.is_empty()) {
             let text = format!("{name} 를 끝내며 맡은 일을 취소했다: {}. 라운드와 고치던 변경은 남아 있다", open(&now));
             let tickets = now.work.iter().filter_map(|work| work.ticket.clone()).collect();

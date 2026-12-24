@@ -219,6 +219,16 @@ pub(crate) fn rejected_finding_ids(
         .collect())
 }
 
+/// PM 이 받아들이지 않은 지적의 번호와 까닭(라운드 차례).
+pub fn rejected_findings(ticket_text: &str, rounds: &[Round]) -> Result<Vec<(String, String)>, ReviewError> {
+    let mut found = Vec::new();
+    for round in rounds.iter().filter(|round| REVIEW_ROLES.contains(&round.role.as_str())) {
+        let (_, rows) = disposition_rows_for_ordinal(ticket_text, round.ordinal, &round.role)?;
+        found.extend(rows.into_iter().filter(|(row, _)| row.decision == "rejected").map(|(row, _)| (row.id, row.reason)));
+    }
+    Ok(found)
+}
+
 /// 판정 블록의 `reviewer_ordinal` — 0 이상 정수의 십진 글과, u64 안이면 그 값. 아니면 None(손상).
 fn disposition_ordinal(block: &Block) -> Option<(String, Option<u64>)> {
     match block.get("reviewer_ordinal") {

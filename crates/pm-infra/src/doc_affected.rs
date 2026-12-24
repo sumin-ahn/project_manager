@@ -10,7 +10,7 @@ use crate::doc_staleness::same_repository_checkouts;
 use crate::freshness_lint::{freshness_owner_repo, DocCtx, OWNER_UPSTREAM};
 use crate::fs::is_dir;
 use crate::paths::{display, resolve_lenient};
-use crate::repo_coordinates::RepoPath;
+use crate::repo_coordinates::{normalize_repo_path, RepoCoordError, RepoPath};
 use crate::repo_files::{list_repo_owned_files, RepoFileMode};
 use pm_core::doc_pages::path_matches_covers;
 use pm_core::exit::EngineError;
@@ -93,7 +93,12 @@ fn repo_path_matches<'p>(ctx: &DocCtx, path: &RepoPath, pages: &'p [Page], warn:
     let mut matches = Vec::new();
     let mut unresolved: Vec<String> = Vec::new();
     let mut mismatched: Option<(PathBuf, PathBuf)> = None;
+    let named = Owner::Text(repo.clone());
     for page in &candidates {
+        if page.repo == named {
+            matches.push(*page);
+            continue;
+        }
         if page.repo != upstream {
             continue;
         }
@@ -164,6 +169,64 @@ pub fn pages_for_touches<'p>(ctx: &DocCtx, touches: &[RepoPath], pages: &'p [Pag
         }
     }
     Ok(found)
+}
+
+/// 맡은 일의 touch 들을 읽은 것.
+#[derive(Debug, Default)]
+pub struct WorkTouches {
+    pub paths: Vec<RepoPath>,
+    /// 파일로 풀지 못한 touch 와 그 까닭.
+    pub unresolved: Vec<(String, String)>,
+}
+
+/// 티켓의 touches(`finish_store::touches_of` 가 다듬은 것)를 좌표로 읽는다.
+pub fn work_touches(ctx: &DocCtx, touches: &[String]) -> Result<WorkTouches, EngineError> {
+    let mut found = WorkTouches::default();
+    for touch in touches {
+        match normalize_repo_path(touch, &ctx.home.root) {
+            Ok(path) => found.paths.push(path),
+            Err(RepoCoordError::Coordinate(reason)) => found.unresolved.push((touch.to_string(), reason)),
+            Err(RepoCoordError::Engine(error)) => return Err(error),
+        }
+    }
+    Ok(found)
+}
+
+/// 슬롯의 저장소에 든 파일들(폴더는 그 아래의 파일로 편다). 좌표 없는 touch 는 슬롯에서 편다.
+pub fn touched_files(ctx: &DocCtx, touches: &[RepoPath], repo: &str, workspace: &Path) -> Result<Vec<String>, EngineError> {
+    let mut files: Vec<String> = Vec::new();
+    for touch in touches {
+        let relative = match touch {
+            RepoPath::Slot { relative, repo: named, .. } if named == repo => relative,
+            RepoPath::Slot { .. } => continue,
+            RepoPath::Plain(text) => text,
+        };
+        for file in files_for_directory_touch_in(ctx, workspace, relative)? {
+            let file = posix_touch(&file);
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// 맡은 일이 볼 문서(페이지 차례). 좌표 없는 touch 는 PM 홈과 슬롯에서 모두 편다. 모듈 문서는 `repo` 가 슬롯의 저장소인 것만 받는다. 안내
+/// 줄을 내지 않는다. 커밋한 파일의 목록도 같은 함수에 준다.
+pub fn pages_for_work<'p>(ctx: &DocCtx, touches: &[RepoPath], repo: &str, workspace: &Path, pages: &'p [Page]) -> Result<Vec<&'p Page>, EngineError> {
+    let home_owned = |page: &Page| matches!(&page.repo, Owner::Text(owner) if owner == OWNER_SELF || owner == OWNER_UPSTREAM);
+    let mut found: Vec<&Path> = Vec::new();
+    for touch in touches {
+        if let RepoPath::Plain(text) = touch {
+            found.extend(pages_for_path(ctx, text, pages)?.into_iter().filter(|page| home_owned(page)).map(|page| page.path.as_path()));
+        }
+        let in_slot = match touch {
+            RepoPath::Plain(text) => &RepoPath::Slot { relative: text.clone(), repo: repo.to_string(), workspace: workspace.to_path_buf() },
+            slot => slot,
+        };
+        found.extend(repo_path_matches(ctx, in_slot, pages, false)?.into_iter().map(|page| page.path.as_path()));
+    }
+    Ok(pages.iter().filter(|page| found.contains(&page.path.as_path())).collect())
 }
 
 /// touch 의 펼침 기준 — 좌표 touch 는 (슬롯 폴더, 슬롯 안 상대 경로), 그 밖은 (홈 뿌리, 글).

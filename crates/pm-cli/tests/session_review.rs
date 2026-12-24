@@ -1,6 +1,7 @@
 //! 리뷰 맡기기와 제출, 그 뒤의 수정(AT-013).
 
-use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION, SLOT};
+use crate::session_support::{object, text, write, SessionLab, CLUSTER, LESSON_BLANK, PM_SESSION, SLOT};
+use pm_core::session_rules::submit_records;
 
 /// 묶음의 두 티켓을 한 세션이 구현해 낸 홈. 개발 세션의 번호를 돌려준다.
 fn developed(tag: &str) -> (SessionLab, String) {
@@ -42,10 +43,142 @@ fn a_cluster_review_opens_a_round_per_ticket() {
     assert!(text.contains(&format!("{SLOT} 에 변경이 있다: stray.txt")), "{text}");
     std::fs::remove_file(lab.slot().join("stray.txt")).unwrap();
     let commits = lab.slot_commits();
-    let out = lab.shell(&session, "pm session submit").ok();
+    let (first, out) = lab.submit_review(&session);
+    assert!(first.starts_with("판정: 반려, 필수 지적 1건\n판정을 남겼다 (board 커밋 ") && first.contains("한 일"), "{first}");
     assert!(out.starts_with("판정: 반려, 필수 지적 1건\n제출: T-0001, T-0002 → pm"), "{out}");
     assert_eq!(lab.slot_commits(), commits, "리뷰는 커밋하지 않는다");
     assert!(lab.shell(PM_SESSION, "pm session inbox").ok().contains("리뷰 제출. 판정 반려, 필수 지적 1건"));
+}
+
+/// 구현 라운드에만 있는 글.
+const SECRET: &str = "구현자만 아는 설명";
+const DEVELOPER_ROUND: &str = "T-0001/01-developer.md";
+const REVIEW_ROUND: &str = "T-0001/02-code-reviewer.md";
+
+/// 한 하네스에서 리뷰를 맡아 등록한 세션. 구현 라운드에는 `SECRET` 이 있다. (홈, 리뷰 세션, 등록의 출력)이다.
+fn reviewing(harness: &str, tag: &str) -> (SessionLab, String, String) {
+    let lab = SessionLab::of(harness, &format!("{tag}-{harness}"));
+    lab.cluster(&["T-0001"]);
+    lab.commit_board("티켓 하나");
+    lab.open_pm();
+    let developer = lab.assigned("developer", "T-0001");
+    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.fill_round_with(&developer, DEVELOPER_ROUND, SECRET, &["첫째 사실", "둘째 사실"]);
+    lab.shell(&developer, "pm session submit").ok();
+    lab.shell(lab.pm_session, &format!("pm session assign code-reviewer {CLUSTER} '전체를 본다'")).ok();
+    let reviewer = lab.launched();
+    let joined = lab.join(&reviewer);
+    (lab, reviewer, joined)
+}
+
+/// 판정을 내기 전에는 `pm` 의 어느 출력과 훅의 글에도 구현 라운드가 없고, 도구로도 열지 못한다. 낸 뒤에는 막지 않는다.
+#[test]
+fn developer_rounds_stay_hidden_until_the_verdict() {
+    for harness in ["claude", "codex", "opencode"] {
+        let (lab, reviewer, joined) = reviewing(harness, "review-hidden");
+        let hidden = |what: &str, shown: &str| {
+            assert!(!shown.contains(SECRET) && !shown.contains("첫째 사실") && !shown.contains("01-developer.md"), "{harness} {what}\n{shown}");
+        };
+        hidden("join", &joined);
+        assert!(joined.contains("구현 라운드 1건은 판정을 낸 뒤에 보인다"), "{joined}");
+        lab.shell(lab.pm_session, "pm session send code-reviewer '빈 칸도 본다'").ok();
+        let inbox = lab.shell(&reviewer, "pm session inbox").ok();
+        assert!(inbox.contains("빈 칸도 본다"));
+        hidden("inbox", &inbox);
+        for command in ["pm session", "pm session list", "pm session list --json", "pm board show T-0001", "pm board list", "pm log tail", "pm domain affected --ticket T-0001"] {
+            let ran = lab.shell(&reviewer, command);
+            hidden(command, &(ran.context + &ran.run.unwrap().out));
+        }
+        assert!(lab.shell(&reviewer, "pm board show T-0001").ok().contains("구현 라운드 1건은 판정을 낸 뒤에 보인다"));
+        assert!(lab.shell(lab.pm_session, "pm board show T-0001").ok().contains(SECRET), "PM 에게는 보인다");
+        let at_once = lab.compact(&reviewer);
+        hidden("압축 뒤 글", &if at_once.is_empty() { lab.next_text(&reviewer) } else { at_once });
+        hidden("다시 등록", &lab.shell(&reviewer, "pm session join code-reviewer --task main").ok());
+        hidden("거절된 제출", &lab.shell(&reviewer, "pm session submit").exits(1));
+
+        let round = lab.round(DEVELOPER_ROUND);
+        let folder = round.parent().unwrap().display().to_string();
+        let shell = if harness == "opencode" { "shell" } else { "Bash" };
+        let command = |command: String| (shell, object(&[("command", text(&command))]));
+        let path = |tool: &'static str, key: &str, value: String| (tool, object(&[(key, text(&value))]));
+        let mut calls = vec![
+            command(format!("cat {}", round.display())),
+            command(format!("cd {folder} && head -5 01-developer.md")),
+            command(format!("cat {folder}/*.md")),
+        ];
+        match harness {
+            "claude" => calls.extend([path("Read", "file_path", round.display().to_string()), path("Grep", "path", round.display().to_string()), path("Glob", "pattern", format!("{folder}/01-*.md"))]),
+            "opencode" => calls.push(path("read", "path", round.display().to_string())),
+            _ => {}
+        }
+        for (tool, input) in &calls {
+            for child in [false, true] {
+                let denied = lab.blocked(&reviewer, tool, input.clone(), child).unwrap_or_else(|| panic!("{harness} {tool} 이 막히지 않았다: {input:?}"));
+                assert!(denied.contains("구현 라운드 T-0001/01-developer.md 는 판정을 낸 뒤에 연다") && denied.contains("`pm session submit`"), "{denied}");
+            }
+        }
+        // 막지 않아야 할 것 — 자기 라운드, 티켓, 코드, 다른 세션.
+        for (tool, input) in [command(format!("cat {}", lab.round(REVIEW_ROUND).display())), command(format!("git -C {} diff", lab.slot().display()))] {
+            assert_eq!(lab.blocked(&reviewer, tool, input, false), None);
+        }
+        assert_eq!(lab.blocked(lab.pm_session, calls[0].0, calls[0].1.clone(), false), None);
+
+        lab.write_review(&reviewer, REVIEW_ROUND, &[], &[]);
+        let shown = lab.shell(&reviewer, "pm session submit").ok();
+        assert!(shown.contains("판정을 남겼다") && shown.contains(SECRET), "{shown}");
+        for (tool, input) in calls {
+            assert_eq!(lab.blocked(&reviewer, tool, input, false), None, "{harness} {tool}");
+        }
+        assert!(lab.shell(&reviewer, "pm board show T-0001").ok().contains(SECRET));
+    }
+}
+
+/// 첫 제출은 판정만 남긴다. 배운 점을 모두 대조해야 끝나고, 라운드에는 두 기록이 남는다.
+#[test]
+fn a_review_ends_with_the_comparison() {
+    let (lab, reviewer, joined) = reviewing("claude", "review-stages");
+    assert!(joined.contains("  시험 사본: ") && joined.contains("  볼 곳: 시험 파일의 변경이 없음, QA 라운드가 없음\n"), "{joined}");
+    lab.write_review(&reviewer, REVIEW_ROUND, &[], &[]);
+    let mails = lab.mails().len();
+    lab.shell(&reviewer, "pm session submit").ok();
+    assert_eq!((lab.mails().len(), lab.row("code-reviewer").work.len()), (mails, 1), "판정만으로는 PM 에게 가지 않는다");
+    let path = lab.round(REVIEW_ROUND);
+    let judged = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(judged.matches("<맞음|틀림>").count(), 2, "{judged}");
+    let text = lab.shell(&reviewer, "pm session submit").exits(1);
+    assert!(text.contains("02-code-reviewer.md 의 대조가 끝나지 않았다. 볼 구현 라운드: T-0001/01-developer.md"), "{text}");
+    let halfway = lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", "main"]).exits(1);
+    assert!(halfway.contains("T-0001: 리뷰 라운드 02-code-reviewer.md 이 판정만 내고 배운 점의 대조를 내지 않았다"), "{halfway}");
+
+    // 기록 줄을 지우고 판정을 바꿔도 앞 판정은 board 에 남아 있어 대조로 받는다.
+    let answered: String = judged.replace("<맞음|틀림>, <까닭>", "맞음").lines().filter(|line| !line.starts_with("<!-- pm ")).map(|line| format!("{line}\n")).collect();
+    lab.edit(&reviewer, &path, &answered).ok();
+    lab.write_review(&reviewer, REVIEW_ROUND, &["F-001"], &[]);
+    let changed = std::fs::read_to_string(&path).unwrap();
+    lab.edit(&reviewer, &path, &format!("{changed}\n{}", &answered[answered.find("## 배운 점 대조").unwrap()..])).ok();
+    let out = lab.shell(&reviewer, "pm session submit").ok();
+    assert!(out.starts_with("판정: 반려, 필수 지적 1건\n제출: T-0001 → pm"), "{out}");
+    let head = lab.slots.git(&lab.slot(), &["rev-parse", "HEAD"]).trim().to_string();
+    let records = submit_records(&std::fs::read_to_string(&path).unwrap());
+    assert_eq!(records.iter().map(|record| (record.stage(), record.head())).collect::<Vec<_>>(), [(Some("verdict"), Some(head.as_str())), (Some("compare"), Some(head.as_str()))]);
+    let inbox = lab.shell(PM_SESSION, "pm session inbox").ok();
+    assert!(inbox.contains("리뷰 제출. 판정 반려, 필수 지적 1건. 구현 라운드를 보기 전의 판정은 통과, 필수 지적 0건"), "{inbox}");
+}
+
+/// 받아들이지 않은 지적은 다음 리뷰에 까닭과 함께 나온다. 볼 구현 라운드가 새로 없는 리뷰는 한 번에 끝난다.
+#[test]
+fn a_review_without_new_rounds_ends_at_once() {
+    let (lab, reviewer, _) = reviewing("claude", "review-again");
+    lab.write_review(&reviewer, REVIEW_ROUND, &["F-001"], &[]);
+    lab.submit_review(&reviewer);
+    let form = lab.shell(PM_SESSION, "pm delegate review disposition-template --ticket T-0001").ok();
+    decide_as(&lab, "T-0001", &form, "rejected");
+    lab.shell(PM_SESSION, &format!("pm session assign code-reviewer {CLUSTER} '다시 본다'")).ok();
+    let inbox = lab.shell(&reviewer, "pm session inbox").ok();
+    assert!(inbox.contains("  받아들여지지 않은 지적: T-0001 F-001. 맞다\n") && !inbox.contains("판정을 낸 뒤에 보인다"), "{inbox}");
+    lab.write_review(&reviewer, "T-0001/03-code-reviewer.md", &[], &[]);
+    let out = lab.shell(&reviewer, "pm session submit").ok();
+    assert!(out.starts_with("판정: 통과, 필수 지적 0건\n제출: T-0001 → pm"), "{out}");
 }
 
 /// 내지 않은 구현이나 커밋하지 않은 변경이 있으면 리뷰를 맡기지 않는다. 리뷰하는 동안 그 묶음의 구현도 맡기지 않는다.
@@ -85,7 +218,7 @@ fn a_fix_round_keeps_its_confirmation_rows() {
     let reviewer = lab.assigned_review(CLUSTER);
     lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
     lab.write_review(&reviewer, "T-0002/02-code-reviewer.md", &[], &[]);
-    lab.shell(&reviewer, "pm session submit").ok();
+    lab.submit_review(&reviewer);
     let form = lab.shell(PM_SESSION, "pm delegate review disposition-template --ticket T-0001").ok();
     decide(&lab, "T-0001", &form);
     lab.shell(PM_SESSION, "pm session assign developer T-0001 '지적을 고친다'").ok();
@@ -102,25 +235,30 @@ fn a_fix_round_keeps_its_confirmation_rows() {
 
 /// PM 이 지적을 모두 받아들이고 티켓에 적는다.
 pub fn decide(lab: &SessionLab, id: &str, form: &str) {
+    decide_as(lab, id, form, "accepted");
+}
+
+fn decide_as(lab: &SessionLab, id: &str, form: &str, decision: &str) {
     let block = &form[form.find("```").unwrap()..=form.rfind("```").unwrap() + 2];
-    let accepted: String = block.lines().map(|line| if line.contains("\"decision\"") { format!("{}\n", replaced(line)) } else { format!("{line}\n") }).collect();
+    let accepted: String = block.lines().map(|line| if line.contains("\"decision\"") { format!("{}\n", replaced(line, decision)) } else { format!("{line}\n") }).collect();
     let path = lab.board().join(format!("tickets/claimed/{id}-x.md"));
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, format!("{text}\n{accepted}")).unwrap();
 }
 
-/// `"decision": "<…>"` 의 자리에 받아들임을 적는다.
-fn replaced(line: &str) -> String {
+/// `"decision": "<…>"` 의 자리에 PM 의 판단을 적는다.
+fn replaced(line: &str, decision: &str) -> String {
     let start = line.find("\"decision\"").unwrap();
     let open = start + line[start..].find('<').unwrap();
     let close = open + line[open..].find('>').unwrap();
-    format!("{}accepted{}", &line[..open], &line[close + 1..]).replace("\"reason\":\"\"", "\"reason\":\"맞다\"").replace("\"scope\":\"\"", "\"scope\":\"a/x.txt\"")
+    format!("{}{decision}{}", &line[..open], &line[close + 1..]).replace("\"reason\":\"\"", "\"reason\":\"맞다\"").replace("\"scope\":\"\"", if decision == "accepted" { "\"scope\":\"a/x.txt\"" } else { "\"scope\":\"\"" })
 }
 
 /// 확인 행을 채운 수정 라운드.
 pub fn fixed(round: &str) -> String {
     let filled = round
         .replace("<true|false>", "true")
+        .replace(LESSON_BLANK, "없음")
         .lines()
         .map(|line| match line.split_once("\": \"<") {
             Some((key, rest)) if rest.contains(">\"") => {
@@ -166,7 +304,7 @@ fn a_cluster_with_a_pm_direct_ticket_is_reviewed() {
     let reviewer = lab.launches().pop().unwrap().session;
     lab.join(&reviewer);
     lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &[], &[]);
-    lab.shell(&reviewer, "pm session submit").ok();
+    lab.submit_review(&reviewer);
     finish_as_shown(&lab, &["T-0001", "T-0002"]);
     // 끝난 티켓을 다시 맡기는 길은 잡기가 아니라 되돌리기다.
     let refused = lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").exits(1);
@@ -180,7 +318,7 @@ fn a_pm_direct_ticket_with_open_findings_is_not_ready() {
     let reviewer = lab.assigned_review(CLUSTER);
     lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
     lab.write_review(&reviewer, "T-0002/02-code-reviewer.md", &[], &[]);
-    lab.shell(&reviewer, "pm session submit").ok();
+    lab.submit_review(&reviewer);
     lab.shell(PM_SESSION, "pm board tier T-0001 pm-direct").ok();
     let shown = lab.shell(PM_SESSION, "pm session").ok();
     assert!(shown.contains("`pm board tier T-0001 normal`") && !shown.contains("pm finish"), "{shown}");
@@ -221,4 +359,37 @@ pub fn finish_as_shown(lab: &SessionLab, ids: &[&str]) -> String {
         assert!(lab.board().join(format!("tickets/done/{id}-x.md")).exists(), "{id}");
     }
     out
+}
+
+/// 읽을 수 없는 판정 블록이면 리뷰를 맡기지 않고 까닭을 말한다. 맡긴 뒤에 그렇게 되면 리뷰어는 까닭 줄과 함께 나머지를 모두 받는다.
+#[test]
+fn an_unreadable_disposition_never_stops_the_reviewer() {
+    let (lab, reviewer, _) = reviewing("claude", "review-broken");
+    lab.write_review(&reviewer, REVIEW_ROUND, &["F-001"], &[]);
+    lab.submit_review(&reviewer);
+    let form = lab.shell(PM_SESSION, "pm delegate review disposition-template --ticket T-0001").ok();
+    let ticket = lab.board().join("tickets/claimed/T-0001-x.md");
+    let bare = std::fs::read_to_string(&ticket).unwrap();
+    decide_as(&lab, "T-0001", &form, "rejected");
+    let good = std::fs::read_to_string(&ticket).unwrap();
+    let start = good.rfind("\"version\"").unwrap();
+    let wrong_field = format!("{}{}", &good[..start], good[start..].replace("\"scope\":\"\"", "\"scope\":\"a/x.txt\""));
+    let broken_json = format!("{}{}", &good[..start], good[start..].replacen("\"version\"", "\"version", 1));
+    assert!(bare.len() < good.len() && wrong_field != good && broken_json != good);
+    let assign = format!("pm session assign code-reviewer {CLUSTER} '다시 본다'");
+    for text in [&wrong_field, &broken_json] {
+        std::fs::write(&ticket, text).unwrap();
+        let before = (lab.mails().len(), lab.round("T-0001/03-code-reviewer.md").exists());
+        let refused = lab.shell(PM_SESSION, &assign).exits(1);
+        assert!(refused.contains("T-0001 의 판정을 읽을 수 없다") && !refused.contains("엔진 오류"), "{refused}");
+        assert_eq!((lab.mails().len(), lab.round("T-0001/03-code-reviewer.md").exists()), before);
+    }
+    std::fs::write(&ticket, &good).unwrap();
+    lab.shell(PM_SESSION, &assign).ok();
+    for (text, how) in [(&wrong_field, "pm session inbox"), (&broken_json, "pm session join code-reviewer --task main")] {
+        std::fs::write(&ticket, text).unwrap();
+        let shown = lab.shell(&reviewer, how).ok();
+        assert!(shown.contains("  받아들여지지 않은 지적: T-0001 의 판정을 읽을 수 없다(") && shown.contains("PM 에게 알린다"), "{shown}");
+        assert!(shown.contains("  범위: git -C ") && shown.contains("=== .project_manager/board/tickets/rounds/T-0001/03-code-reviewer.md"), "{shown}");
+    }
 }

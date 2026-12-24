@@ -165,6 +165,7 @@ pub mod submodule_git;
 pub mod task_lifecycle;
 pub mod task_store;
 pub mod temp_clean;
+pub mod test_copy;
 pub mod ticket_access;
 pub mod ticket_lint;
 pub mod ticket_scan;

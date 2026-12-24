@@ -11,6 +11,8 @@ use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 
 /// `TIER_CHOICES`.
 pub const TIER_CHOICES: [&str; 2] = ["normal", "hard"];
+/// 위임(`pm delegate`)으로 돌리는 역할.
+pub const RUN_ROLES: [&str; 4] = ["developer", "researcher", "architect", "code-reviewer"];
 /// `WRITE_ROLES` — 저장소 파일을 쓰는 역할(정렬 순서).
 pub const WRITE_ROLES: [&str; 2] = ["architect", "developer"];
 /// `READ_ROLES` — 저장소를 읽기만 하는 역할(정렬 순서).
@@ -559,7 +561,6 @@ pub fn record_instant_from_yaml(value: &pm_pycompat::pyyaml::DateTime) -> Record
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::conf_schema::ROLE_CHOICES;
 
     /// R4-10 D11: 받는 꼴은 엔진이 쓰는 꼴과 git `%cI` 뿐이고, `+09:00` 은 UTC 로 옮겨 순서를 정한다.
     #[test]
@@ -724,16 +725,16 @@ mod tests {
     /// Python `test_no_rerun_class_is_pinned_to_the_engine_classification`.
     #[test]
     fn resume_mutating_roles_are_all_roles() {
-        let all: BTreeSet<&str> = ROLE_CHOICES.into_iter().collect();
+        let all: BTreeSet<&str> = RUN_ROLES.into_iter().collect();
         assert_eq!(RESUME_MUTATING_ROLES.into_iter().collect::<BTreeSet<_>>(), all);
         assert!(READ_ROLES.iter().all(|role| RESUME_MUTATING_ROLES.contains(role)));
     }
 
     /// Python `test_pm_delegate.py::test_write_roles_single_source_matches_detector_default` 둘째 단언.
     #[test]
-    fn write_and_read_roles_partition_role_choices() {
+    fn write_and_read_roles_partition_run_roles() {
         let union: BTreeSet<&str> = WRITE_ROLES.into_iter().chain(READ_ROLES).collect();
-        assert_eq!(union, ROLE_CHOICES.into_iter().collect::<BTreeSet<_>>());
+        assert_eq!(union, RUN_ROLES.into_iter().collect::<BTreeSet<_>>());
         assert!(WRITE_ROLES.iter().all(|role| !READ_ROLES.contains(role)));
     }
 

@@ -6,11 +6,19 @@ use pm_core::session_rules::MailKind;
 use pm_core::worktree_records::{OpenedBy, SessionRow};
 use pm_infra::clock::SystemClock;
 use pm_infra::pool_store::{edit_records, read_records};
-use pm_infra::session_commit::{commit_files, remove_files, slot_changes, split_changes, CommitOutcome, SlotChange};
+use pm_infra::session_commit::{commit_content, content_of, remove_files, slot_changes, split_changes, CommitOutcome, SlotChange};
 use pm_infra::session_store::{fork_name, give_back, mail, mails_after, mark_read, move_work, post, NewMail};
 
 fn message(to: u64, text: &str) -> NewMail<'static> {
     NewMail { kind: MailKind::Message, from: None, to, tickets: Vec::new(), rounds: Vec::new(), text: text.into() }
+}
+
+/// 슬롯 `code_1` 의 `files` 만 시험할 내용으로 만들고 그대로 커밋한다.
+fn commit(rig: &SessionRig, files: &[String], message: &str) -> CommitOutcome {
+    rig.with_ctx(|ctx| {
+        let content = content_of(ctx, "work/code_1", &rig.slot(), files).unwrap();
+        commit_content(ctx, "work/code_1", &rig.slot(), "task/x", files, &content, message).unwrap()
+    })
 }
 
 /// 스레드 여덟이 함께 보내도 번호가 1부터 이어지고 빠진 편지가 없다.
@@ -101,15 +109,14 @@ fn commit_takes_only_the_given_files() {
     rig.git(&tree, &["add", "b.txt"]);
     write(&tree.join("b.txt"), "남이 더 고침\n");
     let files: Vec<String> = ["a.txt", "dir/c.txt", "새 [파일].txt"].map(String::from).to_vec();
-    let scratch = rig.home.local_dir.join("sessions/2.paths");
-    let made = rig.with_ctx(|ctx| commit_files(ctx, &tree, &files, "T-0001 #1 내 것", &scratch)).unwrap();
+    let made = commit(&rig, &files, "T-0001 #1 내 것");
     let CommitOutcome::Made { sha, patch } = made else { panic!("{made:?}") };
     assert_eq!(rig.git(&tree, &["rev-parse", "HEAD"]).trim(), sha);
     assert_eq!(patch.len(), 40);
     assert_eq!(rig.git(&tree, &["-c", "core.quotepath=false", "show", "--format=%s", "--name-status", "HEAD"]), "T-0001 #1 내 것\n\nM\ta.txt\nD\tdir/c.txt\nA\t새 [파일].txt\n");
     assert_eq!(rig.git(&tree, &["status", "--porcelain"]), "MM b.txt\n?? others.txt\n");
     assert_eq!(rig.git(&tree, &["show", ":b.txt"]), "남의 것\n");
-    assert!(!scratch.exists());
+    assert_eq!(std::fs::read_dir(rig.home.local_dir.join("tmp")).unwrap().count(), 0, "임시 폴더를 남기지 않는다");
     // 메시지와 부모가 달라도 변경이 같으면 값이 같다.
     rig.git(&tree, &["commit", "-q", "--amend", "--only", "-m", "다른 말"]);
     let amended = pm_infra::git::RealGit::new(&rig.env).unwrap().patch_id(&tree, "HEAD").unwrap();
@@ -132,7 +139,7 @@ fn refused_commit_restores_the_index() {
     }
     let before = rig.git(&tree, &["status", "--porcelain"]);
     let files = ["a.txt".to_string(), "new.txt".to_string()];
-    let outcome = rig.with_ctx(|ctx| commit_files(ctx, &tree, &files, "x", &rig.home.local_dir.join("paths"))).unwrap();
+    let outcome = commit(&rig, &files, "x");
     assert!(matches!(&outcome, CommitOutcome::Refused(text) if text.contains("막음")), "{outcome:?}");
     assert_eq!(rig.git(&tree, &["status", "--porcelain"]), before);
 }
@@ -272,6 +279,26 @@ fn parallel_forks_get_their_own_names() {
         records.sessions.retain(|row| row.name != "developer#4");
         assert_eq!(fork_name(records, TASK, "developer"), "developer#4");
         assert_eq!(fork_name(records, "other", "developer"), "developer#2");
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// 마지막 일을 넘기면 PM 홈 문서의 표시도 새 세션으로 가고 되돌리면 돌아온다. 일이 남아 있으면 표시는 그대로다.
+#[test]
+fn document_marks_follow_the_last_work() {
+    let rig = SessionRig::new("move-docs");
+    edit_records(&rig.home, |records| {
+        let [from, to] = ["developer", "developer-hard"].map(|name| add(records, name));
+        let marks = |id| vec![("wiki/a.md".to_string(), id), ("wiki/b.md".to_string(), 1)];
+        records.home_editing = marks(from);
+        records.by_id_mut(from).unwrap().work = vec![work("T-0001", "developer", "work/code_1"), work("T-0002", "developer", "work/code_2")];
+        move_work(records, from, to, "T-0001").unwrap();
+        assert_eq!(records.home_editing, marks(from), "앞 세션에 다른 일이 남아 있다");
+        let moved = move_work(records, from, to, "T-0002").unwrap();
+        assert_eq!(records.home_editing, marks(to));
+        give_back(records, to, moved);
+        assert_eq!(records.home_editing, marks(from));
         Ok(())
     })
     .unwrap();

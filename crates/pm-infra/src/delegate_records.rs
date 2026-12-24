@@ -237,12 +237,12 @@ mod tests {
     use super::*;
     use pm_core::round_rules::ROLE_LABELS;
 
-    /// `test_ticket_rounds.py::test_round_roles_match_the_delegate_round_role_authority`.
+    /// `test_ticket_rounds.py::test_round_roles_match_the_delegate_round_role_authority`. `qa` 는 역할 세션만 맡는다.
     #[test]
     fn round_roles_match_the_delegate_round_role_authority() {
         let mut copy_roles = TICKET_COPY_ROLES.to_vec();
         copy_roles.sort_unstable();
-        let mut labels: Vec<&str> = ROLE_LABELS.iter().map(|(role, _)| *role).collect();
+        let mut labels: Vec<&str> = ROLE_LABELS.iter().map(|(role, _)| *role).filter(|role| *role != "qa").collect();
         labels.sort_unstable();
         assert_eq!(copy_roles, labels);
     }

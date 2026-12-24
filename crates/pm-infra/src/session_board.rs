@@ -3,16 +3,20 @@
 //! 읽지 못한 티켓은 오류로 멈추지 않고 까닭 글을 돌려준다. 부르는 쪽이 티켓마다의 까닭을 모아 한 번에 낸다.
 
 use crate::ctx::Ctx;
-use crate::fs::read_text_keep_newlines;
+use crate::doc_affected::{touched_files, work_touches};
+use crate::finish_store::touches_of;
+use crate::freshness_lint::DocCtx;
+use crate::fs::{listed_names, read_text_keep_newlines};
 use crate::paths::{rel_to_repo, tickets_dir, wiki_dir};
 use crate::pool_store::{read_records, Records};
+use crate::record_push::{committed_text, Place};
 use crate::stores::{load_rounds, rounds_dir, RoundsLoadError};
 use crate::ticket_access::ticket_ownership;
 use crate::ticket_store::{find_ticket_exact, load_ticket};
 use pm_core::cluster_rules::ticket_cluster;
 use pm_core::exit::{EngineError, PmError};
-use pm_core::round_rules::Round;
-use pm_core::session_rules::{parse_session_name, submit_records, SessionRole};
+use pm_core::round_rules::{parse_round_filename, Round};
+use pm_core::session_rules::{parse_session_name, review_stage, submit_records, ReviewStage, SessionRole};
 use pm_core::worktree_records::{SessionRow, Work};
 use pm_pycompat::pyfmt::{py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
@@ -68,6 +72,21 @@ impl TicketFacts {
         }))
     }
 
+    /// 머리말의 `touches`.
+    pub fn touches(&self) -> Result<Vec<String>, EngineError> {
+        touches_of(&self.path, &self.front)
+    }
+
+    /// 리뷰 라운드 `review` 가 볼 제출된 구현 라운드. 앞의 끝난 리뷰보다 뒤이고 이 리뷰보다 앞이다. 없으면 한 번으로 끝나는 리뷰다.
+    pub fn rounds_to_compare(&self, review: &str) -> Vec<&Round> {
+        let before = parse_round_filename(review).map_or(u64::MAX, |(ordinal, _)| ordinal);
+        let reviewer = SessionRole::CodeReviewer.as_str();
+        let finished = self.rounds.iter().filter(|round| round.role == reviewer && round.ordinal < before && review_stage(&submit_records(&round.text)) == ReviewStage::Done);
+        let after = finished.map(|round| round.ordinal).max().unwrap_or(0);
+        let developer = SessionRole::Developer.as_str();
+        self.rounds.iter().filter(|round| round.role == developer && (after + 1..before).contains(&round.ordinal) && !submit_records(&round.text).is_empty()).collect()
+    }
+
     /// 상태, 글, 라운드가 같은가.
     pub fn same(&self, other: &TicketFacts) -> bool {
         (&self.path, &self.text, &self.rounds) == (&other.path, &other.text, &other.rounds)
@@ -91,20 +110,82 @@ impl TicketFacts {
         self.rounds.iter().filter(|round| round.role == role).max_by_key(|round| round.ordinal)
     }
 
-    /// 제출한 마지막 라운드.
+    /// 제출한 마지막 라운드. 판정만 내고 대조를 내지 않은 리뷰는 아직 낸 것이 아니다.
     pub fn last_submitted(&self, role: &str) -> Option<&Round> {
-        self.rounds.iter().filter(|round| round.role == role && !submit_records(&round.text).is_empty()).max_by_key(|round| round.ordinal)
+        self.rounds.iter().filter(|round| round.role == role && review_stage(&submit_records(&round.text)) == ReviewStage::Done).max_by_key(|round| round.ordinal)
     }
 
-    /// 제출하지 않은 마지막 라운드. 새 파일을 열지 않고 이어 쓴다.
+    /// 다 내지 않은 마지막 라운드. 새 파일을 열지 않고 이어 쓴다.
     pub fn open_round(&self, role: &str) -> Option<&Round> {
-        self.last_round(role).filter(|round| submit_records(&round.text).is_empty())
+        self.last_round(role).filter(|round| review_stage(&submit_records(&round.text)) != ReviewStage::Done)
     }
+}
+
+/// 티켓의 `touches` 가 드는 슬롯의 파일들과, 파일로 풀지 못한 touch 의 (글, 까닭).
+pub fn ticket_files(ctx: &Ctx, ticket: &TicketFacts, repo: &str, tree: &Path) -> Result<(Vec<String>, Vec<(String, String)>), EngineError> {
+    let docs = DocCtx::new(&ctx.home, ctx.env, ctx.out, ctx.git);
+    let touches = work_touches(&docs, &ticket.touches()?)?;
+    Ok((touched_files(&docs, &touches.paths, repo, tree)?, touches.unresolved))
 }
 
 /// `work.round`(`T-0012/02-developer.md`)의 파일.
 pub fn round_path(ctx: &Ctx, round: &str) -> PathBuf {
     round.split('/').fold(rounds_dir(&tickets_dir(&ctx.home)), |path, part| path.join(part))
+}
+
+/// 라운드 파일 이름(`T-0012/02-developer.md` 의 뒤쪽).
+pub fn round_file(round: &str) -> &str {
+    round.rsplit('/').next().unwrap_or(round)
+}
+
+/// 커밋된 글로 본 리뷰 라운드의 단계. 작업 파일의 기록 줄은 리뷰하는 세션이 고칠 수 있어 보지 않는다.
+pub fn committed_review_stage(ctx: &Ctx, round: &str) -> Result<ReviewStage, PmError> {
+    let text = committed_text(ctx, Place::Board, &round_path(ctx, round))?;
+    Ok(review_stage(&text.as_deref().map(submit_records).unwrap_or_default()))
+}
+
+/// 이 세션이 맡은 리뷰의 티켓에 있는 구현 라운드(티켓, 파일 이름) 전부.
+pub(crate) fn reviewed_developer_rounds(ctx: &Ctx, row: &SessionRow) -> Result<Vec<(String, String)>, PmError> {
+    let mut found = Vec::new();
+    for ticket in row.work.iter().filter(|work| work.role == SessionRole::CodeReviewer.as_str()).filter_map(|work| work.ticket.as_ref()) {
+        let folder = rounds_dir(&tickets_dir(&ctx.home)).join(ticket);
+        for name in listed_names(&folder).map_err(EngineError::from)? {
+            if parse_round_filename(&name).is_some_and(|(_, role)| role == SessionRole::Developer.as_str()) {
+                found.push((ticket.clone(), name));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// 이 세션이 아직 볼 수 없는 구현 라운드(티켓, 파일 이름) — 맡은 리뷰가 두 번에 나눠 내는 것이고 판정을 올리지 않은 티켓의 `NN-developer.md` 전부.
+/// 앞 리뷰에서 본 것도 든다.
+pub fn hidden_rounds(ctx: &Ctx, row: &SessionRow) -> Result<Vec<(String, String)>, PmError> {
+    let mut hidden = Vec::new();
+    let rounds = reviewed_developer_rounds(ctx, row)?;
+    if rounds.is_empty() {
+        return Ok(hidden);
+    }
+    for works in row.work.chunk_by(|work, next| work.message == next.message) {
+        let mut compares = false;
+        for work in works.iter().filter(|work| work.role == SessionRole::CodeReviewer.as_str()) {
+            let (Some(ticket), Some(round)) = (&work.ticket, &work.round) else { continue };
+            // 읽을 수 없는 티켓은 볼 라운드가 있는 것으로 본다.
+            compares |= TicketFacts::load(ctx, ticket)?.map_or(true, |facts| !facts.rounds_to_compare(round_file(round)).is_empty());
+        }
+        for work in works.iter().filter(|work| compares && work.role == SessionRole::CodeReviewer.as_str()) {
+            let (Some(ticket), Some(round)) = (&work.ticket, &work.round) else { continue };
+            if committed_review_stage(ctx, round)? == ReviewStage::Open {
+                hidden.extend(rounds.iter().filter(|(of, _)| of == ticket).cloned());
+            }
+        }
+    }
+    Ok(hidden)
+}
+
+/// 감춘 구현 라운드를 대신하는 줄.
+pub fn hidden_line(count: usize) -> String {
+    format!("구현 라운드 {count}건은 판정을 낸 뒤에 보인다")
 }
 
 /// 세션에 보이는 경로. 하네스의 셸이 Git Bash 일 수도 있어 Windows 에서도 `/` 로 적는다.
@@ -137,16 +218,22 @@ pub fn role_card(ctx: &Ctx, name: &str) -> PathBuf {
 const SHOWN_FILES: usize = 20;
 const SHORT_SHA_CHARS: usize = 7;
 
-/// 맡은 일 하나의 요약 — 대상과 슬롯, 티켓 파일, 앞 라운드, 고치던 파일, 이미 한 커밋. 파일의 내용은 싣지 않는다. git 을 부르지 않는다.
+/// 맡은 일 하나의 요약 — 대상과 슬롯, 티켓 파일, 앞 라운드, 고치던 파일, 이미 한 커밋. 파일의 내용은 싣지 않는다. 판정을 내지 않은 리뷰면 구현 라운드는 수만
+/// 적는다.
 pub fn work_summary(ctx: &Ctx, records: &Records, row: &SessionRow, work: &Work) -> Result<Vec<String>, PmError> {
     let slot = work.slot.as_deref().map(|slot| format!(", 슬롯 {slot}")).unwrap_or_default();
     let mut lines = vec![format!("  {} {}{slot}", work.target(), SessionRole::work_label(&work.role))];
     if let Some(ticket) = &work.ticket {
+        let hidden = if work.role == SessionRole::CodeReviewer.as_str() { hidden_rounds(ctx, row)? } else { Vec::new() };
         match TicketFacts::load(ctx, ticket)? {
             Ok(facts) => {
                 lines.push(format!("  티켓 {}", shown(ctx, &facts.path)));
-                let earlier = facts.rounds.iter().map(|round| format!("{ticket}/{}", round.file_name)).filter(|round| work.round.as_deref() != Some(round));
+                let (unseen, seen): (Vec<_>, Vec<_>) = facts.rounds.iter().partition(|round| hidden.iter().any(|(of, file)| of == ticket && *file == round.file_name));
+                let earlier = seen.iter().map(|round| format!("{ticket}/{}", round.file_name)).filter(|round| work.round.as_deref() != Some(round));
                 lines.extend(earlier.map(|round| format!("  앞 라운드 {}", round_shown(ctx, &round))));
+                if !unseen.is_empty() {
+                    lines.push(format!("  {}", hidden_line(unseen.len())));
+                }
             }
             Err(problem) => lines.push(format!("  {problem}")),
         }

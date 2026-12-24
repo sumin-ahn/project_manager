@@ -6,9 +6,11 @@
 use crate::conf_schema::is_platform_name;
 use crate::git_policy::has_grant_line;
 use crate::review_state::PM_DIRECT_TIER;
+use crate::round_form::plain_section;
 use crate::shell_command::skip_root_options;
 use crate::ticket_rules::TICKET_TIERS;
 use crate::worktree_records::{text_array, unsigned, SessionRow};
+use pm_pycompat::pyfnmatch::fnmatchcase;
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::time::Duration;
 
@@ -104,6 +106,11 @@ impl SessionName {
 
 const NAME_RULE: &str = "세션 이름은 pm, architect, code-reviewer, qa, researcher, developer, developer-hard, developer-<모듈>, developer-<모듈>-hard 가운데 하나다. 모듈은 소문자, 숫자, `_`, `-` 로 32자까지이고 소문자나 숫자로 시작하며 `hard` 나 `-hard` 로 끝나지 않는다";
 
+/// 모듈 이름으로 쓸 수 있는가. 이 규칙이 있어 이름 하나가 한 가지로만 읽힌다.
+pub fn module_name_ok(name: &str) -> bool {
+    is_platform_name(name) && name != HARD && !name.ends_with(HARD_SUFFIX)
+}
+
 /// 세션 이름을 읽는다. 받지 못하면 까닭과 규칙이다.
 pub fn parse_session_name(text: &str) -> Result<SessionName, String> {
     let refused = |reason: &str| Err(format!("세션 이름 {text:?} {reason}. {NAME_RULE}"));
@@ -125,7 +132,7 @@ pub fn parse_session_name(text: &str) -> Result<SessionName, String> {
         Some(module) => (module, true),
         None => (rest, false),
     };
-    if !is_platform_name(module) || module == HARD || module.ends_with(HARD_SUFFIX) {
+    if !module_name_ok(module) {
         return refused("의 모듈 부분이 규칙에 맞지 않는다");
     }
     Ok(SessionName::build(SessionRole::Developer, Some(module.to_string()), hard, fork))
@@ -402,7 +409,48 @@ pub(crate) fn write_tests(tests: &[(String, i64)]) -> JValue {
     JValue::Arr(tests.iter().map(|(command, code)| JValue::Arr(vec![text_value(command), JValue::Int((*code).into())])).collect())
 }
 
+/// 제출 기록에 더하는 칸.
+const STAGE_KEY: &str = "stage";
+const HEAD_KEY: &str = "head";
+const NO_TESTS_KEY: &str = "no_tests";
+/// 리뷰를 두 번에 나눠 낼 때의 `stage` 값.
+pub const STAGE_VERDICT: &str = "verdict";
+pub const STAGE_COMPARE: &str = "compare";
+
 impl SubmitRecord {
+    fn extra(&self, key: &str) -> Option<&JValue> {
+        self.extra.iter().find(|(name, _)| name == key).map(|(_, value)| value)
+    }
+
+    pub fn stage(&self) -> Option<&str> {
+        self.extra(STAGE_KEY).and_then(JValue::as_str)
+    }
+
+    /// 리뷰한 끝 커밋.
+    pub fn head(&self) -> Option<&str> {
+        self.extra(HEAD_KEY).and_then(JValue::as_str)
+    }
+
+    /// 시험이 없는 모듈의 이름들.
+    pub fn no_tests(&self) -> Vec<String> {
+        texts(self.extra(NO_TESTS_KEY)).unwrap_or_default()
+    }
+
+    /// 구현과 시험의 제출에 시험이 없는 모듈을 적는다. 없으면 칸을 두지 않는다.
+    pub fn with_no_tests(mut self, names: &[String]) -> SubmitRecord {
+        if !names.is_empty() {
+            self.extra.push((NO_TESTS_KEY.into(), text_array(names)));
+        }
+        self
+    }
+
+    /// 리뷰의 제출에 단계와 끝 커밋을 적는다. 한 번으로 끝나는 리뷰에는 단계가 없다.
+    pub fn with_review(mut self, stage: Option<&str>, head: &str) -> SubmitRecord {
+        self.extra.extend(stage.map(|stage| (STAGE_KEY.to_string(), text_value(stage))));
+        self.extra.push((HEAD_KEY.into(), text_value(head)));
+        self
+    }
+
     fn from_line(line: &str) -> Option<SubmitRecord> {
         let body = line.trim().strip_prefix(RECORD_OPEN)?.strip_suffix(RECORD_CLOSE)?;
         let row = loads(body).ok()?;
@@ -503,18 +551,110 @@ pub fn with_handover_line(round_text: &str, at: &str, from: &str, to: &str) -> S
     with_engine_line(round_text, &format!("{RECORD_OPEN}{}{RECORD_CLOSE}", dumps(&row, JsonLayout::OneLine).replace('>', "\\u003e")))
 }
 
-/// 끝에 기록 한 줄을 더한 글. 마지막 기록의 `by` 와 `commits` 가 같으면 끊긴 앞 시도의 줄이므로 그 줄을 바꾼다. 줄 끝은 그 글이
+/// 대조를 낼 리뷰 라운드의 글 — 파일 어디에 있든 제출 기록 줄을 떼고 커밋된 기록 줄을 끝에 다시 붙인다. 그 줄을 지우거나 고치거나 뒤에 글을 더해도
+/// 판정의 기록은 커밋된 그대로다.
+pub fn with_committed_records(round_text: &str, committed: &[SubmitRecord]) -> String {
+    let kept: String = round_text.split_inclusive('\n').filter(|line| SubmitRecord::from_line(line).is_none()).collect();
+    committed.iter().fold(kept, |text, record| with_submit_record(&text, record))
+}
+
+/// 끝에 기록 한 줄을 더한 글. 마지막 기록의 `by`, `commits`, `stage` 가 같으면 끊긴 앞 시도의 줄이므로 그 줄을 바꾼다. 줄 끝은 그 글이
 /// 쓰는 것을 따른다.
 pub fn with_submit_record(round_text: &str, record: &SubmitRecord) -> String {
     let base = round_text.trim_end();
     let last = base.lines().last().unwrap_or_default();
-    let replaces = SubmitRecord::from_line(last).is_some_and(|last| last.by == record.by && last.commits == record.commits);
+    let replaces = SubmitRecord::from_line(last).is_some_and(|last| last.by == record.by && last.commits == record.commits && last.stage() == record.stage());
     if replaces {
         // 줄 끝은 바꾸기 전의 글에서 본다.
         let newline = if round_text.contains("\r\n") { "\r\n" } else { "\n" };
         return with_engine_line(&format!("{}{newline}", &base[..base.len() - last.len()]), &record.to_line());
     }
     with_engine_line(round_text, &record.to_line())
+}
+
+// ── 두 번에 나눠 내는 리뷰 (10.4절) ───────────────────────────────────────
+
+/// 리뷰 라운드의 단계.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewStage {
+    /// 판정을 내지 않았다.
+    Open,
+    /// 판정을 냈고 배운 점의 대조가 남았다.
+    Verdict,
+    Done,
+}
+
+/// 끝의 기록 줄들로 본 단계. `stage` 가 없는 기록은 한 번으로 끝나는 리뷰다.
+pub fn review_stage(records: &[SubmitRecord]) -> ReviewStage {
+    match records.last() {
+        None => ReviewStage::Open,
+        Some(last) if last.stage() == Some(STAGE_VERDICT) => ReviewStage::Verdict,
+        Some(_) => ReviewStage::Done,
+    }
+}
+
+const CHECK_HEADING: &str = "## 배운 점 대조";
+const RIGHT: &str = "맞음";
+const WRONG: &str = "틀림";
+const CHECK_BLANK: &str = "<맞음|틀림>, <까닭>";
+const REASON_BLANK: &str = "<까닭>";
+
+/// 대조 칸의 글. 인자는 (라운드 파일 이름, 배운 점 수)들이다.
+pub fn lesson_check_section(rounds: &[(String, usize)]) -> String {
+    let lines: String = rounds.iter().flat_map(|(round, count)| (1..=*count).map(move |n| format!("- {round} {n}: {CHECK_BLANK}\n"))).collect();
+    format!("{CHECK_HEADING}\n{}", if lines.is_empty() { "배운 점 없음\n".to_string() } else { lines })
+}
+
+/// 배운 점 한 건의 대조.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LessonCheck {
+    pub round: String,
+    pub n: usize,
+    pub right: bool,
+    pub note: String,
+}
+
+/// 있어야 할 답을 모두 읽는다. 빠진 줄, 자리표시가 남은 줄, 까닭 없는 `틀림` 을 모두 모아 `Err` 다.
+pub fn read_lesson_checks(review_text: &str, rounds: &[(String, usize)]) -> Result<Vec<LessonCheck>, Vec<String>> {
+    let lines = plain_section(review_text, CHECK_HEADING).unwrap_or_default();
+    let (mut checks, mut problems) = (Vec::new(), Vec::new());
+    for (round, n) in rounds.iter().flat_map(|(round, count)| (1..=*count).map(move |n| (round, n))) {
+        let head = format!("{round} {n}:");
+        let answer = lines.iter().find_map(|line| line.trim_start_matches(['-', '*', ' ']).strip_prefix(&head)).map(str::trim);
+        let (word, note) = answer.map_or(("", ""), |answer| answer.split_once(',').unwrap_or((answer, "")));
+        let note = Some(note.trim()).filter(|note| *note != REASON_BLANK).unwrap_or_default();
+        match word.trim() {
+            RIGHT => checks.push(LessonCheck { round: round.clone(), n, right: true, note: note.to_string() }),
+            WRONG if !note.is_empty() => checks.push(LessonCheck { round: round.clone(), n, right: false, note: note.to_string() }),
+            WRONG => problems.push(format!("{head} {WRONG} 뒤에 쉼표와 까닭을 적는다")),
+            _ => problems.push(format!("`{CHECK_HEADING}` 절에 `- {head} {CHECK_BLANK}` 꼴의 답이 없다")),
+        }
+    }
+    if problems.is_empty() { Ok(checks) } else { Err(problems) }
+}
+
+const ROUNDS_FOLDER: &str = "rounds";
+
+fn is_glob(text: &str) -> bool {
+    text.contains(['*', '?', '['])
+}
+
+/// 도구 입력의 경로들 가운데 감춘 라운드(티켓, 파일 이름)를 가리키는 것이 있으면 그 라운드. 마지막 마디가 이름과 같거나 그 이름에 맞는
+/// 글롭이고, 부모 마디가 없거나 그 티켓이거나 글롭일 때다. 다른 자리의 글롭(`*.md`)까지 걸리지 않게, 부모가 티켓이 아니면 이름에 역할이 있거나
+/// 앞에 `rounds` 가 있어야 한다. `\` 도 구분자이고 대소문자를 가리지 않는다.
+pub fn hidden_round_named<'h>(paths: &[String], hidden: &'h [(String, String)]) -> Option<&'h (String, String)> {
+    let matches = |name: &str, pattern: &str| if is_glob(pattern) { fnmatchcase(name, pattern) } else { name == pattern };
+    paths.iter().find_map(|path| {
+        let path = path.replace('\\', "/").to_lowercase();
+        let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
+        let (last, folders) = parts.split_last()?;
+        hidden.iter().find(|(ticket, file)| {
+            let ticket = ticket.to_lowercase();
+            let in_ticket = folders.last() == Some(&ticket.as_str());
+            let maybe = folders.last().is_none_or(|parent| is_glob(parent) && matches(&ticket, parent)) && (last.contains(DEVELOPER) || folders.contains(&ROUNDS_FOLDER));
+            matches(&file.to_lowercase(), last) && (in_ticket || maybe)
+        })
+    })
 }
 
 // ── 명령 판정 (7.3절) ─────────────────────────────────────────────────────
@@ -850,6 +990,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn lesson_checks_need_every_answer() {
+        let rounds = [("02-developer.md".to_string(), 2), ("04-developer.md".to_string(), 0)];
+        let form = lesson_check_section(&rounds);
+        assert_eq!(form, "## 배운 점 대조\n- 02-developer.md 1: <맞음|틀림>, <까닭>\n- 02-developer.md 2: <맞음|틀림>, <까닭>\n");
+        assert_eq!(read_lesson_checks(&form, &rounds).unwrap_err().len(), 2);
+        assert_eq!(lesson_check_section(&rounds[1..]), "## 배운 점 대조\n배운 점 없음\n");
+        assert_eq!(read_lesson_checks("", &rounds[1..]), Ok(Vec::new()));
+        let answers = |one: &str, two: &str| format!("## 배운 점 대조\r\n- 02-developer.md 1: {one}\r\n- 02-developer.md 2: {two}\r\n\r\n<!-- pm {{}} -->\r\n");
+        let read = read_lesson_checks(&answers("맞음, <까닭>", "틀림, 그 함수는 없다, 확인함"), &rounds).unwrap();
+        assert_eq!(read.iter().map(|check| (check.n, check.right, check.note.as_str())).collect::<Vec<_>>(), [(1, true, ""), (2, false, "그 함수는 없다, 확인함")]);
+        for (bad, why) in [("틀림", "까닭"), ("틀림, <까닭>", "까닭"), ("모름", "꼴의 답"), ("", "꼴의 답")] {
+            let problems = read_lesson_checks(&answers("맞음", bad), &rounds).unwrap_err();
+            assert!(problems.len() == 1 && problems[0].contains("02-developer.md 2:") && problems[0].contains(why), "{bad}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn hidden_rounds_are_found_in_paths_and_globs() {
+        let hidden = [("T-0012".to_string(), "02-developer.md".to_string())];
+        let named = |path: &str| hidden_round_named(&[path.to_string()], &hidden).is_some();
+        for path in [
+            "/h/board/tickets/rounds/T-0012/02-developer.md",
+            r"C:\H\rounds\T-0012\02-Developer.md",
+            "rounds/T-0012/*",
+            "rounds/T-0012/./0?-developer.md",
+            "rounds/*/*.md",
+            "**/02-developer.md",
+            "02-developer.md",
+            "*-developer.md",
+        ] {
+            assert!(named(path), "{path}");
+        }
+        for path in ["rounds/T-0013/02-developer.md", "rounds/T-0012/01-architect.md", "rounds/T-0012", "*.md", "*", "docs/*/*.md", "src/02-developer.md", "rounds/T-0012/03-code-reviewer.md", ""] {
+            assert!(!named(path), "{path}");
+        }
+    }
+
     fn record(by: &str, sha: &str) -> SubmitRecord {
         SubmitRecord {
             submitted: "2026-12-23T12:46:10+09:00".into(),
@@ -882,6 +1060,21 @@ mod tests {
         assert!(submit_records(&format!("{both}뒤에 적은 글\n")).is_empty(), "기록 뒤에 다른 글");
         assert!(submit_records("내용\n<!-- pm {깨짐} -->\n").is_empty());
         assert!(submit_records("").is_empty());
+        // 단계가 다르면 줄을 더한다. 판정의 기록을 대조의 기록이 덮지 않는다.
+        let staged = |stage| SubmitRecord { extra: Vec::new(), ..first.clone() }.with_review(stage, "3f2a");
+        let verdict = with_submit_record("## 리뷰\n", &staged(Some(STAGE_VERDICT)));
+        let compared = with_submit_record(&verdict, &staged(Some(STAGE_COMPARE)));
+        assert_eq!(submit_records(&compared), [staged(Some(STAGE_VERDICT)), staged(Some(STAGE_COMPARE))]);
+        assert_eq!(with_submit_record(&compared, &staged(Some(STAGE_COMPARE))), compared, "끊긴 대조를 다시 낸다");
+        let stage = |text: &str| review_stage(&submit_records(text));
+        assert_eq!((stage("## 리뷰\n"), stage(&verdict), stage(&compared)), (ReviewStage::Open, ReviewStage::Verdict, ReviewStage::Done));
+        assert_eq!(stage(&with_submit_record("## 리뷰\n", &staged(None))), ReviewStage::Done, "한 번으로 끝나는 리뷰");
+        assert_eq!(submit_records(&compared)[1].head(), Some("3f2a"));
+        for touched in [verdict.replace("## 리뷰", "## 리뷰 고침") + "뒤에 적은 글\n", "## 리뷰 고침\n뒤에 적은 글\n".to_string()] {
+            let restored = with_committed_records(&touched, &submit_records(&verdict));
+            assert_eq!(submit_records(&restored), submit_records(&verdict), "{touched}");
+            assert!(restored.starts_with("## 리뷰 고침\n") && restored.contains("뒤에 적은 글\n\n<!-- pm "), "{restored}");
+        }
         let windows = with_submit_record("## 구현\r\n내용\r\n", &first);
         assert!(!windows.replace("\r\n", "").contains('\n'), "{windows:?}");
         assert_eq!(submit_records(&windows), [first]);

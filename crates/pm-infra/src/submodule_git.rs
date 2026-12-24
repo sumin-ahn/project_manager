@@ -7,7 +7,7 @@
 use crate::ctx::Ctx;
 use crate::sparse_checkout::index_gitlink_tags;
 use crate::worktree_git::{received, SlotGit, SlotGitError, SYMBOLIC_REF_DETACHED_RC};
-use crate::git::{called_process_error, GitOutput};
+use crate::git::{called_process_error, GitOutput, GitRunner, BOARD_GIT_TIMEOUT};
 use crate::paths::display;
 use pm_core::exit::EngineError;
 use pm_core::slot_git_rules::{excerpt, parse_submodule_entries, porcelain_status_lines, SKIP_WORKTREE_TAG};
@@ -199,6 +199,56 @@ pub fn resync_submodules_selective(ctx: &Ctx, git: &SlotGit) -> Result<(), SlotG
                 excerpt(&received(&updated))
             ));
         }
+    }
+    Ok(())
+}
+
+// ── 작업 브랜치에 올리기 ─────────────────────────────────────────────────
+
+fn branch_tip(git: &dyn GitRunner, sub: &Path, branch: &str) -> Result<Option<String>, EngineError> {
+    let args = ["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")];
+    let output = git.run(sub, &args, &[], Some(BOARD_GIT_TIMEOUT))?;
+    match output.code {
+        0 => Ok(Some(output.stdout.trim().to_string())),
+        1 => Ok(None),
+        _ => Err(called_process_error(sub, &args, &output)),
+    }
+}
+
+/// 브랜치에서 떨어져 있는가.
+fn detached(git: &dyn GitRunner, sub: &Path) -> Result<bool, EngineError> {
+    Ok(crate::finish_git::current_branch(git, sub)?.is_none())
+}
+
+/// 떨어진 안쪽 저장소를 이 브랜치에 올릴 수 없는 까닭 — 같은 이름의 브랜치가 있고 그 끝이 지금 커밋도 그 조상도 아니다. 올리면 그 커밋들을 잃는다.
+pub fn work_branch_problem(git: &dyn GitRunner, sub: &Path, branch: &str) -> Result<Option<String>, EngineError> {
+    if !detached(git, sub)? {
+        return Ok(None);
+    }
+    let Some(tip) = branch_tip(git, sub, branch)? else { return Ok(None) };
+    let args = ["merge-base", "--is-ancestor", &tip, "HEAD"];
+    let output = git.run(sub, &args, &[], Some(BOARD_GIT_TIMEOUT))?;
+    match output.code {
+        0 => Ok(None),
+        1 => {
+            let head = git.run(sub, &["rev-parse", "HEAD"], &[], Some(BOARD_GIT_TIMEOUT))?;
+            Ok(Some(format!("안쪽 저장소 {} 의 브랜치 {branch} 가 지금 커밋과 갈라져 있다 (브랜치 {tip}, 지금 {})", crate::paths::display(sub), head.stdout.trim())))
+        }
+        _ => Err(called_process_error(sub, &args, &output)),
+    }
+}
+
+/// 떨어진 안쪽 저장소를 이 이름의 브랜치에 올린다. 브랜치 위면 그대로 둔다. 있는 브랜치는 앞에서 조상임을 보았으므로 잃는 커밋이 없다.
+pub fn attach_work_branch(git: &dyn GitRunner, sub: &Path, branch: &str) -> Result<(), EngineError> {
+    if !detached(git, sub)? {
+        return Ok(());
+    }
+    let flag = if branch_tip(git, sub, branch)?.is_some() { "-B" } else { "-b" };
+    let args = ["checkout", "-q", flag, branch];
+    let output = git.run(sub, &args, &[], Some(BOARD_GIT_TIMEOUT))?;
+    git.forget_remembered();
+    if output.code != 0 {
+        return Err(called_process_error(sub, &args, &output));
     }
     Ok(())
 }

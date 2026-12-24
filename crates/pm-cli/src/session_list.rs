@@ -2,7 +2,7 @@
 //!
 //! 상태는 하네스마다 한 번 물어 답한다. 관리자 앱이 JSON(`schema` 1)을 그대로 그린다.
 
-use crate::session_assign::{running_text, values_text};
+use crate::session_assign::{launch_unit, running_text, values_text};
 use crate::session_cmd::open_command;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::session_rules::{parse_session_name, NoticeReason, SessionRole, NOTICE_ASKED};
@@ -11,6 +11,7 @@ use pm_infra::clock::{iso_seconds, parse_iso_seconds, UtcInstant};
 use pm_infra::ctx::Ctx;
 use pm_infra::delegate_config::{resolve_delegate, Resolved};
 use pm_infra::pool_store::Records;
+use pm_infra::record_push::{changed_paths, Place};
 use pm_infra::session_board::records_of;
 use pm_infra::session_harness::{harness_for, SessionError, SessionHarness, SessionState};
 use pm_infra::session_store::{caller, mails_after, read_seen, Seen};
@@ -19,9 +20,11 @@ use pm_infra::stores::local_config;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use pm_pycompat::width::{display_width, pad_display};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SCHEMA: i128 = 1;
+const HOME_FILES: &str = "PM 홈";
 const HEADERS: [&str; 6] = ["이름", "하네스와 모델", "상태", "대화", "맡은 일", "마지막 움직임"];
 
 /// 한 세션을 보인 것.
@@ -32,7 +35,7 @@ struct Shown<'r> {
     unread: usize,
     /// 지금 설정의 값. 사용자가 띄운 세션이면 None 이다.
     configured: Option<Resolved>,
-    /// 슬롯과 그 안의 경로.
+    /// 슬롯과 그 안의 경로. PM 홈의 문서는 `HOME_FILES` 와 홈 기준 경로다.
     editing: Vec<(String, String)>,
     attention: Option<String>,
     open_command: Option<String>,
@@ -69,6 +72,9 @@ pub(crate) fn cmd_list(ctx: &Ctx, json: bool) -> Result<Exit, PmError> {
 fn observe<'r>(ctx: &Ctx, records: &Records, rows: &[&'r SessionRow]) -> Result<Vec<Shown<'r>>, PmError> {
     let mut harnesses: BTreeMap<&str, Result<Box<dyn SessionHarness + '_>, SessionError>> = BTreeMap::new();
     let conf = local_config(&ctx.home).map_err(EngineError::from)?;
+    let marked: Vec<PathBuf> = records.home_editing.iter().map(|(path, _)| ctx.home.root.join(path)).collect();
+    // 변경이 남은 문서만 보인다. PM 이 고친 문서의 표시는 지우는 제출이 없다.
+    let changed = if marked.is_empty() { Vec::new() } else { changed_paths(ctx, Place::Home, Some(&marked))? };
     let mut shown = Vec::new();
     for row in rows {
         let harness = harnesses.entry(&row.harness).or_insert_with(|| harness_for(ctx, &row.harness));
@@ -88,9 +94,12 @@ fn observe<'r>(ctx: &Ctx, records: &Records, rows: &[&'r SessionRow]) -> Result<
         let unread = mails_after(&ctx.home, row.id, row.read_to)?.len();
         let waits = waiter_present(&ctx.home, row.id)?;
         let configured = parse_session_name(&row.name).ok().filter(|_| row.opened_by == OpenedBy::Pm).and_then(|name| {
-            resolve_delegate(&conf, name.role.as_str(), if name.hard { "hard" } else { "normal" }, None, None, None).ok()
+            resolve_delegate(&conf, &launch_unit(&conf, &name), if name.hard { "hard" } else { "normal" }, None, None, None).ok()
         });
-        let editing = records.leases.iter().flat_map(|lease| lease.editing.iter().filter(|(_, id)| *id == row.id).map(|(path, _)| (lease.slot.clone(), path.clone()))).collect();
+        let mut editing: Vec<(String, String)> =
+            records.leases.iter().flat_map(|lease| lease.editing.iter().filter(|(_, id)| *id == row.id).map(|(path, _)| (lease.slot.clone(), path.clone()))).collect();
+        let docs = records.home_editing.iter().filter(|(path, id)| *id == row.id && changed.contains(&ctx.home.root.join(path)));
+        editing.extend(docs.map(|(path, _)| (HOME_FILES.to_string(), path.clone())));
         shown.push(Shown {
             attention: attention(row, &state, unread, waits, lost.as_deref()),
             // 사용자가 띄워 돌고 있는 세션을 한 번 더 열면 대화의 복사본이 생긴다. `pm` 이 띄운 세션의 대화가 없어졌으면 열 것이 없다.
@@ -273,7 +282,7 @@ fn session(ctx: &Ctx, shown: &Shown) -> Result<JValue, PmError> {
         ("unread", JValue::Int(shown.unread as i128)),
         ("last_move", text(last_move.as_deref())),
         ("work", JValue::Arr(works)),
-        ("editing", JValue::Arr(shown.editing.iter().map(|(slot, path)| JValue::Str(format!("{slot}/{path}"))).collect())),
+        ("editing", JValue::Arr(shown.editing.iter().map(|(slot, path)| JValue::Str(if slot == HOME_FILES { path.clone() } else { format!("{slot}/{path}") })).collect())),
         ("attention", text(shown.attention.as_deref())),
         ("open_command", text(shown.open_command.as_deref())),
     ]))

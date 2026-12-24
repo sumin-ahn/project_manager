@@ -221,6 +221,7 @@ fn ctrl_c_ends_a_command_that_waits_for_the_record_lock() {
     use pm_infra::fs::{exclusive_file_lock, DEFAULT_LOCK_MODE};
     use std::time::{Duration, Instant};
     const LIMIT: Duration = Duration::from_secs(60);
+    const SIGINT: u32 = 2;
     let lab = crate::import_support::Lab::new("rp-ctrl-c");
     let home = lab.installed("home", "claude", &[]);
     let lock = pm_infra::paths::record_lock_file(&pm_infra::paths::home_at(&home, None, None).unwrap(), false);
@@ -230,8 +231,16 @@ fn ctrl_c_ends_a_command_that_waits_for_the_record_lock() {
         let mut child = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().unwrap();
         let started = Instant::now();
         let fds = format!("/proc/{}/fd", child.id());
-        let waits = || std::fs::read_dir(&fds).is_ok_and(|names| names.flatten().any(|name| std::fs::read_link(name.path()).is_ok_and(|to| to == lock)));
+        // 막 실행되는 자식에는 이 시험이 쥔 잠금 파일의 손잡이가 잠깐 남아 있다. Ctrl+C 처리기까지 건 뒤의 것만 기다리는 것으로 본다.
+        let status = format!("/proc/{}/status", child.id());
+        let catches = || {
+            let text = std::fs::read_to_string(&status).unwrap_or_default();
+            let caught = text.lines().find_map(|line| line.strip_prefix("SigCgt:")).map_or(0, |mask| u64::from_str_radix(mask.trim(), 16).unwrap());
+            caught & (1 << (SIGINT - 1)) != 0
+        };
+        let opened = || std::fs::read_dir(&fds).is_ok_and(|names| names.flatten().any(|name| std::fs::read_link(name.path()).is_ok_and(|to| to == lock)));
         // 기다리는 쪽은 잠금 파일을 열고 닫기를 되풀이한다. 한 번 보았으면 기다린 것이다.
+        let waits = || catches() && opened();
         let mut waited = waits();
         while !waited && child.try_wait().unwrap().is_none() && started.elapsed() < LIMIT {
             std::thread::sleep(Duration::from_millis(10));

@@ -7,35 +7,45 @@ use crate::ctx::Ctx;
 use crate::fs::is_dir;
 use crate::git::BOARD_GIT_TIMEOUT;
 use crate::git_scope::scope_relpath;
-use crate::paths::{resolve_lenient, slot_path, tickets_dir, work_dir};
+use crate::doc_page_store::module_docs;
+use crate::paths::{architecture_file, domain_dir, rel_to_repo, resolve_lenient, slot_path, test_copies_dir, tickets_dir, wiki_dir, work_dir};
 use crate::pool_store::{edit_records, Records};
 use crate::verification::resolve;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::git_policy::{Identity, Judgment, Verdict};
 use pm_core::home::Home;
-use pm_core::session_rules::{command_access, parse_session_name, CommandAccess, SessionRole};
+use pm_core::doc_pages::path_matches_covers;
+use pm_core::module_rules::{holders, ModuleDoc};
+use pm_core::session_rules::{command_access, parse_session_name, hidden_round_named, CommandAccess, SessionRole, PM_NAME};
+use crate::session_board::{hidden_rounds, reviewed_developer_rounds};
 use pm_core::shell_read::ShellParseResult;
+use pm_pycompat::pyjson::JValue;
 use pm_core::verify_rules::VerifyValue;
-use pm_core::worktree_records::SessionRow;
-use std::path::Path;
+use pm_core::worktree_records::{SessionRow, Work};
+use std::path::{Path, PathBuf};
 
 /// 쓰기 대상이 있는 자리.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Place {
+pub enum Place {
     /// 슬롯의 파일. `key` 는 슬롯 뿌리 기준 상대 경로(`/` 구분, 링크를 푼 것)다.
     Slot { slot: String, key: String },
     Round { ticket: String, file: String },
+    /// 슬롯의 시험 사본에 든 파일.
+    TestCopy { slot: String },
     /// PM 홈의 그 밖의 파일(홈 기준 상대 경로).
     Home(String),
     Outside,
 }
 
 /// 절대 경로의 자리.
-pub(crate) fn place_in(home: &Home, target: &Path) -> Result<Place, EngineError> {
+pub fn place_in(home: &Home, target: &Path) -> Result<Place, EngineError> {
     if let Some(rel) = scope_relpath(&work_dir(home), target)? {
         if let Some((name, key)) = rel.split_once('/') {
             return Ok(Place::Slot { slot: format!("work/{name}"), key: key.to_string() });
         }
+    }
+    if let Some(rel) = scope_relpath(&test_copies_dir(home), target)? {
+        return Ok(Place::TestCopy { slot: format!("work/{}", rel.split('/').next().unwrap_or_default()) });
     }
     if let Some(rel) = scope_relpath(&tickets_dir(home).join("rounds"), target)? {
         if let Some((ticket, file)) = rel.split_once('/').filter(|(_, file)| !file.contains('/')) {
@@ -55,29 +65,96 @@ fn role_of(row: &SessionRow) -> SessionRole {
     parse_session_name(&row.name).map_or(SessionRole::Researcher, |name| name.role)
 }
 
-/// 7.2절의 표에서 `pm` 아닌 역할. 통과면 None.
-pub(crate) fn write_refusal(row: &SessionRow, place: &Place) -> Option<String> {
-    let ask = "고쳐야 하면 `pm session send pm '<부탁>'` 로 넘긴다";
-    match place {
+const ASK_PM: &str = "고쳐야 하면 `pm session send pm '<부탁>'` 로 넘긴다";
+
+/// 이 파일을 맡은 모듈의 세션에게 부탁하라는 글. 그 세션이 이 task 에 없으면 PM 에게 보낸다.
+fn ask_module(records: &Records, row: &SessionRow, doc: &ModuleDoc) -> String {
+    let names = if doc.qa { vec![SessionRole::Qa.as_str().to_string()] } else { vec![format!("developer-{}", doc.name), format!("developer-{}-hard", doc.name)] };
+    let to = names.into_iter().find(|name| *name != row.name && records.named(&row.task, name).is_some()).unwrap_or_else(|| PM_NAME.to_string());
+    format!("이 파일은 {} 모듈의 것이다. `pm session send {to} '<부탁>'` 로 부탁한다", doc.name)
+}
+
+/// 역할 세션이 이 자리에 쓸 수 없는 까닭. 통과면 None. 이미 이 세션이 고치는 중인 파일은 다시 판정하지 않는다. 맡은 범위 밖의 파일이면 모듈 문서를
+/// 읽어, 어느 문서에도 없는 공용 파일만 지나게 한다.
+pub fn write_refusal(home: &Home, records: &Records, row: &SessionRow, place: &Place) -> Result<Option<String>, EngineError> {
+    Ok(match place {
         Place::Outside => None,
         Place::Round { ticket, file } => {
             let round = format!("{ticket}/{file}");
             let mine = row.work.iter().any(|work| work.round.as_deref() == Some(round.as_str()));
-            (!mine).then(|| format!("라운드 {round} 는 {} 가 맡은 것이 아니거나 이미 낸 것이다. {ask}", row.name))
+            (!mine).then(|| format!("라운드 {round} 는 {} 가 맡은 것이 아니거나 이미 낸 것이다. {ASK_PM}", row.name))
         }
-        Place::Home(rel) => Some(format!("PM 홈의 {rel} 는 {} 가 고칠 수 없다. {ask}", row.name)),
-        Place::Slot { slot, .. } if role_of(row) != SessionRole::Developer => {
-            Some(format!("{} 는 {slot} 의 파일을 고치지 않는다. 고칠 점은 맡은 라운드에 적는다. {ask}", row.name))
+        Place::TestCopy { slot } => {
+            let reviewing = |work: &Work| work.role == SessionRole::CodeReviewer.as_str() && work.slot.as_deref() == Some(slot);
+            (!row.work.iter().any(reviewing)).then(|| format!("시험 사본은 리뷰와 커밋할 때의 시험이 쓴다. {slot} 의 파일을 고친다"))
         }
-        Place::Slot { slot, .. } => {
-            let mine = row.work.iter().any(|work| work.slot.as_deref() == Some(slot.as_str()));
-            (!mine).then(|| {
-                format!(
-                    "{slot} 에 맡은 일이 없어 고칠 수 없다. 사용자가 시킨 일이면 시킨 내용을 그대로 넘긴다:\n  pm session send pm '사용자 요청: <시킨 내용>'\n그리고 사용자에게 \"PM 이 맡기면 시작한다\" 고 알린다."
-                )
-            })
+        Place::Home(rel) => {
+            let marked = mark_on(records, None, rel) == Some(row.id);
+            let allowed = !row.work.is_empty() && is_home_doc(home, rel) && (marked || may_edit_doc(home, row, rel)?);
+            (!allowed).then(|| format!("PM 홈의 {rel} 는 {} 가 고칠 수 없다. {ASK_PM}", row.name))
         }
+        Place::Slot { slot, .. } if !matches!(role_of(row), SessionRole::Developer | SessionRole::Qa) => {
+            Some(format!("{} 는 {slot} 의 파일을 고치지 않는다. 고칠 점은 맡은 라운드에 적는다. {ASK_PM}", row.name))
+        }
+        Place::Slot { slot, .. } if !row.work.iter().any(|work| work.slot.as_deref() == Some(slot)) => Some(format!(
+            "{slot} 에 맡은 일이 없어 고칠 수 없다. 사용자가 시킨 일이면 시킨 내용을 그대로 넘긴다:\n  pm session send pm '사용자 요청: <시킨 내용>'\n그리고 사용자에게 \"PM 이 맡기면 시작한다\" 고 알린다."
+        )),
+        Place::Slot { slot, key } => outside_module(home, records, row, slot, key)?,
+    })
+}
+
+/// 맡은 범위 밖의 슬롯 파일인 까닭.
+fn outside_module(home: &Home, records: &Records, row: &SessionRow, slot: &str, key: &str) -> Result<Option<String>, EngineError> {
+    let qa = role_of(row) == SessionRole::Qa;
+    let module = parse_session_name(&row.name).ok().and_then(|name| name.module);
+    let covered = row.work.iter().any(|work| work.slot.as_deref() == Some(slot) && path_matches_covers(key, &work.covers));
+    if (!qa && module.is_none()) || covered || mark_on(records, Some(slot), key) == Some(row.id) {
+        return Ok(None);
     }
+    let Some(repo) = records.lease(slot).map(|lease| lease.repo.as_str()) else { return Ok(None) };
+    let found = module_docs(home)?;
+    if let Some(problem) = found.unread.iter().find(|problem| problem.concerns(repo)) {
+        return Ok(Some(format!("모듈 문서를 읽을 수 없어 {key} 가 누구의 파일인지 모른다. {problem}. 고쳐 달라고 한다: `pm session send pm '<부탁>'`")));
+    }
+    let others = holders(&found.docs, repo, key).into_iter().find(|doc| if qa { !doc.qa } else { module.as_deref() != Some(&doc.name) });
+    Ok(match others {
+        Some(doc) => Some(ask_module(records, row, doc)),
+        None if qa && !holders(&found.docs, repo, key).iter().any(|doc| doc.qa) => Some(format!("이 파일은 QA 의 몫이 아니다. {ASK_PM}")),
+        None => None,
+    })
+}
+
+/// 표시하고 제출할 때 커밋하는 PM 홈의 문서인가. 티켓과 기록(`log/`)은 엔진이 저마다 커밋한다.
+pub fn is_home_doc(home: &Home, rel: &str) -> bool {
+    let under = |folder: &Path| rel.strip_prefix(&rel_to_repo(home, folder).replace('\\', "/")).is_some_and(|rest| rest.starts_with('/'));
+    let wiki = wiki_dir(home);
+    rel.ends_with(".md") && under(&wiki) && !under(&wiki.join("log")) && !under(&tickets_dir(home))
+}
+
+/// 이 역할이 고칠 수 있는 PM 홈 문서인가.
+pub fn may_edit_doc(home: &Home, row: &SessionRow, rel: &str) -> Result<bool, EngineError> {
+    let place = |path: &Path| rel_to_repo(home, path).replace('\\', "/");
+    let wiki = wiki_dir(home);
+    let in_domain = rel.starts_with(&format!("{}/", place(&domain_dir(home))));
+    let mine = |mine: &dyn Fn(&ModuleDoc) -> bool| Ok::<bool, EngineError>(in_domain && module_docs(home)?.docs.iter().any(|doc| doc.path == rel && mine(doc)));
+    Ok(match role_of(row) {
+        SessionRole::Pm => true,
+        SessionRole::Architect => {
+            in_domain || [architecture_file(home), wiki.join("testing.local.md")].iter().any(|path| place(path) == rel) || rel.starts_with(&format!("{}/", place(&wiki.join("raw/spikes"))))
+        }
+        SessionRole::Developer => match parse_session_name(&row.name).ok().and_then(|name| name.module) {
+            None => in_domain,
+            Some(module) => mine(&|doc| doc.name == module)?,
+        },
+        SessionRole::Qa => mine(&|doc| doc.qa)?,
+        SessionRole::CodeReviewer => rel == place(&reviewer_notes(home)),
+        SessionRole::Researcher => false,
+    })
+}
+
+/// 이 프로젝트에서 리뷰할 때 보는 것을 적는 문서.
+pub fn reviewer_notes(home: &Home) -> PathBuf {
+    wiki_dir(home).join("roles/code-reviewer.local.md")
 }
 
 /// 다른 세션이 고치는 중인 파일의 거절 글.
@@ -93,17 +170,20 @@ pub fn editing_refusal(records: &Records, me: &SessionRow, key: &str, holder: u6
     )
 }
 
-/// 표시할 파일. `seen` 은 판정할 때 본 다른 세션의 표시다(그 파일에 변경이 남지 않아 지나간 것).
+/// 표시할 파일. `slot` 이 None 이면 PM 홈의 문서다. `seen` 은 판정할 때 본 다른 세션의 표시다(그 파일에 변경이 남지 않아 지나간 것).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditTarget {
-    pub slot: String,
+    pub slot: Option<String>,
     pub key: String,
     pub seen: Option<u64>,
 }
 
-fn mark_on(records: &Records, slot: &str, key: &str) -> Option<u64> {
-    let lease = records.leases.iter().find(|lease| lease.slot == slot)?;
-    lease.editing.iter().find(|(path, _)| path == key).map(|(_, id)| *id)
+fn mark_on(records: &Records, slot: Option<&str>, key: &str) -> Option<u64> {
+    let marks = match slot {
+        Some(slot) => &records.leases.iter().find(|lease| lease.slot == slot)?.editing,
+        None => &records.home_editing,
+    };
+    marks.iter().find(|(path, _)| path == key).map(|(_, id)| *id)
 }
 
 /// 판정을 지난 파일들에 세션 `id` 의 표시를 한 번에 적는다. 잠금 안에서 다시 읽어, 지금 표시가 자기 것이거나 `seen` 과 같을 때만 적는다.
@@ -111,15 +191,21 @@ fn mark_on(records: &Records, slot: &str, key: &str) -> Option<u64> {
 pub fn mark_editing(home: &Home, id: u64, targets: &[EditTarget]) -> Result<Result<(), (String, u64)>, PmError> {
     edit_records(home, |records| {
         for target in targets {
-            if let Some(now) = mark_on(records, &target.slot, &target.key).filter(|now| *now != id && Some(*now) != target.seen) {
+            if let Some(now) = mark_on(records, target.slot.as_deref(), &target.key).filter(|now| *now != id && Some(*now) != target.seen) {
                 return Ok(Err((target.key.clone(), now)));
             }
         }
         for target in targets {
-            let Some(lease) = records.leases.iter_mut().find(|lease| lease.slot == target.slot) else { continue };
-            match lease.editing.iter_mut().find(|(path, _)| *path == target.key) {
+            let marks = match &target.slot {
+                Some(slot) => match records.leases.iter_mut().find(|lease| lease.slot == *slot) {
+                    Some(lease) => &mut lease.editing,
+                    None => continue,
+                },
+                None => &mut records.home_editing,
+            };
+            match marks.iter_mut().find(|(path, _)| *path == target.key) {
                 Some((_, holder)) => *holder = id,
-                None => lease.editing.push((target.key.clone(), id)),
+                None => marks.push((target.key.clone(), id)),
             }
         }
         Ok(Ok(()))
@@ -144,15 +230,16 @@ fn has_changes(ctx: &Ctx, path: &Path) -> Result<bool, EngineError> {
     Ok(!output.stdout.is_empty())
 }
 
-/// 등록된 세션 `row` 가 슬롯 파일 `key` 를 고쳐도 되는지 표시로 본다. 다른 세션의 표시는 그 파일에 변경이 남았을 때만 막는다.
-pub fn edit_target(ctx: &Ctx, records: &Records, row: &SessionRow, slot: &str, key: &str) -> Result<Result<EditTarget, String>, EngineError> {
-    let seen = mark_on(records, slot, key).filter(|holder| *holder != row.id && records.by_id(*holder).is_some());
-    if let Some(holder) = seen {
-        if has_changes(ctx, &resolve_lenient(&slot_path(&ctx.home, slot))?.join(key))? {
+/// 등록된 세션 `row` 가 이 파일을 고쳐도 되는지 표시로 본다. 다른 세션의 표시는 그 파일에 변경이 남았을 때만 막는다.
+pub fn edit_target(ctx: &Ctx, records: &Records, row: &SessionRow, slot: Option<&str>, key: &str) -> Result<Result<EditTarget, String>, EngineError> {
+    let seen = mark_on(records, slot, key).filter(|holder| *holder != row.id);
+    if let Some(holder) = seen.filter(|holder| records.by_id(*holder).is_some()) {
+        let root = slot.map_or_else(|| Ok(ctx.home.root.clone()), |slot| resolve_lenient(&slot_path(&ctx.home, slot)))?;
+        if has_changes(ctx, &root.join(key))? {
             return Ok(Err(editing_refusal(records, row, key, holder)));
         }
     }
-    Ok(Ok(EditTarget { slot: slot.to_string(), key: key.to_string(), seen: mark_on(records, slot, key).filter(|holder| *holder != row.id) }))
+    Ok(Ok(EditTarget { slot: slot.map(str::to_string), key: key.to_string(), seen }))
 }
 
 /// 역할 세션이 부를 수 없는 `pm` 명령의 거절 글. `pm` 의 진입과 검사 훅이 함께 부른다.
@@ -165,6 +252,30 @@ pub fn command_refusal(row: &SessionRow, args: &[String]) -> Option<String> {
         CommandAccess::QaOnly if role_of(row) == SessionRole::Qa => None,
         _ => Some(format!("이 명령은 PM 의 일이다 ({} 세션에서 부를 수 없다). `pm session send pm '<부탁>'` 로 부탁한다", row.name)),
     }
+}
+
+/// 도구 입력에서 경로를 받는 칸. 글을 쓰는 칸은 보지 않는다.
+const PATH_KEYS: [&str; 6] = ["file_path", "path", "notebook_path", "pattern", "glob", "include"];
+const COMMAND_KEY: &str = "command";
+/// 셸 명령에서 낱말을 나누는 글자.
+const WORD_BREAKS: [char; 15] = ['\'', '"', '`', ';', '&', '|', '<', '>', '(', ')', '=', ':', ',', '{', '}'];
+
+/// 판정을 내지 않은 리뷰가 구현 라운드를 열려는 도구 호출의 거절 글. 셸 명령은 낱말마다 본다. 이름이 맞을 때만 단계를 git 으로 묻는다.
+pub fn hidden_round_refusal(ctx: &Ctx, row: &SessionRow, tool_input: &JValue) -> Result<Option<String>, PmError> {
+    let rounds = reviewed_developer_rounds(ctx, row)?;
+    if rounds.is_empty() {
+        return Ok(None);
+    }
+    let text = |key: &str| tool_input.get(key).and_then(JValue::as_str);
+    let words = text(COMMAND_KEY).unwrap_or_default().split(|character: char| character.is_whitespace() || WORD_BREAKS.contains(&character));
+    let paths: Vec<String> = PATH_KEYS.into_iter().filter_map(text).chain(words).filter(|text| !text.is_empty()).map(str::to_string).collect();
+    if hidden_round_named(&paths, &rounds).is_none() {
+        return Ok(None);
+    }
+    let hidden = hidden_rounds(ctx, row)?;
+    Ok(hidden_round_named(&paths, &hidden).map(|(ticket, file)| {
+        format!("구현 라운드 {ticket}/{file} 는 판정을 낸 뒤에 연다. 변경만 보고 판정과 지적을 라운드에 적은 뒤 `pm session submit` 으로 낸다. 그 출력에 구현 라운드가 이어서 나온다")
+    }))
 }
 
 /// 역할 판정의 거부. 멈춤 지시를 붙이지 않은 글 그대로다.

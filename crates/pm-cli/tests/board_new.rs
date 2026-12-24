@@ -888,7 +888,7 @@ fn discard_accepts_a_draft_and_commits_the_move() {
 }
 
 /// 돌려받지 않은 라운드 빈 양식(developer, 2026-01-02).
-const DEVELOPER_FORM: &str = "## 구현 보충 (developer · 2026-01-02)\n\n## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n";
+const DEVELOPER_FORM: &str = "## 구현 보충 (developer · 2026-01-02)\n\n## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n\n## 배운 점\n- <모듈 문서에 남길 사실을 한 건씩. 없으면 \"없음\">\n";
 
 /// 돌려받지 않은 라운드가 있어도 draft 의 discard 는 막히지 않고, 돌려받지 않은 라운드 기록에서 푼 포기 명령 한 줄만 안내한다.
 /// 커밋은 옮긴 두 경로만 담고 board git 에 올라 있던 라운드 파일은 바이트 그대로다.

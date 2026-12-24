@@ -14,6 +14,7 @@ fn status(lab: &SessionLab, session: &str, status: &str) {
 /// `name` 이 T-0001 의 파일 둘을 고치고 라운드에 까닭을 적은 뒤 쉬는 홈. 앞의 커밋이 하나 있다.
 fn halfway(harness: &str, tag: &str, name: &str) -> (SessionLab, String) {
     let lab = SessionLab::of(harness, &format!("{tag}-{harness}"));
+    lab.module("order", &["a/**"], &[], "");
     lab.open_pm();
     let session = lab.assigned(name, "T-0001");
     lab.edit(&session, &lab.slot().join("a/first.txt"), "첫 것\n").ok();

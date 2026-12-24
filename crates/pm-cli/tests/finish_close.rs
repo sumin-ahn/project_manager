@@ -1639,3 +1639,19 @@ fn t0930_rebound_finish() {
     assert_eq!(fx.git(&fx.integration, &["log", "-1", "--format=%s"]), "C-rebound merge — rebound\n");
     assert_eq!(fx.leases(), leases);
 }
+
+/// 고칠 파일이 없다고 적은 티켓이 있는 묶음도 종결된다. 선언하지 않은 변경은 그 티켓이 있어도 알린다.
+#[test]
+fn a_ticket_that_changes_no_files_closes() {
+    let fx = Fx::new("nofiles");
+    fx.ticket("T-0008", "claimed", &["none"], true, "");
+    fx.commit_board("no files");
+    let run = fx.close();
+    assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
+    assert!(run.err.contains("src/b.py") && !run.err.contains("선언한 코드 경로(none)"), "{}", run.err);
+    fx.git(&fx.work, &["reset", "-q", "--hard"]);
+    fx.git(&fx.work, &["clean", "-fdq"]);
+    let run = fx.close();
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert_eq!((fx.status_of("T-0007"), fx.status_of("T-0008")), ("done", "done"));
+}

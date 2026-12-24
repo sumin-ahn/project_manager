@@ -196,10 +196,118 @@ fn one_blocked_file_leaves_no_marks() {
 #[test]
 fn a_mark_made_after_the_judgment_wins() {
     let rig = at_work("race");
-    let target = |seen| [EditTarget { slot: "work/code_1".into(), key: "a.txt".into(), seen }, EditTarget { slot: "work/code_1".into(), key: "b.txt".into(), seen: None }];
+    let target = |seen| [EditTarget { slot: Some("work/code_1".into()), key: "a.txt".into(), seen }, EditTarget { slot: Some("work/code_1".into()), key: "b.txt".into(), seen: None }];
     mark_editing(&rig.home, 2, &target(None)[..1]).unwrap().unwrap();
     assert_eq!(mark_editing(&rig.home, 3, &target(None)).unwrap(), Err(("a.txt".to_string(), 2)));
     assert_eq!(rig.editing().len(), 1, "하나라도 걸리면 아무것도 적지 않는다");
     mark_editing(&rig.home, 3, &target(Some(2))).unwrap().unwrap();
     assert_eq!(rig.editing(), [("a.txt".to_string(), 3), ("b.txt".to_string(), 3)]);
+}
+
+/// 모듈 문서 하나를 둔다. `front` 는 `type` 뒤의 줄들이다.
+fn module_doc(rig: &SessionRig, name: &str, front: &str) {
+    write(&rig.home.root.join(format!(".project_manager/wiki/domain/{name}.md")), &format!("---\ntitle: {name}\ntype: module\nrepo: code\n{front}\n---\n본문\n"));
+}
+
+/// 모듈 `order`(dir/**)를 맡은 구현, 범용 구현, 리뷰가 슬롯 `code_1` 에서 일하는 홈.
+fn with_modules(tag: &str) -> SessionRig {
+    let rig = at_work(tag);
+    module_doc(&rig, "order", "covers: [dir/**]");
+    module_doc(&rig, "web", "covers: [web/**]");
+    module_doc(&rig, "tests", "role: qa\ncovers: [checks/**]");
+    rig.change("developer-order", |row| (row.work[0].module, row.work[0].covers) = (Some("order".into()), vec!["dir/**".into()]));
+    rig
+}
+
+/// 모듈 구현은 자기 모듈과 공용 파일을, 범용은 모두를, QA 는 자기 몫만 고친다. 거절 글은 맡은 세션을 알려 준다.
+#[test]
+fn modules_bound_the_files_of_their_session() {
+    let rig = with_modules("modules");
+    let slot = rig.slot();
+    let at = |name: &str, file: &str| writes(&rig, name, &slot.join(file));
+    for file in ["dir/c.txt", "dir/new/deep.txt", "a.txt", "README"] {
+        assert_eq!(at("developer-order", file), None, "{file}");
+    }
+    let refused = at("developer-order", "web/x.ts").unwrap();
+    assert_eq!(refused, "이 파일은 web 모듈의 것이다. `pm session send pm '<부탁>'` 로 부탁한다");
+    assert!(at("developer-order", "checks/one.txt").unwrap().contains("tests 모듈의 것이다"));
+    for file in ["web/x.ts", "checks/one.txt"] {
+        assert_eq!(at("developer", file), None, "범용은 막지 않는다: {file}");
+    }
+    // 그 모듈의 세션이 있으면 그 이름을 알려 준다.
+    rig.change("developer", |row| row.name = "developer-web-hard".into());
+    assert!(at("developer-order", "web/y.ts").unwrap().contains("pm session send developer-web-hard '<부탁>'"));
+
+    rig.change("developer-order", |row| {
+        row.name = "qa".into();
+        (row.work[0].role, row.work[0].module, row.work[0].covers) = ("qa".into(), Some("tests".into()), vec!["checks/**".into()]);
+    });
+    assert_eq!(at("developer-order", "checks/two.txt"), None);
+    assert!(at("developer-order", "shared.txt").unwrap().contains("QA 의 몫이 아니다"));
+    assert!(at("developer-order", "dir/z.txt").unwrap().contains("order 모듈의 것이다"));
+}
+
+/// 맡은 뒤에 문서의 범위가 줄거나 문서를 읽을 수 없게 돼도 맡을 때의 범위와 고치던 파일은 막지 않는다.
+#[test]
+fn work_in_hand_keeps_its_bounds() {
+    let rig = with_modules("bounds");
+    let slot = rig.slot();
+    let at = |file: &str| writes(&rig, "developer-order", &slot.join(file));
+    assert_eq!(at("shared.txt"), None);
+    module_doc(&rig, "order", "covers: [dir/only.txt]");
+    module_doc(&rig, "web", "covers: [web/**, dir/c.txt, shared.txt]");
+    assert_eq!((at("dir/c.txt"), at("shared.txt")), (None, None));
+    module_doc(&rig, "web", "covers: 3");
+    assert_eq!((at("dir/c.txt"), at("shared.txt")), (None, None));
+    assert!(at("other.txt").unwrap().contains("모듈 문서를 읽을 수 없어 other.txt 가 누구의 파일인지 모른다"));
+}
+
+/// PM 홈의 문서는 역할마다 정한 것만 고치고, 고치면 홈의 표시가 생긴다. 맡은 일이 없으면 고치지 못한다.
+#[test]
+fn home_documents_are_marked_and_bounded() {
+    let rig = with_modules("home-docs");
+    for args in [&["init", "-q"][..], &["add", ".project_manager/wiki"], &["commit", "-q", "-m", "home"]] {
+        rig.git(&rig.home.root, args);
+    }
+    let wiki = rig.home.root.join(".project_manager/wiki");
+    for (session, file, allowed) in [
+        ("developer-order", "domain/order.md", true),
+        ("developer-order", "domain/web.md", false),
+        ("developer", "domain/web.md", true),
+        ("developer", "architecture.md", false),
+        ("developer", "log/current.md", false),
+        ("code-reviewer", "roles/code-reviewer.local.md", true),
+        ("code-reviewer", "domain/tests.md", false),
+        ("pm", "status.md", true),
+    ] {
+        assert_eq!(writes(&rig, session, &wiki.join(file)).is_none(), allowed, "{session} {file}");
+    }
+    let marks = |rig: &SessionRig| rig.records().home_editing;
+    let name = |file: &str| format!(".project_manager/wiki/{file}");
+    assert_eq!(marks(&rig), [(name("domain/order.md"), 3), (name("domain/web.md"), 2), (name("roles/code-reviewer.local.md"), 4), (name("status.md"), 1)]);
+    assert!(rig.editing().is_empty(), "슬롯의 표시와 섞이지 않는다");
+    write(&wiki.join("domain/web.md"), "고침\n");
+    let refused = writes(&rig, "pm", &wiki.join("domain/web.md")).unwrap();
+    assert!(refused.contains("developer 가 고치는 중이다"), "{refused}");
+    rig.change("developer", |row| row.name = "architect".into());
+    for file in ["architecture.md", "raw/spikes/x.md", "testing.local.md", "domain/new.md"] {
+        assert_eq!(writes(&rig, "developer", &wiki.join(file)), None, "{file}");
+    }
+    assert!(writes(&rig, "developer", &wiki.join("status.md")).is_some());
+    rig.change("developer-order", |row| row.work.clear());
+    assert!(writes(&rig, "developer-order", &wiki.join("domain/order.md")).is_some());
+}
+
+/// 시험 사본은 그 슬롯을 리뷰하는 세션만 고친다. 사본에서 되돌리는 git 명령도 막지 않는다.
+#[test]
+fn only_the_reviewer_touches_the_test_copy() {
+    let rig = with_modules("copy");
+    let copy = pm_infra::test_copy::copy_path(&rig.home, "work/code_1");
+    rig.git(&rig.home.root, &["clone", "-q", &rig.slot().display().to_string(), &copy.display().to_string()]);
+    let file = copy.join("web/bug.ts");
+    assert_eq!(writes(&rig, "code-reviewer", &file), None);
+    assert!(writes(&rig, "developer", &file).unwrap().contains("시험 사본은 리뷰와 커밋할 때의 시험이 쓴다"));
+    let other = pm_infra::test_copy::copy_path(&rig.home, "work/code_2").join("a.txt");
+    assert!(writes(&rig, "code-reviewer", &other).is_some());
+    assert_eq!(runs(&rig, "code-reviewer", &format!("git -C {} checkout -- a.txt", copy.display())), None);
 }

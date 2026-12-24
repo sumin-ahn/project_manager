@@ -85,7 +85,7 @@ fn items_group_unit_rows_in_engine_order() {
     assert_eq!(cells.iter().map(|cell| field_of(&cell.key)).collect::<Vec<_>>(), ["harness", "model", "reasoning"]);
     assert!(matches!(&items[0], GroupItem::Key(row) if row.key == "delegate.enabled"), "{:?}", items[0]);
     let units = items.iter().filter(|item| matches!(item, GroupItem::Unit { .. })).count();
-    assert_eq!(units, 10);
+    assert_eq!(units, 12);
 }
 
 // ── 배너·배지·접기·안 정함 글 ──

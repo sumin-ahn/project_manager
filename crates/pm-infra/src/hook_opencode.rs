@@ -8,7 +8,7 @@ use crate::compaction_store::reset_ctx_cycle;
 use crate::ctx::Ctx;
 use crate::ctx_hooks::{claim_notice, context_status, judge_context, reset_principles, NoticeClaim};
 use crate::guard::{judge_git_check_command, judge_tool_input, record_git_grants, GrantError, ShellName};
-use crate::hook_entry::{absolute_lexical, failure_parts, recall_text, recovery_or_reason, site, GRANT_MARKER};
+use crate::hook_entry::{absolute_lexical, failure_parts, recall_text, recovery_or_reason, refused_reading, site, GRANT_MARKER};
 use crate::pool_store::read_records;
 use crate::session_notes::{leave, take, Note};
 use crate::session_store::{read_seen, write_seen, Seen};
@@ -100,6 +100,9 @@ impl Call<'_> {
             Some(folder) => absolute_lexical(self.ctx, &self.cwd, folder)?,
             None => self.cwd.clone(),
         };
+        if let Some(refused) = refused_reading(self.ctx, self.root, self.payload)? {
+            return Ok(Some(format!("[git-check/deny] {refused}")));
+        }
         let passwd = SystemPasswd;
         let site = site(HARNESS, self.payload, self.root, &folder, self.top_level(), &passwd);
         let command = input.get("command").and_then(JValue::as_str).filter(|_| tool == "shell");

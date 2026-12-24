@@ -32,7 +32,7 @@ fn one_cycle_leaves_every_record() {
     lab.fill_round(&session, "T-0001/01-developer.md", "쿠폰 칸을 더했다.");
     let submitted = lab.shell(&session, "pm session submit T-0001 '쿠폰 칸'").ok();
     let sha = lab.slots.git(&lab.slot(), &["rev-parse", "HEAD"]).trim().to_string();
-    assert!(submitted.starts_with(&format!("시험: `git --version` 통과\n커밋: {} T-0001 쿠폰 칸 (파일 1개)\n제출: T-0001 → pm (메시지 2)\n", &sha[..7])), "{submitted}");
+    assert!(submitted.starts_with(&format!("시험 시작: 전체\n시험: 전체 통과\n커밋: {} T-0001 쿠폰 칸 (파일 1개)\n제출: T-0001 → pm (메시지 2)\n", &sha[..7])), "{submitted}");
     assert_eq!(lab.slot_commits(), ["T-0001 쿠폰 칸"]);
     assert_eq!(lab.files_of("HEAD"), ["a/x.txt"]);
 
@@ -383,7 +383,7 @@ fn waiting_for_the_remote_blocks_only_the_records() {
     assert_eq!(open, ["T-0003"]);
 }
 
-/// 안쪽 저장소의 파일을 고친 제출은 거절한다. 그 파일은 이 저장소의 커밋에 들지 못한다.
+/// submodule 로 등록하지 않은 안쪽 저장소는 커밋에 넣지 않는다. 넣으면 다른 곳에서 받을 수 없는 커밋을 가리킨다.
 #[test]
 fn a_nested_repository_file_is_refused() {
     let lab = SessionLab::new("cycle-nested");
@@ -397,6 +397,6 @@ fn a_nested_repository_file_is_refused() {
     lab.edit(&session, &nested.join("f.txt"), "고침\n").ok();
     lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
     let text = lab.shell(&session, "pm session submit").exits(1);
-    assert!(text.contains("inner/f.txt 는 안쪽 저장소(submodule)의 파일이다"), "{text}");
+    assert!(text.contains("inner/ 는 submodule 로 등록하지 않은 git 저장소라"), "{text}");
     assert!(lab.slot_commits().is_empty() && lab.row("developer").work.len() == 1);
 }

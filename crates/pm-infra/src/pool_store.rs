@@ -10,7 +10,7 @@
 use crate::env::Env;
 use crate::fs::{exclusive_file_lock, write_atomic, FsError, DEFAULT_LOCK_MODE};
 use crate::lease_store::{load_lease_record, load_lease_rows, runtime_skill_entry, LeaseReadError};
-use crate::paths::{display, leases_file, leases_lock, normalize_slot, SlotValueError};
+use crate::paths::{display, leases_file, leases_lock, normalize_slot, resolve_lenient, slot_path, SlotValueError};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::identity_args::slot_path_name;
@@ -18,6 +18,7 @@ use pm_core::session_rules::PM_NAME;
 use pm_core::worktree_records::{Lease, SessionRow, Task, LEASE_ROLE_READONLY, LEASE_ROLE_WORK, LEASE_STATE_LEASED};
 use pm_pycompat::pyfmt::py_repr_str;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
+use std::path::Path;
 
 const LEASES_KEY: &str = "leases";
 const TASKS_KEY: &str = "tasks";
@@ -80,6 +81,7 @@ pub fn write_leases(home: &Home, leases: &[Lease]) -> Result<(), EngineError> {
 
 const SESSIONS_KEY: &str = "sessions";
 const LAST_SESSION_ID_KEY: &str = "last_session_id";
+const HOME_EDITING_KEY: &str = "home_editing";
 
 /// 대여 기록의 세 배열. 슬롯, task, 세션을 한 번 읽어 한 번에 고친다.
 #[derive(Clone, Debug, PartialEq)]
@@ -89,6 +91,8 @@ pub struct Records {
     pub sessions: Vec<SessionRow>,
     /// 지금까지 준 가장 큰 등록 번호. 행을 지워도 번호를 다시 쓰지 않게 한다.
     pub last_session_id: u64,
+    /// 고치는 중인 PM 홈 문서(홈 기준 상대 경로, `/` 구분)와 그 세션의 등록 번호.
+    pub home_editing: Vec<(String, u64)>,
     /// 읽은 최상위 칸(모르는 칸 포함).
     top: Vec<(String, JValue)>,
 }
@@ -115,8 +119,16 @@ pub fn read_records(home: &Home) -> Result<Records, LeaseReadError> {
             .and_then(|number| u64::try_from(number).ok())
             .ok_or_else(|| bad(format!("{LAST_SESSION_ID_KEY} 가 0 이상의 정수가 아니다")))?,
     };
+    let home_editing = match top.iter().find(|(name, _)| name == HOME_EDITING_KEY) {
+        None => Vec::new(),
+        Some((_, value)) => match value {
+            JValue::Obj(pairs) => pairs.iter().map(|(path, id)| id.as_int().and_then(|id| u64::try_from(id).ok()).map(|id| (path.clone(), id))).collect(),
+            _ => None,
+        }
+        .ok_or_else(|| bad(format!("{HOME_EDITING_KEY} 가 파일마다 등록 번호를 적은 객체가 아니다")))?,
+    };
     let highest = sessions.iter().map(|row| row.id).max().unwrap_or(0);
-    Ok(Records { leases, tasks, sessions, last_session_id: last_session_id.max(highest), top })
+    Ok(Records { leases, tasks, sessions, last_session_id: last_session_id.max(highest), home_editing, top })
 }
 
 /// 잠금 한 번 안에서 읽고, 고치고, 한 번 쓴다. `change` 가 `Err` 면 쓰지 않는다. 몸통에서 git, 하네스, board 잠금, 같은 잠금을 잡는
@@ -154,7 +166,34 @@ impl Records {
         if self.last_session_id != before.last_session_id {
             set(LAST_SESSION_ID_KEY, JValue::Int(self.last_session_id.into()));
         }
+        if self.home_editing != before.home_editing {
+            set(HOME_EDITING_KEY, JValue::Obj(self.home_editing.iter().map(|(path, id)| (path.clone(), JValue::Int((*id).into()))).collect()));
+        }
+        if self.home_editing.is_empty() {
+            top.retain(|(name, _)| name != HOME_EDITING_KEY);
+        }
         write_records_raw(home, &top)
+    }
+
+    /// 이 세션이 고치는 중이던 PM 홈 문서의 표시를 지운다. 슬롯의 표시와 따로 지운다. 문서를 올리지 못한 제출이 다시 돌 때 자기 문서를 안다.
+    pub fn clear_home_marks(&mut self, id: u64) {
+        self.home_editing.retain(|(_, holder)| *holder != id);
+    }
+
+    /// 슬롯 이름(`work/code_1`)의 대여 줄.
+    pub fn lease(&self, slot: &str) -> Option<&Lease> {
+        self.leases.iter().find(|lease| lease.slot == slot)
+    }
+
+    /// 작업 트리 `tree` 를 든 대여 줄. 링크를 푼 자리로 견준다.
+    pub fn lease_at(&self, home: &Home, tree: &Path) -> Result<Option<&Lease>, EngineError> {
+        let tree = resolve_lenient(tree)?;
+        for lease in &self.leases {
+            if resolve_lenient(&slot_path(home, &lease.slot))? == tree {
+                return Ok(Some(lease));
+            }
+        }
+        Ok(None)
     }
 
     pub fn named(&self, task: &str, name: &str) -> Option<&SessionRow> {

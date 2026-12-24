@@ -7,11 +7,13 @@
 use crate::fnmatch::glob_names;
 use crate::fs::{is_absent, is_dir, read_text, FsError};
 use crate::out::Out;
-use crate::paths::{display, resolve_lenient};
+use crate::areas_store::registered_repo_names;
+use crate::paths::{display, domain_dir, rel_to_repo, resolve_lenient};
 use pm_core::doc_drafts::{draft_body, draft_frontmatter, slugify, DRAFT_SUFFIX, SOURCE_TODO_PLACEHOLDER};
 use pm_core::home::Home;
 use crate::ticket_store::{load_ticket, name_order, LoadError};
-use pm_core::doc_pages::{DRAFT_STATUS, NON_PAGE_FILES};
+use pm_core::doc_pages::{page_slug, DRAFT_STATUS, NON_PAGE_FILES};
+use pm_core::module_rules::{doc_problems, read_module_doc, DocProblem, ModuleDoc, MODULE_TYPE};
 use pm_core::exit::EngineError;
 use pm_core::platform::Os;
 use pm_pycompat::pyfmt::{py_lstrip, py_str, py_strip};
@@ -194,6 +196,54 @@ pub fn load_pages_checked(domain_dir: &Path, out: &Out) -> Result<Result<Vec<Pag
         out.err_line(&format!("domain: frontmatter 없는 파일 {total}개 skip ({breakdown})"));
     }
     Ok(Ok(pages))
+}
+
+/// 이 홈의 모듈 문서들.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModuleDocs {
+    /// 읽은 문서. 경로 차례다.
+    pub docs: Vec<ModuleDoc>,
+    /// 칸의 꼴이 어긋나 읽지 못한 문서의 문제.
+    pub unread: Vec<DocProblem>,
+    /// 문서끼리의 문제.
+    pub problems: Vec<DocProblem>,
+}
+
+impl ModuleDocs {
+    /// 그 저장소의 일을 맡기지 못하게 하는 문제 전부.
+    pub fn problems_of<'d>(&'d self, repo: &'d str) -> impl Iterator<Item = &'d DocProblem> {
+        self.unread.iter().chain(&self.problems).filter(move |problem| problem.concerns(repo))
+    }
+
+    /// 그 이름의 모듈 문서.
+    pub fn named(&self, repo: &str, name: &str) -> Option<&ModuleDoc> {
+        self.docs.iter().find(|doc| doc.repo == repo && doc.name == name)
+    }
+
+    /// 그 저장소의 QA 문서.
+    pub fn qa(&self, repo: &str) -> Option<&ModuleDoc> {
+        self.docs.iter().find(|doc| doc.repo == repo && doc.qa)
+    }
+}
+
+/// `type: module` 문서를 모두 읽는다. 머리말을 읽을 수 없는 페이지가 하나라도 있으면 그 경로를 담은 오류다.
+pub fn module_docs(home: &Home) -> Result<ModuleDocs, EngineError> {
+    let (quiet, _) = Out::capture();
+    let mut found = ModuleDocs::default();
+    for page in load_pages(&domain_dir(home), &quiet)?.iter().filter(|page| page.page_type.as_str() == Some(MODULE_TYPE)) {
+        let (front, _) = load_ticket(&page.path).map_err(load_error)?;
+        match read_module_doc(&page_slug(&page.path), &page_shown(home, page), &front) {
+            Ok(doc) => found.docs.push(doc),
+            Err(problems) => found.unread.extend(problems),
+        }
+    }
+    found.problems = doc_problems(&found.docs, &registered_repo_names(home)?);
+    Ok(found)
+}
+
+/// 페이지의 PM 홈 기준 상대 경로(`/` 구분).
+pub fn page_shown(home: &Home, page: &Page) -> String {
+    rel_to_repo(home, &page.path).replace('\\', "/")
 }
 
 /// `_page_body(page)` — 머리말 뒤 본문. 읽기·해석 실패는 오류다.
