@@ -172,6 +172,16 @@ fn missing_touches_is_one_warning_line_and_never_blocks() {
     assert!(PROMOTE_ADVISORY_KINDS.contains(&"touches-missing"));
 }
 
+/// `none` 은 고칠 파일이 없다는 값이라 실재를 보지 않는다. 함께 적은 없는 경로는 그대로 알린다.
+#[test]
+fn touches_naming_no_files_are_not_missing() {
+    let fixture = Fixture::new();
+    assert!(fixture.issues(&plain(), Some(&["none"]), None, true).is_empty());
+    let issues = fixture.issues(&plain(), Some(&["none", "tools/absent.py"]), None, true);
+    assert_eq!(kinds(&issues), ["touches-missing"]);
+    assert!(issues[0].1.contains("1건") && !issues[0].1.contains("none"), "{issues:?}");
+}
+
 #[test]
 fn worktree_prefixed_touches_resolve_after_normalization() {
     let fixture = Fixture::new();

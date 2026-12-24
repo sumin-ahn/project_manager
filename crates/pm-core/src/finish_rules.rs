@@ -95,10 +95,14 @@ impl std::error::Error for TouchesValueError {}
 /// 파일을 고치지 않는다는 `touches` 의 값.
 const NO_FILES: &str = "none";
 
+/// 다듬은 `touches` 원소가 파일이나 폴더를 가리키는지.
+pub fn names_files(text: &str) -> bool {
+    !text.is_empty() && text != NO_FILES
+}
+
 /// `_clean_touches` — 머리말 `touches` 값을 다듬은 글 목록으로. 없음(키 없음·null)은 빈 목록, 글은 하나, 목록은 빈 글과 `NO_FILES` 를
 /// 뺀 원소. 그 밖의 값과 목록 안의 글이 아닌 원소는 오류다(D8).
 pub fn clean_touches(value: Option<&Value>) -> Result<Vec<String>, TouchesValueError> {
-    let names_files = |text: &str| !text.is_empty() && text != NO_FILES;
     match value {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Str(text)) => Ok(Some(py_strip(text)).filter(|t| names_files(t)).map(str::to_string).into_iter().collect()),

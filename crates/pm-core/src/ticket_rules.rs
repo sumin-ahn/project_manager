@@ -3,6 +3,7 @@
 //! Python `re` 의 `$` 는 문자열 끝과 끝의 개행 하나 앞에서 맞는다. `$` 로 끝나는 정규식은 그 규칙을 따로 옮겼다.
 
 use crate::exit::EngineError;
+use crate::finish_rules::names_files;
 use crate::markdown_text::{normalized_newlines, without_bom};
 use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_str, py_strip};
 use pm_pycompat::pyyaml::{safe_load, LoadError, Value};
@@ -230,7 +231,7 @@ pub fn fold_lookup<'a>(prefix: &str, pool: impl IntoIterator<Item = &'a str>) ->
     candidates.into_iter().find(|(lowered, _)| *lowered == fold).map(|(_, original)| original)
 }
 
-/// `_normalized_touches` — 목록이면 공백을 걷은 비지 않은 경로, 없음이면 빈 목록, 형식 불명이면 None.
+/// `_normalized_touches` — 목록이면 공백을 걷은 경로(빈 글과 `none` 은 뺀다), 없음이면 빈 목록, 형식 불명이면 None.
 pub fn normalized_touches(raw: &Value) -> Option<Vec<String>> {
     match raw {
         Value::Null => Some(Vec::new()),
@@ -239,7 +240,7 @@ pub fn normalized_touches(raw: &Value) -> Option<Vec<String>> {
             for item in items {
                 let Value::Str(text) = item else { return None };
                 let text = py_strip(text);
-                if !text.is_empty() {
+                if names_files(text) {
                     normalized.push(text.to_string());
                 }
             }

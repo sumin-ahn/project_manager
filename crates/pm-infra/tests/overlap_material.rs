@@ -88,6 +88,18 @@ fn null_out() -> Out {
     Out::new(sink(), sink())
 }
 
+/// `none` 은 고칠 파일이 없다는 값이다. 둘이 적어도 겹침이 아니다.
+#[test]
+fn tickets_without_files_do_not_overlap() {
+    let fixture = Fixture::new();
+    let touches = |items: &[&str]| Value::Seq(items.iter().map(|item| s(item)).collect());
+    fixture.seed("open", "T-0002", touches(&["none"]));
+    assert_eq!(fixture.material(touches(&["none"])), Vec::<String>::new());
+    fixture.seed("open", "T-0003", touches(&["none", "src/a.py"]));
+    let lines = fixture.material(touches(&["none", "src/a.py"]));
+    assert!(lines.iter().any(|line| line.contains("src/a.py")) && !lines.iter().any(|line| line.contains("none")), "{lines:?}");
+}
+
 #[test]
 fn no_candidates_is_silent_even_with_resolved_records() {
     let fixture = Fixture::new();

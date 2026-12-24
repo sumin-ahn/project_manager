@@ -18,6 +18,7 @@ use pm_core::body_lint::{
 };
 use pm_core::design_rules::{design_state, DESIGN_DONE, DESIGN_REQUIRED};
 use pm_core::exit::EngineError;
+use pm_core::finish_rules::names_files;
 use pm_core::home::Home;
 use pm_core::markdown_text::strip_fenced;
 use pm_pycompat::pyfmt::{py_splitlines, py_str, py_strip};
@@ -89,7 +90,7 @@ fn exists_in_roots(relative: &str, roots: &[PathBuf]) -> Result<Option<PathBuf>,
     Ok(None)
 }
 
-/// `[str(item).strip() for item in (touches or []) if str(item).strip()]` — 순회가 안 되는 참 값은 `TypeError`.
+/// `[str(item).strip() for item in (touches or []) if str(item).strip()]` 에서 `none` 을 뺀 것 — 순회가 안 되는 참 값은 `TypeError`.
 fn touch_entries(touches: Option<&Value>) -> Result<Vec<String>, EngineError> {
     let items: Vec<String> = match touches {
         None => Vec::new(),
@@ -101,7 +102,7 @@ fn touch_entries(touches: Option<&Value>) -> Result<Vec<String>, EngineError> {
             return Err(EngineError::new("형식 오류", format!("목록이 아니다 ({})", other.type_name())));
         }
     };
-    Ok(items.iter().map(|item| py_strip(item).to_string()).filter(|item| !item.is_empty()).collect())
+    Ok(items.iter().map(|item| py_strip(item).to_string()).filter(|item| names_files(item)).collect())
 }
 
 /// `_touches_existence_issues` — (경고 0~1건, 판정불능 수). 검증한 슬롯 접두는 그 작업 폴더에서만 찾는다.
