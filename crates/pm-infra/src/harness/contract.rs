@@ -8,7 +8,7 @@ use crate::process::{
     child_path, run_captured, CaptureError, Captured, ChildEnv, ExecSearch, InterruptGuard, LaunchError, MonotonicClock, SpawnSpec,
     INTERRUPTED_TYPE_NAME,
 };
-use pm_core::conf_schema::REASONING_ALLOWED;
+use pm_core::conf_schema::{HARNESS_CHOICES, REASONING_ALLOWED};
 use pm_core::delegate_run_rules::RUN_HARNESSES;
 use pm_core::delegate_run_rules::WRITE_ROLES;
 use pm_core::exit::EngineError;
@@ -117,6 +117,12 @@ fn lookup<V: Copy>(table: &[(&str, V)], key: &str) -> Option<V> {
 
 /// `pm delegate` 와 추가 리뷰가 띄우는 하네스만 통과시킨다.
 pub fn validate_harness(harness: &str) -> Result<&str, HarnessContractError> {
+    if HARNESS_CHOICES.contains(&harness) && !RUN_HARNESSES.contains(&harness) {
+        return Err(HarnessContractError::new(format!(
+            "이 명령은 {harness} 를 띄우지 않는다(띄우는 하네스: {}). {harness} 는 세션으로만 돈다. `pm session assign` 으로 맡긴다.",
+            RUN_HARNESSES.join(", ")
+        )));
+    }
     known_harness(harness, &RUN_HARNESSES)
 }
 
@@ -694,7 +700,8 @@ pub fn models_timeout(env: &Env) -> Result<u64, HarnessContractError> {
     })
 }
 
-/// 모델 목록 조회 한 번의 결과. `variants`·`limits` 는 `OpencodeApiModel` 판독만 채운다(모델 이름 순서, 같은 이름은 뒤 값).
+/// 모델 목록 조회 한 번의 결과. `limits` 는 `OpencodeApiModel` 판독만 채우고, `variants` 는 `AgyModels` 도 빈 목록으로 채운다(모델 이름
+/// 순서, 같은 이름은 뒤 값).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelListing {
     pub models: Vec<String>,
@@ -728,8 +735,10 @@ impl ListingParse {
         let json = || loads(output).map_err(|error| not_json(&error));
         match self {
             ListingParse::AgyModels => {
-                let models = output.lines().filter(|line| !line.trim().is_empty()).map(agy_model).collect::<Result<_, _>>()?;
-                Ok(ModelListing { models, variants: None, limits: None })
+                let models: Vec<String> = output.lines().filter(|line| !line.trim().is_empty()).map(agy_model).collect::<Result<_, _>>()?;
+                // 모델 이름이 추론까지 정해 따로 받는 추론 값이 없다.
+                let variants = models.iter().map(|model| (model.clone(), Vec::new())).collect();
+                Ok(ModelListing { models, variants: Some(variants), limits: None })
             }
             ListingParse::JsonSlug => {
                 let document = json()?;
@@ -1136,8 +1145,8 @@ mod tests {
         for bad in ["Please sign in to view available models.", "gemini-4-neon-high", "-x\tX", "a/b\tX", "ok-1\tOK\nerror: 끊김"] {
             assert!(models(bad).unwrap_err().message().starts_with("모델 줄 형식이 아니다: "), "{bad}");
         }
-        assert!(validate_harness("agy").unwrap_err().message().contains("지원: claude, codex, opencode."));
-        assert_eq!(known_harness("agy", &pm_core::conf_schema::HARNESS_CHOICES).unwrap(), "agy");
+        assert!(validate_harness("agy").unwrap_err().message().contains("(띄우는 하네스: claude, codex, opencode)"));
+        assert_eq!(known_harness("agy", &HARNESS_CHOICES).unwrap(), "agy");
     }
 
     /// F-003: 조회 중 Ctrl+C 깃발이 서 있으면 조회 트리를 끊고 종류 `KeyboardInterrupt` 엔진 오류로 올린다(기억에 남기지 않는다).

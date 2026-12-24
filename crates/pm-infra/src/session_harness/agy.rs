@@ -93,9 +93,9 @@ impl SessionHarness for Agy<'_> {
         (!row.session.is_empty()).then(|| format!("cd {}\n{NAME} --conversation {}", shlex_quote(&display(&self.ctx.home.root)), row.session))
     }
 
-    fn values_problem(&self, _model: &str, reasoning: Option<&str>) -> Option<String> {
+    fn values_problem(&self, settings: &str, _model: &str, reasoning: Option<&str>) -> Option<String> {
         reasoning.map(|value| {
-            format!("agy 는 추론 값을 받지 않는다(지금 {value}). 모델 이름이 추론까지 정한다. `pm config apply --set delegate.<역할>.reasoning=` 로 비운다")
+            format!("agy 는 추론 값을 받지 않는다(지금 {value}). 모델 이름이 추론까지 정한다. `pm config apply --set {settings}.reasoning=` 로 비운다")
         })
     }
 
@@ -142,8 +142,9 @@ mod tests {
         assert_eq!(agy.can(&users).delivery, Delivery::ByCommand);
         assert_eq!(agy.open_command(&mine).unwrap(), format!("cd {}\nagy --conversation c1", shlex_quote(&display(&home.root))));
         assert_eq!(agy.open_command(&SessionRow { session: String::new(), ..mine.clone() }), None);
-        assert_eq!(agy.values_problem("m", None), None);
-        assert!(agy.values_problem("m", Some("high")).unwrap().contains("(지금 high)"));
+        assert_eq!(agy.values_problem("delegate.developer", "m", None), None);
+        let refused = agy.values_problem("delegate.developer.order.hard", "m", Some("high")).unwrap();
+        assert!(refused.contains("(지금 high)") && refused.contains("`pm config apply --set delegate.developer.order.hard.reasoning=`"), "{refused}");
 
         assert_eq!((agy.state(&mine).unwrap(), agy.state(&users).unwrap()), (SessionState::Idle, SessionState::Idle));
         write_turn(&home, 3, true, None).unwrap();

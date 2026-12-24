@@ -249,7 +249,7 @@ impl SessionHarness for Opencode<'_> {
         }
     }
 
-    fn values_problem(&self, model: &str, _reasoning: Option<&str>) -> Option<String> {
+    fn values_problem(&self, _settings: &str, model: &str, _reasoning: Option<&str>) -> Option<String> {
         model_parts(model).err()
     }
 

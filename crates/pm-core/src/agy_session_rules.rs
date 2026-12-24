@@ -19,18 +19,19 @@ const ERROR_LINE: &str = "AGY_ERROR:";
 /// 허용 규칙을 더하라고 권하는 줄의 머리. `pm` 의 설정과 맞지 않아 옮기지 않는다.
 const ADVICE_LINE: &str = "jetski:";
 const ERROR_TEXT_CHARS: usize = 200;
-/// 까닭이나 표준 오류에 든 글(소문자)과 할 일. 처음 맞는 것을 쓴다.
-const NEXT_STEPS: [(&[&str], &str); 3] = [
+/// 까닭이나 표준 오류의 한 줄에 함께 든 낱말들(소문자)과 할 일. 처음 맞는 것을 쓴다.
+const NEXT_STEPS: [(&[&[&str]], &str); 4] = [
     (
-        &["authentication required", "unauthenticated", "not logged in", "please sign in"],
+        &[&["authentication required"], &["unauthenticated"], &["not logged in"], &["please sign in"]],
         "사용자가 터미널에서 `agy` 를 한 번 열어 로그인한 뒤 메시지를 보낸다",
     ),
     (
-        &["invalid model selection"],
+        &[&["invalid model selection"]],
         "쓸 수 있는 이름은 `pm config delegate models --harness agy --json` 이 보인다. 이 세션은 띄울 때의 모델을 계속 쓰므로 설정을 고친 뒤 거두고 \
          다시 맡긴다",
     ),
-    (&["resource_exhausted", "quota"], "agy 의 사용 한도에 걸렸다. 풀린 뒤 메시지를 보내면 같은 대화로 이어진다"),
+    (&[&["conversation \"", "\" not found"]], "agy 에 이 대화가 남아 있지 않아 메시지로는 이어지지 않는다. 거두고 다시 맡긴다"),
+    (&[&["resource_exhausted"], &["quota"]], "agy 의 사용 한도에 걸렸다. 풀린 뒤 메시지를 보내면 같은 대화로 이어진다"),
 ];
 const AFTER_DENIAL: &str = "그 동작 없이 하라고 메시지를 보내면 같은 대화로 이어진다";
 
@@ -42,12 +43,13 @@ fn string(value: &str) -> JValue {
     JValue::Str(value.to_string())
 }
 
-/// 지우는 명령을 막는 권한 규칙. 훅이 돌지 못한 때의 둘째 막음이다. Windows 의 규칙은 명령 한 줄 전체와 맞아야 하므로 정규식 하나다.
+/// 지우는 명령을 막는 권한 규칙. 훅이 돌지 못한 때의 둘째 막음이다. Windows 의 규칙은 명령 글 전체와 맞아야 하므로 정규식
+/// 하나다. 나누는 글자에 줄바꿈을 넣지 않아, 여러 줄 글의 둘째 줄이 지우는 낱말로 시작해도 막지 않는다.
 pub fn deletion_rules(os: Os) -> Vec<String> {
     match os {
         Os::Windows => {
             let names = deletion_names(ShellName::PowerShell).join("|");
-            vec![format!(r"command(regex:(?i)(.*[;&|{{(]\s*|cmd(\.exe)?\s+/c\s+)?({names})(\.exe)?(\s.*)?)")]
+            vec![format!(r"command(regex:(?i)\s*(.*[;&|{{(]\s*|cmd(\.exe)?\s+/c\s+)?({names})(\.exe)?(\s(?s:.*))?)")]
         }
         Os::Other => deletion_names(ShellName::Bash).iter().map(|name| format!("command({name})")).collect(),
     }
@@ -132,7 +134,8 @@ pub fn turn_failure(code: i32, stdout: &str, stderr: &str) -> Option<String> {
         format!("허용하지 않은 동작이라 턴이 취소됐다: {names}")
     };
     let searched = format!("{reason}\n{stderr}").to_lowercase();
-    let found = NEXT_STEPS.iter().find(|(words, _)| words.iter().any(|word| searched.contains(word))).map(|(_, step)| *step);
+    let on_one_line = |words: &[&str]| searched.lines().any(|line| words.iter().all(|word| line.contains(word)));
+    let found = NEXT_STEPS.iter().find(|(phrases, _)| phrases.iter().any(|words| on_one_line(words))).map(|(_, step)| *step);
     let step = if denied.is_empty() { found } else { Some(AFTER_DENIAL) };
     let ended = (code != 0).then(|| format!("종료 {code}"));
     let parts: Vec<&str> = ended.as_deref().into_iter().chain([reason.trim_end_matches('.')]).chain(step).collect();
@@ -165,7 +168,7 @@ mod tests {
     use super::*;
     use regex::Regex;
 
-    const WINDOWS_RULE: &str = r"command(regex:(?i)(.*[;&|{(]\s*|cmd(\.exe)?\s+/c\s+)?(rm|rmdir|unlink|shred|remove-item|ri|rd|del|erase)(\.exe)?(\s.*)?)";
+    const WINDOWS_RULE: &str = r"command(regex:(?i)\s*(.*[;&|{(]\s*|cmd(\.exe)?\s+/c\s+)?(rm|rmdir|unlink|shred|remove-item|ri|rd|del|erase)(\.exe)?(\s(?s:.*))?)";
 
     /// 두 OS 의 설정, 인자, 입력이 실제 agy 로 확인한 글 그대로다.
     #[test]
@@ -189,16 +192,16 @@ mod tests {
         assert_eq!(input, "{\"event\": \"user\", \"message\": {\"content\": \"[pm 메시지 2] \\\"가\\\"\\n나\"}}\n");
     }
 
-    /// Windows 의 규칙은 명령 한 줄 전체와 견준다.
+    /// Windows 의 규칙은 명령 글 전체와 견준다.
     #[test]
     fn the_windows_rule_blocks_deletions_only() {
         let rule = deletion_rules(Os::Windows).remove(0);
         let pattern = rule.strip_prefix("command(regex:").and_then(|rule| rule.strip_suffix(')')).unwrap();
         let rule = Regex::new(&format!("^(?:{pattern})$")).unwrap();
-        for blocked in ["Remove-Item x", "remove-item -Recurse x", "cmd /c del x", "echo hi; rm x", "if ($a) { ri x }", "rd.exe x", "a && erase x", "gci | ri"] {
+        for blocked in ["Remove-Item x", "remove-item -Recurse x", "cmd /c del x", "echo hi; rm x", "if ($a) { ri x }", "rd.exe x", "a && erase x", "gci | ri", "Remove-Item x\nWrite-Output hi", "Remove-Item x\r\nWrite-Output hi", "  Remove-Item x", "if ($x) {\n  Remove-Item x\n}"] {
             assert!(rule.is_match(blocked), "{blocked}");
         }
-        for passed in ["pm session remove x", "Write-Output delete-me-not", "git rm x", "echo rm", "rmx y", "pm --home D:/h session submit"] {
+        for passed in ["pm session remove x", "Write-Output delete-me-not", "git rm x", "echo rm", "rmx y", "pm --home D:/h session submit", "pm session send pm '첫 줄\ndel 키를 더했다'", "git commit -m '첫 줄\n\nerase 를 뺐다'", "Get-Content x\nWrite-Output rm"] {
             assert!(!rule.is_match(passed), "{passed}");
         }
     }
@@ -225,6 +228,12 @@ mod tests {
         let model = ended(r#""status":"ERROR","error":"\ninvalid model selection (--model \"flash\")\nAvailable models:\n  A""#);
         let text = turn_failure(1, &model, "error: 다른 글").unwrap();
         assert!(text.starts_with("종료 1. invalid model selection (--model \"flash\"). 쓸 수 있는 이름은 `pm config delegate models") && !text.contains("Available"), "{text}");
+        let gone = ended(r#""status":"ERROR","error":"conversation \"a9100000-0001-4000-8000-000000000001\" not found""#);
+        assert_eq!(
+            turn_failure(1, &gone, "").as_deref(),
+            Some("종료 1. conversation \"a9100000-0001-4000-8000-000000000001\" not found. agy 에 이 대화가 남아 있지 않아 메시지로는 이어지지 않는다. 거두고 다시 맡긴다")
+        );
+        assert_eq!(turn_failure(1, "", "conversation \"c1\" 를 연다\nfile \"x\" not found").as_deref(), Some("종료 1. file \"x\" not found"));
         let short = r#"error: x
 AGY_ERROR: {"short_error":"You are out of Quota.","status":"RESOURCE_EXHAUSTED"}
 끝"#;

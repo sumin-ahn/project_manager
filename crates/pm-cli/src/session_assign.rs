@@ -19,7 +19,7 @@ use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
 use pm_infra::clock::{now_local, today_local};
 use pm_infra::cluster_store::{cluster_live_members, find_code_tree};
 use pm_infra::ctx::Ctx;
-use pm_infra::delegate_config::resolve_delegate;
+use pm_infra::delegate_config::{resolve_delegate, tier_key};
 use pm_infra::doc_affected::pages_for_work;
 use pm_infra::doc_page_store::{load_pages, module_docs, page_shown};
 use pm_infra::freshness_lint::DocCtx;
@@ -596,14 +596,15 @@ pub(crate) fn launch_unit(conf: &[(String, String)], name: &SessionName) -> Stri
 fn plan_launch(ctx: &Ctx, args: &AssignArgs, name: &SessionName, problems: &mut Vec<String>) -> Result<Option<Values>, PmError> {
     let conf = local_config(&ctx.home).map_err(EngineError::from)?;
     let tier = if name.hard { "hard" } else { "normal" };
-    let resolved = match resolve_delegate(&conf, &launch_unit(&conf, name), tier, args.harness.as_deref(), args.model.as_deref(), None) {
+    let unit = launch_unit(&conf, name);
+    let resolved = match resolve_delegate(&conf, &unit, tier, args.harness.as_deref(), args.model.as_deref(), None) {
         Ok(resolved) => resolved,
         Err(error) => {
             problems.push(error.message().to_string());
             return Ok(None);
         }
     };
-    match harness_for(ctx, &resolved.harness).and_then(|harness| Ok((program_problem(ctx, &resolved.harness)?, harness.values_problem(&resolved.model, resolved.reasoning.as_deref())))) {
+    match harness_for(ctx, &resolved.harness).and_then(|harness| Ok((program_problem(ctx, &resolved.harness)?, harness.values_problem(&tier_key(&unit, tier), &resolved.model, resolved.reasoning.as_deref())))) {
         Ok((program, values)) => problems.extend(program.into_iter().chain(values)),
         Err(SessionError::Engine(error)) => return Err(error.into()),
         Err(error) => problems.push(error.to_string()),

@@ -41,7 +41,8 @@ pub fn runnable(resolved: Resolved) -> Result<Resolved, DelegateError> {
     }
 }
 
-fn tier_key(role: &str, tier: &str) -> String {
+/// 역할과 난이도의 설정 묶음 이름. `resolve_delegate` 가 이 아래의 세 칸을 읽는다.
+pub fn tier_key(role: &str, tier: &str) -> String {
     format!("delegate.{role}{}", if tier == "hard" { ".hard" } else { "" })
 }
 
@@ -248,7 +249,7 @@ mod tests {
         assert!(resolve_delegate(&bad, "developer", "normal", None, None, None).unwrap_err().message().contains("미지원 harness"));
         // 세션으로만 도는 하네스는 읽히고, `pm delegate` 에서만 거절한다.
         let agy = resolve_delegate(&[], "developer", "normal", Some("agy"), Some("m"), None).unwrap();
-        assert!(runnable(agy).unwrap_err().message().contains("미지원 harness 'agy' — 지원: claude, codex, opencode."));
+        assert!(runnable(agy).unwrap_err().message().contains("`pm session assign` 으로 맡긴다"));
         assert_eq!(runnable(resolved("codex", "m", None)).unwrap(), resolved("codex", "m", None));
     }
 

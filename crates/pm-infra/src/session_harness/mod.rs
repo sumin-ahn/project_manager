@@ -138,8 +138,8 @@ pub trait SessionHarness {
     fn permission(&self, _of_pm: Option<&str>) -> Option<String> {
         None
     }
-    /// 이 하네스가 받지 못하는 모델 이름이나 추론 값이면 까닭.
-    fn values_problem(&self, _model: &str, _reasoning: Option<&str>) -> Option<String> {
+    /// 이 하네스가 받지 못하는 모델 이름이나 추론 값이면 까닭. `settings` 는 값을 읽은 설정 묶음(`delegate.developer.hard`)이다.
+    fn values_problem(&self, _settings: &str, _model: &str, _reasoning: Option<&str>) -> Option<String> {
         None
     }
     /// 도구 명령에서 부른 세션 `session` 을 밖에서 깨울 수 없으면 그 까닭.

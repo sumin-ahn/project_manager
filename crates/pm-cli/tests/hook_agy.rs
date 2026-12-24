@@ -7,7 +7,9 @@ use pm_core::home::Home;
 use pm_infra::session_notes::{leave, Note};
 use pm_infra::session_store::{read_fill, read_seen};
 use pm_pycompat::pyjson::{dumps, dumps_str, loads, JValue, JsonLayout};
+use std::io::Write;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const MAIN: &str = "aaaa0000-0000-4000-8000-000000000001";
@@ -496,6 +498,58 @@ fn an_ending_turn_is_continued_once() {
     assert!(more.contains("뒤에서 도는 명령이나 서브에이전트가 있다"), "{more}");
     assert_eq!(lab.agy_stop(&launched, &launched, false, true), None);
     assert!(!pm_infra::paths::session_file(&lab.engine_home(), lab.row("developer#2").id, "turn").exists(), "지켜보는 프로세스만 적는다");
+}
+
+/// 끝 훅이 먼저 돌고 기다리는 명령이 조금 뒤에 뜬 때에도 턴을 잇지 않는다. 명령을 띄우는 시간은 PC 의 부하에 달려, 명령이 쥐는 잠금을 시험이
+/// 바로 쥔다. 시험이 늦어 훅의 기다리는 시간 안에 쥐었다고 볼 수 없는 차례는 아무것도 말해 주지 않으므로 답을 보지 않고 새로 한다.
+#[test]
+fn a_waiter_that_starts_during_the_stop_hook_counts() {
+    let lab = SessionLab::of("agy", "agy-late-waiter");
+    let pm = lab.open_pm();
+    let file = |kind: &str| pm_infra::paths::session_file(&lab.engine_home(), lab.row("pm").id, kind);
+    let ending = [("fullyIdle", JValue::Bool(false)), ("continuationActive", JValue::Bool(false)), ("terminationReason", text("NO_TOOL_CALL"))];
+    for _ in 0..20 {
+        lab.agy_turn(&pm, &pm, 0, "x");
+        let mut hook = lab.pm_command(None, &["hook", "agy", "stop"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        // 훅은 입력이 닫힌 뒤에 본다. 그때부터의 시간이 훅이 기다린 시간보다 길거나 같다.
+        std::thread::sleep(Duration::from_millis(500));
+        let asked = Instant::now();
+        hook.stdin.take().unwrap().write_all(lab.agy_payload(&pm, &pm, &ending).as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(file("wait.lock")).unwrap();
+        lock.lock().unwrap();
+        let in_time = asked.elapsed() < Duration::from_secs(1);
+        let answer = hook.wait_with_output().unwrap();
+        drop(lock);
+        if in_time {
+            assert_eq!((answer.status.code(), String::from_utf8(answer.stdout).unwrap().trim()), (Some(0), "{}"));
+            assert_eq!(std::fs::read_to_string(file("turn")).unwrap(), r#"{"running": false, "error": null}"#);
+            return;
+        }
+    }
+    panic!("스무 번 모두 시험이 1초 안에 잠금을 쥐지 못했다");
+}
+
+/// 대여 기록이 깨진 때에도 기록이 필요 없는 읽기는 지나가 무엇이 깨졌는지 볼 수 있다. 파일 쓰기와 `pm` 명령은 거부한다.
+#[test]
+fn reads_pass_while_the_records_are_unreadable() {
+    let lab = SessionLab::of("agy", "agy-broken");
+    lab.open_pm();
+    let role = lab.assigned("developer", "T-0001");
+    let records = lab.home.join(".project_manager/.local/worktree-leases.json");
+    assert!(records.is_file());
+    std::fs::write(&records, "{깨짐").unwrap();
+    let shown = records.display().to_string();
+    let shell = |command: &str| ("run_command", object(&[("CommandLine", text(command))]));
+    let write = |path: PathBuf| ("write_file", object(&[("Path", text(&path.display().to_string())), ("Content", text("x"))]));
+    for session in [&role, AGY_CHILD] {
+        for (name, args) in [shell(&format!("cat {shown}")), ("read_file", object(&[("Path", text(&shown))]))] {
+            assert_eq!(lab.agy_tool(session, &role, name, args), None);
+        }
+        for (name, args) in [write(lab.home.join("notes.txt")), write(lab.slot().join("a/x.txt")), shell("pm session submit"), shell("rm x")] {
+            assert!(lab.agy_tool(session, &role, name, args.clone()).is_some(), "{args:?}");
+        }
+    }
 }
 
 #[test]

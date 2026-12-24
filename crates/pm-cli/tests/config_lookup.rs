@@ -85,7 +85,7 @@ fn live_harness_lists_models_and_variants() {
     );
     let agy = models(&home, &bin, "agy");
     assert_eq!(agy.code, 0, "{}", agy.err);
-    assert_eq!(agy.out, "{\"harness\": \"agy\", \"kind\": \"live\", \"models\": [\"gemini-a-high\", \"gemini-a-low\"], \"variants\": null}\n");
+    assert_eq!(agy.out, "{\"harness\": \"agy\", \"kind\": \"live\", \"models\": [\"gemini-a-high\", \"gemini-a-low\"], \"variants\": {\"gemini-a-high\": [], \"gemini-a-low\": []}}\n");
     let calls = std::fs::read_to_string(bin.join("calls")).unwrap();
     assert_eq!(calls.lines().map(str::trim).collect::<Vec<_>>(), ["debug models", "api GET /api/model --standalone", "models"]);
 }

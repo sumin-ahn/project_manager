@@ -73,7 +73,10 @@ pub fn agy_pre_tool(ctx: &Ctx, payload: &JValue) -> Result<Option<String>, PmErr
             key
         }
     };
-    if let Some(row) = read_records(&ctx.home).map_err(EngineError::from)?.by_session(call.root) {
+    // 기록을 읽지 못하면 `pm` 을 부르지 않는 명령과 읽는 도구는 지나간다. 막으면 깨진 기록을 볼 길이 없다. 파일 쓰기와 `pm` 명령은 아래의
+    // 판정이 같은 기록을 읽다가 거부한다.
+    let records = read_records(&ctx.home);
+    if let Some(row) = records.as_ref().ok().and_then(|records| records.by_session(call.root)) {
         let named = JValue::Obj(vec![("command".into(), JValue::Str(named_text(&tool, path_key)))]);
         if let Some(reason) = hidden_round_refusal(ctx, row, &named)? {
             return Ok(Some(format!("[git-check/deny] {reason}")));

@@ -79,7 +79,7 @@ command(shred)
 ```
 
 ```text
-command(regex:(?i)(.*[;&|{(]\s*|cmd(\.exe)?\s+/c\s+)?(rm|rmdir|unlink|shred|remove-item|ri|rd|del|erase)(\.exe)?(\s.*)?)
+command(regex:(?i)\s*(.*[;&|{(]\s*|cmd(\.exe)?\s+/c\s+)?(rm|rmdir|unlink|shred|remove-item|ri|rd|del|erase)(\.exe)?(\s(?s:.*))?)
 ```
 
 ## 채택 (`pm import`)

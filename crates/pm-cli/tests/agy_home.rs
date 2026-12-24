@@ -152,7 +152,7 @@ fn delegation_refuses_and_filling_runs_once() {
     assert_eq!(direct.code, 2, "{}", direct.err);
     let conf = read(&home, CONF);
     write(&home, CONF, &format!("{conf}delegate.developer.harness=agy\ndelegate.developer.model=x\nadditional_reviewer.harness=agy\nadditional_reviewer.model=x\nadditional_reviewer.reasoning=high\n"));
-    let refusal = "미지원 harness 'agy' — 지원: claude, codex, opencode.";
+    let refusal = "이 명령은 agy 를 띄우지 않는다(띄우는 하네스: claude, codex, opencode). agy 는 세션으로만 돈다. `pm session assign` 으로 맡긴다.";
     let run = lab.pm(&home, &["delegate", "--role", "developer", "--cwd", &shown, "--prompt-file", &prompt]);
     assert!(run.code == 1 && run.err.contains(refusal), "{} {}", run.code, run.err);
     write(&home, "AGENTS.md", "x\n");

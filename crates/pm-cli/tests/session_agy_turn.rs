@@ -128,6 +128,31 @@ fn a_running_turn_reports_how_full_the_conversation_is() {
     assert!(!heard.contains("[ctx-budget]"), "{heard}");
 }
 
+/// 추론 값의 거절은 그 난이도와 모듈의 설정 키를 비우는 명령을 낸다. 그대로 실행하면 맡길 수 있다.
+#[test]
+fn a_refused_reasoning_value_is_cleared_by_the_printed_command() {
+    let lab = SessionLab::of("agy", "agy-reasoning");
+    lab.module("order", &["a/**"], &[], "");
+    lab.ticket("T-0003", "hard", "n/a");
+    lab.cluster(&["T-0001", "T-0003"]);
+    lab.commit_board("어려운 티켓");
+    lab.open_pm();
+    crate::session_support::write(&lab.home.join(".project_manager/install.json"), "{\"harnesses\": [\"agy\"]}\n");
+    let conf = lab.home.join(".project_manager/local.conf");
+    let written = std::fs::read_to_string(&conf).unwrap();
+    let unit = |name: &str| format!("delegate.{name}.harness=agy\ndelegate.{name}.model=gemini-a\ndelegate.{name}.reasoning=high\n");
+    std::fs::write(&conf, format!("{written}delegate.developer.hard.reasoning=high\n{}{}", unit("developer.order"), unit("developer.order.hard"))).unwrap();
+    for (name, ticket, key) in [("developer-hard", "T-0003", "developer.hard"), ("developer-order", "T-0001", "developer.order"), ("developer-order-hard", "T-0003", "developer.order.hard")] {
+        let assign = format!("pm session assign {name} {ticket} '글'");
+        let refused = lab.shell(lab.pm_session, &assign).exits(1);
+        let clear = format!("pm config apply --set delegate.{key}.reasoning=");
+        assert!(refused.contains("(지금 high)") && refused.contains(&format!("`{clear}` 로 비운다")), "{refused}");
+        lab.shell(lab.pm_session, &clear).ok();
+        lab.shell(lab.pm_session, &assign).ok();
+        lab.shell(lab.pm_session, &format!("pm session end {name} --force")).ok();
+    }
+}
+
 /// 사용자가 연 세션은 뒤에서 기다리는 명령이 메시지를 받는다. 기다리지 않으면 보낸 쪽이 안다.
 #[test]
 fn a_terminal_session_waits_with_a_command() {
