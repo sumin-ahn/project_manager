@@ -6,7 +6,7 @@
 
 use crate::env::Env;
 use crate::fs::{is_absent, read_text, FsError};
-use crate::git::{GitError, GitRunner};
+use crate::git::{GitError, GitRunner, BOARD_GIT_TIMEOUT};
 use crate::paths::{display, leases_file, SlotValueError};
 use crate::stores::local_config;
 use pm_core::conf_schema;
@@ -21,10 +21,6 @@ use pm_pycompat::pyfmt::{py_repr_str, py_strip};
 use pm_pycompat::pyjson::{loads, py_str_or_empty, py_str_value, py_truthy, JValue, JsonError, JsonErrorKind};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
-
-/// `_GIT_USER_TIMEOUT_SECONDS`.
-pub const GIT_USER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 대여 기록 형식 실패와 Rust 판만 읽지 못하는 글의 엔진 오류 이름(Rust 판에만 있는 오류).
 const LEASE_RECORD_ERROR: &str = "대여 기록";
@@ -148,7 +144,7 @@ pub fn session_name(home: &Home, env: &Env, override_: Option<&str>) -> Result<O
 /// `_git_config_email(home)` — `git -C <홈 뿌리> config user.email`. git 이 없거나(PATH 에 없음, 찾은 뒤 사라짐) 키가 없으면
 /// (종료 코드 1) None, 값이 비면 None. 그 밖의 종료 코드와 실행 실패(시간 초과 등)는 엔진 오류다.
 pub fn git_config_email(home: &Home, git: &dyn GitRunner) -> Result<Option<String>, EngineError> {
-    let output = match git.run(&home.root, &["config", "user.email"], &[], Some(GIT_USER_TIMEOUT)) {
+    let output = match git.run(&home.root, &["config", "user.email"], &[], Some(BOARD_GIT_TIMEOUT)) {
         Ok(output) => output,
         Err(GitError::Missing) => return Ok(None),
         Err(GitError::Spawn { error, .. }) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -870,7 +866,7 @@ mod tests {
         let git = email(ok(1, "", ""));
         git_config_email(&home, &git).unwrap();
         let calls = git.calls.borrow();
-        assert_eq!((&calls[0].0, calls[0].3), (&home.root, Some(GIT_USER_TIMEOUT)), "홈 뿌리에서 5초 제한");
+        assert_eq!((&calls[0].0, calls[0].3), (&home.root, Some(BOARD_GIT_TIMEOUT)), "홈 뿌리에서 board git 의 시간 제한");
     }
 
     #[test]
@@ -879,7 +875,7 @@ mod tests {
         assert_eq!(git_config_email(&home, &email(Err(GitError::Missing))).unwrap(), None);
         let vanished = GitError::Spawn { program: PathBuf::from("/vanished/git"), error: std::io::ErrorKind::NotFound.into() };
         assert_eq!(git_config_email(&home, &email(Err(vanished))).unwrap(), None);
-        let timeout = GitError::Timeout { argv: vec!["git".into()], after: GIT_USER_TIMEOUT };
+        let timeout = GitError::Timeout { argv: vec!["git".into()], after: BOARD_GIT_TIMEOUT };
         let error = git_config_email(&home, &email(Err(timeout))).unwrap_err();
         assert_eq!(error.kind, "시간 초과");
     }
