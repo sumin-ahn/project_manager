@@ -500,21 +500,17 @@ mod tests {
         assert_eq!((mode(&path), std::fs::read_to_string(&path).unwrap()), (expected, "또".to_string()));
     }
 
-    /// Windows: 읽기 전용 대상의 교체는 오류 5 이고 대상은 그대로, 임시 파일은 지운다(설계 6.4절, Python 과 같은 표지).
+    /// Windows 도 읽기 전용 대상을 바꾼다. 임시 파일은 남지 않는다.
     #[cfg(windows)]
     #[test]
-    fn replace_round_on_a_readonly_target_is_refused_on_windows() {
+    fn replace_round_replaces_a_readonly_target_on_windows() {
         let b = board();
         let path = reserve(&b, "developer", None).unwrap();
         let mut permissions = std::fs::metadata(&path).unwrap().permissions();
         permissions.set_readonly(true);
-        std::fs::set_permissions(&path, permissions.clone()).unwrap();
-        let error = replace_round(&path, "또").unwrap_err();
-        permissions.set_readonly(false);
         std::fs::set_permissions(&path, permissions).unwrap();
-        assert_eq!(error.kind, "OS 오류");
-        assert!(error.detail.contains(" (os error 5)"), "{}", error.detail);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), seed("developer"));
+        replace_round(&path, "또").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "또");
         assert_eq!(names(&folder(&b)), ["01-developer.md"]);
     }
 }

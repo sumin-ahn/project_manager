@@ -3,7 +3,7 @@
 
 use crate::common;
 
-use common::{git, git_run, hermetic, Home, Run};
+use common::{git, hermetic, Home, Run};
 use std::path::Path;
 
 const TASK: &str = "t1";
@@ -194,7 +194,7 @@ fn a_killed_command_is_continued_by_the_next_one() {
         assert!(w.a.board_root.join(place).is_file());
         assert_eq!(status(&w.a), "");
         assert_eq!(w.a.git(&w.a.board_root, &["rev-parse", "HEAD"]), w.a.git(&w.a.remote(), &["rev-parse", "main"]));
-        assert_eq!(git_run(&w.a.tmp, &w.a.board_root, &["rev-parse", "-q", "--verify", "HEAD~3"]).code, i32::from(!accepted));
+        assert_eq!(common::git_run(&w.a.tmp, &w.a.board_root, &["rev-parse", "-q", "--verify", "HEAD~3"]).code, i32::from(!accepted));
     }
 }
 

@@ -1107,6 +1107,39 @@ fn two_tickets_with_the_same_tail_are_not_guessed() {
     assert_eq!((w.a.status(), w.a.head()), before);
 }
 
+/// 이름을 빼기 앞에서 다음 초가 되기를 기다리는 git.
+struct WaitsBeforeRemoval<'a>(RealGit<'a>);
+
+fn wait_for_the_next_second() {
+    let passed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_millis();
+    std::thread::sleep(Duration::from_millis(u64::from(1010 - passed)));
+}
+
+impl GitRunner for WaitsBeforeRemoval<'_> {
+    fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>) -> Result<GitOutput, GitError> {
+        if args.contains(&"--force-remove") {
+            wait_for_the_next_second();
+        }
+        self.0.run(cwd, args, env_add, timeout)
+    }
+}
+
+/// 이름을 바꾼 파일과 길이가 같은 글로 바꾼 파일이 한 커밋에 있다. Windows 의 git 처럼 크기와 초 단위 시각만 견주게 하고, 이름을 빼는 동안 초가
+/// 바뀌게 한다.
+#[test]
+fn an_edit_of_the_same_length_is_not_missed_beside_a_rename() {
+    let w = World::with(false, &[("core.checkStat", "minimal"), ("core.trustctime", "false")]);
+    let mut edits = Edits::in_repo(w.a.board());
+    let (moved, log) = (read(&mut edits, OPEN1).unwrap().unwrap(), read(&mut edits, LOG).unwrap().unwrap());
+    remove(&mut edits, OPEN1);
+    write(&mut edits, "tickets/open/T-0101-a.md", &moved);
+    write(&mut edits, LOG, &log.replace("- x", "- y"));
+    let tmp = PlainDir::new();
+    wait_for_the_next_second();
+    let made = make_commit(&WaitsBeforeRemoval(RealGit::new(&w.a.env).unwrap()), tmp.path(), "renumber", &edits).unwrap().unwrap();
+    assert!(w.a.git(&["show", &format!("{}:{LOG}", made.commit)]).contains("- y"));
+}
+
 #[test]
 fn a_prefix_that_only_changes_case_keeps_the_file_and_the_edits() {
     const OLD: [&str; 3] = ["tickets/open/T-pay-001-p.md", "tickets/rounds/T-pay-001/01-dev.md", "tickets/rounds/T-0007/01-dev.md"];

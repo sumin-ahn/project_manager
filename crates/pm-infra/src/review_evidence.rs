@@ -167,7 +167,7 @@ mod tests {
         include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/review_fixture.rs"));
     }
 
-    use crate::board_git::testhome::{hermetic_env, start_home};
+    use crate::board_git::testhome::{hermetic_env, start_home, PlainDir};
     use crate::out::{Encoding, Out, Sink};
     use pm_core::review::MachineConfirmation;
     use pm_core::review_contract::{render_pm_review_confirmation_section, PM_REVIEW_CONFIRMATION_SECTION};
@@ -177,7 +177,7 @@ mod tests {
 
     /// board 를 떼지 않은 임시 홈 하나에 명세 `T-0001`(머리말 + PM 영역 글)을 두고 `body` 를 부른다.
     fn with_spec<T>(pm_area: &str, body: impl FnOnce(&Ctx, &Path) -> T) -> T {
-        let dir = crate::tempdir::TempDir::new();
+        let dir = PlainDir::new();
         let root = crate::paths::resolve_lenient(dir.path()).unwrap();
         let open = root.join(".project_manager/board/tickets/open");
         std::fs::create_dir_all(&open).unwrap();

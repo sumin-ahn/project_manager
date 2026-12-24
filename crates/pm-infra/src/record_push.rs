@@ -236,6 +236,9 @@ impl Edits {
         let outside = || EngineError::new("경로 오류", format!("{} 는 {} 의 파일이 아니다", display(path), display(&self.root)));
         let (parent, name) = path.parent().zip(path.file_name()).ok_or_else(outside)?;
         let folder = scope_relpath(&self.root, parent)?.ok_or_else(outside)?;
+        // Windows 는 있는 폴더를 디스크의 표기로 풀어 준다. 대소문자만 바꾸는 이름이 옛 이름과 같은 경로가 되지 않게 받은 표기를 쓴다.
+        let given = parent.strip_prefix(&self.root).ok().map(git_path).filter(|given| given.to_lowercase() == folder.to_lowercase());
+        let folder = given.unwrap_or(folder);
         let name = name.to_string_lossy();
         Ok(if folder == "." { name.into_owned() } else { format!("{folder}/{name}") })
     }
@@ -378,8 +381,13 @@ pub struct NewCommit {
 }
 
 /// 글을 임시 폴더에 파일로 적어 index 에 넣는다. 줄 끝 속성은 index 의 `.gitattributes`, 실행 비트는 지금 파일의 것이다.
+///
+/// 뺄 이름을 파일을 적기 전에 뺀다. 적은 뒤에 index 를 다시 쓰면 index 의 시각이 파일보다 늦어지고, 크기와 초 단위 시각만 견주는 git(Windows)이
+/// 앞서 넣은 같은 길이의 글과 다른 것을 알아보지 못한다.
 fn lay(git: Git, index: &Path, folder: &Path, files: &[(&String, Option<&Vec<u8>>)]) -> Result<(), PmError> {
     std::fs::create_dir_all(folder).map_err(|error| io_error(error, folder))?;
+    let gone = files.iter().filter(|(_, bytes)| bytes.is_none()).map(|(rel, _)| *rel);
+    git.over_paths(Some(index), &["update-index", "--force-remove"], gone)?;
     let mut some = false;
     for (rel, bytes) in files.iter().filter_map(|(rel, bytes)| Some((rel, (*bytes)?))) {
         some = true;
@@ -392,8 +400,6 @@ fn lay(git: Git, index: &Path, folder: &Path, files: &[(&String, Option<&Vec<u8>
             std::fs::set_permissions(&path, metadata.permissions()).map_err(|error| io_error(error, &path))?;
         }
     }
-    let gone = files.iter().filter(|(_, bytes)| bytes.is_none()).map(|(rel, _)| *rel);
-    git.over_paths(Some(index), &["update-index", "--force-remove"], gone)?;
     if some {
         let work = format!("--work-tree={}", git_path(folder));
         git.accept(Some(index), &[&work, "add", "-A", "-f", "--ignore-removal", "--", "."], &[0])?;
