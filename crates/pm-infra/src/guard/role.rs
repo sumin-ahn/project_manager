@@ -111,7 +111,7 @@ fn outside_module(home: &Home, records: &Records, row: &SessionRow, slot: &str, 
     if (!qa && module.is_none()) || covered || mark_on(records, Some(slot), key) == Some(row.id) {
         return Ok(None);
     }
-    let Some(repo) = records.leases.iter().find(|lease| lease.slot == slot).map(|lease| lease.repo.as_str()) else { return Ok(None) };
+    let Some(repo) = records.lease(slot).map(|lease| lease.repo.as_str()) else { return Ok(None) };
     let found = module_docs(home)?;
     if let Some(problem) = found.unread.iter().find(|problem| problem.concerns(repo)) {
         return Ok(Some(format!("모듈 문서를 읽을 수 없어 {key} 가 누구의 파일인지 모른다. {problem}. 고쳐 달라고 한다: `pm session send pm '<부탁>'`")));

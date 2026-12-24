@@ -565,11 +565,12 @@ pub fn remove_slot(ctx: &Ctx, slot: &str, force: bool, acked_branches: &BTreeSet
         let bare_git = SlotGit::new(ctx.git, ctx.env, &bare_repo_path(&ctx.home, &target.repo))?;
         let drop_row = |leases: &mut Vec<Lease>| -> Result<(), SlotOpError> {
             leases.retain(|lease| lease.slot != slot);
-            write_rows(ctx, leases)?;
-            // 그 슬롯의 시험 사본은 슬롯의 저장소를 빌려 써서 혼자 남아도 쓸모가 없다.
-            Ok(crate::test_copy::remove(&ctx.home, slot).map(drop)?)
+            write_rows(ctx, leases)
         };
+        // 그 슬롯의 시험 사본은 거절할 것을 모두 본 뒤 가장 먼저 지운다. 지우지 못하면 슬롯과 기록이 그대로라 다시 부르면 처음부터 이어 간다.
+        let drop_copy = || crate::test_copy::remove(&ctx.home, slot);
         if !path_exists(&path)? {
+            drop_copy()?;
             bare_git.run_checked(&["worktree", "prune"])?;
             drop_row(&mut leases)?;
             return Ok(Some(RemoveResult { slot: slot.to_string(), branch: None, branch_deletion: None, tree_cleaned: false, forced_state }));
@@ -606,6 +607,7 @@ pub fn remove_slot(ctx: &Ctx, slot: &str, force: bool, acked_branches: &BTreeSet
         }
         let branch = current_branch_at(&slot_git)?;
         let path_text = display(&path);
+        drop_copy()?;
         let removed = bare_git.run(&["worktree", "remove", "--force", &path_text])?;
         let mut tree_cleaned = false;
         if removed.code != 0 {

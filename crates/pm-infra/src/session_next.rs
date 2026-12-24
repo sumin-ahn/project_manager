@@ -7,7 +7,7 @@ use crate::cluster_store::{cluster_field, cluster_live_members, find_code_tree, 
 use crate::ctx::Ctx;
 use crate::lease_store::user_name;
 use crate::doc_page_store::module_docs;
-use crate::paths::{resolve_lenient, slot_path, tickets_dir};
+use crate::paths::tickets_dir;
 use crate::pool_store::Records;
 use crate::session_board::{committed_review_stage, open_work, records_of, ticket_files, TicketFacts};
 use crate::session_harness::harness_for;
@@ -332,16 +332,11 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &TicketFacts) 
 
 /// 고칠 파일이 모두 한 모듈의 것이면 그 모듈의 Developer, 아니면 범용이다.
 fn developer_for(ctx: &Ctx, records: &Records, ticket: &TicketFacts, tree: &Path) -> Result<String, PmError> {
-    let tree = resolve_lenient(tree)?;
     let general = SessionRole::Developer.as_str();
-    for lease in &records.leases {
-        if resolve_lenient(&slot_path(&ctx.home, &lease.slot))? == tree {
-            let docs = module_docs(&ctx.home)?.docs;
-            let (files, _) = ticket_files(ctx, ticket, &lease.repo, &tree)?;
-            return Ok(only_module(&docs, &lease.repo, &files).map_or(general.to_string(), |doc| format!("{general}-{}", doc.name)));
-        }
-    }
-    Ok(general.to_string())
+    let Some(lease) = records.lease_at(&ctx.home, tree)? else { return Ok(general.to_string()) };
+    let docs = module_docs(&ctx.home)?.docs;
+    let (files, _) = ticket_files(ctx, ticket, &lease.repo, tree)?;
+    Ok(only_module(&docs, &lease.repo, &files).map_or(general.to_string(), |doc| format!("{general}-{}", doc.name)))
 }
 
 /// PM 에게 알린 까닭이 남아 있는 일. 되묻기만 한 것은 아직 멈춘 일이 아니다.

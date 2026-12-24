@@ -4,6 +4,7 @@
 
 use crate::ctx::Ctx;
 use crate::doc_affected::{touched_files, work_touches};
+use crate::finish_store::touches_of;
 use crate::freshness_lint::DocCtx;
 use crate::fs::{listed_names, read_text_keep_newlines};
 use crate::paths::{rel_to_repo, tickets_dir, wiki_dir};
@@ -71,13 +72,9 @@ impl TicketFacts {
         }))
     }
 
-    /// 머리말의 `touches`(글이면 하나).
-    pub fn touches(&self) -> Vec<String> {
-        match self.front.get("touches") {
-            Some(Value::Str(touch)) => vec![touch.clone()],
-            Some(Value::Seq(items)) => items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect(),
-            _ => Vec::new(),
-        }
+    /// 머리말의 `touches`.
+    pub fn touches(&self) -> Result<Vec<String>, EngineError> {
+        touches_of(&self.path, &self.front)
     }
 
     /// 리뷰 라운드 `review` 가 볼 제출된 구현 라운드. 앞의 끝난 리뷰보다 뒤이고 이 리뷰보다 앞이다. 없으면 한 번으로 끝나는 리뷰다.
@@ -127,7 +124,7 @@ impl TicketFacts {
 /// 티켓의 `touches` 가 드는 슬롯의 파일들과, 파일로 풀지 못한 touch 의 (글, 까닭).
 pub fn ticket_files(ctx: &Ctx, ticket: &TicketFacts, repo: &str, tree: &Path) -> Result<(Vec<String>, Vec<(String, String)>), EngineError> {
     let docs = DocCtx::new(&ctx.home, ctx.env, ctx.out, ctx.git);
-    let touches = work_touches(&docs, &ticket.touches())?;
+    let touches = work_touches(&docs, &ticket.touches()?)?;
     Ok((touched_files(&docs, &touches.paths, repo, tree)?, touches.unresolved))
 }
 

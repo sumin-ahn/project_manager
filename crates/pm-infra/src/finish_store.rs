@@ -63,7 +63,8 @@ pub fn ticket_touches(snapshot: &TicketSnapshot) -> Result<Vec<String>, EngineEr
     touches_of(&snapshot.path, &snapshot.frontmatter)
 }
 
-fn touches_of(path: &Path, frontmatter: &Value) -> Result<Vec<String>, EngineError> {
+/// 티켓 머리말의 `touches`. 꼴이 틀리면 티켓 경로와 까닭의 엔진 오류다.
+pub fn touches_of(path: &Path, frontmatter: &Value) -> Result<Vec<String>, EngineError> {
     clean_touches(frontmatter.get("touches"))
         .map_err(|error| EngineError::new(pm_core::finish_rules::TouchesValueError::TYPE_NAME, format!("{}: {error}", display(path))))
 }

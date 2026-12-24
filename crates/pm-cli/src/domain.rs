@@ -18,6 +18,7 @@ use pm_infra::doc_affected::{directory_touch_location, files_for_directory_touch
 use pm_infra::doc_lint::{lint_modules, lint_pages, ModuleLint, OVERSIZED_LINES};
 use pm_infra::doc_page_store::{load_error, load_pages, write_draft_page, DraftInput, Page};
 use pm_infra::doc_staleness::page_stale;
+use pm_infra::finish_store::touches_of;
 use pm_infra::freshness_lint::{freshness_owner_repo, DocCtx};
 use pm_infra::paths::{display, domain_dir};
 use pm_infra::repo_coordinates::{normalize_repo_path, RepoCoordError, RepoPath};
@@ -192,8 +193,7 @@ fn cmd_list(doc: &DocCtx) -> Result<Exit, PmError> {
     Ok(Exit::Success)
 }
 
-/// `_touches_from_ticket` — 티켓 머리말 `touches`(글이면 하나, 목록이면 글 원소만, 앞뒤 공백 떼고 빈 것 제외). 없는 티켓·깨진
-/// 티켓은 엔진 오류다.
+/// `_touches_from_ticket` — 티켓 머리말 `touches`. 없는 티켓, 깨진 티켓, 꼴이 틀린 값은 엔진 오류다.
 fn touches_from_ticket(doc: &DocCtx, ticket: &str) -> Result<Vec<String>, EngineError> {
     let path = match find_ticket(doc.home, ticket, doc.out) {
         Ok((_, path)) => path,
@@ -201,14 +201,7 @@ fn touches_from_ticket(doc: &DocCtx, ticket: &str) -> Result<Vec<String>, Engine
         Err(FindTicketError::Engine(error)) => return Err(error),
     };
     let (fm, _) = load_ticket(&path).map_err(load_error)?;
-    Ok(match fm.get("touches") {
-        Some(Value::Str(touch)) => Some(py_strip(touch).to_string()).filter(|touch| !touch.is_empty()).into_iter().collect(),
-        Some(Value::Seq(items)) => items
-            .iter()
-            .filter_map(|item| item.as_str().map(py_strip).filter(|touch| !touch.is_empty()).map(str::to_string))
-            .collect(),
-        _ => Vec::new(),
-    })
+    touches_of(&path, &fm)
 }
 
 /// `_touches_from_tickets` — 쉼표로 나눈 티켓마다 touches 를 처음 나온 차례로 합친다(같은 글은 하나).

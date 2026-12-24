@@ -161,3 +161,21 @@ fn another_sessions_change_is_never_swept_in() {
     assert_eq!(lab.files_of("HEAD"), ["a/x.txt"]);
     assert_eq!(lab.slots.git(&lab.slot(), &["status", "--porcelain", "--untracked-files=all"]), " M b/y.txt\n");
 }
+
+/// 슬롯의 대여 기록이 없으면 어느 저장소의 시험인지 모르므로 전체 시험으로 이어 가지 않고 멈춘다.
+#[test]
+fn a_slot_without_its_record_stops_the_submit() {
+    let lab = SessionLab::new("files-no-lease");
+    lab.open_pm();
+    let session = lab.assigned("developer", "T-0001");
+    lab.edit(&session, &lab.slot().join("a/x.txt"), "하나\n").ok();
+    lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
+    edit_records(&lab.engine_home(), |records| {
+        records.leases.clear();
+        Ok(())
+    })
+    .unwrap();
+    let text = lab.shell(&session, "pm session submit").exits(1);
+    assert!(text.contains(&format!("{SLOT} 이 대여 기록에 없다")), "{text}");
+    assert!(lab.slot_commits().is_empty());
+}

@@ -10,7 +10,7 @@
 use crate::env::Env;
 use crate::fs::{exclusive_file_lock, write_atomic, FsError, DEFAULT_LOCK_MODE};
 use crate::lease_store::{load_lease_record, load_lease_rows, runtime_skill_entry, LeaseReadError};
-use crate::paths::{display, leases_file, leases_lock, normalize_slot, SlotValueError};
+use crate::paths::{display, leases_file, leases_lock, normalize_slot, resolve_lenient, slot_path, SlotValueError};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::identity_args::slot_path_name;
@@ -18,6 +18,7 @@ use pm_core::session_rules::PM_NAME;
 use pm_core::worktree_records::{Lease, SessionRow, Task, LEASE_ROLE_READONLY, LEASE_ROLE_WORK, LEASE_STATE_LEASED};
 use pm_pycompat::pyfmt::py_repr_str;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
+use std::path::Path;
 
 const LEASES_KEY: &str = "leases";
 const TASKS_KEY: &str = "tasks";
@@ -177,6 +178,22 @@ impl Records {
     /// 이 세션이 고치는 중이던 PM 홈 문서의 표시를 지운다. 슬롯의 표시와 따로 지운다. 문서를 올리지 못한 제출이 다시 돌 때 자기 문서를 안다.
     pub fn clear_home_marks(&mut self, id: u64) {
         self.home_editing.retain(|(_, holder)| *holder != id);
+    }
+
+    /// 슬롯 이름(`work/code_1`)의 대여 줄.
+    pub fn lease(&self, slot: &str) -> Option<&Lease> {
+        self.leases.iter().find(|lease| lease.slot == slot)
+    }
+
+    /// 작업 트리 `tree` 를 든 대여 줄. 링크를 푼 자리로 견준다.
+    pub fn lease_at(&self, home: &Home, tree: &Path) -> Result<Option<&Lease>, EngineError> {
+        let tree = resolve_lenient(tree)?;
+        for lease in &self.leases {
+            if resolve_lenient(&slot_path(home, &lease.slot))? == tree {
+                return Ok(Some(lease));
+            }
+        }
+        Ok(None)
     }
 
     pub fn named(&self, task: &str, name: &str) -> Option<&SessionRow> {

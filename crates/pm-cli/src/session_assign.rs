@@ -2,7 +2,7 @@
 //!
 //! 확인(단계 1)에서 걸린 것은 모두 모아 한 번에 내고 아무것도 쓰지 않는다.
 
-use crate::session_cmd::{interrupt_guard, is_submitted, is_target, not_shared, problem_text, reach_note, registered, stop, stop_if_any, wake_or_reason, watch_over, Unreached};
+use crate::session_cmd::{interrupt_guard, is_submitted, is_target, not_shared, problem_text, reach_note, readable_rejections, registered, stop, stop_if_any, wake_or_reason, watch_over, Unreached};
 use crate::session_submit::lesson_counts;
 use crate::text_arg::read_text_arg;
 use pm_core::exit::{EngineError, Exit, PmError};
@@ -298,7 +298,7 @@ struct ModulePlan {
 /// 슬롯의 저장소의 모듈 문서로 맡을 범위와 알릴 것을 정한다. 문서에 문제나 겹침이 있거나 맡을 수 없는 이름이면 `problems` 에 더한다.
 fn plan_modules(ctx: &Ctx, records: &Records, task: &str, name: &SessionName, slot: &str, tickets: &[TicketFacts], problems: &mut Vec<String>) -> Result<ModulePlan, PmError> {
     let mut plan = ModulePlan::default();
-    let Some(repo) = records.leases.iter().find(|lease| lease.slot == slot).map(|lease| lease.repo.as_str()) else { return Ok(plan) };
+    let Some(repo) = records.lease(slot).map(|lease| lease.repo.as_str()) else { return Ok(plan) };
     let tree = slot_path(&ctx.home, slot);
     let found = module_docs(&ctx.home)?;
     problems.extend(found.problems_of(repo).map(DocProblem::to_string));
@@ -539,32 +539,34 @@ fn plan_slot(ctx: &Ctx, records: &Records, task: &str, cluster: &str, problems: 
             return Ok(None);
         }
     };
-    for lease in &records.leases {
-        if resolve_lenient(&slot_path(&ctx.home, &lease.slot))? != tree {
-            continue;
-        }
-        if lease.session != task {
-            problems.push(format!("묶음 브랜치를 든 {} 은 task {task} 의 슬롯이 아니다 ({})", lease.slot, if lease.session.is_empty() { "쉬는 슬롯" } else { &lease.session }));
-        }
-        match resolve(ctx, &lease.repo, Some(&lease.slot)) {
-            Ok(found) if found.value.is_none() => problems.push(format!("저장소 {} 의 검증 방법을 정하지 않았다. {}", lease.repo, set_commands(&lease.repo))),
-            Ok(_) => {}
-            Err(pm_infra::worktree_pool::SlotOpError::Pm(error)) => return Err(error),
-            Err(pm_infra::worktree_pool::SlotOpError::Refused(refusal)) => problems.push(refusal.to_string()),
-        }
-        return Ok(Some(lease.slot.clone()));
+    let Some(lease) = records.lease_at(&ctx.home, &tree)? else {
+        problems.push(format!("묶음 {cluster} 의 브랜치를 든 폴더 {} 가 대여한 슬롯이 아니다. `pm config alloc <저장소> --task {task}` 로 슬롯을 잡는다", tree.display()));
+        return Ok(None);
+    };
+    if lease.session != task {
+        problems.push(format!("묶음 브랜치를 든 {} 은 task {task} 의 슬롯이 아니다 ({})", lease.slot, if lease.session.is_empty() { "쉬는 슬롯" } else { &lease.session }));
     }
-    problems.push(format!("묶음 {cluster} 의 브랜치를 든 폴더 {} 가 대여한 슬롯이 아니다. `pm config alloc <저장소> --task {task}` 로 슬롯을 잡는다", tree.display()));
-    Ok(None)
+    match resolve(ctx, &lease.repo, Some(&lease.slot)) {
+        Ok(found) if found.value.is_none() => problems.push(format!("저장소 {} 의 검증 방법을 정하지 않았다. {}", lease.repo, set_commands(&lease.repo))),
+        Ok(_) => {}
+        Err(pm_infra::worktree_pool::SlotOpError::Pm(error)) => return Err(error),
+        Err(pm_infra::worktree_pool::SlotOpError::Refused(refusal)) => problems.push(refusal.to_string()),
+    }
+    Ok(Some(lease.slot.clone()))
 }
 
-/// 리뷰를 맡기기 전의 조건 — 티켓마다 제출한 구현 라운드가 있고 슬롯에 남은 변경이 없다.
+/// 리뷰를 맡기기 전의 조건 — 티켓마다 제출한 구현 라운드가 있고 PM 의 판정을 읽을 수 있으며 슬롯에 남은 변경이 없다.
 fn review_problems(ctx: &Ctx, records: &Records, slot: &str, tickets: &[TicketFacts]) -> Result<Vec<String>, PmError> {
     let mut problems = Vec::new();
     let developer = SessionRole::Developer.as_str();
     for ticket in tickets {
         if !ticket.last_round(developer).is_some_and(|round| is_submitted(&round.text)) {
             problems.push(format!("{} 에 제출한 구현 라운드가 없다. `pm session assign developer {} '<글>'` 로 맡기고 제출을 기다린다", ticket.id, ticket.id));
+        }
+    }
+    for ticket in tickets {
+        if let Err(reason) = readable_rejections(ticket)? {
+            problems.push(format!("{} 의 판정을 읽을 수 없다({reason}). 티켓의 `pm-review-disposition-v1` 블록을 고친 뒤 맡긴다", ticket.id));
         }
     }
     let changes = slot_changes(ctx.git, &slot_path(&ctx.home, slot))?;
@@ -1106,9 +1108,20 @@ const LESSONS_HEAD: &str = "배운 점을 맡은 문서에 반영한다. 지금�
 
 /// 닫은 묶음의 티켓 `live` 에 적힌 배운 점을, 커밋한 파일을 담은 문서를 고칠 세션에 맡긴다. 돌려주는 것은 낼 줄이다. 맡기지 못한 것은 라운드에 남아 있고
 /// 그 자리를 줄로 알린다.
-pub(crate) fn assign_lessons(ctx: &Ctx, task: &str, live: &[String], repo: &str, tree: &Path, interrupted: &dyn Fn() -> bool) -> Result<Vec<String>, PmError> {
-    let learned = learned_in(ctx, live, tree)?;
+pub(crate) fn assign_lessons(ctx: &Ctx, task: &str, live: &[String], repo: Option<&str>, tree: &Path, interrupted: &dyn Fn() -> bool) -> Result<Vec<String>, PmError> {
+    let (learned, wrong) = learned_in(ctx, live, tree)?;
     let (mut lines, mut receivers) = (Vec::new(), Vec::<(String, Vec<DocLessons>)>::new());
+    if !wrong.is_empty() {
+        let count: usize = wrong.iter().map(|(_, count)| count).sum();
+        let reviews: Vec<&str> = wrong.iter().map(|(review, _)| review.as_str()).collect();
+        lines.push(format!("리뷰가 틀렸다고 적어 맡기지 않은 배운 점 {count}건: {}", reviews.join(", ")));
+    }
+    let Some(repo) = repo else {
+        lines.extend(learned.iter().map(|round| {
+            format!("배운 점 {}건은 작업 트리가 대여한 슬롯이 아니라 맡길 문서를 정하지 못했다. {} 에 남아 있다", round.lessons.len(), round.round())
+        }));
+        return Ok(lines);
+    };
     let pages = load_pages(&domain_dir(&ctx.home), ctx.out)?;
     let modules = module_docs(&ctx.home)?;
     let docs = DocCtx::new(&ctx.home, ctx.env, ctx.out, ctx.git);
@@ -1162,16 +1175,20 @@ pub(crate) fn assign_lessons(ctx: &Ctx, task: &str, live: &[String], repo: &str,
     Ok(lines)
 }
 
-/// 제출한 구현 라운드의 배운 점에서 리뷰가 `틀림` 이라고 적은 것을 뺀다.
-fn learned_in(ctx: &Ctx, live: &[String], tree: &Path) -> Result<Vec<Learned>, PmError> {
-    let mut found = Vec::new();
+/// 제출한 구현 라운드의 배운 점에서 리뷰가 `틀림` 이라고 적은 것을 뺀다. 둘째 값은 틀림이 있는 리뷰 라운드마다의 건수다.
+fn learned_in(ctx: &Ctx, live: &[String], tree: &Path) -> Result<(Vec<Learned>, Vec<(String, usize)>), PmError> {
+    let (mut found, mut refused) = (Vec::new(), Vec::new());
     for id in live {
         let ticket = TicketFacts::load(ctx, id)?.map_err(stop)?;
         let mut wrong: Vec<(String, usize)> = Vec::new();
         for review in ticket.rounds.iter().filter(|round| round.role == SessionRole::CodeReviewer.as_str()) {
             // 한 번으로 끝난 리뷰에는 대조가 없다.
             let checks = read_lesson_checks(&review.text, &lesson_counts(&ticket, &review.file_name)).unwrap_or_default();
+            let before = wrong.len();
             wrong.extend(checks.into_iter().filter(|check| !check.right).map(|check| (check.round, check.n)));
+            if wrong.len() > before {
+                refused.push((format!("{id}/{}", review.file_name), wrong.len() - before));
+            }
         }
         for round in ticket.rounds.iter().filter(|round| round.role == SessionRole::Developer.as_str()) {
             let records = submit_records(&round.text);
@@ -1196,7 +1213,7 @@ fn learned_in(ctx: &Ctx, live: &[String], tree: &Path) -> Result<Vec<Learned>, P
             found.push(Learned { ticket: id.clone(), file: round.file_name.clone(), lessons: kept, files });
         }
     }
-    Ok(found)
+    Ok((found, refused))
 }
 
 /// 문서들을 한 세션에 맡긴다. 편지 번호나 맡기지 못한 까닭이다. 일을 적은 뒤 깨우지 못한 것은 맡긴 것이고, 까닭은 줄로 알린다.

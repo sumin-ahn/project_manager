@@ -27,13 +27,13 @@ use pm_infra::bootstrap_collect::slot_op_error;
 use pm_infra::record_push::require_shared_ticket;
 use pm_infra::round_maintenance::rounds_mutation_sync_paths;
 use pm_infra::cluster_binding::cluster_complete_binding_problem;
-use pm_infra::cluster_store::{cluster_members, resolve_code_tree};
+use pm_infra::cluster_store::{cluster_field, cluster_members, resolve_code_tree};
 use pm_infra::ctx::Ctx;
 use pm_infra::finish_context::RepoStagePlan;
 use pm_infra::finish_git::{current_branch, git_in_progress, status_entries, unborn_baseline, worktree_list, FinishGitError};
 use pm_infra::fs::{board_lock, is_absent, FsError};
 use pm_infra::out::{Encoding, Out, Sink};
-use pm_infra::paths::{display, resolve_lenient, slot_path};
+use pm_infra::paths::display;
 use pm_infra::pool_store::read_records;
 use pm_infra::session_board::{committed_review_stage, TicketFacts};
 use pm_infra::test_copy;
@@ -295,10 +295,17 @@ pub(crate) fn run_close(ctx: &Ctx, request: &CloseRequest, interrupted: &dyn Fn(
         ));
         return Ok(Exit::Rejected);
     }
-    let mut live = Vec::new();
+    // `closing` 이면 앞 실행이 완료로 옮긴 뒤 멈춘 종결을 잇는 것이다.
+    let resumed = cluster_field(&ctx.home, request.cluster, STATUS_KEY, out)?.as_deref() == Some(CLUSTER_STATUS_CLOSING);
+    let (mut live, mut closing) = (Vec::new(), Vec::new());
     for ticket in &declared {
-        if ticket_status(ctx, ticket)?.as_deref() != Some(TICKET_STATUS_DISCARDED) {
-            live.push(ticket.clone());
+        let status = ticket_status(ctx, ticket)?;
+        if status.as_deref() == Some(TICKET_STATUS_DISCARDED) {
+            continue;
+        }
+        live.push(ticket.clone());
+        if resumed || status.as_deref() != Some(TICKET_STATUS_DONE) {
+            closing.push(ticket.clone());
         }
     }
     out.line(&header_line(request.cluster, request.dry_run, &declared));
@@ -355,6 +362,7 @@ pub(crate) fn run_close(ctx: &Ctx, request: &CloseRequest, interrupted: &dyn Fn(
         interrupted,
         declared,
         live,
+        closing,
         finisher,
         tree,
         branch,
@@ -402,6 +410,8 @@ struct Closer<'a> {
     declared: Vec<String>,
     /// 처분되지 않은 멤버(코드 단계의 대상).
     live: Vec<String>,
+    /// 이 종결이 완료로 옮기는 멤버(도중에 멈춘 앞 실행이 옮긴 것 포함). 앞서 끝난 종결의 멤버는 없다. 배운 점은 이 티켓들의 것만 맡긴다.
+    closing: Vec<String>,
     /// 살아 있는 멤버가 있을 때만: 완료 기록, 작업 트리, 묶음 브랜치.
     finisher: Option<FinishRecord<'a>>,
     tree: Option<PathBuf>,
@@ -486,10 +496,10 @@ impl<'a> Closer<'a> {
         let (ctx, out) = (self.ctx, self.out());
         let slot = self.leased_slot();
         if let (Ok(slot), Some(tree)) = (&slot, &self.tree) {
-            let repo = slot.as_ref().map_or("", |(_, repo)| repo);
-            match assign_lessons(ctx, self.task, &self.live, repo, tree, self.interrupted) {
+            let repo = slot.as_ref().map(|(_, repo)| repo.as_str());
+            match assign_lessons(ctx, self.task, &self.closing, repo, tree, self.interrupted) {
                 Ok(lines) => lines.iter().for_each(|line| out.line(line)),
-                Err(error) => out.err_line(&format!("배운 점을 맡기지 못함 ({}). 구현 라운드의 `## 배운 점` 에 남아 있다: {}", problem_text(&error), self.live.join(", "))),
+                Err(error) => out.err_line(&format!("배운 점을 맡기지 못함 ({}). 구현 라운드의 `## 배운 점` 에 남아 있다: {}", problem_text(&error), self.closing.join(", "))),
             }
         }
         end_forks(ctx, &self.declared);
@@ -507,13 +517,8 @@ impl<'a> Closer<'a> {
     /// 작업 트리의 (슬롯, 저장소). 작업 트리가 없거나 대여한 슬롯이 아니면 None 이다.
     fn leased_slot(&self) -> Result<Option<(String, String)>, PmError> {
         let Some(tree) = &self.tree else { return Ok(None) };
-        let tree = resolve_lenient(tree)?;
-        for lease in read_records(&self.ctx.home).map_err(EngineError::from)?.leases {
-            if resolve_lenient(&slot_path(&self.ctx.home, &lease.slot))? == tree {
-                return Ok(Some((lease.slot, lease.repo)));
-            }
-        }
-        Ok(None)
+        let records = read_records(&self.ctx.home).map_err(EngineError::from)?;
+        Ok(records.lease_at(&self.ctx.home, tree)?.map(|lease| (lease.slot.clone(), lease.repo.clone())))
     }
 
     /// 판정만 내고 배운 점의 대조를 내지 않은 리뷰.

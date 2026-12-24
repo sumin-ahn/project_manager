@@ -179,13 +179,10 @@ pub struct WorkTouches {
     pub unresolved: Vec<(String, String)>,
 }
 
-/// 파일을 고치지 않는다는 touches 의 값.
-const NO_FILES: &str = "none";
-
-/// 티켓의 touches 를 좌표로 읽는다. `none` 과 빈 글은 파일이 없는 것이다.
+/// 티켓의 touches(`finish_store::touches_of` 가 다듬은 것)를 좌표로 읽는다.
 pub fn work_touches(ctx: &DocCtx, touches: &[String]) -> Result<WorkTouches, EngineError> {
     let mut found = WorkTouches::default();
-    for touch in touches.iter().map(|touch| py_strip(touch)).filter(|touch| !touch.is_empty() && *touch != NO_FILES) {
+    for touch in touches {
         match normalize_repo_path(touch, &ctx.home.root) {
             Ok(path) => found.paths.push(path),
             Err(RepoCoordError::Coordinate(reason)) => found.unresolved.push((touch.to_string(), reason)),

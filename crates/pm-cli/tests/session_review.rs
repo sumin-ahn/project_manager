@@ -360,3 +360,36 @@ pub fn finish_as_shown(lab: &SessionLab, ids: &[&str]) -> String {
     }
     out
 }
+
+/// 읽을 수 없는 판정 블록이면 리뷰를 맡기지 않고 까닭을 말한다. 맡긴 뒤에 그렇게 되면 리뷰어는 까닭 줄과 함께 나머지를 모두 받는다.
+#[test]
+fn an_unreadable_disposition_never_stops_the_reviewer() {
+    let (lab, reviewer, _) = reviewing("claude", "review-broken");
+    lab.write_review(&reviewer, REVIEW_ROUND, &["F-001"], &[]);
+    lab.submit_review(&reviewer);
+    let form = lab.shell(PM_SESSION, "pm delegate review disposition-template --ticket T-0001").ok();
+    let ticket = lab.board().join("tickets/claimed/T-0001-x.md");
+    let bare = std::fs::read_to_string(&ticket).unwrap();
+    decide_as(&lab, "T-0001", &form, "rejected");
+    let good = std::fs::read_to_string(&ticket).unwrap();
+    let start = good.rfind("\"version\"").unwrap();
+    let wrong_field = format!("{}{}", &good[..start], good[start..].replace("\"scope\":\"\"", "\"scope\":\"a/x.txt\""));
+    let broken_json = format!("{}{}", &good[..start], good[start..].replacen("\"version\"", "\"version", 1));
+    assert!(bare.len() < good.len() && wrong_field != good && broken_json != good);
+    let assign = format!("pm session assign code-reviewer {CLUSTER} '다시 본다'");
+    for text in [&wrong_field, &broken_json] {
+        std::fs::write(&ticket, text).unwrap();
+        let before = (lab.mails().len(), lab.round("T-0001/03-code-reviewer.md").exists());
+        let refused = lab.shell(PM_SESSION, &assign).exits(1);
+        assert!(refused.contains("T-0001 의 판정을 읽을 수 없다") && !refused.contains("엔진 오류"), "{refused}");
+        assert_eq!((lab.mails().len(), lab.round("T-0001/03-code-reviewer.md").exists()), before);
+    }
+    std::fs::write(&ticket, &good).unwrap();
+    lab.shell(PM_SESSION, &assign).ok();
+    for (text, how) in [(&wrong_field, "pm session inbox"), (&broken_json, "pm session join code-reviewer --task main")] {
+        std::fs::write(&ticket, text).unwrap();
+        let shown = lab.shell(&reviewer, how).ok();
+        assert!(shown.contains("  받아들여지지 않은 지적: T-0001 의 판정을 읽을 수 없다(") && shown.contains("PM 에게 알린다"), "{shown}");
+        assert!(shown.contains("  범위: git -C ") && shown.contains("=== .project_manager/board/tickets/rounds/T-0001/03-code-reviewer.md"), "{shown}");
+    }
+}

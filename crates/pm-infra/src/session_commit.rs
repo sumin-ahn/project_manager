@@ -20,9 +20,10 @@ use crate::worktree_pool::SlotOpError;
 use pm_core::board_git_rules::parse_porcelain_z;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
-use pm_core::module_rules::{tests_for, TestPlan};
+use pm_core::module_rules::{tests_for, DocProblem, TestPlan};
 use pm_core::verify_rules::VerifyValue;
 use pm_core::worktree_records::SessionRow;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -200,6 +201,33 @@ pub fn inner_branch_problem(git: &dyn GitRunner, tree: &Path, branch: &str, file
     Ok(None)
 }
 
+/// 저장소 `root` 의 목록을 git 에 줄 것과, 새 경로와 자리를 바꾼 지운 경로로 가른다. 폴더가 파일이나 링크가 됐거나 파일이 폴더가 된 것이고,
+/// 옛 경로는 git 이 새 경로를 넣으면서 뺀다. 함께 주면 git 이 새 폴더나 링크 너머로 읽는다.
+fn without_replaced(root: &Path, files: &[String]) -> Result<(Vec<String>, Vec<String>), EngineError> {
+    let kind = |path: &str| match std::fs::symlink_metadata(root.join(path)) {
+        Ok(metadata) => Ok(Some(metadata.is_dir())),
+        Err(error) if is_absent(&error) => Ok(None),
+        Err(error) => Err(EngineError::from(FsError::io(error, &root.join(path)))),
+    };
+    // 지금 파일이나 링크인 것. 링크가 된 폴더의 옛 파일은 링크 너머에 같은 이름이 있으면 있는 것으로 보이나, 위의 링크가 함께 있어 옛 것으로 가려진다.
+    let mut present: BTreeSet<&str> = BTreeSet::new();
+    for file in files {
+        if kind(file)? == Some(false) {
+            present.insert(file);
+        }
+    }
+    let (mut kept, mut replaced) = (Vec::new(), Vec::new());
+    for file in files {
+        let above = file.match_indices('/').any(|(at, _)| present.contains(&file[..at]));
+        let below = || {
+            let inside = format!("{file}/");
+            present.range(inside.as_str()..).next().is_some_and(|path| path.starts_with(&inside))
+        };
+        if above || (!present.contains(file.as_str()) && below()) { replaced.push(file.clone()) } else { kept.push(file.clone()) }
+    }
+    Ok((kept, replaced))
+}
+
 /// 임시 폴더를 비워 만든다.
 fn empty_scratch(home: &Home, slot: &str) -> Result<PathBuf, EngineError> {
     let scratch = commit_scratch_dir(home, slot);
@@ -216,7 +244,7 @@ pub fn content_of(ctx: &Ctx, slot: &str, tree: &Path, files: &[String]) -> Resul
     for (index, (path, inside)) in groups.into_iter().filter(|(path, inside)| path.is_empty() || !inside.is_empty()).enumerate() {
         let root = tree.join(&path);
         let mut edits = Edits::in_repo(&root);
-        for file in &inside {
+        for file in &without_replaced(&root, &inside)?.0 {
             edits.include(&root.join(file))?;
         }
         let tmp = scratch.join(index.to_string());
@@ -249,11 +277,15 @@ pub struct TestsRun {
     pub whole: bool,
 }
 
-/// 이 파일들을 커밋할 때 돌릴 시험. 읽을 수 없는 모듈 문서가 있으면 어느 시험이 빠졌는지 모르므로 거절이다.
+/// 이 파일들을 커밋할 때 돌릴 시험. 그 저장소의 모듈 문서를 읽을 수 없거나 문서끼리 맞지 않으면 어느 시험이 빠졌는지 모르므로 거절이다.
 pub fn test_plan(ctx: &Ctx, repo: &str, files: &[String]) -> Result<TestPlan, PmError> {
     let found = module_docs(&ctx.home)?;
+    let stop = |why: &str, problem: &DocProblem| PmError::Reject(format!("멈춤: 모듈 문서{why} 돌릴 시험을 정하지 못한다. {problem}. PM 에게 알린다: `pm session send pm '<글>'`"));
     if let Some(problem) = found.unread.iter().find(|problem| problem.concerns(repo)) {
-        return Err(PmError::Reject(format!("멈춤: 모듈 문서를 읽을 수 없어 돌릴 시험을 정하지 못한다. {problem}. PM 에게 알린다: `pm session send pm '<글>'`")));
+        return Err(stop("를 읽을 수 없어", problem));
+    }
+    if let Some(problem) = found.problems_of(repo).next() {
+        return Err(stop("에 문제가 있어", problem));
     }
     Ok(tests_for(&found.docs, repo, files))
 }
@@ -373,7 +405,16 @@ fn commit_repos(ctx: &Ctx, tree: &Path, branch: &str, files: &[String], now: &Co
             refused => return Ok(refused),
         };
         // 가리키는 커밋은 시험할 때 사본에 직접 놓았으므로 견주지 않는다.
-        differs.extend(different_paths(ctx.git, tree, &path, &expected, &sha)?.into_iter().filter(|found| !committed.contains(found)));
+        let changed: Vec<String> = different_paths(ctx.git, tree, &path, &expected, &sha)?.into_iter().filter(|found| !committed.contains(found)).collect();
+        if !changed.is_empty() {
+            // 훅의 `git add` 는 커밋에만 들고 슬롯의 index 는 훅 앞의 내용으로 남는다. 두면 다시 부른 제출이 커밋할 것이 없는 커밋을 한다.
+            let mut paths = without_replaced(&root, &inside)?.0;
+            paths.extend(changed.iter().filter_map(|found| inside_of(&path, found)).map(str::to_string));
+            let from = write_paths(scratch, &paths)?;
+            git_ok(ctx.git, &root, &["--literal-pathspecs", "reset", "-q", &from, "--pathspec-file-nul"])?;
+            remove_scratch(scratch)?;
+        }
+        differs.extend(changed);
         if path.is_empty() {
             return Ok(if differs.is_empty() { CommitOutcome::Made { sha, patch } } else { CommitOutcome::Differs { sha, patch, paths: differs } });
         }
@@ -413,6 +454,7 @@ fn write_paths(scratch: &Path, paths: &[String]) -> Result<String, EngineError> 
 /// `files`(저장소 `tree` 의 뿌리 기준, 지운 파일 포함)만 커밋한다. 다른 변경과 남이 index 에 올린 것은 그대로다. 경로가 많아도 명령 줄이 넘치지
 /// 않게 `scratch` 파일로 준다.
 fn commit_files(ctx: &Ctx, tree: &Path, files: &[String], message: &str, scratch: &Path) -> Result<CommitOutcome, PmError> {
+    let (files, replaced) = without_replaced(tree, files)?;
     let added: Vec<String> = repo_changes(ctx.git, tree)?
         .into_iter()
         .filter(|change| change.code == UNTRACKED && files.contains(&change.path))
@@ -423,6 +465,15 @@ fn commit_files(ctx: &Ctx, tree: &Path, files: &[String], message: &str, scratch
         // 커밋 훅이 오래 걸릴 수 있어 시간 제한을 두지 않는다.
         Ok(ctx.git.run(tree, &args, &[], None)?)
     };
+    // 새 경로를 올리면 자리를 바꾼 옛 경로가 index 에서 빠진다. 거절되면 되돌릴 (종류, 내용, 경로)다.
+    let mut held: Vec<String> = Vec::new();
+    if !added.is_empty() && !replaced.is_empty() {
+        let staged = git_ok(ctx.git, tree, &["ls-files", "--stage", "-z"])?;
+        held = staged.split('\0').filter_map(|line| line.split_once('\t')).filter(|(_, path)| replaced.iter().any(|old| old == path)).filter_map(|(entry, path)| {
+            let mut fields = entry.split(' ');
+            Some(format!("{},{},{path}", fields.next()?, fields.next()?))
+        }).collect();
+    }
     if !added.is_empty() {
         let paths = write_paths(scratch, &added)?;
         let output = run(&["add", "-N"], &paths)?;
@@ -431,7 +482,7 @@ fn commit_files(ctx: &Ctx, tree: &Path, files: &[String], message: &str, scratch
             return Ok(CommitOutcome::Refused(refusal_text(&output)));
         }
     }
-    let paths = write_paths(scratch, files)?;
+    let paths = write_paths(scratch, &files)?;
     let committed = run(&["commit", "-q", "--only", "-m", message], &paths)?;
     ctx.git.forget_remembered();
     if committed.code != 0 {
@@ -441,6 +492,9 @@ fn commit_files(ctx: &Ctx, tree: &Path, files: &[String], message: &str, scratch
             if reset.code != 0 {
                 return Err(called_process_error(tree, &["reset", "-q"], &reset).into());
             }
+        }
+        for entry in &held {
+            git_ok(ctx.git, tree, &["update-index", "--add", "--cacheinfo", entry])?;
         }
         remove_scratch(scratch)?;
         return Ok(CommitOutcome::Refused(refusal_text(&committed)));

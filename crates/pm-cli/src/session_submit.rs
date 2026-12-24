@@ -16,7 +16,7 @@ use pm_core::session_rules::{
     lesson_check_section, message_text_problem, parse_session_name, read_lesson_checks, submit_records, with_committed_records, with_submit_record,
     MailKind, ReviewStage, SessionRole, SubmitRecord, PM_NAME, STAGE_COMPARE, STAGE_VERDICT,
 };
-use pm_core::worktree_records::{SessionRow, Work, WorkCommit};
+use pm_core::worktree_records::{Lease, SessionRow, Work, WorkCommit};
 use pm_infra::clock::now_local;
 use pm_infra::cluster_store::{cluster_field, BRANCH_KEY};
 use pm_infra::ctx::Ctx;
@@ -318,6 +318,9 @@ fn commit_changes(ctx: &Ctx, args: &SubmitArgs, plan: &Plan, guard: &InterruptGu
         }
         let content = content_of(ctx, slot, &tree, &files)?;
         let Some(ran) = tested(ctx, plan, &tree, &files, &content, others, guard)? else { return Ok(None) };
+        if others == 0 && !ran.tests.is_empty() {
+            stop_if_leaned_on_others(ctx, plan, &tree)?;
+        }
         let title = plan.text.as_deref().map(str::to_string).unwrap_or_else(|| plan.works[0].ticket.title.clone());
         let message = format!("{} {}", plan.tickets().join(", "), title);
         let record = |sha: &str, patch: &str, tests: &[(String, i64)]| {
@@ -356,9 +359,9 @@ fn my_changes(ctx: &Ctx, args: &SubmitArgs, plan: &Plan, tree: &Path) -> Result<
     let records = records_of(ctx)?;
     let slot = &plan.site().slot;
     let changes = slot_changes(ctx.git, tree)?;
-    let editing = records.leases.iter().find(|lease| lease.slot == *slot).map(|lease| lease.editing.clone()).unwrap_or_default();
+    let editing = &leased(&records, slot)?.editing;
     let together = working_together(&records, plan);
-    let split = split_changes(&changes, &editing, plan.row.id, together.is_empty(), &args.add, &args.leave).map_err(|problems| stop_if_any(&problems).expect_err("걸린 것이 있다"))?;
+    let split = split_changes(&changes, editing, plan.row.id, together.is_empty(), &args.add, &args.leave).map_err(|problems| stop_if_any(&problems).expect_err("걸린 것이 있다"))?;
     let command = format!("pm session submit {}", plan.targets());
     let options = |option: &str, paths: &[String]| paths.iter().map(|path| format!(" {option} {}", shell_word(path))).collect::<String>();
     if !split.unmarked.is_empty() {
@@ -388,6 +391,27 @@ fn my_changes(ctx: &Ctx, args: &SubmitArgs, plan: &Plan, tree: &Path) -> Result<
     Ok((split.mine, others))
 }
 
+/// 슬롯의 대여 줄. 없으면 어느 저장소인지 모르므로 멈춘다.
+fn leased<'r>(records: &'r Records, slot: &str) -> Result<&'r Lease, PmError> {
+    records.lease(slot).ok_or_else(|| stop(format!("{slot} 이 대여 기록에 없다. PM 에게 알린다: `pm session send pm '<글>'`")))
+}
+
+/// 슬롯에서 바로 돌린 시험이 그동안 다른 세션이 고친 파일에 기댔을 수 있으면 거절이다. 고치는 세션의 표시가 없는 변경은 시험이 남긴 산출물로 본다.
+fn stop_if_leaned_on_others(ctx: &Ctx, plan: &Plan, tree: &Path) -> Result<(), PmError> {
+    let records = records_of(ctx)?;
+    let editing = &leased(&records, &plan.site().slot)?.editing;
+    let split = split_changes(&slot_changes(ctx.git, tree)?, editing, plan.row.id, true, &[], &[]).map_err(|problems| stop(problems.join("\n")))?;
+    if split.others.is_empty() {
+        return Ok(());
+    }
+    let files: Vec<String> = split.others.iter().map(|(path, id)| format!("  {path} ({})", session_name(&records, *id))).collect();
+    Err(stop(format!("시험하는 동안 다른 세션이 파일을 고쳤다. 커밋하지 않았다. 같은 명령을 다시 부르면 그 변경이 없는 사본에서 시험한다.\n{}", files.join("\n"))))
+}
+
+fn session_name(records: &Records, id: u64) -> &str {
+    records.by_id(id).map_or("끝난 세션", |row| row.name.as_str())
+}
+
 /// 셸에 그대로 붙여 넣을 낱말.
 fn shell_word(text: &str) -> String {
     let plain = text.chars().all(|character| character.is_alphanumeric() || matches!(character, '/' | '.' | '_' | '-' | '+' | '@'));
@@ -412,7 +436,7 @@ fn tested(ctx: &Ctx, plan: &Plan, tree: &Path, files: &[String], content: &Conte
     if turns_end_commands {
         ctx.out.err_line("시험이 도는 동안 턴을 끝내지 않는다. 턴이 끝나면 이 명령도 끊긴다");
     }
-    let repo = records_of(ctx)?.leases.iter().find(|lease| lease.slot == *slot).map(|lease| lease.repo.clone()).unwrap_or_default();
+    let repo = leased(&records_of(ctx)?, slot)?.repo.clone();
     let tests = test_plan(ctx, &repo, files)?;
     let ran = run_submit_tests(ctx, slot, tree, &tests, content, others, &log)?;
     if guard.interrupted() {
@@ -426,7 +450,7 @@ fn tested(ctx: &Ctx, plan: &Plan, tree: &Path, files: &[String], content: &Conte
             .filter(|lease| lease.slot == *slot)
             .flat_map(|lease| &lease.editing)
             .filter(|(_, id)| *id != plan.row.id)
-            .map(|(path, id)| format!("{path} ({})", records.by_id(*id).map_or("끝난 세션", |row| row.name.as_str())))
+            .map(|(path, id)| format!("{path} ({})", session_name(&records, *id)))
             .collect();
         let others = if editing.is_empty() { String::new() } else { format!("\n  다른 세션이 고치는 파일: {}", editing.join(", ")) };
         return Err(stop(format!("시험이 실패해 커밋하지 않았다.\n시험: {} 실패 (종료 {code}). 출력 {}{others}", tested_names(&tests, command), shown(ctx, &ran.log))));

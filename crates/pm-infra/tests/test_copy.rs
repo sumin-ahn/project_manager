@@ -209,3 +209,56 @@ fn a_diverged_inner_branch_is_refused() {
     assert!(problem(&["inner/f.txt"]).is_some_and(|text| text.contains("inner") && text.contains(BRANCH)));
     assert_eq!(problem(&["a.txt"]), None, "안쪽을 고치지 않은 커밋은 막지 않는다");
 }
+
+/// 파일, 폴더, 링크가 자리를 바꾼 변경은 시험한 트리 그대로 커밋된다. 거절되면 index 가 처음과 같다.
+#[test]
+fn files_folders_and_links_that_trade_places_are_committed() {
+    let scene = |tag: &str, change: &dyn Fn(&Path), files: &[&str]| {
+        let rig = SessionRig::new(tag);
+        let tree = rig.slot();
+        for (path, text) in [("one", "파일\n"), ("two/a.txt", "a\n"), ("two/b.txt", "b\n"), ("kept/a.txt", "남음\n")] {
+            write(&tree.join(path), text);
+        }
+        rig.git(&tree, &["add", "-A"]);
+        rig.git(&tree, &["commit", "-q", "-m", "seed"]);
+        write(&tree.join("b.txt"), "남의 것\n");
+        rig.git(&tree, &["add", "b.txt"]);
+        change(&tree);
+        let before = slot_state(&rig);
+        let made = content(&rig, files);
+        // 커밋 훅이 거절하면 index 와 파일은 그대로다.
+        let hook = tree.join(".git/hooks/pre-commit");
+        crate::fake_exec::write_executable(&hook, "#!/bin/sh\nexit 1\n".to_string());
+        assert!(matches!(commit(&rig, files, &made), CommitOutcome::Refused(_)), "{tag}");
+        assert_eq!(slot_state(&rig), before, "{tag}");
+        std::fs::remove_file(&hook).unwrap();
+        let CommitOutcome::Made { sha, .. } = commit(&rig, files, &made) else { panic!("{tag}") };
+        assert_eq!(rig.git(&tree, &["rev-parse", &format!("{sha}^{{tree}}")]).trim(), made.tree, "{tag}");
+        assert_eq!(rig.git(&tree, &["status", "--porcelain"]), "M  b.txt\n", "{tag}");
+        laid(&rig, &made);
+        rig.git(&tree, &["ls-tree", "-r", "--name-only", "HEAD"])
+    };
+    let swapped = scene(
+        "swap",
+        &|tree| {
+            std::fs::remove_file(tree.join("one")).unwrap();
+            write(&tree.join("one/x.txt"), "x\n");
+            std::fs::remove_dir_all(tree.join("two")).unwrap();
+            write(&tree.join("two"), "이제 파일\n");
+        },
+        &["one", "one/x.txt", "two", "two/a.txt", "two/b.txt"],
+    );
+    assert_eq!(swapped, "a.txt\nb.txt\ndir/c.txt\nkept/a.txt\none/x.txt\ntwo\n");
+    #[cfg(unix)]
+    for (tag, target) in [("link-inside", "kept"), ("link-outside", "../../..")] {
+        let linked = scene(
+            tag,
+            &|tree| {
+                std::fs::remove_dir_all(tree.join("two")).unwrap();
+                std::os::unix::fs::symlink(target, tree.join("two")).unwrap();
+            },
+            &["two", "two/a.txt", "two/b.txt"],
+        );
+        assert_eq!(linked, "a.txt\nb.txt\ndir/c.txt\nkept/a.txt\none\ntwo\n", "{tag}");
+    }
+}

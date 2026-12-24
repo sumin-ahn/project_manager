@@ -283,3 +283,23 @@ fn parallel_forks_get_their_own_names() {
     })
     .unwrap();
 }
+
+/// 마지막 일을 넘기면 PM 홈 문서의 표시도 새 세션으로 가고 되돌리면 돌아온다. 일이 남아 있으면 표시는 그대로다.
+#[test]
+fn document_marks_follow_the_last_work() {
+    let rig = SessionRig::new("move-docs");
+    edit_records(&rig.home, |records| {
+        let [from, to] = ["developer", "developer-hard"].map(|name| add(records, name));
+        let marks = |id| vec![("wiki/a.md".to_string(), id), ("wiki/b.md".to_string(), 1)];
+        records.home_editing = marks(from);
+        records.by_id_mut(from).unwrap().work = vec![work("T-0001", "developer", "work/code_1"), work("T-0002", "developer", "work/code_2")];
+        move_work(records, from, to, "T-0001").unwrap();
+        assert_eq!(records.home_editing, marks(from), "앞 세션에 다른 일이 남아 있다");
+        let moved = move_work(records, from, to, "T-0002").unwrap();
+        assert_eq!(records.home_editing, marks(to));
+        give_back(records, to, moved);
+        assert_eq!(records.home_editing, marks(from));
+        Ok(())
+    })
+    .unwrap();
+}

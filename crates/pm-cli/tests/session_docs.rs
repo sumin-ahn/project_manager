@@ -1,5 +1,6 @@
 //! 배운 점과 PM 홈 문서 — 종결 뒤 맡기기, 문서만 커밋하는 제출(AT-016).
 
+use crate::common;
 use crate::session_review::finish_as_shown;
 use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION, SLOT};
 
@@ -68,9 +69,13 @@ fn the_close_hands_lessons_to_the_module_session() {
     let doc = lab.module("order", &["a/**"], &[], "");
     let order = reviewed(&lab, &["칸은 빈 글을 받지 않는다", "버릴 배운 점"], "a/x.txt", &[2]);
     write(&lab.home.join("unrelated.md"), "PM 이 쓰던 글\n");
+    let copy = pm_infra::test_copy::copy_path(&lab.engine_home(), SLOT);
+    assert!(copy.exists(), "리뷰를 맡길 때 꺼내 둔 사본");
     let out = finish_as_shown(&lab, &IDS);
     let (closed, after) = out.split_once("배운 점 반영을 맡김: ").unwrap_or_else(|| panic!("{out}"));
     assert!(after.starts_with(&format!("developer-order ← {doc} (1건, 메시지 ")) && after.contains("[완료] C-coupon 종결 완료.") && !closed.contains("종결 완료."), "{out}");
+    assert!(out.contains("리뷰가 틀렸다고 적어 맡기지 않은 배운 점 1건: T-0001/02-code-reviewer.md\n"), "{out}");
+    assert!(!copy.exists(), "종결이 시험 사본을 지운다");
     let work = lab.row("developer-order").work;
     assert_eq!((work.len(), work[0].doc.as_deref(), work[0].slot.as_deref()), (1, Some(doc.as_str()), None));
 
@@ -199,4 +204,90 @@ fn other_documents_go_to_the_general_developer() {
     assert_eq!(lab.row("developer").work.iter().map(|work| work.doc.clone().unwrap()).collect::<Vec<_>>(), [docs[1].clone()]);
     lab.shell(&developer, "pm session submit '이미 있다'").ok();
     assert!(lab.row("developer").work.is_empty());
+}
+
+/// 종결을 다시 불러도 배운 점은 한 번만 맡긴다. 도중에 멈춘 종결을 이어서 부르면 앞에서 완료로 옮긴 티켓의 것도 맡긴다.
+#[test]
+fn a_repeated_close_hands_lessons_over_once() {
+    let lab = SessionLab::new("docs-again");
+    let doc = lab.module("order", &["a/**"], &[], "");
+    reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
+    let integration = lab.slots.tmp.0.join("integration").display().to_string();
+    lab.slots.git(&lab.slot(), &["worktree", "add", "-q", &integration, "main"]);
+    for id in IDS {
+        let path = lab.board().join(format!("tickets/claimed/{id}-x.md"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("- [ ] 구현", "- [x] 구현")).unwrap();
+    }
+    let close = || lab.shell(PM_SESSION, &format!("pm finish --cluster {CLUSTER} --task main"));
+    let handed = || lab.mails().iter().filter(|mail| mail.text.contains("칸의 사실")).count();
+    let hook = lab.git_hook("pre-merge-commit", "exit 1\n");
+    let text = close().exits(1);
+    assert!(lab.board().join("tickets/done/T-0001-x.md").exists(), "완료로 옮긴 뒤에 멈춰야 한다\n{text}");
+    assert_eq!(handed(), 0);
+    std::fs::remove_file(&hook).unwrap();
+    lab.slots.git(std::path::Path::new(&integration), &["reset", "-q", "--hard"]);
+    let out = close().exits(0);
+    assert!(out.contains(&format!("배운 점 반영을 맡김: developer-order ← {doc} (1건")), "{out}");
+    let out = close().exits(0);
+    assert!(!out.contains("배운 점"), "{out}");
+    assert_eq!(handed(), 1);
+}
+
+/// 배운 점을 맡아 새로 뜬 세션의 등록 출력은 문서의 저장소와 범위를 적는다.
+#[test]
+fn a_new_session_for_lessons_sees_the_repository() {
+    let lab = SessionLab::new("docs-join");
+    lab.module("order", &["a/**"], &[], "");
+    let order = reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
+    lab.set_status(&order, Some("idle"));
+    lab.shell(PM_SESSION, "pm session end developer-order --force").ok();
+    finish_as_shown(&lab, &IDS);
+    let joined = lab.join(&lab.launched());
+    assert!(joined.contains("  맡은 파일 shop: a/** 와 공용 파일\n") && !joined.contains("맡은 파일 :"), "{joined}");
+}
+
+/// 문서를 올리지 못한 제출은 표시와 맡은 일을 두고, 이어진 뒤 다시 부르면 그 문서만 올린다. 끝낸 세션의 문서 표시는 남지 않는다.
+#[test]
+fn a_document_that_could_not_be_pushed_is_sent_again() {
+    let lab = SessionLab::new("docs-offline");
+    let doc = lab.module("order", &["a/**"], &[], "");
+    let other = lab.module("web", &["web/**"], &[], "");
+    let remote = lab.slots.tmp.0.join("home-remote.git");
+    common::bare_remote(&lab.slots.tmp, &remote);
+    let url = remote.display().to_string();
+    for args in [&["remote", "add", "origin", &url][..], &["push", "-q", "-u", "origin", "main"]] {
+        lab.slots.git(&lab.home, args);
+    }
+    let order = reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
+    finish_as_shown(&lab, &IDS);
+    lab.shell(&order, "pm session inbox").ok();
+    let path = lab.home.join(&doc);
+    let text = std::fs::read_to_string(&path).unwrap() + "칸의 사실.\n";
+    lab.edit(&order, &path, &text).ok();
+    write(&lab.home.join(&other), &(std::fs::read_to_string(lab.home.join(&other)).unwrap() + "남의 글\n"));
+    let away = lab.slots.tmp.0.join("away.git");
+    std::fs::rename(&remote, &away).unwrap();
+    lab.shell(&order, "pm session submit").exits(1);
+    let id = lab.row("developer-order").id;
+    assert_eq!((lab.records().home_editing, lab.row("developer-order").work.len()), (vec![(doc.clone(), id)], 1));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    std::fs::rename(&away, &remote).unwrap();
+    lab.shell(&order, "pm session submit").ok();
+    assert_eq!(lab.slots.git(&lab.home, &["show", "--format=", "--name-only", "origin/main"]).trim(), doc);
+    assert!(lab.slots.git(&lab.home, &["status", "--porcelain"]).contains("web.md"));
+    assert!(lab.records().home_editing.is_empty() && lab.row("developer-order").work.is_empty());
+
+    // 문서를 고치던 세션을 끝내면 그 표시가 없어 다음 세션이 그 문서를 낼 수 있다.
+    lab.edit(PM_SESSION, &path, &(text + "더.\n")).ok();
+    lab.ticket("T-0003", "normal", "n/a");
+    lab.cluster(&["T-0003"]);
+    lab.commit_board("다음 묶음");
+    lab.shell(PM_SESSION, "pm session assign developer-web T-0003 '글'").ok();
+    let web = lab.launched();
+    lab.join(&web);
+    lab.edit(&web, &lab.home.join(&other), "---\ntitle: web\n---\n글\n").ok();
+    assert_eq!(lab.records().home_editing.len(), 2);
+    lab.shell(PM_SESSION, "pm session end developer-web --force").ok();
+    assert_eq!(lab.records().home_editing, [(doc, lab.row("pm").id)]);
 }

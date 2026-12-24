@@ -324,6 +324,16 @@ impl SessionLab {
         );
     }
 
+    /// `pm` 이 슬롯의 저장소에서 부르는 git 의 훅. 파일의 자리를 돌려준다.
+    pub fn git_hook(&self, name: &str, script: &str) -> PathBuf {
+        let config = self.home.join(".repos/shop.git/config").display().to_string();
+        let hooks = self.slots.git(&self.home, &["config", "--file", &config, "--get", "core.hooksPath"]);
+        let path = PathBuf::from(hooks.trim()).join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::common::fake_exec::write_executable(&path, format!("#!/bin/sh\n{script}"));
+        path
+    }
+
     /// 저장소 `shop` 의 모듈 문서를 PM 홈에 커밋한다. `test` 가 빈 글이면 시험이 없는 모듈이다. 홈 기준 경로를 돌려준다.
     pub fn module(&self, name: &str, covers: &[&str], needs: &[&str], test: &str) -> String {
         let test = if test.is_empty() { String::new() } else { format!("test: {test}\n") };

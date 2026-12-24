@@ -53,7 +53,7 @@ fn overlaps_come_from_the_files_of_the_slot() {
     assert!(shown.len() == 1 && shown[0].contains("dir/c.txt"), "{shown:?}");
 }
 
-/// 폴더 touch 는 슬롯에서 펴서 문서를 고른다. 다른 저장소의 모듈 문서는 고르지 않고 `none` 은 파일이 없는 것이다.
+/// 폴더 touch 는 슬롯에서 펴서 문서를 고른다. 다른 저장소의 모듈 문서는 고르지 않는다.
 #[test]
 fn touches_choose_the_documents_of_the_slot() {
     let rig = SessionRig::new("docs-touch");
@@ -77,7 +77,6 @@ fn touches_choose_the_documents_of_the_slot() {
     assert_eq!(chosen(&["dir"]), (owned(&["dir/c.txt"]), owned(&["order.md"]), 0));
     assert_eq!(chosen(&["dir/c.txt"]).1, ["guide.md", "order.md"], "모듈 문서가 아닌 문서는 경로가 맞으면 든다");
     assert_eq!(chosen(&["work/code_1/dir/c.txt"]).0, ["dir/c.txt"]);
-    assert_eq!(chosen(&["none", ""]), (vec![], vec![], 0));
     assert_eq!(chosen(&["a.txt"]).1, Vec::<String>::new());
     // 풀지 못한 touch 는 버리지 않고 까닭과 함께 돌려준다.
     let (_, names, unresolved) = chosen(&["work/none_9/x.txt", "dir"]);

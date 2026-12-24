@@ -177,3 +177,16 @@ fn modules_share_a_slot() {
     assert_eq!(lab.files_of("HEAD"), ["b/y.txt"]);
     assert!(lab.shell(PM_SESSION, "pm session list").ok().contains(SLOT));
 }
+
+/// 읽을 수 없는 모듈 문서가 있어도 모듈과 관계없는 역할은 등록한다. 모듈의 이름을 쓰는 세션은 까닭과 함께 멈춘다.
+#[test]
+fn a_broken_document_stops_only_module_sessions() {
+    let lab = SessionLab::new("modules-join");
+    lab.open_pm();
+    write(&lab.home.join(".project_manager/wiki/domain/order.md"), "---\ntitle: [닫지 않음\n---\n본문\n");
+    for (index, (name, code)) in [("code-reviewer", 0), ("architect", 0), ("developer-order", 1)].into_iter().enumerate() {
+        let session = format!("77770000-0000-4000-8000-00000000000{index}");
+        let text = lab.shell(&session, &format!("pm session join {name} --task main")).exits(code);
+        assert_eq!((text.contains("order.md"), lab.records().named("main", name).is_some()), (code == 1, code == 0), "{name}\n{text}");
+    }
+}

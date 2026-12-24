@@ -92,12 +92,16 @@ impl std::fmt::Display for TouchesValueError {
 
 impl std::error::Error for TouchesValueError {}
 
-/// `_clean_touches` — 머리말 `touches` 값을 다듬은 글 목록으로. 없음(키 없음·null)은 빈 목록, 글은 하나, 목록은 빈 글을 뺀
-/// 원소. 그 밖의 값과 목록 안의 글이 아닌 원소는 오류다(D8).
+/// 파일을 고치지 않는다는 `touches` 의 값.
+const NO_FILES: &str = "none";
+
+/// `_clean_touches` — 머리말 `touches` 값을 다듬은 글 목록으로. 없음(키 없음·null)은 빈 목록, 글은 하나, 목록은 빈 글과 `NO_FILES` 를
+/// 뺀 원소. 그 밖의 값과 목록 안의 글이 아닌 원소는 오류다(D8).
 pub fn clean_touches(value: Option<&Value>) -> Result<Vec<String>, TouchesValueError> {
+    let names_files = |text: &str| !text.is_empty() && text != NO_FILES;
     match value {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Str(text)) => Ok(Some(py_strip(text)).filter(|t| !t.is_empty()).map(str::to_string).into_iter().collect()),
+        Some(Value::Str(text)) => Ok(Some(py_strip(text)).filter(|t| names_files(t)).map(str::to_string).into_iter().collect()),
         Some(Value::Seq(items)) => {
             let mut touches = Vec::with_capacity(items.len());
             for item in items {
@@ -105,7 +109,7 @@ pub fn clean_touches(value: Option<&Value>) -> Result<Vec<String>, TouchesValueE
                     return Err(TouchesValueError { message: format!("touches 목록에 글이 아닌 값이 있다: {}", item.type_name()) });
                 };
                 let text = py_strip(text);
-                if !text.is_empty() {
+                if names_files(text) {
                     touches.push(text.to_string());
                 }
             }
@@ -498,6 +502,8 @@ mod tests {
         assert_eq!(TouchesValueError::TYPE_NAME, "값 오류");
         // 지금 엔진이 쓰는 꼴(글 목록, 키 없음, null)은 Python 과 같다.
         assert_eq!(touches("touches: [a, ' b ', '', c]").unwrap(), ["a", "b", "c"]);
+        assert_eq!(touches("touches: [' none ', none/, a]").unwrap(), ["none/", "a"]);
+        assert!(touches("touches: none").unwrap().is_empty());
         assert!(touches("x: 1").unwrap().is_empty());
         assert!(touches("touches:").unwrap().is_empty());
     }

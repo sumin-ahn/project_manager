@@ -399,12 +399,22 @@ fn work_lines(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) ->
         }
         lines.extend(places_to_look(ctx, &tree, &range, &tickets)?);
         for ticket in &tickets {
-            for (id, reason) in rejected_findings(&ticket.text, &ticket.rounds).map_err(review_engine_error)? {
-                lines.push(format!("  받아들여지지 않은 지적: {} {id}. {reason}", ticket.id));
+            match readable_rejections(ticket)? {
+                Ok(found) => lines.extend(found.iter().map(|(id, reason)| format!("  받아들여지지 않은 지적: {} {id}. {reason}", ticket.id))),
+                // 리뷰하는 세션은 티켓을 고칠 수 없다. 나머지는 모두 보인다.
+                Err(reason) => lines.push(format!("  받아들여지지 않은 지적: {} 의 판정을 읽을 수 없다({reason}). PM 에게 알린다: `pm session send pm '<글>'`", ticket.id)),
             }
         }
     }
     Ok(lines)
+}
+
+/// 이 티켓에서 PM 이 받아들이지 않은 지적의 번호와 까닭. 판정 블록을 읽을 수 없으면 그 까닭이다. 너무 깊은 JSON 은 엔진 오류다.
+pub(crate) fn readable_rejections(ticket: &TicketFacts) -> Result<Result<Vec<(String, String)>, String>, PmError> {
+    match rejected_findings(&ticket.text, &ticket.rounds) {
+        Err(error) if error.json_too_deep => Err(review_engine_error(error).into()),
+        found => Ok(found.map_err(|error| error.message)),
+    }
 }
 
 /// 리뷰가 볼 곳을 정하는 데 쓸 사실. 해당하는 것이 없으면 줄이 없다.
@@ -458,7 +468,7 @@ fn work_files(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) ->
     let mut docs = Vec::new();
     for work in works {
         let (Some(ticket), Some(slot)) = (&work.ticket, &work.slot) else { continue };
-        let Some(repo) = records.leases.iter().find(|lease| lease.slot == *slot).map(|lease| lease.repo.as_str()) else { continue };
+        let Some(repo) = records.lease(slot).map(|lease| lease.repo.as_str()) else { continue };
         let own = match name.as_ref().and_then(|name| name.module.as_deref()) {
             Some(module) => modules.named(repo, module),
             None if role == Some(SessionRole::Qa) => modules.qa(repo),
@@ -467,7 +477,7 @@ fn work_files(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) ->
         docs.extend(own.map(|doc| ctx.home.root.join(&doc.path)));
         if role == Some(SessionRole::Developer) {
             if let Ok(facts) = TicketFacts::load(ctx, ticket)? {
-                let touches = work_touches(&doc_ctx, &facts.touches())?;
+                let touches = work_touches(&doc_ctx, &facts.touches()?)?;
                 docs.extend(pages_for_work(&doc_ctx, &touches.paths, repo, &slot_path(&ctx.home, slot), &pages)?.into_iter().map(|page| page.path.clone()));
             }
         }
@@ -492,7 +502,10 @@ fn cmd_join(ctx: &Ctx, name: &str, task: &str) -> Result<Exit, PmError> {
     if !records.tasks.iter().any(|known| known.name == task) {
         return Err(stop(format!("task {task} 가 없다. PM 세션에서 `pm bootstrap --task {task}` 으로 먼저 연다")));
     }
-    let taken = module_docs(&ctx.home)?.docs.into_iter().find(|doc| doc.qa && Some(&doc.name) == parsed.module.as_ref());
+    let taken = match &parsed.module {
+        Some(module) => module_docs(&ctx.home)?.docs.into_iter().find(|doc| doc.qa && doc.name == *module),
+        None => None,
+    };
     if let Some(doc) = taken {
         return Err(stop(format!("{} 는 QA 의 몫을 적은 문서다. QA 로 등록한다: `pm session join qa --task {task}`", doc.path)));
     }
@@ -567,7 +580,7 @@ fn cmd_join(ctx: &Ctx, name: &str, task: &str) -> Result<Exit, PmError> {
     show_joined_work(ctx, &row)
 }
 
-/// 모듈 Developer 와 QA 가 고칠 수 있는 파일. 열린 일이 있으면 맡길 때의 범위이고, 없으면 지금 문서의 것이다.
+/// 모듈 Developer 와 QA 가 고칠 수 있는 파일. 슬롯의 열린 일이 있으면 맡길 때의 범위이고, 없으면 지금 문서의 것이다.
 fn covered_lines(ctx: &Ctx, records: &Records, row: &SessionRow, module: Option<&str>) -> Result<Vec<String>, PmError> {
     let qa = row.name.split('#').next() == Some(SessionRole::Qa.as_str());
     if !qa && module.is_none() {
@@ -576,8 +589,8 @@ fn covered_lines(ctx: &Ctx, records: &Records, row: &SessionRow, module: Option<
     let shared = if qa { "" } else { " 와 공용 파일" };
     let mut lines: Vec<String> = Vec::new();
     for work in row.work.iter().filter(|work| !work.covers.is_empty()) {
-        let repo = work.slot.as_deref().and_then(|slot| records.leases.iter().find(|lease| lease.slot == slot)).map_or("", |lease| lease.repo.as_str());
-        let line = format!("  맡은 파일 {repo}: {}{shared}", work.covers.join(" "));
+        let Some(lease) = work.slot.as_deref().and_then(|slot| records.lease(slot)) else { continue };
+        let line = format!("  맡은 파일 {}: {}{shared}", lease.repo, work.covers.join(" "));
         if !lines.contains(&line) {
             lines.push(line);
         }

@@ -158,10 +158,8 @@ fn a_cut_submit_leaves_one_copy_and_no_commit() {
     assert_eq!(std::fs::read_dir(lab.home.join(".project_manager/.local/tmp")).unwrap().count(), 0, "커밋할 때의 임시 폴더");
 }
 
-/// submodule 의 파일을 고친 제출은 안쪽의 작업 브랜치에 커밋하고 바깥 커밋이 그것을 가리킨다.
-#[test]
-fn a_submodule_change_is_committed_inside_first() {
-    let lab = three("tests-submodule");
+/// 떨어진 커밋에 있는 submodule `lib` 와 그 모듈 문서를 더한다.
+fn with_library(lab: &SessionLab) {
     let (tree, inner) = (lab.slot(), lab.slot().join("lib"));
     write(&inner.join("f.txt"), "처음\n");
     for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-q", "-m", "inner"], &["checkout", "-q", "--detach"]] {
@@ -172,6 +170,14 @@ fn a_submodule_change_is_committed_inside_first() {
         lab.slots.git(&tree, args);
     }
     lab.module("lib", &["lib/**"], &[], "git -C lib grep --no-index -q 고침 -- f.txt");
+}
+
+/// submodule 의 파일을 고친 제출은 안쪽의 작업 브랜치에 커밋하고 바깥 커밋이 그것을 가리킨다.
+#[test]
+fn a_submodule_change_is_committed_inside_first() {
+    let lab = three("tests-submodule");
+    with_library(&lab);
+    let (tree, inner) = (lab.slot(), lab.slot().join("lib"));
     let session = lab.assigned("developer-lib", "T-0001");
     lab.edit(&session, &inner.join("f.txt"), "고침\n").ok();
     lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
@@ -180,4 +186,119 @@ fn a_submodule_change_is_committed_inside_first() {
     let commit = lab.slots.git(&inner, &["rev-parse", "task/coupon"]);
     assert!(lab.slots.git(&tree, &["ls-tree", "HEAD", "lib"]).contains(commit.trim()));
     assert_eq!(lab.slots.git(&tree, &["status", "--porcelain"]), "");
+}
+
+/// 슬롯에서 시험하는 동안 다른 세션이 고친 파일이 생기면 커밋하지 않는다. 다시 부르면 그것이 없는 사본에서 돈다. 시험이 남긴 산출물은 막지 않는다.
+#[test]
+fn a_change_made_during_the_test_is_not_trusted() {
+    let lab = three("tests-during");
+    let session = lab.assigned("developer-web", "T-0001");
+    let other = lab.assigned("developer-coupon", "T-0002");
+    // 표시만 있고 아직 변경이 없는 남의 파일. 시험 명령이 도는 동안 그 파일이 생긴다.
+    let late = lab.slot().join("coupon/new.txt");
+    lab.edit(&other, &late, "잠깐\n").ok();
+    std::fs::remove_file(&late).unwrap();
+    lab.module("web", &["web/**"], &["order"], "git config -f coupon/new.txt a.b ok");
+    state(&lab, &session, "web", "ok 하나\n");
+    lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
+    let before = (lab.slot_commits(), lab.mails().len(), lab.editing(), std::fs::read_to_string(lab.round("T-0001/01-developer.md")).unwrap());
+    let text = lab.shell(&session, "pm session submit").exits(1);
+    assert!(text.contains("시험하는 동안 다른 세션이 파일을 고쳤다") && text.contains("\n  coupon/new.txt (developer-coupon)"), "{text}");
+    assert_eq!((lab.slot_commits(), lab.mails().len(), lab.editing(), std::fs::read_to_string(lab.round("T-0001/01-developer.md")).unwrap()), before);
+    lab.module("web", &["web/**"], &["order"], "git grep --no-index -q ok -- coupon/new.txt");
+    let text = lab.shell(&session, "pm session submit").exits(1);
+    assert!(text.contains("사본에서") && text.contains("시험: web 실패"), "{text}");
+
+    std::fs::remove_file(&late).unwrap();
+    lab.module("web", &["web/**"], &["order"], "git config -f report.xml a.b ok");
+    lab.shell(&session, "pm session submit").ok();
+    assert_eq!(lab.files_of("HEAD"), ["web/state"]);
+    assert_eq!(lab.slots.git(&lab.slot(), &["status", "--porcelain"]), "?? report.xml\n");
+}
+
+/// 커밋 훅이 내용을 바꾸면 시험하지 않은 커밋이라 멈추고, 확인한 뒤 다시 부르면 그 커밋으로 끝난다. 남이 올려 둔 것은 그대로다.
+#[test]
+fn a_commit_changed_by_a_hook_can_be_submitted_again() {
+    let lab = three("tests-hook");
+    let session = lab.assigned("developer-web", "T-0001");
+    let other = lab.assigned("developer-coupon", "T-0002");
+    lab.edit(&other, &lab.slot().join("coupon/state"), "ok 남의 것\n").ok();
+    lab.slots.git(&lab.slot(), &["add", "coupon/state"]);
+    state(&lab, &session, "web", "ok 하나\n");
+    lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
+    let script = "echo 'ok 훅' >> web/state\necho 새것 > made.txt\ngit add web/state made.txt\n";
+    lab.git_hook("pre-commit", script);
+    let text = lab.shell(&session, "pm session submit").exits(1);
+    assert!(text.contains("시험한 것과 다르다(커밋 훅이 바꾼 파일: made.txt, web/state)"), "{text}");
+    assert_eq!((lab.slot_commits().len(), lab.row("developer-web").work.len()), (2, 1));
+    assert_eq!(lab.slots.git(&lab.slot(), &["status", "--porcelain"]), "M  coupon/state\n");
+    let out = lab.shell(&session, "pm session submit").ok();
+    assert!(out.starts_with("커밋: 없음 (바뀐 파일 없음)\n제출: T-0001 → pm"), "{out}");
+    assert_eq!(lab.slot_commits().len(), 2);
+    let record = submit_records(&std::fs::read_to_string(lab.round("T-0001/01-developer.md")).unwrap()).remove(0);
+    assert_eq!((record.commits.len(), record.tests.len()), (1, 0), "훅이 바꾼 내용을 시험했다고 적지 않는다");
+}
+
+/// 일하는 도중 `needs` 가 없는 이름을 가리키면 빠지는 시험이 있어 멈춘다. 다른 저장소의 문제는 막지 않는다.
+#[test]
+fn a_broken_needs_stops_the_submit() {
+    let lab = three("tests-needs-broken");
+    let session = lab.assigned("developer-coupon", "T-0001");
+    state(&lab, &session, "coupon", "ok 하나\n");
+    lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
+    lab.module("order", &["order/**"], &["coupom"], &passes("order"));
+    let text = lab.shell(&session, "pm session submit").exits(1);
+    assert!(text.contains("돌릴 시험을 정하지 못한다") && text.contains("domain/order.md") && text.contains("coupom"), "{text}");
+    assert_eq!(lab.slot_commits().len(), 1);
+    lab.module("order", &["order/**"], &["coupon"], &passes("order"));
+    lab.doc("far", "title: 먼 곳\ntype: module\nrepo: elsewhere\ncovers: [x/**]\nneeds: [nowhere]\n", "본문\n");
+    let out = lab.shell(&session, "pm session submit").ok();
+    assert!(out.contains("시험: coupon 통과, order 통과, web 통과\n"), "{out}");
+}
+
+/// 시험 사본을 지우지 못하면 슬롯, 대여 기록, 브랜치가 그대로 남고, 다시 부르면 처음부터 이어 간다.
+#[test]
+fn a_slot_is_kept_until_its_copy_is_gone() {
+    let lab = three("tests-copy-stuck");
+    write(&copy(&lab).join("inner/built"), "산출\n");
+    let branches = || lab.slots.git(&lab.slot(), &["for-each-ref", "--format=%(refname)", "refs/heads"]);
+    let remove = |extra: &[&str]| lab.pm(None, &[&["config", "worktree", "remove", SLOT, "--user-ack", SLOT][..], extra].concat());
+    // 거절된 지우기는 사본을 건드리지 않는다.
+    write(&lab.slot().join("loose.txt"), "남은 것\n");
+    remove(&["--force"]).exits(1);
+    assert!(copy(&lab).join("inner/built").exists());
+    std::fs::remove_file(lab.slot().join("loose.txt")).unwrap();
+
+    let before = (branches(), lab.records().leases);
+    // 폴더가 아닌 것은 지우지 않으므로 그 자리의 파일이 지우기를 막는다.
+    std::fs::remove_dir_all(copy(&lab)).unwrap();
+    write(&copy(&lab), "파일\n");
+    let text = remove(&["--force"]).exits(1);
+    assert!(text.contains("test-copies"), "{text}");
+    assert_eq!((branches(), lab.records().leases), before);
+    std::fs::remove_file(copy(&lab)).unwrap();
+    write(&copy(&lab).join("inner/built"), "산출\n");
+    remove(&["--force"]).ok();
+    assert!(!lab.slot().exists() && !copy(&lab).exists() && lab.records().leases.is_empty());
+}
+
+/// 안쪽만 커밋되고 바깥 커밋이 거절된 뒤 다시 부르면, 안쪽에 새 커밋 없이 바깥 커밋이 그것을 가리킨다.
+#[test]
+fn a_refused_outer_commit_resumes_from_the_inner_one() {
+    let lab = three("tests-inner-only");
+    with_library(&lab);
+    let inner = lab.slot().join("lib");
+    let session = lab.assigned("developer-lib", "T-0001");
+    lab.edit(&session, &inner.join("f.txt"), "고침\n").ok();
+    lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
+    let hook = lab.git_hook("pre-commit", "echo 막음 >&2\nexit 1\n");
+    let before = lab.slot_commits();
+    let text = lab.shell(&session, "pm session submit").exits(1);
+    assert!(text.contains("git 이 커밋을 받지 않았다") && text.contains("막음"), "{text}");
+    let commit = lab.slots.git(&inner, &["rev-parse", "task/coupon"]);
+    assert_eq!((lab.slot_commits(), lab.slots.git(&inner, &["log", "-1", "--format=%s", "task/coupon"]).contains("T-0001")), (before, true));
+    std::fs::remove_file(&hook).unwrap();
+    lab.shell(&session, "pm session submit").ok();
+    assert_eq!(lab.slots.git(&inner, &["rev-parse", "task/coupon"]), commit);
+    assert!(lab.slots.git(&lab.slot(), &["ls-tree", "HEAD", "lib"]).contains(commit.trim()));
 }

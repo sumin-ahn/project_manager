@@ -134,10 +134,14 @@ fn affected_ticket_reads_and_strips_touches() {
     simple(&h, "a.md", "A", "src/a.py");
     simple(&h, "b.md", "B", "src/b.py");
     simple(&h, "c.md", "C", "src/c.py");
-    ticket(&h, "T-9999", r#"["src/a.py", " src/b.py", "  ", "	src/c.py ", 7]"#);
+    ticket(&h, "T-9999", r#"["src/a.py", " src/b.py", "  ", "	src/c.py ", "none"]"#);
     assert_eq!(h.ok(&["domain", "affected", "--ticket", "T-9999"]).out, "  A  ·  src/a.py\n  B  ·  src/b.py\n  C  ·  src/c.py\n");
     ticket(&h, "T-0001", r#""  src/c.py  ""#);
     assert_eq!(h.ok(&["domain", "affected", "--ticket", "T-0001"]).out, "  C  ·  src/c.py\n");
+    // 글이 아닌 값은 말없이 빼지 않고 티켓의 경로와 까닭으로 멈춘다.
+    ticket(&h, "T-0002", r#"["src/a.py", 7]"#);
+    let run = h.run(&["domain", "affected", "--ticket", "T-0002"]);
+    assert!(run.code == 1 && run.err.contains("T-0002") && run.err.contains("글이 아닌 값이 있다: int"), "{}{}", run.out, run.err);
 }
 
 /// `test_affected_ticket_no_touches_prints_none` — touches 없음·빈 글.
