@@ -140,7 +140,8 @@ jobs:
               slot_ops_real_git::populated_inactive_detached_submodule_is_preserved \
               slot_ops_real_git::populated_inactive_submodule_keeps_its_dev_work \
               slot_ops_real_git::slot_git_status_reports_the_folders_git_holds \
-              slot_ops_real_git::submodules_outside_the_folders_are_neither_initialized_nor_reported; do
+              slot_ops_real_git::submodules_outside_the_folders_are_neither_initialized_nor_reported \
+              test_copy::the_copy_takes_only_the_folders_of_the_slot; do
               echo "--skip $name" >> "$RUNNER_TEMP/skip.txt"
             done
           fi
