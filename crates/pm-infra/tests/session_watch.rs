@@ -730,13 +730,18 @@ fn no_mail_is_left_when_the_watch_ends() {
     let lock = turns.local("2.watch.lock");
     let watch = || {
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-        child.args(["session_watch::watch_child", "--exact", "--ignored"]).env(WATCH_HOME, &turns.rig.root).stdout(std::process::Stdio::null());
+        child.args(["session_watch::watch_child", "--exact", "--ignored"]).env(WATCH_HOME, &turns.rig.root).stdout(std::process::Stdio::piped());
         child.spawn().unwrap()
+    };
+    let ended_well = |child: std::process::Child| {
+        let ended = child.wait_with_output().unwrap();
+        let log = std::fs::read_to_string(turns.local("2.log")).unwrap_or_default();
+        assert!(ended.status.success(), "{}\n{}\n{log}", ended.status, String::from_utf8_lossy(&ended.stdout));
     };
     let last = || turns.rig.row("developer");
     for round in 0..25 {
         turns.send("앞");
-        let mut child = watch();
+        let child = watch();
         let started = std::time::Instant::now();
         while last().woke_to < last().mail_to {
             assert!(started.elapsed() < LIMIT, "첫 편지를 나르지 않는다");
@@ -744,12 +749,12 @@ fn no_mail_is_left_when_the_watch_ends() {
         std::thread::sleep(Duration::from_micros(150 * round));
         turns.send("뒤");
         let watched = pm_infra::fs::lock_is_held(&lock).unwrap();
-        assert!(child.wait().unwrap().success());
+        ended_well(child);
         if watched {
             assert_eq!(last().woke_to, last().mail_to, "지켜보는 것을 보고 보낸 편지가 남았다");
         }
         // 남았으면 새로 띄운 것이 가져간다.
-        assert!(watch().wait().unwrap().success());
+        ended_well(watch());
         assert_eq!(last().woke_to, last().mail_to);
     }
 }
