@@ -362,6 +362,12 @@ mod tests {
         let held = crate::fs::try_hold(&session_file(&home, 3, TURN_LOCK)).unwrap().unwrap();
         assert_eq!(turn_state(&home, 3).unwrap(), SessionState::Working);
         drop(held);
+        // 같은 프로세스의 다른 시험이 자식을 띄우는 짧은 동안에는 그 자식도 잠금을 쥐고 있다.
+        let released = Instant::now();
+        while lock_is_held(&session_file(&home, 3, TURN_LOCK)).unwrap() {
+            assert!(released.elapsed() < Duration::from_secs(60), "잠금이 풀리지 않는다");
+            std::thread::sleep(Duration::from_millis(2));
+        }
         write_turn(&home, 3, false, Some("종료 1")).unwrap();
         assert_eq!(turn_state(&home, 3).unwrap(), SessionState::Failed("종료 1".into()));
         write_turn(&home, 3, false, None).unwrap();
