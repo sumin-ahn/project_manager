@@ -15,11 +15,11 @@ use crate::session_board::shown;
 use crate::session_harness::{
     harness_for, read_turn, session_title, watch_env, write_turn, Delivery, Launch, SessionError, SessionHarness, SessionState, Turn, STOP_FILE, TURN_LOCK,
 };
-use crate::session_store::{post, read_seen, NewMail};
+use crate::session_store::{post, read_seen, write_fill, NewMail};
 use crate::session_wake::{dead_end, forget_ended_turn, missed_text, reach_with, take_wake, Missed, ReachTiming};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
-use pm_core::session_rules::{first_line, wake_line, watch_act, MailKind, NoticeReason, Observation, SeenState, WatchAct, WatchTiming, NOTICE_ASKED, PM_NAME};
+use pm_core::session_rules::{first_line, quoted_command, wake_line, watch_act, MailKind, NoticeReason, Observation, SeenState, WatchAct, WatchTiming, NOTICE_ASKED, PM_NAME};
 use pm_core::worktree_records::{SessionRow, Work};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -105,6 +105,9 @@ fn watch(
             // 턴이 행을 바꿨을 수 있어 다시 읽는다.
             let records = read_records(&ctx.home).map_err(EngineError::from)?;
             if let Some(row) = records.by_id(id) {
+                if let Some(running) = turn.as_ref() {
+                    note_fill(ctx, row, own_harness(running, harness)?.as_ref(), &running.tree.partial_output().0)?;
+                }
                 let seen = Observation { turn_over: by_watcher && turn.is_none() && read_turn(&ctx.home, id)?.is_some(), ..observe(ctx, row, harness, &mut memory)? };
                 if by_watcher || deliver_step(ctx, row, &seen, timing, harness, &mut memory)? {
                     let previous = row.work.first().and_then(|work| work.notice.as_deref());
@@ -215,7 +218,8 @@ fn end_turn(
         let code = running.tree.returncode().unwrap_or(-1);
         let (stdout, stderr) = running.tree.partial_output();
         log_turn(ctx, row.id, running, &format!("종료 {code}"))?;
-        let own = harness(&running.harness).map_err(|error| failed(error.to_string()))?;
+        let own = own_harness(running, harness)?;
+        note_fill(ctx, row, own.as_ref(), &stdout)?;
         let mut error = own.turn_error(code, &stdout, &stderr);
         // 사용자가 그 대화를 창으로 열어 두었으면 줄을 그 창에 보낸다. 까닭은 그대로 적어, 다음 턴이 돌 때까지 상태를 모르는 것으로 본다.
         let handed = match error.as_deref().and_then(|text| own.hand_to_window(row, text, &running.line)) {
@@ -250,6 +254,19 @@ fn end_turn(
         tell_failure_without_work(ctx, row, reason, timing, harness)?;
     }
     Ok(true)
+}
+
+/// 이 턴을 띄운 하네스.
+fn own_harness<'h>(turn: &RunningTurn, harness: &MakeHarness<'h>) -> Result<Box<dyn SessionHarness + 'h>, EngineError> {
+    harness(&turn.harness).map_err(|error| EngineError::new("실행 오류", error.to_string()))
+}
+
+/// 턴의 출력으로 안 찬 정도를 상태줄과 같은 파일에 적는다. 도는 중에도 적어야 그 턴 안의 압축을 훅이 알아본다. 등록하지 않은 대화면 적지 않는다.
+fn note_fill(ctx: &Ctx, row: &SessionRow, own: &dyn SessionHarness, stdout: &str) -> Result<(), EngineError> {
+    if row.session.is_empty() {
+        return Ok(());
+    }
+    own.used_pct(&row.session, stdout).map_or(Ok(()), |pct| write_fill(&ctx.home, &row.session, pct))
 }
 
 /// 턴을 끊고 적는다. 부탁받아 끊은 것이면 까닭이 없다.
@@ -371,12 +388,12 @@ fn notify_step(ctx: &Ctx, row: &SessionRow, act: WatchAct, failure: Option<&str>
             let detail = match (reason, open) {
                 (NoticeReason::Failed, _) => failed_detail(ctx, row, failure, harness),
                 (NoticeReason::Closed, _) if lost(row, true, harness).is_some() => lost(row, true, harness).unwrap_or_default(),
-                (NoticeReason::Approval, Some(open)) => format!("사용자가 `{open}` 로 열어 정한다"),
+                (NoticeReason::Approval, Some(open)) => format!("사용자가 {} 로 열어 정한다", quoted_command(&open)),
                 (NoticeReason::Idle, _) => format!("되물었으나 제출이 없다. `pm session send {} '<글>'` 로 묻거나 `pm session end {} --force` 로 거둔다", row.name, row.name),
                 (NoticeReason::Unregistered, _) => {
                     format!("하네스가 이 폴더와 훅을 믿는지(Codex 는 `/hooks`), 로그인했는지, Windows 의 Codex 는 샌드박스를 골랐는지(`config.toml` 의 `[windows] sandbox`) 본다. 거두려면 `pm session end {} --force` 다. 기록 {}", row.name, shown(ctx, &session_file(&ctx.home, row.id, WATCH_LOG)))
                 }
-                (_, Some(open)) => format!("`{open}` 로 열어 본다. 이어 가게 하려면 `pm session send {} '<글>'`, 거두려면 `pm session end {} --force` 다", row.name, row.name),
+                (_, Some(open)) => format!("{} 로 열어 본다. 이어 가게 하려면 `pm session send {} '<글>'`, 거두려면 `pm session end {} --force` 다", quoted_command(&open), row.name, row.name),
                 (_, None) => format!("이어 가게 하려면 `pm session send {} '<글>'`, 거두려면 `pm session end {} --force` 다", row.name, row.name),
             };
             tell_pm(ctx, row, reason, &detail, &still_open, timing, harness)

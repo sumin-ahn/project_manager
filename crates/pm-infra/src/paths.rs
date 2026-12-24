@@ -725,6 +725,11 @@ pub fn session_notes_file(home: &Home, session: &str) -> PathBuf {
     sessions_dir(home).join(format!("{}.notes", pm_core::ctx_recovery::safe_session_id(session)))
 }
 
+/// `pm` 이 띄우는 agy 에 주는 설정 — `.local/agy-settings.json`. 홈에 하나다.
+pub fn agy_settings_file(home: &Home) -> PathBuf {
+    home.local_dir.join("agy-settings.json")
+}
+
 /// 슬롯의 커밋 잠금 — `.local/slot-locks/<슬롯 끝 이름>.lock`. 쥔 세션의 번호는 옆의 `.by` 에 있다.
 pub fn slot_lock_file(home: &Home, slot: &str) -> PathBuf {
     let name = slot.rsplit('/').next().unwrap_or(slot);

@@ -3,44 +3,44 @@
 use crate::session_support::{Launched, SessionLab, TASK};
 use std::path::PathBuf;
 
-/// 지켜보는 프로세스가 뜨는 Codex 홈.
-fn lab(tag: &str) -> (SessionLab, String) {
-    let mut lab = SessionLab::of("codex", tag);
+/// 지켜보는 프로세스가 뜨는 홈.
+pub(crate) fn lab(harness: &str, tag: &str) -> (SessionLab, String) {
+    let mut lab = SessionLab::of(harness, tag);
     lab.allow_watchers();
     let pm = lab.open_pm();
     (lab, pm)
 }
 
 /// `launches` 의 차례(1부터)와 함께 본 턴들. 창에 보낸 줄(`queue`)은 턴이 아니다.
-fn turns(lab: &SessionLab) -> Vec<(usize, Launched)> {
+pub(crate) fn turns(lab: &SessionLab) -> Vec<(usize, Launched)> {
     lab.launches().into_iter().enumerate().map(|(at, launch)| (at + 1, launch)).filter(|(_, launch)| launch.how != "queue").collect()
 }
 
 /// `count` 번째 턴이 돌 때까지 기다린다.
-fn turn(lab: &SessionLab, count: usize) -> (usize, Launched) {
+pub(crate) fn turn(lab: &SessionLab, count: usize) -> (usize, Launched) {
     lab.until("턴", || turns(lab).len() >= count);
     turns(lab)[count - 1].clone()
 }
 
-fn end_turn(lab: &SessionLab, number: usize, code: i32, error: &str) {
+pub(crate) fn end_turn(lab: &SessionLab, number: usize, code: i32, error: &str) {
     std::fs::write(lab.state.join(format!("turn-{number}.end")), format!("{code}\n{error}\n")).unwrap();
 }
 
-fn local(lab: &SessionLab, id: u64, tail: &str) -> PathBuf {
+pub(crate) fn local(lab: &SessionLab, id: u64, tail: &str) -> PathBuf {
     lab.home.join(format!(".project_manager/.local/sessions/{id}.{tail}"))
 }
 
-fn held(path: &std::path::Path) -> bool {
+pub(crate) fn held(path: &std::path::Path) -> bool {
     pm_infra::fs::lock_is_held(path).unwrap()
 }
 
 /// 도는 가짜 하네스의 수.
-fn running(lab: &SessionLab) -> usize {
+pub(crate) fn running(lab: &SessionLab) -> usize {
     let entries = std::fs::read_dir(&lab.state).unwrap().map(|entry| entry.unwrap().path());
     entries.filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("alive-") && held(path)).count()
 }
 
-fn told(lab: &SessionLab) -> Vec<String> {
+pub(crate) fn told(lab: &SessionLab) -> Vec<String> {
     let pm = lab.row("pm").id;
     lab.mails().into_iter().filter(|mail| mail.to == pm).map(|mail| mail.text).collect()
 }
@@ -48,7 +48,7 @@ fn told(lab: &SessionLab) -> Vec<String> {
 /// 맡기면 턴이 돌고, 일하는 중에 온 메시지는 그 턴이 끝난 뒤의 턴이 되고, 다 내면 지켜보기가 끝난다. 글은 표준 입력으로 간다.
 #[test]
 fn mails_become_turns_until_the_work_is_done() {
-    let (lab, pm) = lab("turn-cycle");
+    let (lab, pm) = lab("codex", "turn-cycle");
     lab.shell(&pm, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
     let (number, first) = turn(&lab, 1);
     assert_eq!((first.how.as_str(), first.line()), ("new", "[pm] 이 세션은 main 의 developer 다. `pm session join developer --task main` 을 실행하고 그 출력의 일을 한다."));
@@ -93,7 +93,7 @@ fn mails_become_turns_until_the_work_is_done() {
 /// 실패한 턴은 까닭과 함께 알리고, 등록하지 않고 끝난 턴도 바로 알린다. 다시 맡기거나 새 글을 보내면 이어진다.
 #[test]
 fn failed_and_unregistered_turns_are_reported() {
-    let (lab, pm) = lab("turn-failed");
+    let (lab, pm) = lab("codex", "turn-failed");
     lab.shell(&pm, "pm session assign developer T-0001 '글'").ok();
     let (number, first) = turn(&lab, 1);
     lab.join(&first.session);
@@ -118,7 +118,7 @@ fn failed_and_unregistered_turns_are_reported() {
 /// 사용자가 그 대화를 창으로 열어 두었으면 실패로 알리지 않고 그 창에 보낸다. 상태는 모름이라 나누거나 넘기지 않는다.
 #[test]
 fn a_window_that_holds_the_conversation_gets_the_line() {
-    let (lab, pm) = lab("turn-window");
+    let (lab, pm) = lab("codex", "turn-window");
     lab.shell(&pm, "pm session assign developer T-0001 '글'").ok();
     let (number, first) = turn(&lab, 1);
     lab.join(&first.session);

@@ -284,7 +284,8 @@
           "": [
             "claude",
             "codex",
-            "opencode"
+            "opencode",
+            "agy"
           ]
         },
         "fetch": null,
@@ -617,6 +618,24 @@
           "recommended": null,
           "unit": null,
           "governed_by": null
+        },
+        {
+          "key": "harness.agy.idle_timeout",
+          "default": null,
+          "unset": "도구마다 정해진 기본 시간을 씁니다.",
+          "choices": null,
+          "recommended": null,
+          "unit": null,
+          "governed_by": null
+        },
+        {
+          "key": "harness.agy.wall_timeout",
+          "default": null,
+          "unset": "도구마다 정해진 기본 시간을 씁니다.",
+          "choices": null,
+          "recommended": null,
+          "unit": null,
+          "governed_by": null
         }
       ],
       "unit_labels": {
@@ -629,7 +648,9 @@
         "harness.opencode.idle_timeout": "opencode 응답 없을 때 대기 (초)",
         "harness.opencode.wall_timeout": "opencode 최대 실행 시간 (초)",
         "harness.opencode.ctx_window_tokens": "opencode 사용 한도 (토큰)",
-        "harness.opencode.pro_model": "opencode 안내 문서에 적을 모델"
+        "harness.opencode.pro_model": "opencode 안내 문서에 적을 모델",
+        "harness.agy.idle_timeout": "agy 응답 없을 때 대기 (초)",
+        "harness.agy.wall_timeout": "agy 최대 실행 시간 (초)"
       },
       "choices": null,
       "recommended": null,
@@ -656,7 +677,8 @@
               "": [
                 "claude",
                 "codex",
-                "opencode"
+                "opencode",
+                "agy"
               ]
             },
             "fetch": null,
@@ -753,7 +775,8 @@
               "": [
                 "claude",
                 "codex",
-                "opencode"
+                "opencode",
+                "agy"
               ]
             },
             "fetch": null,
@@ -850,7 +873,8 @@
               "": [
                 "claude",
                 "codex",
-                "opencode"
+                "opencode",
+                "agy"
               ]
             },
             "fetch": null,
@@ -947,7 +971,8 @@
               "": [
                 "claude",
                 "codex",
-                "opencode"
+                "opencode",
+                "agy"
               ]
             },
             "fetch": null,
@@ -1044,7 +1069,8 @@
               "": [
                 "claude",
                 "codex",
-                "opencode"
+                "opencode",
+                "agy"
               ]
             },
             "fetch": null,
@@ -1141,7 +1167,8 @@
               "": [
                 "claude",
                 "codex",
-                "opencode"
+                "opencode",
+                "agy"
               ]
             },
             "fetch": null,
@@ -1238,7 +1265,8 @@
               "": [
                 "claude",
                 "codex",
-                "opencode"
+                "opencode",
+                "agy"
               ]
             },
             "fetch": null,
@@ -1335,7 +1363,8 @@
               "": [
                 "claude",
                 "codex",
-                "opencode"
+                "opencode",
+                "agy"
               ]
             },
             "fetch": null,
@@ -1432,7 +1461,8 @@
               "": [
                 "claude",
                 "codex",
-                "opencode"
+                "opencode",
+                "agy"
               ]
             },
             "fetch": null,
@@ -1529,7 +1559,8 @@
               "": [
                 "claude",
                 "codex",
-                "opencode"
+                "opencode",
+                "agy"
               ]
             },
             "fetch": null,
@@ -1626,7 +1657,8 @@
               "": [
                 "claude",
                 "codex",
-                "opencode"
+                "opencode",
+                "agy"
               ]
             },
             "fetch": null,
@@ -1723,7 +1755,8 @@
               "": [
                 "claude",
                 "codex",
-                "opencode"
+                "opencode",
+                "agy"
               ]
             },
             "fetch": null,

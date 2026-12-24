@@ -8,7 +8,7 @@
 //!
 //! Python 판과 다른 점: 스위치 모르는 값은 꺼짐이 아니라 오류(R4-06 D2), 준비는 deny 판정(설정 오류 포함)을 모두 거절한다(D1).
 
-use crate::delegate_config::{delegate_enabled, resolve_delegate};
+use crate::delegate_config::{delegate_enabled, resolve_delegate, runnable};
 use crate::delegate_execute::session_harness;
 use crate::env::Env;
 use crate::harness::watchdog::HARNESS_SESSIONS;
@@ -104,7 +104,7 @@ pub fn decide(
         let key = format!("delegate.{role_name}{}", if tier_name == HARD_TIER { ".hard" } else { "" });
         return Ok(decision(ChannelRow::MappingUnset, format!("[delegate-channel/allow] 역할 매핑 미설정({key}.harness/.model)"), "", ""));
     }
-    let resolved = match resolve_delegate(conf, role_name, &tier_name, None, None, None) {
+    let resolved = match resolve_delegate(conf, role_name, &tier_name, None, None, None).and_then(runnable) {
         Ok(resolved) => resolved,
         Err(error) => return Ok(decision(ChannelRow::ConfigError, format!("[delegate-channel/deny] 위임 설정 오류: {error}"), "", "")),
     };

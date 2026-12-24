@@ -304,10 +304,11 @@ pub fn run_reviewer(
 mod tests {
     use super::*;
     use crate::harness::delegate_fixture::{with_runtime, FakeLaunchers, Fixture, Script};
-    use crate::harness::watchdog::{harness_cap_required_budget, FIRST_EVENT_TIMEOUT_ENV, HARNESS_PROFILES, STALL_RETRIES_ENV};
+    use crate::harness::watchdog::{harness_cap_required_budget, FIRST_EVENT_TIMEOUT_ENV, STALL_RETRIES_ENV};
     use crate::process::InterruptGuard;
     use crate::reviewer_target::resolve_reviewer_target;
     use pm_core::conf_schema::{PROGRESS_SIGNAL_NONE, PROGRESS_SIGNAL_PLAINTEXT};
+    use pm_core::delegate_run_rules::RUN_HARNESSES;
     use pm_core::reviewer_result::{detect_output_contamination, ADDITIONAL_REVIEWER_HARNESS_KEY, ADDITIONAL_REVIEWER_MODEL_KEY};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -358,7 +359,7 @@ mod tests {
     /// Python `test_timeout_default_floor_pins_measurement_basis` — 리뷰어 벽시계 기본값 하한(실측 기반 600초 이상).
     #[test]
     fn timeout_default_floor_pins_measurement_basis() {
-        for (harness, _) in HARNESS_PROFILES {
+        for harness in RUN_HARNESSES {
             assert!(settings(harness, &[]).wall_timeout >= 600, "{harness}");
         }
     }

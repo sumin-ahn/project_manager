@@ -10,13 +10,17 @@ use pm_pycompat::pyjson::JValue;
 pub const AGY_HOOKS_RELPATH: &str = ".agents/hooks.json";
 pub const AGY_PRE_TOOL: &str = "pre-tool";
 pub const AGY_PRE_INVOCATION: &str = "pre-invocation";
+/// 턴이 끝날 때. 한 번 더 이을지 답한다.
+pub const AGY_STOP: &str = "stop";
 pub const AGY_STATUSLINE: &str = "statusline";
 /// `pm hook agy <이름>` 의 이름. 채택자의 훅 파일과 사용자의 상태줄 설정이 부르므로 판 사이에 바꾸지 않는다.
-pub const AGY_HOOK_NAMES: [&str; 3] = [AGY_PRE_TOOL, AGY_PRE_INVOCATION, AGY_STATUSLINE];
+pub const AGY_HOOK_NAMES: [&str; 4] = [AGY_PRE_TOOL, AGY_PRE_INVOCATION, AGY_STOP, AGY_STATUSLINE];
 /// 사용자의 agy 설정 파일. `pm` 은 읽지도 쓰지도 않고 글에서 자리만 알린다.
 const AGY_SETTINGS_SHOWN: &str = "~/.gemini/antigravity-cli/settings.json";
 /// 사용자가 agy 설정 파일의 맨 위 객체에 넣는 줄.
 pub const AGY_STATUSLINE_SETUP: &str = r#""statusLine": {"type": "command", "command": "pm hook agy statusline"}"#;
+/// 모델이 스스로 끝낸 턴의 까닭.
+const ENDED_BY_MODEL: &str = "NO_TOOL_CALL";
 /// 사용자가 압축을 시키는 입력. 이때도 `PreInvocation` 이 돈다.
 const COMPACT_COMMAND: &str = "/compact";
 /// 찬 정도가 이만큼 내려가면 압축으로 본다(%p).
@@ -76,6 +80,43 @@ pub fn agy_tool(payload: &JValue) -> Result<AgyTool<'_>, String> {
     }
     let command = call.get("args").and_then(|args| args.get("CommandLine")).and_then(JValue::as_str);
     command.map(AgyTool::Shell).ok_or_else(|| "run_command 의 CommandLine 이 글이 아니다".to_string())
+}
+
+/// 이 호출이 가리키는 글 — 셸이면 명령, `path_key` 가 있으면 그 칸, 그 밖은 인자에 든 글 모두를 줄마다 하나씩 이은 것이다. 읽는 도구의 이름과
+/// 인자 이름을 다 알 수 없어 모르는 도구는 모두 본다.
+pub fn named_text(tool: &AgyTool, path_key: Option<&str>) -> String {
+    fn collect<'v>(value: &'v JValue, found: &mut Vec<&'v str>) {
+        match value {
+            JValue::Str(text) => found.push(text),
+            JValue::Arr(items) => items.iter().for_each(|item| collect(item, found)),
+            JValue::Obj(pairs) => pairs.iter().for_each(|(_, item)| collect(item, found)),
+            _ => {}
+        }
+    }
+    match (tool, path_key) {
+        (AgyTool::Shell(command), _) => command.to_string(),
+        (AgyTool::Other { input, .. }, Some(key)) => input.get(key).and_then(JValue::as_str).unwrap_or_default().to_string(),
+        (AgyTool::Other { input, .. }, None) => {
+            let mut found = Vec::new();
+            collect(input, &mut found);
+            found.join("\n")
+        }
+    }
+}
+
+/// 턴이 끝날 때의 입력.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgyEnd {
+    /// 한 번 더 이을 수 있는가. 앞선 이음이 없고 모델이 스스로 끝낸 턴이다.
+    pub can_continue: bool,
+    /// 뒤에 둔 명령이나 서브에이전트가 남았는가.
+    pub work_left: bool,
+}
+
+/// 칸이 없거나 다른 꼴이면 둘 다 거짓이다. 뜻을 모르는 턴을 잇지 않는다.
+pub fn agy_end(payload: &JValue) -> AgyEnd {
+    let is_false = |key: &str| payload.get(key) == Some(&JValue::Bool(false));
+    AgyEnd { can_continue: is_false("continuationActive") && text(payload, "terminationReason") == Some(ENDED_BY_MODEL), work_left: is_false("fullyIdle") }
 }
 
 /// 모델 호출 바로 앞의 입력.
@@ -140,6 +181,11 @@ pub fn agy_say(texts: &[String]) -> JValue {
     object(vec![("injectSteps", JValue::Arr(vec![object(vec![("systemMessage", message)])]))])
 }
 
+/// 끝나려는 턴을 이 글로 잇는다.
+pub fn agy_continue(reason: &str) -> JValue {
+    object(vec![("decision", string("continue")), ("reason", string(reason))])
+}
+
 /// 사용자에게 글을 보이고 턴을 멈춘다.
 pub fn agy_stop(message: &str) -> JValue {
     let error = object(vec![("userMessage", string(message))]);
@@ -155,6 +201,13 @@ pub fn deletion_refusal(command: &str) -> String {
          지운다. 그 밖의 파일은 지울 까닭과 복사해 붙일 명령 한 줄을 사용자에게 보이고 멈춘다. 다른 명령으로 같은 일을 하지 않는다"
     )
 }
+
+/// `pm` 이 띄운 세션이 뒤에 일을 남기고 끝내려 할 때 턴을 잇는 글.
+pub const WORK_LEFT_TEXT: &str =
+    "뒤에서 도는 명령이나 서브에이전트가 있다. 결과가 필요하면 끝나기를 기다리고, 아니면 그것을 끝낸다. 그 뒤에 턴을 끝낸다";
+/// 사용자가 연 세션이 메시지를 기다리지 않고 끝내려 할 때 턴을 잇는 글.
+pub const NOT_WAITING_TEXT: &str = "메시지를 기다리는 명령이 돌고 있지 않다. `pm session inbox --wait` 를 기다리지 않고 뒤에서 띄운다(데몬으로 띄우지 \
+     않는다). 그 뒤에 턴을 끝낸다";
 
 /// 모델에 넣을 글을 만들지 못한 까닭.
 pub fn say_failure_text(detail: &str) -> String {
@@ -216,8 +269,36 @@ mod tests {
         assert!(turn("{}").is_err() && turn(r#"{"invocationNum": "0"}"#).is_err());
     }
 
+    /// 이을 수 있는 것은 스스로 끝낸 첫 끝뿐이다. 앞은 실제 agy 의 입력이다.
+    #[test]
+    fn only_a_first_plain_end_can_continue() {
+        let sample = include_str!("../../pm-cli/tests/fixtures/agy_hooks/Stop.json");
+        let end = |text: &str| {
+            let end = agy_end(&loads(text).unwrap());
+            (end.can_continue, end.work_left)
+        };
+        assert_eq!(end(sample), (true, false));
+        assert_eq!(end(&sample.replace("\"fullyIdle\": true", "\"fullyIdle\": false")), (true, true));
+        for (from, to) in [("\"continuationActive\": false", "\"continuationActive\": true"), ("\"continuationActive\": false", "\"continuationActive\": \"false\""), ("\"continuationActive\": false,", ""), ("NO_TOOL_CALL", "ERROR")] {
+            assert!(sample.contains(from));
+            assert_eq!(end(&sample.replace(from, to)), (false, false), "{to}");
+        }
+        assert_eq!(end("{}"), (false, false));
+        assert_eq!(end(include_str!("../../pm-cli/tests/fixtures/agy_hooks/Stop-terminated-by-hook.json")).0, false);
+    }
+
+    #[test]
+    fn named_text_reads_every_argument_of_an_unknown_tool() {
+        let input = loads(r#"{"Path": "a", "n": 3, "Queries": [{"x": ["b"]}, null, "c"]}"#).unwrap();
+        let tool = AgyTool::Other { name: "x", input };
+        assert_eq!(named_text(&tool, None), "a\nb\nc");
+        assert_eq!((named_text(&tool, Some("Path")), named_text(&tool, Some("n"))), ("a".to_string(), String::new()));
+        assert_eq!(named_text(&AgyTool::Shell("cat a"), None), "cat a");
+    }
+
     #[test]
     fn answers_have_the_exact_shape() {
+        assert_eq!(line(&agy_continue("a")), r#"{"decision":"continue","reason":"a"}"#);
         assert_eq!(line(&agy_allow()), r#"{"decision":"allow"}"#);
         assert_eq!(line(&agy_deny("a")), r#"{"decision":"deny","reason":"a"}"#);
         assert_eq!(line(&agy_say(&[])), "{}");

@@ -74,7 +74,7 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
     }
     assert_eq!(hook_set_for_config(".codex/hooks.json").map(|spec| spec.harness), Some("codex"));
 
-    // ── 출하본에서 뽑은 기대 진입점: Claude 6, Codex 6, agy 2 ──
+    // ── 출하본에서 뽑은 기대 진입점: Claude 6, Codex 6, agy 3 ──
     let claude = hook_set("claude").unwrap();
     let codex = hook_set("codex").unwrap();
     let claude_units = template(claude.template_key);
@@ -103,10 +103,10 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
     let agy = hook_set("agy").unwrap();
     let agy_units = template(agy.template_key);
     let agy_expected = expected_entrypoints(&agy_units, "agy");
-    assert_eq!(agy_expected, [entry("PreInvocation", None, "pre-invocation"), entry("PreToolUse", Some(""), "pre-tool")]);
+    assert_eq!(agy_expected, [entry("PreInvocation", None, "pre-invocation"), entry("PreToolUse", Some(""), "pre-tool"), entry("Stop", None, "stop")]);
     let unknown = [unit("PreToolUse", Some(""), "pm --home .. hook agy pre-tools")];
     assert_eq!(judge_config(agy, &unknown).len(), 1, "모르는 이름");
-    assert_eq!(judge_entrypoints(agy, &unknown, &agy_expected).len(), 2);
+    assert_eq!(judge_entrypoints(agy, &unknown, &agy_expected).len(), 3);
 
     // ── 출하본과 같은 설정은 소견 0 ──
     for (spec, units) in [(claude, &claude_units), (codex, &codex_units), (agy, &agy_units)] {

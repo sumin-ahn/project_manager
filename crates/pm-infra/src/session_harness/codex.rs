@@ -6,12 +6,12 @@
 //! - 사용자가 `pm` 이 띄운 대화를 창으로 열어 두면 `exec resume` 이 돌지 않는다. 그 글은 `queue` 로 보내고, 다음 턴이 돌 때까지 상태를 모르는
 //!   것으로 본다.
 
-use super::{failed_turn, last_text_line, session_env, stop_turn, turn_state, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
+use super::{by_pm, failed_turn, last_text_line, session_env, stop_turn, turn_state, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
 use crate::ctx::Ctx;
 use crate::paths::display;
 use crate::process::ChildEnv;
 use pm_core::shell_render::shlex_quote;
-use pm_core::worktree_records::{OpenedBy, SessionRow};
+use pm_core::worktree_records::SessionRow;
 use pm_pycompat::pyjson::{loads, JValue};
 use std::time::Duration;
 
@@ -91,10 +91,6 @@ impl<'a> Codex<'a> {
     }
 }
 
-fn by_pm(row: &SessionRow) -> bool {
-    row.opened_by == OpenedBy::Pm
-}
-
 impl SessionHarness for Codex<'_> {
     fn can(&self, row: &SessionRow) -> HarnessCan {
         let delivery = if by_pm(row) { Delivery::ByWatcher } else { Delivery::AnyTime };
@@ -155,6 +151,7 @@ impl SessionHarness for Codex<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pm_core::worktree_records::OpenedBy;
 
     fn args(model: Option<&str>, reasoning: Option<&str>, kind: TurnKind) -> String {
         turn_args(model, reasoning, kind, "/h").join(" ")

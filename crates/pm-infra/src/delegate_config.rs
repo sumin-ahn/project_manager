@@ -6,7 +6,8 @@
 
 use crate::clock::{now_local, Clock};
 use crate::ctx::Ctx;
-use crate::harness::contract::{normalize_reasoning, validate_harness, ListingCtx, ListingError};
+use crate::harness::contract::{known_harness, normalize_reasoning, validate_harness, ListingCtx, ListingError};
+use pm_core::conf_schema::HARNESS_CHOICES;
 use pm_core::delegate_errors::DelegateError;
 use pm_core::exit::EngineError;
 use pm_core::platform::Os;
@@ -29,7 +30,15 @@ fn conf_get<'a>(conf: &'a [(String, String)], key: &str) -> Option<&'a str> {
 
 /// `_validate_harness` — 계약 오류 글을 `DelegateError` 로 옮긴다.
 fn checked_harness(harness: &str) -> Result<String, DelegateError> {
-    validate_harness(harness).map(str::to_string).map_err(|error| DelegateError::new(error.to_string()))
+    known_harness(harness, &HARNESS_CHOICES).map(str::to_string).map_err(|error| DelegateError::new(error.to_string()))
+}
+
+/// `pm delegate` 가 띄우는 하네스의 묶음만 통과시킨다. 세션으로만 도는 하네스는 거절이다.
+pub fn runnable(resolved: Resolved) -> Result<Resolved, DelegateError> {
+    match validate_harness(&resolved.harness) {
+        Ok(_) => Ok(resolved),
+        Err(error) => Err(DelegateError::new(error.to_string())),
+    }
 }
 
 fn tier_key(role: &str, tier: &str) -> String {
@@ -237,6 +246,10 @@ mod tests {
         assert!(resolve_delegate(&[], "developer", "normal", Some("codex"), None, None).unwrap_err().message().contains("동반 필수"));
         let bad = conf(&[("delegate.developer.harness", "gemini"), ("delegate.developer.model", "m")]);
         assert!(resolve_delegate(&bad, "developer", "normal", None, None, None).unwrap_err().message().contains("미지원 harness"));
+        // 세션으로만 도는 하네스는 읽히고, `pm delegate` 에서만 거절한다.
+        let agy = resolve_delegate(&[], "developer", "normal", Some("agy"), Some("m"), None).unwrap();
+        assert!(runnable(agy).unwrap_err().message().contains("미지원 harness 'agy' — 지원: claude, codex, opencode."));
+        assert_eq!(runnable(resolved("codex", "m", None)).unwrap(), resolved("codex", "m", None));
     }
 
     /// Python `test_resolve_fallback_role_tier_atomic_and_no_default`·`test_fallback_is_documented_in_the_registry_not_seeded_into_conf`.

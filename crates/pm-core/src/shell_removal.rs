@@ -421,14 +421,20 @@ pub fn indirect_file_removal_argvs(text: &str, stdin_operands: bool, os: Os) -> 
 
 // ── 지우기인가 (대상을 보지 않는 판정) ────────────────────────────────────
 
-/// bash 에서 파일을 지우는 명령. PowerShell 과 cmd 의 이름(`ri`, `del` 따위)은 다른 프로그램일 수 있다.
-const POSIX_PATH_REMOVAL_COMMANDS: &[&str] = &["rm", "rmdir", "unlink", "shred"];
 /// PowerShell 의 `Remove-Item` 이 파일이 아닌 것을 지우는 자리.
 const POWERSHELL_SESSION_DRIVES: &[&str] = &["env:", "variable:", "function:", "alias:"];
 /// `bash -c "bash -c …"` 처럼 따라 들어가는 깊이 상한.
 const INNER_COMMAND_DEPTH: usize = 4;
 const XARGS_VALUE_OPTIONS: &[&str] =
     &["-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "--max-args", "--max-procs", "--max-lines", "--delimiter", "--arg-file"];
+
+/// 그 셸에서 파일을 지우는 명령의 이름. bash 에서 PowerShell 과 cmd 의 이름(`ri`, `del` 따위)은 다른 프로그램일 수 있다.
+pub fn deletion_names(shell: ShellName) -> &'static [&'static str] {
+    match shell {
+        ShellName::Bash => &["rm", "rmdir", "unlink", "shred"],
+        ShellName::PowerShell | ShellName::Cmd | ShellName::Unknown => PATH_REMOVAL_COMMANDS,
+    }
+}
 
 /// 셸 명령 글에서 파일을 지우는 첫 간단 명령의 글(없으면 None). 무엇을 지우는지는 보지 않는다. 명령 자리의 낱말만 보고, 인자와 따옴표 속
 /// 글은 자료로 둔다.
@@ -535,8 +541,12 @@ impl Reader {
     }
 
     fn is_removal(self, word: &str) -> bool {
-        let names = if self.syntax == Syntax::Bash { POSIX_PATH_REMOVAL_COMMANDS } else { PATH_REMOVAL_COMMANDS };
-        names.contains(&command_name(word, self.os).as_str())
+        let shell = match self.syntax {
+            Syntax::Bash => ShellName::Bash,
+            Syntax::PowerShell => ShellName::PowerShell,
+            Syntax::Cmd => ShellName::Cmd,
+        };
+        deletion_names(shell).contains(&command_name(word, self.os).as_str())
     }
 
     /// 간단 명령 하나. `fed` 는 대상을 인자 없이 입력으로 받을 수 있는가(PowerShell 의 파이프, xargs).

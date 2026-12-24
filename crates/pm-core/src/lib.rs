@@ -9,6 +9,7 @@ pub mod adapter_judgment;
 pub mod adapter_specs;
 pub mod adr_rules;
 pub mod agy_hook_rules;
+pub mod agy_session_rules;
 pub mod areas_lint;
 pub mod areas_rules;
 pub mod board_command_rules;

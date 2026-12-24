@@ -162,6 +162,7 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
                 rows.extend(invoked_names(&unit.command, "agy").into_iter().flat_map(|name| match name.as_str() {
                     "pre-tool" => vec!["git-check".to_string()],
                     "pre-invocation" => vec!["ctx-guard".into(), "principle-recall".into()],
+                    "stop" => vec!["mail-wait".into()],
                     _ => vec![name],
                 }));
             }
@@ -194,8 +195,8 @@ fn declared() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
     table.insert("lite-root-doc", ["claude", "opencode"].into());
     // 의도: 상태줄 명령을 바꿔 끼우는 설정은 claude 에만 있다.
     table.insert("statusline", ["claude"].into());
-    // 의도: 턴이 끝난 뒤 뒤에서 기다리는 훅은 claude 에만 있다.
-    table.insert("mail-wait", ["claude"].into());
+    // 의도: 턴의 끝에서 메시지를 기다리게 하는 훅은 claude(훅이 기다림)와 agy(기다리는 명령이 도는지 봄)에만 있다.
+    table.insert("mail-wait", ["claude", "agy"].into());
     table
 }
 
@@ -315,19 +316,19 @@ fn shipped_hook_configs_call_the_home_binary() {
             assert_eq!(parsed.get("suppressOutput"), Some(&JValue::Bool(false)));
         }
     }
-    // ── agy: 이벤트 둘, 같은 상한. 명령은 `sh -c` 와 `cmd /c` 에서 같은 글이다(따옴표, 변수, 이음 기호가 없다) ──
+    // ── agy: 이벤트 셋, 같은 상한. 명령은 `sh -c` 와 `cmd /c` 에서 같은 글이다(따옴표, 변수, 이음 기호가 없다) ──
     let agy_units = shipped_units(hook_set("agy").unwrap()).unwrap();
     let agy_found: Vec<(&str, &str)> = agy_units.iter().map(|unit| (unit.event.as_str(), unit.command.as_str())).collect();
-    assert_eq!(agy_found, [("PreInvocation", "pm --home .. hook agy pre-invocation"), ("PreToolUse", "pm --home .. hook agy pre-tool")]);
+    assert_eq!(agy_found, [("PreInvocation", "pm --home .. hook agy pre-invocation"), ("PreToolUse", "pm --home .. hook agy pre-tool"), ("Stop", "pm --home .. hook agy stop")]);
     let agy = document("templates/agy/.agents/hooks.json");
-    assert_eq!((keys(&agy), keys(agy.get("pm").unwrap())), (vec!["pm"], vec!["PreInvocation", "PreToolUse"]));
+    assert_eq!((keys(&agy), keys(agy.get("pm").unwrap())), (vec!["pm"], vec!["PreInvocation", "PreToolUse", "Stop"]));
     let item = |value: &JValue| match value {
         JValue::Arr(items) if items.len() == 1 => items[0].clone(),
         other => panic!("항목 하나가 아님: {other:?}"),
     };
     let group = item(agy.get("pm").and_then(|hook| hook.get("PreToolUse")).unwrap());
     assert_eq!(group.get("matcher").and_then(JValue::as_str), Some(""), "모든 도구");
-    for entry in [item(agy.get("pm").and_then(|hook| hook.get("PreInvocation")).unwrap()), item(group.get("hooks").unwrap())] {
+    for entry in [item(agy.get("pm").and_then(|hook| hook.get("PreInvocation")).unwrap()), item(agy.get("pm").and_then(|hook| hook.get("Stop")).unwrap()), item(group.get("hooks").unwrap())] {
         assert_eq!((entry.get("type").and_then(JValue::as_str), entry.get("timeout")), (Some("command"), Some(&JValue::Int(HOOK_TIMEOUT_SECS))));
     }
 
@@ -343,7 +344,7 @@ fn shipped_hook_configs_call_the_home_binary() {
     }
 
     // ── 출하본은 소견 0, 기대 진입점이 비지 않는다 ──
-    for (harness, least) in [("claude", 5), ("codex", 5), ("agy", 2)] {
+    for (harness, least) in [("claude", 5), ("codex", 5), ("agy", 3)] {
         let spec = hook_set(harness).unwrap();
         let units: Vec<HookUnit> = shipped_units(spec).unwrap();
         let expected = expected_entrypoints(&units, harness);

@@ -2,7 +2,7 @@
 //! `fixtures/agy_hooks/` 는 agy 1.5.32 의 실제 훅 입력에서 값만 바꾼 자료다.
 
 use crate::common::Run;
-use crate::session_support::{write, SessionLab, TASK};
+use crate::session_support::{object, text, write, Said, SessionLab, AGY_CHILD, AGY_ROLE, TASK};
 use pm_core::home::Home;
 use pm_infra::session_notes::{leave, Note};
 use pm_infra::session_store::{read_fill, read_seen};
@@ -11,73 +11,34 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const MAIN: &str = "aaaa0000-0000-4000-8000-000000000001";
-pub const OTHER: &str = "bbbb0000-0000-4000-8000-000000000002";
+const OTHER: &str = "bbbb0000-0000-4000-8000-000000000002";
 const EMAIL: &str = "someone@example.invalid";
 const GRANT_HEAD: &str = concat!("git ", "허용:");
 /// 엔진 예산 12초보다 조금 길고, agy 가 끊는 15초보다 짧다.
 const ANSWER_LIMIT: Duration = Duration::from_secs(14);
 
-fn text(value: &str) -> JValue {
-    JValue::Str(value.into())
-}
-
-fn object(pairs: &[(&str, JValue)]) -> JValue {
-    JValue::Obj(pairs.iter().map(|(key, value)| (key.to_string(), value.clone())).collect())
-}
-
-pub struct Agy {
-    pub lab: SessionLab,
+struct Agy {
+    lab: SessionLab,
     home: Home,
 }
 
-/// `pre-invocation` 의 답 — 모델에 넣은 글과 턴을 멈춘 글.
-#[derive(Debug, Default, PartialEq)]
-pub struct Said {
-    pub model: String,
-    pub stopped: Option<String>,
-}
-
 impl Agy {
-    pub fn new(tag: &str) -> Agy {
+    fn new(tag: &str) -> Agy {
         let lab = SessionLab::new(tag);
         let home = lab.engine_home();
         Agy { lab, home }
-    }
-
-    fn payload(&self, conversation: &str, root: &str, extra: &[(&str, JValue)]) -> JValue {
-        let here = text(&self.lab.home.display().to_string());
-        let mut pairs = vec![
-            ("conversationId", text(conversation)),
-            ("rootConversationId", text(root)),
-            ("cwd", here.clone()),
-            ("modelName", text("gemini-helium-low")),
-            ("workspacePaths", JValue::Arr(vec![here])),
-        ];
-        pairs.extend(extra.iter().cloned());
-        object(&pairs)
     }
 
     fn raw(&self, name: &str, input: &str) -> Run {
         self.lab.run_with(self.lab.pm_command(None, &["hook", "agy", name]), input)
     }
 
-    /// 훅의 답. 종료 0, ASCII JSON 한 줄, 표준 오류 0바이트여야 한다.
     fn answer(&self, name: &str, input: &str) -> JValue {
-        let run = self.raw(name, input);
-        assert_eq!((run.code, run.err.as_str()), (0, ""), "{name} {input}: {}", run.out);
-        assert!(run.out.is_ascii() && run.out.ends_with('\n') && run.out.lines().count() == 1, "{name} {input}: {:?}", run.out);
-        loads(&run.out).unwrap()
+        self.lab.agy_answer(name, input)
     }
 
-    /// 도구 호출 하나의 거부 글.
-    pub fn tool_in(&self, conversation: &str, root: &str, name: &str, args: JValue) -> Option<String> {
-        let call = object(&[("args", args), ("id", text("t1")), ("name", text(name))]);
-        let answer = self.answer("pre-tool", &dumps(&self.payload(conversation, root, &[("toolCall", call)]), JsonLayout::OneLine));
-        match answer.get("decision").and_then(JValue::as_str) {
-            Some("allow") => None,
-            Some("deny") => Some(answer.get("reason").and_then(JValue::as_str).unwrap().to_string()),
-            other => panic!("{other:?}"),
-        }
+    fn tool_in(&self, conversation: &str, root: &str, name: &str, args: JValue) -> Option<String> {
+        self.lab.agy_tool(conversation, root, name, args)
     }
 
     fn tool(&self, name: &str, args: &[(&str, JValue)]) -> Option<String> {
@@ -92,17 +53,8 @@ impl Agy {
         self.shell_in(MAIN, MAIN, command)
     }
 
-    pub fn turn_in(&self, conversation: &str, root: &str, invocation: i128, input: &str) -> Said {
-        let extra = [("invocationNum", JValue::Int(invocation)), ("initialNumSteps", JValue::Int(1)), ("lastUserInput", text(input))];
-        let answer = self.answer("pre-invocation", &dumps(&self.payload(conversation, root, &extra), JsonLayout::OneLine));
-        let Some(JValue::Arr(steps)) = answer.get("injectSteps") else {
-            assert_eq!(answer, JValue::Obj(Vec::new()));
-            return Said::default();
-        };
-        let field = |step: &str, key: &str| steps[0].get(step).and_then(|step| step.get(key)).and_then(JValue::as_str).map(str::to_string);
-        let stopped = field("errorMessage", "userMessage");
-        assert_eq!(answer.get("terminationBehavior").and_then(JValue::as_str), stopped.is_some().then_some("terminate"));
-        Said { model: field("systemMessage", "systemMessage").unwrap_or_default(), stopped }
+    fn turn_in(&self, conversation: &str, root: &str, invocation: i128, input: &str) -> Said {
+        self.lab.agy_turn(conversation, root, invocation, input)
     }
 
     /// 주 대화의 모델 호출 앞에 모델에 넣은 글.
@@ -113,7 +65,7 @@ impl Agy {
     }
 
     /// 상태줄 한 번. 화면에 낸 줄을 돌려준다.
-    pub fn status_in(&self, conversation: &str, used: f64) -> String {
+    fn status_in(&self, conversation: &str, used: f64) -> String {
         let window = object(&[("current_usage", object(&[("input_tokens", JValue::Int(1))])), ("used_percentage", JValue::Float(used))]);
         let payload = object(&[
             ("cwd", text(&self.lab.home.display().to_string())),
@@ -143,7 +95,7 @@ impl Agy {
         assert_eq!(run.code, 0, "{}{}", run.out, run.err);
     }
 
-    pub fn open_developer(&self) {
+    fn open_developer(&self) {
         assert_eq!(self.shell_in(OTHER, OTHER, &format!("pm session join developer --task {TASK}")), None);
         let run = self.pm(OTHER, &["session", "join", "developer", "--task", TASK]);
         assert_eq!(run.code, 0, "{}{}", run.out, run.err);
@@ -197,16 +149,21 @@ fn answers_keep_their_shape_for_every_input() {
         let told = dumps(&agy.answer("pre-invocation", &sample), JsonLayout::OneLine);
         assert_eq!(told.contains("[pm-hook]"), !file.contains("Invocation"), "{file}: {told}");
         assert_eq!(agy.raw("statusline", &sample).code, 0, "{file}");
+        assert_eq!(agy.answer("stop", &sample), JValue::Obj(Vec::new()), "등록하지 않은 대화: {file}");
     }
     let shell = |args: &str| format!(r#"{{"conversationId":"a","rootConversationId":"a","toolCall":{{"name":"run_command","args":{args}}}}}"#);
     let bad = ["".to_string(), "{".into(), "[]".into(), "{}".into(), r#"{"conversationId":"a"}"#.into(), "\u{feff}{}".into(), shell("{}"), shell("[]"), shell(r#"{"CommandLine":3}"#)];
     for input in &bad {
-        for name in ["pre-tool", "stop", "모르는 이름"] {
+        for name in ["pre-tool", "모르는 이름"] {
             let answer = agy.answer(name, input);
             assert_eq!(answer.get("decision").and_then(JValue::as_str), Some("deny"), "{name} {input}");
             assert!(answer.get("reason").and_then(JValue::as_str).unwrap().contains("판정을 얻지 못해 실행하지 않았다"), "{name} {input}");
         }
         assert!(dumps(&agy.answer("pre-invocation", input), JsonLayout::OneLine).contains("[pm-hook]"), "{input}");
+        // 턴의 끝에서는 아무것도 막지 않는다. 대화 번호를 읽지 못한 실패만 종료 1 이다.
+        let stop = agy.raw("stop", input);
+        let numbered = input.contains("rootConversationId");
+        assert_eq!((stop.code, stop.out.trim(), stop.err.is_empty()), if numbered { (0, "{}", true) } else { (1, "", false) }, "{input}");
         let line = agy.raw("statusline", input);
         assert_eq!((line.code, line.err.as_str(), line.out.lines().count()), (0, "", 1), "{input}");
     }
@@ -446,13 +403,13 @@ fn compaction_and_levels_are_told_once() {
 #[test]
 fn registered_sessions_get_their_own_lines() {
     let agy = Agy::new("agy-lines");
-    // 등록하지 않은 대화: 상태줄 안내 한 번뿐이다. 첫 두 호출에는 상태줄이 돌 틈이 없었다.
-    assert_eq!([agy.said(0, "x"), agy.said(1, "x")], ["", ""]);
+    // 등록하지 않은 대화에는 아무것도 넣지 않는다.
+    assert_eq!([0, 1, 2, 3, 0].map(|invocation| agy.said(invocation, "x")), [""; 5]);
+    // 사용자가 띄워 등록한 세션: 턴마다 한 줄, 상태줄 안내는 한 번. 첫 두 호출에는 상태줄이 돌 틈이 없었다.
+    agy.open_pm();
+    assert_eq!(agy.said(1, "x"), "");
     let notice = agy.said(2, "x");
     assert!(notice.starts_with("[ctx-budget]") && notice.contains(pm_core::agy_hook_rules::AGY_STATUSLINE_SETUP), "{notice}");
-    assert_eq!([agy.said(3, "x"), agy.said(0, "x")], ["", ""]);
-    // 사용자가 띄워 등록한 세션: 턴마다 한 줄.
-    agy.open_pm();
     for _ in 0..2 {
         assert!(agy.said(0, "x").starts_with("[pm-session]"));
         assert_eq!(agy.said(1, "x"), "");
@@ -478,6 +435,67 @@ fn registered_sessions_get_their_own_lines() {
     agy.change("developer", |row| row.opened_by = pm_core::worktree_records::OpenedBy::Pm);
     std::fs::remove_file(pm_infra::paths::session_fill_file(&agy.home, OTHER)).unwrap();
     assert_eq!([said(0), said(1), said(2), said(3)], ["", "", "", ""]);
+}
+
+/// 역할로 등록한 세션이 띄운 서브에이전트의 호출에도 그 역할의 규칙이 걸린다. 서브에이전트를 부르는 것은 막지 않는다. 감춘 라운드는
+/// `session_review` 가 본다.
+#[test]
+fn subagents_follow_the_rules_of_their_session() {
+    let lab = SessionLab::of("agy", "agy-sub");
+    lab.open_pm();
+    let role = lab.assigned("developer", "T-0001");
+    assert_eq!(lab.agy_tool(&role, &role, "invoke_subagent", object(&[("Subagents", JValue::Arr(vec![object(&[("Prompt", text("a/x.txt 를 읽는다"))])]))])), None);
+    let write = |path: PathBuf| ("write_file", object(&[("Path", text(&path.display().to_string())), ("Content", text("x"))]));
+    let shell = |command: String| ("run_command", object(&[("CommandLine", text(&command))]));
+    let slot = lab.slot().display().to_string();
+    let others = lab.home.join(".project_manager/wiki/roles/developer.md");
+    for (name, args) in [write(others), write(lab.round("T-0002/01-developer.md")), shell("rm x".into()), shell(format!("git -C {slot} clean -fd")), shell(format!("git -C {slot} reset --hard"))] {
+        let own = lab.agy_tool(&role, &role, name, args.clone());
+        assert!(own.is_some(), "{args:?}");
+        assert_eq!(lab.agy_tool(AGY_CHILD, &role, name, args.clone()), own, "{args:?}");
+    }
+    for child in [&role, AGY_CHILD] {
+        for (name, args) in [shell(format!("git -C {slot} status")), ("read_file", object(&[("Path", text(&format!("{slot}/a/x.txt")))]))] {
+            assert_eq!(lab.agy_tool(child, &role, name, args), None);
+        }
+    }
+}
+
+/// 턴의 끝: 사용자가 연 세션은 기다리는 명령이 없을 때, `pm` 이 띄운 세션은 뒤에 남긴 일이 있을 때 한 번 잇는다.
+#[test]
+fn an_ending_turn_is_continued_once() {
+    let lab = SessionLab::of("agy", "agy-end");
+    let pm = lab.open_pm();
+    lab.shell(AGY_ROLE, "pm session join developer --task main").ok();
+    let turn = |name: &str| std::fs::read_to_string(pm_infra::paths::session_file(&lab.engine_home(), lab.row(name).id, "turn")).unwrap();
+    let (working, resting) = (r#"{"running": true, "error": null}"#, r#"{"running": false, "error": null}"#);
+    for (session, name) in [(pm.as_str(), "pm"), (AGY_ROLE, "developer")] {
+        lab.agy_turn(session, session, 0, "x");
+        assert_eq!(turn(name), working);
+        // 서브에이전트의 끝은 세션의 끝이 아니다.
+        assert_eq!(lab.agy_stop(AGY_CHILD, session, true, false), None);
+        let more = lab.agy_stop(session, session, true, false).unwrap();
+        assert!(more.contains("`pm session inbox --wait` 를 기다리지 않고 뒤에서 띄운다"), "{more}");
+        assert_eq!(turn(name), working, "이은 턴은 끝나지 않았다");
+        assert_eq!(lab.agy_stop(session, session, true, true), None, "두 번 잇지 않는다");
+        assert_eq!(turn(name), resting);
+        lab.agy_turn(session, session, 0, "x");
+        let mut waiter = lab.agy_waiter(session);
+        assert_eq!(lab.agy_stop(session, session, false, false), None, "기다리는 명령이 돈다");
+        assert_eq!(turn(name), resting);
+        waiter.kill().unwrap();
+        waiter.wait().unwrap();
+    }
+    // 오류로 끝난 턴은 잇지 않는다.
+    let failed = lab.agy_payload(AGY_ROLE, AGY_ROLE, &[("fullyIdle", JValue::Bool(true)), ("continuationActive", JValue::Bool(false)), ("terminationReason", text("ERROR"))]);
+    assert_eq!(lab.agy_answer("stop", &failed), JValue::Obj(Vec::new()));
+
+    let launched = lab.assigned("developer#2", "T-0001");
+    assert_eq!(lab.agy_stop(&launched, &launched, true, false), None);
+    let more = lab.agy_stop(&launched, &launched, false, false).unwrap();
+    assert!(more.contains("뒤에서 도는 명령이나 서브에이전트가 있다"), "{more}");
+    assert_eq!(lab.agy_stop(&launched, &launched, false, true), None);
+    assert!(!pm_infra::paths::session_file(&lab.engine_home(), lab.row("developer#2").id, "turn").exists(), "지켜보는 프로세스만 적는다");
 }
 
 #[test]

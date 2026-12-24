@@ -5,7 +5,7 @@
 use crate::session_assign::{launch_unit, running_text, values_text};
 use crate::session_cmd::open_command;
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::session_rules::{parse_session_name, NoticeReason, SessionRole, NOTICE_ASKED};
+use pm_core::session_rules::{parse_session_name, quoted_command, NoticeReason, SessionRole, NOTICE_ASKED};
 use pm_core::worktree_records::{OpenedBy, SessionRow};
 use pm_infra::clock::{iso_seconds, parse_iso_seconds, UtcInstant};
 use pm_infra::ctx::Ctx;
@@ -195,7 +195,7 @@ fn table(ctx: &Ctx, rows: &[&Shown]) -> Result<Vec<String>, PmError> {
             lines.push(format!("상태를 모르는 세션: {}. {reason}", shown.row.name));
         }
         if let Some(attention) = &shown.attention {
-            let open = shown.open_command.as_ref().map(|command| format!(". 여는 명령 `{command}`")).unwrap_or_default();
+            let open = shown.open_command.as_ref().map(|command| format!(". 여는 명령 {}", quoted_command(command))).unwrap_or_default();
             lines.push(format!("확인할 세션: {}. {attention}{open}", shown.row.name));
         }
         if let Some(configured) = differs(shown) {

@@ -8,7 +8,8 @@ use crate::process::{
     child_path, run_captured, CaptureError, Captured, ChildEnv, ExecSearch, InterruptGuard, LaunchError, MonotonicClock, SpawnSpec,
     INTERRUPTED_TYPE_NAME,
 };
-use pm_core::conf_schema::{HARNESS_CHOICES, REASONING_ALLOWED};
+use pm_core::conf_schema::REASONING_ALLOWED;
+use pm_core::delegate_run_rules::RUN_HARNESSES;
 use pm_core::delegate_run_rules::WRITE_ROLES;
 use pm_core::exit::EngineError;
 use pm_pycompat::pyfmt::{py_repr_str, py_strip};
@@ -114,15 +115,20 @@ fn lookup<V: Copy>(table: &[(&str, V)], key: &str) -> Option<V> {
 
 // ── 검증·권한 ────────────────────────────────────────────────────────────
 
-/// 지원 하네스만 통과시킨다.
+/// `pm delegate` 와 추가 리뷰가 띄우는 하네스만 통과시킨다.
 pub fn validate_harness(harness: &str) -> Result<&str, HarnessContractError> {
-    if HARNESS_CHOICES.contains(&harness) {
+    known_harness(harness, &RUN_HARNESSES)
+}
+
+/// `known` 에 있는 하네스만 통과시킨다.
+pub fn known_harness<'h>(harness: &'h str, known: &[&str]) -> Result<&'h str, HarnessContractError> {
+    if known.contains(&harness) {
         return Ok(harness);
     }
     Err(HarnessContractError::new(format!(
         "미지원 harness {} — 지원: {}. 말없는 대체 동작 금지(명시 등록 요구).",
         py_repr_str(harness),
-        HARNESS_CHOICES.join(", ")
+        known.join(", ")
     )))
 }
 
@@ -599,6 +605,8 @@ pub enum ListingParse {
     JsonSlug,
     /// `opencode api GET /api/model --standalone` — `data[]` 의 `providerID/id`, `variants[].id`, `limit`.
     OpencodeApiModel,
+    /// `agy models` — 줄마다 모델 이름, 탭, 표시 이름.
+    AgyModels,
 }
 
 /// 모델 값이 어디서 오는가.
@@ -621,7 +629,7 @@ pub struct ModelSource {
 }
 
 /// 모델 원천 표(선언 순서).
-pub static MODEL_SOURCE: [(&str, ModelSource); 3] = [
+pub static MODEL_SOURCE: [(&str, ModelSource); 4] = [
     (
         "claude",
         ModelSource {
@@ -647,6 +655,15 @@ pub static MODEL_SOURCE: [(&str, ModelSource); 3] = [
             value_format: "provider/model",
             how_to_check: "`opencode api GET /api/model --standalone`",
             failure_note: " (opencode 2.x 가 있어야 합니다)",
+        },
+    ),
+    (
+        "agy",
+        ModelSource {
+            kind: ModelSourceKind::Live { command: &["agy", "models"], parse: ListingParse::AgyModels },
+            value_format: "agy 가 보이는 모델 id",
+            how_to_check: "`agy models`",
+            failure_note: "",
         },
     ),
 ];
@@ -702,14 +719,20 @@ impl ListingParse {
         match self {
             ListingParse::JsonSlug => "json-slug",
             ListingParse::OpencodeApiModel => "opencode-api-model",
+            ListingParse::AgyModels => "agy-models",
         }
     }
 
     /// 조회 산출 → 모델 목록. 형식이 다르면 오류(빈 목록으로 바꾸지 않는다).
     pub fn parse(self, output: &str) -> Result<ModelListing, HarnessContractError> {
-        let document = loads(output).map_err(|error| not_json(&error))?;
+        let json = || loads(output).map_err(|error| not_json(&error));
         match self {
+            ListingParse::AgyModels => {
+                let models = output.lines().filter(|line| !line.trim().is_empty()).map(agy_model).collect::<Result<_, _>>()?;
+                Ok(ModelListing { models, variants: None, limits: None })
+            }
             ListingParse::JsonSlug => {
+                let document = json()?;
                 let Some(JValue::Arr(entries)) = document.get("models") else {
                     return Err(HarnessContractError::new("`models` 배열이 없다"));
                 };
@@ -723,6 +746,7 @@ impl ListingParse {
                 Ok(ModelListing { models: slugs, variants: None, limits: None })
             }
             ListingParse::OpencodeApiModel => {
+                let document = json()?;
                 let Some(JValue::Arr(entries)) = document.get("data") else {
                     return Err(HarnessContractError::new("`data` 배열이 없다"));
                 };
@@ -748,6 +772,19 @@ impl ListingParse {
             }
         }
     }
+}
+
+/// `agy models` 한 줄의 모델 이름. 뒤에 표시 이름이 없거나 이름의 꼴이 아니면 다른 글(로그인하라는 말 따위)이다.
+fn agy_model(line: &str) -> Result<String, HarnessContractError> {
+    let name = line.trim_start().split_whitespace().next().unwrap_or_default();
+    let named = name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c))
+        && line.split_whitespace().nth(1).is_some();
+    if !named {
+        let shown: String = line.trim().chars().take(LISTING_ENTRY_CHARS).collect();
+        return Err(HarnessContractError::new(format!("모델 줄 형식이 아니다: {shown}")));
+    }
+    Ok(name.to_string())
 }
 
 /// 원천의 조회 명령을 사람이 보는 꼴(빈칸으로 이음).
@@ -1082,12 +1119,25 @@ mod tests {
     #[test]
     fn model_source_table_covers_every_harness() {
         let names: Vec<&str> = MODEL_SOURCE.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, HARNESS_CHOICES);
+        assert_eq!(names, pm_core::conf_schema::HARNESS_CHOICES);
         assert_eq!(
             model_source("codex").unwrap().kind,
             ModelSourceKind::Live { command: &["codex", "debug", "models"], parse: ListingParse::JsonSlug }
         );
         assert_eq!(ListingParse::JsonSlug.name(), "json-slug");
+    }
+
+    /// agy 의 목록은 줄이다. 표시 이름은 섞이지 않고, 로그인하라는 글은 모델 이름이 아니다. `pm delegate` 가 띄우는 하네스는 셋 그대로다.
+    #[test]
+    fn agy_models_are_lines() {
+        let models = |output: &str| ListingParse::AgyModels.parse(output).map(|listing| listing.models);
+        let listed = models("gemini-4-neon-high\tGemini 4 Neon (High)\r\n\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\n").unwrap();
+        assert_eq!(listed, ["gemini-4-neon-high", "claude-opus-5-5-low"]);
+        for bad in ["Please sign in to view available models.", "gemini-4-neon-high", "-x\tX", "a/b\tX", "ok-1\tOK\nerror: 끊김"] {
+            assert!(models(bad).unwrap_err().message().starts_with("모델 줄 형식이 아니다: "), "{bad}");
+        }
+        assert!(validate_harness("agy").unwrap_err().message().contains("지원: claude, codex, opencode."));
+        assert_eq!(known_harness("agy", &pm_core::conf_schema::HARNESS_CHOICES).unwrap(), "agy");
     }
 
     /// F-003: 조회 중 Ctrl+C 깃발이 서 있으면 조회 트리를 끊고 종류 `KeyboardInterrupt` 엔진 오류로 올린다(기억에 남기지 않는다).

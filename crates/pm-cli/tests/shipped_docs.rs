@@ -911,6 +911,17 @@ fn adopt_and_entry_docs_enumerate_every_template_target() {
     }
 }
 
+/// agy 안내의 지우기 규칙은 `pm` 이 띄우는 세션에 주는 규칙 그대로다.
+#[test]
+fn the_agy_readme_shows_the_engine_deletion_rules() {
+    let readme = doc("templates/agy/README.md");
+    for os in [pm_core::platform::Os::Other, pm_core::platform::Os::Windows] {
+        for rule in pm_core::agy_session_rules::deletion_rules(os) {
+            assert!(readme.lines().any(|line| line == rule), "{rule}");
+        }
+    }
+}
+
 /// agy 는 규칙 파일 하나를 24,000바이트에서 자른다. agy 가 함께 읽는 자리의 `AGENTS.md` 판은 모두 그보다 작다.
 #[test]
 fn agents_md_fits_the_agy_rule_file_limit() {

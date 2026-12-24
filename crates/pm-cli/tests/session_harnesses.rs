@@ -1,4 +1,4 @@
-//! Codex 와 OpenCode 에서 같은 흐름과, 하네스마다 다른 깨우기(AT-011).
+//! Codex, OpenCode, agy 에서 같은 흐름과, 하네스마다 다른 깨우기(AT-011).
 
 use crate::session_support::{write, SessionLab, CLUSTER, SLOT, TASK};
 use pm_core::session_rules::submit_records;
@@ -21,8 +21,8 @@ fn api_calls(lab: &SessionLab) -> Vec<(String, String, String)> {
 
 /// 맡기기부터 리뷰, 새 대화, 끝내기까지. 기록과 편지는 Claude 와 같다.
 #[test]
-fn the_same_cycle_in_both_harnesses() {
-    for (harness, values, hard) in [("codex", "codex gpt-5.5 high", "codex gpt-5.5-hard high"), ("opencode", "opencode ollama/glm high", "opencode ollama/glm-hard high")] {
+fn the_same_cycle_in_every_harness() {
+    for (harness, values, hard) in [("codex", "codex gpt-5.5 high", "codex gpt-5.5-hard high"), ("opencode", "opencode ollama/glm high", "opencode ollama/glm-hard high"), ("agy", "agy gemini-a", "agy gemini-a-hard")] {
         let lab = SessionLab::of(harness, &format!("cycle-{harness}"));
         let pm = lab.open_pm();
         let out = lab.shell(&pm, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
@@ -36,29 +36,33 @@ fn the_same_cycle_in_both_harnesses() {
         assert!(joined.starts_with(&format!("developer 로 등록했다 (등록 번호 {}, task {TASK}, {harness}).\n맡은 일 1건\n  T-0001 구현, 슬롯 {SLOT}\n", row.id)), "{joined}");
         assert!(joined.contains("  글: 쿠폰 칸을 더한다\n=== .project_manager/board/tickets/rounds/T-0001/01-developer.md\n"), "{joined}");
 
-        // 일하는 중에 온 메시지. Codex 는 다음 도구 호출에서 알고, OpenCode 는 하네스가 글을 넣으므로 알림 줄이 없다.
+        // 일하는 중에 온 메시지. Codex 와 agy 는 다음 도구 호출에서 알고, OpenCode 는 하네스가 글을 넣으므로 알림 줄이 없다.
         lab.shell(&pm, "pm session send developer '빈 칸도 본다'").ok();
         let told = lab.next_text(&session);
-        assert_eq!(told.contains(NOTICE), harness == "codex", "{harness}: {told}");
+        assert_eq!(told.contains(NOTICE), harness != "opencode", "{harness}: {told}");
         assert!(lab.shell(&session, "pm session inbox").ok().contains("빈 칸도 본다"));
         assert!(!lab.next_text(&session).contains(NOTICE));
 
         lab.edit(&session, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
         assert_eq!(lab.editing(), [("a/x.txt".to_string(), row.id)]);
         lab.fill_round(&session, "T-0001/01-developer.md", "쿠폰 칸을 더했다.");
+        let waiter = (harness == "agy").then(|| lab.agy_waiter(&pm));
         let submitted = lab.shell(&session, "pm session submit T-0001 '쿠폰 칸'").run.unwrap();
         assert_eq!(submitted.code, 0, "{}{}", submitted.out, submitted.err);
         assert!(submitted.out.contains("제출: T-0001 → pm (메시지 3)\n"), "{}", submitted.out);
-        assert_eq!(submitted.err.contains("시험이 도는 동안 턴을 끝내지 않는다"), harness == "codex", "{}", submitted.err);
+        assert_eq!(submitted.err.contains("시험이 도는 동안 턴을 끝내지 않는다"), harness != "opencode", "{}", submitted.err);
         assert_eq!((lab.slot_commits(), lab.files_of("HEAD")), (vec!["T-0001 쿠폰 칸".to_string()], vec!["a/x.txt".to_string()]));
         let round = std::fs::read_to_string(lab.round("T-0001/01-developer.md")).unwrap();
         assert_eq!(submit_records(&round)[0].harness, harness);
-        assert!(lab.shell(&pm, "pm session inbox").ok().contains("구현 제출. 커밋 "));
-
-        // 사용자가 띄운 PM 이 제출로 깨어났다.
+        // 사용자가 띄운 PM 이 제출로 깨어났다. agy 의 PM 은 자기가 띄운 기다리는 명령이 끝나 깨어난다.
+        let inbox = match waiter {
+            Some(waiter) => String::from_utf8(waiter.wait_with_output().unwrap().stdout).unwrap(),
+            None => lab.shell(&pm, "pm session inbox").ok(),
+        };
+        assert!(inbox.contains("구현 제출. 커밋 "), "{inbox}");
         let woken = lab.launches().into_iter().filter(|launch| launch.session == pm).collect::<Vec<_>>();
-        assert_eq!(woken.len(), 1, "{harness}: {woken:?}");
-        assert!(woken[0].line().starts_with("[pm 메시지 3] main 의 developer 가 pm 에게 (T-0001). `pm session inbox` 를 실행해 읽는다."), "{woken:?}");
+        assert_eq!(woken.len(), usize::from(harness != "agy"), "{harness}: {woken:?}");
+        assert!(harness == "agy" || woken[0].line().starts_with("[pm 메시지 3] main 의 developer 가 pm 에게 (T-0001). `pm session inbox` 를 실행해 읽는다."), "{woken:?}");
 
         // 같은 세션에 다음 티켓을 맡기고 묶음을 리뷰한다.
         let out = lab.shell(&pm, "pm session assign developer T-0002 '둘째'").ok();

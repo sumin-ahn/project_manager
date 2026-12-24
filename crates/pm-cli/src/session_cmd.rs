@@ -13,7 +13,7 @@ use pm_core::bootstrap_report::posix_path_text;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::finish_rules::is_changed_test_path;
 use pm_core::review_state::{rejected_findings, review_engine_error};
-use pm_core::session_rules::{copula, mail_head, message_text_problem, parse_session_name, submit_records, Mail, MailKind, SessionRole, CONTENT_LIMIT_CHARS, PM_NAME, WatchTiming};
+use pm_core::session_rules::{copula, mail_head, message_text_problem, parse_session_name, quoted_command, submit_records, Mail, MailKind, SessionRole, CONTENT_LIMIT_CHARS, PM_NAME, WatchTiming};
 use pm_core::shell_render::shlex_quote;
 use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
 use pm_infra::clock::now_local;
@@ -31,7 +31,7 @@ use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::process::InterruptGuard;
 use pm_infra::session_board::{records_of, role_card, round_path, round_shown, shown, work_summary, TicketFacts};
 use pm_infra::session_commit::remove_files;
-use pm_infra::session_harness::{harness_for, unreachable_problem, SessionError, SessionState, STOP_FILE, TURN_FILE};
+use pm_infra::session_harness::{harness_for, unreachable_problem, Delivery, SessionError, SessionState, STOP_FILE, TURN_FILE};
 use pm_infra::session_next::next_lines;
 use pm_infra::session_store::{caller, mail, mails_after, mark_read, post, sessions_in_env, take_claim, NewMail};
 use pm_infra::session_watch::{ensure_watchers, run_watch};
@@ -577,7 +577,19 @@ fn cmd_join(ctx: &Ctx, name: &str, task: &str) -> Result<Exit, PmError> {
     for line in covered_lines(ctx, &records_of(ctx)?, &row, parsed.module.as_deref())? {
         ctx.out.line(&line);
     }
+    if waits_by_command(ctx, &row)? {
+        ctx.out.line("메시지를 받으려면 `pm session inbox --wait` 를 기다리지 않고 뒤에서 띄워 둔다(데몬으로 띄우지 않는다). 끝나면 그 출력대로 한다.");
+    }
     show_joined_work(ctx, &row)
+}
+
+/// 세션이 뒤에서 돌리는 `pm session inbox --wait` 로만 메시지를 받는 세션인가.
+fn waits_by_command(ctx: &Ctx, row: &SessionRow) -> Result<bool, PmError> {
+    match harness_for(ctx, &row.harness) {
+        Ok(harness) => Ok(harness.can(row).delivery == Delivery::ByCommand),
+        Err(SessionError::Engine(error)) => Err(error.into()),
+        Err(error) => Err(stop(error.to_string())),
+    }
 }
 
 /// 모듈 Developer 와 QA 가 고칠 수 있는 파일. 슬롯의 열린 일이 있으면 맡길 때의 범위이고, 없으면 지금 문서의 것이다.
@@ -734,9 +746,15 @@ fn cmd_inbox(ctx: &Ctx, wait: bool) -> Result<Exit, PmError> {
     }
     let guard = interrupt_guard()?;
     let harness = HarnessWatch::new();
+    let again = waits_by_command(ctx, &row)?;
     match wait_for_mail(&ctx.home, row.id, &row.session, WaitFor::Read, &WaitTiming::standard(), &|| harness.gone(), &|| guard.interrupted())? {
         // 기다리는 동안 일이 맡겨졌을 수 있다. 행을 다시 읽는다.
-        WaitEnd::Mail(_) | WaitEnd::TimedOut => show_unread(ctx, &registered(ctx)?, "새 메시지 없음"),
+        WaitEnd::Mail(_) | WaitEnd::TimedOut => {
+            if again {
+                ctx.out.line("먼저 `pm session inbox --wait` 를 뒤에서 다시 띄운다.");
+            }
+            show_unread(ctx, &registered(ctx)?, "새 메시지 없음")
+        }
         WaitEnd::Replaced | WaitEnd::Gone => {
             ctx.out.line("다른 기다림이 이어받았다");
             Ok(Exit::Success)
@@ -816,7 +834,7 @@ fn cmd_end(ctx: &Ctx, name: &str, task: Option<&str>, force: bool) -> Result<Exi
         ctx.out.line(&format!("취소한 일: {}. 라운드와 고치던 변경은 남아 있다", ended.dropped));
     }
     if let Some(reason) = ended.left {
-        let by_hand = open_command(ctx, row, true).map(|command| format!(". 아직 돌고 있으면 `{command}` 로 열어 끝낸다")).unwrap_or_default();
+        let by_hand = open_command(ctx, row, true).map(|command| format!(". 아직 돌고 있으면 {} 로 열어 끝낸다", quoted_command(&command))).unwrap_or_default();
         ctx.out.line(&format!("끄지 못함: {reason}{by_hand}"));
     }
     Ok(Exit::Success)

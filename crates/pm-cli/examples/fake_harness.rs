@@ -1,6 +1,6 @@
 //! 가짜 하네스 — 실제 하네스와 모델을 부르지 않는다. `pm delegate` 명령 시험(cargo)과 두 판 대조(`tools/twoway`)가 함께 쓴다.
 //!
-//! 표준 라이브러리만 쓴다(cargo 시험이 이 파일 하나를 `rustc` 로 따로 컴파일한다). 감싼 실행 파일(`codex`·`claude`·`opencode`, 만드는
+//! 표준 라이브러리만 쓴다(cargo 시험이 이 파일 하나를 `rustc` 로 따로 컴파일한다). 감싼 실행 파일(`codex`·`claude`·`opencode`·`agy`, 만드는
 //! 곳은 cargo 시험 도우미와 `tools/twoway/fake_harness.py` 의 `install`)이 상태 폴더 경로를 박아 부른다:
 //!
 //!   fake_harness <하네스 이름> <상태 폴더> [하네스 인자…]
@@ -32,11 +32,13 @@
 //! - `hold-<bg|agents|stop>` 파일이 있으면 없어질 때까지(30초까지) 답하지 않는다. 받은 때 `began`, 답한 뒤 `answered` 에 종류를 한 줄 적는다.
 //! - `--bg` 는 받은 환경 가운데 `CLAUDE_CODE_` 로 시작하는 이름을 `launch-env` 에 적는다.
 //!
-//! 상태 폴더에 `session-mode` 파일이 있으면 `codex` 와 `opencode` 도 세션 명령에 답한다(실제 0.166.0, 2.3.2 로 확인한 동작). 세션 파일과
+//! 상태 폴더에 `session-mode` 파일이 있으면 `codex`, `opencode`, `agy` 도 세션 명령에 답한다(실제 0.166.0, 2.3.2, 1.6.4 로 확인한 동작). 세션 파일과
 //! `launches`, `hold-`, `fail-`, `fail-next-`, `began`, `answered` 는 위와 같다.
 //! - `codex … exec [resume|fork <번호>] … -`: 종류 `exec`. `launches` 의 인자 끝에 표준 입력의 글을 더한다. 받은 환경의 이름을 `launch-env` 에
 //!   적고, `turn-<차례>.end`(첫 줄 종료 코드, 나머지 표준 오류)나 `turn-all.end` 가 생길 때까지 끝나지 않는다.
 //! - `codex queue … --thread <번호> --message <글>`: 종류 `queue`. `queue-reply`(첫 줄 종료 코드, 나머지 표준 오류)대로 끝난다. 없으면 0 이다.
+//! - `agy --input-format stream-json … --settings <파일>`: 종류 `exec`. 설정을 `settings-<차례>.json` 으로 베끼고, `turn-<차례>.out` 에 새로 생기는
+//!   줄을 도는 중에 낸다. 끝은 `codex` 와 같다. `.out` 이 없으면 끝에 성공한 결과 사건을 낸다. `agy models` 는 모델 두 줄이다.
 //! - `opencode service status`: `service-stopped` 파일이 있으면 `stopped`. 종류 `status`.
 //! - `opencode api <METHOD> <경로> …`: 종류는 하는 일의 이름(`create`, `fork`, `synthetic`, `active`, `list`, `get`, `rename`, `delete`,
 //!   `interrupt`, `permission`, `form`). `api` 에 `<METHOD>\t<경로>\t<몸>` 을 적는다. 꺼진 서비스는 켜고 받은 환경의 이름을 `service-env` 에 적는다.
@@ -488,6 +490,55 @@ fn codex_session_command(state: &Path, args: &[String]) -> ExitCode {
     })
 }
 
+/// 세션 노릇을 하는 `agy`.
+fn agy_session_command(state: &Path, args: &[String]) -> ExitCode {
+    if args == ["models"] {
+        eprintln!("Fetching available models...");
+        println!("gemini-a\tGemini A\ngemini-a-hard\tGemini A (Hard)");
+        return ExitCode::SUCCESS;
+    }
+    let word_after = |name: &str| args.iter().position(|word| word == name).and_then(|at| args.get(at + 1)).cloned();
+    if args.get(..4).map(|head| head.join(" ")).as_deref() != Some("--input-format stream-json --output-format stream-json") {
+        return fail(&format!("모르는 인자 {args:?}\n"), USAGE_EXIT);
+    }
+    let Some(settings) = word_after("--settings").and_then(|path| fs::read_to_string(path).ok()) else { return fail("--settings 파일이 없다\n", USAGE_EXIT) };
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).expect("표준 입력");
+    let line = body_text(&input, "content").expect("content");
+    gated(state, "exec", || {
+        let number = next_launch(state);
+        let from = word_after("--conversation").unwrap_or_default();
+        let (how, id) = if from.is_empty() { ("new", format!("a9100000-{number:04x}-4000-8000-{number:012x}")) } else { ("resume", from.clone()) };
+        fs::write(state.join(format!("settings-{number}.json")), settings).expect("설정 베끼기");
+        write_env_names(&state.join("launch-env"));
+        println!("{{\"event\":\"init\",\"conversation_id\":{}}}", json_text(&id));
+        std::io::stdout().flush().expect("표준 출력");
+        record_launch(state, how, &id, &from, args, &line);
+        let (out, end, all) = (state.join(format!("turn-{number}.out")), state.join(format!("turn-{number}.end")), state.join("turn-all.end"));
+        let mut told = 0;
+        for _ in 0..3000 {
+            // 끝을 먼저 본다. 끝보다 앞서 적은 출력을 빠뜨리지 않는다.
+            let ended = fs::read_to_string(&end).ok().filter(|text| text.contains('\n')).or_else(|| all.exists().then(|| "0\n".to_string()));
+            let text = read_or(&out, "");
+            let whole = text.rfind('\n').map_or(0, |at| at + 1);
+            if whole > told {
+                print!("{}", &text[told..whole]);
+                std::io::stdout().flush().expect("표준 출력");
+                told = whole;
+            }
+            let Some(ended) = ended else {
+                sleep(Duration::from_millis(20));
+                continue;
+            };
+            if !out.exists() {
+                println!("{{\"event\":\"result\",\"result\":{{\"conversation_id\":{},\"status\":\"SUCCESS\",\"response\":\"\"}}}}", json_text(&id));
+            }
+            return end_with(&ended);
+        }
+        fail("turn-end 파일이 없다\n", 9)
+    })
+}
+
 /// JSON 몸에서 글 칸 하나(이 가짜가 받는 몸은 엔진이 만든 한 줄이다).
 fn body_text(body: &str, key: &str) -> Option<String> {
     let start = body.find(&format!("\"{key}\": \""))? + key.len() + 5;
@@ -684,6 +735,7 @@ fn main() -> ExitCode {
         match harness.as_str() {
             "codex" => return codex_session_command(state, args),
             "opencode" => return opencode_session_command(state, args),
+            "agy" => return agy_session_command(state, args),
             _ => {}
         }
     }

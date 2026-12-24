@@ -9,11 +9,10 @@ use crate::harness::contract::harness_supports_resume;
 use crate::harness::delegate_run::extract_reply;
 use crate::out::Out;
 use crate::raw_output::{raw_records, raw_storage, RawRecordError};
-use pm_core::conf_schema::HARNESS_CHOICES;
 use pm_core::delegate_errors::DelegateError;
 use pm_core::delegate_run_rules::{
     additional_reviewer_raw_answer, delegate_raw_stdout, select_attached_raw_record, AttachedRaw, ATTACH_RAW_SECTION_TITLE,
-    DELEGATE_RAW_STDOUT_MARKER, RESUME_FIELD_TICKET,
+    DELEGATE_RAW_STDOUT_MARKER, RESUME_FIELD_TICKET, RUN_HARNESSES,
 };
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
@@ -75,7 +74,7 @@ fn attached_record_reply(record: &JValue, raw_path: &Path) -> Result<String, Del
         extract_reply(harness, delegate_raw_stdout(&content, &shown)?)?
     } else {
         let answer = additional_reviewer_raw_answer(&content);
-        match harness.filter(|name| HARNESS_CHOICES.contains(name)) {
+        match harness.filter(|name| RUN_HARNESSES.contains(name)) {
             Some(harness) => extract_reply(harness, &answer)?,
             // 사용자 지정 리뷰어 명령의 raw 회신 자리는 이미 최종 회신 글이다.
             None => Some(answer),

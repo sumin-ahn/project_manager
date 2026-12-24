@@ -58,10 +58,11 @@ pub struct HarnessProfile {
     pub wall_timeout: f64,
 }
 
-pub const HARNESS_PROFILES: [(&str, HarnessProfile); 3] = [
+pub const HARNESS_PROFILES: [(&str, HarnessProfile); 4] = [
     ("codex", HarnessProfile { progress_signal: PROGRESS_SIGNAL_EVENT_STREAM, startup_watchdog: false, idle_timeout: CLOUD_IDLE_TIMEOUT_SEC, wall_timeout: CLOUD_WALL_TIMEOUT_SEC }),
     ("claude", HarnessProfile { progress_signal: PROGRESS_SIGNAL_EVENT_STREAM, startup_watchdog: false, idle_timeout: CLOUD_IDLE_TIMEOUT_SEC, wall_timeout: CLOUD_WALL_TIMEOUT_SEC }),
     ("opencode", HarnessProfile { progress_signal: PROGRESS_SIGNAL_EVENT_STREAM, startup_watchdog: true, idle_timeout: LOCAL_GPU_IDLE_TIMEOUT_SEC, wall_timeout: LOCAL_GPU_WALL_TIMEOUT_SEC }),
+    ("agy", HarnessProfile { progress_signal: PROGRESS_SIGNAL_EVENT_STREAM, startup_watchdog: false, idle_timeout: CLOUD_IDLE_TIMEOUT_SEC, wall_timeout: CLOUD_WALL_TIMEOUT_SEC }),
 ];
 /// 모르는 하네스 — 진행 신호를 모르므로 무진행 판정을 하지 않고 벽시계는 가장 관대한 값.
 pub const UNKNOWN_HARNESS_PROFILE: HarnessProfile =

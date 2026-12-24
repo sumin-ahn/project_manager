@@ -25,14 +25,19 @@ const HOME_IGNORE: &str = ".project_manager/.local/\nwork/\n.repos/\n.project_ma
 const CONF: &str = "delegate.developer.harness=claude\ndelegate.developer.model=sonnet\ndelegate.developer.reasoning=high\n\
 delegate.developer.hard.harness=claude\ndelegate.developer.hard.model=opus\ndelegate.developer.hard.reasoning=high\n\
 delegate.code-reviewer.harness=claude\ndelegate.code-reviewer.model=fable\n";
-/// 시험이 연 Codex, OpenCode PM 의 번호.
+/// 시험이 연 Codex, OpenCode, agy PM 의 번호.
 pub const CODEX_PM: &str = "019c0de0-9999-7000-8000-000000000001";
 pub const OPENCODE_PM: &str = "ses_pm0000000000000000000001";
+pub const AGY_PM: &str = "a9100000-9999-4000-8000-000000000001";
+/// 시험이 연 agy 역할 세션과 agy 서브에이전트의 번호.
+pub const AGY_ROLE: &str = "a9100000-bbbb-4000-8000-000000000001";
+pub const AGY_CHILD: &str = "a9100000-cccc-4000-8000-000000000001";
 
 /// 하네스 세션 번호의 꼴로 안 하네스와 도구 명령의 환경에 두는 변수.
 pub fn harness_of(session: &str) -> (&'static str, &'static str) {
     match session {
         id if id.starts_with("019c0de0-") => ("codex", "CODEX_THREAD_ID"),
+        id if id.starts_with("a9100000-") => ("agy", "ANTIGRAVITY_ROOT_CONVERSATION_ID"),
         id if id.starts_with("ses_") => ("opencode", "OPENCODE_SESSION_ID"),
         _ => ("claude", "CLAUDE_CODE_SESSION_ID"),
     }
@@ -43,9 +48,12 @@ fn conf_of(harness: &str) -> String {
     let [normal, hard, review] = match harness {
         "codex" => ["gpt-5.5", "gpt-5.5-hard", "gpt-5.5-review"],
         "opencode" => ["ollama/glm", "ollama/glm-hard", "ollama/glm-review"],
+        "agy" => ["gemini-a", "gemini-a-hard", "gemini-a-review"],
         _ => return CONF.to_string(),
     };
-    CONF.replace("=claude\n", &format!("={harness}\n")).replace("=sonnet\n", &format!("={normal}\n")).replace("=opus\n", &format!("={hard}\n")).replace("=fable\n", &format!("={review}\n"))
+    // agy 는 추론 값을 받지 않는다.
+    let conf: String = CONF.split_inclusive('\n').filter(|line| harness != "agy" || !line.contains(".reasoning=")).collect();
+    conf.replace("=claude\n", &format!("={harness}\n")).replace("=sonnet\n", &format!("={normal}\n")).replace("=opus\n", &format!("={hard}\n")).replace("=fable\n", &format!("={review}\n"))
 }
 
 /// 구현 양식의 배운 점 자리표시.
@@ -137,6 +145,13 @@ impl Launched {
     pub fn line(&self) -> &str {
         self.args.last().map(String::as_str).unwrap_or_default()
     }
+}
+
+/// agy 의 `pre-invocation` 의 답 — 모델에 넣은 글과 턴을 멈춘 글.
+#[derive(Debug, Default, PartialEq)]
+pub struct Said {
+    pub model: String,
+    pub stopped: Option<String>,
 }
 
 /// 기다리는 훅 프로세스 하나. 버려질 때 끊고 거둔다.
@@ -276,6 +291,7 @@ impl SessionLab {
         let pm_session = match harness {
             "codex" => CODEX_PM,
             "opencode" => OPENCODE_PM,
+            "agy" => AGY_PM,
             _ => PM_SESSION,
         };
         let lab = SessionLab { slots, home, bin, state, permission: "auto", env: Vec::new(), pm_session, watch_locks };
@@ -451,6 +467,7 @@ impl SessionLab {
         match harness_of(session).0 {
             "codex" => return self.before_codex_tool(session, tool, &input),
             "opencode" => return self.before_opencode_tool(session, tool, input),
+            "agy" => return self.before_agy_tool(session, tool, &input),
             _ => {}
         }
         let payload = self.payload("PreToolUse", session, &[("tool_name", text(tool)), ("tool_input", input)]);
@@ -491,6 +508,89 @@ impl SessionLab {
         loads(&run.out).unwrap()
     }
 
+    /// agy 의 모델 호출 앞 훅과 도구 앞 훅.
+    fn before_agy_tool(&self, session: &str, tool: &str, input: &JValue) -> (String, Option<String>) {
+        let told = self.agy_turn(session, session, 1, "");
+        assert_eq!(told.stopped, None);
+        (told.model, self.agy_judged(session, session, tool, input))
+    }
+
+    /// 공통 도구 이름과 인자를 agy 의 것으로 바꿔 부른 도구 앞 훅.
+    fn agy_judged(&self, session: &str, root: &str, tool: &str, input: &JValue) -> Option<String> {
+        let field = |key: &str| input.get(key).cloned().unwrap_or(JValue::Null);
+        match (tool, input.get("file_path")) {
+            ("Bash", _) => self.agy_tool(session, root, "run_command", object(&[("CommandLine", field("command"))])),
+            ("Write" | "Edit", Some(path)) => self.agy_tool(session, root, "write_file", object(&[("Path", path.clone()), ("Content", field("content"))])),
+            _ => self.agy_tool(session, root, tool, input.clone()),
+        }
+    }
+
+    /// agy 의 훅 입력. `root` 가 `conversation` 과 다르면 서브에이전트다.
+    pub fn agy_payload(&self, conversation: &str, root: &str, extra: &[(&str, JValue)]) -> String {
+        let here = text(&self.home.display().to_string());
+        let mut pairs = vec![
+            ("conversationId", text(conversation)),
+            ("rootConversationId", text(root)),
+            ("cwd", here.clone()),
+            ("modelName", text("gemini-helium-low")),
+            ("workspacePaths", JValue::Arr(vec![here])),
+        ];
+        pairs.extend(extra.iter().cloned());
+        dumps(&object(&pairs), JsonLayout::OneLine)
+    }
+
+    /// `pm hook agy <이름>` 의 답. 종료 0, ASCII JSON 한 줄, 표준 오류 0바이트여야 한다.
+    pub fn agy_answer(&self, name: &str, input: &str) -> JValue {
+        let run = self.run_with(self.pm_command(None, &["hook", "agy", name]), input);
+        assert_eq!((run.code, run.err.as_str()), (0, ""), "{name} {input}: {}", run.out);
+        assert!(run.out.is_ascii() && run.out.ends_with('\n') && run.out.lines().count() == 1, "{name} {input}: {:?}", run.out);
+        loads(&run.out).unwrap()
+    }
+
+    /// agy 의 도구 호출 하나의 거부 글.
+    pub fn agy_tool(&self, conversation: &str, root: &str, name: &str, args: JValue) -> Option<String> {
+        let call = object(&[("args", args), ("id", text("t1")), ("name", text(name))]);
+        let answer = self.agy_answer("pre-tool", &self.agy_payload(conversation, root, &[("toolCall", call)]));
+        match answer.get("decision").and_then(JValue::as_str) {
+            Some("allow") => None,
+            Some("deny") => Some(answer.get("reason").and_then(JValue::as_str).unwrap().to_string()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// agy 의 모델 호출 앞 훅.
+    pub fn agy_turn(&self, conversation: &str, root: &str, invocation: i128, input: &str) -> Said {
+        let extra = [("invocationNum", JValue::Int(invocation)), ("initialNumSteps", JValue::Int(1)), ("lastUserInput", text(input))];
+        let answer = self.agy_answer("pre-invocation", &self.agy_payload(conversation, root, &extra));
+        let Some(JValue::Arr(steps)) = answer.get("injectSteps") else {
+            assert_eq!(answer, JValue::Obj(Vec::new()));
+            return Said::default();
+        };
+        let field = |step: &str, key: &str| steps[0].get(step).and_then(|step| step.get(key)).and_then(JValue::as_str).map(str::to_string);
+        let stopped = field("errorMessage", "userMessage");
+        assert_eq!(answer.get("terminationBehavior").and_then(JValue::as_str), stopped.is_some().then_some("terminate"));
+        Said { model: field("systemMessage", "systemMessage").unwrap_or_default(), stopped }
+    }
+
+    /// agy 의 턴이 끝날 때의 훅. 턴을 이으면 그 글이다.
+    pub fn agy_stop(&self, conversation: &str, root: &str, idle: bool, continued: bool) -> Option<String> {
+        let extra = [("fullyIdle", JValue::Bool(idle)), ("continuationActive", JValue::Bool(continued)), ("terminationReason", text("NO_TOOL_CALL"))];
+        let answer = self.agy_answer("stop", &self.agy_payload(conversation, root, &extra));
+        if answer == JValue::Obj(Vec::new()) {
+            return None;
+        }
+        assert_eq!(answer.get("decision").and_then(JValue::as_str), Some("continue"));
+        Some(answer.get("reason").and_then(JValue::as_str).unwrap().to_string())
+    }
+
+    /// agy 세션이 뒤에서 돌리는 `pm session inbox --wait`. 잠금을 쥘 때까지 기다린다.
+    pub fn agy_waiter(&self, session: &str) -> Child {
+        let child = self.spawn_pm(session, &["session", "inbox", "--wait"]);
+        let id = self.records().by_session(session).unwrap().id;
+        self.until("기다리는 명령", || pm_infra::session_wake::waiter_present(&self.engine_home(), id).unwrap());
+        child
+    }
+
     /// OpenCode 의 모델 호출 앞 훅과 도구 앞 훅.
     fn before_opencode_tool(&self, session: &str, tool: &str, input: JValue) -> (String, Option<String>) {
         // 도구를 부르는 세션은 서비스의 도는 목록에 있다.
@@ -528,6 +628,13 @@ impl SessionLab {
                 String::new()
             }
             "opencode" => self.opencode_hook("event", session, session, &[("type", text("session.compaction.ended"))]).exits_with(0),
+            "agy" => {
+                let fill = |pct| pm_infra::session_store::write_fill(&self.engine_home(), session, pct).unwrap();
+                fill(90);
+                self.agy_turn(session, session, 1, "");
+                fill(30);
+                String::new()
+            }
             _ => {
                 let path = self.state.join(format!("transcript-{session}.jsonl"));
                 let count = std::fs::read_to_string(&path).unwrap_or_default().lines().count();
@@ -580,6 +687,7 @@ impl SessionLab {
                 let denied = self.opencode_hook("tool", "ses_child00000000000000000001", session, &[("tool_name", text(tool)), ("tool_input", input)]).exits_with(0);
                 (!denied.is_empty()).then_some(denied)
             }
+            "agy" if child => self.agy_judged(AGY_CHILD, session, tool, &input),
             _ => self.before_tool(session, tool, input).1,
         }
     }
@@ -788,11 +896,13 @@ impl SessionLab {
         session
     }
 
-    /// 방금 맡겨 아직 등록하지 않은 세션의 번호. Codex 의 턴은 지켜보는 프로세스가 띄우므로(시험이 막아 둔다) 시험이 번호를 정한다.
+    /// 방금 맡겨 아직 등록하지 않은 세션의 번호. Codex 와 agy 의 턴은 지켜보는 프로세스가 띄우므로(시험이 막아 둔다) 시험이 번호를 정한다.
     pub fn launched(&self) -> String {
         let row = self.unregistered();
-        if row.harness == "codex" {
-            return format!("019c0de0-aaaa-7000-{:04x}-{:012x}", row.id, self.mails().len());
+        match row.harness.as_str() {
+            "codex" => return format!("019c0de0-aaaa-7000-{:04x}-{:012x}", row.id, self.mails().len()),
+            "agy" => return format!("a9100000-aaaa-4000-{:04x}-{:012x}", row.id, self.mails().len()),
+            _ => {}
         }
         let title = format!("name\t{TASK} {}", row.name);
         let named = |session: &str| std::fs::read_to_string(self.state.join("sessions").join(session)).unwrap().lines().any(|line| line == title);

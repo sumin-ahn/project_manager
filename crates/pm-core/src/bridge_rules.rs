@@ -572,8 +572,8 @@ pub fn bridge_conf_updates(values: &[(String, String)]) -> Result<Vec<(String, O
         put(&mut updates, &new, Some(moved));
     }
     if let Some(window) = shared_window {
-        for harness in crate::conf_schema::HARNESS_CHOICES {
-            let key = format!("harness.{harness}.ctx_window_tokens");
+        for harness in crate::ctx_recovery::CtxHarness::ALL {
+            let key = format!("harness.{}.ctx_window_tokens", harness.as_str());
             if !has(&key) && !updates.iter().any(|(known, _)| *known == key) {
                 put(&mut updates, &key, Some(window.clone()));
             }

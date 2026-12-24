@@ -19,7 +19,7 @@ use pm_core::exit::{EngineError, PmError};
 use pm_core::review_contract::has_undecided_findings;
 use pm_core::review_state::{parse_pm_review_accepted, review_residual, review_resolution_input_problem, PM_DIRECT_TIER};
 use pm_core::module_rules::only_module;
-use pm_core::session_rules::{NoticeReason, ReviewStage, SessionRole, NOTICE_ASKED};
+use pm_core::session_rules::{quoted_command, NoticeReason, ReviewStage, SessionRole, NOTICE_ASKED};
 use pm_core::ticket_access::{area_owner_in_use, distinct_area_owners, in_default_view, ViewInputs};
 use pm_core::worktree_records::{OpenedBy, SessionRow};
 use pm_pycompat::pyyaml::Value;
@@ -345,7 +345,7 @@ fn stuck_items(ctx: &Ctx, records: &Records, task: &str) -> Vec<NextItem> {
         .filter_map(|(row, work)| {
             let reason = work.notice.as_deref().filter(|notice| *notice != NOTICE_ASKED).and_then(NoticeReason::from_notice)?;
             let open = harness_for(ctx, &row.harness).ok().filter(|_| row.opened_by == OpenedBy::Pm).and_then(|harness| harness.open_command(row));
-            let open = open.map(|command| format!(". 사용자가 `{command}` 로 열어 본다")).unwrap_or_default();
+            let open = open.map(|command| format!(". 사용자가 {} 로 열어 본다", quoted_command(&command))).unwrap_or_default();
             Some(stuck(format!("{} {}. {}{open}", work.target(), row.name, reason.describe())))
         })
         .collect()

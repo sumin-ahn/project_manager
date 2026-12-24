@@ -362,6 +362,11 @@ pub fn turn_line(task: &str, name: &str) -> String {
     format!("[pm-session] 이 세션은 task {task} 의 {name} {}. 맡은 일과 다음 명령은 `pm session` 이 보인다", copula(name))
 }
 
+/// 여는 명령을 문장에 넣을 때의 글. 두 줄로 된 명령은 줄마다 감싼다.
+pub fn quoted_command(command: &str) -> String {
+    command.lines().map(|line| format!("`{line}`")).collect::<Vec<_>>().join(" 다음 ")
+}
+
 /// 새 세션에 주는 첫 글.
 pub fn first_line(name: &str, task: &str) -> String {
     format!("[pm] 이 세션은 {task} 의 {name} {}. `pm session join {name} --task {task}` 을 실행하고 그 출력의 일을 한다.", copula(name))
@@ -988,6 +993,12 @@ mod tests {
             first_line("developer", "main"),
             "[pm] 이 세션은 main 의 developer 다. `pm session join developer --task main` 을 실행하고 그 출력의 일을 한다."
         );
+    }
+
+    #[test]
+    fn commands_are_quoted_line_by_line() {
+        assert_eq!(quoted_command("claude attach 5e55"), "`claude attach 5e55`");
+        assert_eq!(quoted_command("cd /h\nagy --conversation c1"), "`cd /h` 다음 `agy --conversation c1`");
     }
 
     #[test]

@@ -26,7 +26,7 @@ use pm_infra::delegate_cluster_review::{
 };
 use pm_infra::delegate_collect::{collect_cluster_copy, collect_ticket_copy};
 use pm_infra::delegate_config::{
-    resolve_delegate, resolve_fallback, resolved_delegate_profile, validate_reasoning, Resolved,
+    resolve_delegate, resolve_fallback, resolved_delegate_profile, runnable, validate_reasoning, Resolved,
 };
 use pm_infra::delegate_copy_store::{CopyCwd, CopyError};
 use pm_infra::delegate_execute::{
@@ -222,11 +222,11 @@ fn run_checked(ctx: &Ctx, args: &RunArgs, cwd: &Path, guard: &InterruptGuard) ->
     };
     let cli_override = args.harness.as_deref().is_some_and(|value| !value.is_empty()) && args.model.as_deref().is_some_and(|value| !value.is_empty());
     let profile_source = if cli_override { CLI_OVERRIDE_SOURCE } else { LOCAL_CONF_SOURCE };
-    let primary = match resolve_delegate(&conf, &args.role, tier, args.harness.as_deref(), args.model.as_deref(), args.reasoning.as_deref()) {
+    let primary = match resolve_delegate(&conf, &args.role, tier, args.harness.as_deref(), args.model.as_deref(), args.reasoning.as_deref()).and_then(runnable) {
         Ok(resolved) => resolved,
         Err(error) => return Ok(conf_failure(out, &error, &conf_path)),
     };
-    let mut fallback = match resolve_fallback(&conf, &args.role, tier) {
+    let mut fallback = match resolve_fallback(&conf, &args.role, tier).and_then(|fallback| fallback.map(runnable).transpose()) {
         Ok(fallback) => fallback,
         Err(error) => return Ok(conf_failure(out, &error, &conf_path)),
     };

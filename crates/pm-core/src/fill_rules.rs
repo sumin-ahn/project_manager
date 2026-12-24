@@ -78,6 +78,8 @@ const PREVIEW_CHARS: usize = 80;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptTransport {
     Stdin,
+    /// 표준 입력의 사건 한 줄.
+    StdinEvent,
     File,
 }
 
@@ -91,10 +93,11 @@ pub struct FillDriver {
 }
 
 /// `FILL_DRIVER_BY_CMD` — 선언 차례.
-pub const FILL_DRIVERS: [FillDriver; 3] = [
+pub const FILL_DRIVERS: [FillDriver; 4] = [
     FillDriver { harness: "claude", command: ["claude", "-p"], emits_progress: false, transport: PromptTransport::Stdin },
     FillDriver { harness: "opencode", command: ["opencode", "run"], emits_progress: true, transport: PromptTransport::File },
     FillDriver { harness: "codex", command: ["codex", "exec"], emits_progress: true, transport: PromptTransport::Stdin },
+    FillDriver { harness: "agy", command: ["agy", "--input-format"], emits_progress: true, transport: PromptTransport::StdinEvent },
 ];
 
 /// 하네스의 채우기 드라이버(없으면 None).
@@ -517,7 +520,7 @@ mod tests {
     /// 판 이름마다 표기 두 표에 값이 있다(표기 미등록 검사를 옮기지 않는 대신의 표 완결성).
     #[test]
     fn driver_table_and_notation_tables_are_complete() {
-        assert_eq!(fill_capable_harnesses(), ["claude", "opencode", "codex"]);
+        assert_eq!(fill_capable_harnesses(), REGISTERED_HARNESSES);
         for harness in fill_capable_harnesses() {
             let driver = fill_driver(harness).unwrap();
             assert_eq!(driver.command[0], harness);

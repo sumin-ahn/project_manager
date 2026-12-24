@@ -31,6 +31,7 @@ use crate::process::{
     KILL_GRACE,
 };
 use crate::random::fill_random;
+use pm_core::agy_session_rules::{turn_input, turn_reply};
 use pm_core::conf_schema::PROGRESS_SIGNAL_NONE;
 use pm_core::exit::EngineError;
 use pm_core::fill_rules::{
@@ -191,6 +192,7 @@ pub fn fill_argv(harness: &str, dest_shown: &str, prompt_file_shown: Option<&str
             argv.extend([OPENCODE_ATTACHED_MSG, "--file", prompt_file, "--format", "json", "--standalone"].map(str::to_string));
         }
         "codex" => argv.extend(["--json", "-s", "workspace-write", "--skip-git-repo-check", "-C", dest_shown].map(str::to_string)),
+        "agy" => argv.extend(["stream-json", "--output-format", "stream-json"].map(str::to_string)),
         _ => {}
     }
     Ok(argv)
@@ -297,14 +299,15 @@ fn watchdog_engine_error(error: &WatchdogError) -> EngineError {
     engine
 }
 
-/// 감시 결과를 회신·채우기 실패·엔진 오류로 가른다(설계 표 5-2). 회신은 claude 는 stdout 그대로, codex·opencode 는 R4-05 판독이고
-/// 앞뒤 공백을 떼면 비는 회신은 회신 없음이다(D1~D4). 정상 끝의 stderr 는 회신에 넣지 않는다(D15).
+/// 감시 결과를 회신·채우기 실패·엔진 오류로 가른다(설계 표 5-2). 회신은 claude 는 stdout 그대로, codex·opencode 는 R4-05 판독, agy 는
+/// 성공한 턴의 답이고 앞뒤 공백을 떼면 비는 회신은 회신 없음이다(D1~D4). 정상 끝의 stderr 는 회신에 넣지 않는다(D15).
 pub fn classify_fill_run(harness: &str, run: Result<Completed, WatchdogError>) -> Result<FillOutcome, EngineError> {
     let error = match run {
         Ok(done) if done.returncode == 0 => {
             let reply = match harness {
                 "codex" => parse_codex_json(&done.stdout).1,
                 "opencode" => parse_opencode_json(&done.stdout).1,
+                "agy" => turn_reply(&done.stdout),
                 _ => Some(done.stdout.clone()),
             };
             return Ok(match reply.filter(|reply| !py_strip(reply).is_empty()) {
@@ -372,7 +375,7 @@ pub fn run_auto_fill(fill: &AutoFill, out: &Out) -> Result<FillReport, EngineErr
             let stamp = now_local_compact(fill.wall)?;
             Some(write_fill_private_file(dest, &format!("pm_import_fill_prompt_{stamp}_"), ".md", &prompt)?)
         }
-        PromptTransport::Stdin => None,
+        PromptTransport::Stdin | PromptTransport::StdinEvent => None,
     };
     let run = run_driver(fill, driver, &limits, &dest_shown, &prompt, prompt_rel.as_deref(), pathext, out);
     if let Some(rel) = &prompt_rel {
@@ -409,7 +412,11 @@ fn run_driver(
         argv: argv.clone(),
         cwd: Some(fill.dest.path().to_path_buf()),
         env: child_env,
-        stdin: (driver.transport == PromptTransport::Stdin).then(|| prompt.to_string()),
+        stdin: match driver.transport {
+            PromptTransport::Stdin => Some(prompt.to_string()),
+            PromptTransport::StdinEvent => Some(turn_input(prompt)),
+            PromptTransport::File => None,
+        },
         grace: KILL_GRACE,
     };
     let mut launcher =
@@ -1051,9 +1058,10 @@ mod tests {
             assert!(argv.iter().all(|word| !word.contains('\n')), "{argv:?}");
             assert_eq!(argv[0], harness);
         }
+        assert_eq!(fill_argv("agy", "/d", None).unwrap().join(" "), "agy --input-format stream-json --output-format stream-json");
         let error = fill_argv("gemini", "/d", None).unwrap_err();
         assert_eq!(error.kind, "값 오류");
-        assert!(error.detail.contains("미지원 fill harness 'gemini' — 지원: claude·opencode·codex"), "{error:?}");
+        assert!(error.detail.contains("미지원 fill harness 'gemini' — 지원: claude·opencode·codex·agy."), "{error:?}");
         assert_eq!(fill_argv("opencode", "/d", None).unwrap_err().kind, "값 오류");
     }
 
@@ -1246,6 +1254,11 @@ mod tests {
         assert!(failed(completed(0, blank_last, "")).starts_with(NO_REPLY_HEAD), "D4");
         assert_eq!(classify_fill_run("claude", completed(0, "제안\n", "warn\n")).unwrap(), FillOutcome::Reply("제안\n".into()));
         assert!(matches!(classify_fill_run("opencode", completed(0, "{\"result\": \"x\"}", "")).unwrap(), FillOutcome::Failed(_)), "D3");
+        let agy = |fields: &str| classify_fill_run("agy", completed(0, &format!("{{\"event\":\"result\",\"result\":{{\"status\":\"SUCCESS\",{fields}}}}}\n"), "")).unwrap();
+        assert_eq!(agy(r#""response":"제안""#), FillOutcome::Reply("제안".into()));
+        for none in [r#""response":"""#, r#""response":"제안","denied_actions":[{"action":"mcp"}]"#] {
+            assert!(matches!(agy(none), FillOutcome::Failed(_)), "{none}");
+        }
     }
 
     /// Ctrl+C — 감시 중 깃발이 서면 트리를 끊고 `KeyboardInterrupt` 엔진 오류다. 프롬프트 파일·raw 는 남지 않고 TODO 표시도 없다(D14).

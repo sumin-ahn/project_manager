@@ -137,6 +137,19 @@ fn refused_forks_write_nothing() {
     }
 }
 
+/// agy 의 대화는 나눌 수 없다. 이어서 맡기는 길과 새로 시작하는 길을 보이고 아무것도 쓰지 않는다.
+#[test]
+fn an_agy_conversation_is_not_forked() {
+    let lab = SessionLab::of("agy", "fork-agy");
+    lab.open_pm();
+    lab.assigned("developer", "T-0001");
+    let before = (lab.slots.leases(), lab.mails().len());
+    let text = lab.shell(lab.pm_session, "pm session assign developer T-0002 '글' --fork").exits(1);
+    assert!(text.contains("agy 세션의 대화는 나눌 수 없다. 이어서 맡기려면 `pm session assign developer T-0002 '<글>'`. 끝에 `--new` 를 붙이면"), "{text}");
+    assert_eq!((lab.slots.leases(), lab.mails().len()), before);
+    assert!(!lab.round("T-0002").exists());
+}
+
 /// 진짜로 뜬 지켜보는 프로세스가 원래 대화의 번호로 나눈다. 도는 턴이 있으면 나누지 않는다.
 #[test]
 fn a_codex_fork_is_started_by_its_watcher() {

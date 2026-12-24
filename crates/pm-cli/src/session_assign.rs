@@ -482,7 +482,7 @@ fn plan_fork(ctx: &Ctx, args: &AssignArgs, targets: &[String], records: &Records
         Err(_) => true,
     };
     if !can_fork {
-        problems.push(format!("{} 세션의 대화는 나눌 수 없다. 나누지 않고 맡긴다: {plain}", row.harness));
+        problems.push(format!("{} 세션의 대화는 나눌 수 없다. 이어서 맡기려면 {plain}. 끝에 `--new` 를 붙이면 새 대화가 모듈 문서를 읽고 시작한다", row.harness));
     } else if row.session.is_empty() {
         problems.push(format!("{} 가 아직 등록하지 않아 나눌 대화가 없다. 그 세션에 맡기려면 {plain}", row.name));
     } else if let Some(reason) = busy_reason(ctx, row)? {
@@ -603,8 +603,8 @@ fn plan_launch(ctx: &Ctx, args: &AssignArgs, name: &SessionName, problems: &mut 
             return Ok(None);
         }
     };
-    match harness_for(ctx, &resolved.harness).and_then(|harness| Ok((program_problem(ctx, &resolved.harness)?, harness.model_problem(&resolved.model)))) {
-        Ok((program, model)) => problems.extend(program.into_iter().chain(model)),
+    match harness_for(ctx, &resolved.harness).and_then(|harness| Ok((program_problem(ctx, &resolved.harness)?, harness.values_problem(&resolved.model, resolved.reasoning.as_deref())))) {
+        Ok((program, values)) => problems.extend(program.into_iter().chain(values)),
         Err(SessionError::Engine(error)) => return Err(error.into()),
         Err(error) => problems.push(error.to_string()),
     }

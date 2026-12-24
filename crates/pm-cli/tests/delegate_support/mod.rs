@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-pub const HARNESSES: [&str; 3] = ["codex", "claude", "opencode"];
+pub const HARNESSES: [&str; 4] = ["codex", "claude", "opencode", "agy"];
 const FAKE_SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/fake_harness.rs");
 const EDITION: &str = "2021";
 
@@ -50,7 +50,7 @@ pub fn fake_harness_exe() -> &'static Path {
     })
 }
 
-/// 감싼 실행 파일 셋을 `bin` 에 만든다(POSIX `#!/bin/sh` + `exec`, Windows `.cmd`).
+/// 감싼 실행 파일들을 `bin` 에 만든다(POSIX `#!/bin/sh` + `exec`, Windows `.cmd`).
 pub fn install(bin: &Path, state: &Path, exe: &Path) {
     std::fs::create_dir_all(bin).unwrap();
     std::fs::create_dir_all(state).unwrap();
