@@ -243,7 +243,7 @@ fn pretooluse_features_all_route_by_tool_name_and_others_cover_every_input() {
         assert!(ids.contains(&id), "{id}");
     }
     let side_effect: Vec<&str> = CODEX_FEATURES.iter().filter(|feature| feature.side_effect_only).map(|feature| feature.id).collect();
-    assert_eq!(side_effect, ["principle-recall-reset", "compaction-checkpoint-pre", "compaction-checkpoint-post"]);
+    assert_eq!(side_effect, ["principle-recall-reset", "compaction-checkpoint-pre", "compaction-checkpoint-post", "compaction-snapshot", "session-seen"]);
 }
 
 #[test]
@@ -252,7 +252,10 @@ fn compaction_events_run_the_record_feature_before_the_answering_one() {
     assert_eq!(ids(PRE_COMPACT), ["compaction-checkpoint-pre", "compaction-guidance"]);
     assert_eq!(ids(POST_COMPACT), ["principle-recall-reset", "compaction-checkpoint-post", "compaction-snapshot"]);
     assert_eq!(ids("SubagentStart"), ["delegate-channel-subagent"]);
-    assert!(ids("PostToolUse").is_empty());
+    assert_eq!(ids("PostToolUse"), ["session-seen"]);
+    // 막힌 호출에서 담아 둔 글을 꺼내지 않게 판정 뒤에 둔다. 원칙 글과 한도를 나눠 쓰지 않게 사용자 글에는 걸지 않는다.
+    assert_eq!(ids(PRE_TOOL_USE), ["delegate-channel", "git-check", "session-note"]);
+    assert_eq!(ids(USER_PROMPT_SUBMIT), ["ctx-warn-userpromptsubmit", "principle-recall-userpromptsubmit"]);
 }
 
 #[test]
@@ -293,7 +296,7 @@ fn routing_fields_are_declared_by_the_event_input_schema() {
         assert!(input.get("properties").unwrap().get(feature.match_field).is_some(), "{}", feature.id);
         checked += 1;
     }
-    assert_eq!(checked, 2);
+    assert_eq!(checked, 3);
 }
 
 #[test]
@@ -314,11 +317,9 @@ fn live_payload_fixture_routes_like_python() {
 }
 
 #[test]
-fn features_document_bytes_match_the_recorded_python_bytes() {
-    let recorded = std::fs::read(data("codex_hook_features_python.json")).unwrap();
-    assert_eq!(recorded.len(), 1369);
-    let rendered = format!("{}\n", dumps(&codex_features_document(), JsonLayout::Indent2));
-    assert_eq!(rendered.as_bytes(), recorded.as_slice());
+fn features_document_matches_the_recorded_bytes() {
+    let recorded = std::fs::read_to_string(data("codex_hook_features.json")).unwrap().replace("\r\n", "\n");
+    assert_eq!(format!("{}\n", dumps(&codex_features_document(), JsonLayout::Indent2)), recorded);
 }
 
 #[test]
@@ -453,16 +454,45 @@ fn grant_notice_spells_out_line_breaks_in_the_folder() {
     );
 }
 
-// ── 기계 입력 확인 ──────────────────────────────────────────────────────
+// ── OpenCode ────────────────────────────────────────────────────────────
 
+/// 도구마다의 원칙 조건과 대조 글. 그 밖의 도구와 글이 아닌 칸은 조건이 없다.
 #[test]
-fn wire_context_and_recall_inputs_are_checked() {
-    let text = |value: &str| JValue::Str(value.into());
-    assert_eq!(check_context_input(&text("s"), &JValue::Int(5), &JValue::Null, &JValue::Bool(true), &JValue::Null), Ok(5));
-    let negative = check_context_input(&text("s"), &JValue::Int(-1), &JValue::Null, &JValue::Bool(true), &JValue::Null).unwrap_err();
-    assert_eq!(negative.to_string(), "tokens 는 음수일 수 없다: -1");
-    let empty = check_context_input(&text("s"), &JValue::Int(0), &JValue::Null, &JValue::Bool(true), &text("")).unwrap_err();
-    assert_eq!(empty.to_string(), "boundary 는 빈 문자열일 수 없다");
-    let on = check_recall_input(&text("s"), &text("other"), &text("t"), &JValue::Bool(true)).unwrap_err();
-    assert_eq!(on.to_string(), "지원하지 않는 recall 기준: 'other'");
+fn opencode_tools_map_to_recall_conditions() {
+    use pm_core::principle_rules::RecallOn;
+    let rows = [
+        ("shell", r#"{"command": "git push"}"#, Some((RecallOn::Shell, "git push"))),
+        ("write", r#"{"path": "a.rs", "content": "x"}"#, Some((RecallOn::Edit, "a.rs"))),
+        ("edit", r#"{"path": "b.rs"}"#, Some((RecallOn::Edit, "b.rs"))),
+        ("subagent", r#"{"agent": "developer", "description": "d"}"#, Some((RecallOn::Delegate, "developer"))),
+        ("subagent", r#"{"agent": "", "description": "설명"}"#, Some((RecallOn::Delegate, "설명"))),
+        ("subagent", "{}", Some((RecallOn::Delegate, ""))),
+        ("read", r#"{"path": "a"}"#, None),
+        ("shell", r#"{"command": 1}"#, None),
+        ("write", "{}", None),
+    ];
+    for (tool, input, expected) in rows {
+        assert_eq!(opencode_recall_signal(tool, &json(input)), expected.map(|(on, text)| (on, text.to_string())), "{tool} {input}");
+    }
+}
+
+/// 단계의 토큰 합. 없는 칸은 0 이고, 음수와 정수가 아닌 칸은 0 으로 세지 않고 까닭이 있다.
+#[test]
+fn opencode_step_tokens_sum_known_cells_only() {
+    let full = r#"{"input": 9000, "output": 300, "reasoning": 7, "cache": {"read": 100, "write": 5}, "total": 1}"#;
+    for (tokens, sum) in [(full, 9412), (r#"{"input": 5}"#, 5), ("{}", 0), (r#"{"cache": {}}"#, 0)] {
+        assert_eq!(opencode_step_tokens(&json(tokens)), Ok(sum), "{tokens}");
+    }
+    for (tokens, cell) in [
+        (r#"{"input": -1}"#, "input"),
+        (r#"{"output": 1.5}"#, "output"),
+        (r#"{"reasoning": null}"#, "reasoning"),
+        (r#"{"cache": {"read": "3"}}"#, "read"),
+        (r#"{"input": 18446744073709551615, "output": 1}"#, "합"),
+        ("null", "객체"),
+        ("[1]", "객체"),
+    ] {
+        let reason = opencode_step_tokens(&json(tokens)).unwrap_err();
+        assert!(reason.contains(cell), "{tokens}: {reason}");
+    }
 }

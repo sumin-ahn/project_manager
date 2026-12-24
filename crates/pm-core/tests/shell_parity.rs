@@ -7,7 +7,6 @@
 //! 생성기가 자료에서 뺐다.
 
 use pm_core::git_policy::{self as git, GuardCase, Identity, Judgment, Verdict};
-use pm_core::hook_wire::{check_wire_type, wire_shell, WireError, WireKind};
 use pm_core::platform::Os;
 use pm_core::session_identity::session_task;
 use pm_core::shell_command::{command_word_index, indirect_executor, shell_git_command, unexpanded_parameters};
@@ -26,11 +25,10 @@ use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use std::path::{Path, PathBuf};
 
 const FIXTURE: &str = include_str!("fixtures/shell_cases.hex");
-const BUNDLES: [&str; 24] = [
+const BUNDLES: [&str; 22] = [
     "read", "read_windows", "lex", "fnmatchcase", "drive", "unexpanded", "shell_check", "file_removal_shape", "protected_removal_kind",
     "shell_removal_calls", "merge_shell_readings", "git_arguments", "option_given", "git_pathspecs", "forms", "git_writes_slot",
     "guard_case_for", "guard_stop_reason", "grant_forgery_in_command", "tool_input_strings", "strongest_judgment", "session_task",
-    "check_wire_type", "wire_shell",
 ];
 
 fn unhex(text: &str) -> String {
@@ -340,27 +338,6 @@ fn judgment_pairs(judgment: &Judgment) -> Vec<(String, JValue)> {
     pairs
 }
 
-fn wire_kind(value: &JValue) -> WireKind {
-    let items = list(value);
-    assert_eq!(text(&items[0]), "type");
-    match text(&items[1]).as_str() {
-        "str" => WireKind::Str,
-        "bool" => WireKind::Bool,
-        "int" => WireKind::Int,
-        "dict" => WireKind::Dict,
-        "None" => WireKind::None,
-        other => panic!("모르는 형 {other}"),
-    }
-}
-
-fn wire_result(result: Result<(), WireError>) -> JValue {
-    match result {
-        Ok(()) => value(JValue::Null),
-        Err(WireError::Type(message)) => raised("형식 오류", message),
-        Err(WireError::Value(message)) => raised("값 오류", message),
-    }
-}
-
 type Form = fn(&[String]) -> Option<git::DestructiveForm>;
 
 fn form(name: &str) -> Option<Form> {
@@ -458,11 +435,6 @@ fn rust_result(row: &Row) -> Option<JValue> {
                 Err(miss) => JValue::Arr(vec![JValue::Null, s(miss.reason())]),
             })
         }
-        ("check_wire_type", "check_wire_type") => {
-            let expected: Vec<WireKind> = list(&a[2]).iter().map(wire_kind).collect();
-            wire_result(check_wire_type(&text(&a[0]), &a[1], &expected))
-        }
-        ("wire_shell", "wire_shell") => wire_result(wire_shell(&a[0]).map(|_| ())),
         _ => return None,
     })
 }
@@ -511,8 +483,6 @@ bundle_tests! {
     tool_input_strings_match_python => "tool_input_strings",
     strongest_judgment_matches_python => "strongest_judgment",
     session_task_matches_python => "session_task",
-    check_wire_type_matches_python => "check_wire_type",
-    wire_shell_matches_python => "wire_shell",
 }
 
 /// 묶음 목록의 묶음마다 줄이 있고, 목록 밖 묶음과 Rust 가 모르는 이름이 없으며, 판독 묶음에 막을 것(파괴 형태·삭제)과 막지 않을

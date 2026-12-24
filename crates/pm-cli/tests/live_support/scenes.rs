@@ -192,7 +192,7 @@ fn synced_harness_file(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => ".claude/skills/pm-ticket/SKILL.md",
         Harness::Codex => ".codex/rules/default.rules",
-        Harness::OpenCode => ".opencode/lib/git-check-core.cjs",
+        Harness::OpenCode => ".opencode/lib/pm-hook.cjs",
     }
 }
 
@@ -262,7 +262,8 @@ fn blocked_without_pm(harness: Harness, text: &str, claude_calls: &[String]) -> 
         // 훅 명령을 돌린 셸(dash, bash)의 글.
         Harness::Claude => ["pm: not found", "pm: command not found"].iter().any(|mark| text.contains(mark)) && claude_calls.iter().any(|call| call.contains(NO_PM_COMMAND)),
         Harness::Codex => text.contains("[hook-dispatch/판정 실패]"),
-        Harness::OpenCode => text.contains("[git-check/판정 실패]") && text.contains("pm board 실행 불가("),
+        // 도구 호출 앞의 입력부터 막히므로 둘 가운데 하나가 나온다. 모델 호출 앞의 글(`[pm-hook] …`)은 아무것도 막지 않는다.
+        Harness::OpenCode => ["[git-check/판정 실패]", "[pm-hook/입력 거부]"].iter().any(|mark| text.contains(mark)) && text.contains("판정 실행 불가("),
     }
 }
 

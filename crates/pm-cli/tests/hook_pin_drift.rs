@@ -1,6 +1,6 @@
 //! 맞춘 판 기록이 이 pm 과 다른 홈의 훅 진입(T-1162, T-1181 AT-014) — 기록이 새 판이거나, 없거나, 꼴이 틀려도 훅 진입은 멈추지 않고
 //! 평소 판정을 돌린다(사용자 결정 2026-12-16, PM 확인 T2-1). 경고는 보이는 통로에만 낸다: Claude `git-check` 응답의 `systemMessage`(세션
-//! 1회), 상태줄 꼬리(매번), Codex `UserPromptSubmit`·`PreToolUse` 응답(세션 1회), OpenCode `board hook-tool` 의 표준 오류(세션 1회), git
+//! 1회), 상태줄 꼬리(매번), Codex `UserPromptSubmit`·`PreToolUse` 응답(세션 1회), OpenCode 의 다음 `context` 글(세션 1회), git
 //! 훅의 표준 오류(매번). 사람이 부르는 명령은 `[중단]` 과 1 이다. 기록이 옛 판이면 훅은 경고도 맞추기도 하지 않는다(다음 사람 명령이
 //! 맞춘다).
 //!
@@ -64,15 +64,14 @@ fn statusline() -> &'static [u8] {
     br#"{"model": {"id": "fixture-model"}, "context_window": {"current_usage": {"input_tokens": 1000}}}"#
 }
 
-fn hook_tool(v: &VerifyHome) -> Vec<u8> {
-    format!(
-        r#"{{"version": 1, "cwd": {}, "tool_name": "bash", "tool_input": {{"command": "git status"}}, "shell_command": "git status", "shell": "bash", "main_thread": true, "context": null, "recall": null}}"#,
-        home_text(v)
-    )
-    .into_bytes()
+/// OpenCode 훅의 입력. `fields` 는 세션 칸 뒤에 더할 칸이다.
+fn opencode(v: &VerifyHome, session: &str, fields: &str) -> Vec<u8> {
+    format!(r#"{{"session_id": "{session}", "root_id": "{session}", "cwd": {}{fields}}}"#, home_text(v)).into_bytes()
 }
 
-const HOOK_CONTEXT: &[u8] = br#"{"version": 1, "tokens": 1000, "model": null, "main_thread": true, "boundary": null}"#;
+fn hook_tool(v: &VerifyHome, session: &str) -> Vec<u8> {
+    opencode(v, session, r#", "tool_name": "shell", "tool_input": {"command": "git status"}"#)
+}
 
 fn pin_path(v: &VerifyHome) -> std::path::PathBuf {
     v.home.root.join(".project_manager").join("engine.pin")
@@ -141,13 +140,13 @@ fn baseline(v: &VerifyHome) -> Baseline {
         codex_prompt: pm(v, &root, &["hook", "codex", "UserPromptSubmit"], &prompt(v, "A")),
         codex_tool: pm(v, &root, &["hook", "codex", "PreToolUse"], &bash(v, "A", "PreToolUse")),
         codex_post: pm(v, &root, &["hook", "codex", "PostToolUse"], &bash(v, "A", "PostToolUse")),
-        hook_tool: pm(v, &root, &["board", "hook-tool", "--session", "A"], &hook_tool(v)),
-        hook_context: pm(v, &root, &["board", "hook-context", "--harness", "opencode", "--session", "A"], HOOK_CONTEXT),
+        hook_tool: pm(v, &root, &["hook", "opencode", "tool"], &hook_tool(v, "A")),
+        hook_context: pm(v, &root, &["hook", "opencode", "context"], &opencode(v, "A", "")),
         pre_commit: pm(v, &v.slot, &["hook", "git", "pre-commit", "--repo", "app"], b""),
     }
 }
 
-/// 가드 훅 셋(Claude `git-check`, OpenCode `hook-tool`, git `pre-commit`)은 어긋남 셋 모두에서 판정대로 끝나고 경고를 낸다.
+/// 가드 훅 셋(Claude `git-check`, OpenCode `tool`, git `pre-commit`)은 어긋남 셋 모두에서 판정대로 끝나고 경고를 낸다.
 fn check_guards(v: &VerifyHome, base: &Baseline, warning: &str, session: &str) {
     let root = v.home.root.clone();
     let first = pm(v, &root, &["hook", "claude", "git-check"], &prompt(v, session));
@@ -159,11 +158,14 @@ fn check_guards(v: &VerifyHome, base: &Baseline, warning: &str, session: &str) {
     assert_eq!((again.code, again.out.as_str(), again.err.as_str()), (base.claude_bash.code, base.claude_bash.out.as_str(), base.claude_bash.err.as_str()));
 
     let tool_session = format!("{session}-tool");
-    let tool = pm(v, &root, &["board", "hook-tool", "--session", &tool_session], &hook_tool(v));
-    assert_eq!((tool.code, tool.out.as_str()), (base.hook_tool.code, base.hook_tool.out.as_str()), "{tool:?}");
-    assert_eq!(tool.err, format!("{warning}\n{}", base.hook_tool.err));
-    let tool_again = pm(v, &root, &["board", "hook-tool", "--session", &tool_session], &hook_tool(v));
-    assert_eq!((tool_again.code, tool_again.out.as_str(), tool_again.err.as_str()), (base.hook_tool.code, base.hook_tool.out.as_str(), base.hook_tool.err.as_str()));
+    // 표준 오류가 아니라 같은 세션의 다음 모델 호출에 한 번 실린다.
+    for _again in 0..2 {
+        let tool = pm(v, &root, &["hook", "opencode", "tool"], &hook_tool(v, &tool_session));
+        assert_eq!((tool.code, tool.out.as_str(), tool.err.as_str()), (base.hook_tool.code, base.hook_tool.out.as_str(), base.hook_tool.err.as_str()), "{tool:?}");
+    }
+    let context = || pm(v, &root, &["hook", "opencode", "context"], &opencode(v, &tool_session, ""));
+    assert_eq!(context().out, format!("{warning}\n{}", base.hook_context.out));
+    assert_eq!(context().out, "");
 
     for _every_time in 0..2 {
         let commit = pm(v, &v.slot, &["hook", "git", "pre-commit", "--repo", "app"], b"");
@@ -179,7 +181,7 @@ fn check_behind(v: &VerifyHome, base: &Baseline) {
     let same = |run: Run, expected: &Run| assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (expected.code, expected.out.as_str(), expected.err.as_str()));
     same(pm(v, &root, &["hook", "claude", "git-check"], &prompt(v, "B")), &base.claude_prompt);
     same(pm(v, &root, &["hook", "claude", "statusline"], statusline()), &base.statusline);
-    same(pm(v, &root, &["board", "hook-tool", "--session", "B-tool"], &hook_tool(v)), &base.hook_tool);
+    same(pm(v, &root, &["hook", "opencode", "tool"], &hook_tool(v, "B-tool")), &base.hook_tool);
     same(pm(v, &v.slot, &["hook", "git", "pre-commit", "--repo", "app"], b""), &base.pre_commit);
     assert_eq!(std::fs::read(pin_path(v)).unwrap(), pinned, "훅은 맞추지 않는다");
 }
@@ -224,9 +226,6 @@ fn hooks_warn_and_keep_judging_when_the_pin_drifts() {
         assert_eq!(codex_tool.out, base.codex_tool.out);
         let codex_post = pm(&v, &root, &["hook", "codex", "PostToolUse"], &bash(&v, "E", "PostToolUse"));
         assert_eq!(codex_post.out, base.codex_post.out);
-        // OpenCode `hook-context` 는 경고하지 않는다.
-        let context = pm(&v, &root, &["board", "hook-context", "--harness", "opencode", "--session", "F"], HOOK_CONTEXT);
-        assert_eq!((context.code, context.out.as_str(), context.err.as_str()), (base.hook_context.code, base.hook_context.out.as_str(), ""), "{context:?}");
         // 사람 명령은 멈춘다.
         let human = pm(&v, &root, &["board", "list"], b"");
         assert!(human.code == 1 && human.err.starts_with("[중단] 이 프로젝트는 pm ") && human.out.is_empty(), "{human:?}");

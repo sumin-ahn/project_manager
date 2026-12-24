@@ -1,5 +1,5 @@
 //! 출하본 훅 설정(R7-09) — 실행 파일 안 출하본 `settings.json`·`hooks.json` 의 훅 명령이 PATH 의 `pm` 을 R7-07 의 이름으로 부르고,
-//! 래퍼·Python 낱말과 절대경로가 없고, 진입점·대체 응답·시간 층·기능 표가 맞는지 본다. 출하 설정 열네 파일에 홈 실행 파일 자리와
+//! 래퍼·Python 낱말과 절대경로가 없고, 진입점·대체 응답·시간 층·기능 표가 맞는지 본다. 출하 설정 아홉 파일에 홈 실행 파일 자리와
 //! 진입 스크립트 이름이 없는지도 본다(T-1183).
 //!
 //! 옮긴 Python 시험(바꿔 옮김): `test_adapter_feature_parity.py` 다섯(`feature_table_matches_shipped_trees`,
@@ -11,12 +11,10 @@
 //! `test_codex_hook_dispatch.py` 여섯(`engine_reverse_declaration_names_the_same_entrypoints`, `every_registered_feature_has_a_shipped_entrypoint`,
 //! `extracted_schema_fixture_covers_every_entrypoint_event`, `no_hook_event_is_left_outside_the_entrypoint_set`,
 //! `shipped_hooks_json_opens_one_entrypoint_per_declared_event`, `timeout_layers_are_ordered_dispatcher_host`), `test_git_check_guard.py` 둘
-//! (`claude_settings_and_self_resolving_wrapper_are_wired`, `codex_execpolicy_stays_static_while_the_hook_path_carries_the_dynamic_guard`),
-//! `test_pm_log.py::snapshot_max_bytes_fits_opencode_channel_cap`.
+//! (`claude_settings_and_self_resolving_wrapper_are_wired`, `codex_execpolicy_stays_static_while_the_hook_path_carries_the_dynamic_guard`).
 
 use pm_core::adapter_documents::parse_adapter_config;
 use pm_core::adapter_features::{feature_rows, FEATURE_SAME};
-use pm_core::ctx_recovery::SNAPSHOT_MAX_BYTES;
 use pm_core::hook_rules::{CLAUDE_HOOK_NAMES, CODEX_ENTRYPOINT_EVENTS, CODEX_FEATURES, HOOK_BUDGET_SECS};
 use pm_core::hook_set_rules::{expected_entrypoints, hook_set, invoked_names, invokes_pm, judge_config, judge_entrypoints, HookUnit};
 use pm_core::install_rules::{ADD_HARNESS_ADAPTER, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
@@ -27,7 +25,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const CLAUDE_SETTINGS: &str = "templates/claude_code/.claude/settings.json";
 const CODEX_HOOKS: &str = "templates/codex/.codex/hooks.json";
-const CTX_GUARD_CORE: &str = "templates/opencode/.opencode/lib/ctx-guard-core.cjs";
 const SCHEMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../pm-core/tests/data/codex_0_147_0_hook_io_schema.json");
 const HOOK_TIMEOUT_SECS: i128 = 15;
 const WAIT_TIMEOUT_SECS: i128 = 86_400;
@@ -38,7 +35,7 @@ const CODEX_POSIX_TEMPLATE: &str = r#"fallback='FALLBACK'; out=$(pm hook codex E
 /// Codex Windows 명령 틀(T-1183 설계 표 S1-3) — 2026-12-15 W1·W2 로 잰 글에서 홈 찾기 반복을 지우고 `& pm` 으로 바꾼 것. PowerShell 5.1
 /// 에서 다시 재는 일은 T-1183 의 W-2(PM)다.
 const CODEX_WINDOWS_TEMPLATE: &str = r#"$fallback = 'FALLBACK'; $out = & pm hook codex EVENT; if ($LASTEXITCODE -eq 0 -and $null -ne $out -and @($out).Count -gt 0) { Write-Output $out } else { Write-Output $fallback }"#;
-/// 출하 설정 열네 파일 — Claude settings, Codex 설정 셋, OpenCode 설정과 lib 다섯·plugins 넷.
+/// 출하 설정 아홉 파일 — Claude settings, Codex 설정 셋, OpenCode 설정과 lib 둘·plugins 둘.
 const SHIPPED_SETTING_FILES: [&str; 5] = [
     CLAUDE_SETTINGS,
     CODEX_HOOKS,
@@ -142,7 +139,8 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
                         "principle-recall-userpromptsubmit" | "principle-recall-reset" => "principle-recall",
                         "git-check" => "git-check",
                         "ctx-warn-userpromptsubmit" | "compaction-checkpoint-pre" | "compaction-guidance" | "compaction-checkpoint-post"
-                        | "compaction-snapshot" => "ctx-guard",
+                        // 다른 두 하네스에서는 `ctx` 훅과 플러그인의 `context` 가 함께 한다.
+                        | "compaction-snapshot" | "session-note" | "session-seen" => "ctx-guard",
                         other => other,
                     }
                     .to_string(),
@@ -151,7 +149,13 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
         }
         "opencode" => {
             let prefix = format!("{root}.opencode/plugins/");
-            rows.extend(keys.iter().filter_map(|key| key.strip_prefix(&prefix)).filter_map(|name| name.strip_suffix(".js")).map(str::to_string));
+            for name in keys.iter().filter_map(|key| key.strip_prefix(&prefix)).filter_map(|name| name.strip_suffix(".js")) {
+                match name {
+                    // 플러그인 하나가 훅의 값을 `pm hook opencode` 에 넘기고, 셋의 판정은 엔진이 한다.
+                    "pm" => rows.extend(["ctx-guard", "principle-recall", "git-check"].map(str::to_string)),
+                    other => drop(rows.insert(other.to_string())),
+                }
+            }
         }
         "agy" => {
             for unit in shipped_units(hook_set("agy").unwrap()).unwrap() {
@@ -364,20 +368,13 @@ fn shipped_hook_configs_call_the_home_binary() {
     assert!(rows.iter().all(|row| row.verdict == FEATURE_SAME));
     assert_eq!(rows.len(), CODEX_ENTRYPOINT_EVENTS.len());
 
-    // ── snapshot 상한이 플러그인 runPmLog 의 maxBuffer 안 ──
-    let core = file(CTX_GUARD_CORE).unwrap().text().unwrap();
-    let run_pm_log = &core[core.find("function runPmLog(").unwrap()..];
-    let run_pm_log = &run_pm_log[..run_pm_log.find("\n}\n").unwrap()];
-    assert!(run_pm_log.contains("maxBuffer: 32 * 1024,"), "{run_pm_log}");
-    assert!(SNAPSHOT_MAX_BYTES <= 32 * 1024);
-
     // ── 하네스 기능 표: 출하 트리와 선언이 같고, 카드·플러그인을 빼면 어긋나고, 모르는 하네스는 실패 ──
     let shipped_keys: BTreeSet<String> = files().map(|file| file.key.to_string()).collect();
     let actual = |keys: &BTreeSet<String>| -> BTreeMap<&str, BTreeSet<String>> {
         REGISTERED_HARNESSES.iter().map(|harness| (*harness, harness_features(harness, keys).unwrap())).collect()
     };
     assert_eq!(violations(&actual(&shipped_keys)), Vec::<String>::new());
-    for removed in ["templates/codex/.codex/agents/researcher.toml", "templates/opencode/.opencode/plugins/git-check.js"] {
+    for removed in ["templates/codex/.codex/agents/researcher.toml", "templates/opencode/.opencode/plugins/pm.js"] {
         assert!(shipped_keys.contains(removed), "{removed}");
         let mut keys = shipped_keys.clone();
         keys.remove(removed);
@@ -399,7 +396,7 @@ fn shipped_settings_hold_no_home_binary_or_entry_script() {
                 || key.strip_prefix(OPENCODE_PLUGINS).is_some_and(|name| name.ends_with(".js") && !name.contains('/'))
         })
         .collect();
-    assert_eq!(keys.len(), 14, "{keys:?}");
+    assert_eq!(keys.len(), 9, "{keys:?}");
     for key in &keys {
         // 역사선 꼴(`.project_manager\bin`)도 같은 자리로 읽는다.
         let text = file(key).unwrap().text().unwrap().replace('\\', "/");
@@ -407,4 +404,44 @@ fn shipped_settings_hold_no_home_binary_or_entry_script() {
             assert!(!text.contains(retired), "{key}: {retired}");
         }
     }
+}
+
+/// 플러그인 두 파일의 줄 상한. 판정이 JS 로 돌아오지 않게 한다.
+const PLUGIN_MAX_LINES: usize = 170;
+
+/// 줄 주석을 뺀 글.
+fn without_comments(text: &str) -> String {
+    text.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n")
+}
+
+/// `head` 뒤에서 다음 큰따옴표까지의 글들.
+fn quoted_after<'a>(text: &'a str, head: &str) -> Vec<&'a str> {
+    text.match_indices(head).map(|(at, _)| text[at + head.len()..].split('"').next().unwrap()).collect()
+}
+
+/// OpenCode 플러그인은 `pm` 을 부르고 답을 전하기만 한다 — 파일을 쓰지 않고, 답을 풀거나 글을 가르지 않고, 세션마다의 상태를 들지 않는다.
+#[test]
+fn opencode_plugin_only_calls_pm() {
+    let found: BTreeSet<String> = files().map(|file| file.key.to_string()).filter(|key| key.starts_with(OPENCODE_LIB) || key.starts_with(OPENCODE_PLUGINS)).collect();
+    let expected = [format!("{OPENCODE_LIB}delegate-channel-core.cjs"), format!("{OPENCODE_LIB}pm-hook.cjs"), format!("{OPENCODE_PLUGINS}delegate-channel.js"), format!("{OPENCODE_PLUGINS}pm.js")];
+    assert_eq!(found, expected.into_iter().collect());
+    let core = file(&format!("{OPENCODE_LIB}pm-hook.cjs")).unwrap().text().unwrap();
+    let entry = file(&format!("{OPENCODE_PLUGINS}pm.js")).unwrap().text().unwrap();
+    let lines = core.lines().count() + entry.lines().count();
+    assert!(lines <= PLUGIN_MAX_LINES, "{lines}줄");
+    let code = without_comments(&core);
+    assert_eq!(quoted_after(&code, "require(\""), ["node:fs", "node:path", "node:child_process"]);
+    assert_eq!(code.matches("require(").count(), 3);
+    assert_eq!(quoted_after(&without_comments(&entry), "from \""), ["../lib/pm-hook.cjs"]);
+    assert_eq!(without_comments(&entry).lines().filter(|line| !line.is_empty()).count(), 2, "{entry}");
+    for (at, _) in code.match_indices("fs.") {
+        let name: String = code[at + 3..].chars().take_while(|c| c.is_alphanumeric()).collect();
+        assert!(["statSync", "accessSync", "constants"].contains(&name.as_str()), "fs.{name}");
+    }
+    for word in ["JSON.parse", ".test(", ".match(", "new Map", "timeout:", "shell:"] {
+        assert!(!code.contains(word), "{word}");
+    }
+    assert_eq!(code.matches("spawnSync(").count(), 1, "띄우는 자리는 하나다");
+    let options = code.split("{encoding: ").nth(1).and_then(|rest| rest.split('}').next()).unwrap();
+    assert_eq!(options, "\"utf8\", input: JSON.stringify(payload), maxBuffer: MAX_REPLY_BYTES");
 }

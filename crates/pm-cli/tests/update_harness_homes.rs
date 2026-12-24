@@ -147,7 +147,7 @@ fn removing_a_harness_leaves_engine_files_like_a_new_home() {
     // (하네스, 그 하네스만 쓰는 엔진 파일, 남는 설정)
     let owned = [
         ("claude", ".claude/.gitignore", ".claude/settings.json"),
-        ("opencode", ".opencode/plugins/git-check.js", ".opencode/opencode.jsonc"),
+        ("opencode", ".opencode/plugins/pm.js", ".opencode/opencode.jsonc"),
         ("codex", ".codex/rules/default.rules", ".codex/config.toml"),
     ];
     let stale = ".project_manager/wiki/pm_role.md";

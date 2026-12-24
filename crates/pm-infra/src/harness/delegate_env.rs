@@ -374,11 +374,27 @@ mod tests {
         assert_eq!(python_temp_dir(Os::Other, &relative, dir.path()).unwrap(), usable);
     }
 
-    /// Python `test_build_env_passes_xdg_config_home_only_to_opencode`.
+    /// Codex 의 상태 DB 와 로그인은 사용자의 창과 같은 것이어야 한다.
     #[test]
-    fn passes_xdg_config_home_only_to_opencode() {
-        let xdg = [("XDG_CONFIG_HOME", "/custom/config"), ("XDG_DATA_HOME", "/custom/data")];
-        let unpassed = [("XDG_CACHE_HOME", "/custom/cache"), ("XDG_STATE_HOME", "/custom/state")];
+    fn passes_the_codex_places_only_to_codex() {
+        let own = ["CODEX_HOME", "CODEX_SQLITE_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"].map(|name| (name, "/custom"));
+        let posix_base = vec![("PATH", "/usr/bin"), ("HOME", "/home/u"), ("TMPDIR", "/tmp")];
+        for (os, mut full) in [(Os::Other, posix_base), (Os::Windows, windows_sample())] {
+            full.extend(own);
+            for harness in ["codex", "claude", "opencode"] {
+                let out = built(os, harness, &env(&full));
+                for (key, value) in own {
+                    assert_eq!(env_value(&out, key).as_deref(), (harness == "codex").then_some(value), "{harness} {key}");
+                }
+            }
+        }
+    }
+
+    /// OpenCode 의 서비스는 `XDG_STATE_HOME` 아래에 자기 자리를 적는다. 넘기지 않으면 떠 있는 서비스를 찾지 못하고 하나 더 띄운다.
+    #[test]
+    fn passes_the_opencode_places_only_to_opencode() {
+        let xdg = [("XDG_CONFIG_HOME", "/custom/config"), ("XDG_DATA_HOME", "/custom/data"), ("XDG_STATE_HOME", "/custom/state")];
+        let unpassed = [("XDG_CACHE_HOME", "/custom/cache")];
         let posix_base = vec![("PATH", "/usr/bin"), ("HOME", "/home/u"), ("TMPDIR", "/tmp")];
         for (os, base) in [(Os::Other, posix_base), (Os::Windows, windows_sample())] {
             let mut full = base.clone();

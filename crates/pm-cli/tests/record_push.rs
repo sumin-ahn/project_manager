@@ -231,10 +231,12 @@ fn ctrl_c_ends_a_command_that_waits_for_the_record_lock() {
         let started = Instant::now();
         let fds = format!("/proc/{}/fd", child.id());
         let waits = || std::fs::read_dir(&fds).is_ok_and(|names| names.flatten().any(|name| std::fs::read_link(name.path()).is_ok_and(|to| to == lock)));
-        while !waits() && child.try_wait().unwrap().is_none() && started.elapsed() < LIMIT {
+        // 기다리는 쪽은 잠금 파일을 열고 닫기를 되풀이한다. 한 번 보았으면 기다린 것이다.
+        let mut waited = waits();
+        while !waited && child.try_wait().unwrap().is_none() && started.elapsed() < LIMIT {
             std::thread::sleep(Duration::from_millis(10));
+            waited = waits();
         }
-        let waited = waits();
         assert!(std::process::Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap().success());
         while child.try_wait().unwrap().is_none() && started.elapsed() < LIMIT {
             std::thread::sleep(Duration::from_millis(10));

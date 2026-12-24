@@ -16,7 +16,7 @@ mod role;
 mod shell_reading;
 mod slot_owner;
 
-pub use grant::{git_grant_command, record_git_grants, GrantError};
+pub use grant::{record_git_grants, GrantError};
 pub use role::{command_refusal, edit_target, editing_refusal, mark_editing, EditTarget};
 pub(crate) use role::{place_in, write_refusal, Place};
 pub use pm_core::git_policy::{Identity, Judgment, Verdict};

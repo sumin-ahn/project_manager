@@ -1,11 +1,12 @@
-//! `pm hook claude|codex|opencode|agy …` 와 `pm board hook-tool|hook-context` — 하네스 훅 진입의 명령, 출력 바이트, 실패 경계 (Python 어댑터
+//! `pm hook claude|codex|opencode|agy …` — 하네스 훅 진입의 명령, 출력 바이트, 실패 경계 (Python 어댑터
 //! `.claude/pm_orch_claude.py`·`ctx_stop_hook.py`·`ctx_statusline.py` 의 `main`, `.codex/pm_orch_codex.py` 의 `run_hook_dispatch`·
-//! `dispatch_hook`, `cli/hooks.py` 의 `cmd_hook_tool`·`cmd_hook_context`, `delegate_channel_guard.py decide`).
+//! `dispatch_hook`, `delegate_channel_guard.py decide`).
 //!
 //! 몸통은 `pm_infra::hook_entry` 이고 판정은 R7-02~R7-04 함수다. 이 모듈은 진입마다 실패 경계를 정한다.
 //! - Claude 가드(`git-check`, `delegate-channel`): 프로세스가 뜬 뒤의 어떤 실패(표준 입력, 홈 찾기, git 실행기, 입력, 판정, 출력
 //!   쓰기, 패닉)도 표준 출력 0바이트, 종료 코드 2, 표준 오류에 판정 실패 글 한 줄이다(I-1). 응답은 끝에서 한 번 쓴다.
-//! - Claude `ctx`·`statusline`, OpenCode 명령: 실패는 엔진 오류 1(막지 않음, I-3). 입력 형식 오류는 2.
+//! - Claude `ctx`·`statusline`: 실패는 엔진 오류 1(막지 않음, I-3).
+//! - OpenCode: 글이 있으면 그 글과 줄바꿈, 없으면 0바이트이고 종료 코드는 0 이다. 판정하지 못하면 1 이고 플러그인이 도구 호출과 입력을 막는다.
 //! - Claude `stop`: 깨울 편지가 오면 깨우는 줄을 표준 오류에 쓰고 2(턴 뒤에서 도는 훅의 2 는 그 글로 세션을 깨운다), 기다릴 것이 없으면 0,
 //!   실패는 엔진 오류 1.
 //! - agy `pre-tool`·`pre-invocation`: 언제나 0 과 압축 ASCII JSON 한 줄. agy 는 실패한 훅을 없는 것으로 보고 도구를 실행하므로 판정 실패도 거부
@@ -18,13 +19,13 @@ use clap::{ArgMatches, Command};
 use pm_core::agy_hook_rules::{
     agy_allow, agy_call, agy_deny, agy_say, agy_stop, agy_turn, say_failure_text, AGY_PRE_INVOCATION, AGY_PRE_TOOL, AGY_STATUSLINE,
 };
-use pm_core::ctx_recovery::{inflight_safe_text, CtxHarness};
+use pm_core::ctx_recovery::inflight_safe_text;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::hook_rules::{
-    claude_combine_outputs, claude_system_message, codex_features_document, codex_is_subagent, feature_route, hook_failure_envelope, hook_refusal_text,
-    hook_session, merge_hook_envelopes, model_text_field, no_verdict_text, statusline_failure, statusline_with_notice, system_message_envelope, Route,
+    blocks_the_call, claude_combine_outputs, claude_system_message, codex_features_document, codex_is_subagent, feature_route, hook_failure_envelope, hook_refusal_text,
+    hook_session, merge_hook_envelopes, model_text_field, no_verdict_text, statusline_failure, statusline_with_notice, system_message_envelope, FeatureKind, Route,
     CLAUDE_CTX, CLAUDE_DELEGATE_CHANNEL, CLAUDE_GIT_CHECK, CLAUDE_HOOK_NAMES, CLAUDE_STATUSLINE, CLAUDE_STOP, CODEX_ENTRYPOINT_EVENTS,
-    CODEX_FEATURES, CODEX_FEATURES_COMMAND, DISPATCH_TIMEOUT_DETAIL, HOOK_BUDGET_SECS, PIN_DRIFT_STATUSLINE, POST_COMPACT, PRE_COMPACT, PRE_TOOL_USE,
+    CODEX_FEATURES, CODEX_FEATURES_COMMAND, DISPATCH_TIMEOUT_DETAIL, HOOK_BUDGET_SECS, OPENCODE_HOOK_NAMES, OPENCODE_TOOL, PIN_DRIFT_STATUSLINE, POST_COMPACT, PRE_COMPACT, PRE_TOOL_USE,
     USER_PROMPT_SUBMIT,
 };
 use pm_infra::clock::{Clock, SystemClock};
@@ -39,9 +40,10 @@ use pm_infra::git::{CachingGit, RealGit};
 use pm_infra::home_lookup::locate_root;
 use pm_infra::hook_agy::{agy_pre_invocation, agy_pre_tool, agy_statusline};
 use pm_infra::hook_entry::{
-    claude_ctx, claude_delegate_channel, claude_git_check, claude_statusline, claude_stop, codex_feature_answer, failure_parts, opencode_hook_context,
-    opencode_hook_tool, parse_hook_payload, read_claude_payload, WireOutcome,
+    claude_ctx, claude_delegate_channel, claude_git_check, claude_statusline, claude_stop, codex_feature_answer, failure_parts, parse_hook_payload,
+    read_claude_payload,
 };
+use pm_infra::hook_opencode::opencode_hook;
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::home_at;
 use pm_infra::process::InterruptGuard;
@@ -75,6 +77,8 @@ pub enum HarnessHook {
     Agy { name: String },
     /// `pm hook codex <이벤트>` — 이벤트는 아무 글이나 받는다(여섯 밖은 실패 응답 하나). `features` 는 기능 표.
     Codex { event: String },
+    /// `pm hook opencode <이름>` — 플러그인이 훅의 값을 표준 입력의 JSON 으로 준다.
+    Opencode { name: String },
     /// `pm hook opencode delegate-channel --role R --cwd C [--tier T]`.
     OpencodeDelegateChannel { role: String, cwd: String, tier: Option<String> },
 }
@@ -91,13 +95,18 @@ pub fn harness_subcommands() -> Vec<Command> {
         Command::new(CODEX)
             .about("Codex 훅 진입. 이벤트 하나를 받고 표준 입력은 훅 JSON. `features` 는 등록 기능 표.")
             .arg(value("event").value_name("이벤트").required(true)),
-        Command::new(OPENCODE).about("OpenCode 플러그인 진입.").disable_help_subcommand(true).subcommand_required(true).subcommand(
-            Command::new(DELEGATE_CHANNEL)
-                .about("서브에이전트 위임 채널 판정 한 줄.")
-                .arg(value("role").long("role").required(true))
-                .arg(value("cwd").long("cwd").required(true))
-                .arg(value("tier").long("tier")),
-        ),
+        Command::new(OPENCODE)
+            .about("OpenCode 플러그인 진입.")
+            .disable_help_subcommand(true)
+            .subcommand_required(true)
+            .subcommands(OPENCODE_HOOK_NAMES.map(|name| Command::new(name).hide(true)))
+            .subcommand(
+                Command::new(DELEGATE_CHANNEL)
+                    .about("서브에이전트 위임 채널 판정 한 줄.")
+                    .arg(value("role").long("role").required(true))
+                    .arg(value("cwd").long("cwd").required(true))
+                    .arg(value("tier").long("tier")),
+            ),
     ]
 }
 
@@ -109,7 +118,10 @@ pub fn parse_harness(group: &str, matches: &ArgMatches) -> HarnessHook {
         AGY => HarnessHook::Agy { name: text(matches, "name").expect("필수 인자") },
         CODEX => HarnessHook::Codex { event: text(matches, "event").expect("필수 인자") },
         OPENCODE => {
-            let (_, m) = matches.subcommand().expect("opencode 의 하위 명령은 필수");
+            let (name, m) = matches.subcommand().expect("opencode 의 하위 명령은 필수");
+            if name != DELEGATE_CHANNEL {
+                return HarnessHook::Opencode { name: name.to_string() };
+            }
             HarnessHook::OpencodeDelegateChannel {
                 role: text(m, "role").expect("필수 인자"),
                 cwd: text(m, "cwd").expect("필수 인자"),
@@ -215,6 +227,18 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
             out.machine_line(&dumps_ascii(&answer, JsonLayout::Compact));
             // Codex 진입은 언제나 0 과 표준 오류 0바이트다(I-2). 응답을 쓰지 못한 실패를 알릴 길이 없다.
             Ok(final_exit(out, Exit::Success))
+        }
+        HarnessHook::Opencode { name } => {
+            let payload = parse_hook_payload(&read_stdin()?).map_err(|reason| EngineError::new("훅 입력", reason))?;
+            let text = with_ctx(home, cwd, env, out, clock, |ctx| {
+                let judged_here = name == OPENCODE_TOOL && payload.get("root_id") == payload.get("session_id");
+                let warning = if judged_here { pin_warning_once(ctx, hook_session(&payload))? } else { None };
+                opencode_hook(ctx, name, &payload, warning)
+            })?;
+            if let Some(text) = text {
+                out.machine_line(&text);
+            }
+            Ok(Exit::Success)
         }
         HarnessHook::OpencodeDelegateChannel { role, cwd: role_cwd, tier } => {
             if !role_cwd.is_empty() && !hook_cwd_is_absolute(role_cwd) {
@@ -440,6 +464,10 @@ fn codex_work(event: String, home: Option<PathBuf>, cwd: PathBuf, env: Env) -> i
                     }
                 }
                 for feature in CODEX_FEATURES.iter().filter(|feature| feature.event == event) {
+                    // 막힌 호출에서 담아 둔 글을 꺼내면 모델에 닿기 전에 사라진다.
+                    if feature.kind == FeatureKind::SessionNote && locked(&shared).answers.iter().any(blocks_the_call) {
+                        continue;
+                    }
                     let answer = match feature_route(feature, parsed.as_ref().map_err(String::as_str)) {
                         Route::Skip => continue,
                         Route::Undecidable(detail) => hook_failure_envelope(&event, feature.id, &detail),
@@ -495,34 +523,6 @@ pub fn early_failure(argv: &[OsString], out: &Out, error: &EngineError) -> Optio
         }
         _ => None,
     }
-}
-
-// ── board 기계 입력 ──────────────────────────────────────────────────────
-
-fn wire_outcome(ctx: &Ctx, command: &str, outcome: WireOutcome) -> Exit {
-    match outcome {
-        WireOutcome::Line(line) => {
-            ctx.out.machine_line(&line);
-            Exit::Success
-        }
-        WireOutcome::Malformed(message) => {
-            ctx.out.err_line(&format!("[{command}] 입력 형식 오류: {message}"));
-            Exit::UsageError
-        }
-    }
-}
-
-/// `pm board hook-tool --session S`.
-pub(crate) fn board_hook_tool(ctx: &Ctx, session: &str) -> Result<Exit, PmError> {
-    let raw = read_stdin()?;
-    Ok(wire_outcome(ctx, "hook-tool", opencode_hook_tool(ctx, session, &raw)?))
-}
-
-/// `pm board hook-context --harness H --session S`.
-pub(crate) fn board_hook_context(ctx: &Ctx, harness: &str, session: &str) -> Result<Exit, PmError> {
-    let harness: CtxHarness = harness.parse().expect("해석이 고른 값만 받는다");
-    let raw = read_stdin()?;
-    Ok(wire_outcome(ctx, "hook-context", opencode_hook_context(ctx, harness, session, &raw)?))
 }
 
 #[cfg(test)]

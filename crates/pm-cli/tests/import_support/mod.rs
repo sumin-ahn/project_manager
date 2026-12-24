@@ -119,6 +119,8 @@ fn unix_fake(dir: &Path, name: &str, calls: &Path, code: i32) -> String {
 #[cfg(not(unix))]
 fn windows_fake(dir: &Path, name: &str, calls: &Path, code: i32) -> String {
     let (dir, calls) = (dir.display(), calls.display());
+    // 시험의 PATH 에는 시스템 폴더가 없다. 이름으로 부르면 찾지 못해, 입력이 닫히기를 기다리지 않고 답하자마자 끝난다.
+    let wait = format!("\"{}\" \"^\" > nul", pm_infra::windows_system::system_dir().unwrap().join("findstr.exe").display());
     // 방향 바꾸기를 앞에 둔다 — `echo … >> 파일` 꼴은 줄 끝에 공백을 남겨 부름 기록이 Unix 와 달라진다.
     let head = format!("@echo off\r\n>>\"{calls}\" echo {name} %*\r\nset \"mode=\"\r\nif exist \"{dir}\\{name}.mode\" set /p mode=<\"{dir}\\{name}.mode\"\r\n");
     let body = match name {
@@ -128,13 +130,13 @@ fn windows_fake(dir: &Path, name: &str, calls: &Path, code: i32) -> String {
              if \"%auto%\"==\"auto\" (set raw=1000000& set thr=967000) else (set /a raw=%auto% >nul & set /a thr=%auto%-33000 >nul)\r\n\
              if \"%mode%\"==\"shift\" if not \"%auto%\"==\"auto\" set /a thr=%auto%-30000 >nul\r\n\
              if \"%mode%\"==\"exit\" exit /b 3\r\nif \"%mode%\"==\"answer\" echo {{\"type\":\"assistant\",\"message\":{{}}}}\r\nif \"%mode%\"==\"garbage\" echo not json\r\n\
-             if \"%mode%\"==\"hang\" (type nul > \"{dir}\\claude.hung\" & findstr \"^\" > nul & exit /b 0)\r\n\
+             if \"%mode%\"==\"hang\" (type nul > \"{dir}\\claude.hung\" & {wait} & exit /b 0)\r\n\
              echo {CLAUDE_INIT}\r\n\
              if \"%mode%\"==\"refuse\" (echo {CLAUDE_REFUSE}) else (echo {{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"ctx-context\",\"response\":{{\"model\":\"claude-fixture\",\"rawMaxTokens\":%raw%,\"autoCompactThreshold\":%thr%}}}}}})\r\n\
-             findstr \"^\" > nul\r\n"
+             {wait}\r\n"
         ),
         "codex" => format!(
-            "if not \"%1 %2\"==\"app-server --stdio\" exit /b {code}\r\nif \"%mode%\"==\"exit\" exit /b 3\r\n{}\r\nfindstr \"^\" > nul\r\n",
+            "if not \"%1 %2\"==\"app-server --stdio\" exit /b {code}\r\nif \"%mode%\"==\"exit\" exit /b 3\r\n{}\r\n{wait}\r\n",
             CODEX_LINES.iter().map(|line| format!("echo {line}")).collect::<Vec<_>>().join("\r\n")
         ),
         "agy" => format!("exit /b {code}\r\n"),

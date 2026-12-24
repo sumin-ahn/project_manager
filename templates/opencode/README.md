@@ -67,15 +67,14 @@ pm import --new <PATH> --harness opencode --dry-run
 
 ## Context safety: native compaction + checkpoint
 
-OpenCode의 native compaction을 유지하고 `.opencode/plugins/ctx-guard.js`가 메인 세션의 단계 끝
-(`session.step.ended`) 토큰을 관측한다. warn·강화·final 구간은 다음 model turn의 system context에
+OpenCode의 native compaction을 유지하고 `.opencode/plugins/pm.js`가 메인 세션의 단계 끝
+(`session.step.ended`) 토큰을 `pm`에 넘긴다. warn·강화·final 구간은 다음 model turn의 system context에
 checkpoint 안내를 사이클당 한 번씩 추가할 뿐 prompt, 도구 실행, compaction을
-차단하지 않는다. 압축이 끝나면(`session.compaction.ended`) `pm log snapshot` 최종 텍스트를 다음 model turn의
-system context에 verbatim 1회 주입하고 dedup checkpoint 빈 양식을 만든 뒤 다음 사이클을 다시 켠다.
+차단하지 않는다. 압축이 끝나면(`session.compaction.ended`) 맡은 일과 기록 위치를 적은 글을 대화에 한 번
+남기고 다음 사이클을 다시 켠다. log 와 checkpoint 는 만들지 않는다.
 `subagent` 도구가 만든 자식 세션은 checkpoint 안내 대상에서 제외되고 자체 compaction으로 정리된다.
 
-안내를 받은 PM은 현재 ticket 경계를 닫고 수동 checkpoint의 진행·결정·검증 상태를 기록한다.
-압축 경계 빈 양식은 기계 생성되며 PM은 구간·서사 불릿을 채운다. 기본 하네스로 채택한 인스턴스의 plugin은
+안내를 받은 PM은 현재 ticket 경계를 닫고 수동 checkpoint의 진행·결정·검증 상태를 기록한다. 기본 하네스로 채택한 인스턴스의 plugin은
 `pm update` 갱신 대상이고, 추가 하네스로 붙인 plugin은 위 §갱신 채널대로 `add-harness opencode`를
 다시 실행해 갱신한다.
 

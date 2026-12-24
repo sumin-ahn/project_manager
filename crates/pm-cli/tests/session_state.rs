@@ -287,7 +287,7 @@ fn an_unregistered_dead_session_names_end() {
     let attention = text(&rows[1], "attention").unwrap();
     assert!(attention.contains("`pm session end developer --force`") && !attention.contains("이어 연다"), "{attention}");
     let sent = lab.shell(PM_SESSION, "pm session send developer '글'").ok();
-    assert!(sent.starts_with("보냄: 메시지 2 → developer (등록할 때 읽는다)\n"), "{sent}");
+    assert!(sent.starts_with("보냄: 메시지 2 → developer (등록할 때 읽는다)\n아직 등록하지 않았다. 뜨지 않았으면 `pm session end developer --force`"), "{sent}");
     let refused = lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").exits(1);
     assert!(refused.contains("`pm session end developer --force`"), "{refused}");
     lab.shell(PM_SESSION, "pm session end developer --force").ok();
@@ -309,4 +309,19 @@ fn a_bad_checkpoint_value_is_refused() {
     assert!(!lab.round("T-0002/01-developer.md").exists() && lab.row("developer").work.is_empty());
     std::fs::write(&conf, good).unwrap();
     lab.shell(PM_SESSION, "pm session assign developer T-0002 '다른 일'").ok();
+}
+
+/// 사용자가 띄운 세션이 닫히면 메시지로 이어 열지 못한다. 사용자가 할 일을 말한다.
+#[test]
+fn a_closed_window_is_reopened_by_the_user() {
+    let lab = SessionLab::new("state-window");
+    lab.open_pm();
+    let window = "99990000-0000-4000-8000-00000000000a";
+    lab.set_status(window, Some("idle"));
+    lab.shell(window, "pm session join developer --task main").ok();
+    let _ = lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'");
+    lab.set_status(window, None);
+    let rows = listed(&lab, None);
+    let attention = text(&rows[1], "attention").unwrap();
+    assert!(attention.contains("사용자가 다시 열어 `pm session join developer --task main`") && !attention.contains("메시지를 보내면"), "{attention}");
 }

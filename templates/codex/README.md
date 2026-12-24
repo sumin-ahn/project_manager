@@ -39,14 +39,14 @@ self-driven 으로 구동한다. claude_code 의 `CLAUDE.md`+`.claude/`·opencod
 `hooks.json`도 compaction을 차단하지 않는다. PreCompact 진입점은 `trigger` 값(`manual`·`auto`)과
 무관하게 checkpoint 빈 양식을 자동 생성한 뒤 JSON `systemMessage` 안내를 내고 transaction을 통과시킨다.
 Codex CLI 0.147.0 로컬 바이너리의 hook event enum에서 `PostCompact` 지원을 확인했고,
-이 이벤트는 `pm log snapshot --json`의 엔진 소유 최종 텍스트를 `systemMessage` 엔벨로프로
-출력한다.
+압축 뒤 글은 다음 도구 호출의 `additionalContext` 로 넣는다. 이 이벤트의 `systemMessage` 는 모델에
+닿지 않으므로 여기서는 압축했다는 표시만 남긴다.
 `PostCompact` 실제 실행은 메인테이너 실측(codex-cli 0.147.0)에서 확인했다 — 격리
 `CODEX_HOME`에 `model_auto_compact_token_limit`을 낮춰 `codex exec` 1회에서 auto 압축을 유도하자
 `PreCompact` 12회·`PostCompact` 12회가 실행됐고 payload의 `trigger`는 전부 `auto`였다
 (캡처본: `crates/pm-core/tests/data/codex_0_147_0_live_hook_payloads.json`의 `compaction_events`).
-실측된 범위는 이 출력 채널까지다. 그 엔벨로프의 모델 도달은 direct TUI에서 미검증이고
-headless exec에서는 미도달이다(아래 두 항목).
+도구 호출 앞의 `additionalContext` 는 `codex exec` 와 direct TUI 모두에서 같은 턴의 다음 요청에 들고
+다음 턴에도 남는다(메인테이너 실측, codex-cli 0.166.0).
 compaction 횟수를 세는 영속 상태는 두지 않는다. 각 진입점은 POSIX `command`와 native Windows
 PowerShell-safe `commandWindows`에서 동일한 checkpoint 의미의 JSON 하나만 stdout으로 낸다. checkpoint
 단계의 stdout/stderr는 엔진이 전량 폐기하며 PowerShell 5.x 호환을 위해 명령은 `;`로 분리한다. Windows payload는

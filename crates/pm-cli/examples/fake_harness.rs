@@ -31,6 +31,19 @@
 //! - `fail-<bg|agents|stop>` 파일이 있으면 그 명령은 파일의 글을 내고 종료 1 이다. `fail-next-<…>` 는 한 번만이다.
 //! - `hold-<bg|agents|stop>` 파일이 있으면 없어질 때까지(30초까지) 답하지 않는다. 받은 때 `began`, 답한 뒤 `answered` 에 종류를 한 줄 적는다.
 //! - `--bg` 는 받은 환경 가운데 `CLAUDE_CODE_` 로 시작하는 이름을 `launch-env` 에 적는다.
+//!
+//! 상태 폴더에 `session-mode` 파일이 있으면 `codex` 와 `opencode` 도 세션 명령에 답한다(실제 0.166.0, 2.3.2 로 확인한 동작). 세션 파일과
+//! `launches`, `hold-`, `fail-`, `fail-next-`, `began`, `answered` 는 위와 같다.
+//! - `codex … exec [resume|fork <번호>] … -`: 종류 `exec`. `launches` 의 인자 끝에 표준 입력의 글을 더한다. 받은 환경의 이름을 `launch-env` 에
+//!   적고, `turn-<차례>.end`(첫 줄 종료 코드, 나머지 표준 오류)나 `turn-all.end` 가 생길 때까지 끝나지 않는다.
+//! - `codex queue … --thread <번호> --message <글>`: 종류 `queue`. `queue-reply`(첫 줄 종료 코드, 나머지 표준 오류)대로 끝난다. 없으면 0 이다.
+//! - `opencode service status`: `service-stopped` 파일이 있으면 `stopped`. 종류 `status`.
+//! - `opencode api <METHOD> <경로> …`: 종류는 하는 일의 이름(`create`, `fork`, `synthetic`, `active`, `list`, `get`, `rename`, `delete`,
+//!   `interrupt`, `permission`, `form`). `api` 에 `<METHOD>\t<경로>\t<몸>` 을 적는다. 꺼진 서비스는 켜고 받은 환경의 이름을 `service-env` 에 적는다.
+//!   `service-lingers` 가 있으면 다시 꺼질 때까지 남는 프로세스를 함께 띄운다.
+//!   세션 파일의 `status` 가 `busy` 나 `waiting` 이면 도는 목록에 있다. 없는 번호는 표준 오류 `HTTP 404` 와 종료 1 이다. 목록은 한 쪽에 둘씩이고
+//!   받은 거르기는 듣지 않는다.
+//!
 //! `-p` 는 답을 낸 뒤 작업 폴더의 `.claude/settings.json` 에 기다리는 `Stop` 항목이 있으면 그 훅을 돌리고 끝나기를 기다린다. 출력도 그때까지
 //! 나오지 않는다.
 
@@ -44,6 +57,8 @@ use std::time::Duration;
 
 /// 손자 프로세스로 다시 부를 때의 첫 인자.
 const SLEEP_CHILD: &str = "--sleep-child";
+/// 켠 서비스로 남는 프로세스의 첫 인자.
+const SERVICE_CHILD: &str = "--service-child";
 const DEFAULT_REPLY: &str = "판정: 통과\n- 없음";
 const IDLE_SLEEP_SEC: u64 = 60;
 const HANG_SLEEP_SEC: u64 = 120;
@@ -342,6 +357,11 @@ fn claude_session_command(state: &Path, args: &[String]) -> Option<ExitCode> {
         words if words.contains(&"--bg") => "bg",
         _ => return None,
     };
+    Some(gated(state, kind, || answer_session_command(state, args, kind)))
+}
+
+/// 기록, 멈춤, 실패를 거쳐 답한다.
+fn gated(state: &Path, kind: &str, answer: impl FnOnce() -> ExitCode) -> ExitCode {
     append(&state.join("began"), &format!("{kind}\n"));
     let hold = state.join(format!("hold-{kind}"));
     for _ in 0..1500 {
@@ -350,21 +370,21 @@ fn claude_session_command(state: &Path, args: &[String]) -> Option<ExitCode> {
         }
         sleep(Duration::from_millis(20));
     }
-    let code = answer_session_command(state, args, kind);
+    let once = state.join(format!("fail-next-{kind}"));
+    let code = if let Ok(text) = fs::read_to_string(&once) {
+        fs::remove_file(once).expect("한 번 실패 지우기");
+        fail(&text, 1)
+    } else if let Ok(text) = fs::read_to_string(state.join(format!("fail-{kind}"))) {
+        fail(&text, 1)
+    } else {
+        answer()
+    };
     append(&state.join("answered"), &format!("{kind}\n"));
-    Some(code)
+    code
 }
 
 fn answer_session_command(state: &Path, args: &[String], kind: &str) -> ExitCode {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let once = state.join(format!("fail-next-{kind}"));
-    if let Ok(text) = fs::read_to_string(&once) {
-        fs::remove_file(once).expect("한 번 실패 지우기");
-        return fail(&text, 1);
-    }
-    if let Ok(text) = fs::read_to_string(state.join(format!("fail-{kind}"))) {
-        return fail(&text, 1);
-    }
     let folder = state.join("sessions");
     fs::create_dir_all(&folder).expect("세션 폴더");
     if kind == "agents" {
@@ -409,6 +429,201 @@ fn answer_session_command(state: &Path, args: &[String], kind: &str) -> ExitCode
     ExitCode::SUCCESS
 }
 
+/// 다음 세션의 차례(1부터).
+fn next_launch(state: &Path) -> usize {
+    read_or(&state.join("launches"), "").lines().count() + 1
+}
+
+fn record_launch(state: &Path, how: &str, id: &str, from: &str, args: &[String], line: &str) {
+    let args: Vec<String> = args.iter().cloned().chain([line.to_string()]).collect();
+    append(&state.join("launches"), &format!("{how}\t{id}\t{from}\t{}\n", json_list(&args)));
+}
+
+fn write_env_names(path: &Path) {
+    let names: BTreeSet<String> = std::env::vars_os().map(|(name, _)| name.to_string_lossy().into_owned()).collect();
+    fs::write(path, names.into_iter().map(|name| format!("{name}\n")).collect::<String>()).expect("환경 이름");
+}
+
+/// 첫 줄이 종료 코드이고 나머지가 표준 오류인 글대로 끝난다.
+fn end_with(text: &str) -> ExitCode {
+    let (code, error) = text.split_once('\n').unwrap_or((text, ""));
+    fail(error, code.trim().parse().expect("종료 코드"))
+}
+
+/// 세션 노릇을 하는 `codex`.
+fn codex_session_command(state: &Path, args: &[String]) -> ExitCode {
+    let word_after = |name: &str| args.iter().position(|word| word == name).and_then(|at| args.get(at + 1)).cloned().unwrap_or_default();
+    if args.first().map(String::as_str) == Some("queue") {
+        return gated(state, "queue", || {
+            let thread = word_after("--thread");
+            record_launch(state, "queue", &thread, &thread, args, &word_after("--message"));
+            end_with(&read_or(&state.join("queue-reply"), "0"))
+        });
+    }
+    let exec = args.iter().position(|word| word == "exec").expect("exec");
+    let mut line = String::new();
+    std::io::stdin().read_to_string(&mut line).expect("표준 입력");
+    gated(state, "exec", || {
+        let number = next_launch(state);
+        let fresh = format!("019c0de0-{number:04x}-7000-8000-{number:012x}");
+        let from = args[args.len() - 2].clone();
+        let (how, id, from) = match args.get(exec + 1).map(String::as_str) {
+            Some("resume") => ("resume", from.clone(), from),
+            Some("fork") => ("copy", fresh, from),
+            _ => ("new", fresh, String::new()),
+        };
+        write_env_names(&state.join("launch-env"));
+        println!("{{\"type\": \"thread.started\", \"thread_id\": {}}}", json_text(&id));
+        std::io::stdout().flush().expect("표준 출력");
+        record_launch(state, how, &id, &from, args, &line);
+        let (end, all) = (state.join(format!("turn-{number}.end")), state.join("turn-all.end"));
+        for _ in 0..3000 {
+            match fs::read_to_string(&end) {
+                Ok(text) if text.contains('\n') => return end_with(&text),
+                _ if all.exists() => return ExitCode::SUCCESS,
+                _ => sleep(Duration::from_millis(20)),
+            }
+        }
+        fail("turn-end 파일이 없다\n", 9)
+    })
+}
+
+/// JSON 몸에서 글 칸 하나(이 가짜가 받는 몸은 엔진이 만든 한 줄이다).
+fn body_text(body: &str, key: &str) -> Option<String> {
+    let start = body.find(&format!("\"{key}\": \""))? + key.len() + 5;
+    let mut out = String::new();
+    let mut chars = body[start..].chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                'n' => out.push('\n'),
+                other => out.push(other),
+            },
+            ch => out.push(ch),
+        }
+    }
+    None
+}
+
+/// 세션 노릇을 하는 `opencode`.
+fn opencode_session_command(state: &Path, args: &[String]) -> ExitCode {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let stopped = state.join("service-stopped");
+    if words == ["service", "status"] {
+        return gated(state, "status", || {
+            println!("{}", if stopped.exists() { "stopped" } else { "http://127.0.0.1:4096" });
+            ExitCode::SUCCESS
+        });
+    }
+    let ["api", method, path, more @ ..] = words.as_slice() else { return fail(&format!("모르는 명령 {words:?}\n"), USAGE_EXIT) };
+    let option = |name: &str| more.iter().position(|word| *word == name).and_then(|at| more.get(at + 1)).copied().unwrap_or_default();
+    let body = option("--data");
+    let parts: Vec<&str> = path.trim_start_matches("/api/session").split('/').filter(|part| !part.is_empty()).collect();
+    let (kind, id) = match (*method, parts.as_slice()) {
+        ("POST", []) => ("create", ""),
+        ("GET", []) => ("list", ""),
+        ("GET", ["active"]) => ("active", ""),
+        ("GET", [id]) => ("get", *id),
+        ("PATCH", [id]) => ("rename", *id),
+        ("DELETE", [id]) => ("delete", *id),
+        ("POST", [id, "fork"]) => ("fork", *id),
+        ("POST", [id, "synthetic"]) => ("synthetic", *id),
+        ("POST", [id, "interrupt"]) => ("interrupt", *id),
+        ("GET", [id, "permission"]) => ("permission", *id),
+        ("GET", [id, "form"]) => ("form", *id),
+        _ => return fail(&format!("모르는 경로 {method} {path}\n"), USAGE_EXIT),
+    };
+    append(&state.join("api"), &format!("{method}\t{path}\t{body}\n"));
+    if stopped.exists() {
+        fs::remove_file(&stopped).expect("서비스 켜기");
+        write_env_names(&state.join("service-env"));
+        if state.join("service-lingers").exists() {
+            let mut service = Command::new(std::env::current_exe().expect("자기 경로"));
+            service.arg(SERVICE_CHILD).arg(state).current_dir(std::env::temp_dir());
+            service.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("서비스 띄우기");
+        }
+    }
+    gated(state, kind, || answer_opencode_api(state, kind, id, body, option("--param")))
+}
+
+fn answer_opencode_api(state: &Path, kind: &str, id: &str, body: &str, param: &str) -> ExitCode {
+    let folder = state.join("sessions");
+    fs::create_dir_all(&folder).expect("세션 폴더");
+    let answer = |data: String| {
+        println!("{{\"data\": {data}}}");
+        ExitCode::SUCCESS
+    };
+    let place = folder.join(id);
+    if !id.is_empty() && !place.exists() {
+        return fail("HTTP 404 Not Found\n", 1);
+    }
+    let fields = if id.is_empty() { Vec::new() } else { session_fields(&place) };
+    let of = |fields: &[(String, String)], key: &str| field(fields, key).unwrap_or_default().to_string();
+    let change = |key: &str, value: &str| {
+        let mut kept: Vec<(&str, &str)> = fields.iter().filter(|(name, _)| name != key).map(|(name, value)| (name.as_str(), value.as_str())).collect();
+        kept.push((key, value));
+        write_session(&place, &kept);
+    };
+    let running = |fields: &[(String, String)]| matches!(field(fields, "status"), Some("busy" | "waiting"));
+    let shown = |id: &str| {
+        let fields = session_fields(&folder.join(id));
+        let failed = of(&fields, "status") == "failed";
+        let outcome = if failed { "\"failed\", \"error\": {\"message\": \"한도 초과\"}" } else { "\"succeeded\"" };
+        format!("{{\"id\": {}, \"title\": {}, \"location\": {{\"directory\": {}}}, \"outcome\": {outcome}}}", json_text(id), json_text(&of(&fields, "name")), json_text(&of(&fields, "cwd")))
+    };
+    match kind {
+        "create" | "fork" => {
+            let number = read_or(&state.join("made"), "").lines().count() + 1;
+            append(&state.join("made"), "x\n");
+            let fresh = format!("ses_fake{number:04}00000000000000000");
+            let (name, cwd) = match kind {
+                "create" => (body_text(body, "title").unwrap_or_default(), body_text(body, "directory").unwrap_or_default()),
+                _ => (format!("{} (fork #1)", of(&fields, "name")), of(&fields, "cwd")),
+            };
+            write_session(&folder.join(&fresh), &[("name", &name), ("status", "idle"), ("cwd", &cwd), ("from", id)]);
+            answer(shown(&fresh))
+        }
+        "rename" => {
+            change("name", &body_text(body, "title").expect("title"));
+            ExitCode::SUCCESS
+        }
+        "delete" => {
+            fs::remove_file(&place).expect("세션 지우기");
+            ExitCode::SUCCESS
+        }
+        "synthetic" => {
+            let first = !read_or(&state.join("launches"), "").lines().any(|line| line.split('\t').nth(1) == Some(id));
+            let from = of(&fields, "from");
+            let how = if !first { "resume" } else if from.is_empty() { "new" } else { "copy" };
+            change("status", "busy");
+            record_launch(state, how, id, if first { &from } else { id }, &["api".to_string()], &body_text(body, "text").expect("text"));
+            answer("{}".into())
+        }
+        "interrupt" => {
+            change("status", "idle");
+            ExitCode::SUCCESS
+        }
+        "active" => {
+            let rows: Vec<String> = session_names(&folder).iter().filter(|id| running(&session_fields(&folder.join(id)))).map(|id| format!("{}: {{\"type\": \"running\"}}", json_text(id))).collect();
+            answer(format!("{{{}}}", rows.join(", ")))
+        }
+        "get" => answer(shown(id)),
+        "permission" => answer(if of(&fields, "status") == "waiting" { "[{\"id\": \"per_1\"}]".into() } else { "[]".into() }),
+        "form" => answer("[]".into()),
+        _ => {
+            // 새것부터 한 쪽에 둘씩.
+            let mut names = session_names(&folder);
+            names.reverse();
+            let start: usize = param.strip_prefix("cursor=").map_or(0, |at| at.parse().expect("cursor"));
+            let rows: Vec<String> = names.iter().skip(start).take(2).map(|id| shown(id)).collect();
+            let next = if start + 2 < names.len() { format!("{{\"next\": \"{}\"}}", start + 2) } else { "{}".into() };
+            println!("{{\"data\": [{}], \"cursor\": {next}}}", rows.join(", "));
+            ExitCode::SUCCESS
+        }
+    }
+}
+
 /// 작업 폴더의 설정에 기다리는 `Stop` 훅이 있으면 돌리고 끝나기를 기다린다.
 fn run_waiting_stop_hook(session: &str) {
     let cwd = std::env::current_dir().expect("현재 폴더");
@@ -444,6 +659,16 @@ fn main() -> ExitCode {
         sleep(Duration::from_secs(IDLE_SLEEP_SEC));
         return ExitCode::SUCCESS;
     }
+    if argv.first().map(String::as_str) == Some(SERVICE_CHILD) {
+        let stopped = Path::new(&argv[1]).join("service-stopped");
+        for _ in 0..IDLE_SLEEP_SEC * 20 {
+            if stopped.exists() {
+                break;
+            }
+            sleep(Duration::from_millis(50));
+        }
+        return ExitCode::SUCCESS;
+    }
     let [harness, state, args @ ..] = argv.as_slice() else {
         eprintln!("사용: fake_harness <하네스 이름> <상태 폴더> [하네스 인자…]");
         return ExitCode::from(USAGE_EXIT);
@@ -453,6 +678,13 @@ fn main() -> ExitCode {
     if harness == "claude" {
         if let Some(exit) = claude_session_command(state, args) {
             return exit;
+        }
+    }
+    if state.join("session-mode").exists() {
+        match harness.as_str() {
+            "codex" => return codex_session_command(state, args),
+            "opencode" => return opencode_session_command(state, args),
+            _ => {}
         }
     }
     let count: usize = read_or(&state.join("count"), "0").trim().parse().unwrap_or(0);

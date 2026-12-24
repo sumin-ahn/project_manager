@@ -8,7 +8,7 @@ pub const MUTATION_SUBCOMMANDS: &[&str] = &[
 
 pub const READ_SUBCOMMANDS: &[&str] = &["list", "show", "lint", "tier-signals", "idea list", "prefix list", "cluster show"];
 
-pub const SIDECAR_SUBCOMMANDS: &[&str] = &["regression", "live-test", "git-grant", "hook-context", "hook-tool"];
+pub const SIDECAR_SUBCOMMANDS: &[&str] = &["regression", "live-test"];
 
 /// `_READ_PM_INPUTS_BY_SUBCOMMAND` — 읽기 명령이 PM 홈 대체로 읽는 입력.
 const READ_PM_INPUTS_BY_SUBCOMMAND: &[(&str, &str)] = &[
@@ -63,6 +63,6 @@ mod tests {
         assert_eq!(read_pm_inputs("list"), Some("board·areas·local.conf·lease"));
         assert_eq!(read_pm_inputs("show"), Some("board"));
         assert_eq!(read_pm_inputs("claim"), None);
-        assert_eq!((MUTATION_SUBCOMMANDS.len(), READ_SUBCOMMANDS.len(), SIDECAR_SUBCOMMANDS.len()), (25, 7, 5));
+        assert_eq!((MUTATION_SUBCOMMANDS.len(), READ_SUBCOMMANDS.len(), SIDECAR_SUBCOMMANDS.len()), (25, 7, 2));
     }
 }

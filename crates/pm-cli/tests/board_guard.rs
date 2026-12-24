@@ -482,7 +482,7 @@ fn lint_falsealarm_root_detected_but_read_paths_ungated() {
 fn every_subcommand_is_classified() {
     // 이 실행 파일의 등록 하위 명령은 모두 분류돼 있다. 분류 표의 나머지(뒤 티켓 몫)는 그 티켓이 등록할 때 같은 시험이 본다.
     let registered = registered_subcommands();
-    assert_eq!(registered.len(), 37, "{registered:?}");
+    assert_eq!(registered.len(), 34, "{registered:?}");
     for name in &registered {
         let classified = MUTATION_SUBCOMMANDS.contains(&name.as_str()) || READ_SUBCOMMANDS.contains(&name.as_str()) || SIDECAR_SUBCOMMANDS.contains(&name.as_str());
         assert!(classified, "미분류 하위 명령 {name}");

@@ -7,7 +7,6 @@
 //! 맞는다(설계 다른 동작 11). 레지스트리 문법의 공백 `\s` 는 Python `str.isspace` 와 같게 `\x1c`~`\x1f` 를 더한다.
 
 use pm_pycompat::pyfmt::{py_splitlines, py_strip};
-use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -207,21 +206,6 @@ pub fn judge_recall(rules: &[Rule], broken: usize, on: RecallOn, text: &str, see
         text: segments.join("\n"),
         broken: (broken > 0).then_some(broken),
     })
-}
-
-/// 판정 결과의 JSON 한 줄(Python `json.dumps(result, ensure_ascii=False)`). None 은 `{"count": 0, "keys": [], "text": ""}`.
-pub fn recall_json(result: Option<&RecallResult>) -> String {
-    let empty = RecallResult { count: 0, keys: Vec::new(), text: String::new(), broken: None };
-    let result = result.unwrap_or(&empty);
-    let mut pairs = vec![
-        ("count".to_string(), JValue::Int(result.count as i128)),
-        ("keys".to_string(), JValue::Arr(result.keys.iter().map(|key| JValue::Str(key.clone())).collect())),
-        ("text".to_string(), JValue::Str(result.text.clone())),
-    ];
-    if let Some(broken) = result.broken {
-        pairs.push(("broken".to_string(), JValue::Int(broken as i128)));
-    }
-    dumps(&JValue::Obj(pairs), JsonLayout::OneLine)
 }
 
 #[cfg(test)]
@@ -428,14 +412,6 @@ mod tests {
             let recalled = judge_recall(&rules, 0, RecallOn::Edit, probe, &BTreeSet::new()).expect(probe);
             assert!(recalled.text.contains("같은 권한을 준다"), "{probe}");
         }
-    }
-
-    /// 결과 JSON — 키 차례, 파손 칸은 있을 때만, None 꼴, 한글 그대로.
-    #[test]
-    fn recall_json_key_order_and_none_shape() {
-        assert_eq!(recall_json(None), r#"{"count": 0, "keys": [], "text": ""}"#);
-        let result = RecallResult { count: 1, keys: vec!["edit:(^|/)tests?/".into()], text: "[principle-recall] - 한".into(), broken: Some(2) };
-        assert_eq!(recall_json(Some(&result)), r#"{"count": 1, "keys": ["edit:(^|/)tests?/"], "text": "[principle-recall] - 한", "broken": 2}"#);
     }
 
     /// 다른 동작 11 — Python `re` 만 받는 꼴(뒤돌아보기·역참조·`\Z`)은 Rust 에서 파손이다. 이 여섯 줄은 Python 파손 3, Rust 파손 6.

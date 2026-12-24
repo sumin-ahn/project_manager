@@ -57,6 +57,16 @@
       "event": "PreToolUse",
       "feature_id": "git-check",
       "tool_pattern": "^(Bash|apply_patch)$"
+    },
+    {
+      "event": "PreToolUse",
+      "feature_id": "session-note",
+      "tool_pattern": "^(Bash|apply_patch)$"
+    },
+    {
+      "event": "PostToolUse",
+      "feature_id": "session-seen",
+      "tool_pattern": null
     }
   ]
 }

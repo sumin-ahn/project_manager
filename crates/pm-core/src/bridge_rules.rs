@@ -965,11 +965,11 @@ mod tests {
         assert_eq!(line("ctx_stop_hook.sh 를 부른다"), ("ctx_stop_hook.sh 를 부른다".to_string(), true));
     }
 
-    /// 도구 열여섯 각각 경로 꼴과 맨 이름 꼴이 같은 `pm <새> x` 줄이 되고, 대응표 글(역사선은 `/` 로 읽음)에 홈 실행 파일 자리가 없다.
+    /// 도구 열다섯 각각 경로 꼴과 맨 이름 꼴이 같은 `pm <새> x` 줄이 되고, 대응표 글(역사선은 `/` 로 읽음)에 홈 실행 파일 자리가 없다.
     #[test]
     fn path_and_bare_forms_meet_and_map_has_no_home_binary() {
         let map = command_map();
-        assert_eq!(map.tools.len(), 16);
+        assert_eq!(map.tools.len(), 15);
         for (tool, new) in &map.tools {
             let expected = (format!("pm {new} x"), false);
             assert_eq!(line(&format!("python3 .project_manager/tools/{tool}.py x")), expected, "{tool} 경로 꼴");
@@ -1124,7 +1124,7 @@ mod tests {
     #[test]
     fn command_map_parses() {
         let map = parse_command_map(COMMAND_MAP_TEXT).unwrap();
-        assert_eq!((map.tools.len(), map.gone_tools.len(), map.gone_subs.len(), map.gone_args.len(), map.exact.len(), map.marks.len()), (16, 2, 4, 20, 4, 14));
+        assert_eq!((map.tools.len(), map.gone_tools.len(), map.gone_subs.len(), map.gone_args.len(), map.exact.len(), map.marks.len()), (15, 3, 3, 19, 4, 14));
         let names: BTreeSet<&str> = map.tools.iter().map(|(old, _)| old.as_str()).chain(map.gone_tools.iter().map(String::as_str)).collect();
         assert_eq!(names.len(), 18);
         assert!(map.gone_subs.iter().map(|(tool, _)| tool).chain(map.gone_args.iter().map(|(tool, _, _)| tool)).all(|tool| names.contains(tool.as_str())));

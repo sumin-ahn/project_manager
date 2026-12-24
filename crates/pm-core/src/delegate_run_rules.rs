@@ -115,9 +115,9 @@ pub const TEMP_ENV_KEYS_POSIX: [&str; 1] = ["TMPDIR"];
 pub const TEMP_ENV_KEYS_WINDOWS: [&str; 2] = ["TEMP", "TMP"];
 /// 하네스별 인증·설정 위치 키(부모에 있을 때만 넘긴다).
 pub const HARNESS_AUTH_ENV: [(&str, &[&str]); 3] = [
-    ("codex", &["CODEX_HOME", "OPENAI_API_KEY"]),
+    ("codex", &["CODEX_HOME", "CODEX_SQLITE_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"]),
     ("claude", &["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"]),
-    ("opencode", &["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]),
+    ("opencode", &["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]),
 ];
 
 /// `--attach-raw` 로 확정한 마감 기록 행 id 와 그 실행의 최종 회신 원문.

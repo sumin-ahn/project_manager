@@ -33,7 +33,7 @@ fn main() -> ExitCode {
             return ExitCode::from(run_guarded(&out, || Err(error.into())));
         }
     };
-    // 표준 입력은 잠그지 않고 감싼다(`board git-grant` 가 따로 끝까지 읽는다). 콘솔만 읽는다.
+    // 표준 입력은 잠그지 않고 감싼다(표준 입력을 읽는 명령이 따로 끝까지 읽는다). 콘솔만 읽는다.
     let input = pm_cli::Input::new(Box::new(BufReader::new(std::io::stdin())), std::io::stdin().is_terminal());
     pm_cli::main_with(argv, &cwd, &env, &out, input, &SystemClock, &as_is)
 }

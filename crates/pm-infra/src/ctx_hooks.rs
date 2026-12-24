@@ -157,22 +157,17 @@ pub fn level_guidance(home: &Home, session: &str, used_pct: i64, measured: bool,
     Ok(claim_ctx_marker(home, session, &CtxMarker::Level(marker))?.then_some(guidance))
 }
 
-/// `judge_context(home, harness=, session=, tokens=, model=, main_thread=, boundary=)` — 판정 11키. 빈 경계는 쓰기 전에 거절한다.
+/// `judge_context(home, harness=, session=, tokens=, model=, boundary=)` — 판정 11키. 빈 경계는 쓰기 전에 거절한다.
 pub fn judge_context(
     home: &Home,
     harness: CtxHarness,
     session: &str,
     tokens: u64,
     model: Option<&str>,
-    main_thread: bool,
     boundary: Option<&str>,
 ) -> Result<CtxDecision, PmError> {
     if boundary == Some("") {
         return Err(EngineError::new("값 오류", "boundary 는 빈 문자열일 수 없다").into());
-    }
-    if !main_thread {
-        let status = CtxStatus { available: true, measured: false, used_pct: None, level: None, notice: None };
-        return Ok(CtxDecision { status, guidance: None, compaction_new: false, compaction_guidance: None, compaction_boundary_id: None });
     }
     let (status, budget) = observe(home, harness, tokens, model)?;
     let compaction = match boundary {
@@ -187,12 +182,9 @@ pub fn judge_context(
     Ok(CtxDecision { status, guidance, compaction_new: compaction_guidance.is_some(), compaction_guidance, compaction_boundary_id })
 }
 
-/// `recall_principles(home, session=, on=, text=, main_thread=)` — 이 호출에 맞는 아직 주입하지 않은 원칙. 일치도 파손도 없으면 None.
-/// 서브에이전트는 기록을 읽지도 쓰지도 않는다. 레지스트리·기록 읽기와 기록 쓰기 실패는 오류다.
-pub fn recall_principles(home: &Home, session: &str, on: RecallOn, text: &str, main_thread: bool) -> Result<Option<RecallResult>, PmError> {
-    if !main_thread {
-        return Ok(None);
-    }
+/// `recall_principles(home, session=, on=, text=)` — 이 호출에 맞는 아직 주입하지 않은 원칙. 일치도 파손도 없으면 None.
+/// 레지스트리·기록 읽기와 기록 쓰기 실패는 오류다.
+pub fn recall_principles(home: &Home, session: &str, on: RecallOn, text: &str) -> Result<Option<RecallResult>, PmError> {
     let seen = load_seen_marker(home, session)?;
     let (rules, broken) = load_registry(home)?;
     let result = judge_recall(&rules, broken, on, text, &seen);
@@ -299,7 +291,7 @@ mod tests {
     }
 
     fn judge(home: &Home, tokens: u64, session: &str, boundary: Option<&str>) -> CtxDecision {
-        judge_context(home, CtxHarness::Claude, session, tokens, None, true, boundary).unwrap()
+        judge_context(home, CtxHarness::Claude, session, tokens, None, boundary).unwrap()
     }
 
     fn status(home: &Home, tokens: u64) -> (Option<i64>, &'static str) {
@@ -414,7 +406,7 @@ mod tests {
             let h = home_at(&d.path().join(harness.as_str()), None, None).unwrap();
             install(data_root(&h), RECORD);
             for (tokens, used, level, head, after) in steps {
-                let decision = judge_context(&h, harness, "s", tokens, None, true, None).unwrap();
+                let decision = judge_context(&h, harness, "s", tokens, None, None).unwrap();
                 assert_eq!((decision.status.used_pct, decision.status.level.unwrap().as_str()), (Some(used), level), "{tokens}");
                 assert_eq!(decision.guidance.as_deref().map(|g| g.split(' ').next().unwrap()), head, "{tokens}");
                 assert_eq!(marker_names(&h), after, "{tokens}");
@@ -482,25 +474,10 @@ mod tests {
         let h = budget_home(&d, "home");
         let seen = seen_marker_path(&h, "s-1");
         std::fs::create_dir_all(&seen).unwrap();
-        assert!(judge_context(&h, CtxHarness::Claude, "s-1", 0, None, true, Some("b-2")).is_err());
+        assert!(judge_context(&h, CtxHarness::Claude, "s-1", 0, None, Some("b-2")).is_err());
         assert!(!markers(&h).contains_key("s-1.compact-b-2"));
         std::fs::remove_dir(&seen).unwrap();
         assert!(judge(&h, 0, "s-1", Some("b-2")).compaction_new);
-    }
-
-    /// 서브에이전트 판정은 고정 값이고 아무 파일도 읽지 않는다(설정 자리가 폴더여도 끝난다).
-    #[test]
-    fn subagent_reads_and_writes_nothing() {
-        let d = TempDir::new();
-        let h = budget_home(&d, "home");
-        std::fs::create_dir_all(&h.local_conf).unwrap();
-        let before = local_files(&h);
-        let decision = judge_context(&h, CtxHarness::Claude, "s-1", 190_000, None, false, Some("b-9")).unwrap();
-        assert_eq!(
-            pm_pycompat::pyjson::dumps(&decision.to_json(), pm_pycompat::pyjson::JsonLayout::OneLine),
-            r#"{"version": 1, "status": "ok", "measured": false, "used_pct": null, "level": null, "notice": null, "guidance": null, "emit": false, "compaction_new": false, "compaction_guidance": null, "compaction_boundary_id": null}"#
-        );
-        assert_eq!(local_files(&h), before);
     }
 
     /// 빈 경계는 쓰기 전에 ValueError.
@@ -509,7 +486,7 @@ mod tests {
         let d = TempDir::new();
         let h = budget_home(&d, "home");
         let before = local_files(&h);
-        let error = match judge_context(&h, CtxHarness::Opencode, "s", 150_000, None, true, Some("")) {
+        let error = match judge_context(&h, CtxHarness::Opencode, "s", 150_000, None, Some("")) {
             Err(PmError::Engine(error)) => error,
             other => panic!("{other:?}"),
         };
@@ -523,7 +500,7 @@ mod tests {
         let d = TempDir::new();
         let h = budget_home(&d, "home");
         std::fs::write(&h.local_conf, b"ctx.checkpoint_at_pct=\xff\n").unwrap();
-        let error = match judge_context(&h, CtxHarness::Claude, "ord", 150_000, None, true, Some("b-order")) {
+        let error = match judge_context(&h, CtxHarness::Claude, "ord", 150_000, None, Some("b-order")) {
             Err(PmError::Engine(error)) => error,
             other => panic!("{other:?}"),
         };
@@ -539,7 +516,7 @@ mod tests {
         let d = TempDir::new();
         let h = budget_home(&d, "home");
         std::fs::create_dir_all(&h.local_conf).unwrap();
-        for result in [judge_context(&h, CtxHarness::Opencode, "io", 150_000, None, true, None).map(|_| ()), context_status(&h, CtxHarness::Opencode, 1, None).map(|_| ())] {
+        for result in [judge_context(&h, CtxHarness::Opencode, "io", 150_000, None, None).map(|_| ()), context_status(&h, CtxHarness::Opencode, 1, None).map(|_| ())] {
             match result {
                 Err(PmError::Engine(error)) => assert!(["OS 오류", "OS 오류"].contains(&error.kind.as_str())),
                 other => panic!("{other:?}"),
@@ -555,7 +532,7 @@ mod tests {
         std::fs::create_dir_all(crate::ctx_budget::ctx_budget_path(&root)).unwrap();
         let h = home_at(&root, None, None).unwrap();
         assert!(context_status(&h, CtxHarness::Claude, 1, None).is_err());
-        assert!(judge_context(&h, CtxHarness::Claude, "s", 1, None, true, Some("b")).is_err());
+        assert!(judge_context(&h, CtxHarness::Claude, "s", 1, None, Some("b")).is_err());
         assert!(markers(&h).is_empty());
     }
 
@@ -565,7 +542,7 @@ mod tests {
         let d = TempDir::new();
         let h = budget_home(&d, "home");
         std::fs::write(h.local_dir.join(CTX_MARKER_DIR), "x").unwrap();
-        assert!(judge_context(&h, CtxHarness::Claude, "s", 150_000, None, true, None).is_err());
+        assert!(judge_context(&h, CtxHarness::Claude, "s", 150_000, None, None).is_err());
     }
 
     /// 하네스마다 제 항목을 읽는다 — 항목이 없는 하네스는 그 이름의 unavailable.
@@ -598,24 +575,22 @@ mod tests {
         assert_eq!(status.get("level"), Some(&JValue::Str("ok".into())));
     }
 
-    /// `test_principle_markers_and_errors_are_visible` 의 recall 몫 — 서브에이전트 면제, 처음·다시·지운 뒤, 파손 수, 일치 없음.
+    /// `test_principle_markers_and_errors_are_visible` 의 recall 몫 — 처음·다시·지운 뒤, 파손 수, 일치 없음.
     #[test]
     fn principle_markers_are_visible() {
         let d = TempDir::new();
         let h = home_at(&d.path().join("home"), None, None).unwrap();
         write_registry(&h, &format!("{RULES}- `[shell: (unclosed]` 파손 항목.\n"));
         let text = "git push --force origin main";
-        assert_eq!(recall_principles(&h, "ses-1", RecallOn::Shell, text, false).unwrap(), None);
-        assert!(!h.local_dir.exists());
-        let first = recall_principles(&h, "ses-1", RecallOn::Shell, text, true).unwrap().unwrap();
+        let first = recall_principles(&h, "ses-1", RecallOn::Shell, text).unwrap().unwrap();
         assert_eq!((first.count, first.keys.clone(), first.broken), (1, vec!["shell:git\\s+push\\s+--force".to_string()], Some(1)));
         assert!(first.text.contains("강제 push") && first.text.contains("파손 항목 1건"));
-        let again = recall_principles(&h, "ses-1", RecallOn::Shell, text, true).unwrap().unwrap();
+        let again = recall_principles(&h, "ses-1", RecallOn::Shell, text).unwrap().unwrap();
         assert_eq!((again.count, again.keys.len(), again.broken), (0, 0, Some(1)));
         reset_principles(&h, "ses-1").unwrap();
-        assert_eq!(recall_principles(&h, "ses-1", RecallOn::Shell, text, true).unwrap().unwrap().count, 1);
+        assert_eq!(recall_principles(&h, "ses-1", RecallOn::Shell, text).unwrap().unwrap().count, 1);
         write_registry(&h, RULES);
-        assert_eq!(recall_principles(&h, "ses-2", RecallOn::Shell, "ls", true).unwrap(), None);
+        assert_eq!(recall_principles(&h, "ses-2", RecallOn::Shell, "ls").unwrap(), None);
         assert!(!seen_marker_path(&h, "ses-2").exists());
     }
 
@@ -626,13 +601,13 @@ mod tests {
         let h = home_at(&d.path().join("home"), None, None).unwrap();
         write_registry(&h, RULES);
         std::fs::create_dir_all(seen_marker_path(&h, "ses-3")).unwrap();
-        assert!(recall_principles(&h, "ses-3", RecallOn::Shell, "git push --force", true).is_err());
+        assert!(recall_principles(&h, "ses-3", RecallOn::Shell, "git push --force").is_err());
         std::fs::create_dir_all(crate::paths::wiki_dir(&h).join("pm_principles.local.md")).unwrap();
-        assert!(recall_principles(&h, "ses-4", RecallOn::Shell, "git push --force", true).is_err());
+        assert!(recall_principles(&h, "ses-4", RecallOn::Shell, "git push --force").is_err());
         std::fs::remove_dir(crate::paths::wiki_dir(&h).join("pm_principles.local.md")).unwrap();
         std::fs::create_dir_all(seen_marker_path(&h, "ses-5").parent().unwrap()).unwrap();
         std::fs::write(seen_marker_path(&h, "ses-5"), "{").unwrap();
-        assert!(recall_principles(&h, "ses-5", RecallOn::Shell, "git push --force", true).is_err());
+        assert!(recall_principles(&h, "ses-5", RecallOn::Shell, "git push --force").is_err());
         assert_eq!(std::fs::read(seen_marker_path(&h, "ses-5")).unwrap(), b"{");
     }
 

@@ -246,7 +246,7 @@ fn all_and_combinations() {
     assert!(added_block_paths(&all).is_empty(), "추가 하네스 구획이 생겼다");
     assert_manifest_is_selected_union(&all, &["claude_code", "opencode", "codex", "agy"]);
     // 엔진 소유 파일을 내용만 망가뜨리면(줄 끝 표기는 그대로) 갱신 한 번이 설치 직후 바이트로 되돌린다.
-    restores_after_one_update(&lab, &all, &[".claude/.gitignore", ".opencode/plugins/git-check.js", ".codex/agents/developer.toml"]);
+    restores_after_one_update(&lab, &all, &[".claude/.gitignore", ".opencode/plugins/pm.js", ".codex/agents/developer.toml"]);
     let claude_codex = lab.at("claude-codex");
     assert_eq!(lab.import(&["--new", &shown(&claude_codex), "--harness", "claude,codex", "--name", "Set Selection"]).code, 0);
     assert_manifest_is_selected_union(&claude_codex, &["claude_code", "codex"]);
@@ -270,7 +270,7 @@ fn all_and_combinations() {
     assert!(read(&pair, "CLAUDE.md").contains(FULL_CLAUDE_MARKER) && read(&pair, "AGENTS.md").contains(FULL_AGENTS_MARKER));
     assert!(!pair.join("AGENTS.lite.md").exists() && !pair.join("CLAUDE.lite.md").exists());
     assert_manifest_is_selected_union(&pair, &["claude_code", "opencode"]);
-    for relpath in [".opencode/agents/developer.md", ".opencode/lib/git-check-core.cjs", ".opencode/plugins/git-check.js", ".opencode/pm-instructions.md"] {
+    for relpath in [".opencode/agents/developer.md", ".opencode/lib/pm-hook.cjs", ".opencode/plugins/pm.js", ".opencode/pm-instructions.md"] {
         assert!(rel(&pair, relpath).is_file(), "{relpath}");
     }
 }

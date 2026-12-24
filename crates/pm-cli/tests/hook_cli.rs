@@ -1,12 +1,10 @@
-//! 하네스 훅 진입 명령(R7-07) — 실행 파일 `pm --home <임시 홈> hook claude|codex …`·`board hook-tool|hook-context|git-grant` 를
-//! 띄워 종료 코드·표준 출력·표준 오류·홈 파일을 본다.
+//! 하네스 훅 진입 명령(R7-07) — 실행 파일 `pm --home <임시 홈> hook claude|codex …`·`hook opencode …` 를 띄워 종료 코드·표준 출력·표준 오류·홈 파일을 본다.
 //!
 //! 옮긴 Python 시험: `test_codex_hook_dispatch.py::test_hung_feature_is_bounded_by_the_dispatch_budget`(감시 스레드),
 //! `…::test_side_effect_only_child_runs_but_never_answers`·`…_failure_becomes_a_fallback_warning`(부작용 기능 둘),
 //! `test_machine_output_encoding.py::test_claude_adapter_git_anchor_hook_writes_utf8_under_strict_cp949`(UTF-8 출력),
 //! `test_git_check_guard.py::test_claude_hook_keeps_emitting_when_membership_io_fails`(1회 기록 실패 때 출력 유지),
-//! `test_ctx_wrapper_smoke.py` 의 깨진 입력 둘(K2·Q-04, 종료 코드 1 로 바꿔 옮김), `test_claude_compaction_hook.py::test_exit_zero_always`,
-//! `test_s10_context_api.py::test_principle_markers_and_errors_are_visible`(`recall_error` 칸). 나머지는 설계의 I-1~I-11·D4.
+//! `test_ctx_wrapper_smoke.py` 의 깨진 입력 둘(K2·Q-04, 종료 코드 1 로 바꿔 옮김), `test_claude_compaction_hook.py::test_exit_zero_always`. 나머지는 설계의 I-1~I-11·D4.
 //!
 //! 하네스는 띄우지 않는다. 시험의 `HOME`·`USERPROFILE` 은 임시 폴더이고 `PATH` 는 git 이 있는 폴더 하나뿐이다.
 
@@ -512,74 +510,6 @@ fn codex_precompact_warns_within_the_budget_while_the_log_lock_is_held() {
     assert!(message.contains(&format!("{ADAPTER_FALLBACK_MARKER}: compaction-checkpoint-pre 판정 불가({DISPATCH_TIMEOUT_DETAIL})")), "{message}");
 }
 
-// ── OpenCode 기계 입력(I-6·I-11) ────────────────────────────────────────
-
-fn hook_tool_input(hk: &Hk, command: &str, context_tokens: Option<u64>) -> Vec<u8> {
-    let context = context_tokens.map_or_else(
-        || "null".to_string(),
-        |tokens| format!(r#"{{"session": "O-main", "tokens": {tokens}, "model": "{FIXTURE_MODEL}", "main_thread": true, "boundary": null}}"#),
-    );
-    format!(
-        r#"{{"version": 1, "cwd": {}, "tool_name": "bash", "tool_input": {{"command": {}}}, "shell_command": {}, "shell": "bash", "main_thread": true, "context": {context}, "recall": null}}"#,
-        json_text(&hk.home()),
-        json_text(command),
-        json_text(command)
-    )
-    .into_bytes()
-}
-
-#[test]
-fn hook_tool_wire_errors_exit_2_and_leave_the_tree_unchanged() {
-    let hk = Hk::new("hook-wire");
-    let before = hk.tree();
-    for input in [&b""[..], b"[1]", br#"{"version": 1}"#, b"\xff"] {
-        let output = hk.run(&["board", "hook-tool", "--session", "O-main"], input);
-        assert_eq!(output.code, 2, "{output:?}");
-        assert!(output.stdout.is_empty() && output.stderr.starts_with("[hook-tool] 입력 형식 오류: "), "{output:?}");
-    }
-    let context = hk.run(&["board", "hook-context", "--harness", "opencode", "--session", "O-main"], br#"{"version": 1, "tokens": -1, "model": null, "main_thread": true, "boundary": null}"#);
-    assert_eq!(context.code, 2, "{context:?}");
-    assert_eq!(hk.tree(), before);
-}
-
-#[test]
-fn hook_tool_deny_skips_the_ctx_marker() {
-    let hk = Hk::new("hook-tool-deny");
-    let output = hk.run(&["board", "hook-tool", "--session", "O-main"], &hook_tool_input(&hk, &deny_command(&hk), Some(150_000)));
-    assert_eq!(output.code, 0, "{output:?}");
-    let value = output.json();
-    assert_eq!(value.get("git").and_then(|git| git.get("verdict")).and_then(JValue::as_str), Some("deny"), "{value:?}");
-    assert_eq!(value.get("context"), Some(&JValue::Null), "{value:?}");
-    assert!(!hk.path(".project_manager/.local/ctx-stop/O-main.warn").exists(), "거부면 ctx 판정을 돌리지 않는다");
-    let allowed = hk.run(&["board", "hook-tool", "--session", "O-main"], &hook_tool_input(&hk, "git status", Some(150_000)));
-    assert_eq!(allowed.code, 0, "{allowed:?}");
-    assert!(hk.path(".project_manager/.local/ctx-stop/O-main.warn").exists());
-}
-
-#[test]
-fn hook_tool_recall_error_field_carries_the_registry_read_failure() {
-    let hk = Hk::new("hook-tool-recall");
-    std::fs::create_dir_all(hk.path(".project_manager/wiki/pm_principles.local.md")).unwrap();
-    let input = String::from_utf8(hook_tool_input(&hk, "git status", None))
-        .unwrap()
-        .replace(r#""recall": null"#, r#""recall": {"session": "O-main", "on": "shell", "text": "git push", "main_thread": true}"#);
-    let output = hk.run(&["board", "hook-tool", "--session", "O-main"], input.as_bytes());
-    assert_eq!(output.code, 0, "{output:?}");
-    let error = output.json().get("recall_error").and_then(JValue::as_str).map(str::to_string);
-    assert!(error.as_deref().is_some_and(|text| !text.is_empty()), "{output:?}");
-}
-
-#[test]
-fn malformed_grant_line_records_nothing() {
-    let hk = Hk::new("hook-grant");
-    let before = hk.tree();
-    let line = format!("{} git status; rm -rf x\n", concat!("git ", "허용:"));
-    let output = hk.run(&["board", "git-grant", "--session", SESSION, "--cwd", &hk.home()], line.as_bytes());
-    assert_eq!(output.code, 1, "{output:?}");
-    assert!(output.stdout.is_empty() && output.stderr.starts_with("[중단] `git status; rm -rf x`: 셸 연산자"), "{output:?}");
-    assert_eq!(hk.tree(), before);
-}
-
 // ── 큰 입력 ─────────────────────────────────────────────────────────────
 
 #[test]
@@ -615,8 +545,8 @@ fn write_cases(hk: &Hk) -> Vec<WriteCase> {
     let status = format!(r#"{{"model": {{"id": "{FIXTURE_MODEL}"}}, "context_window": {{"current_usage": {{"input_tokens": 150000}}}}}}"#);
     let compact = format!(r#"{{"session_id": "{SESSION}", "hook_event_name": "PreCompact", "trigger": "auto"}}"#);
     let subagent = format!(r#"{{"session_id": "{SESSION}", "hook_event_name": "SubagentStart", "agent_type": "default", "agent_id": "sa-1"}}"#);
-    let wire_context = br#"{"version": 1, "tokens": 150000, "model": "fixture-model", "main_thread": true, "boundary": null}"#.to_vec();
-    // 막는 진입: Claude 가드는 2 가 막음, 0 은 출력의 판정을 읽음. OpenCode·board 기계 입력은 0 밖이 막음. Codex 는 언제나 0.
+    let opencode = |fields: &str| format!(r#"{{"session_id": "O-main", "root_id": "O-main", "cwd": {}{fields}}}"#, json_text(&home)).into_bytes();
+    // 막는 진입: Claude 가드는 2 가 막음, 0 은 출력의 판정을 읽음. OpenCode 는 0 밖이 막음. Codex 는 언제나 0.
     vec![
         WriteCase { name: "Claude git-check 거부", args: strings(&["hook", "claude", "git-check"]), stdin: bash(&home, &deny_command(hk)), codes: [2, 0, 0] },
         WriteCase { name: "Claude git-check 판정 실패", args: strings(&["hook", "claude", "git-check"]), stdin: b"[]".to_vec(), codes: [2, 2, 2] },
@@ -638,12 +568,17 @@ fn write_cases(hk: &Hk) -> Vec<WriteCase> {
             stdin: Vec::new(),
             codes: [1, 1, 1],
         },
-        WriteCase { name: "board hook-tool 거부", args: strings(&["board", "hook-tool", "--session", "O-main"]), stdin: hook_tool_input(hk, &deny_command(hk), None), codes: [1, 0, 0] },
-        WriteCase { name: "board hook-tool 입력 형식 오류", args: strings(&["board", "hook-tool", "--session", "O-main"]), stdin: b"[1]".to_vec(), codes: [2, 1, 2] },
         WriteCase {
-            name: "board hook-context",
-            args: strings(&["board", "hook-context", "--harness", "opencode", "--session", "O-main"]),
-            stdin: wire_context,
+            name: "OpenCode tool 거부",
+            args: strings(&["hook", "opencode", "tool"]),
+            stdin: opencode(&format!(r#", "tool_name": "shell", "tool_input": {{"command": {}}}"#, json_text(&deny_command(hk)))),
+            codes: [1, 0, 0],
+        },
+        WriteCase { name: "OpenCode tool 읽을 수 없는 입력", args: strings(&["hook", "opencode", "tool"]), stdin: b"[1]".to_vec(), codes: [1, 1, 1] },
+        WriteCase {
+            name: "OpenCode 압축 끝",
+            args: strings(&["hook", "opencode", "event"]),
+            stdin: opencode(r#", "type": "session.compaction.ended""#),
             codes: [1, 0, 0],
         },
         // 막지 않는 진입: 0·1 만(2 는 Claude Code 가 도구 호출을 막는다).

@@ -82,7 +82,7 @@
 # OpenCode PC 전용 설정 파일(`.opencode/opencode.json`)의 무시 규칙 — 엔진이 하네스 사용 한도처럼 PC 마다 다른
 #   값을 그 파일에 쓴다(추적 파일 `.opencode/opencode.jsonc` 에 쓰지 않는다).
 .opencode/.gitignore  @source=templates/opencode/.opencode/.gitignore
-# ctx-guard core/plugin (비-.md 코드라 @render 아님·byte-copy·치환 토큰 0). canonical=templates/opencode
+# 플러그인(`plugins/pm.js`)과 그 몸통 (비-.md 코드라 @render 아님·byte-copy·치환 토큰 0). canonical=templates/opencode
 #   (루트 `.opencode/` 부재)라 `@source` 로 전파한다.
 .opencode/lib       @source=templates/opencode/.opencode/lib
 .opencode/plugins   @source=templates/opencode/.opencode/plugins

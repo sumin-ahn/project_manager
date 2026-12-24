@@ -118,3 +118,51 @@ fn printed_commands_alone_finish_a_cluster() {
     assert!(lab.board().join("tickets/done/T-0001-x.md").exists(), "{}", lab.slots.leases());
     assert_eq!(pm.called.borrow().len(), 20, "{:?}", pm.called.borrow());
 }
+
+/// 역할 카드가 빈 홈에서 일을 맡아 등록한 세션.
+fn assigned(harness: &str, tag: &str) -> (SessionLab, String) {
+    let lab = SessionLab::of(harness, &format!("empty-{tag}-{harness}"));
+    write(&lab.home.join(".project_manager/wiki/roles/developer.md"), "");
+    lab.open_pm();
+    let session = lab.assigned("developer", "T-0001");
+    lab.edit(&session, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
+    (lab, session)
+}
+
+/// 압축한 세션은 그 뒤에 받은 글의 명령만으로 낸다.
+#[test]
+fn text_after_compaction_leads_to_the_submit() {
+    for harness in ["claude", "codex", "opencode"] {
+        let (lab, session) = assigned(harness, "compact");
+        lab.shell(lab.pm_session, "pm session send developer '빈 칸도 본다'").ok();
+        let at_once = lab.compact(&session);
+        let shown = if at_once.is_empty() { lab.next_text(&session) } else { at_once };
+        let role = Follower { lab: &lab, called: RefCell::default() };
+        role.follow(&session, &shown, "pm session inbox");
+        assert!(role.follow(&session, &shown, "pm session submit T-0001").contains("제출: T-0001 → pm"));
+    }
+}
+
+/// 넘겨받은 세션은 등록의 출력만으로 이어서 낸다. 나누지 못한 PM 은 거절 글의 명령으로 맡긴다.
+#[test]
+fn handover_and_fork_refusals_name_the_next_command() {
+    let (lab, session) = assigned("claude", "handover");
+    lab.set_status(&session, Some("busy"));
+    let pm = Follower { lab: &lab, called: RefCell::default() };
+    let refused = lab.shell(PM_SESSION, "pm session assign developer T-0002 '글' --fork").exits(1);
+    pm.follow(PM_SESSION, &refused, "pm session assign developer T-0002");
+    lab.shell(&session, "pm session inbox").ok();
+    lab.fill_round(&session, "T-0002/01-developer.md", "한 일");
+    lab.shell(&session, "pm session submit T-0002").ok();
+    lab.edit(&session, &lab.slot().join("a/x.txt"), "더 고침\n").ok();
+
+    lab.set_status(&session, Some("idle"));
+    lab.shell(PM_SESSION, "pm board tier T-0001 hard").ok();
+    lab.shell(PM_SESSION, "pm session assign developer T-0001 '이어서'").ok();
+    let launched = lab.launches().pop().unwrap();
+    let shown = pm.follow(&launched.session, launched.line(), "pm session join developer-hard");
+    assert!(shown.contains("고치던 파일: a/x.txt"), "{shown}");
+    assert!(pm.follow(&launched.session, &shown, "pm session submit T-0001").contains("제출: T-0001 → pm"));
+    assert_eq!(lab.files_of("HEAD"), ["a/x.txt"]);
+}

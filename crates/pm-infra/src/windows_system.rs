@@ -19,6 +19,9 @@ use std::path::PathBuf;
 const SYSTEM_DIR_FIRST_BUFFER: usize = 260;
 /// 오류 표시 방식: 심각한 오류 창을 띄우지 않는다.
 const SEM_FAILCRITICALERRORS: u32 = 0x0001;
+/// `GetStdHandle` 의 표준 입력, 출력, 오류(-10, -11, -12).
+const STD_HANDLES: [u32; 3] = [0xFFFF_FFF6, 0xFFFF_FFF5, 0xFFFF_FFF4];
+const HANDLE_FLAG_INHERIT: u32 = 1;
 /// 오류 표시 방식: 파일을 찾지 못한 창을 띄우지 않는다.
 const SEM_NOOPENFILEERRORBOX: u32 = 0x8000;
 
@@ -27,6 +30,8 @@ extern "system" {
     fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
     fn GetErrorMode() -> u32;
     fn SetErrorMode(mode: u32) -> u32;
+    fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+    fn SetHandleInformation(handle: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32;
 }
 
 /// 시스템 폴더(`GetSystemDirectoryW`, 보통 `C:\Windows\System32`). 환경 변수와 상관없다. 0 을 돌려주면 OS 오류를 엔진 오류로 낸다.
@@ -55,5 +60,17 @@ pub fn fail_fast_error_mode() {
     // SAFETY: 인자 없는 조회와 값 하나를 받는 설정이다.
     unsafe {
         SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+    }
+}
+
+/// 이 프로세스의 표준 손잡이를 자식이 저절로 물려받지 않게 한다. Windows 의 자식은 물려받을 수 있는 손잡이를 모두 받으므로, 하네스가 띄워 둔
+/// 서비스가 `pm` 의 출력 파이프를 쥔 채 남으면 `pm` 을 부른 쪽이 출력의 끝을 기다리며 멈춘다. 자식에게 물려주는 자리(`Stdio::inherit`)는
+/// 표준 라이브러리가 따로 복제해 넘긴다. 콘솔이나 손잡이가 없는 프로세스에서는 바꿀 것이 없다.
+pub fn keep_std_handles_from_children() {
+    for which in STD_HANDLES {
+        // SAFETY: 이 프로세스의 표준 손잡이에 표시 하나를 끈다. 없거나 틀린 손잡이면 아무것도 하지 않고 0 을 돌려준다.
+        unsafe {
+            SetHandleInformation(GetStdHandle(which), HANDLE_FLAG_INHERIT, 0);
+        }
     }
 }

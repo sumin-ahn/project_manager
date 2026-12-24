@@ -4,7 +4,7 @@
 //! 앞에서 하고 글은 `멈춤: <까닭>` 과 다음에 칠 명령이다.
 
 use crate::cli::{flag, value, PmCommand};
-use crate::session_assign::{cmd_assign, post_known, AssignArgs};
+use crate::session_assign::{cmd_assign, dead_hint, post_known, AssignArgs};
 use crate::session_list::cmd_list;
 use crate::session_submit::{cmd_submit, SubmitArgs};
 use crate::text_arg::read_text_arg;
@@ -20,19 +20,21 @@ use pm_infra::ctx::Ctx;
 use pm_infra::harness::delegate_env::harness_profile;
 use pm_infra::fs::{is_absent, read_text, FsError};
 use pm_infra::hook_sets::wait_hook_problem;
-use pm_infra::paths::{display, resolve_lenient, slot_path, wiki_dir};
-use pm_infra::pool_store::edit_records;
+use pm_infra::paths::{display, resolve_lenient, session_file, session_fill_file, session_notes_file, session_seen_file, slot_path};
+use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::process::InterruptGuard;
-use pm_infra::session_board::{records_of, round_path, round_shown, shown, TicketFacts};
+use pm_infra::session_board::{records_of, role_card, round_path, round_shown, shown, work_summary, TicketFacts};
 use pm_infra::session_commit::remove_files;
-use pm_infra::session_harness::{harness_for, SessionError, SessionState};
+use pm_infra::session_harness::{harness_for, unreachable_problem, SessionError, SessionState, STOP_FILE, TURN_FILE};
 use pm_infra::session_next::next_lines;
 use pm_infra::session_store::{caller, mail, mails_after, mark_read, post, sessions_in_env, take_claim, NewMail};
 use pm_infra::session_watch::{ensure_watchers, run_watch};
-use pm_infra::session_wake::{missed_text, Missed, reach, wait_for_mail, HarnessWatch, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
+use pm_infra::session_wake::{failed_before_joining, missed_text, Missed, reach, wait_for_mail, HarnessWatch, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+const CODEX: &str = "codex";
 pub const SESSION_COMMAND: &str = "session";
 
 /// `pm session …`.
@@ -70,7 +72,8 @@ pub fn session_command() -> Command {
         .arg(several("rest", "티켓… 또는 묶음, 글"))
         .arg(value("harness").long("harness").value_name("하네스").help("이번에 띄울 하네스(--model 과 함께)"))
         .arg(value("model").long("model").value_name("모델").help("이번에 띄울 모델(--harness 와 함께)"))
-        .arg(flag("new", "new").help("같은 이름의 새 대화로 바꾼다"));
+        .arg(flag("new", "new").help("같은 이름의 새 대화로 바꾼다"))
+        .arg(flag("fork", "fork").help("쉬고 있는 developer 세션의 대화를 나눠 새 세션에 맡긴다"));
     let send = Command::new("send")
         .about("다른 세션에 글을 보낸다. 글 자리의 `-` 는 표준 입력이다.")
         .arg(name())
@@ -115,7 +118,7 @@ pub fn parse_session(matches: &ArgMatches) -> PmCommand {
     let Some((name, m)) = matches.subcommand() else { return PmCommand::Session(SessionCommand::Next) };
     PmCommand::Session(match name {
         "join" => SessionCommand::Join { name: required(m, "name"), task: required(m, "task") },
-        "assign" => SessionCommand::Assign(AssignArgs { name: required(m, "name"), rest: list(m, "rest"), harness: text(m, "harness"), model: text(m, "model"), new: m.get_flag("new") }),
+        "assign" => SessionCommand::Assign(AssignArgs { name: required(m, "name"), rest: list(m, "rest"), harness: text(m, "harness"), model: text(m, "model"), new: m.get_flag("new"), fork: m.get_flag("fork") }),
         "send" => SessionCommand::Send { name: required(m, "name"), text: required(m, "text"), ticket: text(m, "ticket") },
         "inbox" => SessionCommand::Inbox { wait: m.get_flag("wait") },
         "submit" => SessionCommand::Submit(SubmitArgs { rest: list(m, "rest"), add: list(m, "add"), leave: list(m, "leave"), commit_only: m.get_flag("commit_only") }),
@@ -171,7 +174,34 @@ fn cmd_next(ctx: &Ctx) -> Result<Exit, PmError> {
     Ok(Exit::Success)
 }
 
+/// Codex 의 샌드박스가 읽기 전용으로 두는 홈의 파일. 앞의 것부터 있는 것을 본다.
+const SANDBOX_PROBES: [&str; 4] = [".codex/config.toml", ".codex/hooks.json", ".git/HEAD", ".git/config"];
+
+/// Codex 의 도구 명령이 샌드박스 안에서 돌면 거절한다. 기록은 써지지만 거기서 띄운 프로세스가 턴과 함께 죽어, 맡긴 일이나 보낸 글이 조용히 멈춘다.
+/// 환경 변수로는 구별되지 않아, 샌드박스가 읽기 전용으로 두는 파일을 쓰기로 열어 본다(내용은 건드리지 않는다).
+fn refuse_in_sandbox(ctx: &Ctx, command: &SessionCommand) -> Result<(), PmError> {
+    let only_reads = matches!(command, SessionCommand::Next | SessionCommand::List { .. } | SessionCommand::Watch { .. });
+    if only_reads || !sessions_in_env(ctx.env)?.iter().any(|(harness, _)| *harness == CODEX) {
+        return Ok(());
+    }
+    let mut seen = false;
+    for probe in SANDBOX_PROBES {
+        match std::fs::OpenOptions::new().write(true).open(ctx.home.root.join(probe)) {
+            Ok(_) => return Ok(()),
+            Err(error) if matches!(error.kind(), ErrorKind::ReadOnlyFilesystem | ErrorKind::PermissionDenied) => seen = true,
+            Err(_) => {}
+        }
+    }
+    if !seen {
+        return Ok(());
+    }
+    let argv: Vec<String> = std::iter::once("pm".to_string()).chain(std::env::args_os().skip(1).map(|word| word.to_string_lossy().into_owned())).collect();
+    let command = argv.iter().map(|word| shlex_quote(word)).collect::<Vec<_>>().join(" ");
+    Err(stop(format!("이 명령이 Codex 의 샌드박스 안에서 돌았다. 아무것도 쓰지 않았다. `cd`, `&&`, 환경 변수를 앞뒤에 붙이지 않고 명령 하나만 따로 부른다: `{command}`")))
+}
+
 fn run_command(ctx: &Ctx, command: &SessionCommand) -> Result<Exit, PmError> {
+    refuse_in_sandbox(ctx, command)?;
     match command {
         SessionCommand::Next => cmd_next(ctx),
         SessionCommand::Join { name, task } => cmd_join(ctx, name, task),
@@ -198,6 +228,14 @@ pub(crate) fn not_shared(error: PmError, state: &str) -> PmError {
     match error {
         PmError::Reject(text) => PmError::Reject(format!("{text}\n{state}. 위의 까닭을 풀고 같은 명령을 다시 부른다")),
         error => error,
+    }
+}
+
+/// 다른 줄 안에 넣는 오류의 까닭.
+pub(crate) fn problem_text(error: &PmError) -> &str {
+    match error {
+        PmError::Reject(text) => text.strip_prefix("멈춤: ").unwrap_or(text),
+        PmError::Engine(error) => &error.detail,
     }
 }
 
@@ -262,7 +300,7 @@ pub(crate) fn reach_note(reached: Reach) -> &'static str {
     match reached {
         Reach::Resumed => " (멈춘 세션을 이어 열었다)",
         Reach::OnJoin => " (등록할 때 읽는다)",
-        Reach::Waiting | Reach::Working => "",
+        Reach::Waiting | Reach::Working | Reach::Delivered => "",
     }
 }
 
@@ -271,21 +309,43 @@ pub(crate) fn reach_note(reached: Reach) -> &'static str {
 /// 상한까지만 내용을 싣는 자리.
 struct Content {
     left: usize,
+    /// 하네스가 도구 출력의 가운데를 자르면, 자르지 않는 바이트 수에서 남은 것.
+    bytes_left: Option<usize>,
 }
 
+/// 상한이 있는 하네스에서 끝에 붙는 안내의 자리.
+const CLOSING_BYTES: usize = 2_000;
+
 impl Content {
-    fn new() -> Content {
-        Content { left: CONTENT_LIMIT_CHARS }
+    fn new(ctx: &Ctx, row: &SessionRow) -> Content {
+        let limit = harness_for(ctx, &row.harness).ok().and_then(|harness| harness.can(row).output_bytes);
+        Content { left: CONTENT_LIMIT_CHARS, bytes_left: limit.map(|limit| limit.saturating_sub(CLOSING_BYTES)) }
     }
 
     /// `text` 를 실을 수 있으면 그만큼 줄이고 참이다.
     fn take(&mut self, text: &str) -> bool {
         let count = text.chars().count();
-        if count > self.left {
+        if count > self.left || !self.fits(text) {
             return false;
         }
         self.left -= count;
+        self.spend(text);
         true
+    }
+
+    fn fits(&self, text: &str) -> bool {
+        self.bytes_left.is_none_or(|left| text.len() < left)
+    }
+
+    /// 언제나 내는 줄이 쓴 자리.
+    fn spend(&mut self, text: &str) {
+        self.bytes_left = self.bytes_left.map(|left| left.saturating_sub(text.len() + 1));
+    }
+
+    /// 언제나 내는 줄.
+    fn line(&mut self, ctx: &Ctx, text: &str) {
+        self.spend(text);
+        ctx.out.line(text);
     }
 
     /// 파일의 제목 줄과 내용. 길면 경로만, 없으면 없다고 적는다.
@@ -302,30 +362,19 @@ impl Content {
     }
 }
 
-/// 맡은 일들 — 한 줄씩의 요약과 티켓 파일과 앞 라운드의 경로, 그리고 맡은 라운드의 내용.
-fn work_parts(ctx: &Ctx, works: &[Work], content: &mut Content) -> Result<(Vec<String>, Vec<String>), PmError> {
-    let (mut lines, mut files) = (Vec::new(), Vec::new());
+/// 맡은 일들의 요약 줄과 리뷰의 범위.
+fn work_lines(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) -> Result<Vec<String>, PmError> {
+    let mut lines = Vec::new();
     for work in works {
-        let slot = work.slot.as_deref().map(|slot| format!(", 슬롯 {slot}")).unwrap_or_default();
-        lines.push(format!("  {} {}{slot}", work.target(), SessionRole::work_label(&work.role)));
-        if let Some(ticket) = &work.ticket {
-            match TicketFacts::load(ctx, ticket)? {
-                Ok(facts) => {
-                    lines.push(format!("  티켓 {}", shown(ctx, &facts.path)));
-                    let earlier = facts.rounds.iter().map(|round| format!("{ticket}/{}", round.file_name)).filter(|round| work.round.as_deref() != Some(round));
-                    lines.extend(earlier.map(|round| format!("  앞 라운드 {}", round_shown(ctx, &round))));
-                }
-                Err(problem) => lines.push(format!("  {problem}")),
-            }
-        }
-        if let Some(range) = review_range(ctx, work)? {
-            lines.push(format!("  범위: {range}"));
-        }
-        if let Some(round) = &work.round {
-            files.extend(content.file(&round_path(ctx, round), &round_shown(ctx, round))?);
-        }
+        lines.extend(work_summary(ctx, records, row, work)?);
+        lines.extend(review_range(ctx, work)?.map(|range| format!("  범위: {range}")));
     }
-    Ok((lines, files))
+    Ok(lines)
+}
+
+/// 맡은 라운드의 (파일, 보이는 경로).
+fn work_rounds<'w>(ctx: &'w Ctx, works: &'w [Work]) -> impl Iterator<Item = (PathBuf, String)> + 'w {
+    works.iter().filter_map(|work| work.round.as_deref()).map(|round| (round_path(ctx, round), round_shown(ctx, round)))
 }
 
 /// 리뷰 일의 변경 범위를 보는 명령. 리뷰가 아니면 None 이다.
@@ -344,11 +393,6 @@ fn review_range(ctx: &Ctx, work: &Work) -> Result<Option<String>, PmError> {
         return Err(pm_infra::git::called_process_error(&tree, &args, &found).into());
     }
     Ok(Some(format!("git -C {} diff {}..{branch}", shlex_quote(&posix_path_text(&tree)), found.stdout.trim())))
-}
-
-fn role_card(ctx: &Ctx, name: &str) -> PathBuf {
-    let role = parse_session_name(name).map_or(SessionRole::Researcher, |name| name.role);
-    wiki_dir(&ctx.home).join("roles").join(format!("{}.md", role.as_str()))
 }
 
 // ── join ─────────────────────────────────────────────────────────────────
@@ -383,6 +427,9 @@ fn cmd_join(ctx: &Ctx, name: &str, task: &str) -> Result<Exit, PmError> {
     if let Some(problem) = wait_hook_problem(&ctx.home.root, &claim.harness)? {
         return Err(stop(problem));
     }
+    if let Some(problem) = unreachable_problem(ctx, &claim)? {
+        return Err(stop(problem));
+    }
     // 같은 이름의 다른 대화가 닫혔는지는 잠금 밖에서 묻는다. 하네스가 답하는 동안 다른 세션의 기록을 막지 않는다.
     let known = records.named(task, name).filter(|row| !row.session.is_empty() && row.session != claim.session);
     if let Some(row) = known {
@@ -390,6 +437,7 @@ fn cmd_join(ctx: &Ctx, name: &str, task: &str) -> Result<Exit, PmError> {
         if !matches!(state, Ok(SessionState::Closed)) {
             let shown = match &state {
                 Err(error) => format!("상태를 알 수 없다 ({error})"),
+                Ok(SessionState::Unknown(reason)) => format!("살아 있는지 알 수 없다. {reason}"),
                 Ok(_) => "살아 있다".to_string(),
             };
             return Err(stop(format!("같은 이름의 세션이 {shown}. 끝내려면 `pm session end {name}`")));
@@ -427,34 +475,45 @@ fn cmd_join(ctx: &Ctx, name: &str, task: &str) -> Result<Exit, PmError> {
     show_joined_work(ctx, &row)
 }
 
-/// 등록한 세션이 이어받는 것 — 맡은 일과 그 글, 라운드와 역할 카드, 그 밖의 안 읽은 메시지.
+/// 등록한 세션이 이어받는 것 — 맡은 일과 그 글, 라운드와 역할 카드, 그 밖의 안 읽은 메시지. 하네스가 자르는 길이를 넘는 메시지는 안 읽은 채로
+/// 두어 `inbox` 가 잇는다.
 fn show_joined_work(ctx: &Ctx, row: &SessionRow) -> Result<Exit, PmError> {
-    let mut content = Content::new();
+    let mut content = Content::new(ctx, row);
+    let records = records_of(ctx)?;
+    let mut files = Vec::new();
     if row.work.is_empty() {
-        ctx.out.line("맡은 일 없음");
+        content.line(ctx, "맡은 일 없음");
     } else {
-        ctx.out.line(&format!("맡은 일 {}건", row.work.len()));
-        let mut files = Vec::new();
+        content.line(ctx, &format!("맡은 일 {}건", row.work.len()));
         for works in row.work.chunk_by(|work, next| work.message == next.message) {
-            let (lines, rounds) = work_parts(ctx, works, &mut content)?;
-            lines.iter().for_each(|line| ctx.out.line(line));
-            files.extend(rounds);
-            if let Some(mail) = mail(&ctx.home, works[0].message)? {
-                ctx.out.line(&format!("  글: {}", mail.text));
+            for line in work_lines(ctx, &records, row, works)? {
+                content.line(ctx, &line);
             }
+            if let Some(mail) = mail(&ctx.home, works[0].message)? {
+                content.line(ctx, &format!("  글: {}", mail.text));
+            }
+            files.extend(work_rounds(ctx, works));
         }
-        files.iter().for_each(|line| ctx.out.line(line));
     }
     let card = role_card(ctx, &row.name);
-    for line in content.file(&card, &shown(ctx, &card))? {
-        ctx.out.line(&line);
+    files.push((card.clone(), shown(ctx, &card)));
+    for (path, shown) in &files {
+        content.file(path, shown)?.iter().for_each(|line| ctx.out.line(line));
     }
     let assigned = |mail: &Mail| mail.kind == MailKind::Assign && row.work.iter().any(|work| work.message == mail.n);
-    for unread in mails_after(&ctx.home, row.id, row.read_to)?.iter().filter(|mail| !assigned(mail)) {
-        ctx.out.line(&mail_head(unread, &row.task));
-        ctx.out.line(&unread.text);
+    let unread: Vec<Mail> = mails_after(&ctx.home, row.id, row.read_to)?.into_iter().filter(|mail| !assigned(mail)).collect();
+    let mut read = row.mail_to;
+    for (index, mail) in unread.iter().enumerate() {
+        let head = mail_head(mail, &row.task);
+        if !content.fits(&format!("{head}\n{}", mail.text)) {
+            ctx.out.line(&format!("남은 메시지 {}통. `pm session inbox` 로 읽는다", unread.len() - index));
+            read = mail.n - 1;
+            break;
+        }
+        content.line(ctx, &head);
+        content.line(ctx, &mail.text);
     }
-    mark_read(&ctx.home, row.id, row.mail_to)?;
+    mark_read(&ctx.home, row.id, read)?;
     Ok(Exit::Success)
 }
 
@@ -483,6 +542,9 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
     }
     stop_if_any(&problems)?;
     let to = to.expect("걸린 것이 없으면 받는 세션이 있다");
+    if let Some(reason) = failed_before_joining(ctx, &to)? {
+        return Err(stop(format!("메시지를 보내지 않았다. {reason}")));
+    }
     if guard.interrupted() {
         return Ok(Exit::Interrupted);
     }
@@ -501,6 +563,9 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
     let exit = match wake_or_reason(ctx, to.id)? {
         Ok(reached) => {
             ctx.out.line(&format!("보냄: 메시지 {} → {name}{}", sent.n, reach_note(reached)));
+            if let Some(hint) = dead_hint(&to).filter(|_| reached == Reach::OnJoin) {
+                ctx.out.line(&hint);
+            }
             Exit::Success
         }
         Err(Unreached::Interrupted) => {
@@ -544,7 +609,8 @@ pub(crate) fn show_unread(ctx: &Ctx, row: &SessionRow, none: &str) -> Result<Exi
         ctx.out.line(none);
         return Ok(Exit::Success);
     }
-    let mut content = Content::new();
+    let mut content = Content::new(ctx, row);
+    let records = records_of(ctx)?;
     let mut read = None;
     for (index, mail) in unread.iter().enumerate() {
         // 첫 통은 길어도 낸다. 넘으면 아무것도 읽을 수 없는 세션이 된다.
@@ -556,11 +622,15 @@ pub(crate) fn show_unread(ctx: &Ctx, row: &SessionRow, none: &str) -> Result<Exi
         if index > 0 {
             ctx.out.line("");
         }
-        ctx.out.line(&mail_head(mail, &row.task));
+        content.line(ctx, &mail_head(mail, &row.task));
         ctx.out.line(&mail.text);
         let works: Vec<Work> = row.work.iter().filter(|work| work.message == mail.n).cloned().collect();
-        let (lines, rounds) = work_parts(ctx, &works, &mut content)?;
-        lines.iter().chain(&rounds).for_each(|line| ctx.out.line(line));
+        for line in work_lines(ctx, &records, row, &works)? {
+            content.line(ctx, &line);
+        }
+        for (path, shown) in work_rounds(ctx, &works) {
+            content.file(&path, &shown)?.iter().for_each(|line| ctx.out.line(line));
+        }
         read = Some(mail.n);
     }
     if let Some(read) = read {
@@ -596,6 +666,28 @@ fn cmd_end(ctx: &Ctx, name: &str, task: Option<&str>, force: bool) -> Result<Exi
     if row.is_pm() {
         return Err(stop("PM 세션은 이 명령으로 끝내지 않는다. 차수를 닫으려면 `pm handoff` 를 쓴다"));
     }
+    let ended = end_session(ctx, row, force)?;
+    let window = if row.opened_by == OpenedBy::User { ". 창은 그대로다" } else { "" };
+    ctx.out.line(&format!("끝냄: {name} (등록 번호 {}){window}", row.id));
+    if !ended.dropped.is_empty() {
+        ctx.out.line(&format!("취소한 일: {}. 라운드와 고치던 변경은 남아 있다", ended.dropped));
+    }
+    if let Some(reason) = ended.left {
+        let by_hand = open_command(ctx, row, true).map(|command| format!(". 아직 돌고 있으면 `{command}` 로 열어 끝낸다")).unwrap_or_default();
+        ctx.out.line(&format!("끄지 못함: {reason}{by_hand}"));
+    }
+    Ok(Exit::Success)
+}
+
+/// 끝낸 세션이 하던 일과, 하네스에서 끄지 못한 까닭.
+struct Ended {
+    dropped: String,
+    left: Option<String>,
+}
+
+/// 세션을 하네스에서 끄고 등록, 표시, 그 세션의 상태 파일을 지운다. 턴의 기록(`.log`)은 남긴다.
+fn end_session(ctx: &Ctx, row: &SessionRow, force: bool) -> Result<Ended, PmError> {
+    let name = &row.name;
     let open = |row: &SessionRow| row.work.iter().map(|work| work.target().to_string()).collect::<Vec<_>>().join(", ");
     let refuse_open = |row: &SessionRow| stop(format!("{name} 에 열린 일이 있다 ({}). 그래도 끝내려면 `pm session end {name} --force`. 고치던 변경은 슬롯에 남는다", open(row)));
     if !row.work.is_empty() && !force {
@@ -615,23 +707,49 @@ fn cmd_end(ctx: &Ctx, name: &str, task: Option<&str>, force: bool) -> Result<Exi
         for lease in &mut records.leases {
             lease.editing.retain(|(_, id)| *id != row.id);
         }
-        if let Some(pm) = records.named(&task, PM_NAME).map(|pm| pm.id).filter(|_| !now.work.is_empty()) {
+        if let Some(pm) = records.named(&row.task, PM_NAME).map(|pm| pm.id).filter(|_| !now.work.is_empty()) {
             let text = format!("{name} 를 끝내며 맡은 일을 취소했다: {}. 라운드와 고치던 변경은 남아 있다", open(&now));
             let tickets = now.work.iter().filter_map(|work| work.ticket.clone()).collect();
             post_known(ctx, records, asked_by, NewMail { kind: MailKind::Drop, from: None, to: pm, tickets, rounds: Vec::new(), text })?;
         }
         Ok(open(&now))
     })?;
-    let window = if row.opened_by == OpenedBy::User { ". 창은 그대로다" } else { "" };
-    ctx.out.line(&format!("끝냄: {name} (등록 번호 {}){window}", row.id));
-    if !dropped.is_empty() {
-        ctx.out.line(&format!("취소한 일: {dropped}. 라운드와 고치던 변경은 남아 있다"));
+    let mut files: Vec<PathBuf> = [TURN_FILE, STOP_FILE].map(|tail| session_file(&ctx.home, row.id, tail)).to_vec();
+    if !row.session.is_empty() {
+        files.extend([session_notes_file, session_seen_file, session_fill_file].map(|file| file(&ctx.home, &row.session)));
     }
-    if let Some(reason) = left {
-        let by_hand = open_command(ctx, row, true).map(|command| format!(". 아직 돌고 있으면 `{command}` 로 열어 끝낸다")).unwrap_or_default();
-        ctx.out.line(&format!("끄지 못함: {reason}{by_hand}"));
+    for file in files {
+        match std::fs::remove_file(&file) {
+            Err(error) if !is_absent(&error) => return Err(EngineError::from(FsError::io(error, &file)).into()),
+            _ => {}
+        }
     }
-    Ok(Exit::Success)
+    Ok(Ended { dropped, left })
+}
+
+/// 종결한 묶음의 티켓을 맡았던 나눈 세션을 끝낸다. 열린 일이 있는 세션은 그대로 둔다. 종결은 이미 끝났으므로 실패는 줄로만 알린다.
+pub(crate) fn end_forks(ctx: &Ctx, tickets: &[String]) {
+    let forks = match forks_of(ctx, tickets) {
+        Ok(forks) => forks,
+        Err(error) => return ctx.out.err_line(&format!("끝낼 나눈 세션을 찾지 못했다: {}", problem_text(&error))),
+    };
+    for row in forks {
+        match end_session(ctx, &row, false) {
+            Ok(_) => ctx.out.line(&format!("나눈 세션을 끝냄: {}", row.name)),
+            Err(error) => ctx.out.err_line(&format!("나눈 세션을 끝내지 못했다: {} ({})", row.name, problem_text(&error))),
+        }
+    }
+}
+
+fn forks_of(ctx: &Ctx, tickets: &[String]) -> Result<Vec<SessionRow>, PmError> {
+    let mut found = Vec::new();
+    for row in records_of(ctx)?.sessions.into_iter().filter(|row| row.forked_from.is_some() && row.work.is_empty()) {
+        let mails = mails_after(&ctx.home, row.id, 0)?;
+        if mails.iter().any(|mail| mail.kind == MailKind::Assign && mail.tickets.iter().any(|ticket| tickets.contains(ticket))) {
+            found.push(row);
+        }
+    }
+    Ok(found)
 }
 
 /// `pm` 이 띄운 세션을 하네스에서 끈다. 끄지 못했거나 아직 도는지 모르면 그 까닭이다.

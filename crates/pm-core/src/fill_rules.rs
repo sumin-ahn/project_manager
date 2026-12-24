@@ -412,7 +412,7 @@ mod tests {
             ".codex/agents/developer.toml",
             ".claude/agents/developer.md",
             ".claude/settings.json",
-            ".opencode/plugins/ctx-guard.js",
+            ".opencode/plugins/pm.js",
             "run.sh",
             ".future/agents/developer.yaml",
             ".future/config.jsonc",

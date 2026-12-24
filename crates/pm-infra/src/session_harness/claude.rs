@@ -5,13 +5,13 @@
 //! - 이어 하기는 옵션을 하나도 주지 않고, 멈춘 뒤 1초가 넘어야 같은 번호로 이어진다. 옵션을 주면 같은 값이어도 새 번호의 복사본이 된다.
 //!   그래도 새 번호가 나오면(앞 대화는 그대로 들어 있다) 행의 번호를 새 번호로 바꾼다.
 
-use super::{session_env, session_title, Call, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
+use super::{is_home, session_env, session_title, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
 use crate::ctx::Ctx;
-use crate::paths::{display, resolve_lenient};
+use crate::paths::display;
 use crate::pool_store::edit_records;
 use crate::process::ChildEnv;
 use pm_core::exit::PmError;
-use pm_core::worktree_records::{OpenedBy, SessionRow};
+use pm_core::worktree_records::SessionRow;
 use pm_pycompat::pyjson::{loads, JValue};
 use regex::Regex;
 use std::cell::OnceCell;
@@ -26,6 +26,9 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(60);
 const AFTER_STOP: Duration = Duration::from_millis(1_500);
 /// 조회가 바깥과 통신하지 않게 한다.
 const QUIET_ENV: (&str, &str) = ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+const DEFAULT_PERMISSION: &str = "acceptEdits";
+/// 계획만 세우는 방식. 물려주면 일을 할 수 없다.
+const PLAN_PERMISSION: &str = "plan";
 const SHORT_ID_CHARS: usize = 8;
 
 static BACKGROUNDED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"backgrounded\s+\S\s+([0-9a-fA-F]{8})").expect("상수 정규식"));
@@ -105,17 +108,11 @@ impl<'a> Claude<'a> {
         // 이름은 task 와 역할뿐이라 다른 PM 홈의 세션과 겹친다. 이 홈에서 도는 것만 본다.
         let title = session_title(&row.task, &row.name);
         for agent in agents.iter().filter(|agent| agent.status.is_some() && agent.name.as_deref() == Some(title.as_str())) {
-            if agent.cwd.as_deref().map_or(Ok(false), |cwd| self.is_home(cwd))? {
+            if agent.cwd.as_deref().map_or(Ok(false), |cwd| is_home(self.ctx, cwd))? {
                 return Ok(Some(agent));
             }
         }
         Ok(None)
-    }
-
-    /// 목록의 폴더가 이 PM 홈인가(링크와 Windows 의 대소문자를 풀어 견준다).
-    fn is_home(&self, cwd: &str) -> Result<bool, SessionError> {
-        let folder = Path::new(cwd);
-        Ok(folder.is_absolute() && resolve_lenient(folder)? == resolve_lenient(&self.ctx.home.root)?)
     }
 
     /// 띄우거나 이어 연 명령이 알려 준 세션 번호의 앞 8자. 읽지 못하면 실패이고 출력을 그대로 보인다.
@@ -126,23 +123,27 @@ impl<'a> Claude<'a> {
 }
 
 impl SessionHarness for Claude<'_> {
-    fn can(&self, row: &SessionRow) -> HarnessCan {
-        HarnessCan { fork: true, reads_between_tools: false, wake_from_outside: row.opened_by == OpenedBy::Pm }
+    fn can(&self, _row: &SessionRow) -> HarnessCan {
+        HarnessCan { fork: true, delivery: Delivery::WhenIdle, output_bytes: None }
     }
 
     fn start(&self, launch: &Launch, from: Option<&SessionRow>, line: &str) -> Result<Turn, SessionError> {
-        if from.is_some() {
-            return Err(SessionError::NotSupported("대화를 나눠 띄우는 방법이 아직 없다".into()));
+        let mut argv = vec![NAME.to_string()];
+        if let Some(from) = from {
+            argv.extend(["--resume".into(), from.session.clone(), "--fork-session".into()]);
         }
-        let mut argv = vec![NAME.to_string(), "--bg".into(), "--name".into(), launch.title.clone()];
+        argv.extend(["--bg".into(), "--name".into(), launch.title.clone()]);
         for (option, value) in [("--model", &launch.model), ("--effort", &launch.reasoning), ("--permission-mode", &launch.permission)] {
             if let Some(value) = value {
                 argv.extend([option.to_string(), value.clone()]);
             }
         }
         argv.push(line.to_string());
-        self.backgrounded(&self.call().until_exit(argv, LAUNCH_TIMEOUT)?)?;
-        Ok(Turn::ByHarness)
+        let id = self.backgrounded(&self.call().until_exit(argv, LAUNCH_TIMEOUT)?)?;
+        match from {
+            Some(from) if from.session.starts_with(&id) => Err(SessionError::Launch(format!("대화가 나뉘지 않고 원래 세션 {id} 가 이어졌다"))),
+            _ => Ok(Turn::ByHarness),
+        }
     }
 
     fn wake(&self, row: &SessionRow, line: &str) -> Result<Turn, SessionError> {
@@ -172,7 +173,7 @@ impl SessionHarness for Claude<'_> {
     fn state(&self, row: &SessionRow) -> Result<SessionState, SessionError> {
         let Some(agent) = self.agent(row)? else { return Ok(SessionState::Closed) };
         if let Some(cwd) = agent.cwd.as_ref().filter(|_| agent.status.is_some()) {
-            if !self.is_home(cwd)? {
+            if !is_home(self.ctx, cwd)? {
                 return Err(SessionError::OtherFolder(display(Path::new(cwd))));
             }
         }
@@ -191,6 +192,11 @@ impl SessionHarness for Claude<'_> {
             _ => return Ok(()),
         };
         self.call().finished([NAME, "stop", &session].map(str::to_string).to_vec(), QUERY_TIMEOUT).map(|_| ())
+    }
+
+    /// PM 의 지금 방식을 물려준다. 모르거나 계획만 세우는 방식이면 기본값이다.
+    fn permission(&self, of_pm: Option<&str>) -> Option<String> {
+        Some(of_pm.filter(|mode| *mode != PLAN_PERMISSION).unwrap_or(DEFAULT_PERMISSION).to_string())
     }
 
     fn open_command(&self, row: &SessionRow) -> Option<String> {

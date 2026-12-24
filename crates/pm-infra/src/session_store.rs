@@ -12,7 +12,7 @@ use crate::task_store::check_task_name;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::session_rules::{notice_cleared_by_mail, parse_session_name, Mail, MailKind};
-use pm_core::worktree_records::SessionRow;
+use pm_core::worktree_records::{SessionRow, Work};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -329,6 +329,67 @@ pub fn read_seen(home: &Home, session: &str) -> Result<Option<Seen>, EngineError
     let field = |key: &str| row.get(key).and_then(JValue::as_str).map(str::to_string);
     let pct = row.get("pct").and_then(JValue::as_int).and_then(|pct| i64::try_from(pct).ok());
     Ok(Some(Seen { pct, model: field("model"), permission: field("permission"), at }))
+}
+
+// ── 나누기와 넘기기 (ADR-0117) ────────────────────────────────────────────
+
+/// 이 task 에서 비어 있는 `<이름>#<번호>`(2부터).
+pub fn fork_name(records: &Records, task: &str, base: &str) -> String {
+    (2_u64..).map(|number| format!("{base}#{number}")).find(|name| records.named(task, name).is_none()).expect("비어 있는 번호")
+}
+
+/// 옮긴 일의 원래 줄과 표시를 바꾼 파일.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moved {
+    pub from: u64,
+    pub work: Work,
+    pub files: Vec<String>,
+}
+
+/// 티켓의 열린 일 한 줄(라운드, 커밋, 허락 포함)과 그 슬롯에서 `from` 의 표시를 `to` 로 옮긴다. 일이 이미 없거나 그 슬롯의 일이 하나가
+/// 아니면 까닭이고 아무것도 바꾸지 않는다.
+pub fn move_work(records: &mut Records, from: u64, to: u64, ticket: &str) -> Result<Moved, String> {
+    if records.by_id(to).is_none() {
+        return Err(format!("등록 번호 {to} 의 세션이 없다"));
+    }
+    let row = records.by_id_mut(from).ok_or_else(|| format!("등록 번호 {from} 의 세션이 없어졌다"))?;
+    let Some(at) = row.work.iter().position(|work| work.ticket.as_deref() == Some(ticket)) else {
+        return Err(format!("{} 가 {ticket} 의 일을 이미 냈거나 지웠다", row.name));
+    };
+    if row.work.iter().filter(|work| work.slot == row.work[at].slot).count() != 1 {
+        return Err(format!("{} 가 같은 슬롯에서 맡은 일이 하나가 아니다", row.name));
+    }
+    let work = row.work.remove(at);
+    let files = remark(records, &work, from, Some(to));
+    records.by_id_mut(to).expect("앞에서 본 행").work.push(work.clone());
+    Ok(Moved { from, work, files })
+}
+
+/// 옮긴 것을 원래대로 되돌린다. 앞 세션의 행이 그 사이 없어졌으면 일과 표시를 지운다.
+pub fn give_back(records: &mut Records, to: u64, moved: Moved) {
+    if let Some(row) = records.by_id_mut(to) {
+        row.work.retain(|work| work.ticket != moved.work.ticket);
+    }
+    let kept = records.by_id(moved.from).is_some();
+    remark(records, &moved.work, to, kept.then_some(moved.from));
+    if let Some(row) = records.by_id_mut(moved.from) {
+        row.work.push(moved.work);
+    }
+}
+
+/// 그 일의 슬롯에서 `from` 의 표시를 `to` 의 것으로 바꾼다. `to` 가 없으면 지운다. 바꾼 파일들이다.
+fn remark(records: &mut Records, work: &Work, from: u64, to: Option<u64>) -> Vec<String> {
+    let mut files = Vec::new();
+    for lease in records.leases.iter_mut().filter(|lease| Some(&lease.slot) == work.slot.as_ref()) {
+        lease.editing.retain_mut(|(path, id)| {
+            if *id != from {
+                return true;
+            }
+            files.push(path.clone());
+            to.inspect(|to| *id = *to).is_some()
+        });
+    }
+    files
 }
 
 #[cfg(test)]

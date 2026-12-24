@@ -4,12 +4,11 @@
 //! 가드와 소유 홈 해석은 맞춘 판 기록 확인보다 먼저 돈다(R6-07 PM 판단): 가드가 낼 글이 있으면 그 글이 이기고, 기록은 명령이 실제로
 //! 기록을 읽고 쓰는 홈(풀린 홈)에서 본다.
 
-use crate::cli::{BoardCommand, PmCommand};
+use crate::cli::PmCommand;
 use crate::hook_git::HookCommand;
 use pm_core::board_command_rules::{MUTATION_SUBCOMMANDS, READ_SUBCOMMANDS};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
-use pm_infra::ctx_hooks::{claim_notice, NoticeClaim};
 use pm_infra::engine_pin_store::{hook_record_warning, record_check, slot_record_missing_line, RecordCheck};
 use pm_infra::out::Out;
 use pm_infra::paths::{
@@ -95,18 +94,12 @@ pub(crate) fn refuse_pinless_slot(home: &Home, pinned: &Path) -> Result<(), PmEr
 }
 
 /// 훅 갈래의 기록 경고 — 기록이 새 판·없음·깨짐이어도 멈추지 않는다(사용자 결정 2026-12-16, PM 확인 T2-1). 옛 판은 경고하지 않는다.
-/// 보이는 통로가 표준 오류인 진입만 낸다: git 훅은 매번, OpenCode `board hook-tool` 은 세션에 한 번(플러그인이 0 종료의 표준 오류를 경고
-/// 채널에 싣는다). 그 밖의 기계 명령은 내지 않는다(표준 오류가 보이지 않거나 판정 출력만 읽는다). 기록 읽기의 OS 오류는 엔진 오류다.
-pub(crate) fn warn_pin(command: &PmCommand, home: &Home, pinned: &Path, out: &Out) -> Result<(), PmError> {
-    let session = match command {
-        PmCommand::Hook(HookCommand::Git(_)) => None,
-        PmCommand::Board(BoardCommand::HookTool { session }) => Some(session.as_str()),
-        _ => return Ok(()),
-    };
-    let Some(warning) = hook_record_warning(pinned, &crate::engine_identity())? else { return Ok(()) };
-    if session.is_some_and(|session| claim_notice(home, session, &warning) == NoticeClaim::Seen) {
-        return Ok(());
+/// 표준 오류가 보이는 git 훅만 여기서 낸다. 하네스의 훅은 자기 응답에 세션에 한 번 싣는다. 기록 읽기의 OS 오류는 엔진 오류다.
+pub(crate) fn warn_pin(command: &PmCommand, pinned: &Path, out: &Out) -> Result<(), PmError> {
+    if let PmCommand::Hook(HookCommand::Git(_)) = command {
+        if let Some(warning) = hook_record_warning(pinned, &crate::engine_identity())? {
+            out.err_line(&warning);
+        }
     }
-    out.err_line(&warning);
     Ok(())
 }

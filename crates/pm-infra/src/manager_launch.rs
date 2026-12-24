@@ -315,7 +315,7 @@ fn spawn_manager(place: &ManagerPlace, env: &Env, cwd: &Path, interrupt: Option<
         return Err(rejected(windows_start_failed_lines("SystemRoot 환경 변수가 없다", &asset_shown)));
     };
     let command_line = pm_core::manager_launch_rules::manager_command_line(&asset_shown);
-    let script = pm_core::manager_launch_rules::windows_start_script(&command_line, &display(&place.data), None);
+    let script = pm_core::manager_launch_rules::windows_start_script(&command_line, &display(&place.data), pm_core::manager_launch_rules::OutsideProgram::Windowed);
     let pid = start_outside_job(&powershell, &script, env, cwd, pm_core::manager_launch_rules::WINDOWS_START_LIMIT, interrupt, &asset_shown)?;
     crate::manager_launch_win::OutsideProcess::open_and_resume(pid)
         .map(|child| Box::new(child) as Box<dyn LaunchedManager>)

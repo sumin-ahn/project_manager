@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FIXTURE: &str = include_str!("fixtures/ctxhooks_cases.hex");
 /// 자료의 시나리오(생성기 `SCENARIOS` 차례).
-const SCENARIOS: [&str; 10] =
-    ["levels-claude", "levels-codex", "levels-opencode", "status", "no-record", "boundary", "subagent", "recall-broken", "notice", "implicit"];
+const SCENARIOS: [&str; 9] =
+    ["levels-claude", "levels-codex", "levels-opencode", "status", "no-record", "boundary", "recall-broken", "notice", "implicit"];
 const RECORD_MARK: &str = "{record}";
 const TREE_DIRS: [&str; 2] = ["ctx-stop", "principle-recall"];
 
@@ -123,12 +123,12 @@ fn call(home: &Home, step: &JValue, new_id: &dyn Fn() -> Result<String, EngineEr
     let args = &parts[1..];
     match text(&parts[0]) {
         "status" => context_status(home, harness(&args[0]), tokens(&args[1]), opt_text(&args[2])).unwrap().to_json(),
-        "judge" => judge_context(home, harness(&args[0]), text(&args[1]), tokens(&args[2]), opt_text(&args[3]), args[4] == JValue::Bool(true), opt_text(&args[5]))
+        "judge" => judge_context(home, harness(&args[0]), text(&args[1]), tokens(&args[2]), opt_text(&args[3]), opt_text(&args[5]))
             .unwrap()
             .to_json(),
         "recall" => {
             let on: RecallOn = text(&args[1]).parse().unwrap();
-            recall_value(recall_principles(home, text(&args[0]), on, text(&args[2]), args[3] == JValue::Bool(true)).unwrap())
+            recall_value(recall_principles(home, text(&args[0]), on, text(&args[2])).unwrap())
         }
         "reset" => {
             reset_principles(home, text(&args[0])).unwrap();

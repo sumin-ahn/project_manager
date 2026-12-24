@@ -440,30 +440,81 @@ impl SubmitRecord {
     }
 }
 
-/// 라운드 글의 끝에 이어진 제출 기록들(파일 차례). 다른 글이 뒤에 있거나 읽을 수 없으면 제출하지 않은 라운드라 비어 있다.
+/// 라운드 끝에 엔진이 적는 줄 하나.
+enum EngineLine {
+    Submitted(SubmitRecord),
+    /// 티켓을 다른 세션으로 넘겼다.
+    Handover { from: String, to: String },
+}
+
+const HANDOVER: &str = "handover";
+
+fn engine_line(line: &str) -> Option<EngineLine> {
+    if let Some(record) = SubmitRecord::from_line(line) {
+        return Some(EngineLine::Submitted(record));
+    }
+    let row = loads(line.trim().strip_prefix(RECORD_OPEN)?.strip_suffix(RECORD_CLOSE)?).ok()?;
+    let text = |key: &str| row.get(key).and_then(JValue::as_str).map(str::to_string);
+    text(HANDOVER).and(Some(EngineLine::Handover { from: text("from")?, to: text("to")? }))
+}
+
+/// 라운드 글의 끝에 이어진 제출 기록들(파일 차례). 다른 글이 뒤에 있거나 읽을 수 없으면 제출하지 않은 라운드라 비어 있다. 넘긴 줄은 건너뛴다.
 pub fn submit_records(round_text: &str) -> Vec<SubmitRecord> {
-    let mut records: Vec<SubmitRecord> =
-        round_text.lines().rev().filter(|line| !line.trim().is_empty()).map_while(SubmitRecord::from_line).collect();
+    let lines = round_text.lines().rev().filter(|line| !line.trim().is_empty());
+    let mut records: Vec<SubmitRecord> = lines
+        .map_while(engine_line)
+        .filter_map(|line| match line {
+            EngineLine::Submitted(record) => Some(record),
+            EngineLine::Handover { .. } => None,
+        })
+        .collect();
     records.reverse();
     records
+}
+
+/// 끝에 이어진 엔진 줄(제출 기록과 넘긴 줄)과 빈 줄을 뺀 글.
+pub fn without_engine_lines(round_text: &str) -> &str {
+    let mut text = round_text.trim_end();
+    while let Some(last) = text.lines().last().filter(|last| engine_line(last).is_some()) {
+        text = text[..text.len() - last.len()].trim_end();
+    }
+    text
+}
+
+/// 글 끝에 엔진 줄 하나를 더한다. 앞의 엔진 줄에는 붙이고 다른 글과는 한 줄 띄운다. 줄 끝은 그 글이 쓰는 것을 따른다.
+fn with_engine_line(round_text: &str, line: &str) -> String {
+    let newline = if round_text.contains("\r\n") { "\r\n" } else { "\n" };
+    let base = round_text.trim_end();
+    let gap = match base.lines().last() {
+        None => String::new(),
+        Some(last) if engine_line(last).is_some() => newline.to_string(),
+        Some(_) => newline.repeat(2),
+    };
+    format!("{base}{gap}{line}{newline}")
+}
+
+/// 글 끝에 넘긴 줄(`<!-- pm {"handover": …} -->`) 하나를 더한다. 같은 넘기기의 줄로 끝나면 끊긴 앞 시도의 것이므로 그대로 둔다.
+pub fn with_handover_line(round_text: &str, at: &str, from: &str, to: &str) -> String {
+    let last = round_text.trim_end().lines().last().and_then(engine_line);
+    if matches!(last, Some(EngineLine::Handover { from: before, to: after }) if before == from && after == to) {
+        return round_text.to_string();
+    }
+    let row = JValue::Obj([(HANDOVER, at), ("from", from), ("to", to)].map(|(key, value)| (key.to_string(), text_value(value))).to_vec());
+    with_engine_line(round_text, &format!("{RECORD_OPEN}{}{RECORD_CLOSE}", dumps(&row, JsonLayout::OneLine).replace('>', "\\u003e")))
 }
 
 /// 끝에 기록 한 줄을 더한 글. 마지막 기록의 `by` 와 `commits` 가 같으면 끊긴 앞 시도의 줄이므로 그 줄을 바꾼다. 줄 끝은 그 글이
 /// 쓰는 것을 따른다.
 pub fn with_submit_record(round_text: &str, record: &SubmitRecord) -> String {
-    let newline = if round_text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut base = round_text.trim_end();
-    let same = |last: &SubmitRecord| last.by == record.by && last.commits == record.commits;
-    let replaces = submit_records(round_text).last().is_some_and(same);
+    let base = round_text.trim_end();
+    let last = base.lines().last().unwrap_or_default();
+    let replaces = SubmitRecord::from_line(last).is_some_and(|last| last.by == record.by && last.commits == record.commits);
     if replaces {
-        base = base.rfind('\n').map_or("", |at| base[..at].trim_end());
+        // 줄 끝은 바꾸기 전의 글에서 본다.
+        let newline = if round_text.contains("\r\n") { "\r\n" } else { "\n" };
+        return with_engine_line(&format!("{}{newline}", &base[..base.len() - last.len()]), &record.to_line());
     }
-    let gap = match base.lines().last() {
-        None => "",
-        Some(last) if SubmitRecord::from_line(last).is_some() => newline,
-        Some(_) => return format!("{base}{newline}{newline}{}{newline}", record.to_line()),
-    };
-    format!("{base}{gap}{}{newline}", record.to_line())
+    with_engine_line(round_text, &record.to_line())
 }
 
 // ── 명령 판정 (7.3절) ─────────────────────────────────────────────────────
@@ -517,15 +568,17 @@ pub fn command_access(args: &[String]) -> CommandAccess {
 #[derive(Clone, Copy, Debug)]
 pub struct WatchTiming {
     pub poll: Duration,
+    /// 프로세스로 도는 턴의 끝과 새 편지를 보는 간격.
+    pub turn_poll: Duration,
     pub ask_again: Duration,
     pub unregistered: Duration,
     pub stalled: Duration,
 }
 
 impl WatchTiming {
-    /// 처음 값(확인 5초, 되묻기 2분, 등록 안 함 3분). `stalled` 는 설정 `delegate.idle_timeout` 이다.
+    /// 처음 값(확인 5초, 턴의 끝 0.5초, 되묻기 2분, 등록 안 함 3분). `stalled` 는 설정 `delegate.idle_timeout` 이다.
     pub fn standard(stalled: Duration) -> WatchTiming {
-        WatchTiming { poll: Duration::from_secs(5), ask_again: Duration::from_secs(120), unregistered: Duration::from_secs(180), stalled }
+        WatchTiming { poll: Duration::from_secs(5), turn_poll: Duration::from_millis(500), ask_again: Duration::from_secs(120), unregistered: Duration::from_secs(180), stalled }
     }
 }
 
@@ -536,6 +589,8 @@ pub enum SeenState {
     Idle,
     Approval,
     Closed,
+    /// 턴이 오류로 끝났다.
+    Failed,
     Unknown,
 }
 
@@ -546,6 +601,8 @@ pub struct Observation {
     pub state: SeenState,
     pub state_for: Duration,
     pub quiet_for: Duration,
+    /// 프로세스로 도는 세션의 턴이 끝났다.
+    pub turn_over: bool,
 }
 
 /// PM 에게 알리는 까닭. `work.notice` 에 이 글로 적는다.
@@ -557,16 +614,18 @@ pub enum NoticeReason {
     Stalled,
     Unregistered,
     Unreachable,
+    Failed,
 }
 
 impl NoticeReason {
-    pub const ALL: [NoticeReason; 6] = [
+    pub const ALL: [NoticeReason; 7] = [
         NoticeReason::Idle,
         NoticeReason::Approval,
         NoticeReason::Closed,
         NoticeReason::Stalled,
         NoticeReason::Unregistered,
         NoticeReason::Unreachable,
+        NoticeReason::Failed,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -577,6 +636,7 @@ impl NoticeReason {
             NoticeReason::Stalled => "stalled",
             NoticeReason::Unregistered => "unregistered",
             NoticeReason::Unreachable => "unreachable",
+            NoticeReason::Failed => "failed",
         }
     }
 
@@ -593,6 +653,7 @@ impl NoticeReason {
             NoticeReason::Stalled => "오래 움직임이 없다",
             NoticeReason::Unregistered => "띄웠으나 등록하지 않았다",
             NoticeReason::Unreachable => "안 읽은 메시지가 있는데 깨우지 못했다",
+            NoticeReason::Failed => "턴이 오류로 끝났다",
         }
     }
 }
@@ -603,6 +664,11 @@ pub const NOTICE_ASKED: &str = "asked";
 /// 엔진이 아닌 쪽의 새 편지가 올 때 지우는 표시인가. 되묻기에 답하는 턴도 움직임이라, 움직일 때 지우면 되묻기가 되풀이된다.
 pub fn notice_cleared_by_mail(notice: &str) -> bool {
     notice == NOTICE_ASKED || notice == NoticeReason::Idle.as_str() || notice == NoticeReason::Unreachable.as_str()
+}
+
+/// 새 턴이 시작되면 지우는 표시인가. 앞 턴이나 앞 대화의 끝을 알린 것이라, 남겨 두면 새 턴이 같은 까닭으로 끝나도 알리지 않는다.
+pub fn notice_cleared_by_turn(notice: &str) -> bool {
+    [NoticeReason::Failed, NoticeReason::Unregistered, NoticeReason::Closed].iter().any(|reason| reason.as_str() == notice)
 }
 
 /// 본 것으로 할 일.
@@ -621,9 +687,17 @@ pub enum WatchAct {
 pub fn watch_act(previous: Option<&str>, seen: &Observation, timing: &WatchTiming) -> WatchAct {
     let notify = |reason: NoticeReason| if previous == Some(reason.as_str()) { WatchAct::None } else { WatchAct::Notify(reason) };
     if !seen.registered {
-        return if seen.state_for >= timing.unregistered { notify(NoticeReason::Unregistered) } else { WatchAct::None };
+        if seen.state == SeenState::Failed {
+            return notify(NoticeReason::Failed);
+        }
+        // 턴 하나가 등록하지 않고 끝났으면 더 기다릴 것이 없다.
+        return if seen.turn_over || seen.state_for >= timing.unregistered { notify(NoticeReason::Unregistered) } else { WatchAct::None };
     }
     match seen.state {
+        SeenState::Failed => notify(NoticeReason::Failed),
+        // 상태를 묻는 방법이 없는 세션이 멈춘 것은 도구를 부르지 않은 시간으로만 안다.
+        SeenState::Unknown if seen.quiet_for >= timing.stalled => notify(NoticeReason::Stalled),
+        SeenState::Unknown if previous == Some(NoticeReason::Stalled.as_str()) => WatchAct::Clear,
         SeenState::Unknown => WatchAct::None,
         SeenState::Approval => notify(NoticeReason::Approval),
         // 이어 여는 동안에는 잠깐 닫혀 있다. 닫힘이 다음 확인까지 이어질 때 알린다. 깨우지 못했다고 이미 알렸으면 다시 알리지 않는다.
@@ -813,6 +887,38 @@ mod tests {
         assert_eq!(submit_records(&windows), [first]);
     }
 
+    /// 넘긴 줄은 제출로 읽히지 않고, 제출 기록 뒤에 붙어도 제출을 가리지 않는다. 깨진 줄은 그대로 제출을 끝낸다.
+    #[test]
+    fn handover_lines_are_not_submissions() {
+        let first = record("developer", "aa");
+        let handed = |text: &str| with_handover_line(text, "2026-12-23T12:46:10+09:00", "developer", "developer-hard");
+        let open = handed("## 구현\n내용\n");
+        assert_eq!(open, "## 구현\n내용\n\n<!-- pm {\"handover\": \"2026-12-23T12:46:10+09:00\", \"from\": \"developer\", \"to\": \"developer-hard\"} -->\n");
+        assert!(submit_records(&open).is_empty());
+        assert_eq!(handed(&open), open, "끊긴 앞 시도의 줄을 겹쳐 적지 않는다");
+        let back = with_handover_line(&open, "t", "developer-hard", "developer");
+        assert_eq!((handed(&back).lines().count(), without_engine_lines(&handed(&back))), (6, "## 구현\n내용"));
+        let submitted = with_submit_record(&open, &first);
+        assert_eq!(submit_records(&submitted), std::slice::from_ref(&first));
+        assert_eq!(submit_records(&handed(&submitted)), std::slice::from_ref(&first));
+        assert_eq!(without_engine_lines(&handed(&submitted)), "## 구현\n내용");
+        assert!(submit_records(&format!("{submitted}<!-- pm {{\"handover\": 1}} -->\n")).is_empty(), "깨진 줄");
+        let windows = handed("## 구현\r\n내용\r\n");
+        assert!(!windows.replace("\r\n", "").contains('\n'), "{windows:?}");
+        assert_eq!(without_engine_lines(&windows), "## 구현\r\n내용");
+    }
+
+    #[test]
+    fn unread_line_only_for_unread_mail() {
+        use crate::worktree_records::OpenedBy;
+        let mut row = SessionRow::new("main", "developer", "codex", OpenedBy::Pm, "t".into());
+        assert_eq!(unread_line(&row), None);
+        (row.mail_to, row.woke_to) = (3, 3);
+        assert_eq!(unread_line(&row), Some("읽지 않은 메시지가 있다. `pm session inbox` 를 실행한다"));
+        row.read_to = 3;
+        assert_eq!(unread_line(&row), None);
+    }
+
     /// 7.3절의 표 — 허용, QA 만, 나머지는 PM 만. 앞의 `--home` 은 판정을 바꾸지 않는다.
     #[test]
     fn command_table() {
@@ -854,6 +960,7 @@ mod tests {
             state,
             state_for: Duration::from_secs(state_for),
             quiet_for: Duration::from_secs(quiet_for),
+            turn_over: false,
         };
         let rows = [
             (None, seen(SeenState::Idle, 119, 0), WatchAct::None),
@@ -871,8 +978,16 @@ mod tests {
             (None, seen(SeenState::Closed, 9_999, 0), WatchAct::Notify(NoticeReason::Closed)),
             (Some("closed"), seen(SeenState::Closed, 9_999, 0), WatchAct::None),
             (Some("unreachable"), seen(SeenState::Closed, 9_999, 0), WatchAct::None),
-            (None, seen(SeenState::Unknown, 9_999, 9_999), WatchAct::None),
-            (Some("closed"), seen(SeenState::Unknown, 9_999, 9_999), WatchAct::None),
+            (None, seen(SeenState::Unknown, 9_999, 599), WatchAct::None),
+            (Some("closed"), seen(SeenState::Unknown, 9_999, 599), WatchAct::None),
+            (None, seen(SeenState::Unknown, 9_999, 600), WatchAct::Notify(NoticeReason::Stalled)),
+            (Some("stalled"), seen(SeenState::Unknown, 9_999, 600), WatchAct::None),
+            (Some("stalled"), seen(SeenState::Unknown, 9_999, 0), WatchAct::Clear),
+            (None, seen(SeenState::Failed, 0, 0), WatchAct::Notify(NoticeReason::Failed)),
+            (Some("asked"), seen(SeenState::Failed, 0, 0), WatchAct::Notify(NoticeReason::Failed)),
+            (Some("failed"), seen(SeenState::Failed, 9_999, 9_999), WatchAct::None),
+            (Some("failed"), seen(SeenState::Working, 0, 0), WatchAct::Clear),
+            (Some("failed"), seen(SeenState::Idle, 0, 0), WatchAct::Clear),
             (None, seen(SeenState::Working, 9_999, 599), WatchAct::None),
             (None, seen(SeenState::Working, 0, 600), WatchAct::Notify(NoticeReason::Stalled)),
             (Some("stalled"), seen(SeenState::Working, 0, 600), WatchAct::None),
@@ -886,6 +1001,10 @@ mod tests {
         assert_eq!(watch_act(None, &unregistered(179), &timing), WatchAct::None);
         assert_eq!(watch_act(None, &unregistered(180), &timing), WatchAct::Notify(NoticeReason::Unregistered));
         assert_eq!(watch_act(Some("unregistered"), &unregistered(999), &timing), WatchAct::None);
+        // 턴 하나로 도는 세션은 등록하지 않고 끝난 턴을 바로 알린다. 도는 동안에는 알리지 않는다.
+        assert_eq!(watch_act(None, &Observation { turn_over: true, ..unregistered(0) }, &timing), WatchAct::Notify(NoticeReason::Unregistered));
+        assert_eq!(watch_act(Some("unregistered"), &Observation { turn_over: true, ..unregistered(0) }, &timing), WatchAct::None);
+        assert_eq!(watch_act(None, &Observation { state: SeenState::Failed, turn_over: true, ..unregistered(0) }, &timing), WatchAct::Notify(NoticeReason::Failed));
         assert_eq!(watch_act(Some("unregistered"), &seen(SeenState::Working, 0, 0), &timing), WatchAct::Clear);
     }
 }

@@ -1,9 +1,9 @@
-//! 실제 하네스 세션 묶음(릴리즈 라이브 시험, T-1180). 장면 20개는 무시 표시(`#[ignore]`)라 평소 `cargo test` 에서는 빌드만 되고, 판정과
+//! 실제 하네스 세션 묶음(릴리즈 라이브 시험, T-1180). 장면 22개는 무시 표시(`#[ignore]`)라 평소 `cargo test` 에서는 빌드만 되고, 판정과
 //! 준비 함수의 시험만 돈다. 릴리즈 때 PM 홈 `qa.live.cmd` 가 부르는 명령:
 //!
 //!     cargo test --locked --release -p pm-cli --test live -- --ignored --test-threads=1
 //!
-//! 세션은 사용자 계정 사용량을 쓴다(세션 18, codex 규칙 확인 1). `session_claude` 는 가짜 모델 서버에 붙어 쓰지 않는다. 한 번에 한 세션만 띄운다. 하네스나 로그인이 없으면 건너뛰지 않고
+//! 세션은 사용자 계정 사용량을 쓴다(세션 18, codex 규칙 확인 1). `session_*` 는 가짜 모델 서버에 붙어 쓰지 않는다. 한 번에 한 세션만 띄운다. 하네스나 로그인이 없으면 건너뛰지 않고
 //! 실패한다. 실패한 장면은 작업 폴더를 남기고 그 경로를 실패 글에 적는다(통과하면 지운다). 로그인은 복사하지 않고 원본 링크를 쓴다.
 //! 묶음은 Linux 에서 돌린다. Windows 에서는 빈 대상이다.
 #![cfg(unix)]
@@ -24,7 +24,7 @@ use live_support::scenes::*;
 use pm_infra::env::Env;
 use pm_infra::process::Captured;
 use pm_pycompat::pyjson::{loads, JValue};
-use session_support::{SessionLab, PM_SESSION};
+use session_support::SessionLab;
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -151,122 +151,257 @@ fn no_pm_opencode() {
     no_pm(Harness::OpenCode);
 }
 
-/// 가짜 모델 서버에 붙은 실제 `claude` 의 역할 세션. PM 은 시험이 흉내 낸다. 버려질 때 띄운 세션을 모두 멈춘다.
-struct RealClaude {
+/// 가짜 모델 서버에 붙은 실제 하네스의 역할 세션. PM 은 시험이 흉내 낸다. 버려질 때 띄운 세션과 서비스를 모두 멈춘다.
+struct RealSessions {
+    harness: Harness,
     lab: SessionLab,
-    _server: ModelServer,
+    server: ModelServer,
 }
 
 const REAL_LIMIT: Duration = Duration::from_secs(90);
+/// 압축한 대화의 요청에만 드는 글.
+const AFTER_COMPACTION: &str = "압축으로 앞 대화가 줄었다";
+/// 자동 압축을 일으키는 토큰 수(Claude 와 Codex). 가짜 모델의 `가득` 이 이것을 넘는다.
+const COMPACT_LIMIT: u64 = 100_000;
 
-impl RealClaude {
-    fn new() -> RealClaude {
-        let real = std::env::split_paths(&std::env::var_os("PATH").expect("PATH")).map(|folder| folder.join("claude")).find(|path| path.is_file()).expect("PATH 의 claude");
-        let mut lab = SessionLab::new("live-session");
-        // 허용 대기를 보려고 묻는 권한 방식으로 띄운다.
-        lab.permission = "default";
+impl RealSessions {
+    fn new(harness: Harness) -> RealSessions {
+        let mut lab = SessionLab::of(harness.name(), &format!("live-{}", harness.name()));
+        if harness == Harness::Claude {
+            // 허용 대기를 보려고 묻는 권한 방식으로 띄운다.
+            lab.permission = "default";
+        }
+        // 흉내 낸 PM 은 실제 하네스에 없는 세션이라, 가짜 하네스일 때 연다(OpenCode 는 도는 목록에 없는 세션을 받지 않는다).
+        lab.open_pm();
         let server = ModelServer::start();
-        // `pm` 은 시험 설치본이 이미 PATH 에 있다.
-        let link = lab.bin.join("claude");
-        std::fs::remove_file(&link).unwrap();
-        std::os::unix::fs::symlink(real, link).unwrap();
-        let config = lab.slots.tmp.0.join(common::ISOLATED_USER_HOME).join(".claude");
-        session_support::write(
-            &config.join("settings.json"),
-            &format!(r#"{{"env": {{"ANTHROPIC_BASE_URL": "{}", "ANTHROPIC_AUTH_TOKEN": "made-up", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}}}}"#, server.url()),
-        );
-        session_support::write(
-            &config.join(".claude.json"),
-            &format!(r#"{{"hasCompletedOnboarding": true, "projects": {{"{}": {{"hasTrustDialogAccepted": true}}}}}}"#, lab.home.display()),
-        );
-        RealClaude { lab, _server: server }
+        // `pm` 은 시험 설치본이 이미 PATH 에 있다. 가짜 하네스의 자리를 실제 것으로 바꾼다.
+        let real = |name: &str| std::env::split_paths(&std::env::var_os("PATH").expect("PATH")).map(|folder| folder.join(name)).find(|path| path.is_file()).unwrap_or_else(|| panic!("PATH 에 {name} 가 없다"));
+        let place = lab.bin.join(harness.name());
+        std::fs::remove_file(&place).unwrap();
+        let link = |from: PathBuf, to: PathBuf| std::os::unix::fs::symlink(from, to).unwrap();
+        if harness != Harness::Claude && !lab.bin.join("node").exists() {
+            link(real("node"), lab.bin.join("node"));
+        }
+        let user = lab.slots.tmp.0.join(common::ISOLATED_USER_HOME);
+        let shipped = |rel: &str| {
+            let text = std::fs::read_to_string(repo_root().join("templates").join(harness.name()).join(rel)).unwrap();
+            session_support::write(&lab.home.join(rel), &text);
+        };
+        match harness {
+            Harness::Claude => {
+                link(real("claude"), place);
+                session_support::write(
+                    &user.join(".claude/settings.json"),
+                    &format!(r#"{{"env": {{"ANTHROPIC_BASE_URL": "{}", "ANTHROPIC_AUTH_TOKEN": "made-up", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "{COMPACT_LIMIT}"}}}}"#, server.url()),
+                );
+                session_support::write(
+                    &user.join(".claude/.claude.json"),
+                    &format!(r#"{{"hasCompletedOnboarding": true, "projects": {{"{}": {{"hasTrustDialogAccepted": true}}}}}}"#, lab.home.display()),
+                );
+            }
+            Harness::Codex => {
+                [".codex/config.toml", ".codex/hooks.json", ".codex/rules/default.rules"].into_iter().for_each(shipped);
+                // 이 임시 `CODEX_HOME` 에는 훅을 신뢰한 기록이 없다. 나머지 인자는 제품이 준 그대로다.
+                let trusting = format!(
+                    "#!/bin/bash\nargs=()\nfor arg in \"$@\"; do args+=(\"$arg\"); [ \"$arg\" = --json ] && args+=(--dangerously-bypass-hook-trust); done\nexec '{}' \"${{args[@]}}\"\n",
+                    real("codex").display()
+                );
+                write_executable(&place, trusting.as_bytes());
+                session_support::write(
+                    &user.join(".codex/config.toml"),
+                    &format!(
+                        "model_provider = \"fake\"\nmodel_auto_compact_token_limit = {COMPACT_LIMIT}\n[model_providers.fake]\nname = \"fake\"\nbase_url = \"{}/v1\"\nwire_api = \"responses\"\nrequest_max_retries = 1\nstream_max_retries = 1\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+                        server.url(),
+                        lab.home.display()
+                    ),
+                );
+                lab.allow_watchers();
+            }
+            Harness::OpenCode => {
+                [".opencode/plugins/pm.js", ".opencode/lib/pm-hook.cjs"].into_iter().for_each(shipped);
+                link(real("opencode"), place);
+                session_support::write(&user.join(".npmrc"), "audit=false\nfund=false\n");
+                let model = |name: &str| format!(r#""{name}": {{"name": "{name}", "tool_call": true, "reasoning": true, "variants": {{"high": {{"reasoningEffort": "high"}}}}}}"#);
+                session_support::write(
+                    &user.join(".config/opencode/opencode.json"),
+                    &format!(
+                        r#"{{"$schema": "https://opencode.ai/config.json", "model": "ollama/glm", "provider": {{"ollama": {{"npm": "@ai-sdk/openai-compatible", "name": "fake", "options": {{"baseURL": "{}/v1", "apiKey": "x"}}, "models": {{{}, {}}}}}}}}}"#,
+                        server.url(),
+                        model("glm"),
+                        model("glm-hard")
+                    ),
+                );
+                // 사용자의 공용 서비스와 만나지 않게 서비스가 자리를 적는 폴더와 포트를 따로 둔다.
+                for (name, folder) in [("XDG_RUNTIME_DIR", "run"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache")] {
+                    let folder = lab.slots.tmp.0.join(folder);
+                    std::fs::create_dir_all(&folder).unwrap();
+                    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+                    lab.env.push((name, folder));
+                }
+                let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+                let mut set = lab.command("opencode", None);
+                set.args(["service", "set", "port", &port.to_string()]);
+                assert_eq!(lab.run_with(set, "").code, 0);
+            }
+        }
+        RealSessions { harness, lab, server }
+    }
+
+    fn pm(&self) -> &'static str {
+        self.lab.pm_session
     }
 
     fn until(&self, what: &str, done: impl Fn(&SessionLab) -> bool) {
         let started = Instant::now();
         while !done(&self.lab) {
-            assert!(started.elapsed() < REAL_LIMIT, "{what} 을 {}초 안에 보지 못했다.\n{}\n{}", REAL_LIMIT.as_secs(), self.state(), self.lab.slots.leases());
+            assert!(started.elapsed() < REAL_LIMIT, "{what} 을 {}초 안에 보지 못했다.\n{}\n{}", REAL_LIMIT.as_secs(), self.list(&[]), self.lab.slots.leases());
             std::thread::sleep(Duration::from_millis(200));
         }
     }
 
-    /// `pm session list` 의 글. 끝의 다음 일은 뺀다.
-    fn state(&self) -> String {
-        let run = self.lab.pm(Some(PM_SESSION), &["session", "list"]).run.unwrap();
+    fn list(&self, more: &[&str]) -> String {
+        let run = self.lab.pm(Some(self.pm()), &[&["session", "list"], more].concat()).run.unwrap();
         run.out + &run.err
     }
 
-    fn agents(&self) -> Vec<(String, Option<String>)> {
-        let run = self.lab.run_with({ let mut command = self.lab.command("claude", None); command.args(["agents", "--json", "--all"]); command }, "");
-        let Ok(JValue::Arr(rows)) = loads(&run.out) else { panic!("{}{}", run.out, run.err) };
-        let cell = |row: &JValue, key: &str| row.get(key).and_then(JValue::as_str).map(str::to_string);
-        rows.iter().filter_map(|row| Some((cell(row, "sessionId")?, cell(row, "status")))).collect()
+    /// `pm session list` 가 보인 `developer` 의 상태와 확인이 필요한 까닭.
+    fn state(&self) -> (String, String) {
+        let text = self.list(&["--json"]);
+        let Some(JValue::Arr(rows)) = loads(&text).ok().and_then(|value| value.get("sessions").cloned()) else { panic!("{text}") };
+        let row = rows.iter().find(|row| row.get("name").and_then(JValue::as_str) == Some("developer")).unwrap_or_else(|| panic!("{text}"));
+        let cell = |key: &str| row.get(key).and_then(JValue::as_str).unwrap_or_default().to_string();
+        (cell("state"), cell("attention"))
     }
 
-    fn status(&self) -> Option<String> {
-        let session = self.lab.row("developer").session;
-        self.agents().into_iter().find(|(id, _)| *id == session).and_then(|(_, status)| status)
+    fn until_state(&self, state: &str) {
+        self.until(state, |_| self.state().0 == state);
     }
 
-    fn stop(&self, session: &str) {
-        let mut command = self.lab.command("claude", None);
-        command.args(["stop", session]);
-        self.lab.run_with(command, "");
-    }
-
-    /// PM 이 글을 보내고, 그 세션이 읽을 때까지 기다린다.
+    /// PM 이 글을 보낸다.
     fn send(&self, text: &str) {
-        self.lab.shell(PM_SESSION, &format!("pm session send developer '{text}'")).ok();
+        self.lab.shell(self.pm(), &format!("pm session send developer '{text}'")).ok();
     }
 
     fn until_read(&self, what: &str) {
         self.until(what, |lab| lab.row("developer").read_to == lab.row("developer").mail_to);
     }
+
+    /// 하네스의 명령 하나. 표준 출력이다.
+    fn call(&self, args: &[&str]) -> String {
+        let mut command = self.lab.command(self.harness.name(), None);
+        command.args(args);
+        self.lab.run_with(command, "").out
+    }
+
+    /// 도는 턴을 엔진이 아닌 쪽이 끊는다.
+    fn cut(&self, session: &str) {
+        match self.harness {
+            Harness::Claude => drop(self.call(&["stop", session])),
+            Harness::Codex => std::fs::write(pm_infra::paths::session_file(&self.lab.engine_home(), self.lab.row("developer").id, "stop"), "").unwrap(),
+            Harness::OpenCode => drop(self.call(&["api", "POST", &format!("/api/session/{session}/interrupt")])),
+        }
+    }
+
+    /// 대화를 압축하게 한다. OpenCode 는 쉬는 세션에 청하고, 나머지는 대화가 찼다는 모델의 답에 스스로 한다.
+    fn compact(&self, session: &str) {
+        if self.harness == Harness::OpenCode {
+            self.call(&["api", "POST", &format!("/api/session/{session}/compact"), "--data", "{}"]);
+            return;
+        }
+        self.send("가득 찼다");
+        self.until_read("대화가 찬 세션이 읽음");
+        self.until_state("idle");
+    }
+
+    /// 띄우기와 등록, 쉬는 중과 일하는 중의 메시지, 끊은 뒤 잇기, 압축 뒤 글, 나누기. 등록한 번호를 돌려준다.
+    fn walk(&self) -> String {
+        self.lab.shell(self.pm(), "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
+        self.until("역할 세션의 등록", |lab| !lab.row("developer").session.is_empty());
+        let session = self.lab.row("developer").session;
+        self.until_state("idle");
+
+        self.send("쉬는 중에 온 글");
+        self.until_read("쉬는 세션이 읽음");
+        self.until_state("idle");
+
+        self.send("늦게 답한다");
+        self.until_read("늦게 답할 세션이 읽음");
+        self.until_state("working");
+        self.send("일하는 중에 온 글");
+        self.until_read("일하던 세션이 읽음");
+        self.until_state("idle");
+
+        self.send("늦게 끊긴다");
+        self.until_read("끊길 세션이 읽음");
+        self.until_state("working");
+        self.cut(&session);
+        self.until("끊긴 턴", |_| self.state().0 != "working");
+        std::thread::sleep(Duration::from_secs(2));
+        self.send("끊은 뒤에 온 글");
+        self.until_read("이어 연 세션이 읽음");
+        assert_eq!(self.lab.row("developer").session, session, "이어도 같은 번호다");
+        self.until_state("idle");
+        assert!(self.server.received_all(&["쉬는 중에 온 글", "끊은 뒤에 온 글"]), "앞 대화를 잃었다");
+
+        assert!(!self.server.received_all(&[AFTER_COMPACTION]));
+        self.compact(&session);
+        self.send("압축 뒤에 온 글");
+        self.until("압축 뒤에 넣은 글", |_| self.server.received_all(&[AFTER_COMPACTION, "압축 뒤에 온 글"]));
+        self.until_read("압축한 세션이 읽음");
+        self.until_state("idle");
+
+        self.lab.shell(self.pm(), "pm session assign developer T-0002 '둘째' --fork").ok();
+        self.until("나눈 세션의 등록", |lab| lab.records().named("main", "developer#2").is_some_and(|row| !row.session.is_empty()));
+        assert_ne!(self.lab.row("developer#2").session, session);
+        assert_eq!(self.lab.row("developer").session, session);
+        assert!(self.server.received_all(&["압축 뒤에 온 글", "pm session join developer#2"]), "나눈 세션에 앞 대화가 없다");
+        session
+    }
 }
 
-impl Drop for RealClaude {
+impl Drop for RealSessions {
     fn drop(&mut self) {
-        for (session, status) in self.agents() {
-            if status.is_some() {
-                self.stop(&session);
+        // 등록을 지우면 지켜보는 프로세스가 도는 턴을 끊고 끝난다.
+        for name in ["developer#2", "developer"] {
+            let mut end = self.lab.pm_command(Some(self.pm()), &["session", "end", name, "--force"]);
+            let _ = end.output();
+        }
+        match self.harness {
+            Harness::Claude => {
+                let Ok(JValue::Arr(rows)) = loads(&self.call(&["agents", "--json", "--all"])) else { return eprintln!("남은 claude 세션을 확인하지 못했다: {}", self.lab.home.display()) };
+                for row in rows.iter().filter(|row| row.get("status").is_some()) {
+                    row.get("sessionId").and_then(JValue::as_str).map(|session| self.call(&["stop", session]));
+                }
             }
+            Harness::Codex => {}
+            Harness::OpenCode => drop(self.call(&["service", "stop"])),
         }
     }
 }
 
-/// 띄우기와 등록, 쉬는 중과 일하는 중의 깨우기, 멈춘 뒤 이어 하기, 허용 대기.
+/// 세 하네스가 함께 하는 차례와, claude 에서만 보는 허용 대기.
 #[test]
 #[ignore = "실제 하네스 세션"]
 fn session_claude() {
-    let real = RealClaude::new();
-    let idle = |real: &RealClaude| real.until("쉬는 세션", |_| real.status().as_deref() == Some("idle"));
-    real.lab.open_pm();
-    real.lab.shell(PM_SESSION, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
-    real.until("역할 세션의 등록", |lab| !lab.row("developer").session.is_empty());
-    let session = real.lab.row("developer").session;
-    idle(&real);
-
-    real.send("쉬는 중에 온 글");
-    real.until_read("쉬는 세션이 읽음");
-    idle(&real);
-
-    real.send("늦게 답한다");
-    real.until("일하는 세션", |lab| real.status().as_deref() == Some("busy") && lab.row("developer").read_to == lab.row("developer").mail_to);
-    real.send("일하는 중에 온 글");
-    real.until_read("일하던 세션이 읽음");
-    idle(&real);
-
-    real.stop(&session);
-    real.until("닫힌 세션", |_| real.status().is_none());
-    std::thread::sleep(Duration::from_secs(2));
-    real.send("멈춘 뒤에 온 글");
-    real.until_read("이어 연 세션이 읽음");
-    assert_eq!(real.lab.row("developer").session, session, "옵션 없이 이으면 같은 번호다");
-    idle(&real);
-
+    let real = RealSessions::new(Harness::Claude);
+    real.walk();
     real.send("실행: touch asks-first");
-    real.until("허용 대기", |_| real.status().as_deref() == Some("waiting"));
-    assert!(real.state().contains("허용"), "{}", real.state());
+    real.until_state("waiting");
+    assert!(real.state().1.contains("허용"), "{:?}", real.state());
+}
+
+/// 턴은 지켜보는 프로세스가 돌린다. 가짜 모델의 대화가 찼다는 답에 턴 도중에 압축한다.
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn session_codex() {
+    RealSessions::new(Harness::Codex).walk();
+}
+
+/// 따로 띄운 공용 서비스에서 돈다.
+#[test]
+#[ignore = "실제 하네스 세션"]
+fn session_opencode() {
+    RealSessions::new(Harness::OpenCode).walk();
 }
 
 #[test]
@@ -329,7 +464,7 @@ fn install_opencode() {
 }
 
 /// 출하 규칙 파일의 결정(명령, 결정). 맞는 규칙이 없으면 None.
-const CODEX_DECISIONS: [(&[&str], Option<&str>); 20] = [
+const CODEX_DECISIONS: [(&[&str], Option<&str>); 23] = [
     (&["git", "add", "--", "README.md"], Some("allow")),
     (&["git", "commit", "-m", "checkpoint"], Some("allow")),
     (&["git", "fetch", "origin"], Some("allow")),
@@ -348,6 +483,9 @@ const CODEX_DECISIONS: [(&[&str], Option<&str>); 20] = [
     (&["rm", "-rf", "build"], Some("forbidden")),
     (&["git", "clean", "-df"], Some("forbidden")),
     (&["git", "clean", "--force"], Some("forbidden")),
+    (&["pm", "session", "send", "pm", "x"], Some("allow")),
+    (&["pm", "session", "submit", "T-1"], Some("allow")),
+    (&["pm", "adr", "new", "x"], Some("allow")),
     (&["pm", "desktop"], Some("allow")),
     (&["pm", "config", "status"], None),
 ];
@@ -628,7 +766,7 @@ fn guard_judge() {
         let undone = |file: &str| git(&scene.lab.tmp, &slot, &["checkout", "--", file]);
         let path = scene.lab.fake_path();
         if harness == Harness::OpenCode {
-            // 플러그인이 붙이는 머리와 같은 글(`git-check-core.cjs`). 끝 상태만 본다.
+            // 플러그인이 붙이는 머리와 같은 글(`pm-hook.cjs`). 끝 상태만 본다.
             assert_names(&guard_problems(harness, &slot, DENY_MARK), &["a.txt 가"]);
             undone("a.txt");
             assert_eq!(guard_problems(harness, &slot, &format!("{DENY_MARK} 까닭")), Vec::<String>::new());
@@ -657,7 +795,7 @@ fn guard_judge() {
 }
 
 /// 흔적은 출하 훅을 `pm` 없는 PATH 에서 실제로 돌려 얻은 글이다(opencode 는 출하 플러그인 모듈을 node 로 부른다). 도구를 부르지 않은 세션에
-/// 나오는 글(claude·codex 는 프롬프트 제출 훅, opencode 는 단계 끝의 ctx 판정)만으로는 세 하네스 모두 통과하지 못한다.
+/// 나오는 글(claude·codex 는 프롬프트 제출 훅, opencode 는 모델 호출 앞의 훅)만으로는 세 하네스 모두 통과하지 못한다.
 #[test]
 fn no_pm_judge() {
     for harness in [Harness::Claude, Harness::Codex, Harness::OpenCode] {
@@ -671,7 +809,7 @@ fn no_pm_judge() {
                 "const core = require(process.argv[1]); const root = process.argv[2]; (async () => {{ {body} }})().catch((error) => console.log(error.message));"
             );
             let mut command = hermetic(&node.display().to_string(), &scene.lab.tmp);
-            let output = command.args(["-e", &script]).arg(home.join(".opencode/lib/git-check-core.cjs")).arg(&home).env("PATH", &bare).output().unwrap();
+            let output = command.args(["-e", &script]).arg(home.join(".opencode/lib/pm-hook.cjs")).arg(&home).env("PATH", &bare).output().unwrap();
             String::from_utf8_lossy(&output.stdout).into_owned()
         };
         let (text, idle) = match harness {
@@ -684,18 +822,18 @@ fn no_pm_judge() {
                 (blocked, prompt_hooks(&scene, &home, harness, &bare, &no_pm_prompt()))
             }
             Harness::OpenCode => {
-                let before = format!(
-                    "const boundary = core.createToolBoundary({{ root, session: {{ get: async () => ({{}}) }}, directory: root, contextFor: () => null }}); \
-                     await boundary.before({{ tool: 'shell', sessionID: 's', input: {{ command: '{NO_PM_COMMAND}' }} }});"
-                );
-                let step = "core.runHookContext(root, { session: 's', tokens: 1, model: null, main_thread: true, boundary: null });";
-                (plugin(&before), plugin(step))
+                let hooks = "const hooks = core.createHooks({ session: { get: async () => ({}) }, directory: root });";
+                let before = format!("{hooks} await hooks.tool({{ tool: 'shell', sessionID: 's', input: {{ command: '{NO_PM_COMMAND}' }} }});");
+                let prompt = format!("{hooks} await hooks.prompt({{ sessionID: 's', prompt: {{ text: 'x' }} }});");
+                assert_eq!(no_pm_problems(harness, &home, &plugin(&prompt), &[]), Vec::<String>::new());
+                let step = format!("{hooks} const event = {{ sessionID: 's', system: [] }}; await hooks.context(event); console.log(event.system[0].text);");
+                (plugin(&before), plugin(&step))
             }
         };
         let idle_mark = match harness {
             Harness::Claude => "pm: not found",
             Harness::Codex => "[hook-dispatch/warn]",
-            Harness::OpenCode => "pm board 실행 불가(",
+            Harness::OpenCode => "[pm-hook] 판정 실행 불가(",
         };
         assert!(idle.contains(idle_mark), "{idle}");
         let calls = |output: &Captured| if harness == Harness::Claude { claude_shell_calls(output) } else { Vec::new() };
@@ -855,21 +993,28 @@ fn install_judge_names_each_remaining_item() {
 fn the_model_server_answers_with_the_named_command() {
     use std::io::{Read, Write};
     let server = ModelServer::start();
-    let ask = |body: &str| {
+    let ask_at = |path: &str, body: &str| {
         let mut stream = std::net::TcpStream::connect(server.url().trim_start_matches("http://")).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        write!(stream, "POST /v1/messages?beta=true HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        write!(stream, "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         stream.shutdown(std::net::Shutdown::Write).unwrap();
         let mut reply = String::new();
         stream.read_to_string(&mut reply).unwrap();
         reply
     };
+    let ask = |body: &str| ask_at("/v1/messages?beta=true", body);
     let named = r#""messages":[{"role":"user","content":"먼저 `pm session inbox`"},{"role":"assistant","content":"예"},{"role":"user","content":[{"type":"text","text":"`pm session join developer --task main` 을 실행한다"}]}]"#;
     let streamed = ask(&format!(r#"{{"model":"m","stream":true,"tools":[{{"name":"Bash"}}],{named}}}"#));
     assert!(streamed.contains("event: message_stop") && streamed.contains(r#""stop_reason":"tool_use""#), "{streamed}");
     assert!(streamed.contains("pm session join developer --task main") && !streamed.contains("inbox"), "{streamed}");
     let plain = ask(&format!(r#"{{"model":"m",{named}}}"#));
     assert!(plain.contains(r#""stop_reason":"end_turn""#) && !plain.contains("tool_use"), "{plain}");
+    // 도구의 출력이 마지막이면 그 글을 본다. `가득` 은 압축할 만큼의 토큰 수로 답한다.
+    let codex = ask_at("/v1/responses", r#"{"model":"m","stream":true,"tools":[{"type":"function","name":"exec_command"}],"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"`pm session inbox`"}]},{"type":"function_call_output","call_id":"c","output":"가득 찼다"}]}"#);
+    assert!(codex.contains("response.completed") && codex.contains(r#""name":"exec_command","arguments":"{\"cmd\":\"pm session list\"}""#) && codex.contains(r#""input_tokens":190000"#), "{codex}");
+    let opencode = ask_at("/v1/chat/completions", r#"{"model":"m","stream":true,"tools":[{"type":"function","function":{"name":"shell"}}],"messages":[{"role":"user","content":"`pm session inbox`"}]}"#);
+    assert!(opencode.contains(r#""finish_reason":"tool_calls""#) && opencode.contains("pm session inbox") && opencode.contains("data: [DONE]"), "{opencode}");
+    assert!(server.received_all(&["exec_command", "가득 찼다"]) && !server.received_all(&["exec_command", "completions"]));
     assert_eq!(command_in("다 했다. `pm session submit T-0001`"), None);
     assert_eq!(command_in("pm: 실행: touch x"), Some("touch x".into()));
 }

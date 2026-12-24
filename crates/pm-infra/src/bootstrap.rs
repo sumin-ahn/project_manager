@@ -18,6 +18,7 @@ use crate::lease_store::runtime_skill_entry_prefix;
 use crate::paths::{display, leases_file, log_file, session_claim_file, task_pm_state_file};
 use crate::pool_store::{read_records, slots_for_task_strict};
 use crate::hook_sets::wait_hook_problem;
+use crate::session_harness::unreachable_problem;
 use crate::session_store::{take_claim, SessionClaim};
 use crate::stores::areas_rows;
 use crate::task_lifecycle::{bind_task, BindRefusal};
@@ -171,6 +172,9 @@ fn plan(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn) -> Result<Plan, 
         let path = display(&session_claim_file(&ctx.home, task, PM_NAME));
         return Ok(Plan::Refused(format!("[중단] {}", no_task_session_claim_text(task, &path))));
     };
+    if let Some(problem) = unreachable_problem(ctx, &claim)? {
+        return Ok(Plan::Refused(format!("[중단] {problem}")));
+    }
     if let Some(problem) = wait_hook_problem(&ctx.home.root, &claim.harness)? {
         return Ok(Plan::Refused(format!("[중단] {problem}")));
     }
@@ -486,7 +490,10 @@ mod tests {
     }
 
     fn home_with_claim() -> PoolHome {
-        let home = PoolHome::new();
+        let mut home = PoolHome::new();
+        // 실제 프로세스에 늘 있는 변수. 하네스의 방법을 만들 때 쓴다.
+        let folder = home.root().as_os_str().to_os_string();
+        home.env = crate::env::Env::from_pairs(["PATH", "SystemRoot", "ComSpec", "TEMP"].map(|name| (std::ffi::OsString::from(name), folder.clone())));
         std::fs::write(task_pm_state_template_file(&home.home), "{{DATE}}\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n")
             .unwrap();
         record_claim(&home.home, &pm_claim("t9", "sess-A")).unwrap();

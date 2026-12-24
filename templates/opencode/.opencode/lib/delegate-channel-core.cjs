@@ -2,10 +2,9 @@
 // The engine (`pm hook opencode delegate-channel`) owns normalization, roles,
 // configuration, and decisions.  This module owns only the measured OpenCode hook
 // surface and subprocess/warning wiring.
-const fs = require("node:fs");
 const path = require("node:path");
 const childProcess = require("node:child_process");
-const { createWarningChannel } = require("./warning-channel-core.cjs");
+const {PM_PROGRAM, findPm, noVerdict, processFailure, spawnPm} = require("./pm-hook.cjs");
 
 // The engine root comes from this file's own location: hooks always install at
 // `<root>/.opencode/lib/*.cjs` (`pm import` fixes that depth).  Walking ancestors picks the
@@ -24,93 +23,35 @@ const DEFAULT_SURFACE = Object.freeze({
   enforceDeny: true,
 });
 
-// 판정을 얻지 못한 도구 호출을 막는 오류 — 원인과 다음에 할 일을 싣는다. 판정 경계와 위임 채널이 함께 쓴다.
-function noVerdict(guard, cause) {
-  return new Error(
-    `[${guard}/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다(${cause}). 같은 호출을 한 번 다시 실행하라. `
-    + "다시 실행해도 이 문구가 나오면 멈추고 사용자에게 이 문구를 그대로 보여라.",
-  );
+// 세션별 경고 한 칸을 다음 모델 호출의 시스템 문구에 한 번 싣는다.
+function sessionKey(value) {
+  return value ? String(value) : "__global__";
+}
+
+function createWarningChannel() {
+  const pending = new Map();
+
+  function publish(sessionID, text) {
+    pending.set(sessionKey(sessionID), String(text));
+  }
+
+  // session `context` 훅 이벤트: { sessionID, system: [{ type: "text", text }, ...] } 를 고쳐 쓴다.
+  function inject(event) {
+    const key = sessionKey(event.sessionID);
+    const text = pending.get(key) || pending.get("__global__");
+    if (!text) return;
+    event.system.push({ type: "text", text });
+    pending.delete(key);
+    if (key !== "__global__") pending.delete("__global__");
+  }
+
+  return { inject, publish };
 }
 
 function validJudgment(value) {
   return value
     && ["allow", "deny"].includes(value.verdict)
     && ["reason", "harness", "model"].every((key) => typeof value[key] === "string");
-}
-
-// 엔진은 이 PC 의 pm 이고 PATH 에서 찾는다. 셸 없이 띄우고 홈은 --home 으로 넘긴다.
-// 맨 이름을 그대로 띄우지 않는다: OpenCode 가 싣는 Bun 의 Windows spawnSync 는 맨 이름을 PATH 보다 자식의 현재
-// 폴더에서 먼저 찾는다(2026-12-22 실측, OpenCode 2.3.0). 그래서 PATH 항목을 차례로 훑어(Windows 는 PATHEXT 확장자를
-// 차례로) 찾은 절대 경로로 띄운다. 현재 폴더는 PATH 에 그 폴더가 들어 있을 때만 보고, 빈 항목은 보지 않는다.
-const PM_PROGRAM = "pm";
-// PATH 항목에서 건너뛰는 찾기 오류(그 자리에 실행할 파일이 없음).
-const LOOKUP_MISS_CODES = new Set(["ENOENT", "ENOTDIR", "EACCES"]);
-
-// 그 자리가 실행할 수 있는 파일인가. Windows 에는 실행 권한 비트가 없어 파일인지만 본다.
-function executableFile(candidate, platform) {
-  let stat;
-  try {
-    stat = fs.statSync(candidate);
-  } catch (error) {
-    if (LOOKUP_MISS_CODES.has(error.code)) return false;
-    throw error;
-  }
-  if (!stat.isFile()) return false;
-  if (platform === "win32") return true;
-  try {
-    fs.accessSync(candidate, fs.constants.X_OK);
-    return true;
-  } catch (error) {
-    if (error.code === "EACCES") return false;
-    throw error;
-  }
-}
-
-// PATH 에서 처음 찾은 pm 의 절대 경로. 없으면 null. Windows 확장자는 소문자로 붙인다(파일 이름은 대소문자를 가리지 않는다).
-function findPm(env = process.env, platform = process.platform, isExecutable = executableFile) {
-  const paths = platform === "win32" ? path.win32 : path.posix;
-  const names = platform === "win32"
-    ? String(env.PATHEXT || "").split(";").filter(Boolean).map((extension) => PM_PROGRAM + extension.toLowerCase())
-    : [PM_PROGRAM];
-  for (const raw of String(env.PATH || "").split(paths.delimiter)) {
-    const folder = platform === "win32" ? raw.replace(/^"(.*)"$/, "$1") : raw;
-    if (!folder) continue;
-    for (const name of names) {
-      const candidate = paths.resolve(folder, name);
-      if (isExecutable(candidate, platform)) return candidate;
-    }
-  }
-  return null;
-}
-
-// pm 을 한 번 띄운다. PATH 에 pm 이 없으면 띄우지 않고 맨 이름을 띄우지 못했을 때와 같은 결과(ENOENT)를 돌려준다.
-function spawnPm(spawnSync, args, options) {
-  const program = findPm();
-  if (program === null) {
-    const error = Object.assign(new Error(`spawnSync ${PM_PROGRAM} ENOENT`), {code: "ENOENT", path: PM_PROGRAM});
-    return {error, status: null, signal: null};
-  }
-  return spawnSync(program, args, options);
-}
-
-function compactOutput(value) {
-  return String(value || "").replace(/\s+/g, " ").trim();
-}
-
-function processFailure(result, phase) {
-  if (!result) return `${phase} subprocess 결과 없음`;
-  if (result.error && (result.status === null || result.status === undefined)) {
-    const code = result.error.code ? String(result.error.code) : "오류";
-    const detail = compactOutput(result.error.message || result.error);
-    return `${phase} 실행 불가(${code}${detail ? `: ${detail}` : ""})`;
-  }
-  // A concrete status is authoritative even when a sandbox annotates the
-  // completed child with EPERM.
-  if (result.status !== 0) {
-    const detail = compactOutput(result.stderr || result.stdout);
-    return `${phase} rc=${result.status}${detail ? `(${detail})` : ""}`;
-  }
-  return null;
 }
 
 function judgeDelegation(
