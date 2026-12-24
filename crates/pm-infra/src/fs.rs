@@ -27,6 +27,15 @@ pub const FORCE_DELETE_RETRY_WAIT: std::time::Duration = std::time::Duration::fr
 
 /// Win32 `ERROR_INVALID_PARAMETER` — POSIX 의미 이름 바꾸기를 모르는 환경.
 const ERROR_INVALID_PARAMETER: i32 = 87;
+/// Win32 `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION` — 이름 바꾸기에서 남이 그 파일을 잠깐 잡은 동안에도 난다.
+#[cfg(any(windows, test))]
+const HELD_BRIEFLY: [i32; 2] = [5, 32];
+/// 남이 잡은 파일의 이름 바꾸기를 다시 해 보는 시간과 사이. 바이러스 검사가 도는 PC 에서 방금 바꾼 파일을 곧바로 또 바꾸면 약 1,000번에
+/// 한 번 거부되고 30밀리초~1.4초 뒤 풀렸다.
+#[cfg(windows)]
+const HELD_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+#[cfg(windows)]
+const HELD_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 /// 87 실패 글에 붙이는 글(앞 공백 포함).
 const UNSUPPORTED_RENAME_TAIL: &str = " (POSIX 의미 rename 미지원 환경 — Windows 10 1709 미만 또는 그 의미를 모르는 파일시스템). 덮어쓰는 이름 바꾸기로 내려앉지 않는다: 그 수단은 열린 리더가 있으면 os error 5 로 막혀 락-free 읽기 보장을 내지 못한다";
 /// OS 오류의 분류 이름(엔진 오류 줄의 종류 칸).
@@ -495,7 +504,7 @@ fn replace_on_platform(src: &Path, dst: &Path) -> Result<(), FsError> {
 fn replace_on_platform(src: &Path, dst: &Path) -> Result<(), FsError> {
     // GetFullPathNameW — `/` 구분자와 `.`·`..` 를 정규화한다(`\\?\` 접두를 붙이면 정규화가 꺼진다).
     let target = std::path::absolute(dst).map_err(|e| FsError::io(e, dst))?;
-    win::rename_posix(src, &target, win::RenameMode::Replace).map_err(|failure| match failure {
+    win::rename_when_free(src, &target, win::RenameMode::Replace).map_err(|failure| match failure {
         win::RenameFailure::Open(error) => FsError::io(error, src),
         win::RenameFailure::Rename(code) => FsError::Replace {
             src: crate::paths::display(src),
@@ -511,7 +520,7 @@ fn replace_on_platform(src: &Path, dst: &Path) -> Result<(), FsError> {
 #[cfg(windows)]
 pub(crate) fn rename_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
     let target = std::path::absolute(dst)?;
-    win::rename_posix(src, &target, win::RenameMode::NoReplace).map_err(|failure| match failure {
+    win::rename_when_free(src, &target, win::RenameMode::NoReplace).map_err(|failure| match failure {
         win::RenameFailure::Open(error) => error,
         win::RenameFailure::Rename(code) => std::io::Error::from_raw_os_error(code),
     })
@@ -813,8 +822,31 @@ mod win {
         Rename(i32),
     }
 
+    impl RenameFailure {
+        fn code(&self) -> Option<i32> {
+            match self {
+                RenameFailure::Open(error) => error.raw_os_error(),
+                RenameFailure::Rename(code) => Some(*code),
+            }
+        }
+    }
+
+    /// `rename_posix` 를 하되, 남이 파일을 잠깐 잡아 거부되면 `HELD_LIMIT` 까지 다시 한다. 그 뒤에도 거부되면 마지막 오류다. 폴더인 대상은
+    /// 기다려도 바꿀 수 없으므로 바로 오류다.
+    pub(super) fn rename_when_free(src: &Path, target: &Path, mode: RenameMode) -> Result<(), RenameFailure> {
+        let started = std::time::Instant::now();
+        loop {
+            let Err(failure) = rename_posix(src, target, mode) else { return Ok(()) };
+            let held = failure.code().is_some_and(|code| super::HELD_BRIEFLY.contains(&code));
+            if !held || started.elapsed() > super::HELD_LIMIT || (mode == RenameMode::Replace && target.is_dir()) {
+                return Err(failure);
+            }
+            std::thread::sleep(super::HELD_POLL);
+        }
+    }
+
     /// `target` 은 `std::path::absolute` 를 거친 경로다. 버퍼에는 `\\?\` 접두를 붙인 꼴을 넣는다.
-    pub(super) fn rename_posix(src: &Path, target: &Path, mode: RenameMode) -> Result<(), RenameFailure> {
+    fn rename_posix(src: &Path, target: &Path, mode: RenameMode) -> Result<(), RenameFailure> {
         let (open_flags, rename_flags) = match mode {
             RenameMode::Replace => (0, FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS | FILE_RENAME_FLAG_IGNORE_READONLY_ATTRIBUTE),
             RenameMode::NoReplace => (FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, FILE_RENAME_FLAG_POSIX_SEMANTICS),
@@ -1426,6 +1458,30 @@ mod tests {
         reader.read_to_end(&mut rest).unwrap();
         assert_eq!([head.as_slice(), rest.as_slice()].concat(), b"OLD-CONTENT");
         assert_eq!(std::fs::read_to_string(&dst).unwrap(), "NEW-CONTENT");
+    }
+
+    /// 다시 해 볼 오류는 남이 잡은 것 둘이다. 모르는 방식(87)과 대상이 있음(183)은 기다려도 같다.
+    #[test]
+    fn only_a_held_file_is_tried_again() {
+        assert_eq!([5, 32, 87, 183, 2].map(|code| HELD_BRIEFLY.contains(&code)), [true, true, false, false, false]);
+    }
+
+    /// 지우기를 나누지 않고 연 쪽이 곧 닫으면 바꾸기가 된다.
+    #[cfg(windows)]
+    #[test]
+    fn replace_win_waits_for_a_short_holder() {
+        let d = TempDir::new();
+        let (src, dst) = (d.path().join("t.tmp"), d.path().join("t"));
+        std::fs::write(&dst, "OLD").unwrap();
+        std::fs::write(&src, "NEW").unwrap();
+        let reader = share_read_write_only().open(&dst).unwrap();
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(reader);
+        });
+        atomic_replace(&src, &dst).unwrap();
+        closing.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "NEW");
     }
 
     #[test]

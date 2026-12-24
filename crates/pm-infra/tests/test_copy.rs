@@ -48,13 +48,13 @@ fn the_copy_holds_only_what_will_be_committed() {
     write(&tree.join("새 [파일].txt"), "새것\n");
     write(&tree.join("w.crlf"), "하나\r\n둘\r\n");
     std::fs::remove_file(tree.join("dir/c.txt")).unwrap();
-    let mut files = vec!["a.txt", "새 [파일].txt", "w.crlf", "dir/c.txt"];
+    let unix_files: &[&str] = if cfg!(unix) { &["run.sh", "link"] } else { &[] };
+    let files = [&["a.txt", "새 [파일].txt", "w.crlf", "dir/c.txt"], unix_files].concat();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(tree.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink("a.txt", tree.join("link")).unwrap();
-        files.extend(["run.sh", "link"]);
     }
     // 남의 변경, 남이 올려 둔 것, 남의 새 파일.
     write(&tree.join("b.txt"), "남의 것\n");
