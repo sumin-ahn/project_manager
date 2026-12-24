@@ -33,11 +33,12 @@ const WINDOWS_HIDDEN_CONSOLE_FLAGS: u32 = 0x0100_0014;
 
 /// 작업 개체 밖에 띄우는 프로그램.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OutsideProgram<'e> {
+pub enum OutsideProgram {
     /// 자기 창이 있는 프로그램. 환경은 WMI 가 정한 사용자의 것이다.
     Windowed,
-    /// 뒤에서 도는 콘솔 프로그램과 그 환경 전부.
-    HiddenConsole(&'e [(String, String)]),
+    /// 뒤에서 도는 콘솔 프로그램. 환경은 PowerShell 이 받은 것 전부다. 값을 스크립트에 적지 않는다: 명령 줄은 다른 프로세스와 PC 의 기록에
+    /// 보이고 32,767자를 넘지 못한다.
+    HiddenConsole,
 }
 /// 데스크톱 앱 자산 이름의 머리.
 pub const MANAGER_ASSET_PREFIX: &str = "pm-desktop-";
@@ -288,10 +289,10 @@ pub fn manager_command_line(program: &str) -> String {
 pub fn windows_start_script(command_line: &str, folder: &str, program: OutsideProgram) -> String {
     let startup = match program {
         OutsideProgram::Windowed => format!("CreateFlags = [uint32]{WINDOWS_WINDOWED_FLAGS}"),
-        OutsideProgram::HiddenConsole(env) => {
-            let pairs: Vec<String> = env.iter().map(|(name, value)| ps_literal(&format!("{name}={value}"))).collect();
-            format!("CreateFlags = [uint32]{WINDOWS_HIDDEN_CONSOLE_FLAGS}; ShowWindow = [uint16]0; EnvironmentVariables = [string[]]@({})", pairs.join(", "))
-        }
+        OutsideProgram::HiddenConsole => format!(
+            "CreateFlags = [uint32]{WINDOWS_HIDDEN_CONSOLE_FLAGS}; ShowWindow = [uint16]0; \
+             EnvironmentVariables = [string[]]@(Get-ChildItem env: | ForEach-Object {{ $_.Name + '=' + $_.Value }})"
+        ),
     };
     format!(
         "$ErrorActionPreference = 'Stop'; $s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property \
@@ -530,9 +531,8 @@ mod tests {
             assert!(script.contains("@{CreateFlags = [uint32]16777228}"), "{script}");
             assert!(script.ends_with("ProcessStartupInformation = $s}; $r.ReturnValue; $r.ProcessId"), "{script}");
             assert!(!script.contains("cmd") && !script.contains("python"), "{script}");
-            let env = [("PATH".to_string(), r"C:\it's".to_string()), ("A".to_string(), String::new())];
-            let with_env = windows_start_script(&command_line, folder, OutsideProgram::HiddenConsole(&env));
-            assert!(with_env.contains(r"@{CreateFlags = [uint32]16777236; ShowWindow = [uint16]0; EnvironmentVariables = [string[]]@('PATH=C:\it''s', 'A=')}"), "{with_env}");
+            let hidden = windows_start_script(&command_line, folder, OutsideProgram::HiddenConsole);
+            assert!(hidden.contains("@{CreateFlags = [uint32]16777236; ShowWindow = [uint16]0; EnvironmentVariables = [string[]]@(Get-ChildItem env: | ForEach-Object { $_.Name + '=' + $_.Value })}"), "{hidden}");
         }
     }
 

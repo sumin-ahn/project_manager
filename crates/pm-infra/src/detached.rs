@@ -26,7 +26,7 @@ pub fn spawn_detached(program: &Path, args: &[String], env: &ChildEnv, cwd: &Pat
     command.spawn().map(drop).map_err(|error| failed(program, error))
 }
 
-/// `program` 을 떼어 띄운다. WMI 가 만드는 프로세스는 부른 쪽의 환경을 받지 않으므로 `env` 를 함께 적는다.
+/// `program` 을 떼어 띄운다. WMI 가 만드는 프로세스는 부른 쪽의 환경을 받지 않으므로, PowerShell 이 받은 `env` 를 넘기게 한다.
 #[cfg(windows)]
 pub fn spawn_detached(program: &Path, args: &[String], env: &ChildEnv, cwd: &Path) -> Result<(), PmError> {
     use crate::env::Env;
@@ -34,8 +34,7 @@ pub fn spawn_detached(program: &Path, args: &[String], env: &ChildEnv, cwd: &Pat
     use crate::paths::display;
     let shown = display(program);
     let argv: Vec<&str> = std::iter::once(shown.as_str()).chain(args.iter().map(String::as_str)).collect();
-    let pairs: Vec<(String, String)> = env.iter().map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())).collect();
-    let program_kind = pm_core::manager_launch_rules::OutsideProgram::HiddenConsole(&pairs);
+    let program_kind = pm_core::manager_launch_rules::OutsideProgram::HiddenConsole;
     let script = pm_core::manager_launch_rules::windows_start_script(&pm_core::shell_render::list2cmdline(&argv), &display(cwd), program_kind);
     let env = Env::from_pairs(env.iter().cloned());
     let powershell = powershell_path(&env)?.ok_or_else(|| failed(program, "SystemRoot 환경 변수가 없다"))?;

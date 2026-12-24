@@ -374,7 +374,7 @@ fn notify_step(ctx: &Ctx, row: &SessionRow, act: WatchAct, failure: Option<&str>
                 (NoticeReason::Approval, Some(open)) => format!("사용자가 `{open}` 로 열어 정한다"),
                 (NoticeReason::Idle, _) => format!("되물었으나 제출이 없다. `pm session send {} '<글>'` 로 묻거나 `pm session end {} --force` 로 거둔다", row.name, row.name),
                 (NoticeReason::Unregistered, _) => {
-                    format!("하네스가 이 폴더와 훅을 믿는지(Codex 는 `/hooks`), 로그인했는지 본다. 거두려면 `pm session end {} --force` 다. 기록 {}", row.name, shown(ctx, &session_file(&ctx.home, row.id, WATCH_LOG)))
+                    format!("하네스가 이 폴더와 훅을 믿는지(Codex 는 `/hooks`), 로그인했는지, Windows 의 Codex 는 샌드박스를 골랐는지(`config.toml` 의 `[windows] sandbox`) 본다. 거두려면 `pm session end {} --force` 다. 기록 {}", row.name, shown(ctx, &session_file(&ctx.home, row.id, WATCH_LOG)))
                 }
                 (_, Some(open)) => format!("`{open}` 로 열어 본다. 이어 가게 하려면 `pm session send {} '<글>'`, 거두려면 `pm session end {} --force` 다", row.name, row.name),
                 (_, None) => format!("이어 가게 하려면 `pm session send {} '<글>'`, 거두려면 `pm session end {} --force` 다", row.name, row.name),
