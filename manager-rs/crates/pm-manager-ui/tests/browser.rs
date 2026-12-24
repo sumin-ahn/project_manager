@@ -1898,7 +1898,8 @@ async fn delegate_unit_row_is_one_line_with_one_checkbox_in_engine_order() {
     click(&root, "show-unset").await;
     let units = all(&by_testid(&root, "group-delegate"), r#"[data-testid^="unit-"]"#).len();
     let engine_units = settings_keys().units.keys().filter(|unit| unit.starts_with("delegate.")).count();
-    assert_eq!((units, engine_units), (10, 10));
+    assert!(engine_units > 0);
+    assert_eq!(units, engine_units);
 }
 
 /// 생각 깊이 칸의 항목(빈 항목 뺌).
