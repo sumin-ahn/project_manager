@@ -31,6 +31,7 @@ use pm_infra::fs::{append_atomic, is_absent, read_bytes, FsError};
 use pm_infra::git::{CachingGit, RealGit};
 use pm_infra::git_hooks::{hook_env, protected_hook_dir};
 use pm_infra::paths::display;
+use pm_infra::record_push::is_own_push;
 use pm_infra::release::RELEASE_MUST_FIX_MARKER_NAME;
 use pm_infra::repo_protection::protected_push_check_mode;
 use pm_pycompat::pyfmt::{py_repr_str, py_strip};
@@ -92,20 +93,23 @@ pub fn parse_hook(matches: &ArgMatches) -> PmCommand {
     }))
 }
 
-/// `pm hook …` 진입. pre-push 만 표준 입력을 끝까지 읽는다(검증 명령은 빈 입력을 받는다).
+/// git 이 표준 입력으로 주는 ref 줄.
+fn pushed_refs() -> Result<Vec<u8>, PmError> {
+    let mut input = Vec::new();
+    std::io::stdin().read_to_end(&mut input).map_err(|error| EngineError::from(FsError::Io { error, path: None, path2: None }))?;
+    Ok(input)
+}
+
+/// `pm hook …` 진입. 두 pre-push 는 표준 입력을 끝까지 읽는다(검증 명령은 빈 입력을 받는다).
 pub(crate) fn cmd_hook(ctx: &Ctx, command: &HookCommand) -> Result<Exit, PmError> {
     let command = match command {
         HookCommand::Git(command) => command,
         HookCommand::Harness(_) => unreachable!("하네스 훅은 홈을 찾기 전에 갈라진다(`hook::run_harness`)"),
     };
     match command {
-        HookGitCommand::PrePush { repo } => {
-            let mut input = Vec::new();
-            std::io::stdin().read_to_end(&mut input).map_err(|error| EngineError::from(FsError::Io { error, path: None, path2: None }))?;
-            run_pre_push(ctx, repo, &input)
-        }
+        HookGitCommand::PrePush { repo } => run_pre_push(ctx, repo, &pushed_refs()?),
         HookGitCommand::PreCommit { repo } => run_pre_commit(ctx, repo),
-        HookGitCommand::HomePrePush => run_home_pre_push(ctx),
+        HookGitCommand::HomePrePush => run_home_pre_push(ctx, &pushed_refs()?),
     }
 }
 
@@ -349,8 +353,21 @@ pub(crate) fn run_pre_commit(ctx: &Ctx, repo: &str) -> Result<Exit, PmError> {
     Ok(refuse(ctx, &refuse_protected_commit(&branch)))
 }
 
-/// G3 판정 — 깨끗한 Env 로 홈 뿌리의 `regression check || run` 과 `lint --blocking`.
-pub(crate) fn run_home_pre_push(ctx: &Ctx) -> Result<Exit, PmError> {
+/// 올리는 것이 `pm` 이 만든 기록 커밋 하나뿐인가.
+fn is_own_record(ctx: &Ctx, refs: &[u8]) -> Result<bool, PmError> {
+    let refs = String::from_utf8_lossy(refs);
+    let mut commits = refs.lines().filter(|line| !line.is_empty()).map(|line| line.split(' ').nth(1).unwrap_or_default());
+    match (commits.next(), commits.next()) {
+        (Some(commit), None) => is_own_push(&ctx.home, commit),
+        _ => Ok(false),
+    }
+}
+
+/// G3 판정 — 깨끗한 Env 로 홈 뿌리의 `regression check || run` 과 `lint --blocking`. `pm` 이 만든 기록 커밋은 바로 통과한다.
+pub(crate) fn run_home_pre_push(ctx: &Ctx, refs: &[u8]) -> Result<Exit, PmError> {
+    if is_own_record(ctx, refs)? {
+        return Ok(Exit::Success);
+    }
     with_clean_ctx(ctx, |clean| {
         if !check_or_run(clean, &clean.home.root)?.0 {
             return Ok(Exit::Rejected);

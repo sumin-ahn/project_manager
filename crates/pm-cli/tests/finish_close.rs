@@ -32,7 +32,7 @@ const INTEGRATION: &str = "t1";
 const WORK_SLOT: &str = "work/code_1";
 const INTEGRATION_SLOT: &str = "work/code_2";
 const GITCONFIG_TEXT: &str = "[core]\n\tautocrlf = false\n";
-const STATUS_DIRS: [&str; 5] = ["open", "claimed", "blocked", "done", "discarded"];
+const STATUS_DIRS: [&str; 6] = ["draft", "open", "claimed", "blocked", "done", "discarded"];
 const HOME_IGNORE: &str = ".project_manager/.local/\n.project_manager/wiki/board.md\n.project_manager/local.conf\nwork/\n.repos/\n";
 const TITLES: [(&str, &str); 2] = [("T-0007", "종결 대상 하나"), ("T-0008", "종결 대상 둘")];
 const REVIEW_DAY: &str = "2026-12-11";
@@ -1035,17 +1035,17 @@ fn resolve_failure_stops_at_the_first_step() {
     assert_eq!(fx.count(&fx.board, "HEAD"), board);
 }
 
-/// 실측 `f_record_complete`: board 완료가 엔진 오류(티켓 폴더 자리에 파일)로 끝나면 `[엔진 오류]` 로 멈추고(D10) 멤버는 claimed 다.
+/// 실측 `f_record_complete`: board 완료가 쓰지 못하면(티켓 폴더 자리에 파일) 멈추고 멤버는 claimed 다.
 /// 고친 뒤 다시 실행은 머리 기록을 되풀이하지 않고 끝까지 간다.
 #[test]
-fn record_engine_failure_resumes_without_repeating() {
+fn record_failure_resumes_without_repeating() {
     let fx = Fx::new("frecord");
     let done = fx.tickets().join("done");
     std::fs::remove_dir_all(&done).unwrap();
     write(&done, "not a folder\n");
     let run = fx.close();
     assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
-    assert!(run.err.contains("[엔진 오류]"), "{}", run.err);
+    assert!(run.out.contains("멈춤: 이 PC 에 쓸 수 없다: tickets/done"), "{}", run.out);
     assert_eq!(fx.status_of("T-0007"), "claimed");
     assert!(fx.cluster_text().contains("close_step: verify\n"), "{}", fx.cluster_text());
     std::fs::remove_file(&done).unwrap();
@@ -1230,20 +1230,19 @@ fn in_progress_markers_on_either_tree_block_before_any_write() {
     }
 }
 
-/// 실측 `f_board_git`·Python `close_stops_when_the_board_record_channel_cannot_commit`: board 저장소가 종결 커밋을 거절하면 `[7/7]` 에서
+/// 실측 `f_board_git`·Python `close_stops_when_the_board_record_channel_cannot_commit`: 종결 커밋을 올리지 못하면 `[7/7]` 에서
 /// 멈추고 진행 기록은 직전 값으로 되돌아간다(포인터는 커밋하지 않는다). 훅을 치운 뒤 다시 실행은 끝까지 간다.
 #[test]
 fn close_stops_when_the_board_record_channel_cannot_commit() {
     let fx = Fx::new("fboard");
     let home_commits = fx.count(&fx.root, "HEAD");
-    hook_script(&fx.board.join(".git"), "commit-msg", "if grep -q 'C-rc board' \"$1\"; then echo '주입: board commit-msg 실패' >&2; exit 1; fi\nexit 0\n");
+    hook_script(&fx.board.join(".git"), "pre-push", "read -r ref commit rest\nif git log -1 --format=%s \"$commit\" | grep -q 'C-rc board'; then echo '주입: board push 거절' >&2; exit 1; fi\nexit 0\n");
     let run = fx.close();
-    assert_step_failure(&run, 7, "board-git 로컬 커밋이 생기지 않았다 — 위 board 진단의 미커밋 경로를 해소한 뒤 다시 실행하라(포인터는 아직 커밋하지 않았다).");
-    assert!(run.err.contains("⚠ board local commit 실패"), "{}", run.err);
+    assert_step_failure(&run, 7, "멈춤: board 저장소의 원격이나 push 훅이 거절했다. 바뀐 것은 없다 (주입: board push 거절");
     let record = fx.cluster_text();
     assert!(record.contains("status: closing\n") && record.contains("close_step: merge\n"), "{record}");
     assert_eq!(fx.count(&fx.root, "HEAD"), home_commits);
-    std::fs::remove_file(under(&fx.board, ".git/hooks/commit-msg")).unwrap();
+    std::fs::remove_file(under(&fx.board, ".git/hooks/pre-push")).unwrap();
     rerun_completes(&fx);
 }
 

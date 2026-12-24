@@ -8,7 +8,7 @@ use slot_home::{Layout, SlotHome};
 
 const HOME_GITIGNORE: &str = "/work/\n/.repos/\n/.project_manager/.local/\n";
 /// 클론마다 다른 파일(생성 홈의 `.gitignore` 와 같다).
-const PER_CLONE_IGNORE: &str = "/.project_manager/local.conf\n/.project_manager/wiki/pm_state.md\n";
+const PER_CLONE_IGNORE: &str = "/.project_manager/local.conf\n/.project_manager/wiki/pm_state.md\n/.project_manager/wiki/board.md\n";
 const LOCAL_CONF: &str = ".project_manager/local.conf";
 
 fn home_git(home: &SlotHome) {
@@ -44,6 +44,7 @@ fn fresh_init_bytes_and_clean_board() {
 #[test]
 fn init_refuses_a_home_outside_git() {
     let home = SlotHome::new("init-nogit", Layout::A);
+    std::fs::remove_dir_all(home.home.join(".git")).unwrap();
     let run = home.pm(&["board", "init"]);
     assert_eq!(run.code, 1, "{run:?}");
     assert!(run.err.starts_with("[중단] PM 홈이 git 저장소가 아닙니다: "), "{}", run.err);

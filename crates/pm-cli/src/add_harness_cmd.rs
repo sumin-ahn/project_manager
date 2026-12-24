@@ -2,7 +2,7 @@
 //!
 //! 차례: 1 이름(등록 하네스 하나, `all`·모르는 이름은 Python 글과 1) → 2 홈(자기 git 저장소 최상위, 설치 기록 읽기(없거나 등록되지 않은 이름이 있으면 거절), `engine.manifest`
 //! 자리) → 3 계획(그 하네스 출하 판의 복사 계획을 어댑터 범위로 좁힘, manifest 추가 하네스 구획, 공유 문서 다시 그리기) → 4 적용(복사,
-//! 구획 쓰기, 공유 문서 백업 뒤 그리기, 치환·opencode 모델·그리기·TODO 표시, 설치 기록, 카드, 하네스 설정 반영, 안내). 1~3 은 홈에 아무것도
+//! 구획 쓰기, 공유 문서 백업 뒤 그리기, 치환·opencode 모델·그리기·TODO 표시, 설치 기록, 카드, 하네스 설정 반영, 안내, 올리기). 1~3 은 홈에 아무것도
 //! 쓰지 않는다. 출하 판은 이 실행 파일 안의 것이다(U1-A, Python 은 local.conf upstream 이나 홈 checkout 에서 찾았다). 하네스 설정 반영(R7-05)의
 //! 계획(값 검사·조회)은 계획 출력 앞(dry-run 은 하지 않는다, 거부는 `오류:` 와 1), 쓰기는 설치 기록·카드 뒤 `✓ add-harness 완료` 앞이다.
 
@@ -25,6 +25,7 @@ use pm_infra::areas_store::require_home_git_top;
 use pm_infra::clock::today_local;
 use pm_core::harness_ctx_rules::HARNESS_CTX_FILES;
 use pm_infra::ctx::Ctx;
+use crate::record::push_files;
 use pm_infra::harness_ctx::{failure_text, plan_in_process, write_and_print, CtxFailure};
 use pm_infra::stores::local_config_file;
 use pm_infra::harness::contract::ModelListings;
@@ -259,9 +260,10 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
         Err(error) => return Err(EngineError::from(error).into()),
     };
     let ctx_plan = ctx_plan.expect("dry-run 이 아니면 계획이 있다");
-    if let Err(failure) = write_and_print(&ctx.home, &root, out, &ctx_plan, ctx.clock) {
-        return ctx_stop(ctx, stage, failure);
-    }
+    let applied = match write_and_print(&ctx.home, &root, out, &ctx_plan, ctx.clock) {
+        Ok(applied) => applied,
+        Err(failure) => return ctx_stop(ctx, stage, failure),
+    };
     out.line(&format!(
         "✓ add-harness 완료: {harness} 어댑터 {} 파일 복사 · {substituted} 파일 토큰 치환 (스코프: {adapter_scope} + {root_doc})",
         copied.len()
@@ -274,5 +276,8 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
     if let Some(line) = kept_notice_line(&lacking) {
         out.line(&line);
     }
+    let changed: Vec<String> = copied.iter().chain(&rerender).chain(&applied).map(|rel| rel.to_string()).collect();
+    let note = push_files(ctx, &changed, &format!("add-harness {harness}"))?;
+    out.line(&format!("✓ 바뀐 파일을 기록했다{note}"));
     Ok(Exit::Success)
 }

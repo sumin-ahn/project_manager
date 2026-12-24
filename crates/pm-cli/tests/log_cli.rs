@@ -227,7 +227,7 @@ fn cmd_archive_seals_old_keeps_recent() {
     let h = home("log-ar", &format!("{LOG_HEADER}{ENTRY_A}{ENTRY_B}{ENTRY_C}"));
     let run = h.ok(&["log", "archive", "--before", "2026-06-13"]);
     let slice = slice_rel("0001-2026-06-10_to_2026-06-12.md");
-    assert_eq!(run.out, format!("✓ 2 entry → {} 로 옮겨 확정. current.md 1 entry 유지.\n", os_rel(&slice)));
+    assert_eq!(run.out, format!("✓ 2 entry → {} 로 옮겨 확정. current.md 1 entry 유지. (원격이 없어 커밋까지)\n", os_rel(&slice)));
     assert_eq!(
         h.read(&slice),
         format!("# Log archive 0001 (2026-06-10 ~ 2026-06-12)\n\n> `pm log archive --before 2026-06-13` 로 current.md 에서 옮겨 확정. 수정 금지.\n\n{ENTRY_A}{ENTRY_B}")
@@ -343,7 +343,7 @@ fn cmd_archive_keep_last_seals_old_keeps_recent() {
     let h = home("log-kl", &format!("{LOG_HEADER}{ENTRY_A}{ENTRY_B}{ENTRY_C}"));
     let run = h.ok(&["log", "archive", "--keep-last", "1"]);
     let slice = slice_rel("0001-2026-06-10_to_2026-06-12.md");
-    assert_eq!(run.out, format!("✓ 2 entry → {} 로 옮겨 확정. current.md 1 entry 유지.\n", os_rel(&slice)));
+    assert_eq!(run.out, format!("✓ 2 entry → {} 로 옮겨 확정. current.md 1 entry 유지. (원격이 없어 커밋까지)\n", os_rel(&slice)));
     assert!(h.read(&slice).contains("> `pm log archive --keep-last 1` 로 current.md 에서 옮겨 확정. 수정 금지."));
     assert_eq!(h.log(), format!("{LOG_HEADER}{ENTRY_C}"));
 }
@@ -427,29 +427,15 @@ fn archive_invalid_entry_date_is_engine_error() {
     assert!(h.exists(&slice_rel("0001-2026-13-45_to_2026-13-45.md")));
 }
 
-/// 다른 동작 12 — `current.md` 교체가 실패하면 이 실행이 쓴 조각을 지우고 엔진 오류(log 그대로, 다시 실행해도 항목이 겹치지 않는다).
+/// 보관 폴더 자리가 파일이면 멈추고 바뀐 것이 없다.
 #[test]
-fn archive_replace_failure_removes_new_slice() {
-    let h = home("log-ar-undo", &format!("{LOG_HEADER}{ENTRY_A}{ENTRY_C}"));
-    h.write(".project_manager/wiki/log/.current.md.tmp/x", "");
-    let before = h.log();
-    let run = h.run(&["log", "archive", "--before", "2026-06-13"]);
-    assert_eq!(run.code, 1, "{run:?}");
-    assert!(run.err.starts_with("[엔진 오류] "), "{run:?}");
-    assert_eq!(h.log(), before);
-    let archive = h.path(".project_manager/wiki/log/archive");
-    assert_eq!(std::fs::read_dir(&archive).unwrap().count(), 0, "조각이 남았다");
-}
-
-/// 보관 폴더 자리가 파일이면 엔진 오류(L46), 쓰기 0.
-#[test]
-fn archive_dir_is_a_file_is_engine_error() {
+fn archive_dir_is_a_file_changes_nothing() {
     let h = home("log-ar-file", &format!("{LOG_HEADER}{ENTRY_A}{ENTRY_C}"));
     h.write(".project_manager/wiki/log/archive", "파일");
     let before = h.log();
     let run = h.run(&["log", "archive", "--before", "2026-06-13"]);
     assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("[엔진 오류] "), "{run:?}");
+    assert!(run.err.starts_with("멈춤: 이 PC 에 쓸 수 없다: "), "{run:?}");
     assert_eq!(h.log(), before);
 }
 
@@ -482,4 +468,82 @@ fn explicit_task_checkpoint_producer_round_trips_handoff_collection() {
     let checkpoint = build_checkpoint_entry("main", CheckpointTrigger::Manual, "2026-08-05");
     let (entries, _) = collect_session_entries(&checkpoint, "main");
     assert_eq!(entries, [checkpoint.lines().next().unwrap()]);
+}
+
+// ── add ──
+
+/// 항목이 log 끝에 더해지고 그 커밋이 원격에 있다. 이 PC 의 log 에 쓰던 글이 있으면 그 글 뒤에 붙고 함께 올라간다.
+#[test]
+fn add_appends_an_entry_and_pushes_it() {
+    let h = LHome::new("log-add");
+    h.with_remote();
+    h.set_log(&format!("{LOG_HEADER}쓰던 글\n"));
+    let run = h.ok(&["log", "add", "fix", "쿠폰 만료 오류", "만료일을 하루 늦게 읽었다.", "--task", "main"]);
+    assert_eq!((run.out.as_str(), run.err.as_str()), ("✓ log 에 적었다: 2026-12-11 fix\n", ""));
+    let entry = "\n## [2026-12-11] fix | (task:main) — 쿠폰 만료 오류\n\n만료일을 하루 늦게 읽었다.\n";
+    assert_eq!(h.on_remote(LOG), format!("{LOG_HEADER}쓰던 글\n{entry}"));
+    assert_eq!(h.on_remote(LOG), h.log());
+}
+
+/// `-` 는 표준 입력을 읽고 CRLF 를 LF 로 맞춘다. 글을 주지 않으면 표준 입력에 글이 있어도 읽지 않고 멈춘다.
+#[test]
+fn add_on_a_home_without_a_remote_does_not_say_pushed() {
+    let h = LHome::new("log-add-local");
+    let run = h.ok(&["log", "add", "fix", "제목", "글"]);
+    assert_eq!(run.out, "✓ log 에 적었다: 2026-12-11 fix (원격이 없어 커밋까지)\n");
+}
+
+#[test]
+fn add_reads_stdin_only_when_asked() {
+    let h = LHome::new("log-add-stdin");
+    let run = h.run_bin(&["log", "add", "decide", "제목", "-"], &[], Some("\r\n첫 줄\r\n둘째 `$x`\r\n\r\n".as_bytes()));
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(h.log().ends_with("decide | 제목\n\n첫 줄\n둘째 `$x`\n"), "{}", h.log());
+    let before = h.log();
+    let run = h.run_bin(&["log", "add", "decide", "제목"], &[], Some("읽히면 안 되는 글".as_bytes()));
+    assert_eq!((run.code, run.out.as_str()), (1, ""));
+    assert!(run.err.starts_with("멈춤: "), "{run:?}");
+    assert_eq!(h.log(), before);
+}
+
+/// 빈 글, UTF-8 이 아닌 표준 입력, 항목 머리가 든 글, 두 줄 제목은 멈추고 log 가 그대로다. 종류가 한 낱말이 아니면 인자 오류다.
+#[test]
+fn add_refusals_change_nothing() {
+    let h = LHome::new("log-add-refuse");
+    let before = h.tree();
+    for (args, stdin) in [
+        (&["log", "add", "fix", "제목", " \n "][..], &b""[..]),
+        (&["log", "add", "fix", "제목", "-"], b"\xff\xfe"),
+        (&["log", "add", "fix", "제목", "글\n## [2026-12-11] fix | 끼어든 머리\n"], b""),
+        (&["log", "add", "fix", "첫 줄\n둘째 줄", "글"], b""),
+    ] {
+        let run = h.run_bin(args, &[], Some(stdin));
+        assert_eq!((run.code, run.out.as_str()), (1, ""), "{args:?}: {run:?}");
+        assert!(run.err.starts_with("멈춤: "), "{args:?}: {run:?}");
+        assert_eq!(h.tree(), before, "{args:?}");
+    }
+    for kind in ["Fix", "고침", "fix it", ""] {
+        assert_usage_error(&h.run(&["log", "add", kind, "제목", "글"]));
+    }
+}
+
+/// 원격에 닿지 못하면 종료 1 이고 log 가 그대로다. 원격이 앞서 있으면 받은 항목 뒤에 더한다.
+#[test]
+fn add_with_an_unreachable_or_advanced_remote() {
+    let h = LHome::new("log-add-net");
+    h.with_remote();
+    let before = h.documents();
+    let bare = h.tmp.0.join("remote.git");
+    let away = h.tmp.0.join("remote-away.git");
+    std::fs::rename(&bare, &away).unwrap();
+    let run = h.run(&["log", "add", "fix", "제목", "글"]);
+    assert_eq!((run.code, run.out.as_str()), (1, ""), "{run:?}");
+    assert!(run.err.contains("원격에 닿지 못했다. 바뀐 것은 없다"), "{run:?}");
+    assert_eq!(h.documents(), before);
+    std::fs::rename(&away, &bare).unwrap();
+    h.other_clone_writes(LOG, &format!("{LOG_HEADER}\n## [2026-12-10] fix | 먼저\n\n다른 PC\n"));
+    h.ok(&["log", "add", "fix", "나중", "이 PC"]);
+    let (first, second) = (h.log().find("| 먼저").unwrap(), h.log().find("| 나중").unwrap());
+    assert!(first < second);
+    assert_eq!(h.on_remote(LOG), h.log());
 }

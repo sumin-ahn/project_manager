@@ -1,11 +1,12 @@
 //! 티켓 만들기 명령 — `new`·`promote`·`promote-scope` (Python `cli/board_ticket.py` 571~1,055행의 만들기 몫).
 //!
-//! `new` 는 접두·설계 값·제품 트리를 잠금 밖에서 확인하고, board 잠금 안에서 접두를 다시 확인한 뒤 ID 를 정하고 파일을 쓴다.
-//! board git 이고 본문이 양식 그대로면 draft(`tickets/.drafts/`, board git 에 커밋하지 않음)로 쓴다. `promote` 는 대여 기록을 처음에
-//! 한 번 읽고(손상은 쓰기 전에 엔진 오류) board 잠금 안에서 형식·사실 검사와 묶음 연결 확인을 모두 지난 뒤에만 파일을 옮긴다.
+//! `new` 는 접두·설계 값·제품 트리를 먼저 확인하고, 올리는 plan 안에서 접두를 다시 확인한 뒤 ID 를 정한다. 본문에 빈 절이 있으면
+//! `draft` 로 만든다. `promote` 는 대여 기록을 처음에 한 번 읽고(손상은 쓰기 전에 엔진 오류) plan 안에서 형식·사실 검사와 묶음 연결
+//! 확인을 모두 지난 뒤에만 파일을 옮긴다.
 //! 제품 트리·기준 브랜치는 한 번만 구한다(Python 은 잠금 밖과 안에서 두 번, 다른 동작 14).
 
 use crate::cli::{NewArgs, PromoteScopeArgs, ShowArgs};
+use crate::record::record;
 use crate::task_args::{claim_code_tree, execution_actor, task_required};
 use pm_core::body_lint::{format_issues, LintIssue};
 use pm_core::cluster_rules::{new_cluster_fm, ticket_cluster, CLUSTER_ID_PREFIX};
@@ -15,23 +16,20 @@ use pm_core::identity_args::Identity;
 use pm_core::ticket_rules::{created_by_session, slugify, validate_prefix};
 use pm_core::wiki_lint::{family_scope, valid_family_scope};
 use pm_infra::areas_store::{id_prefix, registered_prefixes};
-use pm_infra::board_dashboard::refresh_board;
-use pm_infra::board_git;
-use pm_infra::board_root_files::root_files_need_backfill;
-use pm_infra::board_sync::sync_best_effort;
 use pm_infra::body_lint::{body_lint_issues, FactSources, LintOptions};
 use pm_infra::clock::today_local;
 use pm_infra::cluster_binding::{cluster_binding_problem, cluster_complete_binding_problem, publish_overlap_material, slot_material_repo};
 use pm_infra::ctx::Ctx;
-use pm_infra::fs::{board_lock, is_absent, FsError};
+use pm_infra::fs::{is_absent, FsError};
 use pm_infra::git::{cluster_current_branch, git_head_at, git_run};
 use pm_infra::lease_store::{identity_tag, read_lease_rows_once, task_prefix, LeaseRows};
-use pm_infra::paths::{decisions_dir, display, drafts_dir, rel_to_repo, resolve_lenient, specs_dir, template_file, tickets_dir};
+use pm_infra::paths::{decisions_dir, display, rel_to_repo, resolve_lenient, specs_dir, template_file, tickets_dir};
 use pm_infra::prefix_registry::{require_prefix_user_ack, revalidate_prefix_user_ack};
-use pm_infra::stores::rounds_dir_for_ticket;
+use pm_infra::stores::rounds_dir;
+use pm_infra::record_push::{changed_paths, push_record_saying, Edits, Place, Planned};
 use pm_infra::ticket_store::{
-    dump_cluster, dump_ticket, find_ticket_for_mutation, load_error, load_ticket, load_ticket_mapping, move_ticket, next_id,
-    require_mapping, FindTicketError, LoadError,
+    find_ticket_for_mutation, load_error, load_ticket, move_ticket_edit, next_id, read_ticket, require_mapping, ticket_document, write_cluster,
+    write_ticket, FindTicketError, LoadError,
 };
 use pm_pycompat::pyfmt::{py_repr_str, py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
@@ -102,6 +100,8 @@ pub(crate) fn publish_base_branch(ctx: &Ctx, identity: Option<&Identity>) -> Res
 /// 발행 접두 — 명시값, task 접두, 하나뿐인 등록 접두 순. 명시값은 형식을 먼저 본다.
 struct PrefixChoice {
     prefix: Option<String>,
+    /// 명시값도 task 접두도 없어 등록부에서 정했는가.
+    from_registry: bool,
     surface: &'static str,
 }
 
@@ -117,20 +117,20 @@ fn choose_prefix(ctx: &Ctx, args: &NewArgs, task: &str) -> Result<PrefixChoice, 
         }
         None => task_prefix(&ctx.home, task).map_err(EngineError::from)?,
     };
+    let from_registry = explicit.is_none();
     let prefix = match explicit {
         Some(prefix) => Some(prefix),
         None => id_prefix(&ctx.home, None)?,
     };
-    Ok(PrefixChoice { prefix, surface })
+    Ok(PrefixChoice { prefix, from_registry, surface })
 }
 
-/// 잠금 안에서 만든 결과 — ID, 경로, 머리말, draft 인가, 새 묶음 기록 경로.
+/// 만든 티켓. ID, 경로, 머리말, draft 인가.
 struct Created {
     tid: String,
     path: PathBuf,
     fm: Value,
     is_draft: bool,
-    cluster_record: Option<PathBuf>,
 }
 
 /// `cmd_new`.
@@ -147,7 +147,8 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
         prefix = Some(require_prefix_user_ack(&ctx.home, ctx.out, requested, args.user_ack.as_deref(), choice.surface)?);
     }
     let precheck = prefix.clone();
-    if registered_prefixes(&ctx.home)?.len() >= MULTI_REPO_THRESHOLD && prefix.is_none() {
+    let registered = registered_prefixes(&ctx.home)?;
+    if registered.len() >= MULTI_REPO_THRESHOLD && prefix.is_none() {
         return Ok(reject_line(ctx, MULTI_REPO_MESSAGE));
     }
     let design = resolve_design(args.design.as_deref(), Some(&args.estimate));
@@ -158,13 +159,12 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
     let template = template_file(&ctx.home);
     let (tmpl_fm, tmpl_body) = load_ticket(&template).map_err(load_error)?;
     require_mapping(&ctx.home, &template, &tmpl_fm)?;
-    let board_git_on = board_git::enabled(&ctx.home, ctx.env)?;
     let draft_lint_id = match tmpl_fm.get("id") {
         Some(value) if value.truthy() => py_str(value),
         _ => String::new(),
     };
     let draft_body = tmpl_body.replace(TEMPLATE_ID_TOKEN, &draft_lint_id).replace(TEMPLATE_TITLE_TOKEN, &args.title);
-    let draft_first = board_git_on && !format_issues(&draft_lint_id, &draft_body, true, Some(&design_value)).is_empty();
+    let draft_first = !format_issues(&draft_lint_id, &draft_body, true, Some(&design_value)).is_empty();
     // Python `args.repo or args.slot` — 빈 `--repo`·`--slot 0` 은 위치 인자가 아니다. 잠금 안 판정도 이 값을 쓴다.
     let positional = args.repo.as_deref().is_some_and(|repo| !repo.is_empty()) || args.slot.is_some_and(|slot| slot != 0);
     let mut basis: Option<(Option<PathBuf>, Option<String>)> = None;
@@ -175,8 +175,12 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
         }
         basis = Some(found);
     }
-    let locked = board_lock(&ctx.home, || {
+    let recorded = push_record_saying(ctx, Place::Board, &mut |ctx, edits| {
         let mut prefix = prefix.clone();
+        // 명시한 접두도 task 의 접두도 없는 발행은 등록부에서 접두를 정했다. 원격을 받아 다시 짤 때 등록부가 달라졌으면 처음부터 다시 정한다.
+        if choice.from_registry && registered_prefixes(&ctx.home)? != registered {
+            return Ok(Planned::Stop(reject_line(ctx, "[중단] 그 사이 다른 PC 가 등록부의 접두를 바꿨다. 만든 것은 없다. 같은 명령을 다시 부른다")));
+        }
         if let Some(requested) = &prefix {
             let expected = precheck.as_deref().expect("잠금 밖 판정이 있는 접두");
             prefix = Some(revalidate_prefix_user_ack(&ctx.home, ctx.out, requested, args.user_ack.as_deref(), expected, choice.surface)?);
@@ -184,7 +188,7 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
         let tid = next_id(&ctx.home, ctx.out, prefix.as_deref())?;
         let filename = format!("{tid}-{}.md", slugify(&args.title));
         let body = tmpl_body.replace(TEMPLATE_ID_TOKEN, &tid).replace(TEMPLATE_TITLE_TOKEN, &args.title);
-        let is_draft = board_git_on && !format_issues(&tid, &body, true, Some(&design_value)).is_empty();
+        let is_draft = !format_issues(&tid, &body, true, Some(&design_value)).is_empty();
         let mut fm = tmpl_fm.clone();
         set_key(&mut fm, "id", text(&tid));
         set_key(&mut fm, "title", text(&args.title));
@@ -203,13 +207,11 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
         set_key(&mut fm, "design", design_value.clone());
         set_key(&mut fm, "tier", text(&args.tier));
         // 판정이 잠금 안에서 처음 제품 연결을 요구하면 그때 구한다(보통은 잠금 밖에서 구한 값을 그대로 쓴다).
-        let mut cluster_record = None;
         if !is_draft || positional {
             if basis.is_none() {
                 let found = publish_base_branch(ctx, Some(&identity))?;
                 if found.0.is_none() || found.1.as_deref().is_none_or(str::is_empty) {
-                    ctx.out.err_line(BINDING_MESSAGE);
-                    return Ok(None);
+                    return Ok(Planned::Stop(reject_line(ctx, BINDING_MESSAGE)));
                 }
                 basis = Some(found);
             }
@@ -218,47 +220,27 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
             let base_branch = basis.as_ref().and_then(|(_, base)| base.as_deref());
             let cluster_fm = new_cluster_fm(&format!("{CLUSTER_ID_PREFIX}{tid}"), std::slice::from_ref(&tid), base_branch, None, None);
             let cluster = cluster_fm.get("id").map(py_str).expect("새 묶음 기록은 id 를 가진다");
-            cluster_record = Some(dump_cluster(&ctx.home, &cluster_fm).map_err(fs_error)?);
+            write_cluster(edits, &ctx.home, &cluster_fm)?;
             set_key(&mut fm, "cluster", text(&cluster));
         }
-        let path = if is_draft { drafts_dir(&ctx.home).join(&filename) } else { tickets_dir(&ctx.home).join("open").join(&filename) };
-        dump_ticket(&path, &fm, &body).map_err(fs_error)?;
-        Ok(Some(Created { tid, path, fm, is_draft, cluster_record }))
+        let path = tickets_dir(&ctx.home).join(if is_draft { DRAFT_STATUS } else { "open" }).join(&filename);
+        write_ticket(edits, &path, &fm, &body)?;
+        Ok(Planned::Go { message: format!("new {tid}"), done: Created { tid, path, fm, is_draft } })
     })?;
-    let Some(created) = locked else { return Ok(Exit::Rejected) };
-    publish_new(ctx, &identity, &leases, created)
-}
-
-/// `new` 의 잠금 밖 마무리 — 출력, 대시보드, 동기, 발행 재료.
-fn publish_new(ctx: &Ctx, identity: &Identity, leases: &LeaseRows, created: Created) -> Result<Exit, PmError> {
-    let Created { tid, path, fm, is_draft, cluster_record } = created;
-    ctx.out.line(&format!("created {tid} ({})", rel_to_repo(&ctx.home, &path)));
-    ctx.out.line("  → fill in 목표 / 완료 조건 / 참고, then `pm board lint --blocking` (placeholders left in the body fail lint)");
-    if cluster_record.is_some() {
-        let cluster = fm.get("cluster").map(py_str).unwrap_or_default();
-        ctx.out.err_line(&format!("  ⓘ 크기 1 묶음 기록 생성: {cluster}"));
-    }
+    let Created { tid, fm, is_draft, .. } = match recorded {
+        Ok(recorded) => {
+            ctx.out.line(&format!("created {} ({}){}", recorded.done.tid, rel_to_repo(&ctx.home, &recorded.done.path), recorded.note));
+            recorded.done
+        }
+        Err(exit) => return Ok(exit),
+    };
     if is_draft {
-        ctx.out.err_line(&format!(
-            "  ⚠ draft — board-git 미커밋(공유 board 오염 방지): 미충전(placeholder/thin) 본문. 본문을 채운 뒤 `pm board promote {tid}` 로 승격(open/ 이동 + board-git 커밋)하라."
-        ));
+        ctx.out.line(&format!("  → 본문의 빈 절을 채운 뒤 `pm board promote {tid}`"));
     } else {
-        refresh_board(&ctx.home, ctx.clock, ctx.out)?;
+        ctx.out.err_line(&format!("  ⓘ 크기 1 묶음 기록 생성: {}", fm.get("cluster").map(py_str).unwrap_or_default()));
     }
-    let sync_needed = !is_draft || root_files_need_backfill(&ctx.home)?;
-    let mut ready = true;
-    if sync_needed {
-        let label = if is_draft { format!("new {tid} draft isolation") } else { format!("new {tid}") };
-        let mut paths = vec![path.clone()];
-        paths.extend(cluster_record);
-        ready = sync_best_effort(ctx.git, &ctx.home, ctx.env, ctx.out, &label, &paths)?;
-    }
-    if !ready {
-        let label = if is_draft { "draft 격리 기록" } else { "기록" };
-        ctx.out.err_line(&format!("  ⚠ board-git {label} 보류: local-only/uncommitted"));
-    }
-    let repo = slot_material_repo(&ctx.home, leases, identity.repo.as_deref(), identity.task.as_deref())?;
-    for line in publish_overlap_material(&ctx.home, ctx.out, leases, &tid, fm.get("touches"), repo.as_deref())? {
+    let repo = slot_material_repo(&ctx.home, &leases, identity.repo.as_deref(), identity.task.as_deref())?;
+    for line in publish_overlap_material(&ctx.home, ctx.out, &leases, &tid, fm.get("touches"), repo.as_deref())? {
         ctx.out.err_line(&line);
     }
     Ok(Exit::Success)
@@ -270,12 +252,6 @@ fn reject_line(ctx: &Ctx, line: &str) -> Exit {
 }
 
 // ── promote ─────────────────────────────────────────────────────────────
-
-/// 잠금 안 promote 의 결과 — 거절 종료이거나 (동기 경로, 옮겼는가, 머리말).
-enum PromoteStep {
-    Stop(Exit),
-    Go { touched: Vec<PathBuf>, moved: bool, fm: Value },
-}
 
 /// 형식·사실 검사 — 경고 종류는 먼저 쓰고, 나머지가 있으면 거절 글.
 fn promote_lint(ctx: &Ctx, leases: &LeaseRows, id: &str, fm: &Value, body: &str) -> Result<Option<Exit>, PmError> {
@@ -301,79 +277,65 @@ pub(crate) fn cmd_promote(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
     let id = args.id.as_str();
     // 대여 기록은 처음에 한 번 엄격히 읽는다(손상은 파일을 옮기기 전에 엔진 오류, 다른 동작 5·6).
     let leases = read_lease_rows_once(&ctx.home).map_err(EngineError::from)?;
-    let board_git_on = board_git::enabled(&ctx.home, ctx.env)?;
-    let step = board_lock(&ctx.home, || {
-        let (status, path) = match find_ticket_for_mutation(&ctx.home, id) {
-            Ok(found) => found,
-            Err(FindTicketError::NotFound(message)) => {
-                ctx.out.err_line(&message);
-                return Ok(PromoteStep::Stop(Exit::UsageError));
-            }
-            Err(FindTicketError::Engine(error)) => return Err(error.into()),
-        };
-        if !PROMOTE_SOURCE_STATUSES.contains(&status.as_str()) {
-            return Ok(PromoteStep::Stop(reject_line(
-                ctx,
-                &format!("cannot promote {id}: currently in {status}/ (promote 는 open/draft 만)"),
-            )));
-        }
-        let (mut fm, body) = load_ticket_mapping(&ctx.home, &path)?;
-        if board_git_on {
-            if let Some(exit) = promote_lint(ctx, &leases, id, &fm, &body)? {
-                return Ok(PromoteStep::Stop(exit));
-            }
-            let cluster = ticket_cluster(id, Some(&fm))?;
-            let mut problem = cluster_binding_problem(ctx.git, &ctx.home, ctx.out, &leases, &cluster, None)?;
-            if problem.is_none() {
-                let declared = match fm.get("cluster") {
-                    Some(value) if value.truthy() => py_str(value),
-                    _ => String::new(),
-                };
-                problem = cluster_complete_binding_problem(&ctx.home, ctx.out, id, &fm, Some(&declared))?;
-            }
-            if let Some(problem) = problem {
-                return Ok(PromoteStep::Stop(reject_line(ctx, &format!("[중단] promote 연결 검증: {problem}"))));
-            }
-        }
-        let mut touched = vec![path.clone()];
-        let mut moved = false;
-        if status == DRAFT_STATUS {
-            set_key(&mut fm, "status", text("open"));
-            dump_ticket(&path, &fm, &body).map_err(fs_error)?;
-            touched.push(move_ticket(&ctx.home, &path, "open").map_err(fs_error)?);
-            moved = true;
-        }
-        let round_dir = rounds_dir_for_ticket(id, &tickets_dir(&ctx.home)).map_err(|e| EngineError::new("RoundsError", e.0))?;
-        if pm_infra::fs::is_dir(&round_dir).map_err(EngineError::from)? {
-            touched.push(round_dir);
-        }
-        Ok(PromoteStep::Go { touched, moved, fm })
-    })?;
-    let (touched, moved, fm) = match step {
-        PromoteStep::Stop(exit) => return Ok(exit),
-        PromoteStep::Go { touched, moved, fm } => (touched, moved, fm),
-    };
-    if moved {
-        refresh_board(&ctx.home, ctx.clock, ctx.out)?;
+    let mut published = Value::Null;
+    let exit = record(ctx, Place::Board, &mut |ctx, edits| promote_plan(ctx, edits, &leases, id, &mut published))?;
+    if exit != Exit::Success {
+        return Ok(exit);
     }
-    let ready = sync_best_effort(ctx.git, &ctx.home, ctx.env, ctx.out, &format!("promote {id}"), &touched)?;
-    if !board_git_on {
-        let placement = if moved { "draft → open/" } else { "open/ 그대로" };
-        ctx.out.line(&format!("promoted {id} ({placement} · board 가 홈 git 안이라 커밋 없음)"));
-    } else if ready {
-        ctx.out.line(&format!("promoted {id} (board-git 승격 완료)"));
-    } else {
-        ctx.out.line(&format!("promoted {id} (board-git 기록 보류: local-only/uncommitted)"));
-    }
-    let session = match fm.get("created_by") {
+    let session = match published.get("created_by") {
         Some(Value::Null) | None => None,
         Some(value) => created_by_session(&py_str(value)),
     };
     let repo = slot_material_repo(&ctx.home, &leases, None, session.as_deref())?;
-    for line in publish_overlap_material(&ctx.home, ctx.out, &leases, id, fm.get("touches"), repo.as_deref())? {
+    for line in publish_overlap_material(&ctx.home, ctx.out, &leases, id, published.get("touches"), repo.as_deref())? {
         ctx.out.err_line(&line);
     }
     Ok(Exit::Success)
+}
+
+/// 승격의 확인과 이동. 올린 머리말을 `published` 에 준다.
+fn promote_plan(ctx: &Ctx, edits: &mut Edits, leases: &LeaseRows, id: &str, published: &mut Value) -> Result<Planned<String>, PmError> {
+    let (status, path) = match find_ticket_for_mutation(&ctx.home, id) {
+        Ok(found) => found,
+        Err(FindTicketError::NotFound(message)) => {
+            ctx.out.err_line(&message);
+            return Ok(Planned::Stop(Exit::UsageError));
+        }
+        Err(FindTicketError::Duplicate(message)) => return Ok(Planned::Stop(reject_line(ctx, &message))),
+        Err(FindTicketError::Engine(error)) => return Err(error.into()),
+    };
+    if !PROMOTE_SOURCE_STATUSES.contains(&status.as_str()) {
+        let line = format!("cannot promote {id}: currently in {status}/ (promote 는 open/draft 만)");
+        return Ok(Planned::Stop(reject_line(ctx, &line)));
+    }
+    let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
+    if let Some(exit) = promote_lint(ctx, leases, id, &fm, &body)? {
+        return Ok(Planned::Stop(exit));
+    }
+    let cluster = ticket_cluster(id, Some(&fm))?;
+    let mut problem = cluster_binding_problem(ctx.git, &ctx.home, ctx.out, leases, &cluster, None)?;
+    if problem.is_none() {
+        let declared = match fm.get("cluster") {
+            Some(value) if value.truthy() => py_str(value),
+            _ => String::new(),
+        };
+        problem = cluster_complete_binding_problem(&ctx.home, ctx.out, id, &fm, Some(&declared))?;
+    }
+    if let Some(problem) = problem {
+        return Ok(Planned::Stop(reject_line(ctx, &format!("[중단] promote 연결 검증: {problem}"))));
+    }
+    if status == DRAFT_STATUS {
+        set_key(&mut fm, "status", text("open"));
+        move_ticket_edit(edits, &path, "open", &fm, &body)?;
+        // 초안의 설계 라운드는 이 폴더에서 손으로 채운다(`section-add`). 티켓과 함께 올린다.
+        for round in changed_paths(ctx, Place::Board, Some(&[rounds_dir(&tickets_dir(&ctx.home)).join(id)]))? {
+            edits.include(&round)?;
+        }
+    } else {
+        edits.include(&path)?;
+    }
+    *published = fm;
+    Ok(Planned::Go { message: format!("promote {id}"), done: format!("promoted {id}") })
 }
 
 // ── promote-scope ───────────────────────────────────────────────────────
@@ -389,7 +351,7 @@ fn in_scope_aware_dir(ctx: &Ctx, resolved: &Path) -> Result<bool, PmError> {
     Ok(false)
 }
 
-/// `cmd_promote_scope` — `decisions/`·`specs/` 문서의 머리말 `family_scope` 를 바꾼다(잠금 없음, Python 과 같다).
+/// `cmd_promote_scope` — `decisions/`·`specs/` 문서의 머리말 `family_scope` 를 바꿔 올린다.
 pub(crate) fn cmd_promote_scope(ctx: &Ctx, args: &PromoteScopeArgs) -> Result<Exit, PmError> {
     let new_scope = py_strip(&args.to).to_string();
     if !valid_family_scope(&new_scope) {
@@ -410,15 +372,20 @@ pub(crate) fn cmd_promote_scope(ctx: &Ctx, args: &PromoteScopeArgs) -> Result<Ex
             &format!("refusing to retag {shown}: scope 승격은 decisions/·specs/ 문서만 대상 (ADR/spec scope 승격 명령)."),
         ));
     }
-    if !exists(&path)? {
-        ctx.out.err_line(&format!("file not found: {shown}"));
-        return Ok(Exit::UsageError);
-    }
+    record(ctx, Place::Home, &mut |ctx, edits| scope_plan(ctx, edits, &path, &shown, &new_scope))
+}
+
+fn scope_plan(ctx: &Ctx, edits: &mut Edits, path: &Path, shown: &str, new_scope: &str) -> Result<Planned<String>, PmError> {
     // Python 은 `ValueError`(머리말 문법, UTF-8 아님)를 거절로 바꾼다. YAML 문법 오류도 같은 거절로 낸다(다른 동작 11).
-    let (mut fm, body) = match load_ticket(&path) {
+    // 바탕을 먼저 기억한다. 아래 읽기 뒤에 저장된 글도 합쳐진다.
+    if edits.read(path)?.is_none() {
+        ctx.out.err_line(&format!("file not found: {shown}"));
+        return Ok(Planned::Stop(Exit::UsageError));
+    }
+    let (mut fm, body) = match load_ticket(path) {
         Ok(loaded) => loaded,
         Err(error @ (LoadError::Parse(_) | LoadError::Read(FsError::Decode(_)))) => {
-            return Ok(reject_line(ctx, &format!("cannot retag {shown}: {error}")));
+            return Ok(Planned::Stop(reject_line(ctx, &format!("cannot retag {shown}: {error}"))));
         }
         Err(error) => return Err(load_error(error).into()),
     };
@@ -426,12 +393,12 @@ pub(crate) fn cmd_promote_scope(ctx: &Ctx, args: &PromoteScopeArgs) -> Result<Ex
         return Err(EngineError::new("형식 오류", format!("머리말이 매핑이 아니다 ({})", fm.type_name())).into());
     }
     let old_scope = family_scope(&fm);
-    if old_scope == new_scope && matches!(fm.get("family_scope"), Some(Value::Str(_))) {
-        ctx.out.line(&format!("family_scope already {} — no change ({shown})", py_repr_str(&new_scope)));
-        return Ok(Exit::Success);
-    }
-    set_key(&mut fm, "family_scope", text(&new_scope));
-    dump_ticket(&path, &fm, &body).map_err(fs_error)?;
-    ctx.out.line(&format!("promoted scope {} → {} ({shown})", py_repr_str(&old_scope), py_repr_str(&new_scope)));
-    Ok(Exit::Success)
+    let done = if old_scope == new_scope && matches!(fm.get("family_scope"), Some(Value::Str(_))) {
+        format!("family_scope already {} — no change ({shown})", py_repr_str(new_scope))
+    } else {
+        set_key(&mut fm, "family_scope", text(new_scope));
+        edits.write_text(path, &ticket_document(&fm, &body, "\n"))?;
+        format!("promoted scope {} → {} ({shown})", py_repr_str(&old_scope), py_repr_str(new_scope))
+    };
+    Ok(Planned::Go { message: format!("promote-scope {shown} {new_scope}"), done })
 }

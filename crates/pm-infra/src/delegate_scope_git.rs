@@ -173,7 +173,7 @@ pub fn ticket_touches(home: &Home, ticket: &str, out: &Out) -> Result<Vec<String
     let read_failure = |detail: String| scope_error(format!("ticket touches 읽기 실패({ticket}): {detail}"));
     let path = match find_ticket(home, ticket, out) {
         Ok((_, path)) => path,
-        Err(FindTicketError::NotFound(text)) => return Err(read_failure(text)),
+        Err(FindTicketError::NotFound(text) | FindTicketError::Duplicate(text)) => return Err(read_failure(text)),
         Err(FindTicketError::Engine(error)) => return Err(error),
     };
     let (frontmatter, _body) = load_ticket(&path).map_err(|error| read_failure(error.to_string()))?;

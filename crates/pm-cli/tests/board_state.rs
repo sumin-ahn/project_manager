@@ -352,7 +352,7 @@ fn reopen_without_discarded_from_goes_to_open() {
         &[("disposition", s("dropped")), ("disposition_reason", s("취소"))]);
     assert_eq!(h.pm_env(&["reopen", "T-0001", "--reason", "오판정 철회"], &[SESSION]).code, 0);
     assert!(h.find("T-0001", "open").is_some());
-    assert!(h.find("T-0001", ".drafts").is_none());
+    assert!(h.find("T-0001", "draft").is_none());
     let (fm, _) = load(&h.at("T-0001", "open"));
     assert_eq!(fm.get("status"), Some(&s("open")));
     assert!(!has_key(&fm, "discarded_from"));
@@ -439,14 +439,19 @@ fn takeover_reason_lands_in_the_board_git_commit() {
     assert!(subject.contains("takeover") && subject.contains("소유 슬롯 반납 — PM 인계"), "{subject}");
 }
 
+/// 다른 PC 가 먼저 버린 티켓은 이 PC 에 아직 open 이어도 잡지 못한다.
 #[test]
-fn remote_discarded_ticket_makes_a_claim_race_lost() {
-    let h = board_git_home("discarded");
-    let local = h.tickets().join("discarded/T-0001-t.md");
-    std::fs::rename(&local, h.tickets().join("open/T-0001-t.md")).unwrap();
+fn a_ticket_discarded_on_another_pc_is_not_claimed() {
+    let h = board_git_home("open");
+    let other = h.tmp.0.join("other");
+    h.git(&h.tmp.0, &["clone", "-q", h.remote().to_str().unwrap(), other.to_str().unwrap()]);
+    std::fs::create_dir_all(other.join("tickets/discarded")).unwrap();
+    h.git(&other, &["mv", "tickets/open/T-0001-t.md", "tickets/discarded/T-0001-t.md"]);
+    h.git(&other, &["commit", "-qm", "discard"]);
+    h.git(&other, &["push", "-q"]);
     let run = claim_with_task(&h, "T-0001");
     assert_eq!(run.code, 1, "{run:?}");
-    assert!(run.err.contains("discarded"), "{}", run.err);
+    assert!(run.err.contains("cannot claim T-0001: currently in discarded/"), "{}", run.err);
 }
 
 #[test]
@@ -569,7 +574,7 @@ fn derived_snapshot(h: &Home) -> Vec<Option<Vec<u8>>> {
 fn wrong_state_matrix_is_non_empty() {
     let cases = wrong_state_cases();
     assert!(cases.len() >= LIFECYCLE_COMMANDS.len() * 2, "{cases:?}");
-    assert_eq!(cases.len(), 23, "명령 일곱 × 무효 상태(promote 를 뺀 Python 27 조합)");
+    assert_eq!(cases.len(), 29, "명령 일곱 × 무효 상태(초안 포함, promote 제외)");
 }
 
 #[test]
@@ -951,7 +956,7 @@ fn reopen_of_a_discarded_draft_returns_to_drafts() {
     let run = h.pm_env(&["reopen", "T-0001", "--reason", "다시 다듬음"], &[SESSION]);
     assert_eq!(run.code, 0, "{run:?}");
     assert!(h.find("T-0001", "open").is_none());
-    let path = h.find("T-0001", ".drafts").expect("draft 폴더로 돌아감");
+    let path = h.find("T-0001", "draft").expect("draft 폴더로 돌아감");
     let (fm, _) = load(&path);
     assert_eq!(fm.get("status"), Some(&s("draft")));
     assert!(!has_key(&fm, "discarded_from") && !has_key(&fm, "cluster"));
@@ -1027,23 +1032,22 @@ fn board_lock_place_taken_by_a_folder_stops_before_any_change() {
 }
 
 #[test]
-fn board_md_place_taken_by_a_folder_fails_after_the_move() {
+fn board_md_place_taken_by_a_folder_is_a_notice() {
     let h = owner_home();
     seed(&h, "open");
     std::fs::create_dir_all(h.pm_dir().join("wiki/board.md")).unwrap();
     let run = h.pm_env(&["block", "T-0001", "--reason", "r"], &[SESSION]);
-    assert_eq!(run.code, 1, "{run:?}");
-    assert!(run.err.contains(&format!("[엔진 오류] {DIRECTORY_IN_THE_WAY}: ")), "{}", run.err);
-    // Python 판과 같이 이동·쓰기는 끝났고 대시보드에서 멈춘다.
+    // 티켓은 이미 올라갔으므로 다시 만들 수 있는 현황 파일의 실패는 알림이다.
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.err.contains("board 현황 파일을 다시 쓰지 못했다: "), "{}", run.err);
     let (_, body) = load(&h.at("T-0001", "blocked"));
     assert!(body.contains("## Blocked"));
 }
 
 #[test]
-fn read_only_ticket_follows_each_os_rule() {
+fn a_read_only_ticket_moves_on_every_os() {
     let h = owner_home();
     let path = seed(&h, "open");
-    let before = std::fs::read(&path).unwrap();
     let mut permissions = std::fs::metadata(&path).unwrap().permissions();
     permissions.set_readonly(true);
     std::fs::set_permissions(&path, permissions).unwrap();
@@ -1054,16 +1058,19 @@ fn read_only_ticket_follows_each_os_rule() {
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(false);
     std::fs::set_permissions(&moved, permissions).unwrap();
-    if cfg!(windows) {
-        // 원자 교체가 읽기 전용 대상을 바꾸지 못한다 — 이동 뒤 엔진 오류, 새 폴더에 옛 내용(Python 판의 PermissionError 와 같은 남는 상태).
-        assert_eq!(run.code, 1, "{run:?}");
-        assert!(run.err.contains("[엔진 오류]"), "{}", run.err);
-        assert_eq!(after, before);
-    } else {
-        // Unix 는 폴더 쓰기 권한으로 교체가 된다(Python 판은 그 자리에서 PermissionError, 다른 동작 8).
-        assert_eq!(run.code, 0, "{run:?}");
-        assert!(String::from_utf8(after).unwrap().contains("## Blocked"));
-    }
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(String::from_utf8(after).unwrap().contains("## Blocked"));
+    // 이미 있는 읽기 전용 파일을 바꿔 끼운다.
+    let areas = h.pm_dir().join("areas.md");
+    std::fs::write(&areas, "| repo | prefix |\n|---|---|\n| zrepo | zzz |\n").unwrap();
+    h.share(&areas);
+    let mut permissions = std::fs::metadata(&areas).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&areas, permissions).unwrap();
+    let run = h.pm(&["prefix", "delete", "zzz"]);
+    assert_eq!((run.code, run.err.as_str()), (0, ""), "{run:?}");
+    assert!(!std::fs::read_to_string(&areas).unwrap().contains("zzz"));
+    assert!(!pm_infra::paths::record_marker_file(&h.engine_home(), false).exists());
 }
 
 /// 이동 뒤 처음 시각을 읽는 순간 board 잠금이 잡혀 있는지 엿보는 시계. 도착 폴더에 티켓이 생긴 뒤 첫 `now` 에서 다른 스레드가

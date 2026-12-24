@@ -44,8 +44,6 @@ use std::collections::BTreeMap;
 
 /// 본문 검사가 보는 상태(살아 있는 티켓).
 const BODY_STATUSES: [&str; 2] = ["open", "claimed"];
-/// 구 역할 절 검사가 더 보는 초안 폴더.
-const DRAFTS_STATUS: &str = ".drafts";
 const OPEN_STATUS: &str = "open";
 const IDEA_GLOB: &str = "[0-9]*.md";
 const HOOK_GLOB: &str = "lint_*.py";
@@ -210,12 +208,11 @@ pub fn lint_clusters(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineError> {
     Ok(findings)
 }
 
-/// `lint_legacy_growth_sections` — 상태 다섯과 초안의 본문에 남은 구 역할 절 주석.
+/// `lint_legacy_growth_sections` — 모든 상태의 본문에 남은 구 역할 절 주석.
 pub fn lint_legacy_growth_sections(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineError> {
-    let statuses: Vec<&str> = STATUS_DIRS.iter().copied().chain([DRAFTS_STATUS]).collect();
     Ok(ctx
         .scan
-        .scan(&statuses)?
+        .scan(&STATUS_DIRS)?
         .iter()
         .filter(|scanned| has_legacy_growth_markers(&scanned.body))
         .map(|scanned| legacy_growth_finding(&id_or_file_name(scanned)))

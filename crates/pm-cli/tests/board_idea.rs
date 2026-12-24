@@ -87,7 +87,7 @@ fn idea_new_writes_numbered_file() {
     let run = pm(&home, &["idea", "new", "새 생각", "--tag", "x,y"]);
     assert_eq!(run.code, 0, "{}", run.err);
     let path = ideas(&home).join("open").join("0008-새-생각.md");
-    assert_eq!(run.out, format!("created idea 0008 ({})\n  → fill in 한 줄 요약 / 동기 / 위험 / 다음 행동\n", rel(&home, &path)));
+    assert_eq!(run.out, format!("created idea 0008 ({}) (원격이 없어 커밋까지)\n  → fill in 한 줄 요약 / 동기 / 위험 / 다음 행동\n", rel(&home, &path)));
     let (fm, body) = load(&path);
     let keys: Vec<String> = match &fm {
         Value::Map(entries) => entries.iter().map(|(k, _)| k.as_str().unwrap().to_string()).collect(),
@@ -111,7 +111,7 @@ fn idea_transitions_only_from_open() {
     let run = pm(&home, &["idea", "promote", "0001"]);
     assert_eq!(run.code, 0, "{}", run.err);
     let moved = ideas(&home).join("promoted").join("0001-x.md");
-    assert_eq!(run.out, format!("promoted idea 0001 ({})\n", rel(&home, &moved)));
+    assert_eq!(run.out, format!("promoted idea 0001 ({}) (원격이 없어 커밋까지)\n", rel(&home, &moved)));
     let (fm, _) = load(&moved);
     assert_eq!((fm.get("status"), fm.get("updated")), (Some(&s("promoted")), Some(&s(&today()))));
     let again = pm(&home, &["idea", "kill", "0001"]);

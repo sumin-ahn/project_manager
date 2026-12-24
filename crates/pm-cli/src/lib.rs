@@ -57,6 +57,7 @@ mod import_cli;
 mod import_cmd;
 pub mod log;
 pub mod principles;
+mod record;
 mod session_assign;
 mod session_cmd;
 mod session_list;
@@ -228,7 +229,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         BoardCommand::Prefix(command) => board_prefix::cmd_prefix(&ctx, command),
         BoardCommand::Lint(args) => board_lint::cmd_lint(&ctx, args),
         BoardCommand::Refresh => board_lint::cmd_refresh(&ctx),
-        BoardCommand::Init(args) => board_init::board_init(&ctx, args),
+        BoardCommand::Init(args) => board_init::board_init(&ctx, args, false),
         BoardCommand::Cluster(command) => board_cluster::cmd_cluster(&ctx, command),
         BoardCommand::SectionAdd(args) => board_round::cmd_section_add(&ctx, args),
         BoardCommand::Regression(args) => board_regression::cmd_regression(&ctx, args),

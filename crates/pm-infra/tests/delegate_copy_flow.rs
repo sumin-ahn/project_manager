@@ -46,7 +46,6 @@ fn prepare_lays_one_writable_round_and_read_only_inputs() {
     assert_eq!(row_text(&rows[0], "cluster"), "C-gen");
     assert_eq!(row_text(&rows[0], "board_rel"), ".project_manager/board/tickets/rounds/T-0001/01-architect.md");
     assert!(rows[0].get("base_rev").is_none() && rows[0].get("owner_pid").is_none());
-    assert!(called.err.contains("ticket prepare: 새 빈 양식 로컬 기록"), "{}", called.err);
     // 기록 줄은 키 정렬·공백 없는 구분자다.
     let line = std::fs::read_to_string(flow.record_file()).unwrap();
     assert!(line.starts_with("{\"board_rel\":") && !line.contains("\": "), "{line}");
@@ -89,12 +88,10 @@ fn prepare_refusals_leave_no_trace() {
         "티켓 라운드 준비는 open/claimed 또는 draft×architect만 허용: T-0006 role=developer currently in draft/"
     );
     assert_eq!(flow.state(), before);
-    // draft × architect 는 받고 board 커밋은 만들지 않는다(승격이 명세와 함께 커밋한다).
-    let called = flow.prepare("T-0006", "architect");
-    called.value.unwrap();
-    assert_eq!(flow.board_log().len(), 1);
-    assert!(flow.git(&flow.board, &["status", "--porcelain"]).contains("tickets/rounds/"));
-    assert!(!called.err.contains("ticket prepare:"), "{}", called.err);
+    // draft × architect 는 받고, 초안의 라운드도 다른 상태처럼 커밋한다.
+    flow.prepare("T-0006", "architect").value.unwrap();
+    assert_eq!(flow.board_log().len(), 2);
+    assert_eq!(flow.git(&flow.board, &["status", "--porcelain"]), "");
 }
 
 /// 순번은 티켓 전역이고, 같은 역할을 차례 밖으로 다시 부르면 순서 거절, 고정 수열이 끝나면 종료 거절이다. 수열 밖 요청과 예산
@@ -1026,13 +1023,13 @@ fn board_remote(flow: &Flow) -> PathBuf {
     remote
 }
 
-/// 준비의 board 동기는 사용자 변경(색인·작업 트리·추적 안 된 파일)을 건드리지 않고 라운드 파일만 커밋하며, 로컬 기록과 원격 공유를
-/// 구분해 말한다. 커밋 실패는 기록 보류, 원격 실패(받기·올리기)는 동기 보류다(Python
-/// `test_t0928_prepare_sync_preserves_scope_and_reports_local_vs_remote`(8). 받기·올리기 호출 차례 단언은 실제 원격으로 바꿨다).
+/// 준비가 올리는 것은 라운드 파일뿐이고 사용자 변경(index, 작업 트리, 추적 안 된 파일)은 그대로다. 올리지 못하면(다른 git 이 도는 중,
+/// 닿지 못함, 거절) 준비가 실패하고 예약한 라운드가 남았음을 알린다(Python `test_t0928_prepare_sync_preserves_scope_and_reports_local_vs_remote`
+/// 의 자리. 여기서는 원격이 받아야 성공이다).
 #[cfg(unix)]
 #[test]
-fn prepare_board_sync_keeps_user_changes_and_reports_local_and_remote() {
-    for mode in ["success", "commit", "offline", "push"] {
+fn prepare_shares_only_the_round_and_keeps_user_changes() {
+    for mode in ["success", "offline", "refused"] {
         for dirty in [false, true] {
             let flow = Flow::pool("sync");
             std::fs::write(flow.board.join("user.unstaged"), "원본\n").unwrap();
@@ -1049,35 +1046,28 @@ fn prepare_board_sync_keeps_user_changes_and_reports_local_and_remote() {
             }
             let index_before = flow.git(&flow.board, &["show", ":user.staged"]);
             let head = flow.git(&flow.board, &["rev-parse", "HEAD"]);
+            let away = flow.tmp.join("away.git");
             match mode {
-                "commit" => std::fs::write(flow.board.join(".git/index.lock"), "").unwrap(),
-                "offline" => {
-                    flow.git(&flow.board, &["remote", "set-url", "origin", flow.tmp.join("missing.git").to_str().unwrap()]);
-                }
-                "push" => fake_exec::write_executable(&remote.join("hooks/pre-receive"), "#!/bin/sh\nexit 1\n"),
+                "offline" => std::fs::rename(&remote, &away).unwrap(),
+                "refused" => fake_exec::write_executable(&remote.join("hooks/pre-receive"), "#!/bin/sh\nexit 1\n"),
                 _ => {}
             }
             let called = flow.prepare("T-0001", "architect");
-            let plan = called.value.unwrap();
-            let _ = std::fs::remove_file(flow.board.join(".git/index.lock"));
-            assert!(plan.path.is_file() && plan.board_path.is_file());
-            let diagnostic = format!("{}{}", called.out, called.err);
+            if mode == "offline" {
+                std::fs::rename(&away, &remote).unwrap();
+            }
             let case = format!("{mode} dirty={dirty}");
-            if mode == "commit" {
-                assert_eq!(flow.git(&flow.board, &["rev-parse", "HEAD"]), head, "{case}");
-                assert!(diagnostic.contains("기록 보류") && !diagnostic.contains("로컬 기록 완료"), "{case}: {diagnostic}");
+            let now = flow.git(&flow.board, &["rev-parse", "HEAD"]);
+            assert_eq!(flow.git(&remote, &["rev-parse", "main"]), now, "{case}");
+            if mode == "success" {
+                assert!(called.value.unwrap().path.is_file(), "{case}");
+                assert_ne!(now, head, "{case}");
+                assert_eq!(flow.git(&flow.board, &["show", "--format=", "--name-only", "HEAD"]), "tickets/rounds/T-0001/01-architect.md\n", "{case}");
             } else {
-                assert_ne!(flow.git(&flow.board, &["rev-parse", "HEAD"]), head, "{case}");
-                let committed = flow.git(&flow.board, &["show", "--format=", "--name-only", "HEAD"]);
-                assert!(committed.lines().any(|name| name == "tickets/rounds/T-0001/01-architect.md"), "{case}: {committed}");
-                assert!(!committed.contains("user."), "{case}: {committed}");
-                assert!(diagnostic.contains("로컬 기록 완료") && !diagnostic.contains("원격 공유 완료"), "{case}: {diagnostic}");
-                if mode == "success" {
-                    let remote_head = flow.git(&remote, &["rev-parse", "main"]);
-                    assert_eq!(remote_head, flow.git(&flow.board, &["rev-parse", "HEAD"]), "{case}");
-                } else {
-                    assert!(called.err.contains("sync 보류"), "{case}: {}", called.err);
-                }
+                let error = refusal(called.value);
+                assert!(error.starts_with("준비 완료 후 보드 기록 실패: 멈춤: ") && error.contains("예약한 board 라운드는 남습니다"), "{case}: {error}");
+                assert_eq!(now, head, "{case}");
+                assert!(flow.board.join("tickets/rounds/T-0001/01-architect.md").is_file(), "{case}");
             }
             assert_eq!(flow.git(&flow.board, &["show", ":user.staged"]), index_before, "{case}");
             let staged = flow.git(&flow.board, &["diff", "--cached", "--name-only"]);
@@ -1088,15 +1078,21 @@ fn prepare_board_sync_keeps_user_changes_and_reports_local_and_remote() {
     }
 }
 
-/// 별도 board git 이 없는 홈은 동기 없이 그 사실을 말한다(Python `test_t0928_prepare_sync_legacy_keeps_noop_semantics`).
+/// 다른 세션이 같은 board 의 다른 라운드를 고치는 중에도 준비와 돌려받기가 되고, 고치던 글은 올라가지 않은 채 남는다.
+#[cfg(unix)]
 #[test]
-fn prepare_without_a_board_git_says_so() {
-    let flow = Flow::pool("legacy");
-    std::fs::remove_dir_all(flow.board.join(".git")).unwrap();
-    let called = flow.prepare("T-0001", "architect");
-    assert!(called.value.unwrap().path.is_file());
-    let diagnostic = format!("{}{}", called.out, called.err);
-    assert!(diagnostic.contains("별도 board-git 없음") && !diagnostic.contains("로컬 기록 완료"), "{diagnostic}");
+fn prepare_and_collect_leave_another_sessions_round_alone() {
+    let flow = Flow::pool("other-session");
+    let remote = board_remote(&flow);
+    let other = flow.prepare("T-0002", "architect").value.unwrap();
+    let draft = format!("{}\n쓰는 중\n", std::fs::read_to_string(&other.board_path).unwrap());
+    std::fs::write(&other.board_path, &draft).unwrap();
+    let plan = flow.prepare("T-0001", "architect").value.unwrap();
+    flow.fill(&plan.path, "\n설계.\n");
+    assert!(flow.collect(&plan.path).value.unwrap().changed);
+    assert_eq!(std::fs::read_to_string(&other.board_path).unwrap(), draft);
+    assert!(!flow.git(&remote, &["show", "main:tickets/rounds/T-0002/01-architect.md"]).contains("쓰는 중"));
+    assert!(flow.git(&remote, &["show", "main:tickets/rounds/T-0001/01-architect.md"]).contains("설계."));
 }
 
 /// 명세 `touches` 가 깨져도 준비는 명세 바이트를 그대로 두고, 대시보드에 형식 오류를 적고, 라운드를 커밋한다(Python
@@ -1421,17 +1417,16 @@ fn command_developer_with_guard(tag: &str, target: &str, guard: &str) -> (Flow, 
     (flow, developer)
 }
 
-/// draft 티켓의 architect 돌려받기는 board 라운드를 바꾸고 run-dir 을 닫지만 board 커밋은 만들지 않는다(승격이 함께 올린다. Python
-/// `test_t0928_recorded_seed_draft_collect_waits_for_promote` 의 돌려받기 몫. 승격은 board 명령 티켓 몫).
+/// draft 티켓의 architect 라운드도 돌려받으면 바로 올라간다.
 #[test]
-fn collect_of_a_draft_architect_round_waits_for_promote() {
+fn collect_of_a_draft_architect_round_is_shared() {
     let flow = Flow::pool("draft-collect");
     let plan = flow.prepare("T-0006", "architect").value.unwrap();
-    let log = flow.board_log();
+    let log = flow.board_log().len();
     flow.fill(&plan.path, "\n## 실측\n- 설계 완료\n");
     assert!(flow.collect(&plan.path).value.unwrap().changed);
-    assert_eq!(flow.board_log(), log);
-    assert!(flow.board_round("T-0006", "01-architect.md").unwrap().contains("설계 완료"));
+    assert_eq!(flow.board_log().len(), log + 1);
+    assert!(flow.git(&flow.board, &["show", "HEAD:tickets/rounds/T-0006/01-architect.md"]).contains("설계 완료"));
     assert!(!plan.path.parent().unwrap().exists());
 }
 

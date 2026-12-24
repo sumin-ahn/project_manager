@@ -8,8 +8,8 @@ use pm_pycompat::pyfmt::{py_repr, py_str};
 use pm_pycompat::pyyaml::Value;
 
 /// 상태 절 머리의 그림 글자(STATUS_DIRS 순서).
-const STATUS_EMOJI: [(&str, &str); 5] =
-    [("open", "🟢"), ("claimed", "🟡"), ("blocked", "🔴"), ("done", "✅"), ("discarded", "🗃️")];
+const STATUS_EMOJI: [(&str, &str); 6] =
+    [("draft", "📝"), ("open", "🟢"), ("claimed", "🟡"), ("blocked", "🔴"), ("done", "✅"), ("discarded", "🗃️")];
 /// 시각 칸이 보이는 앞 글자 수(`[:19]`).
 const TIMESTAMP_CHARS: usize = 19;
 /// open 표의 touches 칸이 보이는 앞 항목 수.
@@ -270,7 +270,7 @@ pub fn render_board(updated: &str, sections: &[(&str, Vec<DashRow>)]) -> Result<
             continue;
         }
         match status {
-            "open" => {
+            "draft" | "open" => {
                 lines.push("| ID | Title | depends_on | touches | tags |".into());
                 lines.push("|---|---|---|---|---|".into());
                 for row in items {

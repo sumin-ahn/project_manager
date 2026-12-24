@@ -4,6 +4,7 @@
 //! 새 스캔으로 만든다. 새 접두는 같은 값의 `--user-ack` 없이는 쓰이지 않고 잠금 안에서 다시 확인한다. `prefix delete` 는 등록부
 //! 접두 칸만 비운다.
 
+use crate::record::record;
 use crate::board::read_home;
 use crate::cli::{PrefixCommand, ReidArgs};
 use pm_core::exit::{Exit, PmError};
@@ -20,6 +21,7 @@ use pm_infra::paths::tickets_dir;
 use pm_infra::prefix_registry::{
     clear_prefix_cell, prefix_scan, prefix_target_snapshot, require_prefix_user_ack, revalidate_prefix_user_ack, ScannedTicket,
 };
+use pm_infra::record_push::{Place, Planned};
 use pm_infra::relabel::{prefix_relabel, MapOutcome, RelabelPlan};
 use pm_infra::ticket_access::ticket_ownership;
 use pm_infra::ticket_store::{issued_id_from, load_ticket, load_ticket_soft, sorted_glob};
@@ -51,7 +53,7 @@ fn ids(scanned: &[ScannedTicket]) -> Vec<String> {
 
 // ── prefix list ─────────────────────────────────────────────────────────
 
-/// `cmd_prefix_list` — 읽기 명령. 상태 폴더 다섯(`.drafts` 는 세지 않는다)의 발행 ID 를 접두별로 모은다.
+/// `cmd_prefix_list` — 읽기 명령. 상태 폴더의 발행 ID 를 접두별로 모은다.
 fn cmd_prefix_list(ctx: &Ctx) -> Result<Exit, PmError> {
     let home = read_home(&ctx.home, "prefix list", ctx.out)?;
     let mut buckets: Vec<PrefixBucket> = Vec::new();
@@ -104,7 +106,7 @@ fn cmd_prefix_rename(ctx: &Ctx, raw_src: &str, raw_dst: &str, user_ack: Option<&
     }
     let (snapshot_dst, dst_is_new) = target_snapshot(ctx, requested_dst.as_deref(), SURFACE)?;
     let mut dst = snapshot_dst;
-    let build_map = |dst: Option<&str>| -> Result<MapOutcome, PmError> {
+    let build_map = |ctx: &Ctx, dst: Option<&str>| -> Result<MapOutcome, PmError> {
         let scanned = prefix_scan(&ctx.home, ctx.out, "prefix rename")?;
         let id_map = rename_map(src.as_deref(), dst, &tickets(&scanned));
         if id_map.is_empty() {
@@ -128,7 +130,7 @@ fn cmd_prefix_rename(ctx: &Ctx, raw_src: &str, raw_dst: &str, user_ack: Option<&
         }
     } else {
         // 바꿀 티켓이 있을 때만 승인을 묻는다(없으면 쓰기·승인 모두 없이 끝).
-        if let MapOutcome::Stop(exit) = build_map(dst.as_deref())? {
+        if let MapOutcome::Stop(exit) = build_map(ctx, dst.as_deref())? {
             return Ok(exit);
         }
         if let Some(requested) = requested_dst.as_deref() {
@@ -137,11 +139,11 @@ fn cmd_prefix_rename(ctx: &Ctx, raw_src: &str, raw_dst: &str, user_ack: Option<&
             approved = Some(canonical);
         }
     }
-    let check = |canonical: &str| -> Result<(), PmError> {
+    let check = |ctx: &Ctx, canonical: &str| -> Result<(), PmError> {
         let requested = requested_dst.as_deref().expect("승인한 대상 접두");
         revalidate_prefix_user_ack(&ctx.home, ctx.out, requested, user_ack, canonical, SURFACE).map(|_| ())
     };
-    let pre_write = approved.as_deref().map(|canonical| move || check(canonical));
+    let pre_write = approved.as_deref().map(|canonical| move |ctx: &Ctx| check(ctx, canonical));
     let plan = RelabelPlan {
         op: "prefix rename".into(),
         label: format!("{raw_src} → {}", dst.as_deref().unwrap_or(NO_PREFIX_LABEL)),
@@ -149,8 +151,8 @@ fn cmd_prefix_rename(ctx: &Ctx, raw_src: &str, raw_dst: &str, user_ack: Option<&
         preview_notice,
     };
     let dst_for_map = dst.clone();
-    let mut locked_map = || build_map(dst_for_map.as_deref());
-    prefix_relabel(ctx, &plan, &mut locked_map, pre_write.as_ref().map(|f| f as &dyn Fn() -> Result<(), PmError>))
+    let mut locked_map = |ctx: &Ctx| build_map(ctx, dst_for_map.as_deref());
+    prefix_relabel(ctx, &plan, &mut locked_map, pre_write.as_ref().map(|f| f as &dyn Fn(&Ctx) -> Result<(), PmError>))
 }
 
 // ── prefix merge ────────────────────────────────────────────────────────
@@ -175,7 +177,7 @@ fn cmd_prefix_merge(
     if sources.iter().any(|source| fold_key(source.as_deref()) == fold_key(into.as_deref())) {
         return Err(reject(format!("[중단] --into 대상({raw_into})이 source 목록에 있다 — 자기 자신에 merge 불가(대소문자 무관).")));
     }
-    let build_map = |into: Option<&str>| -> Result<MapOutcome, PmError> {
+    let build_map = |ctx: &Ctx, into: Option<&str>| -> Result<MapOutcome, PmError> {
         let scanned = prefix_scan(&ctx.home, ctx.out, "prefix merge")?;
         let set = tickets(&scanned);
         let id_map: IdMap = if reorder { merge_reorder_map(&sources, into, &set) } else { merge_append_map(&sources, into, &set) };
@@ -196,7 +198,7 @@ fn cmd_prefix_merge(
             preview_notice = requested_into.as_deref().map(new_prefix_preview_notice);
         }
     } else {
-        if let MapOutcome::Stop(exit) = build_map(into.as_deref())? {
+        if let MapOutcome::Stop(exit) = build_map(ctx, into.as_deref())? {
             return Ok(exit);
         }
         if let Some(requested) = requested_into.as_deref() {
@@ -205,11 +207,11 @@ fn cmd_prefix_merge(
             approved = Some(canonical);
         }
     }
-    let check = |canonical: &str| -> Result<(), PmError> {
+    let check = |ctx: &Ctx, canonical: &str| -> Result<(), PmError> {
         let requested = requested_into.as_deref().expect("승인한 대상 접두");
         revalidate_prefix_user_ack(&ctx.home, ctx.out, requested, user_ack, canonical, SURFACE).map(|_| ())
     };
-    let pre_write = approved.as_deref().map(|canonical| move || check(canonical));
+    let pre_write = approved.as_deref().map(|canonical| move |ctx: &Ctx| check(ctx, canonical));
     let mode = if reorder { "reorder" } else { "append" };
     let plan = RelabelPlan {
         op: "prefix merge".into(),
@@ -218,18 +220,38 @@ fn cmd_prefix_merge(
         preview_notice,
     };
     let into_for_map = into.clone();
-    let mut locked_map = || build_map(into_for_map.as_deref());
-    prefix_relabel(ctx, &plan, &mut locked_map, pre_write.as_ref().map(|f| f as &dyn Fn() -> Result<(), PmError>))
+    let mut locked_map = |ctx: &Ctx| build_map(ctx, into_for_map.as_deref());
+    prefix_relabel(ctx, &plan, &mut locked_map, pre_write.as_ref().map(|f| f as &dyn Fn(&Ctx) -> Result<(), PmError>))
 }
 
 // ── prefix delete ───────────────────────────────────────────────────────
 
-/// `cmd_prefix_delete` — 티켓이 없는(대소문자 접어 셈) 접두의 등록부 칸을 비운다. 등록부 변경은 board git 에 커밋하지 않는다(Python 과 같다).
+/// `cmd_prefix_delete` — 티켓이 없는(대소문자 접어 셈) 접두의 등록부 칸을 비운다.
 fn cmd_prefix_delete(ctx: &Ctx, raw: &str, dry_run: bool) -> Result<Exit, PmError> {
     let Some(target) = parse_prefix_arg(raw) else {
         return Err(reject("[중단] none(무prefix) 네임스페이스는 delete 불가 — 기준 네임스페이스다.".into()));
     };
-    let target_key = fold_key(Some(&target));
+    if dry_run {
+        if deletable(ctx, raw, &target)? {
+            ctx.out.line(&format!(
+                "[dry-run] prefix delete {raw} — 0 티켓·areas 등록 셀 비움 예정(행·repo 등록 보존). 쓰기 0 — 적용하려면 --dry-run 없이 재실행."
+            ));
+        }
+        return Ok(Exit::Success);
+    }
+    record(ctx, Place::Board, &mut |ctx, edits| {
+        if !deletable(ctx, raw, &target)? {
+            return Ok(Planned::Stop(Exit::Success));
+        }
+        let cleared = clear_prefix_cell(edits, &ctx.home, &target)?;
+        let done = format!("prefix {raw} — 0 티켓·areas 등록 셀 {cleared}행 비움(행·repo 등록 보존·무손실).");
+        Ok(Planned::Go { message: format!("prefix delete {raw}"), done })
+    })
+}
+
+/// 비울 칸이 있는가. 티켓이 있는 접두는 거절이고, 등록이 없으면 그 줄을 내고 거짓이다.
+fn deletable(ctx: &Ctx, raw: &str, target: &str) -> Result<bool, PmError> {
+    let target_key = fold_key(Some(target));
     let scanned = prefix_scan(&ctx.home, ctx.out, "prefix delete")?;
     let count = scanned.iter().filter(|t| fold_key(t.ticket.prefix.as_deref()) == target_key).count();
     if count > 0 {
@@ -237,19 +259,11 @@ fn cmd_prefix_delete(ctx: &Ctx, raw: &str, dry_run: bool) -> Result<Exit, PmErro
             "[중단] prefix {raw} 에 티켓 {count}개 — delete 는 빈(0티켓) prefix 전용(무손실·물리삭제 없음). 개명은 `pm board prefix rename {raw} <B|none>`, 통합은 `pm board prefix merge {raw} --into <T|none>` 로. B/T가 새 라벨이면 1순위로 사용자에게 승인을 요청하고, 승인한 사용자만 대상값과 같은 `--user-ack <B|T>`를 붙인다(세션 자동 부착 금지)."
         )));
     }
-    if !prefix_registered(&ctx.home, &target)? {
+    let registered = prefix_registered(&ctx.home, target)?;
+    if !registered {
         ctx.out.line(&format!("prefix {raw} — 0 티켓·areas 등록 없음. 확인만(변경 없음)."));
-        return Ok(Exit::Success);
     }
-    if dry_run {
-        ctx.out.line(&format!(
-            "[dry-run] prefix delete {raw} — 0 티켓·areas 등록 셀 비움 예정(행·repo 등록 보존). 쓰기 0 — 적용하려면 --dry-run 없이 재실행."
-        ));
-        return Ok(Exit::Success);
-    }
-    let cleared = clear_prefix_cell(ctx, &target, &format!("prefix delete {raw}"))?;
-    ctx.out.line(&format!("prefix {raw} — 0 티켓·areas 등록 셀 {cleared}행 비움(행·repo 등록 보존·무손실)."));
-    Ok(Exit::Success)
+    Ok(registered)
 }
 
 // ── reid ────────────────────────────────────────────────────────────────
@@ -289,7 +303,7 @@ pub(crate) fn cmd_reid(ctx: &Ctx, args: &ReidArgs) -> Result<Exit, PmError> {
     if old_id == new_id {
         return Err(reject(format!("[중단] OLD 와 NEW 가 같다({old_id}) — 변경 없음.")));
     }
-    let build_map = || -> Result<MapOutcome, PmError> {
+    let build_map = |ctx: &Ctx| -> Result<MapOutcome, PmError> {
         let scanned = prefix_scan(&ctx.home, ctx.out, "reid")?;
         let matches: Vec<&ScannedTicket> = scanned.iter().filter(|t| t.ticket.id == old_id).collect();
         let found = match matches[..] {
@@ -331,19 +345,19 @@ pub(crate) fn cmd_reid(ctx: &Ctx, args: &ReidArgs) -> Result<Exit, PmError> {
             preview_notice = requested_new_prefix.as_deref().map(new_prefix_preview_notice);
         }
     } else {
-        if let MapOutcome::Stop(exit) = build_map()? {
+        if let MapOutcome::Stop(exit) = build_map(ctx)? {
             return Ok(exit);
         }
         if let Some(requested) = requested_new_prefix.as_deref() {
             approved = Some(require_prefix_user_ack(&ctx.home, ctx.out, requested, args.user_ack.as_deref(), SURFACE)?);
         }
     }
-    let check = |canonical: &str| -> Result<(), PmError> {
+    let check = |ctx: &Ctx, canonical: &str| -> Result<(), PmError> {
         let requested = requested_new_prefix.as_deref().expect("승인한 새 접두");
         revalidate_prefix_user_ack(&ctx.home, ctx.out, requested, args.user_ack.as_deref(), canonical, SURFACE).map(|_| ())
     };
-    let pre_write = approved.as_deref().map(|canonical| move || check(canonical));
+    let pre_write = approved.as_deref().map(|canonical| move |ctx: &Ctx| check(ctx, canonical));
     let plan = RelabelPlan { op: "reid".into(), label: format!("{old_id} → {new_id}"), dry_run: args.dry_run, preview_notice };
     let mut locked_map = build_map;
-    prefix_relabel(ctx, &plan, &mut locked_map, pre_write.as_ref().map(|f| f as &dyn Fn() -> Result<(), PmError>))
+    prefix_relabel(ctx, &plan, &mut locked_map, pre_write.as_ref().map(|f| f as &dyn Fn(&Ctx) -> Result<(), PmError>))
 }

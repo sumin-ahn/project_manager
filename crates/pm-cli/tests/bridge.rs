@@ -129,7 +129,7 @@ fn normalized(home: &UpdateHome) -> Vec<(String, Vec<u8>)> {
     let shown = home.tmp.0.display().to_string();
     home.snapshot()
         .into_iter()
-        .filter(|(rel, _)| rel != pm_infra::ctx_budget::CTX_BUDGET_RELPATH)
+        .filter(|(rel, _)| rel != pm_infra::ctx_budget::CTX_BUDGET_RELPATH )
         .map(|(rel, bytes)| match String::from_utf8(bytes) {
             Ok(text) => (rel, text.replace(&shown, "@TMP@").into_bytes()),
             Err(error) => (rel, error.into_bytes()),

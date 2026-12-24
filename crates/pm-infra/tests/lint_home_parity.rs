@@ -1,6 +1,7 @@
 //! 파이썬 대조: `tools/twoway/gen_lint_home_cases.py` 가 Python 판 lint 검사 22개(어댑터 어긋남은 T-1181 이 지웠다)와 `lint_tickets` 전체를 홈마다 돌려 적은 결과와
 //! Rust 결과가 같은가. 홈 셋(`손상`, `render`, `render 둘`)의 `lint_render_leak`·`lint_tickets` 여섯 줄은 템플릿 사본 대조를 지운 뒤의
-//! 기대로 고친 것이다(출하 원본이 하나라 대조할 사본이 없다).
+//! 기대로 고친 것이다(출하 원본이 하나라 대조할 사본이 없다). 초안이 보통 상태가 되고 기록을 바로
+//! 커밋하면서 달라진 열한 줄(초안 티켓의 경고, `cluster-member-missing` 과 `areas-merge-union` 의 글)도 지금 결과로 고쳤다.
 //!
 //! 자료 한 줄은 `검사 이름<TAB>홈 JSON hex<TAB>결과 JSON hex` 다. 홈의 파일 목록은 그 홈의 첫 줄에만 있고, 줄마다 같은 파일로 새
 //! 시험 폴더를 만들어 검사 하나를 돌린다. 결과는 finding 목록과 표준 오류 줄(홈 절대 경로는 `{홈}`) 또는 Python 예외 이름이다.
@@ -154,7 +155,8 @@ fn symlink(_target: &str, _path: &Path) {
 fn build(root: &Path, files: &JValue) {
     for entry in items(files) {
         let entry = items(entry);
-        let path = root.join(text(&entry[0]));
+        // 초안은 Python 판의 자리(`.drafts`)가 아니라 상태 폴더 `draft` 에 있다.
+        let path = root.join(text(&entry[0]).replace("/.drafts/", "/draft/"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         match &entry[1] {
             JValue::Null => symlink(text(&entry[2]), &path),

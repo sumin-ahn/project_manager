@@ -8,6 +8,8 @@ use crate::common;
 use common::{has_key, load, map, opt, s, seq, set, Home, Run};
 use pm_core::ticket_access::{area_owner_in_use, distinct_area_owners, ticket_area_owner, AreaRow, ViewInputs};
 use pm_core::ticket_rules::{claimed_by_user, ticket_id_from_filename, ticket_prefix};
+use pm_infra::fs::{exclusive_file_lock, DEFAULT_LOCK_MODE};
+use pm_infra::paths::record_lock_file;
 use pm_pycompat::pyyaml::Value;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -636,15 +638,12 @@ fn strict_home() -> Home {
 /// `_make_board_git` — 배포된 board(루트 파일 둘, 추적 `notes.md`)와 bare 원격.
 fn strict_board_git(h: &Home) -> PathBuf {
     let board = h.board_root.clone();
-    for status in ["open", "claimed", "blocked", "done"] {
-        std::fs::create_dir_all(board.join("tickets").join(status)).unwrap();
-    }
+    std::fs::create_dir_all(board.join("tickets/open")).unwrap();
     std::fs::write(board.join("tickets/open/T-0001-t.md"), strict_ticket_text("T-0001", "open")).unwrap();
     std::fs::write(board.join("tickets/_template.md"), STRICT_TEMPLATE).unwrap();
     std::fs::write(board.join("areas.md"), "# Area Registry\n").unwrap();
     std::fs::write(board.join("notes.md"), "original\n").unwrap();
     std::fs::write(board.join(".gitattributes"), pm_core::board_git_rules::gitattributes_block()).unwrap();
-    std::fs::write(board.join(".gitignore"), "tickets/.drafts/\n").unwrap();
     let bare = h.remote();
     h.git(&h.tmp.0, &["init", "--bare", "-q", bare.to_str().unwrap()]);
     h.git(&h.tmp.0, &["--git-dir", bare.to_str().unwrap(), "symbolic-ref", "HEAD", "refs/heads/main"]);
@@ -663,6 +662,7 @@ fn strict_seed_open(h: &Home, tid: &str) -> PathBuf {
     }
     let path = h.tickets().join("open").join(format!("{tid}-t.md"));
     std::fs::write(&path, strict_ticket_text(tid, "open")).unwrap();
+    h.share(&path);
     path
 }
 
@@ -695,11 +695,13 @@ fn porcelain(h: &Home, board: &std::path::Path) -> std::collections::BTreeMap<St
 
 fn seed_dirty_three(h: &Home, board: &std::path::Path) -> Vec<(&'static str, &'static str)> {
     let staged = board.join("tickets/open/T-0003-staged.md");
+    // 빈 상태 폴더는 옮긴 뒤 지워져 있을 수 있다.
+    std::fs::create_dir_all(board.join("tickets/open")).unwrap();
     std::fs::write(&staged, strict_ticket_text("T-0003", "open")).unwrap();
     h.git(board, &["add", "--", staged.to_str().unwrap()]);
     std::fs::write(board.join("notes.md"), "original\nunstaged edit\n").unwrap();
-    std::fs::write(board.join("tickets/open/T-0004-untracked.md"), strict_ticket_text("T-0004", "open")).unwrap();
-    vec![("tickets/open/T-0003-staged.md", "A "), ("notes.md", " M"), ("tickets/open/T-0004-untracked.md", "??")]
+    std::fs::write(board.join("memo.md"), "추적하지 않는 글\n").unwrap();
+    vec![("tickets/open/T-0003-staged.md", "A "), ("notes.md", " M"), ("memo.md", "??")]
 }
 
 fn strict_claim(h: &Home, tid: &str) -> Run {
@@ -743,12 +745,11 @@ fn claim_transaction_runs_inside_board_git_lock() {
     let h = strict_home();
     let board = strict_board_git(&h);
     let engine_home = h.engine_home();
-    let env = path_env();
     let remote_before = h.git(&h.remote(), &["rev-parse", "main"]);
     let (held_tx, held_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let holder = std::thread::spawn(move || {
-        pm_infra::board_git::board_git_lock(&engine_home, &env, || {
+        exclusive_file_lock(&record_lock_file(&engine_home, true), DEFAULT_LOCK_MODE, || {
             held_tx.send(()).unwrap();
             release_rx.recv().unwrap();
             Ok(())
@@ -774,12 +775,7 @@ fn claim_transaction_runs_inside_board_git_lock() {
     assert!(untouched && remote_same, "잠금을 쥔 동안 claim 이 티켓·대시보드·원격을 건드렸다");
     assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(board.join("tickets/claimed/T-0001-t.md").exists());
-    pm_infra::board_git::board_git_lock(&h.engine_home(), &path_env(), || Ok(())).unwrap();
-}
-
-/// git 을 찾는 데 쓰는 변수만 담은 환경(잠금 함수가 board git 사용 여부를 git 유무로 가른다).
-fn path_env() -> pm_infra::env::Env {
-    pm_infra::env::Env::from_pairs(["PATH", "PATHEXT"].iter().filter_map(|name| std::env::var_os(name).map(|value| (*name, value))))
+    exclusive_file_lock(&record_lock_file(&h.engine_home(), true), DEFAULT_LOCK_MODE, || Ok(())).unwrap();
 }
 
 /// 잠금을 쥐고 다른 프로세스가 기다리는지 보는 시간.
@@ -958,37 +954,22 @@ fn conc_seed(h: &Home, tid: &str, status: &str, depends: &[&str]) {
     common::dump(&h.tickets().join(status).join(format!("{tid}-seed.md")), &fm, "# seed\n");
 }
 
-/// 조회 뒤 읽기 전에 파일이 사라지는 창은 같은 프로세스 안(board 잠금 안의 조회와 읽기 사이)이라 실행 파일 밖에서 열 수 없다. 그 창의
-/// 처리(읽기의 NotFound → `claim race lost` 1)는 `pm-cli` 의 단위 시험 `claim_load_window_race_lost_cleanly` 가 실제 읽기 함수로
-/// 본다. 여기서는 그 처리가 정상 claim 과 이웃 거절을 바꾸지 않았는지 본다.
-#[test]
-fn claim_load_window_race_lost_cleanly() {
-    let h = conc_home();
-    conc_seed(&h, "T-0001", "open", &[]);
-    let run = h.pm(&["claim", "T-0001", "--task", CONC_TASK]);
-    assert_eq!(run.code, 0, "{run:?}");
-    assert!(!run.err.contains("claim race lost"));
-    let again = h.pm(&["claim", "T-0001", "--task", CONC_TASK]);
-    assert_eq!(again.code, 1);
-    assert!(again.err.contains("currently in claimed/") && !again.err.contains("claim race lost"), "{}", again.err);
-}
-
 #[test]
 fn claim_normal_rejections_unaffected() {
     let h = conc_home();
     conc_seed(&h, "T-0009", "claimed", &[]);
     let run = h.pm(&["claim", "T-0009", "--task", CONC_TASK]);
     assert_eq!(run.code, 1);
-    assert!(run.err.contains("currently in claimed/") && !run.err.contains("claim race lost"), "{}", run.err);
+    assert!(run.err.contains("currently in claimed/"), "{}", run.err);
     conc_seed(&h, "T-0010", "open", &[]);
     conc_seed(&h, "T-0011", "open", &["T-0010"]);
     let run = h.pm(&["claim", "T-0011", "--task", CONC_TASK]);
     assert_eq!(run.code, 1);
-    assert!(run.err.contains("is open/, not done") && !run.err.contains("claim race lost"), "{}", run.err);
+    assert!(run.err.contains("is open/, not done"), "{}", run.err);
     conc_seed(&h, "T-0012", "open", &["T-9999"]);
     let run = h.pm(&["claim", "T-0012", "--task", CONC_TASK]);
     assert_eq!(run.code, 1);
-    assert!(run.err.contains("dependency T-9999 not found") && !run.err.contains("claim race lost"), "{}", run.err);
+    assert!(run.err.contains("dependency T-9999 not found"), "{}", run.err);
     conc_seed(&h, "T-0013", "open", &[]);
     assert_eq!(h.pm(&["claim", "T-0013", "--task", CONC_TASK]).code, 0);
     assert!(h.find("T-0013", "claimed").is_some());
@@ -1000,6 +981,7 @@ fn claim_normal_rejections_unaffected() {
 fn claim_critical_section_holds_board_lock() {
     let h = conc_home();
     conc_seed(&h, "T-0001", "open", &[]);
+    common::share_seeds(&h.tmp, &h.root);
     let engine_home = h.engine_home();
     let (held_tx, held_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
@@ -1243,101 +1225,4 @@ fn t0929_workspace_inactive_readonly_is_not_a_reference() {
         let row = format!(r#"{{"slot": "work/A_5", "repo": "A", "session": "", "role": "readonly", "state": "{state}"}}"#);
         assert!(workspace(&h, &row, "main", Some("A"), Some(5)).is_err(), "{state}");
     }
-}
-
-/// 시간이 다 된 시험이 남긴 자식 프로세스를 끝낸다(단언 실패로 풀릴 때 포함).
-#[cfg(unix)]
-struct KillOnDrop(std::process::Child);
-
-#[cfg(unix)]
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// claim 의 대시보드 다시 쓰기가 board git 잠금과 board 잠금 안인지 — `board.md` 자리에 FIFO 를 두면 claim 은 원격에 올린 뒤
-/// 대시보드를 쓰는 자리(FIFO 열기)에서 멈춘다. 멈춘 동안 다른 스레드가 두 잠금을 잡으려 해 1.5초 동안 잡지 못해야 한다. 그 뒤
-/// FIFO 를 읽어 claim 을 끝낸다. 시간 상한마다 자식을 끝내고 FIFO 를 풀어 시험이 멈춰 서지 않게 한다.
-#[cfg(unix)]
-#[test]
-fn claim_rewrites_the_dashboard_inside_both_locks() {
-    use std::sync::mpsc::{channel, RecvTimeoutError};
-    use std::time::{Duration, Instant};
-    const LIMIT: Duration = Duration::from_secs(60);
-    let h = strict_home();
-    strict_board_git(&h);
-    let fifo = h.pm_dir().join("wiki/board.md");
-    std::fs::create_dir_all(fifo.parent().unwrap()).unwrap();
-    let made = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
-    assert!(made.success(), "mkfifo");
-    let remote_before = h.git(&h.remote(), &["rev-parse", "main"]);
-    let mut child = KillOnDrop(
-        common::hermetic(env!("CARGO_BIN_EXE_pm"), &h.tmp)
-            .arg("--home").arg(&h.root).args(["board", "claim", "T-0001", "--task", STRICT_TASK, "--user", "me"])
-            .current_dir(&h.root)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    // 올리기가 끝날 때까지(원격 main 이 바뀜) 기다린다. 그 뒤 claim 은 대시보드 쓰기에서 FIFO 를 열며 멈춘다.
-    let started = Instant::now();
-    while h.git(&h.remote(), &["rev-parse", "main"]) == remote_before {
-        assert!(child.0.try_wait().unwrap().is_none(), "claim 이 올리기 전에 끝났다");
-        assert!(started.elapsed() < LIMIT, "claim 이 {LIMIT:?} 안에 원격에 올리지 않았다");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let engine_home = h.engine_home();
-    let (board_tx, board_rx) = channel();
-    let board_home = engine_home.clone();
-    let board_probe = std::thread::spawn(move || {
-        pm_infra::fs::board_lock(&board_home, || {
-            board_tx.send(()).unwrap();
-            Ok(())
-        })
-        .unwrap();
-    });
-    let (git_tx, git_rx) = channel();
-    let git_home = engine_home.clone();
-    let git_probe = std::thread::spawn(move || {
-        pm_infra::board_git::board_git_lock(&git_home, &path_env(), || {
-            git_tx.send(()).unwrap();
-            Ok(())
-        })
-        .unwrap();
-    });
-    std::thread::sleep(LOCK_PROBE);
-    let board_taken = board_rx.try_recv().is_ok();
-    let git_taken = git_rx.try_recv().is_ok();
-    // FIFO 를 읽어 claim 의 대시보드 쓰기를 풀어 준다.
-    let (text_tx, text_rx) = channel();
-    let reader_path = fifo.clone();
-    std::thread::spawn(move || {
-        let _ = text_tx.send(std::fs::read_to_string(&reader_path));
-    });
-    let board_text = match text_rx.recv_timeout(LIMIT) {
-        Ok(read) => read.unwrap(),
-        Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {
-            let _ = child.0.kill();
-            // 자식이 FIFO 를 열지 않았다면 읽는 쪽이 열기에서 멈춰 있다 — 이쪽에서 쓰기로 열어 풀어 준다.
-            std::thread::spawn(move || drop(std::fs::OpenOptions::new().write(true).open(&fifo)));
-            panic!("claim 이 {LIMIT:?} 안에 대시보드를 쓰지 않았다");
-        }
-    };
-    let deadline = Instant::now() + LIMIT;
-    while child.0.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < deadline, "claim 이 대시보드를 쓴 뒤 {LIMIT:?} 안에 끝나지 않았다");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let code = child.0.wait().unwrap().code();
-    assert!(board_rx.recv_timeout(LIMIT).is_ok() || board_taken, "claim 이 끝난 뒤에도 board 잠금을 잡지 못했다");
-    assert!(git_rx.recv_timeout(LIMIT).is_ok() || git_taken, "claim 이 끝난 뒤에도 board git 잠금을 잡지 못했다");
-    board_probe.join().unwrap();
-    git_probe.join().unwrap();
-    assert!(!board_taken, "claim 이 대시보드를 쓰기 전에 board 잠금을 놓았다");
-    assert!(!git_taken, "claim 이 대시보드를 쓰기 전에 board git 잠금을 놓았다");
-    assert_eq!(code, Some(0));
-    assert!(board_text.contains("T-0001"), "{board_text}");
 }

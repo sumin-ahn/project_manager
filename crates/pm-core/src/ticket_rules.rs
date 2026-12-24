@@ -9,10 +9,11 @@ use pm_pycompat::pyyaml::{safe_load, LoadError, Value};
 use regex::Regex;
 use std::sync::OnceLock;
 
-pub const STATUS_DIRS: [&str; 5] = ["open", "claimed", "blocked", "done", "discarded"];
+/// 티켓 상태 폴더. `draft` 는 본문의 빈 절을 채우는 중인 티켓이다(잡지 못하고 승격, 버리기, 설계 값, architect 라운드만 받는다).
+pub const STATUS_DIRS: [&str; 6] = ["draft", "open", "claimed", "blocked", "done", "discarded"];
 pub const TERMINAL_STATUS_DIRS: [&str; 2] = ["done", "discarded"];
 /// 기본 `list` 뷰가 보는 상태 (Python `cluster_binding._LIST_ACTIVE_STATUSES` = ACTIVE_STATUS_DIRS).
-pub const ACTIVE_STATUS_DIRS: [&str; 3] = ["open", "claimed", "blocked"];
+pub const ACTIVE_STATUS_DIRS: [&str; 4] = ["draft", "open", "claimed", "blocked"];
 
 /// 처분 종류(frontmatter `disposition`).
 pub const DISPOSITION_MERGED: &str = "merged";
@@ -21,9 +22,6 @@ pub const DISPOSITION_KINDS: [&str; 2] = [DISPOSITION_MERGED, DISPOSITION_DROPPE
 
 /// 아이디어 상태 폴더.
 pub const IDEA_STATUS_DIRS: [&str; 3] = ["open", "promoted", "killed"];
-
-/// ID 스캔이 도는 폴더 — 상태 폴더와 draft 격리 폴더(`_ID_SCAN_STATUSES`).
-pub const ID_SCAN_STATUSES: [&str; 6] = ["open", "claimed", "blocked", "done", "discarded", ".drafts"];
 
 /// 티켓 등급(`TICKET_TIERS`). Python 은 frozenset 이라 순서가 없다.
 pub const TICKET_TIERS: [&str; 3] = ["pm-direct", "normal", "hard"];

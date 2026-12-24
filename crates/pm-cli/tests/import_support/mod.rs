@@ -395,3 +395,26 @@ pub fn operational_tokens(text: &str) -> Vec<String> {
     const OPERATIONAL: [&str; 3] = ["{{PROJECT_NAME}}", "{{DATE}}", "{{PROJECT_TAGLINE}}"];
     OPERATIONAL.iter().filter(|token| text.contains(*token)).map(|token| token.to_string()).collect()
 }
+
+/// `## 제목` 부터 첫 빈 줄까지를 `body` 로 바꾼다(본문 자리표시자 채우기).
+fn replace_section(text: &str, heading: &str, body: &str) -> String {
+    let start_mark = format!("## {heading}\n");
+    let start = text.find(&start_mark).unwrap_or_else(|| panic!("티켓에 `## {heading}` 가 없다")) + start_mark.len();
+    let end = start + text[start..].find("\n\n").expect("절 끝이 없다") + 2;
+    format!("{}{body}\n\n{}", &text[..start], &text[end..])
+}
+
+/// 승격 전 티켓의 본문 채우기(사람이 하는 일). `touches` 는 frontmatter 목록.
+pub fn fill_ticket_file(path: &Path, touches: &[&str]) {
+    let mut text = std::fs::read_to_string(path).unwrap();
+    for (heading, body) in [("목표", "흐름 확인."), ("인터페이스", "없음."), ("결정", "없음."), ("참고", "- 없음")] {
+        text = replace_section(&text, heading, body);
+    }
+    text = replace_section(&text, "완료 조건 (Definition of Done)", "- [ ] 흐름 확인");
+    if !touches.is_empty() {
+        assert!(text.contains("touches: []"), "{text}");
+        let listed: String = touches.iter().map(|item| format!("\n- {item}")).collect();
+        text = text.replacen("touches: []", &format!("touches:{listed}"), 1);
+    }
+    std::fs::write(path, text).unwrap();
+}

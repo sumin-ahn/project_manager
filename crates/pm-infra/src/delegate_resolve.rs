@@ -144,7 +144,7 @@ pub fn resolve_ticket_pm_verified(ctx: &Ctx, ticket: &str, tree: &Path) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board_git::testhome::hermetic_env;
+    use crate::board_git::testhome::{hermetic_env, start_home, PlainDir};
     use crate::out::{Encoding, Out, Sink};
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -171,7 +171,7 @@ mod tests {
 
     /// 임시 홈(board git 없음)에 명세와 라운드 파일을 두고 `resolve_ticket_pm_verified` 를 부른다. (결과, 표준 출력, 표준 오류, 명세 글).
     fn resolve(pm_area: &str, rounds: &[Round]) -> (Result<bool, EngineError>, String, String, String) {
-        let dir = crate::tempdir::TempDir::new();
+        let dir = PlainDir::new();
         let root = crate::paths::resolve_lenient(dir.path()).unwrap();
         let board = root.join(".project_manager/board");
         std::fs::create_dir_all(board.join("tickets/open")).unwrap();
@@ -184,6 +184,7 @@ mod tests {
             std::fs::write(folder.join(&item.file_name), &item.text).unwrap();
         }
         let env = hermetic_env(&root);
+        start_home(&env, &root);
         let git = crate::git::RealGit::new(&env).unwrap();
         let (stdout, stderr) = (Memory::default(), Memory::default());
         let sink = |memory: &Memory| Sink { writer: Box::new(memory.clone()), terminal: false, encoding: Encoding::Utf8 };

@@ -630,6 +630,7 @@ fn lint_detects_stale_finding() {
 #[test]
 fn non_git_home_with_covers_is_engine_error() {
     let h = LHome::new("dom-nongit");
+    std::fs::remove_dir_all(h.path(".git")).unwrap();
     simple(&h, "alpha.md", "알파", "src/alpha.py");
     let before = h.tree();
     let list: &[&str] = &["domain", "list"];

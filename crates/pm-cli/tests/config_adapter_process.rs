@@ -202,7 +202,7 @@ fn accept_all_selects_unedited_files() {
     assert_eq!(lines[2], "  - .codex/hooks.json · codex · managed · 무편집 — 다음 동기가 자동 갱신");
     let (head, tail) = lines[3].split_once(".pm_import_backups/").unwrap();
     assert_eq!((head, &tail[10..]), ("✓ 어댑터 config 수용: .codex/hooks.json (백업 ", "/.codex/hooks.json)"));
-    assert_eq!(*lines.last().unwrap(), "# 세트 수용 결과: 1/1 수용 · 1 편집분 제외");
+    assert_eq!(lines[lines.len() - 2..], ["# 세트 수용 결과: 1/1 수용 · 1 편집분 제외", "✓ 바뀐 파일을 기록했다 (원격이 없어 커밋까지)"]);
     let record = home.read(".project_manager/install.json");
     assert!(record.contains(&format!("\"version\": \"{ENGINE_REV}\"")) && record.contains("\"schema\": 3") && record.contains("\"sha256\": \"other\""), "{record}");
     assert_eq!(home.read(".codex/config.toml"), "# edited\n");

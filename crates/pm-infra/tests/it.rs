@@ -3,6 +3,8 @@
 //! 더하지 않은 파일은 빌드되지 않는다). 하나만 돌리기: `cargo test -p pm-infra --test it <이름>::`.
 
 // 공용 도우미(시험 파일은 `use crate::<이름>;` 으로 쓴다).
+#[path = "support/areas_edit.rs"]
+mod areas_edit;
 #[path = "support/copy_flow.rs"]
 mod copy_flow;
 #[path = "support/fake_exec.rs"]

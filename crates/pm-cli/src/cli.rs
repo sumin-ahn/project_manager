@@ -949,7 +949,7 @@ mod tests {
     fn options_match_the_python_parser() {
         let status = subcommand("list").get_arguments().find(|arg| arg.get_id() == "status").unwrap().clone();
         let values: Vec<String> = status.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
-        assert_eq!(values, ["open", "claimed", "blocked", "done", "discarded", "all"]);
+        assert_eq!(values, ["draft", "open", "claimed", "blocked", "done", "discarded", "all"]);
         let table: [(&str, &[&str], &[&str]); 29] = [
             ("list", &["all", "mine", "status", "tag", "task"], &[]),
             ("show", &[], &["T-NNNN"]),

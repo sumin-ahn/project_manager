@@ -1,6 +1,7 @@
 //! PM 운영 log 저장 (Python `infra/log_store.py`). 보관 순번·교체(R5-01)와 log 잠금·덧붙이기(R4-03). 글자 그대로 읽기
 //! (`_read_text_exact`)는 `fs::read_text_keep_newlines` 다. 교체의 임시 파일 쓰기는 `fs::replace_via_temp` 를 함께 쓴다.
 
+use crate::record_push::Edits;
 use crate::fnmatch::glob_names;
 use crate::fs::{append_atomic, exclusive_file_lock, replace_via_temp, FsError, DEFAULT_LOCK_MODE};
 use pm_core::exit::{EngineError, PmError};
@@ -74,10 +75,14 @@ pub fn log_write_lock<T>(log_path: &Path, body: impl FnOnce() -> Result<T, PmErr
     exclusive_file_lock(&log_lock_path(log_path), DEFAULT_LOCK_MODE, body)
 }
 
-/// `append_log` — 부모 폴더를 만들고 log 잠금 안에서 `O_APPEND` 로 한 번 쓴다(바이트 그대로).
-pub fn append_log(path: &Path, text: &str) -> Result<(), PmError> {
-    create_parent(path).map_err(EngineError::from)?;
-    log_write_lock(path, || append_log_locked(path, text).map_err(|error| EngineError::from(error).into()))
+/// 편집에 log 의 끝 항목을 더한다. 있던 글은 그대로 두고, 줄바꿈으로 끝나지 않으면 먼저 더한다.
+pub fn append_entry(edits: &mut Edits, path: &Path, entry: &str) -> Result<(), PmError> {
+    let mut bytes = edits.read(path)?.unwrap_or_default();
+    if bytes.last().is_some_and(|last| *last != b'\n') {
+        bytes.push(b'\n');
+    }
+    bytes.extend(entry.as_bytes());
+    edits.write(path, bytes)
 }
 
 /// `append_log_locked` — 이미 `log_write_lock(path)` 를 쥔 쪽의 덧붙이기. 잠금을 잡지 않는다.
@@ -263,15 +268,18 @@ pub(crate) mod tests {
         assert!(d.path().join(".project_manager").join(".local").join("log.lock").is_file());
     }
 
-    /// 측정 `log.append`: 바이트 그대로(CRLF), 부모 폴더를 만들고 잠금 파일을 남긴다. 잠금 쥔 쪽의 덧붙이기는 잠금 파일을 만들지 않는다.
+    /// 바이트 그대로(CRLF) 끝에 더한다. 편집의 덧붙이기는 줄바꿈으로 끝나지 않은 글에 줄바꿈을 먼저 더하고, 잠금 쥔 쪽의 덧붙이기는 잠금
+    /// 파일을 만들지 않는다.
     #[test]
-    fn append_log_writes_bytes_under_the_shared_lock() {
+    fn appending_keeps_the_bytes() {
         let d = TempDir::new();
         let current = d.path().join(".project_manager").join("wiki").join("log").join("current.md");
-        append_log(&current, "## 줄\r\n본문\n").unwrap();
-        append_log(&current, "둘\n").unwrap();
-        assert_eq!(std::fs::read(&current).unwrap(), "## 줄\r\n본문\n둘\n".as_bytes());
-        assert_eq!(names(&d.path().join(".project_manager").join(".local")), ["log.lock"]);
+        append_log_locked(&current, "## 줄\r\n본문").unwrap();
+        let mut edits = Edits::in_repo(d.path());
+        append_entry(&mut edits, &current, "\n둘\n").unwrap();
+        append_entry(&mut edits, &current, "셋\n").unwrap();
+        edits.write_files().unwrap();
+        assert_eq!(std::fs::read(&current).unwrap(), "## 줄\r\n본문\n\n둘\n셋\n".as_bytes());
         let other = d.path().join("other").join("current.md");
         append_log_locked(&other, "a").unwrap();
         append_log_locked(&other, "b\r\n").unwrap();
@@ -281,7 +289,7 @@ pub(crate) mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let expected = crate::fs::DEFAULT_APPEND_MODE & !current_umask();
-            assert_eq!(std::fs::metadata(&current).unwrap().permissions().mode() & 0o777, expected);
+            assert_eq!(std::fs::metadata(&other).unwrap().permissions().mode() & 0o777, expected);
         }
     }
 

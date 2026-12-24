@@ -4,11 +4,10 @@
 //! Python 은 출처 셋을 프로세스 캐시에 둔다. Rust 는 캐시를 두지 않고 판정마다 새로 읽는다(3단계 설계 P12). 같은 명령 안에서
 //! 판정과 승인 안내는 한 번 읽은 목록을 함께 쓴다.
 
-use crate::board_git::{self, board_git_lock};
-use crate::ctx::Ctx;
-use crate::fs::{board_lock, is_absent, read_text, write_atomic, FsError};
+use crate::record_push::Edits;
+use crate::fs::{is_absent, read_text, FsError};
 use crate::out::Out;
-use crate::paths::{areas_file, display, drafts_dir, leases_file, rel_to_repo, tickets_dir};
+use crate::paths::{areas_file, display, leases_file, rel_to_repo, tickets_dir};
 use crate::ticket_store::{issued_id_from, load_ticket_soft, sorted_glob};
 use pm_core::areas_rules::{clear_prefix_cell_text, parse_areas_text, row_get};
 use pm_core::exit::{EngineError, PmError};
@@ -34,12 +33,12 @@ pub struct ScannedTicket {
     pub path: PathBuf,
 }
 
-/// `_scan_prefix_tickets(home, skipped)` — 상태 폴더 다섯과 `.drafts` 의 이름 순 `T-*.md`. 못 읽은 파일은 경고 한 줄 뒤 둘째 목록에
+/// `_scan_prefix_tickets(home, skipped)` — 상태 폴더의 이름 순 `T-*.md`. 못 읽은 파일은 경고 한 줄 뒤 둘째 목록에
 /// 싣는다. 발행 ID 나 번호를 정하지 못한 파일은 건너뛴다.
 pub fn scan_prefix_tickets(home: &Home, out: &Out) -> Result<(Vec<ScannedTicket>, Vec<PathBuf>), EngineError> {
     let mut found = Vec::new();
     let mut skipped = Vec::new();
-    let dirs = STATUS_DIRS.iter().map(|status| tickets_dir(home).join(status)).chain([drafts_dir(home)]);
+    let dirs = STATUS_DIRS.iter().map(|status| tickets_dir(home).join(status));
     for dir in dirs {
         for path in sorted_glob(&dir, "T-*.md")? {
             let Some((fm, _)) = load_ticket_soft(home, &path, out) else {
@@ -305,29 +304,13 @@ pub fn revalidate_prefix_user_ack(
     )))
 }
 
-/// `_areas_clear_prefix_cell` — board git 잠금과 board 잠금 안에서 등록부의 접두 칸이 `prefix` 와 정확히 같은 행의 그 칸을
-/// 비우고, board git 이면 등록부만 `message` 로 커밋한다. 등록부가 없으면 0.
-pub fn clear_prefix_cell(ctx: &Ctx, prefix: &str, message: &str) -> Result<usize, PmError> {
-    let home = &ctx.home;
-    board_git_lock(home, ctx.env, || {
-        board_lock(home, || {
-            let path = areas_file(home)?;
-            let text = match read_text(&path) {
-                Ok(text) => text,
-                Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(0),
-                Err(error) => return Err(EngineError::from(error).into()),
-            };
-            let (new_text, cleared) = clear_prefix_cell_text(&text, prefix);
-            if cleared > 0 {
-                write_atomic(&path, new_text.as_bytes()).map_err(EngineError::from)?;
-                // Python 은 커밋하지 않아 비운 셀이 원격에 오르지 않는다(설계와 다른 점, 재현 기록). 바꾼 등록부만 커밋하고
-                // 올리기는 다음 동기에 맡긴다(고쳐 쓰기와 같은 꼴).
-                if board_git::enabled(home, ctx.env)? {
-                    board_git::stage_and_commit(ctx.git, home, ctx.out, message, &[path], &mut Vec::new(), None)
-                        .map_err(|error| error.into_engine())?;
-                }
-            }
-            Ok(cleared)
-        })
-    })
+/// `_areas_clear_prefix_cell` — 등록부의 접두 칸이 `prefix` 와 정확히 같은 행의 그 칸을 비운다. 비운 행의 수(등록부가 없으면 0).
+pub fn clear_prefix_cell(edits: &mut Edits, home: &Home, prefix: &str) -> Result<usize, PmError> {
+    let path = areas_file(home)?;
+    let Some(text) = edits.read_text(&path)? else { return Ok(0) };
+    let (new_text, cleared) = clear_prefix_cell_text(&text, prefix);
+    if cleared > 0 {
+        edits.write_text(&path, &new_text)?;
+    }
+    Ok(cleared)
 }

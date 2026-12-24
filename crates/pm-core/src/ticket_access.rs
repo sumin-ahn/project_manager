@@ -108,7 +108,7 @@ pub fn ticket_is_mine(
             }
         }
     }
-    if status == "open" {
+    if matches!(status, "draft" | "open") {
         let owner = ticket_owner(inputs, fm);
         if let (Some(me), Some(owner)) = (inputs.my_user.filter(|u| !u.is_empty()), owner.as_deref()) {
             return Ok(owner == me);
@@ -130,7 +130,7 @@ pub fn in_default_view(
     let Some(my_session) = inputs.my_slot.filter(|s| !s.is_empty()) else {
         return ticket_is_mine(&probe, status, fm, Some(""), multi_user, false);
     };
-    if status == "open" {
+    if matches!(status, "draft" | "open") {
         let created_by = match fm.get("created_by") {
             Some(v) if v.truthy() => py_strip(&py_str(v)).to_string(),
             _ => String::new(),

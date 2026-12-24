@@ -1,28 +1,31 @@
-//! `pm log tail|archive|checkpoint|ctx-guidance|snapshot` (Python `cli/log.py` 의 `cmd_tail`·`cmd_archive`·`cmd_checkpoint`·
+//! `pm log add|tail|archive|checkpoint|ctx-guidance|snapshot` (Python `cli/log.py` 의 `cmd_tail`·`cmd_archive`·`cmd_checkpoint`·
 //! `cmd_ctx_guidance`·`cmd_snapshot` 과 파서).
 //!
-//! log 를 바꾸는 쓰기(조각 쓰기와 `current.md` 교체, checkpoint 덧붙이기)는 모두 log 잠금 안이다. Python 판과 다른 곳(R5-02 설계
+//! `add` 와 `archive` 는 원격까지 올린 뒤에 파일을 바꾼다. checkpoint 는 이 PC 의 log 에만 덧붙인다(log 잠금 안). Python 판과 다른 곳(R5-02 설계
 //! 10장): `current.md` 가 없으면 rc 2 `(… — migrate 먼저)` 가 아니라 엔진 오류 `기록 파일 없음`(다른 동작 9), 틀린 항목 날짜는
-//! traceback 대신 날짜를 적은 엔진 오류(11), 조각을 쓴 뒤 교체가 실패하면 그 조각을 지우고 엔진 오류(12), checkpoint 의 파일 확인이
+//! traceback 대신 날짜를 적은 엔진 오류(11), checkpoint 의 파일 확인이
 //! 잠금 안(13), 안내 글의 명령 표기가 `pm log`·`pm bootstrap`(15)이다. checkpoint 본문(수동·압축 경계)은 `pm_infra::checkpoint`,
 //! 복구 글은 `pm_infra::session_snapshot` 이다(R7-04). `migrate` 는 옮기지 않는다.
 
 use crate::cli::{flag, value, PmCommand};
+use crate::record::record;
+use crate::text_arg::read_text_arg;
 use clap::{ArgMatches, Command};
 use pm_core::ctx_recovery::{build_ctx_guard_guidance, hook_envelope, CheckpointTrigger, GuidanceLevel};
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::log_entries::split_entries;
+use pm_core::log_entries::{build_log_entry, split_entries};
+use pm_infra::clock::today_local;
 use pm_infra::checkpoint::{append_checkpoint, CheckpointOutcome, CheckpointRequest};
 use pm_infra::compaction_store::{new_implicit_boundary_id, CompactionPhase};
 use pm_infra::ctx::Ctx;
-use pm_infra::fs::{is_file, read_text_keep_newlines, FsError};
-use pm_infra::log_store::{log_write_lock, next_archive_index, replace_atomic};
+use pm_infra::fs::{is_file, read_text_keep_newlines, utf8_error_message, FsError};
+use pm_infra::log_store::{append_entry, next_archive_index};
+use pm_infra::record_push::{Edits, Place, Planned};
 use pm_infra::session_snapshot::{build_snapshot, SnapshotOutcome};
 use pm_infra::paths::{log_file, rel_to_repo};
 use pm_pycompat::pydate::{date_fromisoformat, PyDate};
 use pm_pycompat::pyfmt::{py_int, py_repr_str, py_rstrip};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// 하위 명령 이름.
 pub const LOG_COMMAND: &str = "log";
@@ -34,6 +37,15 @@ const TRIGGER_VALUES: [&str; 2] = ["compaction", "manual"];
 const PHASE_VALUES: [&str; 2] = ["pre", "post"];
 /// ctx-guidance `--level` 이 받는 값.
 const LEVEL_VALUES: [&str; 4] = ["warn", "warn2", "final", "precompact"];
+
+/// `pm log add` 인자.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddArgs {
+    pub kind: String,
+    pub title: String,
+    pub text: Option<String>,
+    pub task: Option<String>,
+}
 
 /// `pm log archive` 인자.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +85,7 @@ pub struct SnapshotArgs {
 /// `pm log …`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogCommand {
+    Add(AddArgs),
     Tail,
     Archive(ArchiveArgs),
     Checkpoint(CheckpointArgs),
@@ -89,6 +102,14 @@ fn positive_int(text: &str) -> Result<i64, String> {
     Ok(number)
 }
 
+/// 항목 종류. 소문자와 `-` 로 된 한 낱말이다(checkpoint 의 머리와 같은 자리에 적힌다).
+fn entry_kind(text: &str) -> Result<String, String> {
+    if text.is_empty() || !text.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+        return Err("종류는 영어 소문자와 `-` 로 된 한 낱말이다. 예: decide, fix, release".into());
+    }
+    Ok(text.to_string())
+}
+
 /// `type=int` — Python `int()` 로 읽는다(i64 밖은 해석 오류 2, 다른 동작 15).
 fn any_int(text: &str) -> Result<i64, String> {
     py_int(text).ok_or_else(|| format!("정수가 아님: {}", py_repr_str(text)))
@@ -100,6 +121,14 @@ pub fn log_command() -> Command {
         .about("log 의미단위 읽기 + 아카이브 도구.")
         .subcommand_required(true)
         .disable_help_subcommand(true)
+        .subcommand(
+            Command::new("add")
+                .about("항목 하나를 적고 원격까지 올린다. 예: pm log add fix '쿠폰 만료 오류' --task main '만료일을 하루 늦게 읽었다.'")
+                .arg(value("kind").value_name("종류").required(true).value_parser(entry_kind).help("영어 소문자 한 낱말(decide, fix, release)"))
+                .arg(value("title").value_name("제목").required(true).help("한 줄"))
+                .arg(value("text").value_name("글").allow_hyphen_values(true).help("본문. `-` 면 표준 입력에서 읽는다"))
+                .arg(value("task").long("task").value_name("이름").help("머리에 적을 task 이름")),
+        )
         .subcommand(Command::new("tail").about("current.md 의 마지막 entry 만 출력"))
         .subcommand(
             Command::new("archive")
@@ -149,6 +178,12 @@ pub fn log_command() -> Command {
 pub fn parse_log(matches: &ArgMatches) -> PmCommand {
     let (name, m) = matches.subcommand().expect("log 의 하위 명령은 필수");
     PmCommand::Log(match name {
+        "add" => LogCommand::Add(AddArgs {
+            kind: m.get_one::<String>("kind").cloned().expect("필수 인자"),
+            title: m.get_one::<String>("title").cloned().expect("필수 인자"),
+            text: m.get_one::<String>("text").cloned(),
+            task: m.get_one::<String>("task").cloned(),
+        }),
         "tail" => LogCommand::Tail,
         "archive" => LogCommand::Archive(ArchiveArgs {
             before: m.get_one::<String>("before").cloned(),
@@ -179,6 +214,7 @@ pub fn parse_log(matches: &ArgMatches) -> PmCommand {
 
 pub fn run_log(ctx: &Ctx, command: &LogCommand) -> Result<Exit, PmError> {
     match command {
+        LogCommand::Add(args) => cmd_add(ctx, args),
         LogCommand::Tail => cmd_tail(ctx),
         LogCommand::Archive(args) => cmd_archive(ctx, args),
         LogCommand::Checkpoint(args) => cmd_checkpoint(ctx, args),
@@ -211,6 +247,37 @@ fn cmd_tail(ctx: &Ctx) -> Result<Exit, PmError> {
     Ok(Exit::Success)
 }
 
+/// `pm log add` — 항목 하나를 적고 올린다. 글이 없거나 항목 머리가 든 글은 적지 않는다.
+fn cmd_add(ctx: &Ctx, args: &AddArgs) -> Result<Exit, PmError> {
+    let one_line = |name: &str, given: &str| -> Result<String, PmError> {
+        let given = given.trim();
+        if given.is_empty() || given.contains(['\r', '\n']) {
+            return Err(PmError::Reject(format!("멈춤: {name} 은 빈 글이 아닌 한 줄이다")));
+        }
+        Ok(given.to_string())
+    };
+    let title = one_line("제목", &args.title)?;
+    let task = args.task.as_deref().map(|task| one_line("task 이름", task)).transpose()?;
+    let given = args.text.as_deref().map(read_text_arg).transpose()?.unwrap_or_default().replace("\r\n", "\n");
+    let body = given.trim_matches('\n');
+    if body.trim().is_empty() {
+        return Err(PmError::Reject(format!("멈춤: 적을 글이 없다. 무엇을 왜 했는지 적는다: pm log add {} '<제목>' '<글>'. 글이 길면 '<글>' 자리에 - 를 주고 표준 입력으로 준다", args.kind)));
+    }
+    if !split_entries(body).1.is_empty() {
+        return Err(PmError::Reject("멈춤: 글에 항목 머리(`## [날짜]`)로 읽히는 줄이 있다. 항목마다 pm log add 를 따로 부른다".into()));
+    }
+    let log = log_file(&ctx.home);
+    let date = today_local(ctx.clock)?;
+    let entry = build_log_entry(&args.kind, task.as_deref(), &title, body, &date);
+    record(ctx, Place::Home, &mut |ctx, edits| {
+        if edits.read(&log)?.is_none() {
+            return Err(missing_log(ctx, &log).into());
+        }
+        append_entry(edits, &log, &entry)?;
+        Ok(Planned::Go { message: format!("log {}: {title}", args.kind), done: format!("✓ log 에 적었다: {date} {}", args.kind) })
+    })
+}
+
 /// 보관 갈래 — 날짜(엄격히 미만) 또는 최근 개수.
 enum Mode<'a> {
     Before { cutoff: PyDate, text: &'a str },
@@ -222,7 +289,7 @@ fn entry_date(date: &str) -> Result<PyDate, EngineError> {
     date_fromisoformat(date).ok_or_else(|| EngineError::new("값 오류", format!("log 항목 날짜를 읽을 수 없음: {}", py_repr_str(date))))
 }
 
-/// `cmd_archive` — 갈래·날짜 검사 뒤 log 잠금 안에서 읽고 나눠 조각을 쓰고 `current.md` 를 교체한다.
+/// `cmd_archive` — 갈래·날짜 검사 뒤 읽고 나눠, 조각과 줄인 `current.md` 를 함께 올린다.
 fn cmd_archive(ctx: &Ctx, args: &ArchiveArgs) -> Result<Exit, PmError> {
     let mode = match (&args.before, args.keep_last) {
         (Some(before), None) => match date_fromisoformat(before) {
@@ -239,11 +306,19 @@ fn cmd_archive(ctx: &Ctx, args: &ArchiveArgs) -> Result<Exit, PmError> {
         }
     };
     let log = log_file(&ctx.home);
-    log_write_lock(&log, || archive_locked(ctx, &log, &mode, args.dry_run))
+    if args.dry_run {
+        return Ok(match archive_plan(ctx, &mut Edits::in_repo(&ctx.home.root), &log, &mode, true)? {
+            Planned::Stop(exit) => exit,
+            Planned::Go { .. } => unreachable!("미리보기는 올리지 않는다"),
+        });
+    }
+    record(ctx, Place::Home, &mut |ctx, edits| archive_plan(ctx, edits, &log, &mode, false))
 }
 
-fn archive_locked(ctx: &Ctx, log: &Path, mode: &Mode, dry_run: bool) -> Result<Exit, PmError> {
-    let text = read_log(ctx, log)?;
+fn archive_plan(ctx: &Ctx, edits: &mut Edits, log: &Path, mode: &Mode, dry_run: bool) -> Result<Planned<String>, PmError> {
+    let bytes = edits.read(log)?.ok_or_else(|| missing_log(ctx, log))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|error| EngineError::from(FsError::Decode(utf8_error_message(error.as_bytes(), &error.utf8_error()))))?;
     let (preamble, entries) = split_entries(&text);
     let (old, keep, mode_line, noop) = match mode {
         Mode::Before { cutoff, text } => {
@@ -270,7 +345,7 @@ fn archive_locked(ctx: &Ctx, log: &Path, mode: &Mode, dry_run: bool) -> Result<E
     };
     let (Some(first), Some(last)) = (old.first(), old.last()) else {
         ctx.out.line(&noop);
-        return Ok(Exit::Success);
+        return Ok(Planned::Stop(Exit::Success));
     };
     let archive = log.parent().expect("log 파일은 폴더 아래에 있다").join(ARCHIVE_DIR_NAME);
     let index = next_archive_index(&archive)?;
@@ -285,42 +360,12 @@ fn archive_locked(ctx: &Ctx, log: &Path, mode: &Mode, dry_run: bool) -> Result<E
     let shown = rel_to_repo(&ctx.home, &slice);
     if dry_run {
         ctx.out.line(&format!("[dry-run] {shown} 로 {} entry 를 옮겨 확정, current.md 는 {} entry 유지.", old.len(), keep.len()));
-        return Ok(Exit::Success);
+        return Ok(Planned::Stop(Exit::Success));
     }
-    std::fs::create_dir_all(&archive).map_err(|error| EngineError::from(fs_error(error, &archive)))?;
-    write_new(&slice, &slice_body)?;
-    if let Err(error) = replace_atomic(log, &new_current) {
-        return Err(undo_slice(&slice, error).into());
-    }
-    ctx.out.line(&format!("✓ {} entry → {shown} 로 옮겨 확정. current.md {} entry 유지.", old.len(), keep.len()));
-    Ok(Exit::Success)
-}
-
-/// 경로 하나의 OS 오류(Python `str(OSError)` 꼴로 표시된다).
-fn fs_error(error: std::io::Error, path: &Path) -> FsError {
-    FsError::Io { error, path: Some(pm_infra::paths::display(path)), path2: None }
-}
-
-/// 새 조각 파일을 만들어 쓴다(있으면 `File exists`).
-fn write_new(path: &Path, text: &str) -> Result<(), EngineError> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|error| EngineError::from(fs_error(error, path)))?;
-    file.write_all(text.as_bytes()).map_err(|error| EngineError::from(fs_error(error, path)))
-}
-
-/// `current.md` 교체가 실패한 뒤 이 실행이 만든 조각을 지운다(다른 동작 12). 지우기도 실패하면 두 오류를 함께 적는다.
-fn undo_slice(slice: &PathBuf, error: FsError) -> EngineError {
-    let engine = EngineError::from(error);
-    match std::fs::remove_file(slice) {
-        Ok(()) => engine,
-        Err(cleanup) => {
-            let cleanup = fs_error(cleanup, slice);
-            engine.caused_by(format!("이 실행이 만든 조각을 지우지 못했습니다: {} ({}: {cleanup})", pm_infra::paths::display(slice), cleanup.type_name()))
-        }
-    }
+    edits.write(&slice, slice_body.into_bytes())?;
+    edits.write(log, new_current.into_bytes())?;
+    let done = format!("✓ {} entry → {shown} 로 옮겨 확정. current.md {} entry 유지.", old.len(), keep.len());
+    Ok(Planned::Go { message: format!("log archive {mode_line}"), done })
 }
 
 /// `cmd_checkpoint` — 본문은 `append_checkpoint`. 경고 줄을 표준 오류로 낸 뒤 결과 한 줄.

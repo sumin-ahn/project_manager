@@ -38,7 +38,6 @@ use std::path::{Path, PathBuf};
 
 const ARCHITECT_ROLE: &str = "architect";
 const DEVELOPER_ROLE: &str = "developer";
-const DRAFT_STATUS: &str = "draft";
 /// 기록 행 `collected_at` 이 마지막 행에 이미 있을 때(Rust 만, D5·D7).
 const COLLECTED_KEY: &str = "collected_at";
 
@@ -160,7 +159,7 @@ pub fn collect_ticket_copy(ctx: &Ctx, copy: &Path, cwd: &CopyCwd) -> Result<Tick
     finish_collect_with(ctx, tree, copy, &run_dir, &board_path, &ticket, &role, resume, replacement)
 }
 
-/// 잠금 안 돌려받음 행 덧붙이기(첫 실행만)와 board 교체(`replacement` 가 있을 때) → 동기(draft 아님) → developer 슬롯 커밋 → 자리
+/// 잠금 안 돌려받음 행 덧붙이기(첫 실행만)와 board 교체(`replacement` 가 있을 때) → 올리기 → developer 슬롯 커밋 → 자리
 /// 지우기 → 다시 실행이면 남은 정리 한 줄.
 #[allow(clippy::too_many_arguments)]
 fn finish_collect_with(
@@ -174,24 +173,19 @@ fn finish_collect_with(
     resume: bool,
     replacement: Option<(Option<&JValue>, &str)>,
 ) -> Result<TicketCollectResult, CopyError> {
-    let is_draft = locked(&ctx.home, || {
-        let Some((status, _)) = find_ticket_exact(&ctx.home, ticket)? else {
+    locked(&ctx.home, || {
+        if find_ticket_exact(&ctx.home, ticket)?.is_none() {
             return Err(CopyError::delegate(format!("돌려받을 티켓 명세가 없습니다: {ticket}")));
-        };
+        }
         if let Some((collected, text)) = replacement {
             if let Some(collected) = collected {
                 append_record(&ctx.home, collected)?;
             }
             replace_round(board_path, text)?;
         }
-        Ok(status == DRAFT_STATUS)
+        Ok(())
     })?;
-    let sync_ready = if is_draft {
-        true
-    } else {
-        let message = format!("ticket-collect {ticket} {role}");
-        rounds_mutation_sync_paths(&ctx.home, ctx.git, ctx.env, ctx.clock, ctx.out, &message, &[board_path.to_path_buf()])?
-    };
+    rounds_mutation_sync_paths(ctx, &format!("ticket-collect {ticket} {role}"), &[board_path.to_path_buf()])?;
     if role == DEVELOPER_ROLE {
         if let Some(message) = commit_developer_round_output(ctx, tree, ticket)? {
             ctx.out.line(&format!("슬롯 커밋: {ticket} — {message} ({})", display(tree)));
@@ -202,7 +196,7 @@ fn finish_collect_with(
     if resume {
         ctx.out.err_line(&format!("ticket collect: 앞선 돌려받기의 남은 정리를 마쳤습니다: {}", display(copy)));
     }
-    Ok(TicketCollectResult { changed: true, sync_ready })
+    Ok(TicketCollectResult { changed: true, sync_ready: true })
 }
 
 /// 역할별 판정의 거절.

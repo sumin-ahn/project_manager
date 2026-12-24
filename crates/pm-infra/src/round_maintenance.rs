@@ -1,13 +1,10 @@
 //! section-add·tier·design 대상 찾기, 라운드·티어 쓰기 뒤의 공유, discard 의 라운드 대기 안내 (Python `app/round_maintenance.py`).
 
-use crate::board_dashboard::refresh_board;
-use crate::board_sync::sync_best_effort;
-use crate::clock::Clock;
+use crate::ctx::Ctx;
 use crate::delegate_records::{path_parts, row_ticket_relative_dir, ticket_copy_records};
-use crate::env::Env;
-use crate::git::GitRunner;
 use crate::out::Out;
 use crate::paths::{display, resolve_lenient, resolve_pm_home_for_repo, tickets_dir, PathError};
+use crate::record_push::{push_record, Place, Planned};
 use crate::stores::{load_rounds, RoundsLoadError};
 use crate::ticket_store::{find_ticket_for_mutation, load_cluster, load_ticket_soft, FindTicketError};
 use pm_core::cluster_rules::ticket_cluster;
@@ -39,6 +36,10 @@ pub fn active_ticket_path(
         Err(FindTicketError::NotFound(message)) => {
             out.err_line(&message);
             return Ok(Err(Exit::UsageError));
+        }
+        Err(FindTicketError::Duplicate(message)) => {
+            out.err_line(&message);
+            return Ok(Err(Exit::Rejected));
         }
         Err(FindTicketError::Engine(error)) => return Err(error),
     };
@@ -74,18 +75,13 @@ pub fn section_add_owning_cluster(home: &Home, tid: &str, path: &Path, out: &Out
     Ok(load_cluster(home, &cluster, out)?.map(|_| cluster))
 }
 
-/// `_rounds_mutation_sync_paths(home, message, paths)` — 대시보드를 다시 쓰고 이 경로들만 동기한다. board 잠금 밖에서 부른다.
-pub fn rounds_mutation_sync_paths(
-    home: &Home,
-    git: &dyn GitRunner,
-    env: &Env,
-    clock: &dyn Clock,
-    out: &Out,
-    message: &str,
-    paths: &[PathBuf],
-) -> Result<bool, PmError> {
-    refresh_board(home, clock, out)?;
-    sync_best_effort(git, home, env, out, message, paths)
+/// 이미 board 에 쓴 글(라운드)을 그대로 올린다. 올리지 못하면 오류이고 글은 파일에 남는다. board 잠금 밖에서 부른다.
+pub fn rounds_mutation_sync_paths(ctx: &Ctx, message: &str, paths: &[PathBuf]) -> Result<(), PmError> {
+    let recorded = push_record(ctx, Place::Board, &mut |edits| {
+        paths.iter().try_for_each(|path| edits.include(path))?;
+        Ok(Planned::Go { message: message.to_string(), done: () })
+    })?;
+    recorded.map(|_| ()).map_err(|_| unreachable!("멈추지 않는 plan 이다"))
 }
 
 /// `_round_pending_abandon_command` — 이 대기 라운드의 돌려받지 않은 기록 행으로 만든 포기 명령. 맞는 행이 없거나 경로 꼴이

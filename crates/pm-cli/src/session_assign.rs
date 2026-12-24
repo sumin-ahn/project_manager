@@ -2,7 +2,7 @@
 //!
 //! 확인(단계 1)에서 걸린 것은 모두 모아 한 번에 내고 아무것도 쓰지 않는다.
 
-use crate::session_cmd::{interrupt_guard, is_submitted, is_target, reach_note, registered, stop, stop_if_any, wake_or_reason, watch_over, Unreached};
+use crate::session_cmd::{interrupt_guard, is_submitted, is_target, not_shared, reach_note, registered, stop, stop_if_any, wake_or_reason, watch_over, Unreached};
 use crate::text_arg::read_text_arg;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::harness_ctx_rules::ctx_value;
@@ -19,15 +19,17 @@ use pm_infra::delegate_config::{resolve_delegate, Resolved};
 use pm_infra::fs::{exclusive_file_lock_interruptible, DEFAULT_LOCK_MODE};
 use pm_infra::paths::{assign_lock_file, resolve_lenient, slot_path, tickets_dir};
 use pm_infra::pool_store::{edit_records, Records};
-use pm_infra::round_maintenance::rounds_mutation_sync_paths;
-use pm_infra::round_store::reserve_round;
-use pm_infra::session_board::{open_work, records_of, round_shown, TicketFacts};
+use pm_infra::record_push::{push_record, Place, Planned};
+use pm_infra::round_store::next_round_path;
+use pm_infra::session_board::{open_work, records_of, round_path, round_shown, TicketFacts};
 use pm_infra::session_commit::slot_changes;
 use pm_infra::session_harness::{harness_for, session_title, Launch, SessionError, SessionState};
 use pm_infra::session_store::{post, read_seen, NewMail};
 use pm_infra::stores::local_config;
+use pm_infra::ticket_store::load_cluster;
 use pm_infra::verification::resolve;
-use std::path::{Path, PathBuf};
+use pm_pycompat::pyyaml::Value;
+use std::path::Path;
 use std::time::Duration;
 
 pub struct AssignArgs {
@@ -50,6 +52,8 @@ const CHECKPOINT_KEY: &str = "ctx.checkpoint_at_pct";
 /// 맡길 티켓 하나와 쓸 라운드.
 struct PlannedTicket {
     id: String,
+    /// 단계 1 이 본 것.
+    facts: TicketFacts,
     /// 이 티켓에 라운드를 낸 세션들의 이름.
     submitted_by: Vec<String>,
     round: PlannedRound,
@@ -59,7 +63,7 @@ enum PlannedRound {
     /// 제출하지 않은 라운드를 이어 쓴다.
     Continue(String),
     /// 단계 1 에서 만든 빈 양식으로 새 라운드를 연다.
-    Open(String),
+    Open { round: String, form: String },
 }
 
 /// 단계 1 의 결과.
@@ -68,6 +72,8 @@ struct Plan {
     name: SessionName,
     slot: String,
     cluster: String,
+    /// 단계 1 이 본 묶음 기록.
+    cluster_record: Option<Value>,
     /// 출력 첫 줄의 대상과 난이도.
     target: String,
     scale: String,
@@ -100,7 +106,14 @@ pub(crate) fn cmd_assign(ctx: &Ctx, args: &AssignArgs) -> Result<Exit, PmError> 
         if guard.interrupted() {
             return Ok(None);
         }
-        let rounds = open_rounds(ctx, &plan)?;
+        let rounds = match open_rounds(ctx, &plan) {
+            Ok(rounds) => rounds,
+            Err(PmError::Reject(_)) if guard.interrupted() => return Ok(None),
+            Err(error) => return Err(not_shared(error, "맡기지 않았다")),
+        };
+        if guard.interrupted() {
+            return Ok(None);
+        }
         let recorded = record_work(ctx, &plan, &chosen, &rounds)?;
         let reached = reach_session(ctx, &plan, &chosen, &recorded)?;
         assign_lines(ctx, &plan, &chosen, &rounds, &recorded, reached.is_ok())?;
@@ -163,7 +176,7 @@ fn plan_assign(ctx: &Ctx, args: &AssignArgs, targets: &[String], text: String) -
         match plan_round(ctx, role, ticket)? {
             Ok(round) => {
                 let submitted_by = ticket.rounds.iter().flat_map(|round| submit_records(&round.text)).map(|record| record.by).collect();
-                planned.push(PlannedTicket { id: ticket.id.clone(), submitted_by, round });
+                planned.push(PlannedTicket { id: ticket.id.clone(), facts: ticket.clone(), submitted_by, round });
             }
             Err(problem) => problems.push(problem),
         }
@@ -175,6 +188,7 @@ fn plan_assign(ctx: &Ctx, args: &AssignArgs, targets: &[String], text: String) -
         slot: slot.expect("걸린 것이 없으면 슬롯이 있다"),
         target: if review { cluster.clone() } else { targets.join(" ") },
         scale: if review { format!("티켓 {}건", planned.len()) } else { format!("tier: {}", if chosen.hard { "hard" } else { "normal" }) },
+        cluster_record: load_cluster(&ctx.home, &cluster, ctx.out)?,
         cluster,
         name: chosen,
         tickets: planned,
@@ -356,7 +370,11 @@ fn plan_round(ctx: &Ctx, role: &str, ticket: &TicketFacts) -> Result<Result<Plan
             for warning in &form.warnings {
                 ctx.out.err_line(warning);
             }
-            Ok(Ok(PlannedRound::Open(form.text)))
+            let path = match next_round_path(&tickets_dir(&ctx.home), &ticket.id, role)? {
+                Ok(path) => path,
+                Err(error) => return Ok(Err(format!("{}: {error}", ticket.id))),
+            };
+            Ok(Ok(PlannedRound::Open { round: format!("{}/{}", ticket.id, file_name(&path)), form: form.text }))
         }
         Err(RoundFormError::Rounds(error)) => Ok(Err(format!("{}: {}", ticket.id, error.to_string().replace("<T-NNNN>", &ticket.id)))),
         Err(RoundFormError::Engine(error)) => Err(error.into()),
@@ -419,28 +437,28 @@ fn checkpoint_at(ctx: &Ctx) -> Result<i64, PmError> {
 
 // ── 단계 3 ───────────────────────────────────────────────────────────────
 
-/// 라운드를 열고 올린다. 티켓 차례의 `<티켓>/<파일>` 이다. 올리지 못해도 연 파일은 남아 다음 `assign` 이 이어 쓴다.
+/// 라운드를 열고 올린다. 티켓 차례의 `<티켓>/<파일>` 이다. 올리지 못하면 연 라운드가 없다.
 fn open_rounds(ctx: &Ctx, plan: &Plan) -> Result<Vec<String>, PmError> {
-    let tickets = tickets_dir(&ctx.home);
-    let role = plan.name.role.as_str();
-    let (mut rounds, mut opened): (Vec<String>, Vec<PathBuf>) = (Vec::new(), Vec::new());
-    for ticket in &plan.tickets {
-        match &ticket.round {
-            PlannedRound::Continue(round) => rounds.push(round.clone()),
-            PlannedRound::Open(form) => {
-                let path = reserve_round(&ctx.home, &tickets, &ticket.id, role, form)?.map_err(|error| stop(format!("{} 의 라운드를 열지 못했다. {error}", ticket.id)))?;
-                rounds.push(format!("{}/{}", ticket.id, file_name(&path)));
-                opened.push(path);
+    let opened = plan.tickets.iter().any(|ticket| matches!(ticket.round, PlannedRound::Open { .. }));
+    if opened {
+        let recorded = push_record(ctx, Place::Board, &mut |edits| {
+            // 원격을 받아 다시 불렸으면 단계 1 의 확인과 양식이 낡았을 수 있다.
+            if load_cluster(&ctx.home, &plan.cluster, ctx.out)? != plan.cluster_record {
+                return Err(stop(format!("그 사이 묶음 기록 {} 이 바뀌었다", plan.cluster)));
             }
-        }
+            for ticket in &plan.tickets {
+                if !TicketFacts::load(ctx, &ticket.id)?.is_ok_and(|now| now.same(&ticket.facts)) {
+                    return Err(stop(format!("그 사이 {} 이 바뀌었다", ticket.id)));
+                }
+                if let PlannedRound::Open { round, form } = &ticket.round {
+                    edits.write(&round_path(ctx, round), form.clone().into_bytes())?;
+                }
+            }
+            Ok(Planned::Go { message: format!("session assign {} {}", plan.name.full, plan.target), done: () })
+        })?;
+        recorded.unwrap_or_else(|_| unreachable!("멈추지 않는 plan 이다"));
     }
-    if !opened.is_empty() {
-        let message = format!("session assign {} {}", plan.name.full, plan.target);
-        if !rounds_mutation_sync_paths(&ctx.home, ctx.git, ctx.env, ctx.clock, ctx.out, &message, &opened)? {
-            return Err(stop("연 라운드를 board 저장소에 기록하지 못했다. 위의 까닭을 풀고 같은 명령을 다시 부르면 그 라운드를 이어 쓴다"));
-        }
-    }
-    Ok(rounds)
+    Ok(plan.tickets.iter().map(|ticket| match &ticket.round { PlannedRound::Continue(round) | PlannedRound::Open { round, .. } => round.clone() }).collect())
 }
 
 fn file_name(path: &Path) -> String {

@@ -826,6 +826,10 @@ fn install_judge_names_each_remaining_item() {
     let dest = scene.root().join("dest");
     let run = scene.lab.import(&["--new", &dest.display().to_string(), "--harness", "claude"]);
     assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(judge(Harness::Claude, &dest), Vec::<String>::new(), "설치가 첫 커밋까지 한다");
+    // 첫 커밋이 없는 홈.
+    crate::common::git(&scene.lab.tmp, &dest, &["update-ref", "-d", "HEAD"]);
+    crate::common::git(&scene.lab.tmp, &dest, &["read-tree", "--empty"]);
     assert_names(&judge(Harness::Claude, &dest), &["커밋 수가 하나가 아니다", "커밋 안 된 변경", "어댑터 파일이 커밋에 없다"]);
     scene.lab.commit(&dest);
     assert_eq!(judge(Harness::Claude, &dest), Vec::<String>::new());

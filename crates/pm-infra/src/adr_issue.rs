@@ -1,38 +1,24 @@
 //! ADR 발행 (Python `app/adr_issue.py`).
 //!
-//! 번호 매기기, 개정 대상 ADR 찾기, 발행 계획(쓰기 없음)과 적용(새 ADR → 대상 back-ref → README 색인 → log 항목)을 둔다. Python 판과
-//! 다른 곳(R5-02 설계 10장): 계획 단계의 경고 다섯(대상 없음, 머리말 없음, README 없음, 절 없음, 행 없음)이 쓰기 전 엔진 오류다(다른
-//! 동작 1). 새 ADR 파일은 있는 파일을 덮어쓰지 않고(다른 동작 24), 대상 ADR·README 는 같은 폴더 임시 파일을 쓴 뒤 이름 바꾸기로
-//! 권한을 이어 교체한다(다른 동작 23, 사용자에게 보임). 그 귀결 둘: Unix 에서는 읽기 전용 README·대상 ADR 도 rc 0 으로 바뀌고 권한이
-//! 이어진다(Python 은 rc 1 부분 실패). 링크인 대상 ADR 은 링크 자리가 일반 파일로 바뀌고 링크가 가리키던 파일은 그대로다(Python 은
-//! 링크 대상 파일을 고친다. 홈 밖 파일을 쓰지 않으려는 것). Windows 는 읽기 전용 대상으로의 이름 바꾸기가 거절되어(읽기 전용 무시
-//! 깃발을 주지 않음) Python 과 같은 그 단계의 부분 실패(rc 1)다.
+//! 번호 매기기, 개정 대상 ADR 찾기, 발행 편집(새 ADR, 대상의 back-ref, README 색인, log 항목)을 둔다. 파일은 올린 뒤에 바뀐다. 원격이
+//! 앞서면 편집을 다시 짜므로 번호도 다시 매긴다. Python 판과 다른 곳(R5-02 설계 10장): 대상 없음, 머리말 없음, README 없음, 절 없음,
+//! 행 없음은 쓰기 전 엔진 오류다(다른 동작 1).
 
-use crate::fs::{is_dir, is_file, read_text, rewrite_keep_mode, FsError};
+use crate::fs::{is_dir, is_file};
 use crate::fnmatch::glob_names;
-use crate::log_store::append_log;
+use crate::log_store::append_entry;
 use crate::paths::display;
+use crate::record_push::Edits;
 use crate::ticket_store::sorted_glob;
 use pm_core::adr_rules::{
     adr_filename, adr_id, apply_lifecycle_backref, build_adr_file, build_decide_log_entry, insert_accepted_row,
     move_or_append_backref_row, AdrMeta, LifecycleVerb, ReadmeRuleError,
 };
 use pm_core::exit::{EngineError, PmError};
-use pm_pycompat::pyfmt::py_repr_str_list;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// 번호가 있는 ADR 파일(`[0-9]*.md`).
 const NUMBERED_GLOB: &str = "[0-9]*.md";
-/// 적용 단계 이름(차례대로).
-const STEP_ADR: &str = "신규 ADR 파일";
-const STEP_TARGETS: &str = "대상 back-ref";
-const STEP_README: &str = "README 색인";
-const STEP_LOG: &str = "log decide entry";
-const STEPS: [&str; 4] = [STEP_ADR, STEP_TARGETS, STEP_README, STEP_LOG];
-/// 수행 완료 단계가 없을 때 적는 값(Python `done or ['없음']`).
-const NONE_DONE: &str = "없음";
-
 /// `pm adr new` 의 입력(인자 검사를 지난 값).
 #[derive(Debug, Clone, Default)]
 pub struct AdrInput {
@@ -48,14 +34,13 @@ pub struct AdrInput {
     pub tags: Vec<String>,
 }
 
-/// 발행 계획 — 쓸 파일 넷의 경로와 바이트.
+/// 편집에 넣은 발행. 번호, 새 ADR, back-ref 를 적은 대상, log 항목.
 #[derive(Debug, Clone)]
 pub struct AdrPlan {
     pub number: u64,
     pub adr_path: PathBuf,
     pub adr_text: String,
-    pub target_edits: Vec<(PathBuf, String)>,
-    pub readme_text: String,
+    pub targets: Vec<PathBuf>,
     pub log_entry: String,
 }
 
@@ -111,8 +96,15 @@ fn lifecycle_targets(input: &AdrInput) -> impl Iterator<Item = (LifecycleVerb, u
         .chain(input.supersedes.iter().map(|n| (LifecycleVerb::Supersedes, *n)))
 }
 
-/// `AdrIssuer.plan` — 쓰기 없이 계획한다. 대상 파일 없음·머리말 없음·README 없음·README 규칙 위반은 엔진 오류(다른 동작 1).
-pub fn plan_adr(decisions_dir: &Path, readme: &Path, date: &str, input: &AdrInput) -> Result<AdrPlan, EngineError> {
+/// `AdrIssuer.plan` — 발행을 편집에 넣는다. 대상 파일 없음·머리말 없음·README 없음·README 규칙 위반은 엔진 오류(다른 동작 1).
+pub fn plan_adr(
+    edits: &mut Edits,
+    decisions_dir: &Path,
+    readme: &Path,
+    log_file: &Path,
+    date: &str,
+    input: &AdrInput,
+) -> Result<AdrPlan, PmError> {
     let number = next_adr_number(decisions_dir)?;
     let new_id = adr_id(number);
     let meta = AdrMeta {
@@ -128,81 +120,37 @@ pub fn plan_adr(decisions_dir: &Path, readme: &Path, date: &str, input: &AdrInpu
         tags: &input.tags,
     };
     let adr_text = build_adr_file(number, &meta);
-    let mut target_edits = Vec::new();
+    let mut targets = Vec::new();
     for (verb, target) in lifecycle_targets(input) {
         let Some(path) = find_target_file(decisions_dir, target)? else {
             return Err(EngineError::new(
                 "OS 오류",
                 format!("{} 대상 {} 파일을 decisions/ 에서 못 찾음 — 발행 중단", verb_name(verb), adr_id(target)),
-            ));
+            )
+            .into());
         };
-        let original = read_text(&path)?;
+        let original = edits.read_text(&path)?.unwrap_or_default();
         let Some(edited) = apply_lifecycle_backref(&original, &new_id, verb) else {
-            return Err(EngineError::new("값 오류", format!("{} frontmatter 파싱 실패 — 발행 중단", adr_id(target))));
+            return Err(EngineError::new("값 오류", format!("{} frontmatter 파싱 실패 — 발행 중단", adr_id(target))).into());
         };
-        target_edits.push((path, edited));
+        edits.write_text(&path, &edited)?;
+        if !targets.contains(&path) {
+            targets.push(path);
+        }
     }
-    if !is_file(readme)? {
-        return Err(EngineError::new("OS 오류", format!("README({}) 부재 — 발행 중단", display(readme))));
+    if !is_file(readme).map_err(EngineError::from)? {
+        return Err(EngineError::new("OS 오류", format!("README({}) 부재 — 발행 중단", display(readme))).into());
     }
-    let mut readme_text = insert_accepted_row(&read_text(readme)?, number, &input.slug, &input.title, date, &input.tags).map_err(readme_rule)?;
+    let mut readme_text = insert_accepted_row(&edits.read_text(readme)?.unwrap_or_default(), number, &input.slug, &input.title, date, &input.tags).map_err(readme_rule)?;
     for (verb, target) in lifecycle_targets(input) {
         readme_text = move_or_append_backref_row(&readme_text, target, &new_id, verb).map_err(readme_rule)?;
     }
-    Ok(AdrPlan {
-        number,
-        adr_path: decisions_dir.join(adr_filename(number, &input.slug)),
-        adr_text,
-        target_edits,
-        readme_text,
-        log_entry: build_decide_log_entry(number, &input.title, date),
-    })
-}
-
-/// 새 파일을 만들어 쓴다(있으면 `File exists`).
-fn create_new(path: &Path, text: &str) -> Result<(), FsError> {
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|error| FsError::io(error, path))?;
-    file.write_all(text.as_bytes()).map_err(|error| FsError::io(error, path))
-}
-
-/// 단계 하나를 돌린다. 실패 글은 Python `str(OSError)` 꼴이다.
-fn run_step(step: &str, plan: &AdrPlan, readme: &Path, log_file: &Path) -> Result<(), String> {
-    let fs_text = |error: FsError| error.to_string();
-    match step {
-        STEP_ADR => create_new(&plan.adr_path, &plan.adr_text).map_err(fs_text),
-        STEP_TARGETS => {
-            for (path, text) in &plan.target_edits {
-                rewrite_keep_mode(path, text.as_bytes()).map_err(fs_text)?;
-            }
-            Ok(())
-        }
-        STEP_README => rewrite_keep_mode(readme, plan.readme_text.as_bytes()).map_err(fs_text),
-        _ => append_log(log_file, &format!("\n{}", plan.log_entry)).map_err(|error| match error {
-            PmError::Engine(engine) => engine.detail,
-            PmError::Reject(text) => text,
-        }),
-    }
-}
-
-/// `AdrIssuer.apply` — decisions 폴더를 만들고 네 단계를 차례로. 단계가 실패하면 수행·미수행 단계를 적은 `RuntimeError` 다(앞 단계의
-/// 파일은 바뀐 채, 실패 파일은 원래 바이트).
-pub fn apply_adr(plan: &AdrPlan, decisions_dir: &Path, readme: &Path, log_file: &Path) -> Result<(), EngineError> {
-    std::fs::create_dir_all(decisions_dir).map_err(|error| EngineError::from(FsError::io(error, decisions_dir)))?;
-    for (index, step) in STEPS.iter().enumerate() {
-        if let Err(cause) = run_step(step, plan, readme, log_file) {
-            let done: Vec<&str> = if index == 0 { vec![NONE_DONE] } else { STEPS[..index].to_vec() };
-            return Err(EngineError::new(
-                "실행 오류",
-                format!(
-                    "ADR 발행 부분 실패 — '{step}' 단계에서 중단({cause}). 수행 완료: {} · 미수행: {}. 미수행 단계를 손으로 마저 적용하라 \
-(신규 ADR 파일은 가장 먼저 기록되므로 결정 본문은 보존됨).",
-                    py_repr_str_list(&done),
-                    py_repr_str_list(&STEPS[index..])
-                ),
-            ));
-        }
-    }
-    Ok(())
+    edits.write_text(readme, &readme_text)?;
+    let adr_path = decisions_dir.join(adr_filename(number, &input.slug));
+    edits.write_text(&adr_path, &adr_text)?;
+    let log_entry = build_decide_log_entry(number, &input.title, date);
+    append_entry(edits, log_file, &format!("\n{log_entry}"))?;
+    Ok(AdrPlan { number, adr_path, adr_text, targets, log_entry })
 }
 
 #[cfg(test)]
@@ -253,8 +201,17 @@ mod tests {
             }
         }
 
+        fn planned(&self, slug: &str, amends: &[u64]) -> Result<(AdrPlan, Edits), EngineError> {
+            let mut edits = Edits::in_repo(self._dir.path());
+            match plan_adr(&mut edits, &self.decisions, &self.readme(), &self.log, "2026-07-19", &self.input(slug, amends)) {
+                Ok(plan) => Ok((plan, edits)),
+                Err(PmError::Engine(error)) => Err(error),
+                Err(error) => panic!("{error:?}"),
+            }
+        }
+
         fn plan(&self, slug: &str, amends: &[u64]) -> Result<AdrPlan, EngineError> {
-            plan_adr(&self.decisions, &self.readme(), "2026-07-19", &self.input(slug, amends))
+            self.planned(slug, amends).map(|(plan, _)| plan)
         }
 
         fn names(&self) -> Vec<String> {
@@ -295,9 +252,9 @@ mod tests {
     #[test]
     fn issue_new_adr_amending_target_end_to_end() {
         let wiki = Wiki::new();
-        let plan = wiki.plan("atomize", &[61]).unwrap();
+        let (plan, edits) = wiki.planned("atomize", &[61]).unwrap();
         assert_eq!(plan.number, 62);
-        apply_adr(&plan, &wiki.decisions, &wiki.readme(), &wiki.log).unwrap();
+        edits.write_files().unwrap();
         let new_text = std::fs::read_to_string(wiki.decisions.join("0062-atomize.md")).unwrap();
         assert_eq!(new_text, plan.adr_text);
         assert!(new_text.contains("amends: [ADR-0061]\nrelated: [ADR-0061]\n") && new_text.contains("# ADR-0062 — 원자화 결정"));
@@ -330,8 +287,8 @@ mod tests {
             pm_core::wiki_lint::adr_lifecycle_findings(&adrs)
         };
         assert!(lifecycle(&wiki).is_empty());
-        let plan = wiki.plan("amend-it", &[61]).unwrap();
-        apply_adr(&plan, &wiki.decisions, &wiki.readme(), &wiki.log).unwrap();
+        let (_, edits) = wiki.planned("amend-it", &[61]).unwrap();
+        edits.write_files().unwrap();
         assert!(lifecycle(&wiki).is_empty(), "{:?}", lifecycle(&wiki));
     }
 
@@ -342,30 +299,6 @@ mod tests {
         let before = wiki.snapshot();
         assert_eq!(wiki.plan("noop", &[61]).unwrap().number, 62);
         assert_eq!(wiki.snapshot(), before);
-    }
-
-    /// `test_apply_partial_failure_reports_done_and_remaining` 바꿔 옮김 — README 교체 임시 이름 자리에 폴더를 두어 셋째 단계가 실패한다.
-    /// 새 ADR 과 대상은 바뀐 채, README 와 log 는 원래 바이트다.
-    #[test]
-    fn apply_partial_failure_reports_done_and_remaining() {
-        let wiki = Wiki::new();
-        let before = wiki.snapshot();
-        let plan = wiki.plan("partial", &[61]).unwrap();
-        let blocker = wiki.decisions.join(format!(".README.md.{}.tmp", std::process::id()));
-        std::fs::create_dir(&blocker).unwrap();
-        std::fs::write(blocker.join("x"), "").unwrap();
-        let error = apply_adr(&plan, &wiki.decisions, &wiki.readme(), &wiki.log).unwrap_err();
-        assert_eq!(error.kind, "실행 오류");
-        assert!(error.detail.starts_with("ADR 발행 부분 실패 — 'README 색인' 단계에서 중단("), "{}", error.detail);
-        assert!(
-            error.detail.contains(". 수행 완료: ['신규 ADR 파일', '대상 back-ref'] · 미수행: ['README 색인', 'log decide entry']. 미수행 단계를 손으로"),
-            "{}",
-            error.detail
-        );
-        assert!(wiki.decisions.join("0062-partial.md").exists());
-        let after = wiki.snapshot();
-        assert_eq!((after.1, after.3), (before.1, before.3));
-        assert_ne!(after.2, before.2);
     }
 
     /// 다른 동작 1 — 대상 파일 없음·머리말 없음·README 없음·README 행 없음은 계획 단계 오류(쓰기 0).
@@ -389,17 +322,5 @@ mod tests {
         let mut expected = names;
         expected.retain(|name| name != "README.md");
         assert_eq!(now, expected);
-    }
-
-    /// 다른 동작 24 — 같은 이름의 새 ADR 파일이 있으면 첫 단계에서 멈추고 덮어쓰지 않는다.
-    #[test]
-    fn apply_does_not_overwrite_existing_new_adr() {
-        let wiki = Wiki::new();
-        let plan = wiki.plan("dup", &[]).unwrap();
-        std::fs::write(&plan.adr_path, "남의 것\n").unwrap();
-        let error = apply_adr(&plan, &wiki.decisions, &wiki.readme(), &wiki.log).unwrap_err();
-        assert!(error.detail.contains("'신규 ADR 파일' 단계에서 중단(") && error.detail.contains("수행 완료: ['없음'] · 미수행: ['신규 ADR 파일', '대상 back-ref', 'README 색인', 'log decide entry']"), "{}", error.detail);
-        assert_eq!(std::fs::read_to_string(&plan.adr_path).unwrap(), "남의 것\n");
-        assert_eq!(std::fs::read_to_string(wiki.readme()).unwrap(), README);
     }
 }

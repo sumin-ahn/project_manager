@@ -1,7 +1,6 @@
-//! 경로 범위 커밋 (Python `infra/git.py` 의 `git_scope_*`). 한 쓰기가 만진 경로만 stage·commit 한다.
+//! 커밋할 경로의 범위 (Python `infra/git.py` 의 `git_scope_*`).
 //!
-//! git 호출은 `git::git_scope_run`(30초)이다. 시간 초과는 `StepError::TimedOut` 으로 올려 부르는 쪽이 판정으로 받는다
-//! (best-effort 의 보류 경고). 띄우기 실패와 뜻 없는 종료 코드는 엔진 오류다. 있음 확인은 없음(`NotFound`·`NotADirectory`)만
+//! git 호출은 `git::git_scope_run`(30초)이다. 시간 초과는 `StepError::TimedOut` 으로 올려 부르는 쪽이 판정으로 받는다. 띄우기 실패와 뜻 없는 종료 코드는 엔진 오류다. 있음 확인은 없음(`NotFound`·`NotADirectory`)만
 //! 거짓이고 그 밖의 OS 오류는 엔진 오류다.
 
 use crate::board_git::path_exists;
@@ -123,7 +122,7 @@ fn is_directory(repo: &Path, rel: &str) -> Result<bool, EngineError> {
 }
 
 /// `_git_scope_ignored` — `.gitignore` 에 걸리는 경로. 전체를 한 번 물어 매치가 있을 때만 경로별로 가른다.
-fn ignored(runner: &dyn GitRunner, repo: &Path, pathspec: &[String]) -> Result<Vec<String>, StepError> {
+pub fn ignored(runner: &dyn GitRunner, repo: &Path, pathspec: &[String]) -> Result<Vec<String>, StepError> {
     if pathspec.is_empty() {
         return Ok(Vec::new());
     }
@@ -205,25 +204,6 @@ pub fn stageable(runner: &dyn GitRunner, repo: &Path, pathspec: &[String]) -> Re
     Ok(result)
 }
 
-/// `git_scope_stage_and_commit` — `add -A --` 와 `commit -m … --` 쌍. 커밋이 생겼는지는 부르는 쪽이 HEAD 로 판정한다
-/// (Python 과 같이 두 호출의 종료 코드는 보지 않는다).
-pub fn stage_and_commit(
-    runner: &dyn GitRunner,
-    repo: &Path,
-    message: &str,
-    pathspec: &[String],
-    after_stage: &mut dyn FnMut() -> Result<(), StepError>,
-) -> Result<(), StepError> {
-    let mut add = vec!["add", "-A", "--"];
-    add.extend(pathspec.iter().map(String::as_str));
-    step_run(runner, repo, &add)?;
-    after_stage()?;
-    let mut commit = vec!["commit", "-m", message, "--"];
-    commit.extend(pathspec.iter().map(String::as_str));
-    step_run(runner, repo, &commit)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,21 +214,6 @@ mod tests {
     fn stage(h: &GitHome, pathspec: &[&str]) -> Vec<String> {
         let declared: Vec<String> = pathspec.iter().map(|p| p.to_string()).collect();
         stageable(&RealGit::new(&h.env).unwrap(), h.board(), &declared).map_err(StepError::into_engine).unwrap()
-    }
-
-    #[test]
-    fn deleted_directory_is_expanded_so_the_deletion_is_committed() {
-        let h = GitHome::new();
-        std::fs::create_dir_all(h.board().join("src")).unwrap();
-        std::fs::write(h.board().join("src/a.md"), "a\n").unwrap();
-        h.git(&["add", "-A"]);
-        h.git(&["commit", "-qm", "src"]);
-        std::fs::remove_dir_all(h.board().join("src")).unwrap();
-        let pathspec = stage(&h, &["src"]);
-        assert_eq!(pathspec, ["src/a.md"]);
-        let git = RealGit::new(&h.env).unwrap();
-        stage_and_commit(&git, h.board(), "rm src", &pathspec, &mut || Ok(())).map_err(StepError::into_engine).unwrap();
-        assert!(!h.git(&["ls-tree", "-r", "--name-only", "HEAD"]).contains("src/a.md"), "삭제가 커밋에 실려야 한다");
     }
 
     #[test]
@@ -267,7 +232,7 @@ mod tests {
     #[test]
     fn missing_ignored_and_nested_paths_are_dropped() {
         let h = GitHome::new();
-        std::fs::write(h.board().join(".gitignore"), format!("{}*.local\n", pm_core::board_git_rules::GITIGNORE_BLOCK)).unwrap();
+        std::fs::write(h.board().join(".gitignore"), "*.local\n").unwrap();
         std::fs::write(h.board().join("x.local"), "x\n").unwrap();
         std::fs::create_dir_all(h.board().join("nested/.git")).unwrap();
         std::fs::write(h.board().join("nested/f.md"), "f\n").unwrap();
@@ -298,25 +263,16 @@ mod tests {
     }
 
     #[test]
-    fn scope_pathspec_excludes_outside_and_drafts() {
+    fn scope_pathspec_excludes_outside_and_listed_folders() {
         let h = GitHome::new();
         let paths = vec![
             h.ticket("open", "T-0001-a.md"),
-            h.board().join("tickets/.drafts/T-0009-d.md"),
+            h.board().join("tickets/done/T-0009-d.md"),
             h.dir.path().join("outside.md"),
             h.ticket("open", "T-0001-a.md"),
         ];
-        assert_eq!(scope_pathspec(h.board(), &paths, &["tickets/.drafts/"]).unwrap(), ["tickets/open/T-0001-a.md"]);
+        assert_eq!(scope_pathspec(h.board(), &paths, &["tickets/done/"]).unwrap(), ["tickets/open/T-0001-a.md"]);
         assert_eq!(scope_relpath(h.board(), h.board()).unwrap().as_deref(), Some("."));
     }
 
-    #[test]
-    fn timeout_is_step_timeout() {
-        let h = GitHome::new();
-        let git = ScriptedGit::new().answer(&["add", "-A", "--", "a"], || {
-            Err(GitError::Timeout { argv: vec!["git".into()], after: BOARD_GIT_TIMEOUT })
-        });
-        let result = stage_and_commit(&git, h.board(), "m", &["a".to_string()], &mut || Ok(()));
-        assert!(matches!(result, Err(StepError::TimedOut(_))));
-    }
 }

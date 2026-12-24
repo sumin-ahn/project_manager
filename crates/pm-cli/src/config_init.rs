@@ -14,10 +14,10 @@ use pm_infra::install_files::DestRoot;
 
 /// `cmd_init` — 기록 읽기·카드 자리 확인 → board init → 카드 그리기 → 다시 열기 알림. 그리기 오류는 `[중단]` 줄과 종료 코드 1
 /// (카드 0), 그 밖의 실패는 엔진 오류다.
-pub(crate) fn config_init(ctx: &Ctx, args: &InitArgs) -> Result<Exit, PmError> {
+pub(crate) fn config_init(ctx: &Ctx, args: &InitArgs, importing: bool) -> Result<Exit, PmError> {
     let root = DestRoot::pin(&ctx.home.root).map_err(EngineError::from)?;
     let targets = card_targets(&root, ctx.out).map_err(EngineError::from)?;
-    let exit = board_init(ctx, args)?;
+    let exit = board_init(ctx, args, importing)?;
     if exit != Exit::Success {
         return Ok(exit);
     }

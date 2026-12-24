@@ -216,7 +216,7 @@ pub fn cmd_show(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
     let (out, env, git, id) = (ctx.out, ctx.env, ctx.git, args.id.as_str());
     let (status, path) = match find_ticket(home, id, out) {
         Ok(found) => found,
-        Err(FindTicketError::NotFound(msg)) => {
+        Err(FindTicketError::NotFound(msg) | FindTicketError::Duplicate(msg)) => {
             out.err_line(&msg);
             return Ok(Exit::UsageError);
         }
@@ -276,7 +276,7 @@ fn print_ticket_remote_mismatch(
         None => "behind 판정불가".into(),
     };
     out.err_line(&format!(
-        "⚠ {ticket_id} 로컬 사본 stale — 로컬 status={local_status} · 원격-추적 status={remote_status}({gap}). `pm board list` 로 board-git freshness 를 확인하거나 board pull 후 재조회하라."
+        "⚠ {ticket_id} 로컬 사본 stale — 로컬 status={local_status} · 원격-추적 status={remote_status}({gap}). `pm board list` 로 board-git freshness 를 확인하거나 `pm bootstrap` 으로 받은 뒤 재조회하라."
     ));
     Ok(())
 }

@@ -76,19 +76,29 @@ pub fn reserve_round_locked(tickets_dir: &Path, ticket_id: &str, role: &str, con
     }
 }
 
-/// 잠금 안 몫 — 폴더를 만들고 훑어 최대 순번 + 1(없으면 1)을 배타 생성한다.
-fn reserve_in(directory: &Path, role: &str, content: &str) -> Result<Result<PathBuf, RoundsError>, EngineError> {
-    std::fs::create_dir_all(directory).map_err(|error| FsError::io(error, directory))?;
+/// 다음 순번의 라운드 파일 자리(파일은 만들지 않는다). 기록을 올리는 plan 안에서 부른다.
+pub fn next_round_path(tickets_dir: &Path, ticket_id: &str, role: &str) -> Result<Result<PathBuf, RoundsError>, EngineError> {
+    match checked_directory(tickets_dir, ticket_id, role) {
+        Ok(directory) => next_in(&directory, role),
+        Err(error) => Ok(Err(error)),
+    }
+}
+
+fn next_in(directory: &Path, role: &str) -> Result<Result<PathBuf, RoundsError>, EngineError> {
     let existing = match scanned(directory)? {
         Ok(existing) => existing,
         Err(error) => return Ok(Err(error)),
     };
     let ordinal = existing.iter().map(|item| item.0).max().map_or(1, |highest| highest.saturating_add(1));
-    let name = match round_filename(ordinal, role) {
-        Ok(name) => name,
+    Ok(round_filename(ordinal, role).map(|name| directory.join(name)))
+}
+
+fn reserve_in(directory: &Path, role: &str, content: &str) -> Result<Result<PathBuf, RoundsError>, EngineError> {
+    std::fs::create_dir_all(directory).map_err(|error| FsError::io(error, directory))?;
+    let path = match next_in(directory, role)? {
+        Ok(path) => path,
         Err(error) => return Ok(Err(error)),
     };
-    let path = directory.join(name);
     Ok(create_reserved(&path, content)?.map(|()| path))
 }
 
@@ -490,21 +500,17 @@ mod tests {
         assert_eq!((mode(&path), std::fs::read_to_string(&path).unwrap()), (expected, "또".to_string()));
     }
 
-    /// Windows: 읽기 전용 대상의 교체는 오류 5 이고 대상은 그대로, 임시 파일은 지운다(설계 6.4절, Python 과 같은 표지).
+    /// Windows 도 읽기 전용 대상을 바꾼다. 임시 파일은 남지 않는다.
     #[cfg(windows)]
     #[test]
-    fn replace_round_on_a_readonly_target_is_refused_on_windows() {
+    fn replace_round_replaces_a_readonly_target_on_windows() {
         let b = board();
         let path = reserve(&b, "developer", None).unwrap();
         let mut permissions = std::fs::metadata(&path).unwrap().permissions();
         permissions.set_readonly(true);
-        std::fs::set_permissions(&path, permissions.clone()).unwrap();
-        let error = replace_round(&path, "또").unwrap_err();
-        permissions.set_readonly(false);
         std::fs::set_permissions(&path, permissions).unwrap();
-        assert_eq!(error.kind, "OS 오류");
-        assert!(error.detail.contains(" (os error 5)"), "{}", error.detail);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), seed("developer"));
+        replace_round(&path, "또").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "또");
         assert_eq!(names(&folder(&b)), ["01-developer.md"]);
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! 커밋은 자기가 고친 파일만 한다. 끊기거나 실패한 뒤 다시 부르면 이미 한 커밋을 건너뛰고 이어 간다.
 
-use crate::session_cmd::{interrupt_guard, is_target, registered, stop, stop_if_any, wake_or_reason, Unreached};
+use crate::session_cmd::{interrupt_guard, is_target, not_shared, registered, stop, stop_if_any, wake_or_reason, Unreached};
 use crate::text_arg::read_text_arg;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::review_contract::review_collect_problem;
@@ -21,8 +21,7 @@ use pm_infra::git_scope::nested_git;
 use pm_infra::paths::{session_file, slot_path};
 use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::process::InterruptGuard;
-use pm_infra::round_maintenance::rounds_mutation_sync_paths;
-use pm_infra::round_store::replace_round;
+use pm_infra::record_push::{push_record, Place, Planned};
 use pm_infra::session_board::{records_of, round_path, shown, TicketFacts};
 use pm_infra::session_commit::{commit_files, run_submit_tests, slot_changes, split_changes, tree_problem, with_slot_lock, CommitOutcome};
 use pm_infra::session_store::{post, read_seen, NewMail};
@@ -81,7 +80,11 @@ pub(crate) fn cmd_submit(ctx: &Ctx, args: &SubmitArgs) -> Result<Exit, PmError> 
     if args.commit_only {
         return Ok(Exit::Success);
     }
-    close_rounds(ctx, &plan)?;
+    match close_rounds(ctx, &plan) {
+        Ok(()) => {}
+        Err(PmError::Reject(_)) if guard.interrupted() => return Ok(Exit::Interrupted),
+        Err(error) => return Err(not_shared(error, "맡은 일은 그대로다")),
+    }
     finish_work(ctx, &plan, &summary)
 }
 
@@ -362,7 +365,7 @@ fn review_summary(ctx: &Ctx, plan: &Plan, tree: &Path) -> Result<String, PmError
 
 // ── 단계 3, 4 ────────────────────────────────────────────────────────────
 
-/// 라운드 끝에 제출 기록을 적고 올린다. 올리지 못하면 처음 바이트로 되돌린다.
+/// 라운드 끝에 제출 기록을 적고 올린다. 올리지 못하면 라운드는 그대로다.
 fn close_rounds(ctx: &Ctx, plan: &Plan) -> Result<(), PmError> {
     let records = records_of(ctx)?;
     let commits = commits_of(&records, plan);
@@ -386,24 +389,23 @@ fn close_rounds(ctx: &Ctx, plan: &Plan) -> Result<(), PmError> {
         pm: pm_core::ENGINE_REV.to_string(),
         extra: Vec::new(),
     };
-    let mut before = Vec::new();
-    for item in &plan.works {
-        let path = round_path(ctx, item.work.round.as_deref().unwrap_or_default());
-        let text = read_text_keep_newlines(&path).map_err(EngineError::from)?;
-        replace_round(&path, &with_submit_record(&text, &record))?;
-        before.push((path, text));
-    }
-    let message = format!("session submit {} {}", plan.row.name, plan.targets().join(" "));
-    let paths: Vec<_> = before.iter().map(|(path, _)| path.clone()).collect();
-    let synced = rounds_mutation_sync_paths(&ctx.home, ctx.git, ctx.env, ctx.clock, ctx.out, &message, &paths);
-    if matches!(synced, Ok(true)) {
-        return Ok(());
-    }
-    for (path, text) in &before {
-        replace_round(path, text)?;
-    }
-    synced?;
-    Err(stop("라운드를 board 저장소에 기록하지 못해 되돌렸다. 커밋은 남아 있다. 위의 까닭을 풀고 같은 명령을 다시 부른다"))
+    let recorded = push_record(ctx, Place::Board, &mut |edits| {
+        for item in &plan.works {
+            // 원격을 받아 다시 불렸으면 라운드나 티켓이 달라졌을 수 있다.
+            let ticket = TicketFacts::load(ctx, &item.ticket.id)?.map_err(stop)?;
+            if let Some(problem) = round_problem(&Submitting { work: item.work.clone(), ticket })? {
+                return Err(stop(problem));
+            }
+            let path = round_path(ctx, item.work.round.as_deref().unwrap_or_default());
+            let text = edits.read_text(&path)?.ok_or_else(|| stop(format!("라운드 파일 {} 이 없다", shown(ctx, &path))))?;
+            edits.write_text(&path, &with_submit_record(&text, &record))?;
+            edits.include(&path)?;
+        }
+        // 원격에도 같은 라운드의 글이 있으면 겹친 곳을 표시해 이 세션이 고치게 한다.
+        edits.mark_conflicts();
+        Ok(Planned::Go { message: format!("session submit {} {}", plan.row.name, plan.targets().join(" ")), done: () })
+    })?;
+    recorded.map(|_| ()).map_err(|_| unreachable!("멈추지 않는 plan 이다"))
 }
 
 /// 맡은 일을 지우고 PM 에게 알린다. PM 을 깨우지 못해도 제출은 끝난 것이다.

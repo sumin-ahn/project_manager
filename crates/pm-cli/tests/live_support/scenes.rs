@@ -151,16 +151,16 @@ fn round(scene: &Scene, home: &Path, slot: &Path, role: &str, body: &str) {
 pub fn claim_by_hand(scene: &Scene, home: &Path) -> PathBuf {
     let folder = |number: &'static str| ["--task", TASK, "--repo", HOME_REPO, "--slot", number];
     ok(scene, home, &[&["board", "new", "live cycle probe", "--touches", PROBE][..], &folder("2")].concat());
-    let open = std::fs::read_dir(rel(home, TICKETS).join("open")).unwrap().flatten().map(|entry| entry.path());
-    let path = open.into_iter().find(|path| path.file_name().unwrap().to_string_lossy().starts_with("T-0001")).unwrap();
+    let drafts = std::fs::read_dir(rel(home, TICKETS).join("draft")).unwrap().flatten().map(|entry| entry.path());
+    let path = drafts.into_iter().find(|path| path.file_name().unwrap().to_string_lossy().starts_with("T-0001")).unwrap();
     let mut text = std::fs::read_to_string(&path).unwrap();
     for (heading, body) in [("목표", "`probe.txt` 한 줄을 더한다."), ("인터페이스", "없음."), ("결정", "없음."), ("참고", "- 없음"), ("완료 조건 (Definition of Done)", "- [x] `probe.txt` 커밋")] {
         text = fill_section(&text, heading, body);
     }
     std::fs::write(&path, text).unwrap();
-    ok(scene, home, &["board", "tier", "T-0001", "pm-direct"]);
     ok(scene, home, &[&["board", "cluster", "new", "probe", "--tickets", "T-0001"][..], &folder("1")].concat());
     ok(scene, home, &["board", "promote", "T-0001"]);
+    ok(scene, home, &["board", "tier", "T-0001", "pm-direct"]);
     ok(scene, home, &[&["board", "claim", "T-0001"][..], &folder("2")].concat());
     ok(scene, home, &["worktree", "switch", &format!("{HOME_REPO}_2"), "task/probe"]);
     rel(home, &format!("work/{HOME_REPO}_2"))

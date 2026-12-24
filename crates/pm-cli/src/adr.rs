@@ -1,7 +1,7 @@
 //! `pm adr new|contradiction-lint` (Python `cli/adr_cmd.py`·`cli/contradiction_lint.py`).
 //!
-//! `new` 차례(R5-02 설계 7.1절): slug·ID 검사(rc 2) → author 해소 → 날짜 → 계획(쓰기 없음, 대상·README 규칙 위반은 엔진 오류) →
-//! 개정이면 모순 범위를 쓰기 전에 모음(다른 동작 4) → 미리보기 또는 적용 → 성공 글 → 개정이면 표준 오류에 모순 안내 → 손작업 안내.
+//! `new` 차례(R5-02 설계 7.1절): slug·ID 검사(rc 2) → author 해소 → 날짜 → 개정이면 모순 범위를 쓰기 전에 모음(다른 동작 4) →
+//! 편집 짜기(대상·README 규칙 위반은 엔진 오류) → 미리보기 또는 올리기 → 성공 글 → 개정이면 표준 오류에 모순 안내 → 손작업 안내.
 //! 경고 줄은 없다(Python 의 경고 다섯은 쓰기 전 엔진 오류, 다른 동작 1). `contradiction-lint` 는 ID 를 `parse_adr_num` 으로 읽고
 //! 틀리면 rc 2(다른 동작 5), 새 ADR 파일이 없으면 엔진 오류(6)다. 끝 줄바꿈이 붙은 slug 는 쓰기 전에 rc 2 다(28).
 
@@ -10,12 +10,13 @@ use clap::{ArgAction, ArgMatches, Command};
 use pm_core::adr_rules::{adr_id, parse_adr_num, validate_slug};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_infra::adr_contradiction::{adr_title, build_prompt, collect_reference_scope, default_scope_files, format_advisory};
-use pm_infra::adr_issue::{apply_adr, find_target_file, plan_adr, AdrInput};
+use pm_infra::adr_issue::{find_target_file, plan_adr, AdrInput};
 use pm_infra::clock::today_local;
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::read_text;
 use pm_infra::lease_store::identity_tag;
 use pm_infra::paths::{decisions_dir, display, log_file};
+use pm_infra::record_push::{push_record, Edits, Place, Planned};
 use pm_pycompat::pyfmt::{py_isspace, py_strip};
 
 /// 하위 명령 이름.
@@ -24,7 +25,7 @@ const SCOPES: [&str; 2] = ["internal-process", "mission"];
 const STATUSES: [&str; 2] = ["proposed", "accepted"];
 const README_NAME: &str = "README.md";
 const REMAINING_WORK: &str =
-    "\n남은 PM 손작업: ADR 본문 서술(Context/Decision/Consequences/References) + README 개정 요약 cell + log decide 본문 + git commit.";
+    "\n남은 PM 손작업: ADR 본문 서술(Context/Decision/Consequences/References) + README 개정 요약 cell + log decide 본문을 채운 뒤 `pm session submit '<제목>'`.";
 
 /// `pm adr new` 인자.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,25 +182,32 @@ fn cmd_new(ctx: &Ctx, args: &AdrNewArgs) -> Result<Exit, PmError> {
     let decisions = decisions_dir(&ctx.home);
     let readme = decisions.join(README_NAME);
     let date = today_local(ctx.clock)?;
-    let plan = plan_adr(&decisions, &readme, &date, &input)?;
+    let log = log_file(&ctx.home);
+    let mut preview = Edits::in_repo(&ctx.home.root);
+    let mut plan = plan_adr(&mut preview, &decisions, &readme, &log, &date, &input)?;
     let targets: Vec<u64> = input.amends.iter().chain(&input.supersedes).copied().collect();
     // 모순 범위는 쓰기 전에 모은다(읽기 실패가 ADR 을 쓴 뒤에 나지 않게, 다른 동작 4). 그래서 이 실행이 쓰는 새 ADR·README·log 는
     // 범위에 들지 않는다. 제목에 개정 대상 wikilink 가 들면 Python(쓴 뒤 모음)은 그 셋을 안내하고 여기는 세지 않는다(다른 동작 30).
     let scope = if targets.is_empty() { None } else { Some(collect_reference_scope(&ctx.home.root, &targets, &default_scope_files(&ctx.home)?)?) };
-    let new_id = adr_id(plan.number);
     if args.dry_run {
+        let new_id = adr_id(plan.number);
         ctx.out.line(&format!("[dry-run] 발행 예정: {new_id} → {}", display(&plan.adr_path)));
         ctx.out.line("\n── 신규 ADR 파일 ──");
         ctx.out.line(&plan.adr_text);
-        for (path, _) in &plan.target_edits {
+        for path in &plan.targets {
             ctx.out.line(&format!("── back-ref 기록: {} ──", file_name(path)));
         }
         ctx.out.line("\n── log decide entry ──");
         ctx.out.line(&plan.log_entry);
     } else {
-        apply_adr(&plan, &decisions, &readme, &log_file(&ctx.home))?;
-        ctx.out.line(&format!("✓ {new_id} 발행 → {}", file_name(&plan.adr_path)));
-        for (path, _) in &plan.target_edits {
+        let recorded = push_record(ctx, Place::Home, &mut |edits| {
+            let done = plan_adr(edits, &decisions, &readme, &log, &date, &input)?;
+            Ok(Planned::Go { message: format!("adr new {}", adr_id(done.number)), done })
+        })?
+        .unwrap_or_else(|_| unreachable!("멈추지 않는 plan 이다"));
+        plan = recorded.done;
+        ctx.out.line(&format!("✓ {} 발행 → {}{}", adr_id(plan.number), file_name(&plan.adr_path), recorded.note));
+        for path in &plan.targets {
             ctx.out.line(&format!("  ✓ back-ref 기록: {}", file_name(path)));
         }
         ctx.out.line("  ✓ README 색인 갱신");
@@ -207,7 +215,7 @@ fn cmd_new(ctx: &Ctx, args: &AdrNewArgs) -> Result<Exit, PmError> {
     }
     if let Some(scope) = scope {
         let target_ids: Vec<String> = targets.iter().map(|n| adr_id(*n)).collect();
-        ctx.out.err_line(&format!("\n{}", format_advisory(&new_id, &target_ids, &scope)));
+        ctx.out.err_line(&format!("\n{}", format_advisory(&adr_id(plan.number), &target_ids, &scope)));
     }
     ctx.out.line(REMAINING_WORK);
     Ok(Exit::Success)

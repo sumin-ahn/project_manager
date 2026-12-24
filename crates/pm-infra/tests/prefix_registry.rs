@@ -5,7 +5,7 @@
 //! 홈은 인라인(`.project_manager/wiki/tickets`), 등록부는 `.project_manager/areas.md`. 임시 폴더는 버려질 때 지운다.
 
 use pm_core::exit::PmError;
-use pm_infra::areas_store::{areas_append, id_prefix, registered_prefixes, registered_repo_names, NewAreaRow};
+use pm_infra::areas_store::{id_prefix, registered_prefixes, registered_repo_names, NewAreaRow};
 use pm_infra::lease_store::task_prefix;
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::home_at;
@@ -462,13 +462,13 @@ fn task_prefix_reads_from_tasks_collection() {
 
 // ── 등록부 쓰기 자리(test_board_root.py) ───────────────────────────────────
 
-/// board 분리 홈에서 `areas_append` 는 `board/areas.md` 에 쓰고 옛 자리(`.project_manager/areas.md`)에는 쓰지 않는다.
+/// board 분리 홈에서 등록부의 새 행은 `board/areas.md` 에 쓰고 옛 자리(`.project_manager/areas.md`)에는 쓰지 않는다.
 #[test]
 fn areas_append_follows_board_root_when_separated() {
     let board = Board::new();
     std::fs::create_dir_all(board.root.join(".project_manager/board/tickets/open")).unwrap();
     let row = NewAreaRow { repo: "pay", prefix: "PAY", git: "", owner: "alice", base: "", protected: "", area_owner: "" };
-    areas_append(&board.home(), &row).unwrap();
+    crate::areas_edit::append(&board.home(), &row).unwrap();
     assert!(board.root.join(".project_manager/board/areas.md").exists());
     assert!(!board.root.join(".project_manager/areas.md").exists());
 }

@@ -1,10 +1,10 @@
 //! `pm board init` — 클론마다 한 번의 준비: 등록부 행, local.conf, pm_state, board submodule 설정 (Python `cli/board_init.py`).
 //!
-//! 확인과 거절은 모두 등록부·local.conf 쓰기보다 앞선다. 잠금 순서는 board 잠금 → local.conf 잠금이고 board 동기는 board 잠금 밖에서
-//! 부른다. PM 홈 pre-push 훅(`pm` 을 부르는 짧은 훅 파일)은 자기 `.git` 의 훅 폴더에 쓴다(R7-06). `runtime.py` 줄은 쓰지 않는다(P4). Python 판과 다른 곳:
+//! 확인과 거절은 모두 등록부·local.conf 쓰기보다 앞선다. 등록부의 변경은 올린 뒤에 이 PC 에 남는다. PM 홈 pre-push 훅(`pm` 을 부르는 짧은 훅 파일)은 자기 `.git` 의 훅 폴더에 쓴다(R7-06). `runtime.py` 줄은 쓰지 않는다(P4). Python 판과 다른 곳:
 //! local.conf 를 읽지 못하면(UTF-8 아님 등) 등록부를 바꾸기 전에 멈추고(D7), 첫 행 좌표나 같은 저장소 행을 구할 때 홈이 자기 git 저장소의 최상위가
 //! 아니면 거절하며(D5), submodule 설정 실패는 엔진 오류다(D8).
 
+use crate::record::record;
 use crate::cli::InitArgs;
 use crate::task_args::actor_session_override;
 use pm_core::areas_rules::{row_get, validate_repo_name, AREAS_CELL_BREAKERS, SELF_COORDINATES_UNKNOWN};
@@ -13,10 +13,9 @@ use pm_core::git_hook_rules::HOME_HOOK_INSTALLED;
 use pm_core::ticket_access::AreaRow;
 use pm_core::ticket_rules::validate_prefix;
 use pm_infra::areas_store::{
-    areas_append_locked, areas_set_cell_locked, id_prefix, registered_prefixes, require_home_git_top, self_repo_coordinates, NewAreaRow,
+    append_row, id_prefix, registered_prefixes, require_home_git_top, self_repo_coordinates, set_cell, NewAreaRow,
 };
-use pm_infra::board_git::configure_board_submodule;
-use pm_infra::board_sync::sync_best_effort;
+use pm_infra::board_git::{self, configure_board_submodule};
 use pm_infra::clock::today_local;
 use pm_infra::conf_lint::lint_local_conf_keys;
 use pm_infra::conf_store::write_init_local_conf;
@@ -26,6 +25,7 @@ use pm_infra::fs::{board_lock, is_absent, read_text, write_atomic, FsError};
 use pm_infra::lease_store::{leased_sessions, user_name};
 use pm_infra::paths::{areas_file, display, leases_file, rel_to_repo, wiki_dir};
 use pm_infra::prefix_registry::{require_prefix_user_ack, revalidate_prefix_user_ack};
+use pm_infra::record_push::{Edits, Place, Planned};
 use pm_infra::stores::{areas_rows, local_config};
 use pm_infra::ticket_lint::LintCtx;
 use pm_infra::verification::home_rows;
@@ -35,7 +35,6 @@ use std::path::Path;
 /// 완료 안내(`INIT_GUIDE`, Python 글 그대로). `{mode}`·`{id_line}` 자리를 채운다.
 pub(crate) const INIT_GUIDE: &str = "─ init 완료 — 이 clone setup 끝 ({mode}) ─\n  3계층: 엔진(upstream) / 공유상태(main: board·status·log·ADR) / per-clone 로컬(pm_state·local.conf · git-ignored)\n  규칙: 내구 진실은 공유 채널에만 · pm_state 는 버려도 되는 로컬 · 공유 파일 직접 난편집 금지\n  ID:   {id_line}\n";
 const PREFIX_SURFACE: &str = "board init --prefix";
-const SYNC_MESSAGE: &str = "init areas 등록";
 const PM_STATE_FILE: &str = "pm_state.md";
 const PM_STATE_TEMPLATE_FILE: &str = "pm_state.template.md";
 const DATE_TOKEN: &str = "{{DATE}}";
@@ -96,14 +95,9 @@ fn unregistered_clone_notice(ctx: &Ctx, repo_name: &str, rows: &[AreaRow]) -> Re
     })
 }
 
-/// board 잠금 안 판정과 쓰기의 결과(등록부를 썼는가, 행 판정 글).
-struct Registered {
-    wrote_areas: bool,
-    message: String,
-}
-
-/// `pm board init` — 등록부 행 등록, local.conf, pm_state, submodule 설정, 완료 안내.
-pub(crate) fn board_init(ctx: &Ctx, args: &InitArgs) -> Result<Exit, PmError> {
+/// `pm board init` — 등록부 행 등록, local.conf, pm_state, submodule 설정, 완료 안내. `importing` 은 `pm import` 안의 호출이다. 그때
+/// board 를 떼지 않은 홈이면 등록부 파일만 쓴다(그 저장소의 커밋은 import 나 사용자가 한다).
+pub(crate) fn board_init(ctx: &Ctx, args: &InitArgs, importing: bool) -> Result<Exit, PmError> {
     let requested = args.prefix.as_deref().filter(|prefix| !prefix.is_empty());
     let mut precheck = None;
     if let Some(prefix) = requested {
@@ -114,11 +108,19 @@ pub(crate) fn board_init(ctx: &Ctx, args: &InitArgs) -> Result<Exit, PmError> {
     }
     let owner_task = actor_session_override(ctx, args.task.as_deref())?;
     let repo_name = init_repo_name(ctx, args.repo.as_deref())?;
-    let registered = board_lock(&ctx.home, || register_locked(ctx, args, requested, precheck.as_deref(), owner_task.as_deref(), &repo_name))?;
-    if registered.wrote_areas {
-        sync_best_effort(ctx.git, &ctx.home, ctx.env, ctx.out, SYNC_MESSAGE, &[areas_file(&ctx.home)?])?;
+    let plan = |ctx: &Ctx, edits: &mut Edits| register(ctx, edits, args, requested, precheck.as_deref(), owner_task.as_deref(), &repo_name);
+    if importing && !board_git::enabled(&ctx.home, ctx.env)? {
+        let message = board_lock(&ctx.home, || {
+            let mut edits = Edits::in_repo(&ctx.home.root);
+            let message = plan(ctx, &mut edits)?;
+            edits.write_files()?;
+            Ok(message)
+        })?;
+        ctx.out.line(&message);
+    } else {
+        record(ctx, Place::Board, &mut |ctx, edits| Ok(Planned::Go { message: "init areas 등록".to_string(), done: plan(ctx, edits)? }))?;
     }
-    ctx.out.line(&registered.message);
+    write_init_local_conf(&ctx.home)?;
     ctx.out.line("✓ local.conf: ctx 비율 (세션·prefix 는 conf 키가 아니다 — 세션=슬롯 대여 기록 · prefix=areas.md)");
     for finding in lint_local_conf_keys(&LintCtx::new(&ctx.home, ctx.env, ctx.out, ctx.git))? {
         ctx.out.line(&format!("  ⚠ {}", finding.detail));
@@ -140,15 +142,16 @@ pub(crate) fn board_init(ctx: &Ctx, args: &InitArgs) -> Result<Exit, PmError> {
     Ok(Exit::Success)
 }
 
-/// board 잠금 안 — 다시 확인, local.conf 읽기 확인(D7), 행 판정과 등록부 쓰기, local.conf 쓰기. 거절은 쓰기 0 이다.
-fn register_locked(
+/// 다시 확인, local.conf 읽기 확인(D7), 행 판정과 등록부 편집. 행 판정 글을 돌려준다.
+fn register(
     ctx: &Ctx,
+    edits: &mut Edits,
     args: &InitArgs,
     requested: Option<&str>,
     precheck: Option<&str>,
     owner_task: Option<&str>,
     repo_name: &str,
-) -> Result<Registered, PmError> {
+) -> Result<String, PmError> {
     let prefix = match (requested, precheck) {
         (Some(requested), Some(precheck)) => {
             Some(revalidate_prefix_user_ack(&ctx.home, ctx.out, requested, args.user_ack.as_deref(), precheck, PREFIX_SURFACE)?)
@@ -184,7 +187,6 @@ fn register_locked(
     let registered_cell = own_row.and_then(|row| row_get(row, "prefix")).map(py_strip).unwrap_or_default().to_string();
     let has_rows = rows.iter().any(|row| row_get(row, "repo").is_some_and(|repo| !repo.is_empty()));
     let named = args.repo.as_deref().is_some_and(|repo| !repo.is_empty());
-    let mut wrote_areas = false;
     let message = if own_row.is_none() && has_rows && !named {
         if prefix.is_some() {
             return Err(reject(format!(
@@ -205,7 +207,8 @@ fn register_locked(
         let first_row = !has_rows && repo_name == folder;
         let coordinates = if first_row { self_repo_coordinates(ctx.git, &ctx.home)? } else { None };
         let (git, base) = coordinates.clone().unwrap_or_default();
-        areas_append_locked(
+        append_row(
+            edits,
             &ctx.home,
             &NewAreaRow {
                 repo: repo_name,
@@ -217,7 +220,6 @@ fn register_locked(
                 area_owner: area_owner.as_deref().unwrap_or_default(),
             },
         )?;
-        wrote_areas = true;
         if first_row && coordinates.is_none() {
             ctx.out.err_line(SELF_COORDINATES_UNKNOWN);
         }
@@ -239,10 +241,9 @@ fn register_locked(
                 py_repr_str(prefix)
             )));
         } else {
-            if let Err(refused) = areas_set_cell_locked(&ctx.home, repo_name, "prefix", prefix)? {
+            if let Err(refused) = set_cell(edits, &ctx.home, repo_name, "prefix", prefix)? {
                 return Err(EngineError::new(refused.type_name(), refused.to_string()).into());
             }
-            wrote_areas = true;
             format!("✓ areas.md 카테고리 등록: repo={repo_name} | prefix={prefix} (기존 행의 prefix 칼럼 갱신·행 추가 없음)")
         }
     } else {
@@ -251,8 +252,7 @@ fn register_locked(
             if registered_cell.is_empty() { "(빈 칼럼 · none)" } else { &registered_cell }
         )
     };
-    write_init_local_conf(&ctx.home)?;
-    Ok(Registered { wrote_areas, message })
+    Ok(message)
 }
 
 /// `wiki/pm_state.md` 가 없고 틀이 있으면 `{{DATE}}` 를 오늘(현지)로 바꿔 쓴다(줄 끝 `\n`).
@@ -325,7 +325,7 @@ mod tests {
     /// (종료 코드 또는 엔진 오류 줄·거절 글, 표준 출력, 표준 오류).
     fn init(home: &TestHome, args: &InitArgs) -> (String, String, String) {
         let real = RealGit::new(&home.env).unwrap();
-        let code = match board_init(&home.ctx(&real), args) {
+        let code = match board_init(&home.ctx(&real), args, false) {
             Ok(exit) => exit.code().to_string(),
             Err(PmError::Engine(error)) => error.lines().join("\n"),
             Err(PmError::Reject(text)) => format!("거절: {text}"),
@@ -359,7 +359,7 @@ mod tests {
             out,
             format!(
                 "✓ areas.md 등록: repo=home | prefix=(빈 칼럼 · none 카테고리) | owner=(미상 — --owner·--task 미지정) | area_owner=t@t | git={root} | \
-                 base=main\n✓ local.conf: ctx 비율 (세션·prefix 는 conf 키가 아니다 — 세션=슬롯 대여 기록 · prefix=areas.md)\n✓ pm_state.md 생성 \
+                 base=main (홈이 등록된 저장소 home 이라 커밋까지)\n✓ local.conf: ctx 비율 (세션·prefix 는 conf 키가 아니다 — 세션=슬롯 대여 기록 · prefix=areas.md)\n✓ pm_state.md 생성 \
                  ({template} 에서)\n✓ pre-push 훅 설치 — 자기 저장소의 .git/hooks (lint 통과 조건은 항상 · 회귀 통과 조건은 PM 홈이 담은 등록 저장소가 있을 \
                  때만)\n─ init 완료 — 이 clone setup 끝 (repo home · 카테고리 none(무prefix)) ─\n  3계층: \
                  엔진(upstream) / 공유상태(main: board·status·log·ADR) / per-clone 로컬(pm_state·local.conf · git-ignored)\n  규칙: 내구 진실은 공유 채널에만 · \
@@ -424,7 +424,7 @@ mod tests {
         init(&other, &args());
         let (code, out, _) = init(&other, &prefixed("home", Some("본체")));
         assert_eq!(code, "0");
-        assert!(out.contains("✓ areas.md 카테고리 등록: repo=home | prefix=home (기존 행의 prefix 칼럼 갱신·행 추가 없음)\n"), "{out}");
+        assert!(out.contains("✓ areas.md 카테고리 등록: repo=home | prefix=home (기존 행의 prefix 칼럼 갱신·행 추가 없음) (홈이 등록된 저장소 home 이라 커밋까지)\n"), "{out}");
         assert_eq!(rows(&other).len(), 1);
         assert_eq!(id_prefix(&other.home, None).unwrap().as_deref(), Some("home"));
         let out_sink = &other.out;
@@ -492,7 +492,7 @@ mod tests {
         assert!(out.starts_with("repo 'home' 행이 areas.md 에 없다. 이 홈과 같은 저장소(git 주소)를 가리키는 행: self. 행을 더하지 않았다.\n"), "{out}");
         let (code, out, _) = init(&home, &InitArgs { repo: Some("other".into()), owner: Some("나".into()), user: Some("사용자".into()), ..args() });
         assert_eq!(code, "0");
-        assert!(out.starts_with("✓ areas.md 등록: repo=other | prefix=(빈 칼럼 · none 카테고리) | owner=나 | area_owner=사용자 | git=(없음) | base=(없음)\n"), "{out}");
+        assert!(out.starts_with("✓ areas.md 등록: repo=other | prefix=(빈 칼럼 · none 카테고리) | owner=나 | area_owner=사용자 | git=(없음) | base=(없음) (홈이 등록된 저장소 self 이라 커밋까지)\n"), "{out}");
         assert!(rows(&home).contains(&"| other |  |  |  | 나 |  |  | 사용자 |".to_string()), "{:?}", rows(&home));
         let (code, out, _) = init(&home, &InitArgs { repo: Some("third".into()), prefix: Some("th".into()), user_ack: Some("th".into()), area: Some("셋".into()), ..args() });
         assert_eq!(code, "0");
@@ -507,36 +507,49 @@ mod tests {
         home.write(LOCAL_CONF, "identity.user=conf-user\n");
         let (_, out, _) = init(&home, &args());
         assert!(out.contains("| area_owner=conf-user |"), "{out}");
-        let other = self::home();
+        // git 설정에 이메일이 없어도 커밋은 만들 수 있는 PC(작성자를 환경 변수로 받는다).
+        let mut other = self::home();
         std::fs::write(other.root.join("user-home").join(".gitconfig"), "").unwrap();
+        other.env = pm_infra::env::Env::from_pairs(
+            other
+                .env
+                .iter()
+                .map(|(name, value)| (name.to_os_string(), value.to_os_string()))
+                .chain(["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"].map(|name| (name.into(), "t@t".into()))),
+        );
         let (code, out, _) = init(&other, &args());
         assert_eq!(code, "0");
         assert!(out.contains("| area_owner=(미상 — local.conf identity.user= / git user.email 미설정) |"), "{out}");
         assert!(rows(&other)[0].ends_with("| main |  |  |"), "{:?}", rows(&other));
     }
 
-    /// `test_t0956_init_records_self_row_coordinates`(4펼침, 바꿔 옮김) — origin 있음은 주소와 base, 분리 HEAD·자격증명 든 주소는 빈 좌표와
-    /// 사유를 뺀 안내(D6), 최상위 아님은 거절(D5, 행 없음).
+    /// `test_t0956_init_records_self_row_coordinates`(4펼침, 바꿔 옮김) — origin 있음은 주소와 base, 자격증명 든 주소는 빈 좌표와
+    /// 사유를 뺀 안내(D6), 분리 HEAD 와 최상위 아님은 거절(D5, 행 없음).
     #[test]
     fn self_row_coordinates() {
         let home = home();
         home.git(&home.home.root, &["remote", "add", "origin", "git@example.invalid:me/home.git"]);
         let (_, out, err) = init(&home, &args());
-        assert!(out.contains("| git=git@example.invalid:me/home.git | base=main\n"), "{out}");
+        assert!(out.contains("| git=git@example.invalid:me/home.git | base=main (홈이 등록된 저장소 home 이라 커밋까지)\n"), "{out}");
         assert!(!err.contains("자기 행의 git·base"), "{err}");
-        for broken in ["detached", "credentials"] {
-            let home = self::home();
-            match broken {
-                "detached" => home.git(&home.home.root, &["checkout", "-q", "--detach"]),
-                _ => home.git(&home.home.root, &["remote", "add", "origin", "https://u:p@example.invalid/x.git"]),
-            };
-            let (code, out, err) = init(&home, &args());
-            assert_eq!(code, "0", "{broken}");
-            assert!(out.contains("| git=(없음) | base=(없음)\n"), "{broken}: {out}");
-            assert!(err.starts_with(&format!("{SELF_COORDINATES_UNKNOWN}\n")), "{broken}: {err}");
-            assert!(!err.contains("최상위"), "{broken}: {err}");
-        }
+        let detached = self::home();
+        detached.git(&detached.home.root, &["checkout", "-q", "--detach"]);
+        let (code, _, _) = init(&detached, &args());
+        assert!(code.starts_with("거절: 멈춤: PM 홈 저장소가 브랜치에서 떨어져 있다."), "{code}");
+        assert!(!detached.path(AREAS).exists() && !detached.path(LOCAL_CONF).exists());
+        let credentials = self::home();
+        credentials.git(&credentials.home.root, &["remote", "add", "origin", "https://u:p@example.invalid/x.git"]);
+        let bare = display(&credentials.root.join("home-remote.git"));
+        credentials.git(&credentials.root, &["init", "-q", "--bare", &bare]);
+        credentials.git(&credentials.home.root, &["remote", "add", "backup", &bare]);
+        credentials.git(&credentials.home.root, &["push", "-q", "-u", "backup", "main"]);
+        let (code, out, err) = init(&credentials, &args());
+        assert_eq!(code, "0");
+        assert!(out.contains("| git=(없음) | base=(없음)"), "{out}");
+        assert!(err.starts_with(&format!("{SELF_COORDINATES_UNKNOWN}\n")), "{err}");
+        assert!(!err.contains("최상위"), "{err}");
         let nested = TestHome::new();
+        std::fs::remove_dir_all(nested.home.root.join(".git")).unwrap();
         nested.write(".project_manager/wiki/pm_state.template.md", TEMPLATE);
         nested.git(&nested.root, &["init", "-q"]);
         nested.git(&nested.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
@@ -550,7 +563,10 @@ mod tests {
     #[test]
     fn self_row_kept_when_filled_and_duplicate_is_loud() {
         let home = home();
-        home.git(&home.home.root, &["remote", "add", "origin", "git@example.invalid:me/home.git"]);
+        let bare = display(&home.root.join("home-remote.git"));
+        home.git(&home.root, &["init", "-q", "--bare", &bare]);
+        home.git(&home.home.root, &["remote", "add", "origin", &bare]);
+        home.git(&home.home.root, &["push", "-q", "-u", "origin", "main"]);
         home.write(AREAS, &format!("{AREAS_HEAD}| home |  | supplied |  |  |  |  |  |\n"));
         let before = home.read(AREAS);
         let (code, _, _) = init(&home, &args());

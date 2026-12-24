@@ -11,7 +11,7 @@ const DEC: &str = ".project_manager/wiki/decisions";
 const ADR1: &str = "---\ntitle: 첫 결정\ncreated: 2026-12-01\nupdated: 2026-12-01\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: []\ntags: [a]\n---\n\n# ADR-0001 — 첫 결정\n\n본문 [[ADR-0002]] 참조.\n";
 const ADR2: &str = "---\ntitle: 둘째 결정\ncreated: 2026-12-02\nupdated: 2026-12-02\nauthor: synth@example.com/t1\ntype: decision\nstatus: accepted\nscope: internal-process\nrelated: [ADR-0001]\ntags: []\n---\n\n# ADR-0002 — 둘째 결정\n\n[[ADR-0001]] 을 확장.\n";
 const README_FULL: &str = "---\ntitle: Architecture Decision Records\ntype: index\n---\n\n# Decisions (ADR)\n\n## Accepted (live · 완전 권위)\n\n| # | Title | Date | Tags |\n|---|---|---|---|\n| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n\n## Superseded (대체됨)\n\n| # | Title | superseded_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n\n## Amended (유효 · 후속이 일부 개정)\n\n| # | Title | amended_by | 무엇이 바뀌었나 |\n|---|---|---|---|\n\n## 새 ADR 추가 절차\n\n1. x\n";
-const REMAINING: &str = "\n남은 PM 손작업: ADR 본문 서술(Context/Decision/Consequences/References) + README 개정 요약 cell + log decide 본문 + git commit.\n";
+const REMAINING: &str = "\n남은 PM 손작업: ADR 본문 서술(Context/Decision/Consequences/References) + README 개정 요약 cell + log decide 본문을 채운 뒤 `pm session submit '<제목>'`.\n";
 const T: [&str; 4] = ["--title", "새 결정", "--slug", "new-one"];
 
 fn dec(name: &str) -> String {
@@ -128,7 +128,7 @@ fn amends_writes_four_files_like_python() {
     let run = h.ok(&new_args(&["--author", "u@example.com/t1", "--amends", "ADR-0001"]));
     assert_eq!(
         run.out,
-        format!("✓ ADR-0003 발행 → 0003-new-one.md\n  ✓ back-ref 기록: 0001-first.md\n  ✓ README 색인 갱신\n  ✓ log/current.md decide entry append\n{REMAINING}")
+        format!("✓ ADR-0003 발행 → 0003-new-one.md (원격이 없어 커밋까지)\n  ✓ back-ref 기록: 0001-first.md\n  ✓ README 색인 갱신\n  ✓ log/current.md decide entry append\n{REMAINING}")
     );
     assert_eq!(run.err, A05_ADVISORY);
     assert_eq!(h.read(&dec("0001-first.md")), ADR1.replace("status: accepted\n", "status: amended\namended_by: [ADR-0003]\n"));
@@ -266,118 +266,76 @@ fn non_utf8_target_blocks_before_writes() {
     assert_eq!(h.tree(), before);
 }
 
-// ── new: 단계별 도중 실패 뒤 상태(설계 9.4절) ──
+// ── new: 올리지 못함과 원격이 앞섬 ──
 
-/// 이 프로세스가 쓰는 원자 교체 임시 이름 자리에 폴더를 둔다(그 단계만 실패한다).
-fn block_temp(h: &LHome, relative_dir: &str, name: &str) {
-    h.write(&format!("{relative_dir}/.{name}.{}.tmp/x", std::process::id()), "");
-}
-
-fn partial_error(step: &str, done: &str, remaining: &str) -> String {
-    format!(
-        "ADR 발행 부분 실패 — '{step}' 단계에서 중단(PLACEHOLDER). 수행 완료: {done} · 미수행: {remaining}. 미수행 단계를 손으로 마저 적용하라 (신규 ADR 파일은 가장 먼저 기록되므로 결정 본문은 보존됨)."
-    )
-}
-
-/// 오류 글의 OS 원인 칸을 자리 표시로 바꾼다(OS 별 글).
-fn mask_cause(err: &str) -> String {
-    let (head, rest) = err.split_once("단계에서 중단(").expect("부분 실패 글");
-    let (_, tail) = rest.split_once("). 수행 완료:").expect("부분 실패 글");
-    format!("{head}단계에서 중단(PLACEHOLDER). 수행 완료:{tail}")
-}
-
-/// 둘째 단계(대상 back-ref) 실패 — 새 ADR 만 남고 대상·README·log 는 원래 바이트, rc 1.
+/// 원격에 닿지 못하거나 decisions 폴더에 쓸 수 없으면 종료 1 이고 ADR, README, log 가 그대로다.
 #[test]
-fn partial_failure_at_targets_step() {
-    let h = home("adr-p2");
-    block_temp(&h, DEC, "0001-first.md");
+fn unpushed_adr_changes_nothing() {
+    let h = home("adr-net");
+    h.commit("docs");
+    h.with_remote();
+    let before = h.documents();
+    let bare = h.tmp.0.join("remote.git");
+    std::fs::rename(&bare, h.tmp.0.join("away.git")).unwrap();
     let run = h.run(&new_args(&["--author", "u", "--amends", "1"]));
     assert_eq!((run.code, run.out.as_str()), (1, ""));
-    assert_eq!(
-        mask_cause(&run.err),
-        format!("[엔진 오류] 실행 오류: {}\n", partial_error("대상 back-ref", "['신규 ADR 파일']", "['대상 back-ref', 'README 색인', 'log decide entry']"))
-    );
-    assert!(h.exists(&dec("0003-new-one.md")));
-    assert_eq!((h.read(&dec("0001-first.md")), h.read(&dec("README.md")), h.log()), (ADR1.into(), README_FULL.into(), LOG_HEADER.into()));
-}
-
-/// 셋째 단계(README 색인) 실패 — `test_apply_partial_failure_reports_done_and_remaining` 바꿔 옮김(주입 대신 임시 이름 자리 폴더).
-#[test]
-fn apply_partial_failure_reports_done_and_remaining() {
-    let h = home("adr-p3");
-    block_temp(&h, DEC, "README.md");
-    let run = h.run(&new_args(&["--author", "u", "--amends", "1"]));
-    assert_eq!(run.code, 1);
-    assert_eq!(
-        mask_cause(&run.err),
-        format!("[엔진 오류] 실행 오류: {}\n", partial_error("README 색인", "['신규 ADR 파일', '대상 back-ref']", "['README 색인', 'log decide entry']"))
-    );
-    assert!(h.exists(&dec("0003-new-one.md")));
-    assert!(h.read(&dec("0001-first.md")).contains("amended_by: [ADR-0003]"));
-    assert_eq!((h.read(&dec("README.md")), h.log()), (README_FULL.into(), LOG_HEADER.into()));
-}
-
-/// 넷째 단계(log) 실패 — log 자리가 폴더면 앞 셋은 바뀌고 log 는 없다.
-#[test]
-fn partial_failure_at_log_step() {
-    let h = home("adr-p4");
-    std::fs::remove_file(h.path(".project_manager/wiki/log/current.md")).unwrap();
-    std::fs::create_dir_all(h.path(".project_manager/wiki/log/current.md")).unwrap();
-    let run = h.run(&new_args(&["--author", "u"]));
-    assert_eq!(run.code, 1);
-    assert_eq!(mask_cause(&run.err), format!("[엔진 오류] 실행 오류: {}\n", partial_error("log decide entry", "['신규 ADR 파일', '대상 back-ref', 'README 색인']", "['log decide entry']")));
-    assert!(h.exists(&dec("0003-new-one.md")));
-    assert!(h.read(&dec("README.md")).contains("| [0003](0003-new-one.md) |"));
-}
-
-/// 첫 단계(새 ADR 파일) 실패 — 아무 파일도 바뀌지 않는다(쓰기 권한 없는 decisions, unix).
-#[cfg(unix)]
-#[test]
-fn partial_failure_at_first_step_changes_nothing() {
-    use std::os::unix::fs::PermissionsExt;
-    let h = home("adr-p1");
-    let decisions = h.path(DEC);
-    std::fs::set_permissions(&decisions, std::fs::Permissions::from_mode(0o555)).unwrap();
-    if std::fs::write(decisions.join("probe"), "").is_ok() {
+    assert!(run.err.contains("원격에 닿지 못했다. 바뀐 것은 없다"), "{run:?}");
+    assert_eq!(h.documents(), before);
+    std::fs::rename(h.tmp.0.join("away.git"), &bare).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let decisions = h.path(DEC);
+        std::fs::set_permissions(&decisions, std::fs::Permissions::from_mode(0o555)).unwrap();
         // 권한을 무시하는 계정(root)은 이 갈래를 만들 수 없다.
-        std::fs::remove_file(decisions.join("probe")).unwrap();
+        let refused = std::fs::write(decisions.join("probe"), "").is_err();
+        let run = refused.then(|| h.run(&new_args(&["--author", "u", "--amends", "1"])));
         std::fs::set_permissions(&decisions, std::fs::Permissions::from_mode(0o755)).unwrap();
-        return;
+        if let Some(run) = run {
+            assert_eq!(run.code, 1);
+            assert!(run.err.starts_with("멈춤: 이 PC 에 쓸 수 없다: "), "{run:?}");
+            assert_eq!(h.documents(), before);
+        }
     }
-    let before = h.tree();
-    let run = h.run(&new_args(&["--author", "u", "--amends", "1"]));
-    std::fs::set_permissions(&decisions, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(run.code, 1);
-    assert_eq!(
-        mask_cause(&run.err),
-        format!("[엔진 오류] 실행 오류: {}\n", partial_error("신규 ADR 파일", "['없음']", "['신규 ADR 파일', '대상 back-ref', 'README 색인', 'log decide entry']"))
-    );
-    assert_eq!(h.tree(), before);
 }
 
-/// 다른 동작 23 — README·대상 ADR 은 같은 폴더 임시 파일을 쓴 뒤 이름 바꾸기로 교체한다. 읽기 전용 README 도 rc 0 으로 바뀌고 권한
-/// 0444 가 이어진다(Python 은 rc 1 'README 색인' 단계 부분 실패). 링크인 대상 ADR 은 링크 자리가 일반 파일로 바뀌고 링크가 가리키던
-/// 파일은 그대로다(Python 은 링크 대상 파일에 back-ref 를 쓴다). 홈 밖 파일을 쓰지 않는다.
+/// 다른 PC 가 같은 번호를 먼저 올렸으면 받은 뒤 다음 번호로 매긴다. 색인과 log 에 두 ADR 이 모두 있다.
+#[test]
+fn the_number_follows_the_remote() {
+    let h = home("adr-race");
+    h.commit("docs");
+    h.with_remote();
+    h.other_clone_writes(&dec("0003-theirs.md"), &ADR2.replace("둘째", "남의"));
+    let run = h.ok(&new_args(&["--author", "u"]));
+    assert!(run.out.starts_with("✓ ADR-0004 발행 → 0004-new-one.md\n"), "{run:?}");
+    assert!(h.exists(&dec("0003-theirs.md")));
+    assert_eq!(h.on_remote(&dec("0004-new-one.md")), h.read(&dec("0004-new-one.md")));
+    assert_eq!(h.on_remote(&dec("README.md")), h.read(&dec("README.md")));
+    assert_eq!(h.on_remote(".project_manager/wiki/log/current.md"), h.log());
+}
+
+/// 읽기 전용 README 도 바뀐다(git 이 꺼낸 파일처럼 권한은 실행 비트만 이어진다). 링크인 대상 ADR 은 고치지 않고 멈춘다(링크가 가리키는 홈 밖 파일을 쓰지 않는다).
 #[cfg(unix)]
 #[test]
-fn readonly_readme_and_symlinked_target_are_replaced() {
+fn readonly_readme_is_replaced_and_a_symlinked_target_is_refused() {
     use std::os::unix::fs::PermissionsExt;
     let h = home("adr-23");
+    let readme = h.path(&dec("README.md"));
+    std::fs::set_permissions(&readme, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let run = h.ok(&new_args(&["--author", "u"]));
+    assert!(run.out.contains("  ✓ README 색인 갱신\n"), "{}", run.out);
+    assert!(h.read(&dec("README.md")).contains("| [0003](0003-new-one.md) |"));
     let outside = h.tmp.0.join("outside").join("0001-real.md");
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
     std::fs::write(&outside, ADR1).unwrap();
     let target = h.path(&dec("0001-first.md"));
     std::fs::remove_file(&target).unwrap();
     std::os::unix::fs::symlink(&outside, &target).unwrap();
-    let readme = h.path(&dec("README.md"));
-    std::fs::set_permissions(&readme, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let before = h.documents();
     let run = h.run(&new_args(&["--author", "u", "--amends", "ADR-0001"]));
-    assert_eq!(run.code, 0, "{run:?}");
-    assert!(run.out.contains("  ✓ README 색인 갱신\n"), "{}", run.out);
-    assert_eq!(std::fs::metadata(&readme).unwrap().permissions().mode() & 0o777, 0o444);
-    assert!(h.read(&dec("README.md")).contains("| [0001](0001-first.md) | 첫 결정 | [[ADR-0003]] |"));
-    assert!(std::fs::symlink_metadata(&target).unwrap().file_type().is_file());
-    assert_eq!(h.read(&dec("0001-first.md")), ADR1.replace("status: accepted\n", "status: amended\namended_by: [ADR-0003]\n"));
+    assert_eq!(run.code, 1);
+    assert!(run.err.starts_with("멈춤: 엔진이 고치는 파일이 링크다: .project_manager/wiki/decisions/0001-first.md."), "{run:?}");
+    assert_eq!(h.documents(), before);
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), ADR1);
 }
 

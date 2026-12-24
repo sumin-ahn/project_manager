@@ -4,10 +4,12 @@
 //! 명령(T26)을 본다. 하네스는 PATH 에 두지 않는다.
 
 use crate::bridge::{assert_same_tree, backup, pulled_pc2, status, v111_home};
+use crate::common::git;
 use crate::common::update_home::{write, UpdateHome, CONF};
 use pm_pycompat::pyjson::{loads, JValue};
 
 const LEASES: &str = ".project_manager/.local/worktree-leases.json";
+const PIN: &str = ".project_manager/engine.pin";
 const LOG: &str = ".project_manager/wiki/log/current.md";
 const OLD_LOG: &str = ".project_manager/wiki/log.md";
 const ARCHIVE: &str = ".project_manager/wiki/log/archive/0000-legacy.md";
@@ -290,4 +292,164 @@ fn legacy_conf_key_is_an_unknown_key() {
     assert!(run.out.contains("  [클론] local.conf "), "{}", run.out);
     let text = home.read(CONF_REL);
     assert!(!text.contains("delegate_enabled") && text.contains("delegate.enabled=true"), "{text}");
+}
+
+// ── 1.11 의 초안과 올리지 않은 board 변경 ──
+
+const BOARD: &str = ".project_manager/board";
+const TICKETS: &str = ".project_manager/board/tickets";
+/// 1.11 이 board `.gitignore` 에 넣던 글.
+const OLD_IGNORE: &str = "# tickets/.drafts/ = 미충전 draft 티켓 — 설계상 board-git 미커밋(promote 가 open/ 으로 옮긴다).\n# 선언하지 않으면 draft 가 untracked 로 남아 dirty-tree 관측이 매번 남은 미커밋 변경으로 오탐한다.\ntickets/.drafts/\n";
+
+fn ticket(id: &str, status: &str) -> String {
+    format!("---\nid: {id}\ntitle: t\nstatus: {status}\n---\n\n본문\n")
+}
+
+/// board 를 따로 둔 1.11 홈. board 는 원격 `board.git` 의 clone 이고 초안 하나(무시됨), 커밋하지 않은 변경, 올리지 않은 커밋이 있다.
+fn v111_board_home(tag: &str) -> UpdateHome {
+    let home = v111_home(tag);
+    let (remote, board) = (home.tmp.0.join("board.git"), home.path(BOARD));
+    git(&home.tmp, &home.tmp.0, &["init", "-q", "--bare", "--initial-branch=main", remote.to_str().unwrap()]);
+    write(&home.path(".gitignore"), format!("{}/{BOARD}/\n", home.read(".gitignore")).as_bytes());
+    home.commit();
+    git(&home.tmp, &home.home, &["clone", "-q", remote.to_str().unwrap(), BOARD]);
+    write(&board.join(".gitignore"), format!("*.bak\n{OLD_IGNORE}").as_bytes());
+    write(&board.join("tickets/open/T-0001-a.md"), ticket("T-0001", "open").as_bytes());
+    git(&home.tmp, &board, &["add", "-A"]);
+    git(&home.tmp, &board, &["commit", "-q", "-m", "seed"]);
+    git(&home.tmp, &board, &["push", "-q", "-u", "origin", "HEAD:main"]);
+    write(&board.join("tickets/open/T-0002-b.md"), ticket("T-0002", "open").as_bytes());
+    git(&home.tmp, &board, &["add", "-A"]);
+    git(&home.tmp, &board, &["commit", "-q", "-m", "new T-0002"]);
+    write(&board.join("tickets/open/T-0001-a.md"), format!("{}고친 줄\n", ticket("T-0001", "open")).as_bytes());
+    write(&board.join("tickets/.drafts/T-0003-c.md"), ticket("T-0003", "draft").as_bytes());
+    home
+}
+
+/// 이전은 맞춘 판 기록을 쓰기 전에 초안을 `draft/` 로 옮기고, 커밋하지 않은 변경과 올리지 않은 커밋까지 원격에 올린다. 옛 폴더와 1.11 이 넣은
+/// 무시 줄은 없어지고 사용자가 넣은 무시 줄은 남는다.
+#[test]
+fn bridge_shares_drafts_and_held_changes() {
+    let home = v111_board_home("brec-share");
+    let run = home.pm(&["update"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    let remote = home.tmp.0.join("board.git");
+    let on_remote = |rel: &str| git(&home.tmp, &remote, &["show", &format!("main:{rel}")]);
+    assert_eq!(on_remote("tickets/draft/T-0003-c.md"), ticket("T-0003", "draft"));
+    assert_eq!(on_remote("tickets/open/T-0002-b.md"), ticket("T-0002", "open"));
+    assert!(on_remote("tickets/open/T-0001-a.md").ends_with("고친 줄\n"));
+    assert_eq!(on_remote(".gitignore"), "*.bak\n");
+    assert!(home.path(&format!("{TICKETS}/draft/T-0003-c.md")).is_file() && !home.path(&format!("{TICKETS}/.drafts")).exists());
+    // 다리가 새로 깐 양식만 남는다. 다음 `pm update` 가 올린다.
+    assert_eq!(git(&home.tmp, &home.path(BOARD), &["status", "--porcelain"]), "?? tickets/_template.md\n");
+    assert_in_order(&run.out, &["  [board] 초안을 draft/ 로 옮겼다: T-0003-c.md".to_string(), "  [board] 올리지 않은 변경 1개를 올렸다".to_string(), "✓ 다리 끝: ".to_string()]);
+}
+
+/// 초안을 올리는 동안 그 옛 파일에 저장한 글은 새 자리에 남는다(push 훅이 편집기다).
+#[cfg(unix)]
+#[test]
+fn text_saved_in_an_old_draft_during_the_push_stays() {
+    let home = v111_board_home("brec-late");
+    let old = home.path(&format!("{TICKETS}/.drafts/T-0003-c.md"));
+    crate::common::fake_exec::write_executable(&home.path(&format!("{BOARD}/.git/hooks/pre-push")), &format!("#!/bin/sh\necho 나중 줄 >> '{}'\n", old.display()));
+    let run = home.pm(&["update"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert_eq!(home.read(&format!("{TICKETS}/draft/T-0003-c.md")), format!("{}나중 줄\n", ticket("T-0003", "draft")));
+    assert!(!old.exists());
+}
+
+/// 엔진이 board 에 까는 양식은 board 의 원격으로, 나머지는 PM 홈의 원격으로 올라간다.
+#[test]
+fn update_pushes_board_files_to_the_board_remote() {
+    let home = v111_board_home("brec-board-file");
+    assert_eq!(home.pm(&["update"]).code, 0);
+    let run = home.pm(&["update", "--finish"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    let shipped = home.read(&format!("{TICKETS}/_template.md"));
+    assert_eq!(git(&home.tmp, &home.tmp.0.join("board.git"), &["show", "main:tickets/_template.md"]), shipped);
+    assert_eq!(git(&home.tmp, &home.path(BOARD), &["status", "--porcelain"]), "");
+}
+
+/// 번호가 겹치는 초안이나 닿지 못하는 원격이면 맞춘 판 기록을 쓰기 전에 멈추고 아무것도 바뀌지 않는다. 고친 뒤 같은 명령이 끝낸다.
+#[test]
+fn bridge_stops_before_the_pin_when_it_cannot_share() {
+    let home = v111_board_home("brec-stop");
+    let (old, remote) = (home.path(&format!("{TICKETS}/.drafts/T-0003-c.md")), home.tmp.0.join("board.git"));
+    let clash = home.path(&format!("{TICKETS}/open/T-0003-other.md"));
+    write(&clash, ticket("T-0003", "open").as_bytes());
+    let state = || (home.path(PIN).exists(), old.is_file(), git(&home.tmp, &home.path(BOARD), &["status", "--porcelain"]), git(&home.tmp, &remote, &["rev-parse", "main"]));
+    let before = state();
+    assert!(!before.0 && before.1);
+    let run = home.pm(&["update"]);
+    assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
+    assert!(run.err.contains("[중단] 옛 초안과 번호가 같은 티켓이 있다: ") && run.err.contains("T-0003-other.md"), "{}", run.err);
+    assert_eq!(state(), before);
+
+    std::fs::remove_file(&clash).unwrap();
+    let (before, away) = (state(), home.tmp.0.join("away.git"));
+    std::fs::rename(&remote, &away).unwrap();
+    let run = home.pm(&["update"]);
+    assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
+    assert!(run.err.contains("원격에 닿지 못했다. 바뀐 것은 없다"), "{}", run.err);
+    std::fs::rename(&away, &remote).unwrap();
+    assert_eq!(state(), before);
+
+    let run = home.pm(&["update"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert!(home.path(PIN).is_file() && !old.exists());
+}
+
+/// 올린 뒤 옛 파일을 지우기 전에 끊겼으면 내용이 같은 옛 파일만 지운다. 올릴 것이 없으면 원격에 가지 않는다(없는 원격이어도 끝난다).
+#[test]
+fn bridge_with_nothing_to_share_stays_offline() {
+    let home = v111_board_home("brec-offline");
+    let board = home.path(BOARD);
+    write(&board.join("tickets/draft/T-0003-c.md"), ticket("T-0003", "draft").as_bytes());
+    git(&home.tmp, &board, &["add", "-A"]);
+    git(&home.tmp, &board, &["commit", "-q", "-m", "landed"]);
+    git(&home.tmp, &board, &["push", "-q", "origin", "HEAD:main"]);
+    let run = home.pm(&["update"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert!(!board.join("tickets/.drafts").exists() && board.join("tickets/draft/T-0003-c.md").is_file());
+
+    let quiet = v111_board_home("brec-quiet");
+    let board = quiet.path(BOARD);
+    std::fs::remove_dir_all(board.join("tickets/.drafts")).unwrap();
+    git(&quiet.tmp, &board, &["commit", "-q", "-am", "held"]);
+    git(&quiet.tmp, &board, &["push", "-q", "origin", "HEAD:main"]);
+    std::fs::rename(quiet.tmp.0.join("board.git"), quiet.tmp.0.join("away.git")).unwrap();
+    let run = quiet.pm(&["update"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert!(!run.out.contains("[board]"), "{}", run.out);
+}
+
+/// board 를 떼지 않은 홈은 기록 자리만 커밋한다. 사용자의 다른 파일은 그대로 둔다.
+#[test]
+fn bridge_of_an_inline_home_commits_only_the_records() {
+    let home = v111_home("brec-inline");
+    let tickets = ".project_manager/wiki/tickets";
+    write(&home.path(&format!("{tickets}/open/T-0001-a.md")), ticket("T-0001", "open").as_bytes());
+    write(&home.path(&format!("{tickets}/.drafts/T-0002-b.md")), ticket("T-0002", "draft").as_bytes());
+    write(&home.path("mine.txt"), b"mine\n");
+    let run = home.pm(&["update"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert_eq!(
+        git(&home.tmp, &home.home, &["show", "--name-only", "--format=%s", "HEAD"]),
+        format!("1.x 기록 올리기\n\n{tickets}/draft/T-0002-b.md\n{tickets}/open/T-0001-a.md\n")
+    );
+    assert!(status(&home).contains("?? mine.txt") && !home.path(&format!("{tickets}/.drafts")).exists());
+}
+
+/// 다른 PC 의 초안은 그 PC 의 `pm update --finish` 가 옮긴다. 두 번째 실행은 옮길 것이 없다.
+#[test]
+fn another_pc_shares_its_own_drafts() {
+    let (_pc1, pc2) = pulled_pc2("brec-pc2-draft");
+    let draft = ".project_manager/wiki/tickets/.drafts/T-0044-x.md";
+    write(&pc2.path(draft), ticket("T-0044", "draft").as_bytes());
+    let run = pc2.pm(&["update", "--finish"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert!(run.out.contains("  [board] 초안을 draft/ 로 옮겼다: T-0044-x.md"), "{}", run.out);
+    assert!(!pc2.path(draft).exists() && pc2.path(".project_manager/wiki/tickets/draft/T-0044-x.md").is_file());
+    let again = pc2.pm(&["update", "--finish"]);
+    assert!(again.code == 0 && !again.out.contains("[board]"), "{}", again.out);
 }

@@ -246,6 +246,10 @@ fn the_status_fixture_has_the_engine_document_fields() {
     }
     real.pm(&home, &["config", "task", "branch", "demo", "work/app_1", "demo", "--from", "main"]);
     real.pm(&home, &["board", "new", "픽스처 대조용 티켓", "--estimate", "small", "--task", "demo"]);
+    // 새 티켓은 `draft` 다. 열린 티켓의 행을 보려고 본문을 채우지 않고 자리만 옮긴다.
+    let tickets = home.join(".project_manager").join("wiki").join("tickets");
+    let draft = std::fs::read_dir(tickets.join("draft")).expect("draft").next().expect("티켓 하나").expect("항목");
+    std::fs::rename(draft.path(), tickets.join("open").join(draft.file_name())).expect("open 으로");
     let live = real.post("status", json!([path, true, true, false]));
     let sample = fixture("status.sample.json");
     assert_eq!(keys_of(&sample), keys_of(&live));
@@ -265,6 +269,7 @@ fn the_status_fixture_has_the_engine_document_fields() {
         let forbidden: Vec<&str> = NOT_BUDGET_FIELDS.into_iter().filter(|field| fields.contains(*field)).collect();
         assert!(forbidden.is_empty(), "{harness}: {forbidden:?}");
     }
+    assert_eq!(keys_of(&sample["board"]["counts"]), keys_of(&live["board"]["counts"]));
     for section in ["open", "lint"] {
         assert_eq!(row_keys(&sample["board"][section]), row_keys(&live["board"][section]), "{section}");
     }

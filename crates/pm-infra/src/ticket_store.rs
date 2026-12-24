@@ -5,14 +5,15 @@
 use crate::fnmatch::glob_names;
 use crate::fs::{is_absent, is_dir, read_text, read_text_keep_newlines, write_atomic, FsError};
 use crate::out::Out;
-use crate::paths::{display, drafts_dir, ideas_dir, rel_to_repo, tickets_dir};
+use crate::paths::{display, ideas_dir, rel_to_repo, tickets_dir};
 use pm_core::cluster_rules::CLUSTER_ID_PREFIX;
-use pm_core::exit::EngineError;
+use crate::record_push::Edits;
+use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::platform::Os;
 use pm_core::prefix_rules::format_ticket_id;
 use pm_core::ticket_rules::{
-    parse_ticket_text, py_decimal_value, ticket_id_from_filename, ticket_id_number, ticket_prefix, TicketParseError, ID_SCAN_STATUSES,
+    parse_ticket_text, py_decimal_value, ticket_id_from_filename, ticket_id_number, ticket_prefix, TicketParseError,
     IDEA_STATUS_DIRS, STATUS_DIRS,
 };
 use pm_pycompat::pyfmt::{py_repr_str, py_rstrip, py_str, py_strip};
@@ -23,13 +24,6 @@ use std::path::{Path, PathBuf};
 
 /// `DEFAULT_TEXT_NEWLINE` — 새 파일(개행이 없는 파일 포함)의 개행.
 const DEFAULT_TEXT_NEWLINE: &str = "\n";
-/// draft 격리 폴더의 상태 이름(pseudo-status).
-const DRAFT_STATUS: &str = "draft";
-/// Python `FileExistsError` 의 OS 번호 — Unix errno EEXIST(이 대상 OS 의 값), Windows ERROR_ALREADY_EXISTS.
-#[cfg(unix)]
-const ALREADY_EXISTS: i32 = crate::unix_sys::EEXIST;
-#[cfg(windows)]
-const ALREADY_EXISTS: i32 = 183;
 
 #[derive(Debug)]
 pub enum LoadError {
@@ -98,12 +92,9 @@ pub fn canonical_ticket_id(path: &Path) -> Result<Option<String>, EngineError> {
     }
 }
 
-/// `_ticket_search_dirs` — STATUS_DIRS 다음 draft 격리 폴더.
+/// 상태 폴더 모두.
 fn search_dirs(home: &Home) -> Vec<(String, PathBuf)> {
-    let mut dirs: Vec<(String, PathBuf)> =
-        STATUS_DIRS.iter().map(|s| (s.to_string(), tickets_dir(home).join(s))).collect();
-    dirs.push((DRAFT_STATUS.into(), drafts_dir(home)));
-    dirs
+    STATUS_DIRS.iter().map(|status| (status.to_string(), tickets_dir(home).join(status))).collect()
 }
 
 /// 같은 폴더 안 이름의 Python `sorted(Path 목록)` 열쇠. Python 3.12 `PurePath.__lt__` 는 `_parts_normcase` 를 비교하고,
@@ -136,10 +127,25 @@ pub fn find_ticket_exact(home: &Home, tid: &str) -> Result<Option<(String, PathB
     Ok(None)
 }
 
+/// 그 번호의 티켓 파일 모두 — (상태, 경로). 하나가 아니면 어느 것이 그 티켓인지 정할 수 없다.
+pub fn ticket_files(home: &Home, tid: &str) -> Result<Vec<(String, PathBuf)>, EngineError> {
+    let mut found = Vec::new();
+    for (status, dir) in search_dirs(home) {
+        for path in sorted_glob(&dir, &format!("{tid}*.md"))? {
+            if canonical_ticket_id(&path)?.as_deref() == Some(tid) {
+                found.push((status.clone(), path));
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// `find_ticket` 실패 — 티켓 없음(Python `FileNotFoundError`, 인자 오류로 끝난다)과 엔진 오류.
 #[derive(Debug)]
 pub enum FindTicketError {
     NotFound(String),
+    /// 같은 번호의 파일이 둘 이상이다. 어느 것을 바꿀지 정할 수 없다.
+    Duplicate(String),
     Engine(EngineError),
 }
 
@@ -162,17 +168,13 @@ pub fn find_item(base_dir: &Path, statuses: &[&str], item_id: &str) -> Result<Op
     Ok(None)
 }
 
-/// `find_ticket` — 정확 일치 우선, 없으면 상태 폴더의 첫 매칭 대체(경고), 그다음 draft.
+/// `find_ticket` — 정확 일치 우선, 없으면 상태 폴더의 첫 매칭 대체(경고).
 pub fn find_ticket(home: &Home, tid: &str, out: &Out) -> Result<(String, PathBuf), FindTicketError> {
     if let Some(found) = find_ticket_exact(home, tid)? {
         return Ok(found);
     }
-    let found = match find_item(&tickets_dir(home), &STATUS_DIRS, tid)? {
-        Some(found) => found,
-        None => match glob_names(&drafts_dir(home), &format!("{tid}-*.md"))?.into_iter().next() {
-            Some(first) => (DRAFT_STATUS.to_string(), drafts_dir(home).join(first)),
-            None => return Err(FindTicketError::NotFound(format!("ticket not found: {tid}"))),
-        },
+    let Some(found) = find_item(&tickets_dir(home), &STATUS_DIRS, tid)? else {
+        return Err(FindTicketError::NotFound(format!("ticket not found: {tid}")));
     };
     if let Some(canonical) = canonical_ticket_id(&found.1)? {
         if canonical != tid {
@@ -202,7 +204,12 @@ pub fn near_miss_ticket_ids(home: &Home, tid: &str) -> Result<Vec<String>, Engin
 
 /// `find_ticket_for_mutation` — 상태를 바꾸는 명령의 조회. canonical ID 정확 일치만.
 pub fn find_ticket_for_mutation(home: &Home, tid: &str) -> Result<(String, PathBuf), FindTicketError> {
-    if let Some(found) = find_ticket_exact(home, tid)? {
+    let mut files = ticket_files(home, tid)?;
+    if files.len() > 1 {
+        let listed: Vec<String> = files.iter().map(|(_, path)| rel_to_repo(home, path)).collect();
+        return Err(FindTicketError::Duplicate(format!("멈춤: {tid} 의 파일이 둘 이상이다: {}. 하나만 남긴 뒤 다시 부른다", listed.join(", "))));
+    }
+    if let Some(found) = files.pop() {
         return Ok(found);
     }
     let near = near_miss_ticket_ids(home, tid)?;
@@ -246,6 +253,32 @@ pub fn ticket_document(fm: &Value, body: &str, newline: &str) -> String {
     if newline == "\n" { doc } else { doc.replace('\n', newline) }
 }
 
+/// 편집이 보는 글로 티켓을 읽는다. (머리말 매핑, 본문). 파싱한 글과 커밋의 바탕이 같은 바이트다.
+pub fn read_ticket(edits: &mut Edits, home: &Home, path: &Path) -> Result<(Value, String), PmError> {
+    let absent = || EngineError::from(FsError::io(std::io::ErrorKind::NotFound.into(), path));
+    let text = edits.read_text(path)?.ok_or_else(absent)?;
+    let (fm, body) = parse_ticket_text(&text, &display(path)).map_err(|error| load_error(LoadError::Parse(error)))?;
+    require_mapping(home, path, &fm)?;
+    Ok((fm, body))
+}
+
+/// 티켓을 그 파일의 개행 표기로 편집에 쓴다.
+pub fn write_ticket(edits: &mut Edits, path: &Path, fm: &Value, body: &str) -> Result<(), PmError> {
+    edits.write_text(path, &ticket_document(fm, body, "\n"))
+}
+
+/// 티켓(이나 아이디어)을 형제 상태 폴더로 옮기며 새 글을 쓴다. 새 경로. 그 자리에 이미 파일이 있으면 멈춘다.
+pub fn move_ticket_edit(edits: &mut Edits, path: &Path, status: &str, fm: &Value, body: &str) -> Result<PathBuf, PmError> {
+    let base = path.parent().and_then(Path::parent).expect("티켓은 상태 폴더 안에 있다");
+    let to = base.join(status).join(path.file_name().expect("티켓 경로는 파일 이름으로 끝난다"));
+    if edits.read(&to)?.is_some() {
+        return Err(PmError::Reject(format!("멈춤: 옮길 자리에 이미 파일이 있다: {}", display(&to))));
+    }
+    edits.write_text_like(path, &to, &ticket_document(fm, body, "\n"))?;
+    edits.remove(path)?;
+    Ok(to)
+}
+
 /// `dump_ticket`·`dump_ticket_atomic` — 부모 폴더를 만들고 그 파일의 개행 표기로 원자 교체한다(`파일이름.tmp` 에 다 쓰고 바꿔
 /// 끼운다). `path` 는 절대 경로다. 개행을 정하지 못하면 쓰기 전에 오류이고 파일은 그대로다.
 pub fn dump_ticket(path: &Path, fm: &Value, body: &str) -> Result<(), FsError> {
@@ -254,57 +287,6 @@ pub fn dump_ticket(path: &Path, fm: &Value, body: &str) -> Result<(), FsError> {
     }
     let doc = ticket_document(fm, body, ticket_newline(path)?);
     write_atomic(path, doc.as_bytes())
-}
-
-/// `move_item(base_dir, src, dst_status)` — 형제 상태 폴더로 이름을 바꿔 옮긴다. 대상 이름이 이미 있으면(대소문자만 다른 이름을
-/// 같게 보는 파일 시스템 포함) 모든 OS 에서 `FileExistsError` 로 거절하고 두 파일을 건드리지 않는다(Python 판은 Linux·macOS 에서 덮는다).
-/// 원본과 대상이 같은 경로여도 거절한다. Unix 의 한계: 확인과 이름 바꾸기가 따로라, board 잠금 밖의 쓰기가 그 사이에 같은 이름을
-/// 만들면 덮인다(Windows 는 다른 경로면 OS 호출 하나).
-pub fn move_item(base_dir: &Path, src: &Path, dst_status: &str) -> Result<PathBuf, FsError> {
-    let dst_dir = base_dir.join(dst_status);
-    std::fs::create_dir_all(&dst_dir).map_err(|error| FsError::io(error, &dst_dir))?;
-    let dst = dst_dir.join(src.file_name().expect("항목 경로는 파일 이름으로 끝난다"));
-    rename_refusing_existing(src, &dst)?;
-    Ok(dst)
-}
-
-fn move_error(error: std::io::Error, src: &Path, dst: &Path) -> FsError {
-    FsError::Io { error, path: Some(display(src)), path2: Some(display(dst)) }
-}
-
-/// 대상을 확인한 뒤 이름을 바꾼다(대상이 있으면 `FileExistsError`).
-fn rename_after_check(src: &Path, dst: &Path) -> Result<(), FsError> {
-    match std::fs::symlink_metadata(dst) {
-        Ok(_) => return Err(move_error(std::io::Error::from_raw_os_error(ALREADY_EXISTS), src, dst)),
-        Err(error) if is_absent(&error) => {}
-        Err(error) => return Err(FsError::io(error, dst)),
-    }
-    std::fs::rename(src, dst).map_err(|error| move_error(error, src, dst))
-}
-
-/// Windows — 받은 두 경로 값이 같으면 확인 뒤 이름 바꾸기(덮일 다른 파일이 없다), 다르면 확인과 이동이 OS 호출 하나다
-/// (대상이 있으면 `[WinError 183]`). 대소문자나 표기만 다른 같은 파일은 OS 호출로 가고 결과는 Python Windows `os.rename` 과 같다.
-#[cfg(windows)]
-pub(crate) fn rename_refusing_existing(src: &Path, dst: &Path) -> Result<(), FsError> {
-    if src == dst {
-        return rename_after_check(src, dst);
-    }
-    crate::fs::rename_no_replace(src, dst).map_err(|error| move_error(error, src, dst))
-}
-
-#[cfg(not(windows))]
-pub(crate) fn rename_refusing_existing(src: &Path, dst: &Path) -> Result<(), FsError> {
-    rename_after_check(src, dst)
-}
-
-/// `move_ticket(home, src, dst_status)`.
-pub fn move_ticket(home: &Home, src: &Path, dst_status: &str) -> Result<PathBuf, FsError> {
-    move_item(&tickets_dir(home), src, dst_status)
-}
-
-/// `move_idea(home, src, dst_status)` — idea 상태 폴더로 옮긴다(잠금 없음, Python 과 같다).
-pub fn move_idea(home: &Home, src: &Path, dst_status: &str) -> Result<PathBuf, FsError> {
-    move_item(&ideas_dir(home), src, dst_status)
 }
 
 /// `find_idea(home, iid)` — `(상태, 경로)`, 없으면 None(부르는 쪽이 `idea not found: {iid}` 를 낸다).
@@ -374,7 +356,7 @@ pub fn next_prefixed_id(home: &Home, out: &Out, prefix: &str) -> Result<String, 
     let fold = prefix.to_lowercase();
     let mut max_num: u64 = 0;
     let mut lowest: Option<(u64, String)> = None;
-    for status in ID_SCAN_STATUSES {
+    for status in STATUS_DIRS {
         let dir = tickets_dir(home).join(status);
         for name in glob_names(&dir, "T-*.md")? {
             let Some(tid) = issued_ticket_id(home, &dir.join(&name), out)? else { continue };
@@ -401,7 +383,7 @@ pub fn next_prefixed_id(home: &Home, out: &Out, prefix: &str) -> Result<String, 
 pub fn next_id(home: &Home, out: &Out, prefix: Option<&str>) -> Result<String, EngineError> {
     match prefix.filter(|p| !p.is_empty()) {
         Some(prefix) => next_prefixed_id(home, out, prefix),
-        None => Ok(format_ticket_id(None, next_numeric_id(&tickets_dir(home), &ID_SCAN_STATUSES, "T-*.md", legacy_name_re())?)),
+        None => Ok(format_ticket_id(None, next_numeric_id(&tickets_dir(home), &STATUS_DIRS, "T-*.md", legacy_name_re())?)),
     }
 }
 
@@ -535,8 +517,21 @@ pub fn cluster_of_record(home: &Home, tid: &str, out: &Out) -> Result<Option<Str
     Ok(None)
 }
 
-/// `dump_cluster(home, fm)` — 키 선언 순서로 본문 없이 쓴다. 기록 경로를 돌려준다.
+/// 묶음 기록을 키 선언 순서로 본문 없이 편집에 쓴다. 기록 경로를 돌려준다.
+pub fn write_cluster(edits: &mut Edits, home: &Home, fm: &Value) -> Result<PathBuf, PmError> {
+    let (path, ordered) = cluster_document(home, fm);
+    write_ticket(edits, &path, &ordered, "")?;
+    Ok(path)
+}
+
+/// `dump_cluster(home, fm)` — 묶음 기록을 파일에 바로 쓴다(종결의 진행 상태). 기록 경로를 돌려준다.
 pub fn dump_cluster(home: &Home, fm: &Value) -> Result<PathBuf, FsError> {
+    let (path, ordered) = cluster_document(home, fm);
+    dump_ticket(&path, &ordered, "")?;
+    Ok(path)
+}
+
+fn cluster_document(home: &Home, fm: &Value) -> (PathBuf, Value) {
     let Value::Map(entries) = fm else { panic!("묶음 기록 머리말은 매핑이다(부르는 쪽이 만든다)") };
     let mut ordered: Vec<(Value, Value)> = pm_core::cluster_rules::CLUSTER_RECORD_KEYS
         .iter()
@@ -552,9 +547,7 @@ pub fn dump_cluster(home: &Home, fm: &Value) -> Result<PathBuf, FsError> {
         Some(value) if value.truthy() => py_str(value),
         _ => String::new(),
     };
-    let path = cluster_record_path(home, &id);
-    dump_ticket(&path, &ordered, "")?;
-    Ok(path)
+    (cluster_record_path(home, &id), ordered)
 }
 
 #[cfg(test)]
@@ -791,99 +784,35 @@ mod tests {
     }
 
     #[test]
-    fn find_item_and_draft_fallback() {
+    fn find_item_and_draft() {
         let d = TempDir::new();
         let home = board_home(d.path());
         assert_eq!(find_item(&tickets_dir(&home), &["open", "done"], "T-1").unwrap(), None);
         let blocked = seed(&home, "blocked", "T-1-x.md", "---\nid: T-1\n---\n");
         assert_eq!(find_item(&tickets_dir(&home), &["open", "blocked"], "T-1").unwrap(), Some(("blocked".into(), blocked)));
-        let draft = seed(&home, ".drafts", "T-2-x.md", "---\ntitle: 초안\n---\n");
+        let draft = seed(&home, "draft", "T-2-x.md", "---\ntitle: 초안\n---\n");
         assert_eq!(find_ticket(&home, "T-2", &quiet()).unwrap(), ("draft".into(), draft));
     }
 
     // ── 상태 이동 ──
 
+    /// 옮길 자리에 파일이 있으면 멈추고 두 파일은 그대로다. 옮기면 줄 끝(CRLF)과 한글 이름이 남는다.
     #[test]
-    fn move_refuses_an_existing_destination() {
-        let d = TempDir::new();
-        let root = d.path();
-        std::fs::create_dir_all(root.join("open")).unwrap();
-        std::fs::create_dir_all(root.join("claimed")).unwrap();
-        std::fs::write(root.join("open/T-1-x.md"), "a").unwrap();
-        std::fs::write(root.join("claimed/T-1-x.md"), "b").unwrap();
-        let src = root.join("open").join("T-1-x.md");
-        let dst = root.join("claimed").join("T-1-x.md");
-        let error = move_item(root, &src, "claimed").unwrap_err();
-        assert_eq!(error.type_name(), "OS 오류");
-        let quote = |path: &Path| pm_pycompat::pyfmt::py_repr_str(&display(path));
-        #[cfg(unix)]
-        assert_eq!(error.to_string(), format!("File exists (os error 17): {} -> {}", quote(&src), quote(&dst)));
-        #[cfg(windows)]
-        assert!(error.to_string().contains(" (os error 183)") && error.to_string().ends_with(&format!(": {} -> {}", quote(&src), quote(&dst))));
-        assert_eq!(std::fs::read_to_string(&src).unwrap(), "a");
-        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "b");
-        // 같은 경로도 거절한다.
-        assert_eq!(move_item(root, &src, "open").unwrap_err().type_name(), "OS 오류");
-        // 대상 폴더가 없으면 만든다.
-        let moved = move_item(root, &src, "blocked").unwrap();
-        assert_eq!(moved, root.join("blocked").join("T-1-x.md"));
-        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "a");
-        assert!(!src.exists());
-    }
-
-    /// Windows 는 대상 확인을 따로 하지 않는다. 대상이 있으면 OS 호출(`rename_no_replace`)이 183 으로 거절하고, 원본이 없으면
-    /// 대상이 있어도 원본 오류 `[WinError 2]` 다(Python Windows `os.rename` 과 같다. 먼저 확인하는 구현이면 183 이 된다).
-    #[cfg(windows)]
-    #[test]
-    fn windows_move_checks_and_moves_in_one_os_call() {
-        let d = TempDir::new();
-        let root = d.path();
-        std::fs::create_dir_all(root.join("open")).unwrap();
-        std::fs::create_dir_all(root.join("claimed")).unwrap();
-        let src = root.join("open").join("T-1-x.md");
-        let dst = root.join("claimed").join("T-1-x.md");
-        std::fs::write(&src, "a").unwrap();
-        std::fs::write(&dst, "b").unwrap();
-        let error = crate::fs::rename_no_replace(&src, &dst).unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(183), "{error}");
-        assert_eq!((std::fs::read_to_string(&src).unwrap(), std::fs::read_to_string(&dst).unwrap()), ("a".into(), "b".into()));
-        let missing = root.join("open").join("T-9-x.md");
-        let taken = root.join("claimed").join("T-9-x.md");
-        std::fs::write(&taken, "c").unwrap();
-        let error = move_item(root, &missing, "claimed").unwrap_err();
-        let quote = |path: &Path| pm_pycompat::pyfmt::py_repr_str(&display(path));
-        assert_eq!(error.type_name(), "OS 오류", "{error}");
-        assert!(error.to_string().contains(" (os error 2)") && error.to_string().ends_with(&format!(": {} -> {}", quote(&missing), quote(&taken))), "{error}");
-        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "c");
-        // 같은 경로는 Windows 에서도 거절한다(파일 그대로).
-        let error = move_item(root, &src, "open").unwrap_err();
-        assert!(error.type_name() == "OS 오류" && error.to_string().contains(" (os error 183)"), "{error}");
-        assert_eq!(std::fs::read_to_string(&src).unwrap(), "a");
-    }
-
-    #[test]
-    fn move_ticket_with_a_korean_name() {
+    fn move_refuses_an_existing_destination_and_keeps_newlines() {
         let d = TempDir::new();
         let home = board_home(d.path());
-        let src = seed(&home, "open", "T-0003-한글 제목.md", "---\nid: T-0003\n---\nb\r\n");
-        let moved = move_ticket(&home, &src, "claimed").unwrap();
-        assert_eq!(moved, tickets_dir(&home).join("claimed").join("T-0003-한글 제목.md"));
-        assert_eq!(std::fs::read(&moved).unwrap(), b"---\nid: T-0003\n---\nb\r\n");
-    }
-
-    /// 대소문자만 다른 대상 — 대소문자를 가르지 않는 파일 시스템(Windows)은 같은 이름으로 보고 거절한다.
-    #[test]
-    fn move_to_a_case_variant_name_follows_the_file_system() {
-        let d = TempDir::new();
-        let root = d.path();
-        std::fs::create_dir_all(root.join("open")).unwrap();
-        std::fs::create_dir_all(root.join("claimed")).unwrap();
-        std::fs::write(root.join("open/T-0002-A.md"), "a").unwrap();
-        std::fs::write(root.join("claimed/t-0002-a.md"), "b").unwrap();
-        let folds_case = root.join("claimed/T-0002-A.md").exists();
-        let result = move_item(root, &root.join("open/T-0002-A.md"), "claimed");
-        assert_eq!(result.is_err(), folds_case, "{result:?}");
-        assert_eq!(std::fs::read_to_string(root.join("claimed/t-0002-a.md")).unwrap(), "b");
+        let src = seed(&home, "open", "T-0003-한글 제목.md", "---\r\nid: T-0003\r\n---\r\nb\r\n");
+        let taken = seed(&home, "claimed", "T-0003-한글 제목.md", "b");
+        let mut edits = Edits::in_repo(d.path());
+        let (fm, body) = read_ticket(&mut edits, &home, &src).unwrap();
+        let PmError::Reject(text) = move_ticket_edit(&mut edits, &src, "claimed", &fm, &body).unwrap_err() else { panic!("거절이어야 한다") };
+        assert!(text.contains("이미 파일이 있다"), "{text}");
+        let moved = move_ticket_edit(&mut edits, &src, "blocked", &fm, &body).unwrap();
+        edits.write_files().unwrap();
+        assert_eq!(moved, tickets_dir(&home).join("blocked").join("T-0003-한글 제목.md"));
+        assert_eq!(std::fs::read(&moved).unwrap(), b"---\r\nid: T-0003\r\n---\r\nb\r\n");
+        assert!(!src.exists());
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "b");
     }
 
     // ── 묶음 기록 ──

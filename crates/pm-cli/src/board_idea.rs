@@ -2,17 +2,19 @@
 //!
 //! idea 는 board 잠금을 쓰지 않는다(Python 과 같다, idea 는 다른 쓰기 명령과 같은 파일을 쓰지 않는다).
 
+use crate::record::record;
 use crate::board::read_home;
 use crate::cli::IdeaCommand;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
 use pm_core::idea_rules::{idea_body, idea_list_line, transition_verb, IDEA_TITLE_WIDTH, NO_IDEAS_LINE};
 use pm_core::ticket_rules::{slugify, tag_values, IDEA_STATUS_DIRS};
+use pm_infra::record_push::{Edits, Place, Planned};
 use pm_infra::clock::today_local;
 use pm_infra::ctx::Ctx;
 use pm_infra::paths::{ideas_dir, rel_to_repo};
 use pm_infra::ticket_store::{
-    dump_ticket, find_idea, load_ticket_mapping, load_ticket_soft, move_idea, next_idea_id, sorted_glob,
+    find_idea, load_ticket_soft, move_ticket_edit, next_idea_id, read_ticket, sorted_glob, write_ticket,
 };
 use pm_pycompat::pyfmt::py_str;
 use pm_pycompat::pyyaml::Value;
@@ -93,6 +95,14 @@ fn split_list(raw: Option<&str>) -> Value {
 
 /// `cmd_idea_new` — 다음 번호(네 자리)로 `open/` 에 만든다.
 fn cmd_idea_new(ctx: &Ctx, title: &str, tag: Option<&str>) -> Result<Exit, PmError> {
+    let exit = record(ctx, Place::Home, &mut |ctx, edits| new_plan(ctx, edits, title, tag))?;
+    if exit == Exit::Success {
+        ctx.out.line("  → fill in 한 줄 요약 / 동기 / 위험 / 다음 행동");
+    }
+    Ok(exit)
+}
+
+fn new_plan(ctx: &Ctx, edits: &mut Edits, title: &str, tag: Option<&str>) -> Result<Planned<String>, PmError> {
     let home: &Home = &ctx.home;
     let iid = next_idea_id(home)?;
     let filename = format!("{iid}-{}.md", slugify(title));
@@ -107,10 +117,9 @@ fn cmd_idea_new(ctx: &Ctx, title: &str, tag: Option<&str>) -> Result<Exit, PmErr
         (text("tags"), split_list(tag)),
     ]);
     let path = ideas_dir(home).join("open").join(filename);
-    dump_ticket(&path, &fm, &format!("\n{}", idea_body(&iid, title))).map_err(EngineError::from)?;
-    ctx.out.line(&format!("created idea {iid} ({})", rel_to_repo(home, &path)));
-    ctx.out.line("  → fill in 한 줄 요약 / 동기 / 위험 / 다음 행동");
-    Ok(Exit::Success)
+    write_ticket(edits, &path, &fm, &format!("\n{}", idea_body(&iid, title)))?;
+    let done = format!("created idea {iid} ({})", rel_to_repo(home, &path));
+    Ok(Planned::Go { message: format!("idea new {iid}"), done })
 }
 
 /// 머리말 키 하나를 바꾸거나 끝에 더한다.
@@ -124,20 +133,23 @@ fn set_key(fm: &mut Value, key: &str, value: Value) {
 
 /// `_transition_idea` — `open/` 에서만 옮기고 머리말 `status`·`updated` 를 맞춘다.
 fn transition_idea(ctx: &Ctx, iid: &str, dst_status: &str) -> Result<Exit, PmError> {
+    record(ctx, Place::Home, &mut |ctx, edits| transition_plan(ctx, edits, iid, dst_status))
+}
+
+fn transition_plan(ctx: &Ctx, edits: &mut Edits, iid: &str, dst_status: &str) -> Result<Planned<String>, PmError> {
     let verb = transition_verb(dst_status);
     let Some((status, path)) = find_idea(&ctx.home, iid)? else {
         ctx.out.err_line(&format!("idea not found: {iid}"));
-        return Ok(Exit::UsageError);
+        return Ok(Planned::Stop(Exit::UsageError));
     };
     if status != "open" {
         ctx.out.err_line(&format!("cannot {verb} idea {iid}: currently in {status}/"));
-        return Ok(Exit::Rejected);
+        return Ok(Planned::Stop(Exit::Rejected));
     }
-    let (mut fm, body) = load_ticket_mapping(&ctx.home, &path)?;
-    let new_path = move_idea(&ctx.home, &path, dst_status).map_err(EngineError::from)?;
+    let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
     set_key(&mut fm, "status", text(dst_status));
     set_key(&mut fm, "updated", text(&today_local(ctx.clock)?));
-    dump_ticket(&new_path, &fm, &body).map_err(EngineError::from)?;
-    ctx.out.line(&format!("{dst_status} idea {iid} ({})", rel_to_repo(&ctx.home, &new_path)));
-    Ok(Exit::Success)
+    let new_path = move_ticket_edit(edits, &path, dst_status, &fm, &body)?;
+    let done = format!("{dst_status} idea {iid} ({})", rel_to_repo(&ctx.home, &new_path));
+    Ok(Planned::Go { message: format!("idea {verb} {iid}"), done })
 }

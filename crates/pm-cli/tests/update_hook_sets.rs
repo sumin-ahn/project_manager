@@ -165,6 +165,7 @@ fn update_reports_hook_sets_and_blocks_on_forward_findings() {
     assert_eq!(again.err, format!("{finding}\n{GATE_A}\n"));
     assert!(!again.out.contains("최신 — 변경 없음."), "막힌 실행은 변경 없음 줄을 내지 않는다: {}", again.out);
     write(&bare.path(SETTINGS), &shipped_settings);
+    bare.commit();
     let healed = bare.pm(&["update", "--finish"]);
     assert_eq!((healed.code, healed.out.as_str(), healed.err.as_str()), (0, format!("{}최신 — 변경 없음.\n", common::kept_install_line(&bare.tmp.0)).as_str(), ""));
 

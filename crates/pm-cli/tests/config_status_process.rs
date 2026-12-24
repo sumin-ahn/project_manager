@@ -22,6 +22,7 @@ fn home_git(home: &SlotHome) {
 #[test]
 fn json_refuses_a_home_outside_git() {
     let home = SlotHome::new("status-nogit", Layout::A);
+    std::fs::remove_dir_all(home.home.join(".git")).unwrap();
     let run = home.pm(&["config", "status", "--json"]);
     assert_eq!((run.code, run.out.as_str()), (1, ""));
     assert!(run.err.starts_with("[중단] PM 홈이 git 저장소가 아닙니다: "), "{}", run.err);

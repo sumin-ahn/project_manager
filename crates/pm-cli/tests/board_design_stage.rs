@@ -58,12 +58,8 @@ fn new(home: &Home, estimate: &str, design: Option<&str>) -> common::Run {
     home.pm(&args)
 }
 
-fn open_ticket(home: &Home) -> PathBuf {
-    home.at("T-0001", "open")
-}
-
 fn draft_path(home: &Home) -> PathBuf {
-    let dir = home.tickets().join(".drafts");
+    let dir = home.tickets().join("draft");
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
     found.sort();
     found.remove(0)
@@ -113,7 +109,7 @@ fn collect_architect_round(home: &Home, tid: &str) {
 fn cmd_new_large_ticket_defaults_to_design_required() {
     let home = inline_board();
     assert_eq!(new(&home, "large", None).code, 0);
-    assert_eq!(load(&open_ticket(&home)).0.get("design"), Some(&s("required")));
+    assert_eq!(load(&draft_path(&home)).0.get("design"), Some(&s("required")));
 }
 
 #[test]
@@ -121,7 +117,7 @@ fn cmd_new_small_medium_default_to_na() {
     for estimate in ["small", "medium"] {
         let home = inline_board();
         assert_eq!(new(&home, estimate, None).code, 0);
-        assert_eq!(load(&open_ticket(&home)).0.get("design"), Some(&s("n/a")), "{estimate}");
+        assert_eq!(load(&draft_path(&home)).0.get("design"), Some(&s("n/a")), "{estimate}");
     }
 }
 
@@ -129,7 +125,7 @@ fn cmd_new_small_medium_default_to_na() {
 fn cmd_new_honors_explicit_design() {
     let home = inline_board();
     assert_eq!(new(&home, "small", Some("required")).code, 0);
-    assert_eq!(load(&open_ticket(&home)).0.get("design"), Some(&s("required")));
+    assert_eq!(load(&draft_path(&home)).0.get("design"), Some(&s("required")));
 }
 
 #[test]
@@ -138,14 +134,14 @@ fn cmd_new_rejects_invalid_design_before_writing() {
     let result = new(&home, "small", Some("requried"));
     assert_eq!(result.code, 1);
     assert!(result.err.contains("[중단]"));
-    assert!(home.find("T-0001", "open").is_none());
+    assert!(home.find("T-0001", "draft").is_none() && home.find("T-0001", "open").is_none());
 }
 
 #[test]
 fn cmd_new_body_includes_design_section() {
     let home = inline_board();
     assert_eq!(new(&home, "small", None).code, 0);
-    assert!(load(&open_ticket(&home)).1.contains("## 설계"));
+    assert!(load(&draft_path(&home)).1.contains("## 설계"));
 }
 
 // ── claim(R2-09 명령) ───────────────────────────────────────────────────
@@ -321,7 +317,7 @@ fn design_promotes_a_blocked_draft_so_promote_now_flips_from_reject_to_pass() {
     assert!(draft.exists());
     let set = home.pm(&["design", "T-0001", "done"]);
     assert_eq!(set.code, 0, "{}", set.err);
-    assert!(set.out.contains("local draft; promote가 출하 소유"), "{}", set.out);
+    assert_eq!(set.out, "design set T-0001: done\n");
     assert_eq!(load(&draft).0.get("design"), Some(&s("done")));
     collect_architect_round(&home, "T-0001");
     bind_product_cluster(&home, &draft, "T-0001");

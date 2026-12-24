@@ -4,13 +4,15 @@
 use crate::ctx::Ctx;
 use crate::delegate_copy_store::CopyError;
 use crate::paths::display;
+use crate::record_push::{push_record, Place, Planned};
+use crate::ticket_store::{read_ticket, write_ticket};
 use crate::verification::{resolve, tree_target};
 use crate::worktree_pool::{SlotOpError, SlotRefusal};
 use pm_core::review_contract::{parse_architect_tests, ArchitectTest, ContractError};
 use pm_core::round_rules::Round;
 use pm_core::verify_rules::{Resolved, VerifyValue};
 use pm_core::delegate_errors::DelegateError;
-use pm_core::exit::{EngineError, PmError};
+use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::review::ReviewError;
 use pm_core::review_contract::merge_pm_review_confirmation_section;
 use std::path::{Path, PathBuf};
@@ -107,37 +109,32 @@ impl From<EngineError> for ReviewEvidenceError {
     }
 }
 
-/// `append_pm_review_confirmation(home, ticket, section, rounds=)` — board 잠금 안에서 명세를 다시 읽어 확인 절을 덧붙이거나 같은
-/// developer round 블록에 빠진 PM 소유 행을 병합하고(R4-02 `merge_pm_review_confirmation_section`), 바뀌었으면 잠금 밖에서
-/// `pm-review confirmation <티켓>` 으로 board 에 싣는다. 충돌·위조 행은 아무것도 쓰지 않고 거절한다. 돌려주는 값은 명세 경로다.
+/// `append_pm_review_confirmation(home, ticket, section, rounds=)` — 명세를 다시 읽어 확인 절을 덧붙이거나 같은
+/// developer round 블록에 빠진 PM 소유 행을 병합하고(R4-02 `merge_pm_review_confirmation_section`), 바뀌었으면
+/// `pm-review confirmation <티켓>` 으로 board 에 올린다. 충돌·위조 행은 아무것도 쓰지 않고 거절한다. 돌려주는 값은 명세 경로다.
 pub fn append_pm_review_confirmation(ctx: &Ctx, ticket: &str, section: &str, rounds: &[Round]) -> Result<PathBuf, ReviewEvidenceError> {
-    let locked = crate::fs::board_lock(&ctx.home, || -> Result<Result<(PathBuf, bool), ReviewEvidenceError>, PmError> {
+    let mut refused = None;
+    let recorded = push_record(ctx, Place::Board, &mut |edits| {
+        refused = None;
         let Some((_, path)) = crate::ticket_store::find_ticket_exact(&ctx.home, ticket)? else {
-            return Ok(Err(ReviewEvidenceError::Refused(DelegateError::new(format!("ticket not found: {ticket}")))));
+            refused = Some(ReviewEvidenceError::Refused(DelegateError::new(format!("ticket not found: {ticket}"))));
+            return Ok(Planned::Stop(Exit::Rejected));
         };
-        let (fm, body) = crate::ticket_store::load_ticket(&path).map_err(|error| EngineError::new(error.type_name(), error.to_string()))?;
-        let (merged, changed) = match merge_pm_review_confirmation_section(&body, section, rounds) {
-            Ok(merged) => merged,
-            Err(error) => return Ok(Err(ReviewEvidenceError::Review(error))),
-        };
-        if changed {
-            crate::ticket_store::dump_ticket(&path, &fm, &merged).map_err(EngineError::from)?;
+        let (fm, body) = read_ticket(edits, &ctx.home, &path)?;
+        match merge_pm_review_confirmation_section(&body, section, rounds) {
+            Ok((_, false)) => {}
+            Ok((merged, true)) => write_ticket(edits, &path, &fm, &merged)?,
+            Err(error) => {
+                refused = Some(ReviewEvidenceError::Review(error));
+                return Ok(Planned::Stop(Exit::Rejected));
+            }
         }
-        Ok(Ok((path, changed)))
+        Ok(Planned::Go { message: format!("pm-review confirmation {ticket}"), done: path })
     })?;
-    let (path, changed) = locked?;
-    if changed {
-        crate::round_maintenance::rounds_mutation_sync_paths(
-            &ctx.home,
-            ctx.git,
-            ctx.env,
-            ctx.clock,
-            ctx.out,
-            &format!("pm-review confirmation {ticket}"),
-            std::slice::from_ref(&path),
-        )?;
+    match (recorded, refused) {
+        (Ok(recorded), _) => Ok(recorded.done),
+        (Err(_), refused) => Err(refused.expect("멈춘 plan 은 거절을 남긴다")),
     }
-    Ok(path)
 }
 
 #[cfg(test)]
@@ -170,7 +167,7 @@ mod tests {
         include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/review_fixture.rs"));
     }
 
-    use crate::board_git::testhome::hermetic_env;
+    use crate::board_git::testhome::{hermetic_env, start_home, PlainDir};
     use crate::out::{Encoding, Out, Sink};
     use pm_core::review::MachineConfirmation;
     use pm_core::review_contract::{render_pm_review_confirmation_section, PM_REVIEW_CONFIRMATION_SECTION};
@@ -178,9 +175,9 @@ mod tests {
 
     const FRONT: &str = "---\nid: T-0001\ntitle: t\nstatus: open\n---\n# T-0001\n\n## 목표\nx\n";
 
-    /// board git 없는 임시 홈 하나에 명세 `T-0001`(머리말 + PM 영역 글)을 두고 `body` 를 부른다.
+    /// board 를 떼지 않은 임시 홈 하나에 명세 `T-0001`(머리말 + PM 영역 글)을 두고 `body` 를 부른다.
     fn with_spec<T>(pm_area: &str, body: impl FnOnce(&Ctx, &Path) -> T) -> T {
-        let dir = crate::tempdir::TempDir::new();
+        let dir = PlainDir::new();
         let root = crate::paths::resolve_lenient(dir.path()).unwrap();
         let open = root.join(".project_manager/board/tickets/open");
         std::fs::create_dir_all(&open).unwrap();
@@ -188,6 +185,7 @@ mod tests {
         let spec = open.join("T-0001-t.md");
         std::fs::write(&spec, format!("{FRONT}\n{pm_area}")).unwrap();
         let env = hermetic_env(&root);
+        start_home(&env, &root);
         let git = crate::git::RealGit::new(&env).unwrap();
         let sink = || Sink { writer: Box::new(std::io::sink()), terminal: false, encoding: Encoding::Utf8 };
         let out = Out::new(sink(), sink());

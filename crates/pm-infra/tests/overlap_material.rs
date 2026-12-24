@@ -43,7 +43,7 @@ impl Fixture {
     }
 
     fn seed(&self, status: &str, tid: &str, touches: Value) {
-        let dir = if status == "draft" { self.tickets().join(".drafts") } else { self.tickets().join(status) };
+        let dir = self.tickets().join(status);
         std::fs::create_dir_all(&dir).unwrap();
         let fm = Value::Map(vec![
             (s("id"), s(tid)),

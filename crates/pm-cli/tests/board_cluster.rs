@@ -53,7 +53,7 @@ fn issue(home: &Home, title: &str) -> String {
 
 fn ids(home: &Home) -> Vec<String> {
     let mut found = Vec::new();
-    for status in ["open", "claimed", "blocked", "done", "discarded", ".drafts"] {
+    for status in ["open", "claimed", "blocked", "done", "discarded", "draft"] {
         let Ok(entries) = std::fs::read_dir(home.tickets().join(status)) else { continue };
         for entry in entries {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
@@ -67,7 +67,7 @@ fn ids(home: &Home) -> Vec<String> {
 }
 
 fn ticket_path(home: &Home, tid: &str) -> PathBuf {
-    ["open", "claimed", "blocked", "done", "discarded", ".drafts"]
+    ["open", "claimed", "blocked", "done", "discarded", "draft"]
         .iter()
         .find_map(|status| home.find(tid, status))
         .unwrap_or_else(|| panic!("{tid} 없음"))
@@ -100,7 +100,7 @@ fn tracked(home: &Home) -> String {
 /// 티켓 파일 전부의 바이트(거절 앞뒤 비교).
 fn ticket_bytes(home: &Home) -> Vec<(PathBuf, Vec<u8>)> {
     let mut found = Vec::new();
-    for status in ["open", "claimed", "blocked", "done", "discarded", ".drafts", "clusters"] {
+    for status in ["open", "claimed", "blocked", "done", "discarded", "draft", "clusters"] {
         let Ok(entries) = std::fs::read_dir(home.tickets().join(status)) else { continue };
         for entry in entries {
             let path = entry.unwrap().path();
@@ -311,7 +311,7 @@ fn draft_defers_attribution_until_promote() {
     let stub = FILLED_TEMPLATE.replace("## 목표\n채웠다.", "## 목표\n무엇을 만들 / 바꿀 / 검증할지 1~3 문장.");
     std::fs::write(home.tickets().join("_template.md"), stub).unwrap();
     let tid = issue(&home, "미충전");
-    let draft = home.find(&tid, ".drafts").expect("draft");
+    let draft = home.find(&tid, "draft").expect("draft");
     let (fm, _) = load(&draft);
     common::dump(&draft, &fm, &format!("\n# {tid} — 미충전\n\n## 목표\n채웠다.\n\n## 인터페이스\n채웠다.\n\n## 결정\n채웠다.\n\n## 완료 조건 (Definition of Done)\n- [ ] 채웠다\n\n## 참고\n- 채웠다\n"));
     let run = home.pm(&["cluster", "new", "draft-bound", "--tickets", &tid, "--task", TASK]);
@@ -324,7 +324,7 @@ fn draft_defers_attribution_until_promote() {
 }
 
 /// Python `test_fresh_adopter_e2e.py::test_new_promote_claim_complete_four_step_lifecycle` 의 앞 세 단계를 한 흐름으로 — 미충전 본문은
-/// `.drafts` 로 가고 `open` 에는 없다, 승격은 `open` 으로 옮기고 초안을 남기지 않는다, claim 은 `claimed` 에 정확히 하나를 두고 `open`
+/// `draft` 로 가고 `open` 에는 없다, 승격은 `open` 으로 옮기고 초안을 남기지 않는다, claim 은 `claimed` 에 정확히 하나를 두고 `open`
 /// 원본을 지운다. 그 멤버의 연결 없는 직접 complete 는 거절되고 티켓은 `claimed` 에 남는다(완료 진입은 묶음 종결 하나이고, 그 넷째
 /// 단계는 `finish_close.rs::close_runs_every_step_and_leaves_no_hand_work` 가 본다).
 #[test]
@@ -337,13 +337,13 @@ fn new_promote_claim_then_direct_complete_is_refused() {
         entries.filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with(&format!("{tid}-"))).count()
     };
     let tid = issue(&home, "네 단계");
-    assert_eq!((in_status(&tid, ".drafts"), in_status(&tid, "open")), (1, 0));
-    let draft = home.find(&tid, ".drafts").unwrap();
+    assert_eq!((in_status(&tid, "draft"), in_status(&tid, "open")), (1, 0));
+    let draft = home.find(&tid, "draft").unwrap();
     let (fm, _) = load(&draft);
     common::dump(&draft, &fm, &format!("\n# {tid} — 네 단계\n\n## 목표\n채웠다.\n\n## 인터페이스\n채웠다.\n\n## 결정\n채웠다.\n\n## 완료 조건 (Definition of Done)\n- [ ] 채웠다\n\n## 참고\n- 채웠다\n"));
     ok(&home.pm(&["cluster", "new", "four-step", "--tickets", &tid, "--task", TASK]));
     ok(&home.pm(&["promote", &tid]));
-    assert_eq!((in_status(&tid, ".drafts"), in_status(&tid, "open")), (0, 1));
+    assert_eq!((in_status(&tid, "draft"), in_status(&tid, "open")), (0, 1));
     ok(&home.pm(&["claim", &tid, "--task", TASK]));
     assert_eq!((in_status(&tid, "open"), in_status(&tid, "claimed")), (0, 1));
     let claimed = home.find(&tid, "claimed").unwrap();

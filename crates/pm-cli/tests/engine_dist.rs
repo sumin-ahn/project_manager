@@ -261,7 +261,8 @@ fn engine_distribution_end_to_end() {
         assert!(err.starts_with(&format!("[중단] curl 을 찾지 못했다 — curl 을 설치하거나 {tagged} 를 받아 {install_shown} 에 둔다")), "{err}");
     }
 
-    // ── `--from <checkout>`: 같은 HEAD 면 바꾸고 기록은 그대로다. `.git` 없음·빌드 없음·HEAD 다름은 1.
+    // ── `--from <checkout>`: 같은 HEAD 면 바꾸고 기록은 그대로다. `.git` 없음은 1. 빌드가 없거나 HEAD 와 다르면
+    // 미리보기가 빌드한다고 알린다(받기와 빌드는 `checkout_is_received_and_built`).
     let checkout = lab.dir.join("up");
     std::fs::create_dir_all(&checkout).unwrap();
     common::git(&lab.home.tmp, &checkout, &["init", "-q"]);
@@ -272,8 +273,9 @@ fn engine_distribution_end_to_end() {
     std::fs::create_dir_all(&built_dir).unwrap();
     let built = built_dir.join(Lab::exe_name());
     let checkout_text = checkout.display().to_string();
-    let refused_missing = lab.run(&["update", "--from", &checkout_text]);
-    refused(&refused_missing, &format!("[중단] 빌드한 실행 파일이 없다: {} — cargo build --release --locked -p pm-cli 를 먼저 돌린다", built.display()));
+    let will_build = format!("[dry-run] {}[dry-run] 바꾸기 전에 빌드한다: {checkout_text} ({})\n", kept_line(&lab).trim_start(), short_commit(&head));
+    let run = lab.run(&["update", "--from", &checkout_text, "--dry-run"]);
+    assert_eq!((run.code, run.out.as_str()), (0, will_build.as_str()), "{run:?}");
     let checkout_identity = EngineIdentity { version: "v3.0.0".into(), commit: head.clone() };
     write_executable(&built, &fake_pm(&checkout_identity));
     let pin_before = lab.pin_text();
@@ -284,7 +286,8 @@ fn engine_distribution_end_to_end() {
     assert_eq!(lab.pin_text(), pin_before);
     lab.reset_install();
     write_executable(&built, &fake_pm(&identity("v3.0.0", 'e')));
-    refused(&lab.run(&["update", "--from", &checkout_text]), &format!("[중단] checkout HEAD({})와 빌드한 실행 파일(eeeeeeeeeeee)이 다르다 — 다시 빌드한다", short_commit(&head)));
+    let run = lab.run(&["update", "--from", &checkout_text, "--dry-run"]);
+    assert_eq!((run.code, run.out.as_str()), (0, will_build.as_str()), "{run:?}");
     let not_git = lab.dir.join("not-git");
     std::fs::create_dir_all(not_git.join("target").join("release")).unwrap();
     refused(&lab.run(&["update", "--from", &not_git.display().to_string()]), &format!("[중단] {} 는 git checkout 이 아니다(.git 없음)", not_git.display()));
@@ -326,6 +329,102 @@ fn engine_distribution_end_to_end() {
     outside_project(&lab, &checkout_text, &checkout_identity);
     interrupts(&lab, &url);
     import_lays_record(&lab);
+}
+
+/// 개발 checkout 은 원격을 받고, HEAD 를 빌드한 파일이 없으면 `cargo` 로 빌드한 뒤 설치본을 바꾼다. `cargo` 는 인자를 적고 그 커밋의 가짜 `pm` 을
+/// 만드는 시험 스크립트다. 미리보기는 받지도 빌드하지도 않고, 빌드 실패, 다른 커밋의 결과, 갈라진 브랜치, 닿지 못하는 원격, Ctrl+C 는 설치본을
+/// 그대로 둔다. 같은 커밋이면 빌드하지 않는다.
+#[cfg(unix)]
+#[test]
+fn checkout_is_received_and_built() {
+    let lab = Lab::new();
+    let tmp = &lab.home.tmp;
+    let git = |dir: &Path, args: &[&str]| common::git(tmp, dir, args);
+    let (origin, seed, checkout) = (lab.dir.join("origin.git"), lab.dir.join("seed"), lab.dir.join("dev"));
+    git(&lab.dir, &["init", "-q", "--bare", "--initial-branch=main", origin.to_str().unwrap()]);
+    git(&lab.dir, &["clone", "-q", origin.to_str().unwrap(), seed.to_str().unwrap()]);
+    let advance = |name: &str| {
+        git(&seed, &["commit", "-q", "--allow-empty", "-m", name]);
+        git(&seed, &["push", "-q", "origin", "HEAD:main"]);
+        git(&seed, &["rev-parse", "HEAD"]).trim().to_string()
+    };
+    let first = advance("first");
+    git(&lab.dir, &["clone", "-q", origin.to_str().unwrap(), checkout.to_str().unwrap()]);
+    let second = advance("second");
+    let head = || git(&checkout, &["rev-parse", "HEAD"]).trim().to_string();
+
+    let (bin, log, base) = (lab.dir.join("cargo-bin"), lab.dir.join("cargo.log"), lab.dir.join("fake-pm-base"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(&base, fake_pm_base()).unwrap();
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$PM_FAKE_CARGO\" in\n  fail) exit 101 ;;\n  wait) sleep 30 ;;\n  stale) commit={stale} ;;\n  *) commit=$(git rev-parse HEAD) ;;\nesac\n\
+         mkdir -p \"$7/release\"\n{{ cat '{base}'; printf '\\n#pm-fake-identity=v3.0.0 %s\\n' \"$commit\"; }} > \"$7/release/new\"\nchmod 755 \"$7/release/new\"\nmv \"$7/release/new\" \"$7/release/pm\"\n",
+        log = log.display(),
+        base = base.display(),
+        stale = "e".repeat(40)
+    );
+    write_executable(&bin.join("cargo"), script.as_bytes());
+    let path = engine_support::path_with(&bin);
+    let from = checkout.display().to_string();
+    let run = |extra: &[&str], how: &str| {
+        lab.run_with(&[&["update", "--from", &from][..], extra].concat(), &[("PATH", &path), ("PM_FAKE_CARGO", how.as_ref()), ("CARGO_TARGET_DIR", "/nonexistent/elsewhere".as_ref())])
+    };
+    let builds = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+    let before = std::fs::read(lab.install()).unwrap();
+    let kept = |run: &Run, text: &str| {
+        assert_eq!(run.code, 1, "{run:?}");
+        assert!(run.err.contains(text), "{run:?}");
+        assert_eq!(std::fs::read(lab.install()).unwrap(), before);
+        lab.no_leftovers();
+    };
+
+    let preview = run(&["--dry-run"], "");
+    assert_eq!(preview.code, 0, "{preview:?}");
+    assert!(preview.out.ends_with(&format!("[dry-run] 바꾸기 전에 빌드한다: {from} ({})\n", short_commit(&first))), "{preview:?}");
+    assert_eq!((head(), builds()), (first, 0));
+
+    kept(&run(&[], "fail"), &format!("[중단] {from} 를 빌드하지 못했다(종료 코드 101)"));
+    kept(&run(&[], "stale"), &format!("[중단] 빌드한 실행 파일이 checkout HEAD({})와 다르다: ", short_commit(&second)));
+    assert_eq!((head(), builds()), (second.clone(), 2));
+
+    let built = run(&[], "");
+    assert_eq!(built.code, 0, "{built:?}");
+    let args = std::fs::read_to_string(&log).unwrap().lines().last().unwrap().to_string();
+    assert_eq!(args, format!("build --release --locked -p pm-cli --target-dir {from}/target"));
+    let second_pm = fake_pm(&EngineIdentity { version: "v3.0.0".into(), commit: second.clone() });
+    assert_eq!(std::fs::read(lab.install()).unwrap(), second_pm);
+    // 이미 그 커밋을 빌드했으면 다시 빌드하지 않는다. 돌고 있는 pm 을 설치본으로 되돌리지 않도록 설치본의 정체와 같은지는 보지 않는다.
+    lab.reset_install();
+    let again = run(&[], "fail");
+    assert_eq!((again.code, builds()), (0, 3), "{again:?}");
+    lab.reset_install();
+
+    // Ctrl+C 는 빌드에도 닿는다(터미널은 묶음 전체에 신호를 준다).
+    let third = advance("third");
+    let mut command = lab.home.command(&["update", "--from", &from]);
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.env("PATH", &path).env("PM_FAKE_LOG", &lab.fake_log).env("PM_FAKE_CARGO", "wait").spawn().unwrap();
+    let started = std::time::Instant::now();
+    while builds() < 4 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "빌드가 시작되지 않았다");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(std::process::Command::new("kill").args(["-INT", "--", &format!("-{}", child.id())]).status().unwrap().success());
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    assert_eq!((std::fs::read(lab.install()).unwrap(), head()), (before.clone(), third));
+
+    // 갈라진 브랜치, 닿지 못하는 원격. 올릴 곳이 없는 브랜치는 받지 않고 있는 커밋을 빌드한다.
+    git(&checkout, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    let mine = head();
+    advance("fourth");
+    kept(&run(&[], ""), &format!("[중단] {from} 를 원격의 최신으로 옮기지 못했다: "));
+    std::fs::rename(&origin, lab.dir.join("away.git")).unwrap();
+    kept(&run(&[], ""), &format!("[중단] {from} 의 원격에 닿지 못했다: "));
+    assert_eq!((head(), builds()), (mine.clone(), 4));
+    git(&checkout, &["switch", "-q", "-c", "local"]);
+    let local = run(&[], "");
+    assert_eq!((local.code, builds()), (0, 5), "{local:?}");
+    assert_eq!(std::fs::read(lab.install()).unwrap(), fake_pm(&EngineIdentity { version: "v3.0.0".into(), commit: mine }));
 }
 
 /// 프로젝트 밖(위로 찾아도 홈이 없는 폴더)의 `pm update --from` 은 설치본만 바꾸고 완료 단계를 띄우지 않는다. `--finish` 는 홈이 있어야

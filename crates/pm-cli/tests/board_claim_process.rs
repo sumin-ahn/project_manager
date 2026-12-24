@@ -90,7 +90,6 @@ fn remote(dir: &Path, vars: &[(String, String)]) -> PathBuf {
     std::fs::write(seed.join("tickets/open/T-0001-a.md"), TICKET_TEXT).unwrap();
     std::fs::write(seed.join("areas.md"), "| prefix | 영역 |\n").unwrap();
     std::fs::write(seed.join(".gitattributes"), pm_core::board_git_rules::gitattributes_block()).unwrap();
-    std::fs::write(seed.join(".gitignore"), pm_core::board_git_rules::GITIGNORE_BLOCK).unwrap();
     git(vars, &seed, &["add", "-A"]);
     git(vars, &seed, &["commit", "-q", "-m", "init"]);
     git(vars, &seed, &["push", "-q", "origin", "main"]);
@@ -144,8 +143,6 @@ fn spawn(home: &Path, vars: &[(String, String)]) -> Child {
 fn classify(code: i32, err: &str) -> String {
     match code {
         0 => "claimed".to_string(),
-        _ if err.contains("claim race lost on") && err.contains("롤백됨") => "race-lost:push".to_string(),
-        _ if err.contains("claim race lost on") => "race-lost:prefetch".to_string(),
         _ if err.contains("cannot claim T-0001: currently in ") => {
             format!("rejected:{}", err.split("currently in ").nth(1).unwrap().trim().trim_end_matches('/'))
         }
@@ -202,13 +199,11 @@ fn two_clones_claim_race_arbitrated_by_remote_push() {
     assert_eq!(winners.len(), 1, "승자는 정확히 하나: {:?}", outcomes.iter().map(|o| &o.result).collect::<Vec<_>>());
     let loser = 1 - winners[0];
     let loser_home = [&first, &second][loser];
-    assert!(outcomes[loser].result.starts_with("race-lost"), "{}", outcomes[loser].result);
+    assert_eq!(outcomes[loser].result, "rejected:claimed", "진 쪽은 받은 뒤의 상태를 말한다");
     assert_eq!(git(&vars, &board(loser_home), &["status", "--porcelain"]), "", "패자 board 는 깨끗해야 한다");
     let remote_head = git(&vars, &bare, &["rev-parse", "refs/heads/main"]);
     let loser_head = git(&vars, &board(loser_home), &["rev-parse", "HEAD"]);
-    if outcomes[loser].result == "race-lost:push" {
-        assert_eq!(loser_head, remote_head, "되돌린 뒤 원격(승자)을 받아 와야 한다");
-    }
+    assert_eq!(loser_head, remote_head, "진 쪽도 원격(이긴 쪽)을 받아 와야 한다");
     assert_eq!(claimed_files(&dir, &vars, &bare), (1, 0));
 }
 
@@ -221,9 +216,8 @@ fn concurrent_claim_only_one_wins() {
     let outcomes = race([&home, &home], &vars);
     let mut results: Vec<&str> = outcomes.iter().map(|o| o.result.as_str()).collect();
     results.sort();
-    // 늦은 쪽은 board git 잠금을 기다린 뒤 미리 받기에서 원격의 claim 을 보고 막힌다(원격이 있는 홈이라 티켓 상태 확인보다
-    // 앞선다, Python 판과 같은 결과).
-    assert_eq!(results, ["claimed", "race-lost:prefetch"]);
+    // 늦은 쪽은 board 저장소 잠금을 기다린 뒤 앞 명령이 옮긴 티켓을 본다.
+    assert_eq!(results, ["claimed", "rejected:claimed"]);
     assert_eq!(git(&vars, &board(&home), &["status", "--porcelain"]), "");
     assert_eq!(claimed_files(&dir, &vars, &bare), (1, 0));
 }

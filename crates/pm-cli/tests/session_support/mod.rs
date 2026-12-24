@@ -270,9 +270,16 @@ impl SessionLab {
         );
     }
 
+    /// 지금 board 를 커밋해 원격까지 올린다.
     pub fn commit_board(&self, message: &str) {
-        self.slots.git(&self.board(), &["add", "-A"]);
-        self.slots.git(&self.board(), &["commit", "-q", "-m", message]);
+        for args in [&["add", "-A"][..], &["commit", "-q", "-m", message], &["push", "-q"]] {
+            self.slots.git(&self.board(), args);
+        }
+    }
+
+    /// board 의 원격(맨 저장소).
+    pub fn board_remote(&self) -> PathBuf {
+        PathBuf::from(self.slots.git(&self.board(), &["remote", "get-url", "origin"]).trim())
     }
 
     /// 이 홈의 환경으로 띄울 명령. `session` 은 하네스가 도구 명령에 두는 번호다.

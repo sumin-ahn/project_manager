@@ -13,6 +13,7 @@ use crate::worktree_pool::{SlotOpError, SlotRefusal};
 use pm_core::areas_rules::row_get;
 use pm_core::exit::EngineError;
 use pm_core::slot_git_rules::git_remote_identity;
+use pm_core::ticket_access::AreaRow;
 use pm_core::verify_rules::{effective, Layer, Resolved, VerifyNotationError};
 use pm_core::worktree_records::Lease;
 use pm_pycompat::pyfmt::py_strip;
@@ -67,6 +68,16 @@ fn identity(value: &str) -> Result<pm_core::slot_git_rules::RemoteIdentity, Engi
 /// `home_rows(home)` — 이 PM 홈과 같은 저장소(git 좌표)를 가리키는 `areas.md` 행 이름(bare 가 있으면 bare 이름으로 좁힌다). 홈이
 /// git 저장소가 아니거나 자기 저장소의 최상위가 아니면 빈 목록이다(Python `self_repo_git` 의 None).
 pub fn home_rows(ctx: &Ctx) -> Result<Vec<String>, SlotOpError> {
+    let mut matched = home_row_names(ctx, &areas_rows(&ctx.home)?)?;
+    let bares: Vec<String> = discover_bares(&ctx.home)?.into_iter().map(|(name, _)| name).collect();
+    if !bares.is_empty() {
+        matched.retain(|name| bares.contains(name));
+    }
+    Ok(matched)
+}
+
+/// 이 PM 홈과 같은 저장소를 가리키는 행의 이름(bare 로 좁히지 않는다. 다른 저장소만 bare 로 등록한 홈도 자기 행을 가진다).
+pub fn home_row_names(ctx: &Ctx, rows: &[AreaRow]) -> Result<Vec<String>, SlotOpError> {
     let coordinate = match self_repo_git(ctx.git, &ctx.home) {
         Ok(coordinate) => coordinate,
         Err(HomeGitError::NotRepository { .. } | HomeGitError::NotTop { .. }) => return Ok(Vec::new()),
@@ -74,15 +85,11 @@ pub fn home_rows(ctx: &Ctx) -> Result<Vec<String>, SlotOpError> {
     };
     let home_identity = identity(&coordinate)?;
     let mut matched = Vec::new();
-    for row in areas_rows(&ctx.home)? {
-        let git = row_get(&row, "git").unwrap_or_default();
+    for row in rows {
+        let git = row_get(row, "git").unwrap_or_default();
         if !py_strip(git).is_empty() && identity(git)? == home_identity {
-            matched.push(row_get(&row, "repo").unwrap_or_default().to_string());
+            matched.push(row_get(row, "repo").unwrap_or_default().to_string());
         }
-    }
-    let bares: Vec<String> = discover_bares(&ctx.home)?.into_iter().map(|(name, _)| name).collect();
-    if !bares.is_empty() {
-        matched.retain(|name| bares.contains(name));
     }
     Ok(matched)
 }

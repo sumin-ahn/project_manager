@@ -652,6 +652,7 @@ pub fn build_json(report: &Report) -> JValue {
             "board",
             obj(vec![
                 ("done", int(count_of(&board.counts, "done"))),
+                ("draft", int(count_of(&board.counts, "draft"))),
                 ("open", int(count_of(&board.counts, "open"))),
                 ("claimed", int(count_of(&board.counts, "claimed"))),
                 ("blocked", int(count_of(&board.counts, "blocked"))),
@@ -876,7 +877,7 @@ mod tests {
         let mut value = report();
         assert_eq!(
             board_counts_line(&value.board.counts, "task t1"),
-            "- done: 1 (task t1) / open: 1 (task t1) / claimed: 1 (task t1) / blocked: 1 (task t1) / discarded: 1 (task t1)"
+            "- done: 1 (task t1) / draft: 1 (task t1) / open: 1 (task t1) / claimed: 1 (task t1) / blocked: 1 (task t1) / discarded: 1 (task t1)"
         );
         value.handoff.session_stale = true;
         value.handoff.session_num = Some(5);

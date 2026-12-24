@@ -543,6 +543,7 @@ fn pm_home_cwd_no_false_positive() {
     let pm_home = tmp.0.join("pmhome");
     make_real_board(&pm_home.join(".project_manager"), true);
     common::write_engine_pin(&pm_home);
+    seed_repo(&tmp, &pm_home);
     assert_eq!(pm_home_worktree_wrong_repo(&home_at(&pm_home, None, None).unwrap()).unwrap(), None);
     let run = run_at(&tmp, &pm_home, &["unblock", "T-0100"]);
     assert!(!run.err.contains("worktree(코드 전용)"), "{}", run.err);
@@ -673,6 +674,8 @@ fn pm_home_cwd_new_proceeds_past_guard() {
     std::fs::create_dir_all(pm_dir.join(".local")).unwrap();
     std::fs::write(pm_dir.join("local.conf"), "identity.user=alice\n").unwrap();
     std::fs::write(pm_dir.join("board/tickets/_template.md"), "---\nid: T-NNNN\ntitle: <제목>\ntouches: []\n---\n# T-NNNN — <제목>\n\n## 목표\n채움.\n").unwrap();
+    std::fs::write(pm_dir.join(".gitignore"), ".local/\nlocal.conf\nwiki/board.md\n").unwrap();
+    seed_repo(&tmp, &pm_home);
     seed_repo(&tmp, &pm_home.join("work/code_1"));
     std::fs::write(
         pm_dir.join(".local/worktree-leases.json"),
@@ -682,12 +685,12 @@ fn pm_home_cwd_new_proceeds_past_guard() {
     let run = run_at(&tmp, &pm_home, &["new", "정상 발행", "--task", "pm-home-task"]);
     assert_eq!(run.code, 0, "{run:?}");
     assert!(!run.err.contains("worktree(코드 전용) 트리에서 실행") && !run.out.contains("worktree(코드 전용) 트리에서 실행"), "{run:?}");
-    let open: Vec<_> = std::fs::read_dir(pm_dir.join("board/tickets/open"))
+    let made: Vec<_> = std::fs::read_dir(pm_dir.join("board/tickets/draft"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.starts_with("T-"))
         .collect();
-    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(made.len(), 1, "{made:?}");
 }
 
 /// 작업 폴더의 `idea list` 는 빈 작업 폴더가 아니라 같은 PM 홈의 idea 를 읽는다(첫 줄은 대체 입력 표시).

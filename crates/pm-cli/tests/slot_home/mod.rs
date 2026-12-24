@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 pub const LEASES: &str = ".project_manager/.local/worktree-leases.json";
 /// 로컬 경로 submodule 원격을 받게 한다(작업 폴더 안 git 설정에만 둔다).
 const GITCONFIG_FILE_PROTOCOL: &str = "[protocol \"file\"]\n\tallow = always\n";
+/// 커밋하지 않는 PC 별 파일.
+const PER_CLONE_FILES: &str =
+    "\n/work/\n/.repos/\n/.project_manager/.local/\n/.project_manager/local.conf\n/.project_manager/wiki/board.md\n/.project_manager/wiki/pm_state.md\n";
 const PM_STATE_TEMPLATE: &str = "{{DATE}}\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -55,6 +58,13 @@ impl SlotHome {
                 git(&tmp, &board, &["push", "-q", "-u", "origin", "main"]);
             }
         }
+        // PM 홈은 자기 git 저장소의 최상위다(원격은 없다). board 폴더는 추적하지 않는다(submodule 로 다는 시험이 있다).
+        git(&tmp, &home, &["init", "-q"]);
+        git(&tmp, &home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        let mut exclude = std::fs::OpenOptions::new().create(true).append(true).open(home.join(".git/info/exclude")).unwrap();
+        std::io::Write::write_all(&mut exclude, PER_CLONE_FILES.as_bytes()).unwrap();
+        git(&tmp, &home, &["add", "-A", "--", ".", ":!.project_manager/board"]);
+        git(&tmp, &home, &["commit", "-q", "-m", "home init"]);
         SlotHome { tmp, home, layout }
     }
 

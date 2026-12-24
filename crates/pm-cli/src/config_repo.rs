@@ -6,6 +6,7 @@
 //! 쓰기는 훅을 다시 쓰지 않는다(보호 목록은 push 때 areas.md 에서 읽는다, U6 의 K7 가정).
 //! git 은 명령을 부른 폴더에서 `-C <bare>` 로 부르고(상대 경로 주소가 Python 과 같은 자리로 풀린다) 시간 제한은 600초다.
 
+use crate::record::record;
 use crate::config_cli::{RepoAddArgs, FACADE_PROG};
 use crate::config_cmd::{refuse, unhandled};
 use pm_core::areas_rules::{
@@ -15,15 +16,15 @@ use pm_core::areas_rules::{
 use pm_core::delegate_rounds::TICKET_COPY_POOL_IGNORE_RULE;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::git_hook_rules::{hook_status_lines, HookStatusLine};
-use pm_infra::areas_store::{areas_append, areas_git_url, areas_set_cell, repo_protected as effective_protected, repo_protected_cell, NewAreaRow};
-use pm_infra::board_sync::sync_best_effort;
+use pm_infra::areas_store::{append_row, areas_git_url, repo_protected as effective_protected, repo_protected_cell, set_cell, NewAreaRow};
+use pm_infra::record_push::{Place, Planned};
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::{append_atomic, exclusive_file_lock, is_dir, is_file, read_text, FsError, DEFAULT_LOCK_MODE};
 use pm_infra::git::{called_process_error, GitOutput, CLONE_GIT_TIMEOUT};
 use pm_infra::install_files::{ensure_pool_dir_ignored, DestError};
 use pm_infra::git_hooks::{install_protected_hooks_reporting, protected_hook_dir, protected_hook_state, ProtectedHookState};
 use pm_infra::lease_store::{runtime_skill_entry, user_name};
-use pm_infra::paths::{areas_file, bare_repo_path, display, repos_dir};
+use pm_infra::paths::{bare_repo_path, display, repos_dir};
 use pm_infra::stores::areas_rows;
 use pm_infra::worktree_git::{bare_missing_branches, is_valid_bare, received, SlotGit};
 use pm_infra::worktree_pool::{fetch_origin_or_warn, FetchFallback};
@@ -45,7 +46,6 @@ const EXCERPT_CHARS: usize = 200;
 pub(crate) const REPO_LIST_COLUMNS: [&str; 7] = ["repo", "prefix", "git", "base", "protected", "verify", "area_owner"];
 /// 표 칸 사이.
 const COLUMN_GAP: &str = "  ";
-const SYNC_MESSAGE: &str = "repo protected";
 
 fn excerpt(output: &GitOutput) -> String {
     py_strip(&received(output)).chars().take(EXCERPT_CHARS).collect()
@@ -231,6 +231,30 @@ fn resolve_clone_git_url(ctx: &Ctx, name: &str, cli_git: Option<&str>, already_r
     Ok(None)
 }
 
+/// 대소문자만 다른 이름이 등록돼 있으면 그 까닭.
+fn case_conflict<'r>(registered: impl IntoIterator<Item = &'r String>, name: &str) -> Option<String> {
+    let fold = name.to_lowercase();
+    let conflict = registered.into_iter().find(|known| known.to_lowercase() == fold)?;
+    Some(format!(
+        "repo {} 은 이미 등록된 {} 과 대소문자만 다르다 (repo명·prefix 동일성은 case-insensitive). 등록된 case {} 를 그대로 쓰라",
+        py_repr_str(name),
+        py_repr_str(conflict),
+        py_repr_str(conflict)
+    ))
+}
+
+fn say_already_registered(ctx: &Ctx, args: &RepoAddArgs, protected_cell: &str) {
+    let name = &args.name;
+    ctx.out.line(&format!("✓ repo {} 이미 areas.md 등록됨 — 등록 건너뜀.", py_repr_str(name)));
+    if let Some(protected) = &args.protected {
+        ctx.out.err_line(&format!(
+            "[경고] `--protected {}` 는 이미 등록된 repo 라 **반영되지 않았다** (등록 줄은 append-only·이 경로는 등록을 건너뛴다). 기존 \
+             행의 보호목록을 바꾸려면: `{FACADE_PROG} repo protected {name} \"{protected_cell}\"`.",
+            py_repr_str(protected)
+        ));
+    }
+}
+
 /// bare 가 없을 때 원본을 조회하고 받는다. 멈추면 그 종료(안내는 이미 썼다).
 fn clone_bare(ctx: &Ctx, name: &str, git_url: &str, bare: &Path) -> Result<Option<Exit>, PmError> {
     let probe = run_git(ctx, &["ls-remote", "--exit-code", "--", git_url, "HEAD"])?;
@@ -320,18 +344,8 @@ pub(crate) fn repo_add(ctx: &Ctx, args: &RepoAddArgs) -> Result<Exit, PmError> {
     let registered = registered_repos(&areas_rows(&ctx.home)?);
     let already_registered = registered.contains(name);
     if !already_registered {
-        let fold = name.to_lowercase();
-        if let Some(conflict) = registered.iter().find(|known| known.to_lowercase() == fold) {
-            return Ok(refuse(
-                ctx,
-                &format!(
-                    "repo {} 은 이미 등록된 {} 과 대소문자만 다르다 (repo명·prefix 동일성은 case-insensitive). 등록된 case {} 를 그대로 쓰라 \
-                     (clone/등록/훅 전혀 하지 않았다·부작용 0).",
-                    py_repr_str(name),
-                    py_repr_str(conflict),
-                    py_repr_str(conflict)
-                ),
-            ));
+        if let Some(reason) = case_conflict(&registered, name) {
+            return Ok(refuse(ctx, &format!("{reason} (clone/등록/훅 전혀 하지 않았다·부작용 0).")));
         }
     }
     let owner = match args.owner.as_deref().filter(|owner| !owner.is_empty()) {
@@ -384,14 +398,7 @@ pub(crate) fn repo_add(ctx: &Ctx, args: &RepoAddArgs) -> Result<Exit, PmError> {
         Err(error) => return Err(EngineError::from(error).into()),
     }
     if already_registered {
-        ctx.out.line(&format!("✓ repo {} 이미 areas.md 등록됨 — 등록 건너뜀.", py_repr_str(name)));
-        if let Some(protected) = &args.protected {
-            ctx.out.err_line(&format!(
-                "[경고] `--protected {}` 는 이미 등록된 repo 라 **반영되지 않았다** (등록 줄은 append-only·이 경로는 등록을 건너뛴다). 기존 \
-                 행의 보호목록을 바꾸려면: `{FACADE_PROG} repo protected {name} \"{protected_cell}\"`.",
-                py_repr_str(protected)
-            ));
-        }
+        say_already_registered(ctx, args, &protected_cell);
         install_protected_hooks_reporting(ctx, name, "(재)설치")?;
         return Ok(Exit::Success);
     }
@@ -409,24 +416,35 @@ pub(crate) fn repo_add(ctx: &Ctx, args: &RepoAddArgs) -> Result<Exit, PmError> {
     };
     let git_url = git_url.expect("미등록이면 주소를 정했다");
     let area_owner_cell = area_owner.clone().unwrap_or_default();
-    areas_append(
-        &ctx.home,
-        &NewAreaRow {
-            repo: name,
-            prefix: "",
-            git: &git_url,
-            owner: &owner,
-            base: &base,
-            protected: &protected_cell,
-            area_owner: &area_owner_cell,
-        },
-    )?;
     let base_shown = if base.is_empty() { "(미해소 — worktree add 가 bare HEAD 사용)" } else { base.as_str() };
     let area_owner_shown = area_owner.as_deref().unwrap_or("(미상 — local.conf identity.user= / git user.email 미설정)");
     let protected_shown = if protected_cell.is_empty() { "(미지정 — main/master/develop 기본값)" } else { protected_cell.as_str() };
-    ctx.out.line(&format!(
+    let done = format!(
         "✓ areas.md 등록: {name} | git={git_url} | owner={owner} | base={base_shown} | protected={protected_shown} | area_owner={area_owner_shown}"
-    ));
+    );
+    let row = NewAreaRow { repo: name, prefix: "", git: &git_url, owner: &owner, base: &base, protected: &protected_cell, area_owner: &area_owner_cell };
+    let exit = record(ctx, Place::Board, &mut |ctx, edits| {
+        // 원격이 앞서 다시 불렸으면 다른 PC 가 먼저 등록했을 수 있다.
+        let registered = registered_repos(&areas_rows(&ctx.home)?);
+        if registered.contains(name) {
+            say_already_registered(ctx, args, &protected_cell);
+            let theirs = areas_git_url(&ctx.home, name)?.unwrap_or_default();
+            if theirs != git_url {
+                ctx.out.err_line(&format!(
+                    "[경고] 등록된 주소({theirs})가 받은 주소({git_url})와 다르다. 등록된 주소에서 다시 받으려면 `.repos/{name}.git` 를 지우고 `{FACADE_PROG} repo add {name}` 를 다시 부른다."
+                ));
+            }
+            return Ok(Planned::Stop(Exit::Success));
+        }
+        if let Some(reason) = case_conflict(&registered, name) {
+            return Ok(Planned::Stop(refuse(ctx, &format!("{reason}. 등록과 훅은 하지 않았다. 받은 `.repos/{name}.git` 은 남아 있다."))));
+        }
+        append_row(edits, &ctx.home, &row)?;
+        Ok(Planned::Go { message: format!("repo add {name}"), done: done.clone() })
+    })?;
+    if exit != Exit::Success {
+        return Ok(exit);
+    }
     install_protected_hooks_reporting(ctx, name, "설치")?;
     warn_missing_protected_branches(ctx, name, &protected_tokens)?;
     Ok(Exit::Success)
@@ -484,40 +502,42 @@ pub(crate) fn repo_protected(ctx: &Ctx, name: &str, value: Option<&str>) -> Resu
             Err(reason) => return Ok(refuse(ctx, &format!("보호목록 거부 (areas.md 미변경) — {reason}"))),
         }
     };
-    let old_cell = match areas_set_cell(&ctx.home, name, "protected", &new_cell) {
-        Ok(Ok((old, _new))) => old,
-        Ok(Err(AreasCellError::DuplicateRepo { count, .. })) => {
-            return Ok(refuse(
-                ctx,
-                &format!(
-                    "areas.md 에 repo {} 행이 {count}개 있다(중복) — 어느 행을 고쳐야 하는지 기계가 정할 수 없다(리졸버는 first-match). \
-                     추측해서 한쪽만 고치지 않는다(areas.md 미변경·부작용 0). 한 행만 남기고 수동 정리한 뒤 다시 실행하라 (`pm board lint` \
-                     의 `areas-duplicate-repo` 권고가 같은 상태를 늘 알린다).",
-                    py_repr_str(name)
-                ),
-            ))
-        }
-        Ok(Err(AreasCellError::RepoNotFound { .. })) => {
-            return Ok(refuse(
-                ctx,
-                &format!(
-                    "repo {} 이(가) areas.md 에 등록돼 있지 않다 — 보호목록 설정은 *기존* 행의 셀을 고칠 뿐 등록을 만들지 않는다. 먼저 \
-                     등록하라: `{FACADE_PROG} repo add {name} --git <url> --protected \"{value}\"`.",
-                    py_repr_str(name)
-                ),
-            ))
-        }
-        Ok(Err(other)) => return Err(EngineError::new(other.type_name(), other.to_string()).into()),
-        Err(PmError::Engine(error)) => return Ok(refuse(ctx, &format!("areas.md 기록 실패 (미변경) — {}", error.detail))),
-        Err(error) => return Err(error),
-    };
-    let old_shown = match py_strip(&old_cell) {
-        "" => "(빈 값 — 기본값으로 대체)",
-        old => old,
-    };
-    let new_shown = if new_cell.is_empty() { "(빈 값 — 기본값으로 대체: main/master/develop)" } else { new_cell.as_str() };
-    ctx.out.line(&format!("✓ areas.md `protected` 갱신: {name}  {old_shown} → {new_shown}"));
-    sync_best_effort(ctx.git, &ctx.home, ctx.env, ctx.out, SYNC_MESSAGE, &[areas_file(&ctx.home)?])?;
+    let exit = record(ctx, Place::Board, &mut |ctx, edits| {
+        let old_cell = match set_cell(edits, &ctx.home, name, "protected", &new_cell)? {
+            Ok((old, _new)) => old,
+            Err(AreasCellError::DuplicateRepo { count, .. }) => {
+                return Ok(Planned::Stop(refuse(
+                    ctx,
+                    &format!(
+                        "areas.md 에 repo {} 행이 {count}개 있다(중복) — 어느 행을 고쳐야 하는지 기계가 정할 수 없다(리졸버는 first-match). \
+                         추측해서 한쪽만 고치지 않는다(areas.md 미변경·부작용 0). 한 행만 남기고 수동 정리한 뒤 다시 실행하라 (`pm board lint` \
+                         의 `areas-duplicate-repo` 권고가 같은 상태를 늘 알린다).",
+                        py_repr_str(name)
+                    ),
+                )))
+            }
+            Err(AreasCellError::RepoNotFound { .. }) => {
+                return Ok(Planned::Stop(refuse(
+                    ctx,
+                    &format!(
+                        "repo {} 이(가) areas.md 에 등록돼 있지 않다 — 보호목록 설정은 *기존* 행의 셀을 고칠 뿐 등록을 만들지 않는다. 먼저 \
+                         등록하라: `{FACADE_PROG} repo add {name} --git <url> --protected \"{value}\"`.",
+                        py_repr_str(name)
+                    ),
+                )))
+            }
+            Err(other) => return Err(EngineError::new(other.type_name(), other.to_string()).into()),
+        };
+        let old_shown = match py_strip(&old_cell) {
+            "" => "(빈 값 — 기본값으로 대체)",
+            old => old,
+        };
+        let new_shown = if new_cell.is_empty() { "(빈 값 — 기본값으로 대체: main/master/develop)" } else { new_cell.as_str() };
+        Ok(Planned::Go { message: "repo protected".to_string(), done: format!("✓ areas.md `protected` 갱신: {name}  {old_shown} → {new_shown}") })
+    })?;
+    if exit != Exit::Success {
+        return Ok(exit);
+    }
     warn_missing_protected_branches(ctx, name, &tokens)?;
     Ok(Exit::Success)
 }
@@ -697,7 +717,7 @@ mod tests {
     fn protected_set_refusals_write_nothing() {
         let home = TestHome::new();
         home.write(AREAS, CANONICAL_AREAS);
-        let git = ScriptedGit::new();
+        let git = ScriptedGit::over_real(&home.env);
         let ctx = home.ctx(&git);
         for bad in ["", "  ", "main,", ",main", "main,,develop", "ma in", "a|b"] {
             assert_eq!(repo_protected(&ctx, "service-a", Some(bad)).unwrap(), Exit::Rejected, "{bad:?}");
@@ -717,13 +737,13 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(home.read(AREAS), narrow);
-        assert!(git.argvs().is_empty());
+        assert!(!git.argvs().iter().any(|argv| argv.iter().any(|a| a == "commit-tree")));
     }
 
     /// `test_protected_set_triggers_board_git_sync`, 바꿔 옮김 `test_protected_set_default_literal_clears_column`,
     /// `test_protected_set_is_idempotent`, `test_protected_set_warns_on_branch_absent_from_bare`,
-    /// `test_protected_set_no_warning_when_all_branches_exist`, `test_repo_add_and_protected_set_share_one_warning_funnel` — 쓰기는 board
-    /// 동기 한 번, bare 에 없는 브랜치는 동기 뒤 경고 한 줄. 보호 훅을 다시 쓰지 않는다(R7-06 D2, `repo_protected_write_leaves_hooks_alone`).
+    /// `test_protected_set_no_warning_when_all_branches_exist`, `test_repo_add_and_protected_set_share_one_warning_funnel` — 쓰기는 커밋
+    /// 하나, bare 에 없는 브랜치는 그 뒤 경고 한 줄. 보호 훅을 다시 쓰지 않는다(R7-06 D2, `repo_protected_write_leaves_hooks_alone`).
     #[test]
     fn protected_set_writes_syncs_and_warns() {
         /// 보호 훅 폴더의 (이름, 바이트, 수정 시각).
@@ -749,29 +769,26 @@ mod tests {
         let run = |value: &str| {
             let git = RecordingGit::new(&real);
             let result = outcome(&f.home, repo_protected(&f.home.ctx(&git), "svc", Some(value)));
-            let commits = git.argvs().iter().filter(|argv| argv.first().map(String::as_str) == Some("commit")).count();
+            let commits = git.argvs().iter().filter(|argv| argv.iter().any(|arg| arg == "commit-tree")).count();
             (result, commits)
         };
         let ((code, out, err), commits) = run("main, release");
         assert_eq!((code.as_str(), commits), ("0", 1));
-        assert_eq!(out, "✓ areas.md `protected` 갱신: svc  (빈 값 — 기본값으로 대체) → main,release\n");
-        // board 원격이 없는 홈은 동기 보류 한 줄이 먼저 나온다(R2-08 그대로, 사용자 결정: 원격은 필수가 아니다).
+        assert_eq!(out, "✓ areas.md `protected` 갱신: svc  (빈 값 — 기본값으로 대체) → main,release (원격이 없어 커밋까지)\n");
         assert_eq!(
             err,
-            "  ⚠ board sync 보류 — pull --rebase 실패(offline/conflict). 로컬 commit 은 보존되며 다음 mutation 이 catch-up 한다.\n\
-             [경고] `.repos/svc.git` 에 없는 브랜치를 보호목록에 넣었다: release — 아직 없는 브랜치를 미리 보호하는 것은 정상이지만 오타가 아닌지 \
+            "[경고] `.repos/svc.git` 에 없는 브랜치를 보호목록에 넣었다: release — 아직 없는 브랜치를 미리 보호하는 것은 정상이지만 오타가 아닌지 \
              확인하라(검증하지 않음·수정은 `pm config repo protected svc <목록>`).\n"
         );
         let ((code, out, err), _) = run("main,release");
         assert_eq!((code.as_str(), out.as_str()), ("0", "✓ areas.md `protected` 갱신: svc  main,release → main,release\n"));
         assert!(err.contains("release"));
-        let sync_held = "  ⚠ board sync 보류 — pull --rebase 실패(offline/conflict). 로컬 commit 은 보존되며 다음 mutation 이 catch-up 한다.\n";
         let ((code, out, err), _) = run("main,develop");
-        assert_eq!((code.as_str(), err.as_str()), ("0", sync_held), "{out}");
+        assert_eq!((code.as_str(), err.as_str()), ("0", ""), "{out}");
         let ((code, out, err), _) = run("DEFAULT");
         assert_eq!(
             (code.as_str(), out.as_str(), err.as_str()),
-            ("0", "✓ areas.md `protected` 갱신: svc  main,develop → (빈 값 — 기본값으로 대체: main/master/develop)\n", sync_held)
+            ("0", "✓ areas.md `protected` 갱신: svc  main,develop → (빈 값 — 기본값으로 대체: main/master/develop) (원격이 없어 커밋까지)\n", "")
         );
         assert!(f.areas().contains("| svc |  | "));
         // R7-06 D2: 보호 목록 쓰기는 훅을 다시 쓰지 않는다(목록은 push 때 areas.md 에서 읽는다). `repo add` 가 쓴 훅 바이트 그대로다.
@@ -860,7 +877,7 @@ mod tests {
                 "✓ .repos/code.git bare clone 완료.\n✓ bare fetch refspec 설정 + fetch origin — origin/* remote-tracking ref 채움.\n\
                  ✓ bare 기본 브랜치 origin tracking 설정: branch.main.remote=origin + merge=refs/heads/main (슬롯 @{{upstream}} 해소).\n\
                  ✓ 사본 루트 ignore 규칙 설치: {exclude} (`/.project_manager/.local/`).\n\
-                 ✓ areas.md 등록: code | git={} | owner=t@t | base=main | protected=(미지정 — main/master/develop 기본값) | area_owner=t@t\n\
+                 ✓ areas.md 등록: code | git={} | owner=t@t | base=main | protected=(미지정 — main/master/develop 기본값) | area_owner=t@t (원격이 없어 커밋까지)\n\
                  ✓ 보호 브랜치 pre-push + pre-commit 훅 설치: code.\n",
                 f.remote
             )
@@ -877,8 +894,10 @@ mod tests {
             })
             .collect();
         let remote = &f.remote;
+        // 등록 행을 커밋하는 호출은 `record_push` 시험이 본다. 여기서는 그 앞의 차례와 마지막 훅 연결을 본다.
+        assert_eq!(calls.last().unwrap(), &format!("-C {bare} --git-dir {bare} config core.hooksPath {hooks_dir}"));
         assert_eq!(
-            calls,
+            calls[..10],
             [
                 format!("-C {home_root} config user.email"),
                 format!("-C {home_root} config user.email"),
@@ -890,7 +909,6 @@ mod tests {
                 format!("-C {bare} config branch.main.remote origin"),
                 format!("-C {bare} config branch.main.merge refs/heads/main"),
                 format!("-C {bare} symbolic-ref -q HEAD"),
-                format!("-C {bare} --git-dir {bare} config core.hooksPath {hooks_dir}"),
             ]
         );
         let row = f.areas().lines().find(|line| line.starts_with("| code |")).unwrap().to_string();
@@ -1054,7 +1072,7 @@ mod tests {
         let url = "u";
         let base = |extra: &dyn Fn(ScriptedGit) -> ScriptedGit| {
             extra(
-                ScriptedGit::new()
+                ScriptedGit::over_real(&home.env)
                     .answer(&["config", "user.email"], || ok(0, "t@t\n"))
                     .answer(&["ls-remote", "--exit-code", "--", url, "HEAD"], || ok(0, "abc\tHEAD\n")),
             )
@@ -1172,7 +1190,7 @@ mod tests {
             ..add_args("code")
         });
         assert_eq!(code, "0");
-        assert!(out.contains("| owner=reg | base=main | protected=main,release | area_owner=area\n"), "{out}");
+        assert!(out.contains("| owner=reg | base=main | protected=main,release | area_owner=area (원격이 없어 커밋까지)\n"), "{out}");
         assert!(err.starts_with("[경고] `.repos/code.git` 에 없는 브랜치를 보호목록에 넣었다: release — "), "{err}");
         assert!(f.areas().contains(&format!("| code |  | {} |  | reg | main | main,release | area |", f.remote)));
         let (code, _, err) = f.run(&RepoAddArgs { git: Some(f.remote.clone()), protected: Some("main,develop".into()), ..add_args("other") });

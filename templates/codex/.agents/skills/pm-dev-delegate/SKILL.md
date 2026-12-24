@@ -50,7 +50,7 @@ pm finish --cluster C-<ticket-group> --task <task>
 
 - 묶음이 선언돼 있고 멤버 티켓이 claim 됐다 (`$pm-cluster-claim` 통과 · claim 정체성 `--task <task>`).
 - claim 뒤 작업 폴더를 `pm worktree switch <slot> task/<ticket-group>`(`<slot>=work/<repo>_<N>`)로 묶음 브랜치에 옮겼다(코드 변경이 없어도 · 작업·종결 전).
-- 예외 — **draft의 architect 본문 점검 라운드는 claim 이전**이다. 엔진이 draft × architect만 허용하고(developer·code-reviewer의 draft 라운드는 거부) 이 경로는 board-git sync 0회다.
+- 예외 — **draft의 architect 본문 점검 라운드는 claim 이전**이다. 엔진이 draft × architect만 허용하고(developer·code-reviewer의 draft 라운드는 거부).
 - depends_on 모두 done.
 - touches 명시.
 - DoD verify-able.

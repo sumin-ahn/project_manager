@@ -41,6 +41,7 @@ fn board_home(tag: &str, text: &str) -> Home {
     template(&home, text);
     home.git(&home.board_root, &["add", "-A"]);
     home.git(&home.board_root, &["commit", "-qm", "template"]);
+    home.git(&home.board_root, &["push", "-q"]);
     home.product_slot("code", 1, TASK);
     home
 }
@@ -70,10 +71,8 @@ fn new_inline_issues_open_ticket_with_size_one_cluster() {
     let path = home.at("T-0001", "open");
     assert_eq!(path.file_name().unwrap(), "T-0001-첫-티켓.md");
     let shown = pm_infra::paths::display(path.strip_prefix(&home.root).unwrap());
-    assert_eq!(
-        run.out,
-        format!("created T-0001 ({shown})\n  → fill in 목표 / 완료 조건 / 참고, then `pm board lint --blocking` (placeholders left in the body fail lint)\n")
-    );
+    assert_eq!(run.out, format!("created T-0001 ({shown}) (원격이 없어 커밋까지)\n"));
+    assert_eq!(home.git(&home.root, &["status", "--porcelain", "--", ".project_manager/wiki/tickets/open", ".project_manager/wiki/tickets/clusters"]), "");
     assert!(run.err.contains("  ⓘ 크기 1 묶음 기록 생성: C-T-0001"), "{}", run.err);
     let (fm, body) = load(&path);
     assert_eq!(fm.get("created_by"), Some(&s(&format!("{USER}/{TASK}"))));
@@ -105,12 +104,12 @@ fn new_writes_the_tier() {
     assert_eq!(names(&home.tickets().join("open")).len(), 2);
 }
 
-/// 발행 번호는 상태 폴더와 `.drafts` 파일 이름의 최대 + 1 이다(번호 사이 빈 자리는 채우지 않는다).
+/// 발행 번호는 상태 폴더와 `draft` 파일 이름의 최대 + 1 이다(번호 사이 빈 자리는 채우지 않는다).
 #[test]
 fn new_numbers_after_highest_file_name() {
     let home = inline_home("new-number");
     dump(&home.tickets().join("done/T-0041-old.md"), &map(vec![("id", s("T-0041"))]), "\n");
-    dump(&home.tickets().join(".drafts/T-0042-draft.md"), &map(vec![("id", s("T-0042"))]), "\n");
+    dump(&home.tickets().join("draft/T-0042-draft.md"), &map(vec![("id", s("T-0042"))]), "\n");
     let run = home.pm(&["new", "다음", "--task", TASK]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(home.find("T-0043", "open").is_some());
@@ -142,8 +141,8 @@ fn new_design_follows_estimate_unless_explicit() {
     let home = inline_home("new-design");
     assert_eq!(home.pm(&["new", "큰", "--task", TASK, "--estimate", "large"]).code, 0);
     assert_eq!(home.pm(&["new", "명시", "--task", TASK, "--estimate", "large", "--design", " done "]).code, 0);
-    assert_eq!(load(&home.at("T-0001", "open")).0.get("design"), Some(&s("required")));
-    assert_eq!(load(&home.at("T-0002", "open")).0.get("design"), Some(&s("done")));
+    assert_eq!(load(&home.at("T-0001", "draft")).0.get("design"), Some(&s("required")));
+    assert_eq!(load(&home.at("T-0002", "draft")).0.get("design"), Some(&s("done")));
 }
 
 /// `--user` 는 `created_by` 의 사용자 몫을 바꾼다(`test_board_identity.py::test_cmd_new_created_by_honors_explicit_user`).
@@ -164,28 +163,28 @@ fn new_multi_repo_without_prefix_is_rejected() {
     assert!(run.err.starts_with("multi-repo 네임스페이스 모드(등록 repo ≥2)"), "{}", run.err);
 }
 
-/// `test_new_placeholder_body_not_committed_to_board_git` — board git 에서 양식 그대로인 발행은 `.drafts/` 에 쓰고 커밋하지 않는다.
-/// 첫 쓰기라도 루트 파일 보강은 커밋되어 남는 변경이 없다. 묶음 기록도 만들지 않는다.
+/// 양식 그대로인 발행은 `draft/` 에 만들고 원격까지 올린다. 묶음 기록은 만들지 않는다.
 #[test]
-fn new_placeholder_body_not_committed_to_board_git() {
+fn new_placeholder_body_is_pushed_as_a_draft() {
     let home = board_home("new-draft", STUB_TEMPLATE);
     let run = home.pm(&["new", "어떤 제목", "--task", TASK]);
-    assert_eq!(run.code, 0, "{}", run.err);
+    let shown = pm_infra::paths::display(&home.at("T-0001", "draft").strip_prefix(&home.root).unwrap().to_path_buf());
+    assert_eq!(
+        (run.code, run.out.as_str(), run.err.as_str()),
+        (0, format!("created T-0001 ({shown})\n  → 본문의 빈 절을 채운 뒤 `pm board promote T-0001`\n").as_str(), "")
+    );
     assert!(names(&home.tickets().join("open")).is_empty());
-    assert_eq!(names(&home.tickets().join(".drafts")), ["T-0001-어떤-제목.md"]);
-    assert!(run.err.contains("  ⚠ draft — board-git 미커밋"), "{}", run.err);
-    assert!(!run.err.contains("묶음 기록 생성"), "{}", run.err);
+    assert_eq!(names(&home.tickets().join("draft")), ["T-0001-어떤-제목.md"]);
     assert_eq!(home.git(&home.board_root, &["status", "--porcelain"]), "");
-    let tracked = home.git(&home.board_root, &["ls-tree", "-r", "--name-only", "HEAD"]);
-    assert!(tracked.contains(".gitignore") && !tracked.contains(".drafts"), "{tracked}");
-    assert_eq!(load(&home.tickets().join(".drafts/T-0001-어떤-제목.md")).0.get("status"), Some(&s("draft")));
+    let remote = home.git(&home.remote(), &["-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", "main"]);
+    assert!(remote.contains("tickets/draft/T-0001-어떤-제목.md") && !remote.contains("clusters/"), "{remote}");
+    assert_eq!(load(&home.at("T-0001", "draft")).0.get("status"), Some(&s("draft")));
 }
 
 /// `test_new_commits_only_the_created_ticket` — 커밋에는 만든 티켓과 그 묶음 기록만 실리고 무관한 변경은 그대로 남는다.
 #[test]
 fn new_commits_only_the_created_ticket() {
     let home = board_home("new-scope", FILLED_TEMPLATE);
-    // 루트 파일을 먼저 커밋해 둔다(보강 커밋과 섞이지 않게).
     assert_eq!(home.pm(&["new", "먼저", "--task", TASK]).code, 0);
     std::fs::write(home.board_root.join("notes.md"), "무관한 미커밋\n").unwrap();
     let run = home.pm(&["new", "새 티켓", "--task", TASK]);
@@ -206,7 +205,7 @@ fn new_with_corrupt_lease_fails_before_write() {
     let run = home.pm(&["new", "x", "--task", TASK]);
     assert_eq!(run.code, 1);
     assert!(run.err.starts_with("[엔진 오류]"), "{}", run.err);
-    assert!(names(&home.tickets().join(".drafts")).is_empty() && names(&home.tickets().join("open")).is_empty());
+    assert!(names(&home.tickets().join("draft")).is_empty() && names(&home.tickets().join("open")).is_empty());
 }
 
 /// 자식 `pm` — 끝을 기다리는 상한이 있고 실패해도 남지 않는다.
@@ -281,7 +280,7 @@ fn concurrent_new_yields_unique_ids() {
 const FILLED_BODY: &str = "\n# T-0001 — 채움\n\n## 목표\n채웠다.\n\n## 인터페이스\n채웠다.\n\n## 결정\n채웠다.\n\n## 완료 조건 (Definition of Done)\n- [ ] 채웠다\n\n## 참고\n- 채웠다\n";
 
 fn draft(home: &Home, tid: &str, body: &str, cluster: Option<&str>, touches: Value) -> PathBuf {
-    let path = home.tickets().join(".drafts").join(format!("{tid}-t.md"));
+    let path = home.tickets().join("draft").join(format!("{tid}-t.md"));
     let fm = map(vec![
         ("id", s(tid)),
         ("title", s("t")),
@@ -342,12 +341,30 @@ fn promote_moves_bound_draft_and_commits() {
     bound_cluster(&home, "T-0001");
     let run = home.pm(&["promote", "T-0001"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!(run.out, "promoted T-0001 (board-git 승격 완료)\n");
+    assert_eq!(run.out, "promoted T-0001\n");
     assert!(run.err.contains("  ⚠ [touches-missing] touches 1건이 어느 소유 트리에도 없다: 없는/파일.py"), "{}", run.err);
     assert!(run.err.contains("  ⚠ [content-unverifiable] 판정불능 — basename 단독/트리 밖 인용 1건"), "{}", run.err);
     let moved = home.at("T-0001", "open");
     assert_eq!(load(&moved).0.get("status"), Some(&s("open")));
     assert!(head_files(&home).iter().any(|f| f == "tickets/open/T-0001-t.md"));
+}
+
+/// 초안의 설계 라운드를 이 폴더에서 손으로 채웠으면(`section-add` 의 자리) 승격 커밋이 명세와 함께 싣는다.
+#[test]
+fn promote_carries_the_draft_rounds_with_the_spec() {
+    let home = board_home("fill-round", STUB_TEMPLATE);
+    draft(&home, "T-0001", FILLED_BODY, Some("C-g7"), seq(&[]));
+    let run = home.pm(&["section-add", "T-0001", "--role", "architect"]);
+    assert_eq!(run.code, 0, "{}", run.err);
+    bound_cluster(&home, "T-0001");
+    let round_rel = "tickets/rounds/T-0001/01-architect.md";
+    let round = home.board_root.join(round_rel);
+    let filled = std::fs::read_to_string(&round).unwrap() + "\n손으로 채운 설계\n";
+    std::fs::write(&round, &filled).unwrap();
+    let run = home.pm(&["promote", "T-0001"]);
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert_eq!(home.git(&home.board_root, &["show", &format!("HEAD:{round_rel}")]), filled);
+    assert_eq!(home.git(&home.board_root, &["status", "--porcelain"]), "");
 }
 
 /// 다른 동작 5 — 대여 기록이 깨졌으면 파일을 옮기기 전에 엔진 오류(파일 그대로).
@@ -364,13 +381,19 @@ fn promote_with_corrupt_lease_fails_before_move() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
-/// 인라인 홈의 open 티켓 승격은 옮기지 않고 커밋도 없다는 줄. 없는 티켓은 2, claimed 는 1.
+/// 인라인 홈의 open 티켓도 묶음의 제품 브랜치를 확인하고, 옮기지 않는다. 없는 티켓은 2, claimed 는 1.
 #[test]
 fn promote_inline_open_and_rejections() {
     let home = inline_home("promote-inline");
     assert_eq!(home.pm(&["new", "x", "--task", TASK]).code, 0);
+    let unbound = home.pm(&["promote", "T-0001"]);
+    assert_eq!(unbound.code, 1);
+    assert!(unbound.err.starts_with("[중단] promote 연결 검증: C-T-0001"), "{}", unbound.err);
+    let path = home.at("T-0001", "open");
+    bind_cluster_main(&home, &path, "T-0001");
     let run = home.pm(&["promote", "T-0001"]);
-    assert_eq!((run.code, run.out.as_str()), (0, "promoted T-0001 (open/ 그대로 · board 가 홈 git 안이라 커밋 없음)\n"));
+    assert_eq!((run.code, run.out.as_str()), (0, "promoted T-0001\n"), "{}", run.err);
+    assert!(path.exists());
     let missing = home.pm(&["promote", "T-0099"]);
     assert_eq!((missing.code, missing.err.as_str()), (2, "ticket not found: T-0099\n"));
     home.put("T-0002", "claimed", &map(vec![("id", s("T-0002"))]), "\n");
@@ -395,7 +418,7 @@ fn promote_moves_inside_board_lock() {
 fn new_publish_overlap_material_lists_overlaps_and_idle_slots() {
     let home = inline_home("new-overlap");
     home.put("T-0050", "claimed", &map(vec![("id", s("T-0050")), ("touches", seq(&["src/"]))]), "\n");
-    dump(&home.tickets().join(".drafts/T-0051-d.md"), &map(vec![("id", s("T-0051")), ("touches", seq(&["src/a.py"]))]), "\n");
+    dump(&home.tickets().join("draft/T-0051-d.md"), &map(vec![("id", s("T-0051")), ("touches", seq(&["src/a.py"]))]), "\n");
     home.put("T-0052", "done", &map(vec![("id", s("T-0052")), ("touches", seq(&["src/a.py"]))]), "\n");
     let run = home.pm(&["new", "겹침", "--task", TASK, "--touches", "src/a.py,doc.md"]);
     assert_eq!(run.code, 0, "{}", run.err);
@@ -417,7 +440,7 @@ fn promote_scope_retags_decisions_only() {
     // Python 은 풀어 낸 경로의 홈 기준 상대 경로를 OS 구분자로 낸다.
     let shown = pm_infra::paths::display(&Path::new(".project_manager").join("wiki").join("decisions").join("0001-x.md"));
     let run = home.pm(&["promote-scope", rel, "--to", " fam "]);
-    assert_eq!((run.code, run.out.clone()), (0, format!("promoted scope 'shared' → 'fam' ({shown})\n")));
+    assert_eq!((run.code, run.out.clone()), (0, format!("promoted scope 'shared' → 'fam' ({shown}) (원격이 없어 커밋까지)\n")));
     assert_eq!(load(&home.root.join(rel)).0.get("family_scope"), Some(&s("fam")));
     let same = home.pm(&["promote-scope", rel, "--to", "fam"]);
     assert_eq!((same.code, same.out.clone()), (0, format!("family_scope already 'fam' — no change ({shown})\n")));
@@ -588,25 +611,6 @@ fn promote_rejects_section_deleted_draft() {
     bound_cluster(&home, "T-0001");
     assert_eq!(home.pm(&["promote", "T-0001"]).code, 1);
     assert!(path.exists() && home.find("T-0001", "open").is_none());
-}
-
-/// draft 구간의 라운드 폴더는 커밋되지 않고, 승격 커밋이 명세와 함께 싣는다(빈 양식 예약 `section-add` 는 R2-09 밖이라 글을 직접 쓴다).
-#[test]
-fn promote_commits_the_draft_rounds_with_the_spec() {
-    let home = board_home("fill-round", STUB_TEMPLATE);
-    draft(&home, "T-0001", SELF_CONTAINED_BODY, Some("C-g7"), seq(&[]));
-    let round_rel = "tickets/rounds/T-0001/01-architect.md";
-    let round = home.board_root.join(round_rel);
-    std::fs::create_dir_all(round.parent().unwrap()).unwrap();
-    std::fs::write(&round, format!("## 설계 (architect · 2026-01-01)\n\n{}", pm_core::round_form::render_plain_role_form("architect").unwrap())).unwrap();
-    let before = home.git(&home.board_root, &["ls-tree", "-r", "--name-only", "HEAD"]);
-    assert!(!before.contains(round_rel));
-    bound_cluster(&home, "T-0001");
-    let run = home.pm(&["promote", "T-0001"]);
-    assert_eq!(run.code, 0, "{}", run.err);
-    let tracked = home.git(&home.board_root, &["ls-tree", "-r", "--name-only", "HEAD"]);
-    assert!(tracked.contains(round_rel), "{tracked}");
-    assert!(names(&home.tickets().join(".drafts")).is_empty());
 }
 
 // ── 겹침 재료의 명령(test_board_promote_overlap_material.py) ──────────────
@@ -781,7 +785,7 @@ fn legacy_no_board_git_still_emits_material() {
 }
 
 fn draft_path_of(home: &Home) -> PathBuf {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(home.tickets().join(".drafts")).unwrap().map(|e| e.unwrap().path()).collect();
+    let mut found: Vec<PathBuf> = std::fs::read_dir(home.tickets().join("draft")).unwrap().map(|e| e.unwrap().path()).collect();
     found.sort();
     found.remove(0)
 }
@@ -805,59 +809,9 @@ fn bind_cluster_main(home: &Home, path: &Path, tid: &str) {
 
 // ── draft 격리(test_board_new_draft_check.py) ─────────────────────────────
 
-fn hook_fail(home: &Home, name: &str) {
-    let hook = home.board_root.join(".git/hooks").join(name);
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    common::fake_exec::write_executable(&hook, "#!/bin/sh\nexit 1\n");
-}
-
 fn board_head(home: &Home) -> String {
+    common::share_seeds(&home.tmp, &home.root);
     home.git(&home.board_root, &["rev-parse", "HEAD"])
-}
-
-#[test]
-fn first_draft_root_backfill_commit_failure_is_loud_and_pending() {
-    let home = board_home("dc-fail", STUB_TEMPLATE);
-    let before = board_head(&home);
-    hook_fail(&home, "pre-commit");
-    let run = home.pm(&["new", "commit 실패 draft", "--task", TASK]);
-    assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!(board_head(&home), before);
-    let status = home.git(&home.board_root, &["status", "--porcelain", "--", ".gitattributes", ".gitignore"]);
-    assert!(status.contains("A  .gitattributes") && status.contains("A  .gitignore"), "{status}");
-    assert!(run.err.contains("board local commit 실패") && run.err.contains(".gitattributes") && run.err.contains(".gitignore"), "{}", run.err);
-    assert!(run.err.contains("draft 격리 기록 보류: local-only/uncommitted"), "{}", run.err);
-    let remote = home.git(&home.remote(), &["ls-tree", "-r", "--name-only", "main"]);
-    assert!(!remote.contains(".gitattributes") && !remote.contains(".gitignore"));
-}
-
-/// Python 은 원격 함수를 바꿔 끼워 호출 0 을 본다. Rust 는 원격에 닿으면 실패하는 pre-push 와 HEAD·원격 불변으로 본다.
-#[test]
-fn second_draft_with_deployed_root_rules_never_contacts_remote() {
-    let home = board_home("dc-second", STUB_TEMPLATE);
-    assert_eq!(home.pm(&["new", "첫 번째", "--task", TASK]).code, 0);
-    let before = board_head(&home);
-    let remote_before = home.git(&home.remote(), &["rev-parse", "main"]);
-    hook_fail(&home, "pre-push");
-    let run = home.pm(&["new", "두 번째", "--task", TASK]);
-    assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!((board_head(&home), home.git(&home.remote(), &["rev-parse", "main"])), (before, remote_before));
-    assert_eq!(names(&home.tickets().join(".drafts")).len(), 2);
-    assert!(!run.err.contains("board sync 보류"), "{}", run.err);
-}
-
-#[test]
-fn union_only_board_first_draft_backfills_markdown_lf() {
-    let home = board_home("dc-union", STUB_TEMPLATE);
-    std::fs::write(home.board_root.join(".gitattributes"), "areas.md merge=union\n").unwrap();
-    std::fs::write(home.board_root.join(".gitignore"), "tickets/.drafts/\n").unwrap();
-    home.git(&home.board_root, &["add", "--", ".gitattributes", ".gitignore"]);
-    home.git(&home.board_root, &["commit", "-qm", "seed legacy root rules"]);
-    home.git(&home.board_root, &["push", "-q", "origin", "main"]);
-    assert_eq!(home.pm(&["new", "LF backfill draft", "--task", TASK]).code, 0);
-    let local = home.git(&home.board_root, &["show", "HEAD:.gitattributes"]);
-    assert!(local.contains("*.md text eol=lf"), "{local}");
-    assert_eq!(home.git(&home.remote(), &["show", "main:.gitattributes"]), local);
 }
 
 #[test]
@@ -867,7 +821,7 @@ fn promote_rejects_still_placeholder() {
     let before = board_head(&home);
     assert_eq!(home.pm(&["promote", "T-0001"]).code, 1);
     assert_eq!(board_head(&home), before);
-    assert_eq!(names(&home.tickets().join(".drafts")).len(), 1);
+    assert_eq!(names(&home.tickets().join("draft")).len(), 1);
     assert!(names(&home.tickets().join("open")).is_empty());
 }
 
@@ -875,7 +829,7 @@ fn promote_rejects_still_placeholder() {
 fn promote_commits_when_body_filled() {
     let home = board_home("dc-fill", STUB_TEMPLATE);
     assert_eq!(home.pm(&["new", "제목", "--task", TASK]).code, 0);
-    let path = home.tickets().join(".drafts").join(&names(&home.tickets().join(".drafts"))[0]);
+    let path = home.tickets().join("draft").join(&names(&home.tickets().join("draft"))[0]);
     let (mut fm, _) = load(&path);
     common::set(&mut fm, "cluster", s("C-g7"));
     dump(&path, &fm, SELF_CONTAINED_BODY);
@@ -884,7 +838,7 @@ fn promote_commits_when_body_filled() {
     home.git(&home.board_root, &["commit", "-qm", "cluster new"]);
     let run = home.pm(&["promote", "T-0001"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(names(&home.tickets().join(".drafts")).is_empty() && !names(&home.tickets().join("open")).is_empty());
+    assert!(names(&home.tickets().join("draft")).is_empty() && !names(&home.tickets().join("open")).is_empty());
     let log = home.git(&home.board_root, &["log", "--oneline"]);
     assert_eq!(log.lines().count(), 5, "{log}");
     assert!(log.lines().next().unwrap().contains("promote"), "{log}");
@@ -896,26 +850,6 @@ fn promote_commits_when_body_filled() {
 fn promote_nonexistent_ticket_errors() {
     let home = board_home("dc-none", STUB_TEMPLATE);
     assert_eq!(home.pm(&["promote", "T-9999"]).code, 2);
-}
-
-#[test]
-fn draft_not_leaked_by_unrelated_promote() {
-    let home = board_home("dc-leak", STUB_TEMPLATE);
-    assert_eq!(home.pm(&["new", "첫 번째", "--task", TASK]).code, 0);
-    assert_eq!(home.pm(&["new", "두 번째", "--task", TASK]).code, 0);
-    let drafts = home.tickets().join(".drafts");
-    let first = drafts.join(names(&drafts).into_iter().find(|n| n.starts_with("T-0001")).unwrap());
-    let second = drafts.join(names(&drafts).into_iter().find(|n| n.starts_with("T-0002")).unwrap());
-    let (mut fm, _) = load(&second);
-    common::set(&mut fm, "cluster", s("C-g7"));
-    dump(&second, &fm, SELF_CONTAINED_BODY);
-    bound_cluster(&home, "T-0002");
-    assert_eq!(home.pm(&["promote", "T-0002"]).code, 0);
-    assert!(first.exists());
-    let name = first.file_name().unwrap().to_string_lossy().into_owned();
-    let remote = home.git(&home.remote(), &["-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", "main"]);
-    assert!(!remote.contains(&name), "{remote}");
-    assert!(!home.git(&home.board_root, &["-c", "core.quotepath=false", "show", "--stat", "--oneline", "HEAD"]).contains(&name));
 }
 
 /// HEAD 커밋 하나가 담은 파일의 `<상태>\t<경로>` 줄(Python `_commit_file_status`).
@@ -930,7 +864,7 @@ fn files_in(home: &Home, status: &str) -> Vec<PathBuf> {
 }
 
 #[test]
-fn discard_accepts_a_draft_and_commits_only_the_new_file() {
+fn discard_accepts_a_draft_and_commits_the_move() {
     let home = board_home("dc-discard", STUB_TEMPLATE);
     assert_eq!(home.pm(&["new", "치울 draft", "--task", TASK]).code, 0);
     let draft_path = draft_path_of(&home);
@@ -945,19 +879,19 @@ fn discard_accepts_a_draft_and_commits_only_the_new_file() {
     assert!(body.contains("## Discarded"), "{body}");
     assert_ne!(board_head(&home), before);
     let name = discarded[0].file_name().unwrap().to_string_lossy().into_owned();
-    assert_eq!(head_file_status(&home), [format!("A\ttickets/discarded/{name}")]);
+    assert_eq!(head_file_status(&home), [format!("A\ttickets/discarded/{name}"), format!("D\ttickets/draft/{name}")]);
     assert_eq!(home.git(&home.board_root, &["status", "--porcelain"]), "");
     // 폐기한 번호는 다시 쓰지 않는다.
     assert_eq!(home.pm(&["new", "다음 draft", "--task", TASK]).code, 0);
-    assert_eq!(names(&home.tickets().join(".drafts")).len(), 1);
-    assert!(names(&home.tickets().join(".drafts"))[0].starts_with("T-0002-"));
+    assert_eq!(names(&home.tickets().join("draft")).len(), 1);
+    assert!(names(&home.tickets().join("draft"))[0].starts_with("T-0002-"));
 }
 
 /// 돌려받지 않은 라운드 빈 양식(developer, 2026-01-02).
 const DEVELOPER_FORM: &str = "## 구현 보충 (developer · 2026-01-02)\n\n## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n";
 
 /// 돌려받지 않은 라운드가 있어도 draft 의 discard 는 막히지 않고, 돌려받지 않은 라운드 기록에서 푼 포기 명령 한 줄만 안내한다.
-/// 커밋은 discarded/ 추가만 담고 board git 에 올라 있던 라운드 파일은 바이트 그대로다.
+/// 커밋은 옮긴 두 경로만 담고 board git 에 올라 있던 라운드 파일은 바이트 그대로다.
 #[test]
 fn discard_of_a_draft_with_a_pending_round_passes_with_a_notice() {
     let home = board_home("dc-pending", STUB_TEMPLATE);
@@ -994,12 +928,12 @@ fn discard_of_a_draft_with_a_pending_round_passes_with_a_notice() {
     assert_eq!(discarded.len(), 1);
     assert_ne!(board_head(&home), before);
     let name = discarded[0].file_name().unwrap().to_string_lossy().into_owned();
-    assert_eq!(head_file_status(&home), [format!("A\ttickets/discarded/{name}")]);
+    assert_eq!(head_file_status(&home), [format!("A\ttickets/discarded/{name}"), format!("D\ttickets/draft/{name}")]);
     assert_eq!(home.git(&home.board_root, &["status", "--porcelain"]), "");
     assert_eq!(std::fs::read(&round_path).unwrap(), round_before);
 }
 
-/// `discarded_from: draft` 의 reopen 은 `.drafts/` 로 돌아간다 — status draft, 표시 칸 지움, 삭제 커밋 하나.
+/// `discarded_from: draft` 의 reopen 은 `draft/` 로 돌아간다 — status draft, 표시 칸 지움, 옮긴 커밋 하나.
 #[test]
 fn reopen_of_a_draft_discard_returns_to_drafts() {
     let home = board_home("dc-reopen", STUB_TEMPLATE);
@@ -1011,44 +945,15 @@ fn reopen_of_a_draft_discard_returns_to_drafts() {
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(names(&home.tickets().join("discarded")).is_empty());
     assert!(names(&home.tickets().join("open")).is_empty(), "draft 출처 reopen 이 open/ 으로 갔다");
-    let restored = files_in(&home, ".drafts");
+    let restored = files_in(&home, "draft");
     assert_eq!(restored.len(), 1);
     let (fm, body) = load(&restored[0]);
     assert_eq!(fm.get("status"), Some(&s("draft")));
     assert!(!common::has_key(&fm, "discarded_from"));
     assert!(body.contains("## Reopened"), "{body}");
     assert_ne!(board_head(&home), before);
-    assert_eq!(head_file_status(&home), [format!("D\ttickets/discarded/{discarded_name}")]);
+    assert_eq!(head_file_status(&home), [format!("D\ttickets/discarded/{discarded_name}"), format!("A\ttickets/draft/{discarded_name}")]);
     assert_eq!(home.git(&home.board_root, &["status", "--porcelain"]), "");
-}
-
-/// DoD 를 체크한 채운 본문(complete 까지 가는 시험용).
-const DONE_BODY: &str = "# T-0002 — 실 티켓\n\n## 목표\n실제 목표.\n\n## 인터페이스\n규격.\n\n## 결정\n방향.\n\n## 완료 조건 (Definition of Done)\n- [x] 산출물\n\n## 참고\n- 참고\n\n## 메모\n";
-
-/// draft 를 만든 뒤 무관한 티켓을 promote·claim·complete 해도 draft 는 board git 에 커밋되거나 올라가지 않는다.
-#[test]
-fn draft_not_leaked_by_unrelated_claim_and_complete() {
-    let home = board_home("dc-leak2", STUB_TEMPLATE);
-    assert_eq!(home.pm(&["new", "드래프트", "--task", TASK]).code, 0);
-    assert_eq!(home.pm(&["new", "실 티켓", "--task", TASK]).code, 0);
-    let drafts = home.tickets().join(".drafts");
-    let draft = drafts.join(names(&drafts).into_iter().find(|n| n.starts_with("T-0001")).unwrap());
-    let seed = drafts.join(names(&drafts).into_iter().find(|n| n.starts_with("T-0002")).unwrap());
-    let (mut fm, _) = load(&seed);
-    common::set(&mut fm, "cluster", s("C-g7"));
-    dump(&seed, &fm, DONE_BODY);
-    bound_cluster(&home, "T-0002");
-    let promoted = home.pm(&["promote", "T-0002"]);
-    assert_eq!(promoted.code, 0, "{}", promoted.err);
-    let claimed = home.pm(&["claim", "T-0002", "--task", TASK]);
-    assert_eq!(claimed.code, 0, "{}", claimed.err);
-    home.set_cluster_status("C-g7", "closing");
-    let completed = home.pm(&["complete", "T-0002", "--tests-pass", "--allow-missing-log", "--task", TASK, "--cluster-close", "C-g7"]);
-    assert_eq!(completed.code, 0, "{}", completed.err);
-    assert!(draft.exists(), "무관한 claim·complete 뒤 draft 가 사라졌다");
-    let name = draft.file_name().unwrap().to_string_lossy().into_owned();
-    let remote = home.git(&home.remote(), &["-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", "main"]);
-    assert!(remote.contains("tickets/done/T-0002-") && !remote.contains(&name), "{remote}");
 }
 
 /// 묶음 기록 `C-declared` — 제품 브랜치 main·기준 main 에 draft 를 연결한다(Python 은 `cluster new` 로 만든다, 4단계 명령).
@@ -1129,43 +1034,29 @@ fn t0930_promote_binding_task_draft_without_workspace() {
     let refused = home.pm(&["new", "코드 없는 task 초안", "--task", "main", "--repo", "missing", "--slot", "1"]);
     assert_eq!(refused.code, 1, "{refused:?}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert_eq!(names(&home.tickets().join(".drafts")).len(), 1);
+    assert_eq!(names(&home.tickets().join("draft")).len(), 1);
 }
 
-/// 인라인(홈 git) 홈 — 발행은 open 과 크기 1 묶음 기록(기준 = 슬롯 브랜치 main), promote 는 바이트를 바꾸지 않고 홈 HEAD·대여 기록도
-/// 그대로다(`test_t0930_publish_revalidation_preserves_legacy_local_new` 의 단언 포함). 그 묶음은 제품 브랜치 연결이 없는 기록이다.
-/// 없는 저장소를 고른 발행은 거절이다.
+/// 인라인(홈 git) 홈의 양식 그대로인 발행도 `draft` 이고 홈 저장소에 커밋한다. 빈 절이 남은 승격은 거절이고 바이트가 그대로다. 없는 저장소를
+/// 고른 발행은 거절이다. 대여 기록은 바뀌지 않는다.
 #[test]
-fn t0930_promote_binding_legacy_local_operations() {
+fn t0930_promote_binding_inline_home() {
     let home = inline_home("dc-legacy");
     template(&home, STUB_TEMPLATE);
-    home.git(&home.root, &["init", "-q"]);
-    home.git(&home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-    home.write("home.txt", "home\n");
-    home.git(&home.root, &["add", "--", "home.txt"]);
-    home.git(&home.root, &["commit", "-qm", "home seed"]);
-    let home_head = home.git(&home.root, &["rev-parse", "HEAD"]);
     let leases = std::fs::read(home.leases_file()).unwrap();
     assert_eq!(home.pm(&["new", "로컬 발행", "--task", TASK]).code, 0);
-    let path = home.at("T-0001", "open");
-    let cluster_path = home.tickets().join("clusters/C-T-0001.md");
-    let before = (std::fs::read(&path).unwrap(), std::fs::read(&cluster_path).unwrap());
-    let (record, _) = load(&cluster_path);
-    assert_eq!((record.get("base_branch"), record.get("branch")), (Some(&s("main")), Some(&Value::Null)));
+    let path = home.at("T-0001", "draft");
+    let before = std::fs::read(&path).unwrap();
+    let head = home.git(&home.root, &["rev-parse", "HEAD"]);
+    assert_eq!(home.git(&home.root, &["log", "-1", "--format=%s"]), "new T-0001\n");
     let run = home.pm(&["promote", "T-0001"]);
-    assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!((std::fs::read(&path).unwrap(), std::fs::read(&cluster_path).unwrap()), before);
-    assert_eq!(home.git(&home.root, &["rev-parse", "HEAD"]), home_head);
-    assert_eq!(std::fs::read(home.leases_file()).unwrap(), leases);
-    let engine = home.engine_home();
-    let env = common::engine_env(&home.tmp);
-    let git = pm_infra::git::RealGit::new(&env).unwrap();
-    let rows = pm_infra::lease_store::read_lease_rows_once(&engine).unwrap();
-    let problem = pm_infra::cluster_binding::cluster_binding_problem(&git, &engine, &common::null_out(), &rows, "C-T-0001", None).unwrap();
-    assert!(problem.is_some_and(|text| text.contains("cluster new")));
+    assert_eq!(run.code, 1, "{}", run.err);
     let refused = home.pm(&["new", "잘못된 선택", "--task", TASK, "--repo", "missing", "--slot", "1"]);
     assert_eq!(refused.code, 1, "{refused:?}");
-    assert_eq!(names(&home.tickets().join("open")).len(), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(home.git(&home.root, &["rev-parse", "HEAD"]), head);
+    assert_eq!(names(&home.tickets().join("draft")).len(), 1);
+    assert_eq!(std::fs::read(home.leases_file()).unwrap(), leases);
 }
 
 /// 접두 셋(`test_board_claim_strict.py::test_promote_commits_only_the_promoted_ticket`) — promote 커밋에는 옮긴 open/ 경로만 실리고 묶음
@@ -1173,9 +1064,7 @@ fn t0930_promote_binding_legacy_local_operations() {
 #[test]
 fn promote_commits_only_the_promoted_ticket() {
     let home = board_home("promote-scope-commit", STUB_TEMPLATE);
-    // 첫 쓰기의 루트 파일 보강 커밋을 먼저 끝낸다(Python 픽스처는 `cluster new` 가 끝내 둔 상태다).
-    assert_eq!(home.pm(&["new", "먼저", "--task", TASK]).code, 0);
-    let path = home.tickets().join(".drafts/T-0009-draft.md");
+    let path = home.tickets().join("draft/T-0009-draft.md");
     let fm = map(vec![("id", s("T-0009")), ("title", s("t")), ("status", s("draft")), ("created_by", s(&format!("{USER}/{TASK}"))), ("touches", seq(&[])), ("design", s("n/a")), ("cluster", s("C-g7"))]);
     dump(&path, &fm, &SELF_CONTAINED_BODY.replace("T-0001", "T-0009"));
     bound_cluster(&home, "T-0009");
@@ -1185,32 +1074,18 @@ fn promote_commits_only_the_promoted_ticket() {
     std::fs::write(home.board_root.join("notes.md"), "original\n").unwrap();
     home.git(&home.board_root, &["add", "notes.md"]);
     home.git(&home.board_root, &["commit", "-qm", "notes"]);
-    let staged = home.put("T-0003", "open", &map(vec![("id", s("T-0003")), ("status", s("open"))]), "\n");
-    home.git(&home.board_root, &["add", "--", staged.to_str().unwrap()]);
+    std::fs::write(home.board_root.join("staged.md"), "올릴 표시만 한 글\n").unwrap();
+    home.git(&home.board_root, &["add", "staged.md"]);
     std::fs::write(home.board_root.join("notes.md"), "original\nunstaged edit\n").unwrap();
-    home.put("T-0004", "open", &map(vec![("id", s("T-0004")), ("status", s("open"))]), "\n");
+    std::fs::write(home.board_root.join("memo.md"), "추적하지 않는 글\n").unwrap();
     let run = home.pm(&["promote", "T-0009"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert_eq!(head_files(&home), ["tickets/open/T-0009-draft.md"]);
     assert_eq!(std::fs::read(home.tickets().join("clusters/C-g7.md")).unwrap(), record_before);
     let status = home.git(&home.board_root, &["status", "--porcelain"]);
-    for line in ["A  tickets/open/T-0003-t.md", " M notes.md", "?? tickets/open/T-0004-t.md"] {
+    for line in ["A  staged.md", " M notes.md", "?? memo.md"] {
         assert!(status.lines().any(|l| l == line), "{line}: {status}");
     }
-}
-
-/// `test_board_git_sync.py::test_promote_reports_board_git_pending_when_local_commit_is_uncommitted` — board git 로컬 커밋이 실패하면
-/// 승격 완료 줄 대신 기록 보류 줄을 낸다. Python 은 동기 함수를 바꿔 끼운다. 여기서는 pre-commit 훅이 커밋을 막는다.
-#[test]
-fn promote_reports_board_git_pending_when_local_commit_is_uncommitted() {
-    let home = board_home("promote-pending", STUB_TEMPLATE);
-    draft(&home, "T-0002", &SELF_CONTAINED_BODY.replace("T-0001", "T-0002"), Some("C-g7"), seq(&[]));
-    bound_cluster(&home, "T-0002");
-    hook_fail(&home, "pre-commit");
-    let run = home.pm(&["promote", "T-0002"]);
-    assert_eq!(run.code, 0, "{}", run.err);
-    assert!(!run.out.contains("board-git 승격 완료"), "{}", run.out);
-    assert!(run.out.contains("board-git 기록 보류: local-only/uncommitted"), "{}", run.out);
 }
 
 /// `test_board_concurrency.py::test_concurrent_refresh_board_reflects_latest_state` — 동시에 띄운 `new` 넷의 대시보드 다시 쓰기가 겹쳐도
@@ -1254,7 +1129,7 @@ fn split_home(tag: &str) -> Home {
 
 fn issued(home: &Home) -> Vec<String> {
     let mut found = names(&home.tickets().join("open"));
-    found.extend(names(&home.tickets().join(".drafts")));
+    found.extend(names(&home.tickets().join("draft")));
     found
 }
 
@@ -1364,7 +1239,7 @@ fn new_draft_with_empty_repo_argument_is_not_positional() {
     let home = board_home("new-empty-repo", STUB_TEMPLATE);
     let run = home.pm(&["new", "t", "--task", TASK, "--repo", ""]);
     assert_eq!(run.code, 0, "{run:?}");
-    assert_eq!(names(&home.tickets().join(".drafts")), ["T-0001-t.md"]);
+    assert_eq!(names(&home.tickets().join("draft")), ["T-0001-t.md"]);
     assert!(names(&home.tickets().join("open")).is_empty());
 }
 

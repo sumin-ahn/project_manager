@@ -6,6 +6,7 @@
 //! 압축 한도 기록. 계획 알림은 계획 직후 표준 오류, 계획 거부는 3, 쓰기 단계 실패는 1, 조회 중 Ctrl+C 는 130).
 
 use crate::import_cmd::{dest_failure, listing_ctx, refuse_linked_temp_places};
+use crate::record::push_files;
 use pm_core::conf_reasoning::{is_reasoning_profile_key, reasoning_values, PER_MODEL_REASONING_HARNESSES};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::harness_ctx_rules::is_input_key;
@@ -57,8 +58,9 @@ impl ApplyError {
     }
 }
 
-/// 반영 결과 — local.conf 가 바뀌었나, 반영 줄, 다시 열기 알림.
+/// 반영 결과 — local.conf 가 바뀌었나, 바꾼 파일, 반영 줄, 다시 열기 알림.
 struct Applied {
+    written: Vec<String>,
     changed: bool,
     applied: Vec<String>,
     reopen: Option<&'static str>,
@@ -112,6 +114,17 @@ pub(crate) fn run(ctx: &Ctx, sets: &[(String, String)], json: bool) -> Result<Ex
         Err(ApplyFailure::Interrupted) => return Ok(Exit::Interrupted),
     };
     print_result(ctx, &updates, &applied, json);
+    // 바뀐 추적 파일이 없으면 원격에 가지 않는다. 앞에서 올리지 못한 것도 함께 올린다.
+    let result = push_files(ctx, &applied.written, "config apply");
+    if guard.interrupted() {
+        result.err().iter().for_each(|error| out.err_line(crate::record::reason(error)));
+        out.err_line(INTERRUPTED_LINE);
+        return Ok(Exit::Interrupted);
+    }
+    let note = result?;
+    if !note.is_empty() {
+        out.err_line(&format!("✓ 바뀐 파일을 기록했다{note}"));
+    }
     Ok(Exit::Success)
 }
 
@@ -193,7 +206,7 @@ fn apply(ctx: &Ctx, root: &DestRoot, updates: &[(String, Option<String>)], guard
     }
     commit_render(root, &outputs, &mut written)?;
     applied.extend(outputs.iter().map(|output| format!("{} 다시 그림", output.relpath)));
-    Ok(Applied { changed, applied, reopen: session_reopen_notice(&written) })
+    Ok(Applied { changed, applied, reopen: session_reopen_notice(&written), written })
 }
 
 /// 사용 한도 단계 실패 → 반영 실패(계획 거부 3, 쓰기 단계 1 — 앞 단계가 바꾼 파일을 앞에 적는다), Ctrl+C, 엔진 오류.

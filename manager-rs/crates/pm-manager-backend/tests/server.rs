@@ -616,7 +616,8 @@ mod event_stream {
         }
         let rest = String::from_utf8(received).expect("UTF-8");
         assert!(rest.chars().all(|c| ": keep-alive\n".contains(c)), "{rest}");
-        assert!(TcpStream::connect(("127.0.0.1", server.port)).is_err(), "멈춘 뒤에도 연결을 받는다");
+        // 다른 시험이 띄우던 자식이 exec 하기 전까지 열린 포트를 잠깐 물려받는다.
+        wait_until("멈춘 뒤의 연결 거절", || TcpStream::connect(("127.0.0.1", server.port)).is_err());
     }
 }
 

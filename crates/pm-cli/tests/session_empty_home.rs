@@ -37,20 +37,19 @@ fn printed_commands_alone_finish_a_cluster() {
     for rel in [".project_manager/wiki/roles/developer.md", ".project_manager/wiki/roles/code-reviewer.md", ".claude/skills/pm-bootstrap/SKILL.md", ".claude/skills/pm-dev-delegate/SKILL.md"] {
         write(&lab.home.join(rel), "");
     }
-    // 올리지 않은 초안 하나만 있는 board.
+    // 초안 하나만 있는 board.
     let claimed = lab.board().join("tickets/claimed");
     let draft = std::fs::read_to_string(claimed.join("T-0001-x.md")).unwrap();
     let draft: String = draft
         .lines()
         .filter(|line| !line.starts_with("cluster:"))
         .map(|line| match line.split(':').next() {
-            Some("status") => "status: open\n".to_string(),
+            Some("status") => "status: draft\n".to_string(),
             Some("claimed_by" | "claimed_at") => format!("{}: null\n", line.split(':').next().unwrap()),
             _ => format!("{line}\n"),
         })
         .collect();
-    write(&lab.board().join(".gitignore"), "tickets/.drafts/\n");
-    write(&lab.board().join("tickets/.drafts/T-0001-x.md"), &draft);
+    write(&lab.board().join("tickets/draft/T-0001-x.md"), &draft);
     for path in [claimed.join("T-0001-x.md"), claimed.join("T-0002-x.md"), lab.board().join(format!("tickets/clusters/{CLUSTER}.md"))] {
         std::fs::remove_file(path).unwrap();
     }

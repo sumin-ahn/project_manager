@@ -21,7 +21,8 @@ use pm_core::identity_args::{Identity, IdentityKind};
 use pm_core::ticket_rules::ownership_rejection;
 use pm_core::verify_rules::{set_commands, Layer, Resolved, VerifyValue};
 use pm_infra::bootstrap_collect::slot_op_error;
-use pm_infra::board_sync::sync_best_effort;
+use pm_infra::record_push::require_shared_ticket;
+use pm_infra::round_maintenance::rounds_mutation_sync_paths;
 use pm_infra::cluster_binding::cluster_complete_binding_problem;
 use pm_infra::cluster_store::{cluster_members, resolve_code_tree};
 use pm_infra::ctx::Ctx;
@@ -503,7 +504,11 @@ impl<'a> Closer<'a> {
                 StepKey::Merge => self.pre_merge()?,
                 StepKey::Board => {
                     self.board_git_paths()?;
-                    Vec::new()
+                    let mut unshared = Vec::new();
+                    for ticket in &self.live {
+                        unshared.extend(require_shared_ticket(self.ctx, ticket)?.err());
+                    }
+                    unshared
                 }
                 StepKey::Commit => Vec::new(),
             };
@@ -1099,7 +1104,7 @@ impl<'a> Closer<'a> {
         Ok(paths)
     }
 
-    /// 이번 종결이 만진 board 경로를 board-git 에 기록한다(`_sync_board_git`). 로컬 커밋이 생기지 않으면 막는다.
+    /// 이번 종결이 만진 board 경로를 올린다(`_sync_board_git`). 올리지 못하면 막는다.
     fn sync_board_git(&self, paths: &[PathBuf]) -> CloseResult<Option<String>> {
         let (unit, title) = self.unit()?;
         let message = format!("{unit} board — {title}");
@@ -1108,11 +1113,9 @@ impl<'a> Closer<'a> {
             return Ok(None);
         }
         let ctx = self.ctx;
-        if !sync_best_effort(ctx.git, &ctx.home, ctx.env, ctx.out, &message, paths)? {
-            return Ok(Some(
-                "board-git 로컬 커밋이 생기지 않았다 — 위 board 진단의 미커밋 경로를 해소한 뒤 다시 실행하라(포인터는 아직 커밋하지 않았다)."
-                    .to_string(),
-            ));
+        match rounds_mutation_sync_paths(ctx, &message, paths) {
+            Err(PmError::Reject(text)) => return Ok(Some(text)),
+            result => result?,
         }
         self.out().line(&format!("  ✓ board-git 기록 ({message})"));
         Ok(None)

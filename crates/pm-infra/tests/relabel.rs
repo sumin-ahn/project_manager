@@ -11,6 +11,7 @@ use pm_infra::env::Env;
 use pm_infra::git::RealGit;
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::home_at;
+use pm_infra::record_push::Edits;
 use pm_infra::relabel::{collect_rewrite_targets, rewrite_refs};
 use std::cell::RefCell;
 use std::io::Write;
@@ -71,7 +72,12 @@ impl Fixture {
         let sink = |writer: Box<dyn Write>| Sink { writer, terminal: false, encoding: Encoding::Utf8 };
         let out = Out::new(sink(Box::new(std::io::sink())), sink(Box::new(errors.clone())));
         let ctx = Ctx { home: home_at(&self.root, None, None).unwrap(), cwd: &self.root, env: &self.env, git: &git, out: &out, clock: &SystemClock };
-        let scale = rewrite_refs(&ctx, targets, &map(pairs), dry_run, &mut Vec::new()).unwrap();
+        let mut edits = Edits::in_repo(&self.base);
+        let (scale, rewritten) = rewrite_refs(&ctx, &mut edits, targets, &map(pairs)).unwrap();
+        if !dry_run {
+            rewritten.into_iter().for_each(|(path, bytes)| edits.write(&path, bytes).unwrap());
+            edits.write_files().unwrap();
+        }
         out.finish().unwrap();
         let text = String::from_utf8(errors.0.borrow().clone()).unwrap();
         ((scale.ids, scale.refs, scale.files), text)

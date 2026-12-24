@@ -33,7 +33,7 @@ fn update_fills_refuses_and_follows_conf() {
     // 첫 실행은 채우고, 두 번째는 조용하다.
     let first = home.pm(&["update", "--finish"]);
     assert_eq!((first.code, first.err.as_str()), (0, CLAUDE_NOT_ON_PATH), "{}", first.out);
-    assert!(first.out.ends_with(&format!("✓ {count} 파일 동기화\n{SESSION_REOPEN_NOTICE}\n")), "{}", first.out);
+    assert!(first.out.ends_with(&format!("✓ {count} 파일 동기화\n{SESSION_REOPEN_NOTICE}\n맞춘 파일을 커밋했다 (원격이 없어 커밋까지)\n")), "{}", first.out);
     assert!(first.out.contains(&format!("  [render] {}\n", CARD)) && first.out.contains(&format!("  [new] {}\n", ROLE)), "{}", first.out);
     home.commit();
     let second = home.pm(&["config", "update", "--finish"]);

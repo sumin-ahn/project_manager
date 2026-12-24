@@ -46,10 +46,10 @@ fn commit_all(home: &Home) {
     home.git(&home.root, &["commit", "-qm", "seed", "--allow-empty"]);
 }
 
-/// 상태 폴더와 `.drafts` 에 있는 티켓 파일의 머리말 ID.
+/// 상태 폴더와 `draft` 에 있는 티켓 파일의 머리말 ID.
 fn ids(home: &Home) -> Vec<String> {
     let mut found = Vec::new();
-    for status in ["open", "claimed", "blocked", "done", ".drafts"] {
+    for status in ["open", "claimed", "blocked", "done", "draft"] {
         let Ok(entries) = std::fs::read_dir(home.tickets().join(status)) else { continue };
         for entry in entries {
             let path = entry.unwrap().path();

@@ -25,6 +25,8 @@ const FIXTURE_NO_HOOKS: &str = "fixture-no-hooks";
 /// 인자 줄마다 정한 답.
 #[derive(Default)]
 pub(crate) struct ScriptedGit {
+    /// 대본에 없는 호출을 받는 실제 git 의 환경(없으면 시험 실패).
+    otherwise: Option<Env>,
     answers: RefCell<Vec<(Vec<String>, VecDeque<Answer>)>>,
     pub calls: RefCell<Vec<(PathBuf, Vec<String>)>>,
 }
@@ -32,6 +34,11 @@ pub(crate) struct ScriptedGit {
 impl ScriptedGit {
     pub(crate) fn new() -> ScriptedGit {
         ScriptedGit::default()
+    }
+
+    /// 대본에 없는 호출은 실제 git 으로 보낸다(기록을 커밋하는 명령에서 한 호출만 꾸밀 때).
+    pub(crate) fn over_real(env: &Env) -> ScriptedGit {
+        ScriptedGit { otherwise: Some(env.without(&[])), ..ScriptedGit::default() }
     }
 
     /// `argv` 의 다음 답 하나를 더한다(같은 인자를 여러 번 부르면 차례대로 쓴다).
@@ -53,11 +60,14 @@ impl ScriptedGit {
 }
 
 impl GitRunner for ScriptedGit {
-    fn run(&self, cwd: &Path, args: &[&str], _env_add: &[(&str, &str)], _timeout: Option<Duration>) -> Result<GitOutput, GitError> {
+    fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>) -> Result<GitOutput, GitError> {
         let key: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         self.calls.borrow_mut().push((cwd.to_path_buf(), key.clone()));
         let mut answers = self.answers.borrow_mut();
-        let Some((_, queue)) = answers.iter_mut().find(|(known, _)| *known == key) else { panic!("대본에 없는 git 호출: {key:?}") };
+        let Some((_, queue)) = answers.iter_mut().find(|(known, _)| *known == key) else {
+            let Some(env) = &self.otherwise else { panic!("대본에 없는 git 호출: {key:?}") };
+            return pm_infra::git::RealGit::new(env).unwrap().run(cwd, args, env_add, timeout);
+        };
         let answer = if queue.len() > 1 { queue.pop_front().expect("답이 있다") } else { return (queue[0])() };
         answer()
     }
@@ -197,7 +207,14 @@ impl TestHome {
         let sink = |writer: Box<dyn std::io::Write>| Sink { writer, terminal: true, encoding: Encoding::Utf8 };
         let out = Out::new(sink(Box::new(stdout.clone())), sink(Box::new(stderr.clone())));
         let home = home_at(&root.join("home"), None, None).unwrap();
-        TestHome { root, home, env: Env::from_pairs(pairs), out, stdout, stderr }
+        let test = TestHome { root, home, env: Env::from_pairs(pairs), out, stdout, stderr };
+        // PM 홈은 자기 git 저장소의 최상위다. 원격은 없다.
+        test.write(".project_manager/.gitignore", ".local/\nlocal.conf\nwiki/board.md\n");
+        test.git(&test.home.root, &["init", "-q"]);
+        test.git(&test.home.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        test.git(&test.home.root, &["add", "-A"]);
+        test.git(&test.home.root, &["commit", "-q", "-m", "home init"]);
+        test
     }
 
     pub(crate) fn ctx<'a>(&'a self, git: &'a dyn GitRunner) -> Ctx<'a> {

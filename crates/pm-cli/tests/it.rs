@@ -89,6 +89,7 @@ mod pc_install;
 mod prefix_ack;
 mod principles_cli;
 mod project_sync;
+mod record_push;
 mod relabel_mid_failure;
 mod release_text;
 mod session_cycle;

@@ -40,11 +40,12 @@ fn as_map(tree: Vec<(String, Vec<u8>)>) -> BTreeMap<String, Vec<u8>> {
     tree.into_iter().collect()
 }
 
-/// add-harness 가 범위 밖에서 바꿔도 되는 자리 — 홈 manifest·설치 기록·백업·잠금·다시 그린 공유 wiki.
+/// add-harness 가 범위 밖에서 바꿔도 되는 자리 — 홈 manifest·설치 기록·백업·잠금·상황판·다시 그린 공유 wiki.
 fn allowed_outside(path: &str, bytes: &[u8], rerendered: &[String]) -> bool {
     bytes == b"<dir>"
         || path == MANIFEST
         || path == RECEIPT
+        || path == ".project_manager/wiki/board.md" // 커밋 뒤 다시 만드는 상황판
         || path.starts_with(".pm_import_backups")
         || path.starts_with(".project_manager/.local")
         || rerendered.iter().any(|relpath| relpath == path)

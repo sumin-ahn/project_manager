@@ -18,7 +18,7 @@ PM이 draft 발행 → 본문 fill → promote를 실행하는 운영 스킬이�
 - 사용자가 설계/논의에서 나온 새 목표를 board에 올리기로 명시 선택했을 때.
 - placeholder만 남은 draft의 본문을 채우고 승격할 때.
 
-**무티켓/미충전 stub 발행 금지**. board-git 공유 구성에서 `new`는 미충전 본문을 `open/`이 아닌 draft로 격리하고, `promote`는 placeholder가 남은 승격을 차단한다.
+**무티켓/미충전 stub 발행 금지**. `new`는 미충전 본문을 `open/`이 아닌 `draft/`에 두고, `promote`는 placeholder가 남은 승격을 차단한다.
 
 ## 1. draft 발행
 
@@ -30,15 +30,15 @@ pm board new "<한 줄 제목>" --task <task> \
 ```
 
 - 코드 트리 없는 draft 작성은 허용한다. 발행의 기준은 `--task` 가 보유한 실제 제품 트리에서 해소한다(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 위치 인자를 붙인다). PM 홈·현재 cwd·created_by·단일 슬롯을 근거로 제품 브랜치를 추측하지 않는다.
-- board-git 공유 구성: template placeholder가 남은 새 티켓은 자동으로 **draft**(`tickets/.drafts/`, board-git 미커밋)로 격리되어 다른 슬롯의 pull/handoff에 나타나지 않는다. 별도 flag는 없으며(`--draft` 없음) 미충전이면 draft다.
+- template placeholder가 남은 새 티켓은 자동으로 **draft**(`tickets/draft/`)다. 만들 때 원격까지 올라가 다른 PC와 세션도 본다(번호가 겹치지 않는다). claim은 거부된다. 별도 flag는 없으며(`--draft` 없음) 미충전이면 draft다. 본문을 고친 것은 `promote`가 함께 올린다.
 - §3 본문 점검 라운드는 `pm delegate ticket prepare|collect --role architect`로 준비하고 돌려받는다 —
   **이 위임 경로만 규범이다**(PM이 자기 초안을 점검한 라운드는 독립 점검이 아니다). `pm board
   section-add <T-NNNN> --role architect`(슬롯 없는 준비 — PM이 직접 채우는 자리)는 hard draft의
-  **설계**를 PM이 인라인으로 쓰는 용례다. 이 draft 경로는 board-git sync 0회이며 promote가
-  출하를 소유한다. draft에서 developer/code-reviewer 라운드 준비는 거부된다. 라운드 디렉터리
+  **설계**를 PM이 인라인으로 쓰는 용례다. 채운 글은 `promote`가
+  티켓과 함께 올린다. draft에서 developer/code-reviewer 라운드 준비는 거부된다. 라운드 디렉터리
   `tickets/rounds/<T-NNNN>/`는 티켓 상태 이동을 따라가지 않으므로 promote 뒤에도 같은 자리다.
-- legacy(board 비-git) 구성: draft 격리가 없어 곧바로 `open/`에 발행된다.
-- draft를 폐기할 땐 `pm board discard <T-NNNN> dropped --reason <사유>` — `discarded/`로 이동해 처분 기록이 남는다(번호만 쓰고 지워지지 않음). 되돌리려면 `pm board reopen <T-NNNN> --reason <사유>`로 `.drafts/`에 복귀한다.
+- 원격에 닿지 못하면 `new`는 아무것도 만들지 않고 rc=1로 끝난다. 원격이 돌아온 뒤 같은 명령을 다시 부른다. 원격이 없는 홈과 홈 자신이 등록된 코드 저장소인 홈은 커밋까지 하고 출력 끝에 그렇다고 적는다.
+- draft를 폐기할 땐 `pm board discard <T-NNNN> dropped --reason <사유>` — `discarded/`로 이동해 처분 기록이 남는다(번호만 쓰고 지워지지 않음). 되돌리려면 `pm board reopen <T-NNNN> --reason <사유>`로 `draft/`에 복귀한다.
 - `--touches`: 작업 범위 및 다른 슬롯과의 충돌 평가용.
 - `--prefix`: 작업 카테고리(자유 입력). multi-repo(등록 repo ≥2)에서는 필수다(네임스페이스).
 - `--design`: 설계 단계 상태. 값은 `required` / `done` / `n/a` 세 형식이며(references 설계 단계 표), 인식 불가한 값은 발행 전에 거부된다. **면제 경로는 없다** — 설계를 건너뛰는 값을 두면 그 티켓만 라운드 순번이 어긋나고 면제가 곧 우회 플래그가 된다. 생략 시 `--estimate large`면 `required`, 그 외는 `n/a`로 박힌다. 설계 검증이 필요하다고 판단하면 small/medium에도 `--design required`로 명시 지정한다.
@@ -75,7 +75,7 @@ pm delegate ticket prepare --cluster C-<ticket-group> --role architect --cwd <wo
 pm delegate ticket collect --copy <prepare JSON의 run-dir> --cwd <worktree 절대경로>
 ```
 
-- draft × architect는 엔진이 이미 허용한다(claim 이전·board-git sync 0회). developer·code-reviewer의 draft 라운드는 거부된다. **PM이 채운 라운드는 이 점검을 충족하지 않는다** — promote는 역할명과 빈 양식 그대로인지만 보므로 PM이 직접 쓰면 기계는 통과시키지만 초안자==점검자가 되어 3단이 무너진다. 본문 점검은 위 prepare/collect 위임으로만 하고, `section-add`는 hard draft **설계** 인라인 작성에 쓴다(§1).
+- draft × architect는 엔진이 이미 허용한다(claim 이전). developer·code-reviewer의 draft 라운드는 거부된다. **PM이 채운 라운드는 이 점검을 충족하지 않는다** — promote는 역할명과 빈 양식 그대로인지만 보므로 PM이 직접 쓰면 기계는 통과시키지만 초안자==점검자가 되어 3단이 무너진다. 본문 점검은 위 prepare/collect 위임으로만 하고, `section-add`는 hard draft **설계** 인라인 작성에 쓴다(§1).
 - 점검 항목: 본문이 인용한 `파일:줄`과 touches 경로의 실재, 묶음 안팎 다른 열린 티켓과의 충돌·의존(cross-module), **최소 수단**(기존 공용 함수 재사용·삭제 대안·새 설정 키/플래그·서브커맨드가 정말 필요한지), 구현 가능하도록 인터페이스·DoD 보정.
 - 돌려받은 라운드를 PM이 읽고 **바뀐 지점을 확인해 본문에 반영**한 뒤 승격한다(승인). 마무리·호환성 경계는 [`pm_principles.md`](../../../.project_manager/wiki/pm_principles.md) §"티켓과 위임"·§"변경 폭"을 따른다. architect 라운드는 1회이며 불완전하면 board를 더 쓰지 않고 사용자에게 보고한다.
 - `design: required|done` 티켓은 이 라운드를 돌려받아 채우기 전 `promote`가 rc=1로 거부한다. `n/a`는 기계 강제 밖이지만, 다중 티켓을 한 번에 발행할 때와 `estimate: medium` 이상은 규범으로 점검을 받는다.
@@ -89,10 +89,10 @@ pm board lint            # placeholder/thin/design-pending 잔존 확인(선택�
 pm board promote <T-NNNN>
 ```
 
-- `promote`는 승격 전 본문을 재검사한다. placeholder(5절 뼈대 문장·`xxxxx`·`T-XXXX` 등)나 누락 표준 절이 있으면 **거부**(rc=1)하고 이슈를 나열한다. 설계 절 뼈대는 이 5절 집합과 **별도 집합**이라 `design: required|done` 티켓에만 적용된다 — `n/a`는 뼈대가 남아 있어도 통과한다. draft는 `.drafts/`에 남으므로 더 채운 뒤 재시도한다.
+- `promote`는 승격 전 본문을 재검사한다. placeholder(5절 뼈대 문장·`xxxxx`·`T-XXXX` 등)나 누락 표준 절이 있으면 **거부**(rc=1)하고 이슈를 나열한다. 설계 절 뼈대는 이 5절 집합과 **별도 집합**이라 `design: required|done` 티켓에만 적용된다 — `n/a`는 뼈대가 남아 있어도 통과한다. draft는 `draft/`에 남으므로 더 채운 뒤 재시도한다.
 - `design: required`는 설계 절을 다 채웠어도 promote가 거부한다. **설계 검토 완료(`design: done`)가 open 진입 조건**이기 때문이다.
 - 형식과 함께 **본문이 주장하는 사실**도 재검사한다(새 플래그 없음). repo-relative `파일:줄` 인용의 파일 부재·줄 범위 초과와 `design: required|done` 티켓의 architect 점검 라운드를 돌려받지 않은 상태는 **거부**(rc=1)이고, 실재하지 않는 `touches`는 **경고 1줄**(신설 예정 파일이 정상이라 차단하지 않는다)이다. 인용은 repo 루트 기준으로 먼저 찾고, 없으면 하위 디렉터리 기준 표기(`wiki/decisions/x.md`)로 보고 그 경로로 끝나는 파일을 소유 트리에서 찾는다 — 유일하게 해소되면 그 파일로 판정하고, 사본이 여럿이거나 basename만 적은 인용(`pm board:120`)은 어느 사본인지 확정할 수 없어 **판정불능 개수**로 표시된다(판정받으려면 repo 루트 기준 경로로 적는다). 어느 표기로도 실재 파일이 없으면 판정불능이 아니라 거부다.
 - 인용으로 **인식되는 표기**는 백틱 코드 span 안의 `<경로>:<줄>` 하나뿐이다 — 펜스 코드블록 안은 예시라 세지 않고, 백틱 없는 맨 텍스트 좌표는 판정 대상이 아니다.
-- board-git 공유 구성에서 통과하면 draft → `open/` 이동 + board-git 커밋(공유 board에 등장) 후 claim 가능해진다. 출력은 `promoted <T-NNNN> (board-git 승격 완료)`이고, 로컬 커밋을 내지 못하면 `promoted <T-NNNN> (board-git 기록 보류: local-only/uncommitted)`다.
-- legacy(board 비-git)에서는 `promote`가 사실상 no-op(이미 open)이고 board-git 커밋도 없다. 출력은 `promoted <T-NNNN> (open/ 그대로 · board 가 홈 git 안이라 커밋 없음)`이며 검증은 `lint`로 실행한다.
-- 성공 시(승격 완료·board-git 기록 보류·legacy 세 경로 공통) `--touches` 겹침 재료가 §1과 같은 형식으로 stderr에 다시 나온다 — 발행 시점 이후 board가 바뀌었을 수 있어 승격 직전에 한 번 더 확인하는 자리다. 이 확인도 **차단하지 않는다**.
+- 통과하면 draft → `open/` 이동을 원격까지 올리고 claim 가능해진다. 출력은 `promoted <T-NNNN>`이다. 올리지 못하면 rc=1이고 티켓은 `draft/`에 그대로 있다.
+- 이미 `open/`에 있는 티켓은 같은 검사를 하고 고친 본문을 올린다.
+- 성공 시 `--touches` 겹침 재료가 §1과 같은 형식으로 stderr에 다시 나온다 — 발행 시점 이후 board가 바뀌었을 수 있어 승격 직전에 한 번 더 확인하는 자리다. 이 확인도 **차단하지 않는다**.

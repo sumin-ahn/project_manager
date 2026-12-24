@@ -112,8 +112,13 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     // 설치가 하네스 설정 반영(R7-05)으로 PC 전용 설정 파일을 썼다(가짜 claude: 압축 지점 180,000 + 예약 33,000).
     assert_eq!(read(&home, ".claude/settings.local.json"), "{\n  \"autoCompactWindow\": 213000\n}\n");
     assert!(out.contains("  ✓ 하네스 설정 반영: .claude/settings.local.json autoCompactWindow (없음) → 213000\n"), "{out}");
-    lab.commit(&home);
+    // 끝에 첫 커밋 하나를 만든다. PC 전용 파일은 들지 않고 남은 변경이 없다.
+    assert_eq!(git(&lab.tmp, &home, &["log", "--format=%s"]), "PM 홈 시작\n");
+    assert!(out.contains("✓ 첫 커밋: PM 홈 시작 (") && !out.contains("기준 커밋"), "{out}");
     assert_eq!(lab.status(&home), "", "PC 전용 파일·엔진 산출이 git 상태에 보인다");
+    let tracked = git(&lab.tmp, &home, &["ls-files"]);
+    assert!([RECEIPT, "CLAUDE.md", ".project_manager/engine.pin", ".project_manager/areas.md"].iter().all(|path| tracked.lines().any(|line| line == *path)), "{tracked}");
+    assert!([CONF, ".claude/settings.local.json", ".project_manager/wiki/board.md"].iter().all(|path| !tracked.lines().any(|line| line == *path)), "{tracked}");
     let status = lab.pm(&home, &["config", "status", "--json"]);
     assert_eq!(status.code, 0, "{}", status.err);
     assert!(status.out.contains("\"slots\": []"), "{}", status.out);
@@ -631,7 +636,8 @@ fn into_place_conflicts_are_refused_before_writing() {
 
 /// Python `test_pm_import.py::test_t0956_guided_first_work_folder_then_claim` — `--new` 설치는 자기 행에 git(홈 절대 경로)·base(지금
 /// 브랜치)를 적고, 첫 커밋 뒤 안내한 첫 작업 폴더 명령(`config worktree add <repo> --user-ack <repo>`)이 0 이다. task 를 만들어 그 폴더를
-/// 빌린 뒤 브랜치 없는 폴더라 `new` 는 1 로 멈추며 실행할 `task branch` 명령을 싣고, 그 명령 뒤 new·promote·claim 이 0 이다.
+/// 빌린 뒤 초안을 만들고 본문을 채운다. 브랜치 없는 폴더라 `cluster new` 는 1 로 멈추며 실행할 `task branch` 명령을 싣고, 그 명령 뒤
+/// cluster new·promote·claim 이 0 이다.
 #[test]
 fn guided_first_work_folder_then_claim() {
     let lab = Lab::new("imp-guided");
@@ -655,16 +661,45 @@ fn guided_first_work_folder_then_claim() {
     assert!(home.join("work").join(format!("{name}_1")).is_dir());
     ok(&["config", "task", "new", "demo"]);
     ok(&["config", "alloc", &name, "--task", "demo"]);
-    let stopped = lab.pm(&home, &["board", "new", "first ticket", "--task", "demo"]);
+    ok(&["board", "new", "first ticket", "--task", "demo"]);
+    let drafts = std::fs::read_dir(rel(&home, ".project_manager/wiki/tickets/draft")).unwrap();
+    let draft = drafts.flatten().map(|entry| entry.path()).find(|path| path.file_name().unwrap().to_string_lossy().starts_with("T-0001-")).unwrap();
+    fill_ticket_file(&draft, &[]);
+    let cluster = ["board", "cluster", "new", "first", "--tickets", "T-0001", "--task", "demo"];
+    let stopped = lab.pm(&home, &cluster);
     assert_eq!(stopped.code, 1, "{}\n{}", stopped.out, stopped.err);
     let fix = format!("task branch demo work/{name}_1 demo --from {branch}");
     assert!(stopped.err.contains(&fix), "{}", stopped.err);
     ok(&["config", "task", "branch", "demo", &format!("work/{name}_1"), "demo", "--from", &branch]);
-    ok(&["board", "new", "first ticket", "--task", "demo"]);
+    ok(&cluster);
     ok(&["board", "promote", "T-0001"]);
     ok(&["board", "claim", "T-0001", "--task", "demo"]);
     let claimed = std::fs::read_dir(rel(&home, ".project_manager/wiki/tickets/claimed")).unwrap();
     assert!(claimed.flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("T-0001-")));
+}
+
+/// `--new` 는 커밋할 이름이 없으면 폴더를 만들기 전에 멈춘다. `--into` 는 원격이 있는 저장소에도 커밋하지 않고 아무것도 올리지 않는다.
+#[test]
+fn first_commit_needs_an_identity_and_into_never_commits() {
+    let lab = Lab::new("imp-commit");
+    let home = lab.at("fresh");
+    let run = lab.import_env(&["--new", &shown(&home), "--harness", "claude"], &[("GIT_COMMITTER_NAME", ""), ("GIT_AUTHOR_NAME", "")]);
+    assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
+    assert!(run.err.starts_with("오류: git 에 커밋할 이름과 메일이 없습니다."), "{}", run.err);
+    assert!(!home.exists());
+
+    let (repo, remote) = (lab.repo("existing"), lab.at("existing.git"));
+    write(&repo, "a.txt", "a\n");
+    lab.commit(&repo);
+    git(&lab.tmp, lab.root(), &["init", "-q", "--bare", "--initial-branch=main", &shown(&remote)]);
+    git(&lab.tmp, &repo, &["remote", "add", "origin", &shown(&remote)]);
+    git(&lab.tmp, &repo, &["push", "-q", "-u", "origin", "main"]);
+    let head = git(&lab.tmp, &repo, &["rev-parse", "HEAD"]);
+    let run = lab.import(&["--into", &shown(&repo), "--harness", "claude"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert!(run.out.contains("기준 커밋 → ") && !run.out.contains("첫 커밋"), "{}", run.out);
+    assert_eq!((git(&lab.tmp, &repo, &["rev-parse", "HEAD"]), git(&lab.tmp, &remote, &["rev-parse", "main"])), (head.clone(), head));
+    assert!(lab.status(&repo).contains("?? CLAUDE.md"), "{}", lab.status(&repo));
 }
 
 /// Python `test_pm_import.py::test_into_keeps_the_repository_pre_push_hook` — PM 서명이 없는 pre-push 가 있는 기존 저장소에 `--into` 로
@@ -1063,7 +1098,7 @@ fn board_submodule_scaffolds_joins_and_refuses() {
     let second_board = rel(&second, ".project_manager/board");
     let made = lab.pm(&second, &["board", "new", "Fresh adopter e2e ticket", "--task", "e2e-task"]);
     assert_eq!(made.code, 0, "{}\n{}", made.out, made.err);
-    assert!(std::fs::read_dir(rel(&second_board, "tickets/.drafts")).unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().ends_with(".md")));
+    assert!(std::fs::read_dir(rel(&second_board, "tickets/draft")).unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().ends_with(".md")));
     write(&second_board, "tickets/open/T-9001-seed.md", "---\nid: T-9001\ntitle: seed\nstatus: open\nclaimed_by: null\nclaimed_at: null\ncompleted_at: null\ndepends_on: []\nblocks: []\ntouches: []\nestimate: small\ntags: []\n---\n\n# T-9001 — seed\n\n## 목표\nx\n");
     git(&lab.tmp, &second_board, &["add", "-A"]);
     git(&lab.tmp, &second_board, &["commit", "-q", "-m", "seed T-9001"]);

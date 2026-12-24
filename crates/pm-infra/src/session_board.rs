@@ -68,6 +68,11 @@ impl TicketFacts {
         }))
     }
 
+    /// 상태, 글, 라운드가 같은가.
+    pub fn same(&self, other: &TicketFacts) -> bool {
+        (&self.path, &self.text, &self.rounds) == (&other.path, &other.text, &other.rounds)
+    }
+
     /// 이 task 가 잡은 티켓이 아닌 까닭. 잡은 것이면 None 이다.
     pub fn claim_problem(&self, ctx: &Ctx, task: &str) -> Result<Option<String>, PmError> {
         if self.status == "done" {

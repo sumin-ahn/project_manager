@@ -19,8 +19,6 @@ pub const EMLINK: i32 = libc::EMLINK;
 pub const ENOTDIR: i32 = libc::ENOTDIR;
 /// FIFO·장치 등 일반 파일이 아닌 것.
 pub const ENXIO: i32 = libc::ENXIO;
-/// 이름이 이미 있다.
-pub const EEXIST: i32 = libc::EEXIST;
 
 fn c_name(name: &OsStr) -> io::Result<CString> {
     CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
@@ -204,6 +202,16 @@ pub fn kill_probe(pid: libc::pid_t) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// 폴더에 쓰고 들어갈 수 있는가(실제 사용자가 아니라 지금 권한으로 묻는다).
+pub fn access_write_dir(path: &Path) -> io::Result<()> {
+    let name = c_name(path.as_os_str())?;
+    // SAFETY: `name` 은 부르는 동안 살아 있는 NUL 로 끝나는 글이다.
+    match unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::W_OK | libc::X_OK, libc::AT_EACCESS) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// 권한 없음(`kill` 의 EPERM — 프로세스는 있다).
@@ -465,13 +473,13 @@ mod tests {
         std::fs::write(d.path().join("file"), "x").unwrap();
         let root = open_dir(d.path()).unwrap();
         let exists = create_new_file_at(&root, OsStr::new("file"), 0o644).unwrap_err();
-        assert_eq!(exists.raw_os_error(), Some(EEXIST));
+        assert_eq!(exists.raw_os_error(), Some(libc::EEXIST));
         assert_eq!(open_dir_at(&root, OsStr::new("file")).unwrap_err().raw_os_error(), Some(ENOTDIR));
         // `O_DIRECTORY | O_NOFOLLOW` 가 만난 링크는 Linux 가 ENOTDIR, 그 밖은 ELOOP 또는 EMLINK(일부 BSD)다. 셋 다 거절 사유 표에 있다.
         let link = open_dir_at(&root, OsStr::new("loop")).unwrap_err().raw_os_error();
         assert!([Some(ENOTDIR), Some(ELOOP), Some(EMLINK)].contains(&link), "{link:?}");
         #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-        assert_eq!((ELOOP, EEXIST, ENOTDIR, EMLINK, ENXIO), (40, 17, 20, 31, 6));
+        assert_eq!((ELOOP, libc::EEXIST, ENOTDIR, EMLINK, ENXIO), (40, 17, 20, 31, 6));
     }
 
     /// Linux·Android 갈래는 링크를 따라가지 않는다: 링크 이름에는 `EOPNOTSUPP` 로 거절하고 링크가 가리키는 파일의 권한은 그대로다.

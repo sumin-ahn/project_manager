@@ -54,9 +54,8 @@
 
 채택자 트리에 PM 스킬/command 이 함께 도착한다. 설치 출력 끝의 ⚠️ 안내 줄은 사용자에게 그대로 전한다(예: Claude Code 는
 이 PM 홈에서 대화형 `claude` 를 한 번 열어 신뢰 창을 수락해야 출하한 `.claude/settings.json` 의 허용 목록이 적용된다).
-순서대로:
+`--new` 는 도착한 파일을 `PM 홈 시작` 커밋으로 남긴다. `--into` 는 커밋하지 않으므로 바뀐 파일을 보고 직접 커밋한다. 순서대로:
 
-0. **scaffold 첫 커밋** — `--new` 직후 트리는 커밋 0 이고 도착 파일 전부가 untracked 다. 먼저 전체를 커밋해 둔다(`git add -A && git commit`). 핸드오프의 dirty-tree 통과 조건이 "커밋 0 + 커밋 안 한 변경"을 정당하게 차단하므로, 이 커밋 없이는 첫 `/pm-handoff` 가 `--ack-dirty` 없이 통과하지 않는다.
 1. **작업 폴더 만들기** — `pm config worktree add <repo> --user-ack <repo>`. 코드 checkout 을 늘리는 일이라 사용자가 승인값을 직접 준다. `<repo>` 는 import 가 areas.md 에 등록한 이름(새 홈이면 그 폴더 이름)이고 import 출력도 같은 명령을 안내한다.
 2. **`/pm-bootstrap --task <task>`** — 이 세션이 맡을 작업 흐름(task)을 열고 보드·git·회귀·log 마지막 entry 를 한 번에 측정한다. 처음 쓰는 이름이면 새로 만든다. 작업 폴더는 PM 이 `alloc` 으로 빌리고, 새 폴더는 브랜치 없이 만들어지므로 카드의 `task branch` 줄로 작업 브랜치를 만든다.
 3. **`/pm-env`** — 환경 관리(repo·작업 폴더·upstream show/switch).
