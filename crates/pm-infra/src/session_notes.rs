@@ -65,11 +65,15 @@ pub fn leave(home: &Home, session: &str, note: &Note) -> Result<(), EngineError>
         .map_err(engine)
 }
 
-/// 모두 꺼내고 파일을 지운다. 파일이 없으면 잠그지 않는다. 읽을 수 없는 줄이면 오류이고 파일은 남는다.
+/// 모두 꺼내고 파일을 비운다. 담긴 것이 없으면 잠그지 않는다. 읽을 수 없는 줄이면 오류이고 글은 남는다. 지우지 않는 까닭: Windows 는
+/// 다른 훅이 그 파일을 보는 동안 지운 이름을 잠깐 접근 거부로 답한다.
 pub fn take(home: &Home, session: &str) -> Result<Taken, EngineError> {
     let path = session_notes_file(home, session);
-    if !crate::fs::is_file(&path)? {
-        return Ok(Taken::default());
+    match std::fs::metadata(&path) {
+        Ok(found) if found.len() > 0 => {}
+        Ok(_) => return Ok(Taken::default()),
+        Err(error) if is_absent(&error) => return Ok(Taken::default()),
+        Err(error) => return Err(FsError::io(error, &path).into()),
     }
     exclusive_file_lock(&lock_path(home, session), DEFAULT_LOCK_MODE, || {
         let text = match read_text(&path) {
@@ -81,7 +85,7 @@ pub fn take(home: &Home, session: &str) -> Result<Taken, EngineError> {
         for line in text.lines().filter(|line| !line.is_empty()) {
             notes.push(Note::from_line(line).ok_or_else(|| EngineError::new("형식 오류", format!("담아 둔 글을 읽을 수 없다: {}", display(&path))))?);
         }
-        std::fs::remove_file(&path).map_err(|error| EngineError::from(FsError::io(error, &path)))?;
+        std::fs::OpenOptions::new().write(true).truncate(true).open(&path).map_err(|error| EngineError::from(FsError::io(error, &path)))?;
         let compacted = notes.iter().rposition(|note| *note == Note::Compacted);
         let texts = notes.into_iter().enumerate().filter_map(|(index, note)| match note {
             Note::Text(text) => Some(text),
