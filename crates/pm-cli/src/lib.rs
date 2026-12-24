@@ -124,6 +124,8 @@ pub fn main_with(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, input: I
     // 올바르지 않은 실행 파일을 띄우면 오류 창 없이 바로 띄우기 실패로 돌아오게 한다(첫 띄우기 전, 자식이 물려받는다).
     #[cfg(windows)]
     pm_infra::windows_system::fail_fast_error_mode();
+    #[cfg(windows)]
+    pm_infra::windows_system::keep_std_handles_from_children();
     ExitCode::from(run_guarded(out, || run(argv, cwd, env, out, input, clock, wrap_git)))
 }
 

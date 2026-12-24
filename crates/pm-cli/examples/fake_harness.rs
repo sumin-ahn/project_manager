@@ -40,6 +40,7 @@
 //! - `opencode service status`: `service-stopped` 파일이 있으면 `stopped`. 종류 `status`.
 //! - `opencode api <METHOD> <경로> …`: 종류는 하는 일의 이름(`create`, `fork`, `synthetic`, `active`, `list`, `get`, `rename`, `delete`,
 //!   `interrupt`, `permission`, `form`). `api` 에 `<METHOD>\t<경로>\t<몸>` 을 적는다. 꺼진 서비스는 켜고 받은 환경의 이름을 `service-env` 에 적는다.
+//!   `service-lingers` 가 있으면 다시 꺼질 때까지 남는 프로세스를 함께 띄운다.
 //!   세션 파일의 `status` 가 `busy` 나 `waiting` 이면 도는 목록에 있다. 없는 번호는 표준 오류 `HTTP 404` 와 종료 1 이다. 목록은 한 쪽에 둘씩이고
 //!   받은 거르기는 듣지 않는다.
 //!
@@ -56,6 +57,8 @@ use std::time::Duration;
 
 /// 손자 프로세스로 다시 부를 때의 첫 인자.
 const SLEEP_CHILD: &str = "--sleep-child";
+/// 켠 서비스로 남는 프로세스의 첫 인자.
+const SERVICE_CHILD: &str = "--service-child";
 const DEFAULT_REPLY: &str = "판정: 통과\n- 없음";
 const IDLE_SLEEP_SEC: u64 = 60;
 const HANG_SLEEP_SEC: u64 = 120;
@@ -535,6 +538,11 @@ fn opencode_session_command(state: &Path, args: &[String]) -> ExitCode {
     if stopped.exists() {
         fs::remove_file(&stopped).expect("서비스 켜기");
         write_env_names(&state.join("service-env"));
+        if state.join("service-lingers").exists() {
+            let mut service = Command::new(std::env::current_exe().expect("자기 경로"));
+            service.arg(SERVICE_CHILD).arg(state).current_dir(std::env::temp_dir());
+            service.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("서비스 띄우기");
+        }
     }
     gated(state, kind, || answer_opencode_api(state, kind, id, body, option("--param")))
 }
@@ -649,6 +657,16 @@ fn main() -> ExitCode {
     if argv.first().map(String::as_str) == Some(SLEEP_CHILD) {
         let _alive = hold_alive(Path::new(&argv[1]));
         sleep(Duration::from_secs(IDLE_SLEEP_SEC));
+        return ExitCode::SUCCESS;
+    }
+    if argv.first().map(String::as_str) == Some(SERVICE_CHILD) {
+        let stopped = Path::new(&argv[1]).join("service-stopped");
+        for _ in 0..IDLE_SLEEP_SEC * 20 {
+            if stopped.exists() {
+                break;
+            }
+            sleep(Duration::from_millis(50));
+        }
         return ExitCode::SUCCESS;
     }
     let [harness, state, args @ ..] = argv.as_slice() else {

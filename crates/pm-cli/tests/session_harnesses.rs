@@ -158,6 +158,22 @@ fn opencode_states_come_from_the_service() {
     assert_eq!(state_of("developer").0, "unknown");
 }
 
+/// 맡기기가 켠 서비스가 남아 있어도 `pm` 을 부른 쪽은 출력의 끝을 받는다. Windows 의 자식은 물려받을 수 있는 손잡이를 모두 받는다.
+#[test]
+fn a_started_service_does_not_hold_the_output() {
+    let lab = SessionLab::of("opencode", "oc-holds");
+    let pm = lab.open_pm();
+    let stopped = lab.state.join("service-stopped");
+    write(&stopped, "");
+    write(&lab.state.join("service-lingers"), "");
+    let started = std::time::Instant::now();
+    lab.shell(&pm, "pm session assign developer T-0001 '글'").ok();
+    let took = started.elapsed();
+    assert!(!stopped.exists(), "서비스를 켜지 않았다");
+    write(&stopped, "");
+    assert!(took < std::time::Duration::from_secs(40), "남은 서비스가 출력을 쥐고 있었다: {took:?}");
+}
+
 /// 닿지 않은 글은 종료 1 이고 편지는 남으며, 다음 글이 다시 깨운다. 닿았는지 모르는 것은 같은 편지로 다시 보내지 않는다.
 #[test]
 fn unreached_sessions_are_woken_by_the_next_mail() {
