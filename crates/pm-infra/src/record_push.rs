@@ -12,7 +12,7 @@
 use crate::areas_store::require_home_git_top;
 use crate::board_git::{self, rebase_in_progress, BoardGitConfig, Net, Upstream};
 use crate::ctx::Ctx;
-use crate::fs::{atomic_replace, board_lock, exclusive_file_lock_interruptible, file_identity_nofollow, force_rmtree, is_absent, FsError, DEFAULT_LOCK_MODE};
+use crate::fs::{atomic_replace, board_lock, exclusive_file_lock_interruptible, file_identity_nofollow, force_rmtree, is_absent, when_free, FsError, DEFAULT_LOCK_MODE};
 use crate::git::{called_process_error, GitError, GitOutput, GitRunner, BOARD_GIT_TIMEOUT};
 use crate::git_scope::{ignored, scope_relpath};
 use crate::log_store::log_write_lock;
@@ -339,7 +339,7 @@ impl Edits {
             let path = self.at(rel);
             let is_file = std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file());
             if !self.files.get(rel).is_some_and(|edit| edit.after.is_some()) && is_file {
-                let bytes = std::fs::read(&path).map_err(|error| io_error(error, &path))?;
+                let bytes = when_free(|| std::fs::read(&path)).map_err(|error| io_error(error, &path))?;
                 found.extend(has_conflict_mark(&bytes).then(|| rel.clone()));
             }
         }
@@ -360,7 +360,7 @@ fn raw(path: &Path) -> Result<Raw, PmError> {
         if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
             return Ok(Raw::Link(std::fs::read_link(path)?));
         }
-        Ok(Raw::File(std::fs::read(path)?))
+        Ok(Raw::File(when_free(|| std::fs::read(path))?))
     };
     match read() {
         Ok(found) => Ok(found),
@@ -1438,7 +1438,7 @@ fn replaceable(path: &Path) -> std::io::Result<()> {
 }
 
 fn pending(marker: &Path) -> Result<Option<Marker>, PmError> {
-    let bytes = match std::fs::read(marker) {
+    let bytes = match when_free(|| std::fs::read(marker)) {
         Ok(bytes) => bytes,
         Err(error) if is_absent(&error) => return Ok(None),
         Err(error) => return Err(io_error(error, marker)),

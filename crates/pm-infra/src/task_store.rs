@@ -159,11 +159,7 @@ pub fn archive_dest(home: &Home, name: &str, clock: &dyn Clock) -> Result<PathBu
 
 /// Python `Path.exists()`(링크는 따라간다) — 없음·중간이 폴더 아님만 거짓, 그 밖의 OS 오류는 엔진 오류.
 fn exists(path: &Path) -> Result<bool, EngineError> {
-    match std::fs::metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if is_absent(&error) => Ok(false),
-        Err(error) => Err(FsError::io(error, path).into()),
-    }
+    Ok(crate::fs::exists(path)?)
 }
 
 /// `ensure_task_pm_state(home, name)` — task pm_state 가 있으면 그대로, 없으면 공용 틀을 task 첫 세션 꼴로 바꿔 원자 교체로

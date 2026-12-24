@@ -27,7 +27,7 @@ pub const FORCE_DELETE_RETRY_WAIT: std::time::Duration = std::time::Duration::fr
 
 /// Win32 `ERROR_INVALID_PARAMETER` — POSIX 의미 이름 바꾸기를 모르는 환경.
 const ERROR_INVALID_PARAMETER: i32 = 87;
-/// Win32 `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION` — 이름 바꾸기에서 남이 그 파일을 잠깐 잡은 동안에도 난다.
+/// Win32 `ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION` — 이름 바꾸기와 읽기에서 남이 그 파일을 잠깐 잡은 동안에도 난다.
 #[cfg(any(windows, test))]
 const HELD_BRIEFLY: [i32; 2] = [5, 32];
 /// 남이 잡은 파일의 이름 바꾸기를 다시 해 보는 시간과 사이. 바이러스 검사가 도는 PC 에서 방금 바꾼 파일을 곧바로 또 바꾸면 약 1,000번에
@@ -36,6 +36,9 @@ const HELD_BRIEFLY: [i32; 2] = [5, 32];
 const HELD_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(windows)]
 const HELD_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+/// 남이 바꾸는 중인 파일을 다시 읽어 보는 시간. 같은 PC 에서 약 22,000번에 한 번 거부되고 1밀리초 안에 풀렸다.
+#[cfg(windows)]
+const HELD_READ_LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
 /// 87 실패 글에 붙이는 글(앞 공백 포함).
 const UNSUPPORTED_RENAME_TAIL: &str = " (POSIX 의미 rename 미지원 환경 — Windows 10 1709 미만 또는 그 의미를 모르는 파일시스템). 덮어쓰는 이름 바꾸기로 내려앉지 않는다: 그 수단은 열린 리더가 있으면 os error 5 로 막혀 락-free 읽기 보장을 내지 못한다";
 /// OS 오류의 분류 이름(엔진 오류 줄의 종류 칸).
@@ -207,11 +210,31 @@ pub fn is_absent(error: &std::io::Error) -> bool {
         || (cfg!(windows) && error.raw_os_error() == Some(WINDOWS_ERROR_INVALID_NAME))
 }
 
+/// 파일을 읽거나 보는 일 `look`. 남이 그 파일을 바꾸는 순간 Windows 가 거부하면 `HELD_READ_LIMIT` 까지 다시 하고, 그 뒤에도 거부되면 마지막
+/// 오류다.
+#[cfg(windows)]
+pub(crate) fn when_free<T>(look: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    let started = std::time::Instant::now();
+    loop {
+        match look() {
+            Err(error) if error.raw_os_error().is_some_and(|code| HELD_BRIEFLY.contains(&code)) && started.elapsed() < HELD_READ_LIMIT => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            looked => return looked,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn when_free<T>(look: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    look()
+}
+
 /// `path` 가 있고 `kind` 를 만족하는가(심볼릭 링크는 따라간다). 없음·중간이 폴더 아님만 거짓이고 그 밖의 OS 오류는
 /// `FsError::Io` 다. Python 3.12 `Path.is_dir`·`is_file` 보다 좁다: 그쪽은 `EBADF`·`ELOOP` 와 Windows 오류 21·1921
 /// 도 거짓으로 보지만, 여기서는 처리하지 못하는 실패를 없음으로 바꾸지 않는다(Windows 오류 123 은 [`is_absent`] 가 없음으로 본다).
 fn is_kind(path: &Path, kind: fn(&std::fs::Metadata) -> bool) -> Result<bool, FsError> {
-    match std::fs::metadata(path) {
+    match when_free(|| std::fs::metadata(path)) {
         Ok(metadata) => Ok(kind(&metadata)),
         Err(error) if is_absent(&error) => Ok(false),
         Err(error) => Err(FsError::io(error, path)),
@@ -233,6 +256,11 @@ pub fn listed_names(dir: &Path) -> Result<Vec<String>, FsError> {
     Ok(names)
 }
 
+/// 엄격한 `Path.exists()`.
+pub fn exists(path: &Path) -> Result<bool, FsError> {
+    is_kind(path, |_| true)
+}
+
 /// 엄격한 `Path.is_dir()`.
 pub fn is_dir(path: &Path) -> Result<bool, FsError> {
     is_kind(path, std::fs::Metadata::is_dir)
@@ -247,7 +275,7 @@ pub fn is_file(path: &Path) -> Result<bool, FsError> {
 
 /// `read_bytes_shared(path)`.
 pub fn read_bytes(path: &Path) -> Result<Vec<u8>, FsError> {
-    std::fs::read(path).map_err(|e| FsError::io(e, path))
+    when_free(|| std::fs::read(path)).map_err(|e| FsError::io(e, path))
 }
 
 /// `read_text_shared(path, encoding="utf-8", newline="")` — 개행 번역 없이.
@@ -1464,6 +1492,23 @@ mod tests {
     #[test]
     fn only_a_held_file_is_tried_again() {
         assert_eq!([5, 32, 87, 183, 2].map(|code| HELD_BRIEFLY.contains(&code)), [true, true, false, false, false]);
+    }
+
+    /// 혼자 쥔 쪽이 곧 놓으면 읽힌다.
+    #[cfg(windows)]
+    #[test]
+    fn reading_win_waits_for_a_short_holder() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = TempDir::new();
+        let path = d.path().join("t");
+        std::fs::write(&path, "TEXT").unwrap();
+        let alone = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(alone);
+        });
+        assert_eq!(read_text(&path).unwrap(), "TEXT");
+        closing.join().unwrap();
     }
 
     /// 지우기를 나누지 않고 연 쪽이 곧 닫으면 바꾸기가 된다.

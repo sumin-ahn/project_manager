@@ -4,7 +4,7 @@
 //! 견줘 다섯이다: 같음, 옛 판(기록 판이 낮거나 판이 같고 커밋이 다름), 새 판(기록 판이 높음), 없음, 깨짐. 쓰기는 링크를 따라가지 않는
 //! 원자 교체(`write_dest_atomic`)이고 같은 내용이면 쓰지 않는다.
 
-use crate::fs::{is_absent, FsError};
+use crate::fs::{is_absent, when_free, FsError};
 use crate::install_files::{shown_path, write_dest_atomic, DestRoot};
 use crate::paths::display;
 use pm_core::engine_pin::{parse_pin, release_state, render_pin, EngineIdentity, EnginePin, ReleaseState, ENGINE_PIN_RELPATH};
@@ -125,7 +125,7 @@ pub fn hook_record_warning(root: &Path, running: &EngineIdentity) -> Result<Opti
 /// 기록 파일의 바이트(없으면 None). 읽기 오류는 엔진 오류다.
 pub fn read_pin_bytes(root: &Path) -> Result<Option<Vec<u8>>, PmError> {
     let path = pin_file(root);
-    match std::fs::read(&path) {
+    match when_free(|| std::fs::read(&path)) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if is_absent(&error) => Ok(None),
         Err(error) => Err(PmError::Engine(FsError::io(error, &path).into())),

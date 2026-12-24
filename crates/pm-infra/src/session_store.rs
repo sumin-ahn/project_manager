@@ -5,7 +5,7 @@
 
 use crate::clock::{now_local, Clock};
 use crate::env::Env;
-use crate::fs::{append_atomic, is_absent, read_bytes, read_text, write_atomic, write_atomic_shared, FsError};
+use crate::fs::{append_atomic, is_absent, read_bytes, read_text, when_free, write_atomic, write_atomic_shared, FsError};
 use crate::paths::{display, home_at, mail_file, pm_home_declaration, resolve_lenient, session_claim_file, session_fill_file, session_seen_file, PathError};
 use crate::pool_store::{edit_records, read_records, with_lease_lock, Records};
 use crate::task_store::check_task_name;
@@ -324,7 +324,7 @@ pub fn read_seen(home: &Home, session: &str) -> Result<Option<Seen>, EngineError
         Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    let at = std::fs::metadata(&path).and_then(|metadata| metadata.modified()).map_err(|error| FsError::io(error, &path))?;
+    let at = when_free(|| std::fs::metadata(&path)?.modified()).map_err(|error| FsError::io(error, &path))?;
     let row = loads(&text).map_err(|error| EngineError::new("형식 오류", format!("{} 를 읽을 수 없다: {}", display(&path), error.message)))?;
     let field = |key: &str| row.get(key).and_then(JValue::as_str).map(str::to_string);
     let pct = row.get("pct").and_then(JValue::as_int).and_then(|pct| i64::try_from(pct).ok());

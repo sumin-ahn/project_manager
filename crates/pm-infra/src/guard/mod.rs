@@ -104,11 +104,7 @@ pub(crate) fn pure_path(path: &Path) -> PathBuf {
 
 /// 경로가 있는가(링크를 따라간다). 없음·중간이 폴더 아님만 거짓이고 그 밖의 OS 오류는 엔진 오류다(Python `exists` 는 거짓, D3).
 pub(crate) fn exists(path: &Path) -> Result<bool, EngineError> {
-    match std::fs::metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if crate::fs::is_absent(&error) => Ok(false),
-        Err(error) => Err(crate::fs::FsError::io(error, path).into()),
-    }
+    Ok(crate::fs::exists(path)?)
 }
 
 /// 경로가 링크인가(따라가지 않는다). 없음·중간이 폴더 아님만 거짓이고 그 밖의 OS 오류는 엔진 오류다.

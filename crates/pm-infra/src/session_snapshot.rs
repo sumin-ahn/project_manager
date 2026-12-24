@@ -184,11 +184,7 @@ fn recovery_section(task: &str) -> String {
 
 /// 있는가(링크는 따라간다). 없음·중간이 폴더 아님만 거짓.
 fn exists(path: &Path) -> Result<bool, EngineError> {
-    match std::fs::metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if is_absent(&error) => Ok(false),
-        Err(error) => Err(FsError::io(error, path).into()),
-    }
+    Ok(crate::fs::exists(path)?)
 }
 
 /// 작업 중 변경 조회 대상 하나.
