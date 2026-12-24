@@ -459,7 +459,11 @@ impl SessionHarness for TurnHarness<'_> {
     fn wake(&self, row: &SessionRow, line: &str) -> Result<Turn, SessionError> {
         self.turn(&format!("resume {}", row.session), line)
     }
+    /// 끝난 턴의 잠금은 다른 시험이 자식을 띄우는 동안 잠깐 쥐인 것처럼 보인다(`released`). 상태를 한 번만 보는 시험이 있어 풀린 뒤에 본다.
+    /// 띄우지 못한 턴의 알림은 잠금을 쥔 채 물으므로 기다리지 않는다.
     fn state(&self, row: &SessionRow) -> Result<SessionState, SessionError> {
+        let ended = !self.turns.launch_fails.get() && self.turns.turn_text().contains("\"running\": false");
+        assert!(!ended || self.turns.released());
         self.codex.state(row)
     }
     fn stop(&self, row: &SessionRow) -> Result<(), SessionError> {
