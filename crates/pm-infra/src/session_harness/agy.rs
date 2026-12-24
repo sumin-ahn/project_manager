@@ -124,8 +124,9 @@ mod tests {
         let home = home_at(folder.path(), None, None).unwrap();
         let empty = folder.path().join("empty");
         std::fs::create_dir(&empty).unwrap();
-        let names = ["PATH", "SystemRoot", "ComSpec", "TEMP", "TMPDIR", "GEMINI_API_KEY", AGY_COMPACT_ENV, "ANTIGRAVITY_ROOT_CONVERSATION_ID", "CLAUDE_CONFIG_DIR"];
-        let env = crate::env::Env::from_pairs(names.map(|name| (OsString::from(name), empty.clone().into_os_string())));
+        let login = ["GEMINI_API_KEY", "SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"];
+        let names = ["PATH", "SystemRoot", "ComSpec", "TEMP", "TMPDIR", AGY_COMPACT_ENV, "ANTIGRAVITY_ROOT_CONVERSATION_ID", "CLAUDE_CONFIG_DIR"];
+        let env = crate::env::Env::from_pairs(names.into_iter().chain(login).map(|name| (OsString::from(name), empty.clone().into_os_string())));
         let git = crate::git::RealGit::new(&env).unwrap();
         let sink = || crate::out::Sink { writer: Box::new(std::io::sink()), terminal: false, encoding: crate::out::Encoding::Utf8 };
         let out = crate::out::Out::new(sink(), sink());
@@ -133,7 +134,9 @@ mod tests {
         let agy = Agy::new(&ctx).unwrap();
         let names: Vec<&str> = agy.env.iter().filter_map(|(name, _)| name.to_str()).collect();
         assert_eq!(names.iter().filter(|name| **name == AGY_COMPACT_ENV).count(), 1);
-        assert!(agy.env.contains(&(AGY_COMPACT_ENV.into(), "200000".into())) && names.contains(&"GEMINI_API_KEY"), "{names:?}");
+        assert!(agy.env.contains(&(AGY_COMPACT_ENV.into(), "200000".into())), "{names:?}");
+        // agy 는 SSH 로 접속한 환경인지에 따라 다른 자리에서 로그인을 찾는다.
+        assert!(login.iter().all(|name| names.contains(name)), "{names:?}");
         assert!(!names.iter().any(|name| name.starts_with("ANTIGRAVITY") || name.starts_with("CLAUDE")), "{names:?}");
 
         let mine = SessionRow { id: 3, session: "c1".into(), ..SessionRow::new("main", "developer", NAME, OpenedBy::Pm, "t".into()) };
