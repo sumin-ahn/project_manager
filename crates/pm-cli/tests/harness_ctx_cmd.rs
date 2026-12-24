@@ -739,3 +739,23 @@ fn interrupt_during_the_query_exits_130_without_writing() {
         }
     }
 }
+
+/// 가짜 claude 와 codex 는 답한 뒤에도 표준 입력이 닫힐 때까지 산다. 먼저 끝나면 엔진의 다음 요청이 닫힌 관에 닿아 조회가 가끔 실패한다.
+#[test]
+fn fake_harnesses_live_until_their_input_closes() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let lab = Lab::new("ctx-fakes");
+    for (name, args, answers) in [("claude", ["--autocompact", "auto"], 2), ("codex", ["app-server", "--stdio"], 3)] {
+        let program = lab.root().join("fake-bin").join(if cfg!(windows) { format!("{name}.cmd") } else { name.to_string() });
+        let mut child = Command::new(program).args(args).env("PATH", lab.fake_path()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        for _ in 0..answers {
+            lines.next().unwrap().unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(child.try_wait().unwrap(), None, "{name}: 입력이 열려 있는데 끝났다");
+        drop(child.stdin.take());
+        child.wait().unwrap();
+    }
+}
