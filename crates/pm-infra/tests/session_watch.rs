@@ -557,7 +557,8 @@ fn each_ended_turn_is_told_and_a_running_one_is_not() {
         assert_eq!((turns.told().len(), turns.count(), turns.notice().as_deref()), (2, 2, Some(reason)), "{:?}", turns.told());
     }
 
-    let late = MS(100);
+    // 첫 턴을 띄우고 끝내는 시간보다 길어야 한다. 짧으면 도는 첫 턴이 등록하지 않았다고 먼저 알린다.
+    let late = MS(3000);
     let turns = Turns::new("turn-running");
     turns.rig.change("developer", |row| row.session.clear());
     turns.end(1, 3, "까닭");
