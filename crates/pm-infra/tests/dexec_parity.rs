@@ -177,7 +177,8 @@ fn env_rows_match_python() {
         assert_eq!(row.name, "delegate_env::child_env");
         let source = Env::from_pairs(pairs_of(&row.args[2]));
         match delegate_env::child_env(os(&row.args[0]), text(&row.args[1]), &source, &dir).expect("엔진 오류 없음") {
-            Ok(env) => JValue::Arr(env.iter().map(|(name, _)| s(name.to_string_lossy())).collect()),
+            // `XDG_STATE_HOME` 은 1.x 가 넘기지 않던 것이다. 넘기는지는 `delegate_env` 의 시험이 본다.
+            Ok(env) => JValue::Arr(env.iter().map(|(name, _)| name.to_string_lossy()).filter(|name| name != "XDG_STATE_HOME").map(s).collect()),
             Err(error) => raised("DelegateError", error.message()),
         }
     });
