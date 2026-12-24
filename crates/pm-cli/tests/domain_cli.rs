@@ -656,3 +656,41 @@ fn broken_page_is_engine_error_for_every_subcommand() {
         assert!(run.err.starts_with("[엔진 오류] DomainPageEnumerationError: "), "{args:?} {}", run.err);
     }
 }
+
+// ── 모듈 문서 ──
+
+fn module_page(h: &LHome, name: &str, covers: &str) {
+    page(h, name, &format!("title: {name}\ntype: module\nrepo: project_manager\ncovers: [{covers}]\n{FRESH}"), &format!("\n[[{}]]\n", if name == "one.md" { "two" } else { "one" }));
+}
+
+/// 모듈 문서의 문제와 겹침은 종료 1 이다. 그 밖의 지적만 있으면 0 이고, 파일 목록을 얻지 못한 저장소는 확인하지 못했다고만 알린다.
+#[test]
+fn lint_refuses_broken_module_documents() {
+    let h = slot_home("dom-lint-module");
+    let slot = h.path(SLOT);
+    h.write(&format!("{SLOT}/src/a.rs"), "a\n");
+    h.write(".project_manager/areas.md", "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| project_manager |  |  | none |  | main |  |  |\n");
+    common::git(&h.tmp, &slot, &["add", "-A"]);
+    common::git(&h.tmp, &slot, &["commit", "-q", "-m", "a"]);
+    let bare = h.path(".repos/project_manager.git");
+    common::git(&h.tmp, &h.path("."), &["clone", "-q", "--bare", &slot.display().to_string(), &bare.display().to_string()]);
+    module_page(&h, "one.md", "src/**");
+    module_page(&h, "two.md", "docs/**");
+    let lint = |h: &LHome| {
+        let run = h.run(&["domain", "lint"]);
+        (run.code, run.out + &run.err)
+    };
+    let (code, out) = lint(&h);
+    assert_eq!(code, 0, "{out}");
+    module_page(&h, "two.md", "src/a.rs");
+    let (code, out) = lint(&h);
+    assert!(code == 1 && out.contains("src/a.rs") && out.contains("one.md") && out.contains("two.md"), "{code} {out}");
+    module_page(&h, "two.md", "");
+    let (code, out) = lint(&h);
+    assert!(code == 1 && out.contains("two.md"), "{code} {out}");
+    // 등록한 저장소가 아직 없으면 겹침을 파일로 확인할 수 없다.
+    module_page(&h, "two.md", "src/a.rs");
+    std::fs::rename(&bare, h.path("moved.git")).unwrap();
+    let (code, out) = lint(&h);
+    assert!(code == 0 && out.contains("module-unchecked"), "{code} {out}");
+}

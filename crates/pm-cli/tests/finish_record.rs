@@ -93,7 +93,7 @@ fn real_run_prints_the_steps_and_records_log_board_and_both_indexes() {
     let root = fx.root().display().to_string();
     let slot = fx.code.display().to_string();
     let want = format!(
-        "[pm finish] T-0002 완료 기록 시작 (dry_run=False)\n\n[1/4] log/current.md 스켈레톤 append...\n  ✓ log/current.md 스켈레톤 append (T-0002)\n\n[2/4] pm board complete...\n  completed T-0002\n  ✓ board: T-0002 → done\n\n[3/4] git stage (선언 경로 스코프)...\n  [PM 홈 산출물] cwd={root}\n  ✓ [PM 홈 산출물] git add — 선언 경로 1개만 stage (commit 은 아직 안 했다):\n      .project_manager/wiki/log/current.md\n  ✓ [PM 홈 산출물] 스코프 밖 남은 변경 없음 (staged·미스테이지 모두)\n  [slot worktree touches] cwd={slot}\n  ✓ [slot worktree touches] git add — 선언 경로 2개만 stage (commit 은 아직 안 했다):\n      x.py\n      new_dir/n.py\n  ✓ [slot worktree touches] 스코프 밖 남은 변경 없음 (staged·미스테이지 모두)\n\n[4/4] PM 이 손으로 할 남은 일:\n  log/current.md 서술 불릿 채우기 — <!-- PM: 무엇을·왜 서술 --> 를 실제 내용으로 교체\n  status.md 모듈 행(상태 + 비고) — 변경된 모듈 행 판정을 architect/PM 이 직접 갱신 (테스트 수는 기록하지 않음)\n  git commit — 종결 파이프라인이 실행한다(커밋·재배치·머지·board 기록까지 · 손 git 없음)\n\n[domain] 영향받는 domain 페이지 (soft):\n  (영향 domain 페이지 없음)\n\n[완료] T-0002 기록 완료.\n"
+        "[pm finish] T-0002 완료 기록 시작 (dry_run=False)\n\n[1/4] log/current.md 스켈레톤 append...\n  ✓ log/current.md 스켈레톤 append (T-0002)\n\n[2/4] pm board complete...\n  completed T-0002\n  ✓ board: T-0002 → done\n\n[3/4] git stage (선언 경로 스코프)...\n  [PM 홈 산출물] cwd={root}\n  ✓ [PM 홈 산출물] git add — 선언 경로 1개만 stage (commit 은 아직 안 했다):\n      .project_manager/wiki/log/current.md\n  ✓ [PM 홈 산출물] 스코프 밖 남은 변경 없음 (staged·미스테이지 모두)\n  [slot worktree touches] cwd={slot}\n  ✓ [slot worktree touches] git add — 선언 경로 2개만 stage (commit 은 아직 안 했다):\n      x.py\n      new_dir/n.py\n  ✓ [slot worktree touches] 스코프 밖 남은 변경 없음 (staged·미스테이지 모두)\n\n[4/4] PM 이 손으로 할 남은 일:\n  log/current.md 서술 불릿 채우기 — <!-- PM: 무엇을·왜 서술 --> 를 실제 내용으로 교체\n  status.md 모듈 행(상태 + 비고) — 변경된 모듈 행 판정을 architect/PM 이 직접 갱신 (테스트 수는 기록하지 않음)\n  git commit — 종결 파이프라인이 실행한다(커밋·재배치·머지·board 기록까지 · 손 git 없음)\n\n[완료] T-0002 기록 완료.\n"
     );
     assert_eq!(outcome.out, want);
     assert_eq!(outcome.err, "");
@@ -182,25 +182,6 @@ fn board_refusal_is_one_indented_block_and_keeps_the_skeleton() {
     assert_eq!(outcome.err, "\n[중단] pm board complete 실패 (rc=1). log/current.md 는 이미 편집됐다.\n");
     assert!(fx.log().contains("| [[T-0002]] — 완료 기록 T-0002 (task:t1)"));
     assert!(fx.home.find("T-0002", "claimed").is_some());
-}
-
-/// F-001 — domain 알림 계산은 첫 부작용 앞이지만 그 안내 줄은 `[domain]` 단계에서야 낸다. 그 단계에 닿지 못한 실행(board 완료 거절)은
-/// 안내를 내지 않고, 닿은 실행은 한 번 낸다(Python 판과 같은 표준 오류).
-#[test]
-fn domain_notice_waits_for_the_domain_step() {
-    let fx = Fx::separated();
-    write(&root_rel(&fx, ".project_manager/wiki/domain/broken.md"), "머리말 없는 글\n");
-    fx.cluster(&["T-0002", "T-0004"], "open", Some(INTEGRATION), CLUSTER_BRANCH);
-    fx.commit_board("open");
-    let refused = fx.run("T-0002", false);
-    assert_eq!(refused.exit(), Exit::Rejected);
-    assert_eq!(refused.err, "\n[중단] pm board complete 실패 (rc=1). log/current.md 는 이미 편집됐다.\n");
-    fx.cluster(&["T-0002", "T-0004"], "closing", Some(INTEGRATION), CLUSTER_BRANCH);
-    fx.commit_board("closing");
-    let done = fx.run("T-0002", false);
-    assert_eq!(done.exit(), Exit::Success, "{}", done.err);
-    assert_eq!(done.err, "domain: frontmatter 없는 파일 1개 skip (.: 1)\n");
-    assert!(done.out.contains("\n[domain] 영향받는 domain 페이지 (soft):\n  (영향 domain 페이지 없음)\n"), "{}", done.out);
 }
 
 /// F-002 — UTF-8 이 아닌 log 는 빈 log 로 읽지 않는다. 실제 실행과 dry-run 모두 머리 기록을 덧붙이지 않고 엔진 오류로 끝나며 board 와
@@ -797,103 +778,6 @@ fn slot_without_git_code_tree_is_refused_with_no_git_call() {
     assert!(CodeTree::checked(inner).is_err(), "슬롯 아래 폴더도 같은 판정");
     std::fs::rename(&saved, &marker).unwrap();
     assert!(CodeTree::checked(fx.code.clone()).is_ok());
-}
-
-/// D11 — touches 좌표가 `.git` 없는 다른 대여 슬롯을 가리키면 domain 알림 계산이 그 슬롯에서 git 을 부르기 전에 엔진 오류로 멈춘다
-/// (임베디드 구성, 첫 부작용 앞).
-#[test]
-fn slot_without_git_in_touches_stops_before_any_git_in_that_slot() {
-    let fx = Fx::embedded();
-    let other = fx.root().join("work").join("code_2");
-    write(&other.join("a.py"), "a\n");
-    fx.home.add_lease("work/code_2", "code", TASK, Some("leased"), Some("work"));
-    fx.ticket("T-0001", "claimed", "[src/a.py]", "", true);
-    let git = Probe::new(&fx.env, Vec::new());
-    let (result, _out, _err) = fx.with_record(&git, &|| false, |_record| {
-        let clock = Fixed;
-        let out = common::null_out();
-        let ctx = pm_infra::ctx::Ctx { home: fx.home.engine_home(), cwd: fx.root(), env: &fx.env, git: &git, out: &out, clock: &clock };
-        let path = fx.home.find("T-0001", "claimed").unwrap();
-        std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace("touches: [src/a.py]", "touches: [work/code_2/a.py]")).unwrap();
-        pm_infra::finish_context::affected_domain_titles(&ctx, "T-0001")
-    });
-    let error = result.unwrap_err();
-    assert_eq!(error.kind, "실행 오류");
-    assert!(error.detail.contains("`.git` 이 없다"), "{}", error.detail);
-    assert_eq!(git.calls_under(&other), 0, "{:?}", git.calls.borrow());
-}
-
-// ── domain 알림 ─────────────────────────────────────────────────────────
-
-fn domain_page(fx: &Fx, name: &str, frontmatter: &str) {
-    write(&fx.root().join(".project_manager").join("wiki").join("domain").join(name), &format!("---\n{frontmatter}---\n\n본문\n"));
-}
-
-/// `soft_step_prints_affected_pages_and_does_not_block`.
-#[test]
-fn soft_step_prints_affected_pages_and_does_not_block() {
-    let fx = embedded_with("[src/a.py]");
-    write(&root_rel(&fx, TOUCHED), "x = 2\n");
-    domain_page(&fx, "core.md", "title: 코어\ntype: concept\ncovers: [src/**]\nupdated: '2099-01-01'\n");
-    domain_page(&fx, "other.md", "title: 다른\ntype: concept\ncovers: [docs/**]\n");
-    let outcome = fx.run("T-0001", false);
-    assert_eq!(outcome.exit(), Exit::Success, "{}", outcome.err);
-    assert!(outcome.out.contains("\n[domain] 영향받는 domain 페이지 (soft):\n  📝 이 ticket 이 건드린 영역 domain 페이지: [코어] — 갱신 확인(soft)\n"), "{}", outcome.out);
-}
-
-/// `soft_step_no_affected_pages_prints_none_and_completes`.
-#[test]
-fn soft_step_no_affected_pages_prints_none_and_completes() {
-    let fx = embedded_with("[src/a.py]");
-    write(&root_rel(&fx, TOUCHED), "x = 2\n");
-    domain_page(&fx, "other.md", "title: 다른\ntype: concept\ncovers: [docs/**]\n");
-    let outcome = fx.run("T-0001", false);
-    assert_eq!(outcome.exit(), Exit::Success);
-    assert!(outcome.out.contains("\n[domain] 영향받는 domain 페이지 (soft):\n  (영향 domain 페이지 없음)\n"), "{}", outcome.out);
-}
-
-/// `soft_step_domain_absent_prints_no_affected_pages`.
-#[test]
-fn soft_step_domain_absent_prints_no_affected_pages() {
-    let fx = embedded_with("[src/a.py]");
-    write(&root_rel(&fx, TOUCHED), "x = 2\n");
-    assert!(!root_rel(&fx, ".project_manager/wiki/domain").exists());
-    let outcome = fx.run("T-0001", false);
-    assert!(outcome.out.contains("  (영향 domain 페이지 없음)\n"), "{}", outcome.out);
-}
-
-/// `soft_step_marks_stale_affected_page_with_warning` — covers 코드가 `updated` 뒤에 커밋된 페이지는 앞에 `⚠` 를 단다.
-#[test]
-fn soft_step_marks_stale_affected_page_with_warning() {
-    let fx = embedded_with("[src/a.py]");
-    write(&root_rel(&fx, TOUCHED), "x = 2\n");
-    domain_page(&fx, "core.md", "title: 코어\ntype: concept\ncovers: [src/**]\nupdated: '2000-01-01'\n");
-    domain_page(&fx, "fresh.md", "title: 새것\ntype: concept\ncovers: [src/a.py]\nupdated: '2099-01-01'\n");
-    let outcome = fx.run("T-0001", true);
-    assert!(outcome.out.contains("  📝 이 ticket 이 건드린 영역 domain 페이지: [⚠ 코어, 새것] — 갱신 확인(soft)\n"), "{}", outcome.out);
-}
-
-/// `soft_step_runs_in_dry_run_too`.
-#[test]
-fn soft_step_runs_in_dry_run_too() {
-    let fx = embedded_with("[src/a.py]");
-    domain_page(&fx, "core.md", "title: 코어\ntype: concept\ncovers: [src/**]\nupdated: '2099-01-01'\n");
-    write(&root_rel(&fx, TOUCHED), "x = 2\n");
-    let outcome = fx.run("T-0001", true);
-    assert!(outcome.out.contains("[코어] — 갱신 확인(soft)"), "{}", outcome.out);
-}
-
-/// D5·`soft_step_exception_propagates_before_completion` 바꿔 옮김 — 알림 계산 실패는 log·board·stage 앞에서 엔진 오류다.
-#[test]
-fn soft_step_exception_propagates_before_completion() {
-    let fx = embedded_with("[src/a.py]");
-    write(&root_rel(&fx, TOUCHED), "x = 2\n");
-    domain_page(&fx, "broken.md", "title: [unclosed\n");
-    let before = fx.state();
-    let outcome = fx.run("T-0001", false);
-    assert!(!outcome.engine().kind.is_empty());
-    assert!(!outcome.out.contains("[1/4]"), "{}", outcome.out);
-    assert_eq!(fx.state(), before);
 }
 
 // ── 임베디드 구성의 stage (test_git_scope_mutation.py) ────────────────────

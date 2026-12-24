@@ -71,7 +71,7 @@ fn the_same_cycle_in_both_harnesses() {
         for id in ["T-0001", "T-0002"] {
             lab.write_review(&reviewer, &format!("{id}/02-code-reviewer.md"), &[], &[]);
         }
-        let out = lab.shell(&reviewer, "pm session submit").ok();
+        let (_, out) = lab.submit_review(&reviewer);
         assert!(out.starts_with("판정: 통과, 필수 지적 0건\n제출: T-0001, T-0002 → pm"), "{out}");
 
         // 난이도가 다르면 다른 세션이고, 새 대화로 바꿔도 등록 번호는 같다.

@@ -22,7 +22,7 @@ use pm_core::finish_rules::{
 use pm_infra::bootstrap_collect::slot_op_error;
 use pm_infra::clock::today_local;
 use pm_infra::ctx::Ctx;
-use pm_infra::finish_context::{affected_domain_titles, stage_scope, RepoStagePlan, ScopeInput, StageScope};
+use pm_infra::finish_context::{stage_scope, RepoStagePlan, ScopeInput, StageScope};
 use pm_infra::finish_git::{path_exists_in, split_dirty, status_entries, unborn_baseline, FinishGitError};
 use pm_infra::finish_store::{
     cluster_integration_branch, cluster_member_ids, count_board_done, in_window_ticket_touches, ticket_claimed_at, ticket_snapshot,
@@ -211,19 +211,6 @@ impl Captured {
 
     fn text(&self) -> String {
         String::from_utf8_lossy(&self.0.borrow()).into_owned()
-    }
-}
-
-/// domain 알림 계산 중 받아 둔 출력(`[domain]` 단계에서 낸다).
-struct DomainNotices {
-    stdout: String,
-    stderr: String,
-}
-
-impl DomainNotices {
-    fn replay(&self, out: &Out) {
-        self.stdout.lines().for_each(|line| out.line(line));
-        self.stderr.lines().for_each(|line| out.err_line(line));
     }
 }
 
@@ -684,9 +671,6 @@ impl<'a> FinishRecord<'a> {
             out.err_line(&format!("\n[중단] {block}"));
             return Ok(Exit::Rejected);
         }
-        // domain 알림은 첫 부작용 앞에서 계산하고(D5), 계산 중 나는 안내 줄은 받아 두었다가 `[domain]` 단계에서 낸다(Python 판은 그
-        // 단계에서야 계산한다. 그 단계에 닿지 못한 실행은 안내를 내지 않는다).
-        let (affected, notices) = self.affected_domain(ticket)?;
         if let Some(exit) = self.stopped(ticket, false) {
             return Ok(exit);
         }
@@ -716,16 +700,6 @@ impl<'a> FinishRecord<'a> {
         out.line("  status.md 모듈 행(상태 + 비고) — 변경된 모듈 행 판정을 architect/PM 이 직접 갱신 (테스트 수는 기록하지 않음)");
         out.line("  git commit — 종결 파이프라인이 실행한다(커밋·재배치·머지·board 기록까지 · 손 git 없음)");
 
-        out.line("\n[domain] 영향받는 domain 페이지 (soft):");
-        notices.replay(out);
-        if affected.is_empty() {
-            out.line("  (영향 domain 페이지 없음)");
-        } else {
-            let labels: Vec<String> =
-                affected.iter().map(|(title, stale)| if *stale == Some(true) { format!("⚠ {title}") } else { title.clone() }).collect();
-            out.line(&format!("  📝 이 ticket 이 건드린 영역 domain 페이지: [{}] — 갱신 확인(soft)", labels.join(", ")));
-        }
-
         if dry_run {
             out.line("\n[dry-run] 완료 — 실제 편집·board·git 는 실행하지 않았다.");
         } else {
@@ -738,23 +712,6 @@ impl<'a> FinishRecord<'a> {
             out.line(&format!("\n[완료] {ticket} 기록 완료.{tail}"));
         }
         Ok(Exit::Success)
-    }
-
-    /// 영향 domain 페이지를 받아 두는 출력으로 계산한다. 계산이 실패하면 받아 둔 안내를 낸 뒤 그 오류를 올린다.
-    fn affected_domain(&self, ticket: &str) -> Result<(Vec<(String, Option<bool>)>, DomainNotices), FinishError> {
-        let (stdout, stderr) = (Captured::default(), Captured::default());
-        let captured = Out::new(stdout.sink(), stderr.sink());
-        let inner = Ctx { home: self.ctx.home.clone(), cwd: self.ctx.cwd, env: self.ctx.env, git: self.ctx.git, out: &captured, clock: self.ctx.clock };
-        let result = affected_domain_titles(&inner, ticket);
-        captured.finish()?;
-        let notices = DomainNotices { stdout: stdout.text(), stderr: stderr.text() };
-        match result {
-            Ok(affected) => Ok((affected, notices)),
-            Err(error) => {
-                notices.replay(self.ctx.out);
-                Err(error.into())
-            }
-        }
     }
 
     /// `[1/4]` — 머리 기록 덧붙이기. 실제 실행은 머리 기록 유무 확인과 덧붙이기를 log 잠금 안에서 함께 한다. dry-run 은 잠그지 않고

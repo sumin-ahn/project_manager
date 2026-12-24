@@ -4,12 +4,13 @@ use crate::review::refused_marker_present;
 use pm_pycompat::pyfmt::{py_repr_str, py_strip};
 use regex::Regex;
 
-pub const ROLE_LABELS: [(&str, &str); 5] = [
+pub const ROLE_LABELS: [(&str, &str); 6] = [
     ("architect", "설계"),
     ("developer", "구현 보충"),
     ("code-reviewer", "리뷰"),
     ("researcher", "조사"),
     ("additional-reviewer", "추가 리뷰"),
+    ("qa", "시험"),
 ];
 
 pub fn is_role(role: &str) -> bool {
@@ -289,7 +290,7 @@ mod tests {
         assert_eq!(round_filename(100, "architect").unwrap(), "100-architect.md");
         assert_eq!(
             round_filename(1, "dev").unwrap_err().0,
-            "라운드 역할이 아니다: 'dev' (허용: architect, developer, code-reviewer, researcher, additional-reviewer)"
+            "라운드 역할이 아니다: 'dev' (허용: architect, developer, code-reviewer, researcher, additional-reviewer, qa)"
         );
         assert_eq!(round_filename(0, "developer").unwrap_err().0, "라운드 순번은 1 이상의 정수여야 한다: 0");
         // 순번을 먼저 본다.
@@ -297,7 +298,7 @@ mod tests {
         assert_eq!(require_role("code-reviewer").unwrap(), "code-reviewer");
         assert_eq!(
             require_role("x'y").unwrap_err().0,
-            "라운드 역할이 아니다: \"x'y\" (허용: architect, developer, code-reviewer, researcher, additional-reviewer)"
+            "라운드 역할이 아니다: \"x'y\" (허용: architect, developer, code-reviewer, researcher, additional-reviewer, qa)"
         );
         // 만든 이름은 읽는 쪽 문법과 왕복한다.
         assert_eq!(parse_round_filename(&round_filename(7, "code-reviewer").unwrap()), Some((7, "code-reviewer".into())));
@@ -422,7 +423,7 @@ mod tests {
     /// D3: 라운드 역할이 아닌 값의 절 이름은 `RoundsError` 다(Python 은 `KeyError` traceback). 덮어쓴 라벨이 있어도 같다.
     #[test]
     fn rvrules_section_label_rejects_unknown_role() {
-        let want = "라운드 역할이 아니다: 'dev' (허용: architect, developer, code-reviewer, researcher, additional-reviewer)";
+        let want = "라운드 역할이 아니다: 'dev' (허용: architect, developer, code-reviewer, researcher, additional-reviewer, qa)";
         assert_eq!(section_label("dev", None).unwrap_err().0, want);
         assert_eq!(section_label("dev", Some("재설계")).unwrap_err().0, want);
         assert_eq!(section_label("architect", None).unwrap(), Some("설계".to_string()));

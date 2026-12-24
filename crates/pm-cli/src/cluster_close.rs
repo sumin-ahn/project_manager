@@ -14,11 +14,13 @@
 use crate::board_ticket::{review_completion_of, review_resolution_input, round_completion_problems};
 use crate::delegate_review::rounds_resolve;
 use crate::finish_record::{CodeTree, FinishError, FinishRecord};
-use crate::session_cmd::end_forks;
+use crate::session_assign::assign_lessons;
+use crate::session_cmd::{end_forks, problem_text};
 use pm_core::cluster_rules::{cluster_name_of, CLUSTER_STATUSES};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::finish_rules::{close_tree_ambiguous, CloseObservationFailure};
 use pm_core::identity_args::{Identity, IdentityKind};
+use pm_core::session_rules::{ReviewStage, SessionRole};
 use pm_core::ticket_rules::ownership_rejection;
 use pm_core::verify_rules::{set_commands, Layer, Resolved, VerifyValue};
 use pm_infra::bootstrap_collect::slot_op_error;
@@ -31,7 +33,10 @@ use pm_infra::finish_context::RepoStagePlan;
 use pm_infra::finish_git::{current_branch, git_in_progress, status_entries, unborn_baseline, worktree_list, FinishGitError};
 use pm_infra::fs::{board_lock, is_absent, FsError};
 use pm_infra::out::{Encoding, Out, Sink};
-use pm_infra::paths::display;
+use pm_infra::paths::{display, resolve_lenient, slot_path};
+use pm_infra::pool_store::read_records;
+use pm_infra::session_board::{committed_review_stage, TicketFacts};
+use pm_infra::test_copy;
 use pm_infra::ticket_access::ticket_ownership;
 use pm_infra::ticket_store::{cluster_record_path, dump_cluster, find_ticket_exact, load_cluster, load_ticket_mapping};
 use pm_infra::verification::{self, VerifyTargetError};
@@ -467,10 +472,64 @@ impl<'a> Closer<'a> {
         if self.dry_run {
             out.line(&format!("\n[dry-run] {} 종결 계획만 출력했다.", self.cluster));
         } else {
-            end_forks(self.ctx, &self.declared);
+            self.after_close();
             out.line(&format!("\n[완료] {} 종결 완료.", self.cluster));
+            if (self.interrupted)() {
+                return Ok(Exit::Interrupted);
+            }
         }
         Ok(Exit::Success)
+    }
+
+    /// 종결이 끝난 뒤의 일 — 배운 점 맡기기, 나눈 세션 끝내기, 시험 사본 지우기. 종결은 이미 끝났으므로 실패는 까닭과 남은 자리의 줄이다.
+    fn after_close(&self) {
+        let (ctx, out) = (self.ctx, self.out());
+        let slot = self.leased_slot();
+        if let (Ok(slot), Some(tree)) = (&slot, &self.tree) {
+            let repo = slot.as_ref().map_or("", |(_, repo)| repo);
+            match assign_lessons(ctx, self.task, &self.live, repo, tree, self.interrupted) {
+                Ok(lines) => lines.iter().for_each(|line| out.line(line)),
+                Err(error) => out.err_line(&format!("배운 점을 맡기지 못함 ({}). 구현 라운드의 `## 배운 점` 에 남아 있다: {}", problem_text(&error), self.live.join(", "))),
+            }
+        }
+        end_forks(ctx, &self.declared);
+        match slot {
+            Ok(Some((slot, _))) => {
+                if let Err(error) = test_copy::remove(&ctx.home, &slot) {
+                    out.err_line(&format!("시험 사본을 지우지 못함: {} ({})", display(&test_copy::copy_path(&ctx.home, &slot)), problem_text(&error)));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => out.err_line(&format!("배운 점을 맡기지 못하고 시험 사본도 지우지 못함: {}", problem_text(&error))),
+        }
+    }
+
+    /// 작업 트리의 (슬롯, 저장소). 작업 트리가 없거나 대여한 슬롯이 아니면 None 이다.
+    fn leased_slot(&self) -> Result<Option<(String, String)>, PmError> {
+        let Some(tree) = &self.tree else { return Ok(None) };
+        let tree = resolve_lenient(tree)?;
+        for lease in read_records(&self.ctx.home).map_err(EngineError::from)?.leases {
+            if resolve_lenient(&slot_path(&self.ctx.home, &lease.slot))? == tree {
+                return Ok(Some((lease.slot, lease.repo)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 판정만 내고 배운 점의 대조를 내지 않은 리뷰.
+    fn unfinished_reviews(&self) -> CloseResult<Vec<String>> {
+        let mut problems = Vec::new();
+        for id in &self.live {
+            let Ok(ticket) = TicketFacts::load(self.ctx, id)? else { continue };
+            let Some(review) = ticket.last_round(SessionRole::CodeReviewer.as_str()) else { continue };
+            if committed_review_stage(self.ctx, &format!("{id}/{}", review.file_name))? == ReviewStage::Verdict {
+                problems.push(format!(
+                    "{id}: 리뷰 라운드 {} 이 판정만 내고 배운 점의 대조를 내지 않았다. 리뷰한 세션이 `pm session submit {}` 로 낸다. 그 세션이 없으면 `pm session assign code-reviewer {} '<글>'` 로 잇는다",
+                    review.file_name, self.cluster, self.cluster
+                ));
+            }
+        }
+        Ok(problems)
     }
 
     /// Ctrl+C 로 멈춘 자리의 글 두 줄(PM 판단 8)과 130.
@@ -528,6 +587,7 @@ impl<'a> Closer<'a> {
                 Some(problem) => problems.push(format!("리뷰 확인 입력 미충족 — {ticket}: {problem}")),
             }
         }
+        problems.extend(self.unfinished_reviews()?);
         Ok(problems)
     }
 

@@ -1,12 +1,17 @@
 ---
 title: <한 가지 — 모듈 / 개념 / 작업방법>
-type: concept            # concept | guide | research
+type: concept            # concept | guide | research | module
 covers:                  # 담당 코드 (글롭). 코드-무관 개념이면 이 줄 비움.
   - path/to/**
 repo: self               # verified_at/covers 소유 시계: self | upstream(local.conf 의 로컬 경로)
                          # ⚠ upstream 은 freshness 판정 + domain 불러오기(affected/capture 의 worktree
                          # touches 매칭)이 모두 local.conf `upstream.path=` 해소에 걸린다 —
                          # 미설정/경로 이동이면 covers 가 맞아도 불러오기 제외(경고 동반).
+                         # type: module 이면 areas.md 에 등록한 저장소 이름을 적는다.
+# type: module 에만 적는 칸. 파일 이름(order.md → order)이 모듈 이름이고, covers 는 모듈 문서끼리 겹칠 수 없다.
+# needs: [pay]                # 기대는 모듈(같은 저장소)
+# test: cargo test -p order   # 커밋할 때 저장소 뿌리에서 도는 시험. 새로 받은 자리에서도 돌아야 한다. 없으면 이 줄을 뺀다
+# role: qa                    # QA 의 몫을 적은 문서에만
 derived: false           # 사람 author. (코드서 자동생성이면 true·손대지 마)
 updated: {{DATE}}
 ---
@@ -35,6 +40,7 @@ updated: {{DATE}}
 ## 본문
 <!-- concept: 무엇 · 어떻게 동작 · 왜 이 모양 (간단·"왜 결정"은 ADR 로 링크)
      guide:   목적(언제 쓰나) · 단계(절차·tour) · 검증
+     module:  이 모듈을 고칠 때 알아야 할 것 · 다른 모듈과의 약속. role: qa 면 `## 환경` 절에 맡은 시험 환경
      research: 조사 결과 · 근거 · 미해결 -->
 
 ## gotcha · 디버깅

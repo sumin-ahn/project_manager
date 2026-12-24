@@ -28,6 +28,16 @@ const DEVELOPER_REGRESSION_RULE: &str = "이 절의 비어 있지 않은 줄은 
 pub(crate) const DEVELOPER_REGRESSION_HEADING: &str = "## 회귀";
 pub(crate) const DEVELOPER_REGRESSION_COMMAND_PREFIX: &str = "- 커맨드: `";
 pub(crate) const DEVELOPER_REGRESSION_RESULT_PREFIX: &str = "- 결과: ";
+const LESSONS_HEADING: &str = "## 배운 점";
+const LESSON_PLACEHOLDER: &str = "<모듈 문서에 남길 사실을 한 건씩. 없으면 \"없음\">";
+const NO_LESSON: &str = "없음";
+/// 시험 라운드의 절과 그 자리표시.
+const QA_SECTIONS: [(&str, &str); 4] = [
+    ("## 확인한 것", "- <무엇을 어느 환경에서 확인했는가>"),
+    ("## 결과", "- <확인한 것>: <통과|실패>"),
+    ("## 실패의 원인과 맡길 곳", "- <원인과 고칠 쪽. 없으면 \"없음\">"),
+    ("## 확인하지 못한 것", "- <남은 것과 까닭. 없으면 \"없음\">"),
+];
 
 /// 라운드 본문의 블록 JSON 이 겹침 깊이 상한을 넘었다 — Rust 판만 읽지 못하는 입력이라 "빈 양식 아님" 으로 접지
 /// 않고 부르는 쪽이 엔진 오류로 올린다(파이썬은 약 9,997 까지 읽고 그 위는 `RecursionError` 로 끝난다).
@@ -97,7 +107,7 @@ fn blocks_of_kind(body: &str, kind: &str) -> Result<Option<Vec<Block>>, JsonDept
     }
 }
 
-/// `render_ticket_growth_section_form` 의 architect·researcher 빈 양식 본문. 그 밖의 역할은 None.
+/// `render_ticket_growth_section_form` 의 architect·researcher·qa 빈 양식 본문. 그 밖의 역할은 None.
 pub fn render_plain_role_form(role: &str) -> Option<String> {
     match role {
         "architect" => Some(format!(
@@ -108,6 +118,7 @@ pub fn render_plain_role_form(role: &str) -> Option<String> {
             "## 조사 질문\n- <무엇을 확정하러 갔는가>\n\n## 실측\n- <명령/파일>: <관측값>\n\n## 판단\n- <결론>: <근거>\n\n## 미해소\n- <남은 질문 또는 없음>\n"
                 .to_string(),
         ),
+        "qa" => Some(QA_SECTIONS.map(|(heading, line)| format!("{heading}\n{line}\n")).join("\n")),
         _ => None,
     }
 }
@@ -147,7 +158,8 @@ fn render_developer_round_form_body(
             "<!-- {DEVELOPER_REGRESSION_RULE} -->\n{DEVELOPER_REGRESSION_HEADING}\n{DEVELOPER_REGRESSION_COMMAND_PREFIX}{command}`\n{DEVELOPER_REGRESSION_RESULT_PREFIX}<rc=0 · 실행 결과 요약>\n\n"
         ));
     }
-    body.push_str("## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n");
+    body.push_str("## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n\n");
+    body.push_str(&format!("{LESSONS_HEADING}\n- {LESSON_PLACEHOLDER}\n"));
     if !verify_rows.is_empty() {
         body.push('\n');
         body.push_str(&render_pm_review_verify_skeleton(verify_rows));
@@ -343,7 +355,59 @@ fn developer_verify_rows(ticket_text: &str, rounds: &[Round]) -> Result<Vec<(Str
     Ok(pm_review_verify_template(ticket_text, rounds, None)?.form_prefill_rows())
 }
 
-/// 구현 라운드 `ordinal` 을 제출할 수 없는 까닭 — 빈 양식 그대로, 양식이 실은 확인 행을 지움, 확인 블록을 읽을 수 없음. 양식이 실었던
+/// 절 하나의 줄들. 다음 `## ` 제목이나 엔진이 읽는 블록(```` ```pm- ````) 앞에서 끝난다. 주석은 뺀다. 절이 없으면 None 이다.
+pub(crate) fn plain_section(text: &str, heading: &str) -> Option<Vec<String>> {
+    let text = form_comment_re().replace_all(&normalized_newlines(text), "").into_owned();
+    let (mut found, mut fenced): (Option<Vec<String>>, bool) = (None, false);
+    for line in text.split('\n') {
+        let fence = line.trim_start().starts_with("```");
+        match &mut found {
+            None if !fenced && line.trim_end() == heading => found = Some(Vec::new()),
+            None => {}
+            Some(_) if !fenced && (line.starts_with("## ") || line.starts_with("```pm-")) => break,
+            Some(lines) => lines.push(line.trim_end().to_string()),
+        }
+        fenced ^= fence;
+    }
+    found
+}
+
+/// 글머리(`- `, `* `, `1. `) 뒤의 글.
+fn bullet(line: &str) -> Option<&str> {
+    let numbered = line.split_once(". ").filter(|(number, _)| !number.is_empty() && number.chars().all(|character| character.is_ascii_digit())).map(|(_, rest)| rest);
+    // 줄 끝의 공백은 이미 뗐다.
+    let empty = matches!(line, "-" | "*").then_some("");
+    empty.or_else(|| line.strip_prefix("- ")).or_else(|| line.strip_prefix("* ")).or(numbered)
+}
+
+/// 구현 라운드에 적은 배운 점. 맨 앞 칸의 글머리마다 한 건이고 그 뒤의 줄은 앞의 건에 든다. 글머리가 없으면 글 전체가 한 건이다. `없음` 이면
+/// 빈 목록이고, 절이 없거나 비었거나 자리표시가 남았으면 None 이다.
+pub fn lessons(round_text: &str) -> Option<Vec<String>> {
+    let lines = plain_section(round_text, LESSONS_HEADING)?;
+    let mut found: Vec<String> = Vec::new();
+    for line in &lines {
+        match (bullet(line), found.last_mut()) {
+            (Some(text), _) => found.push(text.to_string()),
+            (None, Some(last)) => last.push_str(&format!("\n{line}")),
+            (None, None) if !line.is_empty() => found.push(line.clone()),
+            (None, None) => {}
+        }
+    }
+    let found: Vec<String> = found.iter().map(|text| text.trim().to_string()).filter(|text| !text.is_empty()).collect();
+    if found.is_empty() || found.iter().any(|text| text.contains(LESSON_PLACEHOLDER)) {
+        return None;
+    }
+    Some(found.into_iter().filter(|text| text.trim_end_matches('.') != NO_LESSON).collect())
+}
+
+/// 시험 라운드를 제출할 수 없는 까닭 — 없거나 빈 절, 자리표시가 남은 절.
+pub fn qa_submit_problem(round_text: &str) -> Option<String> {
+    let empty = |heading: &str, form: &str| plain_section(round_text, heading).is_none_or(|lines| lines.iter().all(|line| line.is_empty()) || lines.iter().any(|line| line == form));
+    let missing: Vec<&str> = QA_SECTIONS.into_iter().filter(|(heading, form)| empty(heading, form)).map(|(heading, _)| heading).collect();
+    (!missing.is_empty()).then(|| format!("빈 절이 있다: {}. 적을 것이 없으면 `- {NO_LESSON}` 이라고 적는다", missing.join(", ")))
+}
+
+/// 구현 라운드 `ordinal` 을 제출할 수 없는 까닭 — 빈 양식 그대로, 양식이 실은 확인 행을 지움, 확인 블록을 읽을 수 없음, 배운 점이 빔. 양식이 실었던
 /// 행은 그 라운드보다 앞의 라운드로 다시 구한다.
 pub fn developer_submit_problem(ticket_text: &str, rounds: &[Round], ordinal: u64) -> Result<Option<String>, EngineError> {
     let Some(round) = rounds.iter().find(|round| round.ordinal == ordinal && round.role == REVIEW_SUBJECT_ROLE) else {
@@ -375,8 +439,11 @@ pub fn developer_submit_problem(ticket_text: &str, rounds: &[Round], ordinal: u6
     };
     let deleted: Vec<&str> =
         form_rows.iter().map(|(id, _)| id.as_str()).filter(|id| !filled.contains_key(*id) && !unfilled.iter().any(|seen| seen == id)).collect();
-    Ok((!deleted.is_empty()).then(|| {
-        format!("{} 에서 양식에 실린 확인 행을 지웠다: {}. 행은 지우지 말고 값만 고친다", round.file_name, deleted.join(", "))
+    if !deleted.is_empty() {
+        return Ok(Some(format!("{} 에서 양식에 실린 확인 행을 지웠다: {}. 행은 지우지 말고 값만 고친다", round.file_name, deleted.join(", "))));
+    }
+    Ok(lessons(&round.text).is_none().then(|| {
+        format!("{} 의 `{LESSONS_HEADING}` 절이 비었다. 절이 없으면 만들고, 모듈 문서에 남길 사실을 `- ` 로 한 건씩 적는다. 없으면 `- {NO_LESSON}` 이라고 적는다", round.file_name)
     }))
 }
 
@@ -485,7 +552,7 @@ mod tests {
     const HEADER_DEV: &str = "## 구현 보충 (developer · 2026-12-01)\n\n";
     /// 설계 근거를 푼 명세(설계 완료 선언과 설계 절).
     const DESIGN_DONE_TICKET: &str = "---\nid: T-XXXX\ndesign: done\n---\n## 설계\n- **경계 실측**: 기계 테스트 픽스처\n- **불변식**: 이 파일의 기준 밖\n- **표면 상한**: 픽스처 1건\n- **테스트 전략**: 정상·실패 경로\n\n";
-    const DEVELOPER_FORM_NO_REGRESSION: &str = "## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n";
+    const DEVELOPER_FORM_NO_REGRESSION: &str = "## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n\n## 배운 점\n- <모듈 문서에 남길 사실을 한 건씩. 없으면 \"없음\">\n";
 
     fn round(ordinal: u64, role: &str, text: &str) -> Round {
         Round { ordinal, role: role.into(), file_name: format!("{ordinal:02}-{role}.md"), text: text.into(), pending: false }
@@ -541,7 +608,7 @@ mod tests {
     /// `test_accepted_zero_developer_seed_bytes_are_pinned` — 검증 명령이 있으면 `## 회귀` 커맨드 줄에 실린다.
     #[test]
     fn rvrules_accepted_zero_developer_seed_bytes_are_pinned() {
-        let want = "## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n<!-- 이 절의 비어 있지 않은 줄은 커맨드·결과 두 행뿐이다. 커맨드 줄은 빈 양식에 적힌 검증 명령 그대로 두고 결과는 rc=0 을 포함한다. -->\n## 회귀\n- 커맨드: `make check`\n- 결과: <rc=0 · 실행 결과 요약>\n\n## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n";
+        let want = "## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n<!-- 이 절의 비어 있지 않은 줄은 커맨드·결과 두 행뿐이다. 커맨드 줄은 빈 양식에 적힌 검증 명령 그대로 두고 결과는 rc=0 을 포함한다. -->\n## 회귀\n- 커맨드: `make check`\n- 결과: <rc=0 · 실행 결과 요약>\n\n## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n\n## 배운 점\n- <모듈 문서에 남길 사실을 한 건씩. 없으면 \"없음\">\n";
         assert_eq!(render_ticket_growth_section_form("developer", DESIGN_DONE_TICKET, None, &[], Some("make check")).unwrap().text, want);
     }
 
@@ -569,6 +636,40 @@ mod tests {
         assert_eq!(text_is_pending("developer", &format!("{HEADER_DEV}{body}")), Ok(true));
         let filled = body.replace("<경로>", "src/a.rs");
         assert_eq!(text_is_pending("developer", &format!("{HEADER_DEV}{filled}")), Ok(false));
+    }
+
+    #[test]
+    fn lessons_are_one_per_bullet() {
+        let read = |body: &str| lessons(&format!("## 민감도\n- x\n\n## 배운 점\n{body}"));
+        let texts = |items: &[&str]| Some(items.iter().map(|item| item.to_string()).collect::<Vec<_>>());
+        assert_eq!(read("- 첫째\r\n  이어짐\r\n* 둘째 Vec<T>\r\n1. 셋째\r\n"), texts(&["첫째\n  이어짐", "둘째 Vec<T>", "셋째"]));
+        assert_eq!(read("- 예\n```\n## 제목이 아니다\n```\n\n```pm-review-verify-v1\n{}\n```\n"), texts(&["예\n```\n## 제목이 아니다\n```"]));
+        assert_eq!(read("글머리 없이\n두 줄\n\n<!-- pm {\"submitted\": 1} -->\n"), texts(&["글머리 없이\n두 줄"]));
+        for none in ["없음\n", "- 없음\n", "\n- 없음.\n\n## 다음\n- x\n"] {
+            assert_eq!(read(none), Some(Vec::new()), "{none:?}");
+        }
+        let form = render_developer_round_form_body(&[], None);
+        for empty in ["", "\n<!-- 말 -->\n", "- \n"] {
+            assert_eq!(read(empty), None, "{empty:?}");
+        }
+        assert_eq!((lessons(&form), lessons("## 민감도\n- x\n")), (None, None), "자리표시, 절 없음");
+        assert_eq!(lessons(&form.replace(LESSON_PLACEHOLDER, "하나")), texts(&["하나"]));
+    }
+
+    #[test]
+    fn developer_and_qa_rounds_need_their_answers() {
+        let filled = render_developer_round_form_body(&[], None).replace("<경로>", "a.rs");
+        let problem = |text: &str| developer_submit_problem("", &[round(1, "developer", text)], 1).unwrap();
+        assert!(problem(&filled).unwrap().contains("`## 배운 점` 절이 비었다"));
+        assert!(problem(filled.split("## 배운 점").next().unwrap()).unwrap().contains("절이 없으면 만들고"));
+        assert_eq!(problem(&filled.replace(LESSON_PLACEHOLDER, "없음")), None);
+
+        let form = render_plain_role_form("qa").unwrap();
+        assert_eq!(text_is_pending("qa", &format!("## 시험 (qa · 2026-12-01)\n\n{form}")), Ok(true));
+        assert!(qa_submit_problem(&form).unwrap().starts_with("빈 절이 있다: ## 확인한 것, ## 결과, ## 실패의 원인과 맡길 곳, ## 확인하지 못한 것."));
+        let answered = QA_SECTIONS.map(|(heading, _)| format!("{heading}\n- 없음\n")).join("\n");
+        assert_eq!(qa_submit_problem(&answered), None);
+        assert!(qa_submit_problem(&answered.replace("## 결과\n- 없음", "## 결과\n")).unwrap().contains(": ## 결과."));
     }
 
     #[test]

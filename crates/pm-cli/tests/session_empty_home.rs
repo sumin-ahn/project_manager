@@ -2,7 +2,7 @@
 //!
 //! `<…>` 자리와 파일의 내용만 시험이 채운다. 출력에 나오지 않은 명령을 부르면 그 자리에서 실패한다.
 
-use crate::session_review::{decide, fixed};
+use crate::session_review::{decide, finish_as_shown, fixed};
 use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION};
 use std::cell::RefCell;
 
@@ -31,12 +31,17 @@ impl Follower<'_> {
     }
 }
 
-#[test]
-fn printed_commands_alone_finish_a_cluster() {
-    let lab = SessionLab::new("empty-home");
+/// 역할 카드와 스킬을 비운다. 스킬 폴더 전체와 루트의 안내 글은 이 홈에 처음부터 없다.
+fn emptied(lab: &SessionLab) {
     for rel in [".project_manager/wiki/roles/developer.md", ".project_manager/wiki/roles/code-reviewer.md", ".claude/skills/pm-bootstrap/SKILL.md", ".claude/skills/pm-dev-delegate/SKILL.md"] {
         write(&lab.home.join(rel), "");
     }
+}
+
+#[test]
+fn printed_commands_alone_finish_a_cluster() {
+    let lab = SessionLab::new("empty-home");
+    emptied(&lab);
     // 초안 하나만 있는 board.
     let claimed = lab.board().join("tickets/claimed");
     let draft = std::fs::read_to_string(claimed.join("T-0001-x.md")).unwrap();
@@ -85,7 +90,9 @@ fn printed_commands_alone_finish_a_cluster() {
     let reviewer = launched.session.clone();
     let shown = pm.follow(&reviewer, launched.line(), "pm session join code-reviewer");
     lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
-    pm.follow(&reviewer, &shown, "pm session submit T-0001");
+    let shown = pm.follow(&reviewer, &shown, "pm session submit");
+    lab.compare_lessons(&reviewer);
+    pm.follow(&reviewer, &shown, "pm session submit");
     let shown = lab.shell(PM_SESSION, "pm session").ok();
     let shown = pm.follow(PM_SESSION, &shown, "pm session inbox");
     let form = pm.follow(PM_SESSION, &shown, "pm delegate review disposition-template");
@@ -106,7 +113,9 @@ fn printed_commands_alone_finish_a_cluster() {
     let shown = lab.shell(&reviewer, "pm session").ok();
     let shown = pm.follow(&reviewer, &shown, "pm session inbox");
     lab.write_review(&reviewer, "T-0001/04-code-reviewer.md", &[], &["F-001"]);
-    pm.follow(&reviewer, &shown, "pm session submit T-0001");
+    let shown = pm.follow(&reviewer, &shown, "pm session submit");
+    lab.compare_lessons(&reviewer);
+    pm.follow(&reviewer, &shown, "pm session submit");
 
     // 종결. 완료 조건의 칸은 PM 이 티켓에서 채운다.
     let ticket = claimed.join("T-0001-x.md");
@@ -116,7 +125,69 @@ fn printed_commands_alone_finish_a_cluster() {
     assert!(shown.contains("리뷰가 끝났고 남은 지적이 없음"), "{shown}");
     pm.follow(PM_SESSION, &shown, "pm finish --cluster");
     assert!(lab.board().join("tickets/done/T-0001-x.md").exists(), "{}", lab.slots.leases());
-    assert_eq!(pm.called.borrow().len(), 20, "{:?}", pm.called.borrow());
+    assert_eq!(pm.called.borrow().len(), 22, "{:?}", pm.called.borrow());
+}
+
+/// 규칙을 어긴 자리마다 거절 글이 할 일을 알려 주고, 그 글의 명령만으로 배운 점을 문서에 반영하는 데까지 간다.
+#[test]
+fn refusals_alone_lead_through_modules_and_lessons() {
+    let lab = SessionLab::new("empty-modules");
+    emptied(&lab);
+    let test = "git grep --no-index -q ok -- a/x.txt";
+    let doc = lab.module("order", &["a/**"], &[], test);
+    lab.module("web", &["web/**"], &[], "");
+    lab.cluster(&["T-0001"]);
+    lab.commit_board("티켓 하나");
+    let pm = Follower { lab: &lab, called: RefCell::default() };
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    pm.follow(PM_SESSION, &shown, "pm bootstrap --task");
+    let shown = lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").ok();
+    assert!(shown.contains("`developer-order` 에게 맡길 수 있다"), "{shown}");
+    lab.shell(PM_SESSION, "pm session end developer --force").ok();
+    lab.shell(PM_SESSION, "pm session assign developer-order T-0001 '쿠폰 칸을 더한다'").ok();
+    let launched = lab.launches().pop().unwrap();
+    let developer = launched.session.clone();
+    let shown = pm.follow(&developer, launched.line(), "pm session join developer-order");
+
+    // 남의 모듈 파일을 막는 글의 명령으로 묻는다.
+    let refused = lab.edit(&developer, &lab.slot().join("web/x.ts"), "x\n").denial();
+    let asked = refused.split('`').nth(1).unwrap().replace("<부탁>", "web/x.ts 도 고쳐야 한다");
+    lab.set_status(PM_SESSION, Some("busy"));
+    lab.shell(&developer, &asked).ok();
+    assert!(lab.shell(PM_SESSION, "pm session inbox").ok().contains("web/x.ts 도 고쳐야 한다"));
+
+    // 시험 실패, 배운 점이 빠진 라운드.
+    lab.edit(&developer, &lab.slot().join("a/x.txt"), "깨짐\n").ok();
+    let round = lab.round("T-0001/01-developer.md");
+    let form = std::fs::read_to_string(&round).unwrap();
+    lab.edit(&developer, &round, &form.replace("\n## 배운 점", "\n한 일\n\n## 배운 점")).ok();
+    let text = lab.shell(&developer, "pm session submit T-0001").exits(1);
+    assert!(text.contains("배운 점"), "{text}");
+    lab.fill_round_with(&developer, "T-0001/01-developer.md", "한 일", &["칸은 빈 글을 받지 않는다"]);
+    let text = lab.shell(&developer, "pm session submit T-0001").exits(1);
+    assert!(text.contains("시험이 실패해 커밋하지 않았다.") && lab.slot_commits().is_empty(), "{text}");
+    lab.edit(&developer, &lab.slot().join("a/x.txt"), "ok\n").ok();
+    pm.follow(&developer, &shown, "pm session submit T-0001");
+
+    // 리뷰어는 판정을 낼 때까지 구현 라운드를 열지 못하고, 거절 글의 명령으로 내면 이어서 본다.
+    lab.shell(PM_SESSION, "pm session inbox").ok();
+    let reviewer = lab.assigned_review(CLUSTER);
+    let refused = lab.shell(&reviewer, &format!("cat {}", round.display())).denial();
+    lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &[], &[]);
+    let shown = pm.follow(&reviewer, &refused, "pm session submit");
+    assert!(shown.contains("칸은 빈 글을 받지 않는다"), "{shown}");
+    lab.compare_lessons(&reviewer);
+    pm.follow(&reviewer, &shown, "pm session submit");
+    lab.shell(PM_SESSION, "pm session inbox").ok();
+    let out = finish_as_shown(&lab, &["T-0001"]);
+    assert!(out.contains(&format!("배운 점 반영을 맡김: developer-order ← {doc} (1건")), "{out}");
+
+    let shown = lab.shell(&developer, "pm session").ok();
+    let shown = pm.follow(&developer, &shown, "pm session inbox");
+    let path = lab.home.join(&doc);
+    let before = std::fs::read_to_string(&path).unwrap();
+    lab.edit(&developer, &path, &format!("{before}빈 글은 받지 않는다.\n")).ok();
+    assert!(pm.follow(&developer, &shown, "pm session submit").contains(&format!("제출: {doc} → pm")));
 }
 
 /// 역할 카드가 빈 홈에서 일을 맡아 등록한 세션.

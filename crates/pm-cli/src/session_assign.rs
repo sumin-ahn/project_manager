@@ -3,26 +3,38 @@
 //! 확인(단계 1)에서 걸린 것은 모두 모아 한 번에 내고 아무것도 쓰지 않는다.
 
 use crate::session_cmd::{interrupt_guard, is_submitted, is_target, not_shared, problem_text, reach_note, registered, stop, stop_if_any, wake_or_reason, watch_over, Unreached};
+use crate::session_submit::lesson_counts;
 use crate::text_arg::read_text_arg;
 use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::conf_schema::developer_unit;
+use pm_core::doc_pages::path_matches_covers;
 use pm_core::harness_ctx_rules::ctx_value;
+use pm_core::module_rules::{only_module, overlaps, DocProblem, ModuleDoc};
 use pm_core::review_state::PM_DIRECT_TIER;
-use pm_core::round_form::{render_round_form, RoundFormError};
+use pm_core::round_form::{lessons, render_round_form, RoundFormError};
 use pm_core::round_rules::previous_round_of_role;
-use pm_core::session_rules::{first_line, message_text_problem, name_for_tickets, parse_session_name, submit_records, with_handover_line, MailKind, SessionName, SessionRole};
+use pm_core::session_rules::{first_line, message_text_problem, name_for_tickets, parse_session_name, submit_records, with_handover_line, read_lesson_checks, MailKind, SessionName, SessionRole, PM_NAME};
 use pm_core::verify_rules::set_commands;
 use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
 use pm_infra::clock::{now_local, today_local};
 use pm_infra::cluster_store::{cluster_live_members, find_code_tree};
 use pm_infra::ctx::Ctx;
 use pm_infra::delegate_config::resolve_delegate;
+use pm_infra::doc_affected::pages_for_work;
+use pm_infra::doc_page_store::{load_pages, module_docs, page_shown};
+use pm_infra::freshness_lint::DocCtx;
 use pm_infra::fs::{exclusive_file_lock_interruptible, DEFAULT_LOCK_MODE};
-use pm_infra::paths::{assign_lock_file, resolve_lenient, slot_path, tickets_dir};
+use pm_infra::git::{called_process_error, BOARD_GIT_TIMEOUT};
+use pm_infra::paths::{assign_lock_file, domain_dir, resolve_lenient, slot_path, tickets_dir};
 use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::record_push::{push_record, Edits, Place, Planned};
 use pm_infra::round_store::next_round_path;
-use pm_infra::session_board::{open_work, records_of, round_path, round_shown, TicketFacts};
-use pm_infra::session_commit::slot_changes;
+use pm_infra::process::InterruptGuard;
+use pm_infra::repo_coordinates::RepoPath;
+use pm_infra::repo_files::{list_repo_owned_files, RepoFileMode};
+use pm_infra::session_board::{open_work, records_of, round_path, round_shown, ticket_files, TicketFacts};
+use pm_infra::session_commit::{content_of, slot_changes, with_slot_lock};
+use pm_infra::test_copy::prepare;
 use pm_infra::session_harness::{harness_for, program_problem, session_title, Delivery, Launch, SessionError, SessionState};
 use pm_infra::session_store::{fork_name, give_back, move_work, post, read_seen, Moved, NewMail};
 use pm_infra::session_wake::forget_ended_turn;
@@ -45,6 +57,8 @@ pub struct AssignArgs {
 
 /// 앞의 맡기기가 끝났는지 다시 보는 간격.
 const ASSIGN_LOCK_POLL: Duration = Duration::from_millis(100);
+/// 알림 한 줄에 이름을 적는 파일 수.
+const SHOWN_FILES: usize = 3;
 const CHECKPOINT_KEY: &str = "ctx.checkpoint_at_pct";
 
 /// 맡길 티켓 하나와 쓸 라운드.
@@ -94,7 +108,22 @@ struct Plan {
     /// `--fork` 로 대화를 나눌 원래 세션.
     fork: Option<SessionRow>,
     values: Values,
+    /// 맡는 모듈의 이름과 고칠 수 있는 파일의 글롭. 범용 Developer 와 리뷰는 비어 있다.
+    module: Option<String>,
+    covers: Vec<String>,
+    /// PM 이 고를 때 볼 사실.
+    notices: Vec<String>,
+    /// 티켓이 아니라 PM 홈의 문서들을 맡기는 것이면 그 경로와, 편지에 적을 티켓들.
+    docs: Vec<String>,
+    doc_tickets: Vec<String>,
     text: String,
+}
+
+impl Plan {
+    /// 묶음으로 맡긴 일인가.
+    fn by_cluster(&self) -> bool {
+        self.target == self.cluster
+    }
 }
 
 /// 맡을 세션.
@@ -120,6 +149,9 @@ pub(crate) fn cmd_assign(ctx: &Ctx, args: &AssignArgs) -> Result<Exit, PmError> 
     let done = exclusive_file_lock_interruptible(&assign_lock_file(&ctx.home), DEFAULT_LOCK_MODE, ASSIGN_LOCK_POLL, &|| guard.interrupted(), || {
         let plan = plan_assign(ctx, args, targets, text)?;
         let chosen = choose_session(ctx, args, &plan)?;
+        if plan.name.role == SessionRole::CodeReviewer && lay_out_copy(ctx, &plan, &guard)?.is_none() {
+            return Ok(None);
+        }
         if guard.interrupted() {
             return Ok(None);
         }
@@ -151,6 +183,15 @@ pub(crate) fn cmd_assign(ctx: &Ctx, args: &AssignArgs) -> Result<Exit, PmError> 
     }
 }
 
+/// 리뷰가 볼 커밋을 시험 사본에 꺼내 둔다. 끊기면 None 이다.
+fn lay_out_copy(ctx: &Ctx, plan: &Plan, guard: &InterruptGuard) -> Result<Option<()>, PmError> {
+    let tree = slot_path(&ctx.home, &plan.slot);
+    with_slot_lock(ctx, &plan.slot, plan.pm.id, &|| guard.interrupted(), || {
+        let content = content_of(ctx, &plan.slot, &tree, &[])?;
+        prepare(ctx, &plan.slot, &tree, &content).map(drop)
+    })
+}
+
 /// 적기 전에 Ctrl+C 로 멈췄을 때 일이 어디 있는지.
 fn stopped_text(plan: &Plan) -> String {
     let kept: String = plan.handovers.iter().map(|handover| format!(". {} 는 그대로 {} 에게 있다", handover.ticket, handover.from.name)).collect();
@@ -173,9 +214,9 @@ fn plan_assign(ctx: &Ctx, args: &AssignArgs, targets: &[String], text: String) -
         }
     };
     match name.role {
-        SessionRole::Developer | SessionRole::CodeReviewer => {}
-        SessionRole::Pm => problems.push("PM 에게는 맡기지 않는다. 맡을 이름은 developer 나 code-reviewer 다".into()),
-        other => problems.push(format!("{} 에게 맡기는 일은 이 판에서 아직 되지 않는다. 지금 맡길 수 있는 것은 developer 와 code-reviewer 다", other.as_str())),
+        SessionRole::Developer | SessionRole::CodeReviewer | SessionRole::Qa => {}
+        SessionRole::Pm => problems.push("PM 에게는 맡기지 않는다. 맡을 이름은 developer, code-reviewer, qa 다".into()),
+        other => problems.push(format!("{} 에게 맡기는 일은 이 판에서 아직 되지 않는다. 지금 맡길 수 있는 것은 developer, code-reviewer, qa 다", other.as_str())),
     }
     if !problems.is_empty() {
         return Err(stop_all(&problems));
@@ -203,6 +244,10 @@ fn plan_assign(ctx: &Ctx, args: &AssignArgs, targets: &[String], text: String) -
     if let (Some(slot), SessionRole::CodeReviewer) = (&slot, name.role) {
         problems.extend(review_problems(ctx, &records, slot, &tickets)?);
     }
+    let place = match &slot {
+        Some(slot) if name.role != SessionRole::CodeReviewer => plan_modules(ctx, &records, &pm.task, &chosen, slot, &tickets, &mut problems)?,
+        _ => ModulePlan::default(),
+    };
     let fork = if args.fork { plan_fork(ctx, args, targets, &records, &pm.task, &name, &chosen, &mut problems)? } else { None };
     let values = if args.fork { fork.as_ref().map(|row| fork_values(ctx, row, &mut problems)).transpose()? } else { plan_launch(ctx, args, &chosen, &mut problems)? };
     let mut planned = Vec::new();
@@ -216,12 +261,12 @@ fn plan_assign(ctx: &Ctx, args: &AssignArgs, targets: &[String], text: String) -
         }
     }
     stop_if_any(&problems)?;
-    let review = name.role == SessionRole::CodeReviewer;
+    let developing = name.role == SessionRole::Developer;
     Ok(Plan {
         pm,
         slot: slot.expect("걸린 것이 없으면 슬롯이 있다"),
-        target: if review { cluster.clone() } else { targets.join(" ") },
-        scale: if review { format!("티켓 {}건", planned.len()) } else { format!("tier: {}", if chosen.hard { "hard" } else { "normal" }) },
+        target: if name.role == SessionRole::CodeReviewer { cluster.clone() } else { targets.join(" ") },
+        scale: if developing { format!("tier: {}", if chosen.hard { "hard" } else { "normal" }) } else { format!("티켓 {}건", planned.len()) },
         cluster_record: load_cluster(&ctx.home, &cluster, ctx.out)?,
         cluster,
         name: chosen,
@@ -229,6 +274,11 @@ fn plan_assign(ctx: &Ctx, args: &AssignArgs, targets: &[String], text: String) -
         handovers,
         fork,
         values: values.expect("걸린 것이 없으면 하네스와 모델이 있다"),
+        module: place.module,
+        covers: place.covers,
+        notices: place.notices,
+        docs: Vec::new(),
+        doc_tickets: Vec::new(),
         text,
     })
 }
@@ -237,7 +287,80 @@ fn stop_all(problems: &[String]) -> PmError {
     stop_if_any(problems).expect_err("걸린 것이 있다")
 }
 
-/// 대상의 티켓들과 그 묶음. 구현은 티켓으로, 리뷰는 묶음으로(티켓이 하나인 묶음이면 티켓 번호로도) 맡긴다.
+/// 모듈로 정해지는 것.
+#[derive(Default)]
+struct ModulePlan {
+    module: Option<String>,
+    covers: Vec<String>,
+    notices: Vec<String>,
+}
+
+/// 슬롯의 저장소의 모듈 문서로 맡을 범위와 알릴 것을 정한다. 문서에 문제나 겹침이 있거나 맡을 수 없는 이름이면 `problems` 에 더한다.
+fn plan_modules(ctx: &Ctx, records: &Records, task: &str, name: &SessionName, slot: &str, tickets: &[TicketFacts], problems: &mut Vec<String>) -> Result<ModulePlan, PmError> {
+    let mut plan = ModulePlan::default();
+    let Some(repo) = records.leases.iter().find(|lease| lease.slot == slot).map(|lease| lease.repo.as_str()) else { return Ok(plan) };
+    let tree = slot_path(&ctx.home, slot);
+    let found = module_docs(&ctx.home)?;
+    problems.extend(found.problems_of(repo).map(DocProblem::to_string));
+    if found.docs.iter().filter(|doc| doc.repo == repo).count() > 1 {
+        let files = list_repo_owned_files(ctx.git, &tree, "", RepoFileMode::Owned, ctx.out)?;
+        problems.extend(overlaps(&found.docs, repo, &files).iter().map(DocProblem::to_string));
+    }
+    if name.role == SessionRole::Qa {
+        match found.qa(repo) {
+            Some(doc) => (plan.module, plan.covers) = (Some(doc.name.clone()), doc.covers.clone()),
+            None => plan.notices.push(format!("알림: 저장소 {repo} 에 role: qa 인 모듈 문서가 없어 시험 파일을 고치지 못한다")),
+        }
+        return Ok(plan);
+    }
+    if let Some(module) = &name.module {
+        match found.named(repo, module) {
+            Some(doc) if doc.qa => problems.push(format!("{} 는 QA 의 몫을 적은 문서다. QA 에게 맡긴다: `pm session assign qa <티켓이나 묶음> '<글>'`", doc.path)),
+            Some(doc) => (plan.module, plan.covers) = (Some(module.clone()), doc.covers.clone()),
+            None => {
+                let names: Vec<&str> = found.docs.iter().filter(|doc| doc.repo == repo && !doc.qa).map(|doc| doc.name.as_str()).collect();
+                let names = if names.is_empty() { "없음".to_string() } else { names.join(", ") };
+                problems.push(format!("저장소 {repo} 에 모듈 {module} 의 문서가 없다. 있는 모듈: {names}. 모듈 없이 맡기려면 이름을 developer 로 적는다"));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for ticket in tickets {
+        let (own, unresolved) = ticket_files(ctx, ticket, repo, &tree)?;
+        files.extend(own);
+        plan.notices.extend(unresolved.into_iter().map(|(touch, reason)| format!("알림: {} 의 touches 를 파일로 풀지 못했다: {touch} ({reason})", ticket.id)));
+    }
+    if name.module.is_none() {
+        if let Some(doc) = only_module(&found.docs, repo, &files) {
+            plan.notices.push(format!("알림: 고칠 파일이 모두 {} 모듈에 든다. `developer-{}` 에게 맡길 수 있다", doc.name, doc.name));
+        }
+    }
+    let modules_of = |module: Option<&String>, files: &[String]| -> Vec<&ModuleDoc> {
+        found.docs.iter().filter(|doc| doc.repo == repo && !doc.qa && (module == Some(&doc.name) || files.iter().any(|file| path_matches_covers(file, &doc.covers)))).collect()
+    };
+    let mine = modules_of(name.module.as_ref(), &files);
+    for (row, work) in open_work(records, task).filter(|(row, work)| row.name != name.full && work.slot.as_deref() == Some(slot)) {
+        // 넘겨받을 일은 함께 고치는 일이 아니다.
+        let Some(ticket) = work.ticket.as_ref().filter(|id| !tickets.iter().any(|ticket| ticket.id == **id)) else { continue };
+        let theirs = TicketFacts::load(ctx, ticket)?.map_or(Ok(Vec::new()), |facts| ticket_files(ctx, &facts, repo, &tree).map(|(files, _)| files))?;
+        let both: Vec<&str> = files.iter().filter(|file| theirs.contains(file)).map(String::as_str).collect();
+        if !both.is_empty() {
+            let more = if both.len() > SHOWN_FILES { format!(" 등 {}개", both.len()) } else { String::new() };
+            plan.notices.push(format!("알림: 같은 슬롯의 {}({ticket})도 {}{more} 를 고친다", row.name, both[..both.len().min(SHOWN_FILES)].join(", ")));
+        }
+        for (my, their) in modules_of(work.module.as_ref(), &theirs).into_iter().flat_map(|their| mine.iter().map(move |my| (*my, their))) {
+            let linked = match (my.needs.contains(&their.name), their.needs.contains(&my.name)) {
+                (true, _) => format!("{} 가 기대는 {}", my.name, their.name),
+                (_, true) => format!("{} 에 기대는 {}", my.name, their.name),
+                _ => continue,
+            };
+            plan.notices.push(format!("알림: {linked} 의 일이 같은 슬롯에 열려 있다({}, {ticket})", row.name));
+        }
+    }
+    Ok(plan)
+}
+
+/// 대상의 티켓들과 그 묶음. 구현은 티켓으로, 리뷰는 묶음으로(티켓이 하나인 묶음이면 티켓 번호로도), 시험은 어느 쪽으로나 맡긴다.
 fn target_tickets(ctx: &Ctx, task: &str, name: &SessionName, targets: &[String], problems: &mut Vec<String>) -> Result<(Vec<TicketFacts>, String), PmError> {
     let mut found: Vec<TicketFacts> = Vec::new();
     let mut load = |id: &str, problems: &mut Vec<String>| -> Result<(), PmError> {
@@ -248,7 +371,7 @@ fn target_tickets(ctx: &Ctx, task: &str, name: &SessionName, targets: &[String],
         }
         Ok(())
     };
-    if name.role == SessionRole::Developer {
+    if name.role == SessionRole::Developer || (name.role == SessionRole::Qa && targets.iter().all(|target| target.starts_with("T-"))) {
         for target in targets {
             if target.starts_with("T-") {
                 load(target, problems)?;
@@ -264,7 +387,7 @@ fn target_tickets(ctx: &Ctx, task: &str, name: &SessionName, targets: &[String],
         return Ok((found, cluster));
     }
     let [target] = targets else {
-        problems.push("리뷰는 묶음 하나씩 맡긴다".into());
+        problems.push(format!("{}. 대상은 묶음 하나다", if name.role == SessionRole::Qa { "시험은 티켓들이나 묶음으로 맡긴다" } else { "리뷰는 묶음 하나씩 맡긴다" }));
         return Ok((found, String::new()));
     };
     let cluster = if target.starts_with("T-") {
@@ -291,7 +414,7 @@ fn target_tickets(ctx: &Ctx, task: &str, name: &SessionName, targets: &[String],
     let loaded = found.len();
     found.retain(|ticket| ticket.tier.as_deref() != Some(PM_DIRECT_TIER));
     if loaded > 0 && found.is_empty() {
-        problems.push(format!("묶음 {cluster} 에 리뷰를 맡길 티켓이 없다. 모두 PM 이 직접 고치는 티켓(pm-direct)이다. 고친 것을 커밋한 뒤 `pm finish --cluster {cluster} --task {task}` 로 종결한다"));
+        problems.push(format!("묶음 {cluster} 에 {}를 맡길 티켓이 없다. 모두 PM 이 직접 고치는 티켓(pm-direct)이다. 고친 것을 커밋한 뒤 `pm finish --cluster {cluster} --task {task}` 로 종결한다", if name.role == SessionRole::Qa { "QA" } else { "리뷰" }));
     }
     Ok((found, cluster))
 }
@@ -386,7 +509,7 @@ fn open_work_problems(records: &Records, task: &str, role: SessionRole, tickets:
             continue;
         }
         let same = work.ticket.as_deref().is_some_and(|id| tickets.iter().any(|ticket| ticket.id == id));
-        let reviewing = role == SessionRole::Developer && work.role == SessionRole::CodeReviewer.as_str() && work.cluster.as_deref() == Some(cluster);
+        let reviewing = matches!(role, SessionRole::Developer | SessionRole::Qa) && work.role == SessionRole::CodeReviewer.as_str() && work.cluster.as_deref() == Some(cluster);
         let label = SessionRole::work_label(&work.role);
         if same && !reviewing {
             let hint = dead_hint(row).map(|hint| format!(". {hint}")).unwrap_or_default();
@@ -459,11 +582,19 @@ fn review_problems(ctx: &Ctx, records: &Records, slot: &str, tickets: &[TicketFa
     Ok(problems)
 }
 
-/// 이 역할과 난이도의 하네스, 모델, 추론. 그 하네스에 방법이 있어야 한다.
+/// 이 이름의 설정 묶음(`delegate.<묶음>.model` 의 가운데).
+pub(crate) fn launch_unit(conf: &[(String, String)], name: &SessionName) -> String {
+    match name.role {
+        SessionRole::Developer => developer_unit(conf, name.module.as_deref(), name.hard),
+        role => role.as_str().to_string(),
+    }
+}
+
+/// 이 역할과 모듈과 난이도의 하네스, 모델, 추론. 그 하네스에 방법이 있어야 한다.
 fn plan_launch(ctx: &Ctx, args: &AssignArgs, name: &SessionName, problems: &mut Vec<String>) -> Result<Option<Values>, PmError> {
     let conf = local_config(&ctx.home).map_err(EngineError::from)?;
     let tier = if name.hard { "hard" } else { "normal" };
-    let resolved = match resolve_delegate(&conf, name.role.as_str(), tier, args.harness.as_deref(), args.model.as_deref(), None) {
+    let resolved = match resolve_delegate(&conf, &launch_unit(&conf, name), tier, args.harness.as_deref(), args.model.as_deref(), None) {
         Ok(resolved) => resolved,
         Err(error) => {
             problems.push(error.message().to_string());
@@ -652,7 +783,7 @@ fn record_work(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String]) -> Re
         Chosen::Fork(row) => launch_permission(ctx, plan, row.permission.as_deref())?,
     };
     let since = now_local(ctx.clock)?;
-    let review = plan.name.role == SessionRole::CodeReviewer;
+    let clustered = plan.name.role == SessionRole::CodeReviewer || plan.by_cluster();
     edit_records(&ctx.home, |records| {
         // 이름의 번호는 이 안에서 정해 함께 나눈 둘이 겹치지 않는다.
         let name = &match chosen {
@@ -686,7 +817,7 @@ fn record_work(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String]) -> Re
             kind: MailKind::Assign,
             from: Some(&plan.pm),
             to: id,
-            tickets: plan.tickets.iter().map(|ticket| ticket.id.clone()).collect(),
+            tickets: plan.tickets.iter().map(|ticket| ticket.id.clone()).chain(plan.doc_tickets.iter().cloned()).collect(),
             rounds: rounds.to_vec(),
             text: plan.text.clone(),
         })?;
@@ -694,27 +825,42 @@ fn record_work(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String]) -> Re
         for (ticket, round) in plan.tickets.iter().zip(rounds) {
             if let Some(work) = row.work.iter_mut().find(|work| moved.iter().any(|moved| moved.work.ticket.as_ref() == Some(&ticket.id)) && work.ticket.as_ref() == Some(&ticket.id)) {
                 (work.message, work.since, work.notice) = (mail.n, since.clone(), None);
+                (work.module, work.covers) = (plan.module.clone(), plan.covers.clone());
                 continue;
             }
             row.work.push(Work {
-                message: mail.n,
                 ticket: Some(ticket.id.clone()),
-                cluster: review.then(|| plan.cluster.clone()),
-                doc: None,
-                role: plan.name.role.as_str().to_string(),
-                module: None,
-                covers: Vec::new(),
+                cluster: clustered.then(|| plan.cluster.clone()),
                 slot: Some(plan.slot.clone()),
                 round: Some(round.clone()),
-                approved: None,
-                commits: Vec::new(),
-                since: since.clone(),
-                notice: None,
-                extra: Vec::new(),
+                ..new_work(plan, mail.n, &since)
             });
+        }
+        for doc in &plan.docs {
+            row.work.push(Work { doc: Some(doc.clone()), ..new_work(plan, mail.n, &since) });
         }
         Ok(Recorded { row: records.by_id(id).cloned().expect("방금 찾거나 만든 행"), message: mail.n, created, launch, replaced, moved })
     })
+}
+
+/// 대상을 채우지 않은 새 일.
+fn new_work(plan: &Plan, message: u64, since: &str) -> Work {
+    Work {
+        message,
+        ticket: None,
+        cluster: None,
+        doc: None,
+        role: plan.name.role.as_str().to_string(),
+        module: plan.module.clone(),
+        covers: plan.covers.clone(),
+        slot: None,
+        round: None,
+        approved: None,
+        commits: Vec::new(),
+        since: since.to_string(),
+        notice: None,
+        extra: Vec::new(),
+    }
 }
 
 /// 새 세션의 권한 방식. PM 이 같은 하네스에 있으면 그 지금 방식을 하네스에 물려준다.
@@ -782,7 +928,7 @@ fn reach_session(ctx: &Ctx, plan: &Plan, chosen: &Chosen, recorded: &Recorded) -
             "{} 를 띄우지 못했다. {error}\n{work}{}. 하네스와 모델의 설정은 delegate.{}{}.harness, .model 이다. 고친 뒤 같은 명령을 다시 부른다",
             plan.name.full,
             if kept { "(등록은 남음)" } else { "" },
-            plan.name.role.as_str(),
+            launch_unit(&local_config(&ctx.home).map_err(EngineError::from)?, &plan.name),
             if plan.name.hard { ".hard" } else { "" },
         )),
     }))
@@ -921,8 +1067,193 @@ fn assign_lines(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], reco
             }
         }
     }
+    for notice in &plan.notices {
+        ctx.out.line(notice);
+    }
     if reached {
         ctx.out.line("결과나 문제는 메시지로 온다.");
     }
     Ok(())
+}
+
+// ── 배운 점 맡기기 (5.7절) ────────────────────────────────────────────────
+
+/// 라운드 하나에 적힌 배운 점 가운데 문서에 반영할 것.
+struct Learned {
+    ticket: String,
+    file: String,
+    /// (라운드 안의 번호, 글).
+    lessons: Vec<(usize, String)>,
+    /// 그 라운드에서 커밋한 파일들.
+    files: Vec<String>,
+}
+
+impl Learned {
+    fn round(&self) -> String {
+        format!("{}/{}", self.ticket, self.file)
+    }
+}
+
+/// 한 세션에 맡길 문서와 그 배운 점들.
+struct DocLessons {
+    doc: String,
+    /// (어느 라운드의 몇째인가, 글).
+    lessons: Vec<(String, String)>,
+    tickets: Vec<String>,
+}
+
+const LESSONS_HEAD: &str = "배운 점을 맡은 문서에 반영한다. 지금의 사실로 고쳐 쓰고, 이미 있거나 틀린 것은 뺀다.";
+
+/// 닫은 묶음의 티켓 `live` 에 적힌 배운 점을, 커밋한 파일을 담은 문서를 고칠 세션에 맡긴다. 돌려주는 것은 낼 줄이다. 맡기지 못한 것은 라운드에 남아 있고
+/// 그 자리를 줄로 알린다.
+pub(crate) fn assign_lessons(ctx: &Ctx, task: &str, live: &[String], repo: &str, tree: &Path, interrupted: &dyn Fn() -> bool) -> Result<Vec<String>, PmError> {
+    let learned = learned_in(ctx, live, tree)?;
+    let (mut lines, mut receivers) = (Vec::new(), Vec::<(String, Vec<DocLessons>)>::new());
+    let pages = load_pages(&domain_dir(&ctx.home), ctx.out)?;
+    let modules = module_docs(&ctx.home)?;
+    let docs = DocCtx::new(&ctx.home, ctx.env, ctx.out, ctx.git);
+    for round in &learned {
+        let files: Vec<RepoPath> = round.files.iter().cloned().map(RepoPath::Plain).collect();
+        let found = pages_for_work(&docs, &files, repo, tree, &pages)?;
+        let (count, at) = (round.lessons.len(), round.round());
+        if round.files.is_empty() {
+            lines.push(format!("배운 점 {count}건은 커밋한 파일이 없어 맡길 문서를 정하지 못했다. {at} 에 남아 있다"));
+        } else if found.is_empty() {
+            lines.push(format!("담은 문서가 없는 파일: {} (배운 점 {count}건은 {at} 에 남아 있다)", round.files.join(", ")));
+        }
+        for page in found {
+            let doc = page_shown(&ctx.home, page);
+            let name = match modules.docs.iter().find(|module| module.path == doc) {
+                Some(module) if module.qa => SessionRole::Qa.as_str().to_string(),
+                Some(module) => format!("{}-{}", SessionRole::Developer.as_str(), module.name),
+                None => SessionRole::Developer.as_str().to_string(),
+            };
+            if !receivers.iter().any(|(known, _)| *known == name) {
+                receivers.push((name.clone(), Vec::new()));
+            }
+            let (_, items) = receivers.iter_mut().find(|(known, _)| *known == name).expect("방금 넣은 것");
+            if !items.iter().any(|item| item.doc == doc) {
+                items.push(DocLessons { doc: doc.clone(), lessons: Vec::new(), tickets: Vec::new() });
+            }
+            let item = items.iter_mut().find(|item| item.doc == doc).expect("방금 넣은 것");
+            item.lessons.extend(round.lessons.iter().map(|(n, text)| (format!("{at} {n}"), text.clone())));
+            if !item.tickets.contains(&round.ticket) {
+                item.tickets.push(round.ticket.clone());
+            }
+        }
+    }
+    for (name, items) in receivers {
+        let result = exclusive_file_lock_interruptible(&assign_lock_file(&ctx.home), DEFAULT_LOCK_MODE, ASSIGN_LOCK_POLL, interrupted, || assign_docs(ctx, task, &name, &items));
+        let reason = match result {
+            Ok(Some(Ok(message))) => {
+                lines.extend(items.iter().map(|item| format!("배운 점 반영을 맡김: {name} ← {} ({}건, 메시지 {message})", item.doc, item.lessons.len())));
+                continue;
+            }
+            Ok(Some(Err(reason))) => reason,
+            Ok(None) => "Ctrl+C 로 멈췄다".to_string(),
+            Err(error) => problem_text(&error).to_string(),
+        };
+        lines.extend(items.iter().map(|item| {
+            let mut rounds: Vec<&str> = item.lessons.iter().map(|(at, _)| at.split(' ').next().unwrap_or(at)).collect();
+            rounds.dedup();
+            format!("배운 점을 맡기지 못함: {name} ← {} ({reason}). {} 에 남아 있다", item.doc, rounds.join(", "))
+        }));
+    }
+    Ok(lines)
+}
+
+/// 제출한 구현 라운드의 배운 점에서 리뷰가 `틀림` 이라고 적은 것을 뺀다.
+fn learned_in(ctx: &Ctx, live: &[String], tree: &Path) -> Result<Vec<Learned>, PmError> {
+    let mut found = Vec::new();
+    for id in live {
+        let ticket = TicketFacts::load(ctx, id)?.map_err(stop)?;
+        let mut wrong: Vec<(String, usize)> = Vec::new();
+        for review in ticket.rounds.iter().filter(|round| round.role == SessionRole::CodeReviewer.as_str()) {
+            // 한 번으로 끝난 리뷰에는 대조가 없다.
+            let checks = read_lesson_checks(&review.text, &lesson_counts(&ticket, &review.file_name)).unwrap_or_default();
+            wrong.extend(checks.into_iter().filter(|check| !check.right).map(|check| (check.round, check.n)));
+        }
+        for round in ticket.rounds.iter().filter(|round| round.role == SessionRole::Developer.as_str()) {
+            let records = submit_records(&round.text);
+            let kept: Vec<(usize, String)> =
+                (1..).zip(lessons(&round.text).unwrap_or_default()).filter(|(n, _)| !wrong.contains(&(round.file_name.clone(), *n))).collect();
+            if records.is_empty() || kept.is_empty() {
+                continue;
+            }
+            let mut files = Vec::new();
+            for (sha, _) in records.iter().flat_map(|record| &record.commits) {
+                let args = ["show", "--format=", "--name-only", "--no-renames", "-z", sha];
+                let output = ctx.git.run(tree, &args, &[], Some(BOARD_GIT_TIMEOUT)).map_err(EngineError::from)?;
+                if output.code != 0 {
+                    return Err(called_process_error(tree, &args, &output).into());
+                }
+                for file in output.stdout.split('\0').map(str::trim).filter(|file| !file.is_empty()) {
+                    if !files.iter().any(|known| known == file) {
+                        files.push(file.to_string());
+                    }
+                }
+            }
+            found.push(Learned { ticket: id.clone(), file: round.file_name.clone(), lessons: kept, files });
+        }
+    }
+    Ok(found)
+}
+
+/// 문서들을 한 세션에 맡긴다. 편지 번호나 맡기지 못한 까닭이다. 일을 적은 뒤 깨우지 못한 것은 맡긴 것이고, 까닭은 줄로 알린다.
+fn assign_docs(ctx: &Ctx, task: &str, name: &str, items: &[DocLessons]) -> Result<Result<u64, String>, PmError> {
+    let records = records_of(ctx)?;
+    let Some(pm) = records.named(task, PM_NAME).cloned() else { return Ok(Err(format!("task {task} 에 PM 세션이 없다"))) };
+    let name = parse_session_name(name).map_err(stop)?;
+    let args = AssignArgs { name: name.full.clone(), rest: Vec::new(), harness: None, model: None, new: false, fork: false };
+    let mut problems = Vec::new();
+    let values = plan_launch(ctx, &args, &name, &mut problems)?;
+    let Some(values) = values.filter(|_| problems.is_empty()) else { return Ok(Err(problems.join(". "))) };
+    let mut doc_tickets: Vec<String> = Vec::new();
+    for ticket in items.iter().flat_map(|item| &item.tickets) {
+        if !doc_tickets.contains(ticket) {
+            doc_tickets.push(ticket.clone());
+        }
+    }
+    let covers = module_docs(&ctx.home)?.docs.into_iter().find(|doc| items.iter().any(|item| item.doc == doc.path)).map(|doc| doc.covers).unwrap_or_default();
+    let plan = Plan {
+        pm,
+        module: name.module.clone(),
+        name,
+        slot: String::new(),
+        cluster: String::new(),
+        cluster_record: None,
+        target: items.iter().map(|item| item.doc.as_str()).collect::<Vec<_>>().join(" "),
+        scale: String::new(),
+        tickets: Vec::new(),
+        handovers: Vec::new(),
+        fork: None,
+        values,
+        covers,
+        notices: Vec::new(),
+        docs: items.iter().map(|item| item.doc.clone()).collect(),
+        doc_tickets,
+        text: lessons_text(items),
+    };
+    let chosen = choose_session(ctx, &args, &plan)?;
+    let recorded = record_work(ctx, &plan, &chosen, &[])?;
+    Ok(match reach_session(ctx, &plan, &chosen, &recorded)? {
+        Ok(()) => Ok(recorded.message),
+        Err(Unreached::Interrupted) => Err("Ctrl+C 로 멈췄다".into()),
+        // 있는 세션이면 일과 편지가 남아 있어 다음에 이어진다.
+        Err(Unreached::Reason(reason)) if recorded.launch.is_none() => {
+            ctx.out.err_line(&reason);
+            Ok(recorded.message)
+        }
+        Err(Unreached::Reason(reason)) => Err(reason),
+    })
+}
+
+/// 편지의 글. 배운 점의 글을 모두 담으면 받을 수 없는 편지가 될 때는 어느 라운드의 몇째인지만 적는다.
+fn lessons_text(items: &[DocLessons]) -> String {
+    let with = |line: &dyn Fn(&(String, String)) -> String| {
+        let parts: Vec<String> = items.iter().map(|item| format!("{}\n{}", item.doc, item.lessons.iter().map(line).collect::<Vec<_>>().join("\n"))).collect();
+        format!("{LESSONS_HEAD}\n{}", parts.join("\n"))
+    };
+    let full = with(&|(at, text)| format!("- {at}: {text}"));
+    if message_text_problem(&full).is_none() { full } else { with(&|(at, _)| format!("- {at}")) }
 }

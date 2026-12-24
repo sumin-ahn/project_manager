@@ -731,6 +731,17 @@ pub fn slot_lock_file(home: &Home, slot: &str) -> PathBuf {
     home.local_dir.join("slot-locks").join(format!("{name}.lock"))
 }
 
+/// 슬롯마다의 시험 사본을 두는 폴더 — `.local/test-copies`.
+pub fn test_copies_dir(home: &Home) -> PathBuf {
+    home.local_dir.join("test-copies")
+}
+
+/// 슬롯에서 커밋을 만드는 동안 쓰는 임시 폴더 — `.local/tmp/commit-<슬롯 끝 이름>`. 슬롯 잠금 안에서만 쓴다.
+pub fn commit_scratch_dir(home: &Home, slot: &str) -> PathBuf {
+    let name = slot.rsplit('/').next().unwrap_or(slot);
+    home.local_dir.join("tmp").join(format!("commit-{name}"))
+}
+
 /// `_resolve_log_file` — PM 운영 log(`wiki/log/current.md`). 슬롯 안 엔진 사본의 공유 log 갈래는 옮기지 않았다(설계 C2, D17).
 pub fn log_file(home: &Home) -> PathBuf {
     wiki_dir(home).join("log").join("current.md")

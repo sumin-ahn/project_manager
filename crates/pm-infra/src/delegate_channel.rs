@@ -14,13 +14,12 @@ use crate::env::Env;
 use crate::harness::watchdog::HARNESS_SESSIONS;
 use crate::lease_store::runtime_skill_entry;
 use crate::native_agent_card::{read_claude_native_agent_model, ENABLED_REMEDIATION};
-use pm_core::conf_schema::ROLE_CHOICES;
 use pm_core::delegate_channel_rules::{
     is_unrendered_model_token, mapping_is_unset, ChannelDecision, ChannelRow, CLUSTER_PLACEHOLDER, CODEX_PROMPT_DIR, TICKET_PLACEHOLDER,
     WORKTREE_PLACEHOLDER,
 };
 use pm_core::delegate_errors::DelegateError;
-use pm_core::delegate_run_rules::TIER_CHOICES;
+use pm_core::delegate_run_rules::{RUN_ROLES, TIER_CHOICES};
 use pm_core::exit::EngineError;
 use pm_core::review::INTERNAL_REVIEW_ROLE;
 use pm_pycompat::pyfmt::{py_repr_str, py_strip};
@@ -92,7 +91,7 @@ pub fn decide(
     }
     let role_name = py_strip(role);
     let tier_name = py_strip(tier).to_lowercase();
-    if !ROLE_CHOICES.contains(&role_name) || !TIER_CHOICES.contains(&tier_name.as_str()) || (tier_name == HARD_TIER && role_name != DEVELOPER_ROLE) {
+    if !RUN_ROLES.contains(&role_name) || !TIER_CHOICES.contains(&tier_name.as_str()) || (tier_name == HARD_TIER && role_name != DEVELOPER_ROLE) {
         return Err(EngineError::new(
             VALUE_ERROR,
             format!("위임 채널 판정 입력의 역할/티어가 프레임워크 역할이 아니다: {}/{}", py_repr_str(role), py_repr_str(tier)),

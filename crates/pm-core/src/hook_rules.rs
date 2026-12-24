@@ -61,7 +61,7 @@ const PERMISSION_DECISION_REASON: &str = "permissionDecisionReason";
 const DECISION: &str = "decision";
 const REASON: &str = "reason";
 const BLOCK: &str = "block";
-const DENY: &str = "deny";
+pub const DENY: &str = "deny";
 /// 합치기 규칙이 있는 `hookSpecificOutput` 키와 최상위 키.
 const HANDLED_HOOK_SPECIFIC_KEYS: [&str; 2] = [HOOK_EVENT_NAME, ADDITIONAL_CONTEXT];
 const HANDLED_TOP_LEVEL_KEYS: [&str; 3] = [SYSTEM_MESSAGE, SUPPRESS_OUTPUT, HOOK_SPECIFIC_OUTPUT];

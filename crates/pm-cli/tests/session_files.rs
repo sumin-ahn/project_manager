@@ -1,11 +1,12 @@
 //! 한 슬롯을 함께 쓰는 세션들의 파일과 커밋(AT-010).
 
-use crate::session_support::{write, SessionLab, PM_SESSION, SLOT};
+use crate::session_support::{write, SessionLab, PASSING_VERIFY, PM_SESSION, SLOT};
 use pm_infra::pool_store::edit_records;
 
 /// 개발 세션 둘(`developer` 는 T-0001, `developer-order` 는 T-0002)이 한 슬롯에서 일하는 홈.
 fn pair(tag: &str) -> (SessionLab, String, String) {
     let lab = SessionLab::new(tag);
+    lab.module("order", &["b/**"], &[], PASSING_VERIFY);
     lab.open_pm();
     let first = lab.assigned("developer", "T-0001");
     let second = lab.assigned("developer-order", "T-0002");
@@ -73,19 +74,28 @@ fn a_failed_test_commits_nothing() {
     let verify = |command: &str| lab.shell(PM_SESSION, &format!("pm config verify shop 'command: {command}'")).ok();
     verify("git no-such-command");
     let text = lab.shell(&first, "pm session submit").exits(1);
-    assert!(text.contains("시험이 실패해 커밋하지 않았다. `git no-such-command` 종료 1"), "{text}");
-    assert!(text.contains("b/y.txt (developer-order)"), "{text}");
+    assert!(text.contains("시험이 실패해 커밋하지 않았다.\n시험: 전체 실패 (종료 1). 출력 .project_manager/.local/sessions/"), "{text}");
+    assert!(text.contains("  다른 세션이 고치는 파일: b/y.txt (developer-order)"), "{text}");
     assert!(lab.slot_commits().is_empty() && lab.editing().len() == 2 && lab.row("developer").work.len() == 1);
     assert!(!std::fs::read_to_string(lab.round("T-0001/01-developer.md")).unwrap().contains("<!-- pm "));
-    // 시험하는 동안 파일이 바뀌면 시험하지 않은 내용이라 커밋하지 않는다.
-    verify("git config -f a/x.txt core.bare true");
-    let text = lab.shell(&first, "pm session submit").exits(1);
-    assert!(text.contains("시험하는 동안 파일이 바뀌어 커밋하지 않았다: a/x.txt"), "{text}");
-    assert!(lab.slot_commits().is_empty());
     verify("pm config status");
     lab.shell(&first, "pm session submit").ok();
     assert_eq!(lab.slot_commits().len(), 1);
-    verify("none");
+    // 남의 변경이 없으면 슬롯에서 돈다. 시험하는 동안 파일이 바뀌면 시험하지 않은 내용이라 커밋하지 않는다.
+    lab.shell(&second, "pm session submit").ok();
+    lab.ticket("T-0003", "normal", "n/a");
+    lab.cluster(&["T-0001", "T-0002", "T-0003"]);
+    lab.commit_board("셋째");
+    lab.shell(PM_SESSION, "pm session assign developer T-0003 '글'").ok();
+    lab.edit(&first, &slot.join("a/x.txt"), "[b]\n").ok();
+    lab.fill_round(&first, "T-0003/01-developer.md", "한 일");
+    verify("git config -f a/x.txt core.bare true");
+    let text = lab.shell(&first, "pm session submit").exits(1);
+    assert!(text.contains("시험하는 동안 파일이 바뀌었다. 커밋하지 않았다.") && text.contains("\n  a/x.txt"), "{text}");
+    assert_eq!((lab.slot_commits().len(), lab.row("developer").work.len()), (2, 1));
+    lab.shell(PM_SESSION, "pm config verify shop none").ok();
+    let out = lab.shell(&first, "pm session submit").ok();
+    assert!(out.starts_with("시험: 없음 (검증 방법이 none)\n커밋: "), "{out}");
 }
 
 /// 커밋만 한 뒤의 제출은 그 커밋과 시험을 그대로 적고 새로 시험하지 않는다.

@@ -177,7 +177,7 @@ fn the_close_ends_the_forks_of_its_cluster() {
         for id in ["T-0001", "T-0002"] {
             lab.write_review(&reviewer, &format!("{id}/02-code-reviewer.md"), &[], &[]);
         }
-        lab.shell(&reviewer, "pm session submit").ok();
+        lab.submit_review(&reviewer);
 
         // 이 묶음의 일도 맡았으나 다른 묶음의 열린 일이 있는 세션과, 이 묶음의 일을 맡은 적이 없는 세션.
         let first = lab.row("developer").id;

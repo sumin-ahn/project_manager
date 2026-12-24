@@ -106,6 +106,7 @@ fn failed_and_unregistered_turns_are_reported() {
     lab.shell(&pm, "pm session send developer '이어서'").ok();
     assert_eq!(turn(&lab, 2).1.how, "resume");
 
+    lab.module("order", &["b/**"], &[], "");
     lab.shell(&pm, "pm session assign developer-order T-0002 '글'").ok();
     let (number, launched) = turn(&lab, 3);
     assert_eq!(launched.how, "new");

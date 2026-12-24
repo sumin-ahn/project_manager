@@ -1,0 +1,211 @@
+//! 시험할 내용과 그 내용만 꺼낸 사본(AT-012).
+
+use crate::session_rig::{write, SessionRig};
+use pm_infra::session_commit::{commit_content, content_of, inner_branch_problem, slot_changes, CommitOutcome, Content};
+use pm_infra::test_copy::{copy_path, prepare, remove};
+use std::path::{Path, PathBuf};
+
+const SLOT: &str = "work/code_1";
+const BRANCH: &str = "task/x";
+
+fn owned(files: &[&str]) -> Vec<String> {
+    files.iter().map(|file| file.to_string()).collect()
+}
+
+fn content(rig: &SessionRig, files: &[&str]) -> Content {
+    rig.with_ctx(|ctx| content_of(ctx, SLOT, &rig.slot(), &owned(files)).unwrap())
+}
+
+fn laid(rig: &SessionRig, content: &Content) -> PathBuf {
+    rig.with_ctx(|ctx| prepare(ctx, SLOT, &rig.slot(), content).unwrap())
+}
+
+fn commit(rig: &SessionRig, files: &[&str], tested: &Content) -> CommitOutcome {
+    rig.with_ctx(|ctx| commit_content(ctx, SLOT, &rig.slot(), BRANCH, &owned(files), tested, "T-0001 일").unwrap())
+}
+
+/// 슬롯의 파일 상태, index, 브랜치와 HEAD.
+fn slot_state(rig: &SessionRig) -> [String; 4] {
+    let tree = rig.slot();
+    [&["status", "--porcelain", "--untracked-files=all"][..], &["ls-files", "--stage"], &["for-each-ref"], &["log", "--format=%H", "-1"]].map(|args| rig.git(&tree, args))
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+/// 사본에는 커밋할 내용만 있고, 그 내용이 그대로 커밋된다. 사본을 만들고 지워도 슬롯은 그대로다.
+#[test]
+fn the_copy_holds_only_what_will_be_committed() {
+    let rig = SessionRig::new("copy-content");
+    let tree = rig.slot();
+    write(&tree.join(".gitattributes"), "*.crlf text eol=crlf\n");
+    write(&tree.join(".gitignore"), "out/\n");
+    write(&tree.join("run.sh"), "#!/bin/sh\n");
+    rig.git(&tree, &["add", "-A"]);
+    rig.git(&tree, &["commit", "-q", "-m", "seed"]);
+    write(&tree.join("a.txt"), "내 것\n");
+    write(&tree.join("새 [파일].txt"), "새것\n");
+    write(&tree.join("w.crlf"), "하나\r\n둘\r\n");
+    std::fs::remove_file(tree.join("dir/c.txt")).unwrap();
+    let mut files = vec!["a.txt", "새 [파일].txt", "w.crlf", "dir/c.txt"];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(tree.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("a.txt", tree.join("link")).unwrap();
+        files.extend(["run.sh", "link"]);
+    }
+    // 남의 변경, 남이 올려 둔 것, 남의 새 파일.
+    write(&tree.join("b.txt"), "남의 것\n");
+    rig.git(&tree, &["add", "b.txt"]);
+    write(&tree.join("others.txt"), "남의 새것\n");
+
+    let before = slot_state(&rig);
+    let made = content(&rig, &files);
+    let copy = laid(&rig, &made);
+    assert_eq!(copy, copy_path(&rig.home, SLOT));
+    assert_eq!((read(&copy.join("a.txt")).as_str(), read(&copy.join("b.txt")).as_str()), ("내 것\n", "b\n"));
+    assert_eq!(read(&copy.join("새 [파일].txt")), "새것\n");
+    assert_eq!(std::fs::read(copy.join("w.crlf")).unwrap(), "하나\r\n둘\r\n".as_bytes());
+    assert!(!copy.join("others.txt").exists() && !copy.join("dir/c.txt").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(copy.join("run.sh")).unwrap().permissions().mode() & 0o111, 0o111);
+        assert_eq!(std::fs::read_link(copy.join("link")).unwrap(), Path::new("a.txt"));
+    }
+    assert_eq!(slot_state(&rig), before);
+
+    // 앞 시험이 남긴 파일은 없어지고 무시되는 것(빌드 산출)은 다음 시험이 다시 쓴다.
+    write(&copy.join("left.txt"), "남음\n");
+    write(&copy.join("a.txt"), "시험이 바꿈\n");
+    write(&copy.join("out/built"), "산출\n");
+    laid(&rig, &made);
+    assert_eq!((copy.join("left.txt").exists(), read(&copy.join("a.txt")).as_str(), copy.join("out/built").exists()), (false, "내 것\n", true));
+
+    let CommitOutcome::Made { sha, .. } = commit(&rig, &files, &made) else { panic!("커밋하지 못했다") };
+    assert_eq!(rig.git(&tree, &["rev-parse", &format!("{sha}^{{tree}}")]).trim(), made.tree);
+    assert_eq!(rig.git(&tree, &["status", "--porcelain"]), "M  b.txt\n?? others.txt\n");
+    let before = slot_state(&rig);
+    assert!(remove(&rig.home, SLOT).unwrap() && !copy.exists());
+    assert!(!remove(&rig.home, SLOT).unwrap());
+    assert_eq!(slot_state(&rig), before);
+}
+
+/// 시험한 뒤 바뀐 파일은 커밋하지 않는다. 남의 파일이 바뀐 것은 상관없다.
+#[test]
+fn a_change_after_the_test_is_not_committed() {
+    let rig = SessionRig::new("copy-changed");
+    let tree = rig.slot();
+    write(&tree.join("a.txt"), "하나\n");
+    let tested = content(&rig, &["a.txt"]);
+    write(&tree.join("b.txt"), "남의 것\n");
+    write(&tree.join("a.txt"), "둘\n");
+    let before = slot_state(&rig);
+    assert_eq!(commit(&rig, &["a.txt"], &tested), CommitOutcome::Changed(vec!["a.txt".into()]));
+    assert_eq!(slot_state(&rig), before);
+    write(&tree.join("a.txt"), "하나\n");
+    assert!(matches!(commit(&rig, &["a.txt"], &tested), CommitOutcome::Made { .. }));
+}
+
+/// 끊긴 앞 시도가 남긴 잠금과 반쯤 만든 폴더는 다음 준비가 치운다. 사본은 슬롯마다 하나뿐이다.
+#[test]
+fn an_interrupted_copy_is_made_again() {
+    let rig = SessionRig::new("copy-cut");
+    let tree = rig.slot();
+    write(&tree.join("a.txt"), "내 것\n");
+    let made = content(&rig, &["a.txt"]);
+    let copy = laid(&rig, &made);
+    let half = |rig: &SessionRig| {
+        let copy = laid(rig, &made);
+        assert_eq!(read(&copy.join("a.txt")), "내 것\n");
+        assert_eq!(rig.git(&copy, &["status", "--porcelain"]), "");
+    };
+    write(&copy.join(".git/index.lock"), "");
+    half(&rig);
+    std::fs::remove_file(copy.join(".git/HEAD")).unwrap();
+    half(&rig);
+    std::fs::remove_dir_all(&copy).unwrap();
+    write(&copy.join("a.txt"), "git 이 없는 폴더\n");
+    half(&rig);
+    assert_eq!(std::fs::read_dir(copy.parent().unwrap()).unwrap().count(), 1);
+}
+
+/// 받은 폴더를 줄인 슬롯이면 사본도 그 폴더만 꺼낸다.
+#[test]
+fn the_copy_takes_only_the_folders_of_the_slot() {
+    let rig = SessionRig::new("copy-folders");
+    let tree = rig.slot();
+    write(&tree.join("other/d.txt"), "d\n");
+    rig.git(&tree, &["add", "-A"]);
+    rig.git(&tree, &["commit", "-q", "-m", "other"]);
+    rig.git(&tree, &["sparse-checkout", "set", "--cone", "--", "dir"]);
+    write(&tree.join("a.txt"), "내 것\n");
+    let made = content(&rig, &["a.txt"]);
+    let copy = laid(&rig, &made);
+    assert_eq!((copy.join("dir/c.txt").exists(), copy.join("a.txt").exists(), copy.join("other").exists()), (true, true, false));
+    // 제한을 풀면 다시 모두 꺼낸다.
+    rig.git(&tree, &["sparse-checkout", "disable"]);
+    laid(&rig, &made);
+    assert!(copy.join("other/d.txt").exists());
+}
+
+/// 안쪽 저장소 `inner` 가 등록된 슬롯. 안쪽은 브랜치 없는 커밋에 있다.
+fn with_inner(tag: &str) -> SessionRig {
+    let rig = SessionRig::new(tag);
+    let (tree, inner) = (rig.slot(), rig.slot().join("inner"));
+    write(&inner.join("f.txt"), "처음\n");
+    write(&inner.join("g.txt"), "g\n");
+    for args in [&["init", "-q"][..], &["symbolic-ref", "HEAD", "refs/heads/main"], &["add", "-A"], &["commit", "-q", "-m", "inner"], &["checkout", "-q", "--detach"]] {
+        rig.git(&inner, args);
+    }
+    write(&tree.join(".gitmodules"), "[submodule \"inner\"]\n\tpath = inner\n\turl = ./inner\n");
+    rig.git(&tree, &["add", ".gitmodules", "inner"]);
+    rig.git(&tree, &["submodule", "-q", "init", "inner"]);
+    rig.git(&tree, &["commit", "-q", "-m", "inner"]);
+    rig
+}
+
+/// 안쪽 저장소의 변경은 안쪽의 작업 브랜치에 먼저 커밋되고 바깥 커밋이 그것을 가리킨다. 사본도 그 내용이다.
+#[test]
+fn inner_changes_are_committed_from_the_inside() {
+    let rig = with_inner("copy-inner");
+    let (tree, inner) = (rig.slot(), rig.slot().join("inner"));
+    let base = rig.git(&inner, &["rev-parse", "HEAD"]).trim().to_string();
+    write(&inner.join("f.txt"), "고침\n");
+    write(&inner.join("g.txt"), "남의 것\n");
+    write(&tree.join("a.txt"), "바깥\n");
+    let paths: Vec<String> = rig.with_ctx(|ctx| slot_changes(ctx.git, &tree).unwrap()).into_iter().map(|change| change.path).collect();
+    assert_eq!(paths, ["a.txt", "inner/f.txt", "inner/g.txt"]);
+    let files = ["a.txt", "inner/f.txt"];
+    let before = (slot_state(&rig), rig.git(&inner, &["for-each-ref"]), rig.git(&inner, &["status", "--porcelain"]));
+    let made = content(&rig, &files);
+    let copy = laid(&rig, &made);
+    assert_eq!((read(&copy.join("inner/f.txt")).as_str(), read(&copy.join("inner/g.txt")).as_str(), read(&copy.join("a.txt")).as_str()), ("고침\n", "g\n", "바깥\n"));
+    assert_eq!((slot_state(&rig), rig.git(&inner, &["for-each-ref"]), rig.git(&inner, &["status", "--porcelain"])), before);
+
+    assert_eq!(rig.with_ctx(|ctx| inner_branch_problem(ctx.git, &tree, BRANCH, &owned(&files)).unwrap()), None);
+    assert!(matches!(commit(&rig, &files, &made), CommitOutcome::Made { .. }));
+    let now = rig.git(&inner, &["rev-parse", "HEAD"]).trim().to_string();
+    assert_ne!(now, base);
+    assert_eq!(rig.git(&inner, &["symbolic-ref", "--short", "HEAD"]).trim(), BRANCH);
+    assert_eq!(rig.git(&inner, &["rev-parse", "main"]).trim(), base, "안쪽의 다른 브랜치는 그대로다");
+    assert!(rig.git(&tree, &["ls-tree", "HEAD", "inner"]).contains(&now));
+    assert_eq!(rig.git(&inner, &["status", "--porcelain"]), " M g.txt\n");
+    assert_eq!(rig.git(&tree, &["show", "--name-only", "--format=", "HEAD"]), "a.txt\ninner\n");
+}
+
+/// 안쪽의 작업 브랜치에 지금 커밋에 없는 커밋이 있으면 올리지 않는다.
+#[test]
+fn a_diverged_inner_branch_is_refused() {
+    let rig = with_inner("copy-diverged");
+    let (tree, inner) = (rig.slot(), rig.slot().join("inner"));
+    for args in [&["checkout", "-q", "-b", BRANCH][..], &["commit", "-q", "--allow-empty", "-m", "다른 일"], &["checkout", "-q", "--detach", "main"]] {
+        rig.git(&inner, args);
+    }
+    write(&inner.join("f.txt"), "고침\n");
+    let problem = |files: &[&str]| rig.with_ctx(|ctx| inner_branch_problem(ctx.git, &tree, BRANCH, &owned(files)).unwrap());
+    assert!(problem(&["inner/f.txt"]).is_some_and(|text| text.contains("inner") && text.contains(BRANCH)));
+    assert_eq!(problem(&["a.txt"]), None, "안쪽을 고치지 않은 커밋은 막지 않는다");
+}

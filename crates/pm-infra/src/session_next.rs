@@ -6,9 +6,10 @@
 use crate::cluster_store::{cluster_field, cluster_live_members, find_code_tree, BRANCH_KEY};
 use crate::ctx::Ctx;
 use crate::lease_store::user_name;
-use crate::paths::tickets_dir;
+use crate::doc_page_store::module_docs;
+use crate::paths::{resolve_lenient, slot_path, tickets_dir};
 use crate::pool_store::Records;
-use crate::session_board::{open_work, records_of, TicketFacts};
+use crate::session_board::{committed_review_stage, open_work, records_of, ticket_files, TicketFacts};
 use crate::session_harness::harness_for;
 use crate::stores::areas_rows;
 use crate::ticket_access::distinct_ticket_users;
@@ -17,12 +18,13 @@ use pm_core::cluster_rules::ticket_cluster;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::review_contract::has_undecided_findings;
 use pm_core::review_state::{parse_pm_review_accepted, review_residual, review_resolution_input_problem, PM_DIRECT_TIER};
-use pm_core::session_rules::{NoticeReason, SessionRole, NOTICE_ASKED};
+use pm_core::module_rules::only_module;
+use pm_core::session_rules::{NoticeReason, ReviewStage, SessionRole, NOTICE_ASKED};
 use pm_core::ticket_access::{area_owner_in_use, distinct_area_owners, in_default_view, ViewInputs};
 use pm_core::worktree_records::{OpenedBy, SessionRow};
 use pm_pycompat::pyyaml::Value;
 use pm_pycompat::width::pad_display;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 항목이 보이는 자리.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +79,7 @@ pub fn next_items(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<NextItem
         items.extend(board_items(ctx, &records, &row.task)?);
         items.extend(stuck_items(ctx, &records, &row.task));
     } else {
-        items.extend(role_items(row));
+        items.extend(role_items(ctx, row)?);
     }
     Ok(items)
 }
@@ -100,20 +102,47 @@ pub fn next_lines(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<String>,
     Ok(lines)
 }
 
+/// 제출이 시험을 도는 역할의 줄에 붙이는 말. 하네스가 오래 도는 명령을 끊는다.
+const TEST_TIME: &str = "(시험이 끝날 때까지 기다린다. 시험이 길면 이 명령의 시간 한도를 늘린다)";
+
 /// 맡은 일을 내거나 막혔을 때의 명령.
-fn role_items(row: &SessionRow) -> Vec<NextItem> {
-    let mut targets: Vec<&str> = row.work.iter().filter_map(|work| work.ticket.as_deref()).collect();
-    targets.dedup();
-    if targets.is_empty() {
-        return Vec::new();
+fn role_items(ctx: &Ctx, row: &SessionRow) -> Result<Vec<NextItem>, PmError> {
+    let of = |docs: bool| {
+        let mut targets: Vec<&str> = Vec::new();
+        for work in row.work.iter().filter(|work| work.doc.is_some() == docs) {
+            if !targets.contains(&work.target()) {
+                targets.push(work.target());
+            }
+        }
+        targets.join(" ")
+    };
+    let mut items = Vec::new();
+    let (code, docs) = (of(false), of(true));
+    if !code.is_empty() {
+        let submit = format!("pm session submit {code}");
+        if row.work.iter().any(|work| work.role == SessionRole::CodeReviewer.as_str()) {
+            let mut judged = true;
+            for round in row.work.iter().filter_map(|work| work.round.as_deref()) {
+                judged &= committed_review_stage(ctx, round)? != ReviewStage::Open;
+            }
+            items.push(if judged {
+                now("대조 제출", format!("배운 점마다 맞음이나 틀림을 적고 `{submit}`"))
+            } else {
+                now("판정 제출", format!("`{submit}`"))
+            });
+        } else {
+            items.push(now("제출", format!("`{submit}` {TEST_TIME}")));
+            items.push(now("먼저 커밋", format!("`{submit} --commit-only`")));
+        }
     }
-    let submit = format!("pm session submit {}", targets.join(" "));
-    let mut items = vec![now("제출", format!("`{submit}`"))];
-    if row.work.iter().any(|work| work.role == SessionRole::Developer.as_str()) {
-        items.push(now("먼저 커밋", format!("`{submit} --commit-only`")));
+    if !docs.is_empty() {
+        items.push(now("반영 제출", format!("`pm session submit {docs}`. 고칠 것이 없으면 `pm session submit {docs} '<까닭>'`")));
     }
-    items.push(now("막혔을 때", "까닭을 라운드에 적고 `pm session send pm '<까닭>'`".into()));
-    items
+    if !items.is_empty() {
+        let place = if code.is_empty() { "" } else { "까닭을 라운드에 적고 " };
+        items.push(now("막혔을 때", format!("{place}`pm session send pm '<까닭>'`")));
+    }
+    Ok(items)
 }
 
 // ── 초안과 열린 티켓 ──────────────────────────────────────────────────────
@@ -257,11 +286,11 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &TicketFacts) 
     let Some(branch) = cluster_field(&ctx.home, cluster, BRANCH_KEY, ctx.out)? else {
         return Ok(vec![new_cluster_item(&first.id, task)]);
     };
-    if find_code_tree(&ctx.home, ctx.git, cluster, ctx.out).map_err(EngineError::from)?.is_err() {
+    let Ok((tree, _)) = find_code_tree(&ctx.home, ctx.git, cluster, ctx.out).map_err(EngineError::from)? else {
         let slots: Vec<&str> = records.leases.iter().filter(|lease| lease.session == task).map(|lease| lease.slot.as_str()).collect();
         let slots = if slots.is_empty() { format!("이 task 의 슬롯이 없다. `pm config alloc <저장소> --task {task}`") } else { format!("이 task 의 슬롯: {}", slots.join(", ")) };
         return Ok(vec![now("작업 폴더", format!("{cluster}: `pm worktree switch <슬롯> {branch}` ({slots})"))]);
-    }
+    };
     let working = |ticket: &str| open_work(records, task).any(|(_, work)| work.ticket.as_deref() == Some(ticket));
     let (mut items, mut stages, mut assigned) = (Vec::new(), Vec::new(), 0);
     for member in cluster_live_members(&ctx.home, cluster, ctx.out)? {
@@ -280,7 +309,10 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &TicketFacts) 
         let stage = stage(&ticket)?;
         match &stage {
             Stage::ToDevelop(_) if ticket.tier.is_none() => items.push(now("난이도 정하기", format!("{member}: `pm board tier {member} <normal|hard>`"))),
-            Stage::ToDevelop(why) => items.push(now("구현 맡기기", format!("{member} ({why}): `pm session assign developer {member} '<글>'`"))),
+            Stage::ToDevelop(why) => {
+                let name = developer_for(ctx, records, &ticket, &tree)?;
+                items.push(now("구현 맡기기", format!("{member} ({why}): `pm session assign {name} {member} '<글>'`")));
+            }
             Stage::ToDecide => items.push(now("지적 정하기", format!("{member}: `pm delegate review disposition-template --ticket {member}`"))),
             Stage::Blocked(problem) => items.push(stuck(format!("{member}. {problem}"))),
             Stage::ToReview | Stage::Ready => {}
@@ -296,6 +328,20 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &TicketFacts) 
         });
     }
     Ok(items)
+}
+
+/// 고칠 파일이 모두 한 모듈의 것이면 그 모듈의 Developer, 아니면 범용이다.
+fn developer_for(ctx: &Ctx, records: &Records, ticket: &TicketFacts, tree: &Path) -> Result<String, PmError> {
+    let tree = resolve_lenient(tree)?;
+    let general = SessionRole::Developer.as_str();
+    for lease in &records.leases {
+        if resolve_lenient(&slot_path(&ctx.home, &lease.slot))? == tree {
+            let docs = module_docs(&ctx.home)?.docs;
+            let (files, _) = ticket_files(ctx, ticket, &lease.repo, &tree)?;
+            return Ok(only_module(&docs, &lease.repo, &files).map_or(general.to_string(), |doc| format!("{general}-{}", doc.name)));
+        }
+    }
+    Ok(general.to_string())
 }
 
 /// PM 에게 알린 까닭이 남아 있는 일. 되묻기만 한 것은 아직 멈춘 일이 아니다.

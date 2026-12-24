@@ -17,8 +17,7 @@ mod shell_reading;
 mod slot_owner;
 
 pub use grant::{record_git_grants, GrantError};
-pub use role::{command_refusal, edit_target, editing_refusal, mark_editing, EditTarget};
-pub(crate) use role::{place_in, write_refusal, Place};
+pub use role::{command_refusal, edit_target, editing_refusal, hidden_round_refusal, is_home_doc, mark_editing, may_edit_doc, place_in, reviewer_notes, write_refusal, EditTarget, Place};
 pub use pm_core::git_policy::{Identity, Judgment, Verdict};
 pub use pm_core::platform::Os;
 pub use pm_core::shell_read::ShellName;
@@ -251,7 +250,8 @@ impl Guard<'_> {
     fn role_write_judgment(&self, records: &Records, row: &SessionRow, targets: &[PathBuf]) -> Result<Judgment, EngineError> {
         let mut refused = Vec::new();
         for target in targets {
-            match write_refusal(row, &role::place_of(self, target)?) {
+            match write_refusal(&self.ctx.home, records, row, &role::place_of(self, target)?)? {
+                Some(text) if targets.len() > 1 => refused.push(format!("{}: {text}", display(target))),
                 Some(text) => refused.push(text),
                 None => refused.extend(self.slot_write_judgment(target)?.filter(|found| found.verdict == Verdict::Deny).map(|found| found.reason)),
             }
@@ -263,12 +263,16 @@ impl Guard<'_> {
         Ok(marked.unwrap_or_else(|| judgment(Verdict::Ok, Identity::NonRepo, TOOL_INPUT_CLEAN.into())))
     }
 
-    /// 다른 세션이 고치는 중이면 거절, 아니면 슬롯 파일에 이 세션의 표시를 한 번에 적는다.
+    /// 다른 세션이 고치는 중이면 거절, 아니면 슬롯 파일과 PM 홈 문서에 이 세션의 표시를 한 번에 적는다.
     fn mark_or_refuse(&self, records: &Records, row: &SessionRow, targets: &[PathBuf]) -> Result<Option<Judgment>, EngineError> {
         let (mut marks, mut refused) = (Vec::new(), Vec::new());
         for target in targets {
-            let Place::Slot { slot, key } = role::place_of(self, target)? else { continue };
-            match edit_target(self.ctx, records, row, &slot, &key)? {
+            let (slot, key) = match role::place_of(self, target)? {
+                Place::Slot { slot, key } => (Some(slot), key),
+                Place::Home(rel) if is_home_doc(&self.ctx.home, &rel) => (None, rel),
+                _ => continue,
+            };
+            match edit_target(self.ctx, records, row, slot.as_deref(), &key)? {
                 Ok(mark) => marks.push(mark),
                 Err(text) => refused.push(text),
             }

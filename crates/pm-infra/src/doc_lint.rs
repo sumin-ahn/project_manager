@@ -3,17 +3,21 @@
 //! R2-12 의 `lint`·`refresh` 는 `lint_domain`, `lint_architecture_freshness`, `lint_status_freshness`,
 //! `lint_domain_freshness` 를 이 차례로 부른다(T-1111 동작 규칙 1).
 
-use crate::doc_page_store::{load_pages, page_body, shape_error, Page};
+use crate::areas_store::repo_base;
+use crate::doc_page_store::{load_pages, module_docs, page_body, shape_error, Owner, Page};
 use crate::doc_staleness::{covers_pathspecs, page_stale};
 use crate::freshness_lint::{freshness_owner_repo, short_sha, unverifiable_sha_reason, DocCtx};
 use pm_core::lint_report::LintFinding;
 use crate::doc_git::Pin;
 use crate::paths::domain_dir;
 use pm_core::doc_pages::{history_detail, history_leadins, page_slug, wikilink_targets};
+use crate::git::BOARD_GIT_TIMEOUT;
 use pm_core::exit::EngineError;
+use pm_core::module_rules::{changed_bounds, overlaps, DocProblem, ModuleDoc};
+use pm_core::ticket_rules::parse_ticket_text;
 use pm_pycompat::pyfmt::{py_splitlines, py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 /// lint 행 하나 — (종류, 라벨, 글).
@@ -21,6 +25,8 @@ pub type PageFinding = (String, String, String);
 
 /// 본문 줄 수 임계(`OVERSIZED_LINES`).
 pub const OVERSIZED_LINES: usize = 200;
+/// 본문 글자 수 임계. 한 줄이 긴 문서는 줄 수로 알 수 없다.
+pub const OVERSIZED_CHARS: usize = 20_000;
 const UNVERIFIABLE_PREFIX: &str = "이 저장소에서 freshness 검증 불가(소유 페이지일 수 있음·소유 repo 에서 재검증) — ";
 
 /// 페이지 제목의 비교 열쇠 `(page["title"] or "").strip().lower()` — 참인 글 아닌 제목은 `AttributeError` 다.
@@ -80,9 +86,9 @@ pub fn lint_pages(
         if pages.len() >= 2 && keys.is_disjoint(&inlinks) {
             findings.push(("orphan".into(), label.clone(), "다른 domain 페이지에서 인링크 0 (고립)".into()));
         }
-        let line_count = py_splitlines(body, false).len();
-        if line_count > oversized_lines {
-            findings.push(("oversized".into(), label.clone(), format!("본문 {line_count}줄 > {oversized_lines}")));
+        let over = over_size(body, oversized_lines);
+        if !over.is_empty() {
+            findings.push(("oversized".into(), label.clone(), over.join(", ")));
         }
         let leadins = history_leadins(body);
         if !leadins.is_empty() {
@@ -90,6 +96,86 @@ pub fn lint_pages(
         }
     }
     Ok(findings)
+}
+
+/// 본문이 넘은 상한마다의 글. 줄, 글자 차례다.
+fn over_size(body: &str, lines: usize) -> Vec<String> {
+    [(py_splitlines(body, false).len(), lines, "줄"), (body.chars().count(), OVERSIZED_CHARS, "자")]
+        .into_iter()
+        .filter(|(count, limit, _)| count > limit)
+        .map(|(count, limit, unit)| format!("본문 {count}{unit} > {limit}"))
+        .collect()
+}
+
+/// 역할 세션이 고친 PM 홈 문서를 받을 수 없는 까닭. `domain/` 아래의 문서만 본다. `before` 는 커밋된 글, `after` 는 지금 글(지웠으면 None)이다.
+/// `bounds_fixed` 면 모듈 문서의 경계 칸(맡은 파일, 시험 등)을 고칠 수 없는 역할이다. 이미 상한을 넘은 문서는 더 길어지지 않으면 받는다.
+pub fn page_submit_problems(path: &str, before: Option<&str>, after: Option<&str>, bounds_fixed: bool) -> Vec<String> {
+    if !path.contains("/domain/") {
+        return Vec::new();
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some(after) = after else { return vec![format!("{path} 를 지웠다. 문서를 없애는 일은 `pm session send pm '<부탁>'` 로 부탁한다")] };
+    let (front, body) = match parse_ticket_text(after, path) {
+        Ok(read) => read,
+        Err(error) => return vec![format!("{path} 의 머리말을 읽을 수 없다. {error}")],
+    };
+    let earlier = before.and_then(|before| parse_ticket_text(before, path).ok());
+    let mut problems = Vec::new();
+    let before_body = earlier.as_ref().map_or("", |(_, body)| body.as_str());
+    let sizes = [(py_splitlines(&body, false).len(), py_splitlines(before_body, false).len(), OVERSIZED_LINES, "줄"), (body.chars().count(), before_body.chars().count(), OVERSIZED_CHARS, "자")];
+    for (count, was, limit, unit) in sizes {
+        if count > limit && count > was {
+            problems.push(format!("{name} 의 본문이 {count}{unit}다. {limit}{unit}까지다. 지난 이야기를 빼고 지금의 사실만 남긴다"));
+        }
+    }
+    let empty = Value::Null;
+    let changed = changed_bounds(earlier.as_ref().map_or(&empty, |(front, _)| front), &front);
+    if bounds_fixed && !changed.is_empty() {
+        problems.push(format!("{name} 의 {} 를 고쳤다. 이 칸은 Architect 와 PM 만 고친다. 되돌리고 `pm session send pm '<부탁>'` 로 부탁한다", changed.join(", ")));
+    }
+    problems
+}
+
+/// 모듈 문서의 점검.
+#[derive(Debug, Default, PartialEq)]
+pub struct ModuleLint {
+    /// 문서의 문제와 겹침.
+    pub problems: Vec<DocProblem>,
+    /// 파일 목록을 얻지 못해 겹침을 보지 못한 저장소의 문서와 까닭.
+    pub unchecked: Vec<(String, String)>,
+}
+
+/// 모듈 문서의 문제와, 저장소마다 `areas.md` 의 `base`(없으면 `HEAD`)에 있는 파일로 본 겹침.
+pub fn lint_modules(ctx: &DocCtx) -> Result<ModuleLint, EngineError> {
+    let found = module_docs(ctx.home)?;
+    let mut lint = ModuleLint { problems: found.unread.iter().chain(&found.problems).cloned().collect(), unchecked: Vec::new() };
+    let repos: BTreeSet<&str> = found.docs.iter().map(|doc| doc.repo.as_str()).collect();
+    for repo in repos {
+        let docs: Vec<&ModuleDoc> = found.docs.iter().filter(|doc| doc.repo == repo).collect();
+        if docs.len() < 2 {
+            continue;
+        }
+        match base_files(ctx, repo)? {
+            Ok(files) => lint.problems.extend(overlaps(&found.docs, repo, &files)),
+            Err(reason) => lint.unchecked.push((docs[0].path.clone(), reason)),
+        }
+    }
+    Ok(lint)
+}
+
+/// 저장소의 기준 브랜치에 있는 파일. 안쪽 `Err` 는 얻지 못한 까닭이다.
+fn base_files(ctx: &DocCtx, repo: &str) -> Result<Result<Vec<String>, String>, EngineError> {
+    let bare = match freshness_owner_repo(ctx, &Owner::Text(repo.to_string()))? {
+        Ok(bare) => bare,
+        Err(reason) => return Ok(Err(reason)),
+    };
+    let base = repo_base(ctx.home, repo)?;
+    let tip = base.as_deref().unwrap_or("HEAD");
+    let output = ctx.git.runner().run(&bare, &["ls-tree", "-r", "-z", "--name-only", tip], &[], Some(BOARD_GIT_TIMEOUT))?;
+    if output.code != 0 {
+        return Ok(Err(format!("저장소 {repo} 의 {tip} 에서 파일 목록을 얻지 못해 겹침을 보지 못했다 ({})", py_strip(&output.stderr))));
+    }
+    Ok(Ok(output.stdout.split('\0').filter(|file| !file.is_empty()).map(str::to_string).collect()))
 }
 
 /// `lint_domain_freshness(home)` — 페이지 `verified_at` 기준 freshness(소유 저장소 시계).

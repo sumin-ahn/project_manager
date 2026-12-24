@@ -292,7 +292,7 @@ mod tests {
         let b = board();
         assert_eq!(
             reserve(&b, "pm", Some("x")).unwrap_err().0,
-            "라운드 역할이 아니다: 'pm' (허용: architect, developer, code-reviewer, researcher, additional-reviewer)"
+            "라운드 역할이 아니다: 'pm' (허용: architect, developer, code-reviewer, researcher, additional-reviewer, qa)"
         );
         let unsafe_id = reserve_round(&b.home, &b.tickets, "../x", "developer", "x").map_err(|_| "엔진").unwrap().unwrap_err();
         assert_eq!(unsafe_id.0, "라운드 디렉터리 이름으로 쓸 수 없는 티켓 ID: '../x'");

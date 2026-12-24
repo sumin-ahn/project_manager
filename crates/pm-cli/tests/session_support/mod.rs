@@ -48,6 +48,8 @@ fn conf_of(harness: &str) -> String {
     CONF.replace("=claude\n", &format!("={harness}\n")).replace("=sonnet\n", &format!("={normal}\n")).replace("=opus\n", &format!("={hard}\n")).replace("=fable\n", &format!("={review}\n"))
 }
 
+/// 구현 양식의 배운 점 자리표시.
+pub const LESSON_BLANK: &str = "<모듈 문서에 남길 사실을 한 건씩. 없으면 \"없음\">";
 /// 언제나 통과하는 검증 명령.
 pub const PASSING_VERIFY: &str = "git --version";
 /// 훅과 명령이 끝나기를 기다리는 상한. 넘으면 시험 실패다.
@@ -322,6 +324,37 @@ impl SessionLab {
         );
     }
 
+    /// 저장소 `shop` 의 모듈 문서를 PM 홈에 커밋한다. `test` 가 빈 글이면 시험이 없는 모듈이다. 홈 기준 경로를 돌려준다.
+    pub fn module(&self, name: &str, covers: &[&str], needs: &[&str], test: &str) -> String {
+        let test = if test.is_empty() { String::new() } else { format!("test: {test}\n") };
+        self.doc(name, &format!("title: {name} 모듈\ntype: module\nrepo: shop\ncovers: [{}]\nneeds: [{}]\n{test}", covers.join(", "), needs.join(", ")), &format!("# {name}\n\n{name} 모듈의 본문이다.\n"))
+    }
+
+    /// domain 문서 하나를 PM 홈에 커밋한다.
+    pub fn doc(&self, name: &str, front: &str, body: &str) -> String {
+        let rel = format!(".project_manager/wiki/domain/{name}.md");
+        write(&self.home.join(&rel), &format!("---\n{front}---\n{body}"));
+        self.slots.git(&self.home, &["add", &rel]);
+        self.slots.git(&self.home, &["commit", "-q", "-m", &format!("문서 {name}"), "--", &rel]);
+        rel
+    }
+
+    /// 리뷰를 판정과 대조로 두 번 낸다. (첫 출력, 둘째 출력)이다.
+    pub fn submit_review(&self, session: &str) -> (String, String) {
+        let first = self.shell(session, "pm session submit").ok();
+        self.compare_lessons(session);
+        (first, self.shell(session, "pm session submit").ok())
+    }
+
+    /// 맡은 리뷰 라운드의 배운 점 대조를 모두 맞음으로 적는다.
+    pub fn compare_lessons(&self, session: &str) {
+        for work in self.records().by_session(session).unwrap().work.clone() {
+            let path = self.round(work.round.as_deref().unwrap());
+            let answered = std::fs::read_to_string(&path).unwrap().replace("<맞음|틀림>, <까닭>", "맞음");
+            assert_eq!(self.edit(session, &path, &answered).denied, None);
+        }
+    }
+
     /// 지금 board 를 커밋해 원격까지 올린다.
     pub fn commit_board(&self, message: &str) {
         for args in [&["add", "-A"][..], &["commit", "-q", "-m", message], &["push", "-q"]] {
@@ -419,7 +452,11 @@ impl SessionLab {
             let answer = loads(&run.out).unwrap();
             answer.get("hookSpecificOutput")?.get(key)?.as_str().map(str::to_string)
         };
-        let context = specific(self.hook("ctx", &payload), "additionalContext").unwrap_or_default();
+        let told = self.hook("ctx", &payload);
+        if told.out.contains("\"permissionDecision\": \"deny\"") {
+            return (String::new(), specific(told, "permissionDecisionReason"));
+        }
+        let context = specific(told, "additionalContext").unwrap_or_default();
         let checked = self.hook("git-check", &payload);
         let denied = checked.out.contains("\"permissionDecision\": \"deny\"").then(|| specific(checked, "permissionDecisionReason").unwrap());
         (context, denied)
@@ -513,6 +550,28 @@ impl SessionLab {
         let mut process = self.command(env!("CARGO_BIN_EXE_pm"), Some(session));
         process.arg("--home").arg(&self.home).args(&words[1..]);
         ToolRun { denied, context, run: Some(self.run_with(process, input)) }
+    }
+
+    /// 도구 하나가 막힌 까닭. `child` 면 그 세션이 띄운 서브에이전트의 호출이다. Codex 는 서브에이전트를 나눠 알려 주지 않는다.
+    pub fn blocked(&self, session: &str, tool: &str, input: JValue, child: bool) -> Option<String> {
+        match harness_of(session).0 {
+            "claude" if child => {
+                let run = self.hook("ctx", &self.payload("PreToolUse", session, &[("tool_name", text(tool)), ("tool_input", input), ("agent_id", text("child"))]));
+                assert_eq!((run.code, run.err.as_str()), (0, ""), "{}", run.out);
+                if run.out.trim().is_empty() {
+                    return None;
+                }
+                let answer = loads(&run.out).unwrap();
+                let specific = answer.get("hookSpecificOutput")?;
+                assert_eq!(specific.get("permissionDecision").and_then(JValue::as_str), Some("deny"), "{}", run.out);
+                specific.get("permissionDecisionReason")?.as_str().map(str::to_string)
+            }
+            "opencode" if child => {
+                let denied = self.opencode_hook("tool", "ses_child00000000000000000001", session, &[("tool_name", text(tool)), ("tool_input", input)]).exits_with(0);
+                (!denied.is_empty()).then_some(denied)
+            }
+            _ => self.before_tool(session, tool, input).1,
+        }
     }
 
     /// 파일 쓰기 도구 하나.
@@ -657,12 +716,21 @@ impl SessionLab {
         rel.split('/').fold(self.board().join("tickets/rounds"), |path, part| path.join(part))
     }
 
-    /// 맡은 라운드를 채운다(쓰기 도구를 거친다). 양식의 제목과 확인 행은 남긴다.
+    /// 맡은 라운드를 채운다(쓰기 도구를 거친다). 양식의 제목과 확인 행은 남긴다. 배운 점은 없다.
     pub fn fill_round(&self, session: &str, rel: &str, words: &str) {
+        self.fill_round_with(session, rel, words, &["없음"]);
+    }
+
+    /// 배운 점까지 적는다.
+    pub fn fill_round_with(&self, session: &str, rel: &str, words: &str, lessons: &[&str]) {
         let path = self.round(rel);
         let before = std::fs::read_to_string(&path).unwrap();
-        let ran = self.edit(session, &path, &format!("{before}\n{words}\n"));
-        assert_eq!(ran.denied, None);
+        let answered = before.replace(LESSON_BLANK, &lessons.join("\n- "));
+        let filled = match answered.split_once("\n## 배운 점") {
+            Some((head, tail)) => format!("{head}\n{words}\n\n## 배운 점{tail}"),
+            None => format!("{answered}\n{words}\n"),
+        };
+        assert_eq!(self.edit(session, &path, &filled).denied, None);
     }
 
     /// 맡은 리뷰 라운드를 쓴다. 머리 줄은 남긴다. `findings` 는 지적 번호들이고 비면 통과다.

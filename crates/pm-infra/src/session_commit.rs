@@ -4,17 +4,23 @@
 
 use crate::ctx::Ctx;
 use crate::finish_git::{current_branch, git_in_progress};
-use crate::fs::{exclusive_file_lock_interruptible, is_absent, lock_is_held, read_text, write_atomic_shared, FsError, DEFAULT_LOCK_MODE};
+use crate::doc_page_store::module_docs;
+use crate::fs::{exclusive_file_lock_interruptible, force_rmtree, is_absent, is_file, lock_is_held, read_text, write_atomic_shared, FsError, DEFAULT_LOCK_MODE};
 use crate::git::{called_process_error, GitOutput, GitRunner, RealGit, BOARD_GIT_TIMEOUT};
 use crate::guard::{edit_target, editing_refusal, mark_editing, place_in, write_refusal, Place};
-use crate::paths::{display, slot_lock_file, slot_path};
+use crate::handoff_git::tree_submodule_paths;
+use crate::paths::{commit_scratch_dir, display, slot_lock_file, slot_path};
 use crate::pool_store::read_records;
+use crate::record_push::{make_commit, Edits};
 use crate::shell_run::run_logged;
+use crate::submodule_git::{attach_work_branch, work_branch_problem};
+use crate::test_copy::prepare;
 use crate::verification::resolve;
 use crate::worktree_pool::SlotOpError;
 use pm_core::board_git_rules::parse_porcelain_z;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
+use pm_core::module_rules::{tests_for, TestPlan};
 use pm_core::verify_rules::VerifyValue;
 use pm_core::worktree_records::SessionRow;
 use std::path::{Path, PathBuf};
@@ -39,8 +45,25 @@ fn git_ok(git: &dyn GitRunner, tree: &Path, args: &[&str]) -> Result<String, Eng
     Ok(output.stdout)
 }
 
-/// 슬롯에 남은 변경 전부. 옮긴 파일은 지운 것과 새것 둘로 나온다. 안쪽 저장소는 가리키는 커밋이 바뀐 것만 나온다.
+/// 슬롯에 남은 변경 전부. 옮긴 파일은 지운 것과 새것 둘로 나온다. 초기화한 안쪽 저장소의 변경은 `<안쪽 경로>/…` 로 함께 나온다.
 pub fn slot_changes(git: &dyn GitRunner, tree: &Path) -> Result<Vec<SlotChange>, EngineError> {
+    let mut changes = repo_changes(git, tree)?;
+    for inner in inner_repos(git, tree)? {
+        changes.extend(repo_changes(git, &tree.join(&inner))?.into_iter().map(|change| SlotChange { path: format!("{inner}/{}", change.path), ..change }));
+    }
+    Ok(changes)
+}
+
+/// 초기화한 안쪽 저장소들의 경로. 바깥 것부터다.
+fn inner_repos(git: &dyn GitRunner, tree: &Path) -> Result<Vec<String>, EngineError> {
+    if !is_file(&tree.join(".gitmodules"))? {
+        return Ok(Vec::new());
+    }
+    tree_submodule_paths(git, tree)
+}
+
+/// 저장소 하나의 변경. 안쪽 저장소는 가리키는 커밋이 바뀐 것만 나온다.
+fn repo_changes(git: &dyn GitRunner, tree: &Path) -> Result<Vec<SlotChange>, EngineError> {
     let out = git_ok(git, tree, &["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty"])?;
     Ok(parse_porcelain_z(&out).into_iter().map(|(code, path)| SlotChange { code, path }).collect())
 }
@@ -73,6 +96,12 @@ pub struct ChangeSplit {
     pub unmarked: Vec<String>,
 }
 
+/// 등록하지 않은 안쪽 저장소인가. git 은 추적하지 않는 폴더를 파일로 펴서 보이지만 저장소인 폴더는 끝에 `/` 를 붙여 하나로 보인다. 커밋에 넣으면
+/// 다른 곳에서 받을 수 없는 커밋을 가리키게 된다.
+pub fn is_stray_repo(path: &str) -> bool {
+    path.ends_with('/')
+}
+
 /// 변경을 세션 `me` 의 것과 아닌 것으로 가른다. `alone` 은 그 슬롯에 맡은 일이 있는 세션이 자기뿐인가다. `Err` 는 `--add`, `--leave` 로
 /// 준 경로의 잘못 전부다.
 pub fn split_changes(
@@ -83,7 +112,12 @@ pub fn split_changes(
     add: &[String],
     leave: &[String],
 ) -> Result<ChangeSplit, Vec<String>> {
-    let holder = |path: &str| editing.iter().find(|(marked, _)| marked == path).map(|(_, id)| *id);
+    // 안쪽 저장소의 파일을 커밋한 뒤 끊기면 그 경로(가리키는 커밋)만 남는다. 그 아래를 고친 세션의 것이다.
+    let holder = |path: &str| {
+        let under = |marked: &str| marked.strip_prefix(path.trim_end_matches('/')).is_some_and(|rest| rest.starts_with('/'));
+        let exact = editing.iter().find(|(marked, _)| marked == path);
+        exact.or_else(|| editing.iter().find(|(marked, id)| *id == me && under(marked))).or_else(|| editing.iter().find(|(marked, _)| under(marked))).map(|(_, id)| *id)
+    };
     let changed = |path: &String| changes.iter().any(|change| change.path == *path);
     let mut problems = Vec::new();
     for path in add {
@@ -120,6 +154,86 @@ pub fn split_changes(
     Ok(split)
 }
 
+// ── 시험할 내용 (10.3절) ──────────────────────────────────────────────────
+
+/// 시험하고 커밋할 내용. `commit` 의 부모는 슬롯의 HEAD 이고, 바깥에 바뀐 파일이 없으면 HEAD 자신이다. 브랜치는 이 커밋을 가리키지 않는다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Content {
+    pub commit: String,
+    pub tree: String,
+    /// 바뀐 안쪽 저장소. 깊은 것부터다.
+    pub inner: Vec<InnerContent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InnerContent {
+    /// 슬롯 뿌리에서의 경로.
+    pub path: String,
+    pub commit: String,
+    pub tree: String,
+}
+
+/// 저장소 `outer`(슬롯 뿌리에서의 경로, 바깥이면 빈 글) 안에서의 이름. 밖이면 None 이다.
+fn inside_of<'f>(outer: &str, file: &'f str) -> Option<&'f str> {
+    if outer.is_empty() { Some(file) } else { file.strip_prefix(outer).and_then(|rest| rest.strip_prefix('/')) }
+}
+
+/// 파일들을 그것이 든 저장소마다 나눈다. (저장소의 경로, 그 안에서의 파일들)이 깊은 것부터이고 바깥이 끝이다. 파일이 없는 저장소도 든다.
+fn by_repo(git: &dyn GitRunner, tree: &Path, files: &[String]) -> Result<Vec<(String, Vec<String>)>, EngineError> {
+    let mut groups: Vec<(String, Vec<String>)> = inner_repos(git, tree)?.into_iter().map(|path| (path, Vec::new())).collect();
+    groups.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+    groups.push((String::new(), Vec::new()));
+    for file in files {
+        let (name, inside) = groups.iter_mut().find_map(|(path, inside)| Some((inside_of(path, file)?, inside))).expect("바깥 저장소는 모두 담는다");
+        inside.push(name.to_string());
+    }
+    Ok(groups)
+}
+
+/// 이 파일들을 커밋하려면 브랜치에 올려야 하는 안쪽 저장소 가운데 올릴 수 없는 것의 까닭. 시험 앞에서 본다.
+pub fn inner_branch_problem(git: &dyn GitRunner, tree: &Path, branch: &str, files: &[String]) -> Result<Option<String>, EngineError> {
+    for path in inner_repos(git, tree)?.iter().filter(|path| files.iter().any(|file| inside_of(path, file).is_some())) {
+        if let Some(problem) = work_branch_problem(git, &tree.join(path), branch)? {
+            return Ok(Some(problem));
+        }
+    }
+    Ok(None)
+}
+
+/// 임시 폴더를 비워 만든다.
+fn empty_scratch(home: &Home, slot: &str) -> Result<PathBuf, EngineError> {
+    let scratch = commit_scratch_dir(home, slot);
+    force_rmtree(&scratch)?;
+    std::fs::create_dir_all(&scratch).map_err(|error| FsError::io(error, &scratch))?;
+    Ok(scratch)
+}
+
+/// `files`(슬롯 뿌리 기준)만 바꾼 내용. 슬롯의 파일, index, 브랜치는 그대로다. 파일이 없으면 HEAD 의 내용이다. 슬롯 잠금 안에서 부른다.
+pub fn content_of(ctx: &Ctx, slot: &str, tree: &Path, files: &[String]) -> Result<Content, PmError> {
+    let scratch = empty_scratch(&ctx.home, slot)?;
+    let mut inner = Vec::new();
+    let groups = by_repo(ctx.git, tree, files)?;
+    for (index, (path, inside)) in groups.into_iter().filter(|(path, inside)| path.is_empty() || !inside.is_empty()).enumerate() {
+        let root = tree.join(&path);
+        let mut edits = Edits::in_repo(&root);
+        for file in &inside {
+            edits.include(&root.join(file))?;
+        }
+        let tmp = scratch.join(index.to_string());
+        std::fs::create_dir_all(&tmp).map_err(|error| EngineError::from(FsError::io(error, &tmp)))?;
+        let (commit, tree) = match make_commit(ctx.git, &tmp, "시험할 내용", &edits)? {
+            Some(made) => (made.commit, made.tree),
+            None => (git_ok(ctx.git, &root, &["rev-parse", "HEAD"])?.trim().to_string(), git_ok(ctx.git, &root, &["rev-parse", "HEAD^{tree}"])?.trim().to_string()),
+        };
+        if path.is_empty() {
+            force_rmtree(&scratch).map_err(EngineError::from)?;
+            return Ok(Content { commit, tree, inner });
+        }
+        inner.push(InnerContent { path, commit, tree });
+    }
+    unreachable!("바깥 저장소는 언제나 있다")
+}
+
 // ── 시험 (10.3절) ─────────────────────────────────────────────────────────
 
 /// 제출할 때 돌린 시험들과 그 출력을 덧붙인 파일.
@@ -127,11 +241,64 @@ pub fn split_changes(
 pub struct TestsRun {
     pub tests: Vec<(String, i64)>,
     pub log: PathBuf,
+    /// 시험을 돌린 모듈의 이름들. 전체 시험이면 비어 있다.
+    pub names: Vec<String>,
+    /// 시험이 없는 모듈의 이름들.
+    pub no_tests: Vec<String>,
+    /// 저장소의 전체 시험인가.
+    pub whole: bool,
 }
 
-/// 커밋할 파일 `files` 때문에 돌릴 시험을 슬롯에서 돌린다. 모듈 문서가 없는 홈에서는 저장소의 검증 명령 하나다. 검증하지 않기로 한
-/// 저장소면 빈 목록, 정하지 않았으면 거절이다.
-pub fn run_submit_tests(ctx: &Ctx, slot: &str, tree: &Path, _files: &[String], log: &Path) -> Result<TestsRun, PmError> {
+/// 이 파일들을 커밋할 때 돌릴 시험. 읽을 수 없는 모듈 문서가 있으면 어느 시험이 빠졌는지 모르므로 거절이다.
+pub fn test_plan(ctx: &Ctx, repo: &str, files: &[String]) -> Result<TestPlan, PmError> {
+    let found = module_docs(&ctx.home)?;
+    if let Some(problem) = found.unread.iter().find(|problem| problem.concerns(repo)) {
+        return Err(PmError::Reject(format!("멈춤: 모듈 문서를 읽을 수 없어 돌릴 시험을 정하지 못한다. {problem}. PM 에게 알린다: `pm session send pm '<글>'`")));
+    }
+    Ok(tests_for(&found.docs, repo, files))
+}
+
+/// 계획의 시험을 돌린다. 첫 실패에서 멈춘다. `others` 는 슬롯에 남은 다른 변경의 수다. 0 이면 슬롯에서, 아니면 `content` 만 꺼낸 사본에서 돈다.
+/// 검증하지 않기로 한 저장소면 빈 목록, 검증 방법을 정하지 않았으면 거절이다.
+pub fn run_submit_tests(ctx: &Ctx, slot: &str, tree: &Path, plan: &TestPlan, content: &Content, others: usize, log: &Path) -> Result<TestsRun, PmError> {
+    let mut ran = TestsRun { tests: Vec::new(), log: log.to_path_buf(), names: Vec::new(), no_tests: Vec::new(), whole: *plan == TestPlan::Whole };
+    let mut commands: Vec<String> = Vec::new();
+    match plan {
+        TestPlan::Whole => commands.extend(whole_command(ctx, slot)?),
+        TestPlan::Modules(modules) => {
+            for (name, test) in modules {
+                match test {
+                    Some(test) => {
+                        ran.names.push(name.clone());
+                        if !commands.contains(test) {
+                            commands.push(test.clone());
+                        }
+                    }
+                    None => ran.no_tests.push(name.clone()),
+                }
+            }
+        }
+    }
+    if commands.is_empty() {
+        return Ok(ran);
+    }
+    let what = if ran.whole { "전체".to_string() } else { ran.names.join(", ") };
+    let place = if others == 0 { String::new() } else { format!(" (사본에서. 이 슬롯에 남의 변경 {others}개)") };
+    ctx.out.line(&format!("시험 시작: {what}{place}"));
+    ctx.out.flush();
+    let at = if others == 0 { tree.to_path_buf() } else { prepare(ctx, slot, tree, content)? };
+    for command in commands {
+        let code = run_logged(ctx, &at, &command, log)?;
+        ran.tests.push((command, code));
+        if code != 0 {
+            break;
+        }
+    }
+    Ok(ran)
+}
+
+/// 저장소의 검증 명령. 검증하지 않기로 했으면 None 이다.
+fn whole_command(ctx: &Ctx, slot: &str) -> Result<Option<String>, PmError> {
     let records = read_records(&ctx.home).map_err(EngineError::from)?;
     let Some(lease) = records.leases.iter().find(|lease| lease.slot == slot) else {
         return Err(PmError::Reject(format!("멈춤: {slot} 이 대여 기록에 없다")));
@@ -140,20 +307,14 @@ pub fn run_submit_tests(ctx: &Ctx, slot: &str, tree: &Path, _files: &[String], l
         SlotOpError::Pm(error) => error,
         SlotOpError::Refused(refusal) => PmError::Reject(format!("멈춤: {refusal}")),
     })?;
-    let tests = match resolved.value {
-        None => {
-            return Err(PmError::Reject(format!(
-                "멈춤: 저장소 {} 의 검증 방법을 정하지 않았다. PM 에게 부탁한다: `pm session send pm '<부탁>'` (`pm config verify {}`)",
-                lease.repo, lease.repo
-            )))
-        }
-        Some(VerifyValue::None) => Vec::new(),
-        Some(VerifyValue::Command(command)) => {
-            let code = run_logged(ctx, tree, &command, log)?;
-            vec![(command, code)]
-        }
-    };
-    Ok(TestsRun { tests, log: log.to_path_buf() })
+    match resolved.value {
+        None => Err(PmError::Reject(format!(
+            "멈춤: 저장소 {} 의 검증 방법을 정하지 않았다. PM 에게 부탁한다: `pm session send pm '<부탁>'` (`pm config verify {}`)",
+            lease.repo, lease.repo
+        ))),
+        Some(VerifyValue::None) => Ok(None),
+        Some(VerifyValue::Command(command)) => Ok(Some(command)),
+    }
 }
 
 // ── 커밋 (8.3절) ──────────────────────────────────────────────────────────
@@ -163,6 +324,72 @@ pub fn run_submit_tests(ctx: &Ctx, slot: &str, tree: &Path, _files: &[String], l
 pub enum CommitOutcome {
     Made { sha: String, patch: String },
     Refused(String),
+    /// 시험하는 동안 내용이 바뀐 파일. 커밋하지 않았다.
+    Changed(Vec<String>),
+    /// 커밋했으나 커밋 훅이 내용을 바꿔 시험한 것과 다르다.
+    Differs { sha: String, patch: String, paths: Vec<String> },
+}
+
+/// 시험한 내용을 커밋한다. 내용을 다시 만들어 달라졌으면 커밋하지 않는다. 안쪽 저장소는 깊은 것부터 `branch` 에 커밋하고, 바깥 커밋이 그것을
+/// 가리킨다. 슬롯 잠금 안에서 부른다.
+pub fn commit_content(ctx: &Ctx, slot: &str, tree: &Path, branch: &str, files: &[String], tested: &Content, message: &str) -> Result<CommitOutcome, PmError> {
+    let now = content_of(ctx, slot, tree, files)?;
+    let mut changed = Vec::new();
+    for (before, after) in tested.inner.iter().zip(&now.inner) {
+        changed.extend(different_paths(ctx.git, tree, &before.path, &before.tree, &after.tree)?);
+    }
+    changed.extend(different_paths(ctx.git, tree, "", &tested.tree, &now.tree)?);
+    if !changed.is_empty() {
+        return Ok(CommitOutcome::Changed(changed));
+    }
+    let scratch = empty_scratch(&ctx.home, slot)?;
+    let made = commit_repos(ctx, tree, branch, files, &now, message, &scratch.join("paths"));
+    force_rmtree(&scratch).map_err(EngineError::from)?;
+    made
+}
+
+/// 저장소마다의 커밋. 안쪽의 깊은 것부터이고 바깥이 끝이다.
+fn commit_repos(ctx: &Ctx, tree: &Path, branch: &str, files: &[String], now: &Content, message: &str, scratch: &Path) -> Result<CommitOutcome, PmError> {
+    let mut groups = by_repo(ctx.git, tree, files)?;
+    let mut committed: Vec<String> = Vec::new();
+    let mut differs = Vec::new();
+    for at in 0..groups.len() {
+        let (path, inside) = groups[at].clone();
+        if !path.is_empty() && inside.is_empty() {
+            continue;
+        }
+        let root = tree.join(&path);
+        let expected = match now.inner.iter().find(|inner| inner.path == path) {
+            Some(inner) => inner.tree.clone(),
+            None if path.is_empty() => now.tree.clone(),
+            // 더 안쪽을 가리키는 커밋만 바뀌는 저장소다.
+            None => git_ok(ctx.git, &root, &["rev-parse", "HEAD^{tree}"])?.trim().to_string(),
+        };
+        if !path.is_empty() {
+            attach_work_branch(ctx.git, &root, branch)?;
+        }
+        let (sha, patch) = match commit_files(ctx, &root, &inside, message, scratch)? {
+            CommitOutcome::Made { sha, patch } => (sha, patch),
+            refused => return Ok(refused),
+        };
+        // 가리키는 커밋은 시험할 때 사본에 직접 놓았으므로 견주지 않는다.
+        differs.extend(different_paths(ctx.git, tree, &path, &expected, &sha)?.into_iter().filter(|found| !committed.contains(found)));
+        if path.is_empty() {
+            return Ok(if differs.is_empty() { CommitOutcome::Made { sha, patch } } else { CommitOutcome::Differs { sha, patch, paths: differs } });
+        }
+        let (name, holder) = groups[at + 1..].iter_mut().find_map(|(outer, inside)| Some((inside_of(outer, &path)?.to_string(), inside))).expect("바깥 저장소는 모두 담는다");
+        if !holder.contains(&name) {
+            holder.push(name);
+        }
+        committed.push(path);
+    }
+    unreachable!("바깥 저장소는 언제나 있다")
+}
+
+/// 저장소 하나(슬롯 뿌리에서의 경로)의 두 트리에서 다른 파일들. 슬롯 뿌리 기준이다.
+fn different_paths(git: &dyn GitRunner, tree: &Path, repo: &str, before: &str, after: &str) -> Result<Vec<String>, EngineError> {
+    let out = git_ok(git, &tree.join(repo), &["diff-tree", "-r", "-z", "--name-only", "--no-renames", before, after])?;
+    Ok(out.split('\0').filter(|name| !name.is_empty()).map(|name| if repo.is_empty() { name.to_string() } else { format!("{repo}/{name}") }).collect())
 }
 
 /// 경로 목록 파일을 지운다. 이미 없으면 된 것이다.
@@ -183,10 +410,10 @@ fn write_paths(scratch: &Path, paths: &[String]) -> Result<String, EngineError> 
     Ok(format!("--pathspec-from-file={}", display(scratch)))
 }
 
-/// `files`(슬롯 뿌리 기준, 지운 파일 포함)만 커밋한다. 다른 변경과 남이 index 에 올린 것은 그대로다. 경로가 많아도 명령 줄이 넘치지
+/// `files`(저장소 `tree` 의 뿌리 기준, 지운 파일 포함)만 커밋한다. 다른 변경과 남이 index 에 올린 것은 그대로다. 경로가 많아도 명령 줄이 넘치지
 /// 않게 `scratch` 파일로 준다.
-pub fn commit_files(ctx: &Ctx, tree: &Path, files: &[String], message: &str, scratch: &Path) -> Result<CommitOutcome, PmError> {
-    let added: Vec<String> = slot_changes(ctx.git, tree)?
+fn commit_files(ctx: &Ctx, tree: &Path, files: &[String], message: &str, scratch: &Path) -> Result<CommitOutcome, PmError> {
+    let added: Vec<String> = repo_changes(ctx.git, tree)?
         .into_iter()
         .filter(|change| change.code == UNTRACKED && files.contains(&change.path))
         .map(|change| change.path)
@@ -266,7 +493,7 @@ pub fn remove_files(ctx: &Ctx, row: &SessionRow, paths: &[PathBuf]) -> Result<Re
             Err(error) => return Err(EngineError::from(FsError::io(error, path)).into()),
         }
         let place = own_place(&ctx.home, path)?;
-        if let Some(refused) = (!row.is_pm()).then(|| write_refusal(row, &place)).flatten() {
+        if let Some(refused) = if row.is_pm() { None } else { write_refusal(&ctx.home, &records, row, &place)? } {
             problems.push(refused);
             continue;
         }
@@ -280,7 +507,7 @@ pub fn remove_files(ctx: &Ctx, row: &SessionRow, paths: &[PathBuf]) -> Result<Re
             problems.push(format!("{key} 는 git 이 추적하지 않고 이 세션이 만들지도 않은 파일이라 되살릴 수 없다. 지워야 하면 사용자에게 부탁한다"));
             continue;
         }
-        match edit_target(ctx, &records, row, &slot, &key)? {
+        match edit_target(ctx, &records, row, Some(&slot), &key)? {
             Ok(mark) => marks.push(mark),
             Err(refused) => problems.push(refused),
         }

@@ -141,7 +141,7 @@ fn lower_suffix(path: &str) -> String {
 }
 
 /// `_is_changed_test_path` — 바뀐 경로가 시험 파일인가.
-fn is_changed_test_path(path: &str) -> bool {
+pub fn is_changed_test_path(path: &str) -> bool {
     let parts: Vec<&str> = path_parts(py_strip(path)).collect();
     let name = parts.last().copied().unwrap_or("");
     parts.iter().any(|part| TEST_DIRECTORY_NAMES.contains(part))

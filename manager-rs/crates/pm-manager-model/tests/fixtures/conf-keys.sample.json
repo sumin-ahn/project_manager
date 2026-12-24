@@ -31,6 +31,8 @@
     "delegate.architect.fallback": "설계(대체)",
     "delegate.code-reviewer": "검토(보통)",
     "delegate.code-reviewer.fallback": "검토(대체)",
+    "delegate.qa": "시험(보통)",
+    "delegate.qa.fallback": "시험(대체)",
     "additional_reviewer": "교차 검토"
   },
   "unit_fields": {
@@ -1603,6 +1605,200 @@
           },
           "recommended": null,
           "unit": "delegate.code-reviewer.fallback",
+          "governed_by": {
+            "key": "delegate.enabled",
+            "on": [
+              "true",
+              "1",
+              "yes",
+              "on"
+            ],
+            "reason": "위임 사용이 켜져 있어야 쓰입니다."
+          }
+        },
+        {
+          "key": "delegate.qa.harness",
+          "default": null,
+          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "choices": {
+            "depends_on": null,
+            "values": {
+              "": [
+                "claude",
+                "codex",
+                "opencode"
+              ]
+            },
+            "fetch": null,
+            "free_text": false
+          },
+          "recommended": null,
+          "unit": "delegate.qa",
+          "governed_by": {
+            "key": "delegate.enabled",
+            "on": [
+              "true",
+              "1",
+              "yes",
+              "on"
+            ],
+            "reason": "위임 사용이 켜져 있어야 쓰입니다."
+          }
+        },
+        {
+          "key": "delegate.qa.model",
+          "default": null,
+          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "choices": {
+            "depends_on": "delegate.qa.harness",
+            "values": {},
+            "fetch": {
+              "command": "delegate models",
+              "arg": "harness"
+            },
+            "free_text": true
+          },
+          "recommended": null,
+          "unit": "delegate.qa",
+          "governed_by": {
+            "key": "delegate.enabled",
+            "on": [
+              "true",
+              "1",
+              "yes",
+              "on"
+            ],
+            "reason": "위임 사용이 켜져 있어야 쓰입니다."
+          }
+        },
+        {
+          "key": "delegate.qa.reasoning",
+          "default": null,
+          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "choices": {
+            "depends_on": "delegate.qa.harness",
+            "values": {
+              "codex": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "claude": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "fetch": {
+              "command": "delegate models",
+              "arg": "harness",
+              "variants_of": "delegate.qa.model"
+            },
+            "free_text": false
+          },
+          "recommended": null,
+          "unit": "delegate.qa",
+          "governed_by": {
+            "key": "delegate.enabled",
+            "on": [
+              "true",
+              "1",
+              "yes",
+              "on"
+            ],
+            "reason": "위임 사용이 켜져 있어야 쓰입니다."
+          }
+        },
+        {
+          "key": "delegate.qa.fallback.harness",
+          "default": null,
+          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
+          "choices": {
+            "depends_on": null,
+            "values": {
+              "": [
+                "claude",
+                "codex",
+                "opencode"
+              ]
+            },
+            "fetch": null,
+            "free_text": false
+          },
+          "recommended": null,
+          "unit": "delegate.qa.fallback",
+          "governed_by": {
+            "key": "delegate.enabled",
+            "on": [
+              "true",
+              "1",
+              "yes",
+              "on"
+            ],
+            "reason": "위임 사용이 켜져 있어야 쓰입니다."
+          }
+        },
+        {
+          "key": "delegate.qa.fallback.model",
+          "default": null,
+          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
+          "choices": {
+            "depends_on": "delegate.qa.fallback.harness",
+            "values": {},
+            "fetch": {
+              "command": "delegate models",
+              "arg": "harness"
+            },
+            "free_text": true
+          },
+          "recommended": null,
+          "unit": "delegate.qa.fallback",
+          "governed_by": {
+            "key": "delegate.enabled",
+            "on": [
+              "true",
+              "1",
+              "yes",
+              "on"
+            ],
+            "reason": "위임 사용이 켜져 있어야 쓰입니다."
+          }
+        },
+        {
+          "key": "delegate.qa.fallback.reasoning",
+          "default": null,
+          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
+          "choices": {
+            "depends_on": "delegate.qa.fallback.harness",
+            "values": {
+              "codex": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "claude": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "fetch": {
+              "command": "delegate models",
+              "arg": "harness",
+              "variants_of": "delegate.qa.fallback.model"
+            },
+            "free_text": false
+          },
+          "recommended": null,
+          "unit": "delegate.qa.fallback",
           "governed_by": {
             "key": "delegate.enabled",
             "on": [

@@ -44,7 +44,8 @@ const PATTERN_TABLE_HEAD: &str = "패턴 키군 (`<...>` 자리 목록은 코드
 /// 모델 목록을 불러오는 조회 명령(`_MODEL_FETCH`).
 const MODEL_FETCH: [(&str, &str); 2] = [("command", "delegate models"), ("arg", "harness")];
 /// 역할 묶음의 줄 이름(`_ROLE_LABELS`).
-const ROLE_LABELS: [(&str, &str); 4] = [("developer", "구현"), ("researcher", "조사"), ("architect", "설계"), ("code-reviewer", "검토")];
+const ROLE_LABELS: [(&str, &str); 5] =
+    [("developer", "구현"), ("researcher", "조사"), ("architect", "설계"), ("code-reviewer", "검토"), ("qa", "시험")];
 /// 묶음 칸 이름(`_ROLE_FIELD_LABELS`).
 const ROLE_FIELD_LABELS: [(&str, &str); 3] = [("harness", "도구"), ("model", "모델"), ("reasoning", "생각 깊이")];
 /// 티어 이름(`_TIER_LABELS`).

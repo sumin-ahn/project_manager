@@ -15,7 +15,7 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_infra::clock::today_local;
 use pm_infra::ctx::Ctx;
 use pm_infra::doc_affected::{directory_touch_location, files_for_directory_touch_in, pages_for_touches, touch_checkout, uncovered_path_groups};
-use pm_infra::doc_lint::{lint_pages, OVERSIZED_LINES};
+use pm_infra::doc_lint::{lint_modules, lint_pages, ModuleLint, OVERSIZED_LINES};
 use pm_infra::doc_page_store::{load_error, load_pages, write_draft_page, DraftInput, Page};
 use pm_infra::doc_staleness::page_stale;
 use pm_infra::freshness_lint::{freshness_owner_repo, DocCtx};
@@ -103,7 +103,7 @@ pub fn domain_command() -> Command {
         .subcommand(affected)
         .subcommand(capture)
         .subcommand(draft)
-        .subcommand(Command::new("lint").about("domain lint — freshness finding (advisory·exit 0)"))
+        .subcommand(Command::new("lint").about("페이지의 낡음·크기·이력(알림)과 모듈 문서의 문제·겹침(있으면 종료 1)"))
 }
 
 fn text(matches: &ArgMatches, id: &str) -> Option<String> {
@@ -388,14 +388,21 @@ fn cmd_lint(doc: &DocCtx) -> Result<Exit, PmError> {
     let pages = pages_of(doc)?;
     let owner_repo = |page: &Page| -> Result<Option<PathBuf>, EngineError> { Ok(freshness_owner_repo(doc, &page.repo)?.ok()) };
     let findings = lint_pages(doc, &pages, &owner_repo, OVERSIZED_LINES)?;
-    if findings.is_empty() {
+    let modules = lint_modules(doc)?;
+    if findings.is_empty() && modules == ModuleLint::default() {
         doc.out.line("✓ domain freshness 양호");
         return Ok(Exit::Success);
     }
     for (kind, page, detail) in &findings {
         doc.out.line(&format!("  {kind}  ·  {page}  ·  {detail}"));
     }
-    Ok(Exit::Success)
+    for problem in &modules.problems {
+        doc.out.line(&format!("  {}  ·  {}  ·  {}", problem.kind, problem.path, problem.text));
+    }
+    for (path, reason) in &modules.unchecked {
+        doc.out.line(&format!("  module-unchecked  ·  {path}  ·  {reason}"));
+    }
+    Ok(if modules.problems.is_empty() { Exit::Success } else { Exit::Rejected })
 }
 
 #[cfg(test)]

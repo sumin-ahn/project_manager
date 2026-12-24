@@ -565,7 +565,9 @@ pub fn remove_slot(ctx: &Ctx, slot: &str, force: bool, acked_branches: &BTreeSet
         let bare_git = SlotGit::new(ctx.git, ctx.env, &bare_repo_path(&ctx.home, &target.repo))?;
         let drop_row = |leases: &mut Vec<Lease>| -> Result<(), SlotOpError> {
             leases.retain(|lease| lease.slot != slot);
-            write_rows(ctx, leases)
+            write_rows(ctx, leases)?;
+            // 그 슬롯의 시험 사본은 슬롯의 저장소를 빌려 써서 혼자 남아도 쓸모가 없다.
+            Ok(crate::test_copy::remove(&ctx.home, slot).map(drop)?)
         };
         if !path_exists(&path)? {
             bare_git.run_checked(&["worktree", "prune"])?;

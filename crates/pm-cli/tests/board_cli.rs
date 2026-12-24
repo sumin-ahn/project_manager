@@ -560,7 +560,7 @@ fn show_runs_each_read_query_once() {
 fn developer_round_with_commented_block(depth: usize) -> String {
     let arrays = depth - 1;
     format!(
-        "## 구현 보충 (developer · 2026-12-10)\n\n## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n\n<!--\n```pm-review-disposition-v1\n{{\"a\":{}{}}}\n```\n-->\n",
+        "## 구현 보충 (developer · 2026-12-10)\n\n## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n\n## 배운 점\n- <모듈 문서에 남길 사실을 한 건씩. 없으면 \"없음\">\n\n<!--\n```pm-review-disposition-v1\n{{\"a\":{}{}}}\n```\n-->\n",
         "[".repeat(arrays),
         "]".repeat(arrays)
     )

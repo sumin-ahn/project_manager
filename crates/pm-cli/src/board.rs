@@ -25,6 +25,8 @@ use pm_infra::paths::{
     board_root_at, display, has_area_registry, home_at, resolve_read_board, tickets_dir,
 };
 use pm_infra::lease_store::{session_name, user_name};
+use pm_infra::session_board::{hidden_line, hidden_rounds};
+use pm_infra::session_store::caller;
 use pm_infra::stores::{areas_rows, load_rounds, RoundsLoadError};
 use pm_infra::ticket_access::{distinct_ticket_users, validate_actor_task};
 use pm_infra::ticket_store::{find_ticket, load_ticket_soft, name_order, FindTicketError};
@@ -229,7 +231,12 @@ pub fn cmd_show(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
     out.line(&format!("-- {id} ({status}/) --\n"));
     let body = pm_infra::fs::read_text(&path).map_err(EngineError::from)?;
     out.line(&body);
-    let rounds = match load_rounds(&tickets_dir(home), id) {
+    // 판정을 내지 않은 리뷰 세션에는 그 티켓의 구현 라운드를 보이지 않는다.
+    let hidden = match caller(&ctx.home, env)? {
+        Some(row) => hidden_rounds(ctx, &row)?,
+        None => Vec::new(),
+    };
+    let mut rounds = match load_rounds(&tickets_dir(home), id) {
         Ok(r) => r,
         Err(RoundsLoadError::Rounds(e)) => {
             out.err_line(&format!("⚠ 라운드 조회 실패: {e}"));
@@ -237,6 +244,11 @@ pub fn cmd_show(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
         }
         Err(RoundsLoadError::Engine(error)) => return Err(error.into()),
     };
+    let all = rounds.len();
+    rounds.retain(|round| !hidden.iter().any(|(ticket, file)| ticket == id && *file == round.file_name));
+    if rounds.len() < all {
+        out.line(&hidden_line(all - rounds.len()));
+    }
     if !rounds.is_empty() {
         out.line(&format!("-- 라운드 {}건 --\n", rounds.len()));
         out.line(&render_rounds_for_show(&rounds));
