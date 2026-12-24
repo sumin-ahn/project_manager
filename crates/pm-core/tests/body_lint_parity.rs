@@ -11,7 +11,7 @@ use pm_core::body_lint::{
 use pm_core::markdown_text::{strip_code, strip_fenced};
 use pm_pycompat::pyfmt::py_splitlines;
 use pm_pycompat::pyjson::{loads, JValue};
-use pm_pycompat::pyyaml::{safe_load, Value};
+use pm_pycompat::pyyaml::Value;
 
 const FIXTURE: &str = include_str!("fixtures/body_lint_cases.hex");
 const GROUPS: [&str; 3] = ["format", "citations", "fence"];
@@ -66,15 +66,11 @@ fn format_issues_match_python() {
     let mut failures = Vec::new();
     for (_, input, want) in rows.iter().filter(|(group, _, _)| group == "format") {
         let args = items(input);
-        let (body, strict, design_yaml) = (text(&args[0]), matches!(args[1], JValue::Bool(true)), text(&args[2]));
-        let fm = safe_load(design_yaml).unwrap();
-        let design = match &fm {
-            Value::Map(_) => fm.get("design"),
-            _ => None,
-        };
-        let got = format_issues(TID, body, strict, design);
+        let (body, strict) = (text(&args[0]), matches!(args[1], JValue::Bool(true)));
+        // Python 판은 빈 `touches` 를 보지 않는다.
+        let got = format_issues(TID, body, strict, Some(&Value::Str("none".into())));
         if !same_issues(want, &got) {
-            failures.push(format!("strict={strict} design={design_yaml:?}\n{body}\nwant {want:?}\ngot {got:?}"));
+            failures.push(format!("strict={strict}\n{body}\nwant {want:?}\ngot {got:?}"));
         }
         checked += 1;
     }

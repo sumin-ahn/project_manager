@@ -1,307 +1,206 @@
-//! `regression run|check` (Python `cli/regression_cmd.py` 의 회귀 몫).
+//! `regression run|check`. 전체 시험을 돌리거나 그 기록을 본다.
 //!
-//! 대상 트리는 `--task` 의 슬롯, `--cwd` 의 폴더, 둘 다 없으면 PM 홈이다. 둘 다 없고 대여 중인 work 슬롯이 둘 이상이면 슬롯마다
-//! 자기 적용 값으로 순회한다. run 은 검증 명령을 대상 트리에서 띄워 rc 0 만 pass 로 기록하고(실행 앞뒤 HEAD 가 다르면 fail), check
-//! 는 같은 트리·HEAD·명령의 green 기록만 통과시킨다. 빈 `--cwd` 는 거절한다(D6). `--cwd` 와 순회 슬롯은 git 을 부르기 전에 슬롯
-//! `.git` 을 확인한다(`slot_worktree_at`, `.git` 없는 대여 슬롯은 엔진 오류).
+//! 대상은 `--cwd`, `--task`, 부른 세션이 맡은 일의 슬롯, PM 홈의 차례다. push 훅도 같은 함수(`test_tree`)를 쓴다.
 
 use crate::cli::{RegressionAction, RegressionArgs};
+use crate::session_cmd::{interrupt_guard, stop};
 use crate::task_args::{execution_actor, resolve_task_workspace_cwd};
-use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::handoff_text::source_label;
-use pm_core::identity_args::Workspace;
-use pm_core::regression_rules::{core_record_green, core_record_stale, short, slot_state_label};
+use pm_core::exit::{Exit, PmError};
+use pm_core::regression_rules::Verdict;
+use pm_core::session_rules::{parse_session_name, SessionRole};
+use pm_core::shell_render::shlex_quote;
+use pm_core::worktree_records::SessionRow;
 use pm_infra::ctx::Ctx;
-use pm_infra::git::git_head_at;
-use pm_infra::paths::{display, slot_path};
-use pm_infra::regression::{
-    absolute_text, applied_command, core_record, leased_regression_workspaces, read_core_record, regression_slot_state,
-    slot_check_error, tree_verification, SlotState, TreeVerificationError,
-};
-use pm_infra::regression_store::{regression_flag_for, resolve_regression_flag, write_regression_flag, LiveTestMode};
-use pm_infra::verification::{resolve, run};
-use pm_infra::worktree_pool::{slot_worktree_at, SlotOpError, SlotRefusal};
-use pm_pycompat::pyjson::{py_str_value, JValue};
+use pm_infra::paths::display;
+use pm_infra::regression::{absolute_text, full_tests, judged, slot_check_error, subject, NoSubject, Ran, Shown, Subject};
+use pm_infra::session_board::records_of;
+use pm_infra::session_commit::with_slot_lock;
+use pm_infra::session_store::{caller, sessions_in_env};
+use pm_infra::worktree_pool::slot_worktree_at;
 use std::path::{Path, PathBuf};
 
 const NOT_A_TARGET: &str = "regression: 검증 대상 아님(PM 홈이 담은 등록 저장소가 없다). 실행·기록하지 않는다.";
-const BROKEN_SIDECAR: &str = "regression: 보호 훅 engine-root 기록 자리가 무효다. 실행·기록하지 않는다.";
-const TASK_WITH_CWD: &str =
-    "[중단] --task 모드에서는 --cwd를 명시할 수 없다, 외부 경로 override를 허용하지 않는다. 기존 repo/slot 좌표로 선택하라.";
-const EMPTY_CWD: &str = "[중단] regression 의 --cwd 경로가 비어 있다. 검증할 코드 트리 경로를 지정하라.";
+const TASK_WITH_CWD: &str = "[중단] --cwd 는 --task, --repo, --slot 과 함께 쓸 수 없다. 대상은 하나로 고른다.";
+/// 대여 줄의 상태와 역할.
+const LEASED: &str = "leased";
+const ROLE_WORK: &str = "work";
 
-/// `_unset_text(repo, slot)` — 정하는 명령 둘(저장소 대상), 대상이 슬롯이면 슬롯 대상 하나를 덧붙인다.
-fn unset_text(repo: &str, slot: Option<&str>) -> String {
-    let text = format!(
-        "regression: 검증 방법을 정하지 않았다({}). 정하는 명령: `pm config verify {repo} none`(검증 없음) 또는 `pm config verify {repo} \"command: <명령>\"`.",
-        slot.unwrap_or(repo)
-    );
-    match slot {
-        Some(slot) => format!("{text} 이 슬롯만 정하려면 `pm config verify {slot} <값>`."),
-        None => text,
+/// 전체 시험과 실제 환경 시험의 대상. `named` 가 거짓이면 부르는 쪽이 대상을 적지 않아 PM 홈을 고른 것이다.
+pub(crate) struct Target {
+    pub tree: PathBuf,
+    named: bool,
+}
+
+/// 명령에 적은 대상이나 이 세션이 맡은 일의 슬롯, 없으면 PM 홈.
+pub(crate) fn target(ctx: &Ctx, command: &str, cwd: Option<&str>, repo: Option<&str>, slot: Option<i64>, task: Option<&str>) -> Result<Target, PmError> {
+    let named = |tree| Target { tree, named: true };
+    if cwd.is_some() && (repo.is_some() || slot.is_some() || task.is_some()) {
+        return Err(PmError::Reject(TASK_WITH_CWD.into()));
     }
-}
-
-/// 슬롯 확인 실패를 명령 오류로.
-pub(crate) fn slot_checked(path: &Path) -> Result<(), PmError> {
-    slot_worktree_at(path).map_err(|error| PmError::Engine(slot_check_error(error)))
-}
-
-/// `_single_tree` — `--task` 의 슬롯(안내 줄을 쓴다), `--cwd` 의 폴더. 둘 다 없으면 None(순회 또는 PM 홈).
-fn single_tree(ctx: &Ctx, args: &RegressionArgs) -> Result<Option<PathBuf>, PmError> {
-    if let Some(task) = args.task.as_deref().filter(|task| !task.is_empty()) {
-        if args.cwd.is_some() {
-            return Err(PmError::Reject(TASK_WITH_CWD.into()));
+    if let Some(identity) = execution_actor(ctx, repo, slot, task)? {
+        let task = identity.task.clone().expect("실행 정체성은 task 를 가진다");
+        let tree = resolve_task_workspace_cwd(ctx, &identity, &task)?;
+        ctx.out.line(&format!("{command}: 작업공간(task {task}) → {}", display(&tree)));
+        return Ok(named(tree));
+    }
+    if let Some(cwd) = cwd {
+        if cwd.is_empty() {
+            return Err(PmError::Reject(format!("[중단] {command} 의 --cwd 경로가 비어 있다. 검증할 코드 트리 경로를 지정하라.")));
         }
-        let identity = execution_actor(ctx, args.repo.as_deref(), args.slot, Some(task))?.expect("task 가 있으면 실행 정체성이 있다");
-        let tree = resolve_task_workspace_cwd(ctx, &identity, task)?;
-        ctx.out.line(&format!("regression: 작업공간(task {task}) → {}", display(&tree)));
-        return Ok(Some(tree));
+        let tree = absolute_text(ctx.cwd, cwd);
+        slot_worktree_at(&tree).map_err(slot_check_error)?;
+        return Ok(named(tree));
     }
-    execution_actor(ctx, args.repo.as_deref(), args.slot, args.task.as_deref())?;
-    let Some(cwd) = args.cwd.as_deref() else { return Ok(None) };
-    if cwd.is_empty() {
-        return Err(PmError::Reject(EMPTY_CWD.into()));
-    }
-    let tree = absolute_text(ctx.cwd, cwd);
-    slot_checked(&tree)?;
-    Ok(Some(tree))
+    let mut slots: Vec<String> = caller(&ctx.home, ctx.env)?.into_iter().flat_map(|row| row.work).filter_map(|work| work.slot).collect();
+    slots.sort_unstable();
+    slots.dedup();
+    Ok(match slots.as_slice() {
+        [slot] => named(pm_infra::paths::slot_path(&ctx.home, slot)),
+        _ => Target { tree: ctx.home.root.clone(), named: false },
+    })
 }
 
-/// `[중단] <글>` 과 rc 1.
-fn stop(ctx: &Ctx, text: impl std::fmt::Display) -> Exit {
-    ctx.out.err_line(&format!("[중단] {text}"));
-    Exit::Rejected
-}
-
-/// `cmd_regression`.
+/// `pm board regression run|check`.
 pub(crate) fn cmd_regression(ctx: &Ctx, args: &RegressionArgs) -> Result<Exit, PmError> {
-    let tree = match single_tree(ctx, args)? {
-        Some(tree) => tree,
-        None => {
-            let workspaces = match leased_regression_workspaces(&ctx.home)? {
-                Ok(workspaces) => workspaces,
-                Err(error) => return Err(PmError::Reject(format!("[중단] {error}"))),
-            };
-            if workspaces.len() >= 2 {
-                return match args.action {
-                    RegressionAction::Run => multi_run(ctx, &workspaces),
-                    RegressionAction::Check => multi_check(ctx, &workspaces),
-                };
-            }
-            ctx.home.root.clone()
-        }
-    };
-    let judged = match tree_verification(ctx, &tree) {
-        Ok(judged) => judged,
-        Err(TreeVerificationError::Target(error)) => return Ok(stop(ctx, error)),
-        Err(TreeVerificationError::Notation(error)) => return Ok(stop(ctx, error)),
-        Err(TreeVerificationError::Pm(error)) => return Err(error),
-    };
-    let Some((repo, slot)) = judged.target else {
-        ctx.out.line(NOT_A_TARGET);
-        return Ok(Exit::Success);
-    };
-    let resolved = judged.resolved.expect("대상이면 적용 값을 해소했다");
-    if resolved.value.is_none() {
-        ctx.out.err_line(&unset_text(&repo, slot.as_deref()));
-        return Ok(Exit::Rejected);
+    let reason = args.after_failure.as_deref();
+    if reason.is_some() && args.action == RegressionAction::Check {
+        ctx.out.err_line("사용법: `--after-failure` 는 `pm board regression run` 에만 준다");
+        return Ok(Exit::UsageError);
     }
-    let Some(command) = applied_command(Some(&resolved)).map(str::to_string) else {
-        let source = source_label(resolved.source.expect("값이 있으면 출처가 있다"));
-        ctx.out.line(&format!("regression: 검증 없음(출처: {source}). 실행·기록하지 않는다."));
-        return Ok(Exit::Success);
-    };
+    if let Some(reason) = reason {
+        check_reason(ctx, reason)?;
+    }
+    let target = target(ctx, "regression", args.cwd.as_deref(), args.repo.as_deref(), args.slot, args.task.as_deref())?;
+    if !target.named {
+        refuse_unnamed(ctx, &target.tree)?;
+    }
     if args.action == RegressionAction::Check {
-        return check_tree(ctx, &tree, &command);
+        return check_tree(ctx, &target.tree);
     }
-    let (flag, mode) = resolve_regression_flag(&ctx.home, ctx.git, &tree)?;
-    if mode == LiveTestMode::Broken {
-        ctx.out.err_line(BROKEN_SIDECAR);
-        return Ok(Exit::Rejected);
+    let guard = interrupt_guard()?;
+    let slot = records_of(ctx)?.lease_at(&ctx.home, &target.tree)?.map(|lease| lease.slot.clone());
+    let run = || test_tree(ctx, &target.tree, reason, &|| guard.interrupted());
+    match slot {
+        Some(slot) => Ok(with_slot_lock(ctx, &slot, "전체 시험", &|| guard.interrupted(), run)?.unwrap_or(Exit::Interrupted)),
+        None => run(),
     }
-    run_and_record(ctx, &tree, &command, &flag, "regression", None)
 }
 
-/// `_run_and_record` — 대상 트리에서 명령을 띄우고 rc 로 green·red 를 기록한다. 실행 중 HEAD 가 바뀌면 rc 와 상관없이 `head-drift`
-/// red 다. 시작 HEAD 를 읽지 못하면 `head-drift` fail 기록과 rc 1.
-fn run_and_record(ctx: &Ctx, tree: &Path, command: &str, flag: &Path, label: &str, session: Option<&str>) -> Result<Exit, PmError> {
-    let tree_text = display(tree);
-    let expected = git_head_at(ctx.git, tree).map_err(EngineError::from)?;
-    if expected.is_empty() {
-        let record = core_record("", "fail", JValue::Str("head-drift".into()), &tree_text, command, session, ctx.clock);
-        write_regression_flag(flag, &record).map_err(EngineError::from)?;
-        ctx.out.err_line(&format!("{label}: 시작 HEAD 해소 실패({tree_text})"));
-        return Ok(Exit::Rejected);
+/// 까닭은 사용자의 터미널과 QA 세션만 적는다.
+fn check_reason(ctx: &Ctx, reason: &str) -> Result<(), PmError> {
+    let is_qa = |row: SessionRow| parse_session_name(&row.name).is_ok_and(|name| name.role == SessionRole::Qa);
+    if !sessions_in_env(ctx.env)?.is_empty() && !caller(&ctx.home, ctx.env)?.is_some_and(is_qa) {
+        return Err(stop("까닭은 QA 세션이나 사용자의 터미널에서만 적는다. `pm session assign qa <묶음> '<글>'`"));
     }
-    ctx.out.line(&format!("{label}: $ {command}  (cwd={tree_text})"));
-    let rc = run(ctx, tree, command)?;
-    let (mut status, mut recorded) = (if rc == 0 { "pass" } else { "fail" }, JValue::Int(i128::from(rc)));
-    if git_head_at(ctx.git, tree).map_err(EngineError::from)? != expected {
-        (status, recorded) = ("fail", JValue::Str("head-drift".into()));
+    if reason.trim().is_empty() {
+        return Err(stop("다시 돌리는 까닭이 비어 있다. 무엇 때문에 실패했는지 적는다"));
     }
-    let record = core_record(&expected, status, recorded.clone(), &tree_text, command, session, ctx.clock);
-    write_regression_flag(flag, &record).map_err(EngineError::from)?;
-    ctx.out.line(&format!("{label}: {status} (rc={}) @ {}", py_str_value(Some(&recorded)), short(&expected)));
-    Ok(if status == "pass" { Exit::Success } else { Exit::Rejected })
+    Ok(())
 }
 
-/// `_check_tree` — 같은 트리·HEAD·명령의 green 기록이면 rc 0, 아니면 rc 1. 명령은 띄우지 않는다.
-fn check_tree(ctx: &Ctx, tree: &Path, command: &str) -> Result<Exit, PmError> {
-    let (flag, mode) = resolve_regression_flag(&ctx.home, ctx.git, tree)?;
-    if mode == LiveTestMode::Broken {
-        ctx.out.err_line(BROKEN_SIDECAR);
-        return Ok(Exit::Rejected);
+/// 대상을 적지 않았고 PM 홈에 등록한 코드가 없는데 빌린 작업 슬롯이 있으면 거절이다. 무엇을 시험하려 했는지 알 수 없다.
+fn refuse_unnamed(ctx: &Ctx, tree: &Path) -> Result<(), PmError> {
+    if !matches!(subject_of(ctx, tree)?, Err(NoSubject::NotATarget)) {
+        return Ok(());
     }
-    let Some(data) = read_core_record(&flag, false)? else {
-        ctx.out.err_line("regression: 기록 없음. `pm board regression run` 필요.");
-        return Ok(Exit::Rejected);
+    let records = records_of(ctx)?;
+    let slots: Vec<&str> = records.leases.iter().filter(|lease| lease.state == LEASED && lease.role == ROLE_WORK).map(|lease| lease.slot.as_str()).collect();
+    if slots.is_empty() {
+        return Ok(());
+    }
+    Err(stop(format!("PM 홈에 등록한 코드가 없다. 시험할 폴더를 적는다: `pm board regression run --cwd <폴더>`. 빌린 슬롯: {}", slots.join(", "))))
+}
+
+/// 커밋한 내용(`HEAD`)의 전체 시험.
+pub(crate) fn subject_of(ctx: &Ctx, tree: &Path) -> Result<Result<Subject, NoSubject>, PmError> {
+    subject(ctx, tree, "HEAD")
+}
+
+/// 기록만 본다. 통과했거나 시험이 없는 저장소면 0 이다.
+fn check_tree(ctx: &Ctx, tree: &Path) -> Result<Exit, PmError> {
+    let subject = match subject_of(ctx, tree)? {
+        Ok(subject) => subject,
+        Err(problem) => return no_subject(ctx, problem),
     };
-    let tree_text = display(tree);
-    let head = git_head_at(ctx.git, tree).map_err(EngineError::from)?;
-    if head.is_empty() {
-        ctx.out.err_line(&format!("regression: stale({tree_text} 의 HEAD 해소 실패). 재실행 필요."));
-        return Ok(Exit::Rejected);
-    }
-    if let Some(stale) = core_record_stale(&data, &tree_text, &head, command, None) {
-        ctx.out.err_line(&format!("regression: stale({stale}). 재실행 필요."));
-        return Ok(Exit::Rejected);
-    }
-    if !core_record_green(&data) {
-        let rc = data.iter().find(|(key, _)| key == "rc").map(|(_, value)| value);
-        ctx.out.err_line(&format!("regression: RED @ {} (rc={}). push 차단.", short(&head), py_str_value(rc)));
-        return Ok(Exit::Rejected);
-    }
-    ctx.out.line(&format!("regression: green @ {}", short(&head)));
-    Ok(Exit::Success)
+    show_kept(ctx, &subject, &judged(ctx, &subject)?)
 }
 
-/// 순회 작업공간 하나의 계획 — 작업공간과 명령(None 이면 검증 없음).
-type Planned<'a> = Vec<(&'a Workspace, Option<String>)>;
-
-fn workspace_label(workspace: &Workspace) -> String {
-    format!("{}@{}", workspace.session.as_deref().unwrap_or(""), workspace.slot)
-}
-
-/// `_workspace_commands` — 슬롯마다 적용 값을 실행 전에 해소한다. 정하지 않은 슬롯은 안내 줄로 모은다. 표기 오류는 거절 글
-/// (`Err(Err(글))`), 그 밖은 엔진 오류다.
-fn workspace_commands<'a>(ctx: &Ctx, workspaces: &'a [Workspace]) -> Result<Result<(Vec<String>, Planned<'a>), String>, PmError> {
-    let mut unset = Vec::new();
-    let mut planned = Vec::new();
-    for workspace in workspaces {
-        let repo = workspace.repo.as_deref().unwrap_or("");
-        let resolved = match resolve(ctx, repo, Some(&workspace.slot)) {
-            Ok(resolved) => resolved,
-            Err(SlotOpError::Refused(SlotRefusal::VerifyNotation(error))) => return Ok(Err(format!("[중단] {error}"))),
-            Err(SlotOpError::Refused(refusal)) => return Err(EngineError::new(refusal.type_name(), refusal.to_string()).into()),
-            Err(SlotOpError::Pm(error)) => return Err(error),
-        };
-        if resolved.value.is_none() {
-            unset.push(unset_text(repo, Some(&workspace.slot)));
-            continue;
+fn no_subject(ctx: &Ctx, problem: NoSubject) -> Result<Exit, PmError> {
+    match problem {
+        NoSubject::NotATarget => {
+            ctx.out.line(NOT_A_TARGET);
+            Ok(Exit::Success)
         }
-        planned.push((workspace, applied_command(Some(&resolved)).map(str::to_string)));
+        NoSubject::Refused(reason) => Err(stop(reason)),
     }
-    Ok(Ok((unset, planned)))
 }
 
-fn no_verify_text(labels: &[String]) -> String {
-    if labels.is_empty() {
-        String::new()
+fn show_kept(ctx: &Ctx, subject: &Subject, verdict: &Verdict) -> Result<Exit, PmError> {
+    if matches!(verdict, Verdict::Passed(_) | Verdict::NoTests) {
+        ctx.out.line(&subject.verdict_text(verdict));
+        return Ok(Exit::Success);
+    }
+    for line in blocked_lines(subject, verdict) {
+        ctx.out.err_line(&line);
+    }
+    Ok(Exit::Rejected)
+}
+
+/// 통과가 아닌 판정과 그때 할 일.
+pub(crate) fn blocked_lines(subject: &Subject, verdict: &Verdict) -> Vec<String> {
+    let mut lines = vec![subject.verdict_text(verdict)];
+    if matches!(verdict, Verdict::Failed(_)) {
+        lines.push("같은 내용이라 다시 돌리지 않는다. 고치거나, 코드 밖의 원인이면 QA 가 까닭을 적고 다시 돌린다.".into());
+        lines.extend(retry_commands(subject));
     } else {
-        format!(" · 검증 없음 [{}]", labels.join(", "))
+        lines.push(format!("  pm board regression run --cwd {}", shlex_quote(&display(&subject.folder))));
     }
+    lines
 }
 
-/// 순회 계획을 세우고 정하지 않은 슬롯이 있으면 안내 줄을 쓴다(그때 None).
-fn plan<'a>(ctx: &Ctx, workspaces: &'a [Workspace]) -> Result<Result<Planned<'a>, Exit>, PmError> {
-    match workspace_commands(ctx, workspaces)? {
-        Err(line) => {
-            ctx.out.err_line(&line);
-            Ok(Err(Exit::Rejected))
-        }
-        Ok((unset, _)) if !unset.is_empty() => {
-            for line in unset {
-                ctx.out.err_line(&line);
-            }
-            Ok(Err(Exit::Rejected))
-        }
-        Ok((_, planned)) => Ok(Ok(planned)),
-    }
+/// QA 에게 맡기는 명령과 까닭을 적고 다시 돌리는 명령.
+pub(crate) fn retry_commands(subject: &Subject) -> [String; 2] {
+    let cluster = subject.cluster.as_deref().unwrap_or("<묶음>");
+    [
+        format!("  pm session assign qa {cluster} '<글>'"),
+        format!("  pm board regression run --cwd {} --after-failure '<까닭>'", shlex_quote(&display(&subject.folder))),
+    ]
 }
 
-/// `_regression_multi_check` — 명령 실행 슬롯이 모두 green 이면 rc 0. 정하지 않은 슬롯이 있으면 rc 1. 실행하지 않는다.
-fn multi_check(ctx: &Ctx, workspaces: &[Workspace]) -> Result<Exit, PmError> {
-    let planned = match plan(ctx, workspaces)? {
-        Ok(planned) => planned,
-        Err(exit) => return Ok(exit),
+/// 폴더의 커밋한 내용의 전체 시험. 통과한 기록이 있으면 돌리지 않고, 실패한 기록은 까닭이 있을 때만 다시 돌린다. push 훅도 이것을 부른다.
+pub(crate) fn test_tree(ctx: &Ctx, tree: &Path, after_failure: Option<&str>, stopped: &dyn Fn() -> bool) -> Result<Exit, PmError> {
+    let subject = match subject_of(ctx, tree)? {
+        Ok(subject) => subject,
+        Err(problem) => return no_subject(ctx, problem),
     };
-    let mut not_green = Vec::new();
-    let mut no_verify = Vec::new();
-    let mut green = Vec::new();
-    for (workspace, command) in &planned {
-        let label = workspace_label(workspace);
-        let Some(command) = command else {
-            no_verify.push(label);
-            continue;
-        };
-        let (state, rc) = regression_slot_state(ctx, workspace, command)?;
-        if state == SlotState::Green {
-            green.push(label);
-        } else {
-            not_green.push(slot_state_label(&label, state.as_str(), rc.as_ref()));
+    if after_failure.is_some() {
+        let verdict = judged(ctx, &subject)?;
+        if !matches!(verdict, Verdict::Failed(_)) {
+            return Err(stop(format!("실패한 기록이 없어 까닭을 적을 것이 없다. {}", subject.verdict_text(&verdict))));
         }
     }
-    let count = workspaces.len();
-    if !not_green.is_empty() {
-        ctx.out.err_line(&format!(
-            "regression(M={count}): 미검증 슬롯 [{}]{}. `regression run` 필요.",
-            not_green.join(", "),
-            no_verify_text(&no_verify)
-        ));
-        return Ok(Exit::Rejected);
+    match full_tests(ctx, &subject, after_failure, Shown::Screen, stopped)? {
+        Ran::Kept(verdict) => show_kept(ctx, &subject, &verdict),
+        Ran::Judged(verdict @ Verdict::Failed(_)) => {
+            ctx.out.err_line(&subject.verdict_text(&verdict));
+            ctx.out.err_line("고치거나, 코드 밖의 원인이면 QA 가 까닭을 적고 다시 돌린다.");
+            retry_commands(&subject).iter().for_each(|line| ctx.out.err_line(line));
+            Ok(Exit::Rejected)
+        }
+        Ran::Judged(verdict) => {
+            ctx.out.line(&subject.verdict_text(&verdict));
+            Ok(Exit::Success)
+        }
+        Ran::Changed(files) => Err(stop(changed_text(&files))),
+        Ran::Unrecorded(rc) => {
+            ctx.out.err_line(&format!("커밋하지 않은 변경이 있어 결과를 적지 않았다. 시험은 종료 {rc}. 변경: {}", subject.dirty.join(", ")));
+            Ok(if rc == 0 { Exit::Success } else { Exit::Rejected })
+        }
+        Ran::Stopped => Ok(Exit::Interrupted),
     }
-    ctx.out.line(&format!("regression(M={count}): green [{}]{}", green.join(", "), no_verify_text(&no_verify)));
-    Ok(Exit::Success)
 }
 
-/// `_regression_multi_run` — 정하지 않은 슬롯이 있으면 아무것도 실행·기록하지 않고 rc 1. 검증 없음 슬롯은 건너뛰고, 명령 슬롯은
-/// 작업공간 기록이 green 이면 건너뛰고 아니면 실행한다.
-fn multi_run(ctx: &Ctx, workspaces: &[Workspace]) -> Result<Exit, PmError> {
-    let planned = match plan(ctx, workspaces)? {
-        Ok(planned) => planned,
-        Err(exit) => return Ok(exit),
-    };
-    let (mut skipped, mut ran, mut red, mut no_verify) = (0usize, 0usize, Vec::new(), Vec::new());
-    for (workspace, command) in &planned {
-        let label = workspace_label(workspace);
-        let Some(command) = command else {
-            no_verify.push(label);
-            continue;
-        };
-        if regression_slot_state(ctx, workspace, command)?.0 == SlotState::Green {
-            skipped += 1;
-            continue;
-        }
-        ran += 1;
-        let tree = slot_path(&ctx.home, &workspace.slot);
-        let (base, mode) = resolve_regression_flag(&ctx.home, ctx.git, &tree)?;
-        if mode == LiveTestMode::Broken {
-            ctx.out.err_line(&format!("regression[{label}]: 보호 훅 engine-root 기록 자리가 무효다. 실행·기록하지 않는다."));
-            red.push(label);
-            continue;
-        }
-        let session = workspace.session.as_deref();
-        let flag = regression_flag_for(&ctx.home, session, base.parent(), Some(&workspace.slot));
-        if run_and_record(ctx, &tree, command, &flag, &format!("regression[{label}]"), session)? != Exit::Success {
-            red.push(label);
-        }
-    }
-    let summary = format!("regression(M={}): skip {skipped} · run {ran}{}", workspaces.len(), no_verify_text(&no_verify));
-    if !red.is_empty() {
-        ctx.out.err_line(&format!("{summary} · RED [{}]", red.join(", ")));
-        return Ok(Exit::Rejected);
-    }
-    ctx.out.line(&format!("{summary} · green"));
-    Ok(Exit::Success)
+/// 시험하는 동안 바뀐 것의 글.
+pub(crate) fn changed_text(files: &[String]) -> String {
+    format!("시험하는 동안 바뀌었다: {}. 결과를 적지 않았다. 바뀌지 않게 한 뒤 같은 명령을 다시 부른다", files.join(", "))
 }

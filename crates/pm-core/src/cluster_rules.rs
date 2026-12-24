@@ -10,8 +10,6 @@ pub const CLUSTER_ID_PREFIX: &str = "C-";
 
 /// `CLUSTER_BRANCH_PREFIX` — 통합 브랜치 이름 접두.
 pub const CLUSTER_BRANCH_PREFIX: &str = "task/";
-/// `CLUSTER_STATUSES` — 묶음 기록 상태(선언 순서).
-pub const CLUSTER_STATUSES: [&str; 5] = ["open", "review", "fix", "closing", "closed"];
 /// `_CLUSTER_MEMBER_REJECT_STATUSES` — 묶음에 넣지 못하는 티켓 상태.
 pub const CLUSTER_MEMBER_REJECT_STATUSES: [&str; 2] = ["done", "discarded"];
 /// `_CLUSTER_INTERNAL_OVERLAP_PATH_LIMIT` — 묶음 안 겹침 경로를 보이는 수.

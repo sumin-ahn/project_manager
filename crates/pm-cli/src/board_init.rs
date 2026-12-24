@@ -302,7 +302,7 @@ mod tests {
     use pm_infra::git::RealGit;
 
     const AREAS: &str = ".project_manager/board/areas.md";
-    const AREAS_HEAD: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n";
+    const AREAS_HEAD: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
     const LOCAL_CONF: &str = ".project_manager/local.conf";
     const TEMPLATE: &str = "# pm_state\n갱신: {{DATE}}\n";
 
@@ -370,7 +370,7 @@ mod tests {
             err,
             "  ⚠ 이 홈은 아직 작업 폴더가 없다 — 귀속 조작(claim·complete)이 세션 미해소로 중단된다. `pm config worktree add <repo> --user-ack <repo>` 로 먼저 만들어라.\n"
         );
-        assert_eq!(rows(&home), [format!("| home |  | {root} |  |  | main |  | t@t |")]);
+        assert_eq!(rows(&home), [format!("| home |  | {root} |  |  | main |  | t@t |  |  |  |")]);
         let conf = home.read(LOCAL_CONF);
         assert_eq!(conf.len(), 235, "{conf}");
         assert!(conf.starts_with('#') && !conf.contains("runtime.py"), "{conf}");
@@ -493,7 +493,7 @@ mod tests {
         let (code, out, _) = init(&home, &InitArgs { repo: Some("other".into()), owner: Some("나".into()), user: Some("사용자".into()), ..args() });
         assert_eq!(code, "0");
         assert!(out.starts_with("✓ areas.md 등록: repo=other | prefix=(빈 칼럼 · none 카테고리) | owner=나 | area_owner=사용자 | git=(없음) | base=(없음) (홈이 등록된 저장소 self 이라 커밋까지)\n"), "{out}");
-        assert!(rows(&home).contains(&"| other |  |  |  | 나 |  |  | 사용자 |".to_string()), "{:?}", rows(&home));
+        assert!(rows(&home).contains(&"| other |  |  |  | 나 |  |  | 사용자 |  |  |  |".to_string()), "{:?}", rows(&home));
         let (code, out, _) = init(&home, &InitArgs { repo: Some("third".into()), prefix: Some("th".into()), user_ack: Some("th".into()), area: Some("셋".into()), ..args() });
         assert_eq!(code, "0");
         assert!(out.contains("✓ areas.md 등록: repo=third | prefix=th | "), "{out}");
@@ -520,7 +520,7 @@ mod tests {
         let (code, out, _) = init(&other, &args());
         assert_eq!(code, "0");
         assert!(out.contains("| area_owner=(미상 — local.conf identity.user= / git user.email 미설정) |"), "{out}");
-        assert!(rows(&other)[0].ends_with("| main |  |  |"), "{:?}", rows(&other));
+        assert!(rows(&other)[0].ends_with("| main |  |  |  |  |  |"), "{:?}", rows(&other));
     }
 
     /// `test_t0956_init_records_self_row_coordinates`(4펼침, 바꿔 옮김) — origin 있음은 주소와 base, 자격증명 든 주소는 빈 좌표와

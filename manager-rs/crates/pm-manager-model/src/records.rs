@@ -34,14 +34,14 @@ fn join_parts(record: &Map<String, Value>, keys: &[&str]) -> String {
         .join(" · ")
 }
 
-/// 회귀 줄 — 판정(`status`) · 명령(`command`) · 시각(`ts`).
+/// 회귀 줄. 판정(`status`) · 명령(`command`) · 시각(`at`).
 pub fn regression_line(record: &Map<String, Value>) -> String {
-    join_parts(record, &["status", "command", "ts"])
+    join_parts(record, &["status", "command", "at"])
 }
 
-/// 라이브 시험 줄 — 판정 · 시각. 함께 실린 `command`·`collected` 는 쓰지 않는다.
+/// 라이브 시험 줄. 판정 · 시각. 함께 실린 `command` 는 쓰지 않는다.
 pub fn live_test_line(record: &Map<String, Value>) -> String {
-    join_parts(record, &["status", "ts"])
+    join_parts(record, &["status", "at"])
 }
 
 /// 보드 줄 — `open 3 · claimed 0 · … · lint 22`. counts 는 엔진 JSON 순서다.

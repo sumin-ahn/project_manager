@@ -1,9 +1,8 @@
-//! section-add·tier·design·tier-signals (Python `cli/board_round.py`).
+//! section-add·tier·tier-signals (Python `cli/board_round.py`).
 
 use crate::board::read_home;
 use crate::record::record;
-use crate::cli::{DesignArgs, SectionAddArgs, ShowArgs, TierArgs};
-use pm_core::design_rules::validate_design;
+use crate::cli::{SectionAddArgs, ShowArgs, TierArgs};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::ticket_rules::TICKET_TIERS;
 use pm_core::round_form::{render_round_form, RoundFormError};
@@ -53,15 +52,6 @@ pub(crate) fn cmd_tier(ctx: &Ctx, args: &TierArgs) -> Result<Exit, PmError> {
         return Ok(Exit::Rejected);
     }
     write_key(ctx, &args.id, "tier", &args.tier)
-}
-
-/// `cmd_design` — 값은 원문 그대로 적는다.
-pub(crate) fn cmd_design(ctx: &Ctx, args: &DesignArgs) -> Result<Exit, PmError> {
-    if let Some(reason) = validate_design(&args.value) {
-        ctx.out.err_line(&reason);
-        return Ok(Exit::Rejected);
-    }
-    write_key(ctx, &args.id, "design", &args.value)
 }
 
 /// `cmd_tier_signals` — touches 의 문서 전용 신호(참고용). 없는 티켓은 종료 코드 1(`show` 의 2 와 다르다).

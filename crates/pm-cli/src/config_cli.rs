@@ -44,7 +44,7 @@ pub enum ConfigCommand {
     WorktreeAdd(WorktreeAddArgs),
     WorktreePruneStale,
     WorktreeRemove { slot: String, user_ack: Vec<String>, force: bool },
-    Verify { target: String, value: Option<String> },
+    Verify { target: String, value: Option<String>, ci: Option<String> },
     Alloc { repo: String, task: String, folders: Option<String> },
     Release { slot: String, task: Option<String>, force: bool },
     /// `status [--json] [--with-remote] [--with-board] [--with-adapters]` — 범위 깃발을 `--json` 없이 주면 처리 함수가 종료 코드 2 로 멈춘다.
@@ -144,7 +144,7 @@ pub fn config_command() -> Command {
         .arg(opt("user_ack", "user-ack", "<값>").action(ArgAction::Append))
         .arg(flag("force", "force"));
     let worktree = group("worktree", vec![worktree_add, Command::new("prune-stale"), worktree_remove]);
-    let verify = Command::new("verify").arg(required("target")).arg(value("value"));
+    let verify = Command::new("verify").arg(required("target")).arg(value("value")).arg(opt("ci", "ci", "<명령>").conflicts_with("value").help("push 뒤 CI 가 끝나기를 기다리는 명령. 성공이면 0 으로 끝난다. `none` 이면 지운다"));
     let alloc =
         Command::new("alloc").arg(required("repo")).arg(opt("task", "task", TASK_VALUE).required(true)).arg(opt("folders", "folders", "<폴더,…>"));
     let release = Command::new("release").arg(required("slot")).arg(opt("task", "task", TASK_VALUE)).arg(flag("force", "force"));
@@ -305,7 +305,7 @@ pub fn parse_config(matches: &ArgMatches) -> PmCommand {
                 other => unreachable!("정의하지 않은 worktree 하위 명령: {other}"),
             }
         }
-        "verify" => ConfigCommand::Verify { target: must(m, "target"), value: text(m, "value") },
+        "verify" => ConfigCommand::Verify { target: must(m, "target"), value: text(m, "value"), ci: text(m, "ci") },
         "alloc" => ConfigCommand::Alloc { repo: must(m, "repo"), task: must(m, "task"), folders: text(m, "folders") },
         "release" => ConfigCommand::Release { slot: must(m, "slot"), task: text(m, "task"), force: m.get_flag("force") },
         "status" => ConfigCommand::Status {
@@ -486,7 +486,7 @@ mod tests {
                     ("user_ack", JValue::Arr(user_ack.iter().map(|v| s(v)).collect())),
                     ("force", JValue::Bool(*force)),
                 ]),
-                ConfigCommand::Verify { target, value } => object(vec![("command", s("verify")), ("target", s(target)), ("value", opt(value))]),
+                ConfigCommand::Verify { target, value, .. } => object(vec![("command", s("verify")), ("target", s(target)), ("value", opt(value))]),
                 ConfigCommand::Alloc { repo, task, folders } => {
                     object(vec![("command", s("alloc")), ("repo", s(repo)), ("task", s(task)), ("folders", opt(folders))])
                 }

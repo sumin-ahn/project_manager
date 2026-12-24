@@ -1,22 +1,11 @@
-//! 회귀·라이브 시험 기록과 플랫폼 결과 줄의 순수 판정 (Python `app/regression.py`·`app/completion_check.py` 의 판정 몫).
-//!
-//! 기록은 JSON 객체 항목(차례 그대로)으로 받는다. 키 모음이 다른 옛 기록은 판정 값으로 바꾸지 않고 부르는 쪽이 엔진 오류로
-//! 끝낸다(`core_record_shape_problem`, 다른 동작 D3). 파일·프로세스를 건드리지 않는다.
+//! 전체 시험과 실제 환경 시험의 기록 한 줄, 그 판정, 플랫폼 결과 줄의 판정. 파일과 프로세스를 건드리지 않는다.
 
-use crate::reviewer_budget::python_type_name;
 use pm_pycompat::pyfmt::{py_repr_str_list, py_splitlines};
-use pm_pycompat::pyjson::{loads_rejecting_duplicates_with, py_repr_value, py_str_value, JValue, JsonErrorKind};
+use pm_pycompat::pyjson::{dumps, loads, loads_rejecting_duplicates_with, py_repr_value, JValue, JsonErrorKind, JsonLayout};
 use std::collections::BTreeSet;
 
 /// 플랫폼 칸 표준 출력의 결과 줄 머리.
 pub const PM_QA_RESULT_PREFIX: &str = "PM_QA_RESULT_V1=";
-/// core 기록의 키(작업공간 기록은 `WORKSPACE_RECORD_KEY` 를 더한다).
-pub const CORE_RECORD_KEYS: [&str; 6] = ["head", "status", "rc", "conf_anchor", "command", "ts"];
-pub const WORKSPACE_RECORD_KEY: &str = "session";
-/// 플랫폼 칸 하나의 키.
-pub const PLATFORM_CELL_KEYS: [&str; 7] = ["name", "command", "head", "status", "rc", "collected", "ts"];
-/// 플랫폼 선언이 있는 라이브 시험 기록에서 `command`·`cwd` 를 뺀 키.
-pub const PLATFORM_LIVE_TEST_KEYS: [&str; 6] = ["head", "status", "rc", "conf_anchor", "ts", "platforms"];
 /// git 이 설정 없이 줄여 보여 주는 커밋 ID 의 가장 짧은 길이. 이보다 짧은 `--rev` 는 같은 커밋으로 보지 않는다.
 pub const MIN_SHORT_REV: usize = 7;
 /// 결과 줄 JSON 의 키.
@@ -46,16 +35,6 @@ pub fn short(text: &str) -> String {
     text.chars().take(SHORT_HEAD_CHARS).collect()
 }
 
-/// 참거짓이 아닌 정수 0 인가(Python `isinstance(rc, int) and not isinstance(rc, bool) and rc == 0`).
-fn is_zero(value: Option<&JValue>) -> bool {
-    matches!(value, Some(JValue::Int(0)))
-}
-
-/// 비지 않은 글인가.
-fn is_nonempty_text(value: Option<&JValue>) -> bool {
-    matches!(value, Some(JValue::Str(text)) if !text.is_empty())
-}
-
 /// 참거짓이 아닌 양의 정수인가(큰 정수 포함).
 fn is_positive_int(value: Option<&JValue>) -> bool {
     match value {
@@ -65,51 +44,142 @@ fn is_positive_int(value: Option<&JValue>) -> bool {
     }
 }
 
-/// 기록의 키 모음이 core 기록(작업공간이면 `session` 더함)과 다르면 그 사유(`키가 다르다 (<정렬한 키>)`). 같으면 None.
-pub fn core_record_shape_problem(data: &Fields, workspace: bool) -> Option<String> {
-    let mut expected: BTreeSet<&str> = CORE_RECORD_KEYS.into_iter().collect();
-    if workspace {
-        expected.insert(WORKSPACE_RECORD_KEY);
-    }
-    let found = keys(data);
-    (found != expected).then(|| format!("키가 다르다 ({})", py_repr_str_list(&found.into_iter().collect::<Vec<_>>())))
+// ── 기록 한 줄과 판정 ─────────────────────────────────────────────────────
+
+/// 기록 파일에 남기는 줄 수.
+pub const KEPT_ROWS: usize = 200;
+const PASS: &str = "pass";
+const FAIL: &str = "fail";
+const APPROVED: &str = "approved";
+/// 화면에 보이는 커밋 번호의 글자 수.
+const SHOWN_COMMIT_CHARS: usize = 7;
+
+/// 끝까지 돈 시험 한 줄. `approved` 가 있으면 실제 환경 시험이고, 안쪽은 사용자가 허락한 시각이다(사용자의 터미널이면 None).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestRow {
+    /// 시험한 내용의 열쇠.
+    pub tree: String,
+    /// 시험한 커밋. 커밋하기 전에 제출이 돌린 시험이면 빈 글이다.
+    pub head: String,
+    pub command: String,
+    pub passed: bool,
+    pub rc: i64,
+    pub seconds: u64,
+    /// PM 홈에서의 폴더(`/` 구분). PM 홈 자신이면 `.` 이다.
+    pub place: String,
+    /// 실패한 내용을 다시 돌린 까닭.
+    pub after_failure: Option<String>,
+    pub at: String,
+    pub approved: Option<Option<String>>,
 }
 
-/// `_core_record_stale` — 기록이 대상 트리 `tree`(절대 경로 글)·HEAD `head`·명령 `command`(·작업공간 `session`)의 것이 아니면 그
-/// 사유. 키 모음은 읽을 때 이미 확인했다(`core_record_shape_problem`).
-pub fn core_record_stale(data: &Fields, tree: &str, head: &str, command: &str, session: Option<&str>) -> Option<String> {
-    if !is_text(field(data, "conf_anchor"), tree) {
-        return Some("다른 트리의 기록".into());
+impl TestRow {
+    /// 모르는 칸은 지나간다(판이 다른 PC 가 함께 쓴다). 칸이 빠졌거나 꼴이 다르면 오류다.
+    pub fn from_line(line: &str) -> Result<TestRow, String> {
+        let value = loads(line).map_err(|error| error.message)?;
+        let JValue::Obj(row) = &value else { return Err("객체가 아니다".into()) };
+        let get = |key: &str| field(row, key).ok_or_else(|| format!("{key} 칸이 없다"));
+        let wrong = |key: &str| format!("{key} 칸의 꼴이 다르다");
+        let text = |key: &str| get(key)?.as_str().map(str::to_string).ok_or_else(|| wrong(key));
+        let optional = |key: &str| match get(key)? {
+            JValue::Null => Ok(None),
+            value => value.as_str().map(|text| Some(text.to_string())).ok_or_else(|| wrong(key)),
+        };
+        let number = |key: &str| get(key)?.as_int().ok_or_else(|| wrong(key));
+        Ok(TestRow {
+            tree: text("tree")?,
+            head: text("head")?,
+            command: text("command")?,
+            passed: match text("status")?.as_str() {
+                PASS => true,
+                FAIL => false,
+                _ => return Err(wrong("status")),
+            },
+            rc: number("rc")?.try_into().map_err(|_| wrong("rc"))?,
+            seconds: number("seconds")?.try_into().map_err(|_| wrong("seconds"))?,
+            place: text("place")?,
+            after_failure: optional("after_failure")?,
+            at: text("at")?,
+            approved: if field(row, APPROVED).is_some() { Some(optional(APPROVED)?) } else { None },
+        })
     }
-    if !is_text(field(data, "head"), head) {
-        return Some(format!("기록 {} ≠ HEAD {}", short(&py_str_value(field(data, "head"))), short(head)));
+
+    pub fn status(&self) -> &'static str {
+        if self.passed { PASS } else { FAIL }
     }
-    if let Some(session) = session {
-        if !is_text(field(data, WORKSPACE_RECORD_KEY), session) {
-            return Some("다른 작업공간의 기록".into());
-        }
+
+    pub fn to_value(&self) -> JValue {
+        let text = |value: &str| JValue::Str(value.to_string());
+        let optional = |value: &Option<String>| value.as_deref().map_or(JValue::Null, text);
+        let mut pairs = vec![
+            ("tree".to_string(), text(&self.tree)),
+            ("head".to_string(), text(&self.head)),
+            ("command".to_string(), text(&self.command)),
+            ("status".to_string(), text(self.status())),
+            ("rc".to_string(), JValue::Int(self.rc.into())),
+            ("seconds".to_string(), JValue::Int(self.seconds.into())),
+            ("place".to_string(), text(&self.place)),
+            ("after_failure".to_string(), optional(&self.after_failure)),
+            ("at".to_string(), text(&self.at)),
+        ];
+        pairs.extend(self.approved.as_ref().map(|at| (APPROVED.to_string(), optional(at))));
+        JValue::Obj(pairs)
     }
-    if !is_text(field(data, "command"), command) {
-        return Some("검증 명령이 바뀌었다".into());
+
+    pub fn to_line(&self) -> String {
+        dumps(&self.to_value(), JsonLayout::OneLine)
     }
-    if !is_nonempty_text(field(data, "ts")) {
-        return Some("기록 시각 없음".into());
+
+    /// 화면에 보이는 커밋.
+    fn commit_text(&self) -> String {
+        if self.head.is_empty() { "커밋하기 전".into() } else { format!("커밋 {}", self.head.chars().take(SHOWN_COMMIT_CHARS).collect::<String>()) }
     }
-    None
 }
 
-/// `_core_record_green` — `status == "pass"` 이고 `rc` 가 참거짓이 아닌 정수 0.
-pub fn core_record_green(data: &Fields) -> bool {
-    is_text(field(data, "status"), "pass") && is_zero(field(data, "rc"))
+/// 그 내용과 명령의 판정.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Passed(TestRow),
+    Failed(TestRow),
+    Missing,
+    /// 검증하지 않기로 한 저장소다.
+    NoTests,
 }
 
-/// `_slot_state_label` — `<라벨>=<상태>(rc=<rc>)`, rc 가 없거나 null 이면 상태만.
-pub fn slot_state_label(label: &str, state: &str, rc: Option<&JValue>) -> String {
-    match rc {
-        None | Some(JValue::Null) => format!("{label}={state}"),
-        Some(value) => format!("{label}={state}(rc={})", py_str_value(Some(value))),
+fn verdict_of(row: &TestRow) -> Verdict {
+    if row.passed { Verdict::Passed(row.clone()) } else { Verdict::Failed(row.clone()) }
+}
+
+/// 트리와 명령이 같은 전체 시험의 줄을 차례로 읽는다. 실패한 뒤에는 까닭을 적은 통과만 통과로 본다. 시각은 보지 않는다.
+pub fn judge(rows: &[TestRow], tree: &str, command: &str) -> Verdict {
+    let same = rows.iter().filter(|row| row.approved.is_none() && row.tree == tree && row.command == command);
+    same.fold(Verdict::Missing, |now, row| match now {
+        Verdict::Failed(_) if row.passed && row.after_failure.is_none() => now,
+        _ => verdict_of(row),
+    })
+}
+
+/// 실제 환경 시험의 판정. 그 커밋과 명령의 마지막 줄이다.
+pub fn live_verdict(rows: &[TestRow], rev: &str, command: &str) -> Verdict {
+    let last = rows.iter().rev().find(|row| row.approved.is_some() && row.command == command && live_test_rev_matches(rev, &row.head));
+    last.map_or(Verdict::Missing, verdict_of)
+}
+
+/// 이 명령이 지난번에 걸린 초.
+pub fn last_seconds(rows: &[TestRow], command: &str) -> Option<u64> {
+    rows.iter().rev().find(|row| row.command == command).map(|row| row.seconds)
+}
+
+pub fn verdict_text(verdict: &Verdict, command: &str) -> String {
+    match verdict {
+        Verdict::Passed(row) => format!("통과: `{command}` ({}, {}초, {})", row.commit_text(), row.seconds, row.at),
+        Verdict::Failed(row) => format!("실패: `{command}` 종료 {} ({}, {}초, {})", row.rc, row.commit_text(), row.seconds, row.at),
+        Verdict::Missing => format!("기록 없음: `{command}`"),
+        Verdict::NoTests => "시험 없음: 검증하지 않기로 했다".into(),
     }
 }
+
+// ── 플랫폼 결과 줄 ────────────────────────────────────────────────────────
 
 /// 결과 줄의 중복 키 글(Python `ValueError(f"duplicate member: {key}")`).
 fn marker_duplicate(key: &str) -> String {
@@ -192,125 +262,117 @@ pub fn platform_cell_verdict(name: &str, expected_head: &str, rc: i64, stdout: &
     CellVerdict { passed, status: "fail", rc: rc_value, note, head, collected }
 }
 
-/// `_platform_record_problem` — 라이브 시험 기록(core 스냅숏 + 플랫폼 칸, `command`·`cwd` 를 뺀 것)이 지금 선언과 정확히 맞는가.
-/// `conf_anchor` 는 대상 저장소의 절대 경로 글이다.
-pub fn platform_record_problem(data: &Fields, conf_anchor: &str, expected_head: &str, commands: &[(String, String)]) -> Option<String> {
-    if keys(data) != PLATFORM_LIVE_TEST_KEYS.into_iter().collect() {
-        return Some("aggregate schema mismatch".into());
-    }
-    if !is_text(field(data, "status"), "pass") {
-        return Some("aggregate status mismatch".into());
-    }
-    if !is_text(field(data, "head"), expected_head) {
-        return Some("aggregate head mismatch".into());
-    }
-    if !is_zero(field(data, "rc")) {
-        return Some("aggregate rc mismatch".into());
-    }
-    if !is_nonempty_text(field(data, "ts")) {
-        return Some("aggregate timestamp missing".into());
-    }
-    if !is_text(field(data, "conf_anchor"), conf_anchor) {
-        return Some("conf_anchor mismatch".into());
-    }
-    let Some(JValue::Arr(cells)) = field(data, "platforms").filter(|cells| matches!(cells, JValue::Arr(items) if items.len() == commands.len()))
-    else {
-        return Some("platform list missing/count mismatch".into());
-    };
-    let cell_keys: BTreeSet<&str> = PLATFORM_CELL_KEYS.into_iter().collect();
-    for (cell, (name, command)) in cells.iter().zip(commands) {
-        let JValue::Obj(cell) = cell else { return Some(format!("platform[{name}] schema mismatch")) };
-        if keys(cell) != cell_keys {
-            return Some(format!("platform[{name}] schema mismatch"));
-        }
-        let evidence = is_text(field(cell, "name"), name)
-            && is_text(field(cell, "command"), command)
-            && is_text(field(cell, "head"), expected_head)
-            && is_text(field(cell, "status"), "pass")
-            && is_zero(field(cell, "rc"))
-            && is_positive_int(field(cell, "collected"))
-            && is_nonempty_text(field(cell, "ts"));
-        if !evidence {
-            return Some(format!("platform[{name}] evidence mismatch/red"));
-        }
-    }
-    None
-}
-
-/// `live-test check` 의 rev 비교 — `rev` 가 7글자 이상이고 기록 head 가 글이며 `rev` 로 시작한다.
-pub fn live_test_rev_matches(rev: &str, head: Option<&JValue>) -> bool {
-    rev.chars().count() >= MIN_SHORT_REV && matches!(head, Some(JValue::Str(head)) if head.starts_with(rev))
-}
-
-/// 기록 최상위가 객체가 아닐 때의 글 조각(`최상위가 <형> 다`).
-pub fn top_level_problem(value: &JValue) -> String {
-    format!("최상위가 {} 다", python_type_name(value))
+/// `rev` 가 7글자 이상이고 `head` 가 그것으로 시작하는가.
+pub fn live_test_rev_matches(rev: &str, head: &str) -> bool {
+    rev.chars().count() >= MIN_SHORT_REV && head.starts_with(rev)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pm_pycompat::pyjson::loads;
 
-    fn obj(text: &str) -> Vec<(String, JValue)> {
-        match loads(text).unwrap() {
-            JValue::Obj(entries) => entries,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    const TREE: &str = "/w/code_1";
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
-    fn core(extra: &str) -> Vec<(String, JValue)> {
-        obj(&format!(
-            r#"{{"head": "{HEAD}", "status": "pass", "rc": 0, "conf_anchor": "{TREE}", "command": "make check", "ts": "2026-12-11T00:00:00Z"{extra}}}"#
-        ))
-    }
-
-    #[test]
-    fn shape_problem_names_the_sorted_keys() {
-        assert_eq!(core_record_shape_problem(&core(""), false), None);
-        assert_eq!(core_record_shape_problem(&core(r#", "session": "t1""#), true), None);
-        assert_eq!(
-            core_record_shape_problem(&core(r#", "scope": "x""#), false).as_deref(),
-            Some("키가 다르다 (['command', 'conf_anchor', 'head', 'rc', 'scope', 'status', 'ts'])")
-        );
-        assert!(core_record_shape_problem(&core(""), true).is_some());
-    }
-
-    /// 사유 차례: 트리 → HEAD → 작업공간 → 명령 → 시각.
-    #[test]
-    fn stale_reasons_keep_their_order() {
-        let record = core("");
-        assert_eq!(core_record_stale(&record, TREE, HEAD, "make check", None), None);
-        assert_eq!(core_record_stale(&record, "/w/other", "fff", "x", None).as_deref(), Some("다른 트리의 기록"));
-        assert_eq!(core_record_stale(&record, TREE, "fedcba9876", "x", None).as_deref(), Some("기록 01234567 ≠ HEAD fedcba98"));
-        assert_eq!(core_record_stale(&record, TREE, HEAD, "x", Some("t1")).as_deref(), Some("다른 작업공간의 기록"));
-        assert_eq!(core_record_stale(&record, TREE, HEAD, "make test", None).as_deref(), Some("검증 명령이 바뀌었다"));
-        let no_ts = obj(&format!(r#"{{"head": "{HEAD}", "status": "pass", "rc": 0, "conf_anchor": "{TREE}", "command": "c", "ts": ""}}"#));
-        assert_eq!(core_record_stale(&no_ts, TREE, HEAD, "c", None).as_deref(), Some("기록 시각 없음"));
-        let null_head = obj(r#"{"head": null, "conf_anchor": "/w/code_1"}"#);
-        assert_eq!(core_record_stale(&null_head, TREE, HEAD, "c", None).as_deref(), Some("기록 None ≠ HEAD 01234567"));
-    }
-
-    /// green 은 `pass` 와 참거짓이 아닌 정수 0 뿐이다(`rc: true`·`false`·`0.0`·`"0"` 은 아님).
-    #[test]
-    fn green_rejects_booleans_and_non_integers() {
-        assert!(core_record_green(&core("")));
-        for rc in ["true", "false", "0.0", "\"0\"", "null", "3"] {
-            let record = obj(&format!(r#"{{"status": "pass", "rc": {rc}}}"#));
-            assert!(!core_record_green(&record), "{rc}");
+    fn row(passed: bool, after_failure: Option<&str>) -> TestRow {
+        TestRow {
+            tree: "t1".into(),
+            head: HEAD.into(),
+            command: "make check".into(),
+            passed,
+            rc: if passed { 0 } else { 101 },
+            seconds: 124,
+            place: "work/shop_1".into(),
+            after_failure: after_failure.map(str::to_string),
+            at: "2026-12-23T12:10:44+09:00".into(),
+            approved: None,
         }
-        assert!(!core_record_green(&obj(r#"{"status": "fail", "rc": 0}"#)));
     }
 
     #[test]
-    fn slot_label_shows_rc_when_present() {
-        assert_eq!(slot_state_label("t1@work/c_1", "missing", None), "t1@work/c_1=missing");
-        assert_eq!(slot_state_label("t1@work/c_1", "red", Some(&JValue::Null)), "t1@work/c_1=red");
-        assert_eq!(slot_state_label("t1@work/c_1", "red", Some(&JValue::Int(3))), "t1@work/c_1=red(rc=3)");
-        assert_eq!(slot_state_label("a", "stale", Some(&JValue::Str("head-drift".into()))), "a=stale(rc=head-drift)");
+    fn a_row_is_read_back_and_unknown_keys_pass() {
+        let plain = row(true, None);
+        assert_eq!(
+            plain.to_line(),
+            format!(r#"{{"tree": "t1", "head": "{HEAD}", "command": "make check", "status": "pass", "rc": 0, "seconds": 124, "place": "work/shop_1", "after_failure": null, "at": "2026-12-23T12:10:44+09:00"}}"#)
+        );
+        let rows = [plain.clone(), row(false, Some("디스크가 찼다")), TestRow { approved: Some(None), ..plain.clone() }, TestRow { approved: Some(Some("2026".into())), ..plain.clone() }];
+        for row in rows {
+            assert_eq!(TestRow::from_line(&row.to_line()), Ok(row));
+        }
+        let later = plain.to_line().replace("}", r#", "new": [1]}"#);
+        assert_eq!(TestRow::from_line(&later), Ok(plain));
+    }
+
+    /// 칸이 빠졌거나 꼴이 다르거나 객체가 아닌 줄은 오류다.
+    #[test]
+    fn a_broken_row_is_an_error() {
+        let line = row(true, None).to_line();
+        for key in ["tree", "head", "command", "status", "rc", "seconds", "place", "after_failure", "at"] {
+            let missing = line.replace(&format!("\"{key}\""), "\"other\"");
+            assert_eq!(TestRow::from_line(&missing), Err(format!("{key} 칸이 없다")));
+        }
+        for (from, to, want) in [
+            ("\"pass\"", "\"green\"", "status 칸의 꼴이 다르다"),
+            ("\"rc\": 0", "\"rc\": true", "rc 칸의 꼴이 다르다"),
+            ("\"rc\": 0", "\"rc\": 99999999999999999999", "rc 칸의 꼴이 다르다"),
+            ("124", "-1", "seconds 칸의 꼴이 다르다"),
+            ("\"t1\"", "null", "tree 칸의 꼴이 다르다"),
+        ] {
+            assert_eq!(TestRow::from_line(&line.replace(from, to)), Err(want.into()), "{to}");
+        }
+        for broken in ["[1]", "3", "", "{", &"[".repeat(100_000)] {
+            assert!(TestRow::from_line(broken).is_err());
+        }
+    }
+
+    /// 실패한 뒤에는 까닭을 적은 통과만 통과다. 다른 트리와 명령, 실제 환경 시험의 줄은 보지 않는다.
+    #[test]
+    fn only_a_pass_with_a_reason_lifts_a_failure() {
+        let (pass, fail, reasoned) = (row(true, None), row(false, None), row(true, Some("원격이 멎음")));
+        let state = |rows: &[&TestRow]| match judge(&rows.iter().map(|row| (*row).clone()).collect::<Vec<_>>(), "t1", "make check") {
+            Verdict::Passed(row) => format!("통과 {}", row.after_failure.unwrap_or_default()),
+            Verdict::Failed(_) => "실패".into(),
+            Verdict::Missing => "없음".into(),
+            Verdict::NoTests => unreachable!(),
+        };
+        let cases: [(&[&TestRow], &str); 7] = [
+            (&[], "없음"),
+            (&[&pass], "통과 "),
+            (&[&pass, &fail], "실패"),
+            (&[&fail, &pass], "실패"),
+            (&[&fail, &reasoned], "통과 원격이 멎음"),
+            (&[&fail, &reasoned, &pass], "통과 "),
+            (&[&fail, &reasoned, &fail, &pass], "실패"),
+        ];
+        for (rows, want) in cases {
+            assert_eq!(state(rows), want, "{rows:?}");
+        }
+        for other in [TestRow { tree: "t2".into(), ..pass.clone() }, TestRow { command: "x".into(), ..pass.clone() }, TestRow { approved: Some(None), ..pass.clone() }] {
+            assert_eq!(state(&[&other]), "없음");
+            assert_eq!(state(&[&fail, &other]), "실패");
+        }
+    }
+
+    /// 실제 환경 시험은 그 커밋의 마지막 줄이다. 전체 시험의 줄은 보지 않는다.
+    #[test]
+    fn a_live_verdict_is_the_last_row_of_the_commit() {
+        let live = |passed| TestRow { approved: Some(None), ..row(passed, None) };
+        assert_eq!(live_verdict(&[row(true, None)], HEAD, "make check"), Verdict::Missing);
+        assert_eq!(live_verdict(&[live(false), live(true)], &HEAD[..7], "make check"), Verdict::Passed(live(true)));
+        assert_eq!(live_verdict(&[live(true), live(false)], HEAD, "make check"), Verdict::Failed(live(false)));
+        assert_eq!(live_verdict(&[live(true)], HEAD, "other"), Verdict::Missing);
+        assert_eq!(live_verdict(&[live(true)], "fedcba9", "make check"), Verdict::Missing);
+        assert_eq!(last_seconds(&[row(true, None), TestRow { seconds: 7, ..live(true) }], "make check"), Some(7));
+        assert_eq!(last_seconds(&[row(true, None)], "other"), None);
+    }
+
+    #[test]
+    fn verdict_text_names_the_commit_or_says_it_was_before_one() {
+        let shown = |verdict| verdict_text(&verdict, "make check");
+        assert_eq!(shown(Verdict::Passed(row(true, None))), "통과: `make check` (커밋 0123456, 124초, 2026-12-23T12:10:44+09:00)");
+        let before = TestRow { head: String::new(), ..row(false, None) };
+        assert_eq!(shown(Verdict::Failed(before)), "실패: `make check` 종료 101 (커밋하기 전, 124초, 2026-12-23T12:10:44+09:00)");
+        assert_eq!(shown(Verdict::Missing), "기록 없음: `make check`");
     }
 
     /// 결과 줄 0·1·2개, 깨진 JSON(위치 꼬리 뗌), 중복 키, 객체 아님, 키 다름, CRLF.
@@ -360,36 +422,12 @@ mod tests {
         assert_eq!(platform_cell_verdict("linux", "h1", 0, "", "h1").head, JValue::Str(String::new()));
     }
 
-    fn live(extra: &str, cells: &str) -> Vec<(String, JValue)> {
-        obj(&format!(r#"{{"head": "h1", "status": "pass", "rc": 0, "ts": "t", "conf_anchor": "/w/c", "platforms": [{cells}]{extra}}}"#))
-    }
-
-    #[test]
-    fn evidence_problem_checks_each_field() {
-        let cell = r#"{"name": "linux", "command": "c1", "head": "h1", "status": "pass", "rc": 0, "collected": 2, "ts": "t"}"#;
-        let commands = vec![("linux".to_string(), "c1".to_string())];
-        assert_eq!(platform_record_problem(&live("", cell), "/w/c", "h1", &commands), None);
-        let problem = |record: &Fields, head: &str| platform_record_problem(record, "/w/c", head, &commands);
-        assert_eq!(problem(&live(r#", "session": "s""#, cell), "h1").as_deref(), Some("aggregate schema mismatch"));
-        assert_eq!(problem(&live("", cell), "h2").as_deref(), Some("aggregate head mismatch"));
-        assert_eq!(platform_record_problem(&live("", cell), "/w/d", "h1", &commands).as_deref(), Some("conf_anchor mismatch"));
-        assert_eq!(problem(&live("", ""), "h1").as_deref(), Some("platform list missing/count mismatch"));
-        assert_eq!(problem(&live("", "1"), "h1").as_deref(), Some("platform[linux] schema mismatch"));
-        let red = cell.replace("\"collected\": 2", "\"collected\": 0");
-        assert_eq!(problem(&live("", &red), "h1").as_deref(), Some("platform[linux] evidence mismatch/red"));
-        let rc_true = obj(r#"{"head": "h1", "status": "pass", "rc": true, "ts": "t", "conf_anchor": "/w/c", "platforms": []}"#);
-        assert_eq!(problem(&rc_true, "h1").as_deref(), Some("aggregate rc mismatch"));
-    }
-
     /// rev 는 7글자 이상 앞자리 일치일 때만 같은 커밋이다(6자는 아니다).
     #[test]
     fn rev_needs_seven_leading_characters() {
-        let head = JValue::Str(HEAD.into());
-        assert!(live_test_rev_matches(HEAD, Some(&head)));
-        assert!(live_test_rev_matches(&HEAD[..7], Some(&head)));
-        assert!(!live_test_rev_matches(&HEAD[..6], Some(&head)));
-        assert!(!live_test_rev_matches("1234567", Some(&head)));
-        assert!(!live_test_rev_matches(&HEAD[..7], Some(&JValue::Null)));
-        assert!(!live_test_rev_matches(&HEAD[..7], None));
+        assert!(live_test_rev_matches(HEAD, HEAD));
+        assert!(live_test_rev_matches(&HEAD[..7], HEAD));
+        assert!(!live_test_rev_matches(&HEAD[..6], HEAD));
+        assert!(!live_test_rev_matches("1234567", HEAD));
     }
 }

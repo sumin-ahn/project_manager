@@ -2,7 +2,7 @@
 
 pub const MUTATION_SUBCOMMANDS: &[&str] = &[
     "new", "promote", "claim", "complete", "discard", "reopen", "block", "unclaim", "unblock", "section-add", "tier",
-    "design", "init", "promote-scope", "reid", "refresh", "verified-at-repin", "idea new",
+    "init", "promote-scope", "reid", "refresh", "verified-at-repin", "idea new",
     "idea promote", "idea kill", "prefix rename", "prefix strip", "prefix merge", "prefix delete", "cluster new",
 ];
 
@@ -63,6 +63,6 @@ mod tests {
         assert_eq!(read_pm_inputs("list"), Some("board·areas·local.conf·lease"));
         assert_eq!(read_pm_inputs("show"), Some("board"));
         assert_eq!(read_pm_inputs("claim"), None);
-        assert_eq!((MUTATION_SUBCOMMANDS.len(), READ_SUBCOMMANDS.len(), SIDECAR_SUBCOMMANDS.len()), (25, 7, 2));
+        assert_eq!((MUTATION_SUBCOMMANDS.len(), READ_SUBCOMMANDS.len(), SIDECAR_SUBCOMMANDS.len()), (24, 7, 2));
     }
 }

@@ -43,9 +43,9 @@ fn split_env(tag: &str) -> (Home, PathBuf, PathBuf) {
 /// `new <제목> --task t1` 로 발행하고 ID 를 돌려준다(슬롯이 둘이면 `--repo code --slot 1`).
 fn issue(home: &Home, title: &str) -> String {
     let before = ids(home);
-    let mut run = home.pm(&["new", title, "--task", TASK]);
+    let mut run = home.pm(&["new", title, "--task", TASK, "--touches", "none"]);
     if run.code != 0 {
-        run = home.pm(&["new", title, "--task", TASK, "--repo", "code", "--slot", "1"]);
+        run = home.pm(&["new", title, "--task", TASK, "--touches", "none", "--repo", "code", "--slot", "1"]);
     }
     ok(&run);
     ids(home).into_iter().find(|id| !before.contains(id)).expect("새 티켓")
@@ -426,7 +426,7 @@ fn t0929_selected_tree_new_and_cluster_anchor() {
     let (home, first_slot, second_slot) = split_env("cl-t0929");
     home.git(&second_slot, &["checkout", "-qb", "task/selected-base"]);
     let before = ids(&home);
-    ok(&home.pm(&["new", "선택 발행", "--task", TASK, "--repo", "code", "--slot", "2"]));
+    ok(&home.pm(&["new", "선택 발행", "--task", TASK, "--touches", "none", "--repo", "code", "--slot", "2"]));
     let tid = ids(&home).into_iter().find(|id| !before.contains(id)).unwrap();
     ok(&home.pm(&["cluster", "new", "selected", "--tickets", &tid, "--task", TASK, "--repo", "code", "--slot", "2"]));
     let record = home.cluster("C-selected").unwrap();

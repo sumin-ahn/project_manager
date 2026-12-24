@@ -34,11 +34,11 @@ pub struct SlotChange {
     pub path: String,
 }
 
-const UNTRACKED: &str = "??";
+pub(crate) const UNTRACKED: &str = "??";
 /// 슬롯의 차례를 기다리는 확인 간격.
 const SLOT_LOCK_POLL: Duration = Duration::from_millis(200);
 
-fn git_ok(git: &dyn GitRunner, tree: &Path, args: &[&str]) -> Result<String, EngineError> {
+pub(crate) fn git_ok(git: &dyn GitRunner, tree: &Path, args: &[&str]) -> Result<String, EngineError> {
     let output = git.run(tree, args, &[], Some(BOARD_GIT_TIMEOUT))?;
     if output.code != 0 {
         return Err(called_process_error(tree, args, &output));
@@ -582,25 +582,25 @@ pub fn remove_files(ctx: &Ctx, row: &SessionRow, paths: &[PathBuf]) -> Result<Re
 
 // ── 슬롯마다의 차례 (7.5절) ───────────────────────────────────────────────
 
-/// 한 슬롯의 제출을 차례로 한다. 다른 세션이 쥐고 있으면 누구를 기다리는지 한 줄을 내고 기다린다. 기다리다 끊기면 None 이다.
+/// 한 슬롯을 쓰는 일(제출, 전체 시험, 종결)을 차례로 한다. `doing` 은 하는 일의 글이다. 다른 쪽이 쥐고 있으면 무엇을 기다리는지 한 줄을 내고
+/// 기다린다. 기다리다 끊기면 None 이다.
 pub fn with_slot_lock<T>(
     ctx: &Ctx,
     slot: &str,
-    id: u64,
+    doing: &str,
     interrupted: &dyn Fn() -> bool,
     body: impl FnOnce() -> Result<T, PmError>,
 ) -> Result<Option<T>, PmError> {
     let lock = slot_lock_file(&ctx.home, slot);
     let holder = lock.with_extension("by");
     if lock_is_held(&lock).map_err(EngineError::from)? {
-        let number = read_text(&holder).ok().and_then(|text| text.trim().parse::<u64>().ok());
-        let records = read_records(&ctx.home).map_err(EngineError::from)?;
-        let name = number.and_then(|number| records.by_id(number)).map_or("다른 세션".to_string(), |row| row.name.clone());
-        ctx.out.line(&format!("{slot} 에서 {name} 가 제출하는 중이다. 끝나기를 기다린다."));
+        // 쥔 쪽이 아직 적지 않았을 수 있다.
+        let doing = if is_file(&holder).map_err(EngineError::from)? { read_text(&holder).map_err(EngineError::from)? } else { "다른 일".into() };
+        ctx.out.line(&format!("{slot} 을 쓰는 중이다 ({}). 끝나기를 기다린다.", doing.trim()));
         ctx.out.flush();
     }
     exclusive_file_lock_interruptible(&lock, DEFAULT_LOCK_MODE, SLOT_LOCK_POLL, interrupted, || {
-        write_atomic_shared(&holder, id.to_string().as_bytes()).map_err(EngineError::from)?;
+        write_atomic_shared(&holder, doing.as_bytes()).map_err(EngineError::from)?;
         body()
     })
 }

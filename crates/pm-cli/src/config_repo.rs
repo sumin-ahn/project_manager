@@ -592,8 +592,8 @@ mod tests {
     use pm_infra::git::RealGit;
 
     const AREAS: &str = ".project_manager/board/areas.md";
-    const CANONICAL_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n\
-        |---|---|---|---|---|---|---|---|\n| service-a | PAY | git@x:a.git | command: pytest -q | alice | develop | main | alice |\n\
+    const CANONICAL_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n\
+        |---|---|---|---|---|---|---|---|---|---|---|\n| service-a | PAY | git@x:a.git | command: pytest -q | alice | develop | main | alice |\n\
         | service-b | ACC | git@x:b.git | command: go test | bob | main |  | bob |\n";
 
     fn add_args(name: &str) -> RepoAddArgs {
@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(home.take().0, "등록된 repo 없음 — `pm config repo add <name> --git <url>` 로 등록하라.\n");
         home.write(
             AREAS,
-            "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n\
+            "| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n\
              | bb | Q | g |  | o | main | main | ascii |\n| aa | P | g | command: make check | o | develop |  | 한글이름 |\n|  | X | g |  | o |  |  |  |\n",
         );
         assert_eq!(repo_list(&home.ctx(&git)).unwrap(), Exit::Success);
@@ -912,7 +912,7 @@ mod tests {
             ]
         );
         let row = f.areas().lines().find(|line| line.starts_with("| code |")).unwrap().to_string();
-        assert_eq!(row, format!("| code |  | {remote} |  | t@t | main |  | t@t |"));
+        assert_eq!(row, format!("| code |  | {remote} |  | t@t | main |  | t@t |  |  |  |"));
         assert_eq!(
             std::fs::read_to_string(f.bare("code").join("info/exclude")).unwrap().lines().rev().take(2).collect::<Vec<_>>(),
             ["/.project_manager/.local/", "# pm delegate ticket copy run-dir (engine-owned)"]
@@ -1211,7 +1211,7 @@ mod tests {
         assert!(!f.home.root.join("home/HEAD").exists(), "ls-remote 가 옵션으로 읽으면 작업 폴더에 HEAD 가 생긴다");
         f.home.write(
             AREAS,
-            &format!("| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| evil2 |  | {evil} |  | t | main |  |  |\n"),
+            &format!("| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| evil2 |  | {evil} |  | t | main |  |  |\n"),
         );
         let (code, out, err) = f.run(&add_args("evil2"));
         assert!(out.starts_with("✓ `--git` 미제공 — areas.md 등록 URL 로 hydrate: "), "{out}");

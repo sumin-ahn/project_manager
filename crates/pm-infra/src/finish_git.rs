@@ -6,17 +6,13 @@
 //! `rev-parse --short` 의 0·128 밖은 sha 없음이 아니라 엔진 오류다(D8).
 
 use crate::board_git::path_exists;
-use crate::git::{called_process_error, GitError, GitRunner};
+use crate::git::{GitError, GitRunner};
 use crate::paths::display;
 use pm_core::exit::EngineError;
-use pm_core::finish_rules::{is_local_runtime_path, scope_covers, CloseObservationFailure, StatusObservationError};
+use pm_core::finish_rules::{CloseObservationFailure, StatusObservationError};
 use pm_pycompat::pyfmt::{py_rstrip, py_splitlines, py_strip};
 use std::path::{Path, PathBuf};
 
-/// git 이 "그런 것 없음"(저장소 밖, 끝을 넘은 줄, HEAD 에 없는 경로)으로 끝나는 종료 코드.
-const GIT_FATAL: i32 = 128;
-/// `rev-parse --verify --quiet`·`symbolic-ref --quiet` 의 "없음" 종료 코드.
-const GIT_QUIET_ABSENT: i32 = 1;
 const WORKTREE_LINE: &str = "worktree ";
 const BRANCH_LINE: &str = "branch ";
 const PATHSPEC_MAGIC_PREFIX: &str = ":(";
@@ -152,66 +148,12 @@ pub fn current_branch(runner: &dyn GitRunner, tree: &Path) -> Result<Option<Stri
     Ok((rc == 0 && !name.is_empty()).then(|| name.to_string()))
 }
 
-/// `split_dirty(entries, pathspec)` — (선언 범위 밖 staged 줄, stage 안 된 남은 변경 줄). `.project_manager/.local` 아래는 뺀다.
-pub fn split_dirty(entries: &[(String, String)], pathspec: &[String]) -> Result<(Vec<String>, Vec<String>), EngineError> {
-    let mut staged_out = Vec::new();
-    let mut unstaged = Vec::new();
-    for (code, path) in entries {
-        if is_local_runtime_path(path) {
-            continue;
-        }
-        let mut chars = code.chars();
-        let (Some(index), Some(worktree)) = (chars.next(), chars.next()) else {
-            return Err(EngineError::new("값 오류", format!("상태 코드가 두 글자가 아니다: {code:?} {path}")));
-        };
-        let covered = scope_covers(pathspec, path);
-        if !matches!(index, ' ' | '?') && !covered {
-            staged_out.push(format!("{code} {path}"));
-        }
-        if worktree != ' ' && !covered {
-            unstaged.push(format!("{code} {path}"));
-        }
-    }
-    Ok((staged_out, unstaged))
-}
-
-/// 종료 코드 — 0 이면 `Some(출력)`, 1·128 이면 None, 그 밖은 엔진 오류.
-fn zero_or_absent(runner: &dyn GitRunner, cwd: &Path, args: &[&str]) -> Result<Option<String>, EngineError> {
-    let output = runner.run(cwd, args, &[], None)?;
-    match output.code {
-        0 => Ok(Some(output.stdout)),
-        GIT_QUIET_ABSENT | GIT_FATAL => Ok(None),
-        _ => Err(called_process_error(cwd, args, &output)),
-    }
-}
-
-/// `_unborn_baseline(cwd, branch)` — 이 트리의 HEAD 가 커밋이 없는 `branch` 인가(새 채택자의 첫 종결). HEAD 에 커밋이 있으면, HEAD 가
-/// 떨어졌거나 다른 브랜치면, 저장소 밖이면 거짓이다.
-pub fn unborn_baseline(runner: &dyn GitRunner, cwd: &Path, branch: &str) -> Result<bool, EngineError> {
-    if zero_or_absent(runner, cwd, &["rev-parse", "--verify", "--quiet", "HEAD"])?.is_some() {
-        return Ok(false);
-    }
-    Ok(zero_or_absent(runner, cwd, &["symbolic-ref", "--quiet", "HEAD"])?.is_some_and(|out| py_strip(&out) == format!("refs/heads/{branch}")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::board_git::testhome::{hermetic_env, sh, PlainDir};
-    use crate::git::scripted::{ok, ScriptedGit};
+    use crate::git::scripted::ScriptedGit;
     use crate::git::RealGit;
-
-    fn entries(items: &[(&str, &str)]) -> Vec<(String, String)> {
-        items.iter().map(|(code, path)| (code.to_string(), path.to_string())).collect()
-    }
-
-    fn scope(items: &[&str]) -> Vec<String> {
-        items.iter().map(|item| item.to_string()).collect()
-    }
-
-    fn lines(items: &[&str]) -> Vec<String> {
-        items.iter().map(|item| item.to_string()).collect()
-    }
 
     /// 실제 git 저장소(브랜치 main, 커밋 없음)와 격리 환경.
     fn repository() -> (PlainDir, crate::env::Env, PathBuf) {
@@ -227,45 +169,6 @@ mod tests {
     fn commit_all(env: &crate::env::Env, repo: &Path) {
         sh(env, repo, &["add", "-A"]);
         sh(env, repo, &["commit", "-qm", "c"]);
-    }
-
-    #[test]
-    fn split_dirty_sees_staged_out_of_scope() {
-        let items = entries(&[("M ", "others/wip.md"), ("M ", "mine/a.py"), (" M", "others/edit.md"), ("??", "others/new.md")]);
-        let (staged_out, unstaged) = split_dirty(&items, &scope(&["mine/a.py"])).unwrap();
-        assert_eq!(staged_out, lines(&["M  others/wip.md"]));
-        assert_eq!(unstaged, lines(&[" M others/edit.md", "?? others/new.md"]));
-    }
-
-    #[test]
-    fn split_dirty_scope_covers_declared_directory() {
-        assert_eq!(split_dirty(&entries(&[("M ", "src/deep/a.py")]), &scope(&["src"])).unwrap().0, Vec::<String>::new());
-    }
-
-    #[test]
-    fn split_dirty_excludes_all_project_manager_local_runtime_state() {
-        let items = entries(&[
-            ("??", ".project_manager/.local/log.lock"),
-            (" M", ".project_manager/.local/tasks/orch-dev/pm_state.md"),
-            ("M ", ".project_manager/.local/worktree-leases.json"),
-            ("??", ".project_manager/.local"),
-            ("??", ".project_manager/.locality/keep.md"),
-        ]);
-        assert_eq!(split_dirty(&items, &scope(&["src"])).unwrap(), (vec![], lines(&["?? .project_manager/.locality/keep.md"])));
-    }
-
-    #[test]
-    fn split_dirty_scope_covers_excludes_unstaged_before_stage() {
-        let items = entries(&[(" M", "src/a.py"), ("??", "others/new.md")]);
-        assert_eq!(split_dirty(&items, &scope(&["src/a.py"])).unwrap(), (vec![], lines(&["?? others/new.md"])));
-    }
-
-    #[test]
-    fn split_dirty_scope_filter_is_a_noop_after_staging() {
-        assert_eq!(split_dirty(&entries(&[(" M", "src/a.py")]), &scope(&["src/a.py"])).unwrap(), (vec![], vec![]));
-        assert_eq!(split_dirty(&entries(&[("M ", "src/a.py")]), &scope(&["src/a.py"])).unwrap(), (vec![], vec![]));
-        // 한 글자 코드는 파서가 내지 않지만 들어오면 panic 없이 엔진 오류다.
-        assert_eq!(split_dirty(&entries(&[("M", "x")]), &scope(&[])).unwrap_err().kind, "값 오류");
     }
 
     /// `-z` 로 비 ASCII·공백 경로를 글 그대로 읽는다. 저장소 밖은 `StatusObservationError`(측정 `status.strict.nonrepo`).
@@ -321,29 +224,6 @@ mod tests {
         let missing = ScriptedGit::new().answer(&["worktree", "list", "--porcelain"], || Err(GitError::Missing));
         let Err(FinishGitError::Close(error)) = worktree_list(&missing, &outside) else { panic!("관측 실패여야 한다") };
         assert!(error.0.ends_with("— OS 오류: 'git' 실행 파일을 찾지 못했다"), "{}", error.0);
-    }
-
-    /// 빈 기준선: 커밋 없는 그 브랜치만 참(측정 `git.unborn`). 떨어진 HEAD·다른 브랜치·저장소 밖은 거짓, 1·128 밖은 엔진 오류다.
-    #[test]
-    fn unborn_baseline_needs_both_observations() {
-        let (dir, env, repo) = repository();
-        let runner = RealGit::new(&env).unwrap();
-        assert!(unborn_baseline(&runner, &repo, "main").unwrap());
-        assert!(!unborn_baseline(&runner, &repo, "other").unwrap());
-        std::fs::write(repo.join("a.txt"), "1\n").unwrap();
-        commit_all(&env, &repo);
-        assert!(!unborn_baseline(&runner, &repo, "main").unwrap());
-        let outside = dir.path().join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        assert!(!unborn_baseline(&runner, &outside, "main").unwrap());
-        let verify = ["rev-parse", "--verify", "--quiet", "HEAD"];
-        let symbolic = ["symbolic-ref", "--quiet", "HEAD"];
-        let detached = ScriptedGit::new().answer(&verify, || ok(1, "", "")).answer(&symbolic, || ok(1, "", ""));
-        assert!(!unborn_baseline(&detached, &repo, "main").unwrap());
-        let odd = ScriptedGit::new().answer(&verify, || ok(2, "", ""));
-        assert_eq!(unborn_baseline(&odd, &repo, "main").unwrap_err().kind, "명령 실패");
-        let odd_symbolic = ScriptedGit::new().answer(&verify, || ok(1, "", "")).answer(&symbolic, || ok(129, "", ""));
-        assert_eq!(unborn_baseline(&odd_symbolic, &repo, "main").unwrap_err().kind, "명령 실패");
     }
 
     /// 측정 `path_exists_in`: 있는 파일·앞뒤 공백 참, glob·magic·빈 값 거짓, 절대 경로는 뿌리를 무시한다.

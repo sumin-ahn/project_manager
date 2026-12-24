@@ -193,8 +193,8 @@ impl<'a> RealGit<'a> {
         Ok(RealGit { env, program: which(GIT_PROGRAM, env)? })
     }
 
-    /// 커밋 하나의 변경 내용의 값(`git patch-id --stable`). 재배치로 번호가 바뀌어도 같다. 변경이 없는 커밋이면 빈 글이다. diff 가 UTF-8
-    /// 이 아닐 수 있어 두 git 을 파이프로 바로 잇는다.
+    /// 커밋 하나의 변경 내용의 값(`git patch-id --stable`). 재배치로 번호나 둘레의 줄이 바뀌어도 같다. 변경이 없는 커밋과 합친 커밋이면 빈 글이다.
+    /// 다른 PC 의 `pm` 과 견주므로 사용자의 diff 설정을 따르지 않는다. diff 가 UTF-8 이 아닐 수 있어 두 git 을 파이프로 바로 잇는다.
     pub fn patch_id(&self, cwd: &Path, commit: &str) -> Result<String, EngineError> {
         let Some(program) = &self.program else { return Err(GitError::Missing.into()) };
         let git = |args: &[&str]| {
@@ -203,7 +203,7 @@ impl<'a> RealGit<'a> {
             command
         };
         let failed = |error| EngineError::from(GitError::Spawn { program: program.clone(), error });
-        let mut show = git(&["show", "--format=", commit]).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(failed)?;
+        let mut show = git(&["show", "--format=", "-U0", "--no-color", "--no-renames", "--no-textconv", "--diff-algorithm=myers", "--src-prefix=a/", "--dst-prefix=b/", commit]).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(failed)?;
         let diff = show.stdout.take().expect("piped 로 띄운 표준 출력");
         let read = git(&["patch-id", "--stable"]).stdin(diff).output().map_err(failed);
         let shown = show.wait().map_err(failed)?;

@@ -269,6 +269,7 @@ fn replaced(line: &str, decision: &str) -> String {
 pub fn fixed(round: &str) -> String {
     let filled = round
         .replace("<true|false>", "true")
+        .replace("<충족 근거>", "다시 했다")
         .replace(LESSON_BLANK, "없음")
         .lines()
         .map(|line| match line.split_once("\": \"<") {

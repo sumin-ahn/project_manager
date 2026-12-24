@@ -63,6 +63,13 @@ pub fn dod_heading_mismatch(body: &str) -> Option<String> {
     py_splitlines(&stripped, false).into_iter().find(|line| line.starts_with(DOD_SECTION)).map(|line| py_strip(line).to_string())
 }
 
+/// 완료 조건의 체크박스 글들. 이 티켓에서 하지 않기로 넘긴 항목은 뺀다.
+pub fn dod_items(body: &str) -> Vec<String> {
+    let joined = dod_section_texts(body).join("\n");
+    let items = py_splitlines(&joined, false).into_iter().filter_map(checkbox).filter(|(mark, _)| py_strip(mark) != DOD_DEFERRED_MARK);
+    items.map(|(_, text)| py_strip(&text).to_string()).filter(|text| !text.is_empty()).collect()
+}
+
 /// `_dod_open_items` — done 을 막는 완료 조건 사유(모두 통과하면 빈 목록).
 pub fn dod_open_items(body: &str) -> Vec<String> {
     let sections = dod_section_texts(body);

@@ -141,82 +141,6 @@ fn growth_commands_missing_ticket_are_rc2() {
     assert!(run.err.contains("ticket not found"), "{}", run.err);
 }
 
-// ── design ──────────────────────────────────────────────────────────────
-
-#[test]
-fn design_cli_records_updates_and_preserves_unrelated_frontmatter() {
-    let home = board_env();
-    let path = seed_ticket(&home, "T-1019", "claimed", None);
-    let before = commit_count(&home);
-    assert_eq!(home.pm(&["design", "T-1019", "required"]).code, 0);
-    let (fm, _) = load(&path);
-    assert_eq!(fm.get("design").and_then(Value::as_str), Some("required"));
-    assert!(custom_kept(&fm));
-    assert_eq!(home.pm(&["design", "T-1019", "done"]).code, 0);
-    let (fm, _) = load(&path);
-    assert_eq!(fm.get("design").and_then(Value::as_str), Some("done"));
-    assert!(custom_kept(&fm));
-    assert_eq!(commit_count(&home), before + 2);
-    assert!(remote_text(&home, "tickets/claimed/T-1019-growth.md").contains("\ndesign: done\n"));
-}
-
-#[test]
-fn design_allows_every_active_state_including_draft() {
-    for status in ["open", "claimed", "draft"] {
-        let home = board_env();
-        let path = seed_ticket(&home, "T-1020", status, None);
-        let before = commit_count(&home);
-        assert_eq!(home.pm(&["design", "T-1020", "done"]).code, 0, "{status}");
-        assert_eq!(load(&path).0.get("design").and_then(Value::as_str), Some("done"));
-        assert_eq!(commit_count(&home), before + 1, "{status}");
-    }
-}
-
-#[test]
-fn design_rejects_non_active_states_without_writes() {
-    for status in ["blocked", "done"] {
-        let home = board_env();
-        let path = seed_ticket(&home, "T-1021", status, None);
-        let before = std::fs::read_to_string(&path).unwrap();
-        let before_head = head(&home);
-        let run = home.pm(&["design", "T-1021", "done"]);
-        assert_eq!(run.code, 1, "{status}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-        assert_eq!(head(&home), before_head);
-        assert!(run.err.contains("open/claimed/draft 티켓"), "{}", run.err);
-    }
-}
-
-#[test]
-fn design_missing_ticket_is_rc2() {
-    let home = board_env();
-    let run = home.pm(&["design", "T-9999", "done"]);
-    assert_eq!(run.code, 2);
-    assert!(run.err.contains("ticket not found"), "{}", run.err);
-}
-
-#[test]
-fn design_rejects_the_abolished_exemption_value() {
-    for value in ["waived", "waived: 리뷰 상한 초과"] {
-        let home = board_env();
-        let path = seed_ticket(&home, "T-1023", "open", None);
-        let before = std::fs::read(&path).unwrap();
-        let run = home.pm(&["design", "T-1023", value]);
-        assert_eq!(run.code, 1, "{value}");
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-    }
-}
-
-#[test]
-fn design_unrecognized_value_is_rc1_before_lookup_or_write() {
-    let home = board_env();
-    let before_head = head(&home);
-    let run = home.pm(&["design", "T-9999", "requried"]);
-    assert_eq!(run.code, 1);
-    assert_eq!(head(&home), before_head);
-    assert!(run.err.contains("인식 불가"), "{}", run.err);
-}
-
 // ── 해석기 ──────────────────────────────────────────────────────────────
 
 /// Python 은 해석기가 고르는 함수를 본다. Rust 는 해석된 하위 명령 이름과 쓰는 명령 분류를 본다(section-add 는 4단계 몫이라 뺌).
@@ -229,10 +153,10 @@ fn parser_dispatch_keeps_existing_commands_and_classifies_growth_mutations() {
             _ => panic!("board 명령이 아니다"),
         }
     };
-    for (argv, name) in [(&["claim", "T-1"][..], "claim"), (&["promote", "T-1"], "promote"), (&["complete", "T-1"], "complete"), (&["tier", "T-1", "hard"], "tier"), (&["design", "T-1", "done"], "design")] {
+    for (argv, name) in [(&["claim", "T-1"][..], "claim"), (&["promote", "T-1"], "promote"), (&["complete", "T-1"], "complete"), (&["tier", "T-1", "hard"], "tier")] {
         assert_eq!(parse(argv), name);
     }
-    for name in ["tier", "design", "promote", "new"] {
+    for name in ["tier", "promote", "new"] {
         assert!(pm_core::board_command_rules::MUTATION_SUBCOMMANDS.contains(&name));
     }
 }

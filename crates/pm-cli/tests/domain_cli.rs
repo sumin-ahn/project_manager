@@ -673,7 +673,7 @@ fn lint_refuses_broken_module_documents() {
     let h = slot_home("dom-lint-module");
     let slot = h.path(SLOT);
     h.write(&format!("{SLOT}/src/a.rs"), "a\n");
-    h.write(".project_manager/areas.md", "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| project_manager |  |  | none |  | main |  |  |\n");
+    h.write(".project_manager/areas.md", "| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| project_manager |  |  | none |  | main |  |  |\n");
     common::git(&h.tmp, &slot, &["add", "-A"]);
     common::git(&h.tmp, &slot, &["commit", "-q", "-m", "a"]);
     let bare = h.path(".repos/project_manager.git");

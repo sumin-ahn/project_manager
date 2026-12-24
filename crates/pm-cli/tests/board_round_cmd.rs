@@ -1,4 +1,4 @@
-//! tier·design·tier-signals 시험 — Python `test_tier_signals.py` 의 docs-only 몫을 옮겼다(도구 모듈·공유 코드 신호는 지웠다). `test_ticket_rounds.py` 의
+//! tier·tier-signals 시험. Python `test_tier_signals.py` 의 docs-only 몫을 옮겼다(도구 모듈·공유 코드 신호는 지웠다). `test_ticket_rounds.py` 의
 //! `round_roles_match_the_delegate_round_role_authority` 는 `pm-infra` `delegate_records` 단위 시험이다.
 //!
 //! Python 은 소유 파일 열거(`list_owned`)를 대역으로 바꿔 넣는다. Rust 판은 그 열거가 git(`ls-files --cached --others
@@ -116,18 +116,7 @@ fn tier_signals_missing_ticket_is_rc_one() {
 }
 
 #[test]
-fn design_on_a_draft_is_pushed_like_any_other_ticket() {
-    let h = Home::board_git("design-draft", Some("me"), true);
-    let fm = common::map(vec![("id", s("T-0001")), ("title", s("t")), ("status", s("draft")), ("design", Value::Null)]);
-    h.put("T-0001", "draft", &fm, "# T-0001\n");
-    let run = h.pm(&["design", "T-0001", "n/a"]);
-    assert_eq!((run.code, run.out.as_str()), (0, "design set T-0001: n/a\n"), "{run:?}");
-    assert!(h.git(&h.remote(), &["show", "main:tickets/draft/T-0001-t.md"]).contains("\ndesign: n/a\n"));
-    assert!(h.board_md().contains("T-0001"));
-}
-
-#[test]
-fn tier_and_design_commit_the_ticket_on_a_board_git_home() {
+fn tier_commits_the_ticket_on_a_board_git_home() {
     let h = Home::board_git("tier-design", Some("me"), true);
     let fm = common::map(vec![("id", s("T-0001")), ("title", s("t")), ("status", s("open")), ("claimed_by", Value::Null)]);
     h.put("T-0001", "open", &fm, "# T-0001\n");
@@ -137,9 +126,7 @@ fn tier_and_design_commit_the_ticket_on_a_board_git_home() {
     let bad = h.pm(&["tier", "T-0001", "huge"]);
     assert_eq!(bad.code, 1);
     assert!(bad.err.starts_with("cannot tier: 'huge'"), "{}", bad.err);
-    let run = h.pm(&["design", "T-0001", "n/a"]);
-    assert_eq!(run.code, 0, "{run:?}");
     let (fm, _) = common::load(&h.at("T-0001", "open"));
-    assert_eq!((fm.get("tier"), fm.get("design")), (Some(&s("hard")), Some(&s("n/a"))));
-    assert_eq!(h.git(&h.remote(), &["log", "-1", "--format=%s", "main"]).trim(), "design T-0001 n/a");
+    assert_eq!(fm.get("tier"), Some(&s("hard")));
+    assert_eq!(h.git(&h.remote(), &["log", "-1", "--format=%s", "main"]).trim(), "tier T-0001 hard");
 }

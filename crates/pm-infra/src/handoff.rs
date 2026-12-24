@@ -17,7 +17,7 @@ use crate::lease_store::{runtime_skill_entry, runtime_skill_entry_prefix};
 use crate::paths::{dashboard_file, display, log_file, slot_path, task_pm_state_file, wiki_dir};
 use crate::pool_store::{find_task, read_leases, read_records, slots_for_task_strict, with_lease_lock, write_leases};
 use crate::raw_output::{raw_records, raw_storage};
-use crate::regression::{applied_command, slot_check_error, slot_record_state, tree_verification, TreeVerificationError};
+use crate::regression::{applied_command, slot_check_error, slot_verdict, tree_verification, TreeVerificationError};
 use crate::session_identity::validate_task_name_engine;
 use crate::handoff_claims::{claimed_tickets_for_session, dashboard_lock};
 use crate::slot_snapshot::{compare_slot_git, snapshot_slot_git};
@@ -32,7 +32,7 @@ use pm_core::handoff_text::{
     LOG_ARCHIVE_SUGGEST_THRESHOLD, PM_STATE_LINE_WARNING_THRESHOLD, UNFINISHED_RAW_DISPLAY_LIMIT,
 };
 use pm_core::home::Home;
-use pm_core::identity_args::{InvalidTaskName, Workspace};
+use pm_core::identity_args::InvalidTaskName;
 use pm_core::session_history::infer_next_task_session_num;
 use pm_core::slot_dashboard::{render_dashboard_section, upsert_dashboard_section};
 use pm_core::slot_git_rules::apply_git_snapshot;
@@ -196,7 +196,7 @@ fn plan(ctx: &Ctx, request: &HandoffRequest) -> Result<Result<Plan, Exit>, PmErr
     };
     out.line("\n[1/7] 검증 기록 (바뀐 슬롯의 최근 기록 · 실행하지 않음)...");
     let changed = changed_slots(ctx, task, &held)?;
-    let items = match verify_items(ctx, task, &changed)? {
+    let items = match verify_items(ctx, &changed)? {
         Ok(items) => items,
         Err(exit) => return Ok(Err(exit)),
     };
@@ -367,7 +367,7 @@ fn changed_slots(ctx: &Ctx, task: &str, held: &[HeldSlot]) -> Result<Vec<String>
 }
 
 /// `_verify_items` — 바뀐 슬롯마다 검증 상태 한 마디(최근 기록만 읽는다). 대상·표기 오류는 `[중단]`(글은 낸다).
-fn verify_items(ctx: &Ctx, task: &str, changed: &[String]) -> Result<Result<Vec<(String, String)>, Exit>, PmError> {
+fn verify_items(ctx: &Ctx, changed: &[String]) -> Result<Result<Vec<(String, String)>, Exit>, PmError> {
     let mut items = Vec::new();
     for slot in changed {
         let judged = match tree_verification(ctx, &slot_path(&ctx.home, slot)) {
@@ -377,18 +377,7 @@ fn verify_items(ctx: &Ctx, task: &str, changed: &[String]) -> Result<Result<Vec<
             Err(TreeVerificationError::Pm(error)) => return Err(error),
         };
         let resolved = judged.resolved.unwrap_or(Resolved { value: None, source: None });
-        let record = match applied_command(Some(&resolved)) {
-            Some(command) => {
-                let workspace = Workspace {
-                    slot: slot.clone(),
-                    repo: judged.target.as_ref().map(|(repo, _)| repo.clone()),
-                    session: Some(task.to_string()),
-                    readonly: false,
-                };
-                Some(slot_record_state(ctx, &workspace, command)?)
-            }
-            None => None,
-        };
+        let record = applied_command(Some(&resolved)).map(|_| slot_verdict(ctx, &slot_path(&ctx.home, slot))).transpose()?;
         items.push((slot.clone(), verify_state_text(&resolved, record.as_ref())));
     }
     Ok(Ok(items))

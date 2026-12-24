@@ -1,12 +1,11 @@
 //! 티켓 본문 양식 검사와 사실 검사의 글·인용 해석 (Python `app/body_lint.py` 의 순수 몫).
 //!
-//! 형식 검사(placeholder·빠진 절·설계 절)와 인용 찾기, 사실 검사가 내는 글을 만든다. 파일을 보는 몫(인용 파일·touches 실재,
-//! architect 라운드)은 `pm-infra` 의 같은 이름 모듈이다.
+//! 형식 검사(placeholder·빠진 절·빈 touches)와 인용 찾기, 사실 검사가 내는 글을 만든다. 파일을 보는 몫(인용 파일·touches 실재)은 `pm-infra` 의 같은 이름 모듈이다.
 
-use crate::design_rules::design_issues;
+use crate::finish_rules::NO_FILES;
 use crate::markdown_text::strip_code;
 use crate::ticket_rules::py_decimal_value;
-use pm_pycompat::pyfmt::py_repr_str;
+use pm_pycompat::pyfmt::{py_repr_str, py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -31,10 +30,7 @@ pub const PLACEHOLDER_KIND: &str = "placeholder";
 pub const THIN_KIND: &str = "thin";
 pub const TOUCHES_MISSING_KIND: &str = "touches-missing";
 pub const CITATION_KIND: &str = "citation-unresolved";
-pub const ARCHITECT_ROUND_KIND: &str = "architect-review-pending";
 pub const UNVERIFIABLE_KIND: &str = "content-unverifiable";
-/// 점검 라운드의 역할 이름(`_ARCHITECT_ROLE`).
-pub const ARCHITECT_ROLE: &str = "architect";
 /// promote 가 경고로만 내는 종류(`_PROMOTE_ADVISORY_KINDS`).
 pub const PROMOTE_ADVISORY_KINDS: [&str; 2] = [TOUCHES_MISSING_KIND, UNVERIFIABLE_KIND];
 /// 트리 좌표가 아닌 인용 표기의 머리(`_OFF_TREE_CITATION_PREFIXES`).
@@ -62,11 +58,8 @@ impl LintIssue {
     }
 }
 
-/// 설계 판정 종류 이름(`design_rules` 가 글로 돌려준다).
-const DESIGN_PENDING_KIND: &str = "design-pending";
-
-/// `_body_lint_issues` 의 형식 몫 — placeholder(코드 지운 산문), 빠진 절(원 본문), 설계 절.
-pub fn format_issues(tid: &str, body: &str, strict_sections: bool, design: Option<&Value>) -> Vec<LintIssue> {
+/// `_body_lint_issues` 의 형식 몫. placeholder(코드 지운 산문), 빠진 절(원 본문). `strict_sections` 면 빈 `touches` 도.
+pub fn format_issues(tid: &str, body: &str, strict_sections: bool, touches: Option<&Value>) -> Vec<LintIssue> {
     let mut issues = Vec::new();
     let prose = strip_code(body);
     for placeholder in PLACEHOLDERS {
@@ -80,11 +73,19 @@ pub fn format_issues(tid: &str, body: &str, strict_sections: bool, design: Optio
             issues.push(LintIssue::new(tid, THIN_KIND, format!("missing standard section: {section}")));
         }
     }
-    for (_, kind, detail) in design_issues(tid, body, design.unwrap_or(&Value::Null)) {
-        debug_assert_eq!(kind, DESIGN_PENDING_KIND);
-        issues.push(LintIssue::new(tid, DESIGN_PENDING_KIND, detail));
+    if strict_sections && !has_items(touches) {
+        issues.push(LintIssue::new(tid, THIN_KIND, format!("touches 가 비어 있다. 고칠 파일이 없으면 {NO_FILES} 을 적는다")));
     }
     issues
+}
+
+/// `touches` 에 글이 있는 항목이 하나라도 있는가.
+fn has_items(touches: Option<&Value>) -> bool {
+    match touches {
+        Some(Value::Seq(items)) => items.iter().any(|item| !py_strip(&py_str(item)).is_empty()),
+        Some(Value::Null) | None => false,
+        Some(value) => !py_strip(&py_str(value)).is_empty(),
+    }
 }
 
 /// 인용한 줄 번호. Python 은 큰 정수로 비교하므로 u64 를 넘는 값은 어떤 파일의 줄 수보다도 크다.
@@ -183,26 +184,6 @@ pub fn touches_missing_issue(tid: &str, missing: &[String]) -> LintIssue {
     )
 }
 
-/// `design: required|done` 인데 architect 라운드가 없다(차단).
-pub fn architect_round_missing_issue(tid: &str, state: &str) -> LintIssue {
-    LintIssue::new(
-        tid,
-        ARCHITECT_ROUND_KIND,
-        format!(
-            "design: {state} 인데 {ARCHITECT_ROLE} 점검 라운드가 없다 — 초안을 실측 대조(인용·touches·다른 열린 티켓과의 충돌·최소 수단)로 점검받고 본문에 반영한 뒤 승격하라"
-        ),
-    )
-}
-
-/// architect 라운드가 모두 빈 양식이다(차단).
-pub fn architect_round_pending_issue(tid: &str) -> LintIssue {
-    LintIssue::new(
-        tid,
-        ARCHITECT_ROUND_KIND,
-        format!("{ARCHITECT_ROLE} 점검 라운드가 빈 양식 그대로다(산출 없음) — 돌려받기 전에는 승격하지 않는다"),
-    )
-}
-
 /// 판정불능 합계 한 줄 — 두 수가 모두 0 이면 None.
 pub fn unverifiable_issue(tid: &str, touches: usize, citations: usize) -> Option<LintIssue> {
     let mut counted = Vec::new();
@@ -230,7 +211,7 @@ mod tests {
     fn strict_sections_extend_required_sections() {
         assert_eq!(STRICT_REQUIRED_SECTIONS, ["## 목표", "## 인터페이스", "## 결정", "## 완료 조건", "## 참고"]);
         assert!(REQUIRED_SECTIONS.iter().all(|section| STRICT_REQUIRED_SECTIONS.contains(section)));
-        assert!(PROMOTE_ADVISORY_KINDS.contains(&TOUCHES_MISSING_KIND) && !PROMOTE_ADVISORY_KINDS.contains(&"design-pending"));
+        assert!(PROMOTE_ADVISORY_KINDS.contains(&TOUCHES_MISSING_KIND));
     }
 
     /// 인용 경로 글자 집합의 공백은 regex crate 의 `\s` 다(공통 규칙). U+001C~U+001F 는 경로 글자라 Python 과 갈린다(다른 동작 16).
@@ -303,9 +284,15 @@ mod tests {
         assert!(details.contains("## 인터페이스") && details.contains("## 결정"), "{details}");
     }
 
+    /// 빈 `touches` 는 빈 절처럼 걸린다. 고칠 파일이 없다는 `none` 은 적은 것이다.
     #[test]
-    fn strict_sections_constant_is_five() {
-        assert_eq!(STRICT_REQUIRED_SECTIONS, ["## 목표", "## 인터페이스", "## 결정", "## 완료 조건", "## 참고"]);
-        assert_eq!(REQUIRED_SECTIONS, ["## 목표", "## 완료 조건", "## 참고"]);
+    fn empty_touches_are_a_gap_when_strict() {
+        let seq = |items: &[&str]| Value::Seq(items.iter().map(|item| Value::Str(item.to_string())).collect());
+        for (touches, gap) in [(None, true), (Some(Value::Null), true), (Some(seq(&[])), true), (Some(seq(&[" "])), true), (Some(seq(&["none"])), false), (Some(seq(&["src/a.rs"])), false)] {
+            let issues = format_issues("T-0001", FILLED_BODY, true, touches.as_ref());
+            let want: Vec<&str> = if gap { vec!["touches 가 비어 있다. 고칠 파일이 없으면 none 을 적는다"] } else { Vec::new() };
+            assert_eq!(issues.iter().map(|issue| issue.detail.as_str()).collect::<Vec<_>>(), want, "{touches:?}");
+            assert!(format_issues("T-0001", FILLED_BODY, false, touches.as_ref()).is_empty());
+        }
     }
 }

@@ -68,13 +68,10 @@ fn printed_commands_alone_finish_a_cluster() {
     let shown = pm.follow(PM_SESSION, &shown, "pm bootstrap --task");
     pm.follow(PM_SESSION, &shown, "pm board cluster new");
     let shown = lab.shell(PM_SESSION, "pm session").ok();
-    pm.follow(PM_SESSION, &shown, "pm board promote T-0001");
-    let shown = lab.shell(PM_SESSION, "pm session").ok();
-    pm.follow(PM_SESSION, &shown, "pm board claim T-0001");
 
-    // 구현.
-    let shown = lab.shell(PM_SESSION, "pm session").ok();
-    pm.follow(PM_SESSION, &shown, "pm session assign developer T-0001");
+    // 구현. 초안을 올리고 잡는 명령은 따로 없다.
+    let shown = pm.follow(PM_SESSION, &shown, "pm session assign developer T-0001");
+    assert!(shown.contains("  티켓 T-0001 올리고 잡음\n"), "{shown}");
     let launched = lab.launches().pop().unwrap();
     let developer = launched.session.clone();
     let shown = pm.follow(&developer, launched.line(), "pm session join developer");
@@ -125,7 +122,7 @@ fn printed_commands_alone_finish_a_cluster() {
     assert!(shown.contains("리뷰가 끝났고 남은 지적이 없음"), "{shown}");
     pm.follow(PM_SESSION, &shown, "pm finish --cluster");
     assert!(lab.board().join("tickets/done/T-0001-x.md").exists(), "{}", lab.slots.leases());
-    assert_eq!(pm.called.borrow().len(), 22, "{:?}", pm.called.borrow());
+    assert_eq!(pm.called.borrow().len(), 20, "{:?}", pm.called.borrow());
 }
 
 /// agy 세션도 첫 글과 출력의 명령만으로 제출까지 간다.

@@ -54,7 +54,7 @@ fn shown_id(fm: &Value, missing: &str) -> String {
     }
 }
 
-/// 완료 호출이 티켓의 정확한 묶음에 연결되지 않은 이유(없으면 None). `cluster_close` 는 `--cluster-close` 값이다.
+/// 완료 호출이 티켓의 정확한 묶음에 연결되지 않은 이유(없으면 None). `cluster_close` 는 지금 종결하는 묶음이고, 직접 완료하면 없다.
 pub fn cluster_complete_binding_problem(
     home: &Home,
     out: &Out,

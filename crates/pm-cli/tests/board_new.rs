@@ -97,10 +97,10 @@ fn new_inline_issues_open_ticket_with_size_one_cluster() {
 fn new_writes_the_tier() {
     let home = inline_home("new-tier");
     let tier = |id: &str| load(&home.at(id, "open")).0.get("tier").cloned();
-    assert_eq!(home.pm(&["new", "기본", "--task", TASK]).code, 0);
-    assert_eq!(home.pm(&["new", "난제", "--task", TASK, "--tier", "hard"]).code, 0);
+    assert_eq!(home.pm(&["new", "기본", "--task", TASK, "--touches", "none"]).code, 0);
+    assert_eq!(home.pm(&["new", "난제", "--task", TASK, "--touches", "none", "--tier", "hard"]).code, 0);
     assert_eq!((tier("T-0001"), tier("T-0002")), (Some(s("normal")), Some(s("hard"))));
-    assert_eq!(home.pm(&["new", "틀림", "--task", TASK, "--tier", "huge"]).code, 2);
+    assert_eq!(home.pm(&["new", "틀림", "--task", TASK, "--touches", "none", "--tier", "huge"]).code, 2);
     assert_eq!(names(&home.tickets().join("open")).len(), 2);
 }
 
@@ -110,7 +110,7 @@ fn new_numbers_after_highest_file_name() {
     let home = inline_home("new-number");
     dump(&home.tickets().join("done/T-0041-old.md"), &map(vec![("id", s("T-0041"))]), "\n");
     dump(&home.tickets().join("draft/T-0042-draft.md"), &map(vec![("id", s("T-0042"))]), "\n");
-    let run = home.pm(&["new", "다음", "--task", TASK]);
+    let run = home.pm(&["new", "다음", "--task", TASK, "--touches", "none"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(home.find("T-0043", "open").is_some());
 }
@@ -122,9 +122,9 @@ fn new_rejections_write_nothing() {
     let cases: [(&[&str], &str); 5] = [
         (&["new", "x"], "[중단] new: 귀속 쓰기는 `--task <task>` 가 필요하다"),
         (&["new", "x", "--repo", "code"], "`--repo`/`--slot` 은 task 가 보유한 폴더를 고르는 위치 인자다"),
-        (&["new", "x", "--task", TASK, "--design", "exempt"], "[중단] design 값 인식 불가: 'exempt'"),
-        (&["new", "x", "--task", TASK, "--prefix", "a-b"], "[중단] prefix 'a-b' 형식 위반"),
-        (&["new", "x", "--task", TASK, "--prefix", "NONE"], "[중단] prefix 'NONE' 은 예약어"),
+        (&["new", "x", "--task", TASK, "--touches", "none", "--design", "exempt"], "[중단] design 값 인식 불가: 'exempt'"),
+        (&["new", "x", "--task", TASK, "--touches", "none", "--prefix", "a-b"], "[중단] prefix 'a-b' 형식 위반"),
+        (&["new", "x", "--task", TASK, "--touches", "none", "--prefix", "NONE"], "[중단] prefix 'NONE' 은 예약어"),
     ];
     for (args, want) in cases {
         let run = home.pm(args);
@@ -139,17 +139,48 @@ fn new_rejections_write_nothing() {
 #[test]
 fn new_design_follows_estimate_unless_explicit() {
     let home = inline_home("new-design");
-    assert_eq!(home.pm(&["new", "큰", "--task", TASK, "--estimate", "large"]).code, 0);
-    assert_eq!(home.pm(&["new", "명시", "--task", TASK, "--estimate", "large", "--design", " done "]).code, 0);
-    assert_eq!(load(&home.at("T-0001", "draft")).0.get("design"), Some(&s("required")));
-    assert_eq!(load(&home.at("T-0002", "draft")).0.get("design"), Some(&s("done")));
+    assert_eq!(home.pm(&["new", "큰", "--task", TASK, "--touches", "none", "--estimate", "large"]).code, 0);
+    assert_eq!(home.pm(&["new", "명시", "--task", TASK, "--touches", "none", "--estimate", "large", "--design", " n/a "]).code, 0);
+    assert_eq!(load(&home.at("T-0001", "open")).0.get("design"), Some(&s("required")));
+    assert_eq!(load(&home.at("T-0002", "open")).0.get("design"), Some(&s("n/a")));
+}
+
+/// 작은 티켓은 설계가 필요 없고, 적은 값이 이긴다. 모르는 값은 아무것도 쓰지 않고 거절한다.
+#[test]
+fn new_design_of_small_tickets_and_unknown_values() {
+    let home = inline_home("new-design-small");
+    for (number, extra, value) in [("T-0001", &["--estimate", "small"][..], "n/a"), ("T-0002", &["--estimate", "medium"], "n/a"), ("T-0003", &["--estimate", "small", "--design", "required"], "required")] {
+        assert_eq!(home.pm(&[&["new", "t", "--task", TASK], extra].concat()).code, 0);
+        assert_eq!(load(&home.at(number, "draft")).0.get("design"), Some(&s(value)), "{extra:?}");
+    }
+    for value in ["requried", "done"] {
+        let run = home.pm(&["new", "t", "--task", TASK, "--design", value]);
+        assert_eq!(run.code, 1, "{value}");
+        assert!(run.err.contains("[중단]") && home.find("T-0004", "draft").is_none(), "{run:?}");
+    }
+}
+
+/// 빈 `touches` 의 초안은 승격하지 못하고, `none` 이면 승격한다.
+#[test]
+fn promote_needs_touches_or_none() {
+    let home = board_home("touches", STUB_TEMPLATE);
+    let path = draft(&home, "T-0001", SELF_CONTAINED_BODY, Some("C-g7"), seq(&[]));
+    bound_cluster(&home, "T-0001");
+    let refused = home.pm(&["promote", "T-0001"]);
+    assert_eq!(refused.code, 1);
+    assert!(refused.err.contains("touches 가 비어 있다. 고칠 파일이 없으면 none 을 적는다") && path.exists(), "{refused:?}");
+    let (mut fm, text) = load(&path);
+    common::set(&mut fm, "touches", seq(&["none"]));
+    dump(&path, &fm, &text);
+    assert_eq!(home.pm(&["promote", "T-0001"]).code, 0);
+    assert!(home.find("T-0001", "open").is_some());
 }
 
 /// `--user` 는 `created_by` 의 사용자 몫을 바꾼다(`test_board_identity.py::test_cmd_new_created_by_honors_explicit_user`).
 #[test]
 fn cmd_new_created_by_honors_explicit_user() {
     let home = inline_home("new-user");
-    assert_eq!(home.pm(&["new", "x", "--task", TASK, "--user", "bob"]).code, 0);
+    assert_eq!(home.pm(&["new", "x", "--task", TASK, "--touches", "none", "--user", "bob"]).code, 0);
     assert_eq!(load(&home.at("T-0001", "open")).0.get("created_by"), Some(&s("bob/t1")));
 }
 
@@ -158,7 +189,7 @@ fn cmd_new_created_by_honors_explicit_user() {
 fn new_multi_repo_without_prefix_is_rejected() {
     let home = inline_home("new-multi");
     home.write(".project_manager/areas.md", "| repo | prefix |\n|---|---|\n| a | P1 |\n| b | P2 |\n");
-    let run = home.pm(&["new", "x", "--task", TASK]);
+    let run = home.pm(&["new", "x", "--task", TASK, "--touches", "none"]);
     assert_eq!(run.code, 1);
     assert!(run.err.starts_with("multi-repo 네임스페이스 모드(등록 repo ≥2)"), "{}", run.err);
 }
@@ -167,7 +198,7 @@ fn new_multi_repo_without_prefix_is_rejected() {
 #[test]
 fn new_placeholder_body_is_pushed_as_a_draft() {
     let home = board_home("new-draft", STUB_TEMPLATE);
-    let run = home.pm(&["new", "어떤 제목", "--task", TASK]);
+    let run = home.pm(&["new", "어떤 제목", "--task", TASK, "--touches", "none"]);
     let shown = pm_infra::paths::display(&home.at("T-0001", "draft").strip_prefix(&home.root).unwrap().to_path_buf());
     assert_eq!(
         (run.code, run.out.as_str(), run.err.as_str()),
@@ -185,9 +216,9 @@ fn new_placeholder_body_is_pushed_as_a_draft() {
 #[test]
 fn new_commits_only_the_created_ticket() {
     let home = board_home("new-scope", FILLED_TEMPLATE);
-    assert_eq!(home.pm(&["new", "먼저", "--task", TASK]).code, 0);
+    assert_eq!(home.pm(&["new", "먼저", "--task", TASK, "--touches", "none"]).code, 0);
     std::fs::write(home.board_root.join("notes.md"), "무관한 미커밋\n").unwrap();
-    let run = home.pm(&["new", "새 티켓", "--task", TASK]);
+    let run = home.pm(&["new", "새 티켓", "--task", TASK, "--touches", "none"]);
     assert_eq!(run.code, 0, "{}", run.err);
     let files = head_files(&home);
     assert_eq!(files.len(), 2, "{files:?} / {}", run.err);
@@ -202,7 +233,7 @@ fn new_commits_only_the_created_ticket() {
 fn new_with_corrupt_lease_fails_before_write() {
     let home = board_home("new-lease", STUB_TEMPLATE);
     home.write_leases("{\"leases\": [");
-    let run = home.pm(&["new", "x", "--task", TASK]);
+    let run = home.pm(&["new", "x", "--task", TASK, "--touches", "none"]);
     assert_eq!(run.code, 1);
     assert!(run.err.starts_with("[엔진 오류]"), "{}", run.err);
     assert!(names(&home.tickets().join("draft")).is_empty() && names(&home.tickets().join("open")).is_empty());
@@ -256,7 +287,7 @@ fn held_board_lock(home: &Home, args: &[&str], watched: &dyn Fn() -> bool) -> i3
 fn new_writes_inside_board_lock() {
     let home = inline_home("new-lock");
     let open = home.tickets().join("open");
-    let code = held_board_lock(&home, &["new", "잠금", "--task", TASK], &|| !names(&open).is_empty());
+    let code = held_board_lock(&home, &["new", "잠금", "--task", TASK, "--touches", "none"], &|| !names(&open).is_empty());
     assert_eq!(code, 0);
     assert_eq!(names(&open), ["T-0001-잠금.md"]);
 }
@@ -265,7 +296,7 @@ fn new_writes_inside_board_lock() {
 #[test]
 fn concurrent_new_yields_unique_ids() {
     let home = inline_home("new-race");
-    let mut children: Vec<Spawned> = (0..4).map(|i| spawn_pm(&home, &["new", &format!("동시 {i}"), "--task", TASK])).collect();
+    let mut children: Vec<Spawned> = (0..4).map(|i| spawn_pm(&home, &["new", &format!("동시 {i}"), "--task", TASK, "--touches", "none"])).collect();
     for child in children.iter_mut() {
         assert_eq!(wait_code(child), 0);
     }
@@ -315,7 +346,7 @@ fn promote_refuses_unfilled_draft() {
     let before = std::fs::read(&path).unwrap();
     let run = home.pm(&["promote", "T-0001"]);
     assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("promote 거부 — T-0001 에 아직 미충전 5건:\n  ✗ [placeholder] unfilled template text: '무엇을 만들 / 바꿀 / 검증할지'\n"), "{}", run.err);
+    assert!(run.err.starts_with("promote 거부 — T-0001 에 아직 미충전 6건:\n  ✗ [placeholder] unfilled template text: '무엇을 만들 / 바꿀 / 검증할지'\n"), "{}", run.err);
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
@@ -323,7 +354,7 @@ fn promote_refuses_unfilled_draft() {
 #[test]
 fn t0930_promote_binding() {
     let home = board_home("promote-bind", STUB_TEMPLATE);
-    let path = draft(&home, "T-0001", FILLED_BODY, None, seq(&[]));
+    let path = draft(&home, "T-0001", FILLED_BODY, None, seq(&["none"]));
     let before = std::fs::read(&path).unwrap();
     let run = home.pm(&["promote", "T-0001"]);
     assert_eq!(run.code, 1);
@@ -353,7 +384,7 @@ fn promote_moves_bound_draft_and_commits() {
 #[test]
 fn promote_carries_the_draft_rounds_with_the_spec() {
     let home = board_home("fill-round", STUB_TEMPLATE);
-    draft(&home, "T-0001", FILLED_BODY, Some("C-g7"), seq(&[]));
+    draft(&home, "T-0001", FILLED_BODY, Some("C-g7"), seq(&["none"]));
     let run = home.pm(&["section-add", "T-0001", "--role", "architect"]);
     assert_eq!(run.code, 0, "{}", run.err);
     bound_cluster(&home, "T-0001");
@@ -371,7 +402,7 @@ fn promote_carries_the_draft_rounds_with_the_spec() {
 #[test]
 fn promote_with_corrupt_lease_fails_before_move() {
     let home = board_home("promote-lease", STUB_TEMPLATE);
-    let path = draft(&home, "T-0001", FILLED_BODY, Some("C-g7"), seq(&[]));
+    let path = draft(&home, "T-0001", FILLED_BODY, Some("C-g7"), seq(&["none"]));
     bound_cluster(&home, "T-0001");
     home.write_leases("{\"leases\": 3}");
     let before = std::fs::read(&path).unwrap();
@@ -385,7 +416,7 @@ fn promote_with_corrupt_lease_fails_before_move() {
 #[test]
 fn promote_inline_open_and_rejections() {
     let home = inline_home("promote-inline");
-    assert_eq!(home.pm(&["new", "x", "--task", TASK]).code, 0);
+    assert_eq!(home.pm(&["new", "x", "--task", TASK, "--touches", "none"]).code, 0);
     let unbound = home.pm(&["promote", "T-0001"]);
     assert_eq!(unbound.code, 1);
     assert!(unbound.err.starts_with("[중단] promote 연결 검증: C-T-0001"), "{}", unbound.err);
@@ -405,7 +436,7 @@ fn promote_inline_open_and_rejections() {
 #[test]
 fn promote_moves_inside_board_lock() {
     let home = board_home("promote-lock", STUB_TEMPLATE);
-    draft(&home, "T-0001", FILLED_BODY, Some("C-g7"), seq(&[]));
+    draft(&home, "T-0001", FILLED_BODY, Some("C-g7"), seq(&["none"]));
     bound_cluster(&home, "T-0001");
     let open = home.tickets().join("open");
     let code = held_board_lock(&home, &["promote", "T-0001"], &|| !names(&open).is_empty());
@@ -506,7 +537,7 @@ fn promote_warns_but_ships_a_ticket_with_missing_touches() {
 fn promote_rejects_a_citation_beyond_the_file() {
     let home = content_home("pc-beyond");
     home.write(".project_manager/tools/board.py", "a\nb\n");
-    let path = draft(&home, "T-0001", &content_body("- 근거 `.project_manager/tools/board.py:88`\n", ""), Some("C-g7"), seq(&[]));
+    let path = draft(&home, "T-0001", &content_body("- 근거 `.project_manager/tools/board.py:88`\n", ""), Some("C-g7"), seq(&["none"]));
     bound_cluster(&home, "T-0001");
     let run = home.pm(&["promote", "T-0001"]);
     assert_eq!(run.code, 1);
@@ -521,7 +552,7 @@ fn promote_rejects_a_subdirectory_citation_with_no_file_anywhere() {
         for (stored, _) in SUBDIR_CITATIONS {
             home.write(stored, "a\n");
         }
-        let path = draft(&home, "T-0001", &content_body(&format!("- 근거 `{cited}:1`\n"), ""), Some("C-g7"), seq(&[]));
+        let path = draft(&home, "T-0001", &content_body(&format!("- 근거 `{cited}:1`\n"), ""), Some("C-g7"), seq(&["none"]));
         bound_cluster(&home, "T-0001");
         let run = home.pm(&["promote", "T-0001"]);
         assert_eq!(run.code, 1, "{cited}");
@@ -535,37 +566,12 @@ fn promote_ships_a_subdirectory_citation_that_resolves_uniquely() {
     for (stored, cited) in SUBDIR_CITATIONS {
         let home = content_home("pc-unique");
         home.write(stored, "a\nb\nc\n");
-        draft(&home, "T-0001", &content_body(&format!("- 근거 `{cited}:3`\n"), ""), Some("C-g7"), seq(&[]));
+        draft(&home, "T-0001", &content_body(&format!("- 근거 `{cited}:3`\n"), ""), Some("C-g7"), seq(&["none"]));
         bound_cluster(&home, "T-0001");
         let run = home.pm(&["promote", "T-0001"]);
         assert_eq!(run.code, 0, "{cited}: {}", run.err);
         assert!(home.find("T-0001", "open").is_some());
     }
-}
-
-/// `design: done` 은 점검 라운드를 돌려받기 전 거부(빈 양식도 거부) → 돌려받은 뒤 승격. 빈 양식 예약(`section-add`)은 R2-09 밖이라
-/// 그 양식 글을 직접 쓴다.
-#[test]
-fn promote_requires_a_collected_architect_round_then_accepts() {
-    let home = content_home("pc-round");
-    let design = "## 설계\n- **경계 실측**: 활성 티켓 전수를 검사에 태워 오차단 수를 셌다.\n- **불변식**: 형식 검사 판정·메시지는 무변경이다.\n- **표면 상한**: 차단은 인용 부재/범위초과와 점검 라운드를 돌려받지 않은 경우 둘뿐.\n- **테스트 전략**: 양방향 픽스처로 red/green 을 고정한다.\n\n";
-    let path = draft(&home, "T-0001", &content_body("", design), Some("C-g7"), seq(&[]));
-    let (mut fm, text) = load(&path);
-    common::set(&mut fm, "design", s("done"));
-    dump(&path, &fm, &text);
-    bound_cluster(&home, "T-0001");
-    let first = home.pm(&["promote", "T-0001"]);
-    assert_eq!(first.code, 1);
-    assert!(first.err.contains("architect-review-pending"), "{}", first.err);
-    let round = home.tickets().join("rounds/T-0001/01-architect.md");
-    std::fs::create_dir_all(round.parent().unwrap()).unwrap();
-    let header = "## 설계 (architect · 2026-01-01)";
-    std::fs::write(&round, format!("{header}\n\n{}", pm_core::round_form::render_plain_role_form("architect").unwrap())).unwrap();
-    assert_eq!(home.pm(&["promote", "T-0001"]).code, 1, "빈 양식 그대로인 라운드가 돌려받은 것으로 인정됐다");
-    std::fs::write(&round, format!("{header}\n\n인용·touches 를 실측 대조했다.\n")).unwrap();
-    let last = home.pm(&["promote", "T-0001"]);
-    assert_eq!(last.code, 0, "{}", last.err);
-    assert!(home.find("T-0001", "open").is_some());
 }
 
 #[test]
@@ -588,7 +594,7 @@ const SECTION_DELETED_BODY: &str = "# T-0001 — 실 제목\n\n## 목표\n실제
 #[test]
 fn promote_rejects_half_filled_draft() {
     let home = board_home("fill-half", STUB_TEMPLATE);
-    let path = draft(&home, "T-0001", HALF_FILLED_BODY, Some("C-g7"), seq(&[]));
+    let path = draft(&home, "T-0001", HALF_FILLED_BODY, Some("C-g7"), seq(&["none"]));
     bound_cluster(&home, "T-0001");
     assert_eq!(home.pm(&["promote", "T-0001"]).code, 1);
     assert!(path.exists() && home.find("T-0001", "open").is_none());
@@ -597,7 +603,7 @@ fn promote_rejects_half_filled_draft() {
 #[test]
 fn promote_accepts_self_contained_draft() {
     let home = board_home("fill-ok", STUB_TEMPLATE);
-    let path = draft(&home, "T-0001", SELF_CONTAINED_BODY, Some("C-g7"), seq(&[]));
+    let path = draft(&home, "T-0001", SELF_CONTAINED_BODY, Some("C-g7"), seq(&["none"]));
     bound_cluster(&home, "T-0001");
     let run = home.pm(&["promote", "T-0001"]);
     assert_eq!(run.code, 0, "{}", run.err);
@@ -607,7 +613,7 @@ fn promote_accepts_self_contained_draft() {
 #[test]
 fn promote_rejects_section_deleted_draft() {
     let home = board_home("fill-cut", STUB_TEMPLATE);
-    let path = draft(&home, "T-0001", SECTION_DELETED_BODY, Some("C-g7"), seq(&[]));
+    let path = draft(&home, "T-0001", SECTION_DELETED_BODY, Some("C-g7"), seq(&["none"]));
     bound_cluster(&home, "T-0001");
     assert_eq!(home.pm(&["promote", "T-0001"]).code, 1);
     assert!(path.exists() && home.find("T-0001", "open").is_none());
@@ -817,7 +823,7 @@ fn board_head(home: &Home) -> String {
 #[test]
 fn promote_rejects_still_placeholder() {
     let home = board_home("dc-stub", STUB_TEMPLATE);
-    assert_eq!(home.pm(&["new", "제목", "--task", TASK]).code, 0);
+    assert_eq!(home.pm(&["new", "제목", "--task", TASK, "--touches", "none"]).code, 0);
     let before = board_head(&home);
     assert_eq!(home.pm(&["promote", "T-0001"]).code, 1);
     assert_eq!(board_head(&home), before);
@@ -828,7 +834,7 @@ fn promote_rejects_still_placeholder() {
 #[test]
 fn promote_commits_when_body_filled() {
     let home = board_home("dc-fill", STUB_TEMPLATE);
-    assert_eq!(home.pm(&["new", "제목", "--task", TASK]).code, 0);
+    assert_eq!(home.pm(&["new", "제목", "--task", TASK, "--touches", "none"]).code, 0);
     let path = home.tickets().join("draft").join(&names(&home.tickets().join("draft"))[0]);
     let (mut fm, _) = load(&path);
     common::set(&mut fm, "cluster", s("C-g7"));
@@ -866,7 +872,7 @@ fn files_in(home: &Home, status: &str) -> Vec<PathBuf> {
 #[test]
 fn discard_accepts_a_draft_and_commits_the_move() {
     let home = board_home("dc-discard", STUB_TEMPLATE);
-    assert_eq!(home.pm(&["new", "치울 draft", "--task", TASK]).code, 0);
+    assert_eq!(home.pm(&["new", "치울 draft", "--task", TASK, "--touches", "none"]).code, 0);
     let draft_path = draft_path_of(&home);
     let before = board_head(&home);
     let run = home.pm(&["discard", "T-0001", "dropped", "--reason", "폐기 — 대상 아님"]);
@@ -882,7 +888,7 @@ fn discard_accepts_a_draft_and_commits_the_move() {
     assert_eq!(head_file_status(&home), [format!("A\ttickets/discarded/{name}"), format!("D\ttickets/draft/{name}")]);
     assert_eq!(home.git(&home.board_root, &["status", "--porcelain"]), "");
     // 폐기한 번호는 다시 쓰지 않는다.
-    assert_eq!(home.pm(&["new", "다음 draft", "--task", TASK]).code, 0);
+    assert_eq!(home.pm(&["new", "다음 draft", "--task", TASK, "--touches", "none"]).code, 0);
     assert_eq!(names(&home.tickets().join("draft")).len(), 1);
     assert!(names(&home.tickets().join("draft"))[0].starts_with("T-0002-"));
 }
@@ -895,7 +901,7 @@ const DEVELOPER_FORM: &str = "## 구현 보충 (developer · 2026-01-02)\n\n## �
 #[test]
 fn discard_of_a_draft_with_a_pending_round_passes_with_a_notice() {
     let home = board_home("dc-pending", STUB_TEMPLATE);
-    assert_eq!(home.pm(&["new", "라운드 딸린 draft", "--task", TASK]).code, 0);
+    assert_eq!(home.pm(&["new", "라운드 딸린 draft", "--task", TASK, "--touches", "none"]).code, 0);
     let round_path = home.tickets().join("rounds/T-0001/01-developer.md");
     std::fs::create_dir_all(round_path.parent().unwrap()).unwrap();
     std::fs::write(&round_path, DEVELOPER_FORM).unwrap();
@@ -937,7 +943,7 @@ fn discard_of_a_draft_with_a_pending_round_passes_with_a_notice() {
 #[test]
 fn reopen_of_a_draft_discard_returns_to_drafts() {
     let home = board_home("dc-reopen", STUB_TEMPLATE);
-    assert_eq!(home.pm(&["new", "되돌릴 draft", "--task", TASK]).code, 0);
+    assert_eq!(home.pm(&["new", "되돌릴 draft", "--task", TASK, "--touches", "none"]).code, 0);
     assert_eq!(home.pm(&["discard", "T-0001", "dropped", "--reason", "일단 폐기"]).code, 0);
     let discarded_name = names(&home.tickets().join("discarded")).remove(0);
     let before = board_head(&home);
@@ -978,7 +984,7 @@ fn declare_cluster(home: &Home, path: &Path, tid: &str) {
 fn t0930_promote_binding_corruption() {
     for damage in ["none", "branch", "base", "missing", "reverse", "duplicate", "absent-base"] {
         let home = board_home("dc-corrupt", STUB_TEMPLATE);
-        assert_eq!(home.pm(&["new", "검증 초안", "--task", TASK]).code, 0);
+        assert_eq!(home.pm(&["new", "검증 초안", "--task", TASK, "--touches", "none"]).code, 0);
         let path = draft_path_of(&home);
         let (fm, _) = load(&path);
         dump(&path, &fm, SELF_CONTAINED_BODY);
@@ -1026,12 +1032,12 @@ fn files_of(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn t0930_promote_binding_task_draft_without_workspace() {
     let home = board_home("dc-noslot", STUB_TEMPLATE);
-    let run = home.pm(&["new", "코드 없는 task 초안", "--task", "main"]);
+    let run = home.pm(&["new", "코드 없는 task 초안", "--task", "main", "--touches", "none"]);
     assert_eq!(run.code, 0, "{}", run.err);
     let path = draft_path_of(&home);
     assert!(common::get_str(&load(&path).0, "created_by").unwrap().ends_with("/main"));
     let before = std::fs::read(&path).unwrap();
-    let refused = home.pm(&["new", "코드 없는 task 초안", "--task", "main", "--repo", "missing", "--slot", "1"]);
+    let refused = home.pm(&["new", "코드 없는 task 초안", "--task", "main", "--touches", "none", "--repo", "missing", "--slot", "1"]);
     assert_eq!(refused.code, 1, "{refused:?}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(names(&home.tickets().join("draft")).len(), 1);
@@ -1044,14 +1050,14 @@ fn t0930_promote_binding_inline_home() {
     let home = inline_home("dc-legacy");
     template(&home, STUB_TEMPLATE);
     let leases = std::fs::read(home.leases_file()).unwrap();
-    assert_eq!(home.pm(&["new", "로컬 발행", "--task", TASK]).code, 0);
+    assert_eq!(home.pm(&["new", "로컬 발행", "--task", TASK, "--touches", "none"]).code, 0);
     let path = home.at("T-0001", "draft");
     let before = std::fs::read(&path).unwrap();
     let head = home.git(&home.root, &["rev-parse", "HEAD"]);
     assert_eq!(home.git(&home.root, &["log", "-1", "--format=%s"]), "new T-0001\n");
     let run = home.pm(&["promote", "T-0001"]);
     assert_eq!(run.code, 1, "{}", run.err);
-    let refused = home.pm(&["new", "잘못된 선택", "--task", TASK, "--repo", "missing", "--slot", "1"]);
+    let refused = home.pm(&["new", "잘못된 선택", "--task", TASK, "--touches", "none", "--repo", "missing", "--slot", "1"]);
     assert_eq!(refused.code, 1, "{refused:?}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(home.git(&home.root, &["rev-parse", "HEAD"]), head);
@@ -1065,7 +1071,7 @@ fn t0930_promote_binding_inline_home() {
 fn promote_commits_only_the_promoted_ticket() {
     let home = board_home("promote-scope-commit", STUB_TEMPLATE);
     let path = home.tickets().join("draft/T-0009-draft.md");
-    let fm = map(vec![("id", s("T-0009")), ("title", s("t")), ("status", s("draft")), ("created_by", s(&format!("{USER}/{TASK}"))), ("touches", seq(&[])), ("design", s("n/a")), ("cluster", s("C-g7"))]);
+    let fm = map(vec![("id", s("T-0009")), ("title", s("t")), ("status", s("draft")), ("created_by", s(&format!("{USER}/{TASK}"))), ("touches", seq(&["none"])), ("design", s("n/a")), ("cluster", s("C-g7"))]);
     dump(&path, &fm, &SELF_CONTAINED_BODY.replace("T-0001", "T-0009"));
     bound_cluster(&home, "T-0009");
     home.git(&home.board_root, &["add", "tickets/clusters"]);
@@ -1093,7 +1099,7 @@ fn promote_commits_only_the_promoted_ticket() {
 #[test]
 fn concurrent_refresh_board_reflects_latest_state() {
     let home = inline_home("new-refresh-race");
-    let mut children: Vec<Spawned> = (0..4).map(|i| spawn_pm(&home, &["new", &format!("동시 {i}"), "--task", TASK])).collect();
+    let mut children: Vec<Spawned> = (0..4).map(|i| spawn_pm(&home, &["new", &format!("동시 {i}"), "--task", TASK, "--touches", "none"])).collect();
     for child in children.iter_mut() {
         assert_eq!(wait_code(child), 0);
     }
@@ -1148,12 +1154,12 @@ fn t0930_publish_binding() {
     let slot = home.root.join("work/proj_1");
     home.git(&slot, &["branch", "-m", "main"]);
     let before = board_head(&home);
-    let refused = home.pm(&["new", "무선택", "--task", "main"]);
+    let refused = home.pm(&["new", "무선택", "--task", "main", "--touches", "none"]);
     assert_eq!(refused.code, 1, "{refused:?}");
     assert!(refused.err.contains("--slot"), "{}", refused.err);
     assert!(issued(&home).is_empty() && cluster_files(&home).is_empty());
     assert_eq!(board_head(&home), before);
-    let run = home.pm(&["new", "명시 제품", "--task", "main", "--repo", "proj", "--slot", "1"]);
+    let run = home.pm(&["new", "명시 제품", "--task", "main", "--touches", "none", "--repo", "proj", "--slot", "1"]);
     assert_eq!(run.code, 0, "{}", run.err);
     let record = home.cluster("C-T-0001").expect("묶음 기록");
     assert_eq!((record.get("base_branch"), record.get("branch")), (Some(&s("main")), Some(&Value::Null)));
@@ -1176,7 +1182,7 @@ fn t0930_publish_binding_rejects_parent_git() {
             std::fs::write(slot.join(".git"), "gitdir: missing-git-dir\n").unwrap();
         }
         let before = (std::fs::read(home.leases_file()).unwrap(), board_head(&home), home.git(&home.root, &["rev-parse", "HEAD"]));
-        let run = home.pm(&["new", "잘못된 제품 marker", "--task", "main", "--repo", "proj", "--slot", "1"]);
+        let run = home.pm(&["new", "잘못된 제품 marker", "--task", "main", "--touches", "none", "--repo", "proj", "--slot", "1"]);
         assert_ne!(run.code, 0, "{marker}: {run:?}");
         assert!(cluster_files(&home).is_empty() && issued(&home).is_empty(), "{marker}");
         assert_eq!((std::fs::read(home.leases_file()).unwrap(), board_head(&home), home.git(&home.root, &["rev-parse", "HEAD"])), before, "{marker}");
@@ -1192,7 +1198,7 @@ fn t0930_publish_binding_linked_worktree() {
     home.git(&slot, &["worktree", "add", "-q", "-b", "task/linked", linked.to_str().unwrap()]);
     home.add_lease("work/proj_3", "proj", "main", Some("leased"), Some("work"));
     assert!(linked.join(".git").is_file());
-    let run = home.pm(&["new", "linked", "--task", "main", "--repo", "proj", "--slot", "3"]);
+    let run = home.pm(&["new", "linked", "--task", "main", "--touches", "none", "--repo", "proj", "--slot", "3"]);
     assert_eq!(run.code, 0, "{}", run.err);
     let record = home.cluster("C-T-0001").expect("묶음 기록");
     assert_eq!((record.get("base_branch"), record.get("branch")), (Some(&s("task/linked")), Some(&Value::Null)));
@@ -1204,11 +1210,11 @@ fn t0930_publish_binding_linked_worktree() {
 fn t0929_selected_tree_failure_before_writes() {
     for failure in ["ambiguous", "head", "branch", "readonly"] {
         let home = split_home("pub-tree");
-        assert_eq!(home.pm(&["new", "기존 발행", "--task", "main", "--repo", "proj", "--slot", "1"]).code, 0);
+        assert_eq!(home.pm(&["new", "기존 발행", "--task", "main", "--touches", "none", "--repo", "proj", "--slot", "1"]).code, 0);
         let slot = home.root.join("work/proj_2");
-        let mut argv = vec!["new", "거부 발행", "--task", "main", "--repo", "proj", "--slot", "2"];
+        let mut argv = vec!["new", "거부 발행", "--task", "main", "--touches", "none", "--repo", "proj", "--slot", "2"];
         match failure {
-            "ambiguous" => argv.truncate(4),
+            "ambiguous" => argv.truncate(6),
             "head" => {
                 std::fs::remove_dir_all(slot.join(".git")).unwrap();
                 home.git(&slot, &["init", "-q"]);
@@ -1237,7 +1243,7 @@ fn t0929_selected_tree_failure_before_writes() {
 #[test]
 fn new_draft_with_empty_repo_argument_is_not_positional() {
     let home = board_home("new-empty-repo", STUB_TEMPLATE);
-    let run = home.pm(&["new", "t", "--task", TASK, "--repo", ""]);
+    let run = home.pm(&["new", "t", "--task", TASK, "--touches", "none", "--repo", ""]);
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(names(&home.tickets().join("draft")), ["T-0001-t.md"]);
     assert!(names(&home.tickets().join("open")).is_empty());

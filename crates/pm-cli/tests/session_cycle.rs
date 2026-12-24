@@ -85,7 +85,6 @@ fn refused_assignments_write_nothing() {
     refuse("pm session assign developer T-0001 -", &"가".repeat(2_001), &["2000자까지다"]);
     refuse("pm session assign developer T-0001 -", &grant_text(), &["1회 허용"]);
     refuse("pm session assign developer T-0009 '글'", "", &["T-0009 티켓이 없다"]);
-    refuse("pm session assign architect T-0001 '글'", "", &["architect"]);
     refuse("pm session assign qa T-0001 '글'", "", &["qa"]);
     refuse("pm session assign developer-hard T-0001 '글'", "", &["`pm board tier T-0001 hard`"]);
     refuse("pm session assign developer C-coupon '글'", "", &["티켓 번호로 맡긴다"]);
@@ -99,7 +98,7 @@ fn refused_assignments_write_nothing() {
     lab.ticket("T-0001", "pm-direct", "n/a");
     refuse("pm session assign developer T-0001 '글'", "", &["PM 이 직접"]);
     lab.ticket("T-0001", "normal", "required");
-    refuse("pm session assign developer T-0001 '글'", "", &["T-0001: ", "design"]);
+    refuse("pm session assign developer T-0001 '글'", "", &["T-0001 에 설계 라운드가 없다 (design: required). 먼저 맡긴다: `pm session assign architect T-0001 '<글>'`"]);
     lab.ticket("T-0001", "hard", "n/a");
     write(&lab.home.join(".project_manager/local.conf"), "delegate.developer.harness=claude\ndelegate.developer.model=sonnet\n");
     refuse("pm session assign developer T-0001 '글'", "", &["delegate.developer.hard.harness"]);

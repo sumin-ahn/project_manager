@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 const TASK: &str = "check-task";
 const CHILD_LIMIT: Duration = Duration::from_secs(60);
 const FILLED_TEMPLATE: &str = "---\nid: T-NNNN\ntitle: <한 줄 제목>\nstatus: open\ncreated: YYYY-MM-DD\ncreated_by: null\nclaimed_by: null\nclaimed_at: null\ncompleted_at: null\ndepends_on: []\nblocks: []\ntouches: []\nestimate: small\ndesign: n/a\ncluster: null\ntags: []\n---\n\n# T-NNNN — 채운 제목\n\n## 목표\n채웠다.\n\n## 인터페이스\n채웠다.\n\n## 결정\n채웠다.\n\n## 완료 조건 (Definition of Done)\n- [ ] 채웠다\n\n## 참고\n- 채웠다\n";
-const AREAS_HEAD: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n";
+const AREAS_HEAD: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
 
 /// 인라인 홈 + 채운 템플릿 + 홈 git(고쳐 쓰기의 홈 상태 읽기) + task 의 제품 슬롯 `work/code_1`.
 fn home(tag: &str) -> Home {
@@ -171,7 +171,7 @@ fn cmd_new_derived_prefixes_share_canonical_check() {
             if split_case {
                 seed(&home, "T-aaa-001");
             }
-            let result = home.pm(&["new", &format!("derived-{derived}"), "--task", task]);
+            let result = home.pm(&["new", &format!("derived-{derived}"), "--task", task, "--touches", "none"]);
             let label = format!("{derived} split={split_case}");
             if split_case {
                 assert_eq!(result.code, 1, "{label}: {result:?}");
@@ -198,7 +198,7 @@ fn areas_ticket_cross_case_conflict_scans_all_sources_and_blocks_new() {
     let home = home("ackcross");
     areas(&home, &[("svc", "AAA")]);
     seed(&home, "T-aaa-001");
-    let result = home.pm(&["new", "check", "--task", TASK, "--prefix", "AaA", "--user-ack", "AaA"]);
+    let result = home.pm(&["new", "check", "--task", TASK, "--touches", "none", "--prefix", "AaA", "--user-ack", "AaA"]);
     assert_eq!(result.code, 1, "{result:?}");
     assert_eq!(ids(&home), sorted(&["T-aaa-001"]));
     assert!(result.err.contains("case 변형이 2개 이상"), "{}", result.err);

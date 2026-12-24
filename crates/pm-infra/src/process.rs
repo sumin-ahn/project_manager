@@ -526,6 +526,12 @@ fn tree_command(program: &Path, spec: &SpawnSpec) -> Command {
         }
     }
     command.envs(env);
+    bind_tree(&mut command);
+    command
+}
+
+/// 자식과 그 자손을 한 번에 끊을 수 있게 묶는다(Unix 새 세션, Windows 멈춘 채 새 그룹).
+fn bind_tree(command: &mut Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -539,7 +545,52 @@ fn tree_command(program: &Path, spec: &SpawnSpec) -> Command {
         use std::os::windows::process::CommandExt;
         command.creation_flags(win::creation_flags(win::HIDE_CHILD_CONSOLE.load(Ordering::SeqCst)));
     }
-    command
+}
+
+/// 끝났는지와 끊을지를 보는 간격.
+const TREE_POLL: Duration = Duration::from_millis(100);
+const TREE_STOP_POLL: Duration = Duration::from_secs(1);
+
+/// 입출력을 정해 둔 명령을 돌리고 끝나기를 기다린다. `stop` 이 참이면 자손까지 끊고 None 이다. 스스로 끝났어도 남긴 자손은 끊는다.
+pub fn run_tree(mut command: Command, stop: &dyn Fn() -> bool) -> Result<Option<std::process::ExitStatus>, LaunchError> {
+    bind_tree(&mut command);
+    let program = PathBuf::from(command.get_program());
+    let mut child = command.spawn().map_err(|error| LaunchError::Exec { program, error })?;
+    #[cfg(windows)]
+    let job = win::ChildJob::adopt_suspended(&mut child)?;
+    #[cfg(unix)]
+    let pid = child.id();
+    let kill = || -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            match crate::unix_sys::killpg_sigkill(pid) {
+                // 묶음이 이미 없다.
+                Err(error) if error.raw_os_error() == Some(crate::unix_sys::ESRCH) => Ok(()),
+                killed => killed,
+            }
+        }
+        #[cfg(windows)]
+        {
+            job.terminate_all()
+        }
+    };
+    let broken = |step| move |error| LaunchError::Tree { step, error };
+    let mut asked = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(broken("상태 읽기"))? {
+            kill().map_err(broken("남은 자손 끊기"))?;
+            return Ok(Some(status));
+        }
+        if asked.elapsed() >= TREE_STOP_POLL {
+            asked = Instant::now();
+            if stop() {
+                kill().map_err(broken("끊기"))?;
+                child.wait().map_err(broken("거두기"))?;
+                return Ok(None);
+            }
+        }
+        std::thread::sleep(TREE_POLL);
+    }
 }
 
 impl ProcessTree {

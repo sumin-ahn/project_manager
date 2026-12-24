@@ -1,1195 +1,292 @@
-//! `live-test record|check` 명령 시험 (Python `test_board_live_test.py`, `test_live_test_record_location.py`,
-//! `test_release_must_fix_check.py`, `test_board_regression.py` 의 플랫폼 칸 몫, `test_task_workspace_wiring.py` 의 라이브 몫).
+//! `live-test record|check`. 허락, 전체 시험이 통과한 커밋, 칸마다의 기록, 남은 must-fix.
 //!
-//! 라이브 시험 명령·검증 명령·플랫폼 칸은 임시 폴더의 가짜 스크립트다(`common::verify_home`). 실제 하네스·cargo·pytest 는 띄우지
-//! 않는다.
+//! 실제 환경 시험 명령, 검증 명령, 플랫폼 칸은 임시 폴더의 가짜 스크립트다(`common::verify_home`).
 use crate::common;
 
-use common::verify_home::{json_str, Fake, VerifyHome, TASK};
+use common::verify_home::{Fake, VerifyHome, SLOT, TASK};
 use common::Run;
-use pm_pycompat::pyjson::{loads, JValue};
+use crate::session_support::{SessionLab, CLUSTER, PM_SESSION, SLOT as SHOP_SLOT};
 use std::path::{Path, PathBuf};
 
 fn ok(run: &Run) {
-    assert_eq!(run.code, 0, "{run:?}");
+    code(run, 0);
 }
 
 fn code(run: &Run, expected: i32) {
     assert_eq!(run.code, expected, "{run:?}");
 }
 
-fn fields(text: &str) -> Vec<(String, JValue)> {
-    let JValue::Obj(fields) = loads(text).unwrap() else { panic!("객체 아님: {text}") };
-    fields
-}
-
-fn field(text: &str, key: &str) -> JValue {
-    fields(text).into_iter().find(|(name, _)| name == key).map(|(_, value)| value).unwrap_or(JValue::Null)
-}
-
-fn text_field(text: &str, key: &str) -> String {
-    field(text, key).as_str().unwrap_or_default().to_string()
-}
-
-fn keys(text: &str) -> Vec<String> {
-    fields(text).into_iter().map(|(name, _)| name).collect()
-}
-
-/// 라이브 시험 명령(실행 홈 local.conf `qa.live.cmd`)을 정한 홈.
+/// 실제 환경 시험 명령을 정한 홈.
 fn live_home(tag: &str, live: Fake) -> VerifyHome {
     let v = VerifyHome::new(tag, Fake::Pass);
-    let command = v.fake(live);
-    v.conf(&format!("qa.live.cmd={command}"));
+    v.conf(&format!("qa.live.cmd={}", v.fake(live)));
     v
 }
 
-/// 플랫폼 두 칸(arm, windows)을 선언하고 core 를 green 으로 잰 홈(대상 트리 = 슬롯).
-fn release_home(tag: &str) -> VerifyHome {
-    let v = live_home(tag, Fake::Pass);
-    let platform = v.fake(Fake::Platform);
-    v.platforms(&[("arm", &platform), ("windows", &platform)]);
+/// 슬롯의 전체 시험이 통과한 홈.
+fn tested_home(tag: &str, live: Fake) -> VerifyHome {
+    let v = live_home(tag, live);
     ok(&v.pm(&["regression", "run", "--task", TASK]));
     v
-}
-
-fn slot_text(v: &VerifyHome) -> String {
-    v.slot.to_str().unwrap().to_string()
 }
 
 fn record_at(v: &VerifyHome, cwd: &Path) -> Run {
     v.pm(&["live-test", "record", "--cwd", cwd.to_str().unwrap()])
 }
 
-fn check_at(v: &VerifyHome, rev: &str, cwd: &Path) -> Run {
-    v.pm(&["live-test", "check", "--rev", rev, "--cwd", cwd.to_str().unwrap()])
+fn check(v: &VerifyHome, rev: &str) -> Run {
+    v.pm(&["live-test", "check", "--rev", rev])
 }
 
-fn live_record(v: &VerifyHome) -> String {
-    v.record("live-test.json").expect("라이브 시험 기록")
+/// 실제 환경 시험의 줄 (명령, 통과).
+fn live_rows(v: &VerifyHome) -> Vec<(String, bool)> {
+    v.rows().into_iter().filter(|row| row.approved.is_some()).map(|row| (row.command, row.passed)).collect()
 }
 
-fn write_live(v: &VerifyHome, text: &str) {
-    std::fs::write(v.local().join("live-test.json"), text).unwrap();
-}
+// ── 기록과 확인 ───────────────────────────────────────────────────────
 
-fn platform_names(record: &str) -> Vec<String> {
-    match field(record, "platforms") {
-        JValue::Arr(cells) => cells.iter().map(|cell| match cell {
-            JValue::Obj(fields) => fields.iter().find(|(k, _)| k == "name").unwrap().1.as_str().unwrap().to_string(),
-            _ => panic!(),
-        }).collect(),
-        other => panic!("platforms 아님: {other:?}"),
-    }
-}
-
-fn cell_value(record: &str, index: usize, key: &str) -> JValue {
-    let JValue::Arr(cells) = field(record, "platforms") else { panic!() };
-    let JValue::Obj(cell) = &cells[index] else { panic!() };
-    cell.iter().find(|(k, _)| k == key).unwrap().1.clone()
-}
-
-// ── 기본 record·check ──────────────────────────────────────────────────
-
+/// 통과하면 한 줄이 남고 그 커밋의 확인이 통과한다. 번호는 일곱 글자부터 맞고, 다른 커밋이면 통과가 아니다.
 #[test]
-fn record_rc0_records_pass() {
-    let v = live_home("lt-rc0", Fake::Pass);
+fn a_pass_is_recorded_for_its_commit() {
+    let v = tested_home("lt-pass", Fake::Echo);
+    let head = v.head(&v.slot);
+    let missing = check(&v, &head);
+    code(&missing, 1);
+    assert!(missing.err.contains("기록 없음: `"), "{missing:?}");
     let run = record_at(&v, &v.slot);
     ok(&run);
-    let record = live_record(&v);
-    assert_eq!(keys(&record), ["head", "status", "rc", "ts"]);
-    assert_eq!(text_field(&record, "status"), "pass");
-    assert_eq!(field(&record, "rc"), JValue::Int(0));
-    assert!(run.out.contains("live-test: pass @ ") && run.out.contains("(rc=0) ✓"), "{run:?}");
+    assert!(run.out.contains("out-line") && run.err.contains("err-line") && run.out.contains(&format!("(커밋 {}, ", &head[..7])), "{run:?}");
+    assert_eq!(live_rows(&v), [(v.fake(Fake::Echo), true)]);
+    assert_eq!(v.rows().last().unwrap().approved, Some(None));
+    for rev in [&head[..], &head[..7]] {
+        ok(&check(&v, rev));
+    }
+    ok(&v.pm(&["live-test", "check", "--task", TASK]));
+    for rev in [&head[..6], "1111111111111111111111111111111111111111", "HEAD"] {
+        code(&check(&v, rev), 1);
+    }
+    // 실제 환경 시험의 통과는 전체 시험의 통과가 아니다.
+    v.areas(None, Some(&v.fake(Fake::Echo)));
+    code(&v.pm(&["regression", "check", "--task", TASK]), 1);
+}
+
+/// 실패는 줄로 남고, 다시 돌려 통과하면 가장 늦은 것이 판정이다. 명령을 바꾸면 다시 돌려야 한다.
+#[test]
+fn a_failure_is_recorded_and_the_last_one_counts() {
+    let v = VerifyHome::new("lt-fail", Fake::Pass);
+    let live = v.counted("live");
+    v.conf(&format!("qa.live.cmd={}", live.command));
+    ok(&v.pm(&["regression", "run", "--task", TASK]));
+    live.fail(true);
+    let run = record_at(&v, &v.slot);
+    code(&run, 1);
+    assert!(run.err.starts_with(&format!("실패: `{}` 종료 3 ", live.command)), "{run:?}");
+    let head = v.head(&v.slot);
+    code(&check(&v, &head), 1);
+    live.fail(false);
+    ok(&record_at(&v, &v.slot));
+    ok(&check(&v, &head));
+    assert_eq!(live_rows(&v).into_iter().map(|row| row.1).collect::<Vec<_>>(), [false, true]);
+    v.conf(&format!("qa.live.cmd={}", v.fake(Fake::Echo)));
+    code(&check(&v, &head), 1);
 }
 
 #[test]
-fn record_without_command_runs_and_writes_nothing() {
+fn without_a_command_nothing_runs() {
     for (index, line) in [None, Some("qa.live.cmd="), Some("qa.live.cmd=   ")].into_iter().enumerate() {
         let v = VerifyHome::new(&format!("lt-nocmd-{index}"), Fake::Pass);
         if let Some(line) = line {
             v.conf(line);
         }
+        for run in [record_at(&v, &v.slot), check(&v, &v.head(&v.slot))] {
+            code(&run, 1);
+            assert!(run.err.starts_with("live-test: 릴리즈 라이브 시험 명령을 정하지 않았다(local.conf `qa.live.cmd`)."), "{run:?}");
+        }
+        assert!(v.rows().is_empty());
+    }
+}
+
+/// 전체 시험이 통과하지 않은 커밋, 커밋하지 않은 변경에서는 돌지 않는다. 검증하지 않기로 한 저장소는 돈다.
+#[test]
+fn it_runs_only_on_a_tested_commit() {
+    let v = live_home("lt-untested", Fake::Echo);
+    let run = record_at(&v, &v.slot);
+    code(&run, 1);
+    assert!(run.err.starts_with("멈춤: 이 커밋의 전체 시험이 통과하지 않았다.\n") && run.err.contains("기록 없음"), "{run:?}");
+    v.areas(None, Some(&v.fake(Fake::Fail)));
+    code(&v.pm(&["regression", "run", "--task", TASK]), 1);
+    code(&record_at(&v, &v.slot), 1);
+    v.areas(None, Some("none"));
+    std::fs::write(v.slot.join("draft.txt"), "x").unwrap();
+    let run = record_at(&v, &v.slot);
+    code(&run, 1);
+    assert!(run.err.starts_with("멈춤: 커밋하지 않은 변경이 있다: draft.txt."), "{run:?}");
+    assert!(live_rows(&v).is_empty());
+    std::fs::remove_file(v.slot.join("draft.txt")).unwrap();
+    ok(&record_at(&v, &v.slot));
+}
+
+/// 도는 동안 파일을 커밋하면 줄이 남지 않는다.
+#[test]
+fn a_commit_during_the_run_leaves_no_row() {
+    let v = tested_home("lt-moved", Fake::CommitFile);
+    let run = record_at(&v, &v.slot);
+    code(&run, 1);
+    assert!(run.err.starts_with("멈춤: 시험하는 동안 바뀌었다"), "{run:?}");
+    assert!(live_rows(&v).is_empty());
+}
+
+// ── 허락 ──────────────────────────────────────────────────────────────
+
+/// 세션에서는 허락이 적힌 QA 의 일에서만 돈다. 아니면 명령, 지난번, 다음 명령을 알리고 돌지 않는다.
+#[test]
+fn a_session_needs_the_users_approval() {
+    let v = tested_home("lt-approval", Fake::Echo);
+    let command = v.fake(Fake::Echo);
+    let record = |session: &str| v.pm_in(session, &["live-test", "record", "--task", TASK]);
+    v.sessions(&[("pm", "s-pm", None), ("qa", "s-qa", None), ("developer", "s-dev", Some("2026-12-24T10:00:00+09:00"))]);
+    let refused = record("s-dev");
+    code(&refused, 1);
+    assert!(refused.err.starts_with("이 명령은 PM 의 일이다 (developer 세션에서 부를 수 없다)."), "{refused:?}");
+    for session in ["s-pm", "s-qa", "s-unknown"] {
+        let run = record(session);
+        code(&run, 1);
+        assert!(run.err.starts_with(&format!("멈춤: 실제 환경 시험은 사용자의 허락이 있어야 돈다.\n  명령    {command}\n  지난번  없음\n")), "{run:?}");
+        assert!(run.err.contains("--user-ack app`") && !run.out.contains("out-line"), "{run:?}");
+        assert_eq!(run.err.contains("pm session send pm"), session == "s-qa");
+    }
+    v.sessions(&[("qa", "s-qa", Some("2026-12-24T10:00:00+09:00"))]);
+    ok(&record("s-qa"));
+    assert_eq!(v.rows().last().unwrap().approved, Some(Some("2026-12-24T10:00:00+09:00".into())));
+    assert!(record("s-pm").err.contains("  지난번  0초, 통과 (20"));
+}
+
+/// PM 이 `--user-ack` 로 다시 맡기면 하던 QA 의 일에 허락이 적혀 시험이 돌고, 그 결과가 QA 의 제출 기록으로 옮겨진다. 다른 저장소의
+/// 이름이나 QA 가 아닌 역할에는 주지 못한다.
+#[test]
+fn the_pm_passes_the_approval_to_the_open_work() {
+    let lab = SessionLab::new("lt-ack");
+    lab.pm(None, &["config", "verify", "shop", "none"]).ok();
+    let conf = lab.home.join(".project_manager/local.conf");
+    let text = std::fs::read_to_string(&conf).unwrap_or_default();
+    std::fs::write(&conf, format!("{text}\nqa.live.cmd=git --version\ndelegate.qa.harness=claude\ndelegate.qa.model=sonnet\n")).unwrap();
+    lab.cluster(&["T-0001"]);
+    lab.commit_board("티켓 하나");
+    lab.open_pm();
+    let developer = lab.assigned("developer", "T-0001");
+    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
+    lab.shell(&developer, "pm session submit").ok();
+    let refused = lab.shell(PM_SESSION, "pm session assign developer T-0001 '글' --user-ack shop").exits(1);
+    assert!(refused.contains("`--user-ack` 는 `qa` 에게"), "{refused}");
+    let refused = lab.shell(PM_SESSION, &format!("pm session assign qa {CLUSTER} '글' --user-ack other")).exits(1);
+    assert!(refused.contains("값 other 가 시험할 저장소 shop 와 다르다"), "{refused}");
+
+    let qa = lab.assigned("qa", CLUSTER);
+    let slot = lab.slot().display().to_string();
+    let record = || lab.shell(&qa, &format!("pm board live-test record --cwd {slot}"));
+    assert_eq!(lab.row("qa").work[0].approved, None);
+    let refused = record().exits(1);
+    let next = refused.split('`').find(|part| part.starts_with("pm session assign qa ")).expect("다시 맡기는 명령");
+    assert!(next.ends_with(" '<글>' --user-ack shop"), "{refused}");
+    let next = next.replace("<글>", "허락했다");
+    let wrong = lab.shell(PM_SESSION, &next.replace("shop", "other")).exits(1);
+    assert!(wrong.contains("값 other 가"), "{wrong}");
+    let out = lab.shell(PM_SESSION, &next).ok();
+    assert!(out.starts_with("허락을 적음: qa ← ") && lab.row("qa").work.len() == 1, "{out}");
+    let approved = lab.row("qa").work[0].approved.clone().expect("허락한 시각");
+    assert_eq!(lab.mails().pop().unwrap().text, "허락했다");
+    lab.shell(&qa, "pm session inbox").ok();
+    record().ok();
+
+    let work = lab.row("qa").work.remove(0);
+    assert_eq!(work.slot.as_deref(), Some(SHOP_SLOT));
+    let round = lab.round(&work.round.unwrap());
+    let form = std::fs::read_to_string(&round).unwrap();
+    let answered = form.lines().map(|line| if line.starts_with("- <") { "- 확인했다" } else { line }).collect::<Vec<_>>().join("\n") + "\n";
+    lab.edit(&qa, &round, &answered).ok();
+    lab.shell(&qa, "pm session submit").ok();
+    let submitted = std::fs::read_to_string(&round).unwrap();
+    let record = pm_core::session_rules::submit_records(&submitted).pop().unwrap();
+    let Some(pm_pycompat::pyjson::JValue::Arr(live)) = record.extra.iter().find(|(key, _)| key == pm_core::session_rules::LIVE_KEY).map(|(_, value)| value) else { panic!("{submitted}") };
+    let cell = |key: &str| live[0].get(key).and_then(|value| value.as_str()).unwrap().to_string();
+    let head = lab.slots.git(&lab.slot(), &["rev-parse", "HEAD"]).trim().to_string();
+    assert_eq!((live.len(), cell("head"), cell("command"), cell("status")), (1, head, "git --version".into(), "pass".into()));
+    // 일이 끝나면 허락도 끝난다. 시험 기록에는 허락한 시각이 남는다.
+    let rows = pm_infra::regression_store::read_rows(&lab.engine_home()).unwrap();
+    assert_eq!(rows.last().unwrap().approved, Some(Some(approved)));
+    lab.shell(PM_SESSION, &format!("pm session assign qa {CLUSTER} '한 번 더'")).ok();
+    assert_eq!(lab.row("qa").work[0].approved, None);
+}
+
+// ── 플랫폼 칸 ─────────────────────────────────────────────────────────
+
+/// 칸들을 적은 차례로 돌리고 주 명령을 돌린다. 끝난 것마다 한 줄이고, 확인은 모두 통과해야 통과다.
+#[test]
+fn platforms_run_in_order_before_the_command() {
+    let v = tested_home("lt-platforms", Fake::Echo);
+    let platform = v.fake(Fake::Platform);
+    v.platforms(&[("arm", &platform), ("windows", &platform)]);
+    let run = record_at(&v, &v.slot);
+    ok(&run);
+    let at = |needle: &str| run.out.find(needle).unwrap_or_else(|| panic!("{needle}: {run:?}"));
+    assert!(at("\"arm\"") < at("\"windows\"") && at("\"windows\"") < at("out-line"), "{run:?}");
+    assert_eq!(live_rows(&v), [(platform.clone(), true), (platform, true), (v.fake(Fake::Echo), true)]);
+    let head = v.head(&v.slot);
+    ok(&check(&v, &head));
+    v.platforms(&[("arm", &v.fake(Fake::PlatformTwice))]);
+    code(&check(&v, &head), 1);
+}
+
+/// 칸 하나가 실패하거나 결과 줄이 틀리면 그 칸까지 적고 멈춘다.
+#[test]
+fn a_bad_platform_result_stops_the_rest() {
+    for (index, bad) in [Fake::Fail, Fake::Pass, Fake::PlatformEmpty, Fake::PlatformTwice, Fake::PlatformBroken, Fake::PlatformDuplicate].into_iter().enumerate() {
+        let v = tested_home(&format!("lt-badcell-{index}"), Fake::Echo);
+        let (platform, bad) = (v.fake(Fake::Platform), v.fake(bad));
+        v.platforms(&[("arm", &platform), ("windows", &bad), ("mac", &platform)]);
         let run = record_at(&v, &v.slot);
         code(&run, 1);
-        assert_eq!(
-            run.err,
-            "live-test: 릴리즈 라이브 시험 명령을 정하지 않았다(local.conf `qa.live.cmd`). 실행·기록하지 않는다. 정하는 명령: `pm config apply --set \"qa.live.cmd=<명령>\"`.\n"
-        );
-        assert!(v.record("live-test.json").is_none());
+        assert!(run.err.contains("실제 환경 시험이 실패했다: 플랫폼 windows. 남은 시험은 돌리지 않았다") && !run.out.contains("out-line"), "{run:?}");
+        assert_eq!(live_rows(&v), [(platform, true), (bad, false)]);
     }
 }
 
+/// 칸의 명령이 없거나 설정을 읽지 못하면 돌기 전에 거절한다.
 #[test]
-fn record_rc_nonzero_records_fail() {
-    let v = live_home("lt-rc3", Fake::Fail);
+fn a_broken_platform_setting_is_refused() {
+    let v = tested_home("lt-badconf", Fake::Echo);
+    v.conf("qa.platforms=arm");
+    for run in [record_at(&v, &v.slot), check(&v, &v.head(&v.slot))] {
+        code(&run, 1);
+        assert!(run.err.starts_with("멈춤: 플랫폼 설정(qa.platforms)을 읽지 못했다."), "{run:?}");
+    }
+    assert!(live_rows(&v).is_empty());
+}
+
+// ── 대상 ──────────────────────────────────────────────────────────────
+
+/// `--cwd` 는 고르는 인자와 함께 쓰지 못한다. 빈 경로, 없는 폴더, `.git` 없는 슬롯에서는 돌지 않는다.
+#[test]
+fn unclear_targets_are_refused() {
+    let v = tested_home("lt-target", Fake::Echo);
+    let slot = v.slot.to_str().unwrap().to_string();
+    for selector in [&["--task", TASK][..], &["--repo", "app"], &["--slot", "1"], &["--task", ""]] {
+        let run = v.pm(&[&["live-test", "record", "--cwd", &slot][..], selector].concat());
+        assert_ne!(run.code, 0, "{selector:?}: {run:?}");
+        assert!(!run.out.contains("out-line"), "{run:?}");
+    }
+    code(&v.pm(&["live-test", "record", "--cwd", ""]), 1);
+    code(&record_at(&v, &v.home.root.join("none")), 1);
+    std::fs::remove_dir_all(v.slot.join(".git")).unwrap();
     let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    let record = live_record(&v);
-    assert_eq!(text_field(&record, "status"), "fail");
-    assert_eq!(field(&record, "rc"), JValue::Int(3));
-    assert!(run.err.contains("— release red (rc=3). 릴리즈 차단."), "{run:?}");
-}
-
-#[test]
-fn real_record_without_command_writes_nothing() {
-    let v = VerifyHome::new("lt-real-nocmd", Fake::Pass);
-    code(&record_at(&v, &v.slot), 1);
-    assert!(v.record("live-test.json").is_none() && v.record("release-must-fix").is_none());
-}
-
-#[test]
-fn real_record_judges_a_non_pytest_command_by_rc_and_check_follows() {
-    for (fake, rc, status) in [(Fake::Echo, 0, "pass"), (Fake::Fail, 1, "fail")] {
-        let v = live_home(&format!("lt-real-{status}"), fake);
-        code(&record_at(&v, &v.slot), rc);
-        assert_eq!(text_field(&live_record(&v), "status"), status);
-        code(&check_at(&v, &v.head(&v.slot), &v.slot), rc);
-    }
-}
-
-#[test]
-fn real_check_refuses_an_old_record_of_another_head() {
-    let v = live_home("lt-real-old", Fake::Pass);
-    write_live(&v, r#"{"head": "0123456789abcdef0123456789abcdef01234567", "status": "pass", "rc": 0, "n": 22, "ts": "x"}"#);
-    let check = check_at(&v, &v.head(&v.slot), &v.slot);
-    code(&check, 1);
-    assert!(check.err.contains("live-test: rev 불일치 (기록 0123456789abcdef0123456789abcdef01234567 ≠ --rev "), "{check:?}");
-}
-
-#[test]
-fn record_uses_regression_cwd_override() {
-    let v = live_home("lt-active", Fake::Echo);
-    let run = v.pm(&["live-test", "record", "--task", TASK]);
-    ok(&run);
-    assert!(run.out.contains(&format!("live-test: $ {}  (cwd={})", v.fake(Fake::Echo), v.slot.display())), "{run:?}");
-    assert_eq!(text_field(&live_record(&v), "head"), v.head(&v.slot));
-}
-
-#[test]
-fn record_explicit_cwd_skips_actor_slot_resolution() {
-    let v = live_home("lt-cwd-only", Fake::Pass);
-    v.add_slot("app", 2, TASK);
-    let run = record_at(&v, &v.slot);
-    ok(&run);
-    assert!(run.out.contains(&format!("(cwd={})", v.slot.display())), "{run:?}");
-}
-
-#[test]
-fn record_explicit_cwd_override() {
-    let v = live_home("lt-cwd-override", Fake::Pass);
-    let other = v.add_slot("app", 2, "t2");
-    let run = record_at(&v, &other);
-    ok(&run);
-    assert_eq!(text_field(&live_record(&v), "head"), v.head(&other));
-}
-
-#[test]
-fn record_multilease_no_session_fails_loud() {
-    let v = live_home("lt-multi", Fake::Pass);
-    v.add_slot("app", 2, "t2");
-    let run = v.pm(&["live-test", "record"]);
-    code(&run, 1);
-    assert!(run.err.starts_with("[중단] live-test cwd 미해소 — 이 세션의 활성 슬롯을 특정할 수 없다"), "{run:?}");
-    assert!(run.err.contains("`--cwd <worktree 절대경로>`"));
-    assert!(v.record("live-test.json").is_none());
-}
-
-#[test]
-fn record_write_is_atomic_no_tmp_left() {
-    let v = live_home("lt-atomic", Fake::Pass);
-    ok(&record_at(&v, &v.slot));
-    let leftovers: Vec<String> = std::fs::read_dir(v.local())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.ends_with(".tmp"))
-        .collect();
-    assert!(leftovers.is_empty(), "{leftovers:?}");
-}
-
-#[test]
-fn check_absent_record_blocks() {
-    let v = live_home("lt-absent", Fake::Pass);
-    let check = check_at(&v, "abcdef0", &v.slot);
-    code(&check, 1);
-    assert_eq!(check.err, "live-test: 기록 없음 — `pm board live-test record` 필요 (릴리즈 차단).\n");
-}
-
-#[test]
-fn check_red_record_blocks() {
-    let v = live_home("lt-red", Fake::Pass);
-    write_live(&v, r#"{"head": "abc", "status": "fail", "rc": 3, "ts": "x"}"#);
-    let check = check_at(&v, "abc", &v.slot);
-    code(&check, 1);
-    assert_eq!(check.err, "live-test: RED (status=fail, rc=3) — 릴리즈 차단.\n");
-}
-
-#[test]
-fn check_rev_mismatch_blocks() {
-    let v = live_home("lt-mismatch", Fake::Pass);
-    ok(&record_at(&v, &v.slot));
-    let check = check_at(&v, "0000000000000000000000000000000000000000", &v.slot);
-    code(&check, 1);
-    assert!(check.err.contains("live-test: rev 불일치 (기록 ") && check.err.contains("앞 7자 이상이어야 한다."), "{check:?}");
-}
-
-#[test]
-fn check_pass_matching_rev_green() {
-    let v = live_home("lt-green", Fake::Pass);
-    ok(&record_at(&v, &v.slot));
-    let head = v.head(&v.slot);
-    let check = check_at(&v, &head, &v.slot);
-    ok(&check);
-    assert_eq!(check.out, format!("live-test: green @ {head} ✓\n"));
-}
-
-#[test]
-fn check_requires_rev() {
-    let v = live_home("lt-norev", Fake::Pass);
-    for args in [vec!["live-test", "check"], vec!["live-test", "check", "--rev", ""]] {
-        let check = v.pm(&args);
-        code(&check, 1);
-        assert_eq!(check.err, "live-test check: --rev <sha> 필요 (push 대상 커밋).\n");
-    }
-}
-
-#[test]
-fn check_seven_or_more_leading_chars_of_recorded_head_is_green() {
-    let v = live_home("lt-seven", Fake::Pass);
-    ok(&record_at(&v, &v.slot));
-    let head = v.head(&v.slot);
-    for length in [7, 8, 40] {
-        let check = check_at(&v, &head[..length], &v.slot);
-        ok(&check);
-        assert_eq!(check.out, format!("live-test: green @ {head} ✓\n"));
-    }
-}
-
-#[test]
-fn check_rev_shorter_than_seven_chars_blocks_with_full_values() {
-    let v = live_home("lt-six", Fake::Pass);
-    ok(&record_at(&v, &v.slot));
-    let head = v.head(&v.slot);
-    let check = check_at(&v, &head[..6], &v.slot);
-    code(&check, 1);
-    assert!(check.err.contains(&format!("(기록 {head} ≠ --rev {})", &head[..6])) && check.err.contains("앞 7자 이상"), "{check:?}");
-}
-
-#[test]
-fn check_other_commit_or_bad_head_blocks_with_one_message() {
-    let v = live_home("lt-badhead", Fake::Pass);
-    for (head, shown) in [(r#""head": "ffffffffff","#, "ffffffffff"), ("", "None"), (r#""head": "","#, ""), (r#""head": 5,"#, "5")] {
-        write_live(&v, &format!(r#"{{{head} "status": "pass", "rc": 0, "ts": "x"}}"#));
-        let check = check_at(&v, "abcdef0", &v.slot);
-        code(&check, 1);
-        assert!(check.err.starts_with(&format!("live-test: rev 불일치 (기록 {shown} ≠ --rev abcdef0).")), "{check:?}");
-    }
-}
-
-#[test]
-fn check_short_rev_with_platform_record_compares_full_head_downstream() {
-    let v = release_home("lt-short-platform");
-    ok(&record_at(&v, &v.slot));
-    let head = v.head(&v.slot);
-    ok(&check_at(&v, &head[..8], &v.slot));
-}
-
-#[test]
-fn record_pass_then_check_green_roundtrip() {
-    let v = live_home("lt-roundtrip", Fake::Pass);
-    ok(&record_at(&v, &v.slot));
-    ok(&check_at(&v, &text_field(&live_record(&v), "head"), &v.slot));
-}
-
-/// D5 — 손상된 라이브 시험 기록은 엔진 오류이고 그 파일을 말한다.
-#[test]
-fn check_on_a_damaged_record_names_the_file() {
-    let v = live_home("lt-damaged", Fake::Pass);
-    for (text, detail) in [("{broken", "Expecting property name"), ("[1]", "최상위가 list 다")] {
-        write_live(&v, text);
-        let check = check_at(&v, "abcdef0", &v.slot);
-        code(&check, 1);
-        let path = v.local().join("live-test.json");
-        assert!(check.err.starts_with(&format!("[엔진 오류] 라이브 시험 기록: 라이브 시험 기록 형식 오류: {}: ", path.display())), "{check:?}");
-        assert!(check.err.contains(detail), "{check:?}");
-    }
-}
-
-/// D6 — 빈 `--cwd` 는 거절이다(PM 홈으로 바꾸지 않는다).
-#[test]
-fn check_empty_cwd_is_refused() {
-    let v = live_home("lt-chk-empty", Fake::Pass);
-    let check = v.pm(&["live-test", "check", "--rev", "abcdef0", "--cwd", ""]);
-    code(&check, 1);
-    assert_eq!(check.err, "[중단] live-test check 의 --cwd 경로가 비어 있다. 검증할 코드 트리 경로를 지정하라.\n");
-}
-
-/// D10 — 없는 `--cwd` 는 진행 중 표시를 쓰기 전에 엔진 오류다.
-#[test]
-fn missing_cwd_stops_before_the_pending_record() {
-    let v = live_home("lt-missing-cwd", Fake::Pass);
-    let gone = v.home.tmp.0.join("gone");
-    let run = record_at(&v, &gone);
     code(&run, 1);
     assert!(run.err.starts_with("[엔진 오류] "), "{run:?}");
-    assert!(v.record("live-test.json").is_none());
+    assert!(live_rows(&v).is_empty());
+    assert_eq!(v.rows()[0].place, SLOT);
 }
 
-/// `.git` 없는 대여 슬롯을 `--cwd` 로 주면 git 을 부르기 전에 엔진 오류다 — PM 홈 HEAD 로 pass 기록을 쓰지 않는다.
-#[test]
-fn gitless_leased_slot_never_records_the_home_head() {
-    let v = live_home("lt-gitless", Fake::Pass);
-    std::fs::remove_dir_all(v.slot.join(".git")).unwrap();
-    for run in [record_at(&v, &v.slot), check_at(&v, &v.head(&v.home.root), &v.slot)] {
-        code(&run, 1);
-        assert!(run.err.contains("[엔진 오류] 실행 오류: "), "{run:?}");
-        assert!(!run.out.contains("green") && !run.out.contains("pass"), "{run:?}");
-    }
-    assert!(v.record("live-test.json").is_none());
-    for run in [v.pm(&["live-test", "record"]), v.pm(&["live-test", "record", "--task", TASK])] {
-        code(&run, 1);
-        assert!(v.record("live-test.json").is_none(), "{run:?}");
-    }
-}
-
-// ── 선언 플랫폼과 core 증거 ─────────────────────────────────────────────
-
-#[test]
-fn declared_platform_missing_regression_evidence_blocks_before_release() {
-    let v = live_home("lt-p-missing", Fake::Echo);
-    v.platforms(&[("arm", &v.fake(Fake::Platform))]);
-    let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    assert_eq!(run.err, "live-test: fail — core evidence missing. 릴리즈 차단.\n");
-    assert!(!run.out.contains("out-line"));
-    assert_eq!(text_field(&live_record(&v), "rc"), "core evidence missing");
-}
-
-#[test]
-fn declared_platform_red_or_stale_regression_blocks_before_release() {
-    let v = live_home("lt-p-red", Fake::Echo);
-    v.platforms(&[("arm", &v.fake(Fake::Platform))]);
-    v.areas(None, Some(&v.fake(Fake::Fail)));
-    code(&v.pm(&["regression", "run", "--task", TASK]), 1);
-    let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    assert!(run.err.starts_with("live-test: fail — "), "{run:?}");
-    v.areas(None, Some(&v.fake(Fake::Pass)));
-    ok(&v.pm(&["regression", "run", "--task", TASK]));
-    v.commit(&v.slot);
-    let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    assert!(!run.out.contains("out-line"), "{run:?}");
-}
-
-/// 바꿔 옮김(D3) — 옛 키 core 기록은 엔진 오류다.
-#[test]
-fn declared_platform_old_key_core_record_blocks_before_release() {
-    let v = release_home("lt-p-oldkey");
-    let core = v.record("regression.json").unwrap();
-    for broken in [core.replacen("\"ts\"", "\"collected\": 3, \"ts\"", 1), core.replacen("\"ts\"", "\"n\": 3, \"ts\"", 1)] {
-        std::fs::write(v.local().join("regression.json"), broken).unwrap();
-        let run = record_at(&v, &v.slot);
-        code(&run, 1);
-        assert!(run.err.starts_with("[엔진 오류] 회귀 기록: 회귀 기록 형식 오류: "), "{run:?}");
-    }
-}
-
-#[test]
-fn declared_platform_core_without_command_value_blocks_before_release() {
-    let v = release_home("lt-p-none");
-    v.areas(None, Some("none"));
-    let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    assert_eq!(run.err, "live-test: fail — core command evidence missing. 릴리즈 차단.\n");
-}
-
-#[test]
-fn declared_platform_valid_same_head_core_executes_platform_and_snapshots() {
-    let v = release_home("lt-p-valid");
-    let run = record_at(&v, &v.slot);
-    ok(&run);
-    let record = live_record(&v);
-    assert_eq!(keys(&record), ["head", "status", "rc", "ts", "command", "conf_anchor", "cwd", "platforms"]);
-    assert_eq!(platform_names(&record), ["arm", "windows"]);
-    assert_eq!(text_field(&record, "conf_anchor"), slot_text(&v));
-    assert_eq!(text_field(&record, "command"), v.fake(Fake::Pass));
-    assert_eq!(cell_value(&record, 0, "collected"), JValue::Int(3));
-    ok(&check_at(&v, &v.head(&v.slot), &v.slot));
-}
-
-#[test]
-fn declared_platform_live_test_check_rejects_current_command_change() {
-    let v = release_home("lt-p-cmdchange");
-    ok(&record_at(&v, &v.slot));
-    v.platforms(&[("arm", &v.fake(Fake::Platform)), ("windows", &v.fake(Fake::Echo))]);
-    let check = check_at(&v, &v.head(&v.slot), &v.slot);
-    code(&check, 1);
-    assert!(check.err.starts_with("live-test: platform snapshot 불일치("), "{check:?}");
-}
-
-/// 읽지 못하는 local.conf(UTF-8 아님)는 엔진 오류가 아니라 플랫폼 설정 오류로 옮겨 적는다.
-#[test]
-fn platform_live_test_check_translates_unreadable_conf_without_traceback() {
-    let v = release_home("lt-p-legacy");
-    ok(&record_at(&v, &v.slot));
-    std::fs::write(v.slot.join(".project_manager/local.conf"), b"identity.user=\xff\nqa.platforms=windows\ntest.windows.cmd=run-windows\n").unwrap();
-    let check = check_at(&v, &v.head(&v.slot), &v.slot);
-    code(&check, 1);
-    assert!(check.err.contains("platform 설정 오류: "), "{check:?}");
-    assert!(!check.err.contains("[엔진 오류]"), "{check:?}");
-}
-
-/// 바꿔 옮김(D2) — 깨진 core 기록은 record·check 모두 엔진 오류다.
-#[test]
-fn declared_platform_corrupt_core_evidence_blocks_record_and_check() {
-    let v = release_home("lt-p-corrupt");
-    ok(&record_at(&v, &v.slot));
-    let green = live_record(&v);
-    for text in ["{broken", "[1]", "\"text\"", "null", "{}"] {
-        std::fs::write(v.local().join("regression.json"), text).unwrap();
-        write_live(&v, &green);
-        let check = check_at(&v, &v.head(&v.slot), &v.slot);
-        code(&check, 1);
-        assert!(check.err.starts_with("[엔진 오류] 회귀 기록: 회귀 기록 형식 오류: "), "{text}: {check:?}");
-        let run = record_at(&v, &v.slot);
-        code(&run, 1);
-        assert!(run.err.starts_with("[엔진 오류] 회귀 기록: 회귀 기록 형식 오류: "), "{text}: {run:?}");
-        assert_eq!(text_field(&live_record(&v), "rc"), "pending", "진행 중 표시가 지난 green 을 지운다");
-        code(&check_at(&v, &v.head(&v.slot), &v.slot), 1);
-    }
-}
-
-#[test]
-fn declared_platform_release_head_drift_records_red() {
-    let v = live_home("lt-p-drift", Fake::Commit);
-    v.platforms(&[("arm", &v.fake(Fake::Platform))]);
-    ok(&v.pm(&["regression", "run", "--task", TASK]));
-    let start = v.head(&v.slot);
-    let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    let record = live_record(&v);
-    assert_eq!(text_field(&record, "rc"), "head-drift");
-    assert_eq!(text_field(&record, "head"), start);
-    assert!(run.err.contains("— HEAD drift ("), "{run:?}");
-}
-
-// ── 플랫폼 칸 결과(Python `test_board_regression.py` 몫) ────────────────
-
-#[test]
-fn declared_platforms_run_after_core_in_order_with_exact_env_and_record() {
-    let v = release_home("lt-order");
-    let run = record_at(&v, &v.slot);
-    ok(&run);
-    let record = live_record(&v);
-    let head = v.head(&v.slot);
-    assert_eq!(platform_names(&record), ["arm", "windows"]);
-    for index in 0..2 {
-        assert_eq!(cell_value(&record, index, "head"), JValue::Str(head.clone()));
-        assert_eq!(cell_value(&record, index, "status"), JValue::Str("pass".into()));
-    }
-}
-
-#[test]
-fn platform_record_validator_owns_top_level_status_check() {
-    let v = release_home("lt-status");
-    ok(&record_at(&v, &v.slot));
-    let record = live_record(&v);
-    write_live(&v, &record.replacen("\"status\": \"pass\"", "\"status\": \"fail\"", 1));
-    code(&check_at(&v, &v.head(&v.slot), &v.slot), 1);
-}
-
-#[test]
-fn platform_live_test_record_has_no_run_count() {
-    let v = release_home("lt-no-n");
-    ok(&record_at(&v, &v.slot));
-    assert!(!keys(&live_record(&v)).contains(&"n".to_string()));
-}
-
-/// 바꿔 옮김 — 옛 엔진 기록(`n`)은 다시 재라고 막는다.
-#[test]
-fn platform_live_test_record_from_the_old_engine_must_be_measured_again() {
-    let v = release_home("lt-old-n");
-    ok(&record_at(&v, &v.slot));
-    let record = live_record(&v);
-    write_live(&v, &record.replacen("\"ts\"", "\"n\": 22, \"ts\"", 1));
-    let check = check_at(&v, &v.head(&v.slot), &v.slot);
-    code(&check, 1);
-    assert!(check.err.contains("platform snapshot 불일치(aggregate schema mismatch)"), "{check:?}");
-}
-
-/// core 가 red 면 플랫폼 칸을 하나도 돌리지 않고 core 사유를 남긴다(record·check).
-#[test]
-fn platform_core_red_preserves_core_reason_in_run_and_check() {
-    let v = live_home("lt-core-red", Fake::Pass);
-    v.platforms(&[("arm", &v.fake(Fake::Echo))]);
-    v.areas(None, Some(&v.fake(Fake::Fail)));
-    code(&v.pm(&["regression", "run", "--task", TASK]), 1);
-    let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    assert!(!run.out.contains("out-line"), "{run:?}");
-    assert_eq!(text_field(&live_record(&v), "rc"), "RED (rc=3)");
-    code(&check_at(&v, &v.head(&v.slot), &v.slot), 1);
-}
-
-#[test]
-fn core_red_skips_every_declared_platform_and_records_not_run() {
-    let v = live_home("lt-core-red-skip", Fake::Pass);
-    v.platforms(&[("arm", &v.fake(Fake::Echo)), ("windows", &v.fake(Fake::Echo))]);
-    v.areas(None, Some(&v.fake(Fake::Fail)));
-    code(&v.pm(&["regression", "run", "--task", TASK]), 1);
-    let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    assert_eq!(run.out.matches("out-line").count(), 0, "{run:?}");
-    assert_eq!(keys(&live_record(&v)), ["head", "status", "rc", "ts"]);
-}
-
-#[test]
-fn any_platform_result_defect_turns_the_aggregate_red() {
-    for (index, fake) in [Fake::PlatformEmpty, Fake::PlatformTwice, Fake::PlatformBroken, Fake::Fail, Fake::Pass].into_iter().enumerate() {
-        let v = live_home(&format!("lt-defect-{index}"), Fake::Echo);
-        let bad = v.fake(fake);
-        v.platforms(&[("arm", &bad), ("windows", &v.fake(Fake::Platform))]);
-        ok(&v.pm(&["regression", "run", "--task", TASK]));
-        let run = record_at(&v, &v.slot);
-        code(&run, 1);
-        assert!(!run.out.contains("out-line"), "라이브 명령이 돌면 안 된다: {run:?}");
-        let record = live_record(&v);
-        assert_eq!(text_field(&record, "status"), "fail");
-        assert_eq!(cell_value(&record, 0, "status"), JValue::Str("fail".into()));
-        assert_eq!(cell_value(&record, 1, "status"), JValue::Str("not-run".into()));
-        assert_eq!(cell_value(&record, 1, "rc"), JValue::Str("previous-platform-red".into()));
-        assert!(run.err.starts_with("live-test: fail — platform red: "), "{run:?}");
-        code(&check_at(&v, &v.head(&v.slot), &v.slot), 1);
-    }
-}
-
-#[test]
-fn duplicate_platform_marker_member_is_invalid_for_run_and_check() {
-    let v = live_home("lt-dup", Fake::Pass);
-    v.platforms(&[("arm", &v.fake(Fake::PlatformDuplicate))]);
-    ok(&v.pm(&["regression", "run", "--task", TASK]));
-    let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    let record = live_record(&v);
-    assert_eq!(cell_value(&record, 0, "rc"), JValue::Str("invalid-result".into()));
-    assert!(run.err.contains("platform red: invalid-result"), "{run:?}");
-    code(&check_at(&v, &v.head(&v.slot), &v.slot), 1);
-}
-
-/// core 실행 중 HEAD 가 바뀌면 그 core 기록은 red 이고 릴리즈는 그 기록을 쓰지 않는다.
-#[test]
-fn head_drift_during_the_core_run_is_red() {
-    let v = live_home("lt-core-drift", Fake::Pass);
-    v.platforms(&[("arm", &v.fake(Fake::Platform))]);
-    v.areas(None, Some(&v.fake(Fake::Commit)));
-    code(&v.pm(&["regression", "run", "--task", TASK]), 1);
-    code(&record_at(&v, &v.slot), 1);
-}
-
-#[test]
-fn platform_declaration_preflight_is_fail_closed_before_core() {
-    let v = live_home("lt-preflight", Fake::Echo);
-    std::fs::create_dir_all(v.slot.join(".project_manager")).unwrap();
-    std::fs::write(v.slot.join(".project_manager/local.conf"), "qa.platforms=core\n").unwrap();
-    let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    assert!(run.err.contains("platform 설정 오류: qa.platforms 이름은"), "{run:?}");
-    assert!(!run.out.contains("out-line"));
-}
-
-/// 결과 줄을 읽는 칸 실행은 줄마다 바로 되비춘다(되비춘 출력 = 칸 출력).
-#[test]
-fn platform_cells_echo_each_result_line() {
-    let v = release_home("lt-tee");
-    let run = record_at(&v, &v.slot);
-    ok(&run);
-    assert_eq!(run.out.matches("PM_QA_RESULT_V1=").count(), 2, "{run:?}");
-}
-
-// ── T-0936 릴리즈 판정 ─────────────────────────────────────────────────
-
-#[test]
-fn t0936_record_executes_platforms_before_live() {
-    let v = release_home("t0936-order");
-    let core = v.record("regression.json").unwrap();
-    let run = record_at(&v, &v.slot);
-    ok(&run);
-    let first_marker = run.out.find("PM_QA_RESULT_V1=").unwrap();
-    let live = run.out.find("live-test: $ ").unwrap();
-    assert!(first_marker < live, "{run:?}");
-    ok(&check_at(&v, &v.head(&v.slot), &v.slot));
-    assert_eq!(v.record("regression.json").unwrap(), core, "check 는 core 기록을 바꾸지 않는다");
-}
-
-#[test]
-fn t0936_record_rejects_unusable_core_before_children() {
-    let base = release_home("t0936-unusable");
-    let core = base.record("regression.json").unwrap();
-    for (label, edited) in [
-        ("red", Some(core.replacen("\"status\": \"pass\"", "\"status\": \"fail\"", 1))),
-        ("stale", Some(core.replacen(&format!("\"head\": \"{}\"", base.head(&base.slot)), "\"head\": \"old\"", 1))),
-        ("command", Some(core.replacen("\"command\": \"", "\"command\": \"old-", 1))),
-        ("anchor", Some(core.replacen(&format!("\"conf_anchor\": {}", json_str(&slot_text(&base))), "\"conf_anchor\": \"relative\"", 1))),
-        ("missing", None),
-    ] {
-        match &edited {
-            Some(text) => std::fs::write(base.local().join("regression.json"), text).unwrap(),
-            None => std::fs::remove_file(base.local().join("regression.json")).unwrap(),
-        }
-        let run = record_at(&base, &base.slot);
-        code(&run, 1);
-        assert!(!run.out.contains("PM_QA_RESULT_V1") && !run.out.contains("live-test: $ "), "{label}: {run:?}");
-        code(&check_at(&base, &base.head(&base.slot), &base.slot), 1);
-        std::fs::write(base.local().join("regression.json"), &core).unwrap();
-    }
-    base.areas(None, Some("none"));
-    code(&record_at(&base, &base.slot), 1);
-}
-
-#[test]
-fn t0936_platform_defects_block_live() {
-    for (index, fake) in [Fake::Fail, Fake::Pass, Fake::PlatformTwice, Fake::PlatformDuplicate, Fake::PlatformEmpty, Fake::PlatformBroken]
-        .into_iter()
-        .enumerate()
-    {
-        let v = live_home(&format!("t0936-defect-{index}"), Fake::Echo);
-        v.platforms(&[("arm", &v.fake(fake)), ("windows", &v.fake(Fake::Platform))]);
-        ok(&v.pm(&["regression", "run", "--task", TASK]));
-        code(&record_at(&v, &v.slot), 1);
-        let record = live_record(&v);
-        assert_eq!(text_field(&record, "status"), "fail");
-        assert_eq!(cell_value(&record, 1, "status"), JValue::Str("not-run".into()));
-        code(&check_at(&v, &v.head(&v.slot), &v.slot), 1);
-    }
-}
-
-#[test]
-fn t0936_check_revalidates_complete_release_evidence() {
-    let v = release_home("t0936-revalidate");
-    ok(&record_at(&v, &v.slot));
-    let record = live_record(&v);
-    let core = v.record("regression.json").unwrap();
-    let platform = v.fake(Fake::Platform);
-    let head = v.head(&v.slot);
-    let declarations: [&[(&str, &str)]; 3] = [&[("windows", &platform), ("arm", &platform)], &[("arm", &platform)], &[("arm", &platform), ("windows", &platform), ("extra", &platform)]];
-    for cells in declarations {
-        v.platforms(cells);
-        code(&check_at(&v, &head, &v.slot), 1);
-    }
-    v.platforms(&[("arm", &platform), ("windows", &platform)]);
-    ok(&check_at(&v, &head, &v.slot));
-    for edited in [
-        record.replacen("\"status\": \"pass\", \"rc\": 0, \"collected\"", "\"status\": \"fail\", \"rc\": 0, \"collected\"", 1),
-        record.replacen("\"rc\": 0, \"ts\"", "\"rc\": true, \"ts\"", 1),
-        record.replacen(", \"command\": ", ", \"x\": 1, \"command\": ", 1),
-        record.replacen("\"cwd\": ", "\"cwd\": \"x\", \"y\": ", 1),
-    ] {
-        write_live(&v, &edited);
-        code(&check_at(&v, &head, &v.slot), 1);
-    }
-    write_live(&v, &record);
-    std::fs::write(v.local().join("regression.json"), core.replacen("\"status\": \"pass\"", "\"status\": \"fail\"", 1)).unwrap();
-    code(&check_at(&v, &head, &v.slot), 1);
-    std::fs::write(v.local().join("regression.json"), &core).unwrap();
-    v.areas(None, Some(&v.fake(Fake::Echo)));
-    code(&check_at(&v, &head, &v.slot), 1);
-}
-
-/// 라이브 실행 중 HEAD 가 바뀌면 red 이고 core 기록은 그대로다.
-#[test]
-fn t0936_release_midrun_drift_stays_red() {
-    let v = live_home("t0936-midrun", Fake::Commit);
-    v.platforms(&[("arm", &v.fake(Fake::Platform))]);
-    ok(&v.pm(&["regression", "run", "--task", TASK]));
-    let core = v.record("regression.json").unwrap();
-    code(&record_at(&v, &v.slot), 1);
-    assert_eq!(text_field(&live_record(&v), "status"), "fail");
-    assert_eq!(v.record("regression.json").unwrap(), core);
-}
-
-/// 대상 저장소(core conf_anchor)와 다른 실행 폴더(같은 HEAD 의 복제, 선언 없음)도 core 좌표의 선언으로 판정한다.
-#[test]
-fn t0936_readonly_and_engine_root_coordinates() {
-    let v = release_home("t0936-readonly");
-    let release = v.home.tmp.0.join("release");
-    v.home.git(&v.home.tmp.0, &["clone", "-q", v.slot.to_str().unwrap(), release.to_str().unwrap()]);
-    let run = record_at(&v, &release);
-    ok(&run);
-    let record = live_record(&v);
-    assert_eq!(text_field(&record, "cwd"), release.display().to_string());
-    assert_eq!(text_field(&record, "conf_anchor"), slot_text(&v));
-    ok(&check_at(&v, &v.head(&v.slot), &release));
-    v.commit(&release);
-    let run = record_at(&v, &release);
-    code(&run, 1);
-    assert!(run.err.starts_with("live-test: fail — 기록 ") && run.err.contains(" ≠ HEAD "), "{run:?}");
-    assert_eq!(text_field(&live_record(&v), "status"), "fail");
-}
-
-#[test]
-fn t0936_legacy_and_old_aggregate_disposition() {
-    let v = release_home("t0936-legacy");
-    let core = v.record("regression.json").unwrap();
-    let aggregate = core.replacen("\"command\": ", "\"platforms\": [], \"x\": ", 1);
-    std::fs::write(v.local().join("regression.json"), &aggregate).unwrap();
-    code(&record_at(&v, &v.slot), 1);
-    std::fs::write(v.local().join("regression.json"), &core).unwrap();
-    ok(&record_at(&v, &v.slot));
-    std::fs::write(v.slot.join(".project_manager/local.conf"), "").unwrap();
-    code(&check_at(&v, &v.head(&v.slot), &v.slot), 1);
-    write_live(&v, &format!(r#"{{"head": "{}", "status": "pass", "rc": 0, "n": 22, "ts": "now"}}"#, v.head(&v.slot)));
-    v.platforms(&[("arm", &v.fake(Fake::Platform))]);
-    code(&check_at(&v, &v.head(&v.slot), &v.slot), 1);
-}
-
-#[test]
-fn t0936_failed_record_invalidates_previous_green() {
-    let v = release_home("t0936-invalidate");
-    ok(&record_at(&v, &v.slot));
-    std::fs::remove_file(v.local().join("regression.json")).unwrap();
-    code(&record_at(&v, &v.slot), 1);
-    assert_eq!(text_field(&live_record(&v), "status"), "fail");
-    code(&check_at(&v, &v.head(&v.slot), &v.slot), 1);
-}
-
-#[test]
-fn t0936_existing_release_guards_precede_platforms() {
-    let v = release_home("t0936-guards");
-    std::fs::write(v.home.pm_dir().join("local.conf"), "").unwrap();
-    let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    assert!(!run.out.contains("PM_QA_RESULT_V1") && v.record("live-test.json").is_none(), "{run:?}");
-    v.conf(&format!("qa.live.cmd={}", v.fake(Fake::Fail)));
-    let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    assert!(run.err.contains("release red (rc=3)"), "{run:?}");
-}
-
-#[test]
-fn t0936_readonly_and_engine_root_coordinates_cold_no_platform() {
-    let v = live_home("t0936-cold", Fake::Pass);
-    let engine = engine_root(&v);
-    hooks_to(&v, &v.slot, &engine);
-    let run = record_at(&v, &v.slot);
-    ok(&run);
-    assert_eq!(text_field(&std::fs::read_to_string(engine.join(".project_manager/.local/live-test.json")).unwrap(), "status"), "pass");
-}
-
-/// 바꿔 옮김 — 대상 트리에 선언 파일이 없으면 선언 읽기 없이 옛 꼴(4키) 기록으로 record·check 가 통과한다.
-#[test]
-fn t0936_legacy_and_old_aggregate_disposition_partial_engine_absent_conf() {
-    let v = live_home("t0936-absent", Fake::Pass);
-    ok(&record_at(&v, &v.slot));
-    ok(&check_at(&v, &v.head(&v.slot), &v.slot));
-}
-
-/// 바꿔 옮김 — 실행 폴더의 선언 파일이 있거나(선언·빈 파일) 폴더면 플랫폼 확인이 막는다.
-#[test]
-fn t0936_legacy_and_old_aggregate_disposition_partial_engine_present_or_damaged_conf() {
-    for (index, shape) in ["declaration", "directory"].into_iter().enumerate() {
-        let v = live_home(&format!("t0936-present-{index}"), Fake::Echo);
-        let conf = v.slot.join(".project_manager/local.conf");
-        std::fs::create_dir_all(conf.parent().unwrap()).unwrap();
-        if shape == "directory" {
-            std::fs::create_dir_all(&conf).unwrap();
-        } else {
-            std::fs::write(&conf, "qa.platforms=windows\n").unwrap();
-        }
-        let run = record_at(&v, &v.slot);
-        code(&run, 1);
-        assert!(!run.out.contains("out-line"), "{shape}: {run:?}");
-        code(&check_at(&v, &v.head(&v.slot), &v.slot), 1);
-    }
-}
-
-// ── T-0982 `--cwd` 와 고르는 인자 ───────────────────────────────────────
-
-#[test]
-fn t0982_cwd_rejects_each_selector_combination_before_effects() {
-    let v = live_home("t0982-combo", Fake::Pass);
-    write_live(&v, "{\"head\":\"prior-head\",\"status\":\"pass\"}\n");
-    let selectors: [&[&str]; 7] = [
-        &["--task", "t1"],
-        &["--repo", "app"],
-        &["--slot", "1"],
-        &["--task", "t1", "--repo", "app"],
-        &["--task", "t1", "--slot", "1"],
-        &["--repo", "app", "--slot", "1"],
-        &["--task", "t1", "--repo", "app", "--slot", "1"],
-    ];
-    for selector in selectors {
-        let mut args = vec!["live-test", "record", "--cwd", "readonly"];
-        args.extend_from_slice(selector);
-        let run = v.pm(&args);
-        code(&run, 1);
-        assert!(run.err.starts_with("[중단] live-test record의 --cwd는 --task/--repo/--slot과 함께 쓸 수 없다."), "{run:?}");
-        assert_eq!(live_record(&v), "{\"head\":\"prior-head\",\"status\":\"pass\"}\n");
-    }
-}
-
-#[test]
-fn t0982_supplied_falsey_selectors_are_not_ignored() {
-    let v = live_home("t0982-falsey", Fake::Pass);
-    for selector in [["--repo", ""], ["--task", ""]] {
-        let mut args = vec!["live-test", "record", "--cwd", "readonly"];
-        args.extend_from_slice(&selector);
-        code(&v.pm(&args), 1);
-    }
-    let run = v.pm(&["live-test", "record", "--cwd", "readonly", "--slot", "0"]);
-    assert_ne!(run.code, 0, "{run:?}");
-    assert!(v.record("live-test.json").is_none());
-}
-
-#[test]
-fn t0982_empty_cwd_is_not_an_implicit_workspace() {
-    let v = live_home("t0982-empty", Fake::Pass);
-    let run = v.pm(&["live-test", "record", "--cwd", ""]);
-    code(&run, 1);
-    assert_eq!(run.err, "[중단] live-test record의 --cwd 경로가 비어 있다. 검증할 코드 트리 경로를 지정하라.\n");
-    assert!(v.record("live-test.json").is_none());
-}
-
-#[test]
-fn t0982_cwd_only_preserves_unleased_readonly_pin() {
-    for leased in [false, true] {
-        let v = live_home(&format!("t0982-pin-{leased}"), Fake::Echo);
-        if leased {
-            v.add_slot("app", 2, TASK);
-        }
-        let selected = v.home.root.join("read only");
-        std::fs::create_dir_all(&selected).unwrap();
-        let run = record_at(&v, &selected);
-        ok(&run);
-        assert!(run.out.contains(&format!("(cwd={})", selected.display())), "{run:?}");
-        assert_eq!(text_field(&live_record(&v), "status"), "pass");
-    }
-}
-
-#[test]
-fn t0982_task_workspace_injection_is_not_explicit_cwd() {
-    let v = live_home("t0982-task", Fake::Pass);
-    let second = v.add_slot("app", 2, "t2");
-    for args in [vec!["live-test", "record", "--task", "t2"], vec!["live-test", "record", "--task", "t2", "--repo", "app", "--slot", "2"]] {
-        let run = v.pm(&args);
-        ok(&run);
-        assert!(run.out.starts_with(&format!("live-test: 작업공간(task t2) → {}\n", second.display())), "{run:?}");
-    }
-}
-
-#[test]
-fn t0982_selectors_without_task_keep_existing_rejection() {
-    let v = live_home("t0982-notask", Fake::Pass);
-    for selector in [vec!["--repo", "app"], vec!["--slot", "1"], vec!["--repo", "app", "--slot", "1"]] {
-        let mut args = vec!["live-test", "record"];
-        args.extend_from_slice(&selector);
-        let run = v.pm(&args);
-        assert_ne!(run.code, 0, "{run:?}");
-        assert!(v.record("live-test.json").is_none());
-    }
-}
-
-// ── T-0929 고른 작업공간 ─────────────────────────────────────────────────
-
-#[test]
-fn t0929_selected_workspace_live_test_head_and_cwd() {
-    let v = live_home("t0929-ws", Fake::Pass);
-    let fifth = v.add_slot("app", 5, "main");
-    let run = v.pm(&["live-test", "record", "--task", "main", "--repo", "app", "--slot", "5"]);
-    ok(&run);
-    assert_eq!(text_field(&live_record(&v), "head"), v.head(&fifth));
-}
-
-#[test]
-fn t0929_selected_workspace_readonly_cwd_reference_preserved() {
-    let v = live_home("t0929-readonly", Fake::Pass);
-    let fifth = v.add_slot("app", 5, "main");
-    v.leases(r#"{"leases": [{"slot": "work/app_1", "repo": "app", "session": "t1", "state": "leased", "role": "work"}, {"slot": "work/app_5", "repo": "app", "session": "", "state": "leased", "role": "readonly"}], "tasks": [{"name": "t1"}]}"#);
-    let run = record_at(&v, &fifth);
-    ok(&run);
-    assert_eq!(text_field(&live_record(&v), "head"), v.head(&fifth));
-}
-
-// ── 라이브 시험 기록 자리(engine-root) ───────────────────────────────────
-
-/// 엔진 뿌리 — 홈 표지 `install.json` 과 `.local` 을 갖춘 폴더(R7-06 설계 11.2절).
-fn engine_root_named(v: &VerifyHome, name: &str) -> PathBuf {
-    let engine = v.home.tmp.0.join(name);
-    std::fs::create_dir_all(engine.join(".project_manager/.local")).unwrap();
-    std::fs::write(engine.join(".project_manager/install.json"), "{}").unwrap();
-    engine
-}
-
-fn engine_root(v: &VerifyHome) -> PathBuf {
-    engine_root_named(v, "engine")
-}
-
-/// 뿌리 아래 보호 훅 폴더 꼴 `<뿌리>/.project_manager/.local/repo-hooks/app`(폴더를 만든다).
-fn hook_folder(root: &Path) -> PathBuf {
-    let hooks = root.join(".project_manager/.local/repo-hooks/app");
-    std::fs::create_dir_all(&hooks).unwrap();
-    hooks
-}
-
-/// 트리의 `core.hooksPath` 를 엔진 뿌리 아래 보호 훅 폴더로 둔다.
-fn hooks_to(v: &VerifyHome, tree: &Path, engine: &Path) {
-    let hooks = hook_folder(engine);
-    v.home.git(tree, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
-}
-
-fn engine_live(engine: &Path) -> Option<String> {
-    std::fs::read_to_string(engine.join(".project_manager/.local/live-test.json")).ok()
-}
-
-#[test]
-fn resolve_live_test_flag_engine_root_matches_hook_read() {
-    let v = live_home("loc-resolve", Fake::Pass);
-    let engine = engine_root(&v);
-    hooks_to(&v, &v.slot, &engine);
-    ok(&record_at(&v, &v.slot));
-    assert!(engine_live(&engine).is_some());
-}
-
-#[test]
-fn record_writes_to_hook_read_location_not_called_copy() {
-    let v = live_home("loc-record", Fake::Pass);
-    let engine = engine_root(&v);
-    hooks_to(&v, &v.slot, &engine);
-    ok(&record_at(&v, &v.slot));
-    assert_eq!(text_field(&engine_live(&engine).unwrap(), "status"), "pass");
-    assert!(v.record("live-test.json").is_none());
-}
-
-#[test]
-fn platform_record_uses_engine_root_evidence_and_recorded_anchor_with_readonly_cwd() {
-    let v = live_home("loc-platform", Fake::Pass);
-    let engine = engine_root(&v);
-    hooks_to(&v, &v.slot, &engine);
-    v.platforms(&[("arm", &v.fake(Fake::Platform))]);
-    ok(&v.pm(&["regression", "run", "--task", TASK]));
-    assert!(engine.join(".project_manager/.local/regression.json").exists());
-    let release = v.home.tmp.0.join("release");
-    v.home.git(&v.home.tmp.0, &["clone", "-q", v.slot.to_str().unwrap(), release.to_str().unwrap()]);
-    hooks_to(&v, &release, &engine);
-    ok(&record_at(&v, &release));
-    ok(&check_at(&v, &v.head(&v.slot), &release));
-}
-
-/// 라이브 명령으로 쓸 스크립트(Unix `sh`, Windows `.cmd`) — 슬롯에서 `body` 의 git 명령을 하고 rc 0.
-fn live_script(v: &VerifyHome, name: &str, git_args: &str) -> String {
-    let folder = v.home.tmp.0.join("fake");
-    std::fs::create_dir_all(&folder).unwrap();
-    #[cfg(unix)]
-    let path = {
-        let path = folder.join(name);
-        common::fake_exec::write_executable(&path, &format!("#!/bin/sh\ngit {git_args}\nexit 0\n"));
-        path
-    };
-    #[cfg(windows)]
-    let path = {
-        let path = folder.join(format!("{name}.cmd"));
-        common::fake_exec::write_executable(&path, &format!("@echo off\r\ngit {git_args}\r\nexit /b 0\r\n"));
-        path
-    };
-    path.to_str().unwrap().to_string()
-}
-
-/// F-001: 라이브 명령이 실행 중 슬롯 `core.hooksPath` 를 지우거나 다른 훅 폴더로 바꾸면 증거 다시 확인이 그 뒤 값을 읽어
-/// `evidence-drift` 로 닫는다(rc 1, engine-root 기록 status fail). 자식이 끝난 뒤 git 읽기 기억을 버리는 규칙(`shell_run`)이 지킨다.
-#[test]
-fn live_command_that_changes_hooks_path_is_evidence_drift() {
-    for (tag, change) in [("drift-unset", "unset"), ("drift-other", "other")] {
-        let v = live_home(tag, Fake::Pass);
-        let engine = engine_root(&v);
-        hooks_to(&v, &v.slot, &engine);
-        v.platforms(&[("arm", &v.fake(Fake::Platform))]);
-        ok(&v.pm(&["regression", "run", "--task", TASK]));
-        let git_args = if change == "unset" {
-            "config --unset core.hooksPath".to_string()
-        } else {
-            let other = hook_folder(&engine_root_other(&v));
-            format!("config core.hooksPath {}", other.display())
-        };
-        v.conf(&format!("qa.live.cmd={}", live_script(&v, &format!("live-{change}"), &git_args)));
-        let run = record_at(&v, &v.slot);
-        code(&run, 1);
-        assert!(run.err.contains("release red (rc=0). 릴리즈 차단."), "{change}: {run:?}");
-        let record = engine_live(&engine).expect("engine-root 라이브 시험 기록");
-        assert_eq!(text_field(&record, "status"), "fail", "{change}");
-        assert_eq!(text_field(&record, "rc"), "evidence-drift", "{change}");
-    }
-}
-
-/// F-004: core 를 잰 뒤 core `conf_anchor` 슬롯에서 `.git` 을 지우고 같은 HEAD 의 복제 트리를 `--cwd` 로 준 record 는 그 슬롯에서
-/// git 을 부르기 전에 엔진 오류(RuntimeError)로 끝난다. 기록은 진행 중 표시(pending fail) 그대로다(PM 홈 HEAD 를 읽어 다른 판정으로
-/// 넘어가지 않는다).
-#[test]
-fn core_anchor_on_gitless_slot_is_an_engine_error() {
-    let v = live_home("gitless-anchor", Fake::Pass);
-    ok(&v.pm(&["regression", "run", "--task", TASK]));
-    let release = v.home.tmp.0.join("release");
-    v.home.git(&v.home.tmp.0, &["clone", "-q", v.slot.to_str().unwrap(), release.to_str().unwrap()]);
-    let marker = v.slot.join(".git");
-    if marker.is_dir() {
-        std::fs::remove_dir_all(&marker).unwrap();
-    } else {
-        std::fs::remove_file(&marker).unwrap();
-    }
-    let run = record_at(&v, &release);
-    code(&run, 1);
-    assert!(run.err.starts_with("[엔진 오류] 실행 오류: 슬롯 'work/app_1' 의 폴더 "), "{run:?}");
-    assert!(run.err.contains("에 `.git` 이 없다"), "{run:?}");
-    assert!(!run.out.contains("live-test: pass") && !run.err.contains("live-test: fail"), "{run:?}");
-    let record = live_record(&v);
-    assert_eq!((text_field(&record, "status"), text_field(&record, "rc"), text_field(&record, "head")), ("fail".into(), "pending".into(), String::new()));
-}
-
-/// 다른 엔진 뿌리(표지를 갖춘 두 번째 폴더).
-fn engine_root_other(v: &VerifyHome) -> PathBuf {
-    engine_root_named(v, "engine-other")
-}
-
-#[test]
-fn platform_evidence_in_called_copy_only_blocks_readonly_record() {
-    let v = live_home("loc-copy-only", Fake::Pass);
-    v.platforms(&[("arm", &v.fake(Fake::Platform))]);
-    ok(&v.pm(&["regression", "run", "--task", TASK]));
-    let engine = engine_root(&v);
-    hooks_to(&v, &v.slot, &engine);
-    let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    assert!(run.err.contains("core 증거가 호출 사본에만 있어 engine-root 좌표와 불일치"), "{run:?}");
-}
-
-#[test]
-fn record_solo_records_at_repo_local() {
-    let v = live_home("loc-solo", Fake::Pass);
-    ok(&record_at(&v, &v.slot));
-    assert!(v.record("live-test.json").is_some());
-}
-
-#[test]
-fn record_broken_engine_root_fails_loud_no_write() {
-    let v = live_home("loc-broken", Fake::Pass);
-    // 보호 훅 폴더 꼴인데 그 뿌리에 홈 표지가 없다(R7-06 설계 11.2절. 빈 첫 줄 사례는 sidecar 가 없어져 지웠다).
-    let hooks = hook_folder(&v.home.tmp.0.join("nowhere-engine"));
-    v.home.git(&v.slot, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
-    let run = record_at(&v, &v.slot);
-    code(&run, 1);
-    assert!(run.err.starts_with("live-test: fail — 보호 훅 폴더(core.hooksPath)의 뿌리에 PM 홈 표지(.project_manager/install.json)가 없다"), "{run:?}");
-    assert!(v.record("live-test.json").is_none());
-}
-
-#[test]
-fn record_without_command_writes_nothing_at_hook_read_location() {
-    let v = VerifyHome::new("loc-nocmd", Fake::Pass);
-    let engine = engine_root(&v);
-    hooks_to(&v, &v.slot, &engine);
-    code(&record_at(&v, &v.slot), 1);
-    assert!(engine_live(&engine).is_none() && v.record("live-test.json").is_none());
-}
-
-#[test]
-fn check_worktree_cwd_reads_engine_root_record() {
-    let v = live_home("loc-check", Fake::Pass);
-    let engine = engine_root(&v);
-    hooks_to(&v, &v.slot, &engine);
-    ok(&record_at(&v, &v.slot));
-    ok(&check_at(&v, &v.head(&v.slot), &v.slot));
-}
-
-/// `--cwd` 없는 check 는 실행 홈 뿌리로 기록 자리를 해소한다.
-#[test]
-fn check_default_cwd_resolves_engine_root_not_module_const() {
-    let v = live_home("loc-default", Fake::Pass);
-    let engine = engine_root(&v);
-    hooks_to(&v, &v.home.root, &engine);
-    ok(&record_at(&v, &v.home.root));
-    ok(&v.pm(&["live-test", "check", "--rev", &v.head(&v.home.root)]));
-}
-
-#[test]
-fn check_rev_mismatch_against_engine_root() {
-    let v = live_home("loc-mismatch", Fake::Pass);
-    let engine = engine_root(&v);
-    hooks_to(&v, &v.slot, &engine);
-    ok(&record_at(&v, &v.slot));
-    let check = check_at(&v, "0000000", &v.slot);
-    code(&check, 1);
-    assert!(check.err.contains("rev 불일치"), "{check:?}");
-}
-
-#[test]
-fn check_broken_engine_root_fails_loud() {
-    let v = live_home("loc-chk-broken", Fake::Pass);
-    let hooks = hook_folder(&v.home.tmp.0.join("nowhere-engine"));
-    v.home.git(&v.slot, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
-    let check = check_at(&v, "abcdef0", &v.slot);
-    code(&check, 1);
-    assert!(check.err.starts_with("live-test: fail — 보호 훅 폴더(core.hooksPath)의 뿌리에 PM 홈 표지(.project_manager/install.json)가 없다"), "{check:?}");
-}
-
-#[test]
-fn check_solo_no_hookspath_reads_repo_local() {
-    let v = live_home("loc-chk-solo", Fake::Pass);
-    ok(&record_at(&v, &v.slot));
-    ok(&check_at(&v, &v.head(&v.slot), &v.slot));
-}
-
-#[test]
-fn check_absent_record_at_engine_root_blocks() {
-    let v = live_home("loc-chk-absent", Fake::Pass);
-    ok(&record_at(&v, &v.slot));
-    let engine = engine_root(&v);
-    hooks_to(&v, &v.slot, &engine);
-    let check = check_at(&v, &v.head(&v.slot), &v.slot);
-    code(&check, 1);
-    assert!(check.err.contains("기록 없음"), "{check:?}");
-}
-
-/// D9 — 여러 세션 홈에서도 core 기록은 기록 자리의 `regression.json` 하나만 읽는다(세션 이름 기록을 보지 않는다).
-#[test]
-fn multi_session_home_reads_the_core_record() {
-    let v = release_home("lt-d9");
-    v.add_slot("app", 2, "t2");
-    std::fs::write(v.local().join("regression-t2.json"), "{broken").unwrap();
-    ok(&record_at(&v, &v.slot));
-    ok(&check_at(&v, &v.head(&v.slot), &v.slot));
-}
-
-// ── task 작업공간(Python `test_task_workspace_wiring.py`) ──────────────
-
-#[test]
-fn live_test_record_task_threads_absolute_cwd() {
-    let v = live_home("tw-live", Fake::Pass);
-    let run = v.pm(&["live-test", "record", "--task", TASK]);
-    ok(&run);
-    assert!(run.out.starts_with(&format!("live-test: 작업공간(task t1) → {}\n", v.slot.display())), "{run:?}");
-}
-
-#[test]
-fn live_test_record_rejects_task_slot_mix_before_subprocess() {
-    let v = live_home("tw-live-slot", Fake::Pass);
-    let run = v.pm(&["live-test", "record", "--task", TASK, "--slot", "1"]);
-    assert_ne!(run.code, 0, "{run:?}");
-    assert!(v.record("live-test.json").is_none());
-}
-
-#[test]
-fn live_test_record_rejects_task_cwd_before_subprocess() {
-    let v = live_home("tw-live-cwd", Fake::Pass);
-    let run = v.pm(&["live-test", "record", "--task", TASK, "--cwd", &slot_text(&v)]);
-    code(&run, 1);
-    assert!(v.record("live-test.json").is_none());
-}
-
-#[test]
-fn live_test_record_non_task_cwd_remains_override() {
-    let v = live_home("tw-live-override", Fake::Pass);
-    ok(&record_at(&v, &v.slot));
-    assert_eq!(text_field(&live_record(&v), "head"), v.head(&v.slot));
-}
-
-// ── 남은 must-fix(Python `test_release_must_fix_check.py`, pm-verified 시험) ──
+// ── 남은 must-fix ─────────────────────────────────────────────────────
 
 const ADDITIONAL: &str = "additional-reviewer";
 const INTERNAL: &str = "code-reviewer";
@@ -1299,8 +396,19 @@ fn seed_mixed(v: &VerifyHome, tid: &str, machine_internal: bool) {
     );
 }
 
+/// 전체 시험이 통과한 뒤의 실제 환경 시험.
 fn release_record(v: &VerifyHome) -> Run {
-    record_at(v, &v.home.root)
+    // board 폴더가 있는 홈은 저장소 표를 거기서 읽는다.
+    let board = v.home.pm_dir().join("board");
+    if board.exists() {
+        std::fs::copy(v.home.pm_dir().join("areas.md"), board.join("areas.md")).unwrap();
+    }
+    ok(&v.pm(&["regression", "run", "--task", TASK]));
+    record_at(v, &v.slot)
+}
+
+fn passed(v: &VerifyHome) -> bool {
+    v.rows().last().is_some_and(|row| row.passed && row.approved.is_some())
 }
 
 fn marker(v: &VerifyHome) -> String {
@@ -1315,7 +423,7 @@ fn pm_verified_resolution_opens_the_v178_release_shape() {
     let run = release_record(&v);
     ok(&run);
     assert!(run.out.contains("out-line"), "라이브 실행이 돌아야 한다: {run:?}");
-    assert_eq!(text_field(&live_record(&v), "status"), "pass");
+    assert!(passed(&v));
     assert_eq!(marker(&v), "clear\n");
 }
 
@@ -1458,7 +566,7 @@ fn additional_source_opens_on_the_mixed_channel_shape() {
     write_records(&v, &format!(r#"{{"T-9792": {}}}"#, entry(&[round_outcome(1, 1)], PM_VERIFIED)));
     let run = release_record(&v);
     ok(&run);
-    assert_eq!(text_field(&live_record(&v), "status"), "pass");
+    assert!(passed(&v));
 }
 
 /// 리뷰 라운드 채널 기계 확인이 있으면 완료 통과 조건이 열린다(완료 판정 `complete`).
@@ -1488,12 +596,9 @@ fn unresolved_must_fix_blocks_before_live_run() {
     code(&run, 1);
     assert!(!run.out.contains("out-line"), "{run:?}");
     assert!(run.err.starts_with("live-test: fail — 미해소로 남은 must-fix 1건 (릴리즈 차단 · 우회 플래그 없음).\n  · T-0001: "), "{run:?}");
-    let record = live_record(&v);
-    assert_eq!(keys(&record), ["head", "status", "rc", "ts", "reason"]);
-    assert_eq!(field(&record, "rc"), JValue::Null);
-    assert_eq!(text_field(&record, "reason"), "unresolved-must-fix");
+    assert!(!passed(&v));
     assert_eq!(marker(&v), "blocked\n");
-    let check = check_at(&v, &v.head(&v.home.root), &v.home.root);
+    let check = check(&v, &v.head(&v.slot));
     code(&check, 1);
     assert!(check.err.starts_with("live-test: fail — 미해소로 남은 must-fix 1건"), "{check:?}");
 }
@@ -1523,26 +628,4 @@ fn corrupt_review_ticket_entry_fails_closed_before_live_run() {
     assert!(run.err.starts_with("[엔진 오류] "), "{run:?}");
     assert!(!run.out.contains("out-line"));
     assert_eq!(marker(&v), "blocked\n");
-}
-
-// ── 세션 이름과 활성 슬롯(Python `test_board_per_repo.py` 의 끝까지 시험) ──
-
-/// 환경의 세션 이름(`PM_SESSION_NAME`)이 대여 행 session 과 같으면 그 슬롯에서 돈다.
-#[test]
-fn default_session_e2e_env_binding_match() {
-    let v = live_home("ps-env", Fake::Pass);
-    let second = v.add_slot("app", 2, "t2");
-    let run = v.home.pm_env(&["live-test", "record"], &[("PM_SESSION_NAME", "t2")]);
-    ok(&run);
-    assert!(run.out.contains(&format!("(cwd={})", second.display())), "{run:?}");
-}
-
-/// 대여 행이 하나면 세션을 그 행에서 유도한다(local.conf 의 옛 `session` 줄은 읽지 않는다).
-#[test]
-fn default_session_e2e_single_lease_derives_over_stale_conf() {
-    let v = live_home("ps-single", Fake::Pass);
-    v.conf("session=foo");
-    let run = v.pm(&["live-test", "record"]);
-    ok(&run);
-    assert!(run.out.contains(&format!("(cwd={})", v.slot.display())), "{run:?}");
 }

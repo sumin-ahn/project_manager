@@ -404,6 +404,15 @@ fn pair_rows<T>(value: Option<&JValue>, second: impl Fn(&JValue) -> Option<T>) -
         .collect()
 }
 
+/// 커밋 번호와 변경 내용의 값의 칸(`[["번호", "값"]]`)의 읽기와 쓰기.
+pub fn commit_pairs(value: Option<&JValue>) -> Option<Vec<(String, String)>> {
+    pair_rows(value, |patch| patch.as_str().map(str::to_string))
+}
+
+pub fn commit_pairs_value(commits: &[(String, String)]) -> JValue {
+    JValue::Arr(commits.iter().map(|(sha, patch)| JValue::Arr(vec![text_value(sha), text_value(patch)])).collect())
+}
+
 /// 시험 결과 칸(`[["명령", 0]]`)의 읽기.
 pub(crate) fn read_tests(value: Option<&JValue>) -> Option<Vec<(String, i64)>> {
     pair_rows(value, |code| code.as_int().and_then(|code| i64::try_from(code).ok()))
@@ -418,6 +427,10 @@ pub(crate) fn write_tests(tests: &[(String, i64)]) -> JValue {
 const STAGE_KEY: &str = "stage";
 const HEAD_KEY: &str = "head";
 const NO_TESTS_KEY: &str = "no_tests";
+/// QA 의 제출 기록에서 실제 환경 시험의 결과를 두는 칸.
+pub const LIVE_KEY: &str = "live";
+/// 맡길 때 적은, 제출을 거치지 않은 커밋(번호와 변경 내용의 값). 일의 줄과 리뷰의 제출 기록이 함께 쓴다.
+pub const UNSUBMITTED_KEY: &str = "unsubmitted";
 /// 리뷰를 두 번에 나눠 낼 때의 `stage` 값.
 pub const STAGE_VERDICT: &str = "verdict";
 pub const STAGE_COMPARE: &str = "compare";
@@ -456,6 +469,17 @@ impl SubmitRecord {
         self
     }
 
+    /// 이 리뷰가 보인 제출을 거치지 않은 커밋.
+    pub fn unsubmitted(&self) -> Vec<(String, String)> {
+        commit_pairs(self.extra(UNSUBMITTED_KEY)).unwrap_or_default()
+    }
+
+    /// 일의 줄에 적힌 칸을 그대로 옮긴다. 비었으면 두지 않는다.
+    pub fn with_extra(mut self, key: &str, value: Option<&JValue>) -> SubmitRecord {
+        self.extra.extend(value.map(|value| (key.to_string(), value.clone())));
+        self
+    }
+
     fn from_line(line: &str) -> Option<SubmitRecord> {
         let body = line.trim().strip_prefix(RECORD_OPEN)?.strip_suffix(RECORD_CLOSE)?;
         let row = loads(body).ok()?;
@@ -469,7 +493,7 @@ impl SubmitRecord {
                 JValue::Null => None,
                 value => Some(value.as_str()?.to_string()),
             },
-            commits: pair_rows(row.get("commits"), |patch| patch.as_str().map(str::to_string))?,
+            commits: commit_pairs(row.get("commits"))?,
             tests: read_tests(row.get("tests"))?,
             pm: text("pm")?,
             extra: pairs.iter().filter(|(key, _)| !RECORD_KEYS.contains(&key.as_str())).cloned().collect(),
@@ -478,13 +502,12 @@ impl SubmitRecord {
 
     /// JSON 문자열 안의 `>` 는 `\u003e` 로 적는다. 글에 든 `-->` 가 주석을 도중에 닫지 않는다(`>` 는 JSON 에서 문자열 안에만 온다).
     fn to_line(&self) -> String {
-        let commits = self.commits.iter().map(|(sha, patch)| JValue::Arr(vec![text_value(sha), text_value(patch)])).collect();
         let mut pairs = vec![
             ("submitted".to_string(), text_value(&self.submitted)),
             ("by".to_string(), text_value(&self.by)),
             ("harness".to_string(), text_value(&self.harness)),
             ("model".to_string(), self.model.as_deref().map_or(JValue::Null, text_value)),
-            ("commits".to_string(), JValue::Arr(commits)),
+            ("commits".to_string(), commit_pairs_value(&self.commits)),
             ("tests".to_string(), write_tests(&self.tests)),
             ("pm".to_string(), text_value(&self.pm)),
         ];

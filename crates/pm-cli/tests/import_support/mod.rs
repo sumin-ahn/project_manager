@@ -413,10 +413,10 @@ pub fn fill_ticket_file(path: &Path, touches: &[&str]) {
         text = replace_section(&text, heading, body);
     }
     text = replace_section(&text, "완료 조건 (Definition of Done)", "- [ ] 흐름 확인");
-    if !touches.is_empty() {
-        assert!(text.contains("touches: []"), "{text}");
-        let listed: String = touches.iter().map(|item| format!("\n- {item}")).collect();
-        text = text.replacen("touches: []", &format!("touches:{listed}"), 1);
-    }
+    assert!(touches.is_empty() || text.contains("touches: []"), "{text}");
+    // 발행할 때 적은 것은 그대로 둔다.
+    let touches = if touches.is_empty() { &["none"][..] } else { touches };
+    let listed: String = touches.iter().map(|item| format!("\n- {item}")).collect();
+    text = text.replacen("touches: []", &format!("touches:{listed}"), 1);
     std::fs::write(path, text).unwrap();
 }

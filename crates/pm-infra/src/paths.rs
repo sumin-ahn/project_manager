@@ -83,14 +83,9 @@ pub fn record_tmp_dir(home: &Home, board: bool) -> (PathBuf, String) {
     (home.local_dir.join("tmp"), if board { "record-board-" } else { "record-home-" }.to_string())
 }
 
-/// `regression_flag` — 회귀 기록(단일 대여 공유 기록).
-pub fn regression_flag(home: &Home) -> PathBuf {
-    home.local_dir.join("regression.json")
-}
-
-/// `live_test_flag` — 라이브 시험 기록(보호 훅이 없는 구성의 자리).
-pub fn live_test_flag(home: &Home) -> PathBuf {
-    home.local_dir.join("live-test.json")
+/// 전체 시험과 실제 환경 시험의 기록. 이 PC 의 모든 슬롯과 훅이 함께 쓴다.
+pub fn test_records_file(home: &Home) -> PathBuf {
+    home.local_dir.join("regression.jsonl")
 }
 
 /// `areas_file` — board/ 분리면 board 안, 아니면 board 루트의 부모.
@@ -734,6 +729,22 @@ pub fn agy_settings_file(home: &Home) -> PathBuf {
 pub fn slot_lock_file(home: &Home, slot: &str) -> PathBuf {
     let name = slot.rsplit('/').next().unwrap_or(slot);
     home.local_dir.join("slot-locks").join(format!("{name}.lock"))
+}
+
+/// 이 슬롯에서 리뷰 앞의 전체 시험을 돌리는 떼어 낸 프로세스가 쥐는 잠금.
+pub fn tests_lock_file(home: &Home, slot: &str) -> PathBuf {
+    slot_lock_file(home, slot).with_extension("tests.lock")
+}
+
+/// 그 시험의 출력.
+pub fn tests_log_file(home: &Home, slot: &str) -> PathBuf {
+    slot_lock_file(home, slot).with_extension("tests.log")
+}
+
+/// CI 를 기다리는 명령의 출력. `.local/ci/<저장소>-<커밋 7자>.log`.
+pub fn ci_log_file(home: &Home, repo: &str, commit: &str) -> PathBuf {
+    let short: String = commit.chars().take(7).collect();
+    home.local_dir.join("ci").join(format!("{repo}-{short}.log"))
 }
 
 /// 슬롯마다의 시험 사본을 두는 폴더 — `.local/test-copies`.

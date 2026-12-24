@@ -30,7 +30,8 @@ use pm_core::platform::Os;
 use pm_core::session_history::{extract_session_section, infer_next_session_num, infer_next_task_session_num};
 use pm_core::session_identity::IdentitySource;
 use pm_core::slot_dashboard::{parse_dashboard_sections, render_dashboard_section, upsert_dashboard_section};
-use pm_core::verify_rules::{parse, Layer, Resolved, SlotRecord};
+use pm_core::regression_rules::{TestRow, Verdict};
+use pm_core::verify_rules::{parse, Layer, Resolved};
 use pm_core::worktree_records::{head_relation, GitCompareResult, HeadRelation, TaskActiveElsewhere};
 use pm_pycompat::pyjson::{loads, JValue};
 use std::collections::BTreeMap;
@@ -228,13 +229,22 @@ fn verify_state(args: &JValue) -> JValue {
             Resolved { value: parse(Some(value), layer).unwrap(), source: Some(layer) }
         }
     };
-    let rc = arg(args, 3).clone();
-    let head = opt_text(args, 5).map(str::to_string);
+    let row = |passed| TestRow {
+        tree: String::new(),
+        head: text(args, 5).to_string(),
+        command: String::new(),
+        passed,
+        rc: arg(args, 3).as_int().unwrap() as i64,
+        seconds: 0,
+        place: String::new(),
+        after_failure: None,
+        at: String::new(),
+        approved: None,
+    };
     let record = opt_text(args, 2).map(|state| match state {
-        "green" => SlotRecord::Green { rc, head: head.unwrap() },
-        "red" => SlotRecord::Red { rc, head: head.unwrap() },
-        "stale" => SlotRecord::Stale { rc, reason: text(args, 4).to_string(), head },
-        "missing" => SlotRecord::Missing,
+        "green" => Verdict::Passed(row(true)),
+        "red" => Verdict::Failed(row(false)),
+        "missing" => Verdict::Missing,
         other => panic!("기록 상태: {other}"),
     });
     s(&verify_state_text(&resolved, record.as_ref()))

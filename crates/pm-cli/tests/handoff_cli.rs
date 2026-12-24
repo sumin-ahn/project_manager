@@ -624,8 +624,7 @@ fn handoff_unset_slot_and_missing_folder_do_not_block() {
     let run = h.ok(&REAL);
     assert!(run.out.contains("  · work/code_1 검증: 없음 (출처: 저장소)\n"), "{}", run.out);
     assert!(run.out.contains("  · 슬롯 'work/code_2' 의 폴더가 없다"), "{}", run.out);
-    let tree = h.path("work/code_2").display().to_string();
-    assert!(run.out.contains(&format!("  · work/code_2 검증: `{pass}` (출처: 슬롯) stale({tree} 의 HEAD 해소 실패)\n")), "{}", run.out);
+    assert!(run.out.contains(&format!("  · work/code_2 검증: `{pass}` (출처: 슬롯) 기록 없음\n")), "{}", run.out);
 }
 
 #[test]

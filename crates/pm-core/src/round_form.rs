@@ -1,6 +1,8 @@
 //! 라운드 "빈 양식 그대로(산출 없음)" 판정 (Python `app/round_form.py` 의 판정 부분 — 파일·프로세스 없음).
 
-use crate::session_rules::without_engine_lines;
+use crate::completion_rules::dod_items;
+use crate::design_rules::is_design_review;
+use crate::session_rules::{submit_records, without_engine_lines};
 use pm_pycompat::pyfmt::{py_splitlines, py_strip};
 use pm_pycompat::pyjson::{JValue, JSON_MAX_NESTING_DEPTH};
 use crate::review::{
@@ -10,7 +12,6 @@ use crate::review::{
     PM_REVIEW_VERIFY_FORM_VALUE_KEYS, REVIEW_ROLES,
 };
 use crate::delegate_errors::DelegateError;
-use crate::design_rules::design_evidence_problem;
 use crate::exit::EngineError;
 use crate::review::{malformed, pm_review_prescription, ReviewError};
 use crate::review_contract::ContractError;
@@ -22,6 +23,7 @@ use crate::markdown_text::normalized_newlines;
 use regex::Regex;
 use std::sync::OnceLock;
 
+const ARCHITECT_ROLE: &str = "architect";
 /// 라운드 규약 위반의 Python 예외 이름(빈 양식 안에서 이름을 만들 수 없는 순번).
 const ROUNDS_ERROR_NAME: &str = "RoundsError";
 const DEVELOPER_REGRESSION_RULE: &str = "이 절의 비어 있지 않은 줄은 커맨드·결과 두 행뿐이다. 커맨드 줄은 빈 양식에 적힌 검증 명령 그대로 두고 결과는 rc=0 을 포함한다.";
@@ -38,6 +40,17 @@ const QA_SECTIONS: [(&str, &str); 4] = [
     ("## 실패의 원인과 맡길 곳", "- <원인과 고칠 쪽. 없으면 \"없음\">"),
     ("## 확인하지 못한 것", "- <남은 것과 까닭. 없으면 \"없음\">"),
 ];
+
+/// 설계가 정하는 완료 조건의 절과 그 자리표시. 항목마다 구현과 리뷰가 답한다.
+const FINISH_HEADING: &str = "## 무엇이 통과하면 끝인가";
+const FINISH_LINE: &str = "- <확인할 정상, 실패 경로 하나씩>";
+/// 완료 조건의 답을 적는 절과 자리표시.
+const DEVELOPER_ANSWERS_HEADING: &str = "## DoD evidence";
+const DEVELOPER_ANSWER: &str = "<충족 근거>";
+/// 옮길 항목이 없을 때의 줄.
+const NO_ITEM: &str = "<완료 조건>";
+const REVIEW_ANSWERS_HEADING: &str = "## 완료 조건";
+const REVIEW_ANSWER: &str = "<충족|미충족>, <근거>";
 
 /// 라운드 본문의 블록 JSON 이 겹침 깊이 상한을 넘었다 — Rust 판만 읽지 못하는 입력이라 "빈 양식 아님" 으로 접지
 /// 않고 부르는 쪽이 엔진 오류로 올린다(파이썬은 약 9,997 까지 읽고 그 위는 `RecursionError` 로 끝난다).
@@ -79,7 +92,7 @@ pub fn ticket_round_body_is_pending(role: &str, body: &str) -> Result<bool, Json
         if !readable {
             return Ok(false);
         }
-        render_developer_round_form_body(&verify_rows, regression_command.as_deref())
+        render_developer_round_form_body(&unanswered(&normalized, DEVELOPER_ANSWERS_HEADING, DEVELOPER_ANSWER), &verify_rows, regression_command.as_deref())
     } else if !REVIEW_ROLES.contains(&role) {
         match render_plain_role_form(role) {
             Some(form) => form,
@@ -90,7 +103,7 @@ pub fn ticket_round_body_is_pending(role: &str, body: &str) -> Result<bool, Json
         let Some((next_finding_id, confirmation_ids)) = round_form_prefill_ids(&normalized)? else {
             return Ok(false);
         };
-        match render_review_round_form_body(role, &confirmation_ids, Some(&next_finding_id)) {
+        match render_review_round_form_body(role, &unanswered(&normalized, REVIEW_ANSWERS_HEADING, REVIEW_ANSWER), &confirmation_ids, Some(&next_finding_id)) {
             Ok(form) => form,
             Err(_) => return Ok(false),
         }
@@ -111,7 +124,7 @@ fn blocks_of_kind(body: &str, kind: &str) -> Result<Option<Vec<Block>>, JsonDept
 pub fn render_plain_role_form(role: &str) -> Option<String> {
     match role {
         "architect" => Some(format!(
-            "## 경계 실측\n- <관측한 경계와 근거>\n\n## 불변식\n- <보존할 불변식>\n\n## 표면 상한\n- <허용 인터페이스와 비목표>\n\n## 테스트 전략\n- <검증할 정상·실패 경로>\n\n{}\n검토 판정: <설계 통과|수정 후 통과|반려>\n",
+            "## 경계 실측\n- <관측한 경계와 근거>\n\n## 불변식\n- <보존할 불변식>\n\n## 표면 상한\n- <허용 인터페이스와 비목표>\n\n{FINISH_HEADING}\n{FINISH_LINE}\n\n{}\n검토 판정: <설계 통과|수정 후 통과|반려>\n",
             render_architect_test_skeleton()
         )),
         "researcher" => Some(
@@ -123,8 +136,60 @@ pub fn render_plain_role_form(role: &str) -> Option<String> {
     }
 }
 
+/// 답하는 줄들. 항목이 없으면 빈 글이다.
+fn answer_lines(items: &[String], placeholder: &str) -> String {
+    items.iter().map(|item| format!("- {item}: {placeholder}\n")).collect()
+}
+
+/// 답하지 않은 채 남은 줄의 항목들. 빈 양식을 다시 그려 견주는 데 쓴다.
+fn unanswered(body: &str, heading: &str, placeholder: &str) -> Vec<String> {
+    let tail = format!(": {placeholder}");
+    let lines = plain_section(body, heading).unwrap_or_default();
+    lines.iter().filter_map(|line| line.strip_prefix("- ")?.strip_suffix(&tail)).map(str::to_string).collect()
+}
+
+/// 구현과 리뷰가 하나씩 답할 항목. 티켓의 완료 조건 체크박스와, 앞 라운드 가운데 마지막으로 낸 설계의 완료 조건 절의 글머리. 같은 글은 한 번이다.
+pub fn finish_items(ticket_text: &str, earlier: &[Round]) -> Vec<String> {
+    let mut items = dod_items(ticket_text);
+    items.extend(latest_round_of_role_with(earlier, ARCHITECT_ROLE).map(|round| finish_lines(&round.text)).unwrap_or_default());
+    let mut seen: Vec<String> = Vec::new();
+    items.retain(|item| !seen.contains(item) && { seen.push(item.clone()); true });
+    items
+}
+
+/// 산출이 있는 마지막 라운드.
+fn latest_round_of_role_with<'r>(rounds: &'r [Round], role: &str) -> Option<&'r Round> {
+    rounds.iter().filter(|round| round.role == role && !round.pending).max_by_key(|round| round.ordinal)
+}
+
+/// `- <항목>: ` 줄이 없거나 뒤가 비었거나 자리표시가 남은 항목 전부.
+pub fn missing_answers(round_text: &str, items: &[String], placeholder: &str) -> Vec<String> {
+    let text = form_comment_re().replace_all(&normalized_newlines(round_text), "").into_owned();
+    let blanks: Vec<&str> = form_placeholder_re().find_iter(placeholder).map(|found| found.as_str()).collect();
+    let answered: Vec<&String> = text
+        .split('\n')
+        .filter_map(|line| {
+            // 다른 항목의 글로 시작하는 항목이 있으면 긴 쪽의 답이다.
+            let (item, answer) = items.iter().filter_map(|item| Some((item, line.strip_prefix("- ")?.strip_prefix(item.as_str())?.strip_prefix(':')?))).max_by_key(|(item, _)| item.len())?;
+            (!answer.trim().is_empty() && !blanks.iter().any(|blank| answer.contains(blank))).then_some(item)
+        })
+        .collect();
+    items.iter().filter(|item| !answered.contains(item)).cloned().collect()
+}
+
+/// 구현이나 구현을 보는 리뷰의 라운드 `ordinal` 에 답이 없는 완료 조건의 글. 항목은 지금의 티켓과 앞 라운드에서 다시 구한다. `shown` 은 라운드
+/// 파일을 가리키는 글이다.
+pub fn missing_answers_problem(ticket_text: &str, rounds: &[Round], round: &Round, shown: &str) -> Option<String> {
+    let earlier: Vec<Round> = rounds.iter().filter(|other| other.ordinal < round.ordinal).cloned().collect();
+    let (heading, placeholder) = if round.role == REVIEW_SUBJECT_ROLE { (DEVELOPER_ANSWERS_HEADING, DEVELOPER_ANSWER) } else { (REVIEW_ANSWERS_HEADING, REVIEW_ANSWER) };
+    let missing = missing_answers(&round.text, &finish_items(ticket_text, &earlier), placeholder);
+    let lines: String = missing.iter().map(|item| format!("\n  - {item}: {placeholder}")).collect();
+    (!missing.is_empty()).then(|| format!("{shown} 의 \"{heading}\" 에 답이 없는 항목이 있다. 다음 줄을 채운다{lines}"))
+}
+
 fn render_review_round_form_body(
     role: &str,
+    items: &[String],
     confirmation_ids: &[String],
     next_finding_id: Option<&str>,
 ) -> Result<String, crate::review::ReviewError> {
@@ -140,13 +205,15 @@ fn render_review_round_form_body(
         .map(|id| format!("<!-- {} -->\n", next_finding_id_notice(id)))
         .unwrap_or_default();
     let contract_notice = format!("<!-- {} -->\n", concrete_fix_contract_notice());
+    let answers = if items.is_empty() { String::new() } else { format!("{REVIEW_ANSWERS_HEADING}\n{}\n", answer_lines(items, REVIEW_ANSWER)) };
     Ok(format!(
-        "{scope_notice}{contract_notice}## must-fix\n{finding_id_notice}- <없음 또는 finding ID 나열({placeholder_id})·증거와 권고는 아래 블록>\n\n## 판정\n판정: <통과|반려> · finding <N>건(must-fix <N>건)\n\n{}",
+        "{scope_notice}{contract_notice}{answers}## must-fix\n{finding_id_notice}- <없음 또는 finding ID 나열({placeholder_id})·증거와 권고는 아래 블록>\n\n## 판정\n판정: <통과|반려> · finding <N>건(must-fix <N>건)\n\n{}",
         render_pm_review_block_skeleton(role, confirmation_ids, prefilled)?
     ))
 }
 
 fn render_developer_round_form_body(
+    items: &[String],
     verify_rows: &[(String, Vec<(String, String)>)],
     regression_command: Option<&str>,
 ) -> String {
@@ -158,7 +225,9 @@ fn render_developer_round_form_body(
             "<!-- {DEVELOPER_REGRESSION_RULE} -->\n{DEVELOPER_REGRESSION_HEADING}\n{DEVELOPER_REGRESSION_COMMAND_PREFIX}{command}`\n{DEVELOPER_REGRESSION_RESULT_PREFIX}<rc=0 · 실행 결과 요약>\n\n"
         ));
     }
-    body.push_str("## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n\n");
+    let answers = if items.is_empty() { answer_lines(&[NO_ITEM.to_string()], DEVELOPER_ANSWER) } else { answer_lines(items, DEVELOPER_ANSWER) };
+    body.push_str(&format!("{DEVELOPER_ANSWERS_HEADING}\n{answers}\n"));
+    body.push_str("## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n\n");
     body.push_str(&format!("{LESSONS_HEADING}\n- {LESSON_PLACEHOLDER}\n"));
     if !verify_rows.is_empty() {
         body.push('\n');
@@ -269,7 +338,7 @@ fn form_lines(text: &str) -> Vec<String> {
 
 /// 리뷰 라운드가 딛고 서는 발판 역할 — 리뷰어가 읽는 dev 증거는 이 역할의 라운드에서만 온다.
 pub const REVIEW_SUBJECT_ROLE: &str = "developer";
-/// developer 빈 양식의 설계 근거 판정에 넘기는 티켓 자리.
+/// developer 빈 양식의 거절 글에 적는 티켓 자리.
 const FORM_TICKET_PLACEHOLDER: &str = "<T-NNNN>";
 
 /// 그린 빈 양식과 그리는 동안 낸 경고(Python 이 표준 오류에 찍던 줄, 끝 줄바꿈 없이, 나온 차례). 부르는 쪽이 경고를 한 줄씩
@@ -407,6 +476,24 @@ pub fn qa_submit_problem(round_text: &str) -> Option<String> {
     (!missing.is_empty()).then(|| format!("빈 절이 있다: {}. 적을 것이 없으면 `- {NO_LESSON}` 이라고 적는다", missing.join(", ")))
 }
 
+/// 설계나 조사 라운드를 제출할 수 없는 까닭. 빈 양식 그대로, 설계의 완료 조건 절에 항목이 없음.
+pub fn plain_submit_problem(role: &str, round: &Round) -> Option<String> {
+    if round.pending {
+        return Some(format!("{} 이 빈 양식 그대로다. 알아낸 것과 정한 것을 적는다", round.file_name));
+    }
+    if role != ARCHITECT_ROLE || !finish_lines(&round.text).is_empty() {
+        return None;
+    }
+    Some(format!("{} 의 `{FINISH_HEADING}` 절에 항목이 없다. 절이 없으면 만들고, 확인할 것을 `- ` 로 하나씩 적는다", round.file_name))
+}
+
+/// 설계 라운드의 완료 조건 절에 맨 앞 칸으로 적은 항목들. 자리표시는 뺀다.
+fn finish_lines(round_text: &str) -> Vec<String> {
+    let lines = plain_section(round_text, FINISH_HEADING).unwrap_or_default();
+    let items = lines.iter().filter(|line| *line != FINISH_LINE).filter_map(|line| bullet(line)).map(str::trim);
+    items.filter(|item| !item.is_empty()).map(str::to_string).collect()
+}
+
 /// 구현 라운드 `ordinal` 을 제출할 수 없는 까닭 — 빈 양식 그대로, 양식이 실은 확인 행을 지움, 확인 블록을 읽을 수 없음, 배운 점이 빔. 양식이 실었던
 /// 행은 그 라운드보다 앞의 라운드로 다시 구한다.
 pub fn developer_submit_problem(ticket_text: &str, rounds: &[Round], ordinal: u64) -> Result<Option<String>, EngineError> {
@@ -452,9 +539,6 @@ fn developer_form(
     rounds: &[Round],
     regression_command: Option<&str>,
 ) -> Result<RoundForm, ContractError> {
-    if let Some(problem) = design_evidence_problem(FORM_TICKET_PLACEHOLDER, ticket_text, rounds) {
-        return Err(DelegateError::new(problem).into());
-    }
     let mut warnings = Vec::new();
     let mut verify_rows = Vec::new();
     if !rounds.is_empty() {
@@ -475,7 +559,7 @@ fn developer_form(
             Err(error) => warnings.push(format!("경고: 수락한 리뷰 지적을 해소할 수 없어 verify 블록 없는 빈 양식을 만듭니다: {}", error.message)),
         }
     }
-    Ok(RoundForm { text: render_developer_round_form_body(&verify_rows, regression_command), warnings })
+    Ok(RoundForm { text: render_developer_round_form_body(&finish_items(ticket_text, rounds), &verify_rows, regression_command), warnings })
 }
 
 fn review_form(
@@ -507,12 +591,15 @@ fn review_form(
         }
     }
     let next_finding_id = next_review_finding_id(ticket_text, role, rounds)?;
-    let text = render_review_round_form_body(role, &confirmation_ids, Some(&next_finding_id))?;
+    // 설계를 보는 리뷰는 구현의 완료 조건에 답하지 않는다.
+    let submitted: Vec<Round> = rounds.iter().filter(|round| !submit_records(&round.text).is_empty()).cloned().collect();
+    let items = if is_design_review(&submitted, u64::MAX) { Vec::new() } else { finish_items(ticket_text, rounds) };
+    let text = render_review_round_form_body(role, &items, &confirmation_ids, Some(&next_finding_id))?;
     Ok(RoundForm { text, warnings })
 }
 
 /// `render_ticket_growth_section_form(role, ticket_text, previous_round, rounds, regression_command)` — 라운드 예약이 넣을 역할별
-/// 본문 빈 양식. developer 는 설계 근거가 없으면 위임 오류, 판정을 세우지 못한 두 상태(PM 미판정·선행 결정 필요)는 리뷰 오류,
+/// 본문 빈 양식. developer 는 판정을 세우지 못한 두 상태(PM 미판정·선행 결정 필요)는 리뷰 오류,
 /// 그 밖의 수락 지적 판독 실패는 경고 뒤 verify 블록 없는 빈 양식이다. 리뷰 역할은 직전 라운드 ID 를 미리 채우고 해소하지
 /// 못하면 경고 뒤 자리표시 빈 양식이다. 블록 JSON 깊이 초과는 엔진 오류다.
 pub fn render_ticket_growth_section_form(
@@ -547,6 +634,46 @@ mod tests {
             crate::review::PM_REVIEW_VERIFY_BLOCK
         );
         assert_eq!(ticket_round_body_is_pending("developer", &broken), Ok(false));
+    }
+
+    fn drawn(role: &str, ticket: &str, earlier: &[Round]) -> String {
+        render_round_form(role, ticket, "2026-12-25", None, earlier, None).unwrap().text
+    }
+
+    /// 완료 조건은 양식의 줄로 옮긴다. 넘긴 항목은 옮기지 않고, 답하지 않은 양식은 여전히 빈 양식이다. 항목이 없으면 앞의 양식 그대로다.
+    #[test]
+    fn finish_items_become_lines_to_answer() {
+        let ticket = "# T-1\n\n## 완료 조건 (Definition of Done)\n- [ ] 빈 칸을 거절한다\n- [x] 합계: 0 원도 받는다\n- [>] 다음에 (이월: T-2)\n\n## 참고\n- 없음\n";
+        let design = Round { ordinal: 1, role: "architect".into(), file_name: "01-architect.md".into(), text: "## 설계 (architect · 2026-12-25)\n\n## 무엇이 통과하면 끝인가\n- 빈 칸을 거절한다\n- 표가 그대로다\n  - 안쪽 줄\n".into(), pending: false };
+        let items = finish_items(ticket, std::slice::from_ref(&design));
+        assert_eq!(items, ["빈 칸을 거절한다", "합계: 0 원도 받는다", "표가 그대로다"]);
+        let developer = drawn("developer", ticket, std::slice::from_ref(&design));
+        assert!(developer.contains("## DoD evidence\n- 빈 칸을 거절한다: <충족 근거>\n- 합계: 0 원도 받는다: <충족 근거>\n- 표가 그대로다: <충족 근거>\n\n## 민감도"), "{developer}");
+        let review = drawn("code-reviewer", ticket, &[]);
+        assert!(review.contains("## 완료 조건\n- 빈 칸을 거절한다: <충족|미충족>, <근거>\n- 합계: 0 원도 받는다: <충족|미충족>, <근거>\n\n## must-fix\n"), "{review}");
+        assert_eq!((text_is_pending("developer", &developer), text_is_pending("code-reviewer", &review)), (Ok(true), Ok(true)));
+        assert_eq!(text_is_pending("developer", &developer.replacen("<충족 근거>", "시험 a", 1)), Ok(false));
+        assert_eq!(text_is_pending("code-reviewer", &review.replacen("<충족|미충족>, <근거>", "충족, 봤다", 1)), Ok(false));
+        assert!(drawn("developer", "# T-1\n", &[]).contains("## DoD evidence\n- <완료 조건>: <충족 근거>\n"));
+        assert!(!drawn("code-reviewer", "# T-1\n", &[]).contains("## 완료 조건"));
+        // 설계를 보는 리뷰에는 싣지 않는다.
+        let record = crate::session_rules::SubmitRecord { submitted: "2026-12-25T00:00:00+09:00".into(), by: "architect".into(), harness: "claude".into(), model: None, commits: Vec::new(), tests: Vec::new(), pm: "x".into(), extra: Vec::new() };
+        let submitted = Round { text: crate::session_rules::with_submit_record(&design.text, &record), ..design };
+        assert!(!drawn("code-reviewer", ticket, &[submitted]).contains("## 완료 조건"));
+    }
+
+    /// 빈 답, 자리표시가 남은 답, 지운 줄, 맡긴 뒤 더한 항목은 빠진 답이다.
+    #[test]
+    fn unanswered_items_are_listed() {
+        let items: Vec<String> = ["하나", "하나: 둘", "셋", "넷", "다섯"].map(String::from).to_vec();
+        let round = "## DoD evidence\n- 하나: 둘: 시험 b\n- 셋: <충족 근거>\n- 넷:   \n<!-- - 다섯: 주석 -->\n";
+        assert_eq!(missing_answers(round, &items, DEVELOPER_ANSWER), ["하나", "셋", "넷", "다섯"]);
+        let review = "## 완료 조건\n- 하나: 충족, <근거>\n- 하나: 둘: 미충족, 표가 비었다\n";
+        assert_eq!(missing_answers(review, &items[..2], REVIEW_ANSWER), ["하나"]);
+        let round = Round { ordinal: 2, role: "developer".into(), file_name: "02-developer.md".into(), text: "- 하나: 시험 a\n".into(), pending: false };
+        assert_eq!(missing_answers_problem("## 완료 조건\n- [ ] 하나\n", std::slice::from_ref(&round), &round, "T-1/02-developer.md"), None);
+        let problem = missing_answers_problem("## 완료 조건\n- [ ] 하나\n- [ ] 새 항목\n", std::slice::from_ref(&round), &round, "T-1/02-developer.md").unwrap();
+        assert_eq!(problem, "T-1/02-developer.md 의 \"## DoD evidence\" 에 답이 없는 항목이 있다. 다음 줄을 채운다\n  - 새 항목: <충족 근거>");
     }
 
     const HEADER_DEV: &str = "## 구현 보충 (developer · 2026-12-01)\n\n";
@@ -632,7 +759,7 @@ mod tests {
 
     #[test]
     fn untouched_developer_form_is_pending() {
-        let body = render_developer_round_form_body(&[], Some("python3 -m pytest tests/ -q"));
+        let body = render_developer_round_form_body(&[], &[], Some("python3 -m pytest tests/ -q"));
         assert_eq!(text_is_pending("developer", &format!("{HEADER_DEV}{body}")), Ok(true));
         let filled = body.replace("<경로>", "src/a.rs");
         assert_eq!(text_is_pending("developer", &format!("{HEADER_DEV}{filled}")), Ok(false));
@@ -648,7 +775,7 @@ mod tests {
         for none in ["없음\n", "- 없음\n", "\n- 없음.\n\n## 다음\n- x\n"] {
             assert_eq!(read(none), Some(Vec::new()), "{none:?}");
         }
-        let form = render_developer_round_form_body(&[], None);
+        let form = render_developer_round_form_body(&[], &[], None);
         for empty in ["", "\n<!-- 말 -->\n", "- \n"] {
             assert_eq!(read(empty), None, "{empty:?}");
         }
@@ -658,7 +785,7 @@ mod tests {
 
     #[test]
     fn developer_and_qa_rounds_need_their_answers() {
-        let filled = render_developer_round_form_body(&[], None).replace("<경로>", "a.rs");
+        let filled = render_developer_round_form_body(&[], &[], None).replace("<경로>", "a.rs");
         let problem = |text: &str| developer_submit_problem("", &[round(1, "developer", text)], 1).unwrap();
         assert!(problem(&filled).unwrap().contains("`## 배운 점` 절이 비었다"));
         assert!(problem(filled.split("## 배운 점").next().unwrap()).unwrap().contains("절이 없으면 만들고"));
@@ -675,7 +802,7 @@ mod tests {
     #[test]
     fn untouched_review_form_is_pending_with_prefill() {
         let ids = vec!["F-001".to_string()];
-        let body = render_review_round_form_body("code-reviewer", &ids, Some("F-004")).unwrap();
+        let body = render_review_round_form_body("code-reviewer", &[], &ids, Some("F-004")).unwrap();
         let text = format!("## 리뷰 (code-reviewer · 2026-12-01)\n\n{body}");
         assert_eq!(text_is_pending("code-reviewer", &text), Ok(true));
         assert_eq!(text_is_pending("code-reviewer", &text.replace("\"id\":\"F-004\"", "\"id\":\"F-005\",\"x\":1")), Ok(false));
@@ -686,7 +813,7 @@ mod tests {
     /// `test_a_seed_with_a_custom_header_label_is_still_pending`, `test_a_header_that_lost_its_date_is_not_pending`).
     #[test]
     fn header_date_and_label_do_not_decide_pending_but_a_dateless_header_does() {
-        let body = render_developer_round_form_body(&[], None);
+        let body = render_developer_round_form_body(&[], &[], None);
         assert_eq!(text_is_pending("developer", &format!("## 구현 보충 (developer · 2030-12-31)\n\n{body}")), Ok(true));
         assert_eq!(text_is_pending("developer", &format!("## 구현 보충(2차) (developer · 2026-01-02)\n\n{body}")), Ok(true));
         assert_eq!(text_is_pending("developer", &format!("## 구현 보충\n\n{body}")), Ok(false));
@@ -697,7 +824,7 @@ mod tests {
     #[test]
     fn filled_confirmation_or_broken_review_block_is_not_pending() {
         let ids = vec!["F-001".to_string()];
-        let body = render_review_round_form_body("code-reviewer", &ids, Some("F-002")).unwrap();
+        let body = render_review_round_form_body("code-reviewer", &[], &ids, Some("F-002")).unwrap();
         let text = format!("## 리뷰 (code-reviewer · 2026-12-01)\n\n{body}");
         assert_eq!(text_is_pending("code-reviewer", &text), Ok(true));
         let filled = text.replace("<resolved|unresolved|regressed>", "resolved");
@@ -729,7 +856,7 @@ mod tests {
 
     #[test]
     fn deep_json_round_body_is_an_error() {
-        let developer = render_developer_round_form_body(&[], None);
+        let developer = render_developer_round_form_body(&[], &[], None);
         // 주석 안 블록은 맞댐에서 빠지므로 얕은 JSON 이면 손대지 않은 빈 양식 그대로다(파이썬과 같다).
         for depth in [3, 128] {
             assert_eq!(ticket_round_body_is_pending("developer", &body_with_commented_block(&developer, depth)), Ok(true));
@@ -742,7 +869,7 @@ mod tests {
         }
         // 리뷰 역할(확인 대상 프리필 자리)도 같다.
         let ids = vec!["F-001".to_string()];
-        let review = render_review_round_form_body("code-reviewer", &ids, Some("F-004")).unwrap();
+        let review = render_review_round_form_body("code-reviewer", &[], &ids, Some("F-004")).unwrap();
         assert_eq!(ticket_round_body_is_pending("code-reviewer", &body_with_commented_block(&review, 128)), Ok(true));
         assert_eq!(ticket_round_body_is_pending("code-reviewer", &body_with_commented_block(&review, 129)), Err(JsonDepthExceeded));
         // 깊이 초과가 아닌 형식 실패(깨진 JSON, 블록 둘)는 지금처럼 "빈 양식 아님" 이다.

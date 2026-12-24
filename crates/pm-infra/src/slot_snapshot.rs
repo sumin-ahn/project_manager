@@ -172,6 +172,7 @@ mod tests {
             bound: false,
             verify: None,
             editing: Vec::new(),
+            waiting: None,
             extra: Vec::new(),
         }
     }

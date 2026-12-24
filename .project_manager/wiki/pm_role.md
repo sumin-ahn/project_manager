@@ -86,14 +86,14 @@ PM 묶음 진행의 claim·finish·qa·dev-delegate·handoff·regression은 **�
 | `/pm-dev-delegate T-NNNN --role developer\|code-reviewer` | 묶음 단계 위임 — 설계·리뷰·fix 는 묶음 1회, 개발은 티켓당 1회 | `Agent` 툴 |
 | `/pm-regression` | 비차단 백그라운드 회귀 pre-warm + 완료 알림 | `pm board regression` |
 | `/pm-qa` | 회귀+lint+git 통합 report | `pm board regression/lint` |
-| `/pm-cluster-finish` | 묶음 종결 7단계(확인 생성/처분·묶음 검증·완료 기록·커밋·재배치·머지·board) + 첫 부작용 앞 선검사 전건 보고; 슬롯 반납·status 미접촉 | `pm finish` |
+| `/pm-cluster-finish` | 묶음 종결 6단계(지적 처분·재배치·전체 시험·합치기·완료 기록·PM 홈 커밋) + 첫 부작용 앞 선검사 전건 보고; 슬롯 반납·status 미접촉 | `pm finish` |
 | `/pm-handoff` | 세션 종료 7단계 | `pm handoff` |
 
 **무코드/개념(ADR·doc·decision) ticket도 종결 단위는 묶음이다.** `/pm-cluster-finish`
-(`pm finish --cluster C-<ticket-group> --task <task>`)로 같은 7단계를 실행한다. 묶음 검증 단계는 묶음
-작업 트리의 검증 방법을 따른다. `none` 이면 "검증 없음" 으로 넘어가고, `command:` 면 그 명령을 한 번
-실행하며, 정하지 않았으면 선검사에서 멈춘다. 검증을 건너뛰는 종결 옵션은 없다.
-`pm board complete`는 7단계가 내부에서 부르는 호출이며 PM이 직접 실행하지 않는다.
+(`pm finish --cluster C-<ticket-group> --task <task>`)로 같은 6단계를 실행한다. 전체 시험 단계는 묶음
+작업 트리의 검증 방법을 따른다. `none` 이면 "시험 없음" 으로 넘어가고, `command:` 면 같은 내용의 통과한
+기록이 없을 때 그 명령을 실행하며, 정하지 않았으면 선검사에서 멈춘다. 검증을 건너뛰는 종결 옵션은 없다.
+묶음의 티켓은 종결이 완료로 옮기며 `pm board complete`를 직접 실행하지 않는다.
 
 환경·갱신:
 
@@ -137,9 +137,7 @@ PM이 명세에 대략 내용(목표·방향·범위)을 자족적으로 쓴 **�
 최소 수단(기존 공용 함수 재사용·삭제 대안·새 설정 키/플래그·서브커맨드의 필요성)으로 검증하고, PM이
 바뀐 지점을 확인해 **승인**한 뒤 promote 한다. 그 점검은 묶음당 세션 1회이며 산출은 티켓별 라운드
 파일 N개다. PM은 자기 초안의 리뷰어가 아니다(generate ≠ evaluate) — 초안 작성과 검증은 다른 역할이
-맡는다. architect 산출의 테스트 계약은 엔진이 돌려받을 때 입력으로 쓰인다. 점검 라운드 돌려받기는 `design: required|done` 티켓에서 promote 조건으로 기계 강제되고(돌려받지 않았으면
-rc=1), 그 밖의 티켓에는 규범으로 적용한다. **설계 면제 값은 없다** — 설계가 몇 줄이면 몇 줄로 쓰고
-`design: done` 으로 올린다(면제를 남기면 그 티켓만 순번이 어긋난다).
+맡는다. architect 산출의 테스트 계약은 엔진이 돌려받을 때 입력으로 쓰인다.
 
 리뷰도 묶음 1회다. 리뷰 입력은 통합 브랜치와 묶음 브랜치의 merge-base 이후 묶음 브랜치 변경 전부이고,
 프롬프트 조립·라운드 자리 예약을 엔진이 한다(PM의 손 git 0 — 구현 산출은 그 라운드를 돌려받을 때
@@ -165,7 +163,7 @@ prepare/collect가 허용된다.
 developer/code-reviewer draft 실행과 blocked/done 전 역할은 예약 전에 거부되고, promote/claim 통과 조건은
 그대로다. 라운드 디렉터리는 고정 위치라 티켓 상태 이동을 따라가지 않는다. 실 위임에서는
 `/pm-dev-delegate`가 prepare/collect를 감싼다. **종결은 한 커맨드다** — `pm finish --cluster`가
-기계/PM-owned terminal 확인 생성과 리뷰 집계 티켓 처분·티켓별 완료 기록·커밋·재배치·머지·board 기록을 고정 순서로 실행하고,
+리뷰 지적의 처분·재배치·전체 시험·합치기·완료 기록·PM 홈 커밋을 고정 순서로 실행하고,
 막는 조건은 첫 부작용 앞 선검사가 전건 보고하며, 실패 지점에서 멈추고 재실행이 곧 재개다. 실행 인자·실패 복구는 카드가 단일 진실이고 여기서는 규율만
 소유한다.
 
@@ -322,7 +320,7 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
   - `git commit --no-verify`, merge commit(`pre-merge-commit` 소관), rebase/cherry-pick/revert sequencer는 비커버다. 우발 방지용이며 하드 백스톱은 pre-push다.
 - pre-push 훅 `.project_manager/.local/repo-hooks/<repo>/pre-push`은 보호 브랜치 push를 차단한다. PM은 `PM_ALLOW_PROTECTED_PUSH=1`을 스스로 쓰지 않는다(사용자 명시 OK escape hatch). 승인 후 증거 계약은 repo 구성에 따라 두 경로로 갈린다.
   - **프레임워크 release 경로:** push SHA에 `pm board live-test record`로 기록한 릴리즈 라이브 green을 `live-test check`로 확인한다. `PM_SKIP_LIVE_TEST=1`은 라이브 무관 변경·긴급 hotfix 두 사유만 허용하며 오프라인·API 장애에는 금지(복구 우선).
-  - **채택자 self-test 경로:** 훅이 PM 홈 엔진의 `pm board regression check --cwd <슬롯>`, 실패면 `regression run --cwd <슬롯>` 으로 push SHA와 같은 clean checkout의 검증 방법(슬롯 값, 없으면 저장소 값)을 판정한다. 정하지 않음은 거부, `none` 은 통과, `command:` 는 green 만 통과한다. 그래서 현재 HEAD가 아닌 rev의 보호 push(예: `git push X HEAD~1:main`)와 보호 브랜치 삭제(`git push X --delete main`)는 검증용 clean HEAD를 고정할 수 없어 거부된다. 유일한 통로는 사용자 명시 승인 하의 감사 우회 `PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='<빈 값이 아닌 사유>' PM_ALLOW_PROTECTED_PUSH=1 git push ...`이며, repo·branch·SHA·dirty 상태·사유가 훅 감사 로그에 남는다. `PM_SKIP_LIVE_TEST`는 이 경로를 생략하지 않는다.
+  - **채택자 self-test 경로:** 훅이 PM 홈 엔진의 `pm board regression check --cwd <슬롯>`, 기록이 없으면 `regression run --cwd <슬롯>` 으로 push SHA와 같은 clean checkout의 검증 방법(슬롯 값, 없으면 저장소 값)을 판정한다. 정하지 않음은 거부, `none` 은 통과, `command:` 는 green 만 통과한다. 그래서 현재 HEAD가 아닌 rev의 보호 push(예: `git push X HEAD~1:main`)와 보호 브랜치 삭제(`git push X --delete main`)는 검증용 clean HEAD를 고정할 수 없어 거부된다. 유일한 통로는 사용자 명시 승인 하의 감사 우회 `PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='<빈 값이 아닌 사유>' PM_ALLOW_PROTECTED_PUSH=1 git push ...`이며, repo·branch·SHA·dirty 상태·사유가 훅 감사 로그에 남는다. `PM_SKIP_LIVE_TEST`는 이 경로를 생략하지 않는다.
   - 프레임워크 홈이라도 local.conf `upstream.path`과 areas registry git의 provenance가 미등록·불일치·미해소면 release 증거를 주장하지 않고 **self-test로 낮춘다**. 이때 release live-test 기록 대신 그 슬롯의 검증 방법 판정이 보호 push 증거가 된다. provenance를 복구하려면 `pm config upstream set <url|path>`로 검증·기록하고 areas registry git도 같은 upstream identity로 정정한 뒤 훅 계약을 재설치한다. 긴급 통과는 위의 사유 필수 `PM_SKIP_SELF_TEST` 감사 우회만 쓴다.
   - 보호목록의 라이브 브랜치는 bootstrap identity surface에 🚫 경고한다.
 - 훅은 `.repos/<repo>.git`의 client-side 가드뿐이며 회사 서버 ref·사용자 clone은 바꾸지 않는다.

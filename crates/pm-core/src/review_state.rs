@@ -4,6 +4,7 @@
 //! 사유를 세운다. 파일을 읽지 않는다. 블록 JSON 의 깊이 초과는 어느 자리에서도 사유 글·경고 줄·건너뜀으로 접지
 //! 않고 `ReviewError.json_too_deep` 이 참인 Err 로 올린다(Rust 판만 읽지 못하는 입력이다).
 
+use crate::design_rules::is_design_review;
 use crate::exit::EngineError;
 use crate::review::{
     disposition_payload_keys, disposition_role, exact_keys, expected_match, finding_id_prefix, json_blocks, malformed,
@@ -20,13 +21,12 @@ use crate::review::{
 use crate::review::{verify_form_values, PM_REVIEW_VERIFY_GAP_REASON};
 use crate::review_verdict::{reply_outcome, round_verdict, ReplyOutcome};
 use crate::round_rules::Round;
+use crate::session_rules::submit_records;
 use crate::ticket_rules::parse_ticket_text;
 use pm_pycompat::pyyaml::Value;
 use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list, py_strip};
 use pm_pycompat::pyjson::JValue;
-use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 
 /// 깊이 초과를 Python 이 깊이를 다 읽었을 때와 다르게 내는 엔진 오류 이름(T-1105 `load_rounds` 와 같다).
 const DEPTH_ERROR_NAME: &str = "깊이 초과";
@@ -41,6 +41,8 @@ const REPEATED_UNRESOLVED_LIMIT: usize = 2;
 pub const PM_DIRECT_TIER: &str = "pm-direct";
 /// 이어 시키는 단계를 같은 순번에 다시 여는 준비 인자 — 값은 그 라운드의 순번이다.
 pub const PREPARE_REOPEN_ORDINAL_FLAG: &str = "--reopen-ordinal";
+/// 설계 라운드의 역할.
+const ARCHITECT_ROLE: &str = "architect";
 /// 명세 머리말의 등급 키.
 const TIER_KEY: &str = "tier";
 /// 명세 머리말을 읽을 때의 출처 이름(오류 글).
@@ -74,12 +76,6 @@ pub fn review_engine_error(error: ReviewError) -> EngineError {
 
 fn is_review_role(role: &str) -> bool {
     REVIEW_ROLES.contains(&role)
-}
-
-/// `_PM_REVIEW_AUTHORITY_REF_RE` — 선행 ticket·spec·ADR wikilink.
-fn authority_ref_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\[\[(?:T-(?:[A-Za-z0-9]+-)*\d+|ADR-\d+|[^\]]*[Ss]pec[^\]]*)\]\]").unwrap())
 }
 
 /// `_pm_review_is_pm_owned_binding` — 한 finding 의 strict PM-owned 이중 연결.
@@ -688,14 +684,6 @@ pub fn parse_pm_review_accepted(ticket_text: &str, rounds: &[Round]) -> Result<R
         if disposition.decision != "accepted" {
             continue;
         }
-        if (finding.classification == "design-proposal" || finding.design_change)
-            && !authority_ref_re().is_match(&disposition.prerequisite)
-        {
-            return Err(ReviewError {
-                code: ReviewErrorCode::DecisionRequired,
-                ..malformed(format!("accepted 설계 finding {}의 선행 ticket/spec/ADR wikilink가 없습니다", finding.id))
-            });
-        }
         let mut events: Vec<(u64, &str)> = keyed(&confirmations, &finding.id)
             .iter()
             .map(|item| (item.reviewer_ordinal, item.status.as_str()))
@@ -1238,6 +1226,15 @@ pub fn pm_verified_resolution_input_problem(
     Ok(None)
 }
 
+/// 구현을 본 마지막 리뷰. 마지막 설계 라운드보다 뒤에 제출했고, 바로 앞의 설계나 구현 라운드가 구현인 것. 그 뒤의 수정 라운드는 상관없다.
+/// 제출 기록이 없는 라운드는 내지 않은 것이다.
+pub fn implementation_review(rounds: &[Round]) -> Option<&Round> {
+    let submitted: Vec<Round> = rounds.iter().filter(|round| !submit_records(&round.text).is_empty()).cloned().collect();
+    let last = |role: &str| submitted.iter().filter(|round| round.role == role).map(|round| round.ordinal).max();
+    let review = last(INTERNAL_REVIEW_ROLE).filter(|review| last(ARCHITECT_ROLE).is_none_or(|design| *review > design) && !is_design_review(&submitted, *review))?;
+    rounds.iter().find(|round| round.role == INTERNAL_REVIEW_ROLE && round.ordinal == review)
+}
+
 /// `review_resolution_input_problem` — 종결의 확인·처분 입력 선검사(남은 것이 없으면 None, 아니면 사유와 해결 방법). 명세 머리말
 /// 판독 실패와 깊이 초과는 엔진 오류다.
 pub fn review_resolution_input_problem(ticket_text: &str, rounds: &[Round]) -> Result<Option<String>, EngineError> {
@@ -1246,14 +1243,13 @@ pub fn review_resolution_input_problem(ticket_text: &str, rounds: &[Round]) -> R
     };
     if last.pending {
         return Ok(Some(format!(
-            "code-reviewer 리뷰 라운드 {:02} 를 돌려받지 않았습니다(빈 양식 그대로) — `pm delegate ticket collect --copy <run-dir> --cwd <슬롯>` 로 돌려받으세요(`pm delegate ticket copies --uncollected` 가 사본 경로를 냅니다)",
+            "code-reviewer 리뷰 라운드 {:02} 가 끝나지 않았습니다(빈 양식 그대로). 리뷰한 세션의 제출을 기다리거나 다시 맡깁니다: `pm session assign code-reviewer <묶음> '<글>'`",
             last.ordinal
         )));
     }
     let Some(residual) = review_residual(rounds).map_err(review_engine_error)? else {
         return Ok(Some(format!(
-            "판정 범위에 오른 code-reviewer 리뷰 라운드가 없습니다(전부 폐기) — `pm delegate ticket prepare --cluster C-<ticket-group> --role code-reviewer {PREPARE_REOPEN_ORDINAL_FLAG} {} --cwd <슬롯>` 로 재개방해 리뷰를 다시 돌려받으세요",
-            last.ordinal
+            "판정 범위에 오른 code-reviewer 리뷰 라운드가 없습니다(전부 폐기). 다시 맡깁니다: `pm session assign code-reviewer <묶음> '<글>'`"
         )));
     };
     if residual.must_fix == Some(0) {
@@ -1274,7 +1270,7 @@ fn review_absence_problem(ticket_text: &str) -> Result<Option<String>, EngineErr
     if frontmatter.get(TIER_KEY) == Some(&Value::Str(PM_DIRECT_TIER.to_string())) {
         return Ok(None);
     }
-    Ok(Some("code-reviewer 리뷰 라운드가 없습니다 — 묶음 종결은 돌려받은 리뷰가 있어야 진행합니다. 같은 하네스면 `pm delegate ticket prepare --cluster C-<ticket-group> --role code-reviewer --cwd <슬롯>` 로 준비해 서브에이전트로, 다르면 `pm delegate --role code-reviewer --cluster C-<ticket-group> --cwd <슬롯>` 로 리뷰하세요".to_string()))
+    Ok(Some("code-reviewer 리뷰 라운드가 없습니다 — 묶음 종결은 제출한 리뷰가 있어야 합니다: `pm session assign code-reviewer <묶음> '<글>'`".to_string()))
 }
 
 #[cfg(test)]
@@ -1302,6 +1298,28 @@ mod tests {
     fn assert_too_deep(error: ReviewError, kind: &str) {
         assert!(error.json_too_deep, "{}", error.message);
         assert!(error.message.starts_with(&format!("{kind} {DEPTH_MESSAGE}")), "{}", error.message);
+    }
+
+    /// 구현을 본 리뷰는 마지막 설계보다 뒤이고 바로 앞이 구현인 제출된 리뷰다. 그 뒤의 수정은 상관없다.
+    #[test]
+    fn implementation_review_follows_the_last_design() {
+        let record = |by: &str| crate::session_rules::SubmitRecord { submitted: "2026-12-25T00:00:00+09:00".into(), by: by.into(), harness: "claude".into(), model: None, commits: Vec::new(), tests: Vec::new(), pm: "x".into(), extra: Vec::new() };
+        let seen = |roles: &[(&str, bool)]| {
+            let rounds: Vec<Round> = roles.iter().zip(1..).map(|((role, submitted), ordinal)| round(role, ordinal, &if *submitted { crate::session_rules::with_submit_record("글\n", &record(role)) } else { "글\n".into() })).collect();
+            implementation_review(&rounds).map(|round| round.ordinal)
+        };
+        const DESIGN: (&str, bool) = ("architect", true);
+        const BUILD: (&str, bool) = ("developer", true);
+        const REVIEW: (&str, bool) = ("code-reviewer", true);
+        assert_eq!(seen(&[BUILD, REVIEW]), Some(2));
+        assert_eq!(seen(&[BUILD, REVIEW, BUILD]), Some(2), "수정 라운드는 막지 않는다");
+        assert_eq!(seen(&[DESIGN, REVIEW, BUILD, REVIEW]), Some(4));
+        assert_eq!(seen(&[DESIGN, REVIEW]), None, "설계 리뷰");
+        assert_eq!(seen(&[DESIGN, REVIEW, BUILD]), None);
+        assert_eq!(seen(&[BUILD, REVIEW, DESIGN]), None, "다시 설계했다");
+        assert_eq!(seen(&[BUILD, REVIEW, DESIGN, REVIEW]), None, "두 번째 설계 리뷰");
+        assert_eq!(seen(&[BUILD, ("code-reviewer", false)]), None, "내지 않은 리뷰");
+        assert_eq!(seen(&[]), None);
     }
 
     #[test]

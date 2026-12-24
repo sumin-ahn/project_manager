@@ -34,7 +34,7 @@ pub static COUNTER: AtomicUsize = AtomicUsize::new(0);
 /// 읽지 않는다). pm-cli 위임 시험이 `pm` 에 주는 격리 사용자 홈(`common::ISOLATED_USER_HOME`)과 같은 폴더라 엔진의 git 도 이 설정을 읽는다.
 pub const GIT_HOME: &str = "user-home";
 pub const GITCONFIG: &str = "[core]\n\tautocrlf = false\n[user]\n\tname = t\n\temail = t@t\n";
-pub const AREAS_HEADER: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n";
+pub const AREAS_HEADER: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
 pub const BUDGET: &str = "budget:\n  architect: 1\n  developer_per_ticket: 1\n  code-reviewer: 1\n  fix: 1\n";
 pub const RUN_ID_MARK: &str = "delegate-ticket-copies";
 /// Windows 실행 파일 확장자 목록 키(제품이 하네스·git 실행 파일을 찾을 때 읽는다).

@@ -222,11 +222,18 @@ fn a_repeated_close_hands_lessons_over_once() {
     let close = || lab.shell(PM_SESSION, &format!("pm finish --cluster {CLUSTER} --task main"));
     let handed = || lab.mails().iter().filter(|mail| mail.text.contains("칸의 사실")).count();
     let hook = lab.git_hook("pre-merge-commit", "exit 1\n");
-    let text = close().exits(1);
-    assert!(lab.board().join("tickets/done/T-0001-x.md").exists(), "완료로 옮긴 뒤에 멈춰야 한다\n{text}");
-    assert_eq!(handed(), 0);
+    let done = || lab.board().join("tickets/done/T-0001-x.md").exists();
+    close().exits(1);
+    assert_eq!((done(), handed()), (false, 0), "합치지 못하면 완료로 옮기지 않는다");
     std::fs::remove_file(&hook).unwrap();
     lab.slots.git(std::path::Path::new(&integration), &["reset", "-q", "--hard"]);
+    // 완료로 적은 뒤 PM 홈 커밋에서 멈춘다.
+    let hook = lab.home.join(".git/hooks/commit-msg");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    crate::common::fake_exec::write_executable(&hook, "#!/bin/sh\nexit 1\n".to_string());
+    close().exits(1);
+    assert_eq!((done(), handed()), (true, 0));
+    std::fs::remove_file(&hook).unwrap();
     let out = close().exits(0);
     assert!(out.contains(&format!("배운 점 반영을 맡김: developer-order ← {doc} (1건")), "{out}");
     let out = close().exits(0);

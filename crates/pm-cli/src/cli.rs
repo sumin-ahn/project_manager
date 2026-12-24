@@ -7,7 +7,6 @@ use crate::config_cli::{self, ConfigCommand, WorktreeCommand};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use pm_core::engine_place_rules::CommandBranch;
 use pm_core::exit::Exit;
-use pm_core::design_rules::DESIGN_VALUE_FORMS;
 use pm_core::round_rules::ROLE_LABELS;
 use pm_core::ticket_rules::{DISPOSITION_KINDS, IDEA_STATUS_DIRS, STATUS_DIRS, TICKET_TIERS};
 use pm_pycompat::pyfmt::{py_int, py_repr_str};
@@ -62,7 +61,6 @@ pub struct CompleteArgs {
     pub tests_pass: bool,
     pub allow_missing_log: bool,
     pub allow_untested: bool,
-    pub cluster_close: Option<String>,
     pub task: Option<String>,
 }
 
@@ -99,11 +97,6 @@ pub struct UnblockArgs {
 pub struct TierArgs {
     pub id: String,
     pub tier: String,
-}
-
-pub struct DesignArgs {
-    pub id: String,
-    pub value: String,
 }
 
 pub struct NewArgs {
@@ -179,6 +172,7 @@ pub enum RegressionAction {
 
 pub struct RegressionArgs {
     pub action: RegressionAction,
+    pub after_failure: Option<String>,
     pub cwd: Option<String>,
     pub repo: Option<String>,
     pub slot: Option<i64>,
@@ -211,7 +205,6 @@ pub enum BoardCommand {
     Unclaim(UnclaimArgs),
     Unblock(UnblockArgs),
     Tier(TierArgs),
-    Design(DesignArgs),
     TierSignals(ShowArgs),
     New(NewArgs),
     Promote(ShowArgs),
@@ -262,7 +255,6 @@ impl BoardCommand {
             BoardCommand::Unclaim(_) => "unclaim",
             BoardCommand::Unblock(_) => "unblock",
             BoardCommand::Tier(_) => "tier",
-            BoardCommand::Design(_) => "design",
             BoardCommand::TierSignals(_) => "tier-signals",
             BoardCommand::New(_) => "new",
             BoardCommand::Promote(_) => "promote",
@@ -409,7 +401,6 @@ fn board_subcommands() -> Vec<Command> {
         .arg(flag("allow_missing_log", "allow-missing-log"))
         .arg(flag("allow_untested", "allow-untested"))
         // 묶음 종결이 붙이는 연결 확인 — 도움말에서 감춘다(Python `help=argparse.SUPPRESS`).
-        .arg(value("cluster_close").long("cluster-close").hide(true))
         .arg(task());
     let discard = Command::new("discard")
         .arg(ticket_id())
@@ -420,11 +411,10 @@ fn board_subcommands() -> Vec<Command> {
     let block = Command::new("block").arg(ticket_id()).arg(reason(true)).arg(task());
     let unclaim = Command::new("unclaim").arg(ticket_id()).arg(flag("takeover", "takeover")).arg(reason(false)).arg(task());
     let unblock = Command::new("unblock").arg(ticket_id()).arg(task());
-    // tier·design 의 값은 자유 글이다 — 허용값 밖은 명령이 종료 코드 1 로 거절한다.
+    // tier 의 값은 자유 글이다. 허용값 밖은 명령이 종료 코드 1 로 거절한다.
     let tier = Command::new("tier").arg(ticket_id()).arg(value("tier").value_name(TIER_VALUE_NAME).required(true));
-    let design = Command::new("design").arg(ticket_id()).arg(value("value").value_name(DESIGN_VALUE_FORMS).required(true));
     let tier_signals = Command::new("tier-signals").arg(ticket_id());
-    let mut commands = vec![list, show, claim, complete, discard, reopen, block, unclaim, unblock, tier, design, tier_signals];
+    let mut commands = vec![list, show, claim, complete, discard, reopen, block, unclaim, unblock, tier, tier_signals];
     commands.extend(r210_subcommands());
     // R2-12 — `lint [--blocking]`, `refresh`(인자 없음).
     commands.push(Command::new("lint").arg(flag("blocking", "blocking")));
@@ -453,7 +443,7 @@ fn identity_args(command: Command) -> Command {
         .arg(task())
 }
 
-/// R4-04 하위 명령 — 묶음(`cluster new|show`), 라운드 자리(`section-add`), 회귀 기록(`regression run|check`), 라이브 시험 기록
+/// R4-04 하위 명령. 묶음(`cluster new|show`), 라운드 자리(`section-add`), 전체 시험(`regression run|check`), 실제 환경 시험
 /// (`live-test record|check`).
 fn r404_subcommands() -> Vec<Command> {
     let roles: Vec<&str> = ROLE_LABELS.iter().map(|(role, _)| *role).collect();
@@ -476,6 +466,7 @@ fn r404_subcommands() -> Vec<Command> {
     let regression = identity_args(
         Command::new("regression")
             .arg(value("action").required(true).value_parser(["run", "check"]))
+            .arg(value("after_failure").long("after-failure").value_name("까닭").help("실패한 내용을 다시 돌리는 까닭. QA 세션과 사용자의 터미널만 적는다"))
             .arg(value("cwd").long("cwd")),
     );
     let live_test = identity_args(
@@ -531,6 +522,7 @@ fn parse_r404(name: &str, m: &ArgMatches) -> Option<BoardCommand> {
         "section-add" => BoardCommand::SectionAdd(SectionAddArgs { id: required(m, "id"), role: required(m, "role"), label: text(m, "label") }),
         "regression" => BoardCommand::Regression(RegressionArgs {
             action: if required(m, "action") == "run" { RegressionAction::Run } else { RegressionAction::Check },
+            after_failure: text(m, "after_failure"),
             cwd: text(m, "cwd"),
             repo: text(m, "repo"),
             slot: slot(),
@@ -791,7 +783,6 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
             tests_pass: m.get_flag("tests_pass"),
             allow_missing_log: m.get_flag("allow_missing_log"),
             allow_untested: m.get_flag("allow_untested"),
-            cluster_close: text(m, "cluster_close"),
             task: text(m, "task"),
         }),
         "discard" => BoardCommand::Discard(DiscardArgs {
@@ -810,7 +801,6 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         }),
         "unblock" => BoardCommand::Unblock(UnblockArgs { id: id(), task: text(m, "task") }),
         "tier" => BoardCommand::Tier(TierArgs { id: id(), tier: required(m, "tier") }),
-        "design" => BoardCommand::Design(DesignArgs { id: id(), value: required(m, "value") }),
         "tier-signals" => BoardCommand::TierSignals(ShowArgs { id: id() }),
         "lint" => BoardCommand::Lint(LintArgs { blocking: m.get_flag("blocking") }),
         "refresh" => BoardCommand::Refresh,
@@ -901,18 +891,17 @@ mod tests {
         let status = subcommand("list").get_arguments().find(|arg| arg.get_id() == "status").unwrap().clone();
         let values: Vec<String> = status.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
         assert_eq!(values, ["draft", "open", "claimed", "blocked", "done", "discarded", "all"]);
-        let table: [(&str, &[&str], &[&str]); 26] = [
+        let table: [(&str, &[&str], &[&str]); 25] = [
             ("list", &["all", "mine", "status", "tag", "task"], &[]),
             ("show", &[], &["T-NNNN"]),
             ("claim", &["repo", "slot", "task", "user"], &["T-NNNN"]),
-            ("complete", &["allow-missing-log", "allow-untested", "cluster-close", "task", "tests-pass"], &["T-NNNN"]),
+            ("complete", &["allow-missing-log", "allow-untested", "task", "tests-pass"], &["T-NNNN"]),
             ("discard", &["reason", "task"], &["T-NNNN", "merged|dropped"]),
             ("reopen", &["reason"], &["T-NNNN"]),
             ("block", &["reason", "task"], &["T-NNNN"]),
             ("unclaim", &["reason", "takeover", "task"], &["T-NNNN"]),
             ("unblock", &["task"], &["T-NNNN"]),
             ("tier", &[], &["T-NNNN", "pm-direct|normal|hard"]),
-            ("design", &[], &["T-NNNN", "required | done | n/a"]),
             ("tier-signals", &[], &["T-NNNN"]),
             ("new", &["depends", "design", "estimate", "prefix", "repo", "slot", "tag", "task", "tier", "touches", "user", "user-ack"], &["title"]),
             ("promote", &[], &["T-NNNN"]),
@@ -925,7 +914,7 @@ mod tests {
             ("init", &["area", "owner", "prefix", "repo", "task", "user", "user-ack"], &[]),
             ("cluster", &[], &[]),
             ("section-add", &["label", "role"], &["T-NNNN"]),
-            ("regression", &["cwd", "repo", "slot", "task"], &["action"]),
+            ("regression", &["after-failure", "cwd", "repo", "slot", "task"], &["action"]),
             ("live-test", &["cwd", "repo", "rev", "slot", "task"], &["action"]),
             ("verified-at-repin", &["dry-run", "page", "repo", "sha"], &[]),
         ];
@@ -972,15 +961,10 @@ mod tests {
             (Some("t1"), Some("me"), Some("code"), Some(2))
         );
         assert_eq!(claim(&["--task", "a", "--task", "b"]).task.as_deref(), Some("b"));
-        match board(&["complete", "T-0001", "--te", "--cl", "C-x", "--allow-m"]) {
+        match board(&["complete", "T-0001", "--te", "--allow-m"]) {
             BoardCommand::Complete(c) => {
                 assert!(c.tests_pass && c.allow_missing_log && !c.allow_untested);
-                assert_eq!(c.cluster_close.as_deref(), Some("C-x"));
             }
-            _ => panic!(),
-        }
-        match board(&["complete", "T-0001", "--c", "C-y", "--cluster-close="]) {
-            BoardCommand::Complete(c) => assert_eq!(c.cluster_close.as_deref(), Some("")),
             _ => panic!(),
         }
         match board(&["discard", "T-0001", "merged", "--r", "x", "--reason", "y", "--ta", "t1"]) {
@@ -1003,10 +987,6 @@ mod tests {
         }
         match board(&["tier", "T-0001", "bogus"]) {
             BoardCommand::Tier(t) => assert_eq!(t.tier, "bogus"),
-            _ => panic!(),
-        }
-        match board(&["design", "T-0001", "DONE"]) {
-            BoardCommand::Design(d) => assert_eq!(d.value, "DONE"),
             _ => panic!(),
         }
         assert!(matches!(board(&["tier-signals", "T-0001"]), BoardCommand::TierSignals(s) if s.id == "T-0001"));
@@ -1078,7 +1058,7 @@ mod tests {
             &["board", "complete", "T-0001", "--allow"],
             &["board", "complete", "T-0001", "--t", "x"],
             &["board", "complete", "T-0001", "--tests-pass=1"],
-            &["board", "complete", "T-0001", "--cluster-close"],
+            &["board", "complete", "T-0001", "--cluster-close", "C-x"],
             &["board", "discard", "T-0001", "bogus", "--reason", "x"],
             &["board", "discard", "T-0001", "merged"],
             &["board", "discard", "T-0001", "--reason", "x"],
@@ -1094,7 +1074,6 @@ mod tests {
             &["board", "unblock", "T-0001", "--reason", "x"],
             &["board", "tier", "T-0001"],
             &["board", "tier", "T-0001", "hard", "x"],
-            &["board", "design", "T-0001"],
             &["board", "tier-signals"],
             &["board", "tier-signals", "T-0001", "--task", "t1"],
             &["board", "cla", "T-0001"],
@@ -1147,13 +1126,12 @@ mod tests {
         }
     }
 
-    /// 감춘 `--cluster-close` 는 도움말에 없다.
     #[test]
-    fn hidden_cluster_close_is_not_in_help() {
+    fn complete_help_names_its_choices() {
         let error = parse(argv(&["board", "complete", "T-0001", "--help"])).err().unwrap();
         let help = error.render().to_string();
         assert!(help.starts_with("Usage: pm board complete [OPTIONS] <T-NNNN>"), "{help}");
-        assert!(help.contains("--tests-pass") && !help.contains("cluster-close"), "{help}");
+        assert!(help.contains("--tests-pass"), "{help}");
     }
     // ── R2-10 하위 명령(설계 "인자 해석" 절, 실측 6 의 Python 값) ──
 

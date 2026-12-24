@@ -68,7 +68,7 @@ type: reference
 
 ### Ticket 본문
 - **self-contained 의무.** 새 세션이 본문만 보고 작업 시작 가능해야. template 만 채워 두면 안 됨.
-- 표준 섹션(7절): 목표 / 인터페이스 / 결정 / 설계 / 완료 조건 / 참고 / 메모. `## 설계` 는 frontmatter `design: required` 인 ticket 만 채운다(`n/a` 는 뼈대 유지·통과 조건 대상 아님). 설계 면제 값은 없다 — `required | done | n/a` 세 형식뿐이다.
+- 표준 섹션(6절): 목표 / 인터페이스 / 결정 / 완료 조건 / 참고 / 메모.
 - 참고: spec / ADR / 의존 모듈 / 패턴 reference (이미 done 된 비슷한 ticket).
 - 본문에 정확한 함수/라인·인터페이스·패턴 reference 를 넣어 dev 읽기 범위와 cold subagent 컨텍스트를 제한한다.
 - ticket 크기는 노력과 컨텍스트 두 기준이다. `estimate` 가 small 이어도 touches 에 대형 파일이 있거나 광범위 읽기가 필요하면 **분할하거나** 정확한 함수/라인·패턴 reference 로 pre-digest 한다. 큰 ticket pre-digest 는 architect 위임 후보.
@@ -194,7 +194,7 @@ code-reviewer는 슬롯에서 `git -C <슬롯> diff <merge-base>..HEAD`로 변�
    - **상한 이후 보고**: 보고 내용은 엔진이 보존한 실패 근거와 현재 티켓 상태를 사용한다.
    - **종료·축소 권한**: 조건: 세션 종료 또는 작업 축소를 결정하는 경우. 결론: 세션 종료·작업 축소는 사용자 지시로만 한다.
 
-묶음 종결은 `pm finish --cluster C-<ticket-group> --task <task>` 이고, 검증은 종결의 묶음 검증 단계가 묶음 작업 트리의 검증 방법대로 묶음당 한 번 한다.
+묶음 종결은 `pm finish --cluster C-<ticket-group> --task <task>` 이고, 검증은 종결의 전체 시험 단계가 재배치한 내용을 묶음 작업 트리의 검증 방법대로 한다.
 
 10. **수정 방법 밖 수정 금지·빈틈은 보고.** fix 라운드에서 고칠 수 있는 것은 `review accepted` 가 낸 finding ID 와
     각 허용 수정 범위뿐이다. 그 제약과 빈틈 보고 형식은 `review accepted` 출력 끝에 함께 실린다 — 카드·스킬·
@@ -270,7 +270,7 @@ ticket 본문의 목표 / 인터페이스 / 결정 / DoD 대로 수행.
 여기서는 각 단계에서 **PM이 판단할 것**만 적는다.
 
 1. **ticket 발행 + 티어 기록** — PM 자율 (pm_role.md §"자율 + 사후 로그"). 본문은 self-contained:
-   목표 / 인터페이스 / 결정 / 설계(`design: required` 만) / DoD / 참고 / 메모. `pm board tier-signals`
+   목표 / 인터페이스 / 결정 / DoD / 참고 / 메모. `pm board tier-signals`
    의 docs-only 보조 신호를 보고 PM이 아래 순서의 첫 매치를 확정해 `pm board tier`로 기록한다.
    - **PM-direct**: touches 실제 파일 ≤2, 동작 무변경 또는 red→green 테스트 확정, hard 신호 0,
      완료 전 범위 테스트. 위임·리뷰 없음.
@@ -287,7 +287,6 @@ ticket 본문의 목표 / 인터페이스 / 결정 / DoD 대로 수행.
    claim 뒤 작업 폴더를 `pm worktree switch <slot> task/<ticket-group>`(`<slot>=work/<repo>_<N>`)로 묶음 브랜치에 옮긴다(코드 변경이 없어도 · 작업·종결 전).
 3. **설계(묶음 1회)** — `ticket prepare --cluster --role architect` 로 `01-architect` 를 예약한다.
    설계 단일 진실은 묶음 설계 문서 하나이고 티켓별 라운드 파일에는 그 티켓의 경계 실측·보정이 들어간다.
-   `design: required`는 이 라운드를 돌려받기 전 claim/promote 가 rc=1이다. 면제 값은 없다.
 4. **구현(티켓당 1회)** — `ticket prepare --cluster --role developer` 로 `02-developer` 를 예약하고
    티켓마다 슬롯에서 돌린다. PM-direct는 PM이 직접 구현·self-review한다. **병렬 시 touches disjoint
    필수**(file 겹침 0).
@@ -304,8 +303,8 @@ ticket 본문의 목표 / 인터페이스 / 결정 / DoD 대로 수행.
    - **fix 라운드**: accepted finding 전부를 reviewer 수정·테스트 계약대로 해소한다.
    - **rejected/suggestion**: board 의무로 바꾸지 않고 현재 판정에서 닫는다.
    - **결정 필요**: 목표 확대가 필요하면 board를 쓰지 않고 사용자에게 선택을 요청한다.
-8. **묶음 종결** — `/pm-cluster-finish`(`pm finish --cluster`)가 기계/PM-owned terminal 확인 생성·리뷰 집계 티켓 처분 →
-   티켓별 완료 기록 → 슬롯 커밋 → 재배치 → 머지 → board·포인터 커밋을 고정 순서로
+8. **묶음 종결** — `/pm-cluster-finish`(`pm finish --cluster`)가 리뷰 지적의 처분 →
+   재배치 → 전체 시험 → 합치기 → 완료 기록 → PM 홈 커밋을 고정 순서로
    실행한다. 막는 조건은 첫 부작용 앞 선검사가 전건 보고하고, 실패 지점에서 멈추며 재실행이 곧 재개다. **status.md 는 건드리지 않는다**(judgment-only ·
    테스트 수 기록 ✗).
 9. **남은 PM 손작업 + 종결 entry** — log/current.md 스켈레톤 `<!-- PM: 무엇을·왜 -->` 를 실제 서술로 교체 +
@@ -329,7 +328,7 @@ ticket 본문의 목표 / 인터페이스 / 결정 / DoD 대로 수행.
 
 board·status·log·로드맵 단일 진실은 PM 1명이 유지하되 잡일을 줄인다:
 
-- **종결 자동화** — 묶음 종결(첫 부작용 앞 선검사 → 기계/PM-owned terminal 확인 생성·리뷰 집계 티켓 처분 → 티켓별 완료 기록 → 슬롯 커밋 → 재배치 → 머지 → board·포인터 커밋)은 `pm finish --cluster` / `/pm-cluster-finish` skill 이 고정 순서로 실행한다. **손 git 은 0**이고 커밋 문안도 엔진이 낸다. status.md 는 안 건드린다. PM 은 서술(왜·무엇)과 status.md **모듈 행 판정/비고**만 채우며, 묶음 산출 밖 파일(ADR·domain·status.md)은 그 경로만 따로 `git add` 해 별도 커밋으로 싣는다.
+- **종결 자동화** — 묶음 종결(첫 부작용 앞 선검사 → 리뷰 지적의 처분 → 재배치 → 전체 시험 → 합치기 → 완료 기록 → PM 홈 커밋)은 `pm finish --cluster` / `/pm-cluster-finish` skill 이 고정 순서로 실행한다. **손 git 은 0**이고 커밋 문안도 엔진이 낸다. status.md 는 안 건드린다. PM 은 서술(왜·무엇)과 status.md **모듈 행 판정/비고**만 채우며, 묶음 산출 밖 파일(ADR·domain·status.md)은 그 경로만 따로 `git add` 해 별도 커밋으로 싣는다.
 - **상태 분리·복구** — `ticket done`·`cluster closed`를 서로 추론하지 않고, 종결은 슬롯을 반납하지 않는다.
   PM의 direct `pm board complete`는 금지되고 cluster 멤버는 엔진도 첫 write 전에 거부한다. 모든
   멤버가 done인데 묶음 기록만 open인 반쪽 상태는 수동으로 status를 편집하지 않고

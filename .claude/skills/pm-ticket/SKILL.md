@@ -1,6 +1,6 @@
 ---
 name: pm-ticket
-description: "티켓 authoring flow 자동화 — draft 발행(pm board new) → 본문 7절(목표/인터페이스/결정/설계/DoD/참고/메모) 자족성 채움 가이드 → 설계 단계(design 필드·claim 통과 조건) → 검증(placeholder 0) → pm board promote 승격. backbone CLI pm board (new/lint/promote) thin wrapper·자체 로직 0. Triggers: '티켓 만들어', '티켓 발행', '새 티켓', 'ticket 초안', 'draft 승격', 'promote', 'pm-ticket'."
+description: "티켓 authoring flow 자동화 — draft 발행(pm board new) → 본문 6절(목표/인터페이스/결정/DoD/참고/메모) 자족성 채움 가이드 → 설계 필요 여부(design 필드) → 검증(placeholder 0) → pm board promote 승격. backbone CLI pm board (new/lint/promote) thin wrapper·자체 로직 0. Triggers: '티켓 만들어', '티켓 발행', '새 티켓', 'ticket 초안', 'draft 승격', 'promote', 'pm-ticket'."
 audience: pm-internal
 ---
 
@@ -26,7 +26,7 @@ PM이 draft 발행 → 본문 fill → promote를 실행하는 운영 스킬이�
 pm board new "<한 줄 제목>" --task <task> \
   [--touches <경로,경로>] [--depends <T-NNNN,...>] [--tag <tag,...>] \
   [--estimate small|medium|large] [--prefix <카테고리>] \
-  [--design required|done|n/a]
+  [--design required|n/a]
 ```
 
 - 코드 트리 없는 draft 작성은 허용한다. 발행의 기준은 `--task` 가 보유한 실제 제품 트리에서 해소한다(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 위치 인자를 붙인다). PM 홈·현재 cwd·created_by·단일 슬롯을 근거로 제품 브랜치를 추측하지 않는다.
@@ -41,7 +41,7 @@ pm board new "<한 줄 제목>" --task <task> \
 - draft를 폐기할 땐 `pm board discard <T-NNNN> dropped --reason <사유>` — `discarded/`로 이동해 처분 기록이 남는다(번호만 쓰고 지워지지 않음). 되돌리려면 `pm board reopen <T-NNNN> --reason <사유>`로 `draft/`에 복귀한다.
 - `--touches`: 작업 범위 및 다른 슬롯과의 충돌 평가용.
 - `--prefix`: 작업 카테고리(자유 입력). multi-repo(등록 repo ≥2)에서는 필수다(네임스페이스).
-- `--design`: 설계 단계 상태. 값은 `required` / `done` / `n/a` 세 형식이며(references 설계 단계 표), 인식 불가한 값은 발행 전에 거부된다. **면제 경로는 없다** — 설계를 건너뛰는 값을 두면 그 티켓만 라운드 순번이 어긋나고 면제가 곧 우회 플래그가 된다. 생략 시 `--estimate large`면 `required`, 그 외는 `n/a`로 박힌다. 설계 검증이 필요하다고 판단하면 small/medium에도 `--design required`로 명시 지정한다.
+- `--design`: 구현 앞에 설계와 그 리뷰가 필요한가. 값은 `required` / `n/a` 두 형식이며, 인식 불가한 값은 발행 전에 거부된다. 생략 시 `--estimate large`면 `required`, 그 외는 `n/a`로 박힌다. 설계 검증이 필요하다고 판단하면 small/medium에도 `--design required`로 명시 지정한다.
 - 출력의 `created <T-NNNN>`로 ID를 확인한다.
 - 발행은 티켓을 **운영 단위(묶음)에 귀속**시키고 그 사실을 stderr 1줄(`클러스터 귀속: C-<ticket-group>`)로 고지한다. 선언된 활성 묶음이 정확히 하나면 거기에 넣고, 없으면 그 티켓 이름의 **크기 1 묶음 기록**을 함께 만든다(`(크기 1 묶음 기록 생성)` 표기). 활성 묶음이 둘 이상이면 엔진이 고르지 않고 크기 1로 발행하며, 나중에 `pm board cluster new` 의 새 묶음에 합쳐진다.
 - `--touches`가 다른 활성/draft 티켓과 겹치면 stderr에 겹치는 경로별 티켓 목록 + 가용(idle) 슬롯 수를 낸다(겹침 0이면 완전 침묵). **차단하지 않는다** — 겹친다는 사실만으로 병합·직렬을 강제하지 않는다. 슬롯이 남아 있으면 그 겹침은 병렬로 나눠도 되는 신호일 수 있다.
@@ -53,7 +53,6 @@ pm board new "<한 줄 제목>" --task <task> \
 - **## 목표**: 무엇을 만들/바꿀/검증할지 1~3문장. `"무엇을 만들 / 바꿀 / 검증할지"` 뼈대 문장을 제거한다.
 - **## 인터페이스**: 만들거나 바꾸는 함수·클래스·CLI·데이터 형식의 시그니처/규격. `"이 ticket 이 만들거나 바꾸는 …"` 뼈대 문장을 제거한다.
 - **## 결정**: 구현 방향 확정 사항(어떤 방식으로/왜). 미정은 `"열린 질문"`. `"구현 방향에 대한 확정 사항 …"` 뼈대 문장을 제거한다.
-- **## 설계**: `design: required`인 티켓만 채운다(references 설계 단계 절). `n/a`면 뼈대를 그대로 둬도 통과 조건 대상이 아니다.
 - **## 완료 조건 (DoD)**: 검증 가능한 산출물 체크리스트. `"핵심 산출물 (파일, 동작)"` 뼈대를 제거한다. 완료 시 전항이 `- [x] <원문>` 또는 `- [>] <원문> (이월: <사유·귀속>)`이어야 `pm board complete`가 통과하므로(§`/pm-cluster-finish`), 항목은 그 두 형태 중 하나로 마감할 수 있는 단위로 쓴다.
 - **## 참고**: 실 경로/ADR/패턴 reference. `architecture 관련 절`·`xxxxx`·`T-XXXX`(패턴 reference)를 실값으로 교체한다. dangling wikilink는 lint가 차단하므로 실재 대상만 링크한다.
 - **## 메모**: 완료 시 채우는 작업 저널이므로 비어도 정상이며 통과 조건 대상이 아니다.
@@ -78,20 +77,18 @@ pm delegate ticket collect --copy <prepare JSON의 run-dir> --cwd <worktree 절�
 - draft × architect는 엔진이 이미 허용한다(claim 이전). developer·code-reviewer의 draft 라운드는 거부된다. **PM이 채운 라운드는 이 점검을 충족하지 않는다** — promote는 역할명과 빈 양식 그대로인지만 보므로 PM이 직접 쓰면 기계는 통과시키지만 초안자==점검자가 되어 3단이 무너진다. 본문 점검은 위 prepare/collect 위임으로만 하고, `section-add`는 hard draft **설계** 인라인 작성에 쓴다(§1).
 - 점검 항목: 본문이 인용한 `파일:줄`과 touches 경로의 실재, 묶음 안팎 다른 열린 티켓과의 충돌·의존(cross-module), **최소 수단**(기존 공용 함수 재사용·삭제 대안·새 설정 키/플래그·서브커맨드가 정말 필요한지), 구현 가능하도록 인터페이스·DoD 보정.
 - 돌려받은 라운드를 PM이 읽고 **바뀐 지점을 확인해 본문에 반영**한 뒤 승격한다(승인). 마무리·호환성 경계는 [`pm_principles.md`](../../../.project_manager/wiki/pm_principles.md) §"티켓과 위임"·§"변경 폭"을 따른다. architect 라운드는 1회이며 불완전하면 board를 더 쓰지 않고 사용자에게 보고한다.
-- `design: required|done` 티켓은 이 라운드를 돌려받아 채우기 전 `promote`가 rc=1로 거부한다. `n/a`는 기계 강제 밖이지만, 다중 티켓을 한 번에 발행할 때와 `estimate: medium` 이상은 규범으로 점검을 받는다.
 
 ## 4. 검증 → 승격
 
 공유 승격 전에 기존 `pm board cluster new`로 실제 제품 트리와 branch/base_branch 및 멤버를 연결한다. task가 작업공간을 여럿 보유하면 기존 `--task <task> --repo <repo> --slot <N>`을 사용한다. promote는 이 묶음 기록을 읽기로 검증하고 보존하며 새 선택 인자를 받지 않는다. 연결되지 않은 묶음 기록은 공유 전에 거부하고 같은 명시 연결 명령을 안내한다.
 
 ```bash
-pm board lint            # placeholder/thin/design-pending 잔존 확인(선택·조기 피드백)
+pm board lint            # placeholder/thin 잔존 확인(선택·조기 피드백)
 pm board promote <T-NNNN>
 ```
 
-- `promote`는 승격 전 본문을 재검사한다. placeholder(5절 뼈대 문장·`xxxxx`·`T-XXXX` 등)나 누락 표준 절이 있으면 **거부**(rc=1)하고 이슈를 나열한다. 설계 절 뼈대는 이 5절 집합과 **별도 집합**이라 `design: required|done` 티켓에만 적용된다 — `n/a`는 뼈대가 남아 있어도 통과한다. draft는 `draft/`에 남으므로 더 채운 뒤 재시도한다.
-- `design: required`는 설계 절을 다 채웠어도 promote가 거부한다. **설계 검토 완료(`design: done`)가 open 진입 조건**이기 때문이다.
-- 형식과 함께 **본문이 주장하는 사실**도 재검사한다(새 플래그 없음). repo-relative `파일:줄` 인용의 파일 부재·줄 범위 초과와 `design: required|done` 티켓의 architect 점검 라운드를 돌려받지 않은 상태는 **거부**(rc=1)이고, 실재하지 않는 `touches`는 **경고 1줄**(신설 예정 파일이 정상이라 차단하지 않는다)이다. 인용은 repo 루트 기준으로 먼저 찾고, 없으면 하위 디렉터리 기준 표기(`wiki/decisions/x.md`)로 보고 그 경로로 끝나는 파일을 소유 트리에서 찾는다 — 유일하게 해소되면 그 파일로 판정하고, 사본이 여럿이거나 basename만 적은 인용(`pm board:120`)은 어느 사본인지 확정할 수 없어 **판정불능 개수**로 표시된다(판정받으려면 repo 루트 기준 경로로 적는다). 어느 표기로도 실재 파일이 없으면 판정불능이 아니라 거부다.
+- `promote`는 승격 전 본문을 재검사한다. placeholder(5절 뼈대 문장·`xxxxx`·`T-XXXX` 등)나 누락 표준 절이 있으면 **거부**(rc=1)하고 이슈를 나열한다. `touches`가 비어 있어도 거부한다(고칠 파일이 없으면 `none`). draft는 `draft/`에 남으므로 더 채운 뒤 재시도한다.
+- 형식과 함께 **본문이 주장하는 사실**도 재검사한다(새 플래그 없음). repo-relative `파일:줄` 인용의 파일 부재·줄 범위 초과는 **거부**(rc=1)이고, 실재하지 않는 `touches`는 **경고 1줄**(신설 예정 파일이 정상이라 차단하지 않는다)이다. 인용은 repo 루트 기준으로 먼저 찾고, 없으면 하위 디렉터리 기준 표기(`wiki/decisions/x.md`)로 보고 그 경로로 끝나는 파일을 소유 트리에서 찾는다 — 유일하게 해소되면 그 파일로 판정하고, 사본이 여럿이거나 basename만 적은 인용(`pm board:120`)은 어느 사본인지 확정할 수 없어 **판정불능 개수**로 표시된다(판정받으려면 repo 루트 기준 경로로 적는다). 어느 표기로도 실재 파일이 없으면 판정불능이 아니라 거부다.
 - 인용으로 **인식되는 표기**는 백틱 코드 span 안의 `<경로>:<줄>` 하나뿐이다 — 펜스 코드블록 안은 예시라 세지 않고, 백틱 없는 맨 텍스트 좌표는 판정 대상이 아니다.
 - 통과하면 draft → `open/` 이동을 원격까지 올리고 claim 가능해진다. 출력은 `promoted <T-NNNN>`이다. 올리지 못하면 rc=1이고 티켓은 `draft/`에 그대로 있다.
 - 이미 `open/`에 있는 티켓은 같은 검사를 하고 고친 본문을 올린다.

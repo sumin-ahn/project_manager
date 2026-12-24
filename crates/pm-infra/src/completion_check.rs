@@ -112,7 +112,7 @@ mod tests {
         let home = PoolHome::new();
         let git = FakeGit::new();
         let ctx = home.ctx(&git);
-        let flag = home.root().join(".project_manager/.local/live-test.json");
+        let flag = home.root().join(".project_manager/.local/regression.jsonl");
         let marker = home.root().join(".project_manager/.local/release-must-fix");
         assert_eq!(sync_release_must_fix_marker(&ctx, &flag).unwrap(), Vec::<String>::new());
         assert_eq!(std::fs::read(&marker).unwrap(), b"clear\n");
@@ -145,7 +145,7 @@ mod tests {
         let git = FakeGit::new();
         let ctx = home.ctx(&git);
         let engine = home.root().join("engine/.project_manager/.local");
-        sync_release_must_fix_marker(&ctx, &engine.join("live-test.json")).unwrap();
+        sync_release_must_fix_marker(&ctx, &engine.join("regression.jsonl")).unwrap();
         assert!(engine.join("review_rounds.lock").exists() && engine.join("release-must-fix").exists());
         assert!(!home.root().join(".project_manager/.local/review_rounds.lock").exists());
     }
@@ -158,6 +158,6 @@ mod tests {
         let ctx = home.ctx(&git);
         let local = home.root().join(".project_manager/.local");
         std::fs::create_dir_all(local.join("review_rounds.lock/inner")).unwrap();
-        assert!(matches!(sync_release_must_fix_marker(&ctx, &local.join("live-test.json")), Err(MarkerSyncError::Marker(_))));
+        assert!(matches!(sync_release_must_fix_marker(&ctx, &local.join("regression.jsonl")), Err(MarkerSyncError::Marker(_))));
     }
 }

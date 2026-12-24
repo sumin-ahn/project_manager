@@ -9,9 +9,10 @@
 use crate::ctx::Ctx;
 use crate::fs::FsError;
 use crate::git::ChildStream;
+use crate::process::{run_tree, ChildEnv};
 use crate::session_store::HARNESS_SESSION_ENV;
 use pm_core::exit::EngineError;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -64,11 +65,10 @@ pub fn exit_value(status: ExitStatus) -> Result<i64, EngineError> {
 
 /// 검증 명령이 받는 환경 — 실행 맥락의 환경에 `RUN_ENV_OVERRIDES` 를 얹고 하네스의 세션 번호를 뺀다. 번호가 남으면 검증 명령 속의
 /// `pm` 이 역할 세션의 명령으로 막힌다.
-fn run_env(ctx: &Ctx) -> impl Iterator<Item = (OsString, OsString)> {
+pub fn run_env(ctx: &Ctx) -> ChildEnv {
     let session = |key: &OsStr| HARNESS_SESSION_ENV.iter().any(|(_, name)| key == OsStr::new(name));
-    let kept: Vec<(OsString, OsString)> =
-        ctx.env.iter().filter(|(key, _)| !session(key)).map(|(key, value)| (key.to_os_string(), value.to_os_string())).collect();
-    kept.into_iter().chain(RUN_ENV_OVERRIDES.map(|(key, value)| (key.into(), value.into())))
+    let kept = ctx.env.iter().filter(|(key, _)| !session(key) && !RUN_ENV_OVERRIDES.iter().any(|(name, _)| *key == *name));
+    kept.map(|(key, value)| (key.to_os_string(), value.to_os_string())).chain(RUN_ENV_OVERRIDES.map(|(key, value)| (key.into(), value.into()))).collect()
 }
 
 fn child_stdio(stream: ChildStream) -> Stdio {
@@ -101,8 +101,8 @@ pub fn run_inherited(ctx: &Ctx, tree: &Path, command: &str) -> Result<i64, Engin
     exit_value(status)
 }
 
-/// 두 출력을 기록 파일 `log` 의 끝에 덧붙이며 돌린다. 화면에는 아무것도 내지 않고 표준 입력은 주지 않는다.
-pub fn run_logged(ctx: &Ctx, tree: &Path, command: &str, log: &Path) -> Result<i64, EngineError> {
+/// 두 출력을 기록 파일 `log` 의 끝에 덧붙이는 명령. 화면에는 아무것도 내지 않고 표준 입력은 주지 않는다.
+fn logged_command(ctx: &Ctx, tree: &Path, command: &str, env_add: &[(&str, &str)], log: &Path) -> Result<Command, EngineError> {
     let at_log = |error| EngineError::from(FsError::io(error, log));
     if let Some(folder) = log.parent() {
         std::fs::create_dir_all(folder).map_err(at_log)?;
@@ -110,10 +110,23 @@ pub fn run_logged(ctx: &Ctx, tree: &Path, command: &str, log: &Path) -> Result<i
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log).map_err(at_log)?;
     writeln!(file, "$ {command}").map_err(at_log)?;
     let mut shell = shell_command(command)?;
-    shell.current_dir(tree).env_clear().envs(run_env(ctx)).stdin(Stdio::null()).stdout(file.try_clone().map_err(at_log)?).stderr(file);
-    let status = shell.status().map_err(|error| spawn_error(error, tree))?;
+    shell.current_dir(tree).env_clear().envs(run_env(ctx)).envs(env_add.iter().copied());
+    shell.stdin(Stdio::null()).stdout(file.try_clone().map_err(at_log)?).stderr(file);
+    Ok(shell)
+}
+
+/// 출력을 `log` 에 덧붙이며 돌린다.
+pub fn run_logged(ctx: &Ctx, tree: &Path, command: &str, log: &Path) -> Result<i64, EngineError> {
+    let status = logged_command(ctx, tree, command, &[], log)?.status().map_err(|error| spawn_error(error, tree))?;
     ctx.git.forget_remembered();
     exit_value(status)
+}
+
+/// `run_logged` 와 같되 `stop` 이 참이면 자손까지 끊고 None 이다. 환경에 `env_add` 를 더한다.
+pub fn run_logged_until(ctx: &Ctx, tree: &Path, command: &str, env_add: &[(&str, &str)], log: &Path, stop: &dyn Fn() -> bool) -> Result<Option<i64>, EngineError> {
+    let status = run_tree(logged_command(ctx, tree, command, env_add, log)?, stop).map_err(|error| EngineError::new(error.type_name(), error.to_string()))?;
+    ctx.git.forget_remembered();
+    status.map(exit_value).transpose()
 }
 
 /// 되비추며 받은 실행 결과 — 종료 값과 표준 출력 전체(줄 끝을 바꾼 글).

@@ -21,9 +21,54 @@ pub const LEASE_ROLE_WORK: &str = "work";
 pub const LEASE_STATE_LEASED: &str = "leased";
 
 /// `_LEASE_CANONICAL_KEYS` — 이 판이 칸으로 읽는 대여 행 키.
-const LEASE_KEYS: [&str; 10] = ["slot", "repo", "session", "started", "state", "git", "role", "bound", "verify", "editing"];
+const LEASE_KEYS: [&str; 11] = ["slot", "repo", "session", "started", "state", "git", "role", "bound", "verify", "editing", "waiting"];
 /// `_TASK_CANONICAL_KEYS` 가운데 칸으로 읽는 키(옛 칸 `open`·`pid`·`todos` 는 모르는 키다).
 const TASK_KEYS: [&str; 4] = ["name", "prefix", "started", "closed_session"];
+
+/// 전체 시험이 끝나기를 기다리는 리뷰 맡기기. 슬롯 하나에 하나다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub cluster: String,
+    /// 맡을 세션의 이름.
+    pub name: String,
+    pub text: String,
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub new: bool,
+    pub since: String,
+}
+
+impl Waiting {
+    fn from_value(index: usize, value: &JValue) -> Result<Waiting, String> {
+        let fields = RowFields { collection: "leases", index, row: value };
+        let read = || -> Result<Waiting, String> {
+            Ok(Waiting {
+                cluster: fields.required_text("cluster")?,
+                name: fields.required_text("name")?,
+                text: fields.required_text("text")?,
+                harness: fields.optional_text("harness")?,
+                model: fields.optional_text("model")?,
+                new: value.get("new").is_some_and(py_truthy),
+                since: fields.required_text("since")?,
+            })
+        };
+        read().map_err(|problem| format!("waiting 을 읽을 수 없다: {problem}"))
+    }
+
+    fn to_value(&self) -> JValue {
+        let text = |value: &str| JValue::Str(value.to_string());
+        let pairs = [
+            ("cluster", text(&self.cluster)),
+            ("name", text(&self.name)),
+            ("text", text(&self.text)),
+            ("harness", optional_text_value(&self.harness)),
+            ("model", optional_text_value(&self.model)),
+            ("new", JValue::Bool(self.new)),
+            ("since", text(&self.since)),
+        ];
+        JValue::Obj(pairs.map(|(key, value)| (key.to_string(), value)).to_vec())
+    }
+}
 
 /// 대여 기록 한 행(Python `Lease`).
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +91,8 @@ pub struct Lease {
     pub verify: Option<String>,
     /// 고치는 중인 파일(슬롯 뿌리 기준 상대 경로, `/` 구분)과 그 세션의 등록 번호. 비면 쓰지 않는다.
     pub editing: Vec<(String, u64)>,
+    /// 이 슬롯의 전체 시험이 끝나기를 기다리는 리뷰. 없으면 쓰지 않는다.
+    pub waiting: Option<Waiting>,
     /// 정한 키 밖의 키(옛 칸 포함), 원래 순서.
     pub extra: Vec<(String, JValue)>,
 }
@@ -127,11 +174,12 @@ impl Lease {
                     .ok_or_else(|| format!("leases[{index}].editing 의 값이 등록 번호가 아니다"))?,
                 Some(_) => return Err(format!("leases[{index}].editing 이 객체가 아니다")),
             },
+            waiting: row.get("waiting").map(|value| Waiting::from_value(index, value)).transpose()?,
             extra: extra_pairs(pairs, &LEASE_KEYS),
         })
     }
 
-    /// `Lease.to_dict` — slot, repo, session, started, state, (git), (role), (bound), (verify), (editing), extra 순.
+    /// `Lease.to_dict`. slot, repo, session, started, state, (git), (role), (bound), (verify), (editing), (waiting), extra 순.
     pub fn to_row(&self) -> JValue {
         let text = |value: &str| JValue::Str(value.to_string());
         let mut pairs = vec![
@@ -156,6 +204,9 @@ impl Lease {
         if !self.editing.is_empty() {
             let marks = self.editing.iter().map(|(path, id)| (path.clone(), JValue::Int((*id).into()))).collect();
             pairs.push(("editing".to_string(), JValue::Obj(marks)));
+        }
+        if let Some(waiting) = &self.waiting {
+            pairs.push(("waiting".to_string(), waiting.to_value()));
         }
         pairs.extend(self.extra.iter().cloned());
         JValue::Obj(pairs)
@@ -358,6 +409,10 @@ impl WorkCommit {
 }
 
 impl Work {
+    pub fn extra(&self, key: &str) -> Option<&JValue> {
+        self.extra.iter().find(|(name, _)| name == key).map(|(_, value)| value)
+    }
+
     fn from_value(index: usize, row: &JValue) -> Result<Work, String> {
         let Some(pairs) = pairs(row) else { return Err(format!("work[{index}] 가 객체가 아니다")) };
         let fields = RowFields { collection: "work", index, row };
@@ -1213,6 +1268,7 @@ mod tests {
             bound: false,
             verify: None,
             editing: Vec::new(),
+            waiting: None,
             extra: Vec::new(),
         };
         assert!(lease_is_open(&lease("leased", "t1")));
@@ -1251,6 +1307,7 @@ mod tests {
             bound: false,
             verify: None,
             editing: Vec::new(),
+            waiting: None,
             extra: Vec::new(),
         }
     }
@@ -1262,7 +1319,7 @@ mod tests {
         let row = lease(marked);
         assert_eq!(row.editing, [("b.rs".to_string(), 7), ("a.rs".to_string(), 5)]);
         assert_eq!(one_line(&row.to_row()), marked);
-        assert_eq!(one_line(&Lease { editing: Vec::new(), extra: Vec::new(), ..row }.to_row()), OLD);
+        assert_eq!(one_line(&Lease { editing: Vec::new(), waiting: None, extra: Vec::new(), ..row }.to_row()), OLD);
         for bad in [r#"{"slot": "s", "repo": "r", "editing": []}"#, r#"{"slot": "s", "repo": "r", "editing": {"a": "7"}}"#, r#"{"slot": "s", "repo": "r", "editing": {"a": -1}}"#] {
             assert!(Lease::from_row(0, &json(bad)).unwrap_err().contains("editing"), "{bad}");
         }
@@ -1276,6 +1333,18 @@ mod tests {
             assert!(SessionRow::from_row(3, &json(&broken)).unwrap_err().contains("[3]") , "{to}");
         }
         assert!(SessionRow::from_row(0, &json("[]")).is_err());
+    }
+
+    /// 기다리는 리뷰는 적었다 읽어도 같다. 칸이 빠지면 그 칸을 알린다.
+    #[test]
+    fn a_waiting_review_round_trips() {
+        let text = r#"{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "waiting": {"cluster": "C-a", "name": "code-reviewer", "text": "글", "harness": null, "model": "m", "new": true, "since": "t2"}}"#;
+        let row = lease(text);
+        let waiting = row.waiting.clone().unwrap();
+        assert_eq!((waiting.cluster.as_str(), waiting.harness, waiting.model.as_deref(), waiting.new), ("C-a", None, Some("m"), true));
+        assert_eq!(one_line(&row.to_row()), text);
+        let error = Lease::from_row(0, &json(&text.replace("\"cluster\": \"C-a\", ", ""))).unwrap_err();
+        assert!(error.starts_with("waiting 을 읽을 수 없다: ") && error.contains("cluster"), "{error}");
     }
 
     const OLD: &str = r#"{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}"#;

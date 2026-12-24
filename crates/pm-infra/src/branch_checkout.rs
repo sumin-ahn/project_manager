@@ -297,12 +297,18 @@ fn lease_repo(lease: &Lease, slot: &str) -> String {
     name.rsplit_once('_').map_or(name, |(repo, _)| repo).to_string()
 }
 
-/// `switch(home, slot, branch)` — 슬롯을 기존 브랜치로 바꾸고 같은 호출 안에서 상태 기록을 다시 쓴다. 앞 확인 거절은 아무것도
-/// 바꾸지 않는다.
-pub fn switch(ctx: &Ctx, slot: &str, branch: &str) -> Result<SwitchResult, SlotOpError> {
-    let refuse = |reason: &str, detail: String| -> SlotOpError {
-        SlotRefusal::SwitchRefused(SwitchRefused { slot: slot.to_string(), reason: reason.to_string(), detail }).into()
-    };
+fn switch_refused(slot: &str, reason: &str, detail: String) -> SlotOpError {
+    SlotRefusal::SwitchRefused(SwitchRefused { slot: slot.to_string(), reason: reason.to_string(), detail }).into()
+}
+
+/// 슬롯을 기존 브랜치로 바꿀 수 있는가. 아무것도 바꾸지 않는다.
+pub fn plan_switch(ctx: &Ctx, slot: &str, branch: &str) -> Result<(), SlotOpError> {
+    switch_target(ctx, slot, branch).map(drop)
+}
+
+/// 바꾸기 앞의 확인. 대여 줄, 슬롯의 폴더, 다듬은 브랜치 이름이다.
+fn switch_target(ctx: &Ctx, slot: &str, branch: &str) -> Result<(Lease, PathBuf, String), SlotOpError> {
+    let refuse = |reason: &str, detail: String| switch_refused(slot, reason, detail);
     refuse_readonly(ctx, slot, "switch")?;
     let Some(lease) = read_lease(&ctx.home, slot)? else { return Err(refuse("unregistered", String::new())) };
     let repo = lease_repo(&lease, slot);
@@ -337,6 +343,15 @@ pub fn switch(ctx: &Ctx, slot: &str, branch: &str) -> Result<SwitchResult, SlotO
     if let Some(tracked) = branch_protected_upstream(&git, &target, &protected)? {
         return Err(refuse("protected-upstream", format!("`{target}` → `{tracked}` 추적")));
     }
+    Ok((lease, path, target))
+}
+
+/// `switch(home, slot, branch)` — 슬롯을 기존 브랜치로 바꾸고 같은 호출 안에서 상태 기록을 다시 쓴다. 앞 확인 거절은 아무것도
+/// 바꾸지 않는다.
+pub fn switch(ctx: &Ctx, slot: &str, branch: &str) -> Result<SwitchResult, SlotOpError> {
+    let refuse = |reason: &str, detail: String| switch_refused(slot, reason, detail);
+    let (lease, path, target) = switch_target(ctx, slot, branch)?;
+    let git = slot_git(ctx, &path)?;
     match checkout_required(ctx, slot, &git, &target) {
         Ok(()) => {}
         Err(SlotOpError::Refused(SlotRefusal::CheckoutFailed(failed))) => {

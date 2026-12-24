@@ -782,7 +782,7 @@ mod tests {
 
     const LEASES: &str = ".project_manager/.local/worktree-leases.json";
     const AREAS: &str = ".project_manager/board/areas.md";
-    const AREAS_HEAD: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n";
+    const AREAS_HEAD: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
 
     /// 세션 이름을 더한 환경.
     fn with_session(home: &TestHome, session: &str) -> Env {

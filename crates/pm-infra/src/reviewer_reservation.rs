@@ -11,7 +11,7 @@ use crate::clock::{now_utc, Clock};
 use crate::completion_check::unresolved_must_fix_data;
 use crate::ctx::Ctx;
 use crate::out::Out;
-use crate::paths::display;
+use crate::paths::{display, test_records_file};
 use crate::process::InterruptGuard;
 use crate::random::uuid4_hex;
 use crate::release::write_release_must_fix_marker;
@@ -40,8 +40,6 @@ pub const RESET_WITHOUT_REVIEW_TICKET_WARNING: &str =
 /// 예약 때와 세대가 다른 세션 예산을 환불하지 않을 때의 경고.
 const SESSION_BUDGET_GENERATION_WARNING: &str =
     "경고: 예약 시점 세션 호출 예산이 이미 리셋돼 세션 호출 예산은 환불하지 않았습니다 (라운드 count 만 환불).";
-/// 남은 must-fix 표식이 기록 폴더에서 찾는 라이브 시험 기록 이름.
-const LIVE_TEST_RECORD_NAME: &str = "live-test.json";
 /// 기록 형식 오류의 종류 이름.
 const FORMAT_ERROR_KIND: &str = "값 오류";
 /// 예약 잠금 안 확인 자리의 Ctrl+C 글.
@@ -312,7 +310,7 @@ fn set(pairs: &mut Vec<(String, JValue)>, key: &str, value: JValue) {
 /// 없으면 기록 뒤에 `clear`. 판정이 실패하면 `blocked` 를 쓴 뒤 그 오류로 끝난다(D16). 기록 잠금을 쥔 쪽이 부른다.
 pub fn save_round_records(ctx: &Ctx, home: &Home, records: &JValue) -> Result<(), PmError> {
     let path = round_record_path(home);
-    let flag = path.with_file_name(LIVE_TEST_RECORD_NAME);
+    let flag = test_records_file(home);
     let review_ctx = Ctx { home: home.clone(), ..*ctx };
     let empty = Vec::new();
     let pairs = match records {

@@ -1,4 +1,4 @@
-//! 티켓 본문의 사실 검사 — 인용한 `파일:줄`, touches 실재, architect 점검 라운드 (Python `app/body_lint.py` 의 파일 몫).
+//! 티켓 본문의 사실 검사. 인용한 `파일:줄`, touches 실재 (Python `app/body_lint.py` 의 파일 몫).
 //!
 //! 형식 검사와 글은 `pm_core::body_lint` 다. 소유 트리는 PM 홈과 대여 기록의 슬롯 폴더이고, 대여 기록은 명령 처음에 한 번 읽은
 //! 값(`LeaseRows`)을 받는다. Python 이 실패를 값으로 바꾸는 자리(대여 기록 손상, 경로 판정의 OS 오류, 인용 파일 읽기 실패)는
@@ -8,15 +8,12 @@ use crate::fs::{is_absent, is_dir, is_file, read_text_lossy, FsError};
 use crate::git::GitRunner;
 use crate::lease_store::LeaseRows;
 use crate::out::Out;
-use crate::paths::tickets_dir;
 use crate::repo_coordinates::{normalize_repo_path, require_slot_git, RepoCoordError, RepoPath};
 use crate::repo_files::{list_repo_owned_files, RepoFileMode};
-use crate::stores::{load_rounds, RoundsLoadError};
 use pm_core::body_lint::{
-    architect_round_missing_issue, architect_round_pending_issue, citation_missing_issue, citation_range_issue, citations,
-    format_issues, touches_missing_issue, unverifiable_issue, LintIssue, ARCHITECT_ROLE, CITATION_INDEX_PRUNE_DIRS,
+    citation_missing_issue, citation_range_issue, citations,
+    format_issues, touches_missing_issue, unverifiable_issue, LintIssue, CITATION_INDEX_PRUNE_DIRS,
 };
-use pm_core::design_rules::{design_state, DESIGN_DONE, DESIGN_REQUIRED};
 use pm_core::exit::EngineError;
 use pm_core::finish_rules::names_files;
 use pm_core::home::Home;
@@ -26,11 +23,10 @@ use pm_pycompat::pyjson::JValue;
 use pm_pycompat::pyyaml::Value;
 use std::path::{Path, PathBuf};
 
-/// `_body_lint_issues` 의 선택 — 엄격 절, 설계 값, touches, 사실 검사 켜기.
+/// `_body_lint_issues` 의 선택. 엄격 절, touches, 사실 검사 켜기.
 #[derive(Clone, Copy, Default)]
 pub struct LintOptions<'a> {
     pub strict_sections: bool,
-    pub design: Option<&'a Value>,
     pub touches: Option<&'a Value>,
     pub content_facts: bool,
 }
@@ -45,7 +41,7 @@ pub struct FactSources<'a> {
 
 /// `_body_lint_issues(home, tid, body, …)` — 형식 검사와(켜면) 사실 검사.
 pub fn body_lint_issues(sources: &FactSources, tid: &str, body: &str, opts: &LintOptions) -> Result<Vec<LintIssue>, EngineError> {
-    let mut issues = format_issues(tid, body, opts.strict_sections, opts.design);
+    let mut issues = format_issues(tid, body, opts.strict_sections, opts.touches);
     if opts.content_facts {
         issues.extend(content_fact_issues(sources, tid, body, opts)?);
     }
@@ -216,34 +212,11 @@ fn citation_issues(sources: &FactSources, tid: &str, prose: &str, roots: &[PathB
     Ok((issues, unverifiable))
 }
 
-/// `_architect_round_issues` — `design: required|done` 인데 architect 라운드가 없거나 모두 빈 양식이면 차단.
-fn architect_round_issues(home: &Home, tid: &str, design: Option<&Value>) -> Result<Vec<LintIssue>, EngineError> {
-    let state = design_state(design.unwrap_or(&Value::Null));
-    if state != DESIGN_REQUIRED && state != DESIGN_DONE {
-        return Ok(Vec::new());
-    }
-    let rounds = match load_rounds(&tickets_dir(home), tid) {
-        Ok(rounds) => rounds,
-        Err(RoundsLoadError::Rounds(error)) => return Err(EngineError::new("RoundsError", error.0)),
-        Err(RoundsLoadError::Engine(error)) => return Err(error),
-    };
-    let architect: Vec<_> = rounds.iter().filter(|round| round.role == ARCHITECT_ROLE).collect();
-    if architect.is_empty() {
-        return Ok(vec![architect_round_missing_issue(tid, state)]);
-    }
-    if architect.iter().all(|round| round.pending) {
-        return Ok(vec![architect_round_pending_issue(tid)]);
-    }
-    Ok(Vec::new())
-}
-
-/// `_content_fact_issues` — architect 라운드, 인용, touches, 판정불능 합계 순.
+/// `_content_fact_issues`. 인용, touches, 판정불능 합계 순.
 fn content_fact_issues(sources: &FactSources, tid: &str, body: &str, opts: &LintOptions) -> Result<Vec<LintIssue>, EngineError> {
     let roots = content_search_roots(sources.home, sources.leases)?;
     let prose = strip_fenced(body);
-    let mut issues = architect_round_issues(sources.home, tid, opts.design)?;
-    let (citation, citation_unverifiable) = citation_issues(sources, tid, &prose, &roots)?;
-    issues.extend(citation);
+    let (mut issues, citation_unverifiable) = citation_issues(sources, tid, &prose, &roots)?;
     let (touch, touch_unverifiable) = touches_existence_issues(sources.home, tid, opts.touches, &roots)?;
     issues.extend(touch);
     issues.extend(unverifiable_issue(tid, touch_unverifiable, citation_unverifiable));

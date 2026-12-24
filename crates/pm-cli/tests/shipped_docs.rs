@@ -1003,10 +1003,10 @@ fn join_relative(dir: &str, target: &str) -> String {
     parts.join("/")
 }
 
-/// 종결 카드의 단계 표는 엔진의 7단계와 같은 행 수이고 카드는 `7단계` 를 말한다.
+/// 종결 카드의 단계 표는 엔진의 6단계와 같은 행 수이고 카드는 `6단계` 를 말한다.
 #[test]
 fn cluster_finish_cards_state_the_engine_close_steps() {
-    const STEP_COUNT: usize = 7;
+    const STEP_COUNT: usize = 6;
     for tree in [".claude/skills/", "templates/claude_code/.claude/skills/", "templates/opencode/.claude/skills/", "templates/codex/.agents/skills/"] {
         let card = doc(&format!("{tree}pm-cluster-finish/SKILL.md"));
         assert!(card.contains(&format!("{STEP_COUNT}단계")), "{tree}: 종결 단계 수 표기가 없다");
@@ -1266,7 +1266,7 @@ const WORDING: &[Row] = &[
             "templates/codex/.agents/skills/pm-cluster-finish/references/operational-details.md",
             "templates/opencode/.claude/skills/pm-cluster-finish/references/operational-details.md",
         ],
-        has: &["판정 가능", "판정 불가", "fail-soft", "중복 append", "ticket당 완료 entry 하나"],
+        has: &["판정 가능", "fail-soft", "ticket당 완료 entry 하나"],
         lacks: &["선작성하지 않은 경우에만"],
         from: &["test_doc_constants_guard.py::test_cluster_finish_docs_distinguish_dod_preflight_outcomes_and_single_log_entry"],
     },
@@ -1678,9 +1678,9 @@ const WORDING: &[Row] = &[
         files: &[".project_manager/wiki/pm_role.md"],
         has: &[
             "검증 명령은 실행하지 않고", "pm config verify <repo> <값>", "gh release create", "태그만으론 릴리즈 아님", "gh release view", "/pm-cluster-finish", "pm finish --cluster C-<ticket-group> --task <task>",
-            "같은 7단계", "`none` 이면 \"검증 없음\"", "무티켓 작업 착수 전", "pm board new", "list", "--repo", "--slot",
+            "같은 6단계", "`none` 이면 \"시험 없음\"", "무티켓 작업 착수 전", "pm board new", "list", "--repo", "--slot",
         ],
-        lacks: &["핸드오프 불가", "test_cmd", "test.cmd", "6단계", "--no-pytest"],
+        lacks: &["핸드오프 불가", "test_cmd", "test.cmd", "같은 7단계", "--no-pytest"],
         from: &[
             "test_pm_role_discipline_notices.py::test_handoff_and_first_turn_notices_follow_the_verify_method", "test_pm_role_discipline_notices.py::test_list_session_slot_scoping_notice_present",
             "test_pm_role_discipline_notices.py::test_release_procedure_github_release_step_is_required", "test_pm_role_discipline_notices.py::test_test_less_cluster_finish_notice_follows_the_verify_method",
@@ -1768,7 +1768,7 @@ const WORDING: &[Row] = &[
     },
     Row {
         files: skill_surfaces!("pm-regression"),
-        has: &["regression run --task <task>", "pm --home <PM 홈 절대경로>", "검증 대상 아님", "`--task` 없이 부르면", "슬롯 대여 기록을 읽을 수 없다", "rc 1", "부를 때마다 검증 명령을 실행한다", "regression check --task"],
+        has: &["regression run --task <task>", "pm --home <PM 홈 절대경로>", "검증 대상 아님", "`--task` 없이 부르면", "슬롯 대여 기록을 읽을 수 없다", "rc 1", "같은 내용과 명령의 통과 기록이 있으면 다시 돌리지 않는다"],
         lacks: &["완료된 같은 HEAD·명령·작업공간의 전체 결과가 있으면 재사용한다", "슬롯 안 엔진 사본"],
         from: &["test_verify_shipped_docs.py::test_regression_cards_name_the_pm_home_engine_and_task", "test_verify_shipped_docs.py::test_regression_card_says_run_always_executes_and_reuse_goes_through_check"],
     },
