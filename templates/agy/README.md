@@ -17,7 +17,7 @@ Claude Project Framework 의 **agy(Google Antigravity CLI) 어댑터** 타깃. �
 
 ## 지원 판과 설치 자리
 
-확인한 판은 Linux 1.5.32, Windows 1.6.2 다. 1.5.30 보다 낮은 판은 지원하지 않는다. `pm` 은 PATH 에서 `agy` 를 찾는다.
+확인한 판은 Linux 와 Windows 모두 1.6.4 다. 1.5.30 보다 낮은 판은 지원하지 않는다. `pm` 은 PATH 에서 `agy` 를 찾는다.
 
 | OS | 실행 파일 |
 |---|---|
