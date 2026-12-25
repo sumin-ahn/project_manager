@@ -65,14 +65,26 @@ fn last_of_task(entries: &[(&str, &str)], task: &str) -> Result<Option<(usize, u
     found.map(|(index, digits)| Ok((index, session_number(&digits)?))).transpose()
 }
 
-/// 이 task 의 마지막 인계 항목의 차수와 사람이 준 글. 엔진이 적은 줄이 없는 옛 항목은 본문 전체다.
-pub fn last_handoff(log: &str, task: &str) -> Result<Option<(u64, String)>, EngineError> {
+/// 적힌 인계 항목 하나.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastHandoff {
+    pub number: u64,
+    /// 사람이 준 글. 엔진이 적은 줄이 없는 옛 항목은 본문 전체다.
+    pub text: String,
+    /// 엔진이 적은 끝난 티켓.
+    pub finished: Vec<String>,
+}
+
+/// 이 task 의 마지막 인계 항목.
+pub fn last_handoff(log: &str, task: &str) -> Result<Option<LastHandoff>, EngineError> {
     let log = normalized_newlines(log);
     let (_, entries) = split_entries(&log);
     let Some((index, number)) = last_of_task(&entries, task)? else { return Ok(None) };
     let body = entries[index].1.split_once('\n').map_or("", |(_, body)| body);
-    let end = body.rfind(&format!("\n{FINISHED_LINE}")).unwrap_or(body.len());
-    Ok(Some((number, body[..end].trim_matches('\n').to_string())))
+    let (text, facts) = body.rsplit_once(&format!("\n{FINISHED_LINE}")).unwrap_or((body, NONE));
+    let finished = facts.lines().next().unwrap_or(NONE);
+    let finished = if finished == NONE { Vec::new() } else { finished.split(", ").map(str::to_string).collect() };
+    Ok(Some(LastHandoff { number, text: text.trim_matches('\n').to_string(), finished }))
 }
 
 /// 티켓 항목의 머리. `## [날짜] <종류> | [[T-…]] — <제목> (task:<task>)`.
@@ -123,9 +135,10 @@ mod tests {
         );
         assert_eq!(split_entries(&entry).1.len(), 1);
         for text in [entry.clone(), entry.replace('\n', "\r\n")] {
-            assert_eq!(last_handoff(&text, "main").unwrap(), Some((53, TEXT.to_string())));
+            assert_eq!(last_handoff(&text, "main").unwrap(), Some(LastHandoff { number: 53, text: TEXT.to_string(), finished: facts().finished }));
         }
         let empty = handoff_entry("main", 1, "2026-12-24", TEXT, &HandoffFacts::default());
+        assert_eq!(last_handoff(&empty, "main").unwrap().unwrap().finished, Vec::<String>::new());
         assert!(empty.ends_with("\n\n- 끝난 티켓: 없음\n- 열린 티켓: 없음\n- 열린 할 일: 없음\n"), "{empty}");
     }
 
@@ -159,7 +172,7 @@ mod tests {
         assert_eq!(tickets_after_handoff(&log, "main").unwrap(), ["T-0002", "T-a-004"]);
         assert_eq!(tickets_after_handoff(&log, "doc").unwrap(), Vec::<String>::new());
         assert_eq!(tickets_after_handoff(&head("feat", "T-0001", "new"), "new").unwrap(), ["T-0001"]);
-        assert_eq!(last_handoff(&log, "main").unwrap(), Some((7, "- <!-- PM: 채울 것 -->".to_string())));
+        assert_eq!(last_handoff(&log, "main").unwrap(), Some(LastHandoff { number: 7, text: "- <!-- PM: 채울 것 -->".to_string(), finished: Vec::new() }));
         assert_eq!(last_handoff(&log, "ma").unwrap(), None);
     }
 }

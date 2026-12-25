@@ -101,9 +101,15 @@ fn cmd_new(ctx: &Ctx, topic: &str, title: &str) -> Result<Exit, PmError> {
         return Err(stop("제목은 빈 글이 아닌 한 줄이다"));
     }
     let row = caller(&ctx.home, ctx.env)?;
-    let draft = spikes(&ctx.home)?.into_iter().find(|spike| is_of_topic(&spike.name, topic) && spike_state(&spike.text) == SpikeState::Draft);
+    let mut draft = None;
+    for spike in spikes(&ctx.home)?.into_iter().filter(|spike| is_of_topic(&spike.name, topic)) {
+        if spike.is_draft()? {
+            draft = Some(spike);
+            break;
+        }
+    }
     let name = match draft {
-        Some(Spike { name, path, .. }) => {
+        Some(Spike { name, path }) => {
             ctx.out.line(&format!("쓰던 조사: {} (draft). 새로 만들지 않았다", home_rel(&ctx.home, &path)));
             name
         }
@@ -169,7 +175,7 @@ fn blank_problem(text: &str, template: &str, date: &str) -> Option<String> {
 }
 
 fn cmd_seal(ctx: &Ctx, given: &str, user_ack: Option<&str>) -> Result<Exit, PmError> {
-    let Some(Spike { name, path, text }) = find_spike(&ctx.home, given)? else {
+    let Some((Spike { name, path }, text)) = find_spike(&ctx.home, given)? else {
         return Err(stop(no_such_spike(&ctx.home, given)?));
     };
     let shown = home_rel(&ctx.home, &path);

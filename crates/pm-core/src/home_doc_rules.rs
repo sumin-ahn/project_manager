@@ -1,10 +1,11 @@
-//! PM 홈 문서를 커밋하기 전의 규칙 넷(스킬 설계 3.4절). 제출과 인계가 함께 부른다.
+//! PM 홈 문서를 커밋하기 전의 규칙(스킬 설계 3.4절). 제출과 인계가 함께 부른다.
 
 use crate::markdown_text::{normalized_newlines, section_name, split_sections, without_comments};
-use crate::spike_rules::{spike_state, SpikeState};
+use crate::spike_rules::{spike_name, spike_state, SpikeState};
 
 const WIKI: &str = ".project_manager/wiki/";
 const RAW: &str = "raw/";
+const SPIKES: &str = "raw/spikes/";
 const DECISIONS: &str = "decisions/";
 const INDEX: &str = "README.md";
 
@@ -15,7 +16,7 @@ pub struct DocChange<'a> {
     pub after: Option<&'a str>,
 }
 
-/// 규칙 넷 가운데 처음 걸린 것의 글. `shipped` 는 출하 문서인가.
+/// 규칙 가운데 처음 걸린 것의 글. `shipped` 는 출하 문서인가.
 pub fn doc_problem(change: &DocChange, shipped: bool) -> Option<String> {
     let path = change.path;
     if shipped {
@@ -25,15 +26,25 @@ pub fn doc_problem(change: &DocChange, shipped: bool) -> Option<String> {
         ));
     }
     let rel = path.strip_prefix(WIKI)?;
-    if rel.starts_with(RAW) && change.before.is_some_and(|before| spike_state(before) == SpikeState::Sealed) {
+    let sealed = |text: Option<&str>| text.is_some_and(|text| spike_state(text) == SpikeState::Sealed);
+    if rel.starts_with(RAW) && sealed(change.before) {
         return Some(format!("{path}: 확정한 조사는 고치지 않는다. 고친 곳은 되돌리고, 이어지는 내용은 `pm spike new <주제> '<제목>'` 로 새로 쓴다"));
     }
+    // `pm spike seal` 은 스스로 올려 이 함수를 지나지 않는다.
+    if rel.starts_with(SPIKES) && sealed(change.after) {
+        let name = spike_name(rel).unwrap_or_else(|| rel.to_string());
+        return Some(format!("{path}: 조사는 명령으로 확정한다. `status` 를 `draft` 로 되돌리고, 사용자가 확인하면: `pm spike seal {name} --user-ack {name}`"));
+    }
     let name = rel.strip_prefix(DECISIONS)?;
-    if change.before.is_none() && name.ends_with(".md") && name != INDEX {
+    if change.before.is_none() && change.after.is_some() && name.ends_with(".md") && name != INDEX {
         return Some(format!("{path}: 결정 기록은 명령으로 만든다. `pm adr new --help`"));
     }
     if !is_numbered(name) {
         return None;
+    }
+    if change.before.is_some() && change.after.is_none() {
+        let number = name.split(|letter: char| !letter.is_ascii_digit()).next().unwrap_or_default();
+        return Some(format!("{path}: 발행한 결정 기록은 지우거나 이름을 바꾸지 않는다. 파일을 되돌리고, 결정을 바꾸려면: `pm adr new --supersedes {number} --title '<제목>' --slug <영문 이름> --summary '<한 줄>'`"));
     }
     let blank = adr_blank_sections(change.after?);
     (!blank.is_empty()).then(|| format!("{path}: 빈 절이 있다. {}", blank.join(", ")))
@@ -68,16 +79,21 @@ mod tests {
     const DRAFT: &str = "---\nstatus: draft\n---\n\n## 0. 요약\n";
     const FILLED: &str = "---\nstatus: accepted\n---\n\n# ADR-0118\n\n## Context\n\n글\n";
 
-    /// 규칙 넷의 글과, 막지 않아야 할 문서.
+    /// 규칙의 글과, 막지 않아야 할 문서.
     #[test]
-    fn four_rules_and_what_they_leave_alone() {
+    fn the_rules_and_what_they_leave_alone() {
         let problem = |path: &str, before: Option<&str>, after: Option<&str>, shipped: bool| doc_problem(&DocChange { path, before, after }, shipped);
         let wiki = |rel: &str| format!(".project_manager/wiki/{rel}");
         let spike = wiki("raw/spikes/coupon-2026-12-01.md");
         let sealed = format!("{spike}: 확정한 조사는 고치지 않는다. 고친 곳은 되돌리고, 이어지는 내용은 `pm spike new <주제> '<제목>'` 로 새로 쓴다");
         assert_eq!(problem(&spike, Some(SEALED), Some("바꿈"), false), Some(sealed.clone()));
         assert_eq!(problem(&spike, Some(SEALED), None, false), Some(sealed), "지운 것도 바뀐 것이다");
-        assert_eq!(problem(&spike, Some(DRAFT), Some(SEALED), false), None);
+        let by_hand = format!("{spike}: 조사는 명령으로 확정한다. `status` 를 `draft` 로 되돌리고, 사용자가 확인하면: `pm spike seal coupon-2026-12-01 --user-ack coupon-2026-12-01`");
+        assert_eq!(problem(&spike, Some(DRAFT), Some(SEALED), false), Some(by_hand.clone()));
+        assert_eq!(problem(&spike, None, Some(SEALED), false), Some(by_hand), "올린 적 없는 조사도 같다");
+        assert_eq!(problem(&spike, Some(DRAFT), Some(&format!("{DRAFT}더 씀\n")), false), None);
+        assert_eq!(problem(&spike, Some(DRAFT), None, false), None, "쓰던 조사는 지울 수 있다");
+        assert_eq!(problem(&wiki("raw/other/x.md"), None, Some(SEALED), false), None, "조사가 아닌 문서");
         assert_eq!(problem(&spike, None, Some(DRAFT), false), None);
 
         let adr = wiki("decisions/0118-coupon.md");
@@ -85,7 +101,10 @@ mod tests {
         let blank = "# ADR\n\n> 요약\n\n## Context\n\n<!-- 안내 -->\n\n## Decision\n\n## Consequences\n\n글\n";
         assert_eq!(problem(&adr, Some(blank), Some(blank), false), Some(format!("{adr}: 빈 절이 있다. Context, Decision")));
         assert_eq!(problem(&adr, Some(blank), Some(FILLED), false), None);
-        assert_eq!(problem(&adr, Some(blank), None, false), None);
+        let removed = problem(&adr, Some(FILLED), None, false).unwrap();
+        assert!(removed.starts_with(&format!("{adr}: 발행한 결정 기록은 지우거나 이름을 바꾸지 않는다.")) && removed.contains("`pm adr new --supersedes 0118 "), "{removed}");
+        assert_eq!(problem(&adr, None, None, false), None, "올린 적 없는 파일");
+        assert_eq!(problem(&wiki("decisions/notes.md"), Some("x"), None, false), None, "번호가 없는 문서");
         assert_eq!(problem(&wiki("decisions/README.md"), None, Some("## 빈 절\n"), false), None);
         assert_eq!(problem(&wiki("decisions/README.md"), Some("x"), Some("## 빈 절\n"), false), None);
         assert_eq!(problem(&wiki("roadmap.md"), None, Some("## 빈 절\n"), false), None);

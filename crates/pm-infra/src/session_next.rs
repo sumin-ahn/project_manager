@@ -14,12 +14,12 @@ use crate::paths::{decisions_dir, slot_path, task_todo_file, tickets_dir};
 use crate::pool_store::Records;
 use crate::regression::{applied_command, tree_verification, TreeVerificationError};
 use crate::regression_store::read_rows;
-use crate::session_board::{committed_review_stage, open_work, records_of, ticket_files, TicketFacts};
+use crate::session_board::{committed_review_stage, open_work, read_ticket, records_of, ticket_files, TicketFacts};
 use crate::session_harness::harness_for;
 use crate::stores::areas_rows;
 use crate::task_store::read_task_todos;
 use crate::ticket_access::distinct_ticket_users;
-use crate::ticket_store::{load_error, load_ticket, sorted_glob};
+use crate::ticket_store::sorted_glob;
 use pm_core::body_lint::{empty_sections, has_items};
 use pm_core::cluster_rules::ticket_cluster;
 use pm_core::design_rules::DesignGap;
@@ -31,7 +31,6 @@ use pm_core::module_rules::only_module;
 use pm_core::regression_rules::last_seconds;
 use pm_core::session_rules::{quoted_command, subject_particle, NoticeReason, ReviewStage, SessionRole, NOTICE_ASKED, PM_NAME};
 use pm_core::shell_render::shlex_quote;
-use pm_core::spike_rules::{spike_state, SpikeState};
 use pm_core::task_rules::todo_parts;
 use pm_core::ticket_access::{area_owner_in_use, distinct_area_owners, in_default_view, ViewInputs};
 use pm_core::worktree_records::{OpenedBy, SessionRow};
@@ -92,14 +91,15 @@ pub fn next_items(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<NextItem
     }
     if row.is_pm() {
         let records = records_of(ctx)?;
-        items.extend(or_stuck(board_items(ctx, &records, &row.task)));
-        for item in home_items(ctx, &records, row)? {
+        let mut found = or_stuck(board_items(ctx, &records, &row.task));
+        found.extend(home_items(ctx, &records, row)?);
+        found.extend(stuck_items(ctx, &records, &row.task));
+        for item in found {
             // 한 문서를 읽지 못한 까닭은 한 번만 낸다.
             if !items.contains(&item) {
                 items.push(item);
             }
         }
-        items.extend(stuck_items(ctx, &records, &row.task));
     } else {
         items.extend(role_items(ctx, row)?);
     }
@@ -171,8 +171,8 @@ fn home_items(ctx: &Ctx, records: &Records, row: &SessionRow) -> Result<Vec<Next
         docs.iter().filter(|doc| !blank.contains(doc)).map(|doc| now("문서 올리기", format!("{doc}: {SUBMIT}"))).collect()
     })));
     items.extend(or_stuck(spikes(&ctx.home).map(|spikes| {
-        let drafts = spikes.into_iter().filter(|spike| spike_state(&spike.text) == SpikeState::Draft);
-        drafts.map(|spike| now("조사 확정", format!("{0}. 사용자가 확인하면: `pm spike seal {0} --user-ack {0}`", spike.name))).collect()
+        let seal = |name: &str| now("조사 확정", format!("{name}. 사용자가 확인하면: `pm spike seal {name} --user-ack {name}`"));
+        spikes.iter().flat_map(|spike| or_stuck(spike.is_draft().map(|draft| if draft { vec![seal(&spike.name)] } else { Vec::new() }))).collect()
     })));
     let task = &row.task;
     items.extend(or_stuck(read_task_todos(&ctx.home, task).map_err(|error| unreadable(&task_todo_file(&ctx.home, task), error).into()).map(|todos| {
@@ -318,10 +318,10 @@ fn viewed(ctx: &Ctx, inputs: &ViewInputs, status: &str, folder: PathBuf) -> Resu
     let mut found = Vec::new();
     for path in sorted_glob(&folder, "T-*.md")? {
         let shown = crate::session_board::shown(ctx, &path);
-        let (front, body) = match load_ticket(&path) {
-            Ok(loaded) => loaded,
-            Err(error) => {
-                found.push(Err(format!("{shown} 를 읽을 수 없다. {}", load_error(error).detail)));
+        let (front, body) = match read_ticket(ctx, &path) {
+            Ok(read) => read,
+            Err(problem) => {
+                found.push(Err(problem));
                 continue;
             }
         };
@@ -469,7 +469,7 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &str, cluster:
             stages.push(None);
             continue;
         }
-        if ticket.status == DRAFT && !draft_gaps(ticket.front(), &load_ticket(&ticket.path).map_err(load_error)?.1).is_empty() {
+        if ticket.status == DRAFT && !draft_gaps(ticket.front(), &read_ticket(ctx, &ticket.path).map_err(PmError::Reject)?.1).is_empty() {
             stages.push(None);
             continue;
         }

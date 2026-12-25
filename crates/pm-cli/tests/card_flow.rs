@@ -291,6 +291,41 @@ fn borrow_multirepo_folders(adopter: &Adopter, task: &str, folders: usize) {
     }
 }
 
+/// 저장소마다 폴더가 둘인 task 가 저장소마다 묶음 하나를 차례로 종결하면, 고친 것이 그 저장소의 통합 브랜치에만 있다.
+#[test]
+fn multirepo_code_lands_only_in_its_own_repo() {
+    let home = multirepo_home("cf-multi-land", 2);
+    borrow_multirepo_folders(&home, TASK, 2);
+    for name in REPOS {
+        home.task_branch(name, TASK, 1..=2);
+    }
+    let file = |repo: &str| format!("{repo}.txt");
+    let mut done = BTreeSet::new();
+    for (index, repo) in REPOS.into_iter().enumerate() {
+        let (work, integration) = (["--repo", repo, "--slot", "2"], ["--repo", repo, "--slot", "1"]);
+        let group = format!("probe-{index}");
+        let tid = created_ticket_id(&home.new_ticket(&group, &work));
+        home.fill_ticket(&tid, &[&file(repo)]);
+        home.ok(&[&["board", "cluster", "new", &group, "--tickets", &tid, "--task", TASK][..], &integration].concat());
+        home.promote_and_claim(&tid, &work);
+        let slot = format!("work/{repo}_2");
+        home.ok(&["worktree", "switch", &slot, &format!("task/{group}")]);
+        home.write_and_commit(&rel(&home.home, &slot), &file(repo), "hello\n");
+        home.check_dod(&tid);
+        let finished = home.finish(&tid);
+        assert_eq!(finished.code, 0, "{finished:?}");
+        done.extend(home.file_name_of(&tid));
+        assert_eq!(home.tickets_in("done"), done);
+        assert_eq!(home.cluster_base(&group), TASK);
+        assert_eq!(home.file_on_branch(repo, TASK, &file(repo)).as_deref(), Some("hello\n"));
+    }
+    for repo in REPOS {
+        for other in REPOS.into_iter().filter(|other| *other != repo) {
+            assert_eq!(home.file_on_branch(repo, TASK, &file(other)), None, "{repo} 에 {other} 의 변경이 있다");
+        }
+    }
+}
+
 /// 저장소마다 폴더를 하나씩 빌린 task 가 첫 티켓을 닫는다. `--task` 만 준 묶음 선언은 1 이고, 지목하지 않은 저장소의 폴더로는 옮기지 못한다.
 #[test]
 fn multirepo_one_folder_each_closes_first_ticket() {

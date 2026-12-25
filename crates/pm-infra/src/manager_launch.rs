@@ -178,7 +178,7 @@ pub fn fetch_desktop(
     let sums_url = asset_url(base, Some(version), SUMS_NAME);
     let sums = download_bytes(env, cwd, &sums_url, DOWNLOAD_TIMEOUT, interrupt)?
         .map_err(|error| fetch_stop(error, &sums_url, place, || vec![no_release_line(base, version, &sums_url), hint()]))?;
-    let text = String::from_utf8(sums).map_err(|_| rejected(vec![format!("[중단] SHA256SUMS 꼴이 틀렸다(1째 줄): {sums_url}")]))?;
+    let text = String::from_utf8(sums).map_err(|_| rejected(vec![format!("[중단] SHA256SUMS 꼴이 틀렸다(1째 줄): {sums_url}"), TELL_RELEASER.to_string()]))?;
     let expected = match sums_entry(&text, &place.name) {
         Ok(expected) => expected,
         Err(SumsError::Malformed(line)) => return Err(rejected(vec![format!("[중단] SHA256SUMS 꼴이 틀렸다({line}째 줄): {sums_url}"), TELL_RELEASER.to_string()])),

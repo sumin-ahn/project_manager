@@ -115,19 +115,49 @@ fn a_decision_is_filled_before_it_is_shared() {
         let filled: String = text.lines().map(|line| if line.starts_with("## ") { format!("{line}\n\n30일로 한다.\n") } else { format!("{line}\n") }).collect();
         lab.edit(PM_SESSION, &lab.home.join(rel), &filled).ok();
     };
-    // 발행은 절이 빈 채로 올라간다. 고치다 만 것은 올라가지 않는다.
+    // 발행은 절이 빈 채로 올라간다. 고치지 않아도, 고치다 말아도 인계를 멈춘다. 다른 사람이 발행한 빈 기록은 막지 않는다.
+    let theirs = ".project_manager/wiki/decisions/0090-theirs.md";
+    let opened_only = ".project_manager/wiki/decisions/0091-opened-only.md";
+    for rel in [theirs, opened_only] {
+        write(&lab.home.join(rel), "---\ntitle: 남의 것\nauthor: other/main\nstatus: accepted\n---\n\n# ADR\n\n> 요약\n\n## Context\n");
+    }
+    for args in [&["add", "-A"][..], &["commit", "-q", "-m", "남의 결정"], &["push", "-q"]] {
+        lab.slots.git(&lab.home, args);
+    }
     let first = issue("coupon-expiry", "쿠폰은 30일 뒤 만료한다", "");
+    // 열었다가 되돌린 남의 기록에는 이 세션의 표시가 남는다.
+    let kept = lab.read(opened_only);
+    lab.edit(PM_SESSION, &lab.home.join(opened_only), &kept).ok();
     let at = head(&lab);
+    let marks = lab.records().home_editing;
+    assert!(marks.iter().any(|(path, _)| path == opened_only) && marks.iter().any(|(path, _)| *path == first), "{marks:?}");
+    let refused = handoff(&lab, "다음 일").exits(1);
+    assert!(refused.starts_with(&format!("멈춤: {first}: 빈 절이 있다. Context, Decision, Consequences, References\n고친 뒤 다시 부른다: `pm handoff --task main --user-ack main '<같은 글>'`")), "{refused}");
+    assert!(!refused.contains("theirs") && !refused.contains("opened-only"), "{refused}");
+    real_commands(&refused);
+    assert_eq!((head(&lab), lab.records().home_editing), (at.clone(), marks));
     fill(&first);
     assert_eq!(head(&lab), at);
-    let second = issue("coupon-expiry-again", "쿠폰은 60일 뒤 만료한다", " --amends ADR-0001");
+    let second = issue("coupon-expiry-again", "쿠폰은 60일 뒤 만료한다", " --amends ADR-0092");
     fill(&second);
+    // 발행한 기록은 지우거나 이름을 바꿔 올리지 못한다.
+    let filled = lab.read(&second);
+    let renamed = lab.home.join(second.replace("-coupon-expiry-again", "-renamed"));
+    std::fs::rename(lab.home.join(&second), &renamed).unwrap();
+    let at = head(&lab);
+    let refused = handoff(&lab, "다음 일").exits(1);
+    let number = second.rsplit('/').next().unwrap().split('-').next().unwrap();
+    assert!(refused.contains(&format!("{second}: 발행한 결정 기록은 지우거나 이름을 바꾸지 않는다.")) && refused.contains(&format!("`pm adr new --supersedes {number} ")), "{refused}");
+    real_commands(&refused);
+    assert_eq!(head(&lab), at);
+    std::fs::remove_file(renamed).unwrap();
+    write(&lab.home.join(&second), &filled);
     handoff(&lab, "다음 일").ok();
     assert!(lab.remote_text(&second).contains("30일로 한다."));
     let index = lab.remote_text(INDEX);
     assert!(index.contains("| 쿠폰은 60일 뒤 만료한다 |"), "{index}");
     let log = lab.remote_text(LOG);
-    assert!(log.contains("] decide | [[ADR-0002]] — 쿠폰 만료\n\n쿠폰은 60일 뒤 만료한다\n"), "{log}");
+    assert!(log.contains("] decide | [[ADR-0093]] — 쿠폰 만료\n\n쿠폰은 60일 뒤 만료한다\n"), "{log}");
     no_blanks(&log);
     let ours: String = index.lines().filter(|line| line.contains("-coupon-expiry")).collect();
     no_blanks(&ours);
@@ -147,6 +177,16 @@ fn a_spike_is_sealed_before_it_is_used() {
     let name = rel.rsplit('/').next().unwrap().strip_suffix(".md").unwrap().to_string();
     let listed = lab.shell(PM_SESSION, "pm session").ok();
     assert!(listed.contains(&format!("  조사 확정        {name}. ")), "{listed}");
+
+    // 손으로 확정한 것은 올라가지 않는다.
+    let (draft, at) = (lab.read(&rel), head(&lab));
+    let by_hand = draft.replacen("status: draft", "status: sealed (2026-12-24)", 1);
+    assert_ne!(by_hand, draft);
+    lab.edit(PM_SESSION, &lab.home.join(&rel), &by_hand).ok();
+    let refused = handoff(&lab, "다음 일").exits(1);
+    assert!(refused.contains(&format!("{rel}: 조사는 명령으로 확정한다.")) && refused.contains(&format!("`pm spike seal {name} --user-ack {name}`")) && head(&lab) == at, "{refused}");
+    real_commands(&refused);
+    lab.edit(PM_SESSION, &lab.home.join(&rel), &draft).ok();
 
     let blank = pm.run(PM_SESSION, &made, "pm spike seal", &[]).exits(1);
     assert!(blank.contains("빈칸이 남았다: "), "{blank}");

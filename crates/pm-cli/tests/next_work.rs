@@ -121,10 +121,20 @@ fn unreadable_places_are_named() {
     let adr = format!("{WIKI}/decisions/0001-x.md");
     write(&lab.home.join(&adr), "");
     std::fs::write(lab.home.join(&adr), b"\xff\xfe").unwrap();
+    let spike = |name: &str| lab.home.join(format!("{WIKI}/raw/spikes/{name}.md"));
+    write(&spike("good-2026-12-01"), "---\nstatus: draft\n---\n\n# 정상\n");
+    std::fs::write(spike("broken-2026-12-02"), b"\xff\xfe").unwrap();
+    write(&spike("_template"), &crate::session_support::shipped(&format!("{WIKI}/raw/spikes/_template.md")));
     let out = lab.shell(PM_SESSION, "pm").ok();
     let (now, stuck) = out.split_once("\n멈춘 일\n").unwrap_or_else(|| panic!("{out}"));
     assert!(now.contains("보이는 할 일") && now.contains("T-0001"), "{out}");
     assert!(stuck.contains("T-0002-x.md 를 읽을 수 없다.") && stuck.contains("decisions/0001-x.md 를 읽을 수 없다."), "{out}");
+    for (name, shown) in [("T-0002-x.md", stuck), ("broken-2026-12-02.md", stuck), ("  조사 확정        good-2026-12-01. ", now)] {
+        assert_eq!(out.lines().filter(|line| line.contains(name)).count(), 1, "{name}\n{out}");
+        assert!(shown.contains(name), "{name}\n{out}");
+    }
+    lab.shell(PM_SESSION, "pm spike new other '다른 주제'").ok();
+    assert!(lab.shell(PM_SESSION, "pm spike new broken '읽지 못하는 주제'").run.unwrap().err.contains("broken-2026-12-02.md"));
     write(&lab.home.join(format!(".project_manager/.local/tasks/{TASK}/todo.json")), "[broken");
     let out = lab.shell(PM_SESSION, "pm").ok();
     assert!(out.contains("todo.json") && out.contains("다른 일\n"), "{out}");

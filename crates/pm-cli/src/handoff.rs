@@ -18,7 +18,8 @@ use pm_infra::finish_git::current_branch;
 use pm_infra::git::{called_process_error, BOARD_GIT_TIMEOUT};
 use pm_infra::guard::is_home_doc;
 use pm_infra::handoff_claims::claimed_tickets_for_session;
-use pm_infra::home_docs::{doc_problems, home_rel, marked_docs};
+use pm_infra::fs::exists;
+use pm_infra::home_docs::{doc_problems, home_rel, marked_docs, untouched_decisions};
 use pm_infra::log_store::{append_entry, next_task_session};
 use pm_infra::paths::log_file;
 use pm_infra::pool_store::{edit_records, slots_for_task_strict, Records};
@@ -89,6 +90,8 @@ struct Found {
     slots: Vec<Slot>,
     /// 이 세션이 고친 PM 홈 문서.
     docs: Vec<String>,
+    /// 이 세션이 발행하고 고치지 않은 결정 기록. 올릴 것은 없고 빈 절만 본다.
+    untouched: Vec<String>,
     /// 나머지 바뀐 PM 홈 문서.
     other_docs: Vec<String>,
 }
@@ -104,7 +107,7 @@ pub fn run_handoff_cmd(ctx: &Ctx, args: &HandoffArgs) -> Result<Exit, PmError> {
     let found = read_state(ctx, records, task)?;
     let text_problem = handoff_text_problem(text.as_deref());
     let problems = problems(ctx, args, &found, text_problem.as_deref())?;
-    if let Some(refusal) = refusal(&problems, text_problem.is_some().then_some(task)) {
+    if let Some(refusal) = refusal(&problems, args, text_problem.is_some()) {
         return Err(refusal);
     }
     let text = text.expect("글이 없으면 앞에서 멈췄다");
@@ -122,23 +125,19 @@ pub fn run_handoff_cmd(ctx: &Ctx, args: &HandoffArgs) -> Result<Exit, PmError> {
         let entry = planned_entry(ctx, task, &log, &text, &date, &facts)?;
         ctx.out.line("[미리보기] 아무것도 쓰지 않았다. log 에 더할 항목:");
         ctx.out.line(entry.text.as_deref().map_or("(같은 인계가 이미 있어 더하지 않는다)", |text| text.trim_matches('\n')));
-        ctx.out.line(&format!("올릴 문서: {}", list_or_none(&found.docs, ", ")));
+        ctx.out.line(&format!("올릴 문서: {}", list_or_none(&shown_docs(ctx, &found.docs)?, ", ")));
         return Ok(Exit::Success);
     }
     refuse_in_sandbox(ctx)?;
     if guard.interrupted() {
-        return Ok(Exit::Interrupted);
+        return Ok(cut_off(ctx, "바뀐 것은 없다."));
     }
     let log = log_file(&ctx.home);
     let recorded = push_record(ctx, Place::Home, &mut |edits| {
         let current = edits.read_text(&log)?.ok_or_else(|| missing_log(ctx, &log))?;
         let entry = planned_entry(ctx, task, &current, &text, &date, &facts)?;
         for doc in &found.docs {
-            let path = ctx.home.root.join(doc);
-            // 항목을 더하면 log 는 고친 글까지 그 편집에 든다.
-            if entry.text.is_none() || path != log {
-                edits.include(&path)?;
-            }
+            edits.include(&ctx.home.root.join(doc))?;
         }
         if let Some(text) = &entry.text {
             append_entry(edits, &log, text)?;
@@ -150,14 +149,31 @@ pub fn run_handoff_cmd(ctx: &Ctx, args: &HandoffArgs) -> Result<Exit, PmError> {
     });
     let recorded = match recorded {
         Ok(recorded) => recorded.unwrap_or_else(|_| unreachable!("멈추지 않는 plan 이다")),
-        Err(PmError::Reject(_)) if guard.interrupted() => return Ok(Exit::Interrupted),
-        Err(error) => return Err(not_shared(error, &format!("인계하지 않았다. task {task} 는 열려 있고 고친 문서는 그대로다"))),
+        Err(error) => match not_shared(error, &format!("인계하지 않았다. task {task} 는 열려 있고 고친 문서는 그대로다")) {
+            PmError::Reject(text) if guard.interrupted() => {
+                ctx.out.err_line(&text);
+                return Ok(Exit::Interrupted);
+            }
+            error => return Err(error),
+        },
     };
     if guard.interrupted() {
-        return Ok(Exit::Interrupted);
+        let place = if recorded.pushed { "올라가 있고" } else { "커밋돼 있고" };
+        return Ok(cut_off(ctx, &format!("인계 {}차는 {place} task {task} 는 열려 있다. 같은 명령을 다시 부르면 항목을 더하지 않고 닫는다: `{} '<같은 글>'`", recorded.done.number, command(task))));
     }
     close(ctx, task, &found)?;
     say(ctx, task, &found, &recorded, facts.todos.len(), &facts.open)
+}
+
+/// Ctrl+C 로 끊긴 자리와 남은 것을 말한다.
+fn cut_off(ctx: &Ctx, left: &str) -> Exit {
+    ctx.out.err_line(&format!("[중단] Ctrl+C. {left}"));
+    Exit::Interrupted
+}
+
+/// 올릴 문서의 이름. 작업 폴더에 없는 것은 지워 올리는 것이다.
+fn shown_docs(ctx: &Ctx, docs: &[String]) -> Result<Vec<String>, EngineError> {
+    docs.iter().map(|doc| Ok(if exists(&ctx.home.root.join(doc))? { doc.clone() } else { format!("{doc} (지움)") })).collect()
 }
 
 fn say(ctx: &Ctx, task: &str, found: &Found, recorded: &pm_infra::record_push::Recorded<Entry>, todos: usize, open: &[String]) -> Result<Exit, PmError> {
@@ -186,7 +202,7 @@ fn say(ctx: &Ctx, task: &str, found: &Found, recorded: &pm_infra::record_push::R
         lease.waiting.as_ref().map(|waiting| format!("{} 리뷰가 전체 시험을 기다리는 중 ({})", waiting.cluster, lease.slot))
     }));
     line("다른 세션의 일", others);
-    line("함께 올린 문서", found.docs.clone());
+    line("함께 올린 문서", shown_docs(ctx, &found.docs)?);
     line("남긴 문서", found.other_docs.iter().map(|doc| format!("{doc} ({})", doc_holder(&found.records, task, doc))).collect());
     let mut left = Vec::new();
     for slot in &found.slots {
@@ -248,10 +264,11 @@ fn read_state(ctx: &Ctx, records: Records, task: &str) -> Result<Found, PmError>
         });
     }
     let docs = pm.map_or_else(|| Ok(Vec::new()), |pm| marked_docs(ctx, &records, pm))?;
+    let untouched = pm.map_or_else(|| Ok(Vec::new()), |pm| untouched_decisions(ctx, &records, pm, &docs))?;
     let changed = changed_paths(ctx, Place::Home, None)?;
     let changed = changed.iter().map(|path| home_rel(&ctx.home, path));
     let other_docs = changed.filter(|path| is_home_doc(&ctx.home, path) && !docs.contains(path)).collect();
-    Ok(Found { records, pm, slots, docs, other_docs })
+    Ok(Found { records, pm, slots, docs, untouched, other_docs })
 }
 
 /// `<브랜치> <커밋 7자>`.
@@ -285,20 +302,25 @@ fn problems(ctx: &Ctx, args: &HandoffArgs, found: &Found, text: Option<&str>) ->
         ));
     }
     problems.extend(doc_problems(ctx, &found.docs)?);
+    problems.extend(doc_problems(ctx, &found.untouched)?);
     Ok(problems)
 }
 
-/// 거절. `example_for` 는 글이 까닭일 때의 task 이고, 적을 것과 그대로 칠 수 있는 예를 붙인다.
-fn refusal(problems: &[String], example_for: Option<&str>) -> Option<PmError> {
-    let error = crate::session_cmd::stop_if_any(problems).err()?;
-    let (PmError::Reject(text), Some(task)) = (&error, example_for) else { return Some(error) };
-    Some(PmError::Reject(format!("{text}\n{}", text_guide(task, Os::CURRENT))))
+/// 거절. 글이 까닭이면 적을 것과 그대로 칠 수 있는 예를, 아니면 다시 칠 명령을 붙인다.
+fn refusal(problems: &[String], args: &HandoffArgs, no_text: bool) -> Option<PmError> {
+    let PmError::Reject(text) = crate::session_cmd::stop_if_any(problems).err()? else { unreachable!("거절만 돌려준다") };
+    let next = if no_text { text_guide(&args.task, Os::CURRENT) } else { format!("고친 뒤 다시 부른다: `{}{} '<같은 글>'`", command(&args.task), if args.force_handoff { " --force-handoff" } else { "" }) };
+    Some(PmError::Reject(format!("{text}\n{next}")))
+}
+
+fn command(task: &str) -> String {
+    format!("pm handoff --task {task} --user-ack {task}")
 }
 
 const EXAMPLE: &str = "다음: T-0018 을 맡긴다. 사용자가 정할 것: 쿠폰의 만료 기준.";
 
 fn text_guide(task: &str, os: Os) -> String {
-    let command = format!("pm handoff --task {task} --user-ack {task}");
+    let command = command(task);
     let mut guide = format!(
         "적을 것        다음에 할 일, 사용자가 정할 것, 티켓과 라운드에 없는 배운 점, 시험이 실패한 사정\n적지 않을 것   티켓 목록, 커밋, 시험 결과. 엔진이 적는다\n예:\n{command} - <<'EOF'\n{EXAMPLE}\nEOF"
     );
@@ -322,8 +344,8 @@ fn planned_entry(ctx: &Ctx, task: &str, log: &str, text: &str, date: &str, facts
             finished.push(id);
         }
     }
-    if let Some((number, _)) = last_handoff(log, task)?.filter(|(_, last)| last == text && finished.is_empty()) {
-        return Ok(Entry { number, finished, text: None });
+    if let Some(last) = last_handoff(log, task)?.filter(|last| last.text == text && finished.is_empty()) {
+        return Ok(Entry { number: last.number, finished: last.finished, text: None });
     }
     let number = next_task_session(&ctx.home, task, log)?;
     let entry = handoff_entry(task, number, date, text, &HandoffFacts { finished: finished.clone(), ..facts.clone() });

@@ -23,7 +23,6 @@ use std::path::Path;
 
 /// 하위 명령 이름.
 pub const LOG_COMMAND: &str = "log";
-/// 보관 조각 폴더 이름(log 폴더 아래).
 /// `pm log add` 인자.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddArgs {

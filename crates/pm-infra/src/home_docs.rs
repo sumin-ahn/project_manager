@@ -3,15 +3,18 @@
 use crate::ctx::Ctx;
 use crate::fs::{is_absent, is_file, listed_names, read_text_keep_newlines, FsError};
 use crate::guard::{mark_editing, EditTarget};
+use crate::lease_store::user_name;
 use crate::manifest_store::read_manifest;
-use crate::paths::{display, rel_to_repo, wiki_dir};
+use crate::paths::{decisions_dir, display, rel_to_repo, wiki_dir};
 use crate::pool_store::{edit_records, Records};
 use crate::record_push::{changed_paths, committed_text, Place};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
-use pm_core::home_doc_rules::{doc_problem, DocChange};
+use pm_core::home_doc_rules::{doc_problem, is_numbered, DocChange};
 use pm_core::markdown_text::normalized_newlines;
 use pm_core::spike_rules::{spike_name, spike_state, SpikeState};
+use pm_core::ticket_rules::parse_ticket_text;
+use pm_pycompat::pyyaml::Value;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -23,7 +26,18 @@ const NOT_A_SPIKE: char = '_';
 pub struct Spike {
     pub name: String,
     pub path: PathBuf,
-    pub text: String,
+}
+
+impl Spike {
+    /// 지금 글. 그 사이에 없어졌으면 None.
+    pub fn text(&self) -> Result<Option<String>, PmError> {
+        read_if_there(&self.path)
+    }
+
+    /// 쓰던 조사인가.
+    pub fn is_draft(&self) -> Result<bool, PmError> {
+        Ok(self.text()?.is_some_and(|text| spike_state(&text) == SpikeState::Draft))
+    }
 }
 
 /// 조사 폴더.
@@ -60,7 +74,8 @@ fn date_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"[0-9]{4}-[0-9]{2}-[0-9]{2}").expect("상수 정규식"))
 }
 
-/// 조사 폴더 아래의 `.md`(하위 폴더 포함, `_` 로 시작하는 파일 제외). 파일 이름의 날짜가 새것부터다.
+/// 조사 폴더 아래의 `.md`(하위 폴더 포함, `_` 로 시작하는 파일 제외). 파일 이름의 날짜가 새것부터다. 글은 읽지 않는다. 한 파일을 읽지 못해도
+/// 나머지를 보이는 것은 부르는 쪽의 몫이다.
 pub fn spikes(home: &Home) -> Result<Vec<Spike>, PmError> {
     let top = spikes_dir(home);
     let (mut found, mut folders) = (Vec::new(), vec![(top, String::new())]);
@@ -70,9 +85,7 @@ pub fn spikes(home: &Home) -> Result<Vec<Spike>, PmError> {
             if crate::fs::is_dir(&path).map_err(EngineError::from)? {
                 folders.push((path, format!("{prefix}{name}/")));
             } else if let Some(stem) = name.strip_suffix(".md").filter(|stem| !stem.starts_with(NOT_A_SPIKE)) {
-                if let Some(text) = read_if_there(&path)? {
-                    found.push(Spike { name: format!("{prefix}{stem}"), path, text });
-                }
+                found.push(Spike { name: format!("{prefix}{stem}"), path });
             }
         }
     }
@@ -81,19 +94,25 @@ pub fn spikes(home: &Home) -> Result<Vec<Spike>, PmError> {
     Ok(found)
 }
 
-/// 이름으로 찾은 조사. 이름의 꼴이 아니거나 파일이 없으면 None.
-pub fn find_spike(home: &Home, given: &str) -> Result<Option<Spike>, PmError> {
+/// 이름으로 찾은 조사와 그 글. 이름의 꼴이 아니거나 파일이 없으면 None.
+pub fn find_spike(home: &Home, given: &str) -> Result<Option<(Spike, String)>, PmError> {
     let Some(name) = spike_name(given) else { return Ok(None) };
     let path = spikes_dir(home).join(format!("{name}.md"));
     if !is_file(&path).map_err(EngineError::from)? {
         return Ok(None);
     }
-    Ok(read_if_there(&path)?.map(|text| Spike { name, path, text }))
+    let spike = Spike { name, path };
+    Ok(spike.text()?.map(|text| (spike, text)))
 }
 
 /// 조사를 찾지 못했을 때의 까닭. 쓰던 조사의 이름을 보인다.
 pub fn no_such_spike(home: &Home, given: &str) -> Result<String, PmError> {
-    let drafts: Vec<String> = spikes(home)?.into_iter().filter(|spike| spike_state(&spike.text) == SpikeState::Draft).map(|spike| spike.name).collect();
+    let mut drafts = Vec::new();
+    for spike in spikes(home)? {
+        if spike.is_draft()? {
+            drafts.push(spike.name);
+        }
+    }
     let drafts = if drafts.is_empty() { "쓰던 조사가 없다. `pm spike new <주제> '<제목>'` 로 만든다".to_string() } else { format!("쓰던 조사: {}", drafts.join(", ")) };
     Ok(format!("{given} 이라는 조사가 없다. {drafts}"))
 }
@@ -101,8 +120,8 @@ pub fn no_such_spike(home: &Home, given: &str) -> Result<String, PmError> {
 /// 확정한 조사가 아니면 그 까닭과 다음 명령. `must_exist` 가 거짓이면 조사로 풀리지 않는 값은 None(다른 문서를 가리키는 값이다).
 pub fn spike_problem(home: &Home, given: &str, must_exist: bool) -> Result<Option<String>, PmError> {
     Ok(match find_spike(home, given)? {
-        Some(spike) if spike_state(&spike.text) == SpikeState::Sealed => None,
-        Some(Spike { name, .. }) => Some(format!("{name} 은 확정한 조사가 아니다. 사용자가 확인하면: `pm spike seal {name} --user-ack {name}`")),
+        Some((_, text)) if spike_state(&text) == SpikeState::Sealed => None,
+        Some((Spike { name, .. }, _)) => Some(format!("{name} 은 확정한 조사가 아니다. 사용자가 확인하면: `pm spike seal {name} --user-ack {name}`")),
         None if must_exist => Some(no_such_spike(home, given)?),
         None => None,
     })
@@ -117,7 +136,27 @@ pub fn marked_docs(ctx: &Ctx, records: &Records, id: u64) -> Result<Vec<String>,
     Ok(changed_paths(ctx, Place::Home, Some(&marked))?.iter().map(|path| home_rel(&ctx.home, path)).collect())
 }
 
-/// 문서마다 규칙 넷 가운데 걸린 것.
+/// 세션 `id` 의 표시가 있는 결정 기록 가운데 `changed` 에 없는 것. 발행이 이미 커밋해 고치지 않으면 바뀐 문서로 보이지 않는다. 다른 사람이
+/// 발행한 것은 이 세션이 열었다가 되돌린 것이라 뺀다.
+pub fn untouched_decisions(ctx: &Ctx, records: &Records, id: u64, changed: &[String]) -> Result<Vec<String>, PmError> {
+    let folder = format!("{}/", home_rel(&ctx.home, &decisions_dir(&ctx.home)));
+    let marked = records.home_editing.iter().filter(|(path, holder)| *holder == id && path.strip_prefix(&folder).is_some_and(is_numbered) && !changed.contains(path));
+    let me = user_name(&ctx.home, ctx.git, None)?;
+    let mut found = Vec::new();
+    for (path, _) in marked {
+        let Some(text) = read_if_there(&ctx.home.root.join(path))? else { continue };
+        // 머리말이 없거나 꼴이 틀리면 누구의 것인지 모르니 규칙이 보게 둔다.
+        let author = parse_ticket_text(&text, path).ok().and_then(|(front, _)| front.get("author").and_then(Value::as_str).map(str::to_string));
+        // `<사람>/<task>` 이고, task 를 모를 때 발행했으면 사람만 있다.
+        let theirs = author.zip(me.as_ref()).is_some_and(|(author, me)| author.split('/').next() != Some(me.as_str()));
+        if !theirs {
+            found.push(path.clone());
+        }
+    }
+    Ok(found)
+}
+
+/// 문서마다 규칙에 걸린 것.
 pub fn doc_problems(ctx: &Ctx, paths: &[String]) -> Result<Vec<String>, PmError> {
     if paths.is_empty() {
         return Ok(Vec::new());

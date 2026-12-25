@@ -333,6 +333,16 @@ mod judge_and_fetch {
         let lines = check(lines_of(fetch(&base)));
         assert_eq!(lines.join("\n"), pm_core::manager_launch_rules::unreadable_download_line(&place.name, "종료 코드 4"));
 
+        // 합계 파일을 읽지 못하면 알릴 사람을 말한다.
+        let base = mirror(&scratch, &place, &body, Some("합계가 아닌 줄\n".to_string()));
+        let mut broken = vec![check(lines_of(fetch(&base)))];
+        std::fs::write(scratch.dir.join("rel/download/v9.9.9/SHA256SUMS"), b"\xff\xfe\n").unwrap();
+        broken.push(check(lines_of(fetch(&base))));
+        for lines in broken {
+            assert!(lines.len() == 2 && lines[0].starts_with("[중단] SHA256SUMS 꼴이 틀렸다(1째 줄): "), "{lines:?}");
+            assert_eq!(lines[1], pm_core::manager_launch_rules::TELL_RELEASER);
+        }
+
         let empty = format!("file://{}", scratch.dir.join("empty").display());
         let lines = check(lines_of(fetch(&empty)));
         assert_eq!(lines[1], hint);
