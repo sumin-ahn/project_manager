@@ -512,13 +512,18 @@ impl Fx {
         tree.join(self.git(tree, &["rev-parse", "--git-path", marker]).trim())
     }
 
+    /// 새 git 은 원격을 받을 때 `origin/HEAD` 가 없으면 스스로 만든다. 종결은 거절하기 전에도 board 를 받으므로 견주지 않는다.
+    fn lines_of(&self, repo: &Path, args: &[&str]) -> Vec<u8> {
+        self.git(repo, args).split_inclusive('\n').filter(|line| !line.starts_with("refs/remotes/origin/HEAD ")).collect::<String>().into_bytes()
+    }
+
     /// `state` 에서 `.git` 을 잃은 폴더 하나를 저장소 목록에서 뺀 것(그 폴더의 git 은 위 저장소로 올라가므로 부르지 않는다).
     fn state_without_git_of(&self, folder: &Path) -> Vec<(String, Vec<u8>)> {
         let mut found = Vec::new();
         collect(&self.root, &self.root, &mut found);
         for repo in [&self.root, &self.board, &self.work, &self.integration].into_iter().filter(|repo| repo.as_path() != folder) {
             for args in [&["status", "--porcelain", "-z", "--untracked-files=all"][..], &["for-each-ref", "--format=%(refname) %(objectname)"][..]] {
-                found.push((format!("{} {}", repo.display(), args.join(" ")), self.git(repo, args).into_bytes()));
+                found.push((format!("{} {}", repo.display(), args.join(" ")), self.lines_of(repo, args)));
             }
         }
         found
@@ -535,7 +540,7 @@ impl Fx {
                 &["for-each-ref", "--format=%(refname) %(objectname)"][..],
                 &["rev-parse", "HEAD"][..],
             ] {
-                found.push((format!("{} {}", repo.display(), args.join(" ")), self.git(repo, args).into_bytes()));
+                found.push((format!("{} {}", repo.display(), args.join(" ")), self.lines_of(repo, args)));
             }
         }
         found.push(("remote".into(), self.git(&self.tmp.0.join("board.git"), &["for-each-ref"]).into_bytes()));

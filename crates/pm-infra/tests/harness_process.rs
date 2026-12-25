@@ -352,7 +352,9 @@ fn a_bound_tree_keeps_its_descendants_when_it_is_let_go() {
         let ping = r#""%SystemRoot%\System32\ping.exe" -n 2 127.0.0.1 >nul"#;
         let body = format!("@echo off\r\nfor /l %%i in (1,1,60) do (\r\nif exist \"{0}\" goto end\r\necho x>>\"{1}\"\r\n{ping}\r\n)\r\n:end\r\necho x>\"{2}\"\r\n", stop.display(), beat.display(), done.display());
         std::fs::write(dir.join("loop.cmd"), body).unwrap();
-        let (unix_wait, windows_wait) = if finishes { ("exit 0", "exit /b 0") } else { ("wait", r#""%SystemRoot%\System32\ping.exe" -n 60 127.0.0.1 >nul"#) };
+        // 자식도 자손이 끝나면 곧 끝나야 작업 폴더를 지울 수 있다.
+        let windows_wait = if finishes { "exit /b 0".to_string() } else { format!(":wait\nif exist \"{}\" exit /b 0\n{ping}\ngoto wait", done.display()) };
+        let unix_wait = if finishes { "exit 0" } else { "wait" };
         let unix = format!("(n=0; while [ ! -e '{}' ] && [ $n -lt 1200 ]; do echo x >> '{}'; n=$((n+1)); sleep 0.05; done; echo x > '{}') > /dev/null 2>&1 &\n{unix_wait}", stop.display(), beat.display(), done.display());
         let windows = format!("start \"\" /b \"%SystemRoot%\\System32\\cmd.exe\" /c \"{}\" >nul 2>&1\n{windows_wait}", dir.join("loop.cmd").display());
         let program = script(&dir, "leaves", &unix, &windows);

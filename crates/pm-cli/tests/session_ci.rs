@@ -59,7 +59,9 @@ impl Rig {
 
     fn with_ctx<R>(&self, body: impl FnOnce(&Ctx) -> R) -> R {
         let command = self.lab.command("pm", None);
-        let env = Env::from_pairs(command.get_envs().filter_map(|(name, value)| Some((name.to_os_string(), value?.to_os_string()))));
+        // Windows 가 프로세스를 띄우는 데 쓰는 변수는 시험이 바꾸지 않아 명령에 적혀 있지 않다.
+        let system = ["SystemRoot", "ComSpec", "PATHEXT"].into_iter().filter_map(|name| Some((name.into(), std::env::var_os(name)?)));
+        let env = Env::from_pairs(command.get_envs().filter_map(|(name, value)| Some((name.to_os_string(), value?.to_os_string()))).chain(system));
         let git = RealGit::new(&env).unwrap();
         let out = Out::plain();
         body(&Ctx { home: self.lab.engine_home(), cwd: &self.lab.home, env: &env, git: &git, out: &out, clock: &SystemClock })
