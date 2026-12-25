@@ -112,7 +112,7 @@ pub fn session_command() -> Command {
     let inbox = Command::new("inbox").about("안 읽은 메시지를 보인다.").arg(flag("wait", "wait").help("메시지가 올 때까지 기다린다"));
     let submit = Command::new("submit")
         .about("시험하고, 자기가 고친 파일만 커밋하고, 라운드를 낸다.")
-        .arg(several("rest", "티켓…, 글").help("낼 티켓과 커밋 제목. 티켓이 없으면 맡은 것 모두"))
+        .arg(several("rest", "티켓…, 글").help("낼 티켓과 커밋 제목. 티켓이 없으면 한 번에 맡은 것 모두. 따로 맡은 일이 둘 이상이면 적는다"))
         .arg(repeated("add", "add").help("표시 없는 변경 가운데 자기가 바꾼 파일(되풀이)"))
         .arg(repeated("leave", "leave").help("표시 없는 변경 가운데 자기 것이 아닌 파일(되풀이)"))
         .arg(flag("commit_only", "commit-only").help("커밋만 하고 라운드는 내지 않는다"));
@@ -556,6 +556,9 @@ pub(crate) fn readable_rejections(ticket: &TicketFacts) -> Result<Result<Vec<(St
     }
 }
 
+/// `볼 곳` 에 이름을 적는 지운 시험 파일의 수.
+const DELETED_TESTS_SHOWN: usize = 10;
+
 /// 리뷰가 볼 곳을 정하는 데 쓸 사실. 해당하는 것이 없으면 줄이 없다.
 fn places_to_look(ctx: &Ctx, tree: &Path, range: &str, tickets: &[TicketFacts]) -> Result<Option<String>, PmError> {
     let mut facts = Vec::new();
@@ -572,11 +575,23 @@ fn places_to_look(ctx: &Ctx, tree: &Path, range: &str, tickets: &[TicketFacts]) 
     if !untested.is_empty() {
         facts.push(format!("시험이 없는 모듈: {}", untested.join(", ")));
     }
-    // 이름만 바꾼 파일은 지운 것이 아니다. 경로를 쉼표로 늘어놓으므로 마지막에 둔다.
-    let deleted = git_text(ctx, tree, &["diff", "--name-only", "-M", "--diff-filter=D", "-z", range])?;
-    let deleted: Vec<&str> = deleted.split('\0').filter(|path| is_changed_test_path(path)).collect();
-    if !deleted.is_empty() {
-        facts.push(format!("지운 시험 파일: {}", deleted.join(", ")));
+    // 시험에서 시험으로 이름만 바꾼 파일은 지운 것이 아니다. 시험이 아닌 자리로 옮긴 것은 옛 이름을 싣는다.
+    let status = git_text(ctx, tree, &["diff", "--name-status", "-M", "--diff-filter=DR", "-z", range])?;
+    let mut fields = status.split('\0').filter(|field| !field.is_empty());
+    let mut gone = Vec::new();
+    while let (Some(kind), Some(old)) = (fields.next(), fields.next()) {
+        let moved_out = !kind.starts_with('R') || fields.next().is_some_and(|new| !is_changed_test_path(new));
+        if moved_out && is_changed_test_path(old) {
+            gone.push(old);
+        }
+    }
+    // git 은 이름을 바꾼 것을 새 이름의 차례로 낸다.
+    gone.sort_unstable();
+    // 경로를 쉼표로 늘어놓으므로 마지막에 둔다. 많으면 뒤의 역할 카드가 출력 상한에 밀린다.
+    if !gone.is_empty() {
+        let shown = gone.len().min(DELETED_TESTS_SHOWN);
+        let rest = if gone.len() > shown { format!(" 외 {}개", gone.len() - shown) } else { String::new() };
+        facts.push(format!("지운 시험 파일: {}{rest}", gone[..shown].join(", ")));
     }
     Ok((!facts.is_empty()).then(|| format!("  볼 곳: {}", facts.join(", "))))
 }

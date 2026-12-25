@@ -165,8 +165,8 @@ pub fn config_command() -> Command {
     let release = Command::new("release")
         .about("빌린 작업 폴더를 돌려준다. 폴더는 지우지 않는다.")
         .arg(required("slot").help("돌려줄 작업 폴더. 예: work/shop_1"))
-        .arg(opt("task", "task", TASK_VALUE).help("이 task 가 빌린 것일 때만 돌려준다"))
-        .arg(flag("force", "force").help("다른 task 가 빌린 것이어도 돌려준다. 커밋하지 않은 변경이 있으면 그래도 멈춘다"));
+        .arg(opt("task", "task", TASK_VALUE).help("이 task 가 빌린 것일 때만 돌려준다. 주지 않으면 누가 빌렸는지 보지 않고 돌려준다"))
+        .arg(flag("force", "force").help("`--task` 를 함께 주어도 누가 빌렸는지 보지 않고 돌려준다. 커밋하지 않은 변경이 있으면 그래도 멈춘다"));
     let status = Command::new("status")
         .about("task 와 작업 폴더의 상태를 보인다.")
         .arg(flag("json", "json").help("프로그램이 읽을 JSON 으로 낸다"))
@@ -284,7 +284,7 @@ pub fn worktree_command() -> Command {
         command
             .arg(opt("repo", "repo", NAME_VALUE).help("저장소 이름. task 의 작업 폴더가 둘 이상일 때 준다"))
             .arg(opt("slot", "slot", "N").value_parser(slot_value).help("작업 폴더 `work/<저장소>_<N>` 의 번호 N. `--repo` 와 함께 준다"))
-            .arg(opt("task", "task", NAME_VALUE).help("명령을 부르는 task"))
+            .arg(opt("task", "task", NAME_VALUE).help("받지만 보지 않는다. 폴더는 `--repo`, `--slot` 으로 고르고, 없으면 지금 폴더나 이 세션이 빌린 하나다"))
     };
     let dev = identity(
         Command::new("dev")

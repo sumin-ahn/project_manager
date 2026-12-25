@@ -396,13 +396,14 @@ fn board_subcommands() -> Vec<Command> {
         .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME).help("저장소 이름. task 의 작업 폴더가 둘 이상일 때 준다"))
         .arg(value("slot").long("slot").value_name(SLOT_VALUE_NAME).value_parser(slot_value).help("작업 폴더 `work/<저장소>_<N>` 의 번호 N. `--repo` 와 함께 준다"))
         .arg(task())
-        .arg(value("user").long("user").value_name(USER_VALUE_NAME).help("적을 사람. 없으면 `local.conf` 의 `identity.user`, 그것도 없으면 git 의 메일"));
+        .arg(value("user").long("user").value_name(USER_VALUE_NAME).help("적을 사람. 없으면 `local.conf` 의 `identity.user`, 그것도 없으면 git 의 메일"))
+        .mut_arg("task", |task| task.help("명령을 부르는 task. 꼭 준다"));
     let complete = Command::new("complete")
         .about("잡은 티켓 하나를 끝난 것으로 옮긴다. 묶음의 티켓은 `pm finish --cluster` 가 옮긴다.")
         .arg(ticket_id())
-        .arg(flag("tests_pass", "tests-pass").help("시험이 통과한 것을 확인했다"))
+        .arg(flag("tests_pass", "tests-pass").help("시험이 통과한 것을 확인했다. 이것이나 `--allow-untested` 를 꼭 준다"))
         .arg(flag("allow_missing_log", "allow-missing-log").help("log 에 이 티켓의 항목이 없어도 끝낸다"))
-        .arg(flag("allow_untested", "allow-untested").help("시험할 것이 없는 티켓이다"))
+        .arg(flag("allow_untested", "allow-untested").help("시험할 것이 없는 티켓이다. 이것이나 `--tests-pass` 를 꼭 준다"))
         // 묶음 종결이 붙이는 연결 확인 — 도움말에서 감춘다(Python `help=argparse.SUPPRESS`).
         .arg(task());
     let discard = Command::new("discard")
@@ -413,7 +414,7 @@ fn board_subcommands() -> Vec<Command> {
         .arg(task());
     let reopen = Command::new("reopen").about("끝났거나 버린 티켓을 다시 연다.").arg(ticket_id()).arg(reason(true));
     let block = Command::new("block").about("열렸거나 잡은 티켓을 막힌 것으로 표시한다.").arg(ticket_id()).arg(reason(true)).arg(task());
-    let unclaim = Command::new("unclaim").about("잡은 티켓을 놓는다.").arg(ticket_id()).arg(flag("takeover", "takeover").help("다른 task 가 잡은 것을 푼다. `--task` 와 `--reason` 을 함께 준다")).arg(reason(false)).arg(task());
+    let unclaim = Command::new("unclaim").about("잡은 티켓을 놓는다.").arg(ticket_id()).arg(flag("takeover", "takeover").help("다른 task 가 잡은 것을 푼다. `--task` 와 `--reason` 을 함께 준다")).arg(reason(false).help("까닭. `--takeover` 일 때 티켓에 남는다")).arg(task());
     let unblock = Command::new("unblock").about("막힌 티켓을 푼다. 잡은 사람이 있으면 잡은 상태로, 없으면 열린 상태로 돌아간다.").arg(ticket_id()).arg(task());
     // tier 의 값은 자유 글이다. 허용값 밖은 명령이 종료 코드 1 로 거절한다.
     let tier = Command::new("tier").about("티켓의 난이도를 바꾼다. 난이도가 맡을 세션과 모델을 정한다.").arg(ticket_id()).arg(value("tier").value_name(TIER_VALUE_NAME).required(true).help("pm-direct 는 PM 이 직접 고치는 작은 일, hard 는 어려운 일"));
@@ -461,7 +462,8 @@ fn r404_subcommands() -> Vec<Command> {
                     .arg(value("name").value_name(CLUSTER_NAME_VALUE).required(true).help("묶음 이름. 앞에 `C-` 가 붙는다"))
                     .arg(value("tickets").long("tickets").value_name("T-...,T-...").required(true).help("묶을 티켓. 여럿이면 쉼표로 나눈다"))
                     .arg(value("spike").long("spike").value_name("경로").help("근거가 되는 조사 문서의 경로")),
-            ),
+            )
+            .mut_arg("task", |task| task.help("명령을 부르는 task. 꼭 준다")),
             Command::new("show").about("묶음의 브랜치와 티켓마다의 상태를 보인다.").arg(value("name").value_name(CLUSTER_NAME_VALUE).required(true).help("묶음 이름. 앞의 `C-` 는 빼도 된다")),
         ],
     )
@@ -474,7 +476,7 @@ fn r404_subcommands() -> Vec<Command> {
     let regression = identity_args(
         Command::new("regression")
             .about("전체 시험을 돌리거나 그 기록을 본다. 통과한 내용은 다시 돌리지 않는다.")
-            .arg(value("action").required(true).value_parser(["run", "check"]).help("run 은 통과한 기록이 없을 때 돌린다. check 는 기록만 보고, 통과가 아니면 1 로 끝난다"))
+            .arg(value("action").required(true).value_parser(["run", "check"]).help("run 은 통과한 기록이 없을 때 돌린다. check 는 기록만 보고, 통과가 아니면 1 로 끝난다. 시험 없는 저장소는 0"))
             .arg(value("after_failure").long("after-failure").value_name("까닭").help("실패한 내용을 다시 돌리는 까닭. QA 세션과 사용자의 터미널만 적는다"))
             .arg(value("cwd").long("cwd").help("시험할 폴더. 없으면 이 세션이 맡은 작업 폴더, 그것도 없으면 PM 홈")),
     );
@@ -658,7 +660,7 @@ fn r210_subcommands() -> Vec<Command> {
         ],
     )
     .about("티켓 번호의 접두(`T-pay-0012` 의 `pay`)를 보고 바꾼다.");
-    vec![new, promote, promote_scope, idea, reid, prefix]
+    vec![new.mut_arg("task", |task| task.help("명령을 부르는 task. 꼭 준다")), promote, promote_scope, idea, reid, prefix]
 }
 
 /// R2-10 하위 명령의 해석 값.

@@ -129,9 +129,11 @@ const PM_DIRECT_CODE_SUFFIXES: [&str; 18] = [
 const PM_DIRECT_TIER: &str = "pm-direct";
 /// PM-direct 조건 (a) 의 touches 파일 수 상한.
 const PM_DIRECT_FILE_LIMIT: usize = 2;
-const TEST_DIRECTORY_NAMES: [&str; 2] = ["tests", "test"];
+const TEST_DIRECTORY_NAMES: [&str; 3] = ["tests", "test", "__tests__"];
 const TEST_NAME_PREFIX: &str = "test_";
-const TEST_NAME_SUFFIXES: [&str; 5] = ["_test.py", ".test.js", ".test.ts", ".spec.js", ".spec.ts"];
+/// 확장자를 뗀 파일 이름의 끝과 전체.
+const TEST_STEM_SUFFIXES: [&str; 8] = ["_test", "_tests", "_spec", ".test", ".spec", ".cy", "Test", "Tests"];
+const TEST_STEMS: [&str; 2] = ["test", "tests"];
 
 /// 경로의 마디(`\` 를 `/` 로 바꾸고 빈 마디와 `.` 마디를 뺀다).
 fn path_parts(path: &str) -> impl Iterator<Item = &str> {
@@ -153,7 +155,16 @@ pub fn is_changed_test_path(path: &str) -> bool {
     let name = parts.last().copied().unwrap_or("");
     parts.iter().any(|part| TEST_DIRECTORY_NAMES.contains(part))
         || name.starts_with(TEST_NAME_PREFIX)
-        || TEST_NAME_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+        || is_test_file_name(name)
+}
+
+fn is_test_file_name(name: &str) -> bool {
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    // Rust 의 `_test.rs` 는 제품 코드의 이름으로도 쓴다(`session_full_test.rs`).
+    if extension == "rs" && stem.ends_with("_test") {
+        return false;
+    }
+    TEST_STEMS.contains(&stem) || TEST_STEM_SUFFIXES.iter().any(|suffix| stem.ends_with(suffix))
 }
 
 /// `pm_direct_finish_warnings` — PM-direct 조건 (a)·(b) 재검 안내(막지 않는다). 티어가 `pm-direct` 가 아니면 빈 목록.
@@ -359,6 +370,20 @@ impl From<CloseObservationFailure> for crate::exit::EngineError {
 
 #[cfg(test)]
 mod tests {
+    /// 언어마다의 시험 이름과, 시험이 아닌데 비슷한 이름.
+    #[test]
+    fn test_files_are_known_by_their_names() {
+        for path in [
+            "pay/refund_test.go", "web/cart.test.tsx", "web/cart.spec.jsx", "web/__tests__/cart.js", "src/coupon_tests.rs",
+            "src/tests.rs", "app/CartTest.java", "spec/cart_spec.rb", "e2e/flow.cy.ts", "tests/a.py", "test/a.py", "pkg/test_a.py",
+        ] {
+            assert!(super::is_changed_test_path(path), "{path}");
+        }
+        for path in ["contest.py", "latest.ts", "src/app.go", "src/session_full_test.rs"] {
+            assert!(!super::is_changed_test_path(path), "{path}");
+        }
+    }
+
     use super::*;
     use pm_pycompat::pyyaml::safe_load;
 

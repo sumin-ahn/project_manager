@@ -62,6 +62,26 @@ fn a_new_command_without_help_is_found() {
     assert_eq!(problems(&root), ["pm bare", "pm bare <id>", "pm two-lines", "pm args --tier", "pm args <text>", "pm delegates"]);
 }
 
+/// 빼면 막아 줄 것으로 읽히거나 적은 것이 사라지는 인자는 그 조건을 설명에 적는다.
+#[test]
+fn conditions_that_change_the_result_are_said() {
+    let root = pm_cli::cli::command();
+    let help = |path: &[&str], id: &str| {
+        let command = path.iter().fold(&root, |command, name| command.find_subcommand(name).unwrap_or_else(|| panic!("없는 명령: {name}")));
+        let arg = command.get_arguments().find(|arg| arg.get_id().as_str() == id).unwrap_or_else(|| panic!("없는 인자: {path:?} {id}"));
+        arg.get_help().map(ToString::to_string).unwrap_or_default()
+    };
+    for (path, id, said) in [
+        (&["config", "release"][..], "task", "주지 않으면 누가 빌렸는지 보지 않고"),
+        (&["config", "release"], "force", "`--task` 를 함께 주어도"),
+        (&["board", "unclaim"], "reason", "`--takeover` 일 때 티켓에 남는다"),
+        (&["session", "submit"], "rest", "따로 맡은 일이 둘 이상이면 적는다"),
+    ] {
+        let help = help(path, id);
+        assert!(help.contains(said), "{path:?} {id}: {help}");
+    }
+}
+
 #[test]
 fn exceptions_and_choices_name_real_commands() {
     let mut seen = std::collections::BTreeMap::new();

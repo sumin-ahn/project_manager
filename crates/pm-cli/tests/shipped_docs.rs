@@ -1685,8 +1685,8 @@ const WORDING: &[Row] = &[
     },
     Row {
         files: skill_surfaces!("pm-qa"),
-        has: &["pm session assign qa", "--user-ack", ".project_manager/wiki/testing.md", "확인하지 못한 것"],
-        lacks: &["pm board regression run", "pm board live-test record", "PM_QA_", "회귀(core)"],
+        has: &["pm session assign qa C-coupon", "--user-ack", ".project_manager/wiki/testing.md", "확인하지 못한 것"],
+        lacks: &["pm board regression run", "pm board live-test record", "PM_QA_", "회귀(core)", "묶음에 따로 둔다", "--depends"],
         from: &["T-1196 pm-qa 스킬"],
     },
     Row {
