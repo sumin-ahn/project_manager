@@ -20,7 +20,7 @@ use crate::delegate_records::ticket_copy_records;
 use crate::fs::{is_absent, is_file, FsError};
 use crate::git::GitError;
 use crate::lease_store::lease_dict_rows;
-use crate::paths::{display, leases_file, resolve_lenient, task_pm_state_file, tickets_dir};
+use crate::paths::{display, leases_file, resolve_lenient, tickets_dir};
 use crate::raw_output::{raw_records, raw_storage_paths};
 use crate::repo_coordinates::{slot_without_git_detail, SLOT_GIT_MARKER};
 use crate::session_board::{records_of, role_card, round_shown, shown, work_summary};
@@ -84,11 +84,10 @@ fn shown_path(path: &Path) -> String {
 /// `_identity_section` — 세션·task·경로는 줄 경계를 접는다(`inflight_safe_text` 가 앞뒤 공백도 뗀다).
 fn identity_section(home: &Home, session_id: &str, task: &str) -> Result<String, EngineError> {
     Ok(format!(
-        "{SNAPSHOT_IDENTITY_HEADING}\n- task: {}\n- 세션: {}\n- PM 홈: {}\n- pm_state: {}\n",
+        "{SNAPSHOT_IDENTITY_HEADING}\n- task: {}\n- 세션: {}\n- PM 홈: {}\n",
         inflight_safe_text(task),
         inflight_safe_text(session_id),
-        shown_path(&resolve_lenient(data_root(home))?),
-        shown_path(&task_pm_state_file(home, task))
+        shown_path(&resolve_lenient(data_root(home))?)
     ))
 }
 
@@ -175,11 +174,8 @@ fn todo_section(ctx: &Ctx, task: &str) -> Result<String, EngineError> {
 }
 
 /// `_recovery_section`.
-fn recovery_section(task: &str) -> String {
-    let task = inflight_safe_text(task);
-    format!(
-        "## 복구 포인터\n- `pm bootstrap --task {task}`로 기록을 다시 펼친다.\n- 자동 생성된 compaction checkpoint 빈 양식의 구간·서사 불릿은 PM 판단으로 채운다.\n- {CTX_GUARD_CONTINUITY_GUIDANCE}\n"
-    )
+fn recovery_section() -> String {
+    format!("## 복구 포인터\n- `pm session` 으로 맡은 일과 지금 할 수 있는 일을, `pm log tail` 로 마지막 기록을 본다.\n- {CTX_GUARD_CONTINUITY_GUIDANCE}\n")
 }
 
 /// 있는가(링크는 따라간다). 없음·중간이 폴더 아님만 거짓.
@@ -355,7 +351,7 @@ pub fn build_snapshot(ctx: &Ctx, session_id: Option<&str>, monotonic: &dyn Fn() 
     if timed_out() {
         return Ok(only_identity(&sections));
     }
-    sections.push(recovery_section(&task));
+    sections.push(recovery_section());
     Ok(SnapshotOutcome::Text(cap_snapshot_sections(&identity, &sections, always_keep)))
 }
 
@@ -421,15 +417,13 @@ mod tests {
         0.0
     }
 
-    /// Python `_snapshot_home` 꼴 — PM 홈(`.git` 표지), task 와 pm_state, 대여 행 둘(슬롯 `work/product_1` 은 폴더와 `.git`), task 기록
+    /// Python `_snapshot_home` 꼴 — PM 홈(`.git` 표지), task 폴더, 대여 행 둘(슬롯 `work/product_1` 은 폴더와 `.git`), task 기록
     /// `s-<이름>`, 티켓 open 2·claimed 1·blocked 0·done 3.
     fn snapshot_home(tasks: &[&str], lease_session: &str) -> PoolHome {
         let home = PoolHome::new();
         std::fs::create_dir_all(home.root().join(".git")).unwrap();
         for task in tasks {
-            let state = task_pm_state_file(&home.home, task);
-            std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-            std::fs::write(state, format!("# {task} state\n")).unwrap();
+            std::fs::create_dir_all(task_dir(&home.home, task)).unwrap();
         }
         let sessions: Vec<String> = tasks.iter().map(|task| format!("s-{task}")).collect();
         let rows: Vec<(&str, &str)> = tasks.iter().copied().zip(sessions.iter().map(String::as_str)).collect();
@@ -546,8 +540,7 @@ mod tests {
         let home = snapshot_home(&["main", "hermes", "guard-check"], "main");
         let text = snapshot(&home);
         let pm_home = display(&resolve_lenient(home.root()).unwrap());
-        let state = display(&task_pm_state_file(&home.home, "main"));
-        assert!(text.starts_with(&format!("## PM 정체성 (compaction 복구)\n- task: main\n- 세션: s-main\n- PM 홈: {pm_home}\n- pm_state: {state}\n\n## 전언 경고")), "{text}");
+        assert!(text.starts_with(&format!("## PM 정체성 (compaction 복구)\n- task: main\n- 세션: s-main\n- PM 홈: {pm_home}\n\n## 전언 경고")), "{text}");
         assert!(!text.contains("현재 cwd") && !text.contains("- 해소:"));
         let unresolved = snapshot_with(&home, &FakeGit::new(), Some("s-zzz"), &zero).unwrap();
         assert_eq!(
@@ -772,7 +765,7 @@ mod tests {
         seed_raw(&home, RAW_R1);
         let text = snapshot(&home);
         assert!(text.ends_with(&format!(
-            "## 복구 포인터\n- `pm bootstrap --task main`로 기록을 다시 펼친다.\n- 자동 생성된 compaction checkpoint 빈 양식의 구간·서사 불릿은 PM 판단으로 채운다.\n- {CTX_GUARD_CONTINUITY_GUIDANCE}\n"
+            "## 복구 포인터\n- `pm session` 으로 맡은 일과 지금 할 수 있는 일을, `pm log tail` 로 마지막 기록을 본다.\n- {CTX_GUARD_CONTINUITY_GUIDANCE}\n"
         )));
         assert!(text.contains("## 전언 경고") && text.contains("## 진행 중 작업"));
         for pattern in FORBIDDEN {
@@ -950,7 +943,7 @@ mod tests {
             let home = snapshot_home(&[label], label);
             std::fs::write(leases_file(&home.home), format!(r#"{{"leases": [], {}}}"#, open_tasks(&[(label, "same-harness")]))).unwrap();
             let text = text_of(snapshot_with(&home, &FakeGit::new(), Some("same-harness"), &zero).unwrap());
-            assert!(text.contains(&format!("- task: {label}\n")) && text.contains(&display(&task_pm_state_file(&home.home, label))));
+            assert!(text.contains(&format!("- task: {label}\n")));
         }
     }
 

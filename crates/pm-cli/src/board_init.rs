@@ -1,4 +1,4 @@
-//! `pm board init` — 클론마다 한 번의 준비: 등록부 행, local.conf, pm_state, board submodule 설정 (Python `cli/board_init.py`).
+//! `pm board init` — 클론마다 한 번의 준비: 등록부 행, local.conf, board submodule 설정 (Python `cli/board_init.py`).
 //!
 //! 확인과 거절은 모두 등록부·local.conf 쓰기보다 앞선다. 등록부의 변경은 올린 뒤에 이 PC 에 남는다. PM 홈 pre-push 훅(`pm` 을 부르는 짧은 훅 파일)은 자기 `.git` 의 훅 폴더에 쓴다(R7-06). `runtime.py` 줄은 쓰지 않는다(P4). Python 판과 다른 곳:
 //! local.conf 를 읽지 못하면(UTF-8 아님 등) 등록부를 바꾸기 전에 멈추고(D7), 첫 행 좌표나 같은 저장소 행을 구할 때 홈이 자기 git 저장소의 최상위가
@@ -16,40 +16,26 @@ use pm_infra::areas_store::{
     append_row, id_prefix, registered_prefixes, require_home_git_top, self_repo_coordinates, set_cell, NewAreaRow,
 };
 use pm_infra::board_git::{self, configure_board_submodule};
-use pm_infra::clock::today_local;
 use pm_infra::conf_lint::lint_local_conf_keys;
 use pm_infra::conf_store::write_init_local_conf;
 use pm_infra::ctx::Ctx;
 use pm_infra::git_hooks::install_home_hook;
-use pm_infra::fs::{board_lock, is_absent, read_text, write_atomic, FsError};
+use pm_infra::fs::board_lock;
 use pm_infra::lease_store::{leased_sessions, user_name};
-use pm_infra::paths::{areas_file, display, leases_file, rel_to_repo, wiki_dir};
+use pm_infra::paths::{areas_file, leases_file, rel_to_repo};
 use pm_infra::prefix_registry::{require_prefix_user_ack, revalidate_prefix_user_ack};
 use pm_infra::record_push::{Edits, Place, Planned};
 use pm_infra::stores::{areas_rows, local_config};
 use pm_infra::ticket_lint::LintCtx;
 use pm_infra::verification::home_rows;
 use pm_pycompat::pyfmt::{py_repr_str, py_strip};
-use std::path::Path;
 
 /// 완료 안내(`INIT_GUIDE`, Python 글 그대로). `{mode}`·`{id_line}` 자리를 채운다.
-pub(crate) const INIT_GUIDE: &str = "─ init 완료 — 이 clone setup 끝 ({mode}) ─\n  3계층: 엔진(upstream) / 공유상태(main: board·status·log·ADR) / per-clone 로컬(pm_state·local.conf · git-ignored)\n  규칙: 내구 진실은 공유 채널에만 · pm_state 는 버려도 되는 로컬 · 공유 파일 직접 난편집 금지\n  ID:   {id_line}\n";
+pub(crate) const INIT_GUIDE: &str = "─ init 완료 — 이 clone setup 끝 ({mode}) ─\n  3계층: 엔진(upstream) / 공유상태(main: board·status·log·ADR) / per-clone 로컬(local.conf · git-ignored)\n  규칙: 내구 진실은 공유 채널에만 · 공유 파일 직접 난편집 금지\n  ID:   {id_line}\n";
 const PREFIX_SURFACE: &str = "board init --prefix";
-const PM_STATE_FILE: &str = "pm_state.md";
-const PM_STATE_TEMPLATE_FILE: &str = "pm_state.template.md";
-const DATE_TOKEN: &str = "{{DATE}}";
 /// 완료 안내가 카테고리 모호로 가는 등록 카테고리 수.
 const AMBIGUOUS_CATEGORY_COUNT: usize = 2;
 const NOTHING_WRITTEN: &str = "등록·conf 어떤 것도 쓰지 않았다";
-
-/// 링크를 따라가는 있음 확인 — 없음·중간이 폴더 아님만 거짓, 그 밖의 OS 오류는 엔진 오류.
-fn exists(path: &Path) -> Result<bool, EngineError> {
-    match std::fs::metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if is_absent(&error) => Ok(false),
-        Err(error) => Err(FsError::Io { error, path: Some(display(path)), path2: None }.into()),
-    }
-}
 
 fn reject(text: String) -> PmError {
     PmError::Reject(text)
@@ -95,7 +81,7 @@ fn unregistered_clone_notice(ctx: &Ctx, repo_name: &str, rows: &[AreaRow]) -> Re
     })
 }
 
-/// `pm board init` — 등록부 행 등록, local.conf, pm_state, submodule 설정, 완료 안내. `importing` 은 `pm import` 안의 호출이다. 그때
+/// `pm board init` — 등록부 행 등록, local.conf, submodule 설정, 완료 안내. `importing` 은 `pm import` 안의 호출이다. 그때
 /// board 를 떼지 않은 홈이면 등록부 파일만 쓴다(그 저장소의 커밋은 import 나 사용자가 한다).
 pub(crate) fn board_init(ctx: &Ctx, args: &InitArgs, importing: bool) -> Result<Exit, PmError> {
     let requested = args.prefix.as_deref().filter(|prefix| !prefix.is_empty());
@@ -125,7 +111,6 @@ pub(crate) fn board_init(ctx: &Ctx, args: &InitArgs, importing: bool) -> Result<
     for finding in lint_local_conf_keys(&LintCtx::new(&ctx.home, ctx.env, ctx.out, ctx.git))? {
         ctx.out.line(&format!("  ⚠ {}", finding.detail));
     }
-    seed_pm_state(ctx)?;
     // 미설치면 사유를 `install_home_hook` 이 표준 오류에 남긴다 — 여기서는 설치한 자리를 밝힌다.
     if install_home_hook(ctx)? {
         ctx.out.line(HOME_HOOK_INSTALLED);
@@ -255,20 +240,6 @@ fn register(
     Ok(message)
 }
 
-/// `wiki/pm_state.md` 가 없고 틀이 있으면 `{{DATE}}` 를 오늘(현지)로 바꿔 쓴다(줄 끝 `\n`).
-fn seed_pm_state(ctx: &Ctx) -> Result<(), PmError> {
-    let wiki = wiki_dir(&ctx.home);
-    let target = wiki.join(PM_STATE_FILE);
-    let template = wiki.join(PM_STATE_TEMPLATE_FILE);
-    if exists(&target)? || !exists(&template)? {
-        return Ok(());
-    }
-    let form = read_text(&template).map_err(EngineError::from)?.replace(DATE_TOKEN, &today_local(ctx.clock)?);
-    write_atomic(&target, form.as_bytes()).map_err(EngineError::from)?;
-    ctx.out.line(&format!("✓ pm_state.md 생성 ({} 에서)", rel_to_repo(&ctx.home, &template)));
-    Ok(())
-}
-
 /// 완료 안내 — 이 클론에서 `pm board new` 가 실제로 낼 ID 꼴(등록 카테고리가 둘 이상이면 모호).
 fn completion_guide(ctx: &Ctx, repo_name: &str) -> Result<(), PmError> {
     let issued = id_prefix(&ctx.home, None)?;
@@ -296,15 +267,15 @@ fn completion_guide(ctx: &Ctx, repo_name: &str) -> Result<(), PmError> {
 mod tests {
     //! Python `test_board_multipm.py`·`test_local_conf_identity_keys_retired.py`·`test_board_portability.py`·`test_local_conf_keys.py`
     //! (init 몫)·`test_idle_progress_watchdog.py`·`test_manifest_render_token_guard.py`·`test_areas_merge_union.py` 의 init 시험 옮김. 임시 홈
-    //! (폴더 이름 `home`, board 폴더, 홈 뿌리 git)에서 실제 git 으로 돌려 등록부·local.conf·pm_state 와 출력을 본다. 시계는 2026-12-10 고정.
+    //! (폴더 이름 `home`, board 폴더, 홈 뿌리 git)에서 실제 git 으로 돌려 등록부·local.conf 와 출력을 본다. 시계는 2026-12-10 고정.
     use super::*;
     use crate::test_git::TestHome;
     use pm_infra::git::RealGit;
+    use pm_infra::paths::display;
 
     const AREAS: &str = ".project_manager/board/areas.md";
     const AREAS_HEAD: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
     const LOCAL_CONF: &str = ".project_manager/local.conf";
-    const TEMPLATE: &str = "# pm_state\n갱신: {{DATE}}\n";
 
     fn args() -> InitArgs {
         InitArgs { prefix: None, user_ack: None, area: None, owner: None, user: None, repo: None, task: None }
@@ -314,10 +285,9 @@ mod tests {
         InitArgs { prefix: Some(prefix.into()), user_ack: Some(prefix.into()), area: area.map(str::to_string), ..args() }
     }
 
-    /// 홈 뿌리 git(최상위, origin 없음)과 pm_state 틀.
+    /// 홈 뿌리 git(최상위, origin 없음).
     fn home() -> TestHome {
         let home = TestHome::new();
-        home.write(".project_manager/wiki/pm_state.template.md", TEMPLATE);
         home.init_home_git();
         home
     }
@@ -345,25 +315,21 @@ mod tests {
     /// `test_cmd_init_without_prefix_registers_repo_row_with_empty_prefix`, `test_init_absent_writes_full_default`(바꿔 옮김: 다섯 줄, 235
     /// 바이트), `test_t0956_init_records_self_row_coordinates`(origin 없음), `test_cmd_init_area_owner_falls_back_to_git_email`,
     /// `test_cmd_init_owner_empty_when_session_unbound`, `test_t0962_init_owner_has_no_session_derivation`, `test_cmd_init_is_quiet_on_a_fresh_home`,
-    /// `test_board_init_seeds_pm_state_with_creation_date`, `test_repo_only_init_registers_with_zero_active_leases`,
+    /// `test_repo_only_init_registers_with_zero_active_leases`,
     /// `test_completion_surface_prints_only_id_formats_the_board_will_issue`(무접두 몫) — 첫 init 의 전체 출력과 쓴 파일.
     #[test]
-    fn first_init_writes_row_conf_and_state() {
+    fn first_init_writes_row_and_conf() {
         let home = home();
         let (code, out, err) = init(&home, &args());
         let root = root(&home);
-        // 출력의 서식 파일 경로는 OS 구분자로 찍힌다(Windows 는 역사선).
-        let template = [".project_manager", "wiki", "pm_state.template.md"].join(std::path::MAIN_SEPARATOR_STR);
         assert_eq!(code, "0", "{out}{err}");
         assert_eq!(
             out,
             format!(
                 "✓ areas.md 등록: repo=home | prefix=(빈 칼럼 · none 카테고리) | owner=(미상 — --owner·--task 미지정) | area_owner=t@t | git={root} | \
-                 base=main (홈이 등록된 저장소 home 이라 커밋까지)\n✓ local.conf: ctx 비율 (세션·prefix 는 conf 키가 아니다 — 세션=슬롯 대여 기록 · prefix=areas.md)\n✓ pm_state.md 생성 \
-                 ({template} 에서)\n✓ pre-push 훅 설치 — 자기 저장소의 .git/hooks (lint 통과 조건은 항상 · 회귀 통과 조건은 PM 홈이 담은 등록 저장소가 있을 \
+                 base=main (홈이 등록된 저장소 home 이라 커밋까지)\n✓ local.conf: ctx 비율 (세션·prefix 는 conf 키가 아니다 — 세션=슬롯 대여 기록 · prefix=areas.md)\n✓ pre-push 훅 설치 — 자기 저장소의 .git/hooks (lint 통과 조건은 항상 · 회귀 통과 조건은 PM 홈이 담은 등록 저장소가 있을 \
                  때만)\n─ init 완료 — 이 clone setup 끝 (repo home · 카테고리 none(무prefix)) ─\n  3계층: \
-                 엔진(upstream) / 공유상태(main: board·status·log·ADR) / per-clone 로컬(pm_state·local.conf · git-ignored)\n  규칙: 내구 진실은 공유 채널에만 · \
-                 pm_state 는 버려도 되는 로컬 · 공유 파일 직접 난편집 금지\n  ID:   `pm board new` 로 T-NNNN (none 카테고리) 발행\n\n"
+                 엔진(upstream) / 공유상태(main: board·status·log·ADR) / per-clone 로컬(local.conf · git-ignored)\n  규칙: 내구 진실은 공유 채널에만 · 공유 파일 직접 난편집 금지\n  ID:   `pm board new` 로 T-NNNN (none 카테고리) 발행\n\n"
             )
         );
         assert_eq!(
@@ -374,7 +340,6 @@ mod tests {
         let conf = home.read(LOCAL_CONF);
         assert_eq!(conf.len(), 235, "{conf}");
         assert!(conf.starts_with('#') && !conf.contains("runtime.py"), "{conf}");
-        assert_eq!(home.read(".project_manager/wiki/pm_state.md"), "# pm_state\n갱신: 2026-12-10\n");
         // R7-06: PM 홈 pre-push 훅(서명 있는 짧은 훅 파일)을 자기 `.git/hooks` 에 쓴다.
         assert!(home.read(".git/hooks/pre-push").contains("# pm pre-push gate (pm 이 쓴 파일. 고치지 말 것)\nexec '"));
     }
@@ -550,7 +515,6 @@ mod tests {
         assert!(!err.contains("최상위"), "{err}");
         let nested = TestHome::new();
         std::fs::remove_dir_all(nested.home.root.join(".git")).unwrap();
-        nested.write(".project_manager/wiki/pm_state.template.md", TEMPLATE);
         nested.git(&nested.root, &["init", "-q"]);
         nested.git(&nested.root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         let (code, _, _) = init(&nested, &args());

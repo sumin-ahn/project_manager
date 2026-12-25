@@ -5,6 +5,7 @@
 use crate::record::record;
 use crate::board::read_home;
 use crate::cli::IdeaCommand;
+use crate::text_arg::read_text_arg;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
 use pm_core::idea_rules::{idea_body, idea_list_line, transition_verb, IDEA_TITLE_WIDTH, NO_IDEAS_LINE};
@@ -25,7 +26,7 @@ const IDEA_GLOB: &str = "[0-9]*.md";
 pub(crate) fn cmd_idea(ctx: &Ctx, command: &IdeaCommand) -> Result<Exit, PmError> {
     match command {
         IdeaCommand::List { status, tag } => cmd_idea_list(ctx, status.as_deref(), tag.as_deref()),
-        IdeaCommand::New { title, tag } => cmd_idea_new(ctx, title, tag.as_deref()),
+        IdeaCommand::New { title, text, tag } => cmd_idea_new(ctx, title, text.as_deref(), tag.as_deref()),
         IdeaCommand::Promote { id } => transition_idea(ctx, id, "promoted"),
         IdeaCommand::Kill { id } => transition_idea(ctx, id, "killed"),
     }
@@ -93,16 +94,20 @@ fn split_list(raw: Option<&str>) -> Value {
     Value::Seq(raw.filter(|raw| !raw.is_empty()).map(|raw| raw.split(',').map(text).collect()).unwrap_or_default())
 }
 
-/// `cmd_idea_new` — 다음 번호(네 자리)로 `open/` 에 만든다.
-fn cmd_idea_new(ctx: &Ctx, title: &str, tag: Option<&str>) -> Result<Exit, PmError> {
-    let exit = record(ctx, Place::Home, &mut |ctx, edits| new_plan(ctx, edits, title, tag))?;
-    if exit == Exit::Success {
-        ctx.out.line("  → fill in 한 줄 요약 / 동기 / 위험 / 다음 행동");
+/// 새 idea 에 글이 없을 때의 거절.
+const NO_IDEA_TEXT: &str = "멈춤: 글이 없다. 적을 것: 무엇을 하려는가, 왜 끌리는가, 정하지 못한 것";
+
+/// `pm board idea new` — 다음 번호(네 자리)로 `open/` 에 글과 함께 만든다.
+fn cmd_idea_new(ctx: &Ctx, title: &str, text: Option<&str>, tag: Option<&str>) -> Result<Exit, PmError> {
+    let text = text.map(read_text_arg).transpose()?.unwrap_or_default().replace("\r\n", "\n");
+    let body = text.trim_matches('\n');
+    if body.trim().is_empty() {
+        return Err(PmError::Reject(NO_IDEA_TEXT.into()));
     }
-    Ok(exit)
+    record(ctx, Place::Home, &mut |ctx, edits| new_plan(ctx, edits, title, body, tag))
 }
 
-fn new_plan(ctx: &Ctx, edits: &mut Edits, title: &str, tag: Option<&str>) -> Result<Planned<String>, PmError> {
+fn new_plan(ctx: &Ctx, edits: &mut Edits, title: &str, body: &str, tag: Option<&str>) -> Result<Planned<String>, PmError> {
     let home: &Home = &ctx.home;
     let iid = next_idea_id(home)?;
     let filename = format!("{iid}-{}.md", slugify(title));
@@ -117,7 +122,7 @@ fn new_plan(ctx: &Ctx, edits: &mut Edits, title: &str, tag: Option<&str>) -> Res
         (text("tags"), split_list(tag)),
     ]);
     let path = ideas_dir(home).join("open").join(filename);
-    write_ticket(edits, &path, &fm, &format!("\n{}", idea_body(&iid, title)))?;
+    write_ticket(edits, &path, &fm, &format!("\n{}", idea_body(&iid, title, body)))?;
     let done = format!("created idea {iid} ({})", rel_to_repo(home, &path));
     Ok(Planned::Go { message: format!("idea new {iid}"), done })
 }

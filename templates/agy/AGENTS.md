@@ -122,9 +122,9 @@ pm log tail          # 마지막 entry (의미단위 읽기)
 pm log archive --before YYYY-MM-DD
 
 # 핸드오프 (세션 종료)
-pm handoff --dry-run
-# task 사용자 경로 — <값>은 사용자 메시지에서 받은 승인값(세션 생성 금지)
-pm handoff --task <task> --user-ack <값>
+pm handoff --task <task> --dry-run '<글>'
+# task 사용자 경로 — `--user-ack` 는 사용자 메시지에서 받은 승인값(세션 생성 금지)
+pm handoff --task <task> --user-ack <task> '<글>'
 
 # 엔진 동기화 (메인테이너 · 루트 → 이 타깃)
 pm update --from <upstream> --dry-run

@@ -12,7 +12,6 @@ use crate::common;
 
 use common::{hermetic, Tmp};
 use pm_core::hook_rules::{ADAPTER_FALLBACK_MARKER, DISPATCH_TIMEOUT_DETAIL};
-use pm_infra::log_store::log_lock_path;
 use pm_infra::paths::display;
 use pm_pycompat::pyjson::{loads, JValue};
 use std::io::Write;
@@ -384,6 +383,7 @@ fn ctx_warns_once_and_keeps_the_guidance_when_the_principle_registry_is_unreadab
     let value = first.json();
     let context = value.get("hookSpecificOutput").and_then(|hook| hook.get("additionalContext")).and_then(JValue::as_str).unwrap();
     assert!(context.contains("[ctx-warn]") && context.contains("[principle-recall] 판정 실패("), "{context}");
+    assert!(context.contains(&format!("`pm log add checkpoint '<제목>' --task {TASK} '<글>'`")), "아는 task 는 채운다: {context}");
     assert!(first.stdout.is_ascii() && !first.stdout.ends_with(b"\n"));
     let second = hk.claude("ctx", input.as_bytes());
     assert!(!second.out().contains("[ctx-warn]"), "{second:?}");
@@ -458,17 +458,45 @@ fn codex_subagent_compaction_runs_no_feature() {
 #[test]
 fn codex_side_effect_features_answer_nothing_and_their_failure_is_a_fallback_warning() {
     let hk = Hk::new("hook-codex-side");
-    // 세션 task 가 없으면 압축 기록(부작용 기능)이 실패하고 경고가 된다(D4).
-    let lost = hk.codex("PreCompact", br#"{"session_id": "S-none", "hook_event_name": "PreCompact", "trigger": "auto"}"#);
-    assert_codex_line(&lost);
-    let message = lost.json().get("systemMessage").and_then(JValue::as_str).unwrap().to_string();
-    assert!(message.starts_with(&format!("[hook-dispatch/warn] {ADAPTER_FALLBACK_MARKER}: compaction-checkpoint-pre 판정 불가(")), "{message}");
-    assert!(message.contains("[ctx-checkpoint] compaction 경계가 감지됐다."), "안내 기능의 답은 남는다: {message}");
-    // 세션 task 가 있으면 기록만 하고 답에는 안내 하나다.
-    let ok = hk.codex("PreCompact", format!(r#"{{"session_id": "{SESSION}", "hook_event_name": "PreCompact", "trigger": "auto"}}"#).as_bytes());
-    let message = ok.json().get("systemMessage").and_then(JValue::as_str).unwrap().to_string();
-    assert!(!message.contains(ADAPTER_FALLBACK_MARKER) && message.starts_with("[ctx-checkpoint] compaction 경계가 감지됐다."), "{message}");
-    assert!(std::fs::read_to_string(hk.path(".project_manager/wiki/log/current.md")).unwrap().len() > "# log\n".len(), "checkpoint 를 남긴다");
+    let post = |session: &str| hk.codex("PostCompact", format!(r#"{{"session_id": "{session}", "hook_event_name": "PostCompact", "trigger": "auto"}}"#).as_bytes());
+    assert_eq!(post(SESSION).stdout, b"{}\n");
+    // 원칙 기록을 지우지 못하면(자리가 폴더) 그 기능만 경고가 된다.
+    std::fs::create_dir_all(hk.path(".project_manager/.local/principle-recall/S-broken.json")).unwrap();
+    let broken = post("S-broken");
+    assert_codex_line(&broken);
+    let message = broken.json().get("systemMessage").and_then(JValue::as_str).unwrap().to_string();
+    assert!(message.starts_with(&format!("[hook-dispatch/warn] {ADAPTER_FALLBACK_MARKER}: principle-recall-reset 판정 불가(")), "{message}");
+}
+
+/// 압축 앞뒤의 훅은 log 를 바꾸지 않는다. 압축 뒤의 글은 등록한 세션에 한 번만 들어가고, 등록하지 않은 세션에는 들어가지 않는다.
+#[test]
+fn compaction_hooks_leave_the_log_and_restore_the_registered_session_once() {
+    let hk = Hk::new("hook-compaction");
+    common::git(&hk.tmp, &hk.root, &["init", "-q"]);
+    let log = hk.path(".project_manager/wiki/log/current.md");
+    let before = std::fs::read(&log).unwrap();
+    for session in [SESSION, "S-none"] {
+        let input = format!(r#"{{"session_id": "{session}", "hook_event_name": "PreCompact", "trigger": "auto"}}"#);
+        assert_eq!(hk.codex("PreCompact", input.as_bytes()).stdout, b"{}\n", "{session}");
+        let input = format!(r#"{{"session_id": "{session}", "hook_event_name": "PostCompact", "trigger": "auto"}}"#);
+        assert_eq!(hk.codex("PostCompact", input.as_bytes()).stdout, b"{}\n", "{session}");
+    }
+    let boundary = r#"{"type": "system", "subtype": "compact_boundary", "uuid": "b-1", "timestamp": "2026-12-24T00:00:00Z"}"#;
+    let transcript = hk.write("compacted.jsonl", &format!("{boundary}\n"));
+    let claude = |session: &str| {
+        let input = format!(
+            r#"{{"session_id": "{session}", "hook_event_name": "UserPromptSubmit", "prompt": "이어 간다", "transcript_path": {}}}"#,
+            json_text(&display(&transcript))
+        );
+        let output = hk.claude("ctx", input.as_bytes());
+        assert_eq!(output.code, 0, "{output:?}");
+        output.out()
+    };
+    let first = claude(SESSION);
+    assert!(first.contains("pm session") && first.contains(TASK), "{first}");
+    assert_eq!(claude(SESSION), "", "같은 압축의 글은 한 번이다");
+    assert_eq!(claude("S-none"), "", "등록하지 않은 세션에는 넣지 않는다");
+    assert_eq!(std::fs::read(&log).unwrap(), before);
 }
 
 fn hold_lock(path: &Path) -> std::fs::File {
@@ -494,20 +522,6 @@ fn codex_pretooluse_blocks_within_the_budget_while_the_lease_lock_is_held() {
         reason,
         format!("[hook-dispatch/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다(git-check 판정 불가: {DISPATCH_TIMEOUT_DETAIL}){}", NO_VERDICT_TAIL.trim_end())
     );
-}
-
-#[test]
-fn codex_precompact_warns_within_the_budget_while_the_log_lock_is_held() {
-    let hk = Hk::new("hook-watchdog-compact");
-    let lock = hold_lock(&log_lock_path(&hk.path(".project_manager/wiki/log/current.md")));
-    let started = Instant::now();
-    let output = hk.codex("PreCompact", format!(r#"{{"session_id": "{SESSION}", "hook_event_name": "PreCompact", "trigger": "auto"}}"#).as_bytes());
-    let elapsed = started.elapsed();
-    drop(lock);
-    assert_codex_line(&output);
-    assert!(elapsed < WATCHDOG_LIMIT, "{elapsed:?}");
-    let message = output.json().get("systemMessage").and_then(JValue::as_str).unwrap().to_string();
-    assert!(message.contains(&format!("{ADAPTER_FALLBACK_MARKER}: compaction-checkpoint-pre 판정 불가({DISPATCH_TIMEOUT_DETAIL})")), "{message}");
 }
 
 // ── 큰 입력 ─────────────────────────────────────────────────────────────

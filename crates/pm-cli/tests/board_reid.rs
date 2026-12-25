@@ -598,14 +598,14 @@ fn reid_without_rounds_is_unaffected() {
     assert!(!rounds_dir(&home, "T-0250").exists());
 }
 
-const PM_STATE: &str = ".project_manager/wiki/pm_state.md";
+const IGNORED: &str = ".project_manager/wiki/notes.md";
 
-/// 원격이 있는 홈. `pm_state.md` 는 git 이 무시한다.
+/// 원격이 있는 홈. `notes.md` 는 git 이 무시한다.
 fn shared_board() -> Home {
     let home = board();
     seed_ticket(&home, "T-0050");
-    home.write(".gitignore", "pm_state.md\nwiki/board.md\n.project_manager/.local/\nlocal.conf\n");
-    home.write(PM_STATE, "T-0050 을 하는 중\n");
+    home.write(".gitignore", "notes.md\nwiki/board.md\n.project_manager/.local/\nlocal.conf\n");
+    home.write(IGNORED, "T-0050 을 하는 중\n");
     home.with_home_remote();
     home
 }
@@ -615,7 +615,7 @@ fn shared_board() -> Home {
 #[test]
 fn text_saved_in_an_ignored_document_during_the_push_stays() {
     let home = shared_board();
-    let state = home.root.join(PM_STATE);
+    let state = home.root.join(IGNORED);
     common::fake_exec::write_executable(&home.root.join(".git/hooks/pre-push"), &format!("#!/bin/sh\necho '나중 줄 T-0050' >> '{}'\n", state.display()));
     let run = home.pm(&["reid", "T-0050", "T-0060"]);
     assert_eq!(run.code, 0, "{run:?}");

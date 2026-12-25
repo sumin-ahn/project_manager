@@ -47,9 +47,9 @@ impl PlaceStop {
     /// 거절 한 줄 — `purpose` 는 "관리자 앱을 둘"·"pm 을 설치할" 처럼 자리의 쓰임이다.
     pub fn line(&self, purpose: &str) -> String {
         match self {
-            PlaceStop::LocalAppDataEmpty => format!("[중단] LOCALAPPDATA 가 비어 {purpose} 자리를 정하지 못했다."),
+            PlaceStop::LocalAppDataEmpty => format!("[중단] LOCALAPPDATA 가 비어 {purpose} 자리를 정하지 못했다.\n  이 PC 에 로그인한 사용자의 창에서 다시 부른다. 그 창에는 LOCALAPPDATA 가 있다."),
             PlaceStop::NotAbsolute { value, variable } => format!("[중단] {purpose} 자리({value})가 절대 경로가 아니다 ({variable} 를 확인하라)."),
-            PlaceStop::NoHome => format!("[중단] {purpose} 자리를 정하지 못했다 (홈 폴더를 알 수 없다)."),
+            PlaceStop::NoHome => format!("[중단] {purpose} 자리를 정하지 못했다 (홈 폴더를 알 수 없다).\n  HOME 을 이 사용자의 홈 폴더로 정하고 다시 부른다."),
         }
     }
 }
@@ -302,11 +302,11 @@ mod tests {
         for bad in ["rel", "C:rel", r"\rooted"] {
             assert_eq!(pc_places(windows, None, &home, Some(bad)), Err(PlaceStop::NotAbsolute { value: bad.into(), variable: "LOCALAPPDATA" }), "{bad}");
         }
-        assert_eq!(PlaceStop::LocalAppDataEmpty.line("pm 을 설치할"), "[중단] LOCALAPPDATA 가 비어 pm 을 설치할 자리를 정하지 못했다.");
-        assert_eq!(PlaceStop::NoHome.line("pm 을 설치할"), "[중단] pm 을 설치할 자리를 정하지 못했다 (홈 폴더를 알 수 없다).");
+        assert_eq!(PlaceStop::LocalAppDataEmpty.line("pm 을 설치할"), "[중단] LOCALAPPDATA 가 비어 pm 을 설치할 자리를 정하지 못했다.\n  이 PC 에 로그인한 사용자의 창에서 다시 부른다. 그 창에는 LOCALAPPDATA 가 있다.");
+        assert_eq!(PlaceStop::NoHome.line("pm 을 설치할"), "[중단] pm 을 설치할 자리를 정하지 못했다 (홈 폴더를 알 수 없다).\n  HOME 을 이 사용자의 홈 폴더로 정하고 다시 부른다.");
         // 관리자 글은 그 쓰임 그대로(M3~M5).
-        assert_eq!(PlaceStop::LocalAppDataEmpty.line("관리자 앱을 둘"), "[중단] LOCALAPPDATA 가 비어 관리자 앱을 둘 자리를 정하지 못했다.");
-        assert_eq!(PlaceStop::NoHome.line("관리자 앱을 둘"), "[중단] 관리자 앱을 둘 자리를 정하지 못했다 (홈 폴더를 알 수 없다).");
+        assert_eq!(PlaceStop::LocalAppDataEmpty.line("관리자 앱을 둘"), "[중단] LOCALAPPDATA 가 비어 관리자 앱을 둘 자리를 정하지 못했다.\n  이 PC 에 로그인한 사용자의 창에서 다시 부른다. 그 창에는 LOCALAPPDATA 가 있다.");
+        assert_eq!(PlaceStop::NoHome.line("관리자 앱을 둘"), "[중단] 관리자 앱을 둘 자리를 정하지 못했다 (홈 폴더를 알 수 없다).\n  HOME 을 이 사용자의 홈 폴더로 정하고 다시 부른다.");
     }
 
     /// 같은 폴더 견주기 — Windows 대소문자·구분자·끝 구분자, Linux 끝 `/` 와 대소문자 구분.

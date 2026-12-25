@@ -1,17 +1,16 @@
-//! 홈 자료로 세션 정체성 풀기 (Python `app/session_identity.py` 의 `validate_task_name_engine`·`_is_within`·`resolve_snapshot_identity`와
+//! 홈 자료로 세션 정체성 풀기 (Python `app/session_identity.py` 의 `validate_task_name_engine`·`_is_within`와
 //! `infra/session_store.py` 의 `_lease_slot_path`·`_active_tasks`)와 하네스 세션 ID 로 그 세션이 연 task 찾기(`resolve_session_task`).
 
 use crate::fs::{is_absent, is_dir, FsError};
-use crate::git_scope::scope_relpath;
-use crate::lease_store::{lease_dict_rows, load_lease_record, LeaseReadError};
-use crate::paths::{display, leases_file, resolve_lenient, tasks_dir};
+use crate::lease_store::{load_lease_record, LeaseReadError};
+use crate::paths::{display, leases_file, tasks_dir};
 use crate::stores::areas_rows;
 use pm_core::areas_rules::registered_repos;
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
 use pm_core::identity_args::InvalidTaskName;
 use pm_core::platform::Os;
-use pm_core::session_identity::{session_task, IdentitySource, SessionTaskMiss};
+use pm_core::session_identity::{session_task, SessionTaskMiss};
 use pm_core::task_rules::validate_task_name;
 use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyjson::{py_truthy, JValue};
@@ -86,36 +85,6 @@ pub(crate) fn active_tasks(home: &Home) -> Result<Vec<String>, EngineError> {
     Ok(names)
 }
 
-/// `resolve_snapshot_identity(home, cwd)` — 1층: `leased` 행의 슬롯 안(같거나 아래)에 cwd 가 있으면 그 행의 session(가장 깊은 슬롯의
-/// session 이 하나일 때). 2층: 활성 task 가 하나면 그 이름. 그 밖은 미해소. 대여 기록 형식 실패·경로 해석 실패·task 폴더 읽기
-/// 실패는 엔진 오류다(D4·D8·D9). `cwd` 는 절대 경로다.
-pub fn resolve_snapshot_identity(home: &Home, cwd: &Path) -> Result<(Option<String>, IdentitySource), EngineError> {
-    let mut matches: Vec<(usize, String)> = Vec::new();
-    for (index, row) in lease_dict_rows(&leases_file(home))?.iter().enumerate() {
-        if row.get("state") != Some(&JValue::Str("leased".into())) {
-            continue;
-        }
-        let session = text_field(home, row, index, "session")?.map(py_strip).filter(|session| !session.is_empty());
-        let slot = text_field(home, row, index, "slot")?.and_then(|raw| lease_slot_path(home, raw));
-        let (Some(session), Some(slot)) = (session, slot) else { continue };
-        if scope_relpath(&slot, cwd)?.is_some() {
-            matches.push((resolve_lenient(&slot)?.components().count(), session.to_string()));
-        }
-    }
-    if let Some(deepest) = matches.iter().map(|(depth, _)| *depth).max() {
-        let mut sessions: Vec<&str> = matches.iter().filter(|(depth, _)| *depth == deepest).map(|(_, session)| session.as_str()).collect();
-        sessions.sort_unstable();
-        sessions.dedup();
-        if let [only] = sessions.as_slice() {
-            return Ok((Some(only.to_string()), IdentitySource::CwdLease));
-        }
-    }
-    match active_tasks(home)?.as_slice() {
-        [only] => Ok((Some(only.clone()), IdentitySource::SingleActiveTask)),
-        _ => Ok((None, IdentitySource::Unresolved)),
-    }
-}
-
 /// 대여 기록 최상위의 세션 기록 키.
 const SESSIONS_KEY: &str = "sessions";
 
@@ -158,11 +127,6 @@ mod tests {
         }
     }
 
-    fn resolved(home: &Home, cwd: &Path) -> (Option<String>, &'static str) {
-        let (name, source) = resolve_snapshot_identity(home, cwd).unwrap();
-        (name, source.as_str())
-    }
-
     #[test]
     fn validate_task_name_engine_rejects_and_accepts() {
         let d = TempDir::new();
@@ -174,108 +138,27 @@ mod tests {
     }
 
     #[test]
-    fn folder_identity_keeps_cwd_lease_then_single_active_task() {
-        let d = TempDir::new();
-        let lease_home = home_at(&d.path().join("lease"), None, None).unwrap();
-        leases(&lease_home, r#"{"leases": [{"slot": "work/r_1", "repo": "r", "session": "main", "state": "leased"}]}"#);
-        tasks(&lease_home, &["doc", "main"]);
-        let slot = lease_home.root.join("work").join("r_1");
-        std::fs::create_dir_all(slot.join("nested")).unwrap();
-        assert_eq!(resolved(&lease_home, &slot.join("nested")), (Some("main".into()), "cwd→lease"));
-        assert_eq!(resolved(&lease_home, &slot), (Some("main".into()), "cwd→lease"), "슬롯 자체");
-        let outside = d.path().join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        let single = home_at(&d.path().join("single"), None, None).unwrap();
-        tasks(&single, &["only", "_ended", ".hidden"]);
-        std::fs::write(crate::paths::tasks_dir(&single).join("file"), "").unwrap();
-        assert_eq!(resolved(&single, &outside), (Some("only".into()), "단일 활성 task"));
-        let multi = home_at(&d.path().join("multi"), None, None).unwrap();
-        tasks(&multi, &["a", "b"]);
-        assert_eq!(resolved(&multi, &outside), (None, "정체성 미해소"));
-        // 대여 기록·tasks 폴더가 없는 홈은 미해소다(Python 과 같다, 역방향 확인).
-        let bare = home_at(&d.path().join("bare"), None, None).unwrap();
-        assert_eq!(resolved(&bare, &outside), (None, "정체성 미해소"));
-    }
-
-    #[test]
-    fn deepest_lease_wins_and_values_are_stripped() {
-        // 저장 측정 `deepest_wins_and_strip`·`tie_falls_to_single_task`·`absolute_slot`.
+    fn active_tasks_skip_ended_hidden_and_files() {
         let d = TempDir::new();
         let home = home(&d);
-        let work = home.root.join("work");
-        let inner = work.join("r_1");
-        std::fs::create_dir_all(inner.join("x")).unwrap();
-        let absolute = d.path().join("abs_slot");
-        std::fs::create_dir_all(&absolute).unwrap();
-        leases(&home, &format!(
-            r#"{{"leases": [{{"slot": "work", "session": "outer", "state": "leased"}}, {{"slot": " work/r_1 ", "session": " inner ", "state": "leased"}}, {{"slot": "work/r_1", "session": "free_row", "state": "free"}}, {{"slot": "", "session": "empty_slot", "state": "leased"}}, {{"slot": "work/r_1", "session": "  ", "state": "leased"}}, {{"slot": {}, "session": "abs", "state": "leased"}}, "not a row"]}}"#,
-            pm_pycompat::pyjson::dumps_str(&display(&absolute))
-        ));
-        assert_eq!(resolved(&home, &inner.join("x")), (Some("inner".into()), "cwd→lease"));
-        assert_eq!(resolved(&home, &work), (Some("outer".into()), "cwd→lease"));
-        assert_eq!(resolved(&home, &absolute), (Some("abs".into()), "cwd→lease"));
-        // 같은 깊이 session 둘이면 1층은 풀리지 않고 2층으로 간다.
-        let tie = home_at(&d.path().join("tie"), None, None).unwrap();
-        leases(&tie, r#"{"leases": [{"slot": "work/r_1", "session": "s1", "state": "leased"}, {"slot": "work/r_1", "session": "s2", "state": "leased"}]}"#);
-        tasks(&tie, &["only"]);
-        assert_eq!(resolved(&tie, &tie.root.join("work").join("r_1")), (Some("only".into()), "단일 활성 task"));
+        assert_eq!(active_tasks(&home).unwrap(), Vec::<String>::new());
+        tasks(&home, &["b", "a", "_ended", ".hidden"]);
+        std::fs::write(crate::paths::tasks_dir(&home).join("file"), "").unwrap();
+        assert_eq!(active_tasks(&home).unwrap(), ["a", "b"]);
     }
 
     #[cfg(unix)]
     #[test]
-    fn symlink_cwd_into_slot_resolves() {
-        let d = TempDir::new();
-        let home = home(&d);
-        let slot = home.root.join("work").join("r_1");
-        std::fs::create_dir_all(&slot).unwrap();
-        let link = d.path().join("lnk");
-        std::os::unix::fs::symlink(&slot, &link).unwrap();
-        leases(&home, r#"{"leases": [{"slot": "work/r_1", "session": "lnk", "state": "leased"}]}"#);
-        assert_eq!(resolved(&home, &link), (Some("lnk".into()), "cwd→lease"));
-    }
-
-    #[test]
-    fn broken_lease_records_are_engine_errors() {
-        // D4: Python 은 깨진 기록·`leases` 객체·숫자 session 을 무시하고 다음 층으로 간다.
-        let d = TempDir::new();
-        let home = home(&d);
-        tasks(&home, &["t1"]);
-        let cwd = d.path().to_path_buf();
-        for (text, detail) in [
-            ("{broken", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"),
-            (r#"{"leases": {"slot": "work/r_1"}}"#, "leases 가 배열이 아니다"),
-            (r#"{"leases": [{"slot": "work/r_1", "session": 5, "state": "leased"}]}"#, "leases[0].session 가 글이 아니다"),
-            (r#"{"leases": [{"slot": ["x"], "session": "s", "state": "leased"}]}"#, "leases[0].slot 가 글이 아니다"),
-        ] {
-            leases(&home, text);
-            let error = resolve_snapshot_identity(&home, &cwd).unwrap_err();
-            assert_eq!(error.kind, "대여 기록", "{text}");
-            assert!(error.detail.ends_with(detail), "{text}: {}", error.detail);
-        }
-        // 거짓 값 session 은 Python 처럼 건너뛴다.
-        leases(&home, r#"{"leases": [{"slot": "work/r_1", "session": null, "state": "leased"}, {"slot": 0, "session": "s", "state": "leased"}]}"#);
-        assert_eq!(resolved(&home, &cwd), (Some("t1".into()), "단일 활성 task"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unreadable_tasks_and_path_loops_are_engine_errors() {
+    fn unreadable_tasks_are_engine_errors() {
         use std::os::unix::fs::PermissionsExt;
         let d = TempDir::new();
         let home = home(&d);
         tasks(&home, &["a"]);
         let dir = crate::paths::tasks_dir(&home);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let result = resolve_snapshot_identity(&home, d.path());
+        let result = active_tasks(&home);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(result.unwrap_err().kind, "OS 오류", "D8");
-        let looped = home.root.join("work").join("loop");
-        std::fs::create_dir_all(looped.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(&looped, &looped).unwrap();
-        leases(&home, r#"{"leases": [{"slot": "work/loop", "session": "s", "state": "leased"}]}"#);
-        let error = resolve_snapshot_identity(&home, d.path()).unwrap_err();
-        assert_eq!(error.kind, "실행 오류", "D9");
-        assert!(error.detail.starts_with("Symlink loop from "), "{}", error.detail);
     }
 
     #[cfg(target_os = "linux")]
@@ -287,23 +170,10 @@ mod tests {
         let home = home(&d);
         tasks(&home, &["a"]);
         std::fs::create_dir(crate::paths::tasks_dir(&home).join(std::ffi::OsStr::from_bytes(b"b\xff"))).unwrap();
-        assert_eq!(resolve_snapshot_identity(&home, d.path()).unwrap_err().kind, "UTF-8 오류");
+        assert_eq!(active_tasks(&home).unwrap_err().kind, "UTF-8 오류");
         std::fs::create_dir(crate::paths::tasks_dir(&home).join(std::ffi::OsStr::from_bytes(b".h\xff"))).unwrap();
         std::fs::remove_dir(crate::paths::tasks_dir(&home).join(std::ffi::OsStr::from_bytes(b"b\xff"))).unwrap();
-        assert_eq!(resolved(&home, d.path()), (Some("a".into()), "단일 활성 task"), "숨은 이름은 건너뛴다");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_cwd_case_is_folded() {
-        // VM 측정: cwd 를 대문자로 줘도 슬롯 안이다.
-        let d = TempDir::new();
-        let home = home(&d);
-        let slot = home.root.join("work").join("r_1");
-        std::fs::create_dir_all(&slot).unwrap();
-        leases(&home, r#"{"leases": [{"slot": "work/r_1", "session": "s", "state": "leased"}]}"#);
-        let upper = PathBuf::from(display(&slot).to_uppercase());
-        assert_eq!(resolved(&home, &upper), (Some("s".into()), "cwd→lease"));
+        assert_eq!(active_tasks(&home).unwrap(), ["a"], "숨은 이름은 건너뛴다");
     }
 
     fn task_records(home: &Home, tasks: &[(&str, &str)]) {

@@ -7,12 +7,11 @@
 |---|---|---|
 | `pm board` | ✅ 그대로 | 순수 ticket 도구. 하드코딩 경로 없음. 실행 파일 하나라 다른 런타임이 필요 없다. |
 | `pm bootstrap` | ✅ 그대로 | PM 세션 시작 dump. timezone (KST default) 만 맞춰. |
-| `pm handoff` | 🟡 pm_state.md / pm_playbook.md 형식 결합 | sliding window·인계 프롬프트 추출이 해당 절 형식에 정규식으로 묶임 — 형식 바꾸면 정규식도 같이. |
+| `pm handoff` | ✅ 그대로 | 인계 글과 이 세션이 고친 문서를 올리고 task 를 닫는다. 문서의 형식에 기대지 않는다. |
 | `pm log` | ✅ 그대로 | log 의미단위 읽기 + 아카이브. entry 경계(`## [YYYY-MM-DD]`)만 의존. |
 | `.project_manager/wiki/` 빈 양식 | ✅ 구조 재사용 | README·sub-README·`_template.md`(domain 포함) 는 도메인 무관. status·domain/ 페이지만 새로 채움. |
 | 어댑터층 (하네스마다의 폴더) | ✅ 거의 그대로 | researcher·architect·developer·code-reviewer + PM workflow. operational 토큰 전용(free-form 0) — 고유 제약은 root doc, 보호 영역은 `pm_role.local.md` §보호 영역에서 채움. 세부는 각 타깃 README. |
 | `pm_role.md` | ✅ 도메인 무관 | PM 정적 핵심. `{{USER_GATE_ITEMS}}` (→`pm_role.local.md`)만 채움. |
-| `pm_state.md` | ✅ 구조 재사용 | PM 동적 상태. 세션 window 는 `/pm-handoff` 가 자동 갱신. |
 | `pm_playbook.md` | ✅ 도메인 무관 | PM 활동별 레퍼런스. 누적 학습은 `pm_playbook.local.md` 로 분리(ADR-0007). |
 | 진입 문서 (`CLAUDE.md`·`AGENTS.md`) | 🟡 템플릿 | 부트스트랩 패턴 재사용, 프로젝트 한 줄·제약은 placeholder. |
 | `pm finish` | ✅ 그대로 | 묶음 종결. 검증은 저장소 검증 방법(`pm config verify`)의 명령 rc 로만 판정해 언어를 가리지 않는다. |

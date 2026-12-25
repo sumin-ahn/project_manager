@@ -122,7 +122,7 @@ pub struct PromoteScopeArgs {
 
 pub enum IdeaCommand {
     List { status: Option<String>, tag: Option<String> },
-    New { title: String, tag: Option<String> },
+    New { title: String, text: Option<String>, tag: Option<String> },
     Promote { id: String },
     Kill { id: String },
 }
@@ -298,11 +298,13 @@ pub enum PmCommand {
     LocalConf { json: bool },
     /// `pm handoff` — 세션 종료 핸드오프.
     Handoff(crate::handoff::HandoffArgs),
-    /// `pm log tail|archive|checkpoint` (R5-02).
+    /// `pm log add|tail|archive` (R5-02).
     Log(crate::log::LogCommand),
     /// `pm adr new|contradiction-lint` (R5-02).
     Adr(crate::adr::AdrCommand),
-    /// `pm domain list|affected|capture|capture-draft|lint` (R5-02).
+    /// `pm spike new|seal` — 설계 조사.
+    Spike(crate::spike::SpikeCommand),
+    /// `pm domain list|affected|capture|lint` (R5-02).
     Domain(crate::domain::DomainCommand),
     /// `pm session …` — 역할 세션(ADR-0116).
     Session(crate::session_cmd::SessionCommand),
@@ -333,11 +335,7 @@ impl PmCommand {
             | PmCommand::LocalConf { .. }
             | PmCommand::Import(_)
             | PmCommand::Desktop => CommandBranch::Plain,
-            PmCommand::Hook(_)
-            | PmCommand::Log(crate::log::LogCommand::Snapshot(_)) => CommandBranch::Hook,
-            PmCommand::Log(crate::log::LogCommand::Checkpoint(args)) if args.trigger == pm_core::ctx_recovery::CheckpointTrigger::Compaction => {
-                CommandBranch::Hook
-            }
+            PmCommand::Hook(_) => CommandBranch::Hook,
             _ => CommandBranch::Sync,
         }
     }
@@ -600,7 +598,10 @@ fn r210_subcommands() -> Vec<Command> {
         "idea",
         vec![
             Command::new("list").arg(value("status").long("status").value_parser(IDEA_STATUS_DIRS)).arg(value("tag").long("tag")),
-            Command::new("new").arg(value("title").required(true)).arg(value("tag").long("tag")),
+            Command::new("new")
+                .arg(value("title").required(true))
+                .arg(value("text").value_name("글").allow_hyphen_values(true).help("무엇을 하려는가, 왜 끌리는가, 정하지 못한 것. `-` 면 표준 입력에서 읽는다"))
+                .arg(value("tag").long("tag")),
             Command::new("promote").arg(value("id").required(true)),
             Command::new("kill").arg(value("id").required(true)),
         ],
@@ -654,7 +655,7 @@ fn parse_r210(name: &str, m: &ArgMatches) -> Option<BoardCommand> {
             let (leaf, m) = m.subcommand().expect("idea 의 하위 명령은 필수");
             BoardCommand::Idea(match leaf {
                 "list" => IdeaCommand::List { status: text(m, "status"), tag: text(m, "tag") },
-                "new" => IdeaCommand::New { title: required(m, "title"), tag: text(m, "tag") },
+                "new" => IdeaCommand::New { title: required(m, "title"), text: text(m, "text"), tag: text(m, "tag") },
                 "promote" => IdeaCommand::Promote { id: required(m, "id") },
                 "kill" => IdeaCommand::Kill { id: required(m, "id") },
                 other => unreachable!("정의하지 않은 idea 하위 명령: {other}"),
@@ -711,7 +712,6 @@ pub fn command() -> Command {
         .infer_long_args(true)
         .args_override_self(true)
         .disable_help_subcommand(true)
-        .subcommand_required(true)
         .arg(value("home").long("home").value_name("경로").value_parser(clap::value_parser!(PathBuf)))
         .subcommand(board)
         .subcommand(config_cli::config_command())
@@ -723,6 +723,7 @@ pub fn command() -> Command {
         .subcommand(crate::delegate_cli::delegate_command())
         .subcommand(crate::log::log_command())
         .subcommand(crate::adr::adr_command())
+        .subcommand(crate::spike::spike_command())
         .subcommand(crate::domain::domain_command())
         .subcommand(crate::additional_reviewer::additional_reviewer_command())
         .subcommand(crate::ticket_finish::finish_command())
@@ -737,7 +738,10 @@ pub fn command() -> Command {
 pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, clap::Error> {
     let matches = command().try_get_matches_from(argv)?;
     let home = matches.get_one::<PathBuf>("home").cloned();
-    let (top, board) = matches.subcommand().expect("하위 명령은 필수");
+    // 명령을 모르는 사람이나 모델이 가장 먼저 치는 것이 `pm` 이다.
+    let Some((top, board)) = matches.subcommand() else {
+        return Ok(Invocation { home, command: PmCommand::Session(crate::session_cmd::SessionCommand::Next) });
+    };
     match top {
         "config" => return Ok(Invocation { home, command: config_cli::parse_config(board) }),
         "worktree" => return Ok(Invocation { home, command: config_cli::parse_worktree(board) }),
@@ -750,6 +754,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         crate::delegate_cli::DELEGATE_COMMAND => return Ok(Invocation { home, command: PmCommand::Delegate(crate::delegate_cli::parse_delegate(board)?) }),
         crate::log::LOG_COMMAND => return Ok(Invocation { home, command: crate::log::parse_log(board) }),
         crate::adr::ADR_COMMAND => return Ok(Invocation { home, command: crate::adr::parse_adr(board) }),
+        crate::spike::SPIKE_COMMAND => return Ok(Invocation { home, command: crate::spike::parse_spike(board) }),
         crate::domain::DOMAIN_COMMAND => return Ok(Invocation { home, command: crate::domain::parse_domain(board) }),
         crate::additional_reviewer::ADDITIONAL_REVIEWER_COMMAND => {
             return Ok(Invocation { home, command: PmCommand::AdditionalReviewer(crate::additional_reviewer::parse_additional_reviewer(board)) })
@@ -1050,7 +1055,6 @@ mod tests {
             &["board", "bogus"],
             &["board", "help"],
             &["board"],
-            &[],
             &["board", "list", "--home", "x"],
             &["board", "claim"],
             &["board", "claim", "T-0001", "T-0002"],
@@ -1165,8 +1169,8 @@ mod tests {
         (&["idea", "list", "--s", "open"], "cmd=\"idea\";idea_cmd=\"list\";status=\"open\";tag=null"),
         (&["idea", "list", "--status", "promoted"], "cmd=\"idea\";idea_cmd=\"list\";status=\"promoted\";tag=null"),
         (&["idea", "list", "--t", "x"], "cmd=\"idea\";idea_cmd=\"list\";status=null;tag=\"x\""),
-        (&["idea", "new", "제목"], "cmd=\"idea\";idea_cmd=\"new\";tag=null;title=\"제목\""),
-        (&["idea", "new", "제목", "--tag", "x,y"], "cmd=\"idea\";idea_cmd=\"new\";tag=\"x,y\";title=\"제목\""),
+        (&["idea", "new", "제목", "글"], "cmd=\"idea\";idea_cmd=\"new\";tag=null;text=\"글\";title=\"제목\""),
+        (&["idea", "new", "제목", "--tag", "x,y"], "cmd=\"idea\";idea_cmd=\"new\";tag=\"x,y\";text=null;title=\"제목\""),
         (&["idea", "promote", "0001"], "cmd=\"idea\";id=\"0001\";idea_cmd=\"promote\""),
         (&["idea", "kill", "-1"], "cmd=\"idea\";id=\"-1\";idea_cmd=\"kill\""),
         (&["reid", "T-0001", "T-0100"], "cmd=\"reid\";dry_run=false;new_id=\"T-0100\";old_id=\"T-0001\";task=null;user_ack=null"),
@@ -1281,8 +1285,8 @@ mod tests {
                         ("status", json(status.as_deref())),
                         ("tag", json(tag.as_deref())),
                     ]),
-                    IdeaCommand::New { title, tag } => {
-                        pairs.extend([("idea_cmd", json(Some("new"))), ("title", json(Some(title))), ("tag", json(tag.as_deref()))])
+                    IdeaCommand::New { title, text, tag } => {
+                        pairs.extend([("idea_cmd", json(Some("new"))), ("title", json(Some(title))), ("text", json(text.as_deref())), ("tag", json(tag.as_deref()))])
                     }
                     IdeaCommand::Promote { id } => pairs.extend([("idea_cmd", json(Some("promote"))), ("id", json(Some(id)))]),
                     IdeaCommand::Kill { id } => pairs.extend([("idea_cmd", json(Some("kill"))), ("id", json(Some(id)))]),
@@ -1375,7 +1379,7 @@ mod tests {
         };
         let table: [(&str, &str, &[&str], &[&str]); 9] = [
             ("idea", "list", &["status", "tag"], &[]),
-            ("idea", "new", &["tag"], &["title"]),
+            ("idea", "new", &["tag"], &["title", "글"]),
             ("idea", "promote", &[], &["id"]),
             ("idea", "kill", &[], &["id"]),
             ("prefix", "list", &[], &[]),
@@ -1532,8 +1536,6 @@ mod tests {
             &["hook", "git", "pre-commit", "--repo", "r"][..],
             &["hook", "claude", "ctx"],
             &["hook", "opencode", "tool"],
-            &["log", "snapshot"],
-            &["log", "checkpoint", "--trigger", "compaction"],
         ] {
             assert_eq!(branch(args), CommandBranch::Hook, "{args:?}");
         }
@@ -1552,7 +1554,7 @@ mod tests {
         ] {
             assert_eq!(branch(args), CommandBranch::Plain, "{args:?}");
         }
-        for args in [&["board", "list"][..], &["log", "checkpoint"], &["config", "whoami"], &["clean-tmp", "x"], &["bootstrap", "--task", "t"]] {
+        for args in [&["board", "list"][..], &["log", "tail"], &["config", "whoami"], &["clean-tmp", "x"], &["bootstrap", "--task", "t"]] {
             assert_eq!(branch(args), CommandBranch::Sync, "{args:?}");
         }
     }

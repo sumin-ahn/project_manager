@@ -11,10 +11,11 @@ use crate::paths::display;
 use crate::record_push::Edits;
 use crate::ticket_store::sorted_glob;
 use pm_core::adr_rules::{
-    adr_filename, adr_id, apply_lifecycle_backref, build_adr_file, build_decide_log_entry, insert_accepted_row,
+    adr_filename, adr_id, apply_lifecycle_backref, build_adr_file, insert_accepted_row,
     move_or_append_backref_row, AdrMeta, LifecycleVerb, ReadmeRuleError,
 };
 use pm_core::exit::{EngineError, PmError};
+use pm_core::log_entries::build_log_entry;
 use std::path::{Path, PathBuf};
 
 /// 번호가 있는 ADR 파일(`[0-9]*.md`).
@@ -23,6 +24,7 @@ const NUMBERED_GLOB: &str = "[0-9]*.md";
 #[derive(Debug, Clone, Default)]
 pub struct AdrInput {
     pub title: String,
+    pub summary: String,
     pub slug: String,
     pub scope: String,
     pub author: String,
@@ -109,6 +111,7 @@ pub fn plan_adr(
     let new_id = adr_id(number);
     let meta = AdrMeta {
         title: &input.title,
+        summary: &input.summary,
         scope: &input.scope,
         author: &input.author,
         date,
@@ -143,13 +146,13 @@ pub fn plan_adr(
     }
     let mut readme_text = insert_accepted_row(&edits.read_text(readme)?.unwrap_or_default(), number, &input.slug, &input.title, date, &input.tags).map_err(readme_rule)?;
     for (verb, target) in lifecycle_targets(input) {
-        readme_text = move_or_append_backref_row(&readme_text, target, &new_id, verb).map_err(readme_rule)?;
+        readme_text = move_or_append_backref_row(&readme_text, target, &new_id, verb, &input.summary).map_err(readme_rule)?;
     }
     edits.write_text(readme, &readme_text)?;
     let adr_path = decisions_dir.join(adr_filename(number, &input.slug));
     edits.write_text(&adr_path, &adr_text)?;
-    let log_entry = build_decide_log_entry(number, &input.title, date);
-    append_entry(edits, log_file, &format!("\n{log_entry}"))?;
+    let log_entry = build_log_entry("decide", None, &format!("[[{new_id}]] — {}", input.title), &input.summary, date);
+    append_entry(edits, log_file, &log_entry)?;
     Ok(AdrPlan { number, adr_path, adr_text, targets, log_entry })
 }
 
@@ -191,6 +194,7 @@ mod tests {
         fn input(&self, slug: &str, amends: &[u64]) -> AdrInput {
             AdrInput {
                 title: "원자화 결정".into(),
+                summary: "한 번에 쓴다".into(),
                 slug: slug.into(),
                 scope: "internal-process".into(),
                 author: "u/pm_1".into(),
@@ -264,10 +268,10 @@ mod tests {
         );
         let readme = std::fs::read_to_string(wiki.readme()).unwrap();
         assert!(readme.contains("|---|---|---|---|\n| [0062](0062-atomize.md) | 원자화 결정 | 2026-07-19 | v1.3.0, adr |\n\n## Amended"), "{readme}");
-        assert!(readme.contains("|---|---|---|---|\n| [0061](0061-target.md) | 대상 | [[ADR-0062]] | <개정 요약 — PM 서술> |\n\n## Superseded"), "{readme}");
+        assert!(readme.contains("|---|---|---|---|\n| [0061](0061-target.md) | 대상 | [[ADR-0062]] | 한 번에 쓴다 |\n\n## Superseded"), "{readme}");
         assert_eq!(
             std::fs::read_to_string(&wiki.log).unwrap(),
-            format!("{LOG}\n## [2026-07-19] decide | [[ADR-0062]] — 원자화 결정\n\n- <!-- PM: 결정 요약·발단·사용자 승인·메타 서술 -->\n")
+            format!("{LOG}\n## [2026-07-19] decide | [[ADR-0062]] — 원자화 결정\n\n한 번에 쓴다\n")
         );
     }
 

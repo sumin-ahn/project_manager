@@ -64,6 +64,7 @@ mod session_full_test;
 mod session_list;
 mod session_submit;
 mod task_args;
+pub mod spike;
 mod text_arg;
 pub mod ticket_finish;
 #[cfg(test)]
@@ -89,6 +90,7 @@ use pm_infra::guard::command_refusal;
 use pm_infra::home_lookup::{find_root, locate_root};
 use pm_infra::out::Out;
 use pm_infra::paths::home_at;
+use pm_infra::session_next::outside_lines;
 use pm_infra::session_store::{caller, session_home, sessions_in_env};
 use pm_pycompat::pyjson::{dumps, JsonLayout};
 use std::ffi::OsString;
@@ -175,6 +177,10 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
     if let PmCommand::Update(options) | PmCommand::Config(ConfigCommand::Update(options)) = &command {
         return update_command(options, home.as_deref(), cwd, env, out, clock, wrap_git);
     }
+    if matches!(command, PmCommand::Session(session_cmd::SessionCommand::Next)) && home.is_none() && find_root(cwd, None)?.is_none() {
+        outside_lines().iter().for_each(|line| out.line(line));
+        return Ok(Exit::Success);
+    }
     let root = locate_root(cwd, home.as_deref())?;
     // 세션과 시험의 명령은 슬롯에 `.project_manager` 가 있는 저장소에서 불러도 PM 홈의 기록을 쓴다.
     let home = if matches!(command, PmCommand::Session(_) | PmCommand::Board(BoardCommand::Regression(_) | BoardCommand::LiveTest(_))) { session_home(&root)? } else { home_at(&root, None, None)? };
@@ -200,6 +206,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         PmCommand::Delegate(command) => return delegate::run_delegate(&ctx, &command),
         PmCommand::Log(command) => return log::run_log(&ctx, &command),
         PmCommand::Adr(command) => return adr::run_adr(&ctx, &command),
+        PmCommand::Spike(command) => return spike::run_spike(&ctx, &command),
         PmCommand::Domain(command) => return domain::run_domain(&ctx, &command),
         PmCommand::AdditionalReviewer(args) => return additional_reviewer::cmd_additional_reviewer(&ctx, &args),
         PmCommand::Session(command) => return session_cmd::run(&ctx, &command),

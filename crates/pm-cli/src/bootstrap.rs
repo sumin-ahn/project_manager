@@ -7,7 +7,7 @@
 use crate::board::cmd_list;
 use crate::board_lint::cmd_lint;
 use crate::cli::{flag, value, LintArgs, ListArgs, PmCommand};
-use crate::session_cmd::{show_next_for_pm, show_unread, watch_over};
+use crate::session_cmd::{show_next_for_pm, show_other, show_unread, watch_over};
 use clap::error::ErrorKind;
 use clap::{ArgMatches, Command};
 use pm_core::areas_rules::registered_repos;
@@ -21,7 +21,7 @@ use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::process::InterruptGuard;
 use pm_infra::session_board::records_of;
 use pm_infra::stores::areas_rows;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::rc::Rc;
 
@@ -126,11 +126,18 @@ pub fn run(ctx: &Ctx, args: &BootstrapArgs) -> Result<Exit, PmError> {
     }
     let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     let request = BootstrapRequest { task: args.task.clone(), json: args.json, force: args.force };
-    let exit = run_bootstrap(ctx, &request, &board_read, &show_unread_to_pm, &|| guard.interrupted())?;
+    // 거절이면 보고를 내지 않아 이 함수가 불리지 않는다.
+    let reported = Cell::new(false);
+    let unread = |ctx: &Ctx, task: &str| {
+        reported.set(true);
+        show_unread_to_pm(ctx, task)
+    };
+    let exit = run_bootstrap(ctx, &request, &board_read, &unread, &|| guard.interrupted())?;
     if exit != Exit::Interrupted {
         watch_over(ctx, &args.task)?;
-        if !args.json {
+        if reported.get() {
             show_next_for_pm(ctx, &args.task)?;
+            show_other(ctx, records_of(ctx)?.named(&args.task, PM_NAME))?;
         }
     }
     Ok(exit)
@@ -139,10 +146,8 @@ pub fn run(ctx: &Ctx, args: &BootstrapArgs) -> Result<Exit, PmError> {
 #[cfg(test)]
 mod tests {
     //! Python `test_pm_bootstrap.py::test_task_reserved_name_rejected_at_cli`·`test_pm_bootstrap_lease.py::
-    //! test_bootstrap_task_invalid_name_rejected_rc1`(바꿔 옮김, 종료 코드 2)·`test_pm_bootstrap_card_parity.py::
-    //! test_definition_leaves_and_flags_exist_in_parser`(바꿔 옮김, `pm` clap 정의로).
+    //! test_bootstrap_task_invalid_name_rejected_rc1`(바꿔 옮김, 종료 코드 2).
     use crate::cli::{command, parse, PmCommand};
-    use pm_core::bootstrap_card::{ToolName, CARD_TASK_COMMANDS};
     use pm_core::identity_args::validate_task_name;
     use pm_core::platform::Os;
 
@@ -178,28 +183,5 @@ mod tests {
         assert_eq!(error.exit_code(), 2);
         let rendered = error.render().to_string();
         assert!(rendered.starts_with("error: 부적합 task 명 'code_1'") && rendered.contains("pm bootstrap"), "{rendered}");
-    }
-
-    /// 카드의 명령 줄마다 하위 명령 길과 플래그가 `pm` clap 정의에 있다. 이 슬롯에 등록되지 않은 하위 명령(`finish`·`handoff`·`log`·
-    /// `additional-reviewer`·`board regression` 밖 뒤 단계)은 건너뛴다.
-    #[test]
-    fn definition_leaves_and_flags_exist_in_parser() {
-        let root = command();
-        let mut checked = 0;
-        for record in CARD_TASK_COMMANDS {
-            let Some(mut current) = root.find_subcommand(record.tool.command()).cloned() else {
-                assert!(matches!(record.tool, ToolName::Finish | ToolName::Handoff | ToolName::Log | ToolName::AdditionalReviewer));
-                continue;
-            };
-            for part in record.subpath {
-                current = current.find_subcommand(part).unwrap_or_else(|| panic!("{:?} {part}", record.tool)).clone();
-            }
-            for flag in record.flags {
-                let long = flag.trim_start_matches("--");
-                assert!(current.get_arguments().any(|arg| arg.get_long() == Some(long)), "{:?} {flag}", record.subpath);
-            }
-            checked += 1;
-        }
-        assert!(checked >= 15, "{checked}");
     }
 }

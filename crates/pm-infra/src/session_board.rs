@@ -12,7 +12,7 @@ use crate::pool_store::{read_records, Records};
 use crate::record_push::{committed_text, Place};
 use crate::stores::{load_rounds, rounds_dir, RoundsLoadError};
 use crate::ticket_access::ticket_ownership;
-use crate::ticket_store::{find_ticket_exact, load_ticket};
+use crate::ticket_store::{find_ticket_exact, load_error, load_ticket};
 use pm_core::cluster_rules::ticket_cluster;
 use pm_core::design_rules::{design_gap, design_state, is_design_review, DesignGap, DESIGN_INVALID, DESIGN_REQUIRED, DESIGN_VALUE_FORMS};
 use pm_core::exit::{EngineError, PmError};
@@ -47,16 +47,24 @@ fn front_text(front: &Value, key: &str) -> Option<String> {
     front.get(key).filter(|value| value.truthy()).map(|value| py_strip(&py_str(value)).to_string()).filter(|text| !text.is_empty())
 }
 
+/// 티켓 파일의 머리말과 본문. 읽을 수 없으면 까닭이다. 어디서 읽어도 같은 글이라 한 티켓의 까닭이 두 번 나오지 않는다.
+pub(crate) fn read_ticket(ctx: &Ctx, path: &Path) -> Result<(Value, String), String> {
+    match load_ticket(path) {
+        Ok(read @ (Value::Map(_), _)) => Ok(read),
+        Ok(_) => Err(format!("{} 의 머리말을 읽을 수 없다. `pm board lint` 로 본다", shown(ctx, path))),
+        Err(error) => Err(format!("{} 를 읽을 수 없다. {}", shown(ctx, path), load_error(error).detail)),
+    }
+}
+
 impl TicketFacts {
     /// 티켓을 읽는다. 없거나 읽을 수 없으면 까닭이다.
     pub fn load(ctx: &Ctx, id: &str) -> Result<Result<TicketFacts, String>, EngineError> {
         let Some((status, path)) = find_ticket_exact(&ctx.home, id)? else {
             return Ok(Err(format!("{id} 티켓이 없다. `pm board list` 로 번호를 본다")));
         };
-        let front = match load_ticket(&path) {
-            Ok((front @ Value::Map(_), _)) => front,
-            Ok(_) => return Ok(Err(format!("{id} 의 머리말을 읽을 수 없다. `pm board lint` 로 본다"))),
-            Err(error) => return Ok(Err(format!("{id} 를 읽을 수 없다. {}", EngineError::from(crate::ticket_store::load_error(error)).detail))),
+        let front = match read_ticket(ctx, &path) {
+            Ok((front, _)) => front,
+            Err(problem) => return Ok(Err(problem)),
         };
         let text = read_text_keep_newlines(&path)?;
         let rounds = match load_rounds(&tickets_dir(&ctx.home), id) {

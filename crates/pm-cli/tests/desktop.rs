@@ -15,7 +15,9 @@ use engine_support::Mirror;
 use pm_core::engine_pin::{desktop_binary_name, staged_desktop_binary_name};
 #[cfg(unix)]
 use pm_core::engine_pin::EngineIdentity;
-use pm_core::manager_launch_rules::{manager_asset_name, manager_target, DesktopCopy, ManagerTarget};
+#[cfg(unix)]
+use pm_core::manager_launch_rules::WAIT_FOR_RELEASE;
+use pm_core::manager_launch_rules::{manager_asset_name, manager_target, DesktopCopy, ManagerTarget, SEE_LOG};
 use pm_core::platform::Os;
 use pm_core::release_rules::DEFAULT_RELEASE_BASE;
 #[cfg(unix)]
@@ -390,14 +392,14 @@ fn a_missing_release_or_asset_leaves_the_pm_folder_alone() {
     assert_eq!(run.code, 1, "{run:?}");
     assert_eq!(
         run.out,
-        format!("[중단] {ENGINE_REV} 릴리즈에 이 OS 의 관리자 자산 {} 이 없다 (있는 것: pm-desktop-other-x86_64, pm-x86_64-unknown-linux-musl).\n", asset_name())
+        format!("[중단] {ENGINE_REV} 릴리즈에 이 OS 의 관리자 자산 {} 이 없다 (있는 것: pm-desktop-other-x86_64, pm-x86_64-unknown-linux-musl).\n{WAIT_FOR_RELEASE}\n", asset_name())
     );
 
     let name = asset_name();
     lab.mirror.publish_with_sums(Some(ENGINE_REV), &[], &format!("{}  {name}\n", sha256_hex(b"z")));
     let run = lab.run();
     assert_eq!(run.code, 1, "{run:?}");
-    assert_eq!(run.out, format!("[중단] 내려받지 못했다: {DEFAULT_RELEASE_BASE}/download/{ENGINE_REV}/{name} (404)\n"));
+    assert_eq!(run.out, format!("[중단] 내려받지 못했다: {DEFAULT_RELEASE_BASE}/download/{ENGINE_REV}/{name} (404)\n{WAIT_FOR_RELEASE}\n"));
     assert_eq!(lab.data_tree(), ["install.lock"]);
     assert_eq!(lab.pm_dir_names(), before, "확인 전 이름을 남기지 않는다");
 }
@@ -459,15 +461,15 @@ fn early_ends_before_the_address_pass_their_lines() {
     let lab = Lab::new("desk-rc3");
     lab.place(&fake("rc 3 [중단] 창을 열 웹뷰가 없다 (가짜).|  sudo apt install -y 가짜-꾸러미", None));
     let run = lab.run();
-    assert_eq!((run.code, run.out.as_str()), (3, "[중단] 창을 열 웹뷰가 없다 (가짜).\n  sudo apt install -y 가짜-꾸러미\n"), "{run:?}");
+    assert_eq!((run.code, run.out.as_str()), (3, "[중단] 창을 열 웹뷰가 없다 (가짜).\n  sudo apt install -y 가짜-꾸러미\n  설치한 뒤 다시 부른다.\n"), "{run:?}");
     let lab = Lab::new("desk-early");
     lab.place(&fake("early0", None));
     let run = lab.run();
-    assert_eq!((run.code, run.out.clone()), (1, format!("[중단] 관리자가 주소를 알리기 전에 끝났다 (rc 0, 기록 {}).\n", lab.log().display())), "{run:?}");
+    assert_eq!((run.code, run.out.clone()), (1, format!("[중단] 관리자가 주소를 알리기 전에 끝났다 (rc 0, 기록 {}).\n{SEE_LOG}\n", lab.log().display())), "{run:?}");
     let lab = Lab::new("desk-rc5");
     lab.place(&fake("rc 5", None));
     let run = lab.run();
-    assert_eq!((run.code, run.out.clone()), (1, format!("[중단] 관리자가 rc 5 로 끝났다 (기록 {}).\n", lab.log().display())), "{run:?}");
+    assert_eq!((run.code, run.out.clone()), (1, format!("[중단] 관리자가 rc 5 로 끝났다 (기록 {}).\n{SEE_LOG}\n", lab.log().display())), "{run:?}");
 }
 
 /// 라이브러리 부족(Linux): 있던 파일은 M15 와 3·바이트 그대로·띄우기 0, 받은 파일은 M15 와 3·자리에 두지 않는다.
@@ -532,7 +534,7 @@ fn no_address_in_time_ends_the_manager() {
     let pids = lab.started();
     match result {
         Err(pm_infra::manager_launch::ManagerStop::Lines { lines, exit: pm_core::exit::Exit::Rejected }) => {
-            assert_eq!(lines, [format!("[중단] 0초 안에 관리자 주소가 나오지 않았다 (기록: {}).", place.log.display()), "  띄운 관리자는 끝냈다.".to_string()]);
+            assert_eq!(lines, [format!("[중단] 0초 안에 관리자 주소가 나오지 않았다 (기록: {}).", place.log.display()), "  띄운 관리자는 끝냈다.".to_string(), SEE_LOG.to_string()]);
         }
         other => panic!("{other:?}"),
     }
@@ -594,7 +596,7 @@ fn ctrl_c_together_with_an_early_end_keeps_the_lines_and_ends_with_130() {
     let run = lab.run();
     let interrupted = lines(&pm_core::manager_launch_rules::interrupted_lines(true));
     assert_eq!(run.code, 130, "{run:?}");
-    assert!(run.out == "[중단] 가짜 관리자 줄.\n" || run.out == interrupted, "{run:?}");
+    assert!(run.out == "[중단] 가짜 관리자 줄.\n  설치한 뒤 다시 부른다.\n" || run.out == interrupted, "{run:?}");
 }
 
 /// Ctrl+C: 주소를 기다리는 `pm` 에 SIGINT 가 오면 M18 두 줄과 130 이고 띄운 관리자는 남지 않는다.

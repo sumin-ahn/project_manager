@@ -231,9 +231,9 @@ fn assigning_starts_one_detached_watcher() {
 fn next_lines_name_what_can_be_done() {
     let lab = SessionLab::new("state-next");
     let text = lab.pm(Some("99990000-0000-4000-8000-0000000000ff"), &["session"]).ok();
-    assert_eq!(
-        text,
-        "이 세션은 등록하지 않았다.\n지금 할 수 있는 일\n  PM 으로 열기  `pm bootstrap --task <task>`\n  역할 등록     `pm session join <이름> --task <task>`\n"
+    assert!(
+        text.starts_with("이 세션은 등록하지 않았다.\n지금 할 수 있는 일\n  PM 으로 열기     main (닫힘): `pm bootstrap --task main`\n  역할 등록        `pm session join <이름> --task <task>`\n다른 일\n"),
+        "{text}"
     );
     lab.open_pm();
     std::fs::write(lab.board().join("tickets/claimed/T-0009-broken.md"), "머리말이 없다\n").unwrap();

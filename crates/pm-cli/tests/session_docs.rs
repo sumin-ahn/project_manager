@@ -359,3 +359,35 @@ fn a_document_that_could_not_be_pushed_is_sent_again() {
     lab.shell(PM_SESSION, "pm session end developer-web --force").ok();
     assert_eq!(lab.records().home_editing, [(doc, lab.row("pm").id)]);
 }
+
+/// 역할 세션의 제출도 PM 홈 문서의 규칙을 지난다. 확정한 조사, 손으로 확정한 조사는 그 이름과 함께 멈추고, 되돌리면 쓰던 조사가 올라간다.
+#[test]
+fn a_role_submit_keeps_the_home_doc_rules() {
+    let lab = SessionLab::new("docs-rules");
+    let spike = |name: &str| format!(".project_manager/wiki/raw/spikes/{name}-2026-12-01.md");
+    let (sealed, draft) = (spike("sealed"), spike("draft"));
+    let (sealed_text, draft_text) = ("---\nstatus: sealed (2026-12-01)\n---\n\n# 확정\n", "---\nstatus: draft\n---\n\n# 쓰던 것\n");
+    write(&lab.home.join(&sealed), sealed_text);
+    write(&lab.home.join(&draft), draft_text);
+    lab.add_remote();
+    lab.open_pm();
+    let architect = lab.assigned("architect", "T-0001");
+    let round = lab.round("T-0001/01-architect.md");
+    let head = std::fs::read_to_string(&round).unwrap().lines().next().unwrap().to_string();
+    lab.edit(&architect, &round, &format!("{head}\n\n## 경계 실측\n- 봤다\n\n## 무엇이 통과하면 끝인가\n- 빈 칸을 거절한다\n")).ok();
+    let edit = |rel: &str, text: &str| lab.edit(&architect, &lab.home.join(rel), text).ok();
+    let remote = || lab.slots.git(&lab.home_remote(), &["rev-parse", "main"]);
+    let at = remote();
+    edit(&sealed, &format!("{sealed_text}고침\n"));
+    edit(&draft, &format!("{draft_text}고침\n"));
+    let shown = lab.shell(&architect, "pm session submit").exits(1);
+    assert!(shown.contains(&format!("{sealed}: 확정한 조사는 고치지 않는다")) && !shown.contains(&draft), "{shown}");
+    edit(&sealed, sealed_text);
+    edit(&draft, sealed_text);
+    let shown = lab.shell(&architect, "pm session submit").exits(1);
+    assert!(shown.contains(&format!("{draft}: 조사는 명령으로 확정한다.")) && !shown.contains(&sealed), "{shown}");
+    assert_eq!(remote(), at);
+    edit(&draft, &format!("{draft_text}고침\n"));
+    lab.shell(&architect, "pm session submit").ok();
+    assert_eq!((lab.remote_text(&draft), lab.remote_text(&sealed)), (format!("{draft_text}고침\n"), sealed_text.to_string()));
+}

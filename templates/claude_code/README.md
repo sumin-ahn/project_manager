@@ -49,17 +49,16 @@ placeholder 표는 루트 [`docs/placeholders.md`](../../docs/placeholders.md).
 
 Claude Code의 native auto-compaction을 켠 채 사용한다. 메인 PM 세션의
 `PreToolUse`/`UserPromptSubmit` 훅은 컨텍스트가 warn·강화·final 구간에 들어갈 때
-`additionalContext`로 checkpoint 안내를 사이클당 한 번씩 주입한다. 모든 구간은 비차단이며 prompt,
-도구 실행, compaction을 거부하지 않는다. 압축 기록은 압축 이벤트가 아니라 같은 훅이 맡는다(압축
-이벤트 입력으로는 주 세션 압축과 서브에이전트 압축을 가를 수 없다). 압축 뒤 첫
-`PreToolUse`/`UserPromptSubmit`이 주 대화 기록 끝부분에서 새 압축 경계 항목(경계의 `uuid`)을 보고,
-경계마다 한 번 breadcrumb와 checkpoint 빈 양식을 남기고 엔진 `pm log snapshot`의 최종 텍스트를 `additionalContext`로
-주입한다. 기록 대상 task 는 이 세션이 `/pm-bootstrap --task <task>` 으로 연 task 다. 판정하지 못하면
+`additionalContext`로 티켓과 라운드에 없는 결정이나 사정을 `pm log add checkpoint` 로 적으라는 안내를 사이클당 한 번씩
+주입한다. 모든 구간은 비차단이며 prompt, 도구 실행, compaction을 거부하지 않는다. 압축 뒤에 넣는 글은 압축 이벤트가 아니라
+같은 훅이 맡는다(압축 이벤트 입력으로는 주 세션 압축과 서브에이전트 압축을 가를 수 없다). 압축 뒤 첫
+`PreToolUse`/`UserPromptSubmit`이 주 대화 기록 끝부분에서 새 압축 경계 항목(경계의 `uuid`)을 보고, 경계마다 한 번 맡은 일과
+복구 포인터가 든 글을 `additionalContext`로 주입한다. log 에는 아무것도 쓰지 않는다. 판정하지 못하면
 엔진 사유 한 줄을 `systemMessage`로 보인다. 서브에이전트의 도구 호출(훅 입력 `agent_id`)은 어떤
 상태도 바꾸지 않고 native compaction으로 독립 정리된다. 훅은 대화 기록을 끝에서부터 읽으므로(끝 약
 4 MiB) 기록이 커져도 호출마다 쓰는 메모리와 시간이 늘지 않는다.
 
-자동 빈 양식의 구간·서사 불릿은 PM이 채운다. instance-owned는 `settings.json`뿐이므로 기존 채택자는 자기 파일에 남은
+instance-owned는 `settings.json`뿐이므로 기존 채택자는 자기 파일에 남은
 압축 전·압축 후 이벤트 훅 항목을 지운다(CHANGELOG 안내).
 
 ## 출하 파일의 원본 (메인테이너)

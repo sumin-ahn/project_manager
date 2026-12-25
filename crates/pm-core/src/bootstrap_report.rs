@@ -4,7 +4,6 @@
 //! 모은 값(`Report`)을 받아 글만 만든다. 명령 표기는 `pm <명령>` 이다(5단계 P4). 앞 티켓 공용 글(검증 절의 정하는 명령, main-참조
 //! 해소 줄)은 그 함수의 글 그대로다. 훅 판 거절 줄(7단계)은 옮기지 않는다.
 
-use crate::bootstrap_card::{chain_policy, command_card_markdown, environment_line, POLICY_BASIS};
 use crate::bootstrap_rules::{
     bounded_warning_with_details, is_blocking_lint_line, lint_issue_lines, parse_lint_counts, LINT_REPRESENTATIVE_LIMIT,
 };
@@ -17,15 +16,12 @@ use regex::Regex;
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// 차수를 모를 때의 머리 표.
-const SESSION_LABEL_PLACEHOLDER: &str = "PM <?>차";
 /// 카운트 줄에서 앞세우는 상태.
 const COUNTS_LEADING_STATUSES: [&str; 1] = ["done"];
 /// 다른 창·강제 인계 글의 재료 목록에서 보이는 항목 수.
 pub const HANDOVER_MAX_ITEMS: usize = 5;
 /// 정체성 절 머리(끝 공백 하나까지 Python 과 같다).
 pub const TASK_IDENTITY_HEADER: &str = "### task identity surface ";
-const TASK_PM_STATE_POINTER_LABEL: &str = "pm_state (이 task·서술)";
 /// lint 막힘 경고 끝 줄.
 const LINT_OPT_IN: &str = "전체 진단(opt-in): `pm board lint --blocking`";
 
@@ -57,7 +53,7 @@ pub struct VerifySlot {
     pub value: Option<String>,
     pub source: Option<&'static str>,
     pub record: Option<RecordView>,
-    /// `verify_state_text` 의 글.
+    /// 전체 시험 상태의 글.
     pub text: String,
 }
 
@@ -81,8 +77,6 @@ pub struct FreshnessScope {
     pub pulled: bool,
     pub note: Option<String>,
     pub state: &'static str,
-    /// PM 홈 범위만 칸이 있다(Some). 값 None 은 board 폴더가 git 이 아닌 홈이다.
-    pub board_sync: Option<Option<Box<FreshnessScope>>>,
 }
 
 impl FreshnessScope {
@@ -97,6 +91,13 @@ impl FreshnessScope {
             note: self.note.clone(),
         }
     }
+}
+
+/// 시작할 때 원격에서 받은 기록 저장소. `problem` 은 받지 못한 까닭이다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Received {
+    pub label: &'static str,
+    pub problem: Option<String>,
 }
 
 /// board 폴더의 HEAD·dirty·ahead/behind.
@@ -118,6 +119,8 @@ pub struct GitSummary {
     pub task_cwd_slot: Option<String>,
     pub task_workspace_count: usize,
     pub board_git: Option<BoardGit>,
+    pub received: Vec<Received>,
+    /// 보유 슬롯의 최신 맞추기.
     pub freshness: Vec<FreshnessScope>,
     pub user_continuity: Option<String>,
 }
@@ -131,25 +134,13 @@ pub struct LogEntryView {
     pub body: String,
 }
 
-/// 차수·pm_state·할 일.
+/// 차수와 할 일.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HandoffContext {
-    pub session_num: Option<u64>,
-    pub session_stale: bool,
-    pub state_session_num: Option<u64>,
+    pub session_num: u64,
     /// 할 일 문서의 항목(JSON 그대로)과 그 줄 글.
     pub todos: Vec<JValue>,
     pub todo_lines: Vec<String>,
-    pub state_path: String,
-}
-
-/// 다른 활성 PM.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DashboardOthers {
-    /// 대시보드 절 `(task, 본문)`.
-    Dashboard(Vec<(String, String)>),
-    /// 대여 목록 `(task, slot)`.
-    Lease(Vec<(String, String)>),
 }
 
 /// 정체성 절의 슬롯 행.
@@ -191,8 +182,6 @@ pub struct TaskInfo {
     pub prefix: Option<String>,
     pub action: TaskAction,
     pub started: String,
-    /// `posix_path_text` 의 pm_state 경로.
-    pub pm_state_path: String,
     pub slot_set: Vec<SlotRow>,
 }
 
@@ -201,17 +190,12 @@ pub struct TaskInfo {
 pub struct Report {
     /// 머리 시각(`YYYY-MM-DD HH:MM KST`).
     pub timestamp: String,
-    pub os_label: String,
     pub board: BoardSummary,
     pub verify: VerifySummary,
     pub git: GitSummary,
     pub log_entry: Option<LogEntryView>,
     pub handoff: HandoffContext,
-    pub dashboard_others: Option<DashboardOthers>,
     pub task: TaskInfo,
-    /// 카드의 스킬 표기와 codex 절.
-    pub skill_prefix: String,
-    pub codex: bool,
 }
 
 /// 다른 창·강제 인계 글의 재료(읽기만 한 값).
@@ -219,7 +203,6 @@ pub struct Report {
 pub struct Handover {
     pub claimed: Vec<String>,
     pub delegate_runs: Vec<String>,
-    pub pm_state: String,
     pub last_log: Option<String>,
     pub slots: Vec<String>,
 }
@@ -288,26 +271,6 @@ pub fn blocking_lint_warning(lint_output: &str) -> Result<String, EngineError> {
 
 // ── 머리·board·git 줄 ────────────────────────────────────────────────────
 
-/// Python `_format_session_label`.
-pub fn session_label(session_num: Option<u64>) -> String {
-    session_num.map_or_else(|| SESSION_LABEL_PLACEHOLDER.to_string(), |num| format!("PM {num}차"))
-}
-
-/// Python `_format_stale_warning`.
-pub fn stale_warning(handoff: &HandoffContext) -> Option<String> {
-    handoff.session_stale.then(|| {
-        format!(
-            "⚠ pm_state stale (머신 간 미동기) — log 기준 PM {}차 우선 (pm_state 는 PM {}차)",
-            optional_number(handoff.session_num),
-            optional_number(handoff.state_session_num)
-        )
-    })
-}
-
-fn optional_number(value: Option<u64>) -> String {
-    value.map_or_else(|| "None".to_string(), |num| num.to_string())
-}
-
 fn ordered_counts(counts: &[(&'static str, u64)]) -> Vec<(&'static str, u64)> {
     let leading = counts.iter().filter(|(status, _)| COUNTS_LEADING_STATUSES.contains(status));
     let rest = counts.iter().filter(|(status, _)| !COUNTS_LEADING_STATUSES.contains(status));
@@ -347,18 +310,16 @@ fn verify_lines(verify: &VerifySummary) -> Vec<String> {
     lines
 }
 
-/// Python `_build_markdown`(보고 절).
-fn report_markdown(report: &Report) -> String {
+/// 사람이 읽는 보고 — 머리, 사용자 줄, task 절, Board, Git, 검증, 직전 인계, 열린 할 일(끝 줄바꿈 없음). 뒤에 지금 할 수 있는 일이 이어진다.
+pub fn build_markdown(report: &Report) -> String {
     let board = &report.board;
     let git = &report.git;
     let handoff = &report.handoff;
     let task = &report.task.name;
-    let mut lines = vec![
-        format!("## {} 부트스트랩 ({})", session_label(handoff.session_num), report.timestamp),
-        environment_line(&report.os_label),
-    ];
-    lines.extend(stale_warning(handoff));
+    let mut lines = vec![format!("## PM {}차 부트스트랩 ({})", handoff.session_num, report.timestamp)];
     lines.extend(git.user_continuity.clone());
+    lines.push(String::new());
+    lines.push(task_identity_markdown(&report.task));
     lines.push(String::new());
     lines.push("### Board".into());
     lines.push(board_counts_line(&board.counts, &board.counts_scope));
@@ -388,11 +349,13 @@ fn report_markdown(report: &Report) -> String {
         )),
         None => lines.push("- task 작업공간: 0개 — Git은 PM 홈 기준".into()),
     }
+    for received in &git.received {
+        if let Some(problem) = &received.problem {
+            lines.push(format!("- 받기 ({}): 하지 못함. {problem}", received.label));
+        }
+    }
     for scope in &git.freshness {
         lines.push(format!("- freshness ({}): {}", scope.label, format_freshness(&scope.judged())));
-        if let Some(Some(board_sync)) = &scope.board_sync {
-            lines.push(format!("  - {}: {}", board_sync.label, format_freshness(&board_sync.judged())));
-        }
     }
     if let Some(board_git) = &git.board_git {
         lines.push(format!("- board: {}", board_git_line(board_git)));
@@ -425,44 +388,6 @@ fn report_markdown(report: &Report) -> String {
         lines.push(String::new());
         lines.extend(handoff.todo_lines.iter().map(|line| format!("- {line}")));
     }
-    lines.push(String::new());
-    if let Some(others) = &report.dashboard_others {
-        lines.push("### 다른 활성 PM".into());
-        match others {
-            DashboardOthers::Dashboard(sections) => {
-                lines.push("(수정형 대시보드 — 각 슬롯 자기 기록·상세는 log/current.md)".into());
-                for (session, body) in sections {
-                    lines.push(String::new());
-                    lines.push(format!("**{session}**"));
-                    if !body.is_empty() {
-                        lines.push(body.clone());
-                    }
-                }
-            }
-            DashboardOthers::Lease(rows) => {
-                lines.push("(대시보드 부재 — 현행 lease 목록으로 대체)".into());
-                for (session, slot) in rows {
-                    lines.push(format!("- `{session}` · `{slot}`"));
-                }
-            }
-        }
-        lines.push(String::new());
-    }
-    lines.push("### 권장 첫 turn".into());
-    lines.push("PM 세션 시작합니다.".into());
-    let summary = board_count_parts(&board.counts, &board.counts_scope, " ").join(" / ");
-    lines.push(format!("- board: {summary}. lint {}.", board.lint));
-    if !report.verify.unset_repos.is_empty() {
-        lines.push(format!(
-            "- 검증 방법을 정하지 않은 저장소: {} — 저장소를 보고 후보를 제안해 사용자와 정한다.",
-            report.verify.unset_repos.join(", ")
-        ));
-    }
-    lines.push(format!(
-        "- (직전 세션 요약은 PM 손 — {} \"세션 식별\" 절 + log/current.md 마지막 handoff entry 참조)",
-        report.task.pm_state_path
-    ));
-    lines.push("- 무엇부터 갈까요? (위 열린 todo + open ticket 목록 보고 옵션 제시)".into());
     lines.join("\n")
 }
 
@@ -504,18 +429,7 @@ pub fn task_identity_markdown(task: &TaskInfo) -> String {
             ));
         }
     }
-    lines.push(format!("- {TASK_PM_STATE_POINTER_LABEL}: `{}`", task.pm_state_path));
     lines.join("\n")
-}
-
-/// Markdown 한 벌 — 보고, 빈 줄, 명령 카드, 빈 줄, 정체성 절(끝 줄바꿈 없음).
-pub fn build_markdown(report: &Report) -> String {
-    format!(
-        "{}\n\n{}\n\n{}",
-        report_markdown(report),
-        command_card_markdown(&report.task.name, &report.skill_prefix, report.codex),
-        task_identity_markdown(&report.task)
-    )
 }
 
 // ── JSON ─────────────────────────────────────────────────────────────────
@@ -536,16 +450,12 @@ fn opt_int(value: Option<i64>) -> JValue {
     value.map_or(JValue::Null, |number| JValue::Int(i128::from(number)))
 }
 
-fn opt_u64(value: Option<u64>) -> JValue {
-    value.map_or(JValue::Null, int)
-}
-
 fn obj(pairs: Vec<(&str, JValue)>) -> JValue {
     JValue::Obj(pairs.into_iter().map(|(key, value)| (key.to_string(), value)).collect())
 }
 
 fn scope_json(scope: &FreshnessScope) -> JValue {
-    let mut pairs = vec![
+    obj(vec![
         ("label", s(&scope.label)),
         ("dir", s(&scope.dir)),
         ("fetched", JValue::Bool(scope.fetched)),
@@ -557,18 +467,14 @@ fn scope_json(scope: &FreshnessScope) -> JValue {
         ("pulled", JValue::Bool(scope.pulled)),
         ("note", opt_s(scope.note.as_deref())),
         ("state", s(scope.state)),
-    ];
-    if let Some(board_sync) = &scope.board_sync {
-        pairs.push(("board_sync", board_sync.as_deref().map_or(JValue::Null, scope_json)));
-    }
-    obj(pairs)
+    ])
 }
 
 fn count_of(counts: &[(&'static str, u64)], status: &str) -> u64 {
     counts.iter().find(|(name, _)| *name == status).map_or(0, |(_, count)| *count)
 }
 
-/// Python `_build_json` 에 `task` 칸을 더한 값(환경의 `python`·`python_argv`·`python_source` 칸은 없다, D15).
+/// `--json` 의 값.
 pub fn build_json(report: &Report) -> JValue {
     let board = &report.board;
     let git = &report.git;
@@ -604,17 +510,6 @@ pub fn build_json(report: &Report) -> JValue {
     let log_entry = report.log_entry.as_ref().map_or(JValue::Null, |entry| {
         obj(vec![("date", s(&entry.date)), ("type", s(&entry.kind)), ("title", s(&entry.title)), ("body", s(&entry.body))])
     });
-    let dashboard = match &report.dashboard_others {
-        None => JValue::Null,
-        Some(DashboardOthers::Dashboard(sections)) => obj(vec![
-            ("mode", s("dashboard")),
-            ("others", JValue::Arr(sections.iter().map(|(session, body)| obj(vec![("session", s(session)), ("body", s(body))])).collect())),
-        ]),
-        Some(DashboardOthers::Lease(rows)) => obj(vec![
-            ("mode", s("lease")),
-            ("others", JValue::Arr(rows.iter().map(|(session, slot)| obj(vec![("session", s(session)), ("slot", s(slot))])).collect())),
-        ]),
-    };
     let task = &report.task;
     let slot_set = task
         .slot_set
@@ -632,20 +527,10 @@ pub fn build_json(report: &Report) -> JValue {
         .collect();
     obj(vec![
         ("timestamp", s(&report.timestamp)),
-        (
-            "environment",
-            obj(vec![("os", s(&report.os_label)), ("chain_policy", s(chain_policy(&report.os_label))), ("policy_basis", s(POLICY_BASIS))]),
-        ),
-        ("session_num", opt_u64(handoff.session_num)),
+        ("session_num", int(handoff.session_num)),
         (
             "handoff_context",
-            obj(vec![
-                ("session_num", opt_u64(handoff.session_num)),
-                ("session_stale", JValue::Bool(handoff.session_stale)),
-                ("state_session_num", opt_u64(handoff.state_session_num)),
-                ("todos", JValue::Arr(handoff.todos.clone())),
-                ("state_path", s(&handoff.state_path)),
-            ]),
+            obj(vec![("session_num", int(handoff.session_num)), ("todos", JValue::Arr(handoff.todos.clone()))]),
         ),
         (
             "board",
@@ -681,12 +566,15 @@ pub fn build_json(report: &Report) -> JValue {
                 ("task_cwd_slot", opt_s(git.task_cwd_slot.as_deref())),
                 ("task_workspace_count", int(git.task_workspace_count as u64)),
                 ("board_git", board_git),
+                (
+                    "received",
+                    JValue::Arr(git.received.iter().map(|received| obj(vec![("label", s(received.label)), ("problem", opt_s(received.problem.as_deref()))])).collect()),
+                ),
                 ("freshness", JValue::Arr(git.freshness.iter().map(scope_json).collect())),
                 ("user_continuity", opt_s(git.user_continuity.as_deref())),
             ]),
         ),
         ("log_last_entry", log_entry),
-        ("dashboard_others", dashboard),
         (
             "task",
             obj(vec![
@@ -694,8 +582,6 @@ pub fn build_json(report: &Report) -> JValue {
                 ("prefix", opt_s(task.prefix.as_deref())),
                 ("action", s(task.action.as_str())),
                 ("started", s(&task.started)),
-                ("pm_state_path", s(&task.pm_state_path)),
-                ("pm_state_exists", JValue::Bool(true)),
                 ("slot_set", JValue::Arr(slot_set)),
             ]),
         ),
@@ -716,13 +602,12 @@ fn join_capped(values: &[String]) -> String {
     }
 }
 
-/// Python `_render_handover(indent="  ")` — 이전 세션이 하던 것 여섯 줄.
+/// Python `_render_handover(indent="  ")` — 이전 세션이 하던 것 다섯 줄.
 pub fn handover_lines(handover: &Handover) -> String {
     [
         "  이전 세션이 하던 것(읽기만·복원 표시):".to_string(),
         format!("  - claim 중인 티켓: {}", join_capped(&handover.claimed)),
         format!("  - 돌려받지 않은 위임 준비: {}", join_capped(&handover.delegate_runs)),
-        format!("  - 서술 pm_state: {}", handover.pm_state),
         format!("  - 마지막 기록: {}", handover.last_log.as_deref().unwrap_or("(없음)")),
         format!("  - 보유 작업 폴더: {}", join_capped(&handover.slots)),
     ]
@@ -778,23 +663,8 @@ mod tests {
     use super::*;
 
     fn report() -> Report {
-        let scope = |label: &str, board_sync: Option<Option<Box<FreshnessScope>>>| FreshnessScope {
-            label: label.to_string(),
-            dir: "/h".into(),
-            fetched: true,
-            branch: Some("main".into()),
-            detached: false,
-            dirty: false,
-            ahead: Some(0),
-            behind: Some(0),
-            pulled: false,
-            note: None,
-            state: "최신",
-            board_sync,
-        };
         Report {
             timestamp: "2026-12-11 12:37 KST".into(),
-            os_label: "linux".into(),
             board: BoardSummary {
                 counts: crate::ticket_rules::STATUS_DIRS.iter().map(|status| (*status, 1)).collect(),
                 counts_scope: "task t1".into(),
@@ -810,104 +680,80 @@ mod tests {
                 task_cwd_slot: None,
                 task_workspace_count: 0,
                 board_git: None,
-                freshness: vec![scope("PM 홈", Some(Some(Box::new(scope("board 서브모듈", None)))))],
+                received: vec![Received { label: "PM 홈", problem: None }, Received { label: "board", problem: Some("board 의 원격에 닿지 못했다".into()) }],
+                freshness: Vec::new(),
                 user_continuity: None,
             },
             log_entry: None,
             handoff: HandoffContext {
-                session_num: Some(1),
-                session_stale: false,
-                state_session_num: Some(1),
+                session_num: 1,
                 todos: Vec::new(),
                 todo_lines: Vec::new(),
-                state_path: "/h/.project_manager/.local/tasks/t1/pm_state.md".into(),
             },
-            dashboard_others: None,
             task: TaskInfo {
                 name: "t1".into(),
                 prefix: None,
                 action: TaskAction::Resumed,
                 started: "2026-12-11T00:00:00+00:00".into(),
-                pm_state_path: "/h/.project_manager/.local/tasks/t1/pm_state.md".into(),
                 slot_set: Vec::new(),
             },
-            skill_prefix: "/".into(),
-            codex: false,
         }
     }
 
-    /// 보고·카드·정체성 절 차례, 정체성 절 머리의 끝 공백, 끝 줄바꿈 없음, 명령 표기.
+    /// 절의 차례. 직전 인계와 할 일이 끝에 있어 지금 할 수 있는 일이 바로 이어진다. 받지 못한 저장소만 까닭을 적는다.
     #[test]
-    fn markdown_sections_and_identity_header() {
-        let markdown = build_markdown(&report());
-        assert!(markdown.starts_with("## PM 1차 부트스트랩 (2026-12-11 12:37 KST)\n현재 환경: linux · chain_policy=and-if"));
-        let card = markdown.find("### 이 세션 커맨드 카드").unwrap();
-        let identity = markdown.find("\n### task identity surface \n").unwrap();
-        assert!(markdown.find("### 권장 첫 turn").unwrap() < card && card < identity);
-        assert!(markdown.contains("\n  - board 서브모듈: 최신\n"));
-        assert!(markdown.contains("`pm config task todo add t1 <할 일 한 줄>`"));
+    fn markdown_ends_with_the_last_handoff_and_todos() {
+        let mut value = report();
+        let markdown = build_markdown(&value);
+        assert!(markdown.starts_with("## PM 1차 부트스트랩 (2026-12-11 12:37 KST)\n\n### task identity surface \n"), "{markdown}");
+        let at: Vec<usize> = ["### task identity", "### Board", "### Git", "### 검증", "### log/current.md 마지막 entry", "### 열린 todo"].iter().map(|title| markdown.find(title).unwrap()).collect();
+        assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{at:?}");
+        assert!(markdown.contains("\n- 받기 (board): 하지 못함. board 의 원격에 닿지 못했다\n") && !markdown.contains("받기 (PM 홈)"));
         assert!(markdown.contains("`pm config alloc <repo> --task t1`"));
-        assert!(!markdown.contains("python3 .project_manager/tools") && !markdown.contains("python="));
-        assert!(!markdown.ends_with('\n'));
-        assert_eq!(session_label(None), "PM <?>차");
+        assert!(markdown.ends_with("(등록 전에 파일을 고치면 쓰기 판정이 경고를 붙인다)."), "{markdown}");
+        value.handoff.todo_lines = vec!["#1 첫 할 일 (등록 2026-12-11 · 0일째)".into()];
+        assert!(build_markdown(&value).ends_with("### 열린 todo\n\n- #1 첫 할 일 (등록 2026-12-11 · 0일째)"));
     }
 
-    /// JSON 의 환경 칸 셋(해석기 칸 없음)과 키 차례, 슬롯 범위의 `board_sync` 칸 없음.
     #[test]
-    fn json_environment_and_key_order() {
-        let mut value = report();
-        value.git.freshness.push(FreshnessScope { label: "작업 폴더 work/a_1".into(), board_sync: None, ..value.git.freshness[0].clone() });
-        let json = build_json(&value);
+    fn json_keys_and_received() {
+        let json = build_json(&report());
         let JValue::Obj(top) = &json else { panic!() };
         let keys: Vec<&str> = top.iter().map(|(key, _)| key.as_str()).collect();
-        assert_eq!(
-            keys,
-            ["timestamp", "environment", "session_num", "handoff_context", "board", "verify", "git", "log_last_entry", "dashboard_others", "task"]
-        );
-        let JValue::Obj(environment) = json.get("environment").unwrap() else { panic!() };
-        assert_eq!(environment.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["os", "chain_policy", "policy_basis"]);
-        let JValue::Arr(freshness) = json.get("git").unwrap().get("freshness").unwrap() else { panic!() };
-        assert!(freshness[0].get("board_sync").is_some() && freshness[1].get("board_sync").is_none());
+        assert_eq!(keys, ["timestamp", "session_num", "handoff_context", "board", "verify", "git", "log_last_entry", "task"]);
+        let received = pm_pycompat::pyjson::dumps(json.get("git").unwrap().get("received").unwrap(), pm_pycompat::pyjson::JsonLayout::OneLine);
+        assert_eq!(received, r#"[{"label": "PM 홈", "problem": null}, {"label": "board", "problem": "board 의 원격에 닿지 못했다"}]"#);
     }
 
-    /// 카운트 줄(done 먼저·이 task 꼬리표), 낡음 경고, board git 줄(upstream 없으면 ahead/behind 생략), 대시보드·할 일 절.
+    /// 카운트 줄(done 먼저·이 task 꼬리표), board git 줄(upstream 없으면 ahead/behind 생략).
     #[test]
-    fn counts_stale_board_git_and_sections() {
-        let mut value = report();
+    fn counts_and_board_git() {
         assert_eq!(
-            board_counts_line(&value.board.counts, "task t1"),
+            board_counts_line(&report().board.counts, "task t1"),
             "- done: 1 (task t1) / draft: 1 (task t1) / open: 1 (task t1) / claimed: 1 (task t1) / blocked: 1 (task t1) / discarded: 1 (task t1)"
         );
-        value.handoff.session_stale = true;
-        value.handoff.session_num = Some(5);
-        assert_eq!(stale_warning(&value.handoff).unwrap(), "⚠ pm_state stale (머신 간 미동기) — log 기준 PM 5차 우선 (pm_state 는 PM 1차)");
         let board_git = BoardGit { head: "abc1234".into(), dirty: true, ahead: None, behind: Some(1) };
         assert_eq!(board_git_line(&board_git), "HEAD abc1234 · dirty");
-        value.handoff.todo_lines = vec!["#1 첫 할 일 (등록 2026-12-11 · 0일째)".into()];
-        value.dashboard_others = Some(DashboardOthers::Lease(vec![("t2".into(), "work/code_2".into())]));
-        let markdown = build_markdown(&value);
-        assert!(markdown.contains("### 열린 todo\n\n- #1 첫 할 일 (등록 2026-12-11 · 0일째)\n\n### 다른 활성 PM\n(대시보드 부재 — 현행 lease 목록으로 대체)\n- `t2` · `work/code_2`\n\n### 권장 첫 turn"));
     }
 
-    /// 거절 글의 여섯 재료 줄과 목록 자르기(다섯 뒤 `외 N건`), (b) 의 `pm` 표기.
+    /// 거절 글의 다섯 재료 줄과 목록 자르기(다섯 뒤 `외 N건`), (b) 의 `pm` 표기.
     #[test]
     fn elsewhere_and_force_texts() {
         let handover = Handover {
             claimed: (1..=7).map(|n| format!("T-000{n}")).collect(),
             delegate_runs: Vec::new(),
-            pm_state: "/h/.project_manager/.local/tasks/t1/pm_state.md".into(),
             last_log: None,
             slots: vec!["work/a_1 (갈래: (미상·detached))".into()],
         };
         let refusal = elsewhere_refusal("t1", "", &handover);
         assert!(refusal.starts_with("[중단] task 't1' 에 **열린 세션 기록**이 있습니다 (task 시작: (미상))"));
         assert!(refusal.contains("\n  - claim 중인 티켓: T-0001, T-0002, T-0003, T-0004, T-0005 외 2건\n"));
-        assert!(refusal.contains("\n  - 돌려받지 않은 위임 준비: (없음)\n  - 서술 pm_state: /h/"));
+        assert!(refusal.contains("\n  - 돌려받지 않은 위임 준비: (없음)\n  - 마지막 기록: (없음)\n"));
         assert!(refusal.contains("(b) 그 세션이 끝난 것이면 기록을 닫으세요: pm config task close t1\n"));
-        assert_eq!(refusal.lines().count(), 11);
+        assert_eq!(refusal.lines().count(), 10);
         let notice = force_handover_notice("t1", "2026-12-11T00:00:00+00:00", &handover);
         assert!(notice.starts_with("[강제 인계] task 't1' 의 열린 기록(task 시작: 2026-12-11T00:00:00+00:00)을 이어받습니다"));
-        assert_eq!(notice.lines().count(), 7);
+        assert_eq!(notice.lines().count(), 6);
         assert!(archived_refusal("t2", &["t2-20261211".into()], "$").ends_with("`$pm-bootstrap --task t2` 로 재진입하세요."));
     }
 
@@ -924,16 +770,10 @@ mod tests {
         );
     }
 
-    /// Python `test_display_path_text_serializes_windows_path_as_posix`·`test_task_pm_state_pointer_is_posix_on_windows_path`·
-    /// `test_task_first_session_pointer_announced_on_windows_path` — Windows 경로의 pm_state 표기는 `/` 다(VM 확인 1).
     #[cfg(windows)]
     #[test]
     fn posix_path_text_on_windows() {
-        let path = Path::new(r"C:\h\.project_manager\.local\tasks\t1\pm_state.md");
-        assert_eq!(posix_path_text(path), "C:/h/.project_manager/.local/tasks/t1/pm_state.md");
-        let mut task = report().task;
-        task.pm_state_path = posix_path_text(path);
-        assert!(task_identity_markdown(&task).ends_with("- pm_state (이 task·서술): `C:/h/.project_manager/.local/tasks/t1/pm_state.md`"));
+        assert_eq!(posix_path_text(Path::new(r"C:\h\.project_manager\x.md")), "C:/h/.project_manager/x.md");
     }
 
     /// Unix 는 경로 글을 그대로 둔다(역사선은 파일 이름 글자다).

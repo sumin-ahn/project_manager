@@ -9,7 +9,7 @@
 
 use pm_core::bridge_rules::rewrite_line;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// 검사 글 하나 — 키(출하 파일은 뿌리 기준 `/` 경로, 뿌리 문서는 뿌리 상대 경로)와 개행을 LF 로 바꾼 글.
@@ -317,7 +317,7 @@ fn walk_command(root: &clap::Command, facade: &[&str], tokens: &[&str]) -> Resul
 }
 
 /// 문서 글에서 명령 문제를 모은다(`<키>:<줄 번호>: 사유`).
-fn command_problems(key: &str, text: &str, root: &clap::Command) -> Vec<String> {
+pub(crate) fn command_problems(key: &str, text: &str, root: &clap::Command) -> Vec<String> {
     let mut problems = Vec::new();
     for (line_no, segment) in execution_segments(text) {
         let tokens: Vec<&str> = segment.split_whitespace().collect();
@@ -340,6 +340,39 @@ fn documented_pm_commands_exist() {
         problems.extend(command_problems(&doc.key, &doc.text, &root));
     }
     assert!(problems.is_empty(), "{} 곳:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// 옛 상태 파일의 이름은 1.x 이전 코드(`bridge*`) 밖의 제품 코드와 `engine.manifest` 에 없다.
+#[test]
+fn the_old_state_file_is_only_known_to_the_1x_bridge() {
+    const NAME: &str = "pm_state";
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    let mut folders: Vec<PathBuf> = ["pm-core", "pm-infra", "pm-cli", "pm-pycompat"].iter().map(|name| root.join("crates").join(name).join("src")).collect();
+    let mut seen = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                folders.push(path);
+            } else if !name.starts_with("bridge") {
+                seen += 1;
+                if String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains(NAME) {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    assert!(seen > 100, "제품 코드를 찾지 못했다: {seen}");
+    let manifest = ".project_manager/engine.manifest";
+    let targets = ["claude_code", "codex", "opencode", "agy"].map(|target| root.join("templates").join(target).join(manifest));
+    for path in std::iter::once(root.join(manifest)).chain(targets) {
+        if std::fs::read_to_string(&path).unwrap().contains(NAME) {
+            found.push(path);
+        }
+    }
+    assert!(found.is_empty(), "{found:?}");
 }
 
 /// 명령 확인 자체가 어긋난 글을 잡는지(없는 하위 명령·없는 옵션) 보이는 자리. 맞는 글은 통과한다.
@@ -935,8 +968,8 @@ fn agents_md_fits_the_agy_rule_file_limit() {
 /// 출하 위키: domain 뼈대 둘이 있고 `_template.md` 는 머리말로 시작하며, 상대 링크는 그 트리에서 풀린다.
 #[test]
 fn shipped_wiki_has_domain_skeleton_and_resolvable_links() {
-    // 홈을 만든 뒤에 생기는 파일(출하하지 않는다).
-    const RUNTIME_TARGETS: [&str; 1] = ["pm_state.md"];
+    // 없앤 파일. 안내 글(`wiki/README.md`)의 줄은 스킬을 없앨 때 함께 지운다.
+    const REMOVED_TARGETS: [&str; 1] = ["pm_state.md"];
     for name in ["claude_code", "codex", "opencode", "agy"] {
         let wiki = format!("templates/{name}/.project_manager/wiki/");
         for file in ["README.md", "_template.md"] {
@@ -948,13 +981,12 @@ fn shipped_wiki_has_domain_skeleton_and_resolvable_links() {
         let body = template.splitn(3, "---").nth(2).unwrap_or("");
         assert!(pm_core::doc_pages::history_leadins(body).is_empty(), "{name}: domain _template.md 안내가 history 도입부로 잡힌다");
         let keys: BTreeSet<&str> = docs().iter().map(|doc| doc.key.as_str()).collect();
-        assert!(!keys.contains(format!("{wiki}pm_state.md").as_str()), "{name}: pm_state.md 를 출하하기 시작했다. 예외를 지운다");
         for page in docs_with(&wiki, ".md") {
             let dir = page.key.rsplit_once('/').unwrap().0.to_string();
             for target in relative_links(&page.text) {
                 let resolved = join_relative(&dir, &target);
                 let exists = keys.contains(resolved.as_str()) || keys.iter().any(|key| key.starts_with(&format!("{resolved}/")));
-                assert!(exists || RUNTIME_TARGETS.contains(&target.as_str()), "{}: 링크가 풀리지 않는다 {target}", page.key);
+                assert!(exists || REMOVED_TARGETS.contains(&target.as_str()), "{}: 링크가 풀리지 않는다 {target}", page.key);
             }
         }
     }

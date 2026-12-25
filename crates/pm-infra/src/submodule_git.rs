@@ -12,7 +12,8 @@ use crate::paths::display;
 use pm_core::exit::EngineError;
 use pm_core::slot_git_rules::{excerpt, parse_submodule_entries, porcelain_status_lines, SKIP_WORKTREE_TAG};
 use pm_core::worktree_records::SubmoduleStatus;
-use pm_pycompat::pyfmt::{py_repr_str, py_strip};
+use pm_pycompat::pyfmt::{py_repr_str, py_splitlines, py_strip};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// 분류 결과(`_classify_unset_submodules` 의 값).
@@ -28,6 +29,7 @@ const FLAG_UNINITIALIZED: char = '-';
 const FLAG_PINNED: char = ' ';
 /// `submodule status` 의 표시: 기록된 커밋과 다른 커밋이 꺼내져 있음.
 const FLAG_DRIFTED: char = '+';
+const SUBMODULE_STATUS: [&str; 3] = ["submodule", "status", "--recursive"];
 /// submodule 작업 트리의 git 표지(파일 또는 폴더).
 const GIT_MARKER: &str = ".git";
 
@@ -120,6 +122,26 @@ pub fn submodule_entries(tree: &Path, stdout: &str) -> Result<Vec<(char, String)
         entries.push((flag, path));
     }
     Ok(entries)
+}
+
+/// `_submodule_paths_in_tree` — `submodule status --recursive` 의 경로(superproject 상대) 가운데 초기화된 것, 중복 제거. 출력이 있는데
+/// 해석한 항목이 0 이면 `ValueError` 엔진 오류(첫 줄이 원인).
+pub fn tree_submodule_paths(git: &dyn GitRunner, tree: &Path) -> Result<Vec<String>, EngineError> {
+    let output = git.run(tree, &SUBMODULE_STATUS, &[], Some(BOARD_GIT_TIMEOUT))?;
+    if output.code != 0 {
+        return Err(called_process_error(tree, &SUBMODULE_STATUS, &output));
+    }
+    let entries = submodule_entries(tree, &output.stdout)?;
+    if entries.is_empty() && !py_strip(&output.stdout).is_empty() {
+        let first = py_splitlines(&output.stdout, false).into_iter().find(|line| !py_strip(line).is_empty()).unwrap_or_default();
+        return Err(EngineError::new(
+            "값 오류",
+            format!("submodule status --recursive 출력을 해석하지 못했다: {}", display(tree)),
+        )
+        .caused_by(first));
+    }
+    let mut seen = BTreeSet::new();
+    Ok(entries.into_iter().filter(|(flag, _)| *flag != FLAG_UNINITIALIZED).map(|(_, path)| path).filter(|path| seen.insert(path.clone())).collect())
 }
 
 fn kind_of<'k>(classified: &'k [(String, &'static str)], sub: &str) -> Option<&'k str> {
@@ -264,6 +286,30 @@ mod tests {
     use std::cell::RefCell;
     use std::path::Path;
     use std::time::Duration;
+
+    #[test]
+    fn submodule_discovery_reuses_shared_parser_requests_recursive_and_skips_uninit() {
+        let stdout = " 1111111111111111111111111111111111111111 vendor/a (heads/main)\n-2222222222222222222222222222222222222222 vendor/b\n\
++3333333333333333333333333333333333333333 libs/한 글 (v1)\n 1111111111111111111111111111111111111111 vendor/a (heads/main)\n\
+\x204444444444444444444444444444444444444444 vendor/empty\n";
+        // 꺼내진 것(` `·`+`)으로 두는 항목은 작업 트리에 `.git` 표지가 있다. `vendor/empty` 는 옛 git(2.25.1)이 빈 활성 submodule
+        // 폴더를 ` ` 로 적는 꼴이다: 폴더만 있고 `.git` 표지가 없으니 초기화 안 된 것으로 빠진다.
+        let dir = crate::tempdir::TempDir::new();
+        for sub in ["vendor/a", "libs/한 글"] {
+            std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+            std::fs::write(dir.path().join(sub).join(".git"), "gitdir: x\n").unwrap();
+        }
+        std::fs::create_dir_all(dir.path().join("vendor").join("empty")).unwrap();
+        let git = ScriptedGit::new().answer(&SUBMODULE_STATUS, move || ok(0, stdout, ""));
+        assert_eq!(tree_submodule_paths(&git, dir.path()).unwrap(), ["vendor/a", "libs/한 글"]);
+        let empty = ScriptedGit::new().answer(&SUBMODULE_STATUS, || ok(0, "", ""));
+        assert!(tree_submodule_paths(&empty, Path::new("/wt")).unwrap().is_empty());
+        let garbage = ScriptedGit::new().answer(&SUBMODULE_STATUS, || ok(0, "\nnonsense\n", ""));
+        let error = tree_submodule_paths(&garbage, Path::new("/wt")).unwrap_err();
+        assert_eq!((error.kind.as_str(), error.causes.as_slice()), ("값 오류", ["nonsense".to_string()].as_slice()));
+        let failing = ScriptedGit::new().answer(&SUBMODULE_STATUS, || ok(128, "", ""));
+        assert_eq!(tree_submodule_paths(&failing, Path::new("/wt")).unwrap_err().kind, "명령 실패");
+    }
 
     /// Python `_SubmoduleGit` — submodule 마다 (브랜치 위인가, dirty 인가). `submodule status` 는 ` <sha> <경로>` 줄들.
     struct SubmoduleGit {

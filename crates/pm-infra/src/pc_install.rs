@@ -699,7 +699,7 @@ mod tests {
         // 홈을 정하지 못하면 자리 거절.
         let no_home = Env::from_pairs([("HOME", ""), ("PATH", "/bin")]);
         let Err(PmError::Reject(text)) = plan_pc_install(&no_home, root, &running, None) else { panic!("자리 거절이 아니다") };
-        assert_eq!(text, "[중단] pm 을 설치할 자리를 정하지 못했다 (홈 폴더를 알 수 없다).");
+        assert_eq!(text, "[중단] pm 을 설치할 자리를 정하지 못했다 (홈 폴더를 알 수 없다).\n  HOME 을 이 사용자의 홈 폴더로 정하고 다시 부른다.");
     }
 
     /// F-006: 설치 폴더를 다른 글로 가리키는 PATH 항목(링크로 이어진 홈 경로)이 앞에 있으면 그 자리의 pm 은 설치본 자신이라 가림이

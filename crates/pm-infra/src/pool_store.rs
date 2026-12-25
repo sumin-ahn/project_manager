@@ -500,7 +500,7 @@ mod tests {
     fn edits_preserve_sibling_leases_collection() {
         let (_d, home) = home();
         seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}]}"#);
-        let task = Task { name: "job1".into(), prefix: None, started: "t".into(), closed_session: None, extra: Vec::new() };
+        let task = Task { name: "job1".into(), prefix: None, started: "t".into(), extra: Vec::new() };
         edit_records(&home, |records| Ok(records.tasks.push(task))).unwrap();
         assert_eq!(
             dumps(&json(&written(&home)), JsonLayout::OneLine),
@@ -587,7 +587,7 @@ mod tests {
         write_leases(&home, &[]).unwrap();
         assert_eq!(dumps(&json(&written(&home)), JsonLayout::OneLine), r#"{"tasks": [], "z": 1, "leases": []}"#);
         seed(&home, r#"{"z": 1, "leases": [], "a": 2}"#);
-        let task = Task { name: "가".into(), prefix: Some("P".into()), started: "t".into(), closed_session: None, extra: Vec::new() };
+        let task = Task { name: "가".into(), prefix: Some("P".into()), started: "t".into(), extra: Vec::new() };
         edit_records(&home, |records| Ok(records.tasks.push(task))).unwrap();
         write_leases(&home, &[]).unwrap();
         assert_eq!(

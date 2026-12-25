@@ -1,29 +1,8 @@
-//! 세션 정체성의 출처와 하네스 세션이 연 task 찾기 (Python `domain/session_identity.py` 의 `IDENTITY_SOURCE_*`·`session_task`).
+//! 하네스 세션이 연 task 찾기 (Python `domain/session_identity.py` 의 `session_task`).
 
 use crate::session_rules::PM_NAME;
 use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyjson::JValue;
-
-/// 핸드오프·완료 기록의 무인자 정체성이 어디서 왔는가.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IdentitySource {
-    /// 현재 폴더가 대여 행의 슬롯 안.
-    CwdLease,
-    /// 활성 task 가 하나뿐.
-    SingleActiveTask,
-    Unresolved,
-}
-
-impl IdentitySource {
-    /// 사람에게 보이는 출처 글(Python 상수 값).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            IdentitySource::CwdLease => "cwd→lease",
-            IdentitySource::SingleActiveTask => "단일 활성 task",
-            IdentitySource::Unresolved => "정체성 미해소",
-        }
-    }
-}
 
 /// 세션 task 를 찾지 못한 까닭(Python `SESSION_TASK_REASON_*`).
 #[derive(Clone, Debug, PartialEq, Eq)]

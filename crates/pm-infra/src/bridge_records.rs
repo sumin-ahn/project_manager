@@ -8,27 +8,25 @@
 
 use crate::board_git;
 use crate::bridge::CloneReport;
-use crate::clock::{iso_utc_auto, now_utc, today_local};
+use crate::clock::{iso_utc_auto, now_utc};
 use crate::codex_observation::{audit_paths, observation_dir, replace_observation_file, with_observation_lock, OBSERVATION_FILE_NAME};
 use crate::ctx::Ctx;
 use crate::delegate_copy_store::{pm_home_root, replace_record, sorted_row, with_record_lock};
 use crate::delegate_records::{check_row, record_path};
 use crate::fs::{force_unlink, is_absent, is_dir, read_bytes, read_text, FsError};
 use crate::install_files::{backup_before_inplace_edit, DestRoot};
-use crate::paths::{areas_file, display, leases_file, log_file, slot_path, task_pm_state_file, task_todo_file, tasks_dir, tickets_dir};
+use crate::paths::{areas_file, display, leases_file, slot_path, task_todo_file, tasks_dir, tickets_dir};
 use crate::pool_store::{read_records_raw, read_tasks, with_lease_lock, write_records_raw};
 use crate::random::uuid4_hex;
 use crate::record_push::{changed_paths, has_unsent, push_record, Place, Planned};
 use crate::review_rounds::{read_records_raw as read_round_records_raw, round_record_lock, round_record_path, write_records};
 use crate::ticket_store::{canonical_ticket_id, sorted_glob, ticket_files};
-use crate::task_store::{ensure_task_pm_state, with_task_todo_lock, write_todo_doc_at, ENDED_DIR_NAME};
+use crate::task_store::{with_task_todo_lock, write_todo_doc_at, ENDED_DIR_NAME};
 use pm_core::bridge_rules::{
     convert_round_records, merge_old_round_records, old_row_cluster, rust_unreadable_json_line, RoundNotes, BRIDGE_CLOSE_REASON,
 };
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
-use pm_core::handoff_text::update_session_window;
-use pm_core::session_history::task_log_highest_session;
 use pm_core::task_rules::todo_created_at;
 use pm_pycompat::pyfmt::{py_repr_str, py_splitlines, py_strip};
 use pm_pycompat::pyjson::{dumps, loads, py_str_value, JValue, JsonLayout};
@@ -38,10 +36,6 @@ use std::path::{Path, PathBuf};
 /// 대여 기록의 옛 칸(B22) — 대여 행과 task 행.
 const OLD_LEASE_KEYS: [&str; 2] = ["branch", "pid"];
 const OLD_TASK_KEYS: [&str; 4] = ["open", "pid", "todos", "session"];
-const CLOSED_SESSION_KEY: &str = "closed_session";
-/// B25 가 핸드오프의 세션 구간 고치기를 미리 돌려 볼 때의 차수와 요약(쓰지 않는다).
-const WINDOW_CHECK_SESSION: u64 = 1;
-const WINDOW_CHECK_SUMMARY: &str = "다리 확인";
 /// 옛 시험 기록의 이름(B26). 작업공간 기록은 `regression-workspace-<64자 16진>.json` 이다.
 const OLD_TEST_RECORDS: [&str; 2] = ["regression.json", "live-test.json"];
 const WORKSPACE_REGRESSION_HEAD: &str = "regression-workspace-";
@@ -89,11 +83,10 @@ impl Run<'_> {
     }
 }
 
-/// C6 뒤의 기록 항목 B22~B33. `v1_clone` 은 C1 앞 local.conf 에 v1 표지 키가 있었는가, `backup_root` 는 실행의 백업 뿌리(홈 기준).
-pub(crate) fn clone_records(ctx: &Ctx, v1_clone: bool, backup_root: &str, report: &mut CloneReport) -> Result<(), PmError> {
+/// C6 뒤의 기록 항목 B22~B33. `backup_root` 는 실행의 백업 뿌리(홈 기준).
+pub(crate) fn clone_records(ctx: &Ctx, backup_root: &str, report: &mut CloneReport) -> Result<(), PmError> {
     let run = Run { ctx, root: DestRoot::pin(&ctx.home.root).map_err(engine)?, backup_root, at: now_utc(ctx.clock) };
-    let tasks = lease_record(&run, v1_clone, report)?;
-    pm_states(&run, &tasks, report)?;
+    let tasks = lease_record(&run, report)?;
     old_test_records(&run, report)?;
     delegate_record(&run, report)?;
     old_round_records(&run, report)?;
@@ -188,7 +181,7 @@ pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
     Ok(lines)
 }
 
-// ── B22·B23 대여 기록 ──
+// ── B22 대여 기록 ──
 
 /// 객체 행들(배열 칸이 아니면 빈 목록).
 fn object_rows<'a>(top: &'a mut [(String, JValue)], key: &str) -> Vec<&'a mut Vec<(String, JValue)>> {
@@ -203,94 +196,32 @@ fn drop_keys(fields: &mut Vec<(String, JValue)>, keys: &[&str]) -> bool {
     fields.len() != before
 }
 
-/// v1 클론의 닫힌 task 행에 log 최고 차수를 닫은 차수로 넣는다(B23). 넣은 (이름, 차수).
-fn fill_closed_sessions(top: &mut [(String, JValue)], log: Option<&str>) -> Result<Vec<(String, u64)>, PmError> {
-    let mut filled = Vec::new();
-    let Some(log) = log else { return Ok(filled) };
-    for fields in object_rows(top, "tasks") {
-        let get = |key: &str| fields.iter().find(|(name, _)| name == key).map(|(_, value)| value);
-        let closed = matches!(get("session"), Some(JValue::Str(session)) if session.is_empty()) && get(CLOSED_SESSION_KEY).is_none();
-        let Some(JValue::Str(name)) = get("name").cloned() else { continue };
-        if !closed {
-            continue;
-        }
-        let Some(number) = task_log_highest_session(log, &name)? else { continue };
-        let at = fields.iter().position(|(key, _)| key == "started").map_or(fields.len(), |index| index + 1);
-        fields.insert(at, (CLOSED_SESSION_KEY.to_string(), JValue::Int(i128::from(number))));
-        filled.push((name, number));
-    }
-    Ok(filled)
-}
-
-/// B22(옛 칸 지움)와 B23(v1 클론의 닫은 차수). 등록 task 이름을 돌려준다(뒤 항목이 쓴다).
-fn lease_record(run: &Run, v1_clone: bool, report: &mut CloneReport) -> Result<Vec<String>, PmError> {
+/// B22(옛 칸 지움). 등록 task 이름을 돌려준다(뒤 항목이 쓴다).
+fn lease_record(run: &Run, report: &mut CloneReport) -> Result<Vec<String>, PmError> {
     let home = &run.ctx.home;
     if !exists(&leases_file(home))? {
         return Ok(Vec::new());
     }
-    let log = if v1_clone {
-        match read_text(&log_file(home)) {
-            Ok(text) => Some(text),
-            Err(FsError::Io { error, .. }) if is_absent(&error) => None,
-            Err(error) => return Err(engine(error)),
-        }
-    } else {
-        None
-    };
     let mut probe = read_records_raw(home).map_err(EngineError::from).map_err(engine)?;
-    if lease_changes(&mut probe, log.as_deref())?.is_none() {
+    if lease_changes(&mut probe).is_none() {
         return Ok(read_tasks(home).map_err(EngineError::from).map_err(engine)?.into_iter().map(|task| task.name).collect());
     }
     with_lease_lock(home, || {
         let mut top = read_records_raw(home).map_err(EngineError::from)?;
-        if let Some(LeaseChanges { leases, tasks, filled }) = lease_changes(&mut top, log.as_deref())? {
+        if let Some((leases, tasks)) = lease_changes(&mut top) {
             let backup = run.backup(&leases_file(home))?;
             write_records_raw(home, &top)?;
-            if leases + tasks > 0 {
-                report.changed.push(format!("  [클론] 대여 기록 옛 칸 지움: 대여 {leases}행, task {tasks}행 (백업: {backup})"));
-            }
-            for (name, number) in &filled {
-                report.changed.push(format!("  [클론] 닫은 차수 채움: {name}={number}"));
-            }
+            report.changed.push(format!("  [클론] 대여 기록 옛 칸 지움: 대여 {leases}행, task {tasks}행 (백업: {backup})"));
         }
         Ok(read_tasks(home).map_err(EngineError::from)?.into_iter().map(|task| task.name).collect())
     })
 }
 
-/// B22·B23 을 적용한 결과 — 옛 칸을 지운 대여 행 수, task 행 수, 채운 (이름, 닫은 차수).
-struct LeaseChanges {
-    leases: usize,
-    tasks: usize,
-    filled: Vec<(String, u64)>,
-}
-
-/// 대여 기록에 B22·B23 을 적용한다. 바꾼 것이 없으면 None.
-fn lease_changes(top: &mut [(String, JValue)], log: Option<&str>) -> Result<Option<LeaseChanges>, PmError> {
+/// 옛 칸을 지운 대여 행 수와 task 행 수. 바꾼 것이 없으면 None.
+fn lease_changes(top: &mut [(String, JValue)]) -> Option<(usize, usize)> {
     let leases = object_rows(top, "leases").into_iter().map(|fields| drop_keys(fields, &OLD_LEASE_KEYS)).filter(|dropped| *dropped).count();
-    // 닫은 차수 채우기는 옛 `session` 칸으로 닫힌 task 를 안다. 채운 뒤에 그 칸을 지운다.
-    let filled = fill_closed_sessions(top, log)?;
     let tasks = object_rows(top, "tasks").into_iter().map(|fields| drop_keys(fields, &OLD_TASK_KEYS)).filter(|dropped| *dropped).count();
-    Ok((leases + tasks > 0 || !filled.is_empty()).then_some(LeaseChanges { leases, tasks, filled }))
-}
-
-// ── B24·B25 pm_state ──
-
-/// B24(없으면 틀에서 만듦)와 B25(핸드오프가 읽지 못하는 세션 구간이면 알림, 쓰지 않음).
-fn pm_states(run: &Run, tasks: &[String], report: &mut CloneReport) -> Result<(), PmError> {
-    let home = &run.ctx.home;
-    let today = today_local(run.ctx.clock)?;
-    for name in tasks {
-        let path = task_pm_state_file(home, name);
-        if !exists(&path)? {
-            ensure_task_pm_state(home, name, run.ctx.clock)?;
-            report.changed.push(format!("  [클론] pm_state 만듦: {}", display(&path)));
-        }
-        let text = read_text(&path).map_err(engine)?;
-        if let Err(error) = update_session_window(&text, WINDOW_CHECK_SESSION, &today, WINDOW_CHECK_SUMMARY) {
-            report.notices.push(format!("  [알림] 핸드오프가 읽지 못하는 pm_state: {} — {}", display(&path), error.detail));
-        }
-    }
-    Ok(())
+    (leases + tasks > 0).then_some((leases, tasks))
 }
 
 // ── B26 옛 시험 기록 ──
@@ -708,12 +639,12 @@ fn todo_created(run: &Run, tasks: &[String], report: &mut CloneReport) -> Result
 
 #[cfg(test)]
 mod tests {
-    //! 기록 항목 B22~B33 의 단위 시험(설계 TS1: I1~I5, 항목마다 옛 꼴 → 새 꼴, 출력 줄, 백업, 두 번째 실행 0).
+    //! 기록 항목의 단위 시험(설계 TS1: I1~I5, 항목마다 옛 꼴 → 새 꼴, 출력 줄, 백업, 두 번째 실행 0).
     use super::*;
     use crate::clock::{FixedUtcClock, UtcInstant};
     use crate::git::scripted::ScriptedGit;
     use crate::out::{Encoding, Out, Sink};
-    use crate::paths::{home_at, task_pm_state_template_file};
+    use crate::paths::home_at;
     use crate::tempdir::TempDir;
     use pm_core::bridge_rules::BRIDGE_CLOSE_REASON;
     use pm_pycompat::pyjson::loads;
@@ -723,7 +654,6 @@ mod tests {
     const AT_TEXT: &str = "2026-12-21T05:06:07+00:00";
     const BACKUP_ROOT: &str = ".pm_import_backups/2026-12-21";
     const RUN_ID: &str = "0123456789abcdef0123456789abcdef";
-    const TEMPLATE: &str = "{{DATE}}\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n";
 
     struct Fixture {
         dir: TempDir,
@@ -759,11 +689,11 @@ mod tests {
         }
 
         /// 기록 항목을 한 번 돌린 결과.
-        fn run(&self, v1_clone: bool) -> Result<CloneReport, PmError> {
+        fn run(&self) -> Result<CloneReport, PmError> {
             let root = self.root();
             let ctx = Ctx { home: home_at(&root, None, None).unwrap(), cwd: &root, env: &self.env, git: &self.git, out: &self.out, clock: &FixedUtcClock(AT) };
             let mut report = CloneReport::default();
-            clone_records(&ctx, v1_clone, BACKUP_ROOT, &mut report)?;
+            clone_records(&ctx, BACKUP_ROOT, &mut report)?;
             Ok(report)
         }
 
@@ -787,12 +717,6 @@ mod tests {
                 let bytes = std::fs::read(name.split('/').fold(base.clone(), |path, part| path.join(part))).unwrap();
                 (name, bytes)
             }).collect()
-        }
-
-        fn template(&self) {
-            let path = task_pm_state_template_file(&home_at(&self.root(), None, None).unwrap());
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, TEMPLATE).unwrap();
         }
 
         fn copy(&self, name: &str) -> String {
@@ -820,11 +744,9 @@ mod tests {
         )
     }
 
-    /// v2 새 꼴 기록 전부(대여·task·pm_state·회귀·위임·리뷰·관측·할 일).
+    /// v2 새 꼴 기록 전부(대여·task·회귀·위임·리뷰·관측·할 일).
     fn new_shape_home(fixture: &Fixture) {
-        fixture.template();
         fixture.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [{"slot": "work/app_1", "repo": "app", "session": "", "started": "t", "state": "idle"}], "tasks": [{"name": "main", "prefix": null, "started": "t", "closed_session": 2}]}"#);
-        fixture.write(".project_manager/.local/tasks/main/pm_state.md", "2026-12-01\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - (아직 완료된 task 세션 없음)\n");
         fixture.write(".project_manager/.local/tasks/main/todo.json", "{\n  \"next_id\": 2,\n  \"todos\": [{\"id\": 1, \"text\": \"t\", \"created\": \"2026-12-01T00:00:00+00:00\"}]\n}\n");
         let row = old_row("T-0001", &fixture.copy("a.md"), Some("2026-01-02T00:00:00+00:00")).replace(r#""collected_at""#, r#""cluster":"C-T-0001","collected_at""#);
         fixture.write(".project_manager/.local/delegate-rounds.jsonl", &format!("{row}\n"));
@@ -833,65 +755,33 @@ mod tests {
         fixture.write(".project_manager/.local/regression-old-task.json", "{\"scope\": \"x\"}");
     }
 
-    /// I1: 새 꼴 기록만 있는 홈에서는 바뀐 파일(잠금 파일 포함)·백업·출력 0 이다. v1 클론으로 돌려도 같다.
+    /// I1: 새 꼴 기록만 있는 홈에서는 바뀐 파일(잠금 파일 포함)·백업·출력 0 이다.
     #[test]
     fn new_shape_records_change_nothing() {
         let fixture = Fixture::new();
         new_shape_home(&fixture);
         let before = fixture.local_tree();
-        for v1 in [false, true] {
-            let report = fixture.run(v1).unwrap();
-            assert_eq!((report.changed.clone(), report.notices.clone()), (Vec::<String>::new(), Vec::<String>::new()));
-        }
+        let report = fixture.run().unwrap();
+        assert_eq!((report.changed, report.notices), (Vec::<String>::new(), Vec::<String>::new()));
         assert_eq!(fixture.local_tree(), before);
         assert!(fixture.backups().is_empty());
     }
 
-    /// B22·B23: 옛 칸을 지우고(대여 branch·pid, task open·pid·todos·session), v1 클론에서만 닫힌 task 행에 log 최고 차수를 닫은 차수로 넣는다.
+    /// B22: 옛 칸을 지운다(대여 branch·pid, task open·pid·todos·session).
     #[test]
-    fn lease_record_old_fields_and_closed_session() {
+    fn lease_record_old_fields_are_dropped() {
         let fixture = Fixture::new();
-        fixture.template();
         let leases = r#"{"leases": [{"slot": "work/app_1", "repo": "app", "branch": "x", "pid": 1, "state": "idle"}], "tasks": [{"name": "main", "prefix": null, "session": "", "started": "t", "open": false, "pid": 2, "todos": []}, {"name": "live", "prefix": null, "session": "s1", "started": "t"}]}"#;
         fixture.write(".project_manager/.local/worktree-leases.json", leases);
-        fixture.write(".project_manager/wiki/log/current.md", "# log\n\n## [2026-12-01] handoff | PM 4차 (task:main) → 다음\n## [2026-12-02] handoff | PM 9차 (task:live) → 다음\n");
-        for name in ["main", "live"] {
-            fixture.write(&format!(".project_manager/.local/tasks/{name}/pm_state.md"), "2026-12-01\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - (아직 완료된 task 세션 없음)\n");
-        }
-        let report = fixture.run(false).unwrap();
+        let report = fixture.run().unwrap();
         assert_eq!(report.changed, [format!("  [클론] 대여 기록 옛 칸 지움: 대여 1행, task 2행 (백업: {BACKUP_ROOT}/.project_manager/.local/worktree-leases.json)")]);
         let written = loads(&fixture.read(".project_manager/.local/worktree-leases.json")).unwrap();
         let JValue::Arr(tasks) = written.get("tasks").unwrap() else { panic!() };
-        assert!(tasks[0].get("closed_session").is_none() && tasks[0].get("todos").is_none() && tasks[0].get("open").is_none());
+        assert!(tasks[0].get("todos").is_none() && tasks[0].get("open").is_none());
         assert!(written.get("leases").and_then(|rows| if let JValue::Arr(rows) = rows { rows[0].get("branch") } else { None }).is_none());
         assert_eq!(std::fs::read_to_string(fixture.path(&format!("{BACKUP_ROOT}/.project_manager/.local/worktree-leases.json"))).unwrap(), leases);
-        // v1 클론이 아니면 닫은 차수를 채우지 않는다. v1 클론이면 닫힌 행만(열린 live 는 두고) 채운다.
-        assert!(fixture.run(false).unwrap().changed.is_empty());
         assert!(tasks.iter().all(|task| task.get("session").is_none()));
-        fixture.write(".project_manager/.local/worktree-leases.json", leases);
-        let report = fixture.run(true).unwrap();
-        assert_eq!(report.changed.len(), 2, "{:?}", report.changed);
-        assert_eq!(report.changed[1], "  [클론] 닫은 차수 채움: main=4");
-        let tasks = crate::pool_store::read_tasks(&home_at(&fixture.root(), None, None).unwrap()).unwrap();
-        assert_eq!((tasks[0].closed_session, tasks[1].closed_session), (Some(4), None));
-        assert!(fixture.run(true).unwrap().changed.is_empty());
-    }
-
-    /// B24·B25: 없는 pm_state 는 틀에서 만들고, 핸드오프가 읽지 못하는 pm_state 는 알림만 하고 쓰지 않는다.
-    #[test]
-    fn pm_state_created_and_unreadable_section_notice() {
-        let fixture = Fixture::new();
-        fixture.template();
-        fixture.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [], "tasks": [{"name": "a", "prefix": null, "started": "t"}, {"name": "b", "prefix": null, "started": "t"}]}"#);
-        fixture.write(".project_manager/.local/tasks/b/pm_state.md", "# 세션 식별 절 없음\n");
-        let report = fixture.run(false).unwrap();
-        let state_a = fixture.path(".project_manager/.local/tasks/a/pm_state.md");
-        assert_eq!(report.changed, [format!("  [클론] pm_state 만듦: {}", display(&state_a))]);
-        assert!(fixture.read(".project_manager/.local/tasks/a/pm_state.md").starts_with("2026-12-21\n"));
-        assert_eq!(report.notices.len(), 1);
-        assert!(report.notices[0].starts_with(&format!("  [알림] 핸드오프가 읽지 못하는 pm_state: {} — ", display(&fixture.path(".project_manager/.local/tasks/b/pm_state.md")))), "{:?}", report.notices);
-        assert_eq!(fixture.read(".project_manager/.local/tasks/b/pm_state.md"), "# 세션 식별 절 없음\n");
-        assert!(fixture.backups().is_empty());
+        assert!(fixture.run().unwrap().changed.is_empty());
     }
 
     /// B26: 옛 시험 기록 셋을 백업한 뒤 지운다. 읽을 수 있는지는 보지 않는다. 다른 이름은 둔다.
@@ -907,14 +797,14 @@ mod tests {
         for name in &kept {
             fixture.write(&format!(".project_manager/.local/{name}"), "");
         }
-        let report = fixture.run(false).unwrap();
+        let report = fixture.run().unwrap();
         let old = ["live-test.json", workspace.as_str(), "regression.json"];
         let line = |name: &str| format!("  [클론] 옛 시험 기록 지움: {name} (백업: {BACKUP_ROOT}/.project_manager/.local/{name}). 시험을 다시 돌리면 새 기록이 생긴다");
         assert_eq!(report.changed, old.map(line));
         assert_eq!(fixture.backups(), old.map(|name| format!(".project_manager/.local/{name}")));
         assert!(old.iter().all(|name| !fixture.path(&format!(".project_manager/.local/{name}")).exists()));
         assert!(kept.iter().all(|name| fixture.path(&format!(".project_manager/.local/{name}")).exists()));
-        assert!(fixture.run(false).unwrap().changed.is_empty());
+        assert!(fixture.run().unwrap().changed.is_empty());
     }
 
     /// I4: 읽기 권한이 없는 회귀 기록은 깨짐이 아니라 엔진 오류이고 지우지 않는다.
@@ -927,7 +817,7 @@ mod tests {
         let path = fixture.path(".project_manager/.local/regression.json");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         let readable = std::fs::read(&path).is_ok();
-        let result = fixture.run(false);
+        let result = fixture.run();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         if readable {
             return; // 권한 검사를 건너뛰는 계정(root)에서는 이 갈래를 만들 수 없다.
@@ -952,7 +842,7 @@ mod tests {
             old_row("T-0004", &fixture.copy("gone.md"), None)
         );
         fixture.write(".project_manager/.local/delegate-rounds.jsonl", &original);
-        let report = fixture.run(false).unwrap();
+        let report = fixture.run().unwrap();
         assert_eq!(report.changed[0], format!("  [클론] 위임 기록 옛 행 3개에 묶음 칸 채움 (백업: {BACKUP_ROOT}/.project_manager/.local/delegate-rounds.jsonl)"));
         assert_eq!(report.changed[1], format!("  [클론] 끝나지 않은 옛 위임 닫음: T-0002 architect 1 — 사본 {open_copy} (남음)"));
         assert_eq!(report.changed[2], format!("  [클론] 끝나지 않은 옛 위임 닫음: T-0004 architect 1 — 사본 {} (없음)", fixture.copy("gone.md")));
@@ -971,7 +861,7 @@ mod tests {
         let rows = crate::delegate_records::ticket_copy_records(&fixture.root(), &out, None, true).unwrap();
         assert_eq!(rows.iter().map(|row| text_field(row, "ticket")).collect::<Vec<_>>(), ["T-0003"]);
         assert_eq!(err.text().lines().count(), 1, "{}", err.text());
-        assert!(fixture.run(false).unwrap().changed.is_empty());
+        assert!(fixture.run().unwrap().changed.is_empty());
     }
 
     /// I3: 다른 스레드가 위임 기록 잠금을 쥐면 B27 은 기다린다.
@@ -1001,7 +891,7 @@ mod tests {
             let (git, env, out) = (ScriptedGit::new(), crate::env::Env::from_pairs(Vec::<(String, String)>::new()), Out::new(sink(), sink()));
             let ctx = Ctx { home: home_at(&root, None, None).unwrap(), cwd: &root, env: &env, git: &git, out: &out, clock: &FixedUtcClock(AT) };
             let mut report = CloneReport::default();
-            clone_records(&ctx, false, BACKUP_ROOT, &mut report).map(|()| report.changed.len()).map_err(|error| format!("{error:?}"))
+            clone_records(&ctx, BACKUP_ROOT, &mut report).map(|()| report.changed.len()).map_err(|error| format!("{error:?}"))
         });
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert_eq!(std::fs::read_to_string(&record).unwrap(), original, "잠금을 쥔 동안 바꾸면 안 된다");
@@ -1019,7 +909,7 @@ mod tests {
         fixture.write(".project_manager/.local/review_rounds.json", r#"{"T-0001": {"count": 9, "records": []}}"#);
         let old = r#"{"T-0001": {"count": 1, "records": []}, "T-0002": {"acked_through": 1, "count": 2, "records": [{"id": "a", "number": 1}]}, "wave": {"id": "x"}}"#;
         fixture.write("work/app_1/.project_manager/.local/review_rounds.json", old);
-        let report = fixture.run(false).unwrap();
+        let report = fixture.run().unwrap();
         let current = fixture.path(".project_manager/.local/review_rounds.json");
         let old_path = fixture.path("work/app_1/.project_manager/.local/review_rounds.json");
         assert_eq!(report.changed[0], format!(
@@ -1032,7 +922,7 @@ mod tests {
         let records = crate::review_rounds::read_records(&current).unwrap();
         assert!(records.get("wave").is_none());
         assert_eq!(records.get("T-0002").unwrap().get("count"), Some(&JValue::Int(2)));
-        assert!(fixture.run(false).unwrap().changed.is_empty());
+        assert!(fixture.run().unwrap().changed.is_empty());
     }
 
     /// I4: 옛 자리 기록이 JSON 이 아니면 그 파일을 적은 엔진 오류이고 지금 기록과 옛 파일은 그대로다.
@@ -1042,7 +932,7 @@ mod tests {
         fixture.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [{"slot": "work/app_1", "repo": "app"}], "tasks": []}"#);
         fixture.write(".project_manager/.local/review_rounds.json", r#"{"T-0001": {"count": 0, "records": []}}"#);
         fixture.write("work/app_1/.project_manager/.local/review_rounds.json", "{broken");
-        let Err(PmError::Engine(error)) = fixture.run(false) else { panic!("엔진 오류가 아니다") };
+        let Err(PmError::Engine(error)) = fixture.run() else { panic!("엔진 오류가 아니다") };
         assert!(error.detail.contains(&display(&fixture.path("work/app_1/.project_manager/.local/review_rounds.json"))), "{}", error.detail);
         assert_eq!(fixture.read(".project_manager/.local/review_rounds.json"), r#"{"T-0001": {"count": 0, "records": []}}"#);
         assert!(fixture.path("work/app_1/.project_manager/.local/review_rounds.json").exists());
@@ -1055,7 +945,7 @@ mod tests {
         let deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
         let original = format!("{{\"event\": \"a\"}}\r\n{deep}\n{{broken\n{{\"x\": \"\\ud800\"}}\n{{\"event\": \"b\"}}");
         fixture.write(".project_manager/.local/delegate-channel/codex-observations.jsonl", &original);
-        let report = fixture.run(false).unwrap();
+        let report = fixture.run().unwrap();
         let path = fixture.path(".project_manager/.local/delegate-channel/codex-observations.jsonl");
         assert_eq!(report.changed, [format!(
             "  [클론] Codex 관측 기록의 읽지 못하는 줄 지움: {} 줄 2, 4 (백업: {BACKUP_ROOT}/.project_manager/.local/delegate-channel/codex-observations.jsonl)",
@@ -1063,19 +953,17 @@ mod tests {
         )]);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"event\": \"a\"}\r\n{broken\n{\"event\": \"b\"}");
         assert!(crate::codex_observation::scan_codex_observation_misses(path.parent().unwrap()).is_ok());
-        assert!(fixture.run(false).unwrap().changed.is_empty());
+        assert!(fixture.run().unwrap().changed.is_empty());
     }
 
     /// B33: 등록 task 와 보관 task 의 할 일 가운데 등록 시각이 엔진 꼴이 아닌 행을 다리 시각으로 채운다.
     #[test]
     fn todo_created_filled_for_registered_and_archived_tasks() {
         let fixture = Fixture::new();
-        fixture.template();
         fixture.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [], "tasks": [{"name": "main", "prefix": null, "started": "t"}]}"#);
-        fixture.write(".project_manager/.local/tasks/main/pm_state.md", "2026-12-01\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - (아직 완료된 task 세션 없음)\n");
         fixture.write(".project_manager/.local/tasks/main/todo.json", r#"{"next_id": 3, "todos": [{"id": 1, "text": "a", "created": ""}, {"id": 2, "text": "b", "created": "2026-12-01T00:00:00+00:00"}]}"#);
         fixture.write(".project_manager/.local/tasks/_ended/old-20261201/todo.json", r#"{"next_id": 2, "todos": [{"id": 1, "text": "c", "created": "2026-11-30"}]}"#);
-        let report = fixture.run(false).unwrap();
+        let report = fixture.run().unwrap();
         assert_eq!(report.changed, [
             format!("  [클론] 할 일 등록 시각 채움: main #1 ('' → {AT_TEXT})"),
             format!("  [클론] 할 일 등록 시각 채움: old-20261201 #1 ('2026-11-30' → {AT_TEXT})"),
@@ -1084,6 +972,6 @@ mod tests {
         let todos = crate::task_store::read_task_todos(&home, "main").unwrap();
         assert_eq!((todos[0].get("created"), todos[1].get("created")), (Some(&JValue::Str(AT_TEXT.into())), Some(&JValue::Str("2026-12-01T00:00:00+00:00".into()))));
         assert_eq!(fixture.backups(), [".project_manager/.local/tasks/_ended/old-20261201/todo.json", ".project_manager/.local/tasks/main/todo.json"]);
-        assert!(fixture.run(false).unwrap().changed.is_empty());
+        assert!(fixture.run().unwrap().changed.is_empty());
     }
 }

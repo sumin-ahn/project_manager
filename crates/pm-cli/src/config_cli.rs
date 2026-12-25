@@ -562,7 +562,7 @@ mod tests {
             PmCommand::LocalConf { json } => object(vec![("keys", JValue::Bool(true)), ("json", JValue::Bool(*json))]),
             PmCommand::Board(BoardCommand::Init(a)) => init_values(a),
             PmCommand::Board(_) | PmCommand::Session(_) | PmCommand::Bootstrap(_) | PmCommand::Delegate(_) | PmCommand::AdditionalReviewer(_) | PmCommand::Hook(_) | PmCommand::Help { .. } | PmCommand::ConfigBare { .. } | PmCommand::Handoff(_) | PmCommand::Finish(_) | PmCommand::Update(_) | PmCommand::Import(_) => panic!("값이 있는 해석이 아니다"),
-            PmCommand::Log(_) | PmCommand::Adr(_) | PmCommand::Domain(_) | PmCommand::CleanTmp(_) | PmCommand::Desktop => {
+            PmCommand::Log(_) | PmCommand::Adr(_) | PmCommand::Spike(_) | PmCommand::Domain(_) | PmCommand::CleanTmp(_) | PmCommand::Desktop => {
                 panic!("값이 있는 해석이 아니다")
             }
         }

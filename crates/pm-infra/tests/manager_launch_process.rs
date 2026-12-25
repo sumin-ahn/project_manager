@@ -183,13 +183,13 @@ mod posix {
         let loader = "x: error while loading shared libraries: libfake-4.1.so.0: cannot open shared object file: No such file or directory";
         let place = fake_manager(&scratch, &format!("echo '{loader}' >&2\nexit 127"));
         match launch_and_wait(&place, &engine_env(), &scratch.dir, Duration::from_secs(60), None) {
-            Err(ManagerStop::Lines { lines, exit: Exit::Rejected }) => assert_eq!(lines, [loader]),
+            Err(ManagerStop::Lines { lines, exit: Exit::Rejected }) => assert_eq!(lines, [loader, pm_core::manager_launch_rules::SEE_LOG]),
             other => panic!("{other:?}"),
         }
         let scratch = Scratch::new("rc127");
         let place = fake_manager(&scratch, "echo '다른 줄'\nexit 127");
         match launch_and_wait(&place, &engine_env(), &scratch.dir, Duration::from_secs(60), None) {
-            Err(ManagerStop::Lines { lines, exit: Exit::Rejected }) => assert_eq!(lines, ["다른 줄"]),
+            Err(ManagerStop::Lines { lines, exit: Exit::Rejected }) => assert_eq!(lines, ["다른 줄", pm_core::manager_launch_rules::SEE_LOG]),
             other => panic!("{other:?}"),
         }
     }
@@ -331,7 +331,17 @@ mod judge_and_fetch {
 
         let base = mirror(&scratch, &place, "#!/bin/sh\nexit 4\n", None);
         let lines = check(lines_of(fetch(&base)));
-        assert_eq!(lines, [pm_core::manager_launch_rules::unreadable_download_line(&place.name, "종료 코드 4")]);
+        assert_eq!(lines.join("\n"), pm_core::manager_launch_rules::unreadable_download_line(&place.name, "종료 코드 4"));
+
+        // 합계 파일을 읽지 못하면 알릴 사람을 말한다.
+        let base = mirror(&scratch, &place, &body, Some("합계가 아닌 줄\n".to_string()));
+        let mut broken = vec![check(lines_of(fetch(&base)))];
+        std::fs::write(scratch.dir.join("rel/download/v9.9.9/SHA256SUMS"), b"\xff\xfe\n").unwrap();
+        broken.push(check(lines_of(fetch(&base))));
+        for lines in broken {
+            assert!(lines.len() == 2 && lines[0].starts_with("[중단] SHA256SUMS 꼴이 틀렸다(1째 줄): "), "{lines:?}");
+            assert_eq!(lines[1], pm_core::manager_launch_rules::TELL_RELEASER);
+        }
 
         let empty = format!("file://{}", scratch.dir.join("empty").display());
         let lines = check(lines_of(fetch(&empty)));

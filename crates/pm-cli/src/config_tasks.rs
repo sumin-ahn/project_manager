@@ -183,7 +183,7 @@ pub(crate) fn task_end(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
             ctx.out.line(&format!("  - {} {}", cell(row, "id"), cell(row, "title")));
         }
     }
-    ctx.out.line(&format!("✓ task {quoted} 종료 완료 — 이름 재사용 안전(아카이브 이동으로 옛 pm_state 오염 없음·PM 홈)."));
+    ctx.out.line(&format!("✓ task {quoted} 종료 완료 — 이름 재사용 안전(폴더를 보관으로 옮김·PM 홈)."));
     render_task_slots(ctx, name)?;
     Ok(Exit::Success)
 }
@@ -394,8 +394,8 @@ mod tests {
         pm_pycompat::pyjson::loads(&home.read(LEASES)).unwrap().get("tasks").cloned().unwrap()
     }
 
-    /// `test_task_new_writes_unoccupied_record_row_and_pm_state`, `test_task_new_real_cli_creates_identity_and_refuses_rerun`(첫 실행
-    /// 몫) — 닫힌 기록 행(세션 빈 글, 접두 null, 시작 시각), task pm_state 와 빈 세션 표식, 대여 0, 안내 셋.
+    /// `test_task_new_writes_unoccupied_record_row`, `test_task_new_real_cli_creates_identity_and_refuses_rerun`(첫 실행
+    /// 몫) — 닫힌 기록 행(세션 빈 글, 접두 null, 시작 시각), task 폴더, 대여 0, 안내 셋.
     #[test]
     fn task_new_writes_a_closed_identity() {
         let home = TestHome::new();
@@ -412,8 +412,7 @@ mod tests {
             pm_pycompat::pyjson::dumps(&tasks_json(&home), pm_pycompat::pyjson::JsonLayout::OneLine),
             r#"[{"name": "job", "prefix": null, "started": "2026-12-10T00:00:00+00:00"}]"#
         );
-        let state = home.read(".project_manager/.local/tasks/job/pm_state.md");
-        assert!(state.contains(pm_core::identity_args::TASK_PM_STATE_EMPTY_MARKER), "{state}");
+        assert!(home.path(".project_manager/.local/tasks/job").is_dir());
         assert!(pm_infra::pool_store::list_leases(&home.home).unwrap().is_empty());
     }
 
@@ -438,13 +437,13 @@ mod tests {
     #[test]
     fn task_new_refuses_an_archived_name() {
         let home = TestHome::new();
-        home.write(".project_manager/.local/tasks/_ended/job-20260901/pm_state.md", "old-state");
+        home.write(".project_manager/.local/tasks/_ended/job-20260901/note.md", "old-state");
         let (code, _, err) = run(&home, |ctx| task_new(ctx, "job"));
         assert_eq!(code, "1");
         assert!(err.contains("종료 archive로 보관됨"), "{err}");
         assert!(err.ends_with("  → `pm config task reopen job` (복수 후보면 `--archive <basename>` 추가) 로 같은 정체성을 복원하라.\n"), "{err}");
         assert!(!exists(&home, LEASES) && !exists(&home, ".project_manager/.local/tasks/job"));
-        assert_eq!(home.read(".project_manager/.local/tasks/_ended/job-20260901/pm_state.md"), "old-state");
+        assert_eq!(home.read(".project_manager/.local/tasks/_ended/job-20260901/note.md"), "old-state");
     }
 
     /// `test_task_new_unsafe_name_refused_before_any_write`(4펼침), `test_task_new_reserved_slot_pattern_refused_via_registered_repos` —
@@ -658,7 +657,7 @@ mod tests {
     fn task_reopen_branches() {
         let home = TestHome::new();
         for archive in ["job-20260827", "job-20260827-2"] {
-            home.write(&format!(".project_manager/.local/tasks/_ended/{archive}/pm_state.md"), "s\n");
+            home.write(&format!(".project_manager/.local/tasks/_ended/{archive}/note.md"), "s\n");
         }
         let (code, _, err) = run(&home, |ctx| task_reopen(ctx, "job", None));
         assert_eq!(code, "1");

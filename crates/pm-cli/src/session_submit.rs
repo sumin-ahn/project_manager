@@ -24,6 +24,7 @@ use pm_infra::ctx::Ctx;
 use pm_infra::doc_lint::page_submit_problems;
 use pm_infra::fs::{is_absent, read_text, read_text_keep_newlines, FsError};
 use pm_infra::git::{called_process_error, BOARD_GIT_TIMEOUT};
+use pm_infra::home_docs;
 use pm_infra::guard::{is_home_doc, may_edit_doc, write_refusal, Place as GuardPlace};
 use pm_infra::paths::{session_file, slot_path};
 use pm_infra::pool_store::{edit_records, Records};
@@ -222,9 +223,7 @@ fn plan_submit(ctx: &Ctx, args: &SubmitArgs) -> Result<Plan, PmError> {
     };
     let plan = Plan { row, works, site, docs, review, text };
     let changed = my_docs(ctx, &plan)?;
-    for path in &changed {
-        problems.extend(doc_problems(ctx, &plan.row, path)?);
-    }
+    problems.extend(doc_problems(ctx, &plan.row, &changed)?);
     if let Some(unchanged) = plan.docs.iter().filter_map(|work| work.doc.as_deref()).find(|doc| plan.text.is_none() && !changed.iter().any(|path| shown(ctx, path) == **doc)) {
         problems.push(format!("{unchanged} 에 고친 것이 없다. 고칠 것이 없으면 까닭을 적는다: `pm session submit {unchanged} '<까닭>'`"));
     }
@@ -664,7 +663,17 @@ fn my_docs(ctx: &Ctx, plan: &Plan) -> Result<Vec<PathBuf>, PmError> {
     changed_paths(ctx, RecordPlace::Home, Some(&found))
 }
 
-fn doc_problems(ctx: &Ctx, row: &SessionRow, path: &Path) -> Result<Vec<String>, PmError> {
+/// 낼 문서를 받을 수 없는 까닭 — PM 홈 문서의 규칙과 모듈 문서의 규칙.
+fn doc_problems(ctx: &Ctx, row: &SessionRow, docs: &[PathBuf]) -> Result<Vec<String>, PmError> {
+    let names: Vec<String> = docs.iter().map(|path| shown(ctx, path)).collect();
+    let mut problems = home_docs::doc_problems(ctx, &names)?;
+    for path in docs {
+        problems.extend(module_doc_problems(ctx, row, path)?);
+    }
+    Ok(problems)
+}
+
+fn module_doc_problems(ctx: &Ctx, row: &SessionRow, path: &Path) -> Result<Vec<String>, PmError> {
     let after = match read_text(path) {
         Ok(text) => Some(text),
         Err(FsError::Io { error, .. }) if is_absent(&error) => None,
@@ -702,12 +711,10 @@ fn commit_docs(ctx: &Ctx, plan: &Plan) -> Result<Option<String>, PmError> {
         }
     };
     let recorded = push_record(ctx, RecordPlace::Home, &mut |edits| {
-        let mut problems = Vec::new();
         for path in &docs {
-            problems.extend(doc_problems(ctx, &plan.row, path)?);
             edits.include(path)?;
         }
-        stop_if_any(&problems)?;
+        stop_if_any(&doc_problems(ctx, &plan.row, &docs)?)?;
         // 원격에도 같은 문서의 글이 있으면 겹친 곳을 표시해 이 세션이 고치게 한다.
         edits.mark_conflicts();
         Ok(Planned::Go { message: message.clone(), done: () })

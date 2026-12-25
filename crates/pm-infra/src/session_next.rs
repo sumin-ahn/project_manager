@@ -3,29 +3,38 @@
 //! 역할 카드나 스킬을 읽지 않은 세션도 이 줄의 명령만으로 한 주기를 마친다. 엔진이 정할 수 없는 값은 `<…>` 로 비워 둔다. 읽지 못하는 티켓은
 //! 그 까닭을 항목으로 내고 나머지를 막지 않는다.
 
+use crate::bootstrap_collect::{unset_repos, VerifyStop};
 use crate::cluster_store::{cluster_field, cluster_live_members, find_code_tree, BRANCH_KEY};
 use crate::ctx::Ctx;
+use crate::fs::{listed_names, read_text};
+use crate::home_docs::{home_rel, marked_docs, spikes, unreadable};
 use crate::lease_store::user_name;
 use crate::doc_page_store::module_docs;
-use crate::paths::{slot_path, tickets_dir};
+use crate::paths::{decisions_dir, slot_path, task_todo_file, tickets_dir};
 use crate::pool_store::Records;
 use crate::regression::{applied_command, tree_verification, TreeVerificationError};
 use crate::regression_store::read_rows;
-use crate::session_board::{committed_review_stage, open_work, records_of, ticket_files, TicketFacts};
+use crate::session_board::{committed_review_stage, open_work, read_ticket, records_of, ticket_files, TicketFacts};
 use crate::session_harness::harness_for;
 use crate::stores::areas_rows;
+use crate::task_store::read_task_todos;
 use crate::ticket_access::distinct_ticket_users;
-use crate::ticket_store::{load_error, load_ticket, sorted_glob};
+use crate::ticket_store::sorted_glob;
+use pm_core::body_lint::{empty_sections, has_items};
 use pm_core::cluster_rules::ticket_cluster;
 use pm_core::design_rules::DesignGap;
 use pm_core::exit::{EngineError, PmError};
+use pm_core::home_doc_rules::{adr_blank_sections, is_numbered};
 use pm_core::review_contract::has_undecided_findings;
 use pm_core::review_state::{parse_pm_review_accepted, review_residual, review_resolution_input_problem, PM_DIRECT_TIER};
 use pm_core::module_rules::only_module;
 use pm_core::regression_rules::last_seconds;
-use pm_core::session_rules::{quoted_command, NoticeReason, ReviewStage, SessionRole, NOTICE_ASKED};
+use pm_core::session_rules::{quoted_command, subject_particle, NoticeReason, ReviewStage, SessionRole, NOTICE_ASKED, PM_NAME};
+use pm_core::shell_render::shlex_quote;
+use pm_core::task_rules::todo_parts;
 use pm_core::ticket_access::{area_owner_in_use, distinct_area_owners, in_default_view, ViewInputs};
 use pm_core::worktree_records::{OpenedBy, SessionRow};
+use pm_pycompat::pyjson::JValue;
 use pm_pycompat::pyyaml::Value;
 use pm_pycompat::width::pad_display;
 use std::path::{Path, PathBuf};
@@ -64,43 +73,179 @@ fn stuck(text: String) -> NextItem {
     NextItem { group: NextGroup::Stuck, label: String::new(), text }
 }
 
-const LABEL_WIDTH: usize = 13;
+/// 이름표의 폭. 가장 긴 것이 `검증 방법 정하기` 다.
+pub const LABEL_WIDTH: usize = 16;
+/// 이름표 하나가 보이는 줄.
+const LINES_PER_LABEL: usize = 3;
+const OPEN_LABEL: &str = "PM 으로 열기";
+const FILL_LABEL: &str = "본문 채우기";
+const SUBMIT: &str = "`pm session submit '<제목>'`";
+const DRAFT: &str = "draft";
 
 /// 부른 세션이 지금 할 수 있는 일. `caller` 가 없으면 등록하지 않은 세션이다.
 pub fn next_items(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<NextItem>, PmError> {
-    let Some(row) = caller else {
-        return Ok(vec![
-            now("PM 으로 열기", "`pm bootstrap --task <task>`".into()),
-            now("역할 등록", "`pm session join <이름> --task <task>`".into()),
-        ]);
-    };
+    let Some(row) = caller else { return unregistered_items(ctx) };
     let mut items = Vec::new();
     if row.mail_to > row.read_to {
         items.push(now("메시지 읽기", "`pm session inbox`".into()));
     }
     if row.is_pm() {
         let records = records_of(ctx)?;
-        items.extend(board_items(ctx, &records, &row.task)?);
-        items.extend(stuck_items(ctx, &records, &row.task));
+        let mut found = or_stuck(board_items(ctx, &records, &row.task));
+        found.extend(home_items(ctx, &records, row)?);
+        found.extend(stuck_items(ctx, &records, &row.task));
+        for item in found {
+            // 한 문서를 읽지 못한 까닭은 한 번만 낸다.
+            if !items.contains(&item) {
+                items.push(item);
+            }
+        }
     } else {
         items.extend(role_items(ctx, row)?);
     }
     Ok(items)
 }
 
-/// `next_items` 를 5.2절의 꼴로. 항목이 없으면 비어 있다.
+/// 등록하지 않은 세션과 터미널. 있는 task 마다 여는 명령을 채운다.
+fn unregistered_items(ctx: &Ctx) -> Result<Vec<NextItem>, PmError> {
+    let records = records_of(ctx)?;
+    let mut items: Vec<NextItem> = records
+        .tasks
+        .iter()
+        .map(|task| {
+            let open = records.named(&task.name, PM_NAME).is_some_and(|pm| !pm.session.is_empty());
+            let state = if open { "다른 세션이 열어 둠" } else { "닫힘" };
+            now(OPEN_LABEL, format!("{} ({state}): `pm bootstrap --task {}`", task.name, task.name))
+        })
+        .collect();
+    if items.is_empty() {
+        items.push(now(OPEN_LABEL, "`pm bootstrap --task <task>`".into()));
+    }
+    items.push(now("역할 등록", "`pm session join <이름> --task <task>`".into()));
+    Ok(items)
+}
+
+/// 읽지 못한 곳은 그 까닭 하나로 바꾼다. 나머지를 막지 않는다.
+fn or_stuck(items: Result<Vec<NextItem>, PmError>) -> Vec<NextItem> {
+    items.unwrap_or_else(|error| {
+        let text = match error {
+            PmError::Reject(text) => text,
+            PmError::Engine(error) => error.detail,
+        };
+        vec![stuck(text.trim_start_matches("멈춤: ").split_whitespace().collect::<Vec<_>>().join(" "))]
+    })
+}
+
+/// PM 홈의 일. 결정 기록의 빈 절, 검증 방법, 올리지 않은 문서, 쓰던 조사, 할 일.
+fn home_items(ctx: &Ctx, records: &Records, row: &SessionRow) -> Result<Vec<NextItem>, PmError> {
+    let (mut items, mut blank) = (Vec::new(), Vec::new());
+    match listed_names(&decisions_dir(&ctx.home)) {
+        Ok(mut names) => {
+            names.sort();
+            for name in names.iter().filter(|name| is_numbered(name)) {
+                let path = decisions_dir(&ctx.home).join(name);
+                let shown = home_rel(&ctx.home, &path);
+                items.extend(or_stuck(read_text(&path).map_err(|error| unreadable(&path, error).into()).map(|text| {
+                    let sections = adr_blank_sections(&text);
+                    if sections.is_empty() {
+                        return Vec::new();
+                    }
+                    let id = name.split('-').next().unwrap_or_default();
+                    let item = now(FILL_LABEL, format!("ADR-{id} 의 빈 절: {} ({shown}). 채운 뒤 {SUBMIT}", sections.join(", ")));
+                    blank.push(shown.clone());
+                    vec![item]
+                })));
+            }
+        }
+        Err(error) => items.extend(or_stuck(Err(EngineError::from(error).into()))),
+    }
+    match unset_repos(ctx) {
+        Ok(repos) => items.extend(repos.iter().map(|repo| {
+            now("검증 방법 정하기", format!("{repo}: `pm config verify {} 'command: <명령>'`. 정하기 전에는 종결과 push 가 멈춘다", shlex_quote(repo)))
+        })),
+        Err(VerifyStop::Refused(reason)) => items.push(stuck(reason)),
+        Err(VerifyStop::Pm(error)) => items.extend(or_stuck(Err(error))),
+    }
+    // 빈 절이 있는 문서는 채운 뒤에 올린다.
+    items.extend(or_stuck(marked_docs(ctx, records, row.id).map(|docs| {
+        docs.iter().filter(|doc| !blank.contains(doc)).map(|doc| now("문서 올리기", format!("{doc}: {SUBMIT}"))).collect()
+    })));
+    items.extend(or_stuck(spikes(&ctx.home).map(|spikes| {
+        let seal = |name: &str| now("조사 확정", format!("{name}. 사용자가 확인하면: `pm spike seal {name} --user-ack {name}`"));
+        spikes.iter().flat_map(|spike| or_stuck(spike.is_draft().map(|draft| if draft { vec![seal(&spike.name)] } else { Vec::new() }))).collect()
+    })));
+    let task = &row.task;
+    items.extend(or_stuck(read_task_todos(&ctx.home, task).map_err(|error| unreadable(&task_todo_file(&ctx.home, task), error).into()).map(|todos| {
+        let done = |todo: &JValue| {
+            let (id, text) = todo_parts(todo);
+            now("할 일", format!("{id}. {text}: `pm config task todo done {task} {id}`"))
+        };
+        todos.iter().map(done).collect()
+    })));
+    Ok(items)
+}
+
+/// `다른 일` 묶음과 끝줄. 상태와 관계없이 쓰는 명령이다. 역할 세션이면 비어 있다.
+pub fn other_lines(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<String>, PmError> {
+    if caller.is_some_and(|row| !row.is_pm()) {
+        return Ok(Vec::new());
+    }
+    let records = records_of(ctx)?;
+    let task = match (caller, records.tasks.as_slice()) {
+        (Some(row), _) => row.task.as_str(),
+        (None, [only]) => only.name.as_str(),
+        (None, _) => "<task>",
+    };
+    let mut rows = vec![
+        ("새 티켓", format!("`pm board new '<제목>' --touches '<경로,…>' --task {task}`")),
+        ("결정 기록", "`pm adr new --title '<제목>' --slug <영문 이름> --summary '<한 줄>'`".to_string()),
+        ("설계 조사", "`pm spike new <주제> '<제목>'`".to_string()),
+        ("작업 폴더", format!("`pm config alloc <저장소> --task {task}`")),
+        ("이름 바꾸기", "`pm board reid`, `pm board prefix rename`".to_string()),
+        ("갱신, 화면", "`pm update`, `pm desktop`".to_string()),
+        ("끝낼 때", format!("사용자가 끝내자고 하면 `pm handoff --task {task} --user-ack {task} '<글>'`")),
+    ];
+    if let Some(me) = caller {
+        let open = records.sessions.iter().filter(|row| row.is_pm() && row.task != me.task && !row.session.is_empty());
+        let open: Vec<&str> = open.map(|row| row.task.as_str()).collect();
+        if let Some(last) = open.last() {
+            rows.push(("다른 PM", format!("{} {} 열려 있다", open.join(", "), subject_particle(last))));
+        }
+    }
+    let mut lines = vec!["다른 일".to_string()];
+    lines.extend(rows.iter().map(|(label, text)| line(label, text)));
+    lines.push("고르는 기준과 나머지 명령은 `pm <명령> --help` 에 있다.".to_string());
+    Ok(lines)
+}
+
+/// PM 홈이 아닌 폴더에서 보이는 줄.
+pub fn outside_lines() -> Vec<String> {
+    let mut lines = vec!["PM 홈이 아닌 폴더다.".to_string(), NextGroup::Now.title().to_string()];
+    lines.extend([("새 홈 만들기", "`pm import --help`"), ("이 PC 의 갱신", "`pm update`"), ("화면", "`pm desktop`")].map(|(label, text)| line(label, text)));
+    lines
+}
+
+fn line(label: &str, text: &str) -> String {
+    if label.is_empty() { format!("  {text}") } else { format!("  {} {text}", pad_display(label, LABEL_WIDTH)) }
+}
+
+/// `next_items` 를 5.2절의 꼴로. 같은 이름표는 세 줄까지이고 멈춘 일은 자르지 않는다. 항목이 없으면 비어 있다.
 pub fn next_lines(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<String>, PmError> {
     let items = next_items(ctx, caller)?;
     let mut lines = Vec::new();
     for group in [NextGroup::Now, NextGroup::Stuck] {
-        let mut titled = false;
-        for item in items.iter().filter(|item| item.group == group) {
-            if !titled {
-                lines.push(group.title().to_string());
-                titled = true;
+        let items: Vec<&NextItem> = items.iter().filter(|item| item.group == group).collect();
+        if !items.is_empty() {
+            lines.push(group.title().to_string());
+        }
+        for (index, item) in items.iter().enumerate() {
+            let same = |items: &[&NextItem]| items.iter().filter(|other| other.label == item.label).count();
+            let before = same(&items[..index]);
+            if group == NextGroup::Stuck || before < LINES_PER_LABEL {
+                lines.push(line(&item.label, &item.text));
+            } else if before == LINES_PER_LABEL {
+                lines.push(line(&item.label, &format!("외 {}건", same(&items) - LINES_PER_LABEL)));
             }
-            let label = if item.label.is_empty() { String::new() } else { format!("{} ", pad_display(&item.label, LABEL_WIDTH)) };
-            lines.push(format!("  {label}{}", item.text));
         }
     }
     Ok(lines)
@@ -155,6 +300,17 @@ fn role_items(ctx: &Ctx, row: &SessionRow) -> Result<Vec<NextItem>, PmError> {
 struct Viewed {
     id: String,
     cluster: String,
+    /// 초안에서 채우지 않은 것과 파일.
+    blank: Option<String>,
+}
+
+/// 초안에서 채우지 않은 절의 이름과 `touches`.
+fn draft_gaps(front: &Value, body: &str) -> Vec<String> {
+    let mut gaps = empty_sections(body);
+    if !has_items(front.get("touches")) {
+        gaps.push("touches".to_string());
+    }
+    gaps
 }
 
 /// 상태 폴더 하나에서 이 task 의 것으로 보이는 티켓들. 읽지 못한 파일은 까닭이다.
@@ -162,16 +318,20 @@ fn viewed(ctx: &Ctx, inputs: &ViewInputs, status: &str, folder: PathBuf) -> Resu
     let mut found = Vec::new();
     for path in sorted_glob(&folder, "T-*.md")? {
         let shown = crate::session_board::shown(ctx, &path);
-        let front = match load_ticket(&path) {
-            Ok((front, _)) => front,
-            Err(error) => {
-                found.push(Err(format!("{shown} 를 읽을 수 없다. {}", load_error(error).detail)));
+        let (front, body) = match read_ticket(ctx, &path) {
+            Ok(read) => read,
+            Err(problem) => {
+                found.push(Err(problem));
                 continue;
             }
         };
         match in_default_view(inputs, status, &front, inputs.my_user, inputs.multi_user) {
             Ok(true) => match front.get("id") {
-                Some(Value::Str(id)) => found.push(Ok(Viewed { id: id.clone(), cluster: ticket_cluster(id, Some(&front))? })),
+                Some(Value::Str(id)) => {
+                    let gaps = if status == DRAFT { draft_gaps(&front, &body) } else { Vec::new() };
+                    let blank = (!gaps.is_empty()).then(|| format!("{id} 의 빈 절: {} ({shown})", gaps.join(", ")));
+                    found.push(Ok(Viewed { id: id.clone(), cluster: ticket_cluster(id, Some(&front))?, blank }));
+                }
                 _ => found.push(Err(format!("{shown} 의 머리말에 번호가 없다. `pm board lint` 로 본다"))),
             },
             Ok(false) => {}
@@ -188,13 +348,15 @@ fn board_items(ctx: &Ctx, records: &Records, task: &str) -> Result<Vec<NextItem>
     let multi_user = distinct_ticket_users(&ctx.home, ctx.out)? > 1 || distinct_area_owners(&areas) > 1;
     let inputs = ViewInputs { areas: &areas, my_user: user.as_deref(), my_slot: Some(task), area_owner_in_use: area_owner_in_use(&areas), multi_user };
     let (mut items, mut clusters) = (Vec::new(), Vec::new());
-    for status in ["claimed", "open", "draft"] {
+    for status in ["claimed", "open", DRAFT] {
         for ticket in viewed(ctx, &inputs, status, tickets_dir(&ctx.home).join(status))? {
             match ticket {
-                Ok(Viewed { cluster, .. }) if clusters.contains(&cluster) => {}
-                Ok(Viewed { id, cluster }) => {
-                    items.extend(cluster_items(ctx, records, task, &id, &cluster)?);
-                    clusters.push(cluster);
+                Ok(Viewed { id, cluster, blank }) => {
+                    items.extend(blank.map(|blank| now(FILL_LABEL, blank)));
+                    if !clusters.contains(&cluster) {
+                        items.extend(or_stuck(cluster_items(ctx, records, task, &id, &cluster)));
+                        clusters.push(cluster);
+                    }
                 }
                 Err(problem) => items.push(stuck(problem)),
             }
@@ -304,6 +466,10 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &str, cluster:
         };
         assigned += usize::from(!is_pm_direct(&ticket));
         if working(&member) || !matches!(ticket.status.as_str(), "draft" | "open" | "claimed" | "done") {
+            stages.push(None);
+            continue;
+        }
+        if ticket.status == DRAFT && !draft_gaps(ticket.front(), &read_ticket(ctx, &ticket.path).map_err(PmError::Reject)?.1).is_empty() {
             stages.push(None);
             continue;
         }

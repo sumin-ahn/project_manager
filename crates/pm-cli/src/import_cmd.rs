@@ -10,7 +10,7 @@
 //! 에서 멈춘다(기록을 낮추지 않는다).
 //!
 //! 막는 조건(git 저장소가 아니거나 최상위가 아닌 `--into`, 막는 옛 키, 줄 나눔·제어 문자 값, 깨진 설치 기록, 계획 자리 거절, local.conf·
-//! areas·pm_state 의 임시 자리 링크)은 모두 첫 쓰기 전이다. 설치 기록은 복사·그리기·board init 이 모두 된 뒤에만 쓰므로 그 앞에서 멈추면
+//! areas 의 임시 자리 링크)은 모두 첫 쓰기 전이다. 설치 기록은 복사·그리기·board init 이 모두 된 뒤에만 쓰므로 그 앞에서 멈추면
 //! 같은 명령(또는 `--into`)이 홈을 맞춘다. 종료 코드는 0·1·2·130 이고 한 곳(`finish`)에서 정한다. Ctrl+C 깃발이 서면 어느 갈래로
 //! 끝나든 130 이다(N8 한 줄).
 
@@ -89,7 +89,7 @@ const PROJECT_NAME_KEY: &str = "project.name";
 const OPENCODE_MODEL_KEY: &str = "harness.opencode.pro_model";
 const LOCAL_CONF_REL: &str = ".project_manager/local.conf";
 /// board init 이 `fs::write_atomic`(고정 이름 임시 파일 `<이름>.tmp`)으로 쓰는 자리 — 그 임시 자리가 링크면 쓰기 바탕도 거절하지만 그때는 앞 파일을 이미 썼으므로, 쓰기 전에 계획째 본다.
-const ATOMIC_WRITE_PLACES: [&str; 3] = [LOCAL_CONF_REL, ".project_manager/areas.md", ".project_manager/wiki/pm_state.md"];
+const ATOMIC_WRITE_PLACES: [&str; 2] = [LOCAL_CONF_REL, ".project_manager/areas.md"];
 
 /// 홈을 찾기 전의 실행 바탕 — 현재 폴더, 환경, 출력, 시계, git, Ctrl+C 처리기, 마지막으로 끝낸 차례 이름.
 pub(crate) struct RunBase<'a> {
@@ -900,7 +900,7 @@ fn substitute_and_render(
 /// 차례 12 — board init(같은 프로세스 `config init`, 인자 없음). 실패면 그 글 뒤 N5.
 fn board_init(ctx: &Ctx) -> Result<(), PmError> {
     let args = InitArgs { prefix: None, user_ack: None, area: None, owner: None, user: None, repo: None, task: None };
-    let failed = || PmError::Reject(format!("오류: pm board init 비0 종료({}) — import 미완(local.conf·pm_state 확인 필요).", Exit::Rejected.code()));
+    let failed = || PmError::Reject(format!("오류: pm board init 비0 종료({}) — import 미완(local.conf 확인 필요).", Exit::Rejected.code()));
     match crate::config_init::config_init(ctx, &args, true) {
         Ok(Exit::Success) => Ok(()),
         Ok(_) => Err(failed()),

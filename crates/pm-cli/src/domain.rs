@@ -1,26 +1,21 @@
-//! `pm domain list|affected|capture|capture-draft|lint` (Python `cli/domain_cmd.py`).
+//! `pm domain list|affected|capture|lint` (Python `cli/domain_cmd.py`).
 //!
 //! 명령마다 `DocCtx` 하나를 만든다(Python `_repository_query_batch` 의 한 조회 묶음). Python 판과 다른 곳(R5-02 설계 10장):
-//! `--ticket`·`--tickets` 의 touch 좌표가 틀리면 안내 뒤 빼기가 아니라 엔진 오류(다른 동작 16), capture-draft 의 `--slug` 는 ADR
-//! slug 규칙으로 검사하고 있는 초안은 덮어쓰지 않는다(17), covers 는 흐름 꼴(18), 출처 표기·안내 블록 실패는 엔진 오류(19),
-//! 표준 입력은 UTF-8(20). 슬롯 접두 사전 판정(`_has_worktree_touch_prefix`)은 없다(25). PM 홈이 git 저장소가 아니면 covers 가 있는
+//! `--ticket`·`--tickets` 의 touch 좌표가 틀리면 안내 뒤 빼기가 아니라 엔진 오류(다른 동작 16)다.
+//! 슬롯 접두 사전 판정(`_has_worktree_touch_prefix`)은 없다(25). PM 홈이 git 저장소가 아니면 covers 가 있는
 //! 페이지의 낡음 판정을 얻지 못해 list·affected·capture 가 엔진 오류다(Python 은 표시 없이 그 줄을 찍는다, 다른 동작 27).
-//! capture-draft 는 끝 줄바꿈이 붙은 slug(28)와 빈 `--slug ""`(29)를 rc 2 로 거절한다.
 
 use crate::cli::{flag, value, PmCommand};
 use clap::{ArgAction, ArgGroup, ArgMatches, Command};
-use pm_core::adr_rules::validate_slug;
-use pm_core::doc_drafts::DEFAULT_DRAFT_TYPE;
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_infra::clock::today_local;
 use pm_infra::ctx::Ctx;
 use pm_infra::doc_affected::{directory_touch_location, files_for_directory_touch_in, pages_for_touches, touch_checkout, uncovered_path_groups};
 use pm_infra::doc_lint::{lint_modules, lint_pages, ModuleLint, OVERSIZED_LINES};
-use pm_infra::doc_page_store::{load_error, load_pages, write_draft_page, DraftInput, Page};
+use pm_infra::doc_page_store::{load_error, load_pages, Page};
 use pm_infra::doc_staleness::page_stale;
 use pm_infra::finish_store::touches_of;
 use pm_infra::freshness_lint::{freshness_owner_repo, DocCtx};
-use pm_infra::paths::{display, domain_dir};
+use pm_infra::paths::domain_dir;
 use pm_infra::repo_coordinates::{normalize_repo_path, RepoCoordError, RepoPath};
 use pm_infra::ticket_store::{find_ticket, load_ticket, FindTicketError};
 use pm_pycompat::pyfmt::{py_repr_str, py_str, py_strip};
@@ -31,7 +26,6 @@ use std::path::PathBuf;
 pub const DOMAIN_COMMAND: &str = "domain";
 /// capture 가 폴더 touch 하나에서 보이는 빈틈 상한(`--all-gaps` 면 전부).
 const DIRECTORY_GAP_DISPLAY_LIMIT: usize = 15;
-const DRAFT_TYPES: [&str; 3] = ["concept", "guide", "research"];
 const STALE_MARK: &str = "⚠ ";
 const FRESH_MARK: &str = "  ";
 const CAPTURE_REPLACE_NOTE: &str = "  ※ 갱신 = 현재-진실을 *교체*(지금 유효한 서술로 고쳐 쓰기). 세션별 차이를 덧붙이지 마라 — '언제 왜 바뀌었나'는 log/ADR 몫이고 페이지는 링크만 건다(domain lint `history` 기준).";
@@ -50,23 +44,12 @@ pub enum CaptureTarget {
     Touches(String),
 }
 
-/// `pm domain capture-draft` 인자.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CaptureDraftArgs {
-    pub title: String,
-    pub ptype: String,
-    pub covers: Option<String>,
-    pub slug: Option<String>,
-    pub source: Option<String>,
-}
-
 /// `pm domain …`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainCommand {
     List,
     Affected(AffectedTarget),
     Capture { target: CaptureTarget, all_gaps: bool },
-    CaptureDraft(CaptureDraftArgs),
     Lint,
 }
 
@@ -89,13 +72,6 @@ pub fn domain_command() -> Command {
         .arg(value("touches").long("touches").value_name("a,b,c").help("콤마분리 경로 목록으로 채록 대상을 띄운다 (--tickets 대안)"))
         .arg(flag("all_gaps", "all-gaps").help("디렉토리 touch의 coverage gap도 접지 않고 전체 표시한다."))
         .group(ArgGroup::new("target").args(["tickets", "touches"]).required(true));
-    let draft = Command::new("capture-draft")
-        .about("researcher 조사 prose → domain 초안 scaffold (status:draft·git 무조작·사람 검토)")
-        .arg(value("title").long("title").value_name("제목").required(true).help("draft 페이지 제목"))
-        .arg(value("type").long("type").value_parser(DRAFT_TYPES).default_value(DEFAULT_DRAFT_TYPE).help("페이지 type"))
-        .arg(value("covers").long("covers").value_name("a/**,b/**").help("담당 코드 글롭(콤마분리)"))
-        .arg(value("slug").long("slug").value_name("kebab").help("파일 슬러그(미지정 시 --title 에서 도출)"))
-        .arg(value("source").long("source").value_name("file|-").help("조사 prose 입력 — 파일 경로·`-`=stdin"));
     Command::new(DOMAIN_COMMAND)
         .about("domain 페이지 covers 인덱스.")
         .subcommand_required(true)
@@ -103,7 +79,6 @@ pub fn domain_command() -> Command {
         .subcommand(Command::new("list").about("domain 페이지 목록 (title · type · covers · updated)"))
         .subcommand(affected)
         .subcommand(capture)
-        .subcommand(draft)
         .subcommand(Command::new("lint").about("페이지의 낡음·크기·이력(알림)과 모듈 문서의 문제·겹침(있으면 종료 1)"))
 }
 
@@ -126,13 +101,6 @@ pub fn parse_domain(matches: &ArgMatches) -> PmCommand {
             },
             all_gaps: m.get_flag("all_gaps"),
         },
-        "capture-draft" => DomainCommand::CaptureDraft(CaptureDraftArgs {
-            title: text(m, "title").expect("필수 인자"),
-            ptype: text(m, "type").expect("기본값이 있다"),
-            covers: text(m, "covers"),
-            slug: text(m, "slug"),
-            source: text(m, "source"),
-        }),
         "lint" => DomainCommand::Lint,
         other => unreachable!("정의하지 않은 domain 하위 명령: {other}"),
     })
@@ -144,7 +112,6 @@ pub fn run_domain(ctx: &Ctx, command: &DomainCommand) -> Result<Exit, PmError> {
         DomainCommand::List => cmd_list(&doc),
         DomainCommand::Affected(target) => cmd_affected(&doc, target),
         DomainCommand::Capture { target, all_gaps } => cmd_capture(&doc, target, *all_gaps),
-        DomainCommand::CaptureDraft(args) => cmd_capture_draft(ctx, args),
         DomainCommand::Lint => cmd_lint(&doc),
     }
 }
@@ -347,36 +314,6 @@ fn cmd_capture(doc: &DocCtx, target: &CaptureTarget, all_gaps: bool) -> Result<E
     Ok(Exit::Success)
 }
 
-fn cmd_capture_draft(ctx: &Ctx, args: &CaptureDraftArgs) -> Result<Exit, PmError> {
-    // 준 `--slug` 는 빈 글이어도 검사한다(Python 은 빈 글을 지정하지 않은 것으로 읽는다, 다른 동작 29).
-    if let Some(slug) = args.slug.as_deref() {
-        if let Err(error) = validate_slug(slug) {
-            ctx.out.err_line(&format!("[중단] {error}"));
-            return Ok(Exit::UsageError);
-        }
-    }
-    let draft = DraftInput {
-        title: args.title.clone(),
-        ptype: args.ptype.clone(),
-        covers: args.covers.as_deref().map(split_commas).unwrap_or_default(),
-        slug: args.slug.clone(),
-        source: args.source.clone(),
-    };
-    let today = today_local(ctx.clock)?;
-    let written = write_draft_page(&ctx.home, ctx.cwd, &draft, &domain_dir(&ctx.home), &today, &mut std::io::stdin().lock())?;
-    let path: PathBuf = match written {
-        Ok(path) => path,
-        Err(error) => {
-            ctx.out.err_line(&format!("domain: capture-draft 실패 — source 읽기/쓰기 오류: {error}"));
-            return Ok(Exit::Rejected);
-        }
-    };
-    ctx.out.line(&format!("draft 생성: {}", display(&path)));
-    ctx.out.line("  status: draft (index 제외 — affected/lint/recall 안 보임).");
-    ctx.out.line("  promote(정식화·사람 손): frontmatter status:draft 제거 + 파일명 .draft.md→.md rename + git add.");
-    Ok(Exit::Success)
-}
-
 fn cmd_lint(doc: &DocCtx) -> Result<Exit, PmError> {
     let pages = pages_of(doc)?;
     let owner_repo = |page: &Page| -> Result<Option<PathBuf>, EngineError> { Ok(freshness_owner_repo(doc, &page.repo)?.ok()) };
@@ -410,20 +347,16 @@ mod tests {
         }
     }
 
-    /// 대상 그룹(필수·함께면 2), `--tickets` 빈칸 나열, capture-draft 기본값(설계 5절).
+    /// 대상 그룹(필수·함께면 2), `--tickets` 빈칸 나열(설계 5절).
     #[test]
     fn arguments_like_argparse() {
         assert_eq!(parsed(&["affected", "--ticket", "T-1"]).unwrap(), DomainCommand::Affected(AffectedTarget::Ticket("T-1".into())));
-        for bad in [&["affected"][..], &["affected", "--ticket", "T-1", "--touches", "a"], &["capture"], &["capture", "--tickets"], &["capture-draft"], &["capture-draft", "--title", "t", "--type", "x"], &["bogus"], &[]] {
+        for bad in [&["affected"][..], &["affected", "--ticket", "T-1", "--touches", "a"], &["capture"], &["capture", "--tickets"], &["capture-draft", "--title", "t"], &["bogus"], &[]] {
             assert_eq!(parsed(bad).unwrap_err().exit_code(), 2, "{bad:?}");
         }
         assert_eq!(
             parsed(&["capture", "--tickets", "T-1,T-2", "T-3", "--all-gaps"]).unwrap(),
             DomainCommand::Capture { target: CaptureTarget::Tickets(vec!["T-1,T-2".into(), "T-3".into()]), all_gaps: true }
-        );
-        assert_eq!(
-            parsed(&["capture-draft", "--title", "t"]).unwrap(),
-            DomainCommand::CaptureDraft(CaptureDraftArgs { title: "t".into(), ptype: "research".into(), covers: None, slug: None, source: None })
         );
         assert_eq!(parsed(&["--help"]).unwrap_err().exit_code(), 0);
     }

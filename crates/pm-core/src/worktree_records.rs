@@ -23,7 +23,7 @@ pub const LEASE_STATE_LEASED: &str = "leased";
 /// `_LEASE_CANONICAL_KEYS` — 이 판이 칸으로 읽는 대여 행 키.
 const LEASE_KEYS: [&str; 11] = ["slot", "repo", "session", "started", "state", "git", "role", "bound", "verify", "editing", "waiting"];
 /// `_TASK_CANONICAL_KEYS` 가운데 칸으로 읽는 키(옛 칸 `open`·`pid`·`todos` 는 모르는 키다).
-const TASK_KEYS: [&str; 4] = ["name", "prefix", "started", "closed_session"];
+const TASK_KEYS: [&str; 3] = ["name", "prefix", "started"];
 
 /// 전체 시험이 끝나기를 기다리는 리뷰 맡기기. 슬롯 하나에 하나다.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,22 +213,6 @@ impl Lease {
     }
 }
 
-/// task 행의 닫은 차수 칸.
-const CLOSED_SESSION_KEY: &str = "closed_session";
-
-/// 닫은 차수 칸 — 없거나 null 이면 None, 양의 정수(u64)면 그 값, 그 밖은 형식 오류.
-fn closed_session(index: usize, row: &JValue) -> Result<Option<u64>, String> {
-    match row.get(CLOSED_SESSION_KEY) {
-        None | Some(JValue::Null) => Ok(None),
-        Some(value) => value
-            .as_int()
-            .and_then(|number| u64::try_from(number).ok())
-            .filter(|number| *number > 0)
-            .map(Some)
-            .ok_or_else(|| format!("tasks[{index}].{CLOSED_SESSION_KEY} 이 양의 정수가 아니다")),
-    }
-}
-
 /// 대여 기록 `tasks` 한 행(Python `Task`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Task {
@@ -237,8 +221,6 @@ pub struct Task {
     pub prefix: Option<String>,
     /// 없으면 "".
     pub started: String,
-    /// 닫은 차수 — 핸드오프 종료 기록만 쓰고 `bind_task` 가 지운다. 칸이 없거나 null 이면 None.
-    pub closed_session: Option<u64>,
     pub extra: Vec<(String, JValue)>,
 }
 
@@ -253,21 +235,17 @@ impl Task {
             name: fields.required_text("name")?,
             prefix: fields.optional_text("prefix")?,
             started: fields.text_or("started", "")?,
-            closed_session: closed_session(index, row)?,
             extra: extra_pairs(pairs, &TASK_KEYS),
         })
     }
 
-    /// `Task.to_dict` — name, prefix, started, closed_session(있을 때만), extra 순.
+    /// `Task.to_dict` — name, prefix, started, extra 순.
     pub fn to_row(&self) -> JValue {
         let mut pairs = vec![
             ("name".to_string(), JValue::Str(self.name.clone())),
             ("prefix".to_string(), self.prefix.clone().map_or(JValue::Null, JValue::Str)),
             ("started".to_string(), JValue::Str(self.started.clone())),
         ];
-        if let Some(closed) = self.closed_session {
-            pairs.push((CLOSED_SESSION_KEY.to_string(), JValue::Int(i128::from(closed))));
-        }
         pairs.extend(self.extra.iter().cloned());
         JValue::Obj(pairs)
     }
@@ -1440,7 +1418,7 @@ mod tests {
 
     #[test]
     fn task_default_prefix_none() {
-        let task = Task { name: "job1".into(), prefix: None, started: "t".into(), closed_session: None, extra: Vec::new() };
+        let task = Task { name: "job1".into(), prefix: None, started: "t".into(), extra: Vec::new() };
         assert_eq!(task.to_row().get("prefix"), Some(&JValue::Null));
         assert_eq!(one_line(&task.to_row()), r#"{"name": "job1", "prefix": null, "started": "t"}"#);
     }
@@ -1451,7 +1429,7 @@ mod tests {
             name: "job1".into(),
             prefix: Some("PAY".into()),
             started: "t".into(),
-            closed_session: None,
+           
             extra: vec![("future".into(), json(r#"{"k": 1}"#))],
         };
         let row = task.to_row();
@@ -1460,19 +1438,12 @@ mod tests {
         assert_eq!(Task::from_row(0, &row).unwrap(), task);
     }
 
-    /// K4: 닫은 차수 칸은 있을 때만 `started` 뒤에 쓰고, 없거나 null 이면 None, 양의 정수가 아니면 형식 오류다.
+    /// 1.x 가 쓰던 닫은 차수는 모르는 칸으로 남고 아무 일도 하지 않는다.
     #[test]
-    fn task_closed_session_field_place_and_values() {
-        let closed = Task::from_row(0, &json(r#"{"name": "j", "started": "t", "closed_session": 7, "future": 1}"#)).unwrap();
-        assert_eq!(closed.closed_session, Some(7));
-        assert_eq!(one_line(&closed.to_row()), r#"{"name": "j", "prefix": null, "started": "t", "closed_session": 7, "future": 1}"#);
-        let open = Task { closed_session: None, ..closed.clone() };
-        assert!(open.to_row().get("closed_session").is_none());
-        assert_eq!(Task::from_row(0, &json(r#"{"name": "j", "closed_session": null}"#)).unwrap().closed_session, None);
-        for bad in ["0", "-1", "1.0", "\"3\"", "true", "[]", "99999999999999999999999"] {
-            let row = format!(r#"{{"name": "j", "closed_session": {bad}}}"#);
-            assert_eq!(Task::from_row(2, &json(&row)).unwrap_err(), "tasks[2].closed_session 이 양의 정수가 아니다", "{bad}");
-        }
+    fn an_old_closed_session_is_only_kept() {
+        let row = r#"{"name": "j", "prefix": null, "started": "t", "closed_session": 7, "future": 1}"#;
+        let task = Task::from_row(0, &json(row)).unwrap();
+        assert_eq!((one_line(&task.to_row()).as_str(), task.extra.len()), (row, 2));
     }
 
     /// 바꿔 옮김(다른 동작 6): Python 은 옛 `branch` 를 버리고 Rust 는 모르는 키로 남긴다.

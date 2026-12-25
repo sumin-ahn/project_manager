@@ -4,13 +4,13 @@
 //! 잠금을 잡고, 조회는 잠금을 잡지 않으며 아무것도 만들지 않는다. 없는 파일만 빈 문서이고, 그 자리가 폴더이거나 그 밖의
 //! OS 오류이면 오류다(Python 판은 `is_file()` 이 거짓인 모든 경우를 빈 문서로 본다. 설계 "Python 판과 다른 동작" 4·5).
 
-use crate::clock::{today_local, utc_date_digits, Clock, UtcInstant};
+use crate::clock::{utc_date_digits, Clock, UtcInstant};
 use crate::fs::{exclusive_file_lock, is_absent, is_dir, read_text, write_atomic, FsError, DEFAULT_LOCK_MODE};
-use crate::paths::{display, task_pm_state_file, task_pm_state_template_file, task_todo_file, task_todo_lock_file, tasks_dir};
+use crate::paths::{display, task_todo_file, task_todo_lock_file, tasks_dir};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::platform::Os;
-use pm_core::task_rules::{archive_candidate_name, render_initial_task_pm_state, todo_created_at, validate_task_name, validate_todo_doc};
+use pm_core::task_rules::{archive_candidate_name, todo_created_at, validate_task_name, validate_todo_doc};
 use std::path::{Path, PathBuf};
 use pm_pycompat::pyjson::{dumps, loads, py_str_value, JValue, JsonErrorKind, JsonLayout};
 
@@ -99,7 +99,7 @@ pub fn format_todo_line(todo: &JValue, now: UtcInstant) -> String {
     format!("{head} {text} (등록 {date} · {}일째)", todo_age_days(created, now))
 }
 
-// ── task 보관 폴더와 첫 pm_state (R3-04) ─────────────────────────────────
+// ── task 보관 폴더 (R3-04) ─────────────────────────────────
 
 /// `_ENDED_DIR_NAME` — 끝낸 task 서술 폴더의 보관 뿌리(`.local/tasks/_ended/`).
 pub const ENDED_DIR_NAME: &str = "_ended";
@@ -160,29 +160,6 @@ pub fn archive_dest(home: &Home, name: &str, clock: &dyn Clock) -> Result<PathBu
 /// Python `Path.exists()`(링크는 따라간다) — 없음·중간이 폴더 아님만 거짓, 그 밖의 OS 오류는 엔진 오류.
 fn exists(path: &Path) -> Result<bool, EngineError> {
     Ok(crate::fs::exists(path)?)
-}
-
-/// `ensure_task_pm_state(home, name)` — task pm_state 가 있으면 그대로, 없으면 공용 틀을 task 첫 세션 꼴로 바꿔 원자 교체로
-/// 쓴다(날짜는 현지 오늘). 틀이 없으면 `FileNotFoundError`, 틀 형식이 어긋나면 `ValueError` 엔진 오류.
-pub fn ensure_task_pm_state(home: &Home, name: &str, clock: &dyn Clock) -> Result<PathBuf, EngineError> {
-    check_task_name(name)?;
-    let target = task_pm_state_file(home, name);
-    if exists(&target)? {
-        return Ok(target);
-    }
-    let template = task_pm_state_template_file(home);
-    if !exists(&template)? {
-        return Err(EngineError::new(
-            "OS 오류",
-            format!("task pm_state template 부재: {} — task state를 만들 수 없다", display(&template)),
-        ));
-    }
-    let rendered = render_initial_task_pm_state(&read_text(&template)?, &today_local(clock)?)
-        .map_err(|detail| EngineError::new("값 오류", detail))?;
-    let parent = target.parent().expect("pm_state 는 task 폴더 안에 있다");
-    std::fs::create_dir_all(parent).map_err(|error| FsError::io(error, parent))?;
-    write_atomic(&target, rendered.as_bytes())?;
-    Ok(target)
 }
 
 #[cfg(test)]
@@ -375,25 +352,4 @@ mod tests {
         assert_eq!(archive_dest(&home, "job", &FIXED_CLOCK).unwrap(), tasks_dir(&home).join("_ended/job-20261210-3"));
     }
 
-    /// 있으면 바이트 그대로, 없으면 틀로 만든다(현지 날짜). 틀이 없으면 `FileNotFoundError`.
-    #[test]
-    fn ensure_task_pm_state_renders_once() {
-        let (_d, home) = home();
-        let missing = ensure_task_pm_state(&home, "job", &FIXED_CLOCK).unwrap_err();
-        assert_eq!(missing.kind, "OS 오류");
-        assert!(!task_dir(&home, "job").exists());
-        let template = task_pm_state_template_file(&home);
-        std::fs::create_dir_all(template.parent().unwrap()).unwrap();
-        std::fs::write(&template, "{{DATE}}\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n").unwrap();
-        let target = ensure_task_pm_state(&home, "job", &FIXED_CLOCK).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&target).unwrap(),
-            "2026-12-10\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - (아직 완료된 task 세션 없음)\n"
-        );
-        std::fs::write(&target, "손댄 글").unwrap();
-        ensure_task_pm_state(&home, "job", &FIXED_CLOCK).unwrap();
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "손댄 글");
-        std::fs::write(&template, "절 없음").unwrap();
-        assert_eq!(ensure_task_pm_state(&home, "other", &FIXED_CLOCK).unwrap_err().kind, "값 오류");
-    }
 }

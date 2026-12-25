@@ -1,13 +1,13 @@
-//! 파이썬 대조: `tools/twoway/gen_ctxrules_cases.py` 가 Python 판 ctx 순수 규칙(쓴 %·구간·안내 글·세션·경계 키·진행 중 작업 줄·snapshot
-//! 상한·봉투·원칙 레지스트리 해석과 판정)을 입력마다 돌려 적은 결과와 Rust 결과가 같은가 (T-1146 설계 12장).
+//! 파이썬 대조: `tools/twoway/gen_ctxrules_cases.py` 가 Python 판 ctx 순수 규칙(쓴 %·구간·세션·경계 키·진행 중 작업 줄·snapshot
+//! 상한·원칙 레지스트리 해석과 판정)을 입력마다 돌려 적은 결과와 Rust 결과가 같은가 (T-1146 설계 12장).
 //!
-//! 자료 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 안내 글의 명령 표기는 생성기가 Rust 판 표기로 바꿔 적었다.
+//! 자료 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다.
 
 use pm_core::ctx_recovery::{
-    build_ctx_guard_guidance, cap_snapshot_sections, claimed_tickets_line, classify, context_used_pct, fold_join, hook_envelope,
+    cap_snapshot_sections, claimed_tickets_line, classify, context_used_pct, fold_join,
     inflight_capped_line, inflight_safe_text, safe_marker_key, safe_session_id, uncollected_copies_line, unfinished_raw_line,
-    warn2_threshold, CtxThresholds, GuidanceLevel, CTX_GUARD_CONTINUITY_GUIDANCE, CTX_GUARD_REQUIRED_EXPRESSIONS,
-    PRECOMPACT_BREADCRUMB, SNAPSHOT_HEARSAY_WARNING,
+    warn2_threshold, CtxThresholds, CTX_GUARD_CONTINUITY_GUIDANCE, CTX_GUARD_REQUIRED_EXPRESSIONS,
+    SNAPSHOT_HEARSAY_WARNING,
 };
 use pm_core::principle_rules::{judge_recall, merge_layers, parse_registry, RecallOn, RecallResult, RuleLayer};
 use pm_pycompat::pyjson::{loads, JValue};
@@ -15,9 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const FIXTURE: &str = include_str!("fixtures/ctxrules_cases.hex");
 /// 자료의 묶음 이름(생성기 `GROUPS` 와 같은 차례).
-const GROUPS: [&str; 16] = [
-    "used_pct", "classify", "guidance", "session_key", "marker_key", "safe_text", "fold_join", "capped", "uncollected", "unfinished",
-    "claimed", "cap", "envelope", "constants", "parse", "judge",
+const GROUPS: [&str; 14] = [
+    "used_pct", "classify", "session_key", "marker_key", "safe_text", "fold_join", "capped", "uncollected", "unfinished",
+    "claimed", "cap", "constants", "parse", "judge",
 ];
 
 fn unhex(text: &str) -> String {
@@ -105,10 +105,6 @@ fn evaluate(group: &str, args: &JValue) -> JValue {
             let used = opt_int(args, 0).unwrap();
             JValue::Arr(vec![s(classify(used, thresholds).as_str()), JValue::Int(i128::from(warn2_threshold(thresholds)))])
         }
-        "guidance" => {
-            let level: GuidanceLevel = text(args, 0).parse().unwrap();
-            s(&build_ctx_guard_guidance(level, opt_int(args, 1), opt_int(args, 2)))
-        }
         "session_key" => s(&safe_session_id(text(args, 0))),
         "marker_key" => s(&safe_marker_key(text(args, 0))),
         "safe_text" => s(&inflight_safe_text(text(args, 0))),
@@ -118,10 +114,8 @@ fn evaluate(group: &str, args: &JValue) -> JValue {
         "unfinished" => s(&unfinished_raw_line(&list(arg(args, 0)), text(args, 1))),
         "claimed" => s(&claimed_tickets_line(&strings(arg(args, 0)))),
         "cap" => s(&cap_snapshot_sections(text(args, 0), &strings(arg(args, 1)), usize::try_from(int(args, 2)).unwrap())),
-        "envelope" => s(&hook_envelope(text(args, 0), *arg(args, 1) == JValue::Bool(true))),
         "constants" => match text(args, 0) {
             "CTX_GUARD_CONTINUITY_GUIDANCE" => s(CTX_GUARD_CONTINUITY_GUIDANCE),
-            "_PRECOMPACT_BREADCRUMB" => s(PRECOMPACT_BREADCRUMB),
             "SNAPSHOT_HEARSAY_WARNING" => s(SNAPSHOT_HEARSAY_WARNING),
             "CTX_GUARD_REQUIRED_EXPRESSIONS" => JValue::Arr(CTX_GUARD_REQUIRED_EXPRESSIONS.iter().map(|text| s(text)).collect()),
             other => panic!("모르는 상수: {other}"),

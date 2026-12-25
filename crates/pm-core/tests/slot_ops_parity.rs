@@ -1,11 +1,10 @@
 //! 파이썬 대조: `tools/twoway/gen_slot_ops_cases.py` 가 Python 판 슬롯·task 작업의 순수 규칙을 입력마다 돌려 적은 결과와 Rust 결과가
-//! 같은가(거절 형의 형 이름과 글, 슬롯 번호, 경로 마디 판정, task 첫 pm_state, 보관 이름 판정). pm_state 틀의 명령 이름은 지금 표기로
-//! 맞췄다.
+//! 같은가(거절 형의 형 이름과 글, 슬롯 번호, 경로 마디 판정, 보관 이름 판정).
 //!
 //! 자료 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다.
 
 use pm_core::identity_args::path_component_rejection;
-use pm_core::task_rules::{archive_candidate_name, render_initial_task_pm_state};
+use pm_core::task_rules::archive_candidate_name;
 use pm_core::worktree_records::{
     existing_slot_numbers, frozen_fallback_label, slot_for, slot_number_key, BareRepoMissing, CheckoutFailed, Lease, NeedsCreate,
     NotTaskOwner, RefreshRefused, ReleaseRefused, RemoveRefused, SlotResolutionError, SubmoduleNotInSlot, SwitchRefused,
@@ -16,7 +15,7 @@ use std::path::PathBuf;
 
 const FIXTURE: &str = include_str!("fixtures/slot_ops_cases.hex");
 /// 대조하는 묶음(생성기의 `GROUPS`).
-const GROUPS: [&str; 5] = ["refusal_text", "slot_numbers", "path_component", "pm_state_render", "archive_names"];
+const GROUPS: [&str; 4] = ["refusal_text", "slot_numbers", "path_component", "archive_names"];
 
 fn unhex(s: &str) -> String {
     let bytes: Vec<u8> = (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect();
@@ -135,13 +134,6 @@ fn slot_numbers(a: &[JValue]) -> JValue {
     }
 }
 
-fn pm_state_render(a: &[JValue]) -> JValue {
-    match render_initial_task_pm_state(&arg_str(&a[0]), &arg_str(&a[1])) {
-        Ok(rendered) => obj(vec![("text", text(rendered))]),
-        Err(detail) => obj(vec![("raise", text("값 오류")), ("text", text(detail))]),
-    }
-}
-
 /// `_ended/` 에 폴더 `entry` 하나만 있을 때 고른 이름 목록(null 이면 `_ended/` 가 없다).
 fn archive_names(a: &[JValue]) -> JValue {
     let name = arg_str(&a[0]);
@@ -156,7 +148,6 @@ fn rust_result(group: &str, a: &[JValue]) -> JValue {
         "refusal_text" => refusal(a),
         "slot_numbers" => slot_numbers(a),
         "path_component" => path_component_rejection(&arg_str(&a[0])).map_or(JValue::Null, text),
-        "pm_state_render" => pm_state_render(a),
         "archive_names" => archive_names(a),
         other => panic!("모르는 묶음: {other}"),
     }

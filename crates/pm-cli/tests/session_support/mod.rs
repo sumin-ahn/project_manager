@@ -10,6 +10,7 @@ use crate::slot_home::{Layout, SlotHome, LEASES};
 use pm_core::worktree_records::SessionRow;
 use pm_infra::pool_store::{read_records, Records};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
+use std::cell::RefCell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -360,6 +361,26 @@ impl SessionLab {
         );
     }
 
+    /// 묶음이 없는 초안 T-0001 하나만 남긴다.
+    pub fn leave_one_draft(&self) {
+        let claimed = self.board().join("tickets/claimed");
+        let draft = std::fs::read_to_string(claimed.join("T-0001-x.md")).unwrap();
+        let draft: String = draft
+            .lines()
+            .filter(|line| !line.starts_with("cluster:"))
+            .map(|line| match line.split(':').next() {
+                Some("status") => "status: draft\n".to_string(),
+                Some("claimed_by" | "claimed_at") => format!("{}: null\n", line.split(':').next().unwrap()),
+                _ => format!("{line}\n"),
+            })
+            .collect();
+        write(&self.board().join("tickets/draft/T-0001-x.md"), &draft);
+        for path in [claimed.join("T-0001-x.md"), claimed.join("T-0002-x.md"), self.board().join(format!("tickets/clusters/{CLUSTER}.md"))] {
+            std::fs::remove_file(path).unwrap();
+        }
+        self.commit_board("비운 board");
+    }
+
     /// `pm` 이 슬롯의 저장소에서 부르는 git 의 훅. 파일의 자리를 돌려준다.
     pub fn git_hook(&self, name: &str, script: &str) -> PathBuf {
         let config = self.home.join(".repos/shop.git/config").display().to_string();
@@ -406,6 +427,31 @@ impl SessionLab {
         for args in [&["add", "-A"][..], &["commit", "-q", "-m", message], &["push", "-q"]] {
             self.slots.git(&self.board(), args);
         }
+    }
+
+    /// PM 홈에 원격을 달고 지금 브랜치를 올린다. 커밋하지 않은 것이 있으면 먼저 커밋한다.
+    pub fn add_remote(&self) {
+        let bare = self.home_remote();
+        crate::common::bare_remote(&self.slots.tmp, &bare);
+        for args in [&["add", "-A"][..], &["commit", "-q", "--allow-empty", "-m", "홈"], &["remote", "add", "origin", bare.to_str().unwrap()], &["push", "-q", "-u", "origin", "main"]] {
+            self.slots.git(&self.home, args);
+        }
+    }
+
+    /// PM 홈의 원격(맨 저장소)이 있는 자리.
+    pub fn home_remote(&self) -> PathBuf {
+        self.slots.tmp.0.join("home-remote.git")
+    }
+
+    /// PM 홈 원격의 브랜치에 있는 글.
+    pub fn remote_text(&self, rel: &str) -> String {
+        self.slots.git(&self.home_remote(), &["show", &format!("main:{rel}")])
+    }
+
+    /// PM 홈의 파일.
+    pub fn read(&self, rel: &str) -> String {
+        let path = self.home.join(rel);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{rel}: {error}"))
     }
 
     /// board 의 원격(맨 저장소).
@@ -961,5 +1007,63 @@ impl SessionLab {
 
     pub fn leases_path(&self) -> PathBuf {
         self.home.join(LEASES)
+    }
+}
+
+/// 엔진이 비워 두는 자리와 시험이 넣는 값.
+const FILLED: [(&str, &str); 3] = [("<글>", "쿠폰 칸을 더한다"), ("<묶음 이름>", CLUSTER), ("<task>", TASK)];
+
+/// 출력에 든 명령만 부르는 세션들.
+pub struct Follower<'a> {
+    lab: &'a SessionLab,
+    pub called: RefCell<Vec<String>>,
+}
+
+impl Follower<'_> {
+    pub fn new(lab: &SessionLab) -> Follower<'_> {
+        Follower { lab, called: RefCell::default() }
+    }
+
+    /// `shown` 에서 `start` 로 시작하는 첫 명령을 그대로 부른다.
+    pub fn follow(&self, session: &str, shown: &str, start: &str) -> String {
+        self.run(session, shown, start, &[]).ok()
+    }
+
+    /// 비워 둔 자리를 `values` 로도 채워 부른다.
+    pub fn run(&self, session: &str, shown: &str, start: &str, values: &[(&str, &str)]) -> ToolRun {
+        let command = shown
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .find(|command| command.starts_with(start))
+            .unwrap_or_else(|| panic!("출력에 `{start}` 가 없다. 부른 명령 {:?}\n{shown}", self.called.borrow()));
+        let command = values.iter().chain(&FILLED).fold(command.to_string(), |command, (blank, value)| command.replace(blank, value));
+        assert!(!command.contains('<'), "채우지 않은 자리: {command}");
+        self.called.borrow_mut().push(command.clone());
+        self.lab.shell(session, &command)
+    }
+
+    /// 거절 글의 `예:` 다음 줄부터 `EOF` 까지를 그대로 셸에 준다.
+    pub fn paste_example(&self, session: &str, shown: &str) -> ToolRun {
+        let (_, after) = shown.split_once("\n예:\n").unwrap_or_else(|| panic!("예가 없다\n{shown}"));
+        let (block, _) = after.split_once("\nEOF").expect("here-doc 의 끝");
+        let (command, body) = block.split_once(" - <<'EOF'\n").expect("here-doc 의 머리");
+        self.called.borrow_mut().push(command.to_string());
+        #[cfg(unix)]
+        {
+            let _ = body;
+            let script = format!("{block}\nEOF\n");
+            let (context, denied) = self.lab.before_tool(session, "Bash", object(&[("command", text(&script))]));
+            if denied.is_some() {
+                return ToolRun { denied, context, run: None };
+            }
+            let mut shell = self.lab.command("sh", Some(session));
+            let inherited = shell.get_envs().find(|(name, _)| *name == "PATH").and_then(|(_, value)| value).unwrap().to_os_string();
+            let engine = Path::new(env!("CARGO_BIN_EXE_pm")).parent().unwrap().to_path_buf();
+            shell.env("PATH", std::env::join_paths(std::iter::once(engine).chain(std::env::split_paths(&inherited))).unwrap()).arg("-c").arg(&script);
+            ToolRun { denied, context, run: Some(self.lab.run_with(shell, "")) }
+        }
+        #[cfg(not(unix))]
+        self.lab.shell_with(session, &format!("{command} -"), &format!("{body}\r\n"))
     }
 }

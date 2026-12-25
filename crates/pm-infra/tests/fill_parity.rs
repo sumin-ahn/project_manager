@@ -561,7 +561,6 @@ fn notice_row(row: &Row) -> JValue {
                 }
             }
         }
-        "fill_rules::generated_template_sibling" => opt_s(fill_rules::generated_template_sibling(text(row, 0))),
         "install_render::notation_rerender_contexts" => {
             let notation: BTreeMap<String, Vec<String>> =
                 items(&row.args[0]).iter().map(|pair| (items(pair)[0].as_str().unwrap().to_string(), texts(&items(pair)[1]))).collect();

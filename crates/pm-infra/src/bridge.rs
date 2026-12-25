@@ -868,11 +868,10 @@ pub fn clone_stage(ctx: &Ctx) -> Result<CloneReport, PmError> {
     Ok(report)
 }
 
-/// 클론 단계와 local.conf 백업 자리(바꿨을 때). v1 클론(C1 앞 local.conf 에 v1 표지 키)은 C1 이 그 키를 지우므로 클론마다 한 번만 참이다.
+/// 클론 단계와 local.conf 백업 자리(바꿨을 때).
 fn clone_stage_with_backup(ctx: &Ctx) -> Result<(CloneReport, Option<String>), PmError> {
     let mut report = CloneReport::default();
     let values = load(&ctx.home.local_conf).map_err(engine)?.values;
-    let v1_clone = v1_marked(&values);
     let backup_root = format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?);
     let lines = &mut report.changed;
     let conf_backup = clone_conf(ctx, &values, &backup_root, lines)?;
@@ -906,7 +905,7 @@ fn clone_stage_with_backup(ctx: &Ctx) -> Result<(CloneReport, Option<String>), P
             }
         }
     }
-    crate::bridge_records::clone_records(ctx, v1_clone, &backup_root, &mut report)?;
+    crate::bridge_records::clone_records(ctx, &backup_root, &mut report)?;
     Ok((report, conf_backup))
 }
 

@@ -1,4 +1,4 @@
-//! 부트스트랩이 모으는 값 — 최신 맞추기(fetch·ff), board·Git 절, board git, 사용자 연속성, 차수·할 일, 다른 활성 PM, 검증 절, 다른
+//! 부트스트랩이 모으는 값 — 최신 맞추기(fetch·ff), board·Git 절, board git, 사용자 연속성, 검증 절, 다른
 //! 창 글의 재료 (Python `cli/bootstrap.py` 의 `_sync_scope`·`_collect_*`·`_handover_*`, `app/bootstrap_history.py` 의 대여 목록).
 //!
 //! git 은 슬롯 확인을 지난 폴더(또는 PM 홈·board 폴더)의 갇힌 git(`SlotGit`)으로 부르고 값은 표준 출력에서만 읽는다(Python 은 표준
@@ -11,21 +11,20 @@ use crate::ctx::Ctx;
 use crate::fnmatch::glob_names;
 use crate::fs::{is_dir, read_text};
 use crate::lease_store::user_name;
-use crate::paths::{dashboard_file, display, log_file, slot_path};
-use crate::pool_store::{lease_owned_by_task, list_leases};
-use crate::regression::{applied_command, slot_verdict, tree_verification, TreeVerificationError};
+use crate::paths::{display, log_file, slot_path};
+use crate::pool_store::lease_owned_by_task;
+use crate::record_push::{receive, Place};
+use crate::regression::{applied_command, slot_state_text, slot_verdict, tree_verification, TreeVerificationError};
 use crate::stores::areas_rows;
 use crate::submodule_git::upstream_status;
 use crate::worktree_git::{current_branch_at, SlotGit};
 use crate::worktree_pool::{fetch_origin_or_warn, FetchFallback};
 use pm_core::areas_rules::row_get;
 use pm_core::bootstrap_history::parse_log_last_entry;
-use pm_core::bootstrap_report::{posix_path_text, BoardGit, DashboardOthers, FreshnessScope, RecordView, VerifySlot, VerifySummary};
+use pm_core::bootstrap_report::{posix_path_text, BoardGit, FreshnessScope, Received, RecordView, VerifySlot, VerifySummary};
 use pm_core::bootstrap_rules::{parse_git_branch, parse_git_log, parse_git_status};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::git_freshness::{behind_warning, freshness_decision, parse_git_ahead_behind, Scope};
-use pm_core::handoff_text::verify_state_text;
-use pm_core::slot_dashboard::parse_dashboard_sections;
 use pm_core::regression_rules::Verdict;
 use pm_core::verify_rules::{parse, render, Layer, Resolved};
 use pm_core::worktree_records::Lease;
@@ -44,9 +43,6 @@ const NO_COMMIT_RC: i32 = 1;
 const NO_ROUND_FILE: &str = "(라운드 파일 없음 = 1라운드)";
 /// 다른 창 글의 브랜치를 모를 때.
 const UNKNOWN_BRANCH: &str = "(미상·detached)";
-/// 대여 행 slot 에서 세션 이름을 끌어낼 때 떼는 앞부분(Python `_read_leased_sessions_slots`).
-const WORK_PREFIX: &str = "work/";
-
 /// board 폴더(`.project_manager/board`, Python `_board_dir`). `.git` 이 있을 때만 git 으로 읽는다(D11).
 pub fn board_git_dir(ctx: &Ctx) -> Result<Option<PathBuf>, PmError> {
     let parent = ctx.home.local_dir.parent().unwrap_or(&ctx.home.local_dir);
@@ -73,14 +69,21 @@ fn branch_and_divergence(git: &SlotGit) -> Result<(Option<String>, Option<(i64, 
     Ok((Some(branch), Some(parsed)))
 }
 
-/// 최신 맞추기의 범위 하나가 어디인가.
-pub enum ScopeKind<'a> {
-    /// PM 홈(board 범위를 함께 돈다).
-    Home,
-    /// board 폴더.
-    Board,
-    /// 보유 슬롯(fetch·ff 바로 앞에서 소유를 다시 본다).
-    Slot { slot: &'a str, task: &'a str },
+/// PM 홈과 따로 뗀 board 를 원격에서 받는다. 받지 못한 까닭은 보이고 이어 간다. 원격에 닿지 못해도 PM 은 열려야 한다.
+pub fn receive_records(ctx: &Ctx) -> Result<Vec<Received>, PmError> {
+    let mut places = vec![("PM 홈", Place::Home)];
+    if board_git_dir(ctx)?.is_some() {
+        places.push(("board", Place::Board));
+    }
+    let received = places.into_iter().map(|(label, place)| {
+        let problem = match receive(ctx, place) {
+            Ok(()) => None,
+            Err(PmError::Reject(text)) => Some(text.trim_start_matches("멈춤: ").lines().next().unwrap_or_default().to_string()),
+            Err(error) => return Err(error),
+        };
+        Ok(Received { label, problem })
+    });
+    received.collect()
 }
 
 /// `_require_task_slot_ownership(slot, action)` — 그 슬롯이 지금도 이 task 의 leased 행인가. 아니면 `[중단·소유권 재검증]` 거절.
@@ -116,11 +119,9 @@ pub fn error_text(error: &PmError) -> String {
     }
 }
 
-/// `_sync_scope(label, dir)` — fetch → 브랜치·dirty·ahead/behind → 동기면 ff. PM 홈이면 board 범위를 `board_sync` 에 단다.
-pub fn sync_scope(ctx: &Ctx, label: &str, dir: &Path, kind: ScopeKind) -> Result<FreshnessScope, PmError> {
-    if let ScopeKind::Slot { slot, task } = kind {
-        require_slot_ownership(ctx, slot, task, "git fetch/pull 실행")?;
-    }
+/// `_sync_scope(label, dir)` — 보유 슬롯 하나를 fetch → 브랜치·dirty·ahead/behind → 동기면 ff. fetch·ff 바로 앞에서 소유를 다시 본다.
+pub fn sync_scope(ctx: &Ctx, slot: &str, task: &str, dir: &Path) -> Result<FreshnessScope, PmError> {
+    require_slot_ownership(ctx, slot, task, "git fetch/pull 실행")?;
     let git = SlotGit::new(ctx.git, ctx.env, dir)?;
     let fetch_git = SlotGit { runner: ctx.git, cwd: dir.to_path_buf(), timeout: GIT_NETWORK_TIMEOUT };
     let fetched = fetch_origin_or_warn(ctx, &fetch_git, FetchFallback::Freshness).map_err(slot_op_error)?;
@@ -131,7 +132,7 @@ pub fn sync_scope(ctx: &Ctx, label: &str, dir: &Path, kind: ScopeKind) -> Result
         None => None,
     };
     let mut scope = FreshnessScope {
-        label: label.to_string(),
+        label: format!("작업 폴더 {slot}"),
         dir: display(dir),
         fetched,
         detached: branch.is_none(),
@@ -142,47 +143,26 @@ pub fn sync_scope(ctx: &Ctx, label: &str, dir: &Path, kind: ScopeKind) -> Result
         pulled: false,
         note: None,
         state: "",
-        board_sync: None,
     };
     let judged = scope.judged();
     let (state, _) = freshness_decision(&judged);
     scope.state = state;
     if state == STATE_SYNC {
-        if let ScopeKind::Slot { slot, task } = kind {
-            require_slot_ownership(ctx, slot, task, "git pull 실행")?;
-        }
+        require_slot_ownership(ctx, slot, task, "git pull 실행")?;
         let was_behind = scope.behind.unwrap_or(0);
         git.run_checked(&["merge", "--ff-only", "@{u}"])?;
         scope.pulled = true;
         scope.behind = Some(0);
-        scope.note = Some(match kind {
-            ScopeKind::Board => format!("board ff-pull 동기 완료 (branch 유지·behind {was_behind}→0)"),
-            _ => format!("ff-pull 동기 완료 (behind {was_behind}→0)"),
-        });
+        scope.note = Some(format!("ff-pull 동기 완료 (behind {was_behind}→0)"));
     } else if scope.behind.is_some_and(|behind| behind > 0) {
         scope.note = Some(behind_warning(&Scope { note: None, ..judged }));
-    }
-    if let ScopeKind::Home = kind {
-        let board = match board_git_dir(ctx)? {
-            Some(board) => Some(Box::new(sync_scope(ctx, "board 서브모듈", &board, ScopeKind::Board)?)),
-            None => None,
-        };
-        scope.board_sync = Some(board);
     }
     Ok(scope)
 }
 
-/// `_collect_freshness` — PM 홈(과 board), 보유 슬롯(정렬 차례, PM 홈과 같은 폴더는 뺀다).
+/// `_collect_freshness` — 보유 슬롯(정렬 차례). PM 홈과 같은 폴더는 `receive_records` 가 받았다.
 pub fn collect_freshness(ctx: &Ctx, task: &str, slots: &[(Lease, PathBuf)]) -> Result<Vec<FreshnessScope>, PmError> {
-    let mut scopes = vec![sync_scope(ctx, "PM 홈", &ctx.home.root, ScopeKind::Home)?];
-    for (lease, path) in slots {
-        if path == &ctx.home.root {
-            continue;
-        }
-        let label = format!("작업 폴더 {}", lease.slot);
-        scopes.push(sync_scope(ctx, &label, path, ScopeKind::Slot { slot: &lease.slot, task })?);
-    }
-    Ok(scopes)
+    slots.iter().filter(|(_, path)| *path != ctx.home.root).map(|(lease, path)| sync_scope(ctx, &lease.slot, task, path)).collect()
 }
 
 /// `_collect_git` — cwd 의 브랜치·최근 커밋(다섯)·작업 트리. 커밋 없는 저장소는 `symbolic-ref --short HEAD` 와 빈 목록이다.
@@ -242,39 +222,6 @@ pub fn read_optional_text(path: &Path) -> Result<Option<String>, PmError> {
     Ok(Some(read_text(path).map_err(EngineError::from)?))
 }
 
-/// 대여 기록의 leased 행 `(세션, slot)`. 세션 칸이 비면 slot 의 `work/` 뒤(Python `_read_leased_sessions_slots`).
-fn leased_sessions(ctx: &Ctx) -> Result<Vec<(String, String)>, PmError> {
-    Ok(list_leases(&ctx.home)?
-        .into_iter()
-        .filter(|lease| lease.state == crate::worktree_pool::STATE_LEASED)
-        .map(|lease| {
-            let session = if lease.session.is_empty() {
-                lease.slot.strip_prefix(WORK_PREFIX).unwrap_or(&lease.slot).to_string()
-            } else {
-                lease.session.clone()
-            };
-            (session, lease.slot)
-        })
-        .filter(|(session, _)| !session.is_empty())
-        .collect())
-}
-
-/// `_collect_dashboard_others` — 대시보드가 있으면 열린 대여를 가진 다른 task 의 절, 없으면 다른 task 의 leased 행. 비면 None.
-/// 대여 기록은 엄격히 읽는다(Python 은 깨진 기록을 "판정 불가" 로 두고 거르지 않는다, C3).
-pub fn collect_dashboard_others(ctx: &Ctx, task: &str) -> Result<Option<DashboardOthers>, PmError> {
-    let leased = leased_sessions(ctx)?;
-    if let Some(text) = read_optional_text(&dashboard_file(&ctx.home))? {
-        let others: Vec<(String, String)> = parse_dashboard_sections(&text)
-            .into_iter()
-            .filter(|(key, _)| *key != task && leased.iter().any(|(session, _)| session == key))
-            .map(|(key, body)| (key.to_string(), body.to_string()))
-            .collect();
-        return Ok((!others.is_empty()).then_some(DashboardOthers::Dashboard(others)));
-    }
-    let others: Vec<(String, String)> = leased.into_iter().filter(|(session, _)| session != task).collect();
-    Ok((!others.is_empty()).then_some(DashboardOthers::Lease(others)))
-}
-
 // ── 검증 절 ──────────────────────────────────────────────────────────────
 
 /// 검증 절을 모으다 멈춘 까닭 — `[중단] <글>`(대상·표기) 또는 엔진 오류.
@@ -296,7 +243,7 @@ impl From<EngineError> for VerifyStop {
 }
 
 /// areas 의 검증 값이 없는 저장소(저장소 이름 빈 행은 뺀다). 표기 오류는 그 저장소를 붙인 `[중단]`.
-fn unset_repos(ctx: &Ctx) -> Result<Vec<String>, VerifyStop> {
+pub(crate) fn unset_repos(ctx: &Ctx) -> Result<Vec<String>, VerifyStop> {
     let mut unset = Vec::new();
     for row in areas_rows(&ctx.home)? {
         let repo = row_get(&row, "repo").unwrap_or_default();
@@ -355,7 +302,7 @@ pub fn collect_verify(ctx: &Ctx, leases: &[Lease]) -> Result<VerifySummary, Veri
             value: resolved.value.as_ref().map(render),
             source: resolved.source.map(Layer::name),
             record: record.as_ref().map(record_view),
-            text: verify_state_text(&resolved, record.as_ref()),
+            text: slot_state_text(ctx, &slot_path(&ctx.home, &lease.slot))?,
         });
     }
     Ok(VerifySummary { unset_repos, slots })
@@ -435,7 +382,7 @@ pub fn handover_last_log(ctx: &Ctx) -> Result<Option<String>, PmError> {
 #[cfg(test)]
 mod tests {
     //! Python `test_pm_bootstrap_parsers.py`(board git·사용자 연속성·최신 맞추기)·`test_pm_bootstrap_task_slot_set.py`(소유 다시 확인)·
-    //! `test_slot_dashboard.py`(대여 목록) 의 몫과 새 시험 N05·N06·N11(설계 19장). git 은 폴더와 인자로 답하는 가짜다.
+    //! 의 몫과 새 시험 N05·N06·N11(설계 19장). git 은 폴더와 인자로 답하는 가짜다.
     use super::*;
     use crate::git::{GitError, GitOutput, GitRunner};
     use crate::worktree_pool::fake::{lease, PoolHome};
@@ -509,7 +456,7 @@ mod tests {
 
     fn slot_scope(home: &PoolHome, git: &DirGit, task: &str) -> Result<FreshnessScope, PmError> {
         let path = home.make_slot("work/R_1");
-        sync_scope(&home.ctx(git), "작업 폴더 work/R_1", &path, ScopeKind::Slot { slot: "work/R_1", task })
+        sync_scope(&home.ctx(git), "work/R_1", task, &path)
     }
 
     #[test]
@@ -648,29 +595,6 @@ mod tests {
         assert!(!git.did("slot", &["merge", "--ff-only", "@{u}"]));
     }
 
-    #[test]
-    fn sync_board_submodule_absent_is_none() {
-        let home = PoolHome::new();
-        let git = scope_git(DirGit::new(&home), 1, false, 0, 0);
-        let scope = sync_scope(&home.ctx(&git), "PM 홈", home.root(), ScopeKind::Home).unwrap();
-        assert_eq!(scope.board_sync, Some(None));
-        assert!(git.calls.borrow().iter().all(|(label, _, _)| label == "home"));
-    }
-
-    /// board 범위는 브랜치를 바꾸지 않고(`checkout` 없음) `merge --ff-only @{u}` 로 맞춘다(K3).
-    #[test]
-    fn sync_board_submodule_branch_preserving_pull() {
-        let home = PoolHome::new();
-        board_dir(&home);
-        let git = scope_git(DirGit::new(&home), 0, false, 0, 2);
-        let scope = sync_scope(&home.ctx(&git), "PM 홈", home.root(), ScopeKind::Home).unwrap();
-        let board = scope.board_sync.unwrap().unwrap();
-        assert_eq!((board.label.as_str(), board.pulled), ("board 서브모듈", true));
-        assert_eq!(board.note.as_deref(), Some("board ff-pull 동기 완료 (branch 유지·behind 2→0)"));
-        assert!(git.did("board", &["merge", "--ff-only", "@{u}"]));
-        assert!(!git.calls.borrow().iter().any(|(_, args, _)| args[0] == "checkout"));
-    }
-
     /// 펼침 2 — fetch 앞과 ff 앞에서 소유를 다시 본다. fetch 중 대여 행이 다른 task 로 바뀌면 ff 를 하지 않고 `[중단·소유권 재검증]`.
     #[test]
     fn task_pull_rechecks_owner_before_mutation() {
@@ -696,16 +620,6 @@ mod tests {
         assert!(!git.did("slot", &["merge", "--ff-only", "@{u}"]));
     }
 
-    /// `test_active_leased_sessions_none_when_record_absent`(바꿔 옮김) — 대여 기록이 없으면 다른 활성 PM 이 없다(절 생략).
-    #[test]
-    fn active_leased_sessions_none_when_record_absent() {
-        let home = PoolHome::new();
-        let git = DirGit::new(&home);
-        assert_eq!(collect_dashboard_others(&home.ctx(&git), "t1").unwrap(), None);
-        home.seed(&[lease("work/R_1", "R", "t1", "leased"), lease("work/R_2", "R", "t2", "leased"), lease("work/R_3", "R", "", "idle")]);
-        assert_eq!(collect_dashboard_others(&home.ctx(&git), "t1").unwrap(), Some(DashboardOthers::Lease(vec![("t2".into(), "work/R_2".into())])));
-    }
-
     /// N05 — `symbolic-ref` 128, `status` 실패, upstream 이 있는데 `rev-list` 실패, board git 실패, `log -S` 실패, merge 실패는 값이 아니라
     /// 엔진 오류다(D7·D8).
     #[test]
@@ -721,7 +635,7 @@ mod tests {
             let ctx = home.ctx(&git);
             let path = home.make_slot("work/R_1");
             let results = [
-                sync_scope(&ctx, "s", &path, ScopeKind::Slot { slot: "work/R_1", task: "t1" }).err(),
+                sync_scope(&ctx, "work/R_1", "t1", &path).err(),
                 collect_board_git(&ctx).err(),
                 collect_user_continuity(&ctx, Some("## h")).err(),
             ];

@@ -757,12 +757,6 @@ fn end_task_with_real_slot() {
     let rig = Rig::new();
     rig.bare("A");
     rig.create("A", "main");
-    std::fs::create_dir_all(rig.home.join(".project_manager/wiki")).unwrap();
-    std::fs::write(
-        rig.home.join(".project_manager/wiki/pm_state.template.md"),
-        "{{DATE}}\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n",
-    )
-    .unwrap();
     rig.run(|ctx| create_task(ctx, "t1", &[])).unwrap();
     rig.run(|ctx| alloc(ctx, "A", "t1", None)).unwrap();
     rig.run(|ctx| close_task_session(ctx, "t1")).unwrap();

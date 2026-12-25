@@ -518,7 +518,7 @@ fn install_opencode() {
 }
 
 /// 출하 규칙 파일의 결정(명령, 결정). 맞는 규칙이 없으면 None.
-const CODEX_DECISIONS: [(&[&str], Option<&str>); 23] = [
+const CODEX_DECISIONS: [(&[&str], Option<&str>); 24] = [
     (&["git", "add", "--", "README.md"], Some("allow")),
     (&["git", "commit", "-m", "checkpoint"], Some("allow")),
     (&["git", "fetch", "origin"], Some("allow")),
@@ -540,6 +540,7 @@ const CODEX_DECISIONS: [(&[&str], Option<&str>); 23] = [
     (&["pm", "session", "send", "pm", "x"], Some("allow")),
     (&["pm", "session", "submit", "T-1"], Some("allow")),
     (&["pm", "adr", "new", "x"], Some("allow")),
+    (&["pm", "spike", "new", "x"], Some("allow")),
     (&["pm", "desktop"], Some("allow")),
     (&["pm", "config", "status"], None),
 ];

@@ -24,10 +24,13 @@ const USER_DIR_VARIABLES: [&str; 9] =
     ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR"];
 
 /// `pm` 을 띄우는 길로 허용하는 줄 꼴(파일, 줄에 든 글). 그 밖의 `CARGO_BIN_EXE_pm` 은 표 밖 틀이다.
-const LISTED_LAUNCHES: [(&str, &str); 15] = [
+const LISTED_LAUNCHES: [(&str, &str); 17] = [
     ("", "hermetic(env!(\"CARGO_BIN_EXE_pm\")"),
     ("common/mod.rs", "let mut cmd = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     ("session_support/mod.rs", "self.command(env!(\"CARGO_BIN_EXE_pm\"), "),
+    ("next_work.rs", "lab.command(env!(\"CARGO_BIN_EXE_pm\"), None)"),
+    // 거절 글의 예를 그대로 셸에 줄 때의 PATH 폴더. 셸은 `command` 가 띄운다.
+    ("session_support/mod.rs", "Path::new(env!(\"CARGO_BIN_EXE_pm\")).parent()"),
     ("delegate_support/mod.rs", "let mut command = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     // 홈 `bin/pm` 사본 — git 훅이 띄우고, 그 git 은 `hermetic` 으로 뜬다(`hook_git_e2e.rs`).
     ("hook_git_e2e.rs", "copy_executable(Path::new(env!(\"CARGO_BIN_EXE_pm\"))"),

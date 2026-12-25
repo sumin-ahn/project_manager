@@ -161,8 +161,7 @@ fn affected_missing_ticket_is_engine_error() {
     assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (1, "", "[엔진 오류] OS 오류: ticket not found: T-0999\n"));
 }
 
-/// `test_affected_requires_ticket_or_touches`·`test_capture_requires_tickets_or_touches`·`test_capture_draft_requires_title`·
-/// `test_capture_draft_invalid_type_rejected` — clap 해석 오류 2.
+/// `test_affected_requires_ticket_or_touches`·`test_capture_requires_tickets_or_touches` 와 없앤 `capture-draft` — clap 해석 오류 2.
 #[test]
 fn usage_errors_are_clap_errors() {
     let h = LHome::new("dom-usage");
@@ -171,8 +170,7 @@ fn usage_errors_are_clap_errors() {
         &["domain", "affected"],
         &["domain", "affected", "--ticket", "T-1", "--touches", "a"],
         &["domain", "capture"],
-        &["domain", "capture-draft"],
-        &["domain", "capture-draft", "--title", "X", "--type", "bogus"],
+        &["domain", "capture-draft", "--title", "X"],
     ] {
         assert_usage_error(&h.run(args));
     }
@@ -420,138 +418,6 @@ fn capture_tickets_bad_coordinate_is_engine_error() {
     let run = h.run(&["domain", "capture", "--tickets", "T-1", "T-2"]);
     assert_eq!((run.code, run.out.as_str()), (1, ""));
     assert!(run.err.starts_with("[엔진 오류] RepoCoordinateError: touch 'work/project_manager_2/src/bad.py' 좌표 정규화 실패 — "), "{}", run.err);
-}
-
-// ── capture-draft ──
-
-fn draft_path(h: &LHome, slug: &str) -> std::path::PathBuf {
-    h.path(&format!("{DOMAIN}/{slug}.draft.md"))
-}
-
-const DRAFT_TAIL: &str = "  status: draft (index 제외 — affected/lint/recall 안 보임).\n  promote(정식화·사람 손): frontmatter status:draft 제거 + 파일명 .draft.md→.md rename + git add.\n";
-
-/// `test_capture_draft_cli_exit_code_success` — 성공 세 줄(경로는 이 OS 표시의 절대 경로), 날짜는 현지 날짜.
-#[test]
-fn capture_draft_cli_exit_code_success() {
-    let h = LHome::new("dom-draft");
-    let run = h.ok(&["domain", "capture-draft", "--title", "조사X", "--slug", "research-x"]);
-    assert_eq!(run.out, format!("draft 생성: {}\n{DRAFT_TAIL}", draft_path(&h, "research-x").display()));
-    assert!(std::fs::read_to_string(draft_path(&h, "research-x")).unwrap().contains("\nupdated: 2026-12-11\n"));
-}
-
-/// 초안 날짜는 현지 날짜(UTC+14 는 12-11, UTC−11 은 12-10).
-#[test]
-fn capture_draft_date_is_local_date() {
-    for (offset, date) in [(KIRITIMATI, "2026-12-11"), (PAGO_PAGO, "2026-12-10")] {
-        let h = LHome::new("dom-draft-tz");
-        let run = h.run_with(&h.root, &["domain", "capture-draft", "--title", "Date Page"], &Fixed { at: MEASURED_AT, offset });
-        assert_eq!(run.code, 0, "{run:?}");
-        assert!(std::fs::read_to_string(draft_path(&h, "date-page")).unwrap().contains(&format!("\nupdated: {date}\n")));
-    }
-}
-
-/// `test_capture_draft_covers_csv_parsed` — 다른 동작 18: `**` 로 시작하는 glob 은 따옴표.
-#[test]
-fn capture_draft_covers_csv_parsed() {
-    let h = LHome::new("dom-draft-covers");
-    h.ok(&["domain", "capture-draft", "--title", "C", "--slug", "c", "--covers", "src/a/** , src/b/** ,"]);
-    let text = std::fs::read_to_string(draft_path(&h, "c")).unwrap();
-    assert!(text.contains("covers: [src/a/**, src/b/**]") && !text.contains("TODO PM: covers"));
-    h.ok(&["domain", "capture-draft", "--title", "D", "--slug", "d", "--covers", "**/x.py"]);
-    assert!(std::fs::read_to_string(draft_path(&h, "d")).unwrap().contains("covers: ['**/x.py']"));
-    // 따옴표 붙은 초안도 페이지 목록이 읽는다(Python 판은 YAML 이 깨져 멈춘다).
-    assert_eq!(h.ok(&["domain", "list"]).out, "(domain 페이지 없음)\n");
-}
-
-/// `test_capture_draft_source_stdin`·`test_capture_draft_source_stdin_is_placeholder` — 표준 입력 파이프(실행 파일).
-#[test]
-fn capture_draft_source_stdin() {
-    let h = LHome::new("dom-stdin");
-    let run = h.run_bin(&["domain", "capture-draft", "--title", "Stdin Page", "--source", "-"], &[], Some("## 조사\r\n\r\nstdin 으로 들어온 조사 결과 prose.\n".as_bytes()));
-    assert_eq!(run.code, 0, "{run:?}");
-    let text = std::fs::read_to_string(draft_path(&h, "stdin-page")).unwrap();
-    assert!(text.contains("### 조사\n\nstdin 으로 들어온 조사 결과 prose.\n") && text.contains("status: draft"), "{text}");
-    assert!(text.contains("source: \"<!-- TODO PM: 출처 -->\""));
-}
-
-/// 다른 동작 20 — UTF-8 아닌 표준 입력은 rc 1 글, 쓰기 0.
-#[test]
-fn capture_draft_non_utf8_stdin_is_reported() {
-    let h = LHome::new("dom-stdin-bad");
-    let run = h.run_bin(&["domain", "capture-draft", "--title", "Bad", "--source", "-"], &[], Some(b"\xff\n"));
-    assert_eq!(run.code, 1);
-    assert_eq!(run.err, "domain: capture-draft 실패 — source 읽기/쓰기 오류: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte\n");
-    assert!(!draft_path(&h, "bad").exists());
-}
-
-/// `test_capture_draft_missing_source_file_errors` — 측정 D15·D20 꼴.
-#[test]
-fn capture_draft_missing_source_file_errors() {
-    let h = LHome::new("dom-src-miss");
-    let missing = h.tmp.0.join("does-not-exist.txt");
-    let run = h.run(&["domain", "capture-draft", "--title", "X", "--slug", "x", "--source", missing.to_str().unwrap()]);
-    assert_eq!(run.code, 1);
-    // 기대 글은 같은 실패를 표준 라이브러리로 일으켜 제품과 같은 함수로 글로 바꾼다(Linux `[Errno 2]`, Windows `[WinError 2]`).
-    let cause = pm_infra::fs::FsError::io(std::fs::File::open(&missing).unwrap_err(), &missing);
-    assert_eq!(run.err, format!("domain: capture-draft 실패 — source 읽기/쓰기 오류: {cause}\n"));
-    assert!(!draft_path(&h, "x").exists());
-    h.write_bytes("bad.md", b"\xff\n");
-    let run = h.run(&["domain", "capture-draft", "--title", "X", "--slug", "x", "--source", "bad.md"]);
-    assert_eq!(run.err, "domain: capture-draft 실패 — source 읽기/쓰기 오류: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte\n");
-}
-
-/// 측정 D22 — 홈 안 출처(현재 폴더 기준 상대 경로)는 홈 기준 `/` 경로로 적는다.
-#[test]
-fn capture_draft_source_in_home_is_relative() {
-    let h = LHome::new("dom-src-home");
-    h.write("docs/guide.md", "# g\n");
-    let source = ["docs", "guide.md"].iter().collect::<std::path::PathBuf>();
-    h.ok(&["domain", "capture-draft", "--title", "In Home", "--source", source.to_str().unwrap()]);
-    let text = std::fs::read_to_string(draft_path(&h, "in-home")).unwrap();
-    assert!(text.contains("source: \"docs/guide.md\"") && text.contains("# g"), "{text}");
-}
-
-/// 다른 동작 17 — `--slug` 는 ADR slug 규칙(rc 2, 쓰기 0), 있는 초안은 덮어쓰지 않는다(rc 1 `File exists`).
-#[test]
-fn capture_draft_slug_rule_and_no_overwrite() {
-    let h = LHome::new("dom-slug");
-    let before = h.tree();
-    for slug in ["../escape", "Bad", h.tmp.0.join("abs").to_str().unwrap()] {
-        let run = h.run(&["domain", "capture-draft", "--title", "X", "--slug", slug]);
-        assert_eq!((run.code, run.out.as_str()), (2, ""), "{slug}");
-        assert!(run.err.starts_with(&format!("[중단] slug '{slug}' 형식 어긋남 — ")), "{}", run.err);
-    }
-    assert_eq!(h.tree(), before);
-    h.write(&format!("{DOMAIN}/dup.draft.md"), "기존 초안\n");
-    let run = h.run(&["domain", "capture-draft", "--title", "Dup", "--slug", "dup"]);
-    assert_eq!(run.code, 1);
-    let dup = draft_path(&h, "dup");
-    let exists = std::fs::OpenOptions::new().write(true).create_new(true).open(&dup).unwrap_err();
-    assert_eq!(run.err, format!("domain: capture-draft 실패 — source 읽기/쓰기 오류: {}\n", pm_infra::fs::FsError::io(exists, &dup)));
-    assert_eq!(std::fs::read_to_string(draft_path(&h, "dup")).unwrap(), "기존 초안\n");
-}
-
-/// 다른 동작 29 — 준 `--slug` 는 빈 글이어도 검사한다(rc 2, 쓰기 0). Python 은 빈 글을 지정하지 않은 것으로 읽어 제목에서 얻은
-/// 이름으로 쓴다.
-#[test]
-fn capture_draft_empty_slug_is_rejected() {
-    let h = LHome::new("dom-slug-empty");
-    let before = h.tree();
-    let run = h.run(&["domain", "capture-draft", "--title", "Draft Y", "--slug", ""]);
-    assert_eq!((run.code, run.out.as_str()), (2, ""), "{}", run.err);
-    assert_eq!(run.err, "[중단] slug 빈 값(공백 포함) — `NNNN-<slug>.md` 파일명 컴포넌트 필수\n");
-    assert_eq!(h.tree(), before);
-}
-
-/// 다른 동작 28 — 끝 줄바꿈 하나가 붙은 slug 는 형식 어긋남(rc 2, 쓰기 0). Python 은 이름에 줄바꿈이 든 초안을 쓴다.
-#[test]
-fn capture_draft_trailing_newline_slug_is_rejected() {
-    let h = LHome::new("dom-slug-lf");
-    let before = h.tree();
-    let run = h.run(&["domain", "capture-draft", "--title", "Draft X", "--slug", "zz\n"]);
-    assert_eq!((run.code, run.out.as_str()), (2, ""), "{}", run.err);
-    assert!(run.err.starts_with("[중단] slug 'zz\n' 형식 어긋남 — "), "{}", run.err);
-    assert_eq!(h.tree(), before);
 }
 
 // ── lint ──

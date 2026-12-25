@@ -49,10 +49,6 @@ impl Boot {
         join_rel(&self.s.home, &format!(".project_manager/.local/{rel}"))
     }
 
-    fn pm_state(&self, task: &str) -> PathBuf {
-        self.local(&format!("tasks/{task}/pm_state.md"))
-    }
-
     fn claim_file(&self, task: &str) -> PathBuf {
         self.local(&format!("session-claims/{task}@pm.json"))
     }
@@ -252,30 +248,19 @@ fn civil_date(offset_hours: i64) -> String {
 
 // ── 새 task·재개·정체성 (`test_pm_bootstrap_lease.py`·`test_task_cycle_e2e.py`·`test_worktree_pool_slot_pm_state.py`) ──
 
-/// `test_first_bootstrap_run_binds_before_context_and_renders_seeded_state`·`test_task_first_session_has_state_and_announces_session_one`
-/// ·`test_bootstrap_task_new_surfaces_identity`·`test_task_only_first_turn_uses_current_task_pm_state_path` — 새 task 는 행과 pm_state 를 먼저 만들고 그 내용으로 1차를 알린다.
+/// 새 task 는 행과 폴더를 먼저 만들고 1차를 알린다. 시작 카드와 옛 상태 파일의 줄이 없다.
 #[test]
-fn first_bootstrap_run_binds_before_context_and_renders_seeded_state() {
+fn first_bootstrap_run_binds_and_announces_session_one() {
     let boot = Boot::new("boot-first");
     let run = boot.ok("t1", SESSION, &[]);
-    assert!(run.out.starts_with("## PM 1차 부트스트랩 ("), "{}", run.out);
+    assert!(run.out.starts_with("## PM 1차 부트스트랩"), "{}", run.out);
     assert!(run.out.contains("- 당신은 **task `t1`** PM · prefix=(없음) · 상태=신규 task."), "{}", run.out);
-    let state = std::fs::read_to_string(boot.pm_state("t1")).unwrap();
-    assert!(state.contains("## 세션 식별") && !state.contains("{{DATE}}"), "{state}");
-    // 이 두 줄의 경로는 Python `as_posix()` 표기다(Windows 도 `/`).
-    assert!(run.out.contains(&format!("- pm_state (이 task·서술): `{}`", posix(&boot.pm_state("t1")))), "{}", run.out);
-    // `test_task_only_first_turn_uses_current_task_pm_state_path` — 권장 첫 turn 은 이 task 의 pm_state 를 가리킨다.
-    assert!(run.out.contains(&format!("(직전 세션 요약은 PM 손 — {} \"세션 식별\" 절", posix(&boot.pm_state("t1")))), "{}", run.out);
+    for gone in ["pm_state", "명령 카드", "권장 첫 turn", "다른 활성 PM"] {
+        assert!(!run.out.contains(gone), "{gone}\n{}", run.out);
+    }
+    assert_eq!(std::fs::read_dir(boot.local("tasks/t1")).unwrap().count(), 0);
     assert!(boot.s.leases().contains("\"sess-A\""));
     assert!(!boot.claim_file("t1").exists(), "세션 기록은 가져가면 지운다");
-}
-
-/// `test_task_empty_session_marker_labels_pm_1cha_not_placeholder` — 비어 있는 세션 식별 표식은 자리 글이 아니라 `PM 1차` 다.
-#[test]
-fn task_empty_session_marker_labels_pm_1cha_not_placeholder() {
-    let boot = Boot::new("boot-marker");
-    let run = boot.ok("t1", SESSION, &[]);
-    assert!(run.out.starts_with("## PM 1차 부트스트랩") && !run.out.contains("PM ?차"), "{}", run.out);
 }
 
 /// `test_bootstrap_task_prefix_surface_default_none`·`test_bootstrap_task_prefix_surface_shows_value`.
@@ -289,20 +274,24 @@ fn bootstrap_task_prefix_surface_default_none_and_value() {
     assert!(run.out.contains("prefix=`JB`") || run.out.contains("prefix=JB"), "{}", run.out);
 }
 
-/// `test_bootstrap_task_resume_reads_pm_state_pointer`·`test_task_resume_dumps_pm_state_body` — 재개는 pm_state 차수(3차 → 4차)와 열린
-/// 할 일을 쓰고 pm_state 를 다시 쓰지 않는다.
+/// 재개는 log 와 보관 조각에서 센 차수로 열고 직전 인계, 할 일, 지금 할 수 있는 일, 다른 일을 이어서 보인다. 남은 옛 상태 파일은 읽지도 고치지도
+/// 않는다.
 #[test]
-fn task_resume_dumps_pm_state_body() {
+fn a_resumed_task_continues_from_the_last_handoff() {
     let boot = Boot::new("boot-resume");
     boot.s.ok(&["config", "task", "new", "job1"]);
-    let state = "# pm_state\n\n## 세션 식별 (현재까지 사용된 이름)\n  - **3차** job1 세션\n  - **2차** job1 세션\n";
-    std::fs::write(boot.pm_state("job1"), state).unwrap();
+    let state = "# pm_state\n\n## 세션 식별 (현재까지 사용된 이름)\n  - **30차** job1 세션\n";
+    std::fs::write(boot.local("tasks/job1/pm_state.md"), state).unwrap();
+    std::fs::create_dir_all(boot.log().parent().unwrap().join("archive")).unwrap();
+    std::fs::write(boot.log().with_file_name("archive").join("0001-2026-07.md"), "## [2026-07-01] handoff | PM 8차 (task:job1) → 다음 PM 세션\n\n옛 글\n").unwrap();
+    std::fs::write(boot.log(), "# log\n\n## [2026-07-18] handoff | PM 3차 (task:job1) → 다음 PM 세션\n\n- <!-- PM: 채울 것 -->\n").unwrap();
     boot.s.ok(&["config", "task", "todo", "add", "job1", "남은 일 하나"]);
     let run = boot.ok("job1", SESSION, &[]);
-    assert!(run.out.starts_with("## PM 4차 부트스트랩"), "{}", run.out);
-    assert!(run.out.contains("### 열린 todo") && run.out.contains("#1 남은 일 하나"), "{}", run.out);
-    assert!(run.out.contains("상태=재개(resume)"), "{}", run.out);
-    assert_eq!(std::fs::read_to_string(boot.pm_state("job1")).unwrap(), state);
+    assert!(run.out.starts_with("## PM 9차 부트스트랩") && run.out.contains("상태=재개(resume)"), "{}", run.out);
+    let at = |part: &str| run.out.find(part).unwrap_or_else(|| panic!("{part}\n{}", run.out));
+    let order = ["- <!-- PM: 채울 것 -->", "#1 남은 일 하나", "지금 할 수 있는 일\n", "다른 일\n"].map(at);
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}\n{}", run.out);
+    assert_eq!(std::fs::read_to_string(boot.local("tasks/job1/pm_state.md")).unwrap(), state);
 }
 
 /// `test_task_tag_log_entry_attributed_and_session_inferred` — 자기 태그 handoff 항목의 본문과 차수(3 → 4).
@@ -315,18 +304,6 @@ fn task_tag_log_entry_attributed_and_session_inferred() {
     let run = boot.ok("job1", SESSION, &[]);
     assert!(run.out.starts_with("## PM 4차 부트스트랩"), "{}", run.out);
     assert!(run.out.contains("TASK태그-본문-표시"), "{}", run.out);
-}
-
-/// `test_task_bootstrap_uses_log_when_state_lags_after_interrupted_handoff` — pm_state 1차·log 3차면 4차와 낡음 경고.
-#[test]
-fn task_bootstrap_uses_log_when_state_lags_after_interrupted_handoff() {
-    let boot = Boot::new("boot-lag");
-    boot.s.ok(&["config", "task", "new", "job1"]);
-    std::fs::write(boot.pm_state("job1"), "# pm_state\n\n## 세션 식별 (현재까지 사용된 이름)\n  - **1차** stale state\n").unwrap();
-    std::fs::create_dir_all(boot.log().parent().unwrap()).unwrap();
-    std::fs::write(boot.log(), "# log\n\n## [2026-07-18] handoff | PM 3차 (task:job1) → 다음 PM 세션\n- 남은작업: log-only 중단 복구\n").unwrap();
-    let run = boot.ok("job1", SESSION, &[]);
-    assert!(run.out.starts_with("## PM 4차 부트스트랩") && run.out.contains("pm_state 는 PM 2차"), "{}", run.out);
 }
 
 /// `test_task_ignores_untagged_and_slot_tagged_log` — 무태그·슬롯 태그 handoff 는 자기 것이 아니다.
@@ -355,7 +332,8 @@ fn bootstrap_task_json_includes_task_and_verify() {
     assert_eq!(text(key(key(&value, "task"), "action")), "created");
     key(&value, "verify");
     assert!(!run.out.contains("pytest") && !run.out.contains("\"python\""), "{}", run.out);
-    assert!(text(key(key(&value, "environment"), "os")).len() > 0);
+    let received = key(key(&value, "git"), "received");
+    assert_eq!(len(received), 2, "PM 홈과 board");
 }
 
 /// `test_task_new_identity_then_bootstrap_resumes` — `task new` 뒤 첫 부트스트랩은 재개다.
@@ -435,14 +413,13 @@ fn handover_home(tag: &str) -> (Boot, PathBuf) {
 /// `test_handover_shows_the_six_materials_with_real_values`·`test_handover_claimed_lens_is_the_session_that_held_the_place` — 다른 창
 /// 글의 재료는 조회 값이다. claim 티켓은 이 task 렌즈다(남의 T-0778 없음).
 #[test]
-fn handover_shows_the_six_materials_with_real_values() {
+fn handover_shows_the_materials_with_real_values() {
     let (boot, run_dir) = handover_home("boot-handover");
     let run = boot.run("job1", OTHER_SESSION, &[]);
     assert_eq!(run.code, 1);
     assert!(run.err.contains("  - claim 중인 티켓: T-0777\n"), "{}", run.err);
     // 위임 준비 경로는 Python `as_posix()` 표기다(Windows 도 `/`).
     assert!(run.err.contains(&format!("{} · 라운드 단계: 02-developer.md", posix(&run_dir))), "{}", run.err);
-    assert!(run.err.contains("tasks/job1/pm_state.md"), "{}", run.err);
     assert!(run.err.contains("  - 마지막 기록: [2026-07-18] handoff | PM 12차 (task:job1) → 다음 PM 세션"), "{}", run.err);
     assert!(run.err.contains("  - 보유 작업 폴더: work/code_1 (갈래: task/x-7)"), "{}", run.err);
 }
@@ -697,7 +674,7 @@ fn task_multiple_slots_verify_section_lists_all_owned_workspaces() {
     boot.hold("t1", "feat2");
     let run = boot.ok("t1", SESSION, &[]);
     assert!(run.out.contains("- 저장소 code: 정하지 않음. 정하는 명령: `pm config verify code none` 또는 `pm config verify code \"command: <명령>\"`"), "{}", run.out);
-    assert!(run.out.contains("- work/code_1: 정하지 않음\n- work/code_2: 정하지 않음"), "{}", run.out);
+    assert!(run.out.contains("\n- work/code_1: 알 수 없음. 저장소 code 의 검증 방법을 정하지 않았다. "), "{}", run.out);
     let value = boot.json("t1", SESSION);
     assert_eq!(len(key(key(&value, "verify"), "slots")), 2);
     assert_eq!(text(key(key(&value, "git"), "task_cwd_slot")), "work/code_1");
@@ -718,7 +695,7 @@ fn task_verify_red_record_does_not_block_bootstrap() {
     let regression = boot.s.pm(&["board", "regression", "run", "--task", "t1"]);
     assert_ne!(regression.code, 0, "{}{}", regression.out, regression.err);
     let run = boot.ok("t1", SESSION, &[]);
-    assert!(run.out.contains("- work/code_1: `exit 1` (출처: ") && run.out.contains("red (rc=1) @ "), "{}", run.out);
+    assert!(run.out.contains("- work/code_1: 실패: `exit 1` 종료 1 (커밋 "), "{}", run.out);
 }
 
 /// `test_bootstrap_stored_repo_notation_error_stops` — 저장된 검증 값 표기가 틀리면 `[중단]` 과 1(계획 단계, 세션 기록만 없어짐).
@@ -812,73 +789,46 @@ fn empty_repo_degrades_to_fresh_clone() {
     assert_eq!(key(key(&value, "git"), "no_commits"), &pm_pycompat::pyjson::JValue::Bool(true));
 }
 
-// ── 대시보드 (`test_slot_dashboard.py`) ──
+// ── 받기 (임시 bare 원격만) ──
 
-/// `test_build_markdown_renders_dashboard_others`·`test_build_json_carries_dashboard_others`·
-/// `test_collect_dashboard_others_task_mode_excludes_own_task` — 대시보드 절은 지금 빌린 다른 task 것만.
+/// 고치던 파일이 있어도 PM 홈과 board 를 받고, 받은 log 로 차수를 센다. 원격에 닿지 못하면 까닭을 보이고 이 PC 의 기록으로 연다.
 #[test]
-fn dashboard_others_render_other_leased_tasks() {
-    let boot = Boot::new("boot-dash");
-    boot.code(2);
-    boot.s.ok(&["config", "task", "new", "t1"]);
-    boot.s.ok(&["config", "task", "new", "t2"]);
-    boot.hold("t1", "feat1");
-    boot.hold("t2", "feat2");
-    let dashboard = boot.home().join(".project_manager/wiki/log/dashboard.md");
-    std::fs::create_dir_all(dashboard.parent().unwrap()).unwrap();
-    std::fs::write(&dashboard, "# 대시보드\n\n## t1\n자기 것\n\n## t2\n남의 진행\n\n## gone\n빌린 슬롯 없음\n").unwrap();
-    let run = boot.ok("t1", SESSION, &[]);
-    assert!(run.out.contains("### 다른 활성 PM\n(수정형 대시보드"), "{}", run.out);
-    assert!(run.out.contains("남의 진행") && !run.out.contains("자기 것") && !run.out.contains("빌린 슬롯 없음"), "{}", run.out);
-    let value = boot.json("t1", SESSION);
-    assert_eq!(text(key(key(&value, "dashboard_others"), "mode")), "dashboard");
-}
-
-/// `test_build_markdown_lease_fallback_render`·`test_collect_dashboard_others_task_lease_fallback_excludes_own_task`·
-/// `test_build_markdown_omits_section_when_none` — 대시보드가 없으면 대여 목록, 다른 task 가 없으면 절이 없다.
-#[test]
-fn dashboard_lease_fallback_and_omission() {
-    let boot = Boot::new("boot-dashlease");
-    boot.code(2);
-    boot.s.ok(&["config", "task", "new", "t1"]);
-    boot.hold("t1", "feat1");
-    let run = boot.ok("t1", SESSION, &[]);
-    assert!(!run.out.contains("### 다른 활성 PM"), "{}", run.out);
-    boot.s.ok(&["config", "task", "new", "t2"]);
-    boot.hold("t2", "feat2");
-    let run = boot.ok("t1", SESSION, &[]);
-    assert!(run.out.contains("(대시보드 부재 — 현행 lease 목록으로 대체)"), "{}", run.out);
-    assert!(run.out.contains("t2") && run.out.contains("work/code_2"), "{}", run.out);
-}
-
-// ── 최신 맞추기 (임시 bare 원격만) ──
-
-/// 홈 뿌리가 임시 원격보다 뒤처지고 깨끗하면 `merge --ff-only` 로 맞춘다(K3). fetch 는 그 임시 원격에만 간다.
-#[test]
-fn home_behind_is_fast_forwarded_from_a_temp_remote() {
-    let boot = Boot::new("boot-ff");
+fn home_and_board_are_received_before_they_are_read() {
+    let boot = Boot::new("boot-receive");
     let remote = boot.s.tmp.0.join("home-remote.git");
-    boot.git(&boot.s.tmp.0, &["init", "-q", "--bare", remote.to_str().unwrap()]);
-    boot.git(&boot.s.tmp.0, &["--git-dir", remote.to_str().unwrap(), "symbolic-ref", "HEAD", "refs/heads/main"]);
+    common::bare_remote(&boot.s.tmp, &remote);
     boot.git(boot.home(), &["remote", "add", "origin", remote.to_str().unwrap()]);
     boot.git(boot.home(), &["push", "-q", "-u", "origin", "main"]);
-    let other = boot.s.tmp.0.join("other-clone");
-    boot.git(&boot.s.tmp.0, &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
-    std::fs::write(other.join("new.txt"), "n\n").unwrap();
-    boot.git(&other, &["add", "-A"]);
-    boot.git(&other, &["commit", "-q", "-m", "ahead"]);
-    boot.git(&other, &["push", "-q"]);
+    let elsewhere = |from: &Path, name: &str, file: &str, text: &str| {
+        let other = boot.s.tmp.0.join(name);
+        boot.git(&boot.s.tmp.0, &["clone", "-q", "-b", "main", from.to_str().unwrap(), other.to_str().unwrap()]);
+        std::fs::create_dir_all(join_rel(&other, file).parent().unwrap()).unwrap();
+        std::fs::write(join_rel(&other, file), text).unwrap();
+        for args in [&["add", "-A"][..], &["commit", "-q", "-m", "다른 PC"], &["push", "-q", "origin", "HEAD:main"]] {
+            boot.git(&other, args);
+        }
+    };
+    elsewhere(&remote, "other-home", ".project_manager/wiki/log/current.md", "# log\n\n## [2026-07-18] handoff | PM 6차 (task:t1) → 다음 PM 세션\n\n다른 PC 의 글\n");
+    elsewhere(&boot.s.tmp.0.join("board-remote.git"), "other-board", "tickets/open/.gitkeep", "x\n");
+    let edited = boot.home().join(".project_manager/wiki/roadmap.md");
+    std::fs::write(&edited, "고치던 글\n").unwrap();
+    std::fs::write(boot.s.board().join("tickets/draft-note.md"), "고치던 글\n").unwrap();
     let run = boot.ok("t1", SESSION, &[]);
-    assert!(run.out.contains("- freshness (PM 홈): 최신 · ff-pull 동기 완료 (behind 1→0)"), "{}", run.out);
-    assert!(boot.home().join("new.txt").exists());
+    assert!(run.out.starts_with("## PM 7차 부트스트랩") && run.out.contains("다른 PC 의 글"), "{}", run.out);
+    assert!(boot.s.board().join("tickets/open/.gitkeep").exists());
+    assert_eq!(std::fs::read_to_string(&edited).unwrap(), "고치던 글\n");
+
+    std::fs::rename(&remote, boot.s.tmp.0.join("away.git")).unwrap();
+    let run = boot.ok("t1", SESSION, &[]);
+    assert!(run.out.starts_with("## PM 7차 부트스트랩") && run.out.contains("받기 (PM 홈): 하지 못함. ") && run.out.contains("원격에 닿지 못했다"), "{}", run.out);
 }
 
 // ── 시각 ──
 
-/// N10 — 머리 시각은 TZ 와 상관없이 KST 이고, 새 task pm_state 의 날짜는 현지 날짜다.
+/// N10 — 머리 시각은 TZ 와 상관없이 KST 이다.
 #[test]
-fn kst_header_and_local_date() {
-    for (tz, offset) in [("XXX-14", 14), ("XXX+11", -11)] {
+fn the_header_time_is_kst() {
+    for tz in ["XXX-14", "XXX+11"] {
         let boot = Boot::new("boot-tz");
         let (before, after) = (civil_date(9), civil_date(9));
         boot.claim("t1", SESSION);
@@ -886,15 +836,12 @@ fn kst_header_and_local_date() {
         assert_eq!(run.code, 0, "{}", run.err);
         let header = run.out.lines().next().unwrap();
         assert!(header.ends_with(" KST)") && (header.contains(&before) || header.contains(&civil_date(9)) || header.contains(&after)), "{header}");
-        let state = std::fs::read_to_string(boot.pm_state("t1")).unwrap();
-        let local = [civil_date(offset), civil_date(offset)];
-        assert!(local.iter().any(|date| state.starts_with(date.as_str())), "{tz}: {state}");
     }
 }
 
 // ── 거절의 쓰기 ──
 
-/// N01 — 거절 사례마다 대여 기록·pm_state·할 일·작업 폴더·git 바이트가 그대로이고 세션 기록만 없어진다. 기록이 없는 사례는 아무것도
+/// N01 — 거절 사례마다 대여 기록·할 일·작업 폴더·git 바이트가 그대로이고 세션 기록만 없어진다. 기록이 없는 사례는 아무것도
 /// 바뀌지 않는다.
 #[test]
 fn rejected_runs_write_nothing_but_the_claim() {
@@ -924,50 +871,27 @@ fn rejected_runs_write_nothing_but_the_claim() {
     boot.git(&boot.s.slot(&slot), &["checkout", "-q", "main"]);
     check("슬롯 결함", "t1", SESSION);
     boot.git(&boot.s.slot(&slot), &["checkout", "-q", "feat"]);
-    // 재개 pm_state 없음.
-    let state = std::fs::read(boot.pm_state("t1")).unwrap();
-    std::fs::remove_file(boot.pm_state("t1")).unwrap();
-    check("pm_state 없음", "t1", SESSION);
-    std::fs::write(boot.pm_state("t1"), state).unwrap();
     // 보관된 이름.
     boot.s.ok(&["config", "task", "new", "gone"]);
     boot.s.ok(&["config", "task", "end", "gone"]);
     check("보관", "gone", SESSION);
 }
 
-/// N03 — 재개할 task 의 pm_state 가 없으면 D4 글과 1, 대여 기록이 그대로다.
-#[test]
-fn resume_without_pm_state_stops_before_writes() {
-    let boot = Boot::new("boot-nostate");
-    boot.s.ok(&["config", "task", "new", "t1"]);
-    std::fs::remove_file(boot.pm_state("t1")).unwrap();
-    let before = boot.s.leases();
-    let run = boot.run("t1", SESSION, &[]);
-    assert_eq!(run.code, 1);
-    assert_eq!(run.err, format!("[중단] task pm_state가 없다: {} — 차수를 임의 지정하지 않고 task state를 먼저 복구하라.\n", boot.pm_state("t1").display()));
-    assert_eq!(boot.s.leases(), before);
-}
-
 /// N12 — 깨진 입력과 넘치는 차수는 모두 종료 1 이고 panic 이 없다.
 #[test]
 fn broken_inputs_never_panic() {
     type Breaker = fn(&Boot);
-    let cases: [(&str, Breaker); 7] = [
+    let cases: [(&str, Breaker); 5] = [
         ("세션 기록", |boot| std::fs::write(boot.claim_file("t1"), b"\xff\xfe").unwrap()),
         ("대여 기록", |boot| std::fs::write(boot.home().join(slot_home::LEASES), "{broken").unwrap()),
-        ("pm_state", |boot| std::fs::write(boot.pm_state("t1"), b"\xff\xfe").unwrap()),
         ("log", |boot| {
             std::fs::create_dir_all(boot.log().parent().unwrap()).unwrap();
             std::fs::write(boot.log(), b"\xff\xfe").unwrap();
         }),
-        ("대시보드", |boot| {
-            let path = boot.home().join(".project_manager/wiki/log/dashboard.md");
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, b"\xff\xfe").unwrap();
-        }),
         ("할 일", |boot| std::fs::write(boot.local("tasks/t1/todo.json"), "[broken").unwrap()),
         ("큰 차수", |boot| {
-            std::fs::write(boot.pm_state("t1"), "# s\n\n## 세션 식별 (현재까지 사용된 이름)\n  - **99999999999999999999999차** x\n").unwrap();
+            std::fs::create_dir_all(boot.log().parent().unwrap()).unwrap();
+            std::fs::write(boot.log(), "# log\n\n## [2026-07-18] handoff | PM 99999999999999999999999차 (task:t1) → 다음 PM 세션\n").unwrap();
         }),
     ];
     for (label, breaker) in cases {

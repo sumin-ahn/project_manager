@@ -1,10 +1,10 @@
-//! 핸드오프가 보는 claim 티켓과 대시보드 잠금 (Python `infra/session_store.py` 의 `_dashboard_lock`·`_claimed_tickets_for_session`).
+//! 핸드오프가 보는 claim 티켓 (Python `infra/session_store.py` 의 `_claimed_tickets_for_session`).
 //! 대여 행 읽기는 `lease_store::lease_dict_rows`, task 폴더 읽기는 `session_identity` 가 한다.
 
 use crate::fnmatch::glob_names;
-use crate::fs::{exclusive_file_lock, is_absent, is_dir, read_text, FsError, DEFAULT_LOCK_MODE};
-use crate::paths::{dashboard_lock_file, tickets_dir};
-use pm_core::exit::{EngineError, PmError};
+use crate::fs::{is_absent, is_dir, read_text, FsError};
+use crate::paths::tickets_dir;
+use pm_core::exit::EngineError;
 use pm_core::home::Home;
 use pm_pycompat::pyfmt::py_strip;
 use regex::Regex;
@@ -24,12 +24,6 @@ fn ticket_id_re() -> &'static Regex {
 fn ticket_claimed_by_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?m)^claimed_by:\s*(\S+)").expect("상수 정규식"))
-}
-
-/// `_dashboard_lock(home)` — 대시보드 읽기·고치기·쓰기를 한 구간으로 묶는 배타 잠금(`.local/dashboard.lock`, unix 0o644 에서
-/// umask 를 뺀 권한). 잠금 파일은 남는다. 다시 들어가지 않는다.
-pub fn dashboard_lock<T>(home: &Home, body: impl FnOnce() -> Result<T, PmError>) -> Result<T, PmError> {
-    exclusive_file_lock(&dashboard_lock_file(home), DEFAULT_LOCK_MODE, body)
 }
 
 /// `_strip_yaml_scalar` — 앞뒤 공백을 떼고 같은 따옴표(`"`·`'`)로 둘러싸였으면 벗긴다.
@@ -83,9 +77,9 @@ pub fn claimed_tickets_for_session(home: &Home, session: &str) -> Result<Vec<Str
 
 #[cfg(test)]
 mod tests {
-    //! Python `test_file_lock.py` 1개(바꿔 옮김)와 `test_slot_dashboard.py` 4개, claim 수집의 저장 측정 값과 D3·D13.
+    //! Python `test_file_lock.py` 와 `test_slot_dashboard.py` 의 몫, claim 수집의 저장 측정 값과 D3·D13.
     use super::*;
-    use crate::paths::{dashboard_lock_file, home_at};
+    use crate::paths::home_at;
     use crate::tempdir::TempDir;
     use std::path::Path;
 
@@ -105,35 +99,6 @@ mod tests {
 
     fn claimed(home: &Home) -> std::path::PathBuf {
         tickets_dir(home).join("claimed")
-    }
-
-    #[test]
-    fn handoff_dashboard_lock_keeps_its_path_and_permission_convention() {
-        #[cfg(unix)]
-        crate::log_store::tests::rerun_under_umask_0002("handoff_claims::tests::handoff_dashboard_lock_keeps_its_path_and_permission_convention");
-        let (d, home) = home();
-        let lock = d.path().join(".project_manager").join(".local").join("dashboard.lock");
-        assert!(!lock.exists());
-        dashboard_lock(&home, || Ok(())).unwrap();
-        assert!(lock.is_file(), "잠금 파일은 남는다");
-        assert_eq!(dashboard_lock_file(&home), lock);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let umask = crate::log_store::tests::current_umask();
-            assert_eq!(std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777, 0o644 & !umask);
-        }
-    }
-
-    #[test]
-    fn dashboard_lock_creates_lock_file() {
-        let (_d, home) = home();
-        let seen = dashboard_lock(&home, || Ok(dashboard_lock_file(&home).exists())).unwrap();
-        assert!(seen);
-        dashboard_lock(&home, || Ok(())).unwrap();
-        // 몸통의 실패는 그대로 올라온다.
-        let error = dashboard_lock(&home, || Err::<(), _>(PmError::Reject("x".into()))).unwrap_err();
-        assert!(matches!(error, PmError::Reject(text) if text == "x"));
     }
 
     #[test]

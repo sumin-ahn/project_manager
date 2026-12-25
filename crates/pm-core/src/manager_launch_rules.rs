@@ -64,6 +64,11 @@ const UNKNOWN_FAMILY_HEAD: &str = "이 배포판의 설치 명령을 모른다. 
 const DEFAULT_OS_RELEASE_ID: &str = "linux";
 /// os-release 값 안에서 풀어 읽는 `\` 뒤 글자(Python 과 같은 다섯).
 const OS_RELEASE_ESCAPED: [char; 5] = ['\\', '$', '"', '\'', '`'];
+/// 멈춘 까닭 뒤에 붙이는 할 일.
+pub const TELL_RELEASER: &str = "  그 릴리즈를 낸 사람에게 이 줄을 알린다.";
+pub const WAIT_FOR_RELEASE: &str = "  다른 판의 파일을 받지 않는다. 그 판의 릴리즈가 다 올라온 뒤 다시 부른다.";
+pub const SEE_LOG: &str = "  기록을 본다. 화면이 없다는 줄이면 화면이 있는 세션의 터미널에서, 샌드박스가 막았으면 사용자의 터미널에서 `pm desktop` 을 부른다.";
+const INSTALL_THEN_AGAIN: &str = "  설치한 뒤 다시 부른다.";
 /// 관리자를 끊은 뒤 붙이는 줄.
 pub const MANAGER_ENDED_LINE: &str = "  띄운 관리자는 끝냈다.";
 
@@ -105,7 +110,7 @@ pub fn manager_asset_name(target: ManagerTarget) -> String {
 
 /// M2 — 자산이 없는 대상.
 pub fn no_target_line(os: &str, arch: &str) -> String {
-    format!("[중단] 이 OS·아키텍처({os} {arch})용 관리자 자산은 내지 않는다.")
+    format!("[중단] 이 OS·아키텍처({os} {arch})용 관리자 자산은 내지 않는다.\n  이 PC 에서는 쓸 수 없다. Linux x86_64 나 Windows x86_64 PC 에서 부른다.")
 }
 
 /// 관리자 앱 자리의 쓰임 글(`PlaceStop::line`, M3~M5).
@@ -159,12 +164,12 @@ pub fn other_build_line(got: &EngineIdentity, running: &EngineIdentity) -> Strin
 
 /// K12 — 받은 데스크톱 앱의 정체 줄을 읽지 못했다.
 pub fn unreadable_download_line(name: &str, reason: &str) -> String {
-    format!("[중단] 받은 데스크톱 앱의 정체 줄을 읽지 못했다: {name} ({reason}).")
+    format!("[중단] 받은 데스크톱 앱의 정체 줄을 읽지 못했다: {name} ({reason}).\n{TELL_RELEASER}")
 }
 
 /// K13 — 교체 실패(자리 그대로).
 pub fn replace_kept_line(reason: &str) -> String {
-    format!("[중단] 데스크톱 앱을 바꾸지 못했다: {reason}")
+    format!("[중단] 데스크톱 앱을 바꾸지 못했다: {reason}\n  열려 있는 관리자 창을 닫고 다시 부른다.")
 }
 
 /// K13 — 교체 실패(되돌리기도 실패, Windows): 데스크톱 앱 자리가 비었고 옛 파일은 옆 이름에 있다.
@@ -257,12 +262,20 @@ pub fn missing_library(log: &str) -> Option<String> {
     })
 }
 
-/// M15 — 라이브러리 없음 안내. 아는 계열은 그 한 줄, 모르는 계열은 두 계열의 예.
-pub fn missing_library_lines(library: &str, family: Option<LinuxFamily>) -> Vec<String> {
+/// M15 — 라이브러리 없음 안내. 아는 계열은 그 한 줄, 모르는 계열은 두 계열의 예와 찾을 이름, 이 PC 의 배포판.
+pub fn missing_library_lines(library: &str, release: Option<&OsRelease>) -> Vec<String> {
     let head = |tail: &str| format!("[중단] 관리자 앱에 필요한 라이브러리 {library} 이 이 PC 에 없다. {tail}");
-    match family {
+    match linux_family(release) {
         Some(family) => vec![head(KNOWN_FAMILY_HEAD), format!("  {}", family.install_line())],
-        None => vec![head(UNKNOWN_FAMILY_HEAD), format!("  {DEBIAN_INSTALL}"), format!("  {FEDORA_INSTALL}")],
+        None => {
+            let here = release.map_or("읽지 못함".to_string(), |release| format!("ID={}, ID_LIKE={}", release.id, release.id_like.join(" ")));
+            vec![
+                head(UNKNOWN_FAMILY_HEAD),
+                format!("  {DEBIAN_INSTALL}"),
+                format!("  {FEDORA_INSTALL}"),
+                format!("  찾을 이름: libwebkit2gtk-4.1-0 (Debian 계열), webkit2gtk4.1 (Fedora 계열). 이 PC 의 /etc/os-release: {here}"),
+            ]
+        }
     }
 }
 
@@ -335,12 +348,18 @@ pub struct EndVerdict {
 /// 라이브러리 부족은 띄우기 전 판 확인(`judge_version_run`)이 가른다.
 pub fn judge_early_end(end: EarlyEnd, log: &str, log_path: &str) -> EndVerdict {
     let lines: Vec<String> = log.lines().map(str::to_string).collect();
-    let or_default = |how: String| if lines.is_empty() { vec![format!("[중단] 관리자가 {how} 로 끝났다 (기록 {log_path}).")] } else { lines.clone() };
+    let shown = |how: String, then: &str| {
+        let mut lines = if lines.is_empty() { vec![format!("[중단] 관리자가 {how} 로 끝났다 (기록 {log_path}).")] } else { lines.clone() };
+        lines.push(then.to_string());
+        lines
+    };
     match end {
-        EarlyEnd::Code(0) => EndVerdict { lines: vec![format!("[중단] 관리자가 주소를 알리기 전에 끝났다 (rc 0, 기록 {log_path}).")], exit: Exit::Rejected },
-        EarlyEnd::Code(MANAGER_MISSING_RC) => EndVerdict { lines: or_default(format!("rc {MANAGER_MISSING_RC}")), exit: Exit::Unsuccessful },
-        EarlyEnd::Code(code) => EndVerdict { lines: or_default(format!("rc {code}")), exit: Exit::Rejected },
-        EarlyEnd::Signal(signal) => EndVerdict { lines: or_default(format!("신호 {signal}")), exit: Exit::Rejected },
+        EarlyEnd::Code(0) => {
+            EndVerdict { lines: vec![format!("[중단] 관리자가 주소를 알리기 전에 끝났다 (rc 0, 기록 {log_path})."), SEE_LOG.to_string()], exit: Exit::Rejected }
+        }
+        EarlyEnd::Code(MANAGER_MISSING_RC) => EndVerdict { lines: shown(format!("rc {MANAGER_MISSING_RC}"), INSTALL_THEN_AGAIN), exit: Exit::Unsuccessful },
+        EarlyEnd::Code(code) => EndVerdict { lines: shown(format!("rc {code}"), SEE_LOG), exit: Exit::Rejected },
+        EarlyEnd::Signal(signal) => EndVerdict { lines: shown(format!("신호 {signal}"), SEE_LOG), exit: Exit::Rejected },
     }
 }
 
@@ -364,7 +383,7 @@ pub fn no_asset_line(version: &str, name: &str, present: &[String]) -> String {
     let mut names = present.to_vec();
     names.sort();
     let shown = if names.is_empty() { "없음".to_string() } else { names.join(", ") };
-    format!("[중단] {version} 릴리즈에 이 OS 의 관리자 자산 {name} 이 없다 (있는 것: {shown}).")
+    format!("[중단] {version} 릴리즈에 이 OS 의 관리자 자산 {name} 이 없다 (있는 것: {shown}).\n{WAIT_FOR_RELEASE}")
 }
 
 /// 꼴을 이미 확인한 `SHA256SUMS` 글의 이름들(`<64자>  <자산 이름>` 또는 `<64자> *<자산 이름>`).
@@ -384,7 +403,7 @@ pub fn download_failed_lines(url: &str, reason: &str, name: &str, desktop_path: 
 
 /// M9 — 자산 주소가 없다(404·없는 파일).
 pub fn asset_missing_line(url: &str) -> String {
-    format!("[중단] 내려받지 못했다: {url} (404)")
+    format!("[중단] 내려받지 못했다: {url} (404)\n{WAIT_FOR_RELEASE}")
 }
 
 /// M10 — sha256 이 `SHA256SUMS` 와 다르다.
@@ -404,7 +423,7 @@ pub fn is_missing_download(code: i32, stderr: &str) -> bool {
 
 /// M11 — POSIX 띄우기 실패.
 pub fn launch_failed_line(asset: &str, reason: &str) -> String {
-    format!("[중단] 관리자를 띄우지 못했다: {asset} ({reason})")
+    format!("[중단] 관리자를 띄우지 못했다: {asset} ({reason})\n{SEE_LOG}")
 }
 
 /// M12 — Windows WMI 띄우기 실패 두 줄.
@@ -417,7 +436,7 @@ pub fn windows_start_failed_lines(reason: &str, asset: &str) -> Vec<String> {
 
 /// M17 — 주소 시간 초과(관리자는 끊었다).
 pub fn timed_out_lines(wait: Duration, log_path: &str) -> Vec<String> {
-    vec![format!("[중단] {}초 안에 관리자 주소가 나오지 않았다 (기록: {log_path}).", wait.as_secs()), MANAGER_ENDED_LINE.to_string()]
+    vec![format!("[중단] {}초 안에 관리자 주소가 나오지 않았다 (기록: {log_path}).", wait.as_secs()), MANAGER_ENDED_LINE.to_string(), SEE_LOG.to_string()]
 }
 
 /// M18 — Ctrl+C. 관리자를 띄운 뒤면 끊었다는 줄을 붙인다.
@@ -445,7 +464,7 @@ mod tests {
         for (os, arch) in [("linux", "aarch64"), ("macos", "aarch64"), ("macos", "x86_64"), ("windows", "aarch64"), ("windows", "x86"), ("freebsd", "x86_64")] {
             assert_eq!(manager_target(os, arch), None, "{os} {arch}");
         }
-        assert_eq!(no_target_line("linux", "aarch64"), "[중단] 이 OS·아키텍처(linux aarch64)용 관리자 자산은 내지 않는다.");
+        assert_eq!(no_target_line("linux", "aarch64"), "[중단] 이 OS·아키텍처(linux aarch64)용 관리자 자산은 내지 않는다.\n  이 PC 에서는 쓸 수 없다. Linux x86_64 나 Windows x86_64 PC 에서 부른다.");
     }
 
     /// Python `test_the_distribution_family_comes_from_id_and_id_like` 와 os-release 풀기(따옴표, 풀어 읽기, 꼴 아닌 줄, ID 기본값).
@@ -475,22 +494,23 @@ mod tests {
     /// (바꿔 옮김: 꾸러미는 WebKitGTK 4.1 런타임).
     #[test]
     fn missing_library_lines_per_family() {
+        let debian = parse_os_release("ID=ubuntu\nID_LIKE=debian\n");
         let library = "libwebkit2gtk-4.1.so.0";
         assert_eq!(
-            missing_library_lines(library, Some(LinuxFamily::Debian)),
+            missing_library_lines(library, Some(&debian)),
             [
                 "[중단] 관리자 앱에 필요한 라이브러리 libwebkit2gtk-4.1.so.0 이 이 PC 에 없다. 아래 한 줄로 설치한 뒤 다시 실행하라:",
                 "  sudo apt install -y libwebkit2gtk-4.1-0",
             ]
         );
-        assert_eq!(missing_library_lines(library, Some(LinuxFamily::Fedora))[1], "  sudo dnf install -y webkit2gtk4.1");
-        let unknown = missing_library_lines(library, None);
-        assert_eq!(unknown.len(), 3);
+        assert_eq!(missing_library_lines(library, Some(&parse_os_release("ID=fedora\n")))[1], "  sudo dnf install -y webkit2gtk4.1");
+        let unknown = missing_library_lines(library, Some(&parse_os_release("ID=arch\nID_LIKE=\"x y\"\n")));
+        assert_eq!(unknown.len(), 4);
+        assert!(unknown[3].contains("libwebkit2gtk-4.1-0 (Debian 계열), webkit2gtk4.1 (Fedora 계열)") && unknown[3].ends_with("ID=arch, ID_LIKE=x y"), "{}", unknown[3]);
+        assert!(missing_library_lines(library, None)[3].ends_with("읽지 못함"));
         assert!(unknown[0].ends_with("WebKitGTK 4.1 런타임 라이브러리(GTK 3, libsoup 3, JavaScriptCore 를 함께 끌어온다)를 이 배포판의 패키지로 설치한 뒤 다시 실행하라. 다른 배포판의 예:"), "{}", unknown[0]);
-        assert_eq!(unknown[1..], ["  sudo apt install -y libwebkit2gtk-4.1-0", "  sudo dnf install -y webkit2gtk4.1"]);
-        for lines in [missing_library_lines(library, Some(LinuxFamily::Debian)), unknown] {
-            assert!(lines[1..].iter().all(|line| line.contains(" -y ")), "{lines:?}");
-        }
+        assert_eq!(unknown[1..3], ["  sudo apt install -y libwebkit2gtk-4.1-0", "  sudo dnf install -y webkit2gtk4.1"]);
+        assert_eq!(missing_library_lines(library, Some(&debian)).len(), 2, "할 일이 있는 글에 줄이 더 붙지 않는다");
     }
 
     /// 로더 줄(실측: rc 127, 영어 글)이 있을 때만 라이브러리 이름이다.
@@ -552,7 +572,10 @@ mod tests {
     #[test]
     fn early_end_verdicts() {
         let log_path = "/d/desktop.log";
-        let verdict = |lines: Vec<String>, exit: Exit| EndVerdict { lines, exit };
+        let verdict = |mut lines: Vec<String>, exit: Exit| {
+            lines.push((if exit == Exit::Unsuccessful { INSTALL_THEN_AGAIN } else { SEE_LOG }).into());
+            EndVerdict { lines, exit }
+        };
         assert_eq!(
             judge_early_end(EarlyEnd::Code(0), "아무 말\n", log_path),
             verdict(vec!["[중단] 관리자가 주소를 알리기 전에 끝났다 (rc 0, 기록 /d/desktop.log).".into()], Exit::Rejected)
@@ -609,8 +632,8 @@ mod tests {
             other_build_line(&got, &running),
             "[중단] 받은 데스크톱 앱이 이 pm 과 다른 빌드다 (받은 것: pm-desktop v0.0.1 (aaaaaaaaaaaa), 이 pm: pm v2.0.0 (bbbbbbbbbbbb))."
         );
-        assert_eq!(unreadable_download_line("pm-desktop-linux-x86_64", "종료 코드 1"), "[중단] 받은 데스크톱 앱의 정체 줄을 읽지 못했다: pm-desktop-linux-x86_64 (종료 코드 1).");
-        assert_eq!(replace_kept_line("busy"), "[중단] 데스크톱 앱을 바꾸지 못했다: busy");
+        assert_eq!(unreadable_download_line("pm-desktop-linux-x86_64", "종료 코드 1"), "[중단] 받은 데스크톱 앱의 정체 줄을 읽지 못했다: pm-desktop-linux-x86_64 (종료 코드 1).\n  그 릴리즈를 낸 사람에게 이 줄을 알린다.");
+        assert_eq!(replace_kept_line("busy"), "[중단] 데스크톱 앱을 바꾸지 못했다: busy\n  열려 있는 관리자 창을 닫고 다시 부른다.");
         assert_eq!(
             replace_broken_line("e", "r", "C:\\b\\pm-desktop.old-1-a.exe"),
             "[중단] 데스크톱 앱을 바꾸지 못했고 옛 파일을 되돌리지도 못했다: e / 되돌리기: r. 옛 파일은 C:\\b\\pm-desktop.old-1-a.exe 에 있다. 같은 명령을 다시 실행하면 새로 받는다."
@@ -624,18 +647,19 @@ mod tests {
             launched_line("v1.10.0", "http://127.0.0.1:9/fake", "/r/desktop/desktop.log"),
             "관리자 창을 띄웠다: v1.10.0 (http://127.0.0.1:9/fake, 기록 /r/desktop/desktop.log)"
         );
-        assert_eq!(asset_missing_line("file:///r/x"), "[중단] 내려받지 못했다: file:///r/x (404)");
+        assert_eq!(asset_missing_line("file:///r/x"), format!("[중단] 내려받지 못했다: file:///r/x (404)\n{WAIT_FOR_RELEASE}"));
         assert_eq!(timed_out_lines(Duration::from_secs(2), "/r/desktop.log")[0], "[중단] 2초 안에 관리자 주소가 나오지 않았다 (기록: /r/desktop.log).");
-        assert_eq!(timed_out_lines(MANAGER_WAIT, "/l")[1], "  띄운 관리자는 끝냈다.");
+        assert_eq!(timed_out_lines(MANAGER_WAIT, "/l")[1..], ["  띄운 관리자는 끝냈다.", SEE_LOG]);
+        assert_eq!(launch_failed_line("/a", "Permission denied (os error 13)"), format!("[중단] 관리자를 띄우지 못했다: /a (Permission denied (os error 13))\n{SEE_LOG}"));
         assert_eq!(interrupted_lines(false), ["[중단] Ctrl+C 로 멈췄다."]);
         assert_eq!(interrupted_lines(true), ["[중단] Ctrl+C 로 멈췄다.", "  띄운 관리자는 끝냈다."]);
         assert_eq!(digest_mismatch_lines("a", 236, "39", "2a")[0], "[중단] 받은 파일이 릴리즈 기록과 다르다: a (236바이트, sha256:39 / sha256:2a)");
         assert_eq!(digest_mismatch_lines("a", 1, "x", "y")[1], "  같은 명령을 다시 실행하라.");
         assert_eq!(
             no_asset_line("v1.10.0", "pm-desktop-linux-x86_64", &["pm-x".into(), "pm-desktop-windows-x86_64.exe".into()]),
-            "[중단] v1.10.0 릴리즈에 이 OS 의 관리자 자산 pm-desktop-linux-x86_64 이 없다 (있는 것: pm-desktop-windows-x86_64.exe, pm-x)."
+            "[중단] v1.10.0 릴리즈에 이 OS 의 관리자 자산 pm-desktop-linux-x86_64 이 없다 (있는 것: pm-desktop-windows-x86_64.exe, pm-x).\n  다른 판의 파일을 받지 않는다. 그 판의 릴리즈가 다 올라온 뒤 다시 부른다."
         );
-        assert_eq!(no_asset_line("v1", "n", &[]), "[중단] v1 릴리즈에 이 OS 의 관리자 자산 n 이 없다 (있는 것: 없음).");
+        assert_eq!(no_asset_line("v1", "n", &[]), format!("[중단] v1 릴리즈에 이 OS 의 관리자 자산 n 이 없다 (있는 것: 없음).\n{WAIT_FOR_RELEASE}"));
         let lines = download_failed_lines("file:///r/SHA256SUMS", "curl 종료 코드 7: 연결 실패", "pm-desktop-linux-x86_64", "/h/.local/bin/pm-desktop");
         assert_eq!(lines[0], "[중단] 내려받지 못했다: file:///r/SHA256SUMS (curl 종료 코드 7: 연결 실패)");
         assert_eq!(lines[1], "  네트워크를 확인한 뒤 같은 명령을 다시 실행하라.");
@@ -649,7 +673,6 @@ mod tests {
         assert!(!is_missing_download(22, "curl: (22) The requested URL returned error: 500"));
         assert!(!is_missing_download(7, "curl: (7) Failed to connect"));
         assert_eq!(windows_start_failed_lines("x", "C:\\a.exe")[1], "  받은 관리자 앱은 그대로 있다: C:\\a.exe 을 탐색기나 터미널에서 직접 실행할 수 있다.");
-        assert_eq!(launch_failed_line("/a", "Permission denied (os error 13)"), "[중단] 관리자를 띄우지 못했다: /a (Permission denied (os error 13))");
         assert_eq!(MANAGER_READY_PREFIX, "관리자 주소: ");
     }
 }

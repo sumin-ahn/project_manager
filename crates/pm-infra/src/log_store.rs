@@ -3,8 +3,11 @@
 
 use crate::record_push::Edits;
 use crate::fnmatch::glob_names;
-use crate::fs::{append_atomic, exclusive_file_lock, replace_via_temp, FsError, DEFAULT_LOCK_MODE};
+use crate::fs::{append_atomic, exclusive_file_lock, read_text, replace_via_temp, FsError, DEFAULT_LOCK_MODE};
+use crate::paths::log_file;
 use pm_core::exit::{EngineError, PmError};
+use pm_core::home::Home;
+use pm_core::session_history::task_log_highest_session;
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -30,6 +33,19 @@ pub fn next_archive_index(archive_dir: &Path) -> Result<u32, EngineError> {
         }
     }
     Ok(highest + 1)
+}
+
+/// 보관 폴더 이름.
+pub const ARCHIVE_DIR_NAME: &str = "archive";
+
+/// 이 task 의 다음 차수 — `current` 와 보관 조각에 있는 인계 머리 가운데 가장 큰 차수 + 1. 없으면 1.
+pub fn next_task_session(home: &Home, task: &str, current: &str) -> Result<u64, PmError> {
+    let mut highest = task_log_highest_session(current, task)?;
+    let archive = log_file(home).with_file_name(ARCHIVE_DIR_NAME);
+    for name in glob_names(&archive, ARCHIVE_SLICE_PATTERN)? {
+        highest = highest.max(task_log_highest_session(&read_text(&archive.join(name)).map_err(EngineError::from)?, task)?);
+    }
+    Ok(highest.unwrap_or(0) + 1)
 }
 
 /// 같은 폴더의 교체 임시 파일 `.<이름>.tmp`(K10, D11).
@@ -115,6 +131,22 @@ pub(crate) mod tests {
         let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         names
+    }
+
+    /// 차수는 보관 조각까지 센다. 다른 task 의 것과 채우지 않은 옛 항목은 각각 빼고 센다. 읽지 못하는 조각은 오류다.
+    #[test]
+    fn session_numbers_count_archived_entries() {
+        let d = TempDir::new();
+        let home = crate::paths::home_at(d.path(), None, None).unwrap();
+        let head = |number: u64, task: &str| format!("## [2026-12-01] handoff | PM {number}차 (task:{task}) → 다음 PM 세션\n");
+        assert_eq!(next_task_session(&home, "main", "").unwrap(), 1);
+        assert_eq!(next_task_session(&home, "main", &format!("{}{}", head(3, "main"), head(9, "doc"))).unwrap(), 4);
+        let archive = log_file(&home).with_file_name(ARCHIVE_DIR_NAME);
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::write(archive.join("0001-a.md"), head(12, "main")).unwrap();
+        assert_eq!(next_task_session(&home, "main", &head(3, "main")).unwrap(), 13);
+        std::fs::write(archive.join("0002-b.md"), b"\xff").unwrap();
+        assert!(next_task_session(&home, "main", "").is_err());
     }
 
     #[test]
