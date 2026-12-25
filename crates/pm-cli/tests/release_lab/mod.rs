@@ -5,6 +5,8 @@ use crate::common::{bare_remote, fake_exec::write_executable, isolated_path, Run
 use crate::delegate_support::compile_fake;
 use crate::session_support::{harness_of, text, write, SessionLab, ToolRun, BRANCH, CLUSTER, TASK};
 use pm_core::git_policy::{GRANT_DIR_NAME, GRANT_HEAD};
+use pm_pycompat::pyjson::dumps_str;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -14,6 +16,10 @@ pub const GO: &str = "pm release v1.0.0";
 /// 통합 슬롯.
 pub const MAIN_SLOT: &str = "work/shop_2";
 const SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/fake_release.rs");
+/// 사람이 적은 줄, 다른 세션이 보낸 줄, `claude -p --resume` 으로 넣은 줄의 출처.
+const HUMAN: &str = ", \"origin\": {\"kind\": \"human\"}, \"promptSource\": \"typed\"";
+pub const PEER: &str = ", \"isMeta\": true, \"origin\": {\"kind\": \"peer\"}, \"promptSource\": \"system\"";
+pub const RESUMED: &str = ", \"promptSource\": \"sdk\", \"turnOrigin\": \"sdk\"";
 const LIMIT: Duration = Duration::from_secs(60);
 
 pub struct ReleaseLab {
@@ -103,8 +109,17 @@ impl ReleaseLab {
 
     /// 사용자가 이 세션의 입력창에 글을 적는다.
     pub fn types(&self, session: &str, prompt: &str) {
+        self.arrives(session, prompt, HUMAN);
+    }
+
+    /// 글 하나가 이 세션에 들어온다. Claude 는 훅을 돌린 뒤 대화 기록에 출처의 칸(`source`)과 함께 적는다.
+    pub fn arrives(&self, session: &str, prompt: &str, source: &str) {
         match harness_of(session).0 {
-            "claude" => assert_eq!(self.lab.hook("git-check", &self.lab.payload("UserPromptSubmit", session, &[("prompt", text(prompt))])).code, 0),
+            "claude" => {
+                assert_eq!(self.lab.hook("git-check", &self.lab.payload("UserPromptSubmit", session, &[("prompt", text(prompt))])).code, 0);
+                let line = format!("{{\"type\": \"user\", \"message\": {{\"role\": \"user\", \"content\": {}}}{source}}}\n", dumps_str(prompt));
+                std::fs::OpenOptions::new().create(true).append(true).open(self.lab.transcript(session)).unwrap().write_all(line.as_bytes()).unwrap();
+            }
             "opencode" => drop(self.lab.opencode_hook("prompt", session, session, &[("prompt", text(prompt))]).exits_with(0)),
             "agy" => assert_eq!(self.lab.agy_turn(session, session, 0, prompt).stopped, None),
             other => panic!("{other} 의 입력 훅은 허용을 기록하지 않는다"),

@@ -24,15 +24,15 @@ use pm_infra::ci_watch::{ci_state, start_ci};
 use pm_infra::clock::{now_local, today_local};
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::{read_text, try_hold};
-use pm_infra::guard::{grant_text, take_grant};
+use pm_infra::guard::{grant_text, take_grant, GrantUse};
 use pm_infra::log_store::append_entry;
-use pm_infra::paths::{bare_repo_path, log_file, rel_to_repo, resolve_lenient, slot_path};
+use pm_infra::paths::{bare_repo_path, display, log_file, rel_to_repo, resolve_lenient, slot_path};
 use pm_infra::process::{resolve_executable, ExecSearch};
 use pm_infra::record_push::{Place, Planned};
 use pm_infra::regression::{full_tests, judged, subject, NoSubject, Ran, Shown};
 use pm_infra::release_run::{
     can_advance, catch_up, copy_at, delete_tag_lines, evidence, find_site, is_tag_name, land, look, on_remote, prepare_commit, push_branch, push_tag, read_confirmation,
-    release_repo, release_repos, remote_tag, remove_copy, stops, write_confirmation, Site, Want,
+    release_repo, release_repos, remote_tag, remove_copy, stops, was_shown, write_confirmation, write_shown, Site, Want,
 };
 use pm_infra::session_board::records_of;
 use pm_infra::session_commit::with_slot_lock;
@@ -96,7 +96,8 @@ pub fn release_command() -> Command {
         .arg(ack())
         .after_help(AFTER_HELP.lines().skip(5).collect::<Vec<_>>().join("\n"));
     let run = Command::new(RUN)
-        .about("사용자의 확인을 받고 명령 하나를 셸 없이 돌린다. 저장소의 슬롯 안에서 부르면 그 폴더, 아니면 공용 저장소에서 돈다. 묻는 명령은 대답을 받지 못한다.")
+        .about("사용자의 확인을 받고 명령 하나를 셸 없이 돌린다. 저장소의 슬롯 안에서 부르면 그 폴더, 아니면 공용 저장소에서 돈다. 세션에서 부르면 되묻는 명령은 대답을 받지 못한다.")
+        .after_help("터미널(/dev/tty)을 직접 열어 묻는 명령은 사용자의 터미널에서도 여기서는 대답할 수 없다. 그 명령을 pm 없이 직접 돌린다.")
         .arg(repo().required(true))
         .arg(ack())
         .arg(value("command").value_name("명령").num_args(1..).required(true).last(true).allow_hyphen_values(true));
@@ -240,24 +241,49 @@ fn same_repo(user_ack: Option<&str>, repo: &str) -> Result<(), Halt> {
     }
 }
 
-/// 사용자의 확인을 하나 쓴다. 없으면 `shown` 뒤에 사용자가 적을 줄을 붙여 멈춘다. `line` 은 확인하는 낱말들, `again` 은 확인한 뒤 다시 부를 줄이다.
-fn take_confirmation(ctx: &Ctx, asker: &Asker, line: &[String], again: &str, repo: &str, shown: impl FnOnce() -> Vec<String>) -> Result<(), Halt> {
+/// 확인받을 일 하나.
+struct Ask<'a> {
+    /// 사용자가 적을 줄의 낱말들.
+    line: &'a [String],
+    /// 확인한 뒤 이 세션이 다시 부를 줄.
+    again: &'a str,
+    /// 사용자가 터미널에서 확인하며 칠 줄.
+    terminal: &'a str,
+    /// 확인하는 내용. 보인 뒤에 달라지면 확인을 쓰지 않는다.
+    what: &'a [String],
+}
+
+/// 확인하는 방법의 줄들. 세션에 보이면 무엇을 보였는지 적어 둔다.
+fn how_to_confirm(ctx: &Ctx, asker: &Asker, ask: &Ask) -> Result<Vec<String>, Halt> {
+    if asker.sessions.is_empty() {
+        return Ok(vec![format!("확인하면 터미널에서: `{}`", ask.terminal)]);
+    }
+    let text = confirming_text(ask)?;
+    write_shown(&ctx.home, &asker.sessions, ask.line, ask.what)?;
+    Ok(vec!["확인하면 사용자가 이 세션의 입력창에 아래 줄을 그대로 적는다.".to_string(), format!("  {text}"), format!("적은 뒤 다시: `{}`", ask.again)])
+}
+
+fn confirming_text(ask: &Ask) -> Result<String, Halt> {
+    Ok(grant_text(ask.line).map_err(|reason| Stop::new(format!("이 명령은 사용자가 확인할 한 줄로 적을 수 없다. {reason}"), &["스크립트 파일 하나로 만들어 그 파일을 부른다"]))?)
+}
+
+/// 사용자의 확인을 하나 쓴다. 없거나 쓸 수 없으면 까닭과 `shown` 과 확인하는 방법을 보이고 멈춘다.
+fn take_confirmation(ctx: &Ctx, asker: &Asker, ask: &Ask, shown: impl FnOnce() -> Vec<String>) -> Result<(), Halt> {
     if asker.acked {
         return Ok(());
     }
-    let mut lines = Vec::new();
-    if asker.sessions.is_empty() {
-        lines.push(format!("확인하면 터미널에서: `{again} {USER_ACK_OPTION} {repo}`"));
-    } else {
-        let text = grant_text(line).map_err(|reason| Stop::new(format!("이 명령은 사용자가 확인할 한 줄로 적을 수 없다. {reason}"), &["스크립트 파일 하나로 만들어 그 파일을 부른다"]))?;
-        if take_grant(&ctx.home, &asker.sessions, line)? {
-            return Ok(());
-        }
-        lines.push("확인하면 사용자가 이 세션의 입력창에 아래 줄을 그대로 적는다.".to_string());
-        lines.push(format!("  {text}"));
-        lines.push(format!("적은 뒤 다시: `{again}`"));
+    let mut why = None;
+    if !asker.sessions.is_empty() {
+        confirming_text(ask)?;
+        why = match take_grant(&ctx.home, &asker.sessions, ask.line)? {
+            GrantUse::Used if was_shown(&ctx.home, &asker.sessions, ask.line, ask.what)? => return Ok(()),
+            GrantUse::Used => Some("받은 확인을 쓰지 않았다. 지금 하려는 일이 앞에 보인 것과 다르다".to_string()),
+            GrantUse::Forged => Some("받은 확인을 쓰지 않았다. 확인의 기록이 입력 훅이 쓴 꼴이 아니다".to_string()),
+            GrantUse::Unproven(reason) => Some(format!("받은 확인을 쓰지 않았다. {reason}. 사용자가 터미널에서 확인할 수 있다: `{}`", ask.terminal)),
+            GrantUse::Absent => None,
+        };
     }
-    Err(Halt::Unconfirmed([shown(), lines].concat()))
+    Err(Halt::Unconfirmed([why.into_iter().collect(), shown(), how_to_confirm(ctx, asker, ask)?].concat()))
 }
 
 // ── 함께 쓰는 것 ──────────────────────────────────────────────────────────
@@ -349,7 +375,8 @@ fn push(ctx: &Ctx, target: &str, repo: &str, commit: &str, user_ack: Option<&str
     stops.extend(evidence_stops(target, &repo, &commit, &evidence, target != site.branch && !exception, None));
     stop_on_evidence(ctx, &site, &commit, &evidence, stops)?;
     let kind = if is_branch { "보호 브랜치" } else { "태그" };
-    take_confirmation(ctx, &asker, &push_line(target, &repo, &commit), again, &repo, || {
+    let ask = Ask { line: &push_line(target, &repo, &commit), again, terminal: &format!("{again} {USER_ACK_OPTION} {repo}"), what: &[target.to_string(), commit.clone()] };
+    take_confirmation(ctx, &asker, &ask, || {
         let ask = format!("멈춤: 사용자의 확인이 필요하다. 확인하면 {kind} {target} 을 커밋 {} 로 올린다. 되돌리기 어렵다.", short(&commit));
         [vec![ask], evidence_lines(&commit, &site.branch, &evidence)].concat()
     })?;
@@ -385,6 +412,12 @@ fn run_folder(ctx: &Ctx, repo: &str) -> Result<(PathBuf, Option<String>), PmErro
     Ok((bare_repo_path(&ctx.home, repo), None))
 }
 
+/// 세션에서 부른 명령이 실패했을 때 할 일. 되묻는 명령은 세션에서 끝날 수 없다.
+fn unanswered(sessions: &[String], terminal: &str) -> Vec<String> {
+    let text = format!("일회용 번호나 비밀번호를 묻는 명령이면 세션에서는 답할 수 없다. 사용자가 터미널에서: `{terminal}`");
+    if sessions.is_empty() { Vec::new() } else { vec![text] }
+}
+
 fn run_one(ctx: &Ctx, repo: &str, command: &[String], user_ack: Option<&str>, stop: &dyn Fn() -> bool) -> Result<(), Halt> {
     let sessions: Vec<String> = sessions_in_env(ctx.env)?.into_iter().map(|(_, session)| session).collect();
     if !sessions.is_empty() && user_ack.is_some() {
@@ -404,13 +437,10 @@ fn run_one(ctx: &Ctx, repo: &str, command: &[String], user_ack: Option<&str>, st
     let terminal = format!("pm release run --repo {repo} {USER_ACK_OPTION} {repo} -- {shown}");
     let again = line(&repo);
     let text = || vec!["멈춤: 사용자의 확인이 필요하다. 확인하면 다음 명령을 한 번 돌린다.".to_string(), format!("  명령  {shown}"), format!("  폴더  {place}")];
-    if asker.sessions.is_empty() && !asker.acked {
-        return Err(Halt::Unconfirmed([text(), vec![format!("확인하면 터미널에서: `{terminal}`")]].concat()));
-    }
-    take_confirmation(ctx, &asker, &words, &again, &repo, text)?;
+    take_confirmation(ctx, &asker, &Ask { line: &words, again: &again, terminal: &terminal, what: &[display(&folder)] }, text)?;
     let mut child = std::process::Command::new(program);
     child.args(&command[1..]);
-    let Some(rc) = run_shown_until(ctx, &folder, child, stop)? else { return Err(Halt::Interrupted) };
+    let Some(rc) = run_shown_until(ctx, &folder, child, asker.sessions.is_empty(), stop)? else { return Err(Halt::Interrupted) };
     let at = match &slot {
         Some(slot) => format!("폴더 {place}, 커밋 {}", pm_infra::regression::head_of(ctx, &slot_path(&ctx.home, slot))?),
         None => format!("폴더 {place}"),
@@ -419,7 +449,7 @@ fn run_one(ctx: &Ctx, repo: &str, command: &[String], user_ack: Option<&str>, st
     let logged = write_log(ctx, asker.task.as_deref().unwrap_or_default(), &format!("{repo} 배포 명령"), &body, false);
     logged.map_err(|error| after_the_fact(error, &format!("명령은 이미 돌았다 (종료 {rc})")))?;
     if rc != 0 {
-        return Err(Stop::new(format!("명령이 종료 {rc} 로 끝났다. 다시 하려면 사용자가 다시 확인한다"), &[]).into());
+        return Err(Stop { why: format!("명령이 종료 {rc} 로 끝났다. 다시 하려면 사용자가 다시 확인한다"), next: unanswered(&asker.sessions, &terminal) }.into());
     }
     Ok(())
 }
@@ -435,6 +465,8 @@ struct Release<'a, 'c> {
     line: String,
     /// 저장소의 릴리즈 명령.
     command: Option<String>,
+    /// 부른 세션들. 터미널이면 비어 있다.
+    sessions: &'a [String],
     stop: &'a dyn Fn() -> bool,
 }
 
@@ -451,12 +483,12 @@ impl Release<'_, '_> {
     fn call(&self, copy: &Path, action: &str) -> Result<(), Halt> {
         let Some(command) = self.command_line(action) else { return Ok(()) };
         self.ctx.out.line(&format!("$ {command}"));
-        let rc = run_shown_until(self.ctx, copy, shell_command(&command)?, self.stop)?;
+        let rc = run_shown_until(self.ctx, copy, shell_command(&command)?, self.sessions.is_empty(), self.stop)?;
         self.unbroken()?;
         match rc {
             None => Err(Halt::Interrupted),
             Some(0) => Ok(()),
-            Some(rc) => Err(Stop::new(format!("`{command}` 이 종료 {rc} 로 끝났다"), &[]).into()),
+            Some(rc) => Err(Stop { why: format!("`{command}` 이 종료 {rc} 로 끝났다"), next: unanswered(self.sessions, &self.line) }.into()),
         }
     }
 
@@ -586,12 +618,12 @@ impl Release<'_, '_> {
             lines
         };
         let words = go_line(self.version, (release_repos(&ctx.home)?.len() > 1).then_some(site.repo.as_str()), commit);
+        let ask = Ask { line: &words, again: &self.line, terminal: &format!("{} {USER_ACK_OPTION} {}", self.line, site.repo), what: &[commit.to_string(), command.clone()] };
         if given.is_some() {
             // 다른 커밋을 적은 호출에는 확인을 쓰지 않는다.
-            let ask = if asker.sessions.is_empty() { format!("`{} {USER_ACK_OPTION} {}`", self.line, site.repo) } else { grant_text(&words).map_err(|reason| Stop::new(reason, &[]))? };
-            return Err(Halt::Unconfirmed([text(), vec![format!("  {ask}")]].concat()));
+            return Err(Halt::Unconfirmed([text(), how_to_confirm(ctx, asker, &ask)?].concat()));
         }
-        take_confirmation(ctx, asker, &words, &self.line, &site.repo, text)?;
+        take_confirmation(ctx, asker, &ask, text)?;
         let confirmation = Confirmation {
             repo: site.repo.clone(),
             version: self.version.into(),
@@ -722,7 +754,7 @@ fn go(ctx: &Ctx, args: &GoArgs, line: &str, stop: &dyn Fn() -> bool) -> Result<(
     let site = find_site(ctx, asker.task.as_deref(), &repo, args.slot, Want::Release(&args.version))??;
     let command = repo_release(&ctx.home, &repo)?;
     ctx.out.line(&format!("릴리즈 {} ({repo}, 통합 브랜치 {})", args.version, site.branch));
-    let release = Release { ctx, site, version: &args.version, line: line.to_string(), command, stop };
+    let release = Release { ctx, site, version: &args.version, line: line.to_string(), command, sessions: &asker.sessions, stop };
     let seen = look(ctx, &release.site, &args.version)??;
     release.unbroken()?;
     let tagged = seen.release.as_ref().filter(|commit| seen.tag.as_ref() == Some(*commit)).cloned();

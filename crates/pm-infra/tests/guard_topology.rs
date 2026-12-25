@@ -260,7 +260,12 @@ impl Rig {
         let cwd = self.cwd(cwd);
         let passwd = SystemPasswd;
         let site = GuardSite { session, cwd: &cwd, main_thread: true, harness: "claude", permission: None, os: Os::CURRENT, passwd: &passwd };
-        record_git_grants(&ctx, &site, prompt)
+        let transcript = self.root.join("transcript.jsonl");
+        let recorded = record_git_grants(&ctx, &site, prompt, Some(&transcript));
+        // Claude 는 훅이 돈 뒤에 사용자가 적은 글을 대화 기록에 적는다.
+        let said = format!("{{\"type\": \"user\", \"message\": {{\"role\": \"user\", \"content\": {}}}, \"origin\": {{\"kind\": \"human\"}}}}\n", dumps_str(prompt));
+        std::io::Write::write_all(&mut std::fs::OpenOptions::new().create(true).append(true).open(transcript).unwrap(), said.as_bytes()).unwrap();
+        recorded
     }
 
     fn grant_files(&self) -> Vec<String> {

@@ -29,6 +29,9 @@ impl Rig {
         for args in [&["init", "-q"][..], &["symbolic-ref", "HEAD", "refs/heads/main"], &["add", "-A"], &["commit", "-q", "-m", "init"], &["branch", "release/1.0"], &["branch", "task/x"]] {
             rig.git(&seed, args);
         }
+        if !["main", "release/1.0"].contains(&branch) {
+            rig.git(&seed, &["branch", branch]);
+        }
         rig.git(&root, &["clone", "-q", "--bare", &seed.display().to_string(), &remote.display().to_string()]);
         rig.git(&home, &["init", "-q"]);
         rig.git(&home, &["clone", "-q", "--bare", &remote.display().to_string(), &shared.display().to_string()]);
@@ -383,11 +386,13 @@ fn the_protected_branch_receives_only_the_release_commit() {
 /// 원격에서 지운 보호 브랜치는 올릴 곳이 아니다. 있는 것은 목록의 차례로 하나와 통합 브랜치 자신이다.
 #[test]
 fn a_deleted_branch_is_not_a_target() {
-    let rig = Rig::new("rel-gone", "main");
-    rig.elsewhere("develop", "d.txt", "d\n", "develop");
-    assert_eq!(rig.site().targets, ["develop", "main"]);
-    rig.git(&rig.rig.root.join("other"), &["push", "-q", "origin", ":refs/heads/develop"]);
-    assert_eq!(rig.site().targets, ["main"]);
+    for (tag, branch, both, one) in [("rel-gone", "main", &["main"][..], &["main"][..]), ("rel-gone-dev", "develop", &["main", "develop"], &["main", "develop"]), ("rel-gone-rel", "release/1.0", &["main"], &["main"])] {
+        let rig = Rig::new(tag, branch);
+        rig.elsewhere("develop", "d.txt", "d\n", "develop");
+        assert_eq!(rig.site().targets, both, "{branch}");
+        rig.git(&rig.rig.root.join("other"), &["push", "-q", "origin", ":refs/heads/develop"]);
+        assert_eq!(rig.site().targets, one, "{branch}");
+    }
 }
 
 /// 저장소를 정하는 줄은 이름을 모두 보인다.

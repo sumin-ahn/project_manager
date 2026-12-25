@@ -50,8 +50,13 @@ pub fn live_test_command(home: &Home) -> Result<Option<String>, crate::fs::FsErr
 
 /// 그 커밋의 실제 환경 시험. 지금 적힌 플랫폼 칸과 주 명령마다 이 PC 의 줄을 보고, 줄이 없으면 QA 라운드의 제출 기록을 본다.
 pub fn live_state(ctx: &Ctx, commit: &str) -> Result<LiveState, PmError> {
-    let Some(main) = live_test_command(&ctx.home).map_err(EngineError::from)? else { return Ok(LiveState::NotUsed) };
     let platforms = platform_test_commands_at(&ctx.home.root).map_err(|error| PmError::Reject(format!("멈춤: 플랫폼 설정(qa.platforms)을 읽지 못했다. {error}")))?;
+    let Some(main) = live_test_command(&ctx.home).map_err(EngineError::from)? else {
+        if platforms.is_empty() {
+            return Ok(LiveState::NotUsed);
+        }
+        return Err(PmError::Reject(format!("멈춤: 플랫폼의 실제 환경 시험(qa.platforms)만 적혀 있어 돌릴 수 없다. {LIVE_TEST_COMMAND_UNSET}")));
+    };
     let rows = read_rows(&ctx.home)?;
     let mut submitted: Option<Vec<TestRow>> = None;
     let (mut seconds, mut failed, mut missing) = (0, Vec::new(), Vec::new());

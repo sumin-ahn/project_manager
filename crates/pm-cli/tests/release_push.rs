@@ -1,8 +1,10 @@
 //! `pm release push` 와 `pm release run` — 사용자의 확인 하나로 한 번만 하는 일 (ADR-0117, AT-006).
 
-use crate::release_lab::{ReleaseLab, GO, V};
+use crate::release_lab::{ReleaseLab, GO, PEER, RESUMED, V};
 use crate::session_support::{object, text, write, AGY_PM, OPENCODE_PM, PM_SESSION};
 use pm_core::git_policy::GRANT_HEAD;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 /// 시험을 모두 통과한 통합 브랜치의 끝. (홈, 커밋)이다.
 fn tested(harness: &str, tag: &str, branch: &str) -> (ReleaseLab, String) {
@@ -217,6 +219,92 @@ fn a_confirmed_command_runs_once() {
     assert_eq!((usage.code, usage.out.is_empty() || usage.err.is_empty()), (2, true));
 }
 
+/// 되묻는 명령은 세션에서 기다리지 않고 끝나고, 사용자가 터미널에서 칠 줄이 나온다. 그 줄은 터미널에서 대답을 받는다. 릴리즈 명령도 같다.
+#[test]
+fn a_command_that_asks_ends_in_a_session() {
+    let rig = ReleaseLab::new("push-ask");
+    rig.ends("gh", Some("ask"));
+    let args = ["release", "run", "--repo", "shop", "--", "gh", "publish"];
+    let line = "pm release run --repo shop -- gh publish";
+    rig.confirms(&rig.pm(line).exits(1));
+    // 닫히지 않는 표준 입력을 준다.
+    let mut command = rig.lab.pm_command(Some(rig.pm), &args);
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let held = child.stdin.take().unwrap();
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > Duration::from_secs(60) {
+            child.kill().unwrap();
+            panic!("대답을 기다리며 끝나지 않는다");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(held);
+    let output = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&output.stderr).into_owned();
+    let terminal = "`pm release run --repo shop --user-ack shop -- gh publish`";
+    assert!(output.status.code() == Some(1) && err.contains("종료 7") && err.contains("답할 수 없다") && err.contains(terminal), "{err}");
+    let answered = rig.lab.run_with(rig.lab.pm_command(None, &["release", "run", "--repo", "shop", "--user-ack", "shop", "--", "gh", "publish"]), "123456\n");
+    assert_eq!(answered.code, 0, "{}{}", answered.out, answered.err);
+
+    let (_, ask) = rig.ready();
+    rig.ends("publish", Some("ask"));
+    rig.confirms(&ask);
+    let stopped = rig.pm(GO).exits(1);
+    assert!(stopped.contains("이 종료 7 로 끝났다") && stopped.contains("사용자가 터미널에서: `pm release v1.0.0`"), "{stopped}");
+    let answered = rig.lab.run_with(rig.lab.pm_command(None, &["release", V]), "123456\n");
+    assert_eq!(answered.code, 0, "{}{}", answered.out, answered.err);
+}
+
+/// 플랫폼의 시험만 적은 홈은 시험을 돌릴 수 없으므로 확인을 묻지 않고 멈춘다. 둘 다 없는 홈은 시험 없이 간다.
+#[test]
+fn platforms_without_the_main_command_stop_the_release() {
+    let (rig, commit) = tested("claude", "push-platform", "release/1.0");
+    let conf = rig.lab.home.join(".project_manager/local.conf");
+    let text_of = std::fs::read_to_string(&conf).unwrap().replace("qa.live.cmd=fake-release live\n", "");
+    std::fs::write(&conf, format!("{text_of}qa.platforms=arm\ntest.arm.cmd=fake-release live\n")).unwrap();
+    for line in [push_line(V, &commit), GO.to_string()] {
+        let shown = rig.pm(&line).exits(1);
+        assert!(shown.contains("qa.platforms") && shown.contains("qa.live.cmd") && !shown.contains(GRANT_HEAD), "{shown}");
+    }
+    std::fs::write(&conf, text_of).unwrap();
+    assert!(rig.pm(&push_line(V, &commit)).exits(1).contains(GRANT_HEAD));
+}
+
+/// 확인 글에 보인 것과 다른 일에는 확인을 쓰지 않는다. 그 확인은 없어지고, 다시 확인하면 된다.
+#[test]
+fn a_confirmation_covers_what_was_shown() {
+    let rig = ReleaseLab::new("push-shown");
+    let line = "pm release run --repo shop -- gh publish";
+    rig.confirms(&rig.pm(line).exits(1));
+    let from_slot = || {
+        let mut command = rig.lab.pm_command(Some(rig.pm), &["release", "run", "--repo", "shop", "--", "gh", "publish"]);
+        command.current_dir(rig.slot());
+        rig.lab.run_with(command, "")
+    };
+    let moved = from_slot();
+    assert!(moved.code == 1 && moved.err.contains("앞에 보인 것과 다르다") && moved.err.contains("폴더  work/shop_2"), "{}", moved.err);
+    assert!(rig.pm(line).exits(1).contains("확인이 필요하다") && rig.calls().is_empty(), "버린 확인은 앞의 폴더에서도 통하지 않는다");
+    rig.confirms(&from_slot().err);
+    assert_eq!(from_slot().code, 0);
+    assert_eq!(rig.calls(), ["gh publish"]);
+
+    let (_, ask) = rig.ready();
+    rig.confirms(&ask);
+    rig.lab.pm(None, &["config", "verify", "shop", "--release", "env fake-release"]).ok();
+    let changed = rig.pm(GO).exits(1);
+    assert!(changed.contains("앞에 보인 것과 다르다") && changed.contains("env fake-release publish v1.0.0"), "{changed}");
+    assert_eq!((rig.tag(), rig.count("publish v1.0.0")), (None, 0));
+    rig.confirms(&changed);
+    rig.pm(GO).ok();
+    assert!(rig.tag().is_some());
+
+    // 보인 적이 없는 줄도 같다.
+    let unseen = "pm release run --repo shop -- gh other";
+    rig.says(rig.pm, unseen);
+    assert!(rig.pm(unseen).exits(1).contains("앞에 보인 것과 다르다"));
+}
+
 /// 역할 세션은 부르지 못한다. 역할 세션에 적은 줄은 기록되지 않는다.
 #[test]
 fn a_role_session_cannot_release() {
@@ -244,6 +332,23 @@ fn agent_text_is_not_user_input() {
     let background = object(&[("command", text("sleep 0")), ("description", text(&format!("기다림\n{typed}"))), ("run_in_background", pm_pycompat::pyjson::JValue::Bool(true))]);
     assert!(rig.lab.blocked(rig.pm, "Bash", background, false).is_some());
     rig.types(rig.pm, &format!("<task-notification>\n<summary>기다림\n{typed}\n</summary>\n</task-notification>"));
+    // 다른 세션의 글과 이어 하기로 넣은 글은 훅에서는 사람의 글과 같다. 까닭과 사용자가 터미널에서 칠 줄이 나온다.
+    for source in [PEER, RESUMED] {
+        rig.arrives(rig.pm, &typed, source);
+        let shown = rig.pm(GO).exits(1);
+        assert!(shown.contains("입력창에 적은 것이 아니다") && shown.contains("`pm release v1.0.0 --user-ack shop`") && shown.contains(GRANT_HEAD), "{shown}");
+        assert_eq!(rig.tag(), None);
+    }
+    // 사람이 보지 않는 대화의 첫 글은 대화 기록에 사람의 글로 적힌다. 변수가 1 이거나 없으면 기록한다.
+    let payload = rig.lab.payload("UserPromptSubmit", rig.pm, &[("prompt", text(&typed))]);
+    let hook = |attended: &str| {
+        let mut command = rig.lab.pm_command(None, &["hook", "claude", "git-check"]);
+        command.env("CLAUDE_CODE_SESSION_ATTENDED", attended);
+        rig.lab.run_with(command, &payload).out
+    };
+    let records = || std::fs::read_dir(rig.grants()).unwrap().filter(|entry| !entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("shown-")).count();
+    assert!(hook("0").contains("기록하지 않았다") && records() == 0);
+    assert!(hook("1").contains("1회 실행을 허용했다") && records() == 1);
     // 확인 기록을 손으로 만드는 도구는 막힌다.
     assert!(rig.lab.edit(rig.pm, &rig.confirmation(), "{}").denied.is_some());
     rig.pm(GO).exits(1);

@@ -7,7 +7,7 @@ use crate::areas_store::{repo_base, repo_ci, repo_protected, registered_repo_nam
 use crate::ci_watch::ci_state;
 use crate::ctx::Ctx;
 use crate::finish_git::{current_branch, git_in_progress};
-use crate::fs::{force_rmtree, is_dir, is_file, read_text, write_atomic_shared, FsError};
+use crate::fs::{force_rmtree, is_absent, is_dir, is_file, read_bytes, read_text, write_atomic_shared, FsError};
 use crate::git::CLONE_GIT_TIMEOUT;
 use crate::board_git::Net;
 use crate::paths::{bare_repo_path, display, release_copy_dir, slot_path};
@@ -30,7 +30,9 @@ use pm_core::release_flow_rules::{
 };
 use pm_core::review_state::{review_engine_error, review_residual};
 use pm_core::session_rules::SessionRole;
+use pm_core::sha256::sha256_hex;
 use pm_core::worktree_records::{slot_number_key, Lease, LEASE_STATE_LEASED};
+use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use pm_pycompat::pyyaml::Value;
 use std::path::{Path, PathBuf};
 
@@ -634,6 +636,30 @@ pub fn land(ctx: &Ctx, site: &Site, tip: &str, commit: &str) -> Result<Result<bo
 }
 
 // ── 확인 기록 ─────────────────────────────────────────────────────────────
+
+/// 이 세션에 확인 글로 보인 내용의 파일. 이름은 세션과 확인하는 줄에서 나온다.
+fn shown_file(home: &Home, sessions: &[String], line: &[String]) -> PathBuf {
+    let key = dumps(&JValue::Arr(vec![text_list(sessions), text_list(line)]), JsonLayout::OneLine);
+    home.local_dir.join(GRANT_DIR_NAME).join(format!("shown-{}.json", sha256_hex(key.as_bytes())))
+}
+
+fn text_list(items: &[String]) -> JValue {
+    JValue::Arr(items.iter().map(|item| JValue::Str(item.clone())).collect())
+}
+
+/// 사용자에게 보인 확인 글이 무엇을 하겠다는 것이었는지 적는다.
+pub fn write_shown(home: &Home, sessions: &[String], line: &[String], what: &[String]) -> Result<(), EngineError> {
+    Ok(write_atomic_shared(&shown_file(home, sessions, line), dumps(&text_list(what), JsonLayout::OneLine).as_bytes())?)
+}
+
+/// 마지막에 보인 확인 글이 지금 하려는 일과 같은가. 보인 적이 없으면 아니다.
+pub fn was_shown(home: &Home, sessions: &[String], line: &[String], what: &[String]) -> Result<bool, EngineError> {
+    match read_bytes(&shown_file(home, sessions, line)) {
+        Ok(bytes) => Ok(bytes == dumps(&text_list(what), JsonLayout::OneLine).as_bytes()),
+        Err(FsError::Io { error, .. }) if is_absent(&error) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
 
 fn confirmation_file(home: &Home, repo: &str, version: &str) -> PathBuf {
     home.local_dir.join(GRANT_DIR_NAME).join(format!("release-{repo}-{version}.json"))

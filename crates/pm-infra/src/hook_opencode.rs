@@ -149,7 +149,7 @@ impl Call<'_> {
             } else {
                 let passwd = SystemPasswd;
                 let site = site(HARNESS, self.payload, self.session, &self.cwd, true, &passwd);
-                match record_git_grants(self.ctx, &site, prompt) {
+                match record_git_grants(self.ctx, &site, prompt, None) {
                     Ok(granted) if granted.is_empty() => {}
                     Ok(granted) => self.leave_text(grant_notice_text(&crate::paths::display(Path::new(&self.cwd)), &granted))?,
                     Err(GrantError::Rejected(refusal)) => return Ok(Some(grant_refusal_text(&refusal))),

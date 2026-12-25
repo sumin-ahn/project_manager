@@ -39,10 +39,12 @@ pub fn titled_commit(log: &str, title: &str) -> Option<String> {
     log.lines().filter_map(|line| line.split_once('\0')).find(|(_, subject)| *subject == title).map(|(commit, _)| commit.to_string())
 }
 
-/// 올릴 보호 브랜치. 목록의 차례로, 통합 브랜치가 아니고 원격에 있는 첫 이름이다. 통합 브랜치도 목록에 있으면 그 뒤에 더한다.
+/// 올릴 보호 브랜치. 목록에서 원격에 있는 첫 이름이다. 통합 브랜치가 목록에 있고 그 이름과 다르면 그 뒤에 더한다. 원격에 없는 이름은 통합 브랜치일 때만
+/// 대상이다.
 pub fn protected_targets(listed: &[String], on_remote: &dyn Fn(&str) -> bool, branch: &str) -> Vec<String> {
-    let other = listed.iter().find(|name| *name != branch && on_remote(name));
-    other.into_iter().chain(listed.iter().find(|name| *name == branch)).cloned().collect()
+    let first = listed.iter().find(|name| on_remote(name));
+    let own = listed.iter().find(|name| *name == branch).filter(|own| Some(*own) != first);
+    first.into_iter().chain(own).cloned().collect()
 }
 
 // ── 사용자가 적을 줄 ─────────────────────────────────────────────────────
@@ -322,6 +324,10 @@ mod tests {
         assert_eq!(targets(&["develop"], "release/2.0"), ["develop"]);
         assert_eq!(targets(&["main"], "main"), ["main"]);
         assert_eq!(targets(&["main", "master"], "develop"), ["main", "develop"]);
+        assert_eq!(targets(&["develop", "main"], "main"), ["main"], "통합 브랜치가 아닌 develop 은 움직이지 않는다");
+        assert_eq!(targets(&["develop", "main"], "develop"), ["main", "develop"]);
+        assert_eq!(targets(&["develop", "main"], "task/x"), ["main"]);
+        assert_eq!(targets(&["develop"], "main"), ["develop", "main"], "처음 올리는 통합 브랜치");
         assert!(targets(&["other"], "release/2.0").is_empty());
     }
 

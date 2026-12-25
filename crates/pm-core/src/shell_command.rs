@@ -5,14 +5,21 @@
 
 use crate::platform::Os;
 use crate::session_rules::PM_NAME;
-use crate::shell_read::is_ascii_number;
+use crate::shell_read::{is_ascii_number, shell_segments, Syntax};
 use crate::shell_removal::indirect_words;
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// 인자 글을 셸·명령으로 다시 실행하는 명령(PowerShell·cmd 실행 파일 셋은 Rust 판에서 더했다, PM 확인 2).
+/// 인자 글을 셸·명령으로 다시 실행하는 명령(PowerShell·cmd 실행 파일 셋은 Rust 판에서 더했다, PM 확인 2). `script`, `tmux`, `screen`, `su`, `flock`
+/// 은 받은 글을 다른 터미널이나 셸에서 돌린다.
 const INDIRECT_EXECUTORS: &[&str] =
-    &["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "xargs", "find", "alias", "watch", "parallel", "cmd", "powershell", "pwsh"];
+    &["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "xargs", "find", "alias", "watch", "parallel", "cmd", "powershell", "pwsh", "script", "tmux", "screen", "su", "flock"];
+/// 그 가운데 글을 sh 문법으로 돌리는 것.
+const TEXT_EXECUTORS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "eval", "script", "tmux", "screen", "su", "flock"];
+/// `find` 에서 뒤의 낱말을 명령으로 돌리는 동작.
+const FIND_ACTIONS: &[&str] = &["-exec", "-execdir", "-ok", "-okdir"];
+/// `xargs` 의 값을 따로 받는 옵션.
+const XARGS_VALUE_OPTIONS: &[&str] = &["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"];
 
 /// 실행을 감싸는 명령.
 pub(crate) const COMMAND_WRAPPERS: &[&str] = &["env", "command", "exec", "nohup", "nice", "timeout", "sudo"];
@@ -353,19 +360,65 @@ pub fn pm_runs(command: &[String], os: Os) -> Vec<Vec<String>> {
     if head == ENGINE_COMMAND_NAME {
         return vec![command[start + 1..].to_vec()];
     }
-    if DATA_COMMANDS.contains(&head.as_str()) {
+    let looks_up = head == "command" && command.get(start + 1).is_some_and(|word| matches!(word.as_str(), "-v" | "-V"));
+    if looks_up || DATA_COMMANDS.contains(&head.as_str()) {
         return Vec::new();
     }
-    let again = (start..command.len()).find_map(|index| indirect_executor(command, index, os));
-    let bare = engine_invocations(&command[start + 1..], os).into_iter().filter(|call| !call.quoted);
-    let inner = again.map(|(_, texts)| engine_invocations(&texts, os)).unwrap_or_default();
-    // `cargo run --bin pm -- <인자>` 처럼 앞에 붙은 `--` 는 `pm` 이 받지 않는다.
-    bare.chain(inner).map(|call| call.args.into_iter().skip_while(|word| word == "--").collect()).collect()
+    let again = (start..command.len()).find_map(|index| indirect_executor(command, index, os).map(|(name, texts)| (index, name, texts)));
+    // 낱말 그대로인 `pm` 은 `last` 앞에서만 찾는다.
+    let bare = |last: usize| (start + 1..last).filter(|index| command_name(&command[*index], os) == ENGINE_COMMAND_NAME).map(|index| arguments(&command[index + 1..]));
+    match again {
+        None => bare(command.len()).collect(),
+        // 넘기는 명령을 낱말로 알 수 있다.
+        Some((index, name, texts)) if name == "find" => bare(index).chain(find_commands(&texts).into_iter().flat_map(|words| pm_runs(words, os))).collect(),
+        Some((index, name, texts)) if name == "xargs" => bare(index).chain(pm_runs(xargs_command(&texts), os)).collect(),
+        Some((_, name, texts)) if TEXT_EXECUTORS.contains(&name.as_str()) => bare(command.len()).chain(texts.iter().flat_map(|text| text_runs(text, os))).collect(),
+        Some((_, _, texts)) => bare(command.len()).chain(engine_invocations(&texts, os).into_iter().map(|call| arguments(&call.args))).collect(),
+    }
 }
 
-/// 이 명령이 인자나 표준 입력의 글을 다시 실행하는가(`sh`, `eval`, `xargs`).
+/// `pm` 이 받는 인자. `cargo run --bin pm -- <인자>` 처럼 앞에 붙은 `--` 는 `pm` 이 받지 않는다.
+fn arguments(words: &[String]) -> Vec<String> {
+    words.iter().skip_while(|word| *word == "--").cloned().collect()
+}
+
+/// `find` 가 돌리는 명령들.
+fn find_commands(words: &[String]) -> Vec<&[String]> {
+    let starts = words.iter().enumerate().filter(|(_, word)| FIND_ACTIONS.contains(&word.as_str())).map(|(index, _)| index + 1);
+    starts.map(|start| &words[start..start + words[start..].iter().position(|word| word == ";").unwrap_or(words.len() - start)]).collect()
+}
+
+/// `xargs` 가 돌리는 명령. 모르는 옵션의 값은 명령으로 보인다.
+fn xargs_command(words: &[String]) -> &[String] {
+    let mut start = 0;
+    while let Some(word) = words.get(start).filter(|word| word.starts_with('-')) {
+        start += if XARGS_VALUE_OPTIONS.contains(&word.as_str()) { 2 } else { 1 };
+    }
+    words.get(start..).unwrap_or_default()
+}
+
+/// 셸이 돌릴 글 하나의 `pm` 들. 명령마다 나누어 읽는다. 변수, 치환, 다른 명령에 넘기는 글이 있어 나누어서는 알 수 없으면 글 안의 모든 `pm` 이 돈다고 본다.
+fn text_runs(text: &str, os: Os) -> Vec<Vec<String>> {
+    let every = || engine_invocations(&indirect_words(text), os).into_iter().filter(|_| indirect_words(text).len() > 1).map(|call| arguments(&call.args)).collect();
+    if ["$", "`", "<(", "<<"].iter().any(|sign| text.contains(sign)) {
+        return every();
+    }
+    match shell_segments(text, Syntax::Bash) {
+        // 낱말 하나는 부르는 쪽이 이미 봤다.
+        Some(parsed) if parsed.segments.len() == 1 && parsed.segments[0].len() < 2 => Vec::new(),
+        Some(parsed) if parsed.segments.len() == 1 || !parsed.segments.iter().any(|segment| runs_text(segment, os)) => parsed.segments.iter().flat_map(|segment| pm_runs(segment, os)).collect(),
+        _ => every(),
+    }
+}
+
+/// 이 명령이 인자나 표준 입력의 글을 다시 실행하는가(`sh`, `eval`, `xargs`). `find` 와 `xargs` 는 넘기는 명령을 보고 정한다.
 pub fn runs_text(command: &[String], os: Os) -> bool {
-    (0..command.len()).any(|index| indirect_executor(command, index, os).is_some())
+    let is_data = |words: &[String]| words.first().is_none_or(|word| DATA_COMMANDS.contains(&command_name(word, os).as_str()));
+    (0..command.len()).filter_map(|index| indirect_executor(command, index, os)).any(|(name, texts)| match name.as_str() {
+        "find" => find_commands(&texts).into_iter().any(|words| runs_text(words, os)),
+        "xargs" => !is_data(xargs_command(&texts)),
+        _ => true,
+    })
 }
 
 /// 하네스 세션을 task 의 이름 하나로 등록하는 `pm` 호출의 값(글 그대로. 미확장 여부는 부르는 쪽이 `unexpanded_parameters` 로
@@ -614,14 +667,31 @@ mod tests {
             &["sh", "-c", "pm hook x"],
             &["setsid", "env", "-u", "X", "bash", "-c", "cd a; pm hook x"],
             &["eval", "pm", "hook", "x"],
+            &["bash", "-c", "grep -q a b && pm hook x"],
+            &["bash", "-c", "echo pm hook x | sh"],
+            &["bash", "-c", "C='pm hook x'; $C"],
+            &["bash", "-c", "grep $(pm hook x) a"],
+            &["bash", "-c", "bash -c 'pm hook x'"],
+            &["script", "-qc", "env -u X pm hook x", "/dev/null"],
+            &["flock", "f", "pm", "hook", "x"],
+            &["find", ".", "-exec", "grep", "a", "{}", ";", "-exec", "pm", "hook", "x", ";"],
+            &["find", ".", "-exec", "sh", "-c", "pm hook x", ";"],
+            &["xargs", "-I", "{}", "env", "pm", "hook", "x"],
+            &["xargs", "sh", "-c", "pm hook x"],
+            &["python3", "-c", "run('pm hook x')"],
         ] {
             let found = runs(argv);
-            assert!(found.iter().any(|args| args == "hook x"), "{argv:?}: {found:?}");
+            assert!(found.iter().any(|args| args.starts_with("hook x")), "{argv:?}: {found:?}");
         }
-        for argv in [&["echo", "pm", "hook", "x"][..], &["grep", "pm hook", "README.md"], &["git", "commit", "-m", "pm hook x"], &["python3", "a.py", "pm hook x"], &["A=1"], &[]] {
+        for argv in [&["echo", "pm", "hook", "x"][..], &["grep", "pm hook", "README.md"], &["git", "commit", "-m", "pm hook x"], &["python3", "a.py", "pm hook x"], &["A=1"], &[],
+            &["find", ".", "-exec", "grep", "-l", "pm hook", "{}", ";"], &["find", ".", "-name", "pm hook*"], &["bash", "-c", "grep -rn 'pm hook' crates"], &["bash", "-c", "cd a; grep -rn 'pm hook' b && echo pm hook"],
+            &["xargs", "grep", "pm hook"], &["xargs", "-n", "1", "grep", "-l", "pm hook"], &["command", "-v", "pm", "hook"], &["flock", "f", "cargo", "test"], &["tmux", "ls"]] {
             assert!(runs(argv).is_empty(), "{argv:?}");
         }
         assert_eq!(runs(&["pm", "session", "send", "developer", "pm hook x"]), ["session send developer pm hook x"], "메시지 속의 `pm` 은 따로 나오지 않는다");
+        for (argv, runs) in [(&["xargs", "sh"][..], true), (&["xargs", "env"], true), (&["xargs", "-n", "1", "grep", "a"], false), (&["find", ".", "-exec", "sh", "{}", ";"], true), (&["find", ".", "-type", "f"], false)] {
+            assert_eq!(runs_text(&owned(argv), Os::Other), runs, "{argv:?}");
+        }
         assert!(runs_text(&owned(&["nohup", "bash"]), Os::Other) && !runs_text(&owned(&["cat", "a"]), Os::Other));
 
         // 앞 거르기: 이름이 `pm` 인 낱말(역사선 경로 포함).

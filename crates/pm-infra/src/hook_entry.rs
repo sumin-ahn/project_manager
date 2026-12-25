@@ -164,6 +164,10 @@ fn output_of(judgment: &Judgment) -> Option<JValue> {
     claude_pre_tool_use_output(judgment.verdict.as_str(), &judgment.reason)
 }
 
+/// Claude 가 훅에 주는 변수. 사람이 보는 화면이 없는 대화면 `0` 이다.
+const ATTENDED: &str = "CLAUDE_CODE_SESSION_ATTENDED";
+const UNATTENDED_TEXT: &str = "사람이 보지 않는 대화에 들어온 1회 허용 줄이라 기록하지 않았다. 사용자가 PM 세션의 입력창에 적거나, 터미널에서 그 명령을 직접 돌린다.";
+
 /// 하네스가 뒤에서 돈 일의 끝을 알리는 글의 표시. 그 안에는 에이전트가 쓴 글이 든다.
 const TASK_NOTICE: &str = "<task-notification>";
 
@@ -173,10 +177,15 @@ fn claude_grant_prompt(ctx: &Ctx, payload: &JValue) -> Result<Option<JValue>, Pm
     if let Some(role) = read_records(&ctx.home).map_err(EngineError::from)?.by_session(hook_session(payload)).filter(|row| !row.is_pm()) {
         return Ok(Some(pm_core::hook_rules::with_system_message(None, &role_grant_text(&role.task, &role.name))));
     }
+    // 뒤에서 띄운 대화의 첫 글은 대화 기록에 사람의 글로 적힌다.
+    if ctx.env.get_os(ATTENDED).is_some_and(|attended| attended == "0") {
+        return Ok(Some(pm_core::hook_rules::with_system_message(None, UNATTENDED_TEXT)));
+    }
     let target = cwd_or_root(ctx, payload);
     let passwd = SystemPasswd;
     let site = site("claude", payload, hook_session(payload), Path::new(&target), true, &passwd);
-    match record_git_grants(ctx, &site, prompt) {
+    let transcript = payload.get("transcript_path").and_then(JValue::as_str).filter(|path| !path.is_empty()).map(Path::new);
+    match record_git_grants(ctx, &site, prompt, transcript) {
         Ok(granted) if granted.is_empty() => Ok(None),
         Ok(granted) => Ok(Some(claude_grant_notice(&target, &granted))),
         Err(GrantError::Rejected(refusal)) => Ok(Some(claude_grant_refusal(&refusal))),

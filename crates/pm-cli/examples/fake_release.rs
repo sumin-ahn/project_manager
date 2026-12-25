@@ -4,7 +4,7 @@
 //!
 //! 부를 때마다 상태 폴더의 `calls` 에 한 줄(`<하는 일> <인자…>`)을 더한다. `ci` 는 인자 대신 `PM_CI_BRANCH` 를 적는다. 상태 폴더의 `<하는 일>.rc`(인자가
 //! `--check` 로 끝나면 `check.rc`, `ci` 는 `ci-<브랜치의 / 를 _ 로 바꾼 것>.rc` 가 먼저)에 적은 값으로 끝난다. 없으면 0 이다. `hang` 이면 그 파일이 바뀔 때까지
-//! 기다린다. 30초를 넘기면 9 로 끝난다.
+//! 기다린다. 30초를 넘기면 9 로 끝난다. `ask` 면 번호를 묻고 표준 입력의 한 줄이 비었으면 7, 아니면 0 으로 끝난다.
 //! - `prepare <판>`: 현재 폴더의 `VERSION` 을 판으로 쓴 뒤 끝난다.
 //! - `publish <판> --check`: `published` 에 판이 있으면 0, 없으면 1. 공개할 글의 줄을 낸다.
 //! - `publish <판>`: `published` 에 판을 더하고, 현재 폴더의 `VERSION` 을 `published-version` 으로 베낀다.
@@ -33,6 +33,12 @@ fn end_code(state: &Path, names: &[String]) -> Option<i32> {
             exit(9);
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+    if read(&path).as_deref() == Some("ask") {
+        println!("일회용 번호:");
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer).unwrap();
+        return Some(if answer.trim().is_empty() { 7 } else { 0 });
     }
     read(&path).map(|text| text.parse().unwrap())
 }
