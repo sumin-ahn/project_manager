@@ -155,6 +155,27 @@ fn open_cluster_of(ctx: &Ctx, folder: &Path) -> Result<Option<String>, PmError> 
     Ok(clusters.iter().find(|record| text(record, "branch") == branch && text(record, "status") != CLOSED).map(record_id))
 }
 
+/// 작업 폴더가 없을 때, 공용 저장소 `folder` 에 든 커밋 하나의 시험할 것. 기록을 볼 때만 쓴다.
+pub fn commit_subject(ctx: &Ctx, repo: &str, folder: &Path, commit: &str) -> Result<Result<Subject, NoSubject>, PmError> {
+    let refusal = |error: SlotOpError| match error {
+        SlotOpError::Pm(error) => Err(error),
+        SlotOpError::Refused(refusal) => Ok(refusal.to_string()),
+    };
+    let command = match resolve(ctx, repo, None) {
+        Ok(Resolved { value: Some(VerifyValue::Command(command)), .. }) => Some(command),
+        Ok(Resolved { value: Some(VerifyValue::None), .. }) => None,
+        Ok(Resolved { value: None, .. }) => return Ok(Err(NoSubject::Refused(format!("저장소 {repo} 의 검증 방법을 정하지 않았다. {}", set_commands(repo))))),
+        Err(error) => return Ok(Err(NoSubject::Refused(refusal(error)?))),
+    };
+    let own = match home_row_names(ctx, &areas_rows(&ctx.home)?) {
+        Ok(own) => own,
+        Err(error) => return Ok(Err(NoSubject::Refused(refusal(error)?))),
+    };
+    let without_records = own.iter().any(|name| name == repo);
+    let key = content_key(ctx, folder, commit, without_records)?;
+    Ok(Ok(Subject { folder: folder.to_path_buf(), place: display(folder), repo: repo.into(), head: commit.into(), key, dirty: Vec::new(), cluster: None, command, without_records }))
+}
+
 /// 폴더 `folder` 에서 `treeish`(`HEAD`, 커밋 번호, 제출할 내용의 트리)를 시험하는 것. 검증 방법을 정하지 않은 저장소는 거절이다.
 pub fn subject(ctx: &Ctx, folder: &Path, treeish: &str) -> Result<Result<Subject, NoSubject>, PmError> {
     let refused = |text: String| Ok(Err(NoSubject::Refused(text)));
@@ -324,6 +345,11 @@ fn new_row(ctx: &Ctx, subject: &Subject, command: &str, rc: i64, seconds: u64, a
         at: now_local(ctx.clock)?,
         approved: None,
     })
+}
+
+/// 폴더의 `HEAD` 커밋.
+pub fn head_of(ctx: &Ctx, folder: &Path) -> Result<String, EngineError> {
+    Ok(git_ok(ctx.git, folder, &["rev-parse", "HEAD"])?.trim().to_string())
 }
 
 /// 시험하는 동안 바뀐 파일들. 추적하지 않는 파일은 세션이 고치는 중이라고 표시한 것만 본다. 나머지는 시험이 남긴 것이다.

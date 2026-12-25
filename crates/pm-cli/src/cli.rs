@@ -308,6 +308,8 @@ pub enum PmCommand {
     Domain(crate::domain::DomainCommand),
     /// `pm session …` — 역할 세션(ADR-0116).
     Session(crate::session_cmd::SessionCommand),
+    /// `pm release …` — 릴리즈(ADR-0117).
+    Release(crate::release_cmd::ReleaseCommand),
     /// `pm finish` — 묶음 종결(R4-13).
     Finish(crate::ticket_finish::FinishArgs),
     /// `pm update [--to vX.Y.Z | --from <checkout> | --finish] [--dry-run] [--changes]` — 실행 파일 받기·교체(R6-07)와 출하본으로 홈
@@ -732,6 +734,7 @@ pub fn command() -> Command {
         .subcommand(crate::clean_tmp::clean_tmp_command())
         .subcommand(crate::desktop::desktop_command())
         .subcommand(crate::session_cmd::session_command())
+        .subcommand(crate::release_cmd::release_command())
 }
 
 /// `argv`(실행 파일 이름 포함)를 해석한다. 해석 오류·도움말은 clap 오류로 돌려준다.
@@ -762,6 +765,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         crate::ticket_finish::FINISH_COMMAND => return Ok(Invocation { home, command: PmCommand::Finish(crate::ticket_finish::parse_finish(board)?) }),
         crate::clean_tmp::CLEAN_TMP_COMMAND => return Ok(Invocation { home, command: PmCommand::CleanTmp(crate::clean_tmp::parse_clean_tmp(board)) }),
         crate::session_cmd::SESSION_COMMAND => return Ok(Invocation { home, command: crate::session_cmd::parse_session(board) }),
+        pm_core::session_rules::RELEASE_COMMAND => return Ok(Invocation { home, command: crate::release_cmd::parse_release(board) }),
         crate::desktop::DESKTOP_COMMAND => return Ok(Invocation { home, command: PmCommand::Desktop }),
         _ => {}
     }

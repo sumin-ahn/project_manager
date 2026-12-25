@@ -1,51 +1,39 @@
 //! `pm hook git pre-push|pre-commit|home-pre-push` — git 이 부르는 짧은 훅 파일의 판정 (Python `infra/protected_hooks.py` 의 두 셸
 //! 본문과 `infra/pre_push_hook.py` 의 PM 홈 훅 본문).
 //!
-//! 짧은 훅 파일(사용자 결정 U4 B 가정)이 `exec '<pm>' --home '<홈>' hook git …` 로 부른다. 보호 목록과 검사 방식은 push·commit 때
-//! 홈 설정에서 읽는다(U6 의 K7 가정, sidecar 없음). 판정에 필요한 것을 얻지 못하면 거절 또는 엔진 오류다. 실패가 통과 쪽 값으로
-//! 바뀌는 자리는 우회 기록의 `dirty=unknown` 하나다(R7-06 설계 14장 P3). 엔진 일(회귀, 라이브 시험 확인, lint)은 저장소 지시 변수를
-//! 뺀 환경(깨끗한 Env)으로 부른다. 막는 조건은 쓰기 앞이다.
+//! 짧은 훅 파일(사용자 결정 U4 B 가정)이 `exec '<pm>' --home '<홈>' hook git …` 로 부른다. 보호 목록은 push·commit 때 홈 설정에서
+//! 읽는다(U6 의 K7 가정, sidecar 없음). 판정에 필요한 것을 얻지 못하면 거절 또는 엔진 오류다. PM 홈 훅의 엔진 일(회귀, lint)은 저장소
+//! 지시 변수를 뺀 환경(깨끗한 Env)으로 부른다.
 //!
 //! Ctrl+C: 이 명령은 Ctrl+C 처리기를 걸지 않는다(깃발이 없다). Ctrl+C 는 기본 신호 처리로 프로세스를 끝내고 git 은 0 아닌 종료를
 //! 거부로 본다. 판 확인(U3)은 `pm` 진입(R6-07)과 `hook` 묶음(R7-07) 몫이라 여기서 보지 않는다.
 
 use crate::board_lint::cmd_lint;
-use crate::board_live_test::cmd_live_test;
 use crate::board_regression::test_tree;
-use crate::cli::{value, LintArgs, LiveTestAction, LiveTestArgs, PmCommand};
+use crate::cli::{value, LintArgs, PmCommand};
 use clap::{ArgMatches, Command};
 use pm_core::areas_rules::{validate_protected_tokens, validate_repo_name, DEFAULT_PROTECTED, SYMREF_BRANCH_PREFIX};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::git_hook_rules::{
-    bypass_audit_line, bypass_reason, bypass_used, parse_must_fix_marker, parse_push_refs, pushed_branch, refuse_branchless_commit,
-    refuse_bypass_log_not_regular, refuse_bypass_log_write, refuse_bypass_without_reason, refuse_clean_unknown, refuse_dirty_tree,
-    refuse_head_pin, refuse_live_test_not_green, refuse_marker_blocked, refuse_marker_malformed, refuse_marker_unreadable,
-    refuse_protected_commit, refuse_protected_push, refuse_self_test_failed, self_test_start, zulu_time, CheckMode, Dirty, MustFixMarker,
-    ALLOW_PROTECTED_COMMIT, ALLOW_PROTECTED_PUSH, SELF_TEST_BYPASS_REASON, SKIP_LIVE_TEST, SKIP_SELF_TEST, SWITCH_ON,
+    parse_push_refs, pushed_branch, refuse_branchless_commit, refuse_protected_commit, refuse_protected_push, ALLOW_PROTECTED_COMMIT, SWITCH_ON,
 };
 use pm_infra::areas_store::repo_protected_cell;
-use pm_infra::clock::iso_seconds;
 use pm_infra::ctx::Ctx;
 use pm_infra::env::Env;
-use pm_infra::fs::{append_atomic, is_absent, read_bytes, FsError};
+use pm_infra::fs::FsError;
 use pm_infra::git::{CachingGit, RealGit};
-use pm_infra::git_hooks::{hook_env, protected_hook_dir};
-use pm_infra::paths::display;
+use pm_infra::git_hooks::hook_env;
 use pm_infra::record_push::is_own_push;
-use pm_infra::release::RELEASE_MUST_FIX_MARKER_NAME;
-use pm_infra::repo_protection::protected_push_check_mode;
 use pm_pycompat::pyfmt::{py_repr_str, py_strip};
 use std::ffi::OsStr;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const NAME: &str = "hook";
 const GIT: &str = "git";
 const PRE_PUSH: &str = "pre-push";
 const PRE_COMMIT: &str = "pre-commit";
 const HOME_PRE_PUSH: &str = "home-pre-push";
-/// 우회 기록 파일 이름(훅 폴더 안).
-const BYPASS_LOG_NAME: &str = "self-test-bypass.log";
 /// `git symbolic-ref` 의 "브랜치 없는 HEAD".
 const SYMBOLIC_REF_DETACHED: i32 = 1;
 
@@ -114,7 +102,7 @@ pub(crate) fn cmd_hook(ctx: &Ctx, command: &HookCommand) -> Result<Exit, PmError
 }
 
 /// 값이 정확히 `1` 인가(셸 `[ "$X" = "1" ]`, UTF-8 이 아닌 값은 꺼짐).
-fn switched_on(env: &Env, name: &str) -> bool {
+pub(crate) fn switched_on(env: &Env, name: &str) -> bool {
     env.get_os(name) == Some(OsStr::new(SWITCH_ON))
 }
 
@@ -177,13 +165,7 @@ fn protected_list(ctx: &Ctx, repo: &str) -> Result<Vec<String>, PmError> {
     })
 }
 
-/// 보호 ref 하나(브랜치, push 하는 sha).
-struct ProtectedRef {
-    branch: String,
-    sha: String,
-}
-
-/// G1 판정 — 설계 5.2절의 차례.
+/// 보호 브랜치의 push 는 언제나 막는다. 올리는 길은 `pm release push` 하나이고 그 명령은 이 훅을 거치지 않는다.
 pub(crate) fn run_pre_push(ctx: &Ctx, repo: &str, input: &[u8]) -> Result<Exit, PmError> {
     let repo = checked_repo(repo)?;
     let refs = parse_push_refs(input).map_err(|line| {
@@ -196,7 +178,6 @@ pub(crate) fn run_pre_push(ctx: &Ctx, repo: &str, input: &[u8]) -> Result<Exit, 
         )
     })?;
     let mut protected: Option<Vec<String>> = None;
-    let mut targets = Vec::new();
     for push in &refs {
         let Some(branch) = pushed_branch(push.remote_ref) else { continue };
         if protected.is_none() {
@@ -204,117 +185,11 @@ pub(crate) fn run_pre_push(ctx: &Ctx, repo: &str, input: &[u8]) -> Result<Exit, 
         }
         let listed = protected.as_ref().expect("방금 읽었다");
         if listed.iter().any(|name| name.as_bytes() == branch) {
-            targets.push(ProtectedRef {
-                branch: String::from_utf8_lossy(branch).into_owned(),
-                sha: String::from_utf8_lossy(push.local_sha).into_owned(),
-            });
-        }
-    }
-    let Some(first) = targets.first() else { return Ok(Exit::Success) };
-    if !switched_on(ctx.env, ALLOW_PROTECTED_PUSH) {
-        return Ok(refuse(ctx, &refuse_protected_push(&first.branch)));
-    }
-    let decision = protected_push_check_mode(ctx, repo)?;
-    if let Some(warning) = &decision.warning {
-        ctx.out.err_line(warning);
-    }
-    match decision.mode {
-        CheckMode::Release => with_clean_ctx(ctx, |clean| release(clean, &targets)),
-        CheckMode::SelfTest if switched_on(ctx.env, SKIP_SELF_TEST) => with_clean_ctx(ctx, |clean| bypass(clean, repo, &targets)),
-        CheckMode::SelfTest => self_test(ctx, repo, &targets),
-    }
-}
-
-/// release — 라이브 시험 우회면 표식이 clear 일 때만 다음 ref, 아니면 그 sha 의 `live-test check`.
-fn release(ctx: &Ctx, targets: &[ProtectedRef]) -> Result<Exit, PmError> {
-    let skip = switched_on(ctx.env, SKIP_LIVE_TEST);
-    for target in targets {
-        if skip {
-            let marker = match read_bytes(&ctx.home.local_dir.join(RELEASE_MUST_FIX_MARKER_NAME)) {
-                Ok(bytes) => Some(bytes),
-                Err(FsError::Io { error, .. }) if is_absent(&error) => None,
-                Err(error) => return Err(EngineError::from(error).into()),
-            };
-            match parse_must_fix_marker(marker.as_deref()) {
-                MustFixMarker::Clear => continue,
-                MustFixMarker::Unreadable => return Ok(refuse(ctx, &refuse_marker_unreadable(&target.branch))),
-                MustFixMarker::Blocked => return Ok(refuse(ctx, &refuse_marker_blocked(&target.branch))),
-                MustFixMarker::Malformed(first) => return Ok(refuse(ctx, &refuse_marker_malformed(&target.branch, &first))),
-            }
-        }
-        let args = LiveTestArgs { action: LiveTestAction::Check, rev: Some(target.sha.clone()), cwd: None, repo: None, slot: None, task: None };
-        if !engine_step(ctx, cmd_live_test(ctx, &args))?.0 {
-            return Ok(refuse(ctx, &refuse_live_test_not_green(&target.branch)));
+            let (branch, commit) = (String::from_utf8_lossy(branch), String::from_utf8_lossy(push.local_sha));
+            return Ok(refuse(ctx, &refuse_protected_push(repo, &branch, &commit)));
         }
     }
     Ok(Exit::Success)
-}
-
-/// self-test 우회 — 사유·기록 자리를 덧붙이기 앞에서 확인하고, 보호 ref 마다 감사 줄을 덧붙인다(HEAD 고정·clean·검증은 하지 않는다).
-fn bypass(ctx: &Ctx, repo: &str, targets: &[ProtectedRef]) -> Result<Exit, PmError> {
-    let raw = ctx.env.get(SELF_TEST_BYPASS_REASON)?.unwrap_or_default();
-    let Some(reason) = bypass_reason(raw) else { return Ok(refuse(ctx, &refuse_bypass_without_reason())) };
-    let log = protected_hook_dir(&ctx.home, repo).join(BYPASS_LOG_NAME);
-    match std::fs::symlink_metadata(&log) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            return Ok(refuse(ctx, &refuse_bypass_log_not_regular()));
-        }
-        Ok(_) => {}
-        Err(error) if is_absent(&error) => {}
-        Err(error) => return Err(EngineError::from(FsError::Io { error, path: Some(display(&log)), path2: None }).into()),
-    }
-    let shown = display(&log);
-    for target in targets {
-        let dirty = match ctx.git.run_fresh(ctx.cwd, &["status", "--porcelain", "--untracked-files=normal"], &[], None) {
-            Ok(output) if output.code == 0 && output.stdout.is_empty() => Dirty::False,
-            Ok(output) if output.code == 0 => Dirty::True,
-            // 감사 값이다 — 띄우기 실패·0 아닌 종료는 unknown 으로 적고 우회를 계속한다(14장 P3).
-            Ok(_) | Err(_) => Dirty::Unknown,
-        };
-        let at = zulu_time(&iso_seconds(ctx.clock.now(), 0));
-        let line = bypass_audit_line(&at, repo, &target.branch, &target.sha, dirty, &reason);
-        if append_atomic(&log, &line).is_err() {
-            return Ok(refuse(ctx, &refuse_bypass_log_write()));
-        }
-        for text in bypass_used(&target.branch, &target.sha, dirty, &reason, &shown) {
-            ctx.out.err_line(&text);
-        }
-    }
-    Ok(Exit::Success)
-}
-
-/// self-test — 모든 보호 ref 의 HEAD 고정을 먼저 보고(물려받은 환경), clean 확인과 검증은 깨끗한 Env 로 한 번 한다.
-fn self_test(ctx: &Ctx, repo: &str, targets: &[ProtectedRef]) -> Result<Exit, PmError> {
-    let toplevel = ctx.git.run_fresh(ctx.cwd, &["rev-parse", "--show-toplevel"], &[], None).map_err(EngineError::from)?;
-    let root = Some(py_strip(&toplevel.stdout)).filter(|root| toplevel.code == 0 && !root.is_empty()).map(PathBuf::from);
-    let head = match &root {
-        Some(root) => {
-            let output = ctx.git.run_fresh(root, &["rev-parse", "HEAD"], &[], None).map_err(EngineError::from)?;
-            Some(py_strip(&output.stdout).to_string()).filter(|head| output.code == 0 && !head.is_empty())
-        }
-        None => None,
-    };
-    for target in targets {
-        if head.as_deref() != Some(target.sha.as_str()) {
-            return Ok(refuse(ctx, &refuse_head_pin(head.as_deref(), &target.sha)));
-        }
-    }
-    let root = root.expect("HEAD 를 얻었으면 뿌리도 얻었다");
-    with_clean_ctx(ctx, |clean| {
-        let status = clean.git.run_fresh(&root, &["status", "--porcelain", "--untracked-files=normal"], &[], None).map_err(EngineError::from)?;
-        if status.code != 0 {
-            return Ok(refuse(clean, &refuse_clean_unknown()));
-        }
-        if !status.stdout.is_empty() {
-            return Ok(refuse(clean, &refuse_dirty_tree()));
-        }
-        clean.out.err_line(&self_test_start(&display(&root)));
-        let (passed, exit) = tested(clean, &root)?;
-        if !passed {
-            return Ok(refuse(clean, &refuse_self_test_failed(exit.code(), repo)));
-        }
-        Ok(Exit::Success)
-    })
 }
 
 /// G2 판정 — 물려받은 환경(git 이 준 `GIT_DIR`·`GIT_INDEX_FILE`)의 현재 브랜치. HEAD 의 전체 ref 에서 `refs/heads/` 를 뗀 이름으로

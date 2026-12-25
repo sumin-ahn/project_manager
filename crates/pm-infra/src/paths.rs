@@ -731,10 +731,22 @@ pub fn tests_log_file(home: &Home, slot: &str) -> PathBuf {
     slot_lock_file(home, slot).with_extension("tests.log")
 }
 
-/// CI 를 기다리는 명령의 출력. `.local/ci/<저장소>-<커밋 7자>.log`.
-pub fn ci_log_file(home: &Home, repo: &str, commit: &str) -> PathBuf {
+/// CI 를 기다리는 명령의 출력. `.local/ci/<저장소>-<커밋 7자>-<브랜치나 태그 이름의 sha256 앞 8자>.log`. 같은 커밋의 브랜치와 태그가 한 파일에 쓰지
+/// 않는다.
+pub fn ci_log_file(home: &Home, repo: &str, commit: &str, branch: &str) -> PathBuf {
     let short: String = commit.chars().take(7).collect();
-    home.local_dir.join("ci").join(format!("{repo}-{short}.log"))
+    let name = &pm_core::sha256::sha256_hex(branch.as_bytes())[..8];
+    home.local_dir.join("ci").join(format!("{repo}-{short}-{name}.log"))
+}
+
+/// 그 CI 를 지켜보는 프로세스가 쥐는 잠금.
+pub fn ci_lock_file(home: &Home, repo: &str, commit: &str, branch: &str) -> PathBuf {
+    ci_log_file(home, repo, commit, branch).with_extension("lock")
+}
+
+/// 저장소의 릴리즈 명령을 부르는 사본.
+pub fn release_copy_dir(home: &Home, repo: &str) -> PathBuf {
+    test_copies_dir(home).join(format!("release-{repo}"))
 }
 
 /// 슬롯마다의 시험 사본을 두는 폴더 — `.local/test-copies`.

@@ -112,7 +112,7 @@ sha256sum -c SHA256SUMS                                  # 받은 폴더에서, 
 
 ### 6. 공개 — 사용자 승인
 
-릴리즈 본문 파일은 설치 프롬프트 → 업데이트 프롬프트 → 관리자 앱만 설치하는 프롬프트 → CHANGELOG `[X.Y.Z]` 절 순서로 쓴다. 세 프롬프트는 저마다 독립된 `text` 코드 블록이고, CHANGELOG 절은 제목과 본문을 그대로 넣는다. `vX.Y.Z` 를 실제 태그로 채운다. 지난 릴리즈의 특수한 절차는 고정하지 않고 그 판의 업그레이드 노트를 따른다.
+릴리즈 본문 파일은 설치 프롬프트 → 업데이트 프롬프트 → 관리자 앱만 설치하는 프롬프트 → CHANGELOG `[X.Y.Z]` 절 순서로 쓴다. 세 프롬프트는 저마다 독립된 `text` 코드 블록이고, CHANGELOG 절은 제목과 본문을 그대로 넣는다. `vX.Y.Z` 를 실제 태그로 채운다. 세 프롬프트의 글은 공개 제품 저장소의 `crates/pm-release-dev/notes/` 에 있다. 지난 릴리즈의 특수한 절차는 고정하지 않고 그 판의 업그레이드 노트를 따른다.
 
 ```bash
 wc -m <본문 파일>                                         # 글자 수를 승인 요청에 적는다
@@ -125,49 +125,13 @@ curl -fsSL https://github.com/sumin-ahn/project_manager/releases/latest/download
 - 본문이 GitHub 의 상한(125,000자로 알려진 값)을 넘으면 공개하지 않고 사용자에게 알린다.
 - gh 미인증이면 생략하지 말고 사용자에게 넘기며 **릴리즈 미완료**로 명시한다.
 
-설치 프롬프트:
-
-```text
-project_manager vX.Y.Z로 새 PM 홈을 구성한다.
-1. https://github.com/sumin-ahn/project_manager 저장소를 vX.Y.Z 태그로 clone한다.
-2. 해당 태그의 ADOPT.md를 읽고 PM 홈 경로 <경로>에 적용한다.
-3. ADOPT.md의 첫 커밋까지 수행한다. 이후 작업 폴더 생성은 명령만 제시하고 사용자 승인을 받은 뒤 실행한다.
-4. 실패하면 우회하지 않고 출력을 그대로 보고한다. 성공해도 설치 출력 끝의 ⚠️ 안내 줄(하네스의 작업 폴더 신뢰 수락 등)은 사용자에게 그대로 전한다.
-5. 설치를 마치면 관리자 앱(프로젝트 관리 창)은 이 PM 홈에서 pm-manager 스킬로 받아 띄운다고 사용자에게 알린다. 설치 중에는 실행하지 않는다.
-```
-
-업데이트 프롬프트:
-
-```text
-이 PM 홈의 project_manager 엔진을 vX.Y.Z로 갱신한다.
-1. 대상 vX.Y.Z의 CHANGELOG [X.Y.Z] 절에 있는 업그레이드 노트를 먼저 읽는다. pm 명령이 없는 1.x 홈이면 그 노트의 1.x 차례를 끝까지 따르고 2~4번은 하지 않는다.
-2. pm config upstream show로 갱신 소스를 조회하고 로컬 경로라면 그 소스를 vX.Y.Z로 맞추고 cargo build --release --locked -p pm-cli 로 빌드한다.
-3. 해당 버전 업그레이드 노트 순서에 따라 pm update로 이 PC 의 pm 을 올리고 이 PM 홈 파일을 맞춘다.
-4. pm config sync-adapter-config --check의 rc=0을 확인한다. --accept가 필요하면 적용 전에 차이를 제시한다.
-5. 이 PM 홈에 적용한 항목과 결과를 보고한다. 실패하면 우회하지 않고 출력을 그대로 보고한다. 하네스 세션을 다시 시작하라는 줄이 나오면 사용자에게 그대로 전한다.
-6. 관리자 앱을 쓰고 있었다면 새 판의 관리자 앱은 pm-manager 스킬로 받는다고 사용자에게 알린다. 갱신 중에는 실행하지 않는다.
-```
-
-관리자 앱만 설치하는 프롬프트:
-
-```text
-이 PC 에 project_manager vX.Y.Z 의 관리자 앱(프로젝트 관리 창)만 설치한다. PM 홈은 만들지 않는다. 지원은 Linux x86_64(Ubuntu 22.04 이상)와 Windows x86_64 다. 그 밖이면 멈추고 알린다.
-1. https://github.com/sumin-ahn/project_manager/blob/vX.Y.Z/ADOPT.md 의 설치 1번(이 PC 에 pm 설치)만 한다.
-2. pm desktop 을 실행한다. 같은 판의 앱을 받아 sha256 을 맞춘 뒤 띄운다. 다른 길로 받거나 확인을 건너뛰지 않는다.
-3. 종료 코드가 3 이면 출력의 설치 명령을 사용자에게 넘기고, 사용자가 설치를 끝내면 같은 명령을 다시 실행한다. sudo 를 실행하지 않고 파일을 지우지 않는다.
-4. 0 이면 관리자 창을 띄웠다는 줄을 그대로 보고하고, 다음부터 pm desktop 으로 띄운다고 알린다. 실패하면 우회하지 않고 출력을 그대로 보고한다.
-```
-
 ### 7. main push — 사용자 승인
 
-보호훅은 push 할 커밋의 `live-test check` green 을 요구한다. 승인 후 PM 이 실행한다.
+손 push 는 보호훅이 언제나 거절한다. `pm release push` 가 시험 기록을 확인하고, 사용자가 입력창에 적을 한 줄을 보인다. 그 줄이 들어온 뒤 같은 명령을 다시 부르면 한 번 올린다.
 
 ```bash
-# 사용자 승인 필요 — 스킬은 이 명령을 대신 돌리지 않는다(보호훅 + live-test 이중 안전).
-PM_ALLOW_PROTECTED_PUSH=1 git push origin <릴리즈 커밋>:refs/heads/main
+pm release push main --repo <repo> --commit <릴리즈 커밋>
 ```
-
-refspec 에 릴리즈 커밋을 적는다. 다른 브랜치에 체크아웃한 상태의 `git push origin main` 은 그 커밋이 아니라 **낡은 로컬 `main` 을 민다**.
 
 ### 8. PM 홈 받기 ([[pm-update]])
 

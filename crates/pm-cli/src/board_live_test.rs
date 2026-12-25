@@ -7,7 +7,8 @@ use crate::board_regression::{blocked_lines, changed_text, subject_of, target};
 use crate::cli::{LiveTestAction, LiveTestArgs};
 use crate::session_cmd::{interrupt_guard, stop};
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::regression_rules::{live_verdict, short, verdict_text, TestRow, Verdict};
+use pm_core::regression_rules::{short, verdict_text, TestRow, Verdict};
+use pm_core::release_flow_rules::LiveState;
 use pm_core::session_rules::{parse_session_name, SessionRole};
 use pm_infra::clock::now_local;
 use pm_infra::completion_check::{sync_release_must_fix_marker, MarkerSyncError};
@@ -16,7 +17,7 @@ use pm_infra::git::git_head_at;
 use pm_infra::paths::test_records_file;
 use pm_infra::regression::{changed_since, judged, platform_test_commands_at, run_platform_cell, start_line, NoSubject, Subject};
 use pm_infra::regression_store::{add_row, read_rows};
-use pm_infra::release::{live_test_command, must_fix_block_guidance, release_rounds_records, LIVE_TEST_COMMAND_UNSET};
+use pm_infra::release::{live_state, live_test_command, must_fix_block_guidance, release_rounds_records, LIVE_TEST_COMMAND_UNSET};
 use pm_infra::session_board::records_of;
 use pm_infra::session_store::{caller, sessions_in_env};
 use pm_infra::verification::run;
@@ -167,22 +168,18 @@ fn check(ctx: &Ctx, args: &LiveTestArgs) -> Result<Exit, PmError> {
     if !no_must_fix_left(ctx)? {
         return Ok(Exit::Rejected);
     }
-    let Some(command) = live_test_command(&ctx.home).map_err(EngineError::from)? else {
-        ctx.out.err_line(LIVE_TEST_COMMAND_UNSET);
-        return Ok(Exit::Rejected);
-    };
-    let rows = read_rows(&ctx.home)?;
-    let mut missing = Vec::new();
-    for command in platforms_of(ctx)?.into_iter().map(|(_, command)| command).chain([command]) {
-        let verdict = live_verdict(&rows, &rev, &command);
-        if !matches!(verdict, Verdict::Passed(_)) {
-            missing.push(format!("  {}", verdict_text(&verdict, &command)));
+    let missing = match live_state(ctx, &rev)? {
+        LiveState::NotUsed => {
+            ctx.out.err_line(LIVE_TEST_COMMAND_UNSET);
+            return Ok(Exit::Rejected);
         }
-    }
-    if missing.is_empty() {
-        ctx.out.line(&format!("live-test: green @ {}", short(&rev)));
-        return Ok(Exit::Success);
-    }
+        LiveState::Passed { .. } => {
+            ctx.out.line(&format!("live-test: green @ {}", short(&rev)));
+            return Ok(Exit::Success);
+        }
+        LiveState::Failed(text) => vec![format!("  {text}")],
+        LiveState::Missing(commands) => commands.iter().map(|command| format!("  {}", verdict_text(&Verdict::Missing, command))).collect(),
+    };
     ctx.out.err_line(&format!("live-test: 커밋 {} 의 실제 환경 시험이 통과하지 않았다. QA 에게 맡기거나 사용자가 터미널에서 `pm board live-test record` 를 돌린다.", short(&rev)));
     missing.iter().for_each(|line| ctx.out.err_line(line));
     Ok(Exit::Rejected)

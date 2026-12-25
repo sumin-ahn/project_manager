@@ -315,13 +315,12 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 
 - PM은 보호 브랜치(`main`/`master`/`develop`, areas.md `protected` override)에 자율 commit/push하지 않고 feature 브랜치에서 작업한다. 새 슬롯은 브랜치 없이 repo base 끝 커밋에서 만들어지고, 작업 브랜치는 `pm config task branch`로 만든다.
 - main 갱신은 사용자에게 묻고 사용자가 처리한다(PR/머지 권장). PM이 발의하지 않는다.
-- pre-commit 훅 `.project_manager/.local/repo-hooks/<repo>/pre-commit`은 보호 브랜치 commit을 차단한다. PM은 `PM_ALLOW_PROTECTED_COMMIT=1`을 스스로 쓰지 않는다(사용자 명시 OK escape hatch; `PM_ALLOW_PROTECTED_PUSH`와 같은 방식). 브랜치 없는 HEAD(새 슬롯·readonly 공유 슬롯)의 commit도 거부한다.
+- pre-commit 훅 `.project_manager/.local/repo-hooks/<repo>/pre-commit`은 보호 브랜치 commit을 차단한다. PM은 `PM_ALLOW_PROTECTED_COMMIT=1`을 스스로 쓰지 않는다(사용자 명시 OK escape hatch). 브랜치 없는 HEAD(새 슬롯·readonly 공유 슬롯)의 commit도 거부한다.
   - 범위는 풀 슬롯 worktree `work/<repo>_<N>`다. bare 미러 `.repos/<repo>.git`의 `core.hooksPath`를 공유하는 슬롯에서만 실행되며 PM 홈 clone의 `.git/hooks`에는 등록돼 있지 않다.
   - `git commit --no-verify`, merge commit(`pre-merge-commit` 소관), rebase/cherry-pick/revert sequencer는 비커버다. 우발 방지용이며 하드 백스톱은 pre-push다.
-- pre-push 훅 `.project_manager/.local/repo-hooks/<repo>/pre-push`은 보호 브랜치 push를 차단한다. PM은 `PM_ALLOW_PROTECTED_PUSH=1`을 스스로 쓰지 않는다(사용자 명시 OK escape hatch). 승인 후 증거 계약은 repo 구성에 따라 두 경로로 갈린다.
-  - **프레임워크 release 경로:** push SHA에 `pm board live-test record`로 기록한 릴리즈 라이브 green을 `live-test check`로 확인한다. `PM_SKIP_LIVE_TEST=1`은 라이브 무관 변경·긴급 hotfix 두 사유만 허용하며 오프라인·API 장애에는 금지(복구 우선).
-  - **채택자 self-test 경로:** 훅이 PM 홈 엔진의 `pm board regression check --cwd <슬롯>`, 기록이 없으면 `regression run --cwd <슬롯>` 으로 push SHA와 같은 clean checkout의 검증 방법(슬롯 값, 없으면 저장소 값)을 판정한다. 정하지 않음은 거부, `none` 은 통과, `command:` 는 green 만 통과한다. 그래서 현재 HEAD가 아닌 rev의 보호 push(예: `git push X HEAD~1:main`)와 보호 브랜치 삭제(`git push X --delete main`)는 검증용 clean HEAD를 고정할 수 없어 거부된다. 유일한 통로는 사용자 명시 승인 하의 감사 우회 `PM_SKIP_SELF_TEST=1 PM_SELF_TEST_BYPASS_REASON='<빈 값이 아닌 사유>' PM_ALLOW_PROTECTED_PUSH=1 git push ...`이며, repo·branch·SHA·dirty 상태·사유가 훅 감사 로그에 남는다. `PM_SKIP_LIVE_TEST`는 이 경로를 생략하지 않는다.
-  - 프레임워크 홈이라도 local.conf `upstream.path`과 areas registry git의 provenance가 미등록·불일치·미해소면 release 증거를 주장하지 않고 **self-test로 낮춘다**. 이때 release live-test 기록 대신 그 슬롯의 검증 방법 판정이 보호 push 증거가 된다. provenance를 복구하려면 `pm config upstream set <url|path>`로 검증·기록하고 areas registry git도 같은 upstream identity로 정정한 뒤 훅 계약을 재설치한다. 긴급 통과는 위의 사유 필수 `PM_SKIP_SELF_TEST` 감사 우회만 쓴다.
+- pre-push 훅 `.project_manager/.local/repo-hooks/<repo>/pre-push`은 보호 브랜치의 손 push를 언제나 거절하고 부를 명령을 보인다. 허용하는 환경 변수는 없다.
+  - 올리는 길은 `pm release push <브랜치> --repo <repo> --commit <커밋>` 하나다. 그 커밋의 전체 시험과 실제 환경 시험의 기록을 확인한 뒤 사용자가 입력창에 적은 한 줄이 있어야 올린다. PM은 그 줄이나 `--user-ack`를 스스로 만들지 않는다.
+  - 실제 환경 시험 없이 올리는 예외(`PM_SKIP_LIVE_TEST=1`)는 사용자가 터미널에서 `--user-ack <repo>`와 함께 줄 때만 받는다. 라이브 무관 변경·긴급 hotfix 두 사유만 허용하며 오프라인·API 장애에는 금지(복구 우선).
   - 보호목록의 라이브 브랜치는 bootstrap identity surface에 🚫 경고한다.
 - 훅은 `.repos/<repo>.git`의 client-side 가드뿐이며 회사 서버 ref·사용자 clone은 바꾸지 않는다.
 
@@ -332,11 +331,11 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 1. **PM 홈 미리 받기** — 프레임워크 저장소면 후보로 PM 홈을 먼저 갱신해 써 본다(`pm update --from <후보 checkout>`).
 2. **릴리즈 커밋** — 판 값과 `CHANGELOG.md`(`[Unreleased]` → `## [X.Y.Z] - YYYY-MM-DD`)를 한 커밋으로 확정. 채택자 관점 Added/Changed/Fixed 3~8줄, ticket 번호·내부 세션 용어 금지. 위에 새 빈 `[Unreleased]` 추가.
    재료는 손으로 모으지 않는다 — `pm delegate changelog material --since <직전 태그>` 가 그 태그 이후 완료된 티켓의 목표·결정·완료 조건을 티켓당 블록(분류 후보·채택자 영향 인용·근거 절)으로 낸다. **분류 확정과 문안은 PM이 쓴다**(도구는 판단하지 않는다).
-3. **`pm board live-test record`** — 릴리즈 커밋에서 core 회귀 green 을 확인하고 설정된 릴리즈 라이브 시험 명령을 실행해 green(rc 0)을 기록. 손기록하지 않으며 보호훅이 소비한다. 기록 뒤 커밋을 바꾸면 다시 기록한다.
+3. **`pm board live-test record`** — 릴리즈 커밋에서 core 회귀 green 을 확인하고 설정된 릴리즈 라이브 시험 명령을 실행해 green(rc 0)을 기록. 손기록하지 않으며 `pm release push` 가 이 기록을 본다. 기록 뒤 커밋을 바꾸면 다시 기록한다.
 4. **annotated tag `vX.Y.Z`** push — 사용자 승인.
 5. **초안 릴리즈 확인** — 태그가 깨운 워크플로가 만든 초안의 자산·합계·판을 확인한다(`gh release view vX.Y.Z`). 자산 워크플로가 없는 프로젝트는 `gh release create vX.Y.Z --draft --notes-file <CHANGELOG 해당 절 추출> --verify-tag` 로 초안을 만들고 자산 확인을 건너뛴다.
 6. **공개 (필수 · 태그만으론 릴리즈 아님)** — 사용자 승인 뒤 `gh release edit vX.Y.Z --notes-file <본문> --draft=false`. gh 미인증이면 생략하지 말고 사용자에게 넘기며 "릴리즈 미완료"로 명시.
-7. **main push** — 사용자 승인 + `PM_ALLOW_PROTECTED_PUSH=1`; 훅이 `live-test check` green을 요구.
+7. **main push** — `pm release push main --repo <repo> --commit <릴리즈 커밋>`. 시험 기록을 확인하고, 사용자가 입력창에 적을 한 줄을 보인다. 그 줄이 들어온 뒤 다시 부르면 올린다.
 8. **PM 홈 받기** — 프레임워크 저장소면 공개한 판을 PM 홈에 받는다(`pm update --to vX.Y.Z`).
 9. **audience 라벨** — 새로 만들거나 바꾼 스킬·커맨드의 `audience` 를 확정한다.
 

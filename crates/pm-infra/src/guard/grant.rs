@@ -7,10 +7,11 @@
 
 use super::{Guard, GuardSite};
 use crate::ctx::Ctx;
-use crate::fs::{atomic_replace, FsError};
+use crate::fs::{atomic_replace, is_absent, listed_names, read_text, FsError};
 use crate::paths::display;
 use pm_core::exit::EngineError;
-use pm_core::git_policy::{grant_lines, guard_stop_reason, GrantShapeError, GuardCase, Judgment, Verdict, GRANT_DIR_NAME};
+use pm_core::git_policy::{grant_lines, guard_stop_reason, GrantShapeError, GuardCase, Judgment, Verdict, GRANT_DIR_NAME, GRANT_HEAD};
+use pm_core::home::Home;
 use pm_core::sha256::sha256_hex;
 use pm_core::shell_policy::split_command_argv;
 use pm_core::shell_render::shlex_join;
@@ -148,23 +149,7 @@ impl Guard<'_> {
     fn use_grant(&self, command: &str) -> Result<GrantUse, FsError> {
         // 한 명령 단독 꼴이 아닌 호출에는 허용 기록이 있을 수 없다.
         let Ok(argv) = grant_argv(command) else { return Ok(GrantUse::Absent) };
-        let session = self.site.session;
-        let path = grant_path(&self.ctx.home.root, session, &self.directory, &argv);
-        let claimed = sibling_name(&path, "claimed");
-        if let Err(error) = std::fs::rename(&path, &claimed) {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                return Ok(GrantUse::Absent);
-            }
-            return Err(FsError::Io { error, path: Some(display(&path)), path2: Some(display(&claimed)) });
-        }
-        let stored = match crate::fs::read_text(&claimed) {
-            Ok(text) => loads(&text).ok(),
-            Err(FsError::Decode(_)) => None,
-            Err(error) => return Err(error),
-        };
-        std::fs::remove_file(&claimed).map_err(|error| FsError::io(error, &claimed))?;
-        let record = grant_record(session, &self.directory, &argv);
-        Ok(if stored.is_some_and(|stored| python_equal(&stored, &record)) { GrantUse::Used } else { GrantUse::Forged })
+        claim_grant(&self.ctx.home.root, self.site.session, &self.directory, &argv)
     }
 
     /// `_finish_git_guard_judgment` — 멈춤 거부면 1회 허용을 소비하거나 멈춤 지시·다음 행동을 붙인다. 허용은 판정이 거부이고,
@@ -198,6 +183,62 @@ impl Guard<'_> {
         }
         let reason = guard_stop_reason(&cases, &result.reason, grants, &notes);
         Judgment { reason, ..result }
+    }
+}
+
+/// (세션, 폴더, 낱말들)의 허용 기록을 이름 바꾸기로 차지해 지운다. 함께 부르면 하나만 이긴다.
+fn claim_grant(root: &Path, session: &str, cwd: &Path, argv: &[String]) -> Result<GrantUse, FsError> {
+    let path = grant_path(root, session, cwd, argv);
+    let claimed = sibling_name(&path, "claimed");
+    if let Err(error) = std::fs::rename(&path, &claimed) {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            return Ok(GrantUse::Absent);
+        }
+        return Err(FsError::Io { error, path: Some(display(&path)), path2: Some(display(&claimed)) });
+    }
+    let stored = match crate::fs::read_text(&claimed) {
+        Ok(text) => loads(&text).ok(),
+        Err(FsError::Decode(_)) => None,
+        Err(error) => return Err(error),
+    };
+    std::fs::remove_file(&claimed).map_err(|error| FsError::io(error, &claimed))?;
+    let record = grant_record(session, cwd, argv);
+    Ok(if stored.is_some_and(|stored| python_equal(&stored, &record)) { GrantUse::Used } else { GrantUse::Forged })
+}
+
+/// `pm` 이 스스로 쓰는 1회 허용. 이 세션들이 받은 기록 가운데 낱말들이 같은 것을 차지해 지운다. 실행 폴더는 보지 않는다. 같은 줄을 여러 폴더에서
+/// 적었으면 모두 지운다(다시 하려면 다시 적는다). 파일 이름이 내용의 (세션, 폴더, 낱말들)과 맞지 않으면 쓰지 않는다.
+pub fn take_grant(home: &Home, sessions: &[String], argv: &[String]) -> Result<bool, EngineError> {
+    let folder = home.root.join(LOCAL_DIRNAME[0]).join(LOCAL_DIRNAME[1]).join(GRANT_DIR_NAME);
+    let mut taken = false;
+    for name in listed_names(&folder)? {
+        let path = folder.join(&name);
+        // 다른 `pm` 이 그 사이에 쓴 기록은 없는 것이다.
+        let text = match read_text(&path) {
+            Ok(text) => text,
+            Err(FsError::Decode(_)) => continue,
+            Err(FsError::Io { error, .. }) if is_absent(&error) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let Ok(stored) = loads(&text) else { continue };
+        let field = |key: &str| stored.get(key).and_then(JValue::as_str);
+        let (Some(session), Some(cwd)) = (field("session"), field("cwd")) else { continue };
+        let cwd = Path::new(cwd);
+        let same = sessions.iter().any(|own| own == session) && python_equal(&stored, &grant_record(session, cwd, argv));
+        if same && grant_path(&home.root, session, cwd, argv) == path {
+            taken |= matches!(claim_grant(&home.root, session, cwd, argv)?, GrantUse::Used);
+        }
+    }
+    Ok(taken)
+}
+
+/// 사용자가 입력창에 적을 한 줄(표시 포함). 허용 줄로 적을 수 없는 글자가 들었으면 그 까닭이다.
+pub fn grant_text(argv: &[String]) -> Result<String, String> {
+    let command = shlex_join(&argv.iter().map(String::as_str).collect::<Vec<_>>());
+    match grant_argv(&command) {
+        Ok(read) if read == argv => Ok(format!("{GRANT_HEAD} {command}")),
+        Ok(_) => Err(format!("`{command}`: 허용 줄로 적으면 다른 명령으로 읽힌다")),
+        Err(error) => Err(error.0),
     }
 }
 

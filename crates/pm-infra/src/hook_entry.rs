@@ -9,7 +9,7 @@ use crate::ctx::Ctx;
 use crate::ctx_hooks::{claim_notice, context_status, judge_context, recall_principles, reset_principles, CtxDecision, NoticeClaim};
 use crate::delegate_channel_hook::{claude_delegate_hook, codex_pretooluse, codex_subagent_start, read_hook_object};
 use crate::fs::utf8_error_message;
-use crate::guard::{hidden_round_refusal, judge_git_check_command, judge_tool_input, record_git_grants, GrantError, GuardSite, Judgment, ShellName};
+use crate::guard::{forged_tool_input, hidden_round_refusal, judge_git_check_command, judge_tool_input, record_git_grants, GrantError, GuardSite, Judgment, ShellName};
 use crate::hook_readers::{claude_transcript_reading, codex_rollout_tokens, statusline_tokens, TranscriptReading};
 use crate::paths::display;
 use crate::pool_store::read_records;
@@ -149,6 +149,14 @@ fn claude_tool_judgment(ctx: &Ctx, payload: &JValue) -> Result<Option<JValue>, P
         _ => return Ok(output_of(&judge_tool_input(ctx, &site, tool, &tool_input)?)),
     };
     let Some(command) = tool_input.get("command").and_then(JValue::as_str) else { return Ok(None) };
+    // 뒤에서 도는 명령의 설명은 끝났을 때의 알림 글에 든다. 명령 글은 아래의 판정이 본다.
+    let others = match &tool_input {
+        JValue::Obj(pairs) => JValue::Obj(pairs.iter().filter(|(key, _)| key != "command").cloned().collect()),
+        _ => JValue::Null,
+    };
+    if let Some(forged) = forged_tool_input(&others) {
+        return Ok(output_of(&forged));
+    }
     Ok(output_of(&judge_git_check_command(ctx, &site, command, shell, !session.is_empty())?))
 }
 
@@ -156,9 +164,12 @@ fn output_of(judgment: &Judgment) -> Option<JValue> {
     claude_pre_tool_use_output(judgment.verdict.as_str(), &judgment.reason)
 }
 
+/// 하네스가 뒤에서 돈 일의 끝을 알리는 글의 표시. 그 안에는 에이전트가 쓴 글이 든다.
+const TASK_NOTICE: &str = "<task-notification>";
+
 /// `git_grant_prompt_evaluate` — 허용 표시가 든 프롬프트만 기록한다. 형식 오류는 프롬프트를 막는 응답이다.
 fn claude_grant_prompt(ctx: &Ctx, payload: &JValue) -> Result<Option<JValue>, PmError> {
-    let Some(prompt) = payload.get("prompt").and_then(JValue::as_str).filter(|prompt| GRANT_MARKER.is_match(prompt)) else { return Ok(None) };
+    let Some(prompt) = payload.get("prompt").and_then(JValue::as_str).filter(|prompt| GRANT_MARKER.is_match(prompt) && !prompt.contains(TASK_NOTICE)) else { return Ok(None) };
     if let Some(role) = read_records(&ctx.home).map_err(EngineError::from)?.by_session(hook_session(payload)).filter(|row| !row.is_pm()) {
         return Ok(Some(pm_core::hook_rules::with_system_message(None, &role_grant_text(&role.task, &role.name))));
     }

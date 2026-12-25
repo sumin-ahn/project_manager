@@ -7,7 +7,9 @@ use crate::conf_schema::is_platform_name;
 use crate::git_policy::has_grant_line;
 use crate::review_state::PM_DIRECT_TIER;
 use crate::round_form::plain_section;
-use crate::shell_command::skip_root_options;
+use crate::platform::Os;
+use crate::shell_command::{engine_invocations, skip_root_options};
+use crate::shell_removal::indirect_words;
 use crate::ticket_rules::TICKET_TIERS;
 use crate::worktree_records::{text_array, unsigned, SessionRow};
 use pm_pycompat::pyfnmatch::fnmatchcase;
@@ -713,6 +715,9 @@ const ALLOWED_COMMANDS: [&[&str]; 13] = [
 const QA_COMMANDS: [&[&str]; 2] = [&["board", "regression", "run"], &["board", "live-test", "record"]];
 /// 하네스와 git 이 부르는 진입. 그 환경에도 세션 번호가 있어 여기서 막으면 역할 세션의 훅과 커밋이 모두 멈춘다.
 const HOOK_COMMAND: &str = "hook";
+/// 릴리즈 명령과, 사용자의 터미널에서만 받는 확인 옵션.
+pub const RELEASE_COMMAND: &str = "release";
+pub const USER_ACK_OPTION: &str = "--user-ack";
 
 /// `pm` 뒤의 낱말들로 정한 판정. 목록에 없는 명령은 PM 의 것이다.
 pub fn command_access(args: &[String]) -> CommandAccess {
@@ -727,6 +732,28 @@ pub fn command_access(args: &[String]) -> CommandAccess {
         words if ALLOWED_COMMANDS.iter().any(|allowed| words.starts_with(allowed)) => CommandAccess::Allowed,
         words if QA_COMMANDS.iter().any(|qa| words.starts_with(qa)) => CommandAccess::QaOnly,
         _ => CommandAccess::PmOnly,
+    }
+}
+
+/// 세션의 도구 호출로 부를 수 없는 `pm` 명령의 까닭. 역할과 등록을 가리지 않는다. 사용자의 확인을 지어낼 수 있는 두 길이다: 훅의 진입에 만든 입력을
+/// 주는 것과, 세션 번호를 뺀 환경에서 터미널의 확인(`--user-ack`)을 주는 것. 하네스와 git 이 부르는 훅은 도구 호출이 아니다.
+pub fn tool_call_refusal(args: &[String]) -> Option<String> {
+    let (_, rest) = skip_root_options(args)?;
+    match rest.first()?.as_str() {
+        HOOK_COMMAND => Some("`pm hook` 은 하네스와 git 이 부르는 진입이다. 도구 명령으로 부르지 않는다".into()),
+        RELEASE_COMMAND => {
+            // `pm` 은 옵션의 줄임을 받는다. `--` 뒤는 돌릴 명령의 낱말이다.
+            let given = |word: &String| {
+                let name = word.split_once('=').map_or(word.as_str(), |(name, _)| name);
+                name.len() > 2 && USER_ACK_OPTION.starts_with(name)
+            };
+            rest[1..].iter().take_while(|word| *word != "--").any(given).then(|| {
+                format!("세션에서는 `pm release` 의 {USER_ACK_OPTION} 를 쓸 수 없다. 그 옵션을 빼고 부르면 사용자가 이 세션의 입력창에 적을 줄이 나온다")
+            })
+        }
+        // 여기에 적은 글(`verify`, `--ci`, `--release`, `qa.live.cmd=…`)은 뒤에 세션 번호 없이 도는 명령이 된다.
+        "config" => rest[1..].iter().flat_map(|word| engine_invocations(&indirect_words(&word.replace('=', " ")), Os::CURRENT)).find_map(|call| tool_call_refusal(&call.args)),
+        _ => None,
     }
 }
 
@@ -1176,6 +1203,34 @@ mod tests {
         ] {
             assert_eq!(access(line), CommandAccess::PmOnly, "{line}");
         }
+    }
+
+    /// 세션의 도구 호출이 확인을 지어낼 수 있는 명령만 막는다. 앞의 `--home` 과 옵션의 줄임은 판정을 바꾸지 않는다.
+    #[test]
+    fn tool_calls_cannot_forge_a_confirmation() {
+        let refused = |line: &str| {
+            let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+            let with_home = [vec!["--home".to_string(), "/h".to_string()], words.clone()].concat();
+            let plain = tool_call_refusal(&words);
+            assert_eq!(tool_call_refusal(&with_home), plain, "{line}");
+            plain.is_some()
+        };
+        for line in [
+            "hook claude git-check", "hook git pre-push --repo a", "release v1 --user-ack shop", "release v1 --user-ack=shop", "release v1 --us shop",
+            "release --u=shop v1", "release push main --repo a --commit abc --user-ack a", "release run --repo a --user-ack a -- tool",
+        ] {
+            assert!(refused(line), "{line}");
+        }
+        for line in [
+            "release v1", "release run --repo a -- tool --user-ack b", "session assign qa T-1 x --user-ack shop", "board new x --user-ack a", "release", "session send pm hook", "",
+        ] {
+            assert!(!refused(line), "{line}");
+        }
+        // 설정에 적는 명령은 뒤에 그대로 돈다.
+        let config = |words: &[&str]| tool_call_refusal(&words.iter().map(|word| word.to_string()).collect::<Vec<_>>()).is_some();
+        assert!(config(&["config", "verify", "shop", "--release", "env -u X pm release push main --repo shop --commit abc --user-ack=shop"]));
+        assert!(config(&["config", "apply", "--set", "qa.live.cmd=pm hook claude git-check < a.json"]));
+        assert!(!config(&["config", "verify", "shop", "--release", "node tools/release.mjs"]) && !config(&["config", "worktree", "add", "shop", "--user-ack", "shop"]));
     }
 
     /// 되묻기 한 번, PM 알림 한 번. 모름과 일하는 중은 알리지 않고, 풀린 표시만 지운다.

@@ -219,7 +219,7 @@ additional_reviewer.reasoning=max
 - **리뷰 라운드 상한(연장 승인 없음)** — 상한 2회(`additional_reviewer.rounds_max`), 직전 라운드 대비 must-fix 증가는 상한 전 조기 차단이다. rc=4면 `--rounds-report`로 라운드 기록을 읽고 현재 티켓을 정지해 사용자에게 보고한다. 라운드를 연장하는 승인 플래그는 폐지됐다.
 - **세션 호출 예산(재개 ack 유지)** — rc=4 면 `--rounds-report` 로 라운드 기록을 읽고 **같은 scope 의 정상 마무리면 PM 이 자율로 `--reset-session-budget`** 하며 판단 근거를 log 에 남긴다. 예산을 열어도 리뷰 라운드 상한의 마무리 판정은 그대로 닫혀 있다.
 
-**남은 must-fix 의 처분(릴리즈 전 필수).** 상한으로 종결된 리뷰 집계 티켓에 must-fix 가 남았으면 남은 must-fix 를 어떻게 소화했는지 라운드 기록에 선언한다. 건수를 읽지 못한 판정 무효 라운드의 남은 must-fix 는 `0`이 아니라 **미상**이며 똑같이 차단·처분 대상이다. 선언 없는 남은 must-fix 가 있으면 릴리즈가 열리지 않는다(`pm board live-test record` 가 실행 전에 차단·우회 플래그 없음). 보호훅의 `PM_SKIP_LIVE_TEST=1`도 라운드 기록 writer가 원자 갱신한 현재 남은 항목 표시가 명확히 `clear`일 때만 라이브 시험을 건너뛴다. 표시 부재·손상·판독 실패는 남은 항목 미상이라 fail-closed이며, `pm board live-test record` 1회로 환경과 표시를 먼저 복구한다.
+**남은 must-fix 의 처분(릴리즈 전 필수).** 상한으로 종결된 리뷰 집계 티켓에 must-fix 가 남았으면 남은 must-fix 를 어떻게 소화했는지 라운드 기록에 선언한다. 건수를 읽지 못한 판정 무효 라운드의 남은 must-fix 는 `0`이 아니라 **미상**이며 똑같이 차단·처분 대상이다. 선언 없는 남은 must-fix 가 있으면 릴리즈가 열리지 않는다(`pm board live-test record` 가 실행 전에 차단·우회 플래그 없음).
 
 ```bash
 pm additional-reviewer --resolve-review <T-NNNN> --pm-verified

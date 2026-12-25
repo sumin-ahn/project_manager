@@ -75,7 +75,7 @@ fn fs_error(error: FsError) -> PmError {
 }
 
 /// git 에 넘기는 경로 글. Windows 는 `\\?\` 를 떼고 `/` 로 쓴다.
-fn git_path(path: &Path) -> String {
+pub(crate) fn git_path(path: &Path) -> String {
     let text = display(path);
     if cfg!(windows) { text.strip_prefix(r"\\?\").unwrap_or(&text).replace('\\', "/") } else { text }
 }
@@ -98,14 +98,14 @@ fn at(_root: &Path, _point: &str) {}
 // ── 저장소 하나의 git ──────────────────────────────────────────────────────
 
 #[derive(Clone, Copy)]
-struct Git<'a> {
-    runner: &'a dyn GitRunner,
-    root: &'a Path,
+pub(crate) struct Git<'a> {
+    pub(crate) runner: &'a dyn GitRunner,
+    pub(crate) root: &'a Path,
 }
 
 impl Git<'_> {
     /// 종료 코드를 부르는 쪽이 판정하는 호출.
-    fn run(&self, index: Option<&Path>, args: &[&str]) -> Result<GitOutput, PmError> {
+    pub(crate) fn run(&self, index: Option<&Path>, args: &[&str]) -> Result<GitOutput, PmError> {
         let argv: Vec<&str> = GIT_SETTINGS.iter().chain(args).copied().collect();
         let index = index.map(git_path);
         let mut env = vec![("GIT_OPTIONAL_LOCKS", "0"), ("GIT_LITERAL_PATHSPECS", "1"), ("GIT_TERMINAL_PROMPT", "0")];
@@ -122,7 +122,7 @@ impl Git<'_> {
     }
 
     /// 종료 코드 0 의 표준 출력(끝 공백을 뗀 글).
-    fn text(&self, index: Option<&Path>, args: &[&str]) -> Result<String, PmError> {
+    pub(crate) fn text(&self, index: Option<&Path>, args: &[&str]) -> Result<String, PmError> {
         Ok(self.accept(index, args, &[0])?.stdout.trim().to_string())
     }
 
@@ -137,22 +137,22 @@ impl Git<'_> {
     }
 
     /// 원격을 오가는 호출. 사용자의 훅이 도므로 경로 해석을 바꾸는 환경을 물려주지 않는다.
-    fn net(&self, args: &[&str]) -> Result<Net, PmError> {
+    pub(crate) fn net(&self, args: &[&str], limit: Duration) -> Result<Net, PmError> {
         let argv: Vec<&str> = GIT_SETTINGS.iter().chain(args).copied().collect();
-        match self.runner.run_fresh(self.root, &argv, &[("GIT_TERMINAL_PROMPT", "0")], Some(BOARD_GIT_TIMEOUT)) {
+        match self.runner.run_fresh(self.root, &argv, &[("GIT_TERMINAL_PROMPT", "0")], Some(limit)) {
             Ok(output) => Ok(Net::Done(output)),
             Err(error @ GitError::Timeout { .. }) => Ok(Net::TimedOut(error)),
             Err(error) => Err(EngineError::from(error).into()),
         }
     }
 
-    fn rev(&self, name: &str) -> Result<Option<String>, PmError> {
+    pub(crate) fn rev(&self, name: &str) -> Result<Option<String>, PmError> {
         let output = self.accept(None, &["rev-parse", "-q", "--verify", name], &[0, 1])?;
         Ok((output.code == 0).then(|| output.stdout.trim().to_string()))
     }
 
     /// `older` 가 `newer` 에 들어 있는가. 둘 가운데 하나가 없으면 거짓.
-    fn contains(&self, newer: &str, older: &str) -> Result<bool, PmError> {
+    pub(crate) fn contains(&self, newer: &str, older: &str) -> Result<bool, PmError> {
         if self.rev(&format!("{newer}^{{commit}}"))?.is_none() || !self.has(older)? {
             return Ok(false);
         }
@@ -704,7 +704,7 @@ impl<'a> Repo<'a> {
     fn fetch(&self, up: &Upstream) -> Result<Result<(), String>, PmError> {
         let (tracking, locked) = (up.tracking(), Cell::new(false));
         let run = || -> Result<Result<(), String>, PmError> {
-            Ok(match self.git().net(&["fetch", "-q", "--no-recurse-submodules", &up.remote])? {
+            Ok(match self.git().net(&["fetch", "-q", "--no-recurse-submodules", &up.remote], BOARD_GIT_TIMEOUT)? {
                 Net::Done(output) if output.code == 0 => Ok(()),
                 Net::Done(output) => {
                     locked.set(output.stderr.contains(&format!("{tracking}.lock")));
@@ -1306,7 +1306,7 @@ impl<'a> Repo<'a> {
         let commit = &made.commit.commit;
         self.point("before-push");
         let refspec = format!("{commit}:{}", up.merge_ref);
-        let pushed = self.git().net(&["push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", &up.remote, &refspec])?;
+        let pushed = self.git().net(&["push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", &up.remote, &refspec], BOARD_GIT_TIMEOUT)?;
         self.point("after-push");
         let refused = match &pushed {
             Net::Done(output) if output.code == 0 => return Ok(self.accepted(made, up)),

@@ -30,6 +30,9 @@ pub const GUARD_STOP_LINE: &str = "다른 명령으로 같은 일을 하지 마�
 /// 허용 기록 폴더 이름(글자를 나눠 적는다. 이 이름이 든 도구 입력은 실제 가드가 막는다).
 pub const GRANT_DIR_NAME: &str = concat!("git", "-gr", "ants");
 
+/// 엔진이 사용자에게 보이는 허용 줄의 머리.
+pub const GRANT_HEAD: &str = "git 허용:";
+
 static GRANT_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^[ \t]*git[ \t]+허용[ \t]*:[ \t]*(.*?)[ \t]*$").expect("상수 정규식"));
 static GRANT_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"git[ \t]+허용[ \t]*:").expect("상수 정규식"));

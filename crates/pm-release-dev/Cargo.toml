@@ -1,0 +1,17 @@
+# 이 저장소의 릴리즈 명령(`areas.md` 의 `release` 칸). 출하하지 않는다. 릴리즈 빌드는 `pm` 만 자산으로 만든다.
+[package]
+name = "pm-release-dev"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+autoexamples = false
+
+[dependencies]
+pm-core.workspace = true
+pm-infra.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it.rs"

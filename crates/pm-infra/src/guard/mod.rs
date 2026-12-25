@@ -16,7 +16,7 @@ mod role;
 mod shell_reading;
 mod slot_owner;
 
-pub use grant::{record_git_grants, GrantError};
+pub use grant::{grant_text, record_git_grants, take_grant, GrantError};
 pub use role::{command_refusal, edit_target, editing_refusal, hidden_round_refusal, is_home_doc, mark_editing, may_edit_doc, place_in, reviewer_notes, write_refusal, EditTarget, Place};
 pub use pm_core::git_policy::{Identity, Judgment, Verdict};
 pub use pm_core::platform::Os;
@@ -30,6 +30,7 @@ use git_check::judgment;
 use crate::pool_store::{read_records, Records};
 use crate::worktree_pool::SlotOpError;
 use pm_core::exit::{EngineError, PmError};
+use pm_core::session_rules::tool_call_refusal;
 use pm_core::worktree_records::SessionRow;
 use pm_core::git_policy::{
     grant_forgery_in_command, grant_forgery_judgment, guard_stop_reason, has_grant_line, strongest_judgment, tool_input_strings, GuardCase,
@@ -128,6 +129,10 @@ const TOOL_INPUT_CLEAN: &str = "허용 위조 표시·남의 슬롯 쓰기 없�
 pub fn judge_git_check_command(ctx: &Ctx, site: &GuardSite, command: &str, shell: ShellName, grants: bool) -> Result<Judgment, EngineError> {
     let guard = Guard::new(ctx, site)?;
     let parsed = guard.git_invocations_from_shell(command, shell)?;
+    // 역할과 등록을 가리지 않고, 1회 허용으로도 풀리지 않는다.
+    if let Some(reason) = parsed.pm_runs.iter().find_map(|args| tool_call_refusal(args)) {
+        return Ok(role::role_denial(reason));
+    }
     let calls_pm = parsed.engine_invocations.iter().any(|call| call.target_repo_certain);
     let caller = match guard.caller_row() {
         // `pm` 을 부르지 않는 명령까지 막으면 깨진 기록을 볼 길이 없다. 기록이 필요한 판정은 아래에서 저마다 엔진 오류를 낸다.
@@ -179,15 +184,27 @@ pub fn judge_git_check_command(ctx: &Ctx, site: &GuardSite, command: &str, shell
 /// 표시가 있으면 허용 위조 거부다. 등록한 역할 세션이면 대상마다 역할 판정을, 그 밖은 슬롯 주인 판정을 한다. 등록한 세션의 슬롯 파일은
 /// 다른 세션이 고치는 중이 아닐 때만 지나고, 모두 지나면 한 번에 표시한다. PM 과 등록하지 않은 세션은 열린 할 일이 없으면 경고다.
 pub fn judge_tool_input(ctx: &Ctx, site: &GuardSite, tool_name: &str, tool_input: &JValue) -> Result<Judgment, EngineError> {
+    if let Some(forged) = forged_tool_input(tool_input) {
+        return Ok(forged);
+    }
+    judge_clean_tool_input(ctx, site, tool_name, tool_input)
+}
+
+/// 도구 입력의 글에서 찾은 허용 위조.
+pub fn forged_tool_input(tool_input: &JValue) -> Option<Judgment> {
     for text in tool_input_strings(tool_input) {
         if text.replace('\\', "/").contains(GRANT_DIR_NAME) || has_grant_line(&text) {
             let found = grant_forgery_judgment(format!(
                 "도구 입력에 허용 기록 폴더(`{GRANT_DIR_NAME}`) 또는 줄 머리 허용 표시(`git 허용:`)가 있음"
             ));
             let reason = guard_stop_reason(&[GuardCase::GrantForgery], &found.reason, false, &[]);
-            return Ok(Judgment { reason, ..found });
+            return Some(Judgment { reason, ..found });
         }
     }
+    None
+}
+
+fn judge_clean_tool_input(ctx: &Ctx, site: &GuardSite, tool_name: &str, tool_input: &JValue) -> Result<Judgment, EngineError> {
     let guard = Guard::new(ctx, site)?;
     let targets = if matches!(tool_input, JValue::Obj(_)) { guard.write_tool_targets(tool_name, tool_input)? } else { Vec::new() };
     if targets.is_empty() {

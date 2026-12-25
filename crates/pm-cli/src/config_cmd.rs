@@ -17,8 +17,9 @@ pub(crate) fn run_config(ctx: &Ctx, command: &ConfigCommand) -> Result<Exit, PmE
         ConfigCommand::WorktreeAdd(args) => config_slots::worktree_add(ctx, args),
         ConfigCommand::WorktreePruneStale => config_slots::worktree_prune_stale(ctx),
         ConfigCommand::WorktreeRemove { slot, user_ack, force } => config_slots::worktree_remove(ctx, slot, user_ack, *force),
-        ConfigCommand::Verify { target, ci: Some(command), .. } => config_verify::write_ci(ctx, target, command),
-        ConfigCommand::Verify { target, value, ci: None } => config_verify::verify(ctx, target, value.as_deref()),
+        ConfigCommand::Verify { target, ci: Some(command), .. } => config_verify::write_command(ctx, target, &config_verify::CI, command),
+        ConfigCommand::Verify { target, release: Some(command), .. } => config_verify::write_command(ctx, target, &config_verify::RELEASE, command),
+        ConfigCommand::Verify { target, value, ci: None, release: None } => config_verify::verify(ctx, target, value.as_deref()),
         ConfigCommand::Alloc { repo, task, folders } => config_slots::alloc(ctx, repo, task, folders.as_deref()),
         ConfigCommand::Release { slot, task, force } => config_slots::release(ctx, slot, task.as_deref(), *force),
         ConfigCommand::Status { json, with_remote, with_board, with_adapters } => {

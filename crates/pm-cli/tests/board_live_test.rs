@@ -256,6 +256,43 @@ fn a_second_approval_keeps_the_result() {
     assert_eq!(submitted_live(&lab, &qa).len(), 1);
 }
 
+/// 이 PC 의 기록이 없어도 QA 가 낸 라운드의 기록으로 통과한다. 다른 커밋, 실패한 줄, 빠진 플랫폼 칸은 통과가 아니다. 릴리즈의 확인 글은 그 티켓의 라운드에서
+/// 나온다.
+#[test]
+fn a_submitted_round_proves_the_commit_elsewhere() {
+    let lab = submitted_lab("lt-elsewhere");
+    lab.shell(PM_SESSION, &format!("pm session assign qa {CLUSTER} '글' --user-ack shop")).ok();
+    let qa = lab.launched();
+    lab.join(&qa);
+    lab.shell(&qa, &format!("pm board live-test record --cwd {}", lab.slot().display())).ok();
+    let round = lab.round(&lab.row("qa").work[0].round.clone().unwrap());
+    submitted_live(&lab, &qa);
+    let head = lab.slots.git(&lab.slot(), &["rev-parse", "HEAD"]).trim().to_string();
+    let check = |rev: &str| lab.pm(None, &["board", "live-test", "check", "--rev", rev]);
+    std::fs::remove_file(lab.home.join(".project_manager/.local/regression.jsonl")).unwrap();
+    assert!(check(&head).ok().starts_with("live-test: green @ "));
+
+    let site = pm_infra::release_run::Site { repo: "shop".into(), task: "main".into(), slot: SHOP_SLOT.into(), tree: lab.slot(), branch: "main".into(), targets: Vec::new() };
+    let env = crate::common::engine_env(&lab.slots.tmp);
+    let (git, out) = (pm_infra::git::RealGit::new(&env).unwrap(), crate::common::null_out());
+    let ctx = pm_infra::ctx::Ctx { home: lab.engine_home(), cwd: &lab.home, env: &env, git: &git, out: &out, clock: &pm_infra::clock::SystemClock };
+    let shown = pm_infra::release_run::evidence(&ctx, &site, &head, true, &|| false).unwrap();
+    let ticket = shown.ticket.unwrap();
+    assert_eq!((ticket.id.as_str(), ticket.review, ticket.promise), ("T-0001", None, None));
+    assert_eq!(ticket.unchecked.as_deref(), Some("확인했다 (T-0001)"));
+
+    let other = lab.slots.git(&lab.slot(), &["rev-parse", "HEAD~1"]).trim().to_string();
+    check(&other).exits(1);
+    let text = std::fs::read_to_string(&round).unwrap();
+    std::fs::write(&round, text.replace("\"status\": \"pass\"", "\"status\": \"fail\"")).unwrap();
+    assert!(check(&head).exits(1).contains("실패: "));
+    std::fs::write(&round, &text).unwrap();
+    let conf = lab.home.join(".project_manager/local.conf");
+    let conf_text = std::fs::read_to_string(&conf).unwrap();
+    std::fs::write(&conf, format!("{conf_text}qa.platforms=arm\ntest.arm.cmd=git --version --build-options\n")).unwrap();
+    assert!(check(&head).exits(1).contains("기록 없음"));
+}
+
 // ── 플랫폼 칸 ─────────────────────────────────────────────────────────
 
 /// 칸들을 적은 차례로 돌리고 주 명령을 돌린다. 끝난 것마다 한 줄이고, 확인은 모두 통과해야 통과다.

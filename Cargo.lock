@@ -121,6 +121,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pm-release-dev"
+version = "0.1.0"
+dependencies = [
+ "pm-core",
+ "pm-infra",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -337,6 +337,37 @@ pub fn engine_invocations(argv: &[String], os: Os) -> Vec<EngineInvocation> {
     found
 }
 
+/// 인자를 글로만 쓰고 다른 프로그램을 띄우지 않는 명령. 그 인자에 든 `pm` 은 자료다.
+const DATA_COMMANDS: &[&str] = &[
+    "echo", "printf", "grep", "egrep", "fgrep", "rg", "git", "gh", "cat", "ls", "less", "more", "head", "tail", "sed", "awk", "wc", "man", "which", "type",
+    "test", "[", ":", "true", "false", "cd", "write-output", "write-host", "select-string", "get-content",
+];
+
+/// 간단 명령이 실제로 돌리는 `pm` 의 인자들. 실행 위치의 확실성은 보지 않는다. 명령 자리의 `pm`, 다른 명령(`env -u X`, `setsid`, `cargo run --bin`) 뒤의
+/// `pm`, 글을 다시 실행하는 명령(`sh -c`, `eval`)의 글 안의 `pm` 이다. 글만 다루는 명령(`echo`, `grep`)의 인자와 메시지 속의 `pm` 은 자료라 내지 않는다.
+/// 모르는 명령 뒤의 `pm` 은 도는 것으로 본다.
+pub fn pm_runs(command: &[String], os: Os) -> Vec<Vec<String>> {
+    let start = command.iter().position(|word| !is_assignment(word)).unwrap_or(command.len());
+    let Some(head) = command.get(start) else { return Vec::new() };
+    let head = command_name(head, os);
+    if head == ENGINE_COMMAND_NAME {
+        return vec![command[start + 1..].to_vec()];
+    }
+    if DATA_COMMANDS.contains(&head.as_str()) {
+        return Vec::new();
+    }
+    let again = (start..command.len()).find_map(|index| indirect_executor(command, index, os));
+    let bare = engine_invocations(&command[start + 1..], os).into_iter().filter(|call| !call.quoted);
+    let inner = again.map(|(_, texts)| engine_invocations(&texts, os)).unwrap_or_default();
+    // `cargo run --bin pm -- <인자>` 처럼 앞에 붙은 `--` 는 `pm` 이 받지 않는다.
+    bare.chain(inner).map(|call| call.args.into_iter().skip_while(|word| word == "--").collect()).collect()
+}
+
+/// 이 명령이 인자나 표준 입력의 글을 다시 실행하는가(`sh`, `eval`, `xargs`).
+pub fn runs_text(command: &[String], os: Os) -> bool {
+    (0..command.len()).any(|index| indirect_executor(command, index, os).is_some())
+}
+
 /// 하네스 세션을 task 의 이름 하나로 등록하는 `pm` 호출의 값(글 그대로. 미확장 여부는 부르는 쪽이 `unexpanded_parameters` 로
 /// 본다). `pm bootstrap --task <task>` 의 이름은 `pm`, `pm session join <이름> --task <task>` 는 그 이름이다.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -569,6 +600,29 @@ mod tests {
         for refused in ["session join --task t1", "session join developer", "session join a b --task t1", "session join developer --task t1 --help", "session inbox --task t1"] {
             assert_eq!(join(refused), None, "{refused}");
         }
+
+        // 실제로 도는 `pm`. 다른 명령 뒤와 다시 실행하는 글 안의 것까지다.
+        let runs = |argv: &[&str]| pm_runs(&owned(argv), Os::Other).into_iter().map(|args| args.join(" ")).collect::<Vec<_>>();
+        for argv in [
+            &["pm", "hook", "x"][..],
+            &["A=1", "./bin/pm", "hook", "x"],
+            &["env", "-u", "CLAUDE_CODE_SESSION_ID", "pm", "hook", "x"],
+            &["sudo", "-u", "me", "pm", "hook", "x"],
+            &["setsid", "-f", "pm", "hook", "x"],
+            &["nohup", "pm", "hook", "x"],
+            &["cargo", "run", "--bin", "pm", "--", "hook", "x"],
+            &["sh", "-c", "pm hook x"],
+            &["setsid", "env", "-u", "X", "bash", "-c", "cd a; pm hook x"],
+            &["eval", "pm", "hook", "x"],
+        ] {
+            let found = runs(argv);
+            assert!(found.iter().any(|args| args == "hook x"), "{argv:?}: {found:?}");
+        }
+        for argv in [&["echo", "pm", "hook", "x"][..], &["grep", "pm hook", "README.md"], &["git", "commit", "-m", "pm hook x"], &["python3", "a.py", "pm hook x"], &["A=1"], &[]] {
+            assert!(runs(argv).is_empty(), "{argv:?}");
+        }
+        assert_eq!(runs(&["pm", "session", "send", "developer", "pm hook x"]), ["session send developer pm hook x"], "메시지 속의 `pm` 은 따로 나오지 않는다");
+        assert!(runs_text(&owned(&["nohup", "bash"]), Os::Other) && !runs_text(&owned(&["cat", "a"]), Os::Other));
 
         // 앞 거르기: 이름이 `pm` 인 낱말(역사선 경로 포함).
         assert!(pm_word_present("cd x && .\\.project_manager\\bin\\pm.exe bootstrap --task t", Os::Other));

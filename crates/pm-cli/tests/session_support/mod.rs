@@ -508,7 +508,7 @@ impl SessionLab {
         self.pm_session.to_string()
     }
 
-    fn payload(&self, event: &str, session: &str, extra: &[(&str, JValue)]) -> String {
+    pub fn payload(&self, event: &str, session: &str, extra: &[(&str, JValue)]) -> String {
         let mut pairs = vec![
             ("hook_event_name", text(event)),
             ("session_id", text(session)),

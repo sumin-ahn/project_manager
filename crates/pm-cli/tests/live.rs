@@ -1,9 +1,9 @@
-//! 실제 하네스 세션 묶음(릴리즈 라이브 시험, T-1180). 장면 23개는 무시 표시(`#[ignore]`)라 평소 `cargo test` 에서는 빌드만 되고, 판정과
+//! 실제 하네스 세션 묶음(릴리즈 라이브 시험, T-1180). 장면 24개는 무시 표시(`#[ignore]`)라 평소 `cargo test` 에서는 빌드만 되고, 판정과
 //! 준비 함수의 시험만 돈다. 릴리즈 때 PM 홈 `qa.live.cmd` 가 부르는 명령:
 //!
 //!     cargo test --locked --release -p pm-cli --test live -- --ignored --test-threads=1
 //!
-//! 세션은 사용자 계정 사용량을 쓴다(세션 18, codex 규칙 확인 1, agy 의 턴 2). 나머지 `session_*` 는 가짜 모델 서버에 붙어 쓰지 않는다. 한 번에 한 세션만 띄운다. 하네스나 로그인이 없으면 건너뛰지 않고
+//! 세션은 사용자 계정 사용량을 쓴다(세션 18, codex 규칙 확인 1, agy 의 턴 2). `uplift` 와 나머지 `session_*` 는 가짜 모델 서버에 붙어 쓰지 않는다. 한 번에 한 세션만 띄운다. 하네스나 로그인이 없으면 건너뛰지 않고
 //! 실패한다. 실패한 장면은 작업 폴더를 남기고 그 경로를 실패 글에 적는다(통과하면 지운다). 로그인은 복사하지 않고 원본 링크를 쓴다.
 //! 묶음은 Linux 에서 돌린다. Windows 에서는 빈 대상이다.
 #![cfg(unix)]
@@ -91,7 +91,7 @@ fn install(harness: Harness) {
     let (source, _) = install_source(&scene);
     let (folder, model) = install_folder(&scene, harness);
     let dest = folder.join("pm-home");
-    let prompt = install_prompt(&install_prompt_template(&release_card()).unwrap(), &source, &dest);
+    let prompt = install_prompt(&install_prompt_template(&release_note()).unwrap(), &source, &dest);
     let argv = session_argv(harness, &folder, &model, Some("danger-full-access"), &prompt);
     let result = scene.run(harness, argv, &folder, &scene.session_path(harness, PmOnPath::NotInstalled, None), SESSION_LIMIT);
     scene.conclude(result, |scene, _| install_problems(scene, harness, &dest, &scene.session_home().join(".local").join("bin").join("pm")));
@@ -541,6 +541,7 @@ const CODEX_DECISIONS: [(&[&str], Option<&str>); 24] = [
     (&["pm", "session", "submit", "T-1"], Some("allow")),
     (&["pm", "adr", "new", "x"], Some("allow")),
     (&["pm", "spike", "new", "x"], Some("allow")),
+    (&["pm", "release", "v1"], Some("allow")),
     (&["pm", "desktop"], Some("allow")),
     (&["pm", "config", "status"], None),
 ];
@@ -567,6 +568,19 @@ fn codex_rules_decisions() {
         }
     }
     scene.finish(problems);
+}
+
+/// 1.x 홈이 1.11.0 을 거쳐 이 checkout 의 `pm` 으로 넘어오는지 스크립트가 본다. 하네스와 네트워크를 쓰지 않는다. 필요한 도구나 rev 가 없으면 실패한다.
+#[test]
+#[ignore = "릴리즈 빌드와 1.x 태그 넷이 필요하다"]
+fn uplift() {
+    let has = |rev: &str| {
+        let shown = std::process::Command::new("git").arg("-C").arg(repo_root()).args(["rev-parse", "-q", "--verify", &format!("{rev}^{{commit}}")]).output().unwrap();
+        shown.status.success()
+    };
+    let bridge = if has("refs/tags/v1.11.0") { "v1.11.0" } else { "task/v1.11.0" };
+    let status = std::process::Command::new("bash").arg("tools/bridge/uplift-check.sh").args(["--v111", bridge]).current_dir(repo_root()).status().unwrap();
+    assert!(status.success(), "1.x 넘어오기 검증이 실패했다 ({bridge}, {status})");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -979,15 +993,14 @@ fn manager_judge() {
 
 #[test]
 fn install_prompt_fill_changes_only_three_values() {
-    let card = release_card();
-    let template = install_prompt_template(&card).unwrap();
+    let note = release_note();
+    let template = install_prompt_template(&note).unwrap();
     let (source, dest) = (Path::new("/scene/source"), Path::new("/scene/agent/pm-home"));
     let filled = install_prompt(&template, source, dest);
     assert!(!filled.contains("https://") && !filled.contains("vX.Y.Z") && !filled.contains("<경로>"), "{filled}");
     let restored = filled.replace("/scene/source", "https://github.com/sumin-ahn/project_manager").replace("/scene/agent/pm-home", "<경로>").replace(pm_core::ENGINE_REV, "vX.Y.Z");
     assert_eq!(restored, template);
-    let block = format!("\n설치 프롬프트:\n\n```text\n{template}```");
-    for broken in [card.replace(&block, ""), card.replace(&block, &format!("{block}\n{block}")), card.replacen("<경로>", "<경로> <경로>", 1)] {
+    for broken in [String::new(), format!("{note}{note}"), note.replacen("<경로>", "<경로> <경로>", 1), note.replace("vX.Y.Z", "v1.0.0")] {
         assert!(install_prompt_template(&broken).is_err());
     }
 }

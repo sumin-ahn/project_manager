@@ -10,8 +10,8 @@ use super::{expand_user, Guard};
 use pm_core::exit::EngineError;
 use pm_core::platform::Os;
 use pm_core::shell_command::{
-    command_word_index, cwd_change_kind, engine_invocations, indirect_executor, pm_word_present, shell_git_command, unexpanded_parameters,
-    CwdChange,
+    command_word_index, cwd_change_kind, engine_invocations, indirect_executor, pm_runs, pm_word_present, runs_text, shell_git_command,
+    unexpanded_parameters, CwdChange,
 };
 use pm_core::shell_read::{
     git_bash_drive_path, git_prefilter_text, hidden_target_change, merge_shell_readings, nested_commands, normalize_line_continuations,
@@ -147,7 +147,23 @@ impl Guard<'_> {
     /// `_shell_reading(cwd, command, syntax)` — 문법 하나로 읽은 호출 좌표.
     fn shell_reading(&self, command: &str, syntax: Syntax) -> Result<ShellParseResult, EngineError> {
         let (executable, heredoc_uncertain) = strip_heredoc_bodies(command);
-        let command = normalize_line_continuations(&executable, syntax);
+        let mut reading = self.executable_reading(&executable, heredoc_uncertain, syntax)?;
+        // 셸이 표준 입력으로 받아 실행하는 글이다.
+        let has_body = executable.trim_end() != command.trim_end();
+        if has_body && shell_segments(&executable, syntax).is_none_or(|parsed| parsed.segments.iter().any(|segment| runs_text(segment, self.site.os))) {
+            reading.pm_runs.extend(self.pm_texts(command));
+        }
+        Ok(reading)
+    }
+
+    /// 글 안에서 `pm` 으로 읽히는 모든 호출의 인자.
+    fn pm_texts(&self, text: &str) -> Vec<Vec<String>> {
+        engine_invocations(&indirect_words(text), self.site.os).into_iter().map(|call| call.args).collect()
+    }
+
+    /// heredoc 본문을 뺀 글의 판독.
+    fn executable_reading(&self, executable: &str, heredoc_uncertain: bool, syntax: Syntax) -> Result<ShellParseResult, EngineError> {
+        let command = normalize_line_continuations(executable, syntax);
         let (git_or_engine_candidate, removal_candidate) = self.prefilter_candidates(&command, syntax);
         if !git_or_engine_candidate && !removal_candidate {
             let reason = if heredoc_uncertain { HEREDOC_UNCERTAIN_REASON.to_string() } else { String::new() };
@@ -178,6 +194,7 @@ impl Guard<'_> {
                 let hidden = self.unparsable_reading(command, git_or_engine_candidate);
                 result.invocations.extend(hidden.invocations);
                 result.removal_invocations.extend(hidden.removal_invocations);
+                result.pm_runs.extend(hidden.pm_runs);
                 result.uncertain = true;
                 Vec::new()
             }
@@ -198,6 +215,7 @@ impl Guard<'_> {
             result.invocations.extend(unproven(reading.invocations));
             result.engine_invocations.extend(unproven(reading.engine_invocations));
             result.removal_invocations.extend(unproven(reading.removal_invocations));
+            result.pm_runs.extend(reading.pm_runs);
         }
         Ok(result)
     }
@@ -210,6 +228,7 @@ impl Guard<'_> {
             invocations: indirect_git_destructive_argvs(command, self.site.os).into_iter().map(hidden).collect(),
             engine_invocations: Vec::new(),
             removal_invocations: indirect_file_removal_argvs(command, false, self.site.os).into_iter().map(hidden).collect(),
+            pm_runs: self.pm_texts(command),
             persistent_cd: false,
             uncertain: git_or_engine_candidate,
             reason: if git_or_engine_candidate { UNPARSABLE_REASON.to_string() } else { String::new() },
@@ -245,6 +264,7 @@ impl Guard<'_> {
         let mut found: Vec<ShellGitInvocation> = Vec::new();
         let mut engine_found: Vec<ShellGitInvocation> = Vec::new();
         let mut removal_found: Vec<ShellGitInvocation> = Vec::new();
+        let mut pm_found: Vec<Vec<String>> = Vec::new();
         let mut last_status: Option<bool> = None;
         let mut in_if_condition = false;
         let mut if_status: Option<bool> = None;
@@ -263,6 +283,10 @@ impl Guard<'_> {
             let base_repos = target_repos.clone();
             let base_cwd_certain = cwd_certain;
             let mut group_status: Option<bool> = None;
+            // 이어진 명령 가운데 하나가 받은 글을 실행하면 앞 명령의 인자도 도는 글이다.
+            if pipeline && segments[i..=end].iter().any(|segment| runs_text(segment, self.site.os)) {
+                pm_found.extend(segments[i..=end].iter().flat_map(|segment| engine_invocations(segment, self.site.os)).map(|call| call.args));
+            }
 
             for segment in &segments[i..=end] {
                 let mut segment: &[String] = segment;
@@ -303,6 +327,8 @@ impl Guard<'_> {
                 let command_cwd_certain = if pipeline { base_cwd_certain } else { cwd_certain };
                 let outcome = self.simple_command(command_repos, command_cwd_certain, segment, check, certainty)?;
                 let (without, _redirected) = without_redirections(segment);
+                let words: Vec<String> = without.iter().map(|word| normalize_path_notation(word)).collect();
+                pm_found.extend(pm_runs(&words, self.site.os));
                 let mut calls = outcome.calls;
                 if calls.is_empty() && check != Some(false) {
                     // 간접 실행 명령 인자 속 git 파괴 호출은 호출 좌표를 풀 수 없다.
@@ -346,6 +372,7 @@ impl Guard<'_> {
             invocations: found,
             engine_invocations: engine_found,
             removal_invocations: removal_found,
+            pm_runs: pm_found,
             persistent_cd,
             uncertain,
             reason: if uncertain { UNCERTAIN_REASON.to_string() } else { String::new() },

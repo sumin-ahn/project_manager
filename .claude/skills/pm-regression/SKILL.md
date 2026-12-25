@@ -1,6 +1,6 @@
 ---
 name: pm-regression
-description: "비차단 백그라운드 회귀 — 작업공간의 검증 명령을 run_in_background 로 pre-warm + 완료 알림, red 면 ticket 플래그. self-test 방식 보호 브랜치 push 훅과 코드가 PM 홈 git 에 있는 설치의 PM 홈 push 훅이 같은 기록으로 green 을 확인한다(코드가 슬롯에만 있는 PM 홈 push 는 lint 통과 조건만). Triggers: '회귀 돌려', '백그라운드 테스트', 'regression', 'pm-regression'."
+description: "비차단 백그라운드 회귀 — 작업공간의 검증 명령을 run_in_background 로 pre-warm + 완료 알림, red 면 ticket 플래그. `pm release` 와, 코드가 PM 홈 git 에 있는 설치의 PM 홈 push 훅이 같은 기록으로 green 을 확인한다(코드가 슬롯에만 있는 PM 홈 push 는 lint 통과 조건만). Triggers: '회귀 돌려', '백그라운드 테스트', 'regression', 'pm-regression'."
 audience: pm-internal
 ---
 
@@ -9,7 +9,7 @@ audience: pm-internal
 환경별 명령 문법은 부트스트랩의 "현재 환경" 표시에 맞춰 [Windows 안내](../references/environment-windows.md) 또는 [Linux/macOS 안내](../references/environment-posix.md)를 참조한다.
 
 - 회귀는 대상 트리의 검증 방법(`pm config verify`)대로 돈다. `command: <명령>` 이면 그 명령을 실행해 rc 0 만 green 으로 기록하고, `none` 이면 실행·기록 없이 rc 0("검증 없음"), 정하지 않았으면 실행 없이 rc 1 과 정하는 명령을 낸다. 다른 명령으로 대신 돌지 않는다.
-- self-test 방식 보호 브랜치 push 는 훅이 PM 홈 엔진의 `regression check --cwd <슬롯>`, 기록이 없으면 `regression run --cwd <슬롯>` 으로 판정한다(release 방식은 `live-test check`). PM 홈 push 는 코드가 PM 홈 git 에 있는 설치만 같은 판정을 거치고, 코드가 슬롯에만 있는 PM 홈은 "검증 대상 아님" 으로 lint 통과 조건만 본다.
+- 보호 브랜치의 손 push 는 훅이 언제나 거절한다. `pm release push` 가 이 기록과 `live-test` 기록을 본다. PM 홈 push 는 코드가 PM 홈 git 에 있는 설치만 훅이 이 기록을 보고(없으면 돌린다), 코드가 슬롯에만 있는 PM 홈은 "검증 대상 아님" 으로 lint 통과 조건만 본다.
 - 회귀는 이 skill로 백그라운드 pre-warm한다. 범위를 좁힌 실행 옵션은 없고, dev 루프는 라운드 안에서 대상 시험을 직접 돌린다.
 
 상황별 운영 상세는 [references/operational-details.md](references/operational-details.md)를 해당 상황에서 읽는다.

@@ -36,11 +36,17 @@ pub fn remove(home: &Home, slot: &str) -> Result<bool, PmError> {
 /// 사본을 그 내용으로 맞추고 뿌리를 돌려준다. 맞추지 못하면(끊긴 앞 시도의 잠금, 반쯤 만든 폴더) 지우고 처음부터 한 번 더 한다.
 pub fn prepare(ctx: &Ctx, slot: &str, tree: &Path, content: &Content) -> Result<PathBuf, PmError> {
     let copy = copy_path(&ctx.home, slot);
-    if arrange(ctx, slot, tree, &copy, content).is_err() {
-        remove(&ctx.home, slot)?;
-        arrange(ctx, slot, tree, &copy, content).map_err(|error| PmError::Reject(format!("멈춤: 시험 사본 {} 을 만들지 못했다. {}", display(&copy), error.detail)))?;
-    }
+    prepare_at(ctx, &copy, slot_folders(ctx, slot)?.as_deref(), tree, content)?;
     Ok(copy)
+}
+
+/// 정해 준 자리에 그 내용의 사본을 맞춘다. `folders` 가 None 이면 모든 폴더를 꺼낸다.
+pub fn prepare_at(ctx: &Ctx, copy: &Path, folders: Option<&[String]>, tree: &Path, content: &Content) -> Result<(), PmError> {
+    if arrange(ctx, folders, tree, copy, content).is_err() {
+        force_rmtree(copy).map_err(EngineError::from)?;
+        arrange(ctx, folders, tree, copy, content).map_err(|error| PmError::Reject(format!("멈춤: 시험 사본 {} 을 만들지 못했다. {}", display(copy), error.detail)))?;
+    }
+    Ok(())
 }
 
 fn git(ctx: &Ctx, cwd: &Path, args: &[&str]) -> Result<String, EngineError> {
@@ -68,16 +74,17 @@ fn check_out(ctx: &Ctx, at: &Path, commit: &str) -> Result<(), EngineError> {
     git(ctx, at, &["clean", "-ffdq"]).map(drop)
 }
 
-fn arrange(ctx: &Ctx, slot: &str, tree: &Path, copy: &Path, content: &Content) -> Result<(), EngineError> {
+fn arrange(ctx: &Ctx, folders: Option<&[String]>, tree: &Path, copy: &Path, content: &Content) -> Result<(), EngineError> {
     borrow(ctx, tree, copy)?;
     let copy_git = SlotGit::new(ctx.git, ctx.env, copy)?;
-    match slot_folders(ctx, slot)? {
+    let label = display(copy);
+    match folders {
         Some(folders) => {
             let args: Vec<&str> = ["set", "--cone", "--"].into_iter().chain(folders.iter().map(String::as_str)).collect();
-            run_sparse_checkout(&copy_git, &args, slot)?;
+            run_sparse_checkout(&copy_git, &args, &label)?;
         }
         // 켠 적이 없으면 이 명령은 아무것도 바꾸지 않는다.
-        None if crate::fs::is_file(&copy.join(".git/info/sparse-checkout"))? => run_sparse_checkout(&copy_git, &["disable"], slot)?,
+        None if crate::fs::is_file(&copy.join(".git/info/sparse-checkout"))? => run_sparse_checkout(&copy_git, &["disable"], &label)?,
         None => {}
     }
     check_out(ctx, copy, &content.commit)?;
