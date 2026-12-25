@@ -58,14 +58,18 @@ pub fn snapshot_slot_git(ctx: &Ctx, slot: &str) -> Result<Option<JValue>, SlotGi
     ])))
 }
 
-/// `record_git_snapshot` — 대여 기록 잠금 안에서 엄격 읽기, 그 슬롯 행에 상태 기록 적용, 쓰기. 그 슬롯이 기록에 없으면 None.
+/// `record_git_snapshot` — 대여 기록 잠금 안에서 엄격 읽기, 그 슬롯 행에 상태 기록 적용, 쓰기. 그 슬롯이 기록에 없으면 None. 돌려준 것은
+/// 늘 새로 쓴 기록이다. 시각이 초 단위라 앞의 기록과 같을 수 있다. 슬롯 폴더가 없으면 오류다.
 /// `base_branch` 는 읽기 전용 슬롯의 따라갈 부모 브랜치다.
 pub fn record_git_snapshot(ctx: &Ctx, slot: &str, base_branch: Option<&str>) -> Result<Option<Lease>, PmError> {
     with_lease_lock(&ctx.home, || {
         let mut leases = read_leases(&ctx.home).map_err(EngineError::from)?;
         let Some(index) = leases.iter().position(|lease| lease.slot == slot) else { return Ok(None) };
-        let snapshot = snapshot_slot_git(ctx, slot)?;
-        apply_git_snapshot(&mut leases[index], snapshot, base_branch);
+        let Some(snapshot) = snapshot_slot_git(ctx, slot)? else {
+            let folder = display(&slot_path(&ctx.home, slot));
+            return Err(EngineError::new("실행 오류", format!("슬롯 폴더가 없어 git 상태를 기록하지 못했다: {folder}")).into());
+        };
+        apply_git_snapshot(&mut leases[index], Some(snapshot), base_branch);
         write_leases(&ctx.home, &leases)?;
         Ok(Some(leases[index].clone()))
     })

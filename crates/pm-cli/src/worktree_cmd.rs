@@ -265,19 +265,19 @@ pub(crate) fn record(ctx: &Ctx, slot: &str) -> Result<Exit, PmError> {
     let missing = |ctx: &Ctx| {
         refuse(ctx, &format!("슬롯 {slot} 이 대여 기록에 없다 — record 는 등록된 슬롯에만 git 상태를 기록한다."))
     };
-    let Some(before) = read_lease(&ctx.home, &slot)? else { return Ok(missing(ctx)) };
-    slot_worktree(ctx, &slot).map_err(unhandled)?;
-    let Some(lease) = record_git_snapshot(ctx, &slot, None)? else { return Ok(missing(ctx)) };
-    let before_git = git_record(before.git.as_ref());
-    let after_git = git_record(lease.git.as_ref());
-    let Some(after) = after_git.filter(|after| Some(*after) != before_git) else {
+    if read_lease(&ctx.home, &slot)?.is_none() {
+        return Ok(missing(ctx));
+    }
+    if slot_worktree(ctx, &slot).map_err(unhandled)?.is_none() {
         return Ok(refuse(
             ctx,
             &format!(
                 "슬롯 {slot} git 상태 다시 기록 실패 — 슬롯 worktree 의 상태를 기록할 수 없다(경로 부재/git 오류). 슬롯이 실재하는지 확인하라."
             ),
         ));
-    };
+    }
+    let Some(lease) = record_git_snapshot(ctx, &slot, None)? else { return Ok(missing(ctx)) };
+    let Some(after) = git_record(lease.git.as_ref()) else { return Ok(missing(ctx)) };
     let head = match after.get("head") {
         Some(JValue::Str(head)) => Some(head.as_str()),
         _ => None,
@@ -605,8 +605,8 @@ mod tests {
         assert_eq!(short(None, UNKNOWN_SHA), "?");
     }
 
-    /// `test_cmd_record_success_reports_updated_snapshot`, `test_cmd_record_no_change_fails_loud`, `test_cmd_record_records_missing_slot_fails`,
-    /// `test_cmd_record_bad_slot_rejected` — 고정 시계라 같은 git 상태의 두 번째 기록은 바뀐 것이 없어 거절이고 대여 기록은 그대로다.
+    /// `test_cmd_record_success_reports_updated_snapshot`, `test_cmd_record_records_missing_slot_fails`, `test_cmd_record_bad_slot_rejected` —
+    /// 같은 초 안의 두 번째 기록은 앞의 것과 같고 성공이다. 슬롯 폴더가 없으면 거절이고 대여 기록은 그대로다.
     #[test]
     fn record_rewrites_the_arrival_state() {
         let (home, _) = seated();
@@ -616,6 +616,10 @@ mod tests {
         let head = home.git(&slot, &["rev-parse", "HEAD"]);
         assert_eq!(out, format!("✓ 슬롯 work/code_1 도착 상태 다시 기록: branch=`feat` head=`{}` (base 보존·이후 0단계 일치 판정이 이 기록 기준).\n", &head[..12]));
         let before = home.read(".project_manager/.local/worktree-leases.json");
+        let (code, again, err) = run(&home, |ctx| record(ctx, "code_1"));
+        assert_eq!((code.as_str(), again), ("0", out), "{err}");
+        assert_eq!(home.read(".project_manager/.local/worktree-leases.json"), before);
+        std::fs::rename(&slot, slot.with_extension("away")).unwrap();
         let (code, _, err) = run(&home, |ctx| record(ctx, "code_1"));
         assert!(code == "1" && err.starts_with("[중단] 슬롯 work/code_1 git 상태 다시 기록 실패"), "{err}");
         assert_eq!(home.read(".project_manager/.local/worktree-leases.json"), before);

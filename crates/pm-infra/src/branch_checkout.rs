@@ -234,10 +234,9 @@ pub fn rebase(ctx: &Ctx, slots: &[String], onto: Option<&str>, owner_task: Optio
 /// 거절 형 만들기(`switch`·`create_task_branch`).
 type Refuse<'a> = &'a dyn Fn(&str, String) -> SlotOpError;
 
-/// `_rerecord_branch_snapshot` — 브랜치를 바꾼 뒤 상태 기록을 다시 쓰고 그 기록을 돌려준다. 쓰기 실패·기록 없음·무변경·브랜치
-/// 불일치는 모두 `record-failed` 거절이다(전환은 이미 일어났다).
-fn rerecord_branch_snapshot(ctx: &Ctx, slot: &str, target: &str, lease: &Lease, refuse: Refuse) -> Result<JValue, SlotOpError> {
-    let before = lease.git.clone().filter(|git| matches!(git, JValue::Obj(_)));
+/// `_rerecord_branch_snapshot` — 브랜치를 바꾼 뒤 상태 기록을 다시 쓰고 그 기록을 돌려준다. 쓰기 실패·기록 없음·브랜치 불일치는
+/// 모두 `record-failed` 거절이다(전환은 이미 일어났다).
+fn rerecord_branch_snapshot(ctx: &Ctx, slot: &str, target: &str, refuse: Refuse) -> Result<JValue, SlotOpError> {
     let updated = match record_git_snapshot(ctx, slot, None) {
         Ok(updated) => updated,
         Err(error) => {
@@ -250,15 +249,13 @@ fn rerecord_branch_snapshot(ctx: &Ctx, slot: &str, target: &str, lease: &Lease, 
     };
     let recorded = updated.and_then(|lease| lease.git).filter(|git| matches!(git, JValue::Obj(_)));
     let branch = recorded.as_ref().and_then(|git| git.get("branch"));
-    if recorded.is_none() || recorded == before || branch != Some(&JValue::Str(target.to_string())) {
-        let unchanged = recorded.is_some() && recorded == before;
+    if branch != Some(&JValue::Str(target.to_string())) {
         let shown = match branch {
             Some(JValue::Str(text)) => text.clone(),
             Some(JValue::Null) | None => "None".to_string(),
             Some(other) => pm_pycompat::pyjson::dumps(other, pm_pycompat::pyjson::JsonLayout::OneLine),
         };
-        let mark = if unchanged { "·무변경(상태 기록 불가)" } else { "" };
-        return Err(refuse("record-failed", format!("기록된 branch=`{shown}`{mark}")));
+        return Err(refuse("record-failed", format!("기록된 branch=`{shown}`")));
     }
     Ok(recorded.expect("위에서 확인했다"))
 }
@@ -306,8 +303,8 @@ pub fn plan_switch(ctx: &Ctx, slot: &str, branch: &str) -> Result<(), SlotOpErro
     switch_target(ctx, slot, branch).map(drop)
 }
 
-/// 바꾸기 앞의 확인. 대여 줄, 슬롯의 폴더, 다듬은 브랜치 이름이다.
-fn switch_target(ctx: &Ctx, slot: &str, branch: &str) -> Result<(Lease, PathBuf, String), SlotOpError> {
+/// 바꾸기 앞의 확인. 슬롯의 폴더와 다듬은 브랜치 이름이다.
+fn switch_target(ctx: &Ctx, slot: &str, branch: &str) -> Result<(PathBuf, String), SlotOpError> {
     let refuse = |reason: &str, detail: String| switch_refused(slot, reason, detail);
     refuse_readonly(ctx, slot, "switch")?;
     let Some(lease) = read_lease(&ctx.home, slot)? else { return Err(refuse("unregistered", String::new())) };
@@ -343,14 +340,14 @@ fn switch_target(ctx: &Ctx, slot: &str, branch: &str) -> Result<(Lease, PathBuf,
     if let Some(tracked) = branch_protected_upstream(&git, &target, &protected)? {
         return Err(refuse("protected-upstream", format!("`{target}` → `{tracked}` 추적")));
     }
-    Ok((lease, path, target))
+    Ok((path, target))
 }
 
 /// `switch(home, slot, branch)` — 슬롯을 기존 브랜치로 바꾸고 같은 호출 안에서 상태 기록을 다시 쓴다. 앞 확인 거절은 아무것도
 /// 바꾸지 않는다.
 pub fn switch(ctx: &Ctx, slot: &str, branch: &str) -> Result<SwitchResult, SlotOpError> {
     let refuse = |reason: &str, detail: String| switch_refused(slot, reason, detail);
-    let (lease, path, target) = switch_target(ctx, slot, branch)?;
+    let (path, target) = switch_target(ctx, slot, branch)?;
     let git = slot_git(ctx, &path)?;
     match checkout_required(ctx, slot, &git, &target) {
         Ok(()) => {}
@@ -361,7 +358,7 @@ pub fn switch(ctx: &Ctx, slot: &str, branch: &str) -> Result<SwitchResult, SlotO
         Err(SlotOpError::Refused(SlotRefusal::BranchParent(text))) => return Err(refuse("record-failed", text)),
         Err(other) => return Err(other),
     }
-    let recorded = rerecord_branch_snapshot(ctx, slot, &target, &lease, &refuse)?;
+    let recorded = rerecord_branch_snapshot(ctx, slot, &target, &refuse)?;
     Ok(SwitchResult { slot: slot.to_string(), branch: target, head: head_of(&recorded), requested: branch.to_string() })
 }
 
@@ -420,7 +417,7 @@ pub fn create_task_branch(ctx: &Ctx, slot: &str, branch: &str, parent: &str, own
         Err(SlotGitError::BranchParent(text)) => return Err(refuse("record-failed", format!("`{target}` 부모 기록 실패: {text}"))),
         Err(other) => return Err(other.into()),
     }
-    let recorded = rerecord_branch_snapshot(ctx, slot, &target, &lease, &refuse)?;
+    let recorded = rerecord_branch_snapshot(ctx, slot, &target, &refuse)?;
     Ok(SwitchResult { slot: slot.to_string(), branch: target, head: head_of(&recorded), requested: branch.to_string() })
 }
 
@@ -1131,15 +1128,26 @@ mod tests {
         assert!(git.did(&["checkout", "--no-recurse-submodules", "task/main"]), "전환은 이미 일어났다");
     }
 
-    /// Python `test_switch_record_no_change_with_same_branch_is_not_success`: 기록 branch 가 대상과 같아도 상태 기록이 무변경이면 실패다.
+    /// 손으로 다른 브랜치에 갔다가 같은 초 안에 돌아오면 새 기록이 앞의 기록과 같다. 기록한 것이므로 성공이다. 기록하지 못한 것은 슬롯 폴더가
+    /// 사라진 때이고, 앞의 기록이 대상 브랜치를 가리켜도 실패다.
     #[test]
-    fn switch_record_no_change_with_same_branch_is_not_success() {
+    fn switch_back_within_the_same_second_is_recorded() {
         let snapshot = format!(r#"{{"branch": "task/main", "head": "{HEAD_SHA}", "submodules": [], "recorded_at": "2026-12-10T09:00:00+09:00"}}"#);
         let home = switch_home(Some(&snapshot));
-        let git = FakeGit::new().with_head("main");
+        switch(&home.ctx(&FakeGit::new().with_head("main")), "work/R_1", "task/main").unwrap();
+        assert_eq!(home.lease("work/R_1").unwrap().git, Some(loads(&snapshot).unwrap()));
+
+        let home = switch_home(Some(&snapshot));
+        let folder = home.root().join("work/R_1");
+        let git = FakeGit::new().with_head("main").on(move |args| {
+            if args.contains(&"checkout") {
+                std::fs::remove_dir_all(&folder).unwrap();
+            }
+            None
+        });
         let error = refusal(switch(&home.ctx(&git), "work/R_1", "task/main").unwrap_err());
         assert!(matches!(&error, SlotRefusal::SwitchRefused(refused) if refused.reason == "record-failed"), "{error}");
-        assert!(error.to_string().contains("·무변경(상태 기록 불가)"), "{error}");
+        assert!(error.to_string().contains("슬롯 폴더가 없어"), "{error}");
     }
 
     /// Python `test_switch_records_snapshot_after_resync`·`test_switch_skips_dirty_submodule_with_warning`: 전환 → 재동기 → 상태 기록
