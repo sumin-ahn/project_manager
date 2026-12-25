@@ -125,48 +125,82 @@ fn group(name: &'static str, subcommands: Vec<Command>) -> Command {
 /// `pm config` 트리(R3-05 하위 명령 아홉).
 pub fn config_command() -> Command {
     let repo_add = Command::new("add")
-        .arg(required("name"))
-        .arg(opt("git", "git", "URL"))
-        .arg(opt("owner", "owner", NAME_VALUE))
-        .arg(opt("user", "user", NAME_VALUE))
-        .arg(opt("base", "base", "BRANCH").value_parser(branch_value))
-        .arg(opt("protected", "protected", "\"main,develop\""));
-    let repo_protected = Command::new("protected").arg(required("name")).arg(value("value"));
-    let repo = group("repo", vec![repo_add, repo_protected, Command::new("list")]);
+        .about("저장소를 등록하고 `.repos/` 에 받는다.")
+        .arg(required("name").help("저장소 이름. 작업 폴더가 `work/<이름>_<N>` 이 된다"))
+        .arg(opt("git", "git", "URL").help("받을 주소. 이미 등록한 저장소면 뺀다"))
+        .arg(opt("owner", "owner", NAME_VALUE).help("등록한 쪽으로 적을 이름. 없으면 이 PC 의 사용자"))
+        .arg(opt("user", "user", NAME_VALUE).help("적을 사람. 없으면 `local.conf` 의 `identity.user`, 그것도 없으면 git 의 메일"))
+        .arg(opt("base", "base", "BRANCH").value_parser(branch_value).help("작업 브랜치를 합칠 브랜치. 없으면 원격의 기본 브랜치"))
+        .arg(opt("protected", "protected", "\"main,develop\"").help("바로 올리지 못하게 할 브랜치. 여럿이면 쉼표로 나눈다. 없으면 main, master, develop"));
+    let repo_protected = Command::new("protected")
+        .about("바로 올리지 못하게 할 브랜치를 보거나 바꾼다.")
+        .arg(required("name").help("저장소 이름"))
+        .arg(value("value").help("브랜치 이름. 여럿이면 쉼표로 나눈다. default 면 처음 값. 없으면 지금 값을 보인다"));
+    let repo = group("repo", vec![repo_add, repo_protected, Command::new("list").about("등록한 저장소를 보인다.")]).about("코드 저장소를 등록하고 본다.");
     let worktree_add = Command::new("add")
-        .arg(required("repo"))
-        .arg(flag("readonly", "readonly"))
-        .arg(opt("task", "task", TASK_VALUE))
-        .arg(opt("user_ack", "user-ack", "<repo>"))
-        .arg(opt("folders", "folders", "<폴더,…>"));
+        .about("작업 폴더를 하나 더 만든다. 사용자의 허락이 있어야 한다.")
+        .arg(required("repo").help("저장소 이름"))
+        .arg(flag("readonly", "readonly").help("여럿이 읽기만 하는 폴더로 만든다. `--task`, `--folders` 와 함께 주지 않는다"))
+        .arg(opt("task", "task", TASK_VALUE).help("만든 폴더를 바로 빌려 쓸 task"))
+        .arg(opt("user_ack", "user-ack", "<repo>").help("사용자가 허락했다. 값은 저장소 이름이다"))
+        .arg(opt("folders", "folders", "<폴더,…>").help("꺼낼 폴더. 여럿이면 쉼표로 나눈다. 없으면 모두"));
     let worktree_remove = Command::new("remove")
-        .arg(required("slot"))
-        .arg(opt("user_ack", "user-ack", "<값>").action(ArgAction::Append))
-        .arg(flag("force", "force"));
-    let worktree = group("worktree", vec![worktree_add, Command::new("prune-stale"), worktree_remove]);
-    let verify = Command::new("verify").arg(required("target")).arg(value("value")).arg(opt("ci", "ci", "<명령>").conflicts_with("value").help("push 뒤 CI 가 끝나기를 기다리는 명령. 성공이면 0 으로 끝난다. `none` 이면 지운다"))
+        .about("작업 폴더를 지운다. 사용자의 허락이 있어야 한다.")
+        .arg(required("slot").help("지울 작업 폴더. 예: work/shop_1"))
+        .arg(opt("user_ack", "user-ack", "<값>").action(ArgAction::Append).help("사용자가 허락했다. 값은 작업 폴더 이름이다. 합치지 않은 브랜치도 지우려면 그 이름으로 한 번 더 준다"))
+        .arg(flag("force", "force").help("빌려준 폴더여도 지운다. 커밋하지 않은 변경이 있으면 그래도 멈춘다"));
+    let worktree = group("worktree", vec![worktree_add, Command::new("prune-stale").about("폴더가 없어진 작업 폴더의 기록을 지운다."), worktree_remove]).about("저장소의 작업 폴더를 만들고 지운다.");
+    let verify = Command::new("verify")
+        .about("저장소나 작업 폴더의 전체 시험 명령을 정하거나 본다. 저장소의 CI 대기 명령과 릴리즈 명령도 여기서 적는다.")
+        .after_help("고르는 기준:\n  CI 가 도는 명령을 쓴다. 없으면 모든 시험을 한 번에 도는 명령을 쓴다. 시험이 없으면 none\n  새로 받은 폴더에서도 그대로 돌아야 한다\n  Linux 와 macOS 는 `sh -c`, Windows 는 `cmd /c` 로 돈다\n  `--ci` 의 명령은 `PM_CI_COMMIT` 과 `PM_CI_BRANCH`(태그면 태그 이름)를 받는다. 태그에 도는 CI 가 없으면 태그 이름일 때 0 으로 끝나게 적는다")
+        .arg(required("target").help("저장소 이름이나 작업 폴더(`work/shop_1`)"))
+        .arg(value("value").help("`command: <명령>` 이나 none. 작업 폴더에는 inherit 도 된다. 없으면 지금 값을 보인다"))
+        .arg(opt("ci", "ci", "<명령>").conflicts_with("value").help("push 뒤 CI 가 끝나기를 기다리는 명령. 성공이면 0 으로 끝난다. `none` 이면 지운다"))
         .arg(opt("release", "release", "<명령>").conflicts_with_all(["value", "ci"]).help("판을 내는 명령의 앞부분. 뒤에 붙는 것은 `pm release --help` 에 있다. `none` 이면 지운다"));
-    let alloc =
-        Command::new("alloc").arg(required("repo")).arg(opt("task", "task", TASK_VALUE).required(true)).arg(opt("folders", "folders", "<폴더,…>"));
-    let release = Command::new("release").arg(required("slot")).arg(opt("task", "task", TASK_VALUE)).arg(flag("force", "force"));
+    let alloc = Command::new("alloc")
+        .about("비어 있는 작업 폴더를 task 에 빌려준다. 없으면 만드는 명령을 보인다.")
+        .arg(required("repo").help("저장소 이름"))
+        .arg(opt("task", "task", TASK_VALUE).required(true).help("빌려 쓸 task"))
+        .arg(opt("folders", "folders", "<폴더,…>").help("꺼낼 폴더. 여럿이면 쉼표로 나눈다. 없으면 모두"));
+    let release = Command::new("release")
+        .about("빌린 작업 폴더를 돌려준다. 폴더는 지우지 않는다.")
+        .arg(required("slot").help("돌려줄 작업 폴더. 예: work/shop_1"))
+        .arg(opt("task", "task", TASK_VALUE).help("이 task 가 빌린 것일 때만 돌려준다"))
+        .arg(flag("force", "force").help("다른 task 가 빌린 것이어도 돌려준다. 커밋하지 않은 변경이 있으면 그래도 멈춘다"));
     let status = Command::new("status")
-        .arg(flag("json", "json"))
-        .arg(flag("with_remote", "with-remote"))
-        .arg(flag("with_board", "with-board"))
-        .arg(flag("with_adapters", "with-adapters"));
+        .about("task 와 작업 폴더의 상태를 보인다.")
+        .arg(flag("json", "json").help("프로그램이 읽을 JSON 으로 낸다"))
+        .arg(flag("with_remote", "with-remote").help("작업 폴더마다 원격과의 차이도 넣는다. `--json` 과 함께 준다"))
+        .arg(flag("with_board", "with-board").help("티켓의 상태도 넣는다. `--json` 과 함께 준다"))
+        .arg(flag("with_adapters", "with-adapters").help("하네스 설정 파일의 판정도 넣는다. `--json` 과 함께 준다"));
     let sync_adapter = Command::new("sync-adapter-config")
-        .arg(flag("list", "list"))
-        .arg(flag("check", "check"))
-        .arg(opt("accept", "accept", "RELPATH"))
-        .arg(flag("accept_all", "accept-all"))
+        .about("하네스 설정 파일이 출하본과 같은지 보고, 출하본으로 바꾼다.")
+        .arg(flag("list", "list").help("파일마다의 판정을 보인다. 옵션이 없을 때와 같다"))
+        .arg(flag("check", "check").help("출하본에 맞춰야 할 파일이 남아 있으면 1 로 끝난다"))
+        .arg(opt("accept", "accept", "RELPATH").help("이 파일을 따로 보관하고 출하본으로 바꾼다"))
+        .arg(flag("accept_all", "accept-all").help("고치지 않은 파일을 모두 출하본으로 바꾼다"))
         .group(ArgGroup::new("mode").args(["list", "check", "accept", "accept_all"]).multiple(false));
-    let models = Command::new("models").arg(opt("harness", "harness", "HARNESS").required(true)).arg(flag("json", "json").required(true));
-    let delegate = group("delegate", vec![models]);
-    let add_harness = Command::new("add-harness").arg(required("harness").value_name("HARNESS")).arg(flag("dry_run", "dry-run"));
+    let models = Command::new("models")
+        .about("하네스에서 쓸 수 있는 모델 이름을 보인다.")
+        .arg(opt("harness", "harness", "HARNESS").required(true).help("claude, codex, opencode, agy 가운데 하나"))
+        .arg(flag("json", "json").required(true).help("JSON 한 줄로 낸다. 꼭 준다"));
+    let delegate = group("delegate", vec![models]).about("역할에 줄 모델을 본다.");
+    let add_harness = Command::new("add-harness")
+        .about("이 프로젝트에 하네스를 하나 더 설치한다.")
+        .arg(required("harness").value_name("HARNESS").help("claude, codex, opencode, agy 가운데 하나"))
+        .arg(flag("dry_run", "dry-run").help("바꾸지 않고 무엇을 할지만 보인다"));
     let apply = Command::new("apply")
-        .arg(opt("set", "set", "KEY=VALUE").action(clap::ArgAction::Append).value_parser(crate::import_cli::QuietParser(pm_core::import_rules::parse_conf_assignment)))
-        .arg(flag("json", "json"));
-    let upstream = group("upstream", vec![Command::new("show"), Command::new("set").arg(required("value"))]);
+        .about("`local.conf` 의 값을 바꾸고, 그 값으로 만드는 파일을 다시 쓴다.")
+        .arg(opt("set", "set", "KEY=VALUE").action(clap::ArgAction::Append).value_parser(crate::import_cli::QuietParser(pm_core::import_rules::parse_conf_assignment)).help("바꿀 값(되풀이). 값이 비면 그 키를 지운다. `upstream.` 으로 시작하는 키는 받지 않는다"))
+        .arg(flag("json", "json").help("프로그램이 읽을 JSON 으로 낸다"));
+    let upstream = group(
+        "upstream",
+        vec![
+            Command::new("show").about("지금 받는 곳을 보인다."),
+            Command::new("set").about("받는 곳을 바꾼다.").arg(required("value").help("주소면 릴리즈를 받는 곳, 폴더면 개발하는 checkout")),
+        ],
+    )
+    .about("`pm` 을 받는 곳을 보거나 바꾼다.");
     group(
         "config",
         vec![
@@ -176,22 +210,23 @@ pub fn config_command() -> Command {
             alloc,
             release,
             status,
-            Command::new("whoami"),
+            Command::new("whoami").about("이 세션의 이름과 빌린 작업 폴더를 보인다. 내용은 `pm config status` 와 같다."),
             task_command(),
-            init_command(),
+            init_command().about("이 PC 의 프로젝트 폴더를 갖추고(`pm board init`) 하네스 파일을 만든다."),
             delegate,
             sync_adapter,
-            crate::update::update_command(),
+            crate::update::update_command().about("`pm update` 와 같다."),
             add_harness,
             apply,
             upstream,
         ],
     )
+    .about("저장소, 작업 폴더, task, 하네스를 설정한다. 터미널에서 하위 명령 없이 부르면 메뉴가 열린다.")
 }
 
 /// task 이름 하나를 받는 하위 명령.
 fn named(name: &'static str) -> Command {
-    Command::new(name).arg(required("name"))
+    Command::new(name).arg(required("name").help("task 이름"))
 }
 
 /// `pm config task` 트리 — `new`·`end`·`close`·`reopen`·`prefix`·`branch` 와 `todo add`·`list`·`done`.
@@ -199,23 +234,43 @@ fn task_command() -> Command {
     let todo = group(
         "todo",
         vec![
-            named("add").arg(required("text")),
-            named("list"),
-            named("done").arg(required("todo_id").value_name("ID").value_parser(slot_value)),
+            named("add").about("할 일을 더한다.").arg(required("text").help("할 일 한 줄")),
+            named("list").about("남은 할 일을 보인다."),
+            named("done").about("끝난 할 일을 지운다.").arg(required("todo_id").value_name("ID").value_parser(slot_value).help("할 일 번호. `pm config task todo list` 가 보인다")),
         ],
-    );
-    let reopen = named("reopen").arg(opt("archive", "archive", "<basename>"));
-    let prefix = named("prefix").arg(required("value")).arg(opt("user_ack", "user-ack", "<prefix>"));
+    )
+    .about("task 의 할 일을 적고 지운다.");
+    let reopen = named("reopen").about("끝낸 task 를 되살린다.").arg(opt("archive", "archive", "<basename>").help("되살릴 보관 폴더의 이름. 같은 이름의 것이 여럿일 때 준다"));
+    let prefix = named("prefix")
+        .about("task 가 만드는 티켓의 접두를 정한다.")
+        .arg(required("value").help("접두. none 이면 없앤다"))
+        .arg(opt("user_ack", "user-ack", "<prefix>").help("사용자가 허락한 새 접두. 값은 그 접두 그대로다"));
     let branch = named("branch")
-        .arg(required("slot"))
-        .arg(required("branch").value_parser(branch_value))
-        .arg(opt("parent", "from", "<부모>").required(true).value_parser(branch_value));
-    group("task", vec![named("new"), named("end"), named("close"), reopen, prefix, branch, todo])
+        .about("작업 폴더에 새 브랜치를 만들고 부모 브랜치를 적는다.")
+        .arg(required("slot").help("작업 폴더. 예: work/shop_1"))
+        .arg(required("branch").value_parser(branch_value).help("새 브랜치 이름"))
+        .arg(opt("parent", "from", "<부모>").required(true).value_parser(branch_value).help("부모 브랜치. 나중에 여기로 합친다"));
+    group(
+        "task",
+        vec![
+            named("new").about("task 를 만든다. 작업 폴더는 `pm config alloc` 으로 빌린다."),
+            named("end").about("task 를 끝내고 빌린 작업 폴더를 모두 돌려준다. 잡은 티켓이 남아 있으면 멈춘다."),
+            named("close").about("인계 없이 열려 있는 task 를 닫는다. 작업 폴더는 그대로다."),
+            reopen,
+            prefix,
+            branch,
+            todo,
+        ],
+    )
+    .about("일의 흐름(task)을 만들고 끝낸다.")
 }
 
 /// `pm local-conf --keys [--json]` — 홈을 찾지 않는다.
 pub fn local_conf_command() -> Command {
-    Command::new("local-conf").arg(flag("keys", "keys").required(true)).arg(flag("json", "json"))
+    Command::new("local-conf")
+        .about("`local.conf` 에 적을 수 있는 키와 뜻을 보인다.")
+        .arg(flag("keys", "keys").required(true).help("키 목록을 낸다. 꼭 준다"))
+        .arg(flag("json", "json").help("프로그램이 읽을 JSON 으로 낸다"))
 }
 
 /// `pm local-conf` 해석(`--keys` 는 clap 이 필수로 확인했다).
@@ -227,19 +282,39 @@ pub fn parse_local_conf(matches: &ArgMatches) -> PmCommand {
 pub fn worktree_command() -> Command {
     let identity = |command: Command| {
         command
-            .arg(opt("repo", "repo", NAME_VALUE))
-            .arg(opt("slot", "slot", "N").value_parser(slot_value))
-            .arg(opt("task", "task", NAME_VALUE))
+            .arg(opt("repo", "repo", NAME_VALUE).help("저장소 이름. task 의 작업 폴더가 둘 이상일 때 준다"))
+            .arg(opt("slot", "slot", "N").value_parser(slot_value).help("작업 폴더 `work/<저장소>_<N>` 의 번호 N. `--repo` 와 함께 준다"))
+            .arg(opt("task", "task", NAME_VALUE).help("명령을 부르는 task"))
     };
-    let dev = identity(Command::new("dev").arg(required("submodule")).arg(required("branch").value_parser(branch_value)));
-    let sync = identity(Command::new("sync"));
-    let status = Command::new("status").arg(value("slot")).arg(opt("task", "task", "TASK"));
+    let dev = identity(
+        Command::new("dev")
+            .about("작업 폴더 안의 submodule 을 고칠 브랜치로 옮긴다.")
+            .arg(required("submodule").help("submodule 의 경로"))
+            .arg(required("branch").value_parser(branch_value).help("옮길 브랜치. 없으면 만든다")),
+    );
+    let sync = identity(Command::new("sync").about("submodule 을 바깥 저장소가 가리키는 커밋으로 맞춘다. 브랜치에 있거나 고친 것은 건너뛴다."));
+    let status = Command::new("status")
+        .about("작업 폴더의 브랜치, 부모와의 차이, 고친 파일을 보인다.")
+        .arg(value("slot").help("작업 폴더. 예: work/shop_1. `--task` 와 함께 주지 않는다"))
+        .arg(opt("task", "task", "TASK").help("이 task 가 빌린 작업 폴더 모두"));
     let onto = || opt("onto", "onto", "ONTO").value_parser(branch_value);
-    let rebase = Command::new("rebase").arg(value("slot")).arg(opt("task", "task", "TASK")).arg(onto());
-    let refresh = Command::new("refresh").arg(required("slot")).arg(onto());
-    let record = Command::new("record").arg(required("slot"));
-    let switch = Command::new("switch").arg(required("slot")).arg(required("branch").value_parser(branch_value));
-    group("worktree", vec![dev, sync, status, rebase, refresh, record, switch]).subcommand_required(true)
+    let rebase = Command::new("rebase")
+        .about("작업 브랜치를 부모 브랜치의 끝으로 재배치한다.")
+        .arg(value("slot").help("작업 폴더. 예: work/shop_1"))
+        .arg(opt("task", "task", "TASK").help("`<slot>` 이 없으면 이 task 가 빌린 작업 폴더 모두"))
+        .arg(onto().help("기록한 부모 대신 쓸 브랜치"));
+    let refresh = Command::new("refresh")
+        .about("읽기만 하는 작업 폴더를 기준 브랜치의 끝으로 옮긴다.")
+        .arg(required("slot").help("작업 폴더. 예: work/shop_2"))
+        .arg(onto().help("기준 브랜치 대신 옮길 곳"));
+    let record = Command::new("record").about("작업 폴더의 기록을 지금 git 상태로 다시 적는다.").arg(required("slot").help("작업 폴더. 예: work/shop_1"));
+    let switch = Command::new("switch")
+        .about("작업 폴더를 있는 브랜치로 바꾼다.")
+        .arg(required("slot").help("작업 폴더. 예: work/shop_1"))
+        .arg(required("branch").value_parser(branch_value).help("옮길 브랜치"));
+    group("worktree", vec![dev, sync, status, rebase, refresh, record, switch])
+        .subcommand_required(true)
+        .about("작업 폴더의 git 상태를 보고 맞춘다.")
 }
 
 fn text(matches: &ArgMatches, id: &str) -> Option<String> {
@@ -736,7 +811,7 @@ mod tests {
         // 인자 없는 `pm config` 는 단말 판정을 `main_with` 가 한다(단말이 아니면 이 도움말과 1, R6-07 설계 11.2절).
         match config(&[]) {
             PmCommand::ConfigBare { help: text } => {
-                assert!(text.starts_with("Usage: pm config [COMMAND]"), "{text}");
+                assert!(text.contains("\n\nUsage: pm config [COMMAND]"), "{text}");
                 for name in ["repo", "worktree", "verify", "alloc", "release", "upstream"] {
                     assert!(text.contains(&format!("  {name}")), "{name}: {text}");
                 }
@@ -747,7 +822,7 @@ mod tests {
             match config(&[group]) {
                 PmCommand::Help { text, exit } => {
                     assert_eq!(exit, Exit::Success);
-                    assert!(text.starts_with(&format!("Usage: pm config {group} [COMMAND]")), "{text}");
+                    assert!(text.contains(&format!("\n\nUsage: pm config {group} [COMMAND]")), "{text}");
                     for action in actions {
                         assert!(text.contains(action), "{action}: {text}");
                     }

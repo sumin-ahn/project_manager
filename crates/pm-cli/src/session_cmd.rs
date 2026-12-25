@@ -93,11 +93,11 @@ fn repeated(id: &'static str, long: &'static str) -> clap::Arg {
 
 pub fn session_command() -> Command {
     let name = || value("name").value_name("이름").required(true);
-    let join = Command::new("join").about("이 세션을 역할로 등록하고 맡은 일을 보인다.").arg(name()).arg(value("task").long("task").value_name("task").required(true));
+    let join = Command::new("join").about("이 세션을 역할로 등록하고 맡은 일을 보인다.").arg(name().help("역할의 이름. 예: developer, developer-order, code-reviewer")).arg(value("task").long("task").value_name("task").required(true).help("일하는 task"));
     let assign = Command::new("assign")
         .about("역할 세션에 일을 맡긴다. 세션이 없으면 띄운다. 글 자리의 `-` 는 표준 입력이다.")
-        .arg(name())
-        .arg(several("rest", "티켓… 또는 묶음, 글"))
+        .arg(name().help("맡을 세션. 예: developer, architect, code-reviewer, qa, researcher"))
+        .arg(several("rest", "티켓… 또는 묶음, 글").help("맡길 티켓들이나 묶음 하나, 그 뒤에 글"))
         .arg(flag("design", "design").help("developer 에게는 설계를, code-reviewer 에게는 설계의 리뷰를 맡긴다"))
         .arg(value("harness").long("harness").value_name("하네스").help("이번에 띄울 하네스(--model 과 함께)"))
         .arg(value("model").long("model").value_name("모델").help("이번에 띄울 모델(--harness 와 함께)"))
@@ -106,23 +106,23 @@ pub fn session_command() -> Command {
         .arg(flag("fork", "fork").help("쉬고 있는 developer 세션의 대화를 나눠 새 세션에 맡긴다"));
     let send = Command::new("send")
         .about("다른 세션에 글을 보낸다. 글 자리의 `-` 는 표준 입력이다.")
-        .arg(name())
-        .arg(value("text").value_name("글").required(true))
-        .arg(value("ticket").long("ticket").value_name("T-NNNN"));
+        .arg(name().help("받는 세션. 예: pm, developer"))
+        .arg(value("text").value_name("글").required(true).help("보낼 글"))
+        .arg(value("ticket").long("ticket").value_name("T-NNNN").help("무엇에 대한 글인지 적을 티켓"));
     let inbox = Command::new("inbox").about("안 읽은 메시지를 보인다.").arg(flag("wait", "wait").help("메시지가 올 때까지 기다린다"));
     let submit = Command::new("submit")
         .about("시험하고, 자기가 고친 파일만 커밋하고, 라운드를 낸다.")
-        .arg(several("rest", "티켓…, 글"))
+        .arg(several("rest", "티켓…, 글").help("낼 티켓과 커밋 제목. 티켓이 없으면 맡은 것 모두"))
         .arg(repeated("add", "add").help("표시 없는 변경 가운데 자기가 바꾼 파일(되풀이)"))
         .arg(repeated("leave", "leave").help("표시 없는 변경 가운데 자기 것이 아닌 파일(되풀이)"))
         .arg(flag("commit_only", "commit-only").help("커밋만 하고 라운드는 내지 않는다"));
     let remove = Command::new("remove")
         .about("슬롯의 파일을 지우고 자기가 고친 것으로 표시한다.")
-        .arg(several("paths", "경로").num_args(1..).required(true));
-    let list = Command::new("list").about("세션마다의 상태, 맡은 일, 고치는 중인 파일을 보인다.").arg(flag("json", "json"));
+        .arg(several("paths", "경로").num_args(1..).required(true).help("지울 파일"));
+    let list = Command::new("list").about("세션마다의 상태, 맡은 일, 고치는 중인 파일을 보인다.").arg(flag("json", "json").help("프로그램이 읽을 JSON 으로 낸다"));
     let end = Command::new("end")
         .about("세션을 끝내고 등록을 지운다. 사용자가 띄운 세션의 창은 끄지 않는다.")
-        .arg(name())
+        .arg(name().help("끝낼 세션"))
         .arg(value("task").long("task").value_name("task").help("이 세션이 등록하지 않았을 때 준다"))
         .arg(flag("force", "force").help("열린 일이 있거나 하네스를 끄지 못해도 지운다"));
     let watch_tests = Command::new("watch-tests").hide(true).arg(value("slot").required(true));
@@ -571,6 +571,12 @@ fn places_to_look(ctx: &Ctx, tree: &Path, range: &str, tickets: &[TicketFacts]) 
     untested.dedup();
     if !untested.is_empty() {
         facts.push(format!("시험이 없는 모듈: {}", untested.join(", ")));
+    }
+    // 이름만 바꾼 파일은 지운 것이 아니다. 경로를 쉼표로 늘어놓으므로 마지막에 둔다.
+    let deleted = git_text(ctx, tree, &["diff", "--name-only", "-M", "--diff-filter=D", "-z", range])?;
+    let deleted: Vec<&str> = deleted.split('\0').filter(|path| is_changed_test_path(path)).collect();
+    if !deleted.is_empty() {
+        facts.push(format!("지운 시험 파일: {}", deleted.join(", ")));
     }
     Ok((!facts.is_empty()).then(|| format!("  볼 곳: {}", facts.join(", "))))
 }

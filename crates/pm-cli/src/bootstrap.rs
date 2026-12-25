@@ -38,16 +38,16 @@ pub struct BootstrapArgs {
 /// 하위 명령 정의(설명 글은 Python 파서의 글을 옮기되 바이트를 맞추지 않는다).
 pub fn bootstrap_command() -> Command {
     Command::new(NAME)
-        .about("PM 세션 시작 부트스트랩 — 기계 측정 부분을 한 명령으로 출력한다.")
+        .about("이 세션을 task 의 PM 으로 등록하고 지금 상태와 할 일을 보인다.")
         .arg(
             value("task")
                 .long("task")
                 .value_name("이름")
                 .required(true)
-                .help("task 이름 — 세션 정체성이다. 보유 작업 폴더는 슬롯 대여 기록에서 받는다."),
+                .help("PM 을 맡을 task. 없으면 만든다"),
         )
-        .arg(flag("json", "json").help("기계 파싱용 JSON 출력 (기본: markdown)."))
-        .arg(flag("force", "force").help("열린 기록(종료 기록 없이 남은 task)을 이어받는다 — 사용자 응답 자리다."))
+        .arg(flag("json", "json").help("프로그램이 읽을 JSON 으로 낸다"))
+        .arg(flag("force", "force").help("다른 세션이 연 task 를 이어받는다. 사용자가 그러라고 했을 때만 준다"))
 }
 
 pub fn parse_bootstrap(matches: &ArgMatches) -> PmCommand {

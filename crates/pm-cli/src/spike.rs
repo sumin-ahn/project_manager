@@ -29,8 +29,9 @@ pub enum SpikeCommand {
 pub fn spike_command() -> Command {
     let new = Command::new("new")
         .about("설계 조사 문서를 만든다. 같은 주제의 쓰던 조사가 있으면 그 경로를 보인다")
+        .after_help("고르는 기준:\n  할지 말지 모르는 생각은 `pm board idea new` 로 적는다\n  코드를 읽거나 돌려 보아 정할 것이 있으면 조사를 쓴다")
         .arg(value("topic").value_name("주제").required(true).help("영어 소문자, 숫자, `-` 로 된 이름"))
-        .arg(value("title").value_name("제목").required(true));
+        .arg(value("title").value_name("제목").required(true).help("제목 한 줄"));
     let seal = Command::new("seal")
         .about("조사를 확정하고 올린다. 확정한 조사는 고치지 않는다")
         .arg(value("name").value_name("이름").required(true).help("조사의 이름이나 경로"))

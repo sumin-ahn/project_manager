@@ -45,14 +45,15 @@ fn release_version(value: &str) -> Result<String, String> {
 pub(crate) fn update_command() -> Command {
     let exclusive = |name: &'static str| EXCLUSIVE.iter().copied().filter(move |other| *other != name);
     Command::new(UPDATE_COMMAND)
-        .arg(Arg::new(DRY_RUN).long("dry-run").action(ArgAction::SetTrue))
-        .arg(Arg::new(CHANGES).long("changes").action(ArgAction::SetTrue).conflicts_with_all(exclusive(CHANGES)))
-        .arg(Arg::new(TO).long("to").value_name("vX.Y.Z").value_parser(release_version).conflicts_with_all(exclusive(TO)))
-        .arg(Arg::new(FROM).long("from").value_name("checkout").value_parser(clap::value_parser!(PathBuf)).conflicts_with_all(exclusive(FROM)))
-        .arg(Arg::new(FINISH).long("finish").action(ArgAction::SetTrue).conflicts_with_all(exclusive(FINISH)))
-        .arg(Arg::new(CHECK).long("check").action(ArgAction::SetTrue).conflicts_with_all(exclusive(CHECK)).conflicts_with(DRY_RUN))
+        .about("이 PC 의 `pm` 을 최신 판으로 바꾸고 이 프로젝트의 파일을 맞춘다.")
+        .arg(Arg::new(DRY_RUN).long("dry-run").action(ArgAction::SetTrue).help("바꾸지 않고 무엇을 할지만 보인다"))
+        .arg(Arg::new(CHANGES).long("changes").action(ArgAction::SetTrue).conflicts_with_all(exclusive(CHANGES)).help("출하본과 이 프로젝트 파일의 차이를 보인다. 바꾸지 않는다"))
+        .arg(Arg::new(TO).long("to").value_name("vX.Y.Z").value_parser(release_version).conflicts_with_all(exclusive(TO)).help("최신 판 대신 이 판을 받는다"))
+        .arg(Arg::new(FROM).long("from").value_name("checkout").value_parser(clap::value_parser!(PathBuf)).conflicts_with_all(exclusive(FROM)).help("받지 않고 이 checkout 에서 빌드한 `pm` 을 쓴다"))
+        .arg(Arg::new(FINISH).long("finish").action(ArgAction::SetTrue).conflicts_with_all(exclusive(FINISH)).help("`pm` 은 그대로 두고 프로젝트 파일만 맞춘다"))
+        .arg(Arg::new(CHECK).long("check").action(ArgAction::SetTrue).conflicts_with_all(exclusive(CHECK)).conflicts_with(DRY_RUN).help("새 판이 있는지만 본다"))
         // clap 은 필요 인자가 다른 인자와 충돌하면 그 요구를 보지 않는다 — `--dry-run --json` 이 받아지지 않게 충돌도 직접 적는다.
-        .arg(Arg::new(JSON).long("json").action(ArgAction::SetTrue).requires(CHECK).conflicts_with_all([DRY_RUN, TO, FROM, FINISH, CHANGES]))
+        .arg(Arg::new(JSON).long("json").action(ArgAction::SetTrue).requires(CHECK).conflicts_with_all([DRY_RUN, TO, FROM, FINISH, CHANGES]).help("`--check` 의 결과를 JSON 으로 낸다"))
         .arg(
             Arg::new(V1_DIRTY)
                 .long("v1-dirty")

@@ -85,12 +85,12 @@ fn commit_text(text: &str) -> Result<String, String> {
 }
 
 pub fn release_command() -> Command {
-    let repo = || value("repo").long("repo").value_name("저장소");
-    let commit = || value("commit").long("commit").value_name("커밋").value_parser(commit_text);
+    let repo = || value("repo").long("repo").value_name("저장소").help("저장소 이름");
+    let commit = || value("commit").long("commit").value_name("커밋").value_parser(commit_text).help("시험한 커밋");
     let ack = || value("user_ack").long("user-ack").value_name("저장소").help("사용자의 터미널에서 확인한다. 값은 저장소의 이름이다. 세션에서는 받지 않는다");
     let push = Command::new(PUSH)
         .about("시험한 커밋 하나를 태그나 보호 브랜치 하나로 올린다. 사용자의 확인이 있어야 한다.")
-        .arg(value("target").value_name("태그나 보호 브랜치").required(true))
+        .arg(value("target").value_name("태그나 보호 브랜치").required(true).help("올릴 태그나 보호 브랜치 하나"))
         .arg(repo().required(true))
         .arg(commit().required(true))
         .arg(ack())
@@ -100,7 +100,7 @@ pub fn release_command() -> Command {
         .after_help("터미널(/dev/tty)을 직접 열어 묻는 명령은 사용자의 터미널에서도 여기서는 대답할 수 없다. 그 명령을 pm 없이 직접 돌린다.")
         .arg(repo().required(true))
         .arg(ack())
-        .arg(value("command").value_name("명령").num_args(1..).required(true).last(true).allow_hyphen_values(true));
+        .arg(value("command").value_name("명령").num_args(1..).required(true).last(true).allow_hyphen_values(true).help("돌릴 명령. `--` 뒤에 적는다"));
     Command::new(RELEASE_COMMAND)
         .about(ABOUT)
         .after_help(AFTER_HELP)
@@ -108,7 +108,7 @@ pub fn release_command() -> Command {
         .arg_required_else_help(true)
         .args_conflicts_with_subcommands(true)
         .subcommand_negates_reqs(true)
-        .arg(value("version").value_name("판").required(true))
+        .arg(value("version").value_name("판").required(true).help("낼 판. 예: v1.4.0"))
         .arg(repo().help("저장소가 둘 이상일 때 준다"))
         .arg(value("slot").long("slot").value_name("번호").value_parser(clap::value_parser!(i64).range(1..)).help("통합 브랜치를 든 슬롯이 둘 이상일 때 처음 한 번 준다"))
         .arg(flag("again", "again").help("원격의 통합 브랜치와 보호 브랜치를 합치고 새 릴리즈 커밋으로 다시 준비한다"))

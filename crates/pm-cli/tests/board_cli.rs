@@ -221,7 +221,7 @@ fn show_usage_uses_t_nnnn_metavar() {
     let tmp = Tmp::new("usage");
     let proj = legacy_project(&tmp);
     let r = pm(&proj, &["show", "--help"], &[]);
-    let usage = r.out.lines().next().unwrap();
+    let usage = r.out.lines().find(|line| line.starts_with("Usage: ")).unwrap();
     assert!(usage.contains("<T-NNNN>"), "{usage}");
     assert!(!usage.contains("<id>"), "{usage}");
 }

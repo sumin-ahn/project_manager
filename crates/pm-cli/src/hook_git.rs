@@ -62,7 +62,7 @@ pub fn hook_command() -> Command {
         .subcommand(Command::new(PRE_PUSH).about("보호 브랜치 pre-push 판정(표준 입력의 ref 줄).").arg(repo()))
         .subcommand(Command::new(PRE_COMMIT).about("보호 브랜치 pre-commit 판정.").arg(repo()))
         .subcommand(Command::new(HOME_PRE_PUSH).about("PM 홈 pre-push 판정(회귀와 lint)."));
-    Command::new(NAME).about("훅 진입.").disable_help_subcommand(true).subcommand_required(true).subcommand(git).subcommands(crate::hook::harness_subcommands())
+    Command::new(NAME).about("하네스와 git 이 부르는 자리다. 사람이 부르지 않는다.").disable_help_subcommand(true).subcommand_required(true).subcommand(git).subcommands(crate::hook::harness_subcommands())
 }
 
 /// 해석 결과를 명령으로.

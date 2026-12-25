@@ -101,6 +101,25 @@ fn the_same_cycle_in_every_harness() {
     }
 }
 
+/// 네 하네스 모두 등록의 출력에 그 판이 출하하는 역할 카드를 싣는다. 카드는 판마다 같은 글이다.
+#[test]
+fn every_harness_prints_the_same_role_cards() {
+    for (harness, template, number) in [("claude", "claude_code", "99990000-0000-4000-8000-00000000001"), ("codex", "codex", "019c0de0-bbbb-7000-8000-00000000001"), ("opencode", "opencode", "ses_role000000000000000000001"), ("agy", "agy", "a9100000-bbbb-4000-8000-00000000001")] {
+        let lab = SessionLab::of(harness, &format!("cards-{harness}"));
+        let pm = lab.open_pm();
+        for (index, role) in ["architect", "developer", "code-reviewer", "qa", "researcher"].into_iter().enumerate() {
+            let rel = format!(".project_manager/wiki/roles/{role}.md");
+            let card = pm_infra::shipped::file(&format!("templates/{template}/{rel}")).unwrap().text().unwrap();
+            assert_eq!(card.replace("\r\n", "\n"), crate::session_support::shipped(&rel).replace("\r\n", "\n"), "{harness}: {role}");
+            write(&lab.home.join(&rel), &card);
+            let session = format!("{number}{index}");
+            let joined = lab.shell(&session, &format!("pm session join {role} --task {TASK}")).ok();
+            assert!(joined.contains(&format!("=== {rel}\n{}", card.trim_end())), "{harness}: {role}\n{joined}");
+            lab.shell(&pm, &format!("pm session end {role} --force")).ok();
+        }
+    }
+}
+
 /// OpenCode 에 만들기는 역할 세션의 agent 와 모델을 주고, 꺼진 서비스는 부른 쪽의 환경에서 세션 번호만 뺀 것으로 켠다.
 #[test]
 fn opencode_sessions_are_created_with_their_own_agent() {

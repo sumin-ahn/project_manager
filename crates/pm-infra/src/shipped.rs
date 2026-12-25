@@ -315,8 +315,8 @@ mod tests {
         assert!(files().all(|file| !file.key.contains("/.project_manager/tools/") && !file.key.starts_with(".project_manager/tools/")));
     }
 
-    /// 뿌리 스킬마다 opencode 판에 같은 이름의 사람 명령이 있고, 그 밖의 명령은 없다. 명령은 뿌리 스킬 글로 만든 것이라 상세 링크가 그
-    /// 스킬 자리를 가리킨다(Python `test_manifest_maps_every_command_to_root_canonical_skill`,
+    /// 뿌리 스킬마다 opencode 판에 같은 이름의 사람 명령이 있고, 그 밖의 명령은 없다. 명령은 뿌리 스킬 글로 만든 것이라 상세 문서가 있는
+    /// 스킬은 상세 링크가 그 스킬 자리를 가리키고, 없는 스킬은 링크가 없다(Python `test_manifest_maps_every_command_to_root_canonical_skill`,
     /// `test_opencode_command_copy_channel_restored`).
     #[test]
     fn opencode_commands_pair_with_root_skills() {
@@ -327,7 +327,8 @@ mod tests {
         assert_eq!(commands, skills);
         for name in commands {
             let text = file(&template_key("opencode", &format!(".opencode/command/{name}.md"))).unwrap().text().unwrap();
-            assert!(text.contains(&format!("](../../.claude/skills/{name}/references/operational-details.md)")), "{name}");
+            let linked = text.contains(&format!("](../../.claude/skills/{name}/references/operational-details.md)"));
+            assert_eq!(linked, file(&format!(".claude/skills/{name}/references/operational-details.md")).is_some(), "{name}");
         }
     }
 
@@ -581,7 +582,7 @@ mod tests {
                 template_rels(dir).into_iter().filter_map(|rel| pattern.captures(rel).map(|caps| (caps[1].to_string(), rel))).collect();
             assert!(!cards.is_empty(), "{harness}");
             for (name, rel) in cards {
-                let heading = Regex::new(&format!(r"(?m)^# {}(?:\s+.*?)? —", regex::escape(&format!("{}{name}", entry_prefix(dir))))).unwrap();
+                let heading = Regex::new(&format!(r"(?m)^# {}(?:\s|$)", regex::escape(&format!("{}{name}", entry_prefix(dir))))).unwrap();
                 let text = file(&template_key(dir, rel)).unwrap().text().unwrap();
                 assert!(heading.is_match(&text), "{dir}/{rel}");
             }

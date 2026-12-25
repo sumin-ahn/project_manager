@@ -99,18 +99,19 @@ const TARGET_GROUP: &str = "target";
 /// `import` 정의.
 pub(crate) fn import_command() -> Command {
     Command::new(IMPORT_COMMAND)
-        .arg(value(NEW, "new", "PATH").value_parser(value_parser!(PathBuf)))
-        .arg(value(INTO, "into", "PATH").value_parser(value_parser!(PathBuf)))
+        .about("새 프로젝트를 만들거나 있는 저장소에 설치한다. 대상이 없으면 이 PC 에 `pm` 만 설치한다.")
+        .arg(value(NEW, "new", "PATH").value_parser(value_parser!(PathBuf)).help("새로 만들 폴더"))
+        .arg(value(INTO, "into", "PATH").value_parser(value_parser!(PathBuf)).help("설치할 git 저장소의 맨 위 폴더"))
         .group(ArgGroup::new(TARGET_GROUP).args([NEW, INTO]).multiple(false))
-        .arg(value(HARNESS, "harness", "HARNESS[,HARNESS...]|all").value_parser(QuietParser(harness_value)).requires(TARGET_GROUP))
-        .arg(value(WEIGHT, "weight", "WEIGHT").value_parser(WEIGHT_CHOICES).default_value(WEIGHT_CHOICES[0]).requires(TARGET_GROUP))
-        .arg(value(NAME, "name", "NAME").requires(TARGET_GROUP))
-        .arg(value(FILL, "fill", "FILL").value_parser(FILL_CHOICES).default_value(FillMode::Manual.name()).requires(TARGET_GROUP))
-        .arg(value(FILL_HARNESS, "fill-harness", "FILL_HARNESS").value_parser(REGISTERED_HARNESSES).requires(TARGET_GROUP))
-        .arg(value(OPENCODE_MODEL, "opencode-model", "PROVIDER/MODEL").requires(TARGET_GROUP))
-        .arg(Arg::new(DRY_RUN).long("dry-run").action(ArgAction::SetTrue))
-        .arg(Arg::new(BOARD_SUBMODULE).long("board-submodule").action(ArgAction::SetTrue).requires(TARGET_GROUP))
-        .arg(value(BOARD_REMOTE, "board-remote", "URL").requires(TARGET_GROUP))
+        .arg(value(HARNESS, "harness", "HARNESS[,HARNESS...]|all").value_parser(QuietParser(harness_value)).requires(TARGET_GROUP).help("쓸 하네스. 여럿이면 쉼표로 나눈다. 없으면 이 PC 에 깔린 것"))
+        .arg(value(WEIGHT, "weight", "WEIGHT").value_parser(WEIGHT_CHOICES).default_value(WEIGHT_CHOICES[0]).requires(TARGET_GROUP).help("진입 문서의 크기. lite 는 짧은 판"))
+        .arg(value(NAME, "name", "NAME").requires(TARGET_GROUP).help("프로젝트 이름. 없으면 폴더 이름"))
+        .arg(value(FILL, "fill", "FILL").value_parser(FILL_CHOICES).default_value(FillMode::Manual.name()).requires(TARGET_GROUP).help("진입 문서의 빈칸. auto 면 `PM_IMPORT_LIVE_HARNESS=1` 일 때 모델이 채운다"))
+        .arg(value(FILL_HARNESS, "fill-harness", "FILL_HARNESS").value_parser(REGISTERED_HARNESSES).requires(TARGET_GROUP).help("빈칸을 채울 하네스. 없으면 고른 것 가운데 첫째"))
+        .arg(value(OPENCODE_MODEL, "opencode-model", "PROVIDER/MODEL").requires(TARGET_GROUP).help("OpenCode 설정에 적을 모델"))
+        .arg(Arg::new(DRY_RUN).long("dry-run").action(ArgAction::SetTrue).help("바꾸지 않고 무엇을 할지만 보인다"))
+        .arg(Arg::new(BOARD_SUBMODULE).long("board-submodule").action(ArgAction::SetTrue).requires(TARGET_GROUP).help("티켓을 저장소 하나에 따로 둔다. `--new` 와 `--board-remote` 를 함께 준다"))
+        .arg(value(BOARD_REMOTE, "board-remote", "URL").requires(TARGET_GROUP).help("티켓을 둘 저장소의 주소"))
 }
 
 fn text(matches: &ArgMatches, id: &str) -> Option<String> {

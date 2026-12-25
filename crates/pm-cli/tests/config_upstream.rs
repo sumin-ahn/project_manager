@@ -107,7 +107,7 @@ fn upstream_show_and_set() {
     // ── 하위 동작 없음(upstream_no_action_surfaces_help): 그룹 도움말과 0.
     let help = lab.run(&[]);
     assert_eq!(help.code, 0, "{help:?}");
-    assert!(help.out.starts_with("Usage: pm config upstream [COMMAND]") && help.out.contains("show") && help.out.contains("set"), "{}", help.out);
+    assert!(help.out.contains("\n\nUsage: pm config upstream [COMMAND]") && help.out.contains("show") && help.out.contains("set"), "{}", help.out);
 
     // ── 보기(upstream_show_unregistered): 미등록과 받는 곳 줄(개발 판 고정).
     assert_eq!(lab.run(&["show"]).out, format!("{UNREGISTERED}{NO_RELEASE}"));

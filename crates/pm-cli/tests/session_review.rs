@@ -144,6 +144,30 @@ fn developer_rounds_stay_hidden_until_the_verdict() {
     }
 }
 
+/// 지운 시험 파일은 리뷰의 볼 곳에 이름이 나온다. 이름만 바꾼 시험 파일과 지운 다른 파일은 나오지 않는다.
+#[test]
+fn a_review_is_told_about_deleted_test_files() {
+    let lab = SessionLab::new("review-deleted");
+    lab.cluster(&["T-0001"]);
+    lab.commit_board("티켓 하나");
+    for (rel, body) in [("tests/gone_test.py", "def test_gone():\n    assert 1\n"), ("tests/old_test.py", "def test_kept():\n    assert 2\n"), ("a/unused.txt", "쓰지 않는 글\n")] {
+        write(&lab.slot().join(rel), body);
+        lab.slots.git(&lab.slot(), &["add", rel]);
+    }
+    lab.slots.git(&lab.slot(), &["commit", "-q", "-m", "있던 파일"]);
+    // 묶음이 갈라진 커밋을 지금으로 옮긴다.
+    lab.slots.git(&lab.slot(), &["branch", "-f", "main", "HEAD"]);
+    lab.open_pm();
+    let developer = lab.assigned("developer", "T-0001");
+    lab.edit(&developer, &lab.slot().join("tests/new_test.py"), "def test_kept():\n    assert 2\n").ok();
+    lab.shell(&developer, &format!("pm session remove '{0}/tests/gone_test.py' '{0}/tests/old_test.py' '{0}/a/unused.txt'", lab.slot().display())).ok();
+    lab.fill_round(&developer, DEVELOPER_ROUND, "한 일");
+    lab.shell(&developer, "pm session submit").ok();
+    lab.shell(PM_SESSION, &format!("pm session assign code-reviewer {CLUSTER} '전체를 본다'")).ok();
+    let joined = lab.join(&lab.launched());
+    assert!(joined.contains("  볼 곳: QA 라운드가 없음, 지운 시험 파일: tests/gone_test.py\n"), "{joined}");
+}
+
 /// 첫 제출은 판정만 남긴다. 배운 점을 모두 대조해야 끝나고, 라운드에는 두 기록이 남는다.
 #[test]
 fn a_review_ends_with_the_comparison() {

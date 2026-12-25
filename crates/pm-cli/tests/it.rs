@@ -7,6 +7,7 @@ mod common;
 mod delegate_support;
 mod engine_support;
 mod finish_support;
+mod help_text;
 mod hook_support;
 mod import_support;
 mod logadr_support;

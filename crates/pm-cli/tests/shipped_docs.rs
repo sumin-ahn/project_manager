@@ -712,9 +712,13 @@ fn skill_cards_keep_audience_detail_links_and_closed_fences() {
     for command in commands {
         let name = command.key.rsplit('/').next().unwrap().trim_end_matches(".md");
         let link = format!("[references/operational-details.md](../../.claude/skills/{name}/references/operational-details.md)");
-        assert_eq!(command.text.matches("[references/operational-details.md](").count(), 1, "{name}: 상세 문서 링크 수");
-        assert!(command.text.contains(&link), "{name}: 상세 문서 링크 대상");
-        assert!(!doc(&format!("templates/opencode/.claude/skills/{name}/references/operational-details.md")).is_empty(), "{name}");
+        let detail_key = format!("templates/opencode/.claude/skills/{name}/references/operational-details.md");
+        if docs().iter().any(|doc| doc.key == detail_key) {
+            assert_eq!(command.text.matches("[references/operational-details.md](").count(), 1, "{name}: 상세 문서 링크 수");
+            assert!(command.text.contains(&link), "{name}: 상세 문서 링크 대상");
+        } else {
+            assert!(!command.text.contains("operational-details.md"), "{name}: 없는 상세 문서를 링크한다");
+        }
     }
 }
 
@@ -1266,6 +1270,15 @@ const PLAYBOOKS: &[&str] = &[
     "templates/opencode/.project_manager/wiki/pm_playbook.md",
 ];
 
+/// 시험 문서(뿌리와 네 템플릿).
+const TESTING_DOCS: &[&str] = &[
+    ".project_manager/wiki/testing.md",
+    "templates/claude_code/.project_manager/wiki/testing.md",
+    "templates/codex/.project_manager/wiki/testing.md",
+    "templates/opencode/.project_manager/wiki/testing.md",
+    "templates/agy/.project_manager/wiki/testing.md",
+];
+
 const TRANSPORT_RULE: &str = "설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다.";
 
 const WORDING: &[Row] = &[
@@ -1663,35 +1676,18 @@ const WORDING: &[Row] = &[
         lacks: &[],
         from: &["test_pm_playbook_harness_neutral.py::test_delegation_section_has_opencode_harness_pointer"],
     },
-    // --- 검증 방법과 QA 카드 ---
+    // --- 시험 문서와 QA 스킬 ---
+    Row {
+        files: TESTING_DOCS,
+        has: &["PM_QA_RESULT_V1=", "PM_QA_PLATFORM", "PM_QA_EXPECTED_HEAD", "\"platform\"", "\"head\"", "\"status\"", "\"collected\"", "qa.live.cmd", "qa.platforms", "test.<이름>.cmd", "testing.local.md", "pm config verify", "pm board regression check", "--after-failure", "다음 실행의 시작에 치운다"],
+        lacks: &["/home/", "win11", "ssh -p", "guest@", "cargo ", "crates/"],
+        from: &["T-1196 시험 문서"],
+    },
     Row {
         files: skill_surfaces!("pm-qa"),
-        has: &["pm board regression run", "platform[<name>]", "회귀(core)", "red/미실행", "후속", "중단", "현재 플랫폼", "wrapper를 호출하지 않는다", "릴리즈 검증 예정", "개발 완료 차단 사유가 아니다", "live-test record", "live-test check", "같은 rev", "현재 선언·명령", "백그라운드", "다른 작업 트리", "완료·통합", "릴리즈", "플랫폼", "pending", "완료된 전체 core green", "새 플랫폼 선택 옵션이나 별도 작업 큐를 만들지 않는다", "regression run --task <task>", "regression check"],
-        lacks: &["--platform", "--all-platforms", "regression run --final", "/home/smahn/vm", "win11", "IdentityFile", "ssh -p", "guest@", "QEMU disk"],
-        from: &[
-            "test_pm_qa_contract.py::test_every_pm_qa_surface_uses_one_unscoped_backbone_call_and_no_selector_flags", "test_pm_qa_contract.py::test_t0936_background_other_tree_and_completion_boundary",
-            "test_pm_qa_contract.py::test_t0936_shipped_surfaces_share_phase_contract", "test_pm_qa_contract.py::test_shipped_pm_qa_contract_contains_no_machine_specific_vm_or_ssh_details",
-        ],
-    },
-    Row {
-        files: &[
-            ".claude/skills/pm-qa/references/operational-details.md",
-            "templates/claude_code/.claude/skills/pm-qa/references/operational-details.md",
-            "templates/codex/.agents/skills/pm-qa/references/operational-details.md",
-            "templates/opencode/.claude/skills/pm-qa/references/operational-details.md",
-        ],
-        has: &["회귀(core):", "platform[<name>]:", "어느 행이든 red/미실행", "개발 회귀는 core만 실행", "릴리즈 live-test record", "PM_QA_RESULT_V1=", "PM_QA_PLATFORM", "PM_QA_EXPECTED_HEAD", "\"platform\"", "\"head\"", "\"status\"", "\"collected\"", "실행 시작에", "번들", "게스트 클론", "호스트 임시"],
-        lacks: &["/home/smahn/vm", "win11", "IdentityFile", "ssh -p", "guest@", "QEMU disk"],
-        from: &[
-            "test_pm_qa_contract.py::test_every_pm_qa_report_contract_has_core_and_declared_platform_rows", "test_pm_qa_contract.py::test_shipped_notation_and_details_document_the_wrapper_protocol",
-            "test_pm_qa_contract.py::test_shipped_pm_qa_contract_contains_no_machine_specific_vm_or_ssh_details",
-        ],
-    },
-    Row {
-        files: &["README.md"],
-        has: &["PM_QA_RESULT_V1=", "PM_QA_PLATFORM", "PM_QA_EXPECTED_HEAD", "\"platform\"", "\"head\"", "\"status\"", "\"collected\"", "실행 시작에", "번들", "게스트 클론", "호스트 임시"],
-        lacks: &[],
-        from: &["test_pm_qa_contract.py::test_shipped_notation_and_details_document_the_wrapper_protocol"],
+        has: &["pm session assign qa", "--user-ack", ".project_manager/wiki/testing.md", "확인하지 못한 것"],
+        lacks: &["pm board regression run", "pm board live-test record", "PM_QA_", "회귀(core)"],
+        from: &["T-1196 pm-qa 스킬"],
     },
     Row {
         files: &[".claude/skills/pm-release/SKILL.md", "templates/claude_code/.claude/skills/pm-release/SKILL.md"],
@@ -1893,14 +1889,18 @@ const WORDING: &[Row] = &[
     },
 ];
 
-/// 역할 카드는 판마다 출하되고 짧으며, 명령의 차례와 치환 표시를 싣지 않는다.
+/// 역할 카드 다섯은 판마다 출하되고 짧으며, 판단의 기준만 있고 명령, 차례, 치환 표시를 싣지 않는다.
 #[test]
 fn role_cards_ship_with_every_harness_and_stay_short() {
+    const FORBIDDEN: [&str; 7] = ["{{", "pm session", "pm board", "git ", "touches", "rc=", "log/"];
     for name in ["claude_code", "codex", "opencode", "agy"] {
-        for role in ["developer", "code-reviewer"] {
+        for role in ["architect", "developer", "code-reviewer", "qa", "researcher"] {
             let key = format!("templates/{name}/.project_manager/wiki/roles/{role}.md");
             let card = &docs().iter().find(|doc| doc.key == key).unwrap_or_else(|| panic!("출하 목록에 없다: {key}")).text;
-            assert!(card.lines().count() <= 50 && !card.contains("{{") && !card.contains("pm session"), "{key}");
+            assert!(card.lines().count() <= 50, "{key}: 50줄을 넘는다");
+            let found: Vec<&str> = FORBIDDEN.into_iter().filter(|word| card.contains(word)).collect();
+            assert!(found.is_empty(), "{key}: 카드에 둘 수 없는 글 {found:?}");
+            assert!(role != "qa" || card.contains("실제로 돌려 확인한다. 코드 리뷰와 진행 관리는 하지 않는다."), "{key}");
         }
     }
 }

@@ -364,12 +364,12 @@ pub(crate) fn value(id: &'static str) -> Arg {
 }
 
 fn ticket_id() -> Arg {
-    value("id").value_name(TICKET_VALUE_NAME).required(true)
+    value("id").value_name(TICKET_VALUE_NAME).required(true).help("티켓 번호. 예: T-0012, T-pay-0012")
 }
 
 /// `add_task_arg` — 정체성 `--task`.
 fn task() -> Arg {
-    value("task").long("task").value_name(TASK_VALUE_NAME)
+    value("task").long("task").value_name(TASK_VALUE_NAME).help("명령을 부르는 task")
 }
 
 pub(crate) fn flag(id: &'static str, long: &'static str) -> Arg {
@@ -377,48 +377,52 @@ pub(crate) fn flag(id: &'static str, long: &'static str) -> Arg {
 }
 
 fn reason(required: bool) -> Arg {
-    value("reason").long("reason").required(required)
+    value("reason").long("reason").required(required).help("까닭. 티켓에 남는다")
 }
 
 fn board_subcommands() -> Vec<Command> {
     let list = Command::new("list")
-        .arg(value("status").long("status").value_parser(status_values()))
-        .arg(value("tag").long("tag").value_name("TAG"))
-        .arg(flag("mine", "mine"))
-        .arg(flag("all", "all"))
-        .arg(task());
-    let show = Command::new("show").arg(ticket_id());
+        .about("티켓을 보인다. 끝난 것과 버린 것은 `--status` 를 줄 때만 보인다.")
+        .arg(value("status").long("status").value_parser(status_values()).help("이 상태의 것만. 없으면 draft, open, claimed, blocked"))
+        .arg(value("tag").long("tag").value_name("TAG").help("이 태그가 있는 것만"))
+        .arg(flag("mine", "mine").help("이 사용자가 내거나 잡은 것만"))
+        .arg(flag("all", "all").help("다른 사람과 다른 task 의 것도"))
+        .arg(task().help("이 task 가 잡은 것과 이 사용자가 낸 것만"));
+    let show = Command::new("show").about("티켓의 본문, 라운드, 리뷰의 판정을 보인다.").arg(ticket_id());
     // `add_identity_args` — `--repo`·`--slot`·`--task`(폴더를 고르는 실행 명령).
     let claim = Command::new("claim")
+        .about("열린 티켓을 이 task 의 것으로 잡는다. 맡길 때는 `pm session assign` 이 함께 잡는다.")
         .arg(ticket_id())
-        .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME))
-        .arg(value("slot").long("slot").value_name(SLOT_VALUE_NAME).value_parser(slot_value))
+        .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME).help("저장소 이름. task 의 작업 폴더가 둘 이상일 때 준다"))
+        .arg(value("slot").long("slot").value_name(SLOT_VALUE_NAME).value_parser(slot_value).help("작업 폴더 `work/<저장소>_<N>` 의 번호 N. `--repo` 와 함께 준다"))
         .arg(task())
-        .arg(value("user").long("user").value_name(USER_VALUE_NAME));
+        .arg(value("user").long("user").value_name(USER_VALUE_NAME).help("적을 사람. 없으면 `local.conf` 의 `identity.user`, 그것도 없으면 git 의 메일"));
     let complete = Command::new("complete")
+        .about("잡은 티켓 하나를 끝난 것으로 옮긴다. 묶음의 티켓은 `pm finish --cluster` 가 옮긴다.")
         .arg(ticket_id())
-        .arg(flag("tests_pass", "tests-pass"))
-        .arg(flag("allow_missing_log", "allow-missing-log"))
-        .arg(flag("allow_untested", "allow-untested"))
+        .arg(flag("tests_pass", "tests-pass").help("시험이 통과한 것을 확인했다"))
+        .arg(flag("allow_missing_log", "allow-missing-log").help("log 에 이 티켓의 항목이 없어도 끝낸다"))
+        .arg(flag("allow_untested", "allow-untested").help("시험할 것이 없는 티켓이다"))
         // 묶음 종결이 붙이는 연결 확인 — 도움말에서 감춘다(Python `help=argparse.SUPPRESS`).
         .arg(task());
     let discard = Command::new("discard")
+        .about("하지 않을 티켓을 까닭과 함께 닫는다. 끝난 티켓은 먼저 `pm board reopen` 으로 연다.")
         .arg(ticket_id())
-        .arg(value("disposition").value_name(DISPOSITION_VALUE_NAME).required(true).value_parser(DISPOSITION_KINDS))
+        .arg(value("disposition").value_name(DISPOSITION_VALUE_NAME).required(true).value_parser(DISPOSITION_KINDS).help("merged 는 다른 티켓에 합친 것, dropped 는 하지 않기로 한 것"))
         .arg(reason(true))
         .arg(task());
-    let reopen = Command::new("reopen").arg(ticket_id()).arg(reason(true));
-    let block = Command::new("block").arg(ticket_id()).arg(reason(true)).arg(task());
-    let unclaim = Command::new("unclaim").arg(ticket_id()).arg(flag("takeover", "takeover")).arg(reason(false)).arg(task());
-    let unblock = Command::new("unblock").arg(ticket_id()).arg(task());
+    let reopen = Command::new("reopen").about("끝났거나 버린 티켓을 다시 연다.").arg(ticket_id()).arg(reason(true));
+    let block = Command::new("block").about("열렸거나 잡은 티켓을 막힌 것으로 표시한다.").arg(ticket_id()).arg(reason(true)).arg(task());
+    let unclaim = Command::new("unclaim").about("잡은 티켓을 놓는다.").arg(ticket_id()).arg(flag("takeover", "takeover").help("다른 task 가 잡은 것을 푼다. `--task` 와 `--reason` 을 함께 준다")).arg(reason(false)).arg(task());
+    let unblock = Command::new("unblock").about("막힌 티켓을 푼다. 잡은 사람이 있으면 잡은 상태로, 없으면 열린 상태로 돌아간다.").arg(ticket_id()).arg(task());
     // tier 의 값은 자유 글이다. 허용값 밖은 명령이 종료 코드 1 로 거절한다.
-    let tier = Command::new("tier").arg(ticket_id()).arg(value("tier").value_name(TIER_VALUE_NAME).required(true));
-    let tier_signals = Command::new("tier-signals").arg(ticket_id());
+    let tier = Command::new("tier").about("티켓의 난이도를 바꾼다. 난이도가 맡을 세션과 모델을 정한다.").arg(ticket_id()).arg(value("tier").value_name(TIER_VALUE_NAME).required(true).help("pm-direct 는 PM 이 직접 고치는 작은 일, hard 는 어려운 일"));
+    let tier_signals = Command::new("tier-signals").about("티켓이 고칠 파일이 문서뿐인지 보인다.").arg(ticket_id());
     let mut commands = vec![list, show, claim, complete, discard, reopen, block, unclaim, unblock, tier, tier_signals];
     commands.extend(r210_subcommands());
     // R2-12 — `lint [--blocking]`, `refresh`(인자 없음).
-    commands.push(Command::new("lint").arg(flag("blocking", "blocking")));
-    commands.push(Command::new("refresh"));
+    commands.push(Command::new("lint").about("티켓, 기록, 문서를 검사한다. 문제가 있으면 1 로 끝난다.").arg(flag("blocking", "blocking").help("push 를 막는 문제가 있을 때만 1 로 끝난다")));
+    commands.push(Command::new("refresh").about("대시보드(`board.md`)를 지금 티켓으로 다시 쓴다."));
     // R3-06 — `init` 의 값 인자 일곱.
     commands.push(init_command());
     commands.extend(r404_subcommands());
@@ -429,17 +433,18 @@ fn board_subcommands() -> Vec<Command> {
 /// R5-02 하위 명령 — `verified-at-repin`(Python `board_cmd` 의 파서 12줄, `--page` 는 되풀이).
 fn repin_subcommand() -> Command {
     Command::new("verified-at-repin")
-        .arg(value("repo").long("repo").required(true).value_parser(["self", "upstream"]))
-        .arg(value("sha").long("sha"))
-        .arg(value("pages").long("page").value_name("REPO_RELATIVE_PATH").action(ArgAction::Append))
+        .about("문서가 지금 코드와 맞는 것을 확인한 커밋(`verified_at`)을 다시 적는다.")
+        .arg(value("repo").long("repo").required(true).value_parser(["self", "upstream"]).help("문서가 따르는 코드. self 는 PM 홈, upstream 은 `local.conf` 의 `upstream.path`"))
+        .arg(value("sha").long("sha").help("적을 커밋. 없으면 그 저장소의 HEAD"))
+        .arg(value("pages").long("page").value_name("REPO_RELATIVE_PATH").action(ArgAction::Append).help("바꿀 문서(되풀이). 없으면 `architecture.md`, `status.md` 와 코드를 적은 문서 모두"))
         .arg(dry_run())
 }
 
 /// `add_identity_args` — 폴더를 고르는 `--repo`·`--slot`·`--task`.
 fn identity_args(command: Command) -> Command {
     command
-        .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME))
-        .arg(value("slot").long("slot").value_name(SLOT_VALUE_NAME).value_parser(slot_value))
+        .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME).help("저장소 이름. task 의 작업 폴더가 둘 이상일 때 준다"))
+        .arg(value("slot").long("slot").value_name(SLOT_VALUE_NAME).value_parser(slot_value).help("작업 폴더 `work/<저장소>_<N>` 의 번호 N. `--repo` 와 함께 준다"))
         .arg(task())
 }
 
@@ -452,30 +457,35 @@ fn r404_subcommands() -> Vec<Command> {
         vec![
             identity_args(
                 Command::new("new")
-                    .arg(value("name").value_name(CLUSTER_NAME_VALUE).required(true))
-                    .arg(value("tickets").long("tickets").value_name("T-...,T-...").required(true))
-                    .arg(value("spike").long("spike").value_name("경로")),
+                    .about("티켓들을 묶고 그 묶음의 브랜치를 만든다.")
+                    .arg(value("name").value_name(CLUSTER_NAME_VALUE).required(true).help("묶음 이름. 앞에 `C-` 가 붙는다"))
+                    .arg(value("tickets").long("tickets").value_name("T-...,T-...").required(true).help("묶을 티켓. 여럿이면 쉼표로 나눈다"))
+                    .arg(value("spike").long("spike").value_name("경로").help("근거가 되는 조사 문서의 경로")),
             ),
-            Command::new("show").arg(value("name").value_name(CLUSTER_NAME_VALUE).required(true)),
+            Command::new("show").about("묶음의 브랜치와 티켓마다의 상태를 보인다.").arg(value("name").value_name(CLUSTER_NAME_VALUE).required(true).help("묶음 이름. 앞의 `C-` 는 빼도 된다")),
         ],
-    );
+    )
+    .about("함께 리뷰하고 합칠 티켓의 묶음을 만들고 본다.");
     let section_add = Command::new("section-add")
+        .about("티켓에 빈 라운드 파일을 만든다. 세션에 맡길 때는 `pm session assign` 이 만든다.")
         .arg(ticket_id())
-        .arg(value("role").long("role").required(true).value_parser(roles))
-        .arg(value("label").long("label"));
+        .arg(value("role").long("role").required(true).value_parser(roles).help("라운드를 쓸 역할"))
+        .arg(value("label").long("label").help("라운드 제목에 적을 이름. 없으면 역할의 이름"));
     let regression = identity_args(
         Command::new("regression")
-            .arg(value("action").required(true).value_parser(["run", "check"]))
+            .about("전체 시험을 돌리거나 그 기록을 본다. 통과한 내용은 다시 돌리지 않는다.")
+            .arg(value("action").required(true).value_parser(["run", "check"]).help("run 은 통과한 기록이 없을 때 돌린다. check 는 기록만 보고, 통과가 아니면 1 로 끝난다"))
             .arg(value("after_failure").long("after-failure").value_name("까닭").help("실패한 내용을 다시 돌리는 까닭. QA 세션과 사용자의 터미널만 적는다"))
-            .arg(value("cwd").long("cwd")),
+            .arg(value("cwd").long("cwd").help("시험할 폴더. 없으면 이 세션이 맡은 작업 폴더, 그것도 없으면 PM 홈")),
     );
     let live_test = identity_args(
         Command::new("live-test")
-            .arg(value("action").required(true).value_parser(["record", "check"]))
-            .arg(value("rev").long("rev"))
-            .arg(value("cwd").long("cwd")),
+            .about("실제 환경 시험을 돌리거나 그 기록을 본다. 돌리려면 사용자의 허락이 있어야 한다.")
+            .arg(value("action").required(true).value_parser(["record", "check"]).help("record 는 시험을 돌리고 적는다. check 는 모두 통과한 기록이 없으면 1 로 끝난다"))
+            .arg(value("rev").long("rev").help("check 가 볼 커밋. 없으면 그 폴더의 HEAD"))
+            .arg(value("cwd").long("cwd").help("시험할 폴더. 없으면 이 세션이 맡은 작업 폴더, 그것도 없으면 PM 홈")),
     );
-    vec![cluster, section_add, regression, live_test]
+    vec![cluster, section_add, regression.mut_arg("task", |task| task.help("이 task 의 작업 폴더를 시험한다. `--cwd` 와 함께 주지 않는다")), live_test.mut_arg("task", |task| task.help("이 task 의 작업 폴더를 시험한다. `--cwd` 와 함께 주지 않는다"))]
 }
 
 /// 기계 입력 진입인 `pm hook` 갈래(git 훅 `hook git` 은 사람 출력이다).
@@ -543,12 +553,13 @@ fn parse_r404(name: &str, m: &ArgMatches) -> Option<BoardCommand> {
 /// `init` 의 값 인자 일곱(R3-06). `pm board init` 과 `pm config init`(R6-02)이 같은 정의를 쓴다.
 pub(crate) fn init_command() -> Command {
     Command::new("init")
-        .arg(value("prefix").long("prefix"))
+        .about("이 PC 의 프로젝트 폴더를 쓸 수 있게 갖춘다(저장소 등록, `local.conf`, push 훅).")
+        .arg(value("prefix").long("prefix").help("새로 등록할 티켓 접두"))
         .arg(user_ack())
-        .arg(value("area").long("area"))
-        .arg(value("owner").long("owner"))
-        .arg(value("user").long("user").value_name(USER_VALUE_NAME))
-        .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME))
+        .arg(value("area").long("area").help("그 접두가 맡는 분야. 새 접두에 필요하다"))
+        .arg(value("owner").long("owner").help("등록한 쪽으로 적을 이름. 없으면 `--task`"))
+        .arg(value("user").long("user").value_name(USER_VALUE_NAME).help("적을 사람. 없으면 `local.conf` 의 `identity.user`, 그것도 없으면 git 의 메일"))
+        .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME).help("등록할 저장소 이름. 없으면 이 폴더의 이름"))
         .arg(task())
 }
 
@@ -566,11 +577,11 @@ pub(crate) fn init_args(m: &ArgMatches) -> InitArgs {
 }
 
 fn user_ack() -> Arg {
-    value("user_ack").long("user-ack").value_name(USER_ACK_VALUE_NAME)
+    value("user_ack").long("user-ack").value_name(USER_ACK_VALUE_NAME).help("사용자가 허락한 새 접두. 값은 그 접두 그대로다")
 }
 
 fn dry_run() -> Arg {
-    flag("dry_run", "dry-run")
+    flag("dry_run", "dry-run").help("바꾸지 않고 무엇을 할지만 보인다")
 }
 
 /// 안쪽 하위 명령이 필수인 묶음(`idea`·`prefix`) — 도움말 하위 명령은 끈다.
@@ -581,54 +592,72 @@ fn group(name: &'static str, subcommands: Vec<Command>) -> Command {
 /// R2-10 하위 명령 — 만들기(`new`·`promote`·`promote-scope`), idea, 접두(`reid`·`prefix`).
 fn r210_subcommands() -> Vec<Command> {
     let new = Command::new("new")
-        .arg(value("title").required(true))
-        .arg(value("touches").long("touches"))
-        .arg(value("depends").long("depends"))
-        .arg(value("tag").long("tag"))
-        .arg(value("estimate").long("estimate").value_parser(ESTIMATE_VALUES).default_value(ESTIMATE_DEFAULT))
-        .arg(value("tier").long("tier").value_parser(TICKET_TIERS).default_value(TIER_DEFAULT))
-        .arg(value("design").long("design").value_name(DESIGN_VALUE_NAME))
-        .arg(value("prefix").long("prefix"))
+        .about("티켓을 만들어 원격까지 올린다. 빈 절이 있으면 초안으로 둔다.")
+        .after_help("고르는 기준:\n  --tier    여러 모듈에 걸치거나 파서, 권한, 기록의 꼴을 바꾸면 hard. 파일 둘 안에서 끝나고 답이 하나면 pm-direct\n  --design  모듈끼리 주고받는 것(함수, 명령, 파일의 꼴)이 바뀌면 required\n  --prefix  번호를 따로 셀 분야가 있을 때만")
+        .arg(value("title").required(true).help("제목 한 줄"))
+        .arg(value("touches").long("touches").help("고칠 파일이나 폴더. 여럿이면 쉼표로 나눈다"))
+        .arg(value("depends").long("depends").help("먼저 끝나야 하는 티켓. 여럿이면 쉼표로 나눈다"))
+        .arg(value("tag").long("tag").help("태그. 여럿이면 쉼표로 나눈다"))
+        .arg(value("estimate").long("estimate").value_parser(ESTIMATE_VALUES).default_value(ESTIMATE_DEFAULT).help("크기. large 면 `--design` 이 없을 때 required 가 된다"))
+        .arg(value("tier").long("tier").value_parser(TICKET_TIERS).default_value(TIER_DEFAULT).help("난이도. 맡을 세션과 모델을 정한다"))
+        .arg(value("design").long("design").value_name(DESIGN_VALUE_NAME).help("구현 앞에 설계를 거치는가. required 나 n/a"))
+        .arg(value("prefix").long("prefix").help("이 티켓의 접두. 없으면 task 의 접두"))
         .arg(user_ack())
-        .arg(value("user").long("user"))
-        .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME))
-        .arg(value("slot").long("slot").value_name(SLOT_VALUE_NAME).value_parser(slot_value))
+        .arg(value("user").long("user").help("적을 사람. 없으면 `local.conf` 의 `identity.user`, 그것도 없으면 git 의 메일"))
+        .arg(value("repo").long("repo").value_name(TASK_VALUE_NAME).help("저장소 이름. task 의 작업 폴더가 둘 이상일 때 준다"))
+        .arg(value("slot").long("slot").value_name(SLOT_VALUE_NAME).value_parser(slot_value).help("작업 폴더 `work/<저장소>_<N>` 의 번호 N. `--repo` 와 함께 준다"))
         .arg(task());
-    let promote = Command::new("promote").arg(ticket_id());
-    let promote_scope = Command::new("promote-scope").arg(value("file").required(true)).arg(value("to").long("to").required(true));
+    let promote = Command::new("promote").about("초안의 본문을 확인하고 연다. 맡길 때는 `pm session assign` 이 함께 한다.").arg(ticket_id());
+    let promote_scope = Command::new("promote-scope")
+        .about("결정 기록이나 사양 문서가 어느 저장소의 것인지(`family_scope`)를 바꾼다.")
+        .arg(value("file").required(true).help("`decisions/` 나 `specs/` 의 문서"))
+        .arg(value("to").long("to").required(true).help("shared 는 모든 저장소의 것. 한 저장소의 것이면 그 접두"));
     let idea = group(
         "idea",
         vec![
-            Command::new("list").arg(value("status").long("status").value_parser(IDEA_STATUS_DIRS)).arg(value("tag").long("tag")),
+            Command::new("list")
+                .about("아이디어를 보인다.")
+                .arg(value("status").long("status").value_parser(IDEA_STATUS_DIRS).help("이 상태의 것만. 없으면 모두"))
+                .arg(value("tag").long("tag").help("이 태그가 있는 것만")),
             Command::new("new")
-                .arg(value("title").required(true))
+                .about("아이디어를 적는다.")
+                .arg(value("title").required(true).help("제목 한 줄"))
                 .arg(value("text").value_name("글").allow_hyphen_values(true).help("무엇을 하려는가, 왜 끌리는가, 정하지 못한 것. `-` 면 표준 입력에서 읽는다"))
-                .arg(value("tag").long("tag")),
-            Command::new("promote").arg(value("id").required(true)),
-            Command::new("kill").arg(value("id").required(true)),
+                .arg(value("tag").long("tag").help("태그. 여럿이면 쉼표로 나눈다")),
+            Command::new("promote").about("하기로 한 아이디어를 옮긴다. 티켓은 따로 만든다.").arg(value("id").required(true).help("아이디어 번호. 예: 0003")),
+            Command::new("kill").about("하지 않기로 한 아이디어를 옮긴다.").arg(value("id").required(true).help("아이디어 번호. 예: 0003")),
         ],
-    );
+    )
+    .about("할지 말지 정하지 않은 생각을 적어 둔다.");
     let reid = Command::new("reid")
-        .arg(value("old_id").value_name("OLD-ID").required(true))
-        .arg(value("new_id").value_name("NEW-ID").required(true))
+        .about("티켓의 번호를 바꾸고, 그 번호를 적은 링크를 모두 고친다.")
+        .arg(value("old_id").value_name("OLD-ID").required(true).help("지금 번호. 예: T-0012"))
+        .arg(value("new_id").value_name("NEW-ID").required(true).help("새 번호. 쓰지 않은 것. 예: T-pay-0012"))
         .arg(task())
         .arg(user_ack())
         .arg(dry_run());
     let prefix = group(
         "prefix",
         vec![
-            Command::new("list"),
-            Command::new("rename").arg(value("src").required(true)).arg(value("dst").required(true)).arg(user_ack()).arg(dry_run()),
-            Command::new("strip").arg(value("prefix").required(true)).arg(dry_run()),
-            Command::new("merge")
-                .arg(value("sources").required(true).num_args(1..).action(ArgAction::Append))
-                .arg(value("into").long("into").required(true))
+            Command::new("list").about("접두마다의 티켓 수와 번호를 보인다."),
+            Command::new("rename")
+                .about("번호는 그대로 두고 접두만 바꾼다.")
+                .arg(value("src").required(true).help("지금 접두. 접두가 없는 티켓은 none"))
+                .arg(value("dst").required(true).help("새 접두. none 이면 접두를 없앤다"))
                 .arg(user_ack())
-                .arg(flag("reorder_chronological", "reorder-chronological"))
                 .arg(dry_run()),
-            Command::new("delete").arg(value("prefix").required(true)).arg(dry_run()),
+            Command::new("strip").about("접두를 없앤다. 번호는 그대로다.").arg(value("prefix").required(true).help("없앨 접두")).arg(dry_run()),
+            Command::new("merge")
+                .about("여러 접두의 티켓을 만든 차례대로 한 접두로 옮기고 번호를 다시 매긴다.")
+                .arg(value("sources").required(true).num_args(1..).action(ArgAction::Append).help("옮길 접두. 여럿이면 띄어 적는다"))
+                .arg(value("into").long("into").required(true).help("받는 접두"))
+                .arg(user_ack())
+                .arg(flag("reorder_chronological", "reorder-chronological").help("받는 접두에 있던 티켓까지 만든 차례로 번호를 모두 다시 매긴다"))
+                .arg(dry_run()),
+            Command::new("delete").about("티켓이 없는 접두의 등록을 지운다.").arg(value("prefix").required(true).help("지울 접두")).arg(dry_run()),
         ],
-    );
+    )
+    .about("티켓 번호의 접두(`T-pay-0012` 의 `pay`)를 보고 바꾼다.");
     vec![new, promote, promote_scope, idea, reid, prefix]
 }
 
@@ -707,14 +736,15 @@ fn version_text() -> &'static str {
 
 /// `pm [--home <경로>] board <하위 명령>`. `--home` 은 뿌리에만 둔다(하위 명령 안에 두면 `--h` 가 `--help` 와 모호하다).
 pub fn command() -> Command {
-    let board = Command::new("board").disable_help_subcommand(true).subcommand_required(true).subcommands(board_subcommands());
+    let board = Command::new("board").about("티켓, 묶음, 아이디어, 시험 기록을 보고 고친다.").disable_help_subcommand(true).subcommand_required(true).subcommands(board_subcommands());
     Command::new("pm")
         .bin_name("pm")
+        .about("프로젝트의 티켓, 세션, 시험, 작업 폴더를 다룬다. 하위 명령 없이 부르면 이 세션의 이름과 맡은 일을 보인다.")
         .version(version_text())
         .infer_long_args(true)
         .args_override_self(true)
         .disable_help_subcommand(true)
-        .arg(value("home").long("home").value_name("경로").value_parser(clap::value_parser!(PathBuf)))
+        .arg(value("home").long("home").value_name("경로").value_parser(clap::value_parser!(PathBuf)).help("PM 홈 폴더. 없으면 지금 폴더에서 위로 올라가며 찾는다. 하위 명령 앞에 적는다"))
         .subcommand(board)
         .subcommand(config_cli::config_command())
         .subcommand(config_cli::worktree_command())
@@ -1138,7 +1168,7 @@ mod tests {
     fn complete_help_names_its_choices() {
         let error = parse(argv(&["board", "complete", "T-0001", "--help"])).err().unwrap();
         let help = error.render().to_string();
-        assert!(help.starts_with("Usage: pm board complete [OPTIONS] <T-NNNN>"), "{help}");
+        assert!(help.contains("\n\nUsage: pm board complete [OPTIONS] <T-NNNN>"), "{help}");
         assert!(help.contains("--tests-pass"), "{help}");
     }
     // ── R2-10 하위 명령(설계 "인자 해석" 절, 실측 6 의 Python 값) ──

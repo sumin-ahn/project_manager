@@ -68,7 +68,7 @@ fn entry_kind(text: &str) -> Result<String, String> {
 /// `pm log` 의 하위 명령.
 pub fn log_command() -> Command {
     Command::new(LOG_COMMAND)
-        .about("log 의미단위 읽기 + 아카이브 도구.")
+        .about("프로젝트의 기록(log)을 적고 읽는다.")
         .subcommand_required(true)
         .disable_help_subcommand(true)
         .subcommand(
@@ -79,19 +79,19 @@ pub fn log_command() -> Command {
                 .arg(value("text").value_name("글").allow_hyphen_values(true).help("본문. `-` 면 표준 입력에서 읽는다"))
                 .arg(value("task").long("task").value_name("이름").help("머리에 적을 task 이름")),
         )
-        .subcommand(Command::new("tail").about("current.md 의 마지막 entry 만 출력"))
+        .subcommand(Command::new("tail").about("마지막 항목을 보인다."))
         .subcommand(
             Command::new("archive")
-                .about("entry 를 archive/ 로 옮겨 확정 (--before DATE | --keep-last N)")
-                .arg(value("before").long("before").value_name("YYYY-MM-DD").conflicts_with("keep_last").help("이 날짜 미만의 entry 를 아카이브"))
+                .about("오래된 항목을 보관 폴더로 옮긴다. `--before` 나 `--keep-last` 하나를 준다.")
+                .arg(value("before").long("before").value_name("YYYY-MM-DD").conflicts_with("keep_last").help("이 날짜보다 앞의 항목을 옮긴다"))
                 .arg(
                     value("keep_last")
                         .long("keep-last")
                         .value_name("N")
                         .value_parser(positive_int)
-                        .help("최근 N entry 만 남기고 나머지(오래된 쪽)를 아카이브"),
+                        .help("마지막 N개만 남기고 옮긴다"),
                 )
-                .arg(flag("dry_run", "dry-run")),
+                .arg(flag("dry_run", "dry-run").help("바꾸지 않고 무엇을 할지만 보인다")),
         )
 }
 

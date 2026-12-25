@@ -19,7 +19,7 @@ fn help_comes_before_home_lookup() {
     for (args, code) in [(&["config"][..], 1), (&["config", "repo"], 0), (&["worktree", "--help"], 0)] {
         let output = hermetic(env!("CARGO_BIN_EXE_pm"), &tmp).args(args).current_dir(&outside).output().unwrap();
         assert_eq!(output.status.code(), Some(code), "{args:?}");
-        assert!(String::from_utf8(output.stdout).unwrap().starts_with("Usage: pm "), "{args:?}");
+        assert!(String::from_utf8(output.stdout).unwrap().contains("\n\nUsage: pm "), "{args:?}");
     }
 }
 

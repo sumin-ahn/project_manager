@@ -809,17 +809,10 @@ pub fn flat_command_skill_name(dest_rel: &str) -> Option<String> {
     (parent == FLAT_COMMAND_DIR && &name[dot..] == FLAT_COMMAND_SUFFIX).then(|| name[..dot].to_string())
 }
 
-/// `_render_flat_command_reference(text, skill_name)` — 상세 링크(정확히 하나)를 스킬 자리로 고쳐 쓰고 인자 절을 붙인다.
-pub fn render_flat_command_reference(text: &str, skill: &str) -> Result<String, RenderError> {
-    let count = text.matches(FLAT_COMMAND_DETAIL_LINK).count();
-    if count != 1 {
-        return Err(RenderError::Value(format!(
-            "OpenCode flat command {} operational detail 링크가 정확히 1개가 아니다: {count}",
-            py_repr_str(skill)
-        )));
-    }
+/// 상세 문서의 링크를 스킬 자리로 고쳐 쓰고 인자 절을 붙인다. 상세 문서가 없는 스킬은 링크도 없다.
+pub fn render_flat_command_reference(text: &str, skill: &str) -> String {
     let target = format!("[references/operational-details.md](../../.claude/skills/{skill}/references/operational-details.md)");
-    Ok(text.replace(FLAT_COMMAND_DETAIL_LINK, &target) + FLAT_COMMAND_ARGUMENTS_SECTION)
+    text.replace(FLAT_COMMAND_DETAIL_LINK, &target) + FLAT_COMMAND_ARGUMENTS_SECTION
 }
 
 /// `_codex_operational_skill_name(relpath)` — codex 상세 고쳐 쓰기 대상 경로면 그 스킬 이름.
@@ -900,7 +893,7 @@ pub fn draw_for(entry: &ManifestEntry, dest_rel: &str, is_text: bool, notation: 
 /// 전면·최소 그리기의 끝 — 평탄 명령, codex 상세 고쳐 쓰기.
 fn rewrite_after(text: String, draw: &Draw) -> Result<String, RenderError> {
     let text = match &draw.flat_command {
-        Some(skill) => render_flat_command_reference(&text, skill)?,
+        Some(skill) => render_flat_command_reference(&text, skill),
         None => text,
     };
     match draw.codex_detail {
@@ -1033,7 +1026,8 @@ mod tests {
         let command = copy(command_row, ".opencode/command/pm-x.md", "opencode", &linked);
         assert!(command.contains("../../.claude/skills/pm-x/references/operational-details.md") && command.ends_with(FLAT_COMMAND_ARGUMENTS_SECTION), "{command}");
         let row = parse_manifest_line(command_row).unwrap();
-        assert!(template_copy_bytes(&row, ".opencode/command/pm-x.md", "src.md", "opencode", b"no link\n", &skills).is_err());
+        let plain = template_copy_bytes(&row, ".opencode/command/pm-x.md", "src.md", "opencode", b"no link\n", &skills).unwrap();
+        assert_eq!(String::from_utf8(plain).unwrap(), format!("no link\n{FLAT_COMMAND_ARGUMENTS_SECTION}"));
 
         let detail_row = ".agents/skills @render @source=.claude/skills";
         let detail = copy(detail_row, CODEX_OPERATIONAL_PATHS.iter().find(|(skill, _)| *skill == "pm-review").unwrap().1, "codex", CODEX_REVIEW_REWRITE.0);
