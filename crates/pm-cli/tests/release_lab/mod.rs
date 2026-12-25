@@ -1,7 +1,7 @@
 //! 릴리즈 시험의 바탕 — 세션 시험의 홈에 맨 원격, 통합 슬롯, 가짜 릴리즈 명령과 `gh`, 사용자의 입력을 더한다. 네트워크와 실제 원격, 실제 `gh` 를 쓰지 않는다.
 #![allow(dead_code)]
 
-use crate::common::{bare_remote, fake_exec::write_executable, isolated_path, Run};
+use crate::common::{bare_remote, fake_exec::write_executable, Run};
 use crate::delegate_support::compile_fake;
 use crate::session_support::{harness_of, text, write, SessionLab, ToolRun, BRANCH, CLUSTER, TASK};
 use pm_core::git_policy::{GRANT_DIR_NAME, GRANT_HEAD};
@@ -32,10 +32,6 @@ pub struct ReleaseLab {
     pub pm: &'static str,
 }
 
-fn holds_gh(folder: &Path) -> bool {
-    ["gh", "gh.exe", "gh.cmd", "gh.bat"].iter().any(|name| folder.join(name).exists())
-}
-
 impl ReleaseLab {
     /// 통합 브랜치가 `release/1.0` 이고 릴리즈 명령, 전체 시험, 실제 환경 시험을 적은 홈. CI 는 적지 않는다.
     pub fn new(tag: &str) -> ReleaseLab {
@@ -43,7 +39,7 @@ impl ReleaseLab {
     }
 
     pub fn of(harness: &str, tag: &str, branch: &str) -> ReleaseLab {
-        let mut lab = SessionLab::of(harness, tag);
+        let lab = SessionLab::of(harness, tag);
         let (tmp, home) = (lab.slots.tmp.0.clone(), lab.home.clone());
         let origin = tmp.join("origin.git");
         bare_remote(&lab.slots.tmp, &origin);
@@ -64,6 +60,7 @@ impl ReleaseLab {
         let exe = EXE.get_or_init(|| compile_fake("fake_release", SOURCE));
         let state = tmp.join("release-state");
         std::fs::create_dir_all(&state).unwrap();
+        // `lab.bin` 은 PATH 의 맨 앞이라 실제 `gh` 는 뜨지 않는다. 실제 `gh` 의 폴더를 PATH 에서 빼면 같은 폴더의 git 도 빠진다(CI 의 `/usr/bin`).
         for (name, action) in [("fake-release", ""), ("gh", " gh")] {
             if cfg!(windows) {
                 std::fs::write(lab.bin.join(format!("{name}.cmd")), format!("@\"{}\" \"{}\"{action} %*\r\n", exe.display(), state.display())).unwrap();
@@ -71,11 +68,6 @@ impl ReleaseLab {
                 write_executable(&lab.bin.join(name), format!("#!/bin/sh\nexec '{}' '{}'{action} \"$@\"\n", exe.display(), state.display()));
             }
         }
-        // 실제 `gh` 가 든 폴더는 뺀다.
-        let inherited = isolated_path(&tmp);
-        let rest: Vec<PathBuf> = std::env::split_paths(&inherited).filter(|folder| !holds_gh(folder)).collect();
-        assert!(!rest.iter().any(|folder| holds_gh(folder)) && holds_gh(&lab.bin));
-        lab.env.push(("PATH", std::env::join_paths(std::iter::once(lab.bin.clone()).chain(rest)).unwrap().into()));
 
         let conf = home.join(".project_manager/local.conf");
         let text = std::fs::read_to_string(&conf).unwrap();

@@ -101,7 +101,7 @@ fn a_confirmation_belongs_to_one_commit_and_command() {
     let refused = rig.pm(GO).exits(1);
     assert!(refused.contains("태그 v1.0.0 의 push 가 거절됐다") && rig.confirmation().is_file(), "{refused}");
     rig.lab.pm(None, &["config", "verify", "shop", "--release", "fake-release  "]).ok();
-    rig.lab.pm(None, &["config", "verify", "shop", "--release", "env fake-release"]).ok();
+    rig.lab.pm(None, &["config", "verify", "shop", "--release", "cd . && fake-release"]).ok();
     assert!(rig.pm(GO).exits(1).contains("사용자의 확인이 필요하다"));
     rig.lab.pm(None, &["config", "verify", "shop", "--release", "fake-release"]).ok();
     assert!(rig.pm(GO).exits(1).contains("push 가 거절됐다"), "같은 커밋과 명령이면 확인이 남는다");
