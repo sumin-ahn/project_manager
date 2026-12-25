@@ -247,3 +247,39 @@ fn finish_items_need_an_answer() {
     rig.lab.edit(&rig.developer, &path, &answered).ok();
     rig.lab.shell(&rig.developer, "pm session submit").ok();
 }
+
+/// 전체 시험이 도는 중에 번호를 바꾸어도 시험은 끊기지 않고, 새 번호의 묶음으로 리뷰를 맡긴다.
+#[cfg(unix)]
+#[test]
+fn renumbering_while_the_tests_run_keeps_them() {
+    let lab = SessionLab::new("full-rename");
+    let folder = lab.slots.tmp.0.clone();
+    let (ran, go) = (folder.join("ran"), folder.join("go"));
+    // 묶음의 이름이 티켓의 번호인 티켓 하나짜리 묶음이다.
+    let ticket = lab.board().join("tickets/claimed/T-0001-x.md");
+    write(&ticket, &std::fs::read_to_string(&ticket).unwrap().replace("cluster: C-coupon", "cluster: C-T-0001"));
+    let clusters = lab.board().join("tickets/clusters");
+    let record = std::fs::read_to_string(clusters.join(format!("{CLUSTER}.md"))).unwrap().replace("id: C-coupon", "id: C-T-0001").replace("- T-0002\n", "");
+    write(&clusters.join("C-T-0001.md"), &record);
+    write(&clusters.join(format!("{CLUSTER}.md")), &record.replace("T-0001", "T-0002").replace("id: C-T-0002", "id: C-coupon").replace("task/coupon", "task/other"));
+    lab.commit_board("티켓 하나짜리 묶음");
+    lab.pm(None, &["config", "verify", "shop", &format!("command: echo x>>'{}'; while [ ! -e '{}' ]; do sleep 0.02; done", ran.display(), go.display())]).ok();
+    lab.module("order", &["a/**"], &[], MODULE_TEST);
+    lab.open_pm();
+    let developer = lab.assigned("developer", "T-0001");
+    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
+    lab.shell(&developer, "pm session submit").ok();
+    lab.shell(PM_SESSION, "pm session assign code-reviewer C-T-0001 '전체를 본다'").ok();
+    lab.allow_tests();
+    let tests = lab.spawn_pm(PM_SESSION, &["session", "watch-tests", SLOT]);
+    lab.until("전체 시험", || ran.exists());
+    assert_eq!(lab.rename(&["board", "reid", "T-0001=T-0101"]).code, 0);
+    write(&go, "");
+    let ended = tests.wait_with_output().unwrap();
+    assert!(ended.status.success(), "{}", String::from_utf8_lossy(&ended.stderr));
+    assert_eq!(std::fs::read_to_string(&ran).unwrap().lines().count(), 1, "한 번만 돌았다");
+    let row = lab.row("code-reviewer");
+    assert_eq!((row.work[0].ticket.as_deref(), row.work[0].cluster.as_deref()), (Some("T-0101"), Some("C-T-0101")));
+    assert!(lab.round("T-0101/02-code-reviewer.md").is_file());
+}

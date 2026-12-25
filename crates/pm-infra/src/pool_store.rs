@@ -11,6 +11,7 @@ use crate::env::Env;
 use crate::fs::{exclusive_file_lock, write_atomic, FsError, DEFAULT_LOCK_MODE};
 use crate::lease_store::{load_lease_record, load_lease_rows, runtime_skill_entry, LeaseReadError};
 use crate::paths::{display, leases_file, leases_lock, normalize_slot, resolve_lenient, slot_path, SlotValueError};
+use crate::rename::{finish_left, left};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::identity_args::slot_path_name;
@@ -23,9 +24,13 @@ use std::path::Path;
 const LEASES_KEY: &str = "leases";
 const TASKS_KEY: &str = "tasks";
 
-/// `_lease_lock(home)` — 대여 기록 잠금(`fs::DEFAULT_LOCK_MODE`)을 잡은 동안 `body` 를 돌린다.
+/// `_lease_lock(home)` — 대여 기록 잠금(`fs::DEFAULT_LOCK_MODE`)을 잡은 동안 `body` 를 돌린다. 정해진 이름 바꾸기가 이 PC 의 기록을 쓰다
+/// 끊겼으면 먼저 마저 쓴다.
 pub fn with_lease_lock<T>(home: &Home, body: impl FnOnce() -> Result<T, PmError>) -> Result<T, PmError> {
-    exclusive_file_lock(&leases_lock(home), DEFAULT_LOCK_MODE, body)
+    exclusive_file_lock(&leases_lock(home), DEFAULT_LOCK_MODE, || {
+        finish_left(home)?;
+        body()
+    })
 }
 
 /// `_read_records_raw_strict(home)` — 최상위 객체의 키·값(순서 그대로). 파일이 없으면 빈 목록. 잠금 보유 전제.
@@ -39,8 +44,12 @@ pub fn write_records_raw(home: &Home, top: &[(String, JValue)]) -> Result<(), En
     let path = leases_file(home);
     let parent = path.parent().expect("대여 기록은 .local 아래에 있다");
     std::fs::create_dir_all(parent).map_err(|error| FsError::io(error, parent))?;
-    let text = dumps(&JValue::Obj(top.to_vec()), JsonLayout::Indent2) + "\n";
-    Ok(write_atomic(&path, text.as_bytes())?)
+    Ok(write_atomic(&path, records_text(top).as_bytes())?)
+}
+
+/// 대여 기록 파일의 글.
+pub(crate) fn records_text(top: &[(String, JValue)]) -> String {
+    dumps(&JValue::Obj(top.to_vec()), JsonLayout::Indent2) + "\n"
 }
 
 /// 행 하나의 형식 실패를 그 기록 파일의 형식 오류로.
@@ -97,9 +106,21 @@ pub struct Records {
     top: Vec<(String, JValue)>,
 }
 
-/// 대여 기록을 잠금 없이 읽는다. 쓰기가 이름 바꾸기라 반쯤 쓴 글은 없다.
+/// 대여 기록을 잠금 없이 읽는다. 쓰기가 이름 바꾸기라 반쯤 쓴 글은 없다. 끊긴 이름 바꾸기가 남긴 파일이 있으면 잠금을 한 번 쥐어 마저 쓴
+/// 뒤에 읽는다.
 pub fn read_records(home: &Home) -> Result<Records, LeaseReadError> {
-    let top = read_records_raw(home)?;
+    let unfinished = |error: PmError| match error {
+        PmError::Reject(detail) => LeaseReadError::Format { path: display(&leases_file(home)), detail },
+        PmError::Engine(error) => LeaseReadError::Format { path: display(&leases_file(home)), detail: error.lines().join(" / ") },
+    };
+    if left(home).map_err(unfinished)? {
+        with_lease_lock(home, || Ok(())).map_err(unfinished)?;
+    }
+    records_from(home, read_records_raw(home)?)
+}
+
+/// 읽은 최상위 칸을 세 배열로.
+pub(crate) fn records_from(home: &Home, top: Vec<(String, JValue)>) -> Result<Records, LeaseReadError> {
     let bad = row_format(home);
     let rows = |key: &str| match top.iter().find(|(name, _)| name == key) {
         None => Ok(&[][..]),
@@ -146,9 +167,11 @@ pub fn edit_records<T>(home: &Home, change: impl FnOnce(&mut Records) -> Result<
 impl Records {
     /// 바뀐 배열만 다시 적는다. 나머지는 읽은 그대로다. 바뀐 것이 없으면 쓰지 않는다. 잠금 보유 전제.
     pub(crate) fn write_changes(&self, home: &Home, before: &Records) -> Result<(), EngineError> {
-        if self == before {
-            return Ok(());
-        }
+        if self == before { Ok(()) } else { write_records_raw(home, &self.changed_top(before)) }
+    }
+
+    /// `before` 와 다른 배열만 바꾼 최상위 칸.
+    pub(crate) fn changed_top(&self, before: &Records) -> Vec<(String, JValue)> {
         let mut top = self.top.clone();
         let mut set = |key: &str, value: JValue| match top.iter_mut().find(|(name, _)| name == key) {
             Some((_, slot)) => *slot = value,
@@ -172,7 +195,7 @@ impl Records {
         if self.home_editing.is_empty() {
             top.retain(|(name, _)| name != HOME_EDITING_KEY);
         }
-        write_records_raw(home, &top)
+        top
     }
 
     /// 이 세션이 고치는 중이던 PM 홈 문서의 표시를 지운다. 슬롯의 표시와 따로 지운다. 문서를 올리지 못한 제출이 다시 돌 때 자기 문서를 안다.
@@ -194,6 +217,25 @@ impl Records {
             }
         }
         Ok(None)
+    }
+
+    /// 지금 이 이름의 task 가 없고 어느 task 의 지난 이름이면 그 task 의 지금 이름, 아니면 받은 이름.
+    pub fn task_now<'a>(&'a self, name: &'a str) -> &'a str {
+        if self.tasks.iter().any(|task| task.name == name) {
+            return name;
+        }
+        self.task_formerly(name).map_or(name, |task| &task.name)
+    }
+
+    /// 이 이름을 지난 이름으로 가진 task.
+    pub fn task_formerly(&self, name: &str) -> Option<&Task> {
+        self.tasks.iter().find(|task| task.formerly.iter().any(|old| old == name))
+    }
+
+    /// 이 task 의 지금 이름과 지난 이름들.
+    pub fn task_names(&self, task: &str) -> Vec<String> {
+        let former = self.tasks.iter().find(|row| row.name == task).map(|row| row.formerly.clone()).unwrap_or_default();
+        std::iter::once(task.to_string()).chain(former).collect()
     }
 
     pub fn named(&self, task: &str, name: &str) -> Option<&SessionRow> {
@@ -500,7 +542,7 @@ mod tests {
     fn edits_preserve_sibling_leases_collection() {
         let (_d, home) = home();
         seed(&home, r#"{"leases": [{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased"}]}"#);
-        let task = Task { name: "job1".into(), prefix: None, started: "t".into(), extra: Vec::new() };
+        let task = Task { name: "job1".into(), prefix: None, started: "t".into(), formerly: Vec::new(), extra: Vec::new() };
         edit_records(&home, |records| Ok(records.tasks.push(task))).unwrap();
         assert_eq!(
             dumps(&json(&written(&home)), JsonLayout::OneLine),
@@ -587,7 +629,7 @@ mod tests {
         write_leases(&home, &[]).unwrap();
         assert_eq!(dumps(&json(&written(&home)), JsonLayout::OneLine), r#"{"tasks": [], "z": 1, "leases": []}"#);
         seed(&home, r#"{"z": 1, "leases": [], "a": 2}"#);
-        let task = Task { name: "가".into(), prefix: Some("P".into()), started: "t".into(), extra: Vec::new() };
+        let task = Task { name: "가".into(), prefix: Some("P".into()), started: "t".into(), formerly: Vec::new(), extra: Vec::new() };
         edit_records(&home, |records| Ok(records.tasks.push(task))).unwrap();
         write_leases(&home, &[]).unwrap();
         assert_eq!(

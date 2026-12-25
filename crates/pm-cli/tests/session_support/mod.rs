@@ -476,6 +476,11 @@ impl SessionLab {
         ToolRun { denied: None, context: String::new(), run: Some(self.run_with(self.pm_command(session, args), "")) }
     }
 
+    /// 이름 바꾸기 명령을 PM 으로 부른다. 미리보기가 실행과 같은지도 본다.
+    pub fn rename(&self, args: &[&str]) -> Run {
+        crate::common::preview_then(|args| self.pm(Some(self.pm_session), args).run.unwrap(), args)
+    }
+
     pub fn pm_command(&self, session: Option<&str>, args: &[&str]) -> Command {
         let mut command = self.command(env!("CARGO_BIN_EXE_pm"), session);
         command.arg("--home").arg(&self.home).args(args);

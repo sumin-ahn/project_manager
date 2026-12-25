@@ -36,18 +36,18 @@ pub fn parse_log_last_entry(log: &str) -> Option<LogEntry<'_>> {
     })
 }
 
-fn bound_session(task: &str) -> String {
-    format!("{TASK_TAG_PREFIX}{task}")
+/// 이 머리의 태그가 `names`(지금 이름과 지난 이름들) 가운데 하나의 것인가.
+fn owned(tag: Option<&str>, names: &[String]) -> bool {
+    names.iter().any(|name| handoff_entry_owned(tag, &format!("{TASK_TAG_PREFIX}{name}")))
 }
 
 /// `extract_slot_handoff_entry(home, log_text, bound_session="task:<task>")` — 항목으로 나눈 log 에서 첫 handoff 머리의 태그가 이
 /// task 인 마지막 항목. 머리 칸은 그 항목의 마지막 머리이고 본문은 항목 글의 끝 공백을 뗀 것이다. 없으면 None.
-pub fn task_handoff_entry<'a>(log: &'a str, task: &str) -> Option<LogEntry<'a>> {
-    let bound = bound_session(task);
+pub fn task_handoff_entry<'a>(log: &'a str, names: &[String]) -> Option<LogEntry<'a>> {
     let (_, entries) = split_entries(log);
     let selected = entries
         .into_iter()
-        .filter(|(_, text)| handoff_headers(text).first().is_some_and(|header| handoff_entry_owned(header.tag, &bound)))
+        .filter(|(_, text)| handoff_headers(text).first().is_some_and(|header| owned(header.tag, names)))
         .last()?
         .1;
     let mut entry = parse_log_last_entry(selected)?;
@@ -57,15 +57,18 @@ pub fn task_handoff_entry<'a>(log: &'a str, task: &str) -> Option<LogEntry<'a>> 
 
 /// `last_handoff_header_line(home, log_text, bound_session="task:<task>")` — 이 task 의 마지막 handoff 머리 줄 전체(사용자 연속성의
 /// `git log -S` 찾을 글). 없으면 None.
-pub fn last_handoff_header_line<'a>(log: &'a str, task: &str) -> Option<&'a str> {
-    let bound = bound_session(task);
-    handoff_headers(log).into_iter().filter(|header| handoff_entry_owned(header.tag, &bound)).last().map(|header| header.line)
+pub fn last_handoff_header_line<'a>(log: &'a str, names: &[String]) -> Option<&'a str> {
+    handoff_headers(log).into_iter().filter(|header| owned(header.tag, names)).last().map(|header| header.line)
 }
 
 #[cfg(test)]
 mod tests {
     //! 같은 입력의 Python 결과 대조는 비교 자료 `bootstrap` 묶음(`tests/logrule_parity.rs`)이 본다. 여기는 자기 task 고르기 둘.
     use super::*;
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
 
     const LOG: &str = "# Log\n\n## [2026-08-01] handoff | PM 1차 (task:alpha) → 다음 PM 세션\n\n- alpha 1차 본문\n\n\
         ## [2026-08-02] handoff | PM 1차 (task:beta) → 다음 PM 세션\n\n- beta 본문\n\n\
@@ -75,20 +78,21 @@ mod tests {
     /// Python `test_task_ignores_untagged_and_slot_tagged_log` 의 고르기 몫 — 다른 task 태그와 무태그 handoff 를 고르지 않는다.
     #[test]
     fn task_handoff_entry_picks_only_own_tag() {
-        let entry = task_handoff_entry(LOG, "alpha").unwrap();
+        let entry = task_handoff_entry(LOG, &names(&["alpha"])).unwrap();
         assert_eq!((entry.date, entry.kind), ("2026-08-01", "handoff"));
         assert_eq!(entry.title, "PM 1차 (task:alpha) → 다음 PM 세션");
         assert_eq!(entry.body, Some("## [2026-08-01] handoff | PM 1차 (task:alpha) → 다음 PM 세션\n\n- alpha 1차 본문"));
-        assert_eq!(task_handoff_entry(LOG, "beta").unwrap().date, "2026-08-02");
-        assert_eq!(task_handoff_entry(LOG, "gamma"), None);
+        assert_eq!(task_handoff_entry(LOG, &names(&["beta"])).unwrap().date, "2026-08-02");
+        assert_eq!(task_handoff_entry(LOG, &names(&["new", "beta"])).unwrap().date, "2026-08-02", "지난 이름의 항목");
+        assert_eq!(task_handoff_entry(LOG, &names(&["gamma"])), None);
         // 이름이 앞부분만 같은 task(`alph`)는 남의 것이다.
-        assert_eq!(task_handoff_entry(LOG, "alph"), None);
+        assert_eq!(task_handoff_entry(LOG, &names(&["alph"])), None);
     }
 
     #[test]
     fn last_handoff_header_line_is_own_full_line() {
-        assert_eq!(last_handoff_header_line(LOG, "alpha"), Some("## [2026-08-01] handoff | PM 1차 (task:alpha) → 다음 PM 세션"));
-        assert_eq!(last_handoff_header_line(LOG, "gamma"), None);
+        assert_eq!(last_handoff_header_line(LOG, &names(&["alpha"])), Some("## [2026-08-01] handoff | PM 1차 (task:alpha) → 다음 PM 세션"));
+        assert_eq!(last_handoff_header_line(LOG, &names(&["gamma"])), None);
         assert_eq!(parse_log_last_entry(LOG).unwrap().kind, "complete");
         assert_eq!(parse_log_last_entry("# 빈 log\n"), None);
     }

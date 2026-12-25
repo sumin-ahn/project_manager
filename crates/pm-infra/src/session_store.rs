@@ -370,9 +370,9 @@ pub fn read_seen(home: &Home, session: &str) -> Result<Option<Seen>, EngineError
 
 // ── 나누기와 넘기기 (ADR-0117) ────────────────────────────────────────────
 
-/// 이 task 에서 비어 있는 `<이름>#<번호>`(2부터).
+/// 이 task 에서 비어 있는 `<이름>#<번호>`(2부터). 다른 세션의 지난 이름도 건너뛴다.
 pub fn fork_name(records: &Records, task: &str, base: &str) -> String {
-    (2_u64..).map(|number| format!("{base}#{number}")).find(|name| records.named(task, name).is_none()).expect("비어 있는 번호")
+    (2_u64..).map(|number| format!("{base}#{number}")).find(|name| !records.sessions.iter().any(|row| row.task == task && (row.name == *name || row.formerly.contains(name)))).expect("비어 있는 번호")
 }
 
 /// 옮긴 일의 원래 줄과 표시를 바꾼 파일.

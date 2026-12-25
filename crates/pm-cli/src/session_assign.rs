@@ -32,6 +32,7 @@ use pm_infra::regression_store::read_rows;
 use pm_infra::repo_coordinates::RepoPath;
 use pm_infra::session_board::{records_of, round_path, round_shown, TicketFacts};
 use pm_infra::session_commit::{content_of, with_slot_lock};
+use pm_infra::rename::follow_modules;
 use pm_infra::session_harness::{harness_for, session_title, Delivery, Launch, SessionError, SessionState};
 use pm_infra::session_store::{lessons_handed, fork_name, give_back, move_work, post, read_seen, Moved, NewMail};
 use pm_infra::session_wake::forget_ended_turn;
@@ -147,6 +148,11 @@ pub(crate) enum Assigned {
 pub(crate) fn assign_request(ctx: &Ctx, pm: &SessionRow, request: &Request, waited: Option<&Waiting>, guard: &InterruptGuard) -> Result<Assigned, PmError> {
     let interrupted = || guard.interrupted();
     let done = exclusive_file_lock_interruptible(&assign_lock_file(&ctx.home), DEFAULT_LOCK_MODE, ASSIGN_LOCK_POLL, &interrupted, || {
+        // 이 잠금을 기다리는 사이 task 의 이름이 바뀌었을 수 있다.
+        let pm = &records_of(ctx)?.by_id(pm.id).cloned().ok_or_else(|| stop("이 세션의 등록이 없어졌다. 다시 등록한 뒤 부른다"))?;
+        for told in follow_modules(ctx)? {
+            ctx.out.err_line(&told);
+        }
         let plan = plan_assign(ctx, pm, request, waited)?;
         let chosen = choose_session(ctx, request, &plan)?;
         if let (Some((subject, Verdict::Missing)), None) = (&plan.full_tests, waited) {
@@ -453,6 +459,7 @@ fn record_work(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], waite
             row.forked_from = plan.fork.as_ref().map(|from| from.id);
             (row.model, row.reasoning, row.permission) = (launch.model.clone(), launch.reasoning.clone(), launch.permission.clone());
             row.joined = since.clone();
+            row.set_title(&launch.title);
         }
         let moving = plan.handovers.iter().map(|handover| move_work(records, handover.from.id, id, &handover.ticket));
         let moved = moving.collect::<Result<Vec<Moved>, String>>().map_err(|reason| stop(format!("그 사이에 바뀌어 넘기지 않았다. {reason}. 같은 명령을 다시 부른다")))?;

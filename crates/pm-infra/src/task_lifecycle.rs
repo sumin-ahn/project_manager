@@ -1,7 +1,6 @@
 //! task 만들기·세션 열기(`bind_task`)·접두·할 일·세션 닫기·복원·종료 (Python `app/task_lifecycle.py`).
 //!
-//! 대여 기록의 task 행을 읽고 고치고 쓰는 구간은 대여 기록 잠금 한 번 안이다. 할 일 문서는 task 별 할 일 잠금 안이고 대여 기록
-//! 잠금과 겹쳐 잡지 않는다. task 종료는 폴더 이름 바꾸기를 기록 쓰기보다 먼저 하고 기록은 한 번만 쓴다. 기록 쓰기가 실패하면
+//! 대여 기록의 task 행과 할 일 문서를 읽고 고치고 쓰는 구간은 대여 기록 잠금 한 번 안이다. task 종료는 폴더 이름 바꾸기를 기록 쓰기보다 먼저 하고 기록은 한 번만 쓴다. 기록 쓰기가 실패하면
 //! 이름을 되돌린다(설계 D5: 성공하거나 아무것도 바꾸지 않는다).
 
 use crate::board_git::path_exists;
@@ -9,9 +8,9 @@ use crate::clock::{now_local, now_utc};
 use crate::ctx::Ctx;
 use crate::fs::{is_absent, FsError};
 use crate::paths::{display, task_dir};
-use crate::pool_store::{find_task, read_records, Records};
+use crate::pool_store::{read_records, read_tasks, with_lease_lock, Records};
 use crate::session_store::SessionClaim;
-use crate::task_store::{archive_dest, read_todo_doc, task_archive_candidates, with_task_todo_lock, write_todo_doc};
+use crate::task_store::{archive_dest, read_todo_doc, task_archive_candidates, write_todo_doc};
 use crate::worktree_git::{is_dirty, SlotGit};
 use crate::worktree_pool::{locked, mark_released, slot_worktree, SlotOpError, SlotRefusal, STATE_LEASED};
 use pm_core::exit::{EngineError, PmError};
@@ -35,7 +34,7 @@ fn check_name(name: &str, registered_repos: &[String]) -> Result<(), SlotOpError
 }
 
 fn new_task(ctx: &Ctx, name: &str) -> Task {
-    Task { name: name.to_string(), prefix: None, started: now_utc(ctx.clock), extra: Vec::new() }
+    Task { name: name.to_string(), prefix: None, started: now_utc(ctx.clock), formerly: Vec::new(), extra: Vec::new() }
 }
 
 /// 대여 기록 잠금 한 구간에서 읽고 고치고 한 번 쓴다. 거절이면 쓰지 않는다.
@@ -57,9 +56,18 @@ fn pm_row<'r>(ctx: &Ctx, records: &'r mut Records, task: &str) -> Result<&'r mut
     Ok(records.named_mut(task, PM_NAME).expect("방금 확인한 행"))
 }
 
+/// 다른 task 의 지난 이름이면 거절한다. 옛 이름의 기록과 명령은 그 task 를 가리킨다.
+pub(crate) fn refuse_former_name(records: &Records, name: &str) -> Result<(), PmError> {
+    match records.task_formerly(name).filter(|task| task.name != name) {
+        Some(task) => Err(PmError::Reject(format!("멈춤: {name} 은 task {} 의 지난 이름이라 쓸 수 없다. 다른 이름으로 다시 부른다. 바뀐 것 없음", task.name))),
+        None => Ok(()),
+    }
+}
+
 /// `_create_task_locked(home, tasks, name)` — 대여 기록 잠금 보유 전제. 같은 이름의 보관 폴더가 있으면 쓰기 전에 `TaskArchived`(Err
 /// 안쪽), 아니면 task 폴더를 만들고 task 행과 `pm` 행을 더한다. `create_task` 와 `bind_task` 가 함께 쓴다.
 fn create_locked(ctx: &Ctx, records: &mut Records, name: &str) -> Result<Result<Task, TaskArchived>, SlotOpError> {
+    refuse_former_name(records, name)?;
     let archives = task_archive_candidates(&ctx.home, name)?;
     if !archives.is_empty() {
         return Ok(Err(TaskArchived { name: name.to_string(), archives }));
@@ -215,10 +223,10 @@ pub fn add_task_todo(ctx: &Ctx, name: &str, text: &str) -> Result<Option<Vec<JVa
     if body.is_empty() {
         return Err(SlotRefusal::Value(format!("task {} 에 넣을 todo 내용이 비어 있다", py_repr_str(name))).into());
     }
-    if find_task(&ctx.home, name)?.is_none() {
-        return Ok(None);
-    }
-    let todos = with_task_todo_lock(&ctx.home, name, || {
+    let todos = with_lease_lock(&ctx.home, || {
+        if !is_task(ctx, name)? {
+            return Ok(None);
+        }
         let mut doc = read_todo_doc(&ctx.home, name)?;
         let next_id = doc_field(&mut doc, NEXT_ID_KEY).clone();
         let following = match &next_id {
@@ -234,20 +242,25 @@ pub fn add_task_todo(ctx: &Ctx, name: &str, text: &str) -> Result<Option<Vec<JVa
         todo_rows(&mut doc).push(row);
         *doc_field(&mut doc, NEXT_ID_KEY) = following;
         write_todo_doc(&ctx.home, name, &doc)?;
-        Ok(todo_rows(&mut doc).clone())
+        Ok(Some(todo_rows(&mut doc).clone()))
     })?;
-    Ok(Some(todos))
+    Ok(todos)
+}
+
+/// 그 이름의 task 행이 있는가. 할 일을 고치는 잠금 안에서 본다. 밖에서 보면 그 사이 이름이 바뀐 task 의 폴더를 되살린다.
+fn is_task(ctx: &Ctx, name: &str) -> Result<bool, PmError> {
+    Ok(read_tasks(&ctx.home).map_err(EngineError::from)?.iter().any(|task| task.name == name))
 }
 
 /// `close_task_todo(home, name, todo_id)` — 열린 할 일 하나를 ID 로 지우고 `(남은 목록, 지운 항목)`. 없는 ID 는 `LookupError`, task
 /// 가 없으면 None.
 pub fn close_task_todo(ctx: &Ctx, name: &str, todo_id: i64) -> Result<Option<(Vec<JValue>, JValue)>, SlotOpError> {
     check_name(name, &[])?;
-    if find_task(&ctx.home, name)?.is_none() {
-        return Ok(None);
-    }
     let mut missing = None;
-    let result = with_task_todo_lock(&ctx.home, name, || {
+    let result = with_lease_lock(&ctx.home, || {
+        if !is_task(ctx, name)? {
+            return Ok(None);
+        }
         let mut doc = read_todo_doc(&ctx.home, name)?;
         let rows = todo_rows(&mut doc);
         let Some(index) = rows.iter().position(|todo| todo.get("id") == Some(&JValue::Int(i128::from(todo_id)))) else {
@@ -264,7 +277,7 @@ pub fn close_task_todo(ctx: &Ctx, name: &str, todo_id: i64) -> Result<Option<(Ve
     match (result, missing) {
         (Some(done), _) => Ok(Some(done)),
         (None, Some(text)) => Err(SlotRefusal::NoTodo(text).into()),
-        (None, None) => unreachable!("없는 ID 글을 담았다"),
+        (None, None) => Ok(None),
     }
 }
 
@@ -328,6 +341,7 @@ pub fn reopen_task(ctx: &Ctx, name: &str, archive: Option<&str>) -> Result<Reope
         if before.tasks.iter().any(|task| task.name == name) {
             return Err(reopen_refused(name, "활성 task 기록 행이 이미 존재함".to_string(), &[], None));
         }
+        refuse_former_name(&before, name)?;
         let active = task_dir(&ctx.home, name);
         if present(&active)? {
             return Err(reopen_refused(name, format!("활성 task 폴더가 이미 존재함: {}", display(&active)), &[], None));
@@ -488,7 +502,7 @@ mod tests {
     //! Python `test_worktree_pool.py` 의 이 모듈 몫(설계 시험 대응표 `task_lifecycle::tests`)과 설계 D5·D6, 6.2·6.3절, 민감도 S4.
     use super::*;
     use crate::paths::{leases_file, tasks_dir};
-    use crate::pool_store::{edit_records, with_lease_lock};
+    use crate::pool_store::{edit_records, find_task};
     use crate::session_store::testclaim::pm_claim;
     use crate::worktree_pool::fake::*;
     use pm_core::worktree_records::Task;
@@ -508,7 +522,7 @@ mod tests {
             records.tasks.clear();
             records.sessions.clear();
             for (name, session) in tasks {
-                records.tasks.push(Task { name: name.to_string(), prefix: None, started: "t".into(), extra: Vec::new() });
+                records.tasks.push(Task { name: name.to_string(), prefix: None, started: "t".into(), formerly: Vec::new(), extra: Vec::new() });
                 let row = SessionRow::new(name, PM_NAME, "claude", OpenedBy::User, "t".into());
                 records.add_session(SessionRow { session: session.to_string(), ..row });
             }
@@ -805,6 +819,34 @@ mod tests {
         assert!(!finished_while_locked, "잠금을 쥐고 있는데 create_task 가 끝났다");
         assert_eq!(outcome, Ok(true));
         assert!(find_task(&home.home, "job1").unwrap().is_some());
+    }
+
+    /// 다른 task 의 지난 이름은 새로 만들거나 열거나 되살릴 수 없다. 쓴 것이 없다. 자기 이름과 상관없는 이름은 된다.
+    #[test]
+    fn a_former_name_belongs_to_the_renamed_task() {
+        let home = PoolHome::new();
+        seed_tasks(&home, &[("coupon", "")]);
+        edit_records(&home.home, |records| {
+            records.tasks[0].formerly = vec!["main".to_string(), "coupon".to_string()];
+            Ok(())
+        })
+        .unwrap();
+        std::fs::create_dir_all(tasks_dir(&home.home).join("_ended/main-20260101")).unwrap();
+        let before = std::fs::read(leases_file(&home.home)).unwrap();
+        let git = FakeGit::new();
+        let ctx = home.ctx(&git);
+        let claim = crate::session_store::testclaim::pm_claim("main", "s-1");
+        let refused = [create_task(&ctx, "main", &[]).map(|_| ()), bind_task(&ctx, "main", &claim, &[], false).map(|_| ()), reopen_task(&ctx, "main", None).map(|_| ())];
+        for result in refused {
+            let SlotOpError::Pm(PmError::Reject(text)) = result.unwrap_err() else { panic!() };
+            assert!(text.contains("main 은 task coupon 의 지난 이름"), "{text}");
+        }
+        assert_eq!(std::fs::read(leases_file(&home.home)).unwrap(), before);
+        assert!(create_task(&ctx, "coupon", &[]).unwrap().is_none());
+        assert!(create_task(&ctx, "main2", &[]).unwrap().is_some());
+        // 이름이 바뀌어 없어진 task 에는 할 일을 적지 않는다. 폴더도 만들지 않는다.
+        assert!(add_task_todo(&ctx, "main", "x").unwrap().is_none() && close_task_todo(&ctx, "main", 1).unwrap().is_none());
+        assert!(!tasks_dir(&home.home).join("main").exists());
     }
 
     /// Python `test_end_task_no_descriptor_folder_graceful`: task 폴더 없이 행만 있으면 옮기지 않고 반납·행 지우기만 한다.

@@ -43,7 +43,7 @@ pm board list
 ### 세션 식별
 
 - **task 사용자 경로** — 시작/재개는 `/pm-bootstrap --task <task>`, 종료는 `/pm-handoff`(무인자 · 스킬은 인자를 받지 않는다)만 쓴다. 이 `/…` 표기는 `.agents/skills/` 의 스킬을 부르는 표기다. 신규 task는 작업공간 0개로 시작하고 task 진입 시 pm_state를 즉시 만든 뒤 PM이 슬롯을 별도로 대여한다. 기존 task는 보유 슬롯 집합과 task pm_state를 수령한다. 엔진은 `pm bootstrap --task <task>`·`pm handoff --task <task> --user-ack <값>`을 사용하며, 종료 시 그 값은 PM 이 부트스트랩에서 사용자와 확인한 정체성으로 채운다. task와 repo/slot 혼합 진입은 엔진이 거부한다.
-- 실행 위치 선택은 regression run·live-test record·claim 대상 저장소·new/cluster new 코드 트리·rounds resolve에 한정한다. 다중 작업공간 task는 `--task <task> --repo <repo> --slot <N>`으로 자기 실행 대상을 지정하며 귀속 task는 유지한다. 미소유·타 task·idle·쓰기용 readonly 및 선택 없는 다중 슬롯은 부작용 전에 거부한다. `--repo`/`--slot` 은 `--task` 와 함께일 때만 받는 위치 인자다. bootstrap·handoff·init·reid는 task 단독 입력이고, finish의 `--repo`/`--slot` 은 복구 문(`--reconcile-integrated`) 전용이며, finish 내부 확인은 묶음 브랜치로 작업 트리를 찾는다.
+- 실행 위치 선택은 regression run·live-test record·claim 대상 저장소·new/cluster new 코드 트리·rounds resolve에 한정한다. 다중 작업공간 task는 `--task <task> --repo <repo> --slot <N>`으로 자기 실행 대상을 지정하며 귀속 task는 유지한다. 미소유·타 task·idle·쓰기용 readonly 및 선택 없는 다중 슬롯은 부작용 전에 거부한다. `--repo`/`--slot` 은 `--task` 와 함께일 때만 받는 위치 인자다. bootstrap·handoff·init은 task 단독 입력이고, finish의 `--repo`/`--slot` 은 복구 문(`--reconcile-integrated`) 전용이며, finish 내부 확인은 묶음 브랜치로 작업 트리를 찾는다.
 - **PM 세션 정체성은 task 이름 하나다.** board 귀속 쓰기(new·claim 등)는 `--task <task>`를 전달한다:
   ```bash
   pm board claim T-NNNN --task <task>   # task 의 폴더가 2개 이상이면 --repo <repo> --slot <N> 추가

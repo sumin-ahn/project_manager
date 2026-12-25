@@ -57,8 +57,10 @@ mod hook_git;
 mod import_cli;
 mod import_cmd;
 pub mod log;
+mod old_names;
 mod record;
 mod release_cmd;
+mod rename_cmd;
 mod session_assign;
 mod session_cmd;
 mod session_full_test;
@@ -197,6 +199,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
     }
     let git = CachingGit::new(runner.as_ref());
     let ctx = Ctx { home, cwd, env, git: &git, out, clock };
+    let command = old_names::enter(&ctx, &argv, command)?;
     let command = match command {
         PmCommand::Board(command) => command,
         PmCommand::Config(command) => return config_cmd::run_config(&ctx, &command),

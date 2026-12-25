@@ -71,7 +71,7 @@ fn new_inline_issues_open_ticket_with_size_one_cluster() {
     let path = home.at("T-0001", "open");
     assert_eq!(path.file_name().unwrap(), "T-0001-첫-티켓.md");
     let shown = pm_infra::paths::display(path.strip_prefix(&home.root).unwrap());
-    assert_eq!(run.out, format!("created T-0001 ({shown}) (원격이 없어 커밋까지)\n"));
+    assert_eq!(run.out, format!("created T-0001 ({shown}) (원격이 없어 커밋까지)\n  번호를 바꾸려면 `pm board reid T-0001=<새 번호>`\n"));
     assert_eq!(home.git(&home.root, &["status", "--porcelain", "--", ".project_manager/wiki/tickets/open", ".project_manager/wiki/tickets/clusters"]), "");
     assert!(run.err.contains("  ⓘ 크기 1 묶음 기록 생성: C-T-0001"), "{}", run.err);
     let (fm, body) = load(&path);
@@ -202,7 +202,7 @@ fn new_placeholder_body_is_pushed_as_a_draft() {
     let shown = pm_infra::paths::display(&home.at("T-0001", "draft").strip_prefix(&home.root).unwrap().to_path_buf());
     assert_eq!(
         (run.code, run.out.as_str(), run.err.as_str()),
-        (0, format!("created T-0001 ({shown})\n  → 본문의 빈 절을 채운 뒤 `pm board promote T-0001`\n").as_str(), "")
+        (0, format!("created T-0001 ({shown})\n  → 본문의 빈 절을 채운 뒤 `pm board promote T-0001`\n  번호를 바꾸려면 `pm board reid T-0001=<새 번호>`\n").as_str(), "")
     );
     assert!(names(&home.tickets().join("open")).is_empty());
     assert_eq!(names(&home.tickets().join("draft")), ["T-0001-어떤-제목.md"]);

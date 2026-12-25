@@ -97,7 +97,11 @@ impl SessionRig {
         edit_records(&rig.home, |records| {
             for name in NAMES {
                 let opened_by = if name == "pm" { OpenedBy::User } else { OpenedBy::Pm };
-                records.add_session(SessionRow { session: format!("s-{name}"), ..SessionRow::new(TASK, name, "claude", opened_by, "t".into()) });
+                let mut row = SessionRow { session: format!("s-{name}"), ..SessionRow::new(TASK, name, "claude", opened_by, "t".into()) };
+                if opened_by == OpenedBy::Pm {
+                    row.set_title(&pm_infra::session_harness::session_title(TASK, name));
+                }
+                records.add_session(row);
             }
             Ok(())
         })

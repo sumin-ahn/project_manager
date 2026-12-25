@@ -48,7 +48,7 @@ PM 역할의 정적 운영 매뉴얼이다. PM 역할은 보드 운영·분할·
 
 **세션 정체성:** 세션 정체성은 task 이름 하나다(`/pm-bootstrap --task <task>`). board 조작에 실리는 정체성도 `--task <task>`이고, 실값은 부트스트랩 커맨드 카드가 채우므로 외우지 않는다. `--repo/--slot`은 정체성이 아니라 작업 폴더 좌표이며, 그 좌표를 직접 지정할 일이 있는 도구에서만 쓴다.
 
-실행 위치 선택은 regression run·live-test record·claim 대상 저장소·new/cluster new의 코드 트리·rounds resolve에 한정한다. task가 작업공간을 여럿 보유하면 `--task <task> --repo <repo> --slot <N>`으로 자기 슬롯을 지정한다. 귀속은 task로 남고 선택한 제품 HEAD·브랜치·검증 값을 실행과 증거에 연결한다. 미소유·타 task·idle·쓰기용 readonly 또는 선택 없는 다중 슬롯은 첫 부작용 전에 거부한다. 세션 진입·퇴장은 task 단독 입력과 혼합 거부를 유지하고, init·reid는 `--task`만 받으며, finish의 `--repo/--slot`은 복구 문(`--reconcile-integrated`) 전용이다. finish와 내부 확인은 묶음 branch/base_branch로 트리를 찾으며 슬롯을 반납하지 않는다.
+실행 위치 선택은 regression run·live-test record·claim 대상 저장소·new/cluster new의 코드 트리·rounds resolve에 한정한다. task가 작업공간을 여럿 보유하면 `--task <task> --repo <repo> --slot <N>`으로 자기 슬롯을 지정한다. 귀속은 task로 남고 선택한 제품 HEAD·브랜치·검증 값을 실행과 증거에 연결한다. 미소유·타 task·idle·쓰기용 readonly 또는 선택 없는 다중 슬롯은 첫 부작용 전에 거부한다. 세션 진입·퇴장은 task 단독 입력과 혼합 거부를 유지하고, init은 `--task`만 받으며, finish의 `--repo/--slot`은 복구 문(`--reconcile-integrated`) 전용이다. finish와 내부 확인은 묶음 branch/base_branch로 트리를 찾으며 슬롯을 반납하지 않는다.
 
 ## 찾아가는 법
 
@@ -265,7 +265,7 @@ PM은 *어떻게*를 자율 결정하고, 사용자는 *무엇을·얼마의 비
 
 슬롯 대여 기록에 행이 하나도 없는 홈은 **아직 작업 폴더가 없는 것**이라 귀속 조작이 fail-loud 한다. `pm config worktree add <repo> --user-ack <repo>` 로 작업 폴더를 먼저 만든다(순서: 작업 폴더 생성 → 부트스트랩).
 
-`local.conf session=`/`prefix=` 대체 동작은 폐지되었다 — 진실은 슬롯 대여 기록과 areas 레지스트리다. 기존 채택자는 conf 에서 두 키를 제거하고 `board init` 재실행으로 이 clone 의 repo 행 등록을 갱신한다. 귀속 쓰기(new·claim·unclaim --takeover·정상 종결 `pm finish`)는 `--task <task>`를 요구하고 없으면 첫 쓰기 전에 **fail-loud**한다. init 의 owner 칸은 `--owner`, 다음 `--task`, 둘 다 없으면 빈 칸이다(환경변수·단일 대여에서 유도하지 않는다). 소유 대조(complete·block·unblock·unclaim·discard·reid)는 `--task` 또는 단일-lease 유도 세션으로 한다. 조회 whoami/status는 `(비바인딩)`을 표시한다. 동적 세션 목록은 [`pm_state.md`](pm_state.md) §"세션 식별 (현재까지 사용된 이름)"에 있고 `/pm-handoff`가 갱신한다.
+`local.conf session=`/`prefix=` 대체 동작은 폐지되었다 — 진실은 슬롯 대여 기록과 areas 레지스트리다. 기존 채택자는 conf 에서 두 키를 제거하고 `board init` 재실행으로 이 clone 의 repo 행 등록을 갱신한다. 귀속 쓰기(new·claim·unclaim --takeover·정상 종결 `pm finish`)는 `--task <task>`를 요구하고 없으면 첫 쓰기 전에 **fail-loud**한다. init 의 owner 칸은 `--owner`, 다음 `--task`, 둘 다 없으면 빈 칸이다(환경변수·단일 대여에서 유도하지 않는다). 소유 대조(complete·block·unblock·unclaim·discard)는 `--task` 또는 단일-lease 유도 세션으로 한다. 조회 whoami/status는 `(비바인딩)`을 표시한다. 동적 세션 목록은 [`pm_state.md`](pm_state.md) §"세션 식별 (현재까지 사용된 이름)"에 있고 `/pm-handoff`가 갱신한다.
 
 **`list` 스코핑:** `pm board list`의 `--task`/`--mine`/`--all`은 조회 필터다(`--repo`/`--slot`은 받지 않는다). 실행 명령(claim·new·cluster new·regression·live-test)의 `--repo`/`--slot`은 task가 보유한 폴더를 고르는 위치 인자이고 `--task`와 함께일 때만 받는다. 미해소 귀속 조작은 fail-loud하고 조회는 `(비바인딩)`으로 계속된다.
 
@@ -287,7 +287,7 @@ prefix는 작업 카테고리이며 repo 네임스페이스 전용이 아니고 
 
 **운영 수칙:**
 - 신설 전 `pm board prefix list`로 현황·개수·번호범위를 확인하고 유사 카테고리를 재사용한다. prefix는 짧은 소문자(`[a-z0-9_]`, 첫 글자 영숫자), 예약어 `none` 금지.
-- 난립·번호 재시작은 `pm board prefix rename/strip/merge/delete`로 정리한다. **반드시 `--dry-run` 먼저** N ID·M refs·K 파일 규모를 preview하고 홈 git clean 상태에서 실행한다(한 커밋으로 올리고, 올리지 못하면 바뀐 것이 없다). 물리삭제 없이 relabel한다.
+- 난립·번호 재시작은 `pm board prefix rename/strip/merge/delete`로 정리한다. **반드시 `--dry-run` 먼저** N ID·M refs·K 파일 규모를 preview한다(한 커밋으로 올리고, 올리지 못하면 바뀐 것이 없다). 번호 하나나 여럿은 `pm board reid T-0012=T-0112`, task 와 모듈·세션의 이름은 `pm config task rename`·`pm session rename` 으로 바꾼다. 도는 세션은 이어서 일한다. 물리삭제 없이 relabel한다.
   - `rename <A|none> <B|none>`: 개명, `none`→A, A→`none`; 무충돌이면 번호 유지.
   - `strip <A>`: `rename A none` 별칭.
   - `merge <A> [B...] --into <T|none>`: created 순 통합. 기본 append는 대상 max 뒤이며 기존 번호 불변; `--reorder-chronological`은 전체 재번호하는 opt-in 고위험.

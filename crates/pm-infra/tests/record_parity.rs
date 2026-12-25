@@ -11,7 +11,7 @@ use pm_core::task_rules::validate_task_name;
 use pm_infra::clock::{iso_seconds, UtcInstant};
 use pm_infra::paths::{display, home_at, leases_file, task_todo_file};
 use pm_infra::pool_store::{read_leases, read_records, with_lease_lock, write_leases};
-use pm_infra::task_store::{read_todo_doc, with_task_todo_lock, write_todo_doc};
+use pm_infra::task_store::{read_todo_doc, write_todo_doc};
 use pm_pycompat::pyjson::{loads, py_str_or_empty, JValue};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -97,7 +97,7 @@ fn rewrite_record(a: &[JValue]) -> JValue {
     value
 }
 
-/// 할 일 잠금 안에서 할 일 문서를 읽어 그대로 다시 쓴다(Python `_write_todo_doc(_read_todo_doc)`).
+/// 대여 기록 잠금 안에서 할 일 문서를 읽어 그대로 다시 쓴다(Python `_write_todo_doc(_read_todo_doc)`).
 fn rewrite_todo(a: &[JValue]) -> JValue {
     let root = fresh_root();
     let home = home_at(&root, None, None).unwrap();
@@ -106,7 +106,7 @@ fn rewrite_todo(a: &[JValue]) -> JValue {
     if let Some(bytes) = arg_bytes(&a[0]) {
         std::fs::write(&path, bytes).unwrap();
     }
-    let result = with_task_todo_lock(&home, TASK, || Ok(write_todo_doc(&home, TASK, &read_todo_doc(&home, TASK)?)?));
+    let result = with_lease_lock(&home, || Ok(write_todo_doc(&home, TASK, &read_todo_doc(&home, TASK)?)?));
     let value = match result {
         Ok(()) => file_result(&path),
         Err(PmError::Engine(error)) => raised(&error.kind, error.detail.replace(&display(&path), TODO_MARK)),

@@ -1,8 +1,6 @@
 //! 접두(prefix) 명령의 순수 규칙 (Python `cli/board_prefix.py` 와 `app/areas_registry.py` 의 글·맵 몫).
 //!
-//! 고쳐 쓰기(옛 ID → 새 ID, 토큰 경계), rename·merge 맵, 충돌 판정, 접두 인자 해석, 목록·규모 줄, 거절 글을 만든다.
-//! Python 은 고쳐 쓰기 경계를 둘러보기 정규식(`_REWRITE_LEADING_BOUNDARY`·`_REWRITE_TRAILING_BOUNDARY`)으로 쓴다. Rust `regex` 는
-//! 둘러보기를 받지 않아 같은 판정을 손으로 한다(`rewrite_ids`).
+//! rename·merge 맵, 충돌 판정, 접두 인자 해석, 목록 줄, 거절 글을 만든다. 글 속의 번호는 `rename_rules` 가 고친다.
 
 use crate::exit::EngineError;
 use crate::ticket_rules::{fold_key, ticket_id_number, ticket_prefix, validate_prefix};
@@ -37,58 +35,6 @@ pub fn map_insert(map: &mut IdMap, old: &str, new: String) {
 /// `id_map.get(old)`.
 pub fn map_get<'a>(map: &'a IdMap, old: &str) -> Option<&'a str> {
     map.iter().find(|(key, _)| key == old).map(|(_, value)| value.as_str())
-}
-
-/// 고쳐 쓰기 토큰 경계 글자 `[A-Za-z0-9_-]`.
-fn is_token_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '-'
-}
-
-/// `_rewrite_text_counted` — 옛 ID 를 길이 내림차순으로 맞춰 보고 앞뒤 글자가 토큰 글자가 아닌 자리만 한 번 지나기로 바꾼다.
-/// 돌려주는 수는 옛 ID 별 바꾼 수이고 처음 바꾼 순서다.
-pub fn rewrite_ids(text: &str, id_map: &IdMap) -> (String, Vec<(String, usize)>) {
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    if id_map.is_empty() {
-        return (text.to_string(), counts);
-    }
-    // 같은 길이는 맵 순서(Python `sorted(key=len, reverse=True)` 는 안정 정렬). 빈 ID 는 티켓 ID 문법에 없어 넣지 않는다.
-    let mut olds: Vec<(Vec<char>, &str, &str)> = id_map
-        .iter()
-        .filter(|(old, _)| !old.is_empty())
-        .map(|(old, new)| (old.chars().collect(), old.as_str(), new.as_str()))
-        .collect();
-    olds.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-    let chars: Vec<char> = text.chars().collect();
-    let mut result = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let leading_ok = i == 0 || !is_token_char(chars[i - 1]);
-        let hit = leading_ok
-            .then(|| {
-                olds.iter().find(|(old, _, _)| {
-                    let end = i + old.len();
-                    end <= chars.len()
-                        && chars[i..end] == old[..]
-                        && chars.get(end).is_none_or(|&next| !is_token_char(next))
-                })
-            })
-            .flatten();
-        match hit {
-            Some((old, old_text, new)) => {
-                result.push_str(new);
-                match counts.iter_mut().find(|(key, _)| key == old_text) {
-                    Some((_, n)) => *n += 1,
-                    None => counts.push((old_text.to_string(), 1)),
-                }
-                i += old.len();
-            }
-            None => {
-                result.push(chars[i]);
-                i += 1;
-            }
-        }
-    }
-    (result, counts)
 }
 
 /// `_format_ticket_id` — 접두가 있으면 `T-<p>-NNN`(최소 3자리), 없거나 빈 글이면 `T-NNNN`(최소 4자리).
@@ -240,11 +186,6 @@ pub fn prefix_list_lines(buckets: &[PrefixBucket]) -> Vec<String> {
     lines
 }
 
-/// 고쳐 쓰기 규모 — `N ID 변경 · M refs · K 파일(본문 rewrite) · R 파일명 rename`.
-pub fn scale_line(n_ids: usize, refs: usize, files: usize, renames: usize) -> String {
-    format!("{n_ids} ID 변경 · {refs} refs · {files} 파일(본문 rewrite) · {renames} 파일명 rename")
-}
-
 /// 견본 — 앞 다섯을 `, ` 로 잇고 더 있으면 ` …`.
 pub fn sample_with_ellipsis(items: &[String]) -> String {
     let mut sample = items.iter().take(SAMPLE_LIMIT).cloned().collect::<Vec<_>>().join(", ");
@@ -261,27 +202,12 @@ pub fn unreadable_scan_block(op: &str, count: usize, sample: &str) -> String {
     )
 }
 
-/// dry-run 의 새 접두 승인 안내.
-pub fn new_prefix_preview_notice(prefix: &str) -> String {
-    let shown = pm_pycompat::pyfmt::py_repr_str(prefix);
-    format!("[dry-run] 실행 시 새 prefix {shown} 신설에는 사용자 승인이 필요하다 — 승인한 사용자만 `--user-ack {prefix}`를 대상값 그대로 붙여 실행하라.")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn map(pairs: &[(&str, &str)]) -> IdMap {
         pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
-    }
-
-    #[test]
-    fn rewrite_boundaries_longest_first_single_pass() {
-        let (text, counts) = rewrite_ids("T-a-1 T-a-12 xT-a-1 T-a-1x T-a-1-", &map(&[("T-a-1", "T-a-12"), ("T-a-12", "T-a-1")]));
-        assert_eq!(text, "T-a-12 T-a-1 xT-a-1 T-a-1x T-a-1-");
-        assert_eq!(counts, vec![("T-a-1".to_string(), 1), ("T-a-12".to_string(), 1)]);
-        assert_eq!(rewrite_ids("가T-a-1", &map(&[("T-a-1", "T-b-1")])).0, "가T-b-1");
-        assert_eq!(rewrite_ids("x", &IdMap::new()), ("x".to_string(), vec![]));
     }
 
     #[test]
@@ -407,97 +333,5 @@ mod tests {
         assert!(collision_key("T-AAA-001").unwrap() == collision_key("T-aaa-001").unwrap());
         assert!(collision_key("T-AAA-001").unwrap() == CollisionKey::Number(Some("aaa".into()), 1));
         assert!(collision_key("T-AB-001").unwrap() != collision_key("T-ABC-001").unwrap());
-    }
-
-    // Python `test_board_rewrite.py` 의 토큰 고쳐 쓰기 시험(이름 그대로). 개수는 바꾼 참조 수의 합.
-    fn rewrite(text: &str, pairs: &[(&str, &str)]) -> (String, usize) {
-        let (out, counts) = rewrite_ids(text, &map(pairs));
-        (out, counts.iter().map(|(_, n)| n).sum())
-    }
-
-    const ONE: [(&str, &str); 1] = [("T-0063", "T-0900")];
-
-    #[test]
-    fn boundary_trailing_digit_not_replaced() {
-        assert_eq!(rewrite("T-00631", &ONE), ("T-00631".into(), 0));
-    }
-
-    #[test]
-    fn boundary_trailing_hyphen_not_replaced() {
-        assert_eq!(rewrite("T-0063-2", &ONE), ("T-0063-2".into(), 0));
-    }
-
-    #[test]
-    fn boundary_exact_match_replaced() {
-        assert_eq!(rewrite("see T-0063.", &ONE), ("see T-0900.".into(), 1));
-    }
-
-    #[test]
-    fn boundary_end_of_string_replaced() {
-        assert_eq!(rewrite("ref T-0063", &ONE), ("ref T-0900".into(), 1));
-    }
-
-    #[test]
-    fn boundary_identifier_adjacent_not_replaced() {
-        for text in ["NOT-0063", "fooT-0063", "T-0063_legacy"] {
-            assert_eq!(rewrite(text, &ONE), (text.into(), 0), "{text}");
-        }
-    }
-
-    #[test]
-    fn boundary_non_identifier_adjacent_replaced() {
-        for (text, want) in [("([[T-0063]])", "([[T-0900]])"), ("(T-0063)", "(T-0900)"), ("depends_on: T-0063", "depends_on: T-0900"), ("[[T-0063]]다음", "[[T-0900]]다음")] {
-            assert_eq!(rewrite(text, &ONE), (want.into(), 1), "{text}");
-        }
-    }
-
-    #[test]
-    fn all_notation_forms_replaced() {
-        for (text, want) in [
-            ("depends_on: T-0063", "depends_on: T-0900"),
-            ("[[T-0063]]", "[[T-0900]]"),
-            ("bare T-0063 here", "bare T-0900 here"),
-            ("**A(T-0063 classify)·B(x)**", "**A(T-0900 classify)·B(x)**"),
-        ] {
-            assert_eq!(rewrite(text, &ONE), (want.into(), 1), "{text}");
-        }
-    }
-
-    #[test]
-    fn prefix_form_replaced() {
-        assert_eq!(
-            rewrite("[[T-billing-011]] and depends_on: T-billing-011", &[("T-billing-011", "T-0700")]),
-            ("[[T-0700]] and depends_on: T-0700".into(), 2)
-        );
-    }
-
-    #[test]
-    fn prefix_form_boundary() {
-        let text = "T-billing-0110 T-billing-011-3";
-        assert_eq!(rewrite(text, &[("T-billing-011", "T-0700")]), (text.into(), 0));
-    }
-
-    #[test]
-    fn multiple_ids_and_counts() {
-        assert_eq!(
-            rewrite("T-0063 T-0063 T-billing-011 T-00631", &[("T-0063", "T-0900"), ("T-billing-011", "T-0700")]),
-            ("T-0900 T-0900 T-0700 T-00631".into(), 3)
-        );
-    }
-
-    #[test]
-    fn empty_map_noop() {
-        assert_eq!(rewrite("T-0063", &[]), ("T-0063".into(), 0));
-    }
-
-    #[test]
-    fn single_pass_no_chained_replacement() {
-        assert_eq!(rewrite("T-0063", &[("T-0063", "T-0100"), ("T-0100", "T-0200")]), ("T-0100".into(), 1));
-    }
-
-    #[test]
-    fn boundary_trailing_alpha_not_replaced() {
-        let (text, n) = rewrite("T-0063abc 그리고 [[T-0063]]다음", &ONE);
-        assert!(text.contains("T-0063abc") && !text.contains("T-0900abc") && text.contains("[[T-0900]]다음") && n == 1, "{text}");
     }
 }

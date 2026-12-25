@@ -203,7 +203,7 @@ pub fn other_lines(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<String>
         ("결정 기록", "`pm adr new --title '<제목>' --slug <영문 이름> --summary '<한 줄>'`".to_string()),
         ("설계 조사", "`pm spike new <주제> '<제목>'`".to_string()),
         ("작업 폴더", format!("`pm config alloc <저장소> --task {task}`")),
-        ("이름 바꾸기", "`pm board reid`, `pm board prefix rename`".to_string()),
+        ("이름 바꾸기", "`pm config task rename`, `pm session rename`, `pm board reid`, `pm board prefix rename`".to_string()),
         ("갱신, 화면", "`pm update`, `pm desktop`".to_string()),
         ("끝낼 때", format!("사용자가 끝내자고 하면 `pm handoff --task {task} --user-ack {task} '<글>'`")),
     ];

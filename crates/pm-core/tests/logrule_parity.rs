@@ -322,8 +322,8 @@ fn bootstrap(args: &JValue) -> JValue {
             s(&board_git_line(&board))
         }
         "log_last" => log_entry(parse_log_last_entry(text(args, 1))),
-        "task_entry" => log_entry(task_handoff_entry(text(args, 1), text(args, 2))),
-        "last_header" => opt_str(last_handoff_header_line(text(args, 1), text(args, 2))),
+        "task_entry" => log_entry(task_handoff_entry(text(args, 1), &[text(args, 2).to_string()])),
+        "last_header" => opt_str(last_handoff_header_line(text(args, 1), &[text(args, 2).to_string()])),
         "claimed" => strings(&parse_claimed_tickets(text(args, 1))),
         other => panic!("모르는 부트스트랩 입력: {other}"),
     }

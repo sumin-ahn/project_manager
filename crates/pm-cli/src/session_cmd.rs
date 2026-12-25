@@ -5,6 +5,7 @@
 
 use crate::cli::{flag, value, PmCommand};
 use crate::assign_plan::{dead_hint, unsubmitted_commits};
+use crate::rename_cmd::{dry_run_flag, json_flag, session_rename, SessionRenameArgs};
 use crate::session_full_test::cmd_watch_tests;
 use crate::session_assign::{cmd_assign, post_known, AssignArgs};
 use crate::session_list::cmd_list;
@@ -64,6 +65,7 @@ pub enum SessionCommand {
     Remove { paths: Vec<String> },
     List { json: bool },
     End { name: String, task: Option<String>, force: bool },
+    Rename(SessionRenameArgs),
     /// 도움말에 보이지 않는 지켜보는 프로세스.
     Watch { id: u64 },
     /// 도움말에 보이지 않는, 리뷰 앞의 전체 시험을 돌리는 프로세스.
@@ -125,6 +127,13 @@ pub fn session_command() -> Command {
         .arg(name().help("끝낼 세션"))
         .arg(value("task").long("task").value_name("task").help("이 세션이 등록하지 않았을 때 준다"))
         .arg(flag("force", "force").help("열린 일이 있거나 하네스를 끄지 못해도 지운다"));
+    let rename = Command::new("rename")
+        .about("Developer 의 모듈 이름이나 세션 이름의 `#` 뒤를 바꾼다.")
+        .arg(value("name").value_name("지금 이름").required(true).help("지금 이름. 예: developer-order"))
+        .arg(value("new_name").value_name("새 이름").required(true).help("새 이름. 예: developer-sales, developer-order#refund"))
+        .arg(value("task").long("task").value_name("task").help("이 세션이 등록하지 않았을 때 준다"))
+        .arg(dry_run_flag())
+        .arg(json_flag());
     let watch_tests = Command::new("watch-tests").hide(true).arg(value("slot").required(true));
     let mut watch_ci = Command::new("watch-ci").hide(true).arg(flag("release", "release"));
     for id in ["task", "repo", "commit", "branch"] {
@@ -134,7 +143,7 @@ pub fn session_command() -> Command {
     Command::new(SESSION_COMMAND)
         .about("역할 세션을 띄우고 일과 메시지를 주고받는다.")
         .disable_help_subcommand(true)
-        .subcommands([join, assign, send, inbox, submit, remove, list, end, watch, watch_tests, watch_ci])
+        .subcommands([join, assign, send, inbox, submit, remove, list, end, rename, watch, watch_tests, watch_ci])
 }
 
 fn required(matches: &ArgMatches, id: &str) -> String {
@@ -160,6 +169,7 @@ pub fn parse_session(matches: &ArgMatches) -> PmCommand {
         "remove" => SessionCommand::Remove { paths: list(m, "paths") },
         "list" => SessionCommand::List { json: m.get_flag("json") },
         "end" => SessionCommand::End { name: required(m, "name"), task: text(m, "task"), force: m.get_flag("force") },
+        "rename" => SessionCommand::Rename(SessionRenameArgs { name: required(m, "name"), new_name: required(m, "new_name"), task: text(m, "task"), dry_run: m.get_flag("dry_run"), json: m.get_flag("json") }),
         "watch-tests" => SessionCommand::WatchTests { slot: text(m, "slot").expect("필수 인자") },
         "watch-ci" => SessionCommand::WatchCi(WatchCiArgs { task: required(m, "task"), repo: required(m, "repo"), commit: required(m, "commit"), branch: required(m, "branch"), release: m.get_flag("release") }),
         "watch" => SessionCommand::Watch { id: *m.get_one::<u64>("id").expect("필수 인자") },
@@ -170,7 +180,8 @@ pub fn parse_session(matches: &ArgMatches) -> PmCommand {
 /// 명령을 돌리고, 사람과 모델이 읽는 명령이면 끝에 지금 할 수 있는 일을 붙인다.
 pub fn run(ctx: &Ctx, command: &SessionCommand) -> Result<Exit, PmError> {
     let exit = run_command(ctx, command)?;
-    if !matches!(command, SessionCommand::List { json: true } | SessionCommand::Watch { .. }) && !matches!(exit, Exit::Interrupted | Exit::UsageError) {
+    let bare = matches!(command, SessionCommand::List { json: true } | SessionCommand::Watch { .. }) || matches!(command, SessionCommand::Rename(args) if args.dry_run);
+    if !bare && !matches!(exit, Exit::Interrupted | Exit::UsageError) {
         let row = caller(&ctx.home, ctx.env)?;
         show_next(ctx, row.as_ref())?;
         if matches!(command, SessionCommand::Next) {
@@ -258,6 +269,7 @@ fn run_command(ctx: &Ctx, command: &SessionCommand) -> Result<Exit, PmError> {
         SessionCommand::Inbox { wait } => cmd_inbox(ctx, *wait),
         SessionCommand::Submit(args) => cmd_submit(ctx, args),
         SessionCommand::Remove { paths } => cmd_remove(ctx, paths),
+        SessionCommand::Rename(args) => session_rename(ctx, args),
         SessionCommand::List { json } => cmd_list(ctx, *json),
         SessionCommand::End { name, task, force } => cmd_end(ctx, name, task.as_deref(), *force),
         SessionCommand::Watch { id } => cmd_watch(ctx, *id),
@@ -281,7 +293,7 @@ fn cmd_watch_ci(ctx: &Ctx, args: &WatchCiArgs) -> Result<Exit, PmError> {
         Err(error) => (format!("CI 를 기다리지 못했다: {of}. {}", problem_text(&error)), true),
     };
     let told = edit_records(&ctx.home, |records| {
-        let Some(pm) = records.named(&args.task, PM_NAME).map(|row| row.id) else { return Ok(None) };
+        let Some(pm) = records.named(records.task_now(&args.task), PM_NAME).map(|row| row.id) else { return Ok(None) };
         let quiet = records.by_id(pm).is_some_and(|row| row.mail_to <= row.read_to.max(row.woke_to));
         let mail = post(&ctx.home, ctx.clock, records, NewMail { kind: MailKind::Notice, from: None, to: pm, tickets: Vec::new(), rounds: Vec::new(), text })?;
         // 깨우지 않는 편지다. 이것만 와 있으면 기다리는 훅이 깨지 않게 깨우는 데 쓴 것으로 둔다.
@@ -709,6 +721,9 @@ fn cmd_join(ctx: &Ctx, name: &str, task: &str) -> Result<Exit, PmError> {
     let closed_session = known.map(|row| row.session.clone());
     let joined = now_local(ctx.clock)?;
     let row = edit_records(&ctx.home, |records| {
+        if !records.tasks.iter().any(|known| known.name == task) {
+            return Err(stop(format!("그 사이에 task {task} 의 이름이 {} 로 바뀌었다. 다시 부른다: `pm session join {name} --task {}`", records.task_now(task), shlex_quote(records.task_now(task)))));
+        }
         if let Some(other) = records.by_session(&claim.session).filter(|row| row.task != task || row.name != name) {
             return Err(stop(format!("이 세션은 이미 {} 의 {} 로 등록돼 있다", other.task, other.name)));
         }

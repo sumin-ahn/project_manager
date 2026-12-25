@@ -22,9 +22,9 @@ pub(crate) fn session_number(digits: &str) -> Result<u64, EngineError> {
     py_decimal_u64(digits).ok_or_else(|| session_overflow(digits))
 }
 
-/// log 의 같은 `(task:<task>)` 인계 머리 가운데 가장 높은 차수(없으면 None).
-pub fn task_log_highest_session(log_text: &str, task: &str) -> Result<Option<u64>, EngineError> {
-    let numbers = task_handoff_header_re().captures_iter(log_text).filter(|caps| &caps["task"] == task).map(|caps| session_number(&caps["num"]));
+/// `names`(그 task 의 지금 이름과 지난 이름들) 가운데 하나로 적힌 인계 머리의 가장 높은 차수(없으면 None).
+pub fn task_log_highest_session(log_text: &str, names: &[String]) -> Result<Option<u64>, EngineError> {
+    let numbers = task_handoff_header_re().captures_iter(log_text).filter(|caps| names.iter().any(|name| *name == caps["task"])).map(|caps| session_number(&caps["num"]));
     Ok(numbers.collect::<Result<Vec<_>, _>>()?.into_iter().max())
 }
 
@@ -36,8 +36,10 @@ mod tests {
     fn the_highest_number_of_this_task_wins() {
         let head = |number: &str, task: &str| format!("## [2026-12-01] handoff | PM {number}차 (task:{task}) → 다음 PM 세션\n");
         let log = [head("3", "main"), head("12", "main"), head("7", "main"), head("99", "doc"), "## [2026-12-01] fix | PM 50차 (task:main)\n".into()].concat();
-        assert_eq!(task_log_highest_session(&log, "main").unwrap(), Some(12));
-        assert_eq!(task_log_highest_session(&log, "mai").unwrap(), None);
-        assert_eq!(task_log_highest_session(&head("99999999999999999999", "main"), "main").unwrap_err().kind, "범위 초과");
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!(task_log_highest_session(&log, &names(&["main"])).unwrap(), Some(12));
+        assert_eq!(task_log_highest_session(&log, &names(&["main", "doc"])).unwrap(), Some(99), "지난 이름의 항목도 센다");
+        assert_eq!(task_log_highest_session(&log, &names(&["mai"])).unwrap(), None);
+        assert_eq!(task_log_highest_session(&head("99999999999999999999", "main"), &names(&["main"])).unwrap_err().kind, "범위 초과");
     }
 }

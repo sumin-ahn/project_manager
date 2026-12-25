@@ -310,3 +310,14 @@ fn only_the_reviewer_touches_the_test_copy() {
     assert!(writes(&rig, "code-reviewer", &other).is_some());
     assert_eq!(runs(&rig, "code-reviewer", &format!("git -C {} checkout -- a.txt", copy.display())), None);
 }
+
+/// 번호를 바꾼 뒤 옛 경로의 라운드에 쓰면 막고, 지금 맡은 라운드의 경로를 말한다.
+#[test]
+fn a_refused_round_names_the_assigned_one() {
+    let rig = at_work("round-path");
+    let rounds = pm_infra::paths::tickets_dir(&rig.home).join("rounds");
+    let old = rounds.join("T-0009/01-developer.md");
+    let mine = pm_infra::paths::rel_to_repo(&rig.home, &rounds.join("T-0001/01-developer.md")).replace('\\', "/");
+    let refusal = writes(&rig, "developer", &old).expect("맡지 않은 라운드다");
+    assert!(refusal.contains(&format!("맡은 라운드: {mine}")), "{refusal}");
+}

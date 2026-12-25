@@ -73,6 +73,7 @@ pub mod prefix_rules;
 pub mod principle_rules;
 pub mod release_flow_rules;
 pub mod release_rules;
+pub mod rename_rules;
 pub mod render_rules;
 pub mod review;
 pub mod review_contract;

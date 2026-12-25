@@ -30,6 +30,7 @@ use pm_infra::paths::{session_file, slot_path};
 use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::process::InterruptGuard;
 use pm_infra::record_push::{changed_paths, committed_text, push_record, Place as RecordPlace, Planned};
+use pm_infra::rename::share_names;
 use pm_infra::regression::{judged, record_submit_tests, share_or_say, subject, Subject};
 use pm_infra::regression_store::read_rows;
 use pm_infra::session_board::{committed_review_stage, records_of, round_file, round_path, round_shown, shown, TicketFacts};
@@ -131,6 +132,9 @@ fn is_plain(work: &Work) -> bool {
 
 pub(crate) fn cmd_submit(ctx: &Ctx, args: &SubmitArgs) -> Result<Exit, PmError> {
     let guard = interrupt_guard()?;
+    // 이름 바꾸기는 이 제출이 끝난 뒤에 한다. 쥔 뒤에 이 세션의 기록을 다시 읽는다.
+    let slots = registered(ctx)?.work.iter().map(|work| work.slot.clone()).collect();
+    let Some(_names) = share_names(ctx, &slots, &|| guard.interrupted())? else { return Ok(Exit::Interrupted) };
     let plan = plan_submit(ctx, args)?;
     if guard.interrupted() {
         return Ok(Exit::Interrupted);

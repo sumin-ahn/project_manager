@@ -13,7 +13,7 @@ use crate::pool_store::{edit_records, read_records, with_lease_lock, Records};
 use crate::process::{ProcessTree, WatchedProcess};
 use crate::session_board::shown;
 use crate::session_harness::{
-    harness_for, read_turn, session_title, watch_env, write_turn, Delivery, Launch, SessionError, SessionHarness, SessionState, Turn, STOP_FILE, TURN_LOCK,
+    harness_for, read_turn, watch_env, write_turn, Delivery, Launch, SessionError, SessionHarness, SessionState, Turn, STOP_FILE, TURN_LOCK,
 };
 use crate::session_store::{caller, drop_row, post, read_seen, remove_session_files, write_fill, NewMail};
 use crate::shell_run::run_env;
@@ -221,7 +221,8 @@ fn begin_turn(ctx: &Ctx, records: &Records, row: &SessionRow, timing: &WatchTimi
             None => None,
             Some(from) => Some(records.by_id(from).ok_or_else(|| SessionError::Launch("나눌 원래 세션이 등록에서 없어졌다".into()))?),
         };
-        let launch = Launch { title: session_title(&row.task, &row.name), model: row.model.clone(), reasoning: row.reasoning.clone(), permission: row.permission.clone() };
+        let title = row.title().ok_or_else(|| SessionError::Launch("띄울 때의 이름이 등록에 없다".into()))?.to_string();
+        let launch = Launch { title, model: row.model.clone(), reasoning: row.reasoning.clone(), permission: row.permission.clone() };
         harness.start(&launch, from, &line)
     });
     match started {

@@ -5,7 +5,7 @@
 //!   좁은 환경으로 띄우면 사용자의 다음 창이 모델을 부르지 못한다.
 //! - 목록의 `directory` 와 `search` 는 걸러 주지 않는다. 답의 폴더와 제목을 직접 견주고 다음 쪽을 끝까지 본다.
 
-use super::{is_home, session_env, session_title, watch_env, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
+use super::{is_home, session_env, watch_env, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
 use crate::ctx::Ctx;
 use crate::paths::display;
 use crate::process::ChildEnv;
@@ -162,7 +162,7 @@ impl<'a> Opencode<'a> {
     /// 이 행의 세션 번호. 등록 전이면 띄울 때 준 제목으로 찾는다.
     fn number(&self, row: &SessionRow) -> Result<Option<String>, SessionError> {
         if row.session.is_empty() {
-            return self.find_by_title(&session_title(&row.task, &row.name));
+            return row.title().map_or(Ok(None), |title| self.find_by_title(title));
         }
         Ok(Some(row.session.clone()))
     }

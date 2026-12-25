@@ -51,7 +51,6 @@ mod prefix_registry;
 mod record_parity;
 mod raw_output_process;
 mod record_process;
-mod relabel;
 mod render_process;
 mod release_guard;
 mod release_run;

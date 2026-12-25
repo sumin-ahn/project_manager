@@ -240,6 +240,7 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
     } else {
         ctx.out.err_line(&format!("  ⓘ 크기 1 묶음 기록 생성: {}", fm.get("cluster").map(py_str).unwrap_or_default()));
     }
+    ctx.out.line(&format!("  번호를 바꾸려면 `pm board reid {tid}=<새 번호>`"));
     let repo = slot_material_repo(&ctx.home, &leases, identity.repo.as_deref(), identity.task.as_deref())?;
     for line in publish_overlap_material(&ctx.home, ctx.out, &leases, &tid, fm.get("touches"), repo.as_deref())? {
         ctx.out.err_line(&line);

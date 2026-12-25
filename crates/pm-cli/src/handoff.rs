@@ -24,6 +24,7 @@ use pm_infra::log_store::{append_entry, next_task_session};
 use pm_infra::paths::log_file;
 use pm_infra::pool_store::{edit_records, slots_for_task_strict, Records};
 use pm_infra::record_push::{changed_paths, push_record, Place, Planned};
+use pm_infra::rename::{share_names, Slots};
 use pm_infra::regression::{slot_check_error, slot_state_text};
 use pm_infra::session_board::{open_work, records_of};
 use pm_infra::session_commit::{slot_changes, split_changes, ChangeSplit};
@@ -99,6 +100,13 @@ struct Found {
 pub fn run_handoff_cmd(ctx: &Ctx, args: &HandoffArgs) -> Result<Exit, PmError> {
     let guard = interrupt_guard()?;
     let task = args.task.as_str();
+    let mut _names = None;
+    if !args.dry_run {
+        let mut slots = Slots::from([None]);
+        slots.extend(records_of(ctx)?.leases.iter().filter(|lease| lease.session == task).map(|lease| Some(lease.slot.clone())));
+        let Some(held) = share_names(ctx, &slots, &|| guard.interrupted())? else { return Ok(cut_off(ctx, "바뀐 것은 없다.")) };
+        _names = Some(held);
+    }
     let records = records_of(ctx)?;
     if !records.tasks.iter().any(|row| row.name == task) {
         return Err(stop(missing_task(ctx, &records, task)?));
@@ -338,16 +346,17 @@ struct Entry {
 }
 
 fn planned_entry(ctx: &Ctx, task: &str, log: &str, text: &str, date: &str, facts: &HandoffFacts) -> Result<Entry, PmError> {
+    let names = records_of(ctx)?.task_names(task);
     let mut finished = Vec::new();
-    for id in tickets_after_handoff(log, task)? {
+    for id in tickets_after_handoff(log, &names)? {
         if ticket_files(&ctx.home, &id)?.iter().any(|(status, _)| status == DONE) {
             finished.push(id);
         }
     }
-    if let Some(last) = last_handoff(log, task)?.filter(|last| last.text == text && finished.is_empty()) {
+    if let Some(last) = last_handoff(log, &names)?.filter(|last| last.text == text && finished.is_empty()) {
         return Ok(Entry { number: last.number, finished: last.finished, text: None });
     }
-    let number = next_task_session(&ctx.home, task, log)?;
+    let number = next_task_session(&ctx.home, &names, log)?;
     let entry = handoff_entry(task, number, date, text, &HandoffFacts { finished: finished.clone(), ..facts.clone() });
     Ok(Entry { number, finished, text: Some(entry) })
 }

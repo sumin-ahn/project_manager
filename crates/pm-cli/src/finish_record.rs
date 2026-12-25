@@ -308,6 +308,6 @@ mod tests {
         let task = "orch-dev-T0549-r3";
         let finish = build_log_skeleton("T-service-a-001", "수집기 실 round-trip", 1, 2, "2026-08-06", Some(task));
         let log = format!("## [2026-08-05] handoff | PM 2차 (task:{task}) → 다음 PM 세션\n\n{finish}");
-        assert_eq!(pm_core::handoff_text::tickets_after_handoff(&log, task).unwrap(), ["T-service-a-001"]);
+        assert_eq!(pm_core::handoff_text::tickets_after_handoff(&log, &[task.to_string()]).unwrap(), ["T-service-a-001"]);
     }
 }

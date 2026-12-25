@@ -36,7 +36,7 @@ lease가 정확히 1개면 그 세션(단일-lease 유도) > 미해소다. lease
 `pm config alloc <repo> --task <task>` 로 task 에 빌리고 `pm config task branch <task> <slot> <branch> --from <base>`
 로 작업 브랜치를 만든다(새 폴더는 브랜치 없이 만들어진다).
 
-다중 작업공간에서는 claim 대상 저장소·regression run·live-test record·new/cluster new 코드 트리·rounds resolve에만 `--task <task> --repo <repo> --slot <N>`을 함께 준다(`--repo`/`--slot` 은 `--task` 와 함께일 때만 받는 위치 인자다). 자기 task의 소유 슬롯을 명시하고 HEAD·브랜치·검증 방법을 연결한다. bootstrap·handoff·init·reid는 task 단독 입력이고, finish 의 `--repo`/`--slot` 은 복구 문(`--reconcile-integrated`) 전용이며, finish 내부 확인은 묶음 브랜치로 트리를 찾는다.
+다중 작업공간에서는 claim 대상 저장소·regression run·live-test record·new/cluster new 코드 트리·rounds resolve에만 `--task <task> --repo <repo> --slot <N>`을 함께 준다(`--repo`/`--slot` 은 `--task` 와 함께일 때만 받는 위치 인자다). 자기 task의 소유 슬롯을 명시하고 HEAD·브랜치·검증 방법을 연결한다. bootstrap·handoff·init은 task 단독 입력이고, finish 의 `--repo`/`--slot` 은 복구 문(`--reconcile-integrated`) 전용이며, finish 내부 확인은 묶음 브랜치로 트리를 찾는다.
 
 외부 의존이 없고 다른 세션이 claim하지 않은 ticket을 고른다:
 

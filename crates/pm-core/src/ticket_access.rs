@@ -118,6 +118,18 @@ pub fn ticket_is_mine(
     Ok(false)
 }
 
+/// 이 task 의 지난 이름(`names` 의 둘째부터)으로 적힌 칸을 지금 이름(첫째)으로 본 머리말. 끝난 티켓은 바꾼 뒤에도 옛 이름으로 적혀 있다.
+pub fn with_task_now(fm: Value, names: &[String]) -> Value {
+    let Some((now, former)) = names.split_first().filter(|(_, former)| !former.is_empty()) else { return fm };
+    let Value::Map(pairs) = fm else { return fm };
+    let seen = |(key, value): (Value, Value)| {
+        let owner = matches!(key.as_str(), Some("claimed_by" | "created_by")).then(|| value.as_str().and_then(|value| value.rsplit_once('/'))).flatten();
+        let moved = owner.filter(|(_, task)| former.iter().any(|name| name == task)).map(|(user, _)| Value::Str(format!("{user}/{now}")));
+        (key, moved.unwrap_or(value))
+    };
+    Value::Map(pairs.into_iter().map(seen).collect())
+}
+
 /// `_in_default_view` — 무인자 `list` 의 세션 스트림 멤버십.
 pub fn in_default_view(
     inputs: &ViewInputs,
@@ -188,6 +200,11 @@ mod tests {
         let inputs = ViewInputs { areas: &areas, my_user: Some("alice"), my_slot: Some("main"), area_owner_in_use: false, multi_user: true };
         assert!(in_default_view(&inputs, "open", &fm("id: T-1\ncreated_by: alice/main"), Some("alice"), true).unwrap());
         assert!(!in_default_view(&inputs, "open", &fm("id: T-1\ncreated_by: bob/main"), Some("alice"), true).unwrap());
+        // 이름을 바꾸기 앞에 끝난 티켓도 같은 task 의 것이다.
+        let done = fm("id: T-1\nclaimed_by: alice/old");
+        let names = ["main".to_string(), "old".to_string()];
+        assert!(!in_default_view(&inputs, "done", &with_task_now(done.clone(), &names[..1]), Some("alice"), true).unwrap());
+        assert!(in_default_view(&inputs, "done", &with_task_now(done, &names), Some("alice"), true).unwrap());
         assert!(!in_default_view(&inputs, "open", &fm("id: T-1\ncreated_by: alice/other"), Some("alice"), true).unwrap());
         assert!(in_default_view(&inputs, "claimed", &fm("id: T-1\nclaimed_by: alice/main"), Some("alice"), true).unwrap());
     }

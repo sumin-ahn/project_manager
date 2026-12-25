@@ -31,6 +31,7 @@ use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::display;
 use pm_infra::pool_store::read_records;
 use pm_infra::record_push::{push_record, receive, require_shared_ticket, Place, Planned};
+use pm_infra::rename::{share_names, Slots};
 use pm_infra::regression::{full_tests, judged, subject, NoSubject, Ran, Shown, Subject};
 use pm_infra::session_board::{committed_review_stage, TicketFacts};
 use pm_infra::session_commit::with_slot_lock;
@@ -247,7 +248,10 @@ pub(crate) fn settle(ctx: &Ctx, result: Result<Exit, PmError>, interrupted: &dyn
 /// 종결 본체(종료 코드는 `settle` 이 정한다).
 pub(crate) fn run_close(ctx: &Ctx, request: &CloseRequest, interrupted: &dyn Fn() -> bool) -> Result<Exit, PmError> {
     let out = ctx.out;
+    let mut _names = None;
     if !request.dry_run {
+        let Some(held) = share_names(ctx, &names_of(ctx, request.cluster)?, interrupted)? else { return Ok(Exit::Interrupted) };
+        _names = Some(held);
         // 다른 PC 가 적은 라운드와 시험의 실패를 받고 판정한다.
         receive(ctx, Place::Board)?;
     }
@@ -283,6 +287,16 @@ pub(crate) fn run_close(ctx: &Ctx, request: &CloseRequest, interrupted: &dyn Fn(
         }
     };
     Closer { ctx, cluster: request.cluster, task: request.task, dry_run: request.dry_run, interrupted, declared, live, code, tested: RefCell::default() }.run()
+}
+
+/// 이름 잠금을 쥘 슬롯. 작업 트리를 찾지 못하는 까닭은 종결이 멤버를 읽은 뒤 스스로 말한다.
+fn names_of(ctx: &Ctx, cluster: &str) -> Result<Slots, PmError> {
+    let (quiet, _) = Out::capture();
+    let slot = match resolve_code_tree(&ctx.home, ctx.git, cluster, &quiet) {
+        Ok(Ok(tree)) => slot_at(ctx, &tree)?.map(|(slot, _)| slot),
+        _ => None,
+    };
+    Ok(Slots::from([slot]))
 }
 
 /// 그 티켓이 놓인 board 상태(없으면 None). 조회 실패는 엔진 오류다.

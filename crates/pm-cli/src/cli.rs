@@ -4,6 +4,7 @@
 //! 값을 받는 인자는 모두 `-` 로 시작하는 수를 값으로 받는다(공통 규칙). `--slot` 은 Python `int()` 처럼 읽는다(`py_int`).
 
 use crate::config_cli::{self, ConfigCommand, WorktreeCommand};
+use crate::rename_cmd::{dry_run_flag, json_flag};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use pm_core::engine_place_rules::CommandBranch;
 use pm_core::exit::Exit;
@@ -128,19 +129,18 @@ pub enum IdeaCommand {
 }
 
 pub struct ReidArgs {
-    pub old_id: String,
-    pub new_id: String,
-    pub task: Option<String>,
+    pub pairs: Vec<String>,
     pub user_ack: Option<String>,
     pub dry_run: bool,
+    pub json: bool,
 }
 
 pub enum PrefixCommand {
     List,
-    Rename { src: String, dst: String, user_ack: Option<String>, dry_run: bool },
-    Strip { prefix: String, dry_run: bool },
-    Merge { sources: Vec<String>, into: String, user_ack: Option<String>, reorder_chronological: bool, dry_run: bool },
-    Delete { prefix: String, dry_run: bool },
+    Rename { src: String, dst: String, user_ack: Option<String>, dry_run: bool, json: bool },
+    Strip { prefix: String, dry_run: bool, json: bool },
+    Merge { sources: Vec<String>, into: String, user_ack: Option<String>, reorder_chronological: bool, dry_run: bool, json: bool },
+    Delete { prefix: String, dry_run: bool, json: bool },
 }
 
 /// `cluster new` 의 인자.
@@ -632,12 +632,18 @@ fn r210_subcommands() -> Vec<Command> {
     )
     .about("할지 말지 정하지 않은 생각을 적어 둔다.");
     let reid = Command::new("reid")
-        .about("티켓의 번호를 바꾸고, 그 번호를 적은 링크를 모두 고친다.")
-        .arg(value("old_id").value_name("OLD-ID").required(true).help("지금 번호. 예: T-0012"))
-        .arg(value("new_id").value_name("NEW-ID").required(true).help("새 번호. 쓰지 않은 것. 예: T-pay-0012"))
-        .arg(task())
-        .arg(user_ack())
-        .arg(dry_run());
+        .about("티켓의 번호를 바꾸고, 그 번호를 적은 곳을 모두 고친다.")
+        .arg(
+            value("pairs")
+                .value_name("지금 번호=새 번호")
+                .required(true)
+                .num_args(1..)
+                .action(ArgAction::Append)
+                .help("지금 번호=새 번호. 여럿이면 띄어 적는다. 예: T-0012=T-0112, T-0012..T-0014=T-0112, T-0012=T-0015 T-0015=T-0012"),
+        )
+        .arg(user_ack().help("새 접두가 생길 때 사용자가 확인한 그 접두"))
+        .arg(dry_run_flag())
+        .arg(json_flag());
     let prefix = group(
         "prefix",
         vec![
@@ -647,16 +653,18 @@ fn r210_subcommands() -> Vec<Command> {
                 .arg(value("src").required(true).help("지금 접두. 접두가 없는 티켓은 none"))
                 .arg(value("dst").required(true).help("새 접두. none 이면 접두를 없앤다"))
                 .arg(user_ack())
-                .arg(dry_run()),
-            Command::new("strip").about("접두를 없앤다. 번호는 그대로다.").arg(value("prefix").required(true).help("없앨 접두")).arg(dry_run()),
+                .arg(dry_run_flag())
+                .arg(json_flag()),
+            Command::new("strip").about("접두를 없앤다. 번호는 그대로다.").arg(value("prefix").required(true).help("없앨 접두")).arg(dry_run_flag()).arg(json_flag()),
             Command::new("merge")
                 .about("여러 접두의 티켓을 만든 차례대로 한 접두로 옮기고 번호를 다시 매긴다.")
                 .arg(value("sources").required(true).num_args(1..).action(ArgAction::Append).help("옮길 접두. 여럿이면 띄어 적는다"))
                 .arg(value("into").long("into").required(true).help("받는 접두"))
                 .arg(user_ack())
                 .arg(flag("reorder_chronological", "reorder-chronological").help("받는 접두에 있던 티켓까지 만든 차례로 번호를 모두 다시 매긴다"))
-                .arg(dry_run()),
-            Command::new("delete").about("티켓이 없는 접두의 등록을 지운다.").arg(value("prefix").required(true).help("지울 접두")).arg(dry_run()),
+                .arg(dry_run_flag())
+                .arg(json_flag()),
+            Command::new("delete").about("티켓이 없는 접두의 등록을 지운다.").arg(value("prefix").required(true).help("지울 접두")).arg(dry_run_flag()).arg(json_flag()),
         ],
     )
     .about("티켓 번호의 접두(`T-pay-0012` 의 `pay`)를 보고 바꾼다.");
@@ -695,11 +703,10 @@ fn parse_r210(name: &str, m: &ArgMatches) -> Option<BoardCommand> {
             })
         }
         "reid" => BoardCommand::Reid(ReidArgs {
-            old_id: required(m, "old_id"),
-            new_id: required(m, "new_id"),
-            task: text(m, "task"),
+            pairs: m.get_many::<String>("pairs").expect("clap 이 확인한 필수 인자").cloned().collect(),
             user_ack: text(m, "user_ack"),
             dry_run: m.get_flag("dry_run"),
+            json: m.get_flag("json"),
         }),
         "prefix" => {
             let (leaf, m) = m.subcommand().expect("prefix 의 하위 명령은 필수");
@@ -710,16 +717,18 @@ fn parse_r210(name: &str, m: &ArgMatches) -> Option<BoardCommand> {
                     dst: required(m, "dst"),
                     user_ack: text(m, "user_ack"),
                     dry_run: m.get_flag("dry_run"),
+                    json: m.get_flag("json"),
                 },
-                "strip" => PrefixCommand::Strip { prefix: required(m, "prefix"), dry_run: m.get_flag("dry_run") },
+                "strip" => PrefixCommand::Strip { prefix: required(m, "prefix"), dry_run: m.get_flag("dry_run"), json: m.get_flag("json") },
                 "merge" => PrefixCommand::Merge {
                     sources: m.get_many::<String>("sources").expect("clap 이 확인한 필수 인자").cloned().collect(),
                     into: required(m, "into"),
                     user_ack: text(m, "user_ack"),
                     reorder_chronological: m.get_flag("reorder_chronological"),
                     dry_run: m.get_flag("dry_run"),
+                    json: m.get_flag("json"),
                 },
-                "delete" => PrefixCommand::Delete { prefix: required(m, "prefix"), dry_run: m.get_flag("dry_run") },
+                "delete" => PrefixCommand::Delete { prefix: required(m, "prefix"), dry_run: m.get_flag("dry_run"), json: m.get_flag("json") },
                 other => unreachable!("정의하지 않은 prefix 하위 명령: {other}"),
             })
         }
@@ -948,7 +957,7 @@ mod tests {
             ("promote", &[], &["T-NNNN"]),
             ("promote-scope", &["to"], &["file"]),
             ("idea", &[], &[]),
-            ("reid", &["dry-run", "task", "user-ack"], &["OLD-ID", "NEW-ID"]),
+            ("reid", &["dry-run", "json", "user-ack"], &["지금 번호=새 번호"]),
             ("prefix", &[], &[]),
             ("lint", &["blocking"], &[]),
             ("refresh", &[], &[]),
@@ -1175,7 +1184,7 @@ mod tests {
     }
     // ── R2-10 하위 명령(설계 "인자 해석" 절, 실측 6 의 Python 값) ──
 
-    const R210_OK: [(&[&str], &str); 53] = [
+    const R210_OK: [(&[&str], &str); 51] = [
         (&["new", "제목", "--task", "t1"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=\"t1\";tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
         (&["new", "제목", "--to", "a.py"], "cmd=\"new\";depends=null;design=null;estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=\"a.py\";user=null;user_ack=null"),
         (&["new", "제목", "--des", "done"], "cmd=\"new\";depends=null;design=\"done\";estimate=\"small\";prefix=null;repo=null;slot=null;tag=null;task=null;tier=\"normal\";title=\"제목\";touches=null;user=null;user_ack=null"),
@@ -1209,26 +1218,24 @@ mod tests {
         (&["idea", "new", "제목", "--tag", "x,y"], "cmd=\"idea\";idea_cmd=\"new\";tag=\"x,y\";text=null;title=\"제목\""),
         (&["idea", "promote", "0001"], "cmd=\"idea\";id=\"0001\";idea_cmd=\"promote\""),
         (&["idea", "kill", "-1"], "cmd=\"idea\";id=\"-1\";idea_cmd=\"kill\""),
-        (&["reid", "T-0001", "T-0100"], "cmd=\"reid\";dry_run=false;new_id=\"T-0100\";old_id=\"T-0001\";task=null;user_ack=null"),
-        (&["reid", "T-0001", "T-0100", "--t", "t1"], "cmd=\"reid\";dry_run=false;new_id=\"T-0100\";old_id=\"T-0001\";task=\"t1\";user_ack=null"),
-        (&["reid", "T-0001", "T-0100", "--u", "abc"], "cmd=\"reid\";dry_run=false;new_id=\"T-0100\";old_id=\"T-0001\";task=null;user_ack=\"abc\""),
-        (&["reid", "T-0001", "T-0100", "--d"], "cmd=\"reid\";dry_run=true;new_id=\"T-0100\";old_id=\"T-0001\";task=null;user_ack=null"),
-        (&["reid", "T-0001", "-1"], "cmd=\"reid\";dry_run=false;new_id=\"-1\";old_id=\"T-0001\";task=null;user_ack=null"),
+        (&["reid", "T-0001=T-0100"], "cmd=\"reid\";dry_run=false;json=false;pairs=[\"T-0001=T-0100\"];user_ack=null"),
+        (&["reid", "T-0001=T-0100", "T-0002=T-0101", "--u", "abc"], "cmd=\"reid\";dry_run=false;json=false;pairs=[\"T-0001=T-0100\",\"T-0002=T-0101\"];user_ack=\"abc\""),
+        (&["reid", "T-0001", "T-0100", "--d", "--j"], "cmd=\"reid\";dry_run=true;json=true;pairs=[\"T-0001\",\"T-0100\"];user_ack=null"),
         (&["prefix", "list"], "cmd=\"prefix\";prefix_cmd=\"list\""),
-        (&["prefix", "rename", "abc", "xyz"], "cmd=\"prefix\";dry_run=false;dst=\"xyz\";prefix_cmd=\"rename\";src=\"abc\";user_ack=null"),
-        (&["prefix", "rename", "abc", "xyz", "--d"], "cmd=\"prefix\";dry_run=true;dst=\"xyz\";prefix_cmd=\"rename\";src=\"abc\";user_ack=null"),
-        (&["prefix", "rename", "abc", "xyz", "--u", "xyz"], "cmd=\"prefix\";dry_run=false;dst=\"xyz\";prefix_cmd=\"rename\";src=\"abc\";user_ack=\"xyz\""),
-        (&["prefix", "strip", "abc"], "cmd=\"prefix\";dry_run=false;prefix=\"abc\";prefix_cmd=\"strip\""),
-        (&["prefix", "merge", "a", "--into", "b"], "cmd=\"prefix\";dry_run=false;into=\"b\";prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"a\"];user_ack=null"),
-        (&["prefix", "merge", "a", "b", "c", "--into", "d"], "cmd=\"prefix\";dry_run=false;into=\"d\";prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"a\",\"b\",\"c\"];user_ack=null"),
-        (&["prefix", "merge", "a", "--i", "b"], "cmd=\"prefix\";dry_run=false;into=\"b\";prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"a\"];user_ack=null"),
-        (&["prefix", "merge", "a", "--into", "b", "--r"], "cmd=\"prefix\";dry_run=false;into=\"b\";prefix_cmd=\"merge\";reorder_chronological=true;sources=[\"a\"];user_ack=null"),
-        (&["prefix", "merge", "a", "--into", "b", "--re"], "cmd=\"prefix\";dry_run=false;into=\"b\";prefix_cmd=\"merge\";reorder_chronological=true;sources=[\"a\"];user_ack=null"),
-        (&["prefix", "merge", "a", "--into", "b", "--into", "c"], "cmd=\"prefix\";dry_run=false;into=\"c\";prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"a\"];user_ack=null"),
-        (&["prefix", "merge", "-1", "--into", "b"], "cmd=\"prefix\";dry_run=false;into=\"b\";prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"-1\"];user_ack=null"),
-        (&["prefix", "delete", "abc"], "cmd=\"prefix\";dry_run=false;prefix=\"abc\";prefix_cmd=\"delete\""),
-        (&["prefix", "delete", "abc", "--dry-run"], "cmd=\"prefix\";dry_run=true;prefix=\"abc\";prefix_cmd=\"delete\""),
-        (&["prefix", "rename", "abc", "xyz", "--dry-run", "--dry-run"], "cmd=\"prefix\";dry_run=true;dst=\"xyz\";prefix_cmd=\"rename\";src=\"abc\";user_ack=null"),
+        (&["prefix", "rename", "abc", "xyz"], "cmd=\"prefix\";dry_run=false;dst=\"xyz\";json=false;prefix_cmd=\"rename\";src=\"abc\";user_ack=null"),
+        (&["prefix", "rename", "abc", "xyz", "--d"], "cmd=\"prefix\";dry_run=true;dst=\"xyz\";json=false;prefix_cmd=\"rename\";src=\"abc\";user_ack=null"),
+        (&["prefix", "rename", "abc", "xyz", "--u", "xyz"], "cmd=\"prefix\";dry_run=false;dst=\"xyz\";json=false;prefix_cmd=\"rename\";src=\"abc\";user_ack=\"xyz\""),
+        (&["prefix", "strip", "abc"], "cmd=\"prefix\";dry_run=false;json=false;prefix=\"abc\";prefix_cmd=\"strip\""),
+        (&["prefix", "merge", "a", "--into", "b"], "cmd=\"prefix\";dry_run=false;into=\"b\";json=false;prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"a\"];user_ack=null"),
+        (&["prefix", "merge", "a", "b", "c", "--into", "d"], "cmd=\"prefix\";dry_run=false;into=\"d\";json=false;prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"a\",\"b\",\"c\"];user_ack=null"),
+        (&["prefix", "merge", "a", "--i", "b"], "cmd=\"prefix\";dry_run=false;into=\"b\";json=false;prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"a\"];user_ack=null"),
+        (&["prefix", "merge", "a", "--into", "b", "--r"], "cmd=\"prefix\";dry_run=false;into=\"b\";json=false;prefix_cmd=\"merge\";reorder_chronological=true;sources=[\"a\"];user_ack=null"),
+        (&["prefix", "merge", "a", "--into", "b", "--re"], "cmd=\"prefix\";dry_run=false;into=\"b\";json=false;prefix_cmd=\"merge\";reorder_chronological=true;sources=[\"a\"];user_ack=null"),
+        (&["prefix", "merge", "a", "--into", "b", "--into", "c"], "cmd=\"prefix\";dry_run=false;into=\"c\";json=false;prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"a\"];user_ack=null"),
+        (&["prefix", "merge", "-1", "--into", "b"], "cmd=\"prefix\";dry_run=false;into=\"b\";json=false;prefix_cmd=\"merge\";reorder_chronological=false;sources=[\"-1\"];user_ack=null"),
+        (&["prefix", "delete", "abc"], "cmd=\"prefix\";dry_run=false;json=false;prefix=\"abc\";prefix_cmd=\"delete\""),
+        (&["prefix", "delete", "abc", "--dry-run"], "cmd=\"prefix\";dry_run=true;json=false;prefix=\"abc\";prefix_cmd=\"delete\""),
+        (&["prefix", "rename", "abc", "xyz", "--dry-run", "--dry-run"], "cmd=\"prefix\";dry_run=true;dst=\"xyz\";json=false;prefix_cmd=\"rename\";src=\"abc\";user_ack=null"),
     ];
     const R210_ERRORS: [&[&str]; 51] = [
         &["new", "제목", "--t", "t1"],
@@ -1265,12 +1272,12 @@ mod tests {
         &["idea", "show", "0001"],
         &["idea", "pro", "0001"],
         &["idea", "new", "제목", "--task", "t1"],
-        &["reid", "T-0001"],
         &["reid"],
-        &["reid", "T-0001", "T-0100", "--dry-run=1"],
-        &["reid", "T-0001", "T-0100", "--repo", "code"],
-        &["reid", "T-0001", "T-0100", "--slot", "1"],
-        &["reid", "T-0001", "T-0100", "x"],
+        &["reid", "T-0001=T-0100", "--dry-run=1"],
+        &["reid", "T-0001=T-0100", "--repo", "code"],
+        &["reid", "T-0001=T-0100", "--task", "main"],
+        &["reid", "T-0001=T-0100", "--json"],
+        &["prefix", "delete", "abc", "--json"],
         &["prefix"],
         &["prefix", "list", "x"],
         &["prefix", "rename", "abc"],
@@ -1331,40 +1338,43 @@ mod tests {
             }
             BoardCommand::Reid(a) => vec![
                 ("cmd", json(Some("reid"))),
-                ("old_id", json(Some(&a.old_id))),
-                ("new_id", json(Some(&a.new_id))),
-                ("task", json(a.task.as_deref())),
+                ("pairs", format!("[{}]", a.pairs.iter().map(|pair| json(Some(pair))).collect::<Vec<_>>().join(","))),
                 ("user_ack", json(a.user_ack.as_deref())),
                 ("dry_run", flag_text(a.dry_run)),
+                ("json", flag_text(a.json)),
             ],
             BoardCommand::Prefix(prefix) => {
                 let mut pairs = vec![("cmd", json(Some("prefix")))];
                 match prefix {
                     PrefixCommand::List => pairs.push(("prefix_cmd", json(Some("list")))),
-                    PrefixCommand::Rename { src, dst, user_ack, dry_run } => pairs.extend([
+                    PrefixCommand::Rename { src, dst, user_ack, dry_run, json: as_json } => pairs.extend([
                         ("prefix_cmd", json(Some("rename"))),
                         ("src", json(Some(src))),
                         ("dst", json(Some(dst))),
                         ("user_ack", json(user_ack.as_deref())),
                         ("dry_run", flag_text(*dry_run)),
+                        ("json", flag_text(*as_json)),
                     ]),
-                    PrefixCommand::Strip { prefix, dry_run } => pairs.extend([
+                    PrefixCommand::Strip { prefix, dry_run, json: as_json } => pairs.extend([
                         ("prefix_cmd", json(Some("strip"))),
                         ("prefix", json(Some(prefix))),
                         ("dry_run", flag_text(*dry_run)),
+                        ("json", flag_text(*as_json)),
                     ]),
-                    PrefixCommand::Merge { sources, into, user_ack, reorder_chronological, dry_run } => pairs.extend([
+                    PrefixCommand::Merge { sources, into, user_ack, reorder_chronological, dry_run, json: as_json } => pairs.extend([
                         ("prefix_cmd", json(Some("merge"))),
                         ("sources", format!("[{}]", sources.iter().map(|s| json(Some(s))).collect::<Vec<_>>().join(","))),
                         ("into", json(Some(into))),
                         ("user_ack", json(user_ack.as_deref())),
                         ("reorder_chronological", flag_text(*reorder_chronological)),
                         ("dry_run", flag_text(*dry_run)),
+                        ("json", flag_text(*as_json)),
                     ]),
-                    PrefixCommand::Delete { prefix, dry_run } => pairs.extend([
+                    PrefixCommand::Delete { prefix, dry_run, json: as_json } => pairs.extend([
                         ("prefix_cmd", json(Some("delete"))),
                         ("prefix", json(Some(prefix))),
                         ("dry_run", flag_text(*dry_run)),
+                        ("json", flag_text(*as_json)),
                     ]),
                 }
                 pairs
@@ -1375,7 +1385,7 @@ mod tests {
         pairs.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(";")
     }
 
-    /// 해석이 성공하는 실측 사례 53개 — 값이 Python argparse 와 같다(앞부분 일치, 반복은 마지막 값, 빈 값, `-` 로 시작하는 수).
+    /// 해석이 성공하는 사례 51개 — 값이 argparse 와 같다(앞부분 일치, 반복은 마지막 값, 빈 값, `-` 로 시작하는 수).
     #[test]
     fn r210_values_match_python_measurements() {
         for (args, want) in R210_OK {
@@ -1419,10 +1429,10 @@ mod tests {
             ("idea", "promote", &[], &["id"]),
             ("idea", "kill", &[], &["id"]),
             ("prefix", "list", &[], &[]),
-            ("prefix", "rename", &["dry-run", "user-ack"], &["src", "dst"]),
-            ("prefix", "strip", &["dry-run"], &["prefix"]),
-            ("prefix", "merge", &["dry-run", "into", "reorder-chronological", "user-ack"], &["sources"]),
-            ("prefix", "delete", &["dry-run"], &["prefix"]),
+            ("prefix", "rename", &["dry-run", "json", "user-ack"], &["src", "dst"]),
+            ("prefix", "strip", &["dry-run", "json"], &["prefix"]),
+            ("prefix", "merge", &["dry-run", "into", "json", "reorder-chronological", "user-ack"], &["sources"]),
+            ("prefix", "delete", &["dry-run", "json"], &["prefix"]),
         ];
         for (group, name, options, positional) in table {
             let sub = leaf(group, name);

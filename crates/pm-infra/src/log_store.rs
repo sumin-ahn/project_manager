@@ -38,12 +38,12 @@ pub fn next_archive_index(archive_dir: &Path) -> Result<u32, EngineError> {
 /// 보관 폴더 이름.
 pub const ARCHIVE_DIR_NAME: &str = "archive";
 
-/// 이 task 의 다음 차수 — `current` 와 보관 조각에 있는 인계 머리 가운데 가장 큰 차수 + 1. 없으면 1.
-pub fn next_task_session(home: &Home, task: &str, current: &str) -> Result<u64, PmError> {
-    let mut highest = task_log_highest_session(current, task)?;
+/// 이 task(지금 이름과 지난 이름들)의 다음 차수 — `current` 와 보관 조각에 있는 인계 머리 가운데 가장 큰 차수 + 1. 없으면 1.
+pub fn next_task_session(home: &Home, names: &[String], current: &str) -> Result<u64, PmError> {
+    let mut highest = task_log_highest_session(current, names)?;
     let archive = log_file(home).with_file_name(ARCHIVE_DIR_NAME);
     for name in glob_names(&archive, ARCHIVE_SLICE_PATTERN)? {
-        highest = highest.max(task_log_highest_session(&read_text(&archive.join(name)).map_err(EngineError::from)?, task)?);
+        highest = highest.max(task_log_highest_session(&read_text(&archive.join(name)).map_err(EngineError::from)?, names)?);
     }
     Ok(highest.unwrap_or(0) + 1)
 }
@@ -139,14 +139,14 @@ pub(crate) mod tests {
         let d = TempDir::new();
         let home = crate::paths::home_at(d.path(), None, None).unwrap();
         let head = |number: u64, task: &str| format!("## [2026-12-01] handoff | PM {number}차 (task:{task}) → 다음 PM 세션\n");
-        assert_eq!(next_task_session(&home, "main", "").unwrap(), 1);
-        assert_eq!(next_task_session(&home, "main", &format!("{}{}", head(3, "main"), head(9, "doc"))).unwrap(), 4);
+        assert_eq!(next_task_session(&home, &["main".to_string()], "").unwrap(), 1);
+        assert_eq!(next_task_session(&home, &["main".to_string()], &format!("{}{}", head(3, "main"), head(9, "doc"))).unwrap(), 4);
         let archive = log_file(&home).with_file_name(ARCHIVE_DIR_NAME);
         std::fs::create_dir_all(&archive).unwrap();
         std::fs::write(archive.join("0001-a.md"), head(12, "main")).unwrap();
-        assert_eq!(next_task_session(&home, "main", &head(3, "main")).unwrap(), 13);
+        assert_eq!(next_task_session(&home, &["main".to_string()], &head(3, "main")).unwrap(), 13);
         std::fs::write(archive.join("0002-b.md"), b"\xff").unwrap();
-        assert!(next_task_session(&home, "main", "").is_err());
+        assert!(next_task_session(&home, &["main".to_string()], "").is_err());
     }
 
     #[test]

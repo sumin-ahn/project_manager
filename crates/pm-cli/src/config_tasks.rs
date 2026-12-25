@@ -73,6 +73,7 @@ pub(crate) fn task_new(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
     ctx.out.line(&format!("✓ task 생성: {quoted} (닫힘 · 슬롯 0) — 정체성만 만들었다(세션 묶기 없음)."));
     ctx.out.line(&format!("  다음 진입: `{entry} --task {name}` (이 정체성을 재개로 이어받는다)."));
     ctx.out.line(&format!("  슬롯 대여: `pm config alloc <repo> --task {name}` · prefix 지정: `pm config task prefix {name} <p>`."));
+    ctx.out.line(&format!("  이름을 바꾸려면 `pm config task rename {name} <새 이름>`"));
     Ok(Exit::Success)
 }
 
@@ -406,7 +407,7 @@ mod tests {
         assert_eq!(
             out,
             "✓ task 생성: 'job' (닫힘 · 슬롯 0) — 정체성만 만들었다(세션 묶기 없음).\n  다음 진입: `/pm-bootstrap --task job` (이 정체성을 재개로 \
-             이어받는다).\n  슬롯 대여: `pm config alloc <repo> --task job` · prefix 지정: `pm config task prefix job <p>`.\n"
+             이어받는다).\n  슬롯 대여: `pm config alloc <repo> --task job` · prefix 지정: `pm config task prefix job <p>`.\n  이름을 바꾸려면 `pm config task rename job <새 이름>`\n"
         );
         assert_eq!(
             pm_pycompat::pyjson::dumps(&tasks_json(&home), pm_pycompat::pyjson::JsonLayout::OneLine),

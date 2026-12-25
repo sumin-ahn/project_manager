@@ -56,10 +56,14 @@ pub fn handoff_entry(task: &str, number: u64, date: &str, text: &str, facts: &Ha
     build_log_entry("handoff", None, &title, &format!("{}\n\n{}", text.trim_matches('\n'), lines.join("\n")), date)
 }
 
+fn is_one(names: &[String], task: &str) -> bool {
+    names.iter().any(|name| name == task)
+}
+
 /// 이 task 의 마지막 인계 항목의 자리와 차수.
-fn last_of_task(entries: &[(&str, &str)], task: &str) -> Result<Option<(usize, u64)>, EngineError> {
+fn last_of_task(entries: &[(&str, &str)], names: &[String]) -> Result<Option<(usize, u64)>, EngineError> {
     let found = entries.iter().enumerate().rev().find_map(|(index, (_, entry))| {
-        let caps = task_handoff_header_re().captures(entry).filter(|caps| caps.get(0).is_some_and(|whole| whole.start() == 0) && &caps["task"] == task)?;
+        let caps = task_handoff_header_re().captures(entry).filter(|caps| caps.get(0).is_some_and(|whole| whole.start() == 0) && is_one(names, &caps["task"]))?;
         Some((index, caps["num"].to_string()))
     });
     found.map(|(index, digits)| Ok((index, session_number(&digits)?))).transpose()
@@ -75,11 +79,11 @@ pub struct LastHandoff {
     pub finished: Vec<String>,
 }
 
-/// 이 task 의 마지막 인계 항목.
-pub fn last_handoff(log: &str, task: &str) -> Result<Option<LastHandoff>, EngineError> {
+/// 이 task 의 마지막 인계 항목. `names` 는 지금 이름과 지난 이름들이다.
+pub fn last_handoff(log: &str, names: &[String]) -> Result<Option<LastHandoff>, EngineError> {
     let log = normalized_newlines(log);
     let (_, entries) = split_entries(&log);
-    let Some((index, number)) = last_of_task(&entries, task)? else { return Ok(None) };
+    let Some((index, number)) = last_of_task(&entries, names)? else { return Ok(None) };
     let body = entries[index].1.split_once('\n').map_or("", |(_, body)| body);
     let (text, facts) = body.rsplit_once(&format!("\n{FINISHED_LINE}")).unwrap_or((body, NONE));
     let finished = facts.lines().next().unwrap_or(NONE);
@@ -95,13 +99,13 @@ fn ticket_head_re() -> &'static Regex {
 
 /// 마지막 인계 뒤에(없으면 처음부터) 이 task 의 꼬리표로 적힌 티켓의 번호. 나온 차례이고 중복이 없다. `current.md` 만 읽는다. 옮긴 항목은 남은
 /// 항목보다 앞선 것이라 볼 일이 없다.
-pub fn tickets_after_handoff(log: &str, task: &str) -> Result<Vec<String>, EngineError> {
+pub fn tickets_after_handoff(log: &str, names: &[String]) -> Result<Vec<String>, EngineError> {
     let (_, entries) = split_entries(log);
-    let after = last_of_task(&entries, task)?.map_or(0, |(index, _)| index + 1);
+    let after = last_of_task(&entries, names)?.map_or(0, |(index, _)| index + 1);
     let mut found: Vec<String> = Vec::new();
     for (_, entry) in &entries[after..] {
         let Some(caps) = entry.lines().next().and_then(|head| ticket_head_re().captures(head)) else { continue };
-        if &caps["task"] == task && !found.iter().any(|id| *id == caps["id"]) {
+        if is_one(names, &caps["task"]) && !found.iter().any(|id| *id == caps["id"]) {
             found.push(caps["id"].to_string());
         }
     }
@@ -113,6 +117,10 @@ mod tests {
     use super::*;
 
     const TEXT: &str = "다음: T-0018 을 맡긴다.\n\n- 사용자가 정할 것: 만료 기준";
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
 
     fn facts() -> HandoffFacts {
         let of = |items: &[&str]| items.iter().map(|item| item.to_string()).collect::<Vec<_>>();
@@ -135,10 +143,10 @@ mod tests {
         );
         assert_eq!(split_entries(&entry).1.len(), 1);
         for text in [entry.clone(), entry.replace('\n', "\r\n")] {
-            assert_eq!(last_handoff(&text, "main").unwrap(), Some(LastHandoff { number: 53, text: TEXT.to_string(), finished: facts().finished }));
+            assert_eq!(last_handoff(&text, &names(&["main"])).unwrap(), Some(LastHandoff { number: 53, text: TEXT.to_string(), finished: facts().finished }));
         }
         let empty = handoff_entry("main", 1, "2026-12-24", TEXT, &HandoffFacts::default());
-        assert_eq!(last_handoff(&empty, "main").unwrap().unwrap().finished, Vec::<String>::new());
+        assert_eq!(last_handoff(&empty, &names(&["main"])).unwrap().unwrap().finished, Vec::<String>::new());
         assert!(empty.ends_with("\n\n- 끝난 티켓: 없음\n- 열린 티켓: 없음\n- 열린 할 일: 없음\n"), "{empty}");
     }
 
@@ -169,10 +177,14 @@ mod tests {
             head("fix", "T-a-004", "main"),
             head("fix", "T-0002", "main")
         );
-        assert_eq!(tickets_after_handoff(&log, "main").unwrap(), ["T-0002", "T-a-004"]);
-        assert_eq!(tickets_after_handoff(&log, "doc").unwrap(), Vec::<String>::new());
-        assert_eq!(tickets_after_handoff(&head("feat", "T-0001", "new"), "new").unwrap(), ["T-0001"]);
-        assert_eq!(last_handoff(&log, "main").unwrap(), Some(LastHandoff { number: 7, text: "- <!-- PM: 채울 것 -->".to_string(), finished: Vec::new() }));
-        assert_eq!(last_handoff(&log, "ma").unwrap(), None);
+        assert_eq!(tickets_after_handoff(&log, &names(&["main"])).unwrap(), ["T-0002", "T-a-004"]);
+        // 이름을 바꾼 task. 앞 이름의 인계 뒤에 두 이름으로 적힌 티켓을 센다.
+        assert_eq!(tickets_after_handoff(&format!("{log}{}", head("feat", "T-0005", "coupon")), &names(&["coupon", "main"])).unwrap(), ["T-0002", "T-a-004", "T-0005"]);
+        assert_eq!(last_handoff(&log, &names(&["coupon", "main"])).unwrap().unwrap().number, 7);
+        assert_eq!(last_handoff(&log, &names(&["coupon"])).unwrap(), None);
+        assert_eq!(tickets_after_handoff(&log, &names(&["doc"])).unwrap(), Vec::<String>::new());
+        assert_eq!(tickets_after_handoff(&head("feat", "T-0001", "new"), &names(&["new"])).unwrap(), ["T-0001"]);
+        assert_eq!(last_handoff(&log, &names(&["main"])).unwrap(), Some(LastHandoff { number: 7, text: "- <!-- PM: 채울 것 -->".to_string(), finished: Vec::new() }));
+        assert_eq!(last_handoff(&log, &names(&["ma"])).unwrap(), None);
     }
 }

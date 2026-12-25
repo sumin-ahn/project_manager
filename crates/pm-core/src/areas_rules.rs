@@ -347,13 +347,13 @@ pub fn origin_has_secret_userinfo(url: &str) -> bool {
     ORIGIN_SCHEMES_WITH_SECRET_USERINFO.contains(&scheme.as_str()) && netloc.contains('@')
 }
 
-/// `_areas_clear_prefix_cell` 의 글 몫 — 첫 표 행을 머리로 보고 `prefix` 칸이 `prefix` 와 정확히 같은 행의 그 칸을 비운다.
-/// 바꾼 행은 `| 칸 | … |` 로 다시 쓰고 그 밖의 줄은 그대로 둔다. 바꾼 행이 있으면 줄을 `\n` 으로 다시 잇고(원래 끝 줄바꿈이
-/// 있으면 붙인다) 없으면 글 그대로다. 입력은 줄바꿈을 `\n` 으로 번역해 읽은 글이다. 돌려주는 수는 비운 행 수다.
-pub fn clear_prefix_cell_text(text: &str, prefix: &str) -> (String, usize) {
+/// 첫 표 행을 머리로 보고 `prefix` 칸마다 `new` 를 불러, 값을 주면 그 칸을 바꾼다. 바꾼 행은 `| 칸 | … |` 로 다시 쓰고 그 밖의 줄은 그대로
+/// 둔다. 바꾼 행이 있으면 줄을 `\n` 으로 다시 잇고(원래 끝 줄바꿈이 있으면 붙인다) 없으면 글 그대로다. 입력은 줄바꿈을 `\n` 으로 번역해 읽은
+/// 글이다. 돌려주는 수는 바꾼 행 수다.
+pub fn replace_prefix_cells(text: &str, new: impl Fn(&str) -> Option<String>) -> (String, usize) {
     let mut header_seen = false;
     let mut prefix_index: Option<usize> = None;
-    let mut cleared = 0;
+    let mut changed = 0;
     let mut out: Vec<String> = Vec::new();
     for line in pm_pycompat::pyfmt::py_splitlines(text, false) {
         let Some(mut cells) = split_areas_row(line) else {
@@ -366,20 +366,20 @@ pub fn clear_prefix_cell_text(text: &str, prefix: &str) -> (String, usize) {
             out.push(line.to_string());
             continue;
         }
-        match prefix_index {
-            Some(index) if index < cells.len() && cells[index] == prefix => {
-                cells[index].clear();
-                cleared += 1;
+        match prefix_index.and_then(|index| cells.get_mut(index)).and_then(|cell| Some((new(cell)?, cell))) {
+            Some((new, cell)) => {
+                *cell = new;
+                changed += 1;
                 out.push(format!("| {} |", cells.join(" | ")));
             }
-            _ => out.push(line.to_string()),
+            None => out.push(line.to_string()),
         }
     }
-    if cleared == 0 {
+    if changed == 0 {
         return (text.to_string(), 0);
     }
     let ending = if text.ends_with('\n') { "\n" } else { "" };
-    (format!("{}{ending}", out.join("\n")), cleared)
+    (format!("{}{ending}", out.join("\n")), changed)
 }
 
 #[cfg(test)]

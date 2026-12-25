@@ -103,6 +103,19 @@ pub struct Run {
     pub err: String,
 }
 
+/// 이름 바꾸기 명령을 미리보기로 먼저 부르고, 종료 코드와 `바꿀 것` 의 줄이 실행의 것과 같은지 본다. 돌려주는 것은 실행의 결과다.
+pub fn preview_then(run: impl Fn(&[&str]) -> Run, args: &[&str]) -> Run {
+    let shown = run(&[args, &["--dry-run"]].concat());
+    let done = run(args);
+    assert_eq!(shown.code, done.code, "{args:?}\n{shown:?}\n{done:?}");
+    if let Some(shown) = shown.out.strip_prefix("바꿀 것\n") {
+        let shown: Vec<&str> = shown.lines().filter(|line| !line.starts_with("실행: ") && !line.starts_with("  새 접두 ")).collect();
+        let done: Vec<&str> = done.out.split_once("바꾼 것\n").expect("실행의 결과다").1.lines().collect();
+        assert_eq!(shown, done[..shown.len()], "{args:?}");
+    }
+    done
+}
+
 /// 엔진·하네스·git 환경 변수를 지우고 작업 폴더 안 git 설정과 고정 작성자를 둔 명령.
 pub fn hermetic(program: &str, tmp: &Tmp) -> Command {
     let mut cmd = Command::new(program);

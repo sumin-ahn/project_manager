@@ -11,8 +11,8 @@ use crate::paths::{areas_file, display, resolve_lenient};
 use crate::record_push::Edits;
 use crate::stores::areas_rows;
 use pm_core::areas_rules::{
-    areas_new_file_text, areas_set_cell_text, origin_has_secret_userinfo, protected_branches, registered_repos, row_for_prefix,
-    row_for_repo, row_get, AreasCellError, AREAS_CELL_BREAKERS, AREAS_COLUMNS, SYMREF_BRANCH_PREFIX,
+    areas_new_file_text, areas_set_cell_text, origin_has_secret_userinfo, protected_branches, registered_repos, replace_prefix_cells,
+    row_for_prefix, row_for_repo, row_get, AreasCellError, AREAS_CELL_BREAKERS, AREAS_COLUMNS, SYMREF_BRANCH_PREFIX,
 };
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
@@ -91,6 +91,18 @@ pub fn set_cell(edits: &mut Edits, home: &Home, repo: &str, column: &str, value:
 }
 
 /// `_repo_protected(home, repo)` — 그 저장소의 보호 브랜치 목록(행 없음·칸 없음·빈 값이면 기본값).
+/// 접두 칸의 옛 접두를 새 접두로 바꾼다(None 이면 비운다). 대소문자는 가리지 않는다. 바꾼 행의 수(등록부가 없으면 0).
+pub fn rename_prefix_cells(edits: &mut Edits, home: &Home, prefixes: &[(String, Option<String>)]) -> Result<usize, PmError> {
+    let path = areas_file(home)?;
+    let Some(text) = edits.read_text(&path)?.filter(|_| !prefixes.is_empty()) else { return Ok(0) };
+    let moved = |cell: &str| prefixes.iter().find(|(old, _)| old.to_lowercase() == cell.to_lowercase()).map(|(_, new)| new.clone().unwrap_or_default());
+    let (new_text, changed) = replace_prefix_cells(&text, moved);
+    if changed > 0 {
+        edits.write_text(&path, &new_text)?;
+    }
+    Ok(changed)
+}
+
 pub fn repo_protected(home: &Home, repo: &str) -> Result<Vec<String>, EngineError> {
     Ok(protected_branches(row_for_repo(&areas_rows(home)?, repo)))
 }

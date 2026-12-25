@@ -628,11 +628,6 @@ pub fn task_todo_file(home: &Home, name: &str) -> PathBuf {
     task_dir(home, name).join("todo.json")
 }
 
-/// `_task_todo_lock_file` — 할 일 문서의 배타 잠금.
-pub fn task_todo_lock_file(home: &Home, name: &str) -> PathBuf {
-    task_dir(home, name).join("todo.lock")
-}
-
 /// `work_dir` — 슬롯 작업 폴더의 뿌리.
 pub fn work_dir(home: &Home) -> PathBuf {
     home.root.join("work")
@@ -744,6 +739,11 @@ pub fn agy_settings_file(home: &Home) -> PathBuf {
 pub fn slot_lock_file(home: &Home, slot: &str) -> PathBuf {
     let name = slot.rsplit('/').next().unwrap_or(slot);
     home.local_dir.join("slot-locks").join(format!("{name}.lock"))
+}
+
+/// 그 슬롯의 일과 이름 바꾸기의 차례를 정하는 잠금. 슬롯이 없는 일은 `none` 이다.
+pub fn names_lock_file(home: &Home, slot: Option<&str>) -> PathBuf {
+    slot_lock_file(home, slot.unwrap_or("none")).with_extension("names.lock")
 }
 
 /// 이 슬롯에서 리뷰 앞의 전체 시험을 돌리는 떼어 낸 프로세스가 쥐는 잠금.
@@ -1516,7 +1516,6 @@ mod tests {
         assert_eq!(tasks_dir(&home), local.join("tasks"));
         assert_eq!(task_dir(&home, "job"), local.join("tasks").join("job"));
         assert_eq!(task_todo_file(&home, "job"), local.join("tasks").join("job").join("todo.json"));
-        assert_eq!(task_todo_lock_file(&home, "job"), local.join("tasks").join("job").join("todo.lock"));
         assert_eq!(work_dir(&home), PathBuf::from("R").join("work"));
         assert_eq!(repos_dir(&home), PathBuf::from("R").join(".repos"));
         assert_eq!(bare_repo_path(&home, "code"), PathBuf::from("R").join(".repos").join("code.git"));
