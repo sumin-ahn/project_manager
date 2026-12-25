@@ -902,7 +902,8 @@ mod tests {
         fixture.write(".project_manager/.local/regression.json", "{broken");
         fixture.write(".project_manager/.local/live-test.json", "{}");
         fixture.write(&format!(".project_manager/.local/{workspace}"), "[1]");
-        let kept = ["regression.jsonl".to_string(), format!("regression-workspace-{}.json", "A".repeat(64))];
+        // 대소문자만 다른 이름은 Windows 와 macOS 에서 위의 파일과 같은 파일이다.
+        let kept = ["regression.jsonl".to_string(), format!("regression-workspace-{}.json", "B".repeat(64))];
         for name in &kept {
             fixture.write(&format!(".project_manager/.local/{name}"), "");
         }
