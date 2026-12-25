@@ -15,7 +15,9 @@ use engine_support::Mirror;
 use pm_core::engine_pin::{desktop_binary_name, staged_desktop_binary_name};
 #[cfg(unix)]
 use pm_core::engine_pin::EngineIdentity;
-use pm_core::manager_launch_rules::{manager_asset_name, manager_target, DesktopCopy, ManagerTarget, SEE_LOG, WAIT_FOR_RELEASE};
+#[cfg(unix)]
+use pm_core::manager_launch_rules::WAIT_FOR_RELEASE;
+use pm_core::manager_launch_rules::{manager_asset_name, manager_target, DesktopCopy, ManagerTarget, SEE_LOG};
 use pm_core::platform::Os;
 use pm_core::release_rules::DEFAULT_RELEASE_BASE;
 #[cfg(unix)]

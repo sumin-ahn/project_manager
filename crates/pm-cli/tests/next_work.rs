@@ -125,7 +125,7 @@ fn unreadable_places_are_named() {
     write(&spike("good-2026-12-01"), "---\nstatus: draft\n---\n\n# 정상\n");
     std::fs::write(spike("broken-2026-12-02"), b"\xff\xfe").unwrap();
     write(&spike("_template"), &crate::session_support::shipped(&format!("{WIKI}/raw/spikes/_template.md")));
-    let out = lab.shell(PM_SESSION, "pm").ok();
+    let out = lab.shell(PM_SESSION, "pm").ok().replace('\\', "/");
     let (now, stuck) = out.split_once("\n멈춘 일\n").unwrap_or_else(|| panic!("{out}"));
     assert!(now.contains("보이는 할 일") && now.contains("T-0001"), "{out}");
     assert!(stuck.contains("T-0002-x.md 를 읽을 수 없다.") && stuck.contains("decisions/0001-x.md 를 읽을 수 없다."), "{out}");
