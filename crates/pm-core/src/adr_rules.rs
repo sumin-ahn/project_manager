@@ -1,7 +1,7 @@
 //! ADR 문서 꼴 규칙 (Python `domain/adr_rules.py`).
 //!
-//! ADR 번호·파일 이름·slug 검사, 새 ADR 머리말과 본문 양식, 개정 대상 ADR 의 수명 back-ref, `decisions/README.md` 색인 표 고침,
-//! log decide 항목 양식을 둔다. Python 판과 다른 곳(R5-02 설계 10장): README 규칙이 맞지 않으면 경고 뒤 원문이 아니라
+//! ADR 번호·파일 이름·slug 검사, 새 ADR 머리말과 본문 양식, 개정 대상 ADR 의 수명 back-ref, `decisions/README.md` 색인 표 고침을
+//! 둔다. Python 판과 다른 곳(R5-02 설계 10장): README 규칙이 맞지 않으면 경고 뒤 원문이 아니라
 //! `ReadmeRuleError`(쓰기 전 엔진 오류, 다른 동작 1)이고, ADR 행이 없는 표에는 자리 표시 행을 바꿔 넣거나 구분 줄 바로 뒤에 넣는다
 //! (Python 은 Accepted 에는 넣지 않고 옮긴 행은 절 끝 표 밖에 넣는다, 다른 동작 2).
 
@@ -26,11 +26,11 @@ impl LifecycleVerb {
         }
     }
 
-    /// README 에서 옮겨 갈 절 이름과 넷째 칸 자리 글.
-    fn readme_section(self) -> (&'static str, &'static str) {
+    /// README 에서 옮겨 갈 절 이름.
+    fn readme_section(self) -> &'static str {
         match self {
-            LifecycleVerb::Amends => ("Amended", "<개정 요약 — PM 서술>"),
-            LifecycleVerb::Supersedes => ("Superseded", "<대체 요약 — PM 서술>"),
+            LifecycleVerb::Amends => "Amended",
+            LifecycleVerb::Supersedes => "Superseded",
         }
     }
 }
@@ -38,6 +38,8 @@ impl LifecycleVerb {
 /// 새 ADR 의 머리말 값.
 pub struct AdrMeta<'a> {
     pub title: &'a str,
+    /// 한 줄 요약. 본문 머리와 개정한 결정의 색인 칸에 든다.
+    pub summary: &'a str,
     pub scope: &'a str,
     pub author: &'a str,
     pub date: &'a str,
@@ -142,14 +144,26 @@ pub fn build_frontmatter(meta: &AdrMeta) -> String {
     )
 }
 
-/// `build_adr_file(...)` — 머리말과 본문 양식(제목 줄은 원문 그대로).
+/// 새 ADR 의 본문 절. 파일에서 채운다.
+pub const BODY_SECTIONS: [&str; 4] = ["Context", "Decision", "Consequences", "References"];
+
+/// 요약으로 쓸 수 없는 까닭. 색인 표의 칸이라 줄바꿈과 `|` 를 받지 않는다.
+pub fn summary_problem(summary: &str) -> Option<String> {
+    if summary.trim().is_empty() {
+        return Some("요약이 없다. `--summary '<무엇을 왜 정했는가 한 줄>'`".to_string());
+    }
+    summary.contains(['\n', '\r', '|']).then(|| "요약은 줄바꿈과 `|` 가 없는 한 줄이다. 색인 표의 칸에 든다".to_string())
+}
+
+/// `build_adr_file(...)` — 머리말, 제목(원문 그대로), 요약, 제목만 있는 네 절.
 pub fn build_adr_file(number: u64, meta: &AdrMeta) -> String {
     format!(
-        "{}\n# {} — {}\n\n> <요약 — PM 서술: 무엇을 왜 결정했나 (1~3줄).>\n\n## Context\n\n- <배경·문제 — PM 서술.>\n\n## Decision\n\n\
-- <결정 내용 — PM 서술.>\n\n## Consequences\n\n- <결과(+/−)·후속 — PM 서술.>\n\n## References\n\n- <참고: 확정된 spike·관련 ADR·메모리 — PM 서술.>\n",
+        "{}\n# {} — {}\n\n> {}\n{}",
         build_frontmatter(meta),
         adr_id(number),
-        meta.title
+        meta.title,
+        meta.summary,
+        BODY_SECTIONS.map(|section| format!("\n## {section}\n")).concat()
     )
 }
 
@@ -288,9 +302,9 @@ pub fn insert_accepted_row(text: &str, number: u64, slug: &str, title: &str, dat
 }
 
 /// `move_or_append_backref_row(...)` — 개정 대상 행을 Accepted 에서 Amended·Superseded 표로 옮기거나, 이미 그 표에 있으면 셋째 칸에
-/// `·[[새 ID]]` 를 덧붙인 글.
-pub fn move_or_append_backref_row(text: &str, target: u64, new_id: &str, verb: LifecycleVerb) -> Result<String, ReadmeRuleError> {
-    let (section, summary) = verb.readme_section();
+/// `·[[새 ID]]`, 넷째 칸에 `; <요약>` 을 덧붙인 글.
+pub fn move_or_append_backref_row(text: &str, target: u64, new_id: &str, verb: LifecycleVerb, summary: &str) -> Result<String, ReadmeRuleError> {
+    let section = verb.readme_section();
     let target_id = adr_id(target);
     let link_ref = format!("[[{new_id}]]");
     let mut lines = lines_of(text);
@@ -303,6 +317,13 @@ pub fn move_or_append_backref_row(text: &str, target: u64, new_id: &str, verb: L
         }
         if !cells[2].contains(&link_ref) {
             cells[2] = format!("{}·{link_ref}", cells[2]);
+            match cells.get_mut(3).filter(|cell| !cell.is_empty()) {
+                Some(cell) => *cell = format!("{cell}; {summary}"),
+                None => {
+                    cells.truncate(3);
+                    cells.push(summary.to_string());
+                }
+            }
             lines[index] = format!("| {} |", cells.join(" | "));
         }
         return Ok(lines.join("\n"));
@@ -322,11 +343,6 @@ pub fn move_or_append_backref_row(text: &str, target: u64, new_id: &str, verb: L
     Ok(lines.join("\n"))
 }
 
-/// `build_decide_log_entry(number, title, date)` — log 에 덧붙일 decide 항목 양식(앞 빈 줄은 부르는 쪽이 붙인다).
-pub fn build_decide_log_entry(number: u64, title: &str, date: &str) -> String {
-    format!("## [{date}] decide | [[{}]] — {title}\n\n- <!-- PM: 결정 요약·발단·사용자 승인·메타 서술 -->\n", adr_id(number))
-}
-
 #[cfg(test)]
 mod tests {
     //! Python `test_pm_adr.py` 의 규칙 시험(40~372행)과 다른 동작 1·2 의 단위 시험.
@@ -334,7 +350,7 @@ mod tests {
     use pm_pycompat::pyyaml::safe_load;
 
     fn meta<'a>(title: &'a str, amends: &'a [u64], supersedes: &'a [u64], refines: &'a [u64], related: &'a [String], tags: &'a [String]) -> AdrMeta<'a> {
-        AdrMeta { title, scope: "internal-process", author: "me/main", date: "2026-07-19", status: "accepted", amends, supersedes, refines, related, tags }
+        AdrMeta { title, summary: "요약 한 줄", scope: "internal-process", author: "me/main", date: "2026-07-19", status: "accepted", amends, supersedes, refines, related, tags }
     }
 
     fn strings(items: &[&str]) -> Vec<String> {
@@ -431,11 +447,7 @@ amends: [ADR-0002]\nsupersedes: [ADR-0003]\nrefines: [ADR-0004]\nrelated: [ADR-0
     fn build_adr_file_has_body_scaffold() {
         let text = build_adr_file(12, &meta("제목", &[], &[], &[], &[], &[]));
         let body = text[text.find("\n---\n").unwrap() + 5..].to_string();
-        assert!(body.starts_with("\n# ADR-0012 — 제목\n\n> <요약 — PM 서술: 무엇을 왜 결정했나 (1~3줄).>\n"), "{body}");
-        for section in ["## Context", "## Decision", "## Consequences", "## References"] {
-            assert!(body.contains(&format!("\n{section}\n\n- <")), "{section}");
-        }
-        assert!(text.ends_with("- <참고: 확정된 spike·관련 ADR·메모리 — PM 서술.>\n"));
+        assert_eq!(body, "\n# ADR-0012 — 제목\n\n> 요약 한 줄\n\n## Context\n\n## Decision\n\n## Consequences\n\n## References\n");
         assert_eq!(adr_filename(12, "my-slug"), "0012-my-slug.md");
     }
 
@@ -520,36 +532,39 @@ amends: [ADR-0002]\nsupersedes: [ADR-0003]\nrefines: [ADR-0004]\nrelated: [ADR-0
     /// `test_move_row_accepted_to_amended` — Accepted 에서 빼 Amended 마지막 ADR 행 뒤에.
     #[test]
     fn move_row_accepted_to_amended() {
-        let out = move_or_append_backref_row(README, 1, "ADR-0009", LifecycleVerb::Amends).unwrap();
+        let out = move_or_append_backref_row(README, 1, "ADR-0009", LifecycleVerb::Amends, "바꿈").unwrap();
         assert!(!out.contains("| [0001](0001-a.md) | A | 2026-01-01 | x |"));
-        assert!(out.contains("| [0003](0003-c.md) | C | [[ADR-0004]] | 요약 |\n| [0001](0001-a.md) | A | [[ADR-0009]] | <개정 요약 — PM 서술> |\n\n## Superseded"), "{out}");
+        assert!(out.contains("| [0003](0003-c.md) | C | [[ADR-0004]] | 요약 |\n| [0001](0001-a.md) | A | [[ADR-0009]] | 바꿈 |\n\n## Superseded"), "{out}");
     }
 
     /// `test_supersede_moves_to_superseded_table` — 행이 없는 Superseded 표는 구분 줄 바로 뒤(표 안, 다른 동작 2).
     #[test]
     fn supersede_moves_to_superseded_table() {
-        let out = move_or_append_backref_row(README, 2, "ADR-0009", LifecycleVerb::Supersedes).unwrap();
-        assert!(out.contains("| # | Title | superseded_by | 무엇 |\n|---|---|---|---|\n| [0002](0002-b.md) | B | [[ADR-0009]] | <대체 요약 — PM 서술> |\n\n## 절차"), "{out}");
+        let out = move_or_append_backref_row(README, 2, "ADR-0009", LifecycleVerb::Supersedes, "대체").unwrap();
+        assert!(out.contains("| # | Title | superseded_by | 무엇 |\n|---|---|---|---|\n| [0002](0002-b.md) | B | [[ADR-0009]] | 대체 |\n\n## 절차"), "{out}");
     }
 
-    /// `test_move_row_already_in_amended_appends_backref` — 셋째 칸에 `·[[새 ID]]`, 두 번이면 그대로.
+    /// `test_move_row_already_in_amended_appends_backref` — 셋째 칸에 `·[[새 ID]]`, 넷째 칸에 요약을 잇고, 두 번이면 그대로. 빈 넷째 칸은 채운다.
     #[test]
     fn move_row_already_in_amended_appends_backref() {
-        let out = move_or_append_backref_row(README, 3, "ADR-0009", LifecycleVerb::Amends).unwrap();
-        assert!(out.contains("| [0003](0003-c.md) | C | [[ADR-0004]]·[[ADR-0009]] | 요약 |"), "{out}");
-        assert_eq!(move_or_append_backref_row(&out, 3, "ADR-0009", LifecycleVerb::Amends).unwrap(), out);
+        let out = move_or_append_backref_row(README, 3, "ADR-0009", LifecycleVerb::Amends, "또 바꿈").unwrap();
+        assert!(out.contains("| [0003](0003-c.md) | C | [[ADR-0004]]·[[ADR-0009]] | 요약; 또 바꿈 |"), "{out}");
+        assert_eq!(move_or_append_backref_row(&out, 3, "ADR-0009", LifecycleVerb::Amends, "또 바꿈").unwrap(), out);
+        let empty = README.replace("| [[ADR-0004]] | 요약 |", "| [[ADR-0004]] |  |");
+        let filled = move_or_append_backref_row(&empty, 3, "ADR-0009", LifecycleVerb::Amends, "바꿈").unwrap();
+        assert!(filled.contains("| [[ADR-0004]]·[[ADR-0009]] | 바꿈 |"), "{filled}");
     }
 
     /// `test_move_row_target_absent_failsoft` 바꿔 옮김 — 행·대상 절이 없으면 쓰기 전 오류(다른 동작 1·3).
     #[test]
     fn move_row_target_absent_is_error() {
         assert_eq!(
-            move_or_append_backref_row(README, 99, "ADR-0100", LifecycleVerb::Amends),
+            move_or_append_backref_row(README, 99, "ADR-0100", LifecycleVerb::Amends, "x"),
             Err(ReadmeRuleError("README Accepted 표에서 ADR-0099 행을 못 찾음 — 발행 중단".into()))
         );
         let no_superseded = README.split("## Superseded").next().unwrap().to_string();
         assert_eq!(
-            move_or_append_backref_row(&no_superseded, 1, "ADR-0100", LifecycleVerb::Supersedes),
+            move_or_append_backref_row(&no_superseded, 1, "ADR-0100", LifecycleVerb::Supersedes, "x"),
             Err(ReadmeRuleError(
                 "README 에 Superseded 섹션을 못 찾음 — 대상 ADR-0001 이동 불가, 발행 중단. README 에 `## Superseded` 절과 표(머리 줄·구분 줄)를 더한 뒤 다시 실행하라."
                     .into()
@@ -557,13 +572,13 @@ amends: [ADR-0002]\nsupersedes: [ADR-0003]\nrefines: [ADR-0004]\nrelated: [ADR-0
         );
     }
 
-    /// `test_build_decide_log_entry`.
+    /// 요약은 색인 표의 칸에 드는 한 줄이다.
     #[test]
-    fn build_decide_log_entry_bytes() {
-        assert_eq!(
-            build_decide_log_entry(64, "모순 lint", "2026-07-17"),
-            "## [2026-07-17] decide | [[ADR-0064]] — 모순 lint\n\n- <!-- PM: 결정 요약·발단·사용자 승인·메타 서술 -->\n"
-        );
+    fn summary_is_one_table_cell() {
+        assert_eq!(summary_problem("쿠폰은 30일 뒤 만료한다"), None);
+        for bad in ["", "  ", "첫 줄\n둘째", "a | b"] {
+            assert!(summary_problem(bad).is_some(), "{bad:?}");
+        }
     }
 
     /// `yaml_value` — 글은 끝 표지를 떼고, 목록은 흐름 꼴(설계 7.3절).

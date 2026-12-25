@@ -288,6 +288,9 @@ fn add_harness_codex_instance_config_bypasses_broken_backup_root() {
         let home = lab.installed(&format!("host-{}", relpath.replace(['/', '.'], "-")), "claude", &[]);
         let local = "# adopter-owned local policy\n";
         write(&home, relpath, local);
+        // 백업해야 바꿀 수 있는 공유 문서.
+        let raw = ".project_manager/wiki/raw/README.md";
+        write(&home, raw, &format!("{}\n채택자가 쓴 줄\n", read(&home, raw)));
         write(&home, ".pm_import_backups", "not a directory");
         let calls = lab.harness_calls().len();
         refused_unchanged(&lab, &home, &["config", "add-harness", "codex"], 1, "오류: dst 조상 경로에 디렉토리가 아닌 파일이 있습니다: ");

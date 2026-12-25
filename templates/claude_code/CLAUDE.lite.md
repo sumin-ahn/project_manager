@@ -87,7 +87,8 @@ pm config verify <repo>     # 검증 방법 보기
 pm board list|show|claim|complete|new|lint
 pm log tail                  # 마지막 entry
 pm bootstrap                 # 세션 시작 필수 dump(세션 중 재실행만 선택)
-pm handoff --dry-run         # 세션 종료 핸드오프
+pm handoff --task <task> --dry-run '<글>'   # 세션 종료 핸드오프 미리보기
+pm handoff --task <task> --user-ack <task> '<글>'
 pm update --from <upstream> --dry-run   # 엔진 동기화(메인테이너)
 ```
 

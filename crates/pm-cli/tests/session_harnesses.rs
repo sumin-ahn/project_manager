@@ -304,6 +304,19 @@ fn commands_inside_the_codex_sandbox_are_refused() {
     assert_eq!(run.code, 1, "{}{}", run.out, run.err);
     assert!(run.err.contains("샌드박스 안에서 돌았다") && run.err.contains("명령 하나만 따로 부른다: `pm --home"), "{}", run.err);
     assert!(run.err.contains("session assign developer T-0001"), "{}", run.err);
+    let adr = ["adr", "new", "--title", "제목", "--slug", "x", "--summary", "요약"];
+    let spike = ".project_manager/wiki/raw/spikes/x-2026-12-01.md";
+    let index = ".project_manager/wiki/decisions/README.md";
+    write(&lab.home.join(index), &crate::session_support::shipped(&format!("templates/claude_code/{index}")));
+    let form = ".project_manager/wiki/raw/spikes/_template.md";
+    write(&lab.home.join(form), &crate::session_support::shipped(form));
+    write(&lab.home.join(spike), "---\ntitle: x\nstatus: draft\n---\n\n## 결론\n\n글\n");
+    for args in [&["handoff", "--task", TASK, "--user-ack", TASK, "글"][..], &adr, &["spike", "seal", "x-2026-12-01", "--user-ack", "x-2026-12-01"], &["log", "add", "checkpoint", "제목", "--task", TASK, "글"]] {
+        let head = lab.slots.git(&lab.home, &["rev-parse", "HEAD"]);
+        let run = lab.pm(Some(&pm), args).run.unwrap();
+        assert!(run.code == 1 && run.err.contains("샌드박스 안에서 돌았다"), "{args:?} {run:?}");
+        assert_eq!(lab.slots.git(&lab.home, &["rev-parse", "HEAD"]), head);
+    }
     assert_eq!(lab.slots.leases(), before);
     lab.pm(Some(&pm), &["session", "list"]).ok();
     mode(0o644);

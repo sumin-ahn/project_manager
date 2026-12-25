@@ -305,11 +305,6 @@ impl TestHome {
 
     /// task 하나를 기록에 만든다(`task new` 는 R3-06 이라 작업 함수를 바로 부른다).
     pub(crate) fn task(&self, name: &str) {
-        let template = pm_infra::paths::task_pm_state_template_file(&self.home);
-        if !template.exists() {
-            std::fs::create_dir_all(template.parent().unwrap()).unwrap();
-            std::fs::write(&template, "{{DATE}}\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n").unwrap();
-        }
         let real = pm_infra::git::RealGit::new(&self.env).unwrap();
         pm_infra::task_lifecycle::create_task(&self.ctx(&real), name, &[]).unwrap();
         self.take();

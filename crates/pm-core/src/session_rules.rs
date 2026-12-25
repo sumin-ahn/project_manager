@@ -211,7 +211,7 @@ pub fn message_text_problem(text: &str) -> Option<String> {
 }
 
 /// 이름 뒤의 주격 조사. 영문 이름을 우리말로 읽을 때 받침이 있는 끝 글자를 가린다.
-fn subject_particle(name: &str) -> &'static str {
+pub fn subject_particle(name: &str) -> &'static str {
     if name.ends_with(['l', 'm', 'n', '0', '1', '3', '6', '7', '8']) {
         "이"
     } else {

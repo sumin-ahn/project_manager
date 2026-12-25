@@ -1,27 +1,21 @@
-//! `pm log add|tail|archive|checkpoint|ctx-guidance|snapshot` (Python `cli/log.py` 의 `cmd_tail`·`cmd_archive`·`cmd_checkpoint`·
-//! `cmd_ctx_guidance`·`cmd_snapshot` 과 파서).
+//! `pm log add|tail|archive` (Python `cli/log.py` 의 `cmd_tail`·`cmd_archive` 와 파서).
 //!
-//! `add` 와 `archive` 는 원격까지 올린 뒤에 파일을 바꾼다. checkpoint 는 이 PC 의 log 에만 덧붙인다(log 잠금 안). Python 판과 다른 곳(R5-02 설계
+//! `add` 와 `archive` 는 원격까지 올린 뒤에 파일을 바꾼다. Python 판과 다른 곳(R5-02 설계
 //! 10장): `current.md` 가 없으면 rc 2 `(… — migrate 먼저)` 가 아니라 엔진 오류 `기록 파일 없음`(다른 동작 9), 틀린 항목 날짜는
-//! traceback 대신 날짜를 적은 엔진 오류(11), checkpoint 의 파일 확인이
-//! 잠금 안(13), 안내 글의 명령 표기가 `pm log`·`pm bootstrap`(15)이다. checkpoint 본문(수동·압축 경계)은 `pm_infra::checkpoint`,
-//! 복구 글은 `pm_infra::session_snapshot` 이다(R7-04). `migrate` 는 옮기지 않는다.
+//! traceback 대신 날짜를 적은 엔진 오류(11)다. `migrate` 는 옮기지 않는다.
 
 use crate::cli::{flag, value, PmCommand};
 use crate::record::record;
+use crate::session_cmd::refuse_in_sandbox;
 use crate::text_arg::read_text_arg;
 use clap::{ArgMatches, Command};
-use pm_core::ctx_recovery::{build_ctx_guard_guidance, hook_envelope, CheckpointTrigger, GuidanceLevel};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::log_entries::{build_log_entry, split_entries};
 use pm_infra::clock::today_local;
-use pm_infra::checkpoint::{append_checkpoint, CheckpointOutcome, CheckpointRequest};
-use pm_infra::compaction_store::{new_implicit_boundary_id, CompactionPhase};
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::{is_file, read_text_keep_newlines, utf8_error_message, FsError};
-use pm_infra::log_store::{append_entry, next_archive_index};
+use pm_infra::log_store::{append_entry, next_archive_index, ARCHIVE_DIR_NAME};
 use pm_infra::record_push::{Edits, Place, Planned};
-use pm_infra::session_snapshot::{build_snapshot, SnapshotOutcome};
 use pm_infra::paths::{log_file, rel_to_repo};
 use pm_pycompat::pydate::{date_fromisoformat, PyDate};
 use pm_pycompat::pyfmt::{py_int, py_repr_str, py_rstrip};
@@ -30,14 +24,6 @@ use std::path::Path;
 /// 하위 명령 이름.
 pub const LOG_COMMAND: &str = "log";
 /// 보관 조각 폴더 이름(log 폴더 아래).
-const ARCHIVE_DIR_NAME: &str = "archive";
-/// checkpoint `--trigger` 가 받는 값.
-const TRIGGER_VALUES: [&str; 2] = ["compaction", "manual"];
-/// checkpoint `--phase` 가 받는 값.
-const PHASE_VALUES: [&str; 2] = ["pre", "post"];
-/// ctx-guidance `--level` 이 받는 값.
-const LEVEL_VALUES: [&str; 4] = ["warn", "warn2", "final", "precompact"];
-
 /// `pm log add` 인자.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddArgs {
@@ -55,42 +41,12 @@ pub struct ArchiveArgs {
     pub dry_run: bool,
 }
 
-/// `pm log checkpoint` 인자.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckpointArgs {
-    pub task: Option<String>,
-    pub trigger: CheckpointTrigger,
-    pub session_id: Option<String>,
-    pub boundary_id: Option<String>,
-    pub phase: Option<CompactionPhase>,
-    pub breadcrumb: bool,
-}
-
-/// `pm log ctx-guidance` 인자.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CtxGuidanceArgs {
-    pub level: GuidanceLevel,
-    pub used_pct: Option<i64>,
-    pub precompact_at_pct: Option<i64>,
-    pub json: bool,
-}
-
-/// `pm log snapshot` 인자.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SnapshotArgs {
-    pub session_id: Option<String>,
-    pub json: bool,
-}
-
 /// `pm log …`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogCommand {
     Add(AddArgs),
     Tail,
     Archive(ArchiveArgs),
-    Checkpoint(CheckpointArgs),
-    CtxGuidance(CtxGuidanceArgs),
-    Snapshot(SnapshotArgs),
 }
 
 /// `_positive_int` — Python `int()` 로 읽고 1 이상만(아니면 해석 오류 2).
@@ -102,7 +58,7 @@ fn positive_int(text: &str) -> Result<i64, String> {
     Ok(number)
 }
 
-/// 항목 종류. 소문자와 `-` 로 된 한 낱말이다(checkpoint 의 머리와 같은 자리에 적힌다).
+/// 항목 종류. 소문자와 `-` 로 된 한 낱말이다(항목의 머리에 적힌다).
 fn entry_kind(text: &str) -> Result<String, String> {
     if text.is_empty() || !text.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
         return Err("종류는 영어 소문자와 `-` 로 된 한 낱말이다. 예: decide, fix, release".into());
@@ -110,12 +66,7 @@ fn entry_kind(text: &str) -> Result<String, String> {
     Ok(text.to_string())
 }
 
-/// `type=int` — Python `int()` 로 읽는다(i64 밖은 해석 오류 2, 다른 동작 15).
-fn any_int(text: &str) -> Result<i64, String> {
-    py_int(text).ok_or_else(|| format!("정수가 아님: {}", py_repr_str(text)))
-}
-
-/// `build_parser` 의 tail·archive·checkpoint.
+/// `pm log` 의 하위 명령.
 pub fn log_command() -> Command {
     Command::new(LOG_COMMAND)
         .about("log 의미단위 읽기 + 아카이브 도구.")
@@ -143,36 +94,6 @@ pub fn log_command() -> Command {
                 )
                 .arg(flag("dry_run", "dry-run")),
         )
-        .subcommand(
-            Command::new("checkpoint")
-                .about("compaction/manual 경계 보충 기록의 빈 양식 append")
-                .arg(value("task").long("task").value_name("이름").help("checkpoint 귀속 task 이름 (생략 시 --session-id 로 그 세션이 연 task)"))
-                .arg(value("trigger").long("trigger").value_parser(TRIGGER_VALUES).default_value("manual").help("기록 계기 (기본값: manual)"))
-                .arg(value("session_id").long("session-id").help("하네스 세션 식별자 (task 판정 입력·compaction dedup 1순위 키)"))
-                .arg(value("boundary_id").long("boundary-id").help("하네스가 관측한 compaction 경계 식별자"))
-                .arg(value("phase").long("phase").value_parser(PHASE_VALUES).help("compaction hook phase"))
-                .arg(flag("breadcrumb", "breadcrumb")),
-        )
-        .subcommand(
-            Command::new("ctx-guidance")
-                .about("세 하네스 공용 ctx 연속성 안내 출력 (쓰기 0)")
-                .arg(value("level").long("level").value_parser(LEVEL_VALUES).required(true).help("안내 강도/경계 종류"))
-                .arg(value("used_pct").long("used-pct").value_name("N").value_parser(any_int).help("관측 컨텍스트 사용률(사용 한도 대비 쓴 %)"))
-                .arg(
-                    value("precompact_at_pct")
-                        .long("precompact-at-pct")
-                        .value_name("N")
-                        .value_parser(any_int)
-                        .help("final 구간의 압축 임박 경고 비율(ctx.precompact_at_pct)"),
-                )
-                .arg(flag("json", "json")),
-        )
-        .subcommand(
-            Command::new("snapshot")
-                .about("compaction 뒤 재주입할 PM 정체성·기록 위치 출력")
-                .arg(value("session_id").long("session-id").help("하네스 세션 식별자 (그 세션이 연 task 를 찾는다)"))
-                .arg(flag("json", "json")),
-        )
 }
 
 pub fn parse_log(matches: &ArgMatches) -> PmCommand {
@@ -190,24 +111,6 @@ pub fn parse_log(matches: &ArgMatches) -> PmCommand {
             keep_last: m.get_one::<i64>("keep_last").copied(),
             dry_run: m.get_flag("dry_run"),
         }),
-        "checkpoint" => LogCommand::Checkpoint(CheckpointArgs {
-            task: m.get_one::<String>("task").cloned(),
-            trigger: match m.get_one::<String>("trigger").map(String::as_str) {
-                Some("compaction") => CheckpointTrigger::Compaction,
-                _ => CheckpointTrigger::Manual,
-            },
-            session_id: m.get_one::<String>("session_id").cloned(),
-            boundary_id: m.get_one::<String>("boundary_id").cloned(),
-            phase: m.get_one::<String>("phase").map(|phase| if phase == "pre" { CompactionPhase::Pre } else { CompactionPhase::Post }),
-            breadcrumb: m.get_flag("breadcrumb"),
-        }),
-        "ctx-guidance" => LogCommand::CtxGuidance(CtxGuidanceArgs {
-            level: m.get_one::<String>("level").expect("필수 인자").parse().expect("해석이 고른 값만 받는다"),
-            used_pct: m.get_one::<i64>("used_pct").copied(),
-            precompact_at_pct: m.get_one::<i64>("precompact_at_pct").copied(),
-            json: m.get_flag("json"),
-        }),
-        "snapshot" => LogCommand::Snapshot(SnapshotArgs { session_id: m.get_one::<String>("session_id").cloned(), json: m.get_flag("json") }),
         other => unreachable!("정의하지 않은 log 하위 명령: {other}"),
     })
 }
@@ -217,19 +120,16 @@ pub fn run_log(ctx: &Ctx, command: &LogCommand) -> Result<Exit, PmError> {
         LogCommand::Add(args) => cmd_add(ctx, args),
         LogCommand::Tail => cmd_tail(ctx),
         LogCommand::Archive(args) => cmd_archive(ctx, args),
-        LogCommand::Checkpoint(args) => cmd_checkpoint(ctx, args),
-        LogCommand::CtxGuidance(args) => Ok(cmd_ctx_guidance(ctx, args)),
-        LogCommand::Snapshot(args) => cmd_snapshot(ctx, args),
     }
 }
 
 /// 기록 파일이 없을 때의 엔진 오류(다른 동작 9).
-fn missing_log(ctx: &Ctx, log: &Path) -> EngineError {
+pub(crate) fn missing_log(ctx: &Ctx, log: &Path) -> EngineError {
     EngineError::new("OS 오류", format!("기록 파일 없음: {}", rel_to_repo(&ctx.home, log)))
 }
 
 /// `current.md` 를 바이트 그대로 읽는다. 없으면 엔진 오류.
-fn read_log(ctx: &Ctx, log: &Path) -> Result<String, EngineError> {
+pub(crate) fn read_log(ctx: &Ctx, log: &Path) -> Result<String, EngineError> {
     if !is_file(log)? {
         return Err(missing_log(ctx, log));
     }
@@ -266,6 +166,7 @@ fn cmd_add(ctx: &Ctx, args: &AddArgs) -> Result<Exit, PmError> {
     if !split_entries(body).1.is_empty() {
         return Err(PmError::Reject("멈춤: 글에 항목 머리(`## [날짜]`)로 읽히는 줄이 있다. 항목마다 pm log add 를 따로 부른다".into()));
     }
+    refuse_in_sandbox(ctx)?;
     let log = log_file(&ctx.home);
     let date = today_local(ctx.clock)?;
     let entry = build_log_entry(&args.kind, task.as_deref(), &title, body, &date);
@@ -368,62 +269,6 @@ fn archive_plan(ctx: &Ctx, edits: &mut Edits, log: &Path, mode: &Mode, dry_run: 
     Ok(Planned::Go { message: format!("log archive {mode_line}"), done })
 }
 
-/// `cmd_checkpoint` — 본문은 `append_checkpoint`. 경고 줄을 표준 오류로 낸 뒤 결과 한 줄.
-fn cmd_checkpoint(ctx: &Ctx, args: &CheckpointArgs) -> Result<Exit, PmError> {
-    let request = CheckpointRequest {
-        task: args.task.as_deref(),
-        session_id: args.session_id.as_deref(),
-        trigger: args.trigger,
-        boundary_id: args.boundary_id.as_deref(),
-        phase: args.phase,
-        breadcrumb: args.breadcrumb,
-    };
-    let report = append_checkpoint(ctx, &request, &|| new_implicit_boundary_id(ctx.clock))?;
-    for warning in &report.warnings {
-        ctx.out.err_line(warning);
-    }
-    match report.outcome {
-        CheckpointOutcome::Appended(task) => ctx.out.line(&format!("✓ checkpoint append: task={task} · trigger={}", args.trigger.as_str())),
-        CheckpointOutcome::DedupSkip(task) => ctx.out.line(&format!("✓ checkpoint dedup skip: task={task} · trigger={}", args.trigger.as_str())),
-        CheckpointOutcome::Refused(message) => {
-            ctx.out.err_line(&message);
-            return Ok(Exit::Rejected);
-        }
-    }
-    Ok(Exit::Success)
-}
-
-/// `cmd_ctx_guidance` — 안내 글 한 줄, `--json` 이면 봉투 한 줄(기계 출력). 쓰기 없음.
-fn cmd_ctx_guidance(ctx: &Ctx, args: &CtxGuidanceArgs) -> Exit {
-    let text = build_ctx_guard_guidance(args.level, args.used_pct, args.precompact_at_pct);
-    if args.json {
-        ctx.out.machine_line(&hook_envelope(&text, false));
-    } else {
-        ctx.out.line(&text);
-    }
-    Exit::Success
-}
-
-/// `cmd_snapshot` — 해소되면 복구 글(`--json` 이면 ASCII 봉투 한 줄), 미해소면 표준 출력 없이 표준 오류 한 줄과 1.
-fn cmd_snapshot(ctx: &Ctx, args: &SnapshotArgs) -> Result<Exit, PmError> {
-    let started = std::time::Instant::now();
-    let monotonic = || started.elapsed().as_secs_f64();
-    match build_snapshot(ctx, args.session_id.as_deref(), &monotonic)? {
-        SnapshotOutcome::Unresolved(message) => {
-            ctx.out.err_line(&message);
-            Ok(Exit::Rejected)
-        }
-        SnapshotOutcome::Text(text) if args.json => {
-            ctx.out.machine_line(&hook_envelope(&text, true));
-            Ok(Exit::Success)
-        }
-        SnapshotOutcome::Text(text) => {
-            ctx.out.line(text.strip_suffix('\n').unwrap_or(&text));
-            Ok(Exit::Success)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     //! Python `test_pm_log.py` 의 파서 시험 셋(1945~1962행)과 인자 해석 실측(L35~L41).
@@ -466,25 +311,12 @@ mod tests {
         assert_eq!(parsed(&["archive"]).unwrap(), LogCommand::Archive(ArchiveArgs { before: None, keep_last: None, dry_run: false }));
     }
 
-    /// 하위 명령 없음·모르는 하위 명령·남는 인자·틀린 `--trigger`·`--phase` 는 2, 도움말은 0(L35~L41, 다른 동작 14).
+    /// 하위 명령 없음·모르는(없앤 셋 포함) 하위 명령·남는 인자는 2, 도움말은 0(L35~L41, 다른 동작 14).
     #[test]
     fn parser_usage_errors_and_help() {
-        for args in [&[][..], &["bogus"], &["tail", "x"], &["migrate"], &["checkpoint", "--trigger", "auto"], &["checkpoint", "--phase", "mid"]] {
+        for args in [&[][..], &["bogus"], &["tail", "x"], &["migrate"], &["checkpoint", "--task", "a"], &["snapshot"], &["ctx-guidance", "--level", "warn"]] {
             assert_eq!(parsed(args).unwrap_err().exit_code(), 2, "{args:?}");
         }
         assert_eq!(parsed(&["--help"]).unwrap_err().exit_code(), 0);
-        let manual = CheckpointArgs { task: Some("b".into()), trigger: CheckpointTrigger::Manual, session_id: None, boundary_id: None, phase: None, breadcrumb: false };
-        assert_eq!(parsed(&["checkpoint", "--task", "a", "--task", "b"]).unwrap(), LogCommand::Checkpoint(manual));
-        assert_eq!(
-            parsed(&["checkpoint", "--trigger", "compaction", "--session-id", "s", "--boundary-id", "b", "--phase", "post", "--breadcrumb"]).unwrap(),
-            LogCommand::Checkpoint(CheckpointArgs {
-                task: None,
-                trigger: CheckpointTrigger::Compaction,
-                session_id: Some("s".into()),
-                boundary_id: Some("b".into()),
-                phase: Some(CompactionPhase::Post),
-                breadcrumb: true,
-            })
-        );
     }
 }

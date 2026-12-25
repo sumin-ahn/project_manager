@@ -8,7 +8,7 @@ use slot_home::{Layout, SlotHome};
 
 const HOME_GITIGNORE: &str = "/work/\n/.repos/\n/.project_manager/.local/\n";
 /// 클론마다 다른 파일(생성 홈의 `.gitignore` 와 같다).
-const PER_CLONE_IGNORE: &str = "/.project_manager/local.conf\n/.project_manager/wiki/pm_state.md\n/.project_manager/wiki/board.md\n";
+const PER_CLONE_IGNORE: &str = "/.project_manager/local.conf\n/.project_manager/wiki/board.md\n";
 const LOCAL_CONF: &str = ".project_manager/local.conf";
 
 fn home_git(home: &SlotHome) {
@@ -19,8 +19,7 @@ fn home_git(home: &SlotHome) {
     home.git(&home.home, &["commit", "-q", "-m", "home"]);
 }
 
-/// `test_init_absent_writes_full_default`(실행 파일 몫) — 새 local.conf 는 235바이트, PM 홈 pre-push 훅(짧은 훅 파일, R7-06)을 쓴다,
-/// pm_state 를 만든다.
+/// `test_init_absent_writes_full_default`(실행 파일 몫) — 새 local.conf 는 235바이트, PM 홈 pre-push 훅(짧은 훅 파일, R7-06)을 쓴다.
 /// `test_init_leaves_board_clean_and_claim_not_blocked` — board git 홈(B)에서 init 뒤 board 작업 트리가 깨끗하다(등록부는 커밋·올림).
 #[test]
 fn fresh_init_bytes_and_clean_board() {
@@ -35,7 +34,6 @@ fn fresh_init_bytes_and_clean_board() {
     let hook = std::fs::read_to_string(home.home.join(".git/hooks/pre-push")).unwrap();
     assert!(hook.starts_with("#!/bin/sh\n# pm pre-push gate (pm 이 쓴 파일. 고치지 말 것)\nexec '") && hook.ends_with(" hook git home-pre-push\n"), "{hook}");
     assert!(run.out.contains("✓ pre-push 훅 설치 — 자기 저장소의 .git/hooks"), "{}", run.out);
-    assert!(home.home.join(".project_manager/wiki/pm_state.md").is_file());
     assert_eq!(home.git(&home.board(), &["status", "--porcelain"]), "");
     assert_eq!(home.board_commits(), commits + 1);
 }

@@ -303,7 +303,7 @@ pub fn prefix_relabel(
         return Ok(Exit::Success);
     }
     let mut documents = RewriteScale::default();
-    // git 이 무시하는 문서(`pm_state.md` 등)는 올릴 수 없다. 올린 뒤에 이 PC 의 파일을 다시 읽어 고친다.
+    // git 이 무시하는 문서는 올릴 수 없다. 올린 뒤에 이 PC 의 파일을 다시 읽어 고친다.
     let mut unshared: Vec<PathBuf> = Vec::new();
     let (mut board_lines, mut home_lines): (Lines, Lines) = Default::default();
     let recorded = push_board_and_home(

@@ -93,7 +93,8 @@ bare commit은 남이 stage한 변경도 싣는다. 티켓 이동은 옛·새 �
 ```bash   # 엔진이 인코딩을 코드로 처리 — env prefix 불필요
 pm board list|show|claim|complete|new|lint
 pm log tail
-pm handoff --dry-run            # 핸드오프
+pm handoff --task <task> --dry-run '<글>'   # 핸드오프 미리보기
+pm handoff --task <task> --user-ack <task> '<글>'
 pm update --from <upstream> --dry-run   # 엔진 동기화(메인테이너)
 ```
 

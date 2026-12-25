@@ -79,15 +79,20 @@ fn idea_list_non_text_title_is_engine_error() {
     }
 }
 
-/// `idea new` — 다음 번호, 머리말 순서, 본문 양식, 오늘 날짜.
+/// `idea new` — 다음 번호, 머리말 순서, 글, 오늘 날짜. 글이 없으면 만들지 않는다.
 #[test]
 fn idea_new_writes_numbered_file() {
     let home = Home::inline("idea-new", None);
     seed_idea(&home, "0007", "killed", s("앞"), seq(&[]));
-    let run = pm(&home, &["idea", "new", "새 생각", "--tag", "x,y"]);
+    for args in [&["idea", "new", "새 생각"][..], &["idea", "new", "새 생각", " \n"]] {
+        let refused = pm(&home, args);
+        assert_eq!((refused.code, refused.err.as_str()), (1, "멈춤: 글이 없다. 적을 것: 무엇을 하려는가, 왜 끌리는가, 정하지 못한 것\n"), "{args:?}");
+    }
+    assert!(!ideas(&home).join("open").exists(), "거절은 파일을 만들지 않는다");
+    let run = pm(&home, &["idea", "new", "새 생각", "쿠폰을 나눠 준다.\r\n기준은 모른다.", "--tag", "x,y"]);
     assert_eq!(run.code, 0, "{}", run.err);
     let path = ideas(&home).join("open").join("0008-새-생각.md");
-    assert_eq!(run.out, format!("created idea 0008 ({}) (원격이 없어 커밋까지)\n  → fill in 한 줄 요약 / 동기 / 위험 / 다음 행동\n", rel(&home, &path)));
+    assert_eq!(run.out, format!("created idea 0008 ({}) (원격이 없어 커밋까지)\n", rel(&home, &path)));
     let (fm, body) = load(&path);
     let keys: Vec<String> = match &fm {
         Value::Map(entries) => entries.iter().map(|(k, _)| k.as_str().unwrap().to_string()).collect(),
@@ -96,7 +101,7 @@ fn idea_new_writes_numbered_file() {
     assert_eq!(keys, ["id", "title", "created", "updated", "type", "status", "tags"]);
     assert_eq!(fm.get("created"), Some(&s(&today())));
     assert_eq!(fm.get("tags"), Some(&seq(&["x", "y"])));
-    assert!(body.starts_with("\n# Idea-0008 — 새 생각\n\n## 한 줄 요약\n"), "{body}");
+    assert_eq!(body, "\n# Idea-0008 — 새 생각\n\n쿠폰을 나눠 준다.\n기준은 모른다.\n");
 }
 
 fn rel(home: &Home, path: &std::path::Path) -> String {

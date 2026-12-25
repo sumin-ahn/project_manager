@@ -4,7 +4,7 @@
 
 use crate::identity_args::{
     task_name_problem, InvalidTaskName, TaskNameProblem, TASK_NAME_EMPTY, TASK_NAME_LEADING_DOT, TASK_NAME_NOT_SINGLE_COMPONENT,
-    TASK_NAME_PAREN, TASK_NAME_SEPARATOR, TASK_PM_STATE_EMPTY_MARKER,
+    TASK_NAME_PAREN, TASK_NAME_SEPARATOR,
 };
 use crate::board_dashboard::days_from_civil;
 use crate::finish_rules::parse_utc_iso;
@@ -136,6 +136,17 @@ fn split_offset(text: &str) -> Option<(&str, i64)> {
         .then_some((&text[..text.len() - OFFSET_TEXT_LENGTH], sign * (hours * 3_600 + minutes * 60)))
 }
 
+/// 검사한 할 일의 번호와 한 줄로 만든 글.
+pub fn todo_parts(todo: &JValue) -> (String, String) {
+    let id = match todo.get("id") {
+        Some(JValue::Int(id)) => id.to_string(),
+        Some(JValue::BigInt(id)) => id.clone(),
+        _ => unreachable!("검사한 할 일의 번호는 정수다"),
+    };
+    let text = todo.get("text").and_then(JValue::as_str).unwrap_or_default();
+    (id, text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 /// 할 일 등록 시각 — 엔진이 쓰는 꼴 `YYYY-MM-DDTHH:MM:SS[.f{1,6}][Z|±HH:MM]`(오프셋 없으면 UTC)이면 그 순간의 UTC 마이크로초, 그 밖(빈 글
 /// 포함)은 None. 할 일 문서 검사가 None 인 행을 거절하고, 다리가 v1.10 의 그런 행을 다리 시각으로 채운다.
 pub fn todo_created_at(created: &str) -> Option<i128> {
@@ -144,44 +155,6 @@ pub fn todo_created_at(created: &str) -> Option<i128> {
     let days = days_from_civil(i32::from(stamp.year), u32::from(stamp.month), u32::from(stamp.day));
     let wall = days * SECONDS_PER_DAY + i64::from(stamp.hour) * 3_600 + i64::from(stamp.minute) * 60 + i64::from(stamp.second);
     Some(i128::from(wall - offset) * MICROS_PER_SECOND + i128::from(stamp.microsecond))
-}
-
-/// pm_state 틀에서 바꾸는 머리 글과 그 자리 글.
-const TEMPLATE_ORIGIN_LINE: &str = "`pm_state.template.md` 에서 `pm board init` 이 생성.";
-const TASK_ORIGIN_LINE: &str = "`pm_state.template.md` 에서 task 생성/재개 시 자동 생성.";
-/// 세션 식별 절 제목.
-const SESSION_SECTION_MARKER: &str = "## 세션 식별 (현재까지 사용된 이름)";
-/// 세션 항목이 없을 때 표시를 넣을 목록 머리 글.
-const SESSION_LIST_LINE: &str = "최근 N 차 (sliding window, 기본 3 차):";
-/// 날짜 자리.
-const DATE_PLACEHOLDER: &str = "{{DATE}}";
-
-/// `_render_initial_task_pm_state(template_text, date_str)` — 공용 pm_state 틀을 task 첫 세션용으로 바꾼다(세션 항목·이전 차
-/// 줄을 지우고 빈 표시를 둔다). 절 제목이나 목록 머리 글이 없으면 Python `ValueError` 글.
-pub fn render_initial_task_pm_state(template: &str, today: &str) -> Result<String, String> {
-    let rendered = template.replace(DATE_PLACEHOLDER, today).replacen(TEMPLATE_ORIGIN_LINE, TASK_ORIGIN_LINE, 1);
-    let Some(start) = rendered.find(SESSION_SECTION_MARKER) else {
-        return Err(format!("pm_state template에 세션 식별 절 제목이 없다: {SESSION_SECTION_MARKER}"));
-    };
-    let after_marker = start + SESSION_SECTION_MARKER.len();
-    // Python `^##(?!#) ` — `##` 뒤가 공백이면 `#` 가 아님은 저절로 맞다.
-    let next_header = regex::Regex::new(r"(?m)^## ").expect("절 제목 식");
-    let end = next_header.find(&rendered[after_marker..]).map_or(rendered.len(), |found| after_marker + found.start());
-    let mut section = rendered[start..end].to_string();
-    let session_entry = regex::Regex::new(r"(?m)^  - \*\*\d+차\*\*.*(?:\n|$)").expect("세션 항목 식");
-    if let Some(first) = session_entry.find(&section) {
-        section = format!("{}{}\n{}", &section[..first.start()], TASK_PM_STATE_EMPTY_MARKER, &section[first.end()..]);
-    } else {
-        let Some(marker_at) = section.find(SESSION_LIST_LINE) else {
-            return Err(format!("pm_state template에 세션 목록 문구가 없다: {SESSION_LIST_LINE}"));
-        };
-        let insert_at = marker_at + SESSION_LIST_LINE.len();
-        section = format!("{}\n{}{}", &section[..insert_at], TASK_PM_STATE_EMPTY_MARKER, &section[insert_at..]);
-    }
-    let section = session_entry.replace_all(&section, "");
-    let previous = regex::Regex::new(r"(?m)^  - 이전 차 .*?(?:\n|$)").expect("이전 차 식");
-    let section = previous.replace_all(&section, "");
-    Ok(format!("{}{}{}", &rendered[..start], section, &rendered[end..]))
 }
 
 /// 보관 이름의 날짜 자릿수(`YYYYMMDD`).
@@ -329,15 +302,5 @@ mod tests {
         assert!(!archive_candidate_name("t1", "t1-09991210"));
         assert!(!archive_candidate_name("t1", "t1x-20261210"));
         assert!(!archive_candidate_name("t.1", "tx1-20261210"));
-    }
-
-    #[test]
-    fn render_requires_section_and_list() {
-        let template = "머리 {{DATE}}\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - **1차** a\n  - 이전 차 b\n## 끝\n";
-        assert_eq!(
-            render_initial_task_pm_state(template, "2026-12-10").unwrap(),
-            "머리 2026-12-10\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n  - (아직 완료된 task 세션 없음)\n## 끝\n"
-        );
-        assert!(render_initial_task_pm_state("없음", "d").unwrap_err().contains("세션 식별 절 제목이 없다"));
     }
 }

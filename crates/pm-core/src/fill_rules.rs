@@ -44,8 +44,6 @@ type: playbook-local
 ";
 /// 채우기 raw·프롬프트 파일 폴더(대상 기준).
 pub const FILL_DIR: &str = ".project_manager/.local/fill";
-/// `_WIKI_TEMPLATE_SUFFIX` — 1:1 산출물을 만드는 wiki 템플릿 이름 끝.
-pub const WIKI_TEMPLATE_SUFFIX: &str = ".template.md";
 /// `DEFAULT_TAGLINE` — `{{PROJECT_TAGLINE}}` 값.
 pub const DEFAULT_TAGLINE: &str = "한 줄 프로젝트 설명";
 /// `LIVE_HARNESS_ENV` — 자동 채우기를 켜는 환경 변수.
@@ -57,8 +55,7 @@ pub const OPENCODE_MODEL_SOURCE_HARNESS: &str = "opencode";
 /// `ENGINE_METADATA_RELPATHS` — 주석이 토큰을 설명으로 담는 엔진 메타데이터(치환 제외).
 pub const ENGINE_METADATA_RELPATHS: [&str; 1] = [".project_manager/engine.manifest"];
 /// `CONSUMPTION_TIME_TOKENS` — 그 파일의 그 토큰은 소비 시점이 채운다(설치 치환에서 뺀다).
-pub const CONSUMPTION_TIME_TOKENS: [(&str, &[&str]); 2] = [
-    (".project_manager/wiki/pm_state.template.md", &["{{DATE}}"]),
+pub const CONSUMPTION_TIME_TOKENS: [(&str, &[&str]); 1] = [
     (".project_manager/wiki/domain/_template.md", &["{{DATE}}"]),
 ];
 /// 설치 치환 자리 표시(`_substitution_map` 차례).
@@ -120,10 +117,10 @@ pub fn path_order(rels: &[String]) -> Vec<&str> {
     ordered
 }
 
-/// `_is_template_scaffold(filename)` — `*.template.md`·`_template.md`·`*_template.md`.
+/// `_is_template_scaffold(filename)` — `_template.md`·`*_template.md`.
 fn is_template_scaffold(filename: &str) -> bool {
     let stem = filename.strip_suffix(MARKDOWN_SUFFIX).unwrap_or(filename);
-    stem.ends_with(".template") || stem == "_template" || stem.ends_with("_template")
+    stem.ends_with("_template")
 }
 
 /// `_derive_sed_exclude_relpaths` 의 파생 — manifest 항목 가운데 `.project_manager/wiki/` 바로 아래 `pm_*.md` 이고 템플릿이 아닌 것.
@@ -208,11 +205,6 @@ pub fn mark_todo_lines(text: &str, tokens: &[&str]) -> Option<(String, Vec<Strin
         marked.extend(hits.into_iter().map(str::to_string));
     }
     (!marked.is_empty()).then(|| (out, marked.into_iter().collect()))
-}
-
-/// `_generated_template_sibling(rel)` — `x.template.md` → `x.md`.
-pub fn generated_template_sibling(rel: &str) -> Option<String> {
-    rel.strip_suffix(WIKI_TEMPLATE_SUFFIX).map(|stem| format!("{stem}{MARKDOWN_SUFFIX}"))
 }
 
 /// `_build_fill_prompt(dest_root, tokens)` — `dest_shown` 은 `str(dest_root)`.
@@ -378,7 +370,7 @@ pub fn codex_trust_lines() -> &'static [&'static str] {
         "⚠️  codex 어댑터 활성화 전 2단계 trust 승인 필요 (미승인 시 위임/훅이 실행되지 않음):",
         "  1) 이 디렉토리에서 대화형 `codex` 를 1회 열어 프로젝트 trust 를 수락한다",
         "     (`.codex/agents/*.toml`·`config.toml` 은 trusted project 한정 로드).",
-        "  2) codex 안에서 `/hooks` 로 hook trust 를 승인한다 (PreCompact ctx checkpoint 안내가 실행되려면 필요).",
+        "  2) codex 안에서 `/hooks` 로 hook trust 를 승인한다 (승인하기 전에는 훅이 돌지 않는다).",
         "  검증: 대화형 codex 에서 위임 역할 4개(architect/developer/code-reviewer/researcher)가 스폰 목록에 뜨는지 확인한다.",
     ]
 }
@@ -484,7 +476,6 @@ mod tests {
         let entries: Vec<ManifestEntry> = [
             ".project_manager/wiki/pm_role.md",
             ".project_manager/wiki/pm_new.md",
-            ".project_manager/wiki/pm_state.template.md",
             ".project_manager/wiki/pm_x_template.md",
             ".project_manager/wiki/sub/pm_a.md",
             ".project_manager/wiki/README.md",
@@ -499,10 +490,7 @@ mod tests {
         assert!(!should_substitute(".project_manager/engine.manifest", &exclude));
         assert!(!should_substitute("x/.project_manager/engine.manifest", &exclude));
         assert!(should_substitute("x.project_manager/engine.manifest", &exclude));
-        assert!(should_substitute(".project_manager/wiki/pm_state.template.md", &exclude));
-        assert_eq!(consumption_time_tokens(".project_manager/wiki/pm_state.template.md"), ["{{DATE}}"]);
         assert_eq!(consumption_time_tokens(".project_manager/wiki/domain/_template.md"), ["{{DATE}}"]);
-        assert!(consumption_time_tokens(".project_manager/wiki/pm_state.md").is_empty());
     }
 
     /// 켜는 값 — 앞뒤 공백을 떼고 네 값만, 대소문자 그대로(`TRUE`·전각 `１` 은 꺼짐).
@@ -580,11 +568,9 @@ mod tests {
         assert_eq!(fill_limits_line(Some(900.0), 3600.0), "[fill auto] 실행 상한: idle=900초 · wall=3600초 (중단: Ctrl-C)");
     }
 
-    /// 템플릿 산출물 이름, 채우기 하네스 고르기, 스텁 길이.
+    /// 채우기 하네스 고르기, 스텁 길이.
     #[test]
     fn small_rules() {
-        assert_eq!(generated_template_sibling(".project_manager/wiki/pm_state.template.md").as_deref(), Some(".project_manager/wiki/pm_state.md"));
-        assert_eq!(generated_template_sibling(".project_manager/wiki/domain/_template.md"), None);
         assert_eq!(resolve_fill_harness(Some("codex"), &["claude"]), Some("codex"));
         assert_eq!(resolve_fill_harness(None, &["opencode", "codex"]), Some("opencode"));
         assert_eq!(resolve_fill_harness(None, &[]), None);

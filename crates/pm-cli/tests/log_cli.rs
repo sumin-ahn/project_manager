@@ -4,12 +4,9 @@
 //! 항목을 읽는 왕복 시험이다. 프로세스 안 실행은 언제나 `--home <임시 홈>` 이다.
 
 use crate::common;
-use crate::handoff_measured;
 use crate::logadr_support;
 
 use logadr_support::*;
-use pm_core::ctx_recovery::{build_checkpoint_entry, CheckpointTrigger};
-use pm_core::handoff_text::collect_session_entries;
 use pm_core::log_entries::split_entries;
 use std::path::PathBuf;
 
@@ -75,148 +72,6 @@ fn cmd_tail_non_utf8_is_engine_error() {
     let run = h.run(&["log", "tail"]);
     assert_eq!(run.code, 1);
     assert_eq!(run.err, "[엔진 오류] UTF-8 오류: 'utf-8' codec can't decode byte 0xff in position 33: invalid start byte\n");
-}
-
-/// 핸드오프가 쓴 log(측정 c02 바이트)의 마지막 항목을 tail 이 읽는다.
-#[test]
-fn tail_reads_handoff_written_entry() {
-    let h = home("log-tail-handoff", handoff_measured::C02_LOG);
-    let run = h.ok(&["log", "tail"]);
-    let (_, entries) = split_entries(handoff_measured::C02_LOG);
-    assert_eq!(run.out, format!("{}\n", entries.last().unwrap().1.trim_end()));
-    assert!(run.out.starts_with("## [2026-12-11] handoff | PM 1차 (task:t1) → 다음 PM 세션\n"), "{}", run.out);
-}
-
-// ── checkpoint ──
-
-/// `test_checkpoint_parser_default_manual_appends_entry` — `--trigger` 기본값 manual, 앞 개행 하나 붙여 덧붙임, 서울 날짜.
-#[test]
-fn checkpoint_parser_default_manual_appends_entry() {
-    let h = home("log-cp", LOG_HEADER);
-    let run = h.ok(&["log", "checkpoint", "--task", "orch-dev-T0547"]);
-    assert_eq!(run.out, "✓ checkpoint append: task=orch-dev-T0547 · trigger=manual\n");
-    assert_eq!(
-        h.log(),
-        format!("{LOG_HEADER}\n## [2026-12-11] checkpoint | (task:orch-dev-T0547) — manual\n\n- 구간: <직전 기록 경계 이후>\n- 서사: <PM 손>\n")
-    );
-    assert!(h.exists(".project_manager/.local/log.lock"));
-}
-
-/// `test_cmd_checkpoint_appends_entry_boundary_without_trailing_newline` — 끝 개행 없는 log 도 새 항목이 갈린다.
-#[test]
-fn cmd_checkpoint_appends_entry_boundary_without_trailing_newline() {
-    let h = home("log-cp-noeol", format!("{LOG_HEADER}{ENTRY_A}").trim_end_matches('\n'));
-    h.ok(&["log", "checkpoint", "--task", "t1"]);
-    let text = h.log();
-    assert!(text.contains("본문 A\n## [2026-12-11] checkpoint"), "{text}");
-    assert_eq!(split_entries(&text).1.len(), 2);
-}
-
-/// CRLF log 에도 LF 하나를 앞에 붙여 덧붙인다(L42, 앞 바이트는 그대로).
-#[test]
-fn checkpoint_on_crlf_log_appends_lf_bytes() {
-    let original = format!("{LOG_HEADER}{ENTRY_A}").replace('\n', "\r\n");
-    let h = home("log-cp-crlf", &original);
-    h.ok(&["log", "checkpoint", "--task", "t1"]);
-    assert_eq!(h.log(), format!("{original}\n{}", build_checkpoint_entry("t1", CheckpointTrigger::Manual, "2026-12-11")));
-}
-
-/// `test_cmd_checkpoint_missing_current` 바꿔 옮김 — 엔진 오류 rc 1(다른 동작 9), log 를 만들지 않는다.
-#[test]
-fn cmd_checkpoint_missing_current_is_engine_error() {
-    let h = LHome::new("log-cp-miss");
-    std::fs::remove_file(h.path(LOG)).unwrap();
-    let run = h.run(&["log", "checkpoint", "--task", "t1"]);
-    assert_eq!((run.code, run.err), (1, missing_log_error()));
-    assert!(!h.exists(LOG));
-}
-
-/// `test_cmd_checkpoint_rejects_invalid_task_before_write` — 태그 닫기·줄바꿈·슬롯 꼴·경로는 rc 1, log 그대로.
-#[test]
-fn cmd_checkpoint_rejects_invalid_task_before_write() {
-    let h = home("log-cp-bad", &format!("{LOG_HEADER}{ENTRY_A}"));
-    h.write(".project_manager/areas.md", "# Area Registry\n\n| area | repo | test_cmd |\n|---|---|---|\n| app | code | x |\n");
-    let before = h.log();
-    for task in ["foo)bar", "foo\nbar", "a/b", "code_1"] {
-        let run = h.run(&["log", "checkpoint", "--task", task]);
-        assert_eq!(run.code, 1, "{task:?}");
-        assert!(run.err.starts_with("[중단] 부적합 task 명 "), "{run:?}");
-        assert!(run.err.ends_with(" — `--task` 는 안전한 단일 이름이어야 하고 슬롯 예약패턴(`<repo>_<N>`)은 쓸 수 없다.\n"), "{run:?}");
-        assert_eq!(h.log(), before);
-    }
-}
-
-/// `test_checkpoint_registered_freeform_task_name_is_not_misclassified_as_slot` — 등록 저장소의 슬롯 꼴이 아니면 `_N` 이름도 task 태그.
-#[test]
-fn checkpoint_registered_freeform_task_name_is_not_misclassified_as_slot() {
-    let h = home("log-cp-free", LOG_HEADER);
-    h.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [{"slot": "work/project_manager_1", "state": "leased", "session": "foo_1"}], "tasks": [{"name": "foo_1"}]}"#);
-    h.ok(&["log", "checkpoint", "--task", "foo_1"]);
-    assert!(h.log().contains("checkpoint | (task:foo_1) — manual"));
-}
-
-/// `test_t0953_checkpoint_unresolved_session_fails_loud` 바꿔 옮김(세션 없는 갈래) — task 가 없거나 빈 글이면 한 줄과 rc 1, 쓰기 0.
-/// 안내의 명령 표기는 `pm bootstrap`(다른 동작 15).
-#[test]
-fn checkpoint_unresolved_task_fails_loud() {
-    let h = home("log-cp-none", &format!("{LOG_HEADER}{ENTRY_A}"));
-    let before = h.tree();
-    for args in [&["log", "checkpoint"][..], &["log", "checkpoint", "--task", ""]] {
-        let run = h.run(args);
-        assert_eq!((run.code, run.out.as_str()), (1, ""));
-        assert_eq!(
-            run.err,
-            "[중단] checkpoint 세션 task 미해소: 세션 ID 없음. --task 이름 을 주거나 이 세션에서 pm bootstrap --task 이름 으로 task 를 연다.\n"
-        );
-        assert_eq!(h.tree(), before);
-    }
-}
-
-/// `test_checkpoint_propagates_non_utf8_areas_failure` — 등록부가 UTF-8 이 아니면 엔진 오류, 쓰기 0.
-#[test]
-fn checkpoint_propagates_non_utf8_areas_failure() {
-    let h = home("log-cp-areas", LOG_HEADER);
-    h.write_bytes(".project_manager/areas.md", b"# Area\n\xff\n");
-    let run = h.run(&["log", "checkpoint", "--task", "job"]);
-    assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("[엔진 오류] UTF-8 오류: "), "{run:?}");
-    assert_eq!(h.log(), LOG_HEADER);
-}
-
-/// 현지 날짜 — 같은 순간(2026-12-10T20:00Z)에 서울·UTC+14 는 12-11, UTC−11 은 12-10(설계 표 12-3, KST·UTC 고정이 아님).
-#[test]
-fn checkpoint_date_is_local_date_for_three_offsets() {
-    for (offset, date) in [(SEOUL, "2026-12-11"), (KIRITIMATI, "2026-12-11"), (PAGO_PAGO, "2026-12-10")] {
-        let h = home("log-cp-tz", LOG_HEADER);
-        let run = h.run_with(&h.root, &["log", "checkpoint", "--task", "t1"], &Fixed { at: MEASURED_AT, offset });
-        assert_eq!(run.code, 0, "{run:?}");
-        assert!(h.log().contains(&format!("\n## [{date}] checkpoint | (task:t1) — manual\n")), "{offset}: {}", h.log());
-    }
-}
-
-/// 실행 파일을 `TZ` 로 띄워도 현지 날짜다(UTC 날짜를 쓰면 UTC+14 가 하루 앞서 갈린다).
-#[test]
-fn checkpoint_binary_follows_tz() {
-    for (tz, hours) in [("XXX-14", 14i64), ("XXX+11", -11)] {
-        let h = home("log-cp-bin", LOG_HEADER);
-        let before = today_shifted(hours);
-        let run = h.run_bin(&["log", "checkpoint", "--task", "t1"], &[("TZ", tz)], None);
-        let after = today_shifted(hours);
-        assert_eq!(run.code, 0, "{run:?}");
-        let log = h.log();
-        assert!(log.contains(&format!("## [{before}] checkpoint")) || log.contains(&format!("## [{after}] checkpoint")), "{tz}: {log}");
-    }
-}
-
-/// 같은 log 에 두 번 — 덧붙이기만 하고 앞 바이트는 그대로.
-#[test]
-fn checkpoint_twice_appends_twice() {
-    let h = home("log-cp-twice", LOG_HEADER);
-    h.ok(&["log", "checkpoint", "--task", "a"]);
-    let first = h.log();
-    h.ok(&["log", "checkpoint", "--task", "b"]);
-    assert!(h.log().starts_with(&first));
-    assert_eq!(split_entries(&h.log()).1.len(), 2);
 }
 
 // ── archive ──
@@ -439,35 +294,13 @@ fn archive_dir_is_a_file_changes_nothing() {
     assert_eq!(h.log(), before);
 }
 
-/// 인자 오류(하위 명령 없음, 모르는 하위 명령, 남는 인자, 모르는 `--trigger` 값)는 clap 해석 오류 2.
+/// 인자 오류(하위 명령 없음, 모르는 하위 명령, 남는 인자, 없앤 하위 명령)는 clap 해석 오류 2.
 #[test]
 fn log_usage_errors_are_clap_errors() {
     let h = LHome::new("log-usage");
-    for args in [&["log"][..], &["log", "migrate"], &["log", "tail", "x"], &["log", "checkpoint", "--trigger", "auto"]] {
+    for args in [&["log"][..], &["log", "migrate"], &["log", "tail", "x"], &["log", "checkpoint", "--task", "t1"], &["log", "snapshot"], &["log", "ctx-guidance", "--level", "warn"]] {
         assert_usage_error(&h.run(args));
     }
-}
-
-// ── 생산자와 핸드오프 수집의 왕복(R5-03 설계가 넘긴 시험 둘) ──
-
-/// `test_collect_session_entries_round_trip_prefixed_id_from_real_producers` 바꿔 옮김(계기는 manual) — 완료 기록 머리와 checkpoint
-/// 머리를 핸드오프 수집이 같은 task 몫으로 읽는다.
-#[test]
-fn collect_session_entries_round_trip_prefixed_id_from_real_producers() {
-    let task = "orch-dev-T0549-r3";
-    let finish = pm_cli::finish_record::build_log_skeleton("T-service-a-001", "수집기 실 round-trip", 1, 2, "2026-08-06", Some(task));
-    let checkpoint = build_checkpoint_entry(task, CheckpointTrigger::Manual, "2026-08-06");
-    let log = format!("## [2026-08-05] handoff | PM 2차 (task:{task}) → 다음 PM 세션\n\n{finish}\n{checkpoint}");
-    let (entries, _) = collect_session_entries(&log, task);
-    assert_eq!(entries, [finish.lines().next().unwrap(), checkpoint.lines().next().unwrap()]);
-}
-
-/// `test_explicit_task_checkpoint_producer_round_trips_handoff_collection`.
-#[test]
-fn explicit_task_checkpoint_producer_round_trips_handoff_collection() {
-    let checkpoint = build_checkpoint_entry("main", CheckpointTrigger::Manual, "2026-08-05");
-    let (entries, _) = collect_session_entries(&checkpoint, "main");
-    assert_eq!(entries, [checkpoint.lines().next().unwrap()]);
 }
 
 // ── add ──

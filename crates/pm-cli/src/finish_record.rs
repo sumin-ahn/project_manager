@@ -302,13 +302,12 @@ mod tests {
         assert!(log_text_has_entry("x\r\n## [d] fix | [[T-0002]] — y\r\n", "T-0002"));
     }
 
-    /// R5-02 로 넘긴 왕복 시험 가운데 완료 기록 생산자 몫: 이 머리 기록 헤딩은 핸드오프의 세션 항목 수집이 그대로 받는다.
+    /// 이 머리로 적은 티켓을 인계가 끝난 티켓으로 찾는다.
     #[test]
-    fn log_skeleton_heading_round_trips_session_collection() {
+    fn the_heading_is_found_by_the_handoff() {
         let task = "orch-dev-T0549-r3";
         let finish = build_log_skeleton("T-service-a-001", "수집기 실 round-trip", 1, 2, "2026-08-06", Some(task));
-        let log_text = format!("## [2026-08-05] handoff | PM 2차 (task:{task}) → 다음 PM 세션\n\n{finish}");
-        let (entries, _) = pm_core::handoff_text::collect_session_entries(&log_text, task);
-        assert_eq!(entries, [finish.lines().next().unwrap()]);
+        let log = format!("## [2026-08-05] handoff | PM 2차 (task:{task}) → 다음 PM 세션\n\n{finish}");
+        assert_eq!(pm_core::handoff_text::tickets_after_handoff(&log, task).unwrap(), ["T-service-a-001"]);
     }
 }

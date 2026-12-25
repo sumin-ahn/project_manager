@@ -23,14 +23,7 @@ tags: [ideas, backlog]
   (`tickets/` 와 같은 구조). 이 `README.md` 만 `ideas/` 직속 (인덱스).
 - 파일명: `NNNN-short-slug.md` (4자리 zero-pad, 슬러그는 영문 kebab-case)
 - frontmatter 필수: `id / title / created / updated / type: idea / status / tags`
-- 본문 권장 섹션 (`pm board idea new` 가 빈 양식 생성):
-  1. 한 줄 요약
-  2. 동기 (왜 끌리는가)
-  3. 가능한 구현 형태 (high-level)
-  4. 위험 / 고민거리
-  5. 열린 질문
-  6. 다음 행동 (promote / kill 기준)
-  7. 관련 링크
+- 본문은 준 글이 그대로 든다. 적을 것: 무엇을 하려는가, 왜 끌리는가, 정하지 못한 것
 
 ## 운영 워크플로
 
@@ -39,12 +32,12 @@ idea 의 상태 전이는 `pm board` 가 단독으로 관리한다 — **수동 
 
 ```bash
 pm board idea list [--status open|promoted|killed]
-pm board idea new "<title>" [--tag a,b]
+pm board idea new '<제목>' '<글>' [--tag a,b]
 pm board idea promote NNNN   # open/ → promoted/
 pm board idea kill NNNN      # open/ → killed/
 ```
 
-1. **새 idea** → `idea new "<title>"` 가 `open/NNNN-slug.md` 를 채번·생성한다.
+1. **새 idea** → `pm board idea new '<제목>' '<글>'` 이 `open/NNNN-slug.md` 를 채번·생성한다.
 2. **익으면 (promote)** → ADR 작성 또는 ticket 분해 후 `idea promote NNNN`.
    본문 하단에 ADR / ticket 링크를 추가한다. **파일은 지우지 않는다** (역사 보존).
 3. **죽이면 (kill)** → `idea kill NNNN` 후 본문에 "사유" 섹션을 추가한다.

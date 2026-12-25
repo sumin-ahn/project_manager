@@ -57,7 +57,7 @@ fn refused(lab: &Lab, args: &[&str], target: &Path, needle: &str) -> String {
     run.err
 }
 
-/// `--new` claude 한 번: 트리·`.git`·local.conf·pm_state·카드·기록·안내, 치환, git 상태, 그 뒤 `pm update` 가 할 일 없음.
+/// `--new` claude 한 번: 트리·`.git`·local.conf·카드·기록·안내, 치환, git 상태, 그 뒤 `pm update` 가 할 일 없음.
 /// Python `test_new_creates_tree_and_inits`, `test_new_substitutes_operational_placeholders`[claude], `test_new_project_name_applied`,
 /// `test_local_conf_operational_values_synced`, `test_claude_import_prints_permissions_allow_trust_guidance`,
 /// `test_non_codex_import_no_trust_guidance`, `test_install_says_to_reopen_sessions_once`(claude), `test_claude_import_satisfies_bootstrap_contract`,
@@ -74,7 +74,7 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     let run = lab.import(&["--new", &shown(&home), "--harness", "claude", "--name", "Banana Corp"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     assert!(home.join(".git").exists());
-    for relpath in ["CLAUDE.md", ".claude/agents/developer.md", ".claude/agents/architect.md", CONF, ".project_manager/wiki/pm_state.md", ".project_manager/wiki/pm_role.md"] {
+    for relpath in ["CLAUDE.md", ".claude/agents/developer.md", ".claude/agents/architect.md", CONF, ".project_manager/wiki/pm_role.md"] {
         assert!(rel(&home, relpath).is_file(), "{relpath}");
     }
     assert!(!rel(&home, ".project_manager/tools").exists(), "엔진 사본을 깔지 않는다(U1-A)");
@@ -160,7 +160,7 @@ fn new_codex_and_opencode_homes() {
         assert!(rel(&codex, relpath).is_file(), "{relpath}");
     }
     assert!(!codex.join("CLAUDE.md").exists());
-    assert!(rel(&codex, ".project_manager/wiki/pm_state.md").is_file() && codex.join(".git").exists());
+    assert!(codex.join(".git").exists());
     assert!(run.out.contains(CODEX_TRUST) && run.out.contains("hook trust") && !run.out.contains("trust_level") && !run.out.contains("안 먹는다"));
     assert!(run.out.to_lowercase().contains("codex") && !run.out.contains('①') && !run.out.contains('②'));
     assert!(!run.out.contains(CLAUDE_TRUST) && !run.out.contains("아직 untrusted"));
@@ -829,15 +829,17 @@ fn into_installs_backs_up_and_keeps_user_values() {
 fn into_keeps_readers_and_home_values() {
     let lab = Lab::new("imp-readers");
     let codex = lab.installed("codex", "codex", &[]);
-    assert!(read(&codex, ".project_manager/wiki/pm_state.md").contains("`$pm-handoff`"));
+    let raw = ".project_manager/wiki/raw/README.md";
+    // 커밋하지 않은 줄이 있어 git 이 되돌릴 수 없는 공유 문서.
+    write(&codex, raw, &format!("{}\n채택자가 쓴 줄\n", read(&codex, raw)));
     let run = lab.import(&["--into", &shown(&codex), "--harness", "claude"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(run.out.contains("  [rerender] .project_manager/wiki/pm_state.md"), "{}", run.out);
+    assert!(run.out.contains(&format!("  [rerender] {raw}")), "{}", run.out);
     let role = read(&codex, ".project_manager/wiki/pm_role.md");
     assert!(role.contains("`$pm-bootstrap") && role.contains("`/pm-bootstrap"));
-    assert!(read(&codex, ".project_manager/wiki/pm_state.md").contains("`/pm-handoff`(claude) / `$pm-handoff`(codex)"));
+    assert!(read(&codex, raw).contains("(claude) / `$") && read(&codex, raw).ends_with("채택자가 쓴 줄\n"), "{}", read(&codex, raw));
     let today = common::today_utc();
-    assert!(rel(&codex, &format!(".pm_import_backups/{today}/.project_manager/wiki/pm_state.md")).is_file());
+    assert!(rel(&codex, &format!(".pm_import_backups/{today}/{raw}")).is_file());
 
     let adopter = lab.repo("adopter");
     write(&adopter, ".codex/agents/mine.toml", "name = \"mine\"\n");
@@ -957,7 +959,7 @@ fn mid_run_failures_stop_before_the_records() {
     write(&home, ".project_manager/areas.md", "# Area Registry\n\n| repo | prefix | owner | area_owner | git | base |\n|---|---|---|---|---|---|\n| initfail | | | | x | main |\n| initfail | | | | y | main |\n");
     let run = lab.import(&["--into", &shown(&home), "--harness", "claude"]);
     assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
-    assert!(run.err.trim_end().ends_with("오류: pm board init 비0 종료(1) — import 미완(local.conf·pm_state 확인 필요)."), "{}", run.err);
+    assert!(run.err.trim_end().ends_with("오류: pm board init 비0 종료(1) — import 미완(local.conf 확인 필요)."), "{}", run.err);
     assert!(home.join("CLAUDE.md").is_file(), "board init 은 복사 뒤다");
     assert!(!rel(&home, RECEIPT).exists());
 

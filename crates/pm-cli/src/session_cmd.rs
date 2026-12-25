@@ -38,11 +38,13 @@ use pm_infra::regression::{judged, shared_rows, subject, NoSubject};
 use pm_infra::session_board::{records_of, role_card, round_file, round_path, round_shown, shown, work_summary, TicketFacts};
 use pm_infra::session_commit::remove_files;
 use pm_infra::session_harness::{harness_for, unreachable_problem, Delivery, SessionError, SessionState};
-use pm_infra::session_next::next_lines;
+use pm_infra::record_push::Recorded;
+use pm_infra::session_next::{next_lines, other_lines, LABEL_WIDTH};
 use pm_infra::session_store::{caller, drop_row, mail, mails_after, mark_read, post, remove_session_files, sessions_in_env, take_claim, NewMail};
 use pm_infra::session_watch::{ensure_watchers, run_watch};
 use pm_infra::session_wake::{failed_before_joining, missed_text, Missed, reach, wait_for_mail, HarnessWatch, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
 use pm_infra::test_copy::copy_path;
+use pm_pycompat::width::pad_display;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -169,7 +171,11 @@ pub fn parse_session(matches: &ArgMatches) -> PmCommand {
 pub fn run(ctx: &Ctx, command: &SessionCommand) -> Result<Exit, PmError> {
     let exit = run_command(ctx, command)?;
     if !matches!(command, SessionCommand::List { json: true } | SessionCommand::Watch { .. }) && !matches!(exit, Exit::Interrupted | Exit::UsageError) {
-        show_next(ctx, caller(&ctx.home, ctx.env)?.as_ref())?;
+        let row = caller(&ctx.home, ctx.env)?;
+        show_next(ctx, row.as_ref())?;
+        if matches!(command, SessionCommand::Next) {
+            show_other(ctx, row.as_ref())?;
+        }
     }
     Ok(exit)
 }
@@ -179,6 +185,12 @@ pub(crate) fn show_next(ctx: &Ctx, row: Option<&SessionRow>) -> Result<(), PmErr
     for line in next_lines(ctx, row)? {
         ctx.out.line(&line);
     }
+    Ok(())
+}
+
+/// 상태와 관계없이 쓰는 명령을 낸다. `pm`, `pm session`, `pm bootstrap` 의 끝이다.
+pub(crate) fn show_other(ctx: &Ctx, row: Option<&SessionRow>) -> Result<(), PmError> {
+    other_lines(ctx, row)?.iter().for_each(|line| ctx.out.line(line));
     Ok(())
 }
 
@@ -214,9 +226,8 @@ const SANDBOX_PROBES: [&str; 4] = [".codex/config.toml", ".codex/hooks.json", ".
 
 /// Codex 의 도구 명령이 샌드박스 안에서 돌면 거절한다. 기록은 써지지만 거기서 띄운 프로세스가 턴과 함께 죽어, 맡긴 일이나 보낸 글이 조용히 멈춘다.
 /// 환경 변수로는 구별되지 않아, 샌드박스가 읽기 전용으로 두는 파일을 쓰기로 열어 본다(내용은 건드리지 않는다).
-fn refuse_in_sandbox(ctx: &Ctx, command: &SessionCommand) -> Result<(), PmError> {
-    let only_reads = matches!(command, SessionCommand::Next | SessionCommand::List { .. } | SessionCommand::Watch { .. });
-    if only_reads || !sessions_in_env(ctx.env)?.iter().any(|(harness, _)| *harness == CODEX) {
+pub(crate) fn refuse_in_sandbox(ctx: &Ctx) -> Result<(), PmError> {
+    if !sessions_in_env(ctx.env)?.iter().any(|(harness, _)| *harness == CODEX) {
         return Ok(());
     }
     let mut seen = false;
@@ -236,7 +247,9 @@ fn refuse_in_sandbox(ctx: &Ctx, command: &SessionCommand) -> Result<(), PmError>
 }
 
 fn run_command(ctx: &Ctx, command: &SessionCommand) -> Result<Exit, PmError> {
-    refuse_in_sandbox(ctx, command)?;
+    if !matches!(command, SessionCommand::Next | SessionCommand::List { .. } | SessionCommand::Watch { .. }) {
+        refuse_in_sandbox(ctx)?;
+    }
     match command {
         SessionCommand::Next => cmd_next(ctx),
         SessionCommand::Join { name, task } => cmd_join(ctx, name, task),
@@ -312,6 +325,21 @@ pub(crate) fn stop_if_any(problems: &[String]) -> Result<(), PmError> {
         [only] => Err(stop(only)),
         many => Err(stop(format!("{}가지가 걸린다.\n  - {}", many.len(), many.join("\n  - ")))),
     }
+}
+
+/// 확인 표시(스킬 설계 7장). 세션 번호가 없는 터미널이면 묻지 않고, 세션이면 `given` 이 `target` 과 같아야 한다.
+pub(crate) fn confirmed(ctx: &Ctx, given: Option<&str>, target: &str) -> Result<bool, PmError> {
+    Ok(given == Some(target) || sessions_in_env(ctx.env)?.is_empty())
+}
+
+/// 이름표를 맞춘 출력 한 줄.
+pub(crate) fn labeled(label: &str, text: &str) -> String {
+    format!("  {} {text}", pad_display(label, LABEL_WIDTH))
+}
+
+/// 올린 뒤에 붙일 글. 커밋이 끝인 홈이면 그 까닭이다.
+pub(crate) fn shared_note<T>(what: &str, recorded: &Recorded<T>) -> String {
+    if recorded.pushed { format!(", {what}{}", recorded.note) } else { recorded.note.clone() }
 }
 
 /// 이 명령을 부른 등록된 세션. 등록하지 않았으면 거절이다.

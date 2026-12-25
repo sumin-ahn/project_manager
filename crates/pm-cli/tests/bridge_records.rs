@@ -38,7 +38,7 @@ fn old_delegate_row(home: &UpdateHome, ticket: &str) -> String {
     )
 }
 
-/// 옛 꼴 기록 전부(clone 마다 있는 자리라 추적 안 됨). log 는 커밋한다(닫은 차수 채우기가 읽는다).
+/// 옛 꼴 기록 전부(clone 마다 있는 자리라 추적 안 됨). log 는 커밋한다.
 fn put_old_records(home: &UpdateHome) {
     write(&home.path(LOG), "# log\n\n## [2026-12-01] handoff | PM 4차 (task:main) → 다음\n".as_bytes());
     write(
@@ -94,7 +94,7 @@ fn the_repository_table_gets_the_new_columns() {
 }
 
 /// T21: 옛 꼴 기록이 든 v1.11 홈 `pm update`(다리) — 항목 줄 차례, 파일마다 새 꼴, 백업. 커밋 뒤 `pm update --finish` 는 트리를 바꾸지
-/// 않는다(알림만).
+/// 않는다. 남은 `pm_state.md` 는 읽지도 만들지도 고치지도 않는다.
 #[test]
 fn old_records_become_new_shapes_and_second_run_is_quiet() {
     let home = v111_home("brec-full");
@@ -102,15 +102,12 @@ fn old_records_become_new_shapes_and_second_run_is_quiet() {
     home.commit();
     let run = home.pm(&["update"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    let state_side = home.path(&state_rel("side")).display().to_string();
     let observations = home.path(OBSERVATIONS).display().to_string();
     assert_in_order(
         &run.out,
         &[
             "  [클론] local.conf ".to_string(),
             "  [클론] 대여 기록 옛 칸 지움: 대여 1행, task 1행 (백업: ".to_string(),
-            "  [클론] 닫은 차수 채움: main=4".to_string(),
-            format!("  [클론] pm_state 만듦: {state_side}"),
             "  [클론] 옛 시험 기록 지움: regression.json (백업: ".to_string(),
             "  [클론] 위임 기록 옛 행 1개에 묶음 칸 채움 (백업: ".to_string(),
             "  [클론] 끝나지 않은 옛 위임 닫음: T-0001 architect 1 — 사본 ".to_string(),
@@ -118,18 +115,17 @@ fn old_records_become_new_shapes_and_second_run_is_quiet() {
             "  [클론] 리뷰 라운드 기록 고침: acked_through 지움 2항목, 순번 채움 1행, count 맞춤 2항목(채운 행 2), 예산 절 없음 (백업: ".to_string(),
             format!("  [클론] Codex 관측 기록의 읽지 못하는 줄 지움: {observations} 줄 2 (백업: "),
             "  [클론] 할 일 등록 시각 채움: main #1 ('' → ".to_string(),
-            format!("  [알림] 핸드오프가 읽지 못하는 pm_state: {} — ", home.path(&state_rel("odd")).display()),
             "✓ 다리 끝: ".to_string(),
         ],
     );
-    // 대여 기록: 옛 칸 없음, 닫힌 main 에 닫은 차수(started 뒤).
+    // 대여 기록: 옛 칸 없음.
     let leases = json(&home, LEASES);
     assert!(rows(&leases, "leases")[0].get("branch").is_none() && rows(&leases, "leases")[0].get("pid").is_none());
     let JValue::Obj(main) = &rows(&leases, "tasks")[0] else { panic!() };
-    assert_eq!(main.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["name", "prefix", "started", "closed_session"]);
-    assert_eq!(main[3].1, JValue::Int(4));
+    assert_eq!(main.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["name", "prefix", "started"]);
     assert_eq!(home.read(&state_rel("odd")), "# 세션 식별 절 없음\n");
-    assert!(home.path(&state_rel("side")).is_file());
+    assert_eq!(home.read(&state_rel("main")), STATE_HEAD);
+    assert!(!home.path(&state_rel("side")).exists());
     assert!(!home.path(REGRESSION).exists() && backup(&home, REGRESSION).is_file());
     // 위임 기록: 묶음 칸을 채운 행 + 닫는 행.
     let delegate = home.read(DELEGATE);
@@ -152,8 +148,7 @@ fn old_records_become_new_shapes_and_second_run_is_quiet() {
     let before = home.snapshot();
     let again = home.pm(&["update", "--finish"]);
     assert_eq!(again.code, 0, "{}", again.err);
-    let notice = format!("  [알림] 핸드오프가 읽지 못하는 pm_state: {} — ", home.path(&state_rel("odd")).display());
-    assert!(again.out.lines().any(|line| line.starts_with(&notice)) && !again.out.contains("[클론] "), "{}", again.out);
+    assert!(!again.out.contains("[클론] ") && !again.out.contains("pm_state"), "{}", again.out);
     assert_same_tree(&home.snapshot(), &before, "다리 뒤 update --finish");
     assert_eq!(status(&home), "");
 

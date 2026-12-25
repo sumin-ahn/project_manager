@@ -5,7 +5,6 @@
 // 시험 파일.
 mod board_git_parity;
 mod body_lint_parity;
-mod bootstrap_card_docs;
 mod ctxrules_parity;
 mod delegate_card_rounds;
 mod doc_rules_parity;
@@ -13,7 +12,6 @@ mod drules_parity;
 mod git_history_parity;
 mod git_parse_parity;
 mod git_pathspec_parity;
-mod handoff_prompt_docs;
 mod harness_ctx_parity;
 mod hook_rules;
 mod hook_set_rules;

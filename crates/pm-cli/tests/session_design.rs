@@ -125,7 +125,7 @@ fn a_required_design_is_written_and_reviewed_before_the_work() {
     lab.commit_board("설계가 필요한 티켓");
     lab.open_pm();
     refused(&lab, "pm session assign developer T-0001 '글'", &["T-0001 에 설계 라운드가 없다 (design: required). 먼저 맡긴다: `pm session assign architect T-0001 '<글>'`"]);
-    assert!(lab.shell(PM_SESSION, "pm session").ok().contains("설계 맡기기   T-0001 (design: required): `pm session assign architect T-0001 '<글>'`"));
+    assert!(lab.shell(PM_SESSION, "pm session").ok().contains("설계 맡기기      T-0001 (design: required): `pm session assign architect T-0001 '<글>'`"));
 
     let architect = lab.assigned("architect", "T-0001");
     // 빈 양식과 코드를 고친 설계는 내지 못한다.

@@ -6,6 +6,7 @@
 use crate::board::read_home;
 use crate::board_new::publish_base_branch;
 use crate::cli::{ClusterCommand, ClusterNewArgs};
+use crate::session_cmd::stop;
 use crate::task_args::{claim_code_tree, execution_actor};
 use pm_core::cluster_rules::{
     cluster_branch_name, cluster_id_for_name, is_auto_cluster_id, new_cluster_fm, validate_cluster_name, CLUSTER_MEMBER_REJECT_STATUSES,
@@ -18,6 +19,7 @@ use pm_infra::cluster_binding::{cluster_drop_branch, cluster_ensure_branch, clus
 use pm_infra::cluster_store::cluster_members;
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::{is_absent, FsError};
+use pm_infra::home_docs::spike_problem;
 use pm_infra::lease_store::read_lease_rows_once;
 use pm_infra::paths::{display, rel_to_repo};
 use pm_infra::record_push::{push_record_saying, record_pending, Edits, Place, Planned};
@@ -152,6 +154,9 @@ fn cmd_cluster_new(ctx: &Ctx, args: &ClusterNewArgs) -> Result<Exit, PmError> {
         return Ok(reject(ctx, "[중단] `--tickets` 에 유효한 티켓 ID 가 없다"));
     }
     let spike = args.spike.as_deref().map(py_strip).filter(|spike| !spike.is_empty()).map(str::to_string);
+    if let Some(problem) = spike.as_deref().map(|spike| spike_problem(&ctx.home, spike, true)).transpose()?.flatten() {
+        return Err(stop(problem));
+    }
     let branch = cluster_branch_name(&cluster);
     let leases = read_lease_rows_once(&ctx.home).map_err(EngineError::from)?;
     let mut made: Option<MadeBranch> = None;

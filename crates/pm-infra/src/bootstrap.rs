@@ -2,20 +2,21 @@
 //! `_validate_task_slot_set`·`_render_handover`).
 //!
 //! 계획 단계는 세션 기록 가져가기(PM 판단 K1) 말고 아무것도 쓰지 않는다: 보유 슬롯 조회, 슬롯 확인(`.git` 없는 폴더는 git 0회로 엔진
-//! 오류), PM 홈 git 확인, 정체성(세션 기록·task 행·보관·pm_state), 슬롯 결함, 검증 미리 확인, 다른 창 재료. 쓰기 단계는 task 열기
-//! (대여 기록 잠금 한 구간, 잠금 안 다시 판정), PM 홈 훅 다시 쓰기와 보호 훅 맞추기(R7-06), 최신 맞추기, 모으기, 출력이다. 출력은 다 모은 뒤 한 번에 낸다. Ctrl+C 깃발은 계획
+//! 오류), PM 홈 git 확인, 정체성(세션 기록·task 행·보관), 슬롯 결함, 검증 미리 확인, 다른 창 재료. 쓰기 단계는 task 열기
+//! (대여 기록 잠금 한 구간, 잠금 안 다시 판정), PM 홈 훅 다시 쓰기와 보호 훅 맞추기(R7-06), 기록 받기와 최신 맞추기, 모으기, 출력이다. 출력은 다 모은 뒤 한 번에 낸다. Ctrl+C 깃발은 계획
 //! 단계 끝과 쓰기 단계 끝에서 보고 130 으로 끝난다. 사본 홈 확인과 board 조회(같은 프로세스의 `pm board list`·`lint`)는 pm-cli 가 한다.
 
 use crate::bootstrap_collect::{
-    collect_board_git, collect_dashboard_others, collect_freshness, collect_git, collect_user_continuity, collect_verify, error_text,
-    handover_delegate_runs, handover_last_log, handover_slots, read_optional_text, slot_op_error, verify_precheck, VerifyStop,
+    collect_board_git, collect_freshness, collect_git, collect_user_continuity, collect_verify, error_text,
+    handover_delegate_runs, handover_last_log, handover_slots, read_optional_text, receive_records, slot_op_error, verify_precheck, VerifyStop,
 };
 use crate::bootstrap_slots::{slot_fault, slot_row};
 use crate::clock::kst_minute_text;
 use crate::ctx::Ctx;
 use crate::git_hooks::{home_hook_needs_rewrite, install_home_hook, reconcile_protected_hooks};
 use crate::lease_store::runtime_skill_entry_prefix;
-use crate::paths::{display, leases_file, log_file, session_claim_file, task_pm_state_file};
+use crate::log_store::next_task_session;
+use crate::paths::{display, leases_file, log_file, session_claim_file};
 use crate::pool_store::{read_records, slots_for_task_strict};
 use crate::hook_sets::wait_hook_problem;
 use crate::session_harness::unreachable_problem;
@@ -27,17 +28,15 @@ use crate::worktree_pool::slot_worktree;
 use crate::worktree_status::RepoReads;
 use crate::areas_store::require_home_git_top;
 use pm_core::areas_rules::registered_repos;
-use pm_core::bootstrap_card::os_label;
 use pm_core::bootstrap_history::{last_handoff_header_line, task_handoff_entry};
 use pm_core::bootstrap_report::{
     archived_refusal, blocking_lint_warning, build_json, build_markdown, elsewhere_refusal, force_handover_notice, lint_result,
-    posix_path_text, switched_notice, BoardSummary, GitSummary, HandoffContext, Handover, LogEntryView, Report, TaskInfo,
+    switched_notice, BoardSummary, GitSummary, HandoffContext, Handover, LogEntryView, Report, TaskInfo,
 };
 use pm_core::bootstrap_rules::{parse_board_counts, parse_claimed_tickets, parse_open_tickets};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::session_rules::PM_NAME;
 use pm_core::git_hook_rules::HOME_HOOK_REWRITTEN_BOOTSTRAP;
-use pm_core::session_history::{infer_next_session_num, infer_next_task_session_num};
 use pm_core::task_rules::no_task_session_claim_text;
 use pm_core::worktree_records::Lease;
 use pm_pycompat::pyfmt::py_repr_str;
@@ -73,7 +72,7 @@ pub type BoardFn<'b> = dyn Fn(&Ctx, BoardRead) -> Result<BoardOutput, PmError> +
 pub type UnreadFn<'u> = dyn Fn(&Ctx, &str) -> Result<(), PmError> + 'u;
 
 /// 계획 단계 끝 깃발의 글.
-const INTERRUPTED_BEFORE_WRITES: &str = "[중단] Ctrl+C — 쓰기 전에 멈췄다. 대여 기록·pm_state·작업 폴더는 바꾸지 않았다.";
+const INTERRUPTED_BEFORE_WRITES: &str = "[중단] Ctrl+C — 쓰기 전에 멈췄다. 대여 기록·작업 폴더는 바꾸지 않았다.";
 /// 쓰기 단계 뒤 깃발의 글.
 const INTERRUPTED_AFTER_WRITES: &str = "[중단] Ctrl+C — task 열기와 최신 맞추기를 끝까지 했다.";
 /// board 조회의 task 꼬리표 앞부분.
@@ -95,8 +94,7 @@ struct Planned {
     claim: SessionClaim,
     /// 보유 슬롯(이름 순)과 그 폴더(없으면 None — 결함 확인을 지났으면 언제나 Some).
     slots: Vec<(Lease, Option<PathBuf>)>,
-    /// 재개면 계획 단계에서 읽은 pm_state 와 할 일(새 task 는 열고 나서 읽는다).
-    resumed_state: Option<(String, Vec<JValue>)>,
+    todos: Vec<JValue>,
     /// `--force` 로 다른 세션의 열린 행을 이어받을 때의 재료.
     handover: Option<Handover>,
 }
@@ -181,7 +179,6 @@ fn plan(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn) -> Result<Plan, 
     let records = read_records(&ctx.home).map_err(EngineError::from)?;
     let row = records.tasks.iter().find(|row| row.name == task);
     let mut handover = None;
-    let mut resumed_state = None;
     match row {
         None => {
             let archives = task_archive_candidates(&ctx.home, task)?;
@@ -200,14 +197,6 @@ fn plan(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn) -> Result<Plan, 
                 }
                 handover = Some(materials);
             }
-            let pm_state = task_pm_state_file(&ctx.home, task);
-            let Some(state) = read_optional_text(&pm_state)? else {
-                return Ok(Plan::Refused(format!(
-                    "[중단] task pm_state가 없다: {} — 차수를 임의 지정하지 않고 task state를 먼저 복구하라.",
-                    display(&pm_state)
-                )));
-            };
-            resumed_state = Some((state, read_task_todos(&ctx.home, task)?));
         }
     }
     if let Some(text) = slot_faults(ctx, task, &slots)? {
@@ -219,7 +208,7 @@ fn plan(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn) -> Result<Plan, 
         Err(VerifyStop::Refused(text)) => return Ok(Plan::Refused(format!("[중단] {text}"))),
         Err(VerifyStop::Pm(error)) => return Err(error),
     }
-    Ok(Plan::Ready(Box::new(Planned { claim, slots, resumed_state, handover })))
+    Ok(Plan::Ready(Box::new(Planned { claim, slots, todos: read_task_todos(&ctx.home, task)?, handover })))
 }
 
 /// 보유 슬롯 전수의 0단계 결함 — 하나라도 있으면 전부를 적은 거절 글(머리와 슬롯마다 세 줄).
@@ -254,7 +243,6 @@ fn handover_materials(ctx: &Ctx, task: &str, slots: &[(Lease, Option<PathBuf>)],
     Ok(Handover {
         claimed,
         delegate_runs: handover_delegate_runs(ctx, &slot_names)?,
-        pm_state: posix_path_text(&task_pm_state_file(&ctx.home, task)),
         last_log: handover_last_log(ctx)?,
         slots: handover_slots(ctx, slots)?,
     })
@@ -271,7 +259,7 @@ fn checked_list(output: &BoardOutput) -> Result<String, PmError> {
 /// 쓰기 단계(설계 11.2절).
 fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &UnreadFn, planned: Planned, timestamp: String) -> Result<Exit, PmError> {
     let task = request.task.as_str();
-    let Planned { claim, slots, resumed_state, handover } = planned;
+    let Planned { claim, slots, todos, handover } = planned;
     let registered: Vec<String> = registered_repos(&areas_rows(&ctx.home)?).into_iter().collect();
     let outcome = match bind_task(ctx, task, &claim, &registered, request.force).map_err(slot_op_error)? {
         Ok(outcome) => outcome,
@@ -289,12 +277,6 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &
         }
         Err(BindRefusal::RoleSession(owner, name)) => {
             return Ok(refused(ctx, &format!("[중단] 이 세션은 {owner} 의 {name} 로 등록돼 있어 PM 이 될 수 없다. 새 세션을 열어 `pm bootstrap --task {task}` 를 실행한다.")));
-        }
-        Err(BindRefusal::PmStateMissing(path)) => {
-            return Ok(refused(
-                ctx,
-                &format!("[중단] task pm_state가 없다: {} — 차수를 임의 지정하지 않고 task state를 먼저 복구하라.", display(&path)),
-            ));
         }
     };
     if outcome.forced {
@@ -322,9 +304,9 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &
     }
     let held: Vec<(Lease, PathBuf)> =
         slots.iter().filter_map(|(lease, path)| path.clone().map(|path| (lease.clone(), path))).collect();
+    let received = receive_records(ctx)?;
     let freshness = collect_freshness(ctx, task, &held)?;
-    let board_summary = collect_board(ctx, task, board)?;
-    let (board_summary, lint_output, lint_blocking) = board_summary;
+    let (board_summary, lint_output, lint_blocking) = collect_board(ctx, task, board)?;
     let leases: Vec<Lease> = held.iter().map(|(lease, _)| lease.clone()).collect();
     let verify = match collect_verify(ctx, &leases) {
         Ok(verify) => verify,
@@ -342,37 +324,16 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &
         body: entry.body.unwrap_or_default().to_string(),
     });
     let user_continuity = collect_user_continuity(ctx, log.as_deref().and_then(|log| last_handoff_header_line(log, task)))?;
-    let pm_state_path = task_pm_state_file(&ctx.home, task);
-    let (state, todos) = match resumed_state {
-        Some(read) => read,
-        None => {
-            let state = read_optional_text(&pm_state_path)?
-                .ok_or_else(|| EngineError::new("OS 오류", format!("task pm_state 가 없다: {}", display(&pm_state_path))))?;
-            (state, read_task_todos(&ctx.home, task)?)
-        }
-    };
-    let state_session_num = infer_next_session_num(&state)?;
-    let session_num = infer_next_task_session_num(Some(&state), log.as_deref(), task, None)?;
+    let session_num = next_task_session(&ctx.home, task, log.as_deref().unwrap_or_default())?;
     let now = ctx.clock.now();
-    let state_path = posix_path_text(&pm_state_path);
-    let handoff = HandoffContext {
-        session_num,
-        session_stale: matches!((state_session_num, session_num), (Some(state), Some(session)) if session > state),
-        state_session_num,
-        todo_lines: todos.iter().map(|todo| format_todo_line(todo, now)).collect(),
-        todos,
-        state_path: state_path.clone(),
-    };
-    let dashboard_others = collect_dashboard_others(ctx, task)?;
+    let handoff = HandoffContext { session_num, todo_lines: todos.iter().map(|todo| format_todo_line(todo, now)).collect(), todos };
     let mut repo_reads = RepoReads::default();
     let mut slot_set = Vec::new();
     for lease in &leases {
         slot_set.push(slot_row(ctx, lease, &mut repo_reads)?);
     }
-    let skill_prefix = runtime_skill_entry_prefix(ctx.env);
     let report = Report {
         timestamp,
-        os_label: os_label().to_string(),
         board: board_summary,
         verify,
         git: GitSummary {
@@ -383,22 +344,19 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &
             task_cwd_slot: leases.first().map(|lease| lease.slot.clone()),
             task_workspace_count: leases.len(),
             board_git,
+            received,
             freshness,
             user_continuity,
         },
         log_entry,
         handoff,
-        dashboard_others,
         task: TaskInfo {
             name: outcome.task.name.clone(),
             prefix: outcome.task.prefix.clone(),
             action: outcome.action,
             started: outcome.task.started.clone(),
-            pm_state_path: state_path,
             slot_set,
         },
-        skill_prefix: skill_prefix.to_string(),
-        codex: skill_prefix == "$",
     };
     if request.json {
         ctx.out.machine_line(&dumps(&build_json(&report), JsonLayout::Indent2));
@@ -441,7 +399,7 @@ mod tests {
     //! `pm-cli/tests/bootstrap_cli.rs` 가 본다.
     use super::*;
     use crate::git::{GitError, GitOutput, GitRunner};
-    use crate::paths::{leases_file, task_pm_state_template_file};
+    use crate::paths::{leases_file, task_dir};
     use crate::session_store::{record_claim, testclaim::pm_claim};
     use crate::worktree_pool::fake::PoolHome;
     use std::cell::Cell;
@@ -466,6 +424,10 @@ mod tests {
 
     impl GitRunner for HomeGit {
         fn run(&self, _cwd: &Path, args: &[&str], _env: &[(&str, &str)], _timeout: Option<Duration>) -> Result<GitOutput, GitError> {
+            let mut args = args;
+            while let ["-c", _, rest @ ..] = args {
+                args = rest;
+            }
             let (code, stdout) = match args {
                 ["rev-parse", "--show-toplevel"] => (0, format!("{}\n", display(&self.root))),
                 ["fetch", "origin"] => (128, String::new()),
@@ -475,6 +437,10 @@ mod tests {
                 ["rev-parse", "-q", "--verify", "HEAD"] => (0, "abc\n".into()),
                 ["rev-parse", "--abbrev-ref", "HEAD"] => (0, "main\n".into()),
                 ["log", "--oneline", "-5"] => (if self.fail_log { 128 } else { 0 }, "abc1234 init\n".into()),
+                // 원격이 없는 홈의 받기.
+                ["remote"] => (0, String::new()),
+                ["config", "--get-regexp", ..] => (1, String::new()),
+                ["rev-parse", "--git-path", rest @ ..] => (0, rest.iter().filter(|word| **word != "--git-path").map(|word| format!(".git/{word}\n")).collect()),
                 other => panic!("답이 없는 git 호출: {other:?}"),
             };
             Ok(GitOutput { code, stdout, stderr: String::new() })
@@ -494,8 +460,6 @@ mod tests {
         // 실제 프로세스에 늘 있는 변수. 하네스의 방법을 만들 때 쓴다.
         let folder = home.root().as_os_str().to_os_string();
         home.env = crate::env::Env::from_pairs(["PATH", "SystemRoot", "ComSpec", "TEMP"].map(|name| (std::ffi::OsString::from(name), folder.clone())));
-        std::fs::write(task_pm_state_template_file(&home.home), "{{DATE}}\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n")
-            .unwrap();
         record_claim(&home.home, &pm_claim("t9", "sess-A")).unwrap();
         std::fs::create_dir_all(home.root().join(".claude")).unwrap();
         std::fs::write(home.root().join(".claude/settings.json"), crate::shipped::file("templates/claude_code/.claude/settings.json").unwrap().bytes).unwrap();
@@ -514,7 +478,7 @@ mod tests {
         let exit = run_bootstrap(&home.ctx(&git), &request(), &board, &|_, _| Ok(()), &|| true).unwrap();
         assert_eq!(exit, Exit::Interrupted);
         assert_eq!(home.stderr(), format!("{INTERRUPTED_BEFORE_WRITES}\n"));
-        assert!(!leases_file(&home.home).exists() && !task_pm_state_file(&home.home, "t9").exists());
+        assert!(!leases_file(&home.home).exists() && !task_dir(&home.home, "t9").exists());
         assert!(!session_claim_file(&home.home, "t9", PM_NAME).exists());
     }
 
@@ -531,7 +495,7 @@ mod tests {
         let exit = run_bootstrap(&home.ctx(&git), &request(), &board, &|_, _| Ok(()), &flag).unwrap();
         assert_eq!(exit, Exit::Interrupted);
         assert_eq!(home.stderr(), format!("{INTERRUPTED_AFTER_WRITES}\n"));
-        assert!(task_pm_state_file(&home.home, "t9").exists());
+        assert!(task_dir(&home.home, "t9").exists());
         assert!(std::fs::read_to_string(leases_file(&home.home)).unwrap().contains("\"sess-A\""));
     }
 

@@ -34,21 +34,6 @@
       "tool_pattern": null
     },
     {
-      "event": "PreCompact",
-      "feature_id": "compaction-checkpoint-pre",
-      "tool_pattern": null
-    },
-    {
-      "event": "PreCompact",
-      "feature_id": "compaction-guidance",
-      "tool_pattern": null
-    },
-    {
-      "event": "PostCompact",
-      "feature_id": "compaction-checkpoint-post",
-      "tool_pattern": null
-    },
-    {
       "event": "PostCompact",
       "feature_id": "compaction-snapshot",
       "tool_pattern": null

@@ -14,8 +14,7 @@ pub const LEASES: &str = ".project_manager/.local/worktree-leases.json";
 const GITCONFIG_FILE_PROTOCOL: &str = "[protocol \"file\"]\n\tallow = always\n";
 /// 커밋하지 않는 PC 별 파일.
 const PER_CLONE_FILES: &str =
-    "\n/work/\n/.repos/\n/.project_manager/.local/\n/.project_manager/local.conf\n/.project_manager/wiki/board.md\n/.project_manager/wiki/pm_state.md\n";
-const PM_STATE_TEMPLATE: &str = "{{DATE}}\n## 세션 식별 (현재까지 사용된 이름)\n최근 N 차 (sliding window, 기본 3 차):\n";
+    "\n/work/\n/.repos/\n/.project_manager/.local/\n/.project_manager/local.conf\n/.project_manager/wiki/board.md\n";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Layout {
@@ -41,7 +40,6 @@ impl SlotHome {
         let pm = home.join(".project_manager");
         std::fs::create_dir_all(pm.join(".local")).unwrap();
         std::fs::create_dir_all(pm.join("wiki")).unwrap();
-        std::fs::write(pm.join("wiki/pm_state.template.md"), PM_STATE_TEMPLATE).unwrap();
         crate::common::write_engine_pin(&home);
         if layout != Layout::A {
             let board = pm.join("board");

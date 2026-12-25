@@ -13,7 +13,7 @@ use crate::shipped::{template_dirs, template_files, ShippedError};
 use pm_core::adapter_judgment::ADAPTER_CONFIG_ACCEPT_HINT;
 use pm_core::adapter_specs::{adapter_config_mode, ADAPTER_CONFIG_MANAGED, ADAPTER_CONFIG_REPORT};
 use pm_core::exit::EngineError;
-use pm_core::fill_rules::{generated_template_sibling, path_order};
+use pm_core::fill_rules::path_order;
 use pm_core::install_rules::{is_notation_fallback_scope, is_render_managed, Weight, HARNESS_TEMPLATE_DIRS, INSTANCE_SHARED_WIKI_PREFIX};
 use pm_core::manifest_rules::{parse_manifest_text, MergedManifest, MANIFEST_SELF_REL};
 use pm_core::render_rules::{delegate_harness_from_local_conf, operational_from_local_conf, render_skill_entry_notation, RenderError, RenderInput};
@@ -170,8 +170,7 @@ pub fn unowned_shipped_wiki_relpaths(harnesses: &[&str], notation: &BTreeMap<Str
     Ok(unowned.into_iter().collect())
 }
 
-/// `_notation_rerender_contexts` — 다시 그리기 후보: 둘 이상 하네스가 읽는 manifest 소유 문서, 인스턴스 wiki 템플릿의 산출물
-/// (`x.template.md` → `x.md`), manifest 미소유 출하 wiki. 뒤 둘의 문맥은 설치 하네스 전체다.
+/// `_notation_rerender_contexts` — 다시 그리기 후보: 둘 이상 하네스가 읽는 manifest 소유 문서, manifest 미소유 출하 wiki. 뒤의 문맥은 설치 하네스 전체다.
 pub fn notation_rerender_contexts(
     notation: &BTreeMap<String, Vec<String>>,
     unowned: &[String],
@@ -179,14 +178,6 @@ pub fn notation_rerender_contexts(
 ) -> BTreeMap<String, Vec<String>> {
     let mut contexts: BTreeMap<String, Vec<String>> =
         notation.iter().filter(|(_, context)| context.len() > 1).map(|(rel, context)| (rel.clone(), context.clone())).collect();
-    for (rel, context) in notation {
-        if !is_notation_fallback_scope(rel) {
-            continue;
-        }
-        if let Some(sibling) = generated_template_sibling(rel) {
-            contexts.entry(sibling).or_insert_with(|| if installed.is_empty() { context.clone() } else { installed.to_vec() });
-        }
-    }
     for rel in unowned {
         contexts.entry(rel.clone()).or_insert_with(|| installed.to_vec());
     }
@@ -532,7 +523,6 @@ mod tests {
         assert_eq!(unowned_shipped_wiki_relpaths(&["gemini"], &notation).unwrap_err().kind, "ShippedError");
         let contexts = notation_rerender_contexts(&notation, &unowned, &["claude_code".to_string(), "codex".to_string()]);
         assert_eq!(contexts.get(".project_manager/wiki/raw/README.md").unwrap(), &["claude_code", "codex"]);
-        assert_eq!(contexts.get(".project_manager/wiki/pm_state.md").unwrap(), &["claude_code", "codex"], "템플릿 산출물");
     }
 
     /// 그대로 두는 파일 안내 — 없으면 None, 출하본 위치는 빈 폴더 설치 명령으로, 설정 파일이 있으면 받아들이기 안내를 붙인다.

@@ -450,8 +450,7 @@ fn a_new_ticket_goes_up_while_a_round_is_being_edited() {
     assert!(w.a.marker().is_none());
     let left = crate::fs::listed_names(&w.a.home.local_dir.join("tmp")).unwrap();
     assert!(left.is_empty(), "임시 폴더가 남지 않는다: {left:?}");
-    let board = std::fs::read_to_string(crate::paths::dashboard_file(&w.a.home)).unwrap_or_default();
-    assert!(crate::paths::wiki_dir(&w.a.home).join("board.md").exists(), "{board}");
+    assert!(crate::paths::wiki_dir(&w.a.home).join("board.md").exists());
 }
 
 #[test]

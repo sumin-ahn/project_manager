@@ -12,7 +12,6 @@
 .project_manager/wiki/roles/code-reviewer.md
 
 # 빈 양식 (엔진·skill 이 소비)
-.project_manager/wiki/pm_state.template.md
 .project_manager/wiki/tickets/_template.md
 .project_manager/wiki/raw/spikes/_template.md
 .project_manager/wiki/domain/_template.md

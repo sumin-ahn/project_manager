@@ -42,7 +42,7 @@ PM 역할의 정적 운영 매뉴얼이다. PM 역할은 보드 운영·분할·
 - task 모드: 진행/남은작업은 per-task `pm_state.md`, 연속성은 `(task:<task>)` handoff entry, 작업공간은 task 보유 슬롯 집합. task-only 부트스트랩은 전역 auto-slot을 쓰지 않는다.
 - 공유: 타 PM은 부트스트랩 대시보드에서 자기 task 1줄만 본다. `log/current.md`는 필요한 `(task:<task>)` entry만 검색하고 평시 통독하지 않는다. 전체 보드 `pm board list --all`은 열람용이며 무인자 기본 뷰는 내 스트림이다. task가 하나뿐이면 대시보드에 그 task 1줄만 뜬다.
 
-`log/current.md`의 complete entry는 다음 세션이 그 entry만 읽고도 완료 구간의 무엇을·왜·어떻게 검증했는지 재구성할 수 있는 수준으로 서술한다. `pm finish`가 만든 `<PM 손>` 빈 양식을 결과 나열로만 두지 말고 결정 이유·핵심 변경·회귀 evidence까지 채우며, compaction 경계에서 그 연속성이 부족하면 `pm log checkpoint --task <task> [--trigger compaction|manual]`로 보충 빈 양식을 append한 뒤 서사를 PM 손으로 완성한다.
+`log/current.md`의 complete entry는 다음 세션이 그 entry만 읽고도 완료 구간의 무엇을·왜·어떻게 검증했는지 재구성할 수 있는 수준으로 서술한다. `pm finish`가 만든 `<PM 손>` 빈 양식을 결과 나열로만 두지 말고 결정 이유·핵심 변경·회귀 evidence까지 채우며, compaction 경계에서 그 연속성이 부족하면 `pm log add checkpoint '<제목>' --task <task> '<글>'`로 보충한다.
 
 **현재 진실:** `architecture.md`가 현재 아키텍처 단일 진실이다. `decisions/` ADR은 *왜*의 히스토리이며 현재 구속력이 없다. 옛 ADR과 현재 의도/실측이 충돌하면 `architecture.md`를 따르고, architect가 architecture 갱신과 ADR amend/supersede를 한다. `architecture.md`·`status.md` content-truth(구조·구현상태 판정·비고)는 architect가 유지하고 PM은 점검한다.
 
@@ -72,7 +72,7 @@ PM 역할의 정적 운영 매뉴얼이다. PM 역할은 보드 운영·분할·
 
 PM 묶음 진행의 claim·finish·qa·dev-delegate·handoff·regression은 **스킬/command로 invoke**한다(claude=Skill 툴, opencode=command). 스킬이 강제하는 읽기범위·메타학습·금지 재열거·우선순위·DoD 자족성 판단을 건너뛰므로 backbone CLI를 직접 호출하지 않는다.
 
-직접 CLI는 래핑 스킬이 없는 op만 허용한다: read-only 조회, release `live-test record`, compaction 보충 기록 `pm log checkpoint`(쓰기·스킬 승격 전까지), 희귀 ID/카테고리 유지보수 `reid`/`prefix`. release/checkpoint 스킬이 생기면 스킬로 승격한다. **스킬이 있는 op은 반드시 스킬로 실행한다.** 실제 인자·정체성 표기는 부트스트랩 카드가 단일 진실이다.
+직접 CLI는 래핑 스킬이 없는 op만 허용한다: read-only 조회, release `live-test record`, compaction 보충 기록 `pm log add checkpoint '<제목>' '<글>'`(쓰기·스킬 승격 전까지), 희귀 ID/카테고리 유지보수 `reid`/`prefix`. release/checkpoint 스킬이 생기면 스킬로 승격한다. **스킬이 있는 op은 반드시 스킬로 실행한다.** 실제 인자·정체성 표기는 부트스트랩 카드가 단일 진실이다.
 
 ## skill 카탈로그
 
@@ -354,7 +354,7 @@ CLI가 차수·인계 본문·남은작업을 이미 dump하므로 손 추출하
 `/pm-handoff` skill(backbone `pm handoff`)을 사용하고 dry-run을 권장한다(`--dry-run`). task 경로의 사용자 진입은 `/pm-handoff`(무인자)이며 PM 이 부트스트랩 확인 정체성으로 `pm handoff --task <task> --user-ack <task>`을 채워 부른다 — backbone 이 차수·기본 요약·보유 작업공간을 해소한다. 다음 트리거는 `/pm-bootstrap --task <task>`이다.
 
 자동 처리:
-0. dirty-tree 통과 조건 — PM 홈 + 활성 worktree 전수의 커밋 안 한 변경(gitignored 제외)을 어떤 파일 mutation 보다 앞에서 판정. 남은 변경이 있으면 rc 1 차단 + 목록 열거이며 정상 해소는 세션 산출 선-커밋이다. 핸드오프가 다룰 슬롯의 남은 변경은 PM 이 사용자에게 "커밋할까요? 강제 핸드오프할까요?" 를 묻는다 — 커밋 뒤 재실행, 또는 사용자가 고른 `--force-handoff`(커밋 없이 기록만·그 슬롯은 반납하지 않음·기록에 "커밋 안 한 변경 있음, 슬롯 유지"). PM 홈의 남은 변경만 불가피 시 `--ack-dirty "<사유>"`(사유는 handoff entry 에 기록). `--auto-trigger`는 사용자 명시 핸드오프 호출부의 호환 신호로 차단 대신 loud 경고+사유 자동 기록을 쓰지만, 독자 트리거나 승인이 아니며 `--user-ack`를 우회하지 않는다. 커밋 0 트리는 untracked 만으로 판정, 비-git 트리는 비차단 경고.
+0. dirty-tree 통과 조건 — PM 홈 + 활성 worktree 전수의 커밋 안 한 변경(gitignored 제외)을 어떤 파일 mutation 보다 앞에서 판정. 남은 변경이 있으면 rc 1 차단 + 목록 열거이며 정상 해소는 세션 산출 선-커밋이다. 핸드오프가 다룰 슬롯의 남은 변경은 PM 이 사용자에게 "커밋할까요? 강제 핸드오프할까요?" 를 묻는다 — 커밋 뒤 재실행, 또는 사용자가 고른 `--force-handoff`(커밋 없이 기록만·그 슬롯은 반납하지 않음·기록에 "커밋 안 한 변경 있음, 슬롯 유지"). 커밋 0 트리는 untracked 만으로 판정, 비-git 트리는 비차단 경고.
 1. 바뀐 보유 슬롯마다 검증 방법과 최근 회귀 기록의 상태를 handoff entry `- 검증:` 줄에 적는다. 검증 명령은 실행하지 않고 red·정하지 않음도 막지 않는다.
 2. `log/current.md` handoff entry skeleton append.
 3. `pm_state.md` 세션 식별 sliding window에 신규 entry 추가·가장 오래된 entry 제거.

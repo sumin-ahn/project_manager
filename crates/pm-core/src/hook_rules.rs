@@ -216,15 +216,6 @@ pub fn claude_warn_output(event: Option<&str>, guidance: &str) -> Option<JValue>
     Some(object(vec![(HOOK_SPECIFIC_OUTPUT, object(vec![(HOOK_EVENT_NAME, text(event)), (ADDITIONAL_CONTEXT, text(guidance))]))]))
 }
 
-/// 압축 기록 실패 신호 — 사람(`systemMessage`)과 모델(`additionalContext`)에 같은 한 줄.
-pub fn claude_compaction_failure(event: Option<&str>, reason: &str) -> JValue {
-    let line = format!("[ctx-checkpoint] 압축 기록 실패: {reason}");
-    object(vec![
-        (SYSTEM_MESSAGE, text(&line)),
-        (HOOK_SPECIFIC_OUTPUT, object(vec![(HOOK_EVENT_NAME, event.map_or(JValue::Null, text)), (ADDITIONAL_CONTEXT, text(&line))])),
-    ])
-}
-
 /// `_budget_notice` 의 UserPromptSubmit 갈래 — `{**output, "systemMessage": text}`.
 pub fn with_system_message(output: Option<JValue>, message: &str) -> JValue {
     let mut pairs = output.and_then(|value| pairs_of(&value).cloned()).unwrap_or_default();
@@ -418,9 +409,6 @@ pub enum FeatureKind {
     PrincipleRecall,
     PrincipleRecallReset,
     SubagentObserve,
-    CheckpointPre,
-    CompactionGuidance,
-    CheckpointPost,
     CompactionSnapshot,
     GitCheck,
     SessionNote,
@@ -445,15 +433,12 @@ const fn feature(id: &'static str, event: &'static str, tool_pattern: Option<&'s
 }
 
 /// 등록된 기능 전부. 이벤트마다 이 차례로 돈다. `session-note` 는 담아 둔 글을 꺼내므로 막을 수 있는 `git-check` 뒤다.
-pub const CODEX_FEATURES: [CodexFeature; 12] = [
+pub const CODEX_FEATURES: [CodexFeature; 9] = [
     feature("delegate-channel", PRE_TOOL_USE, Some("^.*spawn_agent$"), false, FeatureKind::DelegateChannel),
     feature("ctx-warn-userpromptsubmit", USER_PROMPT_SUBMIT, None, false, FeatureKind::CtxWarn),
     feature("principle-recall-userpromptsubmit", USER_PROMPT_SUBMIT, None, false, FeatureKind::PrincipleRecall),
     feature("principle-recall-reset", POST_COMPACT, None, true, FeatureKind::PrincipleRecallReset),
     feature("delegate-channel-subagent", "SubagentStart", None, false, FeatureKind::SubagentObserve),
-    feature("compaction-checkpoint-pre", PRE_COMPACT, None, true, FeatureKind::CheckpointPre),
-    feature("compaction-guidance", PRE_COMPACT, None, false, FeatureKind::CompactionGuidance),
-    feature("compaction-checkpoint-post", POST_COMPACT, None, true, FeatureKind::CheckpointPost),
     feature("compaction-snapshot", POST_COMPACT, None, true, FeatureKind::CompactionSnapshot),
     feature("git-check", PRE_TOOL_USE, Some("^(Bash|apply_patch)$"), false, FeatureKind::GitCheck),
     feature("session-note", PRE_TOOL_USE, Some("^(Bash|apply_patch)$"), false, FeatureKind::SessionNote),

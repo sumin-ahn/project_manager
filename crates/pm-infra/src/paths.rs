@@ -608,16 +608,6 @@ pub fn task_todo_lock_file(home: &Home, name: &str) -> PathBuf {
     task_dir(home, name).join("todo.lock")
 }
 
-/// `task_pm_state_file` — task 연속성 문서.
-pub fn task_pm_state_file(home: &Home, name: &str) -> PathBuf {
-    task_dir(home, name).join("pm_state.md")
-}
-
-/// `_task_pm_state_template_file` — task 연속성 문서의 틀(홈 뿌리의 wiki).
-pub fn task_pm_state_template_file(home: &Home) -> PathBuf {
-    home.root.join(PM_DIR_NAME).join(WIKI_DIR_NAME).join("pm_state.template.md")
-}
-
 /// `work_dir` — 슬롯 작업 폴더의 뿌리.
 pub fn work_dir(home: &Home) -> PathBuf {
     home.root.join("work")
@@ -761,16 +751,6 @@ pub fn commit_scratch_dir(home: &Home, slot: &str) -> PathBuf {
 /// `_resolve_log_file` — PM 운영 log(`wiki/log/current.md`). 슬롯 안 엔진 사본의 공유 log 갈래는 옮기지 않았다(설계 C2, D17).
 pub fn log_file(home: &Home) -> PathBuf {
     wiki_dir(home).join("log").join("current.md")
-}
-
-/// `_dashboard_file` — 슬롯 대시보드(`wiki/log/dashboard.md`).
-pub fn dashboard_file(home: &Home) -> PathBuf {
-    wiki_dir(home).join("log").join("dashboard.md")
-}
-
-/// `_dashboard_lock_file` — 대시보드 읽기·고치기·쓰기 잠금(`.local/dashboard.lock`).
-pub fn dashboard_lock_file(home: &Home) -> PathBuf {
-    home.local_dir.join("dashboard.lock")
 }
 
 // ── 슬롯 값 (R3-04, Python `infra/worktree_paths.py` 의 슬롯 값 판정) ──────────
@@ -1461,11 +1441,6 @@ mod tests {
         assert_eq!(task_dir(&home, "job"), local.join("tasks").join("job"));
         assert_eq!(task_todo_file(&home, "job"), local.join("tasks").join("job").join("todo.json"));
         assert_eq!(task_todo_lock_file(&home, "job"), local.join("tasks").join("job").join("todo.lock"));
-        assert_eq!(task_pm_state_file(&home, "job"), local.join("tasks").join("job").join("pm_state.md"));
-        assert_eq!(
-            task_pm_state_template_file(&home),
-            PathBuf::from("R").join(".project_manager").join("wiki").join("pm_state.template.md")
-        );
         assert_eq!(work_dir(&home), PathBuf::from("R").join("work"));
         assert_eq!(repos_dir(&home), PathBuf::from("R").join(".repos"));
         assert_eq!(bare_repo_path(&home, "code"), PathBuf::from("R").join(".repos").join("code.git"));
@@ -1502,18 +1477,16 @@ mod tests {
     // ── log·대시보드·세션 기록 자리 (T-1121) ──
 
     #[test]
-    fn log_and_dashboard_paths_follow_the_home_wiki() {
+    fn log_path_follows_the_home_wiki() {
         // Python `test_resolve_log_file_standalone_uses_repo_anchor` 바꿔 옮김과 저장 측정 `paths`. Windows 경로 글은 `\` 로만 잇는다.
         let d = TempDir::new();
         let repo = d.path().join("myrepo");
         let home = home_at(&repo, None, None).unwrap();
         let pm = repo.join(PM_DIR_NAME);
         assert_eq!(log_file(&home), pm.join("wiki").join("log").join("current.md"));
-        assert_eq!(dashboard_file(&home), pm.join("wiki").join("log").join("dashboard.md"));
-        assert_eq!(dashboard_lock_file(&home), pm.join(".local").join("dashboard.lock"));
         assert_eq!(session_claim_file(&home, "job", "pm"), pm.join(".local").join("session-claims").join("job@pm.json"));
-        let shown = display(&dashboard_file(&home));
-        let tail = if cfg!(windows) { r".project_manager\wiki\log\dashboard.md" } else { ".project_manager/wiki/log/dashboard.md" };
+        let shown = display(&log_file(&home));
+        let tail = if cfg!(windows) { r".project_manager\wiki\log\current.md" } else { ".project_manager/wiki/log/current.md" };
         assert!(shown.ends_with(tail), "{shown}");
         if cfg!(windows) {
             assert!(!shown.contains('/'), "{shown}");

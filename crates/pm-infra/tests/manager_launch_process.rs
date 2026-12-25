@@ -183,13 +183,13 @@ mod posix {
         let loader = "x: error while loading shared libraries: libfake-4.1.so.0: cannot open shared object file: No such file or directory";
         let place = fake_manager(&scratch, &format!("echo '{loader}' >&2\nexit 127"));
         match launch_and_wait(&place, &engine_env(), &scratch.dir, Duration::from_secs(60), None) {
-            Err(ManagerStop::Lines { lines, exit: Exit::Rejected }) => assert_eq!(lines, [loader]),
+            Err(ManagerStop::Lines { lines, exit: Exit::Rejected }) => assert_eq!(lines, [loader, pm_core::manager_launch_rules::SEE_LOG]),
             other => panic!("{other:?}"),
         }
         let scratch = Scratch::new("rc127");
         let place = fake_manager(&scratch, "echo '다른 줄'\nexit 127");
         match launch_and_wait(&place, &engine_env(), &scratch.dir, Duration::from_secs(60), None) {
-            Err(ManagerStop::Lines { lines, exit: Exit::Rejected }) => assert_eq!(lines, ["다른 줄"]),
+            Err(ManagerStop::Lines { lines, exit: Exit::Rejected }) => assert_eq!(lines, ["다른 줄", pm_core::manager_launch_rules::SEE_LOG]),
             other => panic!("{other:?}"),
         }
     }
@@ -331,7 +331,7 @@ mod judge_and_fetch {
 
         let base = mirror(&scratch, &place, "#!/bin/sh\nexit 4\n", None);
         let lines = check(lines_of(fetch(&base)));
-        assert_eq!(lines, [pm_core::manager_launch_rules::unreadable_download_line(&place.name, "종료 코드 4")]);
+        assert_eq!(lines.join("\n"), pm_core::manager_launch_rules::unreadable_download_line(&place.name, "종료 코드 4"));
 
         let empty = format!("file://{}", scratch.dir.join("empty").display());
         let lines = check(lines_of(fetch(&empty)));

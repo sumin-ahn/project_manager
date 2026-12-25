@@ -1,12 +1,10 @@
 //! 하네스 훅 진입의 몸통 (Python 어댑터 훅의 판정 연결).
 //!
-//! 판정은 R7-02(`guard`)·R7-03(`delegate_channel_hook`)·R7-04(`ctx_hooks`·`checkpoint`·`session_snapshot`)의 공개 함수에 맡긴다. 여기서는
+//! 판정은 R7-02(`guard`)·R7-03(`delegate_channel_hook`)·R7-04(`ctx_hooks`·`session_snapshot`)의 공개 함수에 맡긴다. 여기서는
 //! 하네스 입력에서 판정 입력을 고르고, 판정 결과를 응답 값(`pm_core::hook_rules`)으로 옮긴다. 출력기에 쓰지 않는다 — 실패 경계와
 //! 쓰기는 명령 층(`pm-cli` 의 `hook.rs`)이 진입마다 정한다. 판정을 얻지 못하면 `Err` 이고 다른 값으로 바꾸지 않는다. 보이는 경고로
 //! 남기는 실패는 원칙 recall 의 판독 실패(Q-08)다. OpenCode 의 몸통은 `hook_opencode` 다.
 
-use crate::checkpoint::{append_checkpoint, CheckpointOutcome, CheckpointRequest};
-use crate::compaction_store::{new_implicit_boundary_id, CompactionPhase};
 use crate::ctx::Ctx;
 use crate::ctx_hooks::{claim_notice, context_status, judge_context, recall_principles, reset_principles, CtxDecision, NoticeClaim};
 use crate::delegate_channel_hook::{claude_delegate_hook, codex_pretooluse, codex_subagent_start, read_hook_object};
@@ -20,13 +18,13 @@ use crate::session_snapshot::recovery_text;
 use crate::session_store::write_seen;
 use crate::session_wake::{wait_for_mail, WaitEnd, WaitFor, WaitTiming};
 use crate::user_home::{expanduser_text, Expansion, SystemPasswd};
-use pm_core::ctx_recovery::{build_ctx_guard_guidance, CheckpointTrigger, CtxHarness, GuidanceLevel};
+use pm_core::ctx_recovery::CtxHarness;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::hook_rules::{
-    additional_context_envelope, claude_advisory_text, claude_combine_outputs, claude_compaction_failure, claude_grant_notice, claude_grant_refusal,
+    additional_context_envelope, claude_advisory_text, claude_combine_outputs, claude_grant_notice, claude_grant_refusal,
     claude_is_subagent, claude_merge_additional_context, claude_pre_tool_use_output, claude_recall_signal, claude_warn_output,
-    codex_ctx_warn_envelope, codex_git_check_envelope, codex_is_subagent, codex_recall_signal, hook_event, hook_session, model_text_field,
-    recall_failure_text, recovery_failure_text, role_grant_text, statusline_line, statusline_unavailable, statusline_with_notice, system_message_envelope,
+    codex_ctx_warn_envelope, codex_git_check_envelope, codex_is_subagent, codex_recall_signal, hook_event, hook_session,
+    recall_failure_text, recovery_failure_text, role_grant_text, statusline_line, statusline_unavailable, statusline_with_notice,
     tool_input_object, CodexFeature, FeatureKind, DENY, PRE_TOOL_USE, USER_PROMPT_SUBMIT,
 };
 use pm_core::platform::Os;
@@ -49,8 +47,6 @@ const OS_OR_UNICODE_KINDS: [&str; 2] = ["OS 오류", "UTF-8 오류"];
 const NOT_OBJECT: &str = "훅 입력이 JSON 객체가 아님";
 /// 짝 없는 대리 코드가 든 입력의 오류 종류(R7-03 과 같다).
 const HOOK_INPUT_KIND: &str = "훅 입력";
-/// 압축 기록 실패 사유가 비었을 때.
-const COMPACTION_NO_REASON: &str = "pm log rc=1";
 
 /// 실패 하나의 (종류, 내용) — 거절은 `거절`, 엔진 오류는 그 종류와 글(원인은 `; 원인: ` 으로 잇는다).
 pub fn failure_parts(error: &PmError) -> (String, String) {
@@ -224,14 +220,12 @@ pub fn claude_ctx(ctx: &Ctx, payload: &JValue) -> Result<ClaudeCtxOutcome, PmErr
     let row = records.by_session(session);
     let mut stderr = Vec::new();
     let mut output = None;
-    // 압축 기록과 찬 정도의 안내는 PM 의 것이다. 역할 세션은 그 기록을 이어받지 않는다.
-    if row.is_none_or(|row| row.is_pm()) {
-        if let (true, Some(boundary)) = (decision.compaction_new, &decision.compaction_boundary_id) {
-            output = Some(claude_compaction_output(ctx, event, session, boundary)?);
-        }
-        output = claude_combine_outputs(output, claude_ctx_levels(event, &decision, &mut stderr));
-    } else if decision.compaction_new {
+    if decision.compaction_new && row.is_some() {
         output = Some(claude_merge_additional_context(output, event, &recovery_or_reason(ctx, session)));
+    }
+    // 찬 정도의 안내는 PM 의 것이다.
+    if row.is_none_or(|row| row.is_pm()) {
+        output = claude_combine_outputs(output, claude_ctx_levels(event, &decision, &mut stderr));
     }
     let recall = recall_text(ctx, session, claude_recall_signal(payload))?;
     if !recall.is_empty() {
@@ -291,44 +285,6 @@ fn claude_ctx_levels(event: &str, decision: &CtxDecision, stderr: &mut Vec<Strin
     }
 }
 
-/// 압축 기록 실패 사유 — 거절 글의 마지막 줄 또는 `<종류>: <내용>`(바깥 글의 줄바꿈·제어 문자는 바꾼다).
-fn compaction_reason(error: &PmError) -> String {
-    let reason = match error {
-        PmError::Reject(text) => last_line(text),
-        PmError::Engine(error) => format!("{}: {}", error.kind, error.detail),
-    };
-    model_text_field(&reason)
-}
-
-fn last_line(text: &str) -> String {
-    py_splitlines(text, false).iter().map(|line| pm_pycompat::pyfmt::py_strip(line)).filter(|line| !line.is_empty()).last().unwrap_or(COMPACTION_NO_REASON).to_string()
-}
-
-/// `_compaction_output` — 엔진이 정한 경계로 checkpoint(빈 양식·breadcrumb)를 남기고 snapshot 을 넣는다(실패면 실패 신호).
-fn claude_compaction_output(ctx: &Ctx, event: &str, session: &str, boundary: &str) -> Result<JValue, PmError> {
-    let request = CheckpointRequest {
-        task: None,
-        session_id: Some(session),
-        trigger: CheckpointTrigger::Compaction,
-        boundary_id: Some(boundary),
-        phase: None,
-        breadcrumb: true,
-    };
-    let failure = |error: &PmError| claude_compaction_failure(Some(event), &compaction_reason(error));
-    match append_checkpoint(ctx, &request, &|| new_implicit_boundary_id(ctx.clock)) {
-        Ok(report) => {
-            if let CheckpointOutcome::Refused(message) = report.outcome {
-                return Ok(failure(&PmError::Reject(message)));
-            }
-        }
-        Err(error) => return Ok(failure(&error)),
-    }
-    Ok(match recovery_text(ctx, session) {
-        Ok(text) => claude_warn_output(Some(event), &text).expect("이벤트는 PreToolUse·UserPromptSubmit 이다"),
-        Err(error) => failure(&error),
-    })
-}
-
 /// 맞는 원칙 글(없으면 빈 글). 판독·기록의 OS·UTF-8 실패는 보이는 경고 글이다(Q-08).
 pub(crate) fn recall_text(ctx: &Ctx, session: &str, signal: Option<(RecallOn, String)>) -> Result<String, PmError> {
     let Some((on, text)) = signal else { return Ok(String::new()) };
@@ -367,9 +323,8 @@ pub fn claude_statusline(ctx: &Ctx, payload: &JValue) -> Result<String, PmError>
 pub fn codex_feature_answer(ctx: &Ctx, feature: &CodexFeature, payload: &JValue) -> Result<JValue, PmError> {
     let session = hook_session(payload);
     let empty = || JValue::Obj(Vec::new());
-    // 찬 정도의 안내와 압축 기록은 PM 의 것이다. 역할 세션은 그 기록을 이어받지 않는다.
-    let for_pm = matches!(feature.kind, FeatureKind::CtxWarn | FeatureKind::CheckpointPre | FeatureKind::CheckpointPost | FeatureKind::CompactionGuidance);
-    if for_pm && read_records(&ctx.home).map_err(EngineError::from)?.by_session(session).is_some_and(|row| !row.is_pm()) {
+    // 찬 정도의 안내는 PM 의 것이다.
+    if feature.kind == FeatureKind::CtxWarn && read_records(&ctx.home).map_err(EngineError::from)?.by_session(session).is_some_and(|row| !row.is_pm()) {
         return Ok(empty());
     }
     match feature.kind {
@@ -387,9 +342,6 @@ pub fn codex_feature_answer(ctx: &Ctx, feature: &CodexFeature, payload: &JValue)
             Ok(empty())
         }
         FeatureKind::SubagentObserve => Ok(codex_subagent_start(&ctx.home, payload, ctx.clock)),
-        FeatureKind::CheckpointPre => codex_checkpoint(ctx, session, CompactionPhase::Pre),
-        FeatureKind::CheckpointPost => codex_checkpoint(ctx, session, CompactionPhase::Post),
-        FeatureKind::CompactionGuidance => Ok(system_message_envelope(&build_ctx_guard_guidance(GuidanceLevel::Precompact, None, None))),
         // 이 이벤트의 글은 모델에 닿지 않는다. 다음 도구 호출 전의 `session-note` 가 넣는다.
         FeatureKind::CompactionSnapshot => {
             leave(&ctx.home, session, &Note::Compacted)?;
@@ -450,22 +402,6 @@ fn codex_ctx_warn(ctx: &Ctx, payload: &JValue) -> Result<JValue, PmError> {
     let decision = judge_context(&ctx.home, CtxHarness::Codex, hook_session(payload), token_count(tokens)?, model, None)?;
     let status = &decision.status;
     Ok(codex_ctx_warn_envelope(USER_PROMPT_SUBMIT, status.available, decision.guidance.as_deref(), status.notice.as_deref()))
-}
-
-/// 압축 checkpoint 부작용 — 거절도 실패다(경고 응답, K3).
-fn codex_checkpoint(ctx: &Ctx, session: &str, phase: CompactionPhase) -> Result<JValue, PmError> {
-    let request = CheckpointRequest {
-        task: None,
-        session_id: Some(session),
-        trigger: CheckpointTrigger::Compaction,
-        boundary_id: None,
-        phase: Some(phase),
-        breadcrumb: false,
-    };
-    match append_checkpoint(ctx, &request, &|| new_implicit_boundary_id(ctx.clock))?.outcome {
-        CheckpointOutcome::Refused(message) => Err(PmError::Reject(message)),
-        CheckpointOutcome::Appended(_) | CheckpointOutcome::DedupSkip(_) => Ok(JValue::Obj(Vec::new())),
-    }
 }
 
 /// `os.path.abspath(os.path.expanduser(text))` 를 `base` 기준으로 — `~` 를 풀고, 상대면 `base` 에 잇고, 글자로 `.`·`..` 를 정리한다.

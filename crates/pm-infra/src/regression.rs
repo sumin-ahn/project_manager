@@ -235,6 +235,22 @@ pub fn slot_verdict(ctx: &Ctx, tree: &Path) -> Result<Verdict, PmError> {
     }
 }
 
+/// 빌린 슬롯의 전체 시험 상태 한 줄. 인계와 시작이 함께 쓴다. 판정할 수 없으면 그 까닭이다.
+pub fn slot_state_text(ctx: &Ctx, folder: &Path) -> Result<String, PmError> {
+    let unknown = |reason: &str| Ok(format!("알 수 없음. {}", reason.trim_start_matches("멈춤: ").lines().next().unwrap_or_default()));
+    let judged = subject(ctx, folder, "HEAD").and_then(|found| match found {
+        Ok(subject) => Ok(Ok(subject.verdict_text(&judged(ctx, &subject)?))),
+        Err(NoSubject::NotATarget) => Ok(Err("이 폴더를 areas.md 의 저장소로 알 수 없다".to_string())),
+        Err(NoSubject::Refused(reason)) => Ok(Err(reason)),
+    });
+    match judged {
+        Ok(Ok(text)) => Ok(text),
+        Ok(Err(reason)) => unknown(&reason),
+        Err(PmError::Reject(reason)) => unknown(&reason),
+        Err(error) => Err(error),
+    }
+}
+
 // ── 돌리기 ────────────────────────────────────────────────────────────────
 
 /// 출력을 보낼 곳.

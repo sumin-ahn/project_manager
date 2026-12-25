@@ -1,41 +1,11 @@
-//! 기록 경계 보충 항목과 컨텍스트 복구 글·상한, ctx 사용률·구간 규칙 (Python `domain/ctx_recovery.py`).
+//! 컨텍스트 복구 글·상한, ctx 사용률·구간 규칙 (Python `domain/ctx_recovery.py`).
 //!
-//! checkpoint 항목의 빈 양식(R5-02), 세 하네스가 함께 쓰는 ctx 안내 글과 연속성 안내, 쓴 %·구간 판정, 세션·경계 키, snapshot 의 진행 중
-//! 작업 줄과 이중 상한 자르기를 둔다. 머리 꼴은 핸드오프 수집(`handoff_text::collect_session_entries`)이 읽는 꼴과 같아야 한다.
-//! 글의 명령 표기는 Rust 판 이름(`pm log …`, `pm delegate …`)이다(설계 다른 동작 1). `rotation_due` 는 relay 만 부르므로 옮기지
+//! 세 하네스가 함께 쓰는 ctx 안내 글과 연속성 안내, 쓴 %·구간 판정, 세션·경계 키, snapshot 의 진행 중
+//! 작업 줄과 이중 상한 자르기를 둔다. 글의 명령 표기는 Rust 판 이름(`pm log …`, `pm delegate …`)이다(설계 다른 동작 1). `rotation_due` 는 relay 만 부르므로 옮기지
 //! 않는다(U5 가정). 글자 수는 Python 처럼 코드 포인트로 센다.
 
 use pm_pycompat::pyfmt::{py_rstrip, py_strip};
-use pm_pycompat::pyjson::{dumps_str, dumps_str_ascii, py_str_value, JValue};
-
-/// log 머리의 task 태그 앞머리(`(task:<이름>)`). 핸드오프 수집과 같은 값이다.
-pub use crate::handoff_text::TASK_TAG_PREFIX;
-
-/// checkpoint 를 남긴 계기.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CheckpointTrigger {
-    Manual,
-    Compaction,
-}
-
-impl CheckpointTrigger {
-    /// 머리 끝의 계기 글(`--trigger` 값과 같다).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            CheckpointTrigger::Manual => "manual",
-            CheckpointTrigger::Compaction => "compaction",
-        }
-    }
-}
-
-/// `build_checkpoint_entry(task, trigger, date)` — `## [<날짜>] checkpoint | (task:<task>) — <계기>` 머리와 뼈대 두 줄. 앞 빈 줄은
-/// 부르는 쪽이 붙인다.
-pub fn build_checkpoint_entry(task: &str, trigger: CheckpointTrigger, date: &str) -> String {
-    format!(
-        "## [{date}] checkpoint | ({TASK_TAG_PREFIX}{task}) — {}\n\n- 구간: <직전 기록 경계 이후>\n- 서사: <PM 손>\n",
-        trigger.as_str()
-    )
-}
+use pm_pycompat::pyjson::{py_str_value, JValue};
 
 // ── 하네스·구간 ──────────────────────────────────────────────────────────
 
@@ -67,43 +37,22 @@ impl std::str::FromStr for CtxHarness {
     }
 }
 
-/// 안내 글의 강도와 경계 종류(`pm log ctx-guidance --level` 값 넷).
+/// 안내 글의 강도.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuidanceLevel {
     Warn,
     Warn2,
     Final,
-    Precompact,
 }
 
 impl GuidanceLevel {
-    pub const ALL: [GuidanceLevel; 4] = [GuidanceLevel::Warn, GuidanceLevel::Warn2, GuidanceLevel::Final, GuidanceLevel::Precompact];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            GuidanceLevel::Warn => "warn",
-            GuidanceLevel::Warn2 => "warn2",
-            GuidanceLevel::Final => "final",
-            GuidanceLevel::Precompact => "precompact",
-        }
-    }
-
     /// 머리 꼬리표(`[ctx-warn]` 등의 안쪽).
     fn label(self) -> &'static str {
         match self {
             GuidanceLevel::Warn => "ctx-warn",
             GuidanceLevel::Warn2 => "ctx-warn/강화",
             GuidanceLevel::Final => "ctx-warn/최종",
-            GuidanceLevel::Precompact => "ctx-checkpoint",
         }
-    }
-}
-
-impl std::str::FromStr for GuidanceLevel {
-    type Err = ();
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        GuidanceLevel::ALL.into_iter().find(|level| level.as_str() == text).ok_or(())
     }
 }
 
@@ -212,8 +161,6 @@ macro_rules! continuity {
 pub const CTX_GUARD_REQUIRED_EXPRESSIONS: [&str; 3] = [required_auto!(), required_handoff!(), required_scope!()];
 /// 세 하네스가 함께 쓰는 연속성 안내(정책 글의 단일 진실).
 pub const CTX_GUARD_CONTINUITY_GUIDANCE: &str = continuity!();
-/// 압축 앞 기록 줄(breadcrumb).
-pub const PRECOMPACT_BREADCRUMB: &str = concat!("\n> ⚠ auto-compact 발생 — ", continuity!(), "\n");
 /// snapshot 의 늘 남기는 절.
 pub const SNAPSHOT_HEARSAY_WARNING: &str = concat!(
     "## 전언 경고 (요약 속 단언은 미검증)\n",
@@ -224,35 +171,22 @@ pub const SNAPSHOT_HEARSAY_WARNING: &str = concat!(
 
 // ── 안내 글 ──────────────────────────────────────────────────────────────
 
-/// `build_ctx_guard_guidance(level, used_pct=, precompact_at_pct=)` — 구간은 표현 강도만 다르고 정책은 연속성 안내 한 상수에서 온다.
-/// 쓴 % 는 받은 값 그대로(음수도) 적고, 압축 임박 경고 비율은 final 에만 적는다.
-pub fn build_ctx_guard_guidance(level: GuidanceLevel, used_pct: Option<i64>, precompact_at_pct: Option<i64>) -> String {
-    let (status, command) = if level == GuidanceLevel::Precompact {
-        (
-            "compaction 경계가 감지됐다. ".to_string(),
-            "checkpoint 빈 양식이 생성됐다면 현재 구간·서사 불릿을 보충한다. 빈 양식이 없으면 \
-             `pm log checkpoint --task <task> --trigger compaction`으로 기록한다. "
-                .to_string(),
-        )
-    } else {
-        let mut status = String::new();
-        if let Some(used) = used_pct {
-            status = format!("컨텍스트 사용 {used}%");
-            if let (GuidanceLevel::Final, Some(precompact)) = (level, precompact_at_pct) {
-                status.push_str(&format!(" (압축 임박 경고 {precompact}% 이상)"));
-            }
-            status.push_str(". ");
+/// 구간 안내 한 줄. 구간은 표현 강도만 다르고 정책은 연속성 안내 한 상수에서 온다. 쓴 % 는 받은 값 그대로(음수도) 적고, 압축 임박 경고 비율은
+/// final 에만 적는다. `task` 를 모르면 `<task>` 로 둔다.
+pub fn build_ctx_guard_guidance(level: GuidanceLevel, used_pct: Option<i64>, precompact_at_pct: Option<i64>, task: Option<&str>) -> String {
+    let mut status = String::new();
+    if let Some(used) = used_pct {
+        status = format!("컨텍스트 사용 {used}%");
+        if let (GuidanceLevel::Final, Some(precompact)) = (level, precompact_at_pct) {
+            status.push_str(&format!(" (압축 임박 경고 {precompact}% 이상)"));
         }
-        let trigger = if level == GuidanceLevel::Final { " --trigger compaction" } else { "" };
-        (
-            status,
-            format!(
-                "checkpoint 기록 권고 구간이다. `pm log checkpoint --task <task>{trigger}`으로 현재 구간·서사를 기록한다. \
-                 `<task>`에는 현재 task 이름을 사용한다. "
-            ),
-        )
-    };
-    format!("[{}] {status}{command}{CTX_GUARD_CONTINUITY_GUIDANCE}", level.label())
+        status.push_str(". ");
+    }
+    let task = task.map_or_else(|| "<task>".to_string(), inflight_safe_text);
+    format!(
+        "[{}] {status}티켓과 라운드에 없는 결정이나 사정이 있으면 `pm log add checkpoint '<제목>' --task {task} '<글>'` 로 적는다. {CTX_GUARD_CONTINUITY_GUIDANCE}",
+        level.label()
+    )
 }
 
 // ── 쓴 %·구간 ────────────────────────────────────────────────────────────
@@ -496,12 +430,6 @@ pub fn cap_snapshot_sections(identity: &str, sections: &[String], required: usiz
     truncate_identity_keeping_suffix(identity, &required_text)
 }
 
-/// 하네스 훅 봉투 `{"systemMessage":<글>,"suppressOutput":false}`(한 줄, 구분자 공백 없음). `ascii` 면 ASCII 이스케이프.
-pub fn hook_envelope(text: &str, ascii: bool) -> String {
-    let message = if ascii { dumps_str_ascii(text) } else { dumps_str(text) };
-    format!("{{\"systemMessage\":{message},\"suppressOutput\":false}}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,33 +448,10 @@ mod tests {
 
     const TH: CtxThresholds = CtxThresholds { checkpoint_at_pct: 70, precompact_at_pct: 80 };
 
+    const LEVELS: [GuidanceLevel; 3] = [GuidanceLevel::Warn, GuidanceLevel::Warn2, GuidanceLevel::Final];
+
     fn all_levels(used: i64, precompact: i64) -> Vec<String> {
-        GuidanceLevel::ALL.iter().map(|level| build_ctx_guard_guidance(*level, Some(used), Some(precompact))).collect()
-    }
-
-    /// `test_build_checkpoint_entry_explicit_date_is_deterministic`.
-    #[test]
-    fn build_checkpoint_entry_explicit_date_is_deterministic() {
-        let entry = build_checkpoint_entry("t1", CheckpointTrigger::Manual, "2026-08-05");
-        assert_eq!(entry, build_checkpoint_entry("t1", CheckpointTrigger::Manual, "2026-08-05"));
-        assert!(entry.starts_with("## [2026-08-05] checkpoint | (task:t1) — manual\n"), "{entry}");
-    }
-
-    /// `test_checkpoint_task_header_remains_byte_compatible` — 머리와 뼈대 두 줄의 바이트(측정 L24 의 덧붙임에서 앞 개행을 뺀 값).
-    #[test]
-    fn checkpoint_task_header_remains_byte_compatible() {
-        assert_eq!(
-            build_checkpoint_entry("main", CheckpointTrigger::Manual, "2026-12-11"),
-            "## [2026-12-11] checkpoint | (task:main) — manual\n\n- 구간: <직전 기록 경계 이후>\n- 서사: <PM 손>\n"
-        );
-    }
-
-    /// 압축 계기의 머리(`test_cmd_checkpoint_appends_explicit_compaction_trigger` 의 머리 몫).
-    #[test]
-    fn compaction_trigger_header() {
-        assert_eq!(CheckpointTrigger::Compaction.as_str(), "compaction");
-        assert!(build_checkpoint_entry("orch-dev-T0547", CheckpointTrigger::Compaction, "2026-12-11")
-            .starts_with("## [2026-12-11] checkpoint | (task:orch-dev-T0547) — compaction\n\n- 구간: "));
+        LEVELS.iter().map(|level| build_ctx_guard_guidance(*level, Some(used), Some(precompact), None)).collect()
     }
 
     /// `test_policy_constant_states_auto_continuation_and_user_only_handoff`.
@@ -575,7 +480,7 @@ mod tests {
         );
     }
 
-    /// `test_every_ctx_level_includes_shared_policy_and_no_winding_down_phrase` (펼침 4).
+    /// `test_every_ctx_level_includes_shared_policy_and_no_winding_down_phrase` (펼침 3).
     #[test]
     fn every_ctx_level_includes_shared_policy_and_no_winding_down_phrase() {
         for text in all_levels(82, 80) {
@@ -584,7 +489,7 @@ mod tests {
         }
     }
 
-    /// `test_forbidden_winding_down_phrases_are_absent_from_rendered_outputs` (펼침 4).
+    /// `test_forbidden_winding_down_phrases_are_absent_from_rendered_outputs` (펼침 3).
     #[test]
     fn forbidden_winding_down_phrases_are_absent_from_rendered_outputs() {
         for text in all_levels(82, 80) {
@@ -593,7 +498,7 @@ mod tests {
         }
     }
 
-    /// `test_ctx_guidance_all_levels_preserve_required_and_forbid_accident_phrase` (펼침 4).
+    /// `test_ctx_guidance_all_levels_preserve_required_and_forbid_accident_phrase` (펼침 3).
     #[test]
     fn ctx_guidance_all_levels_preserve_required_and_forbid_accident_phrase() {
         assert!(!CTX_GUARD_CONTINUITY_GUIDANCE.contains(FORBIDDEN_EXPRESSION));
@@ -606,39 +511,29 @@ mod tests {
         }
     }
 
-    /// `test_precompact_breadcrumb_is_continuation_not_handoff_completion_signal`.
+    /// 구간마다의 글. 아는 task 는 채우고 모르면 자리로 두며, 없앤 명령을 말하지 않는다.
     #[test]
-    fn precompact_breadcrumb_is_continuation_not_handoff_completion_signal() {
-        assert!(PRECOMPACT_BREADCRUMB.contains("auto-compact 발생"));
-        assert!(CTX_GUARD_REQUIRED_EXPRESSIONS.iter().all(|required| PRECOMPACT_BREADCRUMB.contains(required)));
-        assert!(!PRECOMPACT_BREADCRUMB.contains("수동 핸드오프") && !PRECOMPACT_BREADCRUMB.contains("미완"));
-        assert_eq!(PRECOMPACT_BREADCRUMB, format!("\n> ⚠ auto-compact 발생 — {CTX_GUARD_CONTINUITY_GUIDANCE}\n"));
-    }
-
-    /// 안내 다섯 꼴의 바이트 수(설계 표 2-2 의 Rust 바이트)와 머리.
-    #[test]
-    fn guidance_bytes_match_measured_lengths() {
+    fn guidance_names_the_command_and_fills_the_task() {
+        let command = |task: &str| {
+            format!("티켓과 라운드에 없는 결정이나 사정이 있으면 `pm log add checkpoint '<제목>' --task {task} '<글>'` 로 적는다. {CTX_GUARD_CONTINUITY_GUIDANCE}")
+        };
         let cases = [
-            (GuidanceLevel::Warn, None, None, 594, "[ctx-warn] checkpoint 기록 권고 구간이다. `pm log checkpoint --task <task>`으로 "),
-            (GuidanceLevel::Warn, Some(75), Some(80), 619, "[ctx-warn] 컨텍스트 사용 75%. checkpoint"),
-            (GuidanceLevel::Warn2, Some(78), Some(80), 626, "[ctx-warn/강화] 컨텍스트 사용 78%. "),
-            (GuidanceLevel::Final, Some(92), Some(80), 681, "[ctx-warn/최종] 컨텍스트 사용 92% (압축 임박 경고 80% 이상). "),
-            (GuidanceLevel::Precompact, None, None, 652, "[ctx-checkpoint] compaction 경계가 감지됐다. checkpoint 빈 양식이"),
+            (GuidanceLevel::Warn, None, None, Some("main"), format!("[ctx-warn] {}", command("main"))),
+            (GuidanceLevel::Warn, Some(72), Some(80), Some("main"), format!("[ctx-warn] 컨텍스트 사용 72%. {}", command("main"))),
+            (GuidanceLevel::Warn2, Some(-5), Some(80), None, format!("[ctx-warn/강화] 컨텍스트 사용 -5%. {}", command("<task>"))),
+            (GuidanceLevel::Final, Some(92), Some(80), Some("a\nb"), format!("[ctx-warn/최종] 컨텍스트 사용 92% (압축 임박 경고 80% 이상). {}", command("a b"))),
         ];
-        for (level, used, precompact, bytes, head) in cases {
-            let text = build_ctx_guard_guidance(level, used, precompact);
-            assert_eq!(text.len(), bytes, "{text}");
-            assert!(text.starts_with(head), "{text}");
-            assert!(text.ends_with(CTX_GUARD_CONTINUITY_GUIDANCE));
+        for (level, used, precompact, task, expected) in cases {
+            assert_eq!(build_ctx_guard_guidance(level, used, precompact, task), expected);
         }
-        assert!(build_ctx_guard_guidance(GuidanceLevel::Final, Some(92), None).contains("`pm log checkpoint --task <task> --trigger compaction`으로"));
+        assert!(all_levels(92, 80).iter().all(|text| !text.contains("pm log checkpoint")));
     }
 
-    /// 명령 표기(다른 동작 1): 안내 넷·전언 경고·기록 줄에 Python 진입 이름과 `py -3` 안내가 없다.
+    /// 명령 표기(다른 동작 1): 안내 셋·전언 경고에 Python 진입 이름과 `py -3` 안내가 없다.
     #[test]
     fn texts_use_pm_command_notation() {
         let mut texts = all_levels(75, 80);
-        texts.extend([SNAPSHOT_HEARSAY_WARNING.to_string(), PRECOMPACT_BREADCRUMB.to_string()]);
+        texts.extend([SNAPSHOT_HEARSAY_WARNING.to_string()]);
         texts.push(uncollected_copies_line(&[]));
         texts.push(unfinished_raw_line(&[], "x"));
         for text in texts {
@@ -647,17 +542,6 @@ mod tests {
             }
         }
         assert!(SNAPSHOT_HEARSAY_WARNING.contains("CLAUDE.md 와 `pm log tail`, log/current.md 검색으로"));
-    }
-
-    /// `test_ctx_guidance_takes_used_and_precompact_at` 의 안내 몫 — 비율은 final 에만, 쓴 % 는 음수도 그대로.
-    #[test]
-    fn final_ratio_only_in_final_and_used_pct_verbatim() {
-        assert!(build_ctx_guard_guidance(GuidanceLevel::Final, Some(82), Some(80)).contains("컨텍스트 사용 82% (압축 임박 경고 80% 이상)"));
-        assert!(!build_ctx_guard_guidance(GuidanceLevel::Warn, Some(72), Some(80)).contains("압축 임박 경고"));
-        assert!(build_ctx_guard_guidance(GuidanceLevel::Warn, Some(-5), None).contains("컨텍스트 사용 -5%. "));
-        assert!(!build_ctx_guard_guidance(GuidanceLevel::Precompact, Some(82), Some(80)).contains("82"));
-        assert_eq!("warn2".parse::<GuidanceLevel>(), Ok(GuidanceLevel::Warn2));
-        assert!("stop".parse::<GuidanceLevel>().is_err());
     }
 
     /// `test_classify_boundaries`.
@@ -859,14 +743,5 @@ mod tests {
     fn snapshot_cap_keeps_every_section_within_limits() {
         let sections = ["## a\n- 1\n".to_string(), "## b\n- 2\n\n\n".to_string()];
         assert_eq!(cap_snapshot_sections("## id\n", &sections, 1), "## id\n\n## a\n- 1\n\n## b\n- 2\n");
-    }
-
-    /// 봉투 — 한 줄, 두 키 차례, ASCII 꼴과 UTF-8 꼴.
-    #[test]
-    fn hook_envelope_ascii_and_utf8() {
-        assert_eq!(hook_envelope("한\n\"x\"", false), "{\"systemMessage\":\"한\\n\\\"x\\\"\",\"suppressOutput\":false}");
-        assert_eq!(hook_envelope("한", true), "{\"systemMessage\":\"\\ud55c\",\"suppressOutput\":false}");
-        assert_eq!(loads(&hook_envelope("—\u{2028}", true)).unwrap().get("systemMessage").unwrap().as_str(), Some("—\u{2028}"));
-        assert!(!hook_envelope(&"줄\n".repeat(3), false).contains('\n'));
     }
 }

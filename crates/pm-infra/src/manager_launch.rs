@@ -17,8 +17,8 @@ use pm_core::engine_place_rules::PcPlaces;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::manager_launch_rules::{
     asset_missing_line, build_hint_line, digest_mismatch_lines, download_failed_lines, interrupted_lines, is_missing_download, judge_early_end,
-    judge_version_run, linux_family, manager_asset_name, missing_library_lines, no_asset_line, no_release_line, other_build_line, parse_os_release,
-    parse_start_output, ready_address, replace_broken_line, replace_kept_line, sums_names, timed_out_lines, unreadable_download_line,
+    judge_version_run, manager_asset_name, missing_library_lines, no_asset_line, no_release_line, other_build_line, parse_os_release,
+    parse_start_output, ready_address, replace_broken_line, replace_kept_line, sums_names, timed_out_lines, unreadable_download_line, TELL_RELEASER,
     windows_start_failed_lines, DesktopCopy, EarlyEnd, ManagerTarget, OsRelease, DESKTOP_FOLDER, MANAGER_LOG_NAME, MANAGER_PLACE_PURPOSE,
 };
 use pm_core::platform::Os;
@@ -142,7 +142,7 @@ pub fn desktop_copy(place: &ManagerPlace, running: &EngineIdentity, env: &Env, c
 /// M15 — 라이브러리 부족 안내와 3(os-release 로 배포판 계열을 고른다).
 pub fn missing_library_stop(library: &str) -> ManagerStop {
     match read_os_release() {
-        Ok(release) => ManagerStop::Lines { lines: missing_library_lines(library, linux_family(release.as_ref())), exit: Exit::Unsuccessful },
+        Ok(release) => ManagerStop::Lines { lines: missing_library_lines(library, release.as_ref()), exit: Exit::Unsuccessful },
         Err(error) => ManagerStop::Engine(error),
     }
 }
@@ -181,8 +181,8 @@ pub fn fetch_desktop(
     let text = String::from_utf8(sums).map_err(|_| rejected(vec![format!("[중단] SHA256SUMS 꼴이 틀렸다(1째 줄): {sums_url}")]))?;
     let expected = match sums_entry(&text, &place.name) {
         Ok(expected) => expected,
-        Err(SumsError::Malformed(line)) => return Err(rejected(vec![format!("[중단] SHA256SUMS 꼴이 틀렸다({line}째 줄): {sums_url}")])),
-        Err(SumsError::Repeated(_)) => return Err(rejected(vec![format!("[중단] SHA256SUMS 에 {} 줄이 하나가 아니다: {sums_url}", place.name)])),
+        Err(SumsError::Malformed(line)) => return Err(rejected(vec![format!("[중단] SHA256SUMS 꼴이 틀렸다({line}째 줄): {sums_url}"), TELL_RELEASER.to_string()])),
+        Err(SumsError::Repeated(_)) => return Err(rejected(vec![format!("[중단] SHA256SUMS 에 {} 줄이 하나가 아니다: {sums_url}", place.name), TELL_RELEASER.to_string()])),
         Err(SumsError::Absent(_)) => return Err(rejected(vec![no_asset_line(version, &place.name, &sums_names(&text))])),
     };
     let url = asset_url(base, Some(version), &place.name);
@@ -502,7 +502,7 @@ mod tests {
         let never = || false;
         match wait_for_address(&mut child, &log, Duration::from_secs(30), POLL, &never) {
             Err(ManagerStop::Lines { lines, exit }) => {
-                assert_eq!(lines, ["[중단] 마지막 줄"]);
+                assert_eq!(lines, ["[중단] 마지막 줄", "  설치한 뒤 다시 부른다."]);
                 assert_eq!(exit, Exit::Unsuccessful);
             }
             other => panic!("{other:?}"),
@@ -599,7 +599,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         match manager_place(&Env::from_pairs([("HOME", "")]), this_pm, target) {
-            Err(ManagerStop::Lines { lines, .. }) => assert_eq!(lines, ["[중단] 관리자 앱을 둘 자리를 정하지 못했다 (홈 폴더를 알 수 없다)."]),
+            Err(ManagerStop::Lines { lines, .. }) => assert_eq!(lines, ["[중단] 관리자 앱을 둘 자리를 정하지 못했다 (홈 폴더를 알 수 없다).\n  HOME 을 이 사용자의 홈 폴더로 정하고 다시 부른다."]),
             other => panic!("{other:?}"),
         }
     }

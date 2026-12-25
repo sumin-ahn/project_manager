@@ -725,7 +725,7 @@ fn next_sync_command_removes_entry_stubs() {
     std::fs::remove_file(home.path("pm-update.cmd")).unwrap();
 
     put_stubs(&home);
-    for args in [&["update", "--finish"][..], &["log", "snapshot"]] {
+    for args in [&["update", "--finish"][..], &["hook", "claude", "statusline"]] {
         let run = home.pm(args);
         assert!(!run.err.contains("[맞춤] 다리가 비워 둔"), "{args:?}: {}", run.err);
         assert!(ENTRY_STUB_SCRIPTS.iter().all(|name| exists(&home, name)), "{args:?} 는 채움을 지우지 않는다");

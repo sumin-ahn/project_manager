@@ -661,7 +661,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    const MANIFEST: &str = ".project_manager/wiki/pm_role.md\n.project_manager/wiki/pm_new.md\n.project_manager/wiki/pm_state.template.md\nCLAUDE.md    @render\n";
+    const MANIFEST: &str = ".project_manager/wiki/pm_role.md\n.project_manager/wiki/pm_new.md\n.project_manager/wiki/domain/_template.md\nCLAUDE.md    @render\n";
     #[cfg(unix)]
     const OUTSIDE: &str = "밖 파일 {{PROJECT_NAME}} {{PROJECT_CONSTRAINTS}} {{OPENCODE_PRO_MODEL}}\n";
 
@@ -812,7 +812,7 @@ mod tests {
         let text = "{{PROJECT_NAME}} {{DATE}}\n";
         let (home, mut copied) = Home::new(&[
             (".project_manager/wiki/pm_new.md", text),
-            (".project_manager/wiki/pm_state.template.md", text),
+            (".project_manager/wiki/domain/_template.md", text),
             ("CLAUDE.md", text),
         ]);
         copied.push(MANIFEST_SELF_REL.to_string());
@@ -820,7 +820,7 @@ mod tests {
         let subs = subs("P");
         assert_eq!(substitute_placeholders(&dest, &borrowed(&subs), &copied).unwrap(), 2);
         assert_eq!(home.read(".project_manager/wiki/pm_new.md"), text);
-        assert_eq!(home.read(".project_manager/wiki/pm_state.template.md"), "P {{DATE}}\n");
+        assert_eq!(home.read(".project_manager/wiki/domain/_template.md"), "P {{DATE}}\n");
         assert_eq!(home.read("CLAUDE.md"), "P 2026-12-11\n");
         assert_eq!(home.read(MANIFEST_SELF_REL), MANIFEST);
         assert_eq!(substitute_placeholders(&dest, &borrowed(&subs), &copied).unwrap(), 0, "두 번째 실행은 바뀐 파일 0");

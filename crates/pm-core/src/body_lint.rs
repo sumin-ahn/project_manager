@@ -3,7 +3,7 @@
 //! 형식 검사(placeholder·빠진 절·빈 touches)와 인용 찾기, 사실 검사가 내는 글을 만든다. 파일을 보는 몫(인용 파일·touches 실재)은 `pm-infra` 의 같은 이름 모듈이다.
 
 use crate::finish_rules::NO_FILES;
-use crate::markdown_text::strip_code;
+use crate::markdown_text::{section_name, split_sections, strip_code};
 use crate::ticket_rules::py_decimal_value;
 use pm_pycompat::pyfmt::{py_repr_str, py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
@@ -79,8 +79,25 @@ pub fn format_issues(tid: &str, body: &str, strict_sections: bool, touches: Opti
     issues
 }
 
+/// 채우지 않은 절의 이름. 양식의 자리 글이 남은 절과 빠진 절을 양식의 차례로 한 번씩이고, 절 밖의 자리 글은 `제목` 이다. 비었으면 본문에서
+/// `format_issues(…, true)` 도 비었다.
+pub fn empty_sections(body: &str) -> Vec<String> {
+    let (preamble, sections) = split_sections(&strip_code(body));
+    let unfilled = |text: &str| PLACEHOLDERS.iter().any(|placeholder| text.contains(placeholder));
+    let mut found: Vec<String> = unfilled(&preamble).then(|| "제목".to_string()).into_iter().collect();
+    for required in STRICT_REQUIRED_SECTIONS {
+        let mine = sections.iter().find(|(heading, _)| heading.starts_with(required));
+        if !body.contains(required) || mine.is_some_and(|(heading, text)| unfilled(heading) || unfilled(text)) {
+            found.push(section_name(required).to_string());
+        }
+    }
+    let others = sections.iter().filter(|(heading, text)| !STRICT_REQUIRED_SECTIONS.iter().any(|required| heading.starts_with(required)) && (unfilled(heading) || unfilled(text)));
+    found.extend(others.map(|(heading, _)| section_name(heading).to_string()));
+    found
+}
+
 /// `touches` 에 글이 있는 항목이 하나라도 있는가.
-fn has_items(touches: Option<&Value>) -> bool {
+pub fn has_items(touches: Option<&Value>) -> bool {
     match touches {
         Some(Value::Seq(items)) => items.iter().any(|item| !py_strip(&py_str(item)).is_empty()),
         Some(Value::Null) | None => false,
@@ -235,6 +252,25 @@ mod tests {
     const HALF_FILLED_BODY: &str = "# T-0001 — 실제 제목\n\n## 목표\n placeholder 검사를 절별로 강화한다(T-0366).\n\n## 인터페이스\n이 ticket 이 만들거나 바꾸는 함수·클래스·CLI·데이터 형식의 시그니처/규격.\n\n## 결정\n구현 방향에 대한 확정 사항 (어떤 방식으로 / 왜). 미정 사항은 \"열린 질문\" 으로.\n\n## 완료 조건 (Definition of Done)\n- [ ] board.py placeholder 집합 강화 + 테스트\n\n## 참고\n- [[architecture]] 관련 절\n- 관련 ADR / spec: [[xxxxx]]\n- 패턴 reference (이미 done 된 비슷한 ticket): T-XXXX\n\n## 메모\n";
     const FILLED_BODY: &str = "# T-0001 — 실제 제목\n\n## 목표\n promote 검사를 절별 placeholder 로 강화한다.\n\n## 인터페이스\n`board._PLACEHOLDERS` 에 인터페이스/결정/참고 뼈대 문장을 추가한다.\n\n## 결정\n placeholder 집합 재사용(단일 깔때기)로 promote 검사 강화·required-section 미추가.\n\n## 완료 조건 (Definition of Done)\n- [ ] board.py placeholder 집합 강화 + 단위 테스트\n\n## 참고\n- ADR-0049 4요소 authoring flow\n- T-0196 발행 검사 재사용\n\n## 메모\n";
     const SECTION_DELETED_BODY: &str = "# T-0001 — 실 제목\n\n## 목표\n실제 목표를 채웠다.\n\n## 완료 조건 (Definition of Done)\n- [ ] 실제 산출물\n\n## 참고\n- [[ADR-0049]]\n\n## 메모\n";
+
+    /// 남은 자리 글과 빠진 절의 이름. 비었으면 발행 검사도 지나고, 하나라도 있으면 걸린다.
+    #[test]
+    fn empty_sections_agree_with_the_publish_check() {
+        let template = include_str!("../../../.project_manager/wiki/tickets/_template.md");
+        let body = template.splitn(3, "---\n").last().unwrap();
+        assert_eq!(empty_sections(body), ["제목", "목표", "인터페이스", "결정", "완료 조건", "참고"]);
+        assert!(empty_sections(FILLED_BODY).is_empty());
+        assert_eq!(empty_sections(SECTION_DELETED_BODY), ["인터페이스", "결정"]);
+        let touches = Value::Seq(vec![Value::Str("a.py".into())]);
+        for placeholder in PLACEHOLDERS {
+            for spot in ["## 메모\n", "## 목표\n", "# T-0001"] {
+                let body = FILLED_BODY.replacen(spot, &format!("{spot} {placeholder}\n"), 1);
+                assert_eq!(empty_sections(&body).len(), 1, "{placeholder} {spot}");
+                assert!(!format_issues("T", &body, true, Some(&touches)).is_empty());
+            }
+            assert!(empty_sections(&FILLED_BODY.replace("## 메모\n", &format!("## 메모\n`{placeholder}`\n"))).is_empty());
+        }
+    }
 
     #[test]
     fn each_placeholder_token_is_detected() {

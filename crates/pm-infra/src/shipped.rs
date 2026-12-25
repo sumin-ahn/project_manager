@@ -208,9 +208,7 @@ pub fn render_shipped(
 mod tests {
     use super::*;
     use crate::shipped_collect::{collect, table_source, write_out, CONTENT_DIR, TABLE_FILE};
-    use pm_core::handoff_text::path_is_shipping;
     use pm_core::install_rules::{shared_path_readers, ADD_HARNESS_ADAPTER, INSTANCE_OWNED_ADAPTER_FILES, LITE_SUFFIX, REGISTERED_HARNESSES};
-    use pm_core::platform::Os;
     use pm_core::render_rules::{template_copy_bytes, SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR};
     use pm_core::sha256::sha256_hex;
     use pm_core::shipped_rules::{is_template_file, root_sources, template_skill_name, TEMPLATES_DIR};
@@ -623,13 +621,6 @@ mod tests {
         ] {
             assert!(file(key).is_some_and(|file| file.is_text()), "{key}");
         }
-    }
-
-    /// 넣은 키 전부가 출하 경로(`handoff_text::path_is_shipping`)다(Python `test_engine_manifest_subset_of_shipping_globs`).
-    #[test]
-    fn every_embedded_key_is_shipping_path() {
-        let outside: Vec<&str> = files().map(|file| file.key).filter(|key| !path_is_shipping(key, Os::CURRENT)).collect();
-        assert_eq!(outside, Vec::<&str>::new());
     }
 
     /// 항목 출하: 원본 아래 키를 dest 로 옮기고(`@source`·board 분리), 가장 구체적인 항목만 갖고, 엔진 사본은 따로 낸다.

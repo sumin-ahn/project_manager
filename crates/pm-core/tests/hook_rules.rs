@@ -237,20 +237,19 @@ fn pretooluse_features_all_route_by_tool_name_and_others_cover_every_input() {
         assert!(CODEX_ENTRYPOINT_EVENTS.contains(&feature.event) || feature.event == "SubagentStart", "{}", feature.id);
     }
     let ids: Vec<&str> = CODEX_FEATURES.iter().map(|feature| feature.id).collect();
-    for id in ["ctx-warn-userpromptsubmit", "principle-recall-userpromptsubmit", "principle-recall-reset", "compaction-checkpoint-pre",
-        "compaction-guidance", "compaction-checkpoint-post", "compaction-snapshot"]
-    {
+    for id in ["ctx-warn-userpromptsubmit", "principle-recall-userpromptsubmit", "principle-recall-reset", "compaction-snapshot"] {
         assert!(ids.contains(&id), "{id}");
     }
     let side_effect: Vec<&str> = CODEX_FEATURES.iter().filter(|feature| feature.side_effect_only).map(|feature| feature.id).collect();
-    assert_eq!(side_effect, ["principle-recall-reset", "compaction-checkpoint-pre", "compaction-checkpoint-post", "compaction-snapshot", "session-seen"]);
+    assert_eq!(side_effect, ["principle-recall-reset", "compaction-snapshot", "session-seen"]);
 }
 
 #[test]
-fn compaction_events_run_the_record_feature_before_the_answering_one() {
+fn events_run_their_features_in_order() {
     let ids = |event: &str| CODEX_FEATURES.iter().filter(|feature| feature.event == event).map(|feature| feature.id).collect::<Vec<_>>();
-    assert_eq!(ids(PRE_COMPACT), ["compaction-checkpoint-pre", "compaction-guidance"]);
-    assert_eq!(ids(POST_COMPACT), ["principle-recall-reset", "compaction-checkpoint-post", "compaction-snapshot"]);
+    // 이 이벤트는 기능이 없어도 훅 파일에 남는다. 파일을 바꾸면 사용자가 훅을 다시 신뢰해야 한다.
+    assert!(ids(PRE_COMPACT).is_empty() && CODEX_ENTRYPOINT_EVENTS.contains(&PRE_COMPACT));
+    assert_eq!(ids(POST_COMPACT), ["principle-recall-reset", "compaction-snapshot"]);
     assert_eq!(ids("SubagentStart"), ["delegate-channel-subagent"]);
     assert_eq!(ids("PostToolUse"), ["session-seen"]);
     // 막힌 호출에서 담아 둔 글을 꺼내지 않게 판정 뒤에 둔다. 원칙 글과 한도를 나눠 쓰지 않게 사용자 글에는 걸지 않는다.
@@ -280,11 +279,11 @@ fn routing_without_the_field_or_payload_is_undecidable() {
     assert_eq!(feature_route(&git, Ok(&json("{}"))), Route::Undecidable("payload 에 tool_name 이 없어 판별 불가".into()));
     assert_eq!(feature_route(&git, Ok(&json(r#"{"tool_name": ""}"#))), Route::Undecidable("payload 에 tool_name 이 없어 판별 불가".into()));
     assert_eq!(feature_route(&git, Err("빈 stdin(payload 없음)")), Route::Undecidable("payload 를 못 읽어 tool_name 판별 불가(빈 stdin(payload 없음))".into()));
-    let trigger = CodexFeature { id: "fixture-trigger", event: PRE_COMPACT, tool_pattern: Some("^auto$"), match_field: "trigger", side_effect_only: false, kind: FeatureKind::CheckpointPre };
+    let trigger = CodexFeature { id: "fixture-trigger", event: PRE_COMPACT, tool_pattern: Some("^auto$"), match_field: "trigger", side_effect_only: false, kind: FeatureKind::CompactionSnapshot };
     assert_eq!(feature_route(&trigger, Ok(&json(r#"{"trigger": "auto"}"#))), Route::Match);
     assert_eq!(feature_route(&trigger, Ok(&json(r#"{"trigger": "manual"}"#))), Route::Skip);
     assert!(matches!(feature_route(&trigger, Ok(&json("{}"))), Route::Undecidable(detail) if detail.contains("trigger 이 없어")));
-    assert_eq!(feature_route(&feature_by_id("compaction-guidance"), Err("x")), Route::Match);
+    assert_eq!(feature_route(&feature_by_id("compaction-snapshot"), Err("x")), Route::Match);
 }
 
 #[test]
@@ -381,11 +380,6 @@ fn claude_outputs_follow_the_python_shapes() {
     );
     assert_eq!(claude_warn_output(Some("PostToolUse"), "x"), None);
     assert_eq!(claude_warn_output(None, "x"), None);
-    let failure = claude_compaction_failure(None, "사유");
-    assert_eq!(dumps(&failure, JsonLayout::OneLine), r#"{"systemMessage": "[ctx-checkpoint] 압축 기록 실패: 사유", "hookSpecificOutput": {"hookEventName": null, "additionalContext": "[ctx-checkpoint] 압축 기록 실패: 사유"}}"#);
-    let combined = claude_combine_outputs(Some(with_system_message(None, "a")), Some(claude_compaction_failure(Some(PRE_TOOL_USE), "b"))).unwrap();
-    assert_eq!(text_at(&combined, &["systemMessage"]), Some("a\n[ctx-checkpoint] 압축 기록 실패: b"));
-    assert_eq!(text_at(&combined, &["hookSpecificOutput", "hookEventName"]), Some("PreToolUse"));
 }
 
 #[test]

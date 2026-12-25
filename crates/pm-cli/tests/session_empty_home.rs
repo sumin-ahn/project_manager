@@ -3,33 +3,7 @@
 //! `<…>` 자리와 파일의 내용만 시험이 채운다. 출력에 나오지 않은 명령을 부르면 그 자리에서 실패한다.
 
 use crate::session_review::{decide, finish_as_shown, fixed};
-use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION};
-use std::cell::RefCell;
-
-/// 엔진이 비워 두는 자리와 시험이 넣는 값.
-const FILLED: [(&str, &str); 3] = [("<글>", "쿠폰 칸을 더한다"), ("<묶음 이름>", CLUSTER), ("<task>", "main")];
-
-/// 출력에 든 명령만 부르는 세션들.
-struct Follower<'a> {
-    lab: &'a SessionLab,
-    called: RefCell<Vec<String>>,
-}
-
-impl Follower<'_> {
-    /// `shown` 에서 `start` 로 시작하는 첫 명령을 그대로 부른다.
-    fn follow(&self, session: &str, shown: &str, start: &str) -> String {
-        let command = shown
-            .split('`')
-            .skip(1)
-            .step_by(2)
-            .find(|command| command.starts_with(start))
-            .unwrap_or_else(|| panic!("출력에 `{start}` 가 없다. 부른 명령 {:?}\n{shown}", self.called.borrow()));
-        let command = FILLED.iter().fold(command.to_string(), |command, (blank, value)| command.replace(blank, value));
-        assert!(!command.contains('<'), "채우지 않은 자리: {command}");
-        self.called.borrow_mut().push(command.clone());
-        self.lab.shell(session, &command).ok()
-    }
-}
+use crate::session_support::{write, Follower, SessionLab, CLUSTER, PM_SESSION};
 
 /// 역할 카드와 스킬을 비운다. 스킬 폴더 전체와 루트의 안내 글은 이 홈에 처음부터 없다.
 fn emptied(lab: &SessionLab) {
@@ -42,28 +16,13 @@ fn emptied(lab: &SessionLab) {
 fn printed_commands_alone_finish_a_cluster() {
     let lab = SessionLab::new("empty-home");
     emptied(&lab);
-    // 초안 하나만 있는 board.
+    lab.leave_one_draft();
     let claimed = lab.board().join("tickets/claimed");
-    let draft = std::fs::read_to_string(claimed.join("T-0001-x.md")).unwrap();
-    let draft: String = draft
-        .lines()
-        .filter(|line| !line.starts_with("cluster:"))
-        .map(|line| match line.split(':').next() {
-            Some("status") => "status: draft\n".to_string(),
-            Some("claimed_by" | "claimed_at") => format!("{}: null\n", line.split(':').next().unwrap()),
-            _ => format!("{line}\n"),
-        })
-        .collect();
-    write(&lab.board().join("tickets/draft/T-0001-x.md"), &draft);
-    for path in [claimed.join("T-0001-x.md"), claimed.join("T-0002-x.md"), lab.board().join(format!("tickets/clusters/{CLUSTER}.md"))] {
-        std::fs::remove_file(path).unwrap();
-    }
-    lab.commit_board("비운 board");
     // 종결은 묶음을 통합 브랜치의 작업 트리에서 합친다.
     let integration = lab.slots.tmp.0.join("integration").display().to_string();
     lab.slots.git(&lab.slot(), &["worktree", "add", "-q", &integration, "main"]);
 
-    let pm = Follower { lab: &lab, called: RefCell::default() };
+    let pm = Follower::new(&lab);
     let shown = lab.shell(PM_SESSION, "pm session").ok();
     let shown = pm.follow(PM_SESSION, &shown, "pm bootstrap --task");
     pm.follow(PM_SESSION, &shown, "pm board cluster new");
@@ -130,7 +89,7 @@ fn printed_commands_alone_finish_a_cluster() {
 fn an_agy_session_submits_from_printed_commands() {
     let lab = SessionLab::of("agy", "empty-agy");
     emptied(&lab);
-    let pm = Follower { lab: &lab, called: RefCell::default() };
+    let pm = Follower::new(&lab);
     lab.open_pm();
     lab.shell(lab.pm_session, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
     let developer = lab.launched();
@@ -151,7 +110,7 @@ fn refusals_alone_lead_through_modules_and_lessons() {
     lab.module("web", &["web/**"], &[], "");
     lab.cluster(&["T-0001"]);
     lab.commit_board("티켓 하나");
-    let pm = Follower { lab: &lab, called: RefCell::default() };
+    let pm = Follower::new(&lab);
     let shown = lab.shell(PM_SESSION, "pm session").ok();
     pm.follow(PM_SESSION, &shown, "pm bootstrap --task");
     let shown = lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").ok();
@@ -222,7 +181,7 @@ fn text_after_compaction_leads_to_the_submit() {
         lab.shell(lab.pm_session, "pm session send developer '빈 칸도 본다'").ok();
         let at_once = lab.compact(&session);
         let shown = if at_once.is_empty() { lab.next_text(&session) } else { at_once };
-        let role = Follower { lab: &lab, called: RefCell::default() };
+        let role = Follower::new(&lab);
         role.follow(&session, &shown, "pm session inbox");
         assert!(role.follow(&session, &shown, "pm session submit T-0001").contains("제출: T-0001 → pm"));
     }
@@ -233,7 +192,7 @@ fn text_after_compaction_leads_to_the_submit() {
 fn handover_and_fork_refusals_name_the_next_command() {
     let (lab, session) = assigned("claude", "handover");
     lab.set_status(&session, Some("busy"));
-    let pm = Follower { lab: &lab, called: RefCell::default() };
+    let pm = Follower::new(&lab);
     let refused = lab.shell(PM_SESSION, "pm session assign developer T-0002 '글' --fork").exits(1);
     pm.follow(PM_SESSION, &refused, "pm session assign developer T-0002");
     lab.shell(&session, "pm session inbox").ok();

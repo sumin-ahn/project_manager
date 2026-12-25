@@ -4,7 +4,7 @@
 #
 # engine.manifest — 상류(프레임워크) 소유 경로. `pm update` 가 이 경로만 덮어쓴다(merge 아님).
 # 여기 없는 건 인스턴스 소유(상태: tickets/·status·log·decisions/*.md·areas.md…) 또는 PC 마다 다른
-# 로컬(board.md·pm_state·local.conf·.local) — `pm update` 가 건드리지 않는다.
+# 로컬(board.md·local.conf·.local) — `pm update` 가 건드리지 않는다.
 # 한 줄 = 한 경로(파일/디렉토리), repo 루트 기준. '#' 주석. 디렉토리는 재귀 동기화.
 #
 # ⚠️ 커스터마이즈 가능한 엔진 문서 중 CLAUDE.md·README 스캐폴드·루트 .gitignore 는
@@ -26,7 +26,6 @@
 .project_manager/wiki/roles/code-reviewer.md
 
 # ── 템플릿 (엔진·skill 이 소비) ──────────────────────────────────
-.project_manager/wiki/pm_state.template.md
 .project_manager/wiki/tickets/_template.md
 .project_manager/wiki/raw/spikes/_template.md
 # domain/ *페이지*는 인스턴스 소유(manifest 밖) — _template.md 만 엔진 소유 스캐폴드

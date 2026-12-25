@@ -240,7 +240,7 @@ pub fn phase0_diverge_reason(result: &GitCompareResult) -> String {
 
 #[cfg(test)]
 mod tests {
-    //! Python `test_pm_bootstrap_parsers.py` 15개와 `test_pm_state_per_slot.py` 1개, 소유 판정·0단계 사유.
+    //! Python `test_pm_bootstrap_parsers.py` 의 몫, 소유 판정·0단계 사유.
     use super::*;
     use crate::worktree_records::HeadRelation;
     use pm_pycompat::pyjson::JValue;

@@ -142,7 +142,8 @@ fn close_does_not_report_what_the_session_was_doing() {
 fn close_touches_nothing_but_that_row() {
     let home = task_home("close-only");
     open_task(&home, "job");
-    let state = home.home.join(".project_manager/.local/tasks/job/pm_state.md");
+    let state = home.home.join(".project_manager/.local/tasks/job/note.md");
+    std::fs::write(&state, "서술\n").unwrap();
     let before = std::fs::read(&state).unwrap();
     let leases_before = home.leases().replace("\"s-test\"", "\"\"");
     home.ok(&["config", "task", "close", "job"]);

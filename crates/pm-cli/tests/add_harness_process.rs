@@ -26,6 +26,8 @@ fn in_namespace(path: &str, harness: &str) -> bool {
     path == doc || dirs.iter().any(|dir| path == *dir || path.starts_with(&format!("{dir}/")))
 }
 
+const RAW_README: &str = ".project_manager/wiki/raw/README.md";
+
 /// 계획 줄(`  [copy] …`·`  [backup+copy] …` 등)의 홈 상대 경로.
 fn plan_paths(home: &Path, out: &str) -> Vec<String> {
     let prefix = format!("{}{}", shown(home), std::path::MAIN_SEPARATOR);
@@ -78,7 +80,9 @@ fn codex_onto_claude_home() {
     let lab = Lab::new("ah-codex");
     let home = lab.installed("home", "claude", &["--name", "Live Inst"]);
     let role_before = read(&home, ".project_manager/wiki/pm_role.md");
-    let state_before = read(&home, ".project_manager/wiki/pm_state.md");
+    // 커밋하지 않은 줄이 있어 git 이 되돌릴 수 없는 공유 문서.
+    let raw_before = format!("{}\n채택자가 쓴 줄\n", read(&home, RAW_README));
+    write(&home, RAW_README, &raw_before);
     let before = snapshot(&home);
     let dry = lab.pm(&home, &["config", "add-harness", "codex", "--dry-run"]);
     assert_eq!(dry.code, 0, "{}", dry.err);
@@ -108,10 +112,10 @@ fn codex_onto_claude_home() {
     assert!(block.contains(&".codex/agents".to_string()) && block.contains(&".agents/skills".to_string()), "{block:?}");
     assert!(block.iter().all(|path| path.starts_with(".codex/") || path.starts_with(".agents/")), "{block:?}");
     let today = common::today_utc();
-    // 다시 그린 공유 문서 가운데 git 이 추적하지 않는 것(pm_state.md)은 백업 뒤 바꾸고, 추적·미변경인 것(pm_role.md)은 백업을 건너뛴다.
-    assert_eq!(read(&home, &format!(".pm_import_backups/{today}/.project_manager/wiki/pm_state.md")), state_before);
+    // 다시 그린 공유 문서 가운데 git 이 추적하지 않는 것(커밋하지 않은 줄이 있는 raw/README.md)은 백업 뒤 바꾸고, 추적·미변경인 것(pm_role.md)은 백업을 건너뛴다.
+    assert_eq!(read(&home, &format!(".pm_import_backups/{today}/{RAW_README}")), raw_before);
     assert!(!rel(&home, &format!(".pm_import_backups/{today}/.project_manager/wiki/pm_role.md")).exists());
-    assert!(run.out.contains("  ✓ 공유 문서 1건 백업: .project_manager/wiki/pm_state.md"), "{}", run.out);
+    assert!(run.out.contains(&format!("  ✓ 공유 문서 1건 백업: {RAW_README}")), "{}", run.out);
     let role = read(&home, ".project_manager/wiki/pm_role.md");
     assert!(role != role_before && role.contains("(codex)") && role.contains("(claude)"));
     assert!(!rel(&home, &format!(".pm_import_backups/{today}/AGENTS.md.1")).exists());
@@ -325,8 +329,8 @@ fn every_host_and_added_pair() {
             // 설치 기록은 정확히 바탕 ∪ 더한 것(등록 순서).
             let expected: Vec<&str> = HARNESSES.iter().copied().filter(|name| *name == base || *name == added).collect();
             assert_eq!(receipt_harnesses(&home), expected, "{base}->{added}");
-            // 다시 그린 생성 산출물은 줄 수가 같고 바뀐 줄은 모두 두 라벨 병기다. 진입 앞붙임이 갈리는 쌍(codex 낌)은 pm_state.md 가 반드시 바뀐다.
-            for path in [".project_manager/wiki/raw/README.md", ".project_manager/wiki/pm_state.md"] {
+            // 다시 그린 생성 산출물은 줄 수가 같고 바뀐 줄은 모두 두 라벨 병기다. 진입 앞붙임이 갈리는 쌍(codex 낌)은 pm_role.md 가 반드시 바뀐다.
+            for path in [RAW_README] {
                 let (Some(old), Some(new)) = (before.get(path), after.get(path)) else { continue };
                 if old == new {
                     continue;
@@ -340,9 +344,9 @@ fn every_host_and_added_pair() {
                     assert!(line.contains(&format!("({added}")) || line.contains(&format!("·{added})")), "{base}->{added}: {path}: {line}");
                 }
             }
-            let (state, role) = (".project_manager/wiki/pm_state.md", ".project_manager/wiki/pm_role.md");
+            let role = ".project_manager/wiki/pm_role.md";
             if [base, added].contains(&"codex") {
-                assert_ne!(before[state], after[state], "{base}->{added}: {state} 표기가 따라오지 않았다");
+                assert_ne!(before[role], after[role], "{base}->{added}: {role} 표기가 따라오지 않았다");
             } else {
                 // claude·opencode 는 진입 앞붙임(`/`)이 같아 공유 wiki 가 그대로다.
                 assert_eq!(before[role], after[role], "{base}->{added}: {role} 를 바꿨다");
@@ -650,6 +654,8 @@ fn refusals_leave_the_home_unchanged() {
     assert_eq!(again.code, 0, "{}", again.err);
     assert_eq!(receipt_harnesses(&home), ["claude", "codex"]);
     let home = lab.installed("home2", "claude", &[]);
+    // 백업해야 바꿀 수 있는 공유 문서.
+    write(&home, RAW_README, &format!("{}\n채택자가 쓴 줄\n", read(&home, RAW_README)));
 
     write(&home, ".pm_import_backups", "not a directory");
     write(&home, "AGENTS.md", "LOCAL AGENTS\n");

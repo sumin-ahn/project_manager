@@ -9,7 +9,8 @@
 
 use crate::compaction_store::{ctx_marker_path, claim_ctx_marker, reset_ctx_cycle, CtxMarker, LevelMarker, CTX_MARKER_DIR};
 use crate::ctx_budget::{read_ctx_budget, CtxBudget};
-use crate::fs::{append_atomic, read_bytes, FsError};
+use crate::fs::{append_atomic, exists, read_bytes, FsError};
+use crate::pool_store::read_records;
 use crate::principle_store::{load_registry, load_seen_marker, record_seen_marker, reset_seen_marker};
 use crate::stores::local_config;
 use pm_core::ctx_recovery::{
@@ -45,14 +46,12 @@ pub struct CtxStatus {
     pub notice: Option<String>,
 }
 
-/// 판정 11키 — 상태 6키 뒤에 `guidance, emit, compaction_new, compaction_guidance, compaction_boundary_id`.
+/// 판정 9키 — 상태 6키 뒤에 `guidance, emit, compaction_new`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CtxDecision {
     pub status: CtxStatus,
     pub guidance: Option<String>,
     pub compaction_new: bool,
-    pub compaction_guidance: Option<String>,
-    pub compaction_boundary_id: Option<String>,
 }
 
 fn optional_text(value: Option<&str>) -> JValue {
@@ -78,15 +77,13 @@ impl CtxStatus {
 }
 
 impl CtxDecision {
-    /// Python 차례의 11키 객체(`emit` 은 안내가 있는가).
+    /// Python 차례의 9키 객체(`emit` 은 안내가 있는가).
     pub fn to_json(&self) -> JValue {
         let mut pairs = self.status.pairs();
         pairs.extend([
             ("guidance".into(), optional_text(self.guidance.as_deref())),
             ("emit".into(), JValue::Bool(self.guidance.is_some())),
             ("compaction_new".into(), JValue::Bool(self.compaction_new)),
-            ("compaction_guidance".into(), optional_text(self.compaction_guidance.as_deref())),
-            ("compaction_boundary_id".into(), optional_text(self.compaction_boundary_id.as_deref())),
         ]);
         JValue::Obj(pairs)
     }
@@ -117,13 +114,12 @@ pub fn context_status(home: &Home, harness: CtxHarness, tokens: u64, model: Opti
     Ok(observe(home, harness, tokens, model)?.0)
 }
 
-/// 처음 본 압축 경계면 (precompact 안내, 받은 경계). 안내를 먼저 만들고 경계 표식을 차지한 뒤 구간 표식 셋과 원칙 기록을 지운다.
+/// 처음 본 압축 경계인가. 경계 표식을 차지한 뒤 구간 표식 셋과 원칙 기록을 지운다.
 /// 지우기가 실패하면 이번에 차지한 경계 표식을 되돌리고(되돌리기도 실패하면 두 오류를 함께) 실패로 끝낸다.
-fn claim_compaction(home: &Home, session: &str, boundary: &str) -> Result<Option<(String, String)>, PmError> {
-    let guidance = build_ctx_guard_guidance(GuidanceLevel::Precompact, None, None);
+fn claim_compaction(home: &Home, session: &str, boundary: &str) -> Result<bool, PmError> {
     let marker = CtxMarker::Compaction(boundary.to_string());
     if !claim_ctx_marker(home, session, &marker)? {
-        return Ok(None);
+        return Ok(false);
     }
     let reopened = reset_ctx_cycle(home, session).and_then(|()| reset_seen_marker(home, session));
     if let Err(error) = reopened {
@@ -137,10 +133,11 @@ fn claim_compaction(home: &Home, session: &str, boundary: &str) -> Result<Option
         }
         .into());
     }
-    Ok(Some((guidance, boundary.to_string())))
+    Ok(true)
 }
 
-/// `_level_guidance` — 사이클당 구간마다 한 번. 찬 정도를 아는(`measured`) ok 는 사이클을 다시 열고, 모르면 표식을 둔다.
+/// `_level_guidance` — 사이클당 구간마다 한 번. 찬 정도를 아는(`measured`) ok 는 사이클을 다시 열고, 모르면 표식을 둔다. 세션 기록은
+/// 안내를 낼 때만, 표식을 차지하기 전에 읽는다.
 pub fn level_guidance(home: &Home, session: &str, used_pct: i64, measured: bool, thresholds: CtxThresholds) -> Result<Option<String>, PmError> {
     let Some(guidance_level) = classify(used_pct, thresholds).guidance_level() else {
         if measured {
@@ -148,16 +145,22 @@ pub fn level_guidance(home: &Home, session: &str, used_pct: i64, measured: bool,
         }
         return Ok(None);
     };
-    let guidance = build_ctx_guard_guidance(guidance_level, Some(used_pct), Some(thresholds.precompact_at_pct));
     let marker = match guidance_level {
         GuidanceLevel::Warn => LevelMarker::Warn,
         GuidanceLevel::Warn2 => LevelMarker::Warn2,
-        GuidanceLevel::Final | GuidanceLevel::Precompact => LevelMarker::Final,
+        GuidanceLevel::Final => LevelMarker::Final,
     };
-    Ok(claim_ctx_marker(home, session, &CtxMarker::Level(marker))?.then_some(guidance))
+    let marker = CtxMarker::Level(marker);
+    if exists(&ctx_marker_path(home, session, &marker)).map_err(EngineError::from)? {
+        return Ok(None);
+    }
+    let records = read_records(home).map_err(EngineError::from)?;
+    let task = records.by_session(session).map(|row| row.task.as_str());
+    let guidance = build_ctx_guard_guidance(guidance_level, Some(used_pct), Some(thresholds.precompact_at_pct), task);
+    Ok(claim_ctx_marker(home, session, &marker)?.then_some(guidance))
 }
 
-/// `judge_context(home, harness=, session=, tokens=, model=, boundary=)` — 판정 11키. 빈 경계는 쓰기 전에 거절한다.
+/// `judge_context(home, harness=, session=, tokens=, model=, boundary=)` — 판정 9키. 빈 경계는 쓰기 전에 거절한다.
 pub fn judge_context(
     home: &Home,
     harness: CtxHarness,
@@ -170,16 +173,15 @@ pub fn judge_context(
         return Err(EngineError::new("값 오류", "boundary 는 빈 문자열일 수 없다").into());
     }
     let (status, budget) = observe(home, harness, tokens, model)?;
-    let compaction = match boundary {
+    let compaction_new = match boundary {
         Some(boundary) => claim_compaction(home, session, boundary)?,
-        None => None,
+        None => false,
     };
     let guidance = match &budget {
         Some(budget) => level_guidance(home, session, status.used_pct.unwrap_or(0), status.measured, budget.thresholds)?,
         None => None,
     };
-    let (compaction_guidance, compaction_boundary_id) = compaction.map_or((None, None), |(guidance, id)| (Some(guidance), Some(id)));
-    Ok(CtxDecision { status, guidance, compaction_new: compaction_guidance.is_some(), compaction_guidance, compaction_boundary_id })
+    Ok(CtxDecision { status, guidance, compaction_new })
 }
 
 /// `recall_principles(home, session=, on=, text=)` — 이 호출에 맞는 아직 주입하지 않은 원칙. 일치도 파손도 없으면 None.
@@ -358,10 +360,10 @@ mod tests {
         let d = TempDir::new();
         let h = budget_home(&d, "home");
         let first = judge(&h, 156_000, "s-1", None);
-        assert_eq!((first.status.level, first.guidance.clone()), (Some(CtxLevel::Warn2), Some(build_ctx_guard_guidance(GuidanceLevel::Warn2, Some(78), Some(80)))));
+        assert_eq!((first.status.level, first.guidance.clone()), (Some(CtxLevel::Warn2), Some(build_ctx_guard_guidance(GuidanceLevel::Warn2, Some(78), Some(80), None))));
         assert!(judge(&h, 156_000, "s-1", None).guidance.is_none());
         let final_ = judge(&h, 190_000, "s-1", None);
-        assert_eq!(final_.guidance, Some(build_ctx_guard_guidance(GuidanceLevel::Final, Some(95), Some(80))));
+        assert_eq!(final_.guidance, Some(build_ctx_guard_guidance(GuidanceLevel::Final, Some(95), Some(80), None)));
         assert_eq!(judge(&h, 190_000, "s-1", None), CtxDecision { guidance: None, ..final_ });
         assert_eq!(marker_names(&h), ["s-1.final", "s-1.warn2"]);
         assert!(judge(&h, 190_000, "s-2", None).guidance.is_some());
@@ -428,7 +430,7 @@ mod tests {
     }
 
     /// `test_durable_compaction_is_idempotent` 바꿔 옮김(하위 프로세스 대신 새 호출) — 새 경계는 구간 표식과 원칙 기록을 지우고 같은 경계는
-    /// 다시 처리하지 않는다. 기록이 없어도 경계는 처리하고, 경계 값은 받은 그대로 돌려준다.
+    /// 다시 처리하지 않는다. 기록이 없어도 경계는 처리한다.
     #[test]
     fn durable_compaction_is_idempotent() {
         let d = TempDir::new();
@@ -437,21 +439,17 @@ mod tests {
         assert!(judge(&h, 150_000, "s-1", None).guidance.is_some());
         record_seen_marker(&h, "s-1", &["shell:git".into()]).unwrap();
         let child = judge(&h, 0, "s-1", Some(b1));
-        assert_eq!((child.compaction_new, child.compaction_boundary_id.as_deref()), (true, Some(b1)));
-        assert_eq!(child.compaction_guidance, Some(build_ctx_guard_guidance(GuidanceLevel::Precompact, None, None)));
+        assert!(child.compaction_new);
         assert_eq!(marker_names(&h), [format!("s-1.compact-{b1}")]);
         assert!(load_seen_marker(&h, "s-1").unwrap().is_empty());
-        let same = judge(&h, 0, "s-1", Some(b1));
-        assert_eq!((same.compaction_new, same.compaction_guidance, same.compaction_boundary_id), (false, None, None));
+        assert!(!judge(&h, 0, "s-1", Some(b1)).compaction_new);
         assert!(judge(&h, 150_000, "s-1", Some(b1)).guidance.is_some());
         std::fs::remove_file(crate::ctx_budget::ctx_budget_path(data_root(&h))).unwrap();
         let retried = judge(&h, 150_000, "s-1", Some("b-2"));
         assert_eq!((retried.status.available, retried.guidance.is_some(), retried.compaction_new), (false, false, true));
-        let opaque = judge(&h, 0, "ses_1", Some("20261027T000000Z-uuid/ses_1"));
-        assert_eq!(opaque.compaction_boundary_id.as_deref(), Some("20261027T000000Z-uuid/ses_1"));
+        assert!(judge(&h, 0, "ses_1", Some("20261027T000000Z-uuid/ses_1")).compaction_new);
         assert!(markers(&h).contains_key("ses_1.compact-20261027T000000Z-uuidses_1"));
-        assert_eq!(judge(&h, 0, "s-1", Some("7")).compaction_boundary_id.as_deref(), Some("7"));
-        assert_eq!(judge(&h, 0, "s", Some("../x y")).compaction_boundary_id.as_deref(), Some("../x y"));
+        assert!(judge(&h, 0, "s", Some("../x y")).compaction_new);
         assert!(markers(&h).contains_key("s.compact-xy"));
     }
 
@@ -559,7 +557,7 @@ mod tests {
         assert!(!codex.available && codex.notice.unwrap().starts_with("codex 압축 한도 기록이 없습니다 ("));
     }
 
-    /// 판정 11키·상태 6키의 차례와 emit.
+    /// 판정 9키·상태 6키의 차례와 emit.
     #[test]
     fn json_key_order() {
         let d = TempDir::new();
@@ -567,7 +565,7 @@ mod tests {
         let decision = judge(&h, 150_000, "s", None).to_json();
         let JValue::Obj(pairs) = &decision else { panic!() };
         let keys: Vec<&str> = pairs.iter().map(|(key, _)| key.as_str()).collect();
-        assert_eq!(keys, ["version", "status", "measured", "used_pct", "level", "notice", "guidance", "emit", "compaction_new", "compaction_guidance", "compaction_boundary_id"]);
+        assert_eq!(keys, ["version", "status", "measured", "used_pct", "level", "notice", "guidance", "emit", "compaction_new"]);
         assert_eq!(decision.get("emit"), Some(&JValue::Bool(true)));
         let status = context_status(&h, CtxHarness::Claude, 0, None).unwrap().to_json();
         let JValue::Obj(pairs) = &status else { panic!() };

@@ -4,10 +4,10 @@
 //! 내용은 슬롯의 git 저장소에서 빌려 쓰고(`clone --shared`), 무시되는 파일(빌드 산출)은 다음 시험이 다시 쓰게 남긴다. 슬롯의 파일, index, 브랜치는
 //! 읽기만 한다. 부르는 쪽이 슬롯 잠금을 쥔다.
 
+use crate::submodule_git::tree_submodule_paths;
 use crate::ctx::Ctx;
 use crate::fs::{force_rmtree, is_dir};
 use crate::git::called_process_error;
-use crate::handoff_git::tree_submodule_paths;
 use crate::paths::{display, test_copies_dir};
 use crate::session_commit::Content;
 use crate::sparse_checkout::{run_sparse_checkout, slot_folders};

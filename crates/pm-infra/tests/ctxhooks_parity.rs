@@ -1,31 +1,25 @@
-//! 파이썬 대조: `tools/twoway/gen_ctxhooks_cases.py` 가 Python 판 ctx 판정·원칙 recall·1회 안내·압축 경계 기록을 시나리오로 돌려 적은
+//! 파이썬 대조: `tools/twoway/gen_ctxhooks_cases.py` 가 Python 판 ctx 판정·원칙 recall·1회 안내를 시나리오로 돌려 적은
 //! 결과·표식 트리 바이트와 Rust 결과가 단계마다 같은가 (T-1146 설계 12장).
 //!
 //! 시나리오마다 새 시험 홈(`local.conf` 없음)에 자료의 압축 한도 기록과 레지스트리를 두고
-//! 단계를 차례로 부른다. 단계마다 반환값 JSON 과 `.local` 아래 `ctx-stop`·`principle-recall` 파일 바이트를 맞댄다. 경계 ID 없는 pre 의
-//! 새 ID 는 생성기와 같은 고정 꼴이고, 기록 자리가 든 글은 그 경로(JSON 글 안의 이스케이프된 꼴)를 `{record}` 로 바꿔 맞댄다.
+//! 단계를 차례로 부른다. 단계마다 반환값 JSON 과 `.local` 아래 `ctx-stop`·`principle-recall` 파일 바이트를 맞댄다. 구간 안내의
+//! 글은 Rust 판의 것으로 바꿔 적었고, 기록 자리가 든 글은 그 경로(JSON 글 안의 이스케이프된 꼴)를 `{record}` 로 바꿔 맞댄다.
 
 use pm_core::ctx_recovery::CtxHarness;
-use pm_core::exit::EngineError;
 use pm_core::home::Home;
 use pm_core::principle_rules::{RecallOn, RecallResult};
-use pm_infra::compaction_store::{
-    claim_compaction_checkpoint, clear_implicit_boundary, compaction_marker_path, resolve_compaction_boundary, CompactionClaim,
-    CompactionPhase,
-};
 use pm_infra::ctx_budget::ctx_budget_path;
 use pm_infra::ctx_hooks::{claim_notice, context_status, judge_context, recall_principles, reset_principles};
 use pm_infra::paths::{display, home_at, wiki_dir};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FIXTURE: &str = include_str!("fixtures/ctxhooks_cases.hex");
 /// 자료의 시나리오(생성기 `SCENARIOS` 차례).
-const SCENARIOS: [&str; 9] =
-    ["levels-claude", "levels-codex", "levels-opencode", "status", "no-record", "boundary", "recall-broken", "notice", "implicit"];
+const SCENARIOS: [&str; 8] =
+    ["levels-claude", "levels-codex", "levels-opencode", "status", "no-record", "boundary", "recall-broken", "notice"];
 const RECORD_MARK: &str = "{record}";
 const TREE_DIRS: [&str; 2] = ["ctx-stop", "principle-recall"];
 
@@ -93,32 +87,7 @@ fn recall_value(result: Option<RecallResult>) -> JValue {
     JValue::Obj(pairs)
 }
 
-/// `cmd_checkpoint` 압축 갈래의 경계 정하기·표식 차지·대기 기록 지우기(생성기 `boundary_step` 과 같은 차례).
-fn boundary_step(home: &Home, args: &[JValue], new_id: &dyn Fn() -> Result<String, EngineError>) -> JValue {
-    let (task, session, boundary) = (text(&args[0]), opt_text(&args[1]), opt_text(&args[2]));
-    let phase = opt_text(&args[3]).map(|phase| if phase == "pre" { CompactionPhase::Pre } else { CompactionPhase::Post });
-    let mut warnings = Vec::new();
-    let Some((id, resolved, pending)) = resolve_compaction_boundary(home, task, session, boundary, phase, new_id, &mut warnings).unwrap() else {
-        return JValue::Null;
-    };
-    let claim = claim_compaction_checkpoint(&compaction_marker_path(home, task, session, &id), &resolved, &mut warnings);
-    if let (Some(pending), "post") = (&pending, resolved.as_str()) {
-        clear_implicit_boundary(pending, &id, &mut warnings);
-    }
-    assert!(warnings.is_empty(), "{warnings:?}");
-    let claim = match claim {
-        CompactionClaim::Claimed => "claimed",
-        CompactionClaim::Duplicate => "duplicate",
-        CompactionClaim::Failed(_) => "failed",
-    };
-    JValue::Obj(vec![
-        ("boundary".into(), JValue::Str(id)),
-        ("phase".into(), JValue::Str(resolved)),
-        ("claim".into(), JValue::Str(claim.into())),
-    ])
-}
-
-fn call(home: &Home, step: &JValue, new_id: &dyn Fn() -> Result<String, EngineError>) -> JValue {
+fn call(home: &Home, step: &JValue) -> JValue {
     let parts = items(step);
     let args = &parts[1..];
     match text(&parts[0]) {
@@ -135,7 +104,6 @@ fn call(home: &Home, step: &JValue, new_id: &dyn Fn() -> Result<String, EngineEr
             JValue::Null
         }
         "notice" => JValue::Obj(vec![("status".into(), JValue::Str(claim_notice(home, text(&args[0]), text(&args[1])).status().into()))]),
-        "boundary" => boundary_step(home, args, new_id),
         other => panic!("모르는 호출: {other}"),
     }
 }
@@ -165,18 +133,13 @@ fn run_scenario(name: &str, input: &JValue) -> Vec<JValue> {
         std::fs::create_dir_all(&wiki).unwrap();
         std::fs::write(wiki.join("pm_principles.md"), registry).unwrap();
     }
-    let counter = Cell::new(0u32);
-    let new_id = || {
-        counter.set(counter.get() + 1);
-        Ok(format!("implicit-20261210T200000.{:06}Z-{:032x}", counter.get(), counter.get()))
-    };
     // 기록 자리는 JSON 글 안에서 찾는다 — Windows 경로의 `\` 는 JSON 에서 `\\` 로 적힌다.
     let record_quoted = pm_pycompat::pyjson::dumps_str(&display(&ctx_budget_path(&root)));
     let record_shown = &record_quoted[1..record_quoted.len() - 1];
     let results = items(input.get("steps").unwrap())
         .iter()
         .map(|step| {
-            let result = call(&home, step, &new_id);
+            let result = call(&home, step);
             let text = dumps(&result, JsonLayout::Compact);
             let result = if text.contains(record_shown) { loads(&text.replace(record_shown, RECORD_MARK)).unwrap() } else { result };
             JValue::Obj(vec![("result".into(), result), ("tree".into(), tree(&home))])

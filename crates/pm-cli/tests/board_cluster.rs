@@ -111,13 +111,32 @@ fn ticket_bytes(home: &Home) -> Vec<(PathBuf, Vec<u8>)> {
     found
 }
 
+/// 상태가 정해진 조사 문서.
+fn spike(home: &Home, name: &str, status: &str) {
+    let path = home.root.join(format!(".project_manager/wiki/raw/spikes/{name}.md"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, format!("---\nstatus: {status}\n---\n\n## 결론\n\n글\n")).unwrap();
+}
+
 #[test]
 fn cluster_new_writes_record_branch_and_membership() {
     let (home, slot) = env("cl-new");
     let first = issue(&home, "첫 멤버");
     let second = issue(&home, "둘째 멤버");
     let tickets = format!("{first},{second}");
-    let run = home.pm(&["cluster", "new", "cluster", "--tickets", &tickets, "--spike", "raw/spikes/design.md", "--task", TASK]);
+    let new = ["cluster", "new", "cluster", "--tickets", &tickets, "--spike", "raw/spikes/design.md", "--task", TASK];
+    let branches = || home.git(&slot, &["branch", "--list", "task/cluster"]);
+    let refused = |want: &str| {
+        let run = home.pm(&new);
+        assert_eq!(run.code, 1, "{run:?}");
+        assert!(run.err.contains(want), "{run:?}");
+        assert!(home.cluster("C-cluster").is_none() && branches().is_empty(), "묶음 기록과 브랜치가 생기지 않는다");
+    };
+    refused("raw/spikes/design.md 이라는 조사가 없다");
+    spike(&home, "design", "draft");
+    refused("design 은 확정한 조사가 아니다. 사용자가 확인하면: `pm spike seal design --user-ack design`");
+    spike(&home, "design", "sealed (2026-12-24)");
+    let run = home.pm(&new);
     ok(&run);
     let record = home.cluster("C-cluster").expect("묶음 기록");
     assert_eq!(record.get("id"), Some(&s("C-cluster")));
@@ -358,6 +377,7 @@ fn new_promote_claim_then_direct_complete_is_refused() {
 fn cluster_show_renders_the_declared_values() {
     let (home, _slot) = env("cl-show");
     let tid = issue(&home, "조회 멤버");
+    spike(&home, "x", "sealed");
     ok(&home.pm(&["cluster", "new", "view", "--tickets", &tid, "--spike", "raw/spikes/x.md", "--task", TASK]));
     let run = home.pm(&["cluster", "show", "view"]);
     ok(&run);
