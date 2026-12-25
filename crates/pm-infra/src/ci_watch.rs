@@ -3,15 +3,18 @@
 use crate::areas_store::repo_ci;
 use crate::ctx::Ctx;
 use crate::detached::spawn_detached;
-use crate::fs::{is_dir, FsError};
-use crate::paths::{bare_repo_path, ci_log_file, display};
+use crate::fs::{is_dir, lock_is_held, try_hold, FsError};
+use crate::paths::{bare_repo_path, ci_lock_file, ci_log_file, display, rel_to_repo};
 use crate::shell_run::{run_env, run_logged_until};
 use pm_core::exit::{EngineError, PmError};
+use pm_core::release_flow_rules::CiState;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// CI 를 기다리는 한도.
 pub const CI_LIMIT: Duration = Duration::from_secs(6 * 60 * 60);
+/// 끝난 CI 의 결과를 물을 때의 한도. 넘으면 도는 중이다.
+const CI_ASK_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CiEnd {
@@ -19,6 +22,8 @@ pub enum CiEnd {
     Failed(i64),
     TimedOut,
     Stopped,
+    /// 다른 프로세스가 같은 것을 지켜보고 있어 돌리지 않았다.
+    Watched,
 }
 
 /// 적은 명령이 있으면 떼어 낸 `pm session watch-ci` 를 띄우고 참. 없으면 거짓이다. 부르는 쪽이 "CI 없음" 을 적는다. `release` 는 릴리즈 커밋이나
@@ -35,10 +40,11 @@ pub fn start_ci(ctx: &Ctx, task: &str, repo: &str, commit: &str, branch: &str, r
 }
 
 /// 적은 명령을 돌려 끝까지 기다리고 (결과, 출력 파일)을 준다. 성공하면 출력 파일은 지운다. 슬롯은 지울 수 있는 폴더라 공용 저장소에서, 없으면
-/// PM 홈에서 돌린다. `limit` 이 지나거나 `stop` 이 참이면 자손까지 끊는다.
+/// PM 홈에서 돌린다. `limit` 이 지나거나 `stop` 이 참이면 자손까지 끊는다. 도는 동안 그 커밋과 브랜치의 잠금을 쥔다.
 pub fn run_ci(ctx: &Ctx, repo: &str, commit: &str, branch: &str, limit: Duration, stop: &dyn Fn() -> bool) -> Result<(CiEnd, PathBuf), PmError> {
     let command = repo_ci(&ctx.home, repo)?.ok_or_else(|| PmError::Reject(format!("멈춤: 저장소 {repo} 에 CI 명령이 없다")))?;
-    let log = ci_log_file(&ctx.home, repo, commit);
+    let log = ci_log_file(&ctx.home, repo, commit, branch);
+    let Some(_held) = try_hold(&ci_lock_file(&ctx.home, repo, commit, branch)).map_err(EngineError::from)? else { return Ok((CiEnd::Watched, log)) };
     let at_log = |error| EngineError::from(FsError::io(error, &log));
     std::fs::create_dir_all(log.parent().expect("`.local` 안의 파일이다")).map_err(at_log)?;
     std::fs::write(&log, "").map_err(at_log)?;
@@ -56,4 +62,21 @@ pub fn run_ci(ctx: &Ctx, repo: &str, commit: &str, branch: &str, limit: Duration
         Some(rc) => CiEnd::Failed(rc),
     };
     Ok((end, log))
+}
+
+/// 그 커밋의 CI. 지켜보는 프로세스가 있으면 도는 중이다. 없으면 적은 명령에게 잠깐 물어본다. 실패는 적어 두지 않으므로 부를 때마다 다시 묻는다. 도는 중이면
+/// 부르는 쪽이 `start_ci` 로 지켜보게 한다.
+pub fn ci_state(ctx: &Ctx, repo: &str, commit: &str, branch: &str, stop: &dyn Fn() -> bool) -> Result<CiState, PmError> {
+    if repo_ci(&ctx.home, repo)?.is_none() {
+        return Ok(CiState::NoCommand);
+    }
+    if lock_is_held(&ci_lock_file(&ctx.home, repo, commit, branch)).map_err(EngineError::from)? {
+        return Ok(CiState::Running);
+    }
+    let (end, log) = run_ci(ctx, repo, commit, branch, CI_ASK_LIMIT, stop)?;
+    Ok(match end {
+        CiEnd::Passed => CiState::Passed,
+        CiEnd::Failed(_) => CiState::Failed(rel_to_repo(&ctx.home, &log).replace('\\', "/")),
+        CiEnd::TimedOut | CiEnd::Stopped | CiEnd::Watched => CiState::Running,
+    })
 }

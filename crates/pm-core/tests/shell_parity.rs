@@ -260,6 +260,7 @@ fn parse_reading(value: &JValue) -> ShellParseResult {
         invocations: calls(0),
         engine_invocations: calls(1),
         removal_invocations: calls(2),
+        pm_runs: Vec::new(),
         persistent_cd: flag(&items[3]),
         uncertain: flag(&items[4]),
         reason: text(&items[5]),

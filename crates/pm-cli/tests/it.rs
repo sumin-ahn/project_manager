@@ -10,6 +10,7 @@ mod finish_support;
 mod hook_support;
 mod import_support;
 mod logadr_support;
+mod release_lab;
 mod session_support;
 mod slot_home;
 
@@ -90,6 +91,8 @@ mod project_sync;
 mod record_push;
 mod records_empty_home;
 mod relabel_mid_failure;
+mod release_flow;
+mod release_push;
 mod release_text;
 mod session_agy_turn;
 mod session_codex_turn;

@@ -58,6 +58,7 @@ mod import_cli;
 mod import_cmd;
 pub mod log;
 mod record;
+mod release_cmd;
 mod session_assign;
 mod session_cmd;
 mod session_full_test;
@@ -183,7 +184,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
     }
     let root = locate_root(cwd, home.as_deref())?;
     // 세션과 시험의 명령은 슬롯에 `.project_manager` 가 있는 저장소에서 불러도 PM 홈의 기록을 쓴다.
-    let home = if matches!(command, PmCommand::Session(_) | PmCommand::Board(BoardCommand::Regression(_) | BoardCommand::LiveTest(_))) { session_home(&root)? } else { home_at(&root, None, None)? };
+    let home = if matches!(command, PmCommand::Session(_) | PmCommand::Release(_) | PmCommand::Board(BoardCommand::Regression(_) | BoardCommand::LiveTest(_))) { session_home(&root)? } else { home_at(&root, None, None)? };
     // 가드·소유 홈 해석이 먼저다(가드 글이 기록 글보다 이긴다). 맞춘 판 기록은 명령이 기록을 읽고 쓰는 홈에서 본다.
     let pinned = match dispatch::pin_home(&command, &home, out)? {
         dispatch::PinHome::Stop(exit) => return Ok(exit),
@@ -210,6 +211,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         PmCommand::Domain(command) => return domain::run_domain(&ctx, &command),
         PmCommand::AdditionalReviewer(args) => return additional_reviewer::cmd_additional_reviewer(&ctx, &args),
         PmCommand::Session(command) => return session_cmd::run(&ctx, &command),
+        PmCommand::Release(command) => return release_cmd::run(&ctx, &command),
         PmCommand::Finish(args) => return ticket_finish::run_finish(&ctx, &args),
         PmCommand::ConfigBare { .. } => return config_console::run_console(&ctx, input.reader.as_mut(), &config_console::CommandActions),
         PmCommand::CleanTmp(paths) => return clean_tmp::run(&ctx, &paths),

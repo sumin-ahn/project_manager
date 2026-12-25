@@ -39,15 +39,18 @@ fn rustc() -> OsString {
 /// 가짜 하네스 실행 파일(이 프로세스에서 한 번 컴파일).
 pub fn fake_harness_exe() -> &'static Path {
     static EXE: OnceLock<PathBuf> = OnceLock::new();
-    EXE.get_or_init(|| {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("fake-harness-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join(if cfg!(windows) { "fake_harness.exe" } else { "fake_harness" });
-        let output = Command::new(rustc()).args(["--edition", EDITION, "--crate-name", "fake_harness", "-o"]).arg(&exe).arg(FAKE_SOURCE).output().unwrap();
-        assert!(output.status.success(), "가짜 하네스 컴파일 실패: {}", String::from_utf8_lossy(&output.stderr));
-        assert!(output.stderr.is_empty(), "가짜 하네스 컴파일 경고: {}", String::from_utf8_lossy(&output.stderr));
-        exe
-    })
+    EXE.get_or_init(|| compile_fake("fake_harness", FAKE_SOURCE))
+}
+
+/// 표준 라이브러리만 쓰는 가짜 프로그램 하나를 컴파일한다.
+pub fn compile_fake(name: &str, source: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{}", name.replace('_', "-"), std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(rustc()).args(["--edition", EDITION, "--crate-name", name, "-o"]).arg(&exe).arg(source).output().unwrap();
+    assert!(output.status.success(), "{name} 컴파일 실패: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty(), "{name} 컴파일 경고: {}", String::from_utf8_lossy(&output.stderr));
+    exe
 }
 
 /// 감싼 실행 파일들을 `bin` 에 만든다(POSIX `#!/bin/sh` + `exec`, Windows `.cmd`).

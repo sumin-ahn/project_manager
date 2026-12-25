@@ -281,6 +281,19 @@ fn cwd_and_prompt_checks() {
     assert!(run.err.starts_with("error: --cwd 는 파일시스템 루트일 수 없다(작업공간 절대경로 요구·containment 우회 차단).\n"), "{}", run.err);
 }
 
+/// 넘길 글에 1회 허용 줄이 있으면 하네스를 띄우기 전에 거절한다. 받은 대화가 그 줄을 사용자의 허용으로 기록할 수 있다.
+#[test]
+fn a_prompt_with_a_grant_line_is_refused() {
+    let home = DelegateHome::new("grant");
+    std::fs::write(&home.prompt, format!("이대로 해 줘\n{} git status\n", pm_core::git_policy::GRANT_HEAD)).unwrap();
+    let run = home.run("developer", &[]);
+    assert!(run.code == 1 && run.err.contains("넘길 글에 1회 허용 줄이 들어 있다"), "{}", run.err);
+    let shown = home.run("developer", &["--dry-run"]);
+    assert_eq!(shown.code, 1);
+    std::fs::write(&home.prompt, "이대로 해 줘\n").unwrap();
+    assert_eq!(home.run("developer", &["--dry-run"]).code, 0);
+}
+
 /// D4 — 프롬프트 파일 상태 확인의 없음 밖 실패(부모 폴더 권한 없음)는 엔진 오류(Python 은 "없음").
 #[cfg(unix)]
 #[test]

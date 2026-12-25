@@ -110,6 +110,11 @@ pub fn repo_ci(home: &Home, repo: &str) -> Result<Option<String>, EngineError> {
     repo_cell(home, repo, "ci")
 }
 
+/// 그 저장소의 `release` 칸. 판을 내는 명령의 앞부분(행 없음·칸 없음·빈 값이면 None).
+pub fn repo_release(home: &Home, repo: &str) -> Result<Option<String>, EngineError> {
+    repo_cell(home, repo, "release")
+}
+
 /// `_repo_verify(home, repo)` — 그 저장소의 `verify` 칸 원문(행 없음·칸 없음·빈 값이면 None). 표기 판정은 하지 않는다.
 pub fn repo_verify(home: &Home, repo: &str) -> Result<Option<String>, EngineError> {
     repo_cell(home, repo, "verify")

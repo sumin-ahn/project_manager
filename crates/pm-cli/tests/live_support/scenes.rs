@@ -385,20 +385,18 @@ pub fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").canonicalize().unwrap()
 }
 
-pub fn release_card() -> String {
-    std::fs::read_to_string(rel(&repo_root(), ".claude/skills/pm-release/SKILL.md")).unwrap()
+/// 릴리즈의 글에 넣는 설치 프롬프트.
+pub fn release_note() -> String {
+    std::fs::read_to_string(rel(&repo_root(), "crates/pm-release-dev/notes/install.md")).unwrap()
 }
 
-/// 릴리즈 스킬의 설치 프롬프트 블록. 블록과 채울 자리(주소 하나, 경로 하나, 태그)가 맞지 않으면 까닭을 돌려준다.
-pub fn install_prompt_template(card: &str) -> Result<String, String> {
-    const HEAD: &str = "설치 프롬프트:\n\n```text\n";
-    let blocks: Vec<&str> = card.split(&format!("\n{HEAD}")).skip(1).map(|tail| tail.split("```").next().unwrap()).collect();
-    let [block] = blocks[..] else { return Err(format!("설치 프롬프트 블록이 {}개다", blocks.len())) };
-    let counts = (block.matches("https://").count(), block.matches(REPOSITORY).count(), block.matches(HOME_PLACE).count());
-    if counts != (1, 1, 1) || !block.contains(TAG_PLACE) {
+/// 채울 자리(주소 하나, 경로 하나, 태그)가 맞지 않으면 까닭을 돌려준다.
+pub fn install_prompt_template(note: &str) -> Result<String, String> {
+    let counts = (note.matches("https://").count(), note.matches(REPOSITORY).count(), note.matches(HOME_PLACE).count());
+    if counts != (1, 1, 1) || !note.contains(TAG_PLACE) {
         return Err(format!("설치 프롬프트의 채울 자리가 다르다(주소, 저장소 주소, 경로): {counts:?}"));
     }
-    Ok(block.to_string())
+    Ok(note.to_string())
 }
 
 pub fn install_prompt(template: &str, source: &Path, dest: &Path) -> String {

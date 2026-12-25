@@ -101,6 +101,19 @@ pub fn run_inherited(ctx: &Ctx, tree: &Path, command: &str) -> Result<i64, Engin
     exit_value(status)
 }
 
+/// `run_inherited` 와 같되 `stop` 이 참이면 자손까지 끊고 None 이다. 이 프로세스가 강제로 죽어도 자손은 남지 않는다. `answers` 는 물으면 대답할 사람이
+/// 표준 입력에 있는가다. 없으면 빈 입력을 주어, 묻는 명령이 기다리지 않고 끝나게 한다.
+pub fn run_shown_until(ctx: &Ctx, tree: &Path, shell: Command, answers: bool, stop: &dyn Fn() -> bool) -> Result<Option<i64>, EngineError> {
+    let mut shell = shell;
+    ctx.out.flush();
+    let streams = ctx.out.child_streams()?;
+    shell.current_dir(tree).env_clear().envs(run_env(ctx));
+    shell.stdin(if answers { Stdio::inherit() } else { Stdio::null() }).stdout(child_stdio(streams.stdout)).stderr(child_stdio(streams.stderr));
+    let status = run_tree(shell, stop).map_err(|error| EngineError::new(error.type_name(), error.to_string()))?;
+    ctx.git.forget_remembered();
+    status.map(exit_value).transpose()
+}
+
 /// 두 출력을 기록 파일 `log` 의 끝에 덧붙이는 명령. 화면에는 아무것도 내지 않고 표준 입력은 주지 않는다.
 fn logged_command(ctx: &Ctx, tree: &Path, command: &str, env_add: &[(&str, &str)], log: &Path) -> Result<Command, EngineError> {
     let at_log = |error| EngineError::from(FsError::io(error, log));

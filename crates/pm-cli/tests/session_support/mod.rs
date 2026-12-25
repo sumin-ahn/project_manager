@@ -508,15 +508,21 @@ impl SessionLab {
         self.pm_session.to_string()
     }
 
-    fn payload(&self, event: &str, session: &str, extra: &[(&str, JValue)]) -> String {
+    /// 가짜 하네스가 쓰는 Claude 대화 기록.
+    pub fn transcript(&self, session: &str) -> PathBuf {
+        self.state.join(format!("transcript-{session}.jsonl"))
+    }
+
+    pub fn payload(&self, event: &str, session: &str, extra: &[(&str, JValue)]) -> String {
         let mut pairs = vec![
             ("hook_event_name", text(event)),
             ("session_id", text(session)),
             ("cwd", text(&self.home.display().to_string())),
             ("permission_mode", text(self.permission)),
         ];
-        let transcript = self.state.join(format!("transcript-{session}.jsonl"));
-        if transcript.exists() {
+        // 새 대화의 첫 글에서는 파일이 아직 없어도 경로는 온다.
+        let transcript = self.transcript(session);
+        if transcript.exists() || event == "UserPromptSubmit" {
             pairs.push(("transcript_path", text(&transcript.display().to_string())));
         }
         pairs.extend(extra.iter().cloned());

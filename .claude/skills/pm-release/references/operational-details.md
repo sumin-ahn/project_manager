@@ -4,12 +4,12 @@
 
 ## 불변·보고
 
-- 태그 push·태그 지움·릴리즈 공개·main push 는 저마다 대화 승인을 받는다(private만 자율). main push 는 보호훅/live-test 이중 안전도 유지한다. `PM_ALLOW_PROTECTED_PUSH=1`은 7단계에서 승인을 받은 뒤에만 쓰고, `PM_SKIP_LIVE_TEST=1`은 PM이 스스로 쓰지 않는다(사용자 명시 OK의 escape hatch이며 환경 문제는 우회 사유가 아니다).
-- live-test record는 설정된 릴리즈 라이브 시험 명령(PM 홈 local.conf `qa.live.cmd`, claude·opencode·codex 3 하네스)을 실행해 rc로 기록하고 보호훅은 push HEAD의 green을 `live-test check`로 재확인한다(record=기록·check=소비).
+- 태그 push·태그 지움·릴리즈 공개·main push 는 저마다 대화 승인을 받는다(private만 자율). main push 는 `pm release push` 로만 하고 손 push 는 보호훅이 언제나 거절한다. `PM_SKIP_LIVE_TEST=1`은 PM이 스스로 쓰지 않는다(사용자 명시 OK의 escape hatch이며 환경 문제는 우회 사유가 아니다).
+- live-test record는 설정된 릴리즈 라이브 시험 명령(PM 홈 local.conf `qa.live.cmd`, claude·opencode·codex 3 하네스)을 실행해 rc로 기록하고 `pm release push`는 올릴 커밋의 green을 다시 확인한다(record=기록·check=확인).
 - 라이브 시험 묶음은 저장소의 `crates/pm-cli/tests/live.rs` 다. 하네스가 없으면 건너뛰지 않고 실패한다. 실패한 장면은 작업 폴더를 남기고 그 경로를 실패 글에 적는다.
 - PM은 각 단계 stdout, 특히 live-test 결과 줄과 `gh release view` 결과를 읽어 보고한다.
 - CHANGELOG 문안·GitHub Release 본문은 PM/사용자가 확정·승인한다.
-- backbone: `pm board live-test record`/`live-test check` · `pm update`([[pm-update]]) · `git`/`gh`; 보호훅은 보호 브랜치 push 차단 + `live-test check` green을 요구한다(pm_role §릴리즈 절차).
+- backbone: `pm board live-test record`/`live-test check` · `pm update`([[pm-update]]) · `git`/`gh`; 보호훅은 보호 브랜치의 손 push를 언제나 거절한다(pm_role §릴리즈 절차).
 
 ## 플랫폼 검증 경계
 

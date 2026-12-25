@@ -11,7 +11,7 @@ use pm_core::areas_rules::{row_get, AreasCellError};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::identity_args::normalize_slot_value;
 use pm_core::verify_rules::{parse, render, set_commands, Layer, Resolved, VerifyValue};
-use pm_infra::areas_store::{repo_ci, repo_verify, set_cell};
+use pm_infra::areas_store::{repo_ci, repo_release, repo_verify, set_cell};
 use pm_infra::record_push::{Place, Planned};
 use pm_infra::ctx::Ctx;
 use pm_infra::pool_store::{list_leases, read_lease};
@@ -23,9 +23,18 @@ use pm_pycompat::pyfmt::{py_repr_str, py_strip};
 /// 슬롯 값을 지워 저장소 값을 물려받게 하는 값(슬롯 대상에서만).
 const INHERIT: &str = "inherit";
 pub(crate) const UNSET_LABEL: &str = "(정하지 않음)";
-/// CI 명령이 없다는 표시와, 그렇게 두는 값.
-const NO_CI: &str = "없음";
-const CI_NONE: &str = "none";
+/// 명령이 없다는 표시와, 그렇게 두는 값.
+const NO_COMMAND: &str = "없음";
+const COMMAND_NONE: &str = "none";
+
+/// 저장소에만 적는 명령. 칸과 옵션의 이름, 보이는 이름이다.
+pub(crate) struct RepoCommand {
+    column: &'static str,
+    label: &'static str,
+}
+
+pub(crate) const CI: RepoCommand = RepoCommand { column: "ci", label: "CI" };
+pub(crate) const RELEASE: RepoCommand = RepoCommand { column: "release", label: "릴리즈" };
 const INHERITED_LABEL: &str = "(물려받음)";
 /// 대상 글에 이 글자가 있으면 슬롯이다.
 const SLOT_TARGET_SEPARATORS: [char; 2] = ['/', '\\'];
@@ -95,7 +104,9 @@ fn show_repo(ctx: &Ctx, repo: &str) -> Result<Exit, PmError> {
     if repo_value.is_none() {
         ctx.out.line(&format!("정하는 명령: {}", set_commands(repo)));
     }
-    ctx.out.line(&format!("CI: {}", repo_ci(&ctx.home, repo)?.as_deref().unwrap_or(NO_CI)));
+    for (command, text) in [(CI, repo_ci(&ctx.home, repo)?), (RELEASE, repo_release(&ctx.home, repo)?)] {
+        ctx.out.line(&format!("{}: {}", command.label, text.as_deref().unwrap_or(NO_COMMAND)));
+    }
     Ok(Exit::Success)
 }
 
@@ -137,18 +148,18 @@ fn write_repo(ctx: &Ctx, repo: &str, value: &str) -> Result<Exit, PmError> {
     write_cell(ctx, repo, "verify", &new_text, &|old| format!("✓ areas.md verify 갱신: {repo}  {} → {new_text}", if old.is_empty() { UNSET_LABEL } else { old }))
 }
 
-/// `pm config verify <저장소> --ci '<명령>'`. CI 를 기다리는 명령을 적는다. `none` 이면 지운다.
-pub(crate) fn write_ci(ctx: &Ctx, target: &str, command: &str) -> Result<Exit, PmError> {
+/// `pm config verify <저장소> --ci '<명령>'` 과 `--release '<명령>'`. `none` 이면 지운다.
+pub(crate) fn write_command(ctx: &Ctx, target: &str, kind: &RepoCommand, command: &str) -> Result<Exit, PmError> {
     let command = py_strip(command);
     if target.contains(SLOT_TARGET_SEPARATORS) {
-        return Ok(refuse(ctx, "CI 명령은 저장소에만 적는다. 슬롯에는 적지 않는다"));
+        return Ok(refuse(ctx, &format!("{} 명령은 저장소에만 적는다. 슬롯에는 적지 않는다", kind.label)));
     }
     if command.is_empty() {
-        return Ok(refuse(ctx, &format!("빈 값은 쓸 수 없다. CI 명령을 지우려면 `{FACADE_PROG} verify {target} --ci {CI_NONE}`")));
+        return Ok(refuse(ctx, &format!("빈 값은 쓸 수 없다. {} 명령을 지우려면 `{FACADE_PROG} verify {target} --{} {COMMAND_NONE}`", kind.label, kind.column)));
     }
-    let value = if command == CI_NONE { "" } else { command };
-    let shown = |value: &str| if value.is_empty() { NO_CI.to_string() } else { value.to_string() };
-    write_cell(ctx, target, "ci", value, &|old| format!("✓ areas.md ci 갱신: {target}  {} → {}", shown(old), shown(value)))
+    let value = if command == COMMAND_NONE { "" } else { command };
+    let shown = |value: &str| if value.is_empty() { NO_COMMAND.to_string() } else { value.to_string() };
+    write_cell(ctx, target, kind.column, value, &|old| format!("✓ areas.md {} 갱신: {target}  {} → {}", kind.column, shown(old), shown(value)))
 }
 
 /// 저장소 행의 칸 하나를 바꿔 올린다. `done` 은 옛 값으로 만드는 마친 글이다.
@@ -330,30 +341,33 @@ mod tests {
         assert!(!out.contains("정하는 명령"));
     }
 
-    /// CI 명령은 그 칸만 바꾸고 다시 보인다. `none` 은 지운다. 표를 깨는 값, 빈 값, 슬롯, 모르는 저장소는 아무것도 바꾸지 않는다.
+    /// CI 명령과 릴리즈 명령은 저마다의 칸만 바꾸고 다시 보인다. `none` 은 지운다. 표를 깨는 값, 빈 값, 슬롯, 모르는 저장소는 아무것도 바꾸지 않는다.
     #[test]
-    fn ci_command_is_written_to_its_own_cell() {
+    fn ci_and_release_commands_are_written_to_their_own_cells() {
         let f = Fixture::new();
-        let ci = |target: &str, command: &str| {
+        let set = |kind: &RepoCommand, target: &str, command: &str| {
             let real = RealGit::new(&f.home.env).unwrap();
-            let code = write_ci(&f.home.ctx(&real), target, command).unwrap().code();
+            let code = write_command(&f.home.ctx(&real), target, kind, command).unwrap().code();
             let (out, err) = f.home.take();
             (code, format!("{out}{err}"))
         };
-        assert!(f.run("app", None).1.ends_with("CI: 없음\n"));
+        assert!(f.run("app", None).1.ends_with("CI: 없음\n릴리즈: 없음\n"));
         let before = f.snapshot();
-        for (target, command, why) in [("app", "a | b", "`|`"), ("app", "a\nb", "개행"), ("app", " ", "빈 값"), ("work/app_1", "x", "저장소에만"), ("ghost", "x", "행이 없다")] {
-            let (code, text) = ci(target, command);
-            assert!(code == 1 && text.contains(why), "{target} {command:?}: {code} {text}");
-            assert_eq!(f.snapshot(), before, "{target} {command:?}");
+        for kind in [CI, RELEASE] {
+            for (target, command, why) in [("app", "a | b", "`|`"), ("app", "a\nb", "개행"), ("app", " ", "빈 값"), ("work/app_1", "x", "저장소에만"), ("ghost", "x", "행이 없다")] {
+                let (code, text) = set(&kind, target, command);
+                assert!(code == 1 && text.contains(why), "{target} {command:?}: {code} {text}");
+                assert_eq!(f.snapshot(), before, "{target} {command:?}");
+            }
         }
-        assert_eq!(ci("app", "wait-ci --all"), (0, "✓ areas.md ci 갱신: app  없음 → wait-ci --all (원격이 없어 커밋까지)\n".into()));
+        assert_eq!(set(&CI, "app", "wait-ci --all"), (0, "✓ areas.md ci 갱신: app  없음 → wait-ci --all (원격이 없어 커밋까지)\n".into()));
         assert_eq!(f.snapshot().0, before.0.replace("| main |  | me |\r\n| web", "| main |  | me | wait-ci --all |\r\n| web"));
-        assert!(f.run("app", None).1.ends_with("CI: wait-ci --all\n"));
+        assert!(f.run("app", None).1.ends_with("CI: wait-ci --all\n릴리즈: 없음\n"));
+        assert_eq!(set(&RELEASE, "app", "node tools/release.mjs --"), (0, "✓ areas.md release 갱신: app  없음 → node tools/release.mjs -- (원격이 없어 커밋까지)\n".into()));
         assert_eq!(f.run("app", Some("none")).0, 0);
-        assert!(f.run("app", None).1.ends_with("CI: wait-ci --all\n"), "검증 값을 바꿔도 남는다");
-        assert_eq!(ci("app", "none").0, 0);
-        assert!(f.run("app", None).1.ends_with("CI: 없음\n"));
+        assert!(f.run("app", None).1.ends_with("CI: wait-ci --all\n릴리즈: node tools/release.mjs --\n"), "검증 값을 바꿔도 남는다");
+        assert_eq!((set(&CI, "app", "none").0, set(&RELEASE, "app", "none").0), (0, 0));
+        assert!(f.run("app", None).1.ends_with("CI: 없음\n릴리즈: 없음\n"));
     }
 
     /// `test_view_slot_shows_slot_repo_and_effective` — 백슬래시·끝 구분자 표기도 같은 슬롯이다.

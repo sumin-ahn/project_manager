@@ -212,7 +212,7 @@ fn grant(ctx: &Ctx, payload: &JValue, call: &AgyCall, row: Option<&SessionRow>, 
     let target = cwd_or_root(ctx, payload);
     let passwd = SystemPasswd;
     let site = site(AGY, &JValue::Null, call.root, Path::new(&target), true, &passwd);
-    match record_git_grants(ctx, &site, input) {
+    match record_git_grants(ctx, &site, input, None) {
         Ok(granted) if granted.is_empty() => Ok(None),
         Ok(granted) => {
             say(format!("{}. {SAME_TEXT_ONCE}", grant_notice_text(&target, &granted)));

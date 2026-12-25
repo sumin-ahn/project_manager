@@ -20,6 +20,7 @@ use pm_core::delegate_run_rules::{
     delegate_enabled, read_tmp_harness, AttachedRaw, ResumePlan, DELEGATE_ENABLED_KEY, READ_ROLES, WRITE_ROLES,
 };
 use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::git_policy::has_grant_line;
 use pm_infra::ctx::Ctx;
 use pm_infra::delegate_cluster_review::{
     build_cluster_review_prompt, cluster_review_prompt, cluster_review_sources, prepare_cluster_review, ClusterReviewSources,
@@ -284,6 +285,10 @@ fn run_checked(ctx: &Ctx, args: &RunArgs, cwd: &Path, guard: &InterruptGuard) ->
         Ok(attached) => attached,
         Err(error) => return Ok(fail_loud(out, &format!("오류: {error}"))),
     };
+    if has_grant_line(&task_text) || attached.as_ref().is_some_and(|attached| has_grant_line(&attached.reply)) {
+        out.err_line("오류: 넘길 글에 1회 허용 줄이 들어 있다. 허용은 사용자가 PM 세션의 입력창에 직접 적는다. 그 줄을 빼고 다시 부른다.");
+        return Ok(Exit::Rejected);
+    }
     if args.cluster.is_none() {
         task_text = append_attached_raw(&task_text, attached.as_ref());
     }

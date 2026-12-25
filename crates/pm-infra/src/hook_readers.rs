@@ -5,12 +5,12 @@
 //! `OSError` 를 0 으로 삼켰다, 다른 동작 D3). 하네스가 쓰는 중인 마지막 줄이 잘릴 수 있으므로 줄의 UTF-8·JSON 실패는 그 줄을
 //! 건너뛴다(H8). 끝에서부터 정한 범위만 읽어 훅 한 번의 메모리·시간이 기록 크기와 무관하다.
 
-use crate::fs::{is_absent, FsError};
+use crate::fs::{is_absent, when_free, FsError};
 use pm_core::exit::EngineError;
 use pm_pycompat::pyfmt::{py_splitlines, py_strip};
 use pm_pycompat::pyjson::{loads, py_repr_value, JValue};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// 대화 기록을 끝에서부터 읽는 단위.
@@ -167,6 +167,48 @@ pub fn claude_transcript_reading(path: &Path) -> Result<TranscriptReading, Engin
     })?;
     reading.boundary = boundary;
     Ok(reading)
+}
+
+/// 대화 기록의 지금 길이(바이트). 새 대화의 첫 글이 들어온 때에는 파일이 아직 없고, 그때는 0 이다.
+pub fn transcript_length(path: &Path) -> Result<u64, EngineError> {
+    match when_free(|| std::fs::metadata(path)) {
+        Ok(metadata) => Ok(metadata.len()),
+        Err(error) if is_absent(&error) => Ok(0),
+        Err(error) => Err(FsError::io(error, path).into()),
+    }
+}
+
+/// Claude 대화 기록의 사용자 줄에서 모델이 받은 글. 도구 결과만 든 줄은 빈 글이다.
+fn user_text(entry: &JValue) -> Option<String> {
+    if entry.get("type").and_then(JValue::as_str) != Some("user") {
+        return None;
+    }
+    let field = |block: &JValue, key: &str| block.get(key).and_then(JValue::as_str).map(str::to_string);
+    match entry.get("message")?.get("content")? {
+        JValue::Arr(blocks) => {
+            let texts: Vec<String> = blocks.iter().filter(|block| field(block, "type").as_deref() == Some("text")).filter_map(|block| field(block, "text")).collect();
+            Some(texts.join("\n"))
+        }
+        content => content.as_str().map(str::to_string),
+    }
+}
+
+/// Claude 대화 기록의 `from` 바이트 뒤에서 글이 `wanted` 에 맞는 첫 사용자 줄을 사람이 적었는가. 그런 줄이 없으면 None 이다. 다른 세션의 메시지,
+/// 예약 작업, 이어 하기로 넣은 글은 입력 훅에서는 사람의 글과 같고 이 줄의 `origin` 만 다르다.
+pub fn typed_by_a_person(path: &Path, from: u64, wanted: impl Fn(&str) -> bool) -> Result<Option<bool>, EngineError> {
+    let io = |error: std::io::Error| EngineError::from(FsError::io(error, path));
+    let Some(mut file) = open_record(path)? else { return Ok(None) };
+    file.seek(SeekFrom::Start(from)).map_err(io)?;
+    let mut lines = BufReader::new(file);
+    let mut raw = Vec::new();
+    while lines.read_until(b'\n', &mut raw).map_err(io)? > 0 {
+        if let Some(entry) = std::str::from_utf8(&raw).ok().and_then(json_object).filter(|entry| user_text(entry).is_some_and(|text| wanted(&text))) {
+            let origin = entry.get("origin").and_then(|origin| origin.get("kind")).and_then(JValue::as_str);
+            return Ok(Some(origin == Some("human") && entry.get("isMeta") != Some(&JValue::Bool(true))));
+        }
+        raw.clear();
+    }
+    Ok(None)
 }
 
 /// rollout 한 줄이 token_count 면 `info.last_token_usage.input_tokens`(음수·불·정수 아님은 None).

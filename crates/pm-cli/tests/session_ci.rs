@@ -2,7 +2,8 @@
 
 use crate::session_support::{write, SessionLab, Waiting, PM_SESSION, TASK};
 use pm_core::session_rules::MailKind;
-use pm_infra::ci_watch::{run_ci, start_ci, CiEnd, CI_LIMIT};
+use pm_core::release_flow_rules::CiState;
+use pm_infra::ci_watch::{ci_state, run_ci, start_ci, CiEnd, CI_LIMIT};
 use pm_infra::clock::SystemClock;
 use pm_infra::ctx::Ctx;
 use pm_infra::env::Env;
@@ -14,7 +15,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const COMMIT: &str = "8d64c1b0000000000000000000000000000000ab";
-const LOG: &str = ".project_manager/.local/ci/shop-8d64c1b.log";
+/// 그 커밋과 브랜치의 출력 파일.
+fn log_of(branch: &str) -> String {
+    format!(".project_manager/.local/ci/shop-8d64c1b-{}.log", &pm_core::sha256::sha256_hex(branch.as_bytes())[..8])
+}
 
 struct Rig {
     lab: SessionLab,
@@ -53,8 +57,8 @@ impl Rig {
         self.lab.mails().pop().unwrap().text
     }
 
-    fn log(&self) -> PathBuf {
-        self.lab.home.join(LOG)
+    fn log(&self, branch: &str) -> PathBuf {
+        self.lab.home.join(log_of(branch))
     }
 
     fn with_ctx<R>(&self, body: impl FnOnce(&Ctx) -> R) -> R {
@@ -84,8 +88,8 @@ fn a_failure_wakes_the_pm() {
     rig.watch(&[]);
     rig.woken(waiter);
     let mail = rig.last_mail();
-    assert!(mail.starts_with("CI 실패: shop task/v2.0.0 8d64c1b") && mail.contains(&format!("` 종료 1. 출력 {LOG}")), "{mail}");
-    assert!(std::fs::read_to_string(rig.log()).unwrap().contains("ci-output"));
+    assert!(mail.starts_with("CI 실패: shop task/v2.0.0 8d64c1b") && mail.contains(&format!("` 종료 1. 출력 {}", log_of("task/v2.0.0"))), "{mail}");
+    assert!(std::fs::read_to_string(rig.log("task/v2.0.0")).unwrap().contains("ci-output"));
     let seen = std::fs::read_to_string(&rig.seen).unwrap();
     let mut lines = seen.lines();
     assert_eq!(lines.next().unwrap().trim(), format!("{COMMIT} task/v2.0.0"));
@@ -99,7 +103,7 @@ fn a_success_wakes_the_pm_only_for_a_release() {
     let waiter = rig.lab.waiting(PM_SESSION);
     rig.watch(&[]);
     assert!(rig.last_mail().starts_with("CI 통과: shop task/v2.0.0 8d64c1b"));
-    assert!(!rig.log().exists());
+    assert!(!rig.log("task/v2.0.0").exists());
     let pm = rig.lab.row("pm");
     assert!(pm.mail_to > pm.read_to && pm.mail_to <= pm.woke_to, "편지는 와 있고 깨울 것은 없다: {pm:?}");
     // 앞의 성공이 깨웠으면 훅은 그 편지로 끝났을 것이다.
@@ -130,7 +134,7 @@ fn start_ci_launches_a_detached_watcher() {
     assert!(rig.last_mail().starts_with("CI 실패: shop main 8d64c1b"));
     rig.lab.pm(None, &["session", "watch-ci", "other", "shop", COMMIT, "main"]).ok();
     assert_eq!(rig.lab.mails().len(), before + 1);
-    assert!(rig.log().is_file());
+    assert!(rig.log("main").is_file());
     rig.lab.pm(None, &["config", "verify", "shop", "--ci", "none"]).ok();
     assert!(!start("shop"));
 }
@@ -147,4 +151,29 @@ fn a_command_that_never_ends_times_out() {
         assert!(end == CiEnd::TimedOut && log.is_file());
         assert_eq!(run_ci(ctx, "shop", COMMIT, "main", CI_LIMIT, &|| true).unwrap().0, CiEnd::Stopped);
     });
+}
+
+/// 같은 커밋과 브랜치는 한 프로세스만 본다. 이미 보고 있으면 새것은 명령을 돌리지 않고 편지도 남기지 않은 채 0 으로 끝나고, 물음의 답은 도는 중이다. 같은 커밋의
+/// 태그는 따로 본다.
+#[test]
+fn one_watcher_for_each_commit_and_branch() {
+    let rig = Rig::new("ci-one", 0);
+    let mails = rig.lab.mails().len();
+    let lock = rig.log("task/v2.0.0").with_extension("lock");
+    write(&lock, "");
+    let held = std::fs::OpenOptions::new().write(true).open(&lock).unwrap();
+    held.lock().unwrap();
+    rig.watch(&["--release"]);
+    let ask = |branch: &str| rig.with_ctx(|ctx| ci_state(ctx, "shop", COMMIT, branch, &|| false).unwrap());
+    assert_eq!(ask("task/v2.0.0"), CiState::Running);
+    assert_eq!((rig.lab.mails().len(), rig.seen.exists()), (mails, false));
+    assert_eq!(ask("v2.0.0"), CiState::Passed);
+    assert!(std::fs::read_to_string(&rig.seen).unwrap().starts_with(&format!("{COMMIT} v2.0.0")));
+    drop(held);
+    // 다른 시험이 띄우는 중인 자식이 잠깐 물려받아 쥘 수 있다.
+    rig.lab.until("풀린 잠금", || ask("task/v2.0.0") == CiState::Passed);
+    rig.command(3);
+    assert_eq!(ask("task/v2.0.0"), CiState::Failed(log_of("task/v2.0.0")));
+    rig.lab.pm(None, &["config", "verify", "shop", "--ci", "none"]).ok();
+    assert_eq!(ask("task/v2.0.0"), CiState::NoCommand);
 }

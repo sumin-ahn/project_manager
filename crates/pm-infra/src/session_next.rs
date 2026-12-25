@@ -14,6 +14,7 @@ use crate::paths::{decisions_dir, slot_path, task_todo_file, tickets_dir};
 use crate::pool_store::Records;
 use crate::regression::{applied_command, tree_verification, TreeVerificationError};
 use crate::regression_store::read_rows;
+use crate::release_run::{integration_sites, release_repos, unfinished_release};
 use crate::session_board::{committed_review_stage, open_work, read_ticket, records_of, ticket_files, TicketFacts};
 use crate::session_harness::harness_for;
 use crate::stores::areas_rows;
@@ -92,6 +93,7 @@ pub fn next_items(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<NextItem
     if row.is_pm() {
         let records = records_of(ctx)?;
         let mut found = or_stuck(board_items(ctx, &records, &row.task));
+        found.extend(or_stuck(release_items(ctx, &records, row)));
         found.extend(home_items(ctx, &records, row)?);
         found.extend(stuck_items(ctx, &records, &row.task));
         for item in found {
@@ -249,6 +251,21 @@ pub fn next_lines(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<String>,
         }
     }
     Ok(lines)
+}
+
+/// 이 task 의 통합 슬롯에서 아직 보호 브랜치까지 올리지 않은 릴리즈. 원격에 묻지 않는다.
+fn release_items(ctx: &Ctx, records: &Records, row: &SessionRow) -> Result<Vec<NextItem>, PmError> {
+    let repos = release_repos(&ctx.home)?;
+    let mut items = Vec::new();
+    for repo in &repos {
+        for site in integration_sites(ctx, records, Some(&row.task), repo)? {
+            if let Some(version) = unfinished_release(ctx, &site)? {
+                let of = if repos.len() > 1 { format!(" --repo {repo}") } else { String::new() };
+                items.push(now("진행 중인 릴리즈", format!("`pm release {version}{of}`")));
+            }
+        }
+    }
+    Ok(items)
 }
 
 /// 제출이 시험을 도는 역할의 줄에 붙이는 말. 하네스가 오래 도는 명령을 끊는다.

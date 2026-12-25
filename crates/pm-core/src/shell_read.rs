@@ -682,6 +682,8 @@ pub struct ShellParseResult {
     pub engine_invocations: Vec<ShellGitInvocation>,
     /// 파일 삭제·이동 호출(직접·간접 실행).
     pub removal_invocations: Vec<ShellGitInvocation>,
+    /// 실제로 도는 `pm` 의 인자들. 위치와 조건을 보지 않는다.
+    pub pm_runs: Vec<Vec<String>>,
     pub persistent_cd: bool,
     pub uncertain: bool,
     pub reason: String,
@@ -703,6 +705,7 @@ pub fn merge_shell_readings(first: ShellParseResult, later: Vec<ShellParseResult
     }
     let persistent_cd = first.persistent_cd || later.iter().any(|reading| reading.persistent_cd);
     let uncertain = first.uncertain || later.iter().any(|reading| reading.uncertain);
+    let pm_runs = first.pm_runs.iter().chain(later.iter().flat_map(|reading| &reading.pm_runs)).cloned().collect();
     let mut reasons: Vec<String> = Vec::new();
     for reason in std::iter::once(&first.reason).chain(later.iter().map(|reading| &reading.reason)) {
         if !reason.is_empty() && !reasons.contains(reason) {
@@ -713,6 +716,7 @@ pub fn merge_shell_readings(first: ShellParseResult, later: Vec<ShellParseResult
         invocations: calls(first.invocations, &later, |reading| &reading.invocations),
         engine_invocations: calls(first.engine_invocations, &later, |reading| &reading.engine_invocations),
         removal_invocations: calls(first.removal_invocations, &later, |reading| &reading.removal_invocations),
+        pm_runs,
         persistent_cd,
         uncertain,
         reason: reasons.join("; "),

@@ -107,7 +107,6 @@ fn role_sessions_run_only_the_listed_commands() {
         ("pm log tail", true),
         ("pm finish --help", true),
         ("pm --version", true),
-        ("pm hook git pre-commit", true),
         ("pm session assign developer T-0001 '글'", false),
         ("pm session end developer", false),
         ("pm --home /x session end developer", false),

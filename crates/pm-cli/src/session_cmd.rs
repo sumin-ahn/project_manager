@@ -273,6 +273,8 @@ fn cmd_watch_ci(ctx: &Ctx, args: &WatchCiArgs) -> Result<Exit, PmError> {
     let of = format!("{} {} {}", args.repo, args.branch, short(&args.commit));
     let (text, wakes) = match run_ci(ctx, &args.repo, &args.commit, &args.branch, CI_LIMIT, &|| guard.interrupted()) {
         Ok((CiEnd::Stopped, _)) => return Ok(Exit::Interrupted),
+        // 먼저 뜬 프로세스가 알린다.
+        Ok((CiEnd::Watched, _)) => return Ok(Exit::Success),
         Ok((CiEnd::Passed, _)) => (format!("CI 통과: {of}. `{command}`"), args.release),
         Ok((CiEnd::Failed(rc), log)) => (format!("CI 실패: {of}. `{command}` 종료 {rc}. 출력 {}", shown(ctx, &log)), true),
         Ok((CiEnd::TimedOut, log)) => (format!("CI 가 {}시간 안에 끝나지 않았다: {of}. `{command}`. 출력 {}", CI_LIMIT.as_secs() / 3600, shown(ctx, &log)), true),

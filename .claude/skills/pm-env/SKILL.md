@@ -69,8 +69,8 @@ pm config verify work/<repo>_<N> inherit             # 슬롯 값을 지워 저�
   명령으로 대신 돌지 않는다.
 - 명령은 대상 트리(슬롯 폴더)에서 셸 한 줄로 돈다. 줄바꿈은 안 되고 저장소 값에는 `|` 를 쓸 수 없다. 둘 다 필요하면
   저장소 안 스크립트로 감싼다. 저장소 값을 정하지 않음으로 되돌리는 형식은 없다(다른 값을 적어 바꾼다).
-- Windows 에서는 엔진이 이 명령을 `cmd.exe` 로 실행한다(`pm board regression run`, 묶음 검증, 보호 브랜치
-  push 의 self-test). POSIX 셸 문법(`$VAR`, 작은따옴표 인용, `./script.sh` 실행)으로 적은 값은 Windows 에서
+- Windows 에서는 엔진이 이 명령을 `cmd.exe` 로 실행한다(`pm board regression run`, 묶음 검증, PM 홈
+  push 의 시험). POSIX 셸 문법(`$VAR`, 작은따옴표 인용, `./script.sh` 실행)으로 적은 값은 Windows 에서
   다르게 돈다. Windows 에서 쓰는 슬롯은 슬롯 값으로 따로 정하거나 두 환경에서 같은 뜻인 명령을 쓴다.
 
 ## worktree add
