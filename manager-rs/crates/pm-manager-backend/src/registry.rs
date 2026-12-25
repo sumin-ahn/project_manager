@@ -8,7 +8,7 @@ use crate::failure::{io_text, unresolvable, Failure};
 use crate::home::{resolve_home, resolve_text};
 use pm_core::platform::Os;
 use pm_infra::env::Env;
-use pm_infra::fs::{is_absent, replace_via_temp, utf8_error_message};
+use pm_infra::fs::{is_absent, read_bytes, replace_via_temp, utf8_error_message, FsError};
 use pm_infra::paths::display;
 use pm_infra::user_home::{expanduser_text, Expansion, SystemPasswd};
 use pm_manager_model::ErrorKind;
@@ -157,10 +157,11 @@ fn load_file(file: &Path) -> Result<Vec<String>, Failure> {
     let unreadable = |reason: String| {
         Failure::new(ErrorKind::InvalidPath, format!("등록부를 읽지 못했다: {} ({reason})", display(file)))
     };
-    let bytes = match std::fs::read(file) {
+    let bytes = match read_bytes(file) {
         Ok(bytes) => bytes,
-        Err(error) if is_absent(&error) => return Ok(Vec::new()),
-        Err(error) => return Err(unreadable(io_text(error))),
+        Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(Vec::new()),
+        Err(FsError::Io { error, .. }) => return Err(unreadable(io_text(error))),
+        Err(error) => return Err(unreadable(error.to_string())),
     };
     let text = std::str::from_utf8(&bytes).map_err(|error| unreadable(utf8_error_message(&bytes, &error)))?;
     let value: Value = serde_json::from_str(text).map_err(|error| {

@@ -342,11 +342,30 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use super::*;
+    use crate::fs::when_free;
     use std::path::Component;
 
     const VERBATIM_PREFIX: &str = r"\\?\";
     const VERBATIM_UNC_PREFIX: &str = r"\\?\UNC\";
     const UNC_PREFIX: &str = r"\\";
+    /// 바꿔 끼워진 옛 파일을 NTFS 가 잠깐 두는 자리(드라이브 뿌리 아래 두 마디).
+    const REPLACED_FILES: [&str; 2] = ["$Extend", "$Deleted"];
+    /// Win32 `ERROR_ACCESS_DENIED`.
+    const ERROR_ACCESS_DENIED: i32 = 5;
+
+    /// `canonicalize`. 파일을 연 뒤 이름을 묻기 전에 그 파일이 바꿔 끼워지면 Windows 는 치워진 옛 파일의 자리를 답한다. 찾는 경로가 아니므로
+    /// 남이 잠깐 잡은 파일과 같이 다시 푼다.
+    fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+        when_free(|| match std::fs::canonicalize(path) {
+            Ok(found) if is_replaced_file(&found) => Err(std::io::Error::from_raw_os_error(ERROR_ACCESS_DENIED)),
+            answered => answered,
+        })
+    }
+
+    fn is_replaced_file(found: &Path) -> bool {
+        let names = found.components().filter_map(|part| if let Component::Normal(name) = part { Some(name) } else { None });
+        names.take(REPLACED_FILES.len()).eq(REPLACED_FILES)
+    }
 
     pub(super) fn normalize(path: &Path) -> PathBuf {
         normpath(path)
@@ -375,7 +394,7 @@ mod platform {
         let mut existing = path.to_path_buf();
         let mut tail: Vec<std::ffi::OsString> = Vec::new();
         loop {
-            match std::fs::canonicalize(&existing) {
+            match real_path(&existing) {
                 Ok(mut found) => {
                     for name in tail.iter().rev() {
                         found.push(name);
@@ -404,7 +423,7 @@ mod platform {
         let had_prefix = text.starts_with(VERBATIM_PREFIX);
         // ntpath.realpath 처럼 접두가 있어도 먼저 정리한다. `had_prefix` 는 접두를 뗄지만 정한다.
         let path = normpath(path);
-        let (resolved, initial_error) = match std::fs::canonicalize(&path) {
+        let (resolved, initial_error) = match real_path(&path) {
             Ok(found) => (found, None),
             Err(error) if is_absent(&error) => (final_path_nonstrict(&path)?, error.raw_os_error()),
             Err(error) => return Err(FsError::io(error, &path).into()),
@@ -417,12 +436,18 @@ mod platform {
             Some(rest) => format!("{UNC_PREFIX}{rest}"),
             None => resolved_text[VERBATIM_PREFIX.len()..].to_string(),
         };
-        // 뗀 경로가 같은 곳으로 풀리거나, 처음과 같은 오류로 없을 때만 뗀다(ntpath.realpath).
-        let keep_stripped = match std::fs::canonicalize(&stripped) {
-            Ok(again) => again.as_os_str() == resolved.as_os_str(),
-            Err(error) => initial_error.is_some() && error.raw_os_error() == initial_error,
+        let stripped = PathBuf::from(stripped);
+        let keep_stripped = match initial_error {
+            // 있는 파일은 글로 정한다. Windows 가 뗀 글을 고쳐 읽지 않으면(끝의 점과 공백, 장치 이름) 같은 곳이다. 파일을 다시 보면 그사이
+            // 바꿔 끼워진 파일을 없다고 답하기도 한다.
+            None => std::path::absolute(&stripped).is_ok_and(|read| read.as_os_str() == stripped.as_os_str()),
+            // 없는 파일은 뗀 경로가 같은 곳으로 풀리거나, 처음과 같은 오류로 없을 때만 뗀다(ntpath.realpath).
+            Some(code) => match real_path(&stripped) {
+                Ok(again) => again.as_os_str() == resolved.as_os_str(),
+                Err(error) => error.raw_os_error() == Some(code),
+            },
         };
-        Ok(if keep_stripped { PathBuf::from(stripped) } else { resolved })
+        Ok(if keep_stripped { stripped } else { resolved })
     }
 }
 
@@ -1191,6 +1216,45 @@ mod tests {
             assert_eq!(resolve_lenient(Path::new(&input)).unwrap(), expected, "{input}");
         }
         assert_eq!(resolve_lenient(Path::new(&format!("{drive}\\"))).unwrap(), PathBuf::from(format!("{}\\", drive.to_uppercase())));
+    }
+
+    /// 접두를 떼면 Windows 가 다른 이름으로 읽는 파일은 접두를 남긴다(링크로 들어온 경우).
+    #[cfg(windows)]
+    #[test]
+    fn a_name_windows_would_change_keeps_its_prefix() {
+        let d = TempDir::new();
+        let w = plain(&d);
+        let odd = PathBuf::from(format!(r"\\?\{}\odd.", display(&w)));
+        fs::create_dir_all(odd.join("inner")).unwrap();
+        fs::create_dir_all(w.join("plain")).unwrap();
+        std::os::windows::fs::symlink_dir(&odd, w.join("link")).unwrap();
+        assert_eq!(resolve_lenient(&w.join("link")).unwrap(), odd);
+        assert_eq!(resolve_lenient(&w.join("link").join("inner")).unwrap(), odd.join("inner"));
+        assert_eq!(resolve_lenient(&w.join("plain")).unwrap(), w.join("plain"));
+        fs::remove_dir_all(&odd).unwrap();
+    }
+
+    /// 다른 스레드가 바꿔 끼우는 파일도 언제나 그 이름으로 풀린다.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_being_replaced_resolves_to_its_own_name() {
+        let d = TempDir::new();
+        let file = plain(&d).join("list.json");
+        fs::write(&file, b"0").unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let answers: Vec<String> = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    crate::fs::write_atomic_shared(&file, b"1").unwrap();
+                }
+            });
+            let answers = (0..2_000).map(|_| resolve_lenient(&file).map_or_else(|error| error.detail, |found| display(&found))).collect();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            answers
+        });
+        let own = display(&file);
+        let others: Vec<&String> = answers.iter().filter(|answer| **answer != own).collect();
+        assert!(others.is_empty(), "{} {:?}", others.len(), others.first());
     }
 
     #[cfg(windows)]

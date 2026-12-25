@@ -385,7 +385,8 @@ mod registry_calls {
             .map(|home| std::thread::spawn(move || post_as(port, "add_project", json!([home]), Some("browser"))))
             .collect();
         for thread in threads {
-            thread.join().expect("스레드");
+            let added = thread.join().expect("스레드");
+            assert!(added.get("error").is_none(), "{added}");
         }
         let listed = server.post("list_projects", json!([]));
         let mut paths: Vec<String> = listed["projects"].as_array().expect("목록").iter().map(|row| row["path"].as_str().expect("글").to_string()).collect();
