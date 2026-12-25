@@ -343,7 +343,7 @@ fn value_refusal(args: &ImportArgs, is_new: bool) -> Option<String> {
     let remote = args.board_remote.as_deref().filter(|remote| !remote.is_empty());
     if args.board_submodule {
         if !is_new {
-            return Some("오류: --board-submodule 은 --new 와 함께만 씁니다 (신규 PM 홈 셋업 범위). 기존 프로젝트엔 수동 `git submodule add` 를 쓰세요.".into());
+            return Some("오류: --board-submodule 은 --new 와 함께만 씁니다 (신규 PM 홈 셋업 범위). 기존 프로젝트에서는 사용자가 터미널에서 `git submodule add` 를 씁니다.".into());
         }
         let Some(remote) = remote else {
             return Some(

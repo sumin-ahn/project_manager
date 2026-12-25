@@ -155,7 +155,7 @@ fn a_cut_submit_leaves_one_copy_and_no_commit() {
     lab.shell(&session, "pm session submit").ok();
     assert_eq!(lab.files_of("HEAD"), ["web/state"]);
     assert_eq!(std::fs::read_dir(copy(&lab).parent().unwrap()).unwrap().count(), 1);
-    assert_eq!(std::fs::read_dir(lab.home.join(".project_manager/.local/tmp")).unwrap().count(), 0, "커밋할 때의 임시 폴더");
+    assert_eq!(std::fs::read_dir(lab.home.join(".project_manager/.local/tmp")).unwrap().flatten().filter(|entry| !entry.file_name().to_string_lossy().starts_with("T-")).count(), 0, "커밋할 때의 임시 폴더");
 }
 
 /// 떨어진 커밋에 있는 submodule `lib` 와 그 모듈 문서를 더한다.

@@ -146,6 +146,14 @@ fn cmd_tail(ctx: &Ctx) -> Result<Exit, PmError> {
     Ok(Exit::Success)
 }
 
+/// log 항목의 본문으로 적을 수 없는 까닭.
+pub(crate) fn body_problem(text: &str) -> Option<String> {
+    if text.trim().is_empty() {
+        return Some("적을 글이 없다".into());
+    }
+    (!split_entries(text).1.is_empty()).then(|| "글에 항목 머리(`## [날짜]`)로 읽히는 줄이 있다. 항목은 하나씩 적는다".into())
+}
+
 /// `pm log add` — 항목 하나를 적고 올린다. 글이 없거나 항목 머리가 든 글은 적지 않는다.
 fn cmd_add(ctx: &Ctx, args: &AddArgs) -> Result<Exit, PmError> {
     let one_line = |name: &str, given: &str| -> Result<String, PmError> {
@@ -159,11 +167,8 @@ fn cmd_add(ctx: &Ctx, args: &AddArgs) -> Result<Exit, PmError> {
     let task = args.task.as_deref().map(|task| one_line("task 이름", task)).transpose()?;
     let given = args.text.as_deref().map(read_text_arg).transpose()?.unwrap_or_default().replace("\r\n", "\n");
     let body = given.trim_matches('\n');
-    if body.trim().is_empty() {
-        return Err(PmError::Reject(format!("멈춤: 적을 글이 없다. 무엇을 왜 했는지 적는다: pm log add {} '<제목>' '<글>'. 글이 길면 '<글>' 자리에 - 를 주고 표준 입력으로 준다", args.kind)));
-    }
-    if !split_entries(body).1.is_empty() {
-        return Err(PmError::Reject("멈춤: 글에 항목 머리(`## [날짜]`)로 읽히는 줄이 있다. 항목마다 pm log add 를 따로 부른다".into()));
+    if let Some(problem) = body_problem(body) {
+        return Err(PmError::Reject(format!("멈춤: {problem}. 무엇을 왜 했는지 적는다: pm log add {} '<제목>' '<글>'. 글이 길면 '<글>' 자리에 - 를 주고 표준 입력으로 준다", args.kind)));
     }
     refuse_in_sandbox(ctx)?;
     let log = log_file(&ctx.home);

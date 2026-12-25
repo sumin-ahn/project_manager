@@ -254,7 +254,7 @@ fn events_run_their_features_in_order() {
     assert_eq!(ids("PostToolUse"), ["session-seen"]);
     // 막힌 호출에서 담아 둔 글을 꺼내지 않게 판정 뒤에 둔다. 원칙 글과 한도를 나눠 쓰지 않게 사용자 글에는 걸지 않는다.
     assert_eq!(ids(PRE_TOOL_USE), ["delegate-channel", "git-check", "session-note"]);
-    assert_eq!(ids(USER_PROMPT_SUBMIT), ["ctx-warn-userpromptsubmit", "principle-recall-userpromptsubmit"]);
+    assert_eq!(ids(USER_PROMPT_SUBMIT), ["ctx-warn-userpromptsubmit", "principle-recall-userpromptsubmit", "git-grant-userpromptsubmit"]);
 }
 
 #[test]

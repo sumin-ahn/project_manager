@@ -9,6 +9,7 @@
 
 use crate::cli::{flag, value};
 use crate::cluster_close::{run_close, settle, CloseRequest};
+use crate::text_arg::read_text_arg;
 use clap::error::ErrorKind;
 use clap::{ArgMatches, Command};
 use pm_core::areas_rules::registered_repos;
@@ -27,7 +28,7 @@ pub const FINISH_COMMAND: &str = "finish";
 /// 처리기 걸기 실패의 엔진 오류 종류(R4-05 E5).
 const TARGET_COUNT_ERROR: &str =
     "완료 기록 대상은 하나다 — ticket ID 를 주거나 `--cluster <ticket-group>` 으로 묶음을 종결하라(둘 다 지정하거나 둘 다 생략할 수 없다).";
-const TASK_REQUIRED_ERROR: &str = "정상 종결은 --task <task> 가 필요하다 — 종결의 정체성(log 머리말·소유 대조)은 task 하나다. `pm finish --cluster C-<ticket-group> --task <task>` 로 다시 실행하라.";
+const TASK_REQUIRED_ERROR: &str = "정상 종결은 --task <task> 가 필요하다 — 종결의 정체성(log 머리말·소유 대조)은 task 하나다. `pm finish --cluster C-<ticket-group> --task <task> --why '<까닭>'` 로 다시 실행하라.";
 /// `rounds resolve` 와 같은 묶음 ID 꼴 거절 글(PM 판단 6).
 const CLUSTER_ID_FORM: &str = "--cluster는 board 묶음 기록 id 형식이어야 합니다";
 
@@ -44,15 +45,20 @@ pub struct FinishArgs {
     pub target: FinishTarget,
     pub task: String,
     pub dry_run: bool,
+    /// 무엇을 왜 바꿨는지. `-` 면 표준 입력이다.
+    pub why: Option<String>,
+    pub user_ack: Option<String>,
 }
 
 /// `build_parser` 가운데 정상 종결 몫 — 위치 인자 하나와 `--cluster`·`--task`·`--dry-run`.
 pub fn finish_command() -> Command {
     Command::new(FINISH_COMMAND)
-        .about("묶음을 끝낸다. 통합 브랜치로 재배치해 전체 시험을 돌리고, 합친 뒤 티켓을 끝난 것으로 옮기고 PM 홈에 커밋한다.")
+        .about("묶음을 끝낸다. 통합 브랜치를 받아 재배치하고, 전체 시험을 돌리고, 합쳐서 원격에 올린 뒤 티켓과 묶음을 끝난 것으로 옮기고 log 를 적는다.")
         .arg(value("ticket_id").value_name("T-NNNN").help("이 티켓이 든 묶음을 끝낸다. `--cluster` 와 함께 주지 않는다"))
         .arg(value("cluster").long("cluster").value_name("C-<ticket-group>").help("끝낼 묶음. 멈춘 뒤 다시 부르면 남은 단계부터 한다"))
         .arg(value("task").long("task").value_name("이름").help("끝내는 task. 꼭 준다"))
+        .arg(value("why").long("why").value_name("글").allow_hyphen_values(true).help("무엇을 왜 바꿨는지. log 에 적힌다. `-` 면 표준 입력에서 읽는다"))
+        .arg(value("user_ack").long("user-ack").value_name("묶음").help("뺀 완료 조건이 있는 묶음을 닫아도 된다고 사용자가 확인했다. 값은 묶음의 이름이다"))
         .arg(flag("dry_run", "dry-run").help("바꾸지 않고 무엇을 할지만 보인다. 시험은 돌리지 않는다"))
 }
 
@@ -78,7 +84,7 @@ pub fn parse_finish(matches: &ArgMatches) -> Result<FinishArgs, clap::Error> {
             return Err(usage_error(ErrorKind::ValueValidation, CLUSTER_ID_FORM));
         }
     }
-    Ok(FinishArgs { target, task, dry_run: matches.get_flag("dry_run") })
+    Ok(FinishArgs { target, task, dry_run: matches.get_flag("dry_run"), why: text("why"), user_ack: text("user_ack") })
 }
 
 /// 처리기를 건 뒤 가드·task 이름·묶음 해소를 거쳐 종결한다. 종료 코드는 `settle` 한 자리가 정한다.
@@ -107,7 +113,8 @@ fn finish_after_handler(ctx: &Ctx, args: &FinishArgs, interrupted: &dyn Fn() -> 
         FinishTarget::Cluster(cluster) => cluster.clone(),
         FinishTarget::Ticket(ticket) => ticket_cluster_record(&ctx.home, ticket, ctx.out)?.0,
     };
-    let request = CloseRequest { cluster: &cluster, task: &args.task, dry_run: args.dry_run };
+    let why = args.why.as_deref().map(read_text_arg).transpose()?;
+    let request = CloseRequest { cluster: &cluster, task: &args.task, dry_run: args.dry_run, why: why.as_deref(), user_ack: args.user_ack.as_deref() };
     run_close(ctx, &request, interrupted)
 }
 
@@ -139,11 +146,11 @@ mod tests {
         }
         assert_eq!(
             run(&["T-0007", "--task", "t1"]).unwrap(),
-            FinishArgs { target: FinishTarget::Ticket("T-0007".into()), task: "t1".into(), dry_run: false }
+            FinishArgs { target: FinishTarget::Ticket("T-0007".into()), task: "t1".into(), dry_run: false, why: None, user_ack: None }
         );
         assert_eq!(
             run(&["--cluster", "C-rc", "--task", "t1", "--dry-run"]).unwrap(),
-            FinishArgs { target: FinishTarget::Cluster("C-rc".into()), task: "t1".into(), dry_run: true }
+            FinishArgs { target: FinishTarget::Cluster("C-rc".into()), task: "t1".into(), dry_run: true, why: None, user_ack: None }
         );
     }
 
@@ -176,7 +183,6 @@ mod tests {
             &["--reconcile-integrated"][..],
             &["--integrated-rev", "T-0007=abc"][..],
             &["--legacy-base-rev", "T-0007=abc"][..],
-            &["--user-ack", "C-rc"][..],
             &["--repo", "code"][..],
             &["--slot", "1"][..],
             &["--bogus"][..],

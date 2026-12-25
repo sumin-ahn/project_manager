@@ -1447,8 +1447,8 @@ const WORDING: &[Row] = &[
     },
     Row {
         files: &["templates/codex/.codex/rules/default.rules"],
-        has: &["[\"git\", \"add\"]", "[\"git\", \"commit\"]", "pattern = [\"git\", \"push\"]", "decision = \"allow\"", "--force", "--force-with-lease", "--delete", "--mirror", "pattern = [\"git\", \"reset\"]", "decision = \"prompt\"", "[\"rm\"]", "[\"git\", \"clean\"]"],
-        lacks: &["pytest"],
+        has: &["decision = \"allow\"", "--force", "--force-with-lease", "--delete", "--mirror", "pattern = [\"git\", \"reset\"]", "decision = \"prompt\"", "[\"rm\"]", "[\"git\", \"clean\"]"],
+        lacks: &["pytest", "[\"git\", \"add\"]", "[\"git\", \"commit\"]", "pattern = [\"git\", \"push\"]"],
         from: &["test_codex_adapter_delegation.py::test_command_rules_allow_local_checkpoints_and_guard_dangerous_commands"],
     },
     Row {

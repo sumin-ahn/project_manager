@@ -12,6 +12,7 @@ pub mod agy_hook_rules;
 pub mod agy_session_rules;
 pub mod areas_lint;
 pub mod areas_rules;
+pub mod ask_rules;
 pub mod board_command_rules;
 pub mod board_dashboard;
 pub mod board_git_rules;

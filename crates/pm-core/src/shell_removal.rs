@@ -133,11 +133,6 @@ pub fn indirect_words(text: &str) -> Vec<String> {
     INDIRECT_WORD.find_iter(text).map(|matched| matched.as_str().to_string()).collect()
 }
 
-/// 이름이 파일 삭제·이동 명령이거나 낱말이 삭제 API 인가(앞 거르기).
-pub fn is_file_removal_word(word: &str, os: Os) -> bool {
-    FILE_REMOVAL_COMMANDS.contains(&command_name(word, os).as_str()) || FILE_REMOVAL_API.is_match(word)
-}
-
 /// (operand, (옵션 이름, 값)) — `--` 뒤는 모두 operand.
 fn removal_arguments(args: &[String], value_options: &[&str]) -> (Vec<String>, Vec<(String, Option<String>)>) {
     let mut operands = Vec::new();
@@ -828,7 +823,6 @@ mod tests {
         assert_eq!(shell("python3 -c os.remove(x)"), (vec!["rm -- x".to_string()], false));
         assert_eq!(shell("ls -la"), (vec![], false));
         assert_eq!(shell("sh -c xcd; rm y"), (vec!["rm y".to_string()], false));
-        assert!(is_file_removal_word("Remove-Item", Os::Other) && is_file_removal_word("fs.rmSync", Os::Other) && !is_file_removal_word("ls", Os::Other));
 
         // 호출: 대상 저장소 글 차례 × argv, 간접 실행이 폴더를 바꾸면 불확실.
         let repos = [PathBuf::from("/b"), PathBuf::from("/a"), PathBuf::from("/a")];

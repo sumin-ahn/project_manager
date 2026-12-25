@@ -11,7 +11,7 @@ fn one_cycle_leaves_every_record() {
     let pm = lab.open_pm();
     let out = lab.shell(&pm, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
     assert!(out.starts_with("맡김: developer ← T-0001 (tier: normal, 메시지 1)\n  라운드 .project_manager/board/tickets/rounds/T-0001/01-developer.md\n"), "{out}");
-    assert!(out.contains(&format!("  슬롯 {SLOT} (묶음 {CLUSTER})\n  세션 새로 띄움 (claude sonnet high)\n결과나 문제는 메시지로 온다.\n")), "{out}");
+    assert!(out.contains(&format!("  슬롯 {SLOT} (묶음 {CLUSTER})\n  임시 폴더 .project_manager/.local/tmp/T-0001 (묶음을 닫을 때 지운다)\n  세션 새로 띄움 (claude sonnet high)\n결과나 문제는 메시지로 온다.\n")), "{out}");
 
     let launches = lab.launches();
     let [launched] = launches.as_slice() else { panic!("{launches:?}") };
@@ -24,7 +24,7 @@ fn one_cycle_leaves_every_record() {
     let session = launched.session.clone();
     let joined = lab.join(&session);
     assert!(joined.starts_with(&format!("developer 로 등록했다 (등록 번호 {}, task {TASK}, claude).\n맡은 일 1건\n  T-0001 구현, 슬롯 {SLOT}\n", row.id)), "{joined}");
-    assert!(joined.contains("  티켓 .project_manager/board/tickets/claimed/T-0001-x.md\n  글: 쿠폰 칸을 더한다\n=== .project_manager/board/tickets/rounds/T-0001/01-developer.md\n"), "{joined}");
+    assert!(joined.contains("  티켓 .project_manager/board/tickets/claimed/T-0001-x.md\n  임시 폴더 .project_manager/.local/tmp/T-0001 (묶음을 닫을 때 지운다)\n  글: 쿠폰 칸을 더한다\n=== .project_manager/board/tickets/rounds/T-0001/01-developer.md\n"), "{joined}");
     let row = lab.row("developer");
     assert_eq!((row.session.as_str(), row.read_to, row.mail_to, row.permission.as_deref()), (session.as_str(), 1, 1, Some("auto")));
 

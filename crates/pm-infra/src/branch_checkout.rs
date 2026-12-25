@@ -10,16 +10,22 @@ use crate::branch_store::{
     branch_checked_out_elsewhere, branch_df_conflict, branch_protected_upstream, clear_preserved_branch, local_branch_exists,
     non_branch_ref_kind, origin_or_local_base_ref, parent_ref, read_branch_parent, record_branch_parent, resolve_base_commit,
 };
+use crate::cluster_store::{cluster_field, BRANCH_KEY};
 use crate::ctx::Ctx;
 use crate::git::{called_process_error, Captured};
+use crate::halted::{rebase_onto, Rebased};
 use crate::lease_store::session_name;
 use crate::paths::{display, slot_path};
-use crate::pool_store::{read_lease, readonly_mutation};
+use crate::pool_store::{read_lease, read_records, readonly_mutation};
+use crate::session_board::TicketFacts;
+use crate::session_commit::with_slot_lock;
+use crate::process::os_interrupt_raised;
 use crate::slot_snapshot::{record_git_snapshot, slot_head};
 use crate::sparse_checkout::{require_clean_for_folders, run_sparse_checkout};
 use crate::submodule_git::{checkout, classify_unset_submodules, resync_submodules_selective, submodule_entries};
 use crate::worktree_git::{current_branch_at, is_dirty, positional, received, SlotGit, SlotGitError, SHOW_REF_MISSING_RC};
 use crate::worktree_pool::{fetch_origin_or_warn, received_excerpt, slot_worktree, FetchFallback, SlotOpError, SlotRefusal, STATE_LEASED};
+use pm_core::exit::EngineError;
 use pm_core::slot_git_rules::{config_bool, parse_submodule_paths};
 use pm_core::worktree_records::{
     CheckoutFailed, Lease, RebaseSlotResult, RefreshRefused, SubmoduleNotInSlot, SwitchRefused, SwitchResult, TaskBranchRefused,
@@ -163,6 +169,13 @@ fn skipped(slot: &str, reason: String) -> RebaseSlotResult {
 
 /// `_rebase_one` — 슬롯 하나 재배치. 앞 확인(readonly·명의·폴더·dirty·진행 중·브랜치)과 충돌은 결과로, 재배치 성공 뒤 기록 실패는
 /// 오류로 올린다. `owner` 가 None(세션을 정하지 못함, 설계 D3)이면 어느 행과도 맞지 않는다.
+/// 그 슬롯에 맡은 일이 열린 세션과 대상.
+fn open_work_in(ctx: &Ctx, slot: &str) -> Result<Option<String>, SlotOpError> {
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    let found: Vec<String> = records.sessions.iter().flat_map(|row| row.work.iter().filter(|work| work.slot.as_deref() == Some(slot)).map(|work| format!("{} ({})", row.name, work.target()))).collect();
+    Ok((!found.is_empty()).then(|| found.join(", ")))
+}
+
 fn rebase_one(ctx: &Ctx, slot: &str, onto: Option<&str>, owner: Option<&str>) -> Result<RebaseSlotResult, SlotOpError> {
     let lease = read_lease(&ctx.home, slot)?;
     if lease.as_ref().is_some_and(|lease| lease.role == LEASE_ROLE_READONLY) {
@@ -175,11 +188,15 @@ fn rebase_one(ctx: &Ctx, slot: &str, onto: Option<&str>, owner: Option<&str>) ->
     }
     let Some(path) = slot_worktree(ctx, slot)? else { return Ok(skipped(slot, "no-worktree".to_string())) };
     let git = slot_git(ctx, &path)?;
-    if is_dirty(&git)? {
-        return Ok(skipped(slot, "dirty".to_string()));
-    }
     if rebase_in_progress(&git, &path)? {
         return Ok(skipped(slot, "in-progress".to_string()));
+    }
+    // 고치는 세션의 발밑에서 파일을 바꾸지 않는다.
+    if let Some(open) = open_work_in(ctx, slot)? {
+        return Ok(skipped(slot, format!("open-work:{open}")));
+    }
+    if is_dirty(&git)? {
+        return Ok(skipped(slot, "dirty".to_string()));
     }
     let Some(branch) = current_branch_at(&git)? else { return Ok(skipped(slot, "no-branch".to_string())) };
     let parent = match onto {
@@ -198,15 +215,12 @@ fn rebase_one(ctx: &Ctx, slot: &str, onto: Option<&str>, owner: Option<&str>) ->
     positional(&parent, "부모 브랜치")?;
     let fetched = fetch_origin_or_warn(ctx, &git, FetchFallback::Rebase { slot, parent: &parent })?;
     let target = if fetched && onto.is_none() { origin_or_local_base_ref(ctx, &git, &parent, slot)? } else { parent.clone() };
-    let rebased = git.run(&["rebase", &target])?;
-    if rebased.code != 0 {
-        return Ok(RebaseSlotResult {
-            slot: slot.to_string(),
-            outcome: REBASE_CONFLICT,
-            reason: Some(received_excerpt(&rebased)),
-            base: Some(parent),
-            new_head: None,
-        });
+    let conflict = |reason: String| RebaseSlotResult { slot: slot.to_string(), outcome: REBASE_CONFLICT, reason: Some(reason), base: Some(parent.clone()), new_head: None };
+    match rebase_onto(ctx, &git, &target, &os_interrupt_raised).map_err(SlotOpError::Pm)? {
+        Rebased::Done => {}
+        Rebased::Halted(_) => return Ok(conflict(String::new())),
+        Rebased::Refused(text) => return Ok(conflict(text)),
+        Rebased::Interrupted => return Ok(skipped(slot, "interrupted".to_string())),
     }
     let Some(fork) = resolve_base_commit(ctx, slot, &target)? else {
         return Err(SlotRefusal::BranchParent(format!(
@@ -215,18 +229,41 @@ fn rebase_one(ctx: &Ctx, slot: &str, onto: Option<&str>, owner: Option<&str>) ->
         ))
         .into());
     };
+    resync_submodules_selective(ctx, &git)?;
     record_branch_parent(&git, &branch, &parent, &fork)?;
     record_git_snapshot(ctx, slot, None)?;
     Ok(RebaseSlotResult { slot: slot.to_string(), outcome: REBASE_REBASED, reason: None, base: Some(parent), new_head: slot_head(&git)? })
 }
 
-/// `rebase(home, slots, onto=, owner_task=)` — 슬롯마다 따로 재배치한다. 명의는 `owner_task` > 기본 세션(R2-06 `session_name`).
+/// 재배치가 끝난 뒤 맞출 것 — 안쪽 저장소의 폴더, 부모 기록의 갈라진 커밋(`onto`), 상태 기록. 제출이 이어 끝냈을 때와 종결이 부른다. 안쪽 저장소를
+/// 그대로 두면 통합 브랜치가 올린 것이 고치던 변경으로 보인다.
+pub fn after_rebase(ctx: &Ctx, slot: &str, git: &SlotGit, onto: &str) -> Result<(), SlotOpError> {
+    resync_submodules_selective(ctx, git)?;
+    if let Some(branch) = current_branch_at(git)? {
+        if let Some(parent) = read_branch_parent(git, &branch)? {
+            record_branch_parent(git, &branch, &parent.name, onto)?;
+        }
+    }
+    record_git_snapshot(ctx, slot, None)?;
+    Ok(())
+}
+
+/// `rebase(home, slots, onto=, owner_task=)` — 슬롯마다 그 잠금 안에서 따로 재배치한다. 명의는 `owner_task` > 기본 세션(R2-06 `session_name`).
 pub fn rebase(ctx: &Ctx, slots: &[String], onto: Option<&str>, owner_task: Option<&str>) -> Result<Vec<RebaseSlotResult>, SlotOpError> {
     let owner = match owner_task {
         Some(owner) => Some(owner.to_string()),
         None => session_name(&ctx.home, ctx.env, None)?,
     };
-    slots.iter().map(|slot| rebase_one(ctx, slot, onto, owner.as_deref())).collect()
+    let mut results = Vec::new();
+    for slot in slots {
+        // `.git` 을 잃은 폴더면 잠그기 앞에서 멈춘다.
+        slot_worktree(ctx, slot)?;
+        // 대여하지 않은 이름에는 잠글 것이 없다.
+        let one = || rebase_one(ctx, slot, onto, owner.as_deref());
+        let done = if read_lease(&ctx.home, slot)?.is_none() { Some(one()) } else { with_slot_lock(ctx, slot, "재배치", &os_interrupt_raised, || Ok(one())).map_err(SlotOpError::Pm)? };
+        results.push(done.unwrap_or_else(|| Ok(skipped(slot, "interrupted".to_string())))?);
+    }
+    Ok(results)
 }
 
 // ── switch·task branch ───────────────────────────────────────────────────
@@ -313,13 +350,13 @@ fn switch_target(ctx: &Ctx, slot: &str, branch: &str) -> Result<(PathBuf, String
         return Err(refuse("no-worktree", display(&slot_path(&ctx.home, slot))));
     };
     let git = slot_git(ctx, &path)?;
-    if is_dirty(&git)? {
-        return Err(refuse("dirty", String::new()));
-    }
     if rebase_in_progress(&git, &path)? {
         return Err(refuse("rebase-in-progress", String::new()));
     }
     let Some(target) = normalized_branch(ctx, &path, branch)? else { return Err(refuse("invalid-ref", format!("`{branch}`"))) };
+    if is_dirty(&git)? && !is_working_branch(ctx, slot, &target)? {
+        return Err(refuse("dirty", String::new()));
+    }
     let expansion = if target == branch { String::new() } else { format!("입력 `{branch}` → `{target}` 로 해소됨(revspec 확장)") };
     if !expansion.is_empty() {
         ctx.out.err_line(&format!(
@@ -367,6 +404,54 @@ fn head_of(recorded: &JValue) -> Option<String> {
     recorded.get("head").and_then(JValue::as_str).map(str::to_string)
 }
 
+/// 만들 새 브랜치의 다듬은 이름과 부모의 커밋. 안쪽 Err 는 (거절의 종류, 자세한 것)이다. 아무것도 바꾸지 않는다.
+fn new_branch(ctx: &Ctx, git: &SlotGit, repo: &str, branch: &str, parent: &str) -> Result<Result<(String, String), (&'static str, String)>, SlotOpError> {
+    let Some(target) = normalized_branch(ctx, &git.cwd, branch)? else { return Ok(Err(("invalid-ref", format!("`{branch}`")))) };
+    if repo_protected(&ctx.home, repo)?.contains(&target) {
+        return Ok(Err(("protected", format!("`{target}`"))));
+    }
+    if local_branch_exists(git, &target)? {
+        return Ok(Err(("exists", format!("`{target}`"))));
+    }
+    if let Some(kind) = non_branch_ref_kind(git, &target)? {
+        return Ok(Err(("ambiguous-ref", format!("`{target}` = {kind}"))));
+    }
+    if let Some(conflict) = branch_df_conflict(git, &target)? {
+        return Ok(Err(("df-conflict", format!("`{target}` vs 기존 브랜치 `{conflict}`"))));
+    }
+    let Some(compare_ref) = parent_ref(git, parent)? else { return Ok(Err(("parent-missing", format!("`{parent}`")))) };
+    let resolved = git.run(&["rev-parse", "--verify", &format!("{compare_ref}^{{commit}}")])?;
+    let fork = py_strip(&resolved.stdout).to_string();
+    if resolved.code != 0 || fork.is_empty() {
+        return Ok(Err(("git-error", format!("부모 `{compare_ref}` 커밋 해소 실패 (rc={}): {}", resolved.code, received_excerpt(&resolved)))));
+    }
+    Ok(Ok((target, fork)))
+}
+
+/// 저장소에 그 브랜치를 새로 만들 수 없는 까닭. 슬롯을 빌리기 전에 공용 저장소에서 본다.
+pub fn new_branch_problem(ctx: &Ctx, repo: &str, branch: &str, parent: &str) -> Result<Option<String>, SlotOpError> {
+    let git = SlotGit::new(ctx.git, ctx.env, &crate::paths::bare_repo_path(&ctx.home, repo))?;
+    Ok(new_branch(ctx, &git, repo, branch, parent)?.err().map(|(reason, detail)| {
+        TaskBranchRefused { slot: "(빌릴 작업 폴더)".to_string(), reason: reason.to_string(), detail }.to_string()
+    }))
+}
+
+/// 그 슬롯에서 일하는 세션의 묶음 브랜치인가. 사용자가 바꾼 브랜치에서 고치던 것을 지니고 돌아갈 때다.
+fn is_working_branch(ctx: &Ctx, slot: &str, branch: &str) -> Result<bool, SlotOpError> {
+    let records = read_records(&ctx.home)?;
+    for work in records.sessions.iter().flat_map(|row| &row.work).filter(|work| work.slot.as_deref() == Some(slot)) {
+        let of_ticket = match (&work.cluster, &work.ticket) {
+            (None, Some(ticket)) => TicketFacts::load(ctx, ticket)?.ok().map(|facts| facts.cluster),
+            (cluster, _) => cluster.clone(),
+        };
+        let Some(cluster) = of_ticket else { continue };
+        if cluster_field(&ctx.home, &cluster, BRANCH_KEY, ctx.out)?.as_deref() == Some(branch) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `create_task_branch(home, slot, branch, parent=, owner_task=)` — task 소유 슬롯에 부모 브랜치 끝 커밋에서 새 브랜치를 만들고
 /// 부모를 기록한다. 앞 확인 거절은 아무것도 만들지 않는다.
 pub fn create_task_branch(ctx: &Ctx, slot: &str, branch: &str, parent: &str, owner_task: &str) -> Result<SwitchResult, SlotOpError> {
@@ -382,31 +467,18 @@ pub fn create_task_branch(ctx: &Ctx, slot: &str, branch: &str, parent: &str, own
         return Err(refuse("no-worktree", display(&slot_path(&ctx.home, slot))));
     };
     let git = slot_git(ctx, &path)?;
-    if is_dirty(&git)? {
+    // 브랜치가 없거나 보호 브랜치인 슬롯의 변경은 커밋할 수 없으므로 새 브랜치로 지니고 간다. 겹치면 git 이 거절하고 아무것도 바뀌지 않는다.
+    let protected = repo_protected(&ctx.home, &lease.repo)?;
+    if current_branch_at(&git)?.is_some_and(|current| !protected.contains(&current)) && is_dirty(&git)? {
         return Err(refuse("dirty", String::new()));
     }
     if rebase_in_progress(&git, &path)? {
         return Err(refuse("rebase-in-progress", String::new()));
     }
-    let Some(target) = normalized_branch(ctx, &path, branch)? else { return Err(refuse("invalid-ref", format!("`{branch}`"))) };
-    if repo_protected(&ctx.home, &lease.repo)?.contains(&target) {
-        return Err(refuse("protected", format!("`{target}`")));
-    }
-    if local_branch_exists(&git, &target)? {
-        return Err(refuse("exists", format!("`{target}`")));
-    }
-    if let Some(kind) = non_branch_ref_kind(&git, &target)? {
-        return Err(refuse("ambiguous-ref", format!("`{target}` = {kind}")));
-    }
-    if let Some(conflict) = branch_df_conflict(&git, &target)? {
-        return Err(refuse("df-conflict", format!("`{target}` vs 기존 브랜치 `{conflict}`")));
-    }
-    let Some(compare_ref) = parent_ref(&git, parent)? else { return Err(refuse("parent-missing", format!("`{parent}`"))) };
-    let resolved = git.run(&["rev-parse", "--verify", &format!("{compare_ref}^{{commit}}")])?;
-    let fork = py_strip(&resolved.stdout).to_string();
-    if resolved.code != 0 || fork.is_empty() {
-        return Err(refuse("git-error", format!("부모 `{compare_ref}` 커밋 해소 실패 (rc={}): {}", resolved.code, received_excerpt(&resolved))));
-    }
+    let (target, fork) = match new_branch(ctx, &git, &lease.repo, branch, parent)? {
+        Ok(made) => made,
+        Err((reason, detail)) => return Err(refuse(reason, detail)),
+    };
     let created = git.run(&["checkout", "--no-recurse-submodules", "-b", &target, &fork])?;
     if created.code != 0 {
         return Err(refuse("git-error", format!("`checkout -b {target}` 실패 (rc={}): {}", created.code, received_excerpt(&created))));
@@ -686,7 +758,7 @@ mod tests {
         git.config.borrow_mut().push(("branch.feat.pm-fork".into(), "f0".into()));
         let result = rebase_one_slot(&home, &git, None, Some("t1"));
         assert_eq!((result.outcome, result.base.as_deref(), result.new_head.as_deref()), ("rebased", Some("develop"), Some(HEAD_SHA)));
-        assert!(git.did(&["rebase", "develop"]));
+        assert!(git.did(&["rebase", "--merge", "develop"]));
         assert!(git.config.borrow().iter().any(|(key, value)| key == "branch.feat.pm-fork" && value == HEAD_SHA));
         assert!(home.stderr().contains("로컬 `develop`(동결 head)로 rebase 를 시도한다"), "{}", home.stderr());
         assert_eq!(home.lease("work/R_1").unwrap().git.unwrap().get("branch"), Some(&JValue::Str("feat".into())));
@@ -958,7 +1030,7 @@ mod tests {
         let git = rebase_git(vec![1]);
         let result = rebase(&home.ctx(&git), &["work/R_1".to_string()], Some("develop"), Some("job")).unwrap().remove(0);
         assert_eq!((result.outcome, result.base.as_deref()), ("conflict", Some("develop")));
-        assert!(git.did(&["rebase", "develop"]));
+        assert!(git.did(&["rebase", "--merge", "develop"]));
         assert!(!git.argvs().iter().any(|args| args.contains(&"--abort".to_string())));
         assert_eq!(*git.config.borrow(), [("branch.feat.pm-parent".to_string(), "main".to_string()), ("branch.feat.pm-fork".to_string(), OLD_SHA.to_string())]);
         assert_eq!(std::fs::read(crate::paths::leases_file(&home.home)).unwrap(), before);
@@ -1092,7 +1164,7 @@ mod tests {
         });
         let error = refusal(switch(&home.ctx(&git), "work/R_1", "task/main").unwrap_err());
         assert!(matches!(&error, SlotRefusal::SwitchRefused(refused) if refused.reason == "rebase-in-progress"), "{error}");
-        assert!(error.to_string().contains("git rebase --abort"), "{error}");
+        assert!(error.to_string().contains("pm worktree rebase work/R_1 --abort"), "{error}");
         assert!(!git.did(&["checkout"]));
     }
 

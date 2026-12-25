@@ -1,19 +1,17 @@
 //! 슬롯 쓰기 주인과 열린 할 일 (Python `app/hooks.py` 의 `_session_task`·`_slot_write_judgment`·`_slot_owner_judgment`·
-//! `_write_tool_targets`·`_shell_slot_warnings`, `app/engine_guard.py` 의 `_no_open_todo_judgment`·`_open_todo_count`).
+//! `_write_tool_targets`, `app/engine_guard.py` 의 `_no_open_todo_judgment`·`_open_todo_count`).
 //!
 //! 슬롯(`work/<repo>_<N>`) 안에는 그 슬롯을 잡은 task 의 세션만 쓴다. 이 세션의 task 는 세션 기록 가운데 `session` 이 훅 세션
 //! ID 와 같은 행의 것이고, 세션이 없거나 연 task 가 없으면 위임 환경 변수(`PM_DELEGATE_TASK`)의 열린 task 다.
 
-use super::git_check::judgment;
-use super::{absolute_text, Guard};
+use super::{absolute_text, passes, warns, Guard};
 use crate::lease_store::{slot_containing, slot_record_rows, SLOT_WRITE_DELEGATE_TASK_ENV};
 use crate::paths::{display, leases_file};
 use crate::task_store::read_task_todos;
 use pm_core::exit::EngineError;
-use pm_core::git_policy::{GuardCase, Identity, Judgment, Verdict};
+use pm_core::git_policy::{GuardCase, Judgment, Verdict};
 use pm_core::session_identity::{session_task, SessionTaskMiss};
 use pm_core::session_rules::PM_NAME;
-use pm_pycompat::pyfmt::py_isspace;
 use pm_pycompat::pyjson::{py_str_value, py_truthy, JValue};
 use regex::Regex;
 use std::path::{Path, PathBuf};
@@ -47,47 +45,6 @@ static PATCH_TARGET_LINE: LazyLock<Regex> = LazyLock::new(|| {
     let space = r"[\t\x0B\x0C\r\x1C-\x20\x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]";
     Regex::new(&format!(r"(?m)^(?:{space}|\x{{FEFF}})*\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?){space}*$")).expect("상수 정규식")
 });
-
-/// 셸 명령 속 절대 경로에 들 수 없는 글자(Python `[^\s'"`;&|<>()]`).
-const SHELL_PATH_STOPS: &[char] = &['\'', '"', '`', ';', '&', '|', '<', '>', '(', ')'];
-
-fn shell_path_char(c: char) -> bool {
-    !py_isspace(c) && !SHELL_PATH_STOPS.contains(&c)
-}
-
-/// `_SHELL_ABSOLUTE_PATH.findall(command)` — 셸 명령 속 절대 경로(`/…` 또는 `X:\…`·`X:/…`). 앞 글자가 낱말 글자·`.`·`~`·`-`
-/// 이면 경로 머리가 아니다.
-fn shell_absolute_paths(command: &str) -> Vec<String> {
-    let chars: Vec<char> = command.chars().collect();
-    let path_end = |from: usize| (from..chars.len()).find(|index| !shell_path_char(chars[*index])).unwrap_or(chars.len());
-    let mut found = Vec::new();
-    let mut at = 0;
-    while at < chars.len() {
-        let boundary = at == 0 || !{
-            let c = chars[at - 1];
-            c.is_alphanumeric() || c == '_' || c == '.' || c == '~' || c == '-'
-        };
-        let body_start = if !boundary {
-            None
-        } else if chars[at] == '/' {
-            Some(at + 1)
-        } else if chars[at].is_ascii_alphabetic() && chars.get(at + 1) == Some(&':') && matches!(chars.get(at + 2), Some('\\' | '/')) {
-            Some(at + 3)
-        } else {
-            None
-        };
-        if let Some(start) = body_start {
-            let end = path_end(start);
-            if end > start {
-                found.push(chars[at..end].iter().collect());
-                at = end;
-                continue;
-            }
-        }
-        at += 1;
-    }
-    found
-}
 
 impl Guard<'_> {
     /// `_session_task(session, sessions)` — 이 세션이 연 task 또는 찾지 못한 사유. 역할로 등록한 세션이면 그 행의 task 다. 세션 ID 가
@@ -136,8 +93,6 @@ impl Guard<'_> {
             Err(unresolved) => {
                 return Ok(Judgment {
                     verdict: Verdict::Deny,
-                    cwd_identity: Identity::Slot,
-                    destructive: true,
                     case: Some(GuardCase::SlotNoTask),
                     reason: format!("슬롯 {slot} 쓰기 — {unresolved} · 대상 {shown}"),
                 });
@@ -148,7 +103,7 @@ impl Guard<'_> {
         let role_shown = role.map_or(DEFAULT_ROLE.to_string(), |role| py_str_value(Some(role)));
         let owner = row.get("session");
         if row.get("state").and_then(JValue::as_str) == Some(LEASED_STATE) && role_is_work && owner.and_then(JValue::as_str) == Some(task.as_str()) {
-            return Ok(judgment(Verdict::Ok, Identity::Slot, format!("task {task} 가 잡은 슬롯 {slot}")));
+            return Ok(passes());
         }
         let owner_shown = match owner {
             Some(value) if py_truthy(value) => py_str_value(Some(value)),
@@ -156,8 +111,6 @@ impl Guard<'_> {
         };
         Ok(Judgment {
             verdict: Verdict::Deny,
-            cwd_identity: Identity::Slot,
-            destructive: true,
             case: Some(GuardCase::SlotNotOwned),
             reason: format!(
                 "슬롯 {slot} 쓰기 — 이 세션 task={task} · 슬롯 주인={owner_shown} · 상태={} · 역할={role_shown} · 대상 {shown}",
@@ -187,37 +140,6 @@ impl Guard<'_> {
         Ok(targets)
     }
 
-    /// `_shell_slot_warnings(root, session, cwd, command)` — 셸 명령이 이 세션 task 의 것이 아닌 슬롯을 실행 폴더나 절대 경로로
-    /// 가리키면 슬롯 하나에 경고 한 줄(셸 쓰기 대상은 정적으로 정하지 못해 막지 않는다).
-    pub(crate) fn shell_slot_warnings(&self, command: &str) -> Result<Vec<Judgment>, EngineError> {
-        let mut warnings = Vec::new();
-        let mut seen: Vec<String> = Vec::new();
-        let raws = std::iter::once(super::display_text(self.site.cwd)).chain(shell_absolute_paths(command));
-        for raw in raws {
-            let target = absolute_text(self.ctx, self.site, &raw)?;
-            let Some((row, sessions)) = slot_containing(&self.ctx.home.root, &target)? else { continue };
-            let slot = py_str_value(row.get("slot"));
-            if seen.contains(&slot) {
-                continue;
-            }
-            seen.push(slot.clone());
-            let owner = self.slot_owner_judgment(&row, &sessions, &raw)?;
-            if owner.verdict == Verdict::Ok {
-                continue;
-            }
-            let case = owner.case.expect("슬롯 거부는 거부 경우를 갖는다").for_thread(self.site.main_thread);
-            warnings.push(judgment(
-                Verdict::Warn,
-                Identity::Slot,
-                format!(
-                    "이 세션 task 가 잡지 않은 슬롯 {slot} 을 가리키는 셸 명령 — 셸 쓰기 대상은 판정하지 않는다. 쓰기라면 멈춘다: {}",
-                    case.action_line(false)
-                ),
-            ));
-        }
-        Ok(warnings)
-    }
-
     /// `_no_open_todo_judgment(home, session)` — 이 세션 task 에 열린 할 일이 없으면 경고(막지 않는다). 대여 기록이 없거나 task 를
     /// 찾지 못하면 None(슬롯 주인 판정이 이미 거부한다). 기록이 있는데 깨졌으면 엔진 오류.
     pub(crate) fn no_open_todo_judgment(&self) -> Result<Option<Judgment>, EngineError> {
@@ -231,12 +153,10 @@ impl Guard<'_> {
         if !read_task_todos(home, &task)?.is_empty() {
             return Ok(None);
         }
-        Ok(Some(judgment(
-            Verdict::Warn,
-            Identity::NonRepo,
+        Ok(Some(warns(
             format!(
                 "task {task} 에 열린 todo 가 없다 — 지금 하는 일이 기록에 없어서 다음 세션도 사용자도 그 일을 못 본다. {}",
-                GuardCase::NoOpenTodo.action_line(false)
+                GuardCase::NoOpenTodo.action_line().unwrap_or_default()
             ),
         )))
     }
@@ -245,15 +165,6 @@ impl Guard<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Python `_SHELL_ABSOLUTE_PATH` 의 경계 — 낱말 글자·`.`·`~`·`-` 뒤는 경로 머리가 아니고, 따옴표·연산자에서 끝난다.
-    #[test]
-    fn shell_absolute_paths_follow_python_pattern() {
-        assert_eq!(shell_absolute_paths("ls /h/work/code_1 /h/x;cat '/q/r'"), ["/h/work/code_1", "/h/x", "/q/r"]);
-        assert_eq!(shell_absolute_paths("a/b ~/x ./y -/z x.c:/w"), ["/w"]);
-        assert_eq!(shell_absolute_paths("cd C:\\h\\w && dir d:/x"), ["C:\\h\\w", "d:/x"]);
-        assert_eq!(shell_absolute_paths("echo / //"), ["//"]);
-    }
 
     #[test]
     fn patch_target_lines_trim_spaces_and_bom() {

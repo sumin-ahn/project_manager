@@ -64,9 +64,8 @@ fn a_working_session_carries_on_under_the_new_names() {
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("- [ ] 구현", "- [x] 구현")).unwrap();
     }
-    let integration = lab.slots.tmp.0.join("integration").display().to_string();
-    lab.slots.git(&lab.slot(), &["worktree", "add", "-q", &integration, "main"]);
-    let closed = lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", "coupon"]).ok();
+    lab.open_integration();
+    let closed = lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", "coupon", "--why", "까닭"]).ok();
     assert!(closed.contains("T-mall-101"), "{closed}");
     assert!(lab.board().join("tickets/done/T-mall-101-x.md").is_file(), "{closed}");
     let handed = lab.pm(Some(PM_SESSION), &["handoff", "--task", "coupon", "--user-ack", "coupon", "다음: 없음. 사용자가 정할 것: 없음."]).ok();
@@ -250,7 +249,7 @@ fn a_fix_goes_to_the_session_that_submitted_under_its_old_name() {
 #[test]
 fn lessons_are_not_handed_twice_after_a_rename() {
     let (lab, _) = with_lessons("rename-lessons");
-    let finish = || lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", TASK]).ok();
+    let finish = || lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", TASK, "--why", "까닭"]).ok();
     assert!(finish().contains("배운 점 반영을 맡김: developer-order ←"));
     let mails = lab.mails().len();
     ok(lab.rename(&["session", "rename", "developer-order", "developer-sales"]));

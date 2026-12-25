@@ -15,7 +15,7 @@ use std::path::Path;
 
 /// `git log` 의 칸과 줄을 가르는 글자. 제목과 이름에 들지 않는다.
 const FIELD: char = '\u{1f}';
-const FORMAT: &str = "--format=%H%x1f%P%x1f%s%x1f%an%x1f%cI";
+const FORMAT: &str = "--format=%H%x1f%P%x1f%s%x1f%an%x1f%aI";
 
 /// 제출을 거치지 않은 커밋 하나.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +25,7 @@ pub struct LooseCommit {
     pub patch: String,
     pub subject: String,
     pub author: String,
+    /// 지은이가 적은 시각. 재배치해도 그대로다.
     pub at: String,
 }
 
@@ -76,7 +77,7 @@ pub fn cluster_submitted(ctx: &Ctx, cluster: &str) -> Result<Result<Submitted, S
 
 /// `base..branch` 가운데 번호도 값도 `submitted` 에 없는 커밋들, 오래된 것부터. 합친 커밋은 번호로만 견주고, 바뀐 것이 없는 커밋은 보지 않는다.
 pub fn loose_commits(ctx: &Ctx, tree: &Path, base: &str, branch: &str, submitted: &Submitted) -> Result<Vec<LooseCommit>, PmError> {
-    let listed = git_ok(ctx.git, tree, &["log", "--reverse", "--topo-order", FORMAT, &format!("{base}..{branch}"), "--"])?;
+    let listed = git_ok(ctx.git, tree, &["log", "--reverse", "--topo-order", FORMAT, branch, &format!("^{base}"), "--"])?;
     let git = RealGit::new(ctx.env)?;
     let mut found = Vec::new();
     for line in listed.lines() {

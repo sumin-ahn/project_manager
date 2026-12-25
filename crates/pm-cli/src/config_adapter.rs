@@ -487,7 +487,7 @@ mod tests {
         std::fs::remove_file(home.path(".project_manager/install.json")).unwrap();
         let (exit, out, err) = run_args(&home, mode(false, true, None, false), false);
         assert_eq!((exit, out.as_str()), (Exit::Rejected, ""));
-        assert_eq!(err, format!("[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {}. git 이 추적하는 파일이므로 git 에서 되살린 뒤 같은 명령을 다시 실행한다 (예: git checkout HEAD -- .project_manager/install.json). 1.x 에서 올리다 멈춘 홈이면 pm update 를 다시 실행한다\n", pm_infra::paths::display(&home.home.root)));
+        assert_eq!(err, format!("[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {}. git 이 추적하는 파일이므로 사용자가 터미널에서 git 으로 되살린 뒤 같은 명령을 다시 실행한다 (예: git checkout HEAD -- .project_manager/install.json). 1.x 에서 올리다 멈춘 홈이면 pm update 를 다시 실행한다\n", pm_infra::paths::display(&home.home.root)));
     }
 
     /// 받아들이기 — 대상 밖·진입 문서·없는 파일의 글, 성공 글과 기록 항목, Ctrl+C(가짜 깃발)는 교체 뒤 기록을 쓰지 않고 130. 세트는 깃발이 서 있으면

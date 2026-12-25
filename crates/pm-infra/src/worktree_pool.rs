@@ -546,13 +546,25 @@ pub struct RemoveResult {
     pub forced_state: Option<String>,
 }
 
+/// 대여 행이 없는 `work/<저장소>_<N>` 이 그 저장소의 작업 폴더로 등록돼 있으면 저장소의 이름.
+fn unleased_repo(ctx: &Ctx, slot: &str) -> Result<Option<String>, SlotOpError> {
+    let Some((repo, _)) = slot.strip_prefix("work/").and_then(|name| name.rsplit_once('_')) else { return Ok(None) };
+    let (bare, path) = (bare_repo_path(&ctx.home, repo), slot_path(&ctx.home, slot));
+    if !is_pool_worktree_slot(&ctx.home, slot)? || !path_exists(&bare)? {
+        return Ok(None);
+    }
+    Ok(worktree_registered(&ctx.home, &SlotGit::new(ctx.git, ctx.env, &bare)?, &path)?.then(|| repo.to_string()))
+}
+
 /// `remove_slot(home, slot, force=, acked_branches=)` — 대여 확인, 등록 확인, 커밋 안 한 변경 확인 뒤 `worktree remove --force`,
-/// `worktree prune`, 브랜치 판정(보존이면 보존 기록), 행 지우기. 행이 없으면 None. `worktree prune` 실패는 엔진 오류(설계 D11).
+/// `worktree prune`, 브랜치 판정(보존이면 보존 기록), 행 지우기. 행도 git 의 작업 폴더도 없으면 None. `worktree prune` 실패는 엔진 오류(설계 D11).
 pub fn remove_slot(ctx: &Ctx, slot: &str, force: bool, acked_branches: &BTreeSet<String>) -> Result<Option<RemoveResult>, SlotOpError> {
     locked(ctx, || {
         let mut leases = read_rows(ctx)?;
-        let Some(target) = leases.iter().find(|lease| lease.slot == slot).cloned() else { return Ok(None) };
-        let forced_state = (target.state != STATE_IDLE).then(|| target.state.clone());
+        let leased = leases.iter().find(|lease| lease.slot == slot).map(|lease| (lease.repo.clone(), lease.state.clone()));
+        // 대여 행을 잃은 작업 폴더도 git 의 목록에 있으면 같은 확인으로 지운다.
+        let Some((repo, state)) = leased.map_or_else(|| Ok::<_, SlotOpError>(unleased_repo(ctx, slot)?.map(|repo| (repo, STATE_IDLE.to_string()))), |found| Ok(Some(found)))? else { return Ok(None) };
+        let forced_state = (state != STATE_IDLE).then(|| state.clone());
         if let Some(state) = forced_state.as_ref().filter(|_| !force) {
             return Err(SlotRefusal::RemoveRefused(RemoveRefused {
                 slot: slot.to_string(),
@@ -563,7 +575,7 @@ pub fn remove_slot(ctx: &Ctx, slot: &str, force: bool, acked_branches: &BTreeSet
             .into());
         }
         let path = slot_path(&ctx.home, slot);
-        let bare_git = SlotGit::new(ctx.git, ctx.env, &bare_repo_path(&ctx.home, &target.repo))?;
+        let bare_git = SlotGit::new(ctx.git, ctx.env, &bare_repo_path(&ctx.home, &repo))?;
         let drop_row = |leases: &mut Vec<Lease>| -> Result<(), SlotOpError> {
             leases.retain(|lease| lease.slot != slot);
             write_rows(ctx, leases)
@@ -627,7 +639,7 @@ pub fn remove_slot(ctx: &Ctx, slot: &str, force: bool, acked_branches: &BTreeSet
         bare_git.run_checked(&["worktree", "prune"])?;
         let mut branch_deletion = None;
         if let Some(branch) = &branch {
-            let deletion = delete_branch_by_rule(&ctx.home, &bare_git, branch, &target.repo, acked_branches)?;
+            let deletion = delete_branch_by_rule(&ctx.home, &bare_git, branch, &repo, acked_branches)?;
             if deletion.action == BRANCH_PRESERVED && !UNRECORDED_PRESERVED_REASONS.contains(&deletion.reason.as_str()) {
                 record_preserved_branch(&bare_git, ctx.clock, branch, slot, &deletion.reason)?;
             }
@@ -906,8 +918,9 @@ pub fn reconcile_worktrees(ctx: &Ctx) -> Result<ReconcileResult, SlotOpError> {
     let orphans = slot_trees.iter().filter(|tree| !lease_slots.contains(tree.slot.as_deref().unwrap_or_default())).cloned().collect();
     let incomplete = leases.iter().filter(|lease| lease.state == STATE_CREATING).cloned().collect();
     let mut stale = Vec::new();
+    // 폴더만 지운 작업 폴더는 git 의 등록이 남는다.
     for lease in &leases {
-        if lease.state != STATE_CREATING && is_pool_worktree_slot(&ctx.home, &lease.slot)? && !git_slots.contains(&lease.slot) {
+        if lease.state != STATE_CREATING && is_pool_worktree_slot(&ctx.home, &lease.slot)? && (!git_slots.contains(&lease.slot) || !path_exists(&slot_path(&ctx.home, &lease.slot))?) {
             stale.push(lease.clone());
         }
     }
@@ -1085,6 +1098,7 @@ pub(crate) mod fake {
             match args {
                 ["rev-parse", "-q", "--verify", "HEAD"] => ok(0, &format!("{}\n", self.head_sha)),
                 ["rev-parse", "--verify", target] if target.ends_with("^{commit}") => ok(0, &format!("{}\n", self.head_sha)),
+                ["rev-parse", "--git-path", name] => ok(0, &format!("gitdir/{name}\n")),
                 ["config", rest @ ..] => self.answer_config(rest),
                 ["rev-list", "--left-right", "--count", ..] => ok(0, "0\t0\n"),
                 ["stash", "list", ..] => ok(0, ""),
@@ -1125,6 +1139,8 @@ pub(crate) mod fake {
     impl GitRunner for FakeGit {
         fn run(&self, cwd: &Path, args: &[&str], _env_add: &[(&str, &str)], timeout: Option<Duration>)
             -> Result<GitOutput, GitError> {
+            // `-c 이름=값` 은 한 번만 쓰는 설정이라 명령만 본다.
+            let args = args.chunks(2).position(|pair| pair[0] != "-c").map_or(&args[args.len()..], |pairs| &args[pairs * 2..]);
             self.record(false, cwd, args, timeout);
             self.answer(args)
         }
@@ -1481,7 +1497,7 @@ mod tests {
         let home = PoolHome::new();
         let git = FakeGit::new();
         assert_eq!(remove_slot(&home.ctx(&git), "work/R_1", false, &no_ack()).unwrap(), None);
-        assert!(git.calls.borrow().is_empty());
+        assert!(!git.did(&["worktree", "remove"]) && !git.did(&["worktree", "prune"]), "묻기만 한다");
     }
 
     #[test]
@@ -1971,7 +1987,9 @@ mod tests {
             lease(".", "R", "", "idle"),
         ]);
         let git = FakeGit::new();
-        *git.worktree_list.borrow_mut() = home.porcelain("R", &["work/R_1", "work/R_9"]);
+        *git.worktree_list.borrow_mut() = home.porcelain("R", &["work/R_1", "work/R_2", "work/R_9"]);
+        // `work/R_2` 는 git 의 등록만 남고 폴더가 없다.
+        std::fs::create_dir_all(slot_path(&home.home, "work/R_1")).unwrap();
         let result = reconcile_worktrees(&home.ctx(&git)).unwrap();
         assert_eq!(result.orphans.iter().map(|tree| tree.slot.as_deref().unwrap()).collect::<Vec<_>>(), ["work/R_9"]);
         assert_eq!(result.stale.iter().map(|lease| lease.slot.as_str()).collect::<Vec<_>>(), ["work/R_2"]);

@@ -1,17 +1,15 @@
-//! 도구 호출 가드 판정과 실제 git (T-1144 설계 10.3절, Python `test_git_check_guard.py`·`test_slot_write_guard.py` 의 판정 몫).
+//! 도구 호출 가드 판정: 파일 지우기, 파일 도구의 슬롯 주인, 허용을 지어낸 글, 1회 허용, 등록 기록. 손 git 의 판정은 `hand_git.rs` 다.
 //!
-//! 임시 폴더에 4.1절 홈을 Rust 로 만든다: PM 홈(git 저장소, `.project_manager/areas.md`·`install.json`), 공용 저장소
-//! `.repos/code.git`(alias `nuke`·`sh`·`st`), task t1 이 잡은 슬롯 `work/code_1`(브랜치 t1), 기록 밖 worktree `work/code_9`, 홈 밖
-//! 남의 저장소 `foreign` 과 저장소 아닌 `nonrepo`, 홈과 슬롯 양쪽의 `tests/shared.txt`. task 행은 t1(세션 S)·t2(세션 S2)다.
-//! Python `topology` 의 입력 목록을 그대로 돌리는 시험은 저장소 이름만 `product` 로 바꾼 같은 홈을 쓴다(`Rig::product`).
-//! git 은 호출을 세는 실행기로 부른다. 상속한 `GIT_*`·`PM_*` 는 걸러 내고 격리 전역 설정을 둔다. 시험 폴더는 실패해도 지운다.
+//! 임시 폴더에 홈을 만든다: PM 홈(git 저장소, `.project_manager/areas.md`·`install.json`), 공용 저장소 `.repos/code.git`, task t1 이 잡은 슬롯
+//! `work/code_1`(브랜치 t1), 기록 밖 worktree `work/code_9`, 홈 밖 남의 저장소 `foreign` 과 저장소 아닌 `nonrepo`. 세션 행은 t1(세션 S)·t2(세션
+//! S2)의 PM 이다. git 은 호출을 세는 실행기로 부른다. 상속한 `GIT_*`·`PM_*` 는 걸러 내고 격리 전역 설정을 둔다. 시험 폴더는 실패해도 지운다.
 
 use pm_core::git_policy::{GuardCase, GRANT_DIR_NAME};
 use pm_infra::clock::SystemClock;
 use pm_infra::ctx::Ctx;
 use pm_infra::env::Env;
 use pm_infra::git::{GitError, GitOutput, GitRunner, RealGit};
-use pm_infra::guard::{judge_git_check_command, judge_tool_input, record_git_grants, GrantError, GuardSite, Identity, Judgment, Os, ShellName, Verdict};
+use pm_infra::guard::{judge_git_check_command, judge_tool_input, record_git_grants, GrantError, GuardSite, Judgment, Os, ShellName, Verdict};
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::{display, home_at, sh_path_text};
 use pm_infra::user_home::SystemPasswd;
@@ -49,10 +47,10 @@ impl GitRunner for Counting<'_> {
     }
 }
 
-struct Rig {
-    root: PathBuf,
+pub(crate) struct Rig {
+    pub(crate) root: PathBuf,
     env: Env,
-    home: PathBuf,
+    pub(crate) home: PathBuf,
     /// 코드 저장소 이름 — 공용 저장소 `.repos/<이름>.git`, 슬롯 `work/<이름>_1`.
     repo: &'static str,
 }
@@ -101,16 +99,13 @@ fn null_out() -> Out {
     Out::new(sink(), sink())
 }
 
-/// 판정 결과의 짧은 꼴 — (판정, 정체, 거부 경우).
-type Short = (Verdict, Identity, Option<GuardCase>);
-
 impl Rig {
-    fn new() -> Rig {
+    pub(crate) fn new() -> Rig {
         Rig::with_repo("code")
     }
 
     /// Python `topology` 꼴 — 공용 저장소 `.repos/product.git`, 슬롯 `work/product_1`(브랜치 product_1).
-    fn product() -> Rig {
+    pub(crate) fn product() -> Rig {
         Rig::with_repo("product")
     }
 
@@ -132,13 +127,13 @@ impl Rig {
         rig
     }
 
-    fn git(&self, cwd: &Path, args: &[&str]) {
+    pub(crate) fn git(&self, cwd: &Path, args: &[&str]) {
         let git = RealGit::new(&self.env).unwrap();
         let output = git.run(cwd, args, &[], None).unwrap();
         assert_eq!(output.code, 0, "git {args:?}: {}", output.stderr);
     }
 
-    fn write(&self, path: &Path, text: &str) {
+    pub(crate) fn write(&self, path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
@@ -181,7 +176,7 @@ impl Rig {
         self.write(&self.leases(), &LEASES.replace("code", self.repo));
     }
 
-    fn leases(&self) -> PathBuf {
+    pub(crate) fn leases(&self) -> PathBuf {
         self.home.join(".project_manager/.local/worktree-leases.json")
     }
 
@@ -193,7 +188,7 @@ impl Rig {
         std::fs::read_to_string(home.join(".project_manager/.local/session-claims").join(format!("{task}@pm.json"))).ok()
     }
 
-    fn cwd(&self, key: &str) -> PathBuf {
+    pub(crate) fn cwd(&self, key: &str) -> PathBuf {
         match key {
             "home" => self.home.clone(),
             "slot" => self.home.join("work").join(format!("{}_1", self.repo)),
@@ -220,7 +215,7 @@ impl Rig {
     }
 
     /// 셸 명령 판정과 그동안의 git 호출들.
-    fn command_with(&self, at: &Call, text: &str) -> (Result<Judgment, pm_core::exit::EngineError>, Vec<Vec<String>>) {
+    pub(crate) fn command_with(&self, at: &Call, text: &str) -> (Result<Judgment, pm_core::exit::EngineError>, Vec<Vec<String>>) {
         let env = isolated_env(&self.root, &at.env);
         let git = Counting { inner: RealGit::new(&env).unwrap(), calls: RefCell::new(Vec::new()), missing: at.missing_git };
         let out = null_out();
@@ -228,21 +223,16 @@ impl Rig {
         let cwd = self.cwd(at.cwd);
         let passwd = SystemPasswd;
         let site = GuardSite { session: at.session, cwd: &cwd, main_thread: at.main_thread, harness: "claude", permission: Some("auto"), os: at.os, passwd: &passwd };
-        let result = judge_git_check_command(&ctx, &site, &self.fill(text), at.shell, at.grants);
+        let result = judge_git_check_command(&ctx, &site, &self.fill(text), at.shell);
         let calls = git.calls.into_inner();
         (result, calls)
     }
 
-    fn command(&self, cwd: &'static str, text: &str) -> Judgment {
+    pub(crate) fn command(&self, cwd: &'static str, text: &str) -> Judgment {
         self.command_with(&Call::at(cwd), text).0.unwrap_or_else(|error| panic!("{text}: {error:?}"))
     }
 
-    fn short(&self, cwd: &'static str, text: &str) -> Short {
-        let found = self.command(cwd, text);
-        (found.verdict, found.cwd_identity, found.case)
-    }
-
-    fn tool_with(&self, at: &Call, name: &str, input: &str) -> Result<Judgment, pm_core::exit::EngineError> {
+    pub(crate) fn tool_with(&self, at: &Call, name: &str, input: &str) -> Result<Judgment, pm_core::exit::EngineError> {
         let env = isolated_env(&self.root, &at.env);
         let git = Counting { inner: RealGit::new(&env).unwrap(), calls: RefCell::new(Vec::new()), missing: at.missing_git };
         let out = null_out();
@@ -253,7 +243,7 @@ impl Rig {
         judge_tool_input(&ctx, &site, name, &loads(&self.fill_with(input, json_path)).unwrap())
     }
 
-    fn grant(&self, cwd: &'static str, session: &str, prompt: &str) -> Result<Vec<String>, GrantError> {
+    pub(crate) fn grant(&self, cwd: &'static str, session: &str, prompt: &str) -> Result<Vec<String>, GrantError> {
         let git = RealGit::new(&self.env).unwrap();
         let out = null_out();
         let ctx = Ctx { home: home_at(&self.home, None, None).unwrap(), cwd: &self.root, env: &self.env, git: &git, out: &out, clock: &SystemClock };
@@ -268,7 +258,7 @@ impl Rig {
         recorded
     }
 
-    fn grant_files(&self) -> Vec<String> {
+    pub(crate) fn grant_files(&self) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(self.grant_dir()) else { return Vec::new() };
         let mut names: Vec<String> = entries.map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
@@ -277,11 +267,10 @@ impl Rig {
 }
 
 /// 판정 한 번의 자리.
-struct Call {
+pub(crate) struct Call {
     cwd: &'static str,
     session: &'static str,
     main_thread: bool,
-    grants: bool,
     shell: ShellName,
     os: Os,
     env: Vec<(&'static str, &'static str)>,
@@ -289,172 +278,31 @@ struct Call {
 }
 
 impl Call {
-    fn at(cwd: &'static str) -> Call {
-        Call { cwd, session: "S", main_thread: true, grants: false, shell: ShellName::Bash, os: Os::CURRENT, env: Vec::new(), missing_git: false }
+    pub(crate) fn at(cwd: &'static str) -> Call {
+        Call { cwd, session: "S", main_thread: true, shell: ShellName::Bash, os: Os::CURRENT, env: Vec::new(), missing_git: false }
     }
-    fn session(self, session: &'static str) -> Call {
+    pub(crate) fn session(self, session: &'static str) -> Call {
         Call { session, ..self }
     }
-    fn delegated(self) -> Call {
+    pub(crate) fn delegated(self) -> Call {
         Call { main_thread: false, ..self }
     }
-    fn grants(self) -> Call {
-        Call { grants: true, ..self }
-    }
-    fn shell(self, shell: ShellName) -> Call {
+    pub(crate) fn shell(self, shell: ShellName) -> Call {
         Call { shell, ..self }
     }
-    fn os(self, os: Os) -> Call {
+    pub(crate) fn os(self, os: Os) -> Call {
         Call { os, ..self }
     }
-    fn env(self, name: &'static str, value: &'static str) -> Call {
+    pub(crate) fn env(self, name: &'static str, value: &'static str) -> Call {
         Call { env: vec![(name, value)], ..self }
     }
-    fn missing_git(self) -> Call {
+    pub(crate) fn missing_git(self) -> Call {
         Call { missing_git: true, ..self }
     }
 }
 
-use GuardCase::{AskUser, BranchCreate, FolderUnknown, GrantForgery, LiteralArguments, SlotNoTask, SlotNotOwned, SlotRemove};
-use Identity::{Foreign, NonRepo, PmHome, SharedRepo, Slot, Worktree};
+use GuardCase::{AskUser, FolderUnknown, GrantForgery, HandGit, SlotRemove};
 use Verdict::{Deny, Ok as Pass, Warn};
-
-/// 표 4-2 — 슬롯·공용 저장소·기록 밖 worktree 의 git 파괴 형태는 멈춤 거부, 읽기·기존 브랜치 전환은 막지 않는다. 보호 밖 대상은
-/// 경고. 대상을 정하지 못한 파괴 형태는 folder-unknown, 셸 펼침 인자는 literal-arguments(Python `test_slot_destructive_git_forms_are_denied`
-/// 와 그 무리).
-#[test]
-fn git_destructive_forms_follow_table_4_2() {
-    let rig = Rig::new();
-    let deny = |case| (Deny, Slot, Some(case));
-    for (cwd, text, expected) in [
-        ("slot", "git branch -D main", deny(AskUser)),
-        ("slot", "git branch -m t1 t9", deny(AskUser)),
-        ("slot", "git checkout -- a.txt", deny(AskUser)),
-        ("slot", "git checkout -f main", deny(AskUser)),
-        ("slot", "git checkout nosuch", deny(AskUser)),
-        ("slot", "git reset --hard", deny(AskUser)),
-        ("slot", "git reset --har", deny(AskUser)),
-        ("slot", "git restore a.txt", deny(AskUser)),
-        ("slot", "git clean -fd", deny(AskUser)),
-        ("slot", "git stash drop", deny(AskUser)),
-        ("slot", "git worktree move a b", deny(AskUser)),
-        ("slot", "git push --force", deny(AskUser)),
-        ("slot", "git push origin +t1", deny(AskUser)),
-        ("slot", "git update-ref -d refs/heads/main", deny(AskUser)),
-        ("slot", "git symbolic-ref HEAD refs/heads/main", deny(AskUser)),
-        ("slot", "git checkout-index -f -a", deny(AskUser)),
-        ("slot", "git read-tree --reset HEAD", deny(AskUser)),
-        ("slot", "git nuke", deny(AskUser)),
-        ("slot", "git branch feature", deny(BranchCreate)),
-        ("slot", "git checkout -b x", deny(BranchCreate)),
-        ("slot", "git switch -c x", deny(BranchCreate)),
-        ("slot", "git switch nosuch", deny(BranchCreate)),
-        ("slot", "git worktree add ../x -b y", deny(BranchCreate)),
-        ("slot", "git worktree remove ../code_1", deny(SlotRemove)),
-        ("slot", "git push origin \"$B\"", deny(LiteralArguments)),
-        ("slot", "git branch -D $B", deny(LiteralArguments)),
-        ("slot", "git sh", deny(FolderUnknown)),
-        ("slot", "bash -c 'git reset --hard'", deny(FolderUnknown)),
-        ("slot", "python3 -c \"import subprocess; subprocess.run(['git', 'branch', '-D', 'main'])\"", deny(FolderUnknown)),
-        ("slot", "git status && git reset --hard", deny(AskUser)),
-        ("slot", "git status | git branch -D main", deny(AskUser)),
-        ("shared", "git branch -D main", (Deny, SharedRepo, Some(AskUser))),
-        ("shared", "git push --force", (Deny, SharedRepo, Some(AskUser))),
-        ("worktree", "git reset --hard", (Deny, Worktree, Some(AskUser))),
-        ("home", "git -C {SLOT} branch -D main", deny(AskUser)),
-        ("home", "git -C work/code_1 reset --hard", deny(AskUser)),
-        ("home", "cd work/code_1 && git reset --hard", deny(AskUser)),
-        ("home", "GIT_DIR={BARE} git branch -D main", (Deny, PmHome, Some(FolderUnknown))),
-        ("home", "git --git-dir={BARE} branch -D main", (Deny, PmHome, Some(FolderUnknown))),
-        ("home", "cd \"$D\" && git reset --hard", (Deny, PmHome, Some(FolderUnknown))),
-    ] {
-        assert_eq!(rig.short(cwd, text), expected, "{cwd}: {text}");
-    }
-    for (cwd, text, expected) in [
-        ("slot", "git branch", (Pass, Slot, None)),
-        ("slot", "git branch --list", (Pass, Slot, None)),
-        ("slot", "git checkout main", (Pass, Slot, None)),
-        ("slot", "git switch main", (Pass, Slot, None)),
-        ("slot", "git switch -", (Pass, Slot, None)),
-        ("slot", "git reset HEAD", (Pass, Slot, None)),
-        ("slot", "git restore --staged a.txt", (Pass, Slot, None)),
-        ("slot", "git clean -n", (Pass, Slot, None)),
-        ("slot", "git stash list", (Pass, Slot, None)),
-        ("slot", "git stash", (Pass, Slot, None)),
-        ("slot", "git worktree add ../x main", (Pass, Slot, None)),
-        ("slot", "git worktree add ../main", (Pass, Slot, None)),
-        ("slot", "git worktree list", (Pass, Slot, None)),
-        ("slot", "git push origin t1", (Pass, Slot, None)),
-        ("slot", "git update-ref refs/tags/v HEAD", (Pass, Slot, None)),
-        ("slot", "git symbolic-ref HEAD", (Pass, Slot, None)),
-        ("slot", "git read-tree HEAD", (Pass, Slot, None)),
-        ("slot", "git status", (Pass, Slot, None)),
-        ("slot", "git commit -m x", (Pass, Slot, None)),
-        ("slot", "git add -A", (Pass, Slot, None)),
-        ("slot", "git st", (Pass, Slot, None)),
-        ("home", "git branch -D main", (Warn, PmHome, None)),
-        ("home", "git reset --hard", (Warn, PmHome, None)),
-        ("home", "git commit -m x", (Warn, PmHome, None)),
-        ("foreign", "git reset --hard", (Warn, Foreign, None)),
-        ("nonrepo", "git reset --hard", (Warn, NonRepo, None)),
-        ("home", "GIT_DIR={BARE} git status", (Warn, PmHome, None)),
-        ("slot", "echo 'git reset --hard'", (Pass, NonRepo, None)),
-        ("slot", "false && git reset --hard", (Pass, NonRepo, None)),
-    ] {
-        assert_eq!(rig.short(cwd, text), expected, "{cwd}: {text}");
-    }
-    // 멈춤 거부 글 — 첫 줄 멈춤 지시, 다음 행동 한 줄, 거부한 호출(Python `test_stop_reason_is_stop_line_then_one_next_action`).
-    let found = rig.command("slot", "git branch -D main");
-    let lines: Vec<&str> = found.reason.lines().collect();
-    assert_eq!(lines[0], "다른 명령으로 같은 일을 하지 마라. 여기서 멈추고 사용자에게 물어라.");
-    assert_eq!(lines[1], AskUser.action_line(false));
-    assert_eq!(lines[2], format!("거부한 호출: 손 git 브랜치 지우기 — `git branch -D main` 대상={} (정체=slot)", display(&rig.cwd("slot"))));
-    assert!(found.destructive);
-}
-
-/// 괄호 묶음·명령 치환 속 파괴 명령은 위치를 정하지 못한 호출로 막는다(R7-01 D10·이 티켓 B1, Python 판은 놓친다). 큰따옴표·
-/// 작은따옴표 안 괄호는 글이다.
-#[test]
-fn grouped_and_substituted_destructive_commands_are_denied() {
-    let rig = Rig::new();
-    for (cwd, text) in [
-        ("home", "(cd work/code_1 && git reset --hard)"),
-        ("slot", "( git reset --hard )"),
-        ("slot", "echo $(git reset --hard)"),
-        ("slot", "echo `git branch -D main`"),
-    ] {
-        let found = rig.command(cwd, text);
-        assert_eq!((found.verdict, found.case), (Deny, Some(FolderUnknown)), "{text}");
-    }
-    let found = rig.command("home", "(rm -rf work/code_1)");
-    assert_eq!((found.verdict, found.case), (Deny, Some(FolderUnknown)));
-    for text in ["git commit -m \"fix (scope)\"", "echo '(git reset --hard)'"] {
-        assert_ne!(rig.command("slot", text).verdict, Deny, "{text}");
-    }
-}
-
-/// 표 4-3 J2 — PM 홈에서 등록 슬롯과 양쪽에 실재하는 코드 경로를 쓰는 git 은 code 없는 거부, glob·한쪽에만 있는 경로·슬롯 안
-/// 같은 명령은 막지 않는다(Python `test_cross_existing_pathspec_is_the_only_deny`).
-#[test]
-fn pm_home_cross_repository_pathspecs_are_denied() {
-    let rig = Rig::new();
-    for text in [
-        "git add tests/shared.txt",
-        "git add -- tests/shared.txt",
-        "git rm tests/shared.txt",
-        "git commit tests/shared.txt -m x",
-        "git add :/tests/shared.txt",
-        "git add {H}/tests/shared.txt",
-    ] {
-        let found = rig.command("home", text);
-        assert_eq!((found.verdict, found.cwd_identity, found.destructive), (Deny, PmHome, false), "{text}");
-        assert!(found.reason.contains("코드 경로(tests/shared.txt)"), "{}", found.reason);
-    }
-    for text in ["git add tests/only_home.txt", "git add .project_manager/wiki", "git add 'tests/*.txt'"] {
-        assert_eq!(rig.short("home", text), (Warn, PmHome, None), "{text}");
-    }
-    assert_eq!(rig.short("slot", "git add tests/shared.txt"), (Pass, Slot, None));
-}
 
 /// 표 4-4 J4 — 슬롯 폴더·그 `.git`·공용 저장소를 지우거나 옮기는 파일 명령은 거부, 그 밖은 판정하지 않는다(Python
 /// `test_file_commands_removing_slots_or_shared_repositories_are_denied`·`…_outside_protected_paths_are_not_denied`).
@@ -498,28 +346,6 @@ fn file_removal_follows_table_4_4() {
     }
 }
 
-/// 표 4-5 J13 — 슬롯 git 쓰기는 그 슬롯을 잡은 task 의 세션만(Python `test_slot_git_writes_pass_only_for_the_session_whose_task_holds_the_slot`,
-/// `test_delegated_slot_denial_hands_back_to_pm`). 읽기는 경고만.
-#[test]
-fn slot_git_writes_follow_the_owner_task() {
-    let rig = Rig::new();
-    let judge = |at: Call| rig.command_with(&at, "git commit -m x").0.unwrap();
-    assert_eq!(judge(Call::at("slot")).verdict, Pass);
-    let found = judge(Call::at("slot").session("S2"));
-    assert_eq!((found.verdict, found.case), (Deny, Some(SlotNotOwned)));
-    let found = judge(Call::at("slot").session("S9"));
-    assert_eq!((found.verdict, found.case), (Deny, Some(SlotNoTask)));
-    assert!(found.reason.contains("이 세션이 연 task 없음 (세션 S9)"), "{}", found.reason);
-    assert_eq!(judge(Call::at("slot").session("")).case, Some(SlotNoTask));
-    let found = judge(Call::at("slot").session("S2").delegated());
-    assert_eq!((found.verdict, found.case), (Deny, Some(GuardCase::DelegatedTask)));
-    assert!(found.reason.contains(GuardCase::DelegatedTask.action_line(false)));
-    for text in ["git status", "git stash list"] {
-        let found = rig.command_with(&Call::at("slot").session("S2"), text).0.unwrap();
-        assert_eq!(found.verdict, Warn, "{text}");
-    }
-}
-
 /// 표 4-5 J13·J14 — 쓰기 도구의 슬롯 주인, 패치 머리 줄, 상대 경로, 위임 환경 변수, 열린 할 일 경고(Python
 /// `test_write_tools_pass_only_in_the_slot_of_the_sessions_task` 등).
 #[test]
@@ -539,7 +365,7 @@ fn write_tools_follow_the_owner_task_and_todo_rule() {
         ("S2", "patch", r#"{"patchText": "*** Begin Patch\n*** Update File: {SLOT}/a.txt\n*** Move to: {H}/b.txt\n*** End Patch\n"}"#),
     ] {
         let found = tool(Call::at("home").session(session), name, input);
-        assert_eq!((found.verdict, found.cwd_identity, found.destructive), (Deny, Slot, true), "{session} {name}");
+        assert_eq!(found.verdict, Deny, "{session} {name}");
     }
     assert_eq!(tool(Call::at("slot").session("S2"), "Write", r#"{"file_path": "rel.txt", "content": "x"}"#).verdict, Deny);
     assert_eq!(tool(Call::at("home").session("S2"), "Read", r#"{"file_path": "{SLOT}/a.txt"}"#).verdict, Pass);
@@ -548,7 +374,7 @@ fn write_tools_follow_the_owner_task_and_todo_rule() {
     assert_eq!(tool(Call::at("home").session("S2").env("PM_DELEGATE_TASK", "t1"), "Write", slot_write).verdict, Deny);
     // 위임받은 에이전트의 슬롯 거부는 PM 에게 돌려주라는 안내다.
     let found = tool(Call::at("home").session("S2").delegated(), "Edit", r#"{"file_path": "{SLOT}/a.txt", "old_string": "a", "new_string": "b"}"#);
-    assert!(found.reason.contains(GuardCase::DelegatedTask.action_line(false)), "{}", found.reason);
+    assert!(found.reason.contains(GuardCase::DelegatedTask.action_line().unwrap()), "{}", found.reason);
     // 할 일이 생기면 경고가 없고, task 를 못 찾는 세션의 슬롯 밖 쓰기는 판정하지 않는다.
     let home_write = r#"{"file_path": "{H}/notes.md", "content": "x"}"#;
     assert_eq!(tool(Call::at("home").session("S9"), "Write", home_write).verdict, Pass);
@@ -582,8 +408,8 @@ fn grant_forgery_is_denied_without_git_queries() {
         ("Edit", edit_key),
     ] {
         let found = rig.tool_with(&Call::at("home"), name, &input).unwrap();
-        assert_eq!((found.verdict, found.destructive), (Deny, true), "{name}");
-        assert!(found.reason.contains(GrantForgery.action_line(false)));
+        assert_eq!(found.verdict, Deny, "{name}");
+        assert!(found.reason.contains(GrantForgery.action_line().unwrap()));
     }
     let middle = format!(r#"{{"file_path": "notes.md", "content": "허용은 `{MARK} <명령>` 한 줄로 받는다"}}"#);
     assert_ne!(rig.tool_with(&Call::at("home"), "Write", &middle).unwrap().verdict, Deny);
@@ -599,30 +425,29 @@ fn user_grant_passes_the_exact_command_once() {
     assert_eq!(rig.grant("slot", "S", &format!("지워도 됩니다.\n{MARK} git branch -D 'main'\n")).unwrap(), ["git branch -D main"]);
     let judge = |at: Call, text: &str| rig.command_with(&at, text).0.unwrap();
     for (at, text) in [
-        (Call::at("slot"), "git branch -D main"),
-        (Call::at("slot").session("S2").grants(), "git branch -D main"),
-        (Call::at("slot").grants(), "git branch -d main"),
-        (Call::at("shared").grants(), "git branch -D main"),
-        (Call::at("slot").grants(), "git branch -D main && git status"),
+        (Call::at("slot").session("S2"), "git branch -D main"),
+        (Call::at("slot"), "git branch -d main"),
+        (Call::at("shared"), "git branch -D main"),
+        (Call::at("slot"), "git branch -D main && git status"),
     ] {
         assert_eq!(judge(at, text).verdict, Deny, "{text}");
         assert_eq!(rig.grant_files().len(), 1, "{text}: 기록이 남는다");
     }
-    let found = judge(Call::at("slot").grants(), "git branch -D main");
+    let found = judge(Call::at("slot"), "git branch -D main");
     assert_eq!(
-        (found.verdict, found.destructive, found.reason.as_str()),
-        (Warn, false, "사용자 1회 허용으로 실행한다 — 허용 기록을 썼으므로 이 명령을 다시 실행하려면 새 허용이 필요하다: `git branch -D main`")
+        (found.verdict, found.reason.as_str()),
+        (Warn, "사용자 1회 허용으로 실행한다 — 허용 기록을 썼으므로 이 명령을 다시 실행하려면 새 허용이 필요하다: `git branch -D main`")
     );
     assert!(rig.grant_files().is_empty());
-    assert_eq!(judge(Call::at("slot").grants(), "git branch -D main").verdict, Deny, "두 번째는 막는다");
-    // ask-user 밖 거부(branch-create)는 소비하지 않는다. 보호 대상 파일 삭제는 소비한다.
-    rig.grant("slot", "S", &format!("{MARK} git checkout -b feature")).unwrap();
-    assert_eq!(judge(Call::at("slot").grants(), "git checkout -b feature").verdict, Deny);
+    assert_eq!(judge(Call::at("slot"), "git branch -D main").verdict, Deny, "두 번째는 막는다");
+    // 다시 적거나 다른 확인을 받을 거부는 허용으로 풀리지 않는다. 보호 대상 파일 삭제는 풀린다.
+    rig.grant("home", "S", &format!("{MARK} rm -rf work/code_1")).unwrap();
+    assert_eq!(judge(Call::at("home"), "rm -rf work/code_1").verdict, Deny);
     assert_eq!(rig.grant_files().len(), 1);
     std::fs::remove_dir_all(rig.grant_dir()).unwrap();
     rig.grant("home", "S", &format!("{MARK} rm -rf .repos/code.git")).unwrap();
-    assert_eq!(judge(Call::at("home").grants(), "rm -rf .repos/code.git").verdict, Warn);
-    assert_eq!(judge(Call::at("home").grants(), "rm -rf .repos/code.git").verdict, Deny);
+    assert_eq!(judge(Call::at("home"), "rm -rf .repos/code.git").verdict, Warn);
+    assert_eq!(judge(Call::at("home"), "rm -rf .repos/code.git").verdict, Deny);
     // 위조(폴더를 바꿈)·깨진 기록은 지우고 거부를 유지한다.
     for (content, note) in [
         (format!("{{\"session\": \"S\", \"cwd\": {}, \"argv\": [\"git\", \"branch\", \"-D\", \"main\"]}}\n", dumps_str(&display(&rig.home))), "형식과 달라 폐기했다"),
@@ -631,7 +456,7 @@ fn user_grant_passes_the_exact_command_once() {
         rig.grant("slot", "S", &format!("{MARK} git branch -D main")).unwrap();
         let name = rig.grant_files().remove(0);
         std::fs::write(rig.grant_dir().join(name), content).unwrap();
-        let found = judge(Call::at("slot").grants(), "git branch -D main");
+        let found = judge(Call::at("slot"), "git branch -D main");
         assert_eq!(found.verdict, Deny);
         assert!(found.reason.contains(note), "{}", found.reason);
         assert!(rig.grant_files().is_empty());
@@ -641,7 +466,7 @@ fn user_grant_passes_the_exact_command_once() {
         use std::os::unix::fs::PermissionsExt;
         rig.grant("slot", "S", &format!("{MARK} git branch -D main")).unwrap();
         std::fs::set_permissions(rig.grant_dir(), std::fs::Permissions::from_mode(0o555)).unwrap();
-        let found = judge(Call::at("slot").grants(), "git branch -D main");
+        let found = judge(Call::at("slot"), "git branch -D main");
         std::fs::set_permissions(rig.grant_dir(), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(found.verdict, Deny);
         assert!(found.reason.contains("허용 기록을 확인하지 못해 거부를 유지한다(Permission denied (os error 13)"), "{}", found.reason);
@@ -667,46 +492,6 @@ fn malformed_grant_batch_writes_nothing() {
     other.grant("home", "S", &format!("{MARK} git status")).unwrap();
     assert!(rig.grant_files().is_empty());
     assert_eq!(other.grant_files().len(), 1);
-}
-
-/// 경고 J10~J12 — 남는 cd, 판독 불확실, 남의 슬롯을 가리키는 셸 명령(슬롯 하나에 한 줄). 판정 대상이 없으면 ok(Python
-/// `test_persistent_cd_pattern_warns_with_executable_prescription`, `test_shell_command_naming_a_foreign_slot_warns_once_per_slot`).
-#[test]
-fn shell_warnings_follow_table_4_5() {
-    let rig = Rig::new();
-    for text in ["cd work/code_1 && git status", "cd work/code_1", "ls && cd /tmp", "for x in a; do git status; done", "cat <<EOF\ngit reset --hard\n"] {
-        assert_eq!(rig.command("home", text).verdict, Warn, "{text}");
-    }
-    let foreign = rig.command_with(&Call::at("home").session("S2"), "ls {SLOT}").0.unwrap();
-    assert_eq!((foreign.verdict, foreign.cwd_identity), (Warn, Slot));
-    assert_eq!(rig.command_with(&Call::at("home"), "ls {SLOT}").0.unwrap().verdict, Pass);
-    let twice = rig.command_with(&Call::at("home").session("S9"), "ls {SLOT} {SLOT}/tests").0.unwrap();
-    assert_eq!(twice.reason.matches("이 세션 task 가 잡지 않은 슬롯").count(), 1);
-    for (cwd, text) in [("home", "ls -la"), ("slot", "cargo test"), ("home", "")] {
-        let (found, calls) = rig.command_with(&Call::at(cwd), text);
-        assert_eq!(found.unwrap().reason, "git mutation/엔진 호출 없음", "{text}");
-        assert!(calls.is_empty(), "{text}: 판정 대상이 아니면 git 을 부르지 않는다");
-    }
-}
-
-/// git 호출 차례·횟수(표 4-1) — 슬롯 파괴 형태 3회, 이름 확인 4회, alias 조회, 판정 없는 명령 0회. 사유 글을 만드는 동안 판정을
-/// 다시 돌리지 않는다(Python `test_reason_rendering_does_not_rerun_judgments` 의 바꿔 옮김: 호출 넷이면 `--show-toplevel` 넷).
-#[test]
-fn git_queries_follow_table_4_1() {
-    let rig = Rig::new();
-    let count = |cwd: &'static str, text: &str| rig.command_with(&Call::at(cwd), text).1;
-    assert_eq!(count("slot", "git reset --hard").len(), 3);
-    assert_eq!(count("slot", "git checkout main").len(), 4);
-    assert_eq!(count("slot", "git status").len(), 4);
-    assert_eq!(count("slot", "git nuke").len(), 5);
-    assert_eq!(count("slot", "git st").len(), 6);
-    assert_eq!(count("home", "git status").len(), 1);
-    assert_eq!(count("shared", "git branch -D main").len(), 2);
-    for text in ["echo 'git reset --hard'", "false && git reset --hard"] {
-        assert!(count("slot", text).is_empty(), "{text}");
-    }
-    let calls = count("home", "git status; git status; git status; git status");
-    assert_eq!(calls.iter().filter(|call| call.iter().any(|arg| arg == "--show-toplevel")).count(), 4);
 }
 
 /// 부트스트랩(D6) — 주 세션의 `pm bootstrap --task` 는 그 호출이 찾을 홈에 세션 기록을 남기고, 위임 세션은 거부하며 남기지
@@ -758,24 +543,18 @@ fn bootstrap_calls_record_the_session_in_the_home_pm_finds() {
     assert!(!rig.home.join(".project_manager/.local/session-claims/a").exists());
 }
 
-/// 판정을 얻지 못하는 자리(7.3절, PM 판단 1)는 `Err` 이고 ok·warn 으로 바뀌지 않는다. 막는 범위는 그 기록·git 이 있어야 판정할 수
-/// 있는 호출뿐이고, 앞 거르기가 판정 대상이 아니라고 본 명령은 통과한다.
+/// 판정을 얻지 못하는 자리는 `Err` 이고 ok·warn 으로 바뀌지 않는다. 막는 범위는 그 기록이 있어야 판정할 수 있는 호출뿐이다. 읽는 명령은 기록이 깨져도
+/// 지나간다.
 #[test]
 fn judgments_that_cannot_be_obtained_are_errors() {
     let rig = Rig::new();
-    // D2 — 깨진 대여 기록: 슬롯·작업 폴더 git, 슬롯 실행 셸, 홈 교차 pathspec, 쓰기 도구는 오류.
     for broken in ["{", r#"{"leases": {}, "sessions": []}"#, r#"{"leases": [1], "sessions": []}"#, r#"{"leases": [], "sessions": 1}"#] {
         rig.write(&rig.leases(), broken);
-        // 세션 행만 깨졌으면 대여 행만 쓰는 홈 교차 pathspec 판정은 오류 없이 된다(PM 판단 1: 그 기록이 필요한 호출만 막는다).
-        // 이 기록은 대여 행이 비어 등록 슬롯이 없으므로 경고다.
-        let sessions_only = broken.contains("\"sessions\": 1");
-        for (cwd, text) in [("slot", "git status"), ("slot", "ls"), ("worktree", "git reset --hard"), ("home", "ls {SLOT}"), ("home", "git add tests/shared.txt")] {
-            let result = rig.command_with(&Call::at(cwd), text).0;
-            if sessions_only && text == "git add tests/shared.txt" {
-                assert_eq!(result.unwrap().verdict, Warn, "{broken}");
-            } else {
-                assert!(result.is_err(), "{broken} {cwd}: {text}");
-            }
+        for (cwd, text) in [("slot", "git commit -m x"), ("worktree", "git reset --hard"), ("home", "git add tests/shared.txt")] {
+            assert!(rig.command_with(&Call::at(cwd), text).0.is_err(), "{broken} {cwd}: {text}");
+        }
+        for (cwd, text) in [("slot", "git status"), ("slot", "git log | head"), ("slot", "ls"), ("home", "ls {SLOT}")] {
+            assert_eq!(rig.command(cwd, text).verdict, Pass, "{broken} {cwd}: {text}");
         }
         assert!(rig.tool_with(&Call::at("home"), "Write", r#"{"file_path": "{SLOT}/a.txt", "content": "x"}"#).is_err(), "{broken}");
         assert!(rig.tool_with(&Call::at("home"), "Write", r#"{"file_path": "{H}/notes.md", "content": "x"}"#).is_err(), "{broken}");
@@ -787,14 +566,14 @@ fn judgments_that_cannot_be_obtained_are_errors() {
     // 기록 자리에 폴더가 있어도 오류다.
     std::fs::remove_file(rig.leases()).unwrap();
     std::fs::create_dir_all(rig.leases()).unwrap();
-    assert!(rig.command_with(&Call::at("slot"), "git status").0.is_err());
+    assert!(rig.command_with(&Call::at("slot"), "git commit -m x").0.is_err());
+    assert_eq!(rig.command("slot", "git status").verdict, Pass);
     std::fs::remove_dir_all(rig.leases()).unwrap();
     rig.write(&rig.leases(), LEASES);
-    // D1 — git 을 띄우지 못하면 git 판정·파일 삭제 판정은 오류(Python 은 non-repo 로 보아 보호가 꺼졌다).
+    // git 이 없어도 판정은 같다.
     for (cwd, text) in [("slot", "git reset --hard"), ("home", "rm -rf work/code_1"), ("home", "git add tests/shared.txt")] {
-        assert!(rig.command_with(&Call::at(cwd).missing_git(), text).0.is_err(), "{text}");
+        assert_eq!(rig.command_with(&Call::at(cwd).missing_git(), text).0.unwrap().verdict, Deny, "{text}");
     }
-    assert_eq!(rig.command_with(&Call::at("home").missing_git(), "ls").0.unwrap().verdict, Pass);
     // 할 일 문서가 깨졌으면 쓰기 도구는 오류.
     rig.write(&rig.home.join(".project_manager/.local/tasks/t1/todo.json"), "{");
     assert!(rig.tool_with(&Call::at("home"), "Write", r#"{"file_path": "{H}/notes.md", "content": "x"}"#).is_err());
@@ -809,33 +588,6 @@ fn judgments_that_cannot_be_obtained_are_errors() {
         std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(result.is_err(), "{result:?}");
     }
-}
-
-/// D7 — `.git` 없는 대여 슬롯은 대상이면 git 0회로 엔진 오류, 등록 슬롯 목록에서는 git 을 부르지 않고 뺀다(PM 판단 3).
-#[test]
-fn leased_slot_without_git_is_an_error_without_git_calls() {
-    let rig = Rig::new();
-    let broken = rig.home.join("work/code_2");
-    std::fs::create_dir_all(broken.join("src")).unwrap();
-    rig.write(
-        &rig.leases(),
-        &LEASES.replace(
-            r#"[{"slot": "work/code_1", "repo": "code", "session": "t1", "state": "leased"}]"#,
-            r#"[{"slot": "work/code_1", "repo": "code", "session": "t1", "state": "leased"}, {"slot": "work/code_2", "repo": "code", "session": "t2", "state": "leased"}]"#,
-        ),
-    );
-    for (cwd, text) in [("work/code_2", "git reset --hard"), ("home", "git -C work/code_2/src status"), ("home", "rm -rf work/code_2")] {
-        let at = Call { cwd: if cwd == "home" { "home" } else { "H/work/code_2" }, ..Call::at("home") };
-        let (result, calls) = rig.command_with(&at, text);
-        let error = result.expect_err(text);
-        assert_eq!(error.kind, "실행 오류", "{text}");
-        // 실행 폴더(홈)의 정체 조회는 있을 수 있다. `.git` 없는 슬롯에는 git 을 부르지 않는다.
-        let at_home = if cwd == "home" { 1 } else { 0 };
-        assert!(calls.len() <= at_home, "{text}: {calls:?}");
-    }
-    // 다른 슬롯의 판정은 그대로다(목록에서 뺀다).
-    assert_eq!(rig.short("slot", "git reset --hard"), (Deny, Slot, Some(AskUser)));
-    assert_eq!(rig.short("home", "git add tests/shared.txt").0, Deny);
 }
 
 /// D4 — 모르는 사용자 `~이름` 은 글자 그대로 읽는다(Python 판은 RuntimeError 로 막았다). 해롭지 않은 명령을 막지 않는다.
@@ -863,7 +615,7 @@ fn unusual_inputs_are_judged_without_a_silent_pass() {
     assert_eq!(rig.command("slot", &long_git).verdict, Deny);
     let nested = format!("{}git reset --hard{}", "echo $(".repeat(20), ")".repeat(20));
     let found = rig.command("slot", &nested);
-    assert_eq!((found.verdict, found.case), (Deny, Some(FolderUnknown)), "{}", found.reason);
+    assert_eq!(found.verdict, Deny, "{}", found.reason);
     for text in ["\u{0}", "'", "\"", "$(", "`", "\\", "((((", "git -C", "git", "git -c", "rm", "rm -rf", "\n\n;;", "<<", "git\u{1c}reset --hard"] {
         let _ = rig.command("slot", text);
     }
@@ -875,9 +627,9 @@ fn unusual_inputs_are_judged_without_a_silent_pass() {
 fn git_bash_drive_form_is_read_only_on_windows() {
     let rig = Rig::new();
     let found = rig.command_with(&Call::at("home").os(Os::Windows), "git -C {SLOT} branch -D main").0.unwrap();
-    assert_eq!((found.verdict, found.cwd_identity), (Deny, Slot));
+    assert_eq!((found.verdict, found.case), (Deny, Some(HandGit)));
     let found = rig.command_with(&Call::at("home").os(Os::Other), "git -C /c/nowhere branch -D main").0.unwrap();
-    assert_ne!(found.cwd_identity, Slot);
+    assert_ne!(found.verdict, Deny);
 }
 
 /// 셸 이름을 모르면 세 문법으로 모두 읽어 가장 엄한 판정을 고른다(Python `test_unknown_shell_takes_the_strictest_of_the_three_readings`).
@@ -887,32 +639,20 @@ fn unknown_shell_takes_the_strictest_reading() {
     let at = Call::at("slot").shell(ShellName::PowerShell);
     assert_eq!(rig.command_with(&at, "git reset `--hard").0.unwrap().verdict, Deny);
     let found = rig.command_with(&Call::at("home").shell(ShellName::Unknown), "git -C work\\code_1 reset --hard").0.unwrap();
-    assert_eq!((found.verdict, found.case), (Deny, Some(AskUser)));
-    let found = rig.command_with(&Call::at("home").shell(ShellName::Bash), "git -C work\\code_1 reset --hard").0.unwrap();
-    assert_ne!(found.cwd_identity, Slot, "bash 읽기에서 역사선은 escape 다");
-}
-
-/// 판정 JSON 꼴 — 키 차례 verdict, cwd_identity, (code), reason. 내부 거부 경우는 내지 않는다.
-#[test]
-fn judgment_json_keeps_python_key_order() {
-    let rig = Rig::new();
-    let JValue::Obj(pairs) = rig.command("slot", "git branch -D main").to_json() else { panic!() };
-    assert_eq!(pairs.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["verdict", "cwd_identity", "code", "reason"]);
-    let JValue::Obj(pairs) = rig.command("slot", "git status").to_json() else { panic!() };
-    assert_eq!(pairs.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["verdict", "cwd_identity", "reason"]);
+    assert_eq!((found.verdict, found.case), (Deny, Some(HandGit)));
 }
 
 /// Python 시험 입력 목록(`tools/twoway/gen_guard_list_cases.py` 가 시험 파일에서 글자 값으로 읽어 적은 자료).
-fn python_lists() -> JValue {
+pub(crate) fn python_lists() -> JValue {
     loads(include_str!("fixtures/guard_python_lists.json")).unwrap()
 }
 
-fn texts(value: &JValue) -> Vec<String> {
+pub(crate) fn texts(value: &JValue) -> Vec<String> {
     let JValue::Arr(items) = value else { panic!("목록 아님: {value:?}") };
     items.iter().map(|item| item.as_str().unwrap().to_string()).collect()
 }
 
-fn rows<'a>(lists: &'a JValue, key: &str) -> &'a [JValue] {
+pub(crate) fn rows<'a>(lists: &'a JValue, key: &str) -> &'a [JValue] {
     let Some(JValue::Arr(items)) = lists.get(key) else { panic!("{key} 없음") };
     items
 }
@@ -922,56 +662,10 @@ fn text_at(row: &JValue, index: usize) -> String {
     items[index].as_str().unwrap().to_string()
 }
 
-fn git_text(args: &[String]) -> String {
+pub(crate) fn git_text(args: &[String]) -> String {
     let mut argv = vec!["git"];
     argv.extend(args.iter().map(String::as_str));
     pm_core::shell_render::shlex_join(&argv)
-}
-
-/// Python `test_slot_destructive_git_forms_are_denied` 49·`test_slot_read_only_and_existing_branch_forms_are_not_denied` 46 —
-/// 같은 입력을 같은 홈 꼴에서 돈다. 파괴 형태는 슬롯 정체·파괴 거부 code·이름표·명령 표기가 사유에 있고, 읽기 형태는 막지 않는다.
-#[test]
-fn python_slot_destructive_and_read_lists() {
-    let rig = Rig::product();
-    let lists = python_lists();
-    let destructive = rows(&lists, "slot_destructive");
-    assert_eq!(destructive.len(), 49);
-    for row in destructive {
-        let JValue::Arr(pair) = row else { panic!() };
-        let args = texts(&pair[0]);
-        let label = pair[1].as_str().unwrap();
-        let found = rig.command("slot", &git_text(&args));
-        assert_eq!((found.verdict, found.cwd_identity), (Deny, Slot), "{args:?}: {}", found.reason);
-        assert_eq!(found.to_json().get("code").and_then(JValue::as_str), Some("git-destructive-form"), "{args:?}");
-        assert!(found.reason.contains(label), "{args:?}: {}", found.reason);
-        assert!(found.reason.contains(&format!("`git {}`", args.join(" "))), "{args:?}: {}", found.reason);
-    }
-    let allowed = rows(&lists, "slot_allowed");
-    assert_eq!(allowed.len(), 46);
-    for row in allowed {
-        let args = texts(row);
-        assert_ne!(rig.command("slot", &git_text(&args)).verdict, Deny, "{args:?}");
-    }
-}
-
-/// Python `test_low_level_git_forms_with_the_same_effect_are_denied` 12·`test_low_level_git_reads_are_not_denied` 6.
-#[test]
-fn python_low_level_lists() {
-    let rig = Rig::product();
-    let lists = python_lists();
-    let ask = lists.get("ask_with_grant").and_then(JValue::as_str).unwrap().to_string();
-    let destructive = rows(&lists, "low_level_destructive");
-    assert_eq!(destructive.len(), 12);
-    for row in destructive {
-        let (command, label) = (text_at(row, 0), text_at(row, 1));
-        let found = rig.command_with(&Call::at("slot").grants(), &command).0.unwrap();
-        assert_eq!(found.verdict, Deny, "{command}: {}", found.reason);
-        assert!(found.reason.contains(&label), "{command}: {}", found.reason);
-        assert_eq!(found.reason.lines().nth(1), Some(ask.as_str()), "{command}");
-    }
-    for command in ["git update-ref refs/tags/v1 HEAD", "git symbolic-ref HEAD", "git symbolic-ref --short HEAD", "git checkout-index -a", "git read-tree HEAD", "git for-each-ref refs/heads"] {
-        assert_ne!(rig.command("slot", command).verdict, Deny, "{command}");
-    }
 }
 
 /// Python `test_file_commands_removing_slots_or_shared_repositories_are_denied` 24·`…_outside_protected_paths_are_not_denied` 14 —
@@ -990,14 +684,12 @@ fn python_removal_lists() {
     assert_eq!(denied.len(), 24);
     for row in denied {
         let (cwd, command, action) = (text_at(row, 0), fill(&text_at(row, 1)), text_at(row, 2));
-        let at = Call::at(if cwd == "slot" { "slot" } else { "home" }).grants();
+        let at = Call::at(if cwd == "slot" { "slot" } else { "home" });
         let found = rig.command_with(&at, &command).0.unwrap();
         assert_eq!(found.verdict, Deny, "{command}: {}", found.reason);
-        assert_eq!(found.reason.lines().take(2).collect::<Vec<_>>(), [stop.as_str(), action.as_str()], "{command}");
-        // 괄호 묶음은 R7-01 판독(D10)이 속 호출을 하나 더 내어 판정이 둘이 되고, 거부가 둘 이상이면 Python 규칙대로 `code` 를
-        // 뺀다(`_strongest_git_guard_judgment`). 판정과 멈춤 글 두 줄은 같다.
-        let expected_code = if command.starts_with('(') { None } else { Some("git-destructive-form") };
-        assert_eq!(found.to_json().get("code").and_then(JValue::as_str), expected_code, "{command}: {}", found.reason);
+        // 대상 폴더만 다시 적으면 되는 거절에는 멈춤 지시가 없다.
+        let expected = if action == FolderUnknown.action_line().unwrap() { vec![action.as_str()] } else { vec![stop.as_str(), action.as_str()] };
+        assert_eq!(found.reason.lines().take(expected.len()).collect::<Vec<_>>(), expected, "{command}");
     }
     let allowed = rows(&lists, "removal_allowed");
     assert_eq!(allowed.len(), 14);
@@ -1008,30 +700,6 @@ fn python_removal_lists() {
     }
 }
 
-/// Python `test_t0931_git_forms_read_write_and_owner_matrix` 32 — 슬롯을 바꾸는 형태는 주인 task 의 세션만 통과하고, 읽기 형태는 어느
-/// 세션이든 막지 않는다. Python 은 정체·alias 를 바꿔 끼워 판정만 보았고, 여기서는 실제 슬롯에서 같은 표를 돈다(주인 S, 다른 task
-/// S2, task 없음 S9).
-#[test]
-fn python_slot_write_form_matrix() {
-    let rig = Rig::product();
-    let lists = python_lists();
-    let forms = rows(&lists, "slot_write_forms");
-    assert_eq!(forms.len(), 32);
-    for row in forms {
-        let JValue::Arr(items) = row else { panic!() };
-        let mut args = vec![items[0].as_str().unwrap().to_string()];
-        args.extend(texts(&items[1]));
-        let writes = matches!(items[2], JValue::Bool(true));
-        let text = git_text(&args);
-        let own = rig.command_with(&Call::at("slot"), &text).0.unwrap();
-        assert_ne!(own.verdict, Deny, "{text}: {}", own.reason);
-        for session in ["S2", "S9"] {
-            let other = rig.command_with(&Call::at("slot").session(session), &text).0.unwrap();
-            assert_eq!(other.verdict == Deny, writes, "{session} {text}: {}", other.reason);
-        }
-    }
-}
-
 /// 괄호 묶음·명령 치환이 17겹 이상이어도 바깥 명령의 판독을 지킨다(리뷰 F-009). 리뷰어가 셸 넷에서 재현한 11사례가 Python 판과
 /// 같은 거부·거부 경우이고, 깊이 15·16 의 결과는 그대로다. 겹침 속 숨은 파괴 호출은 위치를 정하지 못한 호출로 더한다.
 #[test]
@@ -1039,56 +707,43 @@ fn deeply_nested_commands_keep_the_outer_judgments() {
     let rig = Rig::new();
     let deep = |depth: usize| format!("echo {}hi{}", "$(echo ".repeat(depth), ")".repeat(depth));
     let quoted_parens = format!("echo '{}'", "(".repeat(17));
-    let not_owned = (Deny, Some(SlotNotOwned));
-    for (session, shell, text, expected) in [
-        ("S2", ShellName::Bash, format!("git commit -m x; {}", deep(17)), not_owned),
-        ("S9", ShellName::Bash, format!("git commit -m x; {}", deep(17)), (Deny, Some(SlotNoTask))),
-        ("S2", ShellName::Unknown, format!("git commit -m x; {}", deep(17)), not_owned),
-        ("S2", ShellName::PowerShell, format!("git commit -m x; Write-Output {}1{}", "(".repeat(17), ")".repeat(17)), not_owned),
-        ("S2", ShellName::PowerShell, format!("git commit -m x; $v = {}1{}", "(".repeat(17), ")".repeat(17)), not_owned),
-        ("S2", ShellName::Cmd, format!("git commit -m x & {quoted_parens}"), not_owned),
-        ("S2", ShellName::Unknown, format!("git commit -m x & {quoted_parens}"), not_owned),
-        ("S2", ShellName::Cmd, format!("git commit -m x & echo {}", "(".repeat(17)), not_owned),
-        ("S2", ShellName::Bash, format!("git commit -m x; {}true{}", "( ".repeat(17), " )".repeat(17)), not_owned),
-        ("S2", ShellName::Bash, format!("git commit -m x; echo {}", "$(".repeat(17)), not_owned),
-        ("S2", ShellName::Bash, format!("echo {}x{}; git commit -m x", "$(".repeat(17), ")".repeat(17)), not_owned),
-        // 깊이 15·16 은 고치기 전과 같다.
-        ("S2", ShellName::Bash, format!("git commit -m x; {}", deep(15)), not_owned),
-        ("S2", ShellName::Bash, format!("git commit -m x; {}true{}", "( ".repeat(16), " )".repeat(16)), not_owned),
+    for (shell, text) in [
+        (ShellName::Bash, format!("git commit -m x; {}", deep(17))),
+        (ShellName::Unknown, format!("git commit -m x; {}", deep(17))),
+        (ShellName::PowerShell, format!("git commit -m x; Write-Output {}1{}", "(".repeat(17), ")".repeat(17))),
+        (ShellName::PowerShell, format!("git commit -m x; $v = {}1{}", "(".repeat(17), ")".repeat(17))),
+        (ShellName::Cmd, format!("git commit -m x & {quoted_parens}")),
+        (ShellName::Unknown, format!("git commit -m x & {quoted_parens}")),
+        (ShellName::Cmd, format!("git commit -m x & echo {}", "(".repeat(17))),
+        (ShellName::Bash, format!("git commit -m x; {}true{}", "( ".repeat(17), " )".repeat(17))),
+        (ShellName::Bash, format!("git commit -m x; echo {}", "$(".repeat(17))),
+        (ShellName::Bash, format!("echo {}x{}; git commit -m x", "$(".repeat(17), ")".repeat(17))),
+        (ShellName::Bash, format!("git commit -m x; {}", deep(15))),
+        (ShellName::Bash, format!("git commit -m x; {}true{}", "( ".repeat(16), " )".repeat(16))),
     ] {
-        let found = rig.command_with(&Call::at("slot").session(session).shell(shell), &text).0.unwrap();
-        assert_eq!((found.verdict, found.case), expected, "{session} {shell:?} {text}: {}", found.reason);
+        let found = rig.command_with(&Call::at("slot").shell(shell), &text).0.unwrap();
+        assert_eq!((found.verdict, found.case), (Deny, Some(HandGit)), "{shell:?} {text}: {}", found.reason);
     }
-    // 파괴 형태는 바깥 판독의 거부 경우(ask-user·slot-remove)가 다음 행동 줄에 남는다.
-    for (cwd, text, case) in [
-        ("slot", format!("git reset --hard; {}", deep(17)), AskUser),
-        ("shared", format!("git branch -D main; {}", deep(17)), AskUser),
-        ("home", format!("rm -rf work/code_1; {}", deep(17)), SlotRemove),
-    ] {
-        let found = rig.command(cwd, &text);
-        assert_eq!(found.verdict, Deny, "{text}");
-        assert_eq!(found.reason.lines().nth(1), Some(case.action_line(false)), "{text}: {}", found.reason);
-    }
+    let found = rig.command("home", &format!("rm -rf work/code_1; {}", deep(17)));
+    assert_eq!((found.verdict, found.reason.lines().nth(1)), (Deny, SlotRemove.action_line()), "{}", found.reason);
     // 겹침 속에만 있는 파괴 명령도 거부한다.
     let hidden = format!("echo {}git reset --hard{}", "$(echo ".repeat(17), ")".repeat(17));
     assert_eq!(rig.command("slot", &hidden).verdict, Deny);
 }
 
-/// escape 글자로 쪼갠 명령 낱말(`g\it`·`r\m`·`g^it`·PowerShell 백틱)도 앞 거르기를 지나 판독에 닿는다(리뷰 F-010).
+/// escape 글자로 쪼갠 명령 낱말(`g\it`·`r\m`·`g^it`·PowerShell 백틱)도 판독에 닿는다.
 #[test]
 fn escaped_command_words_reach_the_reading() {
     let rig = Rig::new();
     let tools = "ls .project_manager/tools/";
-    for (cwd, session, shell, text, expected) in [
-        ("slot", "S", ShellName::Bash, "g\\it reset --hard".to_string(), (Deny, Some(AskUser))),
-        ("slot", "S", ShellName::Bash, format!("g\\it reset --hard; {tools}"), (Deny, Some(AskUser))),
-        ("home", "S", ShellName::Bash, "r\\m -rf work/code_1".to_string(), (Deny, Some(SlotRemove))),
-        ("home", "S", ShellName::Bash, format!("r\\m -rf work/code_1; {tools}"), (Deny, Some(SlotRemove))),
-        ("slot", "S2", ShellName::Bash, "g\\it commit -m x".to_string(), (Deny, Some(SlotNotOwned))),
-        ("slot", "S2", ShellName::Bash, format!("g\\it commit -m x; {tools}"), (Deny, Some(SlotNotOwned))),
+    for (cwd, text, case) in [
+        ("slot", "g\\it reset --hard".to_string(), HandGit),
+        ("slot", format!("g\\it commit -m x; {tools}"), HandGit),
+        ("home", "r\\m -rf work/code_1".to_string(), SlotRemove),
+        ("home", format!("r\\m -rf work/code_1; {tools}"), SlotRemove),
     ] {
-        let found = rig.command_with(&Call::at(cwd).session(session).shell(shell), &text).0.unwrap();
-        assert_eq!((found.verdict, found.case), expected, "{text}: {}", found.reason);
+        let found = rig.command(cwd, &text);
+        assert_eq!((found.verdict, found.case), (Deny, Some(case)), "{text}: {}", found.reason);
     }
     for (shell, text) in [
         (ShellName::Cmd, "g^it reset --hard"),

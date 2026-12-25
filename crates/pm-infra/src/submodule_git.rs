@@ -275,6 +275,49 @@ pub fn attach_work_branch(git: &dyn GitRunner, sub: &Path, branch: &str) -> Resu
     Ok(())
 }
 
+// ── 안쪽 저장소의 커밋 올리기 ─────────────────────────────────────────────
+
+const REMOTE: &str = "origin";
+
+/// `base..tip` 이 바꾼 안쪽 저장소의 커밋 가운데 그 원격의 어느 브랜치에도 없는 것을 `refs/heads/<branch>` 로 올린다. 안쪽의 안쪽이 먼저다. 올린 경로들을
+/// 준다. 안쪽 Err 는 올리지 못한 경로와 까닭이다. 올리지 않으면 다른 PC 가 바깥 커밋이 가리키는 것을 받지 못한다.
+pub fn push_inner_commits(git: &dyn GitRunner, tree: &Path, base: Option<&str>, tip: &str, branch: &str) -> Result<Result<Vec<String>, String>, EngineError> {
+    let checked = |cwd: &Path, args: &[&str]| -> Result<String, EngineError> {
+        let output = git.run_fresh(cwd, args, &[], Some(BOARD_GIT_TIMEOUT))?;
+        if output.code == 0 { Ok(output.stdout) } else { Err(called_process_error(cwd, args, &output)) }
+    };
+    let changed = match base {
+        Some(base) => checked(tree, &["diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", base, tip])?,
+        None => checked(tree, &["diff-tree", "-r", "-z", "--root", "--no-commit-id", "--no-renames", tip])?,
+    };
+    let (mut pushed, mut cells) = (Vec::new(), changed.split('\0'));
+    while let (Some(meta), Some(path)) = (cells.next().filter(|meta| !meta.is_empty()), cells.next()) {
+        let fields: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+        let [_, "160000", old, new, _] = fields.as_slice() else { continue };
+        let inner = tree.join(path);
+        let has = |commit: &str| Ok::<bool, EngineError>(git.run_fresh(&inner, &["cat-file", "-e", &format!("{commit}^{{commit}}")], &[], Some(BOARD_GIT_TIMEOUT))?.code == 0);
+        // 꺼내지 않았거나 이 PC 에 없는 커밋은 여기서 만든 것이 아니다.
+        if !crate::fs::exists(&inner.join(GIT_MARKER))? || !has(new)? {
+            continue;
+        }
+        let old = if has(old)? { Some(*old) } else { None };
+        match push_inner_commits(git, &inner, old, new, branch)? {
+            Ok(deeper) => pushed.extend(deeper.into_iter().map(|deeper| format!("{path}/{deeper}"))),
+            Err(problem) => return Ok(Err(format!("{path}/{problem}"))),
+        }
+        if !checked(&inner, &["for-each-ref", "--contains", new, "--count=1", "--format=%(refname)", &format!("refs/remotes/{REMOTE}/")])?.trim().is_empty() {
+            continue;
+        }
+        // 안쪽 저장소의 push 훅이 오래 돌 수 있다.
+        let sent = git.run_fresh(&inner, &["push", "-q", "--recurse-submodules=no", REMOTE, &format!("{new}:refs/heads/{branch}")], &[("GIT_TERMINAL_PROMPT", "0")], None)?;
+        if sent.code != 0 {
+            return Ok(Err(format!("{path}: {}", pm_core::board_git_rules::refusal_lines(&received(&sent)))));
+        }
+        pushed.push(path.to_string());
+    }
+    Ok(Ok(pushed))
+}
+
 #[cfg(test)]
 mod tests {
     //! Python 시험 7개(설계 12.2절 8·42~47)와 실제 저장소에서 설계 5.2절 호출 순서(재동기 깨끗함 7, dirty·브랜치 4, 조회 5),

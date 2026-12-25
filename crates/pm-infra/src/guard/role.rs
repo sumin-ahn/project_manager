@@ -8,11 +8,11 @@ use crate::fs::is_dir;
 use crate::git::BOARD_GIT_TIMEOUT;
 use crate::git_scope::scope_relpath;
 use crate::doc_page_store::module_docs;
-use crate::paths::{architecture_file, domain_dir, rel_to_repo, resolve_lenient, slot_path, test_copies_dir, tickets_dir, wiki_dir, work_dir};
+use crate::paths::{architecture_file, domain_dir, rel_to_repo, resolve_lenient, slot_path, test_copies_dir, ticket_tmp_dir, tickets_dir, wiki_dir, work_dir};
 use crate::pool_store::{edit_records, Records};
 use crate::verification::resolve;
 use pm_core::exit::{EngineError, PmError};
-use pm_core::git_policy::{Identity, Judgment, Verdict};
+use pm_core::git_policy::{Judgment, Verdict};
 use pm_core::home::Home;
 use pm_core::doc_pages::path_matches_covers;
 use pm_core::module_rules::{holders, ModuleDoc};
@@ -92,7 +92,8 @@ pub fn write_refusal(home: &Home, records: &Records, row: &SessionRow, place: &P
         }
         Place::Home(rel) => {
             let marked = mark_on(records, None, rel) == Some(row.id);
-            let allowed = !row.work.is_empty() && is_home_doc(home, rel) && (marked || may_edit_doc(home, row, rel)?);
+            let in_tmp = |ticket: &String| rel.strip_prefix(&rel_to_repo(home, &ticket_tmp_dir(home, ticket)).replace('\\', "/")).is_some_and(|rest| rest.starts_with('/'));
+            let allowed = row.work.iter().filter_map(|work| work.ticket.as_ref()).any(in_tmp) || !row.work.is_empty() && is_home_doc(home, rel) && (marked || may_edit_doc(home, row, rel)?);
             (!allowed).then(|| format!("PM 홈의 {rel} 는 {} 가 고칠 수 없다. {ASK_PM}", row.name))
         }
         Place::Slot { slot, .. } if !matches!(role_of(row), SessionRole::Developer | SessionRole::Qa) => {
@@ -103,6 +104,23 @@ pub fn write_refusal(home: &Home, records: &Records, row: &SessionRow, place: &P
         )),
         Place::Slot { slot, key } => outside_module(home, records, row, slot, key)?,
     })
+}
+
+/// PM 이 파일로 고치지 않는 자리의 글. 라운드와 log 는 명령이 적고, 티켓은 명령이 만들고 옮긴다. 있는 티켓의 글은 고칠 수 있다.
+pub(crate) fn pm_write_refusal(home: &Home, place: &Place) -> Result<Option<String>, EngineError> {
+    let rel = match place {
+        Place::Round { ticket, file } => return Ok(Some(format!("라운드 {ticket}/{file} 는 맡은 세션이 쓴다. PM 은 `pm session assign <역할> {ticket} '<글>'` 로 맡긴다"))),
+        Place::Home(rel) => rel,
+        _ => return Ok(None),
+    };
+    let inside = |folder: &Path| rel.strip_prefix(&rel_to_repo(home, folder).replace('\\', "/")).is_some_and(|rest| rest.starts_with('/'));
+    if inside(&wiki_dir(home).join("log")) {
+        return Ok(Some("기록(log)은 손으로 고치지 않는다. 적을 것은 `pm log add '<글>'` 로 더한다".to_string()));
+    }
+    if inside(&tickets_dir(home)) && !crate::fs::exists(&home.root.join(rel))? {
+        return Ok(Some("티켓 파일은 손으로 만들지 않는다. `pm board new '<제목>'` 으로 만들고, 나온 파일의 글을 고친다".to_string()));
+    }
+    Ok(None)
 }
 
 /// 맡은 범위 밖의 슬롯 파일인 까닭.
@@ -124,6 +142,11 @@ fn outside_module(home: &Home, records: &Records, row: &SessionRow, slot: &str, 
         None if qa && !holders(&found.docs, repo, key).iter().any(|doc| doc.qa) => Some(format!("이 파일은 QA 의 몫이 아니다. {ASK_PM}")),
         None => None,
     })
+}
+
+/// 이 PC 에만 두는 파일인가. 커밋하지 않는다.
+pub fn is_local(home: &Home, rel: &str) -> bool {
+    rel.starts_with(&format!("{}/", rel_to_repo(home, &home.local_dir).replace('\\', "/")))
 }
 
 /// 표시하고 제출할 때 커밋하는 PM 홈의 문서인가. 티켓과 기록(`log/`)은 엔진이 저마다 커밋한다.
@@ -282,7 +305,7 @@ pub fn hidden_round_refusal(ctx: &Ctx, row: &SessionRow, tool_input: &JValue) ->
 
 /// 역할 판정의 거부. 멈춤 지시를 붙이지 않은 글 그대로다.
 pub(crate) fn role_denial(reason: String) -> Judgment {
-    Judgment { verdict: Verdict::Deny, cwd_identity: Identity::NonRepo, destructive: true, case: None, reason }
+    Judgment { verdict: Verdict::Deny, case: None, reason }
 }
 
 impl Guard<'_> {

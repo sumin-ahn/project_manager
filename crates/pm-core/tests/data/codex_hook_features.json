@@ -24,6 +24,11 @@
       "tool_pattern": null
     },
     {
+      "event": "UserPromptSubmit",
+      "feature_id": "git-grant-userpromptsubmit",
+      "tool_pattern": null
+    },
+    {
       "event": "PostCompact",
       "feature_id": "principle-recall-reset",
       "tool_pattern": null

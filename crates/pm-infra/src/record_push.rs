@@ -151,9 +151,9 @@ impl Git<'_> {
     }
 
     /// 원격을 오가는 호출. 사용자의 훅이 도므로 경로 해석을 바꾸는 환경을 물려주지 않는다.
-    pub(crate) fn net(&self, args: &[&str], limit: Duration) -> Result<Net, PmError> {
+    pub(crate) fn net(&self, args: &[&str], limit: impl Into<Option<Duration>>) -> Result<Net, PmError> {
         let argv: Vec<&str> = GIT_SETTINGS.iter().chain(args).copied().collect();
-        match self.runner.run_fresh(self.root, &argv, &[("GIT_TERMINAL_PROMPT", "0")], Some(limit)) {
+        match self.runner.run_fresh(self.root, &argv, &[("GIT_TERMINAL_PROMPT", "0")], limit.into()) {
             Ok(output) => Ok(Net::Done(output)),
             Err(error @ GitError::Timeout { .. }) => Ok(Net::TimedOut(error)),
             Err(error) => Err(EngineError::from(error).into()),
@@ -235,11 +235,13 @@ pub struct Edits {
     include: BTreeSet<String>,
     mark: bool,
     renaming: Option<Renaming>,
+    /// 함께 올리는 board 의 새 커밋. PM 홈의 board 번호가 이것을 가리킨다.
+    board_tip: Option<String>,
 }
 
 impl Edits {
     pub fn in_repo(root: &Path) -> Edits {
-        Edits { root: root.to_path_buf(), files: BTreeMap::new(), include: BTreeSet::new(), mark: false, renaming: None }
+        Edits { root: root.to_path_buf(), files: BTreeMap::new(), include: BTreeSet::new(), mark: false, renaming: None, board_tip: None }
     }
 
     fn at(&self, rel: &str) -> PathBuf {
@@ -311,6 +313,21 @@ impl Edits {
     pub fn include(&mut self, path: &Path) -> Result<(), PmError> {
         let rel = self.rel(path)?;
         self.include.insert(rel);
+        Ok(())
+    }
+
+    /// PM 홈이 board 를 번호로 담으면 그 번호를 지금 board 의 끝으로 맞춘다. 홈의 번호가 이 board 에 없는 커밋이면 두어 앞선 것을 되돌리지 않는다.
+    pub fn include_board_pointer(&mut self, ctx: &Ctx) -> Result<(), PmError> {
+        if !board_git::enabled(&ctx.home, ctx.env)? {
+            return Ok(());
+        }
+        let rel = self.rel(&ctx.home.board_root)?;
+        let staged = Git { runner: ctx.git, root: &self.root }.text(None, &["ls-files", "--stage", "--", &rel])?;
+        let Some((mode, rest)) = staged.split_once(' ') else { return Ok(()) };
+        let recorded = rest.split(' ').next().unwrap_or_default();
+        if mode == POINTER_MODE && (Git { runner: ctx.git, root: &ctx.home.board_root }).contains("HEAD", recorded)? {
+            self.include.insert(rel);
+        }
         Ok(())
     }
 
@@ -458,7 +475,10 @@ pub fn make_commit(git: &dyn GitRunner, tmp: &Path, message: &str, edits: &Edits
         let path = edits.at(rel);
         if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_dir()) && lexists(&path.join(".git"))? {
             // board 포인터. `ignore = all` 이 걸려 있어 `git add` 의 해석에 기대지 않는다.
-            let pointer = git.text(None, &["-C", rel, "rev-parse", "HEAD"])?;
+            let pointer = match &edits.board_tip {
+                Some(tip) => tip.clone(),
+                None => git.text(None, &["-C", rel, "rev-parse", "HEAD"])?,
+            };
             git.accept(Some(index), &["update-index", "--add", "--cacheinfo", &format!("{POINTER_MODE},{pointer},{rel}")], &[0])?;
         } else {
             files.push(rel);
@@ -712,7 +732,7 @@ impl<'a> Repo<'a> {
     }
 
     fn detached(&self) -> PmError {
-        stopped(format!("{}가 브랜치에서 떨어져 있다. 기록을 둘 브랜치로 돌린다: {} switch <브랜치>", self.name(), self.git_command()))
+        stopped(format!("{}가 브랜치에서 떨어져 있다. 사용자가 터미널에서 기록을 둘 브랜치로 돌린다: {} switch <브랜치>", self.name(), self.git_command()))
     }
 
     /// 홈 저장소가 등록된 코드 저장소이거나 원격이 없으면 커밋이 끝이다. plan 이 등록부를 고쳤으면 고친 글에서 본다.
@@ -739,71 +759,18 @@ impl<'a> Repo<'a> {
         let Some(remote) = config.first_remote() else { return Ok(Dest::Here(" (원격이 없어 커밋까지)".to_string())) };
         let branch = self.branch()?.unwrap_or_default();
         let branch = branch.strip_prefix("refs/heads/").unwrap_or(&branch);
-        Err(stopped(format!("{}의 브랜치 {branch} 에 올릴 곳이 정해져 있지 않다: {} push -u {remote} {branch}", self.name(), self.git_command())))
+        Err(stopped(format!("{}의 브랜치 {branch} 에 올릴 곳이 정해져 있지 않다. 사용자가 터미널에서 한 번 정한다: {} push -u {remote} {branch}", self.name(), self.git_command())))
     }
 
     // ── 원격 ──
 
-    /// 받았으면 참. 추적 ref 의 잠금에 걸렸으면 풀리기를 기다리거나 끊긴 git 이 남긴 것을 치우고 한 번 더 한다. 잠금은 보러 온 사이에 풀렸을
-    /// 수도 있으므로 git 의 글로도 가른다.
     fn fetch(&self, up: &Upstream) -> Result<Result<(), String>, PmError> {
-        let (tracking, locked) = (up.tracking(), Cell::new(false));
-        let run = || -> Result<Result<(), String>, PmError> {
-            Ok(match self.git().net(&["fetch", "-q", "--no-recurse-submodules", &up.remote], BOARD_GIT_TIMEOUT)? {
-                Net::Done(output) if output.code == 0 => Ok(()),
-                Net::Done(output) => {
-                    locked.set(output.stderr.contains(&format!("{tracking}.lock")));
-                    Err(refusal_lines(&output.stderr))
-                }
-                Net::TimedOut(error) => Err(error.to_string()),
-            })
-        };
-        match run()? {
-            Ok(()) => Ok(Ok(())),
-            Err(_) if self.unlock(&[&tracking])? || locked.get() => run(),
-            Err(why) => Ok(Err(why)),
-        }
-    }
-
-    /// 끊긴 git 이 남긴 ref 잠금을 치운다. git 은 ref 잠금을 몇 ms 만 잡으므로 3초 동안 그대로면 남은 것이다. 잠금이 없었으면 거짓.
-    fn unlock(&self, refs: &[&str]) -> Result<bool, PmError> {
-        let look = |path: &Path| -> Result<Option<(std::time::SystemTime, (u64, u128))>, PmError> {
-            let read = || Ok((std::fs::symlink_metadata(path)?.modified()?, file_identity_nofollow(path)?));
-            match read() {
-                Ok(seen) => Ok(Some(seen)),
-                Err(error) if is_absent(&error) => Ok(None),
-                Err(error) => Err(io_error(error, path)),
-            }
-        };
-        let mut held = Vec::new();
-        for name in refs {
-            let path = self.git_file(&format!("{name}.lock"))?;
-            if let Some(seen) = look(&path)? {
-                held.push((path, seen));
-            }
-        }
-        for _ in 0..LOCK_WAITS {
-            let mut same = false;
-            for (path, seen) in &held {
-                same |= look(path)?.as_ref() == Some(seen);
-            }
-            if !same {
-                break;
-            }
-            std::thread::sleep(LOCK_WAIT);
-        }
-        for (path, seen) in &held {
-            if look(path)?.as_ref() == Some(seen) {
-                crate::fs::force_unlink(path, true).map_err(fs_error)?;
-                self.note(format!("끊긴 git 이 남긴 잠금 파일을 치웠다: {}", display(path)));
-            }
-        }
-        Ok(!held.is_empty())
+        fetch_upstream(self.git(), up, false, BOARD_GIT_TIMEOUT, &|text| self.note(text))
     }
 
     /// git 폴더 안 파일의 자리.
     fn git_file(&self, name: &str) -> Result<PathBuf, PmError> {
-        Ok(self.at(&self.git().text(None, &["rev-parse", "--git-path", name])?))
+        git_file(self.git(), name)
     }
 
     // ── 이 PC 맞추기 ──
@@ -1067,7 +1034,7 @@ impl<'a> Repo<'a> {
             return Ok(());
         }
         let branch = self.branch()?.unwrap_or_else(|| "HEAD".to_string());
-        self.unlock(&["HEAD", &branch])?;
+        unlock(self.git(), &["HEAD", &branch], &|text| self.note(text))?;
         self.git().accept(None, &args, &[0]).map(|_| ())
     }
 
@@ -1412,36 +1379,22 @@ impl<'a> Repo<'a> {
         };
         let commit = &made.commit.commit;
         self.point("before-push");
-        let refspec = format!("{commit}:{}", up.merge_ref);
-        let pushed = self.git().net(&["push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", &up.remote, &refspec], BOARD_GIT_TIMEOUT)?;
-        self.point("after-push");
-        let refused = match &pushed {
-            Net::Done(output) if output.code == 0 => return Ok(self.accepted(made, up)),
-            // `--porcelain` 은 거절한 ref 의 줄을 표준 출력에 낸다.
-            Net::Done(output) => Some(refusal_lines(&format!("{}\n{}", output.stderr, output.stdout))),
-            Net::TimedOut(_) => None,
-        };
-        // 원격과 이야기했으면 표준 출력에 글이 있다(ref 줄이나 `Done`). 처음부터 닿지 못했으면 비어 있다.
-        let talked = matches!(&pushed, Net::Done(output) if !output.stdout.trim().is_empty());
-        let fetched = self.fetch(up)?;
         let git = self.git();
-        let tracking = up.tracking();
-        if fetched.is_ok() && git.contains(&tracking, commit)? {
-            return Ok(self.accepted(made, up)); // 받아들여진 뒤에 연결이 끊겼다.
+        let pushed = push_commit(git, up, commit, Some(BOARD_GIT_TIMEOUT), &|text| self.note(text))?;
+        if pushed == Pushed::Accepted {
+            return Ok(self.accepted(made, up));
         }
-        let Some(refused) = refused.filter(|_| fetched.is_ok() || !talked) else {
+        if pushed == Pushed::Unknown {
             let subject = git.text(None, &["log", "-1", "--format=%s", commit])?;
             return Err(stopped(format!(
                 "올라갔는지 모른다: {subject}. 다음에 쓰는 pm 명령이 원격을 보고 이어 간다. 다시 부르기 전에 그 명령의 알림을 본다"
             )));
-        };
-        drop_mark()?;
-        if let Err(why) = fetched {
-            let why = if refused.is_empty() { why } else { refused };
-            return Err(stopped(format!("{}의 원격에 닿지 못했다. 바뀐 것은 없다 ({why})", self.name())));
         }
-        if git.rev(&tracking)?.is_none() || git.contains("HEAD", &tracking)? {
-            return Err(stopped(format!("{}의 원격이나 push 훅이 거절했다. 바뀐 것은 없다 ({refused})", self.name())));
+        drop_mark()?;
+        match pushed {
+            Pushed::Unreachable(why) => return Err(stopped(format!("{}의 원격에 닿지 못했다. 바뀐 것은 없다 ({why})", self.name()))),
+            Pushed::Refused(why) => return Err(stopped(format!("{}의 원격이나 push 훅이 거절했다. 바뀐 것은 없다 ({why})", self.name()))),
+            Pushed::Behind | Pushed::Accepted | Pushed::Unknown => {}
         }
         let marked = self.with_files(|| self.receive(up, &|rel| made.own.contains(rel)))?;
         if marked.is_empty() { Ok(false) } else { Err(PmError::Reject(own_overlap_text(&marked))) }
@@ -1645,6 +1598,112 @@ pub fn resume_rename(ctx: &Ctx, ask_remote: bool) -> Result<Option<String>, PmEr
     Ok(first.or(second))
 }
 
+// ── 받기와 올리기의 가운데 (코드 저장소도 쓴다) ─────────────────────────────
+
+/// git 폴더 안 파일의 자리.
+fn git_file(git: Git<'_>, name: &str) -> Result<PathBuf, PmError> {
+    Ok(git.root.join(git.text(None, &["rev-parse", "--git-path", name])?))
+}
+
+/// 원격을 받아 추적 ref 를 맞춘다. 안쪽 Err 는 닿지 못한 까닭이다. `prune` 이면 원격에서 지운 브랜치의 추적 ref 도 지운다. 추적 ref 의 잠금에 걸렸으면
+/// 풀리기를 기다리거나 끊긴 git 이 남긴 것을 치우고 한 번 더 한다. 잠금은 보러 온 사이에 풀렸을 수도 있으므로 git 의 글로도 가른다.
+pub(crate) fn fetch_upstream(git: Git<'_>, up: &Upstream, prune: bool, limit: Duration, note: &dyn Fn(String)) -> Result<Result<(), String>, PmError> {
+    let (tracking, locked) = (up.tracking(), Cell::new(false));
+    let mut args = vec!["fetch", "-q", "--no-recurse-submodules"];
+    args.extend(prune.then_some("--prune"));
+    args.push(&up.remote);
+    let run = || -> Result<Result<(), String>, PmError> {
+        Ok(match git.net(&args, limit)? {
+            Net::Done(output) if output.code == 0 => Ok(()),
+            Net::Done(output) => {
+                locked.set(output.stderr.contains(&format!("{tracking}.lock")));
+                Err(refusal_lines(&output.stderr))
+            }
+            Net::TimedOut(error) => Err(error.to_string()),
+        })
+    };
+    match run()? {
+        Ok(()) => Ok(Ok(())),
+        Err(_) if unlock(git, &[&tracking], note)? || locked.get() => run(),
+        Err(why) => Ok(Err(why)),
+    }
+}
+
+/// 끊긴 git 이 남긴 ref 잠금을 치운다. git 은 ref 잠금을 몇 ms 만 잡으므로 3초 동안 그대로면 남은 것이다. 잠금이 없었으면 거짓.
+fn unlock(git: Git<'_>, refs: &[&str], note: &dyn Fn(String)) -> Result<bool, PmError> {
+    let look = |path: &Path| -> Result<Option<(std::time::SystemTime, (u64, u128))>, PmError> {
+        let read = || Ok((std::fs::symlink_metadata(path)?.modified()?, file_identity_nofollow(path)?));
+        match read() {
+            Ok(seen) => Ok(Some(seen)),
+            Err(error) if is_absent(&error) => Ok(None),
+            Err(error) => Err(io_error(error, path)),
+        }
+    };
+    let mut held = Vec::new();
+    for name in refs {
+        let path = git_file(git, &format!("{name}.lock"))?;
+        if let Some(seen) = look(&path)? {
+            held.push((path, seen));
+        }
+    }
+    for _ in 0..LOCK_WAITS {
+        let mut same = false;
+        for (path, seen) in &held {
+            same |= look(path)?.as_ref() == Some(seen);
+        }
+        if !same {
+            break;
+        }
+        std::thread::sleep(LOCK_WAIT);
+    }
+    for (path, seen) in &held {
+        if look(path)?.as_ref() == Some(seen) {
+            crate::fs::force_unlink(path, true).map_err(fs_error)?;
+            note(format!("끊긴 git 이 남긴 잠금 파일을 치웠다: {}", display(path)));
+        }
+    }
+    Ok(!held.is_empty())
+}
+
+/// 올린 결과.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pushed {
+    Accepted,
+    /// 원격이 앞섰다. 추적 ref 는 이미 받은 것이다.
+    Behind,
+    /// 원격이나 push 훅이 거절했다.
+    Refused(String),
+    /// 올라갔는지 모른다.
+    Unknown,
+    Unreachable(String),
+}
+
+/// 커밋 하나를 `<커밋>:<merge_ref>` 로 올린다. 거절되거나 끊겼으면 다시 받아 가른다. `limit` 이 None 이면 끝날 때까지 기다린다.
+pub(crate) fn push_commit(git: Git<'_>, up: &Upstream, commit: &str, limit: Option<Duration>, note: &dyn Fn(String)) -> Result<Pushed, PmError> {
+    let refspec = format!("{commit}:{}", up.merge_ref);
+    let pushed = git.net(&["push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", &up.remote, &refspec], limit)?;
+    at(git.root, "after-push");
+    let refused = match &pushed {
+        Net::Done(output) if output.code == 0 => return Ok(Pushed::Accepted),
+        // `--porcelain` 은 거절한 ref 의 줄을 표준 출력에 낸다.
+        Net::Done(output) => Some(refusal_lines(&format!("{}\n{}", output.stderr, output.stdout))),
+        Net::TimedOut(_) => None,
+    };
+    // 원격과 이야기했으면 표준 출력에 글이 있다(ref 줄이나 `Done`). 처음부터 닿지 못했으면 비어 있다.
+    let talked = matches!(&pushed, Net::Done(output) if !output.stdout.trim().is_empty());
+    let fetched = fetch_upstream(git, up, false, BOARD_GIT_TIMEOUT, note)?;
+    let tracking = up.tracking();
+    if fetched.is_ok() && git.contains(&tracking, commit)? {
+        return Ok(Pushed::Accepted); // 받아들여진 뒤에 연결이 끊겼다.
+    }
+    let Some(refused) = refused.filter(|_| fetched.is_ok() || !talked) else { return Ok(Pushed::Unknown) };
+    if let Err(why) = fetched {
+        return Ok(Pushed::Unreachable(if refused.is_empty() { why } else { refused }));
+    }
+    let ahead = git.rev(&tracking)?.is_some() && !git.contains(commit, &tracking)?;
+    Ok(if ahead { Pushed::Behind } else { Pushed::Refused(refused) })
+}
+
 // ── 부르는 함수 ─────────────────────────────────────────────────────────────
 
 pub enum Planned<T> {
@@ -1736,8 +1795,9 @@ pub fn push_board_and_home<T>(ctx: &Ctx, board_plan: &mut dyn FnMut(&mut Edits) 
 
 fn both<T>(board: &Repo, home: &Repo, board_plan: &mut dyn FnMut(&mut Edits) -> Result<Planned<T>, PmError>,
     home_plan: &mut dyn FnMut(&T, &mut Edits) -> Result<(), PmError>) -> Result<Result<Recorded<T>, Exit>, PmError> {
-    let mut prepare_home = |done: &T, message: &str| {
+    let mut prepare_home = |done: &T, message: &str, tip: &str| {
         home.prepare(&mut |edits| {
+            edits.board_tip = Some(tip.to_string());
             home_plan(done, edits)?;
             Ok(Planned::Go { message: message.to_string(), done: () })
         })
@@ -1761,7 +1821,7 @@ fn both<T>(board: &Repo, home: &Repo, board_plan: &mut dyn FnMut(&mut Edits) -> 
                 Prepared::Made(first, done) => (first, done),
             };
             let second = home.with_files(|| {
-                let Prepared::Made(mut second, ()) = prepare_home(&done, &message)? else { return Ok(None) };
+                let Prepared::Made(mut second, ()) = prepare_home(&done, &message, &first.commit.commit)? else { return Ok(None) };
                 second.renaming = first.renaming.as_ref().map(|renaming| Renaming { said: renaming.said.clone(), here: None });
                 home.mark(&second, &format!("{NEEDS_BOARD}{}", first.commit.commit))?;
                 Ok(Some(second))
@@ -1779,7 +1839,7 @@ fn both<T>(board: &Repo, home: &Repo, board_plan: &mut dyn FnMut(&mut Edits) -> 
         }
         board.point("both:board-done");
         if let Some(second) = second {
-            let left = send_home(home, second, &format!("{NEEDS_BOARD}{}", first.commit.commit), &mut || prepare_home(&done, &message));
+            let left = send_home(home, second, &format!("{NEEDS_BOARD}{}", first.commit.commit), &mut || prepare_home(&done, &message, &first.commit.commit));
             if let Err(error) = left {
                 home.note(format!("board 는 올라갔지만 PM 홈의 문서를 맞추지 못했다: {}. 다음에 PM 홈에 쓰는 명령이 잇는다", reason(&error)));
             }

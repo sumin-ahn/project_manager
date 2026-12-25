@@ -6,18 +6,18 @@
 //! 묶음마다 줄이 있는지와 목록 밖 묶음·모르는 이름이 없는지 본다. Rust 판이 다르게 가는 입력(설계 D2·D4·D6·D7·D8, PM 확인 2)은
 //! 생성기가 자료에서 뺐다.
 
-use pm_core::git_policy::{self as git, GuardCase, Identity, Judgment, Verdict};
+use pm_core::git_policy::{self as git, GuardCase, Judgment};
 use pm_core::platform::Os;
 use pm_core::session_identity::session_task;
 use pm_core::shell_command::{command_word_index, indirect_executor, shell_git_command, unexpanded_parameters};
 use pm_core::shell_lex::{lex, LexConfig, BASH, CMD, HEREDOC, POSIX_SPLIT, POWERSHELL};
 use pm_core::shell_read::{
-    git_bash_drive_path, git_prefilter_text, hidden_target_change, merge_shell_readings, normalize_line_continuations, normalize_path_notation,
-    persistent_cd_prefilter, shell_check, shell_segments, strip_heredoc_bodies, without_redirections, Operator, ShellGitInvocation,
-    ShellParseResult, Syntax,
+    git_bash_drive_path, hidden_target_change, normalize_line_continuations, normalize_path_notation,
+    shell_check, shell_segments, strip_heredoc_bodies, without_redirections, Operator, ShellGitInvocation,
+    Syntax,
 };
 use pm_core::shell_removal::{
-    file_removal_shape, indirect_file_removal_argvs, indirect_words, is_file_removal_word, protected_removal_kind, shell_file_removal_argv,
+    file_removal_shape, indirect_file_removal_argvs, protected_removal_kind, shell_file_removal_argv,
     shell_indirect_file_removal_argvs, shell_removal_calls, ProtectedKind, RemovalScope, RemovalShape,
 };
 use pm_pycompat::pyfnmatch::fnmatchcase;
@@ -25,10 +25,10 @@ use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use std::path::{Path, PathBuf};
 
 const FIXTURE: &str = include_str!("fixtures/shell_cases.hex");
-const BUNDLES: [&str; 22] = [
+const BUNDLES: [&str; 16] = [
     "read", "read_windows", "lex", "fnmatchcase", "drive", "unexpanded", "shell_check", "file_removal_shape", "protected_removal_kind",
-    "shell_removal_calls", "merge_shell_readings", "git_arguments", "option_given", "git_pathspecs", "forms", "git_writes_slot",
-    "guard_case_for", "guard_stop_reason", "grant_forgery_in_command", "tool_input_strings", "strongest_judgment", "session_task",
+    "shell_removal_calls", "git_arguments", "option_given",
+    "guard_case_for", "grant_forgery_in_command", "tool_input_strings", "session_task",
 ];
 
 fn unhex(text: &str) -> String {
@@ -159,11 +159,6 @@ fn invocation_json(call: &ShellGitInvocation) -> JValue {
     JValue::Arr(vec![s(call.cwd.to_string_lossy()), strings(&call.argv), b(call.certain), b(call.target_repo_certain)])
 }
 
-fn invocation(value: &JValue) -> ShellGitInvocation {
-    let items = list(value);
-    ShellGitInvocation { cwd: PathBuf::from(text(&items[0])), argv: texts(&items[1]), certain: flag(&items[2]), target_repo_certain: flag(&items[3]) }
-}
-
 // ── 판독 합본 ────────────────────────────────────────────────────────────
 
 fn command_parts(segment: &[String], os: Os) -> JValue {
@@ -184,24 +179,20 @@ fn command_parts(segment: &[String], os: Os) -> JValue {
     ])
 }
 
-/// 판독 합본의 앞 다섯 칸(heredoc 을 지운 글, 그 불확실, 줄 이음을 합친 글, 잔존 cd 앞 거르기, 앞 거르기 글의 삭제 낱말)과 합친 글.
-fn reading_head(command: &str, syntax: Syntax, os: Os) -> (Vec<JValue>, String) {
+/// 판독 합본의 앞 세 칸(heredoc 을 지운 글, 그 불확실, 줄 이음을 합친 글)과 합친 글.
+fn reading_head(command: &str, syntax: Syntax) -> (Vec<JValue>, String) {
     let (stripped, heredoc_uncertain) = strip_heredoc_bodies(command);
     let joined = normalize_line_continuations(&stripped, syntax);
-    let prefilter = git_prefilter_text(&joined);
-    let removal_words: Vec<String> = indirect_words(&prefilter).into_iter().filter(|word| is_file_removal_word(word, os)).collect();
     let head = vec![
         if stripped == command { JValue::Null } else { s(stripped.as_str()) },
         b(heredoc_uncertain),
         if joined == stripped { JValue::Null } else { s(joined.as_str()) },
-        b(persistent_cd_prefilter(&prefilter)),
-        strings(&removal_words),
     ];
     (head, joined)
 }
 
 fn reading(command: &str, syntax: Syntax, os: Os) -> JValue {
-    let (mut out, joined) = reading_head(command, syntax, os);
+    let (mut out, joined) = reading_head(command, syntax);
     match shell_segments(&joined, syntax) {
         None => out.extend([JValue::Null, argvs_json(indirect_file_removal_argvs(&joined, false, os))]),
         Some(read) => {
@@ -253,32 +244,6 @@ fn protected_kind(name: &str) -> ProtectedKind {
     }
 }
 
-fn parse_reading(value: &JValue) -> ShellParseResult {
-    let items = list(value);
-    let calls = |index: usize| list(&items[index]).iter().map(invocation).collect::<Vec<_>>();
-    ShellParseResult {
-        invocations: calls(0),
-        engine_invocations: calls(1),
-        removal_invocations: calls(2),
-        pm_runs: Vec::new(),
-        persistent_cd: flag(&items[3]),
-        uncertain: flag(&items[4]),
-        reason: text(&items[5]),
-    }
-}
-
-fn reading_json(result: &ShellParseResult) -> JValue {
-    let calls = |found: &[ShellGitInvocation]| JValue::Arr(found.iter().map(invocation_json).collect());
-    JValue::Arr(vec![
-        calls(&result.invocations),
-        calls(&result.engine_invocations),
-        calls(&result.removal_invocations),
-        b(result.persistent_cd),
-        b(result.uncertain),
-        s(result.reason.as_str()),
-    ])
-}
-
 fn git_arguments_json(arguments: &git::GitArguments) -> JValue {
     JValue::Arr(vec![
         JValue::Arr(arguments.options.iter().map(|(name, given)| JValue::Arr(vec![s(name.as_str()), opt(given.clone(), s)])).collect()),
@@ -290,8 +255,6 @@ fn git_arguments_json(arguments: &git::GitArguments) -> JValue {
 fn guard_case(name: &str) -> GuardCase {
     [
         GuardCase::FolderUnknown,
-        GuardCase::LiteralArguments,
-        GuardCase::BranchCreate,
         GuardCase::SlotRemove,
         GuardCase::AskUser,
         GuardCase::GrantForgery,
@@ -305,56 +268,14 @@ fn guard_case(name: &str) -> GuardCase {
     .unwrap_or_else(|| panic!("모르는 거부 경우 {name}"))
 }
 
-fn identity(name: &str) -> Identity {
-    [Identity::Slot, Identity::Worktree, Identity::SharedRepo, Identity::PmHome, Identity::Foreign, Identity::NonRepo]
-        .into_iter()
-        .find(|identity| identity.as_str() == name)
-        .unwrap_or_else(|| panic!("모르는 정체 {name}"))
-}
-
-fn verdict(name: &str) -> Verdict {
-    [Verdict::Ok, Verdict::Warn, Verdict::Deny].into_iter().find(|verdict| verdict.as_str() == name).unwrap_or_else(|| panic!("모르는 판정 {name}"))
-}
-
-fn judgment(value: &JValue) -> Judgment {
-    Judgment {
-        verdict: verdict(&text(value.get("verdict").expect("verdict"))),
-        cwd_identity: identity(&text(value.get("cwd_identity").expect("cwd_identity"))),
-        destructive: value.get("code").is_some(),
-        case: value.get("case").map(|case| guard_case(&text(case))),
-        reason: text(value.get("reason").expect("reason")),
-    }
-}
-
-/// Python 판 판정 dict 꼴(키 차례 verdict, cwd_identity, code, case, reason).
+/// Python 판 판정 dict 꼴(키 차례 verdict, case, reason).
 fn judgment_pairs(judgment: &Judgment) -> Vec<(String, JValue)> {
-    let mut pairs = vec![("verdict".to_string(), s(judgment.verdict.as_str())), ("cwd_identity".to_string(), s(judgment.cwd_identity.as_str()))];
-    if judgment.destructive {
-        pairs.push(("code".into(), s(git::DESTRUCTIVE_DENY_CODE)));
-    }
+    let mut pairs = vec![("verdict".to_string(), s(judgment.verdict.as_str()))];
     if let Some(case) = judgment.case {
         pairs.push(("case".into(), s(case.as_str())));
     }
     pairs.push(("reason".into(), s(judgment.reason.as_str())));
     pairs
-}
-
-type Form = fn(&[String]) -> Option<git::DestructiveForm>;
-
-fn form(name: &str) -> Option<Form> {
-    Some(match name {
-        "branch_form" => git::branch_form,
-        "reset_form" => git::reset_form,
-        "restore_form" => git::restore_form,
-        "clean_form" => git::clean_form,
-        "stash_form" => git::stash_form,
-        "push_form" => git::push_form,
-        "update_ref_form" => git::update_ref_form,
-        "symbolic_ref_form" => git::symbolic_ref_form,
-        "checkout_index_form" => git::checkout_index_form,
-        "read_tree_form" => git::read_tree_form,
-        _ => return None,
-    })
 }
 
 /// 줄 하나의 Rust 결과. 모르는 묶음·이름이면 None.
@@ -363,8 +284,8 @@ fn rust_result(row: &Row) -> Option<JValue> {
     Some(match (row.bundle.as_str(), row.name.as_str()) {
         ("read", "shell_read") => reading(&text(&a[0]), syntax(&text(&a[1])), Os::Other),
         ("read_windows", "shell_read") => reading(&text(&a[0]), syntax(&text(&a[1])), Os::Windows),
-        ("read", "shell_read_head") => value(JValue::Arr(reading_head(&text(&a[0]), syntax(&text(&a[1])), Os::Other).0)),
-        ("read_windows", "shell_read_head") => value(JValue::Arr(reading_head(&text(&a[0]), syntax(&text(&a[1])), Os::Windows).0)),
+        ("read", "shell_read_head") => value(JValue::Arr(reading_head(&text(&a[0]), syntax(&text(&a[1]))).0)),
+        ("read_windows", "shell_read_head") => value(JValue::Arr(reading_head(&text(&a[0]), syntax(&text(&a[1]))).0)),
         ("lex", "lex") => match lex(&text(&a[0]), lex_config(&text(&a[1]))) {
             Ok(tokens) => value(JValue::Arr(tokens.into_iter().map(|token| s(token.text)).collect())),
             Err(error) => raised("값 오류", error.to_string()),
@@ -382,11 +303,6 @@ fn rust_result(row: &Row) -> Option<JValue> {
         ("shell_removal_calls", "shell_removal_calls") => {
             let repos: Vec<PathBuf> = texts(&a[0]).into_iter().map(PathBuf::from).collect();
             value(JValue::Arr(shell_removal_calls(&repos, flag(&a[1]), &texts(&a[2]), Os::Other).iter().map(invocation_json).collect()))
-        }
-        ("merge_shell_readings", "merge_shell_readings") => {
-            let mut readings = list(&a[0]).iter().map(parse_reading);
-            let first = readings.next().expect("첫 읽기");
-            value(reading_json(&merge_shell_readings(first, readings.collect())))
         }
         ("git_arguments", "git_arguments") => {
             let long = texts(&a[2]);
@@ -406,29 +322,11 @@ fn rust_result(row: &Row) -> Option<JValue> {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             value(b(git::option_given(&arguments, &names)))
         }
-        ("git_pathspecs", "git_pathspecs") => value(strings(&git::git_pathspecs(&text(&a[0]), &texts(&a[1])))),
-        ("forms", name) => value(opt(form(name)?(&texts(&a[0])), |found| JValue::Arr(vec![s(found.label), s(found.case.as_str())]))),
-        ("git_writes_slot", "git_writes_slot") => value(b(git::git_writes_slot(&text(&a[0]), &texts(&a[1])))),
         ("guard_case_for", "guard_case_for") => value(s(guard_case(&text(&a[0])).for_thread(flag(&a[1])).as_str())),
-        ("guard_stop_reason", "guard_stop_reason") => {
-            let cases: Vec<GuardCase> = texts(&a[0]).iter().map(|case| guard_case(case)).collect();
-            value(s(git::guard_stop_reason(&cases, &text(&a[1]), flag(&a[2]), &texts(&a[3]))))
-        }
         ("grant_forgery_in_command", "grant_forgery_in_command") => {
             value(opt(git::grant_forgery_in_command(&text(&a[0])), |found| JValue::Obj(judgment_pairs(&found))))
         }
         ("tool_input_strings", "tool_input_strings") => value(strings(&git::tool_input_strings(&a[0]))),
-        ("strongest_judgment", "strongest_judgment") => {
-            let judgments: Vec<Judgment> = list(&a[0]).iter().map(judgment).collect();
-            match git::strongest_judgment(&judgments) {
-                Some(found) => {
-                    let mut pairs = judgment_pairs(&found);
-                    pairs.sort_by(|left, right| left.0.cmp(&right.0));
-                    value(JValue::Arr(pairs.into_iter().map(|(key, item)| JValue::Arr(vec![s(key), item])).collect()))
-                }
-                None => raised("값 오류", "max() iterable argument is empty"),
-            }
-        }
         ("session_task", "session_task") => {
             let session = a[1].as_str();
             value(match session_task(list(&a[0]), session) {
@@ -472,17 +370,13 @@ bundle_tests! {
     file_removal_shape_matches_python => "file_removal_shape",
     protected_removal_kind_matches_python => "protected_removal_kind",
     shell_removal_calls_matches_python => "shell_removal_calls",
-    merge_shell_readings_matches_python => "merge_shell_readings",
     git_arguments_matches_python => "git_arguments",
     option_given_matches_python => "option_given",
-    git_pathspecs_matches_python => "git_pathspecs",
-    forms_match_python => "forms",
-    git_writes_slot_matches_python => "git_writes_slot",
+
+
     guard_case_for_matches_python => "guard_case_for",
-    guard_stop_reason_matches_python => "guard_stop_reason",
     grant_forgery_in_command_matches_python => "grant_forgery_in_command",
     tool_input_strings_match_python => "tool_input_strings",
-    strongest_judgment_matches_python => "strongest_judgment",
     session_task_matches_python => "session_task",
 }
 

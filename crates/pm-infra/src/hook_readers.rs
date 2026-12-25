@@ -211,6 +211,24 @@ pub fn typed_by_a_person(path: &Path, from: u64, wanted: impl Fn(&str) -> bool) 
     Ok(None)
 }
 
+/// Codex 대화 기록에서 이 턴을 시작한 것(`user`, `queue`, `exec`). 턴의 시작 줄은 입력 훅이 돌 때 이미 적혀 있다. 줄이 없으면 None 이다.
+pub fn codex_turn_trigger(path: &Path, turn: &str) -> Result<Option<String>, EngineError> {
+    let Some(mut file) = open_record(path)? else { return Ok(None) };
+    let mut found = None;
+    reverse_lines(&mut file, path, |raw| {
+        let entry = std::str::from_utf8(raw).ok().filter(|line| line.contains("task_started")).and_then(json_object);
+        let started = entry.as_ref().and_then(|entry| entry.get("payload")).filter(|payload| {
+            let text = |key: &str| payload.get(key).and_then(JValue::as_str);
+            text("type") == Some("task_started") && text("turn_id") == Some(turn)
+        });
+        if let Some(started) = started {
+            found = Some(started.get("turn_attribution").and_then(|from| from.get("turn_trigger")).and_then(JValue::as_str).unwrap_or_default().to_string());
+        }
+        Ok(found.is_none())
+    })?;
+    Ok(found)
+}
+
 /// rollout 한 줄이 token_count 면 `info.last_token_usage.input_tokens`(음수·불·정수 아님은 None).
 fn rollout_input_tokens(raw: &[u8]) -> Option<i128> {
     let text = std::str::from_utf8(raw).ok()?;

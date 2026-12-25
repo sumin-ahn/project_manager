@@ -68,7 +68,7 @@ fn denials_warnings_and_grants() {
     assert_ne!(prompt(&lab, PM, PM, &grant_line(&denial, "")), "");
 
     lab.opencode_context(PM);
-    assert_eq!(shell_in(&lab, PM, PM, &lab.home, "git push origin main"), "");
+    assert_eq!(shell_in(&lab, PM, PM, &lab.home, "git -C $WHERE push origin main"), "");
     let warned = lab.opencode_context(PM);
     assert!(warned.contains("[git-check/warn] "), "{warned}");
     assert_eq!(lab.opencode_context(PM), "");

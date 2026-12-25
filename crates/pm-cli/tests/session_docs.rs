@@ -73,7 +73,7 @@ fn the_close_hands_lessons_to_the_module_session() {
     assert!(copy.exists(), "리뷰를 맡길 때 꺼내 둔 사본");
     let out = finish_as_shown(&lab, &IDS);
     let (closed, after) = out.split_once("배운 점 반영을 맡김: ").unwrap_or_else(|| panic!("{out}"));
-    assert!(after.starts_with(&format!("developer-order ← {doc} (1건, 메시지 ")) && after.contains("[완료] C-coupon 종결 완료.") && !closed.contains("종결 완료."), "{out}");
+    assert!(after.starts_with(&format!("developer-order ← {doc} (1건, 메시지 ")) && closed.contains("C-coupon 을 닫았다\n"), "{out}");
     assert!(out.contains("리뷰가 틀렸다고 적어 맡기지 않은 배운 점 1건: T-0001/02-code-reviewer.md\n"), "{out}");
     assert!(!copy.exists(), "종결이 시험 사본을 지운다");
     let work = lab.row("developer-order").work;
@@ -165,7 +165,7 @@ fn lessons_that_cannot_be_handed_over_are_named() {
     lab.fail_harness("bg", Some("한도 초과"));
     let out = finish_as_shown(&lab, &IDS);
     assert!(out.contains(&format!("배운 점을 맡기지 못함: developer-order ← {doc} (")) && out.contains("). T-0001/01-developer.md 에 남아 있다\n"), "{out}");
-    assert!(out.contains("[완료]"), "{out}");
+    assert!(out.contains("C-coupon 을 닫았다\n"), "{out}");
     assert!(lab.records().named("main", "developer-order").is_none_or(|row| row.work.is_empty()), "{}", lab.slots.leases());
 }
 
@@ -206,28 +206,21 @@ fn other_documents_go_to_the_general_developer() {
     assert!(lab.row("developer").work.is_empty());
 }
 
-/// 종결을 다시 불러도 배운 점은 한 번만 맡긴다. 도중에 멈춘 종결을 이어서 부르면 앞에서 완료로 옮긴 티켓의 것도 맡긴다.
+/// 종결을 다시 불러도 배운 점은 한 번만 맡긴다.
 #[test]
 fn a_repeated_close_hands_lessons_over_once() {
     let lab = SessionLab::new("docs-again");
     let doc = lab.module("order", &["a/**"], &[], "");
     reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
     closable(&lab);
-    let close = || lab.shell(PM_SESSION, &format!("pm finish --cluster {CLUSTER} --task main"));
+    let close = || lab.shell(PM_SESSION, &format!("pm finish --cluster {CLUSTER} --task main --why '까닭'"));
     let handed = || handed(&lab).len();
-    let hook = lab.git_hook("pre-merge-commit", "exit 1\n");
     let done = || lab.board().join("tickets/done/T-0001-x.md").exists();
+    let stray = lab.slots.tmp.0.join("integration/stray.txt");
+    std::fs::write(&stray, "s\n").unwrap();
     close().exits(1);
     assert_eq!((done(), handed()), (false, 0), "합치지 못하면 완료로 옮기지 않는다");
-    std::fs::remove_file(&hook).unwrap();
-    lab.slots.git(&lab.slots.tmp.0.join("integration"), &["reset", "-q", "--hard"]);
-    // 완료로 적은 뒤 PM 홈 커밋에서 멈춘다.
-    let hook = lab.home.join(".git/hooks/commit-msg");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    crate::common::fake_exec::write_executable(&hook, "#!/bin/sh\nexit 1\n".to_string());
-    close().exits(1);
-    assert_eq!((done(), handed()), (true, 0));
-    std::fs::remove_file(&hook).unwrap();
+    std::fs::remove_file(&stray).unwrap();
     let out = close().exits(0);
     assert!(out.contains(&format!("배운 점 반영을 맡김: developer-order ← {doc} (1건")), "{out}");
     let out = close().exits(0);
@@ -237,8 +230,7 @@ fn a_repeated_close_hands_lessons_over_once() {
 
 /// 종결 줄을 부를 수 있게 통합 브랜치의 작업 폴더를 두고 완료 조건을 채운다.
 fn closable(lab: &SessionLab) {
-    let integration = lab.slots.tmp.0.join("integration").display().to_string();
-    lab.slots.git(&lab.slot(), &["worktree", "add", "-q", &integration, "main"]);
+    lab.open_integration();
     for id in IDS {
         let path = lab.board().join(format!("tickets/claimed/{id}-x.md"));
         let text = std::fs::read_to_string(&path).unwrap();
@@ -251,35 +243,16 @@ fn handed(lab: &SessionLab) -> Vec<String> {
     lab.mails().into_iter().filter(|mail| mail.text.contains("칸의 사실")).map(|mail| mail.to_name).collect()
 }
 
-/// PM 홈 커밋이 실패한 뒤 PM 이 log 를 먼저 커밋해도, 다시 부른 종결이 배운 점을 맡긴다.
-#[test]
-fn a_log_committed_first_does_not_lose_lessons() {
-    let lab = SessionLab::new("docs-early-log");
-    lab.module("order", &["a/**"], &[], "");
-    reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
-    closable(&lab);
-    let close = || lab.shell(PM_SESSION, &format!("pm finish --cluster {CLUSTER} --task main"));
-    let hook = lab.home.join(".git/hooks/commit-msg");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    crate::common::fake_exec::write_executable(&hook, "#!/bin/sh\nexit 1\n".to_string());
-    close().exits(1);
-    assert!(handed(&lab).is_empty());
-    std::fs::remove_file(&hook).unwrap();
-    lab.slots.git(&lab.home, &["commit", "-q", "-m", "PM 의 글", "--", ".project_manager/wiki/log/current.md"]);
-    close().ok();
-    assert_eq!(handed(&lab), ["developer-order"]);
-}
-
-/// PM 홈 커밋 뒤에 멈춘 종결을 다시 부르면 맡긴 편지가 없는 배운 점을 맡긴다. 받는 세션이 둘이면 못 받은 쪽에만 맡긴다. 모두 맡겼으면 다시
+/// 기록 뒤에 멈춘 종결을 다시 부르면 맡긴 편지가 없는 배운 점을 맡긴다. 받는 세션이 둘이면 못 받은 쪽에만 맡긴다. 모두 맡겼으면 다시
 /// 맡기지 않는다.
 #[test]
-fn a_close_stopped_after_the_home_commit_hands_the_rest() {
+fn a_close_stopped_after_the_record_hands_the_rest() {
     let lab = SessionLab::new("docs-late-stop");
     lab.module("order", &["a/**"], &[], "");
     lab.doc("general", "type: guide\ncovers: [a/**]\n", "");
     reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
     closable(&lab);
-    let close = || lab.shell(PM_SESSION, &format!("pm finish --cluster {CLUSTER} --task main")).exits(0);
+    let close = || lab.shell(PM_SESSION, &format!("pm finish --cluster {CLUSTER} --task main --why '까닭'")).exits(0);
     close();
     let both = handed(&lab);
     assert_eq!(both.len(), 2, "{both:?}");

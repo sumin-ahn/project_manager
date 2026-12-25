@@ -126,7 +126,7 @@ impl Adopter {
     }
 
     fn finish(&self, tid: &str) -> Run {
-        self.pm(&["finish", tid, "--task", TASK])
+        self.pm(&["finish", tid, "--task", TASK, "--why", "첫 티켓을 끝낸다"])
     }
 
     fn tickets_in(&self, status: &str) -> BTreeSet<String> {
@@ -223,21 +223,15 @@ fn assert_code_change_lands(home: &Adopter, tid: &str, number: usize) {
     assert_eq!(home.tickets_in("done"), home.file_name_of(tid));
 }
 
-/// 폴더가 하나면 통합 브랜치를 든 폴더가 없어 코드 변경의 종결이 1 이고 아무것도 쓰지 않는다. 폴더를 하나 더 빌리면 합쳐진다. 빌릴 폴더가 없을 때의
-/// 출력이 만드는 명령을 준다.
+/// 통합 브랜치를 든 폴더가 없어도 폴더 하나로 종결한다. 폴더를 하나 더 빌려도 같다. 빌릴 폴더가 없을 때의 출력이 만드는 명령을 준다.
 #[test]
-fn one_folder_code_change_borrows_second_folder() {
+fn one_folder_is_enough_and_a_second_can_be_borrowed() {
     let one = Adopter::ready("cf-one", "claude", 1);
     let tid = created_ticket_id(&one.new_ticket("probe", &[]));
     one.fill_ticket(&tid, &["probe.txt"]);
     one.cluster(&tid, &[]);
     one.promote_and_claim(&tid, &[]);
-    assert_eq!(one.switch("work/adopter_1").code, 0);
-    one.write_and_commit(&rel(&one.home, "work/adopter_1"), "probe.txt", "hello\n");
-    one.check_dod(&tid);
-    let blocked = one.finish(&tid);
-    assert!(blocked.code == 1 && blocked.err.contains("체크아웃한 작업 트리를 찾지 못했다"), "{}", blocked.err);
-    assert_eq!(one.tickets_in("claimed"), one.file_name_of(&tid));
+    assert_code_change_lands(&one, &tid, 1);
 
     let two = Adopter::ready("cf-two", "claude", 1);
     let repo = two.name.clone();
@@ -345,7 +339,7 @@ fn multirepo_one_folder_each_closes_first_ticket() {
     let wrong = home.switch(&format!("work/{other}_1"));
     assert!(wrong.code == 1 && wrong.err.contains("지정한 브랜치가 없다"), "{}\n{}", wrong.out, wrong.err);
     let early = home.finish(&tid);
-    assert!(early.code == 1 && early.err.contains("작업 트리 해소"), "{early:?}");
+    assert!(early.code == 1 && early.err.contains("체크아웃한 작업 트리가 없다"), "{early:?}");
     assert_eq!(home.switch(&format!("work/{repo}_1")).code, 0);
     home.check_dod(&tid);
     let finished = home.finish(&tid);

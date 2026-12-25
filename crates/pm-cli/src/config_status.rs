@@ -356,9 +356,9 @@ fn status_text(ctx: &Ctx, command_name: &str) -> Result<Exit, PmError> {
         }
         for line in [
             "  복구:",
-            "    - orphan worktree(git 측·disk 에 존재·작업 있을 수 있음) → 확인 후 `git -C .repos/<repo>.git worktree remove <경로>` 로 사용자가 삭제(위임 원칙).",
+            "    - orphan worktree(git 측·disk 에 존재·작업 있을 수 있음) → 확인 후 사용자의 승인을 받아 `pm config worktree remove work/<저장소>_<N> --user-ack work/<저장소>_<N>`.",
             "    - stale/incomplete 중 worktree dir 이 사라진 dangling 기록 항목 → `pm config worktree prune-stale`(안전·이미 없는 worktree 의 기록만 정리).",
-            "    - incomplete 인데 worktree 가 남아있으면 위 `git worktree remove` 후 prune-stale.",
+            "    - incomplete 인데 worktree 가 남아있으면 위의 `pm config worktree remove`.",
         ] {
             ctx.out.line(line);
         }
@@ -860,7 +860,7 @@ mod tests {
     }
 
     fn add_slot(home: &TestHome, readonly: bool) {
-        let args = WorktreeAddArgs { repo: "code".into(), readonly, task: None, user_ack: Some("code".into()), folders: None };
+        let args = WorktreeAddArgs { repo: "code".into(), readonly, task: None, user_ack: Some("code".into()), folders: None, branch: None };
         let real = RealGit::new(&home.env).unwrap();
         assert_eq!(worktree_add(&home.ctx(&real), &args).unwrap(), Exit::Success);
         home.take();
@@ -868,7 +868,7 @@ mod tests {
 
     fn lease_to(home: &TestHome, task: &str) {
         let real = RealGit::new(&home.env).unwrap();
-        assert_eq!(alloc(&home.ctx(&real), "code", task, None).unwrap(), Exit::Success);
+        assert_eq!(alloc(&home.ctx(&real), "code", task, None, None).unwrap(), Exit::Success);
         home.take();
     }
 
@@ -1270,7 +1270,7 @@ mod tests {
         assert_eq!(err, "[중단] --with-adapters 은 `--json` 과 함께만 쓴다 — 텍스트 출력에는 그 절이 없다. `pm config status --json --with-adapters` 로 다시 실행하라.\n");
         let (code, out, err) = run_adapters(true);
         assert_eq!((code.as_str(), out.as_str()), ("1", ""));
-        assert_eq!(err, format!("[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {}. git 이 추적하는 파일이므로 git 에서 되살린 뒤 같은 명령을 다시 실행한다 (예: git checkout HEAD -- .project_manager/install.json). 1.x 에서 올리다 멈춘 홈이면 pm update 를 다시 실행한다\n", display(&home.home.root)));
+        assert_eq!(err, format!("[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {}. git 이 추적하는 파일이므로 사용자가 터미널에서 git 으로 되살린 뒤 같은 명령을 다시 실행한다 (예: git checkout HEAD -- .project_manager/install.json). 1.x 에서 올리다 멈춘 홈이면 pm update 를 다시 실행한다\n", display(&home.home.root)));
         home.write(".project_manager/install.json", "{\"harnesses\": [\"zzz\", \"claude\"]}\n");
         home.write(".claude/settings.json", "{\"env\": {}}\n");
         home.write("CLAUDE.md", "x\n");
@@ -1487,7 +1487,7 @@ mod tests {
     fn repo_reads_stay_per_repo() {
         let home = slot_home(1);
         home.registered("lib");
-        let args = WorktreeAddArgs { repo: "lib".into(), readonly: false, task: None, user_ack: Some("lib".into()), folders: None };
+        let args = WorktreeAddArgs { repo: "lib".into(), readonly: false, task: None, user_ack: Some("lib".into()), folders: None, branch: None };
         let real = RealGit::new(&home.env).unwrap();
         assert_eq!(worktree_add(&home.ctx(&real), &args).unwrap(), Exit::Success);
         home.take();
@@ -1532,7 +1532,7 @@ mod tests {
         let real = RealGit::new(&home.env).unwrap();
         let args = crate::config_cli::RepoAddArgs { name: "code".into(), git: Some(remote), owner: None, user: None, base: None, protected: None };
         crate::config_repo::repo_add(&home.ctx(&real), &args).unwrap();
-        let args = WorktreeAddArgs { repo: "code".into(), readonly: false, task: None, user_ack: Some("code".into()), folders: Some("a,한글 폴더".into()) };
+        let args = WorktreeAddArgs { repo: "code".into(), readonly: false, task: None, user_ack: Some("code".into()), folders: Some("a,한글 폴더".into()), branch: None };
         assert_eq!(worktree_add(&home.ctx(&real), &args).unwrap(), Exit::Success);
         home.take();
         let document = document(&home);

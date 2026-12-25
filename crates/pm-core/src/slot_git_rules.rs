@@ -351,7 +351,7 @@ pub fn config_bool(key: &str, code: i32, stdout: &str, received: &str, target: &
 pub fn not_cone_refused(slot: &str) -> SlotFoldersRefused {
     SlotFoldersRefused::new(
         slot,
-        "cone 이 아닌 폴더 제한(패턴 지정)이라 폴더 목록으로 보고하지 않는다. 슬롯에서 \
+        "cone 이 아닌 폴더 제한(패턴 지정)이라 폴더 목록으로 보고하지 않는다. 사용자가 터미널에서, 슬롯 안에서 \
          `git sparse-checkout set --cone <폴더…>` 로 바꾸거나 `git sparse-checkout disable` 로 푼다",
     )
 }

@@ -127,7 +127,7 @@ pub enum Want<'a> {
 }
 
 /// 통합 브랜치의 이름들. 저장소의 `base` 칸과 묶음 기록의 `base_branch` 다.
-fn integration_branches(ctx: &Ctx, repo: &str) -> Result<Vec<String>, PmError> {
+pub(crate) fn integration_branches(ctx: &Ctx, repo: &str) -> Result<Vec<String>, PmError> {
     let mut names: Vec<String> = repo_base(&ctx.home, repo)?.into_iter().collect();
     let clusters = all_clusters_strict(&ctx.home, ctx.out)?.map_err(|problem| PmError::Reject(format!("멈춤: {problem}")))?;
     for base in clusters.iter().filter_map(|record| record.get("base_branch").and_then(Value::as_str)).map(str::trim) {
@@ -498,7 +498,7 @@ pub fn stops(ctx: &Ctx, site: &Site, version: &str, line: &str, seen: &Seen, aga
     }
     let changed: Vec<String> = slot_changes(ctx.git, &site.tree)?.into_iter().map(|change| change.path).collect();
     if !changed.is_empty() {
-        found.push(Stop::new(format!("{} 에 커밋하지 않은 변경이 있다: {}", site.slot, listed(&changed)), &["커밋하거나 되돌린다"]));
+        found.push(Stop::new(format!("{} 에 커밋하지 않은 변경이 있다: {}", site.slot, listed(&changed)), &["고친 세션이 `pm session submit` 으로 내거나 되돌린다"]));
     }
     if let Some(tag) = &seen.tag {
         let ours = is_release(&git, tag, version)?;
@@ -543,7 +543,7 @@ pub fn catch_up(ctx: &Ctx, site: &Site, again: bool) -> Result<Result<String, St
     // 잠금을 기다리는 동안 다른 일이 고쳤을 수 있다.
     let changed: Vec<String> = slot_changes(ctx.git, &site.tree)?.into_iter().map(|change| change.path).collect();
     if !changed.is_empty() {
-        return Ok(Err(Stop::new(format!("{} 에 커밋하지 않은 변경이 있다: {}", site.slot, listed(&changed)), &["커밋하거나 되돌린다"])));
+        return Ok(Err(Stop::new(format!("{} 에 커밋하지 않은 변경이 있다: {}", site.slot, listed(&changed)), &["고친 세션이 `pm session submit` 으로 내거나 되돌린다"])));
     }
     let before = site.head(ctx)?;
     let others = site.targets.iter().filter(|name| again && **name != site.branch);

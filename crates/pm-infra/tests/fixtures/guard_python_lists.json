@@ -757,7 +757,7 @@
   [
    "home",
    "(cd work && rm -rf product_1)",
-   "대상 폴더를 절대경로로 적어 다시 실행한다(git 은 `git -C <절대경로> …`)."
+   "사용자에게 슬롯 제거 승인을 묻고, 승인하면 `pm config worktree remove <slot> --user-ack <slot>` 로 지운다."
   ],
   [
    "home",

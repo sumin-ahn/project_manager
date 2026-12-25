@@ -9,8 +9,8 @@ use crate::ctx::Ctx;
 use crate::ctx_hooks::{claim_notice, context_status, judge_context, recall_principles, reset_principles, CtxDecision, NoticeClaim};
 use crate::delegate_channel_hook::{claude_delegate_hook, codex_pretooluse, codex_subagent_start, read_hook_object};
 use crate::fs::utf8_error_message;
-use crate::guard::{forged_tool_input, hidden_round_refusal, judge_git_check_command, judge_tool_input, record_git_grants, GrantError, GuardSite, Judgment, ShellName};
-use crate::hook_readers::{claude_transcript_reading, codex_rollout_tokens, statusline_tokens, TranscriptReading};
+use crate::guard::{forged_tool_input, hidden_round_refusal, judge_git_check_command, judge_tool_input, record_git_grants, GrantError, GuardSite, NOT_FOUND, NOT_TYPED, TYPE_IN_TERMINAL, Judgment, ShellName};
+use crate::hook_readers::{codex_turn_trigger, claude_transcript_reading, codex_rollout_tokens, statusline_tokens, TranscriptReading};
 use crate::paths::display;
 use crate::pool_store::read_records;
 use crate::session_notes::{leave, take, Note};
@@ -157,7 +157,7 @@ fn claude_tool_judgment(ctx: &Ctx, payload: &JValue) -> Result<Option<JValue>, P
     if let Some(forged) = forged_tool_input(&others) {
         return Ok(output_of(&forged));
     }
-    Ok(output_of(&judge_git_check_command(ctx, &site, command, shell, !session.is_empty())?))
+    Ok(output_of(&judge_git_check_command(ctx, &site, command, shell)?))
 }
 
 fn output_of(judgment: &Judgment) -> Option<JValue> {
@@ -337,6 +337,9 @@ pub fn claude_statusline(ctx: &Ctx, payload: &JValue) -> Result<String, PmError>
     })
 }
 
+/// 사람이 입력창에 적은 글로 시작한 Codex 턴의 값.
+const CODEX_USER_TURN: &str = "user";
+
 // ── Codex ────────────────────────────────────────────────────────────────
 
 /// 기능 하나의 답. `Err` 는 부르는 쪽이 기능 id 를 주체로 한 실패 응답으로 바꾼다. 부작용 기능은 성공이면 `{}` 다.
@@ -370,6 +373,41 @@ pub fn codex_feature_answer(ctx: &Ctx, feature: &CodexFeature, payload: &JValue)
         FeatureKind::SessionNote => codex_session_note(ctx, payload),
         FeatureKind::SessionSeen => codex_session_seen(ctx, payload),
         FeatureKind::GitCheck => codex_git_check(ctx, payload),
+        FeatureKind::GitGrant => codex_grant_prompt(ctx, payload),
+    }
+}
+
+/// 사용자의 턴에 온 1회 허용 줄을 기록한다. 훅의 입력에는 출처가 없어, 대화 기록에서 이 턴을 시작한 것이 사람의 입력인지 본다. 허용을 기록하지 못하면
+/// 입력을 막지 않고 까닭을 알린다.
+fn codex_grant_prompt(ctx: &Ctx, payload: &JValue) -> Result<JValue, PmError> {
+    let text = |key: &str| payload.get(key).and_then(JValue::as_str).filter(|text| !text.is_empty());
+    let Some(prompt) = text("prompt").filter(|prompt| GRANT_MARKER.is_match(prompt) && !codex_is_subagent(payload)) else { return Ok(JValue::Obj(Vec::new())) };
+    let told = |message: &str| Ok(pm_core::hook_rules::with_system_message(None, message));
+    let session = hook_session(payload);
+    if let Some(role) = read_records(&ctx.home).map_err(EngineError::from)?.by_session(session).filter(|row| !row.is_pm()) {
+        return told(&role_grant_text(&role.task, &role.name));
+    }
+    let trigger = match text("transcript_path").zip(text("turn_id")) {
+        Some((path, turn)) => codex_turn_trigger(Path::new(path), turn),
+        None => Ok(None),
+    };
+    let unproven = match trigger {
+        Ok(Some(trigger)) if trigger == CODEX_USER_TURN => None,
+        Ok(Some(_)) => Some(NOT_TYPED.to_string()),
+        Ok(None) => Some(NOT_FOUND.to_string()),
+        Err(error) => Some(format!("대화 기록을 읽지 못했다({})", error.detail)),
+    };
+    if let Some(why) = unproven {
+        return told(&format!("{why}. {TYPE_IN_TERMINAL}"));
+    }
+    let cwd = cwd_or_root(ctx, payload);
+    let passwd = SystemPasswd;
+    let site = site("codex", payload, session, Path::new(&cwd), true, &passwd);
+    match record_git_grants(ctx, &site, prompt, None) {
+        Ok(granted) if granted.is_empty() => Ok(JValue::Obj(Vec::new())),
+        Ok(granted) => Ok(additional_context_envelope(USER_PROMPT_SUBMIT, &pm_core::hook_rules::grant_notice_text(&cwd, &granted))),
+        Err(GrantError::Rejected(refusal)) => told(&pm_core::hook_rules::grant_refusal_text(&refusal)),
+        Err(GrantError::Engine(error)) => Err(error.into()),
     }
 }
 
@@ -483,7 +521,7 @@ fn codex_git_check(ctx: &Ctx, payload: &JValue) -> Result<JValue, PmError> {
         }
         // Codex 훅 입력에는 셸이 없다 — Windows 는 어느 셸이 돌릴지 몰라 unknown, 그 밖은 bash 문법 셸.
         let shell = if Os::CURRENT == Os::Windows { ShellName::Unknown } else { ShellName::Bash };
-        judge_git_check_command(ctx, &site, command, shell, false)?
+        judge_git_check_command(ctx, &site, command, shell)?
     };
     let envelope = codex_git_check_envelope(judgment.verdict.as_str(), &judgment.reason);
     if judgment.verdict.as_str() == "warn" && claim_notice(&ctx.home, session, &format!("[git-check/warn] {}", judgment.reason)) == NoticeClaim::Seen {

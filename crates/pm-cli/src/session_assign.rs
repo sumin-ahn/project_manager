@@ -5,7 +5,7 @@
 use crate::assign_plan::{ack_problem, launch_unit, plan_assign, plan_launch, slot_error, Plan, PlannedRound, PlannedTicket, Request, CLAIMED, DRAFT};
 use crate::board_new::{promote_edit, promote_problems};
 use crate::board_ticket::{claim_edit, claim_problems};
-use crate::session_cmd::{interrupt_guard, is_target, not_shared, problem_text, reach_note, registered, stop, stop_if_any, wake_or_reason, watch_over, Unreached};
+use crate::session_cmd::{interrupt_guard, is_target, not_shared, problem_text, reach_note, registered, stop, stop_if_any, tmp_folder_line, wake_or_reason, watch_over, Unreached};
 use crate::session_submit::lesson_counts;
 use crate::text_arg::read_text_arg;
 use pm_core::exit::{EngineError, Exit, PmError};
@@ -20,10 +20,10 @@ use pm_infra::ctx::Ctx;
 use pm_infra::doc_affected::pages_for_work;
 use pm_infra::doc_page_store::{load_pages, module_docs, page_shown};
 use pm_infra::freshness_lint::DocCtx;
-use pm_infra::fs::{exclusive_file_lock_interruptible, DEFAULT_LOCK_MODE};
+use pm_infra::fs::{exclusive_file_lock_interruptible, FsError, DEFAULT_LOCK_MODE};
 use pm_infra::git::{called_process_error, BOARD_GIT_TIMEOUT};
 use pm_infra::lease_store::read_lease_rows_once;
-use pm_infra::paths::{assign_lock_file, domain_dir, slot_path};
+use pm_infra::paths::{assign_lock_file, domain_dir, slot_path, ticket_tmp_dir};
 use pm_infra::pool_store::{edit_records, read_records, Records};
 use pm_infra::process::InterruptGuard;
 use pm_infra::record_push::{push_record, Edits, Place, Planned};
@@ -693,6 +693,10 @@ fn pct_text(pct: Option<i64>) -> String {
 
 fn assign_lines(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], recorded: &Recorded, reached: bool) -> Result<(), PmError> {
     let configured = values_text(&plan.values.harness, plan.values.model.as_deref(), plan.values.reasoning.as_deref());
+    for ticket in &plan.tickets {
+        let folder = ticket_tmp_dir(&ctx.home, &ticket.id);
+        std::fs::create_dir_all(&folder).map_err(|error| EngineError::from(FsError::io(error, &folder)))?;
+    }
     if !reached && recorded.launch.is_some() {
         return Ok(());
     }
@@ -709,6 +713,9 @@ fn assign_lines(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], reco
     if let Some(slot) = &plan.slot {
         let switched = plan.switch.as_ref().map(|branch| format!(", 브랜치를 {branch} 로 바꿈")).unwrap_or_default();
         ctx.out.line(&format!("  슬롯 {slot} (묶음 {}{switched})", plan.cluster));
+    }
+    if let Some(line) = tmp_folder_line(ctx, plan.tickets.iter().map(|ticket| ticket.id.as_str())) {
+        ctx.out.line(&line);
     }
     unsubmitted_lines(ctx, plan);
     match chosen {

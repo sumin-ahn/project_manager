@@ -5,7 +5,7 @@ use crate::fs::{is_absent, is_file, listed_names, read_text_keep_newlines, FsErr
 use crate::guard::{mark_editing, EditTarget};
 use crate::lease_store::user_name;
 use crate::manifest_store::read_manifest;
-use crate::paths::{decisions_dir, display, rel_to_repo, wiki_dir};
+use crate::paths::{areas_file, tickets_dir, decisions_dir, display, rel_to_repo, wiki_dir};
 use crate::pool_store::{edit_records, Records};
 use crate::record_push::{changed_paths, committed_text, Place};
 use pm_core::exit::{EngineError, PmError};
@@ -127,9 +127,11 @@ pub fn spike_problem(home: &Home, given: &str, must_exist: bool) -> Result<Optio
     })
 }
 
-/// 세션 `id` 의 표시가 있고 마지막 커밋과 다른 PM 홈 문서.
+/// 세션 `id` 의 표시가 있고 마지막 커밋과 다른 PM 홈 문서. board 의 파일은 다른 저장소라 뺀다.
 pub fn marked_docs(ctx: &Ctx, records: &Records, id: u64) -> Result<Vec<String>, PmError> {
-    let marked: Vec<PathBuf> = records.home_editing.iter().filter(|(_, holder)| *holder == id).map(|(path, _)| ctx.home.root.join(path)).collect();
+    let areas = areas_file(&ctx.home).map_err(EngineError::from)?;
+    let mut marked: Vec<PathBuf> = records.home_editing.iter().filter(|(_, holder)| *holder == id).map(|(path, _)| ctx.home.root.join(path)).collect();
+    marked.retain(|path| *path != areas && !path.starts_with(tickets_dir(&ctx.home)));
     if marked.is_empty() {
         return Ok(Vec::new());
     }

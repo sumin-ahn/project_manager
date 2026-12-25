@@ -63,7 +63,7 @@ fn grants(rig: &SessionRig) -> Vec<PathBuf> {
 
 fn shell(rig: &SessionRig, session: &str, command: &str) -> Judgment {
     let passwd = SystemPasswd;
-    rig.with_ctx(|ctx| judge_git_check_command(ctx, &site(session, &rig.home.root, &passwd), command, ShellName::Bash, true).unwrap())
+    rig.with_ctx(|ctx| judge_git_check_command(ctx, &site(session, &rig.home.root, &passwd), command, ShellName::Bash).unwrap())
 }
 
 /// 적은 줄은 그 세션이 한 번만 쓴다. 폴더는 보지 않는다. 함께 부른 둘 가운데 하나만 얻는다.

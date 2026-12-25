@@ -36,6 +36,14 @@ pub struct WorktreeAddArgs {
     pub task: Option<String>,
     pub user_ack: Option<String>,
     pub folders: Option<String>,
+    pub branch: Option<NewBranch>,
+}
+
+/// 빌린 슬롯에 곧바로 만들 브랜치와 그 부모.
+#[derive(Clone)]
+pub struct NewBranch {
+    pub name: String,
+    pub parent: String,
 }
 
 pub enum ConfigCommand {
@@ -45,8 +53,8 @@ pub enum ConfigCommand {
     WorktreeAdd(WorktreeAddArgs),
     WorktreePruneStale,
     WorktreeRemove { slot: String, user_ack: Vec<String>, force: bool },
-    Verify { target: String, value: Option<String>, ci: Option<String>, release: Option<String> },
-    Alloc { repo: String, task: String, folders: Option<String> },
+    Verify { target: String, value: Option<String>, ci: Option<String>, release: Option<String>, ask: Option<String> },
+    Alloc { repo: String, task: String, folders: Option<String>, branch: Option<NewBranch> },
     Release { slot: String, task: Option<String>, force: bool },
     /// `status [--json] [--with-remote] [--with-board] [--with-adapters]` — 범위 깃발을 `--json` 없이 주면 처리 함수가 종료 코드 2 로 멈춘다.
     Status { json: bool, with_remote: bool, with_board: bool, with_adapters: bool },
@@ -96,11 +104,12 @@ pub struct IdentityArgs {
 
 pub enum WorktreeCommand {
     Dev { submodule: String, branch: String, identity: IdentityArgs },
-    Sync(IdentityArgs),
+    /// `add_folders` 는 폴더를 제한한 슬롯에 더 꺼낼 폴더다.
+    Sync { identity: IdentityArgs, add_folders: Option<String> },
     Status { slot: Option<String>, task: Option<String> },
-    Rebase { slot: Option<String>, task: Option<String>, onto: Option<String> },
+    Rebase { slot: Option<String>, task: Option<String>, onto: Option<String>, abort: bool },
     Refresh { slot: String, onto: Option<String> },
-    Record { slot: String },
+    Record { slot: String, user_ack: Option<String> },
     Switch { slot: String, branch: String },
 }
 
@@ -146,6 +155,7 @@ pub fn config_command() -> Command {
         .arg(opt("task", "task", TASK_VALUE).help("만든 폴더를 바로 빌려 쓸 task"))
         .arg(opt("user_ack", "user-ack", "<repo>").help("사용자가 허락했다. 값은 저장소 이름이다"))
         .arg(opt("folders", "folders", "<폴더,…>").help("꺼낼 폴더. 여럿이면 쉼표로 나눈다. 없으면 모두"));
+    let worktree_add = new_branch(worktree_add, &["task"]);
     let worktree_remove = Command::new("remove")
         .about("작업 폴더를 지운다. 사용자의 허락이 있어야 한다.")
         .arg(required("slot").help("지울 작업 폴더. 예: work/shop_1"))
@@ -158,12 +168,14 @@ pub fn config_command() -> Command {
         .arg(required("target").help("저장소 이름이나 작업 폴더(`work/shop_1`)"))
         .arg(value("value").help("`command: <명령>` 이나 none. 작업 폴더에는 inherit 도 된다. 없으면 지금 값을 보인다"))
         .arg(opt("ci", "ci", "<명령>").conflicts_with("value").help("push 뒤 CI 가 끝나기를 기다리는 명령. 성공이면 0 으로 끝난다. `none` 이면 지운다"))
-        .arg(opt("release", "release", "<명령>").conflicts_with_all(["value", "ci"]).help("판을 내는 명령의 앞부분. 뒤에 붙는 것은 `pm release --help` 에 있다. `none` 이면 지운다"));
+        .arg(opt("release", "release", "<명령>").conflicts_with_all(["value", "ci"]).help("판을 내는 명령의 앞부분. 뒤에 붙는 것은 `pm release --help` 에 있다. `none` 이면 지운다"))
+        .arg(opt("ask", "ask", "<명령;file:경로;…>").conflicts_with_all(["value", "ci", "release"]).help("사용자의 확인이 필요한 명령과 파일. `;` 로 나누고 파일은 `file:<경로>` 로 적는다. 없으면 `none`"));
     let alloc = Command::new("alloc")
         .about("비어 있는 작업 폴더를 task 에 빌려준다. 없으면 만드는 명령을 보인다.")
         .arg(required("repo").help("저장소 이름"))
         .arg(opt("task", "task", TASK_VALUE).required(true).help("빌려 쓸 task"))
         .arg(opt("folders", "folders", "<폴더,…>").help("꺼낼 폴더. 여럿이면 쉼표로 나눈다. 없으면 모두"));
+    let alloc = new_branch(alloc, &[]);
     let release = Command::new("release")
         .about("빌린 작업 폴더를 돌려준다. 폴더는 지우지 않는다.")
         .arg(required("slot").help("돌려줄 작업 폴더. 예: work/shop_1"))
@@ -224,6 +236,17 @@ pub fn config_command() -> Command {
         ],
     )
     .about("저장소, 작업 폴더, task, 하네스를 설정한다. 터미널에서 하위 명령 없이 부르면 메뉴가 열린다.")
+}
+
+/// `--branch` 와 `--from`. 빌린 슬롯에 새 브랜치를 만들어 준다. `needs` 는 함께 있어야 하는 인자다.
+fn new_branch(command: Command, needs: &[&'static str]) -> Command {
+    let branch = opt("branch", "branch", "<이름>").requires("from").value_parser(branch_value).help("빌린 작업 폴더에 새로 만들 브랜치. `--from` 과 함께 적는다");
+    let branch = needs.iter().fold(branch, |branch, need| branch.requires(*need));
+    command.arg(branch).arg(opt("from", "from", "<부모>").requires("branch").value_parser(branch_value).help("새 브랜치의 부모 브랜치"))
+}
+
+fn new_branch_of(matches: &ArgMatches) -> Option<NewBranch> {
+    text(matches, "branch").zip(text(matches, "from")).map(|(name, parent)| NewBranch { name, parent })
 }
 
 /// task 이름 하나를 받는 하위 명령.
@@ -301,7 +324,8 @@ pub fn worktree_command() -> Command {
             .arg(required("submodule").help("submodule 의 경로"))
             .arg(required("branch").value_parser(branch_value).help("옮길 브랜치. 없으면 만든다")),
     );
-    let sync = identity(Command::new("sync").about("submodule 을 바깥 저장소가 가리키는 커밋으로 맞춘다. 브랜치에 있거나 고친 것은 건너뛴다."));
+    let sync = identity(Command::new("sync").about("submodule 을 바깥 저장소가 가리키는 커밋으로 맞춘다. 브랜치에 있거나 고친 것은 건너뛴다."))
+        .arg(opt("add_folders", "add-folders", "<폴더,…>").help("폴더를 제한한 작업 폴더에 더 꺼낼 폴더"));
     let status = Command::new("status")
         .about("작업 폴더의 브랜치, 부모와의 차이, 고친 파일을 보인다.")
         .arg(value("slot").help("작업 폴더. 예: work/shop_1. `--task` 와 함께 주지 않는다"))
@@ -311,12 +335,15 @@ pub fn worktree_command() -> Command {
         .about("작업 브랜치를 부모 브랜치의 끝으로 재배치한다.")
         .arg(value("slot").help("작업 폴더. 예: work/shop_1"))
         .arg(opt("task", "task", "TASK").help("`<slot>` 이 없으면 이 task 가 빌린 작업 폴더 모두"))
-        .arg(onto().help("기록한 부모 대신 쓸 브랜치"));
+        .arg(onto().help("기록한 부모 대신 쓸 브랜치"))
+        .arg(flag("abort", "abort").requires("slot").conflicts_with_all(["task", "onto"]).help("하다 만 재배치나 합침을 시작하기 전으로 되돌린다. 새로 만든 파일은 남는다"));
     let refresh = Command::new("refresh")
         .about("읽기만 하는 작업 폴더를 기준 브랜치의 끝으로 옮긴다.")
         .arg(required("slot").help("작업 폴더. 예: work/shop_2"))
         .arg(onto().help("기준 브랜치 대신 옮길 곳"));
-    let record = Command::new("record").about("작업 폴더의 기록을 지금 git 상태로 다시 적는다.").arg(required("slot").help("작업 폴더. 예: work/shop_1"));
+    let record = Command::new("record").about("작업 폴더의 기록을 지금 git 상태로 다시 적는다.")
+        .arg(required("slot").help("작업 폴더. 예: work/shop_1"))
+        .arg(opt("user_ack", "user-ack", "<슬롯>").help("사용자가 지금 상태를 새 기록으로 삼으라고 했다"));
     let switch = Command::new("switch")
         .about("작업 폴더를 있는 브랜치로 바꾼다.")
         .arg(required("slot").help("작업 폴더. 예: work/shop_1"))
@@ -380,6 +407,7 @@ pub fn parse_config(matches: &ArgMatches) -> PmCommand {
                     task: text(m, "task"),
                     user_ack: text(m, "user_ack"),
                     folders: text(m, "folders"),
+                    branch: new_branch_of(m),
                 }),
                 "prune-stale" => ConfigCommand::WorktreePruneStale,
                 "remove" => ConfigCommand::WorktreeRemove {
@@ -390,8 +418,8 @@ pub fn parse_config(matches: &ArgMatches) -> PmCommand {
                 other => unreachable!("정의하지 않은 worktree 하위 명령: {other}"),
             }
         }
-        "verify" => ConfigCommand::Verify { target: must(m, "target"), value: text(m, "value"), ci: text(m, "ci"), release: text(m, "release") },
-        "alloc" => ConfigCommand::Alloc { repo: must(m, "repo"), task: must(m, "task"), folders: text(m, "folders") },
+        "verify" => ConfigCommand::Verify { target: must(m, "target"), value: text(m, "value"), ci: text(m, "ci"), release: text(m, "release"), ask: text(m, "ask") },
+        "alloc" => ConfigCommand::Alloc { repo: must(m, "repo"), task: must(m, "task"), folders: text(m, "folders"), branch: new_branch_of(m) },
         "release" => ConfigCommand::Release { slot: must(m, "slot"), task: text(m, "task"), force: m.get_flag("force") },
         "status" => ConfigCommand::Status {
             json: m.get_flag("json"),
@@ -480,11 +508,11 @@ pub fn parse_worktree(matches: &ArgMatches) -> PmCommand {
     let (name, m) = matches.subcommand().expect("worktree 의 하위 명령은 필수");
     PmCommand::Worktree(match name {
         "dev" => WorktreeCommand::Dev { submodule: must(m, "submodule"), branch: must(m, "branch"), identity: identity(m) },
-        "sync" => WorktreeCommand::Sync(identity(m)),
+        "sync" => WorktreeCommand::Sync { identity: identity(m), add_folders: text(m, "add_folders") },
         "status" => WorktreeCommand::Status { slot: text(m, "slot"), task: text(m, "task") },
-        "rebase" => WorktreeCommand::Rebase { slot: text(m, "slot"), task: text(m, "task"), onto: text(m, "onto") },
+        "rebase" => WorktreeCommand::Rebase { slot: text(m, "slot"), task: text(m, "task"), onto: text(m, "onto"), abort: m.get_flag("abort") },
         "refresh" => WorktreeCommand::Refresh { slot: must(m, "slot"), onto: text(m, "onto") },
-        "record" => WorktreeCommand::Record { slot: must(m, "slot") },
+        "record" => WorktreeCommand::Record { slot: must(m, "slot"), user_ack: text(m, "user_ack") },
         "switch" => WorktreeCommand::Switch { slot: must(m, "slot"), branch: must(m, "branch") },
         other => unreachable!("정의하지 않은 worktree 하위 명령: {other}"),
     })
@@ -502,9 +530,11 @@ mod tests {
     const CASES: &str = include_str!("../tests/fixtures/config_arg_cases.tsv");
 
     /// Rust 판만 다른 사례와 Rust 결과(설계 5.2절 다섯과 옵션 꼴 브랜치 값 하나). 값이 있으면 그 해석 값, 없으면 해석 오류 2.
-    const RUST_ONLY: [(&str, &str, Option<&str>); 6] = [
+    const RUST_ONLY: [(&str, &str, Option<&str>); 7] = [
         ("config", r#"["repo", "add", "code", "--git", "-u v"]"#, None),
         ("config", r#"["verify", "code", "-x y"]"#, None),
+        // `--from` 이 생겨 `--f` 가 하나로 정해지지 않는다.
+        ("config", r#"["worktree", "add", "code", "--f", "a"]"#, None),
         (
             "config",
             r#"["repo", "add", "code", "--git", "u", "--"]"#,
@@ -573,7 +603,7 @@ mod tests {
                     ("force", JValue::Bool(*force)),
                 ]),
                 ConfigCommand::Verify { target, value, .. } => object(vec![("command", s("verify")), ("target", s(target)), ("value", opt(value))]),
-                ConfigCommand::Alloc { repo, task, folders } => {
+                ConfigCommand::Alloc { repo, task, folders, .. } => {
                     object(vec![("command", s("alloc")), ("repo", s(repo)), ("task", s(task)), ("folders", opt(folders))])
                 }
                 ConfigCommand::Release { slot, task, force } => {
@@ -634,13 +664,13 @@ mod tests {
                     WorktreeCommand::Dev { submodule, branch, identity: i } => {
                         identity("dev", i, vec![("submodule", s(submodule)), ("branch", s(branch))])
                     }
-                    WorktreeCommand::Sync(i) => identity("sync", i, Vec::new()),
+                    WorktreeCommand::Sync { identity: i, .. } => identity("sync", i, Vec::new()),
                     WorktreeCommand::Status { slot, task } => object(vec![("command", s("status")), ("slot", opt(slot)), ("task", opt(task))]),
-                    WorktreeCommand::Rebase { slot, task, onto } => {
+                    WorktreeCommand::Rebase { slot, task, onto, .. } => {
                         object(vec![("command", s("rebase")), ("slot", opt(slot)), ("task", opt(task)), ("onto", opt(onto))])
                     }
                     WorktreeCommand::Refresh { slot, onto } => object(vec![("command", s("refresh")), ("slot", s(slot)), ("onto", opt(onto))]),
-                    WorktreeCommand::Record { slot } => object(vec![("command", s("record")), ("slot", s(slot))]),
+                    WorktreeCommand::Record { slot, .. } => object(vec![("command", s("record")), ("slot", s(slot))]),
                     WorktreeCommand::Switch { slot, branch } => {
                         object(vec![("command", s("switch")), ("slot", s(slot)), ("branch", s(branch))])
                     }

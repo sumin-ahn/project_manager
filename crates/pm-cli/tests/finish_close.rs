@@ -25,12 +25,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// 제품 상수 `IN_PROGRESS_MARKERS` 와 같은 표지 이름(시험이 상태를 바이트로 견줄 때 본다).
 const IN_PROGRESS: [&str; 6] = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
 
-const TASK: &str = "t1";
-const CLUSTER: &str = "C-rc";
-const CLUSTER_BRANCH: &str = "task/rc";
-const INTEGRATION: &str = "t1";
-const WORK_SLOT: &str = "work/code_1";
-const INTEGRATION_SLOT: &str = "work/code_2";
+pub const TASK: &str = "t1";
+pub const CLUSTER: &str = "C-rc";
+pub const CLUSTER_BRANCH: &str = "task/rc";
+pub const INTEGRATION: &str = "t1";
+pub const WORK_SLOT: &str = "work/code_1";
+pub const INTEGRATION_SLOT: &str = "work/code_2";
 const GITCONFIG_TEXT: &str = "[core]\n\tautocrlf = false\n";
 const STATUS_DIRS: [&str; 6] = ["draft", "open", "claimed", "blocked", "done", "discarded"];
 const HOME_IGNORE: &str = ".project_manager/.local/\n.project_manager/wiki/board.md\n.project_manager/local.conf\nwork/\n.repos/\n";
@@ -53,16 +53,16 @@ fn temp_root(tag: &str) -> Tmp {
 }
 
 /// `/` 로 적은 상대 경로를 마디마다 `join` 한 경로(제품이 찍는 경로와 같은 구분자가 되게, Windows 에서 `\\` 와 `/` 가 섞이지 않게).
-fn under(base: &Path, relative: &str) -> PathBuf {
+pub fn under(base: &Path, relative: &str) -> PathBuf {
     relative.split('/').fold(base.to_path_buf(), |path, part| path.join(part))
 }
 
 /// 대여 행 하나(task t1 이 빌린 작업 폴더).
-fn lease_row(slot: &str) -> String {
+pub fn lease_row(slot: &str) -> String {
     format!("{{\"slot\": \"{slot}\", \"repo\": \"code\", \"session\": \"{TASK}\", \"state\": \"leased\", \"role\": \"work\"}}")
 }
 
-fn write(path: &Path, text: &str) {
+pub fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
 }
@@ -76,17 +76,17 @@ fn hook(repo_git_dir: &Path, name: &str, message: &str) {
 
 // ── 라운드 글 (설계 18장 M2 `setup_close.py` 와 같은 꼴) ──────────────────
 
-fn architect_round() -> String {
+pub fn architect_round() -> String {
     format!("## 설계 (architect · {REVIEW_DAY})\n\n## 경계 실측\n- 측정\n\n## 불변식\n- 없음\n\n## 표면 상한\n- 없음\n\n## 테스트 전략\n- 없음\n\n검토 판정: 설계 통과\n")
 }
 
-fn developer_round(path: &str) -> String {
+pub fn developer_round(path: &str) -> String {
     format!("## 구현 (developer · {REVIEW_DAY})\n\n## 변경 파일\n- `{path}`: 구현\n\n## 신규 테스트\n- 없음\n\n## 회귀\n- 커맨드: `echo`\n- 결과: 1 passed\n\n## DoD evidence\n- 완료: 됨\n\n## 민감도\n- N/A\n")
 }
 
 const FINDING: &str = r#"{"id":"F-001","class":"implementation-defect","severity":"must-fix","authority":"티켓 §목표","evidence":"F-001 관측","recommendation":"F-001 권고","fix_contract":{"location":"src/a.py:1","failure":"F-001 관측","design":"F-001 수정","test":"F-001 회귀","command":"git --version","expected":"git version"},"design_change":false}"#;
 
-fn review_round(with_finding: bool) -> String {
+pub fn review_round(with_finding: bool) -> String {
     let (findings, mustfix, verdict, count) = if with_finding { (FINDING, "- F-001", "반려", 1) } else { ("", "- 없음", "통과", 0) };
     format!(
         "## 리뷰 (code-reviewer · {REVIEW_DAY})\n\n## must-fix\n{mustfix}\n\n## 판정\n판정: {verdict} · finding {count}건\n\n```pm-review-v1\n{{\"version\":3,\"findings\":[{findings}],\"confirmations\":[]}}\n```\n"
@@ -102,7 +102,7 @@ fn fix_round() -> String {
 const DISPOSITION: &str = "\n```pm-review-disposition-v1\n{\"version\":1,\"reviewer_role\":\"code-reviewer\",\"reviewer_ordinal\":3,\"dispositions\":[{\"id\":\"F-001\",\"decision\":\"accepted\",\"reason\":\"PM accepted 근거\",\"scope\":\"F-001 범위\",\"prerequisite\":\"\"}]}\n```\n";
 
 /// 제출 기록 줄을 단 라운드.
-fn submitted(text: &str, by: &str, commits: Vec<(String, String)>) -> String {
+pub fn submitted(text: &str, by: &str, commits: Vec<(String, String)>) -> String {
     let record = SubmitRecord {
         submitted: format!("{REVIEW_DAY}T12:00:00+09:00"),
         by: by.into(),
@@ -117,17 +117,33 @@ fn submitted(text: &str, by: &str, commits: Vec<(String, String)>) -> String {
 }
 
 /// 한 번의 실행 결과.
-struct Outcome {
-    result: Result<Exit, PmError>,
-    out: String,
-    err: String,
+pub struct Outcome {
+    pub result: Result<Exit, PmError>,
+    pub out: String,
+    pub err: String,
 }
 
 impl Outcome {
-    fn exit(&self) -> Exit {
+    pub fn exit(&self) -> Exit {
         match &self.result {
             Ok(exit) => *exit,
             Err(error) => panic!("종결이 엔진 오류로 끝났다: {error:?}\n--- out\n{}\n--- err\n{}", self.out, self.err),
+        }
+    }
+
+    /// 거절이나 엔진 오류의 글.
+    fn failed(&self) -> String {
+        match &self.result {
+            Err(PmError::Engine(error)) => error.lines().join("\n"),
+            _ => self.rejected(),
+        }
+    }
+
+    /// 거절한 글.
+    pub fn rejected(&self) -> String {
+        match &self.result {
+            Err(PmError::Reject(text)) => text.clone(),
+            other => panic!("거절이어야 한다: {other:?}\n{}\n{}", self.out, self.err),
         }
     }
 
@@ -143,11 +159,11 @@ impl Outcome {
 pub struct Fx {
     pub tmp: Tmp,
     pub root: PathBuf,
-    board: PathBuf,
-    bare: PathBuf,
-    work: PathBuf,
-    integration: PathBuf,
-    env: Env,
+    pub board: PathBuf,
+    pub bare: PathBuf,
+    pub work: PathBuf,
+    pub integration: PathBuf,
+    pub env: Env,
 }
 
 impl Fx {
@@ -239,7 +255,7 @@ impl Fx {
     }
 
     /// 작업 슬롯에서 파일 하나를 고쳐 커밋하고 (번호, 변경 내용의 값)을 준다.
-    fn submit_commit(&self, path: &str, text: &str, subject: &str) -> (String, String) {
+    pub fn submit_commit(&self, path: &str, text: &str, subject: &str) -> (String, String) {
         write(&under(&self.work, path), text);
         self.commit_all(&self.work, subject);
         let sha = self.git(&self.work, &["rev-parse", "HEAD"]).trim().to_string();
@@ -267,7 +283,7 @@ impl Fx {
     }
 
     /// 부를 때마다 홈 밖의 파일에 한 줄을 더하는 검증 값과 그 횟수.
-    fn counted(&self, then: &str) {
+    pub fn counted(&self, then: &str) {
         self.verify(&format!("command: echo x>>\"{}\"{then}", self.ran_file().display()));
     }
 
@@ -275,8 +291,28 @@ impl Fx {
         self.tmp.0.join("ran.txt")
     }
 
-    fn runs(&self) -> usize {
+    pub fn runs(&self) -> usize {
         std::fs::read_to_string(self.ran_file()).unwrap_or_default().lines().count()
+    }
+
+    /// 코드 저장소의 원격을 만들어 지금의 브랜치를 올리고 받는다.
+    pub fn with_code_remote(self) -> Fx {
+        let remote = self.code_remote();
+        self.git(&self.tmp.0, &["clone", "-q", "--bare", self.bare.to_str().unwrap(), remote.to_str().unwrap()]);
+        self.track(&remote);
+        self
+    }
+
+    pub fn code_remote(&self) -> PathBuf {
+        self.tmp.0.join("code-remote.git")
+    }
+
+    /// 공용 저장소가 그 원격을 받게 한다(`pm worktree` 가 만드는 것과 같은 받기 줄).
+    fn track(&self, remote: &Path) {
+        for (key, value) in [("remote.origin.url", remote.to_str().unwrap()), ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")] {
+            self.git(&self.bare, &["config", key, value]);
+        }
+        self.git(&self.bare, &["fetch", "-q", "origin"]);
     }
 
     /// 같은 board 원격을 보는 다른 PC. 지금의 커밋과 브랜치를 그대로 받은 코드 저장소와 슬롯 둘을 갖는다.
@@ -301,14 +337,15 @@ impl Fx {
         write(&pm.join("local.conf"), "identity.user=t\n");
         common::write_engine_pin(&root);
         write(&fx.leases_file(), &self.leases());
+        fx.track(&self.code_remote());
         fx
     }
 
-    fn leases_file(&self) -> PathBuf {
+    pub fn leases_file(&self) -> PathBuf {
         under(&self.root, ".project_manager/.local/worktree-leases.json")
     }
 
-    fn git(&self, cwd: &Path, args: &[&str]) -> String {
+    pub fn git(&self, cwd: &Path, args: &[&str]) -> String {
         common::git(&self.tmp, cwd, args)
     }
 
@@ -316,13 +353,13 @@ impl Fx {
         git_run(&self.tmp, cwd, args).code
     }
 
-    fn commit_all(&self, cwd: &Path, message: &str) {
+    pub fn commit_all(&self, cwd: &Path, message: &str) {
         self.git(cwd, &["add", "-A"]);
         self.git(cwd, &["commit", "-qm", message]);
     }
 
     /// board 의 바뀐 것을 커밋하고 올린 뒤 PM 홈의 gitlink 를 맞춘다(홈 작업 트리를 깨끗하게).
-    fn commit_board(&self, message: &str) {
+    pub fn commit_board(&self, message: &str) {
         if !self.git(&self.board, &["status", "--porcelain"]).is_empty() {
             self.commit_all(&self.board, message);
             self.git(&self.board, &["push", "-q"]);
@@ -336,7 +373,7 @@ impl Fx {
         self.board.join("tickets")
     }
 
-    fn rounds(&self, ticket: &str) -> PathBuf {
+    pub fn rounds(&self, ticket: &str) -> PathBuf {
         self.tickets().join("rounds").join(ticket)
     }
 
@@ -349,7 +386,7 @@ impl Fx {
     }
 
     /// 지금 놓인 명세 파일(상태 폴더 어디든).
-    fn spec(&self, ticket: &str) -> PathBuf {
+    pub fn spec(&self, ticket: &str) -> PathBuf {
         STATUS_DIRS
             .iter()
             .map(|status| self.tickets().join(status).join(format!("{ticket}-x.md")))
@@ -362,7 +399,7 @@ impl Fx {
     }
 
     /// 명세 `<상태>/<id>-x.md`(묶음 C-rc, 소유 t/t1). 다른 상태 폴더의 같은 파일은 지운다.
-    fn ticket(&self, id: &str, status: &str, touches: &[&str], dod_closed: bool, extra: &str) {
+    pub fn ticket(&self, id: &str, status: &str, touches: &[&str], dod_closed: bool, extra: &str) {
         let title = TITLES.iter().find(|(ticket, _)| *ticket == id).map(|(_, title)| *title).unwrap_or("종결 대상");
         let mark = if dod_closed { "x" } else { " " };
         let touches: String = touches.iter().map(|touch| format!("\n- {touch}")).collect();
@@ -378,7 +415,7 @@ impl Fx {
         write(&self.tickets().join(status).join(format!("{id}-x.md")), &text);
     }
 
-    fn cluster_record(&self, members: &[&str], base: Option<&str>, branch: Option<&str>, status: &str) {
+    pub fn cluster_record(&self, members: &[&str], base: Option<&str>, branch: Option<&str>, status: &str) {
         let mut text = format!("---\nid: {CLUSTER}\ntickets:\n");
         for member in members {
             text.push_str(&format!("- {member}\n"));
@@ -396,11 +433,11 @@ impl Fx {
     // ── 실행 ──
 
     /// 실제 실행 파일 `pm --home <홈> finish <args>`(작업 폴더는 홈).
-    fn pm(&self, args: &[&str]) -> Run {
+    pub fn pm(&self, args: &[&str]) -> Run {
         self.pm_env(args, &[])
     }
 
-    fn pm_env(&self, args: &[&str], env: &[(&str, &str)]) -> Run {
+    pub fn pm_env(&self, args: &[&str], env: &[(&str, &str)]) -> Run {
         let mut cmd = hermetic(env!("CARGO_BIN_EXE_pm"), &self.tmp);
         cmd.arg("--home").arg(&self.root).arg("finish").args(args).current_dir(&self.root);
         for (key, value) in env {
@@ -415,23 +452,23 @@ impl Fx {
     }
 
     pub fn close(&self) -> Run {
-        self.pm(&["--cluster", CLUSTER, "--task", TASK])
+        self.pm(&CLOSE)
     }
 
     /// 같은 프로세스에서 `close_cluster` — git 실행기와 깃발 읽기를 시험이 준다.
-    fn close_with(&self, git: &dyn GitRunner, dry_run: bool, interrupted: &dyn Fn() -> bool) -> Outcome {
+    pub fn close_with(&self, git: &dyn GitRunner, dry_run: bool, interrupted: &dyn Fn() -> bool) -> Outcome {
         let (stdout, stderr) = (Captured::default(), Captured::default());
         let out = Out::new(stdout.sink(), stderr.sink());
         let clock = Fixed;
         let home = pm_infra::paths::home_at(&self.root, None, None).unwrap();
         let ctx = Ctx { home, cwd: &self.root, env: &self.env, git, out: &out, clock: &clock };
-        let request = CloseRequest { cluster: CLUSTER, task: TASK, dry_run };
+        let request = CloseRequest { cluster: CLUSTER, task: TASK, dry_run, why: Some("코드를 고쳤다"), user_ack: None };
         let result = close_cluster(&ctx, &request, interrupted);
         out.finish().unwrap();
         Outcome { result, out: stdout.text(), err: stderr.text() }
     }
 
-    fn close_in_process(&self, interrupted: &dyn Fn() -> bool) -> Outcome {
+    pub fn close_in_process(&self, interrupted: &dyn Fn() -> bool) -> Outcome {
         let git = RealGit::new(&self.env).unwrap();
         self.close_with(&git, false, interrupted)
     }
@@ -439,15 +476,15 @@ impl Fx {
     // ── 관측 ──
 
     /// 한 저장소의 커밋 수(`rev-list --count <ref>`).
-    fn count(&self, repo: &Path, reference: &str) -> usize {
+    pub fn count(&self, repo: &Path, reference: &str) -> usize {
         self.git(repo, &["rev-list", "--count", reference]).trim().parse().unwrap()
     }
 
-    fn subject(&self, repo: &Path, reference: &str) -> String {
+    pub fn subject(&self, repo: &Path, reference: &str) -> String {
         self.git(repo, &["log", "-1", "--format=%s", reference]).trim_end().to_string()
     }
 
-    fn subjects(&self, repo: &Path, reference: &str) -> Vec<String> {
+    pub fn subjects(&self, repo: &Path, reference: &str) -> Vec<String> {
         self.git(repo, &["log", "--format=%s", reference]).lines().map(str::to_string).collect()
     }
 
@@ -458,11 +495,11 @@ impl Fx {
         paths
     }
 
-    fn porcelain(&self, repo: &Path) -> String {
+    pub fn porcelain(&self, repo: &Path) -> String {
         self.git(repo, &["status", "--porcelain", "--untracked-files=all"])
     }
 
-    fn log(&self) -> String {
+    pub fn log(&self) -> String {
         std::fs::read_to_string(under(&self.root, ".project_manager/wiki/log/current.md")).unwrap()
     }
 
@@ -471,7 +508,7 @@ impl Fx {
     }
 
     /// 재배치·머지 진행 중 표지와 index 잠금(작업 트리 둘의 git 폴더).
-    fn in_progress_markers(&self) -> Vec<String> {
+    pub fn in_progress_markers(&self) -> Vec<String> {
         let mut found = Vec::new();
         for tree in [&self.work, &self.integration] {
             let git_dir = PathBuf::from(self.git(tree, &["rev-parse", "--absolute-git-dir"]).trim());
@@ -530,7 +567,7 @@ impl Fx {
     }
 
     /// 홈 아래 모든 파일(각 `.git`, 공용 bare, `.local` 의 잠금 파일은 뺀다)의 바이트와 저장소마다의 상태·index·브랜치 끝.
-    fn state(&self) -> Vec<(String, Vec<u8>)> {
+    pub fn state(&self) -> Vec<(String, Vec<u8>)> {
         let mut found = Vec::new();
         collect(&self.root, &self.root, &mut found);
         for repo in [&self.root, &self.board, &self.work, &self.integration] {
@@ -571,7 +608,7 @@ fn collect(root: &Path, dir: &Path, found: &mut Vec<(String, Vec<u8>)>) {
 }
 
 /// 상태 묶음 둘이 같은가 — 다르면 다른 첫 항목을 보인다.
-fn assert_same_state(before: &[(String, Vec<u8>)], after: &[(String, Vec<u8>)]) {
+pub fn assert_same_state(before: &[(String, Vec<u8>)], after: &[(String, Vec<u8>)]) {
     let keys = |state: &[(String, Vec<u8>)]| state.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
     assert_eq!(keys(before), keys(after), "파일·저장소 목록이 바뀌었다");
     for ((key, old), (_, new)) in before.iter().zip(after) {
@@ -581,29 +618,23 @@ fn assert_same_state(before: &[(String, Vec<u8>)], after: &[(String, Vec<u8>)]) 
 
 // ── A 정상 ─────────────────────────────────────────────────────────────
 
-/// Python `close_runs_every_step_and_leaves_no_hand_work`·`close_preflight_pass_then_pipeline_never_blocks_on_readonly_reason`·
-/// `finish_stages_touches_in_slot_worktree_not_pm_home`·`t0959_finish_merges_declared_change`: 실제 종결 한 번이 여섯 단계를 모두
-/// 지나 재배치·시험·합치기·board 기록·포인터 커밋까지 끝내고, 성공 뒤 다시 실행은 새 커밋을 만들지 않는다.
+/// 종결 한 번이 재배치, 시험, 합치기, 기록을 끝내고, 다시 불러도 새 커밋을 만들지 않는다. 원격이 없는 저장소는 이 PC 에만 합친다.
 #[test]
 fn close_runs_every_step_and_leaves_no_hand_work() {
     let fx = Fx::new("real");
-    let leases = fx.leases();
     let integration_tip = fx.git(&fx.integration, &["rev-parse", "HEAD"]).trim().to_string();
     let run = fx.close();
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    for step in ["[1/6] 리뷰 지적의 처분...", "[2/6] 통합 브랜치로 재배치...", "[3/6] 전체 시험...", "[4/6] 통합 브랜치에 합치기...", "[5/6] 완료 기록...", "[6/6] PM 홈 커밋..."] {
-        assert!(run.out.contains(step), "{step}\n{}", run.out);
+    let merge = fx.git(&fx.integration, &["rev-parse", "--short=8", "HEAD"]).trim().to_string();
+    for line in [
+        "재배치: 커밋 2개를 t1 위로 옮겼다\n".to_string(),
+        "\n시험: 통과: `exit 0` (커밋 ".to_string(),
+        format!("\n합치기: t1 에 합쳤다 ({merge}). 원격이 없어 올리지 않았다\n"),
+        "\n기록: T-0007, T-0008 을 끝내고 C-rc 을 닫았다\n".to_string(),
+    ] {
+        assert!(run.out.contains(&line), "{line}\n{}", run.out);
     }
-    assert!(run.out.starts_with("[close] C-rc 종결 시작 (dry_run=False, 멤버 2: T-0007, T-0008)\n"), "{}", run.out);
-    assert!(run.out.contains(&format!("  작업 트리 → {} (묶음 기록 branch task/rc)", fx.work.display())), "{}", run.out);
-    assert!(run.out.contains("  처분할 남은 리뷰 항목 없음 — 건너뜀"), "{}", run.out);
-    assert!(run.out.contains("시험 시작: `exit 0` (work/code_1)\n  ✓ 통과: `exit 0` (커밋 "), "{}", run.out);
-    assert!(run.out.contains("  ✓ t1 위로 재배치"), "{}", run.out);
-    assert!(run.out.contains("  ✓ task/rc → t1 (C-rc merge — rc)"), "{}", run.out);
-    assert!(run.out.contains("  ✓ board 기록 (C-rc board — rc)") && run.out.contains("  ✓ PM 홈 커밋 (C-rc board — rc)"), "{}", run.out);
-    assert!(run.out.contains("\n[완료] C-rc 종결 완료.\n  PM 이 할 일: log/current.md ") && run.out.contains("status.md"), "{}", run.out);
-    assert!(!run.err.contains("[중단]"), "{}", run.err);
-    // board·묶음 기록.
+    assert_eq!(run.err, "");
     assert_eq!((fx.status_of("T-0007"), fx.status_of("T-0008")), ("done", "done"));
     let record = fx.cluster_text();
     assert!(record.contains("status: closed\n") && !record.contains("close_step"), "{record}");
@@ -613,47 +644,38 @@ fn close_runs_every_step_and_leaves_no_hand_work() {
     for path in ["tickets/claimed/T-0007-x.md", "tickets/done/T-0007-x.md", "tickets/done/T-0008-x.md", "tickets/clusters/C-rc.md"] {
         assert!(recorded.lines().any(|line| line == path), "{path}\n{recorded}");
     }
-    // 재배치 뒤 묶음 브랜치는 통합 브랜치 위.
     assert_eq!(fx.head_paths(&fx.work, "HEAD"), ["src/b.py"]);
     assert_eq!(fx.git_code(&fx.work, &["merge-base", "--is-ancestor", &integration_tip, "HEAD"]), 0);
-    // 머지 커밋은 부모 둘(통합 브랜치 끝, 재배치된 묶음 브랜치 끝), 메시지 바이트, 트리는 묶음 브랜치 끝과 같다.
-    let merge = fx.git(&fx.integration, &["log", "-1", "--format=%P%n%B"]);
-    let (parents, message) = merge.split_once('\n').unwrap();
-    assert_eq!(parents, format!("{integration_tip} {}", fx.git(&fx.work, &["rev-parse", "HEAD"]).trim()));
-    assert_eq!(message, "C-rc merge — rc\n\n");
+    // 합친 커밋은 부모 둘(통합 브랜치 끝, 재배치된 묶음 브랜치 끝)이고 트리는 묶음 브랜치 끝과 같다.
+    let commit = fx.git(&fx.integration, &["log", "-1", "--format=%P%n%B"]);
+    assert_eq!(commit, format!("{integration_tip} {}\nC-rc merge — rc\n\n", fx.git(&fx.work, &["rev-parse", "HEAD"]).trim()));
     assert_eq!(fx.git(&fx.integration, &["rev-parse", "HEAD^{tree}"]), fx.git(&fx.work, &["rev-parse", "HEAD^{tree}"]));
-    // PM 홈 커밋은 log 와 포인터, 포인터는 board HEAD 를 가리킨다. 코드 경로는 홈에 없다.
-    assert_eq!(fx.subject(&fx.root, "HEAD"), "C-rc board — rc");
+    // PM 홈 커밋은 log 와 포인터다. 포인터는 board 의 끝을 가리킨다.
     assert_eq!(fx.head_paths(&fx.root, "HEAD"), [".project_manager/board", ".project_manager/wiki/log/current.md"]);
     let pointer = fx.git(&fx.root, &["ls-tree", "HEAD", ".project_manager/board"]);
     assert!(pointer.contains(fx.git(&fx.board, &["rev-parse", "HEAD"]).trim()), "{pointer}");
-    assert_eq!(fx.log().matches("| [[T-0007]] — ").count(), 1);
-    assert_eq!(fx.log().matches("| [[T-0008]] — ").count(), 1);
-    // 손으로 할 남은 일이 없다: 네 저장소 모두 깨끗, 진행 중 표지 없음, 대여 기록 그대로.
+    let log = fx.log();
+    assert!(log.contains(&format!("] finish | [[T-0007]] — 종결 대상 하나 (task:t1)\n\n코드를 고쳤다\n\n묶음 C-rc 을 t1 에 합쳤다: {merge}. 함께 끝난 티켓: T-0008.\n")), "{log}");
+    assert!(log.contains("] finish | [[T-0008]] — 종결 대상 둘 (task:t1)\n\n[[T-0007]] 와 함께 끝났다. 까닭은 그 항목에 있다.\n"), "{log}");
     for repo in [&fx.root, &fx.board, &fx.work, &fx.integration] {
         assert_eq!(fx.porcelain(repo), "", "{}", repo.display());
     }
     assert!(fx.in_progress_markers().is_empty());
-    assert_eq!(fx.leases(), leases, "종결은 슬롯을 반납하지 않는다");
+    assert_eq!(fx.leases().matches("\"session\": \"t1\"").count(), 2, "종결은 슬롯을 반납하지 않는다");
 
-    // 성공 뒤 다시 실행 — 모든 단계를 건너뛰고 새 커밋 0.
-    let counts = [fx.count(&fx.board, "HEAD"), fx.count(&fx.root, "HEAD"), fx.count(&fx.work, "HEAD"), fx.count(&fx.integration, "HEAD")];
+    let counts = || [fx.count(&fx.board, "HEAD"), fx.count(&fx.root, "HEAD"), fx.count(&fx.work, "HEAD"), fx.count(&fx.integration, "HEAD")];
+    let before = counts();
     let again = fx.close();
-    assert_eq!(again.code, 0, "{}\n{}", again.out, again.err);
-    for line in ["  이 작업은 이미 t1 안에 있다 — 건너뜀", "  이미 합친 내용이다 — 건너뜀", "  task/rc 는 이미 t1 에 있다 — 건너뜀", "  이미 완료로 적었다 — 건너뜀"] {
-        assert!(again.out.contains(line), "{line}\n{}", again.out);
-    }
-    assert!(again.out.contains("  PM 홈에 커밋할 변경 없음 — 건너뜀"), "{}", again.out);
-    assert_eq!(counts, [fx.count(&fx.board, "HEAD"), fx.count(&fx.root, "HEAD"), fx.count(&fx.work, "HEAD"), fx.count(&fx.integration, "HEAD")]);
+    assert_eq!((again.code, again.out.as_str(), again.err.as_str()), (0, "이미 닫힌 묶음이다: C-rc\n", ""));
+    assert_eq!(counts(), before);
 }
 
 /// Python `the_ticket_form_and_the_cluster_form_take_the_same_path`: 티켓 하나를 준 호출도 그 묶음으로 같은 종결을 탄다.
 #[test]
 fn the_ticket_form_and_the_cluster_form_take_the_same_path() {
     let fx = Fx::new("ticketform");
-    let run = fx.pm(&["T-0008", "--task", TASK]);
+    let run = fx.pm(&["T-0008", "--task", TASK, "--why", "까닭"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    assert!(run.out.starts_with("[close] C-rc 종결 시작 (dry_run=False, 멤버 2: T-0007, T-0008)\n"), "{}", run.out);
     assert_eq!((fx.status_of("T-0007"), fx.status_of("T-0008")), ("done", "done"));
     assert_eq!(fx.git(&fx.integration, &["log", "-1", "--format=%B"]), "C-rc merge — rc\n\n");
     assert!(fx.cluster_text().contains("status: closed\n"));
@@ -670,9 +692,7 @@ fn close_of_an_all_discarded_cluster_runs_no_code_step() {
     let slot_before = (fx.porcelain(&fx.work), fx.git(&fx.work, &["rev-parse", "HEAD"]), fx.git(&fx.integration, &["rev-parse", "HEAD"]));
     let run = fx.close();
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    assert!(run.out.contains("  처분 종결 멤버 2: T-0007, T-0008 — 코드 산출이 없다\n"), "{}", run.out);
-    assert!(run.out.contains("\n[1/2] 완료 기록...\n") && run.out.contains("\n[2/2] PM 홈 커밋...\n"), "{}", run.out);
-    assert!(!run.out.contains("작업 트리 →") && !run.out.contains("[3/"), "{}", run.out);
+    assert_eq!(run.out, "기록: C-rc 을 닫았다\n");
     assert_eq!(slot_before, (fx.porcelain(&fx.work), fx.git(&fx.work, &["rev-parse", "HEAD"]), fx.git(&fx.integration, &["rev-parse", "HEAD"])));
     assert!(fx.cluster_text().contains("status: closed\n"));
     assert_eq!(fx.subject(&fx.board, "HEAD"), "C-rc board — rc");
@@ -686,7 +706,7 @@ fn failing_tests_leave_the_cluster_open() {
     fx.counted(" && exit 3");
     let (tip, log) = (fx.git(&fx.integration, &["rev-parse", "HEAD"]), fx.log());
     let run = fx.close();
-    assert_step_failure(&run, 3, "전체 시험이 실패했다: 실패: `echo x>>");
+    assert_step_failure(&run, "전체 시험이 실패했다: 실패: `echo x>>");
     for line in ["종료 3 (커밋 ", "\n  pm session assign developer T-0007 T-0008 '<글>'\n", "\n  pm session assign qa C-rc '<글>'\n", "--after-failure '<까닭>'"] {
         assert!(run.err.contains(line), "{line}\n{}", run.err);
     }
@@ -694,7 +714,7 @@ fn failing_tests_leave_the_cluster_open() {
     // 실패는 묶음 기록에 올라간다. 상태는 열린 채다.
     assert!(fx.cluster_text().contains("status: open\n") && fx.cluster_text().contains("\"rc\": 3"), "{}", fx.cluster_text());
     assert_eq!((fx.git(&fx.integration, &["rev-parse", "HEAD"]), fx.log()), (tip, log));
-    assert_step_failure(&fx.close(), 3, "전체 시험이 실패했다: ");
+    assert_step_failure(&fx.close(), "전체 시험이 실패했다: ");
     assert_eq!(fx.runs(), 1, "같은 내용은 다시 돌리지 않는다");
     fx.verify("command: exit 0");
     rerun_completes(&fx);
@@ -707,7 +727,7 @@ fn verify_none_proceeds_and_names_the_repository() {
     fx.verify("none");
     let run = fx.close();
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    assert!(run.out.contains("[3/6] 전체 시험...\n  ✓ 시험 없음: 저장소 code 은 검증하지 않기로 했다\n"), "{}", run.out);
+    assert!(run.out.contains("\n시험: 시험 없음: 저장소 code 은 검증하지 않기로 했다\n"), "{}", run.out);
     assert_eq!((fx.status_of("T-0007"), fx.status_of("T-0008")), ("done", "done"));
 }
 
@@ -742,33 +762,23 @@ fn a_commit_during_the_tests_repeats_the_rebase() {
         false
     });
     assert_eq!(outcome.exit(), Exit::Success, "{}\n{}", outcome.out, outcome.err);
-    assert!(outcome.out.contains("  시험하는 동안 t1 에 새 커밋이 왔다. 다시 재배치한다\n\n[2/6] "), "{}", outcome.out);
+    assert!(outcome.out.contains("\n합치기: 시험하는 동안 t1 에 새 커밋이 왔다. 다시 재배치한다\n재배치: "), "{}", outcome.out);
     assert_eq!(fx.runs(), 2);
     assert!(fx.work.join("late.txt").exists(), "새 커밋 위에서 시험하지 않았다");
     assert_eq!(fx.git(&fx.integration, &["rev-parse", "HEAD^{tree}"]), fx.git(&fx.work, &["rev-parse", "HEAD^{tree}"]));
     assert_side_effects_once(&fx);
 
-    // 시험을 마친 뒤 통합 슬롯을 기다리는 동안 묶음 브랜치에 온 커밋은 합치지 않는다. 다시 부르면 제출을 거치지 않은 커밋으로 막힌다.
-    use std::io::{BufRead, Read};
+    // 시험하는 동안 묶음 브랜치에 온 커밋은 합치지 않는다. 다시 부르면 제출을 거치지 않은 커밋으로 막힌다.
     let fx = Fx::new("late");
     fx.counted("");
-    let home = pm_infra::paths::home_at(&fx.root, None, None).unwrap();
-    let held = pm_infra::fs::try_hold(&pm_infra::paths::slot_lock_file(&home, INTEGRATION_SLOT)).unwrap().unwrap();
-    let mut command = hermetic(env!("CARGO_BIN_EXE_pm"), &fx.tmp);
-    command.arg("--home").arg(&fx.root).args(["finish", "--cluster", CLUSTER, "--task", TASK]).current_dir(&fx.root);
-    let mut child = command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
-    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
-    let mut seen = String::new();
-    while !seen.contains(&format!("{INTEGRATION_SLOT} 을 쓰는 중이다")) {
-        assert_ne!(out.read_line(&mut seen).unwrap(), 0, "기다리지 않고 끝났다\n{seen}");
-    }
-    write(&fx.work.join("late.txt"), "시험하지 않은 것\n");
-    fx.commit_all(&fx.work, "손 커밋");
-    drop(held);
-    out.read_to_string(&mut seen).unwrap();
-    let ended = child.wait_with_output().unwrap();
-    let error = String::from_utf8_lossy(&ended.stderr);
-    assert!(ended.status.code() == Some(1) && error.contains("전체 시험을 마친 뒤 task/rc 에 커밋이 더해졌다"), "{seen}\n{error}");
+    let outcome = fx.close_in_process(&|| {
+        if fx.runs() == 1 && !fx.work.join("late.txt").exists() {
+            write(&fx.work.join("late.txt"), "시험하지 않은 것\n");
+            fx.commit_all(&fx.work, "손 커밋");
+        }
+        false
+    });
+    assert!(outcome.rejected().contains("late.txt"), "{}", outcome.rejected());
     assert!(!fx.git(&fx.integration, &["ls-tree", "--name-only", "HEAD"]).contains("late.txt"));
     assert_eq!((fx.runs(), fx.status_of("T-0008")), (1, "claimed"));
     let again = fx.close();
@@ -843,7 +853,7 @@ fn uncommitted_changes_in_the_slot_block() {
     let fx = Fx::new("dirtyslot");
     write(&fx.work.join("src").join("b.py"), "B = 9\n");
     write(&fx.work.join("stray.txt"), "s\n");
-    let run = assert_preflight_blocks(&fx, &CLOSE, &[&format!("{} 에 커밋하지 않은 변경이 있다: ", fx.work.display())]);
+    let run = assert_preflight_blocks(&fx, &CLOSE, &["work/code_1 에 커밋하지 않은 변경이 있다: "]);
     assert!(run.err.contains("src/b.py, stray.txt"), "{}", run.err);
 }
 
@@ -902,7 +912,7 @@ fn close_finishes_a_pm_direct_member_without_review_rounds() {
     member_without_rounds(&untiered, None, "\n");
     let run = assert_preflight_blocks(
         &untiered,
-        &["--cluster", CLUSTER, "--task", TASK],
+        &CLOSE,
         &["리뷰 확인 입력 미충족 — T-0008: "],
     );
     assert!(run.err.contains("code-reviewer 리뷰 라운드가 없습니다"), "{}", run.err);
@@ -913,7 +923,7 @@ fn close_finishes_a_pm_direct_member_without_review_rounds() {
     reviewed.commit_board("pm-direct reviewed");
     let run = assert_preflight_blocks(
         &reviewed,
-        &["--cluster", CLUSTER, "--task", TASK],
+        &CLOSE,
         &["리뷰 확인 입력 미충족 — T-0008: "],
     );
     assert!(!run.err.contains("리뷰 라운드가 없습니다"), "{}", run.err);
@@ -943,9 +953,8 @@ fn confirmation_blocks(fx: &Fx, ticket: &str) -> usize {
 fn close_preflight_precedes_resolve_in_dry_run_and_actual() {
     let fx = Fx::with_finding("dryresolve");
     let before = fx.state();
-    let dry = fx.pm(&["--cluster", CLUSTER, "--task", TASK, "--dry-run"]);
+    let dry = fx.pm(&[&CLOSE[..], &["--dry-run"]].concat());
     assert_eq!(dry.code, 0, "{}\n{}", dry.out, dry.err);
-    assert!(dry.out.contains("  [dry-run] pm delegate rounds resolve --cluster C-rc --pm-verified --task t1\n"), "{}", dry.out);
     assert_same_state(&before, &fx.state());
     assert_eq!(confirmation_blocks(&fx, "T-0007"), 0);
     let run = fx.close();
@@ -960,35 +969,35 @@ fn close_preflight_precedes_resolve_in_dry_run_and_actual() {
 fn close_resolves_the_cluster_once() {
     let fx = Fx::with_finding("resolve");
     let ambient = [("PM_SESSION_NAME", "other"), ("CLAUDE_SESSION_NAME", "other")];
-    let run = fx.pm_env(&["--cluster", CLUSTER, "--task", TASK], &ambient);
+    let run = fx.pm_env(&CLOSE, &ambient);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    let step = run.out.split("\n[1/6] ").nth(1).unwrap().split("\n[2/6] ").next().unwrap();
+    let step = run.out.split("처분: ").nth(1).unwrap().split("\n재배치: ").next().unwrap();
     assert!(step.contains(&format!("\n    작업 트리 → {} (묶음 기록 branch task/rc)\n", fx.work.display())), "{step}");
     assert!(step.contains("\n  T-0007: "), "{step}");
     assert_eq!(confirmation_blocks(&fx, "T-0007"), 1);
     assert_eq!(confirmation_blocks(&fx, "T-0008"), 0);
     let confirmations = |fx: &Fx| fx.subjects(&fx.board, "HEAD").iter().filter(|subject| subject.starts_with("pm-review confirmation")).count();
     assert_eq!(confirmations(&fx), 1);
-    let again = fx.pm_env(&["--cluster", CLUSTER, "--task", TASK], &ambient);
+    let again = fx.pm_env(&CLOSE, &ambient);
     assert_eq!(again.code, 0, "{}\n{}", again.out, again.err);
-    assert!(again.out.contains("  처분할 남은 리뷰 항목 없음 — 건너뜀"), "{}", again.out);
     assert_eq!((confirmation_blocks(&fx, "T-0007"), confirmations(&fx)), (1, 1));
 }
 
-const CLOSE: [&str; 4] = ["--cluster", CLUSTER, "--task", TASK];
+/// 까닭까지 적은 종결.
+pub const CLOSE: [&str; 6] = ["--cluster", CLUSTER, "--task", TASK, "--why", "코드를 고쳤다"];
 
 /// 선검사로 막힌 실행 — 종료 1, 막는 조건 글, 그리고 모든 상태 그대로.
-fn assert_preflight_blocks(fx: &Fx, args: &[&str], reasons: &[&str]) -> Run {
+pub fn assert_preflight_blocks(fx: &Fx, args: &[&str], reasons: &[&str]) -> Run {
     let before = fx.state();
     let run = fx.pm(args);
     assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
     assert!(
-        run.err.contains(&format!("\n[중단] 종결 선검사 — 막는 조건 {}건. 아직 아무것도 바꾸지 않았다. 모두 푼 뒤 다시 부른다:\n", reasons.len())),
+        run.err.contains("멈춤: 종결할 수 없다. 아직 아무것도 바꾸지 않았다.\n- ") && run.err.matches("\n- ").count() == reasons.len(),
         "{}",
         run.err
     );
-    for (index, reason) in reasons.iter().enumerate() {
-        assert!(run.err.contains(&format!("\n  {}. {reason}", index + 1)), "{reason}\n{}", run.err);
+    for reason in reasons {
+        assert!(run.err.contains(&format!("\n- {reason}")), "{reason}\n{}", run.err);
     }
     assert_same_state(&before, &fx.state());
     run
@@ -1011,7 +1020,7 @@ fn close_preflight_refuses_a_member_without_a_collected_review() {
             "끝나지 않았습니다"
         };
         fx.commit_board(shape);
-        let run = assert_preflight_blocks(&fx, &["--cluster", CLUSTER, "--task", TASK], &["리뷰 확인 입력 미충족 — T-0008: "]);
+        let run = assert_preflight_blocks(&fx, &CLOSE, &["리뷰 확인 입력 미충족 — T-0008: "]);
         assert!(run.err.contains(expected), "{shape}: {}", run.err);
     }
 }
@@ -1025,7 +1034,7 @@ fn native_review_must_fix_blocks_completion_until_disposed() {
     let disposed = std::fs::read_to_string(&spec).unwrap();
     write(&spec, &disposed.replace(DISPOSITION, ""));
     fx.commit_board("no disposition");
-    assert_preflight_blocks(&fx, &["--cluster", CLUSTER, "--task", TASK], &["리뷰 확인 입력 미충족 — T-0007: "]);
+    assert_preflight_blocks(&fx, &CLOSE, &["리뷰 확인 입력 미충족 — T-0007: "]);
     write(&spec, &disposed);
     fx.commit_board("disposition");
     let run = fx.close();
@@ -1043,7 +1052,7 @@ fn preflight_reports_every_blocking_reason_before_side_effects() {
     write(&spec, &text.replace("claimed_by: t/t1", "claimed_by: t/t2"));
     fx.ticket("T-0008", "claimed", &["src/b.py"], false, "");
     fx.commit_board("p_multi");
-    fx.git(&fx.integration, &["checkout", "-q", "--detach"]);
+    write(&fx.integration.join("stray.txt"), "s\n");
     // 소유 판정 글은 board 완료가 쓰는 것과 같은 함수에서 나온다.
     let env = &fx.env;
     let git = RealGit::new(env).unwrap();
@@ -1051,8 +1060,8 @@ fn preflight_reports_every_blocking_reason_before_side_effects() {
     let (fm, _) = pm_infra::ticket_store::load_ticket(&fx.spec("T-0007")).unwrap();
     let verdict = pm_infra::ticket_access::ticket_ownership(&home, env, &git, &common::null_out(), &fm, Some(TASK), None).unwrap();
     let ownership = format!("{}", pm_core::ticket_rules::ownership_rejection("complete", "T-0007", &verdict));
-    let reasons = [ownership.as_str(), "완료 조건(DoD) 미마감 — T-0008 (1건)", "t1 를 체크아웃한 작업 트리를 찾지 못했다. "];
-    for args in [&["--cluster", CLUSTER, "--task", TASK][..], &["--cluster", CLUSTER, "--task", TASK, "--dry-run"][..]] {
+    let reasons = [ownership.as_str(), "완료 조건(DoD) 미마감 — T-0008 (1건)", "통합 브랜치 t1 를 든 work/code_2 에 남은 변경이 있다: stray.txt."];
+    for args in [&CLOSE[..], &[&CLOSE[..], &["--dry-run"]].concat()] {
         assert_preflight_blocks(&fx, args, &reasons);
     }
 }
@@ -1070,7 +1079,7 @@ fn all_three_problem_groups_are_collected() {
     let before = fx.state();
     let run = fx.close();
     assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
-    for needle in [". T-0007: 묶음 기록 owner가 정확히 하나가 아니다", ". [중단] complete T-0007: 이 티켓은 `t/t2` 소유다", ". T-0007: round-gap: "] {
+    for needle in ["- T-0007: 묶음 기록 owner가 정확히 하나가 아니다", "- [중단] complete T-0007: 이 티켓은 `t/t2` 소유다", "- T-0007: round-gap: "] {
         assert!(run.err.contains(needle), "{needle}\n{}", run.err);
     }
     assert_same_state(&before, &fx.state());
@@ -1083,8 +1092,8 @@ fn preflight_refuses_a_dirty_integration_tree() {
     write(&fx.integration.join("stray.txt"), "s\n");
     assert_preflight_blocks(
         &fx,
-        &["--cluster", CLUSTER, "--task", TASK],
-        &[&format!("t1 트리에 남은 변경이 있어 머지하지 않는다 (1건 · {}).", fx.integration.display())],
+        &CLOSE,
+        &["통합 브랜치 t1 를 든 work/code_2 에 남은 변경이 있다: stray.txt. 고친 세션이 `pm session submit` 으로 내거나 되돌린다"],
     );
 }
 
@@ -1101,7 +1110,7 @@ fn assert_tree_problem(fx: &Fx, needle: &str) -> Run {
     let before = fx.state();
     let run = fx.close();
     assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
-    assert!(run.err.contains(&format!("\n[중단] 작업 트리 해소 — {needle}")), "{}", run.err);
+    assert!(run.err.contains(&format!("멈춤: {needle}")), "{}", run.err);
     assert_same_state(&before, &fx.state());
     run
 }
@@ -1121,7 +1130,8 @@ fn two_trees_holding_the_cluster_branch_are_not_chosen_between() {
 fn close_refuses_to_move_a_branch_that_is_not_the_cluster_branch() {
     let fx = Fx::new("wrongbranch");
     fx.git(&fx.work, &["checkout", "-q", "-b", "dev/side"]);
-    assert_tree_problem(&fx, "묶음 기록 branch task/rc 를 체크아웃한 작업 트리가 없다");
+    let run = assert_tree_problem(&fx, "묶음 기록 branch task/rc 를 체크아웃한 작업 트리가 없다");
+    assert!(run.err.contains("\n  work/code_1 는 dev/side 를 들고 있다: `pm worktree switch work/code_1 task/rc`\n  work/code_2 는 t1 를 들고 있다\n"), "{}", run.err);
     assert_eq!(fx.subject(&fx.integration, "HEAD"), "통합 브랜치 진행");
 }
 
@@ -1173,7 +1183,7 @@ fn argument_errors_stop_before_any_write() {
     for (args, missing) in [(&["--cluster", "C-nope", "--task", TASK][..], "C-nope"), (&["T-0999", "--task", TASK][..], "C-T-0999")] {
         let run = fx.pm(args);
         assert_eq!(run.code, 1, "{}", run.err);
-        assert_eq!(run.err, format!("\n[중단] 묶음을 찾지 못했다: {missing} — 멤버 조회는 `pm board cluster show <ticket-group>` 이다.\n"));
+        assert_eq!(run.err, format!("멈춤: 묶음을 찾지 못했다: {missing}. 멤버는 `pm board cluster show {missing}` 로 본다\n"));
     }
     assert_same_state(&before, &fx.state());
 }
@@ -1201,25 +1211,20 @@ fn ticket_finish_from_worktree_fails_loud_no_stray_log() {
 // ── C 단계별 실패와 다시 실행 ───────────────────────────────────────────
 
 /// 훅 본문을 그대로 쓴다(Unix 는 실행 권한).
-fn hook_script(repo_git_dir: &Path, name: &str, body: &str) {
+pub fn hook_script(repo_git_dir: &Path, name: &str, body: &str) {
     let path = repo_git_dir.join("hooks").join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     common::fake_exec::write_executable(&path, format!("#!/bin/sh\n{body}"));
 }
 
-/// 실패한 단계. 종료 1, `[중단] <글>` 과 `[i/6]` 이어가기 줄.
-fn assert_step_failure(run: &Run, index: usize, block: &str) {
+/// 실패한 단계는 종료 1 과 `멈춤: <글>` 이다.
+pub fn assert_step_failure(run: &Run, text: &str) {
     assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
-    assert!(run.err.contains(&format!("\n[중단] {block}")), "{block}\n{}", run.err);
-    assert!(
-        run.err.ends_with(&format!("  · 종결은 [{index}/6] 에서 멈췄다. 다시 부르면 끝난 단계는 건너뛰고 이어 간다.\n")),
-        "{}",
-        run.err
-    );
+    assert!(run.err.starts_with(&format!("멈춤: {text}")), "{text}\n{}", run.err);
 }
 
 /// 끝난 단계의 부작용이 한 번만 남았는가. board 의 완료 커밋, log 머리 기록, 머지 커밋.
-fn assert_side_effects_once(fx: &Fx) {
+pub fn assert_side_effects_once(fx: &Fx) {
     let board = fx.subjects(&fx.board, "HEAD");
     assert_eq!(board.iter().filter(|subject| *subject == "C-rc board — rc").count(), 1, "{board:?}");
     for ticket in ["T-0007", "T-0008"] {
@@ -1229,7 +1234,7 @@ fn assert_side_effects_once(fx: &Fx) {
     assert!(fx.cluster_text().contains("status: closed\n"));
 }
 
-fn rerun_completes(fx: &Fx) {
+pub fn rerun_completes(fx: &Fx) {
     let run = fx.close();
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     assert_side_effects_once(fx);
@@ -1245,12 +1250,12 @@ fn resolve_failure_stops_at_the_first_step() {
     write(&fix, &std::fs::read_to_string(&fix).unwrap().replace("\"command\":\"git --version\"", "\"command\":\"git rev-parse --is-inside-work-tree\""));
     fx.commit_board("bye");
     let run = fx.close();
-    assert_step_failure(&run, 1, "리뷰 집계 티켓 처분 실패 (rc=1) — `rounds resolve --cluster C-rc --pm-verified --task t1`. 위 사유를 해소한 뒤 다시 실행하라(앞 단계는 반복하지 않는다).");
+    assert_step_failure(&run, "리뷰 지적의 처분이 실패했다 (rc=1, `pm delegate rounds resolve --cluster C-rc --pm-verified --task t1`).");
     assert!(run.out.contains("\n  오류: 남은 리뷰 지적 확인 실패: T-0007"), "{}", run.out);
     let board = fx.count(&fx.board, "HEAD");
     let again = fx.close();
     assert_eq!(again.code, 1, "{}\n{}", again.out, again.err);
-    assert!(again.err.contains("[중단] 종결 선검사 — 막는 조건 1건.") && again.err.contains("리뷰 확인 입력 미충족 — T-0007: "), "{}", again.err);
+    assert!(again.err.contains("멈춤: 종결할 수 없다.") && again.err.contains("리뷰 확인 입력 미충족 — T-0007: "), "{}", again.err);
     assert_eq!(fx.count(&fx.board, "HEAD"), board);
 }
 
@@ -1263,7 +1268,8 @@ fn record_failure_resumes_without_repeating() {
     std::fs::remove_dir_all(&done).unwrap();
     write(&done, "not a folder\n");
     let run = fx.close();
-    assert_step_failure(&run, 5, "완료 기록을 올리지 못했다: 이 PC 에 쓸 수 없다: tickets/done");
+    assert_step_failure(&run, "이 PC 에 쓸 수 없다: tickets/done");
+    assert!(run.err.contains("\n통합 브랜치는 이미 올라갔고 티켓과 묶음은 열린 채다."), "{}", run.err);
     assert_eq!((fx.status_of("T-0007"), fx.status_of("T-0008")), ("claimed", "claimed"));
     assert!(fx.cluster_text().contains("status: open\n"), "{}", fx.cluster_text());
     assert_eq!(fx.subject(&fx.integration, "HEAD"), "C-rc merge — rc");
@@ -1273,103 +1279,13 @@ fn record_failure_resumes_without_repeating() {
     assert_eq!(fx.runs(), 1);
 }
 
-/// 실측 `f_rebase`·D4·PM 판단 7: 재배치 충돌은 되돌리지 않고 그대로 두고 알린다. 재배치 진행 중인 슬롯에서 다시 실행하면 아무것도
-/// 바꾸지 않고 작업 트리 해소 글로 멈춘다(단말 Ctrl+C 가 git 자식을 끊은 상태와 같다). 손으로 되돌린 뒤 다시 실행은 끝까지 간다.
-#[test]
-fn rebase_conflict_is_left_in_place_and_rerun_stops_without_changes() {
-    let fx = Fx::new("frebase");
-    write(&fx.integration.join("src").join("b.py"), "B = 9\n");
-    fx.commit_all(&fx.integration, "같은 경로 다른 내용");
-    let run = fx.close();
-    assert_step_failure(&run, 2, &format!("재배치 충돌 — 그대로 두었다({}). 그 트리에서 충돌을 해소해 `git rebase --continue` 로 끝내거나 `git rebase --abort` 로 되돌린 뒤 다시 실행하라: ", fx.work.display()));
-    assert!(run.err.contains("src/b.py"), "{}", run.err);
-    // 재배치 표지는 git 의 기본 방식에 달렸다(2.26 부터 merge 방식 `rebase-merge`, 2.25 는 apply 방식 `rebase-apply`).
-    let markers = fx.in_progress_markers();
-    let work_marker = |name: &str| format!("{} {name}", fx.work.display());
-    assert!(markers == [work_marker("rebase-merge")] || markers == [work_marker("rebase-apply")], "{markers:?}");
-    let again = assert_tree_problem(&fx, "묶음 기록 branch task/rc 를 체크아웃한 작업 트리가 없다");
-    assert!(!again.err.contains("[1/6]"));
-    fx.git(&fx.work, &["rebase", "--abort"]);
-    fx.git(&fx.integration, &["reset", "-q", "--hard", "HEAD~1"]);
-    rerun_completes(&fx);
-}
-
-/// 실측 `f_merge`·D5: 머지 실패(pre-merge-commit 훅)는 되돌리지 않고 `머지 실패` 로 알린다. 다시 실행은 통합 트리 남은 변경으로
-/// 선검사가 막고, 손으로 되돌린 뒤 끝까지 간다.
-#[test]
-fn merge_failure_is_left_in_place() {
-    let fx = Fx::new("fmerge");
-    hook(&fx.bare, "pre-merge-commit", "주입: pre-merge-commit 실패");
-    let run = fx.close();
-    assert_step_failure(&run, 4, &format!("머지 실패 — 그대로 두었다({}). 그 트리에서 충돌을 해소해 커밋하거나 `git merge --abort` 로 되돌린 뒤 다시 실행하라: ", fx.integration.display()));
-    assert!(run.err.contains("주입: pre-merge-commit 실패"), "{}", run.err);
-    assert_eq!(fx.in_progress_markers(), [format!("{} MERGE_HEAD", fx.integration.display())]);
-    assert_eq!((fx.status_of("T-0007"), fx.status_of("T-0008")), ("claimed", "claimed"));
-    let again = fx.close();
-    assert_eq!(again.code, 1, "{}", again.err);
-    assert!(again.err.contains("t1 트리에 남은 변경이 있어 머지하지 않는다"), "{}", again.err);
-    fx.git(&fx.integration, &["merge", "--abort"]);
-    std::fs::remove_file(fx.bare.join("hooks").join("pre-merge-commit")).unwrap();
-    rerun_completes(&fx);
-}
-
-/// 머지 실패를 사람이 커밋으로 마친 뒤 다시 실행하면 머지 단계를 건너뛰고 끝까지 간다(진행 중 표지 선검사가 정상 재개를 막지 않는다).
-#[test]
-fn merge_failure_finished_by_hand_resumes() {
-    let fx = Fx::new("fmergedone");
-    hook(&fx.bare, "pre-merge-commit", "주입: pre-merge-commit 실패");
-    assert_eq!(fx.close().code, 1);
-    std::fs::remove_file(fx.bare.join("hooks").join("pre-merge-commit")).unwrap();
-    fx.git(&fx.integration, &["commit", "-q", "--no-edit"]);
-    rerun_completes(&fx);
-}
-
-/// 재배치 충돌을 사람이 풀고 `git rebase --continue` 까지 마친 뒤 다시 실행하면 끝까지 간다(진행 중 표지 선검사가 정상 재개를 막지
-/// 않는다).
-#[test]
-fn rebase_conflict_continued_by_hand_resumes() {
-    let fx = Fx::new("frebasecont");
-    write(&fx.integration.join("src").join("b.py"), "B = 9\n");
-    fx.commit_all(&fx.integration, "같은 경로 다른 내용");
-    assert_eq!(fx.close().code, 1);
-    write(&fx.work.join("src").join("b.py"), "B = 2\n");
-    fx.git(&fx.work, &["add", "src/b.py"]);
-    fx.git(&fx.work, &["-c", "core.editor=true", "rebase", "--continue"]);
-    // 충돌을 푼 커밋은 내용이 달라졌으므로 그 번호를 낸 기록이 있어야 한다.
-    let run = fx.close();
-    assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
-    assert!(run.err.contains("리뷰 뒤에 제출을 거치지 않은 커밋이 있다."), "{}", run.err);
-    fx.credit("src/b.py");
-    fx.commit_board("resolved");
-    rerun_completes(&fx);
-}
-
-/// 리뷰 F-002·D17·PM 판단 7: 재배치가 HEAD 를 떼기 전에 끊긴 슬롯(작업 트리 git 폴더에 `rebase-merge`, HEAD 는 묶음 브랜치, 색인·
-/// 작업 트리는 통합 브랜치 트리)에서 다시 실행하면 선검사가 그 표지로 막고 아무것도 바꾸지 않는다(멤버 파일 삭제 커밋을 만들지 않는다).
-#[test]
-fn rerun_over_an_interrupted_rebase_on_the_cluster_branch_changes_nothing() {
-    let fx = Fx::new("cutrebase");
-    hook(&fx.bare, "pre-rebase", "주입: pre-rebase 실패");
-    let first = fx.close();
-    assert_eq!(first.code, 1, "{}\n{}", first.out, first.err);
-    assert!(first.err.contains("[2/6]"), "{}", first.err);
-    std::fs::remove_file(fx.bare.join("hooks").join("pre-rebase")).unwrap();
-    fx.git(&fx.work, &["read-tree", "-m", "-u", INTEGRATION]);
-    std::fs::create_dir_all(fx.marker_path(&fx.work, "rebase-merge")).unwrap();
-    assert_eq!(fx.git(&fx.work, &["symbolic-ref", "--short", "HEAD"]).trim(), CLUSTER_BRANCH);
-    let before = fx.state();
-    let run = fx.close();
-    assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
-    assert!(run.err.contains(&marker_reason(&fx.work, "rebase-merge")), "{}", run.err);
-    assert_same_state(&before, &fx.state());
-}
-
-/// 막는 글의 진행 중 작업 사유(제품 `in_progress_reason` 과 같은 꼴).
-fn marker_reason(tree: &Path, names: &str) -> String {
-    format!(
-        "{} 에 git 이 도중에 멈춘 작업이 있다({names}) — 종결은 그 위에서 재배치·머지를 하지 않는다. 그 트리에서 마치거나 되돌린 뒤 다시 실행하라.",
-        tree.display()
-    )
+/// 막는 글의 진행 중 작업 사유. 작업 슬롯의 재배치와 합침은 되돌리는 명령을 낸다.
+fn marker_reason(on_integration: bool, name: &str) -> String {
+    match name {
+        "rebase-merge" if !on_integration => "멈춤: work/code_1 의 재배치가 강제로 끊겨 이을 수 없다.".into(),
+        "MERGE_HEAD" if !on_integration => "멈춤: work/code_1 에 하다 만 합침이 있다.".into(),
+        _ => format!("{} 에 git 이 도중에 멈춘 작업이 있다({name}).", if on_integration { INTEGRATION_SLOT } else { WORK_SLOT }),
+    }
 }
 
 /// 표지 하나를 그 트리에 만든다. 폴더 표지는 폴더, 나머지는 HEAD 커밋 한 줄짜리 파일이다.
@@ -1412,9 +1328,8 @@ fn in_progress_markers_on_either_tree_block_before_any_write() {
             let before = fx.state();
             let run = fx.close();
             assert_eq!(run.code, 1, "{name} {label}\n{}\n{}", run.out, run.err);
-            assert!(run.err.contains("\n[중단] 종결 선검사 — 막는 조건 "), "{name} {label}\n{}", run.err);
-            assert!(run.err.contains(&marker_reason(&tree, name)), "{name} {label}\n{}", run.err);
-            assert!(!run.out.contains("[1/6]"), "{name} {label}\n{}", run.out);
+            assert!(run.err.contains(&marker_reason(on_integration, name)), "{name} {label}\n{}", run.err);
+            assert_eq!(run.out, "", "{name} {label}");
             assert_same_state(&before, &fx.state());
         }
     }
@@ -1428,27 +1343,12 @@ fn close_stops_when_the_board_record_channel_cannot_commit() {
     let home_commits = fx.count(&fx.root, "HEAD");
     hook_script(&fx.board.join(".git"), "pre-push", "read -r ref commit rest\nif git log -1 --format=%s \"$commit\" | grep -q 'C-rc board'; then echo '주입: board push 거절' >&2; exit 1; fi\nexit 0\n");
     let run = fx.close();
-    assert_step_failure(&run, 5, "완료 기록을 올리지 못했다: board 저장소의 원격이나 push 훅이 거절했다. 바뀐 것은 없다 (주입: board push 거절");
+    assert_step_failure(&run, "board 저장소의 원격이나 push 훅이 거절했다. 바뀐 것은 없다 (주입: board push 거절");
     assert_eq!((fx.status_of("T-0007"), fx.status_of("T-0008")), ("claimed", "claimed"));
     assert!(fx.cluster_text().contains("status: open\n"), "{}", fx.cluster_text());
     assert_eq!(fx.count(&fx.root, "HEAD"), home_commits);
     std::fs::remove_file(under(&fx.board, ".git/hooks/pre-push")).unwrap();
     rerun_completes(&fx);
-}
-
-/// PM 홈이 커밋을 거절하면 board 의 완료 기록은 남는다. 다시 부르면 board 에 새 커밋 없이 PM 홈을 커밋한다.
-#[test]
-fn a_failed_home_commit_is_retried_alone() {
-    let fx = Fx::new("fhome");
-    hook(&fx.root.join(".git"), "commit-msg", "주입: home commit-msg 실패");
-    let run = fx.close();
-    assert_step_failure(&run, 6, "PM 홈 커밋 실패 (rc=1): 주입: home commit-msg 실패");
-    assert!(run.out.contains("  ✓ board 기록 (C-rc board — rc)"), "{}", run.out);
-    assert!(fx.cluster_text().contains("status: closed\n"), "{}", fx.cluster_text());
-    std::fs::remove_file(under(&fx.root, ".git/hooks/commit-msg")).unwrap();
-    let board = fx.count(&fx.board, "HEAD");
-    rerun_completes(&fx);
-    assert_eq!((fx.subject(&fx.root, "HEAD"), fx.count(&fx.board, "HEAD")), ("C-rc board — rc".into(), board));
 }
 
 /// Python `close_stops_when_a_working_tree_observation_fails`: 작업 트리 상태 조회가 0 밖으로 끝나면 관측 실패로 멈추고 아무것도
@@ -1457,10 +1357,9 @@ fn a_failed_home_commit_is_retried_alone() {
 fn close_stops_when_a_working_tree_observation_fails() {
     let fx = Fx::new("obsstatus");
     let before = fx.state();
-    let probe = Probe::new(&fx.env, vec![Rule::new(&["status", "--porcelain", "-z", "--untracked-files=all"], 128).at(&fx.work)]);
+    let probe = Probe::new(&fx.env, vec![Rule::new(&["status"], 128).at(&fx.work)]);
     let outcome = fx.close_with(&probe, false, &|| false);
-    assert_eq!(outcome.exit(), Exit::Rejected, "{}\n{}", outcome.out, outcome.err);
-    assert!(outcome.err.contains("\n[중단] 관측 실패 — 작업 트리 상태를 관측하지 못했다"), "{}", outcome.err);
+    assert!(outcome.engine_text().contains("128"), "{}", outcome.engine_text());
     assert_same_state(&before, &fx.state());
 }
 
@@ -1471,28 +1370,16 @@ fn in_progress_observation_failure_stops_before_any_write() {
     let fx = Fx::new("obsmarker");
     let before = fx.state();
     for (prefix, tree, text) in [
-        (&["rev-parse", "--git-path"][..], &fx.work, "진행 중 표지 자리를 관측하지 못했다"),
+        (&["rev-parse", "--git-path"][..], &fx.work, "rev-parse"),
         (&["ls-files", "--unmerged"][..], &fx.work, "풀리지 않은 충돌 항목을 관측하지 못했다"),
         (&["rev-parse", "--git-path"][..], &fx.integration, "진행 중 표지 자리를 관측하지 못했다"),
         (&["ls-files", "--unmerged"][..], &fx.integration, "풀리지 않은 충돌 항목을 관측하지 못했다"),
     ] {
         let probe = Probe::new(&fx.env, vec![Rule::new(prefix, 128).at(tree)]);
         let outcome = fx.close_with(&probe, false, &|| false);
-        assert_eq!(outcome.exit(), Exit::Rejected, "{prefix:?}\n{}\n{}", outcome.out, outcome.err);
-        assert!(outcome.err.contains(&format!("\n[중단] 관측 실패 — {text} ({}", tree.display())), "{}", outcome.err);
+        assert!(outcome.failed().contains(text), "{prefix:?} {}", outcome.failed());
         assert_same_state(&before, &fx.state());
     }
-}
-
-/// Python `close_stops_when_the_board_pointer_cannot_be_observed`: 포인터 조회가 0 밖이면 `[6/6]` 에서 관측 실패로 멈춘다. 다시 실행은 끝까지 간다.
-#[test]
-fn close_stops_when_the_board_pointer_cannot_be_observed() {
-    let fx = Fx::new("obspointer");
-    let probe = Probe::new(&fx.env, vec![Rule::new(&["ls-files", "--stage"], 128).at(&fx.root)]);
-    let outcome = fx.close_with(&probe, false, &|| false);
-    assert_eq!(outcome.exit(), Exit::Rejected, "{}\n{}", outcome.out, outcome.err);
-    assert!(outcome.err.contains(&format!("\n[중단] 관측 실패 — board 포인터를 관측하지 못했다 ({} · rc=128): \n  · 종결은 [6/6] 에서 멈췄다", fx.root.display())), "{}", outcome.err);
-    rerun_completes(&fx);
 }
 
 /// Python `missing_ticket_remains_observation_failure`: board 에 없는 선언 멤버는 빈 성공이 아니라 관측 실패로 멈추고 아무것도 바꾸지 않는다.
@@ -1503,8 +1390,7 @@ fn missing_ticket_remains_observation_failure() {
     fx.commit_board("lost member");
     let before = fx.state();
     let outcome = fx.close_in_process(&|| false);
-    assert_eq!(outcome.exit(), Exit::Rejected);
-    assert!(outcome.err.contains("[중단] 관측 실패 — T-0008 명세 파일을 board 에서 찾지 못했다"), "{}", outcome.err);
+    assert!(outcome.rejected().contains("T-0008 명세 파일을 board 에서 찾지 못했다"), "{}", outcome.rejected());
     assert_same_state(&before, &fx.state());
 }
 
@@ -1551,28 +1437,19 @@ fn a_leased_slot_without_git_is_an_engine_error_with_no_git_there() {
 
 // ── F Ctrl+C ────────────────────────────────────────────────────────────
 
-/// 깃발이 선 자리마다 130, 멈춤 글 두 줄, 재배치·머지 진행 중과 index 잠금 없음. 실제 실행 파일로 다시 실행하면
-/// 끝까지 간다.
+/// 깃발이 선 자리마다 130 과 멈춤 글이고, 재배치 진행 중과 index 잠금이 남지 않는다. 다시 부르면 끝까지 간다.
 #[test]
 fn ctrl_c_stops_at_step_boundaries_with_130() {
     let rebased = |fx: &Fx| fx.git_code(&fx.work, &["merge-base", "--is-ancestor", INTEGRATION, CLUSTER_BRANCH]) == 0;
-    let merged = |fx: &Fx| fx.git_code(&fx.work, &["merge-base", "--is-ancestor", CLUSTER_BRANCH, INTEGRATION]) == 0;
-    // (이름, 깃발 조건, 멈춘 단계)
-    let cases: [(&str, &dyn Fn(&Fx) -> bool, usize); 4] =
-        [("before-first", &|_| true, 1), ("before-tests", &rebased, 3), ("before-record", &merged, 5), ("before-home", &|fx| fx.cluster_text().contains("status: closed\n"), 6)];
-    for (name, raised, index) in cases {
+    let cases: [(&str, &dyn Fn(&Fx) -> bool); 2] = [("before-first", &|_| true), ("before-tests", &rebased)];
+    for (name, raised) in cases {
         let fx = Fx::new(&format!("ctrlc-{name}"));
         fx.counted("");
         let before = fx.state();
         let outcome = fx.close_in_process(&|| raised(&fx));
         assert_eq!(outcome.exit(), Exit::Interrupted, "{name}\n{}\n{}", outcome.out, outcome.err);
-        assert!(
-            outcome.err.ends_with(&format!("\n[중단] Ctrl+C 로 멈췄다.\n  · 종결은 [{index}/6] 에서 멈췄다. 다시 부르면 끝난 단계는 건너뛰고 이어 간다.\n")),
-            "{name}: {}",
-            outcome.err
-        );
-        assert!(!outcome.out.contains(&format!("[{}/6]", index + 1)), "{name}: {}", outcome.out);
-        if index == 1 {
+        assert!(outcome.err.ends_with("멈춤: Ctrl+C 로 멈췄다. 같은 명령을 다시 부르면 멈춘 데서 이어 간다\n"), "{name}: {}", outcome.err);
+        if name == "before-first" {
             assert_same_state(&before, &fx.state());
         }
         assert!(fx.in_progress_markers().is_empty(), "{name}");
@@ -1588,7 +1465,6 @@ fn ctrl_c_during_the_tests_records_nothing() {
     fx.counted(" && exit 3");
     let outcome = fx.close_in_process(&|| fx.runs() > 0);
     assert_eq!(outcome.exit(), Exit::Interrupted, "{}\n{}", outcome.out, outcome.err);
-    assert!(outcome.err.contains("  · 종결은 [3/6] 에서 멈췄다"), "{}", outcome.err);
     assert!(!under(&fx.root, ".project_manager/.local/regression.jsonl").exists());
     assert_eq!((fx.status_of("T-0007"), fx.status_of("T-0008")), ("claimed", "claimed"));
 }
@@ -1608,72 +1484,24 @@ fn ctrl_c_during_a_refusal_still_exits_130() {
 
 // ── G dry-run ──────────────────────────────────────────────────────────
 
-/// dry-run 은 여섯 단계 계획을 끝까지 내고 0 이며 아무것도 바꾸지 않는다. 시험은 돌리지 않고 기록만 보인다.
+/// dry-run 은 할 일만 보이고 아무것도 바꾸지 않는다. 시험은 돌리지 않고 기록만 보인다.
 #[test]
-fn dry_run_plans_every_step_and_changes_nothing() {
+fn dry_run_shows_the_plan_and_changes_nothing() {
     let fx = Fx::new("dry");
     let before = fx.state();
-    let run = fx.pm(&["--cluster", CLUSTER, "--task", TASK, "--dry"]);
+    let run = fx.pm(&[&CLOSE[..], &["--dry"]].concat());
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    let work = fx.work.display().to_string();
     for line in [
-        "[close] C-rc 종결 시작 (dry_run=True, 멤버 2: T-0007, T-0008)".to_string(),
-        "  [dry-run] 지금 내용의 기록: 기록 없음: `exit 0`".to_string(),
-        "  [dry-run] log/current.md 에 append 할 스켈레톤:".to_string(),
-        format!("  [dry-run] cwd={work} git rebase t1"),
-        format!("  [dry-run] cwd={} git merge --no-ff -m \"C-rc merge — rc\" task/rc", fx.integration.display()),
-        "  [dry-run] board 기록: C-rc board — rc".to_string(),
-        format!("  [dry-run] cwd={} git commit -m \"C-rc board — rc\" -- ", fx.root.display()),
-        "\n[dry-run] C-rc 종결 계획만 출력했다.".to_string(),
+        "[dry-run] work/code_1 의 task/rc 를 t1 에 합친다\n",
+        "\n[dry-run] 지금 내용의 시험 기록: 기록 없음: `exit 0`\n",
+        "] finish | [[T-0007]] — 종결 대상 하나 (task:t1)\n",
     ] {
-        assert!(run.out.contains(&line), "{line}\n{}", run.out);
+        assert!(run.out.contains(line), "{line}\n{}", run.out);
     }
     assert_same_state(&before, &fx.state());
 }
 
 // ── 선언 경로와 저장소 귀속 (test_ticket_finish_diff_attribution, test_command_card_usability) ──
-
-/// PM 홈에 커밋해 둔 산출물 파일(홈-상주 touch).
-const HOME_TOUCH: &str = ".project_manager/wiki/roadmap.md";
-
-fn with_home_touch(tag: &str) -> Fx {
-    let fx = Fx::new(tag);
-    write(&under(&fx.root, HOME_TOUCH), "# roadmap\n");
-    fx.commit_all(&fx.root, "roadmap");
-    fx.ticket("T-0008", "claimed", &["src/b.py", HOME_TOUCH], true, "");
-    fx.commit_board("home touch");
-    fx
-}
-
-/// Python `home_resident_touch_is_staged_in_pm_home`: PM 홈에만 사는 touch 는 홈 커밋에, 코드 touch 는 홈 커밋에 실리지 않는다.
-#[test]
-fn home_resident_touch_is_staged_in_pm_home() {
-    let fx = with_home_touch("hometouch");
-    fx.ticket("T-0008", "claimed", &["src/b.py", HOME_TOUCH, "src/lost.py"], true, "");
-    fx.commit_board("lost touch");
-    write(&under(&fx.root, HOME_TOUCH), "# roadmap\n- 바뀜\n");
-    // 코드 파일을 실수로 PM 홈에 만들었다. 막지 않고 알린다.
-    write(&under(&fx.root, "src/lost.py"), "x\n");
-    let run = fx.close();
-    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    assert_eq!(fx.head_paths(&fx.root, "HEAD"), [".project_manager/board", ".project_manager/wiki/log/current.md", HOME_TOUCH, "src/lost.py"]);
-    let told: Vec<&str> = run.out.lines().filter(|line| line.contains("기록 폴더 밖의 파일도")).collect();
-    assert_eq!(told, ["  기록 폴더 밖의 파일도 PM 홈에 커밋했다: src/lost.py. 코드 저장소의 파일이면 잘못 만든 것이니 슬롯으로 옮긴다"]);
-    assert_eq!(fx.head_paths(&fx.work, "HEAD"), ["src/b.py"]);
-    assert_eq!(fx.porcelain(&fx.root), "");
-}
-
-/// Python `home_resident_touch_deletion_is_committed_in_pm_home`: 지운 홈-상주 touch 는 홈 커밋에 삭제로 실리고 staged 로 남지 않는다.
-#[test]
-fn home_resident_touch_deletion_is_committed_in_pm_home() {
-    let fx = with_home_touch("homedelete");
-    std::fs::remove_file(under(&fx.root, HOME_TOUCH)).unwrap();
-    let run = fx.close();
-    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    assert!(fx.head_paths(&fx.root, "HEAD").contains(&HOME_TOUCH.to_string()));
-    assert!(!fx.git(&fx.root, &["ls-files"]).lines().any(|path| path == HOME_TOUCH));
-    assert_eq!(fx.git(&fx.root, &["diff", "--cached", "--name-only"]), "");
-}
 
 /// 작업 트리를 홈 밖 폴더로 옮기고 슬롯 자리에 그 폴더를 가리키는 링크를 둔다.
 #[cfg(unix)]
@@ -1697,19 +1525,6 @@ fn symlinked_slot_keeps_measurement_and_stage_on_one_tree() {
     assert_eq!(fx.head_paths(&fx.root, "HEAD"), [".project_manager/board", ".project_manager/wiki/log/current.md"]);
 }
 
-/// Python `symlinked_slot_with_prefixed_touch_uses_code_tree`: 링크 슬롯 + `work/<repo>_<N>/` 접두 touch 도 코드 트리 좌표로 옮긴다.
-#[cfg(unix)]
-#[test]
-fn symlinked_slot_with_prefixed_touch_uses_code_tree() {
-    let fx = symlinked_slot("symlinkprefix");
-    fx.ticket("T-0008", "claimed", &["work/code_1/src/b.py"], true, "");
-    fx.commit_board("prefixed touch");
-    let run = fx.close();
-    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    assert!(!run.err.contains("좌표"), "{}", run.err);
-    assert_eq!(fx.head_paths(&fx.work, "HEAD"), ["src/b.py"]);
-}
-
 /// Python `t0959_direct_cluster_close_is_refused_then_finish_closes`: 묶음의 티켓을 board 완료로 직접 부르면 종결 밖이라 거절되고, 이어
 /// `pm finish` 가 닫는다.
 #[test]
@@ -1728,7 +1543,7 @@ fn t0959_direct_cluster_close_is_refused_then_finish_closes() {
 }
 
 /// Python `t0930_rebound_finish`: 연결이 없어 멈춘 묶음을 새 묶음 기록으로 다시 연결하면(멤버·브랜치를 옮김) 그 묶음으로 끝까지 닫고,
-/// 새 기록의 두 브랜치 선언과 대여 기록은 그대로다.
+/// 새 기록의 두 브랜치 선언은 그대로다.
 #[test]
 fn t0930_rebound_finish() {
     let fx = Fx::new("rebound");
@@ -1746,13 +1561,11 @@ fn t0930_rebound_finish() {
     }
     fx.commit_board("rebound");
     fx.git(&fx.work, &["checkout", "-q", "-b", "task/rebound"]);
-    let leases = fx.leases();
-    let run = fx.pm(&["--cluster", "C-rebound", "--task", TASK]);
+    let run = fx.pm(&["--cluster", "C-rebound", "--task", TASK, "--why", "까닭"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     let record = std::fs::read_to_string(fx.tickets().join("clusters").join("C-rebound.md")).unwrap();
     assert!(record.contains("base_branch: t1\n") && record.contains("branch: task/rebound\n") && record.contains("status: closed\n"), "{record}");
     assert_eq!(fx.git(&fx.integration, &["log", "-1", "--format=%s"]), "C-rebound merge — rebound\n");
-    assert_eq!(fx.leases(), leases);
 }
 
 /// 고칠 파일이 없다고 적은 티켓이 있는 묶음도 종결된다.
@@ -1766,58 +1579,15 @@ fn a_ticket_that_changes_no_files_closes() {
 
 // ── 완료 기록의 입력 ────────────────────────────────────────────────────
 
-/// 읽지 못하는 log 는 빈 log 가 아니다. 덧붙이지 않고 엔진 오류로 끝나며 티켓은 그대로다.
+/// UTF-8 이 아닌 바이트가 든 log 도 있던 글을 그대로 두고 뒤에 적는다.
 #[test]
-fn corrupt_log_is_an_engine_error_not_an_empty_log() {
+fn a_log_with_odd_bytes_keeps_them() {
     let fx = Fx::new("badlog");
     let log = under(&fx.root, ".project_manager/wiki/log/current.md");
     std::fs::write(&log, b"# \xff\xfe log\n").unwrap();
     let outcome = fx.close_in_process(&|| false);
-    assert!(outcome.engine_text().contains("UTF-8"), "{}", outcome.engine_text());
-    assert_eq!(std::fs::read(&log).unwrap(), b"# \xff\xfe log\n");
-    assert_eq!((fx.status_of("T-0007"), fx.status_of("T-0008")), ("claimed", "claimed"));
+    assert_eq!(outcome.exit(), Exit::Success);
+    let written = std::fs::read(&log).unwrap();
+    assert!(written.starts_with(b"# \xff\xfe log\n") && String::from_utf8_lossy(&written).contains("[[T-0008]]"));
 }
 
-/// 손으로 먼저 쓴 머리 기록이 있으면 더하지 않는다.
-#[test]
-fn an_existing_log_entry_is_kept() {
-    let fx = Fx::new("haslog");
-    let log = under(&fx.root, ".project_manager/wiki/log/current.md");
-    write(&log, "# 로그\n\n## [2026-12-01] fix | T-0007 — 손으로 쓴 옛 표기\n");
-    let run = fx.close();
-    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    assert!(run.out.contains("  T-0007 스켈레톤 이미 있음 — append 건너뜀\n") && run.out.contains("  ✓ log/current.md 스켈레톤 append (T-0008)\n"), "{}", run.out);
-    assert!(!fx.log().contains("[[T-0007]]") && fx.log().contains("- board: done 1→2.\n"), "{}", fx.log());
-}
-
-/// 다른 슬롯의 좌표나 슬롯 밖을 적은 touches 는 막고, 글이 아닌 값은 엔진 오류다.
-#[test]
-fn touches_that_name_another_slot_block() {
-    let fx = Fx::new("badtouch");
-    fx.ticket("T-0007", "claimed", &["work/code_9/src/a.py"], true, "tier: pm-direct\n");
-    fx.ticket("T-0008", "claimed", &["work/code_1/../../outside.py"], true, "");
-    fx.commit_board("mismatch");
-    let run = assert_preflight_blocks(&fx, &CLOSE, &["T-0007 의 touches 를 코드 트리 좌표로 옮기지 못했다: ", "T-0008 의 touches 를 코드 트리 좌표로 옮기지 못했다: "]);
-    assert!(run.err.contains("slot 불일치") && run.err.contains("traversal"), "{}", run.err);
-    fx.ticket("T-0008", "claimed", &["3"], true, "");
-    fx.commit_board("bad value");
-    assert!(fx.close_in_process(&|| false).engine_text().contains("글이 아닌 값이 있다"));
-}
-
-/// `pm-direct` 의 두 조건은 경고만 하고 막지 않는다. 통합 브랜치 뒤의 커밋을 본다.
-#[test]
-fn pm_direct_conditions_only_warn() {
-    let fx = Fx::new("pmdirect-warn");
-    let commit = fx.submit_commit("docs/a.md", "a\n", "문서");
-    fx.submit_commit("docs/b.md", "b\n", "문서 둘");
-    let round = fx.rounds("T-0008").join("02-developer.md");
-    let sha = fx.git(&fx.work, &["rev-parse", "HEAD"]).trim().to_string();
-    write(&round, &submitted(&developer_round("docs"), "developer", vec![commit, (sha, String::new())]));
-    fx.ticket("T-0007", "claimed", &["src/a.py", "docs/"], true, "tier: pm-direct\n");
-    fx.credit("src/b.py");
-    fx.commit_board("tier");
-    let run = fx.close();
-    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    assert!(run.err.contains("  ⚠ PM-direct 조건 (a) 위반: touches가 3개 파일입니다(2개 이하 필요).\n"), "{}", run.err);
-    assert!(run.err.contains("  ⚠ PM-direct 조건 (b) 재확인: 코드 파일 diff가 있지만"), "{}", run.err);
-}

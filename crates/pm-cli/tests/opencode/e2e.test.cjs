@@ -211,8 +211,8 @@ h.test("N6 실제 엔진으로 막는 것: 손 git 슬롯 지우기, 남의 슬�
   const hooks = hooksOf(home, {sessions: {child: {parentID: "S"}}});
   const removed = await attempt(hooks.tool, "S", "shell", {command: "git worktree remove ../code_2", workdir: home.slot});
   assert.ok(!removed.ran && removed.error.startsWith("[git-check/deny] "), removed.error);
-  assert.ok((await attempt(hooks.tool, "S", "shell", {command: "git push origin main"})).ran);
-  assert.match((await deliver(hooks, "S")).join("\n"), /^\[git-check\/warn\] git push /, "경고는 막지 않고 다음 모델 호출에 싣는다");
+  assert.ok((await attempt(hooks.tool, "S", "shell", {command: "git -C $WHERE push origin main"})).ran);
+  assert.match((await deliver(hooks, "S")).join("\n"), /^\[git-check\/warn\] 손 git 의 대상 폴더를 알 수 없어 /, "경고는 막지 않고 다음 모델 호출에 싣는다");
   assert.ok((await attempt(hooks.tool, "S", "shell", {command: "git status", workdir: home.slot})).ran);
 
   const removal = {command: "git branch -D gone", workdir: home.slot};

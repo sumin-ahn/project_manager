@@ -22,12 +22,6 @@
       "Bash(git status *)",
       "Bash(git log *)",
       "Bash(git diff *)",
-      "Bash(git add *)",
-      "Bash(git commit *)",
-      "Bash(git branch *)",
-      "Bash(git checkout *)",
-      "Bash(git mv *)",
-      "Bash(git rm *)",
       "Bash(gh auth *)",
       "Bash(git config *)",
       "Bash(ssh -T git@github.com)",
@@ -37,7 +31,6 @@
       "Bash(mkdir -p ~/.ssh)",
       "Bash(git ls-remote *)",
       "Bash(git remote *)",
-      "Bash(git push *)",
       "Bash(pm *)"
     ],
     "deny": [

@@ -12,7 +12,7 @@ use crate::pool_store::{edit_records, read_records, with_lease_lock, Records};
 use crate::task_store::check_task_name;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
-use pm_core::session_rules::{notice_cleared_by_mail, parse_session_name, Mail, MailKind};
+use pm_core::session_rules::{pm_of, notice_cleared_by_mail, parse_session_name, Mail, MailKind};
 use pm_core::worktree_records::{SessionRow, Work};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::io::{Read, Seek, SeekFrom};
@@ -219,7 +219,8 @@ pub fn post(home: &Home, clock: &dyn Clock, records: &mut Records, mail: NewMail
         kind: mail.kind,
         from: mail.from.map(|row| row.id),
         to: mail.to,
-        from_name: mail.from.map(|row| row.name.clone()).unwrap_or_default(),
+        // 다른 task 의 PM 이 보낸 것이면 task 도 적는다. 받는 쪽이 그 이름으로 답한다.
+        from_name: mail.from.map(|row| if row.task == to.task { row.name.clone() } else { pm_of(&row.task) }).unwrap_or_default(),
         to_name: to.name.clone(),
         session: mail.from.map(|row| row.session.clone()).filter(|session| !session.is_empty()),
         tickets: mail.tickets,

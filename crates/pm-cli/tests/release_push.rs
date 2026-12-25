@@ -1,8 +1,9 @@
 //! `pm release push` 와 `pm release run` — 사용자의 확인 하나로 한 번만 하는 일 (ADR-0117, AT-006).
 
-use crate::release_lab::{ReleaseLab, GO, PEER, RESUMED, V};
-use crate::session_support::{object, text, write, AGY_PM, OPENCODE_PM, PM_SESSION};
+use crate::release_lab::{codex_prompt, ReleaseLab, GO, PEER, RESUMED, V};
+use crate::session_support::{object, text, write, SessionLab, AGY_PM, CODEX_PM, OPENCODE_PM, PM_SESSION};
 use pm_core::git_policy::GRANT_HEAD;
+use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -19,10 +20,10 @@ fn push_line(target: &str, commit: &str) -> String {
     format!("pm release push {target} --repo shop --commit {commit}")
 }
 
-/// 사용자가 적은 줄로 태그 하나와 보호 브랜치 하나가 한 번씩 올라간다. 하네스마다 입력 훅이 다르다. Codex 는 입력 훅이 허용을 기록하게 된 뒤에 더한다.
+/// 사용자가 적은 줄로 태그 하나와 보호 브랜치 하나가 한 번씩 올라간다. 하네스마다 입력 훅이 다르다.
 #[test]
 fn a_typed_line_pushes_once() {
-    for (harness, session, tag) in [("claude", PM_SESSION, "push-claude"), ("opencode", OPENCODE_PM, "push-opencode"), ("agy", AGY_PM, "push-agy")] {
+    for (harness, session, tag) in [("claude", PM_SESSION, "push-claude"), ("codex", CODEX_PM, "push-codex"), ("opencode", OPENCODE_PM, "push-opencode"), ("agy", AGY_PM, "push-agy")] {
         let (rig, commit) = tested(harness, tag, "release/1.0");
         assert_eq!(rig.pm, session);
         assert_eq!(rig.live().code, 0);
@@ -50,6 +51,43 @@ fn a_typed_line_pushes_once() {
         rig.pm(&push_line(V, &commit)).exits(1);
         assert_eq!(rig.tag(), None);
     }
+}
+
+/// Codex 는 대화 기록에서 그 턴을 시작한 것이 사람의 입력일 때만 허용을 기록한다. 입력은 막지 않고, 기록하지 않은 까닭을 알린다.
+#[test]
+fn codex_counts_only_a_turn_a_person_started() {
+    let lab = SessionLab::of("codex", "push-codex-origin");
+    let pm = lab.open_pm();
+    let line = format!("{GRANT_HEAD} git push --force");
+    let grants = lab.home.join(".project_manager/.local").join(pm_core::git_policy::GRANT_DIR_NAME);
+    let recorded = || std::fs::read_dir(&grants).map_or(0, |entries| entries.count());
+    let told = |answer: &JValue| dumps(answer, JsonLayout::OneLine);
+    for (trigger, why) in [(Some("queue"), "입력창에 적은 것이 아니다"), (Some("exec"), "입력창에 적은 것이 아니다"), (Some("later"), "입력창에 적은 것이 아니다"), (None, "그 줄을 찾지 못했다")] {
+        let answer = codex_prompt(&lab, &pm, &line, trigger);
+        assert!(told(&answer).contains(why) && told(&answer).contains("터미널에서") && answer.get("decision").is_none(), "{trigger:?}: {}", told(&answer));
+        assert_eq!(recorded(), 0, "{trigger:?}");
+    }
+    // 읽지 못한 기록(폴더), 하위 에이전트.
+    let transcript = lab.transcript(&pm);
+    std::fs::remove_file(&transcript).unwrap();
+    std::fs::create_dir(&transcript).unwrap();
+    let prompt = |extra: &[(&str, JValue)]| lab.codex_hook("UserPromptSubmit", &pm, &[&[("prompt", text(&line)), ("turn_id", text("turn-1"))], extra].concat());
+    assert!(told(&prompt(&[])).contains("대화 기록을 읽지 못했다"), "{}", told(&prompt(&[])));
+    std::fs::remove_dir(&transcript).unwrap();
+    prompt(&[("agent_id", text("a1"))]);
+    assert_eq!(recorded(), 0);
+    // 틀린 꼴은 막지 않고 알린다.
+    let answer = codex_prompt(&lab, &pm, &format!("{GRANT_HEAD} git push && git status"), Some("user"));
+    assert!(told(&answer).contains("허용할 수 없다") && answer.get("decision").is_none(), "{}", told(&answer));
+    // 사람이 적은 글. 일하는 중에 같은 턴에 더 적은 글도 통한다.
+    codex_prompt(&lab, &pm, "시작한다", Some("user"));
+    assert_eq!(recorded(), 0);
+    let answer = prompt(&[]);
+    assert!(told(&answer).contains("1회 실행을 허용했다"), "{}", told(&answer));
+    assert_eq!(recorded(), 1);
+    let push = || lab.blocked(&pm, "Bash", object(&[("command", text("git push --force"))]), false);
+    assert_eq!(push(), None);
+    assert!(push().unwrap().contains("pm session submit"), "허용은 한 번 쓰면 없어진다");
 }
 
 /// 근거가 없거나 실패한 커밋, 통합 브랜치에 들지 않은 커밋, 다른 커밋의 태그, 브랜치 이름은 확인이 있어도 올라가지 않는다.
