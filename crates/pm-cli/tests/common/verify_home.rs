@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub const TASK: &str = "t1";
 pub const SLOT: &str = "work/app_1";
 const AREAS_HEADER: &str =
-    "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n";
+    "| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
 
 /// 글을 JSON 글 값(따옴표 포함)으로 — 기록 JSON 을 고쳐 쓸 때 경로를 찾는 꼴.
 pub fn json_str(text: &str) -> String {
@@ -32,6 +32,8 @@ pub enum Fake {
     Fail,
     /// 작업 폴더에 빈 커밋을 하나 더하고 rc 0(실행 중 HEAD 바뀜).
     Commit,
+    /// 파일 `during-run.txt` 를 커밋하고 rc 0.
+    CommitFile,
     /// 결과 줄 하나(`PM_QA_PLATFORM`·`PM_QA_EXPECTED_HEAD` 를 그대로 되돌림, collected 3)와 rc 0.
     Platform,
     /// 결과 줄 하나, collected 0.
@@ -52,6 +54,7 @@ impl Fake {
             Fake::Pass => "pass",
             Fake::Fail => "fail",
             Fake::Commit => "commit",
+            Fake::CommitFile => "commit-file",
             Fake::Platform => "platform",
             Fake::PlatformEmpty => "platform-empty",
             Fake::PlatformTwice => "platform-twice",
@@ -72,6 +75,7 @@ impl Fake {
             Fake::Pass => "exit 0".into(),
             Fake::Fail => "exit 3".into(),
             Fake::Commit => "git commit -q --allow-empty -m during-run\nexit 0".into(),
+            Fake::CommitFile => "echo x > during-run.txt\ngit add during-run.txt\ngit commit -q -m during-run\nexit 0".into(),
             Fake::Platform => marker("3"),
             Fake::PlatformEmpty => marker("0"),
             Fake::PlatformTwice => format!("{}\n{}", marker("3"), marker("3")),
@@ -90,6 +94,7 @@ impl Fake {
             Fake::Pass => "exit /b 0".into(),
             Fake::Fail => "exit /b 3".into(),
             Fake::Commit => "git commit -q --allow-empty -m during-run\r\nexit /b 0".into(),
+            Fake::CommitFile => "echo x> during-run.txt\r\ngit add during-run.txt\r\ngit commit -q -m during-run\r\nexit /b 0".into(),
             Fake::Platform => marker("3"),
             Fake::PlatformEmpty => marker("0"),
             Fake::PlatformTwice => format!("{}\r\n{}", marker("3"), marker("3")),
@@ -98,6 +103,43 @@ impl Fake {
             Fake::Echo => "echo out-line\r\n>&2 echo err-line".into(),
         }
     }
+}
+
+/// 몇 번 돌았는지 세는 가짜 명령. `fail` 을 켜면 3 으로 끝난다.
+pub struct Counted {
+    pub command: String,
+    runs: PathBuf,
+    failing: PathBuf,
+}
+
+impl Counted {
+    pub fn runs(&self) -> usize {
+        std::fs::read_to_string(&self.runs).unwrap_or_default().lines().count()
+    }
+
+    pub fn fail(&self, on: bool) {
+        if on { std::fs::write(&self.failing, "").unwrap() } else { std::fs::remove_file(&self.failing).unwrap() }
+    }
+}
+
+/// 폴더 `tmp` 에 `Counted` 명령 `name` 을 쓴다.
+pub fn counted(tmp: &Path, name: &str) -> Counted {
+    let folder = tmp.join("fake");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (runs, failing) = (folder.join(format!("{name}.runs")), folder.join(format!("{name}.fail")));
+    #[cfg(unix)]
+    let path = {
+        let path = folder.join(name);
+        super::fake_exec::write_executable(&path, &format!("#!/bin/sh\necho run >> '{}'\n[ -e '{}' ] && exit 3\nexit 0\n", runs.display(), failing.display()));
+        path
+    };
+    #[cfg(windows)]
+    let path = {
+        let path = folder.join(format!("{name}.cmd"));
+        std::fs::write(&path, format!("@echo off\r\necho run>> \"{}\"\r\nif exist \"{}\" exit /b 3\r\nexit /b 0\r\n", runs.display(), failing.display())).unwrap();
+        path
+    };
+    Counted { command: path.to_str().unwrap().to_string(), runs, failing }
 }
 
 /// 검증 값을 갖춘 홈.
@@ -194,15 +236,46 @@ impl VerifyHome {
         std::fs::write(path, text).unwrap();
     }
 
-    /// 슬롯 `.project_manager/local.conf` 에 플랫폼 선언을 쓴다.
+    /// 이 PC 의 시험 기록 줄들.
+    pub fn rows(&self) -> Vec<pm_core::regression_rules::TestRow> {
+        pm_infra::regression_store::read_rows(&self.home.engine_home()).unwrap()
+    }
+
+    /// 슬롯 `work/app_1` 을 맡은 세션들을 등록한다. (이름, 하네스 세션 번호, 허락한 시각).
+    pub fn sessions(&self, rows: &[(&str, &str, Option<&str>)]) {
+        let rows: Vec<String> = rows
+            .iter()
+            .zip(1..)
+            .map(|((name, session, approved), id)| {
+                let approved = approved.map_or("null".to_string(), json_str);
+                let work = if *name == "pm" { String::new() } else {
+                    format!(r#"{{"message": 1, "ticket": "T-0001", "cluster": null, "doc": null, "role": "{name}", "module": null, "covers": [], "slot": "{SLOT}", "round": null, "approved": {approved}, "commits": [], "since": "t", "notice": null}}"#)
+                };
+                format!(r#"{{"id": {id}, "name": "{name}", "formerly": [], "task": "{TASK}", "harness": "claude", "session": "{session}", "opened_by": "pm", "model": null, "reasoning": null, "permission": null, "work": [{work}], "forked_from": null, "mail_to": 0, "read_to": 0, "woke_to": 0, "joined": "t"}}"#)
+            })
+            .collect();
+        self.leases(&format!(
+            r#"{{"leases": [{{"slot": "{SLOT}", "repo": "app", "session": "{TASK}", "state": "leased", "role": "work"}}], "tasks": [{{"name": "{TASK}"}}], "sessions": [{}]}}"#,
+            rows.join(", ")
+        ));
+    }
+
+    /// 세션 `session` 의 도구 명령으로 부른다.
+    pub fn pm_in(&self, session: &str, args: &[&str]) -> Run {
+        self.home.pm_env(args, &[("CLAUDE_CODE_SESSION_ID", session)])
+    }
+
+    pub fn counted(&self, name: &str) -> Counted {
+        counted(&self.home.tmp.0, name)
+    }
+
+    /// PM 홈 local.conf 에 플랫폼 선언을 쓴다.
     pub fn platforms(&self, cells: &[(&str, &str)]) {
         let names: Vec<&str> = cells.iter().map(|(name, _)| *name).collect();
         let mut text = format!("qa.platforms={}\n", names.join(","));
         for (name, command) in cells {
             text.push_str(&format!("test.{name}.cmd={command}\n"));
         }
-        let path = self.slot.join(".project_manager/local.conf");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
+        self.conf(text.trim_end());
     }
 }

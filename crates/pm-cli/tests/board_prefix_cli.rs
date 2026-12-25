@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
-const AREAS_HEAD: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n";
+const AREAS_HEAD: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
 const BROKEN_TICKET: &str = "---\nid: T-foo-004\ntitle: 손상 티켓\ndesign: required: 인용 없는 콜론\n---\n# T-foo-004\n";
 const LOCK_HOLD: Duration = Duration::from_millis(800);
 const CHILD_LIMIT: Duration = Duration::from_secs(60);

@@ -8,19 +8,20 @@ use crate::clock::now_local;
 use crate::ctx::Ctx;
 use crate::detached::spawn_detached;
 use crate::fs::{append_atomic, is_absent, lock_is_held, try_hold, FsError, HeldLock};
-use crate::paths::{display, session_file};
+use crate::paths::{display, session_file, tests_lock_file};
 use crate::pool_store::{edit_records, read_records, with_lease_lock, Records};
 use crate::process::{ProcessTree, WatchedProcess};
 use crate::session_board::shown;
 use crate::session_harness::{
     harness_for, read_turn, session_title, watch_env, write_turn, Delivery, Launch, SessionError, SessionHarness, SessionState, Turn, STOP_FILE, TURN_LOCK,
 };
-use crate::session_store::{post, read_seen, write_fill, NewMail};
+use crate::session_store::{caller, drop_row, post, read_seen, remove_session_files, write_fill, NewMail};
+use crate::shell_run::run_env;
 use crate::session_wake::{dead_end, forget_ended_turn, missed_text, reach_with, take_wake, Missed, ReachTiming};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
-use pm_core::session_rules::{first_line, quoted_command, wake_line, watch_act, MailKind, NoticeReason, Observation, SeenState, WatchAct, WatchTiming, NOTICE_ASKED, PM_NAME};
-use pm_core::worktree_records::{SessionRow, Work};
+use pm_core::session_rules::{first_line, parse_session_name, quoted_command, wake_line, watch_act, MailKind, NoticeReason, Observation, SeenState, SessionRole, WatchAct, WatchTiming, NOTICE_ASKED, PM_NAME};
+use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -81,6 +82,13 @@ fn watch(
         let row = records.by_id(id);
         let stopped = interrupted();
         let mut ended = end_turn(ctx, row, timing, harness, turn, stopped)?;
+        if let Some(row) = row.filter(|row| !stopped && turn.is_none() && ends_when_done(row)) {
+            // 제출한 턴이 PM 을 깨우는 중일 수 있어 하네스가 쉴 때까지 기다린다.
+            if !end_finished(ctx, row, harness)? {
+                std::thread::sleep(timing.poll);
+            }
+            continue;
+        }
         if turn.is_none() && row.is_none_or(is_done) {
             match finish_watch(&ctx.home, id, lock)? {
                 Some(kept) => lock = kept,
@@ -122,6 +130,39 @@ fn watch(
 /// 이 프로세스가 더 할 일이 없는 행인가. 이미 깨우는 데 쓴 편지는 읽지 않았어도 할 일이 아니다.
 fn is_done(row: &SessionRow) -> bool {
     row.work.is_empty() && row.mail_to <= row.read_to.max(row.woke_to)
+}
+
+/// 한 일을 내면 끝나는 세션이 할 일을 마쳤는가. `pm` 이 띄운 조사 세션이다.
+fn ends_when_done(row: &SessionRow) -> bool {
+    let researcher = parse_session_name(&row.name).is_ok_and(|name| name.role == SessionRole::Researcher);
+    researcher && row.opened_by == OpenedBy::Pm && row.work.is_empty() && row.mail_to <= row.read_to
+}
+
+/// 쉬고 있는 세션을 하네스에서 끄고 등록을 지운다. 아직 턴이 돌면 거짓이다. 끄지 못하면 까닭을 기록 파일에 적고 등록만 지운다.
+fn end_finished(ctx: &Ctx, row: &SessionRow, harness: &MakeHarness) -> Result<bool, PmError> {
+    let ended = harness(&row.harness).and_then(|harness| match harness.state(row)? {
+        SessionState::Working => Ok(false),
+        SessionState::Closed => Ok(true),
+        _ => harness.stop(row).map(|()| true),
+    });
+    match ended {
+        Ok(false) => return Ok(false),
+        Ok(true) => {}
+        Err(SessionError::Engine(error)) => return Err(error.into()),
+        Err(error) => append_atomic(&session_file(&ctx.home, row.id, WATCH_LOG), &format!("끝난 조사 세션을 끄지 못했다. {error}\n")).map_err(EngineError::from)?,
+    }
+    let dropped = edit_records(&ctx.home, |records| {
+        // 끄는 동안 새 일이나 편지가 왔으면 남긴다.
+        let finished = records.by_id(row.id).is_some_and(|now| ends_when_done(now) && now.session == row.session);
+        if finished {
+            drop_row(records, row.id);
+        }
+        Ok(finished)
+    })?;
+    if dropped {
+        remove_session_files(&ctx.home, row)?;
+    }
+    Ok(true)
 }
 
 /// 끝낼 때인지를 대여 잠금 안에서 보고, 끝낼 때면 그 안에서 `lock` 을 버린다. 아니면 돌려준다. 편지도 그 잠금 안에서 적으므로, 편지를 적은 쪽은
@@ -468,6 +509,17 @@ pub fn ensure_watchers(ctx: &Ctx, task: &str, program: &Path) -> Result<(), PmEr
         }
         let args = ["--home", &display(&ctx.home.root), "session", "watch", &row.id.to_string()].map(str::to_string);
         spawn_detached(program, &args, &watch_env(ctx.env), &cwd)?;
+    }
+    // 전체 시험은 PM 이 부를 때만 띄운다. 역할 세션의 샌드박스 안에서 띄우면 그 제한을 물려받는다.
+    if !caller(&ctx.home, ctx.env)?.is_some_and(|row| row.is_pm() && row.task == task) {
+        return Ok(());
+    }
+    for lease in records.leases.iter().filter(|lease| lease.session == task && lease.waiting.is_some()) {
+        if lock_is_held(&tests_lock_file(&ctx.home, &lease.slot)).map_err(EngineError::from)? {
+            continue;
+        }
+        let args = ["--home", &display(&ctx.home.root), "session", "watch-tests", &lease.slot].map(str::to_string);
+        spawn_detached(program, &args, &run_env(ctx), &cwd)?;
     }
     Ok(())
 }

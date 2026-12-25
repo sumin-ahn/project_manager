@@ -378,10 +378,10 @@ fn reopened_ticket_runs_the_normal_cycle_again() {
     assert_eq!(run.code, 0, "{run:?}");
     let (fm, _) = load(&h.at("T-0001", "claimed"));
     assert_eq!(fm.get("claimed_by"), Some(&s("alice/pm_1")));
-    h.set_cluster_status("C-T-0001", "closing");
-    let run = h.pm_env(&["complete", "T-0001", "--tests-pass", "--allow-missing-log", "--cluster-close", "C-T-0001"], &[SESSION]);
-    assert_eq!(run.code, 0, "{run:?}");
-    assert!(h.find("T-0001", "done").is_some());
+    // 끝내는 것은 묶음의 종결이다.
+    let run = h.pm_env(&["complete", "T-0001", "--tests-pass", "--allow-missing-log"], &[SESSION]);
+    assert_eq!(run.code, 1, "{run:?}");
+    assert!(run.err.contains("direct complete") && h.find("T-0001", "claimed").is_some(), "{}", run.err);
 }
 
 #[test]
@@ -391,10 +391,6 @@ fn all_deferred_completion_is_refused_but_the_discard_path_works() {
         &[("completed_at", s("2026-08-20T01:00:00+00:00"))]);
     assert_eq!(h.pm_env(&["reopen", "T-0001", "--reason", "처분 종결로 재분류(T-0781 backfill)"], &[SESSION]).code, 0);
     assert_eq!(claim_with_task(&h, "T-0001").code, 0);
-    h.set_cluster_status("C-T-0001", "closing");
-    let run = h.pm_env(&["complete", "T-0001", "--tests-pass", "--allow-missing-log", "--cluster-close", "C-T-0001"], &[SESSION]);
-    assert_eq!(run.code, 1);
-    assert!(run.err.contains("discard"), "{}", run.err);
     assert_eq!(h.pm_env(&["unclaim", "T-0001"], &[SESSION]).code, 0);
     let run = h.pm_env(&["discard", "T-0001", "merged", "--reason", "T-0002 로 병합 — 구현분 없음(T-0781 backfill)"], &[SESSION]);
     assert_eq!(run.code, 0, "{run:?}");
@@ -625,7 +621,7 @@ fn valid_state_still_passes() {
 // ── test_board_scoping_isolation.py ──────────────────────────────────────
 // 준비의 `cmd_new` 는 R2-10 이라 같은 머리말(`created_by: <user>/<task>`)을 파일로 쓴다. claim 은 실제 `pm board claim` 이다.
 
-const COMPOSITE_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| alpha | al | g:a | command: pytest -q | reg | develop | main | alice |\n| beta | be | g:b | command: pytest -q | reg | develop | main | bob |\n";
+const COMPOSITE_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| alpha | al | g:a | command: pytest -q | reg | develop | main | alice |\n| beta | be | g:b | command: pytest -q | reg | develop | main | bob |\n";
 
 struct Scope {
     h: Home,
@@ -912,10 +908,9 @@ fn write_command_finishes_dashboard_and_sync_with_an_id_less_ticket() {
 /// 머리말이 매핑이 아닌 티켓 — 어느 쓰는 명령에서도 이동·쓰기 전에 엔진 오류 1 이고 트리가 그대로다(다른 동작 2, 민감도 14).
 #[test]
 fn non_mapping_frontmatter_stops_every_write_command_before_any_change() {
-    let cases: [(&str, &[&str]); 7] = [
+    let cases: [(&str, &[&str]); 6] = [
         ("open", &["block", "T-0002", "--reason", "r"]),
         ("open", &["tier", "T-0002", "hard"]),
-        ("open", &["design", "T-0002", "n/a"]),
         ("open", &["discard", "T-0002", "dropped", "--reason", "r"]),
         ("claimed", &["complete", "T-0002", "--tests-pass", "--allow-missing-log"]),
         ("claimed", &["unclaim", "T-0002"]),

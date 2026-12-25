@@ -925,16 +925,58 @@ fn architect_placeholder_difference(name: &str, want: &str, got: &JValue) -> boo
     text.starts_with("architect test.id 형식 불일치: ") || row_rule || skeleton
 }
 
-/// 알려진 차이(T-1187 PM 판단 2026-12-23): `design: n/a` 는 developer 라운드를 막지 않는다. Python 이 그 까닭으로 거부한 `developer_form`
-/// 만 견주지 않는다(같은 줄의 다른 칸은 그대로 견준다).
-fn design_not_needed_difference(want: &JValue, got: JValue) -> JValue {
-    let refused = want.get("developer_form").and_then(|form| form.get("text")).and_then(JValue::as_str).is_some_and(|text| text.contains("(design: n/a)"));
+/// 알려진 차이(T-1190): 구현 라운드의 양식은 설계를 보지 않는다. 설계는 맡길 때 본다. Python 이 설계의 근거가 없다고 거부한 `developer_form` 만
+/// 견주지 않는다(같은 줄의 다른 칸은 그대로 견준다).
+fn design_evidence_difference(want: &JValue, got: JValue) -> JValue {
+    let refused = want.get("developer_form").and_then(|form| form.get("text")).and_then(JValue::as_str).is_some_and(|text| text.contains("`design: done`"));
     match got {
         JValue::Obj(pairs) if refused => {
             JValue::Obj(pairs.into_iter().map(|(key, item)| if key == "developer_form" { (key, want.get("developer_form").cloned().expect("칸")) } else { (key, item) }).collect())
         }
         other => other,
     }
+}
+
+/// 알려진 차이(T-1190): 완료 조건을 구현과 리뷰의 양식에 하나씩 옮긴다. 옮긴 줄을 Python 의 자리표시 줄로 되돌리고 견준다.
+fn finish_items_difference(name: &str, got: JValue) -> JValue {
+    let JValue::Obj(mut pairs) = got else { return got };
+    if let Some((_, JValue::Str(text))) = pairs.iter_mut().find(|(key, _)| ["round_form::render_round_form", "round_form::render_ticket_growth_section_form"].contains(&name) && key == "value") {
+        let mut lines: Vec<&str> = Vec::new();
+        let mut reviewing = false;
+        let mut skipped = false;
+        for line in text.split('\n') {
+            reviewing = line == "## 완료 조건" || (reviewing && line.ends_with(": <충족|미충족>, <근거>"));
+            let answer = line.ends_with(": <충족 근거>");
+            if reviewing || (answer && lines.last() == Some(&"- <완료 조건>: <충족 근거>")) {
+                skipped = reviewing;
+                continue;
+            }
+            // 리뷰의 절 뒤의 빈 줄도 옮긴 것이다.
+            if std::mem::take(&mut skipped) && line.is_empty() {
+                continue;
+            }
+            lines.push(if answer { "- <완료 조건>: <충족 근거>" } else { line });
+        }
+        *text = lines.join("\n");
+    }
+    JValue::Obj(pairs)
+}
+
+/// 알려진 차이(T-1190): 리뷰가 없거나 끝나지 않았을 때의 명령은 `pm session assign code-reviewer` 다. 까닭이 같고 명령만 다르면 같은 것으로 본다.
+fn review_command_difference(want: &JValue, got: JValue) -> JValue {
+    let cause = |value: &JValue| match value {
+        JValue::Obj(pairs) => pairs.iter().find_map(|(key, value)| (key == "value" || key == "text").then(|| value.as_str()).flatten()).map(str::to_string),
+        value => value.as_str().map(str::to_string),
+    };
+    let JValue::Obj(mut pairs) = got else { return got };
+    if let (Some((_, mine)), Some(python)) = (pairs.iter_mut().find(|(key, _)| key == "resolution"), want.get("resolution")) {
+        let (rust_text, python_text) = (cause(mine).unwrap_or_default(), cause(python).unwrap_or_default());
+        let same_cause = ["가 끝나지 않았습니다(빈 양식 그대로)", "리뷰 라운드가 없습니다(전부 폐기)", "리뷰 라운드가 없습니다 — "].iter().any(|cause| rust_text.contains(cause));
+        if same_cause && rust_text.contains("`pm session assign code-reviewer <묶음> '<글>'`") && python_text.contains("`pm delegate ") {
+            *mine = python.clone();
+        }
+    }
+    JValue::Obj(pairs)
 }
 
 /// `bundle` 줄을 모두 대조해 (줄 수, 불일치 글) 을 돌려준다.
@@ -952,7 +994,7 @@ fn check(bundle: &str) -> (usize, Vec<String>) {
         let input = unhex(parts[2]);
         let args = loads(&input).expect("입력 JSON");
         let want = expand(loads(&unhex(parts[3])).expect("결과 JSON"), &table);
-        let got = rust_result(bundle, parts[1], list(&args)).map(|got| design_not_needed_difference(&want, got));
+        let got = rust_result(bundle, parts[1], list(&args)).map(|got| review_command_difference(&want, finish_items_difference(parts[1], design_evidence_difference(&want, got))));
         let want = compact(&want);
         match got {
             Some(got) if compact(&got) == want => {}

@@ -212,6 +212,31 @@ fn a_repeated_close_hands_lessons_over_once() {
     let lab = SessionLab::new("docs-again");
     let doc = lab.module("order", &["a/**"], &[], "");
     reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
+    closable(&lab);
+    let close = || lab.shell(PM_SESSION, &format!("pm finish --cluster {CLUSTER} --task main"));
+    let handed = || handed(&lab).len();
+    let hook = lab.git_hook("pre-merge-commit", "exit 1\n");
+    let done = || lab.board().join("tickets/done/T-0001-x.md").exists();
+    close().exits(1);
+    assert_eq!((done(), handed()), (false, 0), "합치지 못하면 완료로 옮기지 않는다");
+    std::fs::remove_file(&hook).unwrap();
+    lab.slots.git(&lab.slots.tmp.0.join("integration"), &["reset", "-q", "--hard"]);
+    // 완료로 적은 뒤 PM 홈 커밋에서 멈춘다.
+    let hook = lab.home.join(".git/hooks/commit-msg");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    crate::common::fake_exec::write_executable(&hook, "#!/bin/sh\nexit 1\n".to_string());
+    close().exits(1);
+    assert_eq!((done(), handed()), (true, 0));
+    std::fs::remove_file(&hook).unwrap();
+    let out = close().exits(0);
+    assert!(out.contains(&format!("배운 점 반영을 맡김: developer-order ← {doc} (1건")), "{out}");
+    let out = close().exits(0);
+    assert!(!out.contains("배운 점"), "{out}");
+    assert_eq!(handed(), 1);
+}
+
+/// 종결 줄을 부를 수 있게 통합 브랜치의 작업 폴더를 두고 완료 조건을 채운다.
+fn closable(lab: &SessionLab) {
     let integration = lab.slots.tmp.0.join("integration").display().to_string();
     lab.slots.git(&lab.slot(), &["worktree", "add", "-q", &integration, "main"]);
     for id in IDS {
@@ -219,19 +244,62 @@ fn a_repeated_close_hands_lessons_over_once() {
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("- [ ] 구현", "- [x] 구현")).unwrap();
     }
+}
+
+/// 배운 점을 맡긴 편지들의 받는 이름.
+fn handed(lab: &SessionLab) -> Vec<String> {
+    lab.mails().into_iter().filter(|mail| mail.text.contains("칸의 사실")).map(|mail| mail.to_name).collect()
+}
+
+/// PM 홈 커밋이 실패한 뒤 PM 이 log 를 먼저 커밋해도, 다시 부른 종결이 배운 점을 맡긴다.
+#[test]
+fn a_log_committed_first_does_not_lose_lessons() {
+    let lab = SessionLab::new("docs-early-log");
+    lab.module("order", &["a/**"], &[], "");
+    reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
+    closable(&lab);
     let close = || lab.shell(PM_SESSION, &format!("pm finish --cluster {CLUSTER} --task main"));
-    let handed = || lab.mails().iter().filter(|mail| mail.text.contains("칸의 사실")).count();
-    let hook = lab.git_hook("pre-merge-commit", "exit 1\n");
-    let text = close().exits(1);
-    assert!(lab.board().join("tickets/done/T-0001-x.md").exists(), "완료로 옮긴 뒤에 멈춰야 한다\n{text}");
-    assert_eq!(handed(), 0);
+    let hook = lab.home.join(".git/hooks/commit-msg");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    crate::common::fake_exec::write_executable(&hook, "#!/bin/sh\nexit 1\n".to_string());
+    close().exits(1);
+    assert!(handed(&lab).is_empty());
     std::fs::remove_file(&hook).unwrap();
-    lab.slots.git(std::path::Path::new(&integration), &["reset", "-q", "--hard"]);
-    let out = close().exits(0);
-    assert!(out.contains(&format!("배운 점 반영을 맡김: developer-order ← {doc} (1건")), "{out}");
-    let out = close().exits(0);
+    lab.slots.git(&lab.home, &["commit", "-q", "-m", "PM 의 글", "--", ".project_manager/wiki/log/current.md"]);
+    close().ok();
+    assert_eq!(handed(&lab), ["developer-order"]);
+}
+
+/// PM 홈 커밋 뒤에 멈춘 종결을 다시 부르면 맡긴 편지가 없는 배운 점을 맡긴다. 받는 세션이 둘이면 못 받은 쪽에만 맡긴다. 모두 맡겼으면 다시
+/// 맡기지 않는다.
+#[test]
+fn a_close_stopped_after_the_home_commit_hands_the_rest() {
+    let lab = SessionLab::new("docs-late-stop");
+    lab.module("order", &["a/**"], &[], "");
+    lab.doc("general", "type: guide\ncovers: [a/**]\n", "");
+    reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
+    closable(&lab);
+    let close = || lab.shell(PM_SESSION, &format!("pm finish --cluster {CLUSTER} --task main")).exits(0);
+    close();
+    let both = handed(&lab);
+    assert_eq!(both.len(), 2, "{both:?}");
+    // 멈춘 자리는 편지가 거기까지만 적힌 것과 같다.
+    let mail = lab.home.join(".project_manager/.local/mail.jsonl");
+    let keep = |count: usize| {
+        let text = std::fs::read_to_string(&mail).unwrap();
+        let mut seen = 0;
+        let kept: String = text.split_inclusive('\n').filter(|line| !line.contains("칸의 사실") || { seen += 1; seen <= count }).collect();
+        std::fs::write(&mail, kept).unwrap();
+    };
+    keep(0);
+    close();
+    assert_eq!(handed(&lab), both);
+    keep(1);
+    close();
+    assert_eq!(handed(&lab), both);
+    let out = close();
     assert!(!out.contains("배운 점"), "{out}");
-    assert_eq!(handed(), 1);
+    assert_eq!(handed(&lab), both);
 }
 
 /// 배운 점을 맡아 새로 뜬 세션의 등록 출력은 문서의 저장소와 범위를 적는다.

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 const TASK: &str = "t1";
 const TEMPLATE: &str = "---\nid: T-NNNN\ntitle: <한 줄 제목>\nstatus: open\ncreated: YYYY-MM-DD\ncreated_by: null\nclaimed_by: null\ndepends_on: []\nblocks: []\ntouches: []\nestimate: small\ndesign: n/a\ncluster: null\ntags: []\n---\n\n# T-NNNN — 채운 제목\n\n## 목표\n채웠다.\n\n## 인터페이스\n채웠다.\n\n## 결정\n채웠다.\n\n## 완료 조건 (Definition of Done)\n- [ ] 채웠다\n\n## 참고\n- 채웠다\n";
-const AREAS_HEAD: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n";
+const AREAS_HEAD: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
 
 fn board() -> Home {
     let home = Home::inline("newprefix", Some("alice"));
@@ -24,7 +24,7 @@ fn areas(home: &Home, rows: &[(&str, &str)]) {
 }
 
 fn publish(home: &Home, extra: &[&str]) -> common::Run {
-    let mut args = vec!["new", "t", "--task", TASK];
+    let mut args = vec!["new", "t", "--task", TASK, "--touches", "none"];
     args.extend_from_slice(extra);
     home.pm(&args)
 }

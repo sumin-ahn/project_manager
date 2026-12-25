@@ -173,6 +173,13 @@ struct Adopter {
 }
 
 impl Adopter {
+    /// 작업 폴더에 파일 하나를 커밋한다. 종결은 커밋한 것만 합친다.
+    fn write_and_commit(&self, folder: &Path, name: &str, text: &str) {
+        std::fs::write(folder.join(name), text).unwrap();
+        git(&self.lab.tmp, folder, &["add", name]);
+        git(&self.lab.tmp, folder, &["commit", "-q", "-m", name]);
+    }
+
     /// 설치 → 기준 커밋 → 작업 폴더 `folders` 개 만들기 → task 새로 만들고 폴더 `folders` 개 빌리기 → 폴더마다 검증 방법 `none`.
     /// 새 폴더는 브랜치 없이 만들어진다(`task branch` 는 부르는 쪽이 한다).
     fn guided(tag: &str, harness: &str, folders: usize) -> Adopter {
@@ -430,9 +437,7 @@ fn integration_folder_merges_code_change() {
     adopter.card_ok(&line_of(&card, BOARD_CLAIM), &fills, &work);
     adopter.card_ok(&line_of(&card, WORKTREE_SWITCH), &fills, &[]);
     let folder = rel(&adopter.home, &format!("work/{repo}_2"));
-    std::fs::write(folder.join("probe.txt"), "hello from card\n").unwrap();
-    git(&adopter.lab.tmp, &folder, &["add", "probe.txt"]);
-    git(&adopter.lab.tmp, &folder, &["commit", "-q", "-m", "probe"]);
+    adopter.write_and_commit(&folder, "probe.txt", "hello from card\n");
     adopter.check_dod(&tid);
     adopter.card_ok(&line_of(&card, FINISH), &fills, &[]);
 
@@ -459,7 +464,7 @@ fn one_folder_code_change_borrows_second_folder() {
     for key in [BOARD_CLUSTER, BOARD_PROMOTE, BOARD_TIER, BOARD_CLAIM, WORKTREE_SWITCH] {
         one.card_ok(&line_of(&card, key), &fills, &[]);
     }
-    std::fs::write(rel(&one.home, "work/adopter_1/probe.txt"), "hello\n").unwrap();
+    one.write_and_commit(&rel(&one.home, "work/adopter_1"), "probe.txt", "hello\n");
     one.check_dod(&tid);
     let blocked = one.card_run(&line_of(&card, FINISH), &fills, &[]);
     assert!(blocked.code == 1 && blocked.err.contains("체크아웃한 작업 트리를 찾지 못했다"), "{}", blocked.err);
@@ -487,7 +492,7 @@ fn one_folder_code_change_borrows_second_folder() {
     two.card_ok(&line_of(&card, BOARD_TIER), &fills, &[]);
     two.card_ok(&line_of(&card, BOARD_CLAIM), &fills, &work);
     two.card_ok(&line_of(&card, WORKTREE_SWITCH), &fills, &[]);
-    std::fs::write(rel(&two.home, &format!("work/{repo}_2/probe.txt")), "hello\n").unwrap();
+    two.write_and_commit(&rel(&two.home, &format!("work/{repo}_2")), "probe.txt", "hello\n");
     two.check_dod(&tid);
     two.card_ok(&line_of(&card, FINISH), &fills, &[]);
     let base = two.cluster_base(&fills[3].1);
@@ -638,7 +643,7 @@ fn multirepo_cluster_commands(repo: &str) -> Vec<String> {
     ]
 }
 
-/// 저장소 하나의 실행 줄을 순서대로 실행한다. 종결 줄 앞에서 작업 폴더에 파일을 쓰고(`edit` 이 없으면 프롬프트 내용) 완료 조건을 체크한다.
+/// 저장소 하나의 실행 줄을 순서대로 실행한다. 종결 줄 앞에서 작업 폴더에 파일을 커밋하고(`edit` 이 없으면 프롬프트 내용) 완료 조건을 체크한다.
 /// 종결 앞 줄마다 0, 종결 줄은 `finish_code` 를 단언하고 종결 줄의 실행 결과를 돌려준다.
 fn run_multirepo_cluster(home: &Adopter, repo: &str, finish_code: i32) -> Run {
     let commands = multirepo_cluster_commands(repo);
@@ -648,7 +653,7 @@ fn run_multirepo_cluster(home: &Adopter, repo: &str, finish_code: i32) -> Run {
     for (index, command) in commands.iter().enumerate() {
         let last = index == commands.len() - 1;
         if last {
-            std::fs::write(work.join(CLUSTER_FILE), format!("done by {repo}\n")).unwrap();
+            home.write_and_commit(&work, CLUSTER_FILE, &format!("done by {repo}\n"));
             home.check_dod(&tid);
         }
         let words = shlex_split(&command.replace(MULTIREPO_TICKET, &tid)).unwrap();

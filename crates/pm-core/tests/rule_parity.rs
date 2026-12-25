@@ -5,10 +5,8 @@
 
 use pm_core::cluster_rules::{cluster_id_for_name, ticket_cluster, CLUSTER_ID_PREFIX};
 use pm_core::design_rules::{
-    design_estimate_advisory, design_evidence_problem, design_issues, design_item_values, design_section_gaps,
-    design_state, resolve_design, validate_design, DESIGN_REQUIRED_ESTIMATE, DESIGN_VALUE_FORMS,
+    design_estimate_advisory, design_state, resolve_design, validate_design, DESIGN_REQUIRED_ESTIMATE, DESIGN_VALUE_FORMS,
 };
-use pm_core::round_rules::Round;
 use pm_core::ticket_rules::{
     canonical_tier_touch, fold_key, fold_lookup, is_tier_document, is_valid_ticket_id, normalized_touches,
     owner_session_fix, ownership_rejection, slugify, table_cell, ticket_id_number, touch_notation, touch_paths_overlap,
@@ -90,24 +88,6 @@ fn arg_bool(arg: &JValue) -> bool {
     }
 }
 
-fn arg_rounds(arg: &JValue) -> Vec<Round> {
-    let JValue::Arr(items) = arg.get("rounds").expect("rounds 인자") else { panic!("rounds 꼴") };
-    items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let JValue::Arr(pair) = item else { panic!("round 꼴") };
-            Round {
-                ordinal: index as u64 + 1,
-                role: arg_str(&pair[0]).to_string(),
-                file_name: String::new(),
-                text: String::new(),
-                pending: arg_bool(&pair[1]),
-            }
-        })
-        .collect()
-}
-
 fn ticket_rule(name: &str, a: &[JValue]) -> Option<J> {
     Some(match name {
         "is_valid_ticket_id" => J::Bool(is_valid_ticket_id(arg_str(&a[0]))),
@@ -147,16 +127,10 @@ fn design_rule(name: &str, a: &[JValue]) -> Option<J> {
     Some(match name {
         "design_state" => s(design_state(&arg_yaml(&a[0]))),
         "validate_design" => opt(validate_design(arg_str(&a[0]))),
-        "design_issues" => triples(design_issues(arg_str(&a[0]), arg_str(&a[1]), &arg_yaml(&a[2]))),
-        "design_item_values" => {
-            J::List(design_item_values(arg_str(&a[0])).into_iter().map(|(k, v)| J::List(vec![s(k), s(v)])).collect())
-        }
-        "design_section_gaps" => strs(&design_section_gaps(arg_str(&a[0]))),
         "design_estimate_advisory" => {
             triples(design_estimate_advisory(arg_str(&a[0]), &arg_yaml(&a[1]), &arg_yaml(&a[2])))
         }
         "resolve_design" => s(resolve_design(arg_opt_str(&a[0]), arg_opt_str(&a[1]))),
-        "design_evidence_problem" => opt(design_evidence_problem(arg_str(&a[0]), arg_str(&a[1]), &arg_rounds(&a[2]))),
         _ => return None,
     })
 }
@@ -245,7 +219,6 @@ fn design_rules_match_python() {
     let JValue::Arr(values) = loads(&unhex(constants.split('\t').nth(2).unwrap())).unwrap() else { panic!("상수 꼴") };
     assert_eq!(arg_str(&values[4]), DESIGN_VALUE_FORMS);
     assert_eq!(arg_str(&values[5]), DESIGN_REQUIRED_ESTIMATE);
-    // `_DESIGN_EVIDENCE_FIX` 는 거부 글 꼬리로 비교된다(아래 design_evidence_problem 줄).
     let (_, failures) = check(design_rule);
     assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n"));
 }

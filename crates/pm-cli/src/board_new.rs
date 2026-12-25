@@ -164,7 +164,8 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
         _ => String::new(),
     };
     let draft_body = tmpl_body.replace(TEMPLATE_ID_TOKEN, &draft_lint_id).replace(TEMPLATE_TITLE_TOKEN, &args.title);
-    let draft_first = !format_issues(&draft_lint_id, &draft_body, true, Some(&design_value)).is_empty();
+    let touches = split_list(args.touches.as_deref());
+    let draft_first = !format_issues(&draft_lint_id, &draft_body, true, Some(&touches)).is_empty();
     // Python `args.repo or args.slot` — 빈 `--repo`·`--slot 0` 은 위치 인자가 아니다. 잠금 안 판정도 이 값을 쓴다.
     let positional = args.repo.as_deref().is_some_and(|repo| !repo.is_empty()) || args.slot.is_some_and(|slot| slot != 0);
     let mut basis: Option<(Option<PathBuf>, Option<String>)> = None;
@@ -188,7 +189,7 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
         let tid = next_id(&ctx.home, ctx.out, prefix.as_deref())?;
         let filename = format!("{tid}-{}.md", slugify(&args.title));
         let body = tmpl_body.replace(TEMPLATE_ID_TOKEN, &tid).replace(TEMPLATE_TITLE_TOKEN, &args.title);
-        let is_draft = !format_issues(&tid, &body, true, Some(&design_value)).is_empty();
+        let is_draft = !format_issues(&tid, &body, true, Some(&touches)).is_empty();
         let mut fm = tmpl_fm.clone();
         set_key(&mut fm, "id", text(&tid));
         set_key(&mut fm, "title", text(&args.title));
@@ -199,7 +200,7 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
         for key in ["claimed_by", "claimed_at", "completed_at"] {
             set_key(&mut fm, key, Value::Null);
         }
-        set_key(&mut fm, "touches", split_list(args.touches.as_deref()));
+        set_key(&mut fm, "touches", touches.clone());
         set_key(&mut fm, "depends_on", split_list(args.depends.as_deref()));
         set_key(&mut fm, "blocks", Value::Seq(Vec::new()));
         set_key(&mut fm, "tags", split_list(args.tag.as_deref()));
@@ -253,23 +254,46 @@ fn reject_line(ctx: &Ctx, line: &str) -> Exit {
 
 // ── promote ─────────────────────────────────────────────────────────────
 
-/// 형식·사실 검사 — 경고 종류는 먼저 쓰고, 나머지가 있으면 거절 글.
-fn promote_lint(ctx: &Ctx, leases: &LeaseRows, id: &str, fm: &Value, body: &str) -> Result<Option<Exit>, PmError> {
+/// 승격을 막는 것.
+#[derive(Default)]
+pub(crate) struct PromoteProblems {
+    /// 막지 않는 것.
+    pub advisories: Vec<LintIssue>,
+    /// 본문에서 채우지 않은 것과 틀린 것.
+    pub unfilled: Vec<LintIssue>,
+    /// 묶음 기록과 어긋난 것.
+    pub binding: Option<String>,
+}
+
+/// 승격을 막는 것을 모은다. 본문이 걸리면 묶음은 보지 않는다. `pm session assign` 도 쓴다.
+pub(crate) fn promote_problems(ctx: &Ctx, leases: &LeaseRows, id: &str, fm: &Value, body: &str) -> Result<PromoteProblems, PmError> {
     let sources = FactSources { git: ctx.git, home: &ctx.home, leases, out: ctx.out };
-    let options = LintOptions { strict_sections: true, design: fm.get("design"), touches: fm.get("touches"), content_facts: true };
-    let issues = body_lint_issues(&sources, id, body, &options)?;
-    let (advisories, remaining): (Vec<LintIssue>, Vec<LintIssue>) = issues.into_iter().partition(LintIssue::is_promote_advisory);
-    for issue in &advisories {
-        ctx.out.err_line(&format!("  ⚠ [{}] {}", issue.kind, issue.detail));
+    let options = LintOptions { strict_sections: true, touches: fm.get("touches"), content_facts: true };
+    let (advisories, unfilled): (Vec<LintIssue>, Vec<LintIssue>) = body_lint_issues(&sources, id, body, &options)?.into_iter().partition(LintIssue::is_promote_advisory);
+    if !unfilled.is_empty() {
+        return Ok(PromoteProblems { advisories, unfilled, binding: None });
     }
-    if remaining.is_empty() {
-        return Ok(None);
+    let cluster = ticket_cluster(id, Some(fm))?;
+    let mut binding = cluster_binding_problem(ctx.git, &ctx.home, ctx.out, leases, &cluster, None)?;
+    if binding.is_none() {
+        let declared = match fm.get("cluster") {
+            Some(value) if value.truthy() => py_str(value),
+            _ => String::new(),
+        };
+        binding = cluster_complete_binding_problem(&ctx.home, ctx.out, id, fm, Some(&declared))?;
     }
-    ctx.out.err_line(&format!("promote 거부 — {id} 에 아직 미충전 {}건:", remaining.len()));
-    for issue in &remaining {
-        ctx.out.err_line(&format!("  ✗ [{}] {}", issue.kind, issue.detail));
+    Ok(PromoteProblems { advisories, unfilled, binding })
+}
+
+/// 초안 `path` 를 열린 티켓으로 옮긴다. 손으로 채운 라운드(`section-add`)도 함께 올린다. 새 경로다.
+pub(crate) fn promote_edit(ctx: &Ctx, edits: &mut Edits, id: &str, path: &Path) -> Result<PathBuf, PmError> {
+    let (mut fm, body) = read_ticket(edits, &ctx.home, path)?;
+    set_key(&mut fm, "status", text("open"));
+    let to = move_ticket_edit(edits, path, "open", &fm, &body)?;
+    for round in changed_paths(ctx, Place::Board, Some(&[rounds_dir(&tickets_dir(&ctx.home)).join(id)]))? {
+        edits.include(&round)?;
     }
-    Ok(Some(Exit::Rejected))
+    Ok(to)
 }
 
 /// `cmd_promote`.
@@ -309,28 +333,23 @@ fn promote_plan(ctx: &Ctx, edits: &mut Edits, leases: &LeaseRows, id: &str, publ
         return Ok(Planned::Stop(reject_line(ctx, &line)));
     }
     let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
-    if let Some(exit) = promote_lint(ctx, leases, id, &fm, &body)? {
-        return Ok(Planned::Stop(exit));
+    let problems = promote_problems(ctx, leases, id, &fm, &body)?;
+    for issue in &problems.advisories {
+        ctx.out.err_line(&format!("  ⚠ [{}] {}", issue.kind, issue.detail));
     }
-    let cluster = ticket_cluster(id, Some(&fm))?;
-    let mut problem = cluster_binding_problem(ctx.git, &ctx.home, ctx.out, leases, &cluster, None)?;
-    if problem.is_none() {
-        let declared = match fm.get("cluster") {
-            Some(value) if value.truthy() => py_str(value),
-            _ => String::new(),
-        };
-        problem = cluster_complete_binding_problem(&ctx.home, ctx.out, id, &fm, Some(&declared))?;
+    if !problems.unfilled.is_empty() {
+        ctx.out.err_line(&format!("promote 거부 — {id} 에 아직 미충전 {}건:", problems.unfilled.len()));
+        for issue in &problems.unfilled {
+            ctx.out.err_line(&format!("  ✗ [{}] {}", issue.kind, issue.detail));
+        }
+        return Ok(Planned::Stop(Exit::Rejected));
     }
-    if let Some(problem) = problem {
+    if let Some(problem) = problems.binding {
         return Ok(Planned::Stop(reject_line(ctx, &format!("[중단] promote 연결 검증: {problem}"))));
     }
     if status == DRAFT_STATUS {
+        promote_edit(ctx, edits, id, &path)?;
         set_key(&mut fm, "status", text("open"));
-        move_ticket_edit(edits, &path, "open", &fm, &body)?;
-        // 초안의 설계 라운드는 이 폴더에서 손으로 채운다(`section-add`). 티켓과 함께 올린다.
-        for round in changed_paths(ctx, Place::Board, Some(&[rounds_dir(&tickets_dir(&ctx.home)).join(id)]))? {
-            edits.include(&round)?;
-        }
     } else {
         edits.include(&path)?;
     }

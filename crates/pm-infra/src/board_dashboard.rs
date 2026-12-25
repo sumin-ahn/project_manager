@@ -123,15 +123,14 @@ pub fn status_snapshot(ctx: &Ctx) -> Result<JValue, PmError> {
         .into_iter()
         .map(|finding| JValue::Obj(vec![("kind".into(), JValue::Str(finding.kind)), ("message".into(), JValue::Str(format!("{}: {}", finding.label, finding.detail)))]))
         .collect();
-    let (regression, _) = crate::regression_store::resolve_regression_flag(home, ctx.git, &home.root)?;
-    let (live_test, _) = crate::regression_store::resolve_live_test_flag(home, ctx.git, &home.root)?;
-    let document = |path: &std::path::Path| -> Result<JValue, EngineError> { Ok(crate::regression_store::sidecar_document(path)?.unwrap_or(JValue::Null)) };
+    let rows = crate::regression_store::read_rows(home)?;
+    let last = |live: bool| rows.iter().rev().find(|row| row.approved.is_some() == live).map_or(JValue::Null, |row| row.to_value());
     Ok(JValue::Obj(vec![
         ("counts".into(), JValue::Obj(counts)),
         ("open".into(), JValue::Arr(open_rows.into_iter().map(|(_, row)| row).collect())),
         ("lint".into(), JValue::Arr(lint)),
-        ("regression".into(), document(&regression)?),
-        ("live_test".into(), document(&live_test)?),
+        ("regression".into(), last(false)),
+        ("live_test".into(), last(true)),
     ]))
 }
 
@@ -166,8 +165,8 @@ mod tests {
         std::fs::write(dir.join(format!("{id}-t.md")), format!("---\nid: {id}\ntitle: 제목 {id}\nstatus: {status}\n{extra}---\n# {id}\n\n## 목표\nx\n")).unwrap();
     }
 
-    /// `test_status_snapshot_counts_open_rows_and_check_records` — 상태 폴더마다 세고, open 행은 id 차례, 기록 파일이
-    /// 없으면 null, 있으면 그 객체.
+    /// `test_status_snapshot_counts_open_rows_and_check_records`. 상태 폴더마다 세고, open 행은 id 차례, 시험 기록의 마지막
+    /// 줄은 전체 시험과 실제 환경 시험을 갈라 보인다. 없으면 null 이다.
     #[test]
     fn counts_open_rows_and_check_records() {
         let dir = crate::tempdir::TempDir::new();
@@ -186,15 +185,17 @@ mod tests {
             r#"[{"id": "T-0001", "title": "제목 T-0001", "claimed_by": null}, {"id": "T-0002", "title": "제목 T-0002", "claimed_by": null}]"#
         );
         assert_eq!((document.get("regression"), document.get("live_test")), (Some(&JValue::Null), Some(&JValue::Null)));
-        std::fs::write(root.join(".project_manager/.local/regression.json"), "{\"verdict\": \"pass\"}").unwrap();
-        std::fs::write(root.join(".project_manager/.local/live-test.json"), "{\"verdict\": \"pass\"}").unwrap();
+        let row = |at: &str, approved: &str| format!(r#"{{"tree": "t", "head": "h", "command": "c", "status": "pass", "rc": 0, "seconds": 1, "place": ".", "after_failure": null, "at": "{at}"{approved}}}"#);
+        let (first, live, last) = (row("1", ""), row("2", r#", "approved": null"#), row("3", ""));
+        let records = root.join(".project_manager/.local/regression.jsonl");
+        std::fs::write(&records, format!("{first}\n{live}\n{last}\n")).unwrap();
         let (document, _) = snapshot(&root);
         let document = document.unwrap();
-        assert_eq!(dumps(document.get("live_test").unwrap(), JsonLayout::OneLine), r#"{"verdict": "pass"}"#);
-        assert_eq!(dumps(document.get("regression").unwrap(), JsonLayout::OneLine), r#"{"verdict": "pass"}"#);
-        std::fs::write(root.join(".project_manager/.local/live-test.json"), "{broken").unwrap();
+        assert_eq!(dumps(document.get("live_test").unwrap(), JsonLayout::OneLine), live);
+        assert_eq!(dumps(document.get("regression").unwrap(), JsonLayout::OneLine), last);
+        std::fs::write(&records, "{broken").unwrap();
         let (broken, _) = snapshot(&root);
-        assert!(matches!(broken, Err(PmError::Engine(ref error)) if error.kind == "JSON 오류"), "D14: {broken:?}");
+        assert!(matches!(broken, Err(PmError::Engine(ref error)) if error.kind == "시험 기록"), "{broken:?}");
         let keys: Vec<&str> = match &document { JValue::Obj(pairs) => pairs.iter().map(|(key, _)| key.as_str()).collect(), _ => unreachable!() };
         assert_eq!(keys, ["counts", "open", "lint", "regression", "live_test"]);
     }

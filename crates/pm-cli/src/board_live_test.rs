@@ -1,42 +1,28 @@
-//! `live-test record|check` (Python `cli/regression_cmd._live_test_record`·`cmd_live_test`, `app/completion_check._live_test_check`).
+//! `live-test record|check`. 실제 환경 시험. 계정 사용량과 긴 시간이 들어 사용자의 허락이 있어야 돈다.
 //!
-//! record 는 실행 홈 local.conf `qa.live.cmd` 를 대상 트리에서 띄워 rc 로 판정하고 보호 훅이 읽는 기록 자리(`live-test.json`)에
-//! 쓴다. 띄우기 전에 진행 중 표시(`rc: pending` fail)를 쓰고, 남은 must-fix 와 플랫폼 칸 증거를 확인한다. check 는 기록이 `--rev`
-//! 의 green 인지 읽기만 한다(남은 must-fix 표시만 고친다). 기록 손상은 엔진 오류다(D5). 빈 `--cwd` 는 거절이고(D6), 없는 `--cwd` 는
-//! 진행 중 표시를 쓰기 전에 엔진 오류다(D10). core 기록은 기록 자리의 `regression.json` 하나다(D9). `--cwd` 와 활성 슬롯은 git 을
-//! 부르기 전에 슬롯 `.git` 을 확인한다.
+//! record 는 그 커밋의 전체 시험이 통과했을 때만 플랫폼 칸들과 주 명령을 돌리고, 끝난 것마다 시험 기록에 한 줄을 적는다. check 는 지금 선언된
+//! 칸과 주 명령이 모두 그 커밋에서 통과했는지 본다. 기록이 없으면 통과하지 않은 것이다.
 
-use crate::board_regression::slot_checked;
+use crate::board_regression::{blocked_lines, changed_text, subject_of, target};
 use crate::cli::{LiveTestAction, LiveTestArgs};
-use crate::task_args::{execution_actor, resolve_task_workspace_cwd};
+use crate::session_cmd::{interrupt_guard, stop};
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::identity_args::NO_WORK_FOLDER_FIX;
-use pm_core::regression_rules::{live_test_rev_matches, short, top_level_problem, MIN_SHORT_REV};
-use pm_infra::clock::now_utc;
+use pm_core::regression_rules::{live_verdict, short, verdict_text, TestRow, Verdict};
+use pm_core::session_rules::{parse_session_name, SessionRole};
+use pm_infra::clock::now_local;
 use pm_infra::completion_check::{sync_release_must_fix_marker, MarkerSyncError};
 use pm_infra::ctx::Ctx;
-use pm_infra::fs::{is_absent, is_dir, read_text, write_json_atomic, FsError};
 use pm_infra::git::git_head_at;
-use pm_infra::lease_store::session_name;
-use pm_infra::paths::display;
-use pm_infra::regression::{absolute_text, active_slot_path, run_platform_cells};
-use pm_infra::regression_store::{resolve_live_test_flag, resolve_regression_flag, LiveTestMode};
-use pm_infra::release::{
-    ensure_record_folder, live_test_command, must_fix_block_guidance, refuse_release_for_must_fix, release_core_context,
-    release_core_problem, release_evidence_problem, release_rounds_records, LIVE_TEST_COMMAND_UNSET,
-};
+use pm_infra::paths::test_records_file;
+use pm_infra::regression::{changed_since, judged, platform_test_commands_at, run_platform_cell, start_line, NoSubject, Subject};
+use pm_infra::regression_store::{add_row, read_rows};
+use pm_infra::release::{live_test_command, must_fix_block_guidance, release_rounds_records, LIVE_TEST_COMMAND_UNSET};
+use pm_infra::session_board::records_of;
+use pm_infra::session_store::{caller, sessions_in_env};
 use pm_infra::verification::run;
-use pm_pycompat::pyjson::{loads, py_str_value, JValue};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::time::Instant;
 
-/// Rust 판에만 있는 라이브 시험 기록 형식 오류의 이름.
-const LIVE_TEST_RECORD_ERROR: &str = "라이브 시험 기록";
-const BROKEN_SIDECAR: &str = "live-test: fail — 보호 훅 폴더(core.hooksPath)의 뿌리에 PM 홈 표지(.project_manager/install.json)가 없다 — 기록 위치와 훅이 읽는 위치가 갈릴 수 있어 거부(false-green 차단). `pm config repo add` 재실행. 릴리즈 차단.";
-const CWD_WITH_IDENTITY: &str = "[중단] live-test record의 --cwd는 --task/--repo/--slot과 함께 쓸 수 없다. 외부 경로 override를 허용하지 않는다. 경로 핀은 --cwd <경로>만, task 작업공간은 --cwd 없이 --task <task> [--repo <repo> --slot <N>]로 실행하라.";
-const RECORD_EMPTY_CWD: &str = "[중단] live-test record의 --cwd 경로가 비어 있다. 검증할 코드 트리 경로를 지정하라.";
-const CHECK_EMPTY_CWD: &str = "[중단] live-test check 의 --cwd 경로가 비어 있다. 검증할 코드 트리 경로를 지정하라.";
-
-/// `cmd_live_test`.
 pub(crate) fn cmd_live_test(ctx: &Ctx, args: &LiveTestArgs) -> Result<Exit, PmError> {
     match args.action {
         LiveTestAction::Record => record(ctx, args),
@@ -44,273 +30,160 @@ pub(crate) fn cmd_live_test(ctx: &Ctx, args: &LiveTestArgs) -> Result<Exit, PmEr
     }
 }
 
-fn text(value: &str) -> JValue {
-    JValue::Str(value.to_string())
-}
-
-fn write(flag: &Path, fields: Vec<(&str, JValue)>) -> Result<(), PmError> {
-    let record = JValue::Obj(fields.into_iter().map(|(key, value)| (key.to_string(), value)).collect());
-    write_json_atomic(flag, &record).map_err(|error| PmError::Engine(error.into()))
-}
-
-/// 남은 must-fix 표시 동기 — 잠금·표시 쓰기 실패는 안내와 rc 1(`Ok(Err)`), 판정 오류는 엔진 오류(D7).
-fn sync_marker(ctx: &Ctx, flag: &Path) -> Result<Result<Vec<String>, Exit>, PmError> {
-    match sync_release_must_fix_marker(ctx, flag) {
-        Ok(problems) => Ok(Ok(problems)),
+/// 남은 must-fix 표식을 지금에 맞춘다. 남은 것이 있거나 표식을 쓰지 못하면 안내하고 거짓이다. 판정하지 못한 것은 엔진 오류다.
+fn no_must_fix_left(ctx: &Ctx) -> Result<bool, PmError> {
+    let records = test_records_file(&ctx.home);
+    match sync_release_must_fix_marker(ctx, &records) {
+        Ok(problems) if problems.is_empty() => Ok(true),
+        Ok(problems) => {
+            ctx.out.err_line(&must_fix_block_guidance(&problems, &release_rounds_records(&records)));
+            Ok(false)
+        }
         Err(MarkerSyncError::Judgment(error)) => Err(error.into()),
         Err(MarkerSyncError::Marker(error)) => {
             ctx.out.err_line(&format!(
                 "live-test: fail — 남은 must-fix 표시를 원자 갱신할 수 없어 차단 ({}: {}). 기록 파일/`.local` 권한을 복구한 뒤 다시 실행하세요.",
                 error.kind, error.detail
             ));
-            Ok(Err(Exit::Rejected))
+            Ok(false)
         }
     }
 }
 
-/// `_live_test_cwd` 와 앞 판정 — 실행할 폴더(절대 경로). `--cwd` 는 `--task`/`--repo`/`--slot` 과 섞지 못하고 비울 수 없다.
-fn record_cwd(ctx: &Ctx, args: &LiveTestArgs) -> Result<PathBuf, PmError> {
-    if let Some(cwd) = args.cwd.as_deref() {
-        if args.task.is_some() || args.repo.is_some() || args.slot.is_some() {
-            return Err(PmError::Reject(CWD_WITH_IDENTITY.into()));
-        }
-        if cwd.is_empty() {
-            return Err(PmError::Reject(RECORD_EMPTY_CWD.into()));
-        }
-        let cwd = absolute_text(ctx.cwd, cwd);
-        slot_checked(&cwd)?;
-        return Ok(cwd);
+/// 사용자가 허락한 시각. 사용자의 터미널이면 None 이고 묻지 않는다. 세션이면 이 폴더의 QA 일에 허락이 적혀 있어야 한다.
+fn approval(ctx: &Ctx, tree: &Path, command: &str) -> Result<Option<String>, PmError> {
+    if sessions_in_env(ctx.env)?.is_empty() {
+        return Ok(None);
     }
-    if let Some(task) = args.task.as_deref().filter(|task| !task.is_empty()) {
-        let identity = execution_actor(ctx, args.repo.as_deref(), args.slot, Some(task))?.expect("task 가 있으면 실행 정체성이 있다");
-        let tree = resolve_task_workspace_cwd(ctx, &identity, task)?;
-        ctx.out.line(&format!("live-test: 작업공간(task {task}) → {}", display(&tree)));
-        return Ok(tree);
+    let records = records_of(ctx)?;
+    let lease = records.lease_at(&ctx.home, tree)?;
+    let row = caller(&ctx.home, ctx.env)?.filter(|row| parse_session_name(&row.name).is_ok_and(|name| name.role == SessionRole::Qa));
+    let work = row.as_ref().and_then(|row| row.work.iter().find(|work| work.slot.is_some() && work.slot.as_ref() == lease.map(|lease| &lease.slot)));
+    if let Some(at) = work.and_then(|work| work.approved.clone()) {
+        return Ok(Some(at));
     }
-    let actor = execution_actor(ctx, args.repo.as_deref(), args.slot, args.task.as_deref())?;
-    let session = session_name(&ctx.home, ctx.env, actor.as_ref().and_then(|identity| identity.task.as_deref()))?;
-    let Some(slot) = active_slot_path(ctx, session.as_deref())? else {
-        return Err(PmError::Reject(format!(
-            "[중단] live-test cwd 미해소 — 이 세션의 활성 슬롯을 특정할 수 없다(활성 슬롯이 여럿이거나 이 홈이 아직 슬롯 행으로 등록되지 않았다). PM 홈으로 말없이 대체하면 tests 없는 트리에서 broken slot 을 수집해 false fail 이 되므로 거부한다. `--task <task>`(폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가)로 실행하거나 `--cwd <worktree 절대경로>` 로 직접 지정하라. {NO_WORK_FOLDER_FIX}"
-        )));
-    };
-    slot_checked(&slot)?;
-    Ok(slot)
+    let rows = read_rows(&ctx.home)?;
+    let last = rows.iter().rev().find(|row| row.approved.is_some() && row.command == command);
+    let last = last.map_or("없음".to_string(), |row| format!("{}, {} ({})", duration_text(row.seconds), if row.passed { "통과" } else { "실패" }, row.at.get(..DATE_CHARS).unwrap_or(&row.at)));
+    let (of, repo) = (work.map_or("<티켓이나 묶음>", |work| work.target()), lease.map_or("<저장소>", |lease| lease.repo.as_str()));
+    let ask = if row.is_some() { format!("\nPM 에게 알린다: `pm session send pm '{of} 의 실제 환경 시험에 사용자의 허락이 필요하다'`") } else { String::new() };
+    Err(stop(format!(
+        "실제 환경 시험은 사용자의 허락이 있어야 돈다.\n  명령    {command}\n  지난번  {last}\nPM 이 사용자에게 묻고 `pm session assign qa {of} '<글>' --user-ack {repo}` 으로 다시 맡긴다.{ask}"
+    )))
 }
 
-fn set(record: &mut Vec<(&str, JValue)>, key: &'static str, value: JValue) {
-    match record.iter_mut().find(|(name, _)| *name == key) {
-        Some(slot) => slot.1 = value,
-        None => record.push((key, value)),
-    }
+/// 시각 글에서 날짜의 글자 수.
+const DATE_CHARS: usize = 10;
+
+fn duration_text(seconds: u64) -> String {
+    if seconds < 60 { format!("{seconds}초") } else { format!("{}분", seconds / 60) }
 }
 
-fn as_fields(record: &[(&str, JValue)]) -> Vec<(String, JValue)> {
-    record.iter().map(|(key, value)| (key.to_string(), value.clone())).collect()
-}
-
-/// `_live_test_record`.
 fn record(ctx: &Ctx, args: &LiveTestArgs) -> Result<Exit, PmError> {
-    let cwd = record_cwd(ctx, args)?;
-    let (flag, mode) = resolve_live_test_flag(&ctx.home, ctx.git, &cwd)?;
-    if mode == LiveTestMode::Broken {
-        ctx.out.err_line(BROKEN_SIDECAR);
+    let guard = interrupt_guard()?;
+    let tree = target(ctx, "live-test", args.cwd.as_deref(), args.repo.as_deref(), args.slot, args.task.as_deref())?.tree;
+    let Some(command) = live_test_command(&ctx.home).map_err(EngineError::from)? else {
+        ctx.out.err_line(LIVE_TEST_COMMAND_UNSET);
+        return Ok(Exit::Rejected);
+    };
+    let approved = approval(ctx, &tree, &command)?;
+    let platforms = platforms_of(ctx)?;
+    let subject = match subject_of(ctx, &tree)? {
+        Ok(subject) => subject,
+        Err(NoSubject::Refused(reason)) => return Err(stop(reason)),
+        Err(NoSubject::NotATarget) => return Err(stop("시험할 폴더를 정하지 못했다. PM 홈에 등록한 코드가 없다. `--task <task>` 나 `--cwd <폴더>` 를 준다")),
+    };
+    if !no_must_fix_left(ctx)? {
+        return Ok(Exit::Rejected);
+    }
+    if !subject.dirty.is_empty() {
+        return Err(stop(format!("커밋하지 않은 변경이 있다: {}. 커밋하거나 되돌린 뒤 다시 부른다", subject.dirty.join(", "))));
+    }
+    let verdict = judged(ctx, &subject)?;
+    if !matches!(verdict, Verdict::Passed(_) | Verdict::NoTests) {
+        ctx.out.err_line("멈춤: 이 커밋의 전체 시험이 통과하지 않았다.");
+        blocked_lines(&subject, &verdict).iter().for_each(|line| ctx.out.err_line(line));
+        return Ok(Exit::Rejected);
+    }
+    for (name, platform) in &platforms {
+        let ran = run_platform_cell(ctx, name, platform, &tree, &subject.head)?;
+        if guard.interrupted() {
+            return Ok(Exit::Interrupted);
+        }
+        add_row(&ctx.home, &live_row(ctx, &subject, platform, ran.passed, ran.rc, ran.seconds, &approved)?)?;
+        if !ran.passed {
+            ctx.out.err_line(&format!("실제 환경 시험이 실패했다: 플랫폼 {name}. 남은 시험은 돌리지 않았다"));
+            return Ok(Exit::Rejected);
+        }
+    }
+    ctx.out.line(&start_line(ctx, &command, &subject.place)?);
+    let started = Instant::now();
+    let rc = run(ctx, &tree, &command)?;
+    if guard.interrupted() {
+        return Ok(Exit::Interrupted);
+    }
+    let changed = changed_since(ctx, &subject)?;
+    if !changed.is_empty() {
+        return Err(stop(changed_text(&changed)));
+    }
+    let row = live_row(ctx, &subject, &command, rc == 0, rc, started.elapsed().as_secs(), &approved)?;
+    add_row(&ctx.home, &row)?;
+    if row.passed {
+        ctx.out.line(&verdict_text(&Verdict::Passed(row), &command));
+        return Ok(Exit::Success);
+    }
+    ctx.out.err_line(&verdict_text(&Verdict::Failed(row), &command));
+    Ok(Exit::Rejected)
+}
+
+fn live_row(ctx: &Ctx, subject: &Subject, command: &str, passed: bool, rc: i64, seconds: u64, approved: &Option<String>) -> Result<TestRow, EngineError> {
+    Ok(TestRow {
+        tree: subject.key.clone(),
+        head: subject.head.clone(),
+        command: command.to_string(),
+        passed,
+        rc,
+        seconds,
+        place: subject.place.clone(),
+        after_failure: None,
+        at: now_local(ctx.clock)?,
+        approved: Some(approved.clone()),
+    })
+}
+
+/// PM 홈의 `local.conf` 에 적은 플랫폼 칸들.
+fn platforms_of(ctx: &Ctx) -> Result<Vec<(String, String)>, PmError> {
+    platform_test_commands_at(&ctx.home.root).map_err(|error| stop(format!("플랫폼 설정(qa.platforms)을 읽지 못했다. {error}")))
+}
+
+fn check(ctx: &Ctx, args: &LiveTestArgs) -> Result<Exit, PmError> {
+    let rev = match args.rev.as_deref().filter(|rev| !rev.is_empty()) {
+        Some(rev) => rev.to_string(),
+        None => {
+            let tree = target(ctx, "live-test", args.cwd.as_deref(), args.repo.as_deref(), args.slot, args.task.as_deref())?.tree;
+            git_head_at(ctx.git, &tree).map_err(EngineError::from)?
+        }
+    };
+    if !no_must_fix_left(ctx)? {
         return Ok(Exit::Rejected);
     }
     let Some(command) = live_test_command(&ctx.home).map_err(EngineError::from)? else {
         ctx.out.err_line(LIVE_TEST_COMMAND_UNSET);
         return Ok(Exit::Rejected);
     };
-    let cwd_text = display(&cwd);
-    ensure_record_folder(&flag).map_err(EngineError::from)?;
-    write(&flag, vec![("head", text("")), ("status", text("fail")), ("rc", text("pending")), ("ts", text(&now_utc(ctx.clock)))])?;
-    let problems = match sync_marker(ctx, &flag)? {
-        Ok(problems) => problems,
-        Err(exit) => return Ok(exit),
-    };
-    if !problems.is_empty() {
-        return refuse_release_for_must_fix(ctx, &flag, &cwd, &problems);
-    }
-    let context = release_core_context(ctx, &flag, &cwd_text)?;
-    let commands = context.commands.clone();
-    let start_head = if commands.is_empty() { String::new() } else { git_head_at(ctx.git, &cwd).map_err(EngineError::from)? };
-    let mut problem = context.problem.clone();
-    let mut snapshot: Vec<(&str, JValue)> = Vec::new();
-    let mut cells: Vec<JValue> = Vec::new();
-    let mut provisional: Option<Vec<(&str, JValue)>> = None;
-    if problem.is_none() && !commands.is_empty() {
-        match context.core.as_ref().filter(|_| !start_head.is_empty()) {
-            None => problem = Some("core evidence missing".into()),
-            Some(core) => {
-                problem = release_core_problem(ctx, core, &context.target_repo, &start_head)?;
-                let (core_flag, core_mode) = resolve_regression_flag(&ctx.home, ctx.git, Path::new(&context.target_repo))?;
-                if core_mode == LiveTestMode::Broken || core_flag.parent() != flag.parent() {
-                    problem = Some("core evidence coordinates mismatch".into());
-                }
-            }
-        }
-        if problem.is_none() && !is_dir(&cwd).map_err(EngineError::from)? {
-            problem = Some("release cwd missing".into());
-        }
-        if problem.is_none() {
-            let core = context.core.as_ref().expect("문제가 없으면 core 기록이 있다");
-            for key in ["command", "conf_anchor"] {
-                snapshot.push((key, core.iter().find(|(name, _)| name == key).map(|(_, value)| value.clone()).unwrap_or(JValue::Null)));
-            }
-            let platforms = run_platform_cells(ctx, &commands, &cwd, &start_head)?;
-            cells = platforms.cells.clone();
-            let mut draft = vec![
-                ("head", text(&start_head)),
-                ("status", text("pass")),
-                ("rc", JValue::Int(0)),
-                ("ts", text(&now_utc(ctx.clock))),
-                ("cwd", text(&cwd_text)),
-                ("platforms", JValue::Arr(cells.clone())),
-            ];
-            draft.extend(snapshot.iter().cloned());
-            if !platforms.passed {
-                set(&mut draft, "status", text("fail"));
-                set(&mut draft, "rc", platforms.rc.clone());
-                write(&flag, draft.clone())?;
-                problem = Some(format!("platform red: {}", py_str_value(Some(&platforms.rc))));
-            } else {
-                problem = release_evidence_problem(ctx, &as_fields(&draft), &flag, &start_head)?;
-            }
-            provisional = Some(draft);
+    let rows = read_rows(&ctx.home)?;
+    let mut missing = Vec::new();
+    for command in platforms_of(ctx)?.into_iter().map(|(_, command)| command).chain([command]) {
+        let verdict = live_verdict(&rows, &rev, &command);
+        if !matches!(verdict, Verdict::Passed(_)) {
+            missing.push(format!("  {}", verdict_text(&verdict, &command)));
         }
     }
-    if let Some(problem) = problem {
-        match provisional {
-            None => write(&flag, vec![("head", text(&start_head)), ("status", text("fail")), ("rc", text(&problem)), ("ts", text(&now_utc(ctx.clock)))])?,
-            Some(mut draft) if draft.iter().any(|(key, value)| *key == "status" && *value == text("pass")) => {
-                set(&mut draft, "status", text("fail"));
-                set(&mut draft, "rc", text("evidence-drift"));
-                write(&flag, draft)?;
-            }
-            Some(_) => {}
-        }
-        ctx.out.err_line(&format!("live-test: fail — {problem}. 릴리즈 차단."));
-        return Ok(Exit::Rejected);
-    }
-    ctx.out.line(&format!("live-test: $ {command}  (cwd={cwd_text})"));
-    let rc = run(ctx, &cwd, &command)?;
-    let head = git_head_at(ctx.git, &cwd).map_err(EngineError::from)?;
-    let mut passed = rc == 0 && (commands.is_empty() || (!start_head.is_empty() && head == start_head));
-    ensure_record_folder(&flag).map_err(EngineError::from)?;
-    let mut record = vec![
-        ("head", text(&head)),
-        ("status", text(if passed { "pass" } else { "fail" })),
-        ("rc", JValue::Int(i128::from(rc))),
-        ("ts", text(&now_utc(ctx.clock))),
-    ];
-    if !commands.is_empty() {
-        record.extend(snapshot.iter().cloned());
-        set(&mut record, "head", text(&start_head));
-        set(&mut record, "cwd", text(&cwd_text));
-        set(&mut record, "platforms", JValue::Arr(cells));
-        if passed {
-            if release_evidence_problem(ctx, &as_fields(&record), &flag, &start_head)?.is_some() {
-                set(&mut record, "status", text("fail"));
-                set(&mut record, "rc", text("evidence-drift"));
-                passed = false;
-            }
-        } else if head != start_head {
-            set(&mut record, "rc", text("head-drift"));
-        }
-    }
-    write(&flag, record)?;
-    let head_shown = if head.is_empty() { "?".to_string() } else { short(&head) };
-    if passed {
-        ctx.out.line(&format!("live-test: pass @ {head_shown} (rc=0) ✓"));
+    if missing.is_empty() {
+        ctx.out.line(&format!("live-test: green @ {}", short(&rev)));
         return Ok(Exit::Success);
     }
-    let reason = if !commands.is_empty() && head != start_head {
-        format!("HEAD drift ({} → {head_shown})", short(&start_head))
-    } else {
-        format!("release red (rc={rc})")
-    };
-    ctx.out.err_line(&format!("live-test: fail @ {head_shown} — {reason}. 릴리즈 차단."));
+    ctx.out.err_line(&format!("live-test: 커밋 {} 의 실제 환경 시험이 통과하지 않았다. QA 에게 맡기거나 사용자가 터미널에서 `pm board live-test record` 를 돌린다.", short(&rev)));
+    missing.iter().for_each(|line| ctx.out.err_line(line));
     Ok(Exit::Rejected)
-}
-
-/// 라이브 시험 기록 — 없으면 None, JSON 아님·객체 아님은 엔진 오류(D5).
-fn read_live_record(flag: &Path) -> Result<Option<Vec<(String, JValue)>>, EngineError> {
-    let content = match read_text(flag) {
-        Ok(content) => content,
-        Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    let shown = display(flag);
-    let failure = |detail: String| EngineError::new(LIVE_TEST_RECORD_ERROR, format!("라이브 시험 기록 형식 오류: {shown}: {detail}"));
-    match loads(&content).map_err(|error| failure(error.message))? {
-        JValue::Obj(fields) => Ok(Some(fields)),
-        other => Err(failure(top_level_problem(&other))),
-    }
-}
-
-/// `_live_test_check` — 기록이 `--rev` 의 green 인가(보호 훅이 부른다). 읽기만 하고 남은 must-fix 표시만 고친다.
-fn check(ctx: &Ctx, args: &LiveTestArgs) -> Result<Exit, PmError> {
-    let Some(rev) = args.rev.as_deref().filter(|rev| !rev.is_empty()) else {
-        ctx.out.err_line("live-test check: --rev <sha> 필요 (push 대상 커밋).");
-        return Ok(Exit::Rejected);
-    };
-    let cwd = match args.cwd.as_deref() {
-        Some("") => return Err(PmError::Reject(CHECK_EMPTY_CWD.into())),
-        Some(cwd) => {
-            let cwd = absolute_text(ctx.cwd, cwd);
-            slot_checked(&cwd)?;
-            cwd
-        }
-        None => ctx.home.root.clone(),
-    };
-    let (flag, mode) = resolve_live_test_flag(&ctx.home, ctx.git, &cwd)?;
-    if mode == LiveTestMode::Broken {
-        ctx.out.err_line(BROKEN_SIDECAR);
-        return Ok(Exit::Rejected);
-    }
-    let problems = match sync_marker(ctx, &flag)? {
-        Ok(problems) => problems,
-        Err(exit) => return Ok(exit),
-    };
-    if !problems.is_empty() {
-        ctx.out.err_line(&must_fix_block_guidance(&problems, &release_rounds_records(&flag)));
-        return Ok(Exit::Rejected);
-    }
-    let Some(data) = read_live_record(&flag)? else {
-        ctx.out.err_line("live-test: 기록 없음 — `pm board live-test record` 필요 (릴리즈 차단).");
-        return Ok(Exit::Rejected);
-    };
-    let get = |key: &str| data.iter().find(|(name, _)| name == key).map(|(_, value)| value);
-    if get("status") != Some(&text("pass")) {
-        ctx.out.err_line(&format!(
-            "live-test: RED (status={}, rc={}) — 릴리즈 차단.",
-            py_str_value(get("status")),
-            py_str_value(get("rc"))
-        ));
-        return Ok(Exit::Rejected);
-    }
-    let head = get("head");
-    if !live_test_rev_matches(rev, head) {
-        ctx.out.err_line(&format!(
-            "live-test: rev 불일치 (기록 {} ≠ --rev {rev}). --rev 는 커밋 ID 전체나 앞 {MIN_SHORT_REV}자 이상이어야 한다. 다른 커밋이면 `live-test record` 재실행 필요 (릴리즈 차단).",
-            py_str_value(head)
-        ));
-        return Ok(Exit::Rejected);
-    }
-    let head = py_str_value(head);
-    if get("platforms").is_some() {
-        if let Some(problem) = release_evidence_problem(ctx, &data, &flag, &head)? {
-            ctx.out.err_line(&format!("live-test: platform snapshot 불일치({problem}) — 릴리즈 차단."));
-            return Ok(Exit::Rejected);
-        }
-    } else {
-        let context = release_core_context(ctx, &flag, &display(&cwd))?;
-        if !context.commands.is_empty() || context.problem.is_some() {
-            let shown = context.problem.unwrap_or_else(|| "현재 선언 플랫폼 존재".to_string());
-            ctx.out.err_line(&format!("live-test: platform snapshot 누락({shown}) — live-test record 재실행 필요. 릴리즈 차단."));
-            return Ok(Exit::Rejected);
-        }
-    }
-    ctx.out.line(&format!("live-test: green @ {head} ✓"));
-    Ok(Exit::Success)
 }

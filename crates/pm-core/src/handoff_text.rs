@@ -7,12 +7,12 @@
 use crate::exit::EngineError;
 use crate::identity_args::TASK_PM_STATE_EMPTY_MARKER;
 use crate::platform::Os;
+use crate::regression_rules::Verdict;
 use crate::session_history::{extract_session_section, pm_session_entries, pm_session_marker_re, session_number, SESSION_SECTION_MARKER};
 use crate::ticket_rules::{py_decimal_u64, TICKET_ID_PATTERN};
-use crate::verify_rules::{Layer, Resolved, SlotRecord, VerifyValue};
+use crate::verify_rules::{Layer, Resolved, VerifyValue};
 use pm_pycompat::pyfmt::{py_isspace, py_rstrip, py_strip};
 use pm_pycompat::pyfnmatch::translate;
-use pm_pycompat::pyjson::py_str_value;
 use regex::{NoExpand, Regex, RegexBuilder};
 use std::sync::OnceLock;
 
@@ -441,19 +441,20 @@ pub fn source_label(layer: Layer) -> &'static str {
 }
 
 /// `verify_state_text` — 슬롯 하나의 검증 상태 한 마디. 명령 값이면 `record`(최근 기록 판정)가 있어야 한다(부르는 쪽 계약).
-pub fn verify_state_text(resolved: &Resolved, record: Option<&SlotRecord>) -> String {
+pub fn verify_state_text(resolved: &Resolved, record: Option<&Verdict>) -> String {
     let Some(value) = &resolved.value else { return "정하지 않음".into() };
     let source = source_label(resolved.source.expect("값이 있으면 출처가 있다"));
     let command = match value {
         VerifyValue::None => return format!("없음 (출처: {source})"),
         VerifyValue::Command(command) => command,
     };
-    let head8 = |head: &str| head.chars().take(8).collect::<String>();
+    // 제출이 커밋하기 전에 돌린 시험의 기록에는 커밋이 없다.
+    let at = |head: &str| if head.is_empty() { "(커밋하기 전)".to_string() } else { format!("@ {}", head.chars().take(8).collect::<String>()) };
     let state = match record.expect("명령 값이면 기록 판정을 넘긴다") {
-        SlotRecord::Green { head, .. } => format!("green @ {}", head8(head)),
-        SlotRecord::Red { rc, head } => format!("red (rc={}) @ {}", py_str_value(Some(rc)), head8(head)),
-        SlotRecord::Stale { reason, .. } => format!("stale({reason})"),
-        SlotRecord::Missing => "기록 없음".into(),
+        Verdict::Passed(row) => format!("green {}", at(&row.head)),
+        Verdict::Failed(row) => format!("red (rc={}) {}", row.rc, at(&row.head)),
+        Verdict::Missing => "기록 없음".into(),
+        Verdict::NoTests => unreachable!("명령 값의 판정이다"),
     };
     format!("`{command}` (출처: {source}) {state}")
 }
@@ -517,7 +518,7 @@ mod tests {
     //! 같은 차수 갱신, Windows 출하 규칙.
     use super::*;
     use crate::session_history::tests::{entry, state, state_with_marker, ADOPTER_PM_STATE, MARKER_VARIANTS, POINTER_1_3, PREAMBLE};
-    use pm_pycompat::pyjson::JValue;
+    use crate::regression_rules::TestRow;
 
     const VERIFY_LINE: &str = "- 검증: 바뀐 슬롯 없음";
     const MIXED_SESSION_LOG: &str = "## [2026-08-01] handoff | PM 3차 (task:alpha) → 다음 PM 세션\n\n\
@@ -548,23 +549,32 @@ mod tests {
     // ── test_handoff_bootstrap_verify ──
 
     #[test]
-    fn verify_state_text_six_states() {
+    fn verify_state_text_five_states() {
         let command = resolved(Some("command: make check"), Layer::Slot);
         let repo_command = resolved(Some("command: make check"), Layer::Repo);
+        let row = |rc: i64, head: &str| TestRow {
+            tree: "t".into(),
+            head: head.into(),
+            command: "make check".into(),
+            passed: rc == 0,
+            rc,
+            seconds: 1,
+            place: "work/a_1".into(),
+            after_failure: None,
+            at: "t".into(),
+            approved: None,
+        };
         let cases = [
             (resolved(None, Layer::Slot), None, "정하지 않음"),
             (resolved(Some("none"), Layer::Repo), None, "없음 (출처: 저장소)"),
-            (command.clone(), Some(SlotRecord::Green { rc: JValue::Int(0), head: "0123456789".into() }), "`make check` (출처: 슬롯) green @ 01234567"),
-            (repo_command, Some(SlotRecord::Red { rc: JValue::Int(2), head: "abcdef0123".into() }), "`make check` (출처: 저장소) red (rc=2) @ abcdef01"),
-            (command.clone(), Some(SlotRecord::Stale { rc: JValue::Int(0), reason: "검증 명령이 바뀌었다".into(), head: Some("x".into()) }), "`make check` (출처: 슬롯) stale(검증 명령이 바뀌었다)"),
-            (command.clone(), Some(SlotRecord::Missing), "`make check` (출처: 슬롯) 기록 없음"),
+            (command.clone(), Some(Verdict::Passed(row(0, "0123456789"))), "`make check` (출처: 슬롯) green @ 01234567"),
+            (repo_command, Some(Verdict::Failed(row(2, "abcdef0123"))), "`make check` (출처: 저장소) red (rc=2) @ abcdef01"),
+            (command.clone(), Some(Verdict::Passed(row(0, ""))), "`make check` (출처: 슬롯) green (커밋하기 전)"),
+            (command.clone(), Some(Verdict::Missing), "`make check` (출처: 슬롯) 기록 없음"),
         ];
         for (resolved, record, expected) in cases {
             assert_eq!(verify_state_text(&resolved, record.as_ref()), expected);
         }
-        // rc 는 Python `str()`(글 "2" 도 rc=2), head 앞 8글자는 글자 수다.
-        let red = SlotRecord::Red { rc: JValue::Str("2".into()), head: "가나다라마바사아자".into() };
-        assert_eq!(verify_state_text(&command, Some(&red)), "`make check` (출처: 슬롯) red (rc=2) @ 가나다라마바사아");
     }
 
     #[test]

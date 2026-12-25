@@ -32,7 +32,7 @@ use crate::install_files::{
 use crate::install_git::{require_git_dir, tracked_and_dirty};
 use crate::install_receipt::{edit_install_receipt, has_adapter_shape, load_install_receipt_document, read_install_receipt, unregistered_harness_refusal, INSTALL_RECEIPT_RELPATH};
 use crate::manifest_store::is_board_separated;
-use crate::paths::{bare_repo_path, display, repo_hooks_dir};
+use crate::paths::{areas_file, bare_repo_path, display, repo_hooks_dir};
 use crate::pc_install::current_exe;
 use crate::process::InterruptGuard;
 use crate::shipped::{entry_shipping, file, merge_template_manifests, template_files, EntryShipping};
@@ -41,7 +41,7 @@ use crate::update::with_update_lock;
 use crate::update_manifest::{check_self_row, PlanManifestError};
 use pm_core::adapter_judgment::{content_sha256, ConfigStatus};
 use pm_core::adapter_specs::{adapter_config_mode, ADAPTER_CONFIG_MANAGED};
-use pm_core::areas_rules::registered_repos;
+use pm_core::areas_rules::{registered_repos, with_canonical_header};
 use pm_core::bridge_rules::{
     bridge_conf_updates, current_log_header, dirty_blocked, entry_stub_text, is_entry_stub, is_handover_leftover, is_v111, legacy_log_archive, legacy_replacement,
     parse_v1_dirty, rewrite_text, v111_table, v1_engine_rev, v1_marked, v1_stop_guide, DirtySource, ENTRY_STUB_SCRIPTS, PER_HARNESS_WINDOW_DISPLAY,
@@ -436,6 +436,7 @@ fn home_stage(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard) -
     fix_manifest_self_row(ctx, &pinned)?;
     // home_shape 는 등록 하네스가 하나 이상일 때만 돌려준다.
     split_old_log(ctx, &pinned, template_dir(shape.harnesses[0]))?;
+    widen_areas(ctx, &pinned)?;
     if interrupt.interrupted() {
         return Ok(Exit::Interrupted);
     }
@@ -647,6 +648,30 @@ fn fix_manifest_self_row(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
     }
     write_dest_atomic(root, MANIFEST_SELF_REL, out.as_bytes()).map_err(engine)?;
     ctx.out.line(&format!("  [고침] {MANIFEST_SELF_REL} 자기 행 (원본 templates/{dir}/{MANIFEST_SELF_REL})"));
+    Ok(())
+}
+
+/// `areas.md` 의 옛 머리와 구분선을 정식의 두 줄로 바꾼다. 행은 그대로 두고, 이미 정식이면 손대지 않는다. 머리를 모르는 표는 고칠 줄을 알리고
+/// 이어 간다(다리의 다른 일과 상관없다).
+fn widen_areas(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
+    let path = areas_file(&ctx.home)?;
+    let rel = path.strip_prefix(root.path()).map_err(|_| engine(EngineError::new("값 오류", format!("PM 홈 밖의 저장소 표다: {}", display(&path)))))?;
+    let rel = rel.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+    let text = match read_dest_text_keeping_newlines(root, &rel) {
+        Ok(text) => text,
+        Err(error) if error.is_absent() => return Ok(()),
+        Err(error) => return Err(engine(error)),
+    };
+    match with_canonical_header(&text) {
+        Ok(None) => {}
+        Ok(Some(new)) => {
+            let backups = backup_before_inplace_edit(root, &[rel.clone()], Some(&format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?)), &BTreeSet::new()).map_err(engine)?;
+            write_dest_atomic(root, &rel, new.as_bytes()).map_err(engine)?;
+            let backup = backups.first().map(|(_, target)| target.as_str()).unwrap_or_default();
+            ctx.out.line(&format!("  [줄 바꿈] {rel} 의 머리 (백업: {backup})"));
+        }
+        Err(error) => ctx.out.err_line(&format!("  [알림] {error}")),
+    }
     Ok(())
 }
 

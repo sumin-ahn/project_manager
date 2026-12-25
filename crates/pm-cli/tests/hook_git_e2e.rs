@@ -205,8 +205,10 @@ fn release_push_follows_the_live_test_record() {
     std::fs::write(&conf, text).unwrap();
     let run = e.push(&["HEAD:refs/heads/main"], &[ALLOW]);
     assert_ne!(run.code, 0, "{run:?}");
-    assert!(run.err.contains("live-test: 기록 없음") && run.err.contains("라이브 시험 통과 조건 미충족"), "{run:?}");
-    e.s.ok(&["board", "live-test", "record", "--cwd", e.slot.to_str().unwrap()]);
+    assert!(run.err.contains("기록 없음: `") && run.err.contains("라이브 시험 통과 조건 미충족"), "{run:?}");
+    for command in [["regression", "run"], ["live-test", "record"]] {
+        e.s.ok(&[&["board"], &command[..], &["--cwd", e.slot.to_str().unwrap()]].concat());
+    }
     let run = e.push(&["HEAD:refs/heads/main"], &[ALLOW]);
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(e.server_ref("main"), Some(e.head()));
@@ -214,7 +216,7 @@ fn release_push_follows_the_live_test_record() {
     e.s.git(&e.slot, &["commit", "-q", "--allow-empty", "-m", "next"]);
     let run = e.push(&["HEAD:refs/heads/develop", &format!("{green}:refs/heads/master")], &[ALLOW]);
     assert_ne!(run.code, 0, "{run:?}");
-    assert!(run.err.contains("rev 불일치"), "{run:?}");
+    assert!(run.err.contains("기록 없음: `"), "{run:?}");
     assert_eq!((e.server_ref("develop"), e.server_ref("master")), (None, None), "하나라도 green 이 아니면 전체 거절");
 }
 

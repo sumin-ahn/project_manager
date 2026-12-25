@@ -326,7 +326,7 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &
     let board_summary = collect_board(ctx, task, board)?;
     let (board_summary, lint_output, lint_blocking) = board_summary;
     let leases: Vec<Lease> = held.iter().map(|(lease, _)| lease.clone()).collect();
-    let verify = match collect_verify(ctx, task, &leases) {
+    let verify = match collect_verify(ctx, &leases) {
         Ok(verify) => verify,
         Err(VerifyStop::Refused(text)) => return Ok(refused(ctx, &format!("[중단] {text}"))),
         Err(VerifyStop::Pm(error)) => return Err(error),

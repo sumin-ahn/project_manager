@@ -30,6 +30,7 @@ fn a_fork_takes_the_conversation_and_values() {
             lab.ticket(id, "normal", "n/a");
         }
         lab.cluster(&MEMBERS);
+        lab.commit_board("티켓 다섯");
         let source = lab.row("developer");
         let conf = lab.home.join(".project_manager/local.conf");
         let changed = std::fs::read_to_string(&conf).unwrap().replace("sonnet", "other").replace("gpt-5.5\n", "other\n").replace("ollama/glm\n", "ollama/other\n");
@@ -76,6 +77,7 @@ fn hard_tickets_fork_the_hard_session() {
         lab.ticket(id, "hard", "n/a");
     }
     lab.cluster(&MEMBERS[..3]);
+    lab.commit_board("어려운 티켓");
     let pm = lab.open_pm();
     let refused = lab.shell(&pm, "pm session assign developer T-0002 '글' --fork").exits(1);
     assert!(refused.contains("나눌 developer-hard 세션이 없다"), "{refused}");

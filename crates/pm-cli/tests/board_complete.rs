@@ -469,67 +469,26 @@ fn seed_member(h: &Home, tid: &str) -> PathBuf {
 }
 
 #[test]
-fn cluster_member_complete_requires_exact_closer_binding() {
+fn cluster_member_is_not_completed_directly() {
     let h = live_git_board();
     let tid = "T-9882";
     let claimed = seed_member(&h, tid);
-    let record = seed_cluster(&h, "C-check", &[tid], "closing");
+    let record = seed_cluster(&h, "C-check", &[tid], "open");
     let (ticket_before, record_before, commits_before) = (std::fs::read(&claimed).unwrap(), std::fs::read(&record).unwrap(), commits(&h));
     let run = complete(&h, tid, &[]);
     assert_eq!(run.code, 1);
     assert!(run.err.contains("direct complete"), "{}", run.err);
-    assert_eq!((std::fs::read(&claimed).unwrap(), std::fs::read(&record).unwrap(), commits(&h)), (ticket_before.clone(), record_before.clone(), commits_before));
-    assert_eq!(complete(&h, tid, &["--cluster-close", "C-other"]).code, 1);
     assert_eq!((std::fs::read(&claimed).unwrap(), std::fs::read(&record).unwrap(), commits(&h)), (ticket_before, record_before, commits_before));
-    let run = complete(&h, tid, &["--cluster-close", "C-check"]);
-    assert_eq!(run.code, 0, "{run:?}");
-    assert!(!claimed.exists() && h.find(tid, "done").is_some());
-    assert_eq!(commits(&h), commits_before + 1, "완료 뒤 board git 동기가 한 번");
 }
 
 #[test]
-fn cluster_close_binding_requires_closing_records() {
-    let h = live_git_board();
-    let tid = "T-9886";
-    let claimed = seed_member(&h, tid);
-    seed_cluster(&h, "C-check", &[tid], "open");
-    let commits_before = commits(&h);
-    for status in ["open", "review", "fix", "closed"] {
-        let record = seed_cluster(&h, "C-check", &[tid], status);
-        let (ticket_before, record_before) = (std::fs::read(&claimed).unwrap(), std::fs::read(&record).unwrap());
-        let run = complete(&h, tid, &["--cluster-close", "C-check"]);
-        assert_eq!(run.code, 1, "{status}");
-        if status == "closed" {
-            assert!(run.err.contains("묶음 기록은 closed인데"), "{}", run.err);
-        } else {
-            assert!(run.err.contains("closing") && run.err.contains(&format!("(현재 {status})")) && run.err.contains("pm finish --cluster C-check"), "{}", run.err);
-        }
-        assert_eq!((std::fs::read(&claimed).unwrap(), std::fs::read(&record).unwrap()), (ticket_before, record_before), "{status}");
-        assert_eq!(commits(&h), commits_before, "{status}");
-    }
-    seed_cluster(&h, "C-check", &[tid], "closing");
-    assert_eq!(complete(&h, tid, &["--cluster-close", "C-check"]).code, 0);
-    assert!(h.find(tid, "done").is_some());
-    assert_eq!(commits(&h), commits_before + 1);
-    let legacy = "T-9887";
-    let legacy_path = seed_ticket(&h, legacy, &dod_body(&["- [x] 코드"]), "claimed");
-    assert_eq!(complete(&h, legacy, &["--cluster-close", &format!("C-{legacy}")]).code, 0);
-    assert!(!legacy_path.exists());
-}
-
-#[test]
-fn legacy_ticket_completes_with_its_size_one_binding() {
+fn legacy_ticket_without_a_cluster_completes() {
     let h = live_board();
     let tid = "T-9884";
     let claimed = seed_ticket(&h, tid, &dod_body(&["- [x] 코드"]), "claimed");
     assert!(!std::fs::read_to_string(&claimed).unwrap().contains("cluster:"));
     assert!(h.cluster(&format!("C-{tid}")).is_none(), "묶음 기록이 없어야 한다");
-    let before = std::fs::read(&claimed).unwrap();
-    let run = complete(&h, tid, &["--cluster-close", "C-other"]);
-    assert_eq!(run.code, 1);
-    assert_eq!(std::fs::read(&claimed).unwrap(), before);
-    assert!(run.err.contains(&format!("C-{tid}")), "{}", run.err);
-    assert_eq!(complete(&h, tid, &["--cluster-close", &format!("C-{tid}")]).code, 0);
+    assert_eq!(complete(&h, tid, &[]).code, 0);
     assert!(!claimed.exists() && h.find(tid, "done").is_some());
 }
 
@@ -538,23 +497,19 @@ fn cluster_binding_rejects_unreadable_record_catalog() {
     let h = live_git_board();
     let tid = "T-9885";
     let claimed = seed_member(&h, tid);
-    let record = seed_cluster(&h, "C-check", &[tid], "closing");
+    let record = seed_cluster(&h, "C-check", &[tid], "open");
     let broken = h.tickets().join("clusters/C-broken.md");
     std::fs::write(&broken, "---\nid: C-broken\ntickets: [T-9885\n---\n").unwrap();
     let (ticket_before, record_before, commits_before) = (std::fs::read(&claimed).unwrap(), std::fs::read(&record).unwrap(), commits(&h));
-    let run = complete(&h, tid, &["--cluster-close", "C-check"]);
+    let run = complete(&h, tid, &[]);
     assert_eq!(run.code, 1);
     assert!(run.err.contains("전수 확인할 수 없어"), "{}", run.err);
     assert_eq!((std::fs::read(&claimed).unwrap(), std::fs::read(&record).unwrap(), commits(&h)), (ticket_before.clone(), record_before.clone(), commits_before));
     std::fs::write(&broken, "---\ntickets:\n- T-9885\nstatus: open\n---\n").unwrap();
-    let run = complete(&h, tid, &["--cluster-close", "C-check"]);
+    let run = complete(&h, tid, &[]);
     assert_eq!(run.code, 1);
     assert!(run.err.contains("id 선언이 없다"), "{}", run.err);
     assert_eq!((std::fs::read(&claimed).unwrap(), std::fs::read(&record).unwrap(), commits(&h)), (ticket_before, record_before, commits_before));
-    std::fs::remove_file(&broken).unwrap();
-    assert_eq!(complete(&h, tid, &["--cluster-close", "C-check"]).code, 0);
-    assert!(h.find(tid, "done").is_some());
-    assert_eq!(commits(&h), commits_before + 1);
 }
 
 // ── 실제 complete 경로 ───────────────────────────────────────────────────

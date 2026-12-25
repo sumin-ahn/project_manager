@@ -30,11 +30,11 @@ fn set_of(items: &[&str]) -> BTreeSet<String> {
 
 // ── test_board_mine_view.py ──────────────────────────────────────────────
 
-const AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| service-a | PAY | g:a | command: pytest -q | reg | develop | main | alice |\n| service-b | ACC | g:b | command: pytest -q | reg | develop | main | bob |\n";
-const SOLO_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| project_manager | project_manager | g:pm | command: pytest -q | reg | main | main | alice |\n";
-const SHARED_REPO_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| monorepo | PAY | g:m | command: pytest -q | reg | develop | main | alice |\n| monorepo | ACC | g:m | command: pytest -q | reg | develop | main | bob |\n";
-const SOLO_TWO_AREA: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| service-a | PAY | g:a | command: pytest -q | reg | develop | main | alice |\n| service-b | ACC | g:b | command: pytest -q | reg | develop | main | alice |\n";
-const EMPTY_OWNER_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| service-a | PAY | g:a | command: pytest -q | reg | develop | main |  |\n| service-b | ACC | g:b | command: pytest -q | reg | develop | main |  |\n";
+const AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| service-a | PAY | g:a | command: pytest -q | reg | develop | main | alice |\n| service-b | ACC | g:b | command: pytest -q | reg | develop | main | bob |\n";
+const SOLO_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| project_manager | project_manager | g:pm | command: pytest -q | reg | main | main | alice |\n";
+const SHARED_REPO_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| monorepo | PAY | g:m | command: pytest -q | reg | develop | main | alice |\n| monorepo | ACC | g:m | command: pytest -q | reg | develop | main | bob |\n";
+const SOLO_TWO_AREA: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| service-a | PAY | g:a | command: pytest -q | reg | develop | main | alice |\n| service-b | ACC | g:b | command: pytest -q | reg | develop | main | alice |\n";
+const EMPTY_OWNER_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| service-a | PAY | g:a | command: pytest -q | reg | develop | main |  |\n| service-b | ACC | g:b | command: pytest -q | reg | develop | main |  |\n";
 
 fn mine_home() -> Home {
     Home::inline("mine", None)
@@ -195,7 +195,7 @@ fn mine_includes_my_area_open() {
 #[test]
 fn mine_includes_numeric_prefix_area_open() {
     let h = mine_home();
-    write_areas(&h, "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| platform0 | P0 | g:p0 | command: pytest -q | reg | develop | main | alice |\n");
+    write_areas(&h, "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| platform0 | P0 | g:p0 | command: pytest -q | reg | develop | main | alice |\n");
     write_conf(&h, &[("identity.user", "alice")]);
     mine_seed(&h, "T-P0-001", "open", None);
     assert_eq!(mine_ids(&h, &["--mine"], &[]), ["T-P0-001"]);
@@ -204,7 +204,7 @@ fn mine_includes_numeric_prefix_area_open() {
 #[test]
 fn mine_includes_numeric_only_prefix_area_open() {
     let h = mine_home();
-    write_areas(&h, "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| svc123 | 123 | g:123 | command: pytest -q | reg | develop | main | alice |\n");
+    write_areas(&h, "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| svc123 | 123 | g:123 | command: pytest -q | reg | develop | main | alice |\n");
     write_conf(&h, &[("identity.user", "alice")]);
     assert_eq!(area_owner_of(&h, "T-123-001").as_deref(), Some("alice"));
     mine_seed(&h, "T-123-001", "open", None);
@@ -597,7 +597,7 @@ fn t0962_slot_selector_without_task_is_refused() {
                 assert!(run.err.contains("--repo proj --slot 1"), "{}", run.err);
             }
             assert_eq!(common_tree(&h.tickets()), before, "{command:?} {form}");
-            assert!(!h.pm_dir().join(".local/regression.json").exists() && !h.pm_dir().join(".local/live-test.json").exists());
+            assert!(!h.pm_dir().join(".local/regression.jsonl").exists());
         }
     }
 }

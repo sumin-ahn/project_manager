@@ -216,6 +216,22 @@ fn a_change_made_during_the_test_is_not_trusted() {
     assert_eq!(lab.slots.git(&lab.slot(), &["status", "--porcelain"]), "?? report.xml\n");
 }
 
+/// 시험이 제출할 파일을 바꾸면 커밋하지 않고, 그 결과를 전체 시험의 기록에도 적지 않는다.
+#[test]
+fn a_submission_changed_by_its_tests_leaves_no_record() {
+    let lab = SessionLab::new("tests-self");
+    lab.pm(None, &["config", "verify", "shop", "command: git config -f a/x.txt a.b c"]).ok();
+    lab.open_pm();
+    let session = lab.assigned("developer", "T-0001");
+    lab.edit(&session, &lab.slot().join("a/x.txt"), "[a]\n").ok();
+    lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
+    let before = lab.slot_commits();
+    let text = lab.shell(&session, "pm session submit").exits(1);
+    assert!(text.contains("시험하는 동안 파일이 바뀌었다"), "{text}");
+    assert_eq!(lab.slot_commits(), before);
+    assert!(pm_infra::regression_store::read_rows(&lab.engine_home()).unwrap().is_empty());
+}
+
 /// 커밋 훅이 내용을 바꾸면 시험하지 않은 커밋이라 멈추고, 확인한 뒤 다시 부르면 그 커밋으로 끝난다. 남이 올려 둔 것은 그대로다.
 #[test]
 fn a_commit_changed_by_a_hook_can_be_submitted_again() {

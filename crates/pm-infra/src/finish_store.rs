@@ -6,27 +6,24 @@
 //! 아니라 엔진 오류다.
 
 use crate::board_git;
-use crate::fs::{is_dir, read_text_lossy};
+use crate::fs::is_dir;
 use crate::out::Out;
 use crate::paths::{display, tickets_dir};
 use crate::stores::rounds_dir_for_ticket;
-use crate::ticket_store::{cluster_record_path, cluster_tickets, find_ticket_exact, load_cluster, load_error, load_ticket, load_ticket_mapping, name_order, sorted_glob};
+use crate::ticket_store::{cluster_record_path, find_ticket_exact, load_cluster, load_error, load_ticket, load_ticket_mapping, name_order, sorted_glob};
 use crate::env::Env;
 use pm_core::cluster_rules::ticket_cluster;
 use pm_core::exit::EngineError;
-use pm_core::finish_rules::{clean_touches, fallback_frontmatter_scalar, frontmatter_head, parse_utc_iso};
+use pm_core::finish_rules::clean_touches;
 use pm_core::home::Home;
 use pm_core::platform::Os;
 use pm_core::round_rules::parse_round_filename;
 use pm_core::ticket_rules::STATUS_DIRS;
-use pm_pycompat::pyfmt::{py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
 use std::path::{Path, PathBuf};
 
 const TICKET_GLOB: &str = "T-*.md";
 const DONE_DIR: &str = "done";
-const CLAIMED_DIR: &str = "claimed";
-const COMPLETED_AT_KEY: &str = "completed_at";
 
 /// 정확 일치로 찾은 티켓 한 번 읽기(Python `_ticket_frontmatter_snapshot`). 한 실행 안에서 같은 티켓을 두 번 다르게 찾지 않는다.
 #[derive(Debug, Clone)]
@@ -69,69 +66,9 @@ pub fn touches_of(path: &Path, frontmatter: &Value) -> Result<Vec<String>, Engin
         .map_err(|error| EngineError::new(pm_core::finish_rules::TouchesValueError::TYPE_NAME, format!("{}: {error}", display(path))))
 }
 
-/// `get_ticket_claimed_at` — `claimed_at` 글을 다듬어 비지 않으면 그 글. 글이 아니면 None(창을 못 정해 `claimed/` 만 본다).
-pub fn ticket_claimed_at(snapshot: &TicketSnapshot) -> Option<String> {
-    match snapshot.frontmatter.get("claimed_at") {
-        Some(Value::Str(text)) => Some(py_strip(text)).filter(|text| !text.is_empty()).map(str::to_string),
-        _ => None,
-    }
-}
-
 /// `count_board_done` — board 뿌리의 `tickets/done/T-*.md` 개수(폴더가 없으면 0).
 pub fn count_board_done(home: &Home) -> Result<usize, EngineError> {
     Ok(sorted_glob(&tickets_dir(home).join(DONE_DIR), TICKET_GLOB)?.len())
-}
-
-/// `_done_paths_in_window(home, since)` — `done/` 가운데 머리의 `completed_at` 이 `since` 이후인 티켓. `since` 가 없거나 꼴이 틀리면
-/// 빈 목록(창을 정하지 못한다), `completed_at` 이 없거나 꼴이 틀린 티켓은 창 밖이다. 읽기 OS 오류는 엔진 오류(D10)이고 UTF-8 이
-/// 아닌 바이트는 대체 글자로 읽는다(머리 스칼라만 본다).
-fn done_paths_in_window(home: &Home, since: Option<&str>) -> Result<Vec<PathBuf>, EngineError> {
-    let Some(window_start) = since.and_then(parse_utc_iso) else { return Ok(Vec::new()) };
-    let done_dir = tickets_dir(home).join(DONE_DIR);
-    if !is_dir(&done_dir)? {
-        return Ok(Vec::new());
-    }
-    let mut in_window = Vec::new();
-    for path in sorted_glob(&done_dir, TICKET_GLOB)? {
-        let text = read_text_lossy(&path)?;
-        let completed_at = fallback_frontmatter_scalar(frontmatter_head(&text), COMPLETED_AT_KEY).and_then(|value| parse_utc_iso(&value));
-        if completed_at.is_some_and(|stamp| stamp >= window_start) {
-            in_window.push(path);
-        }
-    }
-    Ok(in_window)
-}
-
-/// `get_in_window_ticket_touches(home, since=)` — 귀속 창(`claimed/` 전부와 `since` 뒤 완료된 `done/`)의 티켓별 touches, 처음 나온
-/// 차례(같은 ID 는 뒤 값으로 바꾼다). `claimed/` 폴더 없음, 티켓 읽기·문법 실패, id·status 손상, 글이 아닌 touches 는 엔진 오류다.
-pub fn in_window_ticket_touches(home: &Home, since: Option<&str>) -> Result<Vec<(String, Vec<String>)>, EngineError> {
-    let claimed_dir = tickets_dir(home).join(CLAIMED_DIR);
-    if !is_dir(&claimed_dir)? {
-        return Err(EngineError::new("OS 오류", format!("claimed 티켓 디렉터리 부재: {}", display(&claimed_dir))));
-    }
-    let mut window: Vec<(&str, PathBuf)> = sorted_glob(&claimed_dir, TICKET_GLOB)?.into_iter().map(|path| (CLAIMED_DIR, path)).collect();
-    window.extend(done_paths_in_window(home, since)?.into_iter().map(|path| (DONE_DIR, path)));
-    let mut found: Vec<(String, Vec<String>)> = Vec::new();
-    for (status, path) in window {
-        let (frontmatter, _body) = load_ticket(&path).map_err(load_error)?;
-        let id = match frontmatter.get("id") {
-            Some(Value::Str(id)) if !py_strip(id).is_empty() => py_strip(id).to_string(),
-            _ => return Err(corrupt_window_ticket(&path, status)),
-        };
-        if frontmatter.get("status") != Some(&Value::Str(status.to_string())) {
-            return Err(corrupt_window_ticket(&path, status));
-        }
-        let touches = touches_of(&path, &frontmatter)?;
-        match found.iter_mut().find(|(known, _)| *known == id) {
-            Some(entry) => entry.1 = touches,
-            None => found.push((id, touches)),
-        }
-    }
-    Ok(found)
-}
-
-fn corrupt_window_ticket(path: &Path, status: &str) -> EngineError {
-    EngineError::new("값 오류", format!("{}: {status} frontmatter(id/status) 손상", display(path)))
 }
 
 /// `_round_stage_candidates(tickets_dir, ticket)` — 티켓 라운드 폴더에 있는 라운드 파일(이름 문법 `parse_round_filename`)만. 폴더가
@@ -188,30 +125,6 @@ pub fn ticket_cluster_record(home: &Home, ticket: &str, out: &Out) -> Result<(St
     Ok((cluster, record))
 }
 
-/// `_cluster_integration_branch(home, ticket)` — 묶음 기록의 `base_branch`. 기록이 없거나 `branch` 가 비었거나(제품에 연결되지 않은
-/// 기록) `base_branch` 가 비지 않은 글이 아니면 None 이다(부르는 쪽이 멈춘다).
-pub fn cluster_integration_branch(home: &Home, ticket: &str, out: &Out) -> Result<Option<String>, EngineError> {
-    let (_cluster, record) = ticket_cluster_record(home, ticket, out)?;
-    let Some(record) = record else { return Ok(None) };
-    let branch = match record.get("branch") {
-        Some(value) if value.truthy() => py_str(value),
-        _ => String::new(),
-    };
-    if py_strip(&branch).is_empty() {
-        return Ok(None);
-    }
-    match record.get("base_branch") {
-        Some(Value::Str(declared)) => Ok(Some(py_strip(declared)).filter(|text| !text.is_empty()).map(str::to_string)),
-        _ => Ok(None),
-    }
-}
-
-/// `_cluster_member_ids(home, ticket)` — 묶음 기록의 멤버 ID(기록이 없으면 빈 목록).
-pub fn cluster_member_ids(home: &Home, ticket: &str, out: &Out) -> Result<Vec<String>, EngineError> {
-    let (_cluster, record) = ticket_cluster_record(home, ticket, out)?;
-    Ok(record.map(|record| cluster_tickets(&record)).unwrap_or_default())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -239,18 +152,9 @@ mod tests {
         format!("---\nid: {id}\ntitle: 제목 {id}\nstatus: {status}\n{extra}---\n# {id}\n")
     }
 
-    fn null_out() -> Out {
-        let sink = || crate::out::Sink { writer: Box::new(std::io::sink()), terminal: false, encoding: crate::out::Encoding::Utf8 };
-        Out::new(sink(), sink())
-    }
-
-    fn ids(found: &[(String, Vec<String>)]) -> Vec<&str> {
-        found.iter().map(|(id, _)| id.as_str()).collect()
-    }
-
     // ── 정확 일치·제목·touches (test_ticket_finish.py, test_review_convergence_check.py) ──
 
-    /// `three_ticket_consumers_never_answer_with_a_prefixed_ticket`: `T-0001` 과 `T-0001-001` 이 함께 있어도 제목·touches·claimed_at 은
+    /// `three_ticket_consumers_never_answer_with_a_prefixed_ticket`: `T-0001` 과 `T-0001-001` 이 함께 있어도 제목·touches 는
     /// 정확 일치 티켓의 값이다.
     #[test]
     fn three_ticket_consumers_never_answer_with_a_prefixed_ticket() {
@@ -260,7 +164,6 @@ mod tests {
         let snapshot = ticket_snapshot(&home, "T-0001").unwrap();
         assert_eq!(ticket_title(&snapshot), "제목 T-0001");
         assert_eq!(ticket_touches(&snapshot).unwrap(), ["mine.py"]);
-        assert_eq!(ticket_claimed_at(&snapshot).as_deref(), Some("2026-01-01T00:00:00Z"));
     }
 
     /// `missing_ticket_keeps_each_consumer_on_its_own_fail_soft` 바꿔 옮김(D6): 정확 일치 티켓이 없으면 빈 값이 아니라 엔진 오류다.
@@ -317,83 +220,6 @@ mod tests {
     }
 
     // ── 귀속 창 (test_ticket_finish_cluster_attribution.py) ──
-
-    fn done(home: &Home, id: &str, completed_at: &str) -> PathBuf {
-        put(home, "done", &format!("{id}-t.md"), &ticket(id, "done", &format!("completed_at: '{completed_at}'\ntouches: [{id}.py]\n")))
-    }
-
-    #[test]
-    fn window_includes_done_tickets_completed_after_my_claim() {
-        let (_dir, home) = inline_home();
-        put(&home, "claimed", "T-0009-t.md", &ticket("T-0009", "claimed", "touches: [mine.py]\n"));
-        done(&home, "T-0001", "2026-08-02T00:00:00Z");
-        let found = in_window_ticket_touches(&home, Some("2026-08-01T00:00:00+00:00")).unwrap();
-        assert_eq!(found, [("T-0009".to_string(), vec!["mine.py".to_string()]), ("T-0001".to_string(), vec!["T-0001.py".to_string()])]);
-    }
-
-    #[test]
-    fn window_excludes_done_tickets_completed_before_my_claim() {
-        let (_dir, home) = inline_home();
-        put(&home, "claimed", "T-0009-t.md", &ticket("T-0009", "claimed", ""));
-        done(&home, "T-0001", "2026-07-30T00:00:00Z");
-        put(&home, "done", "T-0002-t.md", &ticket("T-0002", "done", "touches: [b.py]\n"));
-        done(&home, "T-0003", "not-a-time");
-        assert_eq!(ids(&in_window_ticket_touches(&home, Some("2026-08-01T00:00:00Z")).unwrap()), ["T-0009"]);
-    }
-
-    #[test]
-    fn missing_claimed_at_folds_to_the_claimed_only_window() {
-        let (_dir, home) = inline_home();
-        put(&home, "claimed", "T-0009-t.md", &ticket("T-0009", "claimed", ""));
-        done(&home, "T-0001", "2099-01-01T00:00:00Z");
-        let snapshot = ticket_snapshot(&home, "T-0009").unwrap();
-        assert_eq!(ticket_claimed_at(&snapshot), None);
-        assert_eq!(ids(&in_window_ticket_touches(&home, ticket_claimed_at(&snapshot).as_deref()).unwrap()), ["T-0009"]);
-        assert_eq!(ids(&in_window_ticket_touches(&home, Some("2026-13-01T00:00:00Z")).unwrap()), ["T-0009"]);
-    }
-
-    /// 창 안 손상 티켓(머리 스칼라는 읽히지만 전체 YAML 이 깨짐)은 엔진 오류이고, id·status 가 어긋나도 엔진 오류다.
-    #[test]
-    fn in_window_broken_ticket_is_reported_as_a_snapshot_error() {
-        let (_dir, home) = inline_home();
-        put(&home, "claimed", "T-0009-t.md", &ticket("T-0009", "claimed", ""));
-        let broken = put(&home, "done", "T-0001-t.md", "---\nid: T-0001\nstatus: done\ncompleted_at: '2026-08-02T00:00:00Z'\ntouches: [a\n---\n");
-        assert!(in_window_ticket_touches(&home, Some("2026-08-01T00:00:00Z")).is_err());
-        std::fs::write(&broken, ticket("T-0001", "claimed", "completed_at: '2026-08-02T00:00:00Z'\n")).unwrap();
-        let error = in_window_ticket_touches(&home, Some("2026-08-01T00:00:00Z")).unwrap_err();
-        assert_eq!((error.kind.as_str(), error.detail), ("값 오류", format!("{}: done frontmatter(id/status) 손상", display(&broken))));
-        std::fs::remove_dir_all(tickets_dir(&home).join("claimed")).unwrap();
-        let error = in_window_ticket_touches(&home, None).unwrap_err();
-        assert_eq!(error.kind, "OS 오류");
-    }
-
-    /// 창 밖 손상 티켓은 머리 스칼라만 읽고 전체를 파싱하지 않는다(UTF-8 아닌 바이트도 대체 글자로 읽는다).
-    #[test]
-    fn out_of_window_broken_ticket_is_never_fully_parsed() {
-        let (_dir, home) = inline_home();
-        put(&home, "claimed", "T-0009-t.md", &ticket("T-0009", "claimed", ""));
-        put(&home, "done", "T-0001-t.md", "---\nid: T-0001\ncompleted_at: '2026-07-01T00:00:00Z'\ntouches: [a\n---\n");
-        let bytes = tickets_dir(&home).join("done").join("T-0002-t.md");
-        std::fs::write(&bytes, b"---\nid: T-0002\ncompleted_at: '2026-07-01T00:00:00Z'\n\xff\xfe: [\n---\n").unwrap();
-        assert_eq!(ids(&in_window_ticket_touches(&home, Some("2026-08-01T00:00:00Z")).unwrap()), ["T-0009"]);
-    }
-
-    /// D10: 창을 정할 수 있을 때 done 티켓 읽기의 OS 오류는 창 밖이 아니라 엔진 오류다.
-    #[cfg(unix)]
-    #[test]
-    fn unreadable_done_ticket_is_an_engine_error() {
-        use std::os::unix::fs::PermissionsExt;
-        let (_dir, home) = inline_home();
-        put(&home, "claimed", "T-0009-t.md", &ticket("T-0009", "claimed", ""));
-        let path = done(&home, "T-0001", "2026-08-02T00:00:00Z");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::read(&path).is_ok() {
-            return; // 권한을 무시하는 실행자(root)에서는 재현되지 않는다.
-        }
-        let error = in_window_ticket_touches(&home, Some("2026-08-01T00:00:00Z")).unwrap_err();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(error.kind, "OS 오류");
-    }
 
     // ── 이 실행이 쓴 산출물 (test_ticket_finish.py, test_git_scope_mutation.py) ──
 
@@ -463,28 +289,4 @@ mod tests {
 
     // ── 묶음 기록 ──
 
-    /// 통합 브랜치: `branch` 가 비면(제품에 연결되지 않은 기록) None, `base_branch` 가 글이 아니거나 비면 None. 멤버는 기록의 목록.
-    #[test]
-    fn cluster_integration_branch_reads_the_declared_record() {
-        let (_dir, home) = inline_home();
-        let out = null_out();
-        put(&home, "claimed", "T-0002-t.md", &ticket("T-0002", "claimed", "cluster: C-gen\n"));
-        assert_eq!(cluster_integration_branch(&home, "T-0002", &out).unwrap(), None);
-        assert!(cluster_member_ids(&home, "T-0002", &out).unwrap().is_empty());
-        let record = tickets_dir(&home).join("clusters").join("C-gen.md");
-        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-        for (fields, want) in [
-            ("branch: task/gen\nbase_branch: ' t1 '\n", Some("t1")),
-            ("branch: ''\nbase_branch: t1\n", None),
-            ("branch: task/gen\nbase_branch: 5\n", None),
-            ("branch: task/gen\nbase_branch: '  '\n", None),
-            ("branch: task/gen\n", None),
-        ] {
-            std::fs::write(&record, format!("---\nid: C-gen\ntickets: [T-0002, ' T-0004 ', '']\n{fields}---\n")).unwrap();
-            assert_eq!(cluster_integration_branch(&home, "T-0002", &out).unwrap().as_deref(), want, "{fields}");
-        }
-        assert_eq!(cluster_member_ids(&home, "T-0002", &out).unwrap(), ["T-0002", "T-0004"]);
-        let (cluster, record) = ticket_cluster_record(&home, "T-0404", &out).unwrap();
-        assert_eq!((cluster.as_str(), record.is_none()), ("C-T-0404", true));
-    }
 }

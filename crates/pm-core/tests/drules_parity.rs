@@ -137,7 +137,6 @@ fn constant(name: &str) -> Option<JValue> {
     let text = |value: &str| Some(s(value));
     match name {
         "cluster_rules::CLUSTER_BRANCH_PREFIX" => text(cluster_rules::CLUSTER_BRANCH_PREFIX),
-        "cluster_rules::CLUSTER_STATUSES" => Some(strings(&cluster_rules::CLUSTER_STATUSES)),
         "cluster_rules::CLUSTER_MEMBER_REJECT_STATUSES" => Some(strings(&cluster_rules::CLUSTER_MEMBER_REJECT_STATUSES)),
         "cluster_rules::CLUSTER_INTERNAL_OVERLAP_PATH_LIMIT" => Some(JValue::Int(cluster_rules::CLUSTER_INTERNAL_OVERLAP_PATH_LIMIT as i128)),
         "conf_schema::PROGRESS_SIGNAL_EVENT_STREAM" => text(conf_schema::PROGRESS_SIGNAL_EVENT_STREAM),
@@ -181,7 +180,6 @@ fn constant(name: &str) -> Option<JValue> {
         "delegate_run_rules::RESUME_FRESH_FALLBACK_ATTEMPT" => text(RESUME_FRESH_FALLBACK_ATTEMPT),
         "delegate_run_rules::DELEGATE_RAW_STDOUT_MARKER" => text(DELEGATE_RAW_STDOUT_MARKER),
         "delegate_scope_rules::ALWAYS_ALLOWED_PATHS" => Some(strings(&scope::ALWAYS_ALLOWED_PATHS)),
-        "finish_rules::COMMITTED_ENTRY_CODE" => text(finish::COMMITTED_ENTRY_CODE),
         "finish_rules::PRIVATE_REF_UNCOMMITTED_NOTE" => text(finish::PRIVATE_REF_UNCOMMITTED_NOTE),
         "identity_args::NO_WORK_FOLDER_FIX" => text(identity_args::NO_WORK_FOLDER_FIX),
         _ => None,
@@ -303,12 +301,7 @@ fn call(name: &str, args: &Args) -> Option<JValue> {
             let unresolved = args.keyword("unresolved_directories").map(list_texts).unwrap_or_default();
             strings(&finish::pm_direct_finish_warnings(args.at(0).as_str(), &args.texts(1), &args.texts(2), count, &unresolved))
         }
-        "finish_rules::frontmatter_head" => s(finish::frontmatter_head(args.text(0))),
-        "finish_rules::fallback_frontmatter_scalar" => opt_s(finish::fallback_frontmatter_scalar(args.text(0), args.text(1))),
         "finish_rules::has_worktree_touch_prefix" => JValue::Bool(finish::has_worktree_touch_prefix(args.text(0))),
-        "finish_rules::scope_covers" => JValue::Bool(finish::scope_covers(&args.texts(0), args.text(1))),
-        "finish_rules::dirty_entry_path" => s(finish::dirty_entry_path(args.text(0))),
-        "finish_rules::is_local_runtime_path" => JValue::Bool(finish::is_local_runtime_path(args.text(0))),
         "finish_rules::parsed_diff_added_lines" => {
             let (added, unresolved) = finish::parsed_diff_added_lines(args.text(0));
             let added = added
@@ -324,13 +317,7 @@ fn call(name: &str, args: &Args) -> Option<JValue> {
         "finish_rules::close_tree_ambiguous" => {
             s(finish::close_tree_ambiguous(args.keyword_text("branch"), args.keyword_count("count"), args.keyword_text("trees")))
         }
-        "finish_rules::integration_tip_undeclared" => s(finish::integration_tip_undeclared(args.keyword_text("ticket"))),
-        "finish_rules::integration_tip_unresolved" => {
-            s(finish::integration_tip_unresolved(args.keyword_text("ticket"), args.keyword_text("branch"), args.keyword_text("tree")))
-        }
-        "finish_rules::residual_population_unresolved" => s(finish::residual_population_unresolved(args.keyword_text("ticket"), args.keyword_text("tip"))),
         "finish_rules::unborn_baseline_guard_off" => s(finish::unborn_baseline_guard_off(args.keyword_text("ticket"), args.keyword_text("branch"))),
-        "finish_rules::unborn_skeleton_note" => s(finish::unborn_skeleton_note(args.keyword_text("ticket"), args.keyword_count("count"))),
         "finish_rules::private_ref_unmerged_note" => s(finish::private_ref_unmerged_note(args.keyword_text("sha"))),
         "review_diff_rules::diff_block_path" => opt_s(review_diff_rules::diff_block_path(&args.texts(0))),
         "identity_args::no_work_folder_fix" => s(identity_args::no_work_folder_fix()),

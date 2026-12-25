@@ -718,6 +718,7 @@ mod tests {
             bound: false,
             verify: None,
             editing: Vec::new(),
+            waiting: None,
             extra: Vec::new(),
         };
         with_lease_lock(&home, || Ok(write_leases(&home, &[row("work/R_1", LEASE_ROLE_READONLY), row("work/R_2", LEASE_ROLE_WORK)])?))

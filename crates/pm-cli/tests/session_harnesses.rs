@@ -81,11 +81,13 @@ fn the_same_cycle_in_every_harness() {
         // 난이도가 다르면 다른 세션이고, 새 대화로 바꿔도 등록 번호는 같다.
         lab.ticket("T-0003", "hard", "n/a");
         lab.cluster(&["T-0001", "T-0002", "T-0003"]);
+        lab.commit_board("셋째 티켓");
         let out = lab.shell(&pm, "pm session assign developer T-0003 '셋째'").ok();
         assert!(out.contains("맡김: developer-hard ← T-0003") && out.contains(hard), "{out}");
         lab.set_status(&session, Some("idle"));
         lab.ticket("T-0004", "normal", "n/a");
         lab.cluster(&["T-0001", "T-0002", "T-0003", "T-0004"]);
+        lab.commit_board("넷째 티켓");
         let out = lab.shell(&pm, "pm session assign developer T-0004 '넷째' --new").ok();
         assert!(out.contains("  세션 새 대화로 바꿈 ("), "{out}");
         let renewed = lab.row("developer");

@@ -390,8 +390,6 @@ touches 경로의 실재(소유 repo 좌표 기준) · 묶음 안팎 다른 열�
 문구까지 적게 한다. 라운드 파일 경로와 읽기 전용 입력(`spec.md`·`rounds/`) 지시는 위 블록 그대로다.
 
 이 라운드는 claim 이전 draft 에서 돌고, PM 은 돌려받은 보정 문구를 본문에 반영(승인)한 뒤 승격한다.
-`design: required|done` 티켓은 이 점검 라운드를 돌려받아 채우기 전 `promote` 가 rc=1 로 거부한다.
-설계 면제 값은 없다 — 설계가 몇 줄이면 몇 줄로 쓰고 `design: done` 으로 올린다.
 
 > **fix 라운드는 묶음 1회이고 PM 이 수락한 지적만 쓴다.** PM은 판정 블록을 손으로 적지 않는다 —
 > `pm delegate review disposition-template --cluster C-<ticket-group>` 이

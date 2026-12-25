@@ -18,7 +18,7 @@ const WARN_MARK: &str = "세션격리";
 const FIX_INIT: &str = "`pm board init --owner <you>`";
 /// email 을 바꾼 단일 사용자에게 주는 해결 방법(옛 머리말 귀속을 고친다).
 const FIX_EMAIL: &str = "옛 티켓의 created_by/claimed_by 가 옛 email 이다(머리말을 고쳐 맞춘다)";
-const TWO_USER_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| alpha | AL | g:a | command: pytest -q | reg | develop | main | alice |\n| beta | BE | g:b | command: pytest -q | reg | develop | main | bob |\n";
+const TWO_USER_AREAS: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| alpha | AL | g:a | command: pytest -q | reg | develop | main | alice |\n| beta | BE | g:b | command: pytest -q | reg | develop | main | bob |\n";
 
 fn board() -> Home {
     Home::inline("multipm", None)
@@ -506,7 +506,7 @@ const NEW_SCHEMA: &str = "# Area Registry\n\n| repo | prefix | git | verify | ow
 const BASE_SCHEMA: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base |\n|---|---|---|---|---|---|\n| service-a | PAY | git@github.com:me/a.git | command: pytest -q | alice | develop |\n| service-b | ACC | git@github.com:me/b.git | command: go test ./... | bob |  |\n";
 const PROTECTED_SCHEMA: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected |\n|---|---|---|---|---|---|---|\n| service-a | PAY | git@github.com:me/a.git | command: pytest -q | alice | develop | main,develop |\n| service-b | ACC | git@github.com:me/b.git | command: go test ./... | bob |  |  |\n";
 const OLD_SCHEMA: &str = "# Area Registry\n\n| prefix | area | owner |\n|---|---|---|\n| PAY | 결제 | alice |\n| ACC | 정산 | bob |\n";
-const AREA_OWNER_SCHEMA: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| service-a | PAY | git@github.com:me/a.git | command: pytest -q | alice | develop | main | alice |\n| service-b | ACC | git@github.com:me/b.git | command: go test ./... | bob |  |  |  |\n";
+const AREA_OWNER_SCHEMA: &str = "# Area Registry\n\n| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| service-a | PAY | git@github.com:me/a.git | command: pytest -q | alice | develop | main | alice |\n| service-b | ACC | git@github.com:me/b.git | command: go test ./... | bob |  |  |  |\n";
 
 fn rows_of(text: &str) -> (Vec<String>, Vec<AreaRow>) {
     let h = board();
@@ -578,7 +578,7 @@ fn parse_areas_protected_schema_maps_protected_column() {
 #[test]
 fn parse_areas_area_owner_schema_maps_column() {
     let (header, rows) = rows_of(AREA_OWNER_SCHEMA);
-    assert_eq!(header, ["repo", "prefix", "git", "verify", "owner", "base", "protected", "area_owner"]);
+    assert_eq!(header, ["repo", "prefix", "git", "verify", "owner", "base", "protected", "area_owner", "ci", "ask", "release"]);
     assert_eq!(cell(&rows[0], "area_owner"), Some("alice"));
     assert_eq!(cell(&rows[1], "area_owner"), Some(""));
 }

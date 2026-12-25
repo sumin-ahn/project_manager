@@ -3,7 +3,7 @@
 use regex::Regex;
 use std::sync::OnceLock;
 
-pub const AREAS_COLUMNS: [&str; 8] = ["repo", "prefix", "git", "verify", "owner", "base", "protected", "area_owner"];
+pub const AREAS_COLUMNS: [&str; 11] = ["repo", "prefix", "git", "verify", "owner", "base", "protected", "area_owner", "ci", "ask", "release"];
 
 fn sep_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -188,7 +188,9 @@ impl std::fmt::Display for AreasCellError {
             }
             AreasCellError::HeaderNotCanonical => write!(
                 f,
-                "areas.md 머리가 정식 열 순서({columns})가 아니다. 갱신(`pm config update`)이 머리를 옮긴다. 갱신을 끝낸 뒤 다시 실행하라. areas.md 는 바꾸지 않았다."
+                "areas.md 머리가 정식 열 순서({columns})가 아니다. areas.md 는 바꾸지 않았다. 머리와 구분선을 다음 두 줄로 고친 뒤 다시 부른다.\n{}\n{}",
+                areas_header_line(),
+                areas_separator_line()
             ),
         }
     }
@@ -213,10 +215,34 @@ pub fn areas_separator_line() -> String {
 /// `_areas_new_file_text` — 새 areas.md 의 글(제목·설명 줄·정식 머리·구분선, LF).
 pub fn areas_new_file_text() -> String {
     format!(
-        "# Area Registry\n\n> per-repo 레지스트리: repo → prefix → git → verify → owner → base → protected → area_owner. 멀티-PM ID 네임스페이스 + worktree base 브랜치 + 보호 브랜치 + user 소유 + 검증 방법의 단일 진실. append-only (`merge=union`).\n> `pm board init` / `pm config repo add` 가 등록. prefix 유일성 = race-free ID 의 전제.\n\n{}\n{}\n",
+        "# Area Registry\n\n> per-repo 레지스트리: repo → prefix → git → verify → owner → base → protected → area_owner → ci → ask → release. 멀티-PM ID 네임스페이스 + worktree base 브랜치 + 보호 브랜치 + user 소유 + 검증 방법의 단일 진실. append-only (`merge=union`).\n> `pm board init` / `pm config repo add` 가 등록. prefix 유일성 = race-free ID 의 전제.\n\n{}\n{}\n",
         areas_header_line(),
         areas_separator_line()
     )
+}
+
+/// 정식이 아닌 머리와 구분선을 정식의 두 줄로 바꾼 글. 이미 정식이면 None 이다. 다른 줄은 바이트 그대로다. 칸이 모자란 행은 읽을 때 빈 칸이다.
+/// 옛 머리의 칸이 정식 열의 앞부분이 아니면 행의 칸이 어긋나므로 `HeaderNotCanonical` 이다.
+pub fn with_canonical_header(text: &str) -> Result<Option<String>, AreasCellError> {
+    let lines = pm_pycompat::pyfmt::py_splitlines(text, true);
+    let Some((at, cells)) = lines.iter().enumerate().find_map(|(at, line)| split_areas_row(line).map(|cells| (at, cells))) else { return Ok(None) };
+    if cells.len() >= AREAS_COLUMNS.len() && cells.iter().zip(AREAS_COLUMNS).all(|(cell, name)| cell.to_lowercase() == name) {
+        return Ok(None);
+    }
+    if !(cells.len() < AREAS_COLUMNS.len() && cells.iter().zip(AREAS_COLUMNS).all(|(cell, name)| cell.to_lowercase() == name)) {
+        return Err(AreasCellError::HeaderNotCanonical);
+    }
+    let separator = lines.get(at + 1).is_some_and(|line| sep_re().is_match(pm_pycompat::pyfmt::py_strip(line)));
+    let mut out = String::with_capacity(text.len() + 64);
+    for (index, line) in lines.iter().enumerate() {
+        let ending = crate::conf_schema::line_ending(line);
+        match index {
+            index if index == at => out.push_str(&format!("{}{ending}", areas_header_line())),
+            index if separator && index == at + 1 => out.push_str(&format!("{}{ending}", areas_separator_line())),
+            _ => out.push_str(line),
+        }
+    }
+    Ok(Some(out))
 }
 
 /// `_areas_column_index` — 정식 머리에서 `column` 칸 번호. 머리가 정식 열로 시작하지 않으면 `HeaderNotCanonical`.
@@ -359,6 +385,22 @@ pub fn clear_prefix_cell_text(text: &str, prefix: &str) -> (String, usize) {
 #[cfg(test)]
 mod write_tests {
     use super::*;
+
+    /// 옛 여덟 칸 머리는 두 줄만 바뀌고 행과 줄 끝은 그대로다. 이미 정식이면 손대지 않고, 다른 표는 거절한다.
+    #[test]
+    fn old_headers_become_canonical() {
+        let old = "# 표\r\n\r\n| Repo | prefix | git | verify | owner | base | protected | area_owner |\r\n|---|---|---|---|---|---|---|---|\r\n| a |  | u |  | me | main |  | me |\r\n";
+        let new = with_canonical_header(old).unwrap().unwrap();
+        assert_eq!(new, format!("# 표\r\n\r\n{}\r\n{}\r\n| a |  | u |  | me | main |  | me |\r\n", areas_header_line(), areas_separator_line()));
+        let (_, rows) = parse_areas_text(&new);
+        assert_eq!((row_get(&rows[0], "area_owner"), row_get(&rows[0], "ci")), (Some("me"), Some("")));
+        assert_eq!(with_canonical_header(&new), Ok(None));
+        assert_eq!(with_canonical_header("표 없음\n"), Ok(None));
+        assert_eq!(with_canonical_header("| repo | git |\n|---|---|\n"), Err(AreasCellError::HeaderNotCanonical));
+        let error = areas_set_cell_text(old, "a", "ci", "x").unwrap_err().to_string();
+        assert!(error.contains(&areas_header_line()) && error.contains(&areas_separator_line()) && !error.contains("pm config update"), "{error}");
+        assert_eq!(areas_set_cell_text(&new, "a", "ci", "x").unwrap().0.lines().last(), Some("| a |  | u |  | me | main |  | me | x |"));
+    }
 
     /// D12 줄 끝, 보호 목록의 Python 공백 판정, D15 입력이 멈추지 않음을 한 번에 본다(계약 시험 한 행).
     #[test]

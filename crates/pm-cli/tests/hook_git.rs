@@ -87,26 +87,6 @@ fn hook_dir(v: &VerifyHome) -> PathBuf {
     dir
 }
 
-/// 검증 명령이 돌 때마다 `<tmp>/runs.log` 에 한 줄을 덧붙이는 가짜 명령(Unix `sh`, Windows `.cmd`).
-fn counting_fake(v: &VerifyHome) -> (String, PathBuf) {
-    let log = v.home.tmp.0.join("runs.log");
-    let folder = v.home.tmp.0.join("fake");
-    std::fs::create_dir_all(&folder).unwrap();
-    #[cfg(unix)]
-    let path = {
-        let path = folder.join("counting");
-        common::fake_exec::write_executable(&path, &format!("#!/bin/sh\necho run >> '{}'\nexit 0\n", log.display()));
-        path
-    };
-    #[cfg(windows)]
-    let path = {
-        let path = folder.join("counting.cmd");
-        std::fs::write(&path, format!("@echo off\r\necho run>> \"{}\"\r\nexit /b 0\r\n", log.display())).unwrap();
-        path
-    };
-    (path.to_str().unwrap().to_string(), log)
-}
-
 // ── 막지 않을 것(표 6-2) ──
 
 /// 바꿔 옮김 `test_generated_hook_allows_feature_push`(P01) — 비보호 브랜치 push 는 목록만 읽고 git 을 부르지 않는다(PATH 에 git 이
@@ -183,7 +163,7 @@ fn self_test_green_passes_and_warns_about_the_downgrade() {
     // 경로는 `git rev-parse --show-toplevel` 의 답 그대로다(Python 훅의 `$repo_root`. Windows 의 git 은 `/` 로 적는다).
     let toplevel = v.home.git(&v.slot, &["rev-parse", "--show-toplevel"]);
     assert_eq!(lines[1], format!("[pm 보호 가드] 채택자 자기 검증: pm board regression check --cwd {}", toplevel.trim_end()));
-    assert!(v.record("regression.json").is_some());
+    assert!(v.record("regression.jsonl").is_some());
     assert!(!marker(&v).exists());
     // 비보호 push 에서는 경고를 내지 않는다(설치 때도 내지 않는다).
     let quiet = push(&v, &line("t1", &head, "t1"), &[ALLOW]);
@@ -194,16 +174,13 @@ fn self_test_green_passes_and_warns_about_the_downgrade() {
 /// 바꿔 옮김 `test_generated_hook_pm_allow_with_skip_passes_protected` — 같은 sha 의 green 기록이 있으면 check 만으로 통과한다(P11).
 #[test]
 fn self_test_reuses_a_green_record_of_the_same_head() {
-    let (v, runs) = {
-        let v = VerifyHome::new("hook-reuse", Fake::Pass);
-        let (command, runs) = counting_fake(&v);
-        v.areas(Some(&command), Some(&command));
-        (v, runs)
-    };
+    let v = VerifyHome::new("hook-reuse", Fake::Pass);
+    let counted = v.counted("tests");
+    v.areas(None, Some(&counted.command));
     let head = v.head(&v.slot);
     ok(&push(&v, &line("main", &head, "main"), &[ALLOW]));
     ok(&push(&v, &line("main", &head, "develop"), &[ALLOW]));
-    assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 1, "두 번째 push 는 check 만으로 통과");
+    assert_eq!(counted.runs(), 1, "두 번째 push 는 check 만으로 통과");
 }
 
 /// 바꿔 옮김 `test_generated_hook_adopter_multi_ref_same_sha_runs_self_test_once`(P12), P12b — 같은 sha 의 보호 ref 둘은 검증 한 번이고,
@@ -211,12 +188,12 @@ fn self_test_reuses_a_green_record_of_the_same_head() {
 #[test]
 fn same_sha_protected_refs_run_the_verification_once() {
     let v = VerifyHome::new("hook-once", Fake::Pass);
-    let (command, runs) = counting_fake(&v);
-    v.areas(Some(&command), Some(&command));
+    let counted = v.counted("tests");
+    v.areas(None, Some(&counted.command));
     let head = v.head(&v.slot);
     let run = push(&v, &format!("{}{}{}", line("main", &head, "main"), line("main", &head, "develop"), line("t1", &head, "t1")), &[ALLOW]);
     ok(&run);
-    assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 1);
+    assert_eq!(counted.runs(), 1);
     assert_eq!(run.err.matches("채택자 자기 검증: pm board regression check").count(), 1);
 }
 
@@ -278,7 +255,7 @@ fn protected_push_without_allow_is_refused() {
     }
     let run = push(&v, &line("x", &head, "develop"), &[]);
     assert_eq!(err_lines(&run)[0], "[pm 보호 가드] 보호 브랜치 'develop' 로의 push 거부.");
-    assert!(v.record("regression.json").is_none());
+    assert!(v.record("regression.jsonl").is_none());
 }
 
 /// 바꿔 옮김 `test_generated_hook_adopter_self_test_red_blocks_even_with_live_skip`(P13·P17), P07·P18b — 검증 red 면 C4·회귀 줄·C5 이고
@@ -310,6 +287,30 @@ fn self_test_red_is_refused_even_with_the_live_skip() {
     assert!(run.err.contains("통과 못 함(rc=1)"), "{run:?}");
 }
 
+/// 실패가 적힌 내용의 push 는 다시 돌리지 않고 막힌다. 내용이 다르면 돌고, 까닭을 적은 통과 뒤에는 돌지 않고 지나간다.
+#[test]
+fn a_failed_tree_is_blocked_without_running_again() {
+    let v = VerifyHome::new("hook-failed", Fake::Pass);
+    let counted = v.counted("tests");
+    v.areas(None, Some(&counted.command));
+    counted.fail(true);
+    let send = || push(&v, &line("main", &v.head(&v.slot), "main"), &[ALLOW]);
+    rejected(&send());
+    counted.fail(false);
+    let run = send();
+    rejected(&run);
+    assert!(run.err.contains("같은 내용이라 다시 돌리지 않는다."), "{run:?}");
+    assert_eq!(counted.runs(), 1);
+    ok(&v.pm(&["regression", "run", "--cwd", v.slot.to_str().unwrap(), "--after-failure", "원격이 멎음"]));
+    ok(&send());
+    assert_eq!(counted.runs(), 2);
+    std::fs::write(v.slot.join("new.txt"), "x").unwrap();
+    v.home.git(&v.slot, &["add", "-A"]);
+    v.home.git(&v.slot, &["commit", "-qm", "다른 내용"]);
+    ok(&send());
+    assert_eq!(counted.runs(), 3);
+}
+
 /// 바꿔 옮김 `test_generated_hook_adopter_self_test_requires_checkout_at_push_sha`(P09), 새 시험 D8 — HEAD 고정을 모든 보호 ref 에 먼저
 /// 본다. 앞 ref 가 HEAD 와 같아도 뒤 ref 가 다르면 검증을 돌리지 않고(기록 없음) C1 이다.
 #[test]
@@ -328,7 +329,7 @@ fn self_test_pins_every_ref_before_running() {
             &format!("  checkout HEAD={head} · push={other}"),
         ]
     );
-    assert!(v.record("regression.json").is_none(), "HEAD 고정 거부는 회귀 실행(기록 쓰기) 앞이다");
+    assert!(v.record("regression.jsonl").is_none(), "HEAD 고정 거부는 회귀 실행(기록 쓰기) 앞이다");
     // 저장소 밖에서 부르면 HEAD 는 미해소다.
     let plain = v.home.tmp.0.join("plain");
     std::fs::create_dir_all(&plain).unwrap();
@@ -352,7 +353,7 @@ fn dirty_tree_is_refused_before_running() {
             "  tracked/staged/untracked 변경을 commit·stash·정리한 clean checkout에서 다시 push하라.",
         ]
     );
-    assert!(v.record("regression.json").is_none());
+    assert!(v.record("regression.jsonl").is_none());
 }
 
 // ── self-test 우회 ──
@@ -391,7 +392,7 @@ fn bypass_requires_a_reason_and_audits() {
     let fields: Vec<&str> = text.trim_end_matches('\n').split('\t').collect();
     assert_eq!(fields[1..], ["repo=app", "branch=main", &format!("sha={head}"), "dirty=true", "reason=긴급 수정 건"]);
     assert!(fields[0].len() == 20 && fields[0].ends_with('Z') && fields[0].as_bytes()[10] == b'T', "{}", fields[0]);
-    assert!(v.record("regression.json").is_none(), "우회는 검증을 돌리지 않는다");
+    assert!(v.record("regression.jsonl").is_none(), "우회는 검증을 돌리지 않는다");
     // 덧붙이기만 한다.
     ok(&push(&v, &line("main", &head, "main"), &[ALLOW, skip, ("PM_SELF_TEST_BYPASS_REASON", "둘째")]));
     assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
@@ -454,7 +455,7 @@ fn release_reads_the_live_test_record() {
     let head = v.head(&v.slot);
     let run = push(&v, &line("main", &head, "main"), &[ALLOW]);
     rejected(&run);
-    assert!(run.err.contains("live-test: 기록 없음"), "{run:?}");
+    assert!(run.err.contains("기록 없음: `"), "{run:?}");
     let b1 = [
         "[pm 라이브 시험 통과 조건] 보호 브랜치 'main' push 거부 — 라이브 시험 통과 조건 미충족(green 아님).",
         "  릴리즈(main 머지)는 릴리즈 라이브 시험 묶음이 이 커밋에서 green 이어야 한다(위 사유 참조).",
@@ -466,7 +467,9 @@ fn release_reads_the_live_test_record() {
     let lines = err_lines(&run);
     assert_eq!(lines[lines.len() - 6..], b1);
     assert!(!run.err.contains("수준 낮춤"), "release 판정은 경고가 없다");
-    ok(&v.pm(&["live-test", "record", "--cwd", v.slot.to_str().unwrap()]));
+    for command in [["regression", "run"], ["live-test", "record"]] {
+        ok(&v.pm(&[&command[..], &["--cwd", v.slot.to_str().unwrap()]].concat()));
+    }
     let run = push(&v, &line("main", &head, "main"), &[ALLOW]);
     ok(&run);
     assert!(run.out.contains("live-test: green @"), "{run:?}");
@@ -474,7 +477,7 @@ fn release_reads_the_live_test_record() {
     let next = v.head(&v.slot);
     let run = push(&v, &line("main", &next, "main"), &[ALLOW]);
     rejected(&run);
-    assert!(run.err.contains("rev 불일치"), "{run:?}");
+    assert!(run.err.contains("기록 없음: `"), "{run:?}");
     // 보호 ref 여럿 — 하나라도 green 이 아니면 전체 거절(all-or-nothing).
     let run = push(&v, &format!("{}{}", line("main", &head, "main"), line("x", &next, "develop")), &[ALLOW]);
     rejected(&run);
@@ -520,7 +523,9 @@ fn live_skip_follows_the_must_fix_marker() {
 fn release_check_runs_with_clean_env() {
     let v = release_home("hook-clean");
     let head = v.head(&v.slot);
-    ok(&v.pm(&["live-test", "record", "--cwd", v.slot.to_str().unwrap()]));
+    for command in [["regression", "run"], ["live-test", "record"]] {
+        ok(&v.pm(&[&command[..], &["--cwd", v.slot.to_str().unwrap()]].concat()));
+    }
     let bogus = v.home.tmp.0.join("not-a-repo");
     std::fs::create_dir_all(&bogus).unwrap();
     let run = push(&v, &line("main", &head, "main"), &[ALLOW, ("GIT_DIR", bogus.to_str().unwrap())]);
@@ -628,7 +633,7 @@ fn self_test_without_git_or_outside_a_repository_is_refused() {
     let run = hook(&v, &plain, &["pre-push", "--repo", "code"], &stdin, &[ALLOW]);
     rejected(&run);
     assert!(run.err.contains(&format!("  checkout HEAD=미해소 · push={head}\n")), "{run:?}");
-    assert!(v.record("regression.json").is_none());
+    assert!(v.record("regression.jsonl").is_none());
 }
 
 /// 바꿔 옮김 `test_generated_commit_hook_missing_git_fails_closed`, `test_generated_commit_hook_real_git_rc128_fails_closed`,
@@ -675,8 +680,8 @@ fn home_pre_push_runs_regression_then_lint() {
     let v = VerifyHome::new("hook-home", Fake::Pass);
     let run = hook(&v, &v.home.root, &["home-pre-push"], "", &[]);
     ok(&run);
-    assert!(run.out.contains("regression: pass (rc=0)") && run.out.contains("(0 blocking 차단)"), "{run:?}");
-    assert!(v.record("regression.json").is_some());
+    assert!(run.out.contains("통과: `") && run.out.contains("(0 blocking 차단)"), "{run:?}");
+    assert!(v.record("regression.jsonl").is_some());
     v.areas(Some(&v.fake(Fake::Fail)), None);
     rejected(&hook(&v, &v.home.root, &["home-pre-push"], "", &[]));
     v.areas(Some(&v.fake(Fake::Pass)), None);
@@ -724,15 +729,15 @@ fn own_records_pass_the_home_hook_and_hand_pushes_do_not() {
     assert_eq!(on_server(), before);
 }
 
-/// 새 시험 D12(9-1 표 14번) — `regression check` 의 엔진 오류는 `run` 으로 넘어가지 않고 그대로 올라간다.
+/// 시험 기록을 읽지 못하면 시험을 돌리지 않고 그 오류로 막는다.
 #[test]
-fn regression_check_engine_error_does_not_fall_through_to_run() {
+fn an_unreadable_test_record_stops_the_push() {
     let v = VerifyHome::new("hook-home-error", Fake::Pass);
-    let (command, runs) = counting_fake(&v);
-    v.areas(Some(&command), None);
-    std::fs::create_dir_all(v.local().join("regression.json")).unwrap();
+    let counted = v.counted("tests");
+    v.areas(Some(&counted.command), None);
+    std::fs::create_dir_all(v.local().join("regression.jsonl")).unwrap();
     let run = hook(&v, &v.home.root, &["home-pre-push"], "", &[]);
     rejected(&run);
     assert!(run.err.contains("[엔진 오류] "), "{run:?}");
-    assert!(!runs.exists(), "run 을 부르지 않는다");
+    assert_eq!(counted.runs(), 0);
 }

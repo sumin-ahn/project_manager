@@ -78,6 +78,21 @@ fn rows<'a>(document: &'a JValue, key: &str) -> &'a [JValue] {
     }
 }
 
+/// 저장소 표의 머리와 구분선만 열한 칸이 되고 행은 그대로다. 옛 글은 백업에 남는다.
+#[test]
+fn the_repository_table_gets_the_new_columns() {
+    let home = v111_home("brec-areas");
+    let rel = if home.path(".project_manager/board/areas.md").exists() { ".project_manager/board/areas.md" } else { ".project_manager/areas.md" };
+    let before = home.read(rel);
+    let run = home.pm(&["update"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    let after = home.read(rel);
+    let changed: Vec<&str> = before.lines().zip(after.lines()).filter(|(old, new)| old != new).map(|pair| pair.1).collect();
+    assert_eq!(changed, [pm_core::areas_rules::areas_header_line(), pm_core::areas_rules::areas_separator_line()]);
+    assert_eq!(before.lines().count(), after.lines().count());
+    assert_eq!(std::fs::read_to_string(backup(&home, rel)).unwrap(), before);
+}
+
 /// T21: 옛 꼴 기록이 든 v1.11 홈 `pm update`(다리) — 항목 줄 차례, 파일마다 새 꼴, 백업. 커밋 뒤 `pm update --finish` 는 트리를 바꾸지
 /// 않는다(알림만).
 #[test]
@@ -96,7 +111,7 @@ fn old_records_become_new_shapes_and_second_run_is_quiet() {
             "  [클론] 대여 기록 옛 칸 지움: 대여 1행, task 1행 (백업: ".to_string(),
             "  [클론] 닫은 차수 채움: main=4".to_string(),
             format!("  [클론] pm_state 만듦: {state_side}"),
-            "  [클론] 깨진 회귀 기록 지움: regression.json — ".to_string(),
+            "  [클론] 옛 시험 기록 지움: regression.json (백업: ".to_string(),
             "  [클론] 위임 기록 옛 행 1개에 묶음 칸 채움 (백업: ".to_string(),
             "  [클론] 끝나지 않은 옛 위임 닫음: T-0001 architect 1 — 사본 ".to_string(),
             "  [클론] 리뷰 라운드 기록 옮김: ".to_string(),

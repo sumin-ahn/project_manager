@@ -14,6 +14,7 @@ pub mod domain;
 
 mod add_harness_cmd;
 mod apply_cmd;
+mod assign_plan;
 mod board;
 mod board_cluster;
 mod board_idea;
@@ -59,6 +60,7 @@ pub mod log;
 mod record;
 mod session_assign;
 mod session_cmd;
+mod session_full_test;
 mod session_list;
 mod session_submit;
 mod task_args;
@@ -174,8 +176,8 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         return update_command(options, home.as_deref(), cwd, env, out, clock, wrap_git);
     }
     let root = locate_root(cwd, home.as_deref())?;
-    // 세션 명령은 슬롯에 `.project_manager` 가 있는 저장소에서 불러도 PM 홈의 기록을 쓴다.
-    let home = if matches!(command, PmCommand::Session(_)) { session_home(&root)? } else { home_at(&root, None, None)? };
+    // 세션과 시험의 명령은 슬롯에 `.project_manager` 가 있는 저장소에서 불러도 PM 홈의 기록을 쓴다.
+    let home = if matches!(command, PmCommand::Session(_) | PmCommand::Board(BoardCommand::Regression(_) | BoardCommand::LiveTest(_))) { session_home(&root)? } else { home_at(&root, None, None)? };
     // 가드·소유 홈 해석이 먼저다(가드 글이 기록 글보다 이긴다). 맞춘 판 기록은 명령이 기록을 읽고 쓰는 홈에서 본다.
     let pinned = match dispatch::pin_home(&command, &home, out)? {
         dispatch::PinHome::Stop(exit) => return Ok(exit),
@@ -220,7 +222,6 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         BoardCommand::Unclaim(args) => board_ticket::cmd_unclaim(&ctx, args),
         BoardCommand::Unblock(args) => board_ticket::cmd_unblock(&ctx, args),
         BoardCommand::Tier(args) => board_round::cmd_tier(&ctx, args),
-        BoardCommand::Design(args) => board_round::cmd_design(&ctx, args),
         BoardCommand::New(args) => board_new::cmd_new(&ctx, args),
         BoardCommand::Promote(args) => board_new::cmd_promote(&ctx, args),
         BoardCommand::PromoteScope(args) => board_new::cmd_promote_scope(&ctx, args),

@@ -13,7 +13,7 @@ use crate::fs::{is_dir, read_text};
 use crate::lease_store::user_name;
 use crate::paths::{dashboard_file, display, log_file, slot_path};
 use crate::pool_store::{lease_owned_by_task, list_leases};
-use crate::regression::{applied_command, slot_record_state, tree_verification, TreeVerificationError};
+use crate::regression::{applied_command, slot_verdict, tree_verification, TreeVerificationError};
 use crate::stores::areas_rows;
 use crate::submodule_git::upstream_status;
 use crate::worktree_git::{current_branch_at, SlotGit};
@@ -25,9 +25,9 @@ use pm_core::bootstrap_rules::{parse_git_branch, parse_git_log, parse_git_status
 use pm_core::exit::{EngineError, PmError};
 use pm_core::git_freshness::{behind_warning, freshness_decision, parse_git_ahead_behind, Scope};
 use pm_core::handoff_text::verify_state_text;
-use pm_core::identity_args::Workspace;
 use pm_core::slot_dashboard::parse_dashboard_sections;
-use pm_core::verify_rules::{parse, render, Layer, Resolved, SlotRecord};
+use pm_core::regression_rules::Verdict;
+use pm_core::verify_rules::{parse, render, Layer, Resolved};
 use pm_core::worktree_records::Lease;
 use pm_pycompat::pyfmt::{py_repr_str, py_splitlines, py_strip};
 use pm_pycompat::pyjson::JValue;
@@ -334,29 +334,21 @@ pub fn verify_precheck(ctx: &Ctx, leases: &[Lease]) -> Result<(), VerifyStop> {
     Ok(())
 }
 
-fn record_view(record: &SlotRecord) -> RecordView {
+fn record_view(record: &Verdict) -> RecordView {
     match record {
-        SlotRecord::Green { rc, .. } => RecordView { state: "green", rc: rc.clone(), reason: None },
-        SlotRecord::Red { rc, .. } => RecordView { state: "red", rc: rc.clone(), reason: None },
-        SlotRecord::Stale { rc, reason, .. } => RecordView { state: "stale", rc: rc.clone(), reason: Some(reason.clone()) },
-        SlotRecord::Missing => RecordView { state: "missing", rc: JValue::Null, reason: None },
+        Verdict::Passed(row) => RecordView { state: "green", rc: JValue::Int(row.rc.into()) },
+        Verdict::Failed(row) => RecordView { state: "red", rc: JValue::Int(row.rc.into()) },
+        Verdict::Missing | Verdict::NoTests => RecordView { state: "missing", rc: JValue::Null },
     }
 }
 
 /// `_collect_verify(leases)` — 정하지 않은 저장소와 보유 슬롯마다 적용 값·출처·최근 기록 판정. 실행하지 않는다.
-pub fn collect_verify(ctx: &Ctx, task: &str, leases: &[Lease]) -> Result<VerifySummary, VerifyStop> {
+pub fn collect_verify(ctx: &Ctx, leases: &[Lease]) -> Result<VerifySummary, VerifyStop> {
     let unset_repos = unset_repos(ctx)?;
     let mut slots = Vec::new();
     for lease in leases {
         let (repo, resolved) = slot_verification(ctx, &lease.slot)?;
-        let record = match applied_command(Some(&resolved)) {
-            Some(command) => {
-                let workspace =
-                    Workspace { slot: lease.slot.clone(), repo: Some(repo.clone()), session: Some(task.to_string()), readonly: false };
-                Some(slot_record_state(ctx, &workspace, command)?)
-            }
-            None => None,
-        };
+        let record = applied_command(Some(&resolved)).map(|_| slot_verdict(ctx, &slot_path(&ctx.home, &lease.slot))).transpose()?;
         slots.push(VerifySlot {
             slot: lease.slot.clone(),
             repo,

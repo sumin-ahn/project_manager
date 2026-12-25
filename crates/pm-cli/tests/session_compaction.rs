@@ -61,6 +61,9 @@ fn a_long_letter_becomes_a_command() {
     for (number, id) in ["T-0002", "T-0003", "T-0004"].into_iter().enumerate() {
         lab.ticket(id, "normal", "n/a");
         lab.cluster(&["T-0001", "T-0002", "T-0003", "T-0004"][..number + 2]);
+        if number > 0 {
+            lab.commit_board(id);
+        }
         lab.shell_with(pm, &format!("pm session assign developer {id} -"), &"나".repeat(2_000)).ok();
     }
     let told = after_compaction(&lab, &session);

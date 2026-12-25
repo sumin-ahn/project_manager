@@ -193,8 +193,8 @@ impl<'a> RealGit<'a> {
         Ok(RealGit { env, program: which(GIT_PROGRAM, env)? })
     }
 
-    /// 커밋 하나의 변경 내용의 값(`git patch-id --stable`). 재배치로 번호가 바뀌어도 같다. 변경이 없는 커밋이면 빈 글이다. diff 가 UTF-8
-    /// 이 아닐 수 있어 두 git 을 파이프로 바로 잇는다.
+    /// 커밋 하나의 변경 내용의 값(`git patch-id --stable`). 재배치로 번호나 둘레의 줄이 바뀌어도 같다. 변경이 없는 커밋과 합친 커밋이면 빈 글이다.
+    /// 다른 PC 의 `pm` 과 견주므로 사용자의 diff 설정을 따르지 않는다. diff 가 UTF-8 이 아닐 수 있어 두 git 을 파이프로 바로 잇는다.
     pub fn patch_id(&self, cwd: &Path, commit: &str) -> Result<String, EngineError> {
         let Some(program) = &self.program else { return Err(GitError::Missing.into()) };
         let git = |args: &[&str]| {
@@ -203,7 +203,7 @@ impl<'a> RealGit<'a> {
             command
         };
         let failed = |error| EngineError::from(GitError::Spawn { program: program.clone(), error });
-        let mut show = git(&["show", "--format=", commit]).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(failed)?;
+        let mut show = git(&["show", "--format=", "-U0", "--no-color", "--no-renames", "--no-textconv", "--diff-algorithm=myers", "--src-prefix=a/", "--dst-prefix=b/", commit]).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(failed)?;
         let diff = show.stdout.take().expect("piped 로 띄운 표준 출력");
         let read = git(&["patch-id", "--stable"]).stdin(diff).output().map_err(failed);
         let shown = show.wait().map_err(failed)?;
@@ -465,18 +465,6 @@ pub fn git_scope_run(runner: &dyn GitRunner, repo: &Path, args: &[&str]) -> Resu
 
 /// `git config --get` 의 "키 없음" 종료 코드.
 const CONFIG_KEY_ABSENT: i32 = 1;
-
-/// `_git_config_get(cwd, key)` — `git -C <cwd> config --get <key>` 의 값(여러 값이면 마지막, 앞뒤 공백을 뗀 값). 키 없음(1)과 빈
-/// 값은 None 이다. 그 밖의 종료 코드(폴더 없음·설정 파일 깨짐 128 등)와 git 없음은 엔진 오류다(Python 은 None, D6). 시간 제한 없음.
-pub fn git_config_get(runner: &dyn GitRunner, cwd: &Path, key: &str) -> Result<Option<String>, EngineError> {
-    let args = ["config", "--get", key];
-    let output = runner.run(cwd, &args, &[], None)?;
-    match output.code {
-        0 => Ok(Some(py_strip(&output.stdout).to_string()).filter(|value| !value.is_empty())),
-        CONFIG_KEY_ABSENT => Ok(None),
-        _ => Err(called_process_error(cwd, &args, &output)),
-    }
-}
 
 // ── 도구 호출 가드의 저장소 조회 (R7-02, Python `infra/git.py` 의 `_git_rev_parse`·`_git_repo_root` 등) ─────────────
 //

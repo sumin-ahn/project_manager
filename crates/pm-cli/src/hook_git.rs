@@ -11,8 +11,8 @@
 
 use crate::board_lint::cmd_lint;
 use crate::board_live_test::cmd_live_test;
-use crate::board_regression::cmd_regression;
-use crate::cli::{value, LintArgs, LiveTestAction, LiveTestArgs, PmCommand, RegressionAction, RegressionArgs};
+use crate::board_regression::test_tree;
+use crate::cli::{value, LintArgs, LiveTestAction, LiveTestArgs, PmCommand};
 use clap::{ArgMatches, Command};
 use pm_core::areas_rules::{validate_protected_tokens, validate_repo_name, DEFAULT_PROTECTED, SYMREF_BRANCH_PREFIX};
 use pm_core::exit::{EngineError, Exit, PmError};
@@ -155,14 +155,10 @@ fn engine_step(ctx: &Ctx, result: Result<Exit, PmError>) -> Result<(bool, Exit),
     }
 }
 
-/// `regression check --cwd <뿌리>`, 성공이 아니면 `regression run --cwd <뿌리>`. 마지막 종료.
-fn check_or_run(ctx: &Ctx, root: &Path) -> Result<(bool, Exit), PmError> {
-    let args = |action| RegressionArgs { action, cwd: Some(display(root)), repo: None, slot: None, task: None };
-    let checked = engine_step(ctx, cmd_regression(ctx, &args(RegressionAction::Check)))?;
-    if checked.0 {
-        return Ok(checked);
-    }
-    engine_step(ctx, cmd_regression(ctx, &args(RegressionAction::Run)))
+/// 뿌리의 커밋한 내용의 전체 시험. 통과한 기록이 있으면 돌리지 않고, 실패한 기록이 있으면 돌리지 않고 막는다. 슬롯 잠금은 잡지 않는다. `git push` 를
+/// 부른 `pm` 이 쥐고 있을 수 있다.
+fn tested(ctx: &Ctx, root: &Path) -> Result<(bool, Exit), PmError> {
+    engine_step(ctx, test_tree(ctx, root, None, &|| false))
 }
 
 /// 판정에 쓰는 보호 목록 — `areas.md` 의 `protected` 칸 원문을 읽어 행 없음·빈 칸이면 기본 목록, 값이 있으면 목록 규칙을 지킨
@@ -313,7 +309,7 @@ fn self_test(ctx: &Ctx, repo: &str, targets: &[ProtectedRef]) -> Result<Exit, Pm
             return Ok(refuse(clean, &refuse_dirty_tree()));
         }
         clean.out.err_line(&self_test_start(&display(&root)));
-        let (passed, exit) = check_or_run(clean, &root)?;
+        let (passed, exit) = tested(clean, &root)?;
         if !passed {
             return Ok(refuse(clean, &refuse_self_test_failed(exit.code(), repo)));
         }
@@ -363,13 +359,13 @@ fn is_own_record(ctx: &Ctx, refs: &[u8]) -> Result<bool, PmError> {
     }
 }
 
-/// G3 판정 — 깨끗한 Env 로 홈 뿌리의 `regression check || run` 과 `lint --blocking`. `pm` 이 만든 기록 커밋은 바로 통과한다.
+/// G3 판정. 깨끗한 Env 로 홈 뿌리의 전체 시험과 `lint --blocking`. `pm` 이 만든 기록 커밋은 바로 통과한다.
 pub(crate) fn run_home_pre_push(ctx: &Ctx, refs: &[u8]) -> Result<Exit, PmError> {
     if is_own_record(ctx, refs)? {
         return Ok(Exit::Success);
     }
     with_clean_ctx(ctx, |clean| {
-        if !check_or_run(clean, &clean.home.root)?.0 {
+        if !tested(clean, &clean.home.root)?.0 {
             return Ok(Exit::Rejected);
         }
         if !engine_step(clean, cmd_lint(clean, &LintArgs { blocking: true }))?.0 {

@@ -4,7 +4,9 @@
 //! 앞에서 하고 글은 `멈춤: <까닭>` 과 다음에 칠 명령이다.
 
 use crate::cli::{flag, value, PmCommand};
-use crate::session_assign::{cmd_assign, dead_hint, post_known, AssignArgs};
+use crate::assign_plan::{dead_hint, unsubmitted_commits};
+use crate::session_full_test::cmd_watch_tests;
+use crate::session_assign::{cmd_assign, post_known, AssignArgs};
 use crate::session_list::cmd_list;
 use crate::session_submit::{cmd_submit, SubmitArgs};
 use crate::text_arg::read_text_arg;
@@ -12,10 +14,11 @@ use clap::{ArgAction, ArgMatches, Command};
 use pm_core::bootstrap_report::posix_path_text;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::finish_rules::is_changed_test_path;
+use pm_core::regression_rules::{short, TestRow, Verdict};
 use pm_core::review_state::{rejected_findings, review_engine_error};
-use pm_core::session_rules::{copula, mail_head, message_text_problem, parse_session_name, quoted_command, submit_records, Mail, MailKind, SessionRole, CONTENT_LIMIT_CHARS, PM_NAME, WatchTiming};
+use pm_core::session_rules::{commit_pairs, copula, mail_head, message_text_problem, parse_session_name, quoted_command, submit_records, Mail, MailKind, SessionRole, WatchTiming, CONTENT_LIMIT_CHARS, PM_NAME, UNSUBMITTED_KEY};
 use pm_core::shell_render::shlex_quote;
-use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
+use pm_core::worktree_records::{Lease, OpenedBy, SessionRow, Work};
 use pm_infra::clock::now_local;
 use pm_infra::cluster_store::{cluster_field, BRANCH_KEY};
 use pm_infra::ctx::Ctx;
@@ -24,16 +27,19 @@ use pm_infra::doc_affected::{pages_for_work, work_touches};
 use pm_infra::doc_page_store::{load_pages, module_docs};
 use pm_infra::freshness_lint::DocCtx;
 use pm_infra::fs::{is_absent, is_dir, is_file, read_text, FsError};
+use pm_infra::areas_store::repo_ci;
+use pm_infra::ci_watch::{run_ci, CiEnd, CI_LIMIT};
 use pm_infra::guard::reviewer_notes;
 use pm_infra::hook_sets::wait_hook_problem;
-use pm_infra::paths::{display, domain_dir, resolve_lenient, session_file, session_fill_file, session_notes_file, session_seen_file, slot_path};
+use pm_infra::paths::{display, domain_dir, resolve_lenient, slot_path};
 use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::process::InterruptGuard;
-use pm_infra::session_board::{records_of, role_card, round_path, round_shown, shown, work_summary, TicketFacts};
+use pm_infra::regression::{judged, shared_rows, subject, NoSubject};
+use pm_infra::session_board::{records_of, role_card, round_file, round_path, round_shown, shown, work_summary, TicketFacts};
 use pm_infra::session_commit::remove_files;
-use pm_infra::session_harness::{harness_for, unreachable_problem, Delivery, SessionError, SessionState, STOP_FILE, TURN_FILE};
+use pm_infra::session_harness::{harness_for, unreachable_problem, Delivery, SessionError, SessionState};
 use pm_infra::session_next::next_lines;
-use pm_infra::session_store::{caller, mail, mails_after, mark_read, post, sessions_in_env, take_claim, NewMail};
+use pm_infra::session_store::{caller, drop_row, mail, mails_after, mark_read, post, remove_session_files, sessions_in_env, take_claim, NewMail};
 use pm_infra::session_watch::{ensure_watchers, run_watch};
 use pm_infra::session_wake::{failed_before_joining, missed_text, Missed, reach, wait_for_mail, HarnessWatch, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
 use pm_infra::test_copy::copy_path;
@@ -58,6 +64,19 @@ pub enum SessionCommand {
     End { name: String, task: Option<String>, force: bool },
     /// 도움말에 보이지 않는 지켜보는 프로세스.
     Watch { id: u64 },
+    /// 도움말에 보이지 않는, 리뷰 앞의 전체 시험을 돌리는 프로세스.
+    WatchTests { slot: String },
+    /// 도움말에 보이지 않는, push 뒤의 CI 를 기다리는 프로세스.
+    WatchCi(WatchCiArgs),
+}
+
+pub struct WatchCiArgs {
+    pub task: String,
+    pub repo: String,
+    pub commit: String,
+    pub branch: String,
+    /// 릴리즈 커밋이나 태그다. 성공도 알린다.
+    pub release: bool,
 }
 
 /// 여러 값을 받는 위치 인자.
@@ -77,9 +96,11 @@ pub fn session_command() -> Command {
         .about("역할 세션에 일을 맡긴다. 세션이 없으면 띄운다. 글 자리의 `-` 는 표준 입력이다.")
         .arg(name())
         .arg(several("rest", "티켓… 또는 묶음, 글"))
+        .arg(flag("design", "design").help("developer 에게는 설계를, code-reviewer 에게는 설계의 리뷰를 맡긴다"))
         .arg(value("harness").long("harness").value_name("하네스").help("이번에 띄울 하네스(--model 과 함께)"))
         .arg(value("model").long("model").value_name("모델").help("이번에 띄울 모델(--harness 와 함께)"))
         .arg(flag("new", "new").help("같은 이름의 새 대화로 바꾼다"))
+        .arg(value("user_ack").long("user-ack").value_name("저장소").help("qa 의 실제 환경 시험을 사용자가 허락했다. 값은 시험할 저장소의 이름이다"))
         .arg(flag("fork", "fork").help("쉬고 있는 developer 세션의 대화를 나눠 새 세션에 맡긴다"));
     let send = Command::new("send")
         .about("다른 세션에 글을 보낸다. 글 자리의 `-` 는 표준 입력이다.")
@@ -102,11 +123,16 @@ pub fn session_command() -> Command {
         .arg(name())
         .arg(value("task").long("task").value_name("task").help("이 세션이 등록하지 않았을 때 준다"))
         .arg(flag("force", "force").help("열린 일이 있거나 하네스를 끄지 못해도 지운다"));
+    let watch_tests = Command::new("watch-tests").hide(true).arg(value("slot").required(true));
+    let mut watch_ci = Command::new("watch-ci").hide(true).arg(flag("release", "release"));
+    for id in ["task", "repo", "commit", "branch"] {
+        watch_ci = watch_ci.arg(value(id).required(true));
+    }
     let watch = Command::new("watch").hide(true).arg(value("id").required(true).value_parser(clap::value_parser!(u64)));
     Command::new(SESSION_COMMAND)
         .about("역할 세션을 띄우고 일과 메시지를 주고받는다.")
         .disable_help_subcommand(true)
-        .subcommands([join, assign, send, inbox, submit, remove, list, end, watch])
+        .subcommands([join, assign, send, inbox, submit, remove, list, end, watch, watch_tests, watch_ci])
 }
 
 fn required(matches: &ArgMatches, id: &str) -> String {
@@ -125,13 +151,15 @@ pub fn parse_session(matches: &ArgMatches) -> PmCommand {
     let Some((name, m)) = matches.subcommand() else { return PmCommand::Session(SessionCommand::Next) };
     PmCommand::Session(match name {
         "join" => SessionCommand::Join { name: required(m, "name"), task: required(m, "task") },
-        "assign" => SessionCommand::Assign(AssignArgs { name: required(m, "name"), rest: list(m, "rest"), harness: text(m, "harness"), model: text(m, "model"), new: m.get_flag("new"), fork: m.get_flag("fork") }),
+        "assign" => SessionCommand::Assign(AssignArgs { name: required(m, "name"), rest: list(m, "rest"), design: m.get_flag("design"), harness: text(m, "harness"), model: text(m, "model"), new: m.get_flag("new"), fork: m.get_flag("fork"), user_ack: text(m, "user_ack") }),
         "send" => SessionCommand::Send { name: required(m, "name"), text: required(m, "text"), ticket: text(m, "ticket") },
         "inbox" => SessionCommand::Inbox { wait: m.get_flag("wait") },
         "submit" => SessionCommand::Submit(SubmitArgs { rest: list(m, "rest"), add: list(m, "add"), leave: list(m, "leave"), commit_only: m.get_flag("commit_only") }),
         "remove" => SessionCommand::Remove { paths: list(m, "paths") },
         "list" => SessionCommand::List { json: m.get_flag("json") },
         "end" => SessionCommand::End { name: required(m, "name"), task: text(m, "task"), force: m.get_flag("force") },
+        "watch-tests" => SessionCommand::WatchTests { slot: text(m, "slot").expect("필수 인자") },
+        "watch-ci" => SessionCommand::WatchCi(WatchCiArgs { task: required(m, "task"), repo: required(m, "repo"), commit: required(m, "commit"), branch: required(m, "branch"), release: m.get_flag("release") }),
         "watch" => SessionCommand::Watch { id: *m.get_one::<u64>("id").expect("필수 인자") },
         other => unreachable!("선언하지 않은 하위 명령 {other}"),
     })
@@ -220,7 +248,38 @@ fn run_command(ctx: &Ctx, command: &SessionCommand) -> Result<Exit, PmError> {
         SessionCommand::List { json } => cmd_list(ctx, *json),
         SessionCommand::End { name, task, force } => cmd_end(ctx, name, task.as_deref(), *force),
         SessionCommand::Watch { id } => cmd_watch(ctx, *id),
+        SessionCommand::WatchTests { slot } => cmd_watch_tests(ctx, slot),
+        SessionCommand::WatchCi(args) => cmd_watch_ci(ctx, args),
     }
+}
+
+/// CI 가 끝나기를 기다려 PM 에게 알린다. 실패와 시간 초과는 깨우고, 성공은 릴리즈일 때만 깨운다. 그 task 에 PM 이 없으면 출력 파일만 남는다.
+fn cmd_watch_ci(ctx: &Ctx, args: &WatchCiArgs) -> Result<Exit, PmError> {
+    let guard = interrupt_guard()?;
+    let command = repo_ci(&ctx.home, &args.repo)?.unwrap_or_default();
+    let of = format!("{} {} {}", args.repo, args.branch, short(&args.commit));
+    let (text, wakes) = match run_ci(ctx, &args.repo, &args.commit, &args.branch, CI_LIMIT, &|| guard.interrupted()) {
+        Ok((CiEnd::Stopped, _)) => return Ok(Exit::Interrupted),
+        Ok((CiEnd::Passed, _)) => (format!("CI 통과: {of}. `{command}`"), args.release),
+        Ok((CiEnd::Failed(rc), log)) => (format!("CI 실패: {of}. `{command}` 종료 {rc}. 출력 {}", shown(ctx, &log)), true),
+        Ok((CiEnd::TimedOut, log)) => (format!("CI 가 {}시간 안에 끝나지 않았다: {of}. `{command}`. 출력 {}", CI_LIMIT.as_secs() / 3600, shown(ctx, &log)), true),
+        Err(error) => (format!("CI 를 기다리지 못했다: {of}. {}", problem_text(&error)), true),
+    };
+    let told = edit_records(&ctx.home, |records| {
+        let Some(pm) = records.named(&args.task, PM_NAME).map(|row| row.id) else { return Ok(None) };
+        let quiet = records.by_id(pm).is_some_and(|row| row.mail_to <= row.read_to.max(row.woke_to));
+        let mail = post(&ctx.home, ctx.clock, records, NewMail { kind: MailKind::Notice, from: None, to: pm, tickets: Vec::new(), rounds: Vec::new(), text })?;
+        // 깨우지 않는 편지다. 이것만 와 있으면 기다리는 훅이 깨지 않게 깨우는 데 쓴 것으로 둔다.
+        if !wakes && quiet {
+            records.by_id_mut(pm).expect("방금 찾은 행").woke_to = mail.n;
+        }
+        Ok(Some(pm))
+    })?;
+    if let Some(pm) = told.filter(|_| wakes) {
+        // 닫혀 있거나 바쁜 PM 은 다음에 메시지를 읽는다.
+        wake_or_reason(ctx, pm)?.ok();
+    }
+    Ok(Exit::Success)
 }
 
 // ── 함께 쓰는 것 ──────────────────────────────────────────────────────────
@@ -382,6 +441,22 @@ fn work_lines(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) ->
     }
     let (Some(cluster), Some(slot)) = (work.cluster.clone().or_else(|| tickets.first().map(|ticket| ticket.cluster.clone())), &work.slot) else { return Ok(lines) };
     let tree = slot_path(&ctx.home, slot);
+    let rejections = |lines: &mut Vec<String>| -> Result<(), PmError> {
+        for ticket in &tickets {
+            match readable_rejections(ticket)? {
+                Ok(found) => lines.extend(found.iter().map(|(id, reason)| format!("  받아들여지지 않은 지적: {} {id}. {reason}", ticket.id))),
+                // 리뷰하는 세션은 티켓을 고칠 수 없다. 나머지는 모두 보인다.
+                Err(reason) => lines.push(format!("  받아들여지지 않은 지적: {} 의 판정을 읽을 수 없다({reason}). PM 에게 알린다: `pm session send pm '<글>'`", ticket.id)),
+            }
+        }
+        Ok(())
+    };
+    let designs = designs_to_review(ctx, works)?;
+    if !designs.is_empty() {
+        lines.extend(designs.iter().map(|round| format!("  설계: {}", round_shown(ctx, round))));
+        rejections(&mut lines)?;
+        return Ok(lines);
+    }
     let range = match change_range(ctx, &cluster, &tree)? {
         Ok(range) => range,
         Err(problem) => {
@@ -391,6 +466,7 @@ fn work_lines(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) ->
     };
     let quoted = |path: &Path| shlex_quote(&posix_path_text(path));
     lines.push(format!("  범위: git -C {} diff {range}", quoted(&tree)));
+    lines.extend(test_lines(ctx, work, &cluster, &tree)?);
     if work.role == SessionRole::CodeReviewer.as_str() {
         let copy = copy_path(&ctx.home, slot);
         if is_dir(&copy).map_err(EngineError::from)? {
@@ -398,15 +474,48 @@ fn work_lines(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) ->
             lines.push(format!("  시험 사본: {} (커밋 {}). 결함을 넣어 볼 때는 슬롯이 아니라 여기에 넣는다", quoted(&copy), commit.trim()));
         }
         lines.extend(places_to_look(ctx, &tree, &range, &tickets)?);
-        for ticket in &tickets {
-            match readable_rejections(ticket)? {
-                Ok(found) => lines.extend(found.iter().map(|(id, reason)| format!("  받아들여지지 않은 지적: {} {id}. {reason}", ticket.id))),
-                // 리뷰하는 세션은 티켓을 고칠 수 없다. 나머지는 모두 보인다.
-                Err(reason) => lines.push(format!("  받아들여지지 않은 지적: {} 의 판정을 읽을 수 없다({reason}). PM 에게 알린다: `pm session send pm '<글>'`", ticket.id)),
-            }
-        }
+        rejections(&mut lines)?;
     }
     Ok(lines)
+}
+
+/// 전체 시험의 판정과 그 앞의 실패, 제출을 거치지 않은 커밋. 리뷰에는 맡길 때 적은 커밋만 보인다.
+fn test_lines(ctx: &Ctx, work: &Work, cluster: &str, tree: &Path) -> Result<Vec<String>, PmError> {
+    let mut lines = Vec::new();
+    match subject(ctx, tree, "HEAD")? {
+        Ok(subject) => {
+            let verdict = judged(ctx, &subject)?;
+            lines.push(format!("  전체 시험: {}", subject.verdict_text(&verdict)));
+            if let Verdict::Passed(TestRow { after_failure: Some(reason), at, .. }) = &verdict {
+                lines.push(format!("  다시 돌린 까닭: {reason} ({at})"));
+            }
+        }
+        Err(NoSubject::NotATarget) => lines.push("  전체 시험: 시험할 저장소가 아니다".into()),
+        Err(NoSubject::Refused(reason)) => lines.push(format!("  전체 시험: {reason}")),
+    }
+    for row in shared_rows(ctx, cluster)?.iter().filter(|row| !row.passed && !row.head.is_empty()) {
+        lines.push(format!("  전체 시험이 실패한 적: 커밋 {} 종료 {} ({}). 커밋할 때의 시험은 통과했다", short(&row.head), row.rc, row.at));
+    }
+    let assigned: Option<Vec<(String, String)>> = (work.role == SessionRole::CodeReviewer.as_str()).then(|| commit_pairs(work.extra(UNSUBMITTED_KEY)).unwrap_or_default());
+    match unsubmitted_commits(ctx, cluster, tree)? {
+        Ok(found) => {
+            let found = found.iter().filter(|commit| assigned.as_ref().is_none_or(|assigned| assigned.iter().any(|(sha, _)| *sha == commit.sha)));
+            lines.extend(found.map(|commit| format!("  제출을 거치지 않은 커밋: {}", commit.shown())));
+        }
+        Err(problem) => lines.push(format!("  제출을 거치지 않은 커밋: 알 수 없다. {problem}")),
+    }
+    Ok(lines)
+}
+
+/// 이 일들이 볼 설계 라운드(`<티켓>/<파일>`)들. 설계의 리뷰가 아니면 없다.
+fn designs_to_review(ctx: &Ctx, works: &[Work]) -> Result<Vec<String>, PmError> {
+    let mut found = Vec::new();
+    for work in works.iter().filter(|work| work.role == SessionRole::CodeReviewer.as_str()) {
+        let (Some(id), Some(round)) = (&work.ticket, &work.round) else { continue };
+        let Ok(ticket) = TicketFacts::load(ctx, id)? else { continue };
+        found.extend(ticket.reviewed_design(round_file(round)).map(|design| format!("{id}/{}", design.file_name)));
+    }
+    Ok(found)
 }
 
 /// 이 티켓에서 PM 이 받아들이지 않은 지적의 번호와 까닭. 판정 블록을 읽을 수 없으면 그 까닭이다. 너무 깊은 JSON 은 엔진 오류다.
@@ -445,17 +554,18 @@ fn git_text(ctx: &Ctx, tree: &Path, args: &[&str]) -> Result<String, PmError> {
 }
 
 /// 묶음이 바꾼 범위(`<갈라진 커밋>..<묶음 브랜치>`). 정할 수 없으면 까닭이다.
-fn change_range(ctx: &Ctx, cluster: &str, tree: &Path) -> Result<Result<String, String>, PmError> {
+pub(crate) fn change_range(ctx: &Ctx, cluster: &str, tree: &Path) -> Result<Result<String, String>, PmError> {
     let branch = cluster_field(&ctx.home, cluster, BRANCH_KEY, ctx.out)?;
     let base = cluster_field(&ctx.home, cluster, "base_branch", ctx.out)?;
     let (Some(branch), Some(base)) = (branch, base) else { return Ok(Err(format!("묶음 기록 {cluster} 에 branch 나 base_branch 가 없어 정할 수 없다"))) };
     Ok(Ok(format!("{}..{branch}", git_text(ctx, tree, &["merge-base", &base, &branch])?.trim())))
 }
 
-/// 맡은 일에 내용으로 실을 파일들 — 맡은 라운드, 자기 모듈 문서(QA 는 QA 문서), 맡은 문서, Developer 면 티켓의 touches 가 드는 문서. 같은 파일은
+/// 맡은 일에 내용으로 실을 파일들. 맡은 라운드, 리뷰할 설계, 자기 모듈 문서(QA 는 QA 문서), 맡은 문서, Developer 면 티켓의 touches 가 드는 문서. 같은 파일은
 /// 한 번이다.
 fn work_files(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) -> Result<Vec<PathBuf>, PmError> {
     let mut files: Vec<PathBuf> = works.iter().filter_map(|work| work.round.as_deref()).map(|round| round_path(ctx, round)).collect();
+    files.extend(designs_to_review(ctx, works)?.iter().map(|round| round_path(ctx, round)));
     files.extend(works.iter().filter_map(|work| work.doc.as_deref()).map(|doc| ctx.home.root.join(doc)));
     let name = parse_session_name(&row.name).ok();
     let role = name.as_ref().map(|name| name.role);
@@ -819,8 +929,13 @@ fn cmd_end(ctx: &Ctx, name: &str, task: Option<&str>, force: bool) -> Result<Exi
         Some(task) => task,
         None => caller(&ctx.home, ctx.env)?.map(|row| row.task).ok_or_else(|| stop(format!("이 터미널은 등록한 세션이 아니다. task 를 적는다: `pm session end {name} --task <task>`")))?,
     };
+    let withdrawn = withdraw_review(ctx, &task, name, force)?;
     let records = records_of(ctx)?;
     let Some(row) = records.named(&task, name) else {
+        if let Some(cluster) = withdrawn {
+            ctx.out.line(&withdrawn_text(&cluster));
+            return Ok(Exit::Success);
+        }
         let names: Vec<&str> = records.sessions.iter().filter(|row| row.task == task && !row.is_pm()).map(|row| row.name.as_str()).collect();
         return Err(stop(format!("{task} 에 {name} 세션이 없다. 있는 세션: {}", if names.is_empty() { "없음".into() } else { names.join(", ") })));
     };
@@ -830,6 +945,9 @@ fn cmd_end(ctx: &Ctx, name: &str, task: Option<&str>, force: bool) -> Result<Exi
     let ended = end_session(ctx, row, force)?;
     let window = if row.opened_by == OpenedBy::User { ". 창은 그대로다" } else { "" };
     ctx.out.line(&format!("끝냄: {name} (등록 번호 {}){window}", row.id));
+    if let Some(cluster) = withdrawn {
+        ctx.out.line(&withdrawn_text(&cluster));
+    }
     if !ended.dropped.is_empty() {
         ctx.out.line(&format!("취소한 일: {}. 라운드와 고치던 변경은 남아 있다", ended.dropped));
     }
@@ -838,6 +956,26 @@ fn cmd_end(ctx: &Ctx, name: &str, task: Option<&str>, force: bool) -> Result<Exi
         ctx.out.line(&format!("끄지 못함: {reason}{by_hand}"));
     }
     Ok(Exit::Success)
+}
+
+fn withdrawn_text(cluster: &str) -> String {
+    format!("거둠: {cluster} 의 리뷰를 맡기지 않는다. 도는 전체 시험은 멈춘다")
+}
+
+/// 이 이름의 세션에 맡기려고 전체 시험을 기다리던 리뷰를 거두고 그 묶음을 돌려준다. `force` 가 아니면 거절이다.
+fn withdraw_review(ctx: &Ctx, task: &str, name: &str, force: bool) -> Result<Option<String>, PmError> {
+    let mine = |lease: &Lease| lease.session == task && lease.waiting.as_ref().is_some_and(|waiting| waiting.name == name);
+    let records = records_of(ctx)?;
+    let Some(cluster) = records.leases.iter().find(|lease| mine(lease)).and_then(|lease| lease.waiting.as_ref()).map(|waiting| waiting.cluster.clone()) else { return Ok(None) };
+    if !force {
+        let open: String = records.named(task, name).map(|row| row.work.iter().map(|work| format!("{}, ", work.target())).collect()).unwrap_or_default();
+        return Err(stop(format!("{name} 에 열린 일이 있다 ({open}{cluster} 의 리뷰 앞의 전체 시험). 그래도 끝내려면 `pm session end {name} --force`. 고치던 변경은 슬롯에 남는다")));
+    }
+    edit_records(&ctx.home, |records| {
+        records.leases.iter_mut().filter(|lease| mine(lease)).for_each(|lease| lease.waiting = None);
+        Ok(())
+    })?;
+    Ok(Some(cluster))
 }
 
 /// 끝낸 세션이 하던 일과, 하네스에서 끄지 못한 까닭.
@@ -864,11 +1002,7 @@ fn end_session(ctx: &Ctx, row: &SessionRow, force: bool) -> Result<Ended, PmErro
         if !now.work.is_empty() && !force {
             return Err(refuse_open(&now));
         }
-        records.sessions.retain(|other| other.id != row.id);
-        for lease in &mut records.leases {
-            lease.editing.retain(|(_, id)| *id != row.id);
-        }
-        records.clear_home_marks(row.id);
+        drop_row(records, row.id);
         if let Some(pm) = records.named(&row.task, PM_NAME).map(|pm| pm.id).filter(|_| !now.work.is_empty()) {
             let text = format!("{name} 를 끝내며 맡은 일을 취소했다: {}. 라운드와 고치던 변경은 남아 있다", open(&now));
             let tickets = now.work.iter().filter_map(|work| work.ticket.clone()).collect();
@@ -876,16 +1010,7 @@ fn end_session(ctx: &Ctx, row: &SessionRow, force: bool) -> Result<Ended, PmErro
         }
         Ok(open(&now))
     })?;
-    let mut files: Vec<PathBuf> = [TURN_FILE, STOP_FILE].map(|tail| session_file(&ctx.home, row.id, tail)).to_vec();
-    if !row.session.is_empty() {
-        files.extend([session_notes_file, session_seen_file, session_fill_file].map(|file| file(&ctx.home, &row.session)));
-    }
-    for file in files {
-        match std::fs::remove_file(&file) {
-            Err(error) if !is_absent(&error) => return Err(EngineError::from(FsError::io(error, &file)).into()),
-            _ => {}
-        }
-    }
+    remove_session_files(&ctx.home, row)?;
     Ok(Ended { dropped, left })
 }
 

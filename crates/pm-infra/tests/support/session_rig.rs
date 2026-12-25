@@ -77,7 +77,7 @@ impl SessionRig {
         pairs.push(("GIT_CEILING_DIRECTORIES".into(), root.clone().into_os_string()));
         let folder = root.join("H");
         write(&folder.join(".project_manager/install.json"), "{}\n");
-        write(&folder.join(".project_manager/areas.md"), "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| code |  |  | command: git --version |  |  |  |  |\n");
+        write(&folder.join(".project_manager/areas.md"), "| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| code |  |  | command: git --version |  |  |  |  |\n");
         std::fs::create_dir_all(folder.join(".project_manager/.local")).unwrap();
         let rig = SessionRig { env: Env::from_pairs(pairs), home: home_at(&folder, None, None).unwrap(), root };
         for slot in ["code_1", "code_2"] {

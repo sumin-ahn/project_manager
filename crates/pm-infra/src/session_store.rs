@@ -6,7 +6,8 @@
 use crate::clock::{now_local, Clock};
 use crate::env::Env;
 use crate::fs::{append_atomic, is_absent, read_bytes, read_text, when_free, write_atomic, write_atomic_shared, FsError};
-use crate::paths::{display, home_at, mail_file, pm_home_declaration, resolve_lenient, session_claim_file, session_fill_file, session_seen_file, PathError};
+use crate::paths::{display, home_at, mail_file, pm_home_declaration, resolve_lenient, session_claim_file, session_file, session_fill_file, session_notes_file, session_seen_file, PathError};
+use crate::session_harness::{STOP_FILE, TURN_FILE};
 use crate::pool_store::{edit_records, read_records, with_lease_lock, Records};
 use crate::task_store::check_task_name;
 use pm_core::exit::{EngineError, PmError};
@@ -15,7 +16,31 @@ use pm_core::session_rules::{notice_cleared_by_mail, parse_session_name, Mail, M
 use pm_core::worktree_records::{SessionRow, Work};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// 등록을 지운다. 고치던 파일의 표시도 지우고 변경은 슬롯에 남는다.
+pub fn drop_row(records: &mut Records, id: u64) {
+    records.sessions.retain(|row| row.id != id);
+    for lease in &mut records.leases {
+        lease.editing.retain(|(_, by)| *by != id);
+    }
+    records.clear_home_marks(id);
+}
+
+/// 끝난 세션의 상태 파일을 지운다. 턴의 기록(`.log`)은 남긴다.
+pub fn remove_session_files(home: &Home, row: &SessionRow) -> Result<(), PmError> {
+    let mut files: Vec<PathBuf> = [TURN_FILE, STOP_FILE].map(|tail| session_file(home, row.id, tail)).to_vec();
+    if !row.session.is_empty() {
+        files.extend([session_notes_file, session_seen_file, session_fill_file].map(|file| file(home, &row.session)));
+    }
+    for file in files {
+        match std::fs::remove_file(&file) {
+            Err(error) if !is_absent(&error) => return Err(EngineError::from(FsError::io(error, &file)).into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
 
 /// 도구 명령의 환경에 하네스가 두는 세션 번호 — (하네스, 변수).
 pub const HARNESS_SESSION_ENV: [(&str, &str); 4] = [
@@ -264,6 +289,18 @@ pub fn mails_after(home: &Home, to: u64, after: u64) -> Result<Vec<Mail>, PmErro
         true
     })?;
     found.reverse();
+    Ok(found)
+}
+
+/// 이 티켓들의 배운 점을 맡긴 편지마다의 (티켓, 받은 세션의 이름). 라운드가 없는 맡김은 문서의 일뿐이다.
+pub fn lessons_handed(home: &Home, tickets: &[String]) -> Result<Vec<(String, String)>, PmError> {
+    let mut found = Vec::new();
+    visit_from_end(home, |mail| {
+        if mail.kind == MailKind::Assign && mail.rounds.is_empty() {
+            found.extend(mail.tickets.iter().filter(|ticket| tickets.contains(ticket)).map(|ticket| (ticket.clone(), mail.to_name.clone())));
+        }
+        true
+    })?;
     Ok(found)
 }
 

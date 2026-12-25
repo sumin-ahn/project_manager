@@ -116,7 +116,7 @@ pub fn lint_bodies(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineError> {
     let mut findings = Vec::new();
     for scanned in ctx.scan.scan(&BODY_STATUSES)? {
         let tid = id_or_file_name(&scanned);
-        for issue in format_issues(&tid, &scanned.body, false, scanned.fm.get("design")) {
+        for issue in format_issues(&tid, &scanned.body, false, None) {
             findings.push(LintFinding::new(issue.tid, issue.kind, issue.detail));
         }
         let estimate = scanned.fm.get("estimate").unwrap_or(&Value::Null);

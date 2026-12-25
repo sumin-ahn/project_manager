@@ -19,7 +19,6 @@ use crate::paths::{areas_file, display, leases_file, log_file, slot_path, task_p
 use crate::pool_store::{read_records_raw, read_tasks, with_lease_lock, write_records_raw};
 use crate::random::uuid4_hex;
 use crate::record_push::{changed_paths, has_unsent, push_record, Place, Planned};
-use crate::regression::{classify_core_record, CoreRecord};
 use crate::review_rounds::{read_records_raw as read_round_records_raw, round_record_lock, round_record_path, write_records};
 use crate::ticket_store::{canonical_ticket_id, sorted_glob, ticket_files};
 use crate::task_store::{ensure_task_pm_state, with_task_todo_lock, write_todo_doc_at, ENDED_DIR_NAME};
@@ -43,8 +42,8 @@ const CLOSED_SESSION_KEY: &str = "closed_session";
 /// B25 가 핸드오프의 세션 구간 고치기를 미리 돌려 볼 때의 차수와 요약(쓰지 않는다).
 const WINDOW_CHECK_SESSION: u64 = 1;
 const WINDOW_CHECK_SUMMARY: &str = "다리 확인";
-/// Rust 가 읽는 회귀 기록 이름(B26): 단일 기록과 작업공간 기록 `regression-workspace-<64자 16진>.json`.
-const SINGLE_REGRESSION_NAME: &str = "regression.json";
+/// 옛 시험 기록의 이름(B26). 작업공간 기록은 `regression-workspace-<64자 16진>.json` 이다.
+const OLD_TEST_RECORDS: [&str; 2] = ["regression.json", "live-test.json"];
 const WORKSPACE_REGRESSION_HEAD: &str = "regression-workspace-";
 const WORKSPACE_REGRESSION_TAIL: &str = ".json";
 const WORKSPACE_KEY_LENGTH: usize = 64;
@@ -95,7 +94,7 @@ pub(crate) fn clone_records(ctx: &Ctx, v1_clone: bool, backup_root: &str, report
     let run = Run { ctx, root: DestRoot::pin(&ctx.home.root).map_err(engine)?, backup_root, at: now_utc(ctx.clock) };
     let tasks = lease_record(&run, v1_clone, report)?;
     pm_states(&run, &tasks, report)?;
-    broken_regression_records(&run, report)?;
+    old_test_records(&run, report)?;
     delegate_record(&run, report)?;
     old_round_records(&run, report)?;
     round_record_shapes(&run, report)?;
@@ -294,40 +293,32 @@ fn pm_states(run: &Run, tasks: &[String], report: &mut CloneReport) -> Result<()
     Ok(())
 }
 
-// ── B26 깨진 회귀 기록 ──
+// ── B26 옛 시험 기록 ──
 
-/// Rust 가 읽는 회귀 기록 이름인가 — (작업공간 기록인가).
-fn regression_record_kind(name: &str) -> Option<bool> {
-    if name == SINGLE_REGRESSION_NAME {
-        return Some(false);
-    }
-    let key = name.strip_prefix(WORKSPACE_REGRESSION_HEAD)?.strip_suffix(WORKSPACE_REGRESSION_TAIL)?;
-    (key.len() == WORKSPACE_KEY_LENGTH && key.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())).then_some(true)
+/// 1.x 가 쓰던 시험 기록의 이름인가.
+fn is_old_test_record(name: &str) -> bool {
+    let key = name.strip_prefix(WORKSPACE_REGRESSION_HEAD).and_then(|rest| rest.strip_suffix(WORKSPACE_REGRESSION_TAIL));
+    let hex = |key: &str| key.len() == WORKSPACE_KEY_LENGTH && key.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase());
+    OLD_TEST_RECORDS.contains(&name) || key.is_some_and(hex)
 }
 
-/// B26 — Rust 가 읽는 두 꼴의 회귀 기록 가운데 깨진 것(JSON·객체·키 모음·UTF-8)을 백업 뒤 지운다. 옛 task 이름 기록과 OS 오류는 건드리지 않는다.
-fn broken_regression_records(run: &Run, report: &mut CloneReport) -> Result<(), PmError> {
+/// B26. 옛 시험 기록을 백업한 뒤 지운다. 새 기록은 시험을 돌리면 생긴다.
+fn old_test_records(run: &Run, report: &mut CloneReport) -> Result<(), PmError> {
     let dir = &run.ctx.home.local_dir;
     if !is_dir(dir).map_err(engine)? {
         return Ok(());
     }
-    let mut names: Vec<(String, bool)> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|error| engine(FsError::io(error, dir)))? {
         let name = entry.map_err(|error| engine(FsError::io(error, dir)))?.file_name();
-        if let Some(workspace) = name.to_str().and_then(regression_record_kind) {
-            names.push((name.to_string_lossy().into_owned(), workspace));
-        }
+        names.extend(name.to_str().filter(|name| is_old_test_record(name)).map(str::to_string));
     }
     names.sort();
-    for (name, workspace) in names {
+    for name in names {
         let path = dir.join(&name);
-        let CoreRecord::Broken(error) = classify_core_record(&path, workspace)? else { continue };
         let backup = run.backup(&path)?;
         std::fs::remove_file(&path).map_err(|error| engine(FsError::io(error, &path)))?;
-        report.changed.push(format!(
-            "  [클론] 깨진 회귀 기록 지움: {name} — {} (백업: {backup}). 회귀를 다시 돌리면 새로 생긴다",
-            error.detail
-        ));
+        report.changed.push(format!("  [클론] 옛 시험 기록 지움: {name} (백업: {backup}). 시험을 다시 돌리면 새 기록이 생긴다"));
     }
     Ok(())
 }
@@ -903,23 +894,26 @@ mod tests {
         assert!(fixture.backups().is_empty());
     }
 
-    /// B26: Rust 가 읽는 두 꼴 가운데 깨진 것만 백업 뒤 지운다. 옛 task 이름 기록과 읽을 수 있는 기록은 둔다.
+    /// B26: 옛 시험 기록 셋을 백업한 뒤 지운다. 읽을 수 있는지는 보지 않는다. 다른 이름은 둔다.
     #[test]
-    fn broken_regression_records_removed() {
+    fn old_test_records_are_backed_up_and_removed() {
         let fixture = Fixture::new();
         let workspace = format!("regression-workspace-{}.json", "a".repeat(64));
         fixture.write(".project_manager/.local/regression.json", "{broken");
+        fixture.write(".project_manager/.local/live-test.json", "{}");
         fixture.write(&format!(".project_manager/.local/{workspace}"), "[1]");
-        fixture.write(".project_manager/.local/regression-old-task.json", "{broken");
-        fixture.write(&format!(".project_manager/.local/regression-workspace-{}.json", "A".repeat(64)), "{broken");
+        // 대소문자만 다른 이름은 Windows 와 macOS 에서 위의 파일과 같은 파일이다.
+        let kept = ["regression.jsonl".to_string(), format!("regression-workspace-{}.json", "B".repeat(64))];
+        for name in &kept {
+            fixture.write(&format!(".project_manager/.local/{name}"), "");
+        }
         let report = fixture.run(false).unwrap();
-        assert_eq!(report.changed.len(), 2, "{:?}", report.changed);
-        assert!(report.changed[0].starts_with("  [클론] 깨진 회귀 기록 지움: regression-workspace-"), "{:?}", report.changed);
-        assert!(report.changed[1].starts_with("  [클론] 깨진 회귀 기록 지움: regression.json — 회귀 기록 형식 오류: "));
-        assert!(report.changed[1].ends_with(&format!("(백업: {BACKUP_ROOT}/.project_manager/.local/regression.json). 회귀를 다시 돌리면 새로 생긴다")));
-        assert!(!fixture.path(".project_manager/.local/regression.json").exists() && !fixture.path(&format!(".project_manager/.local/{workspace}")).exists());
-        assert!(fixture.path(".project_manager/.local/regression-old-task.json").exists());
-        assert_eq!(fixture.backups(), [format!(".project_manager/.local/{workspace}"), ".project_manager/.local/regression.json".to_string()]);
+        let old = ["live-test.json", workspace.as_str(), "regression.json"];
+        let line = |name: &str| format!("  [클론] 옛 시험 기록 지움: {name} (백업: {BACKUP_ROOT}/.project_manager/.local/{name}). 시험을 다시 돌리면 새 기록이 생긴다");
+        assert_eq!(report.changed, old.map(line));
+        assert_eq!(fixture.backups(), old.map(|name| format!(".project_manager/.local/{name}")));
+        assert!(old.iter().all(|name| !fixture.path(&format!(".project_manager/.local/{name}")).exists()));
+        assert!(kept.iter().all(|name| fixture.path(&format!(".project_manager/.local/{name}")).exists()));
         assert!(fixture.run(false).unwrap().changed.is_empty());
     }
 

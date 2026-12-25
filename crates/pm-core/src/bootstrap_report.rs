@@ -47,7 +47,6 @@ pub struct BoardSummary {
 pub struct RecordView {
     pub state: &'static str,
     pub rc: JValue,
-    pub reason: Option<String>,
 }
 
 /// 검증 절의 보유 슬롯 행.
@@ -588,7 +587,7 @@ pub fn build_json(report: &Report) -> JValue {
                 (
                     "record",
                     row.record.as_ref().map_or(JValue::Null, |record| {
-                        obj(vec![("state", s(record.state)), ("rc", record.rc.clone()), ("reason", opt_s(record.reason.as_deref()))])
+                        obj(vec![("state", s(record.state)), ("rc", record.rc.clone())])
                     }),
                 ),
             ])

@@ -162,16 +162,13 @@ fn machine_records_are_one_line_with_folded_original() {
     let mut document = fixture();
     let board = document.board.as_mut().expect("시험 자료의 보드");
     board.regression = Some(record(json!({
-        "head": "e4f2436f55d79f70147d19fd65187f88fd3650be", "status": "pass", "rc": 0, "scope": "full",
-        "collected": 12882, "command": "python3 -m pytest tests/ -q -n auto",
-        "conf_anchor": "/projects/framework",
-        "ts": "2026-09-04T07:34:00+00:00",
-        "platforms": [{ "name": "windows", "command": "/projects/ops/win-qa", "status": "pass", "rc": 0 }],
+        "head": "e4f2436f55d79f70147d19fd65187f88fd3650be", "status": "pass", "rc": 0, "seconds": 262,
+        "command": "python3 -m pytest tests/ -q -n auto", "place": "work/app_1", "after_failure": null,
+        "at": "2026-09-04T07:34:00+00:00",
     })));
     board.live_test = Some(record(json!({
         "head": "e4f2436f55d79f70147d19fd65187f88fd3650be", "status": "pass", "rc": 0,
-        "ts": "2026-09-06T10:42:33+00:00", "conf_anchor": "/projects/framework",
-        "platforms": [{ "name": "windows", "command": "/projects/ops/win-qa", "status": "pass", "rc": 0 }],
+        "at": "2026-09-06T10:42:33+00:00", "place": "work/app_1", "approved": null,
     })));
     let html = status_tab(entry(fixture()), entry(document));
 
@@ -180,7 +177,7 @@ fn machine_records_are_one_line_with_folded_original() {
             "{regression}");
     let opening = &regression[..regression.find('>').expect("여는 태그")];
     assert!(opening.starts_with("<details") && !opening.contains("open"), "{opening}");
-    assert!(text(&regression).contains("conf_anchor"));
+    assert!(text(&regression).contains("after_failure"));
     let live_test = text(&element(&html, "record-live-test").expect("record-live-test"));
     assert!(live_test.contains("라이브 시험 pass · 2026-09-06T10:42:33+00:00"), "{live_test}");
 }

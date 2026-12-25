@@ -4,7 +4,6 @@
 //! 는 R4-03 이 옮겼다(파일 끝). Python 판과 다르게 가는 곳: touches 의 글이 아닌 값은 오류(D8), hunk 머리 숫자는 ASCII 와 `u64` 범위만(D5),
 //! 코드 확장자는 모든 OS 에서 한 규칙(D9), diff 추가 줄은 `\n` 으로만 나눈다(D11).
 
-use crate::markdown_text::without_bom;
 use crate::review_diff_rules::diff_block_path;
 use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyyaml::Value;
@@ -93,7 +92,7 @@ impl std::fmt::Display for TouchesValueError {
 impl std::error::Error for TouchesValueError {}
 
 /// 파일을 고치지 않는다는 `touches` 의 값.
-const NO_FILES: &str = "none";
+pub const NO_FILES: &str = "none";
 
 /// 다듬은 `touches` 원소가 파일이나 폴더를 가리키는지.
 pub fn names_files(text: &str) -> bool {
@@ -187,38 +186,6 @@ pub fn pm_direct_finish_warnings<S: AsRef<str>, T: AsRef<str>, U: AsRef<str>>(
     warnings
 }
 
-const FRONTMATTER_FENCE: &str = "---";
-const FRONTMATTER_CLOSE: &str = "\n---";
-
-/// `_frontmatter_head` — 맨 앞 BOM 을 떼고 `---` 로 시작하면 첫 `\n---` 앞까지(없으면 전부), 아니면 빈 글.
-pub fn frontmatter_head(text: &str) -> &str {
-    let text = without_bom(text);
-    if !text.starts_with(FRONTMATTER_FENCE) {
-        return "";
-    }
-    match text[FRONTMATTER_FENCE.len()..].find(FRONTMATTER_CLOSE) {
-        Some(offset) => &text[..FRONTMATTER_FENCE.len() + offset],
-        None => text,
-    }
-}
-
-const SCALAR_QUOTES: [char; 2] = ['"', '\''];
-const SCALAR_COMMENT: char = '#';
-
-/// `_fallback_frontmatter_scalar(text, key)` — `key: 값` 한 줄 값의 보수적 복구. 공백 `\s` 는 regex crate 의 표(공통 규칙).
-pub fn fallback_frontmatter_scalar(text: &str, key: &str) -> Option<String> {
-    let pattern = Regex::new(&format!(r"(?m)^{}\s*:\s*(.*?)\s*$", regex::escape(key))).expect("escape 한 키의 정규식");
-    let captures = pattern.captures(text)?;
-    let raw = py_strip(captures.get(1).map_or("", |m| m.as_str()));
-    let first = raw.chars().next()?;
-    let inner = if SCALAR_QUOTES.contains(&first) && raw.len() >= 2 && raw.ends_with(first) {
-        py_strip(&raw[first.len_utf8()..raw.len() - first.len_utf8()])
-    } else {
-        py_strip(raw.split(SCALAR_COMMENT).next().unwrap_or(""))
-    };
-    (!inner.is_empty()).then(|| inner.to_string())
-}
-
 /// `_WORKTREE_TOUCH_PREFIX` (`^work/[^/]+_\d+(?:/|$)`).
 fn worktree_touch_prefix_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -239,34 +206,6 @@ pub fn has_worktree_touch_prefix(path: &str) -> bool {
         norm = rest;
     }
     worktree_touch_prefix_re().is_match(norm) || norm.strip_suffix('\n').is_some_and(|text| worktree_touch_slot_re().is_match(text))
-}
-
-/// `scope_covers` — `path` 가 선언 스코프에 덮이는가(같음 또는 선언 폴더 아래).
-pub fn scope_covers<S: AsRef<str>>(pathspec: &[S], path: &str) -> bool {
-    pathspec.iter().any(|rel| {
-        let rel = rel.as_ref();
-        path == rel || path.strip_prefix(rel.trim_end_matches('/')).is_some_and(|rest| rest.starts_with('/'))
-    })
-}
-
-/// 상태 줄의 코드 두 글자와 공백 하나.
-const DIRTY_ENTRY_CODE_WIDTH: usize = 3;
-
-/// `_dirty_entry_path` — `"XY path"` 줄의 경로(글자 셋 뒤, 글자 경계로 자른다).
-pub fn dirty_entry_path(line: &str) -> &str {
-    match line.char_indices().nth(DIRTY_ENTRY_CODE_WIDTH) {
-        Some((index, _)) => &line[index..],
-        None => "",
-    }
-}
-
-/// `_COMMITTED_ENTRY_CODE` — 남은 변경 목록에서 커밋된 항목을 싣는 표시.
-pub const COMMITTED_ENTRY_CODE: &str = "CM";
-const LOCAL_RUNTIME_ROOT: &str = ".project_manager/.local";
-
-/// `_is_local_runtime_path` — clone 로컬 런타임 상태(`.project_manager/.local` 과 그 아래)인가.
-pub fn is_local_runtime_path(path: &str) -> bool {
-    path == LOCAL_RUNTIME_ROOT || path.strip_prefix(LOCAL_RUNTIME_ROOT).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// `_PRIVATE_REF_UNCOMMITTED_NOTE`.
@@ -371,31 +310,9 @@ pub fn close_tree_ambiguous(branch: &str, count: usize, trees: &str) -> String {
     format!("{branch} 를 체크아웃한 작업 트리가 {count}개다 ({trees}) — 어느 트리에서 돌지 고르지 않는다. 한 트리만 그 브랜치를 쥐게 한 뒤 다시 실행하라.")
 }
 
-/// `_INTEGRATION_TIP_UNDECLARED.format(ticket=)`.
-pub fn integration_tip_undeclared(ticket: &str) -> String {
-    format!(
-        "{ticket} 묶음 기록이 통합 브랜치(base_branch)를 선언하지 않았다 — 완료 기록의 측정 폭·사설 참조 판정·남은 변경 인구가 그 기준을 입력으로 받는다. `pm board cluster show <묶음>` 으로 묶음 기록을 확인하고 `base_branch` 를 채운 뒤 다시 실행하라."
-    )
-}
-
-/// `_INTEGRATION_TIP_UNRESOLVED.format(ticket=, branch=, tree=)`.
-pub fn integration_tip_unresolved(ticket: &str, branch: &str, tree: &str) -> String {
-    format!("{ticket} 묶음 기록이 선언한 통합 브랜치 {branch} 가 이 코드 트리에 없다 ({tree}) — 판정 기준을 해소하지 못했다. 묶음 기록의 통합 브랜치 이름과 이 트리의 브랜치를 대조하라.")
-}
-
-/// `_RESIDUAL_POPULATION_UNRESOLVED.format(ticket=, tip=)`.
-pub fn residual_population_unresolved(ticket: &str, tip: &str) -> String {
-    format!("{ticket} 통합 브랜치 tip 으로 커밋된 인구를 읽지 못했다 ({tip}) — 남은 변경 판정 인구가 성립하지 않는다. 이 트리에서 그 브랜치가 해소되는지 확인하라.")
-}
-
 /// `_UNBORN_BASELINE_GUARD_OFF.format(ticket=, branch=)`.
 pub fn unborn_baseline_guard_off(ticket: &str, branch: &str) -> String {
     format!("{ticket} 기준선 없음 — 묶음 기록이 선언한 통합 브랜치 {branch} 가 이 트리가 든 그 브랜치이고 커밋이 0이다. 잴 범위(기준선·HEAD)가 없어 이 기준의 가드를 끕니다(측정 불가 = 가드 off).")
-}
-
-/// `_UNBORN_SKELETON_NOTE.format(ticket=, count=)`.
-pub fn unborn_skeleton_note(ticket: &str, count: usize) -> String {
-    format!("{ticket} 기준선 없음(커밋 0) — 선언 스코프 밖 {count}건은 이 티켓의 남은 변경이 아니라 아직 아무도 커밋하지 않은 뼈대다(차단하지 않음). 뼈대를 저장소에 실으려면 `git add -A` 로 따로 커밋하라.")
 }
 
 // ── 관측 실패 (R4-03 이 처음 던진다) ─────────────────────────────────────
@@ -536,9 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn cut_points_follow_character_boundaries() {
-        assert_eq!(dirty_entry_path("한글 경로"), "경로");
-        assert_eq!(dirty_entry_path("M"), "");
+    fn stamps_need_ascii_digits() {
         assert_eq!(parse_utc_iso("２０２６-12-10T10:10:10Z"), None);
         assert_eq!(parse_utc_iso("2026-12-10T10:10:10.5Z").map(|s| s.microsecond), Some(500_000));
     }

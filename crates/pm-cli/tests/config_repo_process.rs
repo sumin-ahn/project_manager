@@ -97,7 +97,7 @@ fn two_homes_list_their_own_registry() {
     for (home, name) in homes.iter().zip(["alpha", "beta"]) {
         std::fs::write(
             home.areas(),
-            format!("| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n| {name} | | | | | main | | |\n"),
+            format!("| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| {name} | | | | | main | | |\n"),
         )
         .unwrap();
     }
@@ -169,7 +169,7 @@ fn two_pcs_adding_the_same_repo_leave_one_row() {
     let board = home.tmp.0.join("board-remote.git");
     home.git(&home.tmp.0, &["clone", "-q", "-b", "main", board.to_str().unwrap(), other.to_str().unwrap()]);
     let row = |name: &str| format!("| {name} | | {} | | | main | | |\n", remote.display());
-    let head = "| repo | prefix | git | verify | owner | base | protected | area_owner |\n|---|---|---|---|---|---|---|---|\n";
+    let head = "| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
     let push = |text: &str| {
         std::fs::write(other.join("areas.md"), text).unwrap();
         for args in [&["add", "-A"][..], &["commit", "-q", "-m", "other"], &["push", "-q"]] {

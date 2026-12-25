@@ -56,7 +56,7 @@ fn fs_engine(error: FsError) -> EngineError {
 pub fn append_row(edits: &mut Edits, home: &Home, row: &NewAreaRow) -> Result<(), PmError> {
     let af = areas_file(home)?;
     let line = format!(
-        "| {} | {} | {} |  | {} | {} | {} | {} |\n",
+        "| {} | {} | {} |  | {} | {} | {} | {} |  |  |  |\n",
         row.repo, row.prefix, row.git, row.owner, row.base, row.protected, row.area_owner
     );
     let mut bytes = edits.read(&af)?.unwrap_or_else(|| areas_new_file_text().into_bytes());
@@ -103,6 +103,11 @@ fn repo_cell(home: &Home, repo: &str, column: &str) -> Result<Option<String>, En
 /// `_repo_base(home, repo)` — 그 저장소의 `base` 칸(행 없음·칸 없음·빈 값이면 None).
 pub fn repo_base(home: &Home, repo: &str) -> Result<Option<String>, EngineError> {
     repo_cell(home, repo, "base")
+}
+
+/// 그 저장소의 `ci` 칸. push 뒤 CI 가 끝나기를 기다리는 명령(행 없음·칸 없음·빈 값이면 None).
+pub fn repo_ci(home: &Home, repo: &str) -> Result<Option<String>, EngineError> {
+    repo_cell(home, repo, "ci")
 }
 
 /// `_repo_verify(home, repo)` — 그 저장소의 `verify` 칸 원문(행 없음·칸 없음·빈 값이면 None). 표기 판정은 하지 않는다.
@@ -315,10 +320,10 @@ mod tests {
         let inside = d.path().join(".project_manager/board/areas.md");
         assert_eq!(areas_file(&home).unwrap(), inside);
         assert!(!d.path().join(".project_manager/areas.md").exists());
-        assert_eq!(areas_text(&home), format!("{}| pay | PAY |  |  | me |  |  |  |\n", areas_new_file_text()));
+        assert_eq!(areas_text(&home), format!("{}| pay | PAY |  |  | me |  |  |  |  |  |  |\n", areas_new_file_text()));
         std::fs::write(&inside, "| repo | prefix |\n|---|---|\n| a | A |").unwrap();
         areas_append(&home, &NewAreaRow { git: "g", base: "main", protected: "main", area_owner: "o", ..row("b", "B") }).unwrap();
-        assert_eq!(areas_text(&home), "| repo | prefix |\n|---|---|\n| a | A |\n| b | B | g |  | me | main | main | o |\n");
+        assert_eq!(areas_text(&home), "| repo | prefix |\n|---|---|\n| a | A |\n| b | B | g |  | me | main | main | o |  |  |  |\n");
     }
 
     /// 같은 값이면 쓰지 않는다 — 임시 파일 자리를 폴더로 막아도 성공한다(test_board_per_repo 옮김). 바뀌는 값은 쓰기가
@@ -340,7 +345,7 @@ mod tests {
         std::fs::hard_link(&af, &hard_link).unwrap();
         assert_eq!(areas_set_cell(&home, "service-a", "protected", "release").unwrap(), Ok(("main".into(), "release".into())));
         assert_eq!(std::fs::read_to_string(&hard_link).unwrap(), before);
-        assert!(areas_text(&home).ends_with("| service-a |  |  |  | me |  | release |  |\n"));
+        assert!(areas_text(&home).ends_with("| service-a |  |  |  | me |  | release |  |  |  |  |\n"));
         assert!(!temp.exists());
         // 표 판정 거절은 안쪽 결과다(쓰지 않는다).
         let refused = [

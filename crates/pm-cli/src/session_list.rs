@@ -2,11 +2,12 @@
 //!
 //! 상태는 하네스마다 한 번 물어 답한다. 관리자 앱이 JSON(`schema` 1)을 그대로 그린다.
 
-use crate::session_assign::{launch_unit, running_text, values_text};
+use crate::assign_plan::launch_unit;
+use crate::session_assign::{running_text, values_text};
 use crate::session_cmd::open_command;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::session_rules::{parse_session_name, quoted_command, NoticeReason, SessionRole, NOTICE_ASKED};
-use pm_core::worktree_records::{OpenedBy, SessionRow};
+use pm_core::worktree_records::{Lease, OpenedBy, SessionRow, Waiting};
 use pm_infra::clock::{iso_seconds, parse_iso_seconds, UtcInstant};
 use pm_infra::ctx::Ctx;
 use pm_infra::delegate_config::{resolve_delegate, Resolved};
@@ -46,8 +47,9 @@ pub(crate) fn cmd_list(ctx: &Ctx, json: bool) -> Result<Exit, PmError> {
     let task = caller(&ctx.home, ctx.env)?.map(|row| row.task);
     let rows: Vec<&SessionRow> = records.sessions.iter().filter(|row| task.as_ref().is_none_or(|task| row.task == *task)).collect();
     let shown = observe(ctx, &records, &rows)?;
+    let waiting: Vec<(&Lease, &Waiting)> = records.leases.iter().filter(|lease| task.as_ref().is_none_or(|task| lease.session == *task)).filter_map(|lease| Some((lease, lease.waiting.as_ref()?))).collect();
     if json {
-        ctx.out.machine_line(&dumps(&document(ctx, &shown)?, JsonLayout::OneLine));
+        ctx.out.machine_line(&dumps(&document(ctx, &shown, &waiting)?, JsonLayout::OneLine));
         return Ok(Exit::Success);
     }
     let mut tasks: Vec<&str> = rows.iter().map(|row| row.task.as_str()).collect();
@@ -64,6 +66,9 @@ pub(crate) fn cmd_list(ctx: &Ctx, json: bool) -> Result<Exit, PmError> {
         for line in table(ctx, &rows)? {
             ctx.out.line(&line);
         }
+    }
+    for (lease, waiting) in &waiting {
+        ctx.out.line(&format!("전체 시험을 기다리는 리뷰: {} → {} ({}, {} 부터)", waiting.cluster, waiting.name, lease.slot, waiting.since));
     }
     Ok(Exit::Success)
 }
@@ -257,9 +262,10 @@ fn local_iso(ctx: &Ctx, at: SystemTime) -> Result<Option<String>, EngineError> {
     Ok(Some(iso_seconds(at, ctx.clock.local_offset(at)?)))
 }
 
-fn document(ctx: &Ctx, shown: &[Shown]) -> Result<JValue, PmError> {
+fn document(ctx: &Ctx, shown: &[Shown], waiting: &[(&Lease, &Waiting)]) -> Result<JValue, PmError> {
     let sessions = shown.iter().map(|shown| session(ctx, shown)).collect::<Result<Vec<_>, _>>()?;
-    Ok(object(vec![("schema", JValue::Int(SCHEMA)), ("sessions", JValue::Arr(sessions))]))
+    let waiting = waiting.iter().map(|(lease, waiting)| object(vec![("slot", text(Some(&lease.slot))), ("cluster", text(Some(&waiting.cluster))), ("name", text(Some(&waiting.name))), ("since", text(Some(&waiting.since)))])).collect();
+    Ok(object(vec![("schema", JValue::Int(SCHEMA)), ("sessions", JValue::Arr(sessions)), ("waiting", JValue::Arr(waiting))]))
 }
 
 fn session(ctx: &Ctx, shown: &Shown) -> Result<JValue, PmError> {

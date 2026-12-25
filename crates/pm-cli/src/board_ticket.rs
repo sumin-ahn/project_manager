@@ -6,9 +6,8 @@
 use crate::cli::{BlockArgs, ClaimArgs, CompleteArgs, DiscardArgs, ReopenArgs, UnblockArgs, UnclaimArgs};
 use crate::record::record;
 use crate::task_args::{actor_session_override, claim_head_rev, execution_actor, frontmatter_with_claimed_rev, task_required};
-use pm_core::cluster_rules::{cluster_id_for_name, new_cluster_fm, CLUSTER_ID_PREFIX};
+use pm_core::cluster_rules::{new_cluster_fm, CLUSTER_ID_PREFIX};
 use pm_core::completion_rules::{dod_open_items, log_mentions};
-use pm_core::design_rules::design_issues;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::review_state::{review_completion_problem, review_engine_error, review_resolution_input_problem};
 use pm_core::round_rules::{PROBLEM_DUPLICATE, PROBLEM_GAP};
@@ -24,12 +23,12 @@ use pm_infra::round_maintenance::discard_round_pending_notice;
 use pm_infra::stores::{load_rounds, verify_rounds, RoundsLoadError};
 use pm_infra::ticket_access::ticket_ownership;
 use pm_infra::ticket_store::{
-    cluster_of_record, find_ticket_exact, find_ticket_for_mutation, load_cluster, move_ticket_edit, read_ticket, write_cluster, write_ticket,
+    cluster_of_record, find_ticket_exact, find_ticket_for_mutation, move_ticket_edit, read_ticket, write_cluster, write_ticket,
     FindTicketError,
 };
 use pm_pycompat::pyfmt::{py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// unclaim 이 받는 출발 상태.
 const UNCLAIM_SOURCE_STATUSES: [&str; 2] = ["claimed", "blocked"];
@@ -112,7 +111,7 @@ pub(crate) fn cmd_claim(ctx: &Ctx, args: &ClaimArgs) -> Result<Exit, PmError> {
     record(ctx, Place::Board, &mut |ctx, edits| claim_plan(ctx, edits, &args.id, &assignee, &claimed_rev))
 }
 
-/// claim 의 확인(상태, 의존, 설계, 원격에 있음)과 이동.
+/// claim 의 확인과 이동.
 fn claim_plan(ctx: &Ctx, edits: &mut Edits, id: &str, assignee: &str, claimed_rev: &str) -> Result<Planned<String>, PmError> {
     let (status, path) = match find(ctx, id)? {
         Ok(found) => found,
@@ -121,36 +120,40 @@ fn claim_plan(ctx: &Ctx, edits: &mut Edits, id: &str, assignee: &str, claimed_re
     if status != "open" {
         return Ok(Planned::Stop(reject_line(ctx, &format!("cannot claim {id}: currently in {status}/"))));
     }
-    let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
-    for dep in dependency_ids(&fm)? {
+    let (fm, _) = read_ticket(edits, &ctx.home, &path)?;
+    let problems = claim_problems(ctx, id, &fm)?;
+    if !problems.is_empty() {
+        return Ok(Planned::Stop(reject_line(ctx, &problems.join("\n"))));
+    }
+    claim_edit(ctx, edits, &path, assignee, claimed_rev)?;
+    Ok(Planned::Go { message: format!("claim {id}"), done: format!("claimed {id} as {assignee}") })
+}
+
+/// 잡을 수 없는 까닭들. 끝나지 않은 선행 티켓, 원격에 없는 티켓. `pm session assign` 도 쓴다.
+pub(crate) fn claim_problems(ctx: &Ctx, id: &str, fm: &Value) -> Result<Vec<String>, PmError> {
+    let mut problems = Vec::new();
+    for dep in dependency_ids(fm)? {
         // 의존 티켓도 정확 일치만 — 다른 티켓의 done 으로 통과 조건이 열리면 안 된다.
-        let dep_status = match find_ticket_for_mutation(&ctx.home, &dep) {
-            Ok((dep_status, _)) => dep_status,
-            Err(FindTicketError::NotFound(_)) => {
-                return Ok(Planned::Stop(reject_line(ctx, &format!("dependency {dep} not found"))));
-            }
-            Err(FindTicketError::Duplicate(message)) => return Ok(Planned::Stop(reject_line(ctx, &message))),
+        match find_ticket_for_mutation(&ctx.home, &dep) {
+            Ok((status, _)) if status == "done" => {}
+            Ok((status, _)) => problems.push(format!("dependency {dep} is {status}/, not done")),
+            Err(FindTicketError::NotFound(_)) => problems.push(format!("dependency {dep} not found")),
+            Err(FindTicketError::Duplicate(message)) => problems.push(message),
             Err(FindTicketError::Engine(error)) => return Err(error.into()),
-        };
-        if dep_status != "done" {
-            return Ok(Planned::Stop(reject_line(ctx, &format!("dependency {dep} is {dep_status}/, not done"))));
         }
     }
-    let verdict = design_issues(id, &body, fm.get("design").unwrap_or(&Value::Null));
-    if let Some((_, _, reason)) = verdict.first() {
-        ctx.out.err_line(&format!("cannot claim {id}: 설계 단계 미완 — {reason}"));
-        ctx.out.err_line("  → 설계 절(경계 실측·불변식·표면 상한·테스트 전략)을 채우고 설계 검토를 마친 뒤 frontmatter 를 승격하라.");
-        return Ok(Planned::Stop(Exit::Rejected));
-    }
-    if let Err(refusal) = require_shared_ticket(ctx, id)? {
-        return Ok(Planned::Stop(reject_line(ctx, &refusal)));
-    }
+    problems.extend(require_shared_ticket(ctx, id)?.err());
+    Ok(problems)
+}
+
+/// 열린 티켓 `path` 를 잡은 것으로 옮긴다. 새 경로다.
+pub(crate) fn claim_edit(ctx: &Ctx, edits: &mut Edits, path: &Path, assignee: &str, claimed_rev: &str) -> Result<PathBuf, PmError> {
+    let (mut fm, body) = read_ticket(edits, &ctx.home, path)?;
     set_key(&mut fm, "status", text("claimed"));
     set_key(&mut fm, "claimed_by", text(assignee));
     set_key(&mut fm, "claimed_at", text(&now_utc(ctx.clock)));
     let fm = frontmatter_with_claimed_rev(fm, claimed_rev);
-    move_ticket_edit(edits, &path, "claimed", &fm, &body)?;
-    Ok(Planned::Go { message: format!("claim {id}"), done: format!("claimed {id} as {assignee}") })
+    move_ticket_edit(edits, path, "claimed", &fm, &body)
 }
 
 // ── complete ────────────────────────────────────────────────────────────
@@ -200,54 +203,34 @@ fn log_text(ctx: &Ctx) -> Result<String, PmError> {
     }
 }
 
-/// `_complete_check` — done 을 막는 사유 목록(비면 통과).
-fn complete_check(ctx: &Ctx, args: &CompleteArgs, body: &str, spec_text: &str) -> Result<Vec<String>, PmError> {
+/// `complete` 의 선택지로 넘길 수 있는 확인. log 의 언급, 시험의 통과.
+fn waivable_problems(ctx: &Ctx, args: &CompleteArgs) -> Result<Vec<String>, PmError> {
     let tid = args.id.as_str();
     let mut problems = Vec::new();
-    if !args.allow_missing_log {
-        if !log_mentions(&log_text(ctx)?, tid) {
-            let log = wiki_dir(&ctx.home).join("log").join("current.md");
-            problems.push(format!(
-                "no log/current.md entry mentions {tid} — append one to {} (or pass --allow-missing-log)",
-                rel_to_repo(&ctx.home, &log)
-            ));
-        }
+    if !args.allow_missing_log && !log_mentions(&log_text(ctx)?, tid) {
+        let log = wiki_dir(&ctx.home).join("log").join("current.md");
+        problems.push(format!(
+            "no log/current.md entry mentions {tid} — append one to {} (or pass --allow-missing-log)",
+            rel_to_repo(&ctx.home, &log)
+        ));
     }
     if !(args.tests_pass || args.allow_untested) {
         problems.push(
-            "verification not confirmed — close the ticket through pm finish --cluster (its verify step passes --tests-pass), or pass --allow-untested for a verification-irrelevant ticket"
+            "verification not confirmed — close the ticket through pm finish --cluster, or pass --tests-pass (--allow-untested for a verification-irrelevant ticket)"
                 .to_string(),
         );
     }
-    problems.extend(dod_open_items(body));
+    Ok(problems)
+}
+
+/// 완료를 막는 까닭들. 완료 조건, 라운드, 남은 리뷰 지적. 종결도 쓴다.
+pub(crate) fn complete_problems(ctx: &Ctx, tid: &str, body: &str, spec_text: &str) -> Result<Vec<String>, PmError> {
+    let mut problems = dod_open_items(body);
     problems.extend(round_completion_problems(ctx, tid)?);
     if let Some(problem) = review_completion(ctx, tid, spec_text)? {
         problems.push(problem);
     }
     Ok(problems)
-}
-
-/// 묶음 연결 확인과 `--cluster-close` 의 closing 확인 — 거절 사유.
-fn binding_problem(ctx: &Ctx, args: &CompleteArgs, fm: &Value) -> Result<Option<String>, PmError> {
-    let binding = args.cluster_close.as_deref();
-    let problem = cluster_complete_binding_problem(&ctx.home, ctx.out, &args.id, fm, binding)?;
-    if problem.is_some() {
-        return Ok(problem);
-    }
-    let Some(binding) = binding else { return Ok(None) };
-    let Some(record) = load_cluster(&ctx.home, binding, ctx.out)? else { return Ok(None) };
-    let status = match record.get("status") {
-        Some(value) if value.truthy() => py_strip(&py_str(value)).to_string(),
-        _ => String::new(),
-    };
-    if status == "closing" {
-        return Ok(None);
-    }
-    let owner = cluster_id_for_name(binding);
-    let shown = record.get("status").map(py_str).unwrap_or_else(|| "None".to_string());
-    Ok(Some(format!(
-        "묶음 멤버의 완료는 종결 파이프라인 안에서만 한다 — {owner} 묶음 기록이 종결 중(closing)이 아니다(현재 {shown}). `pm finish --cluster {owner}` 로 닫아라"
-    )))
 }
 
 /// `cmd_complete`.
@@ -262,14 +245,15 @@ pub(crate) fn cmd_complete(ctx: &Ctx, args: &CompleteArgs) -> Result<Exit, PmErr
             return Ok(Planned::Stop(reject_line(ctx, &format!("cannot complete {id}: in {status}/, must be claimed"))));
         }
         let spec_text = read_text_keep_newlines(&path).map_err(fs_error)?;
-        let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
-        if let Some(problem) = binding_problem(ctx, args, &fm)? {
+        let (fm, body) = read_ticket(edits, &ctx.home, &path)?;
+        if let Some(problem) = cluster_complete_binding_problem(&ctx.home, ctx.out, id, &fm, None)? {
             return Ok(Planned::Stop(reject_line(ctx, &format!("cannot complete {id}: {problem}"))));
         }
         if let Some(exit) = ownership_problem(ctx, "complete", id, &fm, args.task.as_deref())? {
             return Ok(Planned::Stop(exit));
         }
-        let problems = complete_check(ctx, args, &body, &spec_text)?;
+        let mut problems = waivable_problems(ctx, args)?;
+        problems.extend(complete_problems(ctx, id, &body, &spec_text)?);
         if !problems.is_empty() {
             ctx.out.err_line(&format!("cannot complete {id}: sync check failed —"));
             for problem in problems {
@@ -277,11 +261,17 @@ pub(crate) fn cmd_complete(ctx: &Ctx, args: &CompleteArgs) -> Result<Exit, PmErr
             }
             return Ok(Planned::Stop(Exit::Rejected));
         }
-        set_key(&mut fm, "status", text("done"));
-        set_key(&mut fm, "completed_at", text(&now_utc(ctx.clock)));
-        move_ticket_edit(edits, &path, "done", &fm, &body)?;
+        complete_edit(ctx, edits, &path)?;
         Ok(Planned::Go { message: format!("complete {id}"), done: format!("completed {id}") })
     })
+}
+
+/// 잡은 티켓 `path` 를 끝난 것으로 옮긴다.
+pub(crate) fn complete_edit(ctx: &Ctx, edits: &mut Edits, path: &Path) -> Result<PathBuf, PmError> {
+    let (mut fm, body) = read_ticket(edits, &ctx.home, path)?;
+    set_key(&mut fm, "status", text("done"));
+    set_key(&mut fm, "completed_at", text(&now_utc(ctx.clock)));
+    move_ticket_edit(edits, path, "done", &fm, &body)
 }
 
 // ── block · unclaim · unblock ──────────────────────────────────────────

@@ -1,6 +1,6 @@
 ---
 name: pm-cluster-finish
-description: "묶음 종결(close) — pm finish 고정 7단계 wrapper: 확인 생성·리뷰 집계 티켓 처분 → 묶음 검증 → 티켓별 완료 기록 → 슬롯 커밋 → 재배치 → 머지 → board·포인터 커밋. 슬롯은 반납하지 않는다. 막는 조건은 첫 부작용 앞 선검사가 전건 보고. 재실행이 곧 재개. 모듈 판정·비고·log/current.md 서술은 PM 손. Triggers: 'T-NNNN 완료', '묶음 종결', 'ticket 정리', 'finish', 'pm-cluster-finish'."
+description: "묶음 종결(close) — pm finish 고정 6단계 wrapper: 리뷰 지적의 처분 → 재배치 → 전체 시험 → 합치기 → 완료 기록 → PM 홈 커밋. 슬롯은 반납하지 않는다. 막는 조건은 첫 부작용 앞 선검사가 전건 보고. 재실행이 곧 재개. 모듈 판정·비고·log/current.md 서술은 PM 손. Triggers: 'T-NNNN 완료', '묶음 종결', 'ticket 정리', 'finish', 'pm-cluster-finish'."
 audience: pm-internal
 ---
 
@@ -18,15 +18,15 @@ audience: pm-internal
 
 ```bash
 # 전제: /pm-cluster-claim 의 switch 를 마쳤다(코드 변경이 없어도). 안 했으면 작업 트리 해소에서 rc 1
-# 묶음 종결 — 고정 7단계
+# 묶음 종결 — 고정 6단계
 pm finish --cluster C-<ticket-group> --task <task>   # cluster new 로 선언한 묶음 (발행이 만든 C-T-NNNN 은 종결 대상이 아니다)
 # 티켓 표기도 같은 경로다 — 그 티켓이 속한 묶음 전체를 종결한다(크기 1이면 티켓 하나)
 pm finish T-NNNN --task <task>
 ```
 
 - **`pm board complete`를 직접 실행하지 않는다.** cluster 멤버의 direct complete는 엔진이
-  첫 write 전에 거부한다. `ticket done`·`cluster closed`는 서로 다른 상태이며,
-  정상 7단계가 두 상태를 각각 관측·기록한다.
+  첫 write 전에 거부한다. `ticket done`과 `cluster closed`는 종결이
+  합친 뒤 board 커밋 하나로 적는다.
 - **종결은 슬롯을 반납하지 않는다.** 코드 합치기·완료 표시·board 정리만 한다. 슬롯 반납은
   task 종료(`pm config task end`)나 사용자 반납(`pm config release`) 때만 한다.
 - 살아 있는 멤버의 작업 트리는 명시해 연결한 묶음 `branch`를 체크아웃한 작업 트리 하나다.
@@ -37,15 +37,15 @@ pm finish T-NNNN --task <task>
   task가 슬롯을 몇 개 보유했는지는 작업 트리 선택에 사용하지 않는다.
 - **완료 기록 단위는 묶음 하나다.** 티켓 ID 를 준 호출도 그 티켓의 묶음으로 해소해 같은 파이프라인을
   탄다(티켓당 별도 코드 경로 0). 묶음을 선언하지 않은 티켓은 board 가 크기 1 묶음으로 다룬다.
-  멤버 중 final-fix 확인 입력이나 완료 조건이 덜 채워진 티켓이 있으면(DoD 미체크 · `touches` 밖 변경 ·
-  리뷰 라운드 부재, 단 tier pm-direct 이고 리뷰 라운드 0개면 리뷰 없이 진행) **선검사가 첫 부작용 전에
+  멤버 중 final-fix 확인 입력이나 완료 조건이 덜 채워진 티켓이 있으면(DoD 미체크 · 슬롯의 커밋하지 않은 변경 ·
+  끝나지 않은 일 · 구현 리뷰 부재, 단 tier pm-direct 이고 리뷰 라운드 0개면 리뷰 없이 진행) **선검사가 첫 부작용 전에
   전건을 번호와 함께 보고하고 멈춘다** — 그 실행은 board·git·위임 어디에도 손대지 않는다.
-- **재실행이 곧 재개다.** 각 단계는 자기 부작용이 이미 있는지 관측해서 건너뛴다(티켓이 done 인가 ·
-  커밋할 변경이 남았나 · 통합 브랜치의 조상인가). 실패 지점을 고치고 같은
+- **재실행이 곧 재개다.** 각 단계는 자기 부작용이 이미 있는지 관측해서 건너뛴다(통합 브랜치의
+  조상인가 · 통과한 시험의 기록이 있나 · 티켓이 done 인가). 실패 지점을 고치고 같은
   커맨드를 다시 부르면 끝난 단계는 반복하지 않는다.
 - **`--task <task>`** (필수): 종결의 정체성이다(log 머리말 `(task:이름)`·멤버 `claimed_by` 소유 대조). 없으면 첫 쓰기 전에 usage error(rc 2)로 멈춘다 — cwd·단일 활성 task 에서 유도하지 않는다. 작업 트리는 task 대여에서 고르지 않고 묶음 브랜치로 찾는다.
-- **묶음 검증**: 묶음 작업 트리의 검증 방법(`pm config verify`)대로 묶음당 한 번 검증한다. 정하지 않음은 선검사에서 멈추고, `none` 은 건너뛰고, `command:` 는 실행해 rc 가 0 이 아니면 완료 기록 전에 멈춘다.
-- **`--dry-run`**: 편집·board·git 없이 어느 단계가 무엇을 할지만 출력한다. 묶음 검증 명령은 실제로 실행한다(`command:` 값이면 그 명령이 돈다). 처음 도는 묶음은 switch 를 마친 뒤
+- **전체 시험**: 재배치한 내용을 검증 방법(`pm config verify`)대로 돌린다. 같은 내용의 통과한 기록이 있으면 돌리지 않는다. 정하지 않음은 선검사에서 멈추고, `none` 은 "시험 없음" 을 알리고 넘어가며, 실패하면 합치지 않고 멈춘다(티켓과 묶음은 그대로).
+- **`--dry-run`**: 편집·board·git·시험 없이 어느 단계가 무엇을 할지만 출력한다. 처음 도는 묶음은 switch 를 마친 뒤
   이걸 먼저 본다(switch 전이면 실제 종결과 같이 작업 트리 해소에서 rc 1).
 - **log entry는 티켓당 하나다.** 증거가 이미 확정됐으면 `| [[T-NNNN]] —` heading의 실제 entry를
   종결 전에 선작성한다(엔진이 감지해 skeleton을 건너뜀). 아니면 종결이 만든 skeleton을 종결 직후

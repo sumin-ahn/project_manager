@@ -13,6 +13,7 @@ use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub const TASK: &str = "main";
@@ -24,7 +25,8 @@ pub const PM_SESSION: &str = "99990000-0000-4000-8000-000000000001";
 const HOME_IGNORE: &str = ".project_manager/.local/\nwork/\n.repos/\n.project_manager/board/\n";
 const CONF: &str = "delegate.developer.harness=claude\ndelegate.developer.model=sonnet\ndelegate.developer.reasoning=high\n\
 delegate.developer.hard.harness=claude\ndelegate.developer.hard.model=opus\ndelegate.developer.hard.reasoning=high\n\
-delegate.code-reviewer.harness=claude\ndelegate.code-reviewer.model=fable\n";
+delegate.code-reviewer.harness=claude\ndelegate.code-reviewer.model=fable\n\
+delegate.architect.harness=claude\ndelegate.architect.model=opus\ndelegate.researcher.harness=claude\ndelegate.researcher.model=sonnet\n";
 /// 시험이 연 Codex, OpenCode, agy PM 의 번호.
 pub const CODEX_PM: &str = "019c0de0-9999-7000-8000-000000000001";
 pub const OPENCODE_PM: &str = "ses_pm0000000000000000000001";
@@ -77,6 +79,8 @@ pub struct SessionLab {
     pub pm_session: &'static str,
     /// 지켜보는 프로세스의 잠금. 시험이 쥐고 있으면 `pm` 이 그 프로세스를 띄우지 않아 결과가 시간에 기대지 않는다.
     watch_locks: Vec<std::fs::File>,
+    /// 전체 시험을 돌리는 프로세스의 잠금. 같은 까닭으로 쥐고 있다가 `watch_tests` 가 놓는다.
+    tests_lock: Mutex<Option<std::fs::File>>,
 }
 
 /// 잠금을 미리 쥐어 두는 등록 번호의 끝. 한 시험이 만드는 세션보다 많다.
@@ -205,6 +209,15 @@ impl Drop for Waiting {
     }
 }
 
+const TESTS_LOCK: &str = ".project_manager/.local/slot-locks/shop_1.tests.lock";
+
+fn locked(path: &Path) -> std::fs::File {
+    write(path, "");
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.lock().unwrap();
+    file
+}
+
 pub fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
@@ -280,21 +293,15 @@ impl SessionLab {
         let (bin, state) = (slots.tmp.0.join("fake-bin"), slots.tmp.0.join("fake-state"));
         install(&bin, &state, fake_harness_exe());
         write(&state.join("session-mode"), "");
-        let locked = |id: u64| {
-            let path = home.join(format!(".project_manager/.local/sessions/{id}.watch.lock"));
-            write(&path, "");
-            let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-            file.lock().unwrap();
-            file
-        };
-        let watch_locks = (1..=LOCKED_IDS).map(locked).collect();
+        let watch_locks = (1..=LOCKED_IDS).map(|id| locked(&home.join(format!(".project_manager/.local/sessions/{id}.watch.lock")))).collect();
+        let tests_lock = Mutex::new(Some(locked(&home.join(TESTS_LOCK))));
         let pm_session = match harness {
             "codex" => CODEX_PM,
             "opencode" => OPENCODE_PM,
             "agy" => AGY_PM,
             _ => PM_SESSION,
         };
-        let lab = SessionLab { slots, home, bin, state, permission: "auto", env: Vec::new(), pm_session, watch_locks };
+        let lab = SessionLab { slots, home, bin, state, permission: "auto", env: Vec::new(), pm_session, watch_locks, tests_lock };
         lab.slots.registered("shop");
         lab.slots.task(TASK);
         lab.pm(None, &["config", "verify", "shop", &format!("command: {PASSING_VERIFY}")]).ok();
@@ -311,6 +318,19 @@ impl SessionLab {
     /// 진짜 지켜보는 프로세스가 뜨게 한다.
     pub fn allow_watchers(&mut self) {
         self.watch_locks.clear();
+    }
+
+    /// 진짜 전체 시험의 프로세스가 뜨게 한다.
+    pub fn allow_tests(&self) {
+        *self.tests_lock.lock().unwrap() = None;
+    }
+
+    /// `pm session watch-tests` 를 끝까지 돌린다. 그동안만 잠금을 놓는다.
+    pub fn watch_tests(&self) -> ToolRun {
+        self.allow_tests();
+        let run = self.pm(None, &["session", "watch-tests", SLOT]);
+        *self.tests_lock.lock().unwrap() = Some(locked(&self.home.join(TESTS_LOCK)));
+        run
     }
 
     pub fn board(&self) -> PathBuf {
@@ -843,7 +863,7 @@ impl SessionLab {
     pub fn fill_round_with(&self, session: &str, rel: &str, words: &str, lessons: &[&str]) {
         let path = self.round(rel);
         let before = std::fs::read_to_string(&path).unwrap();
-        let answered = before.replace(LESSON_BLANK, &lessons.join("\n- "));
+        let answered = before.replace(LESSON_BLANK, &lessons.join("\n- ")).replace("<충족 근거>", "했다");
         let filled = match answered.split_once("\n## 배운 점") {
             Some((head, tail)) => format!("{head}\n{words}\n\n## 배운 점{tail}"),
             None => format!("{answered}\n{words}\n"),
@@ -854,7 +874,10 @@ impl SessionLab {
     /// 맡은 리뷰 라운드를 쓴다. 머리 줄은 남긴다. `findings` 는 지적 번호들이고 비면 통과다.
     pub fn write_review(&self, session: &str, rel: &str, findings: &[&str], resolved: &[&str]) {
         let path = self.round(rel);
-        let head = std::fs::read_to_string(&path).unwrap().lines().next().unwrap().to_string();
+        let form = std::fs::read_to_string(&path).unwrap();
+        let head = form.lines().next().unwrap().to_string();
+        let answers: String = form.lines().filter(|line| line.ends_with(": <충족|미충족>, <근거>") || line.ends_with(": 충족, 봤다")).map(|line| format!("{}\n", line.replace("<충족|미충족>, <근거>", "충족, 봤다"))).collect();
+        let answers = if answers.is_empty() { answers } else { format!("## 완료 조건\n{answers}\n") };
         let rows: Vec<String> = findings
             .iter()
             .map(|id| {
@@ -866,7 +889,7 @@ impl SessionLab {
         let confirmed: Vec<String> = resolved.iter().map(|id| format!(r#"{{"id": "{id}", "status": "resolved", "evidence": "다시 봄"}}"#)).collect();
         let (verdict, must_fix) = if findings.is_empty() { ("통과", "없음".to_string()) } else { ("반려", findings.join(", ")) };
         let body = format!(
-            "{head}\n\n## must-fix\n- {must_fix}\n\n## 판정\n판정: {verdict}\n\n```pm-review-v1\n{{\"version\": 3, \"findings\": [{}], \"confirmations\": [{}]}}\n```\n",
+            "{head}\n\n{answers}## must-fix\n- {must_fix}\n\n## 판정\n판정: {verdict}\n\n```pm-review-v1\n{{\"version\": 3, \"findings\": [{}], \"confirmations\": [{}]}}\n```\n",
             rows.join(", "),
             confirmed.join(", ")
         );
@@ -876,6 +899,10 @@ impl SessionLab {
     /// 리뷰를 맡기고, 뜬 세션이 등록한다. 그 세션의 번호다.
     pub fn assigned_review(&self, target: &str) -> String {
         self.shell(self.pm_session, &format!("pm session assign code-reviewer {target} '전체를 본다'")).ok();
+        // 모듈의 시험만 돌린 제출이면 전체 시험이 먼저다.
+        if self.records().leases.iter().any(|lease| lease.waiting.is_some()) {
+            self.watch_tests().ok();
+        }
         let session = self.row("code-reviewer").session;
         if session.is_empty() {
             let launched = self.launched();

@@ -830,25 +830,6 @@ fn prepare_review_over_a_seed_developer_round_is_loud() {
     assert!(silent.value.unwrap().path.parent().unwrap().join("rounds/02-developer.md").is_file());
 }
 
-/// developer 준비의 설계 근거 — 머리말 `design: done` 이 없고 architect 라운드가 빈 양식뿐이면 거절, 돌려받은 뒤 통과. architect 준비는
-/// 설계 근거를 보지 않는다(Python `test_design_check_rejects_a_seed_only_architect_round_then_passes_after_collect`,
-/// `test_design_check_passes_after_a_collected_architect_round`, `test_design_check_does_not_apply_to_non_developer_roles`,
-/// `test_design_check_rejects_when_no_evidence_is_on_record`).
-#[test]
-fn prepare_developer_needs_design_evidence() {
-    let flow = Flow::pool("design");
-    let spec = flow.board.join("tickets/open/T-0001-t.md");
-    std::fs::write(&spec, spec_text("T-0001", "open").replace("design: done", "design: required")).unwrap();
-    let architect = flow.prepare("T-0001", "architect").value.unwrap();
-    let before = flow.state();
-    let refused = refusal(flow.prepare("T-0001", "developer").value);
-    assert!(refused.starts_with("developer 라운드 준비 거부 — "), "{refused}");
-    assert_eq!(flow.state(), before);
-    flow.fill(&architect.path, "\n설계 산출.\n");
-    flow.collect(&architect.path).value.unwrap();
-    assert_eq!(flow.prepare("T-0001", "developer").value.unwrap().ordinal, 2);
-}
-
 /// 다시 연 developer 라운드는 같은 파일로 돌려받고 슬롯 커밋을 만든다(Python `test_a_reopened_developer_round_collects_into_the_same_file`).
 #[test]
 fn collect_reopened_developer_round_into_the_same_file() {
@@ -1139,69 +1120,6 @@ fn collect_cluster_ignores_a_smuggled_seat() {
     assert_eq!(outcomes.iter().map(|item| item.ticket.as_str()).collect::<Vec<_>>(), ["T-0001"]);
     assert!(!flow.rounds_dir("T-9999").exists());
     assert!(refusal(flow.collect(&smuggled).value).starts_with("위임 라운드 기록에 준비 기록 없음: "));
-}
-
-/// developer 준비의 설계 근거 표 — 근거 ②(`design: done` 과 채운 설계 절)는 architect 빈 양식만 있어도 통과, 묶음 architect 라운드를
-/// 돌려받으면 멤버마다 근거, 폐지한 면제 값은 architect 를 돌려받았어도 인식 불가 거절, 머리말을 읽지 못하면 묶음 해소에서 읽기
-/// 오류(D3)다(Python `test_cluster_architect_round_satisfies_the_per_ticket_design_check`, `test_design_check_passes_with_done_and_a_filled_design_section`,
-/// `test_design_check_rejects_the_abolished_exemption_value`, `test_design_check_rejects_the_abolished_exemption_value_in_both_shapes`,
-/// `test_design_check_rejects_unparseable_design_scalar_without_crashing`, `test_design_check_rejects_malformed_frontmatter_even_with_a_collected_architect_round`,
-/// `test_design_check_rejects_invalid_design_even_with_a_collected_architect_round`).
-#[test]
-fn prepare_developer_design_evidence_table() {
-    // 근거 ②: 이 홈의 명세가 그 꼴이다.
-    let flow = Flow::pool("design-done");
-    flow.prepare("T-0001", "architect").value.unwrap();
-    assert_eq!(flow.prepare("T-0001", "developer").value.unwrap().board_path.file_name().unwrap(), "02-developer.md");
-
-    // 묶음 architect 라운드가 멤버마다 근거가 된다.
-    let flow = Flow::pool("design-cluster");
-    for ticket in ["T-0001", "T-0002"] {
-        let spec = flow.board.join("tickets/open").join(format!("{ticket}-t.md"));
-        std::fs::write(&spec, spec_text(ticket, "open").replace("design: done", "design: required")).unwrap();
-        assert!(refusal(flow.prepare(ticket, "developer").value).contains("다음 라운드는 architect 인데 developer 을 요청했습니다"));
-    }
-    let members = ["T-0001".to_string(), "T-0002".to_string()];
-    let plan = flow
-        .call(None, |ctx| {
-            let cwd = CopyCwd::resolve(ctx, &flow.tree)?;
-            prepare_cluster_copy(ctx, "C-gen", Some(&members), &PrepareRequest { role: "architect", cwd: &cwd, owner_pid: None, reopen_ordinal: None })
-        })
-        .value
-        .unwrap();
-    assert!(refusal(flow.prepare("T-0001", "developer").value).starts_with("developer 라운드 준비 거부 — "));
-    for round in &plan.rounds {
-        flow.fill(&round.path, &format!("\n## 경계 실측\n- {} 실측\n", round.ticket));
-    }
-    flow.call(None, |ctx| collect_cluster_copy(ctx, &plan.run_dir, &CopyCwd::resolve(ctx, &flow.tree)?)).value.unwrap();
-    for ticket in ["T-0001", "T-0002"] {
-        assert_eq!(flow.prepare(ticket, "developer").value.unwrap().board_path.file_name().unwrap(), "02-developer.md");
-    }
-
-    // 폐지한 면제 값과 읽지 못하는 머리말 — architect 를 돌려받기 전·후 모두.
-    let cases = [
-        ("design: 'waived: 검증 스코프 밖'", "design 값 인식 불가"),
-        ("design: waived", "design 값 인식 불가"),
-        ("design: 'waived: 리뷰 상한 초과'", "design 값 인식 불가"),
-        ("design: waived: 인용 없는 콜론 스칼라", "PM 홈 티켓 머리말 읽기 실패: "),
-    ];
-    for (line, expected) in cases {
-        for collected in [false, true] {
-            let flow = Flow::pool("design-bad");
-            let architect = flow.prepare("T-0001", "architect").value.unwrap();
-            if collected {
-                flow.fill(&architect.path, "\n설계.\n");
-                flow.collect(&architect.path).value.unwrap();
-            }
-            let spec = flow.board.join("tickets/open/T-0001-t.md");
-            std::fs::write(&spec, spec_text("T-0001", "open").replace("design: done", line)).unwrap();
-            let rows = flow.records().len();
-            let error = refusal(flow.prepare("T-0001", "developer").value);
-            assert!(error.contains(expected), "{line} collected={collected}: {error}");
-            assert_eq!(flow.records().len(), rows);
-            assert_eq!(flow.round_names("T-0001"), ["01-architect.md"]);
-        }
-    }
 }
 
 /// 리뷰 빈 양식 — 같은 역할의 앞 라운드가 없으면 확인 자리표시 `F-NNN`, 다른 역할 라운드 산문의 ID 는 다음 번호를 밀어 올리고 그

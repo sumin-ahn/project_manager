@@ -7,7 +7,6 @@
 use pm_core::home::Home;
 use pm_infra::clock::SystemClock;
 use pm_infra::raw_output::{finish_raw_record, start_raw_record, RawFinish, RawStart, RAW_RECORD_FILENAME};
-use pm_infra::regression_store::write_regression_flag;
 use pm_infra::review_rounds::write_records;
 use pm_infra::round_store::reserve_round;
 use pm_pycompat::pyjson::{loads, JValue};
@@ -151,10 +150,9 @@ fn child_relative_paths() {
     finish_raw_record(&record, &id, &finish, &SystemClock).unwrap();
     let rounds = JValue::Obj(vec![("T-1".into(), JValue::Obj(vec![("count".into(), JValue::Int(1))]))]);
     write_records(&folder.join("review_rounds.json"), &rounds).unwrap();
-    write_regression_flag(&folder.join("regression.json"), &JValue::Obj(vec![("rc".into(), JValue::Int(0))])).unwrap();
 }
 
-/// 기록 경로가 상대 경로여도(현재 폴더 기준) 쓰기 다섯 길이 panic 없이 쓰고 `.tmp` 를 남기지 않는다(Python 판과 같다).
+/// 기록 경로가 상대 경로여도(현재 폴더 기준) 쓰기 네 길이 panic 없이 쓰고 `.tmp` 를 남기지 않는다(Python 판과 같다).
 #[test]
 fn relative_record_paths_are_written_without_panic() {
     let work = WorkDir::new("relative");
@@ -163,8 +161,7 @@ fn relative_record_paths_are_written_without_panic() {
     let folder = work.0.join(RELATIVE_DIR);
     let mut names: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     names.sort();
-    assert_eq!(names, ["raw_outputs.json", "raw_outputs.json.lock", "regression.json", "review_rounds.json"]);
-    assert_eq!(std::fs::read_to_string(folder.join("regression.json")).unwrap(), r#"{"rc": 0}"#);
+    assert_eq!(names, ["raw_outputs.json", "raw_outputs.json.lock", "review_rounds.json"]);
     assert_eq!(std::fs::read_to_string(folder.join("review_rounds.json")).unwrap(), "{\n  \"T-1\": {\n    \"count\": 1\n  }\n}");
     let Some(JValue::Arr(rows)) = loads(&std::fs::read_to_string(folder.join(RAW_RECORD_FILENAME)).unwrap()).unwrap().get("records").cloned() else { panic!("records 없음") };
     assert_eq!(rows.len(), 1);

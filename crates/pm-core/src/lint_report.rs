@@ -19,7 +19,7 @@ impl LintFinding {
 }
 
 /// `_ADVISORY_LINT_KINDS` — `lint --blocking` 의 종료 코드에 넣지 않는 종류(Python 표 그대로).
-pub const ADVISORY_LINT_KINDS: [&str; 37] = [
+pub const ADVISORY_LINT_KINDS: [&str; 36] = [
     "status-done-accum",
     "unstable-ref-advice",
     "scope-advice",
@@ -40,7 +40,6 @@ pub const ADVISORY_LINT_KINDS: [&str; 37] = [
     "areas-duplicate-repo",
     "areas-merge-union",
     "delegate-same-model",
-    "design-pending",
     "design-estimate",
     "codex-delegate-matcher-miss",
     "open-claimed-contradiction",
