@@ -291,9 +291,9 @@ fn a_confirmation_covers_what_was_shown() {
 
     let (_, ask) = rig.ready();
     rig.confirms(&ask);
-    rig.lab.pm(None, &["config", "verify", "shop", "--release", "env fake-release"]).ok();
+    rig.lab.pm(None, &["config", "verify", "shop", "--release", "cd . && fake-release"]).ok();
     let changed = rig.pm(GO).exits(1);
-    assert!(changed.contains("앞에 보인 것과 다르다") && changed.contains("env fake-release publish v1.0.0"), "{changed}");
+    assert!(changed.contains("앞에 보인 것과 다르다") && changed.contains("cd . && fake-release publish v1.0.0"), "{changed}");
     assert_eq!((rig.tag(), rig.count("publish v1.0.0")), (None, 0));
     rig.confirms(&changed);
     rig.pm(GO).ok();

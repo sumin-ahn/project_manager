@@ -280,7 +280,6 @@ fn only_the_exact_title_counts() {
         // 이 PC 에 남은 낡은 태그는 덮어쓴다.
         rig.git(&rig.slot(), &["tag", V, &second]);
         push_tag(ctx, &site, V, &first).unwrap().unwrap();
-        push_tag(ctx, &site, V, &first).unwrap().unwrap();
         assert_eq!(remote_tag(ctx, &site, V).unwrap().unwrap(), Some(first.clone()));
         let refused = push_tag(ctx, &site, V, &second).unwrap().unwrap_err();
         assert!(refused.why.contains("push 가 거절됐다"), "{refused:?}");

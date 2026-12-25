@@ -82,7 +82,8 @@ fn the_pm_home_uses_the_candidate_first() {
     lab.second_generation();
     lab.state("pm.out", "pm v9.8.6 (0000000000000000000000000000000000000000)");
     assert_eq!(lab.run(&["prepare", V]).0, 0);
-    assert_eq!(lab.calls("pm"), ["--version".to_string(), format!("update --from {}", lab.repo.display())]);
+    let calls: Vec<String> = lab.calls("pm").iter().map(|line| line.replace('\\', "/")).collect();
+    assert_eq!(calls, ["--version".to_string(), format!("update --from {}", lab.repo.display()).replace('\\', "/")]);
     lab.state("pm.out", &format!("pm v9.8.6 ({})", lab.head()));
     assert_eq!(lab.run(&["prepare", V]).0, 0);
     assert_eq!(lab.calls("pm").len(), 3);
