@@ -22,7 +22,7 @@ pub const STATUS_DIRS: [&str; 6] = ["draft", "open", "claimed", "blocked", "done
 const CLEARED_PREFIXES: [&str; 6] = ["PM_", "CLAUDE_", "CODEX_", "OPENCODE", "ANTIGRAVITY", "GIT_"];
 const GIT_IDENTITY: [(&str, &str); 4] =
     [("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")];
-const GITCONFIG_TEXT: &str = "[core]\n\tautocrlf = false\n";
+const GITCONFIG_TEXT: &str = "[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n";
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 

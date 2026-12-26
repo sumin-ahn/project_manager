@@ -59,7 +59,7 @@ impl Lab {
         std::fs::create_dir_all(lab.root.join("state")).unwrap();
         std::fs::create_dir_all(&lab.repo).unwrap();
         std::fs::write(lab.home.join(".project_manager/install.json"), "{}").unwrap();
-        std::fs::write(lab.root.join(".gitconfig"), "[user]\n\tname = t\n\temail = t@example.invalid\n[core]\n\tautocrlf = false\n").unwrap();
+        std::fs::write(lab.root.join(".gitconfig"), "[user]\n\tname = t\n\temail = t@example.invalid\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n").unwrap();
         for name in ["gh", "pm", "curl"] {
             // 베끼면 쓰는 중인 파일이 다른 시험의 자식에게 물려져 띄우지 못할 때가 있다.
             std::fs::hard_link(tool(), lab.root.join("bin").join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).unwrap();

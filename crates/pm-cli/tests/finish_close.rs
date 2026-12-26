@@ -31,7 +31,7 @@ pub const CLUSTER_BRANCH: &str = "task/rc";
 pub const INTEGRATION: &str = "t1";
 pub const WORK_SLOT: &str = "work/code_1";
 pub const INTEGRATION_SLOT: &str = "work/code_2";
-const GITCONFIG_TEXT: &str = "[core]\n\tautocrlf = false\n";
+const GITCONFIG_TEXT: &str = "[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n";
 const STATUS_DIRS: [&str; 6] = ["draft", "open", "claimed", "blocked", "done", "discarded"];
 const HOME_IGNORE: &str = ".project_manager/.local/\n.project_manager/wiki/board.md\n.project_manager/local.conf\nwork/\n.repos/\n";
 const TITLES: [(&str, &str); 2] = [("T-0007", "종결 대상 하나"), ("T-0008", "종결 대상 둘")];

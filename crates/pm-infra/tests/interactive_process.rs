@@ -90,7 +90,7 @@ fn repository(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir.join("git-home")).unwrap();
     std::fs::write(
         dir.join("git-home").join(".gitconfig"),
-        "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n\tlongpaths = true\n[protocol \"file\"]\n\tallow = always\n",
+        "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n\tlongpaths = true\n[maintenance]\n\tauto = false\n[protocol \"file\"]\n\tallow = always\n",
     )
     .unwrap();
     let sub = dir.join("sub");

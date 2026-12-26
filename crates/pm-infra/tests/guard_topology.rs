@@ -119,7 +119,7 @@ impl Rig {
         // Windows 의 canonicalize 는 `\\?\` 꼴을 돌려주고 git 은 그 꼴의 경로(`-C`, 홈)를 읽지 못한다.
         let root = PathBuf::from(root.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
         std::fs::create_dir_all(root.join("git-home")).unwrap();
-        std::fs::write(root.join("git-home").join(".gitconfig"), "[user]\n\tname = t\n\temail = t@example.invalid\n[core]\n\tautocrlf = false\n").unwrap();
+        std::fs::write(root.join("git-home").join(".gitconfig"), "[user]\n\tname = t\n\temail = t@example.invalid\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n").unwrap();
         let env = isolated_env(&root, &[]);
         let home = root.join("H");
         let rig = Rig { root, env, home, repo };

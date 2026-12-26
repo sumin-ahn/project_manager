@@ -86,7 +86,7 @@ fn isolated_env(dir: &Path) -> Env {
     let config = git_home.join(".gitconfig");
     std::fs::write(
         &config,
-        "[user]\n\tname = alice\n\temail = alice@example.com\n[core]\n\tautocrlf = false\n\tlongpaths = true\n[protocol \"file\"]\n\tallow = always\n",
+        "[user]\n\tname = alice\n\temail = alice@example.com\n[core]\n\tautocrlf = false\n\tlongpaths = true\n[maintenance]\n\tauto = false\n[protocol \"file\"]\n\tallow = always\n",
     )
     .unwrap();
     pairs.push(("HOME".into(), git_home.into_os_string()));

@@ -128,7 +128,7 @@ static COUNTER: AtomicUsize = AtomicUsize::new(0);
 const FIXED_SECS: i64 = 1_796_860_800;
 /// 시험이 지우는 물려받은 환경 변수의 접두(하네스 세션 값과 git 설정 탐색 값).
 const CLEARED_PREFIXES: [&str; 7] = ["GIT_", "PM_", "CLAUDE", "CODEX_", "OPENCODE", "ANTIGRAVITY", "LC_"];
-const GITCONFIG_TEXT: &str = "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n";
+const GITCONFIG_TEXT: &str = "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n";
 
 pub(crate) struct FixedClock;
 
