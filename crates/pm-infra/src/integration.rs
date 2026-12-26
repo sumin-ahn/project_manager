@@ -80,7 +80,10 @@ impl<'a> Integration<'a> {
     pub fn has_unsent(&self) -> Result<bool, PmError> {
         Ok(match (self.local()?, self.tracked()?) {
             (Some(local), Some(tracked)) => !self.contains(&tracked, &local)?,
-            (Some(_), None) => self.has_remote(),
+            // 원격에 아직 없는 브랜치. 막 만든 것은 부모의 끝을 가리켜 올릴 것이 없다.
+            (Some(local), None) if self.has_remote() => {
+                !self.git().text(None, &["rev-list", "-n", "1", &local, "--not", "--remotes"])?.trim().is_empty()
+            }
             _ => false,
         })
     }

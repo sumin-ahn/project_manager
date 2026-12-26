@@ -91,6 +91,16 @@ fn receiving_follows_the_remote_and_names_what_is_unsent() {
     assert_eq!((rig.tip(&rig.slot, BASE), rig.tip(&rig.remote, BASE)), (own, more));
 }
 
+/// 원격에 아직 없는 통합 브랜치도 이 PC 에만 있는 커밋이 있을 때만 올릴 것이 있다. 막 만든 브랜치는 부모의 끝을 가리킨다.
+#[test]
+fn a_new_branch_without_commits_has_nothing_to_send() {
+    let rig = Rig::new("int-new-branch");
+    let unsent = |branch: &str| rig.rig.with_ctx(|ctx| Integration::open(ctx, &rig.slot, REPO, branch).unwrap().has_unsent().unwrap());
+    rig.git(&rig.slot, &["branch", "-q", "task/main", BASE]);
+    assert!(!unsent("task/main"));
+    assert!(unsent(BRANCH));
+}
+
 /// 합친 커밋은 작업 폴더와 브랜치를 바꾸지 않고 묶음 끝의 트리를 갖는다. 올리지 못하고 남은 것은 원격이 앞서면 버린다.
 #[test]
 fn a_merged_commit_left_here_is_dropped_only_when_the_branch_keeps_it() {
