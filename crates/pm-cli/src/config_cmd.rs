@@ -31,6 +31,7 @@ pub(crate) fn run_config(ctx: &Ctx, command: &ConfigCommand) -> Result<Exit, PmE
         ConfigCommand::TaskNew { name } => config_tasks::task_new(ctx, name),
         ConfigCommand::TaskEnd { name } => config_tasks::task_end(ctx, name),
         ConfigCommand::TaskClose { name } => config_tasks::task_close(ctx, name),
+        ConfigCommand::TaskRename { name, new_name, dry_run, json } => crate::rename_cmd::task_rename(ctx, name, new_name, *dry_run, *json),
         ConfigCommand::TaskReopen { name, archive } => config_tasks::task_reopen(ctx, name, archive.as_deref()),
         ConfigCommand::TaskPrefix { name, value, user_ack } => config_tasks::task_prefix(ctx, name, value, user_ack.as_deref()),
         ConfigCommand::TaskBranch { name, slot, branch, parent } => config_tasks::task_branch(ctx, name, slot, branch, parent),

@@ -46,7 +46,7 @@ pub(crate) fn cmd_watch_tests(ctx: &Ctx, slot: &str) -> Result<Exit, PmError> {
         })?;
         let Some((kept, (waiting, pm))) = left else { return Ok(Exit::Success) };
         lock = kept;
-        let tried = attempt(ctx, slot, &waiting, &pm, &guard);
+        let tried = attempt(ctx, slot, &waiting, &guard);
         if guard.interrupted() {
             return Ok(Exit::Interrupted);
         }
@@ -66,13 +66,14 @@ fn waiting_of(records: &Records, slot: &str) -> Option<(Waiting, SessionRow)> {
     Some((lease.waiting.clone()?, records.named(&lease.session, PM_NAME)?.clone()))
 }
 
-fn attempt(ctx: &Ctx, slot: &str, waiting: &Waiting, pm: &SessionRow, guard: &InterruptGuard) -> Result<Tried, PmError> {
+fn attempt(ctx: &Ctx, slot: &str, waiting: &Waiting, guard: &InterruptGuard) -> Result<Tried, PmError> {
     // 다른 PC 가 적은 실패를 받는다.
     receive(ctx, Place::Board)?;
     // 묻는 자리는 참거짓만 받으므로 기록을 읽지 못한 까닭은 여기 남겼다가 돌려준다.
     let unread: RefCell<Option<PmError>> = RefCell::default();
     let withdrawn = || match records_of(ctx) {
-        Ok(records) => records.lease(slot).and_then(|lease| lease.waiting.as_ref()) != Some(waiting),
+        // 도는 사이 이름이나 번호가 바뀌어도 같은 줄이다.
+        Ok(records) => !still_waits(&records, slot, waiting),
         Err(error) => {
             unread.replace(Some(error));
             true
@@ -111,6 +112,7 @@ fn attempt(ctx: &Ctx, slot: &str, waiting: &Waiting, pm: &SessionRow, guard: &In
     if stop() {
         return unread.take().map_or(Ok(Tried::Done), Err);
     }
+    let Some((waiting, pm)) = waiting_of(&records_of(ctx)?, slot) else { return Ok(Tried::Done) };
     let request = Request {
         name: waiting.name.clone(),
         targets: vec![waiting.cluster.clone()],
@@ -122,7 +124,12 @@ fn attempt(ctx: &Ctx, slot: &str, waiting: &Waiting, pm: &SessionRow, guard: &In
         fork: false,
         user_ack: None,
     };
-    Ok(match assign_request(ctx, pm, &request, Some(waiting), guard)? {
+    let assigned = match assign_request(ctx, &pm, &request, Some(&waiting), guard) {
+        // 맡기기의 잠금을 기다리는 사이 이름이 바뀌었다. 시험의 결과는 적혀 있어 다시 돌리지 않는다.
+        Err(PmError::Reject(_)) if waiting_of(&records_of(ctx)?, slot).is_some_and(|(now, _)| now != waiting && now.since == waiting.since) => return Ok(Tried::Again),
+        assigned => assigned?,
+    };
+    Ok(match assigned {
         Assigned::Waits => Tried::Again,
         Assigned::Reached(Ok(())) => Tried::Done,
         Assigned::Interrupted | Assigned::Reached(Err(Unreached::Interrupted)) => Tried::Interrupted,
@@ -130,11 +137,18 @@ fn attempt(ctx: &Ctx, slot: &str, waiting: &Waiting, pm: &SessionRow, guard: &In
     })
 }
 
+/// 이 리뷰가 아직 기다리는가. 이름과 번호는 바뀔 수 있어 맡긴 때로 견준다.
+fn still_waits(records: &Records, slot: &str, waiting: &Waiting) -> bool {
+    records.lease(slot).and_then(|lease| lease.waiting.as_ref()).is_some_and(|now| now.since == waiting.since)
+}
+
 /// 줄을 지우고 PM 에게 까닭을 보낸다. 이미 거둔 줄이면 알리지 않는다.
 fn drop_waiting(ctx: &Ctx, slot: &str, waiting: &Waiting, pm: &SessionRow, reason: &str) -> Result<(), PmError> {
-    tell(ctx, pm, format!("{} 의 리뷰를 맡기지 않았다. {reason}", waiting.cluster), |records| {
-        let lease = records.leases.iter_mut().find(|lease| lease.slot == slot && lease.waiting.as_ref() == Some(waiting));
-        lease.map(|lease| lease.waiting = None).is_some()
+    let cluster = waiting_of(&records_of(ctx)?, slot).map_or_else(|| waiting.cluster.clone(), |(now, _)| now.cluster);
+    tell(ctx, pm, format!("{cluster} 의 리뷰를 맡기지 않았다. {reason}"), |records| {
+        let waits = still_waits(records, slot, waiting);
+        records.leases.iter_mut().filter(|lease| waits && lease.slot == slot).for_each(|lease| lease.waiting = None);
+        waits
     })
 }
 

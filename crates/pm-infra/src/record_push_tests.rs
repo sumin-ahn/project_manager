@@ -22,7 +22,7 @@ thread_local! {
 }
 
 /// 제품 코드의 자리. 정해 둔 일이 있으면 한 번 한다.
-pub(super) fn at(root: &Path, point: &str) {
+pub(crate) fn at(root: &Path, point: &str) {
     let hook = HOOKS.with(|hooks| hooks.borrow_mut().remove(&(root.to_path_buf(), point.to_string())));
     if let Some(hook) = hook {
         hook();
@@ -2002,4 +2002,261 @@ fn only_the_commit_being_pushed_passes_the_home_hook() {
     a.home_log("x").0.unwrap();
     assert_eq!(*seen.borrow(), Some((true, false)));
     assert!(!is_own_push(&a.home, a.home_git(&["rev-parse", "HEAD"]).trim()).map_err(told).unwrap());
+}
+
+// ── 이 PC 의 기록까지 바꾸는 이름 바꾸기 ─────────────────────────────────────
+
+const HERE_POINTS: [&str; 4] = ["here:before", "here:listed", "here:after-one-file", "here:replaced"];
+const TODO: &str = r#"{"next_id": 2, "todos": [{"id": 1, "text": "T-0001 보기", "created": "2026-12-01T00:00:00+00:00"}]}"#;
+
+fn swapped(text: &str) -> String {
+    text.replace("T-0001", "T-X").replace("T-0002", "T-0001").replace("T-X", "T-0002")
+}
+
+impl Pc {
+    fn local(&self, rel: &str) -> PathBuf {
+        self.home.local_dir.join(rel)
+    }
+
+    /// 두 티켓을 맡은 세션 하나와 편지, 할 일.
+    fn seed_local(&self) {
+        let work = |ticket: &str| format!(r#"{{"message": 1, "ticket": "{ticket}", "role": "developer", "covers": ["T-0001"], "round": "{ticket}/01-developer.md", "commits": [], "since": "t"}}"#);
+        let row = r#""formerly": [], "task": "main", "harness": "claude", "session": "s", "opened_by": "pm", "mail_to": 1, "read_to": 1, "woke_to": 1, "joined": "t""#;
+        put(&self.local("worktree-leases.json"), &format!(
+            r#"{{"tasks": [{{"name": "main"}}], "sessions": [{{"id": 1, "name": "developer", "work": [{}, {}], {row}}}]}}"#,
+            work("T-0001"),
+            work("T-0002").replace("\"message\": 1", "\"message\": 2")
+        ));
+        put(&self.local("mail.jsonl"), "{\"n\": 1, \"at\": \"t\", \"kind\": \"assign\", \"from\": null, \"to\": 1, \"names\": [\"\", \"developer\"], \"session\": null, \"tickets\": [\"T-0001\"], \"rounds\": [], \"text\": \"T-0001-a.md 와 T-0002\"}\n");
+        put(&self.local("tasks/main/todo.json"), TODO);
+        put(&self.root().join("notes.local.md"), "T-0001 은 내 메모\n");
+    }
+
+    /// `T-0001` 과 `T-0002` 의 번호를 맞바꾼다.
+    fn swap(&self) -> (Result<Option<String>, String>, String) {
+        self.swap_with(true)
+    }
+
+    /// `docs` 가 거짓이면 PM 홈의 문서에 그 번호가 없는 것처럼 board 와 이 PC 의 기록만 바꾼다.
+    fn swap_with(&self, docs: bool) -> (Result<Option<String>, String>, String) {
+        let (board, root) = (self.board().to_path_buf(), self.root().to_path_buf());
+        let ids = vec![("T-0001".to_string(), "T-0002".to_string()), ("T-0002".to_string(), "T-0001".to_string())];
+        self.real(|ctx| {
+            let mut board_plan = |edits: &mut Edits| {
+                let mut texts = Vec::new();
+                for rel in files_under(&board, "tickets") {
+                    texts.push((swapped(&rel), swapped(&read(edits, &rel)?.unwrap())));
+                    remove(edits, &rel);
+                }
+                texts.iter().for_each(|(rel, text)| write(edits, rel, text));
+                let stems = vec![("T-0001".to_string(), "T-0001-a".to_string())];
+                let here = Here { ids: ids.clone(), stems, docs: vec!["notes.local.md".into()], ..Here::default() };
+                edits.rename_here("맞바꿈".to_string(), here);
+                go("swap")
+            };
+            let mut home_plan = |_: &(), edits: &mut Edits| {
+                for rel in [DOC, HOME_LOG].into_iter().filter(|_| docs) {
+                    let path = root.join(rel);
+                    let old = String::from_utf8(edits.read(&path)?.unwrap()).unwrap();
+                    edits.write(&path, swapped(&old).into_bytes())?;
+                }
+                Ok(())
+            };
+            Ok(push_board_and_home(ctx, &mut board_plan, &mut home_plan)?.expect("멈추지 않는 plan").commit)
+        })
+    }
+
+    fn crash<T>(&self, root: &Path, point: &str, body: impl FnOnce() -> T) -> bool {
+        crash_at(root, point);
+        let crashed = catch_unwind(AssertUnwindSafe(body)).is_err();
+        HOOKS.with(|hooks| hooks.borrow_mut().clear());
+        crashed
+    }
+
+    /// 저장소 둘과 이 PC 의 기록이 저마다 새것인가. 섞였으면 그 자리에서 실패한다.
+    fn swapped_sides(&self, case: &str) -> Vec<bool> {
+        let new_board = text_at(&self.board().join("tickets/open/T-0002-a.md"));
+        if let Some(text) = &new_board {
+            assert!(text.contains("id: T-0002") && self.text(OPEN1).is_none() && self.text("tickets/rounds/T-0002/01-developer.md").is_some(), "{case}");
+        }
+        let docs = self.docs();
+        assert_eq!(docs.contains("T-0002 now"), docs.contains("## T-0002 made"), "{case}: {docs}");
+        let texts = |rel: &str| text_at(&self.local(rel)).unwrap();
+        let first = pm_pycompat::pyjson::loads(&texts("worktree-leases.json")).unwrap();
+        let JValue::Arr(rows) = first.get("sessions").unwrap() else { panic!() };
+        let JValue::Arr(works) = rows[0].get("work").unwrap() else { panic!() };
+        let of = |index: usize, key: &str| works[index].get(key).and_then(JValue::as_str).unwrap().to_string();
+        let new_work = of(0, "ticket") == "T-0002";
+        assert_eq!((of(1, "ticket"), of(0, "round")), if new_work { ("T-0001".into(), "T-0002/01-developer.md".into()) } else { ("T-0002".into(), "T-0001/01-developer.md".into()) }, "{case}");
+        let mail = texts("mail.jsonl");
+        assert_eq!(mail.contains("T-0002-a.md 와 T-0001"), mail.contains(r#""tickets": ["T-0002"]"#), "{case}: {mail}");
+        vec![
+            new_board.is_some(),
+            docs.contains("T-0002 now"),
+            new_work,
+            mail.contains("T-0002-a.md"),
+            texts("tasks/main/todo.json").contains("T-0002 보기"),
+            text_at(&self.root().join("notes.local.md")).unwrap().starts_with("T-0002"),
+        ]
+    }
+
+    fn resume(&self, ask: bool) -> Option<String> {
+        let (said, errors) = self.real(|ctx| resume_rename(ctx, ask));
+        said.unwrap_or_else(|why| panic!("{why}\n{errors}"))
+    }
+}
+
+impl Homes {
+    fn swapping(remote: bool) -> Homes {
+        let h = Homes::new(remote);
+        put(&h.w.a.root().join(".git/info/exclude"), "notes.local.md\n");
+        h.w.a.seed_local();
+        h
+    }
+}
+
+/// 다음에 도는 것. 명령의 진입, 진입 없는 쓰기, 기록만 읽는 훅.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Next {
+    Entry,
+    Write,
+    Hook,
+}
+
+/// 맞바꾸다 어디서 끊겨도 모두 새것이거나 모두 옛것이다. 이은 명령은 제 일을 하지 않고, 그 다음 명령은 한다.
+#[test]
+fn a_swap_interrupted_anywhere_ends_all_new_or_all_old() {
+    for remote in [true, false] {
+        let mut places: Vec<(bool, &str)> = points(remote).into_iter().map(|point| (true, point)).collect();
+        places.extend([(false, "both:home-marked"), (true, "both:board-done")]);
+        places.extend(HERE_POINTS.map(|point| (false, point)));
+        places.extend(points(remote).into_iter().filter(|point| *point != "pending").map(|point| (false, point)));
+        for (at_board, point) in places {
+            // 훅은 이 PC 의 기록을 쓰다 끊긴 때에만 다르게 돈다.
+            let nexts = [Next::Entry, Next::Write, Next::Hook];
+            for next in nexts.into_iter().filter(|next| *next != Next::Hook || point.starts_with("here:")) {
+                let case = format!("원격={remote} board={at_board} {point} {next:?}");
+                let h = Homes::swapping(remote);
+                let a = &h.w.a;
+                assert!(a.crash(if at_board { a.board() } else { a.root() }, point, || a.swap()), "{case}");
+                let sent = !(point == "both:home-marked" || at_board && remote && matches!(point, "pending" | "before-push"));
+                let mut told = Vec::new();
+                match next {
+                    Next::Entry => told.extend(a.resume(true)),
+                    Next::Write => told.extend(a.push(&mut *new("early")).0.err()),
+                    Next::Hook => {
+                        crate::pool_store::read_records(&a.home).unwrap();
+                        told.extend(a.push(&mut *new("early")).0.err());
+                    }
+                }
+                assert_eq!(told.len(), usize::from(sent), "{case}: {told:?}");
+                assert!(told.iter().all(|text| text.contains("맞바꿈")), "{case}: {told:?}");
+                if next != Next::Entry {
+                    assert_eq!(files_under(a.board(), "tickets").iter().any(|rel| rel.contains("early")), !sent, "{case}: 이은 명령은 돌지 않는다");
+                }
+                assert_eq!(a.resume(true), None, "{case}: 한 번만 알린다");
+                a.home_log("next").0.unwrap_or_else(|why| panic!("{case}: {why}"));
+                assert_eq!(a.swapped_sides(&case), [sent; 6], "{case}");
+                assert!(!record_marker_file(&a.home, true).exists() && !record_marker_file(&a.home, false).exists(), "{case}");
+                assert!(a.status().is_empty() && a.home_status().is_empty(), "{case}: {:?}", (a.status(), a.home_status()));
+            }
+        }
+    }
+}
+
+/// 잇는 도중 다시 끊겨도 같다.
+#[test]
+fn a_resumed_swap_can_be_interrupted_again() {
+    for (at_board, first) in [(true, "after-push"), (false, "here:listed"), (false, "here:after-one-file"), (true, "both:board-done")] {
+        for (board_again, again) in HERE_POINTS.map(|point| (false, point)).into_iter().chain([(true, "bring:after-one-file"), (false, "bring:after-one-file")]) {
+            let case = format!("{first} 뒤 {again}");
+            let h = Homes::swapping(true);
+            let a = &h.w.a;
+            assert!(a.crash(if at_board { a.board() } else { a.root() }, first, || a.swap()), "{case}");
+            let _some_points_are_not_passed_again = a.crash(if board_again { a.board() } else { a.root() }, again, || a.resume(true));
+            a.resume(true);
+            a.home_log("next").0.unwrap_or_else(|why| panic!("{case}: {why}"));
+            assert_eq!(a.swapped_sides(&case), [true; 6], "{case}");
+        }
+    }
+}
+
+/// 원격에 묻지 않는 쪽은 정해졌는지 모르면 그대로 둔다. 도는 명령을 기다리지 않는다. 원격이 돌아오면 모두 한쪽으로 끝난다.
+#[test]
+fn an_undecided_swap_waits_for_the_remote() {
+    let h = Homes::swapping(true);
+    let a = &h.w.a;
+    assert!(a.crash(a.board(), "before-push", || a.swap()));
+    assert_eq!(a.resume(false), None);
+    assert!(a.marker().is_some() && a.home_marker().is_some());
+    let away = h.w.dir.path().join("gone.git");
+    std::fs::rename(h.w.remote(), &away).unwrap();
+    assert_eq!(a.resume(true), None, "닿지 못하면 둔다");
+    assert!(a.marker().is_some() && a.home_marker().is_some());
+    std::fs::rename(&away, h.w.remote()).unwrap();
+    assert_eq!(a.resume(true), None);
+    assert!(a.marker().is_none() && a.home_marker().is_none());
+    assert_eq!(a.swapped_sides("버림"), [false; 6]);
+
+    // 받은 것은 묻지 않아도 안다. 다른 명령이 도는 동안은 두고 지나간다.
+    assert!(a.crash(a.board(), "after-push", || a.swap()));
+    let held = crate::fs::try_hold(&record_lock_file(&a.home, true)).unwrap().unwrap();
+    assert_eq!(a.resume(false), None);
+    drop(held);
+    let said = (0..50).find_map(|_| a.resume(false).or_else(|| { std::thread::sleep(Duration::from_millis(100)); None }));
+    assert_eq!(said.as_deref(), Some("맞바꿈"));
+    assert_eq!(a.swapped_sides("이음"), [true; 6]);
+}
+
+/// 원격이 받은 뒤 사람이나 다른 PC 가 커밋해도 이 PC 의 기록은 저장소와 함께 간다.
+#[test]
+fn hand_commits_after_an_interrupted_swap() {
+    for point in ["after-push", "bring:after-one-file", "bring:after-files", "both:board-done"] {
+        let h = Homes::swapping(true);
+        let a = &h.w.a;
+        assert!(a.crash(a.board(), point, || a.swap()), "{point}");
+        put(&a.board().join("notes.md"), "hand\n");
+        a.git(&["add", "notes.md"]);
+        a.git(&["commit", "-q", "-m", "hand", "--only", "--", "notes.md"]);
+        h.w.b.done(&mut *new("late"));
+        assert_eq!(a.resume(true).as_deref(), Some("맞바꿈"), "{point}");
+        a.home_log("next").0.unwrap_or_else(|why| panic!("{point}: {why}"));
+        assert_eq!(a.swapped_sides(point), [true; 6], "{point}");
+        assert!(a.marker().is_none() && a.home_marker().is_none(), "{point}");
+    }
+}
+
+/// 원격이 거절하거나 이 PC 의 기록을 읽지 못하면 아무것도 바뀌지 않는다. 다른 PC 가 먼저 올렸으면 받은 뒤 다시 정한다.
+#[test]
+fn a_refused_swap_changes_nothing() {
+    let h = Homes::swapping(true);
+    let a = &h.w.a;
+    let before = (a.state(), a.home_status(), h.w.remote_head(), h.remote_head());
+    hook(&h.w.remote().join("hooks/pre-receive"), "echo 안됨 >&2; exit 1");
+    assert!(a.swap().0.unwrap_err().contains("거절했다"));
+    std::fs::remove_file(h.w.remote().join("hooks/pre-receive")).unwrap();
+    assert_eq!((a.state(), a.home_status(), h.w.remote_head(), h.remote_head()), before);
+    assert_eq!(a.swapped_sides("거절"), [false; 6]);
+    h.w.b_first("before-push", || new("late"));
+    a.swap().0.unwrap();
+    assert_eq!(a.swapped_sides("다시"), [true; 6]);
+    assert!(a.text("tickets/open/T-0003-late.md").is_some());
+}
+
+/// PM 홈에서 바뀌는 문서가 없는 맞바꾸기도 같다. 기록을 읽는 훅이 끝냈으면 다음 쓰는 명령이 한 번 멈추고 알린다.
+#[test]
+fn a_swap_without_home_documents_is_finished_and_told_once() {
+    for point in ["here:listed", "here:after-one-file"] {
+        let h = Homes::swapping(true);
+        let a = &h.w.a;
+        assert!(a.crash(a.root(), point, || a.swap_with(false)), "{point}");
+        crate::pool_store::read_records(&a.home).unwrap();
+        assert_eq!(a.swapped_sides(point), [true, false, true, true, true, true], "{point}");
+        let told = a.push(&mut *new("early")).0.unwrap_err();
+        assert!(told.contains("맞바꿈"), "{point}: {told}");
+        assert!(!files_under(a.board(), "tickets").iter().any(|rel| rel.contains("early")), "{point}");
+        a.push(&mut *new("early")).0.unwrap();
+        assert!(files_under(a.board(), "tickets").iter().any(|rel| rel.contains("early")), "{point}");
+        assert_eq!(a.resume(true), None, "{point}");
+    }
 }

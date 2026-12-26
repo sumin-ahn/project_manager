@@ -10,6 +10,7 @@
 //! 브랜치 이름을 받는 값(`--onto`, `--base`, `switch`·`dev` 의 브랜치)은 `-` 로 시작하면 해석 오류다(옵션 꼴 값, Python 은 받는다).
 
 use crate::cli::{flag, init_args, init_command, slot_value, value, InitArgs, PmCommand};
+use crate::rename_cmd::{dry_run_flag, json_flag};
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command};
 use pm_core::exit::Exit;
 
@@ -58,6 +59,7 @@ pub enum ConfigCommand {
     TaskEnd { name: String },
     TaskClose { name: String },
     TaskReopen { name: String, archive: Option<String> },
+    TaskRename { name: String, new_name: String, dry_run: bool, json: bool },
     TaskPrefix { name: String, value: String, user_ack: Option<String> },
     TaskBranch { name: String, slot: String, branch: String, parent: String },
     TodoAdd { name: String, text: String },
@@ -229,7 +231,7 @@ fn named(name: &'static str) -> Command {
     Command::new(name).arg(required("name").help("task 이름"))
 }
 
-/// `pm config task` 트리 — `new`·`end`·`close`·`reopen`·`prefix`·`branch` 와 `todo add`·`list`·`done`.
+/// `pm config task` 트리 — `new`·`end`·`close`·`reopen`·`rename`·`prefix`·`branch` 와 `todo add`·`list`·`done`.
 fn task_command() -> Command {
     let todo = group(
         "todo",
@@ -241,6 +243,12 @@ fn task_command() -> Command {
     )
     .about("task 의 할 일을 적고 지운다.");
     let reopen = named("reopen").about("끝낸 task 를 되살린다.").arg(opt("archive", "archive", "<basename>").help("되살릴 보관 폴더의 이름. 같은 이름의 것이 여럿일 때 준다"));
+    let rename = Command::new("rename")
+        .about("task 의 이름을 바꾼다. 도는 세션, 맡은 일, 메시지는 이어진다.")
+        .arg(required("name").help("지금 이름"))
+        .arg(required("new_name").help("새 이름"))
+        .arg(dry_run_flag())
+        .arg(json_flag());
     let prefix = named("prefix")
         .about("task 가 만드는 티켓의 접두를 정한다.")
         .arg(required("value").help("접두. none 이면 없앤다"))
@@ -257,6 +265,7 @@ fn task_command() -> Command {
             named("end").about("task 를 끝내고 빌린 작업 폴더를 모두 돌려준다. 잡은 티켓이 남아 있으면 멈춘다."),
             named("close").about("인계 없이 열려 있는 task 를 닫는다. 작업 폴더는 그대로다."),
             reopen,
+            rename,
             prefix,
             branch,
             todo,
@@ -443,6 +452,7 @@ fn parse_task(matches: &ArgMatches) -> Result<ConfigCommand, PmCommand> {
         "end" => ConfigCommand::TaskEnd { name: name() },
         "close" => ConfigCommand::TaskClose { name: name() },
         "reopen" => ConfigCommand::TaskReopen { name: name(), archive: text(m, "archive") },
+        "rename" => ConfigCommand::TaskRename { name: name(), new_name: text(m, "new_name").expect("필수 인자"), dry_run: m.get_flag("dry_run"), json: m.get_flag("json") },
         "prefix" => ConfigCommand::TaskPrefix { name: name(), value: must(m, "value"), user_ack: text(m, "user_ack") },
         "branch" => ConfigCommand::TaskBranch { name: name(), slot: must(m, "slot"), branch: must(m, "branch"), parent: must(m, "parent") },
         "todo" => {
@@ -584,6 +594,7 @@ mod tests {
                 ConfigCommand::TaskEnd { name } => task_values("end", name, vec![]),
                 ConfigCommand::TaskClose { name } => task_values("close", name, vec![]),
                 ConfigCommand::TaskReopen { name, archive } => task_values("reopen", name, vec![("archive", opt(archive))]),
+                ConfigCommand::TaskRename { .. } => unreachable!("Python 판에 없던 명령이다"),
                 ConfigCommand::TaskPrefix { name, value, user_ack } => {
                     task_values("prefix", name, vec![("value", s(value)), ("user_ack", opt(user_ack))])
                 }
@@ -782,7 +793,7 @@ mod tests {
     /// 그룹 도움말(`task`·`task todo` 만은 0, 홈 찾기 전), `local-conf` 는 `--keys` 가 없으면 해석 오류 2.
     #[test]
     fn task_group_help_and_local_conf_requires_keys() {
-        for (args, actions) in [(&["task"][..], &["new", "end", "close", "reopen", "prefix", "branch", "todo"][..]), (&["task", "todo"], &["add", "list", "done"])] {
+        for (args, actions) in [(&["task"][..], &["new", "end", "close", "reopen", "rename", "prefix", "branch", "todo"][..]), (&["task", "todo"], &["add", "list", "done"])] {
             match config(args) {
                 PmCommand::Help { text, exit } => {
                     assert_eq!(exit, Exit::Success, "{args:?}");

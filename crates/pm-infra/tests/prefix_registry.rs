@@ -364,6 +364,20 @@ fn known_prefixes_task_source_alone() {
     assert_eq!(board.known(), set(&["TASK"]));
 }
 
+/// 다른 PC 가 접두를 바꾸면 옛 접두는 이 PC 의 task 행에만 남는다. 새 접두로 보고, 승인 글에 task 를 맞추는 명령을 싣는다.
+#[test]
+fn a_prefix_renamed_on_another_pc_is_not_revived() {
+    let board = Board::new();
+    board.task("pay");
+    board.seed_text("T-mall-001-a.md", "---\nid: T-mall-001\ntitle: a\nstatus: open\nformerly: [T-pay-001]\n---\n");
+    assert_eq!(board.known(), set(&["mall"]));
+    let text = board.ack_rejection("pay", None);
+    assert!(text.contains("접두 pay 는 mall 로 바뀌었다") && text.contains(" mall`"), "{text}");
+    // 그 접두의 티켓이 남아 있으면 쓰고 있는 접두다.
+    board.seed("T-pay-002", "open");
+    assert_eq!(board.known(), set(&["mall", "pay"]));
+}
+
 /// 세 출처의 비지 않은 조합 일곱 — 같은 표기(`AAA`)만 있으면 정본 하나로 통과, 둘 이상 출처에 표기가 갈리면(네 조합) 거절.
 #[test]
 fn three_source_subset_matrix_single_case_passes_and_split_case_fails() {

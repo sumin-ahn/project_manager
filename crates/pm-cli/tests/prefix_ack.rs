@@ -96,7 +96,7 @@ impl Surface {
             }
             Surface::Reid => {
                 seed(home, "T-0036");
-                vec!["reid".into(), "T-0036".into(), format!("T-{target}-001")]
+                vec!["reid".into(), format!("T-0036=T-{target}-001")]
             }
         };
         if let Some(ack) = user_ack {
@@ -275,19 +275,18 @@ fn relabel_dry_run_needs_no_ack_but_reports_execution_requirement() {
         let mut argv = surface.prepare(&home, "fresh", None);
         if matches!(surface, Surface::Reid) {
             seed(&home, "T-old-001");
-            argv = vec!["reid".into(), "T-old-001".into(), "T-fresh-001".into()];
+            argv = vec!["reid".into(), "T-old-001=T-fresh-001".into()];
         }
         argv.push("--dry-run".into());
         let before = ids(&home);
         let result = run_while_board_lock_held(&home, &argv);
         assert_eq!(result.code, 0, "{surface:?}: {result:?}");
         assert_eq!(ids(&home), before, "{surface:?}");
-        assert!(result.out.contains("[dry-run]") && result.out.contains("실행 시 새 prefix 'fresh'"), "{surface:?}: {}", result.out);
-        assert!(result.out.contains("사용자 승인이 필요"), "{surface:?}: {}", result.out);
+        assert!(result.out.contains("  새 접두 fresh 이 생긴다. 사용자가 확인하면 실행한다\n") && result.out.ends_with(" --user-ack fresh`\n"), "{surface:?}: {}", result.out);
     }
 }
 
-/// `test_relabel_empty_map_noop_needs_no_ack_or_lock` — 옮길 티켓이 없으면 승인도 잠금도 없이 "변경 없음" 으로 끝난다.
+/// `test_relabel_empty_map_noop_needs_no_ack_or_lock` — 옮길 티켓이 없으면 승인도 잠금도 없이 "바뀐 것 없음" 으로 끝난다.
 #[test]
 fn relabel_empty_map_noop_needs_no_ack_or_lock() {
     let argvs: [&[&str]; 2] = [&["prefix", "rename", "ghost", "fresh"], &["prefix", "merge", "ghost", "--into", "fresh"]];
@@ -296,7 +295,7 @@ fn relabel_empty_map_noop_needs_no_ack_or_lock() {
         let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         let result = run_while_board_lock_held(&home, &argv);
         assert_eq!(result.code, 0, "{argv:?}: {result:?}");
-        assert!(result.out.contains("변경 없음"), "{argv:?}: {}", result.out);
+        assert!(result.out.contains("바뀐 것 없음"), "{argv:?}: {}", result.out);
         assert!(!result.err.contains("사용자 명시 승인"), "{argv:?}: {}", result.err);
     }
 }
@@ -357,7 +356,7 @@ fn prefix_writes_revalidate_fresh_snapshot_inside_lock() {
         if matches!(surface, Surface::Reid) {
             std::fs::remove_file(home.tickets().join("open/T-0036-seed.md")).unwrap();
             seed(&home, "T-old-001");
-            argv = vec!["reid".into(), "T-old-001".into(), "T-fresh-001".into(), "--user-ack".into(), "fresh".into()];
+            argv = vec!["reid".into(), "T-old-001=T-fresh-001".into(), "--user-ack".into(), "fresh".into()];
         }
         let root = home.root.clone();
         let result = race_inside_lock(&home, &argv, &|| concurrent_ticket(&root));

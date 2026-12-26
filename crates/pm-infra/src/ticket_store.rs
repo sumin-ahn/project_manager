@@ -12,6 +12,7 @@ use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::platform::Os;
 use pm_core::prefix_rules::format_ticket_id;
+use pm_core::rename_rules::{former_names, FORMERLY};
 use pm_core::ticket_rules::{
     parse_ticket_text, py_decimal_value, ticket_id_from_filename, ticket_id_number, ticket_prefix, TicketParseError,
     IDEA_STATUS_DIRS, STATUS_DIRS,
@@ -350,7 +351,45 @@ fn idea_name_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^(\d+)-").expect("idea 이름 번호 정규식"))
 }
 
-/// `_next_prefixed_id(home, prefix)` — 발행 ID 의 접두를 대소문자 접어 같은 시리즈의 최대 번호 + 1. 정본 대소문자는 가장 낮은
+/// 지난 번호마다의 (지난 번호, 그 티켓의 지금 번호). 읽지 못하는 티켓은 다른 조회처럼 경고하고 뺀다.
+pub fn former_ids(home: &Home, out: &Out) -> Result<Vec<(String, String)>, EngineError> {
+    let mut found = Vec::new();
+    for (_, dir) in search_dirs(home) {
+        for path in sorted_glob(&dir, "T-*.md")? {
+            // 거의 모든 티켓에 없는 칸이라 머리말의 해석은 있을 때만 한다.
+            if matches!(read_text(&path), Ok(text) if !text.contains(FORMERLY)) {
+                continue;
+            }
+            let Some((fm, _)) = load_ticket_soft(home, &path, out) else { continue };
+            let names = former_names(&fm).map_err(|why| EngineError::new("값 오류", format!("{}: {why}", rel_to_repo(home, &path))))?;
+            if let Some(now) = issued_id_from(&path, Some(&fm))? {
+                found.extend(names.into_iter().map(|former| (former, now.clone())));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// 지금 없는 번호의 지금 번호. 지금 있거나 지난 번호도 아니면 None.
+pub fn ticket_now(home: &Home, out: &Out, id: &str) -> Result<Option<String>, PmError> {
+    if !ticket_files(home, id)?.is_empty() {
+        return Ok(None);
+    }
+    Ok(former_ids(home, out)?.into_iter().find(|(former, _)| former == id).map(|(_, now)| now))
+}
+
+/// `fold`(소문자 접두, 무접두는 None)의 지난 번호 가운데 가장 큰 것.
+fn highest_former(home: &Home, out: &Out, fold: Option<&str>) -> Result<u64, EngineError> {
+    let mut highest = 0;
+    for (former, _) in former_ids(home, out)? {
+        if ticket_prefix(&former).map(|prefix| prefix.to_lowercase()).as_deref() == fold {
+            highest = highest.max(ticket_id_number(&former)?.unwrap_or(0));
+        }
+    }
+    Ok(highest)
+}
+
+/// `_next_prefixed_id(home, prefix)` — 발행 ID 와 지난 번호의 접두를 대소문자 접어 같은 시리즈의 최대 번호 + 1. 정본 대소문자는 가장 낮은
 /// `(번호, ID)` 티켓의 것이고 시리즈가 없으면 입력 표기다.
 pub fn next_prefixed_id(home: &Home, out: &Out, prefix: &str) -> Result<String, EngineError> {
     let fold = prefix.to_lowercase();
@@ -375,15 +414,18 @@ pub fn next_prefixed_id(home: &Home, out: &Out, prefix: &str) -> Result<String, 
         Some((_, tid)) => ticket_prefix(tid).expect("접두를 가진 ID"),
         None => prefix.to_string(),
     };
-    let next = max_num.checked_add(1).ok_or_else(|| EngineError::new("범위 초과", "다음 번호가 u64 범위를 넘는다".to_string()))?;
+    let next = max_num.max(highest_former(home, out, Some(&fold))?).checked_add(1).ok_or_else(|| EngineError::new("범위 초과", "다음 번호가 u64 범위를 넘는다".to_string()))?;
     Ok(format_ticket_id(Some(&canonical), next))
 }
 
-/// `_next_id(home, prefix)` — 접두가 있으면 그 시리즈, 없으면 파일 이름 `T-(\d+)-` 의 최대 + 1 을 `T-NNNN` 으로.
+/// `_next_id(home, prefix)` — 접두가 있으면 그 시리즈, 없으면 파일 이름 `T-(\d+)-` 와 지난 번호의 최대 + 1 을 `T-NNNN` 으로.
 pub fn next_id(home: &Home, out: &Out, prefix: Option<&str>) -> Result<String, EngineError> {
     match prefix.filter(|p| !p.is_empty()) {
         Some(prefix) => next_prefixed_id(home, out, prefix),
-        None => Ok(format_ticket_id(None, next_numeric_id(&tickets_dir(home), &STATUS_DIRS, "T-*.md", legacy_name_re())?)),
+        None => {
+            let next = next_numeric_id(&tickets_dir(home), &STATUS_DIRS, "T-*.md", legacy_name_re())?;
+            Ok(format_ticket_id(None, next.max(highest_former(home, out, None)?.saturating_add(1))))
+        }
     }
 }
 
@@ -603,6 +645,24 @@ mod tests {
 
     fn s(text: &str) -> Value {
         Value::Str(text.into())
+    }
+
+    #[test]
+    fn a_former_number_is_not_used_again() {
+        let d = TempDir::new();
+        let home = home_at(d.path(), None, None).unwrap();
+        std::fs::create_dir_all(tickets_dir(&home)).unwrap();
+        seed(&home, "open", "T-0003-a.md", "---\nid: T-0003\nformerly: [T-0040, T-Pay-009]\n---\n");
+        seed(&home, "done", "T-mall-002-b.md", "---\nid: T-mall-002\nformerly: [T-0011]\n---\nformerly\n");
+        assert_eq!(next_id(&home, &quiet(), None).unwrap(), "T-0041");
+        assert_eq!(next_id(&home, &quiet(), Some("pay")).unwrap(), "T-pay-010");
+        assert_eq!(next_id(&home, &quiet(), Some("MALL")).unwrap(), "T-mall-003");
+        assert_eq!(ticket_now(&home, &quiet(), "T-0011").unwrap().as_deref(), Some("T-mall-002"));
+        for id in ["T-0003", "T-0099"] {
+            assert_eq!(ticket_now(&home, &quiet(), id).unwrap(), None, "{id}");
+        }
+        seed(&home, "open", "T-0004-c.md", "---\nid: T-0004\nformerly: T-0001\n---\n");
+        assert!(next_id(&home, &quiet(), None).unwrap_err().detail.contains("T-0004-c.md"));
     }
 
     #[test]

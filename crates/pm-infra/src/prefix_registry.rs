@@ -1,19 +1,21 @@
-//! 접두 스캔과 접두 출처 셋(등록부 접두 칸, 발행 티켓 ID 의 접두, 대여 기록 `tasks[].prefix`), 새 접두 승인 확인, 등록부 접두 칸
-//! 비우기 (Python `app/areas_registry.py` 의 접두 몫과 `cli/board_prefix.py` 의 `_areas_clear_prefix_cell`).
+//! 접두 스캔과 접두 출처 셋(등록부 접두 칸, 발행 티켓 ID 의 접두, 대여 기록 `tasks[].prefix`), 새 접두 승인 확인
+//! (Python `app/areas_registry.py` 의 접두 몫).
 //!
 //! Python 은 출처 셋을 프로세스 캐시에 둔다. Rust 는 캐시를 두지 않고 판정마다 새로 읽는다(3단계 설계 P12). 같은 명령 안에서
 //! 판정과 승인 안내는 한 번 읽은 목록을 함께 쓴다.
 
-use crate::record_push::Edits;
+use crate::pool_store::read_tasks;
 use crate::fs::{is_absent, read_text, FsError};
 use crate::out::Out;
 use crate::paths::{areas_file, display, leases_file, rel_to_repo, tickets_dir};
 use crate::ticket_store::{issued_id_from, load_ticket_soft, sorted_glob};
-use pm_core::areas_rules::{clear_prefix_cell_text, parse_areas_text, row_get};
+use pm_core::areas_rules::{parse_areas_text, row_get};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
-use pm_core::prefix_rules::{sample_with_ellipsis, unreadable_scan_block, PrefixTicket};
-use pm_core::ticket_rules::{ticket_id_number, ticket_prefix, validate_prefix, STATUS_DIRS};
+use pm_core::rename_rules::former_names;
+use pm_core::prefix_rules::{sample_with_ellipsis, unreadable_scan_block, PrefixTicket, NO_PREFIX_LABEL};
+use pm_core::ticket_rules::{fold_key, ticket_id_number, ticket_prefix, validate_prefix, ACTIVE_STATUS_DIRS, STATUS_DIRS};
+use pm_core::shell_render::shlex_quote;
 use pm_pycompat::pyfmt::{py_repr_str, py_str};
 use pm_pycompat::pyjson::{loads, py_truthy, JValue, JsonErrorKind};
 use std::collections::BTreeSet;
@@ -31,6 +33,16 @@ const REVALIDATE_SURFACE_SUFFIX: &str = " (락 안 fresh 재검증)";
 pub struct ScannedTicket {
     pub ticket: PrefixTicket,
     pub path: PathBuf,
+    pub formerly: Vec<String>,
+    pub claimed_by: String,
+}
+
+impl ScannedTicket {
+    /// 끝나지 않은 티켓인가.
+    pub fn is_active(&self) -> bool {
+        let status = self.path.parent().and_then(|folder| folder.file_name()).map(|name| name.to_string_lossy());
+        status.is_some_and(|status| ACTIVE_STATUS_DIRS.contains(&status.as_ref()))
+    }
 }
 
 /// `_scan_prefix_tickets(home, skipped)` — 상태 폴더의 이름 순 `T-*.md`. 못 읽은 파일은 경고 한 줄 뒤 둘째 목록에
@@ -47,12 +59,18 @@ pub fn scan_prefix_tickets(home: &Home, out: &Out) -> Result<(Vec<ScannedTicket>
             };
             let Some(id) = issued_id_from(&path, Some(&fm))? else { continue };
             let Some(num) = ticket_id_number(&id)? else { continue };
-            let created = match fm.get("created") {
-                Some(value) if value.truthy() => py_str(value),
-                _ => String::new(),
-            };
+            let text = |key: &str| fm.get(key).filter(|value| value.truthy()).map(py_str).unwrap_or_default();
+            let (created, claimed_by) = (text("created"), text("claimed_by"));
             let prefix = ticket_prefix(&id);
-            found.push(ScannedTicket { ticket: PrefixTicket { id, num, prefix, created }, path });
+            let formerly = match former_names(&fm) {
+                Ok(names) => names,
+                Err(why) => {
+                    out.err_line(&format!("{}: {why}", rel_to_repo(home, &path)));
+                    skipped.push(path);
+                    continue;
+                }
+            };
+            found.push(ScannedTicket { ticket: PrefixTicket { id, num, prefix, created }, path, formerly, claimed_by });
         }
     }
     Ok((found, skipped))
@@ -173,6 +191,12 @@ fn cheap_inventory(home: &Home) -> Result<Vec<(String, BTreeSet<&'static str>)>,
 
 /// `_known_prefix_inventory` — 발행 티켓을 먼저 스캔하고(못 읽은 티켓이 있으면 원인 글) 값싼 두 출처를 더한다.
 pub fn known_prefixes(home: &Home, out: &Out) -> Result<PrefixInventory, PrefixSourceError> {
+    Ok(inventory(home, out)?.0)
+}
+
+/// 접두 목록과, 다른 PC 가 바꿔 이제 쓰지 않는 접두의 (옛 접두, 지금 접두). 옛 접두는 지난 번호와 이 PC 의 task 행에만 남아 있고 목록에
+/// 들지 않는다. 들면 그 task 의 새 티켓이 옛 접두를 되살린다.
+fn inventory(home: &Home, out: &Out) -> Result<(PrefixInventory, Vec<(String, Option<String>)>), PrefixSourceError> {
     let (tickets, skipped) = scan_prefix_tickets(home, out)?;
     if !skipped.is_empty() {
         return Err(PrefixSourceError::Unreadable(format!(
@@ -185,7 +209,14 @@ pub fn known_prefixes(home: &Home, out: &Out) -> Result<PrefixInventory, PrefixS
     for prefix in tickets.iter().filter_map(|t| t.ticket.prefix.as_deref()).filter(|p| !p.is_empty()) {
         add_source(&mut by_prefix, prefix, SOURCE_TICKETS);
     }
-    Ok(inventory_from(by_prefix))
+    let mut moved = Vec::new();
+    by_prefix.retain(|(prefix, sources)| {
+        let was = |former: &String| fold_key(ticket_prefix(former).as_deref()) == fold_key(Some(prefix));
+        let now = tickets.iter().find(|ticket| ticket.formerly.iter().any(was)).filter(|_| sources.iter().eq([&SOURCE_TASKS]));
+        moved.extend(now.map(|ticket| (prefix.clone(), ticket.ticket.prefix.clone())));
+        now.is_none()
+    });
+    Ok((inventory_from(by_prefix), moved))
 }
 
 /// 대소문자 접어 같은 후보 — `(소문자, 원표기)` 순.
@@ -224,11 +255,13 @@ struct Snapshot {
     canonical: String,
     is_new: bool,
     inventory: PrefixInventory,
+    /// 이 접두가 다른 PC 에서 바뀐 것이면 고칠 명령.
+    moved: Option<String>,
 }
 
 fn snapshot(home: &Home, out: &Out, prefix: &str, surface: &str) -> Result<Snapshot, PmError> {
-    let inventory = match known_prefixes(home, out) {
-        Ok(inventory) => inventory,
+    let (inventory, moved) = match self::inventory(home, out) {
+        Ok(found) => found,
         Err(PrefixSourceError::Engine(error)) => return Err(error.into()),
         Err(PrefixSourceError::Unreadable(cause)) => {
             // 값싼 두 출처만으로 대소문자 충돌이 확정되면 그 출처를 함께 보인다(값싼 출처도 못 읽으면 빈 목록).
@@ -248,8 +281,22 @@ fn snapshot(home: &Home, out: &Out, prefix: &str, surface: &str) -> Result<Snaps
     };
     let matches = fold_matches(&inventory, prefix);
     match matches[..] {
-        [] => Ok(Snapshot { canonical: prefix.to_string(), is_new: true, inventory }),
-        [only] => Ok(Snapshot { canonical: only.to_string(), is_new: false, inventory }),
+        [] => {
+            let now = moved.into_iter().find(|(old, _)| fold_key(Some(old)) == fold_key(Some(prefix)));
+            let moved = match now {
+                None => None,
+                Some((old, now)) => {
+                    let shown = now.as_deref().unwrap_or(NO_PREFIX_LABEL);
+                    let tasks = read_tasks(home).map_err(EngineError::from)?;
+                    let fixes = tasks.iter().filter(|task| task.prefix.as_ref() == Some(&old)).map(|task| {
+                        format!("`pm config task prefix {} {shown}`", shlex_quote(&task.name))
+                    });
+                    Some(format!("\n  접두 {old} 는 {shown} 로 바뀌었다. 이 PC 의 task 를 맞춘다: {}", fixes.collect::<Vec<_>>().join(", ")))
+                }
+            };
+            Ok(Snapshot { canonical: prefix.to_string(), is_new: true, inventory, moved })
+        }
+        [only] => Ok(Snapshot { canonical: only.to_string(), is_new: false, inventory, moved: None }),
         _ => Err(PmError::Reject(case_conflict(prefix, &matches, &inventory, surface, None))),
     }
 }
@@ -275,7 +322,8 @@ pub fn require_prefix_user_ack(home: &Home, out: &Out, prefix: &str, user_ack: O
     let categories = if names.is_empty() { "(없음)".to_string() } else { names.join(", ") };
     let mismatch = user_ack.map(|value| format!(" 제공된 값 {}은 대상에 연결되지 않았다.", py_repr_str(value))).unwrap_or_default();
     Err(PmError::Reject(format!(
-        "[중단] {surface}: 새 prefix {shown} 신설에는 사용자 명시 승인이 필요하다.{mismatch}\n  1순위: 사용자에게 새 카테고리 {shown} 승인을 요청하라.\n  현재 카테고리(areas ∪ 티켓 ∪ task): {categories}\n  정상 등록 경로: areas.md prefix 칼럼 또는 `pm config task prefix`로 먼저 등록한다. 두 경로도 신규 라벨이면 최초 1회 사용자 승인을 지나야 한다.\n  부차 수단: 승인한 사용자만 원 명령에 `--user-ack {prefix}`를 대상값 그대로 붙여 실행하라(세션 자동 부착 금지)."
+        "[중단] {surface}: 새 prefix {shown} 신설에는 사용자 명시 승인이 필요하다.{mismatch}\n  1순위: 사용자에게 새 카테고리 {shown} 승인을 요청하라.\n  현재 카테고리(areas ∪ 티켓 ∪ task): {categories}\n  정상 등록 경로: areas.md prefix 칼럼 또는 `pm config task prefix`로 먼저 등록한다. 두 경로도 신규 라벨이면 최초 1회 사용자 승인을 지나야 한다.\n  부차 수단: 승인한 사용자만 원 명령에 `--user-ack {prefix}`를 대상값 그대로 붙여 실행하라(세션 자동 부착 금지).{}",
+        found.moved.unwrap_or_default()
     )))
 }
 
@@ -302,15 +350,4 @@ pub fn revalidate_prefix_user_ack(
         "[중단] {surface}: prefix canonical 판정이 선판정 {}에서 fresh snapshot {fresh}로 달라졌다 — 동시 세션이 prefix 소스를 변경했을 수 있어 쓰기 0으로 중단한다. 현황을 정리·재확인한 뒤 원 명령을 다시 실행하라.",
         py_repr_str(expected)
     )))
-}
-
-/// `_areas_clear_prefix_cell` — 등록부의 접두 칸이 `prefix` 와 정확히 같은 행의 그 칸을 비운다. 비운 행의 수(등록부가 없으면 0).
-pub fn clear_prefix_cell(edits: &mut Edits, home: &Home, prefix: &str) -> Result<usize, PmError> {
-    let path = areas_file(home)?;
-    let Some(text) = edits.read_text(&path)? else { return Ok(0) };
-    let (new_text, cleared) = clear_prefix_cell_text(&text, prefix);
-    if cleared > 0 {
-        edits.write_text(&path, &new_text)?;
-    }
-    Ok(cleared)
 }

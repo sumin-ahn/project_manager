@@ -58,8 +58,7 @@ fn rename_dry_run_writes_nothing() {
     let before = note(&home);
     let run = home.pm(&["prefix", "rename", "abc", "xyz", "--dry-run"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(run.out.contains("[dry-run] prefix rename abc → xyz — 2 ID 변경 ·"), "{}", run.out);
-    assert!(run.out.contains("2 파일명 rename"), "{}", run.out);
+    assert!(run.out.starts_with("바꿀 것\n  T-abc-001 → T-xyz-001, T-abc-002 → T-xyz-002\n  티켓 2, 다른 티켓과 문서의 글 2곳 (파일 1개)\n  새 접두 xyz 이 생긴다"), "{}", run.out);
     assert_eq!(note(&home), before);
     assert_eq!(names(&home.tickets().join("open")), ["T-abc-001-t.md", "T-abc-002-t.md"]);
 }
@@ -108,7 +107,7 @@ fn delete_on_board_git_commits_registry() {
     let run = home.pm(&["prefix", "delete", "zzz"]);
     assert_eq!(run.code, 0, "{}", run.err);
     let files = home.git(&home.board_root, &["show", "--name-only", "--format=%s", "HEAD"]);
-    assert!(files.starts_with("prefix delete zzz\n") && files.contains("areas.md"), "{files}");
+    assert!(files.starts_with("이름 바꾸기 zzz → none\n") && files.contains("areas.md"), "{files}");
     let tracked = home.git(&home.board_root, &["show", "HEAD:areas.md"]);
     assert!(tracked.contains("zrepo") && !tracked.contains("zzz"), "{tracked}");
     assert_eq!(home.git(&home.board_root, &["status", "--porcelain", "--", "areas.md"]), "");
@@ -174,6 +173,6 @@ fn a_prefix_used_on_another_pc_is_not_deleted() {
     }
     let run = home.pm(&["prefix", "delete", "PAY"]);
     assert_eq!((run.code, run.out.as_str()), (1, ""), "{run:?}");
-    assert!(run.err.contains("prefix PAY 에 티켓 1개"), "{}", run.err);
+    assert!(run.err.contains("접두 PAY 에 티켓이 1개"), "{}", run.err);
     assert!(home.git(&home.remote(), &["show", "main:areas.md"]).contains("| PAY |"));
 }

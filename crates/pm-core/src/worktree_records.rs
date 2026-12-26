@@ -6,6 +6,7 @@
 
 use crate::exit::EngineError;
 use crate::identity_args::row_slot_numbers;
+use crate::rename_rules::FORMERLY;
 use crate::session_rules::{read_tests, write_tests, PM_NAME};
 use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list};
 use pm_pycompat::pyjson::{py_truthy, JValue};
@@ -23,7 +24,7 @@ pub const LEASE_STATE_LEASED: &str = "leased";
 /// `_LEASE_CANONICAL_KEYS` — 이 판이 칸으로 읽는 대여 행 키.
 const LEASE_KEYS: [&str; 11] = ["slot", "repo", "session", "started", "state", "git", "role", "bound", "verify", "editing", "waiting"];
 /// `_TASK_CANONICAL_KEYS` 가운데 칸으로 읽는 키(옛 칸 `open`·`pid`·`todos` 는 모르는 키다).
-const TASK_KEYS: [&str; 3] = ["name", "prefix", "started"];
+const TASK_KEYS: [&str; 4] = ["name", "prefix", "started", FORMERLY];
 
 /// 전체 시험이 끝나기를 기다리는 리뷰 맡기기. 슬롯 하나에 하나다.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,6 +222,8 @@ pub struct Task {
     pub prefix: Option<String>,
     /// 없으면 "".
     pub started: String,
+    /// 지난 이름. 새것이 뒤다. 비면 쓰지 않는다.
+    pub formerly: Vec<String>,
     pub extra: Vec<(String, JValue)>,
 }
 
@@ -235,17 +238,21 @@ impl Task {
             name: fields.required_text("name")?,
             prefix: fields.optional_text("prefix")?,
             started: fields.text_or("started", "")?,
+            formerly: if row.get(FORMERLY).is_some() { fields.texts(FORMERLY)? } else { Vec::new() },
             extra: extra_pairs(pairs, &TASK_KEYS),
         })
     }
 
-    /// `Task.to_dict` — name, prefix, started, extra 순.
+    /// `Task.to_dict` — name, prefix, started, (formerly), extra 순.
     pub fn to_row(&self) -> JValue {
         let mut pairs = vec![
             ("name".to_string(), JValue::Str(self.name.clone())),
             ("prefix".to_string(), self.prefix.clone().map_or(JValue::Null, JValue::Str)),
             ("started".to_string(), JValue::Str(self.started.clone())),
         ];
+        if !self.formerly.is_empty() {
+            pairs.push((FORMERLY.to_string(), text_array(&self.formerly)));
+        }
         pairs.extend(self.extra.iter().cloned());
         JValue::Obj(pairs)
     }
@@ -334,6 +341,9 @@ pub struct SessionRow {
     pub joined: String,
     pub extra: Vec<(String, JValue)>,
 }
+
+/// `SessionRow::extra` 의 칸.
+pub(crate) const TITLE_KEY: &str = "title";
 
 /// 0 이상의 정수.
 pub(crate) fn unsigned(value: &JValue) -> Option<u64> {
@@ -464,6 +474,16 @@ impl SessionRow {
             joined,
             extra: Vec::new(),
         }
+    }
+
+    /// 하네스를 띄울 때 준 제목. 이름을 바꾸어도 하네스의 목록에는 이 제목이다. `pm` 이 띄우지 않았으면 None 이다.
+    pub fn title(&self) -> Option<&str> {
+        self.extra.iter().find(|(key, _)| key == TITLE_KEY).and_then(|(_, value)| value.as_str())
+    }
+
+    pub fn set_title(&mut self, title: &str) {
+        self.extra.retain(|(key, _)| key != TITLE_KEY);
+        self.extra.push((TITLE_KEY.to_string(), JValue::Str(title.to_string())));
     }
 
     pub fn is_pm(&self) -> bool {
@@ -1418,7 +1438,7 @@ mod tests {
 
     #[test]
     fn task_default_prefix_none() {
-        let task = Task { name: "job1".into(), prefix: None, started: "t".into(), extra: Vec::new() };
+        let task = Task { name: "job1".into(), prefix: None, started: "t".into(), formerly: Vec::new(), extra: Vec::new() };
         assert_eq!(task.to_row().get("prefix"), Some(&JValue::Null));
         assert_eq!(one_line(&task.to_row()), r#"{"name": "job1", "prefix": null, "started": "t"}"#);
     }
@@ -1429,13 +1449,16 @@ mod tests {
             name: "job1".into(),
             prefix: Some("PAY".into()),
             started: "t".into(),
-           
+            formerly: vec!["old".into()],
             extra: vec![("future".into(), json(r#"{"k": 1}"#))],
         };
         let row = task.to_row();
-        assert_eq!(one_line(&row), r#"{"name": "job1", "prefix": "PAY", "started": "t", "future": {"k": 1}}"#);
+        assert_eq!(one_line(&row), r#"{"name": "job1", "prefix": "PAY", "started": "t", "formerly": ["old"], "future": {"k": 1}}"#);
         assert!(row.get("pid").is_none() && row.get("open").is_none());
         assert_eq!(Task::from_row(0, &row).unwrap(), task);
+        for bad in [r#"{"name": "a", "formerly": "b"}"#, r#"{"name": "a", "formerly": [1]}"#, r#"{"name": "a", "formerly": null}"#] {
+            assert!(Task::from_row(0, &json(bad)).unwrap_err().contains("formerly"), "{bad}");
+        }
     }
 
     /// 1.x 가 쓰던 닫은 차수는 모르는 칸으로 남고 아무 일도 하지 않는다.

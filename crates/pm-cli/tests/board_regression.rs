@@ -332,6 +332,6 @@ fn the_slot_verdict_reads_the_same_record() {
 #[test]
 fn provenance_commands_reject_slot_coordinates() {
     let v = VerifyHome::new("reg-provenance", Fake::Pass);
-    code(&v.pm(&["reid", "T-0001", "T-0002", "--task", "job", "--repo", "A", "--slot", "1"]), 2);
+    code(&v.pm(&["reid", "T-0001=T-0002", "--repo", "A", "--slot", "1"]), 2);
     code(&v.pm(&["complete", "T-0001", "--task", "job", "--repo", "A", "--slot", "1"]), 2);
 }

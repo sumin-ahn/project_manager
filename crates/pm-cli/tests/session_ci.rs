@@ -177,3 +177,12 @@ fn one_watcher_for_each_commit_and_branch() {
     rig.lab.pm(None, &["config", "verify", "shop", "--ci", "none"]).ok();
     assert_eq!(ask("task/v2.0.0"), CiState::NoCommand);
 }
+
+/// CI 를 기다리는 동안 task 의 이름을 바꾸어도 그 PM 이 결과를 받는다.
+#[test]
+fn a_renamed_task_still_gets_the_result() {
+    let rig = Rig::new("ci-rename", 1);
+    assert_eq!(rig.lab.rename(&["config", "task", "rename", TASK, "coupon"]).code, 0);
+    rig.watch(&[]);
+    assert!(rig.last_mail().starts_with("CI 실패: shop task/v2.0.0"), "{}", rig.last_mail());
+}

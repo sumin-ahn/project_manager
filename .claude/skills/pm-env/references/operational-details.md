@@ -44,7 +44,8 @@ pm config task prefix <task> none                   # 해제(무prefix·T-NNNN �
   신설하지 않는다** — 승인 주체는 사용자다.
 - `pm board new` 해소 순서: 명시 `--prefix` > task 지정 prefix > 기본 없음. task 명의
   (`--task <task>`) 발행에 지정 prefix가 자동 적용되고 명시값이 1회 우선한다.
-- prefix 카테고리 list/rename/merge는 별도 `pm board prefix`.
+- prefix 카테고리 list/rename/merge는 별도 `pm board prefix`. task 의 이름은 `pm config task rename <지금 이름> <새 이름>`,
+  번호는 `pm board reid <지금 번호>=<새 번호>`, 모듈과 세션의 이름은 `pm session rename` 으로 바꾼다(`--dry-run` 먼저).
 
 ## worktree add timeout 노브
 

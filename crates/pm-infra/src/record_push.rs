@@ -12,11 +12,13 @@
 use crate::areas_store::require_home_git_top;
 use crate::board_git::{self, rebase_in_progress, BoardGitConfig, Net, Upstream};
 use crate::ctx::Ctx;
-use crate::fs::{atomic_replace, board_lock, exclusive_file_lock_interruptible, file_identity_nofollow, force_rmtree, is_absent, when_free, FsError, DEFAULT_LOCK_MODE};
+use crate::fs::{atomic_replace, board_lock, exclusive_file_lock_interruptible, file_identity_nofollow, force_rmtree, hold_now, is_absent, when_free, FsError, DEFAULT_LOCK_MODE};
 use crate::git::{called_process_error, GitError, GitOutput, GitRunner, BOARD_GIT_TIMEOUT};
 use crate::git_scope::{ignored, scope_relpath};
 use crate::log_store::log_write_lock;
+use crate::pool_store::with_lease_lock;
 use crate::process::os_interrupt_raised;
+use crate::rename::{self, Here};
 use crate::paths::{areas_file, display, log_file, record_lock_file, record_marker_file, record_tmp_dir, tickets_dir};
 use crate::ticket_store::dominant_newline;
 use crate::verification::home_row_names;
@@ -59,7 +61,7 @@ fn stopped(text: impl std::fmt::Display) -> PmError {
 }
 
 /// 오류의 까닭 한 줄(알림에 싣는다).
-fn reason(error: &PmError) -> String {
+pub(crate) fn reason(error: &PmError) -> String {
     match error {
         PmError::Reject(text) => text.strip_prefix("멈춤: ").unwrap_or(text).to_string(),
         PmError::Engine(error) => std::iter::once(&error.detail).chain(&error.causes).cloned().collect::<Vec<_>>().join(" / "),
@@ -91,9 +93,21 @@ fn lexists(path: &Path) -> Result<bool, PmError> {
 
 /// 시험이 자리마다 끼어들거나 끊는 곳.
 #[cfg(test)]
-use tests::at;
+pub(crate) use tests::at;
 #[cfg(not(test))]
-fn at(_root: &Path, _point: &str) {}
+pub(crate) fn at(_root: &Path, _point: &str) {}
+
+/// 이름 바꾸기의 몫. `said` 는 이은 뒤에 알릴 글이다. 두 저장소에 걸치면 `here` 는 board 의 표식에만 있다.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Renaming {
+    pub said: String,
+    pub here: Option<Here>,
+}
+
+/// 앞 명령의 이름 바꾸기를 이어 끝낸 쓰는 명령의 거절 글. 제 일까지 하면, 끊긴 맞바꾸기를 다시 부른 명령이 번호를 원래대로 돌려놓는다.
+pub fn renamed_first(said: &str) -> PmError {
+    stopped(format!("앞의 이름 바꾸기를 이어서 끝냈다: {said}\n이 명령은 돌지 않았다. 지금 이름으로 다시 부른다"))
+}
 
 // ── 저장소 하나의 git ──────────────────────────────────────────────────────
 
@@ -220,11 +234,12 @@ pub struct Edits {
     files: BTreeMap<String, Edit>,
     include: BTreeSet<String>,
     mark: bool,
+    renaming: Option<Renaming>,
 }
 
 impl Edits {
     pub fn in_repo(root: &Path) -> Edits {
-        Edits { root: root.to_path_buf(), files: BTreeMap::new(), include: BTreeSet::new(), mark: false }
+        Edits { root: root.to_path_buf(), files: BTreeMap::new(), include: BTreeSet::new(), mark: false, renaming: None }
     }
 
     fn at(&self, rel: &str) -> PathBuf {
@@ -310,6 +325,11 @@ impl Edits {
         self.mark = true;
     }
 
+    /// 이 커밋이 정해지면 이 PC 의 기록에서도 바꿀 것. 커밋할 것이 없으면 바로 바꾼다.
+    pub(crate) fn rename_here(&mut self, said: String, here: Here) {
+        self.renaming = Some(Renaming { said, here: Some(here) });
+    }
+
     /// 커밋하지 않고 파일만 쓴다. `pm import` 가 board 를 떼지 않은 홈에서만 쓴다.
     pub fn write_files(self) -> Result<(), PmError> {
         for (rel, edit) in &self.files {
@@ -325,6 +345,11 @@ impl Edits {
             }
         }
         Ok(())
+    }
+
+    /// 고치거나 지우는 파일의 절대 경로.
+    pub(crate) fn changed_files(&self) -> Vec<PathBuf> {
+        self.changes().map(|(rel, ..)| self.at(rel)).collect()
     }
 
     fn changes(&self) -> impl Iterator<Item = (&String, &Edit, &Option<Vec<u8>>)> {
@@ -474,6 +499,17 @@ struct Marker {
     commit: String,
     base: String,
     needs: String,
+    renaming: Option<Renaming>,
+}
+
+/// 앞 명령의 표식을 이은 결과.
+enum Settled {
+    /// 이을 것이 없거나, 보통의 쓰기를 잇거나 버렸다.
+    Clean,
+    /// 이름 바꾸기를 끝냈다. 알릴 글이다.
+    Renamed(String),
+    /// 원격에 닿지 못해 정해졌는지 모른다. 표식은 그대로다.
+    Unknown(String),
 }
 
 /// 만든 커밋을 보낼 곳.
@@ -491,12 +527,13 @@ struct Made {
     commit: NewCommit,
     dest: Dest,
     own: BTreeSet<String>,
+    renaming: Option<Renaming>,
 }
 
 enum Prepared<T> {
     Stop(Exit),
     /// 바꿀 것도 올릴 것도 없다. 값은 커밋이 끝인 홈이 아닌가.
-    Same(T, bool),
+    Same(T, bool, Option<Renaming>),
     Made(Made, T),
 }
 
@@ -558,21 +595,29 @@ impl<'a> Repo<'a> {
         let already = os_interrupt_raised();
         let interrupted = || !already && os_interrupt_raised();
         let lock = record_lock_file(&self.ctx.home, self.board);
-        exclusive_file_lock_interruptible(&lock, DEFAULT_LOCK_MODE, LOCK_WAIT, &interrupted, || {
-            self.ctx.git.forget_remembered();
-            let result = self.check_state().and_then(|()| body());
-            if let Some(tmp) = self.tmp.take() {
-                self.drop_tmp(&tmp);
+        exclusive_file_lock_interruptible(&lock, DEFAULT_LOCK_MODE, LOCK_WAIT, &interrupted, || self.inside(body))?
+            .ok_or_else(|| stopped("앞 명령을 기다리다 끊겼다. 바뀐 것은 없다"))
+    }
+
+    /// `session` 과 같되 다른 명령이 돌고 있으면 기다리지 않고 None 이다.
+    fn session_now<T>(&self, body: impl FnOnce() -> Result<T, PmError>) -> Result<Option<T>, PmError> {
+        let Some(_held) = hold_now(&record_lock_file(&self.ctx.home, self.board), false).map_err(fs_error)? else { return Ok(None) };
+        self.inside(body).map(Some)
+    }
+
+    fn inside<T>(&self, body: impl FnOnce() -> Result<T, PmError>) -> Result<T, PmError> {
+        self.ctx.git.forget_remembered();
+        let result = self.check_state().and_then(|()| body());
+        if let Some(tmp) = self.tmp.take() {
+            self.drop_tmp(&tmp);
+        }
+        if self.changed.get() && self.has_board {
+            // 기록은 이미 정해졌다. 현황 파일은 다음 쓰기가 다시 만든다.
+            if let Err(error) = crate::board_dashboard::refresh_board(&self.ctx.home, self.ctx.clock, self.ctx.out) {
+                self.note(format!("board 현황 파일을 다시 쓰지 못했다: {}", reason(&error)));
             }
-            if self.changed.get() && self.has_board {
-                // 기록은 이미 정해졌다. 현황 파일은 다음 쓰기가 다시 만든다.
-                if let Err(error) = crate::board_dashboard::refresh_board(&self.ctx.home, self.ctx.clock, self.ctx.out) {
-                    self.note(format!("board 현황 파일을 다시 쓰지 못했다: {}", reason(&error)));
-                }
-            }
-            result
-        })?
-        .ok_or_else(|| stopped("앞 명령을 기다리다 끊겼다. 바뀐 것은 없다"))
+        }
+        result
     }
 
     /// 이 저장소의 파일을 쓰는 명령들의 잠금.
@@ -1081,14 +1126,21 @@ impl<'a> Repo<'a> {
 
     // ── 표식 ──
 
-    fn pending(&self) -> Result<Option<Marker>, PmError> {
-        pending(&record_marker_file(&self.ctx.home, self.board))
+    fn marker(&self) -> PathBuf {
+        record_marker_file(&self.ctx.home, self.board)
     }
 
-    fn mark(&self, made: &NewCommit, needs: &str) -> Result<(), PmError> {
-        let row = [("commit", made.commit.as_str()), ("base", &made.base), ("needs", needs)];
-        let row = JValue::Obj(row.iter().map(|(key, value)| (key.to_string(), JValue::Str(value.to_string()))).collect());
-        let path = record_marker_file(&self.ctx.home, self.board);
+    fn pending(&self) -> Result<Option<Marker>, PmError> {
+        pending(&self.marker())
+    }
+
+    fn mark(&self, made: &Made, needs: &str) -> Result<(), PmError> {
+        let mut row = vec![("commit", made.commit.commit.as_str()), ("base", &made.commit.base), ("needs", needs)];
+        row.extend(made.renaming.iter().map(|renaming| (RENAME_KEY, renaming.said.as_str())));
+        let mut row: Vec<_> = row.iter().map(|(key, value)| (key.to_string(), JValue::Str(value.to_string()))).collect();
+        row.extend(made.renaming.iter().filter_map(|renaming| Some((HERE_KEY.to_string(), renaming.here.as_ref()?.to_json()))));
+        let row = JValue::Obj(row);
+        let path = self.marker();
         let new = self.fresh_tmp()?.join("marker");
         let text = pm_pycompat::pyjson::dumps_ascii(&row, pm_pycompat::pyjson::JsonLayout::OneLine);
         std::fs::File::create(&new)
@@ -1100,7 +1152,21 @@ impl<'a> Repo<'a> {
     }
 
     fn unmark(&self) -> Result<(), PmError> {
-        crate::fs::force_unlink(&record_marker_file(&self.ctx.home, self.board), true).map_err(fs_error)
+        crate::fs::force_unlink(&self.marker(), true).map_err(fs_error)
+    }
+
+    /// 정해진 커밋에 저장소를 맞춘 뒤의 일. 이름 바꾸기면 이 PC 의 기록까지 바꾸고 표식을 지운다.
+    fn finish(&self, renaming: Option<&Renaming>) -> Result<(), PmError> {
+        let Some((renaming, here)) = renaming.and_then(|renaming| Some((renaming, renaming.here.as_ref()?))) else { return self.unmark() };
+        for line in rename::apply_here(&self.ctx.home, &self.marker(), &renaming.said, here)? {
+            self.note(line);
+        }
+        Ok(())
+    }
+
+    fn settled(&self, renaming: Option<&Renaming>) -> Result<Settled, PmError> {
+        self.finish(renaming)?;
+        Ok(renaming.map_or(Settled::Clean, |renaming| Settled::Renamed(renaming.said.clone())))
     }
 
     /// HEAD 나 추적 ref 에 그 커밋이 들어 있는가.
@@ -1112,40 +1178,64 @@ impl<'a> Repo<'a> {
         Ok(tracked || self.git().contains("HEAD", commit)?)
     }
 
-    /// 원격이 앞 명령의 커밋을 받았는가. 올릴 곳이 없어졌으면 받지 않은 것으로 본다.
-    fn remote_took(&self, commit: &str) -> Result<bool, PmError> {
-        let Some(up) = self.upstream()? else { return Ok(false) };
+    /// 원격이 앞 명령의 커밋을 받았는가. 올릴 곳이 없어졌으면 받지 않은 것으로 본다. 안쪽 `Err` 는 원격에 묻지 못한 까닭이다.
+    fn remote_took(&self, commit: &str, ask: bool) -> Result<Result<bool, String>, PmError> {
+        let Some(up) = self.upstream()? else { return Ok(Ok(false)) };
         if self.git().contains(&up.tracking(), commit)? {
-            return Ok(true);
+            return Ok(Ok(true));
         }
-        if let Err(why) = self.fetch(&up)? {
-            return Err(stopped(format!("앞 명령의 기록이 올라갔는지 원격에서 확인하지 못했다 ({why})")));
+        if !ask {
+            return Ok(Err("원격에 묻지 않았다".to_string()));
         }
-        self.git().contains(&up.tracking(), commit)
+        match self.fetch(&up)? {
+            Ok(()) => self.git().contains(&up.tracking(), commit).map(Ok),
+            Err(why) => Ok(Err(why)),
+        }
     }
 
-    /// 앞 명령의 표식을 잇는다. 끝나면 표식이 없다. `board` 는 PM 홈 표식의 조건을 볼 board 저장소다.
-    fn settle(&self, board: Option<&Repo>) -> Result<(), PmError> {
-        let Some(left) = self.pending()? else { return Ok(()) };
+    /// 앞 명령의 표식을 잇는다. 끝나면 표식이 없다. `board` 는 PM 홈 표식의 조건을 볼 board 저장소다. `ask` 가 거짓이면 원격에 묻지 않는다.
+    fn settle(&self, board: Option<&Repo>, ask: bool) -> Result<Settled, PmError> {
+        if rename::left(&self.ctx.home)? {
+            // 잠금을 쥐는 함수가 남은 파일을 마저 쓰고 알릴 글을 표식에 남긴다.
+            with_lease_lock(&self.ctx.home, || Ok(()))?;
+        }
+        if let Some(said) = rename::take_notice(&self.marker())? {
+            return Ok(Settled::Renamed(said));
+        }
+        let Some(left) = self.pending()? else { return Ok(Settled::Clean) };
+        let renaming = left.renaming.as_ref();
         let git = self.git();
         let short = &left.commit[..7];
-        if !git.has(&left.commit)? {
+        if renaming.is_none() && !git.has(&left.commit)? {
             self.note(format!("앞 명령의 커밋이 이 PC 에 없다: {short}. 올라간 것이면 다음에 받을 때 들어온다"));
-            return self.unmark();
+            return self.settled(None);
         }
         let decided = match (left.needs.strip_prefix(NEEDS_BOARD), board) {
             (Some(commit), Some(board)) => board.holds(commit)?,
             (Some(_), None) => return Err(stopped("다른 pm 명령이 두 저장소를 함께 바꾸다 끊겼다. 같은 명령을 다시 부른다")),
-            (None, _) if left.needs == NEEDS_REMOTE => self.remote_took(&left.commit)?,
+            (None, _) if left.needs == NEEDS_REMOTE => match self.remote_took(&left.commit, ask)? {
+                Ok(took) => took,
+                Err(why) => return Ok(Settled::Unknown(why)),
+            },
             (None, _) => true,
         };
-        if !decided || git.contains("HEAD", &left.commit)? {
-            return self.unmark();
+        if !decided {
+            return self.settled(None);
+        }
+        if !git.has(&left.commit)? {
+            return Err(stopped(format!("앞의 이름 바꾸기의 커밋 {short} 이 이 PC 에 없어 잇지 못했다: {}. 이 파일을 지우고 같은 이름 바꾸기를 다시 부른다", display(&self.marker()))));
+        }
+        if git.contains("HEAD", &left.commit)? {
+            return self.settled(renaming);
         }
         let target = if git.rev("HEAD")? == git.rev(&format!("{}^", left.commit))? {
             left.commit.clone()
         } else if left.needs == NEEDS_REMOTE {
-            return self.unmark(); // 그 뒤 사람이 커밋했다. 받기가 가져온다.
+            // 그 뒤 사람이 커밋했다. 보통의 기록은 받기가 가져온다. 이름 바꾸기는 저장소를 맞춘 뒤에 이 PC 의 기록을 바꾼다.
+            if let Some(up) = self.upstream()?.filter(|_| renaming.is_some()) {
+                self.report_marked(&self.with_files(|| self.receive(&up, &|_| true))?);
+            }
+            return self.settled(renaming);
         } else {
             // 원격에 없는 커밋이다. 다시 얹으면 번호가 바뀌어, 그 번호를 적은 PM 홈 표식의 조건이 어긋난다.
             match self.aside("HEAD", &["merge", "-q", "--no-ff", "-m", "앞 명령의 기록과 합침", &left.commit])? {
@@ -1164,9 +1254,25 @@ impl<'a> Repo<'a> {
             Ok(marked) => self.report_marked(&marked),
             Err(error) => return Err(stopped(format!("앞 명령의 기록에 이 PC 를 맞추지 못했다: {}", reason(&error)))),
         }
-        let subject = git.text(None, &["log", "-1", "--format=%s", &left.commit])?;
-        self.note(format!("앞 명령이 올린 기록에 이 PC 를 맞췄다: {short} {subject}"));
-        self.unmark()
+        if renaming.is_none() {
+            let subject = git.text(None, &["log", "-1", "--format=%s", &left.commit])?;
+            self.note(format!("앞 명령이 올린 기록에 이 PC 를 맞췄다: {short} {subject}"));
+        }
+        self.settled(renaming)
+    }
+
+    /// 앞 명령을 이은 뒤 제 일을 할 쓰는 명령의 `settle`. 이름 바꾸기를 이었으면 그 글이다.
+    fn settle_first(&self, board: Option<&Repo>) -> Result<Option<String>, PmError> {
+        match self.settle(board, true)? {
+            Settled::Clean => Ok(None),
+            Settled::Renamed(said) => Ok(Some(said)),
+            Settled::Unknown(why) => Err(stopped(format!("앞 명령의 기록이 올라갔는지 원격에서 확인하지 못했다 ({why})"))),
+        }
+    }
+
+    /// 표식이 이름 바꾸기의 것일 때만 잇는다.
+    fn settle_rename(&self, board: Option<&Repo>, ask: bool) -> Result<Settled, PmError> {
+        if is_rename(&self.marker())? { self.settle(board, ask) } else { Ok(Settled::Clean) }
     }
 
     fn report_marked(&self, marked: &[Overlap]) {
@@ -1248,18 +1354,19 @@ impl<'a> Repo<'a> {
             return Err(stopped(format!("겹친 곳 표시가 남아 있다: {}. 고친 뒤 다시 부른다", marked.join(", "))));
         }
         let dest = self.dest(Some(&edits))?;
+        let renaming = edits.renaming.take();
         let (unsent, commit) = match make_commit(self.ctx.git, &self.fresh_tmp()?, &message, &edits)? {
             Some(commit) => (false, commit),
             None => match self.unsent_head(&dest)? {
                 Some(commit) => (true, commit),
-                None => return Ok(Prepared::Same(done, matches!(dest, Dest::Push(_)))),
+                None => return Ok(Prepared::Same(done, matches!(dest, Dest::Push(_)), renaming)),
             },
         };
         if !unsent {
             self.require_writable(&self.changed(&commit.commit, Some(&commit.base))?.files)?;
         }
         let own = if edits.mark { edits.include } else { BTreeSet::new() };
-        Ok(Prepared::Made(Made { unsent, commit, dest, own }, done))
+        Ok(Prepared::Made(Made { unsent, commit, dest, own, renaming }, done))
     }
 
     /// 새로 올릴 것이 없을 때, 전에 올리지 못한 커밋이 있으면 그 HEAD.
@@ -1274,15 +1381,15 @@ impl<'a> Repo<'a> {
     }
 
     /// 정해진 커밋을 이 PC 에 맞추고 표식을 지운다. 거짓이면 그사이 사람이 커밋해 HEAD 가 이 커밋의 부모가 아니다.
-    fn land(&self, made: &NewCommit) -> Result<bool, PmError> {
+    fn land(&self, made: &Made) -> Result<bool, PmError> {
         let head = self.git().rev("HEAD")?;
-        if head.as_ref() != Some(&made.commit) {
-            if head != made.parent {
+        if head.as_ref() != Some(&made.commit.commit) {
+            if head != made.commit.parent {
                 return Ok(false);
             }
-            self.report_marked(&self.bring(&made.commit, Some(&made.base), &|_| true)?);
+            self.report_marked(&self.bring(&made.commit.commit, Some(&made.commit.base), &|_| true)?);
         }
-        self.unmark()?;
+        self.finish(made.renaming.as_ref())?;
         Ok(true)
     }
 
@@ -1297,7 +1404,7 @@ impl<'a> Repo<'a> {
     /// 올리고 이 PC 를 맞춘다. 참이면 끝, 거짓이면 받았으니 다시 짠다. 거절되거나 다시 짜야 하면 `drop_mark` 로 표식을 지운다.
     fn send(&self, made: &Made, drop_mark: &dyn Fn() -> Result<(), PmError>) -> Result<bool, PmError> {
         let Dest::Push(up) = &made.dest else {
-            let done = self.or_later(self.with_files(|| self.land(&made.commit)), "커밋했지만");
+            let done = self.or_later(self.with_files(|| self.land(made)), "커밋했지만");
             if !done {
                 drop_mark()?;
             }
@@ -1343,9 +1450,9 @@ impl<'a> Repo<'a> {
     /// 원격이 받아들였다. 이 PC 를 맞춘다.
     fn accepted(&self, made: &Made, up: &Upstream) -> bool {
         let landed = self.with_files(|| {
-            if !self.land(&made.commit)? {
+            if !self.land(made)? {
                 self.report_marked(&self.receive(up, &|_| true)?);
-                self.unmark()?;
+                self.finish(made.renaming.as_ref())?;
             }
             Ok(true)
         });
@@ -1361,13 +1468,16 @@ impl<'a> Repo<'a> {
             let prepared = self.with_files(|| {
                 let prepared = self.prepare(plan)?;
                 if let Prepared::Made(made, _) = &prepared {
-                    self.mark(&made.commit, self.needs(made))?;
+                    self.mark(made, self.needs(made))?;
                 }
                 Ok(prepared)
             })?;
             match prepared {
                 Prepared::Stop(exit) => return Ok(Err(exit)),
-                Prepared::Same(done, pushed) => return Ok(Ok(Recorded { done, commit: None, pushed, note: String::new() })),
+                Prepared::Same(done, pushed, renaming) => {
+                    self.finish(renaming.as_ref())?;
+                    return Ok(Ok(Recorded { done, commit: None, pushed, note: String::new() }));
+                }
                 Prepared::Made(made, done) => {
                     if self.send(&made, &|| self.unmark())? {
                         return Ok(Ok(Recorded::new(made, done)));
@@ -1437,39 +1547,102 @@ fn replaceable(path: &Path) -> std::io::Result<()> {
     std::fs::OpenOptions::new().access_mode(DELETE).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).map(|_| ())
 }
 
+/// 표식의 칸. 앞의 둘은 이름 바꾸기의 것이다. 정해진 뒤에는 표식을 통째로 바꾸고, 그 칸은 `rename` 이 정한다.
+const RENAME_KEY: &str = "rename";
+const HERE_KEY: &str = "here";
+
+/// 표식의 글. 없으면 None.
+pub(crate) fn marker_text(marker: &Path) -> Result<Option<String>, PmError> {
+    match when_free(|| std::fs::read(marker)) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(error) if is_absent(&error) => Ok(None),
+        Err(error) => Err(io_error(error, marker)),
+    }
+}
+
+/// 이름 바꾸기가 남긴 표식인가. 깨진 표식은 아니라고 본다. 쓰는 명령이 `pending` 에서 그 까닭으로 멈춘다.
+fn is_rename(marker: &Path) -> Result<bool, PmError> {
+    let row = marker_text(marker)?.and_then(|text| pm_pycompat::pyjson::loads(&text).ok());
+    Ok(row.is_some_and(|row| [RENAME_KEY, rename::DONE_KEY].iter().any(|key| row.get(key).is_some())))
+}
+
 fn pending(marker: &Path) -> Result<Option<Marker>, PmError> {
-    let bytes = match when_free(|| std::fs::read(marker)) {
-        Ok(bytes) => bytes,
-        Err(error) if is_absent(&error) => return Ok(None),
-        Err(error) => return Err(io_error(error, marker)),
-    };
+    let Some(text) = marker_text(marker)? else { return Ok(None) };
     let broken = || {
         let marker = display(marker);
         stopped(format!("앞 명령이 남긴 기록 표식이 깨졌다: {marker}. 이 파일을 지우고 다시 부른다. 원격이 받은 기록은 다음 받기가 가져온다"))
     };
-    let row = pm_pycompat::pyjson::loads(&String::from_utf8_lossy(&bytes)).map_err(|_| broken())?;
+    let row = pm_pycompat::pyjson::loads(&text).map_err(|_| broken())?;
+    if [rename::FILES_KEY, rename::DONE_KEY].iter().any(|key| row.get(key).is_some()) {
+        return Ok(None); // 저장소의 몫은 끝났다.
+    }
     let text = |key: &str| match row.get(key) {
         Some(JValue::Str(text)) => Ok(text.clone()),
         _ => Err(broken()),
     };
-    let left = Marker { commit: text("commit")?, base: text("base")?, needs: text("needs")? };
+    let renaming = match row.get(RENAME_KEY) {
+        None => None,
+        Some(_) => Some(Renaming { said: text(RENAME_KEY)?, here: row.get(HERE_KEY).map(|here| Here::from_json(here).ok_or_else(broken)).transpose()? }),
+    };
+    let left = Marker { commit: text("commit")?, base: text("base")?, needs: text("needs")?, renaming };
     if left.commit.len() < 7 || !left.commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(broken());
     }
     Ok(Some(left))
 }
 
-/// 저장소를 열고 앞 명령을 이은 뒤 `body` 를 돌린다. PM 홈 표식이 board 의 커밋을 조건으로 적었으면 board 를 먼저 잇는다.
+/// 저장소를 열고 앞 명령을 이은 뒤 `body` 를 돌린다. PM 홈 표식이 board 의 커밋을 조건으로 적었으면 board 를 먼저 잇는다. 이름 바꾸기를 이었으면
+/// `body` 를 돌리지 않고 멈춘다.
 fn locked<T>(ctx: &Ctx, place: Place, body: impl FnOnce(&Repo) -> Result<T, PmError>) -> Result<T, PmError> {
     let repo = Repo::open(ctx, place)?;
     if !repo.has_board && repo.pending()?.is_some_and(|left| left.needs.starts_with(NEEDS_BOARD)) {
         let board = Repo::open(ctx, Place::Board)?;
         return board.session(|| {
-            board.settle(None)?;
-            repo.session(|| repo.settle(Some(&board)).and_then(|()| body(&repo)))
+            let first = board.settle_first(None)?;
+            repo.session(|| {
+                let second = repo.settle_first(Some(&board))?;
+                first.or(second).map_or(Ok(()), |said| Err(renamed_first(&said)))?;
+                body(&repo)
+            })
         });
     }
-    repo.session(|| repo.settle(None).and_then(|()| body(&repo)))
+    repo.session(|| {
+        let mut said = repo.settle_first(None)?;
+        if repo.board && is_rename(&record_marker_file(&ctx.home, false))? {
+            // 이름 바꾸기의 PM 홈 몫도 함께 끝낸다. 남기면 board 만 바뀐 채로 제 일을 하거나, 다음 명령이 한 번 더 멈춘다.
+            let home = Repo::open(ctx, Place::Home)?;
+            said = said.or(home.session(|| home.settle_first(Some(&repo)))?);
+        }
+        said.map_or(Ok(()), |said| Err(renamed_first(&said)))?;
+        body(&repo)
+    })
+}
+
+/// 끊긴 이름 바꾸기를 이어 끝내고 알릴 글을 준다. 정해졌는지 알 수 없으면 그대로 두고 None 이다. `ask_remote` 가 거짓이면 네트워크를 쓰지
+/// 않고, 도는 명령을 기다리지도 않는다.
+pub fn resume_rename(ctx: &Ctx, ask_remote: bool) -> Result<Option<String>, PmError> {
+    if !is_rename(&record_marker_file(&ctx.home, true))? && !is_rename(&record_marker_file(&ctx.home, false))? {
+        return Ok(None);
+    }
+    let settle = |repo: &Repo, board: Option<&Repo>| {
+        let body = || repo.settle_rename(board, ask_remote);
+        if ask_remote { repo.session(body).map(Some) } else { repo.session_now(body) }
+    };
+    let board = Repo::open(ctx, Place::Board)?;
+    let first = match settle(&board, None)? {
+        // board 를 정하지 못했으면 PM 홈도 둔다. 먼저 보면 조건이 맞지 않는다고 PM 홈의 몫을 버린다.
+        None | Some(Settled::Unknown(_)) => return Ok(None),
+        Some(Settled::Renamed(said)) => Some(said),
+        Some(Settled::Clean) => None,
+    };
+    if !board.board {
+        return Ok(first);
+    }
+    let second = match settle(&Repo::open(ctx, Place::Home)?, Some(&board))? {
+        Some(Settled::Renamed(said)) => Some(said),
+        _ => None,
+    };
+    Ok(first.or(second))
 }
 
 // ── 부르는 함수 ─────────────────────────────────────────────────────────────
@@ -1547,9 +1720,10 @@ pub fn push_board_and_home<T>(ctx: &Ctx, board_plan: &mut dyn FnMut(&mut Edits) 
     }
     let home = Repo::open(ctx, Place::Home)?;
     board.session(|| {
-        board.settle(None)?;
+        let first = board.settle_first(None)?;
         home.session(|| {
-            home.settle(Some(&board))?;
+            let second = home.settle_first(Some(&board))?;
+            first.or(second).map_or(Ok(()), |said| Err(renamed_first(&said)))?;
             if let Dest::Push(up) = home.dest(None)? {
                 if home.fetch(&up)?.is_ok() {
                     home.with_files(|| home.receive(&up, &|_| false))?;
@@ -1580,16 +1754,20 @@ fn both<T>(board: &Repo, home: &Repo, board_plan: &mut dyn FnMut(&mut Edits) -> 
             })?;
             let (first, done) = match first {
                 Prepared::Stop(exit) => return Ok(Err(Err(exit))),
-                Prepared::Same(done, pushed) => return Ok(Err(Ok(Recorded { done, commit: None, pushed, note: String::new() }))),
+                Prepared::Same(done, pushed, renaming) => {
+                    board.finish(renaming.as_ref())?;
+                    return Ok(Err(Ok(Recorded { done, commit: None, pushed, note: String::new() })));
+                }
                 Prepared::Made(first, done) => (first, done),
             };
             let second = home.with_files(|| {
-                let Prepared::Made(second, ()) = prepare_home(&done, &message)? else { return Ok(None) };
-                home.mark(&second.commit, &format!("{NEEDS_BOARD}{}", first.commit.commit))?;
+                let Prepared::Made(mut second, ()) = prepare_home(&done, &message)? else { return Ok(None) };
+                second.renaming = first.renaming.as_ref().map(|renaming| Renaming { said: renaming.said.clone(), here: None });
+                home.mark(&second, &format!("{NEEDS_BOARD}{}", first.commit.commit))?;
                 Ok(Some(second))
             })?;
             home.point("both:home-marked");
-            board.mark(&first.commit, board.needs(&first))?;
+            board.mark(&first, board.needs(&first))?;
             Ok(Ok((first, done, second)))
         })?;
         let (first, done, second) = match prepared {
@@ -1619,16 +1797,17 @@ fn send_home(home: &Repo, mut made: Made, needs: &str, again: &mut dyn FnMut() -
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(why) => {
-                if home.with_files(|| home.land(&made.commit))? {
+                if home.with_files(|| home.land(&made))? {
                     home.note(format!("PM 홈은 이 PC 에 커밋까지 했다: {}. 다음에 PM 홈에 쓰는 명령이 함께 올린다", reason(&why)));
                     return Ok(());
                 }
             }
         }
         made = match home.with_files(|| {
-            let prepared = again()?;
-            if let Prepared::Made(made, ()) = &prepared {
-                home.mark(&made.commit, needs)?;
+            let mut prepared = again()?;
+            if let Prepared::Made(next, ()) = &mut prepared {
+                next.renaming = made.renaming.take();
+                home.mark(next, needs)?;
             }
             Ok(prepared)
         })? {
@@ -1683,7 +1862,7 @@ pub fn has_unsent(ctx: &Ctx, place: Place) -> Result<bool, PmError> {
 
 /// 올라갔는지 모르거나 이 PC 를 못 맞춘 기록이 남았는가. 다음에 쓰는 명령이 잇는다.
 pub fn record_pending(ctx: &Ctx, place: Place) -> Result<bool, PmError> {
-    Ok(Repo::open(ctx, place)?.pending()?.is_some())
+    Ok(rename::left(&ctx.home)? || Repo::open(ctx, place)?.pending()?.is_some())
 }
 
 /// 티켓이 원격에 한 번 있는가. 이 PC 가 마지막으로 받은 원격의 내용에서 찾으므로 오가지 않는다. 커밋이 끝인 홈은 HEAD 를 본다.

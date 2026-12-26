@@ -21,7 +21,7 @@ use crate::random::uuid4_hex;
 use crate::record_push::{changed_paths, has_unsent, push_record, Place, Planned};
 use crate::review_rounds::{read_records_raw as read_round_records_raw, round_record_lock, round_record_path, write_records};
 use crate::ticket_store::{canonical_ticket_id, sorted_glob, ticket_files};
-use crate::task_store::{with_task_todo_lock, write_todo_doc_at, ENDED_DIR_NAME};
+use crate::task_store::{write_todo_doc_at, ENDED_DIR_NAME};
 use pm_core::bridge_rules::{
     convert_round_records, merge_old_round_records, old_row_cluster, rust_unreadable_json_line, RoundNotes, BRIDGE_CLOSE_REASON,
 };
@@ -613,13 +613,13 @@ fn todo_doc(run: &Run, label: &str, path: &Path, report: &mut CloneReport) -> Re
     Ok(())
 }
 
-/// B33 — 등록 task(할 일 잠금 안)와 보관 task 의 할 일 문서.
+/// B33 — 등록 task(대여 기록 잠금 안)와 보관 task 의 할 일 문서.
 fn todo_created(run: &Run, tasks: &[String], report: &mut CloneReport) -> Result<(), PmError> {
     let home = &run.ctx.home;
     for name in tasks {
         let path = task_todo_file(home, name);
         if todo_changes(&path, &run.at)?.is_some() {
-            with_task_todo_lock(home, name, || todo_doc(run, name, &path, report))?;
+            with_lease_lock(home, || todo_doc(run, name, &path, report))?;
         }
     }
     let ended = tasks_dir(home).join(ENDED_DIR_NAME);

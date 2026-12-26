@@ -4,7 +4,7 @@
 //! 하므로 원자 교체여야 잘린 파일이 보이지 않는다. 대가: 기존 파일의 권한은 새 파일 권한이 되고 링크였던 local.conf 는 일반
 //! 파일이 된다(설계 D8). `runtime.py` 는 쓰지 않는다(P4).
 
-use crate::fs::{is_absent, local_conf_write_lock, read_text, write_atomic, FsError};
+use crate::fs::{is_absent, local_conf_write_lock, read_text, read_text_keep_newlines, write_atomic, FsError};
 use crate::paths::display;
 use pm_core::conf_schema::{default_for, get, parse, set_conf_keys, ConfResult};
 use pm_core::exit::{EngineError, PmError};
@@ -63,6 +63,56 @@ pub fn write_init_local_conf(home: &Home) -> Result<(), PmError> {
             }
         };
         write_atomic(conf, merged.as_bytes()).map_err(engine)
+    })
+}
+
+/// 이 모듈의 Developer 설정 키의 앞부분.
+fn module_keys(module: &str) -> String {
+    format!("delegate.developer.{module}.")
+}
+
+fn conf_text(home: &Home) -> Result<Option<String>, PmError> {
+    match read_text_keep_newlines(&home.local_conf) {
+        Ok(text) => Ok(Some(text)),
+        Err(FsError::Io { error, .. }) if is_absent(&error) => Ok(None),
+        Err(error) => Err(engine(error)),
+    }
+}
+
+/// `module` 의 설정 키가 있는가.
+pub fn has_module_keys(home: &Home, module: &str) -> Result<bool, PmError> {
+    let head = module_keys(module);
+    Ok(conf_text(home)?.is_some_and(|text| text.lines().any(|line| line.trim_start().starts_with(&head))))
+}
+
+/// 모듈 `old` 의 설정 키를 `new` 의 것으로 바꾼다. 주석과 값과 줄 끝은 그대로다. 새 키가 이미 있으면 옛 줄을 지우고 그 키를 돌려준다.
+pub fn move_module_keys(home: &Home, old: &str, new: &str) -> Result<Vec<String>, PmError> {
+    if !has_module_keys(home, old)? {
+        return Ok(Vec::new());
+    }
+    let (old, new) = (module_keys(old), module_keys(new));
+    local_conf_write_lock(&home.local_conf, || {
+        let Some(text) = conf_text(home)? else { return Ok(Vec::new()) };
+        let key = |line: &str| line.split('=').next().unwrap_or_default().trim().to_string();
+        let known: Vec<String> = text.lines().map(key).collect();
+        let (mut out, mut dropped) = (String::with_capacity(text.len()), Vec::new());
+        for line in text.split_inclusive('\n') {
+            let body = line.trim_start();
+            match body.strip_prefix(&old) {
+                None => out.push_str(line),
+                Some(rest) => {
+                    let moved = format!("{new}{rest}");
+                    if known.contains(&key(&moved)) {
+                        dropped.push(key(&moved));
+                    } else {
+                        out.push_str(&line[..line.len() - body.len()]);
+                        out.push_str(&moved);
+                    }
+                }
+            }
+        }
+        write_atomic(&home.local_conf, out.as_bytes()).map_err(engine)?;
+        Ok(dropped)
     })
 }
 
@@ -161,6 +211,23 @@ mod tests {
             std::fs::read_to_string(&home.local_conf).unwrap(),
             "ctx.checkpoint_at_pct=1\nctx.precompact_at_pct=2\nctx.compact_at_pct=3\n"
         );
+    }
+
+    #[test]
+    fn module_keys_move_with_their_values() {
+        let d = TempDir::new();
+        let home = home_in(d.path());
+        assert_eq!(move_module_keys(&home, "order", "sales").unwrap(), Vec::<String>::new());
+        assert!(!home.local_conf.exists());
+        let text = "# delegate.developer.order.model=x\r\ndelegate.developer.order.model=opus # 주석\r\n  delegate.developer.order.hard.model=a=b\ndelegate.developer.order-x.model=c\ndelegate.developer.order.harness=claude\ndelegate.developer.sales.harness=codex\ndelegate.developer.model=order";
+        std::fs::write(&home.local_conf, text).unwrap();
+        assert!(has_module_keys(&home, "order").unwrap() && !has_module_keys(&home, "orde").unwrap());
+        assert_eq!(move_module_keys(&home, "order", "sales").unwrap(), ["delegate.developer.sales.harness"]);
+        assert_eq!(
+            std::fs::read_to_string(&home.local_conf).unwrap(),
+            "# delegate.developer.order.model=x\r\ndelegate.developer.sales.model=opus # 주석\r\n  delegate.developer.sales.hard.model=a=b\ndelegate.developer.order-x.model=c\ndelegate.developer.sales.harness=codex\ndelegate.developer.model=order"
+        );
+        assert!(!has_module_keys(&home, "order").unwrap());
     }
 
     /// UTF-8 이 아니면 디코드 오류로 멈추고 파일을 그대로 둔다. v1.10 구표기 키는 막지 않고 그대로 둔다(모르는 키).

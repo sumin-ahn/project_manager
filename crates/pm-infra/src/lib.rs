@@ -118,7 +118,7 @@ pub mod regression;
 pub mod regression_store;
 pub mod release;
 pub mod release_run;
-pub mod relabel;
+pub mod rename;
 pub mod render;
 pub mod render_lint;
 pub mod repo_coordinates;

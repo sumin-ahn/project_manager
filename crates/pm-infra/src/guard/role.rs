@@ -82,7 +82,9 @@ pub fn write_refusal(home: &Home, records: &Records, row: &SessionRow, place: &P
         Place::Round { ticket, file } => {
             let round = format!("{ticket}/{file}");
             let mine = row.work.iter().any(|work| work.round.as_deref() == Some(round.as_str()));
-            (!mine).then(|| format!("라운드 {round} 는 {} 가 맡은 것이 아니거나 이미 낸 것이다. {ASK_PM}", row.name))
+            let open: Vec<String> = row.work.iter().filter_map(|work| work.round.as_deref()).map(|round| rel_to_repo(home, &tickets_dir(home).join("rounds").join(round)).replace('\\', "/")).collect();
+            let open = if open.is_empty() { String::new() } else { format!("\n맡은 라운드: {}", open.join(", ")) };
+            (!mine).then(|| format!("라운드 {round} 는 {} 가 맡은 것이 아니거나 이미 낸 것이다. {ASK_PM}{open}", row.name))
         }
         Place::TestCopy { slot } => {
             let reviewing = |work: &Work| work.role == SessionRole::CodeReviewer.as_str() && work.slot.as_deref() == Some(slot);

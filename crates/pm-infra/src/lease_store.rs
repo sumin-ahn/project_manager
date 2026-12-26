@@ -8,6 +8,7 @@ use crate::env::Env;
 use crate::fs::{is_absent, read_text, FsError};
 use crate::git::{GitError, GitRunner, BOARD_GIT_TIMEOUT};
 use crate::paths::{display, leases_file, SlotValueError};
+use crate::pool_store::read_records;
 use crate::stores::local_config;
 use pm_core::conf_schema;
 use pm_core::exit::EngineError;
@@ -134,7 +135,8 @@ pub fn session_name(home: &Home, env: &Env, override_: Option<&str>) -> Result<O
     }
     for key in ["PM_SESSION_NAME", "CLAUDE_SESSION_NAME"] {
         if let Some(value) = env.get(key)?.filter(|value| !value.is_empty()) {
-            return Ok(Some(value.to_string()));
+            // 하네스가 물려준 환경은 이름을 바꾼 뒤에도 옛 이름이다. 읽지 못하는 기록은 그것을 쓰는 명령이 말한다.
+            return Ok(Some(read_records(home).map_or_else(|_| value.to_string(), |records| records.task_now(value).to_string())));
         }
     }
     let leased = leased_sessions(&leases_file(home))?;
@@ -844,9 +846,11 @@ mod tests {
         let (_d, home) = home_with(None, None);
         assert_eq!(session_name(&home, &no_env(), None).unwrap(), None, "기록 없음");
         let (_d, home) = home_with(None, Some(b"{broken"));
-        assert_eq!(session_name(&home, &both, None).unwrap().as_deref(), Some("pm"), "환경 변수가 있으면 기록을 읽지 않는다");
+        assert_eq!(session_name(&home, &both, None).unwrap().as_deref(), Some("pm"), "기록을 읽지 못해도 환경 변수의 이름이다");
         let error = session_name(&home, &no_env(), None).unwrap_err();
         assert_eq!(error.kind, "대여 기록");
+        let (_d, home) = home_with(None, Some(br#"{"leases": [], "tasks": [{"name": "doc", "prefix": null, "formerly": ["pm"]}]}"#));
+        assert_eq!(session_name(&home, &both, None).unwrap().as_deref(), Some("doc"), "환경 변수는 옛 이름이다");
     }
 
     // ── git config user.email ──

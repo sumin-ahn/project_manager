@@ -12,7 +12,7 @@ use pm_core::platform::Os;
 use pm_core::review_state::{render_pm_review_summary, review_engine_error};
 use pm_core::round_rules::render_rounds_for_show;
 use pm_core::ticket_access::{
-    area_owner_in_use, distinct_area_owners, in_default_view, str_or_empty, ticket_is_mine, ViewInputs,
+    area_owner_in_use, distinct_area_owners, in_default_view, str_or_empty, ticket_is_mine, with_task_now, ViewInputs,
 };
 use pm_core::ticket_rules::{tag_values, PyTypeError, ACTIVE_STATUS_DIRS, STATUS_DIRS};
 use pm_infra::board_git;
@@ -25,6 +25,7 @@ use pm_infra::paths::{
     board_root_at, display, has_area_registry, home_at, resolve_read_board, tickets_dir,
 };
 use pm_infra::lease_store::{session_name, user_name};
+use pm_infra::pool_store::read_records;
 use pm_infra::session_board::{hidden_line, hidden_rounds};
 use pm_infra::session_store::caller;
 use pm_infra::stores::{areas_rows, load_rounds, RoundsLoadError};
@@ -133,6 +134,10 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
         area_owner_in_use: area_in_use,
         multi_user,
     };
+    let names = match my_slot.as_deref().filter(|slot| !slot.is_empty()) {
+        Some(slot) => read_records(home).map_err(EngineError::from)?.task_names(slot),
+        None => Vec::new(),
+    };
     let mut rows: Vec<(&str, Value, PathBuf)> = Vec::new();
     let mut strict_exclude_fired = false;
     for status in STATUS_DIRS {
@@ -141,6 +146,7 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
         }
         for path in ticket_paths(home, status)? {
             let Some((fm, _)) = load_ticket_soft(home, &path, out) else { continue };
+            let fm = with_task_now(fm, &names);
             if let Some(tag) = args.tag.as_deref().filter(|t| !t.is_empty()) {
                 if !tag_values(&fm).map_err(type_error)?.iter().any(|t| t == tag) {
                     continue;

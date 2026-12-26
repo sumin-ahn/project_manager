@@ -5,7 +5,7 @@
 //! - 이어 하기는 옵션을 하나도 주지 않고, 멈춘 뒤 1초가 넘어야 같은 번호로 이어진다. 옵션을 주면 같은 값이어도 새 번호의 복사본이 된다.
 //!   그래도 새 번호가 나오면(앞 대화는 그대로 들어 있다) 행의 번호를 새 번호로 바꾼다.
 
-use super::{is_home, session_env, session_title, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
+use super::{is_home, session_env, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
 use crate::ctx::Ctx;
 use crate::paths::display;
 use crate::pool_store::edit_records;
@@ -106,8 +106,8 @@ impl<'a> Claude<'a> {
             return Ok(agents.iter().find(|agent| agent.session == row.session));
         }
         // 이름은 task 와 역할뿐이라 다른 PM 홈의 세션과 겹친다. 이 홈에서 도는 것만 본다.
-        let title = session_title(&row.task, &row.name);
-        for agent in agents.iter().filter(|agent| agent.status.is_some() && agent.name.as_deref() == Some(title.as_str())) {
+        let Some(title) = row.title() else { return Ok(None) };
+        for agent in agents.iter().filter(|agent| agent.status.is_some() && agent.name.as_deref() == Some(title)) {
             if agent.cwd.as_deref().map_or(Ok(false), |cwd| is_home(self.ctx, cwd))? {
                 return Ok(Some(agent));
             }

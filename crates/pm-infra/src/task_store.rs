@@ -1,13 +1,13 @@
-//! task 할 일 문서 읽기·쓰기와 할 일 잠금 (Python `infra/task_store.py` 의 할 일 문서 층).
+//! task 할 일 문서 읽기·쓰기 (Python `infra/task_store.py` 의 할 일 문서 층).
 //!
-//! 할 일 문서(`.local/tasks/<task>/todo.json`)는 원 JSON 값 그대로 다룬다(모르는 키와 바이트를 남긴다). 고쳐 쓰는 쪽만 할 일
-//! 잠금을 잡고, 조회는 잠금을 잡지 않으며 아무것도 만들지 않는다. 없는 파일만 빈 문서이고, 그 자리가 폴더이거나 그 밖의
+//! 할 일 문서(`.local/tasks/<task>/todo.json`)는 원 JSON 값 그대로 다룬다(모르는 키와 바이트를 남긴다). 고쳐 쓰는 쪽만 대여
+//! 기록 잠금을 잡고, 조회는 잠금을 잡지 않으며 아무것도 만들지 않는다. 없는 파일만 빈 문서이고, 그 자리가 폴더이거나 그 밖의
 //! OS 오류이면 오류다(Python 판은 `is_file()` 이 거짓인 모든 경우를 빈 문서로 본다. 설계 "Python 판과 다른 동작" 4·5).
 
 use crate::clock::{utc_date_digits, Clock, UtcInstant};
-use crate::fs::{exclusive_file_lock, is_absent, is_dir, read_text, write_atomic, FsError, DEFAULT_LOCK_MODE};
-use crate::paths::{display, task_todo_file, task_todo_lock_file, tasks_dir};
-use pm_core::exit::{EngineError, PmError};
+use crate::fs::{is_absent, is_dir, read_text, write_atomic, FsError};
+use crate::paths::{display, task_todo_file, tasks_dir};
+use pm_core::exit::EngineError;
 use pm_core::home::Home;
 use pm_core::platform::Os;
 use pm_core::task_rules::{archive_candidate_name, todo_created_at, validate_task_name, validate_todo_doc};
@@ -17,11 +17,6 @@ use pm_pycompat::pyjson::{dumps, loads, py_str_value, JValue, JsonErrorKind, Jso
 const TODOS_KEY: &str = "todos";
 /// 할 일 문서가 없을 때의 첫 번호.
 const FIRST_TODO_ID: i128 = 1;
-
-/// `_task_todo_lock(home, name)` — task 폴더를 만들고 할 일 잠금(`fs::DEFAULT_LOCK_MODE`)을 잡은 동안 `body` 를 돌린다.
-pub fn with_task_todo_lock<T>(home: &Home, name: &str, body: impl FnOnce() -> Result<T, PmError>) -> Result<T, PmError> {
-    exclusive_file_lock(&task_todo_lock_file(home, name), DEFAULT_LOCK_MODE, body)
-}
 
 /// 할 일 문서를 읽지 못한 JSON 오류 — Python 예외 이름과 글.
 fn json_error(kind: JsonErrorKind, message: String) -> EngineError {
@@ -53,7 +48,7 @@ pub fn read_todo_doc(home: &Home, name: &str) -> Result<JValue, EngineError> {
 }
 
 /// `_write_todo_doc(home, name, doc)` — 부모 폴더를 만들고 `json.dumps(indent=2, ensure_ascii=False) + "\n"` 을 원자 교체로
-/// 쓴다. 할 일 잠금 보유 전제.
+/// 쓴다. 대여 기록 잠금 보유 전제.
 pub fn write_todo_doc(home: &Home, name: &str, doc: &JValue) -> Result<(), EngineError> {
     write_todo_doc_at(&task_todo_file(home, name), doc)
 }
@@ -246,21 +241,10 @@ mod tests {
         let text = "{\n  \"next_id\": 3,\n  \"todos\": [\n    {\n      \"id\": 2,\n      \"text\": \"한글 \\\"따옴표\\\" \\\\ 탭\\t\",\n      \"created\": \"2026-12-10T00:00:00+00:00\",\n      \"extra\": [\n        1.5,\n        null,\n        true\n      ]\n    }\n  ],\n  \"future\": {}\n}\n";
         put_todo(&home, "job", text.as_bytes());
         let doc = read_todo_doc(&home, "job").unwrap();
-        with_task_todo_lock(&home, "job", || Ok(write_todo_doc(&home, "job", &doc)?)).unwrap();
+        write_todo_doc(&home, "job", &doc).unwrap();
         assert_eq!(std::fs::read_to_string(task_todo_file(&home, "job")).unwrap(), text);
-        assert!(task_todo_lock_file(&home, "job").is_file());
         assert!(!task_dir(&home, "job").join("todo.json.tmp").exists());
         assert_eq!(read_task_todos(&home, "job").unwrap().len(), 1);
-    }
-
-    #[test]
-    fn todo_lock_creates_the_task_folder() {
-        let (_d, home) = home();
-        with_task_todo_lock(&home, "new", || Ok(())).unwrap();
-        assert!(task_todo_lock_file(&home, "new").is_file());
-        assert!(!task_todo_file(&home, "new").exists());
-        write_todo_doc(&home, "other", &JValue::Obj(Vec::new())).unwrap();
-        assert_eq!(std::fs::read_to_string(task_todo_file(&home, "other")).unwrap(), "{}\n");
     }
 
     /// 다른 동작 4: 할 일 문서 자리가 폴더면 빈 문서가 아니라 OS 오류다.

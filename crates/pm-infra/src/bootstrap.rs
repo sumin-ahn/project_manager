@@ -317,14 +317,15 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &
     let (branch, commits, no_commits, working_tree) = collect_git(ctx, &git_cwd)?;
     let board_git = collect_board_git(ctx)?;
     let log = read_optional_text(&log_file(&ctx.home))?;
-    let log_entry = log.as_deref().and_then(|log| task_handoff_entry(log, task)).map(|entry| LogEntryView {
+    let names = read_records(&ctx.home).map_err(EngineError::from)?.task_names(task);
+    let log_entry = log.as_deref().and_then(|log| task_handoff_entry(log, &names)).map(|entry| LogEntryView {
         date: entry.date.to_string(),
         kind: entry.kind.to_string(),
         title: entry.title.to_string(),
         body: entry.body.unwrap_or_default().to_string(),
     });
-    let user_continuity = collect_user_continuity(ctx, log.as_deref().and_then(|log| last_handoff_header_line(log, task)))?;
-    let session_num = next_task_session(&ctx.home, task, log.as_deref().unwrap_or_default())?;
+    let user_continuity = collect_user_continuity(ctx, log.as_deref().and_then(|log| last_handoff_header_line(log, &names)))?;
+    let session_num = next_task_session(&ctx.home, &names, log.as_deref().unwrap_or_default())?;
     let now = ctx.clock.now();
     let handoff = HandoffContext { session_num, todo_lines: todos.iter().map(|todo| format_todo_line(todo, now)).collect(), todos };
     let mut repo_reads = RepoReads::default();

@@ -387,6 +387,16 @@ pub fn try_hold(lock_path: &Path) -> Result<Option<HeldLock>, FsError> {
     }
 }
 
+/// 기다리지 않고 쥔다. `shared` 면 함께 쥐는 잠금이다. 다른 쪽이 막고 있으면 None.
+pub fn hold_now(lock_path: &Path, shared: bool) -> Result<Option<HeldLock>, FsError> {
+    let file = open_lock_file(lock_path, DEFAULT_LOCK_MODE)?;
+    match if shared { file.try_lock_shared() } else { file.try_lock() } {
+        Ok(()) => Ok(Some(HeldLock { _file: file })),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(FsError::Lock { release: false, error }),
+    }
+}
+
 /// 다른 핸들이 그 잠금 파일을 배타로 쥐고 있는가. 파일이 없으면 거짓이다. 함께 묻는 두 명령이 서로를 쥔 쪽으로 보지 않도록 나눠
 /// 쥐는 잠금으로 물어본다.
 pub fn lock_is_held(lock_path: &Path) -> Result<bool, FsError> {
@@ -610,6 +620,16 @@ pub fn write_atomic_shared(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
         std::fs::create_dir_all(parent).map_err(|error| FsError::io(error, parent))?;
     }
     write_through_new_temp(path, bytes, SHARED_FILE_MODE, |_| Ok(()))
+}
+
+/// `write_atomic_shared` 와 같되 바꿔 끼우기 전에 글을 디스크까지 내려보낸다.
+pub fn write_atomic_synced(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| FsError::io(error, parent))?;
+    }
+    write_through_new_temp(path, bytes, SHARED_FILE_MODE, |temp| {
+        std::fs::OpenOptions::new().write(true).open(temp).and_then(|file| file.sync_all()).map_err(|error| FsError::io(error, temp))
+    })
 }
 
 /// 새 임시 파일에 다 쓰고 `finish` 를 거쳐 바꿔 끼운다. 실패하면 임시 파일을 지운다.

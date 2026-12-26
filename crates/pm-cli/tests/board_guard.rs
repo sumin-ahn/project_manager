@@ -141,7 +141,7 @@ const MUTATION_ARGVS: [&[&str]; 24] = [
     &["unblock", "T-0100"],
     &["tier", "T-0100", "hard"],
     &["promote-scope", "somedoc.md", "--to", "shared"],
-    &["reid", "T-0100", "T-0101"],
+    &["reid", "T-0100=T-0101"],
     &["idea", "new", "아이디어", "글"],
     &["idea", "promote", "0001"],
     &["idea", "kill", "0001"],
@@ -507,7 +507,7 @@ fn dispatch_check_decision_matches_classification() {
     let fires = |argv: &[&str]| MUTATION_SUBCOMMANDS.contains(&board_mutation_subcommand(argv).as_str());
     for argv in [
         &["new", "t"][..], &["claim", "T-0100"], &["refresh"], &["init"],
-        &["promote-scope", "f.md", "--to", "shared"], &["reid", "T-0100", "T-0101"], &["idea", "new", "t", "글"], &["prefix", "rename", "AAA", "BBB"],
+        &["promote-scope", "f.md", "--to", "shared"], &["reid", "T-0100=T-0101"], &["idea", "new", "t", "글"], &["prefix", "rename", "AAA", "BBB"],
     ] {
         assert!(fires(argv), "{argv:?}");
     }
