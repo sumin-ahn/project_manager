@@ -4,9 +4,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use dioxus::prelude::*;
-use pm_manager_model::{BridgeError, CheckEntry, ConfKeysDocument, Project, ConfSection, ConfValues, Edits, Entry, SettingsEntry, SlotParent,
+use pm_manager_model::{BridgeError, CheckEntry, ConfKeysDocument, Project, ConfSection, ConfValues, Edits, Entry, RenameTarget, SessionsEntry, SettingsEntry, SlotParent,
                        SlotRemote as SlotRemoteValue, SlotUpstream, StatusDocument, VerifyEffective, VerifySource};
-use pm_manager_ui::{AppBridge, AppCalls, AreaState, ConfigTab, ConfirmDialog, Header, NewProjectDialog, ProjectList, RefreshBar, ProjectRun, ProjectRunProvider, QuestionMode, ReceivedOutput, Runner, SettingsBridge, SettingsCalls,
+use pm_manager_ui::{AppBridge, AppCalls, AreaState, ConfigTab, ConfirmDialog, Header, NewProjectDialog, ProjectList, RefreshBar, ProjectRun, ProjectRunProvider, QuestionMode, ReceivedOutput, Runner, SessionBridge, SessionCalls,
+                    SessionTable, SettingsBridge, SettingsCalls,
                     SettingsTab, SlotLine, SlotRowActions, SlotTableAllocate, StatusTab, TaskRowActions, UpdateBridge,
                     UpdateCalls, UpdateTab};
 use serde_json::{json, Map, Value};
@@ -19,8 +20,18 @@ const NOW_MS: f64 = 1_789_689_600_000.0;
 fn WithRun(document: StatusDocument, children: Element) -> Element {
     let on_changed = use_callback(|_: String| panic!("문자열 그리기 시험은 다시 읽기를 부르지 않는다"));
     let runner = use_hook(|| Runner::new(|_, _| panic!("문자열 그리기 시험은 뒤쪽을 부르지 않는다")));
-    let run = ProjectRun { runner, path: DEMO.to_string(), status: Some(document), on_changed, now: NOW_MS };
+    let run = ProjectRun { runner, path: DEMO.to_string(), status: Some(document), on_changed, now: NOW_MS,
+                           sessions: still_sessions(), visible: true };
     rsx! { ProjectRunProvider { run: Some(run), {children} } }
+}
+
+/// 문자열 그리기 시험의 세션 바깥: 효과가 돌지 않으므로 불리면 멈춘다.
+fn still_sessions() -> SessionBridge {
+    SessionBridge::new(SessionCalls {
+        list: Box::new(|_| panic!("문자열 그리기 시험은 세션 목록을 읽지 않는다")),
+        rename_preview: Box::new(|_, _| panic!("문자열 그리기 시험은 미리보기를 부르지 않는다")),
+        copy: Box::new(|_| panic!("문자열 그리기 시험은 복사하지 않는다")),
+    })
 }
 
 fn fixture() -> StatusDocument {
@@ -528,6 +539,25 @@ fn extra_keys_show_unknown_marks() {
     assert!(text(&element(&html, "conf-nope.nope").expect("모르는 행")).contains("모르는 항목"));
 }
 
+/// 모듈마다의 줄이 접히지 않고, 비어 있으면 물려받을 값을 보인다. 물려주는 줄에는 그 설명이, 절의 머리에는 엔진의 글이 선다.
+#[test]
+fn module_rows_show_the_values_they_take() {
+    let marked = settings_conf(&["delegate.timeout"], Value::Null);
+    let values = conf_values(&[("delegate.developer.harness", "claude"), ("delegate.developer.model", "sonnet"),
+                               ("delegate.developer.order.harness", "codex")]);
+    let html = settings_tab(marked, values, false);
+    let line = |unit: &str| text(&element(&html, &format!("unit-{unit}")).unwrap_or_else(|| panic!("{unit}: {html}")));
+    assert!(line("delegate.developer.coupon").contains("구현 coupon(보통)")
+            && line("delegate.developer.coupon").contains("구현(보통) 값을 씀: claude, sonnet"), "{}", line("delegate.developer.coupon"));
+    for unit in ["delegate.developer.coupon.hard", "delegate.developer.order.hard"] {
+        assert!(line(unit).contains("구현(어려움) 값을 씀: 지금 비어 있음. 기본 동작: "), "{}", line(unit));
+    }
+    assert!(!line("delegate.developer.order").contains("값을 씀"), "직접 정한 줄: {}", line("delegate.developer.order"));
+    assert!(line("delegate.developer").contains("비어 있는 모듈 줄도 이 값을 쓴다"));
+    assert!(element(&html, "unit-delegate.architect").is_none_or(|row| !row.contains("모듈 줄도")));
+    assert_eq!(text(&element(&html, "group-note-delegate").expect("절의 글")), "저장한 값은 다음에 새로 띄우는 세션부터 씁니다.");
+}
+
 /// SettingsTab 14·22 — 행은 키 문자열을 글자로 세우지 않고(설명 줄 툴팁에만), 새 키 칸은 runtime 절 하나에만 군 이름과 선다.
 #[test]
 fn rows_hide_key_strings_and_one_free_input_stands_in_runtime() {
@@ -889,4 +919,66 @@ fn only_an_old_generation_row_error_asks_to_update_first() {
         let row = row_badges(kind);
         assert!(row.contains("읽기 실패") && !row.contains("먼저 갱신"), "{kind}: {row}");
     }
+}
+
+// ── 세션 표 ──
+
+fn no_rename(_: RenameTarget) {
+    panic!("문자열 그리기 시험은 이름 바꾸기 창을 열지 않는다");
+}
+
+#[component]
+fn SessionsIn(task: String, entry: SessionsEntry) -> Element {
+    rsx! { SessionTable { task, entry, on_rename: no_rename } }
+}
+
+fn session_entry() -> SessionsEntry {
+    let document = serde_json::from_str(include_str!("../../pm-manager-model/tests/fixtures/session-list.sample.json")).expect("시험 자료");
+    SessionsEntry { document: Some(document), error: None }
+}
+
+fn session_table(task: &str, entry: SessionsEntry) -> String {
+    let task = task.to_string();
+    in_run(rsx! { SessionsIn { task, entry } })
+}
+
+/// 확인할 세션이 첫 줄의 빨간 점이고, 줄 아래에는 있는 것만 붙는다. PM 의 줄은 바꾸거나 끝낼 수 없다.
+#[test]
+fn session_rows_show_what_to_check_first() {
+    let html = session_table("demo", session_entry());
+    assert!(text(&html).starts_with("세션 6개, 확인 필요 1개"), "{}", text(&html));
+    let order: Vec<&str> = html.match_indices(r#"data-testid="session-dot-"#).map(|(at, found)| &html[at + found.len()..at + found.len() + 1]).collect();
+    assert_eq!(order, ["5", "1", "2", "3", "4", "6"]);
+    let row = |id: i64| element(&html, &format!("session-{id}")).unwrap_or_else(|| panic!("{id}: {html}"));
+    let dot = |id: i64| element(&html, &format!("session-dot-{id}")).expect("점");
+    assert!(dot(5).contains(r#"data-dot="red""#) && dot(3).contains(r#"data-dot="orange""#) && dot(4).contains(r#"data-dot="gray""#));
+    assert!(text(&row(5)).contains("허용 대기") && text(&row(5)).contains("허용을 기다린다. 여는 명령으로 창을 열어 정한다"), "{}", text(&row(5)));
+    let order_row = text(&row(3));
+    for part in ["developer-order", "claude sonnet high", "일하는 중", "63%", "T-0012 구현 (65분)", "2분 전",
+                 "고치는 중: work/shop_1/api/order/coupon.rs, work/shop_1/db/coupon.sql", "설정은 claude opus high. 새로 띄우는 세션부터 쓴다"] {
+        assert!(order_row.contains(part), "{part}: {order_row}");
+    }
+    let unknown = text(&row(2));
+    assert!(unknown.contains("모름") && unknown.contains("상태를 모른다. `codex` 를 띄우지 못했다"), "{unknown}");
+    assert!(!text(&row(4)).contains("설정은") && !text(&row(4)).contains("고치는 중"));
+    assert!(element(&html, "session-end-1").is_none() && element(&html, "session-rename-1").is_none() && element(&html, "session-copy-1").is_none());
+    assert_eq!(text(&element(&html, "session-end-6").expect("사용자의 세션")), "등록 지우기");
+    assert!(element(&html, "session-copy-6").is_none() && element(&html, "session-copy-3").is_some());
+    assert_eq!(text(&element(&html, "session-end-3").expect("끝내기")), "끝내기");
+}
+
+/// 고치는 중인 파일이 많으면 접고, 목록이 없거나 비었거나 실패했을 때의 말이 다르다.
+#[test]
+fn session_table_folds_files_and_tells_missing_from_empty() {
+    let mut entry = session_entry();
+    let document = entry.document.as_mut().expect("목록");
+    document.sessions[2].editing = (0..5).map(|at| format!("work/shop_1/f{at}.rs")).collect();
+    let folded = element(&session_table("demo", entry.clone()), "session-3").expect("줄");
+    assert!(folded.contains("<details") && text(&folded).contains("고치는 중인 파일 5개"), "{folded}");
+    assert!(text(&session_table("none", entry.clone())).starts_with("이 task 에 등록한 세션이 없다"));
+    assert!(text(&session_table("demo", SessionsEntry::default())).starts_with("세션 목록을 읽는 중"));
+    entry.error = Some(BridgeError { kind: "engine".into(), message: "pm 이 종료 코드 1 로 끝났다: 까닭".into(), stderr: "까닭\n".into(), rc: Some(1) });
+    let failed = session_table("demo", entry);
+    assert!(text(&element(&failed, "sessions-error-demo").expect("까닭")).contains("종료 코드 1"), "{failed}");
+    assert!(element(&failed, "session-3").is_some(), "마지막 목록은 남는다");
 }

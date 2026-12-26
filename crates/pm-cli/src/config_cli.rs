@@ -297,7 +297,7 @@ fn task_command() -> Command {
     .about("일의 흐름(task)을 만들고 끝낸다.")
 }
 
-/// `pm local-conf --keys [--json]` — 홈을 찾지 않는다.
+/// `pm local-conf --keys [--json]` — 홈 밖에서도 돈다. JSON 만 홈의 모듈을 더한다.
 pub fn local_conf_command() -> Command {
     Command::new("local-conf")
         .about("`local.conf` 에 적을 수 있는 키와 뜻을 보인다.")

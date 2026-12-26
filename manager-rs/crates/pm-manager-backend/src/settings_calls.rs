@@ -5,7 +5,7 @@
 //! 띄우기 전 거절(`=` 든 키, upstream 키, 기본값 없는 키)은 엔진 프로세스 0개다.
 
 use crate::calls::Backend;
-use crate::engine::{self, completed_json, run_pm, Completed};
+use crate::engine::{self, completed_json, json_object, run_pm, Completed};
 use crate::failure::{engine_exit, reply, Failure};
 use crate::home::resolve_home;
 use crate::registry::rejoined;
@@ -53,17 +53,6 @@ pub(crate) fn reset_default(keys: &Value, key: &str) -> Result<String, Failure> 
     match row.and_then(|row| row.get("default")).and_then(Value::as_str) {
         Some(default) => Ok(default.to_string()),
         None => Err(Failure::refused(ErrorKind::InvalidValue, format!("기본값이 선언되지 않은 키는 되돌릴 수 없다: {key}"))),
-    }
-}
-
-/// 엔진이 0 으로 끝낸 표준 출력의 JSON 객체 하나(`what` 은 실패 글의 머리).
-fn json_object(completed: &Completed, what: &str) -> Result<Map<String, Value>, Failure> {
-    let shown = if completed.stderr.is_empty() { &completed.stdout } else { &completed.stderr };
-    let rc = i64::from(completed.rc);
-    match serde_json::from_str::<Value>(&completed.stdout) {
-        Ok(Value::Object(document)) => Ok(document),
-        Ok(_) => Err(Failure::new(ErrorKind::NotJson, format!("{what}이 JSON 객체가 아니다")).with_output(shown.as_str(), rc)),
-        Err(error) => Err(Failure::new(ErrorKind::NotJson, format!("{what}이 JSON 이 아니다 ({error})")).with_output(shown.as_str(), rc)),
     }
 }
 

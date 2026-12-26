@@ -294,7 +294,7 @@ pub enum PmCommand {
     Delegate(crate::delegate_cli::DelegateCommand),
     /// `pm additional-reviewer …` — 추가 리뷰(R4-11).
     AdditionalReviewer(pm_infra::reviewer_command::AdditionalReviewArgs),
-    /// `pm local-conf --keys [--json]` — 홈을 찾지 않는다.
+    /// `pm local-conf --keys [--json]` — 홈 밖에서도 돈다. JSON 만 홈의 모듈을 더한다.
     LocalConf { json: bool },
     /// `pm handoff` — 세션 종료 핸드오프.
     Handoff(crate::handoff::HandoffArgs),
@@ -327,12 +327,14 @@ pub enum PmCommand {
 }
 
 impl PmCommand {
-    /// 명령 갈래(T-1181 표 S1-1) — 그대로: 갱신·설치·키 표·도움말·`config status`(자기 흐름이 기록을 다룬다)·데스크톱 앱. 훅: 하네스 설정·
+    /// 명령 갈래(T-1181 표 S1-1) — 그대로: 갱신·설치·키 표·도움말·`config status`(자기 흐름이 기록을 다룬다)·데스크톱 앱·관리자 앱이 화면을 열어 둔
+    /// 동안 스스로 부르는 조회(`session list`, `config delegate models`. 보기만 해도 프로젝트를 고치고 커밋하지 않게 한다). 훅: 하네스 설정·
     /// 플러그인·git 훅이 부르는 명령의 닫힌 목록(T-1162, 사용자 결정 2026-12-16). 맞춤: 나머지 전부(인자 없는 `pm config` 콘솔 포함).
     pub fn branch(&self) -> CommandBranch {
         match self {
             PmCommand::Update(_)
-            | PmCommand::Config(ConfigCommand::Update(_) | ConfigCommand::Status { .. })
+            | PmCommand::Config(ConfigCommand::Update(_) | ConfigCommand::Status { .. } | ConfigCommand::DelegateModels { .. })
+            | PmCommand::Session(crate::session_cmd::SessionCommand::List { .. })
             | PmCommand::Help { .. }
             | PmCommand::LocalConf { .. }
             | PmCommand::Import(_)
@@ -1574,7 +1576,8 @@ mod tests {
         }
     }
 
-    /// AT-008: 명령 갈래 — 훅 진입의 닫힌 목록은 훅, 갱신·설치·키 표·`config status` 는 그대로, 사람이 부르는 나머지는 맞춤.
+    /// AT-008: 명령 갈래 — 훅 진입의 닫힌 목록은 훅, 갱신·설치·키 표와 관리자 앱이 스스로 되풀이해 부르는 조회는 그대로, 사람이 부르는
+    /// 나머지는 맞춤.
     #[test]
     fn branch_marks_hook_plain_and_sync_entries() {
         let branch = |args: &[&str]| parse(argv(args)).unwrap_or_else(|e| panic!("{args:?}: {e}")).command.branch();
@@ -1591,6 +1594,11 @@ mod tests {
             &["config", "update"],
             &["config", "status"],
             &["config", "status", "--json"],
+            &["config", "status", "--json", "--with-board"],
+            &["config", "status", "--json", "--with-remote"],
+            &["config", "delegate", "models", "--harness=claude", "--json"],
+            &["session", "list"],
+            &["session", "list", "--json"],
             &["import", "--new", "x"],
             &["import"],
             &["local-conf", "--keys"],
@@ -1600,7 +1608,8 @@ mod tests {
         ] {
             assert_eq!(branch(args), CommandBranch::Plain, "{args:?}");
         }
-        for args in [&["board", "list"][..], &["log", "tail"], &["config", "whoami"], &["clean-tmp", "x"], &["bootstrap", "--task", "t"]] {
+        for args in [&["board", "list"][..], &["log", "tail"], &["config", "whoami"], &["clean-tmp", "x"], &["bootstrap", "--task", "t"],
+            &["session"], &["session", "end", "developer"], &["session", "rename", "developer-a", "developer-b"], &["board", "reid", "T-1=T-2", "--dry-run"]] {
             assert_eq!(branch(args), CommandBranch::Sync, "{args:?}");
         }
     }

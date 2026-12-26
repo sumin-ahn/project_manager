@@ -1,4 +1,4 @@
-//! 관리자 화면 (Dioxus 웹 방식, wasm) — 프로젝트 목록 · 머리글 · 새로고침 줄 · 탭 틀 · 현황 탭 · 설정 탭(어댑터 절) · 구성 탭 ·
+//! 관리자 화면 (Dioxus 웹 방식, wasm) — 프로젝트 목록 · 머리글 · 새로고침 줄 · 탭 틀 · 현황 탭(세션 표, 이름 바꾸기 창) · 설정 탭(어댑터 절) · 구성 탭 ·
 //! 갱신 탭 · 어댑터 전체 보기 · 새 프로젝트 대화.
 //!
 //! 컴포넌트는 값만 받아 그린다(네이티브 문자열 그리기 시험이 돈다). 브라우저 API(뒤쪽 호출·시각·타이머·주소·서버 알림·창 보임·
@@ -16,8 +16,10 @@ mod new_project;
 mod project_list;
 mod question_mode;
 mod refresh_bar;
+mod rename_dialog;
 mod row_actions;
 mod run;
+mod session_table;
 mod settings_tab;
 mod slot_remote;
 mod status_dot;
@@ -46,8 +48,10 @@ pub use new_project::NewProjectDialog;
 pub use project_list::ProjectList;
 pub use question_mode::QuestionMode;
 pub use refresh_bar::{AreaState, RefreshBar};
+pub use rename_dialog::RenameDialog;
 pub use row_actions::{SlotRowActions, SlotTableAllocate, TaskRowActions, TaskSlotAllocate, TaskTodoList};
 pub use run::{use_command, use_project_run, Command, Outcome, ProjectRun, ProjectRunProvider, Runner};
+pub use session_table::{SessionBridge, SessionCalls, SessionTable};
 pub use settings_tab::{SettingsBridge, SettingsCalls, SettingsTab};
 pub use slot_remote::SlotRemote;
 pub use status_dot::StatusDot;

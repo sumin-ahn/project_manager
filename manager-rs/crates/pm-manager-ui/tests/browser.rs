@@ -6,10 +6,10 @@ use dioxus::prelude::*;
 use futures::channel::oneshot;
 use pm_manager_model::{folder_name, AdapterMatrixDocument, AdapterResponse, ApplyDefaults, ApplyFailure, ApplyResult, ApplyStep,
                        BridgeError, Call, CommandResult, ConfKeysDocument, ConfSaveResult, ConfSection, ConfValues,
-                       ConfValuesDocument, DelegateModelsDocument, Edits, Entry, Project, ProjectsResponse, SettingsEntry,
-                       StatusDocument, UpdateCheckDocument, VerifyEffective, VerifySource};
+                       ConfValuesDocument, DelegateModelsDocument, Edits, Entry, Project, ProjectsResponse, RenamePreview, SessionRow, SessionState,
+                       SessionWork, SessionsDocument, SettingsEntry, StatusDocument, UpdateCheckDocument, VerifyEffective, VerifySource};
 use pm_manager_ui::{AdapterMatrix, AdapterSection, AppBridge, AppCalls, AppView, ConfigTab, MainTabs, NewProjectDialog, Outcome,
-                    ProjectList, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SettingsBridge, SettingsCalls, SettingsTab,
+                    ProjectList, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SessionBridge, SessionCalls, SettingsBridge, SettingsCalls, SettingsTab,
                     SlotRowActions, SlotTableAllocate, StatusTab, Subscription, TaskRowActions, TaskTabs, UpdateBridge, UpdateCalls,
                     UpdateTab};
 use std::cell::{Cell, RefCell};
@@ -40,6 +40,44 @@ thread_local! {
     static GATE: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
 }
 
+fn sample_sessions() -> SessionsDocument {
+    serde_json::from_str(include_str!("../../pm-manager-model/tests/fixtures/session-list.sample.json")).expect("시험 자료 session-list.sample.json")
+}
+
+thread_local! {
+    static SESSION_READS: Cell<usize> = const { Cell::new(0) };
+    /// 읽을 때마다 앞의 것부터 답한다. 마지막 것은 남는다.
+    static SESSION_LISTS: RefCell<Vec<Result<SessionsDocument, BridgeError>>> = const { RefCell::new(Vec::new()) };
+    /// 미리보기를 부른 명령.
+    static PREVIEWED: RefCell<Vec<Vec<String>>> = const { RefCell::new(Vec::new()) };
+    static RENAME_REPLY: RefCell<Option<Result<RenamePreview, BridgeError>>> = const { RefCell::new(None) };
+    static COPIED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static COPY_WORKS: Cell<bool> = const { Cell::new(true) };
+}
+
+fn fake_sessions() -> SessionBridge {
+    SessionBridge::new(SessionCalls {
+        list: Box::new(|_| {
+            SESSION_READS.with(|reads| reads.set(reads.get() + 1));
+            let reply = SESSION_LISTS.with(|lists| {
+                let mut lists = lists.borrow_mut();
+                if lists.len() > 1 { lists.remove(0) } else { lists[0].clone() }
+            });
+            Box::pin(async move { reply })
+        }),
+        rename_preview: Box::new(|_, argv| {
+            PREVIEWED.with(|asked| asked.borrow_mut().push(argv));
+            let reply = RENAME_REPLY.with(|slot| slot.borrow().clone()).expect("시험이 미리보기 답을 정한다");
+            Box::pin(async move { reply })
+        }),
+        copy: Box::new(|text| {
+            COPIED.with(|copied| copied.borrow_mut().push(text));
+            let works = COPY_WORKS.with(Cell::get);
+            Box::pin(async move { works })
+        }),
+    })
+}
+
 fn ok(stdout: &str) -> Outcome {
     Ok(CommandResult { rc: 0, stdout: stdout.to_string(), stderr: String::new() })
 }
@@ -49,6 +87,11 @@ fn reset(reply: Outcome) {
     CALLS.with(|calls| calls.borrow_mut().clear());
     CHANGED.with(|changed| changed.borrow_mut().clear());
     REPLY.with(|slot| *slot.borrow_mut() = Some(reply));
+    SESSION_READS.with(|reads| reads.set(0));
+    SESSION_LISTS.with(|lists| *lists.borrow_mut() = vec![Ok(sample_sessions())]);
+    PREVIEWED.with(|asked| asked.borrow_mut().clear());
+    COPIED.with(|copied| copied.borrow_mut().clear());
+    COPY_WORKS.with(|works| works.set(true));
 }
 
 fn calls() -> Vec<(String, Vec<String>)> {
@@ -77,7 +120,7 @@ fn fake_runner() -> Runner {
 fn use_fake_run(document: StatusDocument) -> ProjectRun {
     let on_changed = use_callback(|path: String| CHANGED.with(|changed| changed.borrow_mut().push(path)));
     let runner = use_hook(fake_runner);
-    ProjectRun { runner, path: DEMO.to_string(), status: Some(document), on_changed, now: NOW_MS }
+    ProjectRun { runner, path: DEMO.to_string(), status: Some(document), on_changed, now: NOW_MS, sessions: use_hook(fake_sessions), visible: true }
 }
 
 fn slot_row(name: &'static str) -> Element {
@@ -127,7 +170,7 @@ fn held_by_live(count: usize) -> StatusDocument {
 
 fn task_tabs(document: StatusDocument) -> Element {
     let run = use_fake_run(document.clone());
-    rsx! { ProjectRunProvider { run: Some(run), TaskTabs { tasks: document.tasks, slots: document.slots, remote: None } } }
+    rsx! { ProjectRunProvider { run: Some(run), TaskTabs { tasks: document.tasks, slots: document.slots, remote: None, at: None } } }
 }
 
 fn fixture_tabs() -> Element { task_tabs(fixture()) }
@@ -214,8 +257,13 @@ fn strings(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|part| part.to_string()).collect()
 }
 
+/// `pm config <parts…>` 한 번.
 fn one_call(parts: &[&str]) -> Vec<(String, Vec<String>)> {
-    vec![(DEMO.to_string(), strings(parts))]
+    vec![config_call(parts)]
+}
+
+fn config_call(parts: &[&str]) -> (String, Vec<String>) {
+    (DEMO.to_string(), strings(&[&["config"], parts].concat()))
 }
 
 // ── T-1097 의 다섯 (실행 값 컨텍스트 안에서 띄움) ─────────────────────────────
@@ -598,7 +646,7 @@ async fn protected_list_sets_with_a_value_and_shows_without() {
     click(&root, "protected-set-app").await;
     assert_eq!(calls(), one_call(&["repo", "protected", "app", "main,release"]));
     click(&root, "protected-show-app").await;
-    assert_eq!(calls()[1], (DEMO.to_string(), strings(&["repo", "protected", "app"])));
+    assert_eq!(calls()[1], config_call(&["repo", "protected", "app"]));
 }
 
 /// ConfigTab 5 — repo 목록은 사본의 표를 그대로 부른다.
@@ -714,7 +762,7 @@ async fn task_new_and_reopen_take_the_name() {
     click(&root, "task-new").await;
     assert_eq!(calls(), one_call(&["task", "new", "t1"]));
     click(&root, "task-reopen").await;
-    assert_eq!(calls()[1], (DEMO.to_string(), strings(&["task", "reopen", "t1"])));
+    assert_eq!(calls()[1], config_call(&["task", "reopen", "t1"]));
 }
 
 /// ConfigTab 16 — rc≠0 이면 표준 오류 원문이 빨간 칸으로 온다.
@@ -779,7 +827,7 @@ async fn slot_verify_sets_and_inherits() {
     assert_eq!(calls(), one_call(&["verify", "work/app_2", "command: make slot"]));
     assert!(disabled(&root, "verify-inherit-work/app_2"));
     click(&root, "verify-inherit-work/app_1").await;
-    assert_eq!(calls()[1], (DEMO.to_string(), strings(&["verify", "work/app_1", "inherit"])));
+    assert_eq!(calls()[1], config_call(&["verify", "work/app_1", "inherit"]));
 }
 
 /// ConfigTab 24 — 취소하면 칸이 닫히고 명령을 부르지 않는다.
@@ -849,7 +897,8 @@ fn two_projects() -> Element {
     let document = fixture();
     let on_changed = use_callback(|path: String| CHANGED.with(|changed| changed.borrow_mut().push(path)));
     let runner = use_hook(fake_runner);
-    let run = ProjectRun { runner, path: path(), status: Some(document.clone()), on_changed, now: NOW_MS };
+    let run = ProjectRun { runner, path: path(), status: Some(document.clone()), on_changed, now: NOW_MS, sessions: use_hook(fake_sessions),
+                           visible: true };
     let mut light_document = document;
     light_document.conf = demo_conf();
     let entry = Some(Entry { status: Some(light_document), ..Default::default() });
@@ -1005,11 +1054,11 @@ async fn config_texts_go_out_trimmed_and_blank_keeps_buttons_off() {
     click(&root, "task-new").await;
     click(&root, "task-reopen").await;
     assert_eq!(calls(), vec![
-        (DEMO.to_string(), strings(&["repo", "protected", "app", "main,dev"])),
-        (DEMO.to_string(), strings(&["repo", "add", "lib", "--git", "/tmp/lib.git"])),
-        (DEMO.to_string(), strings(&["add-harness", "codex"])),
-        (DEMO.to_string(), strings(&["task", "new", "t9"])),
-        (DEMO.to_string(), strings(&["task", "reopen", "t9"])),
+        config_call(&["repo", "protected", "app", "main,dev"]),
+        config_call(&["repo", "add", "lib", "--git", "/tmp/lib.git"]),
+        config_call(&["add-harness", "codex"]),
+        config_call(&["task", "new", "t9"]),
+        config_call(&["task", "reopen", "t9"]),
     ]);
 }
 
@@ -1900,6 +1949,26 @@ async fn delegate_unit_row_is_one_line_with_one_checkbox_in_engine_order() {
     let engine_units = settings_keys().units.keys().filter(|unit| unit.starts_with("delegate.")).count();
     assert!(engine_units > 0);
     assert_eq!(units, engine_units);
+}
+
+/// 물려주는 줄을 고치면 저장하기 전에도 비어 있는 모듈 줄의 글이 바뀐다. [권장값으로 모두 채우기] 는 모듈의 키를 보내지 않는다.
+#[wasm_bindgen_test]
+async fn module_rows_follow_unsaved_edits_and_stay_out_of_the_fill() {
+    reset_settings(scene(demo_values()));
+    let root = mount(settings_app);
+    settle().await;
+    click(&root, "nav-delegate").await;
+    assert!(text_of(&root, "unit-delegate.developer.order").contains("구현(보통) 값을 씀: claude"));
+    change(&root, r#"input[aria-label="delegate.developer.model"]"#, "opus", "input").await;
+    assert!(text_of(&root, "unit-delegate.developer.order").contains("구현(보통) 값을 씀: claude, opus"));
+    assert!(settings_calls().is_empty());
+    press(&root, "되돌리기").await;
+    press(&root, "질문형으로").await;
+    click(&root, "fill-recommended").await;
+    let calls = settings_calls();
+    let sent = calls[0].1[1].as_object().expect("보낸 값");
+    assert!(calls.len() == 1 && sent.contains_key("delegate.developer.hard.harness"), "{calls:?}");
+    assert!(!sent.keys().any(|key| key.contains(".order.") || key.contains(".coupon.")), "{sent:?}");
 }
 
 /// 생각 깊이 칸의 항목(빈 항목 뺌).
@@ -3644,6 +3713,7 @@ struct FakeApp {
     add_answer: RefCell<Option<Answer<Vec<Project>>>>,
     remove_answer: RefCell<Option<Answer<Vec<Project>>>>,
     status: RefCell<StatusAnswer>,
+    sessions: RefCell<Answer<SessionsDocument>>,
     check: RefCell<CheckAnswer>,
     /// 키 조회가 이 번째 호출(0 부터)부터 거절된다.
     settings_fail_from: Cell<Option<usize>>,
@@ -3675,6 +3745,7 @@ impl FakeApp {
             add_answer: RefCell::new(None),
             remove_answer: RefCell::new(None),
             status: RefCell::new(Rc::new(|_, _, _, _| Ok(fixture()))),
+            sessions: RefCell::new(Ok(sample_sessions())),
             check: RefCell::new(Rc::new(|_| Ok(check_document("same")))),
             settings_fail_from: Cell::new(None),
             stored: RefCell::new(Vec::new()),
@@ -3999,6 +4070,23 @@ fn app_update(fake: &Rc<FakeApp>) -> UpdateBridge {
     })
 }
 
+/// 앱의 세션 묶음: 목록만 답한다.
+fn app_sessions(fake: &Rc<FakeApp>) -> SessionBridge {
+    let list = fake.clone();
+    SessionBridge::new(SessionCalls {
+        list: Box::new(move |path| {
+            if !list.alive() {
+                return forever();
+            }
+            list.record_call(&Call::SessionList { path });
+            let answer = list.sessions.borrow().clone();
+            list.answer("session_list", answer)
+        }),
+        rename_preview: Box::new(|_, _| panic!("앱 시험은 이름을 바꾸지 않는다")),
+        copy: Box::new(|_| panic!("앱 시험은 복사하지 않는다")),
+    })
+}
+
 fn next_fake() -> Rc<FakeApp> {
     NEXT_APP.with(|slot| slot.borrow_mut().take()).expect("시험이 가짜 앱을 정한다")
 }
@@ -4009,7 +4097,8 @@ fn app_view() -> Element {
     let settings = use_hook(|| app_settings(&fake));
     let update = use_hook(|| app_update(&fake));
     let runner = use_hook(|| Runner::new(|_, _| panic!("앱 시험은 행 동작을 누르지 않는다")));
-    rsx! { AppView { calls, runner, settings, update } }
+    let sessions = use_hook(|| app_sessions(&fake));
+    rsx! { AppView { calls, runner, settings, update, sessions } }
 }
 
 fn new_project_view() -> Element {
@@ -5314,4 +5403,316 @@ async fn app_production_wiring_reads_over_http_and_rereads_on_event() {
     assert_eq!(checks, [strings(&["POST", "/api/update_check", "browser", r#"{"args":["/projects/demo"]}"#])]);
     assert_eq!(checks_after, 1);
     assert_eq!(clients.into_iter().collect::<Vec<_>>(), ["browser"]);
+}
+
+// ── 세션 목록 읽기, 끝내기, 이름 바꾸기 ─────────────────────────────
+
+/// 가벼운 절을 읽을 때마다 목록을 한 번 읽는다. 다른 탭에서는 읽지 않고, 돌아오면 다시 읽는다. 고른 프로젝트 하나만 읽는다.
+#[wasm_bindgen_test]
+async fn sessions_are_read_once_per_light_read_while_the_status_tab_is_open() {
+    let fake = FakeApp::new();
+    *fake.registered.borrow_mut() = listed(&[DEMO, OTHER]);
+    let root = mount_app(&fake).await;
+    assert_eq!(fake.args_of("session_list"), [serde_json::json!([DEMO])]);
+    assert!(text_of(&root, "sessions-demo").starts_with("세션 6개, 확인 필요 1개"), "{}", root.inner_html());
+    // 고르지 않은 task 의 탭 이름에 확인할 수가 붙는다.
+    assert_eq!((text_of(&root, "task-tab-live"), text_of(&root, "task-tab-demo")), ("live (확인 필요 1)".to_string(), "demo".to_string()));
+    tick(&fake).await;
+    assert_eq!(fake.count("session_list"), 2);
+    press_app(&root, "새로고침").await;
+    assert_eq!(fake.count("session_list"), 3);
+    press_main_tab(&root, "설정").await;
+    tick(&fake).await;
+    emit(&fake).await;
+    assert_eq!(fake.count("session_list"), 3, "다른 탭에서 읽었다");
+    press_main_tab(&root, "현황").await;
+    settle_app().await;
+    assert_eq!(fake.count("session_list"), 4);
+    // 프로젝트를 바꾸면 앞 프로젝트의 목록이 남지 않는다.
+    let _open = hold(&fake, "session_list");
+    click(&root, "project-other").await;
+    settle_app().await;
+    assert_eq!(fake.args_of("session_list").last(), Some(&serde_json::json!([OTHER])));
+    assert!(text_of(&root, "sessions-demo").starts_with("세션 목록을 읽는 중"), "{}", text_of(&root, "sessions-demo"));
+}
+
+/// 창을 가리면 서버 알림이 와도 읽지 않는다. 다시 보이면 한 번 읽는다.
+#[wasm_bindgen_test]
+async fn a_hidden_window_does_not_read_sessions() {
+    let fake = FakeApp::new();
+    let _root = mount_app(&fake).await;
+    let before = fake.count("session_list");
+    set_visible(&fake, false).await;
+    let light = fake.light_reads(DEMO);
+    emit(&fake).await;
+    assert!(fake.light_reads(DEMO) > light, "가벼운 절은 읽는다");
+    assert_eq!(fake.count("session_list"), before);
+    set_visible(&fake, true).await;
+    assert_eq!(fake.count("session_list"), before + 1);
+}
+
+/// 앞 읽기가 끝나기 전에는 다시 부르지 않고, 그 사이의 것은 한 번으로 합친다. 실패는 까닭과 마지막 목록이고, 쓰기가 도는 동안의 거절은 말하지
+/// 않는다.
+#[wasm_bindgen_test]
+async fn a_slow_or_failed_read_keeps_the_last_list() {
+    let fake = FakeApp::new();
+    let open = hold(&fake, "session_list");
+    let root = mount_app(&fake).await;
+    assert_eq!(fake.count("session_list"), 1);
+    tick(&fake).await;
+    tick(&fake).await;
+    assert_eq!(fake.count("session_list"), 1, "끝나기 전에 다시 불렀다");
+    open.send(()).expect("목록 답을 연다");
+    settle_app().await;
+    assert_eq!(fake.count("session_list"), 2);
+    *fake.sessions.borrow_mut() = Err(bridge_error("engine", "pm 이 종료 코드 1 로 끝났다", Some(1)));
+    tick(&fake).await;
+    assert!(text_of(&root, "sessions-error-demo").contains("종료 코드 1") && has(&root, "session-3"));
+    *fake.sessions.borrow_mut() = Ok(sample_sessions());
+    tick(&fake).await;
+    assert!(!has(&root, "sessions-error-demo"));
+    *fake.sessions.borrow_mut() = Err(bridge_error("not-allowed", "도는 중", Some(2)));
+    tick(&fake).await;
+    assert!(!has(&root, "sessions-error-demo") && has(&root, "session-3"));
+}
+
+/// `demo` task 의 화면. 다시 읽기를 부르면 `RENAMED` 의 이름으로 바뀐 문서를 준다(이름 바꾸기 뒤의 앱과 같다).
+fn session_tabs() -> Element {
+    let mut document = use_signal(fixture);
+    let on_changed = use_callback(move |path: String| {
+        CHANGED.with(|changed| changed.borrow_mut().push(path));
+        if let Some(name) = RENAMED.with(|renamed| renamed.borrow().clone()) {
+            document.write().tasks[0].name = name;
+        }
+    });
+    let run = ProjectRun { runner: use_hook(fake_runner), path: DEMO.to_string(), status: Some(document()), on_changed, now: NOW_MS,
+                           sessions: use_hook(fake_sessions), visible: true };
+    rsx! {
+        ProjectRunProvider { run: Some(run),
+            TaskTabs { tasks: document().tasks, slots: document().slots, remote: None, at: Some(1.0) }
+        }
+    }
+}
+
+thread_local! {
+    static RENAMED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+fn session_row(name: &str) -> SessionRow {
+    sample_sessions().sessions.into_iter().find(|row| row.name == name).expect(name)
+}
+
+/// 다음 읽기가 `change` 로 고친 목록을 준다.
+fn next_sessions(change: impl Fn(&mut Vec<SessionRow>)) {
+    let mut document = sample_sessions();
+    change(&mut document.sessions);
+    SESSION_LISTS.with(|lists| *lists.borrow_mut() = vec![Ok(document)]);
+}
+
+async fn mount_sessions(reply: Outcome) -> web_sys::HtmlElement {
+    reset(reply);
+    RENAMED.with(|renamed| *renamed.borrow_mut() = None);
+    let root = mount(session_tabs);
+    settle_app().await;
+    root
+}
+
+async fn approve(root: &web_sys::HtmlElement) {
+    click(root, "confirm-approve").await;
+    settle_app().await;
+}
+
+fn end_call(parts: &[&str]) -> (String, Vec<String>) {
+    (DEMO.to_string(), strings(&[&["session", "end"], parts].concat()))
+}
+
+/// 맡은 일을 보인 뒤에만 강제로 끝낸다. 취소하면 부르지 않는다. 결과에는 엔진의 글이 접히지 않고 선다.
+#[wasm_bindgen_test]
+async fn ending_a_session_with_work_is_confirmed_then_forced() {
+    let root = mount_sessions(ok("끝냄: developer-order (등록 번호 3)\n끄지 못함: 까닭\n")).await;
+    click(&root, "session-end-3").await;
+    let asked = text_of(&root, "confirm-dialog");
+    assert!(asked.contains("developer-order 를 끝낸다. 계속?") && asked.contains("맡은 일: T-0012 구현 (65분).") && asked.contains("지금 일하는 중이다."), "{asked}");
+    click(&root, "confirm-cancel").await;
+    assert!(calls().is_empty() && !has(&root, "confirm-dialog"));
+    // 분만 바뀐 것은 본 것과 같다.
+    next_sessions(|rows| rows[2].work[0].text = "T-0012 구현 (66분)".into());
+    click(&root, "session-end-3").await;
+    let reads = SESSION_READS.with(Cell::get);
+    approve(&root).await;
+    assert_eq!(SESSION_READS.with(Cell::get), reads + 1, "승인한 뒤 다시 읽는다");
+    assert_eq!(calls(), [end_call(&["developer-order", "--task", "demo", "--force"])]);
+    assert_eq!(changed(), [DEMO]);
+    let result = by_testid(&root, "session-end-result");
+    assert!(result.text_content().expect("글").contains("끄지 못함: 까닭") && result.query_selector("details").expect("선택자").is_none());
+}
+
+/// 맡은 일이 없으면 강제하지 않는다. 엔진이 거절하면 그 글을 보이고, 다시 승인해야 강제한다.
+#[wasm_bindgen_test]
+async fn an_engine_refusal_is_shown_before_forcing() {
+    let refusal = CommandResult { rc: 1, stdout: String::new(), stderr: "멈춤: 기다리는 리뷰가 있다\n".into() };
+    let root = mount_sessions(Ok(refusal)).await;
+    click(&root, "session-end-4").await;
+    approve(&root).await;
+    assert_eq!(calls(), [end_call(&["developer-order-hard", "--task", "demo"])]);
+    let asked = text_of(&root, "confirm-dialog");
+    assert!(asked.contains("그래도 끝낸다. 계속?") && asked.contains("멈춤: 기다리는 리뷰가 있다"), "{asked}");
+    REPLY.with(|slot| *slot.borrow_mut() = Some(ok("끝냄\n")));
+    approve(&root).await;
+    assert_eq!(calls().last(), Some(&end_call(&["developer-order-hard", "--task", "demo", "--force"])));
+    assert!(!has(&root, "confirm-dialog") && text_of(&root, "session-end-result").contains("끝냄"));
+}
+
+/// 승인한 사이에 보지 못한 일이 생기면 부르지 않고 새 내용으로 다시 묻는다. 없어진 세션과 읽지 못한 목록에서도 부르지 않는다. 본 일이 끝났으면
+/// 강제하지 않는다.
+#[wasm_bindgen_test]
+async fn what_changed_after_the_question_is_asked_again() {
+    let root = mount_sessions(ok("끝냄\n")).await;
+    click(&root, "session-end-3").await;
+    let new_work = SessionWork { target: "T-0013".into(), role: "developer".into(), since: "2026-12-25T12:47:00+09:00".into(), text: "T-0013 구현 (0분)".into() };
+    next_sessions(|rows| rows[2].work.push(new_work.clone()));
+    approve(&root).await;
+    let asked = text_of(&root, "confirm-dialog");
+    assert!(calls().is_empty() && asked.contains("그 사이 바뀌었다. 다시 확인한다.") && asked.contains("T-0013 구현 (0분)"), "{asked}");
+    approve(&root).await;
+    assert_eq!(calls().len(), 1, "새 내용을 보고 승인하면 부른다");
+
+    click(&root, "session-end-4").await;
+    next_sessions(|rows| rows[3].state = SessionState::Working);
+    approve(&root).await;
+    assert!(calls().len() == 1 && text_of(&root, "confirm-dialog").contains("지금 일하는 중이다."));
+    click(&root, "confirm-cancel").await;
+
+    click(&root, "session-end-3").await;
+    next_sessions(|rows| rows.retain(|row| row.id != 3));
+    approve(&root).await;
+    assert!(calls().len() == 1 && text_of(&root, "session-end-result").contains("이미 끝난 세션이다"));
+
+    click(&root, "session-end-3").await;
+    SESSION_LISTS.with(|lists| *lists.borrow_mut() = vec![Err(bridge_error("timeout", "60초 안에 응답이 없다", None))]);
+    approve(&root).await;
+    assert!(calls().len() == 1 && text_of(&root, "session-end-result").contains("60초 안에 응답이 없다"));
+
+    click(&root, "session-end-3").await;
+    next_sessions(|rows| rows[2].work.clear());
+    approve(&root).await;
+    assert_eq!(calls().last(), Some(&end_call(&["developer-order", "--task", "demo"])));
+}
+
+/// 여는 명령을 그대로 복사한다. 복사하지 못하면 골라 복사할 글로 보인다.
+#[wasm_bindgen_test]
+async fn the_open_command_is_copied_or_shown() {
+    let root = mount_sessions(ok("")).await;
+    click(&root, "session-copy-3").await;
+    let command = session_row("developer-order").open_command.expect("여는 명령");
+    assert_eq!(COPIED.with(|copied| copied.borrow().clone()), [command]);
+    assert!(text_of(&root, "session-3").contains("복사했다") && !has(&root, "session-command-3"));
+    COPY_WORKS.with(|works| works.set(false));
+    click(&root, "session-copy-5").await;
+    assert_eq!(text_of(&root, "session-command-5"), "claude attach 50000000");
+    assert!(!text_of(&root, "session-3").contains("복사했다"), "마지막에 누른 줄에만 보인다");
+}
+
+fn preview_reply(reply: Result<serde_json::Value, BridgeError>) {
+    let reply = reply.map(|value| serde_json::from_value(value).expect("미리보기"));
+    RENAME_REPLY.with(|slot| *slot.borrow_mut() = Some(reply));
+}
+
+fn previewed() -> Vec<Vec<String>> {
+    PREVIEWED.with(|asked| asked.borrow().clone())
+}
+
+async fn fill(root: &web_sys::HtmlElement, testid: &str, value: &str) {
+    change(root, &format!(r#"[data-testid="{testid}"]"#), value, "input").await;
+}
+
+/// 미리보기를 본 뒤에만 바꾼다. 칸을 고치면 다시 꺼진다. 거절이나 바꿀 것이 없는 답에서는 켜지지 않는다. 실행은 엔진이 준 낱말 그대로다.
+#[wasm_bindgen_test]
+async fn renaming_runs_only_what_the_preview_gave() {
+    let root = mount_sessions(ok("바꾼 것\n")).await;
+    click(&root, "rename-tickets-demo").await;
+    assert!(disabled(&root, "rename-apply") && disabled(&root, "rename-preview"));
+    fill(&root, "rename-old", "T-0012").await;
+    fill(&root, "rename-new", " T-0112 ").await;
+    let refusal = "멈춤: T-0112 는 이미 있다\n바뀐 것 없음\n";
+    preview_reply(Err(BridgeError { stderr: refusal.into(), ..bridge_error("engine", "pm 이 종료 코드 1 로 끝났다", Some(1)) }));
+    click(&root, "rename-preview").await;
+    assert_eq!(previewed(), [strings(&["board", "reid", "T-0012=T-0112"])]);
+    assert!(text_of(&root, "rename-refused") == refusal && disabled(&root, "rename-apply"));
+
+    preview_reply(Ok(serde_json::json!({"changes": [], "lines": ["접두 GHOST 인 티켓이 없다. 바뀐 것 없음"], "argv": ["board", "prefix", "rename", "GHOST", "SHOP"]})));
+    change(&root, r#"[data-testid="rename-kind"]"#, "prefix", "change").await;
+    assert!(!has(&root, "rename-refused"));
+    fill(&root, "rename-old", "GHOST").await;
+    fill(&root, "rename-new", "SHOP").await;
+    enter(&root, r#"[data-testid="rename-new"]"#).await;
+    assert!(text_of(&root, "rename-lines").contains("티켓이 없다") && disabled(&root, "rename-apply"));
+
+    let words = ["board", "prefix", "rename", "ACME", "SHOP", "--user-ack", "SHOP"];
+    preview_reply(Ok(serde_json::json!({"changes": [["T-ACME-1", "T-SHOP-1"], ["T-ACME-2", "T-SHOP-2"]],
+                                        "lines": ["바꿀 것", "  새 접두 SHOP 이 생긴다. 사용자가 확인하면 실행한다"], "argv": words})));
+    fill(&root, "rename-old", "ACME").await;
+    click(&root, "rename-preview").await;
+    assert_eq!(previewed().last(), Some(&strings(&["board", "prefix", "rename", "ACME", "SHOP"])));
+    assert!(text_of(&root, "rename-lines").contains("새 접두 SHOP") && !disabled(&root, "rename-apply"));
+    fill(&root, "rename-new", "SHOPS").await;
+    assert!(disabled(&root, "rename-apply") && !has(&root, "rename-lines"), "고친 칸의 옛 미리보기가 남았다");
+    fill(&root, "rename-new", "SHOP").await;
+    click(&root, "rename-preview").await;
+    assert!(calls().is_empty(), "미리보기는 실행하지 않는다");
+    let open = hold_next_reply();
+    click(&root, "rename-apply").await;
+    assert!(disabled(&root, "rename-close") && disabled(&root, "rename-apply") && text_of(&root, "rename-dialog").contains("바꾸는 중"));
+    open.send(()).expect("바꾸기 답을 연다");
+    settle_app().await;
+    assert_eq!(calls(), [(DEMO.to_string(), strings(&words))]);
+    assert!(text_of(&root, "rename-done").contains("바뀐 이름: T-ACME-1 → T-SHOP-1 등 2개"));
+    assert!(disabled(&root, "rename-apply") && !disabled(&root, "rename-close"));
+    click(&root, "rename-close").await;
+    assert!(!has(&root, "rename-dialog"));
+}
+
+/// task 이름을 바꾸면 창과 결과가 남고 새 이름의 탭이 골라진다. 실패하면 엔진의 글이 남고 탭은 그대로다. 세션은 그 task 를 함께 준다.
+#[wasm_bindgen_test]
+async fn a_renamed_task_stays_selected() {
+    let root = mount_sessions(Ok(CommandResult { rc: 1, stdout: String::new(), stderr: "멈춤: 까닭\n바뀐 것 없음\n".into() })).await;
+    let argv = ["config", "task", "rename", "demo", "shop"];
+    preview_reply(Ok(serde_json::json!({"changes": [["demo", "shop"]], "lines": ["바꿀 것"], "argv": argv})));
+    click(&root, "rename-task-demo").await;
+    assert!(disabled(&root, "rename-old") && !disabled(&root, "rename-preview"));
+    fill(&root, "rename-new", "shop").await;
+    click(&root, "rename-preview").await;
+    assert_eq!(previewed(), [strings(&argv)]);
+    click(&root, "rename-apply").await;
+    assert!(text_of(&root, "rename-done").contains("바뀐 것 없음") && !text_of(&root, "rename-done").contains("바뀐 이름") && has(&root, "task-demo"));
+
+    REPLY.with(|slot| *slot.borrow_mut() = Some(ok("바꾼 것\n")));
+    RENAMED.with(|renamed| *renamed.borrow_mut() = Some("shop".to_string()));
+    click(&root, "rename-preview").await;
+    click(&root, "rename-apply").await;
+    settle_app().await;
+    assert!(has(&root, "task-shop") && text_of(&root, "rename-done").contains("바뀐 이름: demo → shop"), "{}", root.inner_html());
+    click(&root, "rename-close").await;
+
+    let root = mount_sessions(ok("")).await;
+    preview_reply(Ok(serde_json::json!({"changes": [["order", "cart"]], "lines": ["바꿀 것"], "argv": ["session", "rename"]})));
+    click(&root, "session-rename-3").await;
+    fill(&root, "rename-new", "developer-cart").await;
+    click(&root, "rename-preview").await;
+    assert_eq!(previewed(), [strings(&["session", "rename", "developer-order", "developer-cart", "--task", "demo"])]);
+}
+
+/// 브라우저의 클립보드에 그 글을 넣는다. 거절과 클립보드가 없는 자리는 거짓이다.
+#[wasm_bindgen_test]
+async fn env_copy_answers_whether_it_worked() {
+    let clipboard = |value: &str| js(&format!("Object.defineProperty(navigator, 'clipboard', {{ configurable: true, value: {value} }});"));
+    clipboard("{ writeText: (text) => { globalThis.__copied = text; return Promise.resolve(); } }");
+    let copied = pm_manager_ui::browser_env::copy_text("claude attach 1\n둘째 줄".to_string());
+    assert_eq!(js("return globalThis.__copied").as_string().as_deref(), Some("claude attach 1\n둘째 줄"), "기다리기 전에 넘긴다");
+    assert!(copied.await);
+    clipboard("{ writeText: () => Promise.reject(new Error('no')) }");
+    assert!(!pm_manager_ui::browser_env::copy_text("x".to_string()).await);
+    clipboard("undefined");
+    assert!(!pm_manager_ui::browser_env::copy_text("x".to_string()).await);
+    js("delete navigator.clipboard;");
 }

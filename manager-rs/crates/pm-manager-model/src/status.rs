@@ -13,6 +13,7 @@ pub enum Dot {
     Blue,
     Gray,
     Orange,
+    Red,
 }
 
 impl Dot {
@@ -21,6 +22,7 @@ impl Dot {
             Dot::Blue => "blue",
             Dot::Gray => "gray",
             Dot::Orange => "orange",
+            Dot::Red => "red",
         }
     }
 }

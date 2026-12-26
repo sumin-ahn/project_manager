@@ -280,7 +280,7 @@ pub struct CtxBudgetMismatch {
     pub record: Value,
 }
 
-/// 키 레지스트리 (`pm local-conf --keys --json`, schema 6). 화면이 쓰는 칸만 읽는다.
+/// 키 레지스트리 (`pm local-conf --keys --json`, schema 7). 화면이 쓰는 칸만 읽는다.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ConfKeysDocument {
     /// 절 순서.
@@ -291,6 +291,8 @@ pub struct ConfKeysDocument {
     pub units: BTreeMap<String, String>,
     /// 세트 칸 접미사 → 칸 이름.
     pub unit_fields: BTreeMap<String, String>,
+    /// 절의 머리에 보일 글(글이 없는 절은 키가 없다).
+    pub group_notes: BTreeMap<String, Vec<String>>,
     pub keys: Vec<ConfKeyRow>,
 }
 
@@ -346,6 +348,9 @@ pub struct ConfKeyMember {
     pub unit: Option<String>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub governed_by: Option<ConfGovernor>,
+    /// 이 행이 비었을 때 값을 물려주는 세트(모듈의 행에만 있다).
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub inherits: Option<String>,
 }
 
 /// 그 키에 고를 수 있는 값 — `values` 는 버킷 표(`depends_on` 이 없으면 `""` 한 칸, 있으면 그 키의 값이 버킷 이름).
@@ -779,8 +784,12 @@ impl TryFrom<UpdateCheckWire> for UpdateCheckDocument {
 pub enum Call {
     ListProjects,
     Status { path: String, with_board: bool, with_adapters: bool, with_remote: bool },
-    /// 그 사본의 `pm config <argv…>` 한 번 (현황 탭 행 동작, 구성 탭).
+    /// 그 사본의 `pm <argv…>` 한 번 (현황 탭 행 동작과 세션 표, 구성 탭, 이름 바꾸기 창).
     Run { path: String, argv: Vec<String> },
+    /// 그 홈의 세션 목록 (`pm session list --json`).
+    SessionList { path: String },
+    /// 이름 바꾸기의 미리보기 (`argv` 의 명령에 `--dry-run --json`). 이름과 번호를 바꾸지 않는다.
+    RenamePreview { path: String, argv: Vec<String> },
     /// 그 사본의 키 레지스트리 (`pm local-conf --keys --json`).
     ConfKeys { path: String },
     /// 그 사본의 local.conf 값.
@@ -823,6 +832,8 @@ impl Call {
             Call::ListProjects => "list_projects",
             Call::Status { .. } => "status",
             Call::Run { .. } => "run",
+            Call::SessionList { .. } => "session_list",
+            Call::RenamePreview { .. } => "rename_preview",
             Call::ConfKeys { .. } => "conf_keys",
             Call::ConfValues { .. } => "conf_values",
             Call::ConfSave { .. } => "conf_save",
@@ -843,7 +854,7 @@ impl Call {
         }
     }
 
-    /// `status` 의 인자 순서는 `[path, with_board, with_adapters, with_remote]`, `run` 은 `[path, argv]`, `conf_save` 는
+    /// `status` 의 인자 순서는 `[path, with_board, with_adapters, with_remote]`, `run` 과 `rename_preview` 는 `[path, argv]`, `conf_save` 는
     /// `[path, {키: 값 또는 null}]`(키 순서는 고친 순서), 나머지 설정 호출은 `[path, 글 하나]` 또는 `[path]` 다.
     pub fn args(&self) -> Value {
         match self {
@@ -856,8 +867,8 @@ impl Call {
             Call::Status { path, with_board, with_adapters, with_remote } => {
                 serde_json::json!([path, with_board, with_adapters, with_remote])
             }
-            Call::Run { path, argv } => serde_json::json!([path, argv]),
-            Call::ConfKeys { path } | Call::ConfValues { path } | Call::UpdatePreview { path } | Call::UpdateApply { path }
+            Call::Run { path, argv } | Call::RenamePreview { path, argv } => serde_json::json!([path, argv]),
+            Call::SessionList { path } | Call::ConfKeys { path } | Call::ConfValues { path } | Call::UpdatePreview { path } | Call::UpdateApply { path }
             | Call::UpdateCheck { path } | Call::Adapters { path } => serde_json::json!([path]),
             Call::ConfSave { path, updates } => serde_json::json!([path, updates.to_json()]),
             Call::ConfReset { path, key } => serde_json::json!([path, key]),

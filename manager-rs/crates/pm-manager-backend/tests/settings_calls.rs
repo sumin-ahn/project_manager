@@ -136,7 +136,7 @@ mod reset {
     use super::*;
 
     fn keys(default: Value) -> String {
-        json!({"schema": 6, "keys": [{"key": "p.*", "kind": "pattern", "default": "x"},
+        json!({"schema": 7, "keys": [{"key": "p.*", "kind": "pattern", "default": "x"},
                                      {"key": "a.key", "kind": "key", "default": default}]}).to_string()
     }
 

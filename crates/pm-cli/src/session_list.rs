@@ -7,7 +7,7 @@ use crate::session_assign::{running_text, values_text};
 use crate::session_cmd::open_command;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::session_rules::{parse_session_name, quoted_command, NoticeReason, SessionRole, NOTICE_ASKED};
-use pm_core::worktree_records::{Lease, OpenedBy, SessionRow, Waiting};
+use pm_core::worktree_records::{Lease, OpenedBy, SessionRow, Waiting, Work};
 use pm_infra::clock::{iso_seconds, parse_iso_seconds, UtcInstant};
 use pm_infra::ctx::Ctx;
 use pm_infra::delegate_config::{resolve_delegate, Resolved};
@@ -167,6 +167,12 @@ fn differs(shown: &Shown) -> Option<String> {
     (configured != values_text(&row.harness, row.model.as_deref(), row.reasoning.as_deref())).then_some(configured)
 }
 
+/// 맡은 일 하나와 지난 시간(`T-0012 구현 (9분)`).
+fn work_text(work: &Work, now: UtcInstant) -> String {
+    let minutes = parse_iso_seconds(&work.since).map(|since| format!(" ({}분)", (now.secs - since.secs).max(0) / 60)).unwrap_or_default();
+    format!("{} {}{minutes}", work.target(), SessionRole::work_label(&work.role))
+}
+
 // ── 표 ───────────────────────────────────────────────────────────────────
 
 fn table(ctx: &Ctx, rows: &[&Shown]) -> Result<Vec<String>, PmError> {
@@ -174,14 +180,7 @@ fn table(ctx: &Ctx, rows: &[&Shown]) -> Result<Vec<String>, PmError> {
     let mut cells = vec![HEADERS.map(str::to_string)];
     for shown in rows {
         let row = shown.row;
-        let works: Vec<String> = row
-            .work
-            .iter()
-            .map(|work| {
-                let minutes = parse_iso_seconds(&work.since).map(|since| format!(" ({}분)", (now.secs - since.secs).max(0) / 60)).unwrap_or_default();
-                format!("{} {}{minutes}", work.target(), SessionRole::work_label(&work.role))
-            })
-            .collect();
+        let works: Vec<String> = row.work.iter().map(|work| work_text(work, now)).collect();
         cells.push([
             row.name.clone(),
             running_text(ctx, row)?,
@@ -271,7 +270,12 @@ fn document(ctx: &Ctx, shown: &[Shown], waiting: &[(&Lease, &Waiting)]) -> Resul
 fn session(ctx: &Ctx, shown: &Shown) -> Result<JValue, PmError> {
     let row = shown.row;
     let model = row.model.as_deref().or(shown.seen.as_ref().and_then(|seen| seen.model.as_deref()));
-    let works = row.work.iter().map(|work| object(vec![("target", text(Some(work.target()))), ("role", text(Some(&work.role))), ("since", text(Some(&work.since)))])).collect();
+    let now = ctx.clock.now();
+    let work = |work: &Work| object(vec![("target", text(Some(work.target()))), ("role", text(Some(&work.role))), ("since", text(Some(&work.since))), ("text", JValue::Str(work_text(work, now)))]);
+    let state_reason = match &shown.state {
+        SessionState::Unknown(reason) => Some(reason.as_str()),
+        _ => None,
+    };
     let last_move = match &shown.seen {
         Some(seen) => local_iso(ctx, seen.at)?,
         None => None,
@@ -280,14 +284,19 @@ fn session(ctx: &Ctx, shown: &Shown) -> Result<JValue, PmError> {
         ("id", JValue::Int(row.id.into())),
         ("task", text(Some(&row.task))),
         ("name", text(Some(&row.name))),
+        ("is_pm", JValue::Bool(row.is_pm())),
         ("opened_by", text(Some(row.opened_by.as_str()))),
         ("state", text(Some(state_name(&shown.state)))),
+        ("state_text", text(Some(state_text(&shown.state)))),
+        ("state_reason", text(state_reason)),
         ("running", values(&row.harness, model, row.reasoning.as_deref())),
         ("configured", shown.configured.as_ref().map_or(JValue::Null, |set| values(&set.harness, Some(&set.model), set.reasoning.as_deref()))),
+        ("differs", JValue::Bool(differs(shown).is_some())),
         ("full_pct", shown.seen.as_ref().and_then(|seen| seen.pct).map_or(JValue::Null, |pct| JValue::Int(pct.into()))),
         ("unread", JValue::Int(shown.unread as i128)),
         ("last_move", text(last_move.as_deref())),
-        ("work", JValue::Arr(works)),
+        ("moved", shown.seen.as_ref().map_or(JValue::Null, |seen| JValue::Str(moved_text(seen.at)))),
+        ("work", JValue::Arr(row.work.iter().map(work).collect())),
         ("editing", JValue::Arr(shown.editing.iter().map(|(slot, path)| JValue::Str(if slot == HOME_FILES { path.clone() } else { format!("{slot}/{path}") })).collect())),
         ("attention", text(shown.attention.as_deref())),
         ("open_command", text(shown.open_command.as_deref())),

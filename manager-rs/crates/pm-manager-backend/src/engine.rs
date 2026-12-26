@@ -5,12 +5,14 @@
 use crate::calls::Backend;
 use crate::failure::{engine_exit, Failure};
 use crate::home::{checked_pm, launch_failure, resolve_home, PM_HOME_MARKER};
-use crate::run_rules::checked_argv;
+use crate::run_rules::{checked_argv, preview_args};
+use pm_core::shell_policy::shlex_split;
 use pm_infra::conf_store;
 use pm_infra::paths::display;
-use pm_infra::process::{child_env_of, child_path, DrainError, ExecSearch, LaunchError, ProcessTree, SpawnSpec, SystemClock, WatchedProcess,
+use pm_infra::process::{child_path, DrainError, ExecSearch, LaunchError, ProcessTree, SpawnSpec, SystemClock, WatchedProcess,
                         KILL_GRACE};
-use pm_manager_model::{ErrorKind, CONF_KEYS_SCHEMA, STATUS_SCHEMA, UPDATE_CHECK_SCHEMA};
+use pm_infra::session_harness::watch_env;
+use pm_manager_model::{ErrorKind, CONF_KEYS_SCHEMA, SESSION_LIST_SCHEMA, STATUS_SCHEMA, UPDATE_CHECK_SCHEMA};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -48,14 +50,15 @@ pub(crate) fn run_pm(backend: &Backend, home: &Path, args: &[&str], timeout: Dur
     run_engine(backend, &backend.pm, home, home, args, timeout)
 }
 
-/// 실행 파일 `pm` 을 `--home <home> <args…>` 로, 작업 폴더 `cwd` 에서 셸 없이 한 번 부른다. 띄우기 실패는 F29, 시간 상한을 넘기면
+/// 실행 파일 `pm` 을 `--home <home> <args…>` 로, 작업 폴더 `cwd` 에서 셸 없이 한 번 부른다. 앱을 하네스 세션 안에서 띄웠어도 그 세션의
+/// 번호는 넘기지 않는다(넘기면 그 세션의 task 만 보인다). 띄우기 실패는 F29, 시간 상한을 넘기면
 /// 프로세스 묶음째 끊고 F28 이며 그때까지 받은 표준 출력과 표준 오류를 그 차례로 이어 오류의 `stderr` 칸에 싣는다.
 pub(crate) fn run_engine(backend: &Backend, pm: &Path, home: &Path, cwd: &Path, args: &[&str], timeout: Duration)
     -> Result<Completed, Failure> {
     let mut argv = vec![display(pm), HOME_FLAG.to_string(), display(home)];
     argv.extend(args.iter().map(|arg| arg.to_string()));
     let pathext = backend.env.get(PATHEXT_VARIABLE).map_err(|error| launch_failure(pm, error.detail))?;
-    let env = child_env_of(&backend.env);
+    let env = watch_env(&backend.env);
     let spec = SpawnSpec { argv, cwd: Some(cwd.to_path_buf()), env, stdin: None, grace: KILL_GRACE };
     let search = ExecSearch { path: child_path(&spec.env), pathext, base: cwd };
     let mut tree = ProcessTree::spawn(&spec, &search, Arc::new(SystemClock)).map_err(|error| match error {
@@ -145,28 +148,35 @@ const UPDATE_CHECK_DOCUMENT: DocumentKind = DocumentKind {
     },
 };
 
+const SESSION_LIST_DOCUMENT: DocumentKind = DocumentKind {
+    output: "세션 목록 출력",
+    schema: SESSION_LIST_SCHEMA,
+    old_generation: |found| {
+        format!("이 사본의 세션 목록 JSON 은 schema {found} 이다. 화면이 읽는 것은 schema {SESSION_LIST_SCHEMA} 이니 먼저 갱신하라.")
+    },
+};
+
+/// 엔진이 0 으로 끝낸 표준 출력의 JSON 객체 하나(`what` 은 실패 글의 머리).
+pub(crate) fn json_object(completed: &Completed, what: &str) -> Result<Map<String, Value>, Failure> {
+    let shown = if completed.stderr.is_empty() { &completed.stdout } else { &completed.stderr };
+    let rc = i64::from(completed.rc);
+    match serde_json::from_str::<Value>(&completed.stdout) {
+        Ok(Value::Object(document)) => Ok(document),
+        Ok(_) => Err(Failure::new(ErrorKind::NotJson, format!("{what}이 JSON 객체가 아니다")).with_output(shown.as_str(), rc)),
+        Err(error) => Err(Failure::new(ErrorKind::NotJson, format!("{what}이 JSON 이 아니다 ({error})")).with_output(shown.as_str(), rc)),
+    }
+}
+
 /// 종료 코드 0 의 표준 출력을 JSON 객체로 읽고 `schema` 만 본다. 칸은 고치지 않고 받은 차례 그대로 넘긴다.
 fn engine_document(completed: Completed, kind: &DocumentKind) -> Result<Value, Failure> {
     if completed.rc != 0 {
         return Err(engine_exit(completed.rc, &completed.stderr));
     }
-    let shown_output = if completed.stderr.is_empty() { &completed.stdout } else { &completed.stderr };
-    let rc = i64::from(completed.rc);
-    let document: Map<String, Value> = match serde_json::from_str::<Value>(&completed.stdout) {
-        Err(error) => {
-            return Err(Failure::new(ErrorKind::NotJson, format!("{}이 JSON 이 아니다 ({error})", kind.output))
-                .with_output(shown_output.as_str(), rc))
-        }
-        Ok(Value::Object(document)) => document,
-        Ok(_) => {
-            return Err(Failure::new(ErrorKind::NotJson, format!("{}이 JSON 객체가 아니다", kind.output))
-                .with_output(shown_output.as_str(), rc))
-        }
-    };
+    let document = json_object(&completed, kind.output)?;
     let schema = document.get(SCHEMA_KEY);
     if !schema.and_then(Value::as_i64).is_some_and(|found| found >= kind.schema) {
         let found = schema.map_or_else(|| NO_SCHEMA.to_string(), Value::to_string);
-        return Err(Failure::new(ErrorKind::OldGeneration, (kind.old_generation)(&found)).with_output(completed.stderr, rc));
+        return Err(Failure::new(ErrorKind::OldGeneration, (kind.old_generation)(&found)).with_output(completed.stderr, i64::from(completed.rc)));
     }
     Ok(Value::Object(document))
 }
@@ -208,12 +218,36 @@ pub(crate) fn conf_values(backend: &Backend, path: &str) -> Result<Value, Failur
     Ok(json!({ "values": values }))
 }
 
-/// 그 홈의 `config <argv…>` 한 번 — 허용 확인은 경로를 풀기 전이다.
+/// 그 홈의 세션 목록(`session list --json`).
+pub(crate) fn session_list(backend: &Backend, path: &str) -> Result<Value, Failure> {
+    let home = resolve_home(path, &backend.cwd(path)?)?;
+    engine_document(run_pm(backend, &home, &["session", "list", "--json"], backend.limits.read)?, &SESSION_LIST_DOCUMENT)
+}
+
+/// 이름 바꾸기의 미리보기: 엔진 문서에 실행할 낱말(`argv`, 엔진의 `command` 에서 `pm` 을 뗀 것)을 더한다.
+pub(crate) fn rename_preview(backend: &Backend, path: &str, argv: &[String]) -> Result<Value, Failure> {
+    const OUTPUT: &str = "이름 바꾸기 미리보기 출력";
+    let args = preview_args(argv)?;
+    let home = resolve_home(path, &backend.cwd(path)?)?;
+    let completed = run_pm(backend, &home, &args, backend.limits.read)?;
+    if completed.rc != 0 {
+        return Err(engine_exit(completed.rc, &completed.stderr));
+    }
+    let mut document = json_object(&completed, OUTPUT)?;
+    let words = document.get("command").and_then(Value::as_str).and_then(|command| shlex_split(command).ok()).unwrap_or_default();
+    let Some((_, rest)) = words.split_first().filter(|(program, _)| *program == "pm") else {
+        return Err(Failure::new(ErrorKind::NotJson, format!("{OUTPUT}의 command 가 pm 명령이 아니다"))
+            .with_output(completed.stdout.as_str(), i64::from(completed.rc)));
+    };
+    document.insert("argv".to_string(), json!(rest));
+    Ok(Value::Object(document))
+}
+
+/// 그 홈의 `<argv…>` 한 번: 허용 확인은 경로를 풀기 전이다.
 pub(crate) fn run(backend: &Backend, path: &str, argv: &[String]) -> Result<Value, Failure> {
     checked_argv(argv)?;
     let home = resolve_home(path, &backend.cwd(path)?)?;
-    let mut args = vec!["config"];
-    args.extend(argv.iter().map(String::as_str));
+    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
     Ok(completed_json(&run_pm(backend, &home, &args, backend.limits.run)?))
 }
 

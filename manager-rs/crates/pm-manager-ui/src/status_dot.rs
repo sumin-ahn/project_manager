@@ -8,6 +8,7 @@ fn color_class(dot: Dot) -> &'static str {
         Dot::Blue => "bg-sky-500",
         Dot::Gray => "bg-slate-300",
         Dot::Orange => "bg-amber-500",
+        Dot::Red => "bg-red-500",
     }
 }
 

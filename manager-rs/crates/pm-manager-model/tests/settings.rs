@@ -80,12 +80,18 @@ fn value_names_keep_file_order_then_new_edits() {
 fn items_group_unit_rows_in_engine_order() {
     let section = build_sections(&keys(), &[]).into_iter().find(|section| section.group == "delegate").expect("위임 절");
     let items = build_items(&section.rows);
-    let GroupItem::Unit { unit, cells } = &items[3] else { panic!("넷째는 세트: {:?}", items[3]) };
-    assert_eq!(unit, "delegate.developer");
+    let units: Vec<(&str, &Vec<SettingRow>)> = items.iter().filter_map(|item| match item {
+        GroupItem::Unit { unit, cells } => Some((unit.as_str(), cells)),
+        GroupItem::Key(_) => None,
+    }).collect();
+    let (first, cells) = units[0];
+    assert_eq!(first, "delegate.developer");
     assert_eq!(cells.iter().map(|cell| field_of(&cell.key)).collect::<Vec<_>>(), ["harness", "model", "reasoning"]);
     assert!(matches!(&items[0], GroupItem::Key(row) if row.key == "delegate.enabled"), "{:?}", items[0]);
-    let units = items.iter().filter(|item| matches!(item, GroupItem::Unit { .. })).count();
-    assert_eq!(units, 12);
+    // 모듈의 줄은 역할의 줄들 뒤에 모듈마다 보통, 어려움의 차례로 선다.
+    let modules: Vec<&str> = units.iter().skip_while(|(_, cells)| cells[0].inherits.is_none()).map(|(unit, _)| *unit).collect();
+    assert_eq!(modules, ["delegate.developer.coupon", "delegate.developer.coupon.hard", "delegate.developer.order",
+                         "delegate.developer.order.hard"]);
 }
 
 // ── 배너·배지·접기·안 정함 글 ──
@@ -118,6 +124,8 @@ fn foldable_needs_all_four_criteria() {
     assert!(!foldable(&SettingRow { required: true, ..plain.clone() }, "", &none));
     assert!(!foldable(&SettingRow { default: Some("30".to_string()), ..plain.clone() }, "", &none));
     assert!(!foldable(&plain, "", &["some.key".to_string()].into()));
+    // 비어 있는 모듈 줄은 물려받을 값을 보여야 하므로 접지 않는다.
+    assert!(!foldable(&row("delegate.developer.order.model"), "", &none));
 }
 
 /// 켜지 않은 칸의 한 줄 — 기본값이 있으면 그 값, 없으면 엔진 동작 문장, 둘 다 없으면(conf 에만 있는 키) 빈 글.
@@ -128,6 +136,22 @@ fn unset_hint_says_default_or_behavior() {
     assert_eq!(unset_hint(&name), format!("기본 동작: {}", name.unset.clone().expect("동작 문장")));
     assert_eq!(unset_hint(&SettingRow { default: None, unset: None, ..name }), "");
     assert_eq!((set_toggle_label(), pick_label()), ("직접 정함", "고르세요"));
+}
+
+/// 비어 있는 모듈 줄은 같은 난이도의 범용 줄의 지금 값을 보인다. 저장하지 않은 편집이 들고, 빈 칸은 뺀다.
+#[test]
+fn inherited_text_follows_the_giving_unit_and_edits() {
+    let (all, units) = (rows(), keys().units);
+    let file = values(&[("delegate.developer.harness", "claude"), ("delegate.developer.model", "sonnet"), ("delegate.developer.reasoning", "high")]);
+    let mut edits = Edits::default();
+    let text = |key: &str, edits: &Edits| inherited_text(&row(key), &all, &units, &file, edits);
+    assert_eq!(text("delegate.developer.order.harness", &edits).as_deref(), Some("구현(보통) 값을 씀: claude, sonnet, high"));
+    let hard = format!("구현(어려움) 값을 씀: 지금 비어 있음. {}", unset_hint(&row("delegate.developer.hard.harness")));
+    assert_eq!(text("delegate.developer.order.hard.harness", &edits), Some(hard));
+    edits.set("delegate.developer.model", Some("opus".to_string()));
+    edits.set("delegate.developer.reasoning", None);
+    assert_eq!(text("delegate.developer.order.harness", &edits).as_deref(), Some("구현(보통) 값을 씀: claude, opus"));
+    assert_eq!(text("delegate.developer.harness", &edits), None);
 }
 
 /// 스위치 판정 — 켜짐 목록이 없으면 값이 있을 때 켜짐, 있으면 그 목록 안(앞뒤 공백·대소문자 무시)만 켜짐. 빈 값은 스위치의
@@ -297,12 +321,16 @@ fn new_platform_key_trims_the_javascript_set() {
 
 // ── 질문형 ──
 
-/// 질문형은 편집형과 같은 목록이다(원본 위치는 애초에 행이 없고, 엔진이 적는 키 `upstream.rev`·`upstream.seen_rev` 는 키 표에서 지웠다).
+/// 질문형은 편집형의 목록에서 모듈의 줄만 뺀 것이다(원본 위치는 애초에 행이 없고, 엔진이 적는 키 `upstream.rev`·`upstream.seen_rev` 는 키 표에서 지웠다).
 #[test]
 fn question_rows_match_the_edit_rows() {
     let asked = question_rows(&build_sections(&keys(), &[]));
     assert!(asked.iter().all(|row| row.key != UPSTREAM_PATH_KEY && !row.key.starts_with("upstream.")));
-    assert_eq!(asked, rows());
+    let without_modules: Vec<SettingRow> = rows().into_iter().filter(|row| !row.key.starts_with("delegate.developer.order.")
+        && !row.key.starts_with("delegate.developer.coupon.")).collect();
+    assert_eq!(asked, without_modules);
+    let filled = recommended_updates(&asked, &values(&[]));
+    assert!(filled.contains("delegate.developer.harness") && filled.iter().all(|(key, _)| !key.contains(".order.")), "{filled:?}");
     assert_eq!(asked[0].key, "project.name");
 }
 
@@ -336,7 +364,7 @@ fn asked_keys(file: &ConfValues) -> Vec<String> {
 
 #[test]
 fn next_asked_skips_rows_switched_off_by_answers() {
-    let governed: Vec<String> = rows().into_iter()
+    let governed: Vec<String> = question_rows(&build_sections(&keys(), &[])).into_iter()
         .filter(|row| row.governed_by.as_ref().is_some_and(|governor| governor.on.is_some()))
         .map(|row| row.key).collect();
     assert!(!governed.is_empty());
@@ -482,12 +510,12 @@ fn settings_documents_fail_when_an_always_sent_key_is_missing() {
     let member = format!("/keys/{pattern}/members/0");
     let governor = format!("/keys/{rounds}/governed_by");
     let choices = format!("/keys/{reasoning}/choices");
-    let mut cases: Vec<(&str, &str)> = ["groups", "group_labels", "units", "unit_fields", "keys"].iter().map(|key| ("", *key)).collect();
+    let mut cases: Vec<(&str, &str)> = ["groups", "group_labels", "units", "unit_fields", "group_notes", "keys"].iter().map(|key| ("", *key)).collect();
     for key in ["key", "group", "label", "description", "unit_labels", "default", "unset", "required", "kind", "choices", "recommended",
                 "members", "unit", "governed_by"] {
         cases.push((row.as_str(), key));
     }
-    for key in ["key", "default", "unset", "choices", "recommended", "unit", "governed_by"] {
+    for key in ["key", "default", "unset", "choices", "recommended", "unit", "governed_by", "inherits"] {
         cases.push((member.as_str(), key));
     }
     for key in ["depends_on", "values", "fetch", "free_text"] {

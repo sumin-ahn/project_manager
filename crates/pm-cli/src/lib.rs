@@ -85,6 +85,7 @@ use pm_core::session_rules::{command_access, CommandAccess};
 use pm_infra::bridge::{bridge_pending_line, v1_engine_present};
 use pm_infra::clock::Clock;
 use pm_infra::ctx::Ctx;
+use pm_infra::doc_page_store::{module_docs, ModuleDocs};
 use pm_infra::engine_pin_store::{record_check, record_refusal};
 use pm_infra::env::Env;
 use pm_infra::exit_report::run_guarded;
@@ -159,9 +160,9 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
             return Ok(Exit::Rejected);
         }
     }
-    // 키 표는 엔진에 박힌 값이라 홈·git 을 찾지 않는다(Python `local_conf.py` 는 어느 폴더에서나 돈다). 뿌리 `--home` 은 받고 쓰지 않는다.
+    // 키 표는 엔진에 박힌 값이라 어느 폴더에서나 돈다. 모듈의 줄이 드는 JSON 만 홈을 찾는다.
     if let PmCommand::LocalConf { json } = &command {
-        local_conf(out, *json);
+        local_conf(cwd, home.as_deref(), out, *json)?;
         return Ok(Exit::Success);
     }
     // 설치는 홈을 찾지 않는다(대상이 홈이 된다). 뿌리 `--home` 은 받고 쓰지 않는다.
@@ -339,15 +340,27 @@ fn update_command(
     update::run(&ctx, options)
 }
 
-/// `pm local-conf --keys [--json]` — 사람 표(끝 줄바꿈 하나) 또는 기계 JSON 한 줄(언제나 UTF-8).
-fn local_conf(out: &Out, json: bool) {
-    if json {
-        out.machine_line(&dumps(&key_registry_json(), JsonLayout::OneLine));
-    } else {
-        for line in render_key_table().split('\n') {
-            out.line(line);
+/// `pm local-conf --keys [--json]` — 사람 표(끝 줄바꿈 하나) 또는 기계 JSON 한 줄(언제나 UTF-8). JSON 에는 그 홈의 모듈마다의 줄이 든다. 홈
+/// 밖이면 모듈의 줄이 없다.
+fn local_conf(cwd: &Path, home: Option<&Path>, out: &Out, json: bool) -> Result<(), PmError> {
+    if !json {
+        render_key_table().split('\n').for_each(|line| out.line(line));
+        return Ok(());
+    }
+    let found = match find_root(cwd, home)? {
+        Some(root) => module_docs(&session_home(&root)?)?,
+        None => ModuleDocs::default(),
+    };
+    let mut modules: Vec<String> = Vec::new();
+    // 설정의 키에는 저장소가 없다. 두 저장소의 같은 이름은 한 줄이다.
+    for doc in found.docs.into_iter().filter(|doc| !doc.qa) {
+        if !modules.contains(&doc.name) {
+            modules.push(doc.name);
         }
     }
+    let unread: Vec<String> = found.unread.iter().map(ToString::to_string).collect();
+    out.machine_line(&dumps(&key_registry_json(&modules, &unread), JsonLayout::OneLine));
+    Ok(())
 }
 
 /// clap 의 해석 오류는 표준 오류에, 도움말은 표준 출력에 줄 단위로 쓴다.

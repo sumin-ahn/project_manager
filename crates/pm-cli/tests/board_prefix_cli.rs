@@ -762,7 +762,7 @@ fn nothing_to_change_is_also_json() {
         let json = run(&home, &[args, &["--dry-run", "--json"]].concat());
         let row = pm_pycompat::pyjson::loads(json.out.trim()).unwrap_or_else(|_| panic!("{json:?}"));
         assert_eq!(json.code, 0);
-        assert!(json.out.starts_with(r#"{"changes": [], "touched": {"tickets": 0, "rounds": 0, "clusters": [], "places": 0, "files": 0}, "sessions": [], "editing": [], "kept": [], "approval": null, "command": "pm board prefix "#), "{}", json.out);
+        assert!(json.out.starts_with(&format!(r#"{{"changes": [], "lines": ["{}"], "command": "pm board prefix "#, said.trim_end())), "{}", json.out);
         assert_eq!(row.get("command").and_then(|value| value.as_str()), Some(format!("pm board {}", args.join(" ")).as_str()));
     }
 }

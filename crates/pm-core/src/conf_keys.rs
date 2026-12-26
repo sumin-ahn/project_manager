@@ -1,8 +1,9 @@
 //! local.conf 키 표 — 사람 표(`--keys`)와 기계 JSON(`--keys --json`) (Python `cli/local_conf.py`).
 //!
 //! 키 선언과 판정은 `conf_schema` 가 갖고, 이 모듈은 그것을 표와 JSON 으로 낸다. 글과 칸 순서는 Python 판 그대로이고, `runtime.py`
-//! 행은 없다(키 표에 그 키가 없다, 3단계 설계 P4). 홈·파일을 읽지 않는 순수 함수다.
+//! 행은 없다(키 표에 그 키가 없다, 3단계 설계 P4). 파일을 읽지 않는 순수 함수다. 모듈 이름은 부르는 쪽이 준다.
 
+use crate::agy_session_rules::{AGY_COMPACT_ENV, AGY_COMPACT_TOKENS};
 use crate::conf_schema::{
     default_for, harness_suffixes, key_spec, pattern_for, recommended_for, role_tiers, unset_for, KeySpec, DELEGATE_ENABLED_VALUES,
     DELEGATE_ROLE_PATTERN, HARNESS_CHOICES, HARNESS_PATTERN, KEY_GROUPS, KEY_REGISTRY, MASTER_SWITCHES, PATTERN_REGISTRY,
@@ -14,7 +15,7 @@ use pm_pycompat::pyjson::JValue;
 use pm_pycompat::width::local_conf_display_width;
 
 /// `KEY_JSON_SCHEMA` — 키 표 기계 JSON 의 판 번호.
-pub const KEY_JSON_SCHEMA: i64 = 6;
+pub const KEY_JSON_SCHEMA: i64 = 7;
 
 /// 절 이름의 사람 말(`GROUP_LABELS`, `KEY_GROUPS` 순서).
 pub const GROUP_LABELS: [(&str, &str); 8] = [
@@ -64,6 +65,11 @@ const CHOICE_REASONING: &str = "reasoning";
 const CHOICE_PROGRESS_SIGNAL: &str = "progress_signal";
 /// 위임 사용 스위치 키.
 const DELEGATE_ENABLED_KEY: &str = "delegate.enabled";
+/// 모듈마다 자기 줄을 갖는 역할.
+const DEVELOPER: &str = "developer";
+const HARNESS_GROUP: &str = "harness";
+const DELEGATE_GROUP: &str = "delegate";
+const SAVED_VALUE_NOTE: &str = "저장한 값은 다음에 새로 띄우는 세션부터 씁니다.";
 const KIND_KEY: &str = "key";
 const KIND_PATTERN: &str = "pattern";
 
@@ -223,23 +229,47 @@ fn pattern_unit_labels(pattern: &str) -> JValue {
     )
 }
 
-/// `_pattern_members(pattern)` — 패턴 군의 전개된 실명과 칸(전개 값이 없는 군은 빈 목록).
-fn pattern_members(pattern: &str) -> JValue {
-    let keys: Vec<String> = if pattern == HARNESS_PATTERN {
-        harness_members().into_iter().map(|(key, _, _)| key).collect()
+/// 도구, 모델, 생각 깊이를 함께 정하는 줄 하나.
+struct RoleUnit {
+    unit: String,
+    label: String,
+    /// 이 줄이 비었을 때 값을 물려주는 줄. 모듈의 줄에만 있다.
+    inherits: Option<String>,
+}
+
+/// 역할과 등급마다의 줄 다음에 모듈마다 보통과 어려움의 줄.
+fn role_units(modules: &[String]) -> Vec<RoleUnit> {
+    let name = |role: &str, module: &str, tier: &str| format!("{}{module}({})", label(&ROLE_LABELS, role), label(&TIER_LABELS, tier));
+    let mut units: Vec<RoleUnit> = ROLE_CHOICES
+        .iter()
+        .flat_map(|role| role_tiers(role).into_iter().map(move |tier| RoleUnit { unit: format!("delegate.{role}{tier}"), label: name(role, "", tier), inherits: None }))
+        .collect();
+    for module in modules {
+        let own = ["", ".hard"].map(|tier| RoleUnit {
+            unit: format!("delegate.{DEVELOPER}.{module}{tier}"),
+            label: name(DEVELOPER, &format!(" {module}"), tier),
+            inherits: Some(format!("delegate.{DEVELOPER}{tier}")),
+        });
+        // 이름이 `fallback` 인 모듈의 키는 대체 줄의 키와 같아 모듈의 값으로 읽히지 않는다.
+        if !units.iter().any(|unit| unit.unit == own[0].unit) {
+            units.extend(own);
+        }
+    }
+    units
+}
+
+/// `_pattern_members(pattern)` — 패턴 군의 전개된 실명과 칸(전개 값이 없는 군은 빈 목록). `inherits` 는 값을 물려주는 줄이다.
+fn pattern_members(pattern: &str, units: &[RoleUnit]) -> JValue {
+    let keys: Vec<(String, Option<&str>)> = if pattern == HARNESS_PATTERN {
+        harness_members().into_iter().map(|(key, _, _)| (key, None)).collect()
     } else if pattern == DELEGATE_ROLE_PATTERN {
-        ROLE_CHOICES
-            .iter()
-            .flat_map(|role| {
-                role_tiers(role).into_iter().flat_map(move |tier| ROLE_SUFFIXES.iter().map(move |suffix| format!("delegate.{role}{tier}.{suffix}")))
-            })
-            .collect()
+        units.iter().flat_map(|unit| ROLE_SUFFIXES.iter().map(|suffix| (format!("{}.{suffix}", unit.unit), unit.inherits.as_deref()))).collect()
     } else {
         Vec::new()
     };
     JValue::Arr(
         keys.iter()
-            .map(|key| {
+            .map(|(key, inherits)| {
                 let mut pairs = vec![
                     ("key", s(key)),
                     ("default", opt(default_for(key))),
@@ -248,6 +278,7 @@ fn pattern_members(pattern: &str) -> JValue {
                     ("recommended", opt(recommended_for(key))),
                 ];
                 pairs.extend(row_fields(key));
+                pairs.push(("inherits", opt(*inherits)));
                 obj(pairs)
             })
             .collect(),
@@ -273,15 +304,8 @@ pub fn unit_of(key: &str) -> Option<String> {
 }
 
 /// `_units_json()` — 묶음 이름 → 줄 이름.
-fn units_json() -> JValue {
-    let mut pairs: Vec<(String, JValue)> = ROLE_CHOICES
-        .iter()
-        .flat_map(|role| {
-            role_tiers(role).into_iter().map(move |tier| {
-                (format!("delegate.{role}{tier}"), s(&format!("{}({})", label(&ROLE_LABELS, role), label(&TIER_LABELS, tier))))
-            })
-        })
-        .collect();
+fn units_json(units: &[RoleUnit]) -> JValue {
+    let mut pairs: Vec<(String, JValue)> = units.iter().map(|unit| (unit.unit.clone(), s(&unit.label))).collect();
     pairs.push((REVIEWER_UNIT.to_string(), s(label(&GROUP_LABELS, REVIEWER_UNIT))));
     JValue::Obj(pairs)
 }
@@ -293,8 +317,20 @@ fn governed_json(spec: Option<&KeySpec>) -> JValue {
     obj(vec![("key", s(master)), ("on", on), ("reason", s(label(&MASTER_SWITCHES, master)))])
 }
 
-/// `key_registry_json()` — 실명 키와 패턴 키군을 `kind` 로 가른 한 벌(칸 순서는 Python 판 그대로).
-pub fn key_registry_json() -> JValue {
+/// 절의 머리에 보일 글. 글이 없는 절은 넣지 않는다.
+fn group_notes(unread: &[String]) -> JValue {
+    let compact = format!("agy 의 압축 한도는 환경 변수 {AGY_COMPACT_ENV} 가 정합니다. pm 이 띄우는 agy 세션은 {AGY_COMPACT_TOKENS} 토큰입니다.");
+    let missing = unread.iter().map(|problem| s(&format!("모듈 문서를 읽지 못해 그 모듈의 줄이 없습니다. {problem}")));
+    obj(vec![
+        (HARNESS_GROUP, JValue::Arr(vec![s(&compact)])),
+        (DELEGATE_GROUP, JValue::Arr(std::iter::once(s(SAVED_VALUE_NOTE)).chain(missing).collect())),
+    ])
+}
+
+/// `key_registry_json()` — 실명 키와 패턴 키군을 `kind` 로 가른 한 벌. `modules` 는 모듈 이름(문서 경로 차례), `unread` 는 읽지 못한 모듈
+/// 문서마다의 글이다.
+pub fn key_registry_json(modules: &[String], unread: &[String]) -> JValue {
+    let units = role_units(modules);
     let mut keys: Vec<JValue> = KEY_REGISTRY
         .iter()
         .map(|(key, spec)| {
@@ -326,7 +362,7 @@ pub fn key_registry_json() -> JValue {
             ("unset", opt(spec.unset)),
             ("required", JValue::Bool(spec.required)),
             ("kind", s(KIND_PATTERN)),
-            ("members", pattern_members(pattern)),
+            ("members", pattern_members(pattern, &units)),
             ("unit_labels", pattern_unit_labels(pattern)),
             ("choices", JValue::Null),
             ("recommended", JValue::Null),
@@ -338,8 +374,9 @@ pub fn key_registry_json() -> JValue {
         ("schema", JValue::Int(i128::from(KEY_JSON_SCHEMA))),
         ("groups", strings(&KEY_GROUPS)),
         ("group_labels", JValue::Obj(KEY_GROUPS.iter().map(|group| (group.to_string(), s(label(&GROUP_LABELS, group)))).collect())),
-        ("units", units_json()),
+        ("units", units_json(&units)),
         ("unit_fields", JValue::Obj(ROLE_FIELD_LABELS.iter().map(|(name, value)| (name.to_string(), s(value))).collect())),
+        ("group_notes", group_notes(unread)),
         ("keys", JValue::Arr(keys)),
     ])
 }
@@ -393,8 +430,8 @@ mod tests {
         assert!(lines[head].starts_with(&format!("키{}  필수  기본값  설명", " ".repeat(width - 2))), "{}", lines[head]);
         assert!(lines.iter().all(|line| line.trim_end() == *line));
 
-        let document = key_registry_json();
-        assert_eq!(document.get("schema"), Some(&JValue::Int(6)));
+        let document = key_registry_json(&[], &[]);
+        assert_eq!(document.get("schema"), Some(&JValue::Int(7)));
         assert_eq!(document.get("groups"), Some(&strings(&KEY_GROUPS)));
         let JValue::Arr(keys) = document.get("keys").unwrap() else { panic!() };
         let named: Vec<&str> = keys.iter().filter(|row| row.get("kind") == Some(&s("key"))).map(key).collect();
@@ -458,5 +495,56 @@ mod tests {
         assert_eq!(choices_json("project.name"), JValue::Null);
         assert_eq!(unit_of("delegate.developer.hard.model").as_deref(), Some("delegate.developer.hard"));
         assert_eq!(unit_of("model"), None);
+    }
+
+    /// 모듈마다 보통과 어려움의 줄이 뒤에 서고, 같은 난이도의 범용 줄을 물려받는다. 다른 행은 그대로다.
+    #[test]
+    fn modules_add_their_own_units_after_the_roles() {
+        let owned = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let members = |document: &JValue| -> Vec<JValue> {
+            let JValue::Arr(keys) = document.get("keys").unwrap() else { panic!() };
+            match keys.iter().find(|row| key(row) == DELEGATE_ROLE_PATTERN).unwrap().get("members") {
+                Some(JValue::Arr(members)) => members.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let plain = key_registry_json(&[], &[]);
+        let document = key_registry_json(&owned(&["coupon", "order"]), &[]);
+        let (before, after) = (members(&plain), members(&document));
+        assert!(!before.is_empty() && before.iter().all(|row| row.get("inherits") == Some(&JValue::Null)));
+        assert_eq!(after[..before.len()], before[..]);
+        let added: Vec<(&str, &str)> = after[before.len()..].iter().map(|row| (key(row), row.get("inherits").and_then(JValue::as_str).unwrap())).collect();
+        let want: Vec<(String, &str)> = ["coupon", "order"]
+            .iter()
+            .flat_map(|module| [("", "delegate.developer"), (".hard", "delegate.developer.hard")].map(|(tier, from)| (format!("delegate.developer.{module}{tier}"), from)))
+            .flat_map(|(unit, from)| ROLE_SUFFIXES.map(|suffix| (format!("{unit}.{suffix}"), from)))
+            .collect();
+        assert_eq!(added, want.iter().map(|(key, from)| (key.as_str(), *from)).collect::<Vec<_>>());
+        for row in &after[before.len()..] {
+            assert!(is_known_key(key(row)) || pattern_for(key(row)).is_some(), "{}", key(row));
+            assert_eq!((row.get("default"), row.get("unset"), row.get("recommended")), (Some(&JValue::Null), Some(&JValue::Null), Some(&JValue::Null)));
+        }
+        let units = document.get("units").unwrap();
+        assert_eq!(units.get("delegate.developer.order"), Some(&s("구현 order(보통)")));
+        assert_eq!(units.get("delegate.developer.order.hard"), Some(&s("구현 order(어려움)")));
+        // 대체 줄과 키가 같은 이름은 줄을 더하지 않는다.
+        assert_eq!(members(&key_registry_json(&owned(&["fallback"]), &[])), before);
+    }
+
+    /// 절의 머리 글. agy 의 값은 띄울 때 쓰는 상수이고, 읽지 못한 문서마다 한 줄이다.
+    #[test]
+    fn group_notes_name_the_agy_limit_and_unread_documents() {
+        let notes = |unread: &[&str], group: &str| -> Vec<String> {
+            let unread: Vec<String> = unread.iter().map(|text| text.to_string()).collect();
+            match key_registry_json(&[], &unread).get("group_notes").unwrap().get(group) {
+                Some(JValue::Arr(lines)) => lines.iter().map(|line| line.as_str().unwrap().to_string()).collect(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let agy = notes(&[], "harness");
+        assert!(agy.len() == 1 && agy[0].contains(AGY_COMPACT_ENV) && agy[0].contains(&format!(" {AGY_COMPACT_TOKENS} 토큰")), "{agy:?}");
+        assert_eq!(notes(&[], "delegate"), [SAVED_VALUE_NOTE]);
+        let unread = notes(&["domain/a.md: 가", "domain/b.md: 나"], "delegate");
+        assert_eq!(unread[1..], ["domain/a.md: 가", "domain/b.md: 나"].map(|text| format!("모듈 문서를 읽지 못해 그 모듈의 줄이 없습니다. {text}")));
     }
 }
