@@ -44,7 +44,11 @@ impl Rig {
     fn on_base(&self, file: &str, to: &str) -> String {
         self.git(&self.slot, &["checkout", "-q", "--detach", BASE]);
         let made = self.commit(file);
+        // 다른 PC 가 올린 것이다. 새 git 은 원격의 주소로 올려도 이 PC 가 받은 기록을 옮기므로 되돌린다.
+        let tracking = format!("refs/remotes/origin/{BASE}");
+        let received = self.tip(&self.slot, &tracking);
         self.git(&self.slot, &["push", "-q", to, &format!("HEAD:refs/heads/{BASE}")]);
+        self.git(&self.slot, &["update-ref", &tracking, &received]);
         self.git(&self.slot, &["checkout", "-q", BRANCH]);
         made
     }
