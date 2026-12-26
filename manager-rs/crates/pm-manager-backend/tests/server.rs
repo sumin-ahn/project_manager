@@ -32,7 +32,7 @@ mod http_rules {
             registry: Some(root.0.join("projects.json")),
             assets: assets(),
             folder_picker: None,
-            env: test_env(&root.0),
+            env: test_env(&root.0, &[]),
             limits: Limits::DEFAULT,
             observer: None,
             pm: root.0.join("desktop").join("pm"),
@@ -46,7 +46,7 @@ mod http_rules {
             registry: None,
             assets: assets(),
             folder_picker: None,
-            env: test_env(&root.0),
+            env: test_env(&root.0, &[]),
             limits: Limits::DEFAULT,
             observer: None,
             pm: root.0.join("desktop").join("pm"),
@@ -176,7 +176,7 @@ mod http_rules {
         let server = TestServer::start("marker-none");
         let home = server.home("demo");
         home.script(json!({"": {"stdout": "done\n"}}));
-        let body = json!({"args": [home.path(), ["repo", "list"]]}).to_string();
+        let body = json!({"args": [home.path(), ["config", "repo", "list"]]}).to_string();
         let request = format!("POST /api/run HTTP/1.1\r\nHost: {}\r\nContent-Type: text/plain\r\nOrigin: http://evil.example\r\n\
                                Content-Length: {}\r\n\r\n{body}", host(server.port), body.len());
         let response = json_body(&exchange(server.port, request.as_bytes()));
@@ -192,7 +192,7 @@ mod http_rules {
         let home = server.home("demo");
         home.script(json!({"": {"stdout": "done\n"}}));
         for client in ["curl", "Window", "BROWSER", "", "window, browser"] {
-            let response = server.post_as("run", json!([home.path(), ["repo", "list"]]), Some(client));
+            let response = server.post_as("run", json!([home.path(), ["config", "repo", "list"]]), Some(client));
             assert_eq!(error_of(&response).0, "not-allowed", "{client:?}");
             assert!(error_of(&response).1.starts_with("X-Manager-Client 머리가"), "{client:?}");
         }
@@ -429,7 +429,7 @@ mod registry_calls {
             ("status", json!([plain, false, false, false])),
             ("conf_keys", json!([plain])),
             ("conf_values", json!([plain])),
-            ("run", json!([plain, ["repo", "list"]])),
+            ("run", json!([plain, ["config", "repo", "list"]])),
         ];
         for (name, args) in failing {
             let response = server.post(name, args);
@@ -451,7 +451,7 @@ mod write_lock {
             "": {"stdout": "{\"schema\":2}"},
         }));
         let (port, path) = (server.port, home.path());
-        let thread = std::thread::spawn(move || post_as(port, "run", json!([path, ["repo", "add", "app"]]), Some("browser")));
+        let thread = std::thread::spawn(move || post_as(port, "run", json!([path, ["config", "repo", "add", "app"]]), Some("browser")));
         wait_until("오래 도는 run 의 시작", || !home.calls().is_empty());
         thread
     }
@@ -469,15 +469,17 @@ mod write_lock {
         let running = start_long_run(&server, &home, &release);
         let key = home.path();
         assert_eq!(server.post("status", json!([key, false, false, false])), busy(&key));
-        assert_eq!(server.post("run", json!([key, ["repo", "list"]])), busy(&key));
+        assert_eq!(server.post("run", json!([key, ["config", "repo", "list"]])), busy(&key));
         assert_eq!(server.post("conf_values", json!([key])), busy(&key));
+        assert_eq!(server.post("session_list", json!([key])), busy(&key));
+        assert_eq!(server.post("rename_preview", json!([key, ["board", "reid", "T-0012=T-0112"]])), busy(&key));
         assert_eq!(server.post("conf_keys", json!([key])), busy(&key));
         assert_eq!(server.post("add_project", json!([key])), busy(&key));
         assert_eq!(server.post("remove_project", json!([key])), busy(&key));
         assert_eq!(home.calls().len(), 1, "거절했는데 띄웠다");
         std::fs::write(&release, "").expect("끝내기");
         assert_eq!(running.join().expect("스레드"), json!({"rc": 0, "stdout": "done\n", "stderr": ""}));
-        assert_eq!(server.post("run", json!([key, ["repo", "list"]])), json!({"rc": 0, "stdout": "other\n", "stderr": ""}));
+        assert_eq!(server.post("run", json!([key, ["config", "repo", "list"]])), json!({"rc": 0, "stdout": "other\n", "stderr": ""}));
     }
 
     /// 다른 프로젝트와 키 없는 호출은 그대로 돈다. 같은 홈을 다른 글(끝 `/`)로 부르면 막지 않는다(키는 받은 글 그대로다).
@@ -549,14 +551,17 @@ mod event_stream {
         assert_eq!(next_block(&mut stream), ": keep-alive\n");
         assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
         wait_until("구독 하나", || server.listeners() == 1);
-        server.post("run", json!([home.path(), ["repo", "list"]]));
+        server.post("run", json!([home.path(), ["config", "repo", "list"]]));
         let event = json!({"name": "run", "path": home.path()}).to_string();
         assert_eq!(next_data(&mut stream), format!("data: {event}\n"));
-        server.post("run", json!([home.path(), ["whoami"]]));
+        server.post("run", json!([home.path(), ["config", "whoami"]]));
         assert_eq!(next_data(&mut stream), format!("data: {event}\n"), "허용 밖 run 도 실행에 들어간 쓰기라 알린다");
         server.post("status", json!([home.path(), "no", false, false]));
         server.post("conf_save", json!([home.path()]));
-        server.post("run", json!([format!("{}x", home.path()), ["repo", "list"]]));
+        // 보기만 하는 호출은 다른 화면이 다시 읽게 하지 않는다.
+        server.post("session_list", json!([home.path()]));
+        server.post("rename_preview", json!([home.path(), ["board", "reid", "T-0012=T-0112"]]));
+        server.post("run", json!([format!("{}x", home.path()), ["config", "repo", "list"]]));
         let other = json!({"name": "run", "path": format!("{}x", home.path())}).to_string();
         assert_eq!(next_data(&mut stream), format!("data: {other}\n"), "거절한 요청은 알림이 없다");
     }
@@ -570,14 +575,14 @@ mod event_stream {
         home.script(json!({"config repo add": {"wait_for": text(&release)}, "": {"stdout": "x"}}));
         let mut stream = subscribe(server.port);
         let (port, path) = (server.port, home.path());
-        let running = std::thread::spawn(move || post_as(port, "run", json!([path, ["repo", "add", "app"]]), Some("browser")));
+        let running = std::thread::spawn(move || post_as(port, "run", json!([path, ["config", "repo", "add", "app"]]), Some("browser")));
         wait_until("오래 도는 run 의 시작", || !home.calls().is_empty());
-        assert_eq!(error_of(&server.post("run", json!([home.path(), ["repo", "list"]]))).0, "not-allowed");
+        assert_eq!(error_of(&server.post("run", json!([home.path(), ["config", "repo", "list"]]))).0, "not-allowed");
         std::fs::write(&release, "").expect("끝내기");
         running.join().expect("스레드");
         let event = json!({"name": "run", "path": home.path()}).to_string();
         assert_eq!(next_data(&mut stream), format!("data: {event}\n"));
-        server.post("run", json!([format!("{}x", home.path()), ["repo", "list"]]));
+        server.post("run", json!([format!("{}x", home.path()), ["config", "repo", "list"]]));
         assert_eq!(next_data(&mut stream), format!("data: {}\n", json!({"name": "run", "path": format!("{}x", home.path())})));
     }
 
@@ -647,7 +652,7 @@ mod call_observer {
             registry: Some(root.0.join("projects.json")),
             assets: assets(),
             folder_picker: None,
-            env: test_env(&root.0),
+            env: test_env(&root.0, &[]),
             limits: Limits::DEFAULT,
             observer: Some(recorder.clone()),
             pm: root.0.join("desktop").join("pm"),

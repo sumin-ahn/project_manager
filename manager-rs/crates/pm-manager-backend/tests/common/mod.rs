@@ -142,8 +142,9 @@ impl TestHome {
 }
 
 /// 시험 서버의 환경 — HOME 은 시험 폴더, PATH 는 비운다(가짜 pm 은 절대 경로로 띄운다).
-pub fn test_env(root: &Path) -> pm_infra::env::Env {
+pub fn test_env(root: &Path, more: &[(&str, &str)]) -> pm_infra::env::Env {
     let mut pairs = vec![("HOME".to_string(), text(root)), ("USERPROFILE".to_string(), text(root))];
+    pairs.extend(more.iter().map(|(name, value)| (name.to_string(), value.to_string())));
     if cfg!(windows) {
         for name in ["SystemRoot", "SYSTEMROOT", "windir"] {
             if let Some(value) = std::env::var_os(name) {
@@ -178,6 +179,15 @@ impl TestServer {
     }
 
     pub fn start_with(name: &str, limits: Limits, folder_picker: Option<Arc<dyn FolderPicker>>) -> TestServer {
+        Self::launch(name, limits, folder_picker, &[])
+    }
+
+    /// 앱이 이 변수들도 든 환경에서 뜬 서버.
+    pub fn start_in(name: &str, env: &[(&str, &str)]) -> TestServer {
+        Self::launch(name, Limits::DEFAULT, None, env)
+    }
+
+    fn launch(name: &str, limits: Limits, folder_picker: Option<Arc<dyn FolderPicker>>, env: &[(&str, &str)]) -> TestServer {
         let root = Scratch::new(name);
         let pm = server_pm(&root.0);
         std::fs::create_dir_all(pm.parent().expect("폴더")).expect("pm 폴더");
@@ -188,7 +198,7 @@ impl TestServer {
             registry: Some(root.0.join("config").join("projects.json")),
             assets: assets(),
             folder_picker,
-            env: test_env(&root.0),
+            env: test_env(&root.0, env),
             limits,
             observer: None,
             pm,

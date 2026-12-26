@@ -27,6 +27,22 @@ fn text<'v>(row: &'v JValue, key: &str) -> Option<&'v str> {
     row.get(key).and_then(JValue::as_str)
 }
 
+/// 관리자 앱의 시험 자료에서 그 이름의 줄.
+fn sample_row(name: &str) -> JValue {
+    let document = loads(include_str!("../../../manager-rs/crates/pm-manager-model/tests/fixtures/session-list.sample.json")).unwrap();
+    let Some(JValue::Arr(rows)) = document.get("sessions") else { panic!("{document:?}") };
+    rows.iter().find(|row| text(row, "name") == Some(name)).unwrap().clone()
+}
+
+/// 칸의 이름. 안에 객체가 든 칸은 그 이름까지다.
+fn shape(value: &JValue) -> Vec<String> {
+    match value {
+        JValue::Obj(pairs) => pairs.iter().flat_map(|(key, value)| std::iter::once(key.clone()).chain(shape(value).into_iter().map(move |inner| format!("{key}.{inner}")))).collect(),
+        JValue::Arr(items) => items.first().map(shape).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 /// 표와 JSON 이 같은 것을 보인다. 설정을 바꾸면 도는 값과 다르다고 알린다.
 #[test]
 fn the_list_shows_state_work_and_files() {
@@ -45,6 +61,12 @@ fn the_list_shows_state_work_and_files() {
     let rows = listed(&lab, None);
     assert_eq!(rows.iter().map(|row| text(row, "name").unwrap()).collect::<Vec<_>>(), ["pm", "developer"]);
     let developer = &rows[1];
+    // 앱의 시험 자료와 칸의 이름과 차례가 같다. 자료를 고칠 때는 `pm-manager-model` 의 자료형도 함께 본다.
+    assert_eq!(shape(developer), shape(&sample_row("developer-order")));
+    assert_eq!((developer.get("is_pm"), text(developer, "state_text"), text(developer, "state_reason")), (Some(&JValue::Bool(false)), Some("일하는 중"), None));
+    assert_eq!((developer.get("differs"), text(developer, "moved")), (Some(&JValue::Bool(true)), Some("방금")));
+    let Some(JValue::Arr(work)) = developer.get("work") else { panic!("{developer:?}") };
+    assert_eq!(text(&work[0], "text"), Some("T-0001 구현 (0분)"));
     assert_eq!((text(developer, "state"), text(developer, "opened_by"), text(developer, "attention")), (Some("working"), Some("pm"), None));
     assert_eq!(text(developer, "open_command"), Some(format!("claude attach {}", &session[..8]).as_str()));
     assert_eq!(developer.get("running").and_then(|values| text(values, "model")), Some("sonnet"));
@@ -57,8 +79,28 @@ fn the_list_shows_state_work_and_files() {
     assert_eq!(text(&stopped[1], "state"), Some("closed"));
     assert!(text(&stopped[1], "attention").is_some(), "{stopped:?}");
     // PM 은 사용자가 띄웠고 하네스의 목록에 없다.
+    assert_eq!((rows[0].get("is_pm"), rows[0].get("differs")), (Some(&JValue::Bool(true)), Some(&JValue::Bool(false))));
     assert_eq!((text(&rows[0], "state"), rows[0].get("configured")), (Some("closed"), Some(&JValue::Null)));
     assert!(text(&rows[0], "attention").is_none());
+}
+
+/// 보기만 하는 명령이라, 맞춘 판 기록이 옛 판이어도 파일을 고치거나 커밋하지 않는다. 앱이 되풀이해 부르는 나머지도 같다.
+#[test]
+fn listing_leaves_a_home_of_an_older_version_alone() {
+    let (lab, _) = opened("state-older");
+    let pin = lab.home.join(".project_manager/engine.pin");
+    let now = std::fs::read_to_string(&pin).unwrap();
+    let older = now.replace(&format!("version={}", pm_core::ENGINE_REV), "version=v1.9.0");
+    assert_ne!(older, now);
+    std::fs::write(&pin, &older).unwrap();
+    std::fs::write(lab.home.join(".project_manager/install.json"), "{\"harnesses\": [\"claude\"]}").unwrap();
+    let state = || (lab.slots.git(&lab.home, &["rev-parse", "HEAD"]), lab.slots.git(&lab.home, &["status", "--porcelain"]), std::fs::read_to_string(&pin).unwrap());
+    let before = state();
+    assert_eq!(listed(&lab, None).len(), 2);
+    lab.pm(None, &["config", "status", "--json"]).ok();
+    lab.pm(None, &["config", "delegate", "models", "--harness=claude", "--json"]).ok();
+    lab.pm(None, &["local-conf", "--keys", "--json"]).ok();
+    assert_eq!(state(), before);
 }
 
 /// 허용 대기, 닫혔는데 남은 일, 깨울 수 없는 메시지는 확인할 것으로 나온다. 하네스가 없으면 모름과 까닭이다.
@@ -72,6 +114,7 @@ fn attention_and_unknown_states_carry_a_reason() {
     };
     let (state, why) = attention(Some("waiting"));
     assert!(state == "waiting" && why.unwrap().contains("허용을 기다린다"));
+    assert_eq!(listed(&lab, None)[1].get("differs"), Some(&JValue::Bool(false)), "설정과 같은 값으로 돈다");
     let (state, why) = attention(None);
     assert!(state == "closed" && why.unwrap().contains("맡은 일이 있다"));
     assert_eq!(attention(Some("idle")), ("idle".to_string(), None));
@@ -84,7 +127,8 @@ fn attention_and_unknown_states_carry_a_reason() {
     assert_eq!(text(&row, "open_command"), None, "도는 사용자의 세션을 한 번 더 열면 복사본이 생긴다");
     std::fs::remove_file(lab.harness()).unwrap();
     let row = listed(&lab, None).remove(1);
-    assert_eq!(text(&row, "state"), Some("unknown"));
+    assert_eq!((text(&row, "state"), text(&row, "state_text")), (Some("unknown"), Some("모름")));
+    assert!(text(&row, "state_reason").unwrap().starts_with("`claude` 를 띄우지 못했다"), "{row:?}");
     assert!(lab.shell(PM_SESSION, "pm session list").ok().contains("상태를 모르는 세션: developer. `claude` 를 띄우지 못했다"));
 }
 

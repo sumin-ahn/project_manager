@@ -14,7 +14,7 @@ use common::*;
 use pm_core::release_rules::DEFAULT_RELEASE_BASE;
 use pm_manager_backend::{Limits, Server, ServerOptions};
 use pm_manager_model::{build_sections, foldable, marked_keys, row_dot, value_names, ConfKeysDocument, ConfValuesDocument, Dot,
-                       Edits, StatusDocument};
+                       Edits, SessionsDocument, StatusDocument};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -238,9 +238,9 @@ fn the_status_fixture_has_the_engine_document_fields() {
     let (home, response) = real.applied_home("demo");
     assert_eq!(response["ok"], json!(true), "{response}");
     let path = text(&home);
-    for argv in [json!(["repo", "add", "app", "--git", text(&bare)]), json!(["worktree", "add", "app", "--user-ack", "app"]),
-                 json!(["worktree", "add", "app", "--readonly", "--user-ack", "app"]), json!(["task", "new", "demo"]),
-                 json!(["alloc", "app", "--task", "demo"])] {
+    for argv in [json!(["config", "repo", "add", "app", "--git", text(&bare)]), json!(["config", "worktree", "add", "app", "--user-ack", "app"]),
+                 json!(["config", "worktree", "add", "app", "--readonly", "--user-ack", "app"]), json!(["config", "task", "new", "demo"]),
+                 json!(["config", "alloc", "app", "--task", "demo"])] {
         let answer = real.post("run", json!([path, argv]));
         assert_eq!(answer["rc"], json!(0), "{argv}: {answer}");
     }
@@ -280,7 +280,7 @@ fn the_status_fixture_has_the_engine_document_fields() {
     assert_eq!(row_dot(readonly).dot, Dot::Blue);
 }
 
-/// R3 — 키 표 시험 자료는 실제 pm 의 `local-conf --keys --json` 과 문서 전체로 같고 화면 모형이 읽는다.
+/// R3 — 키 표 시험 자료는 모듈 문서 둘이 든 홈에서 실제 pm 의 `local-conf --keys --json` 과 문서 전체로 같고 화면 모형이 읽는다.
 /// R4 — 값 없는 홈에서는 접히는 행이 있고 기본값이 있는 행은 접히지 않는다.
 #[test]
 #[ignore]
@@ -288,6 +288,11 @@ fn the_key_fixture_is_the_engines_own_registry_and_an_untouched_home_folds_rows(
     let real = Real::new("real-keys");
     let (home, response) = real.applied_home("demo");
     assert_eq!(response["ok"], json!(true), "{response}");
+    let domain = home.join(".project_manager").join("wiki").join("domain");
+    for module in ["coupon", "order"] {
+        std::fs::write(domain.join(format!("{module}.md")),
+                       format!("---\ntitle: 문서\ntype: module\nrepo: shop\ncovers: [{module}/**]\n---\n본문\n")).expect("모듈 문서");
+    }
     let keys = real.post("conf_keys", json!([text(&home)]));
     assert_eq!(keys, fixture("conf-keys.sample.json"));
     let document: ConfKeysDocument = serde_json::from_value(keys).expect("화면 모형이 읽는다");
@@ -302,7 +307,7 @@ fn the_key_fixture_is_the_engines_own_registry_and_an_untouched_home_folds_rows(
     assert!(rows.iter().filter(|row| row.default.is_some()).all(|row| !folded.contains(&row.key.as_str())));
 }
 
-/// R6 — 화면 명령 17묶음을 `run` 으로 부르면 모두 세 값이다(오류 값 0). 부른 묶음은 허용 목록 17개와 같다.
+/// R6 — 화면의 `config` 명령을 `run` 으로 부르면 모두 세 값이다(오류 값 0). 이름 바꾸기는 미리보기가 준 낱말로 실행하고, 세션 목록이 읽힌다.
 #[test]
 #[ignore]
 fn every_command_of_the_screen_runs_through_the_bridge() {
@@ -313,37 +318,47 @@ fn every_command_of_the_screen_runs_through_the_bridge() {
     let path = text(&home);
     let bare = text(&bare);
     let cycle: Vec<Vec<&str>> = vec![
-        vec!["status", "--json"],
-        vec!["repo", "add", "app", "--git", &bare, "--protected", "main"],
-        vec!["repo", "list"],
-        vec!["repo", "protected", "app", "main"],
-        vec!["worktree", "add", "app", "--user-ack", "app"],
-        vec!["worktree", "add", "app", "--readonly", "--user-ack", "app"],
-        vec!["task", "new", "t1"],
-        vec!["alloc", "app", "--task", "t1"],
-        vec!["task", "todo", "add", "t1", "할 일 한 줄"],
-        vec!["task", "prefix", "t1", "tp", "--user-ack", "tp"],
-        vec!["verify", "app", "command: git --version"],
-        vec!["add-harness", "codex"],
-        vec!["release", "work/app_1", "--task", "t1"],
-        vec!["worktree", "remove", "work/app_1", "--user-ack", "work/app_1"],
-        vec!["worktree", "prune-stale"],
-        vec!["task", "close", "t1"],
-        vec!["task", "end", "t1"],
-        vec!["task", "reopen", "t1"],
+        vec!["config", "status", "--json"],
+        vec!["config", "repo", "add", "app", "--git", &bare, "--protected", "main"],
+        vec!["config", "repo", "list"],
+        vec!["config", "repo", "protected", "app", "main"],
+        vec!["config", "worktree", "add", "app", "--user-ack", "app"],
+        vec!["config", "worktree", "add", "app", "--readonly", "--user-ack", "app"],
+        vec!["config", "task", "new", "t1"],
+        vec!["config", "alloc", "app", "--task", "t1"],
+        vec!["config", "task", "todo", "add", "t1", "할 일 한 줄"],
+        vec!["config", "task", "prefix", "t1", "tp", "--user-ack", "tp"],
+        vec!["config", "verify", "app", "command: git --version"],
+        vec!["config", "add-harness", "codex"],
+        vec!["config", "release", "work/app_1", "--task", "t1"],
+        vec!["config", "worktree", "remove", "work/app_1", "--user-ack", "work/app_1"],
+        vec!["config", "worktree", "prune-stale"],
+        vec!["config", "task", "close", "t1"],
+        vec!["config", "task", "end", "t1"],
+        vec!["config", "task", "reopen", "t1"],
     ];
     let mut families = BTreeSet::new();
     for argv in &cycle {
         let answer = real.post("run", json!([path, argv]));
         assert!(answer.get("error").is_none() && answer.get("rc").is_some(), "{argv:?}: {answer}");
         // add-harness 는 하네스 실행 파일이 없는 시험 PATH 라 종료 코드를 보지 않는다.
-        if argv[0] != "add-harness" {
+        if argv[1] != "add-harness" {
             assert_eq!(answer["rc"], json!(0), "{argv:?}: {answer}");
         }
-        let words = if ["repo", "worktree", "task"].contains(&argv[0]) { 2 } else { 1 };
+        let words = if ["repo", "worktree", "task"].contains(&argv[1]) { 3 } else { 2 };
         families.insert(argv[..words].join(" "));
     }
-    assert_eq!(families.len(), 17, "{families:?}");
+    let commands = ["add-harness", "alloc", "release", "repo add", "repo list", "repo protected", "status", "task close", "task end", "task new",
+                    "task prefix", "task reopen", "task todo", "verify", "worktree add", "worktree prune-stale", "worktree remove"];
+    assert_eq!(families, commands.map(|command| format!("config {command}")).into());
+    let words = json!(["config", "task", "rename", "t1", "t2"]);
+    let preview = real.post("rename_preview", json!([path, words]));
+    assert_eq!((&preview["argv"], &preview["changes"]), (&words, &json!([["t1", "t2"]])), "{preview}");
+    assert_eq!(real.post("run", json!([path, preview["argv"]]))["rc"], json!(0));
+    let sessions: SessionsDocument = serde_json::from_value(real.post("session_list", json!([path]))).expect("화면 모형이 읽는다");
+    // 그 task 의 PM 의 줄 하나다. 바꾼 이름으로 보인다.
+    let rows: Vec<(&str, bool)> = sessions.sessions.iter().map(|row| (row.task.as_str(), row.is_pm)).collect();
+    assert_eq!(rows, [("t2", true)]);
 }
 
 /// R7 — 설정 왕복: ctx 키와 다른 키를 섞은 저장, 기본값으로, claude 모델 목록, 어댑터 절, 관리 설정 하나를 고친 뒤 수용과 다시 읽은

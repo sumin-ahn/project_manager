@@ -79,6 +79,8 @@ pub struct SettingRow {
     pub recommended: Option<String>,
     pub unit: Option<String>,
     pub governed_by: Option<ConfGovernor>,
+    /// 직접 정하지 않았을 때 값을 물려주는 세트.
+    pub inherits: Option<String>,
 }
 
 /// 그룹별 절 하나 — 레지스트리 순서 그대로이고, 마지막 절은 conf 에만 있는 키다.
@@ -106,7 +108,7 @@ fn registry_rows(keys: &ConfKeysDocument) -> Vec<SettingRow> {
                 key: entry.key.clone(), group: entry.group.clone(), label: entry.label.clone(),
                 description: entry.description.clone(), default: entry.default.clone(), unset: entry.unset.clone(),
                 required: entry.required, choices: entry.choices.clone(), recommended: entry.recommended.clone(),
-                unit: entry.unit.clone(), governed_by: entry.governed_by.clone(),
+                unit: entry.unit.clone(), governed_by: entry.governed_by.clone(), inherits: None,
             });
             continue;
         }
@@ -115,7 +117,7 @@ fn registry_rows(keys: &ConfKeysDocument) -> Vec<SettingRow> {
                 key: member.key.clone(), group: entry.group.clone(), label: entry.label.clone(),
                 description: entry.description.clone(), default: member.default.clone(), unset: member.unset.clone(),
                 required: entry.required, choices: member.choices.clone(), recommended: member.recommended.clone(),
-                unit: member.unit.clone(), governed_by: member.governed_by.clone(),
+                unit: member.unit.clone(), governed_by: member.governed_by.clone(), inherits: member.inherits.clone(),
             });
         }
     }
@@ -150,7 +152,7 @@ pub fn build_sections(keys: &ConfKeysDocument, names: &[String]) -> Vec<SettingS
     }).filter(|section| !section.rows.is_empty() || section.free_input_family.is_some() || upstream_group.as_ref() == Some(&section.group)).collect();
     let extra: Vec<SettingRow> = names.iter().filter(|key| !known.contains(key.as_str())).map(|key| SettingRow {
         key: key.clone(), group: EXTRA_GROUP.to_string(), label: key.clone(), description: String::new(), default: None,
-        unset: None, required: false, choices: None, recommended: None, unit: None, governed_by: None,
+        unset: None, required: false, choices: None, recommended: None, unit: None, governed_by: None, inherits: None,
     }).collect();
     if !extra.is_empty() {
         sections.push(SettingSection { group: EXTRA_GROUP.to_string(), rows: extra, free_input_family: None });
@@ -165,9 +167,9 @@ pub fn new_platform_key(typed: &str) -> Option<String> {
     (!name.is_empty() && !name.contains('=')).then(|| FREE_INPUT_FAMILY.replace(FREE_INPUT_SLOT, name))
 }
 
-/// 질문형이 묻는 행 — 편집형과 같은 목록(절 순서 그대로).
+/// 질문형이 묻는 행 — 편집형의 목록에서 값을 물려받는 행을 뺀 것(절 순서 그대로). 그 행은 비워 두는 것이 보통이다.
 pub fn question_rows(sections: &[SettingSection]) -> Vec<SettingRow> {
-    sections.iter().flat_map(|section| section.rows.iter()).cloned().collect()
+    sections.iter().flat_map(|section| section.rows.iter()).filter(|row| row.inherits.is_none()).cloned().collect()
 }
 
 /// 그룹의 행을 그리는 단위로 묶는다 — 엔진이 같은 `unit` 을 준 행이 처음 나온 자리에서 한 줄이 된다.
@@ -220,10 +222,11 @@ pub fn marked_keys(conf: &ConfSection) -> BTreeSet<String> {
     marked
 }
 
-/// 그 행을 접는가 — 네 기준(값 없음·필수 아님·기본값 없음·배지 없음)이 전부 규칙표의 값과 같을 때만 접는다.
+/// 그 행을 접는가 — 네 기준(값 없음·필수 아님·기본값 없음·배지 없음)이 전부 규칙표의 값과 같을 때만 접는다. 값을 물려받는 행은
+/// 지금 쓰는 값을 보이므로 접지 않는다.
 pub fn foldable(row: &SettingRow, value: &str, marked: &BTreeSet<String>) -> bool {
     let rule = &rules().fold;
-    value == rule.value && row.required == rule.required && row.default == rule.default && !marked.contains(&row.key)
+    row.inherits.is_none() && value == rule.value && row.required == rule.required && row.default == rule.default && !marked.contains(&row.key)
 }
 
 /// 켜지 않은 칸에 서는 한 줄 — 엔진 기본값이 있으면 그 값, 없으면 엔진이 준 동작 문장, 둘 다 없으면 빈 글.
@@ -234,6 +237,21 @@ pub fn unset_hint(row: &SettingRow) -> String {
         (None, Some(unset)) => format!("{}: {unset}", rule.behavior),
         (None, None) => String::new(),
     }
+}
+
+/// 직접 정하지 않은 줄이 물려받는 값의 글. 저장하지 않은 편집도 든다. 물려받지 않는 행이면 None 이다.
+pub fn inherited_text(row: &SettingRow, rows: &[SettingRow], units: &BTreeMap<String, String>, values: &ConfValues, edits: &Edits)
+    -> Option<String> {
+    let from = row.inherits.as_ref()?;
+    let givers: Vec<&SettingRow> = rows.iter().filter(|row| row.unit.as_ref() == Some(from)).collect();
+    let given: Vec<&str> = givers.iter().map(|giver| value_of(values, edits, &giver.key)).filter(|value| !value.is_empty()).collect();
+    let name = units.get(from).unwrap_or(from);
+    Some(if given.is_empty() {
+        let then = givers.first().map(|giver| unset_hint(giver)).unwrap_or_default();
+        format!("{name} 값을 씀: 지금 비어 있음. {then}")
+    } else {
+        format!("{name} 값을 씀: {}", given.join(", "))
+    })
 }
 
 /// 그 절을 켜는 스위치가 꺼져 있으면 엔진이 준 그 한 줄, 켜져 있으면 None. 빈 값은 스위치의 기본값으로 읽고, 앞뒤 공백과

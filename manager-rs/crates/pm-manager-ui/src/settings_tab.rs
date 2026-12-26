@@ -15,7 +15,7 @@ use dioxus::prelude::*;
 use futures::future::LocalBoxFuture;
 use pm_manager_model::{
     applied_text, banner_text, budget_harness, build_items, build_sections, field_blocked, field_of, field_view, foldable,
-    is_present, marked_keys, mismatch_text, new_platform_key, off_reason, pick_label, question_rows, set_toggle_label,
+    inherited_text, is_present, marked_keys, mismatch_text, new_platform_key, off_reason, pick_label, question_rows, set_toggle_label,
     toggle_edits, unset_hint, value_names,
     value_of, BridgeError, CommandResult, ConfSaveResult, ConfSection, CtxBudget, DelegateModelsDocument, Edits,
     Entry, FieldInput, FieldView, GroupItem, SettingRow, SettingsEntry, ADAPTER_NAV, EXTRA_GROUP, REAPPLY_LABEL,
@@ -29,6 +29,8 @@ const INPUT: &str = "w-full rounded border border-slate-200 px-1 font-mono text-
 const GREY: &str = "block min-w-0 break-words text-[11px] text-slate-400";
 /// 고르기에서 글 칸으로 돌아가는 항목 — 목록 밖 값을 칠 자리다.
 const MANUAL_OPTION: &str = "직접 입력";
+/// 모듈의 줄에 값을 물려주는 줄의 설명.
+const GIVES_VALUES: &str = "범용 구현의 값이고, 비어 있는 모듈 줄도 이 값을 쓴다";
 /// 그 모델의 변형 목록이 비었을 때 칸에 서는 말.
 const NO_VARIANT: &str = "없음";
 /// 조회 응답에 지금 모델이 없을 때.
@@ -370,9 +372,13 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
                     } }
         }
     };
-    // 직접 정하지 않았거나 스위치가 꺼진 칸 — 값이 있으면 그 값, 없으면 안 정했을 때 일어나는 일.
+    // 직접 정하지 않았거나 스위치가 꺼진 칸 — 값이 있으면 그 값, 없으면 물려받을 값이나 안 정했을 때 일어나는 일.
     let grey = |row: &SettingRow, on: bool| -> Element {
-        let text = if on { value_of(&values, &edits_now, &row.key).to_string() } else { unset_hint(row) };
+        let text = if on {
+            value_of(&values, &edits_now, &row.key).to_string()
+        } else {
+            inherited_text(row, &rows_in_order, &keys.units, &values, &edits_now).unwrap_or_else(|| unset_hint(row))
+        };
         rsx! { span { class: GREY, "{text}" } }
     };
     let field = |row: &SettingRow| -> Element {
@@ -486,9 +492,10 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
             .unwrap_or_else(|| cells.iter().any(|cell| is_present(&values, &edits_now, &cell.key)));
         let off = switched_off(&cells[0]).is_some();
         let label = keys.units.get(unit).cloned().unwrap_or_else(|| unit.to_string());
+        let gives = rows_in_order.iter().any(|row| row.inherits.as_deref() == Some(unit));
         rsx! {
             tr { key: "{unit}", "data-testid": "unit-{unit}",
-                {name_cell(&label, unit, "")}
+                {name_cell(&label, unit, if gives { GIVES_VALUES } else { "" })}
                 td { class: "w-6 py-0.5", {checkbox(unit.to_string(), cells.to_vec(), on, off)} }
                 if on {
                     for cell in cells.iter() {
@@ -640,6 +647,10 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
                             AdapterSection { path: path.clone(), bridge: update_bridge.clone(), on_conf_loaded: on_adapter_conf }
                         } else if let Some(chosen) = chosen {
                             section { "data-testid": "group-{chosen.group}",
+                                for note in keys.group_notes.get(&chosen.group).cloned().unwrap_or_default() {
+                                    p { key: "{note}", "data-testid": "group-note-{chosen.group}",
+                                        class: "mb-1 break-words text-[11px] text-slate-500", "{note}" }
+                                }
                                 for reason in off_reasons {
                                     p { key: "{reason}", "data-testid": "switched-off-{chosen.group}", class: "mb-1 text-[11px] text-slate-500",
                                         "회색 칸은 지금 쓰이지 않습니다. {reason}" }

@@ -1,4 +1,4 @@
-//! 홈의 pm 을 부르는 호출(`status`, `conf_keys`, `conf_values`, `run`)을 시험 서버와 가짜 pm 으로 본다. 가짜 pm 기록으로 argv·작업
+//! 홈의 pm 을 부르는 호출(`status`, `conf_keys`, `conf_values`, `run`, `session_list`, `rename_preview`)을 시험 서버와 가짜 pm 으로 본다. 가짜 pm 기록으로 argv·작업
 //! 폴더를 보고, 띄움 0 은 기록이 없음으로 본다. 엔진 문서 내용은 엔진 시험이 보고 여기서는 넘기기만 본다.
 
 mod common;
@@ -161,7 +161,7 @@ mod status_call {
         let pm = text(&server.pm());
         assert_eq!(response, json!({"error": {"kind": "timeout",
             "message": format!("1초 안에 응답이 없다: {pm} --home {} config status --json", home.path()), "stderr": "", "rc": null}}));
-        let run = server.post("run", json!([home.path(), ["repo", "list"]]));
+        let run = server.post("run", json!([home.path(), ["config", "repo", "list"]]));
         assert_eq!(error_of(&run).1, format!("1초 안에 응답이 없다: {pm} --home {} config repo list", home.path()));
     }
 
@@ -171,10 +171,10 @@ mod status_call {
         let server = TestServer::start("status-read-only");
         let home = server.home("demo");
         std::fs::write(home.home.join(".project_manager/local.conf"), "a.key=1\n").expect("local.conf");
-        home.script(json!({"config status": {"stdout": "{\"schema\":2}"}, "local-conf": {"stdout": "{\"schema\":6}"}}));
+        home.script(json!({"config status": {"stdout": "{\"schema\":2}"}, "local-conf": {"stdout": "{\"schema\":7}"}}));
         let before = home.snapshot();
         assert_eq!(server.post("status", status_args(&home.path(), true, true, true)), json!({"schema": 2}));
-        assert_eq!(server.post("conf_keys", json!([home.path()])), json!({"schema": 6}));
+        assert_eq!(server.post("conf_keys", json!([home.path()])), json!({"schema": 7}));
         assert_eq!(server.post("conf_values", json!([home.path()])), json!({"values": {"a.key": "1"}}));
         assert_eq!(home.snapshot(), before);
         assert_eq!(home.calls().len(), 2);
@@ -186,7 +186,7 @@ mod status_call {
         let server = TestServer::start("status-decode");
         let home = server.home("demo");
         home.script(json!({"config repo list": {"stdout_hex": "610d0a62ff0d63", "stderr": "e\r\n"}}));
-        let response = server.post("run", json!([home.path(), ["repo", "list"]]));
+        let response = server.post("run", json!([home.path(), ["config", "repo", "list"]]));
         assert_eq!(response, json!({"rc": 0, "stdout": "a\nb\u{fffd}\nc", "stderr": "e\n"}));
     }
 }
@@ -212,12 +212,12 @@ mod conf_calls {
             home.script(json!({"local-conf": {"stdout": format!("{{\"schema\":{found}}}")}}));
             let response = server.post("conf_keys", json!([home.path()]));
             assert_eq!(response, json!({"error": {"kind": "old-generation",
-                "message": format!("이 사본의 키 레지스트리는 schema {found} 다 — 화면이 읽는 것은 schema 6(선택지·권장값·안 채웠을 때 \
+                "message": format!("이 사본의 키 레지스트리는 schema {found} 다 — 화면이 읽는 것은 schema 7(선택지·권장값·안 채웠을 때 \
                                     일어나는 일·한 세트 묶음·절 스위치)이니 먼저 갱신하라."),
                 "stderr": "", "rc": 0}}));
         }
-        home.script(json!({"local-conf": {"stdout": "{\"schema\":6}"}}));
-        assert_eq!(server.post("conf_keys", json!([home.path()])), json!({"schema": 6}));
+        home.script(json!({"local-conf": {"stdout": "{\"schema\":7}"}}));
+        assert_eq!(server.post("conf_keys", json!([home.path()])), json!({"schema": 7}));
     }
 
     #[test]
@@ -235,9 +235,9 @@ mod conf_calls {
     fn a_key_list_that_is_not_a_json_object_is_not_json() {
         let server = TestServer::start("conf-keys-array");
         let home = server.home("demo");
-        home.script(json!({"local-conf": {"stdout": "[{\"schema\":6}]"}}));
+        home.script(json!({"local-conf": {"stdout": "[{\"schema\":7}]"}}));
         let response = server.post("conf_keys", json!([home.path()]));
-        assert_eq!(error_of(&response), ("not-json".into(), "키 목록 출력이 JSON 객체가 아니다".into(), "[{\"schema\":6}]".into(), json!(0)));
+        assert_eq!(error_of(&response), ("not-json".into(), "키 목록 출력이 JSON 객체가 아니다".into(), "[{\"schema\":7}]".into(), json!(0)));
     }
 
     /// 값은 파일 차례이고 같은 키는 마지막 값이 첫 자리에 남는다. 키 표에 없는 키도 그대로다.
@@ -286,15 +286,15 @@ mod run_call {
     use super::*;
 
     const OUT_OF_LIST: [&[&str]; 10] = [
-        &["repo", "remove", "app"],
-        &["init", "--prefix", "dm"],
-        &["update"],
-        &["upstream", "set", "/tmp/x"],
-        &["sync-adapter-config", "--accept-all"],
-        &["whoami"],
-        &["repo"],
-        &["task"],
-        &["worktree"],
+        &["config", "repo", "remove", "app"],
+        &["config", "init", "--prefix", "dm"],
+        &["config", "update"],
+        &["config", "upstream", "set", "/tmp/x"],
+        &["config", "sync-adapter-config", "--accept-all"],
+        &["config", "whoami"],
+        &["config", "repo"],
+        &["config", "task"],
+        &["config", "worktree"],
         &[],
     ];
 
@@ -313,7 +313,7 @@ mod run_call {
             let (kind, message, stderr, rc) = error_of(&response);
             assert_eq!((kind.as_str(), stderr.as_str(), rc), ("not-allowed", "", json!(2)), "{argv:?}");
             let shown = if argv.is_empty() { "(빈 인자)".to_string() } else { argv.join(" ") };
-            assert!(message.starts_with(&format!("화면이 부르는 pm config 명령이 아니다: {shown} (허용: status · ")), "{message}");
+            assert!(message.starts_with(&format!("화면이 부르는 pm 명령이 아니다: {shown} (허용: config status · ")), "{message}");
         }
         assert!(home.calls().is_empty());
     }
@@ -322,21 +322,21 @@ mod run_call {
     fn a_refusal_comes_before_the_path_is_even_resolved() {
         let (server, _home) = run_home("run-before-path");
         let missing = text(&server.root.0.join("does-not-exist"));
-        let outside = server.post("run", json!([missing, ["repo", "remove", "app"]]));
+        let outside = server.post("run", json!([missing, ["config", "repo", "remove", "app"]]));
         assert_eq!(error_of(&outside).0, "not-allowed");
-        let forced = server.post("run", json!([missing, ["worktree", "remove", "s", "--force"]]));
+        let forced = server.post("run", json!([missing, ["config", "worktree", "remove", "s", "--force"]]));
         assert_eq!(error_of(&forced).0, "forbidden-flag");
-        assert_eq!(error_of(&server.post("run", json!([missing, ["repo", "list"]]))).0, "invalid-path");
+        assert_eq!(error_of(&server.post("run", json!([missing, ["config", "repo", "list"]]))).0, "invalid-path");
     }
 
     #[test]
     fn the_force_flag_is_refused_before_any_spawn() {
         let (server, home) = run_home("run-force");
         let cases: [(&[&str], &str); 4] = [
-            (&["worktree", "remove", "work/app_1", "--force"], "forbidden-flag"),
-            (&["worktree", "remove", "--force", "work/app_1"], "forbidden-flag"),
-            (&["worktree", "remove", "work/app_1", "--force=1"], "forbidden-flag"),
-            (&["repo", "remove", "--force"], "not-allowed"),
+            (&["config", "worktree", "remove", "work/app_1", "--force"], "forbidden-flag"),
+            (&["config", "worktree", "remove", "--force", "work/app_1"], "forbidden-flag"),
+            (&["config", "worktree", "remove", "work/app_1", "--force=1"], "forbidden-flag"),
+            (&["config", "repo", "remove", "--force"], "not-allowed"),
         ];
         for (argv, kind) in cases {
             let (found, message, stderr, rc) = error_of(&server.post("run", json!([home.path(), argv])));
@@ -352,7 +352,7 @@ mod run_call {
     #[test]
     fn closing_an_open_record_by_force_is_a_screen_place() {
         let (server, home) = run_home("run-close");
-        for argv in [&["release", "s1", "--force"][..], &["task", "close", "t1", "--force"], &["worktree", "remove", "s", "--forced-note"]] {
+        for argv in [&["config", "release", "s1", "--force"][..], &["config", "task", "close", "t1", "--force"], &["config", "worktree", "remove", "s", "--forced-note"]] {
             assert_eq!(server.post("run", json!([home.path(), argv])), json!({"rc": 0, "stdout": "done\n", "stderr": ""}));
         }
         assert_eq!(home.argvs().len(), 3);
@@ -361,18 +361,18 @@ mod run_call {
     #[test]
     fn release_stays_in_the_list_because_the_screen_calls_it() {
         let (server, home) = run_home("run-release");
-        let response = server.post("run", json!([home.path(), ["release", "work/app_1", "--task", "t1"]]));
+        let response = server.post("run", json!([home.path(), ["config", "release", "work/app_1", "--task", "t1"]]));
         assert!(response.get("error").is_none(), "{response}");
         assert_eq!(home.argvs(), vec![vec!["config", "release", "work/app_1", "--task", "t1"]]);
     }
 
-    /// 화면 argv 는 `--home <홈> config` 뒤에 그대로 닿고 작업 폴더는 홈이다. 뒤쪽은 `--user-ack` 를 만들지 않는다.
+    /// 화면 argv 는 `--home <홈>` 뒤에 그대로 닿고 작업 폴더는 홈이다. 뒤쪽은 `--user-ack` 를 만들지 않는다.
     #[test]
     fn the_argv_reaches_the_copy_unchanged() {
         let (server, home) = run_home("run-argv");
-        server.post("run", json!([home.path(), ["repo", "list"]]));
-        server.post("run", json!([home.path(), ["worktree", "remove", "work/app_1"]]));
-        server.post("run", json!([home.path(), ["verify", "app", "command: make test"]]));
+        server.post("run", json!([home.path(), ["config", "repo", "list"]]));
+        server.post("run", json!([home.path(), ["config", "worktree", "remove", "work/app_1"]]));
+        server.post("run", json!([home.path(), ["config", "verify", "app", "command: make test"]]));
         assert_eq!(home.calls(), vec![
             json!({"home": home.path(), "argv": ["config", "repo", "list"], "cwd": home.path()}),
             json!({"home": home.path(), "argv": ["config", "worktree", "remove", "work/app_1"], "cwd": home.path()}),
@@ -385,7 +385,7 @@ mod run_call {
     fn a_nonzero_exit_comes_back_as_the_three_values() {
         let (server, home) = run_home("run-rc");
         home.script(json!({"config repo list": {"rc": 1, "stdout": "partial", "stderr": "boom\n"}}));
-        let response = server.post("run", json!([home.path(), ["repo", "list"]]));
+        let response = server.post("run", json!([home.path(), ["config", "repo", "list"]]));
         assert_eq!(response.to_string(), r#"{"rc":1,"stdout":"partial","stderr":"boom\n"}"#);
     }
 
@@ -396,7 +396,7 @@ mod run_call {
         for argv in OUT_OF_LIST {
             server.post("run", json!([home.path(), argv]));
         }
-        server.post("run", json!([home.path(), ["worktree", "remove", "s", "--force"]]));
+        server.post("run", json!([home.path(), ["config", "worktree", "remove", "s", "--force"]]));
         assert_eq!(home.snapshot(), before);
         assert!(home.calls().is_empty());
     }
@@ -404,11 +404,81 @@ mod run_call {
     #[test]
     fn the_refusal_has_the_shape_the_screen_already_knows() {
         let (server, home) = run_home("run-shape");
-        for argv in [&["whoami"][..], &["worktree", "remove", "s", "--force"]] {
+        for argv in [&["config", "whoami"][..], &["config", "worktree", "remove", "s", "--force"]] {
             let response = server.post("run", json!([home.path(), argv]));
             let error = response["error"].as_object().expect("오류");
             assert_eq!(error.keys().collect::<Vec<_>>(), ["kind", "message", "stderr", "rc"]);
             assert_eq!(response.as_object().expect("객체").len(), 1);
         }
+    }
+}
+
+mod session_calls {
+    use super::*;
+    use pm_infra::session_store::HARNESS_SESSION_ENV;
+
+    /// 하네스 세션 안에서 띄운 앱도 그 세션의 번호를 넘기지 않는다. 로그인이나 PATH 같은 다른 변수는 그대로 넘긴다.
+    #[test]
+    fn the_harness_session_of_the_caller_is_not_passed_on() {
+        let mut env: Vec<(&str, &str)> = HARNESS_SESSION_ENV.iter().map(|(_, name)| (*name, "99990000-0000-4000-8000-000000000001")).collect();
+        env.push(("PM_FAKE_SEEN", "1"));
+        let server = TestServer::start_in("session-env", &env);
+        let home = server.home("demo");
+        home.script(json!({"session list --json": {"stdout_file": fixture("session-list.sample.json")}}));
+        assert_eq!(server.post("session_list", json!([home.path()])), fixture_value("session-list.sample.json"));
+        assert_eq!(home.calls(), vec![json!({"home": home.path(), "argv": ["session", "list", "--json"], "cwd": home.path(),
+                                             "seen": ["PM_FAKE_SEEN"]})]);
+    }
+
+    #[test]
+    fn an_unreadable_session_list_is_an_error() {
+        let server = TestServer::start("session-errors");
+        let home = server.home("demo");
+        for (answer, kind, message) in [
+            (json!({"rc": 1, "stderr": "멈춤: 까닭\n"}), "engine", "pm 이 종료 코드 1 로 끝났다: 멈춤: 까닭"),
+            (json!({"stdout": "글\n"}), "not-json", "세션 목록 출력이 JSON 이 아니다"),
+            (json!({"stdout": "{\"sessions\":[]}"}), "old-generation", "이 사본의 세션 목록 JSON 은 schema 없음 이다"),
+        ] {
+            home.script(json!({"session list": answer}));
+            let found = error_of(&server.post("session_list", json!([home.path()])));
+            assert!(found.0 == kind && found.1.starts_with(message), "{found:?}");
+        }
+    }
+
+    /// 실행할 낱말은 엔진의 명령을 나눈 것이다. 따옴표가 든 이름도 그대로 남는다.
+    #[test]
+    fn the_preview_carries_the_words_to_run() {
+        let server = TestServer::start("rename-preview");
+        let home = server.home("demo");
+        let document = json!({"changes": [["it's a", "b c"]], "lines": ["바꿀 것"], "command": "pm config task rename 'it'\"'\"'s a' 'b c'"});
+        home.script(json!({"config task rename": {"stdout": document.to_string()}}));
+        let answer = server.post("rename_preview", json!([home.path(), ["config", "task", "rename", "it's a", "b c"]]));
+        assert_eq!(answer["argv"], json!(["config", "task", "rename", "it's a", "b c"]));
+        assert_eq!((&answer["changes"], &answer["lines"]), (&document["changes"], &document["lines"]));
+        assert_eq!(home.argvs(), vec![vec!["config", "task", "rename", "--dry-run", "--json", "it's a", "b c"]]);
+    }
+
+    /// 거절의 글은 그대로 넘기고, 읽을 수 없는 답으로는 실행할 낱말을 만들지 않는다.
+    #[test]
+    fn a_refused_preview_keeps_the_text_of_the_engine() {
+        let server = TestServer::start("rename-refused");
+        let home = server.home("demo");
+        let reid = json!([home.path(), ["board", "reid", "T-0012=T-0013"]]);
+        let refusal = "멈춤: T-0013 는 이미 있다\n바뀐 것 없음\n";
+        for rc in [1, 2] {
+            home.script(json!({"board reid": {"rc": rc, "stderr": refusal}}));
+            let found = error_of(&server.post("rename_preview", reid.clone()));
+            assert_eq!((found.0.as_str(), found.2.as_str(), found.3), ("engine", refusal, json!(rc)));
+        }
+        for stdout in ["바뀐 것 없음\n", "{\"changes\":[]}", "{\"command\":\"rm -r x\"}", "{\"command\":\"pm 'x\"}", "{\"command\":\"\"}"] {
+            home.script(json!({"board reid": {"stdout": stdout}}));
+            let found = error_of(&server.post("rename_preview", reid.clone()));
+            assert_eq!((found.0.as_str(), found.2.as_str()), ("not-json", stdout));
+        }
+        let before = home.calls().len();
+        for argv in [json!(["session", "end", "developer"]), json!(["config", "task", "end", "t1"]), json!([])] {
+            assert_eq!(error_of(&server.post("rename_preview", json!([home.path(), argv]))).0, "not-allowed");
+        }
+        assert_eq!(home.calls().len(), before, "이름 바꾸기가 아닌 명령은 띄우지 않는다");
     }
 }

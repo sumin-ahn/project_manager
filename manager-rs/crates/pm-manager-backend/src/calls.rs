@@ -108,6 +108,8 @@ fn project_key(call: &Call) -> Option<&str> {
         Call::ApplyNew(project) => Some(&project.dest),
         Call::Status { path, .. }
         | Call::Run { path, .. }
+        | Call::SessionList { path }
+        | Call::RenamePreview { path, .. }
         | Call::ConfKeys { path }
         | Call::ConfValues { path }
         | Call::ConfSave { path, .. }
@@ -136,6 +138,8 @@ fn is_write(call: &Call) -> bool {
         | Call::UpstreamSet { .. } => true,
         Call::ListProjects
         | Call::Status { .. }
+        | Call::SessionList { .. }
+        | Call::RenamePreview { .. }
         | Call::ConfKeys { .. }
         | Call::ConfValues { .. }
         | Call::DelegateModels { .. }
@@ -240,6 +244,8 @@ fn execute(backend: &Backend, call: &Call) -> Result<Value, Failure> {
         Call::ConfKeys { path } => engine::conf_keys(backend, path),
         Call::ConfValues { path } => engine::conf_values(backend, path),
         Call::Run { path, argv } => engine::run(backend, path, argv),
+        Call::SessionList { path } => engine::session_list(backend, path),
+        Call::RenamePreview { path, argv } => engine::rename_preview(backend, path, argv),
         Call::PickFolder => pick_folder(backend),
         Call::ConfSave { path, updates } => settings_calls::conf_save(backend, path, updates),
         Call::ConfReset { path, key } => settings_calls::conf_reset(backend, path, key),
@@ -279,14 +285,16 @@ mod tests {
         let names = ["list_projects", "adapter_matrix", "pick_folder", "apply_defaults"];
         let mut calls: Vec<Call> = names.iter().map(|name| Call::from_request(name, &[]).expect("이름")).collect();
         for name in ["add_project", "remove_project", "conf_keys", "conf_values", "update_preview", "update_apply", "update_check",
-                     "adapters"] {
+                     "adapters", "session_list"] {
             calls.push(Call::from_request(name, &[json!("/p")]).expect("이름"));
         }
         for name in ["conf_reset", "delegate_models", "upstream_set", "adapter_accept"] {
             calls.push(Call::from_request(name, &[json!("/p"), json!("v")]).expect("이름"));
         }
         calls.push(Call::from_request("status", &[json!("/p"), json!(false), json!(false), json!(false)]).expect("이름"));
-        calls.push(Call::from_request("run", &[json!("/p"), json!([])]).expect("이름"));
+        for name in ["run", "rename_preview"] {
+            calls.push(Call::from_request(name, &[json!("/p"), json!([])]).expect("이름"));
+        }
         calls.push(Call::from_request("conf_save", &[json!("/p"), json!({})]).expect("이름"));
         let apply: Vec<Value> = ["/d", "", "", "", "", "", ""].iter().map(|arg| json!(arg)).collect();
         calls.push(Call::from_request("apply_new", &apply).expect("이름"));
@@ -296,7 +304,6 @@ mod tests {
     #[test]
     fn the_seven_writes_and_the_project_keys_are_classified() {
         let calls = every_call();
-        assert_eq!(calls.len(), 20);
         let mut writes: Vec<&str> = calls.iter().filter(|call| is_write(call)).map(Call::name).collect();
         writes.sort();
         assert_eq!(writes, ["adapter_accept", "apply_new", "conf_reset", "conf_save", "run", "update_apply", "upstream_set"]);
@@ -305,7 +312,9 @@ mod tests {
         let keys: HashMap<&str, &str> = calls.iter().filter_map(|call| project_key(call).map(|key| (call.name(), key))).collect();
         assert_eq!(keys["apply_new"], "/d");
         assert_eq!(keys["status"], "/p");
-        assert_eq!(keys["update_check"], "/p");
+        for name in ["update_check", "session_list", "rename_preview"] {
+            assert_eq!(keys[name], "/p", "{name}");
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ use serde_json::Value;
 /// 요청이 `Call` 이 아닌 까닭.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestShape {
-    /// 화면이 부르는 이름 스물 가운데 하나가 아니다.
+    /// 화면이 부르는 이름 가운데 하나가 아니다.
     UnknownName,
     /// 인자 개수나 형이 `Call::args` 꼴과 다르다.
     WrongArgs,
@@ -39,6 +39,11 @@ fn two_texts(args: &[Value]) -> Result<(String, String), RequestShape> {
 
 fn texts(value: &Value) -> Result<Vec<String>, RequestShape> {
     value.as_array().ok_or(RequestShape::WrongArgs)?.iter().map(text).collect()
+}
+
+fn text_and_argv(args: &[Value]) -> Result<(String, Vec<String>), RequestShape> {
+    let args = exactly(args, 2)?;
+    Ok((text(&args[0])?, texts(&args[1])?))
 }
 
 /// `conf_save` 의 고친 값 — 값은 글이나 null(줄 지움), 키 차례는 받은 차례다.
@@ -80,6 +85,7 @@ impl Call {
             "apply_defaults" => no_args(Call::ApplyDefaults),
             "add_project" => one_text(args).map(|path| Call::AddProject { path }),
             "remove_project" => one_text(args).map(|path| Call::RemoveProject { path }),
+            "session_list" => one_text(args).map(|path| Call::SessionList { path }),
             "conf_keys" => one_text(args).map(|path| Call::ConfKeys { path }),
             "conf_values" => one_text(args).map(|path| Call::ConfValues { path }),
             "update_preview" => one_text(args).map(|path| Call::UpdatePreview { path }),
@@ -95,10 +101,8 @@ impl Call {
                     with_remote: flag(&args[3])?,
                 })
             }
-            "run" => {
-                let args = exactly(args, 2)?;
-                Ok(Call::Run { path: text(&args[0])?, argv: texts(&args[1])? })
-            }
+            "run" => text_and_argv(args).map(|(path, argv)| Call::Run { path, argv }),
+            "rename_preview" => text_and_argv(args).map(|(path, argv)| Call::RenamePreview { path, argv }),
             "conf_save" => {
                 let args = exactly(args, 2)?;
                 Ok(Call::ConfSave { path: text(&args[0])?, updates: edits(&args[1])? })

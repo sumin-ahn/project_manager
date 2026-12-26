@@ -1,7 +1,8 @@
 //! 브라우저 API 감싸개 (`api.ts` 의 `subscribeChanges`·`chooseFolder` 의 경로 입력, `App.tsx` 의 창 보임). wasm 전용.
-//! 서버 알림 구독, 창 보임, 경로 직접 입력. web-sys 기능을 더하지 않고 `js_sys::Reflect` 로 부른다(`app.rs` 의 브라우저 저장소와 같다).
+//! 서버 알림 구독, 창 보임, 클립보드, 경로 직접 입력. web-sys 기능을 더하지 않고 `js_sys::Reflect` 로 부른다(`app.rs` 의 브라우저 저장소와 같다).
 
 use crate::app_bridge::Subscription;
+use futures::future::LocalBoxFuture;
 use pm_manager_model::trim_input;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -50,6 +51,22 @@ pub fn on_visibility(listener: Box<dyn Fn(bool)>) -> Subscription {
         function(&document, "removeEventListener").call2(&document, &VISIBILITY_EVENT.into(), handler.as_ref())
             .expect("창 보임 듣기를 떼지 못했다");
         drop(handler);
+    })
+}
+
+/// 클립보드에 글을 넣고 됐는지를 돌려준다(`navigator.clipboard.writeText`). 이 함수를 부른 자리에서 바로 브라우저에 넘긴다. 클립보드가
+/// 없는 자리(안전하지 않은 주소)이거나 브라우저가 거절하면 거짓이다.
+pub fn copy_text(text: String) -> LocalBoxFuture<'static, bool> {
+    let clipboard = get(&get(&js_sys::global(), "navigator"), "clipboard");
+    if clipboard.is_null() || clipboard.is_undefined() {
+        return Box::pin(async { false });
+    }
+    let asked = function(&clipboard, "writeText").call1(&clipboard, &text.into()).and_then(|answer| answer.dyn_into::<js_sys::Promise>());
+    Box::pin(async move {
+        match asked {
+            Ok(promise) => js_sys::futures::JsFuture::from(promise).await.is_ok(),
+            Err(_) => false,
+        }
     })
 }
 

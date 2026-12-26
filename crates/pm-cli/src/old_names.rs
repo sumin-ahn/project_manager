@@ -130,7 +130,7 @@ fn reads(command: &PmCommand) -> bool {
         PmCommand::Session(SessionCommand::Next | SessionCommand::List { .. }) => true,
         PmCommand::Log(LogCommand::Tail) => true,
         PmCommand::Domain(DomainCommand::List | DomainCommand::Affected(_) | DomainCommand::Lint) => true,
-        PmCommand::Config(ConfigCommand::Status { .. } | ConfigCommand::Whoami) => true,
+        PmCommand::Config(ConfigCommand::Status { .. } | ConfigCommand::Whoami | ConfigCommand::DelegateModels { .. }) => true,
         _ => false,
     }
 }

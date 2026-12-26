@@ -3,6 +3,7 @@
 //! 현황 탭의 읽기 구조(행 그리기)를 고치지 않고 행 동작에 바깥을 주려고 컨텍스트로 내린다. 행 동작 부품은 표가 넘겨 주는
 //! 행 하나만 받는다.
 
+use crate::session_table::SessionBridge;
 use dioxus::prelude::*;
 use futures::future::LocalBoxFuture;
 use pm_manager_model::{BridgeError, CommandResult, StatusDocument};
@@ -43,6 +44,19 @@ pub struct ProjectRun {
     pub on_changed: EventHandler<String>,
     /// 이 값을 만든 때의 시각(밀리초) — todo 나이. 화면은 그릴 때마다 브라우저 시계를 읽어 넣는다.
     pub now: f64,
+    /// 세션 목록, 이름 바꾸기 미리보기, 명령 복사.
+    pub sessions: SessionBridge,
+    /// 창이 보이는가. 보이지 않으면 세션 목록을 읽지 않는다.
+    pub visible: bool,
+}
+
+impl ProjectRun {
+    /// `pm <argv…>` 한 번. 끝나면 언제나 그 프로젝트를 다시 읽게 한다.
+    pub(crate) async fn pm(&self, argv: Vec<String>) -> Outcome {
+        let outcome = self.runner.run(self.path.clone(), argv).await;
+        self.on_changed.call(self.path.clone());
+        outcome
+    }
 }
 
 /// 행 동작에 바깥을 주는 자리 (`ProjectRunContext.Provider`). 값이 바뀌면 받아 쓰는 부품이 다시 그린다.
@@ -68,7 +82,7 @@ pub fn use_project_run() -> ProjectRun {
     use_optional_project_run().expect("프로젝트 실행 값이 없다 — ProjectRunProvider 안에서 고른 프로젝트가 있을 때 그린다")
 }
 
-/// 명령 한 번의 상태 (`useCommand`) — 마지막 산출 하나만 들고, 부른 뒤에는 언제나 그 프로젝트를 다시 읽는다.
+/// `pm config` 명령 한 번의 상태 (`useCommand`): 마지막 산출 하나만 들고, 부른 뒤에는 언제나 그 프로젝트를 다시 읽는다.
 #[derive(Clone, Copy)]
 pub struct Command {
     pub outcome: Signal<Option<Outcome>>,
@@ -90,10 +104,9 @@ pub fn use_command() -> Command {
         let run = run.clone();
         busy.set(true);
         spawn(async move {
-            let result = run.runner.run(run.path.clone(), argv).await;
-            outcome.set(Some(result));
+            let words = std::iter::once("config".to_string()).chain(argv).collect();
+            outcome.set(Some(run.pm(words).await));
             busy.set(false);
-            run.on_changed.call(run.path);
         });
     });
     Command { outcome, busy, call }

@@ -190,8 +190,9 @@ pub fn session_env(harness: &str, source: &Env, cwd: &Path) -> Result<ChildEnv, 
     child_env(Os::CURRENT, harness, source, cwd)?.map_err(|error| SessionError::Launch(error.message().to_string()))
 }
 
-/// 지켜보는 프로세스의 환경 — 부른 쪽의 환경에서 하네스 세션 번호의 변수만 뺀 것이다. 다른 하네스의 PM 도 깨우고, 꺼진 OpenCode 서비스를
-/// 띄울 수도 있어 하네스 하나의 허용 목록으로 줄이지 않는다. 하네스를 부를 때는 `session_env` 가 다시 줄인다.
+/// 지켜보는 프로세스와 관리자 앱이 부르는 `pm` 의 환경: 부른 쪽의 환경에서 하네스 세션 번호의 변수만 뺀 것이다. 다른 하네스의 PM 도 깨우고, 꺼진 OpenCode 서비스를
+/// 띄울 수도 있어 하네스 하나의 허용 목록으로 줄이지 않는다. 하네스를 부를 때는 `session_env` 가 다시 줄인다. 앱의 명령은
+/// 어디에서 띄웠든 사용자가 부른 것이라 그 세션의 task 로 좁히지 않는다.
 pub fn watch_env(source: &Env) -> ChildEnv {
     // Windows 는 드라이브마다의 폴더를 `=C:` 같은 이름으로 함께 준다. 넘길 수 있는 변수가 아니다.
     let passes = |name: &std::ffi::OsStr| !name.as_encoded_bytes().contains(&b'=') && !HARNESS_SESSION_ENV.iter().any(|(_, own)| *name == **own);

@@ -1,16 +1,19 @@
-//! 현황 탭 (`StatusTab.tsx`) — 보드 counts · 회귀/라이브 시험 · lint 수 · task 별 탭 · 슬롯 표와 행 동작.
+//! 현황 탭 (`StatusTab.tsx`) — 보드 counts · 회귀/라이브 시험 · lint 수 · task 별 탭 · 세션 표 · 슬롯 표와 행 동작.
 
+use crate::rename_dialog::RenameDialog;
 use crate::row_actions::{SlotRowActions, SlotTableAllocate, TaskRowActions, TaskSlotAllocate, TaskTodoList};
+use crate::session_table::{use_sessions, SessionTable};
 use crate::slot_remote::SlotRemote;
 use crate::status_dot::StatusDot;
 use crate::tabs::TabTrigger;
 use dioxus::prelude::*;
-use pm_manager_model::{board_counts_line, live_test_line, regression_line, row_dot, slot_holder_line, Entry, SlotRow,
-                       TaskRow};
+use pm_manager_model::{attention_count, board_counts_line, live_test_line, regression_line, row_dot, slot_holder_line, Entry, RenameTarget,
+                       SessionsEntry, SlotRow, TaskRow};
 use serde_json::{Map, Value};
 
 /// 어느 task 에도 속하지 않는 슬롯이 모이는 탭의 값.
 const SHARED: &str = "__shared__";
+const BUTTON: &str = "rounded border border-slate-200 px-2 py-0.5";
 
 /// 기록 한 줄 + 접힌 원문 — 원문은 열어야 나오고, 접힌 채로는 한 줄만 자리를 쓴다.
 #[component]
@@ -26,6 +29,7 @@ fn MachineRecord(name: &'static str, label: &'static str, line: String, record: 
 
 #[component]
 pub fn StatusTab(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry>) -> Element {
+    let at = light.as_ref().and_then(|last| last.at);
     let Some(document) = light.as_ref().and_then(|last| last.status.clone()) else {
         let message = match light.and_then(|last| last.error) {
             Some(error) => format!("현황을 읽지 못했습니다 — {}", error.message),
@@ -56,7 +60,7 @@ pub fn StatusTab(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entr
                     MachineRecord { name: "live-test", label: "라이브 시험", line: live_test_line(&record), record }
                 }
             }
-            TaskTabs { tasks: document.tasks, slots: document.slots, remote }
+            TaskTabs { tasks: document.tasks, slots: document.slots, remote, at }
         }
     }
 }
@@ -95,9 +99,13 @@ fn SlotTable(rows: Vec<SlotRow>, remote: Option<Entry>) -> Element {
 }
 
 /// task 별 탭 — 탭 하나가 task 하나이고, 그 안에 그 task 의 상태와 보유 슬롯만 선다.
-/// 어느 task 도 쥐지 않은 슬롯은 마지막 `공용` 탭에 모인다.
+/// 어느 task 도 쥐지 않은 슬롯은 마지막 `공용` 탭에 모인다. 고르지 않은 탭의 이름에는 확인이 필요한 세션의 수가 붙는다.
+/// `at` 은 가벼운 절을 읽은 시각이고, 바뀔 때마다 세션 목록을 읽는다. 이름 바꾸기 창은 여기서 연다(이름이 바뀌어 task 화면이 새로 그려져도
+/// 창과 결과가 남는다).
 #[component]
-pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>) -> Element {
+pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>, at: Option<f64>) -> Element {
+    let sessions = use_sessions(at);
+    let mut renaming = use_signal(|| None::<RenameTarget>);
     let first = tasks.first().map(|task| task.name.clone()).unwrap_or_else(|| SHARED.to_string());
     // 처음 고른 탭은 처음 그릴 때의 첫 탭이다. 프로젝트를 바꿔 고른 탭이 사라지면 지금의 첫 탭을 보인다.
     let mut picked = use_signal(|| first.clone());
@@ -105,6 +113,10 @@ pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>)
     let active = if picked_now == SHARED || tasks.iter().any(|task| task.name == picked_now) { picked_now } else { first };
     let shared: Vec<SlotRow> = slots.iter().filter(|row| row.task.is_none()).cloned().collect();
     let task = tasks.iter().find(|task| task.name == active).cloned();
+    let label = |name: &str| {
+        let waiting = sessions.read().document.as_ref().map_or(0, |document| attention_count(document, name));
+        if waiting == 0 || name == active { name.to_string() } else { format!("{name} (확인 필요 {waiting})") }
+    };
     rsx! {
         div {
             div { role: "tablist", class: "flex border-b border-slate-200",
@@ -112,7 +124,7 @@ pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>)
                     TabTrigger {
                         key: "{task.name}",
                         active: active == task.name,
-                        label: task.name.clone(),
+                        label: label(&task.name),
                         testid: format!("task-tab-{}", task.name),
                         on_pick: {
                             let name = task.name.clone();
@@ -143,14 +155,21 @@ pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>)
                     held: slots.iter().filter(|row| row.task.as_deref() == Some(task.name.as_str())).cloned().collect::<Vec<_>>(),
                     task,
                     remote,
+                    sessions: sessions(),
+                    on_rename: move |target| renaming.set(Some(target)),
                 }
+            }
+            if let Some(target) = renaming() {
+                // 대상마다 새 창이다. 앞 대상의 칸과 미리보기를 물려받지 않는다.
+                RenameDialog { key: "{target:?}", target, on_close: move |_| renaming.set(None), on_task_renamed: move |name| picked.set(name) }
             }
         }
     }
 }
 
 #[component]
-fn TaskPanel(task: TaskRow, held: Vec<SlotRow>, remote: Option<Entry>) -> Element {
+fn TaskPanel(task: TaskRow, held: Vec<SlotRow>, remote: Option<Entry>, sessions: SessionsEntry, on_rename: EventHandler<RenameTarget>)
+    -> Element {
     let verdict = row_dot(&task);
     let state = if task.alive { "열림" } else { "닫힘" };
     let prefix = match task.prefix.as_deref().filter(|prefix| !prefix.is_empty()) {
@@ -166,10 +185,23 @@ fn TaskPanel(task: TaskRow, held: Vec<SlotRow>, remote: Option<Entry>) -> Elemen
                         span { "{task.name} " span { class: "text-slate-500", "{verdict.label}" } }
                         span { class: "font-mono text-[11px] text-slate-500", "{state}{prefix}" }
                     }
+                    button { r#type: "button", "data-testid": "rename-task-{task.name}", class: BUTTON,
+                             onclick: {
+                                 let name = task.name.clone();
+                                 move |_| on_rename.call(RenameTarget::Task { name: name.clone() })
+                             },
+                             "이름 바꾸기" }
+                    button { r#type: "button", "data-testid": "rename-tickets-{task.name}", class: BUTTON,
+                             onclick: {
+                                 let prefix = task.prefix.clone();
+                                 move |_| on_rename.call(RenameTarget::Tickets { prefix: prefix.clone() })
+                             },
+                             "티켓 번호와 접두 바꾸기" }
                 }
                 TaskRowActions { row: task.clone() }
             }
             div { class: "mt-4 space-y-4",
+                SessionTable { task: task.name.clone(), entry: sessions, on_rename }
                 section { class: "space-y-1",
                     div { class: "flex items-center gap-2",
                         h2 { class: "font-medium", "data-testid": "held-count-{task.name}", "쥔 슬롯 {held.len()}개" }

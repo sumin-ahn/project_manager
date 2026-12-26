@@ -479,11 +479,22 @@ fn the_preview_is_also_json() {
     let run = reid(&home, &["T-0036=T-new-1", "--dry-run", "--json"]);
     assert_eq!(run.code, 0, "{}", run.err);
     let row = pm_pycompat::pyjson::loads(run.out.trim()).unwrap();
-    assert!(run.out.starts_with(r#"{"changes": [["T-0036", "T-new-1"]], "touched": {"tickets": 1, "rounds": 0, "clusters": [], "places": 0, "files": 0}, "sessions": [], "editing": [], "kept": ["#), "{}", run.out);
-    assert_eq!(row.get("approval").and_then(|value| value.as_str()), Some("new"));
+    assert!(run.out.starts_with(r#"{"changes": [["T-0036", "T-new-1"]], "lines": ["#), "{}", run.out);
+    let lines = |row: &pm_pycompat::pyjson::JValue| match row.get("lines") {
+        Some(pm_pycompat::pyjson::JValue::Arr(lines)) => lines.iter().map(|line| format!("{}\n", line.as_str().unwrap())).collect::<String>(),
+        other => panic!("{other:?}"),
+    };
+    let shown = reid(&home, &["T-0036=T-new-1", "--dry-run"]).out;
+    assert!(lines(&row) == shown && shown.contains("새 접두 new 이 생긴다"), "{shown}");
     assert_eq!(row.get("command").and_then(|value| value.as_str()), Some("pm board reid T-0036=T-new-1 --user-ack new"));
     assert_eq!(reid(&home, &["T-0036=T-0250", "--dry-run"]).out.matches("새 접두").count(), 0);
     assert_eq!(home.pm(&["reid", "T-0036=T-0250", "--json"]).code, 2);
+    // 이미 바꾼 번호에도 같은 글이 있다.
+    assert_eq!(reid(&home, &["T-0036=T-0250"]).code, 0);
+    let again = reid(&home, &["T-0036=T-0250", "--dry-run", "--json"]);
+    let shown = reid(&home, &["T-0036=T-0250", "--dry-run"]).out;
+    assert!(again.code == 0 && shown.contains("이미 T-0250 로 바뀌었다"), "{again:?}");
+    assert_eq!(lines(&pm_pycompat::pyjson::loads(again.out.trim()).unwrap()), shown);
 }
 
 // ── dry-run·재실행·홈 git·board git ─────────────────────────────────────

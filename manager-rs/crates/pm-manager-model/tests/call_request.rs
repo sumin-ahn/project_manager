@@ -12,6 +12,8 @@ fn every_call() -> Vec<Call> {
         Call::ListProjects,
         Call::Status { path: "/p".into(), with_board: true, with_adapters: false, with_remote: true },
         Call::Run { path: "/p".into(), argv: vec!["repo".into(), "list".into()] },
+        Call::SessionList { path: "/p".into() },
+        Call::RenamePreview { path: "/p".into(), argv: vec!["board".into(), "reid".into(), "T-0012=T-0112".into()] },
         Call::ConfKeys { path: "/p".into() },
         Call::ConfValues { path: "/p".into() },
         Call::ConfSave { path: "/p".into(), updates },
@@ -46,22 +48,22 @@ fn args_of(value: Value) -> Vec<Value> {
 
 #[test]
 fn every_call_comes_back_from_its_own_name_and_args() {
-    let calls = every_call();
-    assert_eq!(calls.len(), 20);
-    for call in calls {
+    for call in every_call() {
         let args = args_of(call.args());
         assert_eq!(Call::from_request(call.name(), &args), Ok(call.clone()), "{}", call.name());
     }
 }
 
 #[test]
-fn the_twenty_names_are_all_different() {
-    let names: HashSet<&str> = every_call().iter().map(Call::name).collect();
-    assert_eq!(names.len(), 20);
+fn the_names_are_all_different() {
+    let calls = every_call();
+    let names: HashSet<&str> = calls.iter().map(Call::name).collect();
+    assert_eq!(names.len(), calls.len());
+    assert!(names.contains("session_list") && names.contains("rename_preview"), "{names:?}");
 }
 
 #[test]
-fn a_name_outside_the_twenty_is_unknown() {
+fn a_name_the_screen_does_not_call_is_unknown() {
     for name in ["upstream_show", "latest_tags", "nope", "_projects", "", "a/b", "LIST_PROJECTS", "ctx_capacity"] {
         assert_eq!(Call::from_request(name, &[]), Err(RequestShape::UnknownName), "{name:?}");
     }
@@ -91,6 +93,11 @@ fn args_of_the_wrong_count_or_type_are_refused() {
         ("run", json!(["/p", "status"])),
         ("run", json!(["/p", ["repo", 1]])),
         ("run", json!(["/p"])),
+        ("session_list", json!([])),
+        ("session_list", json!(["/p", "/q"])),
+        ("rename_preview", json!(["/p"])),
+        ("rename_preview", json!(["/p", "board reid"])),
+        ("rename_preview", json!(["/p", ["board", 1]])),
         ("conf_save", json!(["/p", {"k": 1}])),
         ("conf_save", json!(["/p", ["k"]])),
         ("conf_reset", json!(["/p"])),

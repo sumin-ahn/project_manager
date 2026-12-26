@@ -478,7 +478,6 @@ pub struct Request<'a> {
 /// 이름이나 맡은 일이 바뀌는 세션.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Affected {
-    pub task: String,
     pub name: String,
     pub work: Vec<String>,
 }
@@ -585,27 +584,14 @@ impl Summary {
         }
     }
 
+    /// 관리자 앱의 창이 읽는 미리보기. `lines` 는 사람에게 보이는 글 그대로다.
     pub fn json(&self, command: &str) -> JValue {
-        let text = |text: &str| JValue::Str(text.to_string());
-        let texts = |items: &[String]| JValue::Arr(items.iter().cloned().map(JValue::Str).collect());
-        let count = |count: usize| JValue::Int(count as i128);
-        let object = |pairs: Vec<(&str, JValue)>| JValue::Obj(pairs.into_iter().map(|(key, value)| (key.to_string(), value)).collect());
-        let sessions = self.sessions.iter().map(|row| object(vec![("task", text(&row.task)), ("name", text(&row.name)), ("work", texts(&row.work))]));
-        object(vec![
+        let fields = [
             ("changes", JValue::Arr(self.changes.iter().map(pair).collect())),
-            ("touched", object(vec![
-                ("tickets", count(self.tickets)),
-                ("rounds", count(self.rounds)),
-                ("clusters", texts(&self.clusters)),
-                ("places", count(self.places)),
-                ("files", count(self.files)),
-            ])),
-            ("sessions", JValue::Arr(sessions.collect())),
-            ("editing", texts(&self.editing)),
-            ("kept", texts(&self.kept)),
-            ("approval", self.approval.as_deref().map_or(JValue::Null, text)),
-            ("command", text(&self.run_command(command))),
-        ])
+            ("lines", JValue::Arr(self.lines(false, command).into_iter().map(JValue::Str).collect())),
+            ("command", JValue::Str(self.run_command(command))),
+        ];
+        JValue::Obj(fields.into_iter().map(|(key, value)| (key.to_string(), value)).collect())
     }
 }
 
@@ -701,7 +687,7 @@ fn being_edited(ctx: &Ctx, place: Place, edits: &Edits) -> Result<Vec<String>, P
 /// 이 PC 에서 도는 세션 가운데 `pick` 이 고른 일이 있는 것.
 fn sessions_with(records: &Records, pick: impl Fn(&SessionRow, &Work) -> bool) -> Vec<Affected> {
     let rows = records.sessions.iter().map(|row| (row, row.work.iter().filter(|work| pick(row, work)).map(|work| work.target().to_string()).collect::<Vec<_>>()));
-    rows.filter(|(_, work)| !work.is_empty()).map(|(row, work)| Affected { task: row.task.clone(), name: row.name.clone(), work }).collect()
+    rows.filter(|(_, work)| !work.is_empty()).map(|(row, work)| Affected { name: row.name.clone(), work }).collect()
 }
 
 fn records_now(ctx: &Ctx) -> Result<Records, PmError> {
@@ -1074,7 +1060,7 @@ fn plan_task(ctx: &Ctx, old: &str, new: &str, edits: &mut Edits) -> Result<Summa
         }
     }
     let rows = records.sessions.iter().filter(|row| row.task == old);
-    summary.sessions = rows.map(|row| Affected { task: old.to_string(), name: row.name.clone(), work: row.work.iter().map(|work| work.target().to_string()).collect() }).collect();
+    summary.sessions = rows.map(|row| Affected { name: row.name.clone(), work: row.work.iter().map(|work| work.target().to_string()).collect() }).collect();
     summary.editing = being_edited(ctx, Place::Board, edits)?;
     summary.kept = vec![format!("지난 커밋의 글, 지난 log 의 (task:{old}), 끝난 티켓에 적힌 이름. 앞으로도 같은 task 로 찾는다"), KEPT_SCREEN.to_string()];
     if has_remote(ctx)? {
@@ -1174,7 +1160,7 @@ fn plan_module(ctx: &Ctx, old: &str, new: &str, edits: &mut Edits) -> Result<Sum
         }
     }
     let rows = records.sessions.iter().filter(|row| moved_session(&row.name, old, new).is_some() || row.work.iter().any(|work| work.module.as_deref() == Some(old)));
-    summary.sessions = rows.map(|row| Affected { task: row.task.clone(), name: row.name.clone(), work: row.work.iter().map(|work| work.target().to_string()).collect() }).collect();
+    summary.sessions = rows.map(|row| Affected { name: row.name.clone(), work: row.work.iter().map(|work| work.target().to_string()).collect() }).collect();
     summary.editing = being_edited(ctx, Place::Home, edits)?;
     summary.kept = vec!["지난 커밋의 글, 제출 기록에 적힌 이름".to_string(), "맡은 파일(covers). 폴더의 이름은 코드에서 바꾼다".to_string()];
     if links > 0 {
@@ -1244,7 +1230,7 @@ fn mark(records: &mut Records, task: &str, old: &str, new: &str) -> Result<Summa
         };
     };
     let id = row.id;
-    summary.sessions.push(Affected { task: task.to_string(), name: old.to_string(), work: row.work.iter().map(|work| work.target().to_string()).collect() });
+    summary.sessions.push(Affected { name: old.to_string(), work: row.work.iter().map(|work| work.target().to_string()).collect() });
     if records.named(task, new).is_some() {
         return Err(refused(format!("task {task} 에 {new} 세션이 이미 있다")));
     }

@@ -1,0 +1,218 @@
+{
+  "schema": 1,
+  "sessions": [
+    {
+      "id": 1,
+      "task": "demo",
+      "name": "pm",
+      "is_pm": true,
+      "opened_by": "user",
+      "state": "working",
+      "state_text": "일하는 중",
+      "state_reason": null,
+      "running": {
+        "harness": "claude",
+        "model": "claude-opus-5-6",
+        "reasoning": null
+      },
+      "configured": null,
+      "differs": false,
+      "full_pct": 41,
+      "unread": 0,
+      "last_move": "2026-12-25T12:48:01+09:00",
+      "moved": "방금",
+      "work": [],
+      "editing": [],
+      "attention": null,
+      "open_command": null
+    },
+    {
+      "id": 2,
+      "task": "demo",
+      "name": "developer",
+      "is_pm": false,
+      "opened_by": "pm",
+      "state": "unknown",
+      "state_text": "모름",
+      "state_reason": "`codex` 를 띄우지 못했다: 실행 파일을 찾지 못했다",
+      "running": {
+        "harness": "codex",
+        "model": "gpt-5.5",
+        "reasoning": "high"
+      },
+      "configured": {
+        "harness": "codex",
+        "model": "gpt-5.5",
+        "reasoning": "high"
+      },
+      "differs": false,
+      "full_pct": null,
+      "unread": 0,
+      "last_move": null,
+      "moved": null,
+      "work": [],
+      "editing": [],
+      "attention": null,
+      "open_command": "codex resume 019c0de0-0002-7000-8000-000000000002"
+    },
+    {
+      "id": 3,
+      "task": "demo",
+      "name": "developer-order",
+      "is_pm": false,
+      "opened_by": "pm",
+      "state": "working",
+      "state_text": "일하는 중",
+      "state_reason": null,
+      "running": {
+        "harness": "claude",
+        "model": "sonnet",
+        "reasoning": "high"
+      },
+      "configured": {
+        "harness": "claude",
+        "model": "opus",
+        "reasoning": "high"
+      },
+      "differs": true,
+      "full_pct": 63,
+      "unread": 0,
+      "last_move": "2026-12-25T12:46:10+09:00",
+      "moved": "2분 전",
+      "work": [
+        {
+          "target": "T-0012",
+          "role": "developer",
+          "since": "2026-12-25T11:41:02+09:00",
+          "text": "T-0012 구현 (65분)"
+        }
+      ],
+      "editing": [
+        "work/shop_1/api/order/coupon.rs",
+        "work/shop_1/db/coupon.sql"
+      ],
+      "attention": null,
+      "open_command": "claude attach 30000000"
+    },
+    {
+      "id": 4,
+      "task": "demo",
+      "name": "developer-order-hard",
+      "is_pm": false,
+      "opened_by": "pm",
+      "state": "idle",
+      "state_text": "쉼",
+      "state_reason": null,
+      "running": {
+        "harness": "claude",
+        "model": "opus",
+        "reasoning": "high"
+      },
+      "configured": {
+        "harness": "claude",
+        "model": "opus",
+        "reasoning": "high"
+      },
+      "differs": false,
+      "full_pct": 22,
+      "unread": 0,
+      "last_move": "2026-12-25T09:40:00+09:00",
+      "moved": "3시간 전",
+      "work": [],
+      "editing": [],
+      "attention": null,
+      "open_command": "claude attach 40000000"
+    },
+    {
+      "id": 5,
+      "task": "demo",
+      "name": "code-reviewer",
+      "is_pm": false,
+      "opened_by": "pm",
+      "state": "waiting",
+      "state_text": "허용 대기",
+      "state_reason": null,
+      "running": {
+        "harness": "claude",
+        "model": "opus",
+        "reasoning": "high"
+      },
+      "configured": {
+        "harness": "claude",
+        "model": "opus",
+        "reasoning": "high"
+      },
+      "differs": false,
+      "full_pct": 35,
+      "unread": 0,
+      "last_move": "2026-12-25T12:36:00+09:00",
+      "moved": "12분 전",
+      "work": [
+        {
+          "target": "C-refund",
+          "role": "code-reviewer",
+          "since": "2026-12-25T12:36:00+09:00",
+          "text": "C-refund 리뷰 (12분)"
+        }
+      ],
+      "editing": [],
+      "attention": "허용을 기다린다. 여는 명령으로 창을 열어 정한다",
+      "open_command": "claude attach 50000000"
+    },
+    {
+      "id": 6,
+      "task": "demo",
+      "name": "researcher",
+      "is_pm": false,
+      "opened_by": "user",
+      "state": "idle",
+      "state_text": "쉼",
+      "state_reason": null,
+      "running": {
+        "harness": "claude",
+        "model": "opus",
+        "reasoning": null
+      },
+      "configured": null,
+      "differs": false,
+      "full_pct": null,
+      "unread": 0,
+      "last_move": "2026-12-25T12:00:00+09:00",
+      "moved": "48분 전",
+      "work": [],
+      "editing": [],
+      "attention": null,
+      "open_command": null
+    },
+    {
+      "id": 7,
+      "task": "live",
+      "name": "developer",
+      "is_pm": false,
+      "opened_by": "pm",
+      "state": "closed",
+      "state_text": "닫힘",
+      "state_reason": null,
+      "running": {
+        "harness": "claude",
+        "model": "sonnet",
+        "reasoning": "high"
+      },
+      "configured": {
+        "harness": "claude",
+        "model": "sonnet",
+        "reasoning": "high"
+      },
+      "differs": false,
+      "full_pct": 12,
+      "unread": 1,
+      "last_move": "2026-12-25T10:00:00+09:00",
+      "moved": "2시간 전",
+      "work": [],
+      "editing": [],
+      "attention": "닫혔는데 안 읽은 메시지가 1건 있다",
+      "open_command": "claude attach 70000000"
+    }
+  ],
+  "waiting": []
+}

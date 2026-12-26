@@ -9,6 +9,8 @@
 //! - `entry`: 영역별 마지막 값 (`App.tsx` 의 `Entry`·`merged`)
 //! - `status`: 상태 점·슬롯 요약 (`lib/status.ts`, `lib/status-dots.json`)
 //! - `slot_lines`: 슬롯 관계·원격 줄 (`SlotRemote.tsx`)
+//! - `sessions`: 세션 목록의 자료형, 표의 차례와 색, 끝내기 전의 판정과 명령
+//! - `rename`: 이름 바꾸기 창의 명령과 미리보기의 자료형
 //! - `records`: 현황 탭의 기록 줄·보드 줄·보유자 줄과 행 동작 문구(비활성 사유·강제 닫기 설명·todo 줄)
 //!   (`StatusTab.tsx`, `StatusRowActions.tsx` 의 `holderLabel`·`disabledReason`·`forceCloseNote`·`todoLine`)
 //! - `settings`: 설정 탭의 행 만들기·접기·스위치·값 칸 꼴 판정과 질문형 순서 (`SettingsTab.tsx`, `QuestionMode.tsx`,
@@ -22,7 +24,9 @@ pub mod config;
 pub mod entry;
 pub mod error_kind;
 pub mod records;
+pub mod rename;
 pub mod request;
+pub mod sessions;
 pub mod settings;
 pub mod slot_lines;
 pub mod status;
@@ -34,7 +38,9 @@ pub use config::*;
 pub use entry::*;
 pub use error_kind::*;
 pub use records::*;
+pub use rename::*;
 pub use request::*;
+pub use sessions::*;
 pub use settings::*;
 pub use slot_lines::*;
 pub use status::*;

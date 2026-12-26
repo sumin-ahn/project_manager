@@ -380,7 +380,7 @@ fn ConfigTabBody(remote: Option<Entry>) -> Element {
             Section { title: "하네스",
                 p { "data-testid": "harness-list", class: "font-mono text-[11px] text-slate-600", "{harness_line}" }
                 div { class: "flex items-center gap-1",
-                    input { "aria-label": "추가할 하네스", value: "{harness}", placeholder: "claude|codex|opencode",
+                    input { "aria-label": "추가할 하네스", value: "{harness}", placeholder: "claude|codex|opencode|agy",
                             class: "{FIELD} w-40", oninput: move |event: FormEvent| harness.set(event.value()) }
                     button { r#type: "button", "data-testid": "harness-add", disabled: busy || trim_input(&harness()).is_empty(),
                              class: PRIMARY,

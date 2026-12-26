@@ -6,15 +6,19 @@
 //!   "stderr", "sleep_ms", "hold_ms", "wait_for"}}`(칸은 모두 생략 가능). 나머지 토큰을 공백으로 이은 글이 키와 같거나 `키 + " "` 로 시작하는
 //!   가장 긴 키를 고른다(빈 키는 모두와 맞는다). 대본이 없거나 깨지면 97, 맞는 키가 없으면 96.
 //! - 고른 뒤 먼저 `<홈>.fake-pm-calls.jsonl` 에 `{"home":"--home 값","argv":[나머지…],"cwd":"작업 폴더"}` 한 줄을 붙인다(홈 안에는 쓰지 않는다).
+//!   하네스의 세션 번호나 `PM_FAKE_SEEN` 변수를 받았으면 그 이름들을 `"seen"` 칸에 더한다.
 //! - `wait_for` 가 있으면 그 파일이 생길 때까지 기다린다(60초 넘으면 95). 그 뒤 `sleep_ms` 만큼 자고 표준 출력(`stdout_file`,
 //!   `stdout_hex`, `stdout` 차례로 있는 것 하나)과 표준 오류를 쓰고, `hold_ms` 만큼 더 잔 뒤 `rc` 로 끝난다(쓴 뒤 멈춘 자식).
 
+use pm_infra::session_store::HARNESS_SESSION_ENV;
 use serde_json::{json, Map, Value};
 use std::io::Write;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const HOME_FLAG: &str = "--home";
+/// 세션 번호가 아닌 변수. 함께 빠지지 않는지 본다.
+const OTHER_VARIABLE: &str = "PM_FAKE_SEEN";
 const SCRIPT_SUFFIX: &str = ".fake-pm.json";
 const CALLS_SUFFIX: &str = ".fake-pm-calls.jsonl";
 const BAD_ARGV: u8 = 98;
@@ -62,7 +66,13 @@ fn main() -> ExitCode {
         return fail(NO_ANSWER, &format!("정해 둔 답이 없다: {joined}"));
     };
     let cwd = std::env::current_dir().map(|cwd| cwd.to_string_lossy().into_owned()).unwrap_or_default();
-    let line = format!("{}\n", json!({"home": home, "argv": rest, "cwd": cwd}));
+    let mut record = json!({"home": home, "argv": rest, "cwd": cwd});
+    let names = HARNESS_SESSION_ENV.iter().map(|(_, name)| *name).chain([OTHER_VARIABLE]);
+    let seen: Vec<&str> = names.filter(|name| std::env::var_os(name).is_some()).collect();
+    if !seen.is_empty() {
+        record["seen"] = json!(seen);
+    }
+    let line = format!("{record}\n");
     let calls_path = format!("{home}{CALLS_SUFFIX}");
     let appended = std::fs::OpenOptions::new().create(true).append(true).open(&calls_path)
         .and_then(|mut file| file.write_all(line.as_bytes()));
