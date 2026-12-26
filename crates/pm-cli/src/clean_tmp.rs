@@ -21,7 +21,8 @@ pub fn clean_tmp_command() -> Command {
             .required(true)
             .num_args(1..)
             // `PathBuf` 해석기는 빈 글을 해석 오류(종료 2)로 막는다. 빈 경로는 판정이 `빈 경로` 로 거절한다(설계 판정 규칙 1).
-            .value_parser(clap::value_parser!(OsString)),
+            .value_parser(clap::value_parser!(OsString))
+            .help("지울 경로. 하나라도 그 폴더 밖이면 아무것도 지우지 않는다"),
     )
 }
 

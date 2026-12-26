@@ -49,15 +49,11 @@ pub struct FinishArgs {
 /// `build_parser` 가운데 정상 종결 몫 — 위치 인자 하나와 `--cluster`·`--task`·`--dry-run`.
 pub fn finish_command() -> Command {
     Command::new(FINISH_COMMAND)
-        .about("ticket 완료 시 PM 기록 자동화 헬퍼 (v1 축소판).")
-        .arg(value("ticket_id").value_name("T-NNNN").help("완료 기록할 ticket ID (묶음 종결은 `--cluster`)"))
-        .arg(value("cluster").long("cluster").value_name("C-<ticket-group>").help(
-            "묶음 종결(close) — 리뷰 지적의 처분·재배치·전체 시험·합치기·완료 기록·PM 홈 커밋을 고정 순서로 실행한다. 실패 지점에서 멈추고, 다시 실행하면 끝난 단계는 건너뛴다(재실행이 곧 재개).",
-        ))
-        .arg(value("task").long("task").value_name("이름").help(
-            "task 이름 — 작업 단위 정체성 기준이며 정체성 해소 체인 전반이 소비한다. 포맷 자유(prefix 아님)·`<등록 repo>_<N>` 예약 패턴은 거부. repo/slot과의 조합 허용 여부는 소비 도구 계약을 따른다. pm bootstrap/pm handoff에서는 task 단독만 허용하고 보유 슬롯 집합을 자동 해소한다.",
-        ))
-        .arg(flag("dry_run", "dry-run").help("편집·board·git 없이 무엇을 바꿀지만 출력한다. 시험은 돌리지 않는다."))
+        .about("묶음을 끝낸다. 통합 브랜치로 재배치해 전체 시험을 돌리고, 합친 뒤 티켓을 끝난 것으로 옮기고 PM 홈에 커밋한다.")
+        .arg(value("ticket_id").value_name("T-NNNN").help("이 티켓이 든 묶음을 끝낸다. `--cluster` 와 함께 주지 않는다"))
+        .arg(value("cluster").long("cluster").value_name("C-<ticket-group>").help("끝낼 묶음. 멈춘 뒤 다시 부르면 남은 단계부터 한다"))
+        .arg(value("task").long("task").value_name("이름").help("끝내는 task. 꼭 준다"))
+        .arg(flag("dry_run", "dry-run").help("바꾸지 않고 무엇을 할지만 보인다. 시험은 돌리지 않는다"))
 }
 
 /// 해석 뒤 순수 검사의 실패 — clap 꼴 오류(종료 2).

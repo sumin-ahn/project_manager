@@ -303,7 +303,7 @@ fn console_cases() {
     for (stdin_terminal, stdout_terminal) in [(false, true), (true, false), (false, false)] {
         let (code, out, err) = drive(&nowhere, &home.tmp, &["pm", "config"], b"q\n", stdin_terminal, stdout_terminal);
         assert_eq!((code.as_str(), err.as_str()), ("1", ""), "{out}");
-        assert!(out.starts_with("Usage: pm config [COMMAND]") && !out.contains("콘솔"), "{out}");
+        assert!(out.contains("\n\nUsage: pm config [COMMAND]") && !out.contains("콘솔"), "{out}");
     }
     // 맞춘 판 기록이 없는 홈에서는 콘솔을 열지 않는다.
     std::fs::remove_file(home.root.join(".project_manager/engine.pin")).unwrap();
@@ -335,5 +335,5 @@ fn console_cases() {
     assert_eq!(status.code(), Some(1));
     let mut text = String::new();
     std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut text).unwrap();
-    assert!(text.starts_with("Usage: pm config [COMMAND]"), "{text}");
+    assert!(text.contains("\n\nUsage: pm config [COMMAND]"), "{text}");
 }

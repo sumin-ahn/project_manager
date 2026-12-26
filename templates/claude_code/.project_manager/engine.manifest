@@ -26,6 +26,11 @@
 # roles/: `pm session join` 이 싣는 역할 카드. 채택자의 `*.local.md` 가 섞이지 않게 파일마다 적는다.
 .project_manager/wiki/roles/developer.md
 .project_manager/wiki/roles/code-reviewer.md
+.project_manager/wiki/roles/architect.md
+.project_manager/wiki/roles/qa.md
+.project_manager/wiki/roles/researcher.md
+# testing.md: 시험하는 법. 그 프로젝트만의 것은 `testing.local.md` 에 적는다(이 목록에 없다).
+.project_manager/wiki/testing.md
 
 # ── 템플릿 (엔진·skill 이 소비) ──────────────────────────────────
 .project_manager/wiki/tickets/_template.md

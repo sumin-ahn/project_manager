@@ -144,6 +144,56 @@ fn developer_rounds_stay_hidden_until_the_verdict() {
     }
 }
 
+/// 지운 시험 파일과 시험이 아닌 자리로 옮긴 시험 파일은 리뷰의 볼 곳에 옛 이름이 나온다. 시험에서 시험으로 이름만 바꾼 파일과 지운 다른 파일은 나오지 않는다.
+#[test]
+fn a_review_is_told_about_deleted_test_files() {
+    let lab = SessionLab::new("review-deleted");
+    lab.cluster(&["T-0001"]);
+    lab.commit_board("티켓 하나");
+    for (rel, body) in [("tests/gone_test.py", "def test_gone():\n    assert 1\n"), ("tests/old_test.py", "def test_kept():\n    assert 2\n"), ("a/unused.txt", "쓰지 않는 글\n"), ("tests/moved_test.py", "def test_moved():\n    assert 3\n"), ("tests/renamed_test.py", "def test_renamed():\n    assert 4\n")] {
+        write(&lab.slot().join(rel), body);
+        lab.slots.git(&lab.slot(), &["add", rel]);
+    }
+    lab.slots.git(&lab.slot(), &["commit", "-q", "-m", "있던 파일"]);
+    // 묶음이 갈라진 커밋을 지금으로 옮긴다.
+    lab.slots.git(&lab.slot(), &["branch", "-f", "main", "HEAD"]);
+    let joined = reviewed_after(&lab, &[("tests/new_test.py", "def test_kept():\n    assert 2\n"), ("tests/next_test.py", "def test_renamed():\n    assert 4\n"), ("a/moved.py", "def test_moved():\n    assert 3\n")], &["tests/gone_test.py", "tests/old_test.py", "tests/renamed_test.py", "tests/moved_test.py", "a/unused.txt"]);
+    assert!(joined.contains("  볼 곳: QA 라운드가 없음, 지운 시험 파일: tests/gone_test.py, tests/moved_test.py\n"), "{joined}");
+}
+
+/// PM 을 열고 Developer 가 `written` 을 쓰고 `removed` 를 지워 낸 뒤, 리뷰를 맡은 세션의 등록 출력.
+fn reviewed_after(lab: &SessionLab, written: &[(&str, &str)], removed: &[&str]) -> String {
+    lab.open_pm();
+    let developer = lab.assigned("developer", "T-0001");
+    for (rel, body) in written {
+        lab.edit(&developer, &lab.slot().join(rel), body).ok();
+    }
+    let removed: Vec<String> = removed.iter().map(|rel| format!("'{}/{rel}'", lab.slot().display())).collect();
+    lab.shell(&developer, &format!("pm session remove {}", removed.join(" "))).ok();
+    lab.fill_round(&developer, DEVELOPER_ROUND, "한 일");
+    lab.shell(&developer, "pm session submit").ok();
+    lab.shell(PM_SESSION, &format!("pm session assign code-reviewer {CLUSTER} '전체를 본다'")).ok();
+    lab.join(&lab.launched())
+}
+
+/// 지운 시험 파일이 많으면 열 개까지 적고 나머지는 수로 적는다. 역할 카드가 밀려나지 않는다.
+#[test]
+fn many_deleted_test_files_are_counted() {
+    let lab = SessionLab::new("review-many");
+    lab.cluster(&["T-0001"]);
+    lab.commit_board("티켓 하나");
+    let names: Vec<String> = (10..22).map(|number| format!("tests/case_{number}.py")).collect();
+    for (number, rel) in names.iter().enumerate() {
+        write(&lab.slot().join(rel), &format!("def test_{number}():\n    assert {number}\n"));
+        lab.slots.git(&lab.slot(), &["add", rel]);
+    }
+    lab.slots.git(&lab.slot(), &["commit", "-q", "-m", "있던 파일"]);
+    lab.slots.git(&lab.slot(), &["branch", "-f", "main", "HEAD"]);
+    let removed: Vec<&str> = names.iter().map(String::as_str).collect();
+    let joined = reviewed_after(&lab, &[("a/x.txt", "쿠폰\n")], &removed);
+    assert!(joined.contains(&format!("지운 시험 파일: {} 외 2개\n", names[..10].join(", "))), "{joined}");
+}
+
 /// 첫 제출은 판정만 남긴다. 배운 점을 모두 대조해야 끝나고, 라운드에는 두 기록이 남는다.
 #[test]
 fn a_review_ends_with_the_comparison() {

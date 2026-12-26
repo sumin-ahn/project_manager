@@ -574,19 +574,8 @@ opencode=`provider/model` · codex=사용자 codex config 가 인정하는 문�
 세그먼트 안 철자는 그 식별자의 정본을 따른다(역할은 `code-reviewer`처럼 하이픈, 속성은
 `idle_timeout`처럼 snake_case).
 
-개발 회귀(`pm board regression run`)는 선택한 작업공간의 검증 방법을 따른다. 검증 방법은 `local.conf` 키가 아니라 저장소(`areas.md` 의 `verify` 칸)와 슬롯(대여 기록) 값이고 `pm config verify` 로 정한다(슬롯 값이 먼저). 기존 하네스 백그라운드 기능을 사용하며 검증 트리의 코드와 HEAD를 고정한다. 실행 중에는 다른 작업 트리의 독립 개발을 계속하고, 해당 후보의 완료·통합 때 결과를 확인한다. 완료된 같은 HEAD·명령·작업공간의 전체 결과는 재사용한다.
-
-`qa.platforms`와 `test.<platform>.cmd`의 추가 플랫폼 전체 검증은 릴리즈 `live-test record`에서 실행한다. 같은 커밋의 core green을 확인한 뒤 선언 순서대로 검사하며, 플랫폼 실패·미실행·수집 또는 HEAD 불일치는 라이브 테스트 전에 거부한다. `live-test check`는 같은 커밋의 플랫폼 전부와 현재 선언·명령·좌표를 재확인한다. Windows 전체 검증은 모든 구현·통합이 끝난 릴리즈 직전에 실행한다. 개발 회귀에서는 wrapper를 호출하지 않는다.
-
-`test.<name>.cmd` wrapper에는 board가 `PM_QA_PLATFORM=<name>`과
-`PM_QA_EXPECTED_HEAD=<Git OID>`를 전달한다. wrapper는 stdout에 정확히 한 줄의
-`PM_QA_RESULT_V1={"platform":"<name>","head":"<Git OID>","status":"pass","collected":N}`를
-출력해야 한다. JSON member는 이 네 개만 허용되고 중복은 거부한다. `platform`과 `head`는 전달받은
-두 값과 정확히 같아야 하며, `collected`는 bool이 아닌 양의 정수여야 한다.
-명령 rc가 0이 아니거나 marker가 없거나 둘 이상이면 해당 platform은 red다. VM 기동·접속은
-wrapper 소유이며 board는 이 프로토콜만 검증한다. wrapper는 자기가 만든 것
-(전송 번들·게스트 클론·호스트 임시물)을 **실행 시작에** 치운다 — 정리를 종료 시점에 두면
-중단된 실행에서 그 코드가 돌지 않아 남은 것이 계속 쌓인다.
+시험의 종류와 도는 때, 실제 환경 시험의 설정(`qa.live.cmd`, `qa.platforms`, `test.<이름>.cmd`)은 [시험 문서](.project_manager/wiki/testing.md)에 있다.
+전체 시험의 명령은 `local.conf` 가 아니라 `pm config verify` 로 정한다.
 
 역할 모델을 고를 때는 **generate≠evaluate**가 기준이다. 위임은 매번 새 세션이라 모델이 같아도
 전사 공유가 없지만, `delegate.code-reviewer.model`을 developer와 다르게 두면 맹점을 공유하지 않아

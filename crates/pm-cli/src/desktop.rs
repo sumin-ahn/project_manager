@@ -25,7 +25,7 @@ pub const DESKTOP_COMMAND: &str = "desktop";
 
 /// `pm desktop` — 인자가 없다.
 pub fn desktop_command() -> Command {
-    Command::new(DESKTOP_COMMAND).about("이 pm 과 같은 판의 관리자 앱(pm-desktop)을 띄운다. 없거나 판이 다르면 릴리즈에서 받아 바꾼다.")
+    Command::new(DESKTOP_COMMAND).about("이 pm 과 같은 빌드의 관리자 앱(pm-desktop)을 띄운다. 없거나 빌드가 다르면 릴리즈에서 받아 바꾼다.")
 }
 
 /// 명령 진입 — 종료 코드는 여기서 정한다. 깃발이 섰으면 어느 갈래로 끝나든(줄·엔진 오류를 낸 뒤) 130.

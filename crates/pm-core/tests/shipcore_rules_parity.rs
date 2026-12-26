@@ -288,7 +288,7 @@ fn conf_values_match_python() {
 fn minimal_rewrites_match_python() {
     check("minimal", |name, args| match name {
         "flat_command_skill_name" => o(flat_command_skill_name(text(&args[0])).as_deref()),
-        "render_flat_command_reference" => render_result(render_flat_command_reference(text(&args[0]), text(&args[1]))),
+        "render_flat_command_reference" => s(&render_flat_command_reference(text(&args[0]), text(&args[1]))),
         "codex_operational_skill_name" => o(codex_operational_skill_name(text(&args[0]))),
         "render_codex_operational_detail" => render_result(render_codex_operational_detail(text(&args[0]), text(&args[1]))),
         other => panic!("모르는 이름: {other}"),

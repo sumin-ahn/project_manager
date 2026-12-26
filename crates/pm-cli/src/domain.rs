@@ -55,31 +55,31 @@ pub enum DomainCommand {
 
 pub fn domain_command() -> Command {
     let affected = Command::new("affected")
-        .about("ticket touches ∩ domain covers — 영향받는 domain 페이지 (title · covers)")
-        .arg(value("ticket").long("ticket").value_name("T-NNNN").help("이 ticket 의 frontmatter touches 로 영향 페이지를 찾는다"))
-        .arg(value("touches").long("touches").value_name("a,b,c").help("콤마분리 경로 목록으로 영향 페이지를 찾는다 (--ticket 대안)"))
+        .about("고칠 경로를 맡은 문서를 보인다.")
+        .arg(value("ticket").long("ticket").value_name("T-NNNN").help("이 티켓의 touches 로 찾는다"))
+        .arg(value("touches").long("touches").value_name("a,b,c").help("이 경로들로 찾는다. 여럿이면 쉼표로 나눈다"))
         .group(ArgGroup::new("target").args(["ticket", "touches"]).required(true));
     let capture = Command::new("capture")
-        .about("채록 — 세션이 건드린 코드의 담당 페이지(갱신 검토)+coverage gap (read-only·exit 0)")
+        .about("고친 경로를 맡은 문서와, 맡은 문서가 없는 경로를 보인다.")
         .arg(
             value("tickets")
                 .long("tickets")
                 .value_name("T-NNNN")
                 .num_args(1..)
                 .action(ArgAction::Set)
-                .help("이 세션 완료 ticket 들 — 공백 나열·콤마분리 둘 다 수용"),
+                .help("이 티켓들의 touches 로 찾는다. 띄우거나 쉼표로 나눈다"),
         )
-        .arg(value("touches").long("touches").value_name("a,b,c").help("콤마분리 경로 목록으로 채록 대상을 띄운다 (--tickets 대안)"))
-        .arg(flag("all_gaps", "all-gaps").help("디렉토리 touch의 coverage gap도 접지 않고 전체 표시한다."))
+        .arg(value("touches").long("touches").value_name("a,b,c").help("이 경로들로 찾는다. 여럿이면 쉼표로 나눈다"))
+        .arg(flag("all_gaps", "all-gaps").help("맡은 문서가 없는 경로를 줄이지 않고 모두 보인다"))
         .group(ArgGroup::new("target").args(["tickets", "touches"]).required(true));
     Command::new(DOMAIN_COMMAND)
-        .about("domain 페이지 covers 인덱스.")
+        .about("모듈 문서와 주제 문서(domain)를 보고 낡은 것을 찾는다.")
         .subcommand_required(true)
         .disable_help_subcommand(true)
-        .subcommand(Command::new("list").about("domain 페이지 목록 (title · type · covers · updated)"))
+        .subcommand(Command::new("list").about("문서마다의 제목, 종류, 맡은 경로, 고친 날을 보인다."))
         .subcommand(affected)
         .subcommand(capture)
-        .subcommand(Command::new("lint").about("페이지의 낡음·크기·이력(알림)과 모듈 문서의 문제·겹침(있으면 종료 1)"))
+        .subcommand(Command::new("lint").about("낡거나 너무 긴 문서와 모듈 문서의 문제를 보인다. 모듈 문서의 문제가 있으면 1 로 끝난다."))
 }
 
 fn text(matches: &ArgMatches, id: &str) -> Option<String> {

@@ -87,16 +87,16 @@ pub enum HarnessHook {
 pub fn harness_subcommands() -> Vec<Command> {
     vec![
         Command::new(CLAUDE)
-            .about("Claude Code 훅 진입(ctx·git-check·delegate-channel·statusline·stop). 표준 입력은 훅 JSON.")
-            .arg(value("name").value_name("이름").required(true)),
+            .about("Claude Code 의 훅. 표준 입력으로 훅의 JSON 을 받는다.")
+            .arg(value("name").value_name("이름").required(true).help("하네스 설정 파일에 적힌 훅 이름")),
         Command::new(AGY)
-            .about("agy 훅 진입(pre-tool·pre-invocation·stop)과 상태줄(statusline). 표준 입력은 agy 의 JSON.")
-            .arg(value("name").value_name("이름").required(true)),
+            .about("agy 의 훅과 상태줄. 표준 입력으로 훅의 JSON 을 받는다.")
+            .arg(value("name").value_name("이름").required(true).help("하네스 설정 파일에 적힌 훅 이름")),
         Command::new(CODEX)
-            .about("Codex 훅 진입. 이벤트 하나를 받고 표준 입력은 훅 JSON. `features` 는 등록 기능 표.")
-            .arg(value("event").value_name("이벤트").required(true)),
+            .about("Codex 의 훅. 표준 입력으로 훅의 JSON 을 받는다. `features` 는 등록한 기능을 보인다.")
+            .arg(value("event").value_name("이벤트").required(true).help("하네스가 알리는 이벤트 이름이나 features")),
         Command::new(OPENCODE)
-            .about("OpenCode 플러그인 진입.")
+            .about("OpenCode 플러그인이 부른다.")
             .disable_help_subcommand(true)
             .subcommand_required(true)
             .subcommands(OPENCODE_HOOK_NAMES.map(|name| Command::new(name).hide(true)))

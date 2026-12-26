@@ -5,9 +5,11 @@
 use crate::session_review::{decide, finish_as_shown, fixed};
 use crate::session_support::{write, Follower, SessionLab, CLUSTER, PM_SESSION};
 
-/// 역할 카드와 스킬을 비운다. 스킬 폴더 전체와 루트의 안내 글은 이 홈에 처음부터 없다.
+/// 역할 카드, 시험 문서, 스킬을 비운다. 스킬 폴더 전체와 루트의 안내 글은 이 홈에 처음부터 없다.
 fn emptied(lab: &SessionLab) {
-    for rel in [".project_manager/wiki/roles/developer.md", ".project_manager/wiki/roles/code-reviewer.md", ".claude/skills/pm-bootstrap/SKILL.md", ".claude/skills/pm-dev-delegate/SKILL.md"] {
+    let cards = ["architect", "developer", "code-reviewer", "qa", "researcher"].map(|role| format!(".project_manager/wiki/roles/{role}.md"));
+    let skills = ["pm-bootstrap", "pm-dev-delegate", "pm-qa"].map(|skill| format!(".claude/skills/{skill}/SKILL.md"));
+    for rel in cards.into_iter().chain(skills).chain([".project_manager/wiki/testing.md".to_string()]) {
         write(&lab.home.join(rel), "");
     }
 }
