@@ -53,18 +53,20 @@ pub struct UpdateOptions {
     pub changes: bool,
 }
 
-/// 맞추기 결과 — 종료, 바꾼 파일(홈 상대, 처음 나온 차례, 같은 바이트로 다시 쓴 파일 포함), 백업(홈 상대, 백업 자리).
+/// 맞추기 결과 — 종료, 바꾼 파일(홈 상대, 처음 나온 차례, 같은 바이트로 다시 쓴 파일 포함), 백업(홈 상대, 백업 자리), 사용자가 볼 줄(남긴 고친
+/// 파일, 출하본이 바뀐 사용자 소유 파일. 표준 출력에도 냈다).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateOutcome {
     pub exit: Exit,
     pub changed: Vec<String>,
     pub backups: Vec<(String, String)>,
+    pub notices: Vec<String>,
 }
 
 impl UpdateOutcome {
     /// 바꾼 것이 없는 끝(막음·미리보기·Ctrl+C).
     pub fn ended(exit: Exit) -> UpdateOutcome {
-        UpdateOutcome { exit, changed: Vec::new(), backups: Vec::new() }
+        UpdateOutcome { exit, changed: Vec::new(), backups: Vec::new(), notices: Vec::new() }
     }
 }
 
@@ -73,6 +75,7 @@ impl UpdateOutcome {
 struct Written {
     changed: Vec<String>,
     backups: Vec<(String, String)>,
+    notices: Vec<String>,
 }
 
 impl Written {
@@ -83,7 +86,7 @@ impl Written {
     }
 
     fn outcome(self, exit: Exit) -> UpdateOutcome {
-        UpdateOutcome { exit, changed: self.changed, backups: self.backups }
+        UpdateOutcome { exit, changed: self.changed, backups: self.backups, notices: self.notices }
     }
 }
 
@@ -232,7 +235,8 @@ fn run_steps(
         ctx.out.err_line(&conflict_warning(&plan.manifest.conflicts));
     }
     let count = plan.change_count();
-    let notices: Vec<String> = plan.lines().into_iter().chain(user_modified_lines(&plan.user_modified())).chain(released_lines(&plan.released())).collect();
+    done.notices = released_lines(&plan.released());
+    let notices: Vec<String> = plan.lines().into_iter().chain(user_modified_lines(&plan.user_modified())).chain(done.notices.iter().cloned()).collect();
     if options.changes {
         ctx.out.line(&changes_header(count));
         notices.iter().for_each(|line| ctx.out.line(line));
@@ -315,7 +319,9 @@ fn run_steps(
             Err(failure) => return ctx_stop(ctx, failure),
         }
     }
-    instance_owned_template_change_lines(&receipt.shipped, &harnesses, &final_judgments).iter().for_each(|line| ctx.out.line(line));
+    let changed_templates = instance_owned_template_change_lines(&receipt.shipped, &harnesses, &final_judgments);
+    changed_templates.iter().for_each(|line| ctx.out.line(line));
+    done.notices.extend(changed_templates);
     if hook_sets.failed() {
         let gate = if count == 0 { UPDATE_GATE_NO_CHANGE.to_string() } else { update_gate_after_apply(count) };
         return Ok(refuse(ctx, &[gate]));

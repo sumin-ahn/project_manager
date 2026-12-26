@@ -123,16 +123,16 @@ mod tests {
     /// `@render` 경로가 없으면 토큰이 남은 어댑터도 보지 않는다(Python `test_render_leak_silent_when_no_render_path`).
     #[test]
     fn render_leak_silent_when_no_render_path() {
-        assert_eq!(leak_findings(".project_manager/tools/board.py\n.claude/agents\n", "- {{PROTECTED_PATHS}}\n"), Vec::new());
+        assert_eq!(leak_findings(".project_manager/tools/board.py\n.claude/agents\n", "- {{USER_GATE_ITEMS}}\n"), Vec::new());
     }
 
     /// `@render` 경로 산출물에 `{{토큰}}` 이 남으면 그 파일의 render-leak 지적 하나(Python `test_render_leak_flags_token_in_render_managed_path`).
     #[test]
     fn render_leak_flags_token_in_render_managed_path() {
-        let findings = leak_findings(".claude/agents @render\n", "- {{PROTECTED_PATHS}}\nbody\n");
+        let findings = leak_findings(".claude/agents @render\n", "- {{USER_GATE_ITEMS}}\nbody\n");
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].kind, KIND_RENDER_LEAK);
-        assert!(findings[0].detail.contains("{{PROTECTED_PATHS}}"), "{findings:?}");
+        assert!(findings[0].detail.contains("{{USER_GATE_ITEMS}}"), "{findings:?}");
         assert!(findings[0].label.ends_with("developer.md"), "{findings:?}");
     }
 

@@ -33,7 +33,7 @@ pub const HARNESS_ALL: &str = "all";
 pub const LITE_SUFFIX: &str = ".lite.md";
 
 /// `FREE_FORM_TOKENS` — 채우기 단계가 채우는 자유서술 자리 표시(중괄호 포함).
-pub const FREE_FORM_TOKENS: [&str; 3] = ["{{PROJECT_CONSTRAINTS}}", "{{PROTECTED_PATHS}}", "{{USER_GATE_ITEMS}}"];
+pub const FREE_FORM_TOKENS: [&str; 2] = ["{{PROJECT_CONSTRAINTS}}", "{{USER_GATE_ITEMS}}"];
 
 /// `INSTANCE_OWNED_ADAPTER_FILES` — 하네스 → 채택자 소유로 출하하는 판 기준 경로(하네스별 판 manifest 에 등재하지 않는다).
 /// 경로는 이름 차례다(Python frozenset 을 `sorted()` 로 보이는 차례).
@@ -162,8 +162,6 @@ pub fn lite_selection<'k>(rels: &[&'k str], weight: Weight) -> Vec<(String, &'k 
 
 /// `BACKUP_DIR_NAME` — 설치가 덮기 전 사본을 모으는 홈 뿌리 폴더(`<이름>/<날짜>/<상대 경로>`).
 pub const BACKUP_DIR_NAME: &str = ".pm_import_backups";
-/// `INSTANCE_SHARED_WIKI_PREFIX` — 설치 하네스 전원이 같은 물리 문서를 읽는 범위(인스턴스 wiki).
-pub const INSTANCE_SHARED_WIKI_PREFIX: &str = ".project_manager/wiki/";
 /// 둘 이상의 하네스가 함께 읽는 출하 자리와 독자. 독자 차례가 원본을 고르는 차례다.
 pub const SHARED_ADAPTER_PATHS: [(&str, &[&str]); 2] = [("AGENTS.md", &["codex", "opencode", "agy"]), (".agents/skills", &["codex", "agy"])];
 /// 카드를 쓴 실행의 다시 열기 알림(`SESSION_REOPEN_NOTICE`). 이 문장은 여기 한 곳에서만 나온다.

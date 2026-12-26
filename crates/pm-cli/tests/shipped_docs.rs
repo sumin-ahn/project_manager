@@ -620,6 +620,17 @@ fn codex_agent_cards_keep_the_toml_contract() {
     }
 }
 
+/// 보호 영역을 적는 자리는 저장소의 `ask` 칸 하나다. 채택자의 문서 양식에는 자리가 없고, PM 의 기준이 그 칸을 가리킨다.
+#[test]
+fn protected_files_have_one_place() {
+    for template in ["agy", "claude_code", "codex", "opencode"] {
+        let text = doc(&format!("templates/{template}/.project_manager/wiki/pm_role.local.md"));
+        assert!(!text.contains("보호 영역") && !text.contains("PROTECTED_PATHS"), "{template}");
+        assert!(text.contains("{{USER_GATE_ITEMS}}"), "{template}");
+    }
+    assert!(doc(".project_manager/wiki/pm_role.md").lines().any(|line| line.contains("보호 영역") && line.contains("`pm config verify <저장소>`")));
+}
+
 /// 렌더 범위의 어댑터 폴더(에이전트·스킬)는 각각 파일이 있고 자유 서술 렌더 토큰이 없다.
 #[test]
 fn render_scoped_adapters_carry_no_free_form_tokens() {
@@ -631,7 +642,7 @@ fn render_scoped_adapters_carry_no_free_form_tokens() {
         let files: Vec<&Doc> = docs().iter().filter(|doc| doc.key.starts_with(dir)).collect();
         assert!(!files.is_empty(), "{dir}: 렌더 범위 폴더에 파일이 없다");
         for file in files {
-            for token in ["{{PROJECT_CONSTRAINTS}}", "{{PROTECTED_PATHS}}", "{{USER_GATE_ITEMS}}"] {
+            for token in pm_core::install_rules::FREE_FORM_TOKENS {
                 assert!(!file.text.contains(token), "{}: 자유 서술 토큰 {token}", file.key);
             }
         }

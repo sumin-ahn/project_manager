@@ -154,13 +154,13 @@ mod tests {
         assert!(is_under("a/b", "a") && !is_under("ab", "a"));
     }
 
-    /// 뿌리 원본은 판 밖 원본만, 엔진 사본은 빼고, 자리 표시는 아는 열넷과 자유서술 셋만 받는다.
+    /// 뿌리 원본은 판 밖 원본만, 엔진 사본은 빼고, 자리 표시는 아는 열넷과 자유서술 둘만 받는다.
     #[test]
     fn root_sources_and_placeholders() {
         let entries = manifest(&[".project_manager/tools/pm_engine", ".claude/skills @render", ".x @source=templates/c/.x", ".gitattributes"]);
         assert_eq!(root_sources(&entries), [".claude/skills", ".gitattributes"]);
-        assert_eq!(known_placeholder_names().len(), 17);
-        assert_eq!(unknown_placeholders("{{PROJECT_NAME}} {{FOO}} {{PROTECTED_PATHS}} {{A_B}} {{FOO}}"), ["A_B", "FOO"]);
+        assert_eq!(known_placeholder_names().len(), 16);
+        assert_eq!(unknown_placeholders("{{PROJECT_NAME}} {{FOO}} {{USER_GATE_ITEMS}} {{A_B}} {{FOO}}"), ["A_B", "FOO"]);
     }
 
     /// 어댑터 파일 분류(Python `test_reverse_guard_is_sensitive_to_an_unclassified_shipped_file` 와 같은 갈래): 폴더 항목 아래,

@@ -73,6 +73,7 @@ fn every_kind_of_work_has_its_command() {
         "  본문 채우기      T-0009 의 빈 절: 결정, touches (.project_manager/board/tickets/draft/T-0009-x.md)\n",
         "  본문 채우기      ADR-0003 의 빈 절: Decision, Consequences, References (.project_manager/wiki/decisions/0003-expiry.md). 채운 뒤 `pm session submit '<제목>'`\n",
         "  검증 방법 정하기 web: `pm config verify web 'command: <명령>'`",
+        "  확인할 명령 적기 shop: `pm config verify shop --ask '<명령>'`. 사용자의 확인이 필요한 명령이나 `file:<경로>` 다. 보호 영역의 파일과 폴더도 `file:<경로>` 로 적는다(폴더는 그 아래까지). 없으면 `pm config verify shop --ask none`\n",
         "  문서 올리기      .project_manager/wiki/roadmap.md: `pm session submit '<제목>'`\n",
         "  조사 확정        new-2026-12-02. 사용자가 확인하면: `pm spike seal new-2026-12-02 --user-ack new-2026-12-02`\n  조사 확정        old-2026-12-01. ",
         "  할 일            3. 셋: `pm config task todo done main 3`\n  할 일            외 2건\n",

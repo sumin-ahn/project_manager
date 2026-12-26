@@ -192,7 +192,6 @@ pub fn fill_prompt(dest_shown: &str, tokens: &[&str]) -> String {
          확정이 아니라 사람이 검토할 *초안*이다. 다음 placeholder 각각에 대해 한국어로 제안하라:\n\
          {}\n\n  \
          - {{{{PROJECT_CONSTRAINTS}}}}: 이 프로젝트의 아키텍처 불변식·금지(핵심 결정 경계 등).\n  \
-         - {{{{PROTECTED_PATHS}}}}: code author + ADR 없이 건드리면 안 되는 파일/디렉토리.\n  \
          - {{{{USER_GATE_ITEMS}}}}: PM 자율 결정 밖 — 사용자 사전 동의가 필요한 행위.\n\
          불확실하면 빈 항목으로 두고 사람이 채우도록 TODO 를 남겨라.",
         token_lines.join("\n")
@@ -420,10 +419,10 @@ mod tests {
     #[test]
     fn todo_marks_follow_each_line() {
         let tokens = FREE_FORM_TOKENS;
-        let text = "TODO x {{PROTECTED_PATHS}}\n{{PROTECTED_PATHS}}\n";
+        let text = "TODO x {{PROJECT_CONSTRAINTS}}\n{{PROJECT_CONSTRAINTS}}\n";
         let (marked, todos) = mark_todo_lines(text, &tokens).unwrap();
-        assert_eq!(marked, format!("TODO x {{{{PROTECTED_PATHS}}}}\n{{{{PROTECTED_PATHS}}}}{TODO_MARKER}\n"));
-        assert_eq!(todos, ["{{PROTECTED_PATHS}}"]);
+        assert_eq!(marked, format!("TODO x {{{{PROJECT_CONSTRAINTS}}}}\n{{{{PROJECT_CONSTRAINTS}}}}{TODO_MARKER}\n"));
+        assert_eq!(todos, ["{{PROJECT_CONSTRAINTS}}"]);
         assert_eq!(mark_todo_lines(&marked, &tokens), None);
         let (crlf, todos) = mark_todo_lines("{{PROJECT_CONSTRAINTS}} and {{USER_GATE_ITEMS}}\r\nz\rq {{USER_GATE_ITEMS}}\r", &tokens).unwrap();
         assert_eq!(crlf, format!("{{{{PROJECT_CONSTRAINTS}}}} and {{{{USER_GATE_ITEMS}}}}{TODO_MARKER}\r\nz\rq {{{{USER_GATE_ITEMS}}}}{TODO_MARKER}\r"));

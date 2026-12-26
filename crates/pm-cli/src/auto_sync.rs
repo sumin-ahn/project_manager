@@ -1,7 +1,7 @@
 //! 맞춤 갈래 명령의 자동 맞추기 (T-1181 S3절) — 맞춘 판 기록이 이 pm 보다 옛 판인 홈에서 본 명령 전에 프로젝트 파일을 이 pm 으로 맞춘다.
 //!
 //! 맞추기는 모으는 출력기(`Out::capture`)로 돌아 표준 출력에 한 바이트도 쓰지 않는다(본 명령의 기계 출력을 지킨다). 성공이면 모은 줄
-//! 가운데 표준 오류 줄과 백업 줄·요약 줄·하네스 줄만 표준 오류에 낸다. 실패면 모은 줄을 모두 표준 오류에 내고 멈춤 줄과 1, 엔진 오류는
+//! 가운데 표준 오류 줄과 백업 줄·사용자가 볼 줄·요약 줄·하네스 줄만 표준 오류에 낸다. 실패면 모은 줄을 모두 표준 오류에 내고 멈춤 줄과 1, 엔진 오류는
 //! 그대로 올린다. Ctrl+C 면 모은 줄을 낸 뒤 130. 끝나지 않으면 본 명령을 돌지 않는다.
 
 use pm_core::engine_pin::EngineIdentity;
@@ -69,10 +69,11 @@ fn replay_all(out: &Out, captured: &Captured) {
     captured.lines().iter().for_each(|(_, line)| out.err_line(line));
 }
 
-/// 성공한 맞추기의 줄 — 모은 줄 가운데 표준 오류 줄, 백업 줄, 요약, 하네스 줄(모두 표준 오류).
+/// 성공한 맞추기의 줄 — 모은 줄 가운데 표준 오류 줄, 백업 줄, 사용자가 볼 줄, 요약, 하네스 줄(모두 표준 오류).
 fn report_success(out: &Out, captured: &Captured, from: &EngineIdentity, running: &EngineIdentity, outcome: &UpdateOutcome, pushed: &Pushed) {
     captured.lines().iter().filter(|(stderr, _)| *stderr).for_each(|(_, line)| out.err_line(line));
     outcome.backups.iter().for_each(|(rel, target)| out.err_line(&backup_line(rel, target)));
+    outcome.notices.iter().for_each(|line| out.err_line(line));
     out.err_line(&summary_line(from, running, outcome.changed.len(), pushed.as_deref().unwrap_or_default()));
     if let Err(why) = pushed {
         out.err_line(&format!("[맞춤] 맞춘 파일을 올리지 못했다. 파일은 그대로 있고 pm update 가 올린다: {why}"));

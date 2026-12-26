@@ -329,7 +329,7 @@ mod tests {
         ("templates/claude_code/CLAUDE.md", "claude\n"),
         ("templates/claude_code/.claude/run.sh", "#!/bin/sh\n"),
         ("templates/codex/.project_manager/engine.manifest", ".gitattributes\n"),
-        ("templates/codex/AGENTS.md", "codex {{PROTECTED_PATHS}}\n"),
+        ("templates/codex/AGENTS.md", "codex {{PROJECT_CONSTRAINTS}}\n"),
         ("templates/opencode/.project_manager/engine.manifest", ".gitattributes\n"),
         ("templates/opencode/AGENTS.md", "opencode\n"),
         ("templates/agy/.project_manager/engine.manifest", ".gitattributes\n"),

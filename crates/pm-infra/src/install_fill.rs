@@ -757,20 +757,20 @@ mod tests {
     /// `test_substitute_model_token_scoped_to_copied`).
     #[test]
     fn channels_touch_only_copied_files() {
-        let user_text = "user {{PROJECT_NAME}} {{PROTECTED_PATHS}} {{OPENCODE_PRO_MODEL}}\n";
-        let (home, copied) = Home::new(&[("a.md", "name={{PROJECT_NAME}}\n{{PROTECTED_PATHS}}\nm={{OPENCODE_PRO_MODEL}}\n")]);
+        let user_text = "user {{PROJECT_NAME}} {{USER_GATE_ITEMS}} {{OPENCODE_PRO_MODEL}}\n";
+        let (home, copied) = Home::new(&[("a.md", "name={{PROJECT_NAME}}\n{{USER_GATE_ITEMS}}\nm={{OPENCODE_PRO_MODEL}}\n")]);
         home.write("user.md", user_text);
         let dest = home.pin();
         let subs = subs("P");
         assert_eq!(substitute_placeholders(&dest, &borrowed(&subs), &copied).unwrap(), 1);
-        assert_eq!(fill_targets(&dest, &copied).unwrap(), ["{{PROTECTED_PATHS}}"]);
+        assert_eq!(fill_targets(&dest, &copied).unwrap(), ["{{USER_GATE_ITEMS}}"]);
         assert_eq!(fill_targets(&dest, &["user.md".to_string()][..0]).unwrap(), Vec::<&str>::new());
         let (out, _, _) = memory_out();
         let resolved =
             resolve_opencode_model(&dest, &copied, Some("m/x"), None, not_tty(&mut &b""[..]), &mut no_listing, &out).unwrap();
         assert_eq!((resolved.path, resolved.changed), (ModelPath::Flag, 1));
-        assert_eq!(run_manual_fill(&dest, &copied).unwrap(), FillReport::Marked { todos: vec!["{{PROTECTED_PATHS}}".into()] });
-        assert_eq!(home.read("a.md"), format!("name=P\n{{{{PROTECTED_PATHS}}}}{TODO_MARKER}\nm=m/x\n"));
+        assert_eq!(run_manual_fill(&dest, &copied).unwrap(), FillReport::Marked { todos: vec!["{{USER_GATE_ITEMS}}".into()] });
+        assert_eq!(home.read("a.md"), format!("name=P\n{{{{USER_GATE_ITEMS}}}}{TODO_MARKER}\nm=m/x\n"));
         assert_eq!(home.read("user.md"), user_text);
         let user_only = ["user.md".to_string()];
         assert_eq!(fill_targets(&dest, &[]).unwrap(), Vec::<&str>::new());
@@ -867,7 +867,7 @@ mod tests {
         assert!(fill_targets(&dest, &copied).unwrap().is_empty());
         assert_eq!(run_manual_fill(&dest, &copied).unwrap(), FillReport::NothingToFill);
         let (home, copied) = Home::new(&[("bin.dat", "\u{0}"), ("x.md", "{{USER_GATE_ITEMS}}")]);
-        std::fs::write(home.path("bin.dat"), b"\xff\xfe{{PROTECTED_PATHS}}").unwrap();
+        std::fs::write(home.path("bin.dat"), b"\xff\xfe{{USER_GATE_ITEMS}}").unwrap();
         assert_eq!(fill_targets(&home.pin(), &copied).unwrap(), ["{{USER_GATE_ITEMS}}"], "UTF-8 아닌 파일은 대상이 아니다");
     }
 
@@ -970,7 +970,7 @@ mod tests {
             ("표시", |dest, copied| mark_todos(dest, &FREE_FORM_TOKENS, copied).map(drop)),
         ];
         for (name, channel) in channels {
-            let (home, copied) = Home::new(&[("a.md", "{{PROJECT_NAME}}\n"), ("b.md", "{{PROTECTED_PATHS}}\n")]);
+            let (home, copied) = Home::new(&[("a.md", "{{PROJECT_NAME}}\n"), ("b.md", "{{USER_GATE_ITEMS}}\n")]);
             swap_to_link(&home, "b.md");
             let error = channel(&home.pin(), &copied).unwrap_err();
             assert_eq!(error.kind, "UnsafeDestPathError", "{name}: {error:?}");
@@ -1069,7 +1069,7 @@ mod tests {
             ("", None, "gemini", "값 오류"),
         ];
         for (conf, first_event, harness, kind) in cases {
-            let (home, copied) = Home::new(&[("x.md", "{{PROTECTED_PATHS}}\n")]);
+            let (home, copied) = Home::new(&[("x.md", "{{USER_GATE_ITEMS}}\n")]);
             let mut kind = kind.to_string();
             if conf == DIR {
                 let conf_path = home.path(".project_manager/local.conf");
@@ -1090,7 +1090,7 @@ mod tests {
             assert_eq!(error.kind, kind, "{conf:?} {first_event:?}: {error:?}");
             assert_eq!(stderr.text(), "", "상한 줄도 쓰지 않는다");
             assert!(home.names(FILL_DIR).is_empty(), "{:?}", home.names(FILL_DIR));
-            assert_eq!(home.read("x.md"), "{{PROTECTED_PATHS}}\n");
+            assert_eq!(home.read("x.md"), "{{USER_GATE_ITEMS}}\n");
             if harness == "opencode" {
                 let advisory = fill_harness_cap_advisory(harness, &home.root, &env).unwrap_err();
                 assert_eq!(advisory.kind, kind, "상한 안내도 같은 값에서 멈춘다");

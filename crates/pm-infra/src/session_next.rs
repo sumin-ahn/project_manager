@@ -186,7 +186,7 @@ fn home_items(ctx: &Ctx, records: &Records, row: &SessionRow) -> Result<Vec<Next
     }
     for row in areas_rows(&ctx.home)?.iter().filter(|row| row_get(row, "ask").unwrap_or_default().is_empty()) {
         let repo = shlex_quote(row_get(row, "repo").unwrap_or_default());
-        items.push(now("확인할 명령 적기", format!("{repo}: `pm config verify {repo} --ask '<명령>'`. 사용자의 확인이 필요한 명령이나 `file:<경로>` 다. 없으면 `pm config verify {repo} --ask none`")));
+        items.push(now("확인할 명령 적기", format!("{repo}: `pm config verify {repo} --ask '<명령>'`. 사용자의 확인이 필요한 명령이나 `file:<경로>` 다. 보호 영역의 파일과 폴더도 `file:<경로>` 로 적는다(폴더는 그 아래까지). 없으면 `pm config verify {repo} --ask none`")));
     }
     // 빈 절이 있는 문서는 채운 뒤에 올린다.
     items.extend(or_stuck(marked_docs(ctx, records, row.id).map(|docs| {

@@ -14,6 +14,8 @@
 - 등록하지 않은 저장소로 `pm config alloc`, `pm config worktree add` 를 부르면 승인을 묻기 전에 멈추고 `pm config repo add` 를 알린다.
 - `pm finish` 가 끝에 이번에 고친 파일을 적고 있는 `status.md` 줄의 이름을 보인다.
 - `local.conf` 가 없는 PC 에서는 `pm` 의 할 일 맨 앞에 `pm config init` 이 나온다.
+- 보호 영역을 적는 자리가 `areas.md` 의 `ask` 칸 하나가 됐다. `pm config verify <저장소> --ask 'file:<경로>'` 로 적으면 그 파일이 바뀐 제출이 멈추고 사용자에게 묻는다. 새 홈의 `pm_role.local.md` 에는 보호 영역 절이 없고, 있는 홈의 파일은 바꾸지 않는다.
+- 다른 명령을 부를 때 프로젝트 파일이 자동으로 맞춰져도, 남겨 둔 고친 파일과 출하본이 바뀐 진입 문서의 이름을 표준 오류에 보인다.
 
 ### Removed
 
