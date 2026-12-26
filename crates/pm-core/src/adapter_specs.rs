@@ -31,7 +31,7 @@ pub const ADAPTER_CONFIG_REAPPROVAL_NOTE: [(&str, &str); 1] = [(
 /// `ADAPTER_SETTINGS_KEYS` — 설정 파일 → 기능 표의 점 경로 키(Python 차례).
 pub const ADAPTER_SETTINGS_KEYS: [(&str, &[&str]); 3] = [
     (".claude/settings.json", &["autoCompactEnabled", "env", "permissions.allow", "permissions.deny", "statusLine"]),
-    (".opencode/opencode.jsonc", &["instructions", "permission.bash", "provider", "tool_output.max_lines", "tool_output.max_bytes"]),
+    (".opencode/opencode.jsonc", &["permission.bash", "provider", "tool_output.max_lines", "tool_output.max_bytes"]),
     (
         ".codex/config.toml",
         &["sandbox_mode", "approval_policy", "approvals_reviewer", "features.multi_agent", "features.hooks", "sandbox_workspace_write.network_access"],

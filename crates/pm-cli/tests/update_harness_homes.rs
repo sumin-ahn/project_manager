@@ -36,13 +36,13 @@ fn harness_homes_render_copy_and_added_blocks() {
     let first = opencode.pm(&["update", "--finish"]);
     assert_eq!(first.code, 0, "{}", first.err);
     assert!(first.out.contains(&format!("  [render] {}\n", ".opencode/agents/pm.md")), "{}", first.out);
-    for rel in [".opencode/agents/pm.md", ".opencode/command/pm-bootstrap.md"] {
+    for rel in [".opencode/agents/pm.md", ".opencode/command/pm-qa.md"] {
         assert!(!opencode.read(rel).contains("{{"), "{rel}: {}", opencode.read(rel));
     }
     let domain = ".project_manager/wiki/domain/_template.md";
     assert_eq!(std::fs::read(opencode.path(domain)).unwrap(), shipped_bytes("opencode", domain));
     opencode.commit();
-    let command = ".opencode/command/pm-bootstrap.md";
+    let command = ".opencode/command/pm-qa.md";
     let drawn = opencode.read(command);
     write(&opencode.path(command), b"stale\n");
     let preview = opencode.pm(&["update", "--finish", "--dry-run"]);

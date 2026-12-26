@@ -24,6 +24,7 @@ use pm_core::review_state::{implementation_review, PM_DIRECT_TIER};
 use pm_core::session_rules::{submit_records, ReviewStage, SessionRole, REBASED_KEY};
 use pm_core::shell_render::shlex_quote;
 use pm_core::ticket_rules::ownership_rejection;
+use pm_core::wiki_lint::status_rows_for;
 use pm_infra::branch_checkout::after_rebase;
 use pm_infra::clock::today_local;
 use pm_infra::cluster_binding::cluster_complete_binding_problem;
@@ -31,12 +32,12 @@ use pm_infra::cluster_store::{cluster_field, cluster_members, find_code_tree, BR
 use pm_infra::ctx::Ctx;
 use pm_infra::finish_git::{current_branch, git_in_progress, FinishGitError};
 use pm_infra::finish_store::{ticket_snapshot, ticket_title};
-use pm_infra::fs::{force_rmtree, read_text_keep_newlines};
+use pm_infra::fs::{exists, force_rmtree, read_text, read_text_keep_newlines};
 use pm_infra::halted::{halted, halted_text, must_merge, rebase_onto, Rebased};
 use pm_infra::integration::{Integration, Received};
 use pm_infra::log_store::append_entry;
 use pm_infra::out::{Encoding, Out, Sink};
-use pm_infra::paths::{display, log_file, slot_path, ticket_tmp_dir};
+use pm_infra::paths::{display, log_file, slot_path, status_file, ticket_tmp_dir};
 use pm_infra::pool_store::read_records;
 use pm_infra::record_push::{push_board_and_home, receive, require_shared_ticket, Place, Planned, Pushed};
 use pm_infra::rename::{share_names, Slots};
@@ -57,6 +58,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+/// 종결의 끝에 이름을 보이는 상태표 줄의 수.
+const STATUS_ROWS_SHOWN: usize = 3;
 const STATUS_KEY: &str = "status";
 const CLUSTER_STATUS_CLOSED: &str = "closed";
 const TICKET_STATUS_DONE: &str = "done";
@@ -298,6 +301,7 @@ impl<'a> Closer<'a> {
             }
             let Some(merged) = self.step_publish(code)? else { return Ok(false) };
             self.step_record(Some(&merged))?;
+            self.tell_status_rows(code, &merged);
             Ok(true)
         })?;
         if done != Some(true) {
@@ -306,6 +310,30 @@ impl<'a> Closer<'a> {
         }
         self.after_close();
         Ok(Exit::Success)
+    }
+
+    /// 이번에 고친 파일을 적은 상태표의 줄을 알린다. 종결은 끝났으므로 실패는 까닭 한 줄이다.
+    fn tell_status_rows(&self, code: &Code, merged: &str) {
+        let path = status_file(&self.ctx.home);
+        let rows = || -> Result<Vec<String>, PmError> {
+            if !exists(&path).map_err(EngineError::from)? {
+                return Ok(Vec::new());
+            }
+            let Some(files) = code.integration.merged_files(merged, &self.tip(code)?)? else { return Ok(Vec::new()) };
+            Ok(status_rows_for(&read_text(&path).map_err(EngineError::from)?, &files))
+        };
+        match rows() {
+            Ok(rows) if rows.is_empty() => {}
+            Ok(rows) => {
+                let more = rows.len().saturating_sub(STATUS_ROWS_SHOWN);
+                let mut names = rows[..rows.len() - more].join(", ");
+                if more > 0 {
+                    names.push_str(&format!(" 외 {more}"));
+                }
+                self.line(format!("상태표: {names} 줄이 이번에 고친 파일을 적고 있다. 판정이 달라졌으면 고쳐 `pm session submit '<제목>'` 으로 올린다 (.project_manager/wiki/status.md)"));
+            }
+            Err(error) => self.out().err_line(&format!("상태표를 견주지 못함 ({}). 종결은 끝났다", problem_text(&error))),
+        }
     }
 
     /// 종결이 끝난 뒤의 일 — 배운 점 맡기기, 나눈 세션 끝내기, 시험 사본과 임시 폴더 지우기. 종결은 이미 끝났으므로 실패는 까닭과 남은 자리의 줄이다.

@@ -23,13 +23,8 @@
 | `{{PROTECTED_PATHS}}` | **`pm_role.local.md`** §보호 영역 (어댑터엔 이 거처를 가리키는 정적 포인터만) | 서브에이전트·PM 이 **건드리면 안 되는 파일/디렉토리**. (예: 운영 한도·안전 상수 config, immutable `raw/` 상태 기록) |
 | `{{USER_GATE_ITEMS}}` | **`pm_role.local.md`**(overlay) | PM 자율 결정 밖 — **사용자 사전 동의가 필요한 행위**. (예: 외부 비가역 행위, 유료 API 대량 호출) |
 
-## 방법론 vs 누적 학습 분리 (ADR-0007)
+## 채운 파일의 자리
 
-- **`pm_playbook.md` = 순수 방법론** (프로젝트 무관: 묶음 진행 절차·회귀 위생·운영 효율 규칙 등).
-  엔진 문서이므로 `pm update` 가 자동 갱신한다 — 직접 도메인 내용을 박지 않는다.
-- **이 프로젝트의 누적 묶음 학습·도메인 사례 → `pm_playbook.local.md`** (인스턴스 소유·manifest 밖·tracked).
-  `pm import` 로 도입하면 이 빈 스텁이 자동 생성된다(재-import 에서도 기존 내용 비파괴 보존).
-
-> ⚠️ **규약 — `agents`/`skills`/`pm_playbook.local` 등 placeholder 를 *fill 하는 순간* 그 파일은
+> ⚠️ **규약 — `agents` 등 placeholder 를 *fill 하는 순간* 그 파일은
 > `engine.manifest` 밖으로 둔다.** 안 그러면 다음 `pm update` 가 무치환 raw overwrite 로 그 fill 을
 > 덮어쓴다. 방법론 본문은 manifest 안(synced)에, 인스턴스가 채운 학습은 manifest 밖(인스턴스 소유)에.

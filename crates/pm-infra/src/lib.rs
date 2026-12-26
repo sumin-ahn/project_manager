@@ -154,7 +154,6 @@ pub mod shell_run;
 pub mod shipped;
 #[cfg(test)]
 mod shipped_collect;
-pub mod skill_inventory;
 pub mod slot_snapshot;
 pub mod slot_resolution;
 pub mod sparse_checkout;

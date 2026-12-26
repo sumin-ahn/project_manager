@@ -251,7 +251,7 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
                 return Err(PmError::Reject(RELATIVE_CWD.into()));
             }
             let given = (!role_cwd.is_empty()).then_some(role_cwd.as_str());
-            let decision = with_ctx(home, cwd, env, out, clock, |ctx| Ok(decide_agent_input(&ctx.home, role, OPENCODE_HARNESS, tier.as_deref(), given, ctx.env)?))?;
+            let decision = with_ctx(home, cwd, env, out, clock, |ctx| Ok(decide_agent_input(&ctx.home, role, OPENCODE_HARNESS, tier.as_deref(), given)?))?;
             out.machine_line(&dumps(&decision.to_json(), JsonLayout::Compact));
             Ok(Exit::Success)
         }

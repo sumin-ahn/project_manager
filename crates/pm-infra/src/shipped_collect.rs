@@ -13,9 +13,9 @@ use pm_core::render_rules::template_copy_bytes;
 use pm_core::sha256::sha256_hex;
 use pm_core::shipped_rules::{
     is_engine_copy, is_template_file, is_under, root_sources, shipped_sources, template_dirs, template_key, template_rel,
-    template_skill_name, uncovered_adapter_files, unknown_placeholders, TEMPLATES_DIR, TEMPLATE_MANIFEST_REL,
+    uncovered_adapter_files, unknown_placeholders, TEMPLATES_DIR, TEMPLATE_MANIFEST_REL,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -181,8 +181,7 @@ fn root_source(entry: &ManifestEntry) -> Option<String> {
 }
 
 /// 판마다 뿌리 원본 행이 소유한 자리의 키를 뿌리 바이트로 만든다(키, 바이트, 뿌리 키의 실행 권한). 추적 판 파일의 소유 행이 뿌리 원본
-/// 행이면(뿌리에 같은 이름이 없어도) 실패한다: 설치 때만 깔리고 갱신에서 빠진다. 스킬 이름표는 추적 키와 만든 키의
-/// 합에서 뽑는다(실행 때 이름표와 같은 규칙).
+/// 행이면(뿌리에 같은 이름이 없어도) 실패한다: 설치 때만 깔리고 갱신에서 빠진다.
 fn derived_template_files(manifests: &[(&str, Vec<ManifestEntry>)], tracked: &TrackedFiles) -> Result<Vec<(String, Vec<u8>, bool)>, CollectError> {
     let mut planned = Vec::new();
     for (dir, entries) in manifests {
@@ -200,21 +199,11 @@ fn derived_template_files(manifests: &[(&str, Vec<ManifestEntry>)], tracked: &Tr
                 if manifest_owner_index(entries, &dest, false) != Some(index) || !is_template_file(&dest) {
                     continue;
                 }
-                planned.push((template_key(dir, &dest), dest, *dir, entry, source_key, bytes, *executable));
+                planned.push((template_key(dir, &dest), dest, entry, bytes, *executable));
             }
         }
     }
-    let keys = tracked.keys().chain(planned.iter().map(|(key, ..)| key));
-    let skill_names: Vec<String> = keys.filter_map(|key| template_skill_name(key)).collect::<BTreeSet<_>>().into_iter().map(str::to_string).collect();
-    planned
-        .iter()
-        .map(|(key, dest, dir, entry, source_key, bytes, executable)| {
-            match template_copy_bytes(entry, dest, source_key, dir, bytes, &skill_names) {
-                Ok(drawn) => Ok((key.clone(), drawn, *executable)),
-                Err(error) => fail(format!("{key}: {error}")),
-            }
-        })
-        .collect()
+    Ok(planned.into_iter().map(|(key, dest, entry, bytes, executable)| (key, template_copy_bytes(entry, &dest, bytes), executable)).collect())
 }
 
 /// 이 프로세스 환경으로 출하 파일을 모으고 확인한다.
@@ -325,6 +314,7 @@ pub(crate) fn write_out(collected: &Collected, out_dir: &Path) -> std::io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use crate::tempdir::TempDir;
 
     /// 작은 출하 저장소 — 판 넷(manifest, 뿌리 문서)과 뿌리 원본 `.gitattributes`, claude_code 의 `@source` 카드 폴더.
@@ -476,21 +466,21 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write("templates/codex/.project_manager/engine.manifest", b".gitattributes\n.project_manager/wiki/role.md\n.agents/skills @render @source=.claude/skills\n.agents/skills/pm-y/SKILL.md @source=templates/codex/.agents/skills/pm-y/SKILL.md\n");
         fixture.write("templates/opencode/.project_manager/engine.manifest", b".gitattributes\n.claude/skills @render\n.opencode/command/pm-x.md @render @source=.claude/skills/pm-x/SKILL.md\n");
-        let card = "`/pm-x` `/pm-y` {{PROJECT_NAME}} [references/operational-details.md](references/operational-details.md)\n";
+        let card = "카드 {{PROJECT_NAME}}\n";
         fixture.write(".claude/skills/pm-x/SKILL.md", card.as_bytes());
         fixture.write(".claude/skills/pm-x/run.sh", b"#!/bin/sh\n");
         fixture.write(".claude/skills/pm-y/SKILL.md", b"root\n");
         fixture.write("templates/codex/.agents/skills/pm-y/SKILL.md", b"codex own\n");
-        fixture.write(".project_manager/wiki/role.md", b"`/pm-x`\n");
+        fixture.write(".project_manager/wiki/role.md", b"role\n");
         fixture.git(&["add", "-A"]);
         fixture.git(&["update-index", "--chmod=+x", ".claude/skills/pm-x/run.sh"]);
         let collected = fixture.collect().unwrap();
         let text = |key: &str| String::from_utf8(collected.contents[&collected.files[key].0].clone()).unwrap();
-        assert_eq!(text("templates/codex/.agents/skills/pm-x/SKILL.md"), card.replace("/pm-x`", "$pm-x`").replace("/pm-y`", "$pm-y`"));
+        assert_eq!(text("templates/codex/.agents/skills/pm-x/SKILL.md"), card);
         assert_eq!(text("templates/codex/.agents/skills/pm-y/SKILL.md"), "codex own\n");
-        assert_eq!(text("templates/codex/.project_manager/wiki/role.md"), "`/pm-x`\n");
+        assert_eq!(text("templates/codex/.project_manager/wiki/role.md"), "role\n");
         assert_eq!(text("templates/opencode/.claude/skills/pm-x/SKILL.md"), card);
-        assert!(text("templates/opencode/.opencode/command/pm-x.md").contains("](../../.claude/skills/pm-x/references/operational-details.md)"));
+        assert!(text("templates/opencode/.opencode/command/pm-x.md").strip_prefix(card).unwrap().contains("$ARGUMENTS"));
         assert!(collected.files["templates/codex/.agents/skills/pm-x/run.sh"].1 && !collected.files["templates/codex/.agents/skills/pm-x/SKILL.md"].1);
         assert!(!collected.files.contains_key("templates/claude_code/.project_manager/wiki/role.md"));
     }

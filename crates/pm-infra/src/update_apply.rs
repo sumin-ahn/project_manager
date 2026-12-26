@@ -48,7 +48,7 @@ fn engine(error: impl Into<EngineError>) -> PmError {
 }
 
 /// 쓰기 단계의 엔진 오류에 대상의 홈 상대 경로를 붙인다 — OS 오류 글은 임시 파일 이름이나 백업 자리만 말해 어느 파일인지 알 수 없다
-/// (`[엔진 오류] OS 오류: 쓰기 실패(.claude/skills/pm-bootstrap/SKILL.md): Permission denied (os error 13) …`). 오류 종류는 그대로다.
+/// (`[엔진 오류] OS 오류: 쓰기 실패(.claude/skills/pm-qa/SKILL.md): Permission denied (os error 13) …`). 오류 종류는 그대로다.
 pub fn about_target(error: impl Into<EngineError>, step: &str, rel: &str) -> PmError {
     let mut error = error.into();
     error.detail = format!("{step} 실패({rel}): {}", error.detail);
@@ -315,7 +315,8 @@ pub(crate) mod tests {
 
     const CONF: &str = "project.name=Acme\nproject.tagline=한 줄\nproject.date=2026-12-10\n";
     const ROLE: &str = ".project_manager/wiki/pm_role.md";
-    const PLAYBOOK: &str = ".project_manager/wiki/pm_playbook.md";
+    const TESTING: &str = ".project_manager/wiki/testing.md";
+    const SKILL: &str = ".claude/skills/pm-qa/SKILL.md";
     const RECEIPT: &str = ".project_manager/install.json";
     const DAY: &str = "2026-12-10";
     /// 다른 프로세스가 잠금을 쥐지 않았을 때 잠금 단계가 깃발을 보는 횟수(되풀이 앞 한 번, 잡은 직후 한 번).
@@ -580,8 +581,8 @@ pub(crate) mod tests {
 
         // 사용자 수정(커밋 안 함)은 N1 과 백업 뒤 덮고, 커밋한 수정은 git 이 되돌릴 수 있어 백업하지 않는다. CRLF 만 다른 파일은 그대로(K5).
         let new_role = home.read(ROLE);
-        let new_playbook = home.read(PLAYBOOK);
-        home.write(PLAYBOOK, b"committed edit\n");
+        let new_testing = home.read(TESTING);
+        home.write(TESTING, b"committed edit\n");
         home.commit();
         home.write(ROLE, b"my edit\n");
         let principles = ".project_manager/wiki/pm_principles.md";
@@ -596,25 +597,26 @@ pub(crate) mod tests {
         let run = home.update();
         assert_eq!(run.exit, Exit::Success, "{}", run.err);
         assert!(run.out.contains(&format!(
-            "→ 사용자가 고친 엔진 소유 파일 2개는 백업한 뒤 출하본으로 덮는다(git 이 추적하고 바뀌지 않은 파일은 git 으로 되돌릴 수 있어 백업하지 않는다):\n    - {ROLE}\n    - {PLAYBOOK}\n"
+            "→ 사용자가 고친 엔진 소유 파일 2개는 백업한 뒤 출하본으로 덮는다(git 이 추적하고 바뀌지 않은 파일은 git 으로 되돌릴 수 있어 백업하지 않는다):\n    - {ROLE}\n    - {TESTING}\n"
         )), "{}", run.out);
         assert!(run.out.contains(&format!("  백업: {ROLE} → .pm_import_backups/{DAY}/{ROLE}\n")), "{}", run.out);
-        assert!(!run.out.contains(&format!("백업: {PLAYBOOK}")) && !run.out.contains(principles));
+        assert!(!run.out.contains(&format!("백업: {TESTING}")) && !run.out.contains(principles));
         assert_eq!(home.read(&format!(".pm_import_backups/{DAY}/{ROLE}")), b"my edit\n");
-        assert_eq!((home.read(ROLE), home.read(PLAYBOOK), home.read(principles)), (new_role.clone(), new_playbook.clone(), crlf.clone()));
+        assert_eq!((home.read(ROLE), home.read(TESTING), home.read(principles)), (new_role.clone(), new_testing.clone(), crlf.clone()));
         assert_eq!(home.read(RECEIPT), receipt, "같은 내용이면 같은 기록 바이트");
         home.commit();
 
         // 기록과 같은 CRLF 파일을 덮을 때 줄 끝을 지킨다(그린 글).
-        home.write(ROLE, &[crlf_of(b"old line\n").as_slice()].concat());
-        home.set_record(ROLE, &content_sha256(b"old line\n"));
+        let new_skill = home.read(SKILL);
+        home.write(SKILL, &[crlf_of(b"old line\n").as_slice()].concat());
+        home.set_record(SKILL, &content_sha256(b"old line\n"));
         let run = home.update();
         assert_eq!(run.exit, Exit::Success, "{}", run.err);
         assert!(!run.out.contains("사용자가 고친"), "{}", run.out);
-        let role = home.read(ROLE);
-        assert_eq!(lf(&role), String::from_utf8(new_role.clone()).unwrap());
-        assert_eq!(role.windows(2).filter(|pair| pair == b"\r\n").count(), role.iter().filter(|byte| **byte == b'\n').count());
-        home.write(ROLE, &new_role);
+        let skill = home.read(SKILL);
+        assert_eq!(lf(&skill), String::from_utf8(new_skill.clone()).unwrap());
+        assert_eq!(skill.windows(2).filter(|pair| pair == b"\r\n").count(), skill.iter().filter(|byte| **byte == b'\n').count());
+        home.write(SKILL, &new_skill);
         home.commit();
 
         // 백업 실패면 아무것도 덮지 않는다.
@@ -675,7 +677,7 @@ pub(crate) mod tests {
 
         // Ctrl+C: 쓰기 전이면 아무것도 바꾸지 않고, 쓰기 중이면 지금 파일까지 쓰고 기록을 쓰지 않는다(130).
         home.write(ROLE, b"one\n");
-        home.write(PLAYBOOK, b"two\n");
+        home.write(TESTING, b"two\n");
         let tree = home.tree();
         let stopped = home.run(UpdateOptions::default(), &|| true);
         assert_eq!(stopped.exit, Exit::Interrupted);
@@ -688,9 +690,9 @@ pub(crate) mod tests {
             calls.get() > LOCK_CHECKS + 2
         });
         assert_eq!(stopped.exit, Exit::Interrupted);
-        assert_eq!((home.read(ROLE), home.read(PLAYBOOK), home.read(RECEIPT)), (new_role.clone(), b"two\n".to_vec(), record_before.clone()));
+        assert_eq!((home.read(ROLE), home.read(TESTING), home.read(RECEIPT)), (new_role.clone(), b"two\n".to_vec(), record_before.clone()));
         assert_eq!(home.update().exit, Exit::Success);
-        assert_eq!(home.read(PLAYBOOK), new_playbook);
+        assert_eq!(home.read(TESTING), new_testing);
         home.commit();
 
         // 임시 파일 자리를 링크·깨진 링크·폴더가 차지하면 따라가지 않고 다음 이름을 쓴다.
@@ -720,8 +722,8 @@ pub(crate) mod tests {
         #[cfg(unix)]
         if !running_as_root() {
             use std::os::unix::fs::PermissionsExt;
-            const SKILL: &str = ".claude/skills/pm-bootstrap/SKILL.md";
-            let skill_dir = home.path(".claude/skills/pm-bootstrap");
+            const SKILL: &str = ".claude/skills/pm-qa/SKILL.md";
+            let skill_dir = home.path(".claude/skills/pm-qa");
             let new_skill = home.read(SKILL);
             home.write(ROLE, b"edit\n");
             home.write(SKILL, b"edit\n");

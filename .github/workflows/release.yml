@@ -1,4 +1,4 @@
-# 릴리즈 태그(`vX.Y.Z`)를 push 하면 깨어나 자산 6개를 만들어 초안 릴리즈에 올린다. 본문을 넣어 공개하는 일은 PM 이 한다(pm-release 스킬).
+# 릴리즈 태그(`vX.Y.Z`)를 push 하면 깨어나 자산 6개를 만들어 초안 릴리즈에 올린다. 본문을 넣어 공개하는 일은 `pm release` 가 한다.
 #   엔진 실행 파일 둘    pm-x86_64-unknown-linux-musl, pm-x86_64-pc-windows-msvc.exe
 #   데스크톱 앱 둘       pm-desktop-linux-x86_64(ubuntu-22.04 에서 빌드), pm-desktop-windows-x86_64.exe
 #   SHA256SUMS           위 네 파일(한 줄씩)

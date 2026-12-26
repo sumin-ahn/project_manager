@@ -32,7 +32,7 @@ const RAW_README: &str = ".project_manager/wiki/raw/README.md";
 fn plan_paths(home: &Path, out: &str) -> Vec<String> {
     let prefix = format!("{}{}", shown(home), std::path::MAIN_SEPARATOR);
     out.lines()
-        .filter(|line| line.starts_with("  [") && !line.starts_with("  [keep]") && !line.starts_with("  [rerender]"))
+        .filter(|line| line.starts_with("  [") && !line.starts_with("  [keep]"))
         .filter_map(|line| line.split_once("] ").map(|(_, rest)| rest.split("  (").next().unwrap_or(rest).trim_end().to_string()))
         .filter_map(|path| path.strip_prefix(&prefix).map(|relpath| relpath.replace('\\', "/")))
         .collect()
@@ -42,15 +42,14 @@ fn as_map(tree: Vec<(String, Vec<u8>)>) -> BTreeMap<String, Vec<u8>> {
     tree.into_iter().collect()
 }
 
-/// add-harness 가 범위 밖에서 바꿔도 되는 자리 — 홈 manifest·설치 기록·백업·잠금·상황판·다시 그린 공유 wiki.
-fn allowed_outside(path: &str, bytes: &[u8], rerendered: &[String]) -> bool {
+/// add-harness 가 범위 밖에서 바꿔도 되는 자리 — 홈 manifest·설치 기록·백업·잠금·상황판.
+fn allowed_outside(path: &str, bytes: &[u8]) -> bool {
     bytes == b"<dir>"
         || path == MANIFEST
         || path == RECEIPT
         || path == ".project_manager/wiki/board.md" // 커밋 뒤 다시 만드는 상황판
         || path.starts_with(".pm_import_backups")
         || path.starts_with(".project_manager/.local")
-        || rerendered.iter().any(|relpath| relpath == path)
 }
 
 /// 거절 — 1, 표준 출력에 계획 없음, 홈 트리 그대로.
@@ -64,14 +63,12 @@ fn refused(lab: &Lab, home: &Path, args: &[&str], needle: &str) -> String {
     run.err
 }
 
-/// claude 홈에 codex: 계획(범위·공유 문서 다시 그리기·manifest 등재 예정)은 아무것도 쓰지 않고, 적용은 범위 안만 쓰며 공유 문서를 백업 뒤
-/// 병기 표기로 그리고, 기록·manifest 구획·신뢰 안내, 다시 하면 다시 그리기·등재 예정 없음, 같은 설정은 계획에 없음, 진입 문서는 그대로,
+/// claude 홈에 codex: 계획(범위·manifest 등재 예정)은 아무것도 쓰지 않고, 적용은 범위 안만 쓰며 있던 문서의 바이트는 그대로이고,
+/// 기록·manifest 구획·신뢰 안내, 다시 하면 등재 예정 없음, 같은 설정은 계획에 없음, 진입 문서는 그대로,
 /// 그 뒤 갱신 왕복.
 /// Python `test_add_harness_codex_onto_claude_host_lays_down_adapter`, `test_add_harness_codex_namespace_invariant_zero_outside`,
 /// `test_add_harness_codex_apply_prints_trust_guidance`, `test_add_harness_extends_the_receipt`, `test_planning_paths_do_not_write_a_receipt`
-/// (add-harness 몫), `test_add_harness_dry_run_lists_shared_doc_rerender`, `test_add_harness_backs_up_shared_docs_before_rerender`,
-/// `test_add_harness_rerender_is_idempotent`, `test_add_harness_does_not_double_backup_copied_shared_doc`,
-/// `test_add_harness_dry_run_preview_subtracts_existing`, `test_add_harness_codex_registers_dual_namespace_added_harness_render`,
+/// (add-harness 몫), `test_add_harness_dry_run_preview_subtracts_existing`, `test_add_harness_codex_registers_dual_namespace_added_harness_render`,
 /// `test_add_harness_codex_seeds_absent_instance_owned_config`(2), `test_add_harness_codex_refresh_quietly_preserves_identical_instance_config`(2),
 /// `test_add_harness_codex_refresh_preserves_agents_md_and_refreshes_agent_cards`, `test_add_harness_records_baseline_only_for_unpreserved_configs`
 /// (R6-03 기록 꼴), R6-06 넘김 `test_add_harness_added_harness_render_survives_pm_update`.
@@ -79,8 +76,7 @@ fn refused(lab: &Lab, home: &Path, args: &[&str], needle: &str) -> String {
 fn codex_onto_claude_home() {
     let lab = Lab::new("ah-codex");
     let home = lab.installed("home", "claude", &["--name", "Live Inst"]);
-    let role_before = read(&home, ".project_manager/wiki/pm_role.md");
-    // 커밋하지 않은 줄이 있어 git 이 되돌릴 수 없는 공유 문서.
+    // 커밋하지 않은 줄이 있는 공유 문서.
     let raw_before = format!("{}\n채택자가 쓴 줄\n", read(&home, RAW_README));
     write(&home, RAW_README, &raw_before);
     let before = snapshot(&home);
@@ -90,7 +86,6 @@ fn codex_onto_claude_home() {
     let planned = plan_paths(&home, &dry.out);
     assert!(planned.contains(&"AGENTS.md".to_string()) && planned.iter().any(|p| p.starts_with(".codex/agents/")) && planned.iter().any(|p| p.starts_with(".agents/skills/")), "{planned:?}");
     assert!(planned.iter().all(|path| in_namespace(path, "codex")), "범위 밖 계획: {planned:?}");
-    assert!(dry.out.contains("  [rerender] .project_manager/wiki/pm_role.md") && dry.out.contains("공유 문서 재렌더"));
     assert!(dry.out.contains("  engine.manifest 추가 하네스 절 등재 예정 (") && dry.out.contains("    + .codex/agents    @render    @target-owned"));
     assert!(dry.out.starts_with(&format!("[pm import add-harness] codex → {}\n  소스: pm ", shown(&home))));
 
@@ -111,19 +106,14 @@ fn codex_onto_claude_home() {
     let block = added_block_paths(&home);
     assert!(block.contains(&".codex/agents".to_string()) && block.contains(&".agents/skills".to_string()), "{block:?}");
     assert!(block.iter().all(|path| path.starts_with(".codex/") || path.starts_with(".agents/")), "{block:?}");
+    // 있던 공유 문서는 고치지도 백업하지도 않는다.
+    assert_eq!(read(&home, RAW_README), raw_before);
     let today = common::today_utc();
-    // 다시 그린 공유 문서 가운데 git 이 추적하지 않는 것(커밋하지 않은 줄이 있는 raw/README.md)은 백업 뒤 바꾸고, 추적·미변경인 것(pm_role.md)은 백업을 건너뛴다.
-    assert_eq!(read(&home, &format!(".pm_import_backups/{today}/{RAW_README}")), raw_before);
-    assert!(!rel(&home, &format!(".pm_import_backups/{today}/.project_manager/wiki/pm_role.md")).exists());
-    assert!(run.out.contains(&format!("  ✓ 공유 문서 1건 백업: {RAW_README}")), "{}", run.out);
-    let role = read(&home, ".project_manager/wiki/pm_role.md");
-    assert!(role != role_before && role.contains("(codex)") && role.contains("(claude)"));
-    assert!(!rel(&home, &format!(".pm_import_backups/{today}/AGENTS.md.1")).exists());
+    assert!(!rel(&home, &format!(".pm_import_backups/{today}")).exists(), "{}", run.out);
     let after = as_map(snapshot(&home));
     let base = as_map(before);
-    let rerendered: Vec<String> = dry.out.lines().filter_map(|line| line.strip_prefix("  [rerender] ").map(str::to_string)).collect();
     for (path, bytes) in &after {
-        if base.get(path) != Some(bytes) && !in_namespace(path, "codex") && !allowed_outside(path, bytes, &rerendered) {
+        if base.get(path) != Some(bytes) && !in_namespace(path, "codex") && !allowed_outside(path, bytes) {
             panic!("범위 밖 파일을 바꿨다: {path}");
         }
     }
@@ -134,7 +124,7 @@ fn codex_onto_claude_home() {
         }
     }
 
-    // 다시: 다시 그리기·등재 예정 없음, manifest 그대로, 같은 설정은 계획에 없고(백업도 없다) 진입 문서는 그대로 두며, 손댄 카드는 다시
+    // 다시: 등재 예정 없음, manifest 그대로, 같은 설정은 계획에 없고(백업도 없다) 진입 문서는 그대로 두며, 손댄 카드는 다시
     // 깔아 손대기 전 바이트로 돌아간다(카드 값의 단일 진실은 local.conf).
     lab.commit(&home);
     write(&home, "AGENTS.md", "LOCAL AGENTS\n");
@@ -153,7 +143,7 @@ fn codex_onto_claude_home() {
     assert!(!again_dry.out.contains("등재 예정"), "{}", again_dry.out);
     let again = lab.pm(&home, &["config", "add-harness", "codex"]);
     assert_eq!(again.code, 0, "{}", again.err);
-    assert!(!again.out.contains("[rerender]") && again.out.lines().any(|line| line == "  [keep] AGENTS.md"));
+    assert!(again.out.lines().any(|line| line == "  [keep] AGENTS.md"));
     assert_eq!(read(&home, MANIFEST), manifest);
     assert_eq!(read(&home, "AGENTS.md"), "LOCAL AGENTS\n");
     let replanned = plan_paths(&home, &again.out);
@@ -168,7 +158,7 @@ fn codex_onto_claude_home() {
         assert!(!rel(&home, &format!(".pm_import_backups/{today}/.codex/{name}")).exists(), "같은 설정을 백업했다: {name}");
     }
 
-    // R6-06 넘김: 갱신 뒤에도 구획과 병기 표기가 남고, 카드에 손으로 박은 모델은 local.conf 값으로 되돌아가며, 두 번째 갱신은 조용하다.
+    // R6-06 넘김: 갱신 뒤에도 구획이 남고, 카드에 손으로 박은 모델은 local.conf 값으로 되돌아가며, 두 번째 갱신은 조용하다.
     lab.commit(&home);
     let card = read(&home, ".codex/agents/developer.toml");
     write(&home, ".codex/agents/developer.toml", &format!("{}\nmodel = \"USER/OVERRIDE\"\n", card.trim_end()));
@@ -177,8 +167,6 @@ fn codex_onto_claude_home() {
     let block = added_block_paths(&home);
     assert!(block.contains(&".codex/agents".to_string()) && block.contains(&".agents/skills".to_string()), "{block:?}");
     assert!(!read(&home, ".codex/agents/developer.toml").contains("USER/OVERRIDE"), "갱신이 카드를 다시 그리지 않았다");
-    let role = read(&home, ".project_manager/wiki/pm_role.md");
-    assert!(role.contains("(claude)") && role.contains("`$pm-bootstrap`(codex)"));
     let settled = snapshot(&home);
     assert_eq!(lab.pm(&home, &["update", "--finish"]).code, 0);
     let skip = |tree: Vec<(String, Vec<u8>)>| tree.into_iter().filter(|(path, _)| !path.starts_with(".project_manager/.local")).collect::<Vec<_>>();
@@ -290,7 +278,6 @@ fn every_host_and_added_pair() {
             let before = as_map(snapshot(&home));
             let run = lab.pm(&home, &["config", "add-harness", added]);
             assert_eq!(run.code, 0, "{base}->{added}: {}\n{}", run.out, run.err);
-            let rerendered: Vec<String> = run.out.lines().filter_map(|line| line.strip_prefix("  [rerender] ").map(str::to_string)).collect();
             let after = as_map(snapshot(&home));
             assert!(before.keys().all(|path| after.contains_key(path)), "{base}->{added}: 파일을 지웠다");
             let manifest_rows = pm_core::manifest_rules::parse_manifest_text(&read(&home, MANIFEST));
@@ -298,7 +285,7 @@ fn every_host_and_added_pair() {
                 pm_infra::shipped::template_manifest(first_dir(added)).unwrap().into_iter().filter(|entry| entry.render).map(|entry| entry.path).collect();
             let owned_by_variant = |path: &str| variant_render.iter().any(|root| path == root || path.starts_with(&format!("{root}/")));
             for (path, bytes) in &after {
-                if before.get(path) != Some(bytes) && !in_namespace(path, added) && !owned_by_variant(path) && !allowed_outside(path, bytes, &rerendered) {
+                if before.get(path) != Some(bytes) && !in_namespace(path, added) && !owned_by_variant(path) && !allowed_outside(path, bytes) {
                     panic!("{base}->{added}: 범위 밖 파일을 바꿨다: {path}");
                 }
             }
@@ -316,41 +303,13 @@ fn every_host_and_added_pair() {
                 }
             }
             assert!(home.join(doc).is_file());
-            // 공유 진입 문서는 codex 와 `/` 표기 독자(opencode·agy)의 쌍에서만 두 표기를 병기하고, 그 밖에서 미리 있던 것은 그대로다.
-            if let Some(doc_before) = before.get(doc) {
-                let doc_after = std::str::from_utf8(&after[doc]).unwrap();
-                let other = if base == "codex" { added } else { base };
-                if [base, added].contains(&"codex") && ["opencode", "agy"].contains(&other) {
-                    assert!(doc_after.contains("`$pm-bootstrap`(codex)") && doc_after.contains(&format!("`/pm-bootstrap`({other})")), "{base}->{added}");
-                } else {
-                    assert_eq!(doc_before, &after[doc], "{base}->{added}: {doc} 를 바꿨다");
-                }
+            // 미리 있던 진입 문서와 공유 wiki 는 바이트가 그대로다.
+            for (path, bytes) in before.iter().filter(|(path, _)| *path == doc || path.starts_with(".project_manager/wiki/") && *path != ".project_manager/wiki/board.md") {
+                assert_eq!(bytes, &after[path], "{base}->{added}: {path} 를 바꿨다");
             }
             // 설치 기록은 정확히 바탕 ∪ 더한 것(등록 순서).
             let expected: Vec<&str> = HARNESSES.iter().copied().filter(|name| *name == base || *name == added).collect();
             assert_eq!(receipt_harnesses(&home), expected, "{base}->{added}");
-            // 다시 그린 생성 산출물은 줄 수가 같고 바뀐 줄은 모두 두 라벨 병기다. 진입 앞붙임이 갈리는 쌍(codex 낌)은 pm_role.md 가 반드시 바뀐다.
-            for path in [RAW_README] {
-                let (Some(old), Some(new)) = (before.get(path), after.get(path)) else { continue };
-                if old == new {
-                    continue;
-                }
-                let (old, new) = (std::str::from_utf8(old).unwrap(), std::str::from_utf8(new).unwrap());
-                assert_eq!(old.lines().count(), new.lines().count(), "{base}->{added}: {path} 줄 수");
-                let changed: Vec<&str> = old.lines().zip(new.lines()).filter(|(a, b)| a != b).map(|(_, b)| b).collect();
-                assert!(!changed.is_empty(), "{base}->{added}: {path}");
-                for line in changed {
-                    assert!(line.contains(&format!("({base}")) || line.contains(&format!("·{base})")), "{base}->{added}: {path}: {line}");
-                    assert!(line.contains(&format!("({added}")) || line.contains(&format!("·{added})")), "{base}->{added}: {path}: {line}");
-                }
-            }
-            let role = ".project_manager/wiki/pm_role.md";
-            if [base, added].contains(&"codex") {
-                assert_ne!(before[role], after[role], "{base}->{added}: {role} 표기가 따라오지 않았다");
-            } else {
-                // claude·opencode 는 진입 앞붙임(`/`)이 같아 공유 wiki 가 그대로다.
-                assert_eq!(before[role], after[role], "{base}->{added}: {role} 를 바꿨다");
-            }
             // manifest 는 뒤에 붙이기만 한다.
             let manifest_before = std::str::from_utf8(&before[MANIFEST]).unwrap();
             assert!(read(&home, MANIFEST).starts_with(manifest_before), "{base}->{added}: manifest 앞부분을 바꿨다");
@@ -499,7 +458,7 @@ fn opencode_added_scope_and_rendering() {
         let text = String::from_utf8_lossy(&bytes);
         assert!(!text.contains("{{PROJECT_NAME}}") && !text.contains("{{OPENCODE_PRO_MODEL}}"), ".opencode/{path}");
     }
-    // claude 홈의 진입 문서는 그대로다(공유 wiki 는 codex 를 이미 더한 홈이라 다시 그려진다. 두 하네스만인 경우는 `every_host_and_added_pair`).
+    // claude 홈의 진입 문서는 그대로다.
     assert_eq!(read(&claude, "CLAUDE.md"), claude_md);
     assert!(!read(&claude, ".opencode/agents/architect.md").contains("{{"), "미리 놓인 토큰 꼴 파일을 그리지 않았다");
     assert!(read(&claude, ".opencode/agents/pm.md").lines().any(|line| line == format!("model: \"{MODEL}\"")));
@@ -581,10 +540,10 @@ fn existing_entry_docs_and_settings_are_kept() {
     assert!(plan_paths(&fresh, &run.out).contains(&"AGENTS.md".to_string()) && read(&fresh, "AGENTS.md").contains("Live Inst"));
 }
 
-/// 거절은 쓰기 전이고 홈 트리 그대로: 모르는 하네스·`all`·`both`(Python 글), git 저장소 아닌 홈, 링크 manifest(홈 밖 파일 그대로), 링크 공유
-/// 문서, manifest 없음, 깨진 설치 기록, 막힌 백업 자리(공유 문서 다시 그리기를 백업할 수 없음). 그리기 누출은 `[중단]` 한 줄.
+/// 거절은 쓰기 전이고 홈 트리 그대로: 모르는 하네스·`all`·`both`(Python 글), git 저장소 아닌 홈, 링크 manifest(홈 밖 파일 그대로),
+/// manifest 없음, 깨진 설치 기록, 막힌 백업 자리(미리 있던 스킬을 백업할 수 없음). 그리기 누출은 `[중단]` 한 줄.
 /// Python `test_add_harness_rejects_both_and_unknown`, `test_pm_config.py::test_add_harness_bad_harness_end_to_end_rc1`,
-/// `test_add_harness_rejects_symlink_manifest_before_copy`, `test_add_harness_rejects_symlinked_shared_doc_before_copy`,
+/// `test_add_harness_rejects_symlink_manifest_before_copy`,
 /// `test_add_harness_render_failure_stops_with_one_line`, `test_add_harness_codex_root_doc_protection_bypasses_broken_backup_root`(쓰기 전 거절로 바꿈),
 /// 설계 8.1 의 11·13·14.
 #[test]
@@ -654,8 +613,8 @@ fn refusals_leave_the_home_unchanged() {
     assert_eq!(again.code, 0, "{}", again.err);
     assert_eq!(receipt_harnesses(&home), ["claude", "codex"]);
     let home = lab.installed("home2", "claude", &[]);
-    // 백업해야 바꿀 수 있는 공유 문서.
-    write(&home, RAW_README, &format!("{}\n채택자가 쓴 줄\n", read(&home, RAW_README)));
+    // 백업해야 바꿀 수 있는, 미리 있던 스킬.
+    write(&home, ".agents/skills/pm-qa/SKILL.md", "채택자가 쓴 줄\n");
 
     write(&home, ".pm_import_backups", "not a directory");
     write(&home, "AGENTS.md", "LOCAL AGENTS\n");
@@ -670,7 +629,6 @@ fn refusals_leave_the_home_unchanged() {
         use std::os::unix::fs::symlink;
         let outside = lab.at("outside");
         write(&outside, "manifest", "ORIGINAL EXTERNAL\n");
-        write(&outside, "role.md", "EXTERNAL ROLE `/pm-bootstrap`\n");
         let manifest_path = rel(&home, MANIFEST);
         let saved = std::fs::read(&manifest_path).unwrap();
         std::fs::remove_file(&manifest_path).unwrap();
@@ -678,12 +636,7 @@ fn refusals_leave_the_home_unchanged() {
         refused(&lab, &home, &["config", "add-harness", "opencode"], "add-harness 거부: engine.manifest 경로가 안전하지 않습니다");
         std::fs::remove_file(&manifest_path).unwrap();
         std::fs::write(&manifest_path, saved).unwrap();
-        let role = rel(&home, ".project_manager/wiki/pm_role.md");
-        std::fs::remove_file(&role).unwrap();
-        symlink(rel(&outside, "role.md"), &role).unwrap();
-        refused(&lab, &home, &["config", "add-harness", "codex"], "오류: ");
         assert_eq!(read(&outside, "manifest"), "ORIGINAL EXTERNAL\n");
-        assert_eq!(read(&outside, "role.md"), "EXTERNAL ROLE `/pm-bootstrap`\n");
         assert!(!home.join(".codex").exists() && !home.join(".opencode").exists());
     }
 }

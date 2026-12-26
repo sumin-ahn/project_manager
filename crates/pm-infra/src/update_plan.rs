@@ -1,5 +1,5 @@
 //! 갱신 계획 (Python `app/update_plan.plan`·`_resolve_engine_sync_plan`, `infra/update_paths` 의 형, R6-01 이 넘긴 `_render_eq_dst`·
-//! `_render_outputs`·`_SKILL_CARD_*`, R6-06 설계 8장 차례 4~8·9장). 쓰기가 없다.
+//! `_render_outputs`, R6-06 설계 8장 차례 4~8·9장). 쓰기가 없다.
 //!
 //! 출하 목록(`shipped::entry_shipping`)의 경로마다 쓰기 전 자리 확인(R6-02 `preflight_render_outputs`, 거절은 모두 모은다) → new 만들기(그릴
 //! 파일은 여기서 모두 그린다) → dest 내용 해시 → 3방향 판정(pm-core `update_rules::judge_shipped`). 엔진 사본 행은 건너뛴다. 출하 파일
@@ -14,14 +14,13 @@ use crate::install_receipt::InstallReceipt;
 use crate::manifest_store::is_board_separated;
 use crate::process::{ChildEnv, SystemClock};
 use crate::render::RenderCtx;
-use crate::shipped::{entry_shipping, notation_templates, render_shipped, template_dirs, EntryShipping, ShippedError, ShippedFile};
-use crate::skill_inventory::installed_skill_entry_names;
+use crate::shipped::{entry_shipping, render_shipped, EntryShipping, ShippedError, ShippedFile};
 use crate::ticket_store::dominant_newline;
 use crate::update_manifest::{load_plan_manifest, PlanManifestError};
 use pm_core::adapter_judgment::content_sha256;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::manifest_rules::{manifest_owner_index, source_root_rel, ManifestEntry, MergedManifest, MANIFEST_SELF_REL};
-use pm_core::render_rules::{draw_for, render_minimal, Draw, DrawKind, RenderError};
+use pm_core::render_rules::{draw_for, Draw, DrawKind, RenderError};
 use pm_core::shipped_record::{entry_kind, EntryKind, ShippedEntry};
 use pm_core::shipped_rules::is_engine_copy;
 use pm_core::update_rules::{
@@ -33,11 +32,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const LF: &str = "\n";
-/// 스킬 카드 경로 `(뿌리)/(이름)/SKILL.md` 의 뿌리(`_SKILL_CARD_ROOTS`)와 파일 이름(`_SKILL_CARD_FILE`).
-const SKILL_CARD_ROOTS: [(&str, &str); 2] = [(".claude", "skills"), (".agents", "skills")];
-const SKILL_CARD_FILE: &str = "SKILL.md";
-const SKILL_CARD_PARTS: usize = 4;
-
 /// 쓸 내용 — 그린 LF 글(새 파일이면 원본 글의 지배 줄 끝, 있던 파일이면 그 파일의 줄 끝으로 쓴다), 또는 출하 바이트 그대로.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NewContent {
@@ -122,12 +116,11 @@ impl UpdatePlan {
     }
 }
 
-/// `plan_files` 의 입력 — 계획 manifest 와 항목별 출하(같은 차례), 항목 경로 → 표기 판, 출하 파일 기록, 홈 manifest 항목(지우기 범위),
+/// `plan_files` 의 입력 — 계획 manifest 와 항목별 출하(같은 차례), 출하 파일 기록, 홈 manifest 항목(지우기 범위),
 /// board 분리 여부, 그리기 conf.
 pub struct PlanInputs<'a> {
     pub manifest: MergedManifest,
     pub shipping: Vec<EntryShipping>,
-    pub notation: BTreeMap<String, Vec<String>>,
     pub records: &'a BTreeMap<String, ShippedEntry>,
     pub home_entries: &'a [ManifestEntry],
     pub board_separated: bool,
@@ -183,46 +176,23 @@ fn drawn(result: Result<String, ShippedError>) -> Result<Drawn, PmError> {
     }
 }
 
-/// 그린 파일의 계획 줄 종류 — 전면은 render, 최소는 호출 표기가 글을 바꾸면 render, 아니면 있음·없음에 따라 update·new.
-fn draw_kind(draw: &Draw, file: &ShippedFile, render: &RenderCtx, exists: bool) -> Result<&'static str, PmError> {
-    let plain = if exists { KIND_UPDATE } else { KIND_NEW };
+/// 계획 줄 종류 — 그린 파일은 render, 복사는 있음·없음에 따라 update·new.
+fn draw_kind(draw: &Draw, exists: bool) -> &'static str {
     match draw.kind {
-        DrawKind::Full => Ok(KIND_RENDER),
-        DrawKind::Copy => Ok(plain),
-        DrawKind::Minimal if draw.notation.is_none() => Ok(plain),
-        DrawKind::Minimal => {
-            let source = file.text().map_err(|error| engine(EngineError::new("실행 오류", error.to_string())))?;
-            let notation_only = Draw { kind: DrawKind::Minimal, notation: draw.notation.clone(), flat_command: None, codex_detail: None };
-            let changed = render_minimal(&source, file.key, &notation_only, render.skill_names).map_err(|error| engine(EngineError::new(error.type_name().to_string(), error.to_string())))?;
-            Ok(if changed != source { KIND_RENDER } else { plain })
-        }
+        DrawKind::Full => KIND_RENDER,
+        DrawKind::Copy if exists => KIND_UPDATE,
+        DrawKind::Copy => KIND_NEW,
     }
-}
-
-/// `_skill_names_after_apply` — 설치된 스킬 이름에 계획이 내는 스킬 카드 이름을 더한다(갱신 뒤의 이름으로 그린다, 정렬·겹침 없음).
-pub fn skill_names_after(installed: Vec<String>, shipping: &[EntryShipping]) -> Vec<String> {
-    let mut names: BTreeSet<String> = installed.into_iter().collect();
-    for shipped in shipping {
-        let EntryShipping::Files(files) = shipped else { continue };
-        for (dest, _) in files {
-            let parts: Vec<&str> = dest.split('/').collect();
-            if parts.len() == SKILL_CARD_PARTS && SKILL_CARD_ROOTS.contains(&(parts[0], parts[1])) && parts[3] == SKILL_CARD_FILE {
-                names.insert(parts[2].to_string());
-            }
-        }
-    }
-    names.into_iter().collect()
 }
 
 /// 출하 파일 하나의 new — 자기 행 manifest 는 계획 manifest 글, 그리지 않는 파일은 출하 바이트.
 fn new_content(manifest: &MergedManifest, entry: &ManifestEntry, dest: &str, file: &ShippedFile, inputs: &PlanInputs, render: &RenderCtx)
     -> Result<Result<(NewContent, Draw), String>, PmError> {
     if dest == MANIFEST_SELF_REL {
-        let draw = Draw { kind: DrawKind::Copy, notation: None, flat_command: None, codex_detail: None };
+        let draw = Draw { kind: DrawKind::Copy, flat_command: false };
         return Ok(Ok((NewContent::Text { text: manifest.text.clone(), new_file_newline: LF }, draw)));
     }
-    let notation = inputs.notation.get(&entry.path.replace('\\', "/")).map(Vec::as_slice);
-    let draw = draw_for(entry, dest, file.is_text(), notation);
+    let draw = draw_for(entry, dest, file.is_text());
     if draw.kind == DrawKind::Copy {
         return Ok(Ok((NewContent::Bytes(*file), draw)));
     }
@@ -346,7 +316,7 @@ pub fn plan_files(root: &DestRoot, render: &RenderCtx, inputs: PlanInputs) -> Re
             let kind = if dest == MANIFEST_SELF_REL {
                 if dest_sha256.is_some() { KIND_UPDATE } else { KIND_NEW }
             } else {
-                draw_kind(&draw, file, render, dest_sha256.is_some())?
+                draw_kind(&draw, dest_sha256.is_some())
             };
             let executable = matches!(new, NewContent::Bytes(_)) && file.executable;
             files.push(PlannedFile { rel: dest.clone(), kind, new, new_sha256, dest_sha256, base, action, per_clone, executable });
@@ -396,8 +366,7 @@ impl From<PmError> for PlanStop {
     }
 }
 
-/// `_resolve_engine_sync_plan` — 홈 manifest 로 계획 manifest 를 고르고(N5·N7 거절), 표기 맥락(설치 기록 하네스), 출하 목록, 갱신 뒤의 스킬
-/// 이름으로 그리는 맥락을 만들어 `plan_files` 를 부른다. 쓰기가 없다. `conf` 는 추론 값 정리 판정이 남긴 값이고 모델 목록 조회 기억은
+/// `_resolve_engine_sync_plan` — 홈 manifest 로 계획 manifest 를 고르고(N5·N7 거절), 출하 목록과 그리는 맥락을 만들어 `plan_files` 를 부른다. 쓰기가 없다. `conf` 는 추론 값 정리 판정이 남긴 값이고 모델 목록 조회 기억은
 /// 부르는 쪽 것을 함께 쓴다.
 pub fn plan_update(
     ctx: &Ctx,
@@ -421,12 +390,10 @@ pub fn plan_update(
         }
     };
     let board_separated = is_board_separated(root.path()).map_err(engine)?;
-    let notation = template_dirs(harnesses).and_then(|dirs| notation_templates(&dirs)).map_err(|error| engine(EngineError::new("실행 오류", error.to_string())))?;
     let shipping = entry_shipping(&manifest.entries, board_separated);
-    let skill_names = skill_names_after(installed_skill_entry_names(&ctx.home).map_err(engine)?, &shipping);
     let listing = ListingCtx { listings: RefCell::new(listings), env: ctx.env, base: &ctx.home.root, clock: Arc::new(SystemClock), interrupt: None };
-    let render = RenderCtx { home_root: root.path(), child_env, listing: &listing, skill_names: &skill_names };
-    let inputs = PlanInputs { manifest, shipping, notation, records: &receipt.shipped, home_entries: &home_entries, board_separated, conf };
+    let render = RenderCtx { home_root: root.path(), child_env, listing: &listing };
+    let inputs = PlanInputs { manifest, shipping, records: &receipt.shipped, home_entries: &home_entries, board_separated, conf };
     Ok(plan_files(root, &render, inputs)?)
 }
 
@@ -454,11 +421,10 @@ mod tests {
         let env = Env::from_pairs(Vec::<(String, String)>::new());
         let listing = ListingCtx { listings: std::cell::RefCell::new(&mut listings), env: &env, base: root, clock: Arc::new(SystemClock), interrupt: None };
         let child_env: ChildEnv = Vec::new();
-        let names = vec!["pm-x".to_string()];
-        let render = RenderCtx { home_root: root, child_env: &child_env, listing: &listing, skill_names: &names };
+        let render = RenderCtx { home_root: root, child_env: &child_env, listing: &listing };
         let manifest = MergedManifest { entries, text: "# m\n".into(), conflicts: Vec::new() };
         let home_entries = manifest.entries.clone();
-        plan_files(&pinned, &render, PlanInputs { manifest, shipping, notation: BTreeMap::new(), records, home_entries: &home_entries, board_separated: false, conf })
+        plan_files(&pinned, &render, PlanInputs { manifest, shipping, records, home_entries: &home_entries, board_separated: false, conf })
     }
 
     fn write(root: &Path, rel: &str, bytes: &[u8]) {

@@ -21,7 +21,7 @@ use crate::harness::watchdog::{
     WatchdogError, WatchdogFailure, WatchdogRun, POLL_INTERVAL_SEC,
 };
 use crate::install_files::{
-    chmod_dest_dir, create_new_nofollow, dest_leaf_kind, ensure_dest_dir, read_dest_bytes, read_dest_text, shown_path,
+    chmod_dest_dir, create_new_nofollow, ensure_dest_dir, read_dest_bytes, read_dest_text, shown_path,
     write_dest_text_keeping_newlines, CopyAction, DestRoot,
 };
 use crate::out::Out;
@@ -37,7 +37,7 @@ use pm_core::exit::EngineError;
 use pm_core::fill_rules::{
     consumption_time_tokens, fill_capable_harnesses, fill_driver, fill_limits_line, fill_prompt, mark_todo_lines, model_choice_lines,
     parse_model_choice, path_order, sed_exclude_relpaths, should_substitute, substitute_text, FillDriver, FillReport, PromptTransport, FILL_DIR,
-    OPENCODE_MODEL_SOURCE_HARNESS, OPENCODE_MODEL_TOKEN, PLAYBOOK_LOCAL_RELPATH, PLAYBOOK_LOCAL_STUB,
+    OPENCODE_MODEL_SOURCE_HARNESS, OPENCODE_MODEL_TOKEN,
 };
 use pm_core::install_rules::{FREE_FORM_TOKENS, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
 use pm_core::manifest_rules::{parse_manifest_text, MANIFEST_SELF_REL};
@@ -51,7 +51,6 @@ use std::sync::Arc;
 const PRIVATE_FILE_MODE: u32 = 0o600;
 const PRIVATE_DIR_MODE: u32 = 0o700;
 /// 스텁 파일 권한(Python 기본 0o666, umask 적용).
-const STUB_FILE_MODE: u32 = 0o666;
 /// 이름 겹침 상한과 무작위 바이트 수(`secrets.token_hex(4)`).
 const PRIVATE_NAME_ATTEMPTS: usize = 100;
 const PRIVATE_NAME_RANDOM_BYTES: usize = 4;
@@ -593,32 +592,7 @@ pub fn list_install_models(root: &Path, child_env: &ChildEnv, ctx: &ListingCtx, 
     }
 }
 
-// ── playbook 스텁·실행 파일 ──
-
-/// 스텁 결과.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StubStatus {
-    Created,
-    Preserved,
-}
-
-/// `ensure_pm_playbook_local_stub` — 스텁 자리에 무엇이든 있으면(끊긴 링크 포함) 보존, 없으면 링크를 거절하며 새로 만든다. 조상이
-/// 링크·파일이거나 만들 수 없으면 엔진 오류다(D9, Python 은 경고 뒤 생략).
-pub fn ensure_playbook_local_stub(dest: &DestRoot) -> Result<StubStatus, EngineError> {
-    if dest_leaf_kind(dest, PLAYBOOK_LOCAL_RELPATH)?.is_some() {
-        return Ok(StubStatus::Preserved);
-    }
-    let parent = PLAYBOOK_LOCAL_RELPATH.rsplit_once('/').map_or("", |(parent, _)| parent);
-    ensure_dest_dir(dest, parent)?;
-    let Some(mut file) = create_new_nofollow(dest.path(), Path::new(PLAYBOOK_LOCAL_RELPATH), STUB_FILE_MODE, false)? else {
-        return Err(engine_error(
-            "OS 오류",
-            format!("{} 가 이미 있다 — 확인 뒤 스텁 자리에 파일이 생겼습니다", py_repr_str(PLAYBOOK_LOCAL_RELPATH)),
-        ));
-    };
-    file.write_all(PLAYBOOK_LOCAL_STUB.as_bytes()).map_err(|error| io_engine_error(&error, Some(&dest_path(dest, PLAYBOOK_LOCAL_RELPATH))))?;
-    Ok(StubStatus::Created)
-}
+// ── 실행 파일 ──
 
 /// `_harness_binary_available(harness)` — 하네스를 띄우는 자리와 같은 실행 파일 찾기(`resolve_executable`, Windows 는 PATHEXT).
 /// 등록 하네스가 아니면 `ValueError`.
@@ -832,7 +806,7 @@ mod tests {
         assert_eq!(home.read("CLAUDE.md"), text);
     }
 
-    /// 네 판 출하 manifest 에서 얻은 제외는 방법론 문서 셋이고(Python `test_sed_exclude_floor_and_canonical_derivation` 를 바꿔 옮김),
+    /// 네 판 출하 manifest 에서 얻은 제외는 방법론 문서 둘이고(Python `test_sed_exclude_floor_and_canonical_derivation` 를 바꿔 옮김),
     /// bare 등재 출하 파일의 운영 토큰은 모두 소유자가 하나다(설치가 건드리지 않거나 소비 시점 소유, Python
     /// `test_bare_registered_tokens_have_a_single_owner` 를 출하 파일 표로 바꿔 옮김).
     #[test]
@@ -844,7 +818,7 @@ mod tests {
             let exclude = sed_exclude_relpaths(&manifest);
             assert_eq!(
                 exclude,
-                [".project_manager/wiki/pm_playbook.md", ".project_manager/wiki/pm_principles.md", ".project_manager/wiki/pm_role.md"]
+                [".project_manager/wiki/pm_principles.md", ".project_manager/wiki/pm_role.md"]
                     .map(String::from)
                     .into(),
                 "{dir}"
@@ -1189,33 +1163,6 @@ mod tests {
         let error = run_auto_fill(&auto_fill(&dest, &home.root, &copied, &env, "codex"), &memory_out().0).unwrap_err();
         assert_eq!(error.kind, "UnsafeDestPathError", "{error:?}");
         assert_eq!(std::fs::read_dir(&outside_dir).unwrap().count(), 0, "밖 폴더에 썼다");
-    }
-
-    /// 스텁 — 없으면 만들고(910바이트), 있으면(끊긴 링크 포함) 보존한다. 조상이 밖 링크면 엔진 오류이고 밖에 만들지 않는다(D9,
-    /// Python `test_playbook_stub_does_not_follow_a_swapped_ancestor` 를 바꿔 옮김).
-    #[test]
-    fn playbook_stub_created_preserved_or_refused() {
-        let (home, _) = Home::new(&[]);
-        let dest = home.pin();
-        assert_eq!(ensure_playbook_local_stub(&dest).unwrap(), StubStatus::Created);
-        assert_eq!(home.read(PLAYBOOK_LOCAL_RELPATH), PLAYBOOK_LOCAL_STUB);
-        home.write(PLAYBOOK_LOCAL_RELPATH, "mine\n");
-        assert_eq!(ensure_playbook_local_stub(&dest).unwrap(), StubStatus::Preserved);
-        assert_eq!(home.read(PLAYBOOK_LOCAL_RELPATH), "mine\n");
-        #[cfg(unix)]
-        {
-            std::fs::remove_file(home.path(PLAYBOOK_LOCAL_RELPATH)).unwrap();
-            std::os::unix::fs::symlink(home.root.join("missing"), home.path(PLAYBOOK_LOCAL_RELPATH)).unwrap();
-            assert_eq!(ensure_playbook_local_stub(&dest).unwrap(), StubStatus::Preserved);
-            let (home, _) = Home::new(&[]);
-            let outside_wiki = home.outside.parent().unwrap().join("outside_wiki");
-            std::fs::create_dir(&outside_wiki).unwrap();
-            std::fs::create_dir_all(home.path(".project_manager")).unwrap();
-            std::os::unix::fs::symlink(&outside_wiki, home.path(".project_manager/wiki")).unwrap();
-            let error = ensure_playbook_local_stub(&home.pin()).unwrap_err();
-            assert_eq!(error.kind, "UnsafeDestPathError", "{error:?}");
-            assert_eq!(std::fs::read_dir(&outside_wiki).unwrap().count(), 0);
-        }
     }
 
     fn completed(returncode: i32, stdout: &str, stderr: &str) -> Result<Completed, WatchdogError> {

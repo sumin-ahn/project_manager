@@ -1,5 +1,5 @@
 //! 쓰기 실패의 오류 줄에 대상 경로가 든다(R6-06 수정 F-004, Unix 만: 폴더 쓰기 권한으로 실패를 만든다). 기록과 같은 옛 `SKILL.md` 를 둔
-//! 홈에서 그 폴더를 읽기·실행만 되게 바꾸면 갱신은 1 로 끝나고 표준 오류에 `.claude/skills/pm-bootstrap/SKILL.md` 가 들며, 기록은 그대로이고
+//! 홈에서 그 폴더를 읽기·실행만 되게 바꾸면 갱신은 1 로 끝나고 표준 오류에 `.claude/skills/pm-qa/SKILL.md` 가 들며, 기록은 그대로이고
 //! 임시 파일이 남지 않는다.
 #![cfg(unix)]
 
@@ -11,7 +11,7 @@ use pm_core::shipped_record::{apply_receipt_patch, render_install_receipt, Recei
 use pm_pycompat::pyjson::loads;
 use std::os::unix::fs::PermissionsExt;
 
-const SKILL: &str = ".claude/skills/pm-bootstrap/SKILL.md";
+const SKILL: &str = ".claude/skills/pm-qa/SKILL.md";
 const READ_ONLY_DIR: u32 = 0o555;
 const WRITABLE_DIR: u32 = 0o755;
 const TEMP_TAIL: &str = ".pm-update.tmp";
@@ -34,7 +34,7 @@ fn write_failure_names_the_target_path() {
     write(&home.path(RECEIPT), render_install_receipt(&document).as_bytes());
     let receipt = home.read(RECEIPT);
 
-    let folder = home.path(".claude/skills/pm-bootstrap");
+    let folder = home.path(".claude/skills/pm-qa");
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(READ_ONLY_DIR)).unwrap();
     let run = home.pm(&["update", "--finish"]);
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(WRITABLE_DIR)).unwrap();

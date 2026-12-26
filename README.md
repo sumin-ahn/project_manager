@@ -76,7 +76,7 @@ repo 안 PM 홈은 다섯 가지 부품으로 구성된다. 모두 도메인과 
 
 ```mermaid
 flowchart TB
-    Skills["PM 스킬<br/>bootstrap · claim · finish · handoff"]
+    Skills["pm 명령<br/>다음 할 일 · 맡기기 · 합치기 · 인계"]
     PM["역할 분리<br/>PM · researcher · architect<br/>developer · code-reviewer"]
     Board["Ticket 보드<br/>할 일 · 소유 · 의존성 · 상태"]
     Wiki["문서 위키<br/>architecture · domain · ADR · log"]
@@ -92,15 +92,15 @@ flowchart TB
 
 ## 빠른 시작
 
-도입이 끝난 프로젝트에서 사용자가 기억할 명령은 두 개다. 세션을 열 때 `/pm-bootstrap --task <task>`,
-넘길 때 `/pm-handoff`. 그 사이의 ticket 발행, claim, slot 대여, 위임, 검토, finish 는 PM 에게
-자연어로 말하면 된다.
+도입이 끝난 프로젝트에서 사용자가 기억할 것은 입구 `/pm` 하나다. 세션을 열 때
+`/pm bootstrap --task <task>`(Codex 는 `$pm bootstrap --task <task>`)를 부른다. 그 밖의 일은 PM 에게
+말로 시킨다. 넘길 때는 "인계해 줘" 라고 말한다.
 
 | 순간 | 사용자가 하는 일 |
 |---|---|
-| 세션 시작 | `/pm-bootstrap --task <task>` 로 그 작업 흐름을 열고 현재 상태와 다음 선택지를 받는다. |
+| 세션 시작 | `/pm bootstrap --task <task>` 로 그 작업 흐름을 열고 현재 상태와 다음 선택지를 받는다. |
 | 작업 중 | "티켓 만들어줘", "4번 slot 받아줘", "developer 에게 맡기고 검토해줘"처럼 말한다. |
-| 세션 교대 | `/pm-handoff` 로 다음 세션이 이어받을 기록을 남긴다. |
+| 세션 교대 | "인계해 줘" 라고 말하면 다음 세션이 이어받을 기록을 남긴다. |
 
 ### 1. 세션 열고 부트스트랩하기
 
@@ -108,11 +108,11 @@ flowchart TB
 작업 이름(task)을 준다. 처음 쓰는 이름이면 새로 만든다:
 
 ```text
-/pm-bootstrap --task <task>
+/pm bootstrap --task <task>
 ```
 
 그러면 PM 세션이 board, git, 최근 log, 남은 작업을 읽고 다음 선택지를 제안한다.
-사람이 `pm board` 플래그나 slot 명령을 외울 필요는 없다. 반복 절차는 PM 스킬과 엔진이 감싼다.
+사람이 `pm board` 플래그나 slot 명령을 외울 필요는 없다. `pm` 이 지금 할 수 있는 일과 명령을 보이고, 막을 것은 막는다.
 
 ### 2. 자연어로 일 시키기
 
@@ -132,11 +132,8 @@ PM 은 ticket 을 발행하고, 필요하면 설계 spike 나 ADR 로 결정을 
 ### 3. 다음 세션에 넘기기
 
 ```text
-/pm-handoff
+인계해 줘. 다음 세션은 T-0005 부터 하면 돼.
 ```
-
-이 사용자 메시지가 핸드오프의 명시 지시다. 스킬은 메시지에서 승인된 task/slot 대상값을 backbone의
-`--user-ack <값>`으로 그대로 전달하며, 세션이 승인값을 만들거나 자동 부착하지 않는다.
 
 세션을 마칠 때는 다음 세션이 이어받을 산출물, 결정, 남은 작업, 테스트와 git 상태가 파일로
 남는다. 프레임워크를 처음 넣는 절차는 아래 [도입과 엔진 관리](#도입과-엔진-관리)에 분리했다.
@@ -153,7 +150,7 @@ PM 은 ticket 을 발행하고, 필요하면 설계 spike 나 ADR 로 결정을 
 ```mermaid
 flowchart TB
     Start["세션 시작<br/>claude / opencode / codex / agy"]
-    Boot["/pm-bootstrap<br/>board · git · log · 남은 작업"]
+    Boot["pm bootstrap<br/>board · git · log · 남은 작업"]
     Pick["다음 작업 선택<br/>open ticket · 사용자 요청"]
     Claim["claim<br/>한 세션이 소유"]
     Plan["PM 계획<br/>DoD · touches · 위임 경계"]
@@ -164,7 +161,7 @@ flowchart TB
     Capture["지식 채록<br/>domain capture · ADR · log"]
     Finish["finish / qa<br/>테스트 · lint · ticket done"]
     Continue{"계속 진행?"}
-    Handoff["/pm-handoff<br/>다음 세션이 이어받을 기록"]
+    Handoff["pm handoff<br/>다음 세션이 이어받을 기록"]
 
     Start --> Boot --> Pick --> Claim --> Plan --> Research --> Dev --> Review
     Review --> Fix --> Capture --> Finish --> Continue
@@ -193,16 +190,16 @@ flowchart TB
 
 이 프레임워크의 핵심 가치는 "긴 대화를 오래 붙잡는 것"이 아니라, 어느 세션이 끝나도 다음
 세션이 같은 작업을 이어받을 수 있게 만드는 것이다. PM 세션은 진행 중인 판단을 대화 안에만
-두지 않고, board, wiki, log, per-slot state 에 나눠 남긴다. 다음 세션은 `/pm-bootstrap` 으로
+두지 않고, board, wiki, log, 할 일 목록에 나눠 남긴다. 다음 세션은 `pm bootstrap` 으로
 그 파일들을 다시 읽고 현재 작업 상태를 복원한다.
 
 ```mermaid
 flowchart TB
     Work["작업 중<br/>ticket · 코드 · 결정 · 새로 배운 지식"]
     Capture["상태 채록<br/>ticket 상태 · domain · ADR · status"]
-    Handoff["/pm-handoff<br/>다음 세션용 요약 생성"]
-    Files["세션 밖 지속 파일<br/>board · wiki · log · pm_state"]
-    Boot["/pm-bootstrap<br/>board/git/log/남은 작업 로드"]
+    Handoff["pm handoff<br/>다음 세션용 요약 생성"]
+    Files["세션 밖 지속 파일<br/>board · wiki · log · 할 일 목록"]
+    Boot["pm bootstrap<br/>board/git/log/남은 작업 로드"]
     Next["다음 PM 세션<br/>이어 할 ticket 선택"]
 
     Work --> Capture --> Handoff --> Files
@@ -213,17 +210,17 @@ flowchart TB
 핸드오프와 부트스트랩은 서로 맞물린다. 앞 세션이 판단에 필요한 근거를 남기면, 다음 세션은 기억이나
 긴 대화 요약이 아니라 저장된 현재 상태에서 시작한다.
 
-| `/pm-handoff` 가 남기는 것 | `/pm-bootstrap` 이 인계받는 것 |
+| `pm handoff` 가 남기는 것 | `pm bootstrap` 이 인계받는 것 |
 |---|---|
 | 이번 세션 산출물과 완료·진행·막힌 ticket | board 의 open·claimed·blocked·done 상태 |
-| 남은 작업과 권장 다음 액션 | pm_state 와 마지막 handoff 의 남은 작업 |
+| 남은 작업과 권장 다음 액션 | 할 일 목록과 마지막 handoff 의 남은 작업 |
 | 결정 근거, 사용자 판단, domain·ADR 갱신점 | AGENTS/CLAUDE, pm_role, architecture 의 운영·설계 기준 |
 | 바뀐 슬롯의 검증 상태, lint, branch, dirty, 최근 commit | git 상태와 슬롯별 검증 방법·최근 회귀 기록 상태 |
 | 다음 세션용 인계 요약 | 현재 요약, 후보 작업, 사용자에게 물을 결정 |
 
-사람은 시작과 교대 명령만 호출한다. 그 사이에는 "티켓 잡아줘", "developer 에게 맡겨줘",
-"reviewer 로 검토해줘", "domain 에 남겨줘"처럼 요청하면 스킬과 엔진이 의존성 검사, claim,
-위임 프롬프트, 테스트, 완료 기록과 지식 채록을 실행한다.
+사람은 시작만 명령으로 부른다. 그 뒤에는 "티켓 잡아줘", "developer 에게 맡겨줘",
+"reviewer 로 검토해줘", "domain 에 남겨줘"처럼 요청한다. `pm` 이 지금 할 수 있는 일과 명령을
+보이고, 막을 것은 막는다.
 
 그래서 작업의 단위는 "한 대화"가 아니라 "파일에 남은 ticket 과 인계 상태"가 된다. Claude Code,
 opencode, codex, agy 중 어느 하네스로 다음 세션을 열어도 같은 board/wiki/log 를 읽기 때문에 이어받는
@@ -350,7 +347,7 @@ slot 을 새로 만드는 것은 코드 checkout 을 추가하는 물리 작업�
 이후 그 세션의 작업 위치와 보드 조작 귀속은 그 task 가 빌린 slot 으로 잡힌다:
 
 ```text
-/pm-bootstrap --task doc
+/pm bootstrap --task doc
 ```
 
 코드를 읽기만 할 기준면이 필요하면 readonly slot 을 만든다. readonly slot 은 detached HEAD 이고,
@@ -409,7 +406,7 @@ flowchart TB
 - **공유하는 것**: board 의 ticket 상태와 wiki 의 domain·ADR·log. 코드는 배타 work slot 에서
   수정하고, 여러 세션이 함께 읽을 기준면에는 readonly slot 을 쓴다.
 - **범위를 넓힐 때**: "내 것 전체를 보여줘", "doc task 만 보여줘", "다른 사용자까지 보여줘"라고
-  PM 에게 요청한다. 세션 정체성은 `/pm-bootstrap --task doc` 처럼 task 이름으로 준다.
+  PM 에게 요청한다. 세션 정체성은 `/pm bootstrap --task doc` 처럼 task 이름으로 준다.
 - **신뢰할 수 있는 시점**: 부트스트랩이 fetch 실패 경고를 내면 보드 숫자를 최신 원격
   상태로 단정하지 않는다.
 
@@ -452,7 +449,7 @@ flowchart LR
 ## 운영 레퍼런스
 
 일상 사용자는 이 절의 명령을 외울 필요가 없다. 초기 도입과 엔진 갱신은 관리자 또는 PM 에게
-맡기고, 평소에는 `/pm-bootstrap --task <task>`, 자연어 요청, `/pm-handoff` 흐름만 사용하면 된다.
+맡기고, 평소에는 `/pm bootstrap --task <task>` 로 열고 나머지는 말로 시키면 된다.
 
 ### 도입과 엔진 관리
 
@@ -738,20 +735,20 @@ opencode 는 `.opencode/agents/<역할>.md`, codex 는 `.codex/agents/<역할>.t
 <프로젝트 루트>/
 ├── (진입 문서)                 # claude_code: CLAUDE.md · opencode/codex/agy: AGENTS.md
 ├── .project_manager/           # 공유 엔진 (숨김 — ls -a)
-│   ├── bin/                    #   엔진 실행 파일 pm (pm board · pm domain · pm finish …)
 │   └── wiki/                   # 문서 위키
 │       ├── architecture.md     #   현재 아키텍처의 단일 진실
 │       ├── status.md           #   활성 모듈 매트릭스
 │       ├── domain/             #   살아있는 지식 레이어 (covers 로 코드 추적)
 │       ├── decisions/          #   ADR — 결정과 근거
-│       ├── pm_role.md · pm_state.md · pm_playbook.md   # PM 운영 매뉴얼과 인계 상태
+│       ├── pm_role.md          #   PM 의 역할과 판단 기준
+│       ├── roles/ · testing.md #   역할마다의 판단 기준 · 시험하는 법
 │       ├── log/                #   작업 일지 — current.md + archive/
 │       ├── tickets/            #   open/ claimed/ blocked/ done/ + _template
 │       └── specs/ · ideas/ · raw/                       # 사양 · 아이디어 · 상태 기록
 └── (어댑터층)                  # claude_code: .claude/ · opencode: .opencode/ · codex: .codex/·.agents/ · agy: .agents/ + 진입 문서
 ```
 
-어댑터층은 그 하니스의 에이전트와 skill 정의, 진입 문서다. 세부는
+어댑터층은 그 하니스의 훅 설정과 입구, 진입 문서다. 세부는
 [`templates/claude_code/README.md`](templates/claude_code/README.md),
 [`templates/opencode/README.md`](templates/opencode/README.md),
 [`templates/codex/README.md`](templates/codex/README.md),
@@ -766,7 +763,7 @@ opencode 는 `.opencode/agents/<역할>.md`, codex 는 `.codex/agents/<역할>.t
 | multi-repo 운용 | [`docs/multi-repo.md`](docs/multi-repo.md) |
 | 에이전트용 채택 가이드 | [`ADOPT.md`](ADOPT.md) |
 | 에이전트 진입점 | [`CLAUDE.md`](CLAUDE.md) · `AGENTS.md` |
-| PM 운영 매뉴얼 | `.project_manager/wiki/pm_role.md` · `pm_state.md` · `pm_playbook.md` |
+| PM 의 판단 기준 | `.project_manager/wiki/pm_role.md` |
 | 하니스별 어댑터 세부 | [`templates/claude_code/`](templates/claude_code/README.md) · [`templates/opencode/`](templates/opencode/README.md) · [`templates/codex/`](templates/codex/README.md) · [`templates/agy/`](templates/agy/README.md) |
 
 ---
@@ -777,7 +774,7 @@ opencode 는 `.opencode/agents/<역할>.md`, codex 는 `.codex/agents/<역할>.t
 - 문서 위키 — Andrej Karpathy 의 LLM Wiki 패턴을 계승하되, 정적 지식 베이스가 아니라
   ticket 을 따라 자라는 운영 계층으로 바꿨다.
 - 역할 분리 — 만든 주체가 검토하지 않는다(generate ≠ evaluate).
-- PM 스킬 — Junu Jeon 의 "How to Ride Your Horse" SDLC skill chain 에서 영감을 받았다.
+- PM 의 절차 — Junu Jeon 의 "How to Ride Your Horse" SDLC skill chain 에서 영감을 받았다.
   자동화 장치가 아니라 각 단계를 명시적으로 밟게 하는 장치다.
 
 실전 멀티-에이전트 프로젝트에서 검증하며 발전시키는 운영 프레임워크다. 팀과 프로젝트마다 필요한

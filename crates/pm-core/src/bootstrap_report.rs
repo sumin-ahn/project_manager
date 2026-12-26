@@ -647,10 +647,10 @@ pub fn switched_notice(names: &[String]) -> String {
     format!("[task 전환] 이 세션이 열어 둔 task {} 의 열림 기록을 닫았다. 그 task 의 핸드오프 기록은 남지 않았다.", names.join(", "))
 }
 
-/// 보관된 task 이름의 거절 글. `archives` 는 보관 폴더 이름들, `skill_prefix` 는 하네스의 스킬 표기.
-pub fn archived_refusal(task: &str, archives: &[String], skill_prefix: &str) -> String {
+/// 보관된 task 이름의 거절 글. `archives` 는 보관 폴더 이름들.
+pub fn archived_refusal(task: &str, archives: &[String]) -> String {
     format!(
-        "[중단] task {} 은(는) 종료 archive로 보관되어 있어 새 task로 만들지 않습니다 ({}).\n  → `pm config task reopen {task}` (복수 후보면 `--archive <basename>` 추가) 후 `{skill_prefix}pm-bootstrap --task {task}` 로 재진입하세요.",
+        "[중단] task {} 은(는) 종료 archive로 보관되어 있어 새 task로 만들지 않습니다 ({}).\n  → `pm config task reopen {task}` (복수 후보면 `--archive <basename>` 추가) 후 `pm bootstrap --task {task}` 로 다시 연다.",
         py_repr_str(task),
         archives.join(", ")
     )
@@ -754,7 +754,7 @@ mod tests {
         let notice = force_handover_notice("t1", "2026-12-11T00:00:00+00:00", &handover);
         assert!(notice.starts_with("[강제 인계] task 't1' 의 열린 기록(task 시작: 2026-12-11T00:00:00+00:00)을 이어받습니다"));
         assert_eq!(notice.lines().count(), 6);
-        assert!(archived_refusal("t2", &["t2-20261211".into()], "$").ends_with("`$pm-bootstrap --task t2` 로 재진입하세요."));
+        assert!(archived_refusal("t2", &["t2-20261211".into()]).ends_with("`pm bootstrap --task t2` 로 다시 연다."));
     }
 
     /// lint 결과 — 해석되지 않는 출력은 엔진 오류(Python `check error (unparsed)`), 막힘 경고 끝 줄은 `pm` 표기.

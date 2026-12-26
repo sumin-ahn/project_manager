@@ -10,16 +10,18 @@ const INDEX: &str = ".project_manager/wiki/decisions/README.md";
 const ROADMAP: &str = ".project_manager/wiki/roadmap.md";
 const SPIKES: &str = ".project_manager/wiki/raw/spikes";
 /// 스킬, 역할 카드, 운영 문서, 진입 문서.
-const EMPTIED: [&str; 11] = [
+const EMPTIED: [&str; 13] = [
     "CLAUDE.md",
     "AGENTS.md",
-    ".claude/skills/pm-handoff/SKILL.md",
-    ".claude/skills/pm-adr/SKILL.md",
-    ".claude/skills/spike-new/SKILL.md",
+    ".claude/skills/pm/SKILL.md",
+    ".claude/skills/pm-qa/SKILL.md",
+    ".project_manager/wiki/roles/architect.md",
     ".project_manager/wiki/roles/developer.md",
     ".project_manager/wiki/roles/code-reviewer.md",
+    ".project_manager/wiki/roles/qa.md",
+    ".project_manager/wiki/roles/researcher.md",
+    ".project_manager/wiki/testing.md",
     ".project_manager/wiki/pm_role.md",
-    ".project_manager/wiki/pm_playbook.md",
     ".project_manager/wiki/pm_principles.md",
     ".project_manager/wiki/architecture.md",
 ];

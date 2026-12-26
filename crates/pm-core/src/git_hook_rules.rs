@@ -205,8 +205,8 @@ pub enum HookStatusLine {
     Current,
 }
 
-/// `repo protected <이름>` 보기의 셋째 줄(과 안내 줄). `bootstrap_entry` 는 `/pm-bootstrap`·`$pm-bootstrap`.
-pub fn hook_status_lines(state: HookStatusLine, folder: &str, repo: &str, bootstrap_entry: &str) -> Vec<String> {
+/// `repo protected <이름>` 보기의 셋째 줄(과 안내 줄).
+pub fn hook_status_lines(state: HookStatusLine, folder: &str, repo: &str) -> Vec<String> {
     match state {
         HookStatusLine::Absent => vec![
             format!("  훅: {folder} → (미설치) ⚠ 이 clone 엔 보호 훅이 아직 없다"),
@@ -214,7 +214,7 @@ pub fn hook_status_lines(state: HookStatusLine, folder: &str, repo: &str, bootst
         ],
         HookStatusLine::Different => vec![
             format!("  훅: {folder} → ⚠ 훅 파일이 지금 pm 이 쓸 내용과 다르다"),
-            format!("    → 일치시키려면:  pm config repo add {repo}   (또는 `{bootstrap_entry}` 이 세션 시작에 자동으로 일치시킴)"),
+            format!("    → 일치시키려면:  pm config repo add {repo}   (또는 `pm bootstrap` 이 세션을 시작할 때 맞춘다)"),
         ],
         HookStatusLine::Unwired => vec![
             format!(
@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(refuse_env_list(128), "[pm 보호 가드] git 저장소 지시 변수 목록을 얻지 못해 거부(git rev-parse --local-env-vars rc=128).");
         assert_eq!(refuse_protected_commit("main").len(), 8);
         assert_eq!(refuse_branchless_commit().len(), 4);
-        assert_eq!(hook_status_lines(HookStatusLine::Absent, "/f", "code", "/pm-bootstrap").len(), 2);
-        assert_eq!(hook_status_lines(HookStatusLine::Current, "/f", "code", "/pm-bootstrap"), ["  훅: /f → ✓ 일치 (훅 파일·hooksPath 등록)"]);
+        assert_eq!(hook_status_lines(HookStatusLine::Absent, "/f", "code").len(), 2);
+        assert_eq!(hook_status_lines(HookStatusLine::Current, "/f", "code"), ["  훅: /f → ✓ 일치 (훅 파일·hooksPath 등록)"]);
     }
 }

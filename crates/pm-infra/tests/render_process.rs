@@ -111,8 +111,7 @@ fn render_researcher(home: &Path, child_env: &ChildEnv, operational: &[(&str, &s
     let mut listings = ModelListings::new();
     let env = Env::from_pairs(Vec::<(String, String)>::new());
     let listing = ListingCtx { listings: std::cell::RefCell::new(&mut listings), env: &env, base: home, clock: Arc::new(SystemClock), interrupt: None };
-    let skills: Vec<String> = Vec::new();
-    let ctx = RenderCtx { home_root: home, child_env, listing: &listing, skill_names: &skills };
+    let ctx = RenderCtx { home_root: home, child_env, listing: &listing };
     let mut operational_values = pairs(&[("PROJECT_NAME", "Acme")]);
     operational_values.extend(pairs(operational));
     let empty: Vec<String> = empty_keys.iter().map(|key| key.to_string()).collect();
@@ -120,11 +119,9 @@ fn render_researcher(home: &Path, child_env: &ChildEnv, operational: &[(&str, &s
     let input = RenderInput {
         operational: &operational_values,
         empty_keys: &empty,
-        template_dirs: None,
         source: None,
         delegate_harness: &harness,
         card_path: Some(RESEARCHER_CARD),
-        skill_names: &skills,
         check_reasoning: true,
     };
     let text = shipped::file(RESEARCHER_KEY).expect("넣은 researcher 카드").text().unwrap();
@@ -234,8 +231,7 @@ fn plan_cards(home: &Path, child_env: &ChildEnv) -> Result<Vec<pm_infra::install
     let mut listings = ModelListings::new();
     let env = Env::from_pairs(Vec::<(String, String)>::new());
     let listing = ListingCtx { listings: std::cell::RefCell::new(&mut listings), env: &env, base: home, clock: Arc::new(SystemClock), interrupt: None };
-    let skills: Vec<String> = Vec::new();
-    let ctx = RenderCtx { home_root: home, child_env, listing: &listing, skill_names: &skills };
+    let ctx = RenderCtx { home_root: home, child_env, listing: &listing };
     let conf = pairs(&[
         ("project.name", "Acme"),
         ("delegate.researcher.harness", "opencode"),

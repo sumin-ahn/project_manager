@@ -196,6 +196,16 @@ impl<'a> Integration<'a> {
         Ok(Some(commit.to_string()))
     }
 
+    /// 묶음의 끝 `mine` 을 합친 커밋이 바꾼 파일. 그 커밋이 아니면(사용자가 손으로 합쳤거나 첫 커밋) None 이다. 앞과 견주면 남의 파일이 나온다.
+    pub fn merged_files(&self, merged: &str, mine: &str) -> Result<Option<Vec<String>>, PmError> {
+        let git = self.git();
+        if git.rev(&format!("{merged}^2"))?.as_deref() != Some(mine) {
+            return Ok(None);
+        }
+        let listed = git.text(None, &["diff-tree", "-r", "-z", "--name-only", "--no-renames", &format!("{merged}^1"), merged])?;
+        Ok(Some(listed.split('\0').filter(|file| !file.is_empty()).map(str::to_string).collect()))
+    }
+
     /// 통합 브랜치로 올린다. 저장소가 건 push 훅이 오래 돌 수 있어 시간 제한을 두지 않는다.
     pub fn send(&self, commit: &str) -> Result<Pushed, PmError> {
         let Some(up) = &self.up else { return Ok(Pushed::Accepted) };

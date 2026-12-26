@@ -16,7 +16,7 @@ use pm_infra::env::Env;
 use pm_infra::harness::contract::{ListingCtx, ModelListings};
 use pm_infra::harness::watchdog::{Completed, TimeoutAxis, WatchdogError, WatchdogFailure};
 use pm_infra::install_files::DestRoot;
-use pm_infra::install_fill::{self, AutoFill, FillOutcome, ModelPath, ModelPrompt, StubStatus};
+use pm_infra::install_fill::{self, AutoFill, FillOutcome, ModelPath, ModelPrompt};
 use pm_infra::install_render::{self, RenderRun};
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::process::{ChildEnv, LaunchError, SystemClock};
@@ -32,8 +32,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 const FIXTURE: &str = include_str!("fixtures/fill_cases.hex");
-const BUNDLES: [&str; 18] = [
-    "exclude", "subst_map", "subst", "mark", "scan", "model", "render", "stub", "prompt", "argv", "optin", "fillharness", "choice", "limits",
+const BUNDLES: [&str; 17] = [
+    "exclude", "subst_map", "subst", "mark", "scan", "model", "render", "prompt", "argv", "optin", "fillharness", "choice", "limits",
     "runner", "advisory", "result", "notice",
 ];
 const MANIFEST_REL: &str = ".project_manager/engine.manifest";
@@ -371,39 +371,19 @@ fn render_row(row: &Row) -> JValue {
     scratch.write(MANIFEST_REL, text(row, 1).as_bytes());
     let rels = scratch.write_files(&row.args[0]);
     let subs = subs_of(&row.args[2]);
-    let notation: BTreeMap<String, Vec<String>> =
-        items(&row.args[3]).iter().map(|pair| (items(pair)[0].as_str().unwrap().to_string(), texts(&items(pair)[1]))).collect();
-    let fallback = texts(&row.args[4]);
-    let skill_names = texts(&row.args[5]);
     let mut listings = ModelListings::new();
     let env = Env::from_pairs(Vec::<(String, String)>::new());
     let home_root = scratch.0.join("home");
     let listing = ListingCtx { listings: RefCell::new(&mut listings), env: &env, base: &home_root, clock: Arc::new(SystemClock), interrupt: None };
     let child_env: ChildEnv = Vec::new();
-    let ctx = RenderCtx { home_root: &home_root, child_env: &child_env, listing: &listing, skill_names: &skill_names };
+    let ctx = RenderCtx { home_root: &home_root, child_env: &child_env, listing: &listing };
     let dest = scratch.pin();
     let subs = borrowed(&subs);
-    let run = RenderRun { ctx: &ctx, dest: &dest, subs: &subs, copied: &rels, notation: &notation, fallback: &fallback, conf: &[] };
-    let (out, stdout, stderr) = memory_out();
-    let result = install_render::render_managed_files(&run, &out);
-    assert_eq!(stdout.text(), "");
-    match result {
-        Ok(changed) => obj(vec![("changed", int(changed)), ("stderr", s(stderr.text())), ("files", scratch.files_after(&rels))]),
+    let run = RenderRun { ctx: &ctx, dest: &dest, subs: &subs, copied: &rels, conf: &[] };
+    match install_render::render_managed_files(&run) {
+        Ok(changed) => obj(vec![("changed", int(changed)), ("stderr", s("")), ("files", scratch.files_after(&rels))]),
         Err(error) => raised(&error),
     }
-}
-
-fn stub_row(row: &Row) -> JValue {
-    assert_eq!(row.name, "install_fill::ensure_playbook_local_stub");
-    let scratch = Scratch::new();
-    if text(row, 0) == "file" {
-        scratch.write(fill_rules::PLAYBOOK_LOCAL_RELPATH, b"mine\n");
-    }
-    let status = match install_fill::ensure_playbook_local_stub(&scratch.pin()).unwrap() {
-        StubStatus::Created => "created",
-        StubStatus::Preserved => "preserved",
-    };
-    obj(vec![("status", s(status)), ("bytes", s(hex(&scratch.read(fill_rules::PLAYBOOK_LOCAL_RELPATH))))])
 }
 
 fn prompt_row(row: &Row) -> JValue {
@@ -561,12 +541,6 @@ fn notice_row(row: &Row) -> JValue {
                 }
             }
         }
-        "install_render::notation_rerender_contexts" => {
-            let notation: BTreeMap<String, Vec<String>> =
-                items(&row.args[0]).iter().map(|pair| (items(pair)[0].as_str().unwrap().to_string(), texts(&items(pair)[1]))).collect();
-            let contexts = install_render::notation_rerender_contexts(&notation, &texts(&row.args[1]), &texts(&row.args[2]));
-            JValue::Arr(contexts.iter().map(|(rel, dirs)| JValue::Arr(vec![s(rel), strings(dirs)])).collect())
-        }
         other => panic!("모르는 이름: {other}"),
     }
 }
@@ -614,11 +588,6 @@ fn model() {
 #[test]
 fn render() {
     check_bundle("render", render_row);
-}
-
-#[test]
-fn stub() {
-    check_bundle("stub", stub_row);
 }
 
 #[test]

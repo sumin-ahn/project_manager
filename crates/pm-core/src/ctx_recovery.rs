@@ -165,7 +165,7 @@ pub const CTX_GUARD_CONTINUITY_GUIDANCE: &str = continuity!();
 pub const SNAPSHOT_HEARSAY_WARNING: &str = concat!(
     "## 전언 경고 (요약 속 단언은 미검증)\n",
     "- 압축 요약이 남긴 \"불가·없음·누구 몫·이미 됨\"은 근거가 지워진 전언이다. 행동 전제로 삼기 전에 실측 1회.\n",
-    "- 접근 경로·환경·선례는 CLAUDE.md 와 `pm log tail`, log/current.md 검색으로 확인한다.\n",
+    "- 접근 경로·환경·선례는 티켓과 `pm log tail`, log/current.md 검색으로 확인한다.\n",
     "- 이 절은 판단 재료다. 진행 중 작업은 계속한다.\n"
 );
 
@@ -541,7 +541,7 @@ mod tests {
                 assert!(!text.contains(old), "{old}: {text}");
             }
         }
-        assert!(SNAPSHOT_HEARSAY_WARNING.contains("CLAUDE.md 와 `pm log tail`, log/current.md 검색으로"));
+        assert!(SNAPSHOT_HEARSAY_WARNING.contains("티켓과 `pm log tail`, log/current.md 검색으로"));
     }
 
     /// `test_classify_boundaries`.

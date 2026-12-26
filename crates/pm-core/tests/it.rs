@@ -6,7 +6,6 @@
 mod board_git_parity;
 mod body_lint_parity;
 mod ctxrules_parity;
-mod delegate_card_rounds;
 mod doc_rules_parity;
 mod drules_parity;
 mod git_history_parity;

@@ -23,6 +23,30 @@ fn ack_gates_creation_and_removal() {
     assert!(home.slot("work/code_1").exists());
 }
 
+/// 등록하지 않은 저장소는 승인 값을 보기 전에 까닭과 등록하는 명령으로 멈춘다. 등록한 저장소는 승인을 묻는다.
+#[test]
+fn an_unregistered_repository_is_refused_before_the_approval() {
+    let home = SlotHome::new("slots-unregistered", Layout::N);
+    home.registered("code");
+    home.task("t1");
+    let state = || (home.leases(), std::fs::read_to_string(home.areas()).unwrap(), home.board_commits(), home.slot("work").exists());
+    let before = state();
+    for args in [
+        &["config", "alloc", "shop", "--task", "t1"][..],
+        &["config", "worktree", "add", "shop"],
+        &["config", "worktree", "add", "shop", "--user-ack", "shop"],
+    ] {
+        let run = home.pm(args);
+        assert_eq!((run.code, run.err.as_str()), (1, "[중단] 저장소 shop 을 등록하지 않았다. 먼저 등록한다: pm config repo add shop --git <주소>\n"), "{args:?}");
+        assert!(state() == before, "{args:?}");
+    }
+    let remote = home.code_remote("shop-remote");
+    home.ok(&["config", "repo", "add", "shop", "--git", remote.to_str().unwrap()]);
+    let run = home.pm(&["config", "worktree", "add", "shop"]);
+    assert!(run.code == 1 && run.err.contains("사용자 명시 승인이 필요하다"), "{}", run.err);
+    home.ok(&["config", "worktree", "add", "shop", "--user-ack", "shop"]);
+}
+
 /// 슬롯 한 생애: 만들기 → task 대여 → 반납 → 제거(대여 행과 작업 폴더, bare 의 worktree 등록이 사라진다) → 사라진 폴더의 행 정리.
 #[test]
 fn slot_life_cycle_with_real_git() {

@@ -1,13 +1,5 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  // 진입 doc 공통 코어 + opencode-고유 운영 지침 로드. AGENTS.md(harness-neutral
-  // 공통 코어)는 opencode 가 자동 로드하고, opencode-고유 실행 모델·위임 규약은 pm-instructions.md 로
-  // 이관해 이 `instructions` 배열로 함께 로드한다 — 둘이 합쳐 PM 운영 매뉴얼이 된다. pm-instructions.md
-  // 는 @source 전파 등록(engine.manifest)이라 방법론 갱신이 pm update 로 채택자에 도달한다(instance-owned
-  // AGENTS.md 와 대비). 채택자는 자기 지침을 추가하려면 이 배열에 경로를 덧붙인다.
-  "instructions": [
-    ".opencode/pm-instructions.md"
-  ],
   // ctx checkpoint 가드 & 자동 컴팩션: 자동 컴팩션 기본값(켜짐)을 유지한다(`compaction.auto` 를 두지
   // 않는다). 컨텍스트 한계 대응 모델이 "압축은 허용하고 서사를 미리 기록" 이기 때문이다 — 정상 경로는
   // 사전 checkpoint 경고 → native compaction → 사후 checkpoint 안내이고, plugin 이 압축 끝

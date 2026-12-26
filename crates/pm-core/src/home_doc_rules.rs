@@ -111,7 +111,7 @@ mod tests {
 
         // 처음 걸린 하나만 낸다. 적을 파일은 문서마다 다르다.
         for (path, own) in [
-            ("pm_playbook.md", "pm_playbook.local.md"),
+            ("pm_principles.md", "pm_principles.local.md"),
             ("roles/developer.md", "roles/developer.local.md"),
             ("raw/spikes/_template.md", "pm_role.local.md"),
             ("README.md", "pm_role.local.md"),

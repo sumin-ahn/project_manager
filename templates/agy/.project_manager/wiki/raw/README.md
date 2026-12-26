@@ -9,7 +9,7 @@
 
 | 하위 디렉토리 | 의미 | 예시 파일명 |
 |---|---|---|
-| `spikes/` | 대화형 설계 spike 산출 (옵션 비교 + ADR/ticket DRAFT). `/spike-new` 스킬이 기록 | `web-auth-redesign-2026-06-03.md`, `_template.md` |
+| `spikes/` | 대화형 설계 spike 산출 (옵션 비교 + ADR/ticket DRAFT). `pm spike new` 가 만든다 | `web-auth-redesign-2026-06-03.md`, `_template.md` |
 | `plans/` | plan_v1 → plan_v2 → … 누적되는 전체 계획 문서 | `plan_v1.md`, `plan_v2.md`, `plan_v5_review_A.md` |
 | `evaluations/` | 모델 평가·추가 리뷰어 코드리뷰·사용자 피드백 정리 | `model_eval_2026-05.md`, `additional_reviewer_2026-06.md` |
 | `benchmarks/` | 실측 결과 (latency·throughput·정확도 등) | `latency_2026-05-19.md`, `bench_GPU_2026-06.md` |
@@ -31,14 +31,9 @@
 **그러나 `spikes/` 는 여러 턴에 걸쳐 저작되는 live 과정**(born-draft)이라, immutability
 가 *생성* 시점이 아니라 ***확정* 시점**에 바인딩된다:
 
-- `status: draft` — 편집 가능·**세션 경계 무관**. 핸드오프해도 다음 세션이 *같은 파일*을
-  이어 쓴다 (새 날짜 파일이 아니다). 설계가 여러 턴에 걸쳐 누적되는 동안의 정상 상태.
-- `status: sealed (<date>)` — immutable·인용 가능. 설계 절 전부 합의
-  **사용자 사인오프** 시에만 확정한다(혼자 확정 금지). 확정된 순간부터 위의 두 근거(그 시점
-  상태 기록·인용 사슬)가 그대로 적용된다.
-- **안전 기본값**: frontmatter `status:` 가 `draft` 로 시작하지 *않으면*(또는 없으면)
-  **immutable.** 기본이 immutable 이라 누락/오타가 데이터를 안 깨뜨리고, 기존 확정된
-  spike 마이그레이션은 0이다. 기존 `accepted (<date>)` 는 `sealed` 별칭(후방호환·=immutable).
+- `status: draft`: 편집할 수 있다. 다음 세션이 *같은 파일*을 이어 쓴다. `pm spike new` 가 이 상태로 만든다.
+- `status: sealed (<date>)`: immutable 이고 인용할 수 있다. 사용자와 합의한 뒤 `pm spike seal` 이 확정한다.
+- frontmatter `status:` 가 `draft` 로 시작하지 *않으면*(또는 없으면) immutable 이다.
 - **발행 입력은 확정된 spike 만** — ADR/ticket 은 확정된 spike 에서만 발행한다. draft 는
   권위 인용 대상이 아니므로(PM 마무리 입력이 아니므로) draft 편집이 인용 사슬을 안 깨뜨린다.
 - **확정 뒤 vN 개정·태어날 때 확정되는 문서(plan/eval/bench)는 지금 그대로** — 이 예외는 *spike 에만*

@@ -1,10 +1,9 @@
 ---
 name: pm-qa
 description: "QA 에게 확인을 맡기고, QA 가 낸 결과로 일의 진행을 정한다. 전체 흐름이나 실제 환경의 확인이 필요할 때, QA 가 실패를 냈을 때, 릴리즈 앞에 쓴다. Triggers: QA, 전체 흐름 시험, 실제 환경 시험, 릴리즈 앞 확인, pm-qa."
-audience: pm-internal
 ---
 
-# /pm-qa QA 에게 맡기고 판단하기
+# QA 에게 맡기고 판단하기
 
 QA 는 돌려서 사실을 내고, PM 은 그 사실로 일의 진행을 정한다. PM 은 시험을 직접 돌리지 않고, 실패의 원인을 대신 가리지 않는다. 전체 시험은 정해진 때에 `pm` 이 돌린다. 시험의 종류와 도는 때는 `.project_manager/wiki/testing.md` 에 있다.
 

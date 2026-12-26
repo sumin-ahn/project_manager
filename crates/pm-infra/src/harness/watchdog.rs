@@ -627,7 +627,7 @@ pub fn run_with_first_event_watchdog(
     }
     let silence_label = stall.silence.map_or(String::new(), |silence| format!(", 중단 시 침묵 {silence:.1}s"));
     let message = format!(
-        "startup stall 이 {attempts}회 연속 발생(실제 작동: {}{silence_label}) — 재시도 소진.  startup network fetch stall 의심(upstream #13841).",
+        "startup stall 이 {attempts}회 연속 발생(실제 작동: {}{silence_label}) — 재시도 소진.  startup network fetch stall 의심(upstream #13841). 더 기다리려면 환경 변수 {FIRST_EVENT_TIMEOUT_ENV} 에 초를 적고 다시 실행한다",
         stall.reason
     );
     let failure = WatchdogFailure::Stall { attempts, threshold: stall.threshold, silence: stall.silence, message: py_rstrip(&message).to_string() };
@@ -1133,7 +1133,7 @@ mod tests {
         let error = out.result.unwrap_err();
         assert_eq!(
             error.to_string(),
-            "startup stall 이 3회 연속 발생(실제 작동: 첫 이벤트 임계 90s 초과, 중단 시 침묵 90.0s) — 재시도 소진.  startup network fetch stall 의심(upstream #13841)."
+            "startup stall 이 3회 연속 발생(실제 작동: 첫 이벤트 임계 90s 초과, 중단 시 침묵 90.0s) — 재시도 소진.  startup network fetch stall 의심(upstream #13841). 더 기다리려면 환경 변수 PM_OC_FIRST_EVENT_TIMEOUT 에 초를 적고 다시 실행한다"
         );
         assert!(matches!(error.failure, WatchdogFailure::Stall { attempts: 3, threshold, silence: Some(_), .. } if threshold == 90.0));
         assert!(error.child_existed);

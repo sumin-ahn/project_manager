@@ -330,13 +330,12 @@ fn row_repr(row: &JValue) -> String {
 }
 
 /// `lease_store.resolve_task_workspace` 의 순수 몫 — 읽은 대여 기록 행(객체)과 상태로 task 의 작업공간 하나를 고른다.
-/// `leases_file` 은 표시용 경로, `skill_entry` 는 이 하네스의 `pm-env` 스킬 표기다.
+/// `leases_file` 은 표시용 경로이다.
 pub fn resolve_workspace_rows(
     identity: &Identity,
     status: RecordStatus,
     rows: &[JValue],
     leases_file: &str,
-    skill_entry: &str,
 ) -> Result<Result<Workspace, WorkspaceResolutionError>, EngineError> {
     let task = identity.task.as_deref().unwrap_or("");
     let task_repr = py_repr_str(task);
@@ -370,8 +369,9 @@ pub fn resolve_workspace_rows(
         }
     }
     if candidates.is_empty() {
+        let repo = identity.repo.as_deref().unwrap_or("<저장소>");
         return reject(format!(
-            "선택 작업공간은 task {task_repr} 보유가 아니거나 보유 작업공간이 없다. 기존 leased 슬롯의 --repo <repo> --slot <N>을 지정하거나 {skill_entry} alloc으로 먼저 대여하라."
+            "선택 작업공간은 task {task_repr} 보유가 아니거나 보유 작업공간이 없다. 기존 leased 슬롯의 --repo <repo> --slot <N>을 지정하거나 `pm config alloc {repo} --task {task}` 로 먼저 빌린다."
         ));
     }
     if candidates.len() != 1 {

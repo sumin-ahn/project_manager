@@ -14,7 +14,6 @@ use crate::out::Out;
 use crate::process::{child_env_of, SystemClock};
 use crate::render::RenderCtx;
 use crate::shipped::{self, render_shipped, ShippedError, ShippedFile};
-use crate::skill_inventory::installed_skill_entry_names;
 use crate::ticket_store::dominant_newline;
 use pm_core::exit::EngineError;
 use pm_core::install_rules::HARNESS_TEMPLATE_DIRS;
@@ -102,11 +101,6 @@ pub struct CardTarget {
     pub source: ShippedFile,
 }
 
-/// 하네스의 호출 표기 판(`HARNESS_TEMPLATE_DIRS`).
-fn notation_dirs(harness: &str) -> Vec<String> {
-    HARNESS_TEMPLATE_DIRS.iter().filter(|(name, _)| *name == harness).flat_map(|(_, dirs)| dirs.iter().map(|dir| dir.to_string())).collect()
-}
-
 /// `_card_sources` + 자리 확인 — 설치 기록의 하네스마다(어댑터 표 차례) 판의 카드 원본(이름 차례)을 `<어댑터>/agents/<이름>`
 /// 으로 놓고, 쓰기 전에 자리를 확인한다(쓰지 않는다). 기록이 없으면 빈 목록이다.
 pub fn card_targets(root: &DestRoot, out: &Out) -> Result<Vec<CardTarget>, CardError> {
@@ -141,7 +135,7 @@ pub fn plan_agent_cards(
 ) -> Result<Vec<RenderOutput>, CardError> {
     let mut outputs = Vec::new();
     for target in targets {
-        let draw = Draw { kind: DrawKind::Full, notation: Some(notation_dirs(target.harness)), flat_command: None, codex_detail: None };
+        let draw = Draw { kind: DrawKind::Full, flat_command: false };
         let draft = render_shipped(render, &target.source, conf, &draw, Some(&target.relpath), false)?;
         if rendered_text_matches_dest(root, &target.relpath, &draft)? {
             continue;
@@ -153,9 +147,8 @@ pub fn plan_agent_cards(
     Ok(outputs)
 }
 
-/// 실행 홈의 그리기 맥락(설치된 스킬 이름, 이 프로세스 환경, 모델 목록 조회)으로 `body` 를 돌린다.
+/// 실행 홈의 그리기 맥락(이 프로세스 환경, 모델 목록 조회)으로 `body` 를 돌린다.
 fn with_render_ctx<T>(ctx: &Ctx, body: impl FnOnce(&RenderCtx) -> Result<T, CardError>) -> Result<T, CardError> {
-    let skills = installed_skill_entry_names(&ctx.home)?;
     let child_env = child_env_of(ctx.env);
     let mut listings = ModelListings::new();
     let listing = ListingCtx {
@@ -165,7 +158,7 @@ fn with_render_ctx<T>(ctx: &Ctx, body: impl FnOnce(&RenderCtx) -> Result<T, Card
         clock: Arc::new(SystemClock),
         interrupt: None,
     };
-    body(&RenderCtx { home_root: &ctx.home.root, child_env: &child_env, listing: &listing, skill_names: &skills })
+    body(&RenderCtx { home_root: &ctx.home.root, child_env: &child_env, listing: &listing })
 }
 
 /// 이 홈 local.conf 의 값(없으면 빈 값).

@@ -281,6 +281,39 @@ fn a_reason_and_a_confirmation_are_required_first() {
 }
 
 /// 닫은 티켓의 임시 폴더를 지운다. 다른 티켓의 것은 둔다.
+/// 종결의 끝이 이번에 고친 파일을 적은 상태표의 줄을 말한다. 알리기만 하므로 언제나 0 이다.
+#[test]
+fn the_close_names_status_rows_of_changed_files() {
+    let head = "# 상태\n\n| area | 모듈 | 파일 | 상태 |\n|---|---|---|---|\n";
+    let row = |name: &str, path: &str| format!("| A | {name} | `{path}` | ✅ |\n");
+    let said = "줄이 이번에 고친 파일을 적고 있다. 판정이 달라졌으면 고쳐 `pm session submit '<제목>'` 으로 올린다 (.project_manager/wiki/status.md)\n";
+    let close = |tag: &str, status: Option<&str>, before: &dyn Fn(&Fx)| {
+        let fx = Fx::new(tag).with_code_remote();
+        if let Some(text) = status {
+            write(&fx.root.join(".project_manager/wiki/status.md"), text);
+            fx.commit_all(&fx.root, "상태표");
+        }
+        before(&fx);
+        let run = fx.close();
+        assert_eq!(run.code, 0, "{tag}: {}\n{}", run.out, run.err);
+        (run.out, run.err)
+    };
+    let rows = [("order", "src/a.py"), ("payment", "src/"), ("다른 것", "lib/x.py"), ("셋", "src/b.py"), ("넷", "src/*.py")].map(|(name, path)| row(name, path)).concat();
+    let (out, _) = close("pubrows", Some(&format!("{head}{rows}")), &|fx| someone_pushes(fx, "lib/x.py", "남의 것\n"));
+    assert!(out.contains(&format!("\n상태표: order, payment, 셋 외 1 {said}")), "{out}");
+    let quiet = |(out, err): (String, String)| assert!(!out.contains("상태표") && !err.contains("상태표"), "{out}\n{err}");
+    quiet(close("pubnorows", Some(&format!("{head}{}", row("다른 것", "lib/x.py"))), &|_| {}));
+    quiet(close("pubnostatus", None, &|_| {}));
+    // 사용자가 묶음을 손으로 맞춰 올렸다. 묶음을 합친 커밋이 없어 이번에 바뀐 파일을 가릴 수 없다.
+    quiet(close("pubhandrows", Some(&format!("{head}{}{}", row("order", "src/a.py"), row("남의 것", "other.txt"))), &|fx| {
+        fx.git(&fx.work, &["merge", "-q", "-m", "손으로 맞춤", INTEGRATION]);
+        fx.git(&fx.integration, &["merge", "-q", "--ff-only", CLUSTER_BRANCH]);
+        fx.git(&fx.integration, &["push", "-q", "origin", INTEGRATION]);
+    }));
+    let (out, err) = close("pubstatusdir", None, &|fx| std::fs::create_dir_all(fx.root.join(".project_manager/wiki/status.md")).unwrap());
+    assert!(!out.contains("상태표") && err.contains("상태표를 견주지 못함 (") && err.contains("). 종결은 끝났다\n"), "{err}");
+}
+
 #[test]
 fn the_ticket_folders_for_temporary_files_are_removed() {
     let fx = Fx::new("pubtmp");

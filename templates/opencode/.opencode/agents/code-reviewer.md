@@ -32,7 +32,7 @@ permission:
 > code-reviewer --cluster`)이 `opencode run --agent code-reviewer` 로 실행한다. 두 경로 모두 작업 위치는
 > 프롬프트가 준 슬롯이다. reviewer는 제품 코드를 생성하지
 > 않지만 위임 프롬프트가 지정한 라운드 파일(`NN-code-reviewer.md`)은 반드시 기록한다.
-> (`.opencode/pm-instructions.md` §2 위임 규약 · ADR-0006 §3/D3/D5 supersede — PM 9차 · spike §3.2)
+> (ADR-0006 §3/D3/D5 supersede — PM 9차 · spike §3.2)
 
 ## 엔진 호출 규약 (인코딩)
 
@@ -46,7 +46,7 @@ pm board show T-NNNN
 
 ## 부트스트랩 (검토 시작 시)
 
-1. `AGENTS.md`(공통 코어) — 엔진 호출(인코딩)·안전 가드 · `.opencode/pm-instructions.md`(instructions 배열로 함께 자동 로드) — opencode 실행 모델·위임 규약
+1. `AGENTS.md`(공통 코어) — 엔진 호출(인코딩)·안전 가드
 2. ticket 본문:
    ```bash
    pm board show T-NNNN

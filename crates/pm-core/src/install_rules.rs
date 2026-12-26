@@ -199,11 +199,6 @@ pub fn in_adapter_namespace(rel: &str, adapter_dirs: &[&str], root_doc: &str, ow
     in_scope && !is_render_managed(rel, owned_paths)
 }
 
-/// `_is_notation_fallback_scope(rel)` — manifest 소유자가 없을 때 설치 하네스 전체 표기를 써도 되는 경로(인스턴스 wiki 아래).
-pub fn is_notation_fallback_scope(rel: &str) -> bool {
-    rel.starts_with(INSTANCE_SHARED_WIKI_PREFIX)
-}
-
 /// `_parse_status_dirty(porcelain_z)` — `git status --porcelain -z` 의 바뀐·추적 안 된 경로 집합. 항목은 두 글자 상태, 공백,
 /// 경로이고 이름 바꾸기·복사(`R`·`C` 로 시작)는 다음 칸(옛 경로)을 건너뛴다.
 pub fn parse_status_dirty(porcelain_z: &str) -> BTreeSet<String> {
@@ -289,8 +284,6 @@ mod tests {
         assert!(is_render_managed("CLAUDE.md", &managed));
         assert!(!is_render_managed(".claude/skillsX/a", &managed));
         assert!(!is_render_managed("CLAUDE.md.bak", &managed));
-        assert!(is_notation_fallback_scope(".project_manager/wiki/status.md"));
-        assert!(!is_notation_fallback_scope(".project_manager/tools/x.py"));
     }
 
     /// 이름 바꾸기 항목의 옛 경로를 바뀐 파일로 세지 않는다(Python `test_parse_status_dirty_handles_rename_old_path`).

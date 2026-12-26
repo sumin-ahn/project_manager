@@ -78,13 +78,41 @@ fn every_kind_of_work_has_its_command() {
         "  할 일            3. 셋: `pm config task todo done main 3`\n  할 일            외 2건\n",
         "\n다른 일\n  새 티켓          `pm board new '<제목>' --touches '<경로,…>' --task main`\n",
         "  이름 바꾸기      `pm config task rename`, `pm session rename`, `pm board reid`, `pm board prefix rename`\n",
-        "  끝낼 때          사용자가 끝내자고 하면 `pm handoff --task main --user-ack main '<글>'`\n고르는 기준과 나머지 명령은 `pm <명령> --help` 에 있다.\n",
+        "  끝낼 때          사용자가 끝내자고 하면 `pm handoff --task main --user-ack main '<글>'`\n명령의 목록은 `pm --help`, 고르는 기준은 `pm <명령> --help` 에 있다.\n",
     ] {
         assert!(out.contains(line), "{line}\n{out}");
     }
     assert!(!out.contains("assign developer T-0009") && !out.contains("done-2026-12-03") && !out.contains("다른 PM"), "{out}");
     // 거절 글이 아니라 표준 출력이고, `pm session` 과 같은 글이다.
     assert_eq!(lab.shell(PM_SESSION, "pm session").ok(), out);
+}
+
+/// 홈을 새로 받은 PC 의 PM 에게 갖추는 명령이 맨 먼저 보인다. 갖추면 줄이 없어지고 역할 세션에는 보이지 않는다.
+#[test]
+fn this_pc_is_set_up_first() {
+    let lab = SessionLab::new("next-setup");
+    lab.open_pm();
+    let conf = lab.home.join(".project_manager/local.conf");
+    let kept = std::fs::read(&conf).unwrap();
+    let developer = lab.assigned("developer", "T-0001");
+    let first = "지금 할 수 있는 일\n  이 PC 갖추기     이 PC 의 설정과 push 훅이 없다: `pm config init`\n";
+    assert!(!lab.shell(PM_SESSION, "pm").ok().contains("갖추기"));
+    std::fs::remove_file(&conf).unwrap();
+    let before = files(&lab);
+    let out = lab.shell(PM_SESSION, "pm").ok();
+    assert!(out.contains(first), "{out}");
+    assert_eq!(files(&lab), before);
+    real_commands(&out);
+    assert!(!lab.shell(&developer, "pm").ok().contains("갖추기"));
+    // 폴더가 그 자리에 있으면 없는 것이 아니다.
+    std::fs::create_dir(&conf).unwrap();
+    let run = lab.pm(Some(PM_SESSION), &[]).run.unwrap();
+    assert!(!run.out.contains("갖추기"), "{}", run.out);
+    std::fs::remove_dir(&conf).unwrap();
+    std::fs::write(lab.home.join(".project_manager/install.json"), "{\"schema\": 2, \"harnesses\": [\"claude\"]}").unwrap();
+    lab.shell(PM_SESSION, "pm config init").ok();
+    assert!(conf.is_file() && !lab.shell(PM_SESSION, "pm").ok().contains("갖추기"));
+    std::fs::write(&conf, kept).unwrap();
 }
 
 /// 다른 PM 의 일은 보이지 않고 열려 있다는 줄만 붙는다. 등록하지 않은 세션과 터미널에는 있는 task 가 모두 보이고 역할 세션에는 `다른 일` 이 없다.

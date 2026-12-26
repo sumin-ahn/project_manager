@@ -21,7 +21,6 @@ use pm_infra::install_conf::{proposed_conf_values, write_conf_keys_locked};
 use pm_infra::install_files::{write_render_outputs, DestRoot, RenderOutput};
 use pm_infra::process::{child_env_of, InterruptGuard};
 use pm_infra::render::RenderCtx;
-use pm_infra::skill_inventory::installed_skill_entry_names;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use std::collections::BTreeSet;
 
@@ -164,7 +163,6 @@ fn apply(ctx: &Ctx, root: &DestRoot, updates: &[(String, Option<String>)], guard
     let ctx_step = all || updates.iter().any(|(key, _)| is_input_key(key));
     let reasoning_step = all || updates.iter().any(|(key, _)| is_reasoning_profile_key(key));
     let render_step = all || updates.iter().any(|(key, _)| render_keys.contains(key));
-    let skills = installed_skill_entry_names(&ctx.home).map_err(engine_failure)?;
     let child_env = child_env_of(ctx.env);
     let mut listings = ModelListings::new();
     let listing = listing_ctx(&ctx.home.root, ctx.env, guard, &mut listings);
@@ -180,7 +178,7 @@ fn apply(ctx: &Ctx, root: &DestRoot, updates: &[(String, Option<String>)], guard
         plan_reasoning(&ctx.home.root, &values, &child_env, &listing)?;
     }
     let outputs = if render_step {
-        let render = RenderCtx { home_root: &ctx.home.root, child_env: &child_env, listing: &listing, skill_names: &skills };
+        let render = RenderCtx { home_root: &ctx.home.root, child_env: &child_env, listing: &listing };
         let targets = card_targets(root, ctx.out).map_err(|error| engine_failure(EngineError::from(error)))?;
         match plan_agent_cards(&render, root, &targets, &values) {
             Ok(outputs) => outputs,

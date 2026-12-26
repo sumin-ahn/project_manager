@@ -6,7 +6,7 @@
 //! `--new` 대상 폴더만 만든다, 조회의 작업 폴더). `--dry-run` 은 7 에서 PC 설치 미리보기와 함께 끝나 대상 폴더도 만들지 않고 조회하지
 //! 않는다. 쓰기 차례: PC 설치 → 8 `--new` 폴더와 `git init` → 9 board submodule(복사 전) → 10 복사(파일마다 R6-02 적용) → 11 합친
 //! manifest·치환·opencode 모델·기존 문서 백업·그리기 → 12 board init(같은 프로세스 `config init`) → 13 local.conf → 14 설치 기록 → 15 카드 →
-//! 15b 하네스 설정 반영(R7-05) → 16 채우기·playbook 스텁 → 17 맞춘 판 기록 → `--new` 면 첫 커밋 → 18 안내. `--into` 대상의 기록이 이 pm 보다 새 판이면 차례 5
+//! 15b 하네스 설정 반영(R7-05) → 16 채우기 → 17 맞춘 판 기록 → `--new` 면 첫 커밋 → 18 안내. `--into` 대상의 기록이 이 pm 보다 새 판이면 차례 5
 //! 에서 멈춘다(기록을 낮추지 않는다).
 //!
 //! 막는 조건(git 저장소가 아니거나 최상위가 아닌 `--into`, 막는 옛 키, 줄 나눔·제어 문자 값, 깨진 설치 기록, 계획 자리 거절, local.conf·
@@ -22,10 +22,10 @@ use crate::WrapGit;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::fill_rules::{
     fill_report_lines, first_use_lines, live_harness_opted_in, resolve_fill_harness, substitution_map, FillReport,
-    LIVE_HARNESS_ENV, OPENCODE_MODEL_TOKEN, PLAYBOOK_LOCAL_RELPATH,
+    LIVE_HARNESS_ENV, OPENCODE_MODEL_TOKEN,
 };
 use pm_core::import_rules::{default_pick_line, option_value_refusal, pick_harnesses, target_path_refusal, FillMode};
-use pm_core::install_rules::{session_reopen_notice, shared_path_readers, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
+use pm_core::install_rules::{session_reopen_notice, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
 use pm_core::manifest_rules::MergedManifest;
 use pm_core::render_rules::RenderError;
 use pm_core::adapter_judgment::content_sha256;
@@ -34,7 +34,6 @@ use pm_core::update_rules::is_agent_card;
 use pm_core::update_rules::receipt_missing_line;
 use pm_core::upstream_rules::validate_upstream_value;
 use pm_core::ENGINE_REV;
-use pm_core::shipped_rules::template_skill_name;
 use pm_infra::adapter_config::{in_sync_config_entries, judge_adapter_configs};
 use pm_infra::agent_cards::{card_targets, draw_agent_cards, CardError};
 use pm_infra::areas_store::{require_home_git_top, HomeGitError, HOME_GIT_RULE};
@@ -51,11 +50,11 @@ use pm_infra::harness::contract::{ListingCtx, ModelListings};
 use pm_infra::harness_ctx::{failure_text, plan_in_process, write_and_print, CtxFailure, HarnessCtxPlan};
 use pm_core::harness_ctx_rules::HARNESS_CTX_FILES;
 use pm_infra::install_conf::{record_opencode_model, sync_local_conf};
-use pm_infra::install_files::{read_dest_bytes, apply_copy_plan, atomic_temp_place, backup_before_inplace_edit, place_kind, refuse_unwritable_place, CopyAction, DestError, DestRoot};
+use pm_infra::install_files::{read_dest_bytes, apply_copy_plan, atomic_temp_place, place_kind, refuse_unwritable_place, CopyAction, DestError, DestRoot};
 use pm_infra::install_fill::{
-    ensure_playbook_local_stub, fill_harness_cap_advisory, harness_binary_available, installed_harnesses as harnesses_on_path, list_install_models,
+    fill_harness_cap_advisory, harness_binary_available, installed_harnesses as harnesses_on_path, list_install_models,
     plan_fill_targets, plan_opencode_model_targets, resolve_opencode_model, run_auto_fill, run_manual_fill, AutoFill, ModelPath, ModelPrompt,
-    ModelResolution, StubStatus,
+    ModelResolution,
 };
 use pm_infra::install_git::git_safe_relpaths;
 use pm_infra::install_plan::{
@@ -64,17 +63,15 @@ use pm_infra::install_plan::{
 };
 use pm_infra::install_receipt::{earlier_install_relpaths, installed_harnesses as recorded_harnesses, instance_owned_entries, load_install_receipt_to_rewrite, write_install_receipt, InstallReceipt, INSTALL_RECEIPT_RELPATH};
 use pm_infra::install_render::{
-    install_selected_manifest_union, kept_notice_line, notation_rerender_contexts, render_managed_files, shared_notation_rerender_plan,
-    unowned_shipped_wiki_relpaths, RenderRun,
+    install_selected_manifest_union, kept_notice_line, render_managed_files, RenderRun,
 };
-use pm_infra::lease_store::runtime_skill_entry;
 use pm_infra::out::Out;
 use pm_infra::paths::{display, home_at, resolve_lenient};
 use pm_infra::process::{child_env_of, InterruptGuard, SystemClock};
 use pm_infra::record_push::{changed_paths, Place, Planned};
 use pm_infra::render::RenderCtx;
 use pm_infra::manifest_store::is_board_separated;
-use pm_infra::shipped::{self, entry_shipping, notation_templates, template_dirs, EntryShipping, ShippedError};
+use pm_infra::shipped::{entry_shipping, template_dirs, EntryShipping, ShippedError};
 use pm_infra::update_manifest::{load_plan_manifest, PlanManifestError};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -176,16 +173,6 @@ pub(crate) fn dest_failure(error: DestError) -> PmError {
     }
 }
 
-/// 계획 단계 엔진 오류 가운데 경로 거절(Python 이 `오류:` 한 줄로 번역하던 것)은 거절로.
-pub(crate) fn plan_failure(error: EngineError) -> PmError {
-    const REFUSALS: [&str; 3] = ["UnsafeDestPathError", "AncestorConflict", "FileVsDirConflict"];
-    if REFUSALS.contains(&error.kind.as_str()) && error.causes.is_empty() {
-        PmError::Reject(format!("오류: {}", error.detail))
-    } else {
-        PmError::Engine(error)
-    }
-}
-
 /// 그리기 누출(`RenderLeakError`)은 `[중단] {head}: … 고친 뒤 <다시 실행할 명령> 다시 실행하십시오.` 한 줄로, 그 밖은 엔진 오류.
 pub(crate) fn render_failure(error: EngineError, head: &str, rerun: &Rerun) -> PmError {
     if error.kind == pm_core::render_rules::RenderLeakError::TYPE_NAME {
@@ -193,12 +180,6 @@ pub(crate) fn render_failure(error: EngineError, head: &str, rerun: &Rerun) -> P
     } else {
         PmError::Engine(error)
     }
-}
-
-/// 이 실행 파일이 출하하는 스킬 카드 이름(정렬, 겹침 없음) — 그리기의 스킬 이름표(U1-A. Python 은 실행 홈 checkout 의 스킬 폴더).
-pub(crate) fn shipped_skill_names() -> Vec<String> {
-    let names: BTreeSet<&str> = shipped::files().filter_map(|file| template_skill_name(file.key)).collect();
-    names.into_iter().map(str::to_string).collect()
 }
 
 /// 이 대상 뿌리의 모델 목록 조회 맥락(조회는 대상 폴더에서, 이 프로세스 환경, Ctrl+C 처리기를 넘긴다).
@@ -229,11 +210,6 @@ pub(crate) fn first_template_dir(harness: &str) -> &'static str {
     HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| *name == harness).map_or("", |(_, dirs)| dirs[0])
 }
 
-/// 공유 `AGENTS.md` 를 읽는 하네스의 첫 판(독자 집합 차례).
-pub(crate) fn shared_agents_readers(harnesses: &[&str]) -> Vec<String> {
-    harnesses.iter().filter(|harness| shared_path_readers("AGENTS.md").contains(harness)).map(|harness| first_template_dir(harness).to_string()).collect()
-}
-
 /// conf 값(마지막 줄이 이김)의 앞뒤 공백 뗀 값.
 pub(crate) fn conf_value<'c>(conf: &'c [(String, String)], key: &str) -> &'c str {
     conf.iter().rev().find(|(name, _)| name == key).map_or("", |(_, value)| pm_pycompat::pyfmt::py_strip(value))
@@ -254,7 +230,10 @@ pub(crate) fn record_install(
     let planned = InstallReceipt { document: pm_pycompat::pyjson::JValue::Obj(Vec::new()), harnesses: harnesses.to_vec(), shipped };
     let judgments = judge_adapter_configs(root.path(), &planned, harnesses).map_err(EngineError::from)?;
     set.extend(in_sync_config_entries(&judgments, &planned.shipped));
-    set.extend(engine_owned_entries(root, harnesses)?);
+    // 이번에 쓰지 않은 파일의 기록은 그대로 둔다. 지금 내용으로 바꾸면 사용자가 고친 것을 다음 갱신이 알아보지 못한다.
+    let written: BTreeSet<&str> = copied.iter().map(|action| action.rel.as_str()).collect();
+    let recorded = |dest: &str| previous.is_some_and(|receipt| receipt.shipped.contains_key(dest));
+    set.extend(engine_owned_entries(root, harnesses)?.into_iter().filter(|(dest, _)| written.contains(dest.as_str()) || !recorded(dest)));
     write_install_receipt(home, &ReceiptPatch { harnesses: Some(harnesses.to_vec()), set, remove: Vec::new() })
 }
 
@@ -410,13 +389,8 @@ struct Plan {
     actions: Vec<CopyAction>,
     kept_files: BTreeSet<String>,
     lacking: BTreeMap<String, &'static str>,
-    notation_harnesses: Vec<&'static str>,
+    harnesses: Vec<&'static str>,
     kept_harnesses: Vec<&'static str>,
-    notation: BTreeMap<String, Vec<String>>,
-    notation_dirs: Vec<String>,
-    existing_rerender: Vec<String>,
-    backup_rel: Option<String>,
-    git_safe: BTreeSet<String>,
     today: String,
 }
 
@@ -445,8 +419,8 @@ fn read_existing(base: &RunBase, target: &Target, root: Option<&DestRoot>) -> Re
     Ok(Existing { receipt, harnesses, conf: conf.values })
 }
 
-/// 차례 6 — 계획(출하 판, manifest 합집합, 진입 문서 원본, 복사 계획, 표기 독자, 기존 문서 다시 그리기).
-fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&DestRoot>, selected: &[&'static str], existing: &Existing, skills: &[String]) -> Result<Plan, PmError> {
+/// 차례 6 — 계획(출하 판, manifest 합집합, 진입 문서 원본, 복사 계획).
+fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&DestRoot>, selected: &[&'static str], existing: &Existing) -> Result<Plan, PmError> {
     let union_failure = |detail: String| {
         PmError::Reject(format!("오류: 선택된 어댑터 manifest 합집합/진입문서 병합을 만들 수 없어 복사 전에 중단합니다 — {detail}"))
     };
@@ -456,9 +430,9 @@ fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&D
     let today = today_local(base.clock)?;
     let backup_rel = (!target.is_new).then(|| format!("{BACKUP_DIR_NAME}/{today}"));
     let git_safe = if target.is_new { BTreeSet::new() } else { git_safe_relpaths(base.git, &target.dest)? };
-    let notation_harnesses: Vec<&'static str> =
+    let harnesses: Vec<&'static str> =
         REGISTERED_HARNESSES.into_iter().filter(|name| existing.harnesses.contains(name) || selected.contains(name)).collect();
-    let files = tree_files(&trees, &notation_harnesses, args.weight).map_err(shipped_error)?;
+    let files = tree_files(&trees, &harnesses, args.weight).map_err(shipped_error)?;
     let (kept_files, lacking) = match root {
         Some(root) => {
             let owned = owned_manifest_paths(&trees).map_err(shipped_error)?;
@@ -475,27 +449,11 @@ fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&D
     let actions = plan_copy_at(&target.dest, &files, &options, base.out).map_err(dest_failure)?;
 
     let kept_harnesses: Vec<&'static str> = existing.harnesses.iter().copied().filter(|name| !selected.contains(name)).collect();
-    let notation_failure =
-        |detail: String| PmError::Reject(format!("오류: 선택된 어댑터의 스킬 표기 context를 만들 수 없어 복사 전에 중단합니다 — {detail}"));
-    let notation_trees = template_dirs(&notation_harnesses).map_err(shipped_error)?;
     let mut merged_trees = trees.len();
     if !kept_harnesses.is_empty() {
-        merged = prepare_selected_manifest_union(&notation_trees).map_err(|error| notation_failure(error.to_string()))?;
-        merged_trees = notation_trees.len();
-    }
-    let mut notation = notation_templates(&notation_trees).map_err(|error| notation_failure(error.to_string()))?;
-    let readers = shared_agents_readers(&notation_harnesses);
-    if !readers.is_empty() {
-        notation.insert("AGENTS.md".to_string(), readers);
-    }
-    let notation_dirs: Vec<String> = notation_trees.iter().map(|dir| dir.to_string()).collect();
-    let mut existing_rerender = Vec::new();
-    if let Some(root) = root {
-        let unowned = unowned_shipped_wiki_relpaths(&notation_harnesses, &notation).map_err(plan_failure)?;
-        let contexts = notation_rerender_contexts(&notation, &unowned, &notation_dirs);
-        existing_rerender = shared_notation_rerender_plan(root, &contexts, skills, backup_rel.as_deref(), Some(&git_safe)).map_err(plan_failure)?;
-        let copied: BTreeSet<&str> = actions.iter().map(|action| action.rel.as_str()).collect();
-        existing_rerender.retain(|rel| !copied.contains(rel.as_str()));
+        let all_trees = template_dirs(&harnesses).map_err(shipped_error)?;
+        merged = prepare_selected_manifest_union(&all_trees).map_err(|error| union_failure(error.to_string()))?;
+        merged_trees = all_trees.len();
     }
     Ok(Plan {
         trees,
@@ -505,13 +463,8 @@ fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&D
         actions,
         kept_files,
         lacking,
-        notation_harnesses,
+        harnesses,
         kept_harnesses,
-        notation,
-        notation_dirs,
-        existing_rerender,
-        backup_rel,
-        git_safe,
         today,
     })
 }
@@ -541,12 +494,6 @@ fn print_plan(base: &RunBase, args: &ImportArgs, target: &Target, selected: &[&'
         plan.actions.len(),
         plan.kept_files.len()
     ));
-    if !plan.existing_rerender.is_empty() {
-        out.line(&format!("  기존 문서 재렌더 ({}건 · 병기 표기 · 백업 후 변경):", plan.existing_rerender.len()));
-        for rel in &plan.existing_rerender {
-            out.line(&format!("  [rerender] {rel}"));
-        }
-    }
     if !plan.kept_harnesses.is_empty() {
         out.line(&format!(
             "  engine.manifest: 이 홈에 깔린 {} 의 판 절을 남깁니다(이번에 다시 깔지 않음 · 다음 pm update 가 어댑터를 갱신).",
@@ -693,8 +640,7 @@ fn import_into_target(base: &RunBase, args: &ImportArgs, pc: &PcPlan, raw: PathB
     });
     let configured_model = conf_value(&existing.conf, OPENCODE_MODEL_KEY).to_string();
     // 차례 6·7 — 계획과 출력.
-    let skills = shipped_skill_names();
-    let plan = make_plan(base, args, &target, pinned.as_ref(), &selected, &existing, &skills)?;
+    let plan = make_plan(base, args, &target, pinned.as_ref(), &selected, &existing)?;
     // 맞춘 판 기록 자리 확인(차례 17 의 계획) — 있는 대상은 쓰기 전에 본다.
     let engine = pinned.as_ref().map(plan_engine).transpose().map_err(dest_failure)?;
     // 하네스 설정 반영의 검사·조회 — 계획 출력과 첫 쓰기 앞이다(멈추면 계획을 내지 않는다). 조회는 대상 폴더에서 하므로 폴더만 먼저 둔다.
@@ -724,7 +670,7 @@ fn import_into_target(base: &RunBase, args: &ImportArgs, pc: &PcPlan, raw: PathB
         return Ok(installed);
     }
     let ctx_plan = ctx_plan.expect("dry-run 이 아니면 계획이 있다");
-    apply(base, args, &target, pinned, &selected, &plan, engine, &existing, &project_name, &configured_model, fill_harness, live, &skills, &ctx_plan)
+    apply(base, args, &target, pinned, &selected, &plan, engine, &existing, &project_name, &configured_model, fill_harness, live, &ctx_plan)
 }
 
 /// 하네스 설정 반영의 계획 — 복사할 추적 설정 파일은 출하본 바이트로 본다. 거부는 `오류: {글}`(1), Ctrl+C 는 N8 과 130.
@@ -858,7 +804,6 @@ fn substitute_and_render(
     existing: &Existing,
     project_name: &str,
     configured_model: &str,
-    skills: &[String],
 ) -> Result<ModelResolution, PmError> {
     let out = base.out;
     let merged_entries = install_selected_manifest_union(root, plan.merged.as_ref())?;
@@ -882,15 +827,9 @@ fn substitute_and_render(
     if let Some(line) = model_line(&model) {
         out.line(&line);
     }
-    let backed = backup_before_inplace_edit(root, &plan.existing_rerender, plan.backup_rel.as_deref(), &plan.git_safe).map_err(dest_failure)?;
-    if !backed.is_empty() {
-        let rels: Vec<&str> = backed.iter().map(|(rel, _)| rel.as_str()).collect();
-        out.line(&format!("✓ 기존 문서 {}건 백업: {}", rels.len(), rels.join(", ")));
-    }
-    let scope: Vec<String> = copied.iter().chain(&plan.existing_rerender).cloned().collect::<BTreeSet<_>>().into_iter().collect();
-    let render = RenderCtx { home_root: &target.dest, child_env: &child_env, listing: &listing, skill_names: skills };
-    let run = RenderRun { ctx: &render, dest: root, subs: &subs, copied: &scope, notation: &plan.notation, fallback: &plan.notation_dirs, conf: &existing.conf };
-    let rendered = render_managed_files(&run, out).map_err(|error| render_failure(error, "설치를 마치지 못했습니다", &base.rerun()))?;
+    let render = RenderCtx { home_root: &target.dest, child_env: &child_env, listing: &listing };
+    let run = RenderRun { ctx: &render, dest: root, subs: &subs, copied, conf: &existing.conf };
+    let rendered = render_managed_files(&run).map_err(|error| render_failure(error, "설치를 마치지 못했습니다", &base.rerun()))?;
     if rendered > 0 {
         out.line(&format!("✓ {rendered} 파일 render (operational 토큰 치환)"));
     }
@@ -930,7 +869,6 @@ fn apply(
     configured_model: &str,
     fill_harness: &'static str,
     live: bool,
-    skills: &[String],
     ctx_plan: &HarnessCtxPlan,
 ) -> Result<Exit, PmError> {
     let out = base.out;
@@ -954,7 +892,7 @@ fn apply(
         return Ok(stopped);
     }
     let copied_actions: Vec<CopyAction> = plan.actions.clone();
-    let model = substitute_and_render(base, args, target, &root, plan, &copied, existing, project_name, configured_model, skills)?;
+    let model = substitute_and_render(base, args, target, &root, plan, &copied, existing, project_name, configured_model)?;
     if let Some(stopped) = base.finish_stage(STAGE_RENDER) {
         return Ok(stopped);
     }
@@ -975,8 +913,8 @@ fn apply(
     if let Some(stopped) = base.finish_stage(STAGE_CONF) {
         return Ok(stopped);
     }
-    if record_install(&ctx.home, &root, existing.receipt.as_ref(), &plan.notation_harnesses, &copied_actions)? {
-        out.line(&format!("✓ 설치 기록 갱신 ({INSTALL_RECEIPT_RELPATH}): {}", plan.notation_harnesses.join(", ")));
+    if record_install(&ctx.home, &root, existing.receipt.as_ref(), &plan.harnesses, &copied_actions)? {
+        out.line(&format!("✓ 설치 기록 갱신 ({INSTALL_RECEIPT_RELPATH}): {}", plan.harnesses.join(", ")));
     }
     if let Some(stopped) = base.finish_stage(STAGE_RECEIPT) {
         return Ok(stopped);
@@ -995,14 +933,6 @@ fn apply(
     }
     let auto_failure = fill(base, args, &root, &copied, fill_harness, live)?;
     base.stage.set(STAGE_FILL);
-    match ensure_playbook_local_stub(&root)? {
-        // 경로는 이 OS 의 구분자로 찍는다(Python 판의 `str(Path)`: Windows 에서 `\\`, VM 실측).
-        StubStatus::Created => out.line(&format!(
-            "✓ pm_playbook.local.md 스텁 생성 ({})",
-            pm_infra::paths::display(&PLAYBOOK_LOCAL_RELPATH.split('/').collect::<std::path::PathBuf>())
-        )),
-        StubStatus::Preserved => out.line("  pm_playbook.local.md 기존 파일 비파괴 보존 (인스턴스 소유 — 덮지 않음)."),
-    }
     if base.interrupted() {
         return Ok(stop(base));
     }
@@ -1019,8 +949,7 @@ fn apply(
     out.line(&format!("✓ import 완료: {}", target.shown));
     let commit_step = if target.is_new { "" } else { "기준 커밋 → " };
     out.line(&format!(
-        "  다음: (--fill auto 했으면) 자유서술 placeholder 제안 검토·반영 → {commit_step}`pm config worktree add <repo> --user-ack <repo>` → `{} --task <task>`.",
-        runtime_skill_entry(base.env, "pm-bootstrap")
+        "  다음: (--fill auto 했으면) 자유서술 placeholder 제안 검토·반영 → {commit_step}`pm config worktree add <repo> --user-ack <repo>` → 하네스를 열고 `pm bootstrap --task <task>` 를 시킨다."
     ));
     selected.iter().flat_map(|harness| first_use_lines(harness)).for_each(|line| out.line(line));
     let written: Vec<&String> = copied.iter().chain(&drawn).collect();
@@ -1155,9 +1084,6 @@ mod tests {
         let PmError::Engine(engine) = dest_failure(os) else { panic!("엔진 오류여야 한다") };
         assert_eq!(engine.kind, "OS 오류");
         assert_eq!(pm_core::exit::exit_code(&Err(PmError::Engine(engine))), 1);
-        let PmError::Reject(text) = plan_failure(EngineError::new("UnsafeDestPathError", "add-harness 거부: 공유 문서")) else { panic!() };
-        assert_eq!(text, "오류: add-harness 거부: 공유 문서");
-        assert!(matches!(plan_failure(EngineError::new("OS 오류", "x")), PmError::Engine(_)));
         let leak = |rerun: &Rerun| match render_failure(EngineError::new("RenderLeakError", "토큰 누출."), "설치를 마치지 못했습니다", rerun) {
             PmError::Reject(text) => text,
             other => panic!("{other:?}"),
@@ -1208,16 +1134,5 @@ mod tests {
         assert_eq!(rerun_for(Some((&dest, "H"))), Rerun::Same);
         std::fs::create_dir_all(dest.join(".git")).unwrap();
         assert_eq!(rerun_for(Some((&dest, "H"))), Rerun::Into("H".into()));
-    }
-
-    /// 출하 스킬 이름표는 판의 `.claude/skills`·`.agents/skills` 아래 SKILL.md 가 있는 폴더 이름이고, 공유 `AGENTS.md` 독자는 AGENTS 를
-    /// 읽는 하네스의 첫 판이다.
-    #[test]
-    fn shipped_skill_names_and_agents_readers() {
-        let names = shipped_skill_names();
-        assert!(names.contains(&"pm-bootstrap".to_string()) && names.contains(&"spike-new".to_string()), "{names:?}");
-        assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(shared_agents_readers(&REGISTERED_HARNESSES), ["opencode", "codex", "agy"]);
-        assert_eq!(shared_agents_readers(&["claude"]), Vec::<String>::new());
     }
 }

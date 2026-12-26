@@ -18,16 +18,10 @@ self-driven 으로 구동한다. claude_code 의 `CLAUDE.md`+`.claude/`·opencod
   codex 는 headless 명명-agent 타깃(`codex exec --agent` 플래그 부재)이 없어, opencode 의
   `pm.md`(mode: primary) 에 해당하는 파일이 **없다**(load-bearing 부재).
 - **`AGENTS.md`** (공통 코어·instance-owned) — PM 부트스트랩·엔진 호출(인코딩)·완료
-  기록·결정 권한·안전 가드와 `$pm-…` 진입 표기를 제공한다. 같은 파일을 공유하는 다중 하네스 설치는
-  설치기가 선택된 하네스 표기만 병기해 어느 한쪽도 침묵 오표기하지 않는다.
+  기록·결정 권한·안전 가드를 제공한다. 하네스 여럿이 같은 파일을 함께 쓴다.
 - **codex 전용 정적 진입 doc 없음** (ADR-0070 D3 C-v2) — `AGENTS.override.md`·`.codex/AGENTS.md`
-  같은 codex 전용 진입 문서를 두지 않는다. codex 방법론 전달 채널 3개:
+  같은 codex 전용 진입 문서를 두지 않는다.
   - **위임 역할** = `.codex/agents/{architect,code-reviewer,developer,developer-hard,researcher}.toml` (아래 §위임).
-  - **운영 규율** = canonical 스킬(`.agents/skills`·아래 §스킬).
-  - **실행 모델·위임 규약** = `$pm-bootstrap` 커맨드 카드가 하네스 감지(`CODEX_THREAD_ID`/`CODEX_CI`
-    env)로 codex 절을 내보낸다(아래 §PM 시작).
-  - **부수 이득**: 방법론이 전부 `pm update` 갱신 도달 채널(TOML @source·스킬·엔진 카드)에 실려 —
-    instance-owned 진입 doc 의 drift 지점이 codex 엔 애초에 생기지 않는다.
 - **`.codex/config.toml`·`.codex/hooks.json`** (instance-owned·채택자 소유) — ctx checkpoint 안내
   (문서화된 `model_auto_compact_token_limit` + 비차단 PreCompact 구조화 메시지). manifest 밖이라
   byte-copy 전파를 타지 않고, 대신 전용 채널(아래 §어댑터 config 도달 채널)로 도달한다
@@ -196,9 +190,6 @@ codex          # 대화형 — AGENTS.md(공통 코어)를 자동 로드해 그 
 
 - **AGENTS.md 자동 로드** — codex 가 git root→cwd 의 `AGENTS.md` 를 진입으로 병합 로드한다(공통
   코어·`CLAUDE.md` 는 codex 미로드·아래 §주의). 세션은 이 문서대로 board·wiki 를 파악해 PM 을 운영한다.
-- **부트스트랩 카드가 위임 지침** — codex 세션에서 `$pm-bootstrap`을 부르면
-  엔진이 하네스를 감지(`CODEX_THREAD_ID`/`CODEX_CI` env)해 카드 끝에 **codex 절**을 내보낸다 — 실행
-  모델·위임 규약·trust 힌트가 여기로 전달된다(정적 진입 doc 이 없는 C-v2 구조의 유일 전달 채널).
 
 ## 위임 (transport 규칙 · in-session spawn)
 
@@ -212,7 +203,7 @@ codex          # 대화형 — AGENTS.md(공통 코어)를 자동 로드해 그 
   (developer·developer-hard·architect 는 작업 쓰기, code-reviewer·researcher 는 지정된 라운드 파일만 쓰고
   코드·board·git 수정은 역할 규약과 감사로 금지한다). `model`·`model_reasoning_effort` 는 local.conf 값으로
   채워지는 렌더 토큰이다(값이 없으면 사용자 config 기본 상속).
-- 표준 위임 프롬프트는 `$pm-dev-delegate` 스킬. (위임 *개념*·generate≠evaluate 는 루트 README.)
+- 위임 *개념*·generate≠evaluate 는 루트 README.
 - **native spawn 채널 가드 실측**(codex-cli 0.166.0): Codex 는 모델 정보에 따라 multi-agent v1·v2 중
   하나를 쓴다. v1(내장 모델 목록에 없는 모델·`gpt-5.6-luna` 등)의 spawn 훅 이름은 `spawn_agent`
   (matcher 별칭 `Agent`)이고, v2(`gpt-6.1-sol`·`gpt-6-sol`·`gpt-5.6-sol` 등)는 네임스페이스를 앞에 붙인
@@ -264,21 +255,15 @@ codex          # 대화형 — AGENTS.md(공통 코어)를 자동 로드해 그 
   Codex 가 도구를 그대로 실행하고(0.166.0, 막는 설정 없음), 바뀐 `hooks.json`을 다시 신뢰하기 전에는
   PreToolUse 진입점 자체가 돌지 않는다(§어댑터 config 도달 채널).
 
-## 스킬 (canonical `.agents/skills` · `$` 멘션 · auto-trigger)
+## 스킬
 
-PM workflow 스킬(pm-bootstrap·pm-ticket·pm-dev-delegate·pm-review·pm-qa·pm-handoff·pm-release·
-spike-new … 전체는 `.agents/skills/` 디렉토리)은 codex 가 `.agents/skills/*/SKILL.md`(project·cwd→root
-스캔)를 **네이티브 소비**한다 — `$<스킬명>` 멘션(예 `$pm-bootstrap`) 또는 description 매칭 auto-trigger.
-
-- **canonical `SKILL.md` 단일 소비**(ADR-0065) — 방법론 소스는 root `.claude/skills`(claude/opencode
-  와 동일 단일 진실)이고 `@source` 가 codex 네임스페이스 `.agents/skills` 로 remap 한다(ADR-0054).
-  단, 실행 도구 schema가 다른 `$pm-dev-delegate`만 Codex template의 file-level override가 단일 진실이며,
-  manifest의 구체 경로 우선순위로 shared directory 전파 뒤에도 보존된다.
+스킬은 입구 `pm` 과 `pm-qa` 둘이고 `$pm`, `$pm-qa` 로 부른다. `$pm bootstrap --task <task>` 처럼 뒤에 적은 글을
+`pm` 명령으로 실행한다. 원본은 저장소 뿌리의 `.claude/skills/` 다.
 
 ## 주의 (codex 고유)
 
 - **`CLAUDE.md` 미로드** — codex 는 `AGENTS.md` 를 진입으로 읽고 `CLAUDE.md` 는 기본 로드하지 않는다.
-  PM 방법론·프로젝트 정체성은 전부 `AGENTS.md`(+ 부트스트랩 카드 codex 절 + 스킬 + TOML)로 전달된다.
+  PM 방법론·프로젝트 정체성은 `AGENTS.md`, `pm` 의 출력, TOML 로 전달된다.
 - **`-c` 로 한 실행에만 신뢰 주기** — 대화형 승인 없이 한 실행에만 프로젝트 신뢰를 주려면 인라인 표 꼴
   `-c 'projects={"<절대경로>"={trust_level="trusted"}}'` 를 쓴다(codex-cli 0.166.0 실측, 역할 카드를 읽음).
   따옴표 키 꼴 `-c 'projects."<경로>".trust_level="trusted"'` 은 효과가 없다. 훅 신뢰(`/hooks`)는 대신하지 않는다.
@@ -286,8 +271,8 @@ spike-new … 전체는 `.agents/skills/` 디렉토리)은 codex 가 `.agents/sk
 ## 출하 파일의 원본 (메인테이너)
 
 이 폴더에는 이 타깃 고유 파일만 둔다. `.project_manager/engine.manifest` 가 저장소 뿌리에서 읽는 행(원본이 `templates/`
-밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만들며, `@render` 행은 이
-타깃의 호출 표기로 그린다. 그 자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
+밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만들며, `@render` 행은
+이 타깃의 모델 값으로 그린다. 그 자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
 
 ```bash
 cargo test --workspace --locked
@@ -299,7 +284,7 @@ cargo test --workspace --locked
   (= claude_code 의 `CLAUDE.md`·opencode 의 `AGENTS.md`·byte-identical).
 - `.codex/agents/*.toml` — codex 위임 네 역할 custom agent (in-session spawn·`developer_instructions`).
 - ADR-0070 — codex 어댑터 타깃 + 어댑터 구성 단일 진실 · ADR-0069 — 진입 doc 공통 코어 + 하네스별
-  전달 채널 · ADR-0054 — @source 전파 채널 · ADR-0065 — 스킬 단일 소비.
+  전달 채널 · ADR-0054 — @source 전파 채널.
 - 루트 [`README.md`](../../README.md) — 프레임워크 전체 가이드(네 기둥·도입·워크플로·이식성·계보).
 
 #### deny envelope 3셀 재측정 (2026-08-12 · codex-cli 0.147.0)

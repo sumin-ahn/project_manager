@@ -398,11 +398,11 @@ pub fn operational_tokens(text: &str) -> Vec<String> {
     OPERATIONAL.iter().filter(|token| text.contains(*token)).map(|token| token.to_string()).collect()
 }
 
-/// `## 제목` 부터 첫 빈 줄까지를 `body` 로 바꾼다(본문 자리표시자 채우기).
+/// `## 제목` 부터 첫 빈 줄(없으면 글 끝)까지를 `body` 로 바꾼다(본문 자리표시자 채우기).
 fn replace_section(text: &str, heading: &str, body: &str) -> String {
     let start_mark = format!("## {heading}\n");
     let start = text.find(&start_mark).unwrap_or_else(|| panic!("티켓에 `## {heading}` 가 없다")) + start_mark.len();
-    let end = start + text[start..].find("\n\n").expect("절 끝이 없다") + 2;
+    let end = text[start..].find("\n\n").map_or(text.len(), |at| start + at + 2);
     format!("{}{body}\n\n{}", &text[..start], &text[end..])
 }
 

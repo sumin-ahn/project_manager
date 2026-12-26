@@ -464,7 +464,7 @@ fn bind_task_rejects_archived_name_with_reopen_prescription() {
     let run = boot.run("job", SESSION, &[]);
     assert_eq!(run.code, 1);
     assert!(run.err.starts_with("[중단] task 'job' 은(는) 종료 archive로 보관되어 있어 새 task로 만들지 않습니다 (job-"), "{}", run.err);
-    assert!(run.err.contains("`pm config task reopen job`") && run.err.contains("`/pm-bootstrap --task job`"), "{}", run.err);
+    assert!(run.err.contains("`pm config task reopen job`") && run.err.contains("`pm bootstrap --task job`"), "{}", run.err);
 }
 
 // ── 0단계: 사본 홈·git 아닌 홈·보유 슬롯 결함 (`test_pm_bootstrap_phase0.py`·`test_pm_bootstrap_task_slot_set.py`·`_failsoft.py`) ──

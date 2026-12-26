@@ -4,7 +4,6 @@
 
 # 방법론 문서 (엔진. 프로젝트별 칸은 *.local.md / local.conf)
 .project_manager/wiki/pm_role.md
-.project_manager/wiki/pm_playbook.md
 .project_manager/wiki/pm_principles.md
 .project_manager/wiki/README.md
 # roles/: `pm session join` 이 싣는 역할 카드. 채택자의 `*.local.md` 가 섞이지 않게 파일마다 적는다.
@@ -16,7 +15,7 @@
 # testing.md: 시험하는 법. 그 프로젝트만의 것은 `testing.local.md` 에 적는다(이 목록에 없다).
 .project_manager/wiki/testing.md
 
-# 빈 양식 (엔진·skill 이 소비)
+# 빈 양식 (엔진이 소비)
 .project_manager/wiki/tickets/_template.md
 .project_manager/wiki/raw/spikes/_template.md
 .project_manager/wiki/domain/_template.md
@@ -25,7 +24,7 @@
 .project_manager/.gitignore
 .gitattributes
 
-# PM 스킬. 원본은 저장소 뿌리의 `.claude/skills` 하나다.
+# 스킬 pm, pm-qa. 원본은 저장소 뿌리의 `.claude/skills` 하나다.
 .agents/skills    @render @source=.claude/skills
 
 # 이 manifest

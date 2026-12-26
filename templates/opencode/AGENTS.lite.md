@@ -1,120 +1,21 @@
-# AGENTS.md — opencode PM 어댑터 (lite 진입·경량·자족)
+# AGENTS.md
 
-> 이 파일 + 공유 엔진(`pm board`) + `.claude/skills/` 모델 스킬 채널 + `.opencode/command/` 사람 슬래시 팔레트로 부트스트랩→ticket 발행→위임→finish를 운영한다. command 사본은 canonical SKILL.md에서 기계 생성한다. `pm_role.md`·`pm_playbook.md`는 happy-path 밖에서만 lazy Read한다.
+> 이 폴더에서 연 세션이 처음 읽는 글이다. 프로젝트에 맞게 고쳐 쓴다.
 
-## 프로젝트 한 줄
+## 프로젝트
 
 {{PROJECT_TAGLINE}}
-<!-- TODO: {{PROJECT_NAME}} 가 무엇을 하는 시스템인지 1~2 문장. -->
+<!-- TODO: {{PROJECT_NAME}} 가 무엇을 하는 시스템인지 한두 문장으로 적는다. -->
 
-## 0. opencode 실행 모델
+## 일하는 법
 
-- **build primary=PM(orchestrator).**
-- **위임=네이티브 `subagent` 도구.** `.opencode/agents/*.md` subagent를 별도 자식 세션(새 컨텍스트, 정의된 model/권한)에서 백그라운드로 실행하고, 끝나면 마지막 응답이 `<subagent>` 메시지로 온다(§3).
-- **엔진=공유 실행 파일**(`pm`). PM이 셸 도구(`shell`)로 호출·해석하며 **엔진은 수정하지 않는다.**
-- **인코딩**은 엔진이 UTF-8 로 출력하므로 PowerShell/CP949도 환경 변수가 필요 없다.
-- **PowerShell 5.x `&&` 미지원**(ParseError): `cd X && cmd` 대신 workdir 파라미터/명령 분리.
-- 훅이 `pm` 을 찾지 못한다는 오류를 내면 이 PC 에 pm 이 설치되지 않은 것이다. 릴리즈에서 받은 pm 실행 파일로 `pm import` 를 한 번 실행해 설치한 뒤 하네스 세션을 다시 연다(Windows 는 새 터미널에서 연다).
+- 사용자와 일을 시작하는 세션은 `pm bootstrap --task <이름>` 을 실행하고 출력을 따른다. 맡은 일을 받고 열린 세션은 받은 글을 따른다.
+- 다음에 할 일을 모르면 `pm` 을 실행한다. 지금 할 수 있는 일과 그 명령이 나온다.
+- 사용자가 말로 시킨 일(인계, 설정, 갱신, 릴리즈, 관리자 앱)의 명령은 `pm --help` 에서 찾는다.
+- 지금의 구조는 `.project_manager/wiki/architecture.md`, PM 이 판단하는 기준은 `.project_manager/wiki/pm_role.md` 에 있다. 필요할 때 그 절만 읽는다.
+- 훅이 `pm` 을 찾지 못한다고 하면 이 PC 에 `pm` 이 없는 것이다. 릴리즈의 `pm` 실행 파일로 `pm import` 를 한 번 실행하고 하네스를 다시 열라고 사용자에게 전한다.
 
-## 1. 부트스트랩 (세션 시작)
-
-<!-- pm-bootstrap-preread:start -->
-세션 시작 필독 셋은 이미 로드된 진입문서, 현재 정체성의 `pm_state`, `/pm-bootstrap` dump 한 번뿐이다.
-
-1. **이 문서(AGENTS.md·lite 코어)** — 이미 로드된 프로젝트 규칙·구성.
-2. **현재 정체성의 `pm_state`** — `.project_manager/.local/tasks/<task>/pm_state.md`다(git-ignored).
-   신규 task는 bootstrap 진입 전 파일이 없어도 정상이다.
-3. **`/pm-bootstrap` dump 한 번** — board·git·차수·직전 handoff 본문·남은 작업을 한꺼번에
-   surface한다. 엔진 명령은 `pm bootstrap`다.
-<!-- pm-bootstrap-preread:end -->
-
-정식 계약은 `.project_manager/wiki/pm_role.md` §부트스트랩이 단일 진실이다.
-`architecture.md`·`status.md`·`decisions/`·`roadmap.md`·전체 보드·타 슬롯 log는 시작 시
-통독하지 않고 실제 필요가 생길 때 해당 절만 읽는다.
-
-**현재 진실:** [`architecture.md`](.project_manager/wiki/architecture.md)는 현재 아키텍처 단일
-진실이며, 옛 ADR 또는 현재 의도·실측과 충돌하면 기준으로 따른다. 바뀐 것은 읽는 시점뿐이다.
-
-세션 정체성은 **task 이름** 하나다. 귀속 쓰기(new·claim 등)는 `pm board ... --task <task>`로 하며, task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 위치 인자를 붙인다. 위임 라벨은 `orch-dev-TNNNN`/`orch-review-TNNNN`. 첫 turn에는 board 1줄 + 직전 요약 3~5줄 + 다음 옵션 + *무엇부터?* 결정 요청을 보고한다. 기계 dump는 `pm bootstrap`.
-
-## 2. 작업 원칙 (반드시)
-
-- **작은 단위→단계별 테스트.** 한 모듈=한 ticket=한 단계. 묶음 검증이 통과해야 끝난다(검증 방법은 `pm config verify <repo>` 로 본다).
-- ticket 요구만 최소 변경하고 명시적 풀네임을 쓴다.
-
-### 프로젝트 고유 제약 (절대 위반 금지)
+## 프로젝트 고유 제약 (절대 위반 금지)
 
 {{PROJECT_CONSTRAINTS}}
-<!-- TODO: 아키텍처 불변식·안전 경계. 위임 프롬프트(§3)에도 인용. 없으면 이 절 삭제. -->
-
-## 3. 위임 규약 (네이티브 `subagent` 도구)
-
-`claim → 설계·구현 위임 → 리뷰 위임 → finish`. PM은 직접 구현하지 않는다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다.
-
-- **`subagent` 도구** — `agent`(=`developer`|`architect`|`code-reviewer`)·`description`(한 줄)·`prompt`(role 프롬프트)를 전달한다. opencode가 `.opencode/agents/*.md` subagent를 별도 자식 세션(새 컨텍스트)에서 백그라운드로 실행하고, 자식이 끝나면 그 마지막 응답이 `<subagent>` 메시지로 온다. 권한·모델은 subagent `permission:`/`model:`이 정하므로 `model` 인자는 주지 않는다.
-- role: developer=쓰기(코드+테스트), code-reviewer=독립 검토+라운드 파일 쓰기(제품 코드 수정 금지), architect=설계+라운드 파일 쓰기. 각 역할은 위임 프롬프트가 지정한 `NN-<역할>.md` 하나에만 쓴다.
-- **사전조건:** ticket claim(`--task <task>`), depends_on done, touches 명시, 검증 가능한 DoD. **병렬은 touches가 disjoint일 때만** 한다.
-- dev prompt: "T-NNNN 구현. 본문 단일진실(`pm board show T-NNNN`). board/status/log 는 PM — 너는 코드+테스트. 보고: 변경파일·테스트수·회귀결과·DoD evidence."
-- reviewer 후 PM 직접 fix(1줄·1패턴)/dev 재작업(여러 줄)/별도 ticket(범위 외). reviewer의 should-fix도 흐름 cross-check한다.
-- **cross**(target 하네스가 opencode 이고 PM 하네스가 다름): 엔진(`pm delegate`)이 `opencode run --agent <role>` 자식 프로세스로 실행한다. 역할 카드는 `mode: all`이라 primary 실행에서도 같은 `model:`/`permission:`을 쓰며 build/plan으로 축약하지 않는다. 카드가 없는 타 하네스 adopter에서도 같은 역할을 런타임 config로 주입한다.
-
-## 4. ticket 발행 계약 (PM 자족 — pm board new)
-
-```bash
-pm board new "title" --task <task> --touches a.py,b.py --depends T-0001 --tag phase-1
-```
-
-본문 표준 절: **목표**(무엇·왜), **인터페이스**(시그니처·경로), **결정**(분기 근거), **완료 조건(DoD)**(테스트 green·산출·판정/비고를 검증 가능하게), **참고**(실재 `[[wikilink]]`, frontmatter `depends_on`/`blocks`). `pm board lint`는 목표·완료 조건·참고만 thin 차단(`_REQUIRED_SECTIONS`)하고 dangling을 검사한다. **본문만으로 구현 가능한 단일 진실이어야 한다.** 채번·area prefix·thin 세부는 필요 시 `pm_playbook.md`를 Read한다.
-
-## 5. 완료 기록 (PM 손)
-
-```bash
-pm finish --cluster C-<ticket-group> --task <task>
-```
-
-`status.md` 모듈 행·`log/current.md` entry를 갱신하고 묶음 검증 통과를 확인한 뒤 경로를 명시해 커밋한다:
-`git commit -m "T-NNNN — <요약>" -- <ticket touches> .project_manager/wiki/status.md .project_manager/wiki/log/current.md .project_manager/wiki/tickets/claimed/T-NNNN-<slug>.md .project_manager/wiki/tickets/done/T-NNNN-<slug>.md`
-
-bare commit은 남이 stage한 변경도 싣는다. 티켓 이동은 옛·새 경로를 모두 지정한다. **신규 파일은 `git add` 선행**: 미추적 pathspec은 `pathspec … did not match` rc=1을 낸다. 메시지에 `Co-Authored-By` 트레일러를 둔다. `.opencode/command/`의 `/pm-…` 슬래시 진입이 canonical `.claude/skills/` 내용을 호출해 스칼라·skeleton·stage를 자동화한다.
-
-## 6. 결정 권한 (요약)
-
-- **자율+사후 log** — ticket 발행/분할·depends_on 변경·block/unblock·spec 추출·일상 ADR(`scope: internal-process`)·위임.
-- **사용자 승인(사전 동의)** — 미션·핵심 안전 경계·유료/한도 API 대량·키 발급·외부 게시·배포·`scope: mission` ADR.
-- **금지(단독 불가)** — 미션 변경·안전 경계 약화·영구 수동 영역 자동화. 양측 합의+ADR 필요. 상세는 [[pm_role.local.md]].
-
-## 7. 라이브 외부 행위 안전 가드
-
-- 단위 테스트는 전부 mock, 라이브 API 호출은 통합 마커로만 한다. **프로덕션 진입점 라이브 실행 금지**; mock 자동 테스트로 검증한다.
-- 외부 비가역 행위(송신·배포·키 발급) ticket은 사용자 명시 승인 후 진행한다. 새 비가역 행위에는 opt-in env 코드 안전 가드를 둔다.
-
-## 8. 자주 쓰는 명령 / 핵심 디렉토리
-
-```bash   # 엔진이 인코딩을 코드로 처리 — env prefix 불필요
-pm board list|show|claim|complete|new|lint
-pm log tail
-pm handoff --task <task> --dry-run '<글>'   # 핸드오프 미리보기
-pm handoff --task <task> --user-ack <task> '<글>'
-pm update --from <upstream> --dry-run   # 엔진 동기화(메인테이너)
-```
-
-| 경로 | 의미 |
-|---|---|
-| `.project_manager/engine.pin` | 이 프로젝트를 맞춘 pm 판 기록 (pm 이 쓴다 · 손으로 고치지 않는다) |
-| `.project_manager/wiki/` | status·pm_state/domain(`pm domain`)/pm_role·pm_playbook(lazy)/log/decisions/raw |
-| `.claude/skills/` · `.opencode/command/` · `.opencode/agents/` | canonical 모델 스킬 · 기계 생성 slash `/pm-…` 팔레트 · subagent(`subagent` 도구 위임) |
-| `AGENTS.md` | 이 파일(=claude_code의 CLAUDE.md lite) |
-
-## 9. 막혔을 때 / lazy 참조 (happy-path 밖 → 그때 Read)
-
-- 의존 미완·키 없음 → `pm board block --reason`; 잘못 claim → `pm board unclaim`; 본문 부족 → 보강 후 계속.
-- 위임 실패(`<subagent>` 메시지 state 가 error·cancelled 또는 cross exit≠0. running 은 백그라운드 작업이 남은 것이라 다음 메시지를 기다린다)·결과 불완전 → 재위임 전 본문·컨텍스트 예산 점검.
-- domain 지식 레이어(`pm domain list/affected/capture/lint`, stale 가시화) → full [`AGENTS.md`](AGENTS.md) §10.
-- 묶음 충돌·incident·핸드오프 심층·멀티-PM·결정권한 경계·프레임워크 갱신 → [`pm_role.md`](.project_manager/wiki/pm_role.md)·[`pm_playbook.md`](.project_manager/wiki/pm_playbook.md) Read.
-- 모르는 구조 결정 → `.project_manager/wiki/decisions/`에 ADR.
-
-## 참고
-
-- `.project_manager/wiki/pm_role.md` — PM 책임·결정 권한·핸드오프 단일 진실(lazy)
-- `.project_manager/wiki/pm_playbook.md` — 묶음 진행 패턴·메타 정책(lazy)
-- ADR-0006 — opencode 어댑터 결정(위임·인코딩·모델·self-driven)
+<!-- TODO: 아키텍처 불변식과 안전 경계를 적는다. 모든 세션이 지키는 규칙이다. 없으면 이 절을 지운다. 예: 결정 로직과 분석 계층(LLM 등)을 섞지 않는다. 외부 입력은 확인한 뒤에만 핵심 로직에 넘긴다. -->

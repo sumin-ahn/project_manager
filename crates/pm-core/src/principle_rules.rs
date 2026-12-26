@@ -378,13 +378,13 @@ mod tests {
     }
 
     /// `test_canonical_registry_recall_and_judgment_counts`·`test_canonical_registry_loads_from_each_shipped_target` 합침(T2) —
-    /// Rust regex 로 recall 15·판단 13·파손 0.
+    /// Rust regex 로 recall 10·판단 14·파손 0.
     #[test]
     fn canonical_registry_loads_with_rust_regex() {
         let (rules, broken) = parse_registry(&shipped_registry(), RuleLayer::Shipped);
         let rules = merge_layers(rules, Vec::new());
         let recall = rules.iter().filter(|rule| rule.on.is_some()).count();
-        assert_eq!((rules.len(), recall, broken), (28, 15, 0));
+        assert_eq!((rules.len(), recall, broken), (24, 10, 0));
     }
 
     /// `test_canonical_registry_recall_matches_have_no_private_reference`.
@@ -395,16 +395,10 @@ mod tests {
         assert!(offenders.is_empty(), "{offenders:?}");
     }
 
-    /// `test_canonical_delegate_rule_requires_contracts_for_every_finding`·`test_delegator_grants_equal_authority_is_registered`
-    /// 합침(문구 검사 목록 하나, T4) — 회상 확인을 포함한다.
+    /// `test_delegator_grants_equal_authority_is_registered` — 회상 확인을 포함한다.
     #[test]
     fn canonical_rule_texts_and_recall() {
         let rules = canonical();
-        let delegate = rules.iter().find(|rule| rule.key().as_deref() == Some("delegate:architect|developer|code-reviewer")).unwrap();
-        for needle in ["severity와 무관하게 모든 finding마다", "완전성·실행 가능성을 포함해 읽기로 판정 가능한 차단 사유를"] {
-            assert!(delegate.text.contains(needle), "{needle}");
-        }
-        assert!(!delegate.text.contains("reviewer는 must-fix마다"));
         let equal: Vec<&Rule> = rules.iter().filter(|rule| rule.text.contains("위임자는 피위임자에게 자신과 같은 권한을 준다")).collect();
         assert_eq!(equal.len(), 1);
         assert!(equal[0].text.contains("위임 방향·하네스 조합 무관") && equal[0].on == Some(RecallOn::Edit));
@@ -443,12 +437,12 @@ mod tests {
         assert_eq!(judge(registry, RecallOn::Prompt, "git"), None);
     }
 
-    /// 출하 recall 정규식 15개 — Python `re` 와 뜻이 갈리는 꼴(뒤돌아보기, 역참조, `\Z`, 이름 붙은 역참조)이 없고, `$` 를 쓰는 것은
+    /// 출하 recall 정규식 10개 — Python `re` 와 뜻이 갈리는 꼴(뒤돌아보기, 역참조, `\Z`, 이름 붙은 역참조)이 없고, `$` 를 쓰는 것은
     /// 편집 경로 규칙 셋뿐이다(편집 경로 글에는 끝 줄바꿈이 없다).
     #[test]
     fn shipped_recall_patterns_avoid_python_only_syntax() {
         let sources: Vec<String> = canonical().into_iter().filter_map(|rule| rule.source).collect();
-        assert_eq!(sources.len(), 15);
+        assert_eq!(sources.len(), 10);
         for source in &sources {
             for python_only in ["(?<", "(?P=", "\\Z", "\\1", "(?#"] {
                 assert!(!source.contains(python_only), "{source}");

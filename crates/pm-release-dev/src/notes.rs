@@ -14,8 +14,8 @@ const PROMPTS: [(&str, &str); 3] = [
 ];
 const UNRELEASED: &str = "## [Unreleased]";
 /// 지어낸 말을 평어로 바꾸는 표의 자리.
-const TERMS_FILE: &str = ".project_manager/wiki/pm_playbook.md";
-const TERMS_HEADING: &str = "### 용어 대응표";
+const TERMS_FILE: &str = ".project_manager/wiki/pm_role.md";
+const TERMS_HEADING: &str = "## 평어";
 
 fn number(version: &str) -> &str {
     version.strip_prefix('v').unwrap_or(version)
@@ -74,16 +74,16 @@ fn numbers(line: &str) -> Vec<String> {
 }
 
 /// 표의 첫 칸에 백틱으로 적은 말들.
-fn terms(playbook: &str) -> Vec<String> {
-    let rows = playbook.lines().skip_while(|line| *line != TERMS_HEADING).skip(1).take_while(|line| !line.starts_with('#')).filter(|line| line.starts_with("| `"));
+fn terms(role: &str) -> Vec<String> {
+    let rows = role.lines().skip_while(|line| *line != TERMS_HEADING).skip(1).take_while(|line| !line.starts_with('#')).filter(|line| line.starts_with("| `"));
     rows.filter_map(|row| row.split('|').nth(1)).flat_map(|cell| cell.split('`').skip(1).step_by(2)).map(str::to_string).collect()
 }
 
 /// 채택자가 읽는 글에 쓰지 않는 말들의 까닭. 줄 번호와 말이다.
 pub fn wording(repo: &Path, changelog: &str, version: &str) -> Result<Reasons, String> {
     let path = repo.join(TERMS_FILE);
-    let playbook = std::fs::read_to_string(&path).map_err(|error| format!("{TERMS_FILE} 를 읽지 못했다: {error}"))?;
-    let terms = terms(&playbook.replace("\r\n", "\n"));
+    let role = std::fs::read_to_string(&path).map_err(|error| format!("{TERMS_FILE} 를 읽지 못했다: {error}"))?;
+    let terms = terms(&role.replace("\r\n", "\n"));
     if terms.is_empty() {
         return Err(format!("{TERMS_FILE} 에서 `{TERMS_HEADING}` 의 표를 찾지 못했다"));
     }
@@ -142,7 +142,7 @@ mod tests {
     /// 번호와 표의 말을 찾는다. 백틱 안과 낱말 가운데는 보지 않는다.
     #[test]
     fn internal_words_are_found() {
-        assert_eq!(terms("### 용어 대응표\n글\n\n| 말 | 평어 |\n|---|---|\n| `seam` · `이음` | 공용 |\n| `gate` | 조건 |\n\n### 다음\n| `x` | y |\n"), ["seam", "이음", "gate"]);
+        assert_eq!(terms("## 평어\n글\n\n| 말 | 평어 |\n|---|---|\n| `seam` · `이음` | 공용 |\n| `gate` | 조건 |\n\n## 다음\n| `x` | y |\n"), ["seam", "이음", "gate"]);
         for (line, term, found) in [("delegate", "gate", false), ("Gate 를", "gate", true), ("압축", "축", false), ("(축)", "축", true), ("`gate`", "gate", false), ("`a` gate `b", "gate", true)] {
             assert_eq!(starts_a_word(&without_code(line), term), found, "{line}");
         }

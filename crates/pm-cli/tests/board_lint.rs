@@ -10,7 +10,6 @@ use common::{pm_in, Home, Run};
 
 const AREAS: &str = "| repo | prefix | git | verify | owner |\n|---|---|---|---|---|\n| code | | | | |\n";
 const UNION: &str = ".project_manager/areas.md merge=union\n";
-const STATUS_DONE_ROWS: usize = 31;
 const HOOK_REL: &str = ".project_manager/hooks/lint_demo.py";
 const CLEAN_LINE: &str = "✓ no lint issues";
 
@@ -28,9 +27,9 @@ fn write(home: &Home, rel: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-fn status_rows(home: &Home) {
-    let rows: String = (0..STATUS_DONE_ROWS).map(|i| format!("| | m{i} | f{i}.py | ✅ | done |\n")).collect();
-    write(home, ".project_manager/wiki/status.md", &format!("# 상태\n\n{rows}"));
+/// 권고 하나(작성자 없는 결정 기록)만 나는 홈으로 만든다.
+fn adr_without_author(home: &Home) {
+    write(home, ".project_manager/wiki/decisions/0001-x.md", "---\ntitle: x\nstatus: accepted\n---\n# ADR-0001\n");
 }
 
 fn lint(home: &Home, args: &[&str]) -> Run {
@@ -52,22 +51,22 @@ fn check_clean_and_advisory() {
     let run = lint(&home, &[]);
     assert_eq!((run.code, report_lines(&run)), (0, vec![CLEAN_LINE]), "{run:?}");
 
-    status_rows(&home);
+    adr_without_author(&home);
     let run = lint(&home, &[]);
     assert_eq!(run.code, 1, "{run:?}");
     let lines = report_lines(&run);
     assert_eq!(lines[0], "⚠️  1 lint issue(s):");
-    assert!(lines[1].starts_with("  [status-done-accum] status.md: "), "{lines:?}");
+    assert!(lines[1].starts_with("  [adr-author] ADR-0001: "), "{lines:?}");
     let run = lint(&home, &["--blocking"]);
     assert_eq!(run.code, 0, "권고만 있으면 --blocking 은 0: {run:?}");
     let lines = report_lines(&run);
     assert_eq!(lines[0], "⚠️  1 lint issue(s) (0 blocking 차단):");
-    assert!(lines[1].starts_with("    [status-done-accum] "), "{lines:?}");
+    assert!(lines[1].starts_with("    [adr-author] "), "{lines:?}");
 }
 
 fn check_hook_file_and_refresh() {
     let home = quiet_home("lint-hook");
-    status_rows(&home);
+    adr_without_author(&home);
     write(&home, HOOK_REL, "def check(home):\n    return ['x']\n");
     write(&home, ".project_manager/hooks/README.md", "# 훅\n");
     let run = lint(&home, &[]);
@@ -81,7 +80,7 @@ fn check_hook_file_and_refresh() {
     assert_eq!(run.code, 1, "{run:?}");
     let lines = report_lines(&run);
     assert_eq!(lines[0], "⚠️  2 lint issue(s) (1 blocking 차단):");
-    assert!(lines[1].starts_with("    [status-done-accum] ") && lines[2].starts_with("  ✗ [lint-hook-removed] "), "{lines:?}");
+    assert!(lines[1].starts_with("    [adr-author] ") && lines[2].starts_with("  ✗ [lint-hook-removed] "), "{lines:?}");
 
     let run = pm_in(&home.tmp, &home.root, &home.root, &["refresh"], &[]);
     assert_eq!(run.code, 0, "{run:?}");

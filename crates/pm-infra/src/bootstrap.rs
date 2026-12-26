@@ -14,7 +14,6 @@ use crate::bootstrap_slots::{slot_fault, slot_row};
 use crate::clock::kst_minute_text;
 use crate::ctx::Ctx;
 use crate::git_hooks::{home_hook_needs_rewrite, install_home_hook, reconcile_protected_hooks};
-use crate::lease_store::runtime_skill_entry_prefix;
 use crate::log_store::next_task_session;
 use crate::paths::{display, leases_file, log_file, session_claim_file};
 use crate::pool_store::{read_records, slots_for_task_strict};
@@ -185,7 +184,7 @@ fn plan(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn) -> Result<Plan, 
             if !archives.is_empty() {
                 let names: Vec<String> =
                     archives.iter().map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()).collect();
-                return Ok(Plan::Refused(archived_refusal(task, &names, runtime_skill_entry_prefix(ctx.env))));
+                return Ok(Plan::Refused(archived_refusal(task, &names)));
             }
         }
         Some(row) => {
@@ -273,7 +272,7 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &
                 .iter()
                 .map(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
                 .collect();
-            return Ok(refused(ctx, &archived_refusal(task, &names, runtime_skill_entry_prefix(ctx.env))));
+            return Ok(refused(ctx, &archived_refusal(task, &names)));
         }
         Err(BindRefusal::RoleSession(owner, name)) => {
             return Ok(refused(ctx, &format!("[중단] 이 세션은 {owner} 의 {name} 로 등록돼 있어 PM 이 될 수 없다. 새 세션을 열어 `pm bootstrap --task {task}` 를 실행한다.")));

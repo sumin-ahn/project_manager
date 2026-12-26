@@ -15,7 +15,7 @@ pub enum Exit {
     Rejected,
     UsageError,
     Unsuccessful,
-    /// 추가 리뷰어 라운드 상한·세션 호출 예산 거절(호출 전). 출하 방법론과 스킬이 rc 4 를 읽는다.
+    /// 추가 리뷰어 라운드 상한·세션 호출 예산 거절(호출 전). 세션이 rc 4 를 읽는다.
     RoundLimitExceeded,
     /// Ctrl+C 깃발이 선 뒤의 끝(셸 관례 128 + SIGINT 2).
     Interrupted,

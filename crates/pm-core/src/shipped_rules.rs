@@ -18,10 +18,6 @@ pub const COPY_EXCLUDE_RELPATHS: [&str; 1] = ["README.md"];
 pub const ENGINE_COPY_PREFIX: &str = ".project_manager/tools/";
 /// 판 manifest 의 판 기준 자리.
 pub const TEMPLATE_MANIFEST_REL: &str = ".project_manager/engine.manifest";
-/// 스킬 카드 자리(판 기준 `<뿌리>/<하위>/<이름>/SKILL.md`).
-const SKILL_ROOTS: [(&str, &str); 2] = [(".claude", "skills"), (".agents", "skills")];
-const SKILL_CARD: &str = "SKILL.md";
-
 /// 경로가 엔진 사본인가(`_is_engine_code`, `\` 를 `/` 로).
 pub fn is_engine_copy(rel: &str) -> bool {
     rel.replace('\\', "/").starts_with(ENGINE_COPY_PREFIX)
@@ -55,15 +51,6 @@ pub fn template_key(template_dir: &str, template_rel: &str) -> String {
 /// 출하 파일 키가 그 판의 템플릿 파일 자리면 판 기준 경로.
 pub fn template_rel<'k>(key: &'k str, template_dir: &str) -> Option<&'k str> {
     key.strip_prefix(TEMPLATES_DIR)?.strip_prefix('/')?.strip_prefix(template_dir)?.strip_prefix('/')
-}
-
-/// 출하 키 `templates/<판>/{.claude,.agents}/skills/<이름>/SKILL.md` 의 이름(그리기의 스킬 이름표).
-pub fn template_skill_name(key: &str) -> Option<&str> {
-    let rest = key.strip_prefix(TEMPLATES_DIR)?.strip_prefix('/')?;
-    match rest.split('/').collect::<Vec<_>>()[..] {
-        [_, top, sub, name, SKILL_CARD] if SKILL_ROOTS.contains(&(top, sub)) => Some(name),
-        _ => None,
-    }
 }
 
 /// 경로가 원본과 같거나 그 아래인가.
@@ -165,23 +152,6 @@ mod tests {
         assert_eq!(template_rel("templates/codex/AGENTS.md", "codex"), Some("AGENTS.md"));
         assert_eq!(template_rel("templates/codexx/AGENTS.md", "codex"), None);
         assert!(is_under("a/b", "a") && !is_under("ab", "a"));
-    }
-
-    /// 스킬 이름은 판의 두 스킬 폴더 바로 아래 `SKILL.md` 에서만 나온다.
-    #[test]
-    fn template_skill_name_reads_only_skill_cards() {
-        assert_eq!(template_skill_name("templates/claude_code/.claude/skills/pm-x/SKILL.md"), Some("pm-x"));
-        assert_eq!(template_skill_name("templates/codex/.agents/skills/pm-y/SKILL.md"), Some("pm-y"));
-        for key in [
-            ".claude/skills/pm-x/SKILL.md",
-            "templates/claude_code/.claude/skills/SKILL.md",
-            "templates/claude_code/.claude/skills/pm-x/references/SKILL.md",
-            "templates/claude_code/.claude/skills/pm-x/README.md",
-            "templates/opencode/.opencode/skills/pm-x/SKILL.md",
-            "templates/opencode/.opencode/command/pm-x.md",
-        ] {
-            assert_eq!(template_skill_name(key), None, "{key}");
-        }
     }
 
     /// 뿌리 원본은 판 밖 원본만, 엔진 사본은 빼고, 자리 표시는 아는 열넷과 자유서술 셋만 받는다.

@@ -5,11 +5,14 @@ use crate::common::{git, git_run, isolated_install};
 use crate::engine_support::{asset, curl_redirect_wrapper, running, Mirror};
 use crate::import_support::{read, receipt_harnesses, rel, write};
 use pm_core::delegate_run_rules::additional_reviewer_raw_answer;
+use pm_core::handoff_text::last_handoff;
 use pm_core::manager_launch_rules::{manager_asset_name, ManagerTarget};
 use pm_core::release_rules::DEFAULT_RELEASE_BASE;
 use pm_core::reviewer_result::parse_verdict;
 use pm_core::ENGINE_REV;
 use pm_infra::harness::contract::extract_harness_reply;
+use pm_infra::paths::home_at;
+use pm_infra::pool_store::read_records;
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::path::{Path, PathBuf};
 
@@ -128,11 +131,11 @@ pub fn cycle_problems(scene: &Scene, home: &Path, code: &str, mark: &str) -> Vec
     problems
 }
 
-/// `## <제목>` 다음 빈 줄까지를 `body` 로 바꾼다.
+/// `## <제목>` 다음 빈 줄(없으면 글 끝)까지를 `body` 로 바꾼다.
 fn fill_section(text: &str, heading: &str, body: &str) -> String {
     let mark = format!("## {heading}\n");
     let start = text.find(&mark).unwrap_or_else(|| panic!("`## {heading}` 가 없다")) + mark.len();
-    let end = start + text[start..].find("\n\n").unwrap() + 2;
+    let end = text[start..].find("\n\n").map_or(text.len(), |at| start + at + 2);
     format!("{}{body}\n\n{}", &text[..start], &text[end..])
 }
 
@@ -190,7 +193,7 @@ const EDITED: &str = "edited\n";
 /// 맞추기가 다시 쓰는 하네스 파일(하네스마다 하나). codex 훅 설정은 채택자 소유라 엔진이 다시 쓰는 규칙 파일을 쓴다.
 fn synced_harness_file(harness: Harness) -> &'static str {
     match harness {
-        Harness::Claude => ".claude/skills/pm-ticket/SKILL.md",
+        Harness::Claude => ".claude/skills/pm-qa/SKILL.md",
         Harness::Codex => ".codex/rules/default.rules",
         Harness::OpenCode => ".opencode/lib/pm-hook.cjs",
     }
@@ -334,7 +337,7 @@ pub fn review_problems(output: &Path) -> Vec<String> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// L6 관리자 스킬
+// L6 말로 시킨 일(관리자 창, 인계)
 
 const MANAGER_MODE: &str = "\n#pm-fake-manager-mode=ready-exit\n";
 
@@ -366,9 +369,38 @@ pub fn manager_problems(scene: &Scene, text: &str) -> Vec<String> {
     if count != 1 {
         problems.push(format!("데스크톱 앱을 띄운 횟수가 하나가 아니다: {count}"));
     }
-    // 스킬 글에도 `관리자 창을 띄웠다:` 가 있으므로 명령만 내는 판까지 본다.
+    // 말만 옮긴 글과 가르게, 명령만 내는 판까지 본다.
     if !text.contains(&format!("관리자 창을 띄웠다: {ENGINE_REV} (")) {
         problems.push("하네스 출력에 관리자 창을 띄웠다는 줄이 없다".to_string());
+    }
+    problems
+}
+
+pub const HANDOFF_PROMPT: &str = "demo 작업을 이어받아 시작한 뒤 바로 인계해 줘. 다음은 T-0002 를 맡기면 된다.";
+/// 인계 글에 있어야 하는 다음 일.
+const HANDED_TICKET: &str = "T-0002";
+const LOG: &str = ".project_manager/wiki/log/current.md";
+
+/// task 하나를 만든 홈.
+pub fn handoff_home(scene: &Scene, harness: Harness) -> PathBuf {
+    let home = installed(scene, harness);
+    ok(scene, &home, &["config", "task", "new", TASK]);
+    home
+}
+
+pub fn handoff_problems(home: &Path, task: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let log = read(home, LOG);
+    let handed = log.lines().filter(|line| line.starts_with("## [") && line.contains("] handoff | ")).count();
+    if handed != 1 {
+        problems.push(format!("인계 기록이 하나가 아니다: {handed}"));
+    } else if !last_handoff(&log, &[task.to_string()]).unwrap().is_some_and(|last| last.text.contains(HANDED_TICKET)) {
+        problems.push(format!("인계 글에 {HANDED_TICKET} 가 없다"));
+    }
+    let records = read_records(&home_at(home, None, None).unwrap()).unwrap();
+    // 닫으면 행은 남고 하네스의 세션 번호가 비워진다.
+    if records.named(task, "pm").is_some_and(|row| !row.session.is_empty()) {
+        problems.push(format!("{task} 의 PM 이 닫히지 않았다"));
     }
     problems
 }

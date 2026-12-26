@@ -1,6 +1,6 @@
 //! 티켓 보드 lint 전체 (Python `app/ticket_lint.py` 의 `lint_tickets` 와 파일을 읽는 검사들).
 //!
-//! 검사 27개를 Python 순서대로 돌린다(Python 의 필수 키 검사는 Rust 키 표에 필수 키가 없어 옮기지 않았다, C4). 명령 하나의 맥락(`LintCtx`)이 티켓 머리말(`TicketScan`), 설정 판독, wikilink 대상 파일의
+//! 검사 26개를 Python 순서대로 돌린다(Python 의 필수 키 검사는 Rust 키 표에 필수 키가 없어 옮기지 않았다, C4). 명령 하나의 맥락(`LintCtx`)이 티켓 머리말(`TicketScan`), 설정 판독, wikilink 대상 파일의
 //! 링크 조각, 스킬 이름, ADR 머리말을 처음 쓸 때 한 번 만들어 검사들이 함께 쓴다. 이 모듈의 검사는 git 을 부르지 않는다(git 은
 //! 문서 신선도 검사의 `DocCtx` 만). 채택자 lint 훅 파일은 실행하지 않고 `removed_lint_hook_findings` 가 차단 finding 으로 알린다.
 
@@ -20,7 +20,7 @@ use crate::render_lint::lint_render_leak;
 use crate::stores::{rounds_dir, verify_rounds, RoundsLoadError, ROUND_TEMPORARY_PREFIX};
 use crate::ticket_scan::{Scanned, TicketScan};
 use crate::ticket_store::{all_clusters, cluster_tickets, find_ticket_exact, load_ticket_soft, name_order, record_id, sorted_glob};
-use crate::wiki_lint::{lint_adr_author, lint_adr_lifecycle, lint_scopes, lint_status, AdrDoc};
+use crate::wiki_lint::{lint_adr_author, lint_adr_lifecycle, lint_scopes, AdrDoc};
 use crate::wikilink_lint::{lint_unstable_refs, lint_wikilinks};
 use pm_core::wikilink_rules::FileLinks;
 use pm_core::board_dashboard::file_ticket_id;
@@ -236,12 +236,11 @@ pub fn lint_claim_identity(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineErro
         .collect())
 }
 
-/// `lint_tickets` — 검사 27개를 Python 순서대로.
+/// `lint_tickets` — 검사 26개를 Python 순서대로.
 pub fn lint_tickets(ctx: &LintCtx) -> Result<Vec<LintFinding>, PmError> {
     let mut findings = lint_dependencies(ctx)?;
     findings.extend(lint_bodies(ctx)?);
     findings.extend(lint_ideas(ctx)?);
-    findings.extend(lint_status(ctx)?);
     findings.extend(lint_wikilinks(ctx)?);
     findings.extend(lint_unstable_refs(ctx)?);
     findings.extend(lint_scopes(ctx)?);

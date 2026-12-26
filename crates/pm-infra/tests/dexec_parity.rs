@@ -73,7 +73,10 @@ fn check_bundle(bundle: &str, run: &dyn Fn(&Row) -> JValue) {
         let actual = compact(&run(row));
         // 설정이 읽는 하네스의 목록에는 1.x 에 없던 agy 가 있다.
         let expected = row.expected.replace("지원: claude, codex, opencode.", "지원: claude, codex, opencode, agy.");
-        if actual != expected {
+        // 모델을 정하지 않았을 때의 글은 넣는 명령을 말하게 바뀌었다. 같은 입력에서 나는지만 본다.
+        let unset = ["역할 매핑 미설정(", "hard 프로필 미설정("].iter().any(|old| expected.contains(old));
+        let same = if unset { actual.contains(" 정하지 않았다: pm config apply --set delegate.") } else { actual == expected };
+        if !same {
             failures.push(format!("{}번째 줄 {} {:?}\n  Python {}\n  Rust   {}", row.line, row.name, row.args, expected, actual));
         }
     }

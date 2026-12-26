@@ -1,7 +1,9 @@
-//! wiki 운영 문서 lint 의 순수 판정 (Python `app/wiki_lint.py`): family wiki scope 값 규칙, status.md 완료 행 누적,
+//! wiki 운영 문서 lint 의 순수 판정 (Python `app/wiki_lint.py`): family wiki scope 값 규칙, 바뀐 파일을 적은 status.md 줄,
 //! ADR 수명주기 back-ref 일치와 작성자 표기.
 
+use crate::doc_pages::path_matches_covers;
 use crate::lint_report::LintFinding;
+use crate::markdown_text::{without_comments, without_fenced_code};
 use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list, py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
 use regex::Regex;
@@ -28,43 +30,45 @@ pub fn family_scope(fm: &Value) -> String {
     }
 }
 
-pub const KIND_STATUS_DONE: &str = "status-done-accum";
 pub const KIND_SCOPE_ADVICE: &str = "scope-advice";
 pub const KIND_ADR_LIFECYCLE: &str = "adr-lifecycle";
 pub const KIND_ADR_AUTHOR: &str = "adr-author";
 
-/// status.md ✅ 완성 행 누적 임계값(넘으면 archive 권고).
-pub const STATUS_DONE_ROW_WARN: usize = 30;
-const STATUS_LABEL: &str = "status.md";
+/// 상태표에서 글롭으로 볼 글의 길이. 더 긴 글은 경로가 아니다.
+const GLOB_MAX_BYTES: usize = 1024;
 const ADR_ID_PREFIX: &str = "ADR-";
 const MISSING_STATUS: &str = "없음";
 /// (동사, 대상이 가져야 할 상태, 대상의 back-ref 필드).
 const LIFECYCLE_VERBS: [(&str, &str, &str); 2] = [("amends", "amended", "amended_by"), ("supersedes", "superseded", "superseded_by")];
-
-fn status_done_row_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?m)^\|.*\| ✅ \|").expect("고정 정규식"))
-}
 
 fn id_separator_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"[,\s]+").expect("고정 정규식"))
 }
 
-/// `_STATUS_DONE_ROW_RE.findall(text)` 의 수.
-pub fn status_done_rows(text: &str) -> usize {
-    status_done_row_re().find_iter(text).count()
-}
-
-/// `lint_status` — 완성 행이 임계값을 넘으면 한 건.
-pub fn status_finding(rows: usize) -> Option<LintFinding> {
-    (rows > STATUS_DONE_ROW_WARN).then(|| {
-        LintFinding::new(
-            STATUS_LABEL,
-            KIND_STATUS_DONE,
-            format!("활성 매트릭스 ✅ 완성 행 {rows}개 > {STATUS_DONE_ROW_WARN} — status_done.md 로 archive 권고"),
-        )
-    })
+/// 상태표에서 `files`(git 이 내는 `/` 꼴) 가운데 하나를 백틱으로 적은 줄의 이름. 이름은 맞은 칸의 앞 칸이고, 비었으면 맞은 경로다. 나온
+/// 차례로 겹치지 않게 낸다.
+pub fn status_rows_for(text: &str, files: &[String]) -> Vec<String> {
+    let covers = |path: &str| {
+        let folder = format!("{}/", path.trim_end_matches('/'));
+        files.iter().any(|file| file == path || (folder != "/" && file.starts_with(&folder)))
+            || (path.contains('*') && path.len() <= GLOB_MAX_BYTES && files.iter().any(|file| path_matches_covers(file, &[path.to_string()])))
+    };
+    let mut names: Vec<String> = Vec::new();
+    for line in without_comments(&without_fenced_code(text)).lines().filter(|line| line.starts_with('|')) {
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        // 백틱 사이의 글은 홀수 번째 조각이다.
+        let hit = cells.iter().enumerate().find_map(|(at, cell)| Some((at, cell.split('`').skip(1).step_by(2).find(|path| covers(path))?)));
+        let Some((at, path)) = hit else { continue };
+        let name = match cells[at - 1] {
+            "" => path,
+            before => before,
+        };
+        if !names.iter().any(|known| known == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
 }
 
 /// `lint_scopes` 의 문서 하나 — 머리말에 `family_scope` 키가 있을 때의 원본 값 `raw` 판정(`src` 는 홈 기준 표시, `known` 은
@@ -198,4 +202,37 @@ pub fn adr_author_finding(adr_id: &str, raw: Option<&Value>) -> Option<LintFindi
         return Some(LintFinding::new(adr_id, KIND_ADR_AUTHOR, format!("author 형식 권고 — `{shown}` 이 `<user>/<pm-slot>` 아님")));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_rows_name_only_rows_with_a_changed_file() {
+        let files: Vec<String> = ["src/order.py", "src/pay/card.py", "docs/a.md"].map(String::from).to_vec();
+        let named = |text: &str| status_rows_for(text, &files);
+        let head = "| area | 모듈 | 파일 | 상태 |\n|---|---|---|---|\n";
+        for (rows, names) in [
+            // 파일, 폴더, 글롭. 한 칸에 여럿이면 하나만 맞아도 그 줄이다.
+            ("| A | order | `src/order.py` | ✅ |\n", vec!["order"]),
+            ("| A | payment | `src/x.py`, `src/pay/` | ✅ |\n| A | payment | `src/pay` | ✅ |\n", vec!["payment"]),
+            ("| A | docs | `docs/*.md` | ✅ |\n| A | order | `src/**` | ✅ |\n", vec!["docs", "order"]),
+            // 앞 칸이 비었거나 없으면 맞은 경로다.
+            ("| A |  | `src/order.py` | ✅ |\n", vec!["src/order.py"]),
+            ("| `docs/a.md` | 글 |\n", vec!["docs/a.md"]),
+            // 이름만 비슷한 경로, 백틱이 없는 글, 다른 꼴의 구분자, 빈 백틱.
+            ("| A | order | `src/order.pyc` `src/ord` `order.py` | ✅ |\n", vec![]),
+            ("| A | order | src/order.py | ✅ |\n| A | b | `src\\\\order.py` `/` `` | ✅ |\n", vec![]),
+            // 주석과 코드 울타리 안의 줄, 표가 아닌 줄.
+            ("<!--\n| A | order | `src/order.py` | ✅ |\n-->\n", vec![]),
+            ("```\n| A | order | `src/order.py` | ✅ |\n```\n", vec![]),
+            ("- order `src/order.py`\n", vec![]),
+        ] {
+            assert_eq!(named(&format!("{head}{rows}")), names, "{rows}");
+        }
+        assert_eq!(status_rows_for(&format!("{head}| A | order | `src/order.py` | ✅ |\n"), &[]), Vec::<String>::new());
+        let long = "*".repeat(200_000);
+        assert_eq!(named(&format!("| A | b | `{long}` |\n")), Vec::<String>::new(), "경로가 아닌 긴 글");
+    }
 }

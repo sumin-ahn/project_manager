@@ -247,9 +247,9 @@ fn config_failures_exit_1() {
     home.conf("");
     let run = home.run("developer", &[]);
     assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("오류: 역할 매핑 미설정(delegate.developer.harness/.model) — "), "{}", run.err);
+    assert!(run.err.starts_with("오류: 역할 developer 의 모델을 정하지 않았다: pm config apply --set delegate.developer.harness=<하네스> --set delegate.developer.model=<모델>"), "{}", run.err);
     let run = home.run("developer", &["--tier", "hard"]);
-    assert!(run.err.starts_with("오류: hard 프로필 미설정(delegate.developer.hard.harness/.model) — "), "{}", run.err);
+    assert!(run.err.starts_with("오류: 역할 developer 의 어려운 일에 쓸 모델을 정하지 않았다: pm config apply --set delegate.developer.hard.harness=<하네스> --set delegate.developer.hard.model=<모델>"), "{}", run.err);
     let conf = home.flow.home.join(".project_manager/local.conf");
     std::fs::remove_file(&conf).unwrap();
     std::fs::create_dir(&conf).unwrap();
@@ -513,7 +513,7 @@ fn unregistered_delegate_stops_at_anchor_before_profile_diagnostics() {
         let run = home.pm(&args);
         assert_eq!(run.code, 1, "{}", run.err);
         assert!(run.err.starts_with("오류: --cwd 소유 PM 홈 해소 실패 — "), "{}", run.err);
-        assert!(!run.err.contains("hard 프로필 미설정") && !run.err.contains("역할 매핑 미설정"));
+        assert!(!run.err.contains("정하지 않았다"));
     }
 }
 

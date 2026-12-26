@@ -25,7 +25,7 @@ use pm_infra::ticket_lint::{
     lint_bodies, lint_claim_identity, lint_clusters, lint_codex_delegate_observations, lint_dependencies, lint_ideas,
     lint_legacy_growth_sections, lint_rounds, lint_tickets, LintCtx,
 };
-use pm_infra::wiki_lint::{lint_adr_author, lint_adr_lifecycle, lint_scopes, lint_status};
+use pm_infra::wiki_lint::{lint_adr_author, lint_adr_lifecycle, lint_scopes};
 use pm_infra::wikilink_lint::{lint_unstable_refs, lint_wikilinks};
 use pm_pycompat::pyjson::{loads, JValue};
 use std::cell::RefCell;
@@ -60,7 +60,6 @@ fn checks() -> Vec<(&'static str, Check)> {
         ("lint_dependencies", |c| engine(lint_dependencies(c))),
         ("lint_bodies", |c| engine(lint_bodies(c))),
         ("lint_ideas", |c| engine(lint_ideas(c))),
-        ("lint_status", |c| engine(lint_status(c))),
         ("lint_wikilinks", |c| engine(lint_wikilinks(c))),
         ("lint_unstable_refs", |c| engine(lint_unstable_refs(c))),
         ("lint_scopes", |c| engine(lint_scopes(c))),
