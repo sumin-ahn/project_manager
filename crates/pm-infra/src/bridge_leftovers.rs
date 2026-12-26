@@ -27,6 +27,9 @@ const ROLE_DEFINITION_DIRS: [(&str, &str); 3] = [(".claude/agents", "md"), (".co
 const ROLE_DEFINITIONS: [&str; 5] = ["architect", "code-reviewer", "developer", "developer-hard", "researcher"];
 const REVIEW_CONTEXT_REL: &str = ".project_manager/review_context.local.md";
 const STATE_DOCUMENT: &str = "pm_state.md";
+const WIKI_STATE_REL: &str = ".project_manager/wiki/pm_state.md";
+const DASHBOARD_REL: &str = ".project_manager/wiki/log/dashboard.md";
+const LOCAL_REL: &str = ".project_manager/.local";
 /// `.local` 바로 아래의 옛 기록. 작업 폴더에도 둘째 것이 있을 수 있다.
 const REVIEW_RECORD: &str = "review_rounds.json";
 const REVIEW_LOCK: &str = "review_rounds.lock";
@@ -48,7 +51,7 @@ const CTX_SUFFIX: &str = ".done";
 // ── 파일을 지우는 함수 ──
 
 /// 한 파일을 어떻게 하나.
-enum Fate {
+pub(crate) enum Fate {
     /// 백업 없이 지운다. 엔진이 만든 사본이나 빈 표식이다.
     Drop,
     /// 백업하고 지운다.
@@ -59,15 +62,15 @@ enum Fate {
 
 /// 훑은 결과. 경로는 홈에서의 `/` 경로다.
 #[derive(Default)]
-struct Swept {
+pub(crate) struct Swept {
     dropped: usize,
     /// (지운 파일, 백업 자리).
-    backed: Vec<(String, String)>,
+    pub backed: Vec<(String, String)>,
     kept: usize,
 }
 
 impl Swept {
-    fn removed(&self) -> usize {
+    pub(crate) fn removed(&self) -> usize {
         self.dropped + self.backed.len()
     }
 }
@@ -89,7 +92,7 @@ fn way(run: &Run, path: &Path) -> Result<Option<Option<PathBuf>>, PmError> {
 }
 
 /// `path`(파일이나 폴더) 아래의 파일마다 `fate` 대로 한다. 빈 폴더가 되면 폴더도 지운다. 링크는 두고 알린다.
-fn sweep(run: &Run, path: &Path, fate: &dyn Fn(&Path) -> Result<Fate, PmError>, swept: &mut Swept, report: &mut CloneReport) -> Result<(), PmError> {
+pub(crate) fn sweep(run: &Run, path: &Path, fate: &dyn Fn(&Path) -> Result<Fate, PmError>, swept: &mut Swept, report: &mut CloneReport) -> Result<(), PmError> {
     match way(run, path)? {
         None => return Ok(()),
         Some(Some(link)) => {
@@ -153,6 +156,12 @@ fn move_away(run: &Run, path: &Path, report: &mut CloneReport) -> Result<Option<
 
 // ── 사람이 썼을 수 있는 파일 ──
 
+/// 여기서 지우는 파일 가운데 홈의 git 에 커밋돼 있을 수 있는 것(폴더 포함). 1.11 은 모두 무시하게 했지만 사람이 넣어 둔 홈이 있을 수 있다.
+pub(crate) fn once_committed() -> Vec<String> {
+    let roles = ROLE_DEFINITION_DIRS.iter().flat_map(|(folder, suffix)| ROLE_DEFINITIONS.iter().map(move |role| format!("{folder}/{role}.{suffix}")));
+    roles.chain([REVIEW_CONTEXT_REL, WIKI_STATE_REL, DASHBOARD_REL, LOCAL_REL].map(str::to_string)).collect()
+}
+
 /// 역할 정의, 리뷰 맥락, 상태 문서. 2.x 의 홈에서도 사람이 같은 이름의 파일을 둘 수 있으므로 1.x 의 표지가 있는 `local.conf` 의 PC 에서만 부른다.
 pub(crate) fn move_v1_documents(run: &Run, tasks: &[String], report: &mut CloneReport) -> Result<(), PmError> {
     let root = &run.ctx.home.root;
@@ -213,6 +222,7 @@ fn state_document(run: &Run, path: &Path, task: Option<&str>, show: bool, report
             let there = read_task_todos(&run.ctx.home, task).map_err(engine)?;
             if !there.iter().any(|todo| todo.get("text").and_then(JValue::as_str) == Some(decision.as_str())) {
                 add_task_todo(run.ctx, task, decision).map_err(crate::bootstrap_collect::slot_op_error)?;
+                report.todos += 1;
             }
         }
         said = format!("  [옮김] {rel} 의 결정 {}건을 task {task} 의 할 일로 적었다. 문서는 이제 쓰이지 않는다", decisions.len());

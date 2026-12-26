@@ -280,8 +280,8 @@ fn bridge_shares_drafts_and_held_changes() {
     assert_eq!(on_remote("tickets/open/T-0001-a.md"), format!("{}고친 줄\n", ready("T-0001", "open")));
     assert_eq!(on_remote(".gitignore"), "*.bak\n");
     assert!(home.path(&format!("{TICKETS}/draft/T-0003-c.md")).is_file() && !home.path(&format!("{TICKETS}/.drafts")).exists());
-    // 다리가 새로 깐 양식만 남는다. 다음 `pm update` 가 올린다.
-    assert_eq!(git(&home.tmp, &home.path(BOARD), &["status", "--porcelain"]), "?? tickets/_template.md\n");
+    assert_eq!(git(&home.tmp, &home.path(BOARD), &["status", "--porcelain"]), "");
+    assert_eq!(on_remote("tickets/_template.md"), home.read(&format!("{TICKETS}/_template.md")));
     assert_in_order(&run.out, &["  [board] 초안을 draft/ 로 옮겼다: T-0003-c.md".to_string(), "  [board] 올리지 않은 변경 1개를 올렸다".to_string(), "✓ 다리 끝: ".to_string()]);
 }
 
@@ -291,7 +291,7 @@ fn bridge_shares_drafts_and_held_changes() {
 fn text_saved_in_an_old_draft_during_the_push_stays() {
     let home = v111_board_home("brec-late");
     let old = home.path(&format!("{TICKETS}/.drafts/T-0003-c.md"));
-    crate::common::fake_exec::write_executable(&home.path(&format!("{BOARD}/.git/hooks/pre-push")), &format!("#!/bin/sh\necho 나중 줄 >> '{}'\n", old.display()));
+    crate::common::fake_exec::write_executable(&home.path(&format!("{BOARD}/.git/hooks/pre-push")), &format!("#!/bin/sh\n[ ! -f '{0}' ] || echo 나중 줄 >> '{0}'\n", old.display()));
     let run = home.pm(&["update"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     assert_eq!(home.read(&format!("{TICKETS}/draft/T-0003-c.md")), format!("{}나중 줄\n", ticket("T-0003", "draft")));
@@ -339,9 +339,9 @@ fn bridge_stops_before_the_pin_when_it_cannot_share() {
     assert!(home.path(PIN).is_file() && !old.exists());
 }
 
-/// 올린 뒤 옛 파일을 지우기 전에 끊겼으면 내용이 같은 옛 파일만 지운다. 올릴 것이 없으면 원격에 가지 않는다(없는 원격이어도 끝난다).
+/// 올린 뒤 옛 파일을 지우기 전에 끊겼으면 내용이 같은 옛 파일만 지운다. 올릴 것이 없어도 board 를 먼저 받으므로, 원격에 닿지 못하면 아무것도 바꾸지 않고 멈춘다.
 #[test]
-fn bridge_with_nothing_to_share_stays_offline() {
+fn the_board_is_received_even_with_nothing_to_share() {
     let home = v111_board_home("brec-offline");
     let board = home.path(BOARD);
     write(&board.join("tickets/draft/T-0003-c.md"), ticket("T-0003", "draft").as_bytes());
@@ -364,6 +364,14 @@ fn bridge_with_nothing_to_share_stays_offline() {
     git(&quiet.tmp, &board, &["commit", "-q", "-m", "held"]);
     git(&quiet.tmp, &board, &["push", "-q", "origin", "HEAD:main"]);
     std::fs::rename(quiet.tmp.0.join("board.git"), quiet.tmp.0.join("away.git")).unwrap();
+    // 원격에 묻고 남는 것은 잠금과 git 의 받은 기록뿐이다.
+    let tree = || quiet.snapshot().into_iter().filter(|(rel, _)| !rel.ends_with("board-git.lock") && !rel.ends_with("FETCH_HEAD")).collect::<Vec<_>>();
+    let before = tree();
+    let run = quiet.pm(&["update"]);
+    assert_eq!(run.code, 1, "{}", run.out);
+    assert!(run.err.contains("원격에 닿지 못했다. 바뀐 것은 없다") && run.err.ends_with("다시 돌리기: pm update\n"), "{}", run.err);
+    assert_same_tree(&tree(), &before, "받지 못함");
+    std::fs::rename(quiet.tmp.0.join("away.git"), quiet.tmp.0.join("board.git")).unwrap();
     let run = quiet.pm(&["update"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     assert!(!run.out.contains("[board]"), "{}", run.out);
@@ -380,10 +388,11 @@ fn bridge_of_an_inline_home_commits_only_the_records() {
     let run = home.pm(&["update"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     assert_eq!(
-        git(&home.tmp, &home.home, &["show", "--name-only", "--format=%s", "HEAD"]),
+        git(&home.tmp, &home.home, &["show", "--name-only", "--format=%s", "HEAD^"]),
         format!("1.x 기록 올리기\n\n{tickets}/draft/T-0002-b.md\n{tickets}/open/T-0001-a.md\n")
     );
-    assert!(status(&home).contains("?? mine.txt") && !home.path(&format!("{tickets}/.drafts")).exists());
+    assert!(git(&home.tmp, &home.home, &["show", "-s", "--format=%s", "HEAD"]).ends_with(": 1.x 에서 옮김\n"));
+    assert!(status(&home) == "?? mine.txt\n" && !home.path(&format!("{tickets}/.drafts")).exists());
 }
 
 /// 다른 PC 의 초안은 그 PC 의 `pm update --finish` 가 옮긴다. 두 번째 실행은 옮길 것이 없다.

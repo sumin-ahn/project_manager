@@ -154,7 +154,8 @@ fn shipped_text_has_no_python_notation() {
     let mut failures = Vec::new();
     let mut pending_hits = vec![0usize; PENDING.len()];
     for doc in docs() {
-        for (index, line) in doc.text.lines().enumerate() {
+        // 1.x 의 갱신기에게 하는 말(멈춤 줄)은 1.x 의 진입 스크립트를 적는다.
+        for (index, line) in doc.text.lines().enumerate().filter(|(_, line)| !line.starts_with("# pm-retired-path: ../[중단] ")) {
             let Some(problem) = notation_problem(line) else { continue };
             match pending_row(&doc.key) {
                 Some(row) => pending_hits[row] += 1,

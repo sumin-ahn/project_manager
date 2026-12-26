@@ -5,12 +5,15 @@
 //! v1 엔진 표지 파일이 함께 있는 홈(다리 중간)이다. 판 고정만 있으면 홈 단계 끝이다. 클론 표시는 두지 않는다 — 쓰는 `pm update` 가 클론
 //! 단계 항목마다 옛 꼴을 보고 바꾼다(PM 판단 2026-12-20).
 //!
+//! 첫 쓰기 앞에서 board 와 PM 홈의 원격을 먼저 받는다. 받지 못하면 멈추고, 다른 PC 가 먼저 넘긴 홈이면 이 PC 의 것만 옮긴다(`engine_update::finish`).
+//!
 //! 홈 단계(갱신 잠금 안): 거절(R1 판, 1.11 이 아니면 멈춤 줄과 같은 두 명령 안내 → B03 모양 → R2 커밋 안 된 변경(1.11 이 넘긴 목록이
 //! 있으면 그 목록만) → R3 쓸 자리) → 맞춘 판 기록(이 pm, 기본 받는 곳) → 인스턴스 소유 파일(받아들이기 또는 명령 줄 바꾸기, 바꾸기 전 백업)
-//! → 설치 기록(v1.11.0 출하본 기준) → manifest 자기 행 → 옛 log 나누기(B15) → 맞추기(`engine_update::sync_locked_then`: R6-06 → 진입
+//! → 설치 기록(v1.11.0 출하본 기준) → manifest 자기 행 → 옛 log 나누기(B15) → 보호 영역, 문서, 깔지 않는 파일,
+//! 고친 파일(`bridge_home`) → 맞추기(`engine_update::sync_locked_then`: R6-06 → 진입
 //! 스크립트(B06) → `hooks/README.md` → 엔진 사본 폴더 → 기록). 어느 자리에서 멈춰도 `pm update` 한 줄로 이어 간다. 맞춘 판 기록을 쓰기 전에
-//! 1.11 이 이 PC 에만 둔 초안과 올리지 않은 board 변경을 원격에 올리고, 열린 티켓과 돌려받은 라운드를 2.x 의 꼴로 잇는다(`bridge_board`. 할 것이
-//! 없으면 네트워크를 쓰지 않는다). 그 밖의 바뀐 파일은 커밋하지 않는다. 돌려받지 않은 위임이 있으면 첫 쓰기 전에 거절한다.
+//! 1.11 이 이 PC 에만 둔 초안과 올리지 않은 board 변경을 원격에 올리고, 열린 티켓과 돌려받은 라운드를 2.x 의 꼴로 잇는다(`bridge_board`).
+//! 바뀐 홈의 파일은 끝에 한 커밋으로 올리고, 올리지 못하면 다음 `pm update` 가 올린다(`bridge_home::unsent_move`). 돌려받지 않은 위임이 있으면 첫 쓰기 전에 거절한다.
 //!
 //! 클론 단계: 훅과 옛 폴더, 1.11 넘어가기가 `.local` 에 남긴 것, `.local` 기록 항목 B22~B33(`bridge_records`), 역할 정의와 상태 문서와 옛 위임의
 //! 파일(`bridge_leftovers`), 마지막이 `local.conf`(C1) 다. `local.conf` 의 옛 키가 이 PC 가 아직 1.x 의 것이라는 표지라 끝에 지운다. 출력은 바꾼 것
@@ -18,12 +21,14 @@
 
 use crate::adapter_config::{accept_adapter_config, adapter_config_targets, instance_owned_targets, template_dir, AcceptError, AdapterJudgment};
 use crate::bridge_board::refuse_uncollected;
-use crate::bridge_records::{old_drafts, share_board_records};
+use crate::bridge_home::{carry_areas, carry_local_docs, dropped_files, local_docs_to_change, moved_files, remove_dropped_files, replace_edited_files, shipped_paths};
+use crate::bridge_records::{old_drafts, share_board_records, Run};
 use crate::clock::today_local;
 use crate::conf_store::load;
 use crate::ctx::Ctx;
+use crate::engine_files_push::{push_engine_files, Pushed};
 use crate::engine_pin_store::{read_pin, read_pin_bytes, write_pin};
-use crate::engine_update::sync_locked_then;
+use crate::engine_update::{finish, sync_locked_then};
 use crate::fs::{force_rmtree, is_absent, is_dir, is_file, FsError};
 use crate::git_hooks::{home_hook_needs_rewrite, install_home_hook, install_protected_hooks, protected_hook_dir};
 use crate::install_conf::write_conf_keys;
@@ -34,19 +39,20 @@ use crate::install_files::{
 use crate::install_git::{require_git_dir, tracked_and_dirty};
 use crate::install_receipt::{edit_install_receipt, has_adapter_shape, load_install_receipt_document, read_install_receipt, unregistered_harness_refusal, INSTALL_RECEIPT_RELPATH};
 use crate::manifest_store::is_board_separated;
-use crate::paths::{areas_file, bare_repo_path, display, repo_hooks_dir};
+use crate::paths::{bare_repo_path, display, repo_hooks_dir};
 use crate::pc_install::current_exe;
 use crate::process::InterruptGuard;
-use crate::shipped::{entry_shipping, file, merge_template_manifests, template_files, EntryShipping};
+use crate::record_push::{committed_text, receive, Place};
+use crate::shipped::{file, template_files};
 use crate::stores::areas_rows;
 use crate::update::with_update_lock;
 use crate::update_manifest::{check_self_row, PlanManifestError};
 use pm_core::adapter_judgment::{content_sha256, ConfigStatus};
 use pm_core::adapter_specs::{adapter_config_mode, ADAPTER_CONFIG_MANAGED};
-use pm_core::areas_rules::{registered_repos, with_canonical_header};
+use pm_core::areas_rules::registered_repos;
 use pm_core::bridge_rules::{
     bridge_conf_updates, current_log_header, dirty_blocked, entry_stub_text, is_entry_stub, is_handover_leftover, is_retired_v1_key, is_v111, legacy_log_archive, legacy_replacement,
-    parse_v1_dirty, rewrite_text, v111_table, v1_delegate_off, v1_engine_rev, v1_marked, v1_stop_guide, DirtySource, ENTRY_STUB_SCRIPTS, PER_HARNESS_WINDOW_DISPLAY,
+    parse_v1_dirty, rewrite_text, v111_table, with_stop_hook, v1_delegate_off, v1_engine_rev, v1_marked, v1_stop_guide, DirtySource, ENTRY_STUB_SCRIPTS, PER_HARNESS_WINDOW_DISPLAY,
     V111_TABLE_VERSION, V1_ENGINE_INIT_REL, V1_TOOLS_REL,
 };
 use pm_core::engine_pin::{EngineIdentity, EnginePin};
@@ -75,7 +81,7 @@ const HOOKS_README_REL: &str = ".project_manager/hooks/README.md";
 const LINT_HOOK_PREFIX: &str = "lint_";
 const LINT_HOOK_SUFFIX: &str = ".py";
 /// 진입 스크립트 넷(홈 뿌리). B06 이 OS 마다 다룬다.
-const ENTRY_SCRIPTS: [&str; 4] = ["pm-config.cmd", "pm-config.sh", "pm-update.cmd", "pm-update.sh"];
+pub(crate) const ENTRY_SCRIPTS: [&str; 4] = ["pm-config.cmd", "pm-config.sh", "pm-update.cmd", "pm-update.sh"];
 /// Windows 에서 다리가 지우는 진입 스크립트(채움 본문으로 바꾸는 `.cmd` 둘은 `ENTRY_STUB_SCRIPTS`).
 const SHELL_ENTRY_SUFFIX: &str = ".sh";
 const CONF_REL: &str = ".project_manager/local.conf";
@@ -89,16 +95,22 @@ const TOOLS_PREFIX: &str = ".project_manager/tools/";
 const SOURCE_MARK: &str = "@source=";
 /// 옛 단일 log(B15)와 나눈 뒤의 자리.
 const OLD_LOG_REL: &str = ".project_manager/wiki/log.md";
-const CURRENT_LOG_REL: &str = ".project_manager/wiki/log/current.md";
+pub(crate) const CURRENT_LOG_REL: &str = ".project_manager/wiki/log/current.md";
 const LOG_ARCHIVE_DIR_REL: &str = ".project_manager/wiki/log/archive";
 const LEGACY_LOG_ARCHIVE_REL: &str = ".project_manager/wiki/log/archive/0000-legacy.md";
 const LOG_ARCHIVE_KEEP_REL: &str = ".project_manager/wiki/log/archive/.gitkeep";
+/// 옛 log 를 나눌 때 새로 쓰는 파일과, 이전이 지우는 그 밖의 파일.
+pub(crate) const SPLIT_LOG_RELS: [&str; 3] = [CURRENT_LOG_REL, LEGACY_LOG_ARCHIVE_REL, LOG_ARCHIVE_KEEP_REL];
+pub(crate) const REMOVED_RELS: [&str; 3] = [ADAPTER_BASELINE_REL, HOOKS_README_REL, OLD_LOG_REL];
+const SETTINGS_REL: &str = ".claude/settings.json";
 
 /// 클론 단계가 낸 줄 — 바꾼 것과 알림(출력은 바꾼 것 다음 알림).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CloneReport {
     pub changed: Vec<String>,
     pub notices: Vec<String>,
+    /// 할 일로 옮긴 결정의 수.
+    pub todos: usize,
 }
 
 impl CloneReport {
@@ -190,7 +202,25 @@ pub fn read_v1_dirty(path: &Path) -> Result<Vec<String>, PmError> {
 pub fn run_bridge(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>, install: &Path, interrupt: &InterruptGuard) -> Result<Exit, PmError> {
     require_git_dir(&ctx.home.root).map_err(PmError::Engine)?;
     let interrupted = || interrupt.interrupted();
-    Ok(with_update_lock(ctx, &interrupted, || bridge_locked(ctx, running, listed, install, interrupt))?.unwrap_or(Exit::Interrupted))
+    match with_update_lock(ctx, &interrupted, || bridge_locked(ctx, running, listed, install, interrupt))? {
+        Some(Bridged::Ended(exit)) => Ok(exit),
+        // 다른 PC 가 먼저 넘긴 것을 받았다. 이 PC 의 것만 남았다.
+        Some(Bridged::ByAnotherPc) => finish(ctx, running, false, interrupt),
+        None => Ok(Exit::Interrupted),
+    }
+}
+
+/// 잠금 안의 결과.
+enum Bridged {
+    Ended(Exit),
+    ByAnotherPc,
+}
+
+/// board 와 PM 홈의 원격을 먼저 받는다. 원격에만 있는 1.x 의 티켓도 함께 고치고, 다른 PC 가 먼저 넘긴 홈을 다시 넘기지 않는다. 받지 못하거나 이 PC 의 것과 겹치면
+/// 아무것도 바꾸지 않고 멈춘다. 원격이 없으면 할 일이 없다.
+fn receive_first(ctx: &Ctx) -> Result<(), PmError> {
+    receive(ctx, Place::Board)?;
+    if crate::board_git::enabled(&ctx.home, ctx.env)? { receive(ctx, Place::Home) } else { Ok(()) }
 }
 
 /// 다리가 다루는 하네스와 v1 기록의 인스턴스 소유 틀(경로 → 판 폴더).
@@ -199,7 +229,7 @@ struct HomeShape {
     owned: BTreeMap<String, String>,
 }
 
-fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>, install: &Path, interrupt: &InterruptGuard) -> Result<Exit, PmError> {
+fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>, install: &Path, interrupt: &InterruptGuard) -> Result<Bridged, PmError> {
     let root = &ctx.home.root;
     let interrupted = || interrupt.interrupted();
     // 잠금을 기다리는 동안 같은 홈의 앞 실행이 다리를 마쳤으면(판 고정만 남음) 할 일이 없다(클론 단계도 앞 실행이 했다).
@@ -208,13 +238,18 @@ fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>,
         BridgeState::Pending(pin) => Some(pin),
         BridgeState::BeforePin | BridgeState::HomeDone(_) => {
             ctx.out.line(&format!("다리: 바꿀 것 없음 ({})", running.short()));
-            return Ok(Exit::Success);
+            return Ok(Bridged::Ended(Exit::Success));
         }
     };
     match pending {
         None => {
             refuse_not_v111(root)?;
             ctx.out.line(&format!("다리: v1.11 홈을 {} 로 올린다: {}", running.short(), display(root)));
+            receive_first(ctx).map_err(|error| with_guides(error, &rerun_line()))?;
+            if let BridgeState::HomeDone(_) = bridge_state(root)? {
+                ctx.out.line("다리: 다른 PC 가 이 홈을 먼저 넘겼다. 그것을 받았고, 이 PC 의 파일만 옮긴다");
+                return Ok(Bridged::ByAnotherPc);
+            }
             refuse_before_pin(ctx, listed).map_err(|error| with_guides(error, &rerun_line()))?;
             share_board_records(ctx, true).map_err(|error| with_guides(error, &rerun_line()))?.iter().for_each(|line| ctx.out.line(line));
             let pinned = DestRoot::pin(root).map_err(engine)?;
@@ -232,19 +267,31 @@ fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>,
         }
     }
     if interrupted() {
-        return Ok(Exit::Interrupted);
+        return Ok(Bridged::Ended(Exit::Interrupted));
     }
     let exit = home_stage(ctx, running, interrupt).map_err(|error| with_guides(error, &rerun_line()))?;
     if exit != Exit::Success {
         if exit == Exit::Rejected {
             ctx.out.err_line(&rerun_line());
         }
-        return Ok(exit);
+        return Ok(Bridged::Ended(exit));
     }
-    let (report, conf_backup) = clone_stage_with_backup(ctx, true).map_err(|error| with_guides(error, &rerun_line()))?;
+    let report = clone_stage_as(ctx, true).map_err(|error| with_guides(error, &rerun_line()))?;
     report.lines().for_each(|line| ctx.out.line(line));
-    print_guides(ctx, running, install, conf_backup.as_deref());
-    Ok(Exit::Success)
+    if interrupted() {
+        return Ok(Bridged::Ended(Exit::Interrupted));
+    }
+    let moved = moved_files(ctx)?;
+    match push_engine_files(ctx, &moved, &format!("pm update {}: 1.x 에서 옮김", running.version))? {
+        Ok(note) => {
+            print_guides(ctx, running, install, report.todos, &note)?;
+            Ok(Bridged::Ended(Exit::Success))
+        }
+        Err(why) => {
+            ctx.out.err_line(&format!("[중단] 옮긴 파일을 올리지 못했다. 옮기기는 끝났고 파일은 그대로 있다. 다음 pm update 가 올린다: {why}"));
+            Ok(Bridged::Ended(Exit::Rejected))
+        }
+    }
 }
 
 /// 거절 글 뒤에 안내 줄을 붙인다(엔진 오류는 그대로).
@@ -256,14 +303,20 @@ fn with_guides(error: PmError, guides: &str) -> PmError {
 }
 
 /// 끝 안내 — 첫 줄은 이 PC 의 설치본 자리다(PC 설치가 바꿨든 그대로든, PM-8).
-fn print_guides(ctx: &Ctx, running: &EngineIdentity, install: &Path, conf_backup: Option<&str>) {
+fn print_guides(ctx: &Ctx, running: &EngineIdentity, install: &Path, todos: usize, note: &str) -> Result<(), PmError> {
+    let backups = format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?);
     ctx.out.line(&format!("✓ 다리 끝: {}", running.short()));
     ctx.out.line(&format!("  - 이 PC 의 pm: {}", display(install)));
     ctx.out.line("  - 하네스 세션을 모두 새로 연 터미널에서 다시 시작한다(지운 옛 훅 파일을 부르는 세션은 막힌다)");
-    ctx.out.line("  - 바뀐 파일을 보고 커밋한다(다리는 이 파일들을 커밋하지 않는다): git status");
-    ctx.out.line("  - 다른 PC 는 pull 한 뒤 이 폴더에서 pm update --finish 를 한 번 실행한다(그 PC 에 pm 이 없으면 릴리즈에서 받은 파일로 실행한다)");
-    let conf = conf_backup.map(|backup| format!(", local.conf 는 {backup}")).unwrap_or_default();
-    ctx.out.line(&format!("  - 되돌리기(커밋 전): 추적 파일은 git restore{conf}, 그리고 .project_manager/engine.pin 을 지운다"));
+    ctx.out.line(&format!("  - 바뀐 파일을 커밋했다{note}"));
+    if exists(&home_path(&ctx.home.root, &backups))? {
+        ctx.out.line(&format!("  - 지우거나 바꾼 글의 백업: {backups}/ (이 PC 에만 있다)"));
+    }
+    if todos > 0 {
+        ctx.out.line(&format!("  - 상태 문서의 결정 {todos}건을 할 일로 옮겼다: pm config task todo list <task>"));
+    }
+    ctx.out.line("  - 다른 PC 는 pull 한 뒤 이 폴더에서 pm update --finish 를 한 번 실행한다(그 PC 에 pm 이 없으면 릴리즈에서 받은 파일로 실행한다). 1.11 로 남은 PC 와 섞어 쓰지 않는다");
+    Ok(())
 }
 
 // ── 거절 ──
@@ -334,7 +387,25 @@ fn refuse_before_pin(ctx: &Ctx, listed: Option<&[String]>) -> Result<(), PmError
     let shape = home_shape(ctx)?;
     refuse_uncollected(ctx)?;
     refuse_dirty(ctx, &shape, listed)?;
-    refuse_unsafe_places(ctx, &shape)
+    refuse_unsafe_places(ctx, &shape)?;
+    refuse_unreadable_settings(&ctx.home.root, &shape)
+}
+
+/// 고친 `.claude/settings.json` 을 읽을 수 없으면 훅을 옮길 수 없고, 뒤의 맞추기도 같은 파일에서 멈춘다.
+fn refuse_unreadable_settings(root: &Path, shape: &HomeShape) -> Result<(), PmError> {
+    let path = home_path(root, SETTINGS_REL);
+    if !shape.harnesses.contains(&"claude") || !exists(&path)? {
+        return Ok(());
+    }
+    let bytes = crate::fs::read_bytes(&path).map_err(engine)?;
+    let read = std::str::from_utf8(&bytes).map_err(|_| "UTF-8 이 아니다".to_string()).and_then(|text| with_stop_hook(text, &shipped_settings()?));
+    read.map(|_| ()).map_err(|why| PmError::Reject(format!("[중단] {SETTINGS_REL} 을 읽지 못해 훅을 옮길 수 없다. 바뀐 것은 없다: {why}")))
+}
+
+/// 출하하는 Claude Code 설정의 글.
+fn shipped_settings() -> Result<String, String> {
+    let key = template_key(&template_dir("claude"), SETTINGS_REL);
+    file(&key).and_then(|file| file.text().ok()).ok_or_else(|| format!("출하 틀이 실행 파일에 없다: {key}"))
 }
 
 /// 다리와 R6-06 이 바꿀 추적 파일 집합(R2·R3 대상). v2 출하 경로는 하네스 판 manifest 를 합친 출하 항목이 내는 경로(R6-06 이 맞추는 것)만
@@ -349,17 +420,7 @@ fn bridge_targets(root: &Path, shape: &HomeShape) -> Result<BTreeSet<String>, Pm
     targets.extend(instance_owned_targets(&shape.harnesses).into_iter().map(|target| target.relpath.to_string()));
     let board_separated = is_board_separated(root).map_err(engine)?;
     targets.extend(v111_table().engine_bases(&shape.harnesses).into_iter().map(|(path, _)| dest_relpath_for(path, board_separated)));
-    let dirs: Vec<&str> = shape
-        .harnesses
-        .iter()
-        .flat_map(|harness| HARNESS_TEMPLATE_DIRS.iter().filter(move |(name, _)| name == harness).flat_map(|(_, dirs)| dirs.iter().copied()))
-        .collect();
-    let merged = merge_template_manifests(&dirs).map_err(|error| engine(EngineError::new("실행 오류", error.to_string())))?;
-    for shipping in entry_shipping(&merged.entries, board_separated) {
-        if let EntryShipping::Files(files) = shipping {
-            targets.extend(files.into_iter().map(|(dest, _)| dest));
-        }
-    }
+    targets.extend(shipped_paths(root, &shape.harnesses)?);
     targets.retain(|rel| !rel.starts_with(TOOLS_PREFIX));
     Ok(targets)
 }
@@ -368,7 +429,8 @@ fn bridge_targets(root: &Path, shape: &HomeShape) -> Result<BTreeSet<String>, Pm
 /// (무시 파일 빼고). 거절 글 끝에 다시 돌리기 줄은 부르는 쪽이 붙인다.
 fn refuse_dirty(ctx: &Ctx, shape: &HomeShape, listed: Option<&[String]>) -> Result<(), PmError> {
     let root = &ctx.home.root;
-    let targets = bridge_targets(root, shape)?;
+    let mut targets = bridge_targets(root, shape)?;
+    targets.extend(local_docs_to_change(ctx)?);
     let blocked = match listed {
         Some(listed) => dirty_blocked(DirtySource::Listed(listed), &targets),
         None => {
@@ -391,8 +453,11 @@ fn refuse_dirty(ctx: &Ctx, shape: &HomeShape, listed: Option<&[String]>) -> Resu
 fn refuse_unsafe_places(ctx: &Ctx, shape: &HomeShape) -> Result<(), PmError> {
     let root = &ctx.home.root;
     let pinned = DestRoot::pin(root).map_err(engine)?;
-    let mut targets: Vec<String> = bridge_targets(root, shape)?.into_iter().collect();
+    // 지우기만 할 파일의 자리가 링크면 두고 알린다.
+    let dropped: BTreeSet<String> = dropped_files(root, &shape.harnesses)?.into_iter().map(|(rel, _)| rel).collect();
+    let mut targets: Vec<String> = bridge_targets(root, shape)?.into_iter().filter(|rel| !dropped.contains(rel)).collect();
     targets.push(V1_ENGINE_INIT_REL.to_string());
+    targets.extend(local_docs_to_change(ctx)?);
     let mut refusals = Vec::new();
     for rel in &targets {
         match preflight_render_outputs(&pinned, &[rel.as_str()]) {
@@ -433,8 +498,11 @@ fn home_stage(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard) -
     fix_manifest_self_row(ctx, &pinned)?;
     // home_shape 는 등록 하네스가 하나 이상일 때만 돌려준다.
     split_old_log(ctx, &pinned, template_dir(shape.harnesses[0]))?;
-    widen_areas(ctx, &pinned)?;
-    if interrupt.interrupted() {
+    let backup_root = format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?);
+    let run = Run::open(ctx, &backup_root)?;
+    carry_areas(&run)?;
+    carry_local_docs(&run)?;
+    if !remove_dropped_files(&run, &shape.harnesses, interrupt)? || !replace_edited_files(&run, &shape.harnesses, interrupt)? {
         return Ok(Exit::Interrupted);
     }
     // 표지 파일을 B01 마지막에 지우는 것이 다리 중간 → 끝의 경계라, 멈춘 뒤 다시 돌면 B06 도 다시 돈다.
@@ -558,14 +626,26 @@ fn rewrite_owned(ctx: &Ctx, root: &DestRoot, owned: &OwnedFile, bytes: &[u8], ba
     };
     let rewritten = rewrite_text(text);
     notices.extend(rewritten.notices.iter().map(|line| format!("{}:{line}", owned.rel)));
-    if rewritten.changed == 0 {
+    notices.extend(rewritten.skills.iter().map(|(name, new, lines)| {
+        let lines = lines.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+        format!("{}:{lines} 없어진 스킬 {name}. 대신 `{}`", owned.rel, new.replace(", ", "`, `"))
+    }));
+    let waiting = if owned.rel == SETTINGS_REL {
+        with_stop_hook(&rewritten.text, &shipped_settings().map_err(|why| engine(EngineError::new("실행 오류", why)))?)
+            .map_err(|why| engine(EngineError::new("실행 오류", format!("{SETTINGS_REL}: {why}"))))?
+    } else {
+        None
+    };
+    if rewritten.changed == 0 && waiting.is_none() {
         return Ok(content_sha256(bytes));
     }
+    let added = if waiting.is_some() { ", 메시지를 기다리는 Stop 훅을 더함" } else { "" };
+    let new = waiting.unwrap_or(rewritten.text);
     let backups = backup_before_inplace_edit(root, &[owned.rel.to_string()], Some(backup_root), &BTreeSet::new()).map_err(engine)?;
-    write_dest_atomic(root, owned.rel, rewritten.text.as_bytes()).map_err(engine)?;
+    write_dest_atomic(root, owned.rel, new.as_bytes()).map_err(engine)?;
     let backup = backups.first().map(|(_, target)| target.as_str()).unwrap_or_default();
-    ctx.out.line(&format!("  [줄 바꿈] {} {}줄 (백업: {backup})", owned.rel, rewritten.changed));
-    Ok(content_sha256(rewritten.text.as_bytes()))
+    ctx.out.line(&format!("  [줄 바꿈] {} {}줄{added} (백업: {backup})", owned.rel, rewritten.changed));
+    Ok(content_sha256(new.as_bytes()))
 }
 
 /// H3 — 설치 기록: schema 3, 하네스, 출하 기록 전체(v1.11.0 기준), v1 칸 지움. 이어서 B04 는 부르는 쪽이 지운다.
@@ -573,9 +653,11 @@ fn write_receipt(ctx: &Ctx, root: &DestRoot, shape: &HomeShape, instance: Vec<(S
     let board_separated = is_board_separated(root.path()).map_err(engine)?;
     let owned: BTreeSet<&str> = instance.iter().map(|(rel, _)| rel.as_str()).collect();
     let mut set: Vec<(String, ShippedEntry)> = Vec::new();
+    let shipped = shipped_paths(root.path(), &shape.harnesses)?;
     for (path, sha256) in v111_table().engine_bases(&shape.harnesses) {
         let rel = dest_relpath_for(path, board_separated);
-        if owned.contains(rel.as_str()) || !is_file_nofollow(&home_path(root.path(), &rel))? {
+        // 이제 깔지 않는 파일은 관리하지 않는다(`remove_dropped_files` 가 지운다).
+        if owned.contains(rel.as_str()) || !shipped.contains(&rel) || !is_file_nofollow(&home_path(root.path(), &rel))? {
             continue;
         }
         set.push((rel, ShippedEntry::EngineOwned { sha256: sha256.to_string() }));
@@ -640,32 +722,10 @@ fn fix_manifest_self_row(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
         out.push_str(&row);
         out.push('\n');
     }
+    let backup_root = format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?);
+    backup_before_inplace_edit(root, &[MANIFEST_SELF_REL.to_string()], Some(&backup_root), &BTreeSet::new()).map_err(engine)?;
     write_dest_atomic(root, MANIFEST_SELF_REL, out.as_bytes()).map_err(engine)?;
     ctx.out.line(&format!("  [고침] {MANIFEST_SELF_REL} 자기 행 (원본 templates/{dir}/{MANIFEST_SELF_REL})"));
-    Ok(())
-}
-
-/// `areas.md` 의 옛 머리와 구분선을 정식의 두 줄로 바꾼다. 행은 그대로 두고, 이미 정식이면 손대지 않는다. 머리를 모르는 표는 고칠 줄을 알리고
-/// 이어 간다(다리의 다른 일과 상관없다).
-fn widen_areas(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
-    let path = areas_file(&ctx.home)?;
-    let rel = path.strip_prefix(root.path()).map_err(|_| engine(EngineError::new("값 오류", format!("PM 홈 밖의 저장소 표다: {}", display(&path)))))?;
-    let rel = rel.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-    let text = match read_dest_text_keeping_newlines(root, &rel) {
-        Ok(text) => text,
-        Err(error) if error.is_absent() => return Ok(()),
-        Err(error) => return Err(engine(error)),
-    };
-    match with_canonical_header(&text) {
-        Ok(None) => {}
-        Ok(Some(new)) => {
-            let backups = backup_before_inplace_edit(root, &[rel.clone()], Some(&format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?)), &BTreeSet::new()).map_err(engine)?;
-            write_dest_atomic(root, &rel, new.as_bytes()).map_err(engine)?;
-            let backup = backups.first().map(|(_, target)| target.as_str()).unwrap_or_default();
-            ctx.out.line(&format!("  [줄 바꿈] {rel} 의 머리 (백업: {backup})"));
-        }
-        Err(error) => ctx.out.err_line(&format!("  [알림] {error}")),
-    }
     Ok(())
 }
 
@@ -761,12 +821,12 @@ fn entry_stub_names(root: &Path) -> Result<Vec<&'static str>, PmError> {
 }
 
 /// 맞춤 갈래 명령의 채움 본문 지우기(기록 판정이 같음이거나 자동 맞추기가 성공한 뒤, 본 명령 앞). 채움 본문이 없으면 잠그지 않고 빈 목록.
-/// 있으면 홈 갱신 잠금 안에서 다시 읽어 맞는 것만 지우고 지운 이름을 돌려준다(다리가 잠금을 쥔 동안에는 지우지 않는다). None 은 잠금을
+/// 있으면 홈 갱신 잠금 안에서 다시 읽어 맞는 것만 지우고, 커밋돼 있던 것이면 그 지움을 올린다. 지운 이름과 올린 결과를 돌려준다(다리가 잠금을 쥔 동안에는 지우지 않는다). None 은 잠금을
 /// 기다리다 Ctrl+C. 모든 OS 에서 돈다(다른 PC 가 커밋된 채움 본문을 pull 할 수 있다). v2.1.0 에서 다리와 함께 지운다.
-pub fn remove_entry_stubs(ctx: &Ctx, interrupt: &InterruptGuard) -> Result<Option<Vec<&'static str>>, PmError> {
+pub fn remove_entry_stubs(ctx: &Ctx, interrupt: &InterruptGuard) -> Result<Option<(Vec<&'static str>, Pushed)>, PmError> {
     let root = &ctx.home.root;
     if entry_stub_names(root)?.is_empty() {
-        return Ok(Some(Vec::new()));
+        return Ok(Some((Vec::new(), Ok(String::new()))));
     }
     let interrupted = || interrupt.interrupted();
     with_update_lock(ctx, &interrupted, || {
@@ -775,7 +835,12 @@ pub fn remove_entry_stubs(ctx: &Ctx, interrupt: &InterruptGuard) -> Result<Optio
         for name in &names {
             remove_dest_file(&pinned, name).map_err(engine)?;
         }
-        Ok(names)
+        let mut committed = false;
+        for name in &names {
+            committed |= committed_text(ctx, Place::Home, &root.join(name))?.is_some();
+        }
+        let pushed = if committed { push_engine_files(ctx, &[], "pm update: 비워 둔 1.x 진입 스크립트 지움")? } else { Ok(String::new()) };
+        Ok((names, pushed))
     })
 }
 
@@ -854,14 +919,14 @@ fn remove_engine_copy(ctx: &Ctx, root: &Path) -> Result<(), PmError> {
 pub fn clone_stage(ctx: &Ctx) -> Result<CloneReport, PmError> {
     let v1 = v1_marked(&load(&ctx.home.local_conf).map_err(engine)?.values);
     let shared = if v1 || !old_drafts(&ctx.home)?.is_empty() { share_board_records(ctx, false)? } else { Vec::new() };
-    let (mut report, _) = clone_stage_with_backup(ctx, v1)?;
+    let mut report = clone_stage_as(ctx, v1)?;
     report.changed.splice(0..0, shared);
     Ok(report)
 }
 
-/// 클론 단계와 local.conf 백업 자리(바꿨을 때). `v1` 은 이 PC 가 아직 1.x 의 것인가. 그 표지인 `local.conf` 의 옛 키는 마지막에 지운다. 앞에서
+/// 클론 단계. `v1` 은 이 PC 가 아직 1.x 의 것인가. 그 표지인 `local.conf` 의 옛 키는 마지막에 지운다. 앞에서
 /// 끊기면 다음 실행이 남은 것부터 한다.
-fn clone_stage_with_backup(ctx: &Ctx, v1: bool) -> Result<(CloneReport, Option<String>), PmError> {
+fn clone_stage_as(ctx: &Ctx, v1: bool) -> Result<CloneReport, PmError> {
     let mut report = CloneReport::default();
     let values = load(&ctx.home.local_conf).map_err(engine)?.values;
     let backup_root = format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?);
@@ -899,8 +964,8 @@ fn clone_stage_with_backup(ctx: &Ctx, v1: bool) -> Result<(CloneReport, Option<S
         }
     }
     crate::bridge_records::clone_records(ctx, &backup_root, v1, &mut report)?;
-    let conf_backup = clone_conf(ctx, &values, &conf_updates, &backup_root, &mut report)?;
-    Ok((report, conf_backup))
+    clone_conf(ctx, &values, &conf_updates, &backup_root, &mut report)?;
+    Ok(report)
 }
 
 /// C5 — 1.11 넘어가기가 `.local` 바로 아래에 남긴 것(받은 1.11 폴더, 받은 pm 임시 폴더, 목록 파일)을 지운다(1.11 은 끝날 때 지우지만
@@ -938,10 +1003,10 @@ fn untracked_engine_copy_files(ctx: &Ctx, root: &Path) -> Result<Vec<String>, Pm
     Ok(parse_status_dirty(&output.stdout).into_iter().collect())
 }
 
-/// C1 — local.conf 의 옮길 것이 있으면 백업 뒤 한 번에 쓴다. 백업 자리를 돌려준다. 낸 줄은 맨 앞에 둔다.
-fn clone_conf(ctx: &Ctx, values: &[(String, String)], updates: &[(String, Option<String>)], backup_root: &str, report: &mut CloneReport) -> Result<Option<String>, PmError> {
+/// C1 — local.conf 의 옮길 것이 있으면 백업 뒤 한 번에 쓴다. 낸 줄은 맨 앞에 둔다.
+fn clone_conf(ctx: &Ctx, values: &[(String, String)], updates: &[(String, Option<String>)], backup_root: &str, report: &mut CloneReport) -> Result<(), PmError> {
     if updates.is_empty() {
-        return Ok(None);
+        return Ok(());
     }
     let root = DestRoot::pin(&ctx.home.root).map_err(engine)?;
     let backups = backup_before_inplace_edit(&root, &[CONF_REL.to_string()], Some(backup_root), &BTreeSet::new()).map_err(engine)?;
@@ -978,7 +1043,7 @@ fn clone_conf(ctx: &Ctx, values: &[(String, String)], updates: &[(String, Option
     if let Some(value) = v1_delegate_off(values) {
         report.notices.push(format!("  [알림] 1.x 에서 위임을 꺼 두었다({value}). 2.x 는 티켓마다 정한다. PM 이 직접 고칠 티켓은 `pm board tier <티켓> pm-direct` 로 적는다"));
     }
-    Ok(Some(backup))
+    Ok(())
 }
 
 /// C2 — 등록 저장소의 보호 훅 폴더에 v1 옆 파일이 있으면 훅 둘을 다시 쓰고 옆 파일을 지운다. bare 가 없으면 R7-06 의 bare 없음 줄.

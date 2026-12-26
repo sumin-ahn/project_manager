@@ -20,6 +20,7 @@ pub mod bootstrap_collect;
 pub mod bootstrap_slots;
 pub mod bridge;
 pub(crate) mod bridge_board;
+pub(crate) mod bridge_home;
 pub(crate) mod bridge_leftovers;
 pub mod bridge_records;
 pub mod branch_checkout;

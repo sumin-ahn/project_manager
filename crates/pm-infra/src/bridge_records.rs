@@ -55,12 +55,16 @@ pub(crate) fn exists(path: &Path) -> Result<bool, PmError> {
 /// 한 실행의 기록 항목이 함께 쓰는 것 — 고정한 홈 뿌리, 백업 뿌리, 다리 시각.
 pub(crate) struct Run<'a> {
     pub ctx: &'a Ctx<'a>,
-    root: DestRoot,
+    pub root: DestRoot,
     pub backup_root: &'a str,
     at: String,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    pub(crate) fn open(ctx: &'a Ctx<'a>, backup_root: &'a str) -> Result<Run<'a>, PmError> {
+        Ok(Run { ctx, root: DestRoot::pin(&ctx.home.root).map_err(engine)?, backup_root, at: now_utc(ctx.clock) })
+    }
+
     /// 홈 뿌리 기준 `/` 경로. 홈 밖 자리는 엔진 오류(백업 자리를 홈 안에 둔다).
     pub(crate) fn rel(&self, path: &Path) -> Result<String, PmError> {
         let relative = path
@@ -80,7 +84,7 @@ impl Run<'_> {
 /// C6 뒤의 기록 항목 B22·B26·B33 과 옛 위임과 리뷰의 파일. `backup_root` 는 실행의 백업 뿌리(홈 기준), `v1` 은 이 PC 의 `local.conf` 가 아직 1.x 의
 /// 것인가(사람도 쓸 수 있는 이름의 문서는 그때만 옮긴다).
 pub(crate) fn clone_records(ctx: &Ctx, backup_root: &str, v1: bool, report: &mut CloneReport) -> Result<(), PmError> {
-    let run = Run { ctx, root: DestRoot::pin(&ctx.home.root).map_err(engine)?, backup_root, at: now_utc(ctx.clock) };
+    let run = Run::open(ctx, backup_root)?;
     let tasks = lease_record(&run, report)?;
     old_test_records(&run, report)?;
     todo_created(&run, &tasks, report)?;

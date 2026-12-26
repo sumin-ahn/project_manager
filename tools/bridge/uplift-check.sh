@@ -330,6 +330,8 @@ check_bridged() {  # <홈> <다리를 돈 실행의 표준 출력>
   expect_absent "홈 bin" "$home/.project_manager/bin"
   expect_no_text "다리 출력" "$bridged_out" "사용자가 고친 엔진 소유 파일"
   expect_text "다리 끝 줄" "$bridged_out" "✓ 다리 끝"
+  expect_equal "다리 뒤 git 상태" "$(git_state "$home")" ""
+  expect_equal "남은 스킬" "$(ls "$home/.claude/skills" | tr '\n' ' ')" "pm pm-qa "
   expect_same_bytes "설치본" "$INSTALLED" "$REL_DIR/$ASSET"
   run_in "$home" "$INSTALLED" --home "$(native "$home")" board list
   expect_equal "설치본 board list 종료 코드" "$RC" 0
@@ -426,7 +428,6 @@ case_o() {
   printf 'x' > "$pc2/.project_manager/.local/pm-v1.11.0/x"
   printf 'x' > "$pc2/.project_manager/.local/pm-v2-old/pm"
   expect_text "PC2 v1 local.conf" "$pc2/.project_manager/local.conf" "upstream."
-  commit_all "$pc1" bridged || problem "PC1 다리 뒤 커밋이 실패했다"
   git -C "$pc2" pull -q --ff-only "$(native "$pc1")" main >"$WORK/logs/O_pull.txt" 2>&1 || problem "PC2 pull 이 실패했다"
   mkdir -p "$WORK/userhome2"
   cp "$WORK/userhome/.gitconfig" "$WORK/userhome2/.gitconfig"

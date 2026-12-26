@@ -242,6 +242,17 @@ fn bridged_home(tag: &str) -> UpdateHome {
     home
 }
 
+/// 다른 PC 가 커밋한 채움 본문을 지우면 그 지움도 커밋한다.
+#[test]
+fn a_committed_entry_stub_leaves_git_too() {
+    let home = bridged_home("bridge-stub-commit");
+    put_stubs(&home);
+    home.commit();
+    let run = home.pm(&["board", "list"]);
+    assert_eq!((run.code, run.err.as_str()), (0, STUB_REMOVED), "{}", run.out);
+    assert_eq!(status(&home), "");
+}
+
 /// 채움 본문 `.cmd` 가 있으면 지우고 커밋한다.
 fn commit_without_stubs(home: &UpdateHome) {
     for name in ENTRY_STUB_SCRIPTS {
@@ -263,12 +274,13 @@ fn full_bridge_from_v111() {
     let identity = pm_cli::engine_identity();
     let lines: Vec<&str> = run.out.lines().collect();
     assert!(lines[0].starts_with("✓ 설치본: ") && lines[1].starts_with(&format!("다리: v1.11 홈을 {} 로 올린다: ", identity.short())), "{}", run.out);
-    for line in ["⚠️ 대응표로 옮기지 못한 줄 9개(손으로 고친다):", "    CLAUDE.md:135", "    AGENTS.md:74", "/hooks", "  [클론] 보호 훅 다시 씀: code", "  [클론] PM 홈 pre-push 훅 다시 씀"] {
+    for line in ["⚠️ 대응표로 옮기지 못한 줄 30개(손으로 고친다):", "    AGENTS.md:47 없어진 스킬 pm-handoff. 대신 `pm handoff`\n", "    CLAUDE.md:135", "    AGENTS.md:74", "/hooks", "  [클론] 보호 훅 다시 씀: code", "  [클론] PM 홈 pre-push 훅 다시 씀"] {
         assert!(run.out.contains(line), "{line}: {}", run.out);
     }
     assert!(run.out.contains(&format!("✓ 다리 끝: {}", identity.short())), "{}", run.out);
     assert!(!run.out.contains("사용자가 고친 엔진 소유 파일"), "v1.11.0 기준값이 없으면 N1 이다: {}", run.out);
     assert_bridged(&home, &run.out, &fixture_bytes(&home));
+    assert_eq!(status(&home), "", "옮긴 것은 모두 커밋돼 있다");
     assert_eq!(std::fs::read(isolated_install(&home.tmp.0)).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_pm")).unwrap());
     let bare = home.home.join(".repos").join("code.git");
     let wired = git(&home.tmp, &home.home, &["config", "--file", &bare.join("config").display().to_string(), "core.hooksPath"]);

@@ -143,9 +143,12 @@ pub(crate) fn remove_entry_stubs(pinned: &Path, cwd: &Path, env: &Env, out: &Out
     let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     let git = CachingGit::new(runner);
     let ctx = Ctx { home: home_at(pinned, None, None)?, cwd, env, git: &git, out, clock };
-    let Some(removed) = remove_stub_files(&ctx, &guard)? else { return Ok(Some(Exit::Interrupted)) };
+    let Some((removed, pushed)) = remove_stub_files(&ctx, &guard)? else { return Ok(Some(Exit::Interrupted)) };
     if !removed.is_empty() {
         out.err_line(&format!("[맞춤] 다리가 비워 둔 진입 스크립트를 지웠다: {}", removed.join(", ")));
+    }
+    if let Err(why) = pushed {
+        out.err_line(&format!("[맞춤] 그 지움을 올리지 못했다. pm update 가 올린다: {why}"));
     }
     Ok(None)
 }

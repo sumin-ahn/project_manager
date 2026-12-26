@@ -3,7 +3,8 @@
 # tool: Python 도구 이름 → pm 하위 명령. gone-tool: 대응 없는 도구. gone-sub: 도구와 없어진 하위 명령.
 # gone-arg: 도구(하위 명령이 붙으면 그 하위 명령일 때만)와 없어진 옵션. exact: JSON 글 토큰을 따옴표째 바꾼다(긴 것 먼저 적용).
 # mark: 바꾼 뒤에도 남으면 알리는 표지(tool·gone-tool 이름의 `<이름>.py` 도 표지다).
-tool	additional_reviewer	additional-reviewer
+# skill: 없어진 스킬 이름과 대신 부를 명령. 뜻이 명령 하나와 같지 않아 바꾸지 않고 줄 번호를 알린다.
+gone-tool	additional_reviewer	-
 tool	board	board
 tool	contradiction_lint	adr contradiction-lint
 tool	domain	domain
@@ -11,7 +12,7 @@ tool	local_conf	local-conf
 tool	pm_adr	adr
 tool	pm_bootstrap	bootstrap
 tool	pm_config	config
-tool	pm_delegate	delegate
+gone-tool	pm_delegate	-
 tool	pm_handoff	handoff
 tool	pm_import	import
 tool	pm_log	log
@@ -22,19 +23,32 @@ tool	worktree_pool	worktree
 gone-tool	python_floor	-
 gone-tool	delegate_channel_guard	-
 gone-sub	board	migrate-identity
+gone-sub	board	design
+gone-sub	board	git-grant
+gone-sub	board	hook-context
+gone-sub	board	hook-tool
+gone-sub	domain	capture-draft
+gone-sub	domain	coverage
 gone-sub	pm_log	migrate
+gone-sub	pm_log	ctx-guidance
+gone-sub	pm_log	checkpoint
+gone-sub	pm_log	snapshot
 gone-sub	pm_config	manager
 gone-arg	ticket_finish	--section
 gone-arg	ticket_finish	--reconcile-integrated
 gone-arg	ticket_finish	--integrated-rev
 gone-arg	ticket_finish	--legacy-base-rev
-gone-arg	additional_reviewer	--ack-rounds
+gone-arg	board reid	--task
+gone-arg	pm_adr new	--amends
+gone-arg	pm_handoff	--ack-dirty
+gone-arg	pm_handoff	--auto-trigger
 gone-arg	pm_update	--target
 gone-arg	pm_update	--into
 gone-arg	pm_update	--all-targets
 gone-arg	pm_update	--paths
 gone-arg	pm_update	--count-only
 gone-arg	pm_update	--log
+gone-arg	pm_import	--weight
 gone-arg	pm_import	--from
 gone-arg	pm_import	--upstream
 gone-arg	pm_config status	--from
@@ -61,3 +75,25 @@ mark	pm_orch_opencode.py	-
 mark	pm_engine	-
 mark	runtime.py	-
 mark	PYTHONUTF8	-
+mark	pm-config.sh	-
+mark	pm-config.cmd	-
+mark	pm-update.sh	-
+mark	pm-update.cmd	-
+mark	pm_playbook	-
+mark	pm_state	-
+mark	pm-instructions	-
+skill	pm-adr	pm adr new
+skill	pm-bootstrap	pm bootstrap
+skill	pm-cluster-claim	pm board cluster new, pm session assign
+skill	pm-cluster-finish	pm finish
+skill	pm-dev-delegate	pm session assign
+skill	pm-env	pm config
+skill	pm-handoff	pm handoff
+skill	pm-manager	pm desktop
+skill	pm-regression	pm board regression run
+skill	pm-release	pm release
+skill	pm-review	pm session assign code-reviewer
+skill	pm-ticket	pm board new
+skill	pm-update	pm update
+skill	pm-worktree	pm worktree
+skill	spike-new	pm spike new

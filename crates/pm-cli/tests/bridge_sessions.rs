@@ -62,14 +62,12 @@ fn update(lab: &SessionLab, args: &[&str]) -> Run {
     lab.run_with(command, "")
 }
 
-/// 1.11 의 홈으로 되돌린 뒤 넘기고 커밋한다. 그 출력이다.
+/// 1.11 의 홈으로 되돌린 뒤 넘긴다. 그 출력이다. 넘어온 홈에는 커밋하지 않은 변경이 없다.
 fn move_over(lab: &SessionLab) -> String {
     back_to_v111(lab);
     let run = update(lab, &["update"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    for args in [&["add", "-A"][..], &["commit", "-q", "-m", "넘어옴"]] {
-        lab.slots.git(&lab.home, args);
-    }
+    assert_eq!(lab.slots.git(&lab.home, &["status", "--porcelain"]), "");
     run.out
 }
 

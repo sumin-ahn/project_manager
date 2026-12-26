@@ -11,6 +11,10 @@
 //! 같다.
 
 use crate::adapter_judgment::content_sha256;
+use crate::ask_rules::parse_ask;
+use crate::harness_ctx_rules::parse_settings;
+use crate::jsonc_edit::set_literal;
+use crate::principle_rules::{parse_registry, RecallOn, RuleLayer};
 use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyjson::{loads, JValue};
 use std::collections::BTreeSet;
@@ -161,8 +165,9 @@ pub struct CommandMap {
     /// (옛 토큰, 새 토큰) — 긴 옛 토큰 먼저.
     pub exact: Vec<(String, String)>,
     pub marks: Vec<String>,
+    /// (없어진 스킬 이름, 대신 부를 명령)
+    pub skills: Vec<(String, String)>,
 }
-
 
 /// 대응표 글을 읽는다. 꼴이 틀린 줄은 그 줄 번호와 사유.
 pub fn parse_command_map(text: &str) -> Result<CommandMap, String> {
@@ -189,6 +194,7 @@ pub fn parse_command_map(text: &str) -> Result<CommandMap, String> {
             }
             "exact" => map.exact.push((old.to_string(), new.to_string())),
             "mark" => map.marks.push(old.to_string()),
+            "skill" => map.skills.push((old.to_string(), new.to_string())),
             other => return Err(format!("{}째 줄: 모르는 종류 '{other}'", index + 1)),
         }
     }
@@ -237,6 +243,16 @@ impl CommandMap {
             })
         })
     }
+}
+
+/// `text` 에 `name` 이 온 낱말로 있는가. `pm-update.sh` 처럼 다른 이름의 일부는 아니다.
+fn names_word(text: &str, name: &str) -> bool {
+    let part = |c: char| is_name_char(c) || c == '-';
+    text.match_indices(name).any(|(at, _)| {
+        let mut after = text[at + name.len()..].chars();
+        let next = after.next();
+        !text[..at].chars().next_back().is_some_and(part) && !next.is_some_and(part) && !(next == Some('.') && after.next().is_some_and(is_name_char))
+    })
 }
 
 /// 이름 글자(`[A-Za-z0-9_]`).
@@ -394,18 +410,20 @@ pub fn rewrite_line(line: &str) -> LineRewrite {
     LineRewrite { text, notice }
 }
 
-/// 글 바꾸기 결과 — 바꾼 글(줄 끝 보존), 바꾼 줄 수, 알림 줄 번호(1부터).
+/// 글 바꾸기 결과 — 바꾼 글(줄 끝 보존), 바꾼 줄 수, 알림 줄 번호(1부터), 없어진 스킬을 적은 줄(이름, 대신 부를 명령, 줄 번호).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextRewrite {
     pub text: String,
     pub changed: usize,
     pub notices: Vec<usize>,
+    pub skills: Vec<(&'static str, &'static str, Vec<usize>)>,
 }
 
 /// 글 전체를 줄마다 바꾼다(`\n`·`\r\n`·끝 줄 끝 없음을 그대로 둔다).
 pub fn rewrite_text(text: &str) -> TextRewrite {
     let mut out = String::with_capacity(text.len());
     let (mut changed, mut notices) = (0, Vec::new());
+    let mut skills: Vec<(&'static str, &'static str, Vec<usize>)> = command_map().skills.iter().map(|(name, new)| (name.as_str(), new.as_str(), Vec::new())).collect();
     for (index, piece) in text.split_inclusive('\n').enumerate() {
         let body = piece.strip_suffix('\n').map(|body| body.strip_suffix('\r').unwrap_or(body)).unwrap_or(piece);
         let rewritten = rewrite_line(body);
@@ -415,10 +433,169 @@ pub fn rewrite_text(text: &str) -> TextRewrite {
         if rewritten.notice {
             notices.push(index + 1);
         }
+        skills.iter_mut().filter(|(name, ..)| names_word(body, name)).for_each(|(.., lines)| lines.push(index + 1));
         out.push_str(&rewritten.text);
         out.push_str(&piece[body.len()..]);
     }
-    TextRewrite { text: out, changed, notices }
+    skills.retain(|(.., lines)| !lines.is_empty());
+    TextRewrite { text: out, changed, notices, skills }
+}
+
+// ── 고친 `.claude/settings.json` 의 기다리는 훅 ──
+
+const SETTINGS_LABEL: &str = "settings.json";
+const STOP_PATH: [&str; 2] = ["hooks", "Stop"];
+/// 턴이 끝난 뒤 메시지를 기다리는 훅의 명령에 드는 글.
+const STOP_COMMAND: &str = "hook claude stop";
+
+/// `hooks.Stop` 의 끝에 출하 설정의 기다리는 묶음을 넣은 글. 이미 있으면 None 이다. 넣은 글 말고는 한 글자도 바뀌지 않는다. 설정이나 그 칸을 읽을 수 없으면
+/// `Err` 다.
+pub fn with_stop_hook(settings: &str, shipped: &str) -> Result<Option<String>, String> {
+    let waits = |text: &str| parse_settings(SETTINGS_LABEL, text).map(|document| waits_after_turn(&document)).map_err(|error| error.violations.join(" "));
+    if waits(settings)? {
+        return Ok(None);
+    }
+    let path = STOP_PATH.map(str::to_string);
+    let value_of = |text: &str| set_literal(text, &path, "null").map(|(_, old)| old).map_err(|error| error.to_string());
+    let newline = if settings.contains("\r\n") { "\r\n" } else { "\n" };
+    let group = value_of(shipped)?.ok_or("출하 설정에 기다리는 훅이 없다")?.replace("\r\n", "\n").replace('\n', newline);
+    let value = match value_of(settings)? {
+        None => group,
+        Some(old) => {
+            let inner = old.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).ok_or("hooks.Stop 이 배열이 아니다")?;
+            let kept = inner.trim_end();
+            let added = group[1..group.len() - 1].trim_end();
+            let comma = if kept.is_empty() || kept.ends_with(',') { "" } else { "," };
+            format!("[{kept}{comma}{added}{}]", &inner[kept.len()..])
+        }
+    };
+    let edited = set_literal(settings, &path, &value).map_err(|error| error.to_string())?.0;
+    if waits(&edited)? { Ok(Some(edited)) } else { Err("기다리는 훅을 넣을 자리를 찾지 못했다".to_string()) }
+}
+
+fn waits_after_turn(settings: &JValue) -> bool {
+    let rows = |value: Option<&JValue>| if let Some(JValue::Arr(rows)) = value { rows.clone() } else { Vec::new() };
+    let groups = rows(settings.get(STOP_PATH[0]).and_then(|hooks| hooks.get(STOP_PATH[1])));
+    groups.iter().flat_map(|group| rows(group.get("hooks"))).any(|hook| hook.get("command").and_then(JValue::as_str).is_some_and(|command| command.contains(STOP_COMMAND)))
+}
+
+// ── 보호 영역 ──
+
+const PROTECTED_HEADING: &str = "## 보호 영역";
+/// 절에 있어도 보호할 것이 아닌 글(1.x 의 틀이 시키던 말).
+const NOTHING_PROTECTED: [&str; 4] = ["없음", "none", "n/a", "-"];
+
+/// 보호 영역 절에서 읽은 것.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Protected {
+    /// `areas.md` 의 `ask` 칸에 적을 항목(`file:<경로>`).
+    pub items: Vec<String>,
+    /// 항목이 나왔지만 다른 글도 있는 줄. 그 글이 다른 것을 말할 수 있어 보인다.
+    pub partly: Vec<String>,
+    /// 경로를 읽지 못한 줄.
+    pub unread: Vec<String>,
+}
+
+/// 1.x 의 `pm_role.local.md` 의 보호 영역. 줄마다 백틱 안의 글을, 백틱이 없으면 경로처럼 생긴 낱말을 읽는다. 읽지 못한 것은 줄 그대로 돌려준다.
+pub fn protected_items(role_doc: &str) -> Protected {
+    let mut found = Protected::default();
+    let text = crate::markdown_text::without_comments(&role_doc.replace("\r\n", "\n"));
+    let section = text.lines().skip_while(|line| !line.starts_with(PROTECTED_HEADING)).skip(1).take_while(|line| !line.starts_with("# ") && !line.starts_with("## "));
+    for raw in section {
+        let line = raw.trim().trim_start_matches(['-', '*', '+', '>', ' ']).trim();
+        let said = line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '.' | '*')).to_lowercase();
+        let blank_place = line.starts_with("{{") && line.ends_with("}}");
+        if !line.chars().any(char::is_alphanumeric) || line.starts_with("```") || NOTHING_PROTECTED.contains(&said.as_str()) || blank_place {
+            continue;
+        }
+        let quoted: Vec<&str> = line.split('`').skip(1).step_by(2).collect();
+        let plain = line.split('`').step_by(2).flat_map(|part| part.split(|c: char| c.is_whitespace() || matches!(c, ',' | '|')));
+        let plain: Vec<&str> = plain.map(|word| word.trim_matches(['(', ')', '"', '\'', ':'])).filter(|word| word.chars().any(char::is_alphanumeric)).collect();
+        let (paths, prose): (Vec<&str>, Vec<&str>) = plain.into_iter().partition(|word| quoted.is_empty() && looks_like_path(word));
+        let words = if quoted.is_empty() { paths } else { quoted };
+        let items: Vec<Option<String>> = words.iter().map(|word| file_item(word)).collect();
+        if items.is_empty() || items.contains(&None) {
+            found.unread.push(line.to_string());
+        } else if !prose.is_empty() {
+            found.partly.push(line.to_string());
+        }
+        for item in items.into_iter().flatten() {
+            if !found.items.contains(&item) {
+                found.items.push(item);
+            }
+        }
+    }
+    found
+}
+
+fn looks_like_path(word: &str) -> bool {
+    word.contains(['/', '\\']) || word.trim_end_matches('.').contains('.')
+}
+
+/// 경로 하나의 `ask` 항목. 폴더 아래를 모두 이르던 `/**`, `/*`, `/` 는 뗀다. `ask` 칸이 받지 않는 글이면 None.
+fn file_item(word: &str) -> Option<String> {
+    let mut path = word.trim().replace('\\', "/");
+    while let Some(rest) = ["/**", "/*", "/"].iter().find_map(|tail| path.strip_suffix(tail)) {
+        path = rest.to_string();
+    }
+    let path = path.strip_prefix("./").unwrap_or(&path);
+    if path.contains(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '<' | '>' | '{' | '}' | '?' | '[' | ']' | '$' | '"')) {
+        return None;
+    }
+    let item = format!("file:{path}");
+    parse_ask(&item).is_ok().then_some(item)
+}
+
+/// `ask` 칸에 `items` 를 더한 글. 이미 있는 것은 더하지 않는다. 바뀌지 않으면 None, 지금 칸을 읽을 수 없으면 `Err` 다.
+pub fn with_asked(cell: &str, items: &[String]) -> Result<Option<String>, String> {
+    let known = parse_ask(cell)?;
+    let mut all: Vec<&str> = if known.is_empty() { Vec::new() } else { cell.split(';').map(str::trim).collect() };
+    let before = all.len();
+    all.extend(items.iter().filter(|item| parse_ask(item).is_ok_and(|rules| !known.contains(&rules[0]))).map(String::as_str));
+    Ok((all.len() > before).then(|| all.join("; ")))
+}
+
+// ── 프로젝트가 적던 문서 둘 ──
+
+const OLD_PLAYBOOK_LINK: &str = "[[pm_playbook";
+const NEW_PLAYBOOK_LINK: &str = "[[pm_role";
+const DELEGATE_TAG: &str = "`[delegate:";
+/// 일을 맡기는 명령. 1.x 에서 위임 글에 맞추던 정규식을 이 명령의 글에 맞춘다.
+const ASSIGN_COMMAND: &str = r"\bpm(\.exe)?\s+(--home\s+\S+\s+)?session\s+assign\b[\s\S]*";
+
+/// `pm_playbook.local.md` 와 `pm_principles.local.md` 의 없어진 이름을 바꾼 글과, 바꾸지 못한 원칙의 줄 번호(1부터).
+pub fn carry_local_doc(text: &str) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(text.len());
+    let mut left = Vec::new();
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        let mut line = line.to_string();
+        for end in ["]]", "|"] {
+            line = line.replace(&format!("{OLD_PLAYBOOK_LINK}{end}"), &format!("{NEW_PLAYBOOK_LINK}{end}"));
+        }
+        if line.trim_start_matches(['-', ' ', '\t']).starts_with(DELEGATE_TAG) {
+            match with_shell_tag(&line) {
+                Some(new) => line = new,
+                None => left.push(index + 1),
+            }
+        }
+        out.push_str(&line);
+    }
+    (out, left)
+}
+
+/// 위임할 때 되새기던 원칙을 `pm session assign` 을 부를 때 되새기게 한다. 새 꼴로 읽히지 않으면 None.
+fn with_shell_tag(line: &str) -> Option<String> {
+    let start = line.find(DELEGATE_TAG)?;
+    let rest = &line[start + DELEGATE_TAG.len()..];
+    let end = rest.find("]`")?;
+    let old = rest[..end].trim();
+    // 위임 글의 첫머리에 맞추던 것은 명령의 글에 맞지 않는다.
+    if old.is_empty() || old.replace("[^", "").contains('^') {
+        return None;
+    }
+    let new = format!("{}`[shell: {ASSIGN_COMMAND}(?:{old}){}", &line[..start], &rest[end..]);
+    let (rules, broken) = parse_registry(&new, RuleLayer::Local);
+    (broken == 0 && rules.first().is_some_and(|rule| rule.on == Some(RecallOn::Shell))).then_some(new)
 }
 
 // ── local.conf ──
@@ -806,11 +983,11 @@ mod tests {
         assert_eq!(line("ctx_stop_hook.sh 를 부른다"), ("ctx_stop_hook.sh 를 부른다".to_string(), true));
     }
 
-    /// 도구 열다섯 각각 경로 꼴과 맨 이름 꼴이 같은 `pm <새> x` 줄이 되고, 대응표 글(역사선은 `/` 로 읽음)에 홈 실행 파일 자리가 없다.
+    /// 도구 열셋 각각 경로 꼴과 맨 이름 꼴이 같은 `pm <새> x` 줄이 되고, 대응표 글(역사선은 `/` 로 읽음)에 홈 실행 파일 자리가 없다.
     #[test]
     fn path_and_bare_forms_meet_and_map_has_no_home_binary() {
         let map = command_map();
-        assert_eq!(map.tools.len(), 15);
+        assert_eq!(map.tools.len(), 13);
         for (tool, new) in &map.tools {
             let expected = (format!("pm {new} x"), false);
             assert_eq!(line(&format!("python3 .project_manager/tools/{tool}.py x")), expected, "{tool} 경로 꼴");
@@ -998,7 +1175,8 @@ mod tests {
     #[test]
     fn command_map_parses() {
         let map = parse_command_map(COMMAND_MAP_TEXT).unwrap();
-        assert_eq!((map.tools.len(), map.gone_tools.len(), map.gone_subs.len(), map.gone_args.len(), map.exact.len(), map.marks.len()), (15, 3, 3, 19, 4, 14));
+        assert_eq!((map.tools.len(), map.gone_tools.len(), map.gone_subs.len(), map.gone_args.len(), map.exact.len(), map.marks.len()), (13, 5, 12, 23, 4, 21));
+        assert_eq!(map.skills.len(), 15);
         let names: BTreeSet<&str> = map.tools.iter().map(|(old, _)| old.as_str()).chain(map.gone_tools.iter().map(String::as_str)).collect();
         assert_eq!(names.len(), 18);
         assert!(map.gone_subs.iter().map(|(tool, _)| tool).chain(map.gone_args.iter().map(|(tool, _, _)| tool)).all(|tool| names.contains(tool.as_str())));
@@ -1133,5 +1311,87 @@ mod tests {
         assert_eq!(LEGACY_KEY_MAP.len(), 48);
         assert!(v1_marked(&pairs(&[("a", "1"), ("upstream.seen_rev", "x")])));
         assert!(!v1_marked(&pairs(&[("user", "me"), ("upstream.path", "/x")])));
+    }
+
+    /// 없어진 스킬은 바꾸지 않고 줄 번호와 대신 부를 명령을 준다. 이름의 일부만 같은 글은 아니다.
+    #[test]
+    fn old_skills_are_named_with_the_new_command() {
+        let text = "`/pm-adr` 로 만든다\n./pm-update.sh, my-pm-adr, pm-adr-x, pm-qa\r\n$pm-adr, pm-dev-delegate.\n";
+        let rewritten = rewrite_text(text);
+        assert_eq!((rewritten.text.as_str(), rewritten.notices), (text, vec![2]));
+        assert_eq!(rewritten.skills, [("pm-adr", "pm adr new", vec![1, 3]), ("pm-dev-delegate", "pm session assign", vec![3])]);
+        for (text, notice) in [("pm_playbook.md 를 본다", true), ("python3 .project_manager/tools/pm_delegate.py run", true), ("additional_reviewer.py --cluster C-a", true), ("board.py design T-1 done", true)] {
+            assert_eq!(line(text), (text.to_string(), notice), "{text}");
+        }
+    }
+
+    const SHIPPED_SETTINGS: &str = include_str!("../../../templates/claude_code/.claude/settings.json");
+
+    /// 기다리는 훅만 더하고 다른 글자는 그대로다.
+    #[test]
+    fn settings_get_the_waiting_hook() {
+        let command = r#""command": "pm --home \"${CLAUDE_PROJECT_DIR}\" hook claude stop""#;
+        assert_eq!(with_stop_hook(SHIPPED_SETTINGS, SHIPPED_SETTINGS), Ok(None));
+        let mine = r#"{"hooks": [{"type": "command", "command": "say done"}]}"#;
+        for (settings, head, tail) in [
+            ("{\n  \"a\": 1, // 주석\n  \"hooks\": {\n    \"X\": []\n  },\n  \"b\": 2\n}\n".to_string(), "{\n  \"a\": 1, // 주석\n  \"hooks\": {\n    \"X\": []", "\n  },\n  \"b\": 2\n}\n"),
+            (format!("{{\n  \"hooks\": {{\n    \"Stop\": [\n      {mine}\n    ]\n  }}\n}}"), "{\n  \"hooks\": {\n    \"Stop\": [\n      {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]}", "\n    ]\n  }\n}"),
+            ("{\r\n  \"b\": 2\r\n}\r\n".to_string(), "{\r\n  \"b\": 2", "\r\n}\r\n"),
+            ("{\"hooks\": {\"Stop\": []}}".to_string(), "{\"hooks\": {\"Stop\": [", "]}}"),
+        ] {
+            let edited = with_stop_hook(&settings, SHIPPED_SETTINGS).unwrap().unwrap();
+            assert!(edited.starts_with(head) && edited.ends_with(tail) && edited.contains(command) && edited.contains("asyncRewake"), "{edited}");
+            assert_eq!(edited.contains("\r\n"), settings.contains("\r\n"));
+            assert_eq!(edited.replace("\r\n", "").contains('\n'), !settings.contains("\r\n"), "줄 끝");
+            assert_eq!(with_stop_hook(&edited, SHIPPED_SETTINGS), Ok(None), "두 번 넣지 않는다");
+        }
+        for broken in ["{\"a\": ", "[]", "{\"hooks\": []}", "{\"hooks\": {\"Stop\": {}}}"] {
+            assert!(with_stop_hook(broken, SHIPPED_SETTINGS).is_err(), "{broken}");
+        }
+    }
+
+    /// 읽은 경로와 읽지 못한 줄이 절의 모든 줄을 덮는다.
+    #[test]
+    fn protected_areas_are_read_or_shown() {
+        let doc = |body: &str| format!("# 문서\n\n- `src/no`\n\n## 보호 영역 (PM 수정 금지)\n\n{body}\n\n## 사용자 승인\n\n- `src/other`\n");
+        for empty in ["{{PROTECTED_PATHS}} <!-- TODO: 손으로 채우세요 -->\n\n<!-- 예: src/core/**,\n 운영 config -->", "없음", "- 없음.", "(없음)", ""] {
+            assert_eq!(protected_items(&doc(empty)), Protected::default(), "{empty}");
+        }
+        let read = protected_items(&doc(
+            "- `src/core/**`\r\n- `deploy/`, `Makefile`: 운영\n* src/a/*, ./src/b\n1. config/prod.yml 은 고치지 않는다\n- 운영 DB 스키마\n- `*.sql`\n- `gh release delete`\n- `work/pm_<N>` 과 `src\\win\\`\n- `/etc/x`\n- `src/core`\n| migrations/ | 이력 |",
+        ));
+        assert_eq!(read.items, ["file:src/core", "file:deploy", "file:Makefile", "file:src/a", "file:src/b", "file:config/prod.yml", "file:src/win", "file:migrations"]);
+        assert_eq!(read.partly, ["`deploy/`, `Makefile`: 운영", "1. config/prod.yml 은 고치지 않는다", "| migrations/ | 이력 |"]);
+        assert_eq!(read.unread, ["운영 DB 스키마", "`*.sql`", "`gh release delete`", "`work/pm_<N>` 과 `src\\win\\`", "`/etc/x`"]);
+        assert_eq!(protected_items("## 다른 절\n- `src`\n"), Protected::default());
+        assert!(crate::ask_rules::parse_ask(&read.items.join("; ")).is_ok());
+    }
+
+    #[test]
+    fn asked_items_join_what_is_there() {
+        let items = ["file:src/core".to_string(), "file:deploy".to_string()];
+        for (cell, want) in [("", "file:src/core; file:deploy"), ("none", "file:src/core; file:deploy"), ("gh release delete; file:deploy/", "gh release delete; file:deploy/; file:src/core")] {
+            assert_eq!(with_asked(cell, &items).unwrap().as_deref(), Some(want));
+            assert_eq!(with_asked(want, &items), Ok(None));
+        }
+        assert_eq!(with_asked("none", &[]), Ok(None));
+        assert!(with_asked("file:/etc", &items).is_err());
+    }
+
+    /// 위임할 때의 원칙은 맡기는 명령의 원칙이 된다. 새 꼴로 읽히지 않는 것은 그대로 두고 줄 번호를 준다.
+    #[test]
+    fn local_documents_lose_the_old_names() {
+        use crate::principle_rules::{judge_recall, merge_layers};
+        let text = "> [[pm_playbook]] 과 [[pm_playbook|운영]] [[pm_playbooks]]\r\n- `[delegate: codex|review(er)?]` 코드에만 쓴다.\n- `[delegate: (?<=x)y]` 뒤\n- `[delegate: ^너는]` 앞\n- `[shell: rm]` 그대로";
+        let (new, left) = carry_local_doc(text);
+        assert_eq!(left, [3, 4]);
+        assert!(new.starts_with("> [[pm_role]] 과 [[pm_role|운영]] [[pm_playbooks]]\r\n- `[shell: ") && new.ends_with("- `[shell: rm]` 그대로"), "{new}");
+        assert!(new.contains("- `[delegate: (?<=x)y]` 뒤\n- `[delegate: ^너는]` 앞\n"), "{new}");
+        assert_eq!(carry_local_doc(&new), (new.clone(), left));
+        let (rules, broken) = parse_registry(new.lines().nth(1).unwrap(), RuleLayer::Local);
+        let rules = merge_layers(Vec::new(), rules);
+        let recalled = |command: &str| judge_recall(&rules, broken, RecallOn::Shell, command, &BTreeSet::new()).is_some();
+        assert!(recalled("pm session assign code-reviewer T-1 'x'") && recalled("pm --home /x session assign developer T-1 '첫 줄\ncodex 로'"));
+        assert!(!recalled("pm session assign developer T-1 'x'") && !recalled("codex review"));
     }
 }
