@@ -7,7 +7,7 @@
 use crate::exit::EngineError;
 use crate::identity_args::row_slot_numbers;
 use crate::rename_rules::FORMERLY;
-use crate::session_rules::{read_tests, write_tests, PM_NAME};
+use crate::session_rules::{read_tests, row_task, write_tests, PM_NAME};
 use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list};
 use pm_pycompat::pyjson::{py_truthy, JValue};
 use std::collections::BTreeSet;
@@ -453,13 +453,13 @@ impl Work {
 }
 
 impl SessionRow {
-    /// 번호 없는 새 행. `id` 는 `Records::add_session` 이 정한다.
+    /// 번호 없는 새 행. `id` 는 `Records::add_session` 이 정한다. 프로젝트의 세션이면 `task` 칸은 빈 글이다.
     pub fn new(task: &str, name: &str, harness: &str, opened_by: OpenedBy, joined: String) -> SessionRow {
         SessionRow {
             id: 0,
             name: name.to_string(),
             formerly: Vec::new(),
-            task: task.to_string(),
+            task: row_task(name, task).to_string(),
             harness: harness.to_string(),
             session: String::new(),
             opened_by,
@@ -488,6 +488,18 @@ impl SessionRow {
 
     pub fn is_pm(&self) -> bool {
         self.name == PM_NAME
+    }
+
+    /// 어느 task 에도 속하지 않는 프로젝트의 세션인가.
+    pub fn project_wide(&self) -> bool {
+        self.task.is_empty()
+    }
+
+    /// 지금 할 일과 그 뒤에 기다리는 일. 프로젝트의 세션은 첫 일과 한 편지로 맡은 것이 지금 할 일이다. 다른 세션은 모두 지금 할 일이다.
+    pub fn now_and_waiting(&self) -> (&[Work], &[Work]) {
+        let first = self.work.first().filter(|_| self.project_wide()).map(|work| work.message);
+        let now = self.work.iter().take_while(|work| first.is_none_or(|first| work.message == first)).count();
+        self.work.split_at(now)
     }
 
     pub fn from_row(index: usize, row: &JValue) -> Result<SessionRow, String> {
@@ -1308,6 +1320,24 @@ mod tests {
             waiting: None,
             extra: Vec::new(),
         }
+    }
+
+    /// 지금 할 일은 프로젝트의 세션이면 첫 리뷰 하나(티켓이 여럿이어도)이고, 다른 세션이면 맡은 것 모두다. 빈 task 의 행도 다시 읽힌다.
+    #[test]
+    fn a_project_session_does_one_review_at_a_time() {
+        let work = |message: u64, ticket: &str| {
+            let text = format!(r#"{{"message": {message}, "ticket": "{ticket}", "role": "x", "covers": [], "commits": [], "since": "t"}}"#);
+            Work::from_value(0, &json(&text)).unwrap()
+        };
+        let works = vec![work(12, "T-0001"), work(12, "T-0002"), work(14, "T-0003"), work(15, "T-0004")];
+        let row = |name: &str| SessionRow { work: works.clone(), ..SessionRow::new("main", name, "claude", OpenedBy::Pm, "t".into()) };
+        let counts = |row: &SessionRow| (row.now_and_waiting().0.len(), row.now_and_waiting().1.len());
+        let reviewer = row("code-reviewer");
+        assert_eq!((reviewer.task.as_str(), reviewer.project_wide(), counts(&reviewer)), ("", true, (2, 2)));
+        assert_eq!(SessionRow::from_row(0, &reviewer.to_row()).unwrap(), reviewer);
+        let developer = row("developer");
+        assert_eq!((developer.task.as_str(), developer.project_wide(), counts(&developer)), ("main", false, (4, 0)));
+        assert_eq!(counts(&SessionRow { work: Vec::new(), ..reviewer }), (0, 0));
     }
 
     /// 고치는 중인 파일과 세션 행은 적었다 읽어도 같고 모르는 칸이 남는다. 빈 목록은 적지 않는다.

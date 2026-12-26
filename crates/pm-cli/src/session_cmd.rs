@@ -10,6 +10,7 @@ use crate::session_full_test::cmd_watch_tests;
 use crate::session_assign::{cmd_assign, post_known, AssignArgs};
 use crate::session_list::cmd_list;
 use crate::session_submit::{cmd_submit, SubmitArgs};
+use crate::review_overlap::overlap_lines;
 use crate::text_arg::read_text_arg;
 use clap::{ArgAction, ArgMatches, Command};
 use pm_core::bootstrap_report::posix_path_text;
@@ -17,7 +18,7 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::finish_rules::is_changed_test_path;
 use pm_core::regression_rules::{short, TestRow, Verdict};
 use pm_core::review_state::{rejected_findings, review_engine_error};
-use pm_core::session_rules::{commit_pairs, copula, mail_head, message_text_problem, parse_session_name, pm_of, split_task, quoted_command, submit_records, Mail, MailKind, SessionRole, WatchTiming, CONTENT_LIMIT_CHARS, PM_NAME, UNSUBMITTED_KEY};
+use pm_core::session_rules::{commit_pairs, copula, join_command, mail_head, message_text_problem, named_in, notice_cleared_by_mail, parse_session_name, pm_of, project_wide_name, session_label, split_task, quoted_command, submit_records, Mail, MailKind, SessionRole, WatchTiming, CONTENT_LIMIT_CHARS, PM_NAME, UNSUBMITTED_KEY};
 use pm_core::shell_render::shlex_quote;
 use pm_core::worktree_records::{Lease, OpenedBy, SessionRow, Work};
 use pm_infra::clock::now_local;
@@ -36,7 +37,7 @@ use pm_infra::paths::{display, domain_dir, resolve_lenient, slot_path, ticket_tm
 use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::process::InterruptGuard;
 use pm_infra::regression::{judged, shared_rows, subject, NoSubject};
-use pm_infra::session_board::{records_of, role_card, round_file, round_path, round_shown, shown, work_summary, TicketFacts};
+use pm_infra::session_board::{records_of, role_card, round_file, round_path, round_shown, shown, ticket_files, work_summary, TicketFacts};
 use pm_infra::session_commit::remove_files;
 use pm_infra::session_harness::{harness_for, unreachable_problem, Delivery, SessionError, SessionState};
 use pm_infra::record_push::Recorded;
@@ -57,7 +58,8 @@ pub const SESSION_COMMAND: &str = "session";
 pub enum SessionCommand {
     /// 하위 명령 없이 부름 — 지금 할 수 있는 일.
     Next,
-    Join { name: String, task: String },
+    /// `task` 는 프로젝트의 세션이면 쓰지 않는다.
+    Join { name: String, task: Option<String> },
     Assign(AssignArgs),
     Send { name: String, text: String, ticket: Option<String> },
     Inbox { wait: bool },
@@ -95,7 +97,7 @@ fn repeated(id: &'static str, long: &'static str) -> clap::Arg {
 
 pub fn session_command() -> Command {
     let name = || value("name").value_name("이름").required(true);
-    let join = Command::new("join").about("이 세션을 역할로 등록하고 맡은 일을 보인다.").arg(name().help("역할의 이름. 예: developer, developer-order, code-reviewer")).arg(value("task").long("task").value_name("task").required(true).help("일하는 task"));
+    let join = Command::new("join").about("이 세션을 역할로 등록하고 맡은 일을 보인다.").arg(name().help("역할의 이름. 예: developer, developer-order, code-reviewer")).arg(value("task").long("task").value_name("task").help("일하는 task. code-reviewer 는 프로젝트에 하나라 적지 않는다"));
     let assign = Command::new("assign")
         .about("역할 세션에 일을 맡긴다. 세션이 없으면 띄운다. 글 자리의 `-` 는 표준 입력이다.")
         .arg(name().help("맡을 세션. 예: developer, architect, code-reviewer, qa, researcher"))
@@ -161,7 +163,7 @@ fn list(matches: &ArgMatches, id: &str) -> Vec<String> {
 pub fn parse_session(matches: &ArgMatches) -> PmCommand {
     let Some((name, m)) = matches.subcommand() else { return PmCommand::Session(SessionCommand::Next) };
     PmCommand::Session(match name {
-        "join" => SessionCommand::Join { name: required(m, "name"), task: required(m, "task") },
+        "join" => SessionCommand::Join { name: required(m, "name"), task: text(m, "task") },
         "assign" => SessionCommand::Assign(AssignArgs { name: required(m, "name"), rest: list(m, "rest"), design: m.get_flag("design"), harness: text(m, "harness"), model: text(m, "model"), new: m.get_flag("new"), fork: m.get_flag("fork"), user_ack: text(m, "user_ack") }),
         "send" => SessionCommand::Send { name: required(m, "name"), text: required(m, "text"), ticket: text(m, "ticket") },
         "inbox" => SessionCommand::Inbox { wait: m.get_flag("wait") },
@@ -220,10 +222,11 @@ fn cmd_next(ctx: &Ctx) -> Result<Exit, PmError> {
     };
     let unread = mails_after(&ctx.home, row.id, row.read_to)?.len();
     let unread = if unread == 0 { "없음".to_string() } else { format!("{unread}통") };
-    ctx.out.line(&format!("{} 의 {} {}. 안 읽은 메시지 {unread}", row.task, row.name, copula(&row.name)));
-    if !row.work.is_empty() {
+    ctx.out.line(&format!("{} {}. 안 읽은 메시지 {unread}", session_label(&row.task, &row.name), copula(&row.name)));
+    let (doing, _) = row.now_and_waiting();
+    if !doing.is_empty() {
         ctx.out.line("맡은 일");
-        for work in &row.work {
+        for work in doing {
             let slot = work.slot.as_deref().map(|slot| format!(", 슬롯 {slot}")).unwrap_or_default();
             let round = work.round.as_deref().map(|round| format!(", 라운드 {}", round_shown(ctx, round))).unwrap_or_default();
             ctx.out.line(&format!("  {} {}{slot}{round}", work.target(), SessionRole::work_label(&work.role)));
@@ -263,7 +266,7 @@ fn run_command(ctx: &Ctx, command: &SessionCommand) -> Result<Exit, PmError> {
     }
     match command {
         SessionCommand::Next => cmd_next(ctx),
-        SessionCommand::Join { name, task } => cmd_join(ctx, name, task),
+        SessionCommand::Join { name, task } => cmd_join(ctx, name, task.as_deref()),
         SessionCommand::Assign(args) => cmd_assign(ctx, args),
         SessionCommand::Send { name, text, ticket } => cmd_send(ctx, name, text, ticket.as_deref()),
         SessionCommand::Inbox { wait } => cmd_inbox(ctx, *wait),
@@ -513,6 +516,15 @@ fn work_lines(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) ->
     let designs = designs_to_review(ctx, works)?;
     if !designs.is_empty() {
         lines.extend(designs.iter().map(|round| format!("  설계: {}", round_shown(ctx, round))));
+        if let Some(lease) = records.lease(slot) {
+            let mut files: Vec<String> = Vec::new();
+            for ticket in &tickets {
+                files.extend(ticket_files(ctx, ticket, &lease.repo, &tree)?.0);
+            }
+            files.sort_unstable();
+            files.dedup();
+            lines.extend(overlap_lines(ctx, records, &cluster, slot, &files)?);
+        }
         rejections(&mut lines)?;
         return Ok(lines);
     }
@@ -532,7 +544,10 @@ fn work_lines(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) ->
             let commit = git_text(ctx, &copy, &["rev-parse", "--short", "HEAD"])?;
             lines.push(format!("  시험 사본: {} (커밋 {}). 결함을 넣어 볼 때는 슬롯이 아니라 여기에 넣는다", quoted(&copy), commit.trim()));
         }
-        lines.extend(places_to_look(ctx, &tree, &range, &tickets)?);
+        let changed = git_text(ctx, &tree, &["diff", "--name-only", "--no-renames", "-z", &range])?;
+        let changed: Vec<String> = changed.split('\0').filter(|path| !path.is_empty()).map(str::to_string).collect();
+        lines.extend(places_to_look(ctx, &tree, &range, &changed, &tickets)?);
+        lines.extend(overlap_lines(ctx, records, &cluster, slot, &changed)?);
         rejections(&mut lines)?;
     }
     Ok(lines)
@@ -588,11 +603,10 @@ pub(crate) fn readable_rejections(ticket: &TicketFacts) -> Result<Result<Vec<(St
 /// `볼 곳` 에 이름을 적는 지운 시험 파일의 수.
 const DELETED_TESTS_SHOWN: usize = 10;
 
-/// 리뷰가 볼 곳을 정하는 데 쓸 사실. 해당하는 것이 없으면 줄이 없다.
-fn places_to_look(ctx: &Ctx, tree: &Path, range: &str, tickets: &[TicketFacts]) -> Result<Option<String>, PmError> {
+/// 리뷰가 볼 곳을 정하는 데 쓸 사실. `changed` 는 그 범위에서 바뀐 파일들이다. 해당하는 것이 없으면 줄이 없다.
+fn places_to_look(ctx: &Ctx, tree: &Path, range: &str, changed: &[String], tickets: &[TicketFacts]) -> Result<Option<String>, PmError> {
     let mut facts = Vec::new();
-    let changed = git_text(ctx, tree, &["diff", "--name-only", "--no-renames", "-z", range])?;
-    if !changed.split('\0').any(is_changed_test_path) {
+    if !changed.iter().any(|path| is_changed_test_path(path)) {
         facts.push("시험 파일의 변경이 없음".to_string());
     }
     if !tickets.iter().any(|ticket| ticket.last_submitted(SessionRole::Qa.as_str()).is_some()) {
@@ -682,14 +696,25 @@ fn work_files(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) ->
 
 // ── join ─────────────────────────────────────────────────────────────────
 
-/// 등록 기록이 이 프로세스의 것인지 본다.
-fn cmd_join(ctx: &Ctx, name: &str, task: &str) -> Result<Exit, PmError> {
+/// 등록 기록이 이 프로세스의 것인지 본다. 프로젝트의 세션에는 task 를 보지 않는다.
+fn cmd_join(ctx: &Ctx, name: &str, task: Option<&str>) -> Result<Exit, PmError> {
     let parsed = parse_session_name(name).map_err(stop)?;
+    let project_wide = parsed.role.project_wide();
+    let task = match task {
+        _ if project_wide => "",
+        Some(task) => task,
+        None => {
+            let open = if parsed.role.is_pm() { "pm bootstrap --task <task>".to_string() } else { join_command(name, "<task>") };
+            ctx.out.err_line(&format!("사용법: `{open}`. task 없이 등록하는 이름은 {} 다", SessionRole::CodeReviewer.as_str()));
+            return Ok(Exit::UsageError);
+        }
+    };
     if parsed.role.is_pm() {
         return Err(stop(format!("PM 은 `pm bootstrap --task {task}` 으로 연다")));
     }
     let records = records_of(ctx)?;
-    if !records.tasks.iter().any(|known| known.name == task) {
+    let known_task = |records: &Records| project_wide || records.tasks.iter().any(|known| known.name == task);
+    if !known_task(&records) {
         return Err(stop(format!("task {task} 가 없다. PM 세션에서 `pm bootstrap --task {task}` 으로 먼저 연다")));
     }
     let taken = match &parsed.module {
@@ -738,11 +763,11 @@ fn cmd_join(ctx: &Ctx, name: &str, task: &str) -> Result<Exit, PmError> {
     let closed_session = known.map(|row| row.session.clone());
     let joined = now_local(ctx.clock)?;
     let row = edit_records(&ctx.home, |records| {
-        if !records.tasks.iter().any(|known| known.name == task) {
+        if !known_task(records) {
             return Err(stop(format!("그 사이에 task {task} 의 이름이 {} 로 바뀌었다. 다시 부른다: `pm session join {name} --task {}`", records.task_now(task), shlex_quote(records.task_now(task)))));
         }
         if let Some(other) = records.by_session(&claim.session).filter(|row| row.task != task || row.name != name) {
-            return Err(stop(format!("이 세션은 이미 {} 의 {} 로 등록돼 있다", other.task, other.name)));
+            return Err(stop(format!("이 세션은 이미 {} 로 등록돼 있다", session_label(&other.task, &other.name))));
         }
         let id = match records.named(task, name) {
             Some(row) => row.id,
@@ -766,7 +791,8 @@ fn cmd_join(ctx: &Ctx, name: &str, task: &str) -> Result<Exit, PmError> {
         row.joined = joined.clone();
         Ok(row.clone())
     })?;
-    ctx.out.line(&format!("{name} 로 등록했다 (등록 번호 {}, task {task}, {}).", row.id, row.harness));
+    let place = if project_wide { "이 프로젝트의 세션".to_string() } else { format!("task {task}") };
+    ctx.out.line(&format!("{name} 로 등록했다 (등록 번호 {}, {place}, {}).", row.id, row.harness));
     for line in covered_lines(ctx, &records_of(ctx)?, &row, parsed.module.as_deref())? {
         ctx.out.line(&line);
     }
@@ -816,17 +842,18 @@ fn covered_lines(ctx: &Ctx, records: &Records, row: &SessionRow, module: Option<
     Ok(vec![format!("  모듈 {} 의 문서가 없다. 있는 모듈: {}", module.unwrap_or_default(), if names.is_empty() { "없음".into() } else { names.join(", ") })])
 }
 
-/// 등록한 세션이 이어받는 것 — 맡은 일과 그 글, 라운드와 역할 카드, 그 밖의 안 읽은 메시지. 하네스가 자르는 길이를 넘는 메시지는 안 읽은 채로
+/// 등록한 세션이 이어받는 것 — 지금 할 일과 그 글, 라운드와 역할 카드, 그 밖의 안 읽은 메시지. 하네스가 자르는 길이를 넘는 메시지는 안 읽은 채로
 /// 두어 `inbox` 가 잇는다.
 fn show_joined_work(ctx: &Ctx, row: &SessionRow) -> Result<Exit, PmError> {
     let mut content = Content::new(ctx, row);
     let records = records_of(ctx)?;
     let mut files = Vec::new();
-    if row.work.is_empty() {
+    let (doing, _) = row.now_and_waiting();
+    if doing.is_empty() {
         content.line(ctx, "맡은 일 없음");
     } else {
-        content.line(ctx, &format!("맡은 일 {}건", row.work.len()));
-        for works in row.work.chunk_by(|work, next| work.message == next.message) {
+        content.line(ctx, &format!("맡은 일 {}건", doing.len()));
+        for works in doing.chunk_by(|work, next| work.message == next.message) {
             for line in work_lines(ctx, &records, row, works)? {
                 content.line(ctx, &line);
             }
@@ -838,7 +865,7 @@ fn show_joined_work(ctx: &Ctx, row: &SessionRow) -> Result<Exit, PmError> {
     }
     files.push(role_card(ctx, &row.name));
     let notes = reviewer_notes(&ctx.home);
-    if row.work.iter().any(|work| work.role == SessionRole::CodeReviewer.as_str()) && is_file(&notes).map_err(EngineError::from)? {
+    if row.project_wide() && is_file(&notes).map_err(EngineError::from)? {
         files.push(notes);
     }
     let mut seen = Vec::new();
@@ -867,6 +894,7 @@ fn show_joined_work(ctx: &Ctx, row: &SessionRow) -> Result<Exit, PmError> {
 
 // ── send, inbox ──────────────────────────────────────────────────────────
 
+/// 프로젝트의 세션은 어느 task 의 세션에나 보낸다. task 를 적지 않으면 지금 리뷰를 맡긴 task 다.
 fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<Exit, PmError> {
     let guard = interrupt_guard()?;
     let sender = registered(ctx)?;
@@ -874,9 +902,23 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
     let mut problems: Vec<String> = message_text_problem(&text).into_iter().collect();
     let records = records_of(ctx)?;
     let (role, task) = split_task(name);
-    let task = task.unwrap_or(&sender.task);
-    let names = || records.sessions.iter().filter(|row| row.task == sender.task && row.id != sender.id).map(|row| row.name.clone()).collect::<Vec<_>>();
-    let elsewhere = task != sender.task;
+    let project_wide = sender.project_wide();
+    let task = task.or_else(|| if project_wide { records.work_task(&sender, sender.work.first()?) } else { Some(&sender.task) });
+    let reachable = || {
+        let rows: Vec<String> = if project_wide {
+            records.sessions.iter().filter(|row| row.id != sender.id).map(|row| if row.project_wide() { row.name.clone() } else { named_in(&row.name, &row.task) }).collect()
+        } else {
+            records.sessions_of(&sender.task).filter(|row| row.id != sender.id).map(|row| row.name.clone()).collect()
+        };
+        if rows.is_empty() { "없음".to_string() } else { rows.join(", ") }
+    };
+    // 다른 프로젝트의 세션에게는 task 가 없어도 보낸다.
+    if task.is_none() && records.named("", role).is_none() {
+        problems.push(format!("맡은 리뷰가 없어 어느 task 의 {role} 인지 모른다. task 를 적는다: `pm session send {} '<글>'`. 보낼 수 있는 이름: {}", named_in(role, "<task>"), reachable()));
+        stop_if_any(&problems)?;
+    }
+    let task = task.unwrap_or_default();
+    let elsewhere = !project_wide && task != sender.task;
     if elsewhere && !sender.is_pm() {
         problems.push(format!("다른 task 의 PM 에게는 PM 이 보낸다. 부탁한다: `pm session send {PM_NAME} '<부탁>'`"));
     } else if elsewhere && role != PM_NAME {
@@ -894,7 +936,8 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
             None
         }
         None => {
-            problems.push(format!("{} 에 {name} 세션이 없다. 있는 세션: {}", sender.task, if names().is_empty() { "없음".into() } else { names().join(", ") }));
+            let place = if project_wide { task } else { &sender.task };
+            problems.push(format!("{place} 에 {name} 세션이 없다. 있는 세션: {}", reachable()));
             None
         }
     };
@@ -980,8 +1023,8 @@ pub(crate) fn show_unread(ctx: &Ctx, row: &SessionRow, none: &str) -> Result<Exi
     let records = records_of(ctx)?;
     let mut read = None;
     for (index, mail) in unread.iter().enumerate() {
-        // 첫 통은 길어도 낸다. 넘으면 아무것도 읽을 수 없는 세션이 된다.
-        if !content.take(&mail.text) && index > 0 {
+        // 첫 통은 길어도 낸다. 넘으면 아무것도 읽을 수 없는 세션이 된다. 기다리는 리뷰의 글은 싣지 않는다.
+        if assigned_later(row, mail).is_none() && !content.take(&mail.text) && index > 0 {
             ctx.out.line("");
             ctx.out.line(&format!("남은 메시지 {}통. 다시 `pm session inbox`", unread.len() - index));
             break;
@@ -989,21 +1032,36 @@ pub(crate) fn show_unread(ctx: &Ctx, row: &SessionRow, none: &str) -> Result<Exi
         if index > 0 {
             ctx.out.line("");
         }
-        content.line(ctx, &mail_head(mail, &row.task));
-        ctx.out.line(&mail.text);
-        let works: Vec<Work> = row.work.iter().filter(|work| work.message == mail.n).cloned().collect();
-        for line in work_lines(ctx, &records, row, &works)? {
-            content.line(ctx, &line);
-        }
-        for path in work_files(ctx, &records, row, &works)? {
-            content.file(&path, &shown(ctx, &path))?.iter().for_each(|line| ctx.out.line(line));
-        }
+        show_mail(ctx, &records, row, mail, &mut content)?;
         read = Some(mail.n);
     }
     if let Some(read) = read {
         mark_read(&ctx.home, row.id, read)?;
     }
     Ok(Exit::Success)
+}
+
+/// 이 편지로 맡은 것이 아직 기다리는 리뷰면 그 일.
+fn assigned_later<'r>(row: &'r SessionRow, mail: &Mail) -> Option<&'r Work> {
+    row.now_and_waiting().1.iter().find(|work| work.message == mail.n)
+}
+
+/// 편지 한 통의 머리와 글, 그 편지로 맡은 일의 범위와 파일. 기다리는 리뷰를 맡긴 편지면 머리와 한 줄이다.
+pub(crate) fn show_mail(ctx: &Ctx, records: &Records, row: &SessionRow, mail: &Mail, content: &mut Content) -> Result<(), PmError> {
+    content.line(ctx, &mail_head(mail, &row.task));
+    if let Some(work) = assigned_later(row, mail) {
+        content.line(ctx, &format!("  {} 리뷰는 차례를 기다린다. 지금 리뷰를 내면 그 출력에 이어서 나온다", work.target()));
+        return Ok(());
+    }
+    ctx.out.line(&mail.text);
+    let works: Vec<Work> = row.work.iter().filter(|work| work.message == mail.n).cloned().collect();
+    for line in work_lines(ctx, records, row, &works)? {
+        content.line(ctx, &line);
+    }
+    for path in work_files(ctx, records, row, &works)? {
+        content.file(&path, &shown(ctx, &path))?.iter().for_each(|line| ctx.out.line(line));
+    }
+    Ok(())
 }
 
 fn cmd_remove(ctx: &Ctx, paths: &[String]) -> Result<Exit, PmError> {
@@ -1020,29 +1078,45 @@ fn cmd_remove(ctx: &Ctx, paths: &[String]) -> Result<Exit, PmError> {
 
 // ── end, watch ───────────────────────────────────────────────────────────
 
+/// 프로젝트의 세션이면 PM 은 자기 task 가 맡긴 리뷰만 거둔다. 다른 task 의 리뷰가 남으면 세션도 남는다. 모두 거두고 끝내는 것은 task 를 적지 않은 사용자의
+/// 터미널이다.
 fn cmd_end(ctx: &Ctx, name: &str, task: Option<&str>, force: bool) -> Result<Exit, PmError> {
-    let task = match task.map(str::to_string) {
-        Some(task) => task,
-        None => caller(&ctx.home, ctx.env)?.map(|row| row.task).ok_or_else(|| stop(format!("이 터미널은 등록한 세션이 아니다. task 를 적는다: `pm session end {name} --task <task>`")))?,
+    let task = match task {
+        Some(task) => Some(task.to_string()),
+        None => caller(&ctx.home, ctx.env)?.map(|row| row.task),
     };
-    let withdrawn = withdraw_review(ctx, &task, name, force)?;
+    let task = match task {
+        None if project_wide_name(name) && sessions_in_env(ctx.env)?.is_empty() => None,
+        None => return Err(stop(format!("이 터미널은 등록한 세션이 아니다. task 를 적는다: `pm session end {name} --task <task>`"))),
+        task => task,
+    };
+    let task = task.as_deref();
+    let withdrawn = withdraw_waiting(ctx, task, name, force)?;
     let records = records_of(ctx)?;
-    let Some(row) = records.named(&task, name) else {
-        if let Some(cluster) = withdrawn {
-            ctx.out.line(&withdrawn_text(&cluster));
+    let place = task.unwrap_or("이 프로젝트");
+    let Some(row) = records.named(task.unwrap_or_default(), name) else {
+        if !withdrawn.is_empty() {
+            ctx.out.line(&withdrawn_text(&withdrawn));
             return Ok(Exit::Success);
         }
-        let names: Vec<&str> = records.sessions.iter().filter(|row| row.task == task && !row.is_pm()).map(|row| row.name.as_str()).collect();
-        return Err(stop(format!("{task} 에 {name} 세션이 없다. 있는 세션: {}", if names.is_empty() { "없음".into() } else { names.join(", ") })));
+        let names: Vec<&str> = records.sessions_of(task.unwrap_or_default()).filter(|row| !row.is_pm()).map(|row| row.name.as_str()).collect();
+        return Err(stop(format!("{place} 에 {name} 세션이 없다. 있는 세션: {}", if names.is_empty() { "없음".into() } else { names.join(", ") })));
     };
     if row.is_pm() {
         return Err(stop("PM 세션은 이 명령으로 끝내지 않는다. 차수를 닫으려면 `pm handoff` 를 쓴다"));
     }
-    let ended = end_session(ctx, row, force)?;
+    if let Some(task) = task.filter(|task| !reviews_by(&records, row, task).others.is_empty()) {
+        return withdraw_own(ctx, row, task, force, &withdrawn);
+    }
+    let ended = end_session(ctx, row, task, force).inspect_err(|_| {
+        if !withdrawn.is_empty() {
+            ctx.out.line(&withdrawn_text(&withdrawn));
+        }
+    })?;
     let window = if row.opened_by == OpenedBy::User { ". 창은 그대로다" } else { "" };
     ctx.out.line(&format!("끝냄: {name} (등록 번호 {}){window}", row.id));
-    if let Some(cluster) = withdrawn {
-        ctx.out.line(&withdrawn_text(&cluster));
+    if !withdrawn.is_empty() {
+        ctx.out.line(&withdrawn_text(&withdrawn));
     }
     if !ended.dropped.is_empty() {
         ctx.out.line(&format!("취소한 일: {}. 라운드와 고치던 변경은 남아 있다", ended.dropped));
@@ -1054,24 +1128,144 @@ fn cmd_end(ctx: &Ctx, name: &str, task: Option<&str>, force: bool) -> Result<Exi
     Ok(Exit::Success)
 }
 
-fn withdrawn_text(cluster: &str) -> String {
-    format!("거둠: {cluster} 의 리뷰를 맡기지 않는다. 도는 전체 시험은 멈춘다")
+fn withdrawn_text(clusters: &[String]) -> String {
+    format!("거둠: {} 의 리뷰를 맡기지 않는다. 도는 전체 시험은 멈춘다", clusters.join(", "))
 }
 
-/// 이 이름의 세션에 맡기려고 전체 시험을 기다리던 리뷰를 거두고 그 묶음을 돌려준다. `force` 가 아니면 거절이다.
-fn withdraw_review(ctx: &Ctx, task: &str, name: &str, force: bool) -> Result<Option<String>, PmError> {
-    let mine = |lease: &Lease| lease.session == task && lease.waiting.as_ref().is_some_and(|waiting| waiting.name == name);
+/// 이 이름의 세션에 맡기려고 전체 시험을 기다리던 리뷰를 거두고 그 묶음들을 돌려준다. `task` 가 None 이면 모든 task 의 것이다. `force` 가 아니면 거절이다.
+/// 이 명령을 부르지 않은 PM 에게는 편지로 알린다.
+fn withdraw_waiting(ctx: &Ctx, task: Option<&str>, name: &str, force: bool) -> Result<Vec<String>, PmError> {
+    let of = |lease: &Lease| lease.waiting.as_ref().filter(|waiting| task.is_none_or(|task| lease.session == task) && waiting.name == name).map(|waiting| waiting.cluster.clone());
     let records = records_of(ctx)?;
-    let Some(cluster) = records.leases.iter().find(|lease| mine(lease)).and_then(|lease| lease.waiting.as_ref()).map(|waiting| waiting.cluster.clone()) else { return Ok(None) };
-    if !force {
-        let open: String = records.named(task, name).map(|row| row.work.iter().map(|work| format!("{}, ", work.target())).collect()).unwrap_or_default();
-        return Err(stop(format!("{name} 에 열린 일이 있다 ({open}{cluster} 의 리뷰 앞의 전체 시험). 그래도 끝내려면 `pm session end {name} --force`. 고치던 변경은 슬롯에 남는다")));
+    let clusters: Vec<String> = records.leases.iter().filter_map(of).collect();
+    if clusters.is_empty() {
+        return Ok(clusters);
     }
+    if !force {
+        let row = records.named(task.unwrap_or_default(), name);
+        if let Some((task, row)) = task.zip(row).filter(|(task, row)| !reviews_by(&records, row, task).others.is_empty()) {
+            return Err(refuse_own(&records, row, task));
+        }
+        let open: String = row.map(|row| row.work.iter().map(|work| format!("{}, ", work.target())).collect()).unwrap_or_default();
+        return Err(stop(format!("{name} 에 열린 일이 있다 ({open}{} 의 리뷰 앞의 전체 시험). 그래도 끝내려면 `pm session end {name} --force`. 고치던 변경은 슬롯에 남는다", clusters.join(", "))));
+    }
+    let asked_by = caller(&ctx.home, ctx.env)?.map(|row| row.id);
     edit_records(&ctx.home, |records| {
-        records.leases.iter_mut().filter(|lease| mine(lease)).for_each(|lease| lease.waiting = None);
-        Ok(())
+        let mut dropped = Vec::new();
+        for at in 0..records.leases.len() {
+            let Some(cluster) = of(&records.leases[at]) else { continue };
+            records.leases[at].waiting = None;
+            let pm = records.named(&records.leases[at].session, PM_NAME).map(|pm| pm.id);
+            if let Some(pm) = pm.filter(|pm| asked_by != Some(*pm)) {
+                let text = format!("{cluster} 의 리뷰를 거뒀다. 도는 전체 시험은 멈춘다");
+                post(&ctx.home, ctx.clock, records, NewMail { kind: MailKind::Drop, from: None, to: pm, tickets: Vec::new(), rounds: Vec::new(), text })?;
+            }
+            dropped.push(cluster);
+        }
+        Ok(dropped)
+    })
+}
+
+/// 프로젝트의 세션에 맡긴 리뷰를 이 task 의 것과 다른 task 의 것으로 나눈 것. 전체 시험을 기다리는 것도 든다.
+#[derive(Default)]
+struct Reviews {
+    /// 이 task 의 대상들. 슬롯을 돌려주어 맡긴 task 를 모르는 것도 든다.
+    own: Vec<String>,
+    /// 다른 task 의 대상과 그 task(`C-rate (billing)`).
+    others: Vec<String>,
+}
+
+/// task 의 세션이면 비어 있다.
+fn reviews_by(records: &Records, row: &SessionRow, task: &str) -> Reviews {
+    let mut found = Reviews::default();
+    if !row.project_wide() {
+        return found;
+    }
+    let open = row.work.iter().map(|work| (work.target(), records.work_task(row, work)));
+    let waiting = records.leases.iter().filter_map(|lease| Some((lease.waiting.as_ref().filter(|waiting| waiting.name == row.name)?.cluster.as_str(), Some(lease.session.as_str()))));
+    for (target, by) in open.chain(waiting) {
+        let (list, shown) = match by.filter(|by| *by != task) {
+            Some(by) => (&mut found.others, format!("{target} ({by})")),
+            None => (&mut found.own, target.to_string()),
+        };
+        if !list.contains(&shown) {
+            list.push(shown);
+        }
+    }
+    found
+}
+
+/// 다른 task 의 리뷰가 있는 세션을 끝내거나 거둘 수 없는 까닭.
+fn refuse_own(records: &Records, row: &SessionRow, task: &str) -> PmError {
+    let (name, reviews) = (&row.name, reviews_by(records, row, task));
+    let others = reviews.others.join(", ");
+    stop(if reviews.own.is_empty() {
+        format!("{name} 에 이 task 가 맡긴 리뷰가 없고 다른 task 의 리뷰가 있다: {others}. 그 리뷰를 낸 뒤에 끝낸다. 지금 끝내려면 사용자가 터미널에서 `pm session end {name} --force` 를 실행한다")
+    } else {
+        format!("{name} 에 이 task 가 맡긴 리뷰가 열려 있다 ({}). 거두려면 `pm session end {name} --force`. 다른 task 의 리뷰가 있어 세션은 남는다: {others}", reviews.own.join(", "))
+    })
+}
+
+/// 다른 task 의 리뷰가 있는 프로젝트의 세션에서 이 task 의 리뷰만 거두고 그 세션에 알린다. `waited` 는 방금 거둔, 전체 시험을 기다리던 리뷰의 묶음들이다.
+fn withdraw_own(ctx: &Ctx, row: &SessionRow, task: &str, force: bool, waited: &[String]) -> Result<Exit, PmError> {
+    if !force {
+        return Err(refuse_own(&records_of(ctx)?, row, task));
+    }
+    // 실패한 대화를 깨우면 같은 실패가 되풀이된다. 남은 리뷰의 PM 은 그 실패를 이미 안다.
+    let failed = matches!(harness_for(ctx, &row.harness).and_then(|harness| harness.state(row)), Ok(SessionState::Failed(_)));
+    let asked_by = caller(&ctx.home, ctx.env)?.map_or(0, |row| row.id);
+    let (own, left, told) = edit_records(&ctx.home, |records| {
+        // 앞에서 본 뒤에 리뷰를 냈거나 다른 PM 이 더 맡겼을 수 있다.
+        let now = records.by_id(row.id).cloned().ok_or_else(|| stop(format!("그 사이에 {} 를 끝냈다", row.name)))?;
+        let (dropped, kept): (Vec<Work>, Vec<Work>) = now.work.iter().cloned().partition(|work| records.work_task(&now, work).is_none_or(|by| by == task));
+        if dropped.is_empty() {
+            return if waited.is_empty() { Err(refuse_own(records, &now, task)) } else { Ok((Vec::new(), reviews_by(records, &now, task).others, false)) };
+        }
+        let mut own: Vec<String> = dropped.iter().map(|work| work.target().to_string()).collect();
+        own.dedup();
+        let current = kept.first().is_some_and(|next| next.message != now.work[0].message);
+        let edited = records.by_id_mut(row.id).expect("방금 찾은 행");
+        edited.work = kept;
+        if current && !failed {
+            // 되묻기와 쉰다는 알림은 거둔 리뷰의 것이다. 다음 리뷰는 처음부터 본다.
+            edited.work.iter_mut().filter(|work| work.notice.as_deref().is_some_and(notice_cleared_by_mail)).for_each(|work| work.notice = None);
+        }
+        let tickets: Vec<String> = dropped.iter().filter_map(|work| work.ticket.clone()).collect();
+        let next = if current { format!(". 지금 할 리뷰는 `{}` 가 보인다", join_command(&row.name, "")) } else { String::new() };
+        let text = format!("{} 의 리뷰를 거뒀다. 더 보지 않는다{next}", own.join(", "));
+        let letter = NewMail { kind: MailKind::Drop, from: None, to: row.id, tickets: tickets.clone(), rounds: Vec::new(), text };
+        if failed {
+            post_known(ctx, records, row.id, letter)?;
+        } else {
+            post(&ctx.home, ctx.clock, records, letter)?;
+        }
+        if let Some(pm) = records.named(task, PM_NAME).map(|pm| pm.id) {
+            let text = format!("{} 에 맡긴 리뷰를 거뒀다: {}. 라운드는 남아 있다", row.name, own.join(", "));
+            post_known(ctx, records, asked_by, NewMail { kind: MailKind::Drop, from: None, to: pm, tickets, rounds: Vec::new(), text })?;
+        }
+        let now = records.by_id(row.id).cloned().expect("방금 고친 행");
+        Ok((own, reviews_by(records, &now, task).others, !failed))
     })?;
-    Ok(Some(cluster))
+    if !own.is_empty() {
+        ctx.out.line(&format!("거둠: {} 의 리뷰. 라운드는 남아 있다", own.join(", ")));
+    }
+    if !waited.is_empty() {
+        ctx.out.line(&withdrawn_text(waited));
+    }
+    ctx.out.line(&if left.is_empty() {
+        format!("세션은 그대로다. 남은 리뷰는 없다. 끝내려면 `pm session end {}`", row.name)
+    } else {
+        format!("세션은 그대로다. 남은 리뷰: {}. 이 대화를 더 쓸 수 없으면 다시 맡길 때 `--new` 를 붙인다. 남은 리뷰도 새 대화가 이어받는다", left.join(", "))
+    });
+    if told {
+        watch_over(ctx, "")?;
+        match wake_or_reason(ctx, row.id)? {
+            Ok(_) => {}
+            Err(Unreached::Interrupted) => return Ok(Exit::Interrupted),
+            Err(Unreached::Reason(reason)) => ctx.out.line(&format!("깨우지 못함: {reason}")),
+        }
+    }
+    Ok(Exit::Success)
 }
 
 /// 끝낸 세션이 하던 일과, 하네스에서 끄지 못한 까닭.
@@ -1080,8 +1274,9 @@ struct Ended {
     left: Option<String>,
 }
 
-/// 세션을 하네스에서 끄고 등록, 표시, 그 세션의 상태 파일을 지운다. 턴의 기록(`.log`)은 남긴다.
-fn end_session(ctx: &Ctx, row: &SessionRow, force: bool) -> Result<Ended, PmError> {
+/// 세션을 하네스에서 끄고 등록, 표시, 그 세션의 상태 파일을 지운다. 턴의 기록(`.log`)은 남긴다. `task` 를 주면 그 사이에 다른 task 의 리뷰가 더해진 프로젝트의
+/// 세션은 지우지 않는다.
+fn end_session(ctx: &Ctx, row: &SessionRow, task: Option<&str>, force: bool) -> Result<Ended, PmError> {
     let name = &row.name;
     let open = |row: &SessionRow| row.work.iter().map(|work| work.target().to_string()).collect::<Vec<_>>().join(", ");
     let refuse_open = |row: &SessionRow| stop(format!("{name} 에 열린 일이 있다 ({}). 그래도 끝내려면 `pm session end {name} --force`. 고치던 변경은 슬롯에 남는다", open(row)));
@@ -1095,13 +1290,18 @@ fn end_session(ctx: &Ctx, row: &SessionRow, force: bool) -> Result<Ended, PmErro
     let asked_by = caller(&ctx.home, ctx.env)?.map_or(0, |row| row.id);
     let dropped = edit_records(&ctx.home, |records| {
         let Some(now) = records.by_id(row.id).cloned() else { return Ok(String::new()) };
+        let others = task.map(|task| reviews_by(records, &now, task).others).unwrap_or_default();
+        if !others.is_empty() {
+            return Err(stop(format!("그 사이에 {name} 에 다른 task 의 리뷰가 더해져 등록을 지우지 않았다: {}. 이 task 의 리뷰를 거두려면 같은 명령을 다시 부른다", others.join(", "))));
+        }
         if !now.work.is_empty() && !force {
             return Err(refuse_open(&now));
         }
+        let told = records.by_pm(&now);
         drop_row(records, row.id);
-        if let Some(pm) = records.named(&row.task, PM_NAME).map(|pm| pm.id).filter(|_| !now.work.is_empty()) {
-            let text = format!("{name} 를 끝내며 맡은 일을 취소했다: {}. 라운드와 고치던 변경은 남아 있다", open(&now));
-            let tickets = now.work.iter().filter_map(|work| work.ticket.clone()).collect();
+        for (pm, own) in told.into_iter().filter(|(_, own)| !own.work.is_empty()) {
+            let text = format!("{name} 를 끝내며 맡은 일을 취소했다: {}. 라운드와 고치던 변경은 남아 있다", open(&own));
+            let tickets = own.work.iter().filter_map(|work| work.ticket.clone()).collect();
             post_known(ctx, records, asked_by, NewMail { kind: MailKind::Drop, from: None, to: pm, tickets, rounds: Vec::new(), text })?;
         }
         Ok(open(&now))
@@ -1117,7 +1317,7 @@ pub(crate) fn end_forks(ctx: &Ctx, tickets: &[String]) {
         Err(error) => return ctx.out.err_line(&format!("끝낼 나눈 세션을 찾지 못했다: {}", problem_text(&error))),
     };
     for row in forks {
-        match end_session(ctx, &row, false) {
+        match end_session(ctx, &row, None, false) {
             Ok(_) => ctx.out.line(&format!("나눈 세션을 끝냄: {}", row.name)),
             Err(error) => ctx.out.err_line(&format!("나눈 세션을 끝내지 못했다: {} ({})", row.name, problem_text(&error))),
         }

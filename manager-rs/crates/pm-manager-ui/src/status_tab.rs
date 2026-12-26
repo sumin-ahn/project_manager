@@ -11,7 +11,7 @@ use pm_manager_model::{attention_count, board_counts_line, live_test_line, regre
                        SessionsEntry, SlotRow, TaskRow};
 use serde_json::{Map, Value};
 
-/// 어느 task 에도 속하지 않는 슬롯이 모이는 탭의 값.
+/// 어느 task 에도 속하지 않는 세션(Reviewer)과 슬롯이 모이는 탭의 값.
 const SHARED: &str = "__shared__";
 const BUTTON: &str = "rounded border border-slate-200 px-2 py-0.5";
 
@@ -99,7 +99,7 @@ fn SlotTable(rows: Vec<SlotRow>, remote: Option<Entry>) -> Element {
 }
 
 /// task 별 탭 — 탭 하나가 task 하나이고, 그 안에 그 task 의 상태와 보유 슬롯만 선다.
-/// 어느 task 도 쥐지 않은 슬롯은 마지막 `공용` 탭에 모인다. 고르지 않은 탭의 이름에는 확인이 필요한 세션의 수가 붙는다.
+/// 프로젝트의 세션(Reviewer)과 어느 task 도 쥐지 않은 슬롯은 마지막 `공용` 탭에 모인다. 고르지 않은 탭의 이름에는 확인이 필요한 세션의 수가 붙는다.
 /// `at` 은 가벼운 절을 읽은 시각이고, 바뀔 때마다 세션 목록을 읽는다. 이름 바꾸기 창은 여기서 연다(이름이 바뀌어 task 화면이 새로 그려져도
 /// 창과 결과가 남는다).
 #[component]
@@ -113,9 +113,10 @@ pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>,
     let active = if picked_now == SHARED || tasks.iter().any(|task| task.name == picked_now) { picked_now } else { first };
     let shared: Vec<SlotRow> = slots.iter().filter(|row| row.task.is_none()).cloned().collect();
     let task = tasks.iter().find(|task| task.name == active).cloned();
-    let label = |name: &str| {
-        let waiting = sessions.read().document.as_ref().map_or(0, |document| attention_count(document, name));
-        if waiting == 0 || name == active { name.to_string() } else { format!("{name} (확인 필요 {waiting})") }
+    // 보일 글, 세션을 찾을 task, 탭의 값.
+    let label = |shown: &str, task: &str, tab: &str| {
+        let waiting = sessions.read().document.as_ref().map_or(0, |document| attention_count(document, task));
+        if waiting == 0 || tab == active { shown.to_string() } else { format!("{shown} (확인 필요 {waiting})") }
     };
     rsx! {
         div {
@@ -124,7 +125,7 @@ pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>,
                     TabTrigger {
                         key: "{task.name}",
                         active: active == task.name,
-                        label: label(&task.name),
+                        label: label(&task.name, &task.name, &task.name),
                         testid: format!("task-tab-{}", task.name),
                         on_pick: {
                             let name = task.name.clone();
@@ -132,11 +133,12 @@ pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>,
                         },
                     }
                 }
-                TabTrigger { active: active == SHARED, label: "공용", testid: "task-tab-shared".to_string(),
+                TabTrigger { active: active == SHARED, label: label("공용", "", SHARED), testid: "task-tab-shared".to_string(),
                              on_pick: move |_| picked.set(SHARED.to_string()) }
             }
             if active == SHARED {
-                div { role: "tabpanel", "data-state": "active", class: "pt-2",
+                div { role: "tabpanel", "data-state": "active", class: "space-y-4 pt-2",
+                    SessionTable { task: "", entry: sessions(), on_rename: move |target| renaming.set(Some(target)) }
                     section { class: "space-y-1",
                         div { class: "flex items-center gap-2",
                             h2 { class: "font-medium", "어느 task 도 쥐지 않은 슬롯" }

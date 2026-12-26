@@ -5422,9 +5422,10 @@ async fn sessions_are_read_once_per_light_read_while_the_status_tab_is_open() {
     *fake.registered.borrow_mut() = listed(&[DEMO, OTHER]);
     let root = mount_app(&fake).await;
     assert_eq!(fake.args_of("session_list"), [serde_json::json!([DEMO])]);
-    assert!(text_of(&root, "sessions-demo").starts_with("세션 6개, 확인 필요 1개"), "{}", root.inner_html());
+    assert!(text_of(&root, "sessions-demo").starts_with("세션 5개"), "{}", root.inner_html());
     // 고르지 않은 task 의 탭 이름에 확인할 수가 붙는다.
     assert_eq!((text_of(&root, "task-tab-live"), text_of(&root, "task-tab-demo")), ("live (확인 필요 1)".to_string(), "demo".to_string()));
+    assert_eq!(text_of(&root, "task-tab-shared"), "공용 (확인 필요 1)");
     tick(&fake).await;
     assert_eq!(fake.count("session_list"), 2);
     press_app(&root, "새로고침").await;
@@ -5681,6 +5682,27 @@ async fn leaving_the_table_never_ends_what_was_not_approved() {
     }
 }
 
+/// 프로젝트의 Reviewer 는 `공용` 탭에서 끝내고 이름을 바꾼다. 둘 다 확인을 거치고 명령에 `--task` 가 없다.
+#[wasm_bindgen_test]
+async fn the_reviewer_is_managed_in_the_shared_tab() {
+    let root = mount_sessions(ok("끝냄\n")).await;
+    assert!(!has(&root, "session-5"));
+    press_testid(&root, "task-tab-shared").await;
+    assert_eq!(text_of(&root, "task-tab-shared"), "공용");
+    click(&root, "session-end-5").await;
+    let asked = text_of(&root, "confirm-dialog");
+    assert!(calls().is_empty() && asked.contains("code-reviewer 를 끝낸다. 계속?") && asked.contains("C-refund 리뷰 (12분, demo)"), "{asked}");
+    approve(&root).await;
+    assert_eq!(calls(), [end_call(&["code-reviewer", "--force"])]);
+    preview_reply(Err(bridge_error("engine", "까닭", Some(1))));
+    click(&root, "session-rename-5").await;
+    fill(&root, "rename-new", "code-reviewer#2").await;
+    click(&root, "rename-preview").await;
+    settle_app().await;
+    assert_eq!(previewed().last(), Some(&strings(&["session", "rename", "code-reviewer", "code-reviewer#2"])));
+    assert_eq!(calls().len(), 1);
+}
+
 /// 여는 명령을 그대로 복사한다. 복사하지 못하면 골라 복사할 글로 보인다.
 #[wasm_bindgen_test]
 async fn the_open_command_is_copied_or_shown() {
@@ -5690,8 +5712,8 @@ async fn the_open_command_is_copied_or_shown() {
     assert_eq!(COPIED.with(|copied| copied.borrow().clone()), [command]);
     assert!(text_of(&root, "session-3").contains("복사했다") && !has(&root, "session-command-3"));
     COPY_WORKS.with(|works| works.set(false));
-    click(&root, "session-copy-5").await;
-    assert_eq!(text_of(&root, "session-command-5"), "claude attach 50000000");
+    click(&root, "session-copy-4").await;
+    assert_eq!(text_of(&root, "session-command-4"), "claude attach 40000000");
     assert!(!text_of(&root, "session-3").contains("복사했다"), "마지막에 누른 줄에만 보인다");
 }
 

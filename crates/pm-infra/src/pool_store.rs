@@ -14,8 +14,8 @@ use crate::rename::{finish_left, left};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::identity_args::slot_path_name;
-use pm_core::session_rules::PM_NAME;
-use pm_core::worktree_records::{Lease, SessionRow, Task, LEASE_ROLE_READONLY, LEASE_ROLE_WORK, LEASE_STATE_LEASED};
+use pm_core::session_rules::{row_task, PM_NAME};
+use pm_core::worktree_records::{Lease, SessionRow, Task, Work, LEASE_ROLE_READONLY, LEASE_ROLE_WORK, LEASE_STATE_LEASED};
 use pm_pycompat::pyfmt::py_repr_str;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use std::path::Path;
@@ -252,12 +252,47 @@ impl Records {
         std::iter::once(task.to_string()).chain(former).collect()
     }
 
+    /// 이 task 에서 부르는 이름의 세션. 프로젝트의 세션은 어느 task 에서 불러도 같은 행이다.
     pub fn named(&self, task: &str, name: &str) -> Option<&SessionRow> {
+        let task = row_task(name, task);
         self.sessions.iter().find(|row| row.task == task && row.name == name)
     }
 
     pub fn named_mut(&mut self, task: &str, name: &str) -> Option<&mut SessionRow> {
+        let task = row_task(name, task);
         self.sessions.iter_mut().find(|row| row.task == task && row.name == name)
+    }
+
+    /// 이 task 에서 쓰는 세션. 그 task 의 것과 프로젝트의 것이다.
+    pub fn sessions_of<'r>(&'r self, task: &'r str) -> impl Iterator<Item = &'r SessionRow> {
+        self.sessions.iter().filter(move |row| row.task == task || row.project_wide())
+    }
+
+    /// 이 일을 맡긴 task. 프로젝트의 세션이면 그 일의 슬롯을 빌린 task 이고, 그 슬롯을 돌려주었으면 None 이다.
+    pub fn work_task<'r>(&'r self, row: &'r SessionRow, work: &Work) -> Option<&'r str> {
+        if !row.project_wide() {
+            return Some(&row.task);
+        }
+        let lease = self.lease(work.slot.as_deref()?)?;
+        (lease.state == LEASE_STATE_LEASED && !lease.session.is_empty()).then_some(&lease.session)
+    }
+
+    /// 이 세션에 일을 맡긴 PM 마다의 등록 번호와, 그 PM 이 맡긴 일만 남긴 행. 맡긴 차례다. task 의 세션이면 그 task 의 PM 과 행 그대로다. PM 을
+    /// 찾지 못한 일은 빠진다.
+    pub fn by_pm(&self, row: &SessionRow) -> Vec<(u64, SessionRow)> {
+        let pm = |task: &str| self.named(task, PM_NAME).map(|pm| pm.id);
+        if !row.project_wide() {
+            return pm(&row.task).map(|pm| (pm, row.clone())).into_iter().collect();
+        }
+        let mut found: Vec<(u64, SessionRow)> = Vec::new();
+        for work in &row.work {
+            let Some(pm) = self.work_task(row, work).and_then(pm) else { continue };
+            match found.iter_mut().find(|(id, _)| *id == pm) {
+                Some((_, own)) => own.work.push(work.clone()),
+                None => found.push((pm, SessionRow { work: vec![work.clone()], ..row.clone() })),
+            }
+        }
+        found
     }
 
     pub fn by_id(&self, id: u64) -> Option<&SessionRow> {

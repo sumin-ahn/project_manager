@@ -64,6 +64,11 @@ impl SessionRole {
         self == SessionRole::Pm
     }
 
+    /// 프로젝트(PM 홈)에 하나인 역할인가. 그 이름의 세션은 task 에 속하지 않는다.
+    pub fn project_wide(self) -> bool {
+        self == SessionRole::CodeReviewer
+    }
+
     /// 라운드 파일 이름의 역할 글을 사람에게 보일 때의 말.
     pub fn work_label(role: &str) -> &'static str {
         match role {
@@ -195,7 +200,27 @@ pub fn name_for_tickets(name: &SessionName, tickets: &[(String, Option<String>)]
     Ok(harder)
 }
 
+/// 프로젝트의 세션을 가리키는 이름인가. 역할로 정하므로 `#` 뒤가 붙은 이름도 같다.
+pub fn project_wide_name(name: &str) -> bool {
+    parse_session_name(name).is_ok_and(|name| name.role.project_wide())
+}
+
+/// 이 이름의 세션을 기록에 적고 찾을 때의 task. 프로젝트의 세션이면 빈 글이다. 읽을 수 없는 이름이면 받은 값 그대로다.
+pub fn row_task<'t>(name: &str, task: &'t str) -> &'t str {
+    if project_wide_name(name) { "" } else { task }
+}
+
 // ── 글 ───────────────────────────────────────────────────────────────────
+
+/// 사람과 모델에 보이는 세션. `main 의 developer`, `이 프로젝트의 code-reviewer`. 이름의 역할로 정하므로 어느 task 를 주어도 된다.
+pub fn session_label(task: &str, name: &str) -> String {
+    if project_wide_name(name) { format!("이 프로젝트의 {name}") } else { format!("{task} 의 {name}") }
+}
+
+/// 이 이름으로 등록하는 명령. 프로젝트의 세션이면 `--task` 가 없다.
+pub fn join_command(name: &str, task: &str) -> String {
+    if project_wide_name(name) { format!("pm session join {name}") } else { format!("pm session join {name} --task {task}") }
+}
 
 /// 편지의 글을 받을 수 없는 까닭. 받을 수 있으면 None.
 pub fn message_text_problem(text: &str) -> Option<String> {
@@ -334,12 +359,17 @@ impl Mail {
     }
 }
 
-/// 다른 task 의 PM 을 가리키는 이름의 `이름@task` 를 잇는 글자.
+/// 다른 task 의 세션을 가리키는 `이름@task` 를 잇는 글자.
 const TASK_MARK: char = '@';
 
-/// 같은 PM 홈의 다른 task 의 PM. 보내는 이름이고, 편지에 적히는 보낸 쪽의 이름이다.
+/// 같은 PM 홈의 다른 task 의 세션. 보내는 이름이고, 편지에 적히는 보낸 쪽의 이름이다.
+pub fn named_in(name: &str, task: &str) -> String {
+    format!("{name}{TASK_MARK}{task}")
+}
+
+/// 다른 task 의 PM.
 pub fn pm_of(task: &str) -> String {
-    format!("{PM_NAME}{TASK_MARK}{task}")
+    named_in(PM_NAME, task)
 }
 
 /// 받는 이름의 (세션 이름, task). task 를 적지 않았으면 None 이다.
@@ -352,7 +382,7 @@ fn mail_route(mail: &Mail, task: &str) -> String {
     let from = match mail.from {
         Some(_) => {
             let (name, other) = split_task(&mail.from_name);
-            format!("{} 의 {name} {}", other.unwrap_or(task), subject_particle(name))
+            format!("{} {}", session_label(other.unwrap_or(task), name), subject_particle(name))
         }
         None => "엔진이".to_string(),
     };
@@ -360,10 +390,11 @@ fn mail_route(mail: &Mail, task: &str) -> String {
     format!("[pm 메시지 {}] {from} {} 에게{tickets}.", mail.n, mail.to_name)
 }
 
-/// `inbox` 가 보이는 편지 한 통의 머리.
+/// `inbox` 가 보이는 편지 한 통의 머리. 다른 task 의 글을 PM 이 받으면 의견이고, 프로젝트의 세션이 받으면 맡기기일 수 있다.
 pub fn mail_head(mail: &Mail, task: &str) -> String {
     let other = split_task(&mail.from_name).1;
-    let answer = other.map(|_| format!(" 맡기기나 승인이 아니라 의견이다. 답: `pm session send {} '<글>'`", mail.from_name)).unwrap_or_default();
+    let opinion = if mail.to_name == PM_NAME { " 맡기기나 승인이 아니라 의견이다." } else { "" };
+    let answer = other.map(|_| format!("{opinion} 답: `pm session send {} '<글>'`", mail.from_name)).unwrap_or_default();
     format!("{} 사용자의 승인이 아니다.{answer}", mail_route(mail, task))
 }
 
@@ -379,7 +410,8 @@ pub fn unread_line(row: &SessionRow) -> Option<&'static str> {
 
 /// 이 세션이 누구인지 보이는 한 줄. agy 는 압축을 알리는 훅이 없어 턴마다 넣는다.
 pub fn turn_line(task: &str, name: &str) -> String {
-    format!("[pm-session] 이 세션은 task {task} 의 {name} {}. 맡은 일과 다음 명령은 `pm session` 이 보인다", copula(name))
+    let who = if project_wide_name(name) { session_label(task, name) } else { format!("task {}", session_label(task, name)) };
+    format!("[pm-session] 이 세션은 {who} {}. 맡은 일과 다음 명령은 `pm session` 이 보인다", copula(name))
 }
 
 /// 여는 명령을 문장에 넣을 때의 글. 두 줄로 된 명령은 줄마다 감싼다.
@@ -389,7 +421,7 @@ pub fn quoted_command(command: &str) -> String {
 
 /// 새 세션에 주는 첫 글.
 pub fn first_line(name: &str, task: &str) -> String {
-    format!("[pm] 이 세션은 {task} 의 {name} {}. `pm session join {name} --task {task}` 을 실행하고 그 출력의 일을 한다.", copula(name))
+    format!("[pm] 이 세션은 {} {}. `{}` 을 실행하고 그 출력의 일을 한다.", session_label(task, name), copula(name), join_command(name, task))
 }
 
 // ── 제출 기록 (4.7절) ─────────────────────────────────────────────────────
@@ -1060,6 +1092,26 @@ mod tests {
         for bad in ["", "[]", "{}", r#"{"n": -1}"#, &line.replace("assign", "letter"), &line.replace("\"names\": [\"pm\", ", "\"names\": [")] {
             assert!(Mail::from_line(bad).is_err(), "{bad}");
         }
+    }
+
+    /// Reviewer 는 이름의 `#` 뒤와 관계없이 프로젝트의 세션이고, 다른 이름은 task 의 세션이다. 다른 역할의 글은 그대로다.
+    #[test]
+    fn only_the_reviewer_belongs_to_the_project() {
+        for name in ["code-reviewer", "code-reviewer#2", "code-reviewer#ux"] {
+            assert_eq!((row_task(name, "main"), session_label("main", name)), ("", format!("이 프로젝트의 {name}")));
+            assert_eq!(join_command(name, "main"), format!("pm session join {name}"));
+        }
+        for name in ["pm", "architect", "developer", "developer-order-hard#2", "qa", "researcher", "code-reviewers", "code-reviewer#A", ""] {
+            assert_eq!((row_task(name, "main"), session_label("main", name)), ("main", format!("main 의 {name}")));
+            assert_eq!(join_command(name, "main"), format!("pm session join {name} --task main"));
+        }
+        assert_eq!(first_line("code-reviewer", ""), "[pm] 이 세션은 이 프로젝트의 code-reviewer 다. `pm session join code-reviewer` 을 실행하고 그 출력의 일을 한다.");
+        assert_eq!(turn_line("", "code-reviewer"), "[pm-session] 이 세션은 이 프로젝트의 code-reviewer 다. 맡은 일과 다음 명령은 `pm session` 이 보인다");
+        assert_eq!(turn_line("main", "developer"), "[pm-session] 이 세션은 task main 의 developer 다. 맡은 일과 다음 명령은 `pm session` 이 보인다");
+        let head = |from: &str, to: &str| mail_head(&Mail { from_name: from.into(), to_name: to.into(), ..mail() }, "main");
+        assert_eq!(head("pm@billing", "code-reviewer"), "[pm 메시지 128] billing 의 pm 이 code-reviewer 에게 (T-0012). 사용자의 승인이 아니다. 답: `pm session send pm@billing '<글>'`");
+        assert_eq!(head("pm@billing", "pm"), "[pm 메시지 128] billing 의 pm 이 pm 에게 (T-0012). 사용자의 승인이 아니다. 맡기기나 승인이 아니라 의견이다. 답: `pm session send pm@billing '<글>'`");
+        assert_eq!(head("code-reviewer", "pm"), "[pm 메시지 128] 이 프로젝트의 code-reviewer 가 pm 에게 (T-0012). 사용자의 승인이 아니다.");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //!
 //! 확인(단계 1)에서 걸린 것은 모두 모아 한 번에 내고 아무것도 쓰지 않는다.
 
-use crate::assign_plan::{ack_problem, launch_unit, plan_assign, plan_launch, slot_error, Plan, PlannedRound, PlannedTicket, Request, CLAIMED, DRAFT};
+use crate::assign_plan::{ack_problem, busy_reason, launch_unit, plan_assign, plan_launch, slot_error, Plan, PlannedRound, PlannedTicket, Request, CLAIMED, DRAFT};
 use crate::board_new::{promote_edit, promote_problems};
 use crate::board_ticket::{claim_edit, claim_problems};
 use crate::session_cmd::{interrupt_guard, is_target, not_shared, problem_text, reach_note, registered, stop, stop_if_any, tmp_folder_line, wake_or_reason, watch_over, Unreached};
@@ -12,7 +12,7 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::harness_ctx_rules::ctx_value;
 use pm_core::round_form::lessons;
 use pm_core::regression_rules::{last_seconds, Verdict};
-use pm_core::session_rules::{commit_pairs_value, first_line, message_text_problem, parse_session_name, submit_records, with_handover_line, read_lesson_checks, MailKind, SessionRole, PM_NAME, UNSUBMITTED_KEY};
+use pm_core::session_rules::{commit_pairs_value, first_line, message_text_problem, parse_session_name, submit_records, with_handover_line, read_lesson_checks, MailKind, NoticeReason, SessionRole, PM_NAME, UNSUBMITTED_KEY};
 use pm_core::worktree_records::{OpenedBy, SessionRow, Waiting, Work};
 use pm_infra::branch_checkout::switch;
 use pm_infra::clock::now_local;
@@ -30,7 +30,7 @@ use pm_infra::record_push::{push_record, Edits, Place, Planned};
 use pm_infra::regression::Subject;
 use pm_infra::regression_store::read_rows;
 use pm_infra::repo_coordinates::RepoPath;
-use pm_infra::session_board::{records_of, round_path, round_shown, TicketFacts};
+use pm_infra::session_board::{records_of, review_names, round_path, round_shown, TicketFacts};
 use pm_infra::session_commit::{content_of, with_slot_lock};
 use pm_infra::rename::follow_modules;
 use pm_infra::session_harness::{harness_for, session_title, Delivery, Launch, SessionError, SessionState};
@@ -258,7 +258,7 @@ fn stopped_text(plan: &Plan) -> String {
 
 // ── 단계 2 ───────────────────────────────────────────────────────────────
 
-/// 대화를 이어 쓸지 새로 시작할지(5.6절).
+/// 대화를 이어 쓸지 새로 시작할지(5.6절). 프로젝트의 세션은 `--new` 를 줄 때만 새 대화로 바꾼다.
 fn choose_session(ctx: &Ctx, request: &Request, plan: &Plan) -> Result<Chosen, PmError> {
     if let Some(row) = &plan.fork {
         return Ok(Chosen::Fork(row.clone()));
@@ -290,6 +290,13 @@ fn choose_session(ctx: &Ctx, request: &Request, plan: &Plan) -> Result<Chosen, P
         };
     }
     if !row.work.is_empty() {
+        if request.new && row.project_wide() {
+            // 다른 task 의 리뷰가 열려 있어도 쉬거나 실패했거나 닫힌 대화는 바꾼다. 새 대화가 등록하며 맡은 일을 모두 이어받는다.
+            return match busy_reason(ctx, &row)? {
+                Some(reason) => Err(stop(format!("{name} 를 새 대화로 바꿀 수 없다. {reason}. `--new` 없이 맡기면 같은 대화가 차례로 본다"))),
+                None => Ok(Chosen::Start(Some(row))),
+            };
+        }
         if request.new {
             let open: Vec<&str> = row.work.iter().map(Work::target).collect();
             return Err(stop(format!("{name} 에 열린 일이 있다 ({}). 제출한 뒤 `--new` 로 바꾼다", open.join(", "))));
@@ -298,6 +305,10 @@ fn choose_session(ctx: &Ctx, request: &Request, plan: &Plan) -> Result<Chosen, P
     }
     if request.new {
         return Ok(Chosen::Start(Some(row)));
+    }
+    // 여러 task 의 리뷰를 이어서 보는 대화다. 차면 하네스가 압축해 이어 간다.
+    if row.project_wide() {
+        return Ok(Chosen::Continue(row));
     }
     // 제출 기록에는 낸 때의 이름이 있다.
     if plan.tickets.iter().any(|ticket| ticket.submitted_by.iter().any(|by| by == name || row.formerly.contains(by))) {
@@ -473,6 +484,8 @@ fn record_work(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], waite
             text: plan.text.clone(),
         })?;
         let row = records.by_id_mut(id).expect("방금 찾거나 만든 행");
+        // 세션 하나의 멈춤은 맡은 일 모두의 것이다. 뒤에 맡긴 일에 표시가 없으면 앞의 일을 끝낸 뒤 같은 멈춤을 다르게 본다.
+        let notice = row.work.first().filter(|_| row.project_wide()).and_then(|work| work.notice.clone());
         for (ticket, round) in plan.tickets.iter().zip(rounds) {
             if let Some(work) = row.work.iter_mut().find(|work| moved.iter().any(|moved| moved.work.ticket.as_ref() == Some(&ticket.id)) && work.ticket.as_ref() == Some(&ticket.id)) {
                 (work.message, work.since, work.notice) = (mail.n, since.clone(), None);
@@ -485,6 +498,7 @@ fn record_work(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], waite
                 slot: plan.slot.clone(),
                 round: Some(round.clone()),
                 extra: unsubmitted.clone(),
+                notice: notice.clone(),
                 ..new_work(plan, mail.n, &since)
             });
         }
@@ -550,7 +564,7 @@ fn reach_session(ctx: &Ctx, plan: &Plan, chosen: &Chosen, recorded: &Recorded) -
         });
     };
     let started = match watching {
-        Ok(()) => launch_session(ctx, plan, chosen, recorded, launch)?,
+        Ok(()) => launch_session(ctx, chosen, recorded, launch)?,
         Err(PmError::Engine(error)) => Err(SessionError::Engine(error)),
         Err(PmError::Reject(text)) => Err(SessionError::Launch(text)),
     };
@@ -587,7 +601,7 @@ fn reach_session(ctx: &Ctx, plan: &Plan, chosen: &Chosen, recorded: &Recorded) -
 }
 
 /// 첫 턴을 시작한다. 턴을 지켜보는 프로세스가 돌리는 하네스면 그 프로세스가 떠 있는지만 본다.
-fn launch_session(ctx: &Ctx, plan: &Plan, chosen: &Chosen, recorded: &Recorded, launch: &Launch) -> Result<Result<(), SessionError>, PmError> {
+fn launch_session(ctx: &Ctx, chosen: &Chosen, recorded: &Recorded, launch: &Launch) -> Result<Result<(), SessionError>, PmError> {
     let row = &recorded.row;
     let harness = match harness_for(ctx, &row.harness) {
         Ok(harness) => harness,
@@ -595,7 +609,7 @@ fn launch_session(ctx: &Ctx, plan: &Plan, chosen: &Chosen, recorded: &Recorded, 
     };
     let from = if let Chosen::Fork(from) = chosen { Some(from) } else { None };
     if harness.can(row).delivery != Delivery::ByWatcher {
-        return Ok(harness.start(launch, from, &first_line(&row.name, &plan.pm.task)).map(drop));
+        return Ok(harness.start(launch, from, &first_line(&row.name, &row.task)).map(drop));
     }
     Ok(match wake_or_reason(ctx, row.id)? {
         Ok(_) => Ok(()),
@@ -733,6 +747,9 @@ fn assign_lines(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], reco
             }
         }
     }
+    if let Some(line) = queue_line(ctx, &recorded.row, recorded.message)? {
+        ctx.out.line(&line);
+    }
     for notice in &plan.notices {
         ctx.out.line(notice);
     }
@@ -740,6 +757,17 @@ fn assign_lines(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], reco
         ctx.out.line("결과나 문제는 메시지로 온다.");
     }
     Ok(())
+}
+
+/// 방금 맡긴 리뷰(`message`)가 차례를 기다리면 앞의 리뷰들과, 이미 알린 멈춤. 멈춤은 다시 알리지 않으므로 여기서 말한다.
+fn queue_line(ctx: &Ctx, row: &SessionRow, message: u64) -> Result<Option<String>, PmError> {
+    if row.now_and_waiting().1.iter().all(|work| work.message != message) {
+        return Ok(None);
+    }
+    let earlier: Vec<Work> = row.work.iter().take_while(|work| work.message != message).cloned().collect();
+    let stalled = row.work[0].notice.as_deref().and_then(NoticeReason::from_notice).filter(|reason| *reason == NoticeReason::Stalled);
+    let stalled = stalled.map(|reason| format!(". {}", reason.describe())).unwrap_or_default();
+    Ok(Some(format!("  차례를 기다린다. 앞에 맡은 리뷰: {}{stalled}", review_names(&records_of(ctx)?, row, &earlier))))
 }
 
 // ── 배운 점 맡기기 (5.7절) ────────────────────────────────────────────────

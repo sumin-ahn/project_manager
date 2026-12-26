@@ -8,6 +8,7 @@
 use crate::ctx_recovery::inflight_safe_text;
 use crate::principle_rules::RecallOn;
 use crate::reviewer_budget::python_type_name;
+use crate::session_rules::session_label;
 use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_strip};
 use pm_pycompat::pyjson::{py_str_value, py_truthy, JValue};
 use regex::Regex;
@@ -188,7 +189,7 @@ pub fn grant_notice_text(target: &str, granted: &[String]) -> String {
 
 /// 역할로 등록한 세션에 온 허용 줄의 답.
 pub fn role_grant_text(task: &str, name: &str) -> String {
-    format!("1회 허용은 PM 세션에 적는다. 이 세션은 {task} 의 {name} 라 기록하지 않았다.")
+    format!("1회 허용은 PM 세션에 적는다. 이 세션은 {} 라 기록하지 않았다.", session_label(task, name))
 }
 
 /// 압축 뒤 글을 만들지 못한 때의 글.

@@ -18,7 +18,7 @@ pub struct RenamePreview {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RenameTarget {
     Task { name: String },
-    /// 모듈을 맡은 세션이면 모듈 문서와 설정의 이름도 함께 바뀐다.
+    /// 모듈을 맡은 세션이면 모듈 문서와 설정의 이름도 함께 바뀐다. `task` 가 빈 글이면 프로젝트의 세션이다.
     Session { task: String, name: String },
     /// 티켓의 번호나 접두. `prefix` 는 그 task 의 접두다.
     Tickets { prefix: Option<String> },
@@ -33,6 +33,7 @@ pub fn rename_argv(target: &RenameTarget, by_prefix: bool, old: &str, new: &str)
     let pair = format!("{old}={new}");
     let words = match target {
         RenameTarget::Task { .. } => vec!["config", "task", "rename", old, new],
+        RenameTarget::Session { task, .. } if task.is_empty() => vec!["session", "rename", old, new],
         RenameTarget::Session { task, .. } => vec!["session", "rename", old, new, "--task", task],
         RenameTarget::Tickets { .. } if by_prefix => vec!["board", "prefix", "rename", old, new],
         RenameTarget::Tickets { .. } => vec!["board", "reid", &pair],

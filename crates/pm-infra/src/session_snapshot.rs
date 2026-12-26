@@ -19,6 +19,7 @@ use crate::ctx_hooks::data_root;
 use crate::delegate_records::ticket_copy_records;
 use crate::fs::{is_absent, is_file, FsError};
 use crate::git::GitError;
+use crate::guard::reviewer_notes;
 use crate::lease_store::lease_dict_rows;
 use crate::paths::{display, leases_file, resolve_lenient, tickets_dir};
 use crate::raw_output::{raw_records, raw_storage_paths};
@@ -35,6 +36,7 @@ use pm_core::ctx_recovery::{
 };
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
+use pm_core::session_rules::{join_command, session_label};
 use pm_core::ticket_rules::STATUS_DIRS;
 use pm_core::worktree_records::SessionRow;
 use pm_pycompat::pyfmt::{py_splitlines, py_strip};
@@ -362,16 +364,21 @@ const LETTER_MARGIN_CHARS: usize = 300;
 /// 역할 세션이 `join` 을 다시 부르지 않고 이어 가는 데 드는 것 — 이 세션, 맡은 일과 맡긴 글, 메시지, 다음 할 일. git 을 부르지 않는다.
 fn role_snapshot(ctx: &Ctx, row: &SessionRow) -> Result<String, PmError> {
     let records = records_of(ctx)?;
-    let identity = format!(
-        "{} 의 {} 다 (등록 번호 {}). 압축으로 앞 대화가 줄었다. 등록은 그대로라 다시 하지 않는다.\n역할 카드 {}\n",
-        row.task,
-        row.name,
+    let mut identity = format!(
+        "{} 다 (등록 번호 {}). 압축으로 앞 대화가 줄었다. 등록은 그대로라 다시 하지 않는다.\n역할 카드 {}\n",
+        session_label(&row.task, &row.name),
         row.id,
         shown(ctx, &role_card(ctx, &row.name))
     );
+    let notes = reviewer_notes(&ctx.home);
+    if row.project_wide() && is_file(&notes).map_err(EngineError::from)? {
+        identity.push_str(&format!("Reviewer 문서 {}\n", shown(ctx, &notes)));
+    }
+    // 기다리는 리뷰는 다음 할 일에 이름만 나온다.
+    let (doing, _) = row.now_and_waiting();
     // 맡긴 글 하나씩의 (요약 줄, 글).
     let mut works: Vec<(Vec<String>, Option<String>)> = Vec::new();
-    for group in row.work.chunk_by(|work, next| work.message == next.message) {
+    for group in doing.chunk_by(|work, next| work.message == next.message) {
         let mut lines = Vec::new();
         for work in group {
             lines.extend(work_summary(ctx, &records, row, work)?);
@@ -384,7 +391,7 @@ fn role_snapshot(ctx: &Ctx, row: &SessionRow) -> Result<String, PmError> {
     let next = next_lines(ctx, Some(row))?.iter().map(|line| format!("{line}\n")).collect::<String>();
     let fixed = identity.chars().count() + messages.chars().count() + next.chars().count() + works.iter().flat_map(|(lines, _)| lines).map(|line| line.chars().count() + 1).sum::<usize>();
     let mut left = LETTER_CHARS.min(SNAPSHOT_MAX_CHARS.saturating_sub(fixed + LETTER_MARGIN_CHARS));
-    let mut work = if works.is_empty() { "맡은 일 없음\n".to_string() } else { format!("맡은 일 {}건\n", row.work.len()) };
+    let mut work = if works.is_empty() { "맡은 일 없음\n".to_string() } else { format!("맡은 일 {}건\n", doing.len()) };
     for (lines, letter) in works {
         lines.iter().for_each(|line| work.push_str(&format!("{line}\n")));
         match letter {
@@ -392,7 +399,7 @@ fn role_snapshot(ctx: &Ctx, row: &SessionRow) -> Result<String, PmError> {
                 left -= letter.chars().count();
                 work.push_str(&format!("  글: {letter}\n"));
             }
-            Some(_) => work.push_str(&format!("  글이 길어 싣지 않음. `pm session join {} --task {}` 을 부르면 다시 나온다\n", row.name, row.task)),
+            Some(_) => work.push_str(&format!("  글이 길어 싣지 않음. `{}` 을 부르면 다시 나온다\n", join_command(&row.name, &row.task))),
             None => {}
         }
     }

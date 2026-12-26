@@ -2,7 +2,7 @@
 //!
 //! 커밋은 자기가 고친 파일만 한다. 끊기거나 실패한 뒤 다시 부르면 이미 한 커밋을 건너뛰고 이어 간다.
 
-use crate::session_cmd::{interrupt_guard, is_target, not_shared, registered, stop, stop_if_any, wake_or_reason, Content as Shown, Unreached};
+use crate::session_cmd::{interrupt_guard, is_target, not_shared, registered, show_mail, stop, stop_if_any, wake_or_reason, Content as Shown, Unreached};
 use crate::assign_plan::slot_error;
 use crate::session_submit_pm::submit_as_pm;
 use crate::text_arg::read_text_arg;
@@ -18,7 +18,7 @@ use pm_core::review_verdict::round_verdict;
 use pm_core::round_form::{developer_submit_problem, lessons, missing_answers_problem, plain_submit_problem, qa_submit_problem};
 use pm_core::round_rules::{parse_round_filename, Round};
 use pm_core::session_rules::{
-    lesson_check_section, message_text_problem, parse_session_name, read_lesson_checks, submit_records, with_committed_records, with_submit_record,
+    lesson_check_section, message_text_problem, parse_session_name, pm_of, read_lesson_checks, submit_records, with_committed_records, with_submit_record,
     MailKind, ReviewStage, SessionRole, SubmitRecord, PM_NAME, STAGE_COMPARE, STAGE_VERDICT, LIVE_KEY, REBASED_KEY, UNSUBMITTED_KEY,
 };
 use pm_core::worktree_records::{Lease, SessionRow, Work, WorkCommit};
@@ -46,7 +46,7 @@ use pm_infra::session_commit::{
     Content, TestsRun,
 };
 use pm_infra::session_harness::{harness_for, Delivery};
-use pm_infra::session_store::{mail, post, read_seen, NewMail};
+use pm_infra::session_store::{mail, mails_after, mark_read, post, read_seen, NewMail};
 use pm_infra::worktree_git::SlotGit;
 use pm_pycompat::pyjson::JValue;
 use std::path::{Path, PathBuf};
@@ -261,7 +261,7 @@ fn doc_target(row: &SessionRow, word: &str) -> Option<String> {
     row.work.iter().filter_map(|work| work.doc.as_ref()).find(|doc| **doc == word || doc.rsplit('/').next() == Some(&word)).cloned()
 }
 
-/// 제출할 일 — 적은 대상들, 적지 않았으면 맡긴 메시지 하나에 든 일 전부나 맡은 문서 전부.
+/// 제출할 일 — 적은 대상들, 적지 않았으면 맡긴 메시지 하나에 든 일 전부나 맡은 문서 전부. 프로젝트의 세션이면 지금 리뷰다.
 fn selected_works(row: &SessionRow, targets: &[String]) -> Result<Vec<Work>, PmError> {
     let named = |work: &Work, target: &String| [&work.ticket, &work.cluster, &work.doc].into_iter().any(|name| name.as_ref() == Some(target));
     let missing: Vec<&str> = targets.iter().filter(|target| !row.work.iter().any(|work| named(work, target))).map(String::as_str).collect();
@@ -269,7 +269,8 @@ fn selected_works(row: &SessionRow, targets: &[String]) -> Result<Vec<Work>, PmE
     if !missing.is_empty() {
         return Err(stop(format!("{} 는 이 세션이 맡은 일이 아니다. 맡은 일: {}", missing.join(", "), open())));
     }
-    let works: Vec<Work> = row.work.iter().filter(|work| targets.is_empty() || targets.iter().any(|target| named(work, target))).cloned().collect();
+    let asked = if targets.is_empty() { row.now_and_waiting().0 } else { &row.work };
+    let works: Vec<Work> = asked.iter().filter(|work| targets.is_empty() || targets.iter().any(|target| named(work, target))).cloned().collect();
     let together = works.iter().all(|work| work.message == works[0].message) || works.iter().all(|work| work.doc.is_some());
     if targets.is_empty() && !together {
         return Err(stop(format!("따로 맡은 일이 둘 이상이다 ({}). 낼 것을 적는다: `pm session submit <티켓이나 문서>`", open())));
@@ -1057,32 +1058,69 @@ fn show_developer_rounds(ctx: &Ctx, plan: &Plan, commit: Option<&str>) -> Result
     Ok(Exit::Success)
 }
 
-/// 맡은 일을 지우고 PM 에게 알린다. PM 을 깨우지 못해도 제출은 끝난 것이다.
+/// 맡은 일을 지우고 맡긴 PM 에게 알린다. PM 을 깨우지 못해도 제출은 끝난 것이다. 프로젝트의 세션에 다음 리뷰가 있으면 이어서 보인다.
 fn finish_work(ctx: &Ctx, plan: &Plan, summary: &str) -> Result<Exit, PmError> {
     let rounds: Vec<String> = plan.works.iter().filter_map(|item| item.work.round.clone()).collect();
     let text = match &plan.text {
         Some(text) => format!("{summary}\n{text}"),
         None => summary.to_string(),
     };
-    let sent = edit_records(&ctx.home, |records| {
+    // 한 제출은 한 슬롯의 일이라 맡긴 task 도 하나다.
+    let submitted = plan.works.iter().map(|item| &item.work).chain(&plan.docs).next().expect("낼 일이 있다");
+    let (sent, next) = edit_records(&ctx.home, |records| {
+        let mut next = None;
         if let Some(row) = records.by_id_mut(plan.row.id) {
+            let current = |row: &SessionRow| row.work.first().map(|work| work.message);
+            let before = current(row);
             row.work.retain(|work| !plan.is_mine(work));
+            next = current(row).filter(|now| row.project_wide() && before != Some(*now));
+            if next.is_some() {
+                // 앞 리뷰의 멈춤을 알린 표시다.
+                row.work.iter_mut().for_each(|work| work.notice = None);
+            }
         }
-        let Some(pm) = records.named(&plan.row.task, PM_NAME).map(|row| row.id) else { return Ok(None) };
+        let task = records.work_task(&plan.row, submitted).map(str::to_string);
+        let Some((task, pm)) = task.and_then(|task| records.named(&task, PM_NAME).map(|row| row.id).map(|pm| (task, pm))) else { return Ok((None, next)) };
         let mail = NewMail { kind: MailKind::Submit, from: Some(&plan.row), to: pm, tickets: plan.tickets(), rounds: rounds.clone(), text: text.clone() };
-        Ok(Some((pm, post(&ctx.home, ctx.clock, records, mail)?.n)))
+        let number = post(&ctx.home, ctx.clock, records, mail)?.n;
+        Ok((Some((task, pm, number)), next))
     })?;
     let targets = plan.tickets().into_iter().chain(plan.docs.iter().map(|work| work.target().to_string())).collect::<Vec<_>>().join(", ");
-    let Some((pm, number)) = sent else {
-        ctx.out.line(&format!("제출: {targets}. 이 task 에 PM 세션이 없어 알리지 않았다"));
-        return Ok(Exit::Success);
-    };
-    ctx.out.line(&format!("제출: {targets} → pm (메시지 {number})"));
-    match wake_or_reason(ctx, pm)? {
-        Ok(_) => {}
-        Err(Unreached::Interrupted) => return Ok(Exit::Interrupted),
-        Err(Unreached::Reason(reason)) => ctx.out.line(&format!("깨우지 못함: {reason}")),
+    let project_wide = plan.row.project_wide();
+    match &sent {
+        None => {
+            let place = if project_wide { "맡긴 task" } else { "이 task" };
+            ctx.out.line(&format!("제출: {targets}. {place} 에 PM 세션이 없어 알리지 않았다"));
+        }
+        Some((task, pm, number)) => {
+            ctx.out.line(&format!("제출: {targets} → {} (메시지 {number})", if project_wide { pm_of(task) } else { PM_NAME.to_string() }));
+            match wake_or_reason(ctx, *pm)? {
+                Ok(_) => {}
+                Err(Unreached::Interrupted) => return Ok(Exit::Interrupted),
+                Err(Unreached::Reason(reason)) => ctx.out.line(&format!("깨우지 못함: {reason}")),
+            }
+        }
     }
-    ctx.out.line("다음 할 일: 이 턴을 끝낸다. 다음 일은 메시지로 온다.");
+    let records = records_of(ctx)?;
+    match records.by_id(plan.row.id).filter(|row| row.project_wide() && !row.work.is_empty()) {
+        Some(row) if next.is_some() => show_next_review(ctx, &records, row)?,
+        // 앞의 리뷰가 아직 남아 있다.
+        Some(_) => {}
+        None if sent.is_some() => ctx.out.line("다음 할 일: 이 턴을 끝낸다. 다음 일은 메시지로 온다."),
+        None => {}
+    }
     Ok(Exit::Success)
+}
+
+/// 기다리던 리뷰 가운데 첫 리뷰의 편지와 볼 것. 그 편지까지 다 읽은 것이 되면 읽었다고 적는다.
+fn show_next_review(ctx: &Ctx, records: &Records, row: &SessionRow) -> Result<(), PmError> {
+    let number = row.work[0].message;
+    let mail = mail(&ctx.home, number)?.ok_or_else(|| EngineError::new("형식 오류", format!("편지함에 메시지 {number} 이 없다. {} 에 리뷰를 맡긴 번호다", row.name)))?;
+    ctx.out.line("다음 리뷰");
+    show_mail(ctx, records, row, &mail, &mut Shown::new(ctx, row))?;
+    // 앞에 읽지 않은 다른 메시지가 있으면 그대로 두어 `inbox` 가 모두 보인다.
+    if mails_after(&ctx.home, row.id, row.read_to)?.first().is_some_and(|first| first.n == number) {
+        mark_read(&ctx.home, row.id, number)?;
+    }
+    Ok(())
 }

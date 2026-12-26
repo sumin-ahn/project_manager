@@ -13,6 +13,8 @@ fn each_target_makes_its_own_command() {
     let tickets = RenameTarget::Tickets { prefix: None };
     assert_eq!(words(rename_argv(&task, false, "main", " shop ")), "config|task|rename|main|shop");
     assert_eq!(words(rename_argv(&session, false, "developer-order", "developer-cart")), "session|rename|developer-order|developer-cart|--task|main");
+    let shared = RenameTarget::Session { task: String::new(), name: "code-reviewer".into() };
+    assert_eq!(words(rename_argv(&shared, false, "code-reviewer", "code-reviewer#2")), "session|rename|code-reviewer|code-reviewer#2");
     // 번호의 짝은 한 낱말이고 범위도 그대로 간다.
     assert_eq!(words(rename_argv(&tickets, false, "T-0012..T-0020 ", "T-0112")), "board|reid|T-0012..T-0020=T-0112");
     assert_eq!(words(rename_argv(&tickets, true, "ACME", "SHOP")), "board|prefix|rename|ACME|SHOP");

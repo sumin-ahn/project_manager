@@ -418,7 +418,8 @@ impl Guard<'_> {
         let known = |value: Option<String>, unknown: &str| value.filter(|value| !value.is_empty()).unwrap_or_else(|| unknown.to_string());
         Ok(Fill {
             row,
-            task: known(row.map(|row| row.task.clone()).or(lease.map(|lease| lease.session.clone())).or(only_task), "<task>"),
+            // 프로젝트의 세션에는 task 가 없어 슬롯을 빌린 task 다.
+            task: known(row.map(|row| row.task.clone()).filter(|task| !task.is_empty()).or(lease.map(|lease| lease.session.clone())).or(only_task), "<task>"),
             slot: known(slot.map(str::to_string), "<슬롯>"),
             repo: match repo {
                 Guarded::Shared(name) => name.clone(),

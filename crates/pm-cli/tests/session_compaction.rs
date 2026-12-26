@@ -1,6 +1,7 @@
 //! 압축 뒤에 넣는 글(AT-013) — 네 하네스의 역할 세션이 다시 등록하지 않고 맡은 일을 안다.
 
-use crate::session_support::{harness_of, object, text, SessionLab, TASK};
+use crate::session_reviewer::Two;
+use crate::session_support::{harness_of, object, text, write, SessionLab, TASK};
 
 const HARNESSES: [&str; 4] = ["claude", "codex", "opencode", "agy"];
 
@@ -73,6 +74,33 @@ fn a_long_letter_becomes_a_command() {
         assert!(told.contains(&format!("  {id} 구현, 슬롯 work/shop_1\n")), "{told}");
     }
     assert!(told.contains("pm session submit T-0001 T-0002 T-0003 T-0004"), "{told}");
+}
+
+/// Reviewer 는 압축 뒤에도 지금 리뷰, 자기 문서의 자리, 기다리는 리뷰의 이름을 안다. 구현 라운드와 기다리는 리뷰의 내용은 나오지 않는다.
+#[test]
+fn the_reviewer_keeps_its_place() {
+    for harness in HARNESSES {
+        let two = Two::of(harness, &format!("compact-reviewer-{harness}"));
+        let lab = &two.lab;
+        write(&lab.home.join(".project_manager/wiki/roles/code-reviewer.local.md"), "돈 계산은 두 번 본다\n");
+        let (reviewer, _) = two.both();
+        lab.next_text(&reviewer);
+        let id = lab.row("code-reviewer").id;
+        let told = after_compaction(lab, &reviewer);
+        for part in [
+            format!("이 프로젝트의 code-reviewer 다 (등록 번호 {id}). 압축으로 앞 대화가 줄었다. 등록은 그대로라 다시 하지 않는다.\n역할 카드 .project_manager/wiki/roles/code-reviewer.md\n"),
+            "Reviewer 문서 .project_manager/wiki/roles/code-reviewer.local.md\n".to_string(),
+            "  C-coupon 리뷰, 슬롯 work/shop_1, task main\n".to_string(),
+            "글: 쿠폰을 본다\n".to_string(),
+            "`pm session submit C-coupon`".to_string(),
+            "C-rate (billing)".to_string(),
+        ] {
+            assert!(told.contains(&part), "{harness}\n--- 있어야 할 것\n{part}\n--- 받은 것\n{told}");
+        }
+        for part in ["환율을 본다", "구현자의 설명", "rounds/T-0003"] {
+            assert!(!told.contains(part), "{harness} {part}\n{told}");
+        }
+    }
 }
 
 /// 서브에이전트의 호출과 막힌 호출은 담아 둔 글을 꺼내지 않는다. 사용자가 띄운 Codex 도 같다.

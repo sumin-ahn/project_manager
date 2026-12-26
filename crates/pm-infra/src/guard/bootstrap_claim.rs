@@ -12,7 +12,7 @@ use pm_core::exit::{EngineError, PmError};
 use pm_core::git_policy::{GuardCase, Judgment, Verdict};
 use pm_core::identity_args::validate_task_name;
 use pm_core::platform::Os;
-use pm_core::session_rules::{parse_session_name, PM_NAME};
+use pm_core::session_rules::{join_command, parse_session_name, project_wide_name, PM_NAME};
 use pm_core::shell_command::{session_call, unexpanded_parameters, SessionCall};
 use pm_core::shell_read::{ShellGitInvocation, ShellParseResult};
 use std::path::PathBuf;
@@ -41,11 +41,11 @@ impl Guard<'_> {
         session_calls(parsed)
             .into_iter()
             .map(|(_, found)| {
-                let shown = if found.name == PM_NAME { format!("bootstrap --task {}", found.task) } else { format!("session join {} --task {}", found.name, found.task) };
+                let shown = if found.name == PM_NAME { format!("pm bootstrap --task {}", found.task) } else { join_command(&found.name, &found.task) };
                 Judgment {
                     verdict: Verdict::Deny,
                     case: Some(GuardCase::DelegatedTask),
-                    reason: format!("위임받은 에이전트의 task 열기(pm {shown})"),
+                    reason: format!("위임받은 에이전트의 task 열기({shown})"),
                 }
             })
             .collect()
@@ -64,7 +64,8 @@ impl Guard<'_> {
             if !static_value(&call.argv[0]) || !static_value(&found.task) || !static_value(&found.name) || !found.home.as_deref().is_none_or(static_value) {
                 continue;
             }
-            if validate_task_name(&found.task, &[], Os::CURRENT).is_err() || parse_session_name(&found.name).is_err() {
+            let known_task = project_wide_name(&found.name) || validate_task_name(&found.task, &[], Os::CURRENT).is_ok();
+            if !known_task || parse_session_name(&found.name).is_err() {
                 continue;
             }
             let home_arg = match &found.home {

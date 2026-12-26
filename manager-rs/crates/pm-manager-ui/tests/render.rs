@@ -945,14 +945,16 @@ fn session_table(task: &str, entry: SessionsEntry) -> String {
 /// 확인할 세션이 첫 줄의 빨간 점이고, 줄 아래에는 있는 것만 붙는다. PM 의 줄은 바꾸거나 끝낼 수 없다.
 #[test]
 fn session_rows_show_what_to_check_first() {
-    let html = session_table("demo", session_entry());
-    assert!(text(&html).starts_with("세션 6개, 확인 필요 1개"), "{}", text(&html));
+    let mut entry = session_entry();
+    entry.document.as_mut().expect("목록").sessions[3].attention = Some("움직임이 없다".into());
+    let html = session_table("demo", entry);
+    assert!(text(&html).starts_with("세션 5개, 확인 필요 1개"), "{}", text(&html));
     let order: Vec<&str> = html.match_indices(r#"data-testid="session-dot-"#).map(|(at, found)| &html[at + found.len()..at + found.len() + 1]).collect();
-    assert_eq!(order, ["5", "1", "2", "3", "4", "6"]);
+    assert_eq!(order, ["4", "1", "2", "3", "6"]);
     let row = |id: i64| element(&html, &format!("session-{id}")).unwrap_or_else(|| panic!("{id}: {html}"));
     let dot = |id: i64| element(&html, &format!("session-dot-{id}")).expect("점");
-    assert!(dot(5).contains(r#"data-dot="red""#) && dot(3).contains(r#"data-dot="orange""#) && dot(4).contains(r#"data-dot="gray""#));
-    assert!(text(&row(5)).contains("허용 대기") && text(&row(5)).contains("허용을 기다린다. 여는 명령으로 창을 열어 정한다"), "{}", text(&row(5)));
+    assert!(dot(4).contains(r#"data-dot="red""#) && dot(3).contains(r#"data-dot="orange""#) && dot(6).contains(r#"data-dot="gray""#));
+    assert!(text(&row(4)).contains("움직임이 없다"), "{}", text(&row(4)));
     let order_row = text(&row(3));
     for part in ["developer-order", "claude sonnet high", "일하는 중", "63%", "T-0012 구현 (65분)", "2분 전",
                  "고치는 중: work/shop_1/api/order/coupon.rs, work/shop_1/db/coupon.sql", "설정은 claude opus high. 새로 띄우는 세션부터 쓴다"] {
@@ -965,6 +967,20 @@ fn session_rows_show_what_to_check_first() {
     assert_eq!(text(&element(&html, "session-end-6").expect("사용자의 세션")), "등록 지우기");
     assert!(element(&html, "session-copy-6").is_none() && element(&html, "session-copy-3").is_some());
     assert_eq!(text(&element(&html, "session-end-3").expect("끝내기")), "끝내기");
+}
+
+/// 프로젝트의 Reviewer 는 task 의 표가 아니라 `공용` 의 표에 있다.
+#[test]
+fn the_reviewer_has_its_own_table() {
+    let html = session_table("", session_entry());
+    assert!(text(&html).starts_with("세션 1개, 확인 필요 1개") && element(&html, "sessions-shared").is_some(), "{html}");
+    let row = text(&element(&html, "session-5").expect("Reviewer"));
+    for part in ["code-reviewer", "허용 대기", "C-refund 리뷰 (12분, demo)", "허용을 기다린다. 여는 명령으로 창을 열어 정한다", "이름 바꾸기", "끝내기"] {
+        assert!(row.contains(part), "{part}: {row}");
+    }
+    let mut entry = session_entry();
+    entry.document.as_mut().expect("목록").sessions.retain(|row| !row.task.is_empty());
+    assert!(text(&session_table("", entry)).starts_with("리뷰어 세션이 없다"));
 }
 
 /// 고치는 중인 파일이 많으면 접고, 목록이 없거나 비었거나 실패했을 때의 말이 다르다.

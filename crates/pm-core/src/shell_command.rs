@@ -4,7 +4,7 @@
 //! 낱말이다(Python 판의 `.project_manager/tools/<이름>.py` 에서 모양 바뀜). 파일·환경을 보지 않고 OS 는 인자로 받는다.
 
 use crate::platform::Os;
-use crate::session_rules::PM_NAME;
+use crate::session_rules::{project_wide_name, PM_NAME};
 use crate::shell_read::{is_ascii_number, shell_segments, Syntax, RESERVED_WORDS};
 use crate::shell_removal::indirect_words;
 use regex::Regex;
@@ -467,7 +467,8 @@ pub fn runs_input(command: &[String], os: Os) -> bool {
 }
 
 /// 하네스 세션을 task 의 이름 하나로 등록하는 `pm` 호출의 값(글 그대로. 미확장 여부는 부르는 쪽이 `unexpanded_parameters` 로
-/// 본다). `pm bootstrap --task <task>` 의 이름은 `pm`, `pm session join <이름> --task <task>` 는 그 이름이다.
+/// 본다). `pm bootstrap --task <task>` 의 이름은 `pm`, `pm session join <이름> --task <task>` 는 그 이름이다. 프로젝트의 세션이면
+/// `--task` 를 적었든 아니든 `task` 가 빈 글이다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionCall {
     pub home: Option<String>,
@@ -510,7 +511,7 @@ pub fn skip_root_options(args: &[String]) -> Option<(Option<String>, &[String])>
 }
 
 /// `pm` 뒤 낱말(`args`)이 세션을 등록하는 호출이면 그 값(clap `infer_long_args`·`args_override_self` 와 같게 줄임 인자를 받고
-/// 마지막 값을 쓴다). 등록 명령이 아니거나, `--task` 값이나 이름이 없거나, 도움말이면 None(clap 이 실행하지 않는다). `--` 뒤는
+/// 마지막 값을 쓴다). 등록 명령이 아니거나, 이름이나 있어야 할 `--task` 값이 없거나, 도움말이면 None(clap 이 실행하지 않는다). `--` 뒤는
 /// 보지 않는다.
 pub fn session_call(args: &[String]) -> Option<SessionCall> {
     let (home, rest) = skip_root_options(args)?;
@@ -538,7 +539,8 @@ pub fn session_call(args: &[String]) -> Option<SessionCall> {
         position += 1;
     }
     let [name]: [String; 1] = names.try_into().ok()?;
-    Some(SessionCall { home, task: task?, name })
+    let task = if project_wide_name(&name) { String::new() } else { task? };
+    Some(SessionCall { home, task, name })
 }
 
 /// 글에 이름이 `pm` 인 낱말이 있는지. 역사선도 경로 구분자로 본다(PowerShell·cmd 표기).
@@ -696,6 +698,14 @@ mod tests {
         assert_eq!(join("session join developer --task t1"), developer);
         assert_eq!(join("--home=/h session join --ta=t1 developer"), developer);
         for refused in ["session join --task t1", "session join developer", "session join a b --task t1", "session join developer --task t1 --help", "session inbox --task t1"] {
+            assert_eq!(join(refused), None, "{refused}");
+        }
+        // 프로젝트의 세션은 `--task` 를 적었든 아니든 같은 등록이다.
+        for text in ["session join code-reviewer", "session join code-reviewer --task main", "session join --task=billing code-reviewer"] {
+            assert_eq!(join(text), Some(("code-reviewer".to_string(), String::new())), "{text}");
+        }
+        assert_eq!(join("session join code-reviewer#2"), Some(("code-reviewer#2".to_string(), String::new())));
+        for refused in ["session join code-reviewer --task", "session join code-reviewer --help", "session join code-reviewer x", "session join qa", "session join"] {
             assert_eq!(join(refused), None, "{refused}");
         }
 

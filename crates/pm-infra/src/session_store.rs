@@ -12,7 +12,7 @@ use crate::pool_store::{edit_records, read_records, with_lease_lock, Records};
 use crate::task_store::check_task_name;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
-use pm_core::session_rules::{pm_of, notice_cleared_by_mail, parse_session_name, Mail, MailKind};
+use pm_core::session_rules::{named_in, notice_cleared_by_mail, parse_session_name, project_wide_name, session_label, Mail, MailKind};
 use pm_core::worktree_records::{SessionRow, Work};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::io::{Read, Seek, SeekFrom};
@@ -88,8 +88,9 @@ pub fn caller(home: &Home, env: &Env) -> Result<Option<SessionRow>, PmError> {
         match found {
             Some(other) if other.id != row.id => {
                 return Err(PmError::Reject(format!(
-                    "멈춤: 이 명령의 환경에 등록된 세션 둘의 번호가 있다 ({} 의 {}, {} 의 {}). 한 세션의 도구 명령에서 다시 부른다",
-                    other.task, other.name, row.task, row.name
+                    "멈춤: 이 명령의 환경에 등록된 세션 둘의 번호가 있다 ({}, {}). 한 세션의 도구 명령에서 다시 부른다",
+                    session_label(&other.task, &other.name),
+                    session_label(&row.task, &row.name)
                 )));
             }
             _ => found = Some(row),
@@ -113,9 +114,11 @@ pub struct SessionClaim {
     pub hook_home: String,
 }
 
-/// 파일 이름이 되는 두 값을 확인한다.
+/// 파일 이름이 되는 두 값을 확인한다. task 는 프로젝트의 세션에서만 빈 글이다.
 fn check_claim_names(task: &str, name: &str) -> Result<(), PmError> {
-    check_task_name(task)?;
+    if !(task.is_empty() && project_wide_name(name)) {
+        check_task_name(task)?;
+    }
     parse_session_name(name).map(|_| ()).map_err(|detail| EngineError::new("값 오류", detail).into())
 }
 
@@ -127,7 +130,7 @@ fn malformed_claim(path: &Path, reason: &str) -> EngineError {
 pub fn record_claim(home: &Home, claim: &SessionClaim) -> Result<(), PmError> {
     check_claim_names(&claim.task, &claim.name)?;
     if claim.session.is_empty() {
-        return Err(EngineError::new("값 오류", format!("{} 의 {} 등록 기록에 쓸 세션 번호가 비어 있다", claim.task, claim.name)).into());
+        return Err(EngineError::new("값 오류", format!("{} 등록 기록에 쓸 세션 번호가 비어 있다", session_label(&claim.task, &claim.name))).into());
     }
     let path = session_claim_file(home, &claim.task, &claim.name);
     let text = |value: &str| JValue::Str(value.to_string());
@@ -219,8 +222,8 @@ pub fn post(home: &Home, clock: &dyn Clock, records: &mut Records, mail: NewMail
         kind: mail.kind,
         from: mail.from.map(|row| row.id),
         to: mail.to,
-        // 다른 task 의 PM 이 보낸 것이면 task 도 적는다. 받는 쪽이 그 이름으로 답한다.
-        from_name: mail.from.map(|row| if row.task == to.task { row.name.clone() } else { pm_of(&row.task) }).unwrap_or_default(),
+        // 받는 쪽과 task 가 다르면 보낸 task 도 적는다. 받는 쪽이 그 이름으로 답한다. 프로젝트의 세션은 어느 task 에서나 같은 이름이다.
+        from_name: mail.from.map(|row| if row.task == to.task || row.project_wide() { row.name.clone() } else { named_in(&row.name, &row.task) }).unwrap_or_default(),
         to_name: to.name.clone(),
         session: mail.from.map(|row| row.session.clone()).filter(|session| !session.is_empty()),
         tickets: mail.tickets,
@@ -549,5 +552,10 @@ mod tests {
             assert!(record_claim(&home, &bad).is_err(), "{bad:?}");
         }
         assert!(!path.parent().unwrap().exists());
+        // 프로젝트의 세션에는 task 가 없다. 다른 이름은 task 없이 남기지 않는다.
+        let reviewer = SessionClaim { task: String::new(), name: "code-reviewer".into(), ..claim("r") };
+        assert!(record_claim(&home, &SessionClaim { task: String::new(), ..claim("a") }).is_err());
+        record_claim(&home, &reviewer).unwrap();
+        assert_eq!(take_claim(&home, "", "code-reviewer").unwrap(), Some(reviewer));
     }
 }

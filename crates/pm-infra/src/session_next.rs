@@ -19,7 +19,7 @@ use crate::finish_git::current_branch;
 use crate::integration::{is_integration, Integration};
 use crate::session_commit::slot_changes;
 use crate::release_run::{integration_sites, release_repos, unfinished_release};
-use crate::session_board::{committed_review_stage, open_work, read_ticket, records_of, ticket_files, TicketFacts};
+use crate::session_board::{committed_review_stage, open_work, read_ticket, records_of, review_names, ticket_files, TicketFacts};
 use crate::session_harness::harness_for;
 use crate::stores::areas_rows;
 use crate::task_store::read_task_todos;
@@ -292,11 +292,12 @@ fn release_items(ctx: &Ctx, records: &Records, row: &SessionRow) -> Result<Vec<N
 /// 제출이 시험을 도는 역할의 줄에 붙이는 말. 하네스가 오래 도는 명령을 끊는다.
 const TEST_TIME: &str = "(시험이 끝날 때까지 기다린다. 시험이 길면 이 명령의 시간 한도를 늘린다)";
 
-/// 맡은 일을 내거나 막혔을 때의 명령.
+/// 지금 할 일을 내거나 막혔을 때의 명령. 기다리는 리뷰는 이름만 보인다.
 fn role_items(ctx: &Ctx, row: &SessionRow) -> Result<Vec<NextItem>, PmError> {
+    let (doing, waiting) = row.now_and_waiting();
     let of = |docs: bool| {
         let mut targets: Vec<&str> = Vec::new();
-        for work in row.work.iter().filter(|work| work.doc.is_some() == docs) {
+        for work in doing.iter().filter(|work| work.doc.is_some() == docs) {
             if !targets.contains(&work.target()) {
                 targets.push(work.target());
             }
@@ -307,9 +308,9 @@ fn role_items(ctx: &Ctx, row: &SessionRow) -> Result<Vec<NextItem>, PmError> {
     let (code, docs) = (of(false), of(true));
     if !code.is_empty() {
         let submit = format!("pm session submit {code}");
-        if row.work.iter().any(|work| work.role == SessionRole::CodeReviewer.as_str()) {
+        if doing.iter().any(|work| work.role == SessionRole::CodeReviewer.as_str()) {
             let mut judged = true;
-            for round in row.work.iter().filter_map(|work| work.round.as_deref()) {
+            for round in doing.iter().filter_map(|work| work.round.as_deref()) {
                 judged &= committed_review_stage(ctx, round)? != ReviewStage::Open;
             }
             items.push(if judged {
@@ -328,6 +329,9 @@ fn role_items(ctx: &Ctx, row: &SessionRow) -> Result<Vec<NextItem>, PmError> {
     if !items.is_empty() {
         let place = if code.is_empty() { "" } else { "까닭을 라운드에 적고 " };
         items.push(now("막혔을 때", format!("{place}`pm session send pm '<까닭>'`")));
+    }
+    if !waiting.is_empty() {
+        items.push(now("기다리는 리뷰", review_names(&records_of(ctx)?, row, waiting)));
     }
     Ok(items)
 }

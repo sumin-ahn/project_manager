@@ -6,6 +6,7 @@ use crate::session_cmd::{interrupt_guard, stop};
 use clap::Arg;
 use pm_core::exit::{Exit, PmError};
 use pm_core::rename_rules::{name_change, NameChange};
+use pm_core::session_rules::project_wide_name;
 use pm_core::shell_render::shlex_quote;
 use pm_infra::ctx::Ctx;
 use pm_infra::rename::{preview, rename, Change, Decided, Request};
@@ -65,6 +66,7 @@ pub(crate) fn session_rename(ctx: &Ctx, args: &SessionRenameArgs) -> Result<Exit
         NameChange::Module { old, new } => Change::Module { old, new },
         NameChange::Mark { old, new } => {
             let task = match task {
+                _ if project_wide_name(&old) => String::new(),
                 Some(task) => task.clone(),
                 None => caller(&ctx.home, ctx.env)?.map(|row| row.task).ok_or_else(|| stop(format!("이 세션은 등록돼 있지 않아 어느 task 의 세션인지 모른다: `{command} --task <task>`\n바뀐 것 없음")))?,
             };

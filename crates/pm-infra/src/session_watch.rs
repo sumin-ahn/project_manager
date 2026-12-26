@@ -15,12 +15,12 @@ use crate::session_board::shown;
 use crate::session_harness::{
     harness_for, read_turn, watch_env, write_turn, Delivery, Launch, SessionError, SessionHarness, SessionState, Turn, STOP_FILE, TURN_LOCK,
 };
-use crate::session_store::{caller, drop_row, post, read_seen, remove_session_files, write_fill, NewMail};
+use crate::session_store::{caller, drop_row, mail, post, read_seen, remove_session_files, write_fill, NewMail};
 use crate::shell_run::run_env;
 use crate::session_wake::{dead_end, forget_ended_turn, missed_text, reach_with, take_wake, Missed, ReachTiming};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
-use pm_core::session_rules::{first_line, parse_session_name, quoted_command, wake_line, watch_act, MailKind, NoticeReason, Observation, SeenState, SessionRole, WatchAct, WatchTiming, NOTICE_ASKED, PM_NAME};
+use pm_core::session_rules::{first_line, parse_session_name, quoted_command, wake_line, watch_act, MailKind, NoticeReason, Observation, SeenState, SessionRole, WatchAct, WatchTiming, NOTICE_ASKED};
 use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -375,7 +375,8 @@ fn deliver_step(ctx: &Ctx, row: &SessionRow, seen: &Observation, timing: &WatchT
         Err(missed) => missed,
     };
     memory.undelivered = Some((row.mail_to, seen.state));
-    tell_pm(ctx, row, NoticeReason::Unreachable, &missed_text(&missed, row, open_command(row, harness).as_deref()), &|_| true, timing, harness)?;
+    let open = open_command(row, harness);
+    tell_pm(ctx, row, NoticeReason::Unreachable, &|own| missed_text(&missed, own, open.as_deref()), &|_| true, timing, harness)?;
     Ok(false)
 }
 
@@ -410,13 +411,15 @@ fn notify_step(ctx: &Ctx, row: &SessionRow, act: WatchAct, failure: Option<&str>
             Ok(())
         }),
         WatchAct::Ask => {
+            // 기다리는 리뷰는 아직 할 일이 아니다.
+            let now = SessionRow { work: row.now_and_waiting().0.to_vec(), ..row.clone() };
             let asked = edit_records(&ctx.home, |records| {
                 if !still_open(records) {
                     return Ok(false);
                 }
                 set_notice(records, row.id, Some(NOTICE_ASKED));
-                let text = format!("{} 를 내지 않고 쉰다. 다 했으면 `pm session submit`, 막혔으면 까닭을 라운드에 적고 `pm session send pm '<까닭>'` 을 실행한다", targets(row));
-                post(&ctx.home, ctx.clock, records, NewMail { kind: MailKind::Notice, from: None, to: row.id, tickets: tickets(row), rounds: Vec::new(), text })?;
+                let text = format!("{} 를 내지 않고 쉰다. 다 했으면 `pm session submit`, 막혔으면 까닭을 라운드에 적고 `pm session send pm '<까닭>'` 을 실행한다", targets(&now));
+                post(&ctx.home, ctx.clock, records, NewMail { kind: MailKind::Notice, from: None, to: row.id, tickets: tickets(&now), rounds: Vec::new(), text })?;
                 Ok(true)
             })?;
             if asked {
@@ -427,15 +430,15 @@ fn notify_step(ctx: &Ctx, row: &SessionRow, act: WatchAct, failure: Option<&str>
         }
         WatchAct::Notify(reason) => {
             let open = open_command(row, harness);
-            let detail = match (reason, open) {
+            let detail = |row: &SessionRow| match (reason, &open) {
                 (NoticeReason::Failed, _) => failed_detail(ctx, row, failure, harness),
                 (NoticeReason::Closed, _) if lost(row, true, harness).is_some() => lost(row, true, harness).unwrap_or_default(),
-                (NoticeReason::Approval, Some(open)) => format!("사용자가 {} 로 열어 정한다", quoted_command(&open)),
+                (NoticeReason::Approval, Some(open)) => format!("사용자가 {} 로 열어 정한다", quoted_command(open)),
                 (NoticeReason::Idle, _) => format!("되물었으나 제출이 없다. `pm session send {} '<글>'` 로 묻거나 `pm session end {} --force` 로 거둔다", row.name, row.name),
                 (NoticeReason::Unregistered, _) => {
                     format!("하네스가 이 폴더와 훅을 믿는지(Codex 는 `/hooks`), 로그인했는지, Windows 의 Codex 는 샌드박스를 골랐는지(`config.toml` 의 `[windows] sandbox`) 본다. 거두려면 `pm session end {} --force` 다. 기록 {}", row.name, shown(ctx, &session_file(&ctx.home, row.id, WATCH_LOG)))
                 }
-                (_, Some(open)) => format!("{} 로 열어 본다. 이어 가게 하려면 `pm session send {} '<글>'`, 거두려면 `pm session end {} --force` 다", quoted_command(&open), row.name, row.name),
+                (_, Some(open)) => format!("{} 로 열어 본다. 이어 가게 하려면 `pm session send {} '<글>'`, 거두려면 `pm session end {} --force` 다", quoted_command(open), row.name, row.name),
                 (_, None) => format!("이어 가게 하려면 `pm session send {} '<글>'`, 거두려면 `pm session end {} --force` 다", row.name, row.name),
             };
             tell_pm(ctx, row, reason, &detail, &still_open, timing, harness)
@@ -462,8 +465,7 @@ fn tell_failure_without_work(ctx: &Ctx, row: &SessionRow, reason: &str, timing: 
     if !row.work.is_empty() {
         return Ok(());
     }
-    let detail = failed_detail(ctx, row, Some(reason), harness);
-    tell_pm(ctx, row, NoticeReason::Failed, &detail, &|records| records.by_id(row.id).is_some_and(|now| now.work.is_empty()), timing, harness)
+    tell_pm(ctx, row, NoticeReason::Failed, &|own| failed_detail(ctx, own, Some(reason), harness), &|records| records.by_id(row.id).is_some_and(|now| now.work.is_empty()), timing, harness)
 }
 
 fn tickets(row: &SessionRow) -> Vec<String> {
@@ -476,23 +478,41 @@ fn set_notice(records: &mut Records, id: u64, notice: Option<&str>) {
     }
 }
 
-/// `holds` 가 참이면 PM 의 편지함에 알림을 적고 PM 을 깨운다. PM 을 깨우지 못해도 다시 하지 않는다. 편지는 남아 다음 `bootstrap` 이 보인다.
-fn tell_pm(ctx: &Ctx, row: &SessionRow, reason: NoticeReason, detail: &str, holds: &dyn Fn(&Records) -> bool, timing: &WatchTiming, harness: &MakeHarness) -> Result<(), PmError> {
-    let pm = edit_records(&ctx.home, |records| {
-        if !holds(records) {
-            return Ok(None);
+/// `holds` 가 참이면 일을 맡긴 PM 마다 편지함에 자기 일의 알림을 적고 깨운다. `detail` 은 그 PM 의 일만 남긴 행으로 짓는 글이다. PM 을 깨우지 못해도
+/// 다시 하지 않는다. 편지는 남아 다음 `bootstrap` 이 보인다.
+fn tell_pm(ctx: &Ctx, row: &SessionRow, reason: NoticeReason, detail: &dyn Fn(&SessionRow) -> String, holds: &dyn Fn(&Records) -> bool, timing: &WatchTiming, harness: &MakeHarness) -> Result<(), PmError> {
+    let told = told_pms(ctx, &read_records(&ctx.home).map_err(EngineError::from)?, row)?;
+    // 글은 하네스에 묻기도 하므로 기록 잠금 밖에서 짓는다.
+    let letters: Vec<(u64, Vec<String>, String)> = told
+        .iter()
+        .map(|(pm, own)| {
+            let work = if own.work.is_empty() { String::new() } else { format!(" ({})", targets(own)) };
+            (*pm, tickets(own), format!("{}{work}: {}. {}", own.name, reason.describe(), detail(own)))
+        })
+        .collect();
+    let posted = edit_records(&ctx.home, |records| {
+        if letters.is_empty() || !holds(records) || told_pms(ctx, records, row)? != told {
+            return Ok(false);
         }
-        let Some(pm) = records.named(&row.task, PM_NAME).map(|pm| pm.id) else { return Ok(None) };
         set_notice(records, row.id, Some(reason.as_str()));
-        let work = if row.work.is_empty() { String::new() } else { format!(" ({})", targets(row)) };
-        let text = format!("{}{work}: {}. {detail}", row.name, reason.describe());
-        post(&ctx.home, ctx.clock, records, NewMail { kind: MailKind::Notice, from: None, to: pm, tickets: tickets(row), rounds: Vec::new(), text })?;
-        Ok(Some(pm))
+        for (pm, tickets, text) in &letters {
+            post(&ctx.home, ctx.clock, records, NewMail { kind: MailKind::Notice, from: None, to: *pm, tickets: tickets.clone(), rounds: Vec::new(), text: text.clone() })?;
+        }
+        Ok(true)
     })?;
-    if let Some(pm) = pm {
-        let _ = reach_with(ctx, pm, &reach_timing(timing), harness)?;
+    for (pm, _, _) in letters.iter().filter(|_| posted) {
+        let _ = reach_with(ctx, *pm, &reach_timing(timing), harness)?;
     }
     Ok(())
+}
+
+/// 이 세션의 멈춤을 알릴 PM 마다의 등록 번호와 그 PM 의 일만 남긴 행. 맡은 일이 없는 프로젝트의 세션이면 마지막 편지를 보낸 PM 이다.
+fn told_pms(ctx: &Ctx, records: &Records, row: &SessionRow) -> Result<Vec<(u64, SessionRow)>, PmError> {
+    if !row.project_wide() || !row.work.is_empty() {
+        return Ok(records.by_pm(row));
+    }
+    let from = mail(&ctx.home, row.mail_to)?.and_then(|mail| records.by_id(mail.from?));
+    Ok(from.filter(|from| from.is_pm()).map(|pm| (pm.id, row.clone())).into_iter().collect())
 }
 
 /// 이 세션을 지켜보는 프로세스가 있는가.
@@ -500,11 +520,11 @@ pub fn watcher_present(ctx: &Ctx, id: u64) -> Result<bool, EngineError> {
     Ok(lock_is_held(&session_file(&ctx.home, id, WATCH_LOCK))?)
 }
 
-/// `task` 에서 열린 일이 있거나 지켜보는 프로세스가 돌릴 편지가 있는데 그 프로세스가 없는 세션마다 하나씩 띄운다. `program` 은 이 `pm` 이다.
+/// `task` 의 세션과 프로젝트의 세션 가운데 열린 일이 있거나 지켜보는 프로세스가 돌릴 편지가 있는데 그 프로세스가 없는 세션마다 하나씩 띄운다. `program` 은 이 `pm` 이다.
 pub fn ensure_watchers(ctx: &Ctx, task: &str, program: &Path) -> Result<(), PmError> {
     let records = read_records(&ctx.home).map_err(EngineError::from)?;
     let cwd = std::env::temp_dir();
-    for row in records.sessions.iter().filter(|row| row.task == task && !row.is_pm() && !is_done(row)) {
+    for row in records.sessions_of(task).filter(|row| !row.is_pm() && !is_done(row)) {
         if (row.work.is_empty() && !runs_turns(row, &|name| harness_for(ctx, name))?) || watcher_present(ctx, row.id)? {
             continue;
         }

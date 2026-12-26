@@ -44,27 +44,31 @@ struct Shown<'r> {
 
 pub(crate) fn cmd_list(ctx: &Ctx, json: bool) -> Result<Exit, PmError> {
     let records = records_of(ctx)?;
-    let task = caller(&ctx.home, ctx.env)?.map(|row| row.task);
-    let rows: Vec<&SessionRow> = records.sessions.iter().filter(|row| task.as_ref().is_none_or(|task| row.task == *task)).collect();
+    // 프로젝트의 세션이 부르면 터미널처럼 모든 task 의 것을 보인다.
+    let task = caller(&ctx.home, ctx.env)?.map(|row| row.task).filter(|task| !task.is_empty());
+    let rows: Vec<&SessionRow> = match &task {
+        Some(task) => records.sessions_of(task).collect(),
+        None => records.sessions.iter().collect(),
+    };
     let shown = observe(ctx, &records, &rows)?;
     let waiting: Vec<(&Lease, &Waiting)> = records.leases.iter().filter(|lease| task.as_ref().is_none_or(|task| lease.session == *task)).filter_map(|lease| Some((lease, lease.waiting.as_ref()?))).collect();
     if json {
-        ctx.out.machine_line(&dumps(&document(ctx, &shown, &waiting)?, JsonLayout::OneLine));
+        ctx.out.machine_line(&dumps(&document(ctx, &records, &shown, &waiting)?, JsonLayout::OneLine));
         return Ok(Exit::Success);
     }
-    let mut tasks: Vec<&str> = rows.iter().map(|row| row.task.as_str()).collect();
-    tasks.sort_unstable();
-    tasks.dedup();
-    if tasks.is_empty() {
+    if rows.is_empty() {
         ctx.out.line("등록한 세션 없음");
-    }
-    for name in &tasks {
-        if task.is_none() {
-            ctx.out.line(&format!("task {name}"));
-        }
-        let rows: Vec<&Shown> = shown.iter().filter(|shown| shown.row.task == *name).collect();
-        for line in table(ctx, &rows)? {
-            ctx.out.line(&line);
+    } else if task.is_some() {
+        table(ctx, &records, &shown.iter().collect::<Vec<_>>())?.iter().for_each(|line| ctx.out.line(line));
+    } else {
+        let mut tasks: Vec<&str> = rows.iter().map(|row| row.task.as_str()).collect();
+        // 프로젝트의 세션은 task 들 뒤다.
+        tasks.sort_unstable_by_key(|name| (name.is_empty(), *name));
+        tasks.dedup();
+        for name in tasks {
+            ctx.out.line(&if name.is_empty() { "프로젝트".to_string() } else { format!("task {name}") });
+            let rows: Vec<&Shown> = shown.iter().filter(|shown| shown.row.task == name).collect();
+            table(ctx, &records, &rows)?.iter().for_each(|line| ctx.out.line(line));
         }
     }
     for (lease, waiting) in &waiting {
@@ -167,20 +171,35 @@ fn differs(shown: &Shown) -> Option<String> {
     (configured != values_text(&row.harness, row.model.as_deref(), row.reasoning.as_deref())).then_some(configured)
 }
 
-/// 맡은 일 하나와 지난 시간(`T-0012 구현 (9분)`).
-fn work_text(work: &Work, now: UtcInstant) -> String {
-    let minutes = parse_iso_seconds(&work.since).map(|since| format!(" ({}분)", (now.secs - since.secs).max(0) / 60)).unwrap_or_default();
-    format!("{} {}{minutes}", work.target(), SessionRole::work_label(&work.role))
+/// 맡은 일 하나와 지난 시간(`T-0012 구현 (9분)`). 프로젝트의 세션이면 맡긴 task 와, 차례를 기다리는지도 적는다(`C-rate 리뷰 기다림 (2분, billing)`).
+fn work_text(records: &Records, row: &SessionRow, work: &Work, now: UtcInstant) -> String {
+    let minutes = parse_iso_seconds(&work.since).map(|since| format!("{}분", (now.secs - since.secs).max(0) / 60));
+    let task = records.work_task(row, work).filter(|_| row.project_wide()).map(str::to_string);
+    let waits = if row.now_and_waiting().1.iter().any(|waiting| waiting.message == work.message) { " 기다림" } else { "" };
+    let notes: Vec<String> = minutes.into_iter().chain(task).collect();
+    let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) };
+    format!("{} {}{waits}{notes}", work.target(), SessionRole::work_label(&work.role))
+}
+
+/// 보일 일들. 프로젝트의 세션이면 티켓이 여럿인 리뷰도 하나다.
+fn shown_works(row: &SessionRow) -> Vec<&Work> {
+    let mut works: Vec<&Work> = Vec::new();
+    for work in &row.work {
+        if !row.project_wide() || !works.iter().any(|known| (known.message, known.target()) == (work.message, work.target())) {
+            works.push(work);
+        }
+    }
+    works
 }
 
 // ── 표 ───────────────────────────────────────────────────────────────────
 
-fn table(ctx: &Ctx, rows: &[&Shown]) -> Result<Vec<String>, PmError> {
+fn table(ctx: &Ctx, records: &Records, rows: &[&Shown]) -> Result<Vec<String>, PmError> {
     let now = ctx.clock.now();
     let mut cells = vec![HEADERS.map(str::to_string)];
     for shown in rows {
         let row = shown.row;
-        let works: Vec<String> = row.work.iter().map(|work| work_text(work, now)).collect();
+        let works: Vec<String> = shown_works(row).into_iter().map(|work| work_text(records, row, work, now)).collect();
         cells.push([
             row.name.clone(),
             running_text(ctx, row)?,
@@ -261,17 +280,17 @@ fn local_iso(ctx: &Ctx, at: SystemTime) -> Result<Option<String>, EngineError> {
     Ok(Some(iso_seconds(at, ctx.clock.local_offset(at)?)))
 }
 
-fn document(ctx: &Ctx, shown: &[Shown], waiting: &[(&Lease, &Waiting)]) -> Result<JValue, PmError> {
-    let sessions = shown.iter().map(|shown| session(ctx, shown)).collect::<Result<Vec<_>, _>>()?;
+fn document(ctx: &Ctx, records: &Records, shown: &[Shown], waiting: &[(&Lease, &Waiting)]) -> Result<JValue, PmError> {
+    let sessions = shown.iter().map(|shown| session(ctx, records, shown)).collect::<Result<Vec<_>, _>>()?;
     let waiting = waiting.iter().map(|(lease, waiting)| object(vec![("slot", text(Some(&lease.slot))), ("cluster", text(Some(&waiting.cluster))), ("name", text(Some(&waiting.name))), ("since", text(Some(&waiting.since)))])).collect();
     Ok(object(vec![("schema", JValue::Int(SCHEMA)), ("sessions", JValue::Arr(sessions)), ("waiting", JValue::Arr(waiting))]))
 }
 
-fn session(ctx: &Ctx, shown: &Shown) -> Result<JValue, PmError> {
+fn session(ctx: &Ctx, records: &Records, shown: &Shown) -> Result<JValue, PmError> {
     let row = shown.row;
     let model = row.model.as_deref().or(shown.seen.as_ref().and_then(|seen| seen.model.as_deref()));
     let now = ctx.clock.now();
-    let work = |work: &Work| object(vec![("target", text(Some(work.target()))), ("role", text(Some(&work.role))), ("since", text(Some(&work.since))), ("text", JValue::Str(work_text(work, now)))]);
+    let work = |work: &Work| object(vec![("target", text(Some(work.target()))), ("role", text(Some(&work.role))), ("since", text(Some(&work.since))), ("text", JValue::Str(work_text(records, row, work, now)))]);
     let state_reason = match &shown.state {
         SessionState::Unknown(reason) => Some(reason.as_str()),
         _ => None,
@@ -296,7 +315,7 @@ fn session(ctx: &Ctx, shown: &Shown) -> Result<JValue, PmError> {
         ("unread", JValue::Int(shown.unread as i128)),
         ("last_move", text(last_move.as_deref())),
         ("moved", shown.seen.as_ref().map_or(JValue::Null, |seen| JValue::Str(moved_text(seen.at)))),
-        ("work", JValue::Arr(row.work.iter().map(work).collect())),
+        ("work", JValue::Arr(shown_works(row).into_iter().map(work).collect())),
         ("editing", JValue::Arr(shown.editing.iter().map(|(slot, path)| JValue::Str(if slot == HOME_FILES { path.clone() } else { format!("{slot}/{path}") })).collect())),
         ("attention", text(shown.attention.as_deref())),
         ("open_command", text(shown.open_command.as_deref())),

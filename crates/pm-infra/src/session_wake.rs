@@ -14,7 +14,7 @@ use crate::session_store::{mail, mails_after};
 use crate::session_watch::{watcher_present, MakeHarness, WATCH_LOG};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
-use pm_core::session_rules::{notice_cleared_by_turn, quoted_command, wake_line, Mail};
+use pm_core::session_rules::{join_command, notice_cleared_by_turn, quoted_command, wake_line, Mail};
 use pm_core::worktree_records::{OpenedBy, SessionRow};
 use std::cell::RefCell;
 use std::hash::{BuildHasher, Hasher};
@@ -328,7 +328,7 @@ fn deliver(ctx: &Ctx, row: &SessionRow, harness: &dyn SessionHarness) -> Result<
     }))
 }
 
-/// 거두고 다시 맡기는 두 명령.
+/// 거두고 다시 맡기는 두 명령. 프로젝트의 세션에는 다른 task 의 리뷰가 남아 있을 수 있어 새 대화로 바꾸는 옵션을 함께 준다.
 fn assign_again(row: &SessionRow) -> String {
     let mut targets: Vec<&str> = Vec::new();
     for work in &row.work {
@@ -337,8 +337,9 @@ fn assign_again(row: &SessionRow) -> String {
         }
     }
     let targets = if targets.is_empty() { "<티켓>".to_string() } else { targets.join(" ") };
+    let (targets, new) = if row.project_wide() { ("<묶음 이름>".to_string(), " --new") } else { (targets, "") };
     let name = &row.name;
-    format!("메시지로는 이어지지 않는다. 거둔 뒤 다시 맡긴다\n  `pm session end {name} --force`\n  `pm session assign {name} {targets} '<글>'`")
+    format!("메시지로는 이어지지 않는다. 거둔 뒤 다시 맡긴다\n  `pm session end {name} --force`\n  `pm session assign {name} {targets} '<글>'{new}`")
 }
 
 /// 턴이 실패했거나(`closed` 거짓) 닫힌 역할 세션이 메시지를 보내도 이어지지 않으면 할 일. 이어지면 None 이다.
@@ -375,7 +376,7 @@ pub fn missed_text(missed: &Missed, row: &SessionRow, open: Option<&str>) -> Str
     };
     match missed {
         Missed::PmClosed => format!("PM 세션이 닫혀 있다. 다음 `pm bootstrap --task {}` 가 보인다. 다시 보내지 않는다", row.task),
-        Missed::UserClosed => format!("{name} 세션이 닫혀 있다. 사용자가 다시 열어 `pm session join {name} --task {}` 을 실행하면 읽는다", row.task),
+        Missed::UserClosed => format!("{name} 세션이 닫혀 있다. 사용자가 다시 열어 `{}` 을 실행하면 읽는다", join_command(name, &row.task)),
         Missed::NotWaiting => format!("{name} 가 쉬는데 메시지를 기다리지 않는다. 사용자가 그 창에 아무 말이나 하면 턴이 끝날 때 다시 이어진다. 창을 닫았으면 그 대화를 다시 연 뒤에 한다"),
         Missed::Approval(what) if what.is_empty() => format!("{name} 가 허용을 기다린다. {}", opened("정한다")),
         Missed::Approval(what) => format!("{name} 가 허용을 기다린다 ({what}). {}", opened("정한다")),

@@ -262,9 +262,24 @@ pub fn round_shown(ctx: &Ctx, round: &str) -> String {
     shown(ctx, &round_path(ctx, round))
 }
 
-/// 한 task 의 세션들이 맡은 열린 일.
+/// 한 task 가 맡긴 열린 일. 프로젝트의 세션이 맡은 것도 든다.
 pub fn open_work<'r>(records: &'r Records, task: &'r str) -> impl Iterator<Item = (&'r SessionRow, &'r Work)> {
-    records.sessions.iter().filter(move |row| row.task == task).flat_map(|row| row.work.iter().map(move |work| (row, work)))
+    records.sessions.iter().flat_map(|row| row.work.iter().map(move |work| (row, work))).filter(move |(row, work)| records.work_task(row, work) == Some(task))
+}
+
+/// 리뷰마다의 대상과 맡긴 task(`C-coupon (main), C-rate (billing)`). 슬롯을 돌려주어 맡긴 task 를 모르면 대상만이다.
+pub fn review_names(records: &Records, row: &SessionRow, works: &[Work]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for work in works {
+        let name = match records.work_task(row, work) {
+            Some(task) => format!("{} ({task})", work.target()),
+            None => work.target().to_string(),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.join(", ")
 }
 
 /// 대여 기록을 읽는다(오류는 엔진 오류).
@@ -286,7 +301,8 @@ const SHORT_SHA_CHARS: usize = 7;
 /// 적는다.
 pub fn work_summary(ctx: &Ctx, records: &Records, row: &SessionRow, work: &Work) -> Result<Vec<String>, PmError> {
     let slot = work.slot.as_deref().map(|slot| format!(", 슬롯 {slot}")).unwrap_or_default();
-    let mut lines = vec![format!("  {} {}{slot}", work.target(), SessionRole::work_label(&work.role))];
+    let task = records.work_task(row, work).filter(|_| row.project_wide()).map(|task| format!(", task {task}")).unwrap_or_default();
+    let mut lines = vec![format!("  {} {}{slot}{task}", work.target(), SessionRole::work_label(&work.role))];
     if let Some(ticket) = &work.ticket {
         let hidden = if work.role == SessionRole::CodeReviewer.as_str() { hidden_rounds(ctx, row)? } else { Vec::new() };
         match TicketFacts::load(ctx, ticket)? {

@@ -1,6 +1,7 @@
 //! task, 모듈, 세션의 `#` 뒤를 바꾸기와 그 거절(AT-012).
 
 use crate::common::Run;
+use crate::session_reviewer::Two;
 use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION, TASK};
 
 fn refused(run: &Run, wanted: &str) {
@@ -81,7 +82,7 @@ fn only_modules_and_marks_can_be_renamed() {
         ("developer-order", "developer-order-hard", "난이도는 이름으로 바꾸지 않는다"),
         ("pm", "qa", "역할은 바꾸지 않는다"),
         ("developer-order", "developer-order", "지금 이름과 같다"),
-        ("code-reviewer#2", "code-reviewer#3", "code-reviewer#2 세션이 없다. 있는 세션: pm, developer-order"),
+        ("code-reviewer#2", "code-reviewer#3", "이 프로젝트 에 code-reviewer#2 세션이 없다. 있는 세션: 없음"),
     ] {
         refused(&lab.rename(&["session", "rename", old, new]), wanted);
     }
@@ -94,6 +95,39 @@ fn only_modules_and_marks_can_be_renamed() {
     let unknown = lab.pm(None, &["session", "rename", "developer-order", "developer-order#a"]).exits(1);
     assert!(unknown.contains("--task <task>"), "{unknown}");
     lab.pm(None, &["session", "rename", "developer-order", "developer-order#a", "--task", TASK]).ok();
+}
+
+/// 프로젝트에 하나인 Reviewer 는 어느 PM 이나 이름을 바꾼다. 리뷰와 기다리는 리뷰는 그대로이고, 옛 이름으로 맡겨도 하나 더 뜨지 않는다.
+#[test]
+fn renaming_the_reviewer_keeps_every_review() {
+    let two = Two::new("rename-reviewer");
+    let lab = &two.lab;
+    let (reviewer, _) = two.both();
+    // 전체 시험을 기다리는 리뷰.
+    let work = lab.row("code-reviewer").work[1].clone();
+    pm_infra::pool_store::edit_records(&lab.engine_home(), |records| {
+        records.named_mut("", "code-reviewer").unwrap().work.pop();
+        let lease = records.leases.iter_mut().find(|lease| Some(&lease.slot) == work.slot.as_ref()).unwrap();
+        lease.waiting = Some(pm_core::worktree_records::Waiting { cluster: "C-rate".into(), name: "code-reviewer".into(), text: "환율을 본다".into(), harness: None, model: None, new: false, since: "2026-12-01T00:00:00+00:00".into() });
+        Ok(())
+    })
+    .unwrap();
+    let done = lab.rename(&["session", "rename", "code-reviewer", "code-reviewer#2"]);
+    assert_eq!(done.code, 0, "{done:?}");
+    let records = lab.records();
+    let row = records.named("billing", "code-reviewer#2").unwrap();
+    assert_eq!((row.session.as_str(), row.task.as_str(), row.formerly.as_slice(), row.work.len()), (reviewer.as_str(), "", &["code-reviewer".to_string()][..], 1));
+    let waiting = records.leases.iter().find_map(|lease| lease.waiting.as_ref()).unwrap();
+    assert_eq!((waiting.name.as_str(), waiting.text.as_str()), ("code-reviewer#2", "환율을 본다"));
+    assert!(records.named("", "code-reviewer").is_none());
+    // 옛 이름으로 부르면 새 이름을 알려 주고 하나 더 띄우지 않는다.
+    let launches = lab.launches().len();
+    for command in ["pm session send code-reviewer '이어서 본다'", "pm session assign code-reviewer C-coupon '이어서 본다'"] {
+        let told = lab.shell(PM_SESSION, command).exits(1);
+        assert!(told.contains("code-reviewer#2"), "{told}");
+    }
+    assert_eq!(lab.launches().len(), launches);
+    assert_eq!(lab.records().sessions.iter().filter(|row| row.name.starts_with("code-reviewer")).count(), 1);
 }
 
 /// 다른 PC 가 바꾼 모듈을 받은 뒤의 첫 맡기기가 이 PC 의 세션 이름과 설정을 맞춘다.
