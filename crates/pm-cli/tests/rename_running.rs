@@ -1,7 +1,9 @@
 //! 도는 일이 있는 홈에서 이름과 번호를 바꾼 뒤의 한 바퀴와, 도는 제출과의 차례(AT-013).
 
 use crate::common::Run;
-use crate::session_support::{with_lessons, SessionLab, CLUSTER, PM_SESSION, SLOT, TASK};
+#[cfg(unix)]
+use crate::session_support::SLOT;
+use crate::session_support::{with_lessons, SessionLab, CLUSTER, PM_SESSION, TASK};
 use std::process::Child;
 
 fn finish(child: Child) -> Run {
