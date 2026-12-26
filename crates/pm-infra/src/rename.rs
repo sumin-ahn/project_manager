@@ -17,7 +17,7 @@ use crate::lease_store::user_name;
 use crate::manifest_store::read_manifest;
 use crate::out::Out;
 use crate::paths::{
-    areas_file, assign_lock_file, display, leases_file, mail_file, names_lock_file, record_marker_file, rel_to_repo, slot_path, task_dir, task_todo_file, tasks_dir,
+    areas_file, assign_lock_file, display, leases_file, mail_file, names_lock_file, record_marker_file, rel_to_repo, resolve_lenient, slot_path, task_dir, task_todo_file, tasks_dir,
     tickets_dir, wiki_dir,
 };
 use crate::pool_store::{edit_records, read_records, read_records_raw, records_from, records_text, with_lease_lock, Records};
@@ -70,6 +70,8 @@ pub(crate) struct Here {
     pub module: Option<[(String, String); 2]>,
     /// git 이 무시하는 PM 홈 문서(홈 기준 상대 경로, `/` 구분).
     pub docs: Vec<String>,
+    /// 밀거나 맞바꾼 뒤의 (번호, 그 티켓). 대여 기록의 `numbers` 에 적는다.
+    pub numbers: Vec<(String, String)>,
 }
 
 fn pair((old, new): &(String, String)) -> JValue {
@@ -98,6 +100,7 @@ impl Here {
             ("task".to_string(), self.task.as_ref().map_or(JValue::Null, pair)),
             ("module".to_string(), self.module.as_ref().map_or(JValue::Null, |module| pairs(module))),
             ("docs".to_string(), JValue::Arr(self.docs.iter().cloned().map(JValue::Str).collect())),
+            ("numbers".to_string(), pairs(&self.numbers)),
         ])
     }
 
@@ -123,6 +126,7 @@ impl Here {
                 module => Some(read_list(Some(module), read_pair)?.try_into().ok()?),
             },
             docs: read_list(value.get("docs"), |doc| doc.as_str().map(str::to_string))?,
+            numbers: read_list(value.get("numbers"), read_pair)?,
         })
     }
 
@@ -132,6 +136,8 @@ impl Here {
 
     /// 대여 기록의 칸에 접두, task, 모듈의 이름을 고친다. 이미 고친 기록이면 그대로다.
     fn change_records(&self, records: &mut Records) {
+        records.numbers.retain(|(id, _)| !self.ids.iter().any(|(old, new)| old == id || new == id));
+        records.numbers.extend(self.numbers.iter().cloned());
         for task in &mut records.tasks {
             if let Some((_, new)) = self.prefixes.iter().find(|(old, _)| fold_key(task.prefix.as_deref()) == fold_key(Some(old))) {
                 task.prefix.clone_from(new);
@@ -323,10 +329,13 @@ fn move_folder(from: &Path, to: &Path) -> Result<bool, PmError> {
         return Ok(true);
     }
     let identity = |path: &Path| file_identity_nofollow(path).map_err(|error| io_error(error, path));
-    // 대소문자만 다른 이름은 옛 폴더 자신이다.
-    let fresh = !is_dir(to).map_err(fs_error)? || identity(from)? == identity(to)?;
-    if fresh && std::fs::rename(from, to).is_ok() {
-        return Ok(true);
+    if !is_dir(to).map_err(fs_error)? {
+        if std::fs::rename(from, to).is_ok() {
+            return Ok(true);
+        }
+    } else if identity(from)? == identity(to)? {
+        // 대소문자만 다른 이름은 옛 폴더 자신이다. 안의 것을 옮기면 자신을 지운다.
+        return Ok(std::fs::rename(from, to).is_ok());
     }
     std::fs::create_dir_all(to).map_err(|error| io_error(error, to))?;
     let mut left = false;
@@ -415,9 +424,10 @@ pub struct Renumber {
     pub approval: Option<String>,
 }
 
-/// 무엇을 바꿀지 정한 결과. `Stop` 은 까닭을 낸 뒤의 종료 코드다.
+/// 무엇을 바꿀지 정한 결과. `Nothing` 은 바꿀 것이 없는 까닭이고, `Stop` 은 까닭을 낸 뒤의 종료 코드다.
 pub enum Decided {
     Go(Change),
+    Nothing(String),
     Stop(Exit),
 }
 
@@ -457,6 +467,8 @@ pub struct Summary {
     pub notes: Vec<String>,
     /// 공유 기록은 이미 바뀌어 있다. 값은 이 PC 의 기록에 맞출 것이 있는가이다.
     already: Option<bool>,
+    /// 바꿀 것이 없는 까닭.
+    nothing: Option<String>,
     /// 다른 이름의 일부라 둔 번호.
     left: Places,
     /// 올릴 수 없는 PM 홈 문서. 이 PC 의 몫이 고친다.
@@ -475,15 +487,26 @@ fn shown_pairs(pairs: &[(String, String)], limit: usize) -> String {
 }
 
 impl Summary {
+    fn unchanged(why: String) -> Summary {
+        Summary { nothing: Some(why), ..Summary::default() }
+    }
+
     pub fn lines(&self, done: bool, command: &str) -> Vec<String> {
+        if let Some(why) = &self.nothing {
+            return vec![why.clone()];
+        }
         if let Some(local) = self.already {
-            let olds = self.changes.iter().map(|(old, new)| format!("{old} 는 이미 {new} 로 바뀌었다"));
+            let olds: Vec<String> = if self.changes.len() > SHOWN_PAIRS {
+                vec![format!("이미 바뀌었다: {}", shown_pairs(&self.changes, SHOWN_PAIRS))]
+            } else {
+                self.changes.iter().map(|(old, new)| format!("{old} 는 이미 {new} 로 바뀌었다")).collect()
+            };
             let rest = match (local, done) {
                 (true, true) => "이 PC 의 기록을 맞췄다",
                 (true, false) => "이 PC 의 기록만 맞춘다",
                 (false, _) => "바꿀 것이 없다",
             };
-            return olds.chain([rest.to_string()]).chain(self.notes.iter().cloned()).collect();
+            return olds.into_iter().chain([rest.to_string()]).chain(self.notes.iter().cloned()).collect();
         }
         let mut lines = vec![if done { "바꾼 것" } else { "바꿀 것" }.to_string()];
         let mut line = |text: String| lines.push(format!("  {text}"));
@@ -604,7 +627,21 @@ fn home_documents(ctx: &Ctx) -> Result<Vec<PathBuf>, PmError> {
         found.extend(output.stdout.split('\0').filter(|name| !name.is_empty()).map(|name| home.root.join(name)));
     }
     found.retain(|path| has_markdown_name(path) && !path.starts_with(&tickets) && *path != dashboard && !shipped.iter().any(|entry| path.starts_with(entry)));
-    Ok(found)
+    // 목록의 다른 파일을 가리키는 링크는 그 파일로 고쳐진다.
+    let (mut files, mut links) = (Vec::new(), Vec::new());
+    for path in found {
+        let linked = std::fs::symlink_metadata(&path).map_err(|error| io_error(error, &path))?.file_type().is_symlink();
+        if linked { links.push(path) } else { files.push(path) }
+    }
+    if !links.is_empty() {
+        let real = files.iter().map(|path| resolve_lenient(path)).collect::<Result<BTreeSet<PathBuf>, EngineError>>()?;
+        for path in links {
+            if !real.contains(&resolve_lenient(&path)?) {
+                files.push(path);
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// 고칠 문서의 글. 링크는 바뀔 때만 멈춘다.
@@ -711,6 +748,57 @@ fn refuse_occupied(home: &Home, moves: &[(PathBuf, PathBuf)]) -> Result<(), PmEr
     Ok(())
 }
 
+/// 확장자를 뺀 티켓 파일의 이름.
+fn stem(ticket: &ScannedTicket) -> String {
+    ticket.path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// 번호를 바꿔도 그대로인 것으로 가리킨 티켓. 만든 때와, 파일 이름에서 번호를 뺀 나머지다.
+fn lasting(ticket: &ScannedTicket) -> String {
+    let name = stem(ticket);
+    let id = ticket_id_from_filename(&format!("{name}.md")).unwrap_or_default();
+    format!("{} {}", ticket.ticket.created, &name[id.len()..])
+}
+
+/// 새 번호가 이 묶음의 옛 번호이기도 한가(밀기, 맞바꾸기).
+fn overlaps(ids: &IdMap) -> bool {
+    ids.iter().any(|(_, new)| ids.iter().any(|(old, _)| old == new))
+}
+
+/// 공유 기록이 적은 대로 이미 바뀌었는가.
+enum Shared {
+    NotYet,
+    /// 이 PC 의 기록은 맞추어야 할 수 있다. 값은 맞춘 뒤 `numbers` 에 적을 것이다.
+    Moved(Vec<(String, String)>),
+    /// 이 PC 도 따라갔다.
+    Followed,
+}
+
+/// 끊긴 뒤 다시 부른 경우와, 다른 PC 가 바꾼 것을 이 PC 에서 맞추는 경우를 가른다. 밀거나 맞바꾼 번호는 글만 보고는 옛것인지 새것인지 알 수
+/// 없어 대여 기록의 `numbers` 를 본다. 이 PC 도 따라간 맞바꾸기를 다시 부르면 되돌리는 것이다.
+fn shared(records: &Records, scanned: &[ScannedTicket], ids: &IdMap) -> Shared {
+    let find = |id: &str| scanned.iter().find(|ticket| ticket.ticket.id == id);
+    let moved: Option<Vec<&ScannedTicket>> = ids.iter().map(|(old, new)| find(new).filter(|ticket| ticket.formerly.contains(old))).collect();
+    let live = ids.iter().filter(|(old, _)| find(old).is_some()).count();
+    match moved.filter(|moved| !moved.is_empty()) {
+        None => Shared::NotYet,
+        Some(_) if !overlaps(ids) => if live == 0 { Shared::Moved(Vec::new()) } else { Shared::NotYet },
+        Some(moved) => {
+            let numbers: Vec<(String, String)> = ids.iter().zip(moved).map(|((_, new), ticket)| (new.clone(), lasting(ticket))).collect();
+            match (numbers.iter().all(|number| records.numbers.contains(number)), live == ids.len()) {
+                (false, _) => Shared::Moved(numbers),
+                (true, false) => Shared::Followed,
+                (true, true) => Shared::NotYet,
+            }
+        }
+    }
+}
+
+/// 공유 기록이 이미 이렇게 바뀌어, 부르면 이 PC 의 기록만 맞추는가.
+pub fn already_moved(ctx: &Ctx, scanned: &[ScannedTicket], ids: &IdMap) -> Result<bool, PmError> {
+    Ok(!matches!(shared(&records_now(ctx)?, scanned, ids), Shared::NotYet))
+}
+
 fn plan_numbers(ctx: &Ctx, change: &Renumber, edits: &mut Edits) -> Result<Summary, PmError> {
     let home = &ctx.home;
     let ids = &change.ids;
@@ -720,24 +808,30 @@ fn plan_numbers(ctx: &Ctx, change: &Renumber, edits: &mut Edits) -> Result<Summa
         by_id.entry(&ticket.ticket.id).or_default().push(ticket);
     }
     let one = |id: &str| by_id.get(id).map(Vec::as_slice).unwrap_or_default();
-    let stem = |ticket: &ScannedTicket| ticket.path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    // 끊긴 뒤 다시 부른 경우와, 다른 PC 가 바꾼 것을 이 PC 에서 맞추는 경우다.
-    let already = !ids.is_empty() && ids.iter().all(|(old, new)| one(old).is_empty() && one(new).iter().any(|ticket| ticket.formerly.contains(old)));
+    let records = records_now(ctx)?;
     let mut summary = Summary { changes: if ids.is_empty() { prefix_pairs(&change.prefixes) } else { ids.clone() }, approval: change.approval.clone(), ..Summary::default() };
     let documents = home_documents(ctx)?;
     summary.ignored = Edits::in_repo(&home.root).ignored(ctx.git, &documents)?;
     let mut here = Here { ids: ids.clone(), prefixes: change.prefixes.clone(), ..Here::default() };
     here.docs = summary.ignored.iter().map(|path| rel_to_repo(home, path).replace('\\', "/")).collect();
-    if already {
-        for (old, new) in ids {
-            here.stems.extend(one(new).iter().filter_map(|ticket| Some((old.clone(), format!("{old}{}", stem(ticket).strip_prefix(new)?)))));
+    match shared(&records, &scanned, ids) {
+        Shared::NotYet => {}
+        Shared::Followed => {
+            summary.already = Some(false);
+            return Ok(summary);
         }
-        let local = !here_files(home, &here)?.is_empty();
-        summary.already = Some(local);
-        if local {
-            edits.rename_here(shown_pairs(ids, SAID_PAIRS), here);
+        Shared::Moved(numbers) => {
+            here.numbers = numbers;
+            for (old, new) in ids {
+                here.stems.extend(one(new).iter().filter_map(|ticket| Some((old.clone(), format!("{old}{}", stem(ticket).strip_prefix(new)?)))));
+            }
+            let local = !here_files(home, &here)?.is_empty();
+            summary.already = Some(local);
+            if local {
+                edits.rename_here(shown_pairs(ids, SAID_PAIRS), here);
+            }
+            return Ok(summary);
         }
-        return Ok(summary);
     }
     let mut tickets = Vec::new();
     for (old, _) in ids {
@@ -750,18 +844,19 @@ fn plan_numbers(ctx: &Ctx, change: &Renumber, edits: &mut Edits) -> Result<Summa
             }
         }
     }
-    let records = records_now(ctx)?;
     refuse_held_by_others(ctx, &records, &tickets)?;
     refuse_taken_numbers(ids, &scanned)?;
     let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut renamed: HashMap<&Path, (&ScannedTicket, &str)> = HashMap::new();
+    // 지난 번호 하나는 그 번호를 마지막에 쓴 티켓에만 남긴다. 이번에 비는 번호를 앞서 가졌던 티켓에서는 뺀다.
+    let left_behind = |ticket: &ScannedTicket| -> Vec<String> { ticket.formerly.iter().filter(|id| !ids.iter().any(|(old, _)| old == *id)).cloned().collect() };
+    let mut former: HashMap<&Path, Vec<String>> = scanned.iter().map(|ticket| (ticket, left_behind(ticket))).filter(|(ticket, left)| *left != ticket.formerly).map(|(ticket, left)| (ticket.path.as_path(), left)).collect();
     for (ticket, (old, new)) in tickets.iter().zip(ids) {
         let name = stem(ticket);
         // 파일 이름과 머리말의 번호가 다르면 이름은 파일 이름의 번호에서 바꾼다.
         let written = if name.starts_with(old.as_str()) { old.clone() } else { ticket_id_from_filename(&format!("{name}.md")).unwrap_or_default() };
         let to = ticket.path.with_file_name(format!("{new}{}.md", &name[written.len()..]));
         here.stems.push((old.clone(), name));
-        renamed.insert(&ticket.path, (ticket, new));
+        former.insert(&ticket.path, with_former(&left_behind(ticket), old, new));
         moves.push((ticket.path.clone(), to));
         for (from, to) in [
             (rounds_dir(home, old)?, rounds_dir(home, new)?),
@@ -772,6 +867,9 @@ fn plan_numbers(ctx: &Ctx, change: &Renumber, edits: &mut Edits) -> Result<Summa
                 moves.push((from, to));
             }
         }
+    }
+    if overlaps(ids) {
+        here.numbers = tickets.iter().zip(ids).map(|(ticket, (_, new))| (new.clone(), lasting(ticket))).collect();
     }
     refuse_occupied(home, &moves)?;
     here_files(home, &here)?;
@@ -805,8 +903,9 @@ fn plan_numbers(ctx: &Ctx, change: &Renumber, edits: &mut Edits) -> Result<Summa
         let text = document_text(edits, &path)?;
         let mut places = Places::default();
         let mut new = words.document(&text, &mut places);
-        if let Some((ticket, id)) = renamed.get(path.as_path()) {
-            new = set_former(&new, &with_former(&ticket.formerly, &ticket.ticket.id, id));
+        if let Some(names) = former.get(path.as_path()) {
+            new = set_former(&new, names);
+            places.changed += usize::from(to.is_none());
         }
         count(&mut summary.left, &places);
         if to.is_none() && places.changed == 0 {
@@ -837,12 +936,7 @@ fn plan_numbers(ctx: &Ctx, change: &Renumber, edits: &mut Edits) -> Result<Summa
     summary.kept.push(KEPT_COMMITS.to_string());
     edits.rename_here(shown_pairs(&summary.changes, SAID_PAIRS), here);
     if !ids.is_empty() && has_remote(ctx)? {
-        let swapped = ids.iter().any(|(_, new)| ids.iter().any(|(old, _)| old == new));
-        summary.kept.push(if swapped {
-            "다른 PC 의 .local. 그 PC 에서 이 번호로 일하는 세션은 이어지지 않는다".to_string()
-        } else {
-            "다른 PC 의 .local. 그 PC 에 이 번호로 일하는 세션이 있으면 같은 명령을 한 번 부른다".to_string()
-        });
+        summary.kept.push("다른 PC 의 .local. 그 PC 에 이 번호로 일하는 세션이 있으면 같은 명령을 한 번 부른다".to_string());
     }
     Ok(summary)
 }
@@ -1166,6 +1260,7 @@ fn joined(mut board: Summary, home: Summary) -> Summary {
 pub fn preview(ctx: &Ctx, request: &Request) -> Result<Result<Summary, Exit>, PmError> {
     let change = match (request.decide)(ctx)? {
         Decided::Go(change) => change,
+        Decided::Nothing(why) => return Ok(Ok(Summary::unchanged(why))),
         Decided::Stop(exit) => return Ok(Err(exit)),
     };
     let mut home = Edits::in_repo(&ctx.home.root);
@@ -1197,26 +1292,30 @@ fn board_repository(ctx: &Ctx) -> Result<PathBuf, PmError> {
 pub fn rename(ctx: &Ctx, request: &Request, interrupted: &dyn Fn() -> bool) -> Result<Result<Summary, Exit>, PmError> {
     loop {
         let mut said = Lines::default();
-        let slots = match hold_lines(ctx, &mut said, |ctx| (request.decide)(ctx))? {
+        let decided = hold_lines(ctx, &mut said, |ctx| (request.decide)(ctx));
+        if !matches!(decided, Ok(Decided::Go(_))) {
+            say_lines(ctx, said);
+        }
+        let slots = match decided? {
             Decided::Go(change) => slots_of(ctx, &change)?,
-            Decided::Stop(exit) => {
-                say_lines(ctx, said);
-                return Ok(Err(exit));
-            }
+            Decided::Nothing(why) => return Ok(Ok(Summary::unchanged(why))),
+            Decided::Stop(exit) => return Ok(Err(exit)),
         };
         let Some(_held) = hold_names(ctx, &slots, interrupted)? else { return Ok(Err(Exit::Interrupted)) };
         if let Some(said) = resume_rename(ctx, true)? {
             return Err(renamed_first(&said));
         }
-        if let Some(done) = rename_held(ctx, request, &slots)? {
-            return Ok(done);
+        let mut said = Lines::default();
+        let done = rename_held(ctx, request, &slots, &mut said).transpose();
+        if let Some(done) = done {
+            say_lines(ctx, said);
+            return done;
         }
     }
 }
 
-/// 잠금을 쥔 뒤의 일. 기다리는 사이 바꿀 슬롯이 늘었으면 None 이다.
-fn rename_held(ctx: &Ctx, request: &Request, slots: &Slots) -> Result<Option<Result<Summary, Exit>>, PmError> {
-    let mut said = Lines::default();
+/// 잠금을 쥔 뒤의 일. 기다리는 사이 바꿀 슬롯이 늘었으면 None 이다. 마지막으로 정하며 낸 줄은 `said` 에 모은다.
+fn rename_held(ctx: &Ctx, request: &Request, slots: &Slots, said: &mut Lines) -> Result<Option<Result<Summary, Exit>>, PmError> {
     let more = Cell::new(false);
     let decide = |ctx: &Ctx| -> Result<Decided, PmError> {
         let decided = (request.decide)(ctx)?;
@@ -1228,9 +1327,10 @@ fn rename_held(ctx: &Ctx, request: &Request, slots: &Slots) -> Result<Option<Res
         }
         Ok(decided)
     };
-    let first = hold_lines(ctx, &mut said, &decide)?;
+    let first = hold_lines(ctx, said, &decide)?;
     let result = match &first {
         Decided::Stop(exit) => Err(*exit),
+        Decided::Nothing(why) => Ok(Summary::unchanged(why.clone())),
         Decided::Go(Change::Mark { task, old, new }) => Ok(edit_records(&ctx.home, |records| mark(records, task, old, new))?),
         Decided::Go(Change::Task { old, new }) => recorded(push_record(ctx, Place::Board, &mut |edits| {
             let done = plan_task(ctx, old, new, edits)?;
@@ -1250,10 +1350,15 @@ fn rename_held(ctx: &Ctx, request: &Request, slots: &Slots) -> Result<Option<Res
         Decided::Go(Change::Tickets(_)) => {
             let mut home_part = Summary::default();
             let mut change = Renumber::default();
+            let mut nothing = None;
             let mut board_plan = |edits: &mut Edits| {
-                match hold_lines(ctx, &mut said, &decide)? {
+                match hold_lines(ctx, said, &decide)? {
                     Decided::Go(Change::Tickets(now)) => change = now,
                     Decided::Go(_) => unreachable!("같은 명령은 같은 것을 바꾼다"),
+                    Decided::Nothing(why) => {
+                        nothing = Some(why);
+                        return Ok(Planned::Stop(Exit::Success));
+                    }
                     Decided::Stop(exit) => return Ok(Planned::Stop(exit)),
                 }
                 let done = plan_numbers(ctx, &change, edits)?;
@@ -1268,13 +1373,10 @@ fn rename_held(ctx: &Ctx, request: &Request, slots: &Slots) -> Result<Option<Res
                 Recorded { done: joined(board, home_part), commit, pushed, note }
             })
             .map(with_note)
+            .or_else(|exit| nothing.map(Summary::unchanged).ok_or(exit))
         }
     };
-    if more.get() {
-        return Ok(None);
-    }
-    say_lines(ctx, said);
-    Ok(Some(result))
+    Ok((!more.get()).then_some(result))
 }
 
 fn message(changes: &[(String, String)]) -> String {
@@ -1293,7 +1395,7 @@ fn with_note(recorded: Recorded<Summary>) -> Summary {
 
 // ── 도는 제출, 종결, 인계와의 차례 ──────────────────────────────────────────
 
-/// 이름 잠금을 쥘 슬롯. None 은 슬롯이 없는 일(설계, 조사, 문서)이다.
+/// 이름 잠금을 쥘 슬롯. None 은 슬롯이 없는 일(설계, 조사, 문서의 제출과 board 나 task 를 고치는 명령)이다.
 pub type Slots = BTreeSet<Option<String>>;
 
 /// 다시 보는 간격.
@@ -1303,7 +1405,8 @@ const NAMES_POLL: Duration = Duration::from_millis(200);
 fn slots_of(ctx: &Ctx, change: &Change) -> Result<Slots, PmError> {
     let home = &ctx.home;
     let records = records_now(ctx)?;
-    let mut slots = Slots::new();
+    // board 와 task 를 고치는 명령이 함께 쥐는 잠금은 언제나 쥔다.
+    let mut slots = Slots::from([None]);
     let mut works = |pick: &dyn Fn(&SessionRow, &Work) -> bool| {
         slots.extend(records.sessions.iter().flat_map(|row| row.work.iter().filter(move |work| pick(row, work))).map(|work| work.slot.clone()));
     };
@@ -1326,7 +1429,6 @@ fn slots_of(ctx: &Ctx, change: &Change) -> Result<Slots, PmError> {
         Change::Task { old, .. } => {
             works(&|row, _| row.task == *old);
             slots.extend(records.leases.iter().filter(|lease| lease.session == *old).map(|lease| Some(lease.slot.clone())));
-            slots.insert(None);
         }
         Change::Module { old, new } => {
             works(&|row, work| moved_session(&row.name, old, new).is_some() || work.module.as_ref() == Some(old) || work.doc.as_deref().is_some_and(|doc| page_name(doc) == old));
@@ -1346,7 +1448,7 @@ fn hold_names(ctx: &Ctx, slots: &Slots, interrupted: &dyn Fn() -> bool) -> Resul
         let mut held = Vec::new();
         let mut busy = None;
         let locks = [(assign_lock_file(&ctx.home), "일을 맡기는 명령이".to_string())].into_iter().chain(slots.iter().map(|slot| {
-            let who = slot.as_ref().map_or("설계, 조사, 문서의 제출이".to_string(), |slot| format!("{slot} 의 제출이나 종결이"));
+            let who = slot.as_ref().map_or("board 나 task 를 고치는 명령, 설계, 조사, 문서의 제출이".to_string(), |slot| format!("{slot} 의 제출이나 종결이"));
             (names_lock_file(&ctx.home, slot.as_deref()), who)
         }));
         for (path, who) in locks {
@@ -1393,5 +1495,64 @@ pub fn share_names(ctx: &Ctx, slots: &Slots, interrupted: &dyn Fn() -> bool) -> 
     match resume_rename(ctx, true)? {
         Some(said) => Err(renamed_first(&said)),
         None => Ok(Some(held)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tempdir::TempDir;
+
+    const TODO: &str = "{\"next_id\": 1, \"todos\": []}\n";
+
+    #[cfg(unix)]
+    fn folder(tmp: &TempDir) -> PathBuf {
+        let folder = tmp.path().join("tasks").join("Shop");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(TODO_FILE), TODO).unwrap();
+        std::fs::write(folder.join("notes.md"), "메모\n").unwrap();
+        folder
+    }
+
+    /// 새 이름이 옛 폴더 자신인데 옮기지 못하면 안의 것을 그대로 두고 알린다. 끝에 `.` 을 붙인 경로는 옮기기가 거절된다.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_is_itself_the_new_name_is_never_emptied() {
+        let tmp = TempDir::new();
+        let from = folder(&tmp);
+        assert!(!move_folder(&from, &from.join(".")).unwrap());
+        assert_eq!(std::fs::read_to_string(from.join(TODO_FILE)).unwrap(), TODO);
+        assert_eq!(std::fs::read_to_string(from.join("notes.md")).unwrap(), "메모\n");
+    }
+
+    /// 다른 프로그램이 파일을 연 task 폴더. 대소문자만 바꾸면 아무것도 잃지 않고, 다른 이름이면 연 파일만 옛 자리에 남는다. 둘 다 알린다.
+    #[cfg(windows)]
+    #[test]
+    fn a_task_folder_with_an_open_file_keeps_its_files() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const READ_AND_WRITE: u32 = 0x1 | 0x2;
+        for (new, left) in [("shop", "Shop"), ("coupon", "Shop")] {
+            let tmp = TempDir::new();
+            std::fs::create_dir_all(tmp.path().join(".project_manager")).unwrap();
+            let home = crate::paths::home_at(tmp.path(), None, None).unwrap();
+            let from = task_dir(&home, "Shop");
+            std::fs::create_dir_all(&from).unwrap();
+            std::fs::write(from.join(TODO_FILE), TODO).unwrap();
+            std::fs::write(from.join("notes.md"), "메모\n").unwrap();
+            // 지우기와 옮기기를 허락하지 않고 연다.
+            let open = std::fs::OpenOptions::new().read(true).share_mode(READ_AND_WRITE).open(from.join("notes.md")).unwrap();
+            let marker = record_marker_file(&home, true);
+            std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+            let here = Here { task: Some(("Shop".to_string(), new.to_string())), ..Here::default() };
+            let told = apply_here(&home, &marker, "이름", &here).unwrap();
+            assert!(told.len() == 1 && told[0].contains("남은 파일을 옮기지 못했다"), "{new}: {told:?}");
+            assert_eq!(std::fs::read_to_string(task_todo_file(&home, new)).unwrap(), TODO, "{new}");
+            assert_eq!(std::fs::read_to_string(task_dir(&home, left).join("notes.md")).unwrap(), "메모\n", "{new}");
+            drop(open);
+            // 닫은 뒤 다시 부르면 마저 옮긴다.
+            assert!(apply_here(&home, &marker, "이름", &here).unwrap().is_empty(), "{new}");
+            assert_eq!(std::fs::read_to_string(task_dir(&home, new).join("notes.md")).unwrap(), "메모\n", "{new}");
+            assert_eq!(std::fs::read_to_string(task_todo_file(&home, new)).unwrap(), TODO, "{new}");
+        }
     }
 }

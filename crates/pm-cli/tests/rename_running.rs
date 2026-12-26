@@ -1,7 +1,7 @@
 //! 도는 일이 있는 홈에서 이름과 번호를 바꾼 뒤의 한 바퀴와, 도는 제출과의 차례(AT-013).
 
 use crate::common::Run;
-use crate::session_support::{SessionLab, CLUSTER, PM_SESSION, SLOT, TASK};
+use crate::session_support::{with_lessons, SessionLab, CLUSTER, PM_SESSION, SLOT, TASK};
 use std::process::Child;
 
 fn finish(child: Child) -> Run {
@@ -100,7 +100,7 @@ fn renumbering_waits_for_a_running_submission() {
     lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
     lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
     let (began, go) = (lab.slots.tmp.0.join("began"), lab.slots.tmp.0.join("go"));
-    lab.git_hook("pre-commit", &format!(": > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.02; done\n", began.display(), go.display()));
+    lab.git_hook("pre-commit", &format!(": > '{0}'\nwhile [ -e '{0}' ] && [ ! -e '{1}' ]; do sleep 0.02; done\n", began.display(), go.display()));
     let submit = lab.spawn_pm(&developer, &["session", "submit"]);
     lab.until("제출의 커밋", || began.exists());
 
@@ -171,4 +171,92 @@ fn submit_finish_and_handoff_wait_for_a_rename() {
     }
     drop(held);
     assert_eq!(lab.row("developer").work.len(), 1);
+}
+
+/// 이름을 바꾸는 동안 부른 board 와 task 의 쓰는 명령은 돌지 않는다. 번호나 task 의 이름이 그사이 다른 것을 가리킨다.
+#[cfg(unix)]
+#[test]
+fn board_writes_called_during_a_rename_do_not_run() {
+    for (tag, rename, other) in [
+        ("swap-tier", &["board", "reid", "T-0001=T-0002", "T-0002=T-0001"][..], &["board", "tier", "T-0001", "hard"][..]),
+        ("task-claim", &["config", "task", "rename", TASK, "coupon"], &["board", "claim", "T-0003", "--task", TASK]),
+        ("task-todo", &["config", "task", "rename", TASK, "coupon"], &["config", "task", "todo", "add", TASK, "할 일"]),
+    ] {
+        let lab = SessionLab::new(&format!("rename-{tag}"));
+        let open = std::fs::read_to_string(lab.board().join("tickets/claimed/T-0002-x.md")).unwrap().replace("T-0002", "T-0003").replace("cluster: C-coupon\n", "");
+        let open = open.replace("status: claimed", "status: open").replace("claimed_by: t@t/main", "claimed_by: null").replace("claimed_at: '2026-12-01T00:00:00+00:00'", "claimed_at: null");
+        crate::session_support::write(&lab.board().join("tickets/open/T-0003-x.md"), &open);
+        lab.commit_board("셋째");
+        lab.add_remote();
+        lab.open_pm();
+        let (began, go) = (lab.slots.tmp.0.join("began"), lab.slots.tmp.0.join("go"));
+        let script = format!("#!/bin/sh\n: > '{0}'\nwhile [ -e '{0}' ] && [ ! -e '{1}' ]; do sleep 0.02; done\n", began.display(), go.display());
+        crate::common::fake_exec::write_executable(&lab.board_remote().join("hooks/pre-receive"), script);
+        let first = lab.spawn_pm(PM_SESSION, rename);
+        lab.until("올리기", || began.exists());
+        let mut second = lab.spawn_pm(PM_SESSION, other);
+        assert_eq!(wait_line(&mut second), "이름을 바꾸는 명령이 끝나기를 기다린다", "{tag}");
+        std::fs::write(&go, "").unwrap();
+        ok(finish(first));
+        let stopped = finish(second);
+        assert!(stopped.code == 1 && stopped.err.contains("이름을 바꾸는 명령이 돌았다. 지금 이름으로 다시 부른다"), "{tag}: {stopped:?}");
+        assert!(lab.slots.git(&lab.board(), &["log", "-1", "--format=%s"]).starts_with("이름 바꾸기 "), "{tag}");
+        for id in ["T-0001", "T-0002"] {
+            let text = std::fs::read_to_string(lab.board().join(format!("tickets/claimed/{id}-x.md"))).unwrap();
+            assert!(!text.contains("tier: hard"), "{tag} {id}");
+        }
+        assert!(lab.board().join("tickets/open/T-0003-x.md").is_file(), "{tag}");
+        assert!(!lab.home.join(".project_manager/.local/tasks/coupon/todo.json").exists(), "{tag}");
+    }
+}
+
+/// 이름 바꾸기가 돌지 않으면 board 와 task 의 쓰는 명령은 서로 기다리지 않는다. 읽는 명령은 언제나 돈다.
+#[test]
+fn board_writes_share_the_name_lock() {
+    let lab = SessionLab::new("rename-shared");
+    lab.open_pm();
+    let lock = pm_infra::paths::names_lock_file(&lab.engine_home(), None);
+    let held = pm_infra::fs::hold_now(&lock, true).unwrap().unwrap();
+    lab.pm(Some(PM_SESSION), &["board", "tier", "T-0001", "hard"]).ok();
+    lab.pm(Some(PM_SESSION), &["config", "task", "todo", "add", TASK, "할 일"]).ok();
+    drop(held);
+    let held = std::cell::RefCell::new(None);
+    lab.until("이름 잠금", || {
+        *held.borrow_mut() = pm_infra::fs::hold_now(&lock, false).unwrap();
+        held.borrow().is_some()
+    });
+    lab.pm(Some(PM_SESSION), &["board", "show", "T-0001"]).ok();
+    drop(held);
+}
+
+/// 제출한 세션의 모듈 이름을 바꿔도, 고칠 일은 많이 찬 그 대화가 이어 간다.
+#[test]
+fn a_fix_goes_to_the_session_that_submitted_under_its_old_name() {
+    let lab = SessionLab::new("rename-fix");
+    lab.module("order", &["a/**"], &[], "git --version");
+    lab.open_pm();
+    let developer = lab.assigned("developer-order", "T-0001");
+    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
+    lab.shell(&developer, "pm session submit").ok();
+    crate::session_support::write(&pm_infra::paths::session_seen_file(&lab.engine_home(), &developer), "{\"pct\": 95, \"model\": null, \"permission\": null}");
+    ok(lab.rename(&["session", "rename", "developer-order", "developer-sales"]));
+    let before = lab.launches().len();
+    lab.pm(Some(PM_SESSION), &["session", "assign", "developer-sales", "T-0001", "고친다"]).ok();
+    assert_eq!((lab.launches().len(), lab.row("developer-sales").session.as_str()), (before, developer.as_str()));
+}
+
+/// 묶음을 닫으며 맡긴 배운 점은, 이름을 바꾼 뒤 다시 닫아도 또 맡기지 않는다.
+#[test]
+fn lessons_are_not_handed_twice_after_a_rename() {
+    let (lab, _) = with_lessons("rename-lessons");
+    let finish = || lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", TASK]).ok();
+    assert!(finish().contains("배운 점 반영을 맡김: developer-order ←"));
+    let mails = lab.mails().len();
+    ok(lab.rename(&["session", "rename", "developer-order", "developer-sales"]));
+    finish();
+    assert_eq!(lab.mails().len(), mails);
+    ok(lab.rename(&["session", "rename", "developer-sales", "developer-sales#a"]));
+    finish();
+    assert_eq!((lab.mails().len(), lab.records().sessions.iter().filter(|row| row.name.starts_with("developer")).count()), (mails, 1));
 }

@@ -24,7 +24,7 @@ use pm_infra::fs::{exclusive_file_lock_interruptible, DEFAULT_LOCK_MODE};
 use pm_infra::git::{called_process_error, BOARD_GIT_TIMEOUT};
 use pm_infra::lease_store::read_lease_rows_once;
 use pm_infra::paths::{assign_lock_file, domain_dir, slot_path};
-use pm_infra::pool_store::{edit_records, Records};
+use pm_infra::pool_store::{edit_records, read_records, Records};
 use pm_infra::process::InterruptGuard;
 use pm_infra::record_push::{push_record, Edits, Place, Planned};
 use pm_infra::regression::Subject;
@@ -299,7 +299,8 @@ fn choose_session(ctx: &Ctx, request: &Request, plan: &Plan) -> Result<Chosen, P
     if request.new {
         return Ok(Chosen::Start(Some(row)));
     }
-    if plan.tickets.iter().any(|ticket| ticket.submitted_by.contains(name)) {
+    // 제출 기록에는 낸 때의 이름이 있다.
+    if plan.tickets.iter().any(|ticket| ticket.submitted_by.iter().any(|by| by == name || row.formerly.contains(by))) {
         return Ok(Chosen::Continue(row));
     }
     let limit = checkpoint_at(ctx)?;
@@ -777,6 +778,7 @@ pub(crate) fn assign_lessons(ctx: &Ctx, task: &str, live: &[String], repo: &str,
     }
     let pages = load_pages(&domain_dir(&ctx.home), ctx.out)?;
     let modules = module_docs(&ctx.home)?;
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
     let docs = DocCtx::new(&ctx.home, ctx.env, ctx.out, ctx.git);
     for round in &learned {
         let files: Vec<RepoPath> = round.files.iter().cloned().map(RepoPath::Plain).collect();
@@ -790,12 +792,22 @@ pub(crate) fn assign_lessons(ctx: &Ctx, task: &str, live: &[String], repo: &str,
         }
         for page in found {
             let doc = page_shown(&ctx.home, page);
-            let name = match modules.docs.iter().find(|module| module.path == doc) {
-                Some(module) if module.qa => SessionRole::Qa.as_str().to_string(),
-                Some(module) => format!("{}-{}", SessionRole::Developer.as_str(), module.name),
-                None => SessionRole::Developer.as_str().to_string(),
+            let developer = |module: &str| format!("{}-{module}", SessionRole::Developer.as_str());
+            // 지금 이름과, 이름을 바꾸기 전에 맡긴 편지에 적힌 지난 이름.
+            let mut names = match modules.docs.iter().find(|module| module.path == doc) {
+                Some(module) if module.qa => vec![SessionRole::Qa.as_str().to_string()],
+                Some(module) => std::iter::once(&module.name).chain(&module.formerly).map(|name| developer(name)).collect(),
+                None => vec![SessionRole::Developer.as_str().to_string()],
             };
-            if handed.iter().any(|(ticket, to)| *ticket == round.ticket && *to == name) {
+            // 그 이름이던 세션의 `#` 뒤가 바뀌었으면 그 세션이 맡는다.
+            if records.named(task, &names[0]).is_none() {
+                if let Some(row) = records.sessions.iter().find(|row| row.task == task && row.formerly.contains(&names[0])) {
+                    names.insert(0, row.name.clone());
+                    names.extend(row.formerly.iter().cloned());
+                }
+            }
+            let name = names[0].clone();
+            if handed.iter().any(|(ticket, to)| *ticket == round.ticket && names.contains(to)) {
                 continue;
             }
             if !receivers.iter().any(|(known, _)| *known == name) {

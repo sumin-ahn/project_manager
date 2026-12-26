@@ -701,3 +701,80 @@ fn mutation_lookup_refuses_a_prefix_only_match() {
     assert_eq!(result.code, 2);
     assert!(result.err.contains(MISSING_LEGACY_ID) && result.err.contains(COEXISTING_PREFIXED_ID), "{}", result.err);
 }
+
+// ── 다른 PC, 바꿀 것이 없을 때, 같은 접두 ───────────────────────────────────
+
+/// 한 PC 가 접두를 바꾸거나 합친 뒤, 다른 PC 가 같은 명령을 부르면 그 PC 의 기록과 task 의 접두가 따라간다.
+#[cfg(unix)]
+#[test]
+fn another_pc_follows_a_prefix_change() {
+    use crate::session_support::{SessionLab, PM_SESSION, TASK};
+    for (tag, args, wanted) in [
+        ("prefix-rename", &["rename", "pay", "mall", "--user-ack", "mall"][..], "T-mall-001"),
+        ("prefix-merge", &["merge", "pay", "--into", "none"], "T-0003"),
+        ("prefix-strip", &["strip", "pay"], "T-0001"),
+    ] {
+        for pulled in [false, true] {
+            let case = format!("{tag} pulled={pulled}");
+            let lab = SessionLab::new(&format!("{tag}-{pulled}"));
+            // 합칠 대상에는 티켓이 남아 있어야 새 번호가 뒤에 붙는다.
+            let moved = if tag == "prefix-merge" { &["reid", "T-0001=T-pay-001", "--user-ack", "pay"][..] } else { &["prefix", "rename", "none", "pay", "--user-ack", "pay"] };
+            assert_eq!(lab.pm(None, &[&["board"], moved].concat()).run.unwrap().code, 0, "{case}");
+            lab.add_remote();
+            lab.open_pm();
+            lab.pm(Some(PM_SESSION), &["config", "task", "prefix", TASK, "pay"]).ok();
+            lab.assigned("developer", "T-pay-001");
+            let other = lab.other_pc();
+            let args = [&["board", "prefix"], args].concat();
+            assert_eq!(lab.rename(&args).code, 0, "{case}");
+            if pulled {
+                lab.slots.git(&other.join(".project_manager/board"), &["pull", "-q", "--ff-only"]);
+            }
+            let run = lab.pm_at(&other, PM_SESSION, &args);
+            assert!(run.code == 0 && run.out.ends_with("이 PC 의 기록을 맞췄다\n"), "{case}: {run:?}");
+            for home in [&lab.home, &other] {
+                let records = pm_infra::pool_store::read_records(&pm_infra::paths::home_at(home, None, None).unwrap()).unwrap();
+                let work = &records.named(TASK, "developer").unwrap().work[0];
+                assert_eq!((work.ticket.as_deref(), work.round.as_deref()), (Some(wanted), Some(format!("{wanted}/01-developer.md").as_str())), "{case}");
+                assert_eq!(records.tasks.iter().find(|task| task.name == TASK).unwrap().prefix.as_deref(), (tag == "prefix-rename").then_some("mall"), "{case}");
+                let mail = std::fs::read_to_string(home.join(".project_manager/.local/mail.jsonl")).unwrap();
+                assert!(mail.contains(wanted) && !mail.contains("T-pay-"), "{case}: {mail}");
+            }
+            let again = lab.pm_at(&other, PM_SESSION, &args);
+            assert!(again.code == 0 && again.out.ends_with("바꿀 것이 없다\n"), "{case}: {again:?}");
+        }
+    }
+}
+
+/// 바꿀 것이 없어도 앱이 읽는 꼴은 같다.
+#[test]
+fn nothing_to_change_is_also_json() {
+    let home = board();
+    seed_ticket(&home, "T-0001");
+    for (args, said) in [
+        (&["prefix", "rename", "ghost", "bar"][..], "접두 ghost 인 티켓이 없다. 바뀐 것 없음\n"),
+        (&["prefix", "strip", "ghost"], "접두 ghost 인 티켓이 없다. 바뀐 것 없음\n"),
+        (&["prefix", "merge", "ghost", "--into", "none"], "합칠 티켓이 없다. 바뀐 것 없음\n"),
+        (&["prefix", "delete", "ghost"], "접두 ghost 는 티켓도 등록도 없다. 바뀐 것 없음\n"),
+    ] {
+        let plain = run(&home, args);
+        assert_eq!((plain.code, plain.out.as_str()), (0, said));
+        let json = run(&home, &[args, &["--dry-run", "--json"]].concat());
+        let row = pm_pycompat::pyjson::loads(json.out.trim()).unwrap_or_else(|_| panic!("{json:?}"));
+        assert_eq!(json.code, 0);
+        assert!(json.out.starts_with(r#"{"changes": [], "touched": {"tickets": 0, "rounds": 0, "clusters": [], "places": 0, "files": 0}, "sessions": [], "editing": [], "kept": [], "approval": null, "command": "pm board prefix "#), "{}", json.out);
+        assert_eq!(row.get("command").and_then(|value| value.as_str()), Some(format!("pm board {}", args.join(" ")).as_str()));
+    }
+}
+
+/// 새 접두의 정본 표기가 지금 접두와 같으면 까닭을 말하고 멈춘다.
+#[test]
+fn the_same_prefix_in_another_case_is_refused() {
+    let home = board();
+    seed_ticket(&home, "T-foo-001");
+    for args in [&["prefix", "rename", "foo", "FOO"][..], &["prefix", "rename", "FOO", "foo"]] {
+        let result = run(&home, args);
+        assert_eq!((result.code, result.err.as_str()), (1, "멈춤: 새 접두가 지금 접두와 같다: foo\n바뀐 것 없음\n"), "{args:?}");
+    }
+    assert_eq!(ids_on_disk(&home), ids(&["T-foo-001"]));
+}

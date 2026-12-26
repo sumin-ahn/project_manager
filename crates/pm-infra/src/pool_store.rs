@@ -91,6 +91,7 @@ pub fn write_leases(home: &Home, leases: &[Lease]) -> Result<(), EngineError> {
 const SESSIONS_KEY: &str = "sessions";
 const LAST_SESSION_ID_KEY: &str = "last_session_id";
 const HOME_EDITING_KEY: &str = "home_editing";
+const NUMBERS_KEY: &str = "numbers";
 
 /// 대여 기록의 세 배열. 슬롯, task, 세션을 한 번 읽어 한 번에 고친다.
 #[derive(Clone, Debug, PartialEq)]
@@ -102,6 +103,9 @@ pub struct Records {
     pub last_session_id: u64,
     /// 고치는 중인 PM 홈 문서(홈 기준 상대 경로, `/` 구분)와 그 세션의 등록 번호.
     pub home_editing: Vec<(String, u64)>,
+    /// 밀거나 맞바꾼 번호가 이 PC 의 기록에서 어느 티켓인가(번호, 만든 때와 파일 이름의 뒤). 다른 PC 가 바꾼 것을 이 PC 가 이미 따라갔는지
+    /// 안다.
+    pub numbers: Vec<(String, String)>,
     /// 읽은 최상위 칸(모르는 칸 포함).
     top: Vec<(String, JValue)>,
 }
@@ -148,8 +152,16 @@ pub(crate) fn records_from(home: &Home, top: Vec<(String, JValue)>) -> Result<Re
         }
         .ok_or_else(|| bad(format!("{HOME_EDITING_KEY} 가 파일마다 등록 번호를 적은 객체가 아니다")))?,
     };
+    let numbers = match top.iter().find(|(name, _)| name == NUMBERS_KEY) {
+        None => Vec::new(),
+        Some((_, value)) => match value {
+            JValue::Obj(pairs) => pairs.iter().map(|(id, ticket)| Some((id.clone(), ticket.as_str()?.to_string()))).collect(),
+            _ => None,
+        }
+        .ok_or_else(|| bad(format!("{NUMBERS_KEY} 가 번호마다 티켓을 적은 객체가 아니다")))?,
+    };
     let highest = sessions.iter().map(|row| row.id).max().unwrap_or(0);
-    Ok(Records { leases, tasks, sessions, last_session_id: last_session_id.max(highest), home_editing, top })
+    Ok(Records { leases, tasks, sessions, last_session_id: last_session_id.max(highest), home_editing, numbers, top })
 }
 
 /// 잠금 한 번 안에서 읽고, 고치고, 한 번 쓴다. `change` 가 `Err` 면 쓰지 않는다. 몸통에서 git, 하네스, board 잠금, 같은 잠금을 잡는
@@ -192,8 +204,11 @@ impl Records {
         if self.home_editing != before.home_editing {
             set(HOME_EDITING_KEY, JValue::Obj(self.home_editing.iter().map(|(path, id)| (path.clone(), JValue::Int((*id).into()))).collect()));
         }
-        if self.home_editing.is_empty() {
-            top.retain(|(name, _)| name != HOME_EDITING_KEY);
+        if self.numbers != before.numbers {
+            set(NUMBERS_KEY, JValue::Obj(self.numbers.iter().map(|(id, ticket)| (id.clone(), JValue::Str(ticket.clone()))).collect()));
+        }
+        for (key, empty) in [(HOME_EDITING_KEY, self.home_editing.is_empty()), (NUMBERS_KEY, self.numbers.is_empty())] {
+            top.retain(|(name, _)| name != key || !empty);
         }
         top
     }

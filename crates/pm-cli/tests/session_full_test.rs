@@ -263,7 +263,7 @@ fn renumbering_while_the_tests_run_keeps_them() {
     write(&clusters.join("C-T-0001.md"), &record);
     write(&clusters.join(format!("{CLUSTER}.md")), &record.replace("T-0001", "T-0002").replace("id: C-T-0002", "id: C-coupon").replace("task/coupon", "task/other"));
     lab.commit_board("티켓 하나짜리 묶음");
-    lab.pm(None, &["config", "verify", "shop", &format!("command: echo x>>'{}'; while [ ! -e '{}' ]; do sleep 0.02; done", ran.display(), go.display())]).ok();
+    lab.pm(None, &["config", "verify", "shop", &format!("command: echo x>>'{0}'; while [ -e '{0}' ] && [ ! -e '{1}' ]; do sleep 0.02; done", ran.display(), go.display())]).ok();
     lab.module("order", &["a/**"], &[], MODULE_TEST);
     lab.open_pm();
     let developer = lab.assigned("developer", "T-0001");

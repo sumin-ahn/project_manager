@@ -6,9 +6,9 @@ use crate::cli::{self, BoardCommand, ClusterCommand, PmCommand};
 use crate::config_cli::ConfigCommand;
 use crate::domain::DomainCommand;
 use crate::log::LogCommand;
-use crate::session_cmd::{stop, SessionCommand};
+use crate::session_cmd::{interrupt_guard, stop, SessionCommand};
 use pm_core::board_command_rules::READ_SUBCOMMANDS;
-use pm_core::exit::{EngineError, PmError};
+use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::rename_rules::moved_session;
 use pm_core::session_rules::parse_session_name;
 use pm_core::shell_command::skip_root_options;
@@ -16,8 +16,11 @@ use pm_core::shell_render::shlex_quote;
 use pm_core::ticket_rules::is_valid_ticket_id;
 use pm_infra::ctx::Ctx;
 use pm_infra::doc_page_store::module_docs;
+use pm_infra::fs::{hold_now, HeldLock};
+use pm_infra::paths::names_lock_file;
 use pm_infra::pool_store::{read_records, Records};
 use pm_infra::record_push::{renamed_first, resume_rename};
+use pm_infra::rename::{share_names, Slots};
 use pm_infra::session_store::caller;
 use pm_infra::ticket_store::ticket_now;
 use std::ffi::OsString;
@@ -28,8 +31,52 @@ const CLUSTER_HEAD: &str = "C-";
 /// 고친 명령에 그대로 보이는 낱말의 길이. 넘으면 글로 본다.
 const SHOWN_WORD: usize = 80;
 
-/// 끊긴 이름 바꾸기를 잇고, 지난 이름이 든 명령을 고쳐서 이어 가거나 거절한다.
-pub(crate) fn enter(ctx: &Ctx, argv: &[OsString], command: PmCommand) -> Result<PmCommand, PmError> {
+/// 돌 명령과, 끝날 때까지 쥐고 있을 이름 잠금.
+pub(crate) type Entered = (PmCommand, Option<HeldLock>);
+
+/// 끊긴 이름 바꾸기를 잇고, 지난 이름이 든 명령을 고쳐서 이어 가거나 거절한다. 안쪽 `Err` 는 종료 코드다.
+pub(crate) fn enter(ctx: &Ctx, argv: &[OsString], command: PmCommand) -> Result<Result<Entered, Exit>, PmError> {
+    let held = if writes_names(&command) {
+        match hold_now(&names_lock_file(&ctx.home, None), true).map_err(EngineError::from)? {
+            Some(held) => Some(held),
+            None => return after_rename(ctx).map(Err),
+        }
+    } else {
+        None
+    };
+    Ok(Ok((now_named(ctx, argv, command)?, held)))
+}
+
+/// 도는 이름 바꾸기가 끝나기를 기다린다. 그사이 이 명령의 번호가 다른 티켓의 것이 되었을 수 있어 돌지 않는다.
+fn after_rename(ctx: &Ctx) -> Result<Exit, PmError> {
+    let guard = interrupt_guard()?;
+    match share_names(ctx, &Slots::from([None]), &|| guard.interrupted())? {
+        None => Ok(Exit::Interrupted),
+        Some(_) => Err(stop("이름을 바꾸는 명령이 돌았다. 지금 이름으로 다시 부른다".to_string())),
+    }
+}
+
+/// board 나 task 를 고치는 명령. 이름 바꾸기와 함께 돌지 않는다. 이름을 바꾸는 명령과, 오래 도는 시험의 기록은 뺀다.
+fn writes_names(command: &PmCommand) -> bool {
+    match command {
+        PmCommand::Board(BoardCommand::Reid(_) | BoardCommand::Prefix(_) | BoardCommand::Regression(_) | BoardCommand::LiveTest(_) | BoardCommand::Init(_)) => false,
+        PmCommand::Board(_) => !reads(command),
+        PmCommand::Config(command) => matches!(
+            command,
+            ConfigCommand::TaskNew { .. }
+                | ConfigCommand::TaskEnd { .. }
+                | ConfigCommand::TaskClose { .. }
+                | ConfigCommand::TaskReopen { .. }
+                | ConfigCommand::TaskPrefix { .. }
+                | ConfigCommand::TaskBranch { .. }
+                | ConfigCommand::TodoAdd { .. }
+                | ConfigCommand::TodoDone { .. }
+        ),
+        _ => false,
+    }
+}
+
+fn now_named(ctx: &Ctx, argv: &[OsString], command: PmCommand) -> Result<PmCommand, PmError> {
     if runs_by_number(&command) {
         return Ok(command);
     }
@@ -158,7 +205,9 @@ fn fixed_words(ctx: &Ctx, words: &[String]) -> Result<(Vec<String>, Vec<(String,
             note(&value, &now);
             let acks = (start..end).filter_map(|at| option_at(&words[..end], at, ACK_OPTION)).filter(|(_, ack)| *ack == value);
             for place in acks.map(|(place, _)| place).chain([place]) {
-                fixed[place] = fixed[place].replace(&value, &now);
+                // `--task=<이름>` 은 `=` 뒤만 값이다.
+                let head = fixed[place].len() - value.len();
+                fixed[place].replace_range(head.., &now);
             }
         }
         task = Some(now);
@@ -194,15 +243,18 @@ fn session_now(ctx: &Ctx, records: &Records, task: Option<&str>, name: &str, ass
         Some(task) => Some(task.to_string()),
         None => caller(&ctx.home, ctx.env)?.map(|row| row.task),
     };
+    let module = parse_session_name(name).ok().and_then(|parsed| parsed.module);
+    // 문서는 모듈이 있는 이름을 가릴 때만 읽는다. 깨진 문서가 있어도 다른 세션은 돈다.
+    let now_a_module = |module: &String| -> Result<bool, PmError> { Ok(module_docs(&ctx.home)?.docs.iter().any(|doc| doc.name == *module)) };
     if let Some(task) = &task {
-        if !assigns && records.named(task, name).is_some() {
+        if records.named(task, name).is_some() && (!assigns || module.as_ref().map_or(Ok(true), now_a_module)?) {
             return Ok(None);
         }
         if let Some(row) = records.sessions.iter().find(|row| row.task == *task && row.formerly.iter().any(|old| old == name)) {
             return Ok(Some(row.name.clone()));
         }
     }
-    let Some(module) = parse_session_name(name).ok().and_then(|parsed| parsed.module) else { return Ok(None) };
+    let Some(module) = module else { return Ok(None) };
     let docs = module_docs(&ctx.home)?.docs;
     if docs.iter().any(|doc| doc.name == module) {
         return Ok(None);

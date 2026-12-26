@@ -441,7 +441,7 @@ fn wrong_pairs_are_refused_before_anything() {
     }
     assert_eq!(reid(&home, &["T-0012=T-0112"]).code, 0);
     let moved = reid(&home, &["T-0012=T-0200", "T-0013=T-0113"]);
-    assert_eq!((moved.code, moved.err.as_str()), (1, "멈춤: T-0012 는 T-0112 로 바뀌었다. 다시 부른다: `pm board reid T-0112=T-0200 T-0013=T-0113`\n바뀐 것 없음\n"));
+    assert_eq!((moved.code, moved.err.as_str()), (1, "멈춤: T-0012 는 T-0112 로 바뀌었다. 다시 부른다: `pm board reid T-0112=T-0200 T-0013=T-0113`\n이 PC 의 기록만 맞추려면: `pm board reid T-0012=T-0112`\n바뀐 것 없음\n"));
     let part = reid(&home, &["T-0012=T-0112", "T-0013=T-0113"]);
     assert!(part.code == 1 && part.err.contains("`pm board reid T-0013=T-0113`"), "{}", part.err);
     let two = reid(&home, &["T-0112=T-aa-112", "T-0013=T-bb-13", "--user-ack", "aa"]);
@@ -734,4 +734,51 @@ fn a_number_changed_first_on_another_pc_is_seen() {
     assert!(same.out.starts_with("T-0050 는 이미 T-0060 로 바뀌었다\n"), "{}", same.out);
     assert_eq!(ids_on_disk(&home), ids(&["T-0060"]));
     assert_eq!(std::fs::read_to_string(home.root.join(IGNORED)).unwrap(), "T-0060 을 하는 중\n");
+}
+
+// ── 문서의 링크, 읽지 못한 티켓, 이미 바뀐 번호 ─────────────────────────────
+
+/// 고치는 문서를 가리키는 링크는 따로 고치지 않는다. 다른 곳을 가리키면 바뀔 때만 멈춘다.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_changed_document_is_not_a_second_document() {
+    let home = board();
+    seed_ticket(&home, "T-0036");
+    let real = home.write("CLAUDE.md", "T-0036 뒤에\n");
+    std::os::unix::fs::symlink("CLAUDE.md", home.root.join("AGENTS.md")).unwrap();
+    let run = reid(&home, &["T-0036=T-0250"]);
+    assert!(run.code == 0 && run.out.contains("다른 티켓과 문서의 글 1곳 (파일 1개)"), "{run:?}");
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "T-0250 뒤에\n");
+    assert!(std::fs::symlink_metadata(home.root.join("AGENTS.md")).unwrap().file_type().is_symlink());
+    let outside = home.write("notes.txt", "T-0250\n");
+    std::os::unix::fs::symlink(&outside, home.root.join("NOTES.md")).unwrap();
+    assert_eq!(reid(&home, &["T-0250=T-0300"]).code, 1);
+    assert_eq!(ids_on_disk(&home), ids(&["T-0250"]));
+}
+
+/// 읽지 못한 티켓 때문에 멈추면 미리보기도 실행도 어느 줄이 왜 틀렸는지 낸다.
+#[test]
+fn an_unreadable_ticket_is_explained_by_both() {
+    let home = board();
+    seed_ticket(&home, "T-0036");
+    home.write(".project_manager/wiki/tickets/open/T-0037-x.md", "---\nid: T-0037\ndesign: required: 콜론\n---\n# T-0037\n");
+    commit_all(&home);
+    let shown = home.pm(&["reid", "T-0036=T-0250", "--dry-run"]);
+    let done = home.pm(&["reid", "T-0036=T-0250"]);
+    assert_eq!((shown.code, done.code), (1, 1));
+    assert!(shown.err.contains("T-0037-x.md") && shown.err.lines().count() > 2, "{}", shown.err);
+    assert_eq!(done.err, shown.err);
+}
+
+/// 이미 다른 번호로 바뀐 것을 부르면, 더 옮기는 명령과 이 PC 의 기록만 맞추는 명령을 함께 보인다.
+#[test]
+fn a_moved_number_shows_both_commands() {
+    let home = board();
+    seed_ticket(&home, "T-0001");
+    assert_eq!(reid(&home, &["T-0001=T-0050"]).code, 0);
+    assert_eq!(reid(&home, &["T-0050=T-0060"]).code, 0);
+    let run = reid(&home, &["T-0001=T-0050"]);
+    let wanted = "멈춤: T-0001 는 T-0060 로 바뀌었다. 다시 부른다: `pm board reid T-0060=T-0050`\n이 PC 의 기록만 맞추려면: `pm board reid T-0001=T-0060`\n바뀐 것 없음\n";
+    assert_eq!((run.code, run.err.as_str()), (1, wanted));
+    assert_eq!(reid(&home, &["T-0001=T-0060"]).code, 0);
 }

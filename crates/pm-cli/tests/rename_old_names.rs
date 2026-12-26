@@ -62,3 +62,106 @@ fn a_new_ticket_skips_former_numbers() {
     let created = new_ticket(&lab, TASK);
     assert!(created.contains("created T-0010 "), "{created}");
 }
+
+/// 그 번호의 티켓 파일에 적힌 지난 번호.
+fn former(lab: &SessionLab, id: &str) -> String {
+    let text = std::fs::read_to_string(lab.board().join(format!("tickets/claimed/{id}-x.md"))).unwrap();
+    text.lines().find_map(|line| line.strip_prefix("formerly: ")).unwrap_or_default().to_string()
+}
+
+/// 밀거나 맞바꾼 뒤 하나를 더 옮겨도, 옛 번호는 그 번호를 마지막에 쓴 티켓을 가리킨다.
+#[test]
+fn a_number_names_the_last_ticket_that_had_it() {
+    for (tag, first, then, moved, other) in [
+        ("old-shift", &["T-0001..T-0002=T-0002"][..], "T-0002=T-0009", "[T-0001, T-0002]", ("T-0003", "")),
+        ("old-swap", &["T-0001=T-0002", "T-0002=T-0001"], "T-0002=T-0009", "[T-0001, T-0002]", ("T-0001", "")),
+    ] {
+        let lab = SessionLab::new(tag);
+        lab.open_pm();
+        assert_eq!(lab.rename(&[&["board", "reid"], first].concat()).code, 0);
+        assert_eq!(lab.rename(&["board", "reid", then]).code, 0);
+        assert_eq!((former(&lab, "T-0009").as_str(), former(&lab, other.0).as_str()), (moved, other.1), "{tag}");
+        let shown = lab.pm(None, &["board", "show", "T-0002"]).ok();
+        assert!(shown.starts_with("T-0002 는 T-0009 로 바뀌었다\n") && shown.contains("# T-0009"), "{tag}: {shown}");
+        let refused = lab.pm(Some(PM_SESSION), &["board", "claim", "T-0002", "--task", TASK]).exits(1);
+        assert!(refused.contains("pm board claim T-0009") || refused.contains(" board claim T-0009 "), "{tag}: {refused}");
+    }
+}
+
+/// 이 PC 의 세션이 맡은 일의 (티켓, 라운드)와 편지의 티켓.
+#[cfg(unix)]
+fn work_at(home: &std::path::Path) -> (Vec<(String, String)>, Vec<Vec<String>>) {
+    let engine = pm_infra::paths::home_at(home, None, None).unwrap();
+    let row = pm_infra::pool_store::read_records(&engine).unwrap().named(TASK, "developer").unwrap().clone();
+    let mails = std::fs::read_to_string(home.join(".project_manager/.local/mail.jsonl")).unwrap();
+    let mails = mails.lines().map(|line| pm_core::session_rules::Mail::from_line(line).unwrap().tickets).collect();
+    (row.work.into_iter().map(|work| (work.ticket.unwrap(), work.round.unwrap())).collect(), mails)
+}
+
+/// 다른 PC 가 밀거나 맞바꾼 번호를 받은 뒤 같은 명령을 부르면 이 PC 의 기록만 따라간다. 티켓은 다시 바뀌지 않는다.
+#[cfg(unix)]
+#[test]
+fn another_pc_follows_a_shift_and_a_swap() {
+    for (tag, pairs, now) in [
+        ("follow-shift", &["T-0001=T-0002", "T-0002=T-0003"][..], ["T-0002", "T-0003"]),
+        ("follow-swap", &["T-0001=T-0002", "T-0002=T-0001"], ["T-0002", "T-0001"]),
+    ] {
+        for pulled in [false, true] {
+            let case = format!("{tag} pulled={pulled}");
+            let lab = SessionLab::new(&format!("{tag}-{pulled}"));
+            let second = lab.board().join("tickets/claimed/T-0002-x.md");
+            write(&second, &std::fs::read_to_string(&second).unwrap().replace("created: '2026-12-01'", "created: '2026-12-02'"));
+            lab.commit_board("둘째의 날짜");
+            lab.add_remote();
+            lab.open_pm();
+            let developer = lab.assigned("developer", "T-0001");
+            lab.shell(PM_SESSION, "pm session assign developer T-0002 '둘째'").ok();
+            let other = lab.other_pc();
+            let args = [&["board", "reid"], pairs].concat();
+            assert_eq!(lab.rename(&args).code, 0, "{case}");
+            let expected = (now.map(|id| (id.to_string(), format!("{id}/01-developer.md"))).to_vec(), vec![vec![now[0].to_string()], vec![now[1].to_string()]]);
+            assert_eq!(work_at(&lab.home), expected, "{case}");
+            let commits = lab.slots.git(&lab.board_remote(), &["rev-list", "--count", "main"]);
+            if pulled {
+                lab.slots.git(&other.join(".project_manager/board"), &["pull", "-q", "--ff-only"]);
+                let shown = lab.pm_at(&other, PM_SESSION, &[&args[..], &["--dry-run"]].concat());
+                assert!(shown.code == 0 && shown.out.ends_with("이 PC 의 기록만 맞춘다\n"), "{case}: {shown:?}");
+            }
+            let followed = lab.pm_at(&other, PM_SESSION, &args);
+            assert!(followed.code == 0 && followed.out.ends_with("이 PC 의 기록을 맞췄다\n"), "{case}: {followed:?}");
+            assert_eq!(work_at(&other), expected, "{case}");
+            assert_eq!(lab.slots.git(&lab.board_remote(), &["rev-list", "--count", "main"]), commits, "{case}: 공유 기록은 그대로다");
+            // 그 PC 에서 그 세션이 새 번호로 이어 간다.
+            assert_eq!(lab.pm_at(&other, &developer, &["session", "inbox"]).code, 0, "{case}");
+            if tag == "follow-shift" {
+                for home in [&lab.home, &other] {
+                    let again = lab.pm_at(home, PM_SESSION, &args);
+                    assert!(again.code == 0 && again.out.ends_with("바꿀 것이 없다\n"), "{case}: {again:?}");
+                    assert_eq!(work_at(home), expected, "{case}");
+                }
+            } else {
+                // 맞춘 PC 에서 다시 부르면 되돌리는 맞바꾸기다. 다른 PC 는 같은 명령으로 또 따라간다.
+                let back = lab.pm_at(&lab.home, PM_SESSION, &args);
+                assert!(back.code == 0 && back.out.starts_with("바꾼 것\n"), "{case}: {back:?}");
+                let followed = lab.pm_at(&other, PM_SESSION, &args);
+                assert!(followed.code == 0 && followed.out.ends_with("이 PC 의 기록을 맞췄다\n"), "{case}: {followed:?}");
+                for home in [&lab.home, &other] {
+                    assert_eq!(work_at(home).0, [("T-0001".to_string(), "T-0001/01-developer.md".to_string()), ("T-0002".to_string(), "T-0002/01-developer.md".to_string())], "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// task 의 이름이 옵션의 이름과 같아도 값의 자리만 고친다.
+#[test]
+fn only_the_value_of_an_option_is_corrected() {
+    let lab = SessionLab::new("old-value");
+    lab.pm(None, &["config", "task", "new", "task"]).ok();
+    lab.open_pm();
+    assert_eq!(lab.rename(&["config", "task", "rename", "task", "doc"]).code, 0);
+    let shown = lab.pm(None, &["board", "list", "--task=task"]).ok();
+    assert!(shown.starts_with("task 는 doc 로 바뀌었다\n"), "{shown}");
+    let refused = lab.pm(Some(PM_SESSION), &["board", "claim", "T-0001", "--task=task"]).exits(1);
+    assert!(refused.contains("board claim T-0001 --task=doc`"), "{refused}");
+}

@@ -213,7 +213,6 @@ mod tests {
         );
     }
 
-    /// UTF-8 이 아니면 디코드 오류로 멈추고 파일을 그대로 둔다. v1.10 구표기 키는 막지 않고 그대로 둔다(모르는 키).
     #[test]
     fn module_keys_move_with_their_values() {
         let d = TempDir::new();
@@ -231,6 +230,7 @@ mod tests {
         assert!(!has_module_keys(&home, "order").unwrap());
     }
 
+    /// UTF-8 이 아니면 디코드 오류로 멈추고 파일을 그대로 둔다. v1.10 구표기 키는 막지 않고 그대로 둔다(모르는 키).
     #[test]
     fn undecodable_conf_stops_without_writing() {
         let d = TempDir::new();

@@ -19,9 +19,10 @@ use pm_infra::ctx::Ctx;
 use pm_infra::paths::tickets_dir;
 use pm_infra::pool_store::list_tasks;
 use pm_infra::prefix_registry::{prefix_scan, prefix_target_snapshot, require_prefix_user_ack, revalidate_prefix_user_ack, ScannedTicket};
-use pm_infra::rename::{Change, Decided, Renumber, Request};
+use pm_infra::rename::{already_moved, Change, Decided, Renumber, Request};
 use pm_infra::ticket_store::{issued_id_from, load_ticket_soft, sorted_glob};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 
 const RENAME_SURFACE: &str = "board prefix rename dst";
 const MERGE_SURFACE: &str = "board prefix merge --into";
@@ -139,10 +140,14 @@ fn cmd_prefix_rename(ctx: &Ctx, command: String, raw_src: &str, raw_dst: &str, a
         let scanned = prefix_scan(&ctx.home, ctx.out, "prefix rename").map_err(unchanged)?;
         // 바꿀 티켓이 있을 때만 승인을 묻는다.
         if !scanned.iter().any(|ticket| fold_key(ticket.ticket.prefix.as_deref()) == fold_key(src.as_deref())) {
-            ctx.out.line(&format!("접두 {raw_src} 인 티켓이 없다. 바뀐 것 없음"));
-            return Ok(Decided::Stop(Exit::Success));
+            let none = format!("접두 {raw_src} 인 티켓이 없다. 바뀐 것 없음");
+            return Ok(followed(&scanned, std::slice::from_ref(&src), requested.as_deref(), false).unwrap_or(Decided::Nothing(none)));
         }
         let (dst, new) = approval.canonical(ctx, requested.as_deref(), RENAME_SURFACE)?;
+        let mut named = scanned.iter().map(|ticket| ticket.ticket.prefix.as_deref()).filter(|prefix| fold_key(*prefix) == fold_key(src.as_deref()));
+        if named.all(|prefix| prefix == dst.as_deref()) {
+            return Err(reject(format!("새 접두가 지금 접두와 같다: {}", dst.as_deref().unwrap_or(NO_PREFIX_LABEL))));
+        }
         let map = rename_map(src.as_deref(), dst.as_deref(), &tickets(&scanned));
         let collisions = detect_collisions(&map, &ids(&scanned))?;
         if !collisions.is_empty() {
@@ -160,6 +165,17 @@ fn cmd_prefix_rename(ctx: &Ctx, command: String, raw_src: &str, raw_dst: &str, a
 /// 접두 칸이 바뀌는 것. 무접두에는 칸이 없다.
 fn prefixes(sources: &[Option<String>], into: Option<String>) -> Vec<(String, Option<String>)> {
     sources.iter().flatten().map(|source| (source.clone(), into.clone())).collect()
+}
+
+/// 원본에 티켓이 없으면, 다른 PC 가 이미 바꾼 것인지 지난 번호에서 본다. 그러면 이 PC 의 기록만 그 짝으로 맞춘다. 순서대로 다시 매긴
+/// 합치기(`reorder`)는 대상의 번호도 바꾼다.
+fn followed(scanned: &[ScannedTicket], sources: &[Option<String>], into: Option<&str>, reorder: bool) -> Option<Decided> {
+    let from = |id: &str| sources.iter().any(|source| fold_key(source.as_deref()) == fold_key(ticket_prefix(id).as_deref()));
+    let renumbered = |id: &str| reorder && fold_key(ticket_prefix(id).as_deref()) == fold_key(into);
+    let targets: Vec<&ScannedTicket> = scanned.iter().filter(|ticket| fold_key(ticket.ticket.prefix.as_deref()) == fold_key(into)).collect();
+    let into = targets.iter().find(|ticket| ticket.formerly.iter().any(|id| from(id)))?.ticket.prefix.clone();
+    let pairs = targets.iter().flat_map(|ticket| ticket.formerly.iter().filter(|id| from(id) || renumbered(id)).map(|id| (id.clone(), ticket.ticket.id.clone())));
+    Some(go(pairs.collect(), prefixes(sources, into), None))
 }
 
 fn go(ids: IdMap, prefixes: Vec<(String, Option<String>)>, approval: Option<String>) -> Decided {
@@ -182,8 +198,8 @@ fn cmd_prefix_merge(ctx: &Ctx, raw_sources: &[String], raw_into: &str, reorder: 
         let scanned = prefix_scan(&ctx.home, ctx.out, "prefix merge").map_err(unchanged)?;
         let mut set = tickets(&scanned);
         if !set.iter().any(|ticket| sources.iter().any(|source| fold_key(source.as_deref()) == fold_key(ticket.prefix.as_deref()))) {
-            ctx.out.line("합칠 티켓이 없다. 바뀐 것 없음");
-            return Ok(Decided::Stop(Exit::Success));
+            let none = "합칠 티켓이 없다. 바뀐 것 없음".to_string();
+            return Ok(followed(&scanned, &sources, requested.as_deref(), reorder).unwrap_or(Decided::Nothing(none)));
         }
         let (into, new) = approval.canonical(ctx, requested.as_deref(), MERGE_SURFACE)?;
         let map = if reorder {
@@ -222,8 +238,7 @@ fn cmd_prefix_delete(ctx: &Ctx, raw: &str, dry_run: bool, json: bool) -> Result<
         }
         let used = list_tasks(&ctx.home)?.iter().any(|task| fold_key(task.prefix.as_deref()) == key);
         if !used && !prefix_registered(&ctx.home, &target)? {
-            ctx.out.line(&format!("접두 {raw} 는 티켓도 등록도 없다. 바뀐 것 없음"));
-            return Ok(Decided::Stop(Exit::Success));
+            return Ok(Decided::Nothing(format!("접두 {raw} 는 티켓도 등록도 없다. 바뀐 것 없음")));
         }
         Ok(go(IdMap::new(), prefixes(&[Some(target.clone())], None), None))
     };
@@ -239,6 +254,13 @@ pub(crate) fn cmd_reid(ctx: &Ctx, args: &ReidArgs) -> Result<Exit, PmError> {
     let decide = |ctx: &Ctx| -> Result<Decided, PmError> {
         let scanned = prefix_scan(&ctx.home, ctx.out, "reid").map_err(unchanged)?;
         let former: Vec<String> = scanned.iter().flat_map(|ticket| ticket.formerly.clone()).collect();
+        // 모두 적은 대로 바뀌어 있으면 이 PC 의 기록만 맞춘다. 밀어 옮긴 범위의 옛 번호에는 지난 번호도 든다.
+        let every: Vec<String> = ids(&scanned).into_iter().chain(former.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+        if let Ok(pairs) = parse_pairs(&args.pairs, &every, &[]) {
+            if already_moved(ctx, &scanned, &pairs)? {
+                return Ok(go(pairs, Vec::new(), None));
+            }
+        }
         let mut pairs = match parse_pairs(&args.pairs, &ids(&scanned), &former) {
             Ok(pairs) => pairs,
             Err(problem) => {
@@ -250,11 +272,11 @@ pub(crate) fn cmd_reid(ctx: &Ctx, args: &ReidArgs) -> Result<Exit, PmError> {
                 return Ok(Decided::Stop(Exit::UsageError));
             }
         };
-        // 이미 다른 번호로 바뀐 것을 먼저 가른다. 모두 적은 대로 바뀌어 있으면 이 PC 의 기록만 맞춘다.
+        // 일부가 이미 다른 번호로 바뀌었다.
         let live = |id: &str| scanned.iter().any(|ticket| ticket.ticket.id == id);
         let now = |id: &str| scanned.iter().find(|ticket| ticket.formerly.iter().any(|name| name == id)).map(|ticket| ticket.ticket.id.as_str());
         let moved: Vec<(&str, &str)> = pairs.iter().filter(|(old, _)| !live(old)).filter_map(|(old, _)| Some((old.as_str(), now(old)?))).collect();
-        if !moved.is_empty() && (moved.len() < pairs.len() || !pairs.iter().all(|(old, new)| now(old) == Some(new))) {
+        if !moved.is_empty() {
             let told: Vec<String> = moved.iter().map(|(old, now)| format!("{old} 는 {now} 로 바뀌었다")).collect();
             let left: Vec<String> = pairs
                 .iter()
@@ -262,18 +284,21 @@ pub(crate) fn cmd_reid(ctx: &Ctx, args: &ReidArgs) -> Result<Exit, PmError> {
                 .filter(|(old, new)| old != new)
                 .map(|(old, new)| format!("{old}={new}"))
                 .collect();
-            return Err(reject(format!("{}. 다시 부른다: `{}`", told.join(", "), command(&left))));
+            let follow: Vec<String> = moved.iter().map(|(old, now)| format!("{old}={now}")).collect();
+            let again = if left.is_empty() { String::new() } else { format!(". 다시 부른다: `{}`", command(&left)) };
+            // 두 옛 번호가 지금 한 티켓의 것이면 한 명령으로 맞출 수 없다.
+            let apart = moved.iter().map(|(_, now)| now).collect::<BTreeSet<_>>().len() == moved.len();
+            let here = if apart { format!("\n이 PC 의 기록만 맞추려면: `{}`", command(&follow)) } else { String::new() };
+            return Err(reject(format!("{}{again}{here}", told.join(", "))));
         }
         let mut new_prefixes: Vec<String> = Vec::new();
-        if moved.is_empty() {
-            for (_, new) in &mut pairs {
-                let Some(requested) = ticket_prefix(new) else { continue };
-                let (canonical, added) = approval.canonical(ctx, Some(&requested), REID_SURFACE)?;
-                let canonical = canonical.unwrap_or(requested);
-                // 번호 마디의 자릿수는 사용자가 쓴 그대로 둔다.
-                *new = format!("T-{canonical}-{}", new.rsplit_once('-').map_or("", |(_, digits)| digits));
-                new_prefixes.extend(added.filter(|added| !new_prefixes.contains(added)));
-            }
+        for (_, new) in &mut pairs {
+            let Some(requested) = ticket_prefix(new) else { continue };
+            let (canonical, added) = approval.canonical(ctx, Some(&requested), REID_SURFACE)?;
+            let canonical = canonical.unwrap_or(requested);
+            // 번호 마디의 자릿수는 사용자가 쓴 그대로 둔다.
+            *new = format!("T-{canonical}-{}", new.rsplit_once('-').map_or("", |(_, digits)| digits));
+            new_prefixes.extend(added.filter(|added| !new_prefixes.contains(added)));
         }
         if new_prefixes.len() > 1 {
             return Err(reject(format!("새 접두가 둘 이상 생긴다: {}. 접두마다 나눠 부른다", new_prefixes.join(", "))));

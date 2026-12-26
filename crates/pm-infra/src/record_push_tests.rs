@@ -2034,6 +2034,11 @@ impl Pc {
 
     /// `T-0001` 과 `T-0002` 의 번호를 맞바꾼다.
     fn swap(&self) -> (Result<Option<String>, String>, String) {
+        self.swap_with(true)
+    }
+
+    /// `docs` 가 거짓이면 PM 홈의 문서에 그 번호가 없는 것처럼 board 와 이 PC 의 기록만 바꾼다.
+    fn swap_with(&self, docs: bool) -> (Result<Option<String>, String>, String) {
         let (board, root) = (self.board().to_path_buf(), self.root().to_path_buf());
         let ids = vec![("T-0001".to_string(), "T-0002".to_string()), ("T-0002".to_string(), "T-0001".to_string())];
         self.real(|ctx| {
@@ -2050,7 +2055,7 @@ impl Pc {
                 go("swap")
             };
             let mut home_plan = |_: &(), edits: &mut Edits| {
-                for rel in [DOC, HOME_LOG] {
+                for rel in [DOC, HOME_LOG].into_iter().filter(|_| docs) {
                     let path = root.join(rel);
                     let old = String::from_utf8(edits.read(&path)?.unwrap()).unwrap();
                     edits.write(&path, swapped(&old).into_bytes())?;
@@ -2236,4 +2241,22 @@ fn a_refused_swap_changes_nothing() {
     a.swap().0.unwrap();
     assert_eq!(a.swapped_sides("다시"), [true; 6]);
     assert!(a.text("tickets/open/T-0003-late.md").is_some());
+}
+
+/// PM 홈에서 바뀌는 문서가 없는 맞바꾸기도 같다. 기록을 읽는 훅이 끝냈으면 다음 쓰는 명령이 한 번 멈추고 알린다.
+#[test]
+fn a_swap_without_home_documents_is_finished_and_told_once() {
+    for point in ["here:listed", "here:after-one-file"] {
+        let h = Homes::swapping(true);
+        let a = &h.w.a;
+        assert!(a.crash(a.root(), point, || a.swap_with(false)), "{point}");
+        crate::pool_store::read_records(&a.home).unwrap();
+        assert_eq!(a.swapped_sides(point), [true, false, true, true, true, true], "{point}");
+        let told = a.push(&mut *new("early")).0.unwrap_err();
+        assert!(told.contains("맞바꿈"), "{point}: {told}");
+        assert!(!files_under(a.board(), "tickets").iter().any(|rel| rel.contains("early")), "{point}");
+        a.push(&mut *new("early")).0.unwrap();
+        assert!(files_under(a.board(), "tickets").iter().any(|rel| rel.contains("early")), "{point}");
+        assert_eq!(a.resume(true), None, "{point}");
+    }
 }

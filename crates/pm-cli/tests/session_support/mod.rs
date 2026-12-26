@@ -481,6 +481,22 @@ impl SessionLab {
         crate::common::preview_then(|args| self.pm(Some(self.pm_session), args).run.unwrap(), args)
     }
 
+    /// 다른 PC. 이 홈의 복사본이고 원격을 함께 쓴다.
+    #[cfg(unix)]
+    pub fn other_pc(&self) -> PathBuf {
+        let other = self.slots.tmp.0.join("home2");
+        assert!(Command::new("cp").arg("-a").arg(&self.home).arg(&other).status().unwrap().success());
+        other
+    }
+
+    /// 그 홈에서 `pm <args…>`.
+    pub fn pm_at(&self, home: &Path, session: &str, args: &[&str]) -> Run {
+        let mut command = self.command(env!("CARGO_BIN_EXE_pm"), Some(session));
+        // 두 PC 의 커밋이 같은 초에 만들어져도 서로 다르게 한다.
+        command.arg("--home").arg(home).args(args).current_dir(home).env("GIT_COMMITTER_NAME", home.file_name().unwrap());
+        self.run_with(command, "")
+    }
+
     pub fn pm_command(&self, session: Option<&str>, args: &[&str]) -> Command {
         let mut command = self.command(env!("CARGO_BIN_EXE_pm"), session);
         command.arg("--home").arg(&self.home).args(args);
@@ -1077,4 +1093,34 @@ impl Follower<'_> {
         #[cfg(not(unix))]
         self.lab.shell_with(session, &format!("{command} -"), &format!("{body}\r\n"))
     }
+}
+
+/// 모듈 `order` 의 세션이 배운 점 하나씩을 적어 두 티켓을 내고 리뷰까지 끝난 묶음. 닫을 수 있다.
+pub fn with_lessons(tag: &str) -> (SessionLab, String) {
+    let lab = SessionLab::new(tag);
+    lab.module("order", &["a/**"], &[], "git --version");
+    lab.open_pm();
+    let developer = lab.assigned("developer-order", "T-0001");
+    for (n, ticket) in ["T-0001", "T-0002"].into_iter().enumerate() {
+        if n > 0 {
+            lab.shell(PM_SESSION, &format!("pm session assign developer-order {ticket} '둘째'")).ok();
+            lab.shell(&developer, "pm session inbox").ok();
+        }
+        lab.edit(&developer, &lab.slot().join(format!("a/{n}.txt")), "쿠폰\n").ok();
+        lab.fill_round_with(&developer, &format!("{ticket}/01-developer.md"), "한 일", &["배운 사실 하나"]);
+        lab.shell(&developer, "pm session submit").ok();
+    }
+    let reviewer = lab.assigned_review(CLUSTER);
+    for ticket in ["T-0001", "T-0002"] {
+        lab.write_review(&reviewer, &format!("{ticket}/02-code-reviewer.md"), &[], &[]);
+    }
+    lab.submit_review(&reviewer);
+    for ticket in ["T-0001", "T-0002"] {
+        let path = lab.board().join(format!("tickets/claimed/{ticket}-x.md"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        write(&path, &text.replace("- [ ] 구현", "- [x] 구현"));
+    }
+    let integration = lab.slots.tmp.0.join("integration").display().to_string();
+    lab.slots.git(&lab.slot(), &["worktree", "add", "-q", &integration, "main"]);
+    (lab, developer)
 }

@@ -67,7 +67,8 @@ fn a_rename_killed_after_the_push_is_finished_by_the_next_command() {
 
         if reads {
             // 네트워크를 쓰지 않는 읽기는 원격이 받았는지 모르면 옛 이름으로 돈다. push 가 남긴 추적 ref 로 알면 잇는다.
-            lab.slots.git(&lab.board(), &["fetch", "-q"]);
+            // 죽은 `pm` 이 남긴 push 가 같은 때에 그 ref 를 쓰면 받기가 거절된다.
+            lab.until("추적 ref", || lab.command("git", None).arg("-C").arg(lab.board()).args(["fetch", "-q"]).status().unwrap().success());
             let shown = lab.pm(None, &["board", "show", "T-0101"]).run.unwrap();
             assert!(shown.code == 0 && shown.err.contains("앞의 이름 바꾸기를 이어서 끝냈다: T-0001 → T-0101") && shown.out.contains("# T-0101"), "{shown:?}");
         } else {

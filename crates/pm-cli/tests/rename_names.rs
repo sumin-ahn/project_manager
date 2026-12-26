@@ -136,3 +136,34 @@ fn a_session_renamed_before_it_joins_is_still_found() {
     assert_eq!(lab.row("developer-sales").session, session);
     assert!(lab.launches().len() == 1 && lab.records().sessions.len() == 2, "{CLUSTER}");
 }
+
+/// 첫 세션의 이름에 `#` 뒤를 붙인 뒤 묶음을 닫으면 배운 점은 그 세션이 받는다. 그 이름의 세션을 새로 띄우지 않는다.
+#[test]
+fn lessons_go_to_the_session_whose_mark_changed() {
+    let (lab, developer) = crate::session_support::with_lessons("mark-lessons");
+    assert_eq!(lab.rename(&["session", "rename", "developer-order", "developer-order#sales"]).code, 0);
+    let launched = lab.launches().len();
+    let closed = lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", TASK]).ok();
+    assert!(closed.contains("배운 점 반영을 맡김: developer-order#sales ←"), "{closed}");
+    assert_eq!(lab.launches().len(), launched);
+    let row = lab.row("developer-order#sales");
+    assert_eq!((row.session.as_str(), row.work.len()), (developer.as_str(), 1));
+}
+
+/// 이 이름의 세션이 지금 있으면 맡기기는 그 세션의 것이다. 다른 세션의 지난 이름으로 보지 않는다.
+#[test]
+fn an_assignment_reaches_the_session_that_has_the_name_now() {
+    let (lab, _) = with_modules("rename-now");
+    assert_eq!(lab.rename(&["session", "rename", "developer-order", "developer-order#a"]).code, 0);
+    pm_infra::pool_store::edit_records(&lab.engine_home(), |records| {
+        let mut row = records.named(TASK, "developer-order#a").unwrap().clone();
+        records.last_session_id += 1;
+        (row.id, row.name, row.formerly, row.session) = (records.last_session_id, "developer-order".to_string(), Vec::new(), String::new());
+        row.work.clear();
+        records.sessions.push(row);
+        Ok(())
+    })
+    .unwrap();
+    lab.pm(Some(PM_SESSION), &["session", "assign", "developer-order", "T-0002", "글"]).ok();
+    assert_eq!(lab.row("developer-order").work[0].ticket.as_deref(), Some("T-0002"));
+}

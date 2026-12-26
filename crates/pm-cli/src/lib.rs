@@ -199,7 +199,11 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
     }
     let git = CachingGit::new(runner.as_ref());
     let ctx = Ctx { home, cwd, env, git: &git, out, clock };
-    let command = old_names::enter(&ctx, &argv, command)?;
+    // 이름 잠금은 명령이 끝날 때까지 쥔다.
+    let (command, _names) = match old_names::enter(&ctx, &argv, command)? {
+        Ok(entered) => entered,
+        Err(exit) => return Ok(exit),
+    };
     let command = match command {
         PmCommand::Board(command) => command,
         PmCommand::Config(command) => return config_cmd::run_config(&ctx, &command),
