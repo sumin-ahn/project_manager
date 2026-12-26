@@ -2,9 +2,11 @@
 //!
 //! 이름이나 번호를 적는 기록을 더하면 `filled` 에 그 기록을 채운다. 고치지 않는 자리면 `changed_part` 에 까닭과 함께 더한다.
 
-use crate::session_support::{write, SessionLab, PM_SESSION, TASK};
+use crate::session_support::{write, SessionLab, PM_SESSION, SLOT, TASK};
 use pm_infra::fs::listed_names;
 use std::path::{Path, PathBuf};
+
+const BILLING_PM: &str = "bbbbbbbb-0000-4000-8000-000000000001";
 
 /// 글에서 `open` 부터 `close` 까지를 모두 뺀다.
 fn without(text: &str, open: &str, close: &str) -> String {
@@ -21,12 +23,24 @@ fn changed_part(shown: &str, text: &str) -> String {
     match shown {
         // 갱신이 내려 주는 문서.
         ".project_manager/wiki/pm_role.md" => String::new(),
-        // 지난 이름의 칸, 하네스를 띄울 때의 제목, 코드의 경로.
+        // 지난 이름의 칸, 하네스를 띄울 때의 제목, 코드의 경로, git 의 것과 견주는 커밋 제목, 돌린 시험 명령.
         ".project_manager/.local/worktree-leases.json" => {
-            [("\"formerly\": [", "]"), ("\"title\": \"", "\""), ("\"covers\": [", "]"), ("\"editing\": {", "}")].iter().fold(text.to_string(), |text, (open, close)| without(&text, open, close))
+            let kept = [
+                ("\"formerly\": [", "]"),
+                ("\"title\": \"", "\""),
+                ("\"covers\": [", "]"),
+                ("\"editing\": {", "}"),
+                ("\"rebased\": [", "]"),
+                ("\"loose\": [", "]"),
+                ("\"tests\": [", "]"),
+            ];
+            kept.iter().fold(text.to_string(), |text, (open, close)| without(&text, open, close))
         }
-        // 편지를 쓴 때의 세션 이름.
-        ".project_manager/.local/mail.jsonl" => without(text, "\"names\": [", "]"),
+        // 편지를 쓴 때의 세션 이름. 다른 task 의 PM 의 이름은 답할 곳이라 바뀐다.
+        ".project_manager/.local/mail.jsonl" => {
+            let kept = |line: &&str| !line.contains("\"names\": [\"pm@");
+            text.lines().map(|line| if kept(&line) { without(line, "\"names\": [", "]") } else { line.to_string() }).collect::<Vec<_>>().join("\n")
+        }
         // 잠금을 마지막으로 쥔 명령.
         _ if shown.starts_with(".project_manager/.local/slot-locks/") => String::new(),
         _ if shown.ends_with(".md") => {
@@ -108,6 +122,27 @@ fn filled() -> SessionLab {
     let text = lab.read(&order);
     assert_eq!(lab.edit(&developer, &lab.home.join(&order), &format!("{text}T-0001 을 배웠다\n")).denied, None);
     assert!(!lab.records().home_editing.is_empty());
+
+    // 맡기며 만든 임시 폴더. 안의 글은 티켓의 기록이 아니다.
+    let tmp = local.join("tmp/T-0001");
+    assert!(tmp.is_dir(), "맡긴 티켓의 임시 폴더");
+    write(&tmp.join("log.txt"), "시험의 출력\n");
+    // 다른 task 의 PM 과 주고받은 편지. 쉬는 세션이 없어 편지함에만 남는다(종료 1).
+    lab.pm(None, &["config", "task", "new", "billing"]).ok();
+    lab.shell(BILLING_PM, "pm bootstrap --task billing").ok();
+    lab.shell(PM_SESSION, &format!("pm session send pm@billing '임시 파일은 {} 에 있다' --ticket T-0001", tmp.display())).exits(1);
+    lab.shell(BILLING_PM, "pm session send pm@alphatask 'T-0001 을 봤다'").exits(1);
+    // 확인을 기다리는 제출, 티켓에 적기 전의 PM 의 제출, 푸는 중인 충돌.
+    pm_infra::pool_store::edit_records(&lab.engine_home(), |records| {
+        let value = |text: &str| pm_pycompat::pyjson::loads(text).unwrap();
+        let row = records.sessions.iter_mut().find(|row| row.task == "alphatask" && row.name == "pm").unwrap();
+        row.extra.push(("asked".into(), value(r#"{"command": "pm session submit T-0001", "files": ["a/x.txt"], "granted": false}"#)));
+        row.extra.push(("made".into(), value(r#"{"tickets": ["T-0001"], "commits": [["c", "p"]], "tests": [["check T-0001", 0]], "rebased": ["T-0001.txt"]}"#)));
+        let lease = records.leases.iter_mut().find(|lease| lease.slot == SLOT).unwrap();
+        lease.extra.push(("solving".into(), value(r#"{"rebased": ["T-0001.txt"], "onto": "c", "from": "d", "loose": ["t@t 1 T-0001 의 칸"]}"#)));
+        Ok(())
+    })
+    .unwrap();
     lab
 }
 
@@ -132,6 +167,9 @@ fn only_the_kept_places_hold_the_old_names() {
     assert!(lab.read(".project_manager/wiki/log/current.md").contains("T-newpre-101 (task:alphatask)"));
     let round = std::fs::read_to_string(lab.round("T-newpre-101/01-developer.md")).unwrap();
     assert!(round.contains("T-newpre-101 의 구현") && round.contains("developer-ordermod"), "{round}");
+    let leases = lab.slots.leases().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(leases.contains("t@t 1 T-0001 의 칸") && leases.contains("pm session submit T-newpre-101") && leases.contains("\"tickets\": [ \"T-newpre-101\" ]"), "{leases}");
+    assert_eq!(lab.read(".project_manager/.local/tmp/T-newpre-101/log.txt"), "시험의 출력\n");
     // 두 원격에도 같은 글이 있다.
     assert!(lab.remote_text(".project_manager/wiki/domain/salesmod.md").contains("T-newpre-101 을 배웠다"));
     assert!(lab.slots.git(&lab.board_remote(), &["show", "main:tickets/claimed/T-newpre-002-x.md"]).contains("T-newpre-101, [T-newpre-101](T-newpre-101-x.md), wip/T-0001"));

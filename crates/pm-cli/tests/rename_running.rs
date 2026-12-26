@@ -160,6 +160,7 @@ fn submit_finish_and_handoff_wait_for_a_rename() {
     let held = pm_infra::fs::hold_now(&pm_infra::paths::names_lock_file(&lab.engine_home(), Some(SLOT)), false).unwrap().unwrap();
     for (session, args) in [
         (developer.as_str(), &["session", "submit"][..]),
+        (PM_SESSION, &["session", "submit"]),
         (PM_SESSION, &["finish", "--cluster", CLUSTER, "--task", TASK]),
         (PM_SESSION, &["handoff", "--task", TASK, "--user-ack", TASK, "다음: 없음"]),
     ] {

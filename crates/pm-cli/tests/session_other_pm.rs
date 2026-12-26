@@ -45,6 +45,34 @@ fn two_pms_exchange_opinions() {
     assert!(inbox.contains(&format!("{TASK} 의 pm 이 developer 에게. 사용자의 승인이 아니다.\n")), "{inbox}");
 }
 
+/// task 의 이름을 바꿔도 편지가 닿고 답이 돌아온다. 쉬는 세션이 없어 보내기는 편지함에 남기고 종료 1 이다. 앞서 읽은 편지의 옛 이름으로 부르면 고친 줄을 보인다.
+#[test]
+fn letters_and_answers_follow_a_renamed_task() {
+    let lab = SessionLab::new("other-pm-rename");
+    lab.open_pm();
+    lab.pm(None, &["config", "task", "new", "billing"]).ok();
+    lab.shell(BILLING_PM, "pm bootstrap --task billing").ok();
+    lab.shell(PM_SESSION, "pm session send pm@billing '하나'").exits(1);
+    let old = lab.shell(BILLING_PM, "pm session inbox").ok();
+    lab.shell(PM_SESSION, "pm session send pm@billing '둘'").exits(1);
+    for args in [["config", "task", "rename", TASK, "coupon"], ["config", "task", "rename", "billing", "payment"]] {
+        assert_eq!(lab.rename(&args).code, 0, "{args:?}");
+    }
+    // 바꾸기 전에 보낸 편지가 바뀐 뒤의 받는 쪽에 보이고, 답 줄은 지금 이름이다.
+    let read = lab.shell(BILLING_PM, "pm session inbox").ok();
+    assert!(read.contains("coupon 의 pm 이 pm 에게.") && read.contains("둘"), "{read}");
+    lab.shell(BILLING_PM, &shown_line(&read, "pm session send pm@coupon", "답 하나")).exits(1);
+    let refused = lab.shell(BILLING_PM, &shown_line(&old, "pm session send pm@main", "답 둘")).exits(1);
+    assert!(refused.contains("pm@main 는 pm@coupon 로 바뀌었다. 이 명령은 돌지 않았다"), "{refused}");
+    lab.shell(BILLING_PM, "pm session send pm@coupon '답 둘'").exits(1);
+    let answers = lab.shell(PM_SESSION, "pm session inbox").ok();
+    assert!(answers.contains("답 하나") && answers.contains("답 둘") && answers.contains("`pm session send pm@payment '<글>'`"), "{answers}");
+    // 옛 이름을 되돌려도 닿는다.
+    assert_eq!(lab.rename(&["config", "task", "rename", "coupon", TASK]).code, 0);
+    lab.shell(BILLING_PM, "pm session send pm@main '셋'").exits(1);
+    assert!(lab.shell(PM_SESSION, "pm session inbox").ok().contains("셋"));
+}
+
 /// 다른 task 에서는 PM 에게만, PM 만 보낸다. 허용 줄이 든 글은 같은 task 의 것처럼 거절한다. 거절된 글은 편지함에 없다.
 #[test]
 fn only_pms_talk_across_tasks() {

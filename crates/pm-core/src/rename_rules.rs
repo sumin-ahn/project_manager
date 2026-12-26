@@ -6,7 +6,7 @@
 use crate::worktree_records::TITLE_KEY;
 use crate::cluster_rules::CLUSTER_ID_PREFIX;
 use crate::prefix_rules::IdMap;
-use crate::session_rules::{module_name_ok, parse_session_name, SessionRole};
+use crate::session_rules::{module_name_ok, parse_session_name, SessionRole, REBASED_KEY};
 use crate::ticket_rules::{fold_key, is_valid_ticket_id, ticket_id_number, ticket_prefix, STATUS_DIRS};
 use pm_pycompat::pyjson::JValue;
 use pm_pycompat::pyyaml::{safe_load, Value};
@@ -18,12 +18,15 @@ const TICKET_HEAD: &str = "T-";
 const MARKDOWN: &str = ".md";
 /// 번호를 그대로 두는 머리말 칸. 지난 이름, 경로와 브랜치, 세션 이름이 든다.
 const KEPT_FRONT: [&str; 9] = [FORMERLY, "touches", "branch", "base_branch", "spike", "covers", "test", "claimed_by", "created_by"];
-/// 번호를 그대로 두는 JSON 칸.
-const KEPT_JSON: [&str; 11] = [FORMERLY, TITLE_KEY, "covers", "editing", "files", "commits", "home_editing", "git", "name", "task", "session"];
+/// 번호를 그대로 두는 JSON 칸. `loose` 는 나중에 git 의 것과 견주는 커밋 제목이고, `rebased` 는 코드의 경로, `tests` 는 돌린 명령이다.
+const KEPT_JSON: [&str; 14] =
+    [FORMERLY, TITLE_KEY, "covers", "editing", "files", "commits", "home_editing", "git", "name", "task", "session", "loose", REBASED_KEY, "tests"];
 /// 엔진이 라운드에 적는 줄의 처음.
 const ENGINE_LINE: &str = "<!-- pm ";
 /// 바로 뒤의 번호가 그 티켓의 폴더나 파일인 마디(상태 폴더 여섯과 함께).
 const TICKET_FOLDERS: [&str; 3] = ["rounds", "clusters", "tickets"];
+/// 티켓의 임시 폴더가 있는 자리. 다른 `tmp/` 는 티켓의 것이 아니다.
+const TICKET_TMP: &str = ".local/tmp";
 const SAMPLES: usize = 3;
 
 /// 고친 곳의 수, 다른 이름의 일부라 둔 곳의 수와 앞의 셋.
@@ -172,7 +175,7 @@ fn names_a_ticket(text: &str, start: usize) -> bool {
     let Some(before) = text[..start].strip_suffix('/') else { return true };
     let from = before.bytes().rposition(|byte| !(is_word(byte) || byte == b'.')).map_or(0, |at| at + 1);
     let part = &before[from..];
-    part.is_empty() || TICKET_FOLDERS.contains(&part) || STATUS_DIRS.contains(&part) || part.starts_with(|first: char| first.is_ascii_uppercase())
+    part.is_empty() || before.ends_with(TICKET_TMP) || TICKET_FOLDERS.contains(&part) || STATUS_DIRS.contains(&part) || part.starts_with(|first: char| first.is_ascii_uppercase())
 }
 
 fn keep(text: &str, start: usize, end: usize, places: &mut Places) {
@@ -523,6 +526,8 @@ mod tests {
             r#"{"ticket": "T-0112", "T-0012": 1, "round": "T-0112/01-qa.md", "covers": ["T-0012"], "files": {"a": "T-0012"}, "deep": [{"text": "T-0112 를"}], "git": {"branch": "T-0012"}, "n": 3}"#
         );
         assert!(!words.json(&mut loads(r#"{"covers": ["T-0012"], "x": "T-0120"}"#).unwrap()));
+        assert!(!words.json(&mut loads(r#"{"solving": {"rebased": ["T-0012.md"], "loose": ["t@t 1 T-0012 의 칸"]}, "tests": [["t T-0012", 0]]}"#).unwrap()));
+        assert_eq!(words.line("/h/.project_manager/.local/tmp/T-0012/a /tmp/T-0012/a", &mut places), "/h/.project_manager/.local/tmp/T-0112/a /tmp/T-0012/a");
     }
 
     #[test]
