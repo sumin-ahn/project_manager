@@ -396,7 +396,7 @@ pub(crate) mod testhome {
             .collect();
         let git_home = dir.join(GIT_HOME);
         std::fs::create_dir_all(&git_home).unwrap();
-        std::fs::write(git_home.join(".gitconfig"), "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n").unwrap();
+        std::fs::write(git_home.join(".gitconfig"), "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n").unwrap();
         let fixed: [(&str, OsString); 4] = [
             ("HOME", git_home.into_os_string()),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),

@@ -68,7 +68,7 @@ impl SessionRig {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("session-{tag}-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let root = PathBuf::from(root.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
-        write(&root.join("git-home/.gitconfig"), "[user]\n\tname = t\n\temail = t@example.invalid\n[core]\n\tautocrlf = false\n");
+        write(&root.join("git-home/.gitconfig"), "[user]\n\tname = t\n\temail = t@example.invalid\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n");
         let cleared = |name: &str| ["GIT_", "PM_", "CLAUDE", "CODEX", "OPENCODE"].iter().any(|prefix| name.to_ascii_uppercase().starts_with(prefix));
         let mut pairs: Vec<(OsString, OsString)> =
             std::env::vars_os().filter(|(name, _)| !cleared(&name.to_string_lossy()) && name != "HOME" && name != "XDG_CONFIG_HOME").collect();

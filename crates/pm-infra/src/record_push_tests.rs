@@ -2006,7 +2006,8 @@ fn only_the_commit_being_pushed_passes_the_home_hook() {
 
 // ── 이 PC 의 기록까지 바꾸는 이름 바꾸기 ─────────────────────────────────────
 
-const HERE_POINTS: [&str; 4] = ["here:before", "here:listed", "here:after-one-file", "here:replaced"];
+const HERE_POINTS: [&str; 7] =
+    ["here:before", "here:one-aside", "here:set-aside", "here:listed", "here:after-one-folder", "here:after-one-file", "here:replaced"];
 const TODO: &str = r#"{"next_id": 2, "todos": [{"id": 1, "text": "T-0001 보기", "created": "2026-12-01T00:00:00+00:00"}]}"#;
 
 fn swapped(text: &str) -> String {
@@ -2029,6 +2030,9 @@ impl Pc {
         ));
         put(&self.local("mail.jsonl"), "{\"n\": 1, \"at\": \"t\", \"kind\": \"assign\", \"from\": null, \"to\": 1, \"names\": [\"\", \"developer\"], \"session\": null, \"tickets\": [\"T-0001\"], \"rounds\": [], \"text\": \"T-0001-a.md 와 T-0002\"}\n");
         put(&self.local("tasks/main/todo.json"), TODO);
+        for ticket in ["T-0001", "T-0002"] {
+            put(&crate::paths::ticket_tmp_dir(&self.home, ticket).join("log.txt"), ticket);
+        }
         put(&self.root().join("notes.local.md"), "T-0001 은 내 메모\n");
     }
 
@@ -2090,6 +2094,12 @@ impl Pc {
         assert_eq!((of(1, "ticket"), of(0, "round")), if new_work { ("T-0001".into(), "T-0002/01-developer.md".into()) } else { ("T-0002".into(), "T-0001/01-developer.md".into()) }, "{case}");
         let mail = texts("mail.jsonl");
         assert_eq!(mail.contains("T-0002-a.md 와 T-0001"), mail.contains(r#""tickets": ["T-0002"]"#), "{case}: {mail}");
+        // 폴더는 티켓을 따라간다. 안의 글은 그대로다.
+        let mut folders: Vec<String> = crate::fs::listed_names(&self.local("tmp")).unwrap().into_iter().filter(|name| name.starts_with("T-")).collect();
+        folders.sort();
+        assert_eq!(folders, ["T-0001", "T-0002"], "{case}");
+        let held: Vec<String> = folders.iter().map(|id| text_at(&crate::paths::ticket_tmp_dir(&self.home, id).join("log.txt")).unwrap()).collect();
+        assert_ne!(held[0], held[1], "{case}");
         vec![
             new_board.is_some(),
             docs.contains("T-0002 now"),
@@ -2097,6 +2107,7 @@ impl Pc {
             mail.contains("T-0002-a.md"),
             texts("tasks/main/todo.json").contains("T-0002 보기"),
             text_at(&self.root().join("notes.local.md")).unwrap().starts_with("T-0002"),
+            held[0] == "T-0002",
         ]
     }
 
@@ -2156,7 +2167,7 @@ fn a_swap_interrupted_anywhere_ends_all_new_or_all_old() {
                 }
                 assert_eq!(a.resume(true), None, "{case}: 한 번만 알린다");
                 a.home_log("next").0.unwrap_or_else(|why| panic!("{case}: {why}"));
-                assert_eq!(a.swapped_sides(&case), [sent; 6], "{case}");
+                assert_eq!(a.swapped_sides(&case), [sent; 7], "{case}");
                 assert!(!record_marker_file(&a.home, true).exists() && !record_marker_file(&a.home, false).exists(), "{case}");
                 assert!(a.status().is_empty() && a.home_status().is_empty(), "{case}: {:?}", (a.status(), a.home_status()));
             }
@@ -2176,7 +2187,7 @@ fn a_resumed_swap_can_be_interrupted_again() {
             let _some_points_are_not_passed_again = a.crash(if board_again { a.board() } else { a.root() }, again, || a.resume(true));
             a.resume(true);
             a.home_log("next").0.unwrap_or_else(|why| panic!("{case}: {why}"));
-            assert_eq!(a.swapped_sides(&case), [true; 6], "{case}");
+            assert_eq!(a.swapped_sides(&case), [true; 7], "{case}");
         }
     }
 }
@@ -2196,7 +2207,7 @@ fn an_undecided_swap_waits_for_the_remote() {
     std::fs::rename(&away, h.w.remote()).unwrap();
     assert_eq!(a.resume(true), None);
     assert!(a.marker().is_none() && a.home_marker().is_none());
-    assert_eq!(a.swapped_sides("버림"), [false; 6]);
+    assert_eq!(a.swapped_sides("버림"), [false; 7]);
 
     // 받은 것은 묻지 않아도 안다. 다른 명령이 도는 동안은 두고 지나간다.
     assert!(a.crash(a.board(), "after-push", || a.swap()));
@@ -2205,7 +2216,7 @@ fn an_undecided_swap_waits_for_the_remote() {
     drop(held);
     let said = (0..50).find_map(|_| a.resume(false).or_else(|| { std::thread::sleep(Duration::from_millis(100)); None }));
     assert_eq!(said.as_deref(), Some("맞바꿈"));
-    assert_eq!(a.swapped_sides("이음"), [true; 6]);
+    assert_eq!(a.swapped_sides("이음"), [true; 7]);
 }
 
 /// 원격이 받은 뒤 사람이나 다른 PC 가 커밋해도 이 PC 의 기록은 저장소와 함께 간다.
@@ -2221,7 +2232,7 @@ fn hand_commits_after_an_interrupted_swap() {
         h.w.b.done(&mut *new("late"));
         assert_eq!(a.resume(true).as_deref(), Some("맞바꿈"), "{point}");
         a.home_log("next").0.unwrap_or_else(|why| panic!("{point}: {why}"));
-        assert_eq!(a.swapped_sides(point), [true; 6], "{point}");
+        assert_eq!(a.swapped_sides(point), [true; 7], "{point}");
         assert!(a.marker().is_none() && a.home_marker().is_none(), "{point}");
     }
 }
@@ -2236,10 +2247,10 @@ fn a_refused_swap_changes_nothing() {
     assert!(a.swap().0.unwrap_err().contains("거절했다"));
     std::fs::remove_file(h.w.remote().join("hooks/pre-receive")).unwrap();
     assert_eq!((a.state(), a.home_status(), h.w.remote_head(), h.remote_head()), before);
-    assert_eq!(a.swapped_sides("거절"), [false; 6]);
+    assert_eq!(a.swapped_sides("거절"), [false; 7]);
     h.w.b_first("before-push", || new("late"));
     a.swap().0.unwrap();
-    assert_eq!(a.swapped_sides("다시"), [true; 6]);
+    assert_eq!(a.swapped_sides("다시"), [true; 7]);
     assert!(a.text("tickets/open/T-0003-late.md").is_some());
 }
 
@@ -2251,7 +2262,7 @@ fn a_swap_without_home_documents_is_finished_and_told_once() {
         let a = &h.w.a;
         assert!(a.crash(a.root(), point, || a.swap_with(false)), "{point}");
         crate::pool_store::read_records(&a.home).unwrap();
-        assert_eq!(a.swapped_sides(point), [true, false, true, true, true, true], "{point}");
+        assert_eq!(a.swapped_sides(point), [true, false, true, true, true, true, true], "{point}");
         let told = a.push(&mut *new("early")).0.unwrap_err();
         assert!(told.contains("맞바꿈"), "{point}: {told}");
         assert!(!files_under(a.board(), "tickets").iter().any(|rel| rel.contains("early")), "{point}");

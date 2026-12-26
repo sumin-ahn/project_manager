@@ -1,7 +1,9 @@
 //! 도는 일이 있는 홈에서 이름과 번호를 바꾼 뒤의 한 바퀴와, 도는 제출과의 차례(AT-013).
 
 use crate::common::Run;
-use crate::session_support::{with_lessons, SessionLab, CLUSTER, PM_SESSION, SLOT, TASK};
+#[cfg(unix)]
+use crate::session_support::SLOT;
+use crate::session_support::{with_lessons, SessionLab, CLUSTER, PM_SESSION, TASK};
 use std::process::Child;
 
 fn finish(child: Child) -> Run {
@@ -64,9 +66,8 @@ fn a_working_session_carries_on_under_the_new_names() {
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("- [ ] 구현", "- [x] 구현")).unwrap();
     }
-    let integration = lab.slots.tmp.0.join("integration").display().to_string();
-    lab.slots.git(&lab.slot(), &["worktree", "add", "-q", &integration, "main"]);
-    let closed = lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", "coupon"]).ok();
+    lab.open_integration();
+    let closed = lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", "coupon", "--why", "까닭"]).ok();
     assert!(closed.contains("T-mall-101"), "{closed}");
     assert!(lab.board().join("tickets/done/T-mall-101-x.md").is_file(), "{closed}");
     let handed = lab.pm(Some(PM_SESSION), &["handoff", "--task", "coupon", "--user-ack", "coupon", "다음: 없음. 사용자가 정할 것: 없음."]).ok();
@@ -161,6 +162,7 @@ fn submit_finish_and_handoff_wait_for_a_rename() {
     let held = pm_infra::fs::hold_now(&pm_infra::paths::names_lock_file(&lab.engine_home(), Some(SLOT)), false).unwrap().unwrap();
     for (session, args) in [
         (developer.as_str(), &["session", "submit"][..]),
+        (PM_SESSION, &["session", "submit"]),
         (PM_SESSION, &["finish", "--cluster", CLUSTER, "--task", TASK]),
         (PM_SESSION, &["handoff", "--task", TASK, "--user-ack", TASK, "다음: 없음"]),
     ] {
@@ -250,7 +252,7 @@ fn a_fix_goes_to_the_session_that_submitted_under_its_old_name() {
 #[test]
 fn lessons_are_not_handed_twice_after_a_rename() {
     let (lab, _) = with_lessons("rename-lessons");
-    let finish = || lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", TASK]).ok();
+    let finish = || lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", TASK, "--why", "까닭"]).ok();
     assert!(finish().contains("배운 점 반영을 맡김: developer-order ←"));
     let mails = lab.mails().len();
     ok(lab.rename(&["session", "rename", "developer-order", "developer-sales"]));

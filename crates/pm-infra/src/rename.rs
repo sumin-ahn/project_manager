@@ -18,7 +18,7 @@ use crate::manifest_store::read_manifest;
 use crate::out::Out;
 use crate::paths::{
     areas_file, assign_lock_file, display, leases_file, mail_file, names_lock_file, record_marker_file, rel_to_repo, resolve_lenient, slot_path, task_dir, task_todo_file, tasks_dir,
-    tickets_dir, wiki_dir,
+    ticket_tmp_dir, tickets_dir, wiki_dir,
 };
 use crate::pool_store::{edit_records, read_records, read_records_raw, records_from, records_text, with_lease_lock, Records};
 use crate::prefix_registry::{prefix_scan, ScannedTicket};
@@ -33,6 +33,7 @@ use pm_core::home::Home;
 use pm_core::platform::Os;
 use pm_core::prefix_rules::{IdMap, NO_PREFIX_LABEL};
 use pm_core::rename_rules::{module_links, moved_claims, moved_needs, moved_session, set_former, with_former, Places, Words};
+use pm_core::session_rules::pm_of;
 use pm_core::shell_render::shlex_quote;
 use pm_core::task_rules::validate_task_name;
 use pm_core::ticket_rules::{fold_key, ticket_id_from_filename, ticket_id_number, ticket_prefix, ACTIVE_STATUS_DIRS};
@@ -216,7 +217,9 @@ pub(crate) fn here_files(home: &Home, here: &Here) -> Result<Changes, PmError> {
         let top = if records == numbered { raw } else { records.changed_top(&numbered) };
         changes.files.push((leases_file(home), records_text(&top)));
     }
-    if !here.ids.is_empty() {
+    // 다른 task 의 PM 이 받은 편지에는 보낸 task 가 적힌다. 받은 쪽은 그 이름으로 답한다.
+    let sender = here.task.as_ref().map(|(old, new)| (JValue::Str(pm_of(old)), JValue::Str(pm_of(new))));
+    if !here.ids.is_empty() || sender.is_some() {
         let mail = mail_file(home);
         if let Some(text) = optional_text(&mail)? {
             let mut moved = false;
@@ -224,7 +227,17 @@ pub(crate) fn here_files(home: &Home, here: &Here) -> Result<Changes, PmError> {
             for line in text.split_inclusive('\n') {
                 let bare = line.trim_end();
                 let mut value = if bare.is_empty() { JValue::Null } else { json_text(&mail, bare)? };
-                if words.json(&mut value) {
+                let mut changed = words.json(&mut value);
+                if let (JValue::Obj(row), Some((old, new))) = (&mut value, &sender) {
+                    for (_, names) in row.iter_mut().filter(|(key, _)| key == "names") {
+                        let JValue::Arr(names) = names else { continue };
+                        for name in names.iter_mut().filter(|name| *name == old) {
+                            name.clone_from(new);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
                     moved = true;
                     new.push_str(&dumps(&value, JsonLayout::OneLine));
                     new.push_str(&line[bare.len()..]);
@@ -236,6 +249,8 @@ pub(crate) fn here_files(home: &Home, here: &Here) -> Result<Changes, PmError> {
                 changes.files.push((mail, new));
             }
         }
+    }
+    if !here.ids.is_empty() {
         let ended = tasks_dir(home).join(ENDED_DIR_NAME);
         for folder in [tasks_dir(home), ended] {
             for name in listed_names(&folder).map_err(fs_error)?.iter().filter(|name| *name != ENDED_DIR_NAME) {
@@ -254,6 +269,12 @@ pub(crate) fn here_files(home: &Home, here: &Here) -> Result<Changes, PmError> {
             changes.files.extend(new.filter(|_| places.changed > 0).map(|new| (path, new)));
         }
     }
+    for (old, new) in &here.ids {
+        let set_aside = set_aside(home, new);
+        if is_dir(&ticket_tmp_dir(home, old)).map_err(fs_error)? || is_dir(&set_aside).map_err(fs_error)? {
+            changes.moves.push((set_aside, ticket_tmp_dir(home, new)));
+        }
+    }
     if let Some((old, new)) = &here.task {
         let (from, to) = (task_dir(home, old), task_dir(home, new));
         if is_dir(&from).map_err(fs_error)? {
@@ -268,6 +289,11 @@ pub(crate) fn here_files(home: &Home, here: &Here) -> Result<Changes, PmError> {
 }
 
 const TODO_FILE: &str = "todo.json";
+
+/// 새 번호로 옮기기 전에 임시 폴더를 비켜 두는 자리. 맞바꾸거나 미는 번호는 새 자리에 다른 티켓의 폴더가 있다.
+fn set_aside(home: &Home, new: &str) -> PathBuf {
+    ticket_tmp_dir(home, &format!("{new}.moving"))
+}
 
 // ── 표식의 뒤 두 꼴 ─────────────────────────────────────────────────────────
 
@@ -298,24 +324,35 @@ pub(crate) fn apply_here(home: &Home, marker: &Path, said: &str, here: &Here) ->
         let changes = here_files(home, here)?;
         let files = changes.files.iter().map(|(path, text)| Ok(JValue::Arr(vec![relative(home, path)?, JValue::Str(text.clone())]))).collect::<Result<Vec<_>, PmError>>()?;
         let moves = changes.moves.iter().map(|(from, to)| Ok(JValue::Arr(vec![relative(home, from)?, relative(home, to)?]))).collect::<Result<Vec<_>, PmError>>()?;
+        // 이 표식을 쓰기 전에 모두 비켜 둔다. 쓴 뒤에는 옛 자리에 새 번호의 것이 들어와, 끊겼을 때 둘을 가릴 수 없다.
+        let aside: Vec<(PathBuf, PathBuf)> = here.ids.iter().map(|(old, new)| (ticket_tmp_dir(home, old), set_aside(home, new))).collect();
+        let mut notes = move_folders(home, &aside, "here:one-aside")?;
+        at(&home.root, "here:set-aside");
         write_marker(marker, vec![(SAID_KEY.into(), JValue::Str(said.into())), (FILES_KEY.into(), JValue::Arr(files)), (MOVES_KEY.into(), JValue::Arr(moves))])?;
         at(&home.root, "here:listed");
-        let notes = write_changes(home, &changes)?;
+        notes.extend(write_changes(home, &changes)?);
         at(&home.root, "here:replaced");
         force_unlink(marker, true).map_err(fs_error)?;
         Ok(notes)
     })
 }
 
-/// 폴더를 옮기고 파일을 하나씩 바꿔 끼운다. 몇 번을 다시 해도 결과가 같다.
-fn write_changes(home: &Home, changes: &Changes) -> Result<Vec<String>, PmError> {
+/// 폴더를 차례로 옮긴다. 남은 파일이 있으면 알릴 글이다.
+fn move_folders(home: &Home, moves: &[(PathBuf, PathBuf)], point: &str) -> Result<Vec<String>, PmError> {
     let mut notes = Vec::new();
-    for (from, to) in &changes.moves {
+    for (from, to) in moves {
         if !move_folder(from, to)? {
-            let shown = crate::paths::rel_to_repo(home, from).replace('\\', "/");
+            let shown = rel_to_repo(home, from).replace('\\', "/");
             notes.push(format!("{shown} 의 남은 파일을 옮기지 못했다. 그 파일을 연 프로그램을 닫고 같은 명령을 다시 부른다"));
         }
+        at(&home.root, point);
     }
+    Ok(notes)
+}
+
+/// 폴더를 옮기고 파일을 하나씩 바꿔 끼운다. 몇 번을 다시 해도 결과가 같다.
+fn write_changes(home: &Home, changes: &Changes) -> Result<Vec<String>, PmError> {
+    let notes = move_folders(home, &changes.moves, "here:after-one-folder")?;
     for (path, text) in &changes.files {
         write_atomic_synced(path, text.as_bytes()).map_err(fs_error)?;
         at(&home.root, "here:after-one-file");

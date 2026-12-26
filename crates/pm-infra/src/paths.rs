@@ -779,6 +779,11 @@ pub fn test_copies_dir(home: &Home) -> PathBuf {
     home.local_dir.join("test-copies")
 }
 
+/// 티켓 하나의 일을 하는 동안 임시 파일을 두는 폴더. 맡길 때 만들고 종결이 지운다.
+pub fn ticket_tmp_dir(home: &Home, ticket: &str) -> PathBuf {
+    home.local_dir.join("tmp").join(ticket)
+}
+
 /// 슬롯에서 커밋을 만드는 동안 쓰는 임시 폴더 — `.local/tmp/commit-<슬롯 끝 이름>`. 슬롯 잠금 안에서만 쓴다.
 pub fn commit_scratch_dir(home: &Home, slot: &str) -> PathBuf {
     let name = slot.rsplit('/').next().unwrap_or(slot);

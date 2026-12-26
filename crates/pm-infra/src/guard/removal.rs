@@ -1,10 +1,12 @@
-//! 파일 삭제·이동 판정 (Python `app/engine_guard.py` 의 `judge_file_removal`, `app/hooks.py` 의 `_removal_path`·
-//! `_protected_removal_entries`·`_nearest_existing_directory`).
+//! 파일 삭제·이동 판정. 슬롯과 공용 저장소를 지우거나 옮기는 것, 티켓과 라운드 파일을 옮기는 것을 막는다.
 
+use super::hand_git::EXPANSION_CHARS;
 use super::{exists, Guard};
-use crate::paths::{display, normalize_absolute, resolve_lenient};
+use crate::git_scope::scope_relpath;
+use crate::home_lookup::find_root;
+use crate::paths::{display, normalize_absolute, resolve_lenient, tickets_dir};
 use crate::user_home::{expanduser_text, Expansion};
-use pm_core::exit::EngineError;
+use pm_core::exit::{EngineError, PmError};
 use pm_core::git_policy::{GuardCase, Judgment, Verdict};
 use pm_core::platform::Os;
 use pm_core::shell_removal::{file_removal_shape, protected_removal_kind, ProtectedKind, RemovalScope};
@@ -16,7 +18,8 @@ const SHARED_DIRNAME: &str = ".repos";
 const GIT_MARKER: &str = ".git";
 /// 정적으로 풀 수 없는 경로 글자 — 셸 펼침과 glob.
 const SPECIAL_CHARS: [char; 5] = ['$', '`', '*', '?', '['];
-const EXPANSION_CHARS: [char; 2] = ['$', '`'];
+/// 티켓과 라운드 파일을 옮기거나 지우려는 셸 명령에 보이는 글.
+const TICKET_COMMANDS: &str = "티켓과 라운드 파일은 손으로 지우거나 옮기지 않는다. 대신:\n  잡기: pm board claim <티켓>\n  끝내기: pm finish --cluster <묶음> --task <task> --why '<까닭>'\n  그만두기: pm board discard <티켓> dropped --reason '<까닭>'";
 
 /// `_protected_removal_entries(pm_home)` — `work/` 아래 linked worktree(`.git` 파일이 있는 폴더)와 그 `.git`, 그리고 `.repos/`.
 fn protected_removal_entries(pm_home: &Path) -> Result<Vec<(PathBuf, ProtectedKind)>, EngineError> {
@@ -61,6 +64,14 @@ fn nearest_existing_directory(path: &Path) -> Result<PathBuf, EngineError> {
         return Ok(probe);
     }
     Ok(probe.parent().map(Path::to_path_buf).unwrap_or(probe))
+}
+
+/// 폴더에서 위로 찾은 PM 홈.
+fn home_above(folder: &Path) -> Result<Option<PathBuf>, EngineError> {
+    find_root(folder, None).map_err(|error| match error {
+        PmError::Engine(error) => error,
+        PmError::Reject(text) => EngineError::new("실행 오류", text),
+    })
 }
 
 impl Guard<'_> {
@@ -111,14 +122,14 @@ impl Guard<'_> {
         Ok(Some((resolve_lenient(parent)?.join(name), contents)))
     }
 
-    /// `judge_file_removal(cwd, argv)` — 파일 명령이 슬롯·공용 저장소를 지우거나 옮기면 멈춤 거부, 아니면 None. 보호 경로는 실행
-    /// 폴더와 대상 경로 각각의 소유 PM 홈에서 모은다.
+    /// 파일 명령이 슬롯·공용 저장소를 지우거나 옮기면 멈춤 거부, 티켓과 라운드 파일이면 거부, 아니면 None. 보호할 PM 홈은 훅을 건 홈과, 실행 폴더와
+    /// 대상 경로에서 위로 찾은 홈이다.
     pub(crate) fn judge_file_removal(&self, cwd: &Path, argv: &[String], cwd_certain: bool) -> Result<Option<Judgment>, EngineError> {
         let Some(shape) = file_removal_shape(argv, self.site.os) else { return Ok(None) };
         let target_repo = resolve_lenient(cwd)?;
         let shown = argv.join(" ");
-        let (identity, _root, cwd_home) = self.target_repo_identity(&target_repo)?;
-        let mut homes: BTreeSet<PathBuf> = cwd_home.into_iter().collect();
+        let mut homes: BTreeSet<PathBuf> = BTreeSet::from([resolve_lenient(&self.ctx.home.root)?]);
+        homes.extend(home_above(&nearest_existing_directory(&target_repo)?)?);
         let mut resolved: Vec<(PathBuf, RemovalScope)> = Vec::new();
         for target in &shape.targets {
             let Some((path, contents)) = self.removal_path(&target_repo, &target.token, cwd_certain)? else {
@@ -127,8 +138,6 @@ impl Guard<'_> {
                 }
                 return Ok(Some(Judgment {
                     verdict: Verdict::Deny,
-                    cwd_identity: identity,
-                    destructive: true,
                     case: Some(GuardCase::FolderUnknown),
                     reason: format!(
                         "대상 경로를 정적으로 풀 수 없는 파일 {} — `{shown}` (대상 `{}` 이 슬롯·공용 저장소일 수 있음)",
@@ -137,9 +146,14 @@ impl Guard<'_> {
                 }));
             };
             let scope = if contents && target.scope == RemovalScope::SelfPath { RemovalScope::Contents } else { target.scope };
-            let (_, _, target_home) = self.target_repo_identity(&nearest_existing_directory(&path)?)?;
-            homes.extend(target_home);
+            homes.extend(home_above(&nearest_existing_directory(&path)?)?);
             resolved.push((path, scope));
+        }
+        let tickets = tickets_dir(&self.ctx.home);
+        for (path, _) in &resolved {
+            if scope_relpath(&tickets, path)?.is_some() {
+                return Ok(Some(Judgment { verdict: Verdict::Deny, case: None, reason: TICKET_COMMANDS.to_string() }));
+            }
         }
         let mut entries = Vec::new();
         for home in &homes {
@@ -150,8 +164,6 @@ impl Guard<'_> {
             let (label, case) = kind.form();
             return Ok(Some(Judgment {
                 verdict: Verdict::Deny,
-                cwd_identity: identity,
-                destructive: true,
                 case: Some(case),
                 reason: format!("{label} {} — `{shown}` 대상={}", shape.verb, display(&path)),
             }));

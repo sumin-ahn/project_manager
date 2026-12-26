@@ -4,9 +4,11 @@
 //! 않은 멤버, 묶음 브랜치를 체크아웃한 작업 트리를 낸다. 대여 기록을 읽지 못하면 `CloseObservationFailure` 다.
 
 use crate::finish_git::{worktree_list, FinishGitError};
+use crate::fs::{is_absent, read_text, FsError};
 use crate::git::GitRunner;
 use crate::lease_store::read_lease_rows_status;
 use crate::out::Out;
+use crate::session_commit::git_ok;
 use crate::paths::{display, leases_file, local_owner_root, resolve_from_process, slot_folder};
 use crate::ticket_store::{cluster_tickets, find_ticket_exact, load_cluster};
 use pm_core::exit::EngineError;
@@ -62,6 +64,16 @@ pub fn cluster_field(home: &Home, cluster: &str, key: &str, out: &Out) -> Result
     })
 }
 
+/// 그 폴더에서 멈춘 재배치가 끝나면 돌아갈 브랜치 ref. 멈춘 재배치가 없으면 None 이다.
+fn halted_head(runner: &dyn GitRunner, folder: &Path) -> Result<Option<String>, EngineError> {
+    let place = git_ok(runner, folder, &["rev-parse", "--git-path", "rebase-merge/head-name"])?;
+    match read_text(&folder.join(place.trim_end_matches(['\r', '\n']))) {
+        Ok(text) => Ok(Some(text.trim().to_string())),
+        Err(FsError::Io { error, .. }) if is_absent(&error) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// `resolve_code_tree` 의 판정 — (트리, 묶음 브랜치). 화면에 내지 않는다.
 pub fn find_code_tree(home: &Home, runner: &dyn GitRunner, cluster: &str, out: &Out) -> Result<Result<(PathBuf, String), String>, FinishGitError> {
     let Some(branch) = cluster_field(home, cluster, BRANCH_KEY, out)? else {
@@ -106,6 +118,14 @@ pub fn find_code_tree(home: &Home, runner: &dyn GitRunner, cluster: &str, out: &
             if reference.as_deref() == Some(target.as_str()) {
                 let lease_path = folders.iter().find(|(known, _)| *known == resolved).map(|(_, folder)| folder.clone());
                 holders.push(lease_path.unwrap_or(tree));
+            }
+        }
+    }
+    if holders.is_empty() {
+        // 재배치가 멈춘 폴더는 목록에 브랜치 없이 나온다.
+        for (_, folder) in &folders {
+            if halted_head(runner, folder)?.as_deref() == Some(target.as_str()) {
+                holders.push(folder.clone());
             }
         }
     }

@@ -36,7 +36,7 @@ const AUTH_FILE: &str = "auth.json";
 const CODEX_FOLDER: &str = ".codex";
 const PRIVATE_DIR_MODE: u32 = 0o700;
 /// 세션 git 의 사용자(지어낸 값).
-const SESSION_GITCONFIG: &str = "[user]\n\tname = live\n\temail = live@example.invalid\n[core]\n\tautocrlf = false\n";
+const SESSION_GITCONFIG: &str = "[user]\n\tname = live\n\temail = live@example.invalid\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n";
 
 /// 하네스가 로그인·설정·세션을 두는 자리(사용자 홈 기준).
 const CLAUDE_FOLDERS: [&str; 2] = [".claude", ".claude.json"];

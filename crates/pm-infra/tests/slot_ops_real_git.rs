@@ -86,7 +86,7 @@ fn isolated_env(dir: &Path) -> Env {
     let config = git_home.join(".gitconfig");
     std::fs::write(
         &config,
-        "[user]\n\tname = alice\n\temail = alice@example.com\n[core]\n\tautocrlf = false\n\tlongpaths = true\n[protocol \"file\"]\n\tallow = always\n",
+        "[user]\n\tname = alice\n\temail = alice@example.com\n[core]\n\tautocrlf = false\n\tlongpaths = true\n[maintenance]\n\tauto = false\n[protocol \"file\"]\n\tallow = always\n",
     )
     .unwrap();
     pairs.push(("HOME".into(), git_home.into_os_string()));
@@ -134,7 +134,7 @@ impl Spy<'_> {
     }
 
     fn did(&self, args: &[&str]) -> bool {
-        self.calls.borrow().iter().any(|call| call == args)
+        self.calls.borrow().iter().any(|call| call.ends_with(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()))
     }
 }
 
@@ -734,7 +734,7 @@ fn rebase_onto_advanced_origin_and_skip_without_parent() {
     let spy = rig.spy();
     let results = rig.run_with(&spy, &Shared::default(), |ctx| rebase(ctx, &["work/A_1".to_string()], None, Some("t1"))).unwrap();
     assert_eq!(results[0].outcome, "rebased", "{results:?}");
-    assert!(spy.did(&["rebase", "origin/main"]), "origin 이 앞섰는데 origin/main 을 쓰지 않았다");
+    assert!(spy.did(&["rebase", "--merge", "origin/main"]), "origin 이 앞섰는데 origin/main 을 쓰지 않았다");
     let dir = rig.slot_dir("work/A_1");
     assert_eq!(rig.git(&dir, &["merge-base", "HEAD", &tip]), tip);
     assert!(dir.join("theirs.txt").exists() && dir.join("mine.txt").exists());
@@ -916,7 +916,7 @@ fn rebase_onto_explicit_uses_given_ref() {
     let spy = rig.spy();
     let results = rig.run_with(&spy, &Shared::default(), |ctx| rebase(ctx, &["work/A_1".to_string()], Some("release"), Some("me"))).unwrap();
     assert_eq!(results[0].outcome, "rebased", "{:?}", results[0].reason);
-    assert!(spy.did(&["rebase", "release"]) && !spy.did(&["rebase", "origin/release"]));
+    assert!(spy.did(&["rebase", "--merge", "release"]) && !spy.did(&["rebase", "--merge", "origin/release"]));
     assert_eq!(rig.sha(&rig.slot_dir("work/A_1"), "HEAD"), local);
 }
 
@@ -928,7 +928,7 @@ fn rebase_no_onto_prefers_local_when_origin_stale() {
     let stderr = Shared::default();
     let results = rig.run_with(&spy, &stderr, |ctx| rebase(ctx, &["work/A_1".to_string()], None, Some("me"))).unwrap();
     assert_eq!((results[0].outcome, results[0].base.as_deref()), ("rebased", Some("release")));
-    assert!(spy.did(&["rebase", "release"]) && !spy.did(&["rebase", "origin/release"]));
+    assert!(spy.did(&["rebase", "--merge", "release"]) && !spy.did(&["rebase", "--merge", "origin/release"]));
     assert_eq!(rig.sha(&rig.slot_dir("work/A_1"), "HEAD"), local.unwrap());
     let text = String::from_utf8(stderr.0.borrow().clone()).unwrap();
     assert!(text.contains("release") && text.contains("origin/release") && text.contains("work/A_1"), "{text}");
@@ -947,7 +947,7 @@ fn rebase_no_onto_diverged_prefers_local_and_reports_counts() {
     let stderr = Shared::default();
     let results = rig.run_with(&spy, &stderr, |ctx| rebase(ctx, &["work/A_1".to_string()], None, Some("me"))).unwrap();
     assert_eq!((results[0].outcome, results[0].base.as_deref()), ("rebased", Some("release")));
-    assert!(spy.did(&["rebase", "release"]) && !spy.did(&["rebase", "origin/release"]));
+    assert!(spy.did(&["rebase", "--merge", "release"]) && !spy.did(&["rebase", "--merge", "origin/release"]));
     assert_eq!(rig.sha(&rig.slot_dir("work/A_1"), "HEAD"), local);
     let counts = spy.calls.borrow().iter().filter(|call| call.starts_with(&["rev-list".to_string(), "--left-right".to_string(), "--count".to_string()])).count();
     assert_eq!(counts, 1);

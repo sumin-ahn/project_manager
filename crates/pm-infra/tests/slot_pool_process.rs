@@ -99,7 +99,7 @@ fn isolated_env(dir: &Path) -> Env {
     if !config.exists() {
         std::fs::write(
             &config,
-            "[user]\n\tname = alice\n\temail = alice@example.com\n[core]\n\tautocrlf = false\n\tlongpaths = true\n",
+            "[user]\n\tname = alice\n\temail = alice@example.com\n[core]\n\tautocrlf = false\n\tlongpaths = true\n[maintenance]\n\tauto = false\n",
         )
         .unwrap();
     }

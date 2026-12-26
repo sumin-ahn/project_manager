@@ -3,7 +3,7 @@
 //! `<…>` 자리와 파일의 내용만 시험이 채운다. 출력에 나오지 않은 명령을 부르면 그 자리에서 실패한다.
 
 use crate::session_review::{decide, finish_as_shown, fixed};
-use crate::session_support::{write, Follower, SessionLab, CLUSTER, PM_SESSION};
+use crate::session_support::{shipped, write, Follower, SessionLab, CLUSTER, PM_SESSION};
 
 /// 역할 카드, 시험 문서, 스킬을 비운다. 스킬 폴더 전체와 루트의 안내 글은 이 홈에 처음부터 없다.
 fn emptied(lab: &SessionLab) {
@@ -21,8 +21,7 @@ fn printed_commands_alone_finish_a_cluster() {
     lab.leave_one_draft();
     let claimed = lab.board().join("tickets/claimed");
     // 종결은 묶음을 통합 브랜치의 작업 트리에서 합친다.
-    let integration = lab.slots.tmp.0.join("integration").display().to_string();
-    lab.slots.git(&lab.slot(), &["worktree", "add", "-q", &integration, "main"]);
+    lab.open_integration();
 
     let pm = Follower::new(&lab);
     let shown = lab.shell(PM_SESSION, "pm session").ok();
@@ -84,6 +83,60 @@ fn printed_commands_alone_finish_a_cluster() {
     pm.follow(PM_SESSION, &shown, "pm finish --cluster");
     assert!(lab.board().join("tickets/done/T-0001-x.md").exists(), "{}", lab.slots.leases());
     assert_eq!(pm.called.borrow().len(), 20, "{:?}", pm.called.borrow());
+}
+
+/// PM 혼자 티켓을 만들어 고치고 내고 합친다. 다른 세션을 띄우지 않는다.
+#[test]
+fn a_pm_alone_finishes_a_ticket_from_printed_commands() {
+    let lab = SessionLab::new("empty-alone");
+    emptied(&lab);
+    lab.leave_one_draft();
+    std::fs::remove_file(lab.board().join("tickets/draft/T-0001-x.md")).unwrap();
+    write(&lab.board().join("tickets/_template.md"), &shipped(".project_manager/wiki/tickets/_template.md"));
+    lab.commit_board("빈 board");
+    lab.unprotect();
+    let pm = Follower::new(&lab);
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    let shown = pm.follow(PM_SESSION, &shown, "pm bootstrap --task");
+    assert!(!shown.contains("skills"), "{shown}");
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    pm.run(PM_SESSION, &shown, "pm board new", &[("<경로,…>", "a/x.txt")]).ok();
+    let drafts: Vec<_> = std::fs::read_dir(lab.board().join("tickets/draft")).unwrap().flatten().map(|entry| entry.path()).filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("T-")).collect();
+    let [draft] = drafts.as_slice() else { panic!("{drafts:?}") };
+    let id = draft.file_name().unwrap().to_string_lossy().splitn(3, '-').take(2).collect::<Vec<_>>().join("-");
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    assert!(shown.contains(&format!("{id} 의 빈 절")), "{shown}");
+    let text = std::fs::read_to_string(draft).unwrap();
+    let (head, _) = text.split_once("## 목표").unwrap();
+    lab.edit(PM_SESSION, draft, &format!("{head}## 목표\n쿠폰 칸을 더한다.\n\n## 인터페이스\n- 칸 하나\n\n## 결정\n- 없음\n\n## 완료 조건 (Definition of Done)\n- [ ] 구현\n\n## 참고\n- 없음\n")).ok();
+
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    pm.follow(PM_SESSION, &shown, "pm board cluster new");
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    if shown.contains("난이도 정하기") {
+        pm.run(PM_SESSION, &shown, "pm board tier", &[("<normal|hard>", "normal")]).ok();
+    }
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    let line = shown.lines().find(|line| line.trim_start().starts_with("직접 고치기")).unwrap_or_else(|| panic!("{shown}")).to_string();
+    let steps: Vec<&str> = line.split('`').skip(1).step_by(2).collect();
+    let (submit, before) = steps.split_last().unwrap();
+    for step in before {
+        pm.follow(PM_SESSION, &line, step);
+    }
+    lab.edit(PM_SESSION, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    let out = pm.follow(PM_SESSION, &line, submit);
+    assert!(out.contains("의 묶음 브랜치라 리뷰와 종결에 든다"), "{out}");
+
+    let ticket = lab.board().join(format!("tickets/claimed/{}", draft.file_name().unwrap().to_string_lossy()));
+    let body = std::fs::read_to_string(&ticket).unwrap().replace("- [ ] 구현", "- [x] 구현");
+    lab.edit(PM_SESSION, &ticket, &body).ok();
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    let out = pm.follow(PM_SESSION, &shown, "pm finish --cluster");
+    assert!(out.contains("를 origin/main 에 올렸다"), "{out}");
+    assert_eq!(lab.slots.git(&lab.shop_remote(), &["show", "main:a/x.txt"]), "쿠폰\n");
+    let log = lab.read(".project_manager/wiki/log/current.md");
+    assert!(log.contains("리뷰 없음(PM 이 직접 했다)") && log.contains("쿠폰 칸이 정산에 필요하다"), "{log}");
+    assert!(lab.launches().is_empty(), "다른 세션을 띄우지 않는다");
 }
 
 /// agy 세션도 첫 글과 출력의 명령만으로 제출까지 간다.

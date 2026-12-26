@@ -137,7 +137,7 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
                     match feature.id {
                         "delegate-channel" | "delegate-channel-subagent" => "delegate-channel",
                         "principle-recall-userpromptsubmit" | "principle-recall-reset" => "principle-recall",
-                        "git-check" => "git-check",
+                        "git-check" | "git-grant-userpromptsubmit" => "git-check",
                         "ctx-warn-userpromptsubmit"
                         // 다른 두 하네스에서는 `ctx` 훅과 플러그인의 `context` 가 함께 한다.
                         | "compaction-snapshot" | "session-note" | "session-seen" => "ctx-guard",

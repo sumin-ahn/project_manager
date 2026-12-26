@@ -10,7 +10,7 @@ use crate::session_cmd::{interrupt_guard, stop, SessionCommand};
 use pm_core::board_command_rules::READ_SUBCOMMANDS;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::rename_rules::moved_session;
-use pm_core::session_rules::parse_session_name;
+use pm_core::session_rules::{parse_session_name, split_task};
 use pm_core::shell_command::skip_root_options;
 use pm_core::shell_render::shlex_quote;
 use pm_core::ticket_rules::is_valid_ticket_id;
@@ -214,7 +214,15 @@ fn fixed_words(ctx: &Ctx, words: &[String]) -> Result<(Vec<String>, Vec<(String,
     }
     if let Some(at) = name_at {
         let name = verbs[at];
-        let now = if verbs[0] == "config" { Some(records.task_now(name).to_string()) } else { session_now(ctx, &records, task.as_deref(), name, verbs[1] == "assign")? };
+        // `pm@<지난 task>`. 앞서 읽은 편지의 답 줄에 이 이름이 있다.
+        let elsewhere = if verbs[1] == "send" { split_task(name).1 } else { None };
+        let now = if let Some(task) = elsewhere {
+            Some(format!("{}{}", &name[..name.len() - task.len()], records.task_now(task)))
+        } else if verbs[0] == "config" {
+            Some(records.task_now(name).to_string())
+        } else {
+            session_now(ctx, &records, task.as_deref(), name, verbs[1] == "assign")?
+        };
         if let Some(now) = now.filter(|now| now != name) {
             note(name, &now);
             fixed[start + at].clone_from(&now);

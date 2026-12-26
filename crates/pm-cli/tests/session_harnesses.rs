@@ -27,7 +27,7 @@ fn the_same_cycle_in_every_harness() {
         let pm = lab.open_pm();
         let out = lab.shell(&pm, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
         assert!(out.starts_with("맡김: developer ← T-0001 (tier: normal, 메시지 1)\n"), "{out}");
-        assert!(out.contains(&format!("  슬롯 {SLOT} (묶음 {CLUSTER})\n  세션 새로 띄움 ({values})\n결과나 문제는 메시지로 온다.\n")), "{out}");
+        assert!(out.contains(&format!("  슬롯 {SLOT} (묶음 {CLUSTER})\n  임시 폴더 .project_manager/.local/tmp/T-0001 (묶음을 닫을 때 지운다)\n  세션 새로 띄움 ({values})\n결과나 문제는 메시지로 온다.\n")), "{out}");
         let row = lab.row("developer");
         assert_eq!((row.session.as_str(), row.opened_by, row.permission.as_deref()), ("", OpenedBy::Pm, None));
 

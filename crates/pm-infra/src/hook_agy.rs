@@ -83,7 +83,7 @@ pub fn agy_pre_tool(ctx: &Ctx, payload: &JValue) -> Result<Option<String>, PmErr
         }
     }
     let judgment = match &tool {
-        AgyTool::Shell(command) => judge_git_check_command(ctx, &site, command, SHELL, true)?,
+        AgyTool::Shell(command) => judge_git_check_command(ctx, &site, command, SHELL)?,
         AgyTool::Other { name, input } => judge_tool_input(ctx, &site, name, input)?,
     };
     if judgment.verdict == Verdict::Deny {

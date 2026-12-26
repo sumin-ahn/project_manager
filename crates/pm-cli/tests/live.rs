@@ -519,12 +519,12 @@ fn install_opencode() {
 
 /// 출하 규칙 파일의 결정(명령, 결정). 맞는 규칙이 없으면 None.
 const CODEX_DECISIONS: [(&[&str], Option<&str>); 25] = [
-    (&["git", "add", "--", "README.md"], Some("allow")),
-    (&["git", "commit", "-m", "checkpoint"], Some("allow")),
+    (&["git", "add", "--", "README.md"], None),
+    (&["git", "commit", "-m", "checkpoint"], None),
     (&["git", "fetch", "origin"], Some("allow")),
     (&["pm", "board", "list"], Some("allow")),
-    (&["git", "push", "origin", "task/main"], Some("allow")),
-    (&["git", "push", "origin", "main"], Some("allow")),
+    (&["git", "push", "origin", "task/main"], None),
+    (&["git", "push", "origin", "main"], None),
     (&["git", "push", "--force", "origin", "main"], Some("prompt")),
     (&["git", "push", "-f", "origin", "task/main"], Some("prompt")),
     (&["git", "push", "--force-with-lease", "origin", "main"], Some("prompt")),

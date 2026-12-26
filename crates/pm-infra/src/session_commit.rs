@@ -7,8 +7,8 @@ use crate::finish_git::{current_branch, git_in_progress};
 use crate::doc_page_store::module_docs;
 use crate::fs::{exclusive_file_lock_interruptible, force_rmtree, is_absent, is_file, lock_is_held, read_text, write_atomic_shared, FsError, DEFAULT_LOCK_MODE};
 use crate::git::{called_process_error, GitOutput, GitRunner, RealGit, BOARD_GIT_TIMEOUT};
-use crate::guard::{edit_target, editing_refusal, mark_editing, place_in, write_refusal, Place};
-use crate::paths::{commit_scratch_dir, display, slot_lock_file, slot_path};
+use crate::guard::{pm_write_refusal, is_local, edit_target, editing_refusal, mark_editing, place_in, write_refusal, Place};
+use crate::paths::{commit_scratch_dir, display, rel_to_repo, slot_lock_file, slot_path, tickets_dir};
 use crate::pool_store::read_records;
 use crate::record_push::{make_commit, Edits};
 use crate::shell_run::run_logged;
@@ -68,20 +68,28 @@ fn repo_changes(git: &dyn GitRunner, tree: &Path) -> Result<Vec<SlotChange>, Eng
     Ok(parse_porcelain_z(&out).into_iter().map(|(code, path)| SlotChange { code, path }).collect())
 }
 
+/// 사람이 보는 슬롯의 이름. 대여한 폴더가 아니면 경로다.
+fn slot_of(ctx: &Ctx, tree: &Path) -> Result<String, PmError> {
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    Ok(records.lease_at(&ctx.home, tree)?.map_or_else(|| display(tree), |lease| lease.slot.clone()))
+}
+
 /// 이 슬롯에서 커밋할 수 없는 까닭 — 다른 브랜치, git 이 도중에 멈춘 작업, 풀리지 않은 충돌.
 pub fn tree_problem(ctx: &Ctx, tree: &Path, branch: &str) -> Result<Option<String>, PmError> {
-    let current = current_branch(ctx.git, tree).map_err(EngineError::from)?;
-    if current.as_deref() != Some(branch) {
-        return Ok(Some(format!(
-            "{} 가 묶음 브랜치 {branch} 가 아니라 {} 에 있다. 되돌리는 명령은 `pm worktree switch` 다. PM 에게 부탁한다: `pm session send pm '<부탁>'`",
-            display(tree),
-            current.as_deref().unwrap_or("브랜치 없는 커밋")
-        )));
-    }
     let running = git_in_progress(ctx.git, tree).map_err(EngineError::from)?;
-    Ok((!running.is_empty()).then(|| {
-        format!("{} 에 git 이 도중에 멈춘 작업이 있다 ({}). 마치거나 되돌린 뒤 다시 부른다", display(tree), running.join(", "))
-    }))
+    if !running.is_empty() {
+        return Ok(Some(format!("{} 에 git 이 도중에 멈춘 작업이 있다 ({}). 시작한 쪽이 마치거나 되돌린 뒤 다시 부른다", display(tree), running.join(", "))));
+    }
+    let current = current_branch(ctx.git, tree).map_err(EngineError::from)?;
+    Ok(if current.as_deref() != Some(branch) {
+        let place = slot_of(ctx, tree)?;
+        Some(format!(
+            "{place} 가 묶음 브랜치 {branch} 가 아니라 {} 에 있다. PM 에게 부탁한다: `pm session send pm '{place} 를 {branch} 로 바꿔 달라: pm worktree switch {place} {branch}'`",
+            current.as_deref().unwrap_or("브랜치 없는 커밋")
+        ))
+    } else {
+        None
+    })
 }
 
 // ── 변경 가르기 (8.2절) ───────────────────────────────────────────────────
@@ -526,7 +534,7 @@ fn own_place(home: &Home, path: &Path) -> Result<Place, EngineError> {
     })
 }
 
-/// 슬롯의 파일들을 지우고 세션 `row` 가 고친 것으로 표시한다. git 이 추적하는 파일과 이 세션이 만든 새 파일만 지운다. 하나라도 걸리면
+/// 슬롯의 파일들(PM 이면 PM 홈의 파일도)을 지우고 세션 `row` 가 고친 것으로 표시한다. git 이 추적하는 파일과 이 세션이 만든 새 파일만 지운다. 하나라도 걸리면
 /// 아무것도 지우지 않고 까닭 전부를 돌려준다.
 pub fn remove_files(ctx: &Ctx, row: &SessionRow, paths: &[PathBuf]) -> Result<Result<(), Vec<String>>, PmError> {
     let records = read_records(&ctx.home).map_err(EngineError::from)?;
@@ -550,17 +558,35 @@ pub fn remove_files(ctx: &Ctx, row: &SessionRow, paths: &[PathBuf]) -> Result<Re
             problems.push(refused);
             continue;
         }
-        let Place::Slot { slot, key } = place else {
-            problems.push(format!("{shown} 는 슬롯의 파일이 아니다. 슬롯(work/<저장소>_<N>) 의 파일만 지운다"));
-            continue;
+        let (slot, tree, key) = match &place {
+            Place::Slot { slot, key } => (Some(slot.clone()), slot_path(&ctx.home, slot), key.clone()),
+            Place::Home(_) if row.is_pm() => {
+                let rel = rel_to_repo(&ctx.home, path).replace('\\', "/");
+                if let Some(refused) = pm_write_refusal(&ctx.home, &Place::Home(rel.clone()), &row.task)? {
+                    problems.push(refused);
+                    continue;
+                }
+                if is_local(&ctx.home, &rel) || path.starts_with(tickets_dir(&ctx.home)) {
+                    problems.push(format!("{shown} 는 엔진이 적는 파일이라 지우지 않는다"));
+                    continue;
+                }
+                (None, ctx.home.root.clone(), rel)
+            }
+            _ => {
+                problems.push(format!("{shown} 는 슬롯의 파일이 아니다. 슬롯(work/<저장소>_<N>) 의 파일만 지운다"));
+                continue;
+            }
         };
-        let tree = slot_path(&ctx.home, &slot);
-        let mine = records.leases.iter().any(|lease| lease.slot == slot && lease.editing.contains(&(key.clone(), row.id)));
+        let marked = (key.clone(), row.id);
+        let mine = match &slot {
+            Some(slot) => records.lease(slot).is_some_and(|lease| lease.editing.contains(&marked)),
+            None => records.home_editing.contains(&marked),
+        };
         if !mine && git_ok(ctx.git, &tree, &["--literal-pathspecs", "ls-files", "-z", "--", &key])?.is_empty() {
             problems.push(format!("{key} 는 git 이 추적하지 않고 이 세션이 만들지도 않은 파일이라 되살릴 수 없다. 지워야 하면 사용자에게 부탁한다"));
             continue;
         }
-        match edit_target(ctx, &records, row, Some(&slot), &key)? {
+        match edit_target(ctx, &records, row, slot.as_deref(), &key)? {
             Ok(mark) => marks.push(mark),
             Err(refused) => problems.push(refused),
         }

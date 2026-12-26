@@ -296,11 +296,6 @@ fn call(name: &str, args: &Args) -> Option<JValue> {
             Ok(touches) => strings(&touches),
             Err(error) => raised(finish::TouchesValueError::TYPE_NAME, error),
         },
-        "finish_rules::pm_direct_finish_warnings" => {
-            let count = args.keyword("touched_file_count").map(|_| args.keyword_count("touched_file_count"));
-            let unresolved = args.keyword("unresolved_directories").map(list_texts).unwrap_or_default();
-            strings(&finish::pm_direct_finish_warnings(args.at(0).as_str(), &args.texts(1), &args.texts(2), count, &unresolved))
-        }
         "finish_rules::has_worktree_touch_prefix" => JValue::Bool(finish::has_worktree_touch_prefix(args.text(0))),
         "finish_rules::parsed_diff_added_lines" => {
             let (added, unresolved) = finish::parsed_diff_added_lines(args.text(0));
@@ -309,10 +304,6 @@ fn call(name: &str, args: &Args) -> Option<JValue> {
                 .map(|(path, lines)| JValue::Arr(vec![s(path), JValue::Arr(lines.into_iter().map(|n| JValue::Int(i128::from(n))).collect())]))
                 .collect();
             JValue::Arr(vec![JValue::Arr(added), strings(&unresolved)])
-        }
-        "finish_rules::touch_claims_path" => JValue::Bool(finish::touch_claims_path(args.text(0), args.text(1))),
-        "finish_rules::close_code_tree_missing" => {
-            s(finish::close_code_tree_missing(args.keyword_text("key"), args.keyword_text("branch"), args.keyword_count("folders")))
         }
         "finish_rules::close_tree_ambiguous" => {
             s(finish::close_tree_ambiguous(args.keyword_text("branch"), args.keyword_count("count"), args.keyword_text("trees")))

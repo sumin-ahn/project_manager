@@ -41,7 +41,7 @@ impl Fixture {
         std::fs::create_dir_all(&base).unwrap();
         let git_home = base.join("git-home");
         std::fs::create_dir_all(&git_home).unwrap();
-        std::fs::write(git_home.join(".gitconfig"), "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n").unwrap();
+        std::fs::write(git_home.join(".gitconfig"), "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n").unwrap();
         // 물려받은 `GIT_` 변수와 지역 설정을 걸러 내고 시험 전용 전역 설정을 쓴다(`board_git::testhome::hermetic_env` 와 같은 꼴).
         let mut pairs: Vec<(String, std::ffi::OsString)> = std::env::vars_os()
             .map(|(name, value)| (name.to_string_lossy().into_owned(), value))

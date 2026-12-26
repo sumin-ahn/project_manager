@@ -122,13 +122,6 @@ pub fn clean_touches(value: Option<&Value>) -> Result<Vec<String>, TouchesValueE
     }
 }
 
-/// `_PM_DIRECT_CODE_SUFFIXES` — PM-direct 조건 (b) 의 코드 확장자.
-const PM_DIRECT_CODE_SUFFIXES: [&str; 18] = [
-    ".c", ".cc", ".cpp", ".cs", ".go", ".java", ".js", ".jsx", ".kt", ".kts", ".php", ".py", ".rb", ".rs", ".sh", ".swift", ".ts", ".tsx",
-];
-const PM_DIRECT_TIER: &str = "pm-direct";
-/// PM-direct 조건 (a) 의 touches 파일 수 상한.
-const PM_DIRECT_FILE_LIMIT: usize = 2;
 const TEST_DIRECTORY_NAMES: [&str; 3] = ["tests", "test", "__tests__"];
 const TEST_NAME_PREFIX: &str = "test_";
 /// 확장자를 뗀 파일 이름의 끝과 전체.
@@ -138,15 +131,6 @@ const TEST_STEMS: [&str; 2] = ["test", "tests"];
 /// 경로의 마디(`\` 를 `/` 로 바꾸고 빈 마디와 `.` 마디를 뺀다).
 fn path_parts(path: &str) -> impl Iterator<Item = &str> {
     path.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".")
-}
-
-/// `Path(path).suffix.lower()` — 모든 OS 에서 `PurePosixPath` 의 규칙(D9): 마지막 마디의 마지막 `.` 이 처음도 끝도 아니면 그 뒤.
-fn lower_suffix(path: &str) -> String {
-    let name = path_parts(path).last().unwrap_or("");
-    match name.rfind('.') {
-        Some(index) if index > 0 && index + 1 < name.len() => name[index..].to_lowercase(),
-        _ => String::new(),
-    }
 }
 
 /// `_is_changed_test_path` — 바뀐 경로가 시험 파일인가.
@@ -165,36 +149,6 @@ fn is_test_file_name(name: &str) -> bool {
         return false;
     }
     TEST_STEMS.contains(&stem) || TEST_STEM_SUFFIXES.iter().any(|suffix| stem.ends_with(suffix))
-}
-
-/// `pm_direct_finish_warnings` — PM-direct 조건 (a)·(b) 재검 안내(막지 않는다). 티어가 `pm-direct` 가 아니면 빈 목록.
-pub fn pm_direct_finish_warnings<S: AsRef<str>, T: AsRef<str>, U: AsRef<str>>(
-    tier: Option<&str>,
-    touches: &[S],
-    changed_paths: &[T],
-    touched_file_count: Option<usize>,
-    unresolved_directories: &[U],
-) -> Vec<String> {
-    if tier != Some(PM_DIRECT_TIER) {
-        return Vec::new();
-    }
-    let mut warnings = Vec::new();
-    let file_count = touched_file_count.unwrap_or(touches.len());
-    if !unresolved_directories.is_empty() {
-        let names: Vec<&str> = unresolved_directories.iter().map(AsRef::as_ref).collect();
-        warnings.push(format!(
-            "PM-direct 조건 (a) 재확인: directory touches 파일 수를 해소하지 못했습니다(상향 기본값): {}.",
-            names.join(", ")
-        ));
-    } else if file_count > PM_DIRECT_FILE_LIMIT {
-        warnings.push(format!("PM-direct 조건 (a) 위반: touches가 {file_count}개 파일입니다(2개 이하 필요)."));
-    }
-    let code_changed = changed_paths.iter().any(|path| PM_DIRECT_CODE_SUFFIXES.contains(&lower_suffix(path.as_ref()).as_str()));
-    let test_changed = changed_paths.iter().any(|path| is_changed_test_path(path.as_ref()));
-    if code_changed && !test_changed {
-        warnings.push("PM-direct 조건 (b) 재확인: 코드 파일 diff가 있지만 신규/수정 테스트가 보이지 않습니다.".to_string());
-    }
-    warnings
 }
 
 /// `_WORKTREE_TOUCH_PREFIX` (`^work/[^/]+_\d+(?:/|$)`).
@@ -279,40 +233,10 @@ pub fn parsed_diff_added_lines(diff_text: &str) -> (BTreeMap<String, BTreeSet<u6
     (added, unresolved)
 }
 
-/// `_canonical_touch_path` — touches 경로를 귀속 비교용 POSIX 상대 표기로.
-fn canonical_touch_path(path: &str) -> String {
-    let normalized = py_strip(path).replace('\\', "/");
-    let mut text = normalized.as_str();
-    while let Some(rest) = text.strip_prefix("./") {
-        text = rest;
-    }
-    let text = text.trim_end_matches('/');
-    if text.is_empty() { ".".to_string() } else { text.to_string() }
-}
-
-/// `_touch_contains` — parent touches 가 child 를 포함하는가(마디 경계).
-fn touch_contains(parent: &str, child: &str) -> bool {
-    let parent = canonical_touch_path(parent);
-    let child = canonical_touch_path(child);
-    parent == "." || child == parent || child.strip_prefix(parent.as_str()).is_some_and(|rest| rest.starts_with('/'))
-}
-
-const PATHSPEC_MAGIC_PREFIX: &str = ":(";
-const GLOB_CHARACTERS: [char; 3] = ['*', '?', '['];
-
-/// `_touch_claims_path` — touches 선언이 바뀐 파일을 포함하는가. 경로 magic·glob 은 참(과다 측정 쪽).
-pub fn touch_claims_path(touch: &str, changed_path: &str) -> bool {
-    let canonical = canonical_touch_path(touch);
-    if canonical.starts_with(PATHSPEC_MAGIC_PREFIX) || canonical.contains(GLOB_CHARACTERS) {
-        return true;
-    }
-    touch_contains(&canonical, changed_path)
-}
-
 /// `_CLOSE_CODE_TREE_MISSING.format(key=, branch=, folders=)`.
 pub fn close_code_tree_missing(key: &str, branch: &str, folders: usize) -> String {
     format!(
-        "묶음 기록 {key} {branch} 를 체크아웃한 작업 트리가 없다 — 대여 기록의 작업 폴더 {folders}곳이 속한 저장소의 작업 트리를 모두 보았다. 재배치가 충돌로 멈춘 트리는 목록에 브랜치 없이 나오므로 그 브랜치를 쥔 것으로 보이지 않는다 — 그 트리의 재배치를 끝내거나 되돌린 뒤 다시 실행하라."
+        "묶음 기록 {key} {branch} 를 체크아웃한 작업 트리가 없다 — 대여 기록의 작업 폴더 {folders}곳이 속한 저장소의 작업 트리를 모두 보았다. 슬롯을 묶음 브랜치로 바꾼 뒤 다시 부른다"
     )
 }
 
@@ -327,26 +251,6 @@ pub fn unborn_baseline_guard_off(ticket: &str, branch: &str) -> String {
 }
 
 // ── 관측 실패 (R4-03 이 처음 던진다) ─────────────────────────────────────
-
-/// `StatusObservationError` — 상태 목록을 관측하지 못했다(판정 불능은 "변경 없음" 이 아니다). 표시는 Python `str(exc)`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StatusObservationError(pub String);
-
-impl StatusObservationError {
-    pub const TYPE_NAME: &'static str = "StatusObservationError";
-}
-
-impl std::fmt::Display for StatusObservationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl From<StatusObservationError> for crate::exit::EngineError {
-    fn from(error: StatusObservationError) -> Self {
-        crate::exit::EngineError::new(StatusObservationError::TYPE_NAME, error.0)
-    }
-}
 
 /// `_CloseObservationFailure` — 종결이 쓰는 관측(작업 트리 목록, 대여 기록)이 실패했다. 종결은 이 실패로 멈춘다.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -386,56 +290,6 @@ mod tests {
 
     use super::*;
     use pm_pycompat::pyyaml::safe_load;
-
-    const NONE: [&str; 0] = [];
-
-    #[test]
-    fn pm_direct_warns_over_two_files() {
-        let warnings = pm_direct_finish_warnings(Some("pm-direct"), &["a.py", "b.py", "c.py"], &NONE, None, &NONE);
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("(a)") && warnings[0].contains("3개"));
-    }
-
-    #[test]
-    fn pm_direct_counts_expanded_directory_files() {
-        let warnings = pm_direct_finish_warnings(Some("pm-direct"), &["src/"], &NONE, Some(3), &NONE);
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("(a)") && warnings[0].contains("3개 파일"));
-    }
-
-    #[test]
-    fn pm_direct_unresolved_directory_warns() {
-        let warnings = pm_direct_finish_warnings(Some("pm-direct"), &["src/"], &NONE, Some(0), &["src"]);
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("(a)") && warnings[0].contains("상향 기본값"));
-    }
-
-    #[test]
-    fn pm_direct_code_without_test_warns() {
-        let warnings = pm_direct_finish_warnings(Some("pm-direct"), &["src/app.py"], &["src/app.py"], None, &NONE);
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("(b)") && warnings[0].contains("테스트"));
-    }
-
-    #[test]
-    fn pm_direct_silent_for_normal_pass_and_other_tiers() {
-        let both = ["src/app.py", "tests/test_app.py"];
-        assert!(pm_direct_finish_warnings(Some("pm-direct"), &both, &both, None, &NONE).is_empty());
-        assert!(pm_direct_finish_warnings(Some("normal"), &["a.py", "b.py", "c.py"], &["a.py"], None, &NONE).is_empty());
-        assert!(pm_direct_finish_warnings(None, &["a.py", "b.py", "c.py"], &["a.py"], None, &NONE).is_empty());
-    }
-
-    /// D9: Windows Python 은 `C:.py`·`x:.rs`·`//server/share.py` 의 확장자를 빈 글로 본다. Rust 는 모든 OS 에서 POSIX 규칙이다.
-    #[test]
-    fn code_suffix_uses_one_rule_on_every_os() {
-        for path in ["C:.py", "x:.rs", "//server/share.py"] {
-            assert_eq!(pm_direct_finish_warnings(Some("pm-direct"), &NONE, &[path], None, &NONE).len(), 1, "{path}");
-        }
-        assert_eq!(lower_suffix("C:.py"), ".py");
-        assert_eq!(lower_suffix("a/.py"), "");
-        assert_eq!(lower_suffix("a/b."), "");
-        assert_eq!(lower_suffix("x.\u{212a}t"), ".kt");
-    }
 
     /// D8: Python 판은 글이 아닌 touches 를 빈 목록으로, 목록 안 글이 아닌 원소를 버린다. Rust 는 오류다.
     #[test]

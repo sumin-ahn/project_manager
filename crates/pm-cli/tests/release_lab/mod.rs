@@ -106,16 +106,7 @@ impl ReleaseLab {
 
     /// 글 하나가 이 세션에 들어온다. Claude 는 훅을 돌린 뒤 대화 기록에 출처의 칸(`source`)과 함께 적는다.
     pub fn arrives(&self, session: &str, prompt: &str, source: &str) {
-        match harness_of(session).0 {
-            "claude" => {
-                assert_eq!(self.lab.hook("git-check", &self.lab.payload("UserPromptSubmit", session, &[("prompt", text(prompt))])).code, 0);
-                let line = format!("{{\"type\": \"user\", \"message\": {{\"role\": \"user\", \"content\": {}}}{source}}}\n", dumps_str(prompt));
-                std::fs::OpenOptions::new().create(true).append(true).open(self.lab.transcript(session)).unwrap().write_all(line.as_bytes()).unwrap();
-            }
-            "opencode" => drop(self.lab.opencode_hook("prompt", session, session, &[("prompt", text(prompt))]).exits_with(0)),
-            "agy" => assert_eq!(self.lab.agy_turn(session, session, 0, prompt).stopped, None),
-            other => panic!("{other} 의 입력 훅은 허용을 기록하지 않는다"),
-        }
+        arrive(&self.lab, session, prompt, source);
     }
 
     /// PM 세션의 도구 명령.
@@ -277,4 +268,42 @@ impl ReleaseLab {
     pub fn next(&self) -> String {
         self.pm("pm session").ok()
     }
+}
+
+/// 사용자가 이 세션의 입력창에 한 줄을 적는다.
+pub fn type_line(lab: &SessionLab, session: &str, line: &str) {
+    arrive(lab, session, line, HUMAN);
+}
+
+/// 글 하나가 이 세션에 들어온다.
+pub fn arrive(lab: &SessionLab, session: &str, prompt: &str, source: &str) {
+    match harness_of(session).0 {
+        "claude" => {
+            assert_eq!(lab.hook("git-check", &lab.payload("UserPromptSubmit", session, &[("prompt", text(prompt))])).code, 0);
+            let line = format!("{{\"type\": \"user\", \"message\": {{\"role\": \"user\", \"content\": {}}}{source}}}\n", dumps_str(prompt));
+            std::fs::OpenOptions::new().create(true).append(true).open(lab.transcript(session)).unwrap().write_all(line.as_bytes()).unwrap();
+        }
+        "opencode" => drop(lab.opencode_hook("prompt", session, session, &[("prompt", text(prompt))]).exits_with(0)),
+        "agy" => assert_eq!(lab.agy_turn(session, session, 0, prompt).stopped, None),
+        "codex" => {
+            let trigger = match source {
+                HUMAN => "user",
+                RESUMED => "exec",
+                _ => "queue",
+            };
+            codex_prompt(lab, session, prompt, Some(trigger));
+        }
+        other => panic!("모르는 하네스: {other}"),
+    }
+}
+
+/// Codex 의 입력 훅. 턴의 시작 줄은 훅이 돌기 전에 대화 기록에 적힌다. `trigger` 가 None 이면 그 줄이 없다.
+pub fn codex_prompt(lab: &SessionLab, session: &str, prompt: &str, trigger: Option<&str>) -> pm_pycompat::pyjson::JValue {
+    let turn = "turn-1";
+    let started = trigger.map(|trigger| {
+        format!("{{\"type\": \"event_msg\", \"payload\": {{\"type\": \"task_started\", \"turn_id\": \"{turn}\", \"turn_attribution\": {{\"turn_trigger\": \"{trigger}\"}}}}}}\n")
+    });
+    let earlier = "{\"type\": \"event_msg\", \"payload\": {\"type\": \"task_started\", \"turn_id\": \"turn-0\", \"turn_attribution\": {\"turn_trigger\": \"user\"}}}\n";
+    std::fs::write(lab.transcript(session), format!("{earlier}{}{{\"type\": \"event_msg\", \"payload\": {{\"type\": \"token_count\"}}}}\n", started.unwrap_or_default())).unwrap();
+    lab.codex_hook("UserPromptSubmit", session, &[("prompt", text(prompt)), ("turn_id", text(turn))])
 }

@@ -23,7 +23,7 @@ fn writes(rig: &SessionRig, session: &str, path: &Path) -> Option<String> {
 }
 
 fn runs(rig: &SessionRig, session: &str, command: &str) -> Option<String> {
-    let found = judged(rig, session, |ctx, site| judge_git_check_command(ctx, site, command, ShellName::Bash, false).unwrap());
+    let found = judged(rig, session, |ctx, site| judge_git_check_command(ctx, site, command, ShellName::Bash).unwrap());
     (found.verdict == Verdict::Deny).then_some(found.reason)
 }
 
@@ -64,7 +64,6 @@ fn each_role_writes_only_its_places() {
         ("code-reviewer", &mine, false),
         ("code-reviewer", &wiki, false),
         ("pm", &slot, true),
-        ("pm", &mine, true),
         ("pm", &wiki, true),
     ] {
         let refused = writes(&rig, session, path);
@@ -83,6 +82,20 @@ fn each_role_writes_only_its_places() {
     rig.change("developer", |row| row.work.clear());
     let text = writes(&rig, "developer", &slot).unwrap();
     assert!(text.contains("맡은 일이 없어") && text.contains("사용자 요청: "), "{text}");
+    // PM 은 맡은 세션의 라운드, 기록, 명령이 만드는 티켓 파일을 손으로 쓰지 않는다. 있는 티켓의 글은 고친다.
+    let tickets = pm_infra::paths::tickets_dir(&rig.home).join("open");
+    std::fs::create_dir_all(&tickets).unwrap();
+    std::fs::write(tickets.join("T-0009-a.md"), "x\n").unwrap();
+    for (path, command) in [
+        (&mine, Some("pm session assign")),
+        (&root.join(".project_manager/wiki/log/current.md"), Some("pm log add")),
+        (&tickets.join("T-0010-b.md"), Some("pm board new")),
+        (&tickets.join("T-0009-a.md"), None),
+    ] {
+        let refused = writes(&rig, "pm", path);
+        assert_eq!(refused.is_some(), command.is_some(), "{}: {refused:?}", path.display());
+        assert!(refused.unwrap_or_default().contains(command.unwrap_or_default()), "{}", path.display());
+    }
 }
 
 /// `pm` 명령의 표. 진입(`command_refusal`)과 훅이 같은 답이다.
@@ -146,7 +159,7 @@ fn reviewer_reads_the_recorded_result_instead_of_rerunning() {
 fn role_shell_commands_in_their_slot_are_not_warned() {
     let rig = at_work("quiet");
     let command = format!("cat {}", rig.slot().join("a.txt").display());
-    let found = judged(&rig, "developer", |ctx, site| judge_git_check_command(ctx, site, &command, ShellName::Bash, false).unwrap());
+    let found = judged(&rig, "developer", |ctx, site| judge_git_check_command(ctx, site, &command, ShellName::Bash).unwrap());
     assert_eq!(found.verdict, Verdict::Ok, "{}", found.reason);
 }
 

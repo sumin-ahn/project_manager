@@ -263,7 +263,7 @@ pub fn receipt_missing_line(shown: &str) -> String {
 /// 설치 기록 없음의 글(`[중단]` 뒤) — 되살리는 방법을 함께 적는다.
 pub fn receipt_missing_text(shown: &str) -> String {
     format!(
-        "홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {shown}. git 이 추적하는 파일이므로 git 에서 되살린 뒤 같은 명령을 다시 실행한다 (예: git checkout HEAD -- .project_manager/install.json). 1.x 에서 올리다 멈춘 홈이면 pm update 를 다시 실행한다"
+        "홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: {shown}. git 이 추적하는 파일이므로 사용자가 터미널에서 git 으로 되살린 뒤 같은 명령을 다시 실행한다 (예: git checkout HEAD -- .project_manager/install.json). 1.x 에서 올리다 멈춘 홈이면 pm update 를 다시 실행한다"
     )
 }
 
@@ -412,7 +412,7 @@ mod tests {
         assert_eq!(unsafe_place_lines(&["x".into()]), ["[중단] 출하 파일 자리가 안전하지 않아 아무것도 쓰지 않았다:", "    x", "  고친 뒤 pm update 를 다시 실행하십시오."]);
         assert_eq!(render_failure_line("누출."), "[중단] 갱신을 마치지 못했습니다: 누출. 고친 뒤 pm update 를 다시 실행하십시오.");
         assert_eq!(manifest_missing_line("/h"), "[중단] 홈에 .project_manager/engine.manifest 가 없어 설치된 하네스별 판을 알 수 없다: /h");
-        assert_eq!(receipt_missing_line("/h"), "[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: /h. git 이 추적하는 파일이므로 git 에서 되살린 뒤 같은 명령을 다시 실행한다 (예: git checkout HEAD -- .project_manager/install.json). 1.x 에서 올리다 멈춘 홈이면 pm update 를 다시 실행한다");
+        assert_eq!(receipt_missing_line("/h"), "[중단] 홈에 .project_manager/install.json 이 없어 설치된 하네스를 알 수 없다: /h. git 이 추적하는 파일이므로 사용자가 터미널에서 git 으로 되살린 뒤 같은 명령을 다시 실행한다 (예: git checkout HEAD -- .project_manager/install.json). 1.x 에서 올리다 멈춘 홈이면 pm update 를 다시 실행한다");
         assert_eq!(not_variant_line("/h/m"), "[중단] 홈 engine.manifest 의 자기 행이 하네스별 판을 가리키지 않아 이 실행 파일의 출하본으로 맞출 수 없다: /h/m");
         assert!(unconverged_line(0).starts_with("[중단] 엔진 manifest 변경은 0건이지만 managed 어댑터 config가 아직 일치하지 않는다 — 위 해결 방법을"));
         assert!(unconverged_line(2).starts_with("[중단] 엔진 파일 2건은 적용됐지만 managed 어댑터 config가"));

@@ -19,8 +19,9 @@ pub(crate) fn run_config(ctx: &Ctx, command: &ConfigCommand) -> Result<Exit, PmE
         ConfigCommand::WorktreeRemove { slot, user_ack, force } => config_slots::worktree_remove(ctx, slot, user_ack, *force),
         ConfigCommand::Verify { target, ci: Some(command), .. } => config_verify::write_command(ctx, target, &config_verify::CI, command),
         ConfigCommand::Verify { target, release: Some(command), .. } => config_verify::write_command(ctx, target, &config_verify::RELEASE, command),
-        ConfigCommand::Verify { target, value, ci: None, release: None } => config_verify::verify(ctx, target, value.as_deref()),
-        ConfigCommand::Alloc { repo, task, folders } => config_slots::alloc(ctx, repo, task, folders.as_deref()),
+        ConfigCommand::Verify { target, ask: Some(asked), .. } => config_verify::write_ask(ctx, target, asked),
+        ConfigCommand::Verify { target, value, .. } => config_verify::verify(ctx, target, value.as_deref()),
+        ConfigCommand::Alloc { repo, task, folders, branch } => config_slots::alloc(ctx, repo, task, folders.as_deref(), branch.as_ref()),
         ConfigCommand::Release { slot, task, force } => config_slots::release(ctx, slot, task.as_deref(), *force),
         ConfigCommand::Status { json, with_remote, with_board, with_adapters } => {
             config_status::status(ctx, "status", *json, *with_remote, *with_board, *with_adapters)
@@ -50,12 +51,13 @@ pub(crate) fn run_config(ctx: &Ctx, command: &ConfigCommand) -> Result<Exit, PmE
 pub(crate) fn run_worktree(ctx: &Ctx, command: &WorktreeCommand) -> Result<Exit, PmError> {
     match command {
         WorktreeCommand::Status { slot, task } => worktree_cmd::status(ctx, slot.as_deref(), task.as_deref()),
-        WorktreeCommand::Rebase { slot, task, onto } => worktree_cmd::rebase(ctx, slot.as_deref(), task.as_deref(), onto.as_deref()),
+        WorktreeCommand::Rebase { slot: Some(slot), abort: true, .. } => worktree_cmd::call_off_rebase(ctx, slot),
+        WorktreeCommand::Rebase { slot, task, onto, .. } => worktree_cmd::rebase(ctx, slot.as_deref(), task.as_deref(), onto.as_deref()),
         WorktreeCommand::Refresh { slot, onto } => worktree_cmd::refresh(ctx, slot, onto.as_deref()),
-        WorktreeCommand::Record { slot } => worktree_cmd::record(ctx, slot),
+        WorktreeCommand::Record { slot, user_ack } => worktree_cmd::record(ctx, slot, user_ack.as_deref()),
         WorktreeCommand::Switch { slot, branch } => worktree_cmd::switch(ctx, slot, branch),
         WorktreeCommand::Dev { submodule, branch, identity } => worktree_cmd::dev(ctx, submodule, branch, identity),
-        WorktreeCommand::Sync(identity) => worktree_cmd::sync(ctx, identity),
+        WorktreeCommand::Sync { identity, add_folders } => worktree_cmd::sync(ctx, identity, add_folders.as_deref()),
     }
 }
 

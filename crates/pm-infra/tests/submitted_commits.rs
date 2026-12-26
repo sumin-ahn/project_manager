@@ -91,7 +91,7 @@ fn rebased_submissions_are_still_submitted() {
     assert_eq!(rig.loose(), Vec::<String>::new());
 }
 
-/// 손으로 한 커밋과 손으로 합친 커밋은 오래된 것부터 목록에 든다. 바뀐 것이 없는 커밋은 들지 않는다.
+/// 손으로 한 커밋과, 고침이 든 합친 커밋은 오래된 것부터 목록에 든다. 바뀐 것이 없는 커밋과 저절로 합친 커밋은 들지 않는다.
 #[test]
 fn hand_made_commits_are_listed_oldest_first() {
     let mut rig = Rig::new("loose-hand");
@@ -105,9 +105,15 @@ fn hand_made_commits_are_listed_oldest_first() {
     rig.commit("옆 브랜치");
     rig.rig.git(&rig.slot, &["checkout", "-q", BRANCH]);
     rig.rig.git(&rig.slot, &["merge", "-q", "--no-ff", "-m", "손으로 합침", "side"]);
-    let mut found = rig.loose();
-    assert_eq!(found.first().map(String::as_str), Some("손 커밋"));
-    assert_eq!(found.last().map(String::as_str), Some("손으로 합침"));
-    found.sort();
-    assert_eq!(found, ["손 커밋", "손으로 합침", "옆 브랜치"]);
+    // git 이 저절로 합친 커밋은 스스로 더한 것이 없다.
+    assert_eq!(rig.loose(), ["손 커밋", "옆 브랜치"]);
+    rig.rig.git(&rig.slot, &["checkout", "-q", "side"]);
+    write(&rig.slot.join("d.txt"), "넷\n");
+    rig.commit("옆 둘");
+    rig.rig.git(&rig.slot, &["checkout", "-q", BRANCH]);
+    rig.rig.git(&rig.slot, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+    write(&rig.slot.join("e.txt"), "합치며 더함\n");
+    rig.commit("고치며 합침");
+    let found = rig.loose();
+    assert_eq!((found.len(), found.last().map(String::as_str)), (4, Some("고치며 합침")));
 }

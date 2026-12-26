@@ -33,7 +33,7 @@ pub static COUNTER: AtomicUsize = AtomicUsize::new(0);
 /// 시험 git 의 홈 폴더 이름(시험 폴더 아래). 전역 git 설정은 그 안의 `.gitconfig` 다(git 2.25 는 전역 설정 파일을 가리키는 환경 변수(2.32 부터)를
 /// 읽지 않는다). pm-cli 위임 시험이 `pm` 에 주는 격리 사용자 홈(`common::ISOLATED_USER_HOME`)과 같은 폴더라 엔진의 git 도 이 설정을 읽는다.
 pub const GIT_HOME: &str = "user-home";
-pub const GITCONFIG: &str = "[core]\n\tautocrlf = false\n[user]\n\tname = t\n\temail = t@t\n";
+pub const GITCONFIG: &str = "[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n[user]\n\tname = t\n\temail = t@t\n";
 pub const AREAS_HEADER: &str = "| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
 pub const BUDGET: &str = "budget:\n  architect: 1\n  developer_per_ticket: 1\n  code-reviewer: 1\n  fix: 1\n";
 pub const RUN_ID_MARK: &str = "delegate-ticket-copies";

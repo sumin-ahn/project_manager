@@ -310,14 +310,13 @@ fn claude_git_check_repeats_a_deny_byte_for_byte_and_writes_utf8() {
     assert_eq!(first.stdout, second.stdout, "같은 거부를 줄이지 않는다");
     let text = first.out();
     assert!(text.starts_with(r#"{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "[git-check/deny] "#), "{text}");
-    assert!(text.contains("다른 명령으로 같은 일을 하지 마라") && !text.contains("\\u") && !text.ends_with('\n'), "{text}");
+    assert!(text.contains("손 git 은 쓰지 않는다") && !text.contains("\\u") && !text.ends_with('\n'), "{text}");
 }
 
 #[test]
 fn claude_git_check_advisory_is_emitted_once_per_session_even_when_the_marker_cannot_be_written() {
     let hk = Hk::new("hook-advisory");
-    // `cd` 대상은 모든 OS 에 있는 폴더여야 한다(없는 폴더로 가는 `cd` 는 실패로 읽혀 경고가 없다. Windows 에는 `/tmp` 가 없다).
-    let input = bash(&hk.home(), "cd .project_manager && git status");
+    let input = bash(&hk.home(), "git -C $WHERE commit -m x");
     let first = hk.claude("git-check", &input);
     assert!(first.out().contains("[git-check/warn]"), "{first:?}");
     assert!(hk.claude("git-check", &input).stdout.is_empty(), "같은 세션 두 번째는 조용하다");

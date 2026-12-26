@@ -97,9 +97,9 @@ fn each_session_sees_its_own_work() {
     let out = lab.shell(PM_SESSION, "pm").ok();
     assert!(!out.contains("문서의 할 일") && !out.contains("다른 PM"), "{out}");
     lab.shell(OTHER_PM, "pm bootstrap --task doc").ok();
-    assert!(lab.shell(PM_SESSION, "pm").ok().contains("  다른 PM          doc 가 열려 있다\n"));
+    assert!(lab.shell(PM_SESSION, "pm").ok().contains("  다른 PM          doc 가 열려 있다. 의견 보내기: `pm session send pm@doc '<글>'`\n"));
     let doc = lab.shell(OTHER_PM, "pm").ok();
-    assert!(doc.contains("1. 문서의 할 일: `pm config task todo done doc 1`") && !doc.contains("T-0001") && doc.contains("  다른 PM          main 이 열려 있다\n"), "{doc}");
+    assert!(doc.contains("1. 문서의 할 일: `pm config task todo done doc 1`") && !doc.contains("T-0001") && doc.contains("  다른 PM          main 이 열려 있다. 의견 보내기: `pm session send pm@main '<글>'`\n"), "{doc}");
     let developer = lab.assigned("developer", "T-0001");
     let out = lab.shell(&developer, "pm").ok();
     assert!(out.contains("`pm session submit T-0001`") && !out.contains("다른 일"), "{out}");

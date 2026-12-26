@@ -6,7 +6,8 @@
 use crate::bootstrap_collect::{unset_repos, VerifyStop};
 use crate::cluster_store::{cluster_field, cluster_live_members, find_code_tree, BRANCH_KEY};
 use crate::ctx::Ctx;
-use crate::fs::{listed_names, read_text};
+use crate::fs::{is_file, listed_names, read_text};
+use crate::halted::{halted, halted_text};
 use crate::home_docs::{home_rel, marked_docs, spikes, unreadable};
 use crate::lease_store::user_name;
 use crate::doc_page_store::module_docs;
@@ -14,6 +15,9 @@ use crate::paths::{decisions_dir, slot_path, task_todo_file, tickets_dir};
 use crate::pool_store::Records;
 use crate::regression::{applied_command, tree_verification, TreeVerificationError};
 use crate::regression_store::read_rows;
+use crate::finish_git::current_branch;
+use crate::integration::{is_integration, Integration};
+use crate::session_commit::slot_changes;
 use crate::release_run::{integration_sites, release_repos, unfinished_release};
 use crate::session_board::{committed_review_stage, open_work, read_ticket, records_of, ticket_files, TicketFacts};
 use crate::session_harness::harness_for;
@@ -21,6 +25,8 @@ use crate::stores::areas_rows;
 use crate::task_store::read_task_todos;
 use crate::ticket_access::distinct_ticket_users;
 use crate::ticket_store::sorted_glob;
+use crate::worktree_git::SlotGit;
+use pm_core::areas_rules::row_get;
 use pm_core::body_lint::{empty_sections, has_items};
 use pm_core::cluster_rules::ticket_cluster;
 use pm_core::design_rules::DesignGap;
@@ -30,7 +36,7 @@ use pm_core::review_contract::has_undecided_findings;
 use pm_core::review_state::{parse_pm_review_accepted, review_residual, review_resolution_input_problem, PM_DIRECT_TIER};
 use pm_core::module_rules::only_module;
 use pm_core::regression_rules::last_seconds;
-use pm_core::session_rules::{quoted_command, subject_particle, NoticeReason, ReviewStage, SessionRole, NOTICE_ASKED, PM_NAME};
+use pm_core::session_rules::{pm_of, submit_records, quoted_command, subject_particle, NoticeReason, ReviewStage, SessionRole, NOTICE_ASKED, PM_NAME};
 use pm_core::shell_render::shlex_quote;
 use pm_core::task_rules::todo_parts;
 use pm_core::ticket_access::{area_owner_in_use, distinct_area_owners, in_default_view, ViewInputs};
@@ -94,7 +100,9 @@ pub fn next_items(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<NextItem
         let records = records_of(ctx)?;
         let mut found = or_stuck(board_items(ctx, &records, &row.task));
         found.extend(or_stuck(release_items(ctx, &records, row)));
+        found.extend(or_stuck(code_items(ctx, &records, row)));
         found.extend(home_items(ctx, &records, row)?);
+        found.extend(or_stuck(halted_items(ctx, &records, &row.task)));
         found.extend(stuck_items(ctx, &records, &row.task));
         for item in found {
             // 한 문서를 읽지 못한 까닭은 한 번만 낸다.
@@ -168,6 +176,10 @@ fn home_items(ctx: &Ctx, records: &Records, row: &SessionRow) -> Result<Vec<Next
         Err(VerifyStop::Refused(reason)) => items.push(stuck(reason)),
         Err(VerifyStop::Pm(error)) => items.extend(or_stuck(Err(error))),
     }
+    for row in areas_rows(&ctx.home)?.iter().filter(|row| row_get(row, "ask").unwrap_or_default().is_empty()) {
+        let repo = shlex_quote(row_get(row, "repo").unwrap_or_default());
+        items.push(now("확인할 명령 적기", format!("{repo}: `pm config verify {repo} --ask '<명령>'`. 사용자의 확인이 필요한 명령이나 `file:<경로>` 다. 없으면 `pm config verify {repo} --ask none`")));
+    }
     // 빈 절이 있는 문서는 채운 뒤에 올린다.
     items.extend(or_stuck(marked_docs(ctx, records, row.id).map(|docs| {
         docs.iter().filter(|doc| !blank.contains(doc)).map(|doc| now("문서 올리기", format!("{doc}: {SUBMIT}"))).collect()
@@ -202,7 +214,7 @@ pub fn other_lines(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<String>
         ("새 티켓", format!("`pm board new '<제목>' --touches '<경로,…>' --task {task}`")),
         ("결정 기록", "`pm adr new --title '<제목>' --slug <영문 이름> --summary '<한 줄>'`".to_string()),
         ("설계 조사", "`pm spike new <주제> '<제목>'`".to_string()),
-        ("작업 폴더", format!("`pm config alloc <저장소> --task {task}`")),
+        ("작업 폴더", format!("`pm config alloc <저장소> --task {task} --branch <이름> --from <부모>`")),
         ("이름 바꾸기", "`pm config task rename`, `pm session rename`, `pm board reid`, `pm board prefix rename`".to_string()),
         ("갱신, 화면", "`pm update`, `pm desktop`".to_string()),
         ("끝낼 때", format!("사용자가 끝내자고 하면 `pm handoff --task {task} --user-ack {task} '<글>'`")),
@@ -211,7 +223,8 @@ pub fn other_lines(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<String>
         let open = records.sessions.iter().filter(|row| row.is_pm() && row.task != me.task && !row.session.is_empty());
         let open: Vec<&str> = open.map(|row| row.task.as_str()).collect();
         if let Some(last) = open.last() {
-            rows.push(("다른 PM", format!("{} {} 열려 있다", open.join(", "), subject_particle(last))));
+            let to = pm_of(if open.len() == 1 { last } else { "<task>" });
+            rows.push(("다른 PM", format!("{} {} 열려 있다. 의견 보내기: `pm session send {to} '<글>'`", open.join(", "), subject_particle(last))));
         }
     }
     let mut lines = vec!["다른 일".to_string()];
@@ -382,6 +395,34 @@ fn board_items(ctx: &Ctx, records: &Records, task: &str) -> Result<Vec<NextItem>
     Ok(items)
 }
 
+/// 이 PM 이 고친 슬롯의 파일과, 이 task 의 슬롯에서 통합 브랜치에 올리지 않은 커밋.
+fn code_items(ctx: &Ctx, records: &Records, row: &SessionRow) -> Result<Vec<NextItem>, PmError> {
+    let mut items = Vec::new();
+    for lease in &records.leases {
+        let mine: Vec<&String> = lease.editing.iter().filter(|(_, id)| *id == row.id).map(|(path, _)| path).collect();
+        let tree = slot_path(&ctx.home, &lease.slot);
+        if (mine.is_empty() && lease.session != row.task) || !is_file(&tree.join(".git")).map_err(EngineError::from)? {
+            continue;
+        }
+        if !mine.is_empty() {
+            let changed: Vec<String> = slot_changes(ctx.git, &tree)?.into_iter().map(|change| change.path).filter(|path| mine.contains(&path)).collect();
+            if !changed.is_empty() {
+                items.push(now("코드 올리기", format!("{} 의 {}: {SUBMIT}. 티켓의 일이면 `pm session submit <티켓> '<글>'` {TEST_TIME}", lease.slot, changed.join(", "))));
+                continue;
+            }
+        }
+        let Some(branch) = current_branch(ctx.git, &tree).map_err(EngineError::from)? else { continue };
+        if lease.session != row.task || !is_integration(ctx, &lease.repo, &branch)? {
+            continue;
+        }
+        let open = Integration::open(ctx, &tree, &lease.repo, &branch)?;
+        if !open.protected && open.has_unsent()? {
+            items.push(now("코드 올리기", format!("{} 의 {branch} 에 올리지 않은 커밋이 있다: `pm session submit`", lease.slot)));
+        }
+    }
+    Ok(items)
+}
+
 /// 티켓 하나의 자리.
 enum Stage {
     /// 설계를 맡길 차례. 까닭이다.
@@ -409,6 +450,7 @@ fn stage(ticket: &TicketFacts) -> Result<Stage, EngineError> {
     if is_pm_direct(ticket) {
         return Ok(match review_resolution_input_problem(&ticket.text, &ticket.rounds)? {
             None => Stage::Ready,
+            Some(_) if ticket.last_submitted(SessionRole::CodeReviewer.as_str()).is_some_and(|review| has_undecided_findings(&ticket.text, &ticket.rounds, review) == Ok(true)) => Stage::ToDecide,
             Some(problem) => Stage::Blocked(format!("pm-direct 인데 앞서 맡긴 라운드가 끝나지 않았다. 이어 맡기려면 `pm board tier {} normal`. {}", ticket.id, problem.lines().next().unwrap_or_default())),
         });
     }
@@ -472,7 +514,7 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &str, cluster:
     };
     let researcher = SessionRole::Researcher.as_str();
     let working = |ticket: &str| open_work(records, task).any(|(_, work)| work.ticket.as_deref() == Some(ticket) && work.role != researcher);
-    let (mut items, mut stages, mut assigned) = (Vec::new(), Vec::new(), 0);
+    let (mut items, mut stages, mut assigned, mut direct) = (Vec::new(), Vec::new(), 0, Vec::new());
     for member in cluster_live_members(&ctx.home, cluster, ctx.out)? {
         let ticket = match TicketFacts::load(ctx, &member)? {
             Ok(ticket) => ticket,
@@ -491,6 +533,9 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &str, cluster:
             continue;
         }
         let stage = stage(&ticket)?;
+        if matches!(stage, Stage::ToDevelop(_)) || (matches!(stage, Stage::Ready) && is_pm_direct(&ticket) && submit_records(&ticket.text).is_empty()) {
+            direct.push((member.clone(), ticket.status.clone()));
+        }
         match &stage {
             Stage::ToDevelop(_) | Stage::ToDesign(_) if ticket.tier.is_none() => items.push(now("난이도 정하기", format!("{member}: `pm board tier {member} <normal|hard>`"))),
             Stage::ToDevelop(why) => {
@@ -510,19 +555,46 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &str, cluster:
         }
         stages.push(Some(stage));
     }
+    if let Some((ticket, status)) = direct.first() {
+        items.push(now("직접 고치기", direct_steps(ctx, records, task, cluster, ticket, status, tree.as_deref())?));
+    }
     let all = |wanted: &dyn Fn(&Stage) -> bool| !stages.is_empty() && stages.iter().all(|stage| stage.as_ref().is_some_and(wanted));
     if all(&|stage| matches!(stage, Stage::Ready | Stage::ToReview { closable: true })) {
         let why = match (assigned, all(&|stage| matches!(stage, Stage::Ready))) {
-            (0, _) => "PM 이 직접 고치는 티켓뿐이다. 고친 것을 묶음 브랜치에 커밋한 뒤",
+            (0, _) => "PM 이 직접 고치는 티켓뿐이다. 고친 것을 `pm session submit <티켓> '<글>'` 로 낸 뒤",
             (_, true) => "리뷰가 끝났고 남은 지적이 없음:",
             (_, false) => "리뷰의 지적을 모두 고쳐 냄:",
         };
-        items.push(now("종결", format!("{cluster}. {why} `pm finish --cluster {cluster} --task {task}`{}", finish_time(ctx, tree.as_deref())?)));
+        items.push(now("종결", format!("{cluster}. {why} `pm finish --cluster {cluster} --task {task} --why '<까닭>'`{}", finish_time(ctx, tree.as_deref())?)));
     }
     if all(&|stage| matches!(stage, Stage::Ready | Stage::ToReview { .. })) && !all(&|stage| matches!(stage, Stage::Ready)) {
         items.push(now("리뷰 맡기기", format!("{cluster}. 구현 {assigned}건이 모두 제출됨: `pm session assign code-reviewer {cluster} '<글>'`")));
     }
     Ok(items)
+}
+
+/// PM 이 맡기지 않고 스스로 고칠 때의 명령들. 아직 하지 않은 것만 차례로 보인다.
+fn direct_steps(ctx: &Ctx, records: &Records, task: &str, cluster: &str, ticket: &str, status: &str, tree: Option<&Path>) -> Result<String, PmError> {
+    let branch = cluster_field(&ctx.home, cluster, BRANCH_KEY, ctx.out)?.unwrap_or_default();
+    let mut steps = Vec::new();
+    if status == DRAFT {
+        steps.push(format!("`pm board promote {ticket}`"));
+    }
+    if status != "claimed" {
+        steps.push(format!("`pm board claim {ticket} --task {task}`"));
+    }
+    let holds = |tree: &Path| Ok::<bool, PmError>(current_branch(ctx.git, tree).map_err(EngineError::from)?.as_deref() == Some(&branch));
+    match tree {
+        None => steps.push(format!("`pm config alloc <저장소> --task {task}`")),
+        Some(tree) if is_file(&tree.join(".git")).map_err(EngineError::from)? && !holds(tree)? => {
+            let slot = records.lease_at(&ctx.home, tree)?.map_or("<작업 폴더>", |lease| lease.slot.as_str());
+            steps.push(format!("`pm worktree switch {slot} {branch}`"));
+        }
+        Some(_) => {}
+    }
+    let before = if steps.is_empty() { String::new() } else { format!("{} 뒤에 ", steps.join(", ")) };
+    let place = tree.map(|tree| records.lease_at(&ctx.home, tree)).transpose()?.flatten().map_or("작업 폴더", |lease| lease.slot.as_str());
+    Ok(format!("{ticket}. 맡기지 않고 PM 이 하려면 {before}{place} 에서 고치고 `pm session submit {ticket} '<글>'`"))
 }
 
 /// 종결의 전체 시험이 도는 동안 하네스가 명령을 끊지 않게 하는 글. 시험이 없는 저장소면 비어 있다.
@@ -546,6 +618,23 @@ fn developer_for(ctx: &Ctx, records: &Records, ticket: &TicketFacts, tree: Optio
     let docs = module_docs(&ctx.home)?.docs;
     let (files, _) = ticket_files(ctx, ticket, &lease.repo, tree)?;
     Ok(only_module(&docs, &lease.repo, &files).map_or(general.to_string(), |doc| format!("{general}-{}", doc.name)))
+}
+
+/// 이 task 의 슬롯에서 멈춘 재배치와 합침.
+fn halted_items(ctx: &Ctx, records: &Records, task: &str) -> Result<Vec<NextItem>, PmError> {
+    let mut items = Vec::new();
+    for lease in records.leases.iter().filter(|lease| lease.session == task) {
+        let tree = slot_path(&ctx.home, &lease.slot);
+        if !is_file(&tree.join(".git")).map_err(EngineError::from)? {
+            continue;
+        }
+        let git = SlotGit::new(ctx.git, ctx.env, &tree)?;
+        if let Some(found) = halted(&git)? {
+            let text = halted_text(ctx, &git, &lease.slot, &found)?;
+            items.push(stuck(format!("{}. {}", lease.slot, text.lines().map(str::trim).collect::<Vec<_>>().join(" "))));
+        }
+    }
+    Ok(items)
 }
 
 /// PM 에게 알린 까닭이 남아 있는 일. 되묻기만 한 것은 아직 멈춘 일이 아니다.

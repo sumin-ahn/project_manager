@@ -15,7 +15,7 @@ use pm_core::module_rules::{holders, only_module, overlaps, DocProblem, ModuleDo
 use pm_core::regression_rules::Verdict;
 use pm_core::review_state::PM_DIRECT_TIER;
 use pm_core::round_form::{render_round_form, RoundFormError};
-use pm_core::round_rules::previous_round_of_role;
+use pm_core::round_rules::{previous_round_of_role, Round};
 use pm_core::session_rules::{message_text_problem, name_for_tickets, parse_session_name, submit_records, SessionName, SessionRole};
 use pm_core::verify_rules::set_commands;
 use pm_core::worktree_records::{Lease, SessionRow, Waiting, Work};
@@ -26,6 +26,8 @@ use pm_infra::ctx::Ctx;
 use pm_infra::delegate_config::{resolve_delegate, tier_key};
 use pm_infra::doc_page_store::module_docs;
 use pm_infra::finish_git::{current_branch, git_in_progress};
+use pm_infra::halted::{halted, halted_text};
+use pm_infra::worktree_git::SlotGit;
 use pm_infra::fs::lock_is_held;
 use pm_infra::git::{called_process_error, BOARD_GIT_TIMEOUT};
 use pm_infra::lease_store::{identity_tag, read_lease_rows_once, LeaseRows};
@@ -231,6 +233,11 @@ pub(crate) fn plan_assign(ctx: &Ctx, pm: &SessionRow, request: &Request, waited:
         kind if kind.prepares() => choose_slot(ctx, &records, task, &cluster, &tickets, &mut problems)?.map_or((None, None), |(slot, switch)| (Some(slot), switch)),
         _ => (held_slot(ctx, &records, task, &cluster, &mut problems)?, None),
     };
+    let halted = slot.as_deref().map(|slot| halted_problem(ctx, slot, kind)).transpose()?;
+    let solves = matches!(halted, Some(SlotState::Solving));
+    if let Some(SlotState::Blocked(problem)) = halted {
+        problems.push(problem);
+    }
     if let Some(repo) = &request.user_ack {
         match kind {
             Kind::Qa => problems.extend(ack_problem(&records, slot.as_deref(), repo)),
@@ -267,14 +274,14 @@ pub(crate) fn plan_assign(ctx: &Ctx, pm: &SessionRow, request: &Request, waited:
     let values = if request.fork { fork.as_ref().map(|row| fork_values(ctx, row, &mut problems)).transpose()? } else { plan_launch(ctx, request.harness.as_deref(), request.model.as_deref(), &chosen, &mut problems)? };
     let mut planned = Vec::new();
     for ticket in &tickets {
-        let round = match plan_round(ctx, kind.role().as_str(), ticket)? {
+        let round = match plan_round(ctx, kind.role().as_str(), ticket, solves)? {
             Ok(round) => round,
             Err(problem) => {
                 problems.push(problem);
                 continue;
             }
         };
-        if kind == Kind::Develop {
+        if kind == Kind::Develop && !solves {
             problems.extend(gap_problem(ticket)?);
         }
         let submitted_by = ticket.rounds.iter().flat_map(|round| submit_records(&round.text)).map(|record| record.by).collect();
@@ -512,11 +519,14 @@ fn target_tickets(ctx: &Ctx, task: &str, kind: Kind, name: &SessionName, targets
             Err(problem) => problems.push(problem),
         }
     }
-    // PM 이 직접 고치는 티켓에는 라운드를 열지 않는다. 그 변경은 범위의 diff 에 함께 보인다.
+    // PM 이 직접 고치는 티켓이 맡긴 티켓과 섞였으면 라운드를 열지 않는다. 그 변경은 범위의 diff 에 함께 보인다. 모두 PM 이 직접 고쳤으면 리뷰는 맡길 수 있다.
     let loaded = found.len();
-    found.retain(|ticket| ticket.tier.as_deref() != Some(PM_DIRECT_TIER));
+    let direct = |ticket: &TicketFacts| ticket.tier.as_deref() == Some(PM_DIRECT_TIER);
+    if kind != Kind::Review || !found.iter().all(direct) {
+        found.retain(|ticket| !direct(ticket));
+    }
     if loaded > 0 && found.is_empty() {
-        problems.push(format!("묶음 {cluster} 에 {what}를 맡길 티켓이 없다. 모두 PM 이 직접 고치는 티켓(pm-direct)이다. 고친 것을 커밋한 뒤 `pm finish --cluster {cluster} --task {task}` 로 종결한다"));
+        problems.push(format!("묶음 {cluster} 에 {what}를 맡길 티켓이 없다. 모두 PM 이 직접 고치는 티켓(pm-direct)이다. 고친 것을 `pm session submit <티켓> '<글>'` 로 낸 뒤 `pm finish --cluster {cluster} --task {task} --why '<까닭>'` 로 종결한다"));
         return Ok((found, cluster));
     }
     let wanted = |ticket: &TicketFacts| -> Result<bool, PmError> {
@@ -762,6 +772,26 @@ fn choose_slot(ctx: &Ctx, records: &Records, task: &str, cluster: &str, tickets:
     Ok(None)
 }
 
+/// 재배치가 멈춘 슬롯에는 구현만 맡긴다. 강제로 끊긴 것이면 되돌린 뒤에 맡긴다.
+fn halted_problem(ctx: &Ctx, slot: &str, kind: Kind) -> Result<SlotState, PmError> {
+    let Some(tree) = slot_worktree(ctx, slot).map_err(slot_error)? else { return Ok(SlotState::Quiet) };
+    let git = SlotGit::new(ctx.git, ctx.env, &tree)?;
+    Ok(match halted(&git)? {
+        None => SlotState::Quiet,
+        Some(found) if found.broken() || kind != Kind::Develop => SlotState::Blocked(halted_text(ctx, &git, slot, &found)?),
+        Some(_) => SlotState::Solving,
+    })
+}
+
+/// 슬롯에 하다 만 재배치나 합침이 있는가.
+enum SlotState {
+    Quiet,
+    /// 구현을 맡겨 충돌을 풀 수 있다.
+    Solving,
+    /// 맡길 수 없는 까닭이다.
+    Blocked(String),
+}
+
 /// 이 슬롯을 다른 브랜치로 바꿀 수 없는 까닭.
 fn busy_slot(ctx: &Ctx, records: &Records, lease: &Lease, branch: &str) -> Result<Option<String>, PmError> {
     if let Some((row, work)) = records.sessions.iter().flat_map(|row| row.work.iter().map(move |work| (row, work))).find(|(_, work)| work.slot.as_ref() == Some(&lease.slot)) {
@@ -816,7 +846,11 @@ fn review_problems(ctx: &Ctx, records: &Records, slot: &str, tickets: &[TicketFa
     let mut problems = Vec::new();
     let developer = SessionRole::Developer.as_str();
     for ticket in tickets {
-        if !ticket.last_round(developer).is_some_and(|round| is_submitted(&round.text)) {
+        if ticket.tier.as_deref() == Some(PM_DIRECT_TIER) {
+            if !is_submitted(&ticket.text) {
+                problems.push(format!("{} 에 낸 것이 없다. 고친 것을 낸다: `pm session submit {} '<글>'`", ticket.id, ticket.id));
+            }
+        } else if !ticket.last_round(developer).is_some_and(|round| is_submitted(&round.text)) {
             problems.push(format!("{} 에 제출한 구현 라운드가 없다. `pm session assign developer {} '<글>'` 로 맡기고 제출을 기다린다", ticket.id, ticket.id));
         } else if ticket.reviews_design(u64::MAX) {
             problems.push(format!("{} 는 설계를 다시 낸 뒤 구현을 내지 않았다. `pm session assign developer {} '<글>'` 로 맡기고 제출을 기다린다", ticket.id, ticket.id));
@@ -870,13 +904,19 @@ pub(crate) fn plan_launch(ctx: &Ctx, harness: Option<&str>, model: Option<&str>,
     Ok(Some(Values { harness: resolved.harness, model: Some(resolved.model), reasoning: resolved.reasoning }))
 }
 
-/// 이 티켓의 라운드 — 제출하지 않은 것이 있으면 이어 쓰고, 없으면 새 빈 양식을 만든다(아직 쓰지 않는다).
-fn plan_round(ctx: &Ctx, role: &str, ticket: &TicketFacts) -> Result<Result<PlannedRound, String>, PmError> {
+/// 이 티켓의 라운드 — 제출하지 않은 것이 있으면 이어 쓰고, 없으면 새 빈 양식을 만든다(아직 쓰지 않는다). `solves` 면 충돌을 푸는 구현이라 받아들인
+/// 지적이 없어도 되고, 그때는 지적의 확인 행이 없는 양식이다.
+fn plan_round(ctx: &Ctx, role: &str, ticket: &TicketFacts, solves: bool) -> Result<Result<PlannedRound, String>, PmError> {
     if let Some(open) = ticket.open_round(role) {
         return Ok(Ok(PlannedRound::Continue(format!("{}/{}", ticket.id, open.file_name))));
     }
     let today = today_local(ctx.clock)?;
-    match render_round_form(role, &ticket.text, &today, previous_round_of_role(&ticket.rounds, role), &ticket.rounds, None) {
+    let form = |rounds: &[Round]| render_round_form(role, &ticket.text, &today, previous_round_of_role(&ticket.rounds, role), rounds, None);
+    let made = match form(&ticket.rounds) {
+        Err(RoundFormError::Rounds(_)) if solves => form(&[]),
+        made => made,
+    };
+    match made {
         Ok(form) => {
             for warning in &form.warnings {
                 ctx.out.err_line(warning);

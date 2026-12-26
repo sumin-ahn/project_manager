@@ -8,7 +8,7 @@ use crate::git_policy::GuardCase;
 use crate::platform::Os;
 use crate::shell_command::{command_name, command_word_index, indirect_executor, is_assignment, COMMAND_WRAPPERS};
 use crate::shell_read::{
-    heredoc_declarations, nested_commands, normalize_line_continuations, normalize_path_notation, shell_segments, strip_comments, without_redirections,
+    heredoc_declarations, nested_commands, normalize_line_continuations, normalize_path_notation, shell_segments, strip_body_heads, without_redirections,
     ShellGitInvocation, ShellName, Syntax, PY_SPACE_CLASS, RESERVED_WORDS,
 };
 use pm_pycompat::pyfnmatch::fnmatchcase;
@@ -131,11 +131,6 @@ impl ProtectedKind {
 /// 간접 실행 글의 낱말 — 따옴표·여는 괄호·쉼표는 구분자이고 명령 경계 글자는 따로 낸다(공백은 Python str 의 공백 집합).
 pub fn indirect_words(text: &str) -> Vec<String> {
     INDIRECT_WORD.find_iter(text).map(|matched| matched.as_str().to_string()).collect()
-}
-
-/// 이름이 파일 삭제·이동 명령이거나 낱말이 삭제 API 인가(앞 거르기).
-pub fn is_file_removal_word(word: &str, os: Os) -> bool {
-    FILE_REMOVAL_COMMANDS.contains(&command_name(word, os).as_str()) || FILE_REMOVAL_API.is_match(word)
 }
 
 /// (operand, (옵션 이름, 값)) — `--` 뒤는 모두 operand.
@@ -375,7 +370,9 @@ pub fn shell_file_removal_argv(command: &[String], os: Os) -> Option<Vec<String>
         // 감싸는 명령의 옵션 문법은 넓다 — 뒤에서 처음 나오는 파일 명령을 실행 대상으로 본다.
         return (start + 1..command.len()).find(|candidate| is_removal(&command[*candidate])).map(|candidate| command[candidate..].to_vec());
     }
-    is_removal(&command[start]).then(|| command[start..].to_vec())
+    // 앞에 붙는 낱말(`time`, `setsid`)은 뒤의 한 낱말을 명령으로 돌린다.
+    let start = command_word_index(command, os);
+    command.get(start).is_some_and(is_removal).then(|| command[start..].to_vec())
 }
 
 /// 셸·해석기 코드 글 속 파일 삭제·이동 호출 argv(삭제 API 는 rm·mv 꼴로 옮긴다). `git rm` 처럼 git 낱말 바로 뒤(공백·탭만
@@ -483,31 +480,6 @@ fn declared_heredocs(line: &str) -> Vec<(String, bool)> {
     }
 }
 
-/// 따옴표 밖의 홑 `&`(bash 의 뒤에서 돌리기, PowerShell 의 부르기)를 명령 구분으로 바꾼 글. 나누기는 이 기호를 모른다.
-fn without_single_ampersands(command: &str, escape: char) -> String {
-    let mut output = String::with_capacity(command.len());
-    let (mut quote, mut previous) = (None, ' ');
-    let mut chars = command.chars().peekable();
-    while let Some(c) = chars.next() {
-        match quote {
-            Some(mark) if c == mark => quote = None,
-            None if c == '\'' || c == '"' => quote = Some(c),
-            None if c == '&' && !['&', '>', '<', '|'].contains(&previous) && !matches!(chars.peek(), Some('&' | '>' | '<')) => {
-                output.push_str(" ; ");
-                previous = c;
-                continue;
-            }
-            _ => {}
-        }
-        output.push(c);
-        previous = c;
-        if c == escape && quote != Some('\'') {
-            output.extend(chars.next());
-        }
-    }
-    output
-}
-
 /// 글 하나를 읽는 문법과 깊이.
 #[derive(Clone, Copy)]
 struct Reader {
@@ -524,12 +496,11 @@ impl Reader {
         let Ok(nested) = nested_commands(&text, self.syntax) else { return hidden(&text) };
         let powershell = self.syntax == Syntax::PowerShell;
         std::iter::once(text).chain(nested).find_map(|part| {
-            let part = match self.syntax {
-                Syntax::Cmd => part,
-                Syntax::Bash | Syntax::PowerShell => without_single_ampersands(&strip_comments(&part, self.syntax), self.syntax.escape()),
-            };
             match shell_segments(&part, self.syntax) {
-                Some(parsed) => parsed.segments.iter().find_map(|segment| self.words(segment, powershell)),
+                Some(mut parsed) => {
+                    strip_body_heads(&mut parsed.segments, self.syntax);
+                    parsed.segments.iter().find_map(|segment| self.words(segment, powershell))
+                }
                 None => hidden(&part),
             }
         })
@@ -828,7 +799,6 @@ mod tests {
         assert_eq!(shell("python3 -c os.remove(x)"), (vec!["rm -- x".to_string()], false));
         assert_eq!(shell("ls -la"), (vec![], false));
         assert_eq!(shell("sh -c xcd; rm y"), (vec!["rm y".to_string()], false));
-        assert!(is_file_removal_word("Remove-Item", Os::Other) && is_file_removal_word("fs.rmSync", Os::Other) && !is_file_removal_word("ls", Os::Other));
 
         // 호출: 대상 저장소 글 차례 × argv, 간접 실행이 폴더를 바꾸면 불확실.
         let repos = [PathBuf::from("/b"), PathBuf::from("/a"), PathBuf::from("/a")];

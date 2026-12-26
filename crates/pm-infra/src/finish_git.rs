@@ -1,28 +1,20 @@
-//! 종결이 쓰는 git 관측 (Python `infra/finish_git.py`).
-//!
-//! 표준 출력만 받는 git 실행, 작업 트리 목록, 선언 경로 존재, blame 축약 sha, 상태 목록, 남은 변경 가르기, 빈 기준선 판정이다.
-//! 종료 코드를 값으로 읽는 곳은 blame·`rev-parse --short` 의 128, 빈 기준선의 1·128 뿐이다. 상태 목록과 작업 트리 목록의 0 밖은
-//! 관측 실패 형(`StatusObservationError`, `CloseObservationFailure`)이고 그 밖은 엔진 오류다. Python 판과 다르게 가는 곳: blame·
-//! `rev-parse --short` 의 0·128 밖은 sha 없음이 아니라 엔진 오류다(D8).
+//! 종결과 제출이 쓰는 git 관측 — 작업 트리 목록, 도중에 멈춘 작업, 든 브랜치. 못 보면 "없음" 이 아니라 관측 실패다.
 
 use crate::board_git::path_exists;
 use crate::git::{GitError, GitRunner};
 use crate::paths::display;
 use pm_core::exit::EngineError;
-use pm_core::finish_rules::{CloseObservationFailure, StatusObservationError};
+use pm_core::finish_rules::CloseObservationFailure;
 use pm_pycompat::pyfmt::{py_rstrip, py_splitlines, py_strip};
 use std::path::{Path, PathBuf};
 
 const WORKTREE_LINE: &str = "worktree ";
 const BRANCH_LINE: &str = "branch ";
-const PATHSPEC_MAGIC_PREFIX: &str = ":(";
-const GLOB_CHARACTERS: [char; 3] = ['*', '?', '['];
 
 /// 종결 관측 실패.
 #[derive(Debug)]
 pub enum FinishGitError {
     Close(CloseObservationFailure),
-    Status(StatusObservationError),
     Engine(EngineError),
 }
 
@@ -36,7 +28,6 @@ impl From<FinishGitError> for EngineError {
     fn from(error: FinishGitError) -> Self {
         match error {
             FinishGitError::Close(error) => error.into(),
-            FinishGitError::Status(error) => error.into(),
             FinishGitError::Engine(error) => error,
         }
     }
@@ -81,26 +72,6 @@ pub fn worktree_list(runner: &dyn GitRunner, folder: &Path) -> Result<Vec<(PathB
 /// git 출력의 경로 글 → Python `Path(글)`. Windows 는 `/` 를 `\\` 로 바꾼다(`WindowsPath` 와 같은 표시, git 은 `/` 로 낸다).
 fn porcelain_path(text: &str) -> PathBuf {
     if cfg!(windows) { PathBuf::from(text.replace('/', "\\")) } else { PathBuf::from(text) }
-}
-
-/// `_path_exists_in(root, relative)` — 선언 경로가 `root` 안에 있는가. 빈 값, 경로 magic(`:(`), glob 글자는 거짓이다(판정 불능을
-/// 존재로 세지 않는다). 절대 경로는 `root` 를 무시한다. 확인의 OS 오류(없음 밖)는 엔진 오류다.
-pub fn path_exists_in(root: &Path, relative: &str) -> Result<bool, EngineError> {
-    let candidate = py_strip(relative);
-    if candidate.is_empty() || candidate.starts_with(PATHSPEC_MAGIC_PREFIX) || candidate.contains(GLOB_CHARACTERS) {
-        return Ok(false);
-    }
-    Ok(path_exists(&root.join(candidate))?)
-}
-
-/// `status_entries(run_git, strict=True)` — 지금 작업 트리 상태 `(XY, 경로)`. `-z` 와 `--untracked-files=all` 로 비 ASCII 경로를
-/// 글 그대로, 새 폴더를 파일로 펼쳐 받는다. 0 밖의 종료 코드는 `StatusObservationError` 다.
-pub fn status_entries(runner: &dyn GitRunner, cwd: &Path) -> Result<Vec<(String, String)>, FinishGitError> {
-    let (rc, out) = run_git_stdout_at(runner, cwd, &["status", "--porcelain", "-z", "--untracked-files=all"]).map_err(EngineError::from)?;
-    if rc != 0 {
-        return Err(FinishGitError::Status(StatusObservationError(format!("git status 조회 실패 (rc={rc}): {}", py_strip(&out)))));
-    }
-    Ok(pm_core::board_git_rules::parse_porcelain_z(&out))
 }
 
 /// 도중에 멈춘 git 작업의 표지(git 폴더 안의 이름).
@@ -171,35 +142,6 @@ mod tests {
         sh(env, repo, &["commit", "-qm", "c"]);
     }
 
-    /// `-z` 로 비 ASCII·공백 경로를 글 그대로 읽는다. 저장소 밖은 `StatusObservationError`(측정 `status.strict.nonrepo`).
-    #[test]
-    fn status_entries_reads_non_ascii_paths_as_real_paths() {
-        let (dir, env, repo) = repository();
-        std::fs::write(repo.join("한글-파일.md"), "k\n").unwrap();
-        std::fs::write(repo.join("a b.md"), "s\n").unwrap();
-        let raw = sh(&env, &repo, &["status", "--porcelain"]);
-        assert!(raw.contains("\\355") || raw.contains('"'), "{raw}");
-        let runner = RealGit::new(&env).unwrap();
-        let paths: Vec<String> = status_entries(&runner, &repo).unwrap().into_iter().map(|(_, path)| path).collect();
-        assert!(paths.contains(&"한글-파일.md".to_string()) && paths.contains(&"a b.md".to_string()), "{paths:?}");
-        let outside = dir.path().join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        let Err(FinishGitError::Status(error)) = status_entries(&runner, &outside) else { panic!("관측 실패여야 한다") };
-        assert_eq!(error.0, "git status 조회 실패 (rc=128): ");
-        assert_eq!(EngineError::from(FinishGitError::Status(error)).kind, "StatusObservationError");
-    }
-
-    #[test]
-    fn status_entries_expands_new_untracked_directory() {
-        let (_dir, env, repo) = repository();
-        std::fs::write(repo.join("seed.md"), "s\n").unwrap();
-        commit_all(&env, &repo);
-        std::fs::create_dir_all(repo.join("raw").join("spikes")).unwrap();
-        std::fs::write(repo.join("raw").join("spikes").join("new.md"), "n\n").unwrap();
-        let paths: Vec<String> = status_entries(&RealGit::new(&env).unwrap(), &repo).unwrap().into_iter().map(|(_, path)| path).collect();
-        assert!(paths.contains(&"raw/spikes/new.md".to_string()) && !paths.contains(&"raw/".to_string()), "{paths:?}");
-    }
-
     /// 작업 트리 둘과 사라진 트리 하나: 사라진 트리는 빼고 브랜치 ref 를 붙인다. 떨어진 HEAD 는 None. 저장소 밖과 실행 실패는 관측 실패다.
     #[test]
     fn worktree_list_reports_present_trees_with_their_branch() {
@@ -224,15 +166,5 @@ mod tests {
         let missing = ScriptedGit::new().answer(&["worktree", "list", "--porcelain"], || Err(GitError::Missing));
         let Err(FinishGitError::Close(error)) = worktree_list(&missing, &outside) else { panic!("관측 실패여야 한다") };
         assert!(error.0.ends_with("— OS 오류: 'git' 실행 파일을 찾지 못했다"), "{}", error.0);
-    }
-
-    /// 측정 `path_exists_in`: 있는 파일·앞뒤 공백 참, glob·magic·빈 값 거짓, 절대 경로는 뿌리를 무시한다.
-    #[test]
-    fn path_exists_in_refuses_patterns_and_reads_absolute_paths() {
-        let (dir, _env, repo) = repository();
-        std::fs::write(repo.join("a.txt"), "1\n").unwrap();
-        let absolute = display(&dir.path().join("r").join("a.txt"));
-        let found: Vec<bool> = ["a.txt", " a.txt ", "a*", ":(glob)a", "", absolute.as_str(), "none.txt"].iter().map(|relative| path_exists_in(&repo, relative).unwrap()).collect();
-        assert_eq!(found, [true, true, false, false, false, true, false]);
     }
 }

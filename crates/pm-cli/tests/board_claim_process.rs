@@ -53,7 +53,7 @@ fn work_dir(tag: &str) -> WorkDir {
 fn git_variables(dir: &Path) -> Vec<(String, String)> {
     let git_home = dir.join("git-home");
     std::fs::create_dir_all(&git_home).unwrap();
-    std::fs::write(git_home.join(".gitconfig"), "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n").unwrap();
+    std::fs::write(git_home.join(".gitconfig"), "[user]\n\tname = t\n\temail = t@t\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n").unwrap();
     vec![
         ("HOME".into(), git_home.to_string_lossy().into_owned()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),

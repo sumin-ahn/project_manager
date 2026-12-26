@@ -12,7 +12,7 @@ fn runs(pc: &Fx) -> usize {
 
 #[test]
 fn a_failure_on_another_pc_stops_the_close_without_running() {
-    let one = Fx::new("shared");
+    let one = Fx::new("shared").with_code_remote();
     one.verify(COMMAND);
     let two = one.other_pc("shared-two");
     std::fs::create_dir(two.root.join("green")).unwrap();
@@ -22,7 +22,7 @@ fn a_failure_on_another_pc_stops_the_close_without_running() {
     // 둘째 PC 에서는 통과할 명령이지만 같은 내용의 실패가 적혀 있다.
     let run = two.close();
     assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
-    assert!(run.err.contains("[중단] 전체 시험이 실패했다: 실패: `echo x>>"), "{}", run.err);
+    assert!(run.err.contains("멈춤: 전체 시험이 실패했다: 실패: `echo x>>"), "{}", run.err);
     assert_eq!((runs(&two), two.status_of("T-0007")), (0, "claimed"));
 
     // 까닭을 적은 통과가 올라오면 막지 않는다. 시험은 여전히 돌리지 않는다.

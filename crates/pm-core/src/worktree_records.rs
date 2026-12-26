@@ -1024,10 +1024,10 @@ impl fmt::Display for SwitchRefused {
                  ref 가 이 슬롯 HEAD 로 리셋된다(공유 브랜치 clobber). 우회 플래그는 없다"
             ),
             "no-worktree" => format!("슬롯 {slot} 의 worktree 경로가 없다 — 전환할 트리가 없다"),
-            "dirty" => format!("슬롯 {slot} 에 미커밋 변경이 있어 switch 를 거부한다 — 브랜치 전환이 WIP 를 흔든다(커밋/stash 후 재시도)"),
+            "dirty" => format!("슬롯 {slot} 에 미커밋 변경이 있어 switch 를 거부한다 — 고친 세션이 `pm session submit` 으로 낸 뒤 다시 실행한다. 버릴지는 사용자에게 묻는다"),
             "rebase-in-progress" => format!(
-                "슬롯 {slot} 에 rebase 가 진행 중이라 switch 를 거부한다 — 먼저 슬롯에서 `git rebase --continue`(충돌 해결 후) 또는 \
-                 `git rebase --abort`(취소)로 해소하라(rebase 선-검사와 같은 구조)"
+                "슬롯 {slot} 에 rebase 가 진행 중이라 switch 를 거부한다 — 충돌을 푼 세션이 `pm session submit <티켓>` 으로 잇거나 \
+                 `pm worktree rebase {raw} --abort` 로 되돌린다"
             ),
             "invalid-ref" => format!(
                 "슬롯 {slot} 에 지정한 브랜치명이 git ref 규칙에 어긋나거나 실 브랜치명으로 정규화할 수 없다(`git check-ref-format \
@@ -1064,10 +1064,10 @@ impl fmt::Display for TaskBranchRefused {
             "unregistered" => format!("슬롯 {slot} 이 대여 기록에 없다 — task branch 는 등록된 슬롯에만 브랜치를 만든다"),
             "not-owner" => format!("슬롯 {slot} 은 이 task 가 대여 중인 슬롯이 아니다 — 새 브랜치는 task 소유 슬롯에서만 만든다"),
             "no-worktree" => format!("슬롯 {slot} 의 worktree 경로가 없다 — 브랜치를 만들 트리가 없다"),
-            "dirty" => format!("슬롯 {slot} 에 커밋 안 한 변경이 있어 새 브랜치를 만들지 않는다 — 변경을 커밋한 뒤 다시 실행하라"),
+            "dirty" => format!("슬롯 {slot} 에 커밋 안 한 변경이 있어 새 브랜치를 만들지 않는다 — 고친 세션이 `pm session submit` 으로 낸 뒤 다시 실행한다. 버릴지는 사용자에게 묻는다"),
             "rebase-in-progress" => format!(
-                "슬롯 {slot} 에 rebase 가 진행 중이라 새 브랜치를 만들지 않는다 — 먼저 슬롯에서 `git rebase --continue`(충돌 해결 후) \
-                 또는 `git rebase --abort`(취소)로 해소하라"
+                "슬롯 {slot} 에 rebase 가 진행 중이라 새 브랜치를 만들지 않는다 — 충돌을 푼 세션이 `pm session submit <티켓>` 으로 잇거나 \
+                 `pm worktree rebase {raw} --abort` 로 되돌린다"
             ),
             "invalid-ref" => format!(
                 "슬롯 {slot} 에 만들 브랜치명이 git ref 규칙에 어긋나거나 실 브랜치명으로 정규화할 수 없다(`git check-ref-format \

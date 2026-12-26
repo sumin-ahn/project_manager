@@ -3,12 +3,10 @@
 //! git 호출은 `git::git_scope_run`(30초)이다. 시간 초과는 `StepError::TimedOut` 으로 올려 부르는 쪽이 판정으로 받는다. 띄우기 실패와 뜻 없는 종료 코드는 엔진 오류다. 있음 확인은 없음(`NotFound`·`NotADirectory`)만
 //! 거짓이고 그 밖의 OS 오류는 엔진 오류다.
 
-use crate::board_git::path_exists;
 use crate::git::{called_process_error, GitError, GitOutput, GitRunner, BOARD_GIT_TIMEOUT};
 use crate::paths::resolve_lenient;
-use pm_core::board_git_rules::parse_porcelain_z;
 use pm_core::exit::EngineError;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 /// `check-ignore` 의 종료 코드 — 0 은 무시됨, 1 은 무시 없음.
 const CHECK_IGNORE_MATCHED: i32 = 0;
@@ -53,15 +51,6 @@ pub(crate) fn step_run(runner: &dyn GitRunner, repo: &Path, args: &[&str]) -> Re
     }
 }
 
-/// 종료 코드 0 만 받는 git 한 번.
-fn step_run_ok(runner: &dyn GitRunner, repo: &Path, args: &[&str]) -> Result<String, StepError> {
-    let output = step_run(runner, repo, args)?;
-    if output.code != 0 {
-        return Err(called_process_error(repo, args, &output).into());
-    }
-    Ok(output.stdout)
-}
-
 /// Windows 경로 비교는 대소문자를 접는다(Python `PureWindowsPath`).
 fn same_component(left: &Component, right: &Component) -> bool {
     if cfg!(windows) {
@@ -83,42 +72,6 @@ pub fn scope_relpath(repo: &Path, path: &Path) -> Result<Option<String>, EngineE
     }
     let rest: Vec<String> = path_parts.map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
     Ok(Some(if rest.is_empty() { ".".to_string() } else { rest.join("/") }))
-}
-
-/// `git_scope_pathspec` — 밖 경로·금지 구역 제외, 중복 제거(순서 보존).
-pub fn scope_pathspec(repo: &Path, paths: &[PathBuf], exclude_prefixes: &[&str]) -> Result<Vec<String>, EngineError> {
-    let mut rels: Vec<String> = Vec::new();
-    for path in paths {
-        let Some(rel) = scope_relpath(repo, path)? else { continue };
-        if rels.contains(&rel) || exclude_prefixes.iter().any(|prefix| rel.starts_with(prefix)) {
-            continue;
-        }
-        rels.push(rel);
-    }
-    Ok(rels)
-}
-
-/// `Path(repo) / rel` — Python `Path` 처럼 `.` 과 끝 구분자를 정리해 붙인다.
-fn under(repo: &Path, rel: &str) -> PathBuf {
-    repo.join(Path::new(rel).components().filter(|part| *part != Component::CurDir).collect::<PathBuf>())
-}
-
-/// `_git_scope_nested_git` — 조상 폴더 가운데 `.git` 을 가진 것이 있는가(경로 자신은 제외).
-pub fn nested_git(repo: &Path, rel: &str) -> Result<bool, EngineError> {
-    let relative = Path::new(rel);
-    let mut parent = relative.parent();
-    while let Some(folder) = parent.filter(|folder| !folder.as_os_str().is_empty() && *folder != Path::new(".")) {
-        if path_exists(&under(repo, &folder.to_string_lossy()).join(".git"))? {
-            return Ok(true);
-        }
-        parent = folder.parent();
-    }
-    Ok(false)
-}
-
-/// `_git_scope_is_directory` — 끝 `/` 표기나 실제 폴더.
-fn is_directory(repo: &Path, rel: &str) -> Result<bool, EngineError> {
-    Ok(rel.ends_with('/') || crate::fs::is_dir(&under(repo, rel))?)
 }
 
 /// `_git_scope_ignored` — `.gitignore` 에 걸리는 경로. 전체를 한 번 물어 매치가 있을 때만 경로별로 가른다.
@@ -147,132 +100,26 @@ pub fn ignored(runner: &dyn GitRunner, repo: &Path, pathspec: &[String]) -> Resu
     Ok(found)
 }
 
-/// `_git_scope_expand_dir` — 폴더 선언을 그 아래 변경 파일 경로로(지워진 폴더도 index 로 덮인다).
-fn expand_dir(runner: &dyn GitRunner, repo: &Path, rel: &str) -> Result<Vec<String>, StepError> {
-    let out = step_run_ok(runner, repo, &["status", "--porcelain", "-z", "--untracked-files=all", "--", rel])?;
-    Ok(parse_porcelain_z(&out).into_iter().map(|(_, path)| path).collect())
-}
-
-/// `git_scope_stageable` — `add`·`commit` 이 맞출 수 있는 파일 경로만(폴더 펼치기, 중첩 git·없음·미추적·무시 제외,
-/// 폴더는 하나도 남기지 않는다).
-pub fn stageable(runner: &dyn GitRunner, repo: &Path, pathspec: &[String]) -> Result<Vec<String>, StepError> {
-    let mut expanded: Vec<String> = Vec::new();
-    for declared in pathspec {
-        let candidate = under(repo, declared);
-        let expand = crate::fs::is_dir(&candidate)? || !path_exists(&candidate)?;
-        let candidates = if expand {
-            let files = expand_dir(runner, repo, declared)?;
-            if files.is_empty() { vec![declared.clone()] } else { files }
-        } else {
-            vec![declared.clone()]
-        };
-        for candidate in candidates {
-            if !candidate.is_empty() && !expanded.contains(&candidate) {
-                expanded.push(candidate);
-            }
-        }
-    }
-    let mut kept = Vec::new();
-    for path in expanded {
-        if !nested_git(repo, &path)? {
-            kept.push(path);
-        }
-    }
-    let mut on_disk = Vec::new();
-    for path in &kept {
-        if path_exists(&under(repo, path))? {
-            on_disk.push(path.clone());
-        }
-    }
-    let unknown: Vec<&String> = kept.iter().filter(|path| !on_disk.contains(path)).collect();
-    let mut tracked: Vec<String> = Vec::new();
-    if !unknown.is_empty() {
-        let mut args = vec!["ls-files", "-z", "--"];
-        args.extend(unknown.iter().map(|path| path.as_str()));
-        let out = step_run_ok(runner, repo, &args)?;
-        tracked = out.split('\0').filter(|line| !line.is_empty()).map(str::to_string).collect();
-    }
-    let stageable: Vec<String> =
-        kept.into_iter().filter(|path| on_disk.contains(path) || tracked.contains(path)).collect();
-    let ignored = ignored(runner, repo, &stageable)?;
-    let mut result = Vec::new();
-    for path in stageable {
-        if !ignored.contains(&path) && !is_directory(repo, &path)? {
-            result.push(path);
-        }
-    }
-    Ok(result)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::board_git::testhome::GitHome;
     use crate::git::scripted::{ok, ScriptedGit};
-    use crate::git::RealGit;
-
-    fn stage(h: &GitHome, pathspec: &[&str]) -> Vec<String> {
-        let declared: Vec<String> = pathspec.iter().map(|p| p.to_string()).collect();
-        stageable(&RealGit::new(&h.env).unwrap(), h.board(), &declared).map_err(StepError::into_engine).unwrap()
-    }
-
-    #[test]
-    fn directory_is_never_left_in_the_pathspec() {
-        let h = GitHome::new();
-        std::fs::create_dir_all(h.board().join("newdir/sub")).unwrap();
-        std::fs::write(h.board().join("newdir/c.md"), "c\n").unwrap();
-        std::fs::write(h.board().join("newdir/sub/d.md"), "d\n").unwrap();
-        let mut pathspec = stage(&h, &["newdir"]);
-        pathspec.sort();
-        assert_eq!(pathspec, ["newdir/c.md", "newdir/sub/d.md"]);
-        std::fs::create_dir_all(h.board().join("empty")).unwrap();
-        assert!(stage(&h, &["empty"]).is_empty(), "변경 없는 폴더는 사라진다");
-    }
-
-    #[test]
-    fn missing_ignored_and_nested_paths_are_dropped() {
-        let h = GitHome::new();
-        std::fs::write(h.board().join(".gitignore"), "*.local\n").unwrap();
-        std::fs::write(h.board().join("x.local"), "x\n").unwrap();
-        std::fs::create_dir_all(h.board().join("nested/.git")).unwrap();
-        std::fs::write(h.board().join("nested/f.md"), "f\n").unwrap();
-        std::fs::write(h.board().join("keep.md"), "k\n").unwrap();
-        let pathspec = stage(&h, &["nope.md", "x.local", "nested/f.md", "keep.md", "notes.md"]);
-        assert_eq!(pathspec, ["keep.md", "notes.md"]);
-    }
 
     #[test]
     fn check_ignore_unexpected_code_is_engine_error() {
         let h = GitHome::new();
         let git = ScriptedGit::new().answer(&["check-ignore", "--", "notes.md"], || ok(128, "", "fatal: not a git repository\n"));
-        let error = stageable(&git, h.board(), &["notes.md".to_string()]).unwrap_err().into_engine();
+        let error = ignored(&git, h.board(), &["notes.md".to_string()]).unwrap_err().into_engine();
         assert_eq!(error.kind, "명령 실패");
         assert!(error.detail.ends_with("'check-ignore', '--', 'notes.md']' returned non-zero exit status 128."), "{}", error.detail);
     }
 
     #[test]
-    fn expand_and_ls_files_failures_are_engine_errors() {
+    fn scope_relpath_is_inside_or_none() {
         let h = GitHome::new();
-        let status = ["status", "--porcelain", "-z", "--untracked-files=all", "--", "gone"];
-        let git = ScriptedGit::new().answer(&status, || ok(128, "", ""));
-        assert_eq!(stageable(&git, h.board(), &["gone".to_string()]).unwrap_err().into_engine().kind, "명령 실패");
-        let git = ScriptedGit::new()
-            .answer(&status, || ok(0, "", ""))
-            .answer(&["ls-files", "-z", "--", "gone"], || ok(128, "", ""));
-        assert_eq!(stageable(&git, h.board(), &["gone".to_string()]).unwrap_err().into_engine().kind, "명령 실패");
-    }
-
-    #[test]
-    fn scope_pathspec_excludes_outside_and_listed_folders() {
-        let h = GitHome::new();
-        let paths = vec![
-            h.ticket("open", "T-0001-a.md"),
-            h.board().join("tickets/done/T-0009-d.md"),
-            h.dir.path().join("outside.md"),
-            h.ticket("open", "T-0001-a.md"),
-        ];
-        assert_eq!(scope_pathspec(h.board(), &paths, &["tickets/done/"]).unwrap(), ["tickets/open/T-0001-a.md"]);
         assert_eq!(scope_relpath(h.board(), h.board()).unwrap().as_deref(), Some("."));
+        assert_eq!(scope_relpath(h.board(), &h.ticket("open", "T-0001-a.md")).unwrap().as_deref(), Some("tickets/open/T-0001-a.md"));
+        assert_eq!(scope_relpath(h.board(), &h.dir.path().join("outside.md")).unwrap(), None);
     }
-
 }

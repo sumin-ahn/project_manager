@@ -4,7 +4,8 @@
 //! 만든 뒤 보호 훅을 (재)설치한다(R7-06, 설치 실패는 엔진 오류이고 슬롯과 대여 행은 남는다). 사본 루트 제외 규칙 쓰기의 OS 오류는
 //! 슬롯을 만든 뒤의 엔진 오류다(설계 W6, 슬롯과 대여 행은 남는다).
 
-use crate::config_cli::{WorktreeAddArgs, FACADE_PROG};
+use crate::config_cli::{NewBranch, WorktreeAddArgs, FACADE_PROG};
+use crate::config_tasks::task_branch;
 use crate::config_cmd::{is_python_runtime_error, refuse, unhandled};
 use crate::config_repo::{ensure_bare_ticket_copy_exclude, exists, repo_add};
 use crate::config_cli::RepoAddArgs;
@@ -32,6 +33,8 @@ const UNMERGED_COMMITS_SHOWN: usize = 10;
 const DETACHED_LABEL: &str = "(detached)";
 /// 폴더를 제한하지 않은 슬롯의 표시.
 const UNLIMITED_FOLDERS: &str = "(제한 없음)";
+/// 변경이 남은 슬롯에서 할 일.
+pub(crate) const LEFT_CHANGES: &str = "고친 세션이 `pm session submit` 으로 낸다. 버릴지는 사용자에게 묻는다.";
 const FOLDER_SEPARATOR: char = ',';
 
 /// `--folders` 값을 쉼표로 나눠 앞뒤 공백을 뗀다.
@@ -178,6 +181,25 @@ fn print_created(ctx: &Ctx, lease: &Lease, readonly: bool, task: Option<&str>) {
     }
 }
 
+/// 빌리기 앞의 확인. 만들 수 없는 브랜치면 까닭을 내고 그 종료다.
+fn branch_refused(ctx: &Ctx, repo: &str, branch: Option<&NewBranch>) -> Result<Option<Exit>, PmError> {
+    let Some(NewBranch { name, parent }) = branch else { return Ok(None) };
+    Ok(match pm_infra::branch_checkout::new_branch_problem(ctx, repo, name, parent).map_err(unhandled)? {
+        Some(problem) => Some(refuse(ctx, &format!("브랜치 `{name}` 을 만들 수 없어 작업 폴더를 빌리지 않았다. {problem}"))),
+        None => None,
+    })
+}
+
+/// 빌린 슬롯에 브랜치를 만든다. 만들지 못해도 슬롯은 빌린 채다.
+fn make_branch(ctx: &Ctx, task: &str, slot: &str, branch: Option<&NewBranch>) -> Result<Exit, PmError> {
+    let Some(NewBranch { name, parent }) = branch else { return Ok(Exit::Success) };
+    let made = task_branch(ctx, task, slot, name, parent)?;
+    if made != Exit::Success {
+        ctx.out.err_line(&format!("작업 폴더 {slot} 은 빌렸다. 까닭을 푼 뒤: `pm config task branch {task} {slot} {name} --from {parent}`"));
+    }
+    Ok(made)
+}
+
 /// `cmd_worktree_add` — 승인 → base → 인자 조합 → task → (bare 가 없으면 등록 주소로 받기) → 슬롯 만들기 → 안내·폴더 → 제외 규칙
 /// → task 보유 목록.
 pub(crate) fn worktree_add(ctx: &Ctx, args: &WorktreeAddArgs) -> Result<Exit, PmError> {
@@ -219,6 +241,9 @@ pub(crate) fn worktree_add(ctx: &Ctx, args: &WorktreeAddArgs) -> Result<Exit, Pm
             return Ok(hydrated);
         }
     }
+    if let Some(stopped) = branch_refused(ctx, repo, args.branch.as_ref())? {
+        return Ok(stopped);
+    }
     let request = CreateSlot { repo, base: &base, owner_task: args.task.as_deref(), readonly: args.readonly, folders: folders.as_deref() };
     let lease = match create_slot(ctx, &request) {
         Ok(lease) => lease,
@@ -247,10 +272,10 @@ pub(crate) fn worktree_add(ctx: &Ctx, args: &WorktreeAddArgs) -> Result<Exit, Pm
             other => other,
         });
     }
-    if let Some(task) = args.task.as_deref() {
-        render_task_slots(ctx, task)?;
-    }
-    Ok(Exit::Success)
+    let Some(task) = args.task.as_deref() else { return Ok(Exit::Success) };
+    let made = make_branch(ctx, task, &lease.slot, args.branch.as_ref())?;
+    render_task_slots(ctx, task)?;
+    Ok(made)
 }
 
 /// `cmd_worktree_prune_stale` — 작업 폴더가 없는 대여 행 정리.
@@ -313,8 +338,7 @@ fn removal_refused(ctx: &Ctx, slot: &str, error: SlotOpError) -> Result<Exit, Pm
                     refused.state.as_deref().unwrap_or("None")
                 ),
                 "dirty" => format!(
-                    "슬롯 {quoted} 에 커밋 안 한 변경이 있다 — 제거 거부(엔진은 stash 하지 않는다). 사용자에게 물어 커밋하거나 사용자가 \
-                     요청하면 stash 한 뒤 다시 실행하라. `--force` 는 이 거부를 넘지 않는다."
+                    "슬롯 {quoted} 에 커밋 안 한 변경이 있다 — 제거 거부. {LEFT_CHANGES} `--force` 는 이 거부를 넘지 않는다."
                 ),
                 _ => format!(
                     "슬롯 {quoted} 의 트리 {} 는 git 이 worktree 로 등록하지 않았다 — 커밋 안 한 변경을 물을 수 없어 엔진이 지우지 않는다. \
@@ -334,7 +358,7 @@ fn print_removal(ctx: &Ctx, slot: &str, result: Option<&RemoveResult>) {
     let quoted = py_repr_str(slot);
     let Some(result) = result else {
         ctx.out.line(&format!(
-            "✓ 슬롯 {quoted}: 대여 기록에 없음 — 이미 정리됨(무해). orphan worktree(git 측·기록 미등록)는 `git worktree remove` 로 사용자가."
+            "✓ 슬롯 {quoted}: 대여 기록에도 git 의 작업 폴더 목록에도 없음 — 이미 정리됨(무해)."
         ));
         return;
     };
@@ -364,13 +388,11 @@ fn dirty_release(ctx: &Ctx, slot: &str, forced: bool) -> Exit {
     let quoted = py_repr_str(slot);
     let text = if forced {
         format!(
-            "슬롯 {quoted} 에 커밋 안 한 변경이 있다 — 강제 반납도 거부(엔진은 stash 하지 않는다). 사용자에게 물어 커밋하거나 사용자가 요청하면 \
-             stash 한 뒤 다시 실행하라."
+            "슬롯 {quoted} 에 커밋 안 한 변경이 있다 — 강제 반납도 거부. {LEFT_CHANGES}"
         )
     } else {
         format!(
-            "슬롯 {quoted} 에 커밋 안 한 변경이 있다 — 반납 거부(작업 유실 방지·엔진은 stash 하지 않는다). 사용자에게 물어 커밋하거나 \
-             사용자가 요청하면 stash 한 뒤 다시 실행하라. `release --force` 는 점유·소유검사만 넘는다."
+            "슬롯 {quoted} 에 커밋 안 한 변경이 있다 — 반납 거부(작업 유실 방지). {LEFT_CHANGES} `release --force` 는 점유·소유검사만 넘는다."
         )
     };
     refuse(ctx, &text)
@@ -425,9 +447,14 @@ pub(crate) fn release(ctx: &Ctx, slot: &str, task: Option<&str>, force: bool) ->
 // ── alloc ────────────────────────────────────────────────────────────────
 
 /// `cmd_alloc` — task 검사 → idle 최소 번호 슬롯 대여 → 안내·폴더 → task 보유 목록.
-pub(crate) fn alloc(ctx: &Ctx, repo: &str, task: &str, folders_arg: Option<&str>) -> Result<Exit, PmError> {
+pub(crate) fn alloc(ctx: &Ctx, repo: &str, task: &str, folders_arg: Option<&str>, branch: Option<&NewBranch>) -> Result<Exit, PmError> {
     if let Some(stopped) = validate_prebound_task(ctx, task)? {
         return Ok(stopped);
+    }
+    if exists(&bare_repo_path(&ctx.home, repo))? {
+        if let Some(stopped) = branch_refused(ctx, repo, branch)? {
+            return Ok(stopped);
+        }
     }
     let folders = split_folders(folders_arg);
     let lease = match alloc_slot(ctx, repo, task, folders.as_deref()) {
@@ -468,8 +495,9 @@ pub(crate) fn alloc(ctx: &Ctx, repo: &str, task: &str, folders_arg: Option<&str>
     if folders.is_some() {
         ctx.out.line("  폴더를 줄이면 빠진 폴더 안의 추적 밖 파일(빌드 결과물 등)은 git 이 지운다");
     }
+    let made = make_branch(ctx, task, &lease.slot, branch)?;
     render_task_slots(ctx, task)?;
-    Ok(Exit::Success)
+    Ok(made)
 }
 
 #[cfg(test)]
@@ -484,7 +512,7 @@ mod tests {
     use pm_infra::git::RealGit;
 
     fn add_args(repo: &str) -> WorktreeAddArgs {
-        WorktreeAddArgs { repo: repo.into(), readonly: false, task: None, user_ack: Some(repo.into()), folders: None }
+        WorktreeAddArgs { repo: repo.into(), readonly: false, task: None, user_ack: Some(repo.into()), folders: None, branch: None }
     }
 
     /// (종료 코드 또는 엔진 오류 줄, 표준 출력, 표준 오류).
@@ -684,10 +712,10 @@ mod tests {
         home.task("t1");
         assert_eq!(add(&home, &add_args("code")).0, "0");
         for (task, words) in [("../x", "부적합 task 명 '../x' — "), ("code_7", "부적합 task 명 'code_7' — "), ("t9", "task 't9' 이(가) 아직 없다")] {
-            let (code, _, err) = run(&home, |ctx| alloc(ctx, "code", task, None));
+            let (code, _, err) = run(&home, |ctx| alloc(ctx, "code", task, None, None));
             assert!(code == "1" && err.contains(words), "{task}: {err}");
         }
-        let (code, out, _) = run(&home, |ctx| alloc(ctx, "code", "t1", None));
+        let (code, out, _) = run(&home, |ctx| alloc(ctx, "code", "t1", None, None));
         assert_eq!(code, "0");
         assert!(out.starts_with("✓ 슬롯 대여: work/code_1 (repo=code · task=t1) → "), "{out}");
         assert!(
@@ -698,11 +726,11 @@ mod tests {
             ),
             "{out}"
         );
-        let (code, _, err) = run(&home, |ctx| alloc(ctx, "code", "t1", Some("a b,c")));
+        let (code, _, err) = run(&home, |ctx| alloc(ctx, "code", "t1", Some("a b,c"), None));
         assert_eq!(code, "1");
         assert!(err.contains("`pm config worktree add code --task t1 --folders 'a b,c' --user-ack code` 를 직접 실행해"), "{err}");
         assert_eq!(add(&home, &add_args("code")).0, "0");
-        let (code, out, _) = run(&home, |ctx| alloc(ctx, "code", "t1", Some("a")));
+        let (code, out, _) = run(&home, |ctx| alloc(ctx, "code", "t1", Some("a"), None));
         assert_eq!(code, "0", "{out}");
         assert!(out.contains("  폴더: a\n  폴더를 줄이면 빠진 폴더 안의 추적 밖 파일(빌드 결과물 등)은 git 이 지운다\n작업공간 (task 't1' 보유 2):"), "{out}");
     }
@@ -793,7 +821,7 @@ mod tests {
         assert!(out.ends_with("✓ 슬롯 'work/code_2' 제거 — worktree remove + 기록 항목 삭제(빈 번호 재사용 가능).\n  브랜치 topic 삭제 (부모 origin/main 에 다 합쳐짐)\n"), "{out}");
         let (code, out, _) = run(&home, |ctx| worktree_remove(ctx, "work/code_2", &acks(&["work/code_2"]), false));
         assert_eq!(code, "0");
-        assert!(out.ends_with("✓ 슬롯 'work/code_2': 대여 기록에 없음 — 이미 정리됨(무해). orphan worktree(git 측·기록 미등록)는 `git worktree remove` 로 사용자가.\n"));
+        assert!(out.ends_with("✓ 슬롯 'work/code_2': 대여 기록에도 git 의 작업 폴더 목록에도 없음 — 이미 정리됨(무해).\n"));
     }
 
     fn deletion(action: &str, reason: &str) -> BranchDeletion {
@@ -910,7 +938,7 @@ mod tests {
             ("release", Box::new(|ctx| release(ctx, "work/code_1", None, false))),
             ("release --force", Box::new(|ctx| release(ctx, "work/code_1", None, true))),
             ("worktree remove", Box::new(|ctx| worktree_remove(ctx, "work/code_1", &["work/code_1".into()], true))),
-            ("alloc", Box::new(|ctx| alloc(ctx, "code", "t1", None))),
+            ("alloc", Box::new(|ctx| alloc(ctx, "code", "t1", None, None))),
         ];
         for (name, command) in commands {
             let git = crate::test_git::RecordingGit::new(&real);
@@ -954,7 +982,7 @@ mod tests {
         assert_eq!(add(&home, &add_args("code")).0, "0");
         std::fs::remove_dir_all(bare_repo_path(&home.home, "code")).unwrap();
         let before = home.state_bytes();
-        let (code, _, err) = run(&home, |ctx| alloc(ctx, "code", "t1", None));
+        let (code, _, err) = run(&home, |ctx| alloc(ctx, "code", "t1", None, None));
         assert!(code == "1" && err.starts_with("[중단] "), "{err}");
         assert!(home.state_bytes() == before);
     }

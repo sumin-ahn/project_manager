@@ -1,24 +1,20 @@
-//! 도구 호출 가드 판정 (Python `cli/hooks.py` 의 `judge_git_check_command`·`judge_tool_input`·`record_git_grants`·`cmd_git_grant`
-//! 와 그 아래 `app/hooks.py`·`app/engine_guard.py`·`infra/git.py`·`infra/worktree_paths.py` 의 판정 몫, R7-02).
+//! 도구 호출 가드 판정. 손 git 과 확인이 필요한 명령, 슬롯과 공용 저장소를 지우는 명령, 역할 세션의 명령과 파일 쓰기, 허용을 지어낸 글을 막는다.
 //!
-//! 판정은 쓰기 전에 끝난다. 판정 함수가 쓰는 파일은 허용 기록 폴더(소비)와 부트스트랩 세션 기록뿐이고, git 은 읽기 조회만
-//! 부른다. 판정에 필요한 기록을 읽지 못하거나 git 을 띄우지 못해 판정을 얻지 못하면 `Err` 이고(훅이 막는다, PM 판단 1) ok·warn
-//! 으로 바꾸지 않는다. 판정 대상이 아니라고 앞 거르기가 본 명령은 기록과 무관하게 통과한다.
-//!
-//! 엔진 사본 판정(Python `judge_engine_invocation`, 후보 K1)은 옮기지 않았다(사용자 결정 U6 권고안 가정, 엔진 사본이 없다).
+//! 판정은 쓰기 전에 끝난다. 판정 함수가 쓰는 파일은 허용 기록 폴더(소비), 부트스트랩 세션 기록, 고치는 중인 파일의 표시다. 셸 명령의 판정은 git 을
+//! 부르지 않는다. 판정에 필요한 기록을 읽지 못하면 `Err` 이고(훅이 막는다) ok·warn 으로 바꾸지 않는다. 읽기만 하는 명령은 기록과 무관하게 통과한다.
 
 mod bootstrap_claim;
-mod git_check;
 mod grant;
-mod identity;
+mod hand_git;
 pub(crate) mod removal;
 mod role;
 mod shell_reading;
 mod slot_owner;
 
-pub use grant::{grant_text, record_git_grants, take_grant, GrantError, GrantUse};
-pub use role::{command_refusal, edit_target, editing_refusal, hidden_round_refusal, is_home_doc, mark_editing, may_edit_doc, place_in, reviewer_notes, write_refusal, EditTarget, Place};
-pub use pm_core::git_policy::{Identity, Judgment, Verdict};
+pub use grant::{grant_text, record_git_grants, take_grant, GrantError, GrantUse, NOT_FOUND, NOT_TYPED, TYPE_IN_TERMINAL};
+pub use role::{command_refusal, edit_target, editing_refusal, hidden_round_refusal, is_home_doc, is_local, mark_editing, may_edit_doc, place_in, reviewer_notes, write_refusal, EditTarget, Place};
+pub(crate) use role::pm_write_refusal;
+pub use pm_core::git_policy::{Judgment, Verdict};
 pub use pm_core::platform::Os;
 pub use pm_core::shell_read::ShellName;
 pub use slot_owner::write_tool_path_key;
@@ -26,14 +22,14 @@ pub use slot_owner::write_tool_path_key;
 use crate::ctx::Ctx;
 use crate::paths::{display, resolve_lenient};
 use crate::user_home::{expanduser_text, Expansion, PasswdLookup};
-use git_check::judgment;
 use crate::pool_store::{read_records, Records};
 use crate::worktree_pool::SlotOpError;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::session_rules::tool_call_refusal;
+use pm_core::shell_command::{command_name, ENGINE_COMMAND_NAME};
 use pm_core::worktree_records::SessionRow;
 use pm_core::git_policy::{
-    grant_forgery_in_command, grant_forgery_judgment, guard_stop_reason, has_grant_line, strongest_judgment, tool_input_strings, GuardCase,
+    grant_forgery_in_command, grant_forgery_judgment, guard_stop_reason, has_grant_line, tool_input_strings, GuardCase,
     GRANT_DIR_NAME,
 };
 use pm_pycompat::pyjson::JValue;
@@ -108,29 +104,24 @@ pub(crate) fn exists(path: &Path) -> Result<bool, EngineError> {
     Ok(crate::fs::exists(path)?)
 }
 
-/// 경로가 링크인가(따라가지 않는다). 없음·중간이 폴더 아님만 거짓이고 그 밖의 OS 오류는 엔진 오류다.
-pub(crate) fn is_symlink(path: &Path) -> Result<bool, EngineError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) => Ok(metadata.file_type().is_symlink()),
-        Err(error) if crate::fs::is_absent(&error) => Ok(false),
-        Err(error) => Err(crate::fs::FsError::io(error, path).into()),
-    }
+/// 막을 것이 없는 판정.
+pub(crate) fn passes() -> Judgment {
+    Judgment { verdict: Verdict::Ok, case: None, reason: String::new() }
 }
 
-const PERSISTENT_CD_REASON: &str =
-    "cd는 셸 cwd를 호출 뒤에도 잔존시킬 수 있음 — 대상을 절대경로로 지정하라; cd가 꼭 필요하면 이 호출 안에서만 사용하고, 다음 호출은 cwd를 가정하지 마라";
-const UNPROVEN_PREFIX: &str = "조건/cwd를 정적으로 단일 증명할 수 없음 — 차단하지 않음; ";
-const NOTHING_TO_JUDGE: &str = "git mutation/엔진 호출 없음";
-const TOOL_INPUT_CLEAN: &str = "허용 위조 표시·남의 슬롯 쓰기 없음";
+/// 막지 않고 알리는 판정.
+pub(crate) fn warns(reason: String) -> Judgment {
+    Judgment { verdict: Verdict::Warn, case: None, reason }
+}
 
-/// `judge_git_check_command` — 셸 명령의 모든 git·`pm bootstrap`·파일 삭제 호출을 읽어 가장 강한 판정 하나를 돌려준다. 멈춤
-/// 거부는 멈춤 지시와 경우별 다음 행동을 붙이고, `grants` 면 ask-user 거부에서 이 세션의 같은 명령 허용 기록을 소비한다. 판정이
-/// 거부가 아니면 부트스트랩 호출의 세션 기록을 남긴다.
-pub fn judge_git_check_command(ctx: &Ctx, site: &GuardSite, command: &str, shell: ShellName, grants: bool) -> Result<Judgment, EngineError> {
+/// 셸 명령의 판정. 거절은 모두 모아 한 글로 내고, 거절이 있으면 알림은 내지 않는다. 사용자가 1회 허용한 손 git 은 허용 기록을 쓰고 지나간다. 거절이
+/// 없으면 부트스트랩 호출의 세션 기록을 남긴다.
+pub fn judge_git_check_command(ctx: &Ctx, site: &GuardSite, command: &str, shell: ShellName) -> Result<Judgment, EngineError> {
     let guard = Guard::new(ctx, site)?;
     let parsed = guard.git_invocations_from_shell(command, shell)?;
     // 역할과 등록을 가리지 않고, 1회 허용으로도 풀리지 않는다.
-    if let Some(reason) = parsed.pm_runs.iter().find_map(|args| tool_call_refusal(args)) {
+    let pm = parsed.runs.iter().filter(|run| command_name(&run[0], site.os) == ENGINE_COMMAND_NAME);
+    if let Some(reason) = pm.clone().find_map(|run| tool_call_refusal(&run[1..])) {
         return Ok(role::role_denial(reason));
     }
     let calls_pm = parsed.engine_invocations.iter().any(|call| call.target_repo_certain);
@@ -139,40 +130,29 @@ pub fn judge_git_check_command(ctx: &Ctx, site: &GuardSite, command: &str, shell
         Err(_) if !calls_pm => None,
         read => read?,
     };
-    if let Some(row) = caller.filter(|row| !row.is_pm()) {
-        if let Some(refused) = guard.role_command_denial(&row, &parsed, command)? {
+    let row = caller.as_ref();
+    if let Some(row) = row.filter(|row| !row.is_pm()) {
+        if let Some(refused) = guard.role_command_denial(row, &parsed, command)? {
             return Ok(refused);
         }
     }
-    let mut judgments: Vec<Judgment> = Vec::new();
+    let mut found: Vec<Judgment> = Vec::new();
     for call in &parsed.invocations {
-        let mut found = guard.judge_git_check(&call.cwd, &call.argv, call.target_repo_certain)?;
-        if !call.certain && found.verdict != Verdict::Warn && !found.destructive {
-            found = Judgment { verdict: Verdict::Warn, reason: format!("{UNPROVEN_PREFIX}{}", found.reason), ..found };
-        }
-        judgments.push(found);
+        found.extend(guard.judge_hand_git(call, row)?);
     }
+    found.extend(guard.judge_asks(&parsed.runs, row)?);
     for call in &parsed.removal_invocations {
-        judgments.extend(guard.judge_file_removal(&call.cwd, &call.argv, call.target_repo_certain)?);
+        found.extend(guard.judge_file_removal(&call.cwd, &call.argv, call.target_repo_certain)?);
     }
-    judgments.extend(grant_forgery_in_command(command));
-    if parsed.persistent_cd {
-        judgments.push(judgment(Verdict::Warn, Identity::NonRepo, PERSISTENT_CD_REASON.into()));
-    }
-    if parsed.uncertain {
-        judgments.push(judgment(Verdict::Warn, Identity::NonRepo, format!("{} — 차단하지 않음; cwd를 직접 확인", parsed.reason)));
-    }
+    found.extend(grant_forgery_in_command(command));
     if !site.main_thread {
-        judgments.extend(guard.delegated_bootstrap_denials(&parsed));
+        found.extend(guard.delegated_bootstrap_denials(&parsed));
     }
-    judgments.extend(guard.shell_slot_warnings(command)?);
-    for item in &mut judgments {
-        item.case = item.case.map(|case| case.for_thread(site.main_thread));
-    }
-    // 판정이 없어도 부트스트랩 기록은 남긴다 — Python 판은 엔진 호출 판정(K1)이 늘 판정 하나를 더해 이 자리에 닿았다.
-    let result = match strongest_judgment(&judgments) {
-        Some(strongest) => guard.finish_judgment(strongest, &judgments, command, grants),
-        None => judgment(Verdict::Ok, Identity::NonRepo, NOTHING_TO_JUDGE.into()),
+    let (denies, notices): (Vec<Judgment>, Vec<Judgment>) = found.into_iter().partition(|item| item.verdict == Verdict::Deny);
+    let result = match notices.into_iter().next() {
+        _ if !denies.is_empty() => guard.finish_judgment(denies, command, row),
+        Some(notice) => notice,
+        None => passes(),
     };
     if result.verdict != Verdict::Deny {
         guard.record_bootstrap_session_claims(&parsed)?;
@@ -197,7 +177,7 @@ pub fn forged_tool_input(tool_input: &JValue) -> Option<Judgment> {
             let found = grant_forgery_judgment(format!(
                 "도구 입력에 허용 기록 폴더(`{GRANT_DIR_NAME}`) 또는 줄 머리 허용 표시(`git 허용:`)가 있음"
             ));
-            let reason = guard_stop_reason(&[GuardCase::GrantForgery], &found.reason, false, &[]);
+            let reason = guard_stop_reason(&[GuardCase::GrantForgery], &found.reason, &[]);
             return Some(Judgment { reason, ..found });
         }
     }
@@ -208,7 +188,7 @@ fn judge_clean_tool_input(ctx: &Ctx, site: &GuardSite, tool_name: &str, tool_inp
     let guard = Guard::new(ctx, site)?;
     let targets = if matches!(tool_input, JValue::Obj(_)) { guard.write_tool_targets(tool_name, tool_input)? } else { Vec::new() };
     if targets.is_empty() {
-        return Ok(judgment(Verdict::Ok, Identity::NonRepo, TOOL_INPUT_CLEAN.into()));
+        return Ok(passes());
     }
     let records = read_records(&ctx.home)?;
     let row = records.by_session(site.session);
@@ -226,11 +206,19 @@ fn judge_clean_tool_input(ctx: &Ctx, site: &GuardSite, tool_name: &str, tool_inp
         let detail = denies.iter().map(|item| item.reason.as_str()).collect::<Vec<_>>().join(" | ");
         return Ok(Judgment {
             verdict: Verdict::Deny,
-            cwd_identity: Identity::Slot,
-            destructive: true,
             case: None,
-            reason: guard_stop_reason(&cases, &detail, false, &[]),
+            reason: guard_stop_reason(&cases, &detail, &[]),
         });
+    }
+    if let Some(row) = row {
+        let mut refused = Vec::new();
+        for target in &targets {
+            refused.extend(role::pm_write_refusal(&ctx.home, &role::place_of(&guard, target)?, &row.task)?);
+        }
+        if !refused.is_empty() {
+            refused.dedup();
+            return Ok(role::role_denial(refused.join("\n")));
+        }
     }
     if let Some(refused) = match row {
         Some(row) => guard.mark_or_refuse(&records, row, &targets)?,
@@ -238,7 +226,7 @@ fn judge_clean_tool_input(ctx: &Ctx, site: &GuardSite, tool_name: &str, tool_inp
     } {
         return Ok(refused);
     }
-    Ok(guard.no_open_todo_judgment()?.unwrap_or_else(|| judgment(Verdict::Ok, Identity::NonRepo, TOOL_INPUT_CLEAN.into())))
+    Ok(guard.no_open_todo_judgment()?.unwrap_or_else(|| passes()))
 }
 
 /// 슬롯 작업 오류를 엔진 오류로(훅은 판정하지 못한 것으로 막는다).
@@ -273,16 +261,16 @@ impl Guard<'_> {
             return Ok(role::role_denial(refused.join("\n")));
         }
         let marked = self.mark_or_refuse(records, row, targets)?;
-        Ok(marked.unwrap_or_else(|| judgment(Verdict::Ok, Identity::NonRepo, TOOL_INPUT_CLEAN.into())))
+        Ok(marked.unwrap_or_else(|| passes()))
     }
 
-    /// 다른 세션이 고치는 중이면 거절, 아니면 슬롯 파일과 PM 홈 문서에 이 세션의 표시를 한 번에 적는다.
+    /// 다른 세션이 고치는 중이면 거절, 아니면 슬롯 파일과 PM 홈 문서에 이 세션의 표시를 한 번에 적는다. PM 이면 PM 홈의 파일 모두다.
     fn mark_or_refuse(&self, records: &Records, row: &SessionRow, targets: &[PathBuf]) -> Result<Option<Judgment>, EngineError> {
         let (mut marks, mut refused) = (Vec::new(), Vec::new());
         for target in targets {
             let (slot, key) = match role::place_of(self, target)? {
                 Place::Slot { slot, key } => (Some(slot), key),
-                Place::Home(rel) if is_home_doc(&self.ctx.home, &rel) => (None, rel),
+                Place::Home(rel) if is_home_doc(&self.ctx.home, &rel) || (row.is_pm() && !role::is_local(&self.ctx.home, &rel)) => (None, rel),
                 _ => continue,
             };
             match edit_target(self.ctx, records, row, slot.as_deref(), &key)? {

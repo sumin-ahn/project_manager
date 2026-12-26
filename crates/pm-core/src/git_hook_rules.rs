@@ -115,11 +115,11 @@ pub fn refuse_protected_commit(branch: &str) -> Vec<String> {
     vec![
         format!("[pm 보호 가드] 보호 브랜치 '{branch}' 에서의 commit 거부."),
         "  PM 은 보호 브랜치에 자율 commit/push 하지 않는다 — 작업 브랜치로 옮겨 커밋하라:".to_string(),
-        "    git switch -c <작업-브랜치>      # 새로 파거나".to_string(),
-        "    git switch <기존-작업-브랜치>    # 이미 있으면 그리로".to_string(),
+        "    pm config task branch <task> <슬롯> <브랜치> --from <부모-브랜치>      # 새로 파거나".to_string(),
+        "    pm worktree switch <슬롯> <브랜치>    # 이미 있으면 그리로".to_string(),
         format!("  릴리즈도 같다 — 릴리즈 커밋은 release 브랜치에서 하고 '{branch}' 은 그 커밋을 빨리 감기로 받는다"),
         "  (빨리 감기와 merge 는 이 훅이 안 보므로 escape 불요).".to_string(),
-        "  사용자 명시 OK 면:".to_string(),
+        "  사용자가 자기 터미널에서 직접 커밋할 때:".to_string(),
         "    PM_ALLOW_PROTECTED_COMMIT=1 git commit ...".to_string(),
     ]
 }
@@ -130,7 +130,7 @@ pub fn refuse_branchless_commit() -> Vec<String> {
         "[pm 보호 가드] 브랜치 없는 HEAD 에서의 commit 거부 — 이 커밋은 어느 브랜치에도 남지 않는다.",
         "  새 작업 브랜치: pm config task branch <task> <슬롯> <브랜치> --from <부모-브랜치>",
         "  기존 브랜치로: pm worktree switch <슬롯> <브랜치>",
-        "  사용자 명시 OK 면: PM_ALLOW_PROTECTED_COMMIT=1 git commit ...",
+        "  사용자가 자기 터미널에서 직접 커밋할 때: PM_ALLOW_PROTECTED_COMMIT=1 git commit ...",
     ])
 }
 

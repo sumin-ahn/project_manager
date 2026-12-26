@@ -17,7 +17,7 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::finish_rules::is_changed_test_path;
 use pm_core::regression_rules::{short, TestRow, Verdict};
 use pm_core::review_state::{rejected_findings, review_engine_error};
-use pm_core::session_rules::{commit_pairs, copula, mail_head, message_text_problem, parse_session_name, quoted_command, submit_records, Mail, MailKind, SessionRole, WatchTiming, CONTENT_LIMIT_CHARS, PM_NAME, UNSUBMITTED_KEY};
+use pm_core::session_rules::{commit_pairs, copula, mail_head, message_text_problem, parse_session_name, pm_of, split_task, quoted_command, submit_records, Mail, MailKind, SessionRole, WatchTiming, CONTENT_LIMIT_CHARS, PM_NAME, UNSUBMITTED_KEY};
 use pm_core::shell_render::shlex_quote;
 use pm_core::worktree_records::{Lease, OpenedBy, SessionRow, Work};
 use pm_infra::clock::now_local;
@@ -29,10 +29,10 @@ use pm_infra::doc_page_store::{load_pages, module_docs};
 use pm_infra::freshness_lint::DocCtx;
 use pm_infra::fs::{is_absent, is_dir, is_file, read_text, FsError};
 use pm_infra::areas_store::repo_ci;
-use pm_infra::ci_watch::{run_ci, CiEnd, CI_LIMIT};
+use pm_infra::ci_watch::{run_ci, start_ci, CiEnd, CI_LIMIT};
 use pm_infra::guard::reviewer_notes;
 use pm_infra::hook_sets::wait_hook_problem;
-use pm_infra::paths::{display, domain_dir, resolve_lenient, slot_path};
+use pm_infra::paths::{display, domain_dir, resolve_lenient, slot_path, ticket_tmp_dir};
 use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::process::InterruptGuard;
 use pm_infra::regression::{judged, shared_rows, subject, NoSubject};
@@ -108,7 +108,7 @@ pub fn session_command() -> Command {
         .arg(flag("fork", "fork").help("쉬고 있는 developer 세션의 대화를 나눠 새 세션에 맡긴다"));
     let send = Command::new("send")
         .about("다른 세션에 글을 보낸다. 글 자리의 `-` 는 표준 입력이다.")
-        .arg(name().help("받는 세션. 예: pm, developer"))
+        .arg(name().help("받는 세션. 예: pm, developer. 이 PM 홈의 다른 task 의 PM 이면 `pm@<task>` 이고, PM 만 보낸다"))
         .arg(value("text").value_name("글").required(true).help("보낼 글"))
         .arg(value("ticket").long("ticket").value_name("T-NNNN").help("무엇에 대한 글인지 적을 티켓"));
     let inbox = Command::new("inbox").about("안 읽은 메시지를 보인다.").arg(flag("wait", "wait").help("메시지가 올 때까지 기다린다"));
@@ -346,6 +346,15 @@ pub(crate) fn confirmed(ctx: &Ctx, given: Option<&str>, target: &str) -> Result<
     Ok(given == Some(target) || sessions_in_env(ctx.env)?.is_empty())
 }
 
+/// 그 커밋의 CI 를 떼어 낸 프로세스가 지켜보게 한다. 지켜보지 못해도 올린 것은 그대로라 까닭만 알린다.
+pub(crate) fn watch_ci_of(ctx: &Ctx, task: &str, repo: &str, commit: &str, branch: &str) -> Result<(), PmError> {
+    let program = std::env::current_exe().map_err(|error| EngineError::new("OS 오류", format!("이 pm 의 자리를 읽지 못했다: {error}")))?;
+    if let Err(error) = start_ci(ctx, task, repo, commit, branch, false, &program) {
+        ctx.out.err_line(&format!("CI 를 지켜보지 못한다: {}", problem_text(&error)));
+    }
+    Ok(())
+}
+
 /// 이름표를 맞춘 출력 한 줄.
 pub(crate) fn labeled(label: &str, text: &str) -> String {
     format!("  {} {text}", pad_display(label, LABEL_WIDTH))
@@ -470,12 +479,20 @@ impl Content {
     }
 }
 
+/// 티켓마다의 임시 폴더 한 줄. 종결이 지운다.
+pub(crate) fn tmp_folder_line<'t>(ctx: &Ctx, tickets: impl Iterator<Item = &'t str>) -> Option<String> {
+    let mut folders: Vec<String> = tickets.map(|ticket| shown(ctx, &ticket_tmp_dir(&ctx.home, ticket))).collect();
+    folders.dedup();
+    (!folders.is_empty()).then(|| format!("  임시 폴더 {} (묶음을 닫을 때 지운다)", folders.join(", ")))
+}
+
 /// 한 번에 맡은 일들의 요약 줄. 리뷰와 시험이면 볼 범위가, 리뷰면 사본과 볼 곳이 이어진다.
 fn work_lines(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) -> Result<Vec<String>, PmError> {
     let mut lines = Vec::new();
     for work in works {
         lines.extend(work_summary(ctx, records, row, work)?);
     }
+    lines.extend(tmp_folder_line(ctx, works.iter().filter_map(|work| work.ticket.as_deref())));
     let Some(work) = works.first().filter(|work| [SessionRole::CodeReviewer, SessionRole::Qa].iter().any(|role| role.as_str() == work.role)) else { return Ok(lines) };
     let mut tickets = Vec::new();
     for ticket in works.iter().filter_map(|work| work.ticket.as_deref()) {
@@ -856,13 +873,26 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
     let text = read_text_arg(text)?;
     let mut problems: Vec<String> = message_text_problem(&text).into_iter().collect();
     let records = records_of(ctx)?;
+    let (role, task) = split_task(name);
+    let task = task.unwrap_or(&sender.task);
     let names = || records.sessions.iter().filter(|row| row.task == sender.task && row.id != sender.id).map(|row| row.name.clone()).collect::<Vec<_>>();
-    let to = match records.named(&sender.task, name) {
+    let elsewhere = task != sender.task;
+    if elsewhere && !sender.is_pm() {
+        problems.push(format!("다른 task 의 PM 에게는 PM 이 보낸다. 부탁한다: `pm session send {PM_NAME} '<부탁>'`"));
+    } else if elsewhere && role != PM_NAME {
+        problems.push(format!("다른 task 에서는 PM 에게만 보낸다: `pm session send {} '<글>'`", pm_of(task)));
+    }
+    let to = match records.named(task, role) {
         Some(row) if row.id == sender.id => {
             problems.push("자기에게는 보내지 않는다".into());
             None
         }
         Some(row) => Some(row.clone()),
+        None if elsewhere => {
+            let open: Vec<String> = records.sessions.iter().filter(|row| row.is_pm() && row.task != sender.task).map(|row| pm_of(&row.task)).collect();
+            problems.push(format!("{task} 에 PM 이 없다. 보낼 수 있는 PM: {}", if open.is_empty() { "없음".into() } else { open.join(", ") }));
+            None
+        }
         None => {
             problems.push(format!("{} 에 {name} 세션이 없다. 있는 세션: {}", sender.task, if names().is_empty() { "없음".into() } else { names().join(", ") }));
             None
@@ -889,7 +919,7 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
             text: text.clone(),
         })
     })?;
-    watch_over(ctx, &sender.task)?;
+    watch_over(ctx, &to.task)?;
     let hint = (!to.is_pm() && to.work.is_empty()).then_some("받는 세션에 맡은 일이 없다. 코드 변경이 필요하면 PM 에게 맡겨 달라고 한다.");
     let exit = match wake_or_reason(ctx, to.id)? {
         Ok(reached) => {

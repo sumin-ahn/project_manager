@@ -438,6 +438,32 @@ impl SessionLab {
         }
     }
 
+    /// 묶음을 바로 합칠 수 있게 main 을 보호 브랜치에서 빼고, main 을 든 작업 폴더를 둔다.
+    pub fn open_integration(&self) {
+        self.unprotect();
+        let folder = self.slots.tmp.0.join("integration").display().to_string();
+        self.slots.git(&self.slot(), &["worktree", "add", "-q", &folder, "main"]);
+    }
+
+    /// 저장소 `shop` 의 보호 브랜치를 `release` 하나로 적는다.
+    pub fn unprotect(&self) {
+        let path = self.slots.areas();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let place = text.lines().find(|line| line.starts_with("| repo ")).unwrap().split('|').position(|cell| cell.trim() == "protected").unwrap();
+        let row = text.lines().find(|line| line.starts_with("| shop ")).unwrap();
+        let mut cells: Vec<&str> = row.split('|').collect();
+        cells[place] = " release ";
+        std::fs::write(&path, text.replace(row, &cells.join("|"))).unwrap();
+        self.commit_board("protected");
+        // 이 시험의 원격은 작업 폴더가 있는 저장소다.
+        self.slots.git(&self.shop_remote(), &["config", "receive.denyCurrentBranch", "ignore"]);
+    }
+
+    /// 저장소 `shop` 의 원격이 있는 자리.
+    pub fn shop_remote(&self) -> PathBuf {
+        self.slots.tmp.0.join("shop-remote")
+    }
+
     /// PM 홈의 원격(맨 저장소)이 있는 자리.
     pub fn home_remote(&self) -> PathBuf {
         self.slots.tmp.0.join("home-remote.git")
@@ -1038,7 +1064,7 @@ impl SessionLab {
 }
 
 /// 엔진이 비워 두는 자리와 시험이 넣는 값.
-const FILLED: [(&str, &str); 3] = [("<글>", "쿠폰 칸을 더한다"), ("<묶음 이름>", CLUSTER), ("<task>", TASK)];
+const FILLED: [(&str, &str); 5] = [("<글>", "쿠폰 칸을 더한다"), ("<까닭>", "쿠폰 칸이 정산에 필요하다"), ("<제목>", "쿠폰 칸을 더한다"), ("<묶음 이름>", CLUSTER), ("<task>", TASK)];
 
 /// 출력에 든 명령만 부르는 세션들.
 pub struct Follower<'a> {
@@ -1120,7 +1146,6 @@ pub fn with_lessons(tag: &str) -> (SessionLab, String) {
         let text = std::fs::read_to_string(&path).unwrap();
         write(&path, &text.replace("- [ ] 구현", "- [x] 구현"));
     }
-    let integration = lab.slots.tmp.0.join("integration").display().to_string();
-    lab.slots.git(&lab.slot(), &["worktree", "add", "-q", &integration, "main"]);
+    lab.open_integration();
     (lab, developer)
 }

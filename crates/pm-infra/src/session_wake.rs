@@ -231,6 +231,10 @@ pub(crate) fn reach_with(ctx: &Ctx, id: u64, timing: &ReachTiming, make: &MakeHa
         let Some(row) = records.by_id(id).cloned() else {
             return Err(EngineError::new("값 오류", format!("깨울 세션 {id} 이 기록에 없다")).into());
         };
+        // 만들고 아직 연 적이 없는 task 의 PM 이다.
+        if row.is_pm() && row.harness.is_empty() {
+            return Ok(Err(Missed::PmClosed));
+        }
         let by_pm = row.opened_by == OpenedBy::Pm;
         let harness = match unless_stopped(make(&row.harness), Missed::Unknown)? {
             Ok(harness) => harness,

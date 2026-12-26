@@ -6,9 +6,7 @@
 use crate::shell_lex::{lex, LexConfig, Token, TokenKind, BASH, CMD, HEREDOC, POWERSHELL};
 use crate::shell_policy::{protect_windows_path_separators, WINDOWS_PATH_SEPARATOR_MARK};
 use pm_pycompat::pyfmt::{py_isspace, py_splitlines};
-use regex::Regex;
 use std::path::PathBuf;
-use std::sync::LazyLock;
 
 /// Python 정규식 `\s`(str 패턴)와 같은 글자 집합 — `str.isspace()` 가 참인 글자.
 pub(crate) const PY_SPACE_CLASS: &str =
@@ -71,7 +69,7 @@ impl Syntax {
         }
     }
 
-    /// 기호 낱말 → 이음 기호. cmd 의 `&` 는 `;` 로 읽는다.
+    /// 기호 낱말 → 이음 기호. cmd 의 `&` 는 `;` 로, bash 의 `|&` 는 `|` 로, case 의 가지를 끝내는 기호는 `;` 로 읽는다.
     fn operator(self, text: &str) -> Option<Operator> {
         match text {
             "&&" => Some(Operator::And),
@@ -80,6 +78,8 @@ impl Syntax {
             "\n" => Some(Operator::Newline),
             "|" => Some(Operator::Pipe),
             "&" if self == Syntax::Cmd => Some(Operator::Seq),
+            "&" => Some(Operator::Background),
+            "|&" | ";;" | ";&" | ";;&" if self == Syntax::Bash => Some(if text == "|&" { Operator::Pipe } else { Operator::Seq }),
             _ => None,
         }
     }
@@ -139,6 +139,8 @@ pub enum Operator {
     Seq,
     Newline,
     Pipe,
+    /// 앞의 목록을 하위 셸에서 뒤로 돌린다. 앞의 `cd` 는 밖으로 퍼지지 않는다.
+    Background,
 }
 
 impl Operator {
@@ -149,6 +151,7 @@ impl Operator {
             Operator::Seq => ";",
             Operator::Newline => "\n",
             Operator::Pipe => "|",
+            Operator::Background => "&",
         }
     }
 }
@@ -368,6 +371,10 @@ pub fn shell_segments(command: &str, syntax: Syntax) -> Option<Segments> {
     let mut current = Vec::new();
     for token in tokens {
         if token.kind == TokenKind::Punct {
+            // PowerShell 의 명령 머리에 있는 `&` 는 뒤의 낱말을 명령으로 부른다.
+            if syntax == Syntax::PowerShell && token.text == "&" && current.is_empty() {
+                continue;
+            }
             if let Some(operator) = token_operator(&token, syntax) {
                 segments.push(std::mem::take(&mut current));
                 operators.push(operator);
@@ -381,6 +388,27 @@ pub fn shell_segments(command: &str, syntax: Syntax) -> Option<Segments> {
     }
     segments.push(current);
     Some(Segments { segments, operators })
+}
+
+/// case 의 무늬와 함수 정의의 머리를 떼어 몸의 명령만 남긴다. 뗀 것이 있으면 참이다. 몸이 도는지는 알 수 없다.
+pub fn strip_body_heads(segments: &mut [Vec<String>], syntax: Syntax) -> bool {
+    if syntax != Syntax::Bash {
+        return false;
+    }
+    let in_case = segments.iter().any(|segment| segment.first().is_some_and(|head| head == "case"));
+    let mut found = in_case;
+    for segment in segments {
+        if let Some(at) = segment.iter().position(|word| in_case && word.ends_with(')') && !word.contains("$(")) {
+            segment.drain(..=at);
+        }
+        // `이름() {`, `이름(){`, `function 이름 {`
+        let Some(at) = segment.iter().position(|word| word == "{" || word.ends_with("){")) else { continue };
+        if segment[at] != "{" || at > 0 && (segment[0] == "function" || segment[at - 1].ends_with(')')) {
+            segment.drain(..=at);
+            found = true;
+        }
+    }
+    found
 }
 
 const REDIRECTION_OPERATORS: &[&str] = &["<", ">", "<<", ">>", "<<<", "<>", ">|", "<&", ">&"];
@@ -452,19 +480,6 @@ pub fn git_bash_drive_path(word: &str) -> String {
     word.to_string()
 }
 
-/// 앞 거르기용 글 — 따옴표 글자를 지운다(따옴표로 쪼갠 낱말을 놓치지 않게).
-pub fn git_prefilter_text(command: &str) -> String {
-    command.replace(['\'', '"'], "")
-}
-
-static PERSISTENT_CD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"(?:^|&&|\|\||;|\n|\|)[{PY_SPACE_CLASS}]*cd[{PY_SPACE_CLASS}]")).expect("상수 정규식"));
-
-/// 글 머리나 이음 기호 뒤의 `cd` 후보가 있는지(값싼 앞 거르기).
-pub fn persistent_cd_prefilter(text: &str) -> bool {
-    PERSISTENT_CD.is_match(text)
-}
-
 /// 앞 이음 기호와 앞 명령 상태로 다음 명령이 실행되는지. 참·거짓·모름(None).
 pub fn shell_check(previous: Option<Operator>, status: Option<bool>) -> Option<bool> {
     match previous {
@@ -522,16 +537,37 @@ enum Frame {
 /// `MAX_NESTING_DEPTH` 를 넘으면 `Err`.
 pub fn nested_commands(command: &str, syntax: Syntax) -> Result<Vec<String>, NestingTooDeep> {
     let chars: Vec<char> = strip_comments(command, syntax).chars().collect();
+    Ok(groups(&chars, syntax)?.into_iter().map(|(start, end)| chars[start..end].iter().collect()).collect())
+}
+
+/// 묶음 속을 비운 바깥 글과, 바로 아래 묶음들의 글.
+pub fn split_groups(command: &str, syntax: Syntax) -> Result<(String, Vec<String>), NestingTooDeep> {
+    let chars: Vec<char> = strip_comments(command, syntax).chars().collect();
+    let (mut outer, mut inner, mut at) = (String::new(), Vec::new(), 0);
+    for (start, end) in groups(&chars, syntax)? {
+        // 앞 묶음 안의 것은 그 묶음을 읽을 때 나온다.
+        if start < at {
+            continue;
+        }
+        outer.extend(&chars[at..start]);
+        inner.push(chars[start..end].iter().collect());
+        at = end;
+    }
+    outer.extend(&chars[at..]);
+    Ok((outer, inner))
+}
+
+/// 묶음마다 (안쪽 시작, 끝). 여는 자리 차례다.
+fn groups(chars: &[char], syntax: Syntax) -> Result<Vec<(usize, usize)>, NestingTooDeep> {
     let escape = syntax.escape();
     let bash = syntax == Syntax::Bash;
-    let mut found: Vec<(usize, String)> = Vec::new();
+    let mut found: Vec<(usize, usize)> = Vec::new();
     // (틀 종류, 안쪽 시작, 바깥 따옴표 상태)
     let mut stack: Vec<(Frame, usize, Option<char>)> = Vec::new();
     let mut quote: Option<char> = None;
     let mut at_start = true;
     let mut word = String::new();
     let mut index = 0;
-    let text = |start: usize, end: usize| -> String { chars[start..end].iter().collect() };
     macro_rules! open {
         ($frame:expr, $start:expr) => {{
             if stack.len() >= MAX_NESTING_DEPTH {
@@ -549,7 +585,7 @@ pub fn nested_commands(command: &str, syntax: Syntax) -> Result<Vec<String>, Nes
         if bash && c == '`' && quote != Some('\'') {
             if top == Some(Frame::Backtick) {
                 if let Some((_, start, saved)) = stack.pop() {
-                    found.push((start, text(start, index)));
+                    found.push((start, index));
                     quote = saved;
                 }
             } else {
@@ -629,9 +665,14 @@ pub fn nested_commands(command: &str, syntax: Syntax) -> Result<Vec<String>, Nes
         if c == ')' {
             if top == Some(Frame::Paren) {
                 if let Some((_, start, saved)) = stack.pop() {
-                    found.push((start, text(start, index)));
+                    found.push((start, index));
                     quote = saved;
                 }
+            }
+            // `이름()` 과 case 의 무늬 뒤는 명령 자리다.
+            if bash {
+                at_start = true;
+                word.clear();
             }
             index += 1;
             continue;
@@ -642,7 +683,7 @@ pub fn nested_commands(command: &str, syntax: Syntax) -> Result<Vec<String>, Nes
         } else if c == '}' && matches!(top, Some(Frame::Block | Frame::Braces)) {
             if let Some((frame, start, saved)) = stack.pop() {
                 if frame == Frame::Block {
-                    found.push((start, text(start, index)));
+                    found.push((start, index));
                 }
                 quote = saved;
             }
@@ -657,11 +698,11 @@ pub fn nested_commands(command: &str, syntax: Syntax) -> Result<Vec<String>, Nes
     }
     while let Some((frame, start, _)) = stack.pop() {
         if frame != Frame::Braces {
-            found.push((start, text(start, chars.len())));
+            found.push((start, chars.len()));
         }
     }
     found.sort_by_key(|(start, _)| *start);
-    Ok(found.into_iter().map(|(_, inner)| inner).collect())
+    Ok(found)
 }
 
 /// 셸 명령 속 호출 하나의 좌표.
@@ -682,45 +723,27 @@ pub struct ShellParseResult {
     pub engine_invocations: Vec<ShellGitInvocation>,
     /// 파일 삭제·이동 호출(직접·간접 실행).
     pub removal_invocations: Vec<ShellGitInvocation>,
-    /// 실제로 도는 `pm` 의 인자들. 위치와 조건을 보지 않는다.
-    pub pm_runs: Vec<Vec<String>>,
-    pub persistent_cd: bool,
-    pub uncertain: bool,
-    pub reason: String,
+    /// 실제로 도는 명령들. 위치와 조건을 보지 않는다.
+    pub runs: Vec<Vec<String>>,
 }
 
-/// 같은 명령을 여러 문법으로 읽은 결과를 합친다. 첫 읽기는 그대로 두고 뒤 읽기에서 새로 나온 호출만 처음 나온 차례로 잇는다.
-/// 잔존 cd·불확실은 하나라도 참이면 참, 사유는 겹침을 뺀 비지 않은 사유를 `; ` 로 잇는다.
+/// 같은 명령을 여러 문법으로 읽은 결과를 합친다. 첫 읽기는 그대로 두고 뒤 읽기에서 새로 나온 것만 처음 나온 차례로 잇는다.
 pub fn merge_shell_readings(first: ShellParseResult, later: Vec<ShellParseResult>) -> ShellParseResult {
-    fn calls(kept: Vec<ShellGitInvocation>, later: &[ShellParseResult], field: fn(&ShellParseResult) -> &Vec<ShellGitInvocation>) -> Vec<ShellGitInvocation> {
-        let mut merged = kept;
-        for reading in later {
-            for call in field(reading) {
-                if !merged.contains(call) {
-                    merged.push(call.clone());
-                }
+    fn join<T: PartialEq>(kept: &mut Vec<T>, more: Vec<T>) {
+        for item in more {
+            if !kept.contains(&item) {
+                kept.push(item);
             }
         }
-        merged
     }
-    let persistent_cd = first.persistent_cd || later.iter().any(|reading| reading.persistent_cd);
-    let uncertain = first.uncertain || later.iter().any(|reading| reading.uncertain);
-    let pm_runs = first.pm_runs.iter().chain(later.iter().flat_map(|reading| &reading.pm_runs)).cloned().collect();
-    let mut reasons: Vec<String> = Vec::new();
-    for reason in std::iter::once(&first.reason).chain(later.iter().map(|reading| &reading.reason)) {
-        if !reason.is_empty() && !reasons.contains(reason) {
-            reasons.push(reason.clone());
-        }
+    let mut merged = first;
+    for reading in later {
+        join(&mut merged.invocations, reading.invocations);
+        join(&mut merged.engine_invocations, reading.engine_invocations);
+        join(&mut merged.removal_invocations, reading.removal_invocations);
+        join(&mut merged.runs, reading.runs);
     }
-    ShellParseResult {
-        invocations: calls(first.invocations, &later, |reading| &reading.invocations),
-        engine_invocations: calls(first.engine_invocations, &later, |reading| &reading.engine_invocations),
-        removal_invocations: calls(first.removal_invocations, &later, |reading| &reading.removal_invocations),
-        pm_runs,
-        persistent_cd,
-        uncertain,
-        reason: reasons.join("; "),
-    }
+    merged
 }
 
 #[cfg(test)]
@@ -775,8 +798,6 @@ mod tests {
             assert_eq!(segments("git status\n\ngit reset --hard", syntax), seq(&["git", "status"], &["git", "reset", "--hard"], "\n"));
             assert_eq!(segments("git log 2>&1 | head -5", syntax), seq(&["git", "log", "2", ">&", "1"], &["head", "-5"], "|"));
             assert_eq!(segments("git -C C:\\work\\slot reset --hard", syntax), Some((parts(&[&["git", "-C", "C:\u{E000}work\u{E000}slot", "reset", "--hard"]]), vec![])));
-            assert_eq!(segments("git status ;; git reset --hard", syntax), None);
-            assert_eq!(segments("git status |& cat", syntax), None);
             // D4: 이음 기호 뒤 줄바꿈은 그 이음 기호다(Python 은 판독 불가).
             assert_eq!(segments("git status;\ngit reset --hard", syntax), seq(&["git", "status"], &["git", "reset", "--hard"], ";"));
             assert_eq!(segments("git status &&\n\ngit reset --hard", syntax), seq(&["git", "status"], &["git", "reset", "--hard"], "&&"));
@@ -784,14 +805,21 @@ mod tests {
             // D8: 따옴표 친 `;` 는 명령을 나누지 않는다(Python 은 `[echo] ; [git reset --hard]`).
             assert_eq!(segments("echo \";\" git reset --hard", syntax), Some((parts(&[&["echo", ";", "git", "reset", "--hard"]]), vec![])));
         }
-        assert_eq!(segments("git status &", Bash), None);
-        assert_eq!(segments("git status &", PowerShell), None);
+        for syntax in [PowerShell, Cmd] {
+            assert_eq!(segments("git status ;; git reset --hard", syntax), None);
+            assert_eq!(segments("git status |& cat", syntax), None);
+        }
+        assert_eq!(segments("a) x ;; b) y", Bash), seq(&["a)", "x"], &["b)", "y"], ";"));
+        assert_eq!(segments("git status |& cat", Bash), seq(&["git", "status"], &["cat"], "|"));
+        assert_eq!(segments("git status &", Bash), seq(&["git", "status"], &[], "&"));
+        assert_eq!(segments("git status &", PowerShell), seq(&["git", "status"], &[], "&"));
+        assert_eq!(segments("a; & git status", PowerShell), seq(&["a"], &["git", "status"], ";"));
         assert_eq!(segments("git status &", Cmd), seq(&["git", "status"], &[], ";"));
         assert_eq!(segments("git status & git reset --hard", Cmd), seq(&["git", "status"], &["git", "reset", "--hard"], ";"));
-        assert_eq!(segments("git status &\n", Bash), None, "bash 의 홀로 & 는 줄바꿈이 붙어도 판독 불가");
+        assert_eq!(segments("git status &\n", Bash), seq(&["git", "status"], &[], "&"));
         assert_eq!(segments("a #b\nc", Bash), seq(&["a"], &["c"], "\n"));
         assert_eq!(segments("a #b\nc", Cmd), seq(&["a", "#b"], &["c"], "\n"));
-        assert_eq!(segments("x ^& y", Bash), None);
+        assert_eq!(segments("x ^& y", Bash), seq(&["x", "^"], &["y"], "&"));
         assert_eq!(segments("x ^& y", Cmd), seq(&["x"], &["y"], ";"));
         assert_eq!(segments("git commit -m \"unclosed", Bash), None);
 
@@ -813,11 +841,6 @@ mod tests {
         }
         assert_eq!(git_bash_drive_path("/c\n"), "C:/\n");
 
-        // 앞 거르기: `\s` 는 Python str 의 공백 집합(U+001C 포함)이다.
-        assert_eq!(git_prefilter_text("g'i't \"x\""), "git x");
-        for (text, expected) in [("cd x", true), ("a && cd x", true), ("a;cd\tx", true), ("acd x", false), ("a | cd", false), ("cd\x1cx", true), ("x;\u{3000}cd\u{2028}y", true)] {
-            assert_eq!(persistent_cd_prefilter(text), expected, "{text:?}");
-        }
         // 이음 판정과 숨은 대상 바꿈.
         let checks: Vec<Option<bool>> = [None, Some(Operator::Seq), Some(Operator::Newline), Some(Operator::Pipe), Some(Operator::And), Some(Operator::Or)]
             .into_iter()
@@ -834,15 +857,13 @@ mod tests {
         assert_eq!([ShellName::parse(""), ShellName::parse("zsh"), ShellName::parse("Bash")], [None, None, None]);
         assert_eq!(Syntax::PowerShell.expansion_chars(), ['$']);
 
-        // 합치기: 첫 읽기 그대로, 뒤 읽기의 새 호출만 처음 나온 차례로, 사유는 겹침 없이.
-        let first = ShellParseResult { invocations: vec![call(&["git", "a"]), call(&["git", "a"])], reason: "r1".into(), ..Default::default() };
-        let second = ShellParseResult { invocations: vec![call(&["git", "b"]), call(&["git", "a"]), call(&["git", "b"])], persistent_cd: true, reason: "r1".into(), ..Default::default() };
-        let third = ShellParseResult { removal_invocations: vec![call(&["rm", "x"])], uncertain: true, reason: "r2".into(), ..Default::default() };
+        // 합치기: 첫 읽기 그대로, 뒤 읽기의 새 호출만 처음 나온 차례로.
+        let first = ShellParseResult { invocations: vec![call(&["git", "a"]), call(&["git", "a"])], ..Default::default() };
+        let second = ShellParseResult { invocations: vec![call(&["git", "b"]), call(&["git", "a"]), call(&["git", "b"])], ..Default::default() };
+        let third = ShellParseResult { removal_invocations: vec![call(&["rm", "x"])], ..Default::default() };
         let merged = merge_shell_readings(first, vec![second, third]);
         assert_eq!(merged.invocations, [call(&["git", "a"]), call(&["git", "a"]), call(&["git", "b"])]);
         assert_eq!(merged.removal_invocations, [call(&["rm", "x"])]);
-        assert!(merged.persistent_cd && merged.uncertain);
-        assert_eq!(merged.reason, "r1; r2");
     }
 
     /// D10 규칙: 설계 표 12-2 의 모든 행(bash), 문법별 차이, 깊이 상한.
@@ -901,6 +922,10 @@ mod tests {
         }
         assert!(nested_commands("{ git clean }", Cmd).unwrap().is_empty() && bash("{ git clean; }").is_empty());
         assert_eq!(nested_commands(&"{".repeat(17), PowerShell), Err(NestingTooDeep));
+        // 바깥 글에는 묶음 속이 없고, 묶음 속의 묶음은 그 묶음의 글에 남는다.
+        let split = |command: &str, syntax| split_groups(command, syntax).unwrap();
+        assert_eq!(split("(cd a && (git add .)); echo $(date) \"x\"", Bash), ("(); echo $() \"x\"".to_string(), vec!["cd a && (git add .)".to_string(), "date".to_string()]));
+        assert_eq!(split("if (Test-Path b) { rm b } ${x}", PowerShell), ("if () {} ${x}".to_string(), vec!["Test-Path b".to_string(), " rm b ".to_string()]));
         // 깊이: 16 은 받고 17 은 오류. 매우 긴 글과 아무 글자도 panic 없이 끝난다.
         let deep = |n: usize| format!("{}x{}", "$(".repeat(n), ")".repeat(n));
         assert_eq!(nested_commands(&deep(16), Bash).map(|found| found.len()), Ok(16));

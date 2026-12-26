@@ -66,6 +66,30 @@ fn shipped_rm_refusals_stay_and_only_clean_tmp_is_allowed() {
     }
 }
 
+/// 묻지 않고 허용하는 git 은 읽기와 `fetch` 뿐이다. 손 git 의 쓰기는 훅이 막고 `pm` 명령이 대신한다.
+#[test]
+fn only_reading_git_is_allowed_without_asking() {
+    let writes = |words: &[String]| words[0] == "git" && words.get(1).is_some_and(|sub| sub == "pull" || pm_core::git_policy::hand_git(sub, &["x".to_string()]).is_some());
+    let claude = loads(&read(&["claude_code", ".claude", "settings.json"])).unwrap();
+    let allow = strings(claude.get("permissions").unwrap().get("allow"));
+    let commands = allow.iter().filter_map(|rule| rule.strip_prefix("Bash(")).map(|rule| rule.split([' ', ')']).map(str::to_string).collect::<Vec<_>>());
+    let allowed: Vec<Vec<String>> = commands.filter(|words| words[0] == "git").collect();
+    assert!(allowed.iter().all(|words| !writes(words)), "{allowed:?}");
+    for read in ["status", "log", "diff", "ls-remote"] {
+        assert!(allowed.iter().any(|words| words[1] == read), "{read}");
+    }
+    let rules = read(&["codex", ".codex", "rules", "default.rules"]);
+    let mut reads = Vec::new();
+    for block in rules.split("prefix_rule(").skip(1).filter(|block| block.contains("decision = \"allow\"")) {
+        let cells = rule_cells(&bracket_list(block, "pattern"));
+        if cells[0] == ["git"] {
+            assert!(cells[1].iter().all(|sub| !writes(&["git".to_string(), sub.clone()])), "{cells:?}");
+            reads.extend(cells[1].clone());
+        }
+    }
+    assert_eq!(reads, ["status", "log", "diff", "show", "fetch"]);
+}
+
 /// Codex 규칙의 `prefix_rule(` 묶음마다 `match` 예시의 argv 가 `pattern` 앞부분과 맞고 `not_match` 는 맞지 않는다(Codex 는 예시가 맞지 않는
 /// 규칙 파일을 읽지 않는다). PM 명령 규칙은 `pm` 실행 파일 꼴이다.
 #[test]

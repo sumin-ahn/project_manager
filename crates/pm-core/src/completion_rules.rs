@@ -70,6 +70,13 @@ pub fn dod_items(body: &str) -> Vec<String> {
     items.map(|(_, text)| py_strip(&text).to_string()).filter(|text| !text.is_empty()).collect()
 }
 
+/// 까닭을 적고 뺀 완료 조건의 글. 까닭이 없는 것은 `dod_open_items` 가 막는다.
+pub fn dropped_items(body: &str) -> Vec<String> {
+    let joined = dod_section_texts(body).join("\n");
+    let items = py_splitlines(&joined, false).into_iter().filter_map(checkbox).filter(|(mark, _)| py_strip(mark) == DOD_DEFERRED_MARK);
+    items.map(|(_, text)| py_strip(&text).to_string()).filter(|text| deferred_reason_re().is_match(text)).collect()
+}
+
 /// `_dod_open_items` — done 을 막는 완료 조건 사유(모두 통과하면 빈 목록).
 pub fn dod_open_items(body: &str) -> Vec<String> {
     let sections = dod_section_texts(body);
@@ -134,6 +141,7 @@ mod tests {
         assert!(problems[0].starts_with("DoD 미체크: '안 됨'"));
         assert!(problems[1].starts_with("DoD 이월 사유 누락: '사유 없음'"));
         assert!(problems[2].contains("마커 `[?]`"));
+        assert_eq!(dropped_items(body), ["넘김 (이월: R2-10)"]);
     }
 
     /// 정규식 공백은 regex crate 의 `\s` 다(공통 규칙). U+001C~U+001F 는 공백이 아니라 Python 과 갈린다(다른 동작 16):

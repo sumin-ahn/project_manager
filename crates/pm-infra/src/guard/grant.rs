@@ -6,7 +6,8 @@
 //! 바꾸기가 하나만 이기게 한다. 만료·정리는 없다.
 //!
 //! Claude 의 입력 훅은 사람이 적지 않은 글(다른 세션의 메시지, 예약 작업, 이어 하기로 넣은 글)에서도 돌고 훅의 입력에는 출처가 없다. 그래서 훅이 돈
-//! 때의 대화 기록의 자리를 함께 적고, 허용을 쓰는 순간 그 뒤에 적힌 줄의 출처를 본다. OpenCode 와 agy 는 출처를 알 값이 없다.
+//! 때의 대화 기록의 자리를 함께 적고, 허용을 쓰는 순간 그 뒤에 적힌 줄의 출처를 본다. Codex 는 턴을 시작한
+//! 것이 그 기록에 먼저 적히므로 입력 훅에서 바로 본다. OpenCode 와 agy 는 출처를 알 값이 없다.
 
 use super::{Guard, GuardSite};
 use crate::ctx::Ctx;
@@ -14,7 +15,8 @@ use crate::fs::{atomic_replace, is_absent, listed_names, read_text, when_free, F
 use crate::hook_readers::{transcript_length, typed_by_a_person};
 use crate::paths::display;
 use pm_core::exit::EngineError;
-use pm_core::git_policy::{grant_lines, guard_stop_reason, GrantShapeError, GuardCase, Judgment, Verdict, GRANT_DIR_NAME, GRANT_HEAD};
+use pm_core::git_policy::{grant_lines, guard_stop_reason, GrantShapeError, GuardCase, Judgment, Verdict, ASK_USER_LINE, GRANT_DIR_NAME, GRANT_HEAD};
+use pm_core::worktree_records::SessionRow;
 use pm_core::home::Home;
 use pm_core::sha256::sha256_hex;
 use pm_core::shell_policy::split_command_argv;
@@ -68,9 +70,9 @@ pub enum GrantUse {
 
 /// 사람의 글을 대화 기록으로 확인하는 하네스.
 const CLAUDE: &str = "claude";
-const NOT_TYPED: &str = "그 글은 사용자가 입력창에 적은 것이 아니다";
-const NOT_FOUND: &str = "대화 기록에서 그 줄을 찾지 못했다";
-const TYPE_IN_TERMINAL: &str = "사용자가 적은 줄인지 확인할 수 없어 허용을 기록하지 않았다. 사용자가 터미널에서 그 명령을 직접 돌린다";
+pub const NOT_TYPED: &str = "그 글은 사용자가 입력창에 적은 것이 아니다";
+pub const NOT_FOUND: &str = "대화 기록에서 그 줄을 찾지 못했다";
+pub const TYPE_IN_TERMINAL: &str = "사용자가 적은 줄인지 확인할 수 없어 허용을 기록하지 않았다. 사용자가 터미널에서 그 명령을 직접 돌린다";
 
 /// `_git_grant_argv(text)` — 허용 명령 원문(앞뒤 공백 뗌)을 argv 로. 비었거나 위험 글자가 있거나 나누지 못하면 형식 오류.
 fn grant_argv(text: &str) -> Result<Vec<String>, GrantShapeError> {
@@ -203,29 +205,16 @@ impl Guard<'_> {
         claim_grant(&self.ctx.home.root, self.site.session, &self.directory, &argv)
     }
 
-    /// `_finish_git_guard_judgment` — 멈춤 거부면 1회 허용을 소비하거나 멈춤 지시·다음 행동을 붙인다. 허용은 판정이 거부이고,
-    /// 하네스에 허용 수단이 있고, 모든 거부가 ask-user 일 때만 소비한다. 허용 기록을 확인하지 못하면 거부를 유지한다.
-    pub(crate) fn finish_judgment(&self, result: Judgment, judgments: &[Judgment], command: &str, grants: bool) -> Judgment {
-        let denies: Vec<&Judgment> = judgments.iter().filter(|item| item.verdict == Verdict::Deny).collect();
-        let cases: Vec<GuardCase> = denies.iter().filter_map(|item| item.case).collect();
-        if result.verdict != Verdict::Deny || cases.is_empty() {
-            return result;
-        }
+    /// 거절들을 한 글로 잇는다. 거절이 모두 사용자의 허용으로 풀 수 있는 것이면 1회 허용을 먼저 쓴다. 허용 기록을 확인하지 못하면 거부를 유지한다.
+    pub(crate) fn finish_judgment(&self, denies: Vec<Judgment>, command: &str, row: Option<&SessionRow>) -> Judgment {
         let mut notes: Vec<String> = Vec::new();
-        let grantable = cases.len() == denies.len() && cases.iter().all(|case| *case == GuardCase::AskUser);
-        if grants && grantable {
+        if denies.iter().all(|item| matches!(item.case, Some(GuardCase::AskUser | GuardCase::HandGit))) && !self.site.session.is_empty() {
             match self.use_grant(command) {
                 Ok(GrantUse::Used) => {
-                    return Judgment {
-                        verdict: Verdict::Warn,
-                        cwd_identity: result.cwd_identity,
-                        destructive: false,
-                        case: None,
-                        reason: format!(
-                            "사용자 1회 허용으로 실행한다 — 허용 기록을 썼으므로 이 명령을 다시 실행하려면 새 허용이 필요하다: `{}`",
-                            py_strip(command)
-                        ),
-                    };
+                    return super::warns(format!(
+                        "사용자 1회 허용으로 실행한다 — 허용 기록을 썼으므로 이 명령을 다시 실행하려면 새 허용이 필요하다: `{}`",
+                        py_strip(command)
+                    ));
                 }
                 Ok(GrantUse::Forged) => notes.push(FORGED_NOTE.into()),
                 Ok(GrantUse::Unproven(why)) => notes.push(format!("허용 기록을 쓰지 않았다. {why}. 허용하면 사용자가 터미널에서 직접 실행한다.")),
@@ -233,8 +222,42 @@ impl Guard<'_> {
                 Err(error) => notes.push(format!("허용 기록을 확인하지 못해 거부를 유지한다({error}).")),
             }
         }
-        let reason = guard_stop_reason(&cases, &result.reason, grants, &notes);
-        Judgment { reason, ..result }
+        // 할 일이 명령으로 나온 거절은 그 글 그대로, 나머지는 멈춤 지시와 함께다.
+        let (told, stopped): (Vec<Judgment>, Vec<Judgment>) = denies.into_iter().partition(|item| matches!(item.case, None | Some(GuardCase::HandGit | GuardCase::Ask)));
+        let by_hand = told.iter().any(|item| item.case == Some(GuardCase::HandGit));
+        let mut lines: Vec<String> = Vec::new();
+        for line in told.iter().flat_map(|item| item.reason.lines()) {
+            if !lines.iter().any(|seen| seen == line) {
+                lines.push(line.to_string());
+            }
+        }
+        if by_hand {
+            lines.push(self.other_meaning(row));
+            lines.append(&mut notes);
+        }
+        if !stopped.is_empty() {
+            let cases: Vec<GuardCase> = stopped.iter().filter_map(|item| item.case).map(|case| case.for_thread(self.site.main_thread)).collect();
+            let mut details: Vec<&str> = Vec::new();
+            for item in &stopped {
+                if !details.contains(&item.reason.as_str()) {
+                    details.push(&item.reason);
+                }
+            }
+            lines.push(guard_stop_reason(&cases, &details.join(" | "), &notes));
+        }
+        let case = told.iter().chain(&stopped).find_map(|item| item.case);
+        Judgment { verdict: Verdict::Deny, case, reason: lines.join("\n") }
+    }
+
+    /// 보인 명령으로 되지 않는 일일 때 할 일.
+    fn other_meaning(&self, row: Option<&SessionRow>) -> String {
+        if !self.site.main_thread {
+            return "이 거부를 그대로 맡긴 세션에 돌려준다.".to_string();
+        }
+        match row.filter(|row| !row.is_pm()) {
+            Some(_) => "다른 뜻이면 PM 에게 넘긴다: pm session send pm '<부탁>'".to_string(),
+            None => format!("다른 뜻이면 {ASK_USER_LINE}"),
+        }
     }
 }
 

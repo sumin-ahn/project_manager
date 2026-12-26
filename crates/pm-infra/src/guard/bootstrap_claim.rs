@@ -9,7 +9,7 @@ use crate::home_lookup::locate_root;
 use crate::paths::display;
 use crate::session_store::{record_claim, session_home, SessionClaim};
 use pm_core::exit::{EngineError, PmError};
-use pm_core::git_policy::{GuardCase, Identity, Judgment, Verdict};
+use pm_core::git_policy::{GuardCase, Judgment, Verdict};
 use pm_core::identity_args::validate_task_name;
 use pm_core::platform::Os;
 use pm_core::session_rules::{parse_session_name, PM_NAME};
@@ -44,8 +44,6 @@ impl Guard<'_> {
                 let shown = if found.name == PM_NAME { format!("bootstrap --task {}", found.task) } else { format!("session join {} --task {}", found.name, found.task) };
                 Judgment {
                     verdict: Verdict::Deny,
-                    cwd_identity: Identity::NonRepo,
-                    destructive: true,
                     case: Some(GuardCase::DelegatedTask),
                     reason: format!("위임받은 에이전트의 task 열기(pm {shown})"),
                 }

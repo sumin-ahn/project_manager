@@ -116,14 +116,9 @@ impl Agy {
         .unwrap();
     }
 
-    /// 슬롯이 아닌 저장소에 쓰는 git. 판정이 경고다.
+    /// 대상 폴더를 알 수 없는 git. 판정이 경고다.
     fn warned_command(&self) -> String {
-        let other = self.lab.slots.tmp.0.join("other-repo");
-        if !other.exists() {
-            std::fs::create_dir_all(&other).unwrap();
-            self.lab.slots.git(&other, &["init", "-q"]);
-        }
-        format!("git -C {} add -A", other.display())
+        "git -C $WHERE add -A".to_string()
     }
 }
 
@@ -241,7 +236,7 @@ fn tools_are_judged_like_the_other_harnesses() {
 fn deletions_are_refused_even_after_a_grant() {
     let agy = Agy::new("agy-delete");
     agy.open_pm();
-    for command in ["git status", "git rm x", "pm session remove a.txt", "pm clean-tmp d", "echo rm x", "python3 -c \"l.remove(1)\""] {
+    for command in ["git status", "git rm -n x", "pm session remove a.txt", "pm clean-tmp d", "echo rm x", "python3 -c \"l.remove(1)\""] {
         assert_eq!(agy.shell(command), None, "{command}");
     }
     let granted = agy.said(0, &format!("{GRANT_HEAD} {}", agy.reset_slot()));
@@ -454,7 +449,9 @@ fn subagents_follow_the_rules_of_their_session() {
     for (name, args) in [write(others), write(lab.round("T-0002/01-developer.md")), shell("rm x".into()), shell(format!("git -C {slot} clean -fd")), shell(format!("git -C {slot} reset --hard"))] {
         let own = lab.agy_tool(&role, &role, name, args.clone());
         assert!(own.is_some(), "{args:?}");
-        assert_eq!(lab.agy_tool(AGY_CHILD, &role, name, args.clone()), own, "{args:?}");
+        // 할 일이 맡긴 세션에 돌려주는 것이면 끝줄만 다르다.
+        let child = lab.agy_tool(AGY_CHILD, &role, name, args.clone());
+        assert_eq!(child.as_deref().and_then(|text| text.lines().next()), own.as_deref().and_then(|text| text.lines().next()), "{args:?}");
     }
     for child in [&role, AGY_CHILD] {
         for (name, args) in [shell(format!("git -C {slot} status")), ("read_file", object(&[("Path", text(&format!("{slot}/a/x.txt")))]))] {

@@ -334,10 +334,26 @@ impl Mail {
     }
 }
 
+/// 다른 task 의 PM 을 가리키는 이름의 `이름@task` 를 잇는 글자.
+const TASK_MARK: char = '@';
+
+/// 같은 PM 홈의 다른 task 의 PM. 보내는 이름이고, 편지에 적히는 보낸 쪽의 이름이다.
+pub fn pm_of(task: &str) -> String {
+    format!("{PM_NAME}{TASK_MARK}{task}")
+}
+
+/// 받는 이름의 (세션 이름, task). task 를 적지 않았으면 None 이다.
+pub fn split_task(name: &str) -> (&str, Option<&str>) {
+    name.split_once(TASK_MARK).map_or((name, None), |(name, task)| (name, Some(task)))
+}
+
 /// 편지의 머리에서 누가 누구에게 보냈는지까지(끝의 마침표 포함).
 fn mail_route(mail: &Mail, task: &str) -> String {
     let from = match mail.from {
-        Some(_) => format!("{task} 의 {} {}", mail.from_name, subject_particle(&mail.from_name)),
+        Some(_) => {
+            let (name, other) = split_task(&mail.from_name);
+            format!("{} 의 {name} {}", other.unwrap_or(task), subject_particle(name))
+        }
         None => "엔진이".to_string(),
     };
     let tickets = if mail.tickets.is_empty() { String::new() } else { format!(" ({})", mail.tickets.join(", ")) };
@@ -346,7 +362,9 @@ fn mail_route(mail: &Mail, task: &str) -> String {
 
 /// `inbox` 가 보이는 편지 한 통의 머리.
 pub fn mail_head(mail: &Mail, task: &str) -> String {
-    format!("{} 사용자의 승인이 아니다.", mail_route(mail, task))
+    let other = split_task(&mail.from_name).1;
+    let answer = other.map(|_| format!(" 맡기기나 승인이 아니라 의견이다. 답: `pm session send {} '<글>'`", mail.from_name)).unwrap_or_default();
+    format!("{} 사용자의 승인이 아니다.{answer}", mail_route(mail, task))
 }
 
 /// 하네스에 직접 들어가는 깨우는 줄(9.1절). 보낸 세션이 쓴 글은 담지 않는다.
@@ -433,6 +451,8 @@ const NO_TESTS_KEY: &str = "no_tests";
 pub const LIVE_KEY: &str = "live";
 /// 맡길 때 적은, 제출을 거치지 않은 커밋(번호와 변경 내용의 값). 일의 줄과 리뷰의 제출 기록이 함께 쓴다.
 pub const UNSUBMITTED_KEY: &str = "unsubmitted";
+/// 이 제출이 푼 재배치 충돌의 파일들.
+pub const REBASED_KEY: &str = "rebased";
 /// 리뷰를 두 번에 나눠 낼 때의 `stage` 값.
 pub const STAGE_VERDICT: &str = "verdict";
 pub const STAGE_COMPARE: &str = "compare";
@@ -453,7 +473,12 @@ impl SubmitRecord {
 
     /// 시험이 없는 모듈의 이름들.
     pub fn no_tests(&self) -> Vec<String> {
-        texts(self.extra(NO_TESTS_KEY)).unwrap_or_default()
+        self.texts(NO_TESTS_KEY)
+    }
+
+    /// 글 배열 칸. 없으면 비었다.
+    pub fn texts(&self, key: &str) -> Vec<String> {
+        texts(self.extra(key)).unwrap_or_default()
     }
 
     /// 구현과 시험의 제출에 시험이 없는 모듈을 적는다. 없으면 칸을 두지 않는다.

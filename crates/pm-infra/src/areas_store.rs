@@ -127,6 +127,11 @@ pub fn repo_release(home: &Home, repo: &str) -> Result<Option<String>, EngineErr
     repo_cell(home, repo, "release")
 }
 
+/// 그 저장소의 `ask` 칸. 사용자의 확인이 필요한 명령과 파일(행 없음·칸 없음·빈 값이면 None).
+pub fn repo_ask(home: &Home, repo: &str) -> Result<Option<String>, EngineError> {
+    repo_cell(home, repo, "ask")
+}
+
 /// `_repo_verify(home, repo)` — 그 저장소의 `verify` 칸 원문(행 없음·칸 없음·빈 값이면 None). 표기 판정은 하지 않는다.
 pub fn repo_verify(home: &Home, repo: &str) -> Result<Option<String>, EngineError> {
     repo_cell(home, repo, "verify")

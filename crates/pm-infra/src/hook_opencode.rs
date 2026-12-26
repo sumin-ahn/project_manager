@@ -110,7 +110,7 @@ impl Call<'_> {
             // Windows 에서는 OpenCode 가 PowerShell, cmd, Git Bash 중 무엇을 고를지 훅이 알려 주지 않는다.
             Some(command) => {
                 let shell = if Os::CURRENT == Os::Windows { ShellName::Unknown } else { ShellName::Bash };
-                judge_git_check_command(self.ctx, &site, command, shell, true)?
+                judge_git_check_command(self.ctx, &site, command, shell)?
             }
             None => judge_tool_input(self.ctx, &site, &tool, &input)?,
         };

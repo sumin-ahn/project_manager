@@ -154,7 +154,7 @@ fn worktree_add(ctx: &Ctx, input: &mut dyn BufRead, actions: &dyn ConsoleActions
         ctx.out.line("  [중단] repo 재입력이 일치하지 않아 슬롯 생성을 취소했습니다.");
         return Ok(Step::Again);
     }
-    actions.worktree_add(ctx, &WorktreeAddArgs { repo: repo.clone(), readonly: false, task: None, user_ack: Some(repo), folders: None })?;
+    actions.worktree_add(ctx, &WorktreeAddArgs { repo: repo.clone(), readonly: false, task: None, user_ack: Some(repo), folders: None, branch: None })?;
     Ok(Step::Again)
 }
 

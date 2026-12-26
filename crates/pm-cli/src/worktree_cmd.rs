@@ -6,18 +6,26 @@
 
 use crate::config_cli::IdentityArgs;
 use crate::config_cmd::{refuse, unhandled};
+use crate::session_cmd::{confirmed, interrupt_guard, stop};
 use pm_core::exit::{Exit, PmError};
 use pm_core::identity_args::{parse_identity, IdentityKind};
+use pm_core::slot_git_rules::normalize_folders;
 use pm_core::worktree_records::{REBASE_CONFLICT, REBASE_REBASED};
 use pm_infra::branch_checkout;
 use pm_infra::ctx::Ctx;
-use pm_infra::paths::{normalize_slot, SlotValueError};
+use pm_infra::halted::{call_off, halted, halted_text, CalledOff};
+use pm_infra::paths::{display, normalize_slot, slot_path, SlotValueError};
 use pm_infra::pool_store::{is_registered_task, read_lease, slot_role, slots_for_task_strict};
+use pm_infra::process::os_interrupt_raised;
+use pm_infra::session_commit::with_slot_lock;
+use pm_infra::session_store::caller;
 use pm_infra::slot_resolution::{explicit_slot_path, resolve_actor_slot_for_repo, resolve_current_slot};
 use pm_infra::slot_snapshot::record_git_snapshot;
+use pm_infra::sparse_checkout::{require_tree_folders, run_sparse_checkout, slot_folders};
+use pm_infra::worktree_git::{current_branch_at, SlotGit, SlotGitError};
 use pm_infra::worktree_pool::{slot_worktree, SlotOpError, SlotRefusal};
 use pm_infra::worktree_status;
-use pm_pycompat::pyfmt::py_repr_str;
+use pm_pycompat::pyfmt::{py_repr_str, py_strip};
 use pm_pycompat::pyjson::{py_str_value, py_truthy, JValue};
 
 /// 커밋 값을 보일 때의 앞 글자 수.
@@ -157,11 +165,15 @@ pub(crate) fn rebase_skip_reason(ctx: &Ctx, reason: Option<&str>) -> Result<Stri
         }
         return Ok(text);
     }
+    if let Some(open) = reason.strip_prefix("open-work:") {
+        return Ok(format!("이 슬롯에서 일하는 세션이 있다: {open}. 그 일이 끝난 뒤 다시 부른다"));
+    }
     Ok(match reason {
         "readonly" => "readonly 공유 슬롯 — mutation 불가(refresh 로만 갱신·)",
         "not-owner" => "내 명의(세션/task) 소유(leased) 슬롯이 아니다 — 남의/미점유 슬롯 rebase 차단",
         "dirty" => "미커밋 변경(dirty) — rebase 는 clean 전제(정리 후 재시도)",
-        "in-progress" => "이미 rebase 진행 중 — `git rebase --continue|--abort` 로 먼저 해소",
+        "in-progress" => "하다 만 재배치나 합침이 있다",
+        "interrupted" => "Ctrl+C 로 멈췄다. 바뀐 것은 없다",
         "no-branch" => "슬롯이 브랜치 위에 있지 않다(detached) — rebase 할 브랜치가 없다",
         "no-parent" => "브랜치 부모 기록 없음 + --onto 없음 — `--onto <부모 브랜치>` 로 옮길 부모를 지정하라(추론 금지)",
         "unresolvable-onto" => "`--onto` ref 해소 실패(오타·미fetch — 실재 브랜치/커밋 지정)",
@@ -195,7 +207,10 @@ pub(crate) fn rebase(ctx: &Ctx, slot: Option<&str>, task: Option<&str>, onto: Op
             Err(exit) => return Ok(exit),
         },
     };
-    let results = branch_checkout::rebase(ctx, &slots, onto, task).map_err(unhandled)?;
+    // PM 세션이 부르면 그 task 의 슬롯이다.
+    let caller = caller(&ctx.home, ctx.env)?;
+    let owner = task_arg.or(caller.as_ref().map(|row| row.task.as_str()));
+    let results = branch_checkout::rebase(ctx, &slots, onto, owner).map_err(unhandled)?;
     let (mut rebased, mut skipped, mut conflicts) = (0, 0, 0);
     for result in &results {
         match result.outcome {
@@ -210,17 +225,15 @@ pub(crate) fn rebase(ctx: &Ctx, slot: Option<&str>, task: Option<&str>, onto: Op
             }
             REBASE_CONFLICT => {
                 conflicts += 1;
-                ctx.out.err_line(&format!(
-                    "✗ 슬롯 {} rebase 충돌 — **그 상태 그대로** 두었다(엔진 임의 abort 안 함). 해소는 사용자: 슬롯에서 `git rebase \
-                     --continue`(충돌 해결 후) 또는 `git rebase --abort`(취소). 부모 기록·대여 기록 미갱신 → 다음 부트스트랩 0단계가 '진행 \
-                     중' 감지. git: {}",
-                    result.slot,
-                    result.reason.as_deref().unwrap_or("None")
-                ));
+                let halted = halted_in(ctx, &result.slot)?.unwrap_or_else(|| format!("git 이 재배치를 시작하지 못했다. 바뀐 것은 없다.\n{}", result.reason.as_deref().unwrap_or_default()));
+                ctx.out.err_line(&format!("✗ 슬롯 {}: {halted}", result.slot));
             }
             _ => {
                 skipped += 1;
                 ctx.out.err_line(&format!("— 슬롯 {} rebase 스킵 ({}).", result.slot, rebase_skip_reason(ctx, result.reason.as_deref())?));
+                if let Some(text) = halted_in(ctx, &result.slot)?.filter(|_| result.reason.as_deref() == Some("in-progress")) {
+                    ctx.out.err_line(&text);
+                }
             }
         }
     }
@@ -230,6 +243,49 @@ pub(crate) fn rebase(ctx: &Ctx, slot: Option<&str>, task: Option<&str>, onto: Op
     ));
     let ok = if batch { conflicts == 0 } else { rebased == 1 };
     Ok(if ok { Exit::Success } else { Exit::Rejected })
+}
+
+/// 그 슬롯의 하다 만 재배치를 푸는 길. 하다 만 것이 없으면 None 이다.
+fn halted_in(ctx: &Ctx, slot: &str) -> Result<Option<String>, PmError> {
+    let Some(tree) = slot_worktree(ctx, slot).map_err(unhandled)? else { return Ok(None) };
+    let git = SlotGit::new(ctx.git, ctx.env, &tree)?;
+    halted(&git)?.map(|found| halted_text(ctx, &git, slot, &found)).transpose()
+}
+
+/// `pm worktree rebase <slot> --abort` — 하다 만 재배치나 합침을 되돌린다. 열린 일이 있어도 받는다.
+pub(crate) fn call_off_rebase(ctx: &Ctx, slot: &str) -> Result<Exit, PmError> {
+    let slot = match normalized(ctx, slot)? {
+        Ok(slot) => slot,
+        Err(exit) => return Ok(exit),
+    };
+    let Some(lease) = read_lease(&ctx.home, &slot)? else { return Err(stop(format!("{slot} 이 대여 기록에 없다. 슬롯은 `pm config status` 로 본다"))) };
+    if let Some(row) = caller(&ctx.home, ctx.env)?.filter(|row| row.task != lease.session) {
+        return Err(stop(format!("{slot} 은 task {} 의 슬롯이다. 이 세션은 {} 의 것이다", lease.session, row.task)));
+    }
+    let Some(tree) = slot_worktree(ctx, &slot).map_err(unhandled)? else { return Err(stop(format!("{slot} 의 폴더가 없다"))) };
+    let done = with_slot_lock(ctx, &slot, "재배치 되돌리기", &os_interrupt_raised, || {
+        let called_off = call_off(ctx, &SlotGit::new(ctx.git, ctx.env, &tree)?)?;
+        if matches!(called_off, CalledOff::Done { .. }) {
+            record_git_snapshot(ctx, &slot, None).map_err(|error| unhandled(error.into()))?;
+        }
+        Ok(called_off)
+    })?;
+    match done {
+        None => Ok(Exit::Interrupted),
+        Some(CalledOff::Nothing) => {
+            ctx.out.line(&format!("{slot} 에 되돌릴 것이 없다"));
+            Ok(Exit::Success)
+        }
+        Some(CalledOff::Done { left }) => {
+            ctx.out.line(&format!("{slot} 을 시작하기 전으로 되돌렸다"));
+            if !left.is_empty() {
+                ctx.out.line(&format!("추적하지 않는 파일은 남아 있다: {}", left.join(", ")));
+            }
+            Ok(Exit::Success)
+        }
+        Some(CalledOff::Locked(lock)) => Err(stop(format!("git 이 남긴 잠금 파일이 있다: {}\n그 슬롯에서 도는 git 이 없으면 사용자가 그 파일을 지우고 같은 명령을 다시 부른다", display(&lock)))),
+        Some(CalledOff::Refused(text)) => Err(stop(format!("git 이 되돌리지 못했다.\n{text}"))),
+    }
 }
 
 // ── refresh·record·switch ────────────────────────────────────────────────
@@ -257,7 +313,7 @@ fn git_record(value: Option<&JValue>) -> Option<&JValue> {
 }
 
 /// `_cmd_record` — 슬롯 도착 상태 기록을 지금 git 상태로 다시 쓴다(base 보존). 슬롯 폴더의 `.git` 을 확인한 뒤 git 을 부른다.
-pub(crate) fn record(ctx: &Ctx, slot: &str) -> Result<Exit, PmError> {
+pub(crate) fn record(ctx: &Ctx, slot: &str, user_ack: Option<&str>) -> Result<Exit, PmError> {
     let slot = match normalized(ctx, slot)? {
         Ok(slot) => slot,
         Err(exit) => return Ok(exit),
@@ -275,6 +331,18 @@ pub(crate) fn record(ctx: &Ctx, slot: &str) -> Result<Exit, PmError> {
                 "슬롯 {slot} git 상태 다시 기록 실패 — 슬롯 worktree 의 상태를 기록할 수 없다(경로 부재/git 오류). 슬롯이 실재하는지 확인하라."
             ),
         ));
+    }
+    if !confirmed(ctx, user_ack, &slot)? {
+        let lease = read_lease(&ctx.home, &slot)?;
+        let recorded = lease.as_ref().and_then(|lease| git_record(lease.git.as_ref())).and_then(|git| git.get("branch").and_then(JValue::as_str).map(str::to_string));
+        let git = SlotGit::new(ctx.git, ctx.env, &slot_path(&ctx.home, &slot))?;
+        let now = current_branch_at(&git).map_err(|error| unhandled(error.into()))?;
+        let shown = |branch: Option<String>| branch.unwrap_or_else(|| "브랜치 없음".into());
+        return Ok(refuse(ctx, &format!(
+            "슬롯 {slot} 의 기록은 `{}` 이고 지금은 `{}` 다. 사용자에게 물을 것: \"{slot} 의 지금 상태를 새 기록으로 삼을까?\" 그러라고 하면 `pm worktree record {slot} --user-ack {slot}`. \
+             원래 브랜치로 돌아가려면 `pm worktree switch {slot} <브랜치>`",
+            shown(recorded), shown(now)
+        )));
     }
     let Some(lease) = record_git_snapshot(ctx, &slot, None)? else { return Ok(missing(ctx)) };
     let Some(after) = git_record(lease.git.as_ref()) else { return Ok(missing(ctx)) };
@@ -370,12 +438,45 @@ pub(crate) fn dev(ctx: &Ctx, submodule: &str, branch: &str, identity: &IdentityA
     Ok(Exit::Success)
 }
 
+/// 폴더를 제한한 슬롯에 폴더를 더 꺼낸다. 멈추면 그 종료다.
+fn add_to_slot(ctx: &Ctx, slot: &str, folders: &str) -> Result<Option<Exit>, PmError> {
+    let Some(tree) = slot_worktree(ctx, slot).map_err(unhandled)? else { return Ok(Some(refuse(ctx, &format!("슬롯 {slot} 의 폴더가 없다")))) };
+    let git = SlotGit::new(ctx.git, ctx.env, &tree)?;
+    let add = || -> Result<Option<String>, SlotGitError> {
+        if slot_folders(ctx, slot)?.is_none() {
+            return Ok(None);
+        }
+        let names: Vec<String> = folders.split(',').map(|folder| py_strip(folder).to_string()).collect();
+        let names = normalize_folders(&names, slot)?;
+        require_tree_folders(&git, &names, "HEAD", slot)?;
+        let mut args = vec!["add", "--"];
+        args.extend(names.iter().map(String::as_str));
+        run_sparse_checkout(&git, &args, slot)?;
+        Ok(Some(names.join(", ")))
+    };
+    let guard = interrupt_guard()?;
+    let done = with_slot_lock(ctx, slot, "폴더 더 꺼내기", &|| guard.interrupted(), || Ok(add()))?;
+    match done {
+        None => return Ok(Some(Exit::Interrupted)),
+        Some(Ok(None)) => ctx.out.line(&format!("슬롯 {slot} 에는 모든 폴더가 있다")),
+        Some(Ok(Some(names))) => ctx.out.line(&format!("✓ 슬롯 {slot} 에 폴더를 더 꺼냈다: {names}")),
+        Some(Err(SlotGitError::Refused(refused))) => return Ok(Some(refuse(ctx, &refused.to_string()))),
+        Some(Err(error)) => return Err(unhandled(error.into())),
+    }
+    Ok(None)
+}
+
 /// `sync` — 슬롯 submodule 을 pin 에 맞춘다(머리 줄을 먼저 쓴다).
-pub(crate) fn sync(ctx: &Ctx, identity: &IdentityArgs) -> Result<Exit, PmError> {
+pub(crate) fn sync(ctx: &Ctx, identity: &IdentityArgs, add_folders: Option<&str>) -> Result<Exit, PmError> {
     let slot = match target_slot(ctx, identity)? {
         Ok(slot) => slot,
         Err(exit) => return Ok(exit),
     };
+    if let Some(folders) = add_folders {
+        if let Some(exit) = add_to_slot(ctx, &slot, folders)? {
+            return Ok(exit);
+        }
+    }
     ctx.out.line(&format!("# 슬롯 {slot} submodule selective 재동기 (detached=pin 재동기·on-branch=skip·dirty=skip+경고)"));
     match branch_checkout::sync(ctx, &slot) {
         Ok(()) => {}
@@ -429,7 +530,7 @@ mod tests {
     }
 
     fn add(home: &TestHome, task: Option<&str>, readonly: bool) {
-        let args = WorktreeAddArgs { repo: "code".into(), readonly, task: task.map(str::to_string), user_ack: Some("code".into()), folders: None };
+        let args = WorktreeAddArgs { repo: "code".into(), readonly, task: task.map(str::to_string), user_ack: Some("code".into()), folders: None, branch: None };
         let (code, out, err) = run(home, |ctx| worktree_add(ctx, &args));
         assert_eq!(code, "0", "{out}{err}");
     }
@@ -566,7 +667,7 @@ mod tests {
         let fork = home.git(&slot, &["config", "branch.feat.pm-fork"]);
         let (code, out, err) = run(&home, |ctx| rebase(ctx, Some("code_1"), Some("t1"), None));
         assert_eq!(code, "1");
-        assert!(err.starts_with("✗ 슬롯 work/code_1 rebase 충돌 — **그 상태 그대로** 두었다"), "{err}");
+        assert!(err.starts_with("✗ 슬롯 work/code_1: 재배치 충돌. 통합 브랜치의 새 변경과 겹친다.\n  top.txt   (제출을 거치지 않은 커밋 ") && err.contains("`pm worktree rebase work/code_1 --abort`"), "{err}");
         assert!(out.contains("성공 0 · 스킵 0 · 충돌 1"));
         assert_eq!(home.git(&slot, &["config", "branch.feat.pm-fork"]), fork);
         assert!(slot_path(&home.home, "work/code_1").join(".git").exists());
@@ -611,21 +712,21 @@ mod tests {
     fn record_rewrites_the_arrival_state() {
         let (home, _) = seated();
         let slot = slot_path(&home.home, "work/code_1");
-        let (code, out, _) = run(&home, |ctx| record(ctx, "code_1"));
+        let (code, out, _) = run(&home, |ctx| record(ctx, "code_1", None));
         assert_eq!(code, "0");
         let head = home.git(&slot, &["rev-parse", "HEAD"]);
         assert_eq!(out, format!("✓ 슬롯 work/code_1 도착 상태 다시 기록: branch=`feat` head=`{}` (base 보존·이후 0단계 일치 판정이 이 기록 기준).\n", &head[..12]));
         let before = home.read(".project_manager/.local/worktree-leases.json");
-        let (code, again, err) = run(&home, |ctx| record(ctx, "code_1"));
+        let (code, again, err) = run(&home, |ctx| record(ctx, "code_1", None));
         assert_eq!((code.as_str(), again), ("0", out), "{err}");
         assert_eq!(home.read(".project_manager/.local/worktree-leases.json"), before);
         std::fs::rename(&slot, slot.with_extension("away")).unwrap();
-        let (code, _, err) = run(&home, |ctx| record(ctx, "code_1"));
+        let (code, _, err) = run(&home, |ctx| record(ctx, "code_1", None));
         assert!(code == "1" && err.starts_with("[중단] 슬롯 work/code_1 git 상태 다시 기록 실패"), "{err}");
         assert_eq!(home.read(".project_manager/.local/worktree-leases.json"), before);
-        let (code, _, err) = run(&home, |ctx| record(ctx, "code_9"));
+        let (code, _, err) = run(&home, |ctx| record(ctx, "code_9", None));
         assert_eq!((code.as_str(), err.as_str()), ("1", "[중단] 슬롯 work/code_9 이 대여 기록에 없다 — record 는 등록된 슬롯에만 git 상태를 기록한다.\n"));
-        let (code, _, err) = run(&home, |ctx| record(ctx, "../x"));
+        let (code, _, err) = run(&home, |ctx| record(ctx, "../x", None));
         assert!(code == "1" && err.starts_with("[중단] "), "{err}");
     }
 
@@ -677,19 +778,19 @@ mod tests {
         let (home, _) = seated();
         let done = "# 슬롯 work/code_1 submodule selective 재동기 (detached=pin 재동기·on-branch=skip·dirty=skip+경고)\n✓ 슬롯 work/code_1 재동기 완료 (skip/경고 사유는 위 stderr 참조).\n";
         for args in [identity(Some("code"), Some(1)), identity(Some("code"), None), identity(None, None)] {
-            let (code, out, err) = run(&home, |ctx| sync(ctx, &args));
+            let (code, out, err) = run(&home, |ctx| sync(ctx, &args, None));
             assert_eq!((code.as_str(), out.as_str()), ("0", done), "{:?}: {err}", (&args.repo, args.slot));
         }
-        let (code, _, err) = run(&home, |ctx| sync(ctx, &identity(None, Some(3))));
+        let (code, _, err) = run(&home, |ctx| sync(ctx, &identity(None, Some(3)), None));
         assert!(code == "1" && err.contains("--repo"), "{err}");
-        let (code, _, err) = run(&home, |ctx| sync(ctx, &identity(Some("../x"), Some(1))));
+        let (code, _, err) = run(&home, |ctx| sync(ctx, &identity(Some("../x"), Some(1)), None));
         assert!(code == "1" && err.starts_with("[중단] "), "{err}");
-        let (code, _, err) = run_with_env(&home, &[("PM_SESSION_NAME", "nobody")], |ctx| sync(ctx, &identity(None, None)));
+        let (code, _, err) = run_with_env(&home, &[("PM_SESSION_NAME", "nobody")], |ctx| sync(ctx, &identity(None, None), None));
         assert!(code == "1" && err.starts_with("[중단] 대상 슬롯 해소 실패 — "), "{err}");
-        let (code, _, err) = run(&home, |ctx| sync(ctx, &identity(Some("other"), None)));
+        let (code, _, err) = run(&home, |ctx| sync(ctx, &identity(Some("other"), None), None));
         assert!(code == "1" && err.starts_with("[중단] 대상 슬롯 해소 실패 — "), "{err}");
         add(&home, Some("t1"), false);
-        let (code, _, err) = run(&home, |ctx| sync(ctx, &identity(Some("code"), None)));
+        let (code, _, err) = run(&home, |ctx| sync(ctx, &identity(Some("code"), None), None));
         assert!(code == "1" && err.starts_with("[중단] 대상 슬롯 해소 실패 — "), "둘이면 모호: {err}");
     }
 
@@ -713,10 +814,10 @@ mod tests {
             ("status", Box::new(|ctx| status(ctx, Some("code_1"), None))),
             ("rebase", Box::new(|ctx| rebase(ctx, Some("code_1"), Some("t1"), None))),
             ("refresh", Box::new(|ctx| refresh(ctx, "code_2", None))),
-            ("record", Box::new(|ctx| record(ctx, "code_1"))),
+            ("record", Box::new(|ctx| record(ctx, "code_1", None))),
             ("switch", Box::new(|ctx| switch(ctx, "code_1", "feat-x"))),
             ("dev", Box::new(|ctx| dev(ctx, "vendor/sub", "devb", &identity(Some("code"), Some(1))))),
-            ("sync", Box::new(|ctx| sync(ctx, &identity(Some("code"), Some(1))))),
+            ("sync", Box::new(|ctx| sync(ctx, &identity(Some("code"), Some(1)), None))),
         ];
         for (name, command) in commands {
             let git = RecordingGit::new(&real);

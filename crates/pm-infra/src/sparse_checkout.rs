@@ -53,7 +53,7 @@ pub fn run_sparse_checkout(git: &SlotGit, args: &[&str], target: &str) -> Result
 /// `_require_clean_for_folders` — 커밋 안 한 변경이 있으면 폴더 규칙을 바꾸지 않는다(거부). dirty 조회 실패는 엔진 오류(F5).
 pub fn require_clean_for_folders(git: &SlotGit, slot: &str) -> Result<(), SlotGitError> {
     if is_dirty(git)? {
-        return Err(SlotFoldersRefused::new(slot, "커밋 안 한 변경이 있어 꺼낼 폴더를 바꾸지 않는다. 커밋한 뒤 다시 대여한다").into());
+        return Err(SlotFoldersRefused::new(slot, "커밋 안 한 변경이 있어 꺼낼 폴더를 바꾸지 않는다. 고친 세션이 `pm session submit` 으로 낸 뒤 다시 대여한다").into());
     }
     Ok(())
 }
@@ -197,7 +197,7 @@ mod tests {
         std::fs::write(slot2_path.join("b/y.txt"), "changed\n").unwrap();
         assert_eq!(
             refused(require_clean_for_folders(&slot2_git, slot2)),
-            "work/R_2 폴더 제한 거부. 커밋 안 한 변경이 있어 꺼낼 폴더를 바꾸지 않는다. 커밋한 뒤 다시 대여한다"
+            "work/R_2 폴더 제한 거부. 커밋 안 한 변경이 있어 꺼낼 폴더를 바꾸지 않는다. 고친 세션이 `pm session submit` 으로 낸 뒤 다시 대여한다"
         );
     }
 

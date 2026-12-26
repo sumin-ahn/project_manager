@@ -143,7 +143,7 @@ fn lessons_go_to_the_session_whose_mark_changed() {
     let (lab, developer) = crate::session_support::with_lessons("mark-lessons");
     assert_eq!(lab.rename(&["session", "rename", "developer-order", "developer-order#sales"]).code, 0);
     let launched = lab.launches().len();
-    let closed = lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", TASK]).ok();
+    let closed = lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", TASK, "--why", "까닭"]).ok();
     assert!(closed.contains("배운 점 반영을 맡김: developer-order#sales ←"), "{closed}");
     assert_eq!(lab.launches().len(), launched);
     let row = lab.row("developer-order#sales");

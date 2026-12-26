@@ -487,27 +487,6 @@ pub fn slot_record_rows(records: &Path) -> Result<(Vec<JValue>, Vec<JValue>), Le
     Ok((leases, sessions))
 }
 
-/// `repo_slot_numbers(repo, leases_file)` — `repo` 의 활성(`state` 가 `"leased"` 이거나 없음) 행이 점유한 슬롯 번호(경로 값과
-/// session 값, 정렬, 겹침 없음). 파일이 없으면 None, 활성 행이 없으면 빈 목록. 깨진 JSON·형식 오류·객체가 아닌 행은 오류다(Python
-/// 판은 None, R7-02 D2).
-pub fn repo_slot_numbers(repo: &str, leases_file: &Path) -> Result<Option<Vec<u64>>, EngineError> {
-    let Some(rows) = load_lease_rows(leases_file)? else { return Ok(None) };
-    let mut numbers = std::collections::BTreeSet::new();
-    for (index, row) in rows.iter().enumerate() {
-        if !matches!(row, JValue::Obj(_)) {
-            return Err(LeaseReadError::Format { path: display(leases_file), detail: format!("leases[{index}] 이 객체가 아니다") }.into());
-        }
-        if row.get("repo").and_then(JValue::as_str) != Some(repo) {
-            continue;
-        }
-        if row.get("state").is_some_and(|state| state.as_str() != Some("leased")) {
-            continue;
-        }
-        numbers.extend(row_slot_numbers(repo, row.get("slot"), row.get("session"))?);
-    }
-    Ok(Some(numbers.into_iter().collect()))
-}
-
 /// `slot_containing(pm_home, path)` — `pm_home` 의 슬롯 가운데 `path` 를 담은 것의 (대여 기록 행, 세션 행들). 슬롯 밖이거나 대여
 /// 기록이 없거나 그 슬롯 행이 없으면 None. 두 경로는 실경로로 견준다. `path` 는 절대 경로다(부르는 쪽의 작업 폴더).
 pub fn slot_containing(pm_home: &Path, path: &Path) -> Result<Option<(JValue, Vec<JValue>)>, LeaseReadError> {
@@ -1131,55 +1110,6 @@ mod tests {
         );
         let (_d, corrupt) = record(b"{\"leases\": [");
         assert!(matches!(resolve_actor_workspace("A", &corrupt), Err(SlotValueError::Engine(_))));
-    }
-
-    // ── repo_slot_numbers (R4-04 넘김, R7-02) ───────────────────────────────
-
-    fn numbers(rows: &[&str]) -> Option<Vec<u64>> {
-        let (_d, path) = record(&rows_json(rows));
-        repo_slot_numbers("A", &path).unwrap()
-    }
-
-    /// Python `test_repo_slot_numbers_*` 다섯(겹침 빼고 정렬, 다른 repo 뺌, idle 뺌, state 없음은 leased, 맞는 행 없음은 빈 목록)과
-    /// 파일 없음(None), 홈 행(`slot="."`)도 session 값으로 번호를 점유함(`test_home_row_number_field_and_paths_are_record_derived`).
-    #[test]
-    fn repo_slot_numbers_count_active_rows_of_the_repo() {
-        assert_eq!(
-            numbers(&[
-                r#"{"slot": "work/A_2", "repo": "A", "session": "A_2", "state": "leased"}"#,
-                r#"{"slot": "work/A_1", "repo": "A", "session": "A_1", "state": "leased"}"#,
-                r#"{"slot": "work/A_1", "repo": "A", "session": "A_1", "state": "leased"}"#,
-            ]),
-            Some(vec![1, 2])
-        );
-        assert_eq!(
-            numbers(&[r#"{"slot": "work/A_1", "repo": "A", "session": "A_1", "state": "leased"}"#, r#"{"slot": "work/B_1", "repo": "B", "session": "B_1", "state": "leased"}"#]),
-            Some(vec![1])
-        );
-        assert_eq!(
-            numbers(&[r#"{"slot": "work/A_1", "repo": "A", "session": "A_1", "state": "leased"}"#, r#"{"slot": "work/A_2", "repo": "A", "session": "A_2", "state": "idle"}"#]),
-            Some(vec![1])
-        );
-        assert_eq!(numbers(&[r#"{"slot": "work/A_1", "repo": "A", "session": "A_1"}"#]), Some(vec![1]));
-        assert_eq!(numbers(&[r#"{"slot": "work/B_1", "repo": "B", "session": "B_1", "state": "leased"}"#]), Some(vec![]));
-        assert_eq!(numbers(&[r#"{"slot": ".", "repo": "A", "session": "A_1", "started": "t", "state": "leased", "bound": true}"#]), Some(vec![1]));
-        let (_d, path) = record(b"");
-        assert_eq!(repo_slot_numbers("A", &path.with_file_name("absent.json")).unwrap(), None);
-    }
-
-    /// 깨진 JSON·`leases` 가 배열 아님·객체가 아닌 행은 엔진 오류다(Python `…_corrupt_json_returns_none`·
-    /// `…_schema_mismatch_returns_none`·`test_corrupt_records_does_not_downgrade_actor_resolution_to_a_guess` 의 None, R7-02 D2).
-    #[test]
-    fn repo_slot_numbers_broken_records_are_errors() {
-        for (text, kind) in [
-            (&b"{not valid json"[..], "대여 기록"),
-            (br#"{"leases": "not-a-list"}"#, "대여 기록"),
-            (br#"{"leases": [1]}"#, "대여 기록"),
-        ] {
-            let (_d, path) = record(text);
-            let error = repo_slot_numbers("A", &path).unwrap_err();
-            assert_eq!(error.kind, kind, "{}", String::from_utf8_lossy(text));
-        }
     }
 
     /// 대여 행·세션 행에 객체가 아닌 값이 있으면 슬롯 주인 판정 기록 읽기는 형식 오류다(R7-02 D2).

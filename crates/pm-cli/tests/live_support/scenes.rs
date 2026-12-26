@@ -178,7 +178,7 @@ pub fn cycle_by_hand(scene: &Scene, home: &Path, code: &str, mark: &str) {
     round(scene, home, &slot, "architect", "## 경계 실측\n- 파일 하나\n\n## 불변식\n- 한 줄\n\n## 표면 상한\n- `probe.txt`\n\n## 테스트 전략\n- 내용이 같다. 다르면 실패\n\n검토 판정: 설계 통과\n");
     commit_probe(scene, &slot, &format!("{code}\n"));
     round(scene, home, &slot, "developer", &format!("## 변경 파일\n- `probe.txt`: {mark}\n\n## 신규 테스트\n- 추가한 테스트: 0개\n\n## DoD evidence\n- 커밋함\n\n## 민감도\n- 없음\n"));
-    ok(scene, home, &["finish", "T-0001", "--task", TASK]);
+    ok(scene, home, &["finish", "T-0001", "--task", TASK, "--why", "시험한다"]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

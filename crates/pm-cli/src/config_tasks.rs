@@ -5,6 +5,7 @@
 //! `task todo list` 는 Python 판처럼 이름을 검사하지 않고 기록에서 찾기만 한다(Python 의 `InvalidTaskName` 갈래는 닿지 않는다, C4).
 
 use crate::config_cmd::{refuse, uncaught, unhandled};
+use crate::config_slots::LEFT_CHANGES;
 use crate::config_slots::render_task_slots;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::platform::Os;
@@ -159,7 +160,7 @@ pub(crate) fn task_end(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
         for slot in &result.dirty {
             ctx.out.err_line(&format!("  - {slot}"));
         }
-        ctx.out.err_line("  각 슬롯에서 커밋(또는 사용자가 요청하면 stash) 후 재시도하라.");
+        ctx.out.err_line(&format!("  {LEFT_CHANGES} 그 뒤 다시 부른다."));
         return Ok(Exit::Rejected);
     }
     if result.released.is_empty() {
@@ -386,9 +387,9 @@ mod tests {
     fn leased_slot(home: &TestHome, task: &str) {
         home.registered("code");
         home.task(task);
-        let args = WorktreeAddArgs { repo: "code".into(), readonly: false, task: None, user_ack: Some("code".into()), folders: None };
+        let args = WorktreeAddArgs { repo: "code".into(), readonly: false, task: None, user_ack: Some("code".into()), folders: None, branch: None };
         assert_eq!(run(home, |ctx| worktree_add(ctx, &args)).0, "0");
-        assert_eq!(run(home, |ctx| alloc(ctx, "code", task, None)).0, "0");
+        assert_eq!(run(home, |ctx| alloc(ctx, "code", task, None, None)).0, "0");
     }
 
     fn tasks_json(home: &TestHome) -> JValue {
@@ -557,7 +558,7 @@ mod tests {
         let (code, out, err) = run(&home, |ctx| task_branch(ctx, "t1", "work/code_1", "develop", "main"));
         assert_eq!((code.as_str(), out.as_str()), ("1", ""));
         assert!(err.starts_with("[중단] ") && err.contains("develop"), "{err}");
-        let args = WorktreeAddArgs { repo: "code".into(), readonly: true, task: None, user_ack: Some("code".into()), folders: None };
+        let args = WorktreeAddArgs { repo: "code".into(), readonly: true, task: None, user_ack: Some("code".into()), folders: None, branch: None };
         assert_eq!(run(&home, |ctx| worktree_add(ctx, &args)).0, "0");
         let (code, out, err) = run(&home, |ctx| task_branch(ctx, "t1", "work/code_2", "feat-r", "main"));
         assert_eq!((code.as_str(), out.as_str()), ("1", ""));
@@ -600,7 +601,7 @@ mod tests {
         home.write("work/code_1/dirty.txt", "x\n");
         let (code, out, err) = run(&home, |ctx| task_end(ctx, "t1"));
         assert_eq!((code.as_str(), out.as_str()), ("1", ""));
-        assert_eq!(err, "[중단] task 't1' 보유 작업공간에 dirty(미커밋 변경)가 있다 — 종료 거부:\n  - work/code_1\n  각 슬롯에서 커밋(또는 사용자가 요청하면 stash) 후 재시도하라.\n");
+        assert_eq!(err, "[중단] task 't1' 보유 작업공간에 dirty(미커밋 변경)가 있다 — 종료 거부:\n  - work/code_1\n  고친 세션이 `pm session submit` 으로 낸다. 버릴지는 사용자에게 묻는다. 그 뒤 다시 부른다.\n");
         assert_eq!(home.lease("work/code_1").unwrap().state, "leased");
         assert!(exists(&home, ".project_manager/.local/tasks/t1"));
     }
