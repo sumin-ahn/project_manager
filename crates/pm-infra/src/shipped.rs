@@ -6,14 +6,13 @@
 //! `include_bytes!` 조각을 그대로 돌려준다. 넣은 글은 읽기 실패가 없고, 깨진 판 manifest·원본 없는 항목·모르는 자리 표시는 빌드가
 //! 거절했다.
 
-use crate::render::{render_full, RenderCtx};
 use pm_core::install_rules::{lite_selection, Weight, HARNESS_TEMPLATE_DIRS};
 use pm_core::manifest_rules::{
     dest_relpath_for, manifest_owner_index, merge_manifest_texts, parse_manifest_text, remap_to_dest,
     source_root_rel, ManifestEntry, MergeManifestError, MergedManifest,
 };
 use pm_core::markdown_text::normalized_newlines;
-use pm_core::render_rules::{Draw, DrawKind, RenderError};
+use pm_core::render_rules::{render_full_text, Draw, DrawKind, RenderLeakError};
 use pm_core::shipped_rules::{is_engine_copy, is_under, template_dirs as registered_template_dirs, template_key, template_rel, TEMPLATE_MANIFEST_REL};
 use std::fmt;
 
@@ -52,7 +51,7 @@ pub enum ShippedError {
     /// UTF-8 글이 아닌 출하 파일을 글로 읽으려 했다.
     NotText(String),
     Merge(MergeManifestError),
-    Render(RenderError),
+    Render(RenderLeakError),
 }
 
 impl fmt::Display for ShippedError {
@@ -67,8 +66,8 @@ impl fmt::Display for ShippedError {
     }
 }
 
-impl From<RenderError> for ShippedError {
-    fn from(error: RenderError) -> Self {
+impl From<RenderLeakError> for ShippedError {
+    fn from(error: RenderLeakError) -> Self {
         ShippedError::Render(error)
     }
 }
@@ -178,19 +177,11 @@ pub fn entry_shipping(manifest: &[ManifestEntry], board_separated: bool) -> Vec<
         .collect()
 }
 
-/// 출하 파일을 그 갈래로 그린다 — 전면은 conf 값까지(`render::render_full`), 복사는 글
-/// 그대로. 오류 글의 원본 표기는 출하 파일 키다(Python 은 체크아웃 절대 경로, 설계 D1).
-pub fn render_shipped(
-    ctx: &RenderCtx,
-    file: &ShippedFile,
-    conf: &[(String, String)],
-    draw: &Draw,
-    card_path: Option<&str>,
-    check_reasoning: bool,
-) -> Result<String, ShippedError> {
+/// 출하 파일을 그 갈래로 그린다 — 전면은 conf 값까지, 복사는 글 그대로. 오류 글의 원본 표기는 출하 파일 키다.
+pub fn render_shipped(file: &ShippedFile, conf: &[(String, String)], draw: &Draw) -> Result<String, ShippedError> {
     let text = file.text()?;
     Ok(match draw.kind {
-        DrawKind::Full => render_full(ctx, file.key, &text, conf, draw, card_path, check_reasoning)?,
+        DrawKind::Full => render_full_text(&text, file.key, conf, draw)?,
         DrawKind::Copy => text,
     })
 }

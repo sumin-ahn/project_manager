@@ -242,13 +242,6 @@ pub fn with_runtime<T>(launchers: &FakeLaunchers, body: impl FnOnce(&mut Runtime
     body(&mut runtime)
 }
 
-/// 자식 환경의 키 이름(정렬).
-pub fn env_names(env: &crate::process::ChildEnv) -> Vec<String> {
-    let mut names: Vec<String> = env.iter().map(|(name, _)| name.to_string_lossy().into_owned()).collect();
-    names.sort();
-    names
-}
-
 /// 자식 환경의 값 하나.
 pub fn env_value(env: &crate::process::ChildEnv, key: &str) -> Option<String> {
     env.iter().find(|(name, _)| name == key).map(|(_, value)| value.to_string_lossy().into_owned())

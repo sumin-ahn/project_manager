@@ -7,23 +7,21 @@
 
 use crate::ctx_recovery::inflight_safe_text;
 use crate::principle_rules::RecallOn;
-use crate::reviewer_budget::python_type_name;
 use crate::session_rules::session_label;
 use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_strip};
-use pm_pycompat::pyjson::{py_str_value, py_truthy, JValue};
+use pm_pycompat::pyjson::{py_truthy, JValue};
 use regex::Regex;
 
 /// `pm hook claude <이름>` 의 이름 다섯. 판 사이에 바꾸지 않는다(채택자 설정 파일이 부른다, I-10).
-pub const CLAUDE_HOOK_NAMES: [&str; 5] = [CLAUDE_CTX, CLAUDE_GIT_CHECK, CLAUDE_DELEGATE_CHANNEL, CLAUDE_STATUSLINE, CLAUDE_STOP];
+pub const CLAUDE_HOOK_NAMES: [&str; 4] = [CLAUDE_CTX, CLAUDE_GIT_CHECK, CLAUDE_STATUSLINE, CLAUDE_STOP];
 pub const CLAUDE_CTX: &str = "ctx";
 pub const CLAUDE_GIT_CHECK: &str = "git-check";
-pub const CLAUDE_DELEGATE_CHANNEL: &str = "delegate-channel";
 pub const CLAUDE_STATUSLINE: &str = "statusline";
 /// 턴이 끝난 뒤 뒤에서 편지를 기다리는 훅.
 pub const CLAUDE_STOP: &str = "stop";
 /// Codex 진입 이벤트 여섯(Python `CODEX_HOOK_ENTRYPOINT_EVENTS`).
 pub const POST_TOOL_USE: &str = "PostToolUse";
-pub const CODEX_ENTRYPOINT_EVENTS: [&str; 6] = [PRE_TOOL_USE, USER_PROMPT_SUBMIT, POST_TOOL_USE, "SubagentStart", PRE_COMPACT, POST_COMPACT];
+pub const CODEX_ENTRYPOINT_EVENTS: [&str; 5] = [PRE_TOOL_USE, USER_PROMPT_SUBMIT, POST_TOOL_USE, PRE_COMPACT, POST_COMPACT];
 /// `pm hook opencode <이름>` 의 이름. 출하 플러그인(`.opencode/lib/pm-hook.cjs`)이 부른다.
 pub const OPENCODE_HOOK_NAMES: [&str; 4] = [OPENCODE_TOOL, OPENCODE_CONTEXT, OPENCODE_PROMPT, OPENCODE_EVENT];
 /// 도구 호출 전.
@@ -315,10 +313,6 @@ pub fn claude_recall_signal(payload: &JValue) -> Option<(RecallOn, String)> {
             let path = tool_input.get("file_path").filter(|value| py_truthy(value)).or_else(|| tool_input.get("path"));
             path.and_then(JValue::as_str).map(|path| (RecallOn::Edit, path.to_string()))
         }
-        "Agent" => {
-            let role = ["subagent_type", "description"].iter().find_map(|key| tool_input.get(key).filter(|value| py_truthy(value)));
-            Some((RecallOn::Delegate, role.map_or_else(String::new, |value| py_str_value(Some(value)))))
-        }
         _ => None,
     }
 }
@@ -330,14 +324,26 @@ pub fn codex_recall_signal(payload: &JValue) -> Option<(RecallOn, String)> {
 
 // ── OpenCode ─────────────────────────────────────────────────────────────
 
-/// OpenCode 도구 이름(소문자)의 recall 기준과 대조 글. `shell` 은 명령, `write`·`edit` 는 경로, `subagent` 는 역할(없으면 설명)이다.
+/// OpenCode 도구 이름(소문자)의 recall 기준과 대조 글. `shell` 은 명령, `write`·`edit` 는 경로다.
 pub fn opencode_recall_signal(tool: &str, input: &JValue) -> Option<(RecallOn, String)> {
     let text = |key: &str| field(input, key).map(str::to_string);
     match tool {
         "shell" => text("command").map(|command| (RecallOn::Shell, command)),
         "write" | "edit" => text("path").map(|path| (RecallOn::Edit, path)),
-        "subagent" => Some((RecallOn::Delegate, ["agent", "description"].into_iter().filter_map(text).find(|role| !role.is_empty()).unwrap_or_default())),
         _ => None,
+    }
+}
+
+/// Python `type(value).__name__`(JSON 값).
+pub fn python_type_name(value: &JValue) -> &'static str {
+    match value {
+        JValue::Null => "null",
+        JValue::Bool(_) => "bool",
+        JValue::Int(_) | JValue::BigInt(_) => "int",
+        JValue::Float(_) => "float",
+        JValue::Str(_) => "str",
+        JValue::Arr(_) => "list",
+        JValue::Obj(_) => "dict",
     }
 }
 
@@ -405,11 +411,9 @@ pub fn ctx_budget_line(notice: Option<&str>) -> String {
 /// 기능이 하는 일(Python 표의 handler·argv 대응).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FeatureKind {
-    DelegateChannel,
     CtxWarn,
     PrincipleRecall,
     PrincipleRecallReset,
-    SubagentObserve,
     CompactionSnapshot,
     /// 사용자 글의 1회 허용 줄을 기록한다.
     GitGrant,
@@ -436,13 +440,11 @@ const fn feature(id: &'static str, event: &'static str, tool_pattern: Option<&'s
 }
 
 /// 등록된 기능 전부. 이벤트마다 이 차례로 돈다. `session-note` 는 담아 둔 글을 꺼내므로 막을 수 있는 `git-check` 뒤다.
-pub const CODEX_FEATURES: [CodexFeature; 10] = [
-    feature("delegate-channel", PRE_TOOL_USE, Some("^.*spawn_agent$"), false, FeatureKind::DelegateChannel),
+pub const CODEX_FEATURES: [CodexFeature; 8] = [
     feature("ctx-warn-userpromptsubmit", USER_PROMPT_SUBMIT, None, false, FeatureKind::CtxWarn),
     feature("principle-recall-userpromptsubmit", USER_PROMPT_SUBMIT, None, false, FeatureKind::PrincipleRecall),
     feature("git-grant-userpromptsubmit", USER_PROMPT_SUBMIT, None, false, FeatureKind::GitGrant),
     feature("principle-recall-reset", POST_COMPACT, None, true, FeatureKind::PrincipleRecallReset),
-    feature("delegate-channel-subagent", "SubagentStart", None, false, FeatureKind::SubagentObserve),
     feature("compaction-snapshot", POST_COMPACT, None, true, FeatureKind::CompactionSnapshot),
     feature("git-check", PRE_TOOL_USE, Some("^(Bash|apply_patch)$"), false, FeatureKind::GitCheck),
     feature("session-note", PRE_TOOL_USE, Some("^(Bash|apply_patch)$"), false, FeatureKind::SessionNote),

@@ -14,7 +14,7 @@ use crate::import_support::Lab;
 use pm_core::platform::Os;
 use pm_infra::env::Env;
 use pm_infra::harness::contract::build_codex_argv;
-use pm_infra::harness::delegate_env::child_env;
+use pm_infra::harness::child_env::child_env;
 use pm_infra::process::{run_captured, CaptureError, Captured, ChildEnv, ExecSearch, InterruptGuard, SpawnSpec, SystemClock, KILL_GRACE};
 use pm_pycompat::pyjson::{loads, JValue};
 use std::ffi::{OsStr, OsString};

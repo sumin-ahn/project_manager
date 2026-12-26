@@ -14,7 +14,6 @@ use crate::conf_store;
 use crate::env::Env;
 use crate::fs::{os_error_text, utf8_error_message, OS_ERROR_KIND};
 use crate::harness::contract::{model_source, parse_codex_json, parse_opencode_json, ListingCtx, ListingError, OPENCODE_ATTACHED_MSG};
-use crate::harness::delegate_run::py_format_g;
 use crate::harness::watchdog::{
     first_event_timeout_default, format_partial_output, harness_cap_advisory, idle_timeout_for_signal, resolve_harness_profile,
     run_with_first_event_watchdog, stall_retries_default, watchdog_execution_budget, CapAdvisoryText, Completed, HarnessProfile, TimeoutAxis,
@@ -62,6 +61,33 @@ const PATH_ENV: &str = "PATH";
 
 fn engine_error(kind: &str, detail: impl std::fmt::Display) -> EngineError {
     EngineError::new(kind, detail.to_string())
+}
+
+/// Python `format(value, "g")` — 유효 숫자 6자리, 지수가 -4 미만이거나 6 이상이면 지수 꼴, 끝 0 과 소수점은 뗀다.
+pub(crate) fn py_format_g(value: f64) -> String {
+    const PRECISION: i32 = 6;
+    if value.is_nan() {
+        return "nan".to_string();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "inf" } else { "-inf" }.to_string();
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() { "-0" } else { "0" }.to_string();
+    }
+    let scientific = format!("{:.*e}", (PRECISION - 1) as usize, value);
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let strip = |text: &str| -> String {
+        if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text.to_string() }
+    };
+    if (-4..PRECISION).contains(&exponent) {
+        let decimals = (PRECISION - 1 - exponent).max(0) as usize;
+        strip(&format!("{value:.decimals$}"))
+    } else {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        format!("{}e{sign}{:02}", strip(mantissa), exponent.abs())
+    }
 }
 
 // ── 복사분 읽기 ──
@@ -1222,7 +1248,7 @@ mod tests {
         }
         let mut pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> = Env::capture()
             .iter()
-            .filter(|(name, _)| pm_core::delegate_run_rules::REQUIRED_CHILD_ENV_KEYS_WINDOWS[1..].iter().any(|key| name.eq_ignore_ascii_case(key)) || name.eq_ignore_ascii_case("PATHEXT"))
+            .filter(|(name, _)| pm_core::child_env_rules::REQUIRED_CHILD_ENV_KEYS_WINDOWS[1..].iter().any(|key| name.eq_ignore_ascii_case(key)) || name.eq_ignore_ascii_case("PATHEXT"))
             .filter(|_| cfg!(windows))
             .map(|(name, value)| (name.to_os_string(), value.to_os_string()))
             .collect();
@@ -1266,5 +1292,24 @@ mod tests {
         assert!(!harness_binary_available("claude", &env, &base).unwrap());
         assert_eq!(harness_binary_available("gemini", &env, &base).unwrap_err().kind, "값 오류");
         assert!(installed_harnesses(&env, &base).unwrap().is_empty());
+    }
+
+    /// Python `format(x, "g")`.
+    #[test]
+    fn format_g_follows_python() {
+        for (value, expected) in [
+            (2.0, "2"),
+            (3600.0, "3600"),
+            (14400.0, "14400"),
+            (1234567.0, "1.23457e+06"),
+            (0.5, "0.5"),
+            (2.0123456, "2.01235"),
+            (0.00001, "1e-05"),
+            (0.0001, "0.0001"),
+            (999999.5, "1e+06"),
+            (0.0, "0"),
+        ] {
+            assert_eq!(py_format_g(value), expected, "{value}");
+        }
     }
 }

@@ -8,7 +8,7 @@
 // `.project_manager/.gitignore` 가 사본 루트를 숨긴다. git 은 시험 폴더 안 설정만 읽는다. 실제 하네스는 띄우지 않는다.
 
 use pm_core::delegate_rounds::{TicketAbandonResult, TicketCollectResult, TicketCopyPlan};
-use pm_core::delegate_run_rules::{REQUIRED_CHILD_ENV_KEYS_POSIX, REQUIRED_CHILD_ENV_KEYS_WINDOWS, TEMP_ENV_KEYS_WINDOWS};
+use pm_core::child_env_rules::{REQUIRED_CHILD_ENV_KEYS_POSIX, REQUIRED_CHILD_ENV_KEYS_WINDOWS, TEMP_ENV_KEYS_WINDOWS};
 use pm_infra::clock::SystemClock;
 use pm_infra::ctx::Ctx;
 use pm_infra::delegate_collect::{collect_cluster_copy, collect_ticket_copy};
@@ -126,7 +126,7 @@ impl Flow {
     }
 
     /// 부모 환경에서 넘기는 키 — 이 OS 에서 위임 자식 환경이 요구하는 필수 키와 Windows 임시 폴더 키(제품 목록
-    /// `pm_core::delegate_run_rules` 그대로), 그리고 실행 파일 확장자 목록 `PATHEXT`. 위임 시험은 이 표를 `env_clear()` 뒤에 넘긴다.
+    /// `pm_core::child_env_rules` 그대로), 그리고 실행 파일 확장자 목록 `PATHEXT`. 위임 시험은 이 표를 `env_clear()` 뒤에 넘긴다.
     pub fn parent_env_keys() -> Vec<&'static str> {
         let required: &[&str] = if cfg!(windows) { &REQUIRED_CHILD_ENV_KEYS_WINDOWS } else { &REQUIRED_CHILD_ENV_KEYS_POSIX };
         let mut keys: Vec<&'static str> = required.to_vec();

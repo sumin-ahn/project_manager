@@ -73,7 +73,7 @@ pub enum ConfigCommand {
     TodoAdd { name: String, text: String },
     TodoList { name: String },
     TodoDone { name: String, todo_id: i64 },
-    /// `init [<board init 인자>]`(R6-02) — board init 을 같은 프로세스에서 부른 뒤 에이전트 카드를 그린다.
+    /// `init [<board init 인자>]`(R6-02) — board init 을 같은 프로세스에서 부른 뒤 PM 에이전트 정의를 그린다.
     Init(InitArgs),
     /// `update [--dry-run] [--changes]`(R6-06) — 뿌리 `update` 와 같은 정의·같은 차례.
     Update(pm_infra::engine_update::EngineUpdateOptions),

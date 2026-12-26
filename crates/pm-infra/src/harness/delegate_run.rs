@@ -10,7 +10,7 @@
 use crate::ctx::Ctx;
 use crate::delegate_config::{format_meta, RawMeta};
 use crate::harness::contract::{extract_harness_result, harness_supports_resume, with_harness_runtime_role, HarnessReply, Usage};
-use crate::harness::delegate_env::{child_env, harness_profile};
+use crate::harness::child_env::{child_env, harness_profile};
 use crate::harness::delegate_temp::{cleanup_attempt_transport, ReadRoleTemp, StepFailure, TransportPrompt};
 use crate::harness::delegate_transport::{
     apply_read_tmp_env, opencode_transport_launch_target, prepare_attempt_transport, preflight_codex_read_exec_root, TransportSpec,
@@ -19,6 +19,7 @@ use crate::harness::watchdog::{
     first_event_timeout_default, idle_timeout_for_signal, run_with_first_event_watchdog, stall_retries_default, TimeoutAxis,
     WatchdogFailure, WatchdogRun, POLL_INTERVAL_SEC,
 };
+use crate::install_fill::py_format_g;
 use crate::process::{ExecSearch, InterruptGuard, Launcher, MonotonicClock, RealLauncher, SpawnSpec, KILL_GRACE};
 use crate::raw_output::{finish_raw_record, raw_storage, reserve_raw_output, start_raw_record, write_reserved_raw, RawFinish, RawRecordError, RawStart};
 use pm_core::delegate_errors::DelegateError;
@@ -261,33 +262,6 @@ pub fn classify_infrastructure_failure(result: &RunResult) -> Option<FailureClas
 }
 
 // ── 결과 글 ───────────────────────────────────────────────────────────────
-
-/// Python `format(value, "g")` — 유효 숫자 6자리, 지수가 -4 미만이거나 6 이상이면 지수 꼴, 끝 0 과 소수점은 뗀다.
-pub(crate) fn py_format_g(value: f64) -> String {
-    const PRECISION: i32 = 6;
-    if value.is_nan() {
-        return "nan".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "inf" } else { "-inf" }.to_string();
-    }
-    if value == 0.0 {
-        return if value.is_sign_negative() { "-0" } else { "0" }.to_string();
-    }
-    let scientific = format!("{:.*e}", (PRECISION - 1) as usize, value);
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let exponent: i32 = exponent.parse().unwrap_or(0);
-    let strip = |text: &str| -> String {
-        if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text.to_string() }
-    };
-    if (-4..PRECISION).contains(&exponent) {
-        let decimals = (PRECISION - 1 - exponent).max(0) as usize;
-        strip(&format!("{value:.decimals$}"))
-    } else {
-        let sign = if exponent < 0 { '-' } else { '+' };
-        format!("{}e{sign}{:02}", strip(mantissa), exponent.abs())
-    }
-}
 
 /// `_timeout_result_summary` — 시간 초과 결과의 종류·임계(·실측 침묵) 한 줄. 시간 초과 결과가 아니면(종류·임계 없음) None.
 pub fn timeout_result_summary(result: &RunResult) -> Option<String> {
@@ -1073,25 +1047,6 @@ mod tests {
         let rollout = failed("", "Error: thread/resume failed: no rollout found for thread id 1 (code -32600)");
         assert!(is_resume_session_missing(&rollout));
         assert!(!is_resume_session_missing(&failed("", "no rollout found for thread id 1 (code -1)")));
-    }
-
-    /// Python `format(x, "g")`.
-    #[test]
-    fn format_g_follows_python() {
-        for (value, expected) in [
-            (2.0, "2"),
-            (3600.0, "3600"),
-            (14400.0, "14400"),
-            (1234567.0, "1.23457e+06"),
-            (0.5, "0.5"),
-            (2.0123456, "2.01235"),
-            (0.00001, "1e-05"),
-            (0.0001, "0.0001"),
-            (999999.5, "1e+06"),
-            (0.0, "0"),
-        ] {
-            assert_eq!(py_format_g(value), expected, "{value}");
-        }
     }
 
     /// 시간 초과 결과 글(Python `_timeout_result_summary`).

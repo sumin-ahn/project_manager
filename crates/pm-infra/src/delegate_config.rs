@@ -115,7 +115,7 @@ pub fn validate_reasoning(
     cwd: &Path,
     listing: &ListingCtx,
 ) -> Result<Result<Option<String>, DelegateError>, EngineError> {
-    let child_env = match crate::harness::delegate_env::child_env(Os::CURRENT, harness, ctx.env, cwd)? {
+    let child_env = match crate::harness::child_env::child_env(Os::CURRENT, harness, ctx.env, cwd)? {
         Ok(env) => env,
         Err(error) => return Ok(Err(error)),
     };

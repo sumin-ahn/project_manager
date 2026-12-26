@@ -9,8 +9,6 @@ use crate::delegate_errors::DelegateError;
 use pm_pycompat::pyfmt::{py_repr_str, py_splitlines, py_strip};
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 
-/// `TIER_CHOICES`.
-pub const TIER_CHOICES: [&str; 2] = ["normal", "hard"];
 /// 위임(`pm delegate`)으로 돌리는 역할.
 pub const RUN_ROLES: [&str; 4] = ["developer", "researcher", "architect", "code-reviewer"];
 /// `WRITE_ROLES` — 저장소 파일을 쓰는 역할(정렬 순서).
@@ -24,10 +22,6 @@ pub const DELEGATE_ENABLED_KEY: &str = "delegate.enabled";
 
 /// `NO_SILENT_SUBSTITUTE_NOTE` — 위임 채널 실패 안내의 공통 꼬리.
 pub const NO_SILENT_SUBSTITUTE_NOTE: &str = "  재위임은 명시 재호출만 — 이 호출은 설정된 대체 하네스·모델 밖의 다른 하네스/모델로 자동 대체하지 않습니다. 현 세션의 native 모델이 대신 수행하지 마세요(실패는 raw 출력 기록에 남습니다: `pm delegate raw --limit 5`).";
-
-/// `DELEGATE_TIMEOUT_KEY`·`DELEGATE_IDLE_TIMEOUT_KEY` — 하네스 공통 옛 시간 키(R4-01 PM 결정으로 유지). 하네스별 키가 이긴다.
-pub const DELEGATE_TIMEOUT_KEY: &str = "delegate.timeout";
-pub const DELEGATE_IDLE_TIMEOUT_KEY: &str = "delegate.idle_timeout";
 
 /// 대체 하네스로 넘어가는 인프라 실패 클래스 글(안내와 raw 기록에 그대로 실린다).
 pub const FAILURE_CLASS_LAUNCH: &str = "스폰 실패/바이너리 부재";
@@ -106,32 +100,6 @@ pub const READ_TMP_BY_HARNESS: [(&str, ReadTmpHarness); 3] = [
 pub fn read_tmp_harness(harness: &str) -> Option<ReadTmpHarness> {
     READ_TMP_BY_HARNESS.iter().find(|(name, _)| *name == harness).map(|(_, row)| *row)
 }
-
-/// 자식 환경 허용 목록 — 기본 7키, Windows 13키, 이름 접두, 플랫폼 필수 키, 임시 폴더 키(우선 차례).
-pub const ENV_ALLOWLIST_BASE: [&str; 7] = ["PATH", "HOME", "LANG", "TERM", "USER", "LOGNAME", "TMPDIR"];
-pub const ENV_ALLOWLIST_WINDOWS: [&str; 13] = [
-    "TEMP", "TMP", "SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA",
-    "LOCALAPPDATA", "USERNAME",
-];
-pub const ENV_ALLOWLIST_PREFIXES: [&str; 1] = ["LC_"];
-pub const REQUIRED_CHILD_ENV_KEYS_POSIX: [&str; 1] = ["PATH"];
-pub const REQUIRED_CHILD_ENV_KEYS_WINDOWS: [&str; 3] = ["PATH", "SystemRoot", "ComSpec"];
-pub const TEMP_ENV_KEYS_POSIX: [&str; 1] = ["TMPDIR"];
-pub const TEMP_ENV_KEYS_WINDOWS: [&str; 2] = ["TEMP", "TMP"];
-/// 하네스별 인증·설정 위치 키(부모에 있을 때만 넘긴다). agy 는 SSH 로 접속한 환경인지에 따라 로그인을 두는 자리가 다르다. 빼면
-/// 사용자의 터미널에서 되는 로그인을 찾지 못한다.
-pub const HARNESS_AUTH_ENV: [(&str, &[&str]); 4] = [
-    ("codex", &["CODEX_HOME", "CODEX_SQLITE_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"]),
-    ("claude", &["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR"]),
-    ("opencode", &["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]),
-    (
-        "agy",
-        &[
-            "GEMINI_API_KEY", "AGY_ADC_AUTH", "GOOGLE_GEMINI_BASE_URL", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_CLOUD_LOCATION",
-            "SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY",
-        ],
-    ),
-];
 
 /// `--attach-raw` 로 확정한 마감 기록 행 id 와 그 실행의 최종 회신 원문.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -457,149 +425,10 @@ pub struct ResumePlan {
     pub ticket: Option<String>,
 }
 
-// ── 기록 시각 판독 (R4-01 이 넘긴 `_parse_record_timestamp`, R4-10) ──────────────
-
-/// UTC 마이크로초. 순서가 시각 순서다.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct RecordInstant(pub i64);
-
-const MICROS_PER_SECOND: i64 = 1_000_000;
-const SECONDS_PER_DAY: i64 = 86_400;
-const MAX_FRACTION_DIGITS: usize = 6;
-
-fn digits(text: &str) -> Option<u32> {
-    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    text.parse().ok()
-}
-
-fn days_in_month(year: i32, month: u32) -> u32 {
-    match month {
-        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
-
-fn instant(year: i32, month: u32, day: u32, clock: (u32, u32, u32), micro: u32, offset_minutes: i32) -> RecordInstant {
-    let (hour, minute, second) = clock;
-    let days = crate::board_dashboard::days_from_civil(year, month, day);
-    let seconds = days * SECONDS_PER_DAY + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second) - i64::from(offset_minutes) * 60;
-    RecordInstant(seconds * MICROS_PER_SECOND + i64::from(micro))
-}
-
-/// `±HH:MM` 의 분(없으면 0, `Z` 도 0). 그 밖의 꼴은 None.
-fn offset_minutes(text: &str) -> Option<i32> {
-    if text.is_empty() || text == "Z" {
-        return Some(0);
-    }
-    let (sign, rest) = match text.as_bytes().first() {
-        Some(b'+') => (1, &text[1..]),
-        Some(b'-') => (-1, &text[1..]),
-        _ => return None,
-    };
-    let (hours, minutes) = rest.split_once(':')?;
-    if hours.len() != 2 || minutes.len() != 2 {
-        return None;
-    }
-    let (hours, minutes) = (digits(hours)?, digits(minutes)?);
-    if hours > 23 || minutes > 59 {
-        return None;
-    }
-    Some(sign * i32::try_from(hours * 60 + minutes).ok()?)
-}
-
-/// 기록 시각 글 → 시각. 받는 꼴은 엔진이 쓰는 꼴과 git `%cI` 다: `YYYY-MM-DDTHH:MM:SS[.f{1..6}]` 뒤 `Z`·`±HH:MM`·없음(없음은
-/// UTC). 그 밖(날짜만, 주 표기, 소수 7자리, `+0900`, `+09`, 쉼표 소수)은 None(R4-01 PM 판단 7, R4-10 D11).
-pub fn parse_record_timestamp(text: &str) -> Option<RecordInstant> {
-    if !text.is_ascii() || text.len() < 19 {
-        return None;
-    }
-    let (date, rest) = text.split_at(10);
-    let date_parts: Vec<&str> = date.split('-').collect();
-    let [year, month, day] = date_parts.as_slice() else { return None };
-    if year.len() != 4 || month.len() != 2 || day.len() != 2 {
-        return None;
-    }
-    let (year, month, day) = (i32::try_from(digits(year)?).ok()?, digits(month)?, digits(day)?);
-    if year < 1 || !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
-        return None;
-    }
-    let rest = rest.strip_prefix('T')?;
-    if rest.len() < 8 {
-        return None;
-    }
-    let (clock, rest) = rest.split_at(8);
-    let clock_parts: Vec<&str> = clock.split(':').collect();
-    let [hour, minute, second] = clock_parts.as_slice() else { return None };
-    if hour.len() != 2 || minute.len() != 2 || second.len() != 2 {
-        return None;
-    }
-    let (hour, minute, second) = (digits(hour)?, digits(minute)?, digits(second)?);
-    if hour > 23 || minute > 59 || second > 59 {
-        return None;
-    }
-    let (micro, zone) = match rest.strip_prefix('.') {
-        Some(fraction_and_zone) => {
-            let width = fraction_and_zone.bytes().take_while(u8::is_ascii_digit).count();
-            if width == 0 || width > MAX_FRACTION_DIGITS {
-                return None;
-            }
-            let (fraction, zone) = fraction_and_zone.split_at(width);
-            let scale = 10u32.pow(u32::try_from(MAX_FRACTION_DIGITS - width).ok()?);
-            (digits(fraction)? * scale, zone)
-        }
-        None => (0, rest),
-    };
-    let offset = offset_minutes(zone)?;
-    Some(instant(year, month, day, (hour, minute, second), micro, offset))
-}
-
-/// YAML 시각 값(`completed_at` 이 따옴표 없는 시각일 때) → 시각. 시간대 없음은 UTC 로 읽는다.
-pub fn record_instant_from_yaml(value: &pm_pycompat::pyyaml::DateTime) -> RecordInstant {
-    instant(
-        value.year,
-        value.month,
-        value.day,
-        (value.hour, value.minute, value.second),
-        value.microsecond,
-        value.tz_offset_minutes.unwrap_or(0),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// R4-10 D11: 받는 꼴은 엔진이 쓰는 꼴과 git `%cI` 뿐이고, `+09:00` 은 UTC 로 옮겨 순서를 정한다.
-    #[test]
-    fn record_timestamp_accepts_engine_and_git_forms_only() {
-        let base = parse_record_timestamp("2026-12-10T10:00:00+00:00").unwrap();
-        assert_eq!(parse_record_timestamp("2026-12-10T10:00:00Z"), Some(base));
-        assert_eq!(parse_record_timestamp("2026-12-10T10:00:00"), Some(base));
-        assert_eq!(parse_record_timestamp("2026-12-10T19:00:00+09:00"), Some(base));
-        assert_eq!(parse_record_timestamp("2026-12-10T05:30:00-04:30"), Some(base));
-        assert_eq!(parse_record_timestamp("2026-12-10T10:00:00.5+00:00"), Some(RecordInstant(base.0 + 500_000)));
-        assert_eq!(parse_record_timestamp("2026-12-10T10:00:00.123456Z"), Some(RecordInstant(base.0 + 123_456)));
-        assert!(parse_record_timestamp("2026-12-10T10:00:00.000001Z").unwrap() > base);
-        assert!(parse_record_timestamp("2026-12-10T10:00:00+09:00").unwrap() < base);
-        assert_eq!(parse_record_timestamp("1970-01-01T00:00:01Z"), Some(RecordInstant(1_000_000)));
-        for rejected in [
-            "2026-12-10", "2026-W50-4", "2026-12-10T10:00:00.1234567+00:00", "2026-12-10T10:00:00+0900", "2026-12-10T10:00:00+09",
-            "2026-12-10T10:00:00,5", "2026-12-10 10:00:00", "2026-02-30T10:00:00", "2026-12-10T24:00:00", "2026-12-10T10:00",
-            "2026-12-10T10:00:00+24:00", "", "garbage", "２026-12-10T10:00:00", "2026-12-10T10:00:00.", "2026-12-10T10:00:00Zx",
-        ] {
-            assert_eq!(parse_record_timestamp(rejected), None, "{rejected}");
-        }
-        assert!(parse_record_timestamp("2024-02-29T00:00:00").is_some() && parse_record_timestamp("2025-02-29T00:00:00").is_none());
-        let yaml = pm_pycompat::pyyaml::DateTime {
-            year: 2026, month: 12, day: 10, hour: 19, minute: 0, second: 0, microsecond: 0, tz_offset_minutes: Some(540),
-        };
-        assert_eq!(record_instant_from_yaml(&yaml), base);
-        assert_eq!(record_instant_from_yaml(&pm_pycompat::pyyaml::DateTime { hour: 10, tz_offset_minutes: None, ..yaml }), base);
-    }
     use std::collections::BTreeSet;
 
     const TICKET_ID: &str = "T-0777";

@@ -39,6 +39,7 @@ mod board_prefix_cli;
 mod board_regression;
 mod board_reid;
 mod board_repin;
+mod board_review;
 mod board_round_cmd;
 mod board_section_add;
 mod board_show_review;

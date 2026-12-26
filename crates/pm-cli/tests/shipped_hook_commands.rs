@@ -55,7 +55,7 @@ fn shipped_hook_commands_find_the_home_and_fall_back() {
     for (event, command) in &windows {
         assert!(command.contains(&format!("$out = & pm hook codex {event};")), "{event}");
     }
-    assert_eq!(commands(CLAUDE_SETTINGS, "command").len(), 6);
+    assert_eq!(commands(CLAUDE_SETTINGS, "command").len(), 5);
     #[cfg(unix)]
     posix::run(&codex);
 }

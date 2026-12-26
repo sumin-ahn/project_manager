@@ -127,17 +127,13 @@ impl ReviewErrorCode {
     }
 }
 
-/// `_pm_review_prescription(code, ticket, channels)` — 판정 거부 코드별 해결 방법. "pending" 이고 채널이 있으면 채널마다
+/// `_pm_review_prescription(code, ticket, channels)` — 판정 거부 코드별 해결 방법. "pending" 이고 채널이 있으면 그 라운드마다
 /// 실행할 명령을 낸다.
 pub fn pm_review_prescription(code: ReviewErrorCode, ticket: &str, channels: &[(String, u64)]) -> String {
     if code == ReviewErrorCode::Pending && !channels.is_empty() {
         let commands: Vec<String> = channels
             .iter()
-            .map(|(role, ordinal)| {
-                format!(
-                    "`pm delegate review disposition-template --ticket {ticket} --reviewer-role {role} --ordinal {ordinal}`"
-                )
-            })
+            .map(|(_, ordinal)| format!("`pm board review disposition-template --ticket {ticket} --ordinal {ordinal}`"))
             .collect();
         return format!("다음 빈 양식을 생성해 PM이 finding ID를 전수 disposition하세요: {}", commands.join("; "));
     }
@@ -145,8 +141,7 @@ pub fn pm_review_prescription(code: ReviewErrorCode, ticket: &str, channels: &[(
         ReviewErrorCode::Unsealed => "라운드 순번이 깨졌다 — `tickets/rounds/<ticket>/` 의 빠진 순번을 board git 이력에서 복원하라(라운드 파일은 돌려받은 뒤 불변이다)".to_string(),
         ReviewErrorCode::Malformed => "오류 문구가 가리키는 블록(리뷰 라운드의 pm-review-v1 블록 또는 명세의 PM 판정 블록)을 versioned block 계약에 맞춰 보정한 뒤 다시 판정하세요".to_string(),
         ReviewErrorCode::Pending => format!(
-            "다음 빈 양식을 생성해 PM이 finding ID를 전수 disposition한 뒤 다시 실행하세요: `pm delegate review disposition-template --ticket {ticket}` (오류의 대상 채널이 여러 개면 채널마다 `--reviewer-role <{}>`를 붙여 반복하세요)",
-            REVIEW_ROLES.join("|")
+            "다음 빈 양식을 생성해 PM이 finding ID를 전수 disposition한 뒤 다시 실행하세요: `pm board review disposition-template --ticket {ticket}`"
         ),
         ReviewErrorCode::DecisionRequired => "현재 티켓을 정지하고 필요한 사용자 결정을 요청하세요".to_string(),
         ReviewErrorCode::RepeatedUnresolved => "추가 fix/review loop를 열지 말고 현재 티켓을 정지해 사용자에게 보고하세요".to_string(),

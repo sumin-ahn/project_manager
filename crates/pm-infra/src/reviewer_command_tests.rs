@@ -19,7 +19,7 @@ use crate::process::{InterruptGuard, LaunchError, MonotonicClock};
 use crate::reviewer_command::{additional_reviewer, AdditionalReviewArgs};
 use crate::worktree_git::slot_fixture::FIXED_CLOCK;
 use copy_flow::{Flow, Memory};
-use pm_core::delegate_run_rules::REQUIRED_CHILD_ENV_KEYS_WINDOWS;
+use pm_core::child_env_rules::REQUIRED_CHILD_ENV_KEYS_WINDOWS;
 use pm_core::exit::{Exit, PmError};
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use std::path::{Path, PathBuf};

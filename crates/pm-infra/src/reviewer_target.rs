@@ -10,7 +10,7 @@ use crate::harness::contract::{
     build_claude_argv, build_codex_argv, build_opencode_argv, normalize_reasoning, validate_harness, validate_reasoning, HarnessContractError,
     ListingCtx, ListingError,
 };
-use crate::harness::delegate_env::child_env;
+use crate::harness::child_env::child_env;
 use pm_core::conf_schema;
 use pm_core::delegate_errors::ReviewerTargetError;
 use pm_core::exit::EngineError;

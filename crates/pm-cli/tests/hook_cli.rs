@@ -26,7 +26,7 @@ const SLOT: &str = "work/code_1";
 const FIXTURE_MODEL: &str = "fixture-model";
 /// 감시 스레드 예산(12초)에 띄우고 끝내는 몫을 더한 상한.
 const WATCHDOG_LIMIT: Duration = Duration::from_secs(13);
-const CODEX_EVENTS: [&str; 7] = ["PreToolUse", "UserPromptSubmit", "PostToolUse", "SubagentStart", "PreCompact", "PostCompact", "Stop"];
+const CODEX_EVENTS: [&str; 6] = ["PreToolUse", "UserPromptSubmit", "PostToolUse", "PreCompact", "PostCompact", "Stop"];
 /// 세 하네스 한도 200,000·비율 70/80/90 기록(`pm-infra` 의 시험 기록과 같은 꼴).
 pub const BUDGET_RECORD: &str = r#"{"applied_at": "2026-12-10T20:00:00+00:00", "harnesses": {
   "claude": {"C": 200000, "E": 200000, "P": 180000, "W": 200000, "checkpoint": 140000,
@@ -276,25 +276,20 @@ fn claude_git_check_outside_a_pm_home_exits_2_with_the_no_verdict_line() {
     let hk = Hk::new("hook-nohome");
     let other = hk.tmp.0.join("not-home");
     std::fs::create_dir_all(&other).unwrap();
-    for guard in ["git-check", "delegate-channel"] {
-        let output = hk.run_in(&hk.root, &other, &["hook", "claude", guard], Some(b"{}"), &[]);
-        let reason = format!("거절: [중단] PM 홈이 아니다: {} 에 .project_manager 가 없다. --home 에는 PM 홈을 지정하라", display(&other));
-        assert_eq!((output.code, output.stdout.as_slice(), output.stderr.as_str()), (2, &b""[..], no_verdict_line(guard, &reason).as_str()));
-    }
+    let output = hk.run_in(&hk.root, &other, &["hook", "claude", "git-check"], Some(b"{}"), &[]);
+    let reason = format!("거절: [중단] PM 홈이 아니다: {} 에 .project_manager 가 없다. --home 에는 PM 홈을 지정하라", display(&other));
+    assert_eq!((output.code, output.stdout.as_slice(), output.stderr.as_str()), (2, &b""[..], no_verdict_line("git-check", &reason).as_str()));
 }
 
 #[test]
 fn claude_guards_refuse_unreadable_inputs_with_exit_2() {
     let hk = Hk::new("hook-badinput");
-    for guard in ["git-check", "delegate-channel"] {
-        for input in [&b""[..], b"[]", b"\xff\xfe", b"{", &nested(129)] {
-            assert_no_verdict(&hk.claude(guard, input), guard);
-        }
-        assert_no_verdict(&hk.run_in(&hk.root, &hk.root, &["hook", "claude", guard], None, &[]), guard);
+    for input in [&b""[..], b"[]", b"\xff\xfe", b"{", &nested(129)] {
+        assert_no_verdict(&hk.claude("git-check", input), "git-check");
     }
+    assert_no_verdict(&hk.run_in(&hk.root, &hk.root, &["hook", "claude", "git-check"], None, &[]), "git-check");
     assert_eq!(hk.claude("git-check", b"").stderr, no_verdict_line("git-check", "JSON 오류: Expecting value: line 1 column 1 (char 0)"));
     assert_eq!(hk.claude("git-check", b"[]").stderr, no_verdict_line("git-check", "형식 오류: 훅 입력이 JSON 객체가 아님"));
-    assert_eq!(hk.claude("delegate-channel", b"[]").stderr, no_verdict_line("delegate-channel", "형식 오류: hook input JSON must be an object"));
     // 판정 실패 뒤 고친 입력은 판정을 받는다.
     let fixed = hk.claude("git-check", &bash(&hk.home(), "git status"));
     assert_eq!((fixed.code, fixed.stdout.as_slice(), fixed.stderr.as_str()), (0, &b""[..], ""));
@@ -357,7 +352,7 @@ fn machine_entries_print_no_console_hint() {
 fn unknown_claude_name_and_broken_ctx_or_statusline_input_exit_1() {
     let hk = Hk::new("hook-exit1");
     let unknown = hk.claude("nope", b"{}");
-    assert_eq!((unknown.code, unknown.stderr.as_str()), (1, "[중단] 모르는 Claude 훅 이름: nope (ctx·git-check·delegate-channel·statusline·stop)\n"));
+    assert_eq!((unknown.code, unknown.stderr.as_str()), (1, "[중단] 모르는 Claude 훅 이름: nope (ctx·git-check·statusline·stop)\n"));
     for name in ["ctx", "statusline"] {
         for input in [&b"{"[..], b"[1]", b"\xff"] {
             let output = hk.claude(name, input);
@@ -557,30 +552,15 @@ fn write_cases(hk: &Hk) -> Vec<WriteCase> {
     let ctx_input = claude_payload(&home, "Read", r#"{"file_path": "x"}"#, &format!(r#", "transcript_path": {}"#, json_text(&transcript)));
     let status = format!(r#"{{"model": {{"id": "{FIXTURE_MODEL}"}}, "context_window": {{"current_usage": {{"input_tokens": 150000}}}}}}"#);
     let compact = format!(r#"{{"session_id": "{SESSION}", "hook_event_name": "PreCompact", "trigger": "auto"}}"#);
-    let subagent = format!(r#"{{"session_id": "{SESSION}", "hook_event_name": "SubagentStart", "agent_type": "default", "agent_id": "sa-1"}}"#);
     let opencode = |fields: &str| format!(r#"{{"session_id": "O-main", "root_id": "O-main", "cwd": {}{fields}}}"#, json_text(&home)).into_bytes();
     // 막는 진입: Claude 가드는 2 가 막음, 0 은 출력의 판정을 읽음. OpenCode 는 0 밖이 막음. Codex 는 언제나 0.
     vec![
         WriteCase { name: "Claude git-check 거부", args: strings(&["hook", "claude", "git-check"]), stdin: bash(&home, &deny_command(hk)), codes: [2, 0, 0] },
         WriteCase { name: "Claude git-check 판정 실패", args: strings(&["hook", "claude", "git-check"]), stdin: b"[]".to_vec(), codes: [2, 2, 2] },
-        WriteCase { name: "Claude delegate-channel 판정 실패", args: strings(&["hook", "claude", "delegate-channel"]), stdin: b"[]".to_vec(), codes: [2, 2, 2] },
         WriteCase { name: "Codex PreToolUse 거부", args: strings(&["hook", "codex", "PreToolUse"]), stdin: bash(&home, &deny_command(hk)), codes: [0, 0, 0] },
         WriteCase { name: "Codex PreToolUse 판정 실패", args: strings(&["hook", "codex", "PreToolUse"]), stdin: Vec::new(), codes: [0, 0, 0] },
         WriteCase { name: "Codex PreCompact 압축 기록", args: strings(&["hook", "codex", "PreCompact"]), stdin: compact.into_bytes(), codes: [0, 0, 0] },
-        WriteCase { name: "Codex SubagentStart 관측", args: strings(&["hook", "codex", "SubagentStart"]), stdin: subagent.into_bytes(), codes: [0, 0, 0] },
         WriteCase { name: "Codex features", args: strings(&["hook", "codex", "features"]), stdin: Vec::new(), codes: [0, 0, 0] },
-        WriteCase {
-            name: "OpenCode delegate-channel 판정",
-            args: strings(&["hook", "opencode", "delegate-channel", "--role", "developer", "--cwd", &home]),
-            stdin: Vec::new(),
-            codes: [1, 0, 0],
-        },
-        WriteCase {
-            name: "OpenCode delegate-channel 상대 cwd 거절",
-            args: strings(&["hook", "opencode", "delegate-channel", "--role", "developer", "--cwd", "rel"]),
-            stdin: Vec::new(),
-            codes: [1, 1, 1],
-        },
         WriteCase {
             name: "OpenCode tool 거부",
             args: strings(&["hook", "opencode", "tool"]),
@@ -649,19 +629,6 @@ fn closed_stdout_reader_keeps_every_entry_exit_code() {
     }
 }
 
-// ── OpenCode 위임 채널(F-004) ────────────────────────────────────────────
-
-#[test]
-fn opencode_delegate_channel_refuses_a_relative_cwd() {
-    let hk = Hk::new("hook-oc-cwd");
-    let relative = hk.run(&["hook", "opencode", "delegate-channel", "--role", "developer", "--cwd", "rel"], b"");
-    assert_eq!((relative.code, relative.stdout.as_slice(), relative.stderr.as_str()), (1, &b""[..], "[중단] --cwd 는 절대경로여야 한다\n"));
-    let absolute = hk.run(&["hook", "opencode", "delegate-channel", "--role", "developer", "--cwd", &hk.home()], b"");
-    assert_eq!((absolute.code, absolute.stderr.as_str()), (0, ""), "{absolute:?}");
-    assert_eq!(absolute.stdout.iter().filter(|byte| **byte == b'\n').count(), 1, "{absolute:?}");
-    assert!(absolute.json().get("verdict").is_some(), "{absolute:?}");
-}
-
 // ── 조립하는 글의 바깥 값(F-003 전수) ────────────────────────────────────
 
 /// 하네스 설정이 준 인자(Claude 진입 이름, Codex 이벤트)가 글에 들어갈 때 줄 나눔·제어 문자가 그대로 나가지 않는다.
@@ -670,7 +637,7 @@ fn argument_values_in_assembled_text_are_folded() {
     let hk = Hk::new("hook-fold");
     let unknown = hk.claude("x\x1b[31m\ny", b"{}");
     assert_eq!(unknown.code, 1, "{unknown:?}");
-    assert_eq!(unknown.stderr, "[중단] 모르는 Claude 훅 이름: x [31m y (ctx·git-check·delegate-channel·statusline·stop)\n");
+    assert_eq!(unknown.stderr, "[중단] 모르는 Claude 훅 이름: x [31m y (ctx·git-check·statusline·stop)\n");
     let codex = hk.codex("St\nop\x1b", b"{}");
     assert_codex_line(&codex);
     let message = codex.json().get("systemMessage").and_then(JValue::as_str).unwrap().to_string();

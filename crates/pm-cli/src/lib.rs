@@ -25,6 +25,7 @@ mod board_prefix;
 mod board_init;
 mod board_regression;
 mod board_repin;
+pub mod board_review;
 mod board_round;
 mod board_ticket;
 mod clean_tmp;
@@ -44,7 +45,6 @@ mod delegate;
 mod desktop;
 pub mod delegate_cli;
 mod delegate_raw;
-mod delegate_review;
 mod delegate_sub;
 pub mod delegate_sub_cli;
 mod delegate_ticket;
@@ -187,8 +187,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         return Ok(Exit::Success);
     }
     let root = locate_root(cwd, home.as_deref())?;
-    // 세션과 시험의 명령은 슬롯에 `.project_manager` 가 있는 저장소에서 불러도 PM 홈의 기록을 쓴다.
-    let home = if matches!(command, PmCommand::Session(_) | PmCommand::Release(_) | PmCommand::Board(BoardCommand::Regression(_) | BoardCommand::LiveTest(_))) { session_home(&root)? } else { home_at(&root, None, None)? };
+    let home = if reads_owner_home(&command) { session_home(&root)? } else { home_at(&root, None, None)? };
     // 가드·소유 홈 해석이 먼저다(가드 글이 기록 글보다 이긴다). 맞춘 판 기록은 명령이 기록을 읽고 쓰는 홈에서 본다.
     let pinned = match dispatch::pin_home(&command, &home, out)? {
         dispatch::PinHome::Stop(exit) => return Ok(exit),
@@ -250,10 +249,22 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         BoardCommand::Refresh => board_lint::cmd_refresh(&ctx),
         BoardCommand::Init(args) => board_init::board_init(&ctx, args, false),
         BoardCommand::Cluster(command) => board_cluster::cmd_cluster(&ctx, command),
+        BoardCommand::Review(command) => board_review::run(&ctx, command),
         BoardCommand::SectionAdd(args) => board_round::cmd_section_add(&ctx, args),
         BoardCommand::Regression(args) => board_regression::cmd_regression(&ctx, args),
         BoardCommand::LiveTest(args) => board_live_test::cmd_live_test(&ctx, args),
         BoardCommand::VerifiedAtRepin(args) => board_repin::cmd_verified_at_repin(&ctx, args),
+    }
+}
+
+/// 슬롯에 `.project_manager` 가 있는 저장소에서 불러도 처음부터 PM 홈의 기록을 쓰는 명령. 판정의 양식과 목록은 티켓에 붙이는 글이라 다른 board
+/// 읽기처럼 첫 줄에 대상 저장소를 적지 않는다.
+fn reads_owner_home(command: &PmCommand) -> bool {
+    match command {
+        PmCommand::Session(_) | PmCommand::Release(_) | PmCommand::Log(log::LogCommand::Material { .. }) => true,
+        PmCommand::Board(BoardCommand::Regression(_) | BoardCommand::LiveTest(_)) => true,
+        PmCommand::Board(BoardCommand::Review(command)) => !matches!(command, board_review::ReviewCommand::Resolve { .. }),
+        _ => false,
     }
 }
 

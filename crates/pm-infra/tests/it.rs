@@ -38,7 +38,6 @@ mod halted_rebase;
 mod harness_ctx_process;
 mod harness_interrupt;
 mod harness_process;
-mod hook_channel_parity;
 mod hook_readers;
 mod hook_sets;
 mod hrun_parity;

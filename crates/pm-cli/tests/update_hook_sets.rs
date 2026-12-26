@@ -120,15 +120,15 @@ fn update_reports_hook_sets_and_blocks_on_forward_findings() {
     assert!(hook_lines(&run.err).is_empty(), "{}", run.err);
     healthy.commit();
 
-    // ── 진입점이 빠진 settings.json(Agent 묶음): 알림 셋과 0 ──
+    // ── 진입점이 빠진 settings.json(`*` 묶음): 알림 셋과 0 ──
     let settings = std::fs::read_to_string(healthy.path(SETTINGS)).unwrap();
-    write(&healthy.path(SETTINGS), settings.replacen("\"matcher\": \"Agent\"", "\"matcher\": \"AgentX\"", 1).as_bytes());
+    write(&healthy.path(SETTINGS), settings.replacen("\"matcher\": \"*\"", "\"matcher\": \"Read\"", 1).as_bytes());
     let run = healthy.pm(&["update", "--finish"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert_eq!(
         hook_lines(&run.err),
         [
-            "⚠️  어댑터 훅 진입점 누락(claude) — .claude/settings.json 에 PreToolUse 진입점(matcher 'Agent' → pm hook claude delegate-channel)이 없다 — 이 진입점의 가드는 실행되지 않는다.",
+            "⚠️  어댑터 훅 진입점 누락(claude) — .claude/settings.json 에 PreToolUse 진입점(matcher '*' → pm hook claude ctx)이 없다 — 이 진입점의 가드는 실행되지 않는다.",
             "    → pm config sync-adapter-config --accept .claude/settings.json (이 판의 진입점을 담은 config 로 되돌린다)",
             "    → 채택자가 그 이벤트의 훅을 의도적으로 끈 상태면 이 줄은 무시해도 된다(차단 아님)",
         ]

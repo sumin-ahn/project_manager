@@ -1,12 +1,11 @@
-//! 파이썬 대조: `tools/twoway/gen_shipcore_rules_cases.py` 가 Python 판 출하 핵심 순수 규칙(그리기·중화·채우기·누출, 카드 하네스,
+//! 파이썬 대조: `tools/twoway/gen_shipcore_rules_cases.py` 가 Python 판 출하 핵심 순수 규칙(그리기·중화·채우기·누출,
 //! local.conf 값, 평탄 명령·codex 상세, manifest 글 규칙, 하네스 고르기, lite 고르기, 표)을 입력마다 돌려 적은 결과와 Rust 결과가
 //! 같은가. 합친 manifest 절 머리의 명령 이름은 지금 표기(`pm import/pm update`)로 맞췄다.
 //!
 //! 자료 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 입력은 `[함수 이름, 인자…]`, Python 예외는
-//! `{"raise": 이름, "message": 글}` 이다. 카드 추론 값의 허용집합은 claude·codex 정적 표와 opencode 의 "모델 값 없음" 거절만
-//! 쓴다(자료는 opencode 모델 목록을 조회하지 않는다). 파일에서 읽는 Python 함수의 입력 글은 범용 개행으로 바꿔 넘긴다.
+//! `{"raise": 이름, "message": 글}` 이다. 역할마다의 모델 값을 채우던 사례는 그 코드와 함께 뺐다.
+//! 파일에서 읽는 Python 함수의 입력 글은 범용 개행으로 바꿔 넘긴다.
 
-use pm_core::conf_schema::REASONING_ALLOWED;
 use pm_core::install_rules::{
     lite_selection, parse_harness_selection, Weight, FREE_FORM_TOKENS, HARNESS_ALL, LITE_SUFFIX,
 };
@@ -17,18 +16,14 @@ use pm_core::manifest_rules::{
 };
 use pm_core::markdown_text::normalized_newlines;
 use pm_core::render_rules::{
-    assert_no_leak, card_adapter_dir, card_harness_from_path, delegate_harness_conf_keys,
-    delegate_harness_from_local_conf, fill_operational, is_flat_command, local_conf_operational_map, neutralize_delegate_model_todo,
-    neutralize_model_todo, operational_from_local_conf, operational_keys, render_adapter,
-    render_full_text, unused_delegate_profiles, Draw, DrawKind, ReasoningLookupError, RenderError,
-    RenderInput, CARD_FIELD_TOKEN_PREFIXES, CARD_HARNESS_BY_ADAPTER_DIR, DELEGATE_MODEL_CONF_KEYS,
+    assert_no_leak, fill_operational, is_flat_command, neutralize_model_todo, operational_from_local_conf, operational_keys, render_adapter,
+    render_full_text, Draw, DrawKind, RenderLeakError,
 };
 use pm_core::shipped_rules::{COPY_EXCLUDE_DIR_NAMES, COPY_EXCLUDE_RELPATHS};
-use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyjson::{loads, JValue};
 
 const FIXTURE: &str = include_str!("fixtures/shipcore_rules_cases.hex");
-const GROUPS: [&str; 10] = ["constants", "card", "neutralize", "fill", "render", "conf", "minimal", "manifest", "harness", "lite"];
+const GROUPS: [&str; 9] = ["constants", "neutralize", "fill", "render", "conf", "minimal", "manifest", "harness", "lite"];
 /// 원본 표기가 없을 때 쓰는 합성 이름(`_render_text` 자료의 원본 파일 이름).
 const RENDER_TEXT_SOURCE: &str = "card.md";
 
@@ -111,10 +106,10 @@ fn raised(name: &str, message: &str) -> JValue {
     JValue::Obj(vec![("raise".to_string(), s(name)), ("message".to_string(), s(message))])
 }
 
-fn render_result(result: Result<String, RenderError>) -> JValue {
+fn render_result(result: Result<String, RenderLeakError>) -> JValue {
     match result {
         Ok(out) => s(&out),
-        Err(error) => raised(error.type_name(), &error.to_string()),
+        Err(error) => raised(RenderLeakError::TYPE_NAME, &error.0),
     }
 }
 
@@ -125,17 +120,6 @@ fn entry_of(value: &JValue) -> ManifestEntry {
 
 fn entry_json(entry: &ManifestEntry) -> JValue {
     list([s(&entry.path), JValue::Bool(entry.render), JValue::Bool(entry.target_owned), o(entry.source_rel.as_deref())])
-}
-
-/// 하네스 계약의 정적 부분 — claude·codex 는 표, opencode 는 모델 값이 없을 때 거절(그 밖의 조회는 자료에 없다).
-fn static_reasoning(harness: &str, model: Option<&str>) -> Result<Vec<String>, ReasoningLookupError> {
-    if let Some((_, values)) = REASONING_ALLOWED.iter().find(|(name, _)| *name == harness) {
-        return Ok(values.iter().map(|value| value.to_string()).collect());
-    }
-    assert!(py_strip(model.unwrap_or("")).is_empty(), "자료는 {harness} 모델 목록을 조회하지 않는다");
-    Err(ReasoningLookupError::Contract(format!(
-        "{harness} 추론 강도는 모델마다 다르다 — 모델 값이 없어 허용집합을 정할 수 없다. 같은 프로필의 모델을 채운다."
-    )))
 }
 
 fn check(group: &str, run: impl Fn(&str, &[JValue]) -> JValue) {
@@ -162,12 +146,7 @@ fn every_bundle_has_rows() {
 #[test]
 fn constants_match_python() {
     check("constants", |name, _| match name {
-        "DELEGATE_MODEL_CONF_KEYS" => pairs(&DELEGATE_MODEL_CONF_KEYS),
-        "CARD_FIELD_TOKEN_PREFIXES" => list(CARD_FIELD_TOKEN_PREFIXES.iter().map(|(dir, fields)| list([s(dir), pairs(fields)]))),
-        "CARD_HARNESS_BY_ADAPTER_DIR" => pairs(&CARD_HARNESS_BY_ADAPTER_DIR),
-        "DELEGATE_HARNESS_CONF_KEYS" => pairs(&delegate_harness_conf_keys()),
         "OPERATIONAL_KEYS" => strs(&operational_keys()),
-        "local_conf_operational_map" => pairs(&local_conf_operational_map()),
         "HARNESS_ALL" => s(HARNESS_ALL),
         "WEIGHT_CHOICES" => strs(&[Weight::Full.name(), Weight::Lite.name()]),
         "LITE_SUFFIX" => s(LITE_SUFFIX),
@@ -185,23 +164,10 @@ fn constants_match_python() {
 }
 
 #[test]
-fn card_harness_matches_python() {
-    check("card", |name, args| match name {
-        "card_harness_from_path" => o(card_harness_from_path(opt(&args[0]))),
-        "card_adapter_dir" => o(card_adapter_dir(opt(&args[0]))),
-        "unused_delegate_profiles" => pairs(&unused_delegate_profiles(opt(&args[0]), &pairs_arg(&args[1]))),
-        other => panic!("모르는 이름: {other}"),
-    });
-}
-
-#[test]
 fn neutralize_matches_python() {
     check("neutralize", |name, args| {
         let (out, marked) = match name {
             "neutralize_model_todo" => neutralize_model_todo(text(&args[0])),
-            "neutralize_delegate_model_todo" => {
-                neutralize_delegate_model_todo(text(&args[0]), &strings(&args[1]), &pairs_arg(&args[2]), opt(&args[3]))
-            }
             other => panic!("모르는 이름: {other}"),
         };
         list([s(&out), JValue::Bool(marked)])
@@ -227,18 +193,7 @@ fn fill_and_leak_match_python() {
 fn render_matches_python() {
     check("render", |name, args| match name {
         "render_adapter" => {
-            let operational = pairs_arg(&args[1]);
-            let empty = strings(&args[2]);
-            let harness = pairs_arg(&args[5]);
-            let input = RenderInput {
-                operational: &operational,
-                empty_keys: &empty,
-                source: opt(&args[4]),
-                delegate_harness: &harness,
-                card_path: opt(&args[6]),
-                check_reasoning: boolean(&args[8]),
-            };
-            render_result(render_adapter(text(&args[0]), &input, &mut static_reasoning))
+            render_result(render_adapter(text(&args[0]), &pairs_arg(&args[1]), &strings(&args[2]), opt(&args[3])))
         }
         "render_text" => {
             let draw = Draw {
@@ -246,7 +201,7 @@ fn render_matches_python() {
                 flat_command: false,
             };
             let source = normalized_newlines(text(&args[0]));
-            render_result(render_full_text(&source, RENDER_TEXT_SOURCE, &pairs_arg(&args[1]), &draw, opt(&args[5]), true, &mut static_reasoning))
+            render_result(render_full_text(&source, RENDER_TEXT_SOURCE, &pairs_arg(&args[1]), &draw))
         }
         other => panic!("모르는 이름: {other}"),
     });
@@ -259,7 +214,6 @@ fn conf_values_match_python() {
             let (operational, empty) = operational_from_local_conf(&pairs_arg(&args[0]));
             list([pairs(&operational), strs(&empty)])
         }
-        "delegate_harness_from_local_conf" => pairs(&delegate_harness_from_local_conf(&pairs_arg(&args[0]))),
         other => panic!("모르는 이름: {other}"),
     });
 }

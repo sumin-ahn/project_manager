@@ -3,7 +3,7 @@
 use clap::{Arg, Command};
 
 /// 곧 지울 명령이라 설명을 적지 않는 것(T-1200). 명령이 없어지면 이 줄도 지운다.
-const LEAVING: [&str; 2] = ["pm delegate", "pm hook opencode delegate-channel"];
+const LEAVING: [&str; 1] = ["pm delegate"];
 /// 고르는 기준을 인자 목록 뒤에 적는 명령.
 const CHOOSING: [&str; 4] = ["pm adr new", "pm board new", "pm config verify", "pm spike new"];
 

@@ -3,16 +3,10 @@
     "PreToolUse",
     "UserPromptSubmit",
     "PostToolUse",
-    "SubagentStart",
     "PreCompact",
     "PostCompact"
   ],
   "features": [
-    {
-      "event": "PreToolUse",
-      "feature_id": "delegate-channel",
-      "tool_pattern": "^.*spawn_agent$"
-    },
     {
       "event": "UserPromptSubmit",
       "feature_id": "ctx-warn-userpromptsubmit",
@@ -31,11 +25,6 @@
     {
       "event": "PostCompact",
       "feature_id": "principle-recall-reset",
-      "tool_pattern": null
-    },
-    {
-      "event": "SubagentStart",
-      "feature_id": "delegate-channel-subagent",
       "tool_pattern": null
     },
     {

@@ -1,7 +1,7 @@
 //! `pm delegate ticket prepare|collect|abandon|copies` (Python `cli/delegate_cmd._cmd_ticket`·`_prepare_native_review`·
 //! `_reject_cross_role_prepare`, `app/delegate_execute._ticket_cli_owner`).
 //!
-//! 차례: `--cwd` 확인(R4-08 `CopyCwd`) → 소유 PM 홈(`ticket_cli_owner`) → prepare 는 위임 스위치와 채널 확인 → 본체. 순수 검사는
+//! 차례: `--cwd` 확인(R4-08 `CopyCwd`) → 소유 PM 홈(`ticket_cli_owner`) → prepare 는 위임 스위치 → 본체. 순수 검사는
 //! 해석 단계에서 끝났다(D4). 기계 줄은 Python `json.dumps(…, sort_keys=True)` 와 같은 바이트(키 사전 차례, 비 ASCII 는 `\uXXXX`)이고
 //! `verify_missing` 키는 없다(D5). 위임 거절은 `오류: ticket <하위> 실패: <글>` 종료 1, 엔진 오류는 멈춘다.
 
@@ -13,7 +13,6 @@ use pm_core::delegate_run_rules::{delegate_enabled, DELEGATE_ENABLED_KEY};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::review::INTERNAL_REVIEW_ROLE;
 use pm_infra::ctx::Ctx;
-use pm_infra::delegate_channel::{prepare_channel_check, PrepareChannel};
 use pm_infra::delegate_cluster_review::{cluster_review_prompt, prepare_cluster_review};
 use pm_infra::delegate_collect::{collect_cluster_copy, collect_ticket_copy};
 use pm_infra::delegate_copy_store::{CopyCwd, CopyError};
@@ -144,11 +143,6 @@ fn prepare_steps(ctx: &Ctx, args: &PrepareArgs) -> Result<Exit, TicketFailure> {
             display(&local_conf_path(&ctx.home)?)
         ));
         return Ok(Exit::Unsuccessful);
-    }
-    match prepare_channel_check(&ctx.home.root, &args.role, &args.tier, &conf, ctx.env)? {
-        PrepareChannel::Quiet => {}
-        PrepareChannel::Warn(text) => ctx.out.err_line(&text),
-        PrepareChannel::Refuse(error) => return Err(error.into()),
     }
     let request = PrepareRequest { role: &args.role, cwd: &cwd_repo, owner_pid: None, reopen_ordinal: args.reopen_ordinal };
     match &args.target {

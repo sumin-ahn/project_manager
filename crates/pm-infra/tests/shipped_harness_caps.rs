@@ -4,7 +4,7 @@
 //! 을 옮겼다. 저장소의 `templates/` 와 실행 파일에 넣은 출하 파일을 읽고, 엔진 예산은 설정이 없는 임시 홈에서 잰다(출하 기본값).
 
 use pm_infra::env::Env;
-use pm_infra::harness::delegate_env::{harness_timeout_budget, max_declared_execution_path_budget};
+use pm_infra::harness::child_env::{harness_timeout_budget, max_declared_execution_path_budget};
 use pm_infra::harness::watchdog::{process_cleanup_budget_per_attempt, HARNESS_CAP_MARGIN_SEC, HARNESS_CAP_MEASURED_AUX_BUDGET_SEC};
 use pm_infra::paths::home_at;
 use pm_pycompat::pyjson::{loads, JValue};

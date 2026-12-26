@@ -6,7 +6,6 @@
 //! Python 은 등록부 값의 모양을 실행 때 확인한다. Rust 등록부는 형이 정해진 상수라 그 확인이 없다. 옛 하네스 별칭
 //! (`LEGACY_HARNESS_ALIASES`, 빈 표)과 그 갈래는 옮기지 않는다(제거 기준 C1).
 
-use crate::render_rules::CARD_HARNESS_BY_ADAPTER_DIR;
 use pm_pycompat::pyfmt::py_strip;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -164,13 +163,6 @@ pub fn lite_selection<'k>(rels: &[&'k str], weight: Weight) -> Vec<(String, &'k 
 pub const BACKUP_DIR_NAME: &str = ".pm_import_backups";
 /// 둘 이상의 하네스가 함께 읽는 출하 자리와 독자. 독자 차례가 원본을 고르는 차례다.
 pub const SHARED_ADAPTER_PATHS: [(&str, &[&str]); 2] = [("AGENTS.md", &["codex", "opencode", "agy"]), (".agents/skills", &["codex", "agy"])];
-/// 카드를 쓴 실행의 다시 열기 알림(`SESSION_REOPEN_NOTICE`). 이 문장은 여기 한 곳에서만 나온다.
-pub const SESSION_REOPEN_NOTICE: &str = "Claude·Codex 세션은 새로 열면 새 카드를 쓴다.";
-/// 열린 세션이 시작 때 읽은 카드로 위임하는 하네스(`_REOPEN_HARNESSES`).
-const REOPEN_HARNESSES: [&str; 2] = ["claude", "codex"];
-/// 카드 폴더 이름과 카드 경로의 성분 수(`<어댑터>/agents/<파일>`).
-const CARD_FOLDER: &str = "agents";
-const CARD_PATH_PARTS: usize = 3;
 
 /// 경로가 공유 자리이거나 그 아래면 그 자리의 독자(원본을 고르는 차례). 공유 자리 밖이면 비어 있다.
 pub fn shared_path_readers(rel: &str) -> &'static [&'static str] {
@@ -216,29 +208,6 @@ pub fn parse_status_dirty(porcelain_z: &str) -> BTreeSet<String> {
         index += if entry.starts_with(['R', 'C']) { 2 } else { 1 };
     }
     dirty
-}
-
-/// Python `PurePosixPath(rel).parts` — 겹친 `/`·`.` 성분을 버리고, 절대 경로면 첫 성분이 `/` 다.
-fn posix_parts(rel: &str) -> Vec<&str> {
-    let mut parts: Vec<&str> = Vec::new();
-    if rel.starts_with('/') {
-        parts.push("/");
-    }
-    parts.extend(rel.split('/').filter(|part| !part.is_empty() && *part != "."));
-    parts
-}
-
-/// `session_reopen_notice(relpaths)` — 쓴 경로 가운데 Claude·Codex 카드(`<어댑터>/agents/<파일>`, 점으로 시작하는 파일은 카드가
-/// 아니다)가 하나라도 있으면 다시 열기 알림.
-pub fn session_reopen_notice<S: AsRef<str>>(relpaths: &[S]) -> Option<&'static str> {
-    relpaths.iter().any(|relpath| {
-        let parts = posix_parts(relpath.as_ref());
-        parts.len() == CARD_PATH_PARTS
-            && parts[1] == CARD_FOLDER
-            && !parts[2].starts_with('.')
-            && CARD_HARNESS_BY_ADAPTER_DIR.iter().any(|(dir, harness)| *dir == parts[0] && REOPEN_HARNESSES.contains(harness))
-    })
-    .then_some(SESSION_REOPEN_NOTICE)
 }
 
 #[cfg(test)]
@@ -290,18 +259,6 @@ mod tests {
         let dirty = parse_status_dirty("R  new.md\0old.md\0 M a.txt\0?? b/\0\0");
         assert_eq!(dirty, ["a.txt", "b/", "new.md"].map(String::from).into());
         assert!(parse_status_dirty("").is_empty());
-    }
-
-    /// 다시 열기 알림은 Claude·Codex 카드 폴더의 점으로 시작하지 않는 파일에만(Python
-    /// `test_reopen_notice_ignores_the_card_folder_ignore_file`).
-    #[test]
-    fn reopen_notice_only_for_claude_and_codex_cards() {
-        assert_eq!(session_reopen_notice(&[".claude/agents/developer.md"]), Some(SESSION_REOPEN_NOTICE));
-        assert_eq!(session_reopen_notice(&[".codex/agents/pm.toml"]), Some(SESSION_REOPEN_NOTICE));
-        assert_eq!(session_reopen_notice(&[".claude/agents/.gitignore"]), None);
-        assert_eq!(session_reopen_notice(&[".opencode/agents/pm.md"]), None);
-        assert_eq!(session_reopen_notice(&[".claude/agents/sub/x.md", "x/agents/y.md"]), None);
-        assert_eq!(session_reopen_notice::<&str>(&[]), None);
     }
 
     #[test]

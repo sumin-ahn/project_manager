@@ -8,7 +8,7 @@
 
 use crate::ctx::Ctx;
 use crate::harness::contract::{extract_harness_result, with_harness_runtime_role};
-use crate::harness::delegate_env::child_env;
+use crate::harness::child_env::child_env;
 use crate::harness::delegate_run::{usage_value, Runtime};
 use crate::harness::reviewer_run::{run_reviewer, ReviewerRun, ReviewerRunError, ReviewerSettings};
 use crate::raw_output::{finish_raw_record, start_raw_record, RawFinish, RawRecordError, RawStart};

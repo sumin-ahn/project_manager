@@ -25,9 +25,10 @@ use crate::reviewer_target::{incomplete_round_limit, review_rounds_max, session_
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::review::jrepr;
+use pm_core::hook_rules::python_type_name;
 use pm_core::reviewer_budget::{
     approval_notes, convergence_guidance, determine_exit_code, must_fix_count, reserved_review_ticket_error, review_ticket_derived_notice,
-    review_ticket_opt_out_conflict_guidance, round_limit_guidance, python_type_name, session_budget_corruption_note, session_budget_guidance, RoundOutcomeInput,
+    review_ticket_opt_out_conflict_guidance, round_limit_guidance, session_budget_corruption_note, session_budget_guidance, RoundOutcomeInput,
     RESERVED_RECORD_KEYS, REVIEW_ROUNDS_MAX_KEY, SESSION_BUDGET_SECTION_KEY, UNACCOUNTED_OPT_OUT_NOTICE,
 };
 use pm_core::reviewer_result::conf_default_int;

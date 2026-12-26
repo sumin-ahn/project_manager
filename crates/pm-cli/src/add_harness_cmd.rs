@@ -14,13 +14,13 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::fill_rules::{first_use_lines, substitution_map};
 use pm_core::import_rules::{add_harness_refusal, variant_render_relpaths};
 use pm_core::install_rules::{
-    in_adapter_namespace, session_reopen_notice, Weight, ADD_HARNESS_ADAPTER, BACKUP_DIR_NAME, REGISTERED_HARNESSES,
+    in_adapter_namespace, Weight, ADD_HARNESS_ADAPTER, BACKUP_DIR_NAME, REGISTERED_HARNESSES,
 };
 use pm_core::manifest_rules::added_harness_manifest_lines;
 use pm_core::update_rules::receipt_missing_line;
 use pm_core::ENGINE_REV;
 use pm_infra::added_harness_manifest::{added_harness_sync_plan, dest_manifest_core_paths, manifest_place_refusal, write_added_harness_block};
-use pm_infra::agent_cards::{card_targets, draw_agent_cards, CardError};
+use pm_infra::agent_cards::{draw_pm_card, CardError};
 use pm_infra::areas_store::require_home_git_top;
 use pm_infra::clock::today_local;
 use pm_core::harness_ctx_rules::HARNESS_CTX_FILES;
@@ -36,7 +36,6 @@ use pm_infra::install_plan::{describe_kept, instance_owned_existing, owned_manif
 use pm_infra::install_receipt::{earlier_install_relpaths, installed_harnesses, load_install_receipt_to_rewrite, INSTALL_RECEIPT_RELPATH};
 use pm_infra::install_render::{kept_notice_line, render_managed_files, RenderRun};
 use pm_infra::process::{child_env_of, InterruptGuard};
-use pm_infra::render::RenderCtx;
 use pm_infra::shipped::template_manifest;
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -213,8 +212,7 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
     let mut lister = || list_install_models(&home_root, &child_env, &listing, out);
     let configured = (!configured_model.is_empty()).then_some(configured_model);
     resolve_opencode_model(&root, &processed, None, configured, ModelPrompt { tty, input: &mut input }, &mut lister, out)?;
-    let render = RenderCtx { home_root: &home_root, child_env: &child_env, listing: &listing };
-    let run = RenderRun { ctx: &render, dest: &root, subs: &subs, copied: &processed, conf: &conf };
+    let run = RenderRun { dest: &root, subs: &subs, copied: &processed, conf: &conf };
     render_managed_files(&run).map_err(render_stop)?;
     root.check_unchanged().map_err(dest_failure)?;
     // TODO 표시만 하고 결과 줄은 쓰지 않는다(Python 과 같다).
@@ -229,12 +227,11 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
     }
     stage.set(STAGE_RECEIPT);
     root.check_unchanged().map_err(dest_failure)?;
-    let targets = card_targets(&root, out).map_err(EngineError::from)?;
-    let drawn = match draw_agent_cards(ctx, &root, &targets) {
-        Ok(drawn) => drawn,
+    match draw_pm_card(ctx, &root) {
+        Ok(()) => {}
         Err(CardError::Render(error)) => return Err(PmError::Reject(format!("[중단] 하네스 추가를 마치지 못했습니다: {error} 고친 뒤 같은 명령을 다시 실행하십시오."))),
         Err(error) => return Err(EngineError::from(error).into()),
-    };
+    }
     let ctx_plan = ctx_plan.expect("dry-run 이 아니면 계획이 있다");
     let applied = match write_and_print(&ctx.home, &root, out, &ctx_plan, ctx.clock) {
         Ok(applied) => applied,
@@ -245,10 +242,6 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
         copied.len()
     ));
     first_use_lines(harness).iter().for_each(|line| out.line(line));
-    let written: Vec<&String> = copied.iter().chain(&drawn).collect();
-    if let Some(notice) = session_reopen_notice(&written) {
-        out.line(notice);
-    }
     if let Some(line) = kept_notice_line(&lacking) {
         out.line(&line);
     }

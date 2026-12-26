@@ -5,7 +5,7 @@ use crate::common;
 use crate::import_support;
 
 use import_support::*;
-use pm_core::install_rules::{ADD_HARNESS_ADAPTER, SESSION_REOPEN_NOTICE};
+use pm_core::install_rules::ADD_HARNESS_ADAPTER;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -84,9 +84,9 @@ fn codex_onto_claude_home() {
     assert_eq!(dry.code, 0, "{}", dry.err);
     assert_eq!(snapshot(&home), before, "dry-run 이 홈을 바꿨다");
     let planned = plan_paths(&home, &dry.out);
-    assert!(planned.contains(&"AGENTS.md".to_string()) && planned.iter().any(|p| p.starts_with(".codex/agents/")) && planned.iter().any(|p| p.starts_with(".agents/skills/")), "{planned:?}");
+    assert!(planned.contains(&"AGENTS.md".to_string()) && planned.contains(&CODEX_RULES.to_string()) && planned.iter().any(|p| p.starts_with(".agents/skills/")), "{planned:?}");
     assert!(planned.iter().all(|path| in_namespace(path, "codex")), "범위 밖 계획: {planned:?}");
-    assert!(dry.out.contains("  engine.manifest 추가 하네스 절 등재 예정 (") && dry.out.contains("    + .codex/agents    @render    @target-owned"));
+    assert!(dry.out.contains("  engine.manifest 추가 하네스 절 등재 예정 (") && dry.out.contains("    + .agents/skills    @render    @target-owned"));
     assert!(dry.out.starts_with(&format!("[pm import add-harness] codex → {}\n  소스: pm ", shown(&home))));
 
     let run = lab.pm(&home, &["config", "add-harness", "codex"]);
@@ -95,8 +95,7 @@ fn codex_onto_claude_home() {
     assert!(!run.out.contains("안 먹는다"));
     let applied = plan_paths(&home, &run.out);
     assert!(applied.contains(&".codex/config.toml".to_string()) && applied.contains(&".codex/hooks.json".to_string()), "없던 설정은 깐다: {applied:?}");
-    assert!(run.out.contains(SESSION_REOPEN_NOTICE));
-    assert!(home.join("AGENTS.md").is_file() && rel(&home, ".codex/agents").is_dir() && rel(&home, ".agents/skills").is_dir());
+    assert!(home.join("AGENTS.md").is_file() && rel(&home, CODEX_RULES).is_file() && rel(&home, ".agents/skills").is_dir());
     assert_eq!(receipt_harnesses(&home), ["claude", "codex"]);
     let receipt = read(&home, RECEIPT);
     for relpath in [".codex/config.toml", ".codex/hooks.json"] {
@@ -104,7 +103,7 @@ fn codex_onto_claude_home() {
         assert_eq!(std::fs::read(rel(&home, relpath)).unwrap(), pm_infra::shipped::file(&format!("templates/codex/{relpath}")).unwrap().bytes);
     }
     let block = added_block_paths(&home);
-    assert!(block.contains(&".codex/agents".to_string()) && block.contains(&".agents/skills".to_string()), "{block:?}");
+    assert!(block.contains(&CODEX_RULES.to_string()) && block.contains(&".agents/skills".to_string()), "{block:?}");
     assert!(block.iter().all(|path| path.starts_with(".codex/") || path.starts_with(".agents/")), "{block:?}");
     // 있던 공유 문서는 고치지도 백업하지도 않는다.
     assert_eq!(read(&home, RAW_README), raw_before);
@@ -124,19 +123,15 @@ fn codex_onto_claude_home() {
         }
     }
 
-    // 다시: 등재 예정 없음, manifest 그대로, 같은 설정은 계획에 없고(백업도 없다) 진입 문서는 그대로 두며, 손댄 카드는 다시
-    // 깔아 손대기 전 바이트로 돌아간다(카드 값의 단일 진실은 local.conf).
+    // 다시: 등재 예정 없음, manifest 그대로, 같은 설정은 계획에 없고(백업도 없다) 진입 문서는 그대로 두며, 손댄 엔진 소유 파일은 다시
+    // 깔아 손대기 전 바이트로 돌아간다.
     lab.commit(&home);
     write(&home, "AGENTS.md", "LOCAL AGENTS\n");
-    let mut cards = Vec::new();
-    for (name, local) in [("developer.toml", Some("\nmodel = \"adopter/dev\"\n")), ("code-reviewer.toml", Some("\nmodel_reasoning_effort = \"high\"\n")), ("architect.toml", None)] {
-        let relpath = format!(".codex/agents/{name}");
-        let original = read(&home, &relpath);
-        write(&home, &relpath, &match local {
-            Some(extra) => format!("{original}{extra}"),
-            None => "LOCAL ENGINE-MANAGED EDIT\n".to_string(),
-        });
-        cards.push((relpath, original));
+    let mut engine_files = Vec::new();
+    for relpath in [CODEX_SKILL, CODEX_RULES] {
+        let original = read(&home, relpath);
+        write(&home, relpath, "LOCAL ENGINE-MANAGED EDIT\n");
+        engine_files.push((relpath.to_string(), original));
     }
     let manifest = read(&home, MANIFEST);
     let again_dry = lab.pm(&home, &["config", "add-harness", "codex", "--dry-run"]);
@@ -148,8 +143,7 @@ fn codex_onto_claude_home() {
     assert_eq!(read(&home, "AGENTS.md"), "LOCAL AGENTS\n");
     let replanned = plan_paths(&home, &again.out);
     assert!(!replanned.contains(&".codex/config.toml".to_string()) && !replanned.contains(&"AGENTS.md".to_string()), "{replanned:?}");
-    assert!(replanned.iter().any(|path| path.starts_with(".codex/agents/")), "카드는 다시 깐다: {replanned:?}");
-    for (relpath, original) in &cards {
+    for (relpath, original) in &engine_files {
         assert!(replanned.contains(relpath), "{relpath} 이 계획에서 빠졌다: {}", again.out);
         assert_eq!(&read(&home, relpath), original, "{relpath} 이 다시 깔리지 않았다");
     }
@@ -158,15 +152,15 @@ fn codex_onto_claude_home() {
         assert!(!rel(&home, &format!(".pm_import_backups/{today}/.codex/{name}")).exists(), "같은 설정을 백업했다: {name}");
     }
 
-    // R6-06 넘김: 갱신 뒤에도 구획이 남고, 카드에 손으로 박은 모델은 local.conf 값으로 되돌아가며, 두 번째 갱신은 조용하다.
+    // R6-06 넘김: 갱신 뒤에도 구획이 남고, 손댄 스킬은 출하 글로 되돌아가며, 두 번째 갱신은 조용하다.
     lab.commit(&home);
-    let card = read(&home, ".codex/agents/developer.toml");
-    write(&home, ".codex/agents/developer.toml", &format!("{}\nmodel = \"USER/OVERRIDE\"\n", card.trim_end()));
+    let skill = read(&home, CODEX_SKILL);
+    write(&home, CODEX_SKILL, &format!("{skill}LOCAL OVERRIDE\n"));
     let update = lab.pm(&home, &["update", "--finish"]);
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
     let block = added_block_paths(&home);
-    assert!(block.contains(&".codex/agents".to_string()) && block.contains(&".agents/skills".to_string()), "{block:?}");
-    assert!(!read(&home, ".codex/agents/developer.toml").contains("USER/OVERRIDE"), "갱신이 카드를 다시 그리지 않았다");
+    assert!(block.contains(&CODEX_RULES.to_string()) && block.contains(&".agents/skills".to_string()), "{block:?}");
+    assert!(!read(&home, CODEX_SKILL).contains("LOCAL OVERRIDE"), "갱신이 스킬을 다시 그리지 않았다");
     let settled = snapshot(&home);
     assert_eq!(lab.pm(&home, &["update", "--finish"]).code, 0);
     let skip = |tree: Vec<(String, Vec<u8>)>| tree.into_iter().filter(|(path, _)| !path.starts_with(".project_manager/.local")).collect::<Vec<_>>();
@@ -183,6 +177,7 @@ fn codex_onto_claude_home() {
 }
 
 const CODEX_RULES: &str = ".codex/rules/default.rules";
+const CODEX_SKILL: &str = ".agents/skills/pm-qa/SKILL.md";
 
 /// 커밋한 홈의 파일들을 낡은 내용으로 바꾼 뒤 갱신 한 번이 바꾸기 전 바이트로 되돌린다.
 fn converges_on_update(lab: &Lab, home: &Path, paths: &[&str]) {
@@ -225,7 +220,8 @@ fn engine_and_render_files_sync_on_update(lab: &Lab, home: &Path, engine_rows: &
         .filter(|path| block.iter().any(|root| (path == root || path.starts_with(&format!("{root}/"))) && !engine_paths.contains(&path.as_str())))
         .filter(|path| rel(home, path).is_file())
         .collect();
-    assert!(!render.is_empty(), "{base}->{added}: 렌더물 없음");
+    // 홈이 그 하네스의 스킬 폴더를 이미 가지면(opencode 홈의 claude, agy 홈의 codex) 구획에 렌더 행이 없다.
+    assert_eq!(render.is_empty(), block.iter().all(|row| engine_rows.contains(row)), "{base}->{added}: 렌더물 {render:?}");
     for path in &render {
         let original = std::fs::read(rel(home, path)).unwrap();
         write(home, path, &matching_newlines(STALE, &original));
@@ -360,12 +356,11 @@ fn first_dir(harness: &str) -> &'static str {
     pm_core::install_rules::HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| *name == harness).unwrap().1[0]
 }
 
-/// opencode 홈에 claude: 계획은 카드·진입 문서·설정이고 호스트가 가진 `.claude/skills` 는 빼며, 적용은 이름을 넣고 wiki 를 그대로 두고
-/// claude 안내만, 무시 파일은 claude 와 함께 온다, 갱신 뒤에도 구획이 남고 카드는 local.conf 값으로 다시 그린다.
+/// opencode 홈에 claude: 계획은 진입 문서·설정이고 호스트가 가진 `.claude/skills` 는 빼며, 적용은 이름을 넣고 wiki 를 그대로 두고
+/// claude 안내만, 무시 파일은 claude 와 함께 온다, 갱신 뒤에도 구획이 남는다.
 /// Python `test_add_harness_claude_added_harness_copies_agents_excludes_host_owned_skills`,
 /// `test_add_harness_apply_claude_creates_adapter_and_preserves_devstate`, `test_add_harness_claude_prints_only_claude_trust_guidance`,
-/// `test_claude_ignore_file_arrives_only_with_the_claude_harness`, R6-06 넘김 `test_add_harness_claude_added_harness_survives_pm_update_roundtrip`·
-/// `test_pm_update_rerenders_claude_added_harness_card_from_conf`.
+/// `test_claude_ignore_file_arrives_only_with_the_claude_harness`, R6-06 넘김 `test_add_harness_claude_added_harness_survives_pm_update_roundtrip`.
 #[test]
 fn claude_onto_opencode_home() {
     let lab = Lab::new("ah-claude");
@@ -374,7 +369,7 @@ fn claude_onto_opencode_home() {
     let dry = lab.pm(&home, &["config", "add-harness", "claude", "--dry-run"]);
     let planned = plan_paths(&home, &dry.out);
     assert!(!planned.iter().any(|path| path.starts_with(".claude/skills/")), "{planned:?}");
-    assert!(planned.iter().any(|path| path.starts_with(".claude/agents/")) && planned.contains(&"CLAUDE.md".to_string()) && planned.contains(&".claude/settings.json".to_string()));
+    assert!(planned.contains(&"CLAUDE.md".to_string()) && planned.contains(&".claude/settings.json".to_string()));
     assert!(planned.iter().all(|path| in_namespace(path, "claude")));
     let wiki_before = snapshot(&rel(&home, ".project_manager/wiki/tickets"));
     // opencode 가 이미 가진 `.claude/skills` 와 opencode 어댑터·공유 wiki 는 바이트 그대로여야 한다.
@@ -387,11 +382,8 @@ fn claude_onto_opencode_home() {
     assert!(!run.out.contains("2단계 trust 승인") && !run.out.contains("hook trust"));
     let claude_md = read(&home, "CLAUDE.md");
     assert!(claude_md.contains("Live Inst") && !claude_md.contains("{{PROJECT_NAME}}"));
-    assert!(rel(&home, ".claude/agents/developer.md").is_file() && rel(&home, ".claude/.gitignore").is_file());
+    assert!(rel(&home, ".claude/.gitignore").is_file());
     assert!(rel(&home, ".claude/settings.json").is_file());
-    for (path, bytes) in snapshot(&rel(&home, ".claude/agents")) {
-        assert!(!String::from_utf8_lossy(&bytes).contains("{{PROJECT_NAME}}"), ".claude/agents/{path}");
-    }
     for (path, bytes) in &kept {
         assert_eq!(&std::fs::read(rel(&home, path)).unwrap(), bytes, "범위 밖 {path} 를 바꿨다");
     }
@@ -400,23 +392,17 @@ fn claude_onto_opencode_home() {
     write(&home, ".claude/settings.local.json", "{}\n");
     lab.commit(&home);
     assert!(!lab.status(&home).contains("settings.local.json"));
-    assert!(added_block_paths(&home).contains(&".claude/agents".to_string()));
-    let conf = read(&home, CONF);
-    write(&home, CONF, &format!("{conf}delegate.developer.harness=claude\ndelegate.developer.model=sonnet\n"));
+    assert!(added_block_paths(&home).contains(&".claude/.gitignore".to_string()));
     let update = lab.pm(&home, &["update", "--finish"]);
     assert_eq!(update.code, 0, "{}\n{}", update.out, update.err);
-    assert!(added_block_paths(&home).contains(&".claude/agents".to_string()), "갱신이 claude 구획을 지웠다");
-    let agents_row = pm_core::manifest_rules::parse_manifest_text(&read(&home, MANIFEST)).into_iter().find(|entry| entry.path == ".claude/agents").unwrap();
-    assert!(agents_row.render, "{agents_row:?}");
+    assert!(added_block_paths(&home).contains(&".claude/.gitignore".to_string()), "갱신이 claude 구획을 지웠다");
     // 두 번째 갱신은 manifest 를 바꾸지 않는다.
     let manifest = read(&home, MANIFEST);
     assert_eq!(lab.pm(&home, &["update", "--finish"]).code, 0);
     assert_eq!(read(&home, MANIFEST), manifest, "추가 하네스 구획 때문에 manifest 가 매번 바뀐다");
-    let card = read(&home, ".claude/agents/developer.md");
-    assert!(card.starts_with("---\n") && card.lines().any(|line| line == "model: \"sonnet\""), "{}", &card[..card.len().min(400)]);
 }
 
-/// opencode 더하기: 계획 범위, 적용(토큰 없음, wiki 그대로), 다시 하면 손댄 카드를 백업, 호스트에 따라 `.claude/skills` 등재 여부, 두 추가
+/// opencode 더하기: 계획 범위, 적용(토큰 없음, wiki 그대로), 다시 하면 손댄 PM 에이전트 정의를 백업, 호스트에 따라 `.claude/skills` 등재 여부, 두 추가
 /// 하네스가 구획 머리 하나를 나눔, 다른 추가 하네스의 채택자 파일은 그리지 않음, 미리 놓인 토큰 꼴 파일은 그림, 홈의 opencode 모델 값으로 그림,
 /// 호스트 core 가 소유한 경로는 등재하지 않음.
 /// Python `test_add_harness_dry_run_opencode_scope`, `test_add_harness_apply_opencode_creates_adapter_and_preserves_devstate`,
@@ -432,11 +418,11 @@ fn opencode_added_scope_and_rendering() {
     let planned = plan_paths(&claude, &dry.out);
     assert!(planned.contains(&"AGENTS.md".to_string()) && planned.contains(&".opencode/agents/pm.md".to_string()));
     assert!(planned.iter().all(|path| in_namespace(path, "opencode")) && !claude.join(".opencode").exists() && !claude.join("AGENTS.md").exists());
-    // 미리 놓인 토큰 꼴 카드(출하 바이트 그대로)와 다른 추가 하네스의 채택자 파일.
-    let token_card = pm_infra::shipped::file("templates/opencode/.opencode/agents/architect.md").unwrap();
+    // 미리 놓인 토큰 꼴 파일(출하 바이트 그대로)과 다른 추가 하네스의 채택자 파일.
+    let token_card = pm_infra::shipped::file("templates/opencode/.opencode/agents/pm.md").unwrap();
     std::fs::create_dir_all(rel(&claude, ".opencode/agents")).unwrap();
-    std::fs::write(rel(&claude, ".opencode/agents/architect.md"), token_card.bytes).unwrap();
-    assert!(read(&claude, ".opencode/agents/architect.md").contains("{{"));
+    std::fs::write(rel(&claude, ".opencode/agents/pm.md"), token_card.bytes).unwrap();
+    assert!(read(&claude, ".opencode/agents/pm.md").contains("{{"));
     assert_eq!(lab.pm(&claude, &["config", "add-harness", "codex"]).code, 0);
     write(&claude, ".codex/custom.md", "ADOPTER CUSTOM has {{PROJECT_NAME}} token\n");
     let conf = read(&claude, CONF);
@@ -452,7 +438,7 @@ fn opencode_added_scope_and_rendering() {
     assert!(!manifest.replace("\r\n", "").contains('\n'), "LF 만 남은 줄이 생겼다");
     assert_eq!(manifest.matches(pm_core::manifest_rules::ADDED_HARNESS_MANIFEST_BEGIN).count(), 1);
     let block = added_block_paths(&claude);
-    assert!([".opencode/agents", ".codex/agents", ".agents/skills"].iter().all(|path| block.contains(&path.to_string())), "{block:?}");
+    assert!([".opencode/agents", CODEX_RULES, ".agents/skills"].iter().all(|path| block.contains(&path.to_string())), "{block:?}");
     assert!(!block.contains(&".claude/skills".to_string()), "claude 호스트는 .claude/skills 를 이미 가진다");
     for (path, bytes) in snapshot(&rel(&claude, ".opencode")) {
         let text = String::from_utf8_lossy(&bytes);
@@ -460,13 +446,12 @@ fn opencode_added_scope_and_rendering() {
     }
     // claude 홈의 진입 문서는 그대로다.
     assert_eq!(read(&claude, "CLAUDE.md"), claude_md);
-    assert!(!read(&claude, ".opencode/agents/architect.md").contains("{{"), "미리 놓인 토큰 꼴 파일을 그리지 않았다");
     assert!(read(&claude, ".opencode/agents/pm.md").lines().any(|line| line == format!("model: \"{MODEL}\"")));
     assert!(!read(&claude, ".opencode/agents/pm.md").contains("{{OPENCODE_PRO_MODEL}}"));
     assert!(read(&claude, "AGENTS.md").contains("Live Inst"));
     assert_eq!(read(&claude, ".codex/custom.md"), "ADOPTER CUSTOM has {{PROJECT_NAME}} token\n");
     assert_eq!(snapshot(&rel(&claude, ".project_manager/wiki/tickets")), tickets);
-    // 다시: 손댄 카드를 백업하고 범위 안만.
+    // 다시: 손댄 PM 에이전트 정의를 백업하고(앞에서 미리 놓인 파일을 백업해 이번은 순번 자리) 범위 안만.
     lab.commit(&claude);
     let pm_card = read(&claude, ".opencode/agents/pm.md");
     write(&claude, ".opencode/agents/pm.md", &format!("{pm_card}LOCAL CUSTOMIZE\n"));
@@ -475,7 +460,7 @@ fn opencode_added_scope_and_rendering() {
     assert_eq!(again.code, 0, "{}", again.err);
     assert!(plan_paths(&claude, &again.out).iter().all(|path| in_namespace(path, "opencode")));
     let today = common::today_utc();
-    assert!(read(&claude, &format!(".pm_import_backups/{today}/.opencode/agents/pm.md")).contains("LOCAL CUSTOMIZE"));
+    assert!(read(&claude, &format!(".pm_import_backups/{today}/.opencode/agents/pm.md.1")).contains("LOCAL CUSTOMIZE"));
     assert_eq!(read(&claude, ".project_manager/wiki/pm_role.md"), role);
 
     // codex 호스트: opencode 가 읽는 `.claude/skills` 를 복사·등재·그림.
@@ -598,20 +583,20 @@ fn refusals_leave_the_home_unchanged() {
     write(&home, MANIFEST, &manifest);
 
     let conf = read(&home, CONF);
-    write(&home, CONF, &format!("{conf}delegate.architect.reasoning=bogus\n"));
-    let run = lab.pm(&home, &["config", "add-harness", "codex"]);
+    write(&home, CONF, &format!("{conf}harness.opencode.pro_model=\n"));
+    let run = lab.pm(&home, &["config", "add-harness", "opencode"]);
     assert_eq!(run.code, 1, "{}", run.out);
     let stops: Vec<&str> = run.err.lines().filter(|line| line.starts_with("[중단]")).collect();
     assert_eq!(stops.len(), 1, "{}", run.err);
-    assert!(stops[0].starts_with("[중단] 하네스 추가를 마치지 못했습니다: ") && stops[0].contains("`delegate.architect.reasoning=bogus`") && stops[0].ends_with("고친 뒤 같은 명령을 다시 실행하십시오."));
+    assert!(stops[0].starts_with("[중단] 하네스 추가를 마치지 못했습니다: ") && stops[0].contains("`harness.opencode.pro_model=` 가 빈값") && stops[0].ends_with("고친 뒤 같은 명령을 다시 실행하십시오."));
     assert!(!run.err.contains("Traceback"));
-    // 그리기의 값 확인은 복사한 파일을 그리는 자리라 첫 쓰기 뒤다(F-003 전수 표): 어댑터 파일·구획은 남고 설치 기록에는 codex 가 없다.
+    // 그리기의 값 확인은 복사한 파일을 그리는 자리라 첫 쓰기 뒤다(F-003 전수 표): 어댑터 파일·구획은 남고 설치 기록에는 opencode 가 없다.
     // 값을 고친 뒤 같은 명령이 맞춘다.
-    assert!(home.join(".codex").exists() && receipt_harnesses(&home) == ["claude"]);
+    assert!(home.join(".opencode").exists() && receipt_harnesses(&home) == ["claude"]);
     write(&home, CONF, &conf);
-    let again = lab.pm(&home, &["config", "add-harness", "codex"]);
+    let again = lab.pm(&home, &["config", "add-harness", "opencode"]);
     assert_eq!(again.code, 0, "{}", again.err);
-    assert_eq!(receipt_harnesses(&home), ["claude", "codex"]);
+    assert_eq!(receipt_harnesses(&home), ["claude", "opencode"]);
     let home = lab.installed("home2", "claude", &[]);
     // 백업해야 바꿀 수 있는, 미리 있던 스킬.
     write(&home, ".agents/skills/pm-qa/SKILL.md", "채택자가 쓴 줄\n");
@@ -648,12 +633,12 @@ fn copy_failure_stops_before_records_and_rerun_converges() {
     use std::os::unix::fs::PermissionsExt;
     let lab = Lab::new("ah-midrun");
     let home = lab.installed("home", "claude", &[]);
-    std::fs::create_dir_all(rel(&home, ".codex/agents")).unwrap();
-    std::fs::set_permissions(rel(&home, ".codex/agents"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::create_dir_all(rel(&home, ".codex/rules")).unwrap();
+    std::fs::set_permissions(rel(&home, ".codex/rules"), std::fs::Permissions::from_mode(0o555)).unwrap();
     let receipt = read(&home, RECEIPT);
     let manifest = read(&home, MANIFEST);
     let run = lab.pm(&home, &["config", "add-harness", "codex"]);
-    std::fs::set_permissions(rel(&home, ".codex/agents"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(rel(&home, ".codex/rules"), std::fs::Permissions::from_mode(0o755)).unwrap();
     if run.code == 0 {
         return; // root 로 돌면 권한이 막지 않는다.
     }

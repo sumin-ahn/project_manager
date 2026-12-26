@@ -100,6 +100,18 @@ fn worktree_anchor(worktree: &Path, pm_home: &Path, subcommand: &str) -> String 
     )
 }
 
+/// 끝난 티켓의 글은 `.project_manager` 가 있는 작업 폴더에서 불러도 PM 홈의 티켓에서 모은다.
+#[test]
+fn log_material_reads_the_pm_home_from_a_worktree() {
+    let (tmp, pm_home, worktree) = fixture();
+    let board = pm_home.join(".project_manager/board/tickets/done");
+    std::fs::write(board.join("T-0100-x.md"), "---\nid: T-0100\ntitle: 끝난 일\nstatus: done\ncompleted_at: 2099-01-01T00:00:00+00:00\n---\n# x\n\n## 목표\n\n한 일\n\n## 결정\n\n정한 것\n\n## 완료 조건 (Definition of Done)\n\n- [x] 끝\n").unwrap();
+    std::fs::write(pm_home.join(".project_manager/local.conf"), format!("upstream.path={}\n", display(&worktree))).unwrap();
+    let output = common::pm_command(&tmp.0).arg("--home").arg(&worktree).args(["log", "material", "--since", "HEAD"]).current_dir(&worktree).output().unwrap();
+    let (out, err) = (String::from_utf8(output.stdout).unwrap(), String::from_utf8(output.stderr).unwrap());
+    assert!(output.status.success() && out.starts_with("## T-0100 — 끝난 일\n"), "{out}{err}");
+}
+
 /// 이 실행 파일의 `board` 아래 하위 명령 이름.
 fn registered_subcommands() -> BTreeSet<String> {
     let command = pm_cli::cli::command();
@@ -129,7 +141,7 @@ fn read_argv(subcommand: &str) -> Vec<&str> {
 }
 
 /// 이 실행 파일에 등록된 쓰는 명령의 최소 인자(Python `_MUTATION_ARGVS` 가운데 등록된 몫).
-const MUTATION_ARGVS: [&[&str]; 24] = [
+const MUTATION_ARGVS: [&[&str]; 25] = [
     &["new", "stray 유발"],
     &["promote", "T-0100"],
     &["claim", "T-0100"],
@@ -154,6 +166,7 @@ const MUTATION_ARGVS: [&[&str]; 24] = [
     &["section-add", "T-0100", "--role", "developer"],
     &["cluster", "new", "sample", "--tickets", "T-0100"],
     &["verified-at-repin", "--repo", "self", "--dry-run"],
+    &["review", "resolve", "--cluster", "C-sample", "--task", "main"],
 ];
 
 fn stray_tickets(worktree: &Path) -> Vec<PathBuf> {
@@ -168,11 +181,30 @@ fn stray_tickets(worktree: &Path) -> Vec<PathBuf> {
 #[test]
 fn every_read_subcommand_surfaces_real_worktree_anchor() {
     let (tmp, pm_home, worktree) = fixture();
-    let reads: Vec<String> = registered_subcommands().into_iter().filter(|name| READ_SUBCOMMANDS.contains(&name.as_str())).collect();
+    let reads: Vec<String> = registered_subcommands().into_iter().filter(|name| READ_SUBCOMMANDS.contains(&name.as_str()) && !is_pasted(name)).collect();
     assert_eq!(reads, ["cluster show", "idea list", "lint", "list", "prefix list", "show", "tier-signals"]);
     for subcommand in &reads {
         let run = run_at(&tmp, &worktree, &read_argv(subcommand));
         assert_eq!(first_line(&run), worktree_anchor(&worktree, &pm_home, subcommand), "{subcommand}: {run:?}");
+    }
+}
+
+/// 낸 글을 티켓에 붙이는 읽기 명령. 대상 저장소 줄을 적지 않는다.
+fn is_pasted(name: &str) -> bool {
+    READ_SUBCOMMANDS.contains(&name) && name.starts_with("review ")
+}
+
+/// 작업 폴더에서 불러도 PM 홈의 티켓을 읽고, 붙일 글에 다른 줄을 섞지 않는다.
+#[test]
+fn review_forms_read_the_pm_home_without_an_anchor() {
+    let (tmp, pm_home, worktree) = fixture();
+    let spec = pm_home.join(".project_manager/board/tickets/open/T-0101-x.md");
+    std::fs::write(spec, "---\nid: T-0101\nstatus: open\n---\n# x\n").unwrap();
+    for name in registered_subcommands().iter().filter(|name| is_pasted(name)) {
+        let argv: Vec<&str> = name.split(' ').chain(["--ticket", "T-0101"]).collect();
+        let (here, there) = (run_at(&tmp, &worktree, &argv), run_at(&tmp, &pm_home, &argv));
+        assert_eq!((here.code, &here.out, &here.err), (there.code, &there.out, &there.err), "{name}");
+        assert!(!here.out.contains("대상 저장소") && !here.err.contains("ticket not found"), "{name}: {here:?}");
     }
 }
 
@@ -481,7 +513,7 @@ fn lint_falsealarm_root_detected_but_read_paths_ungated() {
 fn every_subcommand_is_classified() {
     // 이 실행 파일의 등록 하위 명령은 모두 분류돼 있다. 분류 표의 나머지(뒤 티켓 몫)는 그 티켓이 등록할 때 같은 시험이 본다.
     let registered = registered_subcommands();
-    assert_eq!(registered.len(), 33, "{registered:?}");
+    assert_eq!(registered.len(), 37, "{registered:?}");
     for name in &registered {
         let classified = MUTATION_SUBCOMMANDS.contains(&name.as_str()) || READ_SUBCOMMANDS.contains(&name.as_str()) || SIDECAR_SUBCOMMANDS.contains(&name.as_str());
         assert!(classified, "미분류 하위 명령 {name}");
@@ -524,7 +556,7 @@ fn read_board_resolution_opens_only_read_dispatch() {
     // 작업 폴더에서 등록된 하위 명령 전부(기록 명령 `regression`·`live-test` 는 분류 밖이라 뺀다)를 돌려, PM 홈 board 로의 읽기 대체가 읽기 명령에서만 열리고(첫 줄 표시) 쓰는 명령에서는
     // 열리지 않는지(가드 거절, 표시 없음) 본다.
     let (tmp, pm_home, worktree) = fixture();
-    for name in registered_subcommands().into_iter().filter(|name| !SIDECAR_SUBCOMMANDS.contains(&name.as_str())) {
+    for name in registered_subcommands().into_iter().filter(|name| !SIDECAR_SUBCOMMANDS.contains(&name.as_str()) && !is_pasted(name)) {
         let argv: Vec<&str> = if READ_SUBCOMMANDS.contains(&name.as_str()) {
             read_argv(&name)
         } else {

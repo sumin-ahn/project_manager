@@ -5,7 +5,6 @@
 //! 줄이 0개인 묶음이 있으면 실패한다.
 
 use pm_core::areas_lint::duplicate_repo_findings;
-use pm_core::codex_observation::{matcher_miss_finding, observation_misses};
 use pm_core::conf_lint::restated_conf_comments;
 use pm_core::lint_report::{render_lint_report, LintFinding, ADVISORY_LINT_KINDS};
 use pm_core::model_lint::lint_same_model;
@@ -17,7 +16,6 @@ use pm_core::wiki_lint::{
 use pm_core::wikilink_rules::{
     dangling_findings, is_scaffold_src, leading_num, link_facts, unstable_findings, FileLinks, StructPath, Targets,
 };
-use pm_pycompat::pyfmt::py_splitlines;
 use pm_pycompat::pyjson::{loads, JValue};
 use pm_pycompat::pyyaml::{safe_load, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,10 +26,10 @@ const FIXTURE: &str = include_str!("fixtures/lint_rules_cases.hex");
 /// `advisory_kinds` 묶음에서만 뺀다.
 const REMOVED_ADVISORY_KINDS: [&str; 3] = ["adapter-drift", "coverage", "status-done-accum"];
 const AREAS_REL: &str = ".project_manager/areas.md";
-const GROUPS: [&str; 21] = [
+const GROUPS: [&str; 20] = [
     "advisory_kinds", "find_cycles", "dependency_findings", "claim_residue", "legacy_markers", "link_facts",
     "leading_num", "is_scaffold_src", "wikilinks", "unstable_refs", "as_id_list", "parse_adr_author", "adr_lifecycle",
-    "adr_author", "scope", "same_model", "restated", "render_tokens", "duplicate_repo", "codex", "report",
+    "adr_author", "scope", "same_model", "restated", "render_tokens", "duplicate_repo", "report",
 ];
 
 fn unhex(s: &str) -> String {
@@ -219,14 +217,6 @@ fn rust_result(group: &str, input: &JValue) -> JValue {
         "duplicate_repo" => {
             let rows: Vec<Vec<(String, String)>> = items(input).iter().map(pairs).collect();
             findings(&duplicate_repo_findings(&rows, AREAS_REL))
-        }
-        "codex" => {
-            let files: Vec<Vec<String>> = items(input.get("files").unwrap())
-                .iter()
-                .filter_map(|file| file.as_str().map(|t| py_splitlines(t, false).into_iter().map(str::to_string).collect()))
-                .collect();
-            let misses = observation_misses(&files).expect("비교 자료의 관측 줄은 Rust 판이 읽는다");
-            arr([arr(misses.clone()), findings(&matcher_miss_finding(&misses).into_iter().collect::<Vec<_>>())])
         }
         "report" => {
             let case = items(input);

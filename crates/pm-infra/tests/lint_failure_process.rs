@@ -103,22 +103,17 @@ fn assert_permission_error<T: std::fmt::Debug>(case: &str, result: Result<T, PmE
 
 /// 권한 000 자리마다 (설명, 홈 파일, 막을 경로).
 #[cfg(unix)]
-const DENIED: [(&str, &[(&str, &str)], &str); 8] = [
+const DENIED: [(&str, &[(&str, &str)], &str); 7] = [
     ("6 wikilink 대상 문서", &[(".project_manager/wiki/x.md", "[[ADR-0001]]")], ".project_manager/wiki/x.md"),
     ("7 수집 폴더 아래 하위 폴더", &[(".project_manager/wiki/sub/y.md", "")], ".project_manager/wiki/sub"),
     ("8 local.conf", &[(".project_manager/local.conf", "upstream.path=/u\n")], ".project_manager/local.conf"),
     ("9 ADR 머리말", &[(".project_manager/wiki/decisions/0001-x.md", "---\nstatus: x\n---\n")], ".project_manager/wiki/decisions/0001-x.md"),
     (
         "11 render 대상 파일",
-        &[(".project_manager/local.conf", ""), (".project_manager/engine.manifest", ".claude/agents @render\n"), (".claude/agents/a.md", "{{A}}")],
-        ".claude/agents/a.md",
+        &[(".project_manager/local.conf", ""), (".project_manager/engine.manifest", ".claude/skills @render\n"), (".claude/skills/a.md", "{{A}}")],
+        ".claude/skills/a.md",
     ),
     ("12 라운드 파일", &[(".project_manager/wiki/tickets/rounds/T-0001/01-architect.md", "# x\n")], ".project_manager/wiki/tickets/rounds/T-0001/01-architect.md"),
-    (
-        "13 Codex 관측 파일",
-        &[(".project_manager/.local/delegate-channel/codex-observations.jsonl", "{}\n")],
-        ".project_manager/.local/delegate-channel/codex-observations.jsonl",
-    ),
     ("15 areas union 의 .gitattributes", &[(".project_manager/areas.md", "| repo |\n|---|\n"), (".gitattributes", "")], ".gitattributes"),
 ];
 

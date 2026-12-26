@@ -15,9 +15,10 @@ use crate::delegate_prepare::{abandon_ticket_copy, error_type_name, AbandonReque
 use crate::delegate_prompt::with_round_copy_preamble;
 use crate::env::Env;
 use crate::harness::contract::{harness_supports_resume, is_resumable_session_id};
-use crate::harness::delegate_env::max_declared_execution_path_budget;
+use crate::install_fill::py_format_g;
+use crate::harness::child_env::max_declared_execution_path_budget;
 use crate::harness::delegate_run::{
-    classify_infrastructure_failure, extract_reply, py_format_g, resume_rerun_reason, run_attempt, timeout_result_summary, AttemptError,
+    classify_infrastructure_failure, extract_reply, resume_rerun_reason, run_attempt, timeout_result_summary, AttemptError,
     AttemptSpec, DelegateAttempt, RerunReason, RunResult, Runtime,
 };
 use crate::harness::watchdog::{CapAdvisoryText, HARNESS_SESSIONS};
@@ -122,7 +123,7 @@ pub fn resolve_timeout(home: &Home, cli_timeout: Option<u64>, conf: &[(String, S
     if let Some(timeout) = cli_timeout {
         return Ok(timeout);
     }
-    let profile = crate::harness::delegate_env::harness_profile(home, harness, Some(conf))?;
+    let profile = crate::harness::child_env::harness_profile(home, harness, Some(conf))?;
     crate::harness::watchdog::normalize_timeout_number(profile.wall_timeout).ok_or_else(|| {
         EngineError::new(crate::harness::watchdog::TimeoutValueError::TYPE_NAME, format!("{harness} 벽시계 값이 정수 초가 아니다: {}", profile.wall_timeout))
     })

@@ -24,7 +24,7 @@ use pm_core::worktree_records::{Lease, OpenedBy, SessionRow, Work};
 use pm_infra::clock::now_local;
 use pm_infra::cluster_store::{cluster_field, BRANCH_KEY};
 use pm_infra::ctx::Ctx;
-use pm_infra::harness::delegate_env::harness_profile;
+use pm_infra::harness::child_env::harness_profile;
 use pm_infra::doc_affected::{pages_for_work, work_touches};
 use pm_infra::doc_page_store::{load_pages, module_docs};
 use pm_infra::freshness_lint::DocCtx;
@@ -382,6 +382,17 @@ pub(crate) fn is_target(text: &str) -> bool {
 
 pub(crate) fn interrupt_guard() -> Result<InterruptGuard, PmError> {
     Ok(InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?)
+}
+
+/// Ctrl+C 를 받으며 `body` 를 돌린다. 받았으면 어느 갈래로 끝나든(오류면 그 글을 쓰고) 130 이다.
+pub(crate) fn interruptible(ctx: &Ctx, body: impl FnOnce(&InterruptGuard) -> Result<Exit, PmError>) -> Result<Exit, PmError> {
+    let guard = interrupt_guard()?;
+    let result = body(&guard);
+    if !guard.interrupted() {
+        return result;
+    }
+    pm_infra::exit_report::report(ctx.out, &result);
+    Ok(Exit::Interrupted)
 }
 
 /// 세션을 여는 명령(모르면 None). 사용자가 띄운 세션은 닫혔을 때만 준다. 도는 것을 한 번 더 열면 대화의 복사본이 생긴다.

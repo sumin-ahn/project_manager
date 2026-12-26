@@ -8,9 +8,10 @@ use crate::cli::{flag, value};
 use clap::error::ErrorKind;
 use clap::{Arg, ArgMatches, Command};
 use pm_core::conf_schema::TIERED_ROLES;
-use pm_core::delegate_run_rules::{RUN_HARNESSES, RUN_ROLES, TIER_CHOICES};
+use pm_core::delegate_model_rules::TIER_CHOICES;
+use pm_core::delegate_run_rules::{RUN_HARNESSES, RUN_ROLES};
 use pm_core::review::INTERNAL_REVIEW_ROLE;
-use pm_infra::delegate_records::is_valid_cluster_id;
+use pm_core::cluster_rules::is_valid_cluster_id;
 use pm_pycompat::pyfmt::py_strip;
 use std::path::PathBuf;
 

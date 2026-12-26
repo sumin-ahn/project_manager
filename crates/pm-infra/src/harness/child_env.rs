@@ -1,11 +1,9 @@
-//! 위임 자식 환경과 실행 예산 (Python `infra/harness/delegate_env.py` 의 정제·프로필·예산, `raw_output._gettempdir`).
+//! 하네스 자식 프로세스의 환경과 실행 예산.
 //!
 //! 자식 환경은 허용 목록(기본 7키 + Windows 13키 + `LC_` 접두 + 하네스 인증 키)으로만 세운다. 부모에 있는 키만 넣고 이름은 목록의
 //! 표기다. 임시 폴더 키가 하나도 없으면 Python `tempfile.gettempdir()` 와 같은 후보·쓰기 확인으로 첫 키를 채우고, 필수 키가 없으면
-//! 오류다. 값은 `OsString` 그대로 넘기고 오류 글에는 키 이름만 쓴다. OS 는 인자로 받는다.
-//!
-//! Python 판과 다르게 가는 곳: Windows 이름 비교는 ASCII 대소문자만 무시한다(D1), local.conf 를 못 읽으면 빈 설정으로 대신하지 않고
-//! 오류다(D3), 실행 예산 노브가 깨지면 안전 상한 식으로 대신하지 않고 오류다(D4).
+//! 오류다. 값은 `OsString` 그대로 넘기고 오류 글에는 키 이름만 쓴다. OS 는 인자로 받는다. Windows 이름 비교는 ASCII 대소문자만
+//! 무시한다(D1).
 
 use crate::env::Env;
 use crate::harness::watchdog::{
@@ -14,8 +12,9 @@ use crate::harness::watchdog::{
 };
 use crate::process::ChildEnv;
 use pm_core::delegate_errors::DelegateError;
-use pm_core::delegate_run_rules::{
-    DELEGATE_IDLE_TIMEOUT_KEY, DELEGATE_TIMEOUT_KEY, ENV_ALLOWLIST_BASE, ENV_ALLOWLIST_PREFIXES, ENV_ALLOWLIST_WINDOWS, HARNESS_AUTH_ENV,
+use pm_core::delegate_model_rules::{DELEGATE_IDLE_TIMEOUT_KEY, DELEGATE_TIMEOUT_KEY};
+use pm_core::child_env_rules::{
+    ENV_ALLOWLIST_BASE, ENV_ALLOWLIST_PREFIXES, ENV_ALLOWLIST_WINDOWS, HARNESS_AUTH_ENV,
     REQUIRED_CHILD_ENV_KEYS_POSIX, REQUIRED_CHILD_ENV_KEYS_WINDOWS, TEMP_ENV_KEYS_POSIX, TEMP_ENV_KEYS_WINDOWS,
 };
 use pm_core::exit::EngineError;
@@ -238,8 +237,27 @@ pub fn max_declared_execution_path_budget(home: &Home, env: &Env) -> Result<u64,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::delegate_fixture::{env_names, env_value, Fixture};
     use crate::harness::watchdog::{FIRST_EVENT_TIMEOUT_ENV, STALL_RETRIES_ENV};
+
+    /// 자식 환경의 키 이름(정렬).
+    fn env_names(env: &ChildEnv) -> Vec<String> {
+        let mut names: Vec<String> = env.iter().map(|(name, _)| name.to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    /// 자식 환경의 값 하나.
+    fn env_value(env: &ChildEnv, key: &str) -> Option<String> {
+        env.iter().find(|(name, _)| name == key).map(|(_, value)| value.to_string_lossy().into_owned())
+    }
+
+    /// 설정을 읽을 임시 홈.
+    fn home() -> (crate::tempdir::TempDir, Home) {
+        let dir = crate::tempdir::TempDir::new();
+        std::fs::create_dir_all(dir.path().join(".project_manager")).unwrap();
+        let home = crate::paths::home_at(dir.path(), None, None).unwrap();
+        (dir, home)
+    }
 
     fn env(pairs: &[(&str, &str)]) -> Env {
         Env::from_pairs(pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())))
@@ -445,61 +463,61 @@ mod tests {
     /// Python `test_harness_timeout_budget_counts_opencode_retry_windows` — 노브를 못 읽는 갈래는 D4.
     #[test]
     fn harness_timeout_budget_counts_opencode_retry_windows() {
-        let fixture = Fixture::new();
+        let (_dir, home) = home();
         let knobs = knobs("2", "90");
-        assert_eq!(harness_timeout_budget(&fixture.home, &knobs, "codex", 600).unwrap(), 610);
-        assert_eq!(harness_timeout_budget(&fixture.home, &knobs, "claude", 600).unwrap(), 610);
-        assert_eq!(harness_timeout_budget(&fixture.home, &knobs, "opencode", 600).unwrap(), 810);
-        assert_eq!(harness_timeout_budget(&fixture.home, &knobs, "opencode", 30).unwrap(), 40);
+        assert_eq!(harness_timeout_budget(&home, &knobs, "codex", 600).unwrap(), 610);
+        assert_eq!(harness_timeout_budget(&home, &knobs, "claude", 600).unwrap(), 610);
+        assert_eq!(harness_timeout_budget(&home, &knobs, "opencode", 600).unwrap(), 810);
+        assert_eq!(harness_timeout_budget(&home, &knobs, "opencode", 30).unwrap(), 40);
     }
 
     /// D4: 실행 예산 노브가 깨지면 안전 상한 식으로 대신하지 않고 오류다.
     #[test]
     fn budget_with_broken_knob_is_an_error() {
-        let fixture = Fixture::new();
+        let (_dir, home) = home();
         let broken = knobs("bogus", "90");
-        let error = harness_timeout_budget(&fixture.home, &broken, "opencode", 600).unwrap_err();
+        let error = harness_timeout_budget(&home, &broken, "opencode", 600).unwrap_err();
         assert_eq!(error.kind, "HarnessContractError");
-        assert!(max_declared_execution_path_budget(&fixture.home, &broken).is_err());
+        assert!(max_declared_execution_path_budget(&home, &broken).is_err());
         // 첫 이벤트 감시를 선언하지 않은 하네스는 노브를 읽지 않는다.
-        assert_eq!(harness_timeout_budget(&fixture.home, &broken, "codex", 600).unwrap(), 610);
+        assert_eq!(harness_timeout_budget(&home, &broken, "codex", 600).unwrap(), 610);
     }
 
     /// Python `test_max_declared_execution_path_budget_counts_both_attempts` 와 `test_declared_wall_backstops_stay_under_harness_bash_cap`
     /// 의 엔진 값.
     #[test]
     fn max_declared_execution_path_budget_counts_both_attempts() {
-        let fixture = Fixture::new();
+        let (_dir, home) = home();
         let knobs = knobs("2", "90");
-        assert_eq!(max_declared_execution_path_budget(&fixture.home, &knobs).unwrap(), 2 * (14400 + 2 * 90 + 3 * 10));
-        assert_eq!(max_declared_execution_path_budget(&fixture.home, &Env::from_pairs::<&str, &str>([])).unwrap(), 29220);
-        let codex = harness_timeout_budget(&fixture.home, &knobs, "codex", 3600).unwrap();
-        let opencode = harness_timeout_budget(&fixture.home, &knobs, "opencode", 14400).unwrap();
+        assert_eq!(max_declared_execution_path_budget(&home, &knobs).unwrap(), 2 * (14400 + 2 * 90 + 3 * 10));
+        assert_eq!(max_declared_execution_path_budget(&home, &Env::from_pairs::<&str, &str>([])).unwrap(), 29220);
+        let codex = harness_timeout_budget(&home, &knobs, "codex", 3600).unwrap();
+        let opencode = harness_timeout_budget(&home, &knobs, "opencode", 14400).unwrap();
         assert_eq!(codex + opencode, 18220);
     }
 
     /// Python `test_profile_table_covers_every_declared_harness` 의 모르는 하네스 단언과 `test_delegate_legacy_flat_conf_keys_still_honoured`.
     #[test]
     fn unknown_harness_profile_and_legacy_flat_keys() {
-        let fixture = Fixture::new();
-        assert_eq!(harness_profile(&fixture.home, "nope", Some(&[])).unwrap().progress_signal, "none");
+        let (_dir, home) = home();
+        assert_eq!(harness_profile(&home, "nope", Some(&[])).unwrap().progress_signal, "none");
         let conf = [("delegate.timeout".to_string(), "1234".to_string()), ("delegate.idle_timeout".to_string(), "88".to_string())];
-        let profile = harness_profile(&fixture.home, "codex", Some(&conf)).unwrap();
+        let profile = harness_profile(&home, "codex", Some(&conf)).unwrap();
         assert_eq!((profile.wall_timeout, profile.idle_timeout), (1234.0, 88.0));
         // conf 를 주지 않으면 그 홈의 local.conf 를 읽는다.
-        fixture.write_conf("harness.codex.wall_timeout = 77\n");
-        assert_eq!(harness_profile(&fixture.home, "codex", None).unwrap().wall_timeout, 77.0);
+        std::fs::write(&home.local_conf, "harness.codex.wall_timeout = 77\n").unwrap();
+        assert_eq!(harness_profile(&home, "codex", None).unwrap().wall_timeout, 77.0);
     }
 
     /// D3: local.conf 를 읽지 못하면(폴더, UTF-8 아님) 빈 설정으로 대신하지 않고 오류다.
     #[test]
     fn unreadable_local_conf_is_an_error() {
-        let fixture = Fixture::new();
-        std::fs::write(&fixture.home.local_conf, b"harness.codex.wall_timeout = \xff\n").unwrap();
-        assert!(harness_profile(&fixture.home, "codex", None).is_err());
-        std::fs::remove_file(&fixture.home.local_conf).unwrap();
-        std::fs::create_dir(&fixture.home.local_conf).unwrap();
-        assert!(harness_profile(&fixture.home, "codex", None).is_err());
-        assert!(harness_timeout_budget(&fixture.home, &Env::from_pairs::<&str, &str>([]), "codex", 600).is_err());
+        let (_dir, home) = home();
+        std::fs::write(&home.local_conf, b"harness.codex.wall_timeout = \xff\n").unwrap();
+        assert!(harness_profile(&home, "codex", None).is_err());
+        std::fs::remove_file(&home.local_conf).unwrap();
+        std::fs::create_dir(&home.local_conf).unwrap();
+        assert!(harness_profile(&home, "codex", None).is_err());
+        assert!(harness_timeout_budget(&home, &Env::from_pairs::<&str, &str>([]), "codex", 600).is_err());
     }
 }

@@ -178,7 +178,7 @@ mod tests {
             "[맞춤] 하네스 설정이 바뀌었다 (.claude/settings.json). 하네스 세션을 다시 시작한다 (Codex 는 /hooks 에서 다시 신뢰)"
         );
         assert_eq!(
-            harness_line(&changed(&[".codex/hooks.json", ".agents/skills/a/SKILL.md", ".opencode/x", ".claude/agents/d.md", ".claude/agents/e.md"])).unwrap(),
+            harness_line(&changed(&[".codex/hooks.json", ".agents/skills/a/SKILL.md", ".opencode/x", ".claude/skills/d/SKILL.md", ".claude/skills/e/SKILL.md"])).unwrap(),
             "[맞춤] 하네스 설정이 바뀌었다 (.codex/hooks.json, .agents/skills/a/SKILL.md, .opencode/x 외 2개). 하네스 세션을 다시 시작한다 (Codex 는 /hooks 에서 다시 신뢰)"
         );
         assert_eq!(

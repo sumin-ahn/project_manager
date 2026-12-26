@@ -1080,49 +1080,6 @@ mod tests {
         assert!(loop_error.message().contains("실경로 해소 실패"), "{loop_error}");
     }
 
-    /// YAML 값과 JSON 값이 같은 Python 값인가(카드 머리말 ↔ 역할 설정).
-    fn same_value(card: &pm_pycompat::pyyaml::Value, fragment: &JValue) -> bool {
-        use pm_pycompat::pyyaml::Value;
-        match (card, fragment) {
-            (Value::Str(a), JValue::Str(b)) => a == b,
-            (Value::Bool(a), JValue::Bool(b)) => a == b,
-            (Value::Null, JValue::Null) => true,
-            (Value::Map(pairs), JValue::Obj(entries)) => {
-                pairs.len() == entries.len()
-                    && pairs.iter().all(|(key, value)| match key {
-                        Value::Str(key) => entries.iter().any(|(name, item)| name == key && same_value(value, item)),
-                        _ => false,
-                    })
-            }
-            _ => false,
-        }
-    }
-
-    /// 역할 설정의 권한 == 출하 opencode 카드 머리말 권한(카드의 모든 키), webfetch 는 deny 로 고정(Python
-    /// `test_opencode_runtime_role_fragment_matches_shipped_card_permission`, 역할 넷).
-    #[test]
-    fn role_config_matches_shipped_cards() {
-        use pm_pycompat::pyyaml::{safe_load, Value};
-        let agents = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates/opencode/.opencode/agents");
-        for (role, agent) in OPENCODE_AGENT {
-            let fragment = loads(&opencode_runtime_role_config(role).unwrap()).unwrap();
-            let permission = fragment.get("agent").and_then(|agents| agents.get(agent)).and_then(|entry| entry.get("permission")).unwrap();
-            assert_eq!(permission.get("webfetch").and_then(JValue::as_str), Some("deny"), "{role}");
-            let text = std::fs::read_to_string(agents.join(format!("{role}.md"))).unwrap();
-            let body = text.strip_prefix("---\n").expect("머리말");
-            let end = body.find("\n---\n").expect("머리말 끝");
-            let Value::Map(front) = safe_load(&body[..end]).unwrap() else { panic!("{role}: 머리말이 매핑이 아니다") };
-            let Some((_, Value::Map(card))) = front.iter().find(|(key, _)| *key == Value::Str("permission".into())) else {
-                panic!("{role}: 카드에 permission 이 없다")
-            };
-            for (key, value) in card {
-                let Value::Str(key) = key else { panic!("{role}: 글 아닌 권한 키") };
-                let item = permission.get(key).unwrap_or_else(|| panic!("{role}: 카드에만 있는 권한 키 {key}"));
-                assert!(same_value(value, item), "{role}.{key}: fragment={item:?} card={value:?}");
-            }
-        }
-    }
-
     /// 모델 원천 표 = 지원 하네스(같은 차례), codex 는 카탈로그 조회다(Python
     /// `test_every_supported_harness_is_declared_in_the_model_source_table`, `test_the_codex_source_is_a_catalog_query_not_a_config_read`).
     #[test]

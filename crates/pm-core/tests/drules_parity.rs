@@ -8,7 +8,7 @@
 use pm_core::round_rules::Round;
 use pm_core::verify_rules::{parse, Layer, Resolved};
 use pm_core::{
-    cluster_rules, conf_schema, delegate_channel_rules as channel, delegate_errors::DelegateError, delegate_prompt_rules as prompt,
+    cluster_rules, conf_schema, delegate_errors::DelegateError, delegate_prompt_rules as prompt,
     delegate_rounds as rounds, delegate_run_rules as run, delegate_scope_rules as scope, finish_rules as finish, identity_args,
     review_diff_rules,
 };
@@ -16,7 +16,7 @@ use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use pm_pycompat::pyyaml::{safe_load, Value};
 
 const FIXTURE: &str = include_str!("fixtures/drules_cases.hex");
-const BUNDLES: [&str; 12] = ["const", "cluster", "conf", "channel", "prompt", "rounds", "run", "scope", "finish", "diff", "identity", "fuzz"];
+const BUNDLES: [&str; 11] = ["const", "cluster", "conf", "prompt", "rounds", "run", "scope", "finish", "diff", "identity", "fuzz"];
 /// 묶음 예산 거절 줄의 고정 인자(생성기와 같다).
 const REFUSAL_CLUSTER: &str = "C-x";
 const REFUSAL_TICKET: &str = "T-1";
@@ -143,18 +143,13 @@ fn constant(name: &str) -> Option<JValue> {
         "conf_schema::PROGRESS_SIGNAL_PLAINTEXT" => text(conf_schema::PROGRESS_SIGNAL_PLAINTEXT),
         "conf_schema::PROGRESS_SIGNAL_NONE" => text(conf_schema::PROGRESS_SIGNAL_NONE),
         "conf_schema::PROGRESS_SIGNAL_KINDS" => Some(strings(&conf_schema::PROGRESS_SIGNAL_KINDS)),
-        "delegate_channel_rules::HARD_TIER_AGENT_NAME" => text(channel::HARD_TIER_AGENT_NAME),
-        "delegate_channel_rules::WORKTREE_PLACEHOLDER" => text(channel::WORKTREE_PLACEHOLDER),
-        "delegate_channel_rules::TICKET_PLACEHOLDER" => text(channel::TICKET_PLACEHOLDER),
-        "delegate_channel_rules::CLUSTER_PLACEHOLDER" => text(channel::CLUSTER_PLACEHOLDER),
-        "delegate_channel_rules::CODEX_PROMPT_DIR" => Some(JValue::Obj(vec![("path".into(), s(channel::CODEX_PROMPT_DIR))])),
-        "delegate_prompt_rules::pm_review_fix_scope_notice()" => Some(s(prompt::pm_review_fix_scope_notice())),
+        "delegate_prompt_rules::pm_review_fix_scope_notice()" => Some(s(pm_core::review_contract::pm_review_fix_scope_notice())),
         "delegate_prompt_rules::ROLE_IDENTITIES" => Some(pairs(&prompt::ROLE_IDENTITIES)),
         "delegate_rounds::ABANDON_ASSUME_DEAD_FLAG" => text(rounds::ABANDON_ASSUME_DEAD_FLAG),
         "delegate_rounds::ABANDON_SUPERSEDED_BY_FLAG" => text(rounds::ABANDON_SUPERSEDED_BY_FLAG),
         "delegate_rounds::ABANDON_DISCARD_REASON_FLAG" => text(rounds::ABANDON_DISCARD_REASON_FLAG),
         "delegate_rounds::CLUSTER_BUDGET_ROLE_SEQUENCE" => Some(pairs(&rounds::CLUSTER_BUDGET_ROLE_SEQUENCE)),
-        "delegate_run_rules::TIER_CHOICES" => Some(strings(&TIER_CHOICES)),
+        "delegate_run_rules::TIER_CHOICES" => Some(strings(&pm_core::delegate_model_rules::TIER_CHOICES)),
         "delegate_run_rules::WRITE_ROLES" => Some(strings(&WRITE_ROLES)),
         "delegate_run_rules::READ_ROLES" => Some(strings(&READ_ROLES)),
         "delegate_run_rules::RESUME_MUTATING_ROLES" => Some(strings(&RESUME_MUTATING_ROLES)),
@@ -197,14 +192,6 @@ fn call(name: &str, args: &Args) -> Option<JValue> {
             Ok(resolved) => pairs(&resolved),
             Err(error) => raised(conf_schema::PlatformCommandsError::TYPE_NAME, error),
         },
-        "delegate_channel_rules::mapping_is_unset" => JValue::Bool(channel::mapping_is_unset(args.text(0), args.text(1), &list_pairs(args.at(2)))),
-        "delegate_channel_rules::frontmatter_model_value" => opt_s(channel::frontmatter_model_value(args.text(0))),
-        "delegate_channel_rules::frontmatter_model_scalar" => match channel::frontmatter_model_scalar(args.text(0)) {
-            Ok(text) => s(text),
-            Err(channel::ModelScalarError::Yaml(error)) => JValue::Obj(vec![("raise".into(), s(error.kind)), ("yaml".into(), JValue::Bool(true))]),
-            Err(error) => raised(error.type_name(), error),
-        },
-        "delegate_channel_rules::is_unrendered_model_token" => JValue::Bool(channel::is_unrendered_model_token(args.text(0))),
         "delegate_prompt_rules::prohibition" => s(prompt::prohibition(&args.texts(0))),
         "delegate_prompt_rules::developer_verification_note" => {
             let resolved = match args.at(0) {
@@ -381,11 +368,6 @@ fn cluster_rows_match_python() {
 #[test]
 fn conf_rows_match_python() {
     assert_bundle("conf");
-}
-
-#[test]
-fn channel_rows_match_python() {
-    assert_bundle("channel");
 }
 
 #[test]

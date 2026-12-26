@@ -142,7 +142,7 @@ additional_reviewer.harness=opencode\nadditional_reviewer.model=ollama/glm-5.2:c
     }
 
     /// 홈과 local.conf, 가짜 `opencode`(목록 조회만 받고 `rc` 로 끝난다. Unix `sh`, Windows `.cmd`). 자식 PATH 는 Unix 는 가짜 폴더와 시스템
-    /// 폴더뿐, Windows 는 이 프로세스 환경(필수 키 포함)에 가짜 폴더를 PATH 앞에 둔다(`tests/render_process.rs` 와 같은 방식). 실제 자식
+    /// 폴더뿐, Windows 는 이 프로세스 환경(필수 키 포함)에 가짜 폴더를 PATH 앞에 둔다. 실제 자식
     /// 프로세스라 시계도 실제 시계다(가짜 시계는 부하에서 기다림 반복만으로 시간 초과에 닿는다).
     fn prune_home(conf: &str, rc: i32) -> PruneHome {
         let dir = TempDir::new();

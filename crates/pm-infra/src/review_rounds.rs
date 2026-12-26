@@ -13,7 +13,8 @@ use crate::fs::{exclusive_file_lock, is_absent, read_text, replace_via_temp, FsE
 use crate::paths::{display, local_owner_root};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
-use pm_core::reviewer_budget::{python_type_name, Convergence};
+use pm_core::hook_rules::python_type_name;
+use pm_core::reviewer_budget::Convergence;
 use pm_pycompat::pyfmt::{py_repr_str, py_strip};
 use pm_pycompat::pyjson::{dumps, loads, py_repr_value, py_truthy, JValue, JsonErrorKind, JsonLayout};
 use std::path::{Path, PathBuf};

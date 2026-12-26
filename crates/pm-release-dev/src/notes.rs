@@ -40,7 +40,7 @@ pub fn with_section(changelog: &str, version: &str, today: &str) -> Result<Strin
     match (section(changelog, version).is_some(), written) {
         (true, false) => Ok(changelog.to_string()),
         (true, true) => Err(format!("CHANGELOG.md 에 {version} 의 절이 있는데 `[Unreleased]` 에도 글이 있다. 그 글을 {version} 의 절로 옮긴다")),
-        (false, false) => Err(format!("CHANGELOG.md 의 `[Unreleased]` 가 비었다. 채택자에게 알릴 것을 그 아래에 쓴다. 재료는 PM 홈에서 `pm delegate changelog material --since <앞 판>`")),
+        (false, false) => Err(format!("CHANGELOG.md 의 `[Unreleased]` 가 비었다. 채택자에게 알릴 것을 그 아래에 쓴다. 재료는 PM 홈에서 `pm log material --since <앞 판>`")),
         (false, true) => {
             let newline = if changelog.contains("\r\n") { "\r\n" } else { "\n" };
             let at = changelog.find(UNRELEASED).expect("방금 찾은 머리") + UNRELEASED.len();

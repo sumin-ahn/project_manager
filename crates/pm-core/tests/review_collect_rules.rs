@@ -126,7 +126,7 @@ fn pending_guidance_names_the_unjudged_ordinal() {
     let spec = format!("{DESIGN_DONE}{}", disposition(2, &[("F-002", "rejected")]));
     let Err(error) = render_round_form("developer", &spec, "2026-12-15", None, &rounds, None) else { panic!("빈 양식을 냈다") };
     let message = format!("{error:?}");
-    assert!(message.contains("[pending]") && message.contains("--ordinal 1") && message.contains("--reviewer-role code-reviewer"), "{message}");
+    assert!(message.contains("[pending]") && message.contains("--ordinal 1"), "{message}");
     assert!(!message.contains("--ordinal 2"), "{message}");
     let latest = render_pm_review_disposition_template(&spec, &rounds, Some(2), Some(INTERNAL_REVIEW_ROLE)).unwrap_err().message().to_string();
     assert!(latest.contains("미판정 finding이 없습니다"), "{latest}");

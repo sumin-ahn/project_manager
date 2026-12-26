@@ -41,7 +41,7 @@ use pm_infra::delegate_scope_audit::{
     begin_scope_audit, claimed_touch_overlaps, format_touch_overlap_warning, overlap_touch_paths, report_scope_audit,
 };
 use pm_infra::harness::contract::{perm_kind, ListingCtx, ModelListings};
-use pm_infra::harness::delegate_env::harness_timeout_budget;
+use pm_infra::harness::child_env::harness_timeout_budget;
 use pm_infra::harness::delegate_run::{RealLaunchers, Runtime};
 use pm_infra::harness::delegate_transport::{
     apply_workspace_git_dirs, build_target_argv, predict_read_tmp_paths, retarget_exec_root_preamble,

@@ -10,14 +10,13 @@
 use crate::assign_plan::slot_error;
 use crate::board_regression::{changed_text, retry_commands};
 use crate::board_ticket::{complete_edit, complete_problems, review_completion_of, review_resolution_input, round_completion_problems};
-use crate::delegate_review::rounds_resolve;
+use crate::board_review::resolve;
 use crate::log::body_problem;
 use crate::session_assign::assign_lessons;
 use crate::session_cmd::{confirmed, end_forks, problem_text, stop, watch_ci_of};
 use pm_core::cluster_rules::cluster_name_of;
 use pm_core::completion_rules::{dod_open_items, dropped_items, DOD_VALUE_FORMS};
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::identity_args::{Identity, IdentityKind};
 use pm_core::log_entries::build_log_entry;
 use pm_core::regression_rules::{short, Verdict};
 use pm_core::review_state::{implementation_review, PM_DIRECT_TIER};
@@ -604,7 +603,7 @@ impl<'a> Closer<'a> {
 
     // ── 단계 ────────────────────────────────────────────────────────
 
-    /// 남은 리뷰 지적이 있는 멤버가 있으면 `rounds resolve` 를 한 번 부른다. 끊기면 거짓이다.
+    /// 남은 리뷰 지적이 있는 멤버가 있으면 `pm board review resolve` 와 같은 일을 한 번 한다. 끊기면 거짓이다.
     fn step_resolve(&self) -> Result<bool, PmError> {
         let mut pending = false;
         for ticket in &self.live {
@@ -617,13 +616,11 @@ impl<'a> Closer<'a> {
             return Ok(true);
         }
         let CloseRequest { cluster, task, .. } = self.request;
-        let argv = format!("rounds resolve --cluster {cluster} --pm-verified --task {task}");
         self.line("처분: 남은 리뷰 지적의 확인을 적는다");
         let (stdout, stderr) = (Captured::default(), Captured::default());
         let captured = Out::new(stdout.sink(), stderr.sink());
         let inner = Ctx { home: self.ctx.home.clone(), cwd: &self.ctx.home.root, env: self.ctx.env, git: self.ctx.git, out: &captured, clock: self.ctx.clock };
-        let identity = Identity { kind: IdentityKind::None, repo: None, slot: None, task: Some(task.to_string()) };
-        let result = rounds_resolve(&inner, cluster, Some(&identity), self.interrupted);
+        let result = resolve(&inner, cluster, task, self.interrupted);
         captured.finish()?;
         self.ctx.git.forget_remembered();
         let mut stderr_text = stderr.text();
@@ -640,7 +637,7 @@ impl<'a> Closer<'a> {
             Err(PmError::Reject(_)) => Exit::Rejected.code(),
             Err(error @ PmError::Engine(_)) => return Err(error),
         };
-        Err(stop(format!("리뷰 지적의 처분이 실패했다 (rc={code}, `pm delegate {argv}`). 위의 까닭을 푼 뒤 같은 명령을 다시 부른다")))
+        Err(stop(format!("리뷰 지적의 처분이 실패했다 (rc={code}, `pm board review resolve --cluster {cluster} --task {task}`). 위의 까닭을 푼 뒤 같은 명령을 다시 부른다")))
     }
 
     /// 받기, 재배치, 시험, 올리기를 원격이 받아들일 때까지. 통합 브랜치에 든 커밋을 돌려준다. 끊기면 None 이다.

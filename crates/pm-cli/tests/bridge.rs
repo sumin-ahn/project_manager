@@ -533,7 +533,7 @@ fn edited_configs() {
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     let after = home.read(".claude/settings.json");
     assert!(after.contains("\"Bash(pm board *)\"") && !after.contains("tools/board.py"), "{after}");
-    for name in ["ctx", "git-check", "delegate-channel"] {
+    for name in ["ctx", "git-check"] {
         assert!(after.contains(&format!("--home \\\"${{CLAUDE_PROJECT_DIR}}\\\" hook claude {name}\"")), "{name}");
     }
     assert!(after.contains("\"pm hook claude statusline\""), "{after}");

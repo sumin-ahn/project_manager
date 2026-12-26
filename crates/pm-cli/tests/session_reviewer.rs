@@ -726,7 +726,7 @@ fn a_second_review_of_a_cluster_stays_apart() {
     lab.submit_review(&reviewer);
     two.assign(OTHER_PM, OTHER_CLUSTER, "환율을 본다");
     lab.shell(&reviewer, "pm session inbox").ok();
-    let form = lab.shell(PM_SESSION, "pm delegate review disposition-template --ticket T-0001").ok();
+    let form = lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok();
     decide(lab, "T-0001", &form);
     let developer = lab.records().named(TASK, "developer").unwrap().session.clone();
     lab.shell(PM_SESSION, "pm session assign developer T-0001 '고친다'").ok();

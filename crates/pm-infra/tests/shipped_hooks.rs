@@ -116,7 +116,6 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
                     let mapped: &[&str] = match name.as_str() {
                         "ctx" => &["ctx-guard", "principle-recall"],
                         "git-check" => &["git-check"],
-                        "delegate-channel" => &["delegate-channel"],
                         "stop" => &["mail-wait"],
                         _ => &[],
                     };
@@ -135,7 +134,6 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
             for feature in CODEX_FEATURES.iter().filter(|feature| events.contains(feature.event)) {
                 rows.insert(
                     match feature.id {
-                        "delegate-channel" | "delegate-channel-subagent" => "delegate-channel",
                         "principle-recall-userpromptsubmit" | "principle-recall-reset" => "principle-recall",
                         "git-check" | "git-grant-userpromptsubmit" => "git-check",
                         "ctx-warn-userpromptsubmit"
@@ -184,10 +182,6 @@ fn declared() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
     let mut table = BTreeMap::new();
     for row in ["ctx-guard", "principle-recall", "git-check"] {
         table.insert(row, REGISTERED_HARNESSES.into_iter().collect::<BTreeSet<_>>());
-    }
-    // 의도: agy 에는 위임 통로와 역할 카드를 싣지 않는다.
-    for row in ["delegate-channel", "architect", "code-reviewer", "developer", "developer-hard", "researcher"] {
-        table.insert(row, ["claude", "codex", "opencode"].into());
     }
     // 의도: orchestrator 가 PM 세션을 띄우는 카드는 opencode 에서만 동작한다.
     table.insert("pm", ["opencode"].into());
@@ -247,7 +241,7 @@ fn shipped_hook_configs_call_the_home_binary() {
         }
     }
 
-    // ── Claude: 명령 글자 그대로, 가드 두 항목만 onFailure block, 상태줄, 이벤트는 셋 ──
+    // ── Claude: 명령 글자 그대로, 가드 한 항목만 onFailure block, 상태줄, 이벤트는 셋 ──
     let found: Vec<(String, Option<String>, String, Option<String>)> = entries(&claude)
         .into_iter()
         .map(|(event, matcher, item)| {
@@ -255,13 +249,11 @@ fn shipped_hook_configs_call_the_home_binary() {
         })
         .collect();
     let command = |name: &str| format!("{CLAUDE_COMMAND_HEAD}{name}");
-    let block = Some("block".to_string());
     assert_eq!(
         found,
         [
             ("PreToolUse".into(), Some("*".into()), command("ctx"), None),
-            ("PreToolUse".into(), Some("Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent|Task|SendMessage".into()), command("git-check"), block.clone()),
-            ("PreToolUse".into(), Some("Agent".into()), command("delegate-channel"), block),
+            ("PreToolUse".into(), Some("Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent|Task|SendMessage".into()), command("git-check"), Some("block".into())),
             ("UserPromptSubmit".into(), None, command("ctx"), None),
             ("UserPromptSubmit".into(), None, command("git-check"), None),
             ("Stop".into(), None, command("stop"), None),
@@ -274,15 +266,15 @@ fn shipped_hook_configs_call_the_home_binary() {
         assert!(!comment.contains(retired), "_comment: {retired}");
     }
 
-    // ── Codex: 이벤트 여섯이 R7-07 상수와 같고, 이벤트마다 묶음 하나·항목 하나, 명령 글이 틀과 같다 ──
+    // ── Codex: 이벤트 다섯이 R7-07 상수와 같고, 이벤트마다 묶음 하나·항목 하나, 명령 글이 틀과 같다 ──
     assert_eq!(keys(codex.get("hooks").unwrap()), CODEX_ENTRYPOINT_EVENTS);
     let description = codex.get("description").and_then(JValue::as_str).unwrap();
     assert!(description.starts_with("Every hook event runs this PC's pm from PATH as `pm hook codex` followed by the event name; pm takes the home as the nearest folder holding .project_manager/install.json from the session folder up"), "{description}");
-    assert!(description.ends_with("Execpolicy remains argv-only and cannot enforce spawn metadata."), "뒤 세 문장은 그대로");
+    assert!(description.ends_with("Compaction hooks create a deduplicated checkpoint skeleton and re-inject the engine-owned PM snapshot without blocking compaction."), "{description}");
     for event in CODEX_ENTRYPOINT_EVENTS {
         let groups = groups(&codex, event);
         assert_eq!(groups.len(), 1, "{event}");
-        let matcher = if event == "PreToolUse" { "^(Bash|apply_patch|.*spawn_agent)$" } else { ".*" };
+        let matcher = if event == "PreToolUse" { "^(Bash|apply_patch)$" } else { ".*" };
         assert_eq!(groups[0].get("matcher").and_then(JValue::as_str), Some(matcher), "{event}");
         let Some(JValue::Arr(items)) = groups[0].get("hooks") else { panic!("{event}") };
         assert_eq!(items.len(), 1);
@@ -334,7 +326,7 @@ fn shipped_hook_configs_call_the_home_binary() {
 
     // 시간 층: 진입 예산(R7-07) < 하네스 훅 상한.
     assert!((HOOK_BUDGET_SECS as i128) < HOOK_TIMEOUT_SECS);
-    // 등록 기능마다 진입 이벤트가 있다. 복사한 스키마 자료가 진입 이벤트 여섯을 덮는다.
+    // 등록 기능마다 진입 이벤트가 있다. 복사한 스키마 자료가 진입 이벤트 다섯을 덮는다.
     for feature in CODEX_FEATURES {
         assert!(CODEX_ENTRYPOINT_EVENTS.contains(&feature.event), "{}", feature.id);
     }
@@ -358,11 +350,11 @@ fn shipped_hook_configs_call_the_home_binary() {
     assert!(rows.iter().all(|row| row.verdict == FEATURE_SAME));
     let pre_tool = rows.iter().find(|row| row.name == "hooks.PreToolUse").unwrap();
     let units = pre_tool.project.as_ref().and_then(JValue::as_str).unwrap();
-    for unit in ["*:pm hook claude ctx", "Agent:pm hook claude delegate-channel"] {
+    for unit in ["*:pm hook claude ctx", "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent|Task|SendMessage:pm hook claude git-check"] {
         assert!(units.split(", ").any(|item| item == unit), "{unit}: {units}");
     }
     let settings_text = file(CLAUDE_SETTINGS).unwrap().text().unwrap();
-    let narrowed = loads(&settings_text.replacen("\"matcher\": \"Agent\"", "\"matcher\": \"Agent2\"", 1)).unwrap();
+    let narrowed = loads(&settings_text.replacen("\"matcher\": \"*\"", "\"matcher\": \"Bash\"", 1)).unwrap();
     let rows = feature_rows(".claude/settings.json", &narrowed, &claude).unwrap();
     assert_eq!(rows.iter().filter(|row| row.verdict != FEATURE_SAME).map(|row| row.name.as_str()).collect::<Vec<_>>(), ["hooks.PreToolUse"]);
     let rows = feature_rows(".codex/hooks.json", &codex, &codex).unwrap();
@@ -375,7 +367,7 @@ fn shipped_hook_configs_call_the_home_binary() {
         REGISTERED_HARNESSES.iter().map(|harness| (*harness, harness_features(harness, keys).unwrap())).collect()
     };
     assert_eq!(violations(&actual(&shipped_keys)), Vec::<String>::new());
-    for removed in ["templates/codex/.codex/agents/researcher.toml", "templates/opencode/.opencode/plugins/pm.js"] {
+    for removed in ["templates/opencode/.opencode/agents/pm.md", "templates/opencode/.opencode/plugins/pm.js"] {
         assert!(shipped_keys.contains(removed), "{removed}");
         let mut keys = shipped_keys.clone();
         keys.remove(removed);
@@ -397,7 +389,7 @@ fn shipped_settings_hold_no_home_binary_or_entry_script() {
                 || key.strip_prefix(OPENCODE_PLUGINS).is_some_and(|name| name.ends_with(".js") && !name.contains('/'))
         })
         .collect();
-    assert_eq!(keys.len(), 9, "{keys:?}");
+    assert_eq!(keys.len(), 7, "{keys:?}");
     for key in &keys {
         // 역사선 꼴(`.project_manager\bin`)도 같은 자리로 읽는다.
         let text = file(key).unwrap().text().unwrap().replace('\\', "/");
@@ -424,7 +416,7 @@ fn quoted_after<'a>(text: &'a str, head: &str) -> Vec<&'a str> {
 #[test]
 fn opencode_plugin_only_calls_pm() {
     let found: BTreeSet<String> = files().map(|file| file.key.to_string()).filter(|key| key.starts_with(OPENCODE_LIB) || key.starts_with(OPENCODE_PLUGINS)).collect();
-    let expected = [format!("{OPENCODE_LIB}delegate-channel-core.cjs"), format!("{OPENCODE_LIB}pm-hook.cjs"), format!("{OPENCODE_PLUGINS}delegate-channel.js"), format!("{OPENCODE_PLUGINS}pm.js")];
+    let expected = [format!("{OPENCODE_LIB}pm-hook.cjs"), format!("{OPENCODE_PLUGINS}pm.js")];
     assert_eq!(found, expected.into_iter().collect());
     let core = file(&format!("{OPENCODE_LIB}pm-hook.cjs")).unwrap().text().unwrap();
     let entry = file(&format!("{OPENCODE_PLUGINS}pm.js")).unwrap().text().unwrap();

@@ -152,7 +152,7 @@ fn a_required_design_is_written_and_reviewed_before_the_work() {
     assert!(lab.row("code-reviewer").work.is_empty());
 
     // 받아들인 지적이 있으면 설계를 다시 낸다.
-    let form = lab.shell(PM_SESSION, "pm delegate review disposition-template --ticket T-0001").ok();
+    let form = lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok();
     decide(&lab, "T-0001", &form);
     refused(&lab, "pm session assign developer T-0001 '글'", &["T-0001 의 리뷰(02-code-reviewer.md)에서 받아들인 설계 지적이 남아 있다. 설계를 다시 맡긴다: `pm session assign architect T-0001 '<글>'`"]);
     lab.shell(PM_SESSION, "pm session assign architect T-0001 '고친다'").ok();
@@ -184,7 +184,7 @@ fn an_accepted_design_finding_reopens_the_design() {
     let text = std::fs::read_to_string(&path).unwrap().replace("\"design_change\": false", "\"design_change\": true");
     lab.edit(&reviewer, &path, &text).ok();
     lab.submit_review(&reviewer);
-    let form = lab.shell(PM_SESSION, "pm delegate review disposition-template --ticket T-0001").ok();
+    let form = lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok();
     decide(&lab, "T-0001", &form);
     refused(&lab, "pm session assign developer T-0001 '글'", &["받아들인 설계 지적이 남아 있다"]);
     let out = lab.shell(PM_SESSION, "pm session assign developer T-0001 --design '설계를 고친다'").ok();

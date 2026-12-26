@@ -7,7 +7,8 @@
 //! 자유 문자열 명령의 갈래(C5).
 
 use crate::env::Env;
-use crate::harness::delegate_run::{py_format_g, Runtime};
+use crate::harness::delegate_run::Runtime;
+use crate::install_fill::py_format_g;
 use crate::harness::watchdog::{
     first_event_timeout_default, format_partial_output, harness_cap_advisory as watchdog_cap_advisory, idle_timeout_for_signal,
     resolve_harness_profile, run_with_first_event_watchdog, stall_retries_default, watchdog_execution_budget, CapAdvisoryText, TimeoutAxis,
@@ -304,7 +305,7 @@ pub fn run_reviewer(
 mod tests {
     use super::*;
     use crate::harness::delegate_fixture::{with_runtime, FakeLaunchers, Fixture, Script};
-    use crate::harness::watchdog::{harness_cap_required_budget, FIRST_EVENT_TIMEOUT_ENV, STALL_RETRIES_ENV};
+use crate::harness::watchdog::{harness_cap_required_budget, FIRST_EVENT_TIMEOUT_ENV, STALL_RETRIES_ENV};
     use crate::process::InterruptGuard;
     use crate::reviewer_target::resolve_reviewer_target;
     use pm_core::conf_schema::{PROGRESS_SIGNAL_NONE, PROGRESS_SIGNAL_PLAINTEXT};

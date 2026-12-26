@@ -50,7 +50,7 @@ fn nothing_is_written_with_a_reason() {
     let lab = Lab::new("reasons", "\n");
     lab.state("gh.rc", "1");
     let (code, _, err) = lab.run(&["prepare", V]);
-    assert!(code == 1 && err.contains("gh auth login") && err.contains("`[Unreleased]` 가 비었다") && err.contains("changelog material"), "{err}");
+    assert!(code == 1 && err.contains("gh auth login") && err.contains("`[Unreleased]` 가 비었다") && err.contains("pm log material"), "{err}");
     lab.state("gh.rc", "0");
     lab.unreleased("- 첫 줄\n- T-1194 의 seam 을 delegate 로\n");
     lab.commit();

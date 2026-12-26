@@ -19,7 +19,8 @@ use crate::delegate_copy_store::{
     row_ordinal, row_text, same_lexical_path, secure_machine_dir, set_key, write_exclusive_file, CopyCwd, CopyError, DirHandle, COPY_FILE_MODE,
     COPY_INPUT_MODE, RUN_DIR_LABEL,
 };
-use crate::delegate_records::{cluster_run_relative_dir, is_valid_cluster_id, path_parts, row_ticket_relative_dir, ticket_run_relative_dir, valid_discard_reason, TICKET_COPY_ROLES};
+use pm_core::cluster_rules::is_valid_cluster_id;
+use crate::delegate_records::{cluster_run_relative_dir, path_parts, row_ticket_relative_dir, ticket_run_relative_dir, valid_discard_reason, TICKET_COPY_ROLES};
 use crate::fs::{board_lock, force_rmtree, read_bytes, utf8_error_message, FsError};
 use crate::paths::{display, resolve_lenient, tickets_dir};
 use crate::review_evidence::{architect_tests_from_rounds, delegate_verification};

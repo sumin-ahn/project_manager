@@ -147,7 +147,7 @@ fn prepare_developer_refuses_until_the_pm_judgment_is_written() {
         assert!(refused.contains("빈 양식을 만들 수 없습니다") && refused.contains(&format!("[{code}]")), "{code}: {refused}");
         if code == "pending" {
             assert!(refused.contains("disposition-template") && refused.contains("--ticket T-0001") && refused.contains("--ordinal 3"), "{refused}");
-            assert!(refused.contains("--reviewer-role code-reviewer"), "{refused}");
+            assert!(refused.contains("`pm board review disposition-template --ticket T-0001"), "{refused}");
         } else {
             assert!(refused.contains("현재 티켓을 정지") && refused.contains("사용자 결정"), "{refused}");
         }

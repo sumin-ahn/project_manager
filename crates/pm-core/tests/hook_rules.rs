@@ -170,7 +170,6 @@ fn failure_envelopes_stay_within_each_event_output_schema() {
         (PRE_TOOL_USE, "pre-tool-use"),
         (USER_PROMPT_SUBMIT, "user-prompt-submit"),
         ("PostToolUse", "post-tool-use"),
-        ("SubagentStart", "subagent-start"),
         (PRE_COMPACT, "pre-compact"),
         (POST_COMPACT, "post-compact"),
     ];
@@ -234,7 +233,7 @@ fn feature_by_id(id: &str) -> CodexFeature {
 fn pretooluse_features_all_route_by_tool_name_and_others_cover_every_input() {
     for feature in CODEX_FEATURES {
         assert_eq!(feature.event == PRE_TOOL_USE, feature.tool_pattern.is_some(), "{}", feature.id);
-        assert!(CODEX_ENTRYPOINT_EVENTS.contains(&feature.event) || feature.event == "SubagentStart", "{}", feature.id);
+        assert!(CODEX_ENTRYPOINT_EVENTS.contains(&feature.event), "{}", feature.id);
     }
     let ids: Vec<&str> = CODEX_FEATURES.iter().map(|feature| feature.id).collect();
     for id in ["ctx-warn-userpromptsubmit", "principle-recall-userpromptsubmit", "principle-recall-reset", "compaction-snapshot"] {
@@ -250,27 +249,18 @@ fn events_run_their_features_in_order() {
     // 이 이벤트는 기능이 없어도 훅 파일에 남는다. 파일을 바꾸면 사용자가 훅을 다시 신뢰해야 한다.
     assert!(ids(PRE_COMPACT).is_empty() && CODEX_ENTRYPOINT_EVENTS.contains(&PRE_COMPACT));
     assert_eq!(ids(POST_COMPACT), ["principle-recall-reset", "compaction-snapshot"]);
-    assert_eq!(ids("SubagentStart"), ["delegate-channel-subagent"]);
     assert_eq!(ids("PostToolUse"), ["session-seen"]);
     // 막힌 호출에서 담아 둔 글을 꺼내지 않게 판정 뒤에 둔다. 원칙 글과 한도를 나눠 쓰지 않게 사용자 글에는 걸지 않는다.
-    assert_eq!(ids(PRE_TOOL_USE), ["delegate-channel", "git-check", "session-note"]);
+    assert_eq!(ids(PRE_TOOL_USE), ["git-check", "session-note"]);
     assert_eq!(ids(USER_PROMPT_SUBMIT), ["ctx-warn-userpromptsubmit", "principle-recall-userpromptsubmit", "git-grant-userpromptsubmit"]);
 }
 
 #[test]
-fn spawn_routing_runs_only_for_spawn_names() {
-    let delegate = feature_by_id("delegate-channel");
-    for name in ["shell", "collaborationwait_agent", "multi_agent_v1wait_agent", "collaborationspawn_agentx", "spawn_agents_on_csv", "Agent"] {
-        let payload = json(&format!(r#"{{"tool_name": "{name}"}}"#));
-        assert_eq!(feature_route(&delegate, Ok(&payload)), Route::Skip, "{name}");
-    }
-    for name in ["spawn_agent", "collaborationspawn_agent"] {
-        let payload = json(&format!(r#"{{"tool_name": "{name}"}}"#));
-        assert_eq!(feature_route(&delegate, Ok(&payload)), Route::Match, "{name}");
-    }
+fn git_check_routes_by_the_whole_tool_name() {
     let git = feature_by_id("git-check");
-    assert_eq!(feature_route(&git, Ok(&json(r#"{"tool_name": "apply_patch"}"#))), Route::Match);
-    assert_eq!(feature_route(&git, Ok(&json(r#"{"tool_name": "Bashx"}"#))), Route::Skip);
+    for (name, expected) in [("Bash", Route::Match), ("apply_patch", Route::Match), ("Bashx", Route::Skip), ("spawn_agent", Route::Skip), ("collaborationspawn_agent", Route::Skip)] {
+        assert_eq!(feature_route(&git, Ok(&json(&format!(r#"{{"tool_name": "{name}"}}"#)))), expected, "{name}");
+    }
 }
 
 #[test]
@@ -295,7 +285,7 @@ fn routing_fields_are_declared_by_the_event_input_schema() {
         assert!(input.get("properties").unwrap().get(feature.match_field).is_some(), "{}", feature.id);
         checked += 1;
     }
-    assert_eq!(checked, 3);
+    assert_eq!(checked, 2);
 }
 
 #[test]
@@ -308,8 +298,8 @@ fn live_payload_fixture_routes_like_python() {
             continue;
         }
         let name = payload.get("tool_name").and_then(JValue::as_str).unwrap_or_default();
-        let expected = if name.ends_with("spawn_agent") { Route::Match } else { Route::Skip };
-        assert_eq!(feature_route(&feature_by_id("delegate-channel"), Ok(payload)), expected, "{name}");
+        let expected = if ["Bash", "apply_patch"].contains(&name) { Route::Match } else { Route::Skip };
+        assert_eq!(feature_route(&feature_by_id("git-check"), Ok(payload)), expected, "{name}");
         routed += 1;
     }
     assert!(routed > 0, "PreToolUse 실측 입력이 없다");
@@ -351,9 +341,9 @@ fn pretooluse_failure_blocks_and_other_events_warn() {
     );
     assert!(!is_blocking_envelope(&warning));
     // 두 기능이 모두 판정 불가면 막는 응답 둘이 하나로, 첫 원인이 앞에 온다.
-    let merged = merge_hook_envelopes(&[hook_failure_envelope(PRE_TOOL_USE, "delegate-channel", "a"), hook_failure_envelope(PRE_TOOL_USE, "git-check", "b")]);
+    let merged = merge_hook_envelopes(&[hook_failure_envelope(PRE_TOOL_USE, "session-note", "a"), hook_failure_envelope(PRE_TOOL_USE, "git-check", "b")]);
     let reason = text_at(&merged, &["reason"]).unwrap();
-    assert!(reason.starts_with("[hook-dispatch/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다(delegate-channel 판정 불가: a)"));
+    assert!(reason.starts_with("[hook-dispatch/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다(session-note 판정 불가: a)"));
     assert!(reason.contains("(git-check 판정 불가: b)"));
 }
 
@@ -458,9 +448,7 @@ fn opencode_tools_map_to_recall_conditions() {
         ("shell", r#"{"command": "git push"}"#, Some((RecallOn::Shell, "git push"))),
         ("write", r#"{"path": "a.rs", "content": "x"}"#, Some((RecallOn::Edit, "a.rs"))),
         ("edit", r#"{"path": "b.rs"}"#, Some((RecallOn::Edit, "b.rs"))),
-        ("subagent", r#"{"agent": "developer", "description": "d"}"#, Some((RecallOn::Delegate, "developer"))),
-        ("subagent", r#"{"agent": "", "description": "설명"}"#, Some((RecallOn::Delegate, "설명"))),
-        ("subagent", "{}", Some((RecallOn::Delegate, ""))),
+        ("subagent", r#"{"agent": "developer", "description": "d"}"#, None),
         ("read", r#"{"path": "a"}"#, None),
         ("shell", r#"{"command": 1}"#, None),
         ("write", "{}", None),

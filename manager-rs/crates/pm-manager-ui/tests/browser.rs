@@ -1884,12 +1884,12 @@ async fn applied_lines_fill_one_result_box_without_alert() {
     assert_eq!(text_of(&root, "settings-command"), "반영:\n.claude/settings.json autoCompactWindow 180000 → 170000");
     assert!(root.query_selector(r#"[role="alert"]"#).expect("선택자").is_none());
     SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult {
-        applied: strings(&[".claude/agents/architect.md 다시 그림"]) })));
+        applied: strings(&[".opencode/agents/pm.md 다시 그림"]) })));
     click(&root, "nav-runtime").await;
     change(&root, r#"input[aria-label="qa.live.cmd"]"#, "python3.12", "input").await;
     click(&root, "save").await;
     assert_eq!(count(&root, "settings-command"), 1);
-    assert_eq!(text_of(&root, "settings-command"), "반영:\n.claude/agents/architect.md 다시 그림");
+    assert_eq!(text_of(&root, "settings-command"), "반영:\n.opencode/agents/pm.md 다시 그림");
     assert!(!has(&root, "settings-note"));
     SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult { applied: Vec::new() })));
     change(&root, r#"input[aria-label="qa.live.cmd"]"#, "python3.13", "input").await;

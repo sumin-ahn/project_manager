@@ -232,7 +232,7 @@ fn a_review_without_new_rounds_ends_at_once() {
     let (lab, reviewer, _) = reviewing("claude", "review-again");
     lab.write_review(&reviewer, REVIEW_ROUND, &["F-001"], &[]);
     lab.submit_review(&reviewer);
-    let form = lab.shell(PM_SESSION, "pm delegate review disposition-template --ticket T-0001").ok();
+    let form = lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok();
     decide_as(&lab, "T-0001", &form, "rejected");
     lab.shell(PM_SESSION, &format!("pm session assign code-reviewer {CLUSTER} '다시 본다'")).ok();
     let inbox = lab.shell(&reviewer, "pm session inbox").ok();
@@ -280,7 +280,7 @@ fn a_fix_round_keeps_its_confirmation_rows() {
     lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
     lab.write_review(&reviewer, "T-0002/02-code-reviewer.md", &[], &[]);
     lab.submit_review(&reviewer);
-    let form = lab.shell(PM_SESSION, "pm delegate review disposition-template --ticket T-0001").ok();
+    let form = lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok();
     decide(&lab, "T-0001", &form);
     lab.shell(PM_SESSION, "pm session assign developer T-0001 '지적을 고친다'").ok();
     let path = lab.round("T-0001/03-developer.md");
@@ -384,7 +384,7 @@ fn a_pm_direct_ticket_with_open_findings_is_not_ready() {
     lab.shell(PM_SESSION, "pm board tier T-0001 pm-direct").ok();
     let shown = lab.shell(PM_SESSION, "pm session").ok();
     assert!(shown.contains("disposition-template --ticket T-0001") && !shown.contains("pm finish"), "{shown}");
-    decide(&lab, "T-0001", &lab.shell(PM_SESSION, "pm delegate review disposition-template --ticket T-0001").ok());
+    decide(&lab, "T-0001", &lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok());
     let shown = lab.shell(PM_SESSION, "pm session").ok();
     assert!(shown.contains("`pm board tier T-0001 normal`") && !shown.contains("pm finish"), "{shown}");
     lab.shell(PM_SESSION, "pm board tier T-0001 normal").ok();
@@ -438,7 +438,7 @@ fn an_unreadable_disposition_never_stops_the_reviewer() {
     let (lab, reviewer, _) = reviewing("claude", "review-broken");
     lab.write_review(&reviewer, REVIEW_ROUND, &["F-001"], &[]);
     lab.submit_review(&reviewer);
-    let form = lab.shell(PM_SESSION, "pm delegate review disposition-template --ticket T-0001").ok();
+    let form = lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok();
     let ticket = lab.board().join("tickets/claimed/T-0001-x.md");
     let bare = std::fs::read_to_string(&ticket).unwrap();
     decide_as(&lab, "T-0001", &form, "rejected");

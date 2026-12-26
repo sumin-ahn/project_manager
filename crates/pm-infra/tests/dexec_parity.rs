@@ -12,7 +12,7 @@ use pm_infra::ctx::Ctx;
 use pm_infra::delegate_config::{self, format_meta, RawMeta};
 use pm_infra::env::Env;
 use pm_infra::git::{GitError, GitOutput, GitRunner};
-use pm_infra::harness::delegate_env;
+use pm_infra::harness::child_env;
 use pm_infra::harness::delegate_run::{self, RunResult};
 use pm_infra::harness::delegate_transport;
 use pm_infra::out::{Encoding, Out, Sink};
@@ -184,8 +184,8 @@ fn env_rows_match_python() {
     check_bundle("env", &|row| {
         assert_eq!(row.name, "delegate_env::child_env");
         let source = Env::from_pairs(pairs_of(&row.args[2]));
-        match delegate_env::child_env(os(&row.args[0]), text(&row.args[1]), &source, &dir).expect("엔진 오류 없음") {
-            // 1.x 가 넘기지 않던 이름은 빼고 견준다. 넘기는지는 `delegate_env` 의 시험이 본다.
+        match child_env::child_env(os(&row.args[0]), text(&row.args[1]), &source, &dir).expect("엔진 오류 없음") {
+            // 1.x 가 넘기지 않던 이름은 빼고 견준다. 넘기는지는 `child_env` 의 시험이 본다.
             Ok(env) => JValue::Arr(env.iter().map(|(name, _)| name.to_string_lossy()).filter(|name| !ADDED_ENV.contains(&name.as_ref())).map(s).collect()),
             Err(error) => raised("DelegateError", error.message()),
         }
@@ -309,11 +309,11 @@ fn budget_rows_match_python() {
             "delegate_env::harness_timeout_budget" => {
                 let env = knobs(&row.args[2], &row.args[3]);
                 let timeout = row.args[1].as_int().unwrap() as u64;
-                JValue::Int(i128::from(delegate_env::harness_timeout_budget(&home, &env, text(&row.args[0]), timeout).unwrap()))
+                JValue::Int(i128::from(child_env::harness_timeout_budget(&home, &env, text(&row.args[0]), timeout).unwrap()))
             }
             "delegate_env::max_declared_execution_path_budget" => {
                 let env = knobs(&row.args[0], &row.args[1]);
-                JValue::Int(i128::from(delegate_env::max_declared_execution_path_budget(&home, &env).unwrap()))
+                JValue::Int(i128::from(child_env::max_declared_execution_path_budget(&home, &env).unwrap()))
             }
             other => panic!("모르는 이름 {other}"),
         }

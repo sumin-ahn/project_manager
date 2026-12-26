@@ -45,11 +45,6 @@ fn run_id_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\A[0-9a-f]{32}\z").expect("run_id 정규식"))
 }
 
-pub(crate) fn cluster_id_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"\AC-[A-Za-z0-9][A-Za-z0-9._-]*\z").expect("묶음 id 정규식"))
-}
-
 fn joined(base: &Path, parts: &[&str]) -> PathBuf {
     parts.iter().fold(base.to_path_buf(), |path, part| path.join(part))
 }
@@ -124,7 +119,7 @@ pub(crate) fn check_row(row: &JValue, line_number: usize) -> Result<Result<(), S
         && optional_ok("owner_pid", &positive_int)
         && optional_ok("superseded_by_ordinal", &positive_int)
         && optional_ok("discard_reason", &valid_discard_reason)
-        && matches!(get("cluster"), JValue::Str(text) if cluster_id_re().is_match(text));
+        && matches!(get("cluster"), JValue::Str(text) if pm_core::cluster_rules::is_valid_cluster_id(text));
     if valid { Ok(Ok(())) } else { mismatch() }
 }
 
@@ -211,11 +206,6 @@ pub fn cluster_run_relative_dir(cluster: &str, run_id: &str) -> PathBuf {
 /// `_ticket_run_relative_dir(cluster, run_id, ticket)` — `<뿌리>/<묶음>/<run_id>/<티켓>`.
 pub fn ticket_run_relative_dir(cluster: &str, run_id: &str, ticket: &str) -> PathBuf {
     cluster_run_relative_dir(cluster, run_id).join(ticket)
-}
-
-/// `_is_valid_cluster_id(text)`.
-pub fn is_valid_cluster_id(text: &str) -> bool {
-    cluster_id_re().is_match(text)
 }
 
 /// `_row_ticket_relative_dir(row)` — `<뿌리>/<묶음>/<run_id>/<티켓>`. 형식 검사를 지난 행(묶음 칸이 필수)만 받는다. 묶음 칸 없는 v1.10 행은

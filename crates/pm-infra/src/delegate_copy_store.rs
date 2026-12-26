@@ -265,13 +265,6 @@ pub(crate) fn with_record_lock<T>(record: &Path, body: impl FnOnce() -> Result<T
     exclusive_file_lock(Path::new(&lock_name), RECORD_FILE_MODE, body)
 }
 
-/// 기록 잠금 안에서 기록 전체를 원자 교체로 쓴다(새 파일 권한 0600, 임시 자리 `<기록>.tmp`).
-pub(crate) fn replace_record(record: &Path, bytes: &[u8]) -> Result<(), FsError> {
-    let mut temp = record.as_os_str().to_os_string();
-    temp.push(".tmp");
-    crate::fs::replace_via_temp(record, Path::new(&temp), bytes, RECORD_FILE_MODE)
-}
-
 /// `_append_delegate_rounds_record(home, row)` — 0600 기록에 한 행을 덧붙인다(기존 바이트 그대로). 기록 옆 `.lock` 배타 잠금
 /// 안에서 덧붙인다(Windows 의 `O_APPEND` 는 프로세스 사이 원자가 아니다). 잠금을 쥔 채 다른 잠금을 잡지 않는다.
 pub fn append_record(home: &Home, row: &JValue) -> Result<(), CopyError> {

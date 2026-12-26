@@ -3,12 +3,12 @@
 //!
 //! 자료 한 줄은 `함수 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. cargo 시험은 Python 을 띄우지 않는다.
 
-use pm_core::install_rules::{parse_status_dirty, session_reopen_notice};
+use pm_core::install_rules::parse_status_dirty;
 use pm_core::upstream_rules::{classify_upstream, validate_upstream_value};
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 
 const FIXTURE: &str = include_str!("fixtures/upstream_rule_cases.hex");
-const FUNCTIONS: [&str; 4] = ["classify_upstream", "validate_upstream_value", "parse_status_dirty", "session_reopen_notice"];
+const FUNCTIONS: [&str; 3] = ["classify_upstream", "validate_upstream_value", "parse_status_dirty"];
 
 fn unhex(text: &str) -> String {
     String::from_utf8((0..text.len()).step_by(2).map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap()).collect()).unwrap()
@@ -34,12 +34,6 @@ fn rust_result(name: &str, args: &JValue) -> String {
             Err(reason) => format!("[false,{}]", dumps_str(&reason)),
         },
         "parse_status_dirty" => list(parse_status_dirty(text_arg(args, 0)).iter().map(|path| dumps_str(path))),
-        "session_reopen_notice" => {
-            let JValue::Arr(items) = args else { panic!("인자 목록이 아니다") };
-            let JValue::Arr(paths) = &items[0] else { panic!("경로 목록이 아니다") };
-            let paths: Vec<&str> = paths.iter().map(|path| path.as_str().unwrap()).collect();
-            session_reopen_notice(&paths).map_or("null".to_string(), dumps_str)
-        }
         other => panic!("모르는 함수: {other}"),
     }
 }

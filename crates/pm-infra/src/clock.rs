@@ -117,7 +117,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 }
 
 /// (년, 월, 일) → 1970-01-01 부터의 날 수(`civil_from_days` 의 역).
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let year_of_era = year.rem_euclid(400);

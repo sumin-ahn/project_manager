@@ -74,16 +74,14 @@ false-green이었다. direct TUI rollout의 token_count는 관측되지만 stabl
 
 ## 훅 진입점 (PreToolUse 비용 경계)
 
-`hooks.json`이 선언하는 이벤트(`PreToolUse`·`UserPromptSubmit`·`PostToolUse`·`SubagentStart`·
-`PreCompact`·`PostCompact`)는 이벤트당 진입점을 **하나씩만** 연다. 실행 대상은 홈의 엔진 실행 파일
+`hooks.json`이 선언하는 이벤트(`PreToolUse`·`UserPromptSubmit`·`PostToolUse`·`PreCompact`·
+`PostCompact`)는 이벤트당 진입점을 **하나씩만** 연다. 실행 대상은 홈의 엔진 실행 파일
 `pm --home <홈> hook codex <이벤트>`다. 홈은 세션 폴더에서 위로 올라가며 처음
 만나는 `.project_manager/install.json` 이 있는 폴더이고, 슬롯의 `.git` 은 이 탐색을 멈추지 않는다.
-`PreToolUse`의 native matcher는 `^(Bash|apply_patch|.*spawn_agent)$`이고(서브에이전트를 띄우는 도구는 훅 이름이
-`spawn_agent` 로 끝난다. 근거는 §위임 의 native spawn 채널 가드 실측 항목), 나머지 다섯 이벤트만 `.*`다.
+`PreToolUse`의 native matcher는 `^(Bash|apply_patch)$`이고, 나머지 네 이벤트만 `.*`다.
 따라서 대기·일반 도구는 PreToolUse 진입점 프로세스를 시작하지 않는다.
-"이 payload에 어떤 가드를 돌릴지"의 판단은 엔진 코드 안의 registry가 쥔다. native spawn 위임 채널,
-SubagentStart 관측, 압축 checkpoint·안내·snapshot이 전부 그 registry의 항목이다. 위임 채널의 판별식은
-`^.*spawn_agent$`이고, 압축 이벤트의 옛 `^auto$`·`^manual$` matcher 판정은 값 그대로 진입점 뒤 분기로
+"이 payload에 어떤 가드를 돌릴지"의 판단은 엔진 코드 안의 registry가 쥔다. git 명령 검사,
+압축 checkpoint·안내·snapshot이 전부 그 registry의 항목이다. 압축 이벤트의 옛 `^auto$`·`^manual$` matcher 판정은 값 그대로 진입점 뒤 분기로
 옮겨 왔다(`^auto$`+`^manual$`는 `trigger` enum 전수라 `.*` 하나와 값이 같다).
 
 열린 도구·이벤트 안의 **가드 기능 추가는 엔진 코드 변경뿐**이다. 채택자는 `.codex/hooks.json`을
@@ -94,10 +92,14 @@ SubagentStart 관측, 압축 checkpoint·안내·snapshot이 전부 그 registry
 1회 마이그레이션으로만 바꾼다. 진입점이 빠진 채택자는 `pm update`가 이벤트 이름을 지목해
 알린다(advisory — 훅을 의도적으로 끈 채택자를 차단하지 않는다). `PreToolUse` 기능이 판정을 내지 못하면
 그 도구 호출은 `[hook-dispatch/판정 실패]` 로 막힌다. `pm` 을 찾지 못하거나 비정상 종료한 경우도
-`PreToolUse` 래퍼가 같은 문구로 그 호출을 막는다. 이때는 Codex 안의 Bash·apply_patch·spawn 이 모두
+`PreToolUse` 래퍼가 같은 문구로 그 호출을 막는다. 이때는 Codex 안의 Bash·apply_patch 가 모두
 막히므로 Codex 밖 터미널에서 `pm --home <홈> hook codex features` 로 원인을 보고, `pm` 을 찾지 못하면
 릴리즈에서 받은 pm 실행 파일로 `pm import` 를 한 번 실행해 이 PC 에 설치한다. 그 밖의 이벤트는 도구 호출을 판정하지 않으므로 기능 실패와
 실행 파일 부재 모두 `adapter-fallback` 마커를 단 경고를 남기고 진행한다.
+
+엔진은 PreToolUse 기능을 15초 훅 제한보다 짧은 12초 예산 안에서 돌린다. 막지 못하는 길은 둘이다. 훅이 15초를 넘거나
+`sh` 를 띄우지 못하면 Codex 가 도구를 그대로 실행하고(0.166.0, 막는 설정 없음), 바뀐 `hooks.json`을 다시 신뢰하기
+전에는 PreToolUse 진입점 자체가 돌지 않는다(§어댑터 config 도달 채널).
 
 진입점 밖에 남은 이벤트는 없다. 열린 matcher 범위 안에서 두 번째 기능을 얹을 때는
 `.codex/hooks.json`과 `/hooks` 재승인이 다시 필요하지 않다.
@@ -123,10 +125,9 @@ instance-owned 어댑터 config는 manifest 밖이라 byte-copy 전파를 타지
 `managed` 갱신 뒤에는 trusted project에서 `/hooks` 승인을 다시 확인한다 — hook trust는 현재 hook
 정의의 hash에 연결되므로 정의가 바뀌면 재승인 전까지 실행되지 않는다. 신뢰는 hook 항목마다 기록되므로
 바뀐 항목만 멈추고 나머지 항목은 계속 돈다. 예를 들어 `PreToolUse` 항목만 바뀌면 재승인 전까지 git 명령
-검사와 위임 채널 가드가 돌지 않는다. 대화형 `codex`는 시작할 때 "Hooks need review"(바뀐 hook 수와
+검사가 돌지 않는다. 대화형 `codex`는 시작할 때 "Hooks need review"(바뀐 hook 수와
 `Review hooks`·`Trust all and continue`·`Continue without trusting` 선택지)를 보이고, `codex exec`(다른
-하네스가 Codex 로 위임한 실행 포함)는 묻지 않고 바뀐 hook을 건너뛴다(codex-cli 0.166.0 실측). 그
-사이 실행된 spawn은 `pm board lint`의 `codex-delegate-matcher-miss`로 드러난다.
+하네스가 Codex 로 위임한 실행 포함)는 묻지 않고 바뀐 hook을 건너뛴다(codex-cli 0.166.0 실측).
 
 ## 채택 (`pm import`)
 
@@ -181,7 +182,7 @@ import/add-harness 직후 1회 수동으로 밟는다:
 ## PM 시작
 
 trust 2단계를 마쳤으면 프로젝트 루트에서 codex 를 연다 — 그 세션이 곧 PM 이다. 하위 폴더에서 연 세션도
-훅(도구 호출 판정·ctx 경고·SubagentStart 관측·압축 checkpoint 등)은 설치 기록이 있는 가장 가까운 위 폴더의
+훅(도구 호출 판정·ctx 경고·압축 checkpoint 등)은 설치 기록이 있는 가장 가까운 위 폴더의
 `pm` 으로 돈다(§훅 진입점).
 
 ```bash
@@ -204,56 +205,6 @@ codex          # 대화형 — AGENTS.md(공통 코어)를 자동 로드해 그 
   코드·board·git 수정은 역할 규약과 감사로 금지한다). `model`·`model_reasoning_effort` 는 local.conf 값으로
   채워지는 렌더 토큰이다(값이 없으면 사용자 config 기본 상속).
 - 위임 *개념*·generate≠evaluate 는 루트 README.
-- **native spawn 채널 가드 실측**(codex-cli 0.166.0): Codex 는 모델 정보에 따라 multi-agent v1·v2 중
-  하나를 쓴다. v1(내장 모델 목록에 없는 모델·`gpt-5.6-luna` 등)의 spawn 훅 이름은 `spawn_agent`
-  (matcher 별칭 `Agent`)이고, v2(`gpt-6.1-sol`·`gpt-6-sol`·`gpt-5.6-sol` 등)는 네임스페이스를 앞에 붙인
-  `collaborationspawn_agent`다(네임스페이스는 `features.multi_agent_v2.tool_namespace`로 바뀐다). 그래서
-  진입점 matcher와 엔진 판별식은 이름이 `spawn_agent`로 끝나는 도구를 잡는다. v1·v2 모두 선택
-  역할을 `tool_input.agent_type`에 싣고(없으면 Codex 의 `default` 역할로 뜬다), v2 의 `tool_input.task_name`은
-  작업 이름표라 역할로 읽지 않는다. cross-harness deny만
-  `hookSpecificOutput.permissionDecision="deny"` + `permissionDecisionReason` 및
-  `decision="block"` + `reason`을 출력한다. 정상 allow는 빈 객체 `{}`라 host 판정에 무개입이다.
-- **deny host 실효성 실측**(codex-cli 0.147.0): 격리 `CODEX_HOME`에서
-  `--dangerously-bypass-hook-trust`를 주고 `collaborationspawn_agent`의 `PreToolUse`가 현행 deny
-  5필드 envelope(`decision:"block"` + `reason` +
-  `hookSpecificOutput.permissionDecision:"deny"` + `systemMessage` + `suppressOutput:false`)를
-  출력하게 한 뒤 spawn을 지시했다. 재시도로 `PreToolUse` 4건과 `error` 2건이
-  기록됐지만 `SubagentStart`는 0건이라 실제 spawn이 차단됐다. 같은 지시를 allow-only tee hook으로
-  바꾼 대조군(현재 출하 allow와 같은 빈 객체 `{}`)은 `SubagentStart` 1건이 실행됐다. 위임 채널
-  판정 자식(`codex-hook`)은 이 exact deny 5필드·빈 allow·2필드 경고만 내고 다른 모양은 오류로
-  끝나며, 엔진은 판정 실패를 `[hook-dispatch/판정 실패]` 로 막는다.
-  현재 공식 문서는 PreToolUse의 `suppressOutput`을
-  미지원으로 적고 그런 출력은 hook failure 후 tool을 계속한다고 설명하지만, 0.147.0 host 실동작은
-  deny를 먼저 적용했다. 따라서 문서 schema만으로 차단 실패를 추론하지 말고 버전별 host를 끝까지
-  재실측하며, 이 envelope의 block+deny 쌍은 다음 host 재검증 전까지 유지한다
-  ([공식 PreToolUse 출력 계약](https://developers.openai.com/codex/hooks#pretooluse)).
-  2026-08-12에 동일한 격리 `CODEX_HOME`으로 deny/allow를 재실행했으나 현재 executor의 네트워크
-  sandbox가 WebSocket과 HTTPS 모두 `Operation not permitted`로 막아 두 실행이 모델 응답·hook 전에
-  rc=1로 끝났다(`PreToolUse=0`, `SubagentStart=0` 각각). 이 0/0은 deny 효력이나 allow 대조값이
-  아니며, 네트워크가 허용된 릴리즈 환경에서 재측정해야 한다.
-- **matcher drift 관측**: `SubagentStart`는 deny 필드가 없는 관측 전용 hook이다. 두 hook은 소비
-  가능한 receipt를 만들지 않고 append-only JSONL만 남긴다.
-  `PreToolUse`는 처리 결과를, deny 필드가 없는 `SubagentStart`는 실제 start를 기록한다.
-  `SubagentStart.agent_type`은 시작된 서브에이전트의 역할이고 상관 키가 아니므로 대조에 쓰지 않는다. parent spawn과
-  child start의 `turn_id`가 서로 다르고 spawn에는 `agent_id`가 없으므로, `pm board lint`는 같은
-  `session_id`의 선행 allow-spawn을 start와 1:1 대조하고 start 자체는
-  `(session_id, turn_id, agent_id)`로 식별한다. 대조가 없는 start를 PM이 읽는 advisory 한 줄로
-  드러내며, 같은 바이트를 재스캔해도 rename/소비/삭제 없이 같은 결과다. 기록 채널은
-  `.project_manager/.local/delegate-channel/codex-observations.jsonl`이고 세그먼트당 256 KiB·활성 파일
-  포함 최대 4개로 회전해 디렉터리 크기와 JSONL 개수를 제한한다. hook의 `systemMessage`는 기록 실패
-  때의 부가 시도일 뿐 TUI 도달 보장이 아니며, matcher-miss 보장 수단은 `pm board lint`다.
-- 대기 도구(`collaborationwait_agent`·`multi_agent_v1wait_agent`)는 이름이 `spawn_agent`로 끝나지 않아
-  위임 채널 가드가 돌지 않고, `agent_id`가 동반된 서브에이전트 자신의 도구 호출도 spawn이 아니므로
-  위임 채널 판별식에 걸리지 않는다.
-- execpolicy는 argv-only라 동적 `agent_type` 판정을 구조적으로 수행할 수 없으며, hooks의
-  `PreToolUse`만 차단 채널이다. 엔진은 PreToolUse 기능(git 명령 검사·위임 채널)을 15초 훅
-  제한보다 짧은 12초 예산 안에서 돌리고, 기능이 판정을 내지 못하면(실행 실패·rc≠0·예산 초과·출력
-  형식 오류·판별 불가) 막는 응답을 낸다. 위임 채널 기능은 훅 입력 `cwd` 가 절대경로가 아니면(상대경로·빈
-  값·없음) 판정을 내지 않는다(거부의 해결 방법이 그 경로를 `--cwd` 로 싣는다). `pm` 실행 파일이 없거나 비정상 종료하면 `hooks.json`
-  래퍼가 같은 모양의 막는 응답(`[hook-dispatch/판정 실패] …(dispatch:PreToolUse 판정 불가: pm 실행 파일
-  없음 또는 비정상 종료). …`)을 낸다. 막지 못하는 길: 훅이 15초를 넘거나 `sh` 를 띄우지 못하면
-  Codex 가 도구를 그대로 실행하고(0.166.0, 막는 설정 없음), 바뀐 `hooks.json`을 다시 신뢰하기 전에는
-  PreToolUse 진입점 자체가 돌지 않는다(§어댑터 config 도달 채널).
 
 ## 스킬
 
@@ -286,17 +237,3 @@ cargo test --workspace --locked
 - ADR-0070 — codex 어댑터 타깃 + 어댑터 구성 단일 진실 · ADR-0069 — 진입 doc 공통 코어 + 하네스별
   전달 채널 · ADR-0054 — @source 전파 채널.
 - 루트 [`README.md`](../../README.md) — 프레임워크 전체 가이드(네 기둥·도입·워크플로·이식성·계보).
-
-#### deny envelope 3셀 재측정 (2026-08-12 · codex-cli 0.147.0)
-
-격리 `CODEX_HOME` + `--dangerously-bypass-hook-trust` + tee 훅, 셀당 실 스폰 1회.
-
-| 변형 | PreToolUse(spawn) | SubagentStart |
-| --- | ---: | ---: |
-| deny + `suppressOutput: false` (출하 구성) | 1 | 0 |
-| deny (`suppressOutput` 제거) | 1 | 0 |
-| allow 대조군 (훅 무출력) | 1 | 1 |
-
-`suppressOutput` 유무는 차단 여부와 무관하다. deny 는 두 변형 모두에서 스폰을 막고, 대조군만
-`SubagentStart` 에 도달한다. 출하 구성을 5필드로 유지하는 이유는 그 bytes 가 측정된 값이기 때문이다.
-공식 문서 서술과 설치 호스트의 실동작이 갈릴 수 있으므로, 호스트 버전이 오르면 end-to-end 로 재측정한다.

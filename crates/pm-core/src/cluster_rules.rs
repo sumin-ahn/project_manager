@@ -58,6 +58,11 @@ fn is_cluster_name_form(text: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+/// 묶음 기록 id 의 꼴인가(접두와 이름).
+pub fn is_valid_cluster_id(text: &str) -> bool {
+    text.strip_prefix(CLUSTER_ID_PREFIX).is_some_and(is_cluster_name_form)
+}
+
 /// `_validate_cluster_name` — `cluster new <이름>` 입력의 거절 사유. 받으면 None.
 pub fn validate_cluster_name(name: &str) -> Option<String> {
     let text = cluster_name_of(name);

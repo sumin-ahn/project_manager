@@ -4,9 +4,13 @@ pub const MUTATION_SUBCOMMANDS: &[&str] = &[
     "new", "promote", "claim", "complete", "discard", "reopen", "block", "unclaim", "unblock", "section-add", "tier",
     "init", "promote-scope", "reid", "refresh", "verified-at-repin", "idea new",
     "idea promote", "idea kill", "prefix rename", "prefix strip", "prefix merge", "prefix delete", "cluster new",
+    "review resolve",
 ];
 
-pub const READ_SUBCOMMANDS: &[&str] = &["list", "show", "lint", "tier-signals", "idea list", "prefix list", "cluster show"];
+pub const READ_SUBCOMMANDS: &[&str] = &[
+    "list", "show", "lint", "tier-signals", "idea list", "prefix list", "cluster show",
+    "review disposition-template", "review accepted", "review verify-template",
+];
 
 pub const SIDECAR_SUBCOMMANDS: &[&str] = &["regression", "live-test"];
 
@@ -19,6 +23,9 @@ const READ_PM_INPUTS_BY_SUBCOMMAND: &[(&str, &str)] = &[
     ("idea list", "ideas"),
     ("prefix list", "board"),
     ("cluster show", "board"),
+    ("review disposition-template", "board"),
+    ("review accepted", "board"),
+    ("review verify-template", "board"),
 ];
 
 /// 두 단어 분류 키를 만드는 묶음 명령 (`_board_mutation_subcommand` 의 `{'idea', 'prefix'}`).
@@ -63,6 +70,6 @@ mod tests {
         assert_eq!(read_pm_inputs("list"), Some("board·areas·local.conf·lease"));
         assert_eq!(read_pm_inputs("show"), Some("board"));
         assert_eq!(read_pm_inputs("claim"), None);
-        assert_eq!((MUTATION_SUBCOMMANDS.len(), READ_SUBCOMMANDS.len(), SIDECAR_SUBCOMMANDS.len()), (24, 7, 2));
+        assert_eq!((MUTATION_SUBCOMMANDS.len(), READ_SUBCOMMANDS.len(), SIDECAR_SUBCOMMANDS.len()), (25, 10, 2));
     }
 }

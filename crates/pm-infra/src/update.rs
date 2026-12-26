@@ -27,7 +27,7 @@ use crate::process::{child_env_of, InterruptGuard, SystemClock};
 use crate::update_apply::{about_target, adapter_channel, back_up_files, delete_dropped, receipt_patch, write_planned, Line};
 use crate::update_plan::{plan_update, PlanStop};
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::install_rules::{session_reopen_notice, REGISTERED_HARNESSES};
+use pm_core::install_rules::REGISTERED_HARNESSES;
 use pm_core::update_rules::{
     backup_line, changes_header, conflict_warning, dry_run_line, receipt_missing_line, released_lines, render_failure_line, synced_line,
     unconverged_line, unsafe_place_lines, user_modified_lines, FileAction, UNCHANGED_LINE,
@@ -218,7 +218,7 @@ fn run_steps(
             Err(ReasoningPruneError::Engine(error)) => return Err(PmError::Engine(error)),
         }
     };
-    let plan = match plan_update(ctx, root, &mut listings, &child_env, &receipt, &harnesses, &prune.kept) {
+    let plan = match plan_update(root, &receipt, &harnesses, &prune.kept) {
         Ok(plan) => plan,
         Err(PlanStop::Refused(lines)) => return Ok(refuse(ctx, &lines)),
         Err(PlanStop::Error(error)) => return Err(error),
@@ -288,9 +288,6 @@ fn run_steps(
     }
     if count > 0 {
         ctx.out.line(&synced_line(count));
-        if let Some(notice) = session_reopen_notice(&written) {
-            ctx.out.line(notice);
-        }
     }
 
     let Some(outcome) = adapter_channel(root, &judgments, ctx.clock, false, interrupted)? else { return Ok(Exit::Interrupted) };

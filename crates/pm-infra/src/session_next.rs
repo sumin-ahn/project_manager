@@ -561,7 +561,7 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &str, cluster:
                 items.push(now("설계 맡기기", format!("{member} ({why}): `pm session assign {command} '<글>'`")));
             }
             Stage::ToReviewDesign => items.push(now("설계 리뷰 맡기기", format!("{member}: `pm session assign code-reviewer {member} --design '<글>'`"))),
-            Stage::ToDecide => items.push(now("지적 정하기", format!("{member}: `pm delegate review disposition-template --ticket {member}`"))),
+            Stage::ToDecide => items.push(now("지적 정하기", format!("{member}: `pm board review disposition-template --ticket {member}`"))),
             Stage::Blocked(problem) => items.push(stuck(format!("{member}. {problem}"))),
             Stage::ToReview { .. } | Stage::Ready => {}
         }

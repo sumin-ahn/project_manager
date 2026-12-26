@@ -38,10 +38,8 @@
 # domain/ *페이지*는 인스턴스 소유(manifest 밖) — _template.md 만 엔진 소유 스캐폴드
 .project_manager/wiki/domain/_template.md
 
-# ── 서브에이전트 · 스킬 pm, pm-qa (엔진) ──────────────────────────────────
-# @render: byte-copy 대신 render → 토큰-form(위임 토큰 `{{DELEGATE_MODEL_*}}`·`{{DELEGATE_REASONING_*}}`)을 채택자
-#   local.conf 값으로 치환한다.
-.claude/agents    @render
+# ── 스킬 pm, pm-qa (엔진) ──────────────────────────────────
+# @render: 그대로 복사하지 않고 `{{…}}` 자리를 채택자 local.conf 값으로 채운다.
 .claude/skills    @render
 # Claude Code PC 전용 설정 파일(`.claude/settings.local.json`)의 무시 규칙 — 엔진이 하네스 사용 한도처럼
 #   PC 마다 다른 값을 그 파일에 쓴다(추적 파일 `.claude/settings.json` 에 쓰지 않는다).

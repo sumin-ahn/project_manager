@@ -1,11 +1,7 @@
-//! 남은 리뷰 지적의 기계 확인 기입과 완료 판정 다시 보기 — 티켓 하나 (Python `app/delegate_changelog._resolve_ticket_pm_verified`·
-//! `_ticket_spec_and_rounds`).
+//! 남은 리뷰 지적의 기계 확인 기입과 완료 판정 다시 보기. 티켓 하나씩이고 `pm board review resolve` 와 종결이 부른다.
 //!
 //! 차례가 계약이다: (1) 확인 입력 점검 (2) 기계 확인·PM 소유 확인 행 만들기 (3) 명세 PM 영역에 확인 절 기입 (4) 명세를 다시 읽어
 //! 완료 판정의 남은 리뷰 지적이 풀렸는지 본다. 판정 입력은 리뷰 라운드 파일과 명세 PM 영역뿐이다. 줄은 `ctx.out` 에 바로 쓴다.
-//!
-//! Python 판과 다른 점(D7): 명세 읽기 밖의 I/O·디코드 실패(라운드 파일 읽기 등)는 거절 글이 아니라 엔진 오류로 멈춘다. Python 코드가
-//! 직접 만든 거절 글(`ticket not found`, `티켓 명세 읽기 실패`)은 같게 쓴다.
 
 use crate::ctx::Ctx;
 use crate::fs::read_text_keep_newlines;
@@ -121,7 +117,7 @@ fn resolve_steps(ctx: &Ctx, ticket: &str, tree: &Path) -> Result<bool, Failure> 
 
 /// 티켓 하나: 입력 확인 → 확인 명령 → 확인 절 기입 → 명세를 다시 읽어 완료 판정. `Ok(true)` 성공(무대상 포함, 무대상은 성공 줄 없음), `Ok(false)` 이 티켓
 /// 실패(오류 줄을 이미 씀), `Err` 는 엔진 오류. `ctx.home` 은 소유 PM 홈이다.
-pub fn resolve_ticket_pm_verified(ctx: &Ctx, ticket: &str, tree: &Path) -> Result<bool, EngineError> {
+pub fn resolve_ticket(ctx: &Ctx, ticket: &str, tree: &Path) -> Result<bool, EngineError> {
     match resolve_steps(ctx, ticket, tree) {
         Ok(false) => Ok(true),
         Ok(true) => {
@@ -169,7 +165,7 @@ mod tests {
 
     const FRONT: &str = "---\nid: T-0001\ntitle: t\nstatus: open\n---\n# T-0001\n";
 
-    /// 임시 홈(board git 없음)에 명세와 라운드 파일을 두고 `resolve_ticket_pm_verified` 를 부른다. (결과, 표준 출력, 표준 오류, 명세 글).
+    /// 임시 홈(board git 없음)에 명세와 라운드 파일을 두고 `resolve_ticket` 를 부른다. (결과, 표준 출력, 표준 오류, 명세 글).
     fn resolve(pm_area: &str, rounds: &[Round]) -> (Result<bool, EngineError>, String, String, String) {
         let dir = PlainDir::new();
         let root = crate::paths::resolve_lenient(dir.path()).unwrap();
@@ -190,7 +186,7 @@ mod tests {
         let sink = |memory: &Memory| Sink { writer: Box::new(memory.clone()), terminal: false, encoding: Encoding::Utf8 };
         let out = Out::new(sink(&stdout), sink(&stderr));
         let ctx = Ctx { home: crate::paths::home_at(&root, None, Some(&board)).unwrap(), cwd: &root, env: &env, git: &git, out: &out, clock: &crate::clock::SystemClock };
-        let result = resolve_ticket_pm_verified(&ctx, "T-0001", &root);
+        let result = resolve_ticket(&ctx, "T-0001", &root);
         out.flush();
         let text = |memory: &Memory| String::from_utf8(memory.0.borrow().clone()).unwrap().replace(&display(&root), "<H>");
         (result, text(&stdout), text(&stderr), std::fs::read_to_string(&spec).unwrap())

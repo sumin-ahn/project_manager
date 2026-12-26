@@ -5,25 +5,16 @@
 //! 거절하는 대상 열기이고, 사라지거나 바뀐 복사분과 읽기 OS 오류는 엔진 오류다(D7·D8).
 
 use crate::install_files::{read_dest_bytes, read_dest_text, write_dest_text_keeping_newlines, write_text_preserving_newline, DestRoot};
-use crate::render::{render_adapter, RenderCtx};
 use pm_core::adapter_judgment::ADAPTER_CONFIG_ACCEPT_HINT;
 use pm_core::adapter_specs::{adapter_config_mode, ADAPTER_CONFIG_MANAGED, ADAPTER_CONFIG_REPORT};
 use pm_core::exit::EngineError;
 use pm_core::fill_rules::path_order;
 use pm_core::install_rules::{is_render_managed, HARNESS_TEMPLATE_DIRS};
 use pm_core::manifest_rules::{parse_manifest_text, MergedManifest, MANIFEST_SELF_REL};
-use pm_core::render_rules::{delegate_harness_from_local_conf, operational_from_local_conf, RenderError, RenderInput};
+use pm_core::render_rules::{operational_from_local_conf, render_adapter, RenderLeakError};
 use std::collections::{BTreeMap, BTreeSet};
 
 const LF: &str = "\n";
-
-/// 그리기 실패 → 엔진 오류(누출은 `RenderLeakError`, 하네스 계약 조회의 엔진 실패는 그대로).
-fn render_engine_error(error: RenderError) -> EngineError {
-    match error {
-        RenderError::Engine(error) => error,
-        other => EngineError::new(other.type_name().to_string(), other.to_string()),
-    }
-}
 
 /// Python 사전 넣기 — 있는 키는 그 자리에서 바꾸고 없으면 끝에 더한다.
 fn dict_insert(entries: &mut Vec<(String, String)>, key: String, value: String) {
@@ -35,7 +26,6 @@ fn dict_insert(entries: &mut Vec<(String, String)>, key: String, value: String) 
 
 /// 설치 그리기 한 번의 입력. `conf` 는 이 홈 local.conf 값이다.
 pub struct RenderRun<'a> {
-    pub ctx: &'a RenderCtx<'a>,
     pub dest: &'a DestRoot,
     pub subs: &'a [(&'a str, &'a str)],
     pub copied: &'a [String],
@@ -58,22 +48,14 @@ pub fn render_managed_files(run: &RenderRun) -> Result<usize, EngineError> {
     for (token, value) in run.subs {
         dict_insert(&mut operational, token.trim_matches(['{', '}']).to_string(), value.to_string());
     }
-    let delegate_harness = delegate_harness_from_local_conf(run.conf);
     let mut changed = 0;
     for rel in path_order(run.copied) {
         if !is_render_managed(rel, &managed) {
             continue;
         }
         let Ok(text) = String::from_utf8(read_dest_bytes(run.dest, rel)?) else { continue };
-        let input = RenderInput {
-            operational: &operational,
-            empty_keys: &empty_keys,
-            source: None,
-            delegate_harness: &delegate_harness,
-            card_path: Some(rel),
-            check_reasoning: true,
-        };
-        let rendered = render_adapter(run.ctx, &text, &input).map_err(render_engine_error)?;
+        let rendered =
+            render_adapter(&text, &operational, &empty_keys, None).map_err(|error| EngineError::new(RenderLeakError::TYPE_NAME, error.0))?;
         if rendered != text {
             write_dest_text_keeping_newlines(run.dest, rel, &rendered)?;
             changed += 1;
@@ -122,13 +104,8 @@ pub fn kept_notice_line(lacking: &BTreeMap<String, &'static str>) -> Option<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::env::Env;
-    use crate::harness::contract::{ListingCtx, ModelListings};
-    use crate::process::{ChildEnv, SystemClock};
     use crate::tempdir::TempDir;
-    use std::cell::RefCell;
     use std::path::PathBuf;
-    use std::sync::Arc;
 
     const OUTSIDE: &str = "EXTERNAL\n";
 
@@ -171,17 +148,11 @@ mod tests {
         }
     }
 
-    /// 모델 목록 조회 없이 그리기 한 번.
+    /// 그리기 한 번.
     fn render(home: &Home, subs: &[(&str, &str)], copied: &[&str]) -> Result<usize, EngineError> {
-        let mut listings = ModelListings::new();
-        let env = Env::from_pairs(Vec::<(String, String)>::new());
-        let base = home.root.clone();
-        let listing = ListingCtx { listings: RefCell::new(&mut listings), env: &env, base: &base, clock: Arc::new(SystemClock), interrupt: None };
-        let child_env: ChildEnv = Vec::new();
-        let ctx = RenderCtx { home_root: &base, child_env: &child_env, listing: &listing };
         let dest = home.pin();
         let copied: Vec<String> = copied.iter().map(|rel| rel.to_string()).collect();
-        render_managed_files(&RenderRun { ctx: &ctx, dest: &dest, subs, copied: &copied, conf: &[] })
+        render_managed_files(&RenderRun { dest: &dest, subs, copied: &copied, conf: &[] })
     }
 
     /// 그리기 대상은 `@render` 선언만으로 고른다(확장자 무관, Python `test_render_managed_files_covers_non_md_declared_paths`).
@@ -190,20 +161,20 @@ mod tests {
     #[test]
     fn render_targets_follow_render_declarations() {
         let manifest = format!(
-            ".codex/agents    @render\n{}\n.claude/agents    @render\n{}\n",
+            ".agents/skills    @render\n{}\n.claude/skills    @render\n{}\n",
             pm_core::manifest_rules::ADDED_HARNESS_MANIFEST_BEGIN,
             pm_core::manifest_rules::ADDED_HARNESS_MANIFEST_END
         );
         let home = Home::new(Some(&manifest));
-        home.write(".codex/agents/pm.toml", "name = \"{{PROJECT_NAME}}\"\n");
-        home.write(".claude/agents/pm.md", "# {{PROJECT_NAME}}\r\n");
+        home.write(".agents/skills/pm.toml", "name = \"{{PROJECT_NAME}}\"\n");
+        home.write(".claude/skills/pm.md", "# {{PROJECT_NAME}}\r\n");
         home.write("notes.txt", "{{PROJECT_NAME}}\n");
-        let result = render(&home, &[("{{PROJECT_NAME}}", "Demo")], &[".codex/agents/pm.toml", ".claude/agents/pm.md", "notes.txt"]);
+        let result = render(&home, &[("{{PROJECT_NAME}}", "Demo")], &[".agents/skills/pm.toml", ".claude/skills/pm.md", "notes.txt"]);
         assert_eq!(result.unwrap(), 2);
-        assert_eq!(home.read(".codex/agents/pm.toml"), "name = \"Demo\"\n");
-        assert_eq!(home.read(".claude/agents/pm.md"), "# Demo\r\n", "CRLF 그대로");
+        assert_eq!(home.read(".agents/skills/pm.toml"), "name = \"Demo\"\n");
+        assert_eq!(home.read(".claude/skills/pm.md"), "# Demo\r\n", "CRLF 그대로");
         assert_eq!(home.read("notes.txt"), "{{PROJECT_NAME}}\n");
-        assert_eq!(render(&home, &[], &[".claude/agents/gone.md"]).unwrap_err().kind, "OS 오류");
+        assert_eq!(render(&home, &[], &[".claude/skills/gone.md"]).unwrap_err().kind, "OS 오류");
     }
 
     /// 빈 이름은 비운 채 그리지 않고 `RenderLeakError` 와 빈 값 힌트로 멈춘다(Python

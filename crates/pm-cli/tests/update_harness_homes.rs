@@ -1,10 +1,9 @@
-//! 하네스별 홈의 갱신(R6-06 수정 F-002 의 단언 다시 맞대기로 채운 것): codex·opencode 홈에서 `@render @source` 산출물이 토큰 없이
-//! 그려지고(Python `test_pm_update_renders_toml_adapter`·`test_render_with_source_marker_renders_operational_tokens`·
-//! `test_self_update_propagates_opencode_adapters_from_templates_source`), 낡은 opencode 평탄 명령 사본 하나만 다시 계획되며
-//! (`test_pm_update_plan_generates_and_updates_flat_command_copies`), `@source` 로 옮겨 놓는 파일과 domain 틀이 출하 바이트로 놓이고
-//! (`test_self_update_propagates_engine_safety_hook_via_source_remap`·`test_domain_template_planned_as_managed`), claude 카드 effort 가
-//! conf 값이고 허용집합 밖 값은 쓰기 전에 멈추며(`test_apply_writes_claude_card_effort_and_stops_outside_ladder`), 추가 하네스 구획의
-//! 렌더물·엔진 행이 같은 갱신으로 오고 구획은 한 번 다시 써진 뒤 조용하다(`test_added_harness_*` 셋).
+//! 하네스별 홈의 갱신(R6-06 수정 F-002 의 단언 다시 맞대기로 채운 것): opencode 홈에서 `@render @source` 산출물이 토큰 없이
+//! 그려지고(Python `test_render_with_source_marker_renders_operational_tokens`·`test_self_update_propagates_opencode_adapters_from_templates_source`),
+//! 낡은 opencode 평탄 명령 사본 하나만 다시 계획되며(`test_pm_update_plan_generates_and_updates_flat_command_copies`), `@source` 로 옮겨 놓는
+//! 파일과 domain 틀이 출하 바이트로 놓이고(`test_self_update_propagates_engine_safety_hook_via_source_remap`·
+//! `test_domain_template_planned_as_managed`), 추가 하네스 구획의 렌더물·엔진 행이 같은 갱신으로 오고 구획은 한 번 다시 써진 뒤
+//! 조용하다(`test_added_harness_*` 셋).
 
 use crate::{common, import_support};
 
@@ -12,6 +11,7 @@ use common::git;
 use common::update_home::{write, UpdateHome, CONF, MANIFEST};
 use import_support::{drop_harness, matching_newlines, read, receipt_harnesses, rel, snapshot, Lab, RECEIPT};
 use pm_core::install_rules::Weight;
+use pm_core::render_rules::PM_CARD_REL;
 use pm_core::manifest_rules::{ADDED_HARNESS_MANIFEST_BEGIN, ADDED_HARNESS_MANIFEST_END};
 use pm_infra::shipped::template_files;
 
@@ -60,83 +60,55 @@ fn harness_homes_render_copy_and_added_blocks() {
     }
     assert_eq!(opencode.pm(&["update", "--finish"]).out, format!("{}{UNCHANGED}", opencode.install_lines(&["update", "--finish"])));
 
-    // codex: TOML 카드도 그린다(복사로 새지 않는다).
-    let codex = UpdateHome::build("update-codex", CONF, "codex", &[], "");
-    let first = codex.pm(&["update", "--finish"]);
-    assert_eq!(first.code, 0, "{}", first.err);
-    let toml = ".codex/agents/developer.toml";
-    assert!(first.out.contains(&format!("  [render] {}\n", toml)), "{}", first.out);
-    assert!(!codex.read(toml).contains("{{"), "{}", codex.read(toml));
-
-    // claude: `@source` 로 옮겨 놓는 파일은 출하 바이트, 카드 effort 는 conf 값, 허용집합 밖 값은 쓰기 전에 멈춘다.
-    let conf = |reasoning: &str| format!("{CONF}delegate.architect.harness=claude\ndelegate.architect.model=opus\ndelegate.architect.reasoning={reasoning}\n");
-    let claude = UpdateHome::new("update-claude-effort", &conf("max"));
+    // claude: `@source` 로 옮겨 놓는 파일은 출하 바이트다.
+    let claude = UpdateHome::new("update-claude-source", CONF);
     assert_eq!(claude.pm(&["update", "--finish"]).code, 0);
     let moved = ".claude/.gitignore";
     assert_eq!(std::fs::read(claude.path(moved)).unwrap(), shipped_bytes("claude_code", moved));
-    let card = ".claude/agents/architect.md";
-    assert_eq!(line_of(&claude.read(card), "effort:"), "effort: \"max\"");
-    claude.commit();
-    write(&claude.path(".project_manager/local.conf"), conf("ultra").as_bytes());
-    claude.refused(&["update", "--finish"], "[중단] 갱신을 마치지 못했습니다: ");
-    let refused = claude.pm(&["update", "--finish"]);
-    assert!(refused.err.contains("delegate.architect.reasoning=ultra"), "{}", refused.err);
-    assert_eq!(line_of(&claude.read(card), "effort:"), "effort: \"max\"");
 
-    // 추가 하네스: codex 홈에 claude 구획(렌더물 행만 남은 옛 구획). 한 번의 갱신이 카드를 conf 값으로 그리고 구획의 엔진 행을 옮기며 구획을
-    // 출하본으로 다시 쓴다. 두 번째는 조용하고, conf 를 바꾸면 카드만 다시 그린다.
-    let block = format!("\n{ADDED_HARNESS_MANIFEST_BEGIN}\n.claude/agents    @render @target-owned\n{ADDED_HARNESS_MANIFEST_END}\n");
-    let model_conf = |model: &str| format!("{CONF}delegate.developer.harness=claude\ndelegate.developer.model={model}\n");
-    let added = UpdateHome::build("update-added", &model_conf("sonnet"), "codex", &["claude"], &block);
+    // 추가 하네스: codex 홈에 opencode 구획(렌더물 행만 남은 옛 구획). 한 번의 갱신이 PM 에이전트 정의를 conf 값으로 그리고 구획의 엔진 행을
+    // 옮기며 구획을 출하본으로 다시 쓴다. 두 번째는 조용하고, conf 를 바꾸면 그 파일만 다시 그린다.
+    let block = format!("\n{ADDED_HARNESS_MANIFEST_BEGIN}\n.opencode/agents    @render @target-owned\n{ADDED_HARNESS_MANIFEST_END}\n");
+    let model_conf = |model: &str| format!("{CONF}harness.opencode.pro_model={model}\n");
+    let added = UpdateHome::build("update-added", &model_conf("ollama/m-one"), "codex", &["opencode"], &block);
     let preview = added.pm(&["update", "--finish", "--dry-run"]);
-    let card = ".claude/agents/developer.md";
-    assert!(preview.out.contains(&format!("  [render] {}\n", card)), "{}", preview.out);
-    assert!(!added.path(card).exists(), "미리보기가 카드를 썼다");
+    assert!(preview.out.contains(&format!("  [render] {PM_CARD_REL}\n")), "{}", preview.out);
+    assert!(!added.path(PM_CARD_REL).exists(), "미리보기가 파일을 썼다");
     let run = added.pm(&["update", "--finish"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert_eq!(line_of(&added.read(card), "model:"), "model: \"sonnet\"");
-    assert_eq!(std::fs::read(added.path(moved)).unwrap(), shipped_bytes("claude_code", moved));
+    assert_eq!(line_of(&added.read(PM_CARD_REL), "model:"), "model: \"ollama/m-one\"");
+    let plugin = ".opencode/plugins/pm.js";
+    assert_eq!(std::fs::read(added.path(plugin)).unwrap(), shipped_bytes("opencode", plugin));
     let manifest = added.read(MANIFEST);
     let rebuilt = manifest.split(ADDED_HARNESS_MANIFEST_BEGIN).nth(1).expect("구획");
-    assert!(rebuilt.contains(&format!("{moved}    @target-owned    @source=templates/claude_code/{moved}\n")), "{manifest}");
+    assert!(rebuilt.contains(".opencode/plugins    @target-owned    @source=templates/opencode/.opencode/plugins\n"), "{manifest}");
     added.commit();
     assert_eq!(added.pm(&["update", "--finish"]).out, format!("{}{UNCHANGED}", added.install_lines(&["update", "--finish"])));
     assert_eq!(added.read(MANIFEST), manifest, "구획을 매 실행 다시 쓴다");
-    write(&added.path(".project_manager/local.conf"), model_conf("opus").as_bytes());
+    write(&added.path(".project_manager/local.conf"), model_conf("ollama/m-two").as_bytes());
     let redraw = added.pm(&["update", "--finish"]);
-    assert_eq!(plan_lines(&redraw.out), [format!("  [render] {}", card)], "{}", redraw.out);
-    assert_eq!(line_of(&added.read(card), "model:"), "model: \"opus\"");
+    assert_eq!(plan_lines(&redraw.out), [format!("  [render] {PM_CARD_REL}")], "{}", redraw.out);
+    assert_eq!(line_of(&added.read(PM_CARD_REL), "model:"), "model: \"ollama/m-two\"");
 }
 
-/// Python `test_pm_update.py::test_apply_renders_every_render_change_before_writing` — 갱신은 그릴 카드를 모두 그린 뒤에만 쓴다. 차례로 마지막
-/// 카드(researcher)의 추론 값이 허용값 밖이면, 모델 값이 바뀌어 다시 그려야 하는 앞 카드들도 바뀌지 않은 채 멈춘다(앞 카드만 새 값인 반쪽
-/// 트리가 남지 않는다).
+/// Python `test_pm_update.py::test_apply_renders_every_render_change_before_writing` — 갱신은 그릴 것을 모두 그린 뒤에만 쓴다. 그리지 못하는
+/// PM 에이전트 정의가 있으면, 앞 차례의 낡은 파일도 바뀌지 않은 채 멈춘다(반쪽 트리가 남지 않는다).
 #[test]
-fn update_renders_every_card_before_writing_any() {
-    let profiles = ["architect", "code-reviewer", "developer", "researcher"];
-    let conf = |model: &str, researcher: &str| {
-        let mut text = CONF.to_string();
-        for profile in profiles {
-            let reasoning = if profile == "researcher" { researcher } else { "high" };
-            text.push_str(&format!("delegate.{profile}.harness=claude\ndelegate.{profile}.model={model}\ndelegate.{profile}.reasoning={reasoning}\n"));
-        }
-        text
-    };
-    let home = UpdateHome::new("update-render-all", &conf("opus", "high"));
+fn update_renders_everything_before_writing_any() {
+    let home = UpdateHome::build("update-render-all", CONF, "opencode", &[], "");
     assert_eq!(home.pm(&["update", "--finish"]).code, 0);
+    let stale = [".claude/skills/pm-qa/SKILL.md", ".project_manager/wiki/pm_role.md"];
+    for rel in stale {
+        write(&home.path(rel), b"stale\n");
+    }
     home.commit();
-    let cards: Vec<String> = profiles.iter().map(|profile| format!(".claude/agents/{profile}.md")).collect();
-    let settled: Vec<String> = cards.iter().map(|card| home.read(card)).collect();
-    assert!(settled.iter().all(|text| line_of(text, "model:") == "model: \"opus\""), "{settled:?}");
-    write(&home.path(".project_manager/local.conf"), conf("sonnet", "ultra").as_bytes());
+    write(&home.path(".project_manager/local.conf"), format!("{CONF}harness.opencode.pro_model=\n").as_bytes());
     home.refused(&["update", "--finish"], "[중단] 갱신을 마치지 못했습니다: ");
-    let refused = home.pm(&["update", "--finish"]);
-    assert!(refused.err.contains("delegate.researcher.reasoning=ultra"), "{}", refused.err);
-    assert_eq!(cards.iter().map(|card| home.read(card)).collect::<Vec<_>>(), settled, "앞 카드가 새 값으로 쓰였다");
-    // 허용값으로 고치면 카드 넷이 모두 새 모델로 그려진다(위 멈춤이 그릴 것이 없어서가 아니다).
-    write(&home.path(".project_manager/local.conf"), conf("sonnet", "high").as_bytes());
+    assert!(stale.iter().all(|rel| home.read(rel) == "stale\n"), "앞 파일을 썼다");
+    // 값을 고치면 낡은 파일이 모두 새로 그려진다(위 멈춤이 쓸 것이 없어서가 아니다).
+    write(&home.path(".project_manager/local.conf"), CONF.as_bytes());
     assert_eq!(home.pm(&["update", "--finish"]).code, 0);
-    assert!(cards.iter().all(|card| line_of(&home.read(card), "model:") == "model: \"sonnet\""));
+    assert!(stale.iter().all(|rel| home.read(rel) != "stale\n"));
 }
 
 /// 갱신은 설치 기록의 하네스만 맞춘다. 기록에서 하나를 빼고 갱신한 홈의 엔진 파일과 manifest 는 남은 하네스만 새로 깐 홈과 같고(낡은 글도

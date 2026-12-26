@@ -1250,7 +1250,7 @@ fn resolve_failure_stops_at_the_first_step() {
     write(&fix, &std::fs::read_to_string(&fix).unwrap().replace("\"command\":\"git --version\"", "\"command\":\"git rev-parse --is-inside-work-tree\""));
     fx.commit_board("bye");
     let run = fx.close();
-    assert_step_failure(&run, "리뷰 지적의 처분이 실패했다 (rc=1, `pm delegate rounds resolve --cluster C-rc --pm-verified --task t1`).");
+    assert_step_failure(&run, "리뷰 지적의 처분이 실패했다 (rc=1, `pm board review resolve --cluster C-rc --task t1`).");
     assert!(run.out.contains("\n  오류: 남은 리뷰 지적 확인 실패: T-0007"), "{}", run.out);
     let board = fx.count(&fx.board, "HEAD");
     let again = fx.close();

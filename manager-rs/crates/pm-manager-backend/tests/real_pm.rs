@@ -123,7 +123,7 @@ impl Real {
             ("GIT_CEILING_DIRECTORIES".to_string(), text(&root.0)),
         ];
         if cfg!(windows) {
-            for name in pm_core::delegate_run_rules::ENV_ALLOWLIST_WINDOWS {
+            for name in pm_core::child_env_rules::ENV_ALLOWLIST_WINDOWS {
                 if env.iter().any(|(known, _)| known == name) {
                     continue;
                 }

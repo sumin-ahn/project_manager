@@ -70,7 +70,7 @@ pub(crate) fn set(ctx: &Ctx, value: &str) -> Result<Exit, PmError> {
         return Ok(refuse(ctx, &reason));
     }
     match classify_upstream(value) {
-        UpstreamKind::Url => crate::delegate_sub::interruptible(ctx, |guard| set_release(ctx, value, guard)),
+        UpstreamKind::Url => crate::session_cmd::interruptible(ctx, |guard| set_release(ctx, value, guard)),
         UpstreamKind::Path => set_checkout(ctx, value),
     }
 }

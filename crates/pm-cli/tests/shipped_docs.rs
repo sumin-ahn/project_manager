@@ -565,59 +565,14 @@ fn yaml_front_matter(key: &str, text: &str) -> YamlValue {
     yaml_load(&text[4..end]).unwrap_or_else(|error| panic!("{key}: 머리말 해석 실패: {error:?}"))
 }
 
-fn json_string<'a>(value: &'a JValue, key: &str) -> &'a str {
-    value.get(key).and_then(JValue::as_str).unwrap_or_else(|| panic!("{key} 가 글이 아니다"))
-}
-
-const AGENT_NAMES: [&str; 5] = ["architect", "code-reviewer", "developer", "developer-hard", "researcher"];
-
-/// 서브에이전트 카드(Claude 두 트리와 OpenCode 한 트리)의 머리말과 researcher 의 도구 경계.
+/// PM 에이전트 정의의 머리말에 설명이 있고, 남은 렌더 자리는 opencode 모델 하나다. 다른 에이전트 정의는 출하하지 않는다.
 #[test]
-fn claude_and_opencode_agent_cards_keep_front_matter_and_researcher_tools() {
-    for tree in [".claude/agents/", "templates/claude_code/.claude/agents/", "templates/opencode/.opencode/agents/"] {
-        for name in AGENT_NAMES {
-            let key = format!("{tree}{name}.md");
-            let front = yaml_front_matter(&key, doc(&key));
-            // OpenCode 카드는 이름이 파일 이름이고 도구 칸 대신 permission 을 쓴다.
-            let fields: &[&str] = if tree.contains("opencode") { &["description"] } else { &["name", "description", "tools"] };
-            for field in fields {
-                assert!(front.get(field).is_some_and(YamlValue::truthy), "{key}: 머리말 {field} 가 없거나 비었다");
-            }
-        }
-    }
-    for tree in [".claude/agents/", "templates/claude_code/.claude/agents/"] {
-        let key = format!("{tree}researcher.md");
-        let front = yaml_front_matter(&key, doc(&key));
-        let tools: BTreeSet<String> = front.get("tools").and_then(YamlValue::as_str).unwrap().split(',').map(|tool| tool.trim().to_string()).collect();
-        for forbidden in ["Write", "Bash"] {
-            assert!(!tools.contains(forbidden), "{key}: researcher 가 {forbidden} 를 가진다 {tools:?}");
-        }
-        for required in ["Read", "Glob", "Grep", "Edit"] {
-            assert!(tools.contains(required), "{key}: researcher tools 에 {required} 가 없다 {tools:?}");
-        }
-    }
-}
-
-/// Codex 카드: 파일 집합, 필수 칸, 이름 = 파일 이름, 공통 코어 참조, 렌더 토큰 칸, 쓰기 sandbox.
-#[test]
-fn codex_agent_cards_keep_the_toml_contract() {
-    doc("templates/codex/AGENTS.md");
-    let keys: Vec<String> = docs_with("templates/codex/.codex/agents/", ".toml").iter().map(|doc| doc.key.clone()).collect();
-    let stems: BTreeSet<&str> = keys.iter().map(|key| key.rsplit('/').next().unwrap().trim_end_matches(".toml")).collect();
-    assert_eq!(stems, AGENT_NAMES.iter().copied().collect::<BTreeSet<_>>(), "Codex 카드 집합(pm.toml 은 없다): {keys:?}");
-    for key in &keys {
-        let stem = key.rsplit('/').next().unwrap().trim_end_matches(".toml");
-        let data = pm_pycompat::pytomllib::loads(doc(key)).unwrap_or_else(|error| panic!("{key}: TOML 해석 실패: {error:?}"));
-        for field in ["name", "description", "developer_instructions"] {
-            assert!(data.get(field).and_then(JValue::as_str).is_some_and(|text| !text.trim().is_empty()), "{key}: {field} 가 없거나 비었다");
-        }
-        assert_eq!(json_string(&data, "name"), stem, "{key}: name 과 파일 이름이 다르다");
-        assert!(json_string(&data, "developer_instructions").contains("AGENTS.md"), "{key}: 공통 코어 AGENTS.md 를 참조하지 않는다");
-        assert_eq!(json_string(&data, "sandbox_mode"), "workspace-write", "{key}");
-        let suffix = stem.to_uppercase().replace('-', "_");
-        assert_eq!(json_string(&data, "model"), format!("{{{{DELEGATE_MODEL_{suffix}}}}}"), "{key}: model 이 렌더 토큰이 아니다");
-        assert_eq!(json_string(&data, "model_reasoning_effort"), format!("{{{{DELEGATE_REASONING_{suffix}}}}}"), "{key}");
-    }
+fn the_opencode_pm_agent_is_the_only_shipped_agent() {
+    let agents: Vec<&str> = pm_infra::shipped::files().map(|file| file.key).filter(|key| key.contains("/agents/") && !key.ends_with("/.gitignore")).collect();
+    let key = "templates/opencode/.opencode/agents/pm.md";
+    assert_eq!(agents, [key]);
+    assert!(yaml_front_matter(key, doc(key)).get("description").is_some_and(YamlValue::truthy));
+    assert_eq!(doc(key).matches("{{").count(), doc(key).matches("{{OPENCODE_PRO_MODEL}}").count());
 }
 
 /// 보호 영역을 적는 자리는 저장소의 `ask` 칸 하나다. 채택자의 문서 양식에는 자리가 없고, PM 의 기준이 그 칸을 가리킨다.
@@ -634,9 +589,9 @@ fn protected_files_have_one_place() {
 /// 렌더 범위의 어댑터 폴더(에이전트·스킬)는 각각 파일이 있고 자유 서술 렌더 토큰이 없다.
 #[test]
 fn render_scoped_adapters_carry_no_free_form_tokens() {
-    const DIRS: [&str; 8] = [
-        ".claude/agents/", ".claude/skills/", "templates/claude_code/.claude/agents/", "templates/claude_code/.claude/skills/",
-        "templates/opencode/.opencode/agents/", "templates/opencode/.claude/skills/", "templates/codex/.codex/agents/", "templates/codex/.agents/skills/",
+    const DIRS: [&str; 5] = [
+        ".claude/skills/", "templates/claude_code/.claude/skills/", "templates/opencode/.opencode/agents/", "templates/opencode/.claude/skills/",
+        "templates/codex/.agents/skills/",
     ];
     for dir in DIRS {
         let files: Vec<&Doc> = docs().iter().filter(|doc| doc.key.starts_with(dir)).collect();
@@ -847,29 +802,8 @@ fn shipped_surface_has_no_old_identity_flags() {
     assert!(offenders.is_empty(), "{} 곳:\n{}", offenders.len(), offenders.join("\n"));
 }
 
-/// Claude 카드의 `model:` 줄은 역할·티어별 렌더 토큰이고 리터럴 모델 이름이 없다.
-#[test]
-fn claude_cards_use_role_model_tokens() {
-    for tree in [".claude/agents/", "templates/claude_code/.claude/agents/"] {
-        for name in AGENT_NAMES {
-            let key = format!("{tree}{name}.md");
-            let model = doc(&key).lines().find(|line| line.starts_with("model:")).unwrap_or_else(|| panic!("{key}: model 줄이 없다"));
-            let suffix = name.to_uppercase().replace('-', "_");
-            assert_eq!(model, format!("model: \"{{{{DELEGATE_MODEL_{suffix}}}}}\""), "{key}");
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------------------------
 // 6. 문구 표 (넘겨받은 문구 시험)
-
-/// 설계자 카드 네 면.
-const ARCHITECT_CARDS: &[&str] = &[
-    ".claude/agents/architect.md",
-    "templates/claude_code/.claude/agents/architect.md",
-    "templates/opencode/.opencode/agents/architect.md",
-    "templates/codex/.codex/agents/architect.toml",
-];
 
 /// 시험 문서(뿌리와 네 템플릿).
 const TESTING_DOCS: &[&str] = &[
@@ -901,12 +835,6 @@ const WORDING: &[Row] = &[
         from: &["test_additional_reviewer_onboarding.py::test_readme_documents_the_role_without_a_channel_switch"],
     },
     Row {
-        files: &["templates/codex/.codex/agents/code-reviewer.toml"],
-        has: &["NN-code-reviewer.md", "코드·board·git 수정 권한이 아니다", "PM은 위임 전후 git 상태를 감사", "지정된 라운드 파일 밖 파일 수정", "spec.md", "rounds/", "workspace-write"],
-        lacks: &["pm-ticket-section", "성장 티켓 사본", "자기 절"],
-        from: &["test_codex_adapter_delegation.py::test_codex_native_reviewer_can_write_only_its_round_file_by_role_contract"],
-    },
-    Row {
         files: &["templates/codex/.codex/rules/default.rules"],
         has: &["decision = \"allow\"", "--force", "--force-with-lease", "--delete", "--mirror", "pattern = [\"git\", \"reset\"]", "decision = \"prompt\"", "[\"rm\"]", "[\"git\", \"clean\"]"],
         lacks: &["pytest", "[\"git\", \"add\"]", "[\"git\", \"commit\"]", "pattern = [\"git\", \"push\"]"],
@@ -916,7 +844,6 @@ const WORDING: &[Row] = &[
         files: &["templates/codex/.codex/config.toml"],
         has: &[
             "대화형 PM의 기본값이다. on-request 승인 정책에서 네트워크 명령의 승격을 요청한다.",
-            "pm delegate의 승인 없는 CLI 실행은 건별 승격을 요청할 수 없으므로 실행별 override로",
         ],
         lacks: &[],
         from: &["test_codex_adapter_delegation.py::test_default_permissions_allow_routine_work_and_auto_review_escalations"],
@@ -941,7 +868,7 @@ const WORDING: &[Row] = &[
     Row {
         files: &["templates/codex/README.md"],
         has: &[
-            "`PreToolUse`의 native matcher는 `^(Bash|apply_patch|.*spawn_agent)$`", "바뀐 항목만 멈추고 나머지 항목은 계속 돈다", "묻지 않고 바뀐 hook을 건너뛴다", "나머지 다섯 이벤트만 `.*`",
+            "`PreToolUse`의 native matcher는 `^(Bash|apply_patch)$`", "바뀐 항목만 멈추고 나머지 항목은 계속 돈다", "묻지 않고 바뀐 hook을 건너뛴다", "나머지 네 이벤트만 `.*`",
             "대기·일반 도구는 PreToolUse 진입점 프로세스를 시작하지 않는다", "진입점 밖에 남은 이벤트는 없다", "**가드 기능 추가는 엔진 코드 변경뿐**", "`/hooks` 재승인도 다시 하지 않는다",
             "hook codex features", "진입점 집합 자체는 릴리즈 간 불변", "adapter-fallback",
         ],
@@ -978,28 +905,6 @@ const WORDING: &[Row] = &[
         has: &[],
         lacks: &["하네스와 무관하게 엔진이 실행", "리뷰만 엔진", "리뷰는 준비 대상이 아니다", "cluster wait", "--background"],
         from: &["test_delegate_transport_rule.py::test_surface_has_no_engine_only_review_rule"],
-    },
-    Row {
-        files: &["templates/codex/.codex/agents/code-reviewer.toml"],
-        has: &["spawn_agent"],
-        lacks: &["하네스와 무관하게", "PM 이 세션 안에서 띄우지 않는다"],
-        from: &["test_delegate_transport_rule.py::test_codex_reviewer_card_describes_native_and_cross_execution"],
-    },
-    Row {
-        files: &["templates/opencode/.opencode/agents/code-reviewer.md"],
-        has: &["PM 이 `subagent` 도구로", "opencode run --agent code-reviewer"],
-        lacks: &[],
-        from: &["test_delegate_transport_rule.py::test_reviewer_card_states_both_execution_paths"],
-    },
-    Row {
-        files: &[
-            "templates/claude_code/.claude/agents/code-reviewer.md",
-            "templates/codex/.codex/agents/code-reviewer.toml",
-            "templates/opencode/.opencode/agents/code-reviewer.md",
-        ],
-        has: &[],
-        lacks: &[],
-        from: &["test_delegate_transport_rule.py::test_native_reviewer_card_remains"],
     },
     Row {
         files: TESTING_DOCS,
@@ -1065,18 +970,6 @@ const WORDING: &[Row] = &[
         has: &["출력의 설치본 전체 경로로 부른다"],
         lacks: &[],
         from: &[],
-    },
-    Row {
-        files: ARCHITECT_CARDS,
-        has: &["no_tests_reason", "./이름", "command:", "existing: <경로>", "0 인지 아닌지만"],
-        lacks: &[],
-        from: &["test_verify_shipped_docs.py::test_architect_card_knows_no_tests_reason_and_the_path_rule", "test_verify_shipped_docs.py::test_t1086_architect_contract_rule_names_existing_targets_and_the_count_rule"],
-    },
-    Row {
-        files: &["templates/opencode/.opencode/agents/code-reviewer.md"],
-        has: &["엔진 명령(pm board 등)은 환경 변수 없이"],
-        lacks: &[],
-        from: &["test_verify_shipped_docs.py::test_opencode_reviewer_encoding_note_names_only_the_engine_cli"],
     },
     Row {
         files: &[".project_manager/wiki/README.md", "templates/claude_code/.project_manager/wiki/README.md", "templates/codex/.project_manager/wiki/README.md", "templates/opencode/.project_manager/wiki/README.md"],

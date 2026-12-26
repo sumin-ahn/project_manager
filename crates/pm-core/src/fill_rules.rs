@@ -343,11 +343,10 @@ fn agy_first_use_lines() -> &'static [&'static str] {
 pub fn codex_trust_lines() -> &'static [&'static str] {
     &[
         "",
-        "⚠️  codex 어댑터 활성화 전 2단계 trust 승인 필요 (미승인 시 위임/훅이 실행되지 않음):",
+        "⚠️  codex 어댑터 활성화 전 2단계 trust 승인 필요 (미승인 시 훅이 실행되지 않음):",
         "  1) 이 디렉토리에서 대화형 `codex` 를 1회 열어 프로젝트 trust 를 수락한다",
-        "     (`.codex/agents/*.toml`·`config.toml` 은 trusted project 한정 로드).",
+        "     (`config.toml` 은 trusted project 한정 로드).",
         "  2) codex 안에서 `/hooks` 로 hook trust 를 승인한다 (승인하기 전에는 훅이 돌지 않는다).",
-        "  검증: 대화형 codex 에서 위임 역할 4개(architect/developer/code-reviewer/researcher)가 스폰 목록에 뜨는지 확인한다.",
     ]
 }
 
@@ -379,8 +378,8 @@ mod tests {
     fn should_substitute_includes_any_adapter_format() {
         let none = BTreeSet::new();
         for rel in [
-            ".codex/agents/developer.toml",
-            ".claude/agents/developer.md",
+            ".codex/rules/default.rules",
+            ".claude/skills/pm-qa/SKILL.md",
             ".claude/settings.json",
             ".opencode/plugins/pm.js",
             "run.sh",
@@ -544,7 +543,7 @@ mod tests {
         assert_eq!(resolve_fill_harness(None, &[]), None);
         assert_eq!(substitution_map("n", "d")[1], ("{{PROJECT_TAGLINE}}", DEFAULT_TAGLINE.to_string()));
         assert!(fill_prompt("/x", &["{{A}}"]).contains("이 저장소(/x)를 분석해"));
-        assert_eq!(codex_trust_lines().len(), 6);
+        assert_eq!(codex_trust_lines().len(), 5);
         assert_eq!(claude_trust_lines()[0], "");
     }
 

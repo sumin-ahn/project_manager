@@ -307,7 +307,7 @@ pub(crate) mod tests {
     use crate::worktree_git::slot_fixture::FIXED_CLOCK;
     use pm_core::exit::Exit;
     use pm_core::home::Home;
-    use pm_core::install_rules::{Weight, INSTANCE_OWNED_ADAPTER_FILES, SESSION_REOPEN_NOTICE};
+    use pm_core::install_rules::{Weight, INSTANCE_OWNED_ADAPTER_FILES, REGISTERED_HARNESSES};
     use pm_core::ENGINE_REV;
     use pm_core::shipped_record::parse_shipped;
     use pm_pycompat::pyjson::loads;
@@ -407,7 +407,7 @@ pub(crate) mod tests {
                 };
                 set.push((rel, entry));
             }
-            let patch = ReceiptPatch { harnesses: Some(vec![if harness == "claude" { "claude" } else { "codex" }]), set, remove: Vec::new() };
+            let patch = ReceiptPatch { harnesses: Some(REGISTERED_HARNESSES.iter().copied().filter(|name| *name == harness).collect()), set, remove: Vec::new() };
             pm_core::shipped_record::apply_receipt_patch(&mut document, &patch).unwrap();
             std::fs::write(dest_path(&root, RECEIPT), pm_core::shipped_record::render_install_receipt(&document)).unwrap();
             std::fs::write(
@@ -560,14 +560,12 @@ pub(crate) mod tests {
         assert_eq!(changes.out.lines().next().unwrap(), format!("출하본 차이(홈 ↔ 이 실행 파일의 출하본): {count}개"));
         assert_eq!(fresh.tree_with(true), before, "미리보기가 홈에 썼다");
 
-        // 첫 갱신은 출하본으로 채우고 기록을 쓴다. 카드는 기록 밖, 엔진 소유 파일은 기록 = 내용 해시.
+        // 첫 갱신은 출하본으로 채우고 기록을 쓴다. 엔진 소유 파일은 기록 = 내용 해시.
         let first = fresh.update();
         assert_eq!(first.exit, Exit::Success, "{}", first.err);
-        assert!(first.out.contains(&format!("✓ {count} 파일 동기화\n{SESSION_REOPEN_NOTICE}\n")), "{}", first.out);
+        assert!(first.out.contains(&format!("✓ {count} 파일 동기화\n")), "{}", first.out);
         let records = fresh.records();
-        assert!(records.keys().all(|rel| !pm_core::update_rules::is_agent_card(rel)));
         assert_eq!(records[ROLE], ShippedEntry::EngineOwned { sha256: content_sha256(&fresh.read(ROLE)) });
-        assert!(fresh.path(".claude/agents/developer.md").is_file() && !records.contains_key(".claude/agents/developer.md"));
         assert!(fresh.temps().is_empty());
         fresh.commit();
         let receipt = fresh.read(RECEIPT);
@@ -646,15 +644,21 @@ pub(crate) mod tests {
         assert_eq!(home.read(ROLE), new_role);
         home.commit();
 
-        // 카드는 기록 밖이고 고친 카드는 백업 없이 다시 그린다(K4).
-        let card = ".claude/agents/developer.md";
-        let drawn = home.read(card);
-        home.write(card, b"my card\n");
-        let run = home.update();
-        assert_eq!(run.exit, Exit::Success);
-        assert!(run.out.contains(&format!("  [render] {card}\n")) && run.out.contains(SESSION_REOPEN_NOTICE), "{}", run.out);
-        assert!(!run.out.contains("백업:") && !run.out.contains("사용자가 고친"));
-        assert_eq!(home.read(card), drawn);
+        // PM 에이전트 정의는 기록 밖이고, 고친 것은 백업 없이 다시 그린다(K4).
+        {
+            let card = pm_core::render_rules::PM_CARD_REL;
+            let home = UpdateHome::new("opencode", "opencode");
+            assert_eq!(home.update().exit, Exit::Success);
+            assert!(home.path(card).is_file() && !home.records().contains_key(card));
+            home.commit();
+            let drawn = home.read(card);
+            home.write(card, b"my card\n");
+            let run = home.update();
+            assert_eq!(run.exit, Exit::Success);
+            assert!(run.out.contains(&format!("  [render] {card}\n")), "{}", run.out);
+            assert!(!run.out.contains("백업:") && !run.out.contains("사용자가 고친"));
+            assert_eq!(home.read(card), drawn);
+        }
 
         // 출하에서 빠진 파일: 기록과 같으면 지우고(빈 폴더는 남김), 다르면 남기고 N2, 기록에서 둘 다 뺀다.
         let retired = ".claude/skills/pm-retired/SKILL.md";

@@ -19,10 +19,9 @@ approvals_reviewer = "auto_review"
 model_auto_compact_token_limit = 180000
 
 [features]
-multi_agent = true    # .codex/agents/*.toml in-session spawn (stable·기본 on·명시)
+multi_agent = true    # Codex 자체의 서브에이전트 기능 (stable·기본 on·명시)
 hooks = true          # 비차단 PreCompact checkpoint 안내 실행 전제
 
 [sandbox_workspace_write]
 # 대화형 PM의 기본값이다. on-request 승인 정책에서 네트워크 명령의 승격을 요청한다.
-# pm delegate의 승인 없는 CLI 실행은 건별 승격을 요청할 수 없으므로 실행별 override로 네트워크를 허용한다.
 network_access = false
