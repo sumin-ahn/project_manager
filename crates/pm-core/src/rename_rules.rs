@@ -26,7 +26,7 @@ const ENGINE_LINE: &str = "<!-- pm ";
 /// 바로 뒤의 번호가 그 티켓의 폴더나 파일인 마디(상태 폴더 여섯과 함께).
 const TICKET_FOLDERS: [&str; 3] = ["rounds", "clusters", "tickets"];
 /// 티켓의 임시 폴더가 있는 자리. 다른 `tmp/` 는 티켓의 것이 아니다.
-const TICKET_TMP: &str = ".local/tmp";
+const TICKET_TMP: [&str; 2] = [".local/tmp", r".local\tmp"];
 const SAMPLES: usize = 3;
 
 /// 고친 곳의 수, 다른 이름의 일부라 둔 곳의 수와 앞의 셋.
@@ -175,7 +175,7 @@ fn names_a_ticket(text: &str, start: usize) -> bool {
     let Some(before) = text[..start].strip_suffix('/') else { return true };
     let from = before.bytes().rposition(|byte| !(is_word(byte) || byte == b'.')).map_or(0, |at| at + 1);
     let part = &before[from..];
-    part.is_empty() || before.ends_with(TICKET_TMP) || TICKET_FOLDERS.contains(&part) || STATUS_DIRS.contains(&part) || part.starts_with(|first: char| first.is_ascii_uppercase())
+    part.is_empty() || TICKET_TMP.iter().any(|folder| before.ends_with(folder)) || TICKET_FOLDERS.contains(&part) || STATUS_DIRS.contains(&part) || part.starts_with(|first: char| first.is_ascii_uppercase())
 }
 
 fn keep(text: &str, start: usize, end: usize, places: &mut Places) {
@@ -528,6 +528,7 @@ mod tests {
         assert!(!words.json(&mut loads(r#"{"covers": ["T-0012"], "x": "T-0120"}"#).unwrap()));
         assert!(!words.json(&mut loads(r#"{"solving": {"rebased": ["T-0012.md"], "loose": ["t@t 1 T-0012 의 칸"]}, "tests": [["t T-0012", 0]]}"#).unwrap()));
         assert_eq!(words.line("/h/.project_manager/.local/tmp/T-0012/a /tmp/T-0012/a", &mut places), "/h/.project_manager/.local/tmp/T-0112/a /tmp/T-0012/a");
+        assert_eq!(words.line(r"D:\h\.project_manager/.local\tmp/T-0012/a D:\tmp/T-0012/a", &mut places), r"D:\h\.project_manager/.local\tmp/T-0112/a D:\tmp/T-0012/a");
     }
 
     #[test]
