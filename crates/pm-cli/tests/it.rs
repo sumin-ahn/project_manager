@@ -104,6 +104,7 @@ mod rename_names;
 mod rename_old_names;
 mod rename_places;
 mod rename_running;
+mod retired_commands;
 mod session_agy_turn;
 mod session_codex_turn;
 mod session_ci;

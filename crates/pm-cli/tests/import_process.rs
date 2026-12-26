@@ -510,7 +510,6 @@ fn argument_errors_exit_two() {
         vec!["--new", &t, "--from", "x"],
         vec!["--new", &t, "--into", &t],
         vec!["--new", &t, "--fill-harness", "bogus"],
-        vec!["--new", &t, "--weight", "full"],
         vec!["--harness", "claude"],
     ] {
         let run = lab.import(&args);
@@ -731,7 +730,7 @@ fn broken_existing_records_are_refused_before_writing() {
 /// `--into`: 빈 저장소·파일 있는 저장소에 설치, 기존 파일 중앙 백업, 프로젝트의 `.gitignore`·진입 문서는 그대로(그대로 두는 파일 안내), 다시 설치는 board 를 건드리지
 /// 않고 사용자 local.conf 키·역할 값을 지킨다, 기록은 기존 ∪ 고른 것, 진입 문서 백업 줄은 실제로 쓴 자리.
 /// Python `test_into_existing_dir_still_works`(빈 git 저장소), `test_into_backs_up_existing_files`, `test_idempotent_rerun_into`,
-/// `test_into_local_conf_init_keys_take_precedence`, `test_into_reimport_round_trips_additional_reviewer_profile`(2, 역할의 값으로),
+/// `test_into_local_conf_init_keys_take_precedence`, 다시 설치해도 역할의 하네스와 모델이 남는 시험,
 /// `test_into_records_the_union_of_existing_and_selected`,
 /// `test_claude_import_into_prints_conditional_trust_guidance`, `test_into_install_keeps_the_projects_gitignore_out_of_the_kept_notice`,
 /// `test_into_install_keeps_the_projects_gitignore_and_hides_pc_settings`(PC 전용 설정 부분은 7단계),

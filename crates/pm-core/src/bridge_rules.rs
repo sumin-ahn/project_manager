@@ -1125,6 +1125,9 @@ mod tests {
                 ("delegate.qa.model", Some("m")),
             ])
         );
+        for removed in ["delegate.enabled", "delegate.timeout", "delegate.code-reviewer.fallback.model", "additional_reviewer.mode", "additional_reviewer.harness"] {
+            assert!(crate::conf_schema::key_spec(removed).is_none(), "{removed}");
+        }
         assert_eq!(v1_delegate_off(&values), Some("Off"));
         values[0].1 = "Yes".to_string();
         values.push(("delegate.qa.model".to_string(), "mine".to_string()));

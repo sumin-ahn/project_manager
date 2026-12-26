@@ -10,7 +10,7 @@
 | `pm handoff` | ✅ 그대로 | 인계 글과 이 세션이 고친 문서를 올리고 task 를 닫는다. 문서의 형식에 기대지 않는다. |
 | `pm log` | ✅ 그대로 | log 의미단위 읽기 + 아카이브. entry 경계(`## [YYYY-MM-DD]`)만 의존. |
 | `.project_manager/wiki/` 빈 양식 | ✅ 구조 재사용 | README·sub-README·`_template.md`(domain 포함) 는 도메인 무관. status·domain/ 페이지만 새로 채움. |
-| 어댑터층 (하네스마다의 폴더) | ✅ 거의 그대로 | researcher·architect·developer·code-reviewer 정의, 훅과 입구. operational 토큰 전용(free-form 0) — 고유 제약은 root doc, 보호 영역은 `pm config verify <저장소> --ask` 의 `file:<경로>`. 세부는 각 타깃 README. |
+| 어댑터층 (하네스마다의 폴더) | ✅ 거의 그대로 | 훅 설정과 입구. operational 토큰 전용(free-form 0) — 고유 제약은 root doc, 보호 영역은 `pm config verify <저장소> --ask` 의 `file:<경로>`. 세부는 각 타깃 README. |
 | `pm_role.md` | ✅ 도메인 무관 | PM 정적 핵심. `{{USER_GATE_ITEMS}}` (→`pm_role.local.md`)만 채움. |
 | 진입 문서 (`CLAUDE.md`·`AGENTS.md`) | 🟡 템플릿 | 부트스트랩 패턴 재사용, 프로젝트 한 줄·제약은 placeholder. |
 | `pm finish` | ✅ 그대로 | 묶음 종결. 검증은 저장소 검증 방법(`pm config verify`)의 명령 rc 로만 판정해 언어를 가리지 않는다. |

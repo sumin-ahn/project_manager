@@ -21,17 +21,16 @@ self-driven 으로 구동한다. claude_code 의 `CLAUDE.md`+`.claude/`·opencod
   기록·결정 권한·안전 가드를 제공한다. 하네스 여럿이 같은 파일을 함께 쓴다.
 - **codex 전용 정적 진입 doc 없음** (ADR-0070 D3 C-v2) — `AGENTS.override.md`·`.codex/AGENTS.md`
   같은 codex 전용 진입 문서를 두지 않는다.
-  - **위임 역할** = `.codex/agents/{architect,code-reviewer,developer,developer-hard,researcher}.toml` (아래 §위임).
-- **`.codex/config.toml`·`.codex/hooks.json`** (instance-owned·채택자 소유) — ctx checkpoint 안내
-  (문서화된 `model_auto_compact_token_limit` + 비차단 PreCompact 구조화 메시지). manifest 밖이라
+- **`.codex/config.toml`·`.codex/hooks.json`** (instance-owned·채택자 소유) — 압축 지점
+  (`model_auto_compact_token_limit`)과 훅 진입점 등록. manifest 밖이라
   byte-copy 전파를 타지 않고, 대신 전용 채널(아래 §어댑터 config 도달 채널)로 도달한다
   (settings.json/opencode.jsonc 대칭).
 
 ## Context safety: direct TUI
 
 `model_auto_compact_token_limit`은 auto-compaction을 유발하는 숫자 threshold일 뿐 off 스위치가 아니다.
-`hooks.json`도 compaction을 차단하지 않는다. PreCompact 진입점은 `trigger` 값(`manual`·`auto`)과
-무관하게 checkpoint 빈 양식을 자동 생성한 뒤 JSON `systemMessage` 안내를 내고 transaction을 통과시킨다.
+`hooks.json`도 compaction을 차단하지 않는다. PreCompact 진입점에는 등록한 기능이 없어
+빈 JSON 을 내고 압축을 통과시킨다.
 Codex CLI 0.147.0 로컬 바이너리의 hook event enum에서 `PostCompact` 지원을 확인했고,
 압축 뒤 글은 다음 도구 호출의 `additionalContext` 로 넣는다. 이 이벤트의 `systemMessage` 는 모델에
 닿지 않으므로 여기서는 압축했다는 표시만 남긴다.
@@ -42,9 +41,7 @@ Codex CLI 0.147.0 로컬 바이너리의 hook event enum에서 `PostCompact` 지
 도구 호출 앞의 `additionalContext` 는 `codex exec` 와 direct TUI 모두에서 같은 턴의 다음 요청에 들고
 다음 턴에도 남는다(메인테이너 실측, codex-cli 0.166.0).
 compaction 횟수를 세는 영속 상태는 두지 않는다. 각 진입점은 POSIX `command`와 native Windows
-PowerShell-safe `commandWindows`에서 동일한 checkpoint 의미의 JSON 하나만 stdout으로 낸다. checkpoint
-단계의 stdout/stderr는 엔진이 전량 폐기하며 PowerShell 5.x 호환을 위해 명령은 `;`로 분리한다. Windows payload는
-PowerShell 5.1 리다이렉션의 cp949 기본값에서도 JSON이 깨지지 않도록 ASCII 안내문을 쓴다.
+PowerShell-safe `commandWindows`에서 같은 뜻의 JSON 하나만 stdout으로 낸다. PowerShell 5.x 호환을 위해 명령은 `;`로 분리한다.
 
 아래 두 실측은 이벤트별 `^auto$`/`^manual$` matcher 시절의 기록이다 — 현행 등록은 §훅 범용 진입점이 설명하는 진입점 하나다.
 
@@ -80,8 +77,8 @@ false-green이었다. direct TUI rollout의 token_count는 관측되지만 stabl
 만나는 `.project_manager/install.json` 이 있는 폴더이고, 슬롯의 `.git` 은 이 탐색을 멈추지 않는다.
 `PreToolUse`의 native matcher는 `^(Bash|apply_patch)$`이고, 나머지 네 이벤트만 `.*`다.
 따라서 대기·일반 도구는 PreToolUse 진입점 프로세스를 시작하지 않는다.
-"이 payload에 어떤 가드를 돌릴지"의 판단은 엔진 코드 안의 registry가 쥔다. git 명령 검사,
-압축 checkpoint·안내·snapshot이 전부 그 registry의 항목이다. 압축 이벤트의 옛 `^auto$`·`^manual$` matcher 판정은 값 그대로 진입점 뒤 분기로
+"이 payload에 어떤 가드를 돌릴지"의 판단은 엔진 코드 안의 registry가 쥔다. git 명령과 파일 쓰기의 검사,
+대화가 찬 정도의 안내, 압축 뒤의 글이 전부 그 registry의 항목이다. 압축 이벤트의 옛 `^auto$`·`^manual$` matcher 판정은 값 그대로 진입점 뒤 분기로
 옮겨 왔다(`^auto$`+`^manual$`는 `trigger` enum 전수라 `.*` 하나와 값이 같다).
 
 열린 도구·이벤트 안의 **가드 기능 추가는 엔진 코드 변경뿐**이다. 채택자는 `.codex/hooks.json`을
@@ -126,8 +123,8 @@ instance-owned 어댑터 config는 manifest 밖이라 byte-copy 전파를 타지
 정의의 hash에 연결되므로 정의가 바뀌면 재승인 전까지 실행되지 않는다. 신뢰는 hook 항목마다 기록되므로
 바뀐 항목만 멈추고 나머지 항목은 계속 돈다. 예를 들어 `PreToolUse` 항목만 바뀌면 재승인 전까지 git 명령
 검사가 돌지 않는다. 대화형 `codex`는 시작할 때 "Hooks need review"(바뀐 hook 수와
-`Review hooks`·`Trust all and continue`·`Continue without trusting` 선택지)를 보이고, `codex exec`(다른
-하네스가 Codex 로 위임한 실행 포함)는 묻지 않고 바뀐 hook을 건너뛴다(codex-cli 0.166.0 실측).
+`Review hooks`·`Trust all and continue`·`Continue without trusting` 선택지)를 보이고, `codex exec`(`pm` 이
+띄운 Codex 세션 포함)는 묻지 않고 바뀐 hook을 건너뛴다(codex-cli 0.166.0 실측).
 
 ## 채택 (`pm import`)
 
@@ -145,44 +142,35 @@ pm import --into <PATH> --harness codex
 pm import --new <PATH> --harness codex --dry-run
 ```
 
-> `.codex/agents/*.toml` 의 `model`·`model_reasoning_effort` 는 렌더 토큰
-> (`{{DELEGATE_MODEL_<ROLE>}}`·`{{DELEGATE_REASONING_<ROLE>}}`)이다. 설치한 홈에서 이 카드들은 git 이
-> 추적하지 않는 파일이고, clone 마다 그 PC 의 local.conf `delegate.<role>.model`·`delegate.<role>.reasoning`
-> 값으로 그린다(developer-hard 는 `delegate.developer.hard.model`·`delegate.developer.hard.reasoning`).
-> 그리는 실행은 설치·`add-harness`·`pm update`·`pm config init`·`pm config apply`·부트스트랩이고, 새로 받은
-> clone 은 `pm config init` 으로 그린다. 값이 없으면 그 줄이 주석(TODO)으로 바뀌어 사용자 config 기본 모델을
-> 상속한다. 값은 `pm config apply --set <키>=<값>` 으로 정한다(카드를 손으로 고치면 다음 그리기가 되돌린다).
-> opencode 의 `{{OPENCODE_PRO_MODEL}}` 조회 단계는 codex 에 없다. 기존 인스턴스에 codex 를 얹으려면
+> 기존 인스턴스에 codex 를 얹으려면
 > `add-harness codex`(이미 있는 `AGENTS.md` 는 덮지 않고 그대로 둔다).
 
 ## trust 선행 (codex 고유·2단계·import 직후 1회)
 
-codex 의 `.codex/config.toml`·`.codex/hooks.json`·`.codex/agents/*.toml` 은 **trusted project + hook
+codex 의 `.codex/config.toml`·`.codex/hooks.json` 은 **trusted project + hook
 trust 승인** 후에만 로드·실행한다. hook trust는 **현재 hook 정의의 hash**에 연결되므로 새 hook이나
 변경된 hook은 다시 검토할 때까지 skip된다. 재검토가 필요하면 대화형 Codex host가 시작 시 경고하고(`codex exec`는
 경고 없이 건너뛴다) `/hooks`에서 source·상태를 확인해 review/trust하거나 개별 hook을 disable할 수 있다. hook command 자신은 미승인일 때
 아예 실행되지 않으므로 자기 미승인을 감지하거나 차단할 수 없지만, host 측 감지 수단(startup warning·
-`/hooks`)은 존재한다. 승인 전에는 위임 spawn 가드와 PreCompact ctx checkpoint가 설치돼 있어도 무력하다.
+`/hooks`)은 존재한다. 승인 전에는 설치된 훅이 하나도 돌지 않는다.
 ([공식 review/trust 계약](https://developers.openai.com/codex/hooks#review-and-trust-hooks))
 import/add-harness 직후 1회 수동으로 밟는다:
 
 1. 이 디렉토리에서 대화형 `codex` 를 한 번 열어 **프로젝트 trust 를 수락**한다
-   (`.codex/agents/*.toml`·`config.toml` 은 trusted project 한정 로드).
-2. codex 안에서 `/hooks` 로 현재 hook 정의와 상태를 확인하고 **hook trust 를 승인**한다
-   (위임 spawn 가드·PreCompact ctx checkpoint 실행 전제).
-3. 검증 — 위임 스폰 대상 목록에 `architect`/`code-reviewer`/`developer`/`developer-hard`/`researcher` 가 보이면 로드 성공.
+   (`config.toml` 은 trusted project 한정 로드).
+2. codex 안에서 `/hooks` 로 현재 hook 정의와 상태를 확인하고 **hook trust 를 승인**한다.
 
 격리 `CODEX_HOME`에서 hook 실행만 재현할 때는 `--dangerously-bypass-hook-trust`로 훅 신뢰 승인을 건너뛸 수
 있다. 이는 개인 설정을 건드리지 않는 실측용 절차이며, 실제 채택 환경의 `/hooks` 승인을 대신하지 않는다.
 
 > ⚠️ 대화형 승인 없이 한 실행에만 프로젝트 신뢰를 주려면 인라인 표 꼴
-> `-c 'projects={"<절대경로>"={trust_level="trusted"}}'` 를 쓴다(codex-cli 0.166.0 실측, 역할 카드를 읽음).
+> `-c 'projects={"<절대경로>"={trust_level="trusted"}}'` 를 쓴다(codex-cli 0.166.0 실측).
 > 따옴표 키 꼴 `-c 'projects."<경로>".trust_level="trusted"'` 은 효과가 없다. 훅 신뢰(`/hooks`)는 대신하지 않는다.
 
 ## PM 시작
 
 trust 2단계를 마쳤으면 프로젝트 루트에서 codex 를 연다 — 그 세션이 곧 PM 이다. 하위 폴더에서 연 세션도
-훅(도구 호출 판정·ctx 경고·압축 checkpoint 등)은 설치 기록이 있는 가장 가까운 위 폴더의
+훅(도구 호출 판정·대화가 찬 정도의 안내 등)은 설치 기록이 있는 가장 가까운 위 폴더의
 `pm` 으로 돈다(§훅 진입점).
 
 ```bash
@@ -206,16 +194,16 @@ codex          # 대화형 — AGENTS.md(공통 코어)를 자동 로드해 그 
 ## 주의 (codex 고유)
 
 - **`CLAUDE.md` 미로드** — codex 는 `AGENTS.md` 를 진입으로 읽고 `CLAUDE.md` 는 기본 로드하지 않는다.
-  PM 방법론·프로젝트 정체성은 `AGENTS.md`, `pm` 의 출력, TOML 로 전달된다.
+  PM 방법론·프로젝트 정체성은 `AGENTS.md` 와 `pm` 의 출력으로 전달된다.
 - **`-c` 로 한 실행에만 신뢰 주기** — 대화형 승인 없이 한 실행에만 프로젝트 신뢰를 주려면 인라인 표 꼴
-  `-c 'projects={"<절대경로>"={trust_level="trusted"}}'` 를 쓴다(codex-cli 0.166.0 실측, 역할 카드를 읽음).
+  `-c 'projects={"<절대경로>"={trust_level="trusted"}}'` 를 쓴다(codex-cli 0.166.0 실측).
   따옴표 키 꼴 `-c 'projects."<경로>".trust_level="trusted"'` 은 효과가 없다. 훅 신뢰(`/hooks`)는 대신하지 않는다.
 
 ## 출하 파일의 원본 (메인테이너)
 
 이 폴더에는 이 타깃 고유 파일만 둔다. `.project_manager/engine.manifest` 가 저장소 뿌리에서 읽는 행(원본이 `templates/`
-밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만들며, `@render` 행은
-이 타깃의 모델 값으로 그린다. 그 자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
+밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만든다. 그
+자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
 
 ```bash
 cargo test --workspace --locked
@@ -225,7 +213,6 @@ cargo test --workspace --locked
 
 - `AGENTS.md` — PM 부트스트랩·엔진 호출(인코딩)·완료 기록·결정·안전 가드 공통 코어
   (= claude_code 의 `CLAUDE.md`·opencode 의 `AGENTS.md`·byte-identical).
-- `.codex/agents/*.toml` — codex 위임 네 역할 custom agent (in-session spawn·`developer_instructions`).
 - ADR-0070 — codex 어댑터 타깃 + 어댑터 구성 단일 진실 · ADR-0069 — 진입 doc 공통 코어 + 하네스별
   전달 채널 · ADR-0054 — @source 전파 채널.
 - 루트 [`README.md`](../../README.md) — 프레임워크 전체 가이드(네 기둥·도입·워크플로·이식성·계보).

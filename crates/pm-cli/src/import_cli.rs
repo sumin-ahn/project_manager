@@ -194,7 +194,6 @@ mod tests {
             &["--new", "x", "--harness", "claude,,codex"],
             &["--new", "x", "--harness", "bogus"],
             &["--new", "x", "--harness", ""],
-            &["--new", "x", "--weight", "full"],
             &["--new", "x", "--fill", "maybe"],
             &["--new", "x", "--fill-harness", "bogus"],
             &["--new", "x", "--target", "t"],

@@ -420,7 +420,7 @@ fn settings_documents_read_measured_shapes() {
             "codex": {"status": "ok", "E": 200000, "P": 180000, "checkpoint": 140000, "precompact": 160000, "checkpoint_at_pct": 70,
                       "precompact_at_pct": 80, "models": ["fixture-model"], "applied_at": "2026-12-09T16:29:30+00:00", "warning": null,
                       "C": 200000, "basis_text": "Codex 모델 목록 · 창 200,000 × 100%", "settings_mismatch": []}},
-        "missing_required": [], "unknown": ["delegate.enabled", "nope.nope"], "nonstandard": [],
+        "missing_required": [], "unknown": ["old.key", "nope.nope"], "nonstandard": [],
         "missing_for_latest": null})).expect("판정 절");
     assert_eq!((section.unknown.len(), section.missing_for_latest.clone()), (2, None));
     assert!(matches!(&section.ctx_budget["codex"], CtxBudget::Ok { e: 200000, .. }));

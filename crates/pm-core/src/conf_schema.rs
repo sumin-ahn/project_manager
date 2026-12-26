@@ -674,14 +674,13 @@ mod key_table_tests {
 
     const CTX_KEYS: [&str; 3] = ["ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct"];
 
-    /// 모듈마다의 구현 값과 `qa` 의 값. 하나라도 적은 모듈은 그 묶음을 통째로 쓴다. `fallback` 은 다른 이름과 같은 모듈 이름이고, 없앤 키는
-    /// 모르는 키다.
+    /// 모듈마다의 구현 값과 `qa` 의 값. 하나라도 적은 모듈은 그 묶음을 통째로 쓴다. `fallback` 은 다른 이름과 같은 모듈 이름이다.
     #[test]
     fn module_and_qa_keys() {
         for known in ["delegate.developer.order.harness", "delegate.developer.web-admin.hard.model", "delegate.qa.reasoning", "delegate.developer.hard.model", "delegate.developer.fallback.model", "delegate.developer.fallback.hard.model"] {
             assert_eq!(pattern_for(known), Some(DELEGATE_ROLE_PATTERN), "{known}");
         }
-        for unknown in ["delegate.developer.x-hard.model", "delegate.qa.hard.model", "delegate.architect.order.model", "delegate.developer.order.fallback.model", "delegate.developer.hard.fallback.model", "delegate.qa.fallback.model", "delegate.enabled", "delegate.timeout", "additional_reviewer.harness", "delegate.developer.order", "delegate.developer.Order.model"] {
+        for unknown in ["delegate.developer.x-hard.model", "delegate.qa.hard.model", "delegate.architect.order.model", "delegate.developer.order.fallback.model", "delegate.developer.hard.fallback.model", "delegate.qa.fallback.model", "delegate.developer.order", "delegate.developer.Order.model"] {
             assert!(key_spec(unknown).is_none(), "{unknown}");
         }
         let conf = parse("delegate.developer.order.model=opus\ndelegate.developer.pay.harness=\n");

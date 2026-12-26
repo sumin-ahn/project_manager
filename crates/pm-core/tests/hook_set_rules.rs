@@ -52,7 +52,7 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
     }
     assert_eq!(names(&format!("{CLAUDE_PM}ctxx")), ["ctxx"], "ctxx 를 ctx 로 세지 않는다");
     assert_eq!(names(&format!("{CLAUDE_PM}'git-check'")), ["git-check"]);
-    assert_eq!(names(&format!("{CLAUDE_PM}\"delegate-channel\"; true")), ["delegate-channel"]);
+    assert_eq!(names(&format!("{CLAUDE_PM}\"session-note\"; true")), ["session-note"]);
     assert_eq!(names(r"C:\Users\u\AppData\Local\project_manager\bin\PM.exe hook claude statusline"), ["statusline"], "역슬래시 경로, 대소문자, .exe");
     assert_eq!(names("pm hook claude ctx && pm hook claude git-check"), ["ctx", "git-check"]);
     assert!(names("pm hook claude ctx.x").is_empty(), "이름 뒤 글자가 경계가 아니다");

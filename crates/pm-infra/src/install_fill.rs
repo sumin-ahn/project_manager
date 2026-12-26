@@ -458,7 +458,7 @@ fn run_driver(
     Ok((argv, result))
 }
 
-/// `fill_harness_cap_advisory(harness, cwd)` — 위임·리뷰와 같은 호출층 상한 판정(안내 글만, 막지 않는다). 깨진 local.conf·환경 값은
+/// `fill_harness_cap_advisory(harness, cwd)` — 호출층 상한 판정(안내 글만, 막지 않는다). 깨진 local.conf·환경 값은
 /// 엔진 오류다.
 pub fn fill_harness_cap_advisory(harness: &str, dest: &Path, env: &Env) -> Result<Option<String>, EngineError> {
     let driver = fill_driver(harness).ok_or_else(|| unknown_fill_harness(harness))?;

@@ -25,7 +25,7 @@ pub const ADAPTER_CONFIG_CHANNEL: [(&str, &[(&str, &str)]); 4] = [
 pub const ADAPTER_CONFIG_REAPPROVAL_NOTE: [(&str, &str); 1] = [(
     ".codex/hooks.json",
     "codex 세션에서 `/hooks` 로 훅을 다시 승인해야 새 정의가 실행된다. 승인 전까지 바뀐 훅은 실행되지 않는다(대화형 codex 는 시작할 때 \
-     묻고, codex exec 와 다른 하네스가 Codex 로 위임한 실행은 묻지 않고 건너뛴다)",
+     묻고, `pm` 이 띄운 Codex 세션 같은 codex exec 는 묻지 않고 건너뛴다)",
 )];
 
 /// `ADAPTER_SETTINGS_KEYS` — 설정 파일 → 기능 표의 점 경로 키(Python 차례).

@@ -276,12 +276,12 @@ mod tests {
         let path = page_file(
             &kit.domain(),
             "review.md",
-            "title: 이중 확인 리뷰\ntype: guide\ncovers:\n  - .project_manager/tools/additional_reviewer.py\n  - .claude/agents/code-reviewer.md\nderived: false\nupdated: 2026-06-19",
+            "title: 이중 확인 리뷰\ntype: guide\ncovers:\n  - crates/pm-core/src/review.rs\n  - .claude/agents/code-reviewer.md\nderived: false\nupdated: 2026-06-19",
         );
         let page = parse_page(&path).unwrap();
         assert_eq!(page.path, path);
         assert_eq!((page.title.as_str(), page.page_type.as_str()), (Some("이중 확인 리뷰"), Some("guide")));
-        assert_eq!(page.covers, [".project_manager/tools/additional_reviewer.py", ".claude/agents/code-reviewer.md"]);
+        assert_eq!(page.covers, ["crates/pm-core/src/review.rs", ".claude/agents/code-reviewer.md"]);
         assert!(!page.derived);
         assert_eq!(page.updated, Value::Date { year: 2026, month: 6, day: 19 });
     }

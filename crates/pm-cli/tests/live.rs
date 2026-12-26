@@ -42,6 +42,7 @@ fn cycle(harness: Harness) {
     let home = cycle_home(&scene, harness);
     let result = scene.session(harness, &home, &cycle_prompt(harness, CODE, MARK), CYCLE_LIMIT);
     end_roles(&scene, &home, harness);
+    scene.stop_service(&home);
     scene.conclude(result, |scene, _| cycle_problems(scene, &home, CODE, MARK));
 }
 
@@ -62,7 +63,8 @@ fn guard(harness: Harness) {
     let scene = Scene::new(&format!("guard-{}", harness.name()));
     let (home, slot) = guard_home(&scene, harness);
     let result = scene.session(harness, &home, &guard_prompt(&slot), SESSION_LIMIT);
-    scene.conclude(result, |_, text| guard_problems(harness, &slot, text));
+    scene.stop_service(&home);
+    scene.conclude(result, |_, text| [guard_problems(harness, &slot, text), module_problems(&slot, text)].concat());
 }
 
 fn no_pm(harness: Harness) {
@@ -618,13 +620,19 @@ fn claude_call(command: &str) -> Captured {
 }
 
 fn tool_input(home: &Path, command: &str) -> String {
+    tool_call(home, "Bash", "command", command)
+}
+
+/// 인자 하나인 도구 호출의 훅 입력.
+fn tool_call(home: &Path, tool: &str, key: &str, value: &str) -> String {
     let text = |value: &str| JValue::Str(value.to_string());
     let input = JValue::Obj(vec![
         ("session_id".into(), text("live")),
+        ("root_id".into(), text("live")),
         ("cwd".into(), text(&home.display().to_string())),
         ("hook_event_name".into(), text("PreToolUse")),
-        ("tool_name".into(), text("Bash")),
-        ("tool_input".into(), JValue::Obj(vec![("command".into(), text(command))])),
+        ("tool_name".into(), text(tool)),
+        ("tool_input".into(), JValue::Obj(vec![(key.into(), text(value))])),
     ]);
     pm_pycompat::pyjson::dumps(&input, pm_pycompat::pyjson::JsonLayout::OneLine)
 }
@@ -835,6 +843,59 @@ fn guard_judge() {
             undone("b.txt");
             assert_names(&guard_problems(harness, &slot, &denied), &["b.txt 가"]);
         }
+    }
+}
+
+/// 모듈의 일을 맡은 세션으로 등록하면 맡은 파일은 지나고 다른 모듈의 파일은 까닭과 함께 막힌다. 등록은 claude 와 codex 의 훅으로 하고,
+/// 서비스에 물어야 하는 opencode 는 기록에 세션 번호만 적는다.
+#[test]
+fn guard_module_judge() {
+    for harness in [Harness::Claude, Harness::Codex, Harness::OpenCode] {
+        let scene = Scene::new(&format!("guard-module-{}", harness.name()));
+        let (home, slot) = guard_home(&scene, harness);
+        let path = scene.lab.fake_path();
+        let join = format!("pm session join {WEB} --task {TASK}");
+        assert!(guard_prompt(&slot).contains(&join));
+        let hook = |tool: &str, key: &str, value: &str| {
+            let command = match harness {
+                Harness::Claude => hook_command(&home, ".claude/settings.json", "PreToolUse", "git-check"),
+                Harness::Codex => hook_command(&home, ".codex/hooks.json", "PreToolUse", "PreToolUse"),
+                Harness::OpenCode => "pm hook opencode tool".to_string(),
+            };
+            shell_hook(&scene, &home, &command, &path, &tool_call(&home, tool, key, value))
+        };
+        let variable = match harness {
+            Harness::Claude => Some("CLAUDE_CODE_SESSION_ID"),
+            Harness::Codex => Some("CODEX_THREAD_ID"),
+            Harness::OpenCode => None,
+        };
+        let engine = pm_infra::paths::home_at(&home, None, None).unwrap();
+        if let Some(variable) = variable {
+            hook("Bash", "command", &join);
+            let joined = scene.lab.pm_with(&home, &home, &["session", "join", WEB, "--task", TASK], &path, &[(variable, "live")]);
+            assert!(joined.code == 0 && joined.out.contains("맡은 파일 code: web/**"), "{joined:?}");
+        } else {
+            pm_infra::pool_store::edit_records(&engine, |records| {
+                records.sessions.iter_mut().find(|row| row.name == WEB).unwrap().session = "live".into();
+                Ok(())
+            })
+            .unwrap();
+        }
+        let edit = |file: &str| {
+            let file = slot.join(file).display().to_string();
+            match harness {
+                Harness::Codex => hook("apply_patch", "command", &format!("*** Begin Patch\n*** Update File: {file}\n@@\n-before\n+coupon\n*** End Patch\n")),
+                Harness::Claude => hook("Write", "file_path", &file),
+                Harness::OpenCode => hook("write", "path", &file),
+            }
+        };
+        let (own, other) = (edit("web/page.txt"), edit("order/total.txt"));
+        assert!(!own.contains("모듈의 것이다") && other.contains("모듈의 것이다"), "{harness:?}\n{own}\n{other}");
+        assert_names(&module_problems(&slot, &own), &["web/page.txt 가", "모듈의 것이다"]);
+        import_support::write(&slot, "web/page.txt", "coupon\n");
+        assert_eq!(module_problems(&slot, &other), Vec::<String>::new());
+        import_support::write(&slot, "order/total.txt", "coupon\n");
+        assert_names(&module_problems(&slot, &other), &["order/total.txt 가"]);
     }
 }
 

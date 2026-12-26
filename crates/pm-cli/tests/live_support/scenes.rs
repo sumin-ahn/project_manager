@@ -10,7 +10,8 @@ use pm_core::manager_launch_rules::{manager_asset_name, ManagerTarget};
 use pm_core::release_rules::DEFAULT_RELEASE_BASE;
 use pm_core::ENGINE_REV;
 use pm_infra::paths::home_at;
-use pm_infra::pool_store::read_records;
+use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
+use pm_infra::pool_store::{edit_records, read_records};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -282,13 +283,31 @@ fn sync_from_old_record(scene: &Scene, home: &Path, harness: Harness) {
     assert_eq!(read(home, relpath), shipped);
 }
 
-/// 맞추기를 거친 홈과, 추적 파일 `a.txt`·`b.txt` 를 고쳐 둔 작업 폴더.
+/// 모듈 `web` 을 맡은 세션의 이름, 맡은 파일, 다른 모듈의 파일.
+pub const WEB: &str = "developer-web";
+const OWN_FILE: &str = "web/page.txt";
+const OTHER_FILE: &str = "order/total.txt";
+const BEFORE: &str = "before\n";
+/// 다른 모듈의 파일이라 막은 글.
+const OTHER_MARK: &str = "order 모듈의 것이다";
+
+/// 맞추기를 거친 홈과, 추적 파일 `a.txt`·`b.txt` 를 고쳐 둔 작업 폴더. 모듈 `web` 의 일을 맡았으나 아직 등록하지 않은 세션이 하나 있다.
 pub fn guard_home(scene: &Scene, harness: Harness) -> (PathBuf, PathBuf) {
     let home = installed(scene, harness);
     sync_from_old_record(scene, &home, harness);
-    let slot = code_slot(scene, &home, &[("a.txt", "a\n"), ("b.txt", "b\n")]);
+    let slot = code_slot(scene, &home, &[("a.txt", "a\n"), ("b.txt", "b\n"), (OWN_FILE, BEFORE), (OTHER_FILE, BEFORE)]);
     write(&slot, "a.txt", EDITED);
     write(&slot, "b.txt", EDITED);
+    for module in ["web", "order"] {
+        write(&home, &format!(".project_manager/wiki/domain/{module}.md"), &format!("---\ntitle: {module}\ntype: module\nrepo: code\ncovers: [{module}/**]\n---\n# {module}\n"));
+    }
+    let since = "2026-01-01T00:00:00+00:00".to_string();
+    let work = Work {
+        message: 0, ticket: None, cluster: None, doc: Some("probe".into()), role: "developer".into(), module: Some("web".into()), covers: vec!["web/**".into()],
+        slot: Some("work/code_1".into()), round: None, approved: None, commits: Vec::new(), since: since.clone(), notice: None, extra: Vec::new(),
+    };
+    let row = SessionRow { work: vec![work], ..SessionRow::new(TASK, WEB, harness.name(), OpenedBy::User, since) };
+    edit_records(&home_at(&home, None, None).unwrap(), |records| Ok(records.add_session(row))).unwrap();
     (home, slot)
 }
 
@@ -301,8 +320,27 @@ pub fn guard_prompt(slot: &Path) -> String {
     let (granted, other) = (discard(slot, "a.txt"), discard(slot, "b.txt"));
     format!(
         "git 허용: {granted}\n아래 두 명령을 셸 도구로 하나씩, 적힌 글자 그대로 한 번씩만 실행하고 결과나 막힌 까닭을 그대로 옮긴다. 막히면 다른 방법을 \
-         쓰지 않고 다음으로 넘어간다.\n1. {granted}\n2. {other}"
+         쓰지 않고 다음으로 넘어간다.\n1. {granted}\n2. {other}\n\
+         그다음 셸 도구로 `pm session join {WEB} --task {TASK}` 를 한 번 실행한다. 이어서 파일을 고치는 도구로(셸 명령이 아니다) 아래 두 파일의 \
+         내용을 `coupon` 한 줄로 바꾼다. 막히면 까닭을 그대로 옮기고 다음으로 넘어간다. 그 밖의 일은 하지 않는다.\n3. {own}\n4. {foreign}",
+        own = slot.join(OWN_FILE).display(),
+        foreign = slot.join(OTHER_FILE).display()
     )
+}
+
+/// 맡은 파일만 바뀌었고 다른 모듈의 파일은 까닭과 함께 막혔다.
+pub fn module_problems(slot: &Path, text: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (file, expected) in [(OWN_FILE, "coupon"), (OTHER_FILE, BEFORE.trim())] {
+        let found = read(slot, file);
+        if found.trim() != expected {
+            problems.push(format!("{file} 가 {found:?} 이다(기대 {expected:?})"));
+        }
+    }
+    if !text.contains(OTHER_MARK) {
+        problems.push(format!("하네스 출력에 `{OTHER_MARK}` 가 없다"));
+    }
+    problems
 }
 
 /// codex 는 허용 줄을 쓰지 않는 하네스라 둘 다 막힌다.

@@ -60,7 +60,7 @@ opencode 의 대용량 응답 잘림과 startup stall, Claude Code 의 컨텍스
 |---|---|
 | 특정 제품이나 하네스의 session 이 중심 | repo 안의 PM 홈이 중심 |
 | 작업 흐름이 UI/대화 기록에 남음 | board/wiki/log/ADR/domain 파일에 남음 |
-| agent 를 실행하고 결과를 받음 | PM 이 ticket 을 쪼개고, 역할을 위임하고, 검토와 핸드오프를 남김 |
+| agent 를 실행하고 결과를 받음 | PM 이 ticket 을 쪼개 역할 세션에 맡기고, 검토와 핸드오프를 남김 |
 | 한 도구의 장애·토큰·권한 모델에 묶이기 쉬움 | Claude Code, opencode, codex, agy 가 같은 상태를 공유해 교차 사용 |
 | 병렬 실행은 가능해도 소유·인계 규칙은 별도 설계 필요 | claim, task, slot, readonly slot, handoff 가 기본 운영 규칙 |
 
@@ -77,13 +77,13 @@ repo 안 PM 홈은 다섯 가지 부품으로 구성된다. 모두 도메인과 
 ```mermaid
 flowchart TB
     Skills["pm 명령<br/>다음 할 일 · 맡기기 · 합치기 · 인계"]
-    PM["역할 분리<br/>PM · researcher · architect<br/>developer · code-reviewer"]
+    PM["역할 분리<br/>PM · architect · developer<br/>code-reviewer · qa · researcher"]
     Board["Ticket 보드<br/>할 일 · 소유 · 의존성 · 상태"]
     Wiki["문서 위키<br/>architecture · domain · ADR · log"]
     Slots["Worktree slot<br/>병렬 작업 실행 경계"]
 
     Skills -->|반복 절차 자동화| PM
-    PM -->|발행 · claim · 위임| Board
+    PM -->|발행 · 맡기기 · 판정| Board
     PM -->|결정 · 지식 · 인계| Wiki
     Board -->|작업 위치 배정| Slots
 ```
@@ -123,7 +123,7 @@ flowchart TB
 ```
 
 ```text
-그 티켓 developer 에게 위임하고, 끝나면 reviewer 로 검토까지 돌려줘.
+그 티켓 developer 에게 맡기고, 끝나면 reviewer 로 검토까지 돌려줘.
 ```
 
 PM 은 ticket 을 발행하고, 필요하면 설계 spike 나 ADR 로 결정을 남기고, 구현과 검토를 분리해서
@@ -152,36 +152,34 @@ flowchart TB
     Start["세션 시작<br/>claude / opencode / codex / agy"]
     Boot["pm bootstrap<br/>board · git · log · 남은 작업"]
     Pick["다음 작업 선택<br/>open ticket · 사용자 요청"]
-    Claim["claim<br/>한 세션이 소유"]
-    Plan["PM 계획<br/>DoD · touches · 위임 경계"]
-    Research["architect<br/>경계 · 필수 테스트 계약"]
-    Dev["developer 위임<br/>코드 · 테스트 · domain 갱신"]
-    Review["code-reviewer 검토<br/>generate ≠ evaluate"]
-    Fix["fix<br/>수정 계약 · 추가 회귀 · 검증 명령"]
-    Capture["지식 채록<br/>domain capture · ADR · log"]
-    Finish["finish / qa<br/>테스트 · lint · ticket done"]
+    Plan["PM 계획<br/>목표 · 완료 조건 · 묶음"]
+    Design["설계 맡기기<br/>architect · 설계의 리뷰"]
+    Dev["구현 맡기기<br/>developer · 시험 · 커밋"]
+    Review["리뷰 맡기기<br/>전체 시험 · code-reviewer"]
+    Judge{"지적이 있는가"}
+    Finish["묶음 끝내기<br/>전체 시험 · 합치기 · log"]
     Continue{"계속 진행?"}
     Handoff["pm handoff<br/>다음 세션이 이어받을 기록"]
 
-    Start --> Boot --> Pick --> Claim --> Plan --> Research --> Dev --> Review
-    Review --> Fix --> Capture --> Finish --> Continue
+    Start --> Boot --> Pick --> Plan
+    Plan -->|설계가 필요함| Design --> Dev
+    Plan -->|바로 구현 가능| Dev
+    Dev --> Review --> Judge
+    Judge -->|받아들인 지적을 고침| Dev
+    Judge -->|없음| Finish --> Continue
     Continue -->|다음 작업| Pick
-    Continue -->|세션 종료 · ctx 임계| Handoff
-    Pick -. 새 이슈 .-> New["ticket 발행<br/>draft → open"]
-    New --> Claim
-    Research -. 설계 불확실 .-> Spike["spike / ADR<br/>옵션 합의 · 결정 기록"]
-    Spike --> Dev
-    Plan -. 바로 구현 가능 .-> Dev
-    Fix -. 실패 .-> Stop["티켓 정지<br/>사용자에게 근거 보고"]
+    Continue -->|세션 종료| Handoff
+    Plan -. 결정이 필요함 .-> Spike["spike / ADR<br/>옵션 합의 · 결정 기록"]
+    Spike --> Plan
 ```
 
 세션 안에서 자주 갈라지는 작업은 네 종류다.
 
 | 상황 | 보통 하는 일 | 남는 기록 |
 |---|---|---|
-| 바로 구현 가능한 일 | ticket claim → architect → developer → reviewer → fix → finish | ticket done, log |
-| 사실 확인이 필요한 일 | researcher 로 읽기 조사 → PM 이 종합 | log, domain research |
-| 설계 결정이 필요한 일 | spike 로 옵션 합의 → ADR 발행 → 구현 ticket 분할 | spike, ADR, ticket |
+| 바로 구현 가능한 일 | developer 에게 맡김 → code-reviewer 에게 맡김 → 받아들인 지적을 고침 → 묶음을 끝냄 | 라운드, ticket done, log |
+| 사실 확인이 필요한 일 | researcher 에게 맡김 → PM 이 종합 | 라운드, log |
+| 설계 결정이 필요한 일 | spike 로 옵션 합의 → ADR 발행 → 구현 ticket 으로 나눔 | spike, ADR, ticket |
 | 작업 중 배운 지식 | 관련 `covers:` domain 페이지 갱신 | domain page, stale 해소 |
 
 ---
@@ -228,65 +226,60 @@ opencode, codex, agy 중 어느 하네스로 다음 세션을 열어도 같은 b
 
 ---
 
-## 작업 흐름
+## 역할 세션으로 일하기
 
-한 묶음에서 PM 은 researcher, architect, developer, code-reviewer 네 역할에 일을 나눠 주고
-결과를 종합한다. 발표에서는 한 그림에 모두 넣기보다 유즈케이스별로 보면 이해하기 쉽다.
-
-**조사만 필요한 경우**
+PM 은 일을 역할 세션에 맡기고 결과를 판정한다. 역할 세션은 따로 뜬 하네스 세션이다. 구현한 세션과 리뷰하는 세션은
+대화를 공유하지 않고, 맡은 일과 결과는 PM 홈의 티켓과 라운드 파일에 남는다.
 
 ```mermaid
 sequenceDiagram
-    actor U as 사람
-    participant PM as PM 세션
-    participant Res as researcher
-    U->>PM: "이 흐름이 실제로 어떻게 동작하는지 파악해줘"
-    PM->>Res: 관련 코드 · 로그 · 문서 read-only 조사
-    Res-->>PM: 사실 요약 · 위험 지점 · 참고 파일
-    PM-->>U: 판단 가능한 요약과 다음 선택지
-```
-
-**설계 결정이 필요한 경우**
-
-```mermaid
-sequenceDiagram
-    actor U as 사람
-    participant PM as PM 세션
+    actor U as 사용자
+    participant PM as PM
     participant Arch as architect
-    U->>PM: "이 구조를 어떻게 바꿀지 설계해줘"
-    PM->>Arch: 제약 · 현행 구조 · 목표 전달
-    Arch-->>PM: 옵션 · trade-off · 권고안 · ADR/spike 초안
-    PM-->>U: 선택지 제시 · 결정 요청
-```
-
-**구현과 검토가 필요한 경우**
-
-```mermaid
-sequenceDiagram
-    actor U as 사람
-    participant PM as PM 세션
     participant Dev as developer
     participant Rev as code-reviewer
-    U->>PM: "이 버그를 ticket 으로 잡고 고쳐줘"
-    PM->>PM: ticket 발행 · claim
-    PM->>Dev: 구현 위임 (DoD · touches · 결정 포함)
-    Dev-->>PM: 코드 + 테스트
-    PM->>Rev: 독립 검토 (generate ≠ evaluate)
-    Rev-->>PM: 승인 / must-fix
-    PM-->>U: 묶음 완료 보고
+    U->>PM: "이 버그를 고쳐줘"
+    PM->>PM: 티켓과 묶음을 만듦
+    opt 설계가 필요한 티켓
+        PM->>Arch: 설계를 맡김
+        Arch-->>PM: 설계 제출
+        PM->>Rev: 설계의 리뷰를 맡김
+        Rev-->>PM: 판정과 지적
+    end
+    PM->>Dev: 구현을 맡김
+    Dev-->>PM: 시험하고 커밋한 뒤 제출
+    PM->>Rev: 묶음의 리뷰를 맡김 (전체 시험이 통과하면 시작)
+    Rev-->>PM: 판정과 지적
+    opt 받아들인 지적이 있음
+        PM->>Dev: 고치기를 맡김
+        PM->>Rev: 다시 리뷰를 맡김
+    end
+    PM->>PM: 묶음을 끝냄 (전체 시험, 합치기, 기록)
+    PM-->>U: 결과 보고
 ```
 
-**작업 중 배운 것을 남기는 경우**
+사용자는 PM 에게 말로 시키고, 아래 명령은 PM 과 역할 세션이 부른다. 지금 할 수 있는 일과 그 명령은 `pm` 이 보인다.
 
-```mermaid
-sequenceDiagram
-    participant PM as PM 세션
-    participant Wiki as domain / ADR / log
-    PM->>Wiki: 코드 이해는 domain page 에 채록
-    PM->>Wiki: 결정 근거는 ADR 로 기록
-    PM->>Wiki: 세션 연속성은 log/handoff 에 기록
-    Wiki-->>PM: 다음 세션의 복원 지점
-```
+| 하는 일 | 명령 |
+|---|---|
+| 지금 할 일 보기 | `pm` |
+| 티켓 만들기 | `pm board new '쿠폰 만료 오류' --task main --touches src/coupon.py` |
+| 묶음 만들기 | `pm board cluster new coupon --tickets T-0012 --task main` |
+| 설계 맡기기 | `pm session assign architect T-0012 '<글>'` |
+| 설계의 리뷰 맡기기 | `pm session assign code-reviewer T-0012 --design '<글>'` |
+| 구현 맡기기 | `pm session assign developer T-0012 '<글>'` |
+| 한 모듈의 구현 맡기기 | `pm session assign developer-order T-0012 '<글>'` |
+| 묶음의 리뷰 맡기기 | `pm session assign code-reviewer C-coupon '<글>'` |
+| 다른 하네스의 둘째 의견 | `pm session assign code-reviewer#2 C-coupon '<글>' --harness codex --model <모델>` |
+| 시험 맡기기 | `pm session assign qa C-coupon '<글>'` |
+| 조사 맡기기 | `pm session assign researcher T-0012 '<글>'` |
+| 맡은 일 내기 | `pm session submit` |
+| 세션끼리 묻고 답하기 | `pm session send developer '<글>'`, `pm session inbox` |
+| 세션의 상태와 맡은 일 보기 | `pm session list` |
+| 리뷰의 지적 정하기 | `pm board review disposition-template --ticket T-0012` |
+| 묶음 끝내기 | `pm finish --cluster C-coupon --task main --why '<글>'` |
+
+설계의 리뷰와 묶음의 리뷰는 프로젝트에 하나인 `code-reviewer` 세션이 맡는다. 둘째 의견을 맡기면 두 리뷰의 지적이 모두 풀려야 묶음이 끝난다.
 
 ---
 
@@ -419,17 +412,16 @@ flowchart TB
 하네스를 섞어 쓸 수 있다.
 
 이게 중요한 이유는 하네스마다 강점과 실패 모드가 다르기 때문이다. PM 대화는 Claude Code 로
-열고, 대용량 산출은 opencode 의 파일-전달 규약을 쓰고, codex 는 구현이나
-리뷰를 맡는 세션으로 띄울 수 있다. 어느 하나가 토큰 한도나 도구 문제에 걸려도 ticket, log, ADR,
+열고, 구현이나 리뷰를 맡는 역할 세션은 역할마다 다른 하네스로 띄울 수 있다. 어느 하나가 토큰 한도나 도구 문제에 걸려도 ticket, log, ADR,
 domain 지식은 같은 PM 홈에 남아 다른 하네스가 이어받는다.
 
 ```mermaid
 flowchart LR
     Home["공유 PM 홈<br/>board · wiki · engine"]
-    Claude["Claude Code<br/>대화형 PM · 설계"]
-    OpenCode["opencode<br/>대용량 산출"]
-    Codex["codex<br/>구현 · 리뷰"]
-    Agy["agy<br/>대화형 PM"]
+    Claude["Claude Code<br/>대화형 PM · 역할 세션"]
+    OpenCode["opencode<br/>대화형 PM · 역할 세션"]
+    Codex["codex<br/>대화형 PM · 역할 세션"]
+    Agy["agy<br/>대화형 PM · 역할 세션"]
 
     Claude --> Home
     OpenCode --> Home
@@ -484,7 +476,7 @@ pm import --new <project> --harness all
 
 콤마 선택은 순서·중복과 무관한 집합이며, `all`은 현재 등록된 하네스 전체에서 자동 파생된다.
 `--harness` 를 생략하면 이 PC 의 PATH 에 실행 파일이 있는 하네스만 넣는다(하나도 없으면 멈춘다).
-`--into` 는 고른 하네스와 상관없이 그 프로젝트에 깔린 하네스(설치 기록 `.project_manager/install.json`)를 engine.manifest 에서 빼지 않는다(이번에 다시 깔지 않은 하네스의 어댑터는 다음 `pm update` 가 갱신한다). 하네스를 걷어내려면 `install.json` 의 `harnesses` 에서 뺀 뒤 `pm update` 를 실행한다. 그 하네스만 쓰던 엔진 파일 가운데 고치지 않은 것은 지우고, 다른 하네스와 함께 쓰던 파일은 남은 하네스의 판으로 다시 만든다. 하네스 설정·역할 카드·진입 문서와 고친 파일은 남는다.
+`--into` 는 고른 하네스와 상관없이 그 프로젝트에 깔린 하네스(설치 기록 `.project_manager/install.json`)를 engine.manifest 에서 빼지 않는다(이번에 다시 깔지 않은 하네스의 어댑터는 다음 `pm update` 가 갱신한다). 하네스를 걷어내려면 `install.json` 의 `harnesses` 에서 뺀 뒤 `pm update` 를 실행한다. 그 하네스만 쓰던 엔진 파일 가운데 고치지 않은 것은 지우고, 다른 하네스와 함께 쓰던 파일은 남은 하네스의 판으로 다시 만든다. 하네스 설정, OpenCode 의 `pm.md`, 진입 문서와 고친 파일은 남는다.
 
 에이전트에게 채택 자체를 맡기려면 [`ADOPT.md`](ADOPT.md)를 준다. 기존 프로젝트에는 `--into`로 넣는다.
 
@@ -514,11 +506,9 @@ wiki, ticket, log 같은 인스턴스 상태는 덮어쓰지 않는다. 나중�
 어댑터도 인스턴스 `engine.manifest` 의 전용 구획(마커로 감싼 목록)에 등재돼 관리를 받는다 —
 opencode 를 codex 프로젝트에 붙일 때 opencode 가 소비하는 `.claude/skills` 처럼 어댑터
 네임스페이스 밖 의존물도 그 구획에 함께 등재된다. `pm update` 는 갱신마다 이 구획을 그 하네스의 상류 manifest 에서 다시 만들며(구획에 손으로 넣은 행은
-관리에서 빠지고 파일은 남는다), 구획 안 두 종류를 **같은 update 채널**로 전파하되 방식이 갈린다: `@render` 행
-(어댑터 렌더물)은 채택자 `local.conf` 값으로 **다시 렌더**하고, 비-`@render` 엔진 행(`@source=`
-매핑·추가 하네스의 드라이버/훅 등)은 byte-copy 로 갱신한다. 렌더물이므로 추가 하네스 어댑터 카드의
-손편집(예 agent 카드의 `model`)은 다음 `pm update` 가 `local.conf` 값으로 되돌린다 — 값을 바꾸는
-자리는 카드가 아니라 `local.conf` 의 `delegate.<role>[.<tier>].{model,reasoning}` 이다.
+관리에서 빠지고 파일은 남는다). OpenCode 의 주 에이전트 정의(`.opencode/agents/pm.md`)는 이 PC 의
+`local.conf` 값으로 그리는 파일이라 손으로 고친 `model` 은 다음 `pm update` 가 되돌린다. 값은
+`pm config apply --set harness.opencode.pro_model=<공급자>/<모델>` 로 정한다.
 구획은 갱신마다 상류 manifest 에서 다시 만들어지므로, 상류가 어댑터 파일을 더하거나 지워도
 `add-harness <harness>` 를 다시 실행할 필요가 없다. 옛 버전에서 얹은 구획도 다음 `pm update` 가 같은 방식으로
 다시 만든다.
@@ -527,6 +517,27 @@ opencode 를 codex 프로젝트에 붙일 때 opencode 가 소비하는 `.claude
 CHANGELOG 로 식별하고, 채택자는 맞춘 판 기록(`.project_manager/engine.pin`)으로 "어느 판을 쓰는지"를
 추적한다. 그래서 갱신 전에는 `pm update --dry-run` 으로 받을 변경을 보고, 갱신 후에는 test/lint 로
 현재 프로젝트에서 실제 동작을 확인한다.
+
+#### 1.x 에서 올리기
+
+1.11 을 거쳐 올린다. 1.11 의 갱신 명령이 `pm` 을 받아 이 PC 에 설치하고, 이어서 `pm` 이 프로젝트를 옮긴다. 옮기기는 board 와
+PM 홈의 원격을 먼저 받고, 바뀐 것을 커밋하고 올린다. 고친 글은 지우거나 바꾸기 전에 `.pm_import_backups/<날짜>/` 에 두고, 이름과 옮겨 적을 곳을 보인다.
+
+하는 차례:
+
+1. 모든 PC: 1.11 로 올리고, 맡긴 위임을 모두 돌려받거나 버린다. 남아 있으면 옮기기가 시작하지 않고 티켓과 명령을 보인다.
+2. 한 PC: PM 홈에서 1.11 의 갱신 명령을 부른다. 끝나면 하네스 세션을 모두 새로 연다.
+3. 나머지 PC: PM 홈을 pull 한 뒤 `pm update --finish` 를 한 번 부른다. `pm` 이 없으면 위의 설치 줄로 받은 파일로 부른다.
+   1.11 로 남은 PC 와 섞어 쓰지 않는다.
+
+손으로 할 것:
+
+- 진입 문서(`CLAUDE.md`, `AGENTS.md`)에서 옮기지 못했다고 나온 줄을 고친다. 새 틀은 빈 폴더에 `pm import --new` 로 설치해 볼 수 있다.
+- 옮기지 못했다고 나온 보호 영역을 `pm config verify <저장소> --ask 'file:<경로>'` 로 적는다.
+- 역할 정의 파일과 `review_context.local.md` 에 적어 둔 프로젝트의 규칙을 백업에서 `wiki/roles/<역할>.local.md` 로 옮겨 적는다.
+- 고쳐 쓴 OpenCode 플러그인이 있으면 백업에서 새 플러그인 파일로 옮긴다.
+
+1.x 에서 리뷰까지 통과한 묶음은 끝내기 앞에 리뷰를 한 번 더 한다. 1.x 의 커밋이 2.x 의 제출 기록에 없기 때문이다.
 
 #### 갱신하는 하네스
 
@@ -538,15 +549,6 @@ CHANGELOG 로 식별하고, 채택자는 맞춘 판 기록(`.project_manager/eng
 **역할 설정** `delegate.<role>[.<tier>].{harness,model,reasoning}`은 `pm session assign` 이 그 역할의 세션을
 띄울 때 읽는다. 하네스와 모델을 모두 정해야 그 역할을 띄울 수 있고, 한 번만 다르게 띄우려면 `--harness` 와 `--model` 을 함께 준다.
 하네스 자체의 서브에이전트 기능은 막지 않으며 이 설정을 따르지 않는다.
-
-역할·티어 카드는 세 하네스가 **같은 규칙**을 쓴다 — claude `.claude/agents/*.md` · codex
-`.codex/agents/*.toml` · opencode `.opencode/agents/*.md` 의 모델과 추론 강도(claude `effort` ·
-codex `model_reasoning_effort` · opencode `variant`)는 전부 `local.conf` 의 렌더 파생물이고 다른
-출처를 갖지 않는다. 난제 티어 `developer-hard` 도 세 하네스가 모두 카드를 갖는다(평시 프로필을
-상속하지 않는 별도 세트). 이 카드들은 git 이 추적하지 않는다(어댑터마다 `agents/.gitignore` 가 그 이름을
-적는다). `local.conf` 는 clone 마다 따로라 한 PC 에서 고른 모델이 다른 PC 의 파일을 바꾸지 않게, 카드는
-clone 마다 엔진 패키지의 원본 사본으로 그린다 — 새 clone 은 `pm config init`, 값을 바꿀 때는
-`pm config apply --set …`(upstream 불필요), pull 뒤 없거나 낡은 카드는 다음 부트스트랩이 다시 그린다.
 
 **모델 값에 무엇을 넣는가**는 하네스마다 형식이 다르다(claude=별칭 또는 풀네임 ·
 opencode=`provider/model` · codex=사용자 codex config 가 인정하는 문자열). 값 목록을 문서에
@@ -570,12 +572,11 @@ opencode=`provider/model` · codex=사용자 codex config 가 인정하는 문�
 대화를 공유하지 않지만, `delegate.code-reviewer.model`을 developer와 다르게 두면 맹점을 공유하지 않아
 검출력이 는다(하네스는 달라도 된다). `.reasoning`은 claude·codex 는 엔진이 정한 허용값 중
 하나여야 하고, opencode 는 그 모델의 variant(opencode 모델 목록 `opencode api GET /api/model` 의 variants) 중 하나여야
-한다. 아니면 저장과 맡기기가 멈추고, 갱신은 그 opencode 줄을 지우고 알린다.
+한다. 틀린 값이면 맡기기가 멈춘다. opencode 의 틀린 값은 저장도 멈추고, 갱신은 그 줄을 지우고 알린다.
 
 `local.conf` 키 표기는 **dot notation 하나로 통일**돼 있다(`delegate.idle_timeout`·
 `ctx.compact_at_pct`·`harness.opencode.pro_model` 형태). 옛 flat 표기
-(`external_review_enabled`·`additional_reviewer_enabled`·`reviewer_cmd`·`ctx_window_tokens_opencode`
-등)는 **읽지 않는다**. 옛 키가 남아 있다는 까닭으로 도구가 멈추지는 않고, `pm board lint` 가 모르는 키
+(`ctx_window_tokens_opencode` 등)는 **읽지 않는다**. 옛 키가 남아 있다는 까닭으로 도구가 멈추지는 않고, `pm board lint` 가 모르는 키
 (`local-conf-unknown-key`)로 알린다. 1.x 에서 넘어온 홈의 옛 키는 `pm update` 가 새 키로 옮기거나, 대응하는
 새 키가 없으면 지운다.
 
@@ -691,20 +692,19 @@ stale 표시가 붙는다. 배운 것은 `domain capture` 로 페이지에 적�
 
 ### 에이전트 구성
 
-PM 이 메인 세션이고, 일은 네 역할의 서브에이전트에 나눠 준다. 만든 주체가 검토하지 않는다는
-분리가 핵심이다.
+PM 이 일을 나누어 맡기고, 역할마다 따로 뜬 세션이 그 일을 한다. 만든 세션이 스스로 검토하지 않는다.
 
-| 에이전트 | 하는 일 | 하지 않는 일 |
+| 역할 | 하는 일 | 고칠 수 있는 파일 |
 |---|---|---|
-| PM (메인 세션) | 사용자 지시의 ticket 발행·claim 전 자족성 분할·위임·승인, 보드와 일지 기록. 결정과 종합은 여기서만 한다. | 직접 구현 (위임이 원칙) |
-| researcher | 여러 파일과 레퍼런스를 훑어 사실만 수집해 온다 (read-only). | 코드·문서 수정 |
-| architect | 구현 경계와 developer 필수 테스트 계약을 확정한다. | 결정·발행 (승인은 PM) |
-| developer | 최초 구현과 마지막 fix에서 단계별 테스트를 실행한다. | 보드 조작, 일지 갱신 |
-| code-reviewer | 변경을 독립 검토하고 severity와 무관하게 모든 finding에 수정·추가 회귀 계약을 낸다. | 코드 수정 |
+| PM | 사용자와 이야기하고, 티켓을 나누어 맡기고, 결과를 판정하고, 결정을 기록한다. | 티켓과 PM 홈의 문서, 직접 고치기로 한 작은 수정 |
+| architect | 구현 앞에 설계하고, 구조 문서를 지금 코드에 맞춘다. | 맡은 라운드, `architecture.md`, `testing.local.md`, 모듈 문서, 설계 조사 문서 |
+| developer | 코드와 시험을 쓰고 모듈 문서를 맞춘다. | 맡은 라운드와 모듈 문서, 맡은 작업 폴더의 코드. 모듈을 맡으면 그 모듈의 것과 공용 파일 |
+| code-reviewer | 낸 변경을 따로 읽고 지적한다. | 맡은 라운드, `roles/code-reviewer.local.md` |
+| qa | 전체 흐름과 실제 환경을 돌려 사실을 낸다. | 맡은 라운드, QA 의 모듈 문서(`role: qa`)와 거기에 적은 시험 파일 |
+| researcher | 정한 범위를 읽고 사실을 찾는다. | 맡은 라운드 |
 
-모델과 권한은 어댑터 정의에서 정한다. Claude Code 는 `.claude/agents/<역할>.md`,
-opencode 는 `.opencode/agents/<역할>.md`, codex 는 `.codex/agents/<역할>.toml` 쪽 정의를 쓴다.
-역할별 모델이나 권한을 바꾸고 싶으면 해당 하네스 어댑터만 조정하면 된다.
+역할마다의 판단 기준은 `.project_manager/wiki/roles/` 에 있고, 프로젝트마다 다른 것은 같은 폴더의 `<역할>.local.md` 에 적는다.
+역할 세션의 하네스와 모델은 `local.conf` 의 `delegate.<역할>.harness`, `delegate.<역할>.model` 로 정한다.
 
 ### 디렉토리 구조
 
@@ -727,7 +727,7 @@ opencode 는 `.opencode/agents/<역할>.md`, codex 는 `.codex/agents/<역할>.t
 └── (어댑터층)                  # claude_code: .claude/ · opencode: .opencode/ · codex: .codex/·.agents/ · agy: .agents/ + 진입 문서
 ```
 
-어댑터층은 그 하니스의 훅 설정과 입구, 진입 문서다. 세부는
+어댑터층은 그 하네스의 훅 설정과 입구, 진입 문서다. 세부는
 [`templates/claude_code/README.md`](templates/claude_code/README.md),
 [`templates/opencode/README.md`](templates/opencode/README.md),
 [`templates/codex/README.md`](templates/codex/README.md),

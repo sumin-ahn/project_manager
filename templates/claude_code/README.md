@@ -14,7 +14,7 @@ claude_code LLM 세션이 `CLAUDE.md` 를 진입으로 PM 을 구동한다 — o
 
 - **`CLAUDE.md`** (진입) — 세션 부트스트랩·작업 원칙·자주 쓰는 명령. Claude Code 가 자동 로드.
 - **`.claude/skills/`** — 입구 `/pm`(뒤에 적은 글을 `pm` 명령으로 실행)과 `/pm-qa` 둘.
-- **`.claude/settings*.json`** — PM 세션 권한(allow/deny) + 훅 등록(ctx 가드·위임 채널 가드·compaction breadcrumb).
+- **`.claude/settings*.json`** — PM 세션 권한(allow/deny) + 훅 등록(대화가 찬 정도와 압축 뒤 안내, git 명령과 파일 쓰기의 검사, 메시지 기다리기).
 
 ### 일 맡기기
 
@@ -62,8 +62,8 @@ instance-owned는 `settings.json`뿐이므로 기존 채택자는 자기 파일�
 ## 출하 파일의 원본 (메인테이너)
 
 이 폴더에는 이 타깃 고유 파일만 둔다. `.project_manager/engine.manifest` 가 저장소 뿌리에서 읽는 행(원본이 `templates/`
-밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만들며, `@render` 행은
-이 타깃의 모델 값으로 그린다. 그 자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
+밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만든다. 그
+자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
 
 ```bash
 cargo test --workspace --locked

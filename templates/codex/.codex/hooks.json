@@ -1,5 +1,5 @@
 {
-  "description": "Every hook event runs this PC's pm from PATH as `pm hook codex` followed by the event name; pm takes the home as the nearest folder holding .project_manager/install.json from the session folder up (a slot's .git does not stop the search). PreToolUse opens only for Bash and apply_patch and blocks the call when pm is missing or exits abnormally; the other events warn and continue. Compaction hooks create a deduplicated checkpoint skeleton and re-inject the engine-owned PM snapshot without blocking compaction.",
+  "description": "Every hook event runs this PC's pm from PATH as `pm hook codex` followed by the event name; pm takes the home as the nearest folder holding .project_manager/install.json from the session folder up (a slot's .git does not stop the search). PreToolUse opens only for Bash and apply_patch and blocks the call when pm is missing or exits abnormally; the other events warn and continue. Compaction hooks never block compaction; the first tool call after it carries the work this session holds.",
   "hooks": {
     "PreToolUse": [
       {

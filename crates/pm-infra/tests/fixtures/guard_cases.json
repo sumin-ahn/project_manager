@@ -212,8 +212,6 @@
 {"id": "J13-11", "kind": "tool", "cwd": "home", "session": "S2", "main_thread": true, "tool": "NotebookEdit", "input": {"notebook_path": "{SLOT}/n.ipynb", "new_source": "x"}},
 {"id": "J13-12", "kind": "tool", "cwd": "home", "session": "S2", "main_thread": true, "tool": "write", "input": {"path": "{SLOT}/a.txt", "content": "x"}},
 {"id": "J13-13", "kind": "tool", "cwd": "slot", "session": "S2", "main_thread": true, "tool": "Write", "input": {"file_path": "rel.txt", "content": "x"}},
-{"id": "J13-14", "kind": "tool", "cwd": "home", "session": "", "main_thread": true, "tool": "Write", "input": {"file_path": "{SLOT}/a.txt", "content": "x"}, "env": {"PM_DELEGATE_TASK": "t1"}},
-{"id": "J13-15", "kind": "tool", "cwd": "home", "session": "S2", "main_thread": true, "tool": "Write", "input": {"file_path": "{SLOT}/a.txt", "content": "x"}, "env": {"PM_DELEGATE_TASK": "t1"}},
 {"id": "상태:todo", "kind": "todo", "text": "{\n  \"next_id\": 2,\n  \"todos\": [\n    {\n      \"id\": 1,\n      \"text\": \"x\",\n      \"created\": \"2026-12-11T00:00:00+00:00\"\n    }\n  ]\n}\n"},
 {"id": "J14-01", "kind": "tool", "cwd": "home", "session": "S", "main_thread": true, "tool": "Write", "input": {"file_path": "{H}/notes.md", "content": "x"}},
 {"id": "상태:reset", "kind": "reset"},

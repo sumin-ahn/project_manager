@@ -42,8 +42,8 @@ templates/
 - **출하 원본은 파일마다 하나다.** `templates/<타깃>/` 의 `engine.manifest` 가 뿌리에서 읽는 행(`.claude/skills`, 방법론
   문서 등)의 파일은 뿌리만 고친다. 빌드가 그 글로 타깃의 출하 파일을 만들며(`@render` 행의 모델 값은 설치와 갱신이 채운다), 같은
   자리에 사본이 추적되면 빌드가 실패한다.
-- **타깃별로 다른 건 어댑터층뿐** — claude=`.claude/`(agents, 스킬 `pm`·`pm-qa`)+`CLAUDE.md` /
-  codex=`.codex/`+`.agents/skills`+`AGENTS.md` / opencode=`.opencode/`(agents·command)+`AGENTS.md` / agy=`.agents/skills`+`AGENTS.md`.
+- **타깃별로 다른 건 어댑터층뿐** — claude=`.claude/`(훅 설정, 스킬 `pm`·`pm-qa`)+`CLAUDE.md` /
+  codex=`.codex/`+`.agents/skills`+`AGENTS.md` / opencode=`.opencode/`(주 에이전트 `pm.md`·플러그인·command)+`AGENTS.md` / agy=`.agents/skills`+`AGENTS.md`.
   엔진은 공유.
 - **설계 산출(ADR·roadmap·spike)은 PM 홈 `.project_manager/wiki/`**(decisions/·raw/spikes/·roadmap)에
   둔다 — 이 제품 repo 의 wiki 는 엔진 방법론(pm_role·roles·testing·_template·domain)만.

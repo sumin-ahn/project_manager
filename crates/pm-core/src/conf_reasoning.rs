@@ -1,6 +1,6 @@
 //! 설정의 추론 값 열거 (Python `app/conf_apply.py` 의 `_reasoning_values`, `_is_reasoning_profile_key`, `contract.PER_MODEL_REASONING_HARNESSES`).
 //!
-//! 키 표에서 끝 조각 종류가 `reasoning` 인 키(위임 세트·대체 세트·추가 리뷰어) 가운데 값이 있는(공백만이 아닌) 것을 local.conf 차례로
+//! 키 표에서 끝 조각 종류가 `reasoning` 인 키가운데 값이 있는(공백만이 아닌) 것을 local.conf 차례로
 //! 낸다. 같은 세트의 `.harness`·`.model` 은 앞뒤 공백을 뗀 값이고 같은 키가 둘이면 뒤 값이다(Python dict).
 
 use crate::conf_schema::{key_spec, ROLE_SUFFIXES};

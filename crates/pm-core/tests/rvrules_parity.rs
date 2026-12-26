@@ -8,7 +8,7 @@
 
 use pm_core::exit::EngineError;
 use pm_core::review::{
-    pm_review_prescription, MachineConfirmation, ReviewError, ReviewErrorCode, VerifyRow,
+    pm_review_prescription, refused_marker_present, MachineConfirmation, ReviewError, ReviewErrorCode, VerifyRow,
     PM_REVIEW_PM_OWNED_CONFIRMATION_COMMAND, REVIEW_ROLES,
 };
 use pm_core::review_contract::{self as contract, ContractError};
@@ -26,6 +26,11 @@ const ACCEPTED_TICKET: &str = "T-0001";
 const OUT_OF_RANGE_ORDINAL: u64 = 99;
 const EVIDENCE_FRONTMATTER: &str = "---\nid: T-0001\n---\n";
 const ARCHITECT_EVIDENCE_TEXT: &str = "## 설계 (architect · 2026-01-02)\n\n실산출\n";
+/// 그 역할의 마지막 산출 라운드(Python `latest_round_of_role`). 거부 표시가 있거나 빈 양식 그대로면 세지 않는다. 엔진은 쓰지 않고, 대조의 입력을 만든다.
+fn latest_round<'a>(rounds: &'a [Round], role: &str) -> Option<&'a Round> {
+    rounds.iter().rev().filter(|item| item.role == role && !item.pending && !refused_marker_present(&item.text)).max_by_key(|item| item.ordinal)
+}
+
 const LATEST_ROLES: [&str; 4] = ["developer", "code-reviewer", "additional-reviewer", "architect"];
 const RESOLUTION_FLOORS: [Option<usize>; 4] = [None, Some(0), Some(1), Some(3)];
 /// PyYAML 예외 이름(결과의 `"yaml": true` 꼴).
@@ -433,7 +438,7 @@ fn state_record(ticket_text: &str, items: &[Round]) -> JValue {
                 form_result(round_form::render_ticket_growth_section_form(
                     role,
                     ticket_text,
-                    round_rules::previous_round_of_role(items, role),
+                    latest_round(items, role).map(|item| (item.ordinal, item.text.as_str())),
                     items))
             })
             .collect()),
@@ -442,7 +447,7 @@ fn state_record(ticket_text: &str, items: &[Round]) -> JValue {
         "latest",
         arr(LATEST_ROLES
             .iter()
-            .map(|role| value(round_rules::latest_round_of_role(items, role).map_or(JValue::Null, |item| int(item.ordinal))))
+            .map(|role| value(latest_round(items, role).map_or(JValue::Null, |item| int(item.ordinal))))
             .collect()),
     ));
     record.push((
@@ -682,7 +687,7 @@ fn review_command_difference(want: &JValue, got: JValue) -> JValue {
     if let (Some((_, mine)), Some(python)) = (pairs.iter_mut().find(|(key, _)| key == "resolution"), want.get("resolution")) {
         let (rust_text, python_text) = (cause(mine).unwrap_or_default(), cause(python).unwrap_or_default());
         let same_cause = ["가 끝나지 않았습니다(빈 양식 그대로)", "리뷰 라운드가 없습니다(전부 폐기)", "리뷰 라운드가 없습니다 — "].iter().any(|cause| rust_text.contains(cause));
-        if same_cause && rust_text.contains("`pm session assign code-reviewer <묶음> '<글>'`") && python_text.contains("`pm delegate ") {
+        if same_cause && rust_text.contains("`pm session assign code-reviewer <묶음> '<글>'`") && python_text.contains("`pm ") {
             *mine = python.clone();
         }
     }

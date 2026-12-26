@@ -189,7 +189,7 @@ fn a_claude_grant_needs_its_transcript() {
 fn a_harness_command_cannot_carry_the_line() {
     let rig = SessionRig::new("release-harness");
     let line = format!("{GRANT_HEAD} {LINE}");
-    for program in ["claude -p --resume x", "claude --bg", "codex exec resume --last", "opencode run --session x", "agy -p", "pm delegate --prompt-file -"] {
+    for program in ["claude -p --resume x", "claude --bg", "codex exec resume --last", "opencode run --session x", "agy -p"] {
         for command in [
             format!("{program} '{line}'"),
             format!("{program} \"해 줘\n{line}\""),

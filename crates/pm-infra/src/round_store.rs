@@ -46,7 +46,7 @@ mod tests {
     use super::*;
     use crate::stores::{load_rounds, verify_rounds};
     use crate::tempdir::TempDir;
-    use pm_core::round_rules::{latest_round_of_role, previous_round_of_role, PROBLEM_GAP};
+    use pm_core::round_rules::PROBLEM_GAP;
 
     const TICKET_TEXT: &str = "---\nid: T-XXXX\n---\n# T-XXXX — 라운드 공용 함수 테스트\n";
     const SEED_DATE: &str = "2026-01-02";
@@ -90,11 +90,6 @@ mod tests {
         verify_rounds(&board.tickets, "T-0001").map_err(|_| "판정 실패").unwrap().into_iter().map(|problem| problem.code.to_string()).collect()
     }
 
-    fn reviewer_output(finding: &str) -> String {
-        let block = format!(r#"{{"version": 2, "findings": [{{"id": "{finding}", "class": "implementation-defect", "severity": "must-fix", "authority": "설계 §경계", "evidence": "probe rc=1", "recommendation": "{finding} 수정", "design_change": false}}], "confirmations": []}}"#);
-        format!("## 리뷰 (code-reviewer · 2026-01-03)\n\n## must-fix\n- {finding}\n\n## 판정\n판정: 반려 · finding 1건(must-fix 1건)\n\n```pm-review-v1\n{block}\n```\n")
-    }
-
     /// 첫 라운드는 01 이고 순번은 역할을 가리지 않고 티켓 안에서 잇는다. 자리만 정하고 파일은 만들지 않는다.
     #[test]
     fn rounds_are_numbered_across_roles_from_one() {
@@ -127,7 +122,7 @@ mod tests {
         assert!(!b.tickets.exists());
     }
 
-    /// 지운 라운드를 거부 표시와 함께 되살리면 순번의 빈틈이 닫히고, 그 라운드는 역할의 마지막 산출로 세지 않는다.
+    /// 지운 라운드를 거부 표시와 함께 되살리면 순번의 빈틈이 닫힌다.
     #[test]
     fn a_restored_marked_round_closes_the_gap() {
         let b = board();
@@ -142,7 +137,6 @@ mod tests {
         let rounds = loaded(&b);
         assert_eq!(rounds.iter().map(|r| r.ordinal).collect::<Vec<_>>(), [1, 2, 3]);
         assert!(!rounds[1].pending);
-        assert!(latest_round_of_role(&rounds, "developer").is_none());
     }
 
     /// 측정 `round.reserve.with_tmp`: 점 접두 파일(임시 파일·`.DS_Store`)은 순번으로 세지 않는다.
@@ -155,30 +149,5 @@ mod tests {
         assert_eq!(loaded(&b).iter().map(|r| r.role.clone()).collect::<Vec<_>>(), ["developer"]);
         assert_eq!(problem_codes(&b), Vec::<String>::new());
         assert_eq!(place(&b, "developer", Some("x")), "02-developer.md");
-    }
-
-    #[test]
-    fn latest_round_of_role_skips_rounds_without_output() {
-        let b = board();
-        let first = reviewer_output("F-001");
-        place(&b, "code-reviewer", Some(&first));
-        place(&b, "code-reviewer", None);
-        let rounds = loaded(&b);
-        let latest = latest_round_of_role(&rounds, "code-reviewer").unwrap();
-        assert_eq!((latest.ordinal, latest.pending), (1, false));
-        assert_eq!(previous_round_of_role(&rounds, "code-reviewer"), Some((1, first.as_str())));
-    }
-
-    /// 다른 역할의 라운드는 세지 않는다. 글은 바이트 그대로(CRLF) 읽는다.
-    #[test]
-    fn previous_round_of_role_ignores_other_roles_and_empty_input() {
-        let b = board();
-        let written = "## 구현 보충 (developer · 2026-01-03)\r\n\r\n산출\r\n";
-        place(&b, "developer", Some(written));
-        let rounds = loaded(&b);
-        assert_eq!(rounds[0].text, written);
-        assert_eq!(previous_round_of_role(&rounds, "code-reviewer"), None);
-        assert!(latest_round_of_role(&[], "developer").is_none());
-        assert_eq!(previous_round_of_role(&rounds, "developer").map(|found| found.0), Some(1));
     }
 }

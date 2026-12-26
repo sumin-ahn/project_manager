@@ -265,7 +265,7 @@ fn shipped_hook_configs_call_the_home_binary() {
     assert_eq!(keys(codex.get("hooks").unwrap()), CODEX_ENTRYPOINT_EVENTS);
     let description = codex.get("description").and_then(JValue::as_str).unwrap();
     assert!(description.starts_with("Every hook event runs this PC's pm from PATH as `pm hook codex` followed by the event name; pm takes the home as the nearest folder holding .project_manager/install.json from the session folder up"), "{description}");
-    assert!(description.ends_with("Compaction hooks create a deduplicated checkpoint skeleton and re-inject the engine-owned PM snapshot without blocking compaction."), "{description}");
+    assert!(description.ends_with("Compaction hooks never block compaction; the first tool call after it carries the work this session holds."), "{description}");
     for event in CODEX_ENTRYPOINT_EVENTS {
         let groups = groups(&codex, event);
         assert_eq!(groups.len(), 1, "{event}");

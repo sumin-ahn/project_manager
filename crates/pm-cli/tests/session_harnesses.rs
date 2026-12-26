@@ -1,6 +1,6 @@
 //! Codex, OpenCode, agy 에서 같은 흐름과, 하네스마다 다른 깨우기(AT-011).
 
-use crate::session_support::{write, SessionLab, CLUSTER, SLOT, TASK};
+use crate::session_support::{object, text, write, SessionLab, CLUSTER, SLOT, TASK};
 use pm_core::session_rules::submit_records;
 use pm_core::worktree_records::OpenedBy;
 use pm_pycompat::pyjson::JValue;
@@ -453,5 +453,22 @@ fn a_wrong_reasoning_value_refuses_the_assignment() {
         assert!(lab.launches().is_empty(), "거절한 맡기기가 세션을 띄웠다");
         lab.shell(&pm, &format!("{fix}xhigh")).ok();
         assert!(lab.shell(&pm, assign).ok().contains(" xhigh)"), "{harness}");
+    }
+}
+
+/// 하네스 자체의 서브에이전트를 부르는 도구는 PM 에게도 역할 세션에게도 막지 않는다.
+#[test]
+fn the_harness_may_start_its_own_agents() {
+    for (harness, tool, input) in [
+        ("claude", "Agent", object(&[("subagent_type", text("developer")), ("prompt", text("a/x.txt 를 읽고 요약한다"))])),
+        ("codex", "spawn_agent", object(&[("message", text("a/x.txt 를 읽고 요약한다"))])),
+        ("opencode", "subagent", object(&[("agent", text("developer")), ("prompt", text("a/x.txt 를 읽고 요약한다"))])),
+    ] {
+        let lab = SessionLab::of(harness, &format!("own-agents-{harness}"));
+        let pm = lab.open_pm();
+        let developer = lab.assigned("developer", "T-0001");
+        for session in [&pm, &developer] {
+            assert_eq!(lab.blocked(session, tool, input.clone(), false), None, "{harness} {session}");
+        }
     }
 }

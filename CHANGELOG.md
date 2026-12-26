@@ -9,6 +9,14 @@
 
 ### Changed
 
+- 일을 맡기는 길이 `pm session` 하나가 됐다. PM 이 `pm session assign <역할> <티켓이나 묶음> '<글>'` 로 맡기면 역할마다 정한 하네스로 세션이 뜨고, 맡은 세션이 `pm session submit` 으로 낸다. 하네스 자체의 서브에이전트 기능은 막지 않는다.
+- 다른 하네스의 둘째 의견은 둘째 Reviewer 가 맡는다. `pm session assign code-reviewer#2 <묶음> '<글>' --harness <하네스> --model <모델>`. 전체 시험은 한 번 돌고, 두 리뷰의 지적이 모두 풀려야 묶음이 끝난다.
+- 리뷰의 지적을 정하고 확인하는 명령이 `pm board review` 의 `disposition-template`, `accepted`, `verify-template`, `resolve` 로 옮겨졌다. 끝난 티켓의 자료는 `pm log material --since <커밋>` 이 낸다.
+- 지적이 없는 리뷰는 판정을 적지 않아도 다음으로 이어진다. 받아들인 지적이 두 번 이어 풀리지 않으면 새 설계와 그 리뷰를 거친 뒤에 다시 구현한다.
+- 리뷰가 끝나지 않은 작업 폴더는 누구도 돌려주거나 지우지 못한다(`--force` 와 사용자의 터미널도 같다). 거절이 리뷰를 거두는 명령을 보인다. 등록된 세션은 `--force` 로도 자기 task 의 쉬는 폴더만 돌려준다.
+- 세션이 손으로 부른 커밋, push, 합치기를 막고 대신 부를 `pm` 명령을 보인다.
+- `pm finish` 는 무엇을 왜 바꿨는지 적는 `--why` 를 꼭 받는다.
+- 이름이 `fallback` 인 모듈도 설정 화면에 다른 모듈처럼 나온다.
 - 부르는 이름이 `/pm`(Codex 는 `$pm`) 하나가 됐다. 뒤에 적은 글을 `pm` 명령으로 그대로 실행한다. 예: `/pm bootstrap --task main`. 나머지 일은 말로 시키고, 다음에 할 일과 명령은 `pm` 의 출력이 보인다.
 - 하네스마다 다르게 그리던 스킬 표기(`/이름`, `$이름`)가 없어졌다. 함께 깐 하네스가 달라도 공유 문서의 글이 같고, 하네스를 더해도 있던 문서를 고치지 않는다.
 - 등록하지 않은 저장소로 `pm config alloc`, `pm config worktree add` 를 부르면 승인을 묻기 전에 멈추고 `pm config repo add` 를 알린다.
@@ -19,8 +27,40 @@
 
 ### Removed
 
+- `pm delegate`, `pm additional-reviewer` 와 거기에만 쓰이던 라운드 사본, 원문 기록, 티켓 없는 리뷰.
+- 역할 정의 파일 15개(`.claude/agents/`, `.codex/agents/`, `.opencode/agents/` 의 architect, code-reviewer, developer, developer-hard, researcher). OpenCode 의 `pm.md` 는 남는다.
+- 설정 키 `delegate.enabled`, `delegate.timeout`, `delegate.<역할>.fallback.*`, `additional_reviewer.*`. 대체 하네스, 위임 끄기, 세션의 전체 시간 제한, 라운드 수와 세션 수의 상한이 함께 없어졌다. 직접 고칠 티켓은 `pm board tier <티켓> pm-direct` 로 표시한다.
+- `pm import --weight` 와 짧은 진입 문서.
+- `pm log checkpoint`, `pm log snapshot`, `pm log ctx-guidance`, `pm handoff --ack-dirty`, `pm handoff --auto-trigger`, `pm domain capture-draft`.
+- 환경 변수 `PM_ALLOW_PROTECTED_PUSH`, `PM_SKIP_SELF_TEST`, `PM_SELF_TEST_BYPASS_REASON`. 보호 브랜치는 `pm release` 가 사용자의 확인을 받아 올린다.
 - 스킬 15개(`pm-adr`, `pm-bootstrap`, `pm-cluster-claim`, `pm-cluster-finish`, `pm-dev-delegate`, `pm-env`, `pm-handoff`, `pm-manager`, `pm-regression`, `pm-release`, `pm-review`, `pm-ticket`, `pm-update`, `pm-worktree`, `spike-new`). 남은 스킬은 `pm`, `pm-qa` 둘이다.
-- 운영 문서 `pm_playbook.md`, `pm_playbook.local.md`(새 홈), `status_done.md`(새 홈), OpenCode 의 `pm-instructions.md`. 있는 홈의 `pm_playbook.local.md`, `status_done.md` 와 사용자가 고친 스킬은 지우지 않는다.
+- 운영 문서 `pm_playbook.md`, `pm_playbook.local.md`(새 홈), `status_done.md`(새 홈), OpenCode 의 `pm-instructions.md`. 있는 홈의 `pm_playbook.local.md`, `status_done.md` 는 지우지 않는다. 1.x 에서 올릴 때 사용자가 고친 스킬은 백업한 뒤 지운다.
+
+### 업그레이드 노트
+
+하는 차례다.
+
+1. 모든 PC 에서 1.11 로 올리고, 맡긴 위임을 돌려받거나 버린다. 돌려받지 않은 위임이 있으면 옮기기가 아무것도 바꾸지 않고 멈추고, 건마다 부를 명령을 보인다.
+2. 한 PC 의 PM 홈에서 1.11 의 갱신 명령을 부른다. 옮기기는 board 와 PM 홈의 원격을 먼저 받고, 바뀐 것을 커밋하고 올린다. 받지 못하면 바뀌는 것이 없고, 올리지 못하면 종료 1 로 끝나며 다음 `pm update` 가 이어서 올린다.
+3. 하네스 세션을 모두 새로 연다.
+4. 나머지 PC 는 PM 홈을 pull 한 뒤 `pm update --finish` 를 한 번 부른다. 1.11 로 남은 PC 와 섞어 쓰지 않는다. 1.11 은 `draft/` 에 있는 티켓의 번호를 세지 않아 같은 번호가 두 번 나올 수 있다.
+
+옮기기가 하는 일이다.
+
+- 열린 티켓, 묶음, 돌려받은 라운드를 2.x 의 꼴로 이어서 멈춘 자리부터 계속한다. 상태 문서(`pm_state.md`)의 결정 표는 그 task 의 할 일이 된다.
+- 쓰지 않는 파일과 설정 키를 지운다. 고친 글은 git 에 있어도 `.pm_import_backups/<날짜>/` 에 먼저 두고 이름과 자리를 보인다. 링크는 따라가지 않고 그대로 둔다.
+- 고친 `.claude/settings.json` 은 옛 훅의 줄만 바꾸고 메시지를 기다리는 `Stop` 훅을 더한다.
+- `pm_role.local.md` 의 보호 영역을 `areas.md` 의 `ask` 칸에 적는다. 어느 저장소의 것인지 알 수 없어 등록한 저장소 모두에 적는다.
+- 진입 문서의 옛 명령을 새 명령으로 바꾼다.
+
+손으로 할 것이다.
+
+- 진입 문서와 그 밖의 파일에서 옮기지 못했다고 나온 줄(파일과 줄 번호)을 고친다.
+- 옮기지 못했다고 나온 보호 영역을 `pm config verify <저장소> --ask 'file:<경로>'` 로 적는다.
+- 역할 정의 파일에 고쳐 쓴 글과 `review_context.local.md` 를 백업에서 `wiki/roles/<역할>.local.md` 로 옮겨 적는다.
+- 고쳐 쓴 OpenCode 플러그인을 백업에서 새 플러그인 파일로 옮긴다.
+
+1.x 에서 리뷰까지 통과한 묶음은 끝내기 앞에 리뷰를 한 번 더 한다. 1.x 의 커밋이 2.x 의 제출 기록에 없기 때문이다.
 
 ## [1.10.0] - 2026-12-02
 
