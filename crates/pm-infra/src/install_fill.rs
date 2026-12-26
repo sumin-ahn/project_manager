@@ -259,7 +259,7 @@ fn fill_local_conf(dest: &Path) -> Result<Vec<(String, String)>, EngineError> {
 
 /// 프로필(local.conf 덮어쓰기 포함)과 첫 이벤트 창·재시도. 깨진 값은 엔진 오류다(R4-05 D11·D12).
 fn resolve_limits(driver: &FillDriver, conf: &[(String, String)], env: &Env) -> Result<FillLimits, EngineError> {
-    let profile = resolve_harness_profile(driver.harness, conf, None, None, None)?;
+    let profile = resolve_harness_profile(driver.harness, conf, None)?;
     let signal = if driver.emits_progress { profile.progress_signal } else { PROGRESS_SIGNAL_NONE };
     let idle = idle_timeout_for_signal(signal, Some(profile.idle_timeout)).map_err(|error| engine_error("값 오류", error))?;
     let (first_event, retries) =
@@ -871,7 +871,7 @@ mod tests {
     #[test]
     fn plans_read_shipped_bytes() {
         let action = |dir: &'static str, rel: &str| {
-            let (dest, source) = crate::shipped::template_files(dir, pm_core::install_rules::Weight::Full)
+            let (dest, source) = crate::shipped::template_files(dir)
                 .unwrap()
                 .into_iter()
                 .find(|(dest, _)| dest == rel)

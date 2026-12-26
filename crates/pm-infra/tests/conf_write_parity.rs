@@ -137,7 +137,6 @@ fn spec_row(key: &str) -> J {
             s(spec.group),
             opt(spec.choices),
             opt(spec.unset),
-            opt(spec.governed_by),
         ])
     });
     J::Obj(vec![("spec", spec.unwrap_or(J::Null)), ("default", opt(default_for(key))), ("pattern", opt(pattern_for(key)))])

@@ -4,8 +4,8 @@
 
 // 공용 도우미(시험 파일은 `use crate::<이름>;` 으로 쓴다).
 mod common;
-mod delegate_support;
 mod engine_support;
+mod fake_harness;
 mod finish_support;
 mod help_text;
 mod hook_support;

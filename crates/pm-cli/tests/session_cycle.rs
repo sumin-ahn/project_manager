@@ -1,5 +1,6 @@
 //! 맡기기, 등록, 제출, 받기의 한 바퀴와 그 거절(AT-008).
 
+use crate::session_review::{finish_as_shown, shown_command};
 use crate::session_support::{write, SessionLab, BRANCH, CLUSTER, PM_SESSION, SLOT, TASK};
 use pm_core::session_rules::{submit_records, MailKind};
 use pm_core::worktree_records::OpenedBy;
@@ -51,6 +52,45 @@ fn one_cycle_leaves_every_record() {
     assert!(inbox.starts_with(&format!("[pm 메시지 2] main 의 developer 가 pm 에게 (T-0001). 사용자의 승인이 아니다.\n구현 제출. 커밋 {}. 시험 통과\n쿠폰 칸\n", &sha[..7])), "{inbox}");
     assert!(lab.shell(&pm, "pm session inbox").ok().starts_with("새 메시지 없음"));
     assert!(!lab.state.join("loud").exists(), "목록 조회는 바깥 통신을 끈다");
+}
+
+/// 설계가 필요한 초안 하나를 `pm session` 이 보인 명령만으로 설계, 설계 리뷰, 구현, 리뷰, 종결까지 끝낸다.
+#[test]
+fn a_required_design_goes_from_draft_to_the_close() {
+    let lab = SessionLab::new("cycle-design");
+    lab.cluster(&["T-0001"]);
+    lab.ticket("T-0001", "normal", "required");
+    let (claimed, draft) = (lab.board().join("tickets/claimed/T-0001-x.md"), lab.board().join("tickets/draft/T-0001-x.md"));
+    let text = std::fs::read_to_string(&claimed).unwrap();
+    write(&draft, &text.replace("status: claimed", "status: draft").replace(&format!("claimed_by: t@t/{TASK}"), "claimed_by: null").replace("claimed_at: '2026-12-01T00:00:00+00:00'", "claimed_at: null"));
+    std::fs::remove_file(&claimed).unwrap();
+    std::fs::remove_file(lab.board().join("tickets/claimed/T-0002-x.md")).unwrap();
+    lab.commit_board("설계가 필요한 초안");
+    lab.open_pm();
+
+    let assigned = |command: &str| {
+        lab.shell(PM_SESSION, &shown_command(&lab, command)).ok();
+        let session = lab.launched();
+        lab.join(&session);
+        session
+    };
+    let architect = assigned("pm session assign architect T-0001");
+    let path = lab.round("T-0001/01-architect.md");
+    let head = std::fs::read_to_string(&path).unwrap().lines().next().unwrap().to_string();
+    lab.edit(&architect, &path, &format!("{head}\n\n## 경계 실측\n- 봤다\n\n## 무엇이 통과하면 끝인가\n- 빈 칸을 거절한다\n")).ok();
+    lab.shell(&architect, "pm session submit").ok();
+    let reviewer = assigned("pm session assign code-reviewer T-0001 --design");
+    lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &[], &[]);
+    lab.shell(&reviewer, "pm session submit").ok();
+    let developer = assigned("pm session assign developer T-0001");
+    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.fill_round(&developer, "T-0001/03-developer.md", "한 일");
+    lab.shell(&developer, "pm session submit").ok();
+    lab.shell(PM_SESSION, &shown_command(&lab, "pm session assign code-reviewer C-")).ok();
+    lab.shell(&reviewer, "pm session inbox").ok();
+    lab.write_review(&reviewer, "T-0001/04-code-reviewer.md", &[], &[]);
+    lab.submit_review(&reviewer);
+    finish_as_shown(&lab, &["T-0001"]);
 }
 
 /// 어려운 티켓은 `developer-hard` 와 그 모델로 간다. 글은 표준 입력으로도 준다.

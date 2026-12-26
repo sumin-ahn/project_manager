@@ -24,7 +24,7 @@ fn unit_model(conf: &[(String, String)], unit: &str) -> Option<String> {
 fn developer_units(conf: &[(String, String)]) -> Vec<String> {
     let mut units = vec!["developer".to_string(), "developer.hard".to_string()];
     for (key, _) in conf.iter().filter(|(key, _)| pattern_for(key) == Some(DELEGATE_ROLE_PATTERN)) {
-        let unit = key.strip_prefix("delegate.").and_then(|rest| rest.strip_suffix(".model")).filter(|unit| unit.starts_with("developer.") && !unit.ends_with(".fallback"));
+        let unit = key.strip_prefix("delegate.").and_then(|rest| rest.strip_suffix(".model")).filter(|unit| unit.starts_with("developer."));
         units.extend(unit.filter(|unit| !units.iter().any(|known| known == unit)).map(str::to_string));
     }
     units
@@ -99,6 +99,6 @@ mod tests {
         .map(|(key, value)| (key.to_string(), value.to_string()))
         .to_vec();
         let labels: Vec<String> = lint_same_model(&conf).into_iter().map(|(label, _)| label).collect();
-        assert_eq!(labels, ["delegate.developer.order/code-reviewer", "delegate.developer.pay.hard/code-reviewer"]);
+        assert_eq!(labels, ["delegate.developer.order/code-reviewer", "delegate.developer.pay.hard/code-reviewer", "delegate.developer.fallback/code-reviewer"]);
     }
 }

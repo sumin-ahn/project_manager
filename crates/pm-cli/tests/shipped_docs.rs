@@ -770,14 +770,12 @@ fn join_relative(dir: &str, target: &str) -> String {
 
 /// Claude 진입 문서는 틀 기록(`[[ADR-<숫자>]]` 등)을 링크하지 않는다.
 #[test]
-fn the_entry_documents_do_not_wikilink_framework_records() {
-    for key in ["templates/claude_code/CLAUDE.md", "templates/claude_code/CLAUDE.lite.md"] {
-        let text = doc(key);
-        for head in ["[[ADR-", "[[T-", "[[idea-"] {
-            for (at, _) in text.match_indices(head) {
-                let after = text[at + head.len()..].chars().next();
-                assert!(!after.is_some_and(|c| c.is_ascii_digit()), "{key}: 틀 기록 wikilink {head}<숫자>");
-            }
+fn the_entry_document_does_not_wikilink_framework_records() {
+    let text = doc("templates/claude_code/CLAUDE.md");
+    for head in ["[[ADR-", "[[T-", "[[idea-"] {
+        for (at, _) in text.match_indices(head) {
+            let after = text[at + head.len()..].chars().next();
+            assert!(!after.is_some_and(|c| c.is_ascii_digit()), "틀 기록 wikilink {head}<숫자>");
         }
     }
 }

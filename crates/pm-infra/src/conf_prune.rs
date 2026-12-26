@@ -131,7 +131,7 @@ mod tests {
     const PRUNE_CONF: &str = "delegate.researcher.harness=opencode\ndelegate.researcher.model=ollama/glm-5.2:cloud\ndelegate.researcher.reasoning=high\n\
 delegate.developer.harness=opencode\ndelegate.developer.model=ollama/ornith1.5:35b-a3b\ndelegate.developer.reasoning=high\n\
 delegate.architect.harness=claude\ndelegate.architect.model=opus\ndelegate.architect.reasoning=ultra\n\
-additional_reviewer.harness=opencode\nadditional_reviewer.model=ollama/glm-5.2:cloud\nadditional_reviewer.reasoning=medium\n";
+delegate.qa.harness=opencode\ndelegate.qa.model=ollama/glm-5.2:cloud\ndelegate.qa.reasoning=medium\n";
     const LISTING: &str = r#"{"location": {"directory": "."}, "data": [{"id": "glm-5.2:cloud", "providerID": "ollama", "variants": [], "limit": {"context": 200000, "output": 32000}}, {"id": "ornith1.5:35b-a3b", "providerID": "ollama", "variants": [{"id": "low"}, {"id": "medium"}, {"id": "high"}], "limit": {"context": 200000, "output": 32000}}]}"#;
 
     struct PruneHome {
@@ -195,20 +195,20 @@ additional_reviewer.harness=opencode\nadditional_reviewer.model=ollama/glm-5.2:c
         let prune = judge(&home).unwrap();
         assert_eq!(std::fs::read(&home.home.local_conf).unwrap(), before, "판정이 local.conf 를 바꿨다");
         let keys: Vec<&str> = prune.removed.iter().map(|item| item.key.as_str()).collect();
-        assert_eq!(keys, ["delegate.researcher.reasoning", "additional_reviewer.reasoning"]);
+        assert_eq!(keys, ["delegate.researcher.reasoning", "delegate.qa.reasoning"]);
         assert!(prune.kept.iter().all(|(key, _)| !keys.contains(&key.as_str())) && prune.kept.len() == 10);
         assert_eq!(
             reasoning_prune_lines(&prune, true),
             [
                 "[dry-run] local.conf 추론 값 2개 지울 예정 — 그 모델이 받지 않는 variant 라 갱신이 지운다(OpenCode 는 이 값을 오류 없이 버린다):",
                 "    delegate.researcher.reasoning=high (opencode ollama/glm-5.2:cloud · 받는 값: 없음)",
-                "    additional_reviewer.reasoning=medium (opencode ollama/glm-5.2:cloud · 받는 값: 없음)",
+                "    delegate.qa.reasoning=medium (opencode ollama/glm-5.2:cloud · 받는 값: 없음)",
             ]
         );
         assert!(reasoning_prune_lines(&prune, false)[0].starts_with("  ✓ local.conf 추론 값 2개 지움 — "));
         assert!(write_reasoning_prune(&home.home, &prune).unwrap());
         let after = std::fs::read_to_string(&home.home.local_conf).unwrap();
-        assert_eq!(after, PRUNE_CONF.replace("delegate.researcher.reasoning=high\n", "").replace("additional_reviewer.reasoning=medium\n", ""));
+        assert_eq!(after, PRUNE_CONF.replace("delegate.researcher.reasoning=high\n", "").replace("delegate.qa.reasoning=medium\n", ""));
         assert!(reasoning_prune_lines(&ReasoningPrune::default(), false).is_empty());
         assert!(!write_reasoning_prune(&home.home, &ReasoningPrune::default()).unwrap());
     }
@@ -233,7 +233,7 @@ additional_reviewer.harness=opencode\nadditional_reviewer.model=ollama/glm-5.2:c
         }
         let home = prune_home(PRUNE_CONF, 0);
         let prune = judge(&home).unwrap();
-        std::fs::write(&home.home.local_conf, PRUNE_CONF.replace("additional_reviewer.reasoning=medium", "additional_reviewer.reasoning=low")).unwrap();
+        std::fs::write(&home.home.local_conf, PRUNE_CONF.replace("delegate.qa.reasoning=medium", "delegate.qa.reasoning=low")).unwrap();
         let PmError::Reject(text) = write_reasoning_prune(&home.home, &prune).unwrap_err() else { panic!() };
         assert_eq!(text, "[중단] local.conf 가 판정 중에 바뀌었다 — 다시 실행한다");
         let spaced = prune_home(&PRUNE_CONF.replace("delegate.researcher.reasoning=high", "delegate.researcher.reasoning= high ").replace("ollama/glm-5.2:cloud", "ollama/ornith1.5:35b-a3b"), 0);

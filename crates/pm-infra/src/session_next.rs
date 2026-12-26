@@ -462,7 +462,7 @@ fn stage(ticket: &TicketFacts) -> Result<Stage, EngineError> {
     if is_pm_direct(ticket) {
         return Ok(match review_resolution_input_problem(&ticket.text, &ticket.rounds)? {
             None => Stage::Ready,
-            Some(_) if ticket.last_submitted(SessionRole::CodeReviewer.as_str()).is_some_and(|review| has_undecided_findings(&ticket.text, &ticket.rounds, review) == Ok(true)) => Stage::ToDecide,
+            Some(_) if ticket.last_submitted(SessionRole::CodeReviewer.as_str()).is_some_and(|review| has_undecided_findings(&ticket.text, review) == Ok(true)) => Stage::ToDecide,
             Some(problem) => Stage::Blocked(format!("pm-direct 인데 앞서 맡긴 라운드가 끝나지 않았다. 이어 맡기려면 `pm board tier {} normal`. {}", ticket.id, problem.lines().next().unwrap_or_default())),
         });
     }
@@ -476,7 +476,7 @@ fn stage(ticket: &TicketFacts) -> Result<Stage, EngineError> {
     };
     let settled = of_code && problem.is_none() && residual.is_some_and(|residual| residual.must_fix == Some(0));
     if let Some(review) = review.filter(|_| !settled) {
-        match has_undecided_findings(&ticket.text, &ticket.rounds, review) {
+        match has_undecided_findings(&ticket.text, review) {
             Ok(true) => return Ok(Stage::ToDecide),
             Ok(false) => {}
             Err(error) => return Ok(Stage::Blocked(error)),
@@ -486,7 +486,10 @@ fn stage(ticket: &TicketFacts) -> Result<Stage, EngineError> {
         Ok(None) => {}
         Ok(Some(DesignGap::NotReviewed { .. })) => return Ok(Stage::ToReviewDesign),
         Ok(Some(DesignGap::NoDesign)) => return Ok(Stage::ToDesign("design: required".into())),
-        Ok(Some(DesignGap::Reopened { .. })) => return Ok(Stage::ToDesign("받아들인 설계 지적이 있음".into())),
+        Ok(Some(DesignGap::Reopened { review })) => {
+            let repeated = ticket.repeated_at(review)?;
+            return Ok(Stage::ToDesign(if repeated.is_empty() { "받아들인 설계 지적이 있음".into() } else { format!("지적 {} 이 두 번 이어 풀리지 않음", repeated.join(", ")) }));
+        }
         Err(_) if settled => {}
         Err(problem) => return Ok(Stage::Blocked(problem)),
     }

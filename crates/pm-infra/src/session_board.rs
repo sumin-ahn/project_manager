@@ -16,7 +16,7 @@ use crate::ticket_store::{find_ticket_exact, load_error, load_ticket};
 use pm_core::cluster_rules::ticket_cluster;
 use pm_core::design_rules::{design_gap, design_state, is_design_review, DesignGap, DESIGN_INVALID, DESIGN_REQUIRED, DESIGN_VALUE_FORMS};
 use pm_core::exit::{EngineError, PmError};
-use pm_core::review_state::{parse_pm_review_accepted, review_engine_error};
+use pm_core::review_state::{parse_pm_review_accepted, repeated_findings, review_engine_error, ReviewAccepted};
 use pm_core::round_rules::{parse_round_filename, Round};
 use pm_core::session_rules::{parse_session_name, review_stage, submit_records, ReviewStage, SessionRole};
 use pm_core::worktree_records::{SessionRow, Work};
@@ -107,13 +107,29 @@ impl TicketFacts {
         if state == DESIGN_INVALID {
             return Ok(Err(format!("{} 의 design 값 {:?} 를 읽을 수 없다. 머리말을 {DESIGN_VALUE_FORMS} 중 하나로 고친다", self.id, py_str(design))));
         }
-        let accepted: Vec<(u64, bool)> = match parse_pm_review_accepted(&self.text, &self.rounds) {
+        let design_of = |found: ReviewAccepted| -> Vec<(u64, bool)> {
+            found.accepted.iter().zip(&found.seen).map(|((finding, _), seen)| (*seen, finding.design_change || finding.classification == DESIGN_FINDING)).collect()
+        };
+        let mut accepted = match parse_pm_review_accepted(&self.text, &self.rounds) {
             _ if self.last_submitted(SessionRole::CodeReviewer.as_str()).is_none() => Vec::new(),
-            Ok(found) => found.accepted.iter().map(|(finding, _)| (finding.reviewer_ordinal, finding.design_change || finding.classification == DESIGN_FINDING)).collect(),
+            Ok(found) => design_of(found),
             Err(error) if error.json_too_deep => return Err(review_engine_error(error)),
             Err(error) => return Ok(Err(format!("{} 의 판정을 읽을 수 없다({}). 티켓의 `pm-review-disposition-v1` 블록을 고친 뒤 맡긴다", self.id, error.message))),
         };
+        // 두 번 이어 풀리지 않은 지적은 어떤 것이든 설계로 되돌린다.
+        if !accepted.is_empty() {
+            accepted.extend(self.repeated()?.into_iter().map(|(_, ordinal)| (ordinal, true)));
+        }
         Ok(Ok(design_gap(state == DESIGN_REQUIRED, &self.submitted_rounds(), &accepted)))
+    }
+
+    fn repeated(&self) -> Result<Vec<(String, u64)>, EngineError> {
+        repeated_findings(&self.text, &self.rounds).map_err(review_engine_error)
+    }
+
+    /// 순번 `review` 에서 두 번 이어 풀리지 않은 것이 된 지적들.
+    pub fn repeated_at(&self, review: u64) -> Result<Vec<String>, EngineError> {
+        Ok(self.repeated()?.into_iter().filter(|(_, ordinal)| *ordinal == review).map(|(id, _)| id).collect())
     }
 
     /// 순번 `ordinal` 의 리뷰가 설계를 보는 것인가. 내지 않은 라운드는 세지 않는다.

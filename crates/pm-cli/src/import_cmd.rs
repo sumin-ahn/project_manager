@@ -430,7 +430,7 @@ fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&D
     let git_safe = if target.is_new { BTreeSet::new() } else { git_safe_relpaths(base.git, &target.dest)? };
     let harnesses: Vec<&'static str> =
         REGISTERED_HARNESSES.into_iter().filter(|name| existing.harnesses.contains(name) || selected.contains(name)).collect();
-    let files = tree_files(&trees, &harnesses, args.weight).map_err(shipped_error)?;
+    let files = tree_files(&trees, &harnesses).map_err(shipped_error)?;
     let (kept_files, lacking) = match root {
         Some(root) => {
             let owned = owned_manifest_paths(&trees).map_err(shipped_error)?;
@@ -471,7 +471,7 @@ fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&D
 fn print_plan(base: &RunBase, args: &ImportArgs, target: &Target, selected: &[&'static str], plan: &Plan, fill_harness: &str, live: bool) -> Result<(), PmError> {
     let out = base.out;
     let mode = if target.is_new { "--new" } else { "--into" };
-    out.line(&format!("[pm import] {mode} {}  harness={}  weight={}", target.shown, selected.join(","), args.weight.name()));
+    out.line(&format!("[pm import] {mode} {}  harness={}", target.shown, selected.join(",")));
     out.line(&format!("  소스: pm {ENGINE_REV} 에 든 출하 파일 (templates/{})", plan.trees.join("+")));
     for action in &plan.actions {
         out.line(&action.describe(&target.dest).map_err(EngineError::from)?);

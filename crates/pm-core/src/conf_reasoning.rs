@@ -55,33 +55,33 @@ mod tests {
         items.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect()
     }
 
-    /// 공백만인 값은 대상이 아니고, 대체 세트·추가 리뷰어 키가 들고, 차례는 local.conf 차례다. codex 는 모델별 하네스가 아니다.
+    /// 공백만인 값은 대상이 아니고, 모듈의 세트가 들고, 차례는 local.conf 차례다. codex 는 모델별 하네스가 아니다.
     #[test]
     fn enumerates_reasoning_values() {
         let conf = pairs(&[
-            ("additional_reviewer.reasoning", "high"),
-            ("additional_reviewer.harness", " opencode "),
+            ("delegate.architect.reasoning", "high"),
+            ("delegate.architect.harness", " opencode "),
             ("delegate.developer.reasoning", "   "),
             ("delegate.developer.harness", "opencode"),
-            ("delegate.developer.fallback.reasoning", "max"),
-            ("delegate.developer.fallback.model", "prov/m1"),
-            ("delegate.developer.fallback.model", "prov/m2"),
+            ("delegate.developer.order.reasoning", "max"),
+            ("delegate.developer.order.model", "prov/m1"),
+            ("delegate.developer.order.model", "prov/m2"),
             ("project.name", "x"),
         ]);
         let found = reasoning_values(&conf);
         assert_eq!(
             found,
             vec![
-                ReasoningValue { key: "additional_reviewer.reasoning".into(), value: "high".into(), harness: "opencode".into(), model: None },
+                ReasoningValue { key: "delegate.architect.reasoning".into(), value: "high".into(), harness: "opencode".into(), model: None },
                 ReasoningValue {
-                    key: "delegate.developer.fallback.reasoning".into(),
+                    key: "delegate.developer.order.reasoning".into(),
                     value: "max".into(),
                     harness: String::new(),
                     model: Some("prov/m2".into())
                 },
             ]
         );
-        assert!(is_reasoning_profile_key("delegate.developer.model") && is_reasoning_profile_key("additional_reviewer.harness"));
+        assert!(is_reasoning_profile_key("delegate.developer.model") && is_reasoning_profile_key("delegate.architect.harness"));
         assert!(!is_reasoning_profile_key("project.name") && !is_reasoning_profile_key("nope.reasoning"));
         assert_eq!(PER_MODEL_REASONING_HARNESSES, ["opencode"]);
     }

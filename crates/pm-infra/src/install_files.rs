@@ -14,7 +14,7 @@ use crate::paths::display;
 use crate::shipped::ShippedFile;
 use crate::ticket_store::dominant_newline;
 use pm_core::exit::EngineError;
-use pm_core::install_rules::{BACKUP_DIR_NAME, LITE_SUFFIX};
+use pm_core::install_rules::BACKUP_DIR_NAME;
 use pm_core::markdown_text::normalized_newlines;
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -1113,13 +1113,6 @@ impl CopyAction {
     /// `describe()` — 계획 줄. 백업 자리는 쓰기와 같은 순번 고르기로 보인다.
     pub fn describe(&self, root: &Path) -> Result<String, FsError> {
         let dst = shown_path(root, &self.rel);
-        let source_name = self.source.key.rsplit('/').next().unwrap_or(self.source.key);
-        let dest_name = self.rel.rsplit('/').next().unwrap_or(&self.rel);
-        let lite = if source_name.ends_with(LITE_SUFFIX) && source_name != dest_name {
-            format!("  ({source_name} → {dest_name}, lite)")
-        } else {
-            String::new()
-        };
         if let Some(backup) = &self.backup_rel {
             let free = free_backup_rel(root, backup)?;
             let tail = format!("{}/{free}", display(root).replace('\\', "/"));
@@ -1127,12 +1120,12 @@ impl CopyAction {
                 Some(index) => tail[index..].to_string(),
                 None => backup.rsplit('/').next().unwrap_or(backup).to_string(),
             };
-            return Ok(format!("  [backup+copy] {dst}  (→ {shown}){lite}"));
+            return Ok(format!("  [backup+copy] {dst}  (→ {shown})"));
         }
         if self.git_safe_skip {
-            return Ok(format!("  [copy · git-safe] {dst}{lite}"));
+            return Ok(format!("  [copy · git-safe] {dst}"));
         }
-        Ok(format!("  [copy] {dst}{lite}"))
+        Ok(format!("  [copy] {dst}"))
     }
 
     /// 있던 일반 파일 — 한 기술자로 백업 읽기와 덮어쓰기를 한다. 실행 비트를 맞추고, 쓴 뒤 자리가 다른 파일로 바뀌었으면 멈춘다.

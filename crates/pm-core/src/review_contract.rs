@@ -10,7 +10,7 @@ use crate::review::{
     parse_machine_confirmation_row, refused_marker_present, render_json, s, version, Block,
     FormJson, MachineConfirmation, ReviewError, ReviewErrorCode, PM_REVIEW_BLOCK, PM_REVIEW_CONFIRMATION_BLOCK,
     PM_REVIEW_CONFIRMATION_RESOLVED, PM_REVIEW_CONFIRMATION_STATES, PM_REVIEW_DISPOSITION_BLOCK, PM_REVIEW_DISPOSITION_KEYS,
-    PM_REVIEW_DISPOSITION_PAYLOAD_KEYS, PM_REVIEW_DISPOSITION_ROLE_KEY, PM_REVIEW_DISPOSITION_VERSION, PM_REVIEW_FINDING_ZERO_PAYLOAD_KEYS, PM_REVIEW_MACHINE_CONFIRMATION_PAYLOAD_KEYS,
+    PM_REVIEW_DISPOSITION_PAYLOAD_KEYS, PM_REVIEW_DISPOSITION_ROLE_KEY, PM_REVIEW_DISPOSITION_VERSION, PM_REVIEW_MACHINE_CONFIRMATION_PAYLOAD_KEYS,
     PM_REVIEW_MACHINE_CONFIRMATION_ROW_KEYS, PM_REVIEW_MACHINE_CONFIRMATION_VERSION, PM_REVIEW_PM_OWNED_CONFIRMATION_COMMAND,
     PM_REVIEW_PM_OWNED_SCOPE_PREFIX, PM_REVIEW_REFUSED_MARKER, PM_REVIEW_VERIFY_BLOCK, PM_REVIEW_VERIFY_GAP_REASON,
     PM_REVIEW_VERIFY_PM_OWNED_REASON, REVIEW_ROLES, INTERNAL_REVIEW_ROLE,
@@ -34,9 +34,8 @@ pub const PM_REVIEW_CONFIRMATION_SECTION: &str = "## PM 기계 확인";
 const DECISION_PLACEHOLDER: &str = "<accepted|rejected>";
 /// 확인 빈 양식의 관측값 자리표시.
 const OBSERVED_PLACEHOLDER: &str = "<관측값>";
-/// finding 0건 라운드의 판정 값.
+/// 1.x 가 지적 0건 라운드에 적던 판정의 열쇠.
 const FINDING_ZERO_KEY: &str = "finding_zero";
-const FINDING_ZERO_ACCEPTED: &str = "accepted";
 
 /// 계약 함수의 실패 — 리뷰 오류(깊이 초과 아님), 위임 오류, 엔진 오류(깊이 초과 등). Python 에서 `PMReviewError` 는
 /// `DelegateError` 의 하위형이라 받는 쪽은 앞의 둘을 같은 갈래로 다룬다.
@@ -227,7 +226,7 @@ fn ordinal_value(ordinal: u64) -> FormJson {
 
 /// `render_pm_review_disposition_template(ticket_text, rounds, reviewer_ordinal, reviewer_role)` — 기존 판정 행을 그대로 두고
 /// 미판정 finding 행을 채운 PM 판정 빈 양식. 역할을 주지 않으면 판정 범위 마지막 라운드의 채널, 순번을 주지 않으면 그 채널의
-/// 마지막 판정 범위 라운드다.
+/// 마지막 판정 범위 라운드다. 새 지적이 없는 라운드는 거절한다.
 pub fn render_pm_review_disposition_template(
     ticket_text: &str,
     rounds: &[Round],
@@ -294,62 +293,40 @@ pub fn render_pm_review_disposition_template(
         ))
         .into());
     }
-    let head = || {
-        vec![
-            pair("version", FormJson::Int(PM_REVIEW_DISPOSITION_VERSION)),
-            pair(PM_REVIEW_DISPOSITION_ROLE_KEY, s(&section.role)),
-            pair("reviewer_ordinal", ordinal_value(ordinal)),
-        ]
-    };
-    let payload = if finding_ids.is_empty() {
-        if !confirmation_ids.is_empty() {
-            return Err(ContractError::Delegate(DelegateError::new(format!(
-                "reviewer {} ordinal={ordinal}은 confirmation-only 라운드라 PM이 판정할 신규 finding이 없습니다",
-                section.role
-            ))));
-        }
-        if finding_zero_judged {
-            return Err(pending(format!("reviewer ordinal={ordinal}은 이미 finding-zero 판정됨")).into());
-        }
-        if existing_block.is_some() {
-            return Err(malformed(format!(
-                "reviewer {} ordinal={ordinal}은 지적 0건 라운드인데 명세의 판정 블록이 목록 꼴(`dispositions`)이라 판정으로 인정되지 않습니다. 그 블록을 지운 뒤 이 명령을 다시 실행해 `finding_zero` 판정 블록을 넣으세요",
-                section.role
-            ))
-            .into());
-        }
-        let mut values = head();
-        values.push(pair(FINDING_ZERO_KEY, s(FINDING_ZERO_ACCEPTED)));
-        form_object(&PM_REVIEW_FINDING_ZERO_PAYLOAD_KEYS, &values)
-    } else {
-        if finding_ids.iter().all(|id| existing_by_id.iter().any(|(existing, _)| existing == id)) {
-            return Err(pending(format!("reviewer ordinal={ordinal}의 미판정 finding이 없습니다")).into());
-        }
-        let rows: Vec<FormJson> = finding_ids
-            .iter()
-            .map(|id| {
-                let values: Vec<(String, FormJson)> = match existing_by_id.iter().find(|(existing, _)| existing == id) {
-                    Some((_, raw)) => raw.iter().map(|(key, value)| (key.clone(), form_value(value))).collect(),
-                    None => vec![pair("id", s(id)), pair("decision", s(DECISION_PLACEHOLDER))],
-                };
-                form_object(&PM_REVIEW_DISPOSITION_KEYS, &values)
-            })
-            .collect();
-        let mut values = head();
-        values.push(pair("dispositions", FormJson::Arr(rows)));
-        form_object(&PM_REVIEW_DISPOSITION_PAYLOAD_KEYS, &values)
-    };
+    if finding_ids.is_empty() {
+        return Err(ContractError::Delegate(DelegateError::new(format!("{} 의 리뷰 라운드 {ordinal:02} 에는 판정할 새 지적이 없다", section.role))));
+    }
+    if finding_ids.iter().all(|id| existing_by_id.iter().any(|(existing, _)| existing == id)) {
+        return Err(pending(format!("reviewer ordinal={ordinal}의 미판정 finding이 없습니다")).into());
+    }
+    let rows: Vec<FormJson> = finding_ids
+        .iter()
+        .map(|id| {
+            let values: Vec<(String, FormJson)> = match existing_by_id.iter().find(|(existing, _)| existing == id) {
+                Some((_, raw)) => raw.iter().map(|(key, value)| (key.clone(), form_value(value))).collect(),
+                None => vec![pair("id", s(id)), pair("decision", s(DECISION_PLACEHOLDER))],
+            };
+            form_object(&PM_REVIEW_DISPOSITION_KEYS, &values)
+        })
+        .collect();
+    let values = [
+        pair("version", FormJson::Int(PM_REVIEW_DISPOSITION_VERSION)),
+        pair(PM_REVIEW_DISPOSITION_ROLE_KEY, s(&section.role)),
+        pair("reviewer_ordinal", ordinal_value(ordinal)),
+        pair("dispositions", FormJson::Arr(rows)),
+    ];
+    let payload = form_object(&PM_REVIEW_DISPOSITION_PAYLOAD_KEYS, &values);
     Ok(format!("```{PM_REVIEW_DISPOSITION_BLOCK}\n{}\n```\n", render_json(&payload)))
 }
 
-/// 이 리뷰 라운드에 PM 이 판정하지 않은 지적이 있는가. 지적이 없는 라운드는 거짓이다. 읽을 수 없으면 까닭 글이다.
-pub fn has_undecided_findings(ticket_text: &str, rounds: &[Round], review: &Round) -> Result<bool, String> {
-    match render_pm_review_disposition_template(ticket_text, rounds, Some(review.ordinal), Some(&review.role)) {
-        Ok(form) => Ok(!form.contains(FINDING_ZERO_KEY)),
-        // 모두 판정했거나, 앞 지적의 확인만 한 라운드다.
-        Err(ContractError::Review(ReviewError { code: ReviewErrorCode::Pending, .. }) | ContractError::Delegate(_)) => Ok(false),
-        Err(error) => Err(error.message().to_string()),
-    }
+/// 이 리뷰 라운드에 PM 이 판정하지 않은 지적이 있는가. 읽을 수 없으면 까닭 글이다.
+pub fn has_undecided_findings(ticket_text: &str, review: &Round) -> Result<bool, String> {
+    let undecided = || {
+        let (findings, _) = parse_review_block(&block_for_round(review.ordinal, &review.text)?, review.ordinal, &review.role)?;
+        let (_, decided) = disposition_rows_for_ordinal(ticket_text, review.ordinal, &review.role)?;
+        Ok(findings.iter().any(|finding| !decided.iter().any(|(row, _)| row.id == finding.id)))
+    };
+    undecided().map_err(|error: ReviewError| error.message)
 }
 
 // ── 수락 목록 글 ─────────────────────────────────────────────────────────
@@ -667,7 +644,20 @@ mod tests {
                 (finding, disposition)
             })
             .collect();
-        ReviewAccepted { accepted: pairs, confirmation_cursor: Vec::new() }
+        ReviewAccepted { accepted: pairs, confirmation_cursor: Vec::new(), seen: vec![1; ids.len()] }
+    }
+
+    /// 새 지적마다 판정이 있는지 번호로 견준다. 모두 정했거나 새 지적이 없으면 남은 것이 없다.
+    #[test]
+    fn undecided_findings_are_found_by_their_ids() {
+        let review = round(INTERNAL_REVIEW_ROLE, 2, &review_round_text("F-001"));
+        let decided = |id: &str| format!("```pm-review-disposition-v1\n{{\"version\":1,\"reviewer_ordinal\":2,\"dispositions\":[{{\"id\":\"{id}\",\"decision\":\"rejected\",\"reason\":\"x\",\"scope\":\"\",\"prerequisite\":\"\"}}]}}\n```\n");
+        for (ticket, undecided) in [(String::new(), true), (decided("F-009"), true), (decided("F-001"), false)] {
+            assert_eq!(has_undecided_findings(&ticket, &review), Ok(undecided), "{ticket}");
+        }
+        let clean = round(INTERNAL_REVIEW_ROLE, 2, "## must-fix\n- 없음\n\n판정: 통과\n\n```pm-review-v1\n{\"version\":3,\"findings\":[],\"confirmations\":[]}\n```\n");
+        assert_eq!(has_undecided_findings("", &clean), Ok(false));
+        assert!(has_undecided_findings("", &round(INTERNAL_REVIEW_ROLE, 2, "블록이 없다")).is_err());
     }
 
     /// `test_observed_excerpt_keeps_the_expected_value_visible`.

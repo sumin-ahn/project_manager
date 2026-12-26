@@ -13,11 +13,8 @@ opencode LLM(로컬 gemma / 회사 Pro)이 `AGENTS.md` 를 진입으로 PM 을 s
 claude_code 의 `CLAUDE.md`+`.claude/` 에 대응하는 opencode 등가물 — 엔진은 루트와 공유하고
 여기 어댑터만 타깃 고유다. (PM 구동 = `AGENTS.md`(harness-neutral 공통 코어). 이 README 는 채택 경로 안내.)
 
-- **`AGENTS.md`** (full 진입·harness-neutral 공통 코어) — PM 부트스트랩·엔진 호출(인코딩)·완료 기록·
+- **`AGENTS.md`** (진입 문서·harness-neutral 공통 코어) — PM 부트스트랩·엔진 호출(인코딩)·완료 기록·
   결정 권한·안전 가드. opencode build 세션이 곧 PM 이다.
-- **`AGENTS.lite.md`** (경량 진입) — 한 파일 + 공유 엔진 + `.claude/skills/` + `.opencode/command/`로 PM
-  happy-path(부트스트랩 → 발행 → 위임 → finish)를 자족 운영하도록 압축한 판. 회사 200K 배포 1급.
-  도입 시 `--weight lite` 로 선택 (아래 §채택).
 - **`.opencode/agents/`** — pm primary 정의(`mode: primary`) +
   researcher · developer · developer-hard · code-reviewer · architect 역할 정의(`mode: all`).
   같은 하네스 위임은 네이티브 `subagent` 도구가 이 정의를 별도 자식 세션에서 구동한다.

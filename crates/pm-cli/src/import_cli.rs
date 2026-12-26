@@ -1,15 +1,15 @@
 //! `pm import [--dry-run]`, `pm import (--new <대상> | --into <대상>) [...]` 의 인자 정의 (Python `cli/import_cmd.main` 의 argparse,
 //! `cli/import_args`, R6-05 설계 표 4.1, T-1181 S5절). 대상이 없으면 이 PC 에 pm 을 설치만 하고, 대상 없이 받는 인자는 `--dry-run`
-//! 하나다(그 밖은 clap 해석 오류 2, 기본값이 있는 `--weight`·`--fill` 은 손으로 준 때만).
+//! 하나다(그 밖은 clap 해석 오류 2, 기본값이 있는 `--fill` 은 손으로 준 때만).
 //!
-//! `--from` 은 없다(사용자 결정 U1 권고안 A 가정: 출하 파일은 실행 파일 안이다). 하네스 선택의 꼴 오류(빈 항목·모르는 이름)와 `--weight`·
+//! `--from` 은 없다(사용자 결정 U1 권고안 A 가정: 출하 파일은 실행 파일 안이다). 하네스 선택의 꼴 오류(빈 항목·모르는 이름)와
 //! `--fill`·`--fill-harness` 의 값 밖은 clap 값 오류(종료 코드 2)다. 뿌리 `--home` 은 받고 쓰지 않는다(홈 찾기 전에 갈린다).
 
 use clap::builder::TypedValueParser;
 use clap::error::ErrorKind;
 use clap::{value_parser, Arg, ArgAction, ArgGroup, ArgMatches, Command};
 use pm_core::import_rules::{FillMode, FILL_CHOICES};
-use pm_core::install_rules::{parse_harness_selection, Weight, REGISTERED_HARNESSES};
+use pm_core::install_rules::{parse_harness_selection, REGISTERED_HARNESSES};
 use std::path::PathBuf;
 
 /// 뿌리 하위 명령 이름.
@@ -17,7 +17,6 @@ pub(crate) const IMPORT_COMMAND: &str = "import";
 const NEW: &str = "new";
 const INTO: &str = "into";
 const HARNESS: &str = "harness";
-const WEIGHT: &str = "weight";
 const NAME: &str = "name";
 const FILL: &str = "fill";
 const FILL_HARNESS: &str = "fill_harness";
@@ -25,7 +24,6 @@ const OPENCODE_MODEL: &str = "opencode_model";
 const DRY_RUN: &str = "dry_run";
 const BOARD_SUBMODULE: &str = "board_submodule";
 const BOARD_REMOTE: &str = "board_remote";
-const WEIGHT_CHOICES: [&str; 2] = ["full", "lite"];
 
 /// 설치 대상 — 새 홈(`--new`) 또는 있는 프로젝트(`--into`). 경로는 받은 그대로(현재 폴더 기준 풀기는 차례가 한다).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +38,6 @@ pub struct ImportArgs {
     /// 대상 — 없으면 PC 설치만.
     pub target: Option<ImportTarget>,
     pub harness: Option<Vec<&'static str>>,
-    pub weight: Weight,
     pub name: Option<String>,
     pub fill: FillMode,
     pub fill_harness: Option<&'static str>,
@@ -104,7 +101,6 @@ pub(crate) fn import_command() -> Command {
         .arg(value(INTO, "into", "PATH").value_parser(value_parser!(PathBuf)).help("설치할 git 저장소의 맨 위 폴더"))
         .group(ArgGroup::new(TARGET_GROUP).args([NEW, INTO]).multiple(false))
         .arg(value(HARNESS, "harness", "HARNESS[,HARNESS...]|all").value_parser(QuietParser(harness_value)).requires(TARGET_GROUP).help("쓸 하네스. 여럿이면 쉼표로 나눈다. 없으면 이 PC 에 깔린 것"))
-        .arg(value(WEIGHT, "weight", "WEIGHT").value_parser(WEIGHT_CHOICES).default_value(WEIGHT_CHOICES[0]).requires(TARGET_GROUP).help("진입 문서의 크기. lite 는 짧은 판"))
         .arg(value(NAME, "name", "NAME").requires(TARGET_GROUP).help("프로젝트 이름. 없으면 폴더 이름"))
         .arg(value(FILL, "fill", "FILL").value_parser(FILL_CHOICES).default_value(FillMode::Manual.name()).requires(TARGET_GROUP).help("진입 문서의 빈칸. auto 면 `PM_IMPORT_LIVE_HARNESS=1` 일 때 모델이 채운다"))
         .arg(value(FILL_HARNESS, "fill-harness", "FILL_HARNESS").value_parser(REGISTERED_HARNESSES).requires(TARGET_GROUP).help("빈칸을 채울 하네스. 없으면 고른 것 가운데 첫째"))
@@ -131,12 +127,10 @@ pub(crate) fn parse_import(matches: &ArgMatches) -> ImportArgs {
         (None, Some(path)) => Some(ImportTarget::Into(path.clone())),
         (None, None) => None,
     };
-    let weight = if static_choice(matches, WEIGHT, &WEIGHT_CHOICES) == Some("lite") { Weight::Lite } else { Weight::Full };
     let fill = if static_choice(matches, FILL, &FILL_CHOICES) == Some(FillMode::Auto.name()) { FillMode::Auto } else { FillMode::Manual };
     ImportArgs {
         target,
         harness: matches.get_one::<Vec<&'static str>>(HARNESS).cloned(),
-        weight,
         name: text(matches, NAME),
         fill,
         fill_harness: static_choice(matches, FILL_HARNESS, &REGISTERED_HARNESSES),
@@ -165,7 +159,7 @@ mod tests {
     }
 
     /// AT-009: 대상 없음과 대상 없는 `--dry-run` 은 받고(PC 설치만), 대상 없이 대상에 딸린 인자는 2. 대상은 많아야 하나, `--from` 은 없는 인자, 하네스 선택은 등록 차례·겹침 없음이고 빈 항목·모르는 이름은 2, 기본값은
-    /// full·manual(Python `test_harness_combination_is_order_independent_and_duplicate_safe`,
+    /// manual(Python `test_harness_combination_is_order_independent_and_duplicate_safe`,
     /// `test_unknown_or_empty_harness_selection_fails_loud`, `test_fill_harness_help_lists_and_import_default_are_registry_derived`).
     #[test]
     fn import_arguments_and_their_errors() {
@@ -176,20 +170,19 @@ mod tests {
         assert_eq!(import(&["--dry-run"]).unwrap().target, None);
         assert!(import(&["--dry-run"]).unwrap().dry_run);
         assert_eq!(parsed.harness, Some(vec!["claude", "codex"]));
-        assert_eq!((parsed.weight, parsed.fill, parsed.fill_harness, parsed.dry_run), (Weight::Full, FillMode::Manual, None, false));
+        assert_eq!((parsed.fill, parsed.fill_harness, parsed.dry_run), (FillMode::Manual, None, false));
         assert_eq!(import(&["--into", "y", "--harness", "all"]).unwrap().harness, Some(REGISTERED_HARNESSES.to_vec()));
         let full = import(&[
-            "--into", "y", "--weight", "lite", "--fill", "auto", "--fill-harness", "opencode", "--opencode-model", "o/m", "--name", "N",
+            "--into", "y", "--fill", "auto", "--fill-harness", "opencode", "--opencode-model", "o/m", "--name", "N",
             "--dry-run",
         ])
         .unwrap();
-        assert_eq!((full.weight, full.fill, full.fill_harness, full.dry_run), (Weight::Lite, FillMode::Auto, Some("opencode"), true));
+        assert_eq!((full.fill, full.fill_harness, full.dry_run), (FillMode::Auto, Some("opencode"), true));
         assert_eq!((full.opencode_model.as_deref(), full.name.as_deref()), (Some("o/m"), Some("N")));
         assert!(import(&["--new", "x", "--board-submodule", "--board-remote", "r"]).unwrap().board_submodule);
         for bad in [
             &["--harness", "claude"][..],
             &["--name", "N"],
-            &["--weight", "full"],
             &["--fill", "manual"],
             &["--fill-harness", "claude"],
             &["--opencode-model", "o/m"],
@@ -201,7 +194,7 @@ mod tests {
             &["--new", "x", "--harness", "claude,,codex"],
             &["--new", "x", "--harness", "bogus"],
             &["--new", "x", "--harness", ""],
-            &["--new", "x", "--weight", "heavy"],
+            &["--new", "x", "--weight", "full"],
             &["--new", "x", "--fill", "maybe"],
             &["--new", "x", "--fill-harness", "bogus"],
             &["--new", "x", "--target", "t"],

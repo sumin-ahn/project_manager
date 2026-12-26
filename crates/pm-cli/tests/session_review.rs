@@ -294,6 +294,71 @@ fn a_fix_round_keeps_its_confirmation_rows() {
     lab.shell(&developer, "pm session submit").ok();
 }
 
+/// 앞 지적 하나가 풀리지 않았다고 쓴 반려 리뷰.
+pub fn unresolved(lab: &SessionLab, reviewer: &str, round: &str, finding: &str) {
+    lab.write_review(reviewer, round, &[], &[finding]);
+    let path = lab.round(round);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = text.replace("\"status\": \"resolved\"", "\"status\": \"unresolved\"").replace("- 없음\n", &format!("- {finding}\n")).replace("판정: 통과", "판정: 반려");
+    lab.edit(reviewer, &path, &text).ok();
+}
+
+/// 받아들인 지적이 한 번 풀리지 않으면 다시 고치고, 두 번 이어 풀리지 않으면 새 설계와 그 리뷰를 거쳐 다시 고친다. 그 길로 종결까지 간다.
+#[test]
+fn a_finding_unsolved_twice_goes_back_to_design() {
+    const REPEATED: &str = "같은 지적이 두 번 이어 풀리지 않았다: T-0001 F-001. 다시 설계하거나 티켓을 나눈다: `pm session assign architect T-0001 '<글>'`";
+    let lab = SessionLab::new("review-repeat");
+    lab.cluster(&["T-0001"]);
+    lab.commit_board("티켓 하나");
+    lab.open_pm();
+    let developer = lab.assigned("developer", "T-0001");
+    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
+    lab.shell(&developer, "pm session submit").ok();
+    let reviewer = lab.assigned_review(CLUSTER);
+    lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
+    lab.submit_review(&reviewer);
+    decide(&lab, "T-0001", &lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok());
+
+    let assign = "pm session assign developer T-0001 '지적을 고친다'";
+    let fix = |ordinal: u32| {
+        lab.shell(PM_SESSION, assign).ok();
+        let path = lab.round(&format!("T-0001/{ordinal:02}-developer.md"));
+        lab.edit(&developer, &path, &fixed(&std::fs::read_to_string(&path).unwrap())).ok();
+        lab.shell(&developer, "pm session submit").ok();
+        lab.assigned_review(CLUSTER);
+    };
+    let refused = |hint: &str| {
+        let text = lab.shell(PM_SESSION, assign).exits(1);
+        assert!(text.contains(hint), "{text}");
+    };
+    for (ordinal, repeated) in [(3, false), (5, true)] {
+        fix(ordinal);
+        unresolved(&lab, &reviewer, &format!("T-0001/{:02}-code-reviewer.md", ordinal + 1), "F-001");
+        lab.submit_review(&reviewer);
+        assert_eq!(lab.mails().last().unwrap().text.contains(REPEATED), repeated, "{:?}", lab.mails().last());
+    }
+    refused("T-0001 의 지적 F-001 이 두 번 이어 풀리지 않았다(06-code-reviewer.md). 설계를 다시 맡긴다: `pm session assign architect T-0001 '<글>'`");
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    assert!(shown.contains("설계 맡기기      T-0001 (지적 F-001 이 두 번 이어 풀리지 않음)") && !shown.contains("구현 맡기기"), "{shown}");
+
+    let architect = lab.assigned("architect", "T-0001");
+    let path = lab.round("T-0001/07-architect.md");
+    let head = std::fs::read_to_string(&path).unwrap().lines().next().unwrap().to_string();
+    lab.edit(&architect, &path, &format!("{head}\n\n## 경계 실측\n- 봤다\n\n## 무엇이 통과하면 끝인가\n- 빈 칸을 거절한다\n")).ok();
+    lab.shell(&architect, "pm session submit").ok();
+    refused("T-0001 의 설계(07-architect.md)를 아직 리뷰하지 않았다");
+    // 코드는 아직 그대로라 설계의 리뷰가 앞 지적을 풀리지 않았다고 적을 수 있다. 다시 막지 않는다.
+    lab.shell(PM_SESSION, "pm session assign code-reviewer T-0001 --design '설계를 본다'").ok();
+    lab.shell(&reviewer, "pm session inbox").ok();
+    unresolved(&lab, &reviewer, "T-0001/08-code-reviewer.md", "F-001");
+    lab.shell(&reviewer, "pm session submit").ok();
+    fix(9);
+    lab.write_review(&reviewer, "T-0001/10-code-reviewer.md", &[], &["F-001"]);
+    lab.submit_review(&reviewer);
+    finish_as_shown(&lab, &["T-0001"]);
+}
+
 /// PM 이 지적을 모두 받아들이고 티켓에 적는다.
 pub fn decide(lab: &SessionLab, id: &str, form: &str) {
     decide_as(lab, id, form, "accepted");
@@ -341,7 +406,7 @@ pub fn fixed(round: &str) -> String {
 }
 
 /// `pm session` 이 보인 명령 가운데 `start` 로 시작하는 것.
-fn shown_command(lab: &SessionLab, start: &str) -> String {
+pub fn shown_command(lab: &SessionLab, start: &str) -> String {
     let shown = lab.shell(PM_SESSION, "pm session").ok();
     let command = shown.split('`').skip(1).step_by(2).find(|command| command.starts_with(start));
     command.unwrap_or_else(|| panic!("`{start}` 가 없다\n{shown}")).replace("<글>", "전체를 본다").replace("<까닭>", "쿠폰 칸이 필요하다")

@@ -17,7 +17,7 @@ use crate::shipped::{template_files, ShippedError};
 use pm_core::adapter_judgment::content_sha256;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
-use pm_core::install_rules::{Weight, ADD_HARNESS_ADAPTER, HARNESS_TEMPLATE_DIRS, INSTANCE_OWNED_ADAPTER_FILES, REGISTERED_HARNESSES};
+use pm_core::install_rules::{ADD_HARNESS_ADAPTER, HARNESS_TEMPLATE_DIRS, INSTANCE_OWNED_ADAPTER_FILES, REGISTERED_HARNESSES};
 use pm_core::shipped_record::{
     apply_receipt_patch, entry_kind, new_receipt_document, parse_shipped, render_install_receipt, EntryKind, ReceiptPatch, ShippedEntry,
     RECEIPT_SCHEMA_WRITTEN,
@@ -308,14 +308,14 @@ pub fn established_harnesses(
     Ok((established, dropped))
 }
 
-/// `earlier_install_relpaths(installed)` — 이미 설치된 하네스의 판이 full 로 출하하는 경로(이 홈의 이전 설치가 깐 파일).
+/// `earlier_install_relpaths(installed)` — 이미 설치된 하네스의 판이 출하하는 경로(이 홈의 이전 설치가 깐 파일).
 pub fn earlier_install_relpaths(installed: &[&str]) -> Result<BTreeSet<String>, ShippedError> {
     let mut relpaths = BTreeSet::new();
     for harness in installed {
         for (name, dirs) in HARNESS_TEMPLATE_DIRS {
             if name == *harness {
                 for dir in dirs {
-                    relpaths.extend(template_files(dir, Weight::Full)?.into_iter().map(|(rel, _)| rel));
+                    relpaths.extend(template_files(dir)?.into_iter().map(|(rel, _)| rel));
                 }
             }
         }
@@ -324,7 +324,7 @@ pub fn earlier_install_relpaths(installed: &[&str]) -> Result<BTreeSet<String>, 
 }
 
 /// 복사한 instance-owned 파일의 출하 파일 기록 항목(출하본 바이트로 계산, 파일 읽기 없음). 설정은 dest 해시 = 출하본 내용 해시,
-/// 진입 문서는 출하 파일 키(lite 면 `X.lite.md`)와 내용 해시, 판은 이 엔진의 `ENGINE_REV` 다(R6-05 가 부른다).
+/// 진입 문서는 출하 파일 키와 내용 해시, 판은 이 엔진의 `ENGINE_REV` 다(R6-05 가 부른다).
 pub fn instance_owned_entries(copied: &[CopyAction]) -> Vec<(String, ShippedEntry)> {
     let owned: BTreeSet<&str> = INSTANCE_OWNED_ADAPTER_FILES.iter().flat_map(|(_, files)| files.iter().copied()).collect();
     copied
@@ -545,7 +545,7 @@ mod tests {
         assert!(!names.iter().any(|name| name.ends_with(".tmp")), "{names:?}");
     }
 
-    /// 유령 경고 한 번(D13), 어댑터 모양, 자격 있는 하네스, 이전 설치 경로, instance-owned 항목의 칸과 lite 키.
+    /// 유령 경고 한 번(D13), 어댑터 모양, 자격 있는 하네스, 이전 설치 경로, instance-owned 항목의 칸.
     #[test]
     fn ghosts_shapes_and_instance_entries() {
         let d = TempDir::new();
@@ -572,8 +572,8 @@ mod tests {
         assert_eq!(established_harnesses(&root, &["opencode"], &[]).unwrap(), (vec![], vec!["opencode"]));
         let earlier = earlier_install_relpaths(&["codex"]).unwrap();
         assert!(earlier.contains(".codex/hooks.json") && earlier.contains("AGENTS.md") && !earlier.contains("CLAUDE.md"));
-        let lite = crate::shipped::template_files("claude_code", Weight::Lite).unwrap();
-        let actions: Vec<CopyAction> = lite
+        let shipped = crate::shipped::template_files("claude_code").unwrap();
+        let actions: Vec<CopyAction> = shipped
             .iter()
             .filter(|(rel, _)| ["CLAUDE.md", ".claude/settings.json", ".project_manager/wiki/pm_role.md"].contains(&rel.as_str()))
             .map(|(rel, source)| CopyAction { rel: rel.clone(), tree: "claude_code", source: *source, backup_rel: None, existed: false, git_safe_skip: false })
@@ -587,7 +587,7 @@ mod tests {
                     assert_eq!(sha256, template_sha256);
                 }
                 ShippedEntry::EntryDocument { template, version, .. } => {
-                    assert_eq!((rel.as_str(), template.as_str(), version.as_str()), ("CLAUDE.md", "templates/claude_code/CLAUDE.lite.md", ENGINE_REV));
+                    assert_eq!((rel.as_str(), template.as_str(), version.as_str()), ("CLAUDE.md", "templates/claude_code/CLAUDE.md", ENGINE_REV));
                 }
                 other => panic!("{other:?}"),
             }

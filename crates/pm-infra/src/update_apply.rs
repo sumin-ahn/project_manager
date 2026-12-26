@@ -307,7 +307,7 @@ pub(crate) mod tests {
     use crate::worktree_git::slot_fixture::FIXED_CLOCK;
     use pm_core::exit::Exit;
     use pm_core::home::Home;
-    use pm_core::install_rules::{Weight, INSTANCE_OWNED_ADAPTER_FILES, REGISTERED_HARNESSES};
+    use pm_core::install_rules::{INSTANCE_OWNED_ADAPTER_FILES, REGISTERED_HARNESSES};
     use pm_core::ENGINE_REV;
     use pm_core::shipped_record::parse_shipped;
     use pm_pycompat::pyjson::loads;
@@ -396,7 +396,7 @@ pub(crate) mod tests {
             let mut document = pm_core::shipped_record::new_receipt_document();
             let mut set = Vec::new();
             let owned = INSTANCE_OWNED_ADAPTER_FILES.iter().find(|(name, _)| *name == harness).unwrap().1;
-            for (rel, shipped) in template_files(template_dir, Weight::Full).unwrap().into_iter().filter(|(rel, _)| owned.contains(&rel.as_str())) {
+            for (rel, shipped) in template_files(template_dir).unwrap().into_iter().filter(|(rel, _)| owned.contains(&rel.as_str())) {
                 let path = dest_path(&root, &rel);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, shipped.bytes).unwrap();
@@ -807,7 +807,7 @@ pub(crate) mod tests {
         // managed 어댑터 설정: 무편집은 백업 뒤 받아들이고 기록에 올림, 다시 돌리면 조용함. 편집은 보존 줄과 미수렴 1.
         let codex = UpdateHome::filled("codex", "codex");
         let hooks = ".codex/hooks.json";
-        let shipped_hooks = template_files("codex", Weight::Full).unwrap().into_iter().find(|(rel, _)| rel == hooks).unwrap().1;
+        let shipped_hooks = template_files("codex").unwrap().into_iter().find(|(rel, _)| rel == hooks).unwrap().1;
         codex.write(hooks, b"{}\n");
         let mut document = loads(&String::from_utf8(codex.read(RECEIPT)).unwrap()).unwrap();
         let entry = ShippedEntry::AdapterConfig { sha256: content_sha256(b"{}\n"), template: shipped_hooks.key.into(), template_sha256: "old".into(), version: "v".into() };

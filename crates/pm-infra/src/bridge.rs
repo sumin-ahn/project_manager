@@ -50,7 +50,7 @@ use pm_core::bridge_rules::{
 use pm_core::engine_pin::{EngineIdentity, EnginePin};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::git_hook_rules::reinstall_no_bare;
-use pm_core::install_rules::{parse_status_dirty, Weight, ADD_HARNESS_ADAPTER, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS};
+use pm_core::install_rules::{parse_status_dirty, ADD_HARNESS_ADAPTER, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS};
 use pm_core::shipped_rules::template_key;
 use pm_core::manifest_rules::{dest_relpath_for, MANIFEST_SELF_REL};
 use pm_core::platform::Os;
@@ -64,7 +64,6 @@ use std::path::{Path, PathBuf};
 /// v1 설치 기록의 인스턴스 소유 틀 칸(다리가 지운다).
 const INSTANCE_OWNED_KEY: &str = "instance_owned_templates";
 const SOURCE_KEY: &str = "source";
-const WEIGHT_KEY: &str = "weight";
 const SHIPPED_KEY: &str = "shipped";
 /// v1 어댑터 기준 기록(B04, 판정에만 쓰고 지운다).
 const ADAPTER_BASELINE_REL: &str = ".project_manager/adapter_baseline.json";
@@ -192,10 +191,10 @@ pub fn run_bridge(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>
     Ok(with_update_lock(ctx, &interrupted, || bridge_locked(ctx, running, listed, install, interrupt))?.unwrap_or(Exit::Interrupted))
 }
 
-/// 다리가 다루는 하네스와 v1 기록의 인스턴스 소유 틀(경로 → (판 폴더, 무게)).
+/// 다리가 다루는 하네스와 v1 기록의 인스턴스 소유 틀(경로 → 판 폴더).
 struct HomeShape {
     harnesses: Vec<&'static str>,
-    owned: BTreeMap<String, (String, Weight)>,
+    owned: BTreeMap<String, String>,
 }
 
 fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>, install: &Path, interrupt: &InterruptGuard) -> Result<Exit, PmError> {
@@ -300,8 +299,8 @@ fn home_shape(ctx: &Ctx) -> Result<HomeShape, PmError> {
     Ok(HomeShape { harnesses, owned })
 }
 
-/// v1 기록 항목 하나 — (판 폴더, 무게). 꼴이 틀리면 엔진 오류.
-fn owned_template(root: &Path, rel: &str, entry: &JValue) -> Result<(String, Weight), PmError> {
+/// v1 기록 항목 하나의 판 폴더. 1.11 이 짧은 진입 문서로 깔았다는 기록(`weight`)은 보지 않는다. 꼴이 틀리면 엔진 오류.
+fn owned_template(root: &Path, rel: &str, entry: &JValue) -> Result<String, PmError> {
     let corrupt = || {
         engine(EngineError::new(
             "InstallReceiptError",
@@ -310,12 +309,7 @@ fn owned_template(root: &Path, rel: &str, entry: &JValue) -> Result<(String, Wei
     };
     let source = entry.get(SOURCE_KEY).and_then(JValue::as_str).ok_or_else(corrupt)?;
     let dir = source.strip_prefix("templates/").and_then(|rest| rest.split('/').next()).filter(|dir| HARNESS_TEMPLATE_DIRS.iter().any(|(_, dirs)| dirs.contains(dir)));
-    let weight = match entry.get(WEIGHT_KEY).and_then(JValue::as_str) {
-        Some("full") => Weight::Full,
-        Some("lite") => Weight::Lite,
-        _ => return Err(corrupt()),
-    };
-    Ok((dir.ok_or_else(corrupt)?.to_string(), weight))
+    Ok(dir.ok_or_else(corrupt)?.to_string())
 }
 
 /// R1 — v1 엔진 표지 파일의 판이 v1.11.x 가 아니면(표지 파일이나 판 줄이 없으면 판 모름) 멈춤 줄과 같은 두 명령 안내로 거절한다. 시작 줄
@@ -460,12 +454,9 @@ struct OwnedFile {
 fn owned_files(shape: &HomeShape) -> Result<Vec<OwnedFile>, PmError> {
     let mut files = Vec::new();
     for target in instance_owned_targets(&shape.harnesses) {
-        let (dir, weight) = match shape.owned.get(target.relpath) {
-            Some((dir, weight)) => (dir.clone(), *weight),
-            None => (template_dir(target.harness).to_string(), Weight::Full),
-        };
+        let dir = shape.owned.get(target.relpath).cloned().unwrap_or_else(|| template_dir(target.harness).to_string());
         let missing = || engine(EngineError::new("실행 오류", format!("인스턴스 소유 틀을 찾지 못했다: templates/{dir} 의 {}", target.relpath)));
-        let shipped = template_files(&dir, weight).map_err(|_| missing())?;
+        let shipped = template_files(&dir).map_err(|_| missing())?;
         let key = shipped.into_iter().find(|(rel, _)| rel == target.relpath).map(|(_, file)| file.key).ok_or_else(missing)?;
         let v111_sha256 = v111_table().template_sha256(key).ok_or_else(missing)?.to_string();
         files.push(OwnedFile { rel: target.relpath, harness: target.harness, key, v111_sha256 });
@@ -702,7 +693,7 @@ fn split_old_log(ctx: &Ctx, root: &DestRoot, dir: &str) -> Result<(), PmError> {
         remove_dest_file(root, OLD_LOG_REL).map_err(engine)?;
         ctx.out.line(&format!("  [옮김] {OLD_LOG_REL} → {LEGACY_LOG_ARCHIVE_REL}"));
     }
-    let seed = template_files(dir, Weight::Full)
+    let seed = template_files(dir)
         .map_err(|error| engine(EngineError::new("실행 오류", error.to_string())))?
         .into_iter()
         .find(|(rel, _)| rel == CURRENT_LOG_REL)
@@ -1184,31 +1175,29 @@ mod tests {
     /// U3: 대응표 `exact` 의 새 값은 출하 settings.json 의 훅 명령 글이다(R9-08 이 틀을 바꾸면 같이 고친다).
     #[test]
     fn exact_values_match_shipped_settings() {
-        let settings = template_files("claude_code", Weight::Full).unwrap().into_iter().find(|(rel, _)| rel == ".claude/settings.json").unwrap().1;
+        let settings = template_files("claude_code").unwrap().into_iter().find(|(rel, _)| rel == ".claude/settings.json").unwrap().1;
         let text = settings.text().unwrap();
         for (_, new) in &command_map().exact {
             assert!(text.contains(new.as_str()), "{new}");
         }
     }
 
-    /// U4: 하네스 셋·두 무게의 인스턴스 소유 틀 키마다 v1.11.0 표 행이 있다(다리가 기록할 틀 해시).
+    /// U4: 하네스 셋의 인스턴스 소유 틀 키마다 v1.11.0 표 행이 있다(다리가 기록할 틀 해시).
     #[test]
     fn every_instance_template_has_v111_row() {
         for harnesses in [&["claude"][..], &["opencode"], &["codex"], &["claude", "opencode", "codex"]] {
-            for weight in [Weight::Full, Weight::Lite] {
-                let targets: Vec<InstanceTarget> = instance_owned_targets(harnesses);
-                assert!(!targets.is_empty());
-                let owned = targets
-                    .iter()
-                    .map(|target| {
-                        let dir = HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| *name == target.harness).unwrap().1[0];
-                        (target.relpath.to_string(), (dir.to_string(), weight))
-                    })
-                    .collect();
-                let files = owned_files(&HomeShape { harnesses: harnesses.to_vec(), owned }).unwrap();
-                assert_eq!(files.len(), targets.len(), "{harnesses:?}");
-                assert!(files.iter().all(|file| file.v111_sha256.len() == 64));
-            }
+            let targets: Vec<InstanceTarget> = instance_owned_targets(harnesses);
+            assert!(!targets.is_empty());
+            let owned = targets
+                .iter()
+                .map(|target| {
+                    let dir = HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| *name == target.harness).unwrap().1[0];
+                    (target.relpath.to_string(), dir.to_string())
+                })
+                .collect();
+            let files = owned_files(&HomeShape { harnesses: harnesses.to_vec(), owned }).unwrap();
+            assert_eq!(files.len(), targets.len(), "{harnesses:?}");
+            assert!(files.iter().all(|file| file.v111_sha256.len() == 64));
         }
     }
 }

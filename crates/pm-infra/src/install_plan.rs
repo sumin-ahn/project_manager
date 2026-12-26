@@ -7,7 +7,7 @@
 use crate::install_files::{check_ancestor_safe, place_kind, refuse_unwritable_place, CopyAction, DestError, DestRoot, LeafKind};
 use crate::out::Out;
 use crate::shipped::{self, ShippedError, ShippedFile};
-use pm_core::install_rules::{is_render_managed, shared_path_source, Weight, SHARED_ADAPTER_PATHS};
+use pm_core::install_rules::{is_render_managed, shared_path_source, SHARED_ADAPTER_PATHS};
 use pm_core::manifest_rules::{path_owned_by, MergedManifest};
 use pm_core::shipped_rules::{TEMPLATES_DIR, TEMPLATE_MANIFEST_REL};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,15 +23,15 @@ pub struct PlanOptions<'a> {
     pub include: Option<&'a dyn Fn(&str) -> bool>,
 }
 
-/// 깔 판들(등록 차례)의 출하 파일 — `_iter_source_files(template_root, weight)` 를 판마다. 함께 읽는 자리(`SHARED_ADAPTER_PATHS`)의 파일은
+/// 깔 판들(등록 차례)의 출하 파일 — `_iter_source_files(template_root)` 를 판마다. 함께 읽는 자리(`SHARED_ADAPTER_PATHS`)의 파일은
 /// 깔린 뒤의 하네스 전체(`harnesses`)로 정한 원본 하네스 판의 것이다.
-pub fn tree_files(trees: &[&'static str], harnesses: &[&str], weight: Weight) -> Result<Vec<TreeFiles>, ShippedError> {
+pub fn tree_files(trees: &[&'static str], harnesses: &[&str]) -> Result<Vec<TreeFiles>, ShippedError> {
     let mut found = Vec::new();
     for tree in trees {
-        let mut files = shipped::template_files(tree, weight)?;
+        let mut files = shipped::template_files(tree)?;
         for (path, _) in SHARED_ADAPTER_PATHS {
             let Some(source) = shared_path_source(path, harnesses) else { continue };
-            let originals: BTreeMap<String, ShippedFile> = shipped::template_files(shipped::template_dirs(&[source])?[0], weight)?.into_iter().collect();
+            let originals: BTreeMap<String, ShippedFile> = shipped::template_files(shipped::template_dirs(&[source])?[0])?.into_iter().collect();
             for (rel, file) in files.iter_mut().filter(|(rel, _)| path_owned_by(rel, &[path])) {
                 *file = originals.get(rel).copied().unwrap_or(*file);
             }
@@ -268,7 +268,7 @@ mod tests {
     }
 
     /// git 안전 파일은 백업 없이, 바뀐·추적 안 된 파일은 백업 자리를 받는다. 새 파일은 백업이 없다(Python
-    /// `test_git_safe_tracked_clean_skips_backup`, `test_git_dirty_file_gets_central_backup`). 계획 줄은 순번 자리와 lite 이름을 보인다.
+    /// `test_git_safe_tracked_clean_skips_backup`, `test_git_dirty_file_gets_central_backup`). 계획 줄은 순번 자리를 보인다.
     #[test]
     fn plan_backs_up_only_files_git_cannot_restore() {
         let d = TempDir::new();
@@ -285,7 +285,7 @@ mod tests {
             vec![
                 ("safe.md".to_string(), shipped("templates/claude_code/safe.md", b"new")),
                 ("dirty.md".to_string(), shipped("templates/claude_code/dirty.md", b"new")),
-                ("CLAUDE.md".to_string(), shipped("templates/claude_code/CLAUDE.lite.md", b"lite")),
+                ("CLAUDE.md".to_string(), shipped("templates/claude_code/CLAUDE.md", b"entry")),
             ],
         )];
         let (out, _) = captured();
@@ -297,7 +297,7 @@ mod tests {
         let lines: Vec<String> = plan.iter().map(|action| action.describe(&home).unwrap()).collect();
         assert_eq!(lines[0], format!("  [copy · git-safe] {}", shown_path(&home, "safe.md")));
         assert_eq!(lines[1], format!("  [backup+copy] {}  (→ .pm_import_backups/2026-12-10/dirty.md.1)", shown_path(&home, "dirty.md")));
-        assert_eq!(lines[2], format!("  [copy] {}  (CLAUDE.lite.md → CLAUDE.md, lite)", shown_path(&home, "CLAUDE.md")));
+        assert_eq!(lines[2], format!("  [copy] {}", shown_path(&home, "CLAUDE.md")));
         let (out, _) = captured();
         let fresh = plan_copy(&root, &trees, &options(None, &empty, &empty), &out).unwrap();
         assert!(fresh.iter().all(|action| action.backup_rel.is_none() && !action.git_safe_skip));
@@ -405,21 +405,19 @@ mod tests {
         assert!(error.to_string().starts_with("dst 조상 경로에 디렉토리가 아닌 파일이 있습니다: "), "{error}");
     }
 
-    /// 함께 읽는 자리의 파일은 깔린 하네스로 정한 원본 하네스 판의 것이다(lite 변종이 없으면 full 원본). 독자가 하나면 자기 판 것이다.
+    /// 함께 읽는 자리의 파일은 깔린 하네스로 정한 원본 하네스 판의 것이다. 독자가 하나면 자기 판 것이다.
     #[test]
     fn shared_places_come_from_the_source_harness() {
-        for weight in [Weight::Full, Weight::Lite] {
-            let of = |trees: &[&'static str], harnesses: &[&str], rel: &str| -> Vec<&'static str> {
-                tree_files(trees, harnesses, weight).unwrap().iter().filter_map(|(_, files)| files.iter().find(|(known, _)| known == rel)).map(|(_, file)| file.key).collect()
-            };
-            let skill = ".agents/skills/pm-qa/SKILL.md";
-            assert_eq!(of(&["opencode", "codex"], &["opencode", "codex"], "AGENTS.md"), ["templates/codex/AGENTS.md"; 2], "{weight:?}");
-            assert_eq!(of(&["codex", "agy"], &["codex", "agy"], "AGENTS.md"), ["templates/codex/AGENTS.md"; 2], "{weight:?}");
-            assert_eq!(of(&["codex", "agy"], &["codex", "agy"], skill), ["templates/codex/.agents/skills/pm-qa/SKILL.md"; 2], "{weight:?}");
-            assert_eq!(of(&["agy"], &["codex", "agy"], skill), ["templates/codex/.agents/skills/pm-qa/SKILL.md"], "이미 깔린 하네스도 본다");
-            assert_eq!(of(&["agy"], &["opencode", "agy"], skill), ["templates/agy/.agents/skills/pm-qa/SKILL.md"], "{weight:?}");
-            assert_eq!(of(&["agy"], &["claude", "agy"], "AGENTS.md"), ["templates/agy/AGENTS.md"], "{weight:?}");
-        }
+        let of = |trees: &[&'static str], harnesses: &[&str], rel: &str| -> Vec<&'static str> {
+            tree_files(trees, harnesses).unwrap().iter().filter_map(|(_, files)| files.iter().find(|(known, _)| known == rel)).map(|(_, file)| file.key).collect()
+        };
+        let skill = ".agents/skills/pm-qa/SKILL.md";
+        assert_eq!(of(&["opencode", "codex"], &["opencode", "codex"], "AGENTS.md"), ["templates/codex/AGENTS.md"; 2]);
+        assert_eq!(of(&["codex", "agy"], &["codex", "agy"], "AGENTS.md"), ["templates/codex/AGENTS.md"; 2]);
+        assert_eq!(of(&["codex", "agy"], &["codex", "agy"], skill), ["templates/codex/.agents/skills/pm-qa/SKILL.md"; 2]);
+        assert_eq!(of(&["agy"], &["codex", "agy"], skill), ["templates/codex/.agents/skills/pm-qa/SKILL.md"], "이미 깔린 하네스도 본다");
+        assert_eq!(of(&["agy"], &["opencode", "agy"], skill), ["templates/agy/.agents/skills/pm-qa/SKILL.md"]);
+        assert_eq!(of(&["agy"], &["claude", "agy"], "AGENTS.md"), ["templates/agy/AGENTS.md"]);
     }
 
     /// 설치 기록은 어느 판 manifest 도 소유하지 않는다 — 갱신이 덮지 않는다(Python `test_receipt_is_outside_the_engine_manifest`).

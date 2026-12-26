@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 use crate::common::{hermetic, isolated_path, Run};
-use crate::delegate_support::{fake_harness_exe, install};
+use crate::fake_harness::{fake_harness_exe, install};
 use crate::slot_home::{Layout, SlotHome, LEASES};
 use pm_core::session_rules::join_command;
 use pm_core::worktree_records::SessionRow;

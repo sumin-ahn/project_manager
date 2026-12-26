@@ -10,7 +10,6 @@ use crate::{common, import_support};
 use common::git;
 use common::update_home::{write, UpdateHome, CONF, MANIFEST};
 use import_support::{drop_harness, matching_newlines, read, receipt_harnesses, rel, snapshot, Lab, RECEIPT};
-use pm_core::install_rules::Weight;
 use pm_core::render_rules::PM_CARD_REL;
 use pm_core::manifest_rules::{ADDED_HARNESS_MANIFEST_BEGIN, ADDED_HARNESS_MANIFEST_END};
 use pm_infra::shipped::template_files;
@@ -18,7 +17,7 @@ use pm_infra::shipped::template_files;
 const UNCHANGED: &str = "최신 — 변경 없음.\n";
 
 fn shipped_bytes(template_dir: &str, rel: &str) -> &'static [u8] {
-    template_files(template_dir, Weight::Full).unwrap().into_iter().find(|(path, _)| path == rel).unwrap_or_else(|| panic!("출하본에 {rel} 없음")).1.bytes
+    template_files(template_dir).unwrap().into_iter().find(|(path, _)| path == rel).unwrap_or_else(|| panic!("출하본에 {rel} 없음")).1.bytes
 }
 
 fn plan_lines(out: &str) -> Vec<&str> {

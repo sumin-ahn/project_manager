@@ -1,5 +1,5 @@
 //! 파이썬 대조: `tools/twoway/gen_shipcore_rules_cases.py` 가 Python 판 출하 핵심 순수 규칙(그리기·중화·채우기·누출,
-//! local.conf 값, 평탄 명령·codex 상세, manifest 글 규칙, 하네스 고르기, lite 고르기, 표)을 입력마다 돌려 적은 결과와 Rust 결과가
+//! local.conf 값, 평탄 명령·codex 상세, manifest 글 규칙, 하네스 고르기, 표)을 입력마다 돌려 적은 결과와 Rust 결과가
 //! 같은가. 합친 manifest 절 머리의 명령 이름은 지금 표기(`pm import/pm update`)로 맞췄다.
 //!
 //! 자료 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 입력은 `[함수 이름, 인자…]`, Python 예외는
@@ -7,7 +7,7 @@
 //! 파일에서 읽는 Python 함수의 입력 글은 범용 개행으로 바꿔 넘긴다.
 
 use pm_core::install_rules::{
-    lite_selection, parse_harness_selection, Weight, FREE_FORM_TOKENS, HARNESS_ALL, LITE_SUFFIX,
+    parse_harness_selection, FREE_FORM_TOKENS, HARNESS_ALL,
 };
 use pm_core::manifest_rules::{
     core_manifest_paths, dest_relpath_for, extract_added_harness_block, manifest_entry_line, manifest_marker_key, manifest_owner_index,
@@ -23,7 +23,7 @@ use pm_core::shipped_rules::{COPY_EXCLUDE_DIR_NAMES, COPY_EXCLUDE_RELPATHS};
 use pm_pycompat::pyjson::{loads, JValue};
 
 const FIXTURE: &str = include_str!("fixtures/shipcore_rules_cases.hex");
-const GROUPS: [&str; 9] = ["constants", "neutralize", "fill", "render", "conf", "minimal", "manifest", "harness", "lite"];
+const GROUPS: [&str; 8] = ["constants", "neutralize", "fill", "render", "conf", "minimal", "manifest", "harness"];
 /// 원본 표기가 없을 때 쓰는 합성 이름(`_render_text` 자료의 원본 파일 이름).
 const RENDER_TEXT_SOURCE: &str = "card.md";
 
@@ -148,8 +148,6 @@ fn constants_match_python() {
     check("constants", |name, _| match name {
         "OPERATIONAL_KEYS" => strs(&operational_keys()),
         "HARNESS_ALL" => s(HARNESS_ALL),
-        "WEIGHT_CHOICES" => strs(&[Weight::Full.name(), Weight::Lite.name()]),
-        "LITE_SUFFIX" => s(LITE_SUFFIX),
         "FREE_FORM_TOKENS" => strs(&FREE_FORM_TOKENS),
         "ADDED_HARNESS_MANIFEST" => strs(&[ADDED_HARNESS_MANIFEST_BEGIN, ADDED_HARNESS_MANIFEST_END]),
         "MANIFEST_SELF_REL" => s(MANIFEST_SELF_REL),
@@ -280,19 +278,3 @@ fn harness_selection_matches_python() {
     });
 }
 
-#[test]
-fn lite_selection_matches_python() {
-    check("lite", |name, args| match name {
-        "lite_selection" => {
-            let rels = strings(&args[0]);
-            let refs: Vec<&str> = rels.iter().map(String::as_str).collect();
-            let weight = match text(&args[1]) {
-                "full" => Weight::Full,
-                "lite" => Weight::Lite,
-                other => panic!("모르는 무게: {other}"),
-            };
-            list(lite_selection(&refs, weight).into_iter().map(|(dest, rel)| list([s(&dest), s(rel)])))
-        }
-        other => panic!("모르는 이름: {other}"),
-    });
-}

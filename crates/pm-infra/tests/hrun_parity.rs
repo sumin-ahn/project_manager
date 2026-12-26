@@ -257,15 +257,7 @@ fn profile_value(profile: HarnessProfile) -> JValue {
 fn profile_row(row: &Row) -> JValue {
     match row.name {
         "watchdog::resolve_harness_profile" => {
-            let fallback = opt_text(row, 2).map(|name| match name {
-                // 옛 추가 리뷰의 대체 프로필은 이것과 같은 값이었다.
-                "reviewer" | "unknown" => watchdog::UNKNOWN_HARNESS_PROFILE,
-                other => panic!("모르는 대체 프로필: {other}"),
-            });
-            contract_result(
-                watchdog::resolve_harness_profile(text(row, 0), &pairs_of(&row.args[1]), fallback, opt_text(row, 3), opt_text(row, 4)),
-                profile_value,
-            )
+            contract_result(watchdog::resolve_harness_profile(text(row, 0), &pairs_of(&row.args[1]), opt_text(row, 2)), profile_value)
         }
         "watchdog::idle_timeout_for_signal" => match watchdog::idle_timeout_for_signal(text(row, 0), opt_float_arg(&row.args[1])) {
             Ok(value) => value.map_or(JValue::Null, float),

@@ -1,6 +1,6 @@
 //! 맡기기의 앞 단계와 설계(AT-011). 초안을 한 명령으로 올리고 잡고 작업 폴더를 바꿔 맡기기, 설계와 설계 리뷰와 구현의 차례, 조사.
 
-use crate::session_review::decide;
+use crate::session_review::{decide, unresolved};
 use crate::session_support::{write, SessionLab, BRANCH, PM_SESSION, SLOT};
 use std::path::PathBuf;
 
@@ -165,6 +165,71 @@ fn a_required_design_is_written_and_reviewed_before_the_work() {
     lab.shell(&reviewer, "pm session submit").ok();
     let out = lab.shell(PM_SESSION, "pm session assign developer T-0001 '구현한다'").ok();
     assert!(out.contains("05-developer.md"), "{out}");
+}
+
+/// 설계가 필요한 티켓 하나를 설계까지 낸다. PM 과 architect 가 열려 있다.
+fn designed(tag: &str) -> (SessionLab, String) {
+    let lab = SessionLab::new(tag);
+    lab.cluster(&["T-0001"]);
+    lab.ticket("T-0001", "normal", "required");
+    std::fs::remove_file(claimed(&lab, "T-0002")).unwrap();
+    lab.commit_board("설계가 필요한 티켓");
+    lab.open_pm();
+    let architect = lab.assigned("architect", "T-0001");
+    design(&lab, &architect, "T-0001/01-architect.md");
+    (lab, architect)
+}
+
+/// 지적이 없는 설계 리뷰는 판정할 것이 없고, 바로 구현을 맡긴다.
+#[test]
+fn a_clean_design_review_leads_to_the_work() {
+    let (lab, _) = designed("design-clean");
+    lab.shell(PM_SESSION, "pm session assign code-reviewer T-0001 --design '설계를 본다'").ok();
+    let reviewer = lab.launched();
+    lab.join(&reviewer);
+    lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &[], &[]);
+    lab.shell(&reviewer, "pm session submit").ok();
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    assert!(shown.contains("구현 맡기기      T-0001 (tier: normal)") && !shown.contains("지적 정하기"), "{shown}");
+    let refused = lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").exits(1);
+    assert!(refused.contains("리뷰 라운드 02 에는 판정할 새 지적이 없다"), "{refused}");
+    let out = lab.shell(PM_SESSION, "pm session assign developer T-0001 '구현한다'").ok();
+    assert!(out.contains("03-developer.md"), "{out}");
+}
+
+/// 정하지 않은 설계 지적이 있거나, 고친 설계의 리뷰가 풀리지 않았다고 하면 구현을 맡기지 못한다.
+#[test]
+fn an_unsolved_design_finding_keeps_the_work_waiting() {
+    let (lab, architect) = designed("design-unsolved");
+    let assign = "pm session assign developer T-0001 '글'";
+    lab.shell(PM_SESSION, "pm session assign code-reviewer T-0001 --design '설계를 본다'").ok();
+    let reviewer = lab.launched();
+    lab.join(&reviewer);
+    lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
+    lab.shell(&reviewer, "pm session submit").ok();
+    refused(&lab, assign, &["F-001"]);
+    assert!(lab.shell(PM_SESSION, "pm session").ok().contains("지적 정하기"));
+    decide(&lab, "T-0001", &lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok());
+    lab.commit_board("받아들임");
+
+    lab.shell(PM_SESSION, "pm session assign architect T-0001 '고친다'").ok();
+    lab.shell(&architect, "pm session inbox").ok();
+    design(&lab, &architect, "T-0001/03-architect.md");
+    lab.shell(PM_SESSION, "pm session assign code-reviewer T-0001 --design '다시 본다'").ok();
+    lab.shell(&reviewer, "pm session inbox").ok();
+    unresolved(&lab, &reviewer, "T-0001/04-code-reviewer.md", "F-001");
+    lab.shell(&reviewer, "pm session submit").ok();
+    refused(&lab, assign, &["T-0001 의 리뷰(04-code-reviewer.md)에서 받아들인 설계 지적이 남아 있다. 설계를 다시 맡긴다"]);
+
+    lab.shell(PM_SESSION, "pm session assign architect T-0001 '다시 고친다'").ok();
+    lab.shell(&architect, "pm session inbox").ok();
+    design(&lab, &architect, "T-0001/05-architect.md");
+    refused(&lab, assign, &["T-0001 의 설계(05-architect.md)를 아직 리뷰하지 않았다"]);
+    lab.shell(PM_SESSION, "pm session assign code-reviewer T-0001 --design '다시 본다'").ok();
+    lab.shell(&reviewer, "pm session inbox").ok();
+    lab.write_review(&reviewer, "T-0001/06-code-reviewer.md", &[], &["F-001"]);
+    lab.shell(&reviewer, "pm session submit").ok();
+    lab.shell(PM_SESSION, assign).ok();
 }
 
 /// 설계가 필요 없던 티켓도 리뷰에서 설계 지적을 받아들이면 설계를 다시 맡긴다. 구현하는 세션이 그 설계를 할 수 있다.

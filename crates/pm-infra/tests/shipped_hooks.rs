@@ -102,10 +102,10 @@ fn between<'a>(text: &'a str, head: &str, tail: &str) -> &'a str {
     &text[start..end]
 }
 
-/// 하네스 기능 표 — 훅 이름·이벤트 기능·플러그인·역할 카드·lite 진입 문서·상태줄. 모르는 하네스는 실패다.
+/// 하네스 기능 표 — 훅 이름·이벤트 기능·플러그인·역할 카드·상태줄. 모르는 하네스는 실패다.
 fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
     let (_, dirs) = HARNESS_TEMPLATE_DIRS.iter().find(|(name, _)| *name == harness).ok_or(format!("판 폴더 없는 하네스: {harness}"))?;
-    let (_, adapter_dirs, entry_doc) = ADD_HARNESS_ADAPTER.iter().find(|(name, _, _)| *name == harness).ok_or(format!("어댑터 없는 하네스: {harness}"))?;
+    let (_, adapter_dirs, _) = ADD_HARNESS_ADAPTER.iter().find(|(name, _, _)| *name == harness).ok_or(format!("어댑터 없는 하네스: {harness}"))?;
     let root = format!("templates/{}/", dirs[0]);
     let mut rows = BTreeSet::new();
     match harness {
@@ -171,9 +171,6 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
     for name in keys.iter().filter_map(|key| key.strip_prefix(&agents)).filter(|name| !name.contains('/') && *name != ".gitignore") {
         rows.insert(name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_string());
     }
-    if keys.contains(&format!("{root}{}", entry_doc.replace(".md", ".lite.md"))) {
-        rows.insert("lite-root-doc".into());
-    }
     Ok(rows)
 }
 
@@ -185,8 +182,6 @@ fn declared() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
     }
     // 의도: orchestrator 가 PM 세션을 띄우는 카드는 opencode 에서만 동작한다.
     table.insert("pm", ["opencode"].into());
-    // 의도: codex 는 lite 진입 문서를 출하하지 않는다.
-    table.insert("lite-root-doc", ["claude", "opencode"].into());
     // 의도: 상태줄 명령을 바꿔 끼우는 설정은 claude 에만 있다.
     table.insert("statusline", ["claude"].into());
     // 의도: 턴의 끝에서 메시지를 기다리게 하는 훅은 claude(훅이 기다림)와 agy(기다리는 명령이 도는지 봄)에만 있다.

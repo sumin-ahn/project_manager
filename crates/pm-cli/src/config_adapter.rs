@@ -390,8 +390,7 @@ mod tests {
     use crate::config_cli::ConfigCommand;
     use crate::test_git::{ScriptedGit, TestHome};
     use pm_core::adapter_judgment::content_sha256;
-    use pm_core::install_rules::Weight;
-    use pm_infra::shipped::template_files;
+        use pm_infra::shipped::template_files;
     use std::ffi::OsString;
 
     fn parsed(args: &[&str]) -> Result<SyncAdapterArgs, i32> {
@@ -421,7 +420,7 @@ mod tests {
     /// codex 홈 — 어댑터 모양, 채널 설정과 진입 문서를 출하본 그대로, 설치 기록(하네스와 `shipped` 항목).
     fn codex_home(shipped: &str) -> TestHome {
         let home = TestHome::new();
-        for (rel, file) in template_files("codex", Weight::Full).unwrap() {
+        for (rel, file) in template_files("codex").unwrap() {
             if [".codex/hooks.json", ".codex/config.toml", "AGENTS.md"].contains(&rel.as_str()) {
                 home.write(&rel, std::str::from_utf8(file.bytes).unwrap());
             }

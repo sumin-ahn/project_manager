@@ -20,7 +20,7 @@ use pm_core::adapter_judgment::{
 };
 use pm_core::adapter_specs::{harness_channel, ADAPTER_CONFIG_MANAGED, ADAPTER_CONFIG_NO_CHANNEL};
 use pm_core::exit::EngineError;
-use pm_core::install_rules::{shared_path_source, Weight, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS, INSTANCE_OWNED_ADAPTER_FILES, LITE_SUFFIX};
+use pm_core::install_rules::{shared_path_source, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS, INSTANCE_OWNED_ADAPTER_FILES};
 use pm_core::shipped_record::ShippedEntry;
 use pm_core::ENGINE_REV;
 use pm_pycompat::pydifflib::unified_diff;
@@ -161,23 +161,14 @@ pub fn instance_owned_targets(harnesses: &[&str]) -> Vec<InstanceTarget> {
     targets
 }
 
-/// 그 하네스 판의 지금 출하본 — 무게(`Lite` 면 lite 고르기)와 dest 경로로 찾는다.
-fn current_template(harness: &str, relpath: &str, weight: Weight) -> ShippedFile {
-    template_files(template_dir(harness), weight)
+/// 그 하네스 판의 지금 출하본.
+fn current_template(harness: &str, relpath: &str) -> ShippedFile {
+    template_files(template_dir(harness))
         .expect("등록 판 폴더다")
         .into_iter()
-        .find(|(dest, _)| dest == relpath)
+        .find(|(rel, _)| rel == relpath)
         .map(|(_, file)| file)
         .expect("instance-owned 경로는 그 판이 출하한다(시험이 전수를 본다)")
-}
-
-/// 기록 키의 무게(`LITE_SUFFIX` 로 끝나면 lite).
-fn recorded_weight(template_key: &str) -> Weight {
-    if template_key.ends_with(LITE_SUFFIX) {
-        Weight::Lite
-    } else {
-        Weight::Full
-    }
 }
 
 /// `instance_owned_template_change_lines` — 기록 항목의 `template_sha256` 과 지금 출하본 내용 해시가 다른 파일마다 한 줄(줄 수 없음, D5).
@@ -196,11 +187,11 @@ pub fn instance_owned_template_change_lines(
         .collect();
     let (mut unknown, mut findings) = (false, Vec::new());
     for target in instance_owned_targets(harnesses) {
-        let Some((key, recorded, version)) = shipped.get(target.relpath).and_then(ShippedEntry::template) else {
+        let Some((_, recorded, version)) = shipped.get(target.relpath).and_then(ShippedEntry::template) else {
             unknown = true;
             continue;
         };
-        let current = current_template(target.harness, target.relpath, recorded_weight(key));
+        let current = current_template(target.harness, target.relpath);
         if content_sha256(current.bytes) == recorded || (target.mode == ADAPTER_CONFIG_MANAGED && converged.contains(target.relpath)) {
             continue;
         }
@@ -240,13 +231,13 @@ pub fn in_sync_config_entries(judgments: &[AdapterJudgment], shipped: &BTreeMap<
         .collect()
 }
 
-/// 진입 문서 항목 가운데 `template_sha256` 이 지금 출하본과 다른 것의 새 항목(같은 무게의 지금 키, `ENGINE_REV`). 항목이 없는 진입 문서는
-/// 무게를 몰라 돌려주지 않는다(R6-06 이 갱신 성공 뒤 쓴다, P7).
+/// 진입 문서 항목 가운데 `template_sha256` 이 지금 출하본과 다른 것의 새 항목(지금 키, `ENGINE_REV`). 항목이 없는 진입 문서는
+/// 돌려주지 않는다(R6-06 이 갱신 성공 뒤 쓴다, P7).
 pub fn entry_document_entries(shipped: &BTreeMap<String, ShippedEntry>, harnesses: &[&str]) -> Vec<(String, ShippedEntry)> {
     let mut entries = Vec::new();
     for target in instance_owned_targets(harnesses).into_iter().filter(|target| target.mode == ADAPTER_CONFIG_NO_CHANNEL) {
-        let Some(ShippedEntry::EntryDocument { template, template_sha256, .. }) = shipped.get(target.relpath) else { continue };
-        let current = current_template(target.harness, target.relpath, recorded_weight(template));
+        let Some(ShippedEntry::EntryDocument { template_sha256, .. }) = shipped.get(target.relpath) else { continue };
+        let current = current_template(target.harness, target.relpath);
         let digest = content_sha256(current.bytes);
         if digest != *template_sha256 {
             entries.push((
@@ -446,7 +437,7 @@ mod tests {
         (relpath.into(), ShippedEntry::AdapterConfig { sha256: sha256.into(), template: template.into(), template_sha256: template_sha256.into(), version: "v1.9.0".into() })
     }
 
-    /// 대상 차례(하네스 차례, 경로 이름 차례, none 뺌), 출하본 전수, 중립 소유(opencode+codex 의 AGENTS.md 는 codex 한 줄), 두 무게의 지금 출하본,
+    /// 대상 차례(하네스 차례, 경로 이름 차례, none 뺌), 출하본 전수, 중립 소유(opencode+codex 의 AGENTS.md 는 codex 한 줄), 지금 출하본,
     /// `test_declared_settings_keys_resolve_in_the_shipped_templates`, `test_shipped_config_has_no_feature_distance_against_itself`(옮김),
     /// `test_adapter_baseline_records_is_not_registered_and_not_shipped`(바꿔 옮김: 출하본에 설치 기록·옛 기준 기록 파일이 없다),
     /// `test_shipped_opencode_config_document_is_unchanged_by_the_comma_pass`(옮김: 주석을 가린 출하 opencode 설정에 끝 쉼표가 없다).
@@ -461,9 +452,7 @@ mod tests {
         assert_eq!(owned, [(".opencode/opencode.jsonc", "opencode"), (".codex/config.toml", "codex"), (".codex/hooks.json", "codex"), ("AGENTS.md", "codex")]);
         assert_eq!(instance_owned_targets(&["opencode"]).iter().map(|t| (t.relpath, t.harness)).last(), Some(("AGENTS.md", "opencode")));
         for target in instance_owned_targets(&REGISTERED_HARNESSES) {
-            for weight in [Weight::Full, Weight::Lite] {
-                assert!(!current_template(target.harness, target.relpath, weight).bytes.is_empty(), "{}", target.relpath);
-            }
+            assert!(!current_template(target.harness, target.relpath).bytes.is_empty(), "{}", target.relpath);
         }
         let mut declared = 0;
         for (relpath, keys) in ADAPTER_SETTINGS_KEYS {
@@ -475,10 +464,8 @@ mod tests {
             }
         }
         assert!(declared > 0);
-        for weight in [Weight::Full, Weight::Lite] {
-            let masked = pm_core::jsonc::mask_jsonc_comments(&current_template("opencode", ".opencode/opencode.jsonc", weight).text().unwrap());
-            assert_eq!(pm_core::jsonc::strip_jsonc_trailing_commas(&masked), masked);
-        }
+        let masked = pm_core::jsonc::mask_jsonc_comments(&current_template("opencode", ".opencode/opencode.jsonc").text().unwrap());
+        assert_eq!(pm_core::jsonc::strip_jsonc_trailing_commas(&masked), masked);
         assert!(crate::shipped::files().all(|file| !file.key.ends_with("/install.json") && !file.key.ends_with("/adapter_baseline.json")));
         for (harness, _) in ADAPTER_CONFIG_CHANNEL {
             for target in adapter_config_targets(&[harness]) {
@@ -519,13 +506,12 @@ mod tests {
     /// `test_entry_document_template_change_is_loud_with_manual_fix`, `test_config_template_change_points_to_explicit_accept`,
     /// `test_unchanged_template_generation_is_completely_silent`, `test_terminal_newline_only_change_is_not_folded_as_unchanged`,
     /// `test_edited_managed_change_repeats_until_explicit_accept`, `test_converged_managed_change_does_not_prescribe_accept`,
-    /// `test_lite_entry_uses_recorded_lite_coordinate_and_detects_change`, `test_lite_entry_ignores_full_only_template_change`,
     /// `test_missing_baseline_is_one_fail_soft_line_not_false_unchanged`(바꿔 옮김: 기록 `template_sha256` 과 지금 출하본, 줄 수 없음 D5).
     #[test]
     fn instance_owned_change_lines() {
-        let full = current_template("codex", "AGENTS.md", Weight::Full);
-        let hooks = current_template("codex", ".codex/hooks.json", Weight::Full);
-        let config_toml = current_template("codex", ".codex/config.toml", Weight::Full);
+        let full = current_template("codex", "AGENTS.md");
+        let hooks = current_template("codex", ".codex/hooks.json");
+        let config_toml = current_template("codex", ".codex/config.toml");
         let all_recorded = |agents: ShippedEntry, hooks_entry: (String, ShippedEntry)| -> BTreeMap<String, ShippedEntry> {
             [
                 ("AGENTS.md".to_string(), agents),
@@ -554,17 +540,6 @@ mod tests {
         let dir = laid_down(&["codex"]);
         let converged = judge_adapter_configs(dir.path(), &receipt(&["codex"], Vec::new()), &["codex"]).unwrap();
         assert!(instance_owned_template_change_lines(&edited_hooks, &["codex"], &converged).is_empty());
-        let claude_lite = current_template("claude", "CLAUDE.md", Weight::Lite);
-        assert!(claude_lite.key.ends_with(LITE_SUFFIX) && claude_lite.bytes != current_template("claude", "CLAUDE.md", Weight::Full).bytes);
-        let settings = current_template("claude", ".claude/settings.json", Weight::Full);
-        let claude = |document: ShippedEntry| -> BTreeMap<String, ShippedEntry> {
-            [("CLAUDE.md".to_string(), document), config(".claude/settings.json", &content_sha256(settings.bytes), &content_sha256(settings.bytes))].into_iter().collect()
-        };
-        let lite_changed = claude(entry_doc(claude_lite.key, "old"));
-        let lines = instance_owned_template_change_lines(&lite_changed, &["claude"], &[]);
-        assert!(lines.len() == 1 && lines[0].contains("CLAUDE.md"), "{lines:?}");
-        let lite_same = claude(entry_doc(claude_lite.key, &content_sha256(claude_lite.bytes)));
-        assert!(instance_owned_template_change_lines(&lite_same, &["claude"], &[]).is_empty(), "full 만 다른 것은 lite 기록에 보이지 않는다");
         let mut missing = silent.clone();
         missing.remove("AGENTS.md");
         missing.insert("AGENTS.md".into(), entry_doc(full.key, "old"));
@@ -575,16 +550,15 @@ mod tests {
         let documents = entry_document_entries(&changed, &["codex"]);
         assert_eq!(documents, [("AGENTS.md".to_string(), ShippedEntry::EntryDocument { template: full.key.into(), template_sha256: content_sha256(full.bytes), version: ENGINE_REV.into() })]);
         assert!(entry_document_entries(&silent, &["codex"]).is_empty() && entry_document_entries(&BTreeMap::new(), &["codex"]).is_empty());
-        assert_eq!(entry_document_entries(&lite_changed, &["claude"])[0].1.template().unwrap().0, claude_lite.key);
     }
 
     /// 보고 행 — 기준 diff 는 기록 출하본이 지금과 같을 때만(D4), `template_rev` 는 기록 판, 판정 없는 대상은 `status` 없는 행.
     #[test]
     fn reports_and_baseline_condition() {
         let dir = laid_down(&["codex"]);
-        std::fs::write(dest_path(dir.path(), ".codex/config.toml"), [current_template("codex", ".codex/config.toml", Weight::Full).bytes, b"x = 1\n"].concat()).unwrap();
+        std::fs::write(dest_path(dir.path(), ".codex/config.toml"), [current_template("codex", ".codex/config.toml").bytes, b"x = 1\n"].concat()).unwrap();
         std::fs::remove_file(dest_path(dir.path(), ".codex/hooks.json")).unwrap();
-        let toml_template = content_sha256(current_template("codex", ".codex/config.toml", Weight::Full).bytes);
+        let toml_template = content_sha256(current_template("codex", ".codex/config.toml").bytes);
         let record = receipt(&["codex"], vec![config(".codex/config.toml", "x", &toml_template)]);
         let reports = adapter_config_reports(dir.path(), &record, &["codex"]).unwrap();
         assert_eq!(reports.len(), 2);

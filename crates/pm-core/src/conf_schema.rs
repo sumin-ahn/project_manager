@@ -76,7 +76,7 @@ mod tests {
 
     /// `test_nonstandard_compares_only_keys_that_declare_a_default`, `test_recommended_for_is_not_a_default`,
     /// `test_recommended_keys_are_real_role_and_tier_combinations`, `test_harness_window_member_label_default_and_rule` 의 기본값 몫.
-    /// 모든 선언 묶음이 `KEY_GROUPS` 안이고 스위치 키는 실명 키이며 스위치에 묶이지 않는다.
+    /// 모든 선언 묶음이 `KEY_GROUPS` 안이다.
     #[test]
     fn received_registry_definitions() {
         let values: Vec<(String, String)> = [
@@ -84,7 +84,6 @@ mod tests {
             ("harness.claude.ctx_window_tokens", "1000000"),
             ("ctx.precompact_at_pct", "80"),
             ("runtime.py", "python3"),
-            ("additional_reviewer.timeout", "900"),
             ("nope.nope", "1"),
         ]
         .iter()
@@ -98,11 +97,11 @@ mod tests {
         assert_eq!(recommended_for("delegate.developer.model"), Some("sonnet"));
         assert_eq!(recommended_for("delegate.developer.hard.reasoning"), Some("high"));
         assert_eq!(default_for("delegate.developer.model"), None);
-        for key in ["delegate.developer.fallback.model", "additional_reviewer.model", "nope.nope", "delegate.researcher.hard.model"] {
+        for key in ["delegate.developer.order.model", "nope.nope", "delegate.researcher.hard.model"] {
             assert_eq!(recommended_for(key), None, "{key}");
         }
         assert_eq!(role_tiers("developer"), DELEGATE_TIERS);
-        assert_eq!(role_tiers("architect"), ["", ".fallback"]);
+        assert_eq!(role_tiers("architect"), [""]);
         let combinations: Vec<String> =
             ROLE_CHOICES.iter().flat_map(|role| role_tiers(role).into_iter().map(move |tier| format!("{role}{tier}"))).collect();
         for (name, suffixes) in DELEGATE_RECOMMENDED {
@@ -120,10 +119,6 @@ mod tests {
         for (_, spec) in KEY_REGISTRY.iter().chain(PATTERN_REGISTRY) {
             assert!(KEY_GROUPS.contains(&spec.group), "{}", spec.group);
         }
-        for (key, _) in MASTER_SWITCHES {
-            assert!(is_known_key(key) && key_spec(key).unwrap().governed_by.is_none(), "{key}");
-        }
-        assert_eq!(DELEGATE_ENABLED_VALUES, ["true", "1", "yes", "on"]);
     }
 }
 
@@ -145,8 +140,8 @@ pub const OPERATIONAL_CONF_KEYS: [(&str, &str); 4] = [
 ];
 /// 역할 키의 값 종류 접미(`_ROLE_SUFFIXES`).
 pub const ROLE_SUFFIXES: [&str; 3] = ["harness", "model", "reasoning"];
-/// 역할 키의 티어 조합(`_DELEGATE_TIERS`, `delegate_pattern_for` 가 읽는 닫힌 문법과 같은 순서).
-pub const DELEGATE_TIERS: [&str; 4] = ["", ".hard", ".fallback", ".hard.fallback"];
+/// 역할 키의 난이도(`delegate_pattern_for` 가 읽는 문법과 같은 순서).
+pub const DELEGATE_TIERS: [&str; 2] = ["", ".hard"];
 /// 역할 위임의 권장 조합(`DELEGATE_RECOMMENDED`) — `<role><tier>` 별 접미마다 권장값. 기본값이 아니다(저장 전에는 효과 없음).
 pub const DELEGATE_RECOMMENDED: [(&str, [(&str, &str); 3]); 5] = [
     ("developer", [("harness", "claude"), ("model", "sonnet"), ("reasoning", "high")]),
@@ -156,21 +151,14 @@ pub const DELEGATE_RECOMMENDED: [(&str, [(&str, &str); 3]); 5] = [
     ("code-reviewer", [("harness", "claude"), ("model", "opus"), ("reasoning", "xhigh")]),
 ];
 /// 표시 묶음(`KEY_GROUPS`) — 키 표와 설정 화면의 절 순서.
-pub const KEY_GROUPS: [&str; 8] = ["project", "runtime", "identity", "upstream", "ctx", "harness", "delegate", "additional_reviewer"];
-/// 절을 켜는 키와 꺼져 있을 때 그 절의 나머지 칸에 붙는 한 줄(`_MASTER_SWITCHES`, 선언 순서).
-pub const MASTER_SWITCHES: [(&str, &str); 2] = [
-    ("additional_reviewer.harness", "교차 검토 도구를 정해야 쓰입니다."),
-    ("delegate.enabled", "위임 사용이 켜져 있어야 쓰입니다."),
-];
-/// 도구·모델·생각 깊이를 한 세트로 읽는 교차 검토 묶음의 이름(`_REVIEWER_UNIT`).
-pub const REVIEWER_UNIT: &str = "additional_reviewer";
+pub const KEY_GROUPS: [&str; 7] = ["project", "runtime", "identity", "upstream", "ctx", "harness", "delegate"];
 /// 도구 키의 접미(`_HARNESS_SUFFIXES`).
 const HARNESS_SUFFIXES: [&str; 4] = ["idle_timeout", "wall_timeout", WINDOW_HARNESS_SUFFIX, "pro_model"];
 const WINDOW_HARNESS_SUFFIX: &str = "ctx_window_tokens";
 /// 도구 키 가운데 안내 문서 렌더만 읽는 접미 — 렌더 표(`OPERATIONAL_CONF_KEYS`)에 그 도구 키가 있을 때만 있다.
 const RENDERED_HARNESS_SUFFIX: &str = "pro_model";
 pub const HARNESS_PATTERN: &str = "harness.<name>.{idle_timeout,wall_timeout,ctx_window_tokens,pro_model}";
-pub const DELEGATE_ROLE_PATTERN: &str = "delegate.<role>[.hard][.fallback].{harness,model,reasoning}";
+pub const DELEGATE_ROLE_PATTERN: &str = "delegate.<role>[.hard].{harness,model,reasoning}";
 pub const DELEGATE_ALIAS_PATTERN: &str = "delegate.model_alias.<name>";
 pub const PLATFORM_TEST_PATTERN: &str = "test.<platform>.cmd";
 /// `_PLATFORM_NAME_RE`(`[a-z0-9][a-z0-9_-]{0,31}` 전체 일치)의 길이 상한.
@@ -188,9 +176,6 @@ pub const REASONING_ALLOWED: [(&str, [&str; 5]); 2] = [
 ];
 
 /// 하네스 진행 신호 종류(`PROGRESS_SIGNAL_*`): 줄 단위 이벤트, 평문 증분, 종료 때 한 덩어리.
-/// `delegate.enabled` 의 켜짐 값(소문자로 본 값, 설정 화면이 보여 주는 목록)과 꺼짐 값. 둘 밖의 값은 오류다(R4-06 D2).
-pub const DELEGATE_ENABLED_VALUES: [&str; 4] = ["true", "1", "yes", "on"];
-
 pub const PROGRESS_SIGNAL_EVENT_STREAM: &str = "event-stream";
 pub const PROGRESS_SIGNAL_PLAINTEXT: &str = "plaintext";
 pub const PROGRESS_SIGNAL_NONE: &str = "none";
@@ -212,10 +197,9 @@ pub struct KeySpec {
     pub group: &'static str,
     pub choices: Option<&'static str>,
     pub unset: Option<&'static str>,
-    pub governed_by: Option<&'static str>,
 }
 
-/// 실명 키 23개, Python 선언 순서(P4 로 `runtime.py` 를, R9-03 으로 `upstream.rev`·`upstream.seen_rev` 를 뺐다).
+/// 실명 키 11개, 화면에 서는 순서.
 pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
     (
         "project.name",
@@ -223,7 +207,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "프로젝트 이름",
             description: "안내 문서(CLAUDE.md 등)에 들어갈 이름입니다.",
             default: None, required: false, group: "project", choices: None,
-            unset: Some(RENDER_ONLY_UNSET), governed_by: None,
+            unset: Some(RENDER_ONLY_UNSET),
         },
     ),
     (
@@ -232,7 +216,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "한 줄 소개",
             description: "안내 문서 첫머리에 들어갈 소개입니다.",
             default: None, required: false, group: "project", choices: None,
-            unset: Some(RENDER_ONLY_UNSET), governed_by: None,
+            unset: Some(RENDER_ONLY_UNSET),
         },
     ),
     (
@@ -241,7 +225,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "기준 날짜",
             description: "안내 문서에 적을 날짜입니다.",
             default: None, required: false, group: "project", choices: None,
-            unset: Some(RENDER_ONLY_UNSET), governed_by: None,
+            unset: Some(RENDER_ONLY_UNSET),
         },
     ),
     (
@@ -250,7 +234,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "테스트할 운영체제 목록",
             description: "쉼표로 구분합니다(예: linux, windows). 적으면 운영체제마다 테스트 명령을 따로 정해야 하고, 적은 순서대로 실행합니다.",
             default: None, required: false, group: "runtime", choices: None,
-            unset: Some("운영체제 구분 없이 테스트 명령 하나만 실행합니다."), governed_by: None,
+            unset: Some("운영체제 구분 없이 테스트 명령 하나만 실행합니다."),
         },
     ),
     (
@@ -259,7 +243,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "릴리즈 라이브 시험 명령",
             description: "릴리즈 기록(`pm board live-test record`)이 코드 트리에서 실행할 명령입니다. 종료 코드 0 이면 통과로 기록합니다.",
             default: None, required: false, group: "runtime", choices: None,
-            unset: Some("릴리즈 기록이 아무것도 실행하지 않고 멈춥니다."), governed_by: None,
+            unset: Some("릴리즈 기록이 아무것도 실행하지 않고 멈춥니다."),
         },
     ),
     (
@@ -268,7 +252,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "내 계정",
             description: "작업 기록에 남길 이름입니다.",
             default: None, required: false, group: "identity", choices: None,
-            unset: Some("git 설정의 이메일을 씁니다. 그것도 없으면 이름 없이 기록합니다."), governed_by: None,
+            unset: Some("git 설정의 이메일을 씁니다. 그것도 없으면 이름 없이 기록합니다."),
         },
     ),
     (
@@ -277,7 +261,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "원본 위치",
             description: "업데이트를 받아올 개발 checkout 폴더입니다.",
             default: None, required: false, group: "upstream", choices: None,
-            unset: Some("릴리즈에서 받습니다."), governed_by: None,
+            unset: Some("릴리즈에서 받습니다."),
         },
     ),
     (
@@ -286,7 +270,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "중간 기록 권고 (%)",
             description: "도구별 사용 한도 대비 쓴 컨텍스트가 이 비율 이상이 되면 중간 기록을 권합니다. 작업은 계속합니다.",
             default: Some("70"), required: false, group: "ctx", choices: None,
-            unset: None, governed_by: None,
+            unset: None,
         },
     ),
     (
@@ -295,7 +279,7 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "압축 임박 경고 (%)",
             description: "쓴 컨텍스트가 이 비율 이상이 되면 자동 압축이 곧 일어난다고 보고 마지막으로 중간 기록을 권합니다. 작업을 멈추거나 세션을 바꾸지는 않습니다.",
             default: Some("80"), required: false, group: "ctx", choices: None,
-            unset: None, governed_by: None,
+            unset: None,
         },
     ),
     (
@@ -304,124 +288,16 @@ pub const KEY_REGISTRY: &[(&str, KeySpec)] = &[
             label: "압축 (%)",
             description: "쓴 컨텍스트가 이 비율에 닿으면 자동 압축하도록 각 도구의 설정 파일에 압축 지점을 씁니다. Codex·opencode 는 그 지점에서, Claude Code 는 그보다 조금 앞에서 압축합니다.",
             default: Some("90"), required: false, group: "ctx", choices: None,
-            unset: None, governed_by: None,
-        },
-    ),
-    (
-        "delegate.enabled",
-        KeySpec {
-            label: "위임 사용",
-            description: "끄면 다른 도구에 작업을 맡기지 않습니다.",
-            default: Some("true"), required: false, group: "delegate", choices: None,
-            unset: None, governed_by: None,
-        },
-    ),
-    (
-        "delegate.timeout",
-        KeySpec {
-            label: "위임 최대 실행 시간 (초)",
-            description: "이 시간을 넘으면 중단합니다.",
-            default: None, required: false, group: "delegate", choices: None,
-            unset: Some(TOOL_DEFAULT_TIME), governed_by: Some("delegate.enabled"),
+            unset: None,
         },
     ),
     (
         "delegate.idle_timeout",
         KeySpec {
-            label: "위임 응답 없을 때 대기 (초)",
-            description: "이만큼 출력이 없으면 멈춘 것으로 봅니다.",
+            label: "움직임 없는 세션을 알리는 시간 (초)",
+            description: "맡은 일이 있는 세션이 이만큼 움직이지 않으면 PM 에게 알립니다. 세션을 멈추지는 않습니다.",
             default: None, required: false, group: "delegate", choices: None,
-            unset: Some(TOOL_DEFAULT_TIME), governed_by: Some("delegate.enabled"),
-        },
-    ),
-    (
-        "additional_reviewer.harness",
-        KeySpec {
-            label: "교차 검토 도구",
-            description: "다른 모델로 한 번 더 검토할 때 쓸 도구입니다. 모델과 함께 채웁니다.",
-            default: None, required: false, group: "additional_reviewer", choices: Some("harness"),
-            unset: Some("교차 검토를 하지 않습니다."), governed_by: None,
-        },
-    ),
-    (
-        "additional_reviewer.model",
-        KeySpec {
-            label: "교차 검토 모델",
-            description: "그 도구가 받는 표기 그대로 적습니다.",
-            default: None, required: false, group: "additional_reviewer", choices: Some("model"),
-            unset: Some("교차 검토를 하지 않습니다."), governed_by: None,
-        },
-    ),
-    (
-        "additional_reviewer.reasoning",
-        KeySpec {
-            label: "교차 검토 생각 깊이",
-            description: "고를 수 있는 값은 도구마다 다릅니다.",
-            default: None, required: false, group: "additional_reviewer", choices: Some("reasoning"),
-            unset: Some("교차 검토를 하지 않습니다."), governed_by: None,
-        },
-    ),
-    (
-        "additional_reviewer.rounds_max",
-        KeySpec {
-            label: "교차 검토 최대 횟수",
-            description: "한 건을 다시 볼 최대 횟수입니다.",
-            default: Some("2"), required: false, group: "additional_reviewer", choices: None,
-            unset: None, governed_by: Some("additional_reviewer.harness"),
-        },
-    ),
-    (
-        "additional_reviewer.incomplete_rounds_max",
-        KeySpec {
-            label: "교차 검토 재시도 횟수",
-            description: "결과 없이 끝난 호출을 다시 부를 최대 횟수입니다.",
-            default: Some("2"), required: false, group: "additional_reviewer", choices: None,
-            unset: None, governed_by: Some("additional_reviewer.harness"),
-        },
-    ),
-    (
-        "additional_reviewer.session_budget",
-        KeySpec {
-            label: "교차 검토 세션당 총 횟수",
-            description: "한 세션에서 쓸 수 있는 전체 호출 수입니다.",
-            default: Some("24"), required: false, group: "additional_reviewer", choices: None,
-            unset: None, governed_by: Some("additional_reviewer.harness"),
-        },
-    ),
-    (
-        "additional_reviewer.paths",
-        KeySpec {
-            label: "교차 검토할 폴더",
-            description: "쉼표나 공백으로 구분한 경로 목록입니다.",
-            default: Some("src/,tests/,scripts/"), required: false, group: "additional_reviewer", choices: None,
-            unset: None, governed_by: Some("additional_reviewer.harness"),
-        },
-    ),
-    (
-        "additional_reviewer.timeout",
-        KeySpec {
-            label: "교차 검토 최대 실행 시간 (초)",
-            description: "이 시간을 넘으면 중단합니다.",
-            default: None, required: false, group: "additional_reviewer", choices: None,
-            unset: Some(TOOL_DEFAULT_TIME), governed_by: Some("additional_reviewer.harness"),
-        },
-    ),
-    (
-        "additional_reviewer.idle_timeout",
-        KeySpec {
-            label: "교차 검토 응답 없을 때 대기 (초)",
-            description: "이만큼 출력이 없으면 멈춘 것으로 봅니다.",
-            default: None, required: false, group: "additional_reviewer", choices: None,
-            unset: Some(TOOL_DEFAULT_TIME), governed_by: Some("additional_reviewer.harness"),
-        },
-    ),
-    (
-        "additional_reviewer.progress_signal",
-        KeySpec {
-            label: "교차 검토 진행 출력 형식",
-            description: "그 도구가 진행 상황을 어떤 모양으로 내는지 정합니다.",
-            default: None, required: false, group: "additional_reviewer", choices: Some("progress_signal"),
-            unset: Some("도구에 맞춰 자동으로 고릅니다."), governed_by: Some("additional_reviewer.harness"),
+            unset: Some(TOOL_DEFAULT_TIME),
         },
     ),
 ];
@@ -433,16 +309,16 @@ pub const PATTERN_REGISTRY: &[(&str, KeySpec)] = &[
             label: "도구마다 따로 정하는 값",
             description: "실행 시간·대기 시간·사용 한도(압축 지점과 경고의 기준)와 안내 문서에 적을 모델 이름입니다. 설정한 희망 기준을 보존하며, 실제 적용 기준은 독립 근거로 확인한 모델의 가용 한도 이하로 제한합니다.",
             default: None, required: false, group: "harness", choices: None,
-            unset: Some(TOOL_DEFAULT_TIME), governed_by: None,
+            unset: Some(TOOL_DEFAULT_TIME),
         },
     ),
     (
         DELEGATE_ROLE_PATTERN,
         KeySpec {
             label: "역할별 담당 도구",
-            description: "역할마다 도구·모델·생각 깊이를 한 묶음으로 정합니다. 실패 시 대신 쓸 묶음을 따로 둘 수 있습니다(어려운 작업용 묶음은 구현만).",
+            description: "역할마다 도구·모델·생각 깊이를 한 묶음으로 정합니다. 어려운 작업용 묶음은 구현에만 있습니다.",
             default: None, required: false, group: "delegate", choices: None,
-            unset: Some("이 역할로 위임하면 설정이 없다며 멈춥니다."), governed_by: Some("delegate.enabled"),
+            unset: Some(ROLE_UNSET),
         },
     ),
     (
@@ -451,7 +327,7 @@ pub const PATTERN_REGISTRY: &[(&str, KeySpec)] = &[
             label: "모델 별칭",
             description: "같은 모델의 다른 표기를 한 이름으로 묶습니다. 구현과 검토가 같은 모델인지 볼 때만 씁니다.",
             default: None, required: false, group: "delegate", choices: None,
-            unset: Some("표기가 다르면 다른 모델로 봅니다."), governed_by: None,
+            unset: Some("표기가 다르면 다른 모델로 봅니다."),
         },
     ),
     (
@@ -460,7 +336,7 @@ pub const PATTERN_REGISTRY: &[(&str, KeySpec)] = &[
             label: "운영체제별 테스트 명령",
             description: "위 '테스트할 운영체제 목록'에 적은 이름마다 하나씩 정합니다. 목록에 없는 이름은 모르는 항목으로 표시합니다.",
             default: None, required: false, group: "runtime", choices: None,
-            unset: Some("목록에 적은 운영체제면 테스트가 멈춥니다."), governed_by: None,
+            unset: Some("목록에 적은 운영체제면 테스트가 멈춥니다."),
         },
     ),
 ];
@@ -473,13 +349,10 @@ const HARNESS_MEMBER_UNSET: [(&str, &str); 3] = [
     ("wall_timeout", TOOL_DEFAULT_TIME),
     ("pro_model", "안내 문서의 모델 자리를 TODO 로 남깁니다."),
 ];
-/// 역할 묶음이 안 채워졌을 때 — 티어마다 다르다(`_DELEGATE_TIER_UNSET`).
-const DELEGATE_TIER_UNSET: [(&str, &str); 4] = [
-    ("", "이 역할로 위임하면 설정이 없다며 멈춥니다."),
-    (".hard", "어려운 작업 위임이 멈춥니다. 보통 묶음으로 대신하지 않습니다."),
-    (".fallback", "실패하면 대신 쓰지 않고 실패로 끝납니다."),
-    (".hard.fallback", "실패하면 대신 쓰지 않고 실패로 끝납니다."),
-];
+/// 역할 묶음이 안 채워졌을 때. 난이도마다 다르다.
+const DELEGATE_TIER_UNSET: [(&str, &str); 2] =
+    [("", ROLE_UNSET), (".hard", "어려운 작업을 맡기지 못하고 멈춥니다. 보통 묶음으로 대신하지 않습니다.")];
+const ROLE_UNSET: &str = "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.";
 
 fn lookup(table: &[(&'static str, &'static str)], key: &str) -> Option<&'static str> {
     table.iter().find(|(name, _)| *name == key).map(|(_, value)| *value)
@@ -556,9 +429,9 @@ pub fn nonstandard(values: &[(String, String)]) -> Vec<(String, String, String)>
     out
 }
 
-/// `_role_tiers(role)` — 그 역할에 실제로 있는 티어 조합(티어 없는 역할은 hard 를 뺀다).
+/// `_role_tiers(role)` — 그 역할에 실제로 있는 난이도(난이도가 하나인 역할은 hard 를 뺀다).
 pub fn role_tiers(role: &str) -> Vec<&'static str> {
-    DELEGATE_TIERS.iter().copied().filter(|tier| TIERED_ROLES.contains(&role) || !tier.contains(".hard")).collect()
+    DELEGATE_TIERS.iter().copied().filter(|tier| TIERED_ROLES.contains(&role) || tier.is_empty()).collect()
 }
 
 /// `required_keys()` — 없으면 핵심 명령이 못 도는 키(선언 순서). P4 로 빈 목록이다.
@@ -711,7 +584,7 @@ fn delegate_pattern_for(rest: &[&str]) -> Option<&'static str> {
     if !ROLE_CHOICES.contains(&role) {
         return None;
     }
-    let of_module = TIERED_ROLES.contains(&role) && tail.len() > 1 && !["hard", "fallback"].contains(&tail[0]) && module_name_ok(tail[0]);
+    let of_module = TIERED_ROLES.contains(&role) && tail.len() > 1 && tail[0] != "hard" && module_name_ok(tail[0]);
     if of_module {
         tail = &tail[1..];
     }
@@ -719,9 +592,6 @@ fn delegate_pattern_for(rest: &[&str]) -> Option<&'static str> {
         if !TIERED_ROLES.contains(&role) {
             return None; // 티어가 없는 역할의 hard 칸은 어디서도 읽히지 않는다.
         }
-        tail = &tail[1..];
-    }
-    if tail.first() == Some(&"fallback") && !of_module {
         tail = &tail[1..];
     }
     (tail.len() == 1 && ROLE_SUFFIXES.contains(&tail[0])).then_some(DELEGATE_ROLE_PATTERN)
@@ -804,14 +674,15 @@ mod key_table_tests {
 
     const CTX_KEYS: [&str; 3] = ["ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct"];
 
-    /// 모듈마다의 구현 값과 `qa` 의 값. 하나라도 적은 모듈은 그 묶음을 통째로 쓴다.
+    /// 모듈마다의 구현 값과 `qa` 의 값. 하나라도 적은 모듈은 그 묶음을 통째로 쓴다. `fallback` 은 다른 이름과 같은 모듈 이름이고, 없앤 키는
+    /// 모르는 키다.
     #[test]
     fn module_and_qa_keys() {
-        for known in ["delegate.developer.order.harness", "delegate.developer.web-admin.hard.model", "delegate.qa.reasoning", "delegate.developer.hard.model", "delegate.developer.fallback.model"] {
+        for known in ["delegate.developer.order.harness", "delegate.developer.web-admin.hard.model", "delegate.qa.reasoning", "delegate.developer.hard.model", "delegate.developer.fallback.model", "delegate.developer.fallback.hard.model"] {
             assert_eq!(pattern_for(known), Some(DELEGATE_ROLE_PATTERN), "{known}");
         }
-        for unknown in ["delegate.developer.x-hard.model", "delegate.qa.hard.model", "delegate.architect.order.model", "delegate.developer.order.fallback.model", "delegate.developer.order", "delegate.developer.Order.model"] {
-            assert_eq!(pattern_for(unknown), None, "{unknown}");
+        for unknown in ["delegate.developer.x-hard.model", "delegate.qa.hard.model", "delegate.architect.order.model", "delegate.developer.order.fallback.model", "delegate.developer.hard.fallback.model", "delegate.qa.fallback.model", "delegate.enabled", "delegate.timeout", "additional_reviewer.harness", "delegate.developer.order", "delegate.developer.Order.model"] {
+            assert!(key_spec(unknown).is_none(), "{unknown}");
         }
         let conf = parse("delegate.developer.order.model=opus\ndelegate.developer.pay.harness=\n");
         assert_eq!(developer_unit(&conf, Some("order"), false), "developer.order");
@@ -830,13 +701,13 @@ mod key_table_tests {
         assert!(key_spec("test.cmd").is_none());
         // 키 표 rev 행은 없다(v2 는 판 고정 파일이 판을 정한다).
         assert!(key_spec("upstream.rev").is_none() && key_spec("upstream.seen_rev").is_none());
-        for optional in ["delegate.developer.model", "delegate.developer.harness", "additional_reviewer.harness", "project.name"] {
+        for optional in ["delegate.developer.model", "delegate.developer.harness", "project.name"] {
             assert!(!key_spec(optional).expect(optional).required, "{optional}");
         }
-        assert_eq!(KEY_REGISTRY.len(), 23);
+        assert_eq!(KEY_REGISTRY.len(), 11);
         // Python `KeySpec` 생성자 규칙: 기본값이 없으면 `unset` 이 있다(패턴 멤버 포함).
         let members = ["harness.claude.idle_timeout", "harness.opencode.pro_model", "harness.codex.ctx_window_tokens",
-            "delegate.developer.hard.fallback.model", "delegate.architect.reasoning", "delegate.model_alias.x", "test.linux.cmd"];
+            "delegate.developer.hard.model", "delegate.architect.reasoning", "delegate.model_alias.x", "test.linux.cmd"];
         for (key, spec) in KEY_REGISTRY.iter().chain(PATTERN_REGISTRY).map(|(k, s)| (k.to_string(), *s))
             .chain(members.iter().map(|k| (k.to_string(), key_spec(k).expect(k))))
         {

@@ -378,6 +378,11 @@ fn gap_problem(ticket: &TicketFacts) -> Result<Option<String>, PmError> {
     Ok(Some(match gap {
         DesignGap::NoDesign => format!("{id} 에 설계 라운드가 없다 (design: required). 먼저 맡긴다: `pm session assign architect {id} '<글>'`"),
         DesignGap::NotReviewed { design } => format!("{id} 의 설계({})를 아직 리뷰하지 않았다: `pm session assign code-reviewer {id} --design '<글>'`", file(design)),
+        DesignGap::Reopened { review } if !ticket.repeated_at(review)?.is_empty() => format!(
+            "{id} 의 지적 {} 이 두 번 이어 풀리지 않았다({}). 설계를 다시 맡긴다: `pm session assign architect {id} '<글>'`",
+            ticket.repeated_at(review)?.join(", "),
+            file(review)
+        ),
         DesignGap::Reopened { review } => format!("{id} 의 리뷰({})에서 받아들인 설계 지적이 남아 있다. 설계를 다시 맡긴다: `pm session assign architect {id} '<글>'`", file(review)),
     }))
 }

@@ -14,7 +14,7 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::fill_rules::{first_use_lines, substitution_map};
 use pm_core::import_rules::{add_harness_refusal, variant_render_relpaths};
 use pm_core::install_rules::{
-    in_adapter_namespace, Weight, ADD_HARNESS_ADAPTER, BACKUP_DIR_NAME, REGISTERED_HARNESSES,
+    in_adapter_namespace, ADD_HARNESS_ADAPTER, BACKUP_DIR_NAME, REGISTERED_HARNESSES,
 };
 use pm_core::manifest_rules::added_harness_manifest_lines;
 use pm_core::update_rules::receipt_missing_line;
@@ -104,7 +104,7 @@ fn add_harness(ctx: &Ctx, harness: &str, dry_run: bool, guard: &InterruptGuard, 
     let backup_rel = format!("{BACKUP_DIR_NAME}/{today}");
     let git_safe = git_safe_relpaths(ctx.git, &home_root)?;
     let in_scope = |rel: &str| in_adapter_namespace(rel, adapter_dirs, root_doc, &dest_owned, &render_paths);
-    let files = tree_files(&[tree], &selected, Weight::Full).map_err(shipped_error)?;
+    let files = tree_files(&[tree], &selected).map_err(shipped_error)?;
     // 어댑터 자리는 폴더이거나 파일 하나다.
     let is_shipped_file = |place: &str| files.iter().any(|(_, files)| files.iter().any(|(rel, _)| rel == place));
     let shown = |place: &&str| if is_shipped_file(place) { place.to_string() } else { format!("{place}/**") };

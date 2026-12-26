@@ -5,7 +5,6 @@
 use crate::common;
 
 use common::update_home::{write, UpdateHome, CLAUDE_NOT_ON_PATH, CONF};
-use pm_core::install_rules::Weight;
 use pm_infra::shipped::template_files;
 
 const WIKI_TEMPLATE: &str = ".project_manager/wiki/tickets/_template.md";
@@ -22,7 +21,7 @@ fn board_home(tag: &str) -> UpdateHome {
 
 #[test]
 fn board_separated_home_gets_ticket_template_in_board() {
-    let shipped = template_files("claude_code", Weight::Full).unwrap().into_iter().find(|(rel, _)| rel == WIKI_TEMPLATE).expect("출하 티켓 틀").1;
+    let shipped = template_files("claude_code").unwrap().into_iter().find(|(rel, _)| rel == WIKI_TEMPLATE).expect("출하 티켓 틀").1;
 
     let home = board_home("update-board");
     let preview = home.pm(&["update", "--finish", "--dry-run"]);

@@ -245,7 +245,6 @@ fn review_code(name: &str) -> ReviewErrorCode {
         "malformed" => ReviewErrorCode::Malformed,
         "pending" => ReviewErrorCode::Pending,
         "decision-required" => ReviewErrorCode::DecisionRequired,
-        "repeated-unresolved" => ReviewErrorCode::RepeatedUnresolved,
         other => panic!("모르는 리뷰 오류 코드: {other}"),
     }
 }

@@ -11,7 +11,7 @@ use crate::harness::watchdog::{
 };
 use crate::process::ChildEnv;
 use pm_core::delegate_errors::DelegateError;
-use pm_core::delegate_model_rules::{DELEGATE_IDLE_TIMEOUT_KEY, DELEGATE_TIMEOUT_KEY};
+use pm_core::delegate_model_rules::DELEGATE_IDLE_TIMEOUT_KEY;
 use pm_core::child_env_rules::{
     ENV_ALLOWLIST_BASE, ENV_ALLOWLIST_PREFIXES, ENV_ALLOWLIST_WINDOWS, HARNESS_AUTH_ENV,
     REQUIRED_CHILD_ENV_KEYS_POSIX, REQUIRED_CHILD_ENV_KEYS_WINDOWS, TEMP_ENV_KEYS_POSIX, TEMP_ENV_KEYS_WINDOWS,
@@ -108,7 +108,7 @@ pub fn child_env(os: Os, harness: &str, source: &Env, cwd: &Path) -> Result<Resu
         let detail = missing.iter().map(|key| format!("{key}(부모 env 없음)")).collect::<Vec<_>>().join(", ");
         let platform = if os == Os::Windows { "windows" } else { "posix" };
         return Ok(Err(DelegateError::new(format!(
-            "{harness} 위임의 정제 env 에 하네스 필수 키가 없습니다: {detail} · 플랫폼={platform}. 빈 값으로 스폰하면 하네스가 원인 불명으로 \
+            "{harness} 를 띄울 환경에 하네스 필수 키가 없습니다: {detail} · 플랫폼={platform}. 빈 값으로 스폰하면 하네스가 원인 불명으로 \
              죽으므로 여기서 중단합니다."
         ))));
     }
@@ -208,7 +208,7 @@ pub fn harness_profile(home: &Home, harness: &str, conf: Option<&[(String, Strin
             &owned
         }
     };
-    Ok(resolve_harness_profile(harness, conf, None, Some(DELEGATE_IDLE_TIMEOUT_KEY), Some(DELEGATE_TIMEOUT_KEY))?)
+    Ok(resolve_harness_profile(harness, conf, Some(DELEGATE_IDLE_TIMEOUT_KEY))?)
 }
 
 #[cfg(test)]
@@ -319,7 +319,7 @@ mod tests {
         let error = child_env(Os::Windows, "claude", &env(&sample), dir.path()).unwrap().unwrap_err();
         assert_eq!(
             error.message(),
-            "claude 위임의 정제 env 에 하네스 필수 키가 없습니다: SystemRoot(부모 env 없음) · 플랫폼=windows. 빈 값으로 스폰하면 하네스가 원인 \
+            "claude 를 띄울 환경에 하네스 필수 키가 없습니다: SystemRoot(부모 env 없음) · 플랫폼=windows. 빈 값으로 스폰하면 하네스가 원인 \
              불명으로 죽으므로 여기서 중단합니다."
         );
         let error = child_env(Os::Other, "codex", &env(&[("HOME", "/h")]), dir.path()).unwrap().unwrap_err();
@@ -432,14 +432,15 @@ mod tests {
         assert!(!ENV_ALLOWLIST_WINDOWS.iter().any(|key| ENV_ALLOWLIST_BASE.contains(key)));
     }
 
-    /// Python `test_profile_table_covers_every_declared_harness` 의 모르는 하네스 단언과 `test_delegate_legacy_flat_conf_keys_still_honoured`.
+    /// Python `test_profile_table_covers_every_declared_harness` 의 모르는 하네스 단언과 `delegate.idle_timeout`. 하네스별 키가 이긴다.
     #[test]
-    fn unknown_harness_profile_and_legacy_flat_keys() {
+    fn harness_profile_reads_the_shared_idle_key() {
         let (_dir, home) = home();
         assert_eq!(harness_profile(&home, "nope", Some(&[])).unwrap().progress_signal, "none");
-        let conf = [("delegate.timeout".to_string(), "1234".to_string()), ("delegate.idle_timeout".to_string(), "88".to_string())];
-        let profile = harness_profile(&home, "codex", Some(&conf)).unwrap();
-        assert_eq!((profile.wall_timeout, profile.idle_timeout), (1234.0, 88.0));
+        let conf = [("delegate.idle_timeout".to_string(), "88".to_string())];
+        assert_eq!(harness_profile(&home, "codex", Some(&conf)).unwrap().idle_timeout, 88.0);
+        let own = [conf[0].clone(), ("harness.codex.idle_timeout".to_string(), "99".to_string())];
+        assert_eq!(harness_profile(&home, "codex", Some(&own)).unwrap().idle_timeout, 99.0);
         // conf 를 주지 않으면 그 홈의 local.conf 를 읽는다.
         std::fs::write(&home.local_conf, "harness.codex.wall_timeout = 77\n").unwrap();
         assert_eq!(harness_profile(&home, "codex", None).unwrap().wall_timeout, 77.0);

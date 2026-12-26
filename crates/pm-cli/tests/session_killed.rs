@@ -1,6 +1,6 @@
 //! 지켜보는 프로세스가 밖에서 강제로 죽은 뒤. 띄운 턴과 전체 시험이 남지 않아 다음 명령이 띄우는 것 하나만 돈다.
 
-use crate::delegate_support::fake_harness_exe;
+use crate::fake_harness::fake_harness_exe;
 use crate::session_support::{SessionLab, CLUSTER, PM_SESSION, SLOT};
 use std::process::{Child, Stdio};
 

@@ -6,7 +6,7 @@
 //! `include_bytes!` 조각을 그대로 돌려준다. 넣은 글은 읽기 실패가 없고, 깨진 판 manifest·원본 없는 항목·모르는 자리 표시는 빌드가
 //! 거절했다.
 
-use pm_core::install_rules::{lite_selection, Weight, HARNESS_TEMPLATE_DIRS};
+use pm_core::install_rules::{HARNESS_TEMPLATE_DIRS};
 use pm_core::manifest_rules::{
     dest_relpath_for, manifest_owner_index, merge_manifest_texts, parse_manifest_text, remap_to_dest,
     source_root_rel, ManifestEntry, MergeManifestError, MergedManifest,
@@ -110,16 +110,10 @@ pub fn template_dirs(harnesses: &[&str]) -> Result<Vec<&'static str>, ShippedErr
     Ok(dirs)
 }
 
-/// `_iter_source_files(template_root, weight)` — 판의 템플릿 파일을 (내는 판 기준 경로, 출하 파일)로, 키 차례. lite 고르기를 한다.
-pub fn template_files(template_dir: &str, weight: Weight) -> Result<Vec<(String, ShippedFile)>, ShippedError> {
+/// `_iter_source_files(template_root)` — 판의 템플릿 파일을 (판 기준 경로, 출하 파일)로, 키 차례.
+pub fn template_files(template_dir: &str) -> Result<Vec<(String, ShippedFile)>, ShippedError> {
     known_template(template_dir)?;
-    let in_template: Vec<(&'static str, ShippedFile)> =
-        files().filter_map(|file| template_rel(file.key, template_dir).map(|rel| (rel, file))).collect();
-    let rels: Vec<&'static str> = in_template.iter().map(|(rel, _)| *rel).collect();
-    Ok(lite_selection(&rels, weight)
-        .into_iter()
-        .filter_map(|(dest, rel)| in_template.iter().find(|(known, _)| *known == rel).map(|(_, file)| (dest, *file)))
-        .collect())
+    Ok(files().filter_map(|file| template_rel(file.key, template_dir).map(|rel| (rel.to_string(), file))).collect())
 }
 
 /// 판 manifest 의 글(빌드가 판마다 있음을 확인했다).
@@ -190,7 +184,7 @@ pub fn render_shipped(file: &ShippedFile, conf: &[(String, String)], draw: &Draw
 mod tests {
     use super::*;
     use crate::shipped_collect::{collect, table_source, write_out, CONTENT_DIR, TABLE_FILE};
-    use pm_core::install_rules::{shared_path_readers, ADD_HARNESS_ADAPTER, INSTANCE_OWNED_ADAPTER_FILES, LITE_SUFFIX, REGISTERED_HARNESSES};
+    use pm_core::install_rules::{shared_path_readers, ADD_HARNESS_ADAPTER, INSTANCE_OWNED_ADAPTER_FILES, REGISTERED_HARNESSES};
     use pm_core::render_rules::template_copy_bytes;
     use pm_core::sha256::sha256_hex;
     use pm_core::shipped_rules::{is_template_file, root_sources, TEMPLATES_DIR};
@@ -333,23 +327,6 @@ mod tests {
         assert!(collected.rerun.iter().any(|path| path.ends_with("index")));
     }
 
-    /// 무게마다 `X.md`·`X.lite.md` 를 함께 내지 않고 lite 이름을 남기지 않는다.
-    #[test]
-    fn template_files_lite_and_full() {
-        for dir in registered_template_dirs() {
-            for weight in [Weight::Full, Weight::Lite] {
-                let dests: Vec<String> = template_files(dir, weight).unwrap().into_iter().map(|(dest, _)| dest).collect();
-                assert!(dests.iter().all(|dest| !dest.ends_with(LITE_SUFFIX)), "{dir} {weight:?}");
-                let unique: BTreeSet<&String> = dests.iter().collect();
-                assert_eq!(unique.len(), dests.len(), "{dir} {weight:?}");
-            }
-        }
-        let lite = template_files("claude_code", Weight::Lite).unwrap();
-        let (_, entry) = lite.iter().find(|(dest, _)| dest == "CLAUDE.md").unwrap();
-        assert_eq!(entry.key, "templates/claude_code/CLAUDE.lite.md");
-        assert!(matches!(template_files("nope", Weight::Full), Err(ShippedError::UnknownTemplate(_))));
-    }
-
     /// 판마다 티켓 폴더 안내와 상태 폴더 자리 파일을 출하한다(Python `test_harness_templates_ship_ticket_status_scaffold`).
     #[test]
     fn every_template_ships_ticket_status_scaffold() {
@@ -409,16 +386,14 @@ mod tests {
         sources.into_iter().filter(|(_, all)| all.len() > 1 && all[1..].iter().any(|bytes| *bytes != all[0])).map(|(rel, _)| rel.to_string()).collect()
     }
 
-    /// 실제 판들의 공유 경로는 무게마다 바이트가 같다(Python `test_shared_imported_relpaths_are_byte_identical`).
+    /// 실제 판들의 공유 경로는 바이트가 같다(Python `test_shared_imported_relpaths_are_byte_identical`).
     #[test]
     fn shared_template_files_are_byte_identical() {
-        for weight in [Weight::Full, Weight::Lite] {
-            let trees: Vec<Vec<(String, &[u8])>> = registered_template_dirs()
-                .iter()
-                .map(|dir| template_files(dir, weight).unwrap().into_iter().map(|(dest, file)| (dest, file.bytes)).collect())
-                .collect();
-            assert_eq!(shared_drift(&trees), Vec::<String>::new(), "{weight:?}");
-        }
+        let trees: Vec<Vec<(String, &[u8])>> = registered_template_dirs()
+            .iter()
+            .map(|dir| template_files(dir).unwrap().into_iter().map(|(rel, file)| (rel, file.bytes)).collect())
+            .collect();
+        assert_eq!(shared_drift(&trees), Vec::<String>::new());
     }
 
     /// 같음·한 판 부재는 통과하고 0/1 바이트 차이와 정확히 두 판의 차이는 잡는다(Python 합성 입력 시험 둘).

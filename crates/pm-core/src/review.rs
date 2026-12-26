@@ -82,7 +82,7 @@ pub const CONFIRM_ROUND_SCOPE_RULE: &str = "이 라운드는 직전 must-fix의 
 const NEXT_FINDING_ID_RULE_HEAD: &str = "이번 라운드의 새 finding 은 `";
 const NEXT_FINDING_ID_RULE_TAIL: &str = "` 부터 연번으로 매긴다 — finding ID 는 티켓 전역 유일이라 명세·앞 라운드에 이미 있는 번호를 다시 선언하면 이 라운드를 돌려받지 못한다.";
 const PM_REVIEW_VERIFY_VALUE_RULES: &str = "reason 은 machine_verifiable=false 일 때만 채운다. expected 는 그 커맨드 output 에 그대로 나오는 짧은 부분 문자열만 적는다(수치·핵심 토큰 — 산문 설명은 이 자리가 아니라 라운드 본문에 쓴다). 확인은 rc 0 이고 expected 가 출력에 포함돼야 통과다 — 부재 단언은 `grep -L`/`-c 0` 이 rc 1 이라 통과할 수 없으니 실제 남은 건수를 기대값으로 쓴다.";
-pub(crate) const PM_REVIEW_FIX_TEST_RULE: &str = "fix_contract.test는 새 시험 추가·수정이면 그 시험 파일 경로로 시작한다(구분자 / 가 든 경로, 최상위 파일은 ./이름). 기존 시험 재실행은 existing: 다음 공백 뒤에 그 경로를 적는다. 경로 뒤 설명에 적은 다른 파일은 연결하지 않는다. 트리 안 경로는 새 시험이면 그 파일의 변경을, 기존 시험이면 실재 파일과 location 수정 경로 변경을 요구한다. 절대 경로와 트리 밖 경로는 파일을 보지 않는다. command는 실제 실행한다. 시험 경로가 없는 지적은 location 수정 경로 변경을 요구한다.";
+pub(crate) const PM_REVIEW_FIX_TEST_RULE: &str = "test, command, expected 에 무엇을 어떤 명령으로 확인하면 되는지 적으면, 고치는 developer 가 그 명령을 돌려 결과를 라운드에 적는다.";
 
 fn concrete_fix_contract_rule() -> String {
     format!(
@@ -99,7 +99,6 @@ pub enum ReviewErrorCode {
     Malformed,
     Pending,
     DecisionRequired,
-    RepeatedUnresolved,
 }
 
 impl ReviewErrorCode {
@@ -109,7 +108,6 @@ impl ReviewErrorCode {
             ReviewErrorCode::Malformed => "malformed",
             ReviewErrorCode::Pending => "pending",
             ReviewErrorCode::DecisionRequired => "decision-required",
-            ReviewErrorCode::RepeatedUnresolved => "repeated-unresolved",
         }
     }
 
@@ -136,7 +134,6 @@ pub fn pm_review_prescription(code: ReviewErrorCode, ticket: &str, channels: &[(
             "다음 빈 양식을 생성해 PM이 finding ID를 전수 disposition한 뒤 다시 실행하세요: `pm board review disposition-template --ticket {ticket}`"
         ),
         ReviewErrorCode::DecisionRequired => "현재 티켓을 정지하고 필요한 사용자 결정을 요청하세요".to_string(),
-        ReviewErrorCode::RepeatedUnresolved => "추가 fix/review loop를 열지 말고 현재 티켓을 정지해 사용자에게 보고하세요".to_string(),
     }
 }
 
@@ -1020,10 +1017,9 @@ mod tests {
             ReviewErrorCode::Malformed,
             ReviewErrorCode::Pending,
             ReviewErrorCode::DecisionRequired,
-            ReviewErrorCode::RepeatedUnresolved,
         ];
         let names: Vec<&str> = codes.iter().map(ReviewErrorCode::as_str).collect();
-        assert_eq!(names, ["unsealed", "malformed", "pending", "decision-required", "repeated-unresolved"]);
+        assert_eq!(names, ["unsealed", "malformed", "pending", "decision-required"]);
     }
 
     #[test]

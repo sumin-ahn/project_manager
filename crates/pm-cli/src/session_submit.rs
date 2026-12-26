@@ -13,7 +13,7 @@ use pm_core::module_rules::TestPlan;
 use pm_core::platform::Os;
 use pm_core::regression_rules::{verdict_text, Verdict};
 use pm_core::review_contract::review_collect_problem;
-use pm_core::review_state::review_engine_error;
+use pm_core::review_state::{repeated_findings, review_engine_error};
 use pm_core::review_verdict::round_verdict;
 use pm_core::round_form::{developer_submit_problem, lessons, missing_answers_problem, plain_submit_problem, qa_submit_problem};
 use pm_core::round_rules::{parse_round_filename, Round};
@@ -794,9 +794,10 @@ fn review_summary(ctx: &Ctx, plan: &Plan, tree: &Path) -> Result<String, PmError
 }
 
 fn verdict_summary(ctx: &Ctx, plan: &Plan) -> Result<String, PmError> {
-    let (mut now, mut first) = (RoundVerdicts::default(), RoundVerdicts::default());
+    let (mut now, mut first, mut repeated) = (RoundVerdicts::default(), RoundVerdicts::default(), String::new());
     for item in &plan.works {
         let path = round_path(ctx, item.work.round.as_deref().unwrap_or_default());
+        repeated.push_str(&repeated_line(item));
         now.add(&read_text_keep_newlines(&path).map_err(EngineError::from)?)?;
         if plan.review == Some(Review::Compare) {
             first.add(&committed_text(ctx, RecordPlace::Board, &path)?.unwrap_or_default())?;
@@ -804,7 +805,22 @@ fn verdict_summary(ctx: &Ctx, plan: &Plan) -> Result<String, PmError> {
     }
     ctx.out.line(&format!("판정: {now}"));
     let changed = if plan.review == Some(Review::Compare) && first != now { format!(". 구현 라운드를 보기 전의 판정은 {first}") } else { String::new() };
-    Ok(format!("리뷰 제출. 판정 {now}{changed}"))
+    Ok(format!("리뷰 제출. 판정 {now}{changed}{repeated}"))
+}
+
+/// 이 리뷰에서 두 번 이어 풀리지 않은 것이 된 지적을 PM 에게 알리는 줄. 티켓의 판정 블록을 읽을 수 없어도 리뷰는 내고, 그 까닭을 알린다.
+fn repeated_line(item: &Submitting) -> String {
+    let id = &item.ticket.id;
+    let review = parse_round_filename(round_file(item.work.round.as_deref().unwrap_or_default())).map(|(ordinal, _)| ordinal);
+    let found = match repeated_findings(&item.ticket.text, &item.ticket.rounds) {
+        Ok(found) => found,
+        Err(error) => return format!("\n{id} 의 판정을 읽을 수 없어 앞 지적이 되풀이됐는지 보지 못했다. {}", error.message),
+    };
+    let findings: Vec<String> = found.into_iter().filter(|(_, ordinal)| Some(*ordinal) == review).map(|(finding, _)| finding).collect();
+    if findings.is_empty() {
+        return String::new();
+    }
+    format!("\n같은 지적이 두 번 이어 풀리지 않았다: {id} {}. 다시 설계하거나 티켓을 나눈다: `pm session assign architect {id} '<글>'`", findings.join(", "))
 }
 
 /// 설계와 조사는 커밋하지 않는다. 이 세션이 그 슬롯에서 고친 파일이 있으면 거절이다.

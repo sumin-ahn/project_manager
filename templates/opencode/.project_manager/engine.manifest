@@ -45,7 +45,7 @@
 #    (채택자 커스터마이즈 clobber·claude `.claude/*` 계약과 동일). canonical 소스는 프레임워크 루트의
 #    `templates/opencode/.opencode/*` 에 있고(루트=claude·`.opencode/` 부재), `@source=<root-상대경로>`
 #    마커가 그 소스를 채택자 dest `.opencode/*` 로 remap 한다.
-#    AGENTS.md/AGENTS.lite.md 는 제외 — root doc(CLAUDE.md 대칭·instance-owned·PROJECT_TAGLINE 보유).
+#    AGENTS.md 는 제외 — root doc(CLAUDE.md 대칭·instance-owned·PROJECT_TAGLINE 보유).
 # `.opencode/command/<name>.md` 는 사람이 부르는 명령이다(opencode 2.3.0 의 `{command,commands}/**/*.md`). 뿌리의 스킬 글로 만든다.
 #   파일 이름의 꼴이 스킬 폴더와 달라 하나씩 적는다.
 .opencode/agents    @render @source=templates/opencode/.opencode/agents
@@ -65,5 +65,5 @@
 .project_manager/engine.manifest    @source=templates/opencode/.project_manager/engine.manifest
 
 # ── opencode 어댑터 root-doc (instance-owned·미등록·전파 안 함) ──────────────────
-# AGENTS.md/AGENTS.lite.md·opencode.jsonc 는 adopter config/root doc(PROJECT_TAGLINE·권한)이라 manifest
+# AGENTS.md·opencode.jsonc 는 adopter config/root doc(PROJECT_TAGLINE·권한)이라 manifest
 #   밖(claude settings.json/CLAUDE.md 대칭).

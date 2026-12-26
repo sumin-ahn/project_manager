@@ -58,7 +58,7 @@ impl ErrorKind {
 /// 화면 모형이 읽는 현황 문서 판(`config status --json` 의 `schema`). 이보다 낮은 문서는 먼저 갱신이다.
 pub const STATUS_SCHEMA: i64 = 2;
 /// 화면 모형이 읽는 키 표 판(`local-conf --keys --json` 의 `schema`). 이보다 낮은 표는 먼저 갱신이다.
-pub const CONF_KEYS_SCHEMA: i64 = 7;
+pub const CONF_KEYS_SCHEMA: i64 = 8;
 /// 화면 모형이 읽는 세션 목록 판(`session list --json` 의 `schema`). 이보다 낮은 문서는 먼저 갱신이다.
 pub const SESSION_LIST_SCHEMA: i64 = 1;
 /// 화면 모형이 읽는 새 판 확인 문서 판(`update --check --json` 의 `schema`). 이보다 낮은 문서는 먼저 갱신이다.

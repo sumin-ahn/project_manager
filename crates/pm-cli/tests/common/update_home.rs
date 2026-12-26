@@ -3,7 +3,7 @@
 
 use super::{git, hermetic, Run, Tmp};
 use pm_core::adapter_judgment::content_sha256;
-use pm_core::install_rules::{Weight, HARNESS_TEMPLATE_DIRS, INSTANCE_OWNED_ADAPTER_FILES};
+use pm_core::install_rules::{HARNESS_TEMPLATE_DIRS, INSTANCE_OWNED_ADAPTER_FILES};
 use pm_core::shipped_record::{apply_receipt_patch, entry_kind, new_receipt_document, render_install_receipt, EntryKind, ReceiptPatch, ShippedEntry};
 use pm_core::ENGINE_REV;
 use pm_infra::shipped::template_files;
@@ -59,7 +59,7 @@ impl UpdateHome {
         let mut set: Vec<(String, ShippedEntry)> = Vec::new();
         for harness in &harnesses {
             let owned = INSTANCE_OWNED_ADAPTER_FILES.iter().find(|(name, _)| name == harness).expect("등록 하네스").1;
-            for (rel, file) in template_files(template_dir_of(harness), Weight::Full).unwrap() {
+            for (rel, file) in template_files(template_dir_of(harness)).unwrap() {
                 if !owned.contains(&rel.as_str()) || set.iter().any(|(done, _)| *done == rel) {
                     continue;
                 }

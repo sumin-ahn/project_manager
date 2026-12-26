@@ -80,7 +80,6 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     assert!(claude_md.contains("Banana Corp") && operational_tokens(&claude_md).is_empty(), "{claude_md}");
     assert!(claude_md.contains(FULL_MARKER));
     assert!(claude_md.contains("TODO"), "자유서술 자리는 TODO 표시");
-    assert!(!rel(&home, "CLAUDE.lite.md").exists());
     assert!(!rel(&home, ".claude/agents").exists(), "역할 정의는 깔지 않는다");
     assert!(operational_tokens(&read(&home, ".claude/skills/pm-qa/SKILL.md")).is_empty());
     assert_eq!(conf_value(&home, "project.name").as_deref(), Some("Banana Corp"));
@@ -246,10 +245,9 @@ fn all_and_combinations() {
     let pair = lab.at("pair");
     let run = lab.import(&["--new", &shown(&pair), "--harness", "opencode,claude,opencode"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(run.out.starts_with(&format!("[pm import] --new {}  harness=claude,opencode  weight=full\n", shown(&pair))), "{}", run.out);
+    assert!(run.out.starts_with(&format!("[pm import] --new {}  harness=claude,opencode\n", shown(&pair))), "{}", run.out);
     assert!(pair.join(".claude").is_dir() && pair.join("CLAUDE.md").is_file() && pair.join(".opencode").is_dir() && pair.join("AGENTS.md").is_file());
     assert!(read(&pair, "CLAUDE.md").contains(FULL_MARKER) && read(&pair, "AGENTS.md").contains(FULL_MARKER));
-    assert!(!pair.join("AGENTS.lite.md").exists() && !pair.join("CLAUDE.lite.md").exists());
     assert_manifest_is_selected_union(&pair, &["claude_code", "opencode"]);
     for relpath in [".opencode/agents/pm.md", ".opencode/lib/pm-hook.cjs", ".opencode/plugins/pm.js"] {
         assert!(rel(&pair, relpath).is_file(), "{relpath}");
@@ -334,28 +332,6 @@ fn fresh_homes_have_two_skills() {
     }
 }
 
-/// `--weight lite`: 진입 문서가 lite 변종(이름은 바뀌어 놓인다), 치환, 계획 줄, 설치 기록의 실제 원본.
-/// Python `test_weight_lite_claude_places_lite_entry`, `test_weight_lite_opencode_places_lite_entry`,
-/// `test_weight_lite_combination_places_both_lite_entries`, `test_weight_lite_substitutes_operational_placeholders`,
-/// `test_weight_lite_dry_run_shows_rename`, `test_lite_import_receipt_records_actual_renamed_entry_source`.
-#[test]
-fn lite_weight_places_lite_entries() {
-    let lab = Lab::new("imp-lite");
-    let home = lab.at("lite");
-    let dry = lab.import(&["--new", &shown(&home), "--harness", "claude", "--weight", "lite", "--dry-run"]);
-    assert_eq!(dry.code, 0);
-    assert!(dry.out.contains("CLAUDE.lite.md") && dry.out.contains("CLAUDE.md") && !home.exists(), "{}", dry.out);
-    let run = lab.import(&["--new", &shown(&home), "--harness", "claude,opencode", "--weight", "lite", "--name", "Lite Sub"]);
-    assert_eq!(run.code, 0, "{}", run.err);
-    for doc in ["CLAUDE.md", "AGENTS.md"] {
-        let text = read(&home, doc);
-        assert!(text.contains("## 일하는 법\n") && !text.contains(FULL_MARKER), "{doc}");
-        assert!(operational_tokens(&text).is_empty() && (doc != "CLAUDE.md" || text.contains("Lite Sub")), "{doc}");
-    }
-    assert!(!home.join("CLAUDE.lite.md").exists() && !home.join("AGENTS.lite.md").exists());
-    assert!(!run.err.contains("CLAUDE.md") && !run.err.contains("AGENTS.md"), "진입 문서 충돌 경고: {}", run.err);
-    assert!(read(&home, RECEIPT).contains("\"template\": \"templates/claude_code/CLAUDE.lite.md\""), "{}", read(&home, RECEIPT));
-}
 
 /// `--harness` 생략은 PATH 에 있는 하네스, 없으면 쓰기 전 거절, 고른 하네스가 PATH 에 없으면 거절(R7-05 가 남긴 설치 앞 PATH 검사 포함).
 /// Python `test_t1082_default_installs_only_harnesses_on_path`, `test_t1082_default_with_every_harness_on_path_is_all`,
@@ -534,7 +510,7 @@ fn argument_errors_exit_two() {
         vec!["--new", &t, "--from", "x"],
         vec!["--new", &t, "--into", &t],
         vec!["--new", &t, "--fill-harness", "bogus"],
-        vec!["--new", &t, "--weight", "heavy"],
+        vec!["--new", &t, "--weight", "full"],
         vec!["--harness", "claude"],
     ] {
         let run = lab.import(&args);
@@ -753,9 +729,9 @@ fn broken_existing_records_are_refused_before_writing() {
 }
 
 /// `--into`: 빈 저장소·파일 있는 저장소에 설치, 기존 파일 중앙 백업, 프로젝트의 `.gitignore`·진입 문서는 그대로(그대로 두는 파일 안내), 다시 설치는 board 를 건드리지
-/// 않고 사용자 local.conf 키·추가 리뷰어 값을 지킨다, 기록은 기존 ∪ 고른 것, 진입 문서 백업 줄은 실제로 쓴 자리.
+/// 않고 사용자 local.conf 키·역할 값을 지킨다, 기록은 기존 ∪ 고른 것, 진입 문서 백업 줄은 실제로 쓴 자리.
 /// Python `test_into_existing_dir_still_works`(빈 git 저장소), `test_into_backs_up_existing_files`, `test_idempotent_rerun_into`,
-/// `test_into_local_conf_init_keys_take_precedence`, `test_into_reimport_round_trips_additional_reviewer_profile`(2),
+/// `test_into_local_conf_init_keys_take_precedence`, `test_into_reimport_round_trips_additional_reviewer_profile`(2, 역할의 값으로),
 /// `test_into_records_the_union_of_existing_and_selected`,
 /// `test_claude_import_into_prints_conditional_trust_guidance`, `test_into_install_keeps_the_projects_gitignore_out_of_the_kept_notice`,
 /// `test_into_install_keeps_the_projects_gitignore_and_hides_pc_settings`(PC 전용 설정 부분은 7단계),
@@ -796,16 +772,16 @@ fn into_installs_backs_up_and_keeps_user_values() {
     lab.commit(&project);
     assert_eq!(lab.status(&project), "");
 
-    // 설치된 홈 다시: board 그대로, 사용자 키·추가 리뷰어 값 유지, 기록은 기존 ∪ 고른 것.
+    // 설치된 홈 다시: board 그대로, 사용자 키·역할 값 유지, 기록은 기존 ∪ 고른 것.
     let home = lab.installed("home", "codex", &["--name", "Re"]);
     let conf = read(&home, CONF);
-    write(&home, CONF, &format!("{conf}session=mine\nadditional_reviewer.harness=codex\nadditional_reviewer.model=gpt-5.2\nadditional_reviewer.reasoning=high\n"));
+    write(&home, CONF, &format!("{conf}session=mine\ndelegate.architect.harness=codex\ndelegate.architect.model=gpt-5.2\ndelegate.architect.reasoning=high\n"));
     lab.commit(&home);
     let board_before = snapshot(&rel(&home, ".project_manager/wiki/tickets"));
     let run = lab.import(&["--into", &shown(&home), "--harness", "claude", "--name", "Re"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert_eq!(snapshot(&rel(&home, ".project_manager/wiki/tickets")), board_before);
-    for (key, value) in [("session", "mine"), ("additional_reviewer.harness", "codex"), ("additional_reviewer.model", "gpt-5.2"), ("additional_reviewer.reasoning", "high")] {
+    for (key, value) in [("session", "mine"), ("delegate.architect.harness", "codex"), ("delegate.architect.model", "gpt-5.2"), ("delegate.architect.reasoning", "high")] {
         assert_eq!(conf_value(&home, key).as_deref(), Some(value), "{key}");
     }
     assert_eq!(conf_value(&home, "reviewer_cmd"), None);

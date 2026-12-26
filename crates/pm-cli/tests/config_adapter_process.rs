@@ -6,7 +6,6 @@ use crate::common;
 
 use common::{git, hermetic, Run, Tmp};
 use pm_core::adapter_judgment::content_sha256;
-use pm_core::install_rules::Weight;
 use pm_core::ENGINE_REV;
 use pm_infra::shipped::template_files;
 use std::path::{Path, PathBuf};
@@ -31,7 +30,7 @@ impl AdapterHome {
                 "claude" => &[".claude/settings.json", "CLAUDE.md"],
                 _ => &[".opencode/opencode.jsonc", "AGENTS.md"],
             };
-            for (rel, file) in template_files(template_dir, Weight::Full).unwrap() {
+            for (rel, file) in template_files(template_dir).unwrap() {
                 if owned.contains(&rel.as_str()) {
                     write(&home.join(&rel), file.bytes);
                 }
@@ -152,7 +151,7 @@ fn read_only_commands_write_nothing() {
 /// 지금과 같을 때만).
 #[test]
 fn status_rows_for_deleted_and_edited_configs() {
-    let template = template_files("codex", Weight::Full).unwrap().into_iter().find(|(rel, _)| rel == ".codex/config.toml").unwrap().1;
+    let template = template_files("codex").unwrap().into_iter().find(|(rel, _)| rel == ".codex/config.toml").unwrap().1;
     let shipped = format!(
         "{{\".codex/config.toml\": {{\"sha256\": \"x\", \"template\": \"{}\", \"template_sha256\": \"{}\", \"version\": \"v1.9.0\"}}}}",
         template.key,

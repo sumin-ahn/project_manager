@@ -1,4 +1,4 @@
-//! 설치 규칙 (Python `domain/install_rules.py` 의 어댑터 등록부와 폴더 목록, 하네스 표·고르기, 설치 무게와 lite 고르기,
+//! 설치 규칙 (Python `domain/install_rules.py` 의 어댑터 등록부와 폴더 목록, 하네스 표·고르기,
 //! 자유서술 토큰, 인스턴스 소유 파일 선언, `infra/install_source.py` 의 `_full_relpath_for_lite`·`_iter_source_files` 고르기).
 //! R6-02 몫: 백업 폴더·인스턴스 wiki 상수, 중립 진입 문서 그룹, manifest 소유 판정, `git status` 바뀐 경로 읽기, 카드
 //! 다시 열기 알림(Python `install_files`·`install_git`·`agent_cards` 의 순수 함수).
@@ -28,9 +28,6 @@ pub const REGISTERED_HARNESSES: [&str; 4] = ["claude", "opencode", "codex", "agy
 /// `HARNESS_ALL` — 등록 하네스 전부를 고르는 낱말.
 pub const HARNESS_ALL: &str = "all";
 
-/// `LITE_SUFFIX` — `X.lite.md` 는 진입 `X.md` 의 lite 변종이다.
-pub const LITE_SUFFIX: &str = ".lite.md";
-
 /// `FREE_FORM_TOKENS` — 채우기 단계가 채우는 자유서술 자리 표시(중괄호 포함).
 pub const FREE_FORM_TOKENS: [&str; 2] = ["{{PROJECT_CONSTRAINTS}}", "{{USER_GATE_ITEMS}}"];
 
@@ -42,23 +39,6 @@ pub const INSTANCE_OWNED_ADAPTER_FILES: [(&str, &[&str]); 4] = [
     ("codex", &[".codex/config.toml", ".codex/hooks.json", "AGENTS.md"]),
     ("agy", &[".agents/hooks.json", "AGENTS.md"]),
 ];
-
-/// 설치 무게(`WEIGHT_CHOICES` 의 `full`·`lite`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Weight {
-    Full,
-    Lite,
-}
-
-impl Weight {
-    /// `--weight` 값 글.
-    pub fn name(self) -> &'static str {
-        match self {
-            Weight::Full => "full",
-            Weight::Lite => "lite",
-        }
-    }
-}
 
 /// `parse_harness_selection` 의 거절(Python `ValueError`). 글은 Python 과 같다.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,41 +86,6 @@ pub fn parse_harness_selection(value: &str) -> Result<Vec<&'static str>, Harness
     }
     let all = tokens.contains(&HARNESS_ALL);
     Ok(REGISTERED_HARNESSES.into_iter().filter(|harness| all || tokens.contains(harness)).collect())
-}
-
-/// 경로의 마지막 마디.
-fn file_name(rel: &str) -> &str {
-    rel.rsplit('/').next().unwrap_or(rel)
-}
-
-/// `_full_relpath_for_lite(rel)` — `X.lite.md` 를 같은 폴더의 `X.md` 로.
-fn full_relpath_for_lite(rel: &str) -> String {
-    let name = file_name(rel);
-    let parent = &rel[..rel.len() - name.len()];
-    format!("{parent}{}.md", &name[..name.len() - LITE_SUFFIX.len()])
-}
-
-/// `_iter_source_files` 의 무게 고르기 — 판 기준 경로 목록(입력 차례)에서 (내는 자리, 원래 경로)를 낸다. `Full` 은 `*.lite.md`
-/// 를 빼고, `Lite` 는 `X.lite.md` 를 `X.md` 자리에 내고 그 자리의 원래 `X.md` 를 뺀다.
-pub fn lite_selection<'k>(rels: &[&'k str], weight: Weight) -> Vec<(String, &'k str)> {
-    let is_lite = |rel: &str| file_name(rel).ends_with(LITE_SUFFIX);
-    match weight {
-        Weight::Full => rels.iter().filter(|rel| !is_lite(rel)).map(|rel| (rel.to_string(), *rel)).collect(),
-        Weight::Lite => {
-            let overridden: Vec<String> = rels.iter().filter(|rel| is_lite(rel)).map(|rel| full_relpath_for_lite(rel)).collect();
-            rels.iter()
-                .filter_map(|rel| {
-                    if is_lite(rel) {
-                        Some((full_relpath_for_lite(rel), *rel))
-                    } else if overridden.iter().any(|full| full == rel) {
-                        None
-                    } else {
-                        Some((rel.to_string(), *rel))
-                    }
-                })
-                .collect()
-        }
-    }
 }
 
 // ── 설치 파일 쓰기의 규칙 (R6-02, Python `domain/install_rules.py`·`infra/install_files.py`·`infra/install_git.py`·
@@ -259,23 +204,5 @@ mod tests {
         assert_eq!(names(&HARNESS_TEMPLATE_DIRS), REGISTERED_HARNESSES);
         assert_eq!(names(&INSTANCE_OWNED_ADAPTER_FILES), REGISTERED_HARNESSES);
         assert_eq!(ADD_HARNESS_ADAPTER.map(|(name, _, _)| name), REGISTERED_HARNESSES);
-    }
-
-    /// lite 고르기는 `X.md`·`X.lite.md` 를 함께 내지 않고 원래 lite 이름을 남기지 않는다.
-    #[test]
-    fn lite_selection_replaces_entry_documents() {
-        let rels = ["CLAUDE.md", "CLAUDE.lite.md", "a/AGENTS.lite.md", "a/b.md", ".lite.md"];
-        let full: Vec<String> = lite_selection(&rels, Weight::Full).into_iter().map(|(dest, _)| dest).collect();
-        assert_eq!(full, ["CLAUDE.md", "a/b.md"]);
-        let lite = lite_selection(&rels, Weight::Lite);
-        assert_eq!(
-            lite,
-            [
-                ("CLAUDE.md".to_string(), "CLAUDE.lite.md"),
-                ("a/AGENTS.md".to_string(), "a/AGENTS.lite.md"),
-                ("a/b.md".to_string(), "a/b.md"),
-                (".md".to_string(), ".lite.md"),
-            ]
-        );
     }
 }

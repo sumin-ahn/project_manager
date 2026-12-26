@@ -12,7 +12,6 @@ use crate::common;
 
 use common::{git, hermetic, Run, Tmp};
 use pm_core::adapter_judgment::content_sha256;
-use pm_core::install_rules::Weight;
 use pm_core::ENGINE_REV;
 use pm_infra::shipped::template_files;
 use std::path::{Path, PathBuf};
@@ -45,7 +44,7 @@ impl UpdateHome {
         let home = tmp.0.join("home");
         let mut entries = Vec::new();
         for (_, template_dir, owned) in harnesses {
-            for (rel, file) in template_files(template_dir, Weight::Full).unwrap() {
+            for (rel, file) in template_files(template_dir).unwrap() {
                 if owned.contains(&rel.as_str()) {
                     write(&home.join(&rel), file.bytes);
                     let digest = content_sha256(file.bytes);

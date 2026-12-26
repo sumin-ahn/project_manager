@@ -2,7 +2,7 @@
 
 use super::launch::{declared_opencode_model, Harness, Scene};
 use crate::common::{git, git_run, isolated_install};
-use crate::delegate_support::{fake_harness_exe, install};
+use crate::fake_harness::{fake_harness_exe, install};
 use crate::engine_support::{asset, curl_redirect_wrapper, running, Mirror};
 use crate::import_support::{read, receipt_harnesses, rel, write};
 use pm_core::handoff_text::last_handoff;
