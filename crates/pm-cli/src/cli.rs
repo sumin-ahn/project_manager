@@ -9,6 +9,7 @@ use crate::rename_cmd::{dry_run_flag, json_flag};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use pm_core::engine_place_rules::CommandBranch;
 use pm_core::exit::Exit;
+use pm_core::review::ADDITIONAL_REVIEWER_ROLE;
 use pm_core::round_rules::ROLE_LABELS;
 use pm_core::ticket_rules::{DISPOSITION_KINDS, IDEA_STATUS_DIRS, STATUS_DIRS, TICKET_TIERS};
 use pm_pycompat::pyfmt::{py_int, py_repr_str};
@@ -297,9 +298,6 @@ pub enum PmCommand {
     /// `pm hook git pre-push|pre-commit|home-pre-push` — git 이 부르는 짧은 훅 파일의 판정(R7-06).
     Hook(crate::hook_git::HookCommand),
     Worktree(WorktreeCommand),
-    Delegate(crate::delegate_cli::DelegateCommand),
-    /// `pm additional-reviewer …` — 추가 리뷰(R4-11).
-    AdditionalReviewer(pm_infra::reviewer_command::AdditionalReviewArgs),
     /// `pm local-conf --keys [--json]` — 홈 밖에서도 돈다. JSON 만 홈의 모듈을 더한다.
     LocalConf { json: bool },
     /// `pm handoff` — 세션 종료 핸드오프.
@@ -460,7 +458,8 @@ fn identity_args(command: Command) -> Command {
 /// R4-04 하위 명령. 묶음(`cluster new|show`), 리뷰의 판정(`review`), 라운드 자리(`section-add`), 전체 시험(`regression run|check`), 실제 환경 시험
 /// (`live-test record|check`).
 fn r404_subcommands() -> Vec<Command> {
-    let roles: Vec<&str> = ROLE_LABELS.iter().map(|(role, _)| *role).collect();
+    // 추가 리뷰의 라운드는 1.x 가 만들었다. 읽기만 한다.
+    let roles: Vec<&str> = ROLE_LABELS.iter().map(|(role, _)| *role).filter(|role| *role != ADDITIONAL_REVIEWER_ROLE).collect();
     let cluster = group(
         "cluster",
         vec![
@@ -772,12 +771,10 @@ pub fn command() -> Command {
         .subcommand(crate::bootstrap::bootstrap_command())
         .subcommand(crate::handoff::handoff_command())
         .subcommand(crate::hook_git::hook_command())
-        .subcommand(crate::delegate_cli::delegate_command())
         .subcommand(crate::log::log_command())
         .subcommand(crate::adr::adr_command())
         .subcommand(crate::spike::spike_command())
         .subcommand(crate::domain::domain_command())
-        .subcommand(crate::additional_reviewer::additional_reviewer_command())
         .subcommand(crate::ticket_finish::finish_command())
         .subcommand(crate::update::update_command())
         .subcommand(crate::import_cli::import_command())
@@ -804,14 +801,10 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         "hook" => return Ok(Invocation { home, command: crate::hook_git::parse_hook(board) }),
         crate::import_cli::IMPORT_COMMAND => return Ok(Invocation { home, command: PmCommand::Import(Box::new(crate::import_cli::parse_import(board))) }),
         crate::update::UPDATE_COMMAND => return Ok(Invocation { home, command: PmCommand::Update(crate::update::parse_update(board)) }),
-        crate::delegate_cli::DELEGATE_COMMAND => return Ok(Invocation { home, command: PmCommand::Delegate(crate::delegate_cli::parse_delegate(board)?) }),
         crate::log::LOG_COMMAND => return Ok(Invocation { home, command: crate::log::parse_log(board) }),
         crate::adr::ADR_COMMAND => return Ok(Invocation { home, command: crate::adr::parse_adr(board) }),
         crate::spike::SPIKE_COMMAND => return Ok(Invocation { home, command: crate::spike::parse_spike(board) }),
         crate::domain::DOMAIN_COMMAND => return Ok(Invocation { home, command: crate::domain::parse_domain(board) }),
-        crate::additional_reviewer::ADDITIONAL_REVIEWER_COMMAND => {
-            return Ok(Invocation { home, command: PmCommand::AdditionalReviewer(crate::additional_reviewer::parse_additional_reviewer(board)) })
-        }
         crate::ticket_finish::FINISH_COMMAND => return Ok(Invocation { home, command: PmCommand::Finish(crate::ticket_finish::parse_finish(board)?) }),
         crate::clean_tmp::CLEAN_TMP_COMMAND => return Ok(Invocation { home, command: PmCommand::CleanTmp(crate::clean_tmp::parse_clean_tmp(board)) }),
         crate::session_cmd::SESSION_COMMAND => return Ok(Invocation { home, command: crate::session_cmd::parse_session(board) }),
@@ -1502,10 +1495,11 @@ mod tests {
 
     #[test]
     fn r404_section_add_role_choices_come_from_the_role_table() {
-        for (role, _) in ROLE_LABELS {
+        for (role, _) in ROLE_LABELS.iter().filter(|(role, _)| *role != ADDITIONAL_REVIEWER_ROLE) {
             let BoardCommand::SectionAdd(args) = board(&["section-add", "T-0001", "--role", role]) else { panic!() };
-            assert_eq!((args.id.as_str(), args.role.as_str(), args.label), ("T-0001", role, None));
+            assert_eq!((args.id.as_str(), args.role.as_str(), args.label), ("T-0001", *role, None));
         }
+        assert_eq!(error_code(&["board", "section-add", "T-0001", "--role", ADDITIONAL_REVIEWER_ROLE]), 2);
         let BoardCommand::SectionAdd(args) = board(&["section-add", "T-0001", "--role", "developer", "--label", ""]) else { panic!() };
         assert_eq!(args.label.as_deref(), Some(""));
         assert_eq!(error_code(&["board", "section-add", "T-0001", "--role", "pm"]), 2);

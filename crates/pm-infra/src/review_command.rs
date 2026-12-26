@@ -1,10 +1,7 @@
-//! 리뷰·시험 계약 확인 명령 실행 (Python `infra/review_command.py` 의 `run_pm_review_confirmation_command`·`_run_required_test`).
+//! 리뷰 지적의 확인 명령 실행 (Python `infra/review_command.py` 의 `run_pm_review_confirmation_command`).
 //!
 //! 명령은 금지 토큰 거절 → POSIX `shlex.split` → 셸 없이 띄움(작업 폴더 = 저장소 뿌리, 환경은 부모 그대로)이다. 시간 초과는
 //! 프로세스 트리째 끊는다(D9). 띄우기 실패와 시간 초과는 `unresolved` 관측으로 남긴다(통과로 접지 않는다).
-//!
-//! 한 번의 돌려받기 안에서 글자까지 같은 명령은 한 번만 실행하고 그 결과를 함께 쓴다(`ConfirmationRuns`, PM 판단 2026-12-11).
-//! 기대값 확인은 행마다 따로 한다.
 
 use crate::ctx::Ctx;
 use crate::fs::os_error_text;
@@ -18,8 +15,7 @@ use pm_core::review_state::VerifyTemplate;
 use pm_core::review_contract::pm_review_observed_excerpt;
 use pm_core::shell_policy::shlex_split;
 use pm_pycompat::pyfmt::py_repr_str;
-use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -198,58 +194,6 @@ fn run_confirmations_with(ctx: &Ctx, spawn: &Spawn, template: &VerifyTemplate, c
     Ok(rows)
 }
 
-/// 한 번의 돌려받기 안의 확인 결과 — 같은 (명령, 작업 폴더) 는 한 번만 실행한다.
-pub struct ConfirmationRuns<'a> {
-    spawn: &'a Spawn<'a>,
-    done: RefCell<Vec<((String, PathBuf), Result<Outcome, String>)>>,
-}
-
-impl Default for ConfirmationRuns<'static> {
-    fn default() -> Self {
-        ConfirmationRuns { spawn: &spawn_real, done: RefCell::new(Vec::new()) }
-    }
-}
-
-impl<'a> ConfirmationRuns<'a> {
-    #[cfg(test)]
-    fn with_spawn(spawn: &'a Spawn<'a>) -> ConfirmationRuns<'a> {
-        ConfirmationRuns { spawn, done: RefCell::new(Vec::new()) }
-    }
-
-    /// 확인 한 번(같은 명령이면 앞 결과를 쓴다). 모양 거절도 명령마다 한 번 정해진다.
-    pub fn confirm(&self, ctx: &Ctx, command: &str, cwd: &Path, expected: &str) -> Result<ConfirmationRun, ConfirmationError> {
-        let key = (command.to_string(), cwd.to_path_buf());
-        let remembered = self.done.borrow().iter().find(|(seen, _)| *seen == key).map(|(_, outcome)| outcome.clone());
-        let outcome = match remembered {
-            Some(outcome) => outcome,
-            None => {
-                let outcome = match split_argv(command) {
-                    Ok(argv) => match run_once(ctx, self.spawn, argv, cwd, PM_REVIEW_CONFIRMATION_COMMAND_TIMEOUT) {
-                        Ok(outcome) => Ok(outcome),
-                        Err(ConfirmationError::Refused(text)) => Err(text),
-                        Err(error) => return Err(error),
-                    },
-                    Err(ConfirmationError::Refused(text)) => Err(text),
-                    Err(error) => return Err(error),
-                };
-                self.done.borrow_mut().push((key, outcome.clone()));
-                outcome
-            }
-        };
-        outcome.map(|outcome| outcome.judged(expected)).map_err(ConfirmationError::Refused)
-    }
-
-    /// `_run_required_test(command, expected, cwd=)` — 필수 시험 한 건의 실패 사유(통과면 None).
-    pub fn required_test_problem(&self, ctx: &Ctx, command: &str, expected: &str, cwd: &Path) -> Result<Option<String>, EngineError> {
-        match self.confirm(ctx, command, cwd, expected) {
-            Err(ConfirmationError::Refused(text)) => Ok(Some(format!("실행할 수 없습니다: {text}"))),
-            Err(ConfirmationError::Engine(error)) => Err(error),
-            Ok(run) if run.status == PM_REVIEW_CONFIRMATION_RESOLVED => Ok(None),
-            Ok(run) => Ok(Some(format!("green이 아닙니다: `{command}` · expected={} · 관측: {}", py_repr_str(expected), run.observed))),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,30 +280,6 @@ mod tests {
             let missing = run_pm_review_confirmation_command(ctx, "no-such-command-r408", root, "x", Duration::from_secs(30)).unwrap();
             assert_eq!(missing.status, "unresolved");
             assert_eq!(missing.observed, "rc=실행 실패(OS 오류: no-such-command-r408 실행 파일을 찾지 못했다)");
-        });
-    }
-
-    /// 계약이 지목한 시험 파일을 지운 라운드는 계약 명령이 그 대상을 찾지 못해 초록이 아니다 — 지우기를 막는 것은 이 명령 실행이다
-    /// (Python `test_deletion_is_shared_by_both_checks_and_the_architect_command_catches_it` 의 명령 몫. 변경 경로 몫은 diff 검사를
-    /// PM 판단으로 옮기지 않아 없다).
-    #[cfg(unix)]
-    #[test]
-    fn a_deleted_contract_target_is_not_green() {
-        with_ctx(|ctx, root| {
-            let script = root.join("contract.sh");
-            fake_exec::write_executable(&script, "#!/bin/sh
-if [ -f tests/test_target.py ]; then echo '1 passed'; exit 0; fi
-echo 'no tests ran'; exit 4
-");
-            std::fs::create_dir_all(root.join("tests")).unwrap();
-            std::fs::write(root.join("tests/test_target.py"), "def test_target():\n    assert True\n").unwrap();
-            let command = crate::paths::display(&script);
-            let runs = ConfirmationRuns::default();
-            assert_eq!(runs.required_test_problem(ctx, &command, "1 passed", root).unwrap(), None);
-            std::fs::remove_file(root.join("tests/test_target.py")).unwrap();
-            let fresh = ConfirmationRuns::default();
-            let problem = fresh.required_test_problem(ctx, &command, "1 passed", root).unwrap().unwrap();
-            assert!(problem.contains("green이 아닙니다"), "{problem}");
         });
     }
 
@@ -455,27 +375,6 @@ echo 'no tests ran'; exit 4
             let unsplit = run_confirmations_with(ctx, &spawn, &template(vec![(1, verify_row("F-9", "t 'open", "x"))], vec![]), root).unwrap_err();
             assert!(matches!(unsplit, ConfirmationsError::Refused(ref text) if text == "No closing quotation"), "{unsplit:?}");
             assert_eq!(calls.get(), 1);
-        });
-    }
-
-    /// 한 번의 돌려받기 안에서 같은 명령은 한 번만 띄우고, 기대값은 행마다 따로 본다.
-    #[test]
-    fn same_command_runs_once_per_collect_and_each_expectation_is_judged() {
-        with_ctx(|ctx, root| {
-            let calls = Cell::new(0);
-            let spawn = |_: &SpawnSpec, _: &ExecSearch, _: Duration| {
-                calls.set(calls.get() + 1);
-                finished(0, "alpha\n")
-            };
-            let runs = ConfirmationRuns::with_spawn(&spawn);
-            assert_eq!(runs.required_test_problem(ctx, "t a", "alpha", root).unwrap(), None);
-            let problem = runs.required_test_problem(ctx, "t a", "beta", root).unwrap().unwrap();
-            assert!(problem.starts_with("green이 아닙니다: `t a` · expected='beta' · 관측: rc=0\n"), "{problem}");
-            assert_eq!(calls.get(), 1);
-            let refused = runs.required_test_problem(ctx, "t a && b", "x", root).unwrap().unwrap();
-            assert!(refused.starts_with("실행할 수 없습니다: confirmation.command 는 "), "{refused}");
-            runs.required_test_problem(ctx, "t b", "alpha", root).unwrap();
-            assert_eq!(calls.get(), 2);
         });
     }
 }

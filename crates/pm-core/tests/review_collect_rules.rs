@@ -3,7 +3,7 @@
 //! 흐름으로 만들 수 없어, 같은 판정 함수에 라운드 값을 직접 넣는다(바꿔 옮김).
 
 use pm_core::review::{INTERNAL_REVIEW_ROLE, PM_REVIEW_BLOCK, PM_REVIEW_DISPOSITION_BLOCK, PM_REVIEW_VERIFY_BLOCK};
-use pm_core::review_contract::{pm_review_refused_line, render_pm_review_disposition_template, review_collect_problem};
+use pm_core::review_contract::{render_pm_review_disposition_template, review_collect_problem};
 use pm_core::review_state::{next_review_finding_id, pm_review_verify_template};
 use pm_core::round_form::render_round_form;
 use pm_core::round_rules::Round;
@@ -69,9 +69,9 @@ fn gap(id: &str) -> String {
 /// `test_an_abandoned_seed_gives_its_finding_id_back_to_the_next_round`).
 #[test]
 fn an_abandoned_seed_gives_its_finding_id_back() {
-    let seed = render_round_form(INTERNAL_REVIEW_ROLE, "", "2026-12-15", None, &[], None).unwrap().text;
+    let seed = render_round_form(INTERNAL_REVIEW_ROLE, "", "2026-12-15", None, &[]).unwrap().text;
     assert!(seed.replace(' ', "").contains("\"id\":\"F-001\"") || seed.contains("F-NNN"), "{seed}");
-    let marked = format!("{}{}\n", seed.replace("F-NNN", "F-001"), pm_review_refused_line(INTERNAL_REVIEW_ROLE));
+    let marked = format!("{}{}\n", seed.replace("F-NNN", "F-001"), "<!-- pm-review-refused role=code-reviewer -->");
     let rounds = vec![round(1, INTERNAL_REVIEW_ROLE, &marked, false), round(2, INTERNAL_REVIEW_ROLE, &review(&[], &[]), false)];
     assert_eq!(next_review_finding_id("", INTERNAL_REVIEW_ROLE, &rounds).unwrap(), "F-001");
     assert_eq!(problem(&review(&["F-001"], &[]), &rounds), None);
@@ -111,7 +111,7 @@ fn first_review_round_cannot_confirm_anything() {
 fn review_seed_prefills_confirmations_from_the_previous_round() {
     let previous = review(&["F-042"], &[]);
     let rounds = vec![round(1, INTERNAL_REVIEW_ROLE, &previous, false)];
-    let seed = render_round_form(INTERNAL_REVIEW_ROLE, "", "2026-12-15", Some((1, previous.as_str())), &rounds, None).unwrap().text;
+    let seed = render_round_form(INTERNAL_REVIEW_ROLE, "", "2026-12-15", Some((1, previous.as_str())), &rounds).unwrap().text;
     let block = seed.split(&format!("```{PM_REVIEW_BLOCK}")).nth(1).unwrap().replace(' ', "");
     assert!(block.contains("{\"id\":\"F-042\",\"status\":\"<"), "{block}");
     assert!(!block.contains("\"confirmations\":[{\"id\":\"F-NNN\""), "{block}");
@@ -124,7 +124,7 @@ fn review_seed_prefills_confirmations_from_the_previous_round() {
 fn pending_guidance_names_the_unjudged_ordinal() {
     let rounds = vec![round(1, INTERNAL_REVIEW_ROLE, &review(&["F-001"], &[]), false), round(2, INTERNAL_REVIEW_ROLE, &review(&["F-002"], &[]), false)];
     let spec = format!("{DESIGN_DONE}{}", disposition(2, &[("F-002", "rejected")]));
-    let Err(error) = render_round_form("developer", &spec, "2026-12-15", None, &rounds, None) else { panic!("빈 양식을 냈다") };
+    let Err(error) = render_round_form("developer", &spec, "2026-12-15", None, &rounds) else { panic!("빈 양식을 냈다") };
     let message = format!("{error:?}");
     assert!(message.contains("[pending]") && message.contains("--ordinal 1"), "{message}");
     assert!(!message.contains("--ordinal 2"), "{message}");

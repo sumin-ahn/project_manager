@@ -430,3 +430,28 @@ fn a_second_codex_window_hears_the_state_is_unknown() {
     assert!(out.contains("살아 있는지 알 수 없다") && !out.contains("살아 있다") && out.contains("`pm session end developer`"), "{out}");
     assert_eq!(lab.row("developer").session, CODEX_ROLE);
 }
+
+/// `local.conf` 에 손으로 적은 틀린 추론 값은 claude 와 codex 에서 맡기기를 거절한다. 까닭에 받는 값과 고치는 명령이 있고, 그 명령대로 고치면 맡겨진다.
+/// OpenCode 의 값은 모델마다 달라 여기서 보지 않는다.
+#[test]
+fn a_wrong_reasoning_value_refuses_the_assignment() {
+    for harness in ["claude", "codex", "opencode"] {
+        let lab = SessionLab::of(harness, &format!("reasoning-{harness}"));
+        let pm = lab.open_pm();
+        write(&lab.home.join(".project_manager/install.json"), &format!("{{\"harnesses\": [\"{harness}\"]}}\n"));
+        let conf = lab.home.join(".project_manager/local.conf");
+        let written = std::fs::read_to_string(&conf).unwrap();
+        write(&conf, &format!("{written}delegate.developer.reasoning=bogus\n"));
+        let assign = "pm session assign developer T-0001 '글'";
+        if harness == "opencode" {
+            assert!(lab.shell(&pm, assign).ok().contains("bogus"));
+            continue;
+        }
+        let refused = lab.shell(&pm, assign).exits(1);
+        let fix = "pm config apply --set delegate.developer.reasoning=";
+        assert!(refused.contains(&format!("{harness} 가 받지 않는 추론 값이다(지금 bogus). 받는 값: low, medium, high, xhigh, max. `{fix}<값>` 으로 고친다")), "{refused}");
+        assert!(lab.launches().is_empty(), "거절한 맡기기가 세션을 띄웠다");
+        lab.shell(&pm, &format!("{fix}xhigh")).ok();
+        assert!(lab.shell(&pm, assign).ok().contains(" xhigh)"), "{harness}");
+    }
+}

@@ -40,7 +40,7 @@ fn clean_review() -> Round {
 fn accepted_renders_and_blocks_on_gaps() {
     let lab = SessionLab::new("breview-accepted");
     let (spec, mut rounds) = accepted_ticket("git --version", "git version");
-    let form = pm_core::round_form::render_round_form("code-reviewer", &spec, "2026-12-10", Some((2, "developer")), &rounds, None).expect("code-reviewer 빈 양식");
+    let form = pm_core::round_form::render_round_form("code-reviewer", &spec, "2026-12-10", Some((2, "developer")), &rounds).expect("code-reviewer 빈 양식");
     rounds.push(round(3, "code-reviewer", form.text));
     install(&lab, "T-0001", &spec, &rounds);
     let run = review(&lab, &["accepted", "--ticket", "T-0001"]);

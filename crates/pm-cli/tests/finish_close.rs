@@ -1015,7 +1015,7 @@ fn close_preflight_refuses_a_member_without_a_collected_review() {
             "code-reviewer 리뷰 라운드가 없습니다"
         } else {
             let spec = std::fs::read_to_string(fx.spec("T-0008")).unwrap();
-            let form = pm_core::round_form::render_round_form("code-reviewer", &spec, "2026-01-02", None, &[], None).unwrap();
+            let form = pm_core::round_form::render_round_form("code-reviewer", &spec, "2026-01-02", None, &[]).unwrap();
             write(&review, &form.text);
             "끝나지 않았습니다"
         };

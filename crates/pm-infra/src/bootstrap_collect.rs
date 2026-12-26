@@ -8,8 +8,7 @@
 
 use crate::board_git::path_exists;
 use crate::ctx::Ctx;
-use crate::fnmatch::glob_names;
-use crate::fs::{is_dir, read_text};
+use crate::fs::read_text;
 use crate::lease_store::user_name;
 use crate::paths::{display, log_file, slot_path};
 use crate::pool_store::lease_owned_by_task;
@@ -21,7 +20,7 @@ use crate::worktree_git::{current_branch_at, SlotGit};
 use crate::worktree_pool::{fetch_origin_or_warn, FetchFallback};
 use pm_core::areas_rules::row_get;
 use pm_core::bootstrap_history::parse_log_last_entry;
-use pm_core::bootstrap_report::{posix_path_text, BoardGit, FreshnessScope, Received, RecordView, VerifySlot, VerifySummary};
+use pm_core::bootstrap_report::{BoardGit, FreshnessScope, Received, RecordView, VerifySlot, VerifySummary};
 use pm_core::bootstrap_rules::{parse_git_branch, parse_git_log, parse_git_status};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::git_freshness::{behind_warning, freshness_decision, parse_git_ahead_behind, Scope};
@@ -39,8 +38,6 @@ pub const GIT_NETWORK_TIMEOUT: Duration = Duration::from_secs(20);
 const STATE_SYNC: &str = "동기";
 /// `rev-parse -q --verify HEAD` 가 커밋 없는 저장소에 내는 종료 코드.
 const NO_COMMIT_RC: i32 = 1;
-/// 위임 준비 사본의 라운드 단계가 없을 때의 글.
-const NO_ROUND_FILE: &str = "(라운드 파일 없음 = 1라운드)";
 /// 다른 창 글의 브랜치를 모를 때.
 const UNKNOWN_BRANCH: &str = "(미상·detached)";
 /// board 폴더(`.project_manager/board`, Python `_board_dir`). `.git` 이 있을 때만 git 으로 읽는다(D11).
@@ -309,56 +306,6 @@ pub fn collect_verify(ctx: &Ctx, leases: &[Lease]) -> Result<VerifySummary, Veri
 }
 
 // ── 다른 창 글의 재료 ────────────────────────────────────────────────────
-
-/// 폴더 안 숨김 아닌 이름(이름 순).
-fn child_names(dir: &Path) -> Result<Vec<String>, PmError> {
-    let mut names = glob_names(dir, "*")?;
-    names.sort();
-    Ok(names)
-}
-
-/// `_handover_delegate_runs(slots)` — 보유 슬롯 폴더 아래 위임 준비 사본(`TICKET_COPY_REL_ROOT/*/*/*` 의 폴더)마다
-/// `<posix 경로> · 라운드 단계: <마지막 rounds/*.md 이름>`.
-pub fn handover_delegate_runs(ctx: &Ctx, slots: &[&str]) -> Result<Vec<String>, PmError> {
-    let mut rows = Vec::new();
-    for slot in slots {
-        let root: PathBuf = crate::delegate_records::TICKET_COPY_REL_ROOT.iter().fold(slot_path(&ctx.home, slot), |path, part| path.join(part));
-        if !is_dir(&root).map_err(EngineError::from)? {
-            continue;
-        }
-        let mut tickets: Vec<PathBuf> = Vec::new();
-        for first in child_names(&root)? {
-            let first_dir = root.join(&first);
-            if !is_dir(&first_dir).map_err(EngineError::from)? {
-                continue;
-            }
-            for second in child_names(&first_dir)? {
-                let second_dir = first_dir.join(&second);
-                if !is_dir(&second_dir).map_err(EngineError::from)? {
-                    continue;
-                }
-                for third in child_names(&second_dir)? {
-                    let ticket = second_dir.join(&third);
-                    if is_dir(&ticket).map_err(EngineError::from)? {
-                        tickets.push(ticket);
-                    }
-                }
-            }
-        }
-        for ticket in tickets {
-            let rounds_dir = ticket.join("rounds");
-            let mut rounds: Vec<String> = if is_dir(&rounds_dir).map_err(EngineError::from)? {
-                glob_names(&rounds_dir, "*.md")?
-            } else {
-                Vec::new()
-            };
-            rounds.sort();
-            let stage = rounds.last().cloned().unwrap_or_else(|| NO_ROUND_FILE.to_string());
-            rows.push(format!("{} · 라운드 단계: {stage}", posix_path_text(&ticket)));
-        }
-    }
-    Ok(rows)
-}
 
 /// `_handover_slots` — 보유 슬롯과 그 갈래(폴더 없음·분리 HEAD 는 `(미상·detached)`).
 pub fn handover_slots(ctx: &Ctx, slots: &[(Lease, Option<PathBuf>)]) -> Result<Vec<String>, PmError> {

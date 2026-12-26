@@ -2,15 +2,15 @@
 //! `_write_tool_targets`, `app/engine_guard.py` 의 `_no_open_todo_judgment`·`_open_todo_count`).
 //!
 //! 슬롯(`work/<repo>_<N>`) 안에는 그 슬롯을 잡은 task 의 세션만 쓴다. 이 세션의 task 는 세션 기록 가운데 `session` 이 훅 세션
-//! ID 와 같은 행의 것이고, 세션이 없거나 연 task 가 없으면 위임 환경 변수(`PM_DELEGATE_TASK`)의 열린 task 다.
+//! ID 와 같은 행의 것이다.
 
 use super::{absolute_text, passes, warns, Guard};
-use crate::lease_store::{slot_containing, slot_record_rows, SLOT_WRITE_DELEGATE_TASK_ENV};
+use crate::lease_store::{slot_containing, slot_record_rows};
 use crate::paths::{display, leases_file};
 use crate::task_store::read_task_todos;
 use pm_core::exit::EngineError;
 use pm_core::git_policy::{GuardCase, Judgment, Verdict};
-use pm_core::session_identity::{session_task, SessionTaskMiss};
+use pm_core::session_identity::session_task;
 use pm_core::session_rules::PM_NAME;
 use pm_pycompat::pyjson::{py_str_value, py_truthy, JValue};
 use regex::Regex;
@@ -47,9 +47,7 @@ static PATCH_TARGET_LINE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 impl Guard<'_> {
-    /// `_session_task(session, sessions)` — 이 세션이 연 task 또는 찾지 못한 사유. 역할로 등록한 세션이면 그 행의 task 다. 세션 ID 가
-    /// 없거나 그 세션이 연 task 가 없으면 위임 환경 변수의 task(그 task 의 `pm` 행이 열려 있을 때만)로 찾는다. 연 task 가 여럿이면 환경
-    /// 변수를 보지 않는다.
+    /// `_session_task(session, sessions)` — 이 세션이 연 task 또는 찾지 못한 사유. 역할로 등록한 세션이면 그 행의 task 다.
     pub(crate) fn session_task(&self, sessions: &[JValue]) -> Result<Result<String, String>, EngineError> {
         let text = |row: &JValue, key: &str| row.get(key).and_then(JValue::as_str).map(str::to_string);
         let registered = |row: &&JValue| !self.site.session.is_empty() && text(row, "session").as_deref() == Some(self.site.session);
@@ -57,22 +55,7 @@ impl Guard<'_> {
         if let Some(task) = role.and_then(|row| text(row, "task")) {
             return Ok(Ok(task));
         }
-        let miss = match session_task(sessions, Some(self.site.session)) {
-            Ok(task) => return Ok(Ok(task)),
-            Err(miss) => miss,
-        };
-        if matches!(miss, SessionTaskMiss::ManyTasks { .. }) {
-            return Ok(Err(miss.reason()));
-        }
-        if let Some(delegated) = self.ctx.env.get(SLOT_WRITE_DELEGATE_TASK_ENV)?.filter(|value| !value.is_empty()) {
-            let open = sessions.iter().any(|row| {
-                text(row, "name").as_deref() == Some(PM_NAME) && text(row, "task").as_deref() == Some(delegated) && row.get("session").is_some_and(py_truthy)
-            });
-            if open {
-                return Ok(Ok(delegated.to_string()));
-            }
-        }
-        Ok(Err(miss.reason()))
+        Ok(session_task(sessions, Some(self.site.session)).map_err(|miss| miss.reason()))
     }
 
     /// `_slot_write_judgment(root, session, target)` — 훅 홈 슬롯 밖이면 None, 이 세션 task 가 잡은 슬롯이면 ok, 아니면 거부.

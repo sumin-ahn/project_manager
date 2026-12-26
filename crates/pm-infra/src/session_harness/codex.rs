@@ -8,6 +8,7 @@
 
 use super::{by_pm, failed_turn, last_text_line, session_env, stop_turn, turn_state, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
 use crate::ctx::Ctx;
+use crate::harness::contract::fixed_reasoning_problem;
 use crate::paths::display;
 use crate::process::ChildEnv;
 use pm_core::shell_render::shlex_quote;
@@ -95,6 +96,10 @@ impl SessionHarness for Codex<'_> {
     fn can(&self, row: &SessionRow) -> HarnessCan {
         let delivery = if by_pm(row) { Delivery::ByWatcher } else { Delivery::AnyTime };
         HarnessCan { fork: true, delivery, output_bytes: Some(OUTPUT_BYTES) }
+    }
+
+    fn values_problem(&self, settings: &str, _model: &str, reasoning: Option<&str>) -> Option<String> {
+        fixed_reasoning_problem(NAME, settings, reasoning)
     }
 
     fn start(&self, launch: &Launch, from: Option<&SessionRow>, line: &str) -> Result<Turn, SessionError> {

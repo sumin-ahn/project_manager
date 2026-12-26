@@ -351,7 +351,7 @@ slot 을 새로 만드는 것은 코드 checkout 을 추가하는 물리 작업�
 ```
 
 코드를 읽기만 할 기준면이 필요하면 readonly slot 을 만든다. readonly slot 은 detached HEAD 이고,
-배타 대여 대상이 아니다. research, release live-test 기준면, 추가 리뷰 경로 핀처럼 "읽는 슬롯"으로
+배타 대여 대상이 아니다. research, release live-test 기준면, 리뷰 경로 핀처럼 "읽는 슬롯"으로
 쓴다. 생성도 PM 에게 요청하면 물리 작업임을 확인받은 뒤 진행한다:
 
 ```text
@@ -419,8 +419,8 @@ flowchart TB
 하네스를 섞어 쓸 수 있다.
 
 이게 중요한 이유는 하네스마다 강점과 실패 모드가 다르기 때문이다. PM 대화는 Claude Code 로
-열고, 대용량 산출은 opencode 의 파일-전달 규약을 쓰고, codex 는 별도 실행 하네스나
-추가 리뷰로 돌릴 수 있다. 어느 하나가 토큰 한도나 도구 문제에 걸려도 ticket, log, ADR,
+열고, 대용량 산출은 opencode 의 파일-전달 규약을 쓰고, codex 는 구현이나
+리뷰를 맡는 세션으로 띄울 수 있다. 어느 하나가 토큰 한도나 도구 문제에 걸려도 ticket, log, ADR,
 domain 지식은 같은 PM 홈에 남아 다른 하네스가 이어받는다.
 
 ```mermaid
@@ -428,7 +428,7 @@ flowchart LR
     Home["공유 PM 홈<br/>board · wiki · engine"]
     Claude["Claude Code<br/>대화형 PM · 설계"]
     OpenCode["opencode<br/>대용량 산출"]
-    Codex["codex<br/>실행 하네스 · 추가 리뷰"]
+    Codex["codex<br/>구현 · 리뷰"]
     Agy["agy<br/>대화형 PM"]
 
     Claude --> Home
@@ -535,17 +535,9 @@ CHANGELOG 로 식별하고, 채택자는 맞춘 판 기록(`.project_manager/eng
 하네스를 더하려면 `pm config add-harness <하네스>` 를 쓴다. `harnesses` 에 등록되지 않은 이름이 있으면 `pm update`,
 `pm config add-harness`, `pm import --into` 는 프로젝트 파일을 바꾸지 않고 종료 1 로 멈춘다. 이름을 고친 뒤 같은 명령을 다시 실행한다.
 
-**위임 설정** `delegate.<role>[.<tier>].{harness,model,reasoning}`은 native와 cross 위임이 함께
-읽는 라우팅 단일 진실이다. target harness가 현재 PM 하네스와 같으면 각 하네스의 native agent
-transport를 쓰고, 다르면 `pm delegate` cross transport를 쓴다. `delegate.enabled`는 위임
-전체의 마스터 스위치이고 **기본은 허용**이다(채널 무관). 끄려면 `delegate.enabled=false`를
-명시하며, 그때 막히는 것은 `pm delegate` 실행(rc=3)·`ticket prepare`(rc=3)·훅이 깔린 하네스의
-역할 spawn(deny)이다 — 훅 등록은 채택자 소유 파일이라 훅을 깔지 않은 구성의 ad-hoc native
-spawn까지 막지는 못한다. 역할 설정이 일부만 있거나(`harness`·`model` 중 하나만 있음) 하네스 이름이
-지원 목록에 없으면 훅이 깔린 하네스의 그 역할 spawn 을 `pm delegate` 와 같은 오류 문구로 거부한다.
-그 역할의 설정이 아예 없으면 카드에 모델 줄을 그리지 않아 하네스가 모델을 정한다(Codex 는 위임한 세션의 모델을 쓴다. codex-cli 실측). Claude native agent 카드의 `model:`이 설정과
-어긋나거나 카드가 지금 설정으로 렌더되지 않았으면 가드가 비차단 경고를 내고, 카드를 읽지 못하면(파일 없음·
-형식 오류) 그 위임을 막는다. 설정이나 카드를 자동으로 고치지 않는다.
+**역할 설정** `delegate.<role>[.<tier>].{harness,model,reasoning}`은 `pm session assign` 이 그 역할의 세션을
+띄울 때 읽는다. 하네스와 모델을 모두 정해야 그 역할을 띄울 수 있고, 한 번만 다르게 띄우려면 `--harness` 와 `--model` 을 함께 준다.
+하네스 자체의 서브에이전트 기능은 막지 않으며 이 설정을 따르지 않는다.
 
 역할·티어 카드는 세 하네스가 **같은 규칙**을 쓴다 — claude `.claude/agents/*.md` · codex
 `.codex/agents/*.toml` · opencode `.opencode/agents/*.md` 의 모델과 추론 강도(claude `effort` ·
@@ -574,27 +566,14 @@ opencode=`provider/model` · codex=사용자 codex config 가 인정하는 문�
 시험의 종류와 도는 때, 실제 환경 시험의 설정(`qa.live.cmd`, `qa.platforms`, `test.<이름>.cmd`)은 [시험 문서](.project_manager/wiki/testing.md)에 있다.
 전체 시험의 명령은 `local.conf` 가 아니라 `pm config verify` 로 정한다.
 
-역할 모델을 고를 때는 **generate≠evaluate**가 기준이다. 위임은 매번 새 세션이라 모델이 같아도
-전사 공유가 없지만, `delegate.code-reviewer.model`을 developer와 다르게 두면 맹점을 공유하지 않아
+역할 모델을 고를 때는 **generate≠evaluate**가 기준이다. 리뷰는 따로 뜬 세션이 하므로 모델이 같아도
+대화를 공유하지 않지만, `delegate.code-reviewer.model`을 developer와 다르게 두면 맹점을 공유하지 않아
 검출력이 는다(하네스는 달라도 된다). `.reasoning`은 claude·codex 는 엔진이 정한 허용값 중
 하나여야 하고, opencode 는 그 모델의 variant(opencode 모델 목록 `opencode api GET /api/model` 의 variants) 중 하나여야
-한다. 아니면 저장과 위임이 멈추고, 갱신은 그 opencode 줄을 지우고 알린다.
+한다. 아니면 저장과 맡기기가 멈추고, 갱신은 그 opencode 줄을 지우고 알린다.
 
-**추가 리뷰어**(additional reviewer) 는 developer·architect·code-reviewer 와 같이 **부르면 도는
-역할**이다 — 채널을 켜고 끄는 스위치도, 이 역할만의 별도 승인 기준도 없다. 쓰려면 `local.conf` 에
-아래 대상 튜플을 적는다(없으면 fail-loud).
-
-```
-additional_reviewer.harness=codex
-additional_reviewer.model=gpt-5.6-sol
-additional_reviewer.reasoning=max
-```
-
-무한 반복은 라운드 상한과 세션 호출 예산이 기계로 막는다. 프로필은 세 키를 고쳐 교체한다. 리뷰어 대상은 이
-구조화 키로만 지정하며, 옛 `reviewer_cmd` 통짜 커맨드는 더 이상 읽히지 않는다.
-
-`local.conf` 키 표기는 **dot notation 하나로 통일**돼 있다(`additional_reviewer.harness`·
-`delegate.timeout`·`ctx.compact_at_pct`·`harness.opencode.pro_model` 형태). 옛 flat 표기
+`local.conf` 키 표기는 **dot notation 하나로 통일**돼 있다(`delegate.idle_timeout`·
+`ctx.compact_at_pct`·`harness.opencode.pro_model` 형태). 옛 flat 표기
 (`external_review_enabled`·`additional_reviewer_enabled`·`reviewer_cmd`·`ctx_window_tokens_opencode`
 등)는 **읽지 않는다**. 옛 키가 남아 있다는 까닭으로 도구가 멈추지는 않고, `pm board lint` 가 모르는 키
 (`local-conf-unknown-key`)로 알린다. 1.x 에서 넘어온 홈의 옛 키는 `pm update` 가 새 키로 옮기거나, 대응하는

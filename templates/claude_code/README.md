@@ -13,15 +13,14 @@ claude_code LLM 세션이 `CLAUDE.md` 를 진입으로 PM 을 구동한다 — o
 에 대응하는 Claude Code 등가물. 엔진은 루트와 공유하고 여기 어댑터만 타깃 고유다.
 
 - **`CLAUDE.md`** (진입) — 세션 부트스트랩·작업 원칙·자주 쓰는 명령. Claude Code 가 자동 로드.
-- **`.claude/agents/`** — researcher · architect · developer · code-reviewer 서브에이전트 정의.
 - **`.claude/skills/`** — 입구 `/pm`(뒤에 적은 글을 `pm` 명령으로 실행)과 `/pm-qa` 둘.
 - **`.claude/settings*.json`** — PM 세션 권한(allow/deny) + 훅 등록(ctx 가드·위임 채널 가드·compaction breadcrumb).
 
-### 위임 기제 = `Agent` 툴 `subagent_type`
+### 일 맡기기
 
-PM(메인 세션)이 `Agent` 툴을 `subagent_type=developer|architect|code-reviewer|researcher` 로
-호출하면 `.claude/agents/*.md` 정의가 별도 자식 세션에서 구동된다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다.
-(위임 *개념*·generate≠evaluate 는 루트 README 사용법·특징 절.)
+설계·구현·리뷰·조사는 `pm session assign` 으로 역할 세션에 맡긴다. Claude 의 역할 세션은 창 없이
+뜨는 `claude` 세션이고 사용자가 `claude attach` 로 열어 볼 수 있다. `Agent` 툴은 막지 않으나 라운드와 제출의 기록이 남지 않는다.
+(역할 나누기와 generate≠evaluate 는 루트 README 사용법·특징 절.)
 
 ## 채택 (`pm import`)
 

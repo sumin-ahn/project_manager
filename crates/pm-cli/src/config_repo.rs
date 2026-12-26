@@ -13,13 +13,12 @@ use pm_core::areas_rules::{
     registered_repos, row_get, validate_protected_tokens, validate_repo_name, AreasCellError, DEFAULT_PROTECTED, PROTECTED_DEFAULT_LITERAL,
     SYMREF_BRANCH_PREFIX,
 };
-use pm_core::delegate_rounds::TICKET_COPY_POOL_IGNORE_RULE;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::git_hook_rules::{hook_status_lines, HookStatusLine};
 use pm_infra::areas_store::{append_row, areas_git_url, repo_protected as effective_protected, repo_protected_cell, set_cell, NewAreaRow};
 use pm_infra::record_push::{Place, Planned};
 use pm_infra::ctx::Ctx;
-use pm_infra::fs::{append_atomic, exclusive_file_lock, is_dir, is_file, read_text, FsError, DEFAULT_LOCK_MODE};
+use pm_infra::fs::FsError;
 use pm_infra::git::{called_process_error, GitOutput, CLONE_GIT_TIMEOUT};
 use pm_infra::install_files::{ensure_pool_dir_ignored, DestError};
 use pm_infra::git_hooks::{install_protected_hooks_reporting, protected_hook_dir, protected_hook_state, ProtectedHookState};
@@ -28,13 +27,10 @@ use pm_infra::paths::{bare_repo_path, display, repos_dir};
 use pm_infra::stores::areas_rows;
 use pm_infra::worktree_git::{bare_missing_branches, is_valid_bare, received, SlotGit};
 use pm_infra::worktree_pool::{fetch_origin_or_warn, FetchFallback};
-use pm_pycompat::pyfmt::{py_repr_str, py_rstrip, py_splitlines, py_strip};
+use pm_pycompat::pyfmt::{py_repr_str, py_rstrip, py_strip};
 use pm_pycompat::width::{display_width, pad_display};
 use std::path::Path;
 
-const TICKET_COPY_EXCLUDE_COMMENT: &str = "# pm delegate ticket copy run-dir (engine-owned)";
-/// git 이 쓰는 `*.lock` 과 겹치지 않는 제외 규칙 잠금 이름.
-const EXCLUDE_LOCK_NAME: &str = "pm-exclude.lock";
 const BARE_FETCH_REFSPEC: &str = "+refs/heads/*:refs/remotes/origin/*";
 /// `git ls-remote --exit-code <원본> HEAD` 가 일치 ref 없음(커밋 0개 원본)에 내는 종료 코드.
 const LS_REMOTE_NO_MATCHING_REF: i32 = 2;
@@ -147,33 +143,6 @@ fn ensure_bare_branch_tracking(ctx: &Ctx, bare: &Path) -> Result<(), PmError> {
         "✓ bare 기본 브랜치 origin tracking 설정: branch.{branch}.remote=origin + merge=refs/heads/{branch} (슬롯 @{{upstream}} 해소)."
     ));
     Ok(())
-}
-
-/// `_ensure_bare_ticket_copy_exclude(bare)` — bare `info/exclude` 에 사본 루트 규칙을 멱등 설치한다. bare 폴더가 없으면 Python 과
-/// 같은 경고와 거짓(상태). 잠금·읽기·덧붙이기의 OS 오류는 엔진 오류(설계 W6, Python 은 경고). 반환은 규칙이 설치된 상태인지.
-pub(crate) fn ensure_bare_ticket_copy_exclude(ctx: &Ctx, bare: &Path) -> Result<bool, PmError> {
-    let exclude = bare.join("info").join("exclude");
-    if !is_dir(bare).map_err(fs_error)? {
-        ctx.out.err_line(&format!(
-            "[경고] 사본 루트 ignore 규칙을 설치하지 못했다 — bare 부재: {}. 이 풀의 슬롯에서 위임 라운드 준비(`ticket prepare`)가 \
-             거부된다 — bare 복구 후 `{FACADE_PROG} repo add <repo>` 로 재설치하라 (멱등).",
-            display(bare)
-        ));
-        return Ok(false);
-    }
-    let wrote = exclusive_file_lock(&exclude.with_file_name(EXCLUDE_LOCK_NAME), DEFAULT_LOCK_MODE, || {
-        let existing = if is_file(&exclude).map_err(fs_error)? { read_text(&exclude).map_err(fs_error)? } else { String::new() };
-        if py_splitlines(&existing, false).iter().any(|line| py_strip(line) == TICKET_COPY_POOL_IGNORE_RULE) {
-            return Ok(false);
-        }
-        let lead = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
-        append_atomic(&exclude, &format!("{lead}{TICKET_COPY_EXCLUDE_COMMENT}\n{TICKET_COPY_POOL_IGNORE_RULE}\n")).map_err(fs_error)?;
-        Ok(true)
-    })?;
-    if wrote {
-        ctx.out.line(&format!("✓ 사본 루트 ignore 규칙 설치: {} (`{TICKET_COPY_POOL_IGNORE_RULE}`).", display(&exclude)));
-    }
-    Ok(true)
 }
 
 /// `_warn_missing_protected_branches` — bare 에 없는 보호 브랜치를 경고 한 줄로(거절 아님). bare 폴더가 없으면 빈 목록, bare 확인
@@ -389,7 +358,6 @@ pub(crate) fn repo_add(ctx: &Ctx, args: &RepoAddArgs) -> Result<Exit, PmError> {
     }
     set_bare_fetch_refspec(ctx, &bare)?;
     ensure_bare_branch_tracking(ctx, &bare)?;
-    ensure_bare_ticket_copy_exclude(ctx, &bare)?;
     let pool = repos_dir(&ctx.home);
     let pool_name = pool.file_name().expect("공용 저장소 폴더 이름").to_string_lossy().into_owned();
     match ensure_pool_dir_ignored(&ctx.home.root, &pool_name) {
@@ -859,8 +827,8 @@ mod tests {
     /// `test_fresh_clone_sets_refspec_and_fetches`, `test_refspec_config_precedes_fetch`, `test_set_bare_fetch_refspec_helper_success`,
     /// `test_fresh_clone_sets_default_branch_tracking`, `test_ensure_bare_branch_tracking_helper_success`,
     /// `test_real_clone_creates_origin_main_tracking_ref`, `test_real_clone_sets_default_branch_upstream_tracking`,
-    /// `test_bare_fetch_refspec_constant`(호출 줄의 값), `test_repo_add_installs_the_ticket_copy_exclude_idempotently`(첫 설치) — 출력, 등록 행 8칸,
-    /// bare 설정, 제외 규칙, `.repos/.gitignore`. git 호출 차례는 Python 측정과 같고(bare HEAD 읽기에 `-q`, 주소 앞 `--`) 끝에 보호 훅 연결
+    /// `test_bare_fetch_refspec_constant`(호출 줄의 값) — 출력, 등록 행 8칸,
+    /// bare 설정, `.repos/.gitignore`. git 호출 차례는 Python 측정과 같고(bare HEAD 읽기에 `-q`, 주소 앞 `--`) 끝에 보호 훅 연결
     /// 한 번(R7-06, `--git-dir` 로 묶음)이 있다. R7-06 옮김 `test_repo_add_installs_protected_hook`.
     #[test]
     fn new_registration_clones_configures_and_registers() {
@@ -870,13 +838,11 @@ mod tests {
         let (code, out, err) = outcome(&f.home, repo_add(&f.home.ctx(&git), &RepoAddArgs { git: Some(f.remote.clone()), ..add_args("code") }));
         assert_eq!((code.as_str(), err.as_str()), ("0", ""), "{out}");
         let bare = display(&f.bare("code"));
-        let exclude = display(&f.bare("code").join("info").join("exclude"));
         assert_eq!(
             out,
             format!(
                 "✓ .repos/code.git bare clone 완료.\n✓ bare fetch refspec 설정 + fetch origin — origin/* remote-tracking ref 채움.\n\
                  ✓ bare 기본 브랜치 origin tracking 설정: branch.main.remote=origin + merge=refs/heads/main (슬롯 @{{upstream}} 해소).\n\
-                 ✓ 사본 루트 ignore 규칙 설치: {exclude} (`/.project_manager/.local/`).\n\
                  ✓ areas.md 등록: code | git={} | owner=t@t | base=main | protected=(미지정 — main/master/develop 기본값) | area_owner=t@t (원격이 없어 커밋까지)\n\
                  ✓ 보호 브랜치 pre-push + pre-commit 훅 설치: code.\n",
                 f.remote
@@ -913,10 +879,6 @@ mod tests {
         );
         let row = f.areas().lines().find(|line| line.starts_with("| code |")).unwrap().to_string();
         assert_eq!(row, format!("| code |  | {remote} |  | t@t | main |  | t@t |  |  |  |"));
-        assert_eq!(
-            std::fs::read_to_string(f.bare("code").join("info/exclude")).unwrap().lines().rev().take(2).collect::<Vec<_>>(),
-            ["/.project_manager/.local/", "# pm delegate ticket copy run-dir (engine-owned)"]
-        );
         assert_eq!(f.home.read(".repos/.gitignore"), "*\n");
         let config = f.home.git(&f.bare("code"), &["config", "--list", "--local"]);
         assert!(config.contains("remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*\n") && config.contains("branch.main.merge=refs/heads/main\n"));
@@ -933,8 +895,8 @@ mod tests {
     /// `test_repo_add_valid_existing_bare_reused_not_fail`, `test_already_registered_bare_exists_still_corrects_refspec`,
     /// `test_already_registered_bare_exists_still_sets_branch_tracking`, `test_existing_bare_reuse_still_corrects_refspec`,
     /// `test_existing_bare_reuse_still_sets_branch_tracking`, `test_refspec_correction_idempotent_on_rerun`,
-    /// `test_branch_tracking_idempotent_on_rerun`, `test_repo_add_installs_the_ticket_copy_exclude_idempotently`(다시 실행) — 이미 등록·bare 있음은 주소를 풀지 않고(다른 `--git` 에도 경고 없음)
-    /// bare 설정만 다시 맞춘다. 제외 규칙 줄은 하나로 남는다. 보호 훅은 (재)설치한다(R7-06 옮김 `test_repo_add_already_registered_reinstalls_hook`).
+    /// `test_branch_tracking_idempotent_on_rerun` — 이미 등록·bare 있음은 주소를 풀지 않고(다른 `--git` 에도 경고 없음)
+    /// bare 설정만 다시 맞춘다. 보호 훅은 (재)설치한다(R7-06 옮김 `test_repo_add_already_registered_reinstalls_hook`).
     #[test]
     fn already_registered_with_bare_reconfigures_only() {
         let f = Fixture::new();
@@ -954,8 +916,6 @@ mod tests {
              보호목록을 바꾸려면: `pm config repo protected code \"main,rel\"`.\n"
         );
         assert_eq!(f.areas(), areas);
-        let exclude = std::fs::read_to_string(f.bare("code").join("info/exclude")).unwrap();
-        assert_eq!(exclude.matches("/.project_manager/.local/").count(), 1);
         // 등록 git 칸이 빈 옛 행도 bare 가 있으면 주소를 풀지 않는다.
         std::fs::write(f.home.path(AREAS), areas.replace(&format!("| {} |", f.remote), "|  |")).unwrap();
         assert_eq!(f.run(&add_args("code")).0, "0");
@@ -1140,38 +1100,6 @@ mod tests {
         let ((code, _, _), _) = run(base(&|git| fetch_fail(git).answer(&symref, || failed(128, "fatal: not a git repository"))));
         assert!(code.starts_with("[엔진 오류] 명령 실패: "), "W5 {code}");
         assert_eq!(home.read(AREAS).matches("| code |").count(), 1, "엔진 오류는 등록 앞에서 멈춘다(행은 fetch 경고 갈래의 하나뿐)");
-    }
-
-    /// 제외 규칙(설계 W6, `test_missing_bare_warns_and_keeps_repo_add_green`, `test_repo_add_creates_the_exclude_file_when_the_bare_has_none`):
-    /// `info` 가 없는 bare 에는 폴더와 파일을 만들어 쓰고, 이미 있는 규칙 줄은 다시 쓰지 않고, 끝 줄바꿈 없는 파일에는 줄바꿈 뒤에 쓴다. bare 폴더가 없으면 Python 과 같은
-    /// 경고와 거짓, `info` 자리가 파일이면 엔진 오류(Python 은 경고, 설계 D4). 다른 프로세스가 잠금을 쥔 동안은 기다린다
-    /// (`test_ticket_copy_exclude_append_holds_a_lock` 는 `config_repo_process`).
-    #[test]
-    fn ticket_copy_exclude_is_idempotent_and_os_errors_are_engine_errors() {
-        let home = TestHome::new();
-        let git = ScriptedGit::new();
-        let ctx = home.ctx(&git);
-        let bare = bare_repo_path(&home.home, "code");
-        assert!(!ensure_bare_ticket_copy_exclude(&ctx, &bare).unwrap());
-        assert!(home.take().1.starts_with("[경고] 사본 루트 ignore 규칙을 설치하지 못했다 — bare 부재: "));
-        assert!(!bare.exists(), "없는 bare 자리에 폴더를 만들지 않는다");
-        std::fs::create_dir_all(&bare).unwrap();
-        assert!(ensure_bare_ticket_copy_exclude(&ctx, &bare).unwrap());
-        assert_eq!(std::fs::read_to_string(bare.join("info/exclude")).unwrap(), "# pm delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n");
-        home.take();
-        std::fs::write(bare.join("info/exclude"), "*.o\n  /.project_manager/.local/  ").unwrap();
-        assert!(ensure_bare_ticket_copy_exclude(&ctx, &bare).unwrap());
-        assert_eq!(home.take(), (String::new(), String::new()));
-        std::fs::write(bare.join("info/exclude"), "*.o").unwrap();
-        assert!(ensure_bare_ticket_copy_exclude(&ctx, &bare).unwrap());
-        assert_eq!(
-            std::fs::read_to_string(bare.join("info/exclude")).unwrap(),
-            "*.o\n# pm delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n"
-        );
-        assert!(home.take().0.starts_with("✓ 사본 루트 ignore 규칙 설치: "));
-        std::fs::remove_dir_all(bare.join("info")).unwrap();
-        std::fs::write(bare.join("info"), "file in the way").unwrap();
-        assert!(matches!(ensure_bare_ticket_copy_exclude(&ctx, &bare), Err(PmError::Engine(_))));
     }
 
     /// `test_repo_add_protected_flag_lands_in_areas`, `test_repo_add_protected_normalizes_spacing`,

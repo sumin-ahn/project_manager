@@ -7,8 +7,7 @@
 
 use crate::env::Env;
 use crate::harness::watchdog::{
-    first_event_timeout_default, resolve_harness_profile, stall_retries_default, watchdog_execution_budget, HarnessProfile,
-    HARNESS_PROFILES,
+    resolve_harness_profile, HarnessProfile,
 };
 use crate::process::ChildEnv;
 use pm_core::delegate_errors::DelegateError;
@@ -212,32 +211,9 @@ pub fn harness_profile(home: &Home, harness: &str, conf: Option<&[(String, Strin
     Ok(resolve_harness_profile(harness, conf, None, Some(DELEGATE_IDLE_TIMEOUT_KEY), Some(DELEGATE_TIMEOUT_KEY))?)
 }
 
-/// `_harness_timeout_budget(home, harness, timeout)` — 하네스 한 번 실행+정리의 최악 예산(초, 버림). 첫 이벤트 감시를 선언한 하네스는
-/// 노브(재시도 수·첫 이벤트 창)를 읽어 재시도 창을 더한다. 프로필·노브를 읽지 못하면 오류다(D4).
-pub fn harness_timeout_budget(home: &Home, env: &Env, harness: &str, timeout: u64) -> Result<u64, EngineError> {
-    let profile = harness_profile(home, harness, None)?;
-    let (first_event, retries) = if profile.startup_watchdog {
-        (Some(first_event_timeout_default(env)?), stall_retries_default(env)?)
-    } else {
-        (None, 0)
-    };
-    // 유한한 양의 값들의 합이라 버림 변환만 한다(Python `int(float)`).
-    Ok(watchdog_execution_budget(timeout as f64, first_event, retries) as u64)
-}
-
-/// `max_declared_execution_path_budget(home)` — 선언 하네스 두 시도(primary + fallback)의 최악 합(초).
-pub fn max_declared_execution_path_budget(home: &Home, env: &Env) -> Result<u64, EngineError> {
-    let mut budgets = Vec::new();
-    for (harness, profile) in HARNESS_PROFILES {
-        budgets.push(harness_timeout_budget(home, env, harness, profile.wall_timeout as u64)?);
-    }
-    Ok(budgets.iter().flat_map(|primary| budgets.iter().map(move |fallback| primary + fallback)).max().unwrap_or(0))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::watchdog::{FIRST_EVENT_TIMEOUT_ENV, STALL_RETRIES_ENV};
 
     /// 자식 환경의 키 이름(정렬).
     fn env_names(env: &ChildEnv) -> Vec<String> {
@@ -456,46 +432,6 @@ mod tests {
         assert!(!ENV_ALLOWLIST_WINDOWS.iter().any(|key| ENV_ALLOWLIST_BASE.contains(key)));
     }
 
-    fn knobs(retries: &str, first: &str) -> Env {
-        env(&[(STALL_RETRIES_ENV, retries), (FIRST_EVENT_TIMEOUT_ENV, first)])
-    }
-
-    /// Python `test_harness_timeout_budget_counts_opencode_retry_windows` — 노브를 못 읽는 갈래는 D4.
-    #[test]
-    fn harness_timeout_budget_counts_opencode_retry_windows() {
-        let (_dir, home) = home();
-        let knobs = knobs("2", "90");
-        assert_eq!(harness_timeout_budget(&home, &knobs, "codex", 600).unwrap(), 610);
-        assert_eq!(harness_timeout_budget(&home, &knobs, "claude", 600).unwrap(), 610);
-        assert_eq!(harness_timeout_budget(&home, &knobs, "opencode", 600).unwrap(), 810);
-        assert_eq!(harness_timeout_budget(&home, &knobs, "opencode", 30).unwrap(), 40);
-    }
-
-    /// D4: 실행 예산 노브가 깨지면 안전 상한 식으로 대신하지 않고 오류다.
-    #[test]
-    fn budget_with_broken_knob_is_an_error() {
-        let (_dir, home) = home();
-        let broken = knobs("bogus", "90");
-        let error = harness_timeout_budget(&home, &broken, "opencode", 600).unwrap_err();
-        assert_eq!(error.kind, "HarnessContractError");
-        assert!(max_declared_execution_path_budget(&home, &broken).is_err());
-        // 첫 이벤트 감시를 선언하지 않은 하네스는 노브를 읽지 않는다.
-        assert_eq!(harness_timeout_budget(&home, &broken, "codex", 600).unwrap(), 610);
-    }
-
-    /// Python `test_max_declared_execution_path_budget_counts_both_attempts` 와 `test_declared_wall_backstops_stay_under_harness_bash_cap`
-    /// 의 엔진 값.
-    #[test]
-    fn max_declared_execution_path_budget_counts_both_attempts() {
-        let (_dir, home) = home();
-        let knobs = knobs("2", "90");
-        assert_eq!(max_declared_execution_path_budget(&home, &knobs).unwrap(), 2 * (14400 + 2 * 90 + 3 * 10));
-        assert_eq!(max_declared_execution_path_budget(&home, &Env::from_pairs::<&str, &str>([])).unwrap(), 29220);
-        let codex = harness_timeout_budget(&home, &knobs, "codex", 3600).unwrap();
-        let opencode = harness_timeout_budget(&home, &knobs, "opencode", 14400).unwrap();
-        assert_eq!(codex + opencode, 18220);
-    }
-
     /// Python `test_profile_table_covers_every_declared_harness` 의 모르는 하네스 단언과 `test_delegate_legacy_flat_conf_keys_still_honoured`.
     #[test]
     fn unknown_harness_profile_and_legacy_flat_keys() {
@@ -518,6 +454,5 @@ mod tests {
         std::fs::remove_file(&home.local_conf).unwrap();
         std::fs::create_dir(&home.local_conf).unwrap();
         assert!(harness_profile(&home, "codex", None).is_err());
-        assert!(harness_timeout_budget(&home, &Env::from_pairs::<&str, &str>([]), "codex", 600).is_err());
     }
 }

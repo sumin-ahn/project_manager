@@ -146,8 +146,7 @@ fn cluster_new_writes_record_branch_and_membership() {
     assert_eq!(record.get("spike"), Some(&s("raw/spikes/design.md")));
     assert_eq!(record.get("status"), Some(&s("open")));
     assert!(record.get("replans").is_none());
-    let budget = pm_core::cluster_rules::CLUSTER_BUDGET_DEFAULT.iter().map(|(name, count)| (s(name), Value::Int(*count))).collect();
-    assert_eq!(record.get("budget"), Some(&Value::Map(budget)));
+    assert!(record.get("budget").is_none());
     assert!(branch_exists(&home, &slot, "task/cluster"));
     assert_eq!(home.git(&slot, &["rev-parse", "task/cluster"]), home.git(&slot, &["rev-parse", "main"]));
     assert_eq!(home.git(&slot, &["config", "--get", "branch.task/cluster.pm-parent"]).trim(), "main");
@@ -381,16 +380,12 @@ fn cluster_show_renders_the_declared_values() {
     ok(&home.pm(&["cluster", "new", "view", "--tickets", &tid, "--spike", "raw/spikes/x.md", "--task", TASK]));
     let run = home.pm(&["cluster", "show", "view"]);
     ok(&run);
-    let budget: Vec<String> =
-        pm_core::cluster_rules::CLUSTER_BUDGET_DEFAULT.iter().map(|(name, count)| format!("{name}={count}")).collect();
     assert_eq!(
         body_of(&run),
         format!(
-            "-- C-view (open · 멤버 1) --\n  base_branch: main\n  branch: task/view\n  spike: raw/spikes/x.md\n  budget: {}\n  {tid}  open  조회 멤버\n",
-            budget.join(" · ")
+            "-- C-view (open · 멤버 1) --\n  base_branch: main\n  branch: task/view\n  spike: raw/spikes/x.md\n  {tid}  open  조회 멤버\n"
         )
     );
-    assert!(run.out.contains("architect=1") && run.out.contains("fix=1"));
 }
 
 #[test]
@@ -426,19 +421,19 @@ fn cluster_show_marks_absent_members() {
     assert!(run.out.ends_with(&format!("  {tid}  (부재)\n")), "{run:?}");
 }
 
-/// D11 — `budget` 이 매핑이 아니면 묶음 기록 형식 오류다.
+/// 1.x 가 적은 `budget` 은 읽지 않는다. 고쳐 쓸 때 모르는 칸을 그대로 두는 것은 `board_cmd_parity` 의 묶음 기록 줄이 본다.
 #[test]
-fn show_rejects_a_non_mapping_budget() {
+fn an_old_budget_is_not_read() {
     let (home, _slot) = env("cl-show-budget");
-    let tid = issue(&home, "예산 손상");
+    let tid = issue(&home, "옛 예산");
     ok(&home.pm(&["cluster", "new", "budget", "--tickets", &tid, "--task", TASK]));
     let path = record_path(&home, "C-budget");
     let (mut fm, body) = load(&path);
     common::set(&mut fm, "budget", seq(&["architect"]));
     common::dump(&path, &fm, &body);
     let run = home.pm(&["cluster", "show", "budget"]);
-    code(&run, 1);
-    assert_eq!(run.err, format!("[엔진 오류] 묶음 기록: 묶음 기록 형식 오류: {}: budget 이 매핑이 아니다\n", path.display()));
+    ok(&run);
+    assert!(run.out.contains("C-budget (open · 멤버 1)") && !run.out.contains("architect"), "{run:?}");
 }
 
 #[test]

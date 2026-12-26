@@ -39,8 +39,6 @@ const REPEATED_UNRESOLVED_LIMIT: usize = 2;
 
 /// 위임 라운드 없이 PM 이 직접 편집하는 티켓 등급 — 리뷰 라운드가 없으면 종결이 리뷰를 요구하지 않는다.
 pub const PM_DIRECT_TIER: &str = "pm-direct";
-/// 이어 시키는 단계를 같은 순번에 다시 여는 준비 인자 — 값은 그 라운드의 순번이다.
-pub const PREPARE_REOPEN_ORDINAL_FLAG: &str = "--reopen-ordinal";
 /// 설계 라운드의 역할.
 const ARCHITECT_ROLE: &str = "architect";
 /// 명세 머리말의 등급 키.
@@ -1446,11 +1444,11 @@ mod tests {
         assert_eq!(next_review_finding_id("", "developer", &[]).unwrap_err().message, "review 채널이 아닌 역할: developer");
     }
 
-    /// `test_declarations_count_only_the_surface_rounds`(표 9-4, 옛 상수 대신 `pm_review_refused_line`) — 선언 집합은 거부 표시
+    /// `test_declarations_count_only_the_surface_rounds`(표 9-4) — 선언 집합은 거부 표시
     /// 라운드·산문 인용을 세지 않고, 다음 ID 는 산문 인용까지 넓게 본다.
     #[test]
     fn rvrules_declarations_count_only_the_surface_rounds() {
-        let refused_line = crate::review_contract::pm_review_refused_line(ADDITIONAL_REVIEWER_ROLE);
+        let refused_line = "<!-- pm-review-refused role=additional-reviewer -->";
         let rounds = [
             round(ADDITIONAL_REVIEWER_ROLE, 1, &external_round_text("", &["X-001"])),
             round(ADDITIONAL_REVIEWER_ROLE, 2, &external_round_text(&format!("{refused_line}\n\n"), &["X-002"])),

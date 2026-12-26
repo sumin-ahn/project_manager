@@ -11,13 +11,11 @@ use pm_core::regression_rules::{short, verdict_text, TestRow, Verdict};
 use pm_core::release_flow_rules::LiveState;
 use pm_core::session_rules::{parse_session_name, SessionRole};
 use pm_infra::clock::now_local;
-use pm_infra::completion_check::{sync_release_must_fix_marker, MarkerSyncError};
 use pm_infra::ctx::Ctx;
 use pm_infra::git::git_head_at;
-use pm_infra::paths::test_records_file;
 use pm_infra::regression::{changed_since, judged, platform_test_commands_at, run_platform_cell, start_line, NoSubject, Subject};
 use pm_infra::regression_store::{add_row, read_rows};
-use pm_infra::release::{live_state, live_test_command, must_fix_block_guidance, release_rounds_records, LIVE_TEST_COMMAND_UNSET};
+use pm_infra::release::{live_state, live_test_command, LIVE_TEST_COMMAND_UNSET};
 use pm_infra::session_board::records_of;
 use pm_infra::session_store::{caller, sessions_in_env};
 use pm_infra::verification::run;
@@ -28,26 +26,6 @@ pub(crate) fn cmd_live_test(ctx: &Ctx, args: &LiveTestArgs) -> Result<Exit, PmEr
     match args.action {
         LiveTestAction::Record => record(ctx, args),
         LiveTestAction::Check => check(ctx, args),
-    }
-}
-
-/// 남은 must-fix 표식을 지금에 맞춘다. 남은 것이 있거나 표식을 쓰지 못하면 안내하고 거짓이다. 판정하지 못한 것은 엔진 오류다.
-fn no_must_fix_left(ctx: &Ctx) -> Result<bool, PmError> {
-    let records = test_records_file(&ctx.home);
-    match sync_release_must_fix_marker(ctx, &records) {
-        Ok(problems) if problems.is_empty() => Ok(true),
-        Ok(problems) => {
-            ctx.out.err_line(&must_fix_block_guidance(&problems, &release_rounds_records(&records)));
-            Ok(false)
-        }
-        Err(MarkerSyncError::Judgment(error)) => Err(error.into()),
-        Err(MarkerSyncError::Marker(error)) => {
-            ctx.out.err_line(&format!(
-                "live-test: fail — 남은 must-fix 표시를 원자 갱신할 수 없어 차단 ({}: {}). 기록 파일/`.local` 권한을 복구한 뒤 다시 실행하세요.",
-                error.kind, error.detail
-            ));
-            Ok(false)
-        }
     }
 }
 
@@ -94,9 +72,6 @@ fn record(ctx: &Ctx, args: &LiveTestArgs) -> Result<Exit, PmError> {
         Err(NoSubject::Refused(reason)) => return Err(stop(reason)),
         Err(NoSubject::NotATarget) => return Err(stop("시험할 폴더를 정하지 못했다. PM 홈에 등록한 코드가 없다. `--task <task>` 나 `--cwd <폴더>` 를 준다")),
     };
-    if !no_must_fix_left(ctx)? {
-        return Ok(Exit::Rejected);
-    }
     if !subject.dirty.is_empty() {
         return Err(stop(format!("커밋하지 않은 변경이 있다: {}. 커밋하거나 되돌린 뒤 다시 부른다", subject.dirty.join(", "))));
     }
@@ -165,9 +140,6 @@ fn check(ctx: &Ctx, args: &LiveTestArgs) -> Result<Exit, PmError> {
             git_head_at(ctx.git, &tree).map_err(EngineError::from)?
         }
     };
-    if !no_must_fix_left(ctx)? {
-        return Ok(Exit::Rejected);
-    }
     let missing = match live_state(ctx, &rev)? {
         LiveState::NotUsed => {
             ctx.out.err_line(LIVE_TEST_COMMAND_UNSET);

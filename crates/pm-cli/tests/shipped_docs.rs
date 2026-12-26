@@ -814,7 +814,7 @@ const TESTING_DOCS: &[&str] = &[
     "templates/agy/.project_manager/wiki/testing.md",
 ];
 
-const TRANSPORT_RULE: &str = "설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다.";
+const ASSIGN_RULE: &str = "설계·구현·리뷰·조사는 `pm session assign` 으로 역할 세션에 맡긴다.";
 
 const WORDING: &[Row] = &[
     Row {
@@ -827,12 +827,6 @@ const WORDING: &[Row] = &[
         has: &["judgment-only", "pm board regression"],
         lacks: &[],
         from: &["test_wiki_readme_truth_model.py::test_readme_status_is_judgment_only"],
-    },
-    Row {
-        files: &["README.md"],
-        has: &["부르면 도는 역할", "채널을 켜고 끄는 스위치도, 이 역할만의 별도 승인 기준도 없다", "`reviewer_cmd` 통짜 커맨드는 더 이상 읽히지 않는다", "additional_reviewer.harness=codex", "additional_reviewer.model=gpt-5.6-sol", "additional_reviewer.reasoning=max"],
-        lacks: &["additional_reviewer.enabled"],
-        from: &["test_additional_reviewer_onboarding.py::test_readme_documents_the_role_without_a_channel_switch"],
     },
     Row {
         files: &["templates/codex/.codex/rules/default.rules"],
@@ -896,7 +890,7 @@ const WORDING: &[Row] = &[
             "templates/opencode/README.md",
             "templates/codex/README.md",
         ],
-        has: &[TRANSPORT_RULE],
+        has: &[ASSIGN_RULE],
         lacks: &["하네스와 무관하게 엔진이 실행", "리뷰만 엔진", "리뷰는 준비 대상이 아니다", "cluster wait", "--background"],
         from: &["test_delegate_transport_rule.py::test_surface_states_the_transport_rule", "test_delegate_transport_rule.py::test_surface_has_no_engine_only_review_rule"],
     },

@@ -87,19 +87,6 @@ impl fmt::Display for HarnessSelectionError {
     }
 }
 
-/// `adapter_directories()` — 어댑터 폴더를 등록 순서로, 겹침은 처음 것만.
-pub fn adapter_directories() -> Vec<&'static str> {
-    let mut directories: Vec<&'static str> = Vec::new();
-    for (_, adapter_dirs, _) in ADD_HARNESS_ADAPTER {
-        for directory in adapter_dirs {
-            if !directories.contains(directory) {
-                directories.push(directory);
-            }
-        }
-    }
-    directories
-}
-
 /// `parse_harness_selection(value)` — 쉼표로 나눠 앞뒤 공백을 떼고, `all` 은 등록 표 전부로 펼쳐 등록 표 차례의 겹치지 않는
 /// 하네스 목록을 낸다(입력 차례는 결과에 영향이 없다). 빈 항목이나 모르는 이름은 거절이다.
 pub fn parse_harness_selection(value: &str) -> Result<Vec<&'static str>, HarnessSelectionError> {
@@ -259,11 +246,6 @@ mod tests {
         let dirty = parse_status_dirty("R  new.md\0old.md\0 M a.txt\0?? b/\0\0");
         assert_eq!(dirty, ["a.txt", "b/", "new.md"].map(String::from).into());
         assert!(parse_status_dirty("").is_empty());
-    }
-
-    #[test]
-    fn adapter_directories_keep_registry_order_without_duplicates() {
-        assert_eq!(adapter_directories(), [".claude", ".opencode", ".codex", ".agents/skills", ".agents/hooks.json"]);
     }
 
     /// `all` 은 입력 차례와 무관하게 등록 표 차례로 펼친다(Python `test_all_is_derived_from_registry_and_auto_includes_fourth_harness`

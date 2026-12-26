@@ -5,8 +5,7 @@
 //! 한도가 시작된다. 가짜는 맨 앞의 느린 기동 줄로 늘 늦게 뜬다 — 표지를 기다리지 않는 시계로 되돌리면 그 시험이 매번 실패한다.
 //! 표지가 `READY_WAIT` 안에 생기지 않으면 시계가 흘러 시험이 끝나지 않는 대신 실패한다(`assert_marked`).
 
-use pm_infra::harness::delegate_run::LauncherFactory;
-use pm_infra::process::{LaunchError, Launcher, MonotonicClock, SpawnSpec, WatchedProcess};
+use pm_infra::process::{LaunchError, Launcher, MonotonicClock, WatchedProcess};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -115,22 +114,4 @@ impl Launcher for CountingLauncher<'_> {
 /// `inner` 를 띄울 때마다 `clock` 의 띄운 수를 늘리게 감싼다.
 pub fn counting<'a>(clock: &ReadyClock, inner: Box<dyn Launcher + 'a>) -> Box<dyn Launcher + 'a> {
     Box::new(CountingLauncher { inner, launches: Arc::clone(&clock.launches) })
-}
-
-/// 제품 실행기 공장을 감싸 띄울 때마다 센다(위임·리뷰 실행).
-pub struct CountingFactory<'a> {
-    inner: &'a dyn LauncherFactory,
-    launches: Arc<AtomicUsize>,
-}
-
-impl<'a> CountingFactory<'a> {
-    pub fn new(clock: &ReadyClock, inner: &'a dyn LauncherFactory) -> CountingFactory<'a> {
-        CountingFactory { inner, launches: Arc::clone(&clock.launches) }
-    }
-}
-
-impl LauncherFactory for CountingFactory<'_> {
-    fn launcher(&self, spec: SpawnSpec) -> Box<dyn Launcher + '_> {
-        Box::new(CountingLauncher { inner: self.inner.launcher(spec), launches: Arc::clone(&self.launches) })
-    }
 }

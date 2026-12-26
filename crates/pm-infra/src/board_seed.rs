@@ -27,7 +27,7 @@ use std::time::Duration;
 pub const BOARD_SUBMODULE_PATH: &str = ".project_manager/board";
 /// 원격 받기·submodule 더하기의 시간 제한(Python `_BOARD_SETUP_GIT_TIMEOUT_SECONDS`).
 pub const BOARD_SETUP_GIT_TIMEOUT: Duration = Duration::from_secs(600);
-/// 대상 안 임시 자리 폴더(`raw_output.temp_root` 와 같은 자리).
+/// 대상 안 임시 자리 폴더.
 const TEMP_DIR_REL: &str = ".project_manager/.local/tmp";
 const SEED_PREFIX: &str = "pm_board_seed_";
 const SEED_RANDOM_BYTES: usize = 4;

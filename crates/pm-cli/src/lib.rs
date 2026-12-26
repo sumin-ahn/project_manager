@@ -5,7 +5,6 @@
 //! 먼저이고 git 실행기는 홈을 찾은 뒤 만든다. 실행 파일(`main.rs`)과 시험이 함께 부르는 진입은 `main_with` 하나다. 둘이 다른 것은
 //! 시계와 git 실행기 감싸기뿐이다.
 
-pub mod additional_reviewer;
 pub mod adr;
 mod auto_sync;
 pub mod bootstrap;
@@ -41,13 +40,7 @@ mod config_status;
 mod config_tasks;
 mod config_upstream;
 mod config_verify;
-mod delegate;
 mod desktop;
-pub mod delegate_cli;
-mod delegate_raw;
-mod delegate_sub;
-pub mod delegate_sub_cli;
-mod delegate_ticket;
 mod dispatch;
 pub mod cluster_close;
 mod handoff;
@@ -212,12 +205,10 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         PmCommand::Bootstrap(args) => return bootstrap::run(&ctx, &args),
         PmCommand::Handoff(args) => return handoff::run_handoff_cmd(&ctx, &args),
         PmCommand::Hook(command) => return hook_git::cmd_hook(&ctx, &command),
-        PmCommand::Delegate(command) => return delegate::run_delegate(&ctx, &command),
         PmCommand::Log(command) => return log::run_log(&ctx, &command),
         PmCommand::Adr(command) => return adr::run_adr(&ctx, &command),
         PmCommand::Spike(command) => return spike::run_spike(&ctx, &command),
         PmCommand::Domain(command) => return domain::run_domain(&ctx, &command),
-        PmCommand::AdditionalReviewer(args) => return additional_reviewer::cmd_additional_reviewer(&ctx, &args),
         PmCommand::Session(command) => return session_cmd::run(&ctx, &command),
         PmCommand::Release(command) => return release_cmd::run(&ctx, &command),
         PmCommand::Finish(args) => return ticket_finish::run_finish(&ctx, &args),

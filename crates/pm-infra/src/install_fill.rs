@@ -330,8 +330,8 @@ pub fn classify_fill_run(harness: &str, run: Result<Completed, WatchdogError>) -
     let error = match run {
         Ok(done) if done.returncode == 0 => {
             let reply = match harness {
-                "codex" => parse_codex_json(&done.stdout).1,
-                "opencode" => parse_opencode_json(&done.stdout).1,
+                "codex" => parse_codex_json(&done.stdout),
+                "opencode" => parse_opencode_json(&done.stdout),
                 "agy" => turn_reply(&done.stdout),
                 _ => Some(done.stdout.clone()),
             };

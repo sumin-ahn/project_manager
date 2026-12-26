@@ -18,7 +18,6 @@ mod slot_home;
 // 시험 파일.
 mod add_harness_process;
 mod agy_home;
-mod additional_reviewer;
 mod adr_cli;
 mod apply_process;
 mod board_claim;
@@ -64,9 +63,6 @@ mod config_status_process;
 mod config_task_process;
 mod config_upstream;
 mod default_view;
-mod delegate_interrupt;
-mod delegate_run;
-mod delegate_sub;
 mod desktop;
 mod domain_cli;
 mod engine_dist;

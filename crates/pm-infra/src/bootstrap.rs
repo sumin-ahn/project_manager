@@ -8,7 +8,7 @@
 
 use crate::bootstrap_collect::{
     collect_board_git, collect_freshness, collect_git, collect_user_continuity, collect_verify, error_text,
-    handover_delegate_runs, handover_last_log, handover_slots, read_optional_text, receive_records, slot_op_error, verify_precheck, VerifyStop,
+    handover_last_log, handover_slots, read_optional_text, receive_records, slot_op_error, verify_precheck, VerifyStop,
 };
 use crate::bootstrap_slots::{slot_fault, slot_row};
 use crate::clock::kst_minute_text;
@@ -238,10 +238,8 @@ fn slot_faults(ctx: &Ctx, task: &str, slots: &[(Lease, Option<PathBuf>)]) -> Res
 fn handover_materials(ctx: &Ctx, task: &str, slots: &[(Lease, Option<PathBuf>)], board: &BoardFn) -> Result<Handover, PmError> {
     let listed = checked_list(&board(ctx, BoardRead::List { status: Some(STATUS_CLAIMED), task })?)?;
     let claimed = parse_claimed_tickets(&listed).into_iter().map(str::to_string).collect();
-    let slot_names: Vec<&str> = slots.iter().map(|(lease, _)| lease.slot.as_str()).collect();
     Ok(Handover {
         claimed,
-        delegate_runs: handover_delegate_runs(ctx, &slot_names)?,
         last_log: handover_last_log(ctx)?,
         slots: handover_slots(ctx, slots)?,
     })

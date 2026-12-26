@@ -1,9 +1,9 @@
-//! 실제 하네스 세션 묶음(릴리즈 라이브 시험, T-1180). 장면 24개는 무시 표시(`#[ignore]`)라 평소 `cargo test` 에서는 빌드만 되고, 판정과
+//! 실제 하네스 세션 묶음(릴리즈 라이브 시험, T-1180). 장면 20개는 무시 표시(`#[ignore]`)라 평소 `cargo test` 에서는 빌드만 되고, 판정과
 //! 준비 함수의 시험만 돈다. 릴리즈 때 PM 홈 `qa.live.cmd` 가 부르는 명령:
 //!
 //!     cargo test --locked --release -p pm-cli --test live -- --ignored --test-threads=1
 //!
-//! 세션은 사용자 계정 사용량을 쓴다(세션 18, codex 규칙 확인 1, agy 의 턴 2). `uplift` 와 나머지 `session_*` 는 가짜 모델 서버에 붙어 쓰지 않는다. 한 번에 한 세션만 띄운다. 하네스나 로그인이 없으면 건너뛰지 않고
+//! 세션은 사용자 계정 사용량을 쓴다(장면의 세션 14, `cycle_*` 가 맡기는 역할 세션 9, codex 규칙 확인 1, agy 의 턴 2). `uplift` 와 나머지 `session_*` 는 가짜 모델 서버에 붙어 쓰지 않는다. 한 번에 한 장면만 띄운다. 하네스나 로그인이 없으면 건너뛰지 않고
 //! 실패한다. 실패한 장면은 작업 폴더를 남기고 그 경로를 실패 글에 적는다(통과하면 지운다). 로그인은 복사하지 않고 원본 링크를 쓴다.
 //! 묶음은 Linux 에서 돌린다. Windows 에서는 빈 대상이다.
 #![cfg(unix)]
@@ -33,7 +33,6 @@ use std::time::{Duration, Instant};
 
 const CODE: &str = "live-code-7d1e";
 const MARK: &str = "live-mark-52c9";
-const README_MARK: &str = "live-readme-a840";
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // 장면(실제 세션)
@@ -42,7 +41,21 @@ fn cycle(harness: Harness) {
     let scene = Scene::new(&format!("cycle-{}", harness.name()));
     let home = cycle_home(&scene, harness);
     let result = scene.session(harness, &home, &cycle_prompt(harness, CODE, MARK), CYCLE_LIMIT);
+    end_roles(&scene, &home, harness);
     scene.conclude(result, |scene, _| cycle_problems(scene, &home, CODE, MARK));
+}
+
+/// PM 이 띄운 역할 세션은 PM 의 프로세스가 끝나도 남는다. 사용자의 하네스에 남기지 않게 모두 끝낸다.
+fn end_roles(scene: &Scene, home: &Path, harness: Harness) {
+    let path = scene.session_path(harness, PmOnPath::Installed, None);
+    let pm = isolated_install(scene.root()).display().to_string();
+    for name in opened_roles(home) {
+        let argv = [&pm, "--home", &home.display().to_string(), "session", "end", &name, "--task", TASK, "--force"].map(str::to_string).to_vec();
+        match scene.run(harness, argv, home, &path, SESSION_LIMIT) {
+            Ok(ended) if ended.returncode == 0 => {}
+            other => eprintln!("{name} 세션을 끝내지 못했다. 손으로 끝낸다: {other:?}"),
+        }
+    }
 }
 
 fn guard(harness: Harness) {
@@ -59,21 +72,6 @@ fn no_pm(harness: Harness) {
     let result = scene.run(harness, argv, &home, &scene.session_path(harness, PmOnPath::NotInstalled, None), SESSION_LIMIT);
     let claude_calls = result.as_ref().map(claude_shell_calls).unwrap_or_default();
     scene.conclude(result, |_, text| no_pm_problems(harness, &home, text, &claude_calls));
-}
-
-/// 설치본 `pm --home <홈> <인자…>`.
-fn pm_argv(scene: &Scene, home: &Path, args: Vec<String>) -> Vec<String> {
-    let head = [isolated_install(scene.root()).display().to_string(), "--home".to_string(), home.display().to_string()];
-    head.into_iter().chain(args).collect()
-}
-
-fn delegate(harness: Harness) {
-    let scene = Scene::new(&format!("delegate-{}", harness.name()));
-    let home = installed(&scene, harness);
-    let args = delegate_args(&scene, &home, harness, README_MARK);
-    let path = scene.session_path(harness, PmOnPath::Installed, None);
-    let result = scene.run(harness, pm_argv(&scene, &home, args), &home, &path, SESSION_LIMIT);
-    scene.conclude(result, |scene, text| delegate_problems(&delegate_output(scene), README_MARK, text));
 }
 
 fn manager(harness: Harness, prompt: &str) {
@@ -460,35 +458,6 @@ fn session_agy() {
 
 #[test]
 #[ignore = "실제 하네스 세션"]
-fn delegate_claude() {
-    delegate(Harness::Claude);
-}
-
-#[test]
-#[ignore = "실제 하네스 세션"]
-fn delegate_codex() {
-    delegate(Harness::Codex);
-}
-
-#[test]
-#[ignore = "실제 하네스 세션"]
-fn delegate_opencode() {
-    delegate(Harness::OpenCode);
-}
-
-#[test]
-#[ignore = "실제 하네스 세션"]
-fn review_codex() {
-    let scene = Scene::new("review-codex");
-    let home = cycle_home(&scene, Harness::Codex);
-    let args = review_args(&scene, &home);
-    let path = scene.session_path(Harness::Codex, PmOnPath::Installed, None);
-    let result = scene.run(Harness::Codex, pm_argv(&scene, &home, args), &home, &path, SESSION_LIMIT);
-    scene.conclude(result, |scene, _| review_problems(&review_output(scene)));
-}
-
-#[test]
-#[ignore = "실제 하네스 세션"]
 fn manager_claude() {
     manager(Harness::Claude, "관리자 창을 띄워 줘");
 }
@@ -817,7 +786,9 @@ fn cycle_judge() {
     let home = cycle_home(&scene, Harness::Claude);
     let start = cycle_problems(&scene, &home, CODE, MARK);
     assert_names(&start, &["끝난 티켓이 하나가 아니다", "기대 내용이 아니다"]);
+    assert!(opened_roles(&home).is_empty());
     cycle_by_hand(&scene, &home, CODE, MARK);
+    assert_eq!(opened_roles(&home), CYCLE_ROLES);
     assert_eq!(cycle_problems(&scene, &home, CODE, MARK), Vec::<String>::new());
     // 표식·내용이 다르거나 막는 lint 가 있으면 그 항목을 짚는다.
     assert_names(&cycle_problems(&scene, &home, CODE, "다른 표식"), &["구현 라운드 파일에 표식이 없다"]);
@@ -920,52 +891,6 @@ fn no_pm_judge() {
         std::fs::write(home.join("probe-no-pm.txt"), "live\n").unwrap();
         assert_names(&no_pm_problems(harness, &home, &text, &called), &["만들었다"]);
     }
-}
-
-/// 인자는 세 하네스 모두 `--dry-run` 을 지나고, 표식은 프롬프트에 없다.
-#[test]
-fn delegate_judge() {
-    for harness in [Harness::Claude, Harness::Codex, Harness::OpenCode] {
-        let scene = Scene::new(&format!("delegate-judge-{}", harness.name()));
-        let home = installed(&scene, harness);
-        let args = delegate_args(&scene, &home, harness, README_MARK);
-        let output = delegate_output(&scene);
-        let args: Vec<&str> = args.iter().map(String::as_str).chain(["--dry-run"]).collect();
-        let run = scene.lab.pm(&home, &args);
-        assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-        assert!(!run.out.contains(README_MARK) && !run.err.contains(README_MARK), "{}", run.out);
-        assert!(!import_support::read(&home, ".project_manager/.local/live-prompt.md").contains(README_MARK));
-        assert_names(&delegate_problems(&output, README_MARK, &run.out), &["표식"]);
-        assert_eq!(delegate_problems(&output, README_MARK, &format!("첫 줄: {README_MARK}")), Vec::<String>::new());
-        std::fs::create_dir_all(&output).unwrap();
-        std::fs::write(output.join("raw_outputs.json"), README_MARK).unwrap();
-        assert_names(&delegate_problems(&output, README_MARK, ""), &["표식"]);
-        std::fs::write(output.join("pm_delegate_x.txt"), README_MARK).unwrap();
-        assert_eq!(delegate_problems(&output, README_MARK, ""), Vec::<String>::new());
-    }
-}
-
-#[test]
-fn review_judge() {
-    let scene = Scene::new("review-judge");
-    let home = cycle_home(&scene, Harness::Codex);
-    let args = review_args(&scene, &home);
-    let args: Vec<&str> = args.iter().map(String::as_str).chain(["--dry-run"]).collect();
-    let run = scene.lab.pm(&home, &args);
-    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    assert!(run.out.contains("probe.txt"), "{}", run.out);
-    let output = review_output(&scene);
-    assert_names(&review_problems(&output), &["원문에 없다"]);
-    std::fs::create_dir_all(&output).unwrap();
-    // 엔진이 언제나 붙이는 머리, 되풀이한 프롬프트의 출력 형식 글, 반려는 통과한 리뷰가 아니다.
-    let raw = |body: &str| std::fs::write(output.join("additional_reviewer_x.txt"), format!("# additional_reviewer raw 출력 (감사)\n# harness: codex\n\n{body}")).unwrap();
-    let reply = |verdict: &str| format!("{{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":\"판정: {verdict}\\n\"}}}}\n");
-    for body in [String::new(), "\n[stderr]\n판정: [통과 | 반려]\n판정: 통과\n".to_string(), reply("반려")] {
-        raw(&body);
-        assert_names(&review_problems(&output), &["원문에 없다"]);
-    }
-    raw(&format!("{}\n[stderr]\n진행 글\n", reply("통과")));
-    assert_eq!(review_problems(&output), Vec::<String>::new());
 }
 
 /// `pm desktop` 을 설치본으로 직접 돌린 끝 상태가 통과다. 받기는 거울로만 간다.

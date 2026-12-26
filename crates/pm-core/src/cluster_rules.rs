@@ -23,10 +23,8 @@ const CLUSTER_NAME_DOT_SUFFIX: &str = ".";
 
 /// `CLUSTER_STATUS_OPEN`.
 pub const CLUSTER_STATUS_OPEN: &str = "open";
-/// `CLUSTER_BUDGET_DEFAULT` — 고정 단계별 1회 예산(키 순서 그대로).
-pub const CLUSTER_BUDGET_DEFAULT: [(&str, i64); 4] = [("architect", 1), ("developer_per_ticket", 1), ("code-reviewer", 1), ("fix", 1)];
 /// `CLUSTER_RECORD_KEYS` — 묶음 기록 머리말의 키 선언 순서.
-pub const CLUSTER_RECORD_KEYS: [&str; 7] = ["id", "tickets", "base_branch", "branch", "spike", "budget", "status"];
+pub const CLUSTER_RECORD_KEYS: [&str; 6] = ["id", "tickets", "base_branch", "branch", "spike", "status"];
 
 /// `cluster_id_for_name` — 사람이 준 이름 → 묶음 기록 id. 접두를 이미 쓴 입력은 그대로.
 pub fn cluster_id_for_name(name: &str) -> String {
@@ -116,14 +114,12 @@ fn optional(value: Option<&str>) -> Value {
 /// `_new_cluster_fm(cluster, tickets, base_branch=, branch=, spike=)` — 새 묶음 기록 머리말.
 pub fn new_cluster_fm(cluster: &str, tickets: &[String], base_branch: Option<&str>, branch: Option<&str>, spike: Option<&str>) -> Value {
     let key = |name: &str| Value::Str(name.to_string());
-    let budget = CLUSTER_BUDGET_DEFAULT.iter().map(|(name, count)| (key(name), Value::Int(*count))).collect();
     Value::Map(vec![
         (key("id"), Value::Str(cluster_id_for_name(cluster))),
         (key("tickets"), Value::Seq(tickets.iter().map(|tid| Value::Str(tid.clone())).collect())),
         (key("base_branch"), optional(base_branch)),
         (key("branch"), optional(branch)),
         (key("spike"), optional(spike)),
-        (key("budget"), Value::Map(budget)),
         (key("status"), Value::Str(CLUSTER_STATUS_OPEN.to_string())),
     ])
 }

@@ -281,42 +281,6 @@ pub fn repo_slot_state_counts(rows: &LeaseRows, repo: &str) -> Option<BTreeMap<S
     })
 }
 
-// ── 대여 기록의 작업 트리 후보 (R4-03, Python `_registered_worktrees`) ────────────────
-
-/// `_registered_worktrees(pm_home)` — 대여 기록 행의 슬롯 가운데 폴더와 `.git` 이 있는 것(링크를 푼 경로, 차례대로·중복 없음).
-/// 대여 기록이 없으면 빈 목록, 읽기·형식 실패는 `TargetRepoResolutionError`(Python 글 셋)다. 폴더가 없는 슬롯은 뺀다. 폴더는
-/// 있는데 `.git` 이 없는 슬롯은 조용히 빼지 않고 엔진 오류다(R3-04 `slot_worktree` 의 글, 그 폴더에서 git 을 부르지 않는다).
-pub fn registered_worktrees(pm_home: &Path) -> Result<Vec<std::path::PathBuf>, crate::paths::PathError> {
-    use crate::paths::{PathError, TargetRepoResolutionError};
-    let records = pm_home.join(".project_manager").join(".local").join("worktree-leases.json");
-    let shown = display(&records);
-    let refused = |text: String| PathError::TargetRepo(TargetRepoResolutionError(text));
-    let text = match read_text(&records) {
-        Ok(text) => text,
-        Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(Vec::new()),
-        Err(error) => return Err(refused(format!("슬롯 대여 기록 파일 읽기 실패: {shown} ({error})"))),
-    };
-    let data = loads(&text).map_err(|error| refused(format!("슬롯 대여 기록 파일 읽기 실패: {shown} ({})", error.message)))?;
-    let Some(JValue::Arr(rows)) = data.get("leases") else {
-        return Err(refused(format!("슬롯 대여 기록 파일 형식 오류: {shown}")));
-    };
-    let mut found = std::collections::BTreeSet::new();
-    for (index, row) in rows.iter().enumerate() {
-        let Some(JValue::Str(slot)) = row.get("slot") else {
-            return Err(refused(format!("슬롯 대여 기록 파일 leases[{index}] 형식 오류: {shown}")));
-        };
-        let candidate = crate::paths::resolve_from_process(&pm_home.join(slot))?;
-        if !crate::fs::is_dir(&candidate).map_err(EngineError::from)? {
-            continue;
-        }
-        if !crate::board_git::path_exists(&candidate.join(crate::repo_coordinates::SLOT_GIT_MARKER)).map_err(EngineError::from)? {
-            return Err(EngineError::new("실행 오류", crate::repo_coordinates::slot_without_git_detail(slot, &candidate)).into());
-        }
-        found.insert(candidate);
-    }
-    Ok(found.into_iter().collect())
-}
-
 /// 대여 행이 활성(leased)인가 — `state` 키가 없으면 활성(Python `row.get("state", "leased") == "leased"`).
 fn row_is_active(row: &JValue) -> bool {
     match row.get("state") {
@@ -438,8 +402,6 @@ fn json_repr(value: Option<&JValue>) -> String {
 
 // ── 슬롯 주인 (R4-06, Python `app/hooks.py` 의 `_slot_record_rows`·`slot_containing`) ──────────────────
 
-/// 위임 하네스에 슬롯 주인 task 를 실어 보내는 환경 변수(슬롯 쓰기 가드가 세션 ID 대신 이 값으로 판정한다).
-pub const SLOT_WRITE_DELEGATE_TASK_ENV: &str = "PM_DELEGATE_TASK";
 /// 슬롯 폴더 뿌리(`<PM 홈>/work/<repo>_<N>`).
 const SLOT_ROOT_DIRNAME: &str = "work";
 
@@ -487,28 +449,6 @@ pub fn slot_containing(pm_home: &Path, path: &Path) -> Result<Option<(JValue, Ve
     Ok(row.map(|row| (row, sessions)))
 }
 
-/// `_delegate_task_env(home, cwd)` — `cwd` 가 task 가 잡은(`leased`, 행의 session 이 task 이름인) 슬롯이면 그 task 이름. 슬롯 밖이거나
-/// 대여되지 않은 슬롯이면 None(그 위임의 슬롯 쓰기는 가드가 거부한다).
-pub fn slot_owner_task(pm_home: &Path, cwd: &Path) -> Result<Option<String>, LeaseReadError> {
-    let Some((row, _)) = slot_containing(pm_home, cwd)? else { return Ok(None) };
-    if row.get("state").and_then(JValue::as_str) != Some("leased") {
-        return Ok(None);
-    }
-    // 참인 session 이 글이 아니면 task 대조 앞에서 형식 오류다(`leased_sessions` 와 같은 규칙). 거짓 값은 주인 없음.
-    let owner = match row.get("session") {
-        Some(JValue::Str(name)) => name,
-        Some(other) if py_truthy(other) => {
-            return Err(LeaseReadError::Format { path: display(&slot_records_path(pm_home)), detail: format!("슬롯 session 이 글이 아니다: {other:?}") })
-        }
-        _ => return Ok(None),
-    };
-    let registered = load_lease_record(&slot_records_path(pm_home))?.unwrap_or_default().into_iter().any(|(key, value)| {
-        let named = |task: &JValue| task.get("name").and_then(JValue::as_str) == Some(owner.as_str());
-        key == "tasks" && matches!(&value, JValue::Arr(tasks) if tasks.iter().any(named))
-    });
-    Ok(registered.then(|| owner.clone()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -518,7 +458,7 @@ mod tests {
     use crate::tempdir::TempDir;
     use std::path::PathBuf;
 
-    /// 슬롯 주인 판정 시험의 PM 홈 — 슬롯 넷(대여+task 있음, 쉼, 읽기 전용 대여·session 없음, 대여+session 만 task 이름).
+    /// 슬롯 찾기 시험의 PM 홈 — 슬롯 다섯(대여 셋, 쉼 둘).
     fn slot_owner_home(d: &TempDir) -> PathBuf {
         let root = d.path().join("pm");
         for slot in ["app_1", "app_2", "app_3", "app_4/src", "app_5"] {
@@ -541,40 +481,18 @@ mod tests {
         root
     }
 
-    /// Python `test_delegate_env_names_the_task_that_holds_the_slot` 의 판정 몫(위임 CLI 종단은 R4-09) — 대여된 슬롯과 그 하위는
-    /// 주인 task, 쉬는 슬롯과 PM 홈 뿌리는 없음(S15).
+    /// 슬롯과 그 하위는 그 슬롯의 행과 세션 기록이고, PM 홈 뿌리와 `work` 폴더 자신은 슬롯이 아니다(S15).
     #[test]
-    fn slot_containing_names_the_task_that_holds_the_slot() {
+    fn slot_containing_finds_the_row_of_the_slot() {
         let d = TempDir::new();
         let root = slot_owner_home(&d);
-        assert_eq!(slot_owner_task(&root, &root.join("work/app_1")).unwrap().as_deref(), Some("alpha"));
-        assert_eq!(slot_owner_task(&root, &root.join("work/app_4/src")).unwrap().as_deref(), Some("beta"));
-        assert_eq!(slot_owner_task(&root, &root.join("work/app_2")).unwrap(), None);
-        assert_eq!(slot_owner_task(&root, &root.join("work/app_3")).unwrap(), None);
-        assert_eq!(slot_owner_task(&root, &root.join("work/app_5")).unwrap(), None, "task 이름이 남았어도 대여되지 않은 슬롯");
-        assert_eq!(slot_owner_task(&root, &root).unwrap(), None);
+        let (row, _) = slot_containing(&root, &root.join("work/app_4/src")).unwrap().unwrap();
+        assert_eq!(row.get("session").and_then(JValue::as_str), Some("beta"));
+        assert!(slot_containing(&root, &root).unwrap().is_none());
         assert!(slot_containing(&root, &root.join("work")).unwrap().is_none(), "work 폴더 자신은 슬롯이 아니다");
         let (row, sessions) = slot_containing(&root, &root.join("work/app_2")).unwrap().unwrap();
         assert_eq!(row.get("state").and_then(JValue::as_str), Some("idle"));
         assert_eq!(sessions.len(), 2);
-    }
-
-    /// 대여된 슬롯 행의 참인 session 이 글이 아니면 같은 값의 task 가 없어도 형식 오류다. 거짓 값(null, 빈 글)은 주인 없음.
-    #[test]
-    fn slot_owner_task_rejects_a_leased_row_whose_session_is_not_text() {
-        let d = TempDir::new();
-        let root = slot_owner_home(&d);
-        let records = root.join(".project_manager/.local/worktree-leases.json");
-        let body = |session: &str| format!(r#"{{"leases": [{{"slot": "work/app_1", "repo": "app", "session": {session}, "state": "leased"}}], "tasks": [{{"name": "t1"}}]}}"#);
-        for session in ["5", r#"["t1"]"#, "true"] {
-            std::fs::write(&records, body(session)).unwrap();
-            let error = slot_owner_task(&root, &root.join("work/app_1")).unwrap_err();
-            assert!(matches!(error, LeaseReadError::Format { ref detail, .. } if detail.starts_with("슬롯 session 이 글이 아니다")), "{session}: {error}");
-        }
-        for session in ["null", r#""""#] {
-            std::fs::write(&records, body(session)).unwrap();
-            assert_eq!(slot_owner_task(&root, &root.join("work/app_1")).unwrap(), None, "{session}");
-        }
     }
 
     /// 대여 기록이 없으면 슬롯이 없다. `leases`·`sessions` 가 배열이 아니면 빈 기록으로 읽지 않고 형식 오류다.
@@ -588,8 +506,6 @@ mod tests {
             let error = slot_containing(&root, &root.join("work/app_1")).unwrap_err();
             assert!(matches!(error, LeaseReadError::Format { .. }), "{body}: {error}");
         }
-        std::fs::write(&records, r#"{"leases": [{"slot": "work/app_1", "session": "alpha", "state": "leased"}]}"#).unwrap();
-        assert_eq!(slot_owner_task(&root, &root.join("work/app_1")).unwrap(), None, "tasks 가 없으면 빈 목록");
         std::fs::remove_file(&records).unwrap();
         assert!(slot_containing(&root, &root.join("work/app_1")).unwrap().is_none());
     }
@@ -941,55 +857,6 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         assert!(matches!(read_lease_rows_status(&folder).unwrap_err(), LeaseReadError::Fs(_)));
         assert!(matches!(lease_dict_rows(&folder).unwrap_err(), LeaseReadError::Fs(_)));
-    }
-
-    fn write_leases(pm_home: &Path, body: &str) {
-        let local = pm_home.join(".project_manager").join(".local");
-        std::fs::create_dir_all(&local).unwrap();
-        std::fs::write(local.join("worktree-leases.json"), body).unwrap();
-    }
-
-    /// 대여 기록의 후보 슬롯: 없음은 빈 목록, 폴더와 `.git` 이 있는 슬롯만(중복 없이 차례대로), 폴더가 없는 슬롯은 뺀다.
-    #[test]
-    fn registered_worktrees_lists_leased_git_slots() {
-        let d = TempDir::new();
-        let pm_home = d.path().to_path_buf();
-        assert_eq!(registered_worktrees(&pm_home).unwrap(), Vec::<std::path::PathBuf>::new());
-        for slot in ["work/b_1", "work/a_1"] {
-            std::fs::create_dir_all(pm_home.join(slot)).unwrap();
-            std::fs::write(pm_home.join(slot).join(".git"), "gitdir: x\n").unwrap();
-        }
-        write_leases(&pm_home, r#"{"leases": [{"slot": "work/b_1"}, {"slot": "work/a_1", "state": "idle"}, {"slot": "work/b_1"}, {"slot": "work/gone_1"}]}"#);
-        assert_eq!(registered_worktrees(&pm_home).unwrap(), [pm_home.join("work").join("a_1"), pm_home.join("work").join("b_1")]);
-    }
-
-    /// 폴더는 있는데 `.git` 이 없는 슬롯은 R3-04 `slot_worktree` 의 글로 끝난다. 함수는 git 실행기를 받지 않아 git 호출이 0 이고,
-    /// 슬롯 폴더 위에 저장소(PM 홈)가 있어도 그 저장소를 슬롯으로 읽지 않는다. 형식 실패는 Python 글 셋.
-    #[test]
-    fn registered_worktrees_refuses_a_slot_folder_without_git() {
-        let d = crate::board_git::testhome::PlainDir::new();
-        let pm_home = d.path().to_path_buf();
-        let env = crate::board_git::testhome::hermetic_env(&pm_home);
-        crate::board_git::testhome::sh(&env, &pm_home, &["init", "-q"]);
-        std::fs::create_dir_all(pm_home.join("work").join("bare_3")).unwrap();
-        write_leases(&pm_home, r#"{"leases": [{"slot": "work/bare_3"}]}"#);
-        let Err(crate::paths::PathError::Engine(error)) = registered_worktrees(&pm_home) else { panic!("엔진 오류여야 한다") };
-        assert_eq!(error.kind, "실행 오류");
-        assert_eq!(error.detail, crate::repo_coordinates::slot_without_git_detail("work/bare_3", &pm_home.join("work").join("bare_3")));
-        assert!(error.detail.starts_with("슬롯 'work/bare_3' 의 폴더 "));
-        let records = display(&pm_home.join(".project_manager").join(".local").join("worktree-leases.json"));
-        let cases = [
-            ("{", format!("슬롯 대여 기록 파일 읽기 실패: {records} (Expecting property name enclosed in double quotes: line 1 column 2 (char 1))")),
-            ("[]", format!("슬롯 대여 기록 파일 형식 오류: {records}")),
-            (r#"{"leases": {}}"#, format!("슬롯 대여 기록 파일 형식 오류: {records}")),
-            (r#"{"leases": [{"slot": 3}]}"#, format!("슬롯 대여 기록 파일 leases[0] 형식 오류: {records}")),
-            (r#"{"leases": [5]}"#, format!("슬롯 대여 기록 파일 leases[0] 형식 오류: {records}")),
-        ];
-        for (body, text) in cases {
-            write_leases(&pm_home, body);
-            let Err(crate::paths::PathError::TargetRepo(error)) = registered_worktrees(&pm_home) else { panic!("{body}") };
-            assert_eq!(error.0, text);
-        }
     }
 
     // ── R3-05 가 받은 정의: slot_path_resolution·resolve_actor_workspace ──

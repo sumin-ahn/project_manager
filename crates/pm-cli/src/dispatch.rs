@@ -7,13 +7,12 @@
 use crate::cli::PmCommand;
 use crate::hook_git::HookCommand;
 use pm_core::board_command_rules::{MUTATION_SUBCOMMANDS, READ_SUBCOMMANDS};
-use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::exit::{Exit, PmError};
 use pm_core::home::Home;
 use pm_infra::engine_pin_store::{hook_record_warning, record_check, slot_record_missing_line, RecordCheck};
 use pm_infra::out::Out;
 use pm_infra::paths::{
     display, pm_home_declaration, pm_home_worktree_wrong_repo, resolve_lenient, resolve_read_board, PathError, PmHomeResolutionError,
-    TargetRepoResolutionError,
 };
 use std::path::{Path, PathBuf};
 
@@ -23,7 +22,6 @@ pub(crate) fn path_failure(error: PathError) -> PmError {
         PathError::PmHome(PmHomeResolutionError(text)) => {
             PmError::Reject(format!("[중단] 소유 PM 홈을 확정할 수 없습니다: {text}"))
         }
-        PathError::TargetRepo(TargetRepoResolutionError(text)) => EngineError::new("TargetRepoResolutionError", text).into(),
         PathError::Engine(error) => error.into(),
     }
 }

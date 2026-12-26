@@ -198,11 +198,6 @@ pub fn utc_date_digits(clock: &dyn Clock) -> String {
 
 // ── UTC 마이크로초 시각 글 (기록 쓰기) ─────────────────────────────────────
 
-/// Python `datetime` 이 담는 가장 이른 순간(0001-01-01T00:00:00 UTC)의 1970 기준 초.
-const DATETIME_MIN_SECS: i64 = -62_135_596_800;
-/// Python `datetime` 이 담는 가장 늦은 초(9999-12-31T23:59:59 UTC)의 1970 기준 초.
-const DATETIME_MAX_SECS: i64 = 253_402_300_799;
-
 /// 날짜·시각 부분 `YYYY-MM-DDTHH:MM:SS`.
 fn utc_wall_text(at: UtcInstant) -> String {
     let mut text = iso_seconds(at, 0);
@@ -247,14 +242,6 @@ pub fn parse_iso_seconds(text: &str) -> Option<UtcInstant> {
         _ => return None,
     };
     Some(UtcInstant { secs, micros: at.micros })
-}
-
-/// `datetime + timedelta(seconds=delta)` — Python `datetime` 범위(1~9999년) 밖이면 Python 과 같은 `OverflowError` 다.
-pub(crate) fn shift_seconds(at: UtcInstant, delta: i64) -> Result<UtcInstant, EngineError> {
-    match at.secs.checked_add(delta) {
-        Some(secs) if (DATETIME_MIN_SECS..=DATETIME_MAX_SECS).contains(&secs) => Ok(UtcInstant { secs, micros: at.micros }),
-        _ => Err(EngineError::new("범위 초과", "date value out of range")),
-    }
 }
 
 /// 시험용 고정 UTC 시계(현지 오프셋 0).
@@ -412,12 +399,6 @@ mod tests {
         assert_eq!(iso_utc_auto(t1), "2026-12-11T01:02:04.500000+00:00");
         assert_eq!(iso_utc_auto(UtcInstant { secs: 1_767_225_600, micros: 0 }), "2026-01-01T00:00:00+00:00");
         assert_eq!(iso_utc_micros(UtcInstant { secs: -62_135_596_800, micros: 7 }), "0001-01-01T00:00:00.000007+00:00");
-        assert_eq!(shift_seconds(t0, 600).unwrap(), UtcInstant { secs: 1_796_951_523, micros: 0 });
-        for delta in [i64::MAX, i64::MIN, 300_000_000_000, -300_000_000_000] {
-            let error = shift_seconds(t1, delta).unwrap_err();
-            assert_eq!((error.kind.as_str(), error.detail.as_str()), ("범위 초과", "date value out of range"), "{delta}");
-        }
-        assert!(shift_seconds(UtcInstant { secs: DATETIME_MAX_SECS, micros: 0 }, 0).is_ok());
     }
 
     #[test]

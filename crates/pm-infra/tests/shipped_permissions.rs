@@ -5,7 +5,6 @@
 //! 뒤의 OpenCode 출하 설정 시험은 Python 시험을 옮긴 것이다(T-1160 R9-04).
 
 use pm_core::jsonc::{mask_jsonc_comments, strip_jsonc_trailing_commas};
-use pm_infra::harness::contract::{opencode_runtime_role_config, OPENCODE_AGENT};
 use pm_pycompat::pyjson::{loads, JValue};
 use std::path::PathBuf;
 
@@ -50,10 +49,6 @@ fn shipped_rm_refusals_stay_and_only_clean_tmp_is_allowed() {
     assert_eq!(bash.get("rm *").and_then(JValue::as_str), Some("deny"));
     let pm = read(&["opencode", ".opencode", "agents", "pm.md"]);
     assert!(pm.split("\n---").next().unwrap().lines().any(|line| line.trim() == "\"rm *\": deny"));
-    for (role, _) in OPENCODE_AGENT {
-        let config = opencode_runtime_role_config(role).unwrap();
-        assert!(config.contains("\"rm *\":\"deny\""), "{role}: {config}");
-    }
 }
 
 /// 묻지 않고 허용하는 git 은 읽기와 `fetch` 뿐이다. 손 git 의 쓰기는 훅이 막고 `pm` 명령이 대신한다.

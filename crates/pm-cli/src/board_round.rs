@@ -112,7 +112,7 @@ fn section_plan(ctx: &Ctx, edits: &mut Edits, id: &str, role: &str, label: &str,
         Err(RoundsLoadError::Rounds(error)) => return Ok(Planned::Stop(cannot_section_add(ctx, error))),
         Err(RoundsLoadError::Engine(error)) => return Err(error.into()),
     };
-    let form = match render_round_form(role, &spec, today, previous_round_of_role(&rounds, role), &rounds, None) {
+    let form = match render_round_form(role, &spec, today, previous_round_of_role(&rounds, role), &rounds) {
         Ok(form) => form,
         Err(RoundFormError::Rounds(error)) => return Ok(Planned::Stop(cannot_section_add(ctx, error))),
         Err(RoundFormError::Engine(error)) => return Err(error.into()),

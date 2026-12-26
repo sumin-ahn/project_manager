@@ -1,15 +1,14 @@
 //! `pm config worktree add|prune-stale|remove`, `alloc`, `release` — 작업 슬롯 만들기·대여·반납·지우기 (Python `cli/config_slots.py`).
 //!
 //! 슬롯 폴더에서 git 을 부르기 전에 그 폴더의 `.git` 을 확인한다(`slot_worktree`, R3-04 리뷰가 넘긴 것). `worktree add` 는 슬롯을
-//! 만든 뒤 보호 훅을 (재)설치한다(R7-06, 설치 실패는 엔진 오류이고 슬롯과 대여 행은 남는다). 사본 루트 제외 규칙 쓰기의 OS 오류는
-//! 슬롯을 만든 뒤의 엔진 오류다(설계 W6, 슬롯과 대여 행은 남는다).
+//! 만든 뒤 보호 훅을 (재)설치한다(R7-06, 설치 실패는 엔진 오류이고 슬롯과 대여 행은 남는다).
 
-use crate::config_cli::{NewBranch, WorktreeAddArgs, FACADE_PROG};
+use crate::config_cli::{NewBranch, WorktreeAddArgs};
 use crate::config_tasks::task_branch;
 use crate::config_cmd::{is_python_runtime_error, refuse, unhandled};
-use crate::config_repo::{ensure_bare_ticket_copy_exclude, exists, repo_add};
+use crate::config_repo::{exists, repo_add};
 use crate::config_cli::RepoAddArgs;
-use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::exit::{Exit, PmError};
 use pm_core::worktree_records::Lease;
 use pm_infra::areas_store::{registered_repo_names, repo_base};
 use pm_infra::ctx::Ctx;
@@ -250,20 +249,6 @@ pub(crate) fn worktree_add(ctx: &Ctx, args: &WorktreeAddArgs) -> Result<Exit, Pm
         return Ok(stopped);
     }
     install_protected_hooks_reporting(ctx, repo, "(재)설치")?;
-    if let Err(error) = ensure_bare_ticket_copy_exclude(ctx, &bare) {
-        return Err(match error {
-            PmError::Engine(engine) => EngineError::new(
-                engine.kind,
-                format!(
-                    "{} — 슬롯 {} 은 만들어졌고 쓸 수 있다. 사본 루트 제외 규칙은 원인을 고친 뒤 `{FACADE_PROG} repo add {repo}` 를 다시 \
-                     실행해 설치한다(멱등).",
-                    engine.detail, lease.slot
-                ),
-            )
-            .into(),
-            other => other,
-        });
-    }
     let Some(task) = args.task.as_deref() else { return Ok(Exit::Success) };
     let made = make_branch(ctx, task, &lease.slot, args.branch.as_ref())?;
     render_task_slots(ctx, task)?;
@@ -609,7 +594,6 @@ mod tests {
         );
         let lease = home.lease("work/code_1").unwrap();
         assert_eq!((lease.state.as_str(), lease.session.as_str(), lease.role.as_str()), ("idle", "", "work"));
-        assert!(home.read(".repos/code.git/info/exclude").matches("/.project_manager/.local/").count() == 1);
         // R7-06: 슬롯을 만든 뒤 보호 훅을 (재)설치한다(옮김 `test_worktree_add_installs_protected_hook`).
         assert!(home.path(".project_manager/.local/repo-hooks/code/pre-push").is_file());
         assert!(home.path(".project_manager/.local/repo-hooks/code/pre-commit").is_file());
@@ -663,21 +647,6 @@ mod tests {
         std::fs::create_dir_all(&bare).unwrap();
         let (code, _, err) = add(&home, &add_args("code"));
         assert!(code == "1" && err.starts_with("[중단] worktree 슬롯 생성 실패: "), "{err}");
-    }
-
-    /// 바꿔 옮김 `test_worktree_add_stays_green_when_the_exclude_install_fails`(설계 W6·D4): 슬롯을 만든 뒤 제외 규칙 쓰기가 OS 오류면
-    /// 엔진 오류이고, 슬롯과 대여 행은 남으며 글에 다시 설치하는 명령이 있다.
-    #[test]
-    fn exclude_failure_after_creation_keeps_the_slot() {
-        let home = TestHome::new();
-        home.registered("code");
-        let info = bare_repo_path(&home.home, "code").join("info");
-        std::fs::remove_dir_all(&info).unwrap();
-        std::fs::write(&info, "in the way").unwrap();
-        let (code, out, _) = add(&home, &add_args("code"));
-        assert!(code.starts_with("[엔진 오류] ") && code.contains("슬롯 work/code_1 은 만들어졌고 쓸 수 있다") && code.contains("`pm config repo add code`"), "{code}");
-        assert!(out.contains("✓ worktree 슬롯 생성: work/code_1"));
-        assert!(home.lease("work/code_1").is_some() && home.path("work/code_1/top.txt").exists());
     }
 
     /// `test_worktree_prune_stale_wires_to_engine`, `test_worktree_prune_stale_empty_is_harmless`.

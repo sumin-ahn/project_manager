@@ -1,11 +1,10 @@
 //! 컨텍스트 복구 글·상한, ctx 사용률·구간 규칙 (Python `domain/ctx_recovery.py`).
 //!
 //! 세 하네스가 함께 쓰는 ctx 안내 글과 연속성 안내, 쓴 %·구간 판정, 세션·경계 키, snapshot 의 진행 중
-//! 작업 줄과 이중 상한 자르기를 둔다. 글의 명령 표기는 Rust 판 이름(`pm log …`, `pm delegate …`)이다(설계 다른 동작 1). `rotation_due` 는 relay 만 부르므로 옮기지
+//! 작업 줄과 이중 상한 자르기를 둔다. 글의 명령 표기는 Rust 판 이름(`pm log …`)이다(설계 다른 동작 1). `rotation_due` 는 relay 만 부르므로 옮기지
 //! 않는다(U5 가정). 글자 수는 Python 처럼 코드 포인트로 센다.
 
 use pm_pycompat::pyfmt::{py_rstrip, py_strip};
-use pm_pycompat::pyjson::{py_str_value, JValue};
 
 // ── 하네스·구간 ──────────────────────────────────────────────────────────
 
@@ -111,15 +110,10 @@ pub const WIP_PROBE_TIMEOUT_SECS: f64 = 1.0;
 pub const CTX_WARN2_MARGIN_PCT: i64 = 3;
 /// snapshot 정체성 절의 머리.
 pub const SNAPSHOT_IDENTITY_HEADING: &str = "## PM 정체성 (compaction 복구)";
-/// 진행 중 작업 줄마다 보이는 항목 수(돌려받지 않은 라운드 준비·미마감 raw·claimed 티켓·작업 중 변경).
-pub const INFLIGHT_UNCOLLECTED_SHOWN: usize = 3;
-pub const INFLIGHT_RAW_SHOWN: usize = 3;
 pub const INFLIGHT_CLAIMED_SHOWN: usize = 12;
 pub const INFLIGHT_SLOT_SHOWN: usize = 4;
 /// 진행 중 작업 줄 하나의 글자 수 상한.
 pub const INFLIGHT_MAX_LINE_CHARS: usize = 200;
-/// 진행 중 작업 절 몸통의 줄 수 상한.
-pub const INFLIGHT_MAX_LINES: usize = 8;
 /// 세션 키 길이 상한(표식·기록 파일 이름).
 const SESSION_KEY_MAX_CHARS: usize = 64;
 /// 경계 키 길이 상한.
@@ -305,49 +299,6 @@ pub fn inflight_capped_line(prefix: &str, content: &str, suffix: &str) -> String
     format!("{prefix}{}…{suffix}", first_chars(content, INFLIGHT_MAX_LINE_CHARS - fixed))
 }
 
-/// 행 칸의 Python `str(row[key])`(없으면 `None`).
-fn field_text(row: &JValue, key: &str) -> String {
-    py_str_value(row.get(key))
-}
-
-/// `_uncollected_copies_line` — 돌려받지 않은 라운드 준비 줄(라벨은 줄 경계를 접는다).
-pub fn uncollected_copies_line(rows: &[JValue]) -> String {
-    let prefix = "- 돌려받지 않은 라운드 준비 ";
-    let suffix = " → `pm delegate ticket copies --uncollected`";
-    if rows.is_empty() {
-        return inflight_capped_line(prefix, "0건", suffix);
-    }
-    let labels: Vec<String> = rows
-        .iter()
-        .map(|row| inflight_safe_text(&format!("{} {}#{}", field_text(row, "ticket"), field_text(row, "role"), field_text(row, "ordinal"))))
-        .collect();
-    let content = format!("{}건: {}", rows.len(), fold_join(&labels, INFLIGHT_UNCOLLECTED_SHOWN, "건"));
-    inflight_capped_line(prefix, &content, suffix)
-}
-
-/// `_unfinished_raw_line` — 미마감 위임 raw 줄(칸과 기록 파일 경로는 줄 경계를 접은 `str(값)`).
-pub fn unfinished_raw_line(rows: &[JValue], record_path: &str) -> String {
-    let record_path = inflight_safe_text(record_path);
-    let prefix = "- 미마감 위임 raw ";
-    let suffix = " → `pm delegate raw --unfinished`";
-    if rows.is_empty() {
-        return inflight_capped_line(prefix, &format!("0건 (기록 파일: {record_path})"), suffix);
-    }
-    let labels: Vec<String> = rows
-        .iter()
-        .map(|row| {
-            format!(
-                "{} {}/{}",
-                inflight_safe_text(&field_text(row, "started_at")),
-                inflight_safe_text(&field_text(row, "surface")),
-                inflight_safe_text(&field_text(row, "harness"))
-            )
-        })
-        .collect();
-    let content = format!("{}건: {} (기록 파일: {record_path})", rows.len(), fold_join(&labels, INFLIGHT_RAW_SHOWN, "건"));
-    inflight_capped_line(prefix, &content, suffix)
-}
-
 /// `_claimed_tickets_line` — claimed 티켓 ID 줄(제어 글자를 접고 정렬).
 pub fn claimed_tickets_line(ticket_ids: &[String]) -> String {
     let prefix = "- claimed 티켓 ";
@@ -433,7 +384,6 @@ pub fn cap_snapshot_sections(identity: &str, sections: &[String], required: usiz
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pm_pycompat::pyjson::loads;
 
     /// Python 시험의 끝맺음 낱말 금지 정규식 셋.
     fn forbidden_patterns() -> Vec<regex::Regex> {
@@ -533,9 +483,7 @@ mod tests {
     #[test]
     fn texts_use_pm_command_notation() {
         let mut texts = all_levels(75, 80);
-        texts.extend([SNAPSHOT_HEARSAY_WARNING.to_string()]);
-        texts.push(uncollected_copies_line(&[]));
-        texts.push(unfinished_raw_line(&[], "x"));
+        texts.push(SNAPSHOT_HEARSAY_WARNING.to_string());
         for text in texts {
             for old in ["python3", ".py", "py -3", "Windows", "pm-config"] {
                 assert!(!text.contains(old), "{old}: {text}");
@@ -629,16 +577,12 @@ mod tests {
         assert_eq!(inflight_safe_text("None"), "None");
     }
 
-    /// 줄 경계 글자는 모두 공백 하나로 접힌다(다른 동작 17). 접힌 값으로 만든 미마감 raw 줄은 `py_splitlines` 로 한 줄이다.
+    /// 줄 경계 글자는 모두 공백 하나로 접힌다(다른 동작 17).
     #[test]
     fn inflight_safe_text_folds_every_line_boundary() {
         for boundary in ['\u{2028}', '\u{2029}', '\u{85}', '\u{9b}', '\x0b', '\x0c', '\x1c'] {
             assert_eq!(inflight_safe_text(&format!("a{boundary}## x")), "a ## x", "{:?}", boundary);
         }
-        let rows = [loads(r#"{"started_at": "2026-08-21T00:00:00Z", "surface": "delegate\u2028## x", "harness": "codex"}"#).unwrap()];
-        let line = unfinished_raw_line(&rows, "r");
-        assert_eq!(pm_pycompat::pyfmt::py_splitlines(&line, false).len(), 1, "{line}");
-        assert!(line.contains("delegate ## x/codex"), "{line}");
     }
 
     /// 앞 N 개와 `외 N<단위>`.
@@ -659,30 +603,6 @@ mod tests {
         assert_eq!(inflight_capped_line("a", "b", "c"), "abc");
         let long_prefix = "p".repeat(250);
         assert_eq!(inflight_capped_line(&long_prefix, "c", ""), "p".repeat(200));
-    }
-
-    /// 돌려받지 않은 라운드 준비 줄.
-    #[test]
-    fn uncollected_copies_line_zero_and_many() {
-        assert_eq!(uncollected_copies_line(&[]), "- 돌려받지 않은 라운드 준비 0건 → `pm delegate ticket copies --uncollected`");
-        let rows: Vec<JValue> = (0..5)
-            .map(|i| loads(&format!(r#"{{"ticket": "T-{i:04}", "role": "architect", "ordinal": 1}}"#)).unwrap())
-            .collect();
-        assert_eq!(
-            uncollected_copies_line(&rows),
-            "- 돌려받지 않은 라운드 준비 5건: T-0000 architect#1 · T-0001 architect#1 · T-0002 architect#1 외 2건 → `pm delegate ticket copies --uncollected`"
-        );
-    }
-
-    /// 미마감 raw 줄 — 빠진 칸은 `None`, 제어 글자는 접힌다.
-    #[test]
-    fn unfinished_raw_line_uses_py_str_and_record_path() {
-        assert_eq!(unfinished_raw_line(&[], "/h/raw.json"), "- 미마감 위임 raw 0건 (기록 파일: /h/raw.json) → `pm delegate raw --unfinished`");
-        let rows = [loads(r#"{"started_at": "2026\n## x", "surface": "delegate", "pid": 1}"#).unwrap()];
-        assert_eq!(
-            unfinished_raw_line(&rows, "r"),
-            "- 미마감 위임 raw 1건: 2026 ## x delegate/None (기록 파일: r) → `pm delegate raw --unfinished`"
-        );
     }
 
     /// claimed 줄 — 정렬, 12개 넘으면 접고 수는 원래 수.

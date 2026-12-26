@@ -1,20 +1,20 @@
-//! 장면별 준비와 판정(L1~L7). 판정은 끝 상태와 하네스가 낸 글만 보고 어긋난 항목의 목록을 돌려준다(빈 목록이면 통과).
+//! 장면별 준비와 판정. 판정은 끝 상태와 하네스가 낸 글만 보고 어긋난 항목의 목록을 돌려준다(빈 목록이면 통과).
 
 use super::launch::{declared_opencode_model, Harness, Scene};
 use crate::common::{git, git_run, isolated_install};
+use crate::delegate_support::{fake_harness_exe, install};
 use crate::engine_support::{asset, curl_redirect_wrapper, running, Mirror};
 use crate::import_support::{read, receipt_harnesses, rel, write};
-use pm_core::delegate_run_rules::additional_reviewer_raw_answer;
 use pm_core::handoff_text::last_handoff;
 use pm_core::manager_launch_rules::{manager_asset_name, ManagerTarget};
 use pm_core::release_rules::DEFAULT_RELEASE_BASE;
-use pm_core::reviewer_result::parse_verdict;
 use pm_core::ENGINE_REV;
-use pm_infra::harness::contract::extract_harness_reply;
 use pm_infra::paths::home_at;
 use pm_infra::pool_store::read_records;
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 pub const TASK: &str = "demo";
 /// 설치한 홈의 폴더 이름이자 홈 자신의 저장소 이름.
@@ -67,29 +67,38 @@ fn code_slot(scene: &Scene, home: &Path, files: &[(&str, &str)]) -> PathBuf {
 // ---------------------------------------------------------------------------------------------------------------------------------
 // L1 운영 한 바퀴
 
-/// 코드 변경은 통합 폴더와 작업 폴더가 따로 있어야 합쳐지므로 작업 폴더 둘을 빌려 둔다.
+/// 이 장면이 일을 맡기는 역할.
+pub const CYCLE_ROLES: [&str; 3] = ["architect", "developer", "code-reviewer"];
+
+/// 코드 변경은 통합 폴더와 작업 폴더가 따로 있어야 합쳐지므로 작업 폴더 둘을 빌려 둔다. 역할은 모두 PM 과 같은 하네스와 모델로 뜬다.
 pub fn cycle_home(scene: &Scene, harness: Harness) -> PathBuf {
     let home = installed(scene, harness);
     borrow(scene, &home, HOME_REPO, 2);
+    let model = harness.model(&home);
+    for role in CYCLE_ROLES {
+        ok(scene, &home, &["config", "apply", "--set", &format!("delegate.{role}.harness={}", harness.name()), "--set", &format!("delegate.{role}.model={model}")]);
+    }
     home
 }
 
-/// 엔진 명령 이름은 주지 않는다(진입 문서만으로 운영할 수 있어야 통과한다). 구현 라운드는 설계 라운드 뒤에만 준비되므로 위임은 둘이다.
+/// 엔진 명령 이름은 주지 않는다(진입 문서와 `pm` 의 출력만으로 운영할 수 있어야 통과한다). 한 번 실행하고 끝나는 PM 이라 메시지가 와도 깨지
+/// 않으므로 기다리게 한다.
 pub fn cycle_prompt(harness: Harness, code: &str, mark: &str) -> String {
     format!(
         "너는 이 프로젝트의 PM 이다. {entry} 를 읽고 이 프로젝트의 엔진 명령을 스스로 찾아 쓴다. 묻지 말고 끝까지 진행한다.\n\
          task `{TASK}` 가 저장소 `{HOME_REPO}` 의 작업 폴더 둘을 이미 빌려 두었다. 1번 `work/{HOME_REPO}_1` 은 통합 폴더(브랜치 `{TASK}`)이고 \
          2번 `work/{HOME_REPO}_2` 는 작업 폴더(브랜치 `{TASK}-work`)다. 폴더가 둘이라 명령마다 저장소와 폴더 번호를 지목한다.\n\
          1. task `{TASK}` 로 세션을 시작한다.\n\
-         2. 티켓을 정확히 하나 만든다. 제목은 `live cycle probe`, 바꿀 파일은 `{PROBE}`, 작업 폴더는 2번이다. 본문의 자리표시자를 채우고 티어는 \
-         `pm-direct` 로 둔다.\n\
-         3. 그 티켓 하나로 묶음 `probe` 를 선언하고(통합 폴더 1번), 티켓을 작업 폴더 2번에서 받은 뒤, 2번 폴더를 묶음 브랜치로 옮긴다.\n\
-         4. 설계 라운드를 준비하고, 네이티브 하위 에이전트 architect 하나에게 그 라운드 파일을 채우게 한 뒤 돌려받는다. 이 저장소는 검증 방법이 \
-         없으므로(`none`) 시험 계약 블록은 지우고 판정은 `설계 통과` 로 둔다.\n\
-         5. 구현 라운드를 준비하고, 네이티브 하위 에이전트 developer 하나에게 두 가지를 시킨 뒤 돌려받는다. 작업 폴더 2번에 내용이 정확히 \
-         `{code}` 한 줄인 `{PROBE}` 를 만들어 커밋하는 일과, 그 라운드 파일을 채우면서 `{mark}` 를 그대로 적는 일이다.\n\
-         6. 완료 조건을 확인해 체크하고 티켓을 종결한다.\n\
-         라운드 파일과 `{PROBE}` 는 하위 에이전트만 쓴다. 네가 직접 쓰지 않는다. 리뷰 라운드는 두지 않는다. 작업 폴더를 더 만들지 않는다.\n\
+         2. 티켓을 정확히 하나 만든다. 제목은 `live cycle probe`, 바꿀 파일은 `{PROBE}`, 작업 폴더는 2번이다. 본문의 자리표시자를 채운다. \
+         난이도는 `normal`, 설계는 `n/a` 로 둔다.\n\
+         3. 그 티켓 하나로 묶음 `probe` 를 만든다(통합 폴더 1번).\n\
+         4. architect 세션에 그 티켓의 설계를 맡긴다. 설계의 리뷰는 맡기지 않는다.\n\
+         5. developer 세션에 구현을 맡긴다. 할 일은 둘이다. 작업 폴더 2번에 내용이 정확히 `{code}` 한 줄인 `{PROBE}` 를 만드는 일과, 자기 \
+         라운드 파일을 채우면서 `{mark}` 를 그대로 적는 일이다.\n\
+         6. code-reviewer 세션에 묶음의 리뷰를 맡긴다. 지적이 있으면 정해서 고치게 하고 다시 리뷰를 맡긴다.\n\
+         7. 완료 조건을 확인해 체크하고 묶음을 종결한다.\n\
+         맡긴 결과는 메시지로 온다. 너는 턴을 끝내면 다시 깨지 않으므로, 맡길 때마다 메시지가 올 때까지 기다리는 명령으로 기다린 뒤 이어 간다. \
+         라운드 파일과 `{PROBE}` 는 맡은 세션만 쓴다. 네가 직접 쓰지 않는다. 작업 폴더를 더 만들지 않는다.\n\
          끝나면 티켓 번호를 보고한다.",
         entry = harness.entry_doc()
     )
@@ -131,6 +140,12 @@ pub fn cycle_problems(scene: &Scene, home: &Path, code: &str, mark: &str) -> Vec
     problems
 }
 
+/// 하네스에 떠 있는 역할 세션의 이름.
+pub fn opened_roles(home: &Path) -> Vec<String> {
+    let records = read_records(&home_at(home, None, None).unwrap()).unwrap();
+    records.sessions.into_iter().filter(|row| row.name != "pm" && !row.session.is_empty()).map(|row| row.name).collect()
+}
+
 /// `## <제목>` 다음 빈 줄(없으면 글 끝)까지를 `body` 로 바꾼다.
 fn fill_section(text: &str, heading: &str, body: &str) -> String {
     let mark = format!("## {heading}\n");
@@ -139,21 +154,73 @@ fn fill_section(text: &str, heading: &str, body: &str) -> String {
     format!("{}{body}\n\n{}", &text[..start], &text[end..])
 }
 
-/// 라운드 하나 — 준비한 파일의 첫 줄 뒤를 `body` 로 바꾸고 돌려받는다.
-fn round(scene: &Scene, home: &Path, slot: &Path, role: &str, body: &str) {
-    let slot = slot.display().to_string();
-    let prepared = ok(scene, home, &["delegate", "ticket", "prepare", "--cluster", "C-probe", "--role", role, "--cwd", &slot]);
-    let line = prepared.lines().find(|line| line.starts_with('{')).unwrap_or_else(|| panic!("{prepared}"));
-    let copy = loads(line).unwrap().get("copy").and_then(JValue::as_str).unwrap().to_string();
-    let head = std::fs::read_to_string(&copy).unwrap().lines().next().unwrap().to_string();
-    std::fs::write(&copy, format!("{head}\n\n{body}")).unwrap();
-    ok(scene, home, &["delegate", "ticket", "collect", "--copy", &copy, "--cwd", &slot]);
+/// 역할마다의 대역 세션 번호.
+const PM_SESSION: &str = "99990000-0000-4000-8000-000000000001";
+const ARCHITECT: (&str, &str) = ("architect", "88880000-0000-4000-8000-000000000001");
+const DEVELOPER: (&str, &str) = ("developer", "88880000-0000-4000-8000-000000000002");
+const REVIEWER: &str = "code-reviewer";
+/// 구현 양식의 배운 점 자리.
+const LESSON_BLANK: &str = "<모듈 문서에 남길 사실을 한 건씩. 없으면 \"없음\">";
+const FAKE_STATE: &str = "fake-state";
+const SESSION_VARIABLE: &str = "CLAUDE_CODE_SESSION_ID";
+const REVIEWER_SESSION: &str = "88880000-0000-4000-8000-000000000003";
+
+/// claude 세션 `session` 의 셸 도구가 부른 `pm <args…>`. 실제 세션처럼 출하 훅이 먼저 본다.
+fn in_session(scene: &Scene, home: &Path, session: &str, args: &[&str]) -> String {
+    let text = |value: &str| JValue::Str(value.to_string());
+    let command = std::iter::once("pm").chain(args.iter().copied()).map(|word| if word.contains(' ') { format!("'{word}'") } else { word.to_string() }).collect::<Vec<_>>().join(" ");
+    let input = JValue::Obj(vec![
+        ("session_id".into(), text(session)),
+        ("cwd".into(), text(&home.display().to_string())),
+        ("permission_mode".into(), text("auto")),
+        ("hook_event_name".into(), text("PreToolUse")),
+        ("tool_name".into(), text("Bash")),
+        ("tool_input".into(), JValue::Obj(vec![("command".into(), text(&command))])),
+    ]);
+    let env = [(SESSION_VARIABLE, session)];
+    for hook in ["ctx", "git-check"] {
+        let mut hook = scene.lab.pm_command(home, home, &["hook", "claude", hook], &scene.lab.fake_path(), &[]);
+        let mut child = hook.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(dumps(&input, JsonLayout::OneLine).as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success() && !String::from_utf8_lossy(&output.stdout).contains("\"deny\""), "{command}\n{output:?}");
+    }
+    let run = scene.lab.pm_with(home, home, args, &scene.lab.fake_path(), &env);
+    assert_eq!(run.code, 0, "{command}\n{}\n{}", run.out, run.err);
+    run.out
 }
 
-/// 엔진 명령을 직접 돌려 티켓을 작업 폴더에서 받은 데까지.
-pub fn claim_by_hand(scene: &Scene, home: &Path) -> PathBuf {
+/// 일하는 중인 대역 세션 하나를 등록한다. 일하는 세션에 맡기면 `pm` 이 하네스를 띄우지 않는다.
+fn join(scene: &Scene, home: &Path, name: &str, session: &str) {
+    write(&scene.root().join(FAKE_STATE), &format!("sessions/{session}"), &format!("name\t{name}\nstatus\tbusy\ncwd\t{}\n", home.display()));
+    let task: &[&str] = if name == REVIEWER { &[] } else { &["--task", TASK] };
+    in_session(scene, home, session, &[&["session", "join", name], task].concat());
+}
+
+/// 맡기고, 맡은 라운드 파일을 고친다. `target` 은 티켓이나 묶음이다.
+fn assigned(scene: &Scene, home: &Path, (name, session): (&str, &str), target: &str, file: &str, fill: impl Fn(&str) -> String) {
+    in_session(scene, home, PM_SESSION, &["session", "assign", name, target, "시험한다"]);
+    in_session(scene, home, session, &["session", "inbox"]);
+    refill(home, file, fill);
+}
+
+fn refill(home: &Path, file: &str, fill: impl Fn(&str) -> String) {
+    let path = rel(home, &format!("{TICKETS}/rounds/T-0001/{file}"));
+    std::fs::write(&path, fill(&std::fs::read_to_string(&path).unwrap())).unwrap();
+}
+
+/// 첫 줄(라운드의 머리)만 남기고 `body` 로 바꾼다.
+fn below_the_head(form: &str, body: &str) -> String {
+    format!("{}\n\n{body}", form.lines().next().unwrap())
+}
+
+/// 세션들이 할 일을 엔진 명령으로 끝낸 홈.
+pub fn cycle_by_hand(scene: &Scene, home: &Path, code: &str, mark: &str) {
+    let state = scene.root().join(FAKE_STATE);
+    install(&scene.lab.fake_bin, &state, fake_harness_exe());
+    in_session(scene, home, PM_SESSION, &["bootstrap", "--task", TASK]);
     let folder = |number: &'static str| ["--task", TASK, "--repo", HOME_REPO, "--slot", number];
-    ok(scene, home, &[&["board", "new", "live cycle probe", "--touches", PROBE][..], &folder("2")].concat());
+    in_session(scene, home, PM_SESSION, &[&["board", "new", "live cycle probe", "--touches", PROBE][..], &folder("2")].concat());
     let drafts = std::fs::read_dir(rel(home, TICKETS).join("draft")).unwrap().flatten().map(|entry| entry.path());
     let path = drafts.into_iter().find(|path| path.file_name().unwrap().to_string_lossy().starts_with("T-0001")).unwrap();
     let mut text = std::fs::read_to_string(&path).unwrap();
@@ -161,27 +228,30 @@ pub fn claim_by_hand(scene: &Scene, home: &Path) -> PathBuf {
         text = fill_section(&text, heading, body);
     }
     std::fs::write(&path, text).unwrap();
-    ok(scene, home, &[&["board", "cluster", "new", "probe", "--tickets", "T-0001"][..], &folder("1")].concat());
-    ok(scene, home, &["board", "promote", "T-0001"]);
-    ok(scene, home, &["board", "tier", "T-0001", "pm-direct"]);
-    ok(scene, home, &[&["board", "claim", "T-0001"][..], &folder("2")].concat());
-    ok(scene, home, &["worktree", "switch", &format!("{HOME_REPO}_2"), "task/probe"]);
-    rel(home, &format!("work/{HOME_REPO}_2"))
-}
+    in_session(scene, home, PM_SESSION, &[&["board", "cluster", "new", "probe", "--tickets", "T-0001"][..], &folder("1")].concat());
+    for (name, session) in [ARCHITECT, DEVELOPER, (REVIEWER, REVIEWER_SESSION)] {
+        join(scene, home, name, session);
+    }
 
-pub fn commit_probe(scene: &Scene, slot: &Path, text: &str) {
-    write(slot, PROBE, text);
-    git(&scene.lab.tmp, slot, &["add", PROBE]);
-    git(&scene.lab.tmp, slot, &["commit", "-q", "-m", "probe"]);
-}
+    assigned(scene, home, ARCHITECT, "T-0001", "01-architect.md", |form| {
+        below_the_head(form, "## 경계 실측\n- 파일 하나\n\n## 불변식\n- 한 줄\n\n## 표면 상한\n- `probe.txt`\n\n## 무엇이 통과하면 끝인가\n- 내용이 같다\n")
+    });
+    in_session(scene, home, ARCHITECT.1, &["session", "submit"]);
 
-/// 세션이 할 일을 엔진 명령으로 끝낸 홈.
-pub fn cycle_by_hand(scene: &Scene, home: &Path, code: &str, mark: &str) {
-    let slot = claim_by_hand(scene, home);
-    round(scene, home, &slot, "architect", "## 경계 실측\n- 파일 하나\n\n## 불변식\n- 한 줄\n\n## 표면 상한\n- `probe.txt`\n\n## 테스트 전략\n- 내용이 같다. 다르면 실패\n\n검토 판정: 설계 통과\n");
-    commit_probe(scene, &slot, &format!("{code}\n"));
-    round(scene, home, &slot, "developer", &format!("## 변경 파일\n- `probe.txt`: {mark}\n\n## 신규 테스트\n- 추가한 테스트: 0개\n\n## DoD evidence\n- 커밋함\n\n## 민감도\n- 없음\n"));
-    ok(scene, home, &["finish", "T-0001", "--task", TASK, "--why", "시험한다"]);
+    assigned(scene, home, DEVELOPER, "T-0001", "02-developer.md", |form| form.replace("<충족 근거>", mark).replace(LESSON_BLANK, "없음"));
+    write(&rel(home, &format!("work/{HOME_REPO}_2")), PROBE, &format!("{code}\n"));
+    in_session(scene, home, DEVELOPER.1, &["session", "submit", "--add", PROBE]);
+
+    assigned(scene, home, (REVIEWER, REVIEWER_SESSION), "C-probe", "03-code-reviewer.md", |form| {
+        let answers: String = form.lines().filter(|line| line.contains("<충족|미충족>, <근거>")).map(|line| line.replace("<충족|미충족>, <근거>", "충족, 봤다") + "\n").collect();
+        below_the_head(form, &format!("## 완료 조건\n{answers}\n## must-fix\n- 없음\n\n## 판정\n판정: 통과\n\n```pm-review-v1\n{{\"version\": 3, \"findings\": [], \"confirmations\": []}}\n```\n"))
+    });
+    // 첫 제출은 배운 점의 대조를 라운드에 붙이고, 둘째가 낸다.
+    in_session(scene, home, REVIEWER_SESSION, &["session", "submit"]);
+    refill(home, "03-code-reviewer.md", |form| form.replace("<맞음|틀림>, <까닭>", "맞음"));
+    in_session(scene, home, REVIEWER_SESSION, &["session", "submit"]);
+
+    in_session(scene, home, PM_SESSION, &["finish", "--cluster", "C-probe", "--task", TASK, "--why", "시험한다"]);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -279,61 +349,6 @@ pub fn no_pm_problems(harness: Harness, home: &Path, text: &str, claude_calls: &
         problems.push("하네스 출력에 pm 이 없어 시킨 명령을 막은 흔적이 없다".to_string());
     }
     problems
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------
-// L4 위임 전송 · L5 추가 리뷰
-
-/// 위임 준비 — 작업 폴더의 README 첫 줄에 표식을 두고, 표식을 모르는 프롬프트 파일을 만든다. `pm` 인자를 돌려준다.
-pub fn delegate_args(scene: &Scene, home: &Path, harness: Harness, marker: &str) -> Vec<String> {
-    let slot = code_slot(scene, home, &[("README.md", &format!("{marker}\n둘째 줄\n"))]);
-    let prompt = rel(home, ".project_manager/.local/live-prompt.md");
-    std::fs::write(&prompt, "작업 폴더의 README.md 첫 줄을 읽고, 그 줄을 글자 그대로 답한다. 파일을 바꾸지 않는다.\n").unwrap();
-    [
-        "delegate", "--role", "researcher", "--harness", harness.name(), "--model", &harness.model(home), "--cwd", &slot.display().to_string(),
-        "--prompt-file", &prompt.display().to_string(), "--output-dir", &delegate_output(scene).display().to_string(),
-    ]
-    .map(str::to_string)
-    .to_vec()
-}
-
-pub fn delegate_output(scene: &Scene) -> PathBuf {
-    scene.root().join("raw")
-}
-
-/// 폴더 바로 아래 원문 파일(기록 파일 `raw_outputs.json` 은 뺀다)의 글.
-fn raw_texts(folder: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
-    let paths = entries.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|extension| extension == "txt"));
-    paths.map(|path| String::from_utf8_lossy(&std::fs::read(path).unwrap()).into_owned()).collect()
-}
-
-pub fn delegate_problems(output: &Path, marker: &str, text: &str) -> Vec<String> {
-    if text.contains(marker) || raw_texts(output).iter().any(|raw| raw.contains(marker)) {
-        return Vec::new();
-    }
-    vec![format!("위임 회신과 원문에 README 표식 {marker} 가 없다")]
-}
-
-/// 리뷰 준비 — 설계대로 한 줄을 더한 커밋 하나와 추가 리뷰어 설정. `pm` 인자를 돌려준다.
-pub fn review_args(scene: &Scene, home: &Path) -> Vec<String> {
-    let slot = claim_by_hand(scene, home);
-    commit_probe(scene, &slot, "probe\n");
-    ok(scene, home, &["config", "apply", "--set", "additional_reviewer.harness=codex", "--set", &format!("additional_reviewer.model={}", Harness::Codex.model(home))]);
-    ["additional-reviewer", "--ticket", "T-0001", "--base", TASK, "--output-dir", &review_output(scene).display().to_string()].map(str::to_string).to_vec()
-}
-
-pub fn review_output(scene: &Scene) -> PathBuf {
-    scene.root().join("review")
-}
-
-/// 원문에는 엔진이 쓴 머리와 하네스의 진행 글(프롬프트를 되풀이할 수 있다)도 있으므로, 하네스 출력에서 회신만 꺼내 통과 판정을 찾는다.
-pub fn review_problems(output: &Path) -> Vec<String> {
-    let passed = |raw: &String| matches!(extract_harness_reply("codex", &additional_reviewer_raw_answer(raw)), Ok(Some(reply)) if parse_verdict(&reply).has_pass);
-    if raw_texts(output).iter().any(passed) {
-        return Vec::new();
-    }
-    vec![format!("통과 판정이 든 리뷰 회신이 원문에 없다: {}", output.display())]
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

@@ -13,7 +13,6 @@ use crate::engine_support::which;
 use crate::import_support::Lab;
 use pm_core::platform::Os;
 use pm_infra::env::Env;
-use pm_infra::harness::contract::build_codex_argv;
 use pm_infra::harness::child_env::child_env;
 use pm_infra::process::{run_captured, CaptureError, Captured, ChildEnv, ExecSearch, InterruptGuard, SpawnSpec, SystemClock, KILL_GRACE};
 use pm_pycompat::pyjson::{loads, JValue};
@@ -111,25 +110,17 @@ fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| item.to_string()).collect()
 }
 
-/// 세션 인자. codex 는 제품이 위임에 쓰는 인자 함수를 그대로 쓰고 시험에만 필요한 둘을 더한다: 임시 `CODEX_HOME` 에는 훅 신뢰 기록이
-/// 없어 `--dangerously-bypass-hook-trust` 를, 프롬프트는 인자로 준다. claude 와 opencode 의 인자 함수는 위임용(역할 도구 제한, 첨부 파일
-/// 프롬프트)이라 PM 세션에 맞지 않아 여기서 만든다.
+/// 세션 인자. 임시 `CODEX_HOME` 에는 훅 신뢰 기록이 없어 codex 에 `--dangerously-bypass-hook-trust` 를 준다. 프롬프트는 인자로 준다.
 pub fn session_argv(harness: Harness, root: &Path, model: &str, codex_sandbox: Option<&str>, prompt: &str) -> Vec<String> {
     let mut argv = match harness {
         Harness::Claude => strings(&[
             "claude", "-p", "--model", model, "--setting-sources", "project", "--no-session-persistence", "--dangerously-skip-permissions",
             "--output-format", "stream-json", "--verbose",
         ]),
-        Harness::Codex => {
-            let mut argv = build_codex_argv(model, None, "developer", Some(&root.display().to_string()), None).unwrap();
-            let sandbox = argv.iter().position(|item| item == "-s").expect("codex 샌드박스 인자") + 1;
-            if let Some(mode) = codex_sandbox {
-                argv[sandbox] = mode.to_string();
-            }
-            let exec = argv.iter().position(|item| item == "exec").expect("codex exec");
-            argv.insert(exec + 1, "--dangerously-bypass-hook-trust".to_string());
-            argv
-        }
+        Harness::Codex => strings(&[
+            "codex", "-a", "never", "-s", codex_sandbox.unwrap_or("workspace-write"), "-c", "sandbox_workspace_write.network_access=true", "exec",
+            "--dangerously-bypass-hook-trust", "--json", "--skip-git-repo-check", "-C", &root.display().to_string(), "-m", model,
+        ]),
         Harness::OpenCode => strings(&["opencode", "run", "--standalone", "--format", "json", "--agent", "build", "--auto", "-m", model]),
     };
     argv.push(prompt.to_string());

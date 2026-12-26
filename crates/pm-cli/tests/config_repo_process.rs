@@ -7,8 +7,6 @@ use crate::slot_home;
 
 use common::{hermetic, Tmp};
 use slot_home::{Layout, SlotHome};
-use std::io::{BufRead, BufReader};
-use std::process::Stdio;
 
 /// 홈 밖에서 인자 없는 `pm config` 는 홈을 찾기 전에 도움말과 1, 그룹만 준 `pm config repo` 는 도움말과 0(설계 D9, PM 확인 P2).
 #[test]
@@ -107,57 +105,6 @@ fn two_homes_list_their_own_registry() {
         assert!(run.out.contains(name) && !run.out.contains(other), "{}", run.out);
         assert_eq!(std::fs::read(homes[index].areas()).unwrap(), before);
     }
-}
-
-/// `test_ticket_copy_exclude_append_holds_a_lock`: 제외 규칙 쓰기는 bare 의 `info/pm-exclude.lock` 을 잡는다. 시험 프로세스가 잠금을
-/// 쥔 동안 띄운 `repo add`(이미 등록·bare 있음, 원격을 치워 fetch 경고가 표준 오류에 먼저 나온다)는 경고 뒤 잠금에서 기다리고,
-/// 잠금을 놓으면 규칙 한 줄로 끝난다. 잠금 자리가 폴더면 잠그지 못해 엔진 오류다(잠금을 거치지 않는 구현은 이 갈래에서 0 이 된다).
-#[test]
-fn ticket_copy_exclude_waits_for_the_bare_lock() {
-    let home = SlotHome::new("cfg-lock", Layout::N);
-    let remote = home.registered("code");
-    let exclude = home.bare("code").join("info/exclude");
-    std::fs::write(&exclude, "# git default\n").unwrap();
-    let moved = home.tmp.0.join("moved-remote");
-    std::fs::rename(&remote, &moved).unwrap();
-    let lock = home.bare("code").join("info/pm-exclude.lock");
-    let (sender, receiver) = std::sync::mpsc::channel::<()>();
-    let (held_sender, held_receiver) = std::sync::mpsc::channel::<()>();
-    let holder = {
-        let lock = lock.clone();
-        std::thread::spawn(move || {
-            pm_infra::fs::exclusive_file_lock(&lock, pm_infra::fs::DEFAULT_LOCK_MODE, || {
-                held_sender.send(()).unwrap();
-                receiver.recv().unwrap();
-                Ok(())
-            })
-            .unwrap();
-        })
-    };
-    held_receiver.recv().unwrap();
-    let mut child = home.command(&["config", "repo", "add", "code"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let mut stderr = BufReader::new(child.stderr.take().unwrap());
-    let mut first = String::new();
-    stderr.read_line(&mut first).unwrap();
-    assert!(first.starts_with("[경고] bare `git -C ") && first.contains(" fetch origin` 실패"), "{first}");
-    assert_eq!(std::fs::read_to_string(&exclude).unwrap(), "# git default\n", "잠금을 쥔 동안은 쓰지 않는다");
-    sender.send(()).unwrap();
-    holder.join().unwrap();
-    let status = child.wait().unwrap();
-    assert_eq!(status.code(), Some(0));
-    assert_eq!(
-        std::fs::read_to_string(&exclude).unwrap(),
-        "# git default\n# pm delegate ticket copy run-dir (engine-owned)\n/.project_manager/.local/\n"
-    );
-    std::fs::rename(&moved, &remote).unwrap();
-    std::fs::write(&exclude, "").unwrap();
-    std::fs::remove_file(&lock).unwrap();
-    std::fs::create_dir_all(&lock).unwrap();
-    let run = home.pm(&["config", "repo", "add", "code"]);
-    assert_eq!(run.code, 1, "{}{}", run.out, run.err);
-    // 폴더를 파일로 여는 오류의 이름은 OS 를 따른다(Linux `IsADirectoryError`, Windows `PermissionError` 의 WinError 5).
-    assert!(run.err.starts_with("[엔진 오류] ") && run.err.contains("pm-exclude.lock"), "{}", run.err);
-    assert_eq!(std::fs::read_to_string(&exclude).unwrap(), "");
 }
 
 /// 다른 PC 가 같은 저장소를 먼저 등록했으면 행을 더하지 않고 이 PC 의 bare 와 보호 훅만 갖춘다. 대소문자만 다른 이름이면 멈춘다.

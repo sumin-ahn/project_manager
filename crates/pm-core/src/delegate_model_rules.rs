@@ -5,8 +5,6 @@
 
 use std::collections::BTreeMap;
 
-/// 티켓의 난이도로 고르는 설정 묶음.
-pub const TIER_CHOICES: [&str; 2] = ["normal", "hard"];
 /// 하네스 공통 시간 키. 하네스별 키가 이긴다.
 pub const DELEGATE_TIMEOUT_KEY: &str = "delegate.timeout";
 pub const DELEGATE_IDLE_TIMEOUT_KEY: &str = "delegate.idle_timeout";

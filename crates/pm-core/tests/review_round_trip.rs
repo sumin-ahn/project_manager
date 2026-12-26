@@ -106,7 +106,7 @@ fn form_text(role: &str, ticket_text: &str, previous: Option<(u64, &str)>) -> St
     } else {
         ticket_text.to_string()
     };
-    render_round_form(role, &ticket_text, SEED_DATE, previous, &[], None).unwrap().text
+    render_round_form(role, &ticket_text, SEED_DATE, previous, &[]).unwrap().text
 }
 
 /// 머리 줄과 빈 줄을 뺀 본문(`seed.partition("\n\n")[2]`).
@@ -117,7 +117,7 @@ fn body_of(seed: &str) -> &str {
 /// `test_t0804_seed_only_round_output_stays_unknown` — 빈 양식 그대로인 라운드는 두 출처 모두 판정 불능이다.
 #[test]
 fn t0804_seed_only_round_output_stays_unknown() {
-    let seed = render_round_form(INTERNAL_REVIEW_ROLE, "---\nid: T-0804\n---\n\n# T-0804 — x\n", "2026-01-02", None, &[], None).unwrap();
+    let seed = render_round_form(INTERNAL_REVIEW_ROLE, "---\nid: T-0804\n---\n\n# T-0804 — x\n", "2026-01-02", None, &[]).unwrap();
     let verdict = round_verdict(&seed.text).unwrap();
     assert_eq!(verdict.outcome.verdict, None);
     assert_eq!(verdict.source, None);
@@ -128,7 +128,7 @@ fn t0804_seed_only_round_output_stays_unknown() {
 fn pending_seed_round_leaves_prep_surface_output_bytes_unchanged() {
     let first = round(1, "code-reviewer", &review_text(&["F-001"]), false);
     let previous_header = first.text.lines().next().unwrap();
-    let body = render_ticket_growth_section_form("code-reviewer", "", Some((1, &first.text)), &[], None).unwrap().text;
+    let body = render_ticket_growth_section_form("code-reviewer", "", Some((1, &first.text)), &[]).unwrap().text;
     let pending = round(2, "code-reviewer", &format!("{previous_header}\n\n{body}"), true);
     assert_eq!(
         render_pm_review_disposition_template("", std::slice::from_ref(&first), None, None).unwrap(),
@@ -143,7 +143,7 @@ fn pm_verified_evidence_problem_ignores_a_pending_seed_round() {
     let developer = developer_text();
     let previous_header = first_text.lines().next().unwrap();
     let third_text =
-        format!("{previous_header}\n\n{}", render_ticket_growth_section_form("code-reviewer", "", Some((1, &first_text)), &[], None).unwrap().text);
+        format!("{previous_header}\n\n{}", render_ticket_growth_section_form("code-reviewer", "", Some((1, &first_text)), &[]).unwrap().text);
     let confirmation = format!(
         "```{PM_REVIEW_CONFIRMATION_BLOCK}\n{{\"version\":1,\"round\":2,\"confirmations\":[{{\"id\":\"F-001\",\"status\":\"resolved\",\"command\":\"echo hi\",\"observed\":\"hi\"}}]}}\n```\n"
     );
@@ -258,7 +258,7 @@ fn fill_verify_field(text: &str, key: &str, raw_json: &str) -> String {
 #[test]
 fn verify_pending_judgment_reads_only_the_round_body() {
     let (spec, rounds) = basic_ticket();
-    let seed = render_round_form("developer", &format!("{DESIGN_DONE_PREFIX}{spec}"), "2026-08-21", None, &rounds[..1], None).unwrap();
+    let seed = render_round_form("developer", &format!("{DESIGN_DONE_PREFIX}{spec}"), "2026-08-21", None, &rounds[..1]).unwrap();
     let body = body_of(&seed.text);
     assert!(ticket_round_body_is_pending("developer", body).unwrap());
     let mut filled = body.to_string();
@@ -270,7 +270,7 @@ fn verify_pending_judgment_reads_only_the_round_body() {
     assert!(!filled.split_once(&format!("```{PM_REVIEW_VERIFY_BLOCK}")).unwrap().1.contains('<'));
     assert!(!ticket_round_body_is_pending("developer", &filled).unwrap());
     let other_spec = format!("{DESIGN_DONE_PREFIX}다른 명세 본문\n{spec}");
-    let rebuilt = render_ticket_growth_section_form("developer", &other_spec, None, &rounds[..1], None).unwrap();
+    let rebuilt = render_ticket_growth_section_form("developer", &other_spec, None, &rounds[..1]).unwrap();
     assert!(ticket_round_body_is_pending("developer", &rebuilt.text).unwrap());
 }
 
@@ -295,7 +295,7 @@ fn verify_template_output_reparses_through_the_confirmation_parser() {
 #[test]
 fn confirmation_round_seed_scope_comment_survives_pending_round_trip() {
     let previous = review_text(&["F-001"]);
-    let seed = render_round_form("code-reviewer", "", "2026-08-22", Some((1, &previous)), &[], None).unwrap();
+    let seed = render_round_form("code-reviewer", "", "2026-08-22", Some((1, &previous)), &[]).unwrap();
     let body = body_of(&seed.text);
     assert!(body.starts_with(&format!("<!-- {CONFIRM_ROUND_SCOPE_RULE} -->\n\n")));
     assert!(ticket_round_body_is_pending("code-reviewer", body).unwrap());
@@ -305,7 +305,7 @@ fn confirmation_round_seed_scope_comment_survives_pending_round_trip() {
 #[test]
 fn review_seed_with_an_old_scope_comment_is_pending() {
     let previous = review_text(&["F-001"]);
-    let seed = render_round_form("code-reviewer", "", "2026-08-22", Some((1, &previous)), &[], None).unwrap();
+    let seed = render_round_form("code-reviewer", "", "2026-08-22", Some((1, &previous)), &[]).unwrap();
     let body = body_of(&seed.text);
     let old_scope_rule = "이 라운드는 직전 must-fix의 해소 확인 전용이다 — 신규 탐색은 그 fix diff로 제한하고, 신규 발견은 `NEW`로만 분리해 보고한다.";
     let old_body = body.replace(CONFIRM_ROUND_SCOPE_RULE, old_scope_rule);
@@ -317,7 +317,7 @@ fn review_seed_with_an_old_scope_comment_is_pending() {
 /// `test_non_string_field_placeholders_are_zero_across_every_seeded_skeleton` — 비문자열 칸은 실제 형으로 그린다.
 #[test]
 fn non_string_field_placeholders_are_zero_across_every_seeded_skeleton() {
-    let verify_seed = render_round_form("developer", &format!("{DESIGN_DONE_PREFIX}{}", basic_ticket().0), SEED_DATE, None, &basic_ticket().1[..1], None)
+    let verify_seed = render_round_form("developer", &format!("{DESIGN_DONE_PREFIX}{}", basic_ticket().0), SEED_DATE, None, &basic_ticket().1[..1])
         .unwrap()
         .text;
     assert!(loads(fence_body(&verify_seed, PM_REVIEW_VERIFY_BLOCK)).is_err());

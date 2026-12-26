@@ -911,7 +911,7 @@ fn plan_round(ctx: &Ctx, role: &str, ticket: &TicketFacts, solves: bool) -> Resu
         return Ok(Ok(PlannedRound::Continue(format!("{}/{}", ticket.id, open.file_name))));
     }
     let today = today_local(ctx.clock)?;
-    let form = |rounds: &[Round]| render_round_form(role, &ticket.text, &today, previous_round_of_role(&ticket.rounds, role), rounds, None);
+    let form = |rounds: &[Round]| render_round_form(role, &ticket.text, &today, previous_round_of_role(&ticket.rounds, role), rounds);
     let made = match form(&ticket.rounds) {
         Err(RoundFormError::Rounds(_)) if solves => form(&[]),
         made => made,

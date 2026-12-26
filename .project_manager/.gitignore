@@ -15,8 +15,7 @@ wiki/pm_state.md
 # local.conf = per-clone 설정 (prefix·session). pm board init 이 생성.
 local.conf
 
-# review_context.local.md = pm additional-reviewer 가 읽는 인스턴스 소유 overlay (추가 리뷰어 프롬프트 보강).
-#   인스턴스마다 내용이 다른 per-clone 파일이라 공유하지 않는다.
+# review_context.local.md = 1.x 의 추가 리뷰어가 읽던 파일. 1.x 에서 넘어온 홈에 남아 있을 수 있다.
 review_context.local.md
 
 # .local/ = per-clone·per-slot 스크래치 (회귀 통과 조건 플래그·worktree-leases·tasks/<task>/pm_state.md).

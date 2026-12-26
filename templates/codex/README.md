@@ -192,19 +192,11 @@ codex          # 대화형 — AGENTS.md(공통 코어)를 자동 로드해 그 
 - **AGENTS.md 자동 로드** — codex 가 git root→cwd 의 `AGENTS.md` 를 진입으로 병합 로드한다(공통
   코어·`CLAUDE.md` 는 codex 미로드·아래 §주의). 세션은 이 문서대로 board·wiki 를 파악해 PM 을 운영한다.
 
-## 위임 (transport 규칙 · in-session spawn)
+## 일 맡기기
 
-설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다. codex 의 native
-위임은 **multi_agent in-session spawn** 이다 — PM(메인세션)이 세션 *안에서* 명명 custom agent
-(`architect`·`developer`·`developer-hard`·`code-reviewer`·`researcher`)를 스폰한다(부모 sandbox 상속·`codex exec --agent` 플래그 부재).
-
-- 역할 카드 = `.codex/agents/{architect,code-reviewer,developer,developer-hard,researcher}.toml`. 각 TOML 은
-  필수 필드 `name`/`description`/`developer_instructions`(≈system prompt), `sandbox_mode`,
-  `model`·`model_reasoning_effort` 를 담는다. `sandbox_mode` 는 다섯 역할 모두 `workspace-write` 다
-  (developer·developer-hard·architect 는 작업 쓰기, code-reviewer·researcher 는 지정된 라운드 파일만 쓰고
-  코드·board·git 수정은 역할 규약과 감사로 금지한다). `model`·`model_reasoning_effort` 는 local.conf 값으로
-  채워지는 렌더 토큰이다(값이 없으면 사용자 config 기본 상속).
-- 위임 *개념*·generate≠evaluate 는 루트 README.
+설계·구현·리뷰·조사는 `pm session assign` 으로 역할 세션에 맡긴다. Codex 의 역할 세션은 턴마다
+`codex exec` 로 돌고, 턴 사이에는 떠 있는 프로세스가 없다. Codex 자체의 서브에이전트 기능은 막지 않으나 라운드와 제출의 기록이 남지
+않는다. 역할 나누기와 generate≠evaluate 는 루트 README 에 있다.
 
 ## 스킬
 

@@ -67,8 +67,6 @@ pub const HARNESS_PROFILES: [(&str, HarnessProfile); 4] = [
 /// 모르는 하네스 — 진행 신호를 모르므로 무진행 판정을 하지 않고 벽시계는 가장 관대한 값.
 pub const UNKNOWN_HARNESS_PROFILE: HarnessProfile =
     HarnessProfile { progress_signal: PROGRESS_SIGNAL_NONE, startup_watchdog: false, idle_timeout: DEFAULT_IDLE_TIMEOUT_SEC, wall_timeout: DEFAULT_WALL_TIMEOUT_SEC };
-/// 모르는 리뷰어 명령.
-pub const REVIEWER_FALLBACK_PROFILE: HarnessProfile = UNKNOWN_HARNESS_PROFILE;
 
 /// local.conf 하네스별 무진행 상한 키.
 pub fn harness_idle_timeout_key(harness: &str) -> String {
@@ -318,17 +316,6 @@ pub struct Completed {
 pub enum TimeoutAxis {
     Idle,
     Wall,
-    FirstEvent,
-}
-
-impl TimeoutAxis {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TimeoutAxis::Idle => "idle",
-            TimeoutAxis::Wall => "wall",
-            TimeoutAxis::FirstEvent => "first-event",
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -1357,10 +1344,5 @@ mod tests {
         registered.sort_unstable();
         assert_eq!(names, registered);
         assert!(HARNESS_SESSIONS.iter().all(|(_, session)| !session.markers.is_empty()));
-    }
-
-    #[test]
-    fn timeout_axis_names() {
-        assert_eq!([TimeoutAxis::Idle, TimeoutAxis::Wall, TimeoutAxis::FirstEvent].map(TimeoutAxis::as_str), ["idle", "wall", "first-event"]);
     }
 }

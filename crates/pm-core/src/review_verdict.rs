@@ -24,7 +24,7 @@ pub(crate) const REJECT_VERDICT_TOKENS: [&str; 3] = ["반려", "REJECT", "reject
 /// 정확일치 전에 양끝에서 떼는 강조·문장부호.
 const VERDICT_WORD_TRIM: &str = "*_`.,!;:";
 
-const REREVIEW_LAST_RESORT: &str = "재리뷰는 유료 호출이라 기본 행동이 아닙니다 — 먼저 돌려받은 라운드 파일을 읽고 PM이 직접 판정하세요(`rounds resolve --pm-verified`). 그래도 재리뷰가 필요하면:";
+const REREVIEW_LAST_RESORT: &str = "재리뷰는 유료 호출이라 기본 행동이 아닙니다 — 먼저 돌려받은 라운드 파일을 읽고 PM이 직접 판정하세요(`pm board review resolve --cluster <묶음>`). 그래도 재리뷰가 필요하면:";
 const PASS_BOTH_SOURCES_RULE: &str = "통과는 기계 블록과 산문이 모두 통과일 때만 기록합니다 —";
 const PASS_NO_REREVIEW: &str = "이미 돌려받은 라운드 파일을 PM이 직접 판정해도 되며 재리뷰(유료 호출)는 필요 없습니다.";
 const VERDICT_CONFLICT_REPAIR: &str = "돌려받은 라운드 파일에서 두 출처 중 무엇이 이 라운드의 실제 판정인지 확인해 산출을 일치시키세요. 어느 쪽도 라운드 기록에 적지 않았습니다.";

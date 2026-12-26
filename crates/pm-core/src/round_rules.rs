@@ -387,11 +387,11 @@ mod tests {
     /// 공급원에서 빠진다(낮춤 경고 없이).
     #[test]
     fn rvrules_marked_round_leaves_the_surface_whatever_its_role() {
-        use crate::review_contract::{pm_review_refused_line, render_pm_review_disposition_template};
+        use crate::review_contract::render_pm_review_disposition_template;
         use crate::review_state::{parse_pm_review_accepted, refused_rounds, surface_rounds};
         let landed = "## 리뷰 (code-reviewer · 2026-01-02)\n\n판정: 반려\n\n```pm-review-v1\n{\"version\":3,\"findings\":[{\"id\":\"F-001\",\"class\":\"implementation-defect\",\"severity\":\"must-fix\",\"authority\":\"설계\",\"evidence\":\"e\",\"recommendation\":\"r\",\"fix_contract\":{\"location\":\"src/a.py:1\",\"failure\":\"f\",\"design\":\"d\",\"test\":\"tests/test_a.py\",\"command\":\"make check\",\"expected\":\"ok\"},\"design_change\":false}],\"confirmations\":[]}\n```\n";
-        let form = crate::round_form::render_round_form("code-reviewer", "", "2026-08-17", None, &[], None).unwrap();
-        let marked_text = format!("{}{}\n", form.text, pm_review_refused_line("code-reviewer"));
+        let form = crate::round_form::render_round_form("code-reviewer", "", "2026-08-17", None, &[]).unwrap();
+        let marked_text = format!("{}{}\n", form.text, "<!-- pm-review-refused role=code-reviewer -->");
         let rounds = [shown(1, "code-reviewer", landed, false), shown(2, "code-reviewer", &marked_text, false)];
         assert_eq!(refused_rounds(&rounds).into_iter().collect::<Vec<_>>(), [("code-reviewer", 2)]);
         assert_eq!(surface_rounds(&rounds).iter().map(|item| item.ordinal).collect::<Vec<_>>(), [1]);
@@ -399,7 +399,7 @@ mod tests {
         assert!(render_pm_review_disposition_template("", &rounds, None, None).unwrap().contains("F-001"));
         let pending = parse_pm_review_accepted("", &rounds).unwrap_err();
         assert!(pending.message.contains("F-001") && !pending.message.contains("finding.class"), "{}", pending.message);
-        let seed = crate::round_form::render_ticket_growth_section_form("code-reviewer", "", Some((2, &marked_text)), &[], None).unwrap();
+        let seed = crate::round_form::render_ticket_growth_section_form("code-reviewer", "", Some((2, &marked_text)), &[]).unwrap();
         assert!(seed.text.contains("\"confirmations\":[{\"id\":\"F-NNN\""));
         assert!(seed.warnings.is_empty());
     }
@@ -408,7 +408,7 @@ mod tests {
     #[test]
     fn rvrules_round_seed_refuses_a_header_date_outside_the_fixed_format() {
         for today in ["2026-1-2", "20260102", "오늘", ""] {
-            let error = crate::round_form::render_round_form("developer", "", today, None, &[], None).unwrap_err();
+            let error = crate::round_form::render_round_form("developer", "", today, None, &[]).unwrap_err();
             assert!(matches!(error, crate::round_form::RoundFormError::Rounds(_)), "{today:?}");
         }
     }
@@ -416,7 +416,7 @@ mod tests {
     /// `test_round_seed_refuses_roles_outside_the_round_role_set`.
     #[test]
     fn rvrules_round_seed_refuses_roles_outside_the_round_role_set() {
-        let error = crate::round_form::render_round_form("dev", "", "2026-01-02", None, &[], None).unwrap_err();
+        let error = crate::round_form::render_round_form("dev", "", "2026-01-02", None, &[]).unwrap_err();
         assert!(matches!(error, crate::round_form::RoundFormError::Rounds(_)));
     }
 

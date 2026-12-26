@@ -1,21 +1,16 @@
-//! 설계와 리뷰의 계약 문법 (Python `domain/review_contract.py`): 거부 표시 줄, 회신 블록 검증과 돌려받기 문제, 내부 리뷰 형식
-//! 머리말, 시험 계약 대상, architect 시험 계약, 판정 빈 양식, 수락 목록 글, verify 빈 양식 글, 관측 발췌, 기계 확인 절 그리기와
-//! 합치기.
+//! 설계와 리뷰의 계약 문법 (Python `domain/review_contract.py`): 회신 블록 검증과 돌려받기 문제, 판정 빈 양식, 수락
+//! 목록 글, verify 빈 양식 글, 관측 발췌, 기계 확인 절 그리기와 합치기.
 //!
 //! 파일·프로세스·시계를 건드리지 않는다. 블록 JSON 의 깊이 초과는 언제나 엔진 오류다(사유 글로 접지 않는다, 다른 동작 D8).
-//! 시험만 쓰던 `collect_confirmable_finding_ids`·`ADDITIONAL_REVIEWER_REFUSED_LINE` 은 옮기지 않는다(C5).
 
 use crate::delegate_errors::DelegateError;
-use crate::delegate_run_rules::{contract_target_path, is_architect_test_id};
 use crate::exit::EngineError;
 use crate::review::{
-    assert_verify_command_shape, exact_keys, nonempty_string, expected_match, json_blocks, malformed,
-    parse_machine_confirmation_row, refused_marker_present, render_architect_test_skeleton, render_json, s, version, Block,
-    FormJson, MachineConfirmation, ReviewError, ReviewErrorCode, ARCHITECT_TEST_BLOCK, ARCHITECT_TEST_NO_TESTS_REASON_KEY,
-    ARCHITECT_TEST_PAYLOAD_KEYS, ARCHITECT_TEST_ROW_KEYS, ARCHITECT_TEST_SKELETON_FIELDS, ARCHITECT_TEST_VERSION, PM_REVIEW_BLOCK, PM_REVIEW_CONFIRMATION_BLOCK,
+    exact_keys, expected_match, json_blocks, malformed,
+    parse_machine_confirmation_row, refused_marker_present, render_json, s, version, Block,
+    FormJson, MachineConfirmation, ReviewError, ReviewErrorCode, PM_REVIEW_BLOCK, PM_REVIEW_CONFIRMATION_BLOCK,
     PM_REVIEW_CONFIRMATION_RESOLVED, PM_REVIEW_CONFIRMATION_STATES, PM_REVIEW_DISPOSITION_BLOCK, PM_REVIEW_DISPOSITION_KEYS,
-    PM_REVIEW_DISPOSITION_PAYLOAD_KEYS, PM_REVIEW_DISPOSITION_ROLE_KEY, PM_REVIEW_DISPOSITION_VERSION,
-    PM_REVIEW_EXISTING_TEST_PREFIX, PM_REVIEW_FINDING_ZERO_PAYLOAD_KEYS, PM_REVIEW_MACHINE_CONFIRMATION_PAYLOAD_KEYS,
+    PM_REVIEW_DISPOSITION_PAYLOAD_KEYS, PM_REVIEW_DISPOSITION_ROLE_KEY, PM_REVIEW_DISPOSITION_VERSION, PM_REVIEW_FINDING_ZERO_PAYLOAD_KEYS, PM_REVIEW_MACHINE_CONFIRMATION_PAYLOAD_KEYS,
     PM_REVIEW_MACHINE_CONFIRMATION_ROW_KEYS, PM_REVIEW_MACHINE_CONFIRMATION_VERSION, PM_REVIEW_PM_OWNED_CONFIRMATION_COMMAND,
     PM_REVIEW_PM_OWNED_SCOPE_PREFIX, PM_REVIEW_REFUSED_MARKER, PM_REVIEW_VERIFY_BLOCK, PM_REVIEW_VERIFY_GAP_REASON,
     PM_REVIEW_VERIFY_PM_OWNED_REASON, REVIEW_ROLES, INTERNAL_REVIEW_ROLE,
@@ -24,19 +19,11 @@ use crate::review_state::{
     block_for_round, collect_review_finding_declarations, collect_review_finding_ids, disposition_rows_for_ordinal,
     parse_pm_review_accepted, parse_review_block, review_engine_error, surface_rounds, ReviewAccepted, VerifyTemplate,
 };
-use crate::review_verdict::{canonical_verdict_forms, NONE_ITEM_TOKENS, PASS_VERDICT_TOKENS, REJECT_VERDICT_TOKENS};
 use crate::round_rules::Round;
-use crate::slot_git_rules::py_split_first_whitespace;
-use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list, py_rstrip, py_splitlines};
-use pm_pycompat::pyjson::{dumps, loads_rejecting_duplicates, JValue, JsonErrorKind, JsonLayout};
-use regex::Regex;
+use pm_pycompat::pyfmt::{py_repr_str_list, py_rstrip};
+use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 
-/// 깊이 초과 엔진 오류 이름(리뷰 상태와 같다).
-const DEPTH_ERROR_NAME: &str = "깊이 초과";
-/// 내부 리뷰 형식 머리말의 must-fix 절 표준 제목.
-const INTERNAL_MUST_FIX_CANONICAL_HEADER: &str = "## must-fix";
 /// 관측 발췌를 줄인 자리 표시.
 const PM_REVIEW_OBSERVED_ELLIPSIS: &str = "…";
 /// 관측값 발췌 상한(글자).
@@ -67,14 +54,6 @@ impl ContractError {
             ContractError::Review(error) => &error.message,
             ContractError::Delegate(error) => error.message(),
             ContractError::Engine(error) => &error.detail,
-        }
-    }
-
-    /// 리뷰 오류면 그 코드(Python 이 `PMReviewError` 만 따로 받는 자리).
-    pub fn review_code(&self) -> Option<ReviewErrorCode> {
-        match self {
-            ContractError::Review(error) => Some(error.code),
-            _ => None,
         }
     }
 }
@@ -111,15 +90,6 @@ impl From<ContractError> for EngineError {
     }
 }
 
-/// `raise DelegateError(str(exc))` — 리뷰 오류를 위임 오류로(깊이 초과는 엔진 오류).
-fn as_delegate(error: ReviewError) -> ContractError {
-    if error.json_too_deep {
-        ContractError::Engine(review_engine_error(error))
-    } else {
-        ContractError::Delegate(DelegateError::new(error.message))
-    }
-}
-
 /// 깊이 초과만 엔진 오류로 올리고 나머지 리뷰 오류는 사유 글로(함수 계약의 값).
 fn reason_unless_deep(error: ReviewError) -> Result<String, EngineError> {
     if error.json_too_deep {
@@ -130,31 +100,6 @@ fn reason_unless_deep(error: ReviewError) -> Result<String, EngineError> {
 
 fn pending(message: String) -> ReviewError {
     ReviewError { code: ReviewErrorCode::Pending, ..malformed(message) }
-}
-
-// ── 거부 표시 ────────────────────────────────────────────────────────────
-
-/// `pm_review_refused_line(role)` — 그 역할 라운드에 붙는 표시 줄.
-pub fn pm_review_refused_line(role: &str) -> String {
-    format!("<!-- {PM_REVIEW_REFUSED_MARKER} role={role} -->")
-}
-
-/// `_round_text_with_refused_marker` — 표시를 끝 줄로 붙인 본문. 글에 `\r\n` 이 있으면 CRLF, 아니면 LF 로 붙인다.
-pub fn round_text_with_refused_marker(text: &str, role: &str) -> String {
-    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let separator = if text.ends_with(['\n', '\r']) { "" } else { newline };
-    format!("{text}{separator}{}{newline}", pm_review_refused_line(role))
-}
-
-/// `_round_text_without_refused_marker` — 글 끝의 그 역할 표시(뒤 줄 끝 포함)를 뗀 본문.
-pub fn round_text_without_refused_marker<'a>(text: &'a str, role: &str) -> &'a str {
-    let line = pm_review_refused_line(role);
-    for terminator in ["\r\n", "\n", ""] {
-        if let Some(rest) = text.strip_suffix(format!("{line}{terminator}").as_str()) {
-            return rest;
-        }
-    }
-    text
 }
 
 // ── 회신 블록 검증 ────────────────────────────────────────────────────────
@@ -173,7 +118,7 @@ fn raw_ids(block: &Block, key: &str) -> Vec<String> {
     }
 }
 
-/// `validate_review_block` 본문 — 통과면 Ok(Ok(ID)), 위반이면 Ok(Err(사유)). 깊이 초과만 엔진 오류.
+/// 회신의 리뷰 블록 검증 — 통과면 Ok(Ok(ID)), 위반이면 Ok(Err(사유)). 깊이 초과만 엔진 오류.
 fn checked_reply(reply_text: &str, reviewer_role: &str) -> Result<Result<ReplyIds, String>, EngineError> {
     let blocks = match json_blocks(reply_text) {
         Ok(blocks) => blocks,
@@ -201,12 +146,6 @@ fn checked_reply(reply_text: &str, reviewer_role: &str) -> Result<Result<ReplyId
         )));
     }
     Ok(Ok(ReplyIds { findings: raw_ids(review, "findings"), confirmations: raw_ids(review, "confirmations") }))
-}
-
-/// `validate_review_block(reply_text, reviewer_role)` — 리뷰 산출의 `pm-review-v1` 블록 검증(위반 사유 또는 None). 블록 JSON
-/// 깊이 초과는 엔진 오류다(D8).
-pub fn validate_review_block(reply_text: &str, reviewer_role: &str) -> Result<Option<String>, EngineError> {
-    Ok(checked_reply(reply_text, reviewer_role)?.err())
 }
 
 /// `review_collect_problem(reply_text, ticket_text, rounds, reviewer_role)` — 리뷰 산출을 라운드로 돌려받아도 되는지(위반 사유 또는
@@ -250,244 +189,6 @@ pub fn review_collect_problem(
         )));
     }
     Ok(None)
-}
-
-// ── 내부 리뷰 형식 머리말 ─────────────────────────────────────────────────
-
-/// `_internal_verdict_declaration_forms` 의 한 쪽 — 허용 토큰을 (ASCII 여부, 소문자, 원문) 차례로 `판정: <토큰>`.
-fn verdict_declarations(tokens: &[&str]) -> Vec<String> {
-    let mut ordered: Vec<&str> = tokens.to_vec();
-    ordered.sort_by_key(|token| (token.is_ascii(), token.to_lowercase(), token.to_string()));
-    ordered.into_iter().map(|token| format!("판정: {token}")).collect()
-}
-
-/// `_internal_review_format_preamble` — 내부 리뷰어가 보는 산출 계약. 판정·0건 파서 토큰에서 만든다.
-pub fn internal_review_format_preamble() -> String {
-    let quoted = |forms: Vec<String>| forms.into_iter().map(|form| format!("`{form}`")).collect::<Vec<_>>().join(", ");
-    let pass_examples = quoted(verdict_declarations(&PASS_VERDICT_TOKENS));
-    let reject_examples = quoted(verdict_declarations(&REJECT_VERDICT_TOKENS));
-    let (canonical_pass, canonical_reject) = canonical_verdict_forms();
-    let none_examples = NONE_ITEM_TOKENS.iter().map(|token| format!("`- {token}`")).collect::<Vec<_>>().join(", ");
-    let canonical_none = format!("- {}", NONE_ITEM_TOKENS[0]);
-    format!(
-        "내부 리뷰 산출 형식(판정 파서 계약):\n- 판정 선언은 행 선두에 `{canonical_pass}` 또는 `{canonical_reject}`로 정확히 한 번 쓴다. 강조·헤딩 접두는 허용하지만 인용문·코드펜스 안 선언은 판정으로 세지 않는다.\n- must-fix 절은 markdown 제목 `{INTERNAL_MUST_FIX_CANONICAL_HEADER}`로 열고 목록으로 쓴다. 0건이면 표준형 `{canonical_none}` 한 항목을 남긴다(파서가 같은 원천에서 받는 0건 항목: {none_examples}). 산문 `must-fix 없습니다`는 0건으로 읽히지 않는다.\n- 판정 낱말은 파서 허용 토큰 중 하나만 쓰며 통과·반려 또는 허용 밖 낱말을 섞지 않는다(통과 허용형: {pass_examples}; 반려 허용형: {reject_examples}).\n- 같은 code-reviewer 사본 절에 section-add가 만든 리뷰 빈 양식을 그대로 채운다. 키·상태·분류를 다시 쓰거나 빈 양식 밖 schema를 만들지 않는다."
-    )
-}
-
-// ── 시험 계약 대상 ───────────────────────────────────────────────────────
-
-/// `ContractTarget` — 계약 대상 첫 토큰의 경로. `in_tree` 면 `path` 는 트리 안 정규화 경로다.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContractTarget {
-    pub path: String,
-    pub in_tree: bool,
-}
-
-/// `_contract_test_requirement` 의 결과 — 기존 시험 재실행, 이번에 바꾸는 시험, 시험 경로 없는 지적.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ContractTestRequirement {
-    Existing(ContractTarget),
-    Changed(ContractTarget),
-    Location,
-}
-
-/// `_CONTRACT_DRIVE_ABSOLUTE_RE.match` — `\` 를 `/` 로 바꾼 뒤의 드라이브 절대 경로(`C:/…`).
-fn drive_absolute_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^[A-Za-z]:/").unwrap())
-}
-
-/// Python `posixpath.normpath(path)` 의 상대 경로 몫 — 부르는 곳(`first_token_target`)이 `/` 로 시작하는 경로를 먼저 트리 밖
-/// 대상으로 돌려보내므로 상대 경로만 받는다.
-fn normalize_relative_posix_path(path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        if part.is_empty() || part == "." {
-            continue;
-        }
-        if part != ".." || parts.is_empty() || parts.last() == Some(&"..") {
-            parts.push(part);
-        } else {
-            parts.pop();
-        }
-    }
-    if parts.is_empty() {
-        ".".to_string()
-    } else {
-        parts.join("/")
-    }
-}
-
-/// 값의 첫 토큰 경로 — 구분자(`/`·`\`)가 없으면 None.
-fn first_token_target(value: &str) -> Option<ContractTarget> {
-    let raw = py_split_first_whitespace(value).and_then(|(token, _)| contract_target_path(token)).map_or("", |path| path.trim_end_matches('.'));
-    if !raw.contains(['/', '\\']) {
-        return None;
-    }
-    let posix = raw.replace('\\', "/");
-    if posix.starts_with('/') || drive_absolute_re().is_match(&posix) {
-        return Some(ContractTarget { path: raw.to_string(), in_tree: false });
-    }
-    let normalized = normalize_relative_posix_path(&posix);
-    if normalized == ".." || normalized.starts_with("../") {
-        return Some(ContractTarget { path: raw.to_string(), in_tree: false });
-    }
-    Some(ContractTarget { path: normalized, in_tree: true })
-}
-
-fn not_a_path_error(value: &str, field: &str) -> DelegateError {
-    DelegateError::new(format!("{field}의 첫 토큰이 경로가 아닙니다(구분자 / 가 든 경로, 최상위 파일은 ./이름): {}", py_repr_str(value)))
-}
-
-/// `_contract_target(value, field, required)` — 값의 첫 토큰 경로. 구분자(`/`·`\`)가 없으면 경로가 아니다(`required` 면 거부, 아니면
-/// None). 절대 경로와 `..` 로 트리를 나가는 경로는 `in_tree` 가 거짓이다.
-pub fn contract_target(value: &str, field: &str, required: bool) -> Result<Option<ContractTarget>, DelegateError> {
-    match first_token_target(value) {
-        None if required => Err(not_a_path_error(value, field)),
-        target => Ok(target),
-    }
-}
-
-/// `_contract_test_requirement(value, field, required)` — 계약 대상 칸이 이번 라운드에 요구하는 것.
-pub fn contract_test_requirement(value: &str, field: &str, required: bool) -> Result<ContractTestRequirement, DelegateError> {
-    if let Some((first, rest)) = py_split_first_whitespace(value).filter(|(first, _)| first.starts_with(PM_REVIEW_EXISTING_TEST_PREFIX)) {
-        let path = match rest {
-            Some(path) if first == PM_REVIEW_EXISTING_TEST_PREFIX => path,
-            _ => {
-                return Err(DelegateError::new(format!(
-                    "{field}는 {PM_REVIEW_EXISTING_TEST_PREFIX} 다음에 공백과 테스트 경로가 필요합니다"
-                )))
-            }
-        };
-        let target = first_token_target(path).ok_or_else(|| not_a_path_error(path, field))?;
-        return Ok(ContractTestRequirement::Existing(target));
-    }
-    Ok(match contract_target(value, field, required)? {
-        Some(target) => ContractTestRequirement::Changed(target),
-        None => ContractTestRequirement::Location,
-    })
-}
-
-// ── architect 시험 계약 ──────────────────────────────────────────────────
-
-/// `ArchitectTest` — 계약 행 하나.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArchitectTest {
-    pub id: String,
-    pub target: String,
-    pub command: String,
-    pub expected: String,
-    pub negative: String,
-}
-
-/// Python `payload.get("version") != 1` 이 거짓인 값(`True`·`1.0` 도 1 과 같다).
-fn equals_architect_version(value: Option<&JValue>) -> bool {
-    match value {
-        Some(JValue::Int(number)) => *number == ARCHITECT_TEST_VERSION,
-        Some(JValue::Bool(flag)) => i128::from(*flag) == ARCHITECT_TEST_VERSION,
-        Some(JValue::Float(number)) => *number == ARCHITECT_TEST_VERSION as f64,
-        _ => false,
-    }
-}
-
-fn delegate(message: impl Into<String>) -> ContractError {
-    ContractError::Delegate(DelegateError::new(message))
-}
-
-/// `parse_architect_tests(text)` — architect 라운드의 시험 계약을 엄격하게 읽는다. 블록이 없거나 빈 양식 그대로면 None, 사유 있는
-/// "시험 없음" 이면 Some(빈 목록). 블록 JSON 깊이 초과는 엔진 오류다(D8).
-pub fn parse_architect_tests(text: &str) -> Result<Option<Vec<ArchitectTest>>, ContractError> {
-    let lines = py_splitlines(text, false);
-    let opening = format!("```{ARCHITECT_TEST_BLOCK}");
-    let openings: Vec<usize> = lines.iter().enumerate().filter(|(_, line)| **line == opening).map(|(index, _)| index).collect();
-    let malformed_lines = lines.iter().any(|line| line.contains(ARCHITECT_TEST_BLOCK) && *line != opening);
-    if openings.is_empty() && !malformed_lines {
-        return Ok(None);
-    }
-    let [start] = openings.as_slice() else {
-        return Err(delegate(format!("architect 테스트 계약은 `{ARCHITECT_TEST_BLOCK}` block 정확히 1개여야 합니다")));
-    };
-    if malformed_lines {
-        return Err(delegate(format!("architect 테스트 계약은 `{ARCHITECT_TEST_BLOCK}` block 정확히 1개여야 합니다")));
-    }
-    let start = *start;
-    let Some(end) = lines.iter().skip(start + 1).position(|line| *line == "```").map(|offset| start + 1 + offset) else {
-        return Err(delegate("architect 테스트 계약 종료 fence가 없습니다"));
-    };
-    if format!("{}\n", lines[start..=end].join("\n")) == render_architect_test_skeleton() {
-        return Ok(None);
-    }
-    let inner = &lines[start + 1..end];
-    if inner.iter().any(|line| line.starts_with("```")) {
-        return Err(delegate("architect 테스트 계약 안에 중첩 fence가 있습니다"));
-    }
-    let payload = match loads_rejecting_duplicates(&inner.join("\n")) {
-        Ok(payload) => payload,
-        Err(error) if error.kind == JsonErrorKind::TooDeep => {
-            return Err(ContractError::Engine(EngineError::new(DEPTH_ERROR_NAME, format!("architect 테스트 계약 JSON 파싱 실패: {error}"))))
-        }
-        Err(error) => return Err(delegate(format!("architect 테스트 계약 JSON 파싱 실패: {error}"))),
-    };
-    let JValue::Obj(payload) = payload else {
-        return Err(delegate("architect 테스트 계약 payload는 JSON object여야 합니다"));
-    };
-    let has_reason = payload.iter().any(|(key, _)| key == ARCHITECT_TEST_NO_TESTS_REASON_KEY);
-    let mut payload_keys: Vec<&str> = ARCHITECT_TEST_PAYLOAD_KEYS.to_vec();
-    if has_reason {
-        payload_keys.push(ARCHITECT_TEST_NO_TESTS_REASON_KEY);
-    }
-    exact_keys(&payload, &payload_keys, ARCHITECT_TEST_BLOCK).map_err(as_delegate)?;
-    let field = |key: &str| payload.iter().find(|(name, _)| name == key).map(|(_, value)| value);
-    if !equals_architect_version(field("version")) {
-        return Err(delegate(format!("architect 테스트 계약 version은 {ARCHITECT_TEST_VERSION}이어야 합니다")));
-    }
-    let Some(JValue::Arr(raw_tests)) = field("tests") else {
-        return Err(delegate("architect 테스트 계약 tests는 JSON 배열이어야 합니다"));
-    };
-    if !raw_tests.is_empty() && has_reason {
-        return Err(delegate(format!(
-            "architect 테스트 계약에 필수 테스트가 있으면 {ARCHITECT_TEST_NO_TESTS_REASON_KEY} 를 쓸 수 없습니다"
-        )));
-    }
-    if raw_tests.is_empty() {
-        if !has_reason {
-            return Err(delegate(format!(
-                "architect 테스트 계약에는 필수 테스트가 1건 이상 필요합니다. 붙일 시험이 없으면 tests 를 빈 배열로 두고 {ARCHITECT_TEST_NO_TESTS_REASON_KEY} 에 사유를 적습니다"
-            )));
-        }
-        // 빈 양식인지는 엔진이 깐 빈 양식과의 대조(위 `render_architect_test_skeleton`)로만 본다 — 꺾쇠 낱말이 든 글을 자리표시로
-        // 보지 않는다(R4-08 PM 판단 2026-12-11, Python 판은 `<worktree>` 가 든 음성 사례를 거부했다).
-        nonempty_string(field(ARCHITECT_TEST_NO_TESTS_REASON_KEY), &format!("architect {ARCHITECT_TEST_NO_TESTS_REASON_KEY}"))
-            .map_err(as_delegate)?;
-        return Ok(Some(Vec::new()));
-    }
-    let mut tests: Vec<ArchitectTest> = Vec::new();
-    for raw in raw_tests {
-        let JValue::Obj(row) = raw else {
-            return Err(delegate("architect test 행은 JSON object여야 합니다"));
-        };
-        exact_keys(row, &ARCHITECT_TEST_ROW_KEYS, "architect test").map_err(as_delegate)?;
-        let mut values: [String; ARCHITECT_TEST_ROW_KEYS.len()] = Default::default();
-        for (slot, key) in values.iter_mut().zip(ARCHITECT_TEST_ROW_KEYS) {
-            let value = row.iter().find(|(name, _)| name == key).map(|(_, value)| value);
-            *slot = nonempty_string(value, &format!("architect test.{key}")).map_err(as_delegate)?;
-            // 칸이 빈 양식인지는 엔진이 깐 빈 양식 글과 같은지로만 본다(꺾쇠 낱말이 든 다른 글은 값).
-            if ARCHITECT_TEST_SKELETON_FIELDS.iter().any(|(name, text)| *name == key && slot.as_str() == *text) {
-                return Err(delegate(format!("architect test.{key}를 placeholder가 아닌 실값으로 채워야 합니다")));
-            }
-        }
-        let [id, target, command, expected, negative] = values;
-        if !is_architect_test_id(&id) {
-            return Err(delegate(format!("architect test.id 형식 불일치: {}", py_repr_str(&id))));
-        }
-        if tests.iter().any(|test| test.id == id) {
-            return Err(delegate(format!("architect test.id 중복: {id}")));
-        }
-        assert_verify_command_shape(&command, &format!("architect test {id}.command")).map_err(as_delegate)?;
-        contract_test_requirement(&target, &format!("architect test {id}.target"), true)?;
-        tests.push(ArchitectTest { id, target, command, expected, negative });
-    }
-    Ok(Some(tests))
 }
 
 // ── 판정 빈 양식 ─────────────────────────────────────────────────────────
@@ -602,10 +303,10 @@ pub fn render_pm_review_disposition_template(
     };
     let payload = if finding_ids.is_empty() {
         if !confirmation_ids.is_empty() {
-            return Err(delegate(format!(
+            return Err(ContractError::Delegate(DelegateError::new(format!(
                 "reviewer {} ordinal={ordinal}은 confirmation-only 라운드라 PM이 판정할 신규 finding이 없습니다",
                 section.role
-            )));
+            ))));
         }
         if finding_zero_judged {
             return Err(pending(format!("reviewer ordinal={ordinal}은 이미 finding-zero 판정됨")).into());
@@ -923,7 +624,7 @@ pub fn merge_pm_review_confirmation_section(body: &str, section: &str, rounds: &
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::review::{Disposition, Finding, ADDITIONAL_REVIEWER_ROLE};
+    use crate::review::{Disposition, Finding};
 
     const REVIEW_ROUND_HEAD: &str = "## 리뷰 (code-reviewer · 2026-01-02)\n\n## 판정\n판정: 반려\n\n";
 
@@ -936,33 +637,6 @@ mod tests {
         format!(
             "{REVIEW_ROUND_HEAD}```pm-review-v1\n{{\"version\":3,\"findings\":[{{\"id\":\"{finding_id}\",\"class\":\"implementation-defect\",\"severity\":\"must-fix\",\"authority\":\"설계\",\"evidence\":\"e\",\"recommendation\":\"r\",\"fix_contract\":{{\"location\":\"src/a.py:1\",\"failure\":\"f\",\"design\":\"d\",\"test\":\"tests/test_a.py\",\"command\":\"make check\",\"expected\":\"ok\"}},\"design_change\":false}}],\"confirmations\":[]}}\n```\n"
         )
-    }
-
-    fn target(path: &str, in_tree: bool) -> ContractTarget {
-        ContractTarget { path: path.into(), in_tree }
-    }
-
-    fn reviewer_target(value: &str, required: bool) -> Result<Option<ContractTarget>, DelegateError> {
-        contract_target(value, "reviewer F-001.test", required)
-    }
-
-    fn architect_contract(payload: &str) -> String {
-        format!("```{ARCHITECT_TEST_BLOCK}\n{payload}\n```\n")
-    }
-
-    fn architect_row(target: &str, command: &str) -> String {
-        format!(
-            "{{\"version\":1,\"tests\":[{{\"id\":\"AT-001\",\"target\":{},\"command\":{},\"expected\":\"1 passed\",\"negative\":\"음성\"}}]}}",
-            pm_pycompat::pyjson::dumps_str(target),
-            pm_pycompat::pyjson::dumps_str(command)
-        )
-    }
-
-    fn delegate_message(result: Result<Option<Vec<ArchitectTest>>, ContractError>) -> String {
-        match result {
-            Err(ContractError::Delegate(error)) => error.message().to_string(),
-            other => panic!("위임 오류가 아님: {other:?}"),
-        }
     }
 
     fn accepted(ids: &[&str]) -> ReviewAccepted {
@@ -1039,208 +713,6 @@ mod tests {
         assert_eq!(render_pm_review_accepted("T-TEST", &accepted(&[])), "");
     }
 
-    /// `test_t0658_review_contract_tracks_parser_token_sources_without_literal_copy`(바꿔 옮김) — 토큰 바꿔 끼우기 대신 파서 허용
-    /// 토큰 전부가 머리말에 선언형으로 있고 0건 항목 토큰도 모두 있는지.
-    #[test]
-    fn t0658_preamble_carries_every_parser_token() {
-        let preamble = internal_review_format_preamble();
-        for token in PASS_VERDICT_TOKENS.iter().chain(&REJECT_VERDICT_TOKENS) {
-            assert!(preamble.contains(&format!("`판정: {token}`")), "{token}");
-        }
-        for token in NONE_ITEM_TOKENS {
-            assert!(preamble.contains(&format!("`- {token}`")), "{token}");
-        }
-        assert!(preamble.starts_with("내부 리뷰 산출 형식(판정 파서 계약):\n- 판정 선언은 행 선두에 `판정: 통과` 또는 `판정: 반려`로"));
-    }
-
-    /// `test_t1086_existing_marker_is_an_architect_target_through_the_shared_rule`.
-    #[test]
-    fn t1086_existing_marker_is_an_architect_target_through_the_shared_rule() {
-        let field = "architect test AT-001.target";
-        assert_eq!(
-            contract_test_requirement("existing: tests/test_existing.py", field, true).unwrap(),
-            ContractTestRequirement::Existing(target("tests/test_existing.py", true))
-        );
-        assert!(contract_target("existing: tests/test_existing.py", field, true).is_err());
-    }
-
-    /// `test_contract_target_binds_only_the_first_token`.
-    #[test]
-    fn contract_target_binds_only_the_first_token() {
-        let first = "tests/test_pm_review_accepted.py에 첫 토큰 회귀를 추가한다. tests/test_round_budget.py 는 이번 라운드가 손대지 않는다.";
-        assert_eq!(reviewer_target(first, false).unwrap(), Some(target("tests/test_pm_review_accepted.py", true)));
-        assert_eq!(
-            reviewer_target("tests/test_a.py와 tests/test_b.py과 tests/test_c.py, tests/test_d.py.", false).unwrap(),
-            Some(target("tests/test_a.py", true))
-        );
-        assert_eq!(reviewer_target("tests/test_a.py::test_case 로 좁힌 대상", false).unwrap(), Some(target("tests/test_a.py", true)));
-        let prose_first = "회귀는 tests/test_a.py 에 추가한다";
-        assert_eq!(reviewer_target(prose_first, false).unwrap(), None);
-        assert!(reviewer_target(prose_first, true).unwrap_err().message().contains("첫 토큰이 경로가 아닙니다"));
-    }
-
-    /// `test_contract_target_table`(11 사례).
-    #[test]
-    fn contract_target_table() {
-        let cases = [
-            ("tests/test_x.py", "tests/test_x.py", true),
-            ("tests/test_x.py::test_a 케이스", "tests/test_x.py", true),
-            ("tests/test_x.py에 추가", "tests/test_x.py", true),
-            ("src/a.c", "src/a.c", true),
-            ("scripts/hil.sh 장비 시험", "scripts/hil.sh", true),
-            ("manager/ui/src/__tests__/App.test.tsx", "manager/ui/src/__tests__/App.test.tsx", true),
-            ("./Makefile", "Makefile", true),
-            ("tests/../test_escape.py에 회귀를 추가한다", "test_escape.py", true),
-            ("/opt/hil/run.sh", "/opt/hil/run.sh", false),
-            ("C:\\hil\\run.ps1", "C:\\hil\\run.ps1", false),
-            ("../hil/run.sh", "../hil/run.sh", false),
-        ];
-        for (value, path, in_tree) in cases {
-            let want = Some(target(path, in_tree));
-            assert_eq!(reviewer_target(value, false).unwrap(), want, "{value}");
-            assert_eq!(reviewer_target(value, true).unwrap(), want, "{value}");
-        }
-    }
-
-    /// `test_contract_target_without_a_separator_is_not_a_path`(3 사례).
-    #[test]
-    fn contract_target_without_a_separator_is_not_a_path() {
-        for value in ["추가 회귀", "Makefile", "tests/test_joined.py임의문자를 허용하지 않는다"] {
-            assert_eq!(reviewer_target(value, false).unwrap(), None, "{value}");
-            assert!(reviewer_target(value, true).unwrap_err().message().contains("첫 토큰이 경로가 아닙니다"), "{value}");
-        }
-    }
-
-    /// `test_contract_test_requirement_kinds`(4 사례).
-    #[test]
-    fn contract_test_requirement_kinds() {
-        let field = "reviewer F-001.test";
-        let cases = [
-            ("existing: tests/test_a.py 기존 1건", ContractTestRequirement::Existing(target("tests/test_a.py", true))),
-            ("existing: /opt/hil/run.sh 장비", ContractTestRequirement::Existing(target("/opt/hil/run.sh", false))),
-            ("src/a.c 경계 회귀", ContractTestRequirement::Changed(target("src/a.c", true))),
-            ("추가 회귀 1건", ContractTestRequirement::Location),
-        ];
-        for (value, want) in cases {
-            assert_eq!(contract_test_requirement(value, field, false).unwrap(), want, "{value}");
-        }
-    }
-
-    /// `test_architect_target_uses_the_same_first_token_rule`.
-    #[test]
-    fn architect_target_uses_the_same_first_token_rule() {
-        let multi = "tests/test_pm_review_accepted.py::test_first (cwd=work/slot_1) · tests/test_round_budget.py 는 대상이 아니다";
-        assert_eq!(
-            contract_target(multi, "architect 필수 테스트 AT-001.target", true).unwrap(),
-            Some(target("tests/test_pm_review_accepted.py", true))
-        );
-        let command = "python3 -m pytest tests/test_pm_review_accepted.py -q";
-        let parsed = parse_architect_tests(&architect_contract(&architect_row(multi, command))).unwrap().unwrap();
-        assert_eq!(parsed[0].target, multi);
-        for value in ["src/a.c", "scripts/hil.sh", "./Makefile", "/opt/hil/run.sh"] {
-            let parsed = parse_architect_tests(&architect_contract(&architect_row(value, command))).unwrap().unwrap();
-            assert_eq!(parsed[0].target, value);
-        }
-        let refused = parse_architect_tests(&architect_contract(&architect_row("회귀는 tests/test_a.py 에 추가한다", command)));
-        assert!(delegate_message(refused).contains("첫 토큰이 경로가 아닙니다"));
-    }
-
-    /// 계약 행의 칸 하나를 엔진 빈 양식 글 그대로 두면 그 칸 이름을 실은 위임 거절이고, 빈 양식 글과 다른 글은 꺾쇠 낱말이 있어도
-    /// 값이다(F-002, R4-08 결정 절 PM 판단).
-    #[test]
-    fn architect_contract_refuses_a_field_left_at_the_skeleton_text() {
-        let real = [("target", "tests/test_round_budget.py"), ("command", "python3 --version"), ("expected", "Python"), ("negative", "계약 누락을 거부")];
-        let row = |values: &[(&str, &str)]| {
-            let cells: Vec<String> = values.iter().map(|(key, value)| format!("\"{key}\":{}", pm_pycompat::pyjson::dumps_str(value))).collect();
-            format!("{{\"version\":1,\"tests\":[{{\"id\":\"AT-001\",{}}}]}}", cells.join(","))
-        };
-        for (key, skeleton) in ARCHITECT_TEST_SKELETON_FIELDS {
-            let values: Vec<(&str, &str)> = real.iter().map(|(name, value)| (*name, if *name == key { skeleton } else { value })).collect();
-            let message = delegate_message(parse_architect_tests(&architect_contract(&row(&values))));
-            assert_eq!(message, format!("architect test.{key}를 placeholder가 아닌 실값으로 채워야 합니다"), "{key}");
-        }
-        let values: Vec<(&str, &str)> = real.iter().map(|(name, value)| (*name, if *name == "negative" { "<worktree> 가 없으면 실패" } else { value })).collect();
-        let tests = parse_architect_tests(&architect_contract(&row(&values))).unwrap().unwrap();
-        assert_eq!(tests[0].negative, "<worktree> 가 없으면 실패");
-        assert!(render_architect_test_skeleton().contains(ARCHITECT_TEST_SKELETON_FIELDS[2].1));
-        assert_eq!(parse_architect_tests(&render_architect_test_skeleton()).unwrap(), None);
-    }
-
-    /// `test_architect_test_target_still_requires_a_path` — reviewer 추가 회귀의 완화(경로 아닌 산문은 대상 없음)가 architect 대상까지
-    /// 풀지 않는다.
-    #[test]
-    fn architect_test_target_still_requires_a_path() {
-        let prose = "회귀 시험을 하나 더한다";
-        assert!(contract_target(prose, "architect 필수 테스트 AT-001.target", true).unwrap_err().message().contains("첫 토큰이 경로가 아닙니다"));
-        assert_eq!(contract_target(prose, "reviewer 추가 회귀 F-001.test", false).unwrap(), None);
-        let refused = parse_architect_tests(&architect_contract(&architect_row(prose, "python3 --version")));
-        assert!(delegate_message(refused).contains("첫 토큰이 경로가 아닙니다"));
-    }
-
-    /// `test_t1086_architect_contract_accepts_existing_targets`.
-    #[test]
-    fn t1086_architect_contract_accepts_existing_targets() {
-        let command = "python3 -m pytest tests/test_a.py -q";
-        let existing = "existing: tests/test_a.py";
-        assert_eq!(parse_architect_tests(&architect_contract(&architect_row(existing, command))).unwrap().unwrap()[0].target, existing);
-        for value in ["existing:", "existing:tests/test_a.py", "existing: 산문"] {
-            delegate_message(parse_architect_tests(&architect_contract(&architect_row(value, command))));
-        }
-    }
-
-    /// `test_architect_contract_accepts_empty_tests_with_a_concrete_reason`.
-    #[test]
-    fn architect_contract_accepts_empty_tests_with_a_concrete_reason() {
-        let text = architect_contract("{\"version\":1,\"tests\":[],\"no_tests_reason\":\"문서만 바뀌어 붙일 시험이 없다\"}");
-        assert_eq!(parse_architect_tests(&text).unwrap(), Some(Vec::new()));
-    }
-
-    /// `test_architect_contract_refuses_empty_tests_without_a_concrete_reason`(4 사례).
-    #[test]
-    fn architect_contract_refuses_empty_tests_without_a_concrete_reason() {
-        let cases = [
-            (Some(""), "비어 있지 않은 문자열"),
-            (None, "필수 테스트가 1건 이상 필요합니다. 붙일 시험이 없으면"),
-        ];
-        for (reason, message) in cases {
-            let payload = match reason {
-                Some(reason) => format!("{{\"version\":1,\"tests\":[],\"no_tests_reason\":{}}}", pm_pycompat::pyjson::dumps_str(reason)),
-                None => "{\"version\":1,\"tests\":[]}".to_string(),
-            };
-            assert!(delegate_message(parse_architect_tests(&architect_contract(&payload))).contains(message), "{reason:?}");
-        }
-    }
-
-    /// `test_architect_contract_refuses_a_reason_next_to_tests`.
-    #[test]
-    fn architect_contract_refuses_a_reason_next_to_tests() {
-        let payload = "{\"version\":1,\"tests\":[{\"id\":\"AT-001\",\"target\":\"tests/test_round_budget.py\",\"command\":\"python3 --version\",\"expected\":\"Python\",\"negative\":\"계약 누락을 거부\"}],\"no_tests_reason\":\"시험이 있는데 사유도 적음\"}";
-        assert!(delegate_message(parse_architect_tests(&architect_contract(payload)))
-            .contains("필수 테스트가 있으면 no_tests_reason 를 쓸 수 없습니다"));
-    }
-
-    /// `test_an_untouched_contract_skeleton_is_no_contract`.
-    #[test]
-    fn an_untouched_contract_skeleton_is_no_contract() {
-        let body = "## 경계 실측\n- 고정 수열\n\n## 테스트 전략\n- 정상·실패\n\n";
-        assert_eq!(parse_architect_tests(&format!("{body}{}\n검토 판정: 설계 통과\n", render_architect_test_skeleton())).unwrap(), None);
-        assert_eq!(parse_architect_tests(&format!("{body}검토 판정: 설계 통과\n")).unwrap(), None);
-        // 빈 양식과 한 글자라도 다르면 계약으로 읽는다(꺾쇠 자리표시 글은 그 칸 규칙에서 걸린다).
-        let edited = render_architect_test_skeleton().replace("\"AT-001\"", "\"AT-002\"");
-        assert!(!delegate_message(parse_architect_tests(&edited)).is_empty());
-    }
-
-    /// 꺾쇠 낱말·자리표시 낱말이 든 글 칸은 값이다 — 빈 양식인지는 엔진이 깐 빈 양식과의 대조로만 본다(R4-08 PM 판단 2026-12-11,
-    /// Python `test_architect_contract_rejects_placeholder_in_every_string_field` 의 규칙을 옮기지 않았다).
-    #[test]
-    fn architect_contract_takes_angle_bracket_words_as_values() {
-        let payload = "{\"version\":1,\"tests\":[{\"id\":\"AT-001\",\"target\":\"tests/test_round_budget.py\",\"command\":\"python3 --version\",\"expected\":\"Python\",\"negative\":\"<worktree> 가 없으면 실패\"}]}";
-        let tests = parse_architect_tests(&architect_contract(payload)).unwrap().unwrap();
-        assert_eq!(tests[0].negative, "<worktree> 가 없으면 실패");
-        let reason = "{\"version\":1,\"tests\":[],\"no_tests_reason\":\"<문서만 바꾼다>\"}";
-        assert_eq!(parse_architect_tests(&architect_contract(reason)).unwrap(), Some(Vec::new()));
-    }
-
     /// `test_disposition_template_defaults_latest_and_honors_explicit_ordinal`.
     #[test]
     fn disposition_template_defaults_latest_and_honors_explicit_ordinal() {
@@ -1251,29 +723,11 @@ mod tests {
         assert!(first.contains("\"reviewer_ordinal\":1") && first.contains("\"id\":\"F-001\""));
     }
 
-    /// `test_the_refused_marker_line_is_read_back_for_every_round_role`(표 9-4, 옛 상수 대신 `pm_review_refused_line`).
-    #[test]
-    fn the_refused_marker_line_is_read_back_for_every_round_role() {
-        for (role, _) in crate::round_rules::ROLE_LABELS {
-            let line = pm_review_refused_line(role);
-            assert!(refused_marker_present(&line), "{role}");
-            assert!(refused_marker_present(&format!("머리\n{line}\n꼬리\n")), "{role}");
-        }
-        assert_eq!(pm_review_refused_line(ADDITIONAL_REVIEWER_ROLE), "<!-- pm-review-refused role=additional-reviewer -->");
-        assert!(!refused_marker_present("<!-- pm-review-refused -->\n<!-- pm-review-refused role= -->\n"));
-    }
-
     /// D8: 블록 JSON 겹침이 상한을 넘으면 계약 함수는 사유 글·위임 오류로 접지 않고 엔진 오류(`RecursionError`)로 끝낸다.
     #[test]
     fn rvrules_json_depth_is_engine_error() {
         let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
-        let architect = architect_contract(&format!("{{\"version\":1,\"tests\":[],\"no_tests_reason\":{deep}}}"));
-        match parse_architect_tests(&architect) {
-            Err(ContractError::Engine(error)) => assert_eq!(error.kind, "깊이 초과"),
-            other => panic!("엔진 오류가 아님: {other:?}"),
-        }
         let reply = format!("```pm-review-v1\n{{\"version\":3,\"findings\":{deep},\"confirmations\":[]}}\n```\n");
-        assert_eq!(validate_review_block(&reply, INTERNAL_REVIEW_ROLE).unwrap_err().kind, "깊이 초과");
         assert_eq!(review_collect_problem(&reply, "", &[], INTERNAL_REVIEW_ROLE).unwrap_err().kind, "깊이 초과");
         // 리뷰 오류에서 오는 깊이 초과(`From<ReviewError>`)도 Review 갈래가 아니라 엔진 오류다.
         let rounds = [round(INTERNAL_REVIEW_ROLE, 1, &format!("{REVIEW_ROUND_HEAD}{reply}"))];
@@ -1281,10 +735,6 @@ mod tests {
             Err(ContractError::Engine(error)) => assert_eq!(error.kind, "깊이 초과"),
             other => panic!("엔진 오류가 아님: {other:?}"),
         }
-        // 깊이 128 까지는 읽어서 계약 거부 글이다.
-        let readable = format!("{}{}", "[".repeat(126), "]".repeat(126));
-        let shallow = architect_contract(&format!("{{\"version\":1,\"tests\":[],\"no_tests_reason\":{readable}}}"));
-        assert!(delegate_message(parse_architect_tests(&shallow)).contains("비어 있지 않은 문자열"));
         // 엔진 오류로 옮길 때 갈래 이름이 남는다.
         assert_eq!(EngineError::from(ContractError::Delegate(DelegateError::new("x"))).kind, "DelegateError");
         assert_eq!(EngineError::from(ContractError::Review(malformed("x"))).kind, "PMReviewError");

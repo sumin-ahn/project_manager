@@ -202,7 +202,6 @@ pub struct Report {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Handover {
     pub claimed: Vec<String>,
-    pub delegate_runs: Vec<String>,
     pub last_log: Option<String>,
     pub slots: Vec<String>,
 }
@@ -602,12 +601,11 @@ fn join_capped(values: &[String]) -> String {
     }
 }
 
-/// Python `_render_handover(indent="  ")` — 이전 세션이 하던 것 다섯 줄.
+/// Python `_render_handover(indent="  ")` — 이전 세션이 하던 것 네 줄.
 pub fn handover_lines(handover: &Handover) -> String {
     [
         "  이전 세션이 하던 것(읽기만·복원 표시):".to_string(),
         format!("  - claim 중인 티켓: {}", join_capped(&handover.claimed)),
-        format!("  - 돌려받지 않은 위임 준비: {}", join_capped(&handover.delegate_runs)),
         format!("  - 마지막 기록: {}", handover.last_log.as_deref().unwrap_or("(없음)")),
         format!("  - 보유 작업 폴더: {}", join_capped(&handover.slots)),
     ]
@@ -736,24 +734,23 @@ mod tests {
         assert_eq!(board_git_line(&board_git), "HEAD abc1234 · dirty");
     }
 
-    /// 거절 글의 다섯 재료 줄과 목록 자르기(다섯 뒤 `외 N건`), (b) 의 `pm` 표기.
+    /// 거절 글의 네 재료 줄과 목록 자르기(다섯 뒤 `외 N건`), (b) 의 `pm` 표기.
     #[test]
     fn elsewhere_and_force_texts() {
         let handover = Handover {
             claimed: (1..=7).map(|n| format!("T-000{n}")).collect(),
-            delegate_runs: Vec::new(),
             last_log: None,
             slots: vec!["work/a_1 (갈래: (미상·detached))".into()],
         };
         let refusal = elsewhere_refusal("t1", "", &handover);
         assert!(refusal.starts_with("[중단] task 't1' 에 **열린 세션 기록**이 있습니다 (task 시작: (미상))"));
         assert!(refusal.contains("\n  - claim 중인 티켓: T-0001, T-0002, T-0003, T-0004, T-0005 외 2건\n"));
-        assert!(refusal.contains("\n  - 돌려받지 않은 위임 준비: (없음)\n  - 마지막 기록: (없음)\n"));
+        assert!(refusal.contains("외 2건\n  - 마지막 기록: (없음)\n"));
         assert!(refusal.contains("(b) 그 세션이 끝난 것이면 기록을 닫으세요: pm config task close t1\n"));
-        assert_eq!(refusal.lines().count(), 10);
+        assert_eq!(refusal.lines().count(), 9);
         let notice = force_handover_notice("t1", "2026-12-11T00:00:00+00:00", &handover);
         assert!(notice.starts_with("[강제 인계] task 't1' 의 열린 기록(task 시작: 2026-12-11T00:00:00+00:00)을 이어받습니다"));
-        assert_eq!(notice.lines().count(), 6);
+        assert_eq!(notice.lines().count(), 5);
         assert!(archived_refusal("t2", &["t2-20261211".into()]).ends_with("`pm bootstrap --task t2` 로 다시 연다."));
     }
 

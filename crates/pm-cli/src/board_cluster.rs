@@ -1,7 +1,7 @@
 //! `cluster new` / `cluster show` (Python `cli/board_cluster.py`).
 //!
 //! `cluster new` 의 거절은 모두 첫 쓰기 앞이다. 통합 브랜치를 만들 수 없으면(기준 브랜치를 정하지 못함, `git branch` 실패) 묶음
-//! 기록을 쓰기 전에 거절한다(Python 은 기록을 쓰고 rc 0, 다른 동작 D1). 기록을 올리지 못하면 방금 만든 브랜치도 지운다. `cluster show` 의 `budget` 이 매핑이 아니면 묶음 기록 형식 오류다(D11).
+//! 기록을 쓰기 전에 거절한다(Python 은 기록을 쓰고 rc 0, 다른 동작 D1). 기록을 올리지 못하면 방금 만든 브랜치도 지운다.
 
 use crate::board::read_home;
 use crate::board_new::publish_base_branch;
@@ -31,8 +31,6 @@ use pm_pycompat::pyfmt::{py_repr_str, py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
 use std::path::{Path, PathBuf};
 
-/// Rust 판에만 있는 묶음 기록 형식 오류의 이름.
-const CLUSTER_RECORD_ERROR: &str = "묶음 기록";
 const DRAFT_STATUS: &str = "draft";
 const NONE_SHOWN: &str = "—";
 
@@ -297,17 +295,6 @@ fn cmd_cluster_show(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
         ctx.out.err_line(&format!("cluster not found: {cluster}"));
         return Ok(Exit::UsageError);
     };
-    let budget: Vec<(Value, Value)> = match fm.get("budget") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Map(entries)) => entries.clone(),
-        Some(_) => {
-            return Err(EngineError::new(
-                CLUSTER_RECORD_ERROR,
-                format!("묶음 기록 형식 오류: {}: budget 이 매핑이 아니다", display(&cluster_record_path(&home, &cluster))),
-            )
-            .into())
-        }
-    };
     let declared = cluster_tickets(&fm);
     let status = match fm.get("status") {
         Some(value) if value.truthy() => py_str(value),
@@ -322,8 +309,6 @@ fn cmd_cluster_show(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
     let branch = stripped(&fm, "branch");
     ctx.out.line(&format!("  branch: {}", if branch.is_empty() { NONE_SHOWN } else { &branch }));
     ctx.out.line(&format!("  spike: {}", or_dash("spike")));
-    let pairs: Vec<String> = budget.iter().map(|(key, value)| format!("{}={}", py_str(key), py_str(value))).collect();
-    ctx.out.line(&format!("  budget: {}", if pairs.is_empty() { NONE_SHOWN.to_string() } else { pairs.join(" · ") }));
     for tid in declared {
         let Some((member_status, path)) = find_ticket_exact(&home, &tid)? else {
             ctx.out.line(&format!("  {tid}  (부재)"));

@@ -8,12 +8,10 @@
 //! 가 잡는다(그 틀을 표에 더하고 격리를 붙인다).
 
 use crate::common;
-use crate::delegate_support;
 use crate::slot_home;
 
 use common::update_home::UpdateHome;
 use common::{holds_harness, Tmp};
-use delegate_support::DelegateHome;
 use slot_home::{Layout, SlotHome};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -24,14 +22,13 @@ const USER_DIR_VARIABLES: [&str; 9] =
     ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR"];
 
 /// `pm` 을 띄우는 길로 허용하는 줄 꼴(파일, 줄에 든 글). 그 밖의 `CARGO_BIN_EXE_pm` 은 표 밖 틀이다.
-const LISTED_LAUNCHES: [(&str, &str); 17] = [
+const LISTED_LAUNCHES: [(&str, &str); 16] = [
     ("", "hermetic(env!(\"CARGO_BIN_EXE_pm\")"),
     ("common/mod.rs", "let mut cmd = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     ("session_support/mod.rs", "self.command(env!(\"CARGO_BIN_EXE_pm\"), "),
     ("next_work.rs", "lab.command(env!(\"CARGO_BIN_EXE_pm\"), None)"),
     // 거절 글의 예를 그대로 셸에 줄 때의 PATH 폴더. 셸은 `command` 가 띄운다.
     ("session_support/mod.rs", "Path::new(env!(\"CARGO_BIN_EXE_pm\")).parent()"),
-    ("delegate_support/mod.rs", "let mut command = Command::new(env!(\"CARGO_BIN_EXE_pm\"));"),
     // 홈 `bin/pm` 사본 — git 훅이 띄우고, 그 git 은 `hermetic` 으로 뜬다(`hook_git_e2e.rs`).
     ("hook_git_e2e.rs", "copy_executable(Path::new(env!(\"CARGO_BIN_EXE_pm\"))"),
     // 시험 설치본 — git 훅·완료 단계가 띄우고, 그 부모는 표의 틀로 뜬다(T-1181, `common/mod.rs`).
@@ -127,9 +124,6 @@ fn rows() -> Vec<Row> {
     let desktop = crate::desktop::Lab::new("iso-desktop");
     let cmd = desktop.command();
     rows.push(Row { fixture: "desktop::Lab::command (시험 설치본의 pm desktop)", root: desktop.root().to_path_buf(), env: child_env(&cmd, false), _keep: Box::new(desktop) });
-    let delegate = DelegateHome::new("iso-delegate");
-    let cmd = delegate.command(&["--help"], &[]);
-    rows.push(Row { fixture: "delegate_support::DelegateHome::command·pm_cleared", root: delegate.flow.tmp.clone(), env: child_env(&cmd, true), _keep: Box::new(delegate) });
     let session = crate::session_support::SessionLab::new("iso-session");
     let cmd = session.pm_command(None, &["--help"]);
     rows.push(Row { fixture: "session_support::SessionLab::command", root: session.slots.tmp.0.clone(), env: child_env(&cmd, false), _keep: Box::new(session) });

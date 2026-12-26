@@ -26,13 +26,10 @@ claude_code 의 `CLAUDE.md`+`.claude/` 에 대응하는 opencode 등가물 — �
 - **`.opencode/command/`** — 사람이 부르는 `/pm`, `/pm-qa` 둘. 각 `<name>.md` 는 뿌리의
   `.claude/skills/<name>/SKILL.md` 에서 빌드가 만들며 이 폴더에 파일을 두지 않는다.
 
-### 위임
+### 일 맡기기
 
-같은 하네스 위임은 **opencode 네이티브 `subagent` 도구** 다 — PM(pm primary)이 `subagent` 도구를
-`agent=developer|architect|code-reviewer|researcher` 로 호출하면 opencode 가 `.opencode/agents/*.md`
-를 별도 자식 세션(새 컨텍스트·subagent `model:` 대로)에서 백그라운드로 구동하고, 끝나면 마지막 응답을
-`<subagent>` 메시지로 돌려준다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다.
-cross 는 엔진이 `opencode run --agent <role>` 로 실행한다. 결정 근거는 ADR-0006(§3·D2·D3·D5).
+설계·구현·리뷰·조사는 `pm session assign` 으로 역할 세션에 맡긴다. OpenCode 의 역할 세션은
+공용 서비스(`opencode service`)에서 돈다. `subagent` 도구는 막지 않으나 라운드와 제출의 기록이 남지 않는다.
 
 ## 지원 버전과 설치
 

@@ -161,14 +161,6 @@ fn join_rel(base: &Path, rel: &str) -> PathBuf {
     rel.split('/').fold(base.to_path_buf(), |path, part| path.join(part))
 }
 
-/// 엔진이 Python `as_posix()` 와 같게 적는 경로 표기 — Windows 는 `\` 를 `/` 로 바꾼 글, Unix 는 `display()` 그대로.
-fn posix(path: &Path) -> String {
-    let text = path.display().to_string();
-    #[cfg(windows)]
-    let text = text.replace('\\', "/");
-    text
-}
-
 /// 홈 아래 모든 파일 바이트의 열쇠 — 상대 경로를 `/` 로 잇는다(OS 와 상관없이 같은 열쇠).
 fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -391,54 +383,36 @@ fn bootstrap_task_force_closes_the_record_and_hands_over() {
     assert!(boot.s.leases().contains("\"sess-B\"") && !boot.s.leases().contains("\"sess-A\""));
 }
 
-/// 다른 창 재료가 든 홈 — 보유 슬롯 `work/code_1`(브랜치 task/x-7), claim 티켓 T-0777, 그 슬롯 아래 위임 사본(라운드 둘), log 마지막
-/// 항목. 앞 세션 A 가 연 채다.
-fn handover_home(tag: &str) -> (Boot, PathBuf) {
+/// 다른 창 재료가 든 홈 — 보유 슬롯 `work/code_1`(브랜치 task/x-7), claim 티켓 T-0777, log 마지막 항목. 앞 세션 A 가 연 채다.
+fn handover_home(tag: &str) -> Boot {
     let boot = Boot::new(tag);
     boot.code(1);
     boot.s.ok(&["config", "task", "new", "job1"]);
-    let slot = boot.hold("job1", "task/x-7");
+    boot.hold("job1", "task/x-7");
     boot.ticket("T-0777", "claimed", "진행 중이던 일", "job1");
     boot.ticket("T-0778", "claimed", "남의 일", "other");
-    let run_dir = boot.s.slot(&slot).join(".project_manager/.local/delegate-ticket-copies/C-x/abc123/T-0777");
-    std::fs::create_dir_all(run_dir.join("rounds")).unwrap();
-    std::fs::write(run_dir.join("rounds/01-architect.md"), "설계\n").unwrap();
-    std::fs::write(run_dir.join("rounds/02-developer.md"), "구현\n").unwrap();
     std::fs::create_dir_all(boot.log().parent().unwrap()).unwrap();
     std::fs::write(boot.log(), "# log\n\n## [2026-07-18] handoff | PM 12차 (task:job1) → 다음 PM 세션\n- 본문\n").unwrap();
     boot.ok("job1", SESSION, &[]);
-    (boot, run_dir)
+    boot
 }
 
 /// `test_handover_shows_the_six_materials_with_real_values`·`test_handover_claimed_lens_is_the_session_that_held_the_place` — 다른 창
 /// 글의 재료는 조회 값이다. claim 티켓은 이 task 렌즈다(남의 T-0778 없음).
 #[test]
 fn handover_shows_the_materials_with_real_values() {
-    let (boot, run_dir) = handover_home("boot-handover");
+    let boot = handover_home("boot-handover");
     let run = boot.run("job1", OTHER_SESSION, &[]);
     assert_eq!(run.code, 1);
     assert!(run.err.contains("  - claim 중인 티켓: T-0777\n"), "{}", run.err);
-    // 위임 준비 경로는 Python `as_posix()` 표기다(Windows 도 `/`).
-    assert!(run.err.contains(&format!("{} · 라운드 단계: 02-developer.md", posix(&run_dir))), "{}", run.err);
     assert!(run.err.contains("  - 마지막 기록: [2026-07-18] handoff | PM 12차 (task:job1) → 다음 PM 세션"), "{}", run.err);
     assert!(run.err.contains("  - 보유 작업 폴더: work/code_1 (갈래: task/x-7)"), "{}", run.err);
 }
 
-/// `test_handover_delegate_runs_read_the_held_slot_not_the_pm_home` — PM 홈 아래 사본은 그 세션 것이 아니다.
-#[test]
-fn handover_delegate_runs_read_the_held_slot_not_the_pm_home() {
-    let (boot, _) = handover_home("boot-handover-decoy");
-    let decoy = boot.local("delegate-ticket-copies/C-other/zzz999/T-9999/rounds");
-    std::fs::create_dir_all(&decoy).unwrap();
-    std::fs::write(decoy.join("01-architect.md"), "남의 것\n").unwrap();
-    let run = boot.run("job1", OTHER_SESSION, &[]);
-    assert!(run.err.contains("02-developer.md") && !run.err.contains("T-9999"), "{}", run.err);
-}
-
-/// `test_handover_only_reads` — 다른 창 거절은 log·대여 기록·사본을 바꾸지 않는다(세션 기록만 가져간다).
+/// `test_handover_only_reads` — 다른 창 거절은 log 와 대여 기록을 바꾸지 않는다(세션 기록만 가져간다).
 #[test]
 fn handover_only_reads() {
-    let (boot, _) = handover_home("boot-handover-read");
+    let boot = handover_home("boot-handover-read");
     boot.claim("job1", OTHER_SESSION);
     let mut before = boot.snapshot();
     assert_eq!(boot.boot("job1", &[]).code, 1);
@@ -449,7 +423,7 @@ fn handover_only_reads() {
 /// N09 — 홈 경로에 `T-1140` 이 들어 있어도 claim 티켓은 `[claimed]` 행의 ID 만이다.
 #[test]
 fn claimed_tickets_come_from_rows_not_paths() {
-    let (boot, _) = handover_home("T-1140-claimed");
+    let boot = handover_home("T-1140-claimed");
     assert!(boot.home().display().to_string().contains("T-1140"));
     let run = boot.run("job1", OTHER_SESSION, &[]);
     assert!(run.err.contains("  - claim 중인 티켓: T-0777\n"), "{}", run.err);

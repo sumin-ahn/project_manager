@@ -2,8 +2,6 @@
 
 use clap::{Arg, Command};
 
-/// 곧 지울 명령이라 설명을 적지 않는 것(T-1200). 명령이 없어지면 이 줄도 지운다.
-const LEAVING: [&str; 1] = ["pm delegate"];
 /// 고르는 기준을 인자 목록 뒤에 적는 명령.
 const CHOOSING: [&str; 4] = ["pm adr new", "pm board new", "pm config verify", "pm spike new"];
 
@@ -28,9 +26,6 @@ fn argument_name(arg: &Arg) -> String {
 fn problems(root: &Command) -> Vec<String> {
     let mut found = Vec::new();
     walk(root, root.get_name(), &mut |path, command| {
-        if LEAVING.iter().any(|leaving| path == *leaving || path.starts_with(&format!("{leaving} "))) {
-            return;
-        }
         if !one_line(command.get_about().map(ToString::to_string)) {
             found.push(path.to_string());
         }
@@ -56,10 +51,8 @@ fn a_new_command_without_help_is_found() {
         .subcommand(Command::new("bare").arg(Arg::new("id")).arg(Arg::new("flag").long("flag").help("설명")))
         .subcommand(told("two-lines").about("첫 줄\n둘째 줄"))
         .subcommand(told("args").arg(Arg::new("tier").long("tier")).arg(Arg::new("secret").long("secret").hide(true)).arg(Arg::new("text").help("첫 줄\n둘째 줄")))
-        .subcommand(Command::new("hidden").hide(true).subcommand(Command::new("inner")))
-        .subcommand(Command::new("delegate").subcommand(Command::new("run").arg(Arg::new("id"))))
-        .subcommand(Command::new("delegates"));
-    assert_eq!(problems(&root), ["pm bare", "pm bare <id>", "pm two-lines", "pm args --tier", "pm args <text>", "pm delegates"]);
+        .subcommand(Command::new("hidden").hide(true).subcommand(Command::new("inner")));
+    assert_eq!(problems(&root), ["pm bare", "pm bare <id>", "pm two-lines", "pm args --tier", "pm args <text>"]);
 }
 
 /// 빼면 막아 줄 것으로 읽히거나 적은 것이 사라지는 인자는 그 조건을 설명에 적는다.
@@ -83,15 +76,12 @@ fn conditions_that_change_the_result_are_said() {
 }
 
 #[test]
-fn exceptions_and_choices_name_real_commands() {
+fn choices_name_real_commands() {
     let mut seen = std::collections::BTreeMap::new();
     let root = pm_cli::cli::command();
     walk(&root, root.get_name(), &mut |path, command| {
         seen.insert(path.to_string(), command.get_after_help().map(ToString::to_string));
     });
-    for path in LEAVING {
-        assert!(seen.contains_key(path), "없는 명령이 예외로 남았다. `LEAVING` 에서 지운다: {path}");
-    }
     for path in CHOOSING {
         let guide = seen.get(path).unwrap_or_else(|| panic!("없는 명령이다: {path}"));
         assert!(guide.as_deref().is_some_and(|guide| guide.lines().count() >= 2), "고르는 기준이 없다: {path}");
