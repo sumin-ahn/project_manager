@@ -5,9 +5,10 @@
 
 use crate::command_output::CommandOutput;
 use crate::confirm_dialog::ConfirmDialog;
-use crate::run::{use_project_run, Outcome};
+use crate::run::{use_project_run, Outcome, ProjectRun};
 use crate::status_dot::StatusDot;
 use dioxus::prelude::*;
+use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
 use futures::StreamExt;
 use pm_manager_model::{end_argv, end_note, end_step, merged_sessions, session_dot, sessions_of, works_text, BridgeError, EndStep, RenamePreview,
@@ -106,6 +107,52 @@ enum EndResult {
     Failed(Outcome),
 }
 
+/// 승인한 끝내기의 끝.
+enum EndAnswer {
+    /// 부르지 않았거나 엔진이 거절했다. 다시 승인을 받는다.
+    Ask(EndAsk),
+    Show(EndResult),
+}
+
+/// 승인한 것을 끝낸다. 목록을 다시 읽어 사람이 본 것이 그대로일 때만 한 번 부른다.
+async fn end_approved(run: ProjectRun, approved: EndAsk) -> EndAnswer {
+    let document = match (run.sessions.0.list)(run.path.clone()).await {
+        Ok(document) => document,
+        Err(error) => return EndAnswer::Show(EndResult::Failed(Err(error))),
+    };
+    let row = match end_step(&approved.row, &document.sessions) {
+        EndStep::Go(row) => row,
+        EndStep::Changed(row) => {
+            return EndAnswer::Ask(EndAsk { row, why: Some("그 사이 바뀌었다. 다시 확인한다.".to_string()), force: false });
+        }
+        EndStep::Gone => {
+            run.on_changed.call(run.path.clone());
+            return EndAnswer::Show(EndResult::Text("이미 끝난 세션이다".to_string()));
+        }
+    };
+    let forced = approved.force || !row.work.is_empty();
+    match run.pm(end_argv(&row, approved.force)).await {
+        Ok(done) if done.rc == 0 => EndAnswer::Show(EndResult::Text(format!("{}{}", done.stdout, done.stderr))),
+        Ok(refused) if !forced => {
+            let why = format!("{}{}", refused.stderr, refused.stdout);
+            EndAnswer::Ask(EndAsk { row, why: Some(why.trim_end().to_string()), force: true })
+        }
+        failed => EndAnswer::Show(EndResult::Failed(failed)),
+    }
+}
+
+/// 끝내기를 표보다 오래 사는 작업에서 끝까지 돌린다(`call_and_reread` 와 같은 까닭). 표가 내려갔으면 답만 버린다. 다시 물을 것이었으면
+/// 강제하지 않은 채로 끝난다.
+fn end_to_the_last(run: ProjectRun, approved: EndAsk) -> oneshot::Receiver<EndAnswer> {
+    let (deliver, delivered) = oneshot::channel();
+    dioxus::core::spawn_forever(async move {
+        if deliver.send(end_approved(run, approved).await).is_err() {
+            // 표가 내려갔다. 답을 넣을 자리가 없다.
+        }
+    });
+    delivered
+}
+
 /// task 하나의 세션 표.
 #[component]
 pub fn SessionTable(task: String, entry: SessionsEntry, on_rename: EventHandler<RenameTarget>) -> Element {
@@ -122,31 +169,11 @@ pub fn SessionTable(task: String, entry: SessionsEntry, on_rename: EventHandler<
             let run = run.clone();
             ask.set(None);
             busy.set(true);
+            let ended = end_to_the_last(run, approved);
             spawn(async move {
-                match (run.sessions.0.list)(run.path.clone()).await {
-                    Err(error) => result.set(Some(EndResult::Failed(Err(error)))),
-                    Ok(document) => match end_step(&approved.row, &document.sessions) {
-                        EndStep::Gone => {
-                            result.set(Some(EndResult::Text("이미 끝난 세션이다".to_string())));
-                            run.on_changed.call(run.path.clone());
-                        }
-                        EndStep::Changed(row) => {
-                            ask.set(Some(EndAsk { row, why: Some("그 사이 바뀌었다. 다시 확인한다.".to_string()), force: false }));
-                        }
-                        EndStep::Go(row) => {
-                            let forced = approved.force || !row.work.is_empty();
-                            match run.pm(end_argv(&row, approved.force)).await {
-                                Ok(done) if done.rc == 0 => {
-                                    result.set(Some(EndResult::Text(format!("{}{}", done.stdout, done.stderr))));
-                                }
-                                Ok(refused) if !forced => {
-                                    let why = format!("{}{}", refused.stderr, refused.stdout);
-                                    ask.set(Some(EndAsk { row, why: Some(why.trim_end().to_string()), force: true }));
-                                }
-                                failed => result.set(Some(EndResult::Failed(failed))),
-                            }
-                        }
-                    },
+                match ended.await.expect("끝내기 작업은 답을 보낸다") {
+                    EndAnswer::Ask(again) => ask.set(Some(again)),
+                    EndAnswer::Show(shown) => result.set(Some(shown)),
                 }
                 busy.set(false);
             });

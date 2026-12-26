@@ -160,7 +160,8 @@ pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>,
                 }
             }
             if let Some(target) = renaming() {
-                RenameDialog { target, on_close: move |_| renaming.set(None), on_task_renamed: move |name| picked.set(name) }
+                // 대상마다 새 창이다. 앞 대상의 칸과 미리보기를 물려받지 않는다.
+                RenameDialog { key: "{target:?}", target, on_close: move |_| renaming.set(None), on_task_renamed: move |name| picked.set(name) }
             }
         }
     }

@@ -48,6 +48,8 @@ thread_local! {
     static SESSION_READS: Cell<usize> = const { Cell::new(0) };
     /// 읽을 때마다 앞의 것부터 답한다. 마지막 것은 남는다.
     static SESSION_LISTS: RefCell<Vec<Result<SessionsDocument, BridgeError>>> = const { RefCell::new(Vec::new()) };
+    /// 다음 읽기의 답이 기다릴 문.
+    static LIST_GATE: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
     /// 미리보기를 부른 명령.
     static PREVIEWED: RefCell<Vec<Vec<String>>> = const { RefCell::new(Vec::new()) };
     static RENAME_REPLY: RefCell<Option<Result<RenamePreview, BridgeError>>> = const { RefCell::new(None) };
@@ -63,7 +65,13 @@ fn fake_sessions() -> SessionBridge {
                 let mut lists = lists.borrow_mut();
                 if lists.len() > 1 { lists.remove(0) } else { lists[0].clone() }
             });
-            Box::pin(async move { reply })
+            let gate = LIST_GATE.with(|gate| gate.borrow_mut().take());
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    gate.await.expect("시험이 문을 연다");
+                }
+                reply
+            })
         }),
         rename_preview: Box::new(|_, argv| {
             PREVIEWED.with(|asked| asked.borrow_mut().push(argv));
@@ -5476,8 +5484,10 @@ async fn a_slow_or_failed_read_keeps_the_last_list() {
     assert!(!has(&root, "sessions-error-demo") && has(&root, "session-3"));
 }
 
-/// `demo` task 의 화면. 다시 읽기를 부르면 `RENAMED` 의 이름으로 바뀐 문서를 준다(이름 바꾸기 뒤의 앱과 같다).
+/// `demo` task 의 화면. 다시 읽기를 부르면 `RENAMED` 의 이름으로 바뀐 문서를 준다(이름 바꾸기 뒤의 앱과 같다). `leave` 는 가운데 탭이나
+/// 프로젝트를 바꾼 것처럼 이 화면을 내린다.
 fn session_tabs() -> Element {
+    let mut shown = use_signal(|| true);
     let mut document = use_signal(fixture);
     let on_changed = use_callback(move |path: String| {
         CHANGED.with(|changed| changed.borrow_mut().push(path));
@@ -5489,7 +5499,10 @@ fn session_tabs() -> Element {
                            sessions: use_hook(fake_sessions), visible: true };
     rsx! {
         ProjectRunProvider { run: Some(run),
-            TaskTabs { tasks: document().tasks, slots: document().slots, remote: None, at: Some(1.0) }
+            button { "data-testid": "leave", onclick: move |_| shown.set(false) }
+            if shown() {
+                TaskTabs { tasks: document().tasks, slots: document().slots, remote: None, at: Some(1.0) }
+            }
         }
     }
 }
@@ -5550,7 +5563,7 @@ async fn ending_a_session_with_work_is_confirmed_then_forced() {
 /// 맡은 일이 없으면 강제하지 않는다. 엔진이 거절하면 그 글을 보이고, 다시 승인해야 강제한다.
 #[wasm_bindgen_test]
 async fn an_engine_refusal_is_shown_before_forcing() {
-    let refusal = CommandResult { rc: 1, stdout: String::new(), stderr: "멈춤: 기다리는 리뷰가 있다\n".into() };
+    let refusal = CommandResult { rc: 1, stdout: String::new(), stderr: REFUSAL.into() };
     let root = mount_sessions(Ok(refusal)).await;
     click(&root, "session-end-4").await;
     approve(&root).await;
@@ -5597,6 +5610,75 @@ async fn what_changed_after_the_question_is_asked_again() {
     next_sessions(|rows| rows[2].work.clear());
     approve(&root).await;
     assert_eq!(calls().last(), Some(&end_call(&["developer-order", "--task", "demo"])));
+}
+
+const REFUSAL: &str = "멈춤: 기다리는 리뷰가 있다\n";
+
+fn hold_next_list() -> oneshot::Sender<()> {
+    let (open, gate) = oneshot::channel();
+    LIST_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    open
+}
+
+/// 세션 표를 내린다. 다른 task 로 옮기거나 화면을 떠난다.
+async fn leave_table(root: &web_sys::HtmlElement, to: &str) {
+    if to == "leave" { click(root, to).await } else { press_testid(root, to).await }
+    assert!(!has(root, "session-3"));
+}
+
+/// 끝내기를 승인하고 목록을 다시 읽는 동안 표를 떠난 뒤, 목록의 답을 놓는다. 답을 기다리는 일이 남아 있었는지를 돌려준다.
+async fn approve_then_leave(root: &web_sys::HtmlElement, id: i64, to: &str) -> bool {
+    click(root, &format!("session-end-{id}")).await;
+    let open = hold_next_list();
+    click(root, "confirm-approve").await;
+    assert!(disabled(root, "session-end-3") && disabled(root, "session-end-4"), "도는 동안 끝내기를 끈다");
+    leave_table(root, to).await;
+    assert!(calls().is_empty());
+    let waited = open.send(()).is_ok();
+    settle_app().await;
+    waited
+}
+
+/// 승인한 끝내기는 표를 떠나도 끝까지 가고, 한 번만 부른다.
+#[wasm_bindgen_test]
+async fn an_approved_end_goes_on_after_the_table_is_left() {
+    for to in ["task-tab-live", "leave"] {
+        let root = mount_sessions(ok("끝냄\n")).await;
+        let waited = approve_then_leave(&root, 3, to).await;
+        assert_eq!((waited, calls(), changed()), (true, vec![end_call(&["developer-order", "--task", "demo", "--force"])], strings(&[DEMO])), "{to}");
+    }
+}
+
+/// 표를 떠난 뒤에도 승인한 것만 부른다. 그 사이 바뀌었거나 없어졌거나 읽지 못했으면 부르지 않고, 엔진이 거절해도 강제하지 않는다. 취소는 아무것도
+/// 남기지 않는다.
+#[wasm_bindgen_test]
+async fn leaving_the_table_never_ends_what_was_not_approved() {
+    let new_work = SessionWork { target: "T-0013".into(), role: "developer".into(), since: "2026-12-25T12:47:00+09:00".into(), text: "T-0013 구현 (0분)".into() };
+    for to in ["task-tab-live", "leave"] {
+        let root = mount_sessions(ok("끝냄\n")).await;
+        next_sessions(|rows| rows[2].work.push(new_work.clone()));
+        assert!(approve_then_leave(&root, 3, to).await && calls().is_empty(), "바뀜 {to}");
+
+        let root = mount_sessions(ok("끝냄\n")).await;
+        next_sessions(|rows| rows.retain(|row| row.id != 3));
+        assert!(approve_then_leave(&root, 3, to).await && calls().is_empty(), "없어짐 {to}");
+
+        let root = mount_sessions(ok("끝냄\n")).await;
+        SESSION_LISTS.with(|lists| *lists.borrow_mut() = vec![Err(bridge_error("timeout", "60초 안에 응답이 없다", None))]);
+        assert!(approve_then_leave(&root, 3, to).await && calls().is_empty(), "읽지 못함 {to}");
+
+        let root = mount_sessions(Ok(CommandResult { rc: 1, stdout: String::new(), stderr: REFUSAL.into() })).await;
+        assert!(approve_then_leave(&root, 4, to).await);
+        assert_eq!(calls(), [end_call(&["developer-order-hard", "--task", "demo"])], "거절 {to}");
+
+        let root = mount_sessions(ok("끝냄\n")).await;
+        click(&root, "session-end-3").await;
+        let reads = SESSION_READS.with(Cell::get);
+        click(&root, "confirm-cancel").await;
+        leave_table(&root, to).await;
+        settle_app().await;
+        assert!(calls().is_empty() && SESSION_READS.with(Cell::get) == reads, "취소 {to}");
+    }
 }
 
 /// 여는 명령을 그대로 복사한다. 복사하지 못하면 골라 복사할 글로 보인다.
@@ -5700,6 +5782,47 @@ async fn a_renamed_task_stays_selected() {
     fill(&root, "rename-new", "developer-cart").await;
     click(&root, "rename-preview").await;
     assert_eq!(previewed(), [strings(&["session", "rename", "developer-order", "developer-cart", "--task", "demo"])]);
+}
+
+/// 바꾸는 동안 화면을 떠나도 한 번 부르고 다시 읽는다. 미리보기만 하고 떠나면 부르지 않는다.
+#[wasm_bindgen_test]
+async fn a_rename_goes_on_after_the_screen_is_left() {
+    let argv = ["config", "task", "rename", "demo", "shop"];
+    for applies in [true, false] {
+        let root = mount_sessions(ok("바꾼 것\n")).await;
+        preview_reply(Ok(serde_json::json!({"changes": [["demo", "shop"]], "lines": ["바꿀 것"], "argv": argv})));
+        click(&root, "rename-task-demo").await;
+        fill(&root, "rename-new", "shop").await;
+        click(&root, "rename-preview").await;
+        if !applies {
+            click(&root, "leave").await;
+            settle_app().await;
+            assert!(calls().is_empty() && changed().is_empty());
+            continue;
+        }
+        let open = hold_next_reply();
+        click(&root, "rename-apply").await;
+        click(&root, "leave").await;
+        let waited = open.send(()).is_ok();
+        settle_app().await;
+        assert_eq!((waited, calls(), changed()), (true, vec![(DEMO.to_string(), strings(&argv))], strings(&[DEMO])));
+    }
+}
+
+/// 창이 열린 채 다른 대상을 고르면 그 대상의 새 창이다. 앞의 칸과 미리보기가 남지 않는다.
+#[wasm_bindgen_test]
+async fn another_target_opens_a_fresh_dialog() {
+    let root = mount_sessions(ok("")).await;
+    let words = ["session", "rename", "developer-order", "developer-cart", "--task", "demo"];
+    preview_reply(Ok(serde_json::json!({"changes": [["developer-order", "developer-cart"]], "lines": ["바꿀 것"], "argv": words})));
+    click(&root, "session-rename-3").await;
+    fill(&root, "rename-new", "developer-cart").await;
+    click(&root, "rename-preview").await;
+    assert!(!disabled(&root, "rename-apply"));
+    click(&root, "rename-task-demo").await;
+    let value = |testid: &str| by_testid(&root, testid).unchecked_into::<web_sys::HtmlInputElement>().value();
+    assert_eq!((value("rename-old"), value("rename-new"), has(&root, "rename-lines"), disabled(&root, "rename-apply")),
+               ("demo".to_string(), "demo".to_string(), false, true));
 }
 
 /// 브라우저의 클립보드에 그 글을 넣는다. 거절과 클립보드가 없는 자리는 거짓이다.

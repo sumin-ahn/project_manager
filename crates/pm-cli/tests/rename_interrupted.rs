@@ -47,8 +47,13 @@ fn a_file_that_cannot_be_written_changes_nothing() {
 /// board 를 올린 바로 뒤 죽으면 다음 쓰는 명령이 이어 끝내고 제 일은 하지 않는다. 그다음 명령은 돈다. 읽는 명령은 알리고 이어 간다.
 #[test]
 fn a_rename_killed_after_the_push_is_finished_by_the_next_command() {
-    for reads in [false, true] {
-        let lab = working(if reads { "cut-read" } else { "cut-write" });
+    let readers: [(&str, Option<(&[&str], &str)>); 3] = [
+        ("cut-write", None),
+        ("cut-read", Some((&["board", "show", "T-0101"], "# T-0101"))),
+        ("cut-models", Some((&["config", "delegate", "models", "--harness=claude", "--json"], "\"models\": [\""))),
+    ];
+    for (tag, reader) in readers {
+        let lab = working(tag);
         let pid = lab.slots.tmp.0.join("pid");
         // 원격이 받은 뒤 올리던 `pm` 을 죽인다.
         write_executable(&lab.board_remote().join("hooks/post-receive"), &format!("#!/bin/sh\nif [ -e '{0}' ]; then kill -9 $(cat '{0}'); rm '{0}'; fi\n", pid.display()));
@@ -65,12 +70,12 @@ fn a_rename_killed_after_the_push_is_finished_by_the_next_command() {
         assert_eq!(run.code, -1, "{run:?}");
         assert!(lab.round("T-0001").is_dir(), "이 PC 는 아직 옛 번호다");
 
-        if reads {
+        if let Some((words, said)) = reader {
             // 네트워크를 쓰지 않는 읽기는 원격이 받았는지 모르면 옛 이름으로 돈다. push 가 남긴 추적 ref 로 알면 잇는다.
             // 죽은 `pm` 이 남긴 push 가 같은 때에 그 ref 를 쓰면 받기가 거절된다.
             lab.until("추적 ref", || lab.command("git", None).arg("-C").arg(lab.board()).args(["fetch", "-q"]).status().unwrap().success());
-            let shown = lab.pm(None, &["board", "show", "T-0101"]).run.unwrap();
-            assert!(shown.code == 0 && shown.err.contains("앞의 이름 바꾸기를 이어서 끝냈다: T-0001 → T-0101") && shown.out.contains("# T-0101"), "{shown:?}");
+            let shown = lab.pm(None, words).run.unwrap();
+            assert!(shown.code == 0 && shown.err.contains("앞의 이름 바꾸기를 이어서 끝냈다: T-0001 → T-0101") && shown.out.contains(said), "{shown:?}");
         } else {
             let todo = ["config", "task", "todo", "add", TASK, "할 일"];
             let first = lab.pm(None, &todo).run.unwrap();

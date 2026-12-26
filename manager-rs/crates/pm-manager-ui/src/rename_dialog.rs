@@ -4,9 +4,9 @@
 //! 엔진이 준 낱말에 들어 있고, 그 글을 보고 [바꾸기] 를 누르는 것이 사용자의 확인이다.
 
 use crate::command_output::CommandOutput;
-use crate::error_detail;
 use crate::icons::X;
 use crate::run::{use_project_run, Outcome};
+use crate::{call_and_reread, error_detail};
 use dioxus::prelude::*;
 use pm_manager_model::{rename_argv, renamed_text, trim_input, RenamePreview, RenameTarget};
 
@@ -70,10 +70,12 @@ pub fn RenameDialog(target: RenameTarget, on_close: EventHandler<()>, on_task_re
     let apply = use_callback({
         let target = target.clone();
         move |shown: RenamePreview| {
-            let (run, target) = (run.clone(), target.clone());
+            let target = target.clone();
             applying.set(true);
+            let reread = run.path.clone();
+            let reply = call_and_reread(run.runner.run(run.path.clone(), shown.argv), run.on_changed, move |_| Some(reread));
             spawn(async move {
-                let outcome = run.pm(shown.argv).await;
+                let outcome = reply.await.expect("이름 바꾸기 작업은 답을 보낸다");
                 preview.set(None);
                 if matches!(&outcome, Ok(done) if done.rc == 0) {
                     let typed = trim_input(&new.peek()).to_string();
