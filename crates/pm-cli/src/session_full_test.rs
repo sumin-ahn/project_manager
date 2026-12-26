@@ -1,6 +1,6 @@
 //! `pm session watch-tests <슬롯>`. 리뷰 앞의 전체 시험을 돌리고, 통과하면 기다리던 리뷰를 맡기는 떼어 낸 프로세스.
 //!
-//! 기다리는 리뷰는 대여 기록의 `waiting` 이다. 그 줄이 없어지면 시험을 자손까지 끊고 끝난다. 맡기지 못하면 줄을 지우고 까닭을 PM 에게 알린다.
+//! 기다리는 리뷰는 대여 기록의 `waiting` 이고 여럿일 수 있다. 시험은 한 번 돌고, 맡긴 차례로 하나씩 맡긴다. 그 줄이 모두 없어지면 시험을 자손까지 끊고 끝난다. 맡기지 못하면 줄을 지우고 까닭을 PM 에게 알린다.
 
 use crate::assign_plan::Request;
 use crate::board_regression::{changed_text, retry_commands};
@@ -8,7 +8,7 @@ use crate::session_assign::{assign_request, Assigned};
 use crate::session_cmd::{interrupt_guard, problem_text, wake_or_reason, Unreached};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::regression_rules::Verdict;
-use pm_core::session_rules::{MailKind, PM_NAME};
+use pm_core::session_rules::{MailKind, SessionRole, PM_NAME};
 use pm_core::worktree_records::{SessionRow, Waiting};
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::{try_hold, FsError};
@@ -24,15 +24,15 @@ use std::cell::RefCell;
 
 /// 한 번 해 본 결과.
 enum Tried {
-    /// 맡겼거나 그 사이에 거두었다.
+    /// 하나를 맡겼거나, 모두 거두었거나, 그 사이 기다리는 줄이나 커밋이 바뀌었다. 남은 줄을 다시 본다.
     Done,
-    /// 그 사이 커밋이 바뀌었다.
-    Again,
     Interrupted,
-    /// 맡기지 않는다. PM 에게 보낼 까닭이다.
+    /// 시험하지 못했거나 실패했다. 기다리는 리뷰를 모두 맡기지 않는다. PM 에게 보낼 까닭이다.
     Dropped(String),
+    /// 이 리뷰 하나를 맡기지 못했다.
+    Refused(Waiting, String),
     /// 맡겼으나 세션에 닿지 못했다.
-    Unreached(String),
+    Unreached(Waiting, String),
 }
 
 pub(crate) fn cmd_watch_tests(ctx: &Ctx, slot: &str) -> Result<Exit, PmError> {
@@ -42,38 +42,44 @@ pub(crate) fn cmd_watch_tests(ctx: &Ctx, slot: &str) -> Result<Exit, PmError> {
         // 끝낼지를 대여 잠금 안에서 보고 그 안에서 잠금을 버린다. `waiting` 도 그 잠금 안에서 적으므로 방금 적힌 줄을 놓치지 않는다.
         let left = with_lease_lock(&ctx.home, || {
             let records = read_records(&ctx.home).map_err(EngineError::from)?;
-            Ok(waiting_of(&records, slot).map(|found| (lock, found)))
+            Ok(waiting_of(&records, slot).map(|(_, pm)| (lock, pm)))
         })?;
-        let Some((kept, (waiting, pm))) = left else { return Ok(Exit::Success) };
+        let Some((kept, pm)) = left else { return Ok(Exit::Success) };
         lock = kept;
-        let tried = attempt(ctx, slot, &waiting, &guard);
+        let tried = attempt(ctx, slot, &guard);
         if guard.interrupted() {
             return Ok(Exit::Interrupted);
         }
         match tried {
-            Ok(Tried::Done | Tried::Again) => {}
+            Ok(Tried::Done) => {}
             Ok(Tried::Interrupted) => return Ok(Exit::Interrupted),
-            Ok(Tried::Unreached(reason)) => tell(ctx, &pm, format!("{} 의 리뷰. {reason}", waiting.cluster), |_| true)?,
-            Ok(Tried::Dropped(reason)) => drop_waiting(ctx, slot, &waiting, &pm, &reason)?,
-            Err(error) => drop_waiting(ctx, slot, &waiting, &pm, problem_text(&error).trim_start_matches("멈춤: "))?,
+            Ok(Tried::Unreached(waiting, reason)) => tell(ctx, &pm, |_| Some(format!("{} 의 리뷰. {reason}", waiting.cluster)))?,
+            Ok(Tried::Dropped(reason)) => drop_waiting(ctx, slot, None, &pm, &reason)?,
+            Ok(Tried::Refused(waiting, reason)) => drop_waiting(ctx, slot, Some(&waiting), &pm, &reason)?,
+            Err(error) => drop_waiting(ctx, slot, None, &pm, reason_of(&error))?,
         }
     }
 }
 
-/// 이 슬롯의 기다리는 리뷰와 그 task 의 PM.
+/// 이 슬롯에서 가장 먼저 맡긴 기다리는 리뷰와 그 task 의 PM.
 fn waiting_of(records: &Records, slot: &str) -> Option<(Waiting, SessionRow)> {
     let lease = records.lease(slot)?;
-    Some((lease.waiting.clone()?, records.named(&lease.session, PM_NAME)?.clone()))
+    Some((lease.waiting.first()?.clone(), records.named(&lease.session, PM_NAME)?.clone()))
 }
 
-fn attempt(ctx: &Ctx, slot: &str, waiting: &Waiting, guard: &InterruptGuard) -> Result<Tried, PmError> {
+fn reason_of(error: &PmError) -> &str {
+    problem_text(error).trim_start_matches("멈춤: ")
+}
+
+/// 전체 시험을 돌리고, 통과했으면 가장 먼저 맡긴 리뷰 하나를 맡긴다. 나머지는 다시 불려 맡긴다. 시험의 기록이 있어 다시 돌지 않는다.
+fn attempt(ctx: &Ctx, slot: &str, guard: &InterruptGuard) -> Result<Tried, PmError> {
     // 다른 PC 가 적은 실패를 받는다.
     receive(ctx, Place::Board)?;
     // 묻는 자리는 참거짓만 받으므로 기록을 읽지 못한 까닭은 여기 남겼다가 돌려준다.
     let unread: RefCell<Option<PmError>> = RefCell::default();
     let withdrawn = || match records_of(ctx) {
-        // 도는 사이 이름이나 번호가 바뀌어도 같은 줄이다.
-        Ok(records) => !still_waits(&records, slot, waiting),
+        // 하나를 거두어도 남은 것이 있으면 이어 간다.
+        Ok(records) => records.lease(slot).is_none_or(|lease| lease.waiting.is_empty()),
         Err(error) => {
             unread.replace(Some(error));
             true
@@ -124,40 +130,32 @@ fn attempt(ctx: &Ctx, slot: &str, waiting: &Waiting, guard: &InterruptGuard) -> 
         fork: false,
         user_ack: None,
     };
-    let assigned = match assign_request(ctx, &pm, &request, Some(&waiting), guard) {
-        // 맡기기의 잠금을 기다리는 사이 이름이 바뀌었다. 시험의 결과는 적혀 있어 다시 돌리지 않는다.
-        Err(PmError::Reject(_)) if waiting_of(&records_of(ctx)?, slot).is_some_and(|(now, _)| now != waiting && now.since == waiting.since) => return Ok(Tried::Again),
-        assigned => assigned?,
-    };
-    Ok(match assigned {
-        Assigned::Waits => Tried::Again,
-        Assigned::Reached(Ok(())) => Tried::Done,
-        Assigned::Interrupted | Assigned::Reached(Err(Unreached::Interrupted)) => Tried::Interrupted,
-        Assigned::Reached(Err(Unreached::Reason(reason))) => Tried::Unreached(reason),
+    Ok(match assign_request(ctx, &pm, &request, Some(&waiting), guard) {
+        Ok(Assigned::Waits | Assigned::Reached(Ok(()))) => Tried::Done,
+        Ok(Assigned::Interrupted | Assigned::Reached(Err(Unreached::Interrupted))) => Tried::Interrupted,
+        Ok(Assigned::Reached(Err(Unreached::Reason(reason)))) => Tried::Unreached(waiting, reason),
+        Err(error) => Tried::Refused(waiting, reason_of(&error).to_string()),
     })
 }
 
-/// 이 리뷰가 아직 기다리는가. 이름과 번호는 바뀔 수 있어 맡긴 때로 견준다.
-fn still_waits(records: &Records, slot: &str, waiting: &Waiting) -> bool {
-    records.lease(slot).and_then(|lease| lease.waiting.as_ref()).is_some_and(|now| now.since == waiting.since)
-}
-
-/// 줄을 지우고 PM 에게 까닭을 보낸다. 이미 거둔 줄이면 알리지 않는다.
-fn drop_waiting(ctx: &Ctx, slot: &str, waiting: &Waiting, pm: &SessionRow, reason: &str) -> Result<(), PmError> {
-    let cluster = waiting_of(&records_of(ctx)?, slot).map_or_else(|| waiting.cluster.clone(), |(now, _)| now.cluster);
-    tell(ctx, pm, format!("{cluster} 의 리뷰를 맡기지 않았다. {reason}"), |records| {
-        let waits = still_waits(records, slot, waiting);
-        records.leases.iter_mut().filter(|lease| waits && lease.slot == slot).for_each(|lease| lease.waiting = None);
-        waits
+/// 기다리는 줄(`only` 를 주면 그 하나, 아니면 모두)을 지우고 PM 에게 까닭을 보낸다. 이미 거둔 줄이면 알리지 않는다. 그 사이 이름이나 번호가 바뀐 줄은
+/// 그대로 두어 다시 맡긴다.
+fn drop_waiting(ctx: &Ctx, slot: &str, only: Option<&Waiting>, pm: &SessionRow, reason: &str) -> Result<(), PmError> {
+    tell(ctx, pm, |records| {
+        let waiting = &mut records.leases.iter_mut().find(|lease| lease.slot == slot)?.waiting;
+        let (dropped, kept): (Vec<Waiting>, Vec<Waiting>) = std::mem::take(waiting).into_iter().partition(|waiting| only.is_none_or(|only| only == waiting));
+        let names: Vec<&str> = dropped.iter().map(|waiting| waiting.name.as_str()).collect();
+        // 하나뿐인 Reviewer 의 이름은 적지 않는다.
+        let names = if kept.is_empty() && names == [SessionRole::CodeReviewer.as_str()] { String::new() } else { format!("({})", names.join(", ")) };
+        *waiting = kept;
+        dropped.first().map(|waiting| format!("{} 의 리뷰{names}를 맡기지 않았다. {reason}", waiting.cluster))
     })
 }
 
-/// `change` 가 참이면 같은 기록 쓰기 안에서 PM 에게 편지를 적고 깨운다.
-fn tell(ctx: &Ctx, pm: &SessionRow, text: String, change: impl FnOnce(&mut Records) -> bool) -> Result<(), PmError> {
+/// `change` 가 글을 돌려주면 같은 기록 쓰기 안에서 PM 에게 편지를 적고 깨운다.
+fn tell(ctx: &Ctx, pm: &SessionRow, change: impl FnOnce(&mut Records) -> Option<String>) -> Result<(), PmError> {
     let told = edit_records(&ctx.home, |records| {
-        if !change(records) || records.by_id(pm.id).is_none() {
-            return Ok(false);
-        }
+        let Some(text) = change(records).filter(|_| records.by_id(pm.id).is_some()) else { return Ok(false) };
         post(&ctx.home, ctx.clock, records, NewMail { kind: MailKind::Drop, from: None, to: pm.id, tickets: Vec::new(), rounds: Vec::new(), text })?;
         Ok(true)
     })?;

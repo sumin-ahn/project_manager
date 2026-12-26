@@ -9,11 +9,10 @@ use crate::ctx::Ctx;
 use crate::fs::{is_absent, FsError};
 use crate::paths::{display, task_dir};
 use crate::pool_store::{read_records, read_tasks, with_lease_lock, Records};
-use crate::session_board::open_work;
 use crate::session_store::SessionClaim;
 use crate::task_store::{archive_dest, read_todo_doc, task_archive_candidates, write_todo_doc};
 use crate::worktree_git::{is_dirty, SlotGit};
-use crate::worktree_pool::{locked, mark_released, slot_worktree, SlotOpError, SlotRefusal, STATE_LEASED};
+use crate::worktree_pool::{locked, mark_released, open_reviews, reviews_text, slot_worktree, SlotOpError, SlotRefusal, STATE_LEASED};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::platform::Os;
 use pm_core::task_rules::validate_task_name;
@@ -454,15 +453,9 @@ pub fn end_task(ctx: &Ctx, name: &str) -> Result<EndTaskResult, SlotOpError> {
             return Err(end_refused(name, &format!("역할 세션이 남아 있음. 먼저 끝낸다: {}", roles.join(", "))));
         }
         // 역할 세션이 없으므로 남은 것은 프로젝트의 세션에 맡긴 리뷰다. 끝내면 결과를 받을 PM 이 없다.
-        let mut reviews: Vec<(&str, &str)> = open_work(&records, name).map(|(row, work)| (work.target(), row.name.as_str())).collect();
-        reviews.extend(records.leases.iter().filter(|lease| lease.session == name).filter_map(|lease| lease.waiting.as_ref()).map(|waiting| (waiting.cluster.as_str(), waiting.name.as_str())));
-        reviews.dedup();
+        let reviews: Vec<(&str, &str)> = records.leases.iter().filter(|lease| lease.session == name).flat_map(|lease| open_reviews(&records, lease)).collect();
         if !reviews.is_empty() {
-            let open: Vec<String> = reviews.iter().map(|(target, reviewer)| format!("{target} ({reviewer})")).collect();
-            let mut reviewers: Vec<&str> = reviews.iter().map(|(_, reviewer)| *reviewer).collect();
-            reviewers.dedup();
-            let commands: Vec<String> = reviewers.iter().map(|reviewer| format!("`pm session end {reviewer} --task {name} --force`")).collect();
-            return Err(end_refused(name, &format!("맡긴 리뷰가 끝나지 않았음: {}. 기다리거나 먼저 거둔다: {}", open.join(", "), commands.join(", "))));
+            return Err(end_refused(name, &format!("맡긴 리뷰가 끝나지 않았음: {}", reviews_text(&reviews, name))));
         }
         let owned: Vec<&Lease> = records.leases.iter().filter(|lease| lease.state == STATE_LEASED && lease.session == name).collect();
         let dirty = dirty_slots(ctx, &owned)?;

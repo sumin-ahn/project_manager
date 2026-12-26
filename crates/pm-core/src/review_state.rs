@@ -41,6 +41,8 @@ const REPEATED_UNRESOLVED_LIMIT: usize = 2;
 pub const PM_DIRECT_TIER: &str = "pm-direct";
 /// 설계 라운드의 역할.
 const ARCHITECT_ROLE: &str = "architect";
+/// 구현 라운드의 역할.
+const DEVELOPER_ROLE: &str = "developer";
 /// 명세 머리말의 등급 키.
 const TIER_KEY: &str = "tier";
 /// 명세 머리말을 읽을 때의 출처 이름(오류 글).
@@ -68,6 +70,10 @@ struct ReviewRecords {
     confirmations: Vec<(String, Vec<Confirmation>)>,
     machine_confirmations: Vec<(String, Vec<MachineConfirmation>)>,
     last_confirmation_round: Option<u64>,
+    /// 리뷰 라운드의 순번과 낸 세션의 이름.
+    reviewers: BTreeMap<u64, Option<String>>,
+    /// 제출한 설계와 구현 라운드의 순번.
+    works: Vec<u64>,
 }
 
 impl ReviewRecords {
@@ -75,10 +81,25 @@ impl ReviewRecords {
         self.dispositions.iter().find(|item| item.id == finding_id)
     }
 
-    /// 이 지적의 확인들 (순번, 상태, 리뷰의 확인인가). 순번 차례다.
+    /// 같은 변경을 본 다른 이름의 두 리뷰인가.
+    fn beside(&self, one: u64, other: u64) -> bool {
+        self.reviewers.get(&one) != self.reviewers.get(&other) && !work_between(&self.works, one, other)
+    }
+
+    /// 같은 변경을 본 다른 리뷰가 풀리지 않았다고 한 확인인가. 저마다의 마지막 확인을 본다. 풀리지 않았다는 확인이 둘이면 앞의 것만 남긴다.
+    fn overruled(&self, all: &[Confirmation], one: &Confirmation) -> bool {
+        let same_reviewer = |a: u64, b: u64| self.reviewers.get(&a) == self.reviewers.get(&b);
+        let is_last = |item: &Confirmation| !all.iter().any(|later| later.reviewer_ordinal > item.reviewer_ordinal && same_reviewer(later.reviewer_ordinal, item.reviewer_ordinal) && !work_between(&self.works, later.reviewer_ordinal, item.reviewer_ordinal));
+        let unsolved = |status: &str| UNRESOLVED_STATES.contains(&status);
+        all.iter().filter(|other| self.beside(other.reviewer_ordinal, one.reviewer_ordinal) && unsolved(&other.status) && is_last(other)).any(|other| !unsolved(&one.status) || other.reviewer_ordinal < one.reviewer_ordinal)
+    }
+
+    /// 이 지적의 확인들 (순번, 상태, 리뷰의 확인인가). 순번 차례다. 같은 변경을 본 두 리뷰의 확인이 다르면 풀리지 않은 것만 남는다.
     fn events(&self, finding_id: &str) -> Vec<(u64, &str, bool)> {
-        let mut events: Vec<(u64, &str, bool)> = keyed(&self.confirmations, finding_id)
+        let by_reviewers = keyed(&self.confirmations, finding_id);
+        let mut events: Vec<(u64, &str, bool)> = by_reviewers
             .iter()
+            .filter(|item| !self.overruled(by_reviewers, item))
             .map(|item| (item.reviewer_ordinal, item.status.as_str(), true))
             .chain(keyed(&self.machine_confirmations, finding_id).iter().map(|item| (item.round, item.status.as_str(), false)))
             .collect();
@@ -96,11 +117,13 @@ impl ReviewRecords {
     }
 }
 
-/// `ReviewResidual`: 판정 범위 마지막 code-reviewer 라운드의 남은 must-fix 건수(None 은 판정 불능).
+/// `ReviewResidual`: 마지막 리뷰와 같은 변경을 본 리뷰들의 남은 must-fix 건수(None 은 판정 불능). 순번은 마지막 리뷰의 것이다.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReviewResidual {
     pub ordinal: u64,
     pub must_fix: Option<usize>,
+    /// 한 리뷰의 가장 많은 건수. 두 리뷰가 같은 지적을 적을 수 있어, 티켓의 지적 수는 합이 아니라 이것과 견준다.
+    pub floor: usize,
     pub diagnostic: Option<String>,
 }
 
@@ -134,15 +157,100 @@ pub(crate) fn sorted_by_ordinal(rounds: &[Round]) -> Vec<&Round> {
     sorted
 }
 
-/// `_pm_review_surface_rounds` — 판정 범위 리뷰 라운드(순번 순, 거부 표시·빈 양식 그대로 제외).
+/// `_pm_review_surface_rounds` — 판정 범위 리뷰 라운드(순번 순, 거부 표시·빈 양식 그대로 제외). 같은 변경의 다른 리뷰를 이미 냈으면 내지 않은 리뷰도
+/// 뺀다.
 pub(crate) fn surface_rounds(rounds: &[Round]) -> Vec<&Round> {
+    surface_with(rounds, None)
+}
+
+/// `submitting` 은 지금 내는 리뷰의 순번이다. 제출 기록이 없어도 낸 것으로 본다.
+fn surface_with(rounds: &[Round], submitting: Option<u64>) -> Vec<&Round> {
     let refused = refused_rounds(rounds);
+    let unsent = unsent_beside(rounds, submitting);
     sorted_by_ordinal(rounds)
         .into_iter()
         .filter(|item| {
-            is_review_role(&item.role) && !refused.contains(&(item.role.as_str(), item.ordinal)) && !item.pending
+            is_review_role(&item.role) && !refused.contains(&(item.role.as_str(), item.ordinal)) && !item.pending && !unsent.contains(&item.ordinal)
         })
         .collect()
+}
+
+// ── 같은 변경을 본 리뷰들 ─────────────────────────────────────────────────
+
+/// 제출한 설계와 구현 라운드의 순번.
+fn submitted_works(rounds: &[Round]) -> Vec<u64> {
+    rounds.iter().filter(|round| [ARCHITECT_ROLE, DEVELOPER_ROLE].contains(&round.role.as_str()) && !submit_records(&round.text).is_empty()).map(|round| round.ordinal).collect()
+}
+
+/// 두 순번 사이에 설계나 구현을 냈는가.
+fn work_between(works: &[u64], one: u64, other: u64) -> bool {
+    works.iter().any(|work| (one.min(other)..one.max(other)).contains(work))
+}
+
+/// 이 라운드를 낸 세션의 이름. 제출 기록이 없으면 None 이다.
+fn submitter(round: &Round) -> Option<String> {
+    submit_records(&round.text).pop().map(|record| record.by)
+}
+
+/// 내지 않은 리뷰 가운데, 같은 변경의 다른 리뷰를 이미 낸 것들의 순번. 아직 쓰는 중이거나 거둔 것이라 티켓의 판정에 들지 않는다.
+fn unsent_beside(rounds: &[Round], submitting: Option<u64>) -> BTreeSet<u64> {
+    let works = submitted_works(rounds);
+    let reviews = rounds.iter().filter(|round| round.role == INTERNAL_REVIEW_ROLE);
+    let (sent, unsent): (Vec<&Round>, Vec<&Round>) = reviews.partition(|round| Some(round.ordinal) == submitting || submitter(round).is_some());
+    unsent.iter().map(|round| round.ordinal).filter(|one| sent.iter().any(|other| !work_between(&works, *one, other.ordinal))).collect()
+}
+
+/// 마지막 리뷰와 같은 변경을 본 리뷰들. 그 앞의 마지막 제출한 설계나 구현 라운드보다 뒤의 것이고 순번 차례다. 한 세션이 여러 번 냈으면 마지막
+/// 것만이다.
+pub fn last_reviews(rounds: &[Round]) -> Vec<&Round> {
+    let reviews: Vec<&Round> = surface_rounds(rounds).into_iter().filter(|round| round.role == INTERNAL_REVIEW_ROLE).collect();
+    let Some(last) = reviews.last().map(|round| round.ordinal) else { return Vec::new() };
+    let works = submitted_works(rounds);
+    let mut found: Vec<&Round> = Vec::new();
+    for review in reviews.into_iter().rev().filter(|review| !work_between(&works, review.ordinal, last)) {
+        if found.iter().all(|later| submitter(later) != submitter(review)) {
+            found.push(review);
+        }
+    }
+    found.reverse();
+    found
+}
+
+/// 이 이름의 세션이 새 리뷰에서 확인할 지적을 낸 리뷰들(순번, 글). 새 설계나 구현 뒤의 리뷰면 그 앞의 리뷰 모두이고, 같은 변경을 다시 보면 자기가 낸
+/// 것이다. 다른 세션이 이미 본 변경을 처음 보면 그 변경 앞의 리뷰들이다.
+pub fn reviews_to_confirm<'a>(rounds: &'a [Round], name: &str) -> Vec<(u64, &'a str)> {
+    let last = last_reviews(rounds);
+    let shown = |reviews: Vec<&'a Round>| reviews.into_iter().map(|round| (round.ordinal, round.text.as_str())).collect();
+    let work = submitted_works(rounds).into_iter().max().unwrap_or(0);
+    if last.last().is_none_or(|review| review.ordinal < work) {
+        return shown(last);
+    }
+    // 낸 이름을 모르는 라운드는 자기 것으로 본다.
+    let own: Vec<&Round> = last.into_iter().filter(|round| submitter(round).is_none_or(|by| by == name)).collect();
+    if !own.is_empty() {
+        return shown(own);
+    }
+    // 라운드는 순번 차례로 읽힌다.
+    shown(last_reviews(&rounds[..rounds.partition_point(|round| round.ordinal < work)]))
+}
+
+/// 이 리뷰가 확인에 적은 지적 가운데, 같은 변경을 본 다른 세션의 리뷰가 낸 것 (번호, 그 라운드 파일). 고치기 전의 지적이라 확인할 것이 없다.
+pub fn confirmed_beside(rounds: &[Round], ordinal: u64, name: &str) -> Result<Vec<(String, String)>, ReviewError> {
+    let Some(round) = rounds.iter().find(|round| round.role == INTERNAL_REVIEW_ROLE && round.ordinal == ordinal) else { return Ok(Vec::new()) };
+    let works = submitted_works(rounds);
+    let (_, confirmations) = parse_review_block(&block_for_round(ordinal, &round.text)?, ordinal, &round.role)?;
+    let mut found = Vec::new();
+    for other in rounds.iter().filter(|other| other.role == INTERNAL_REVIEW_ROLE && other.ordinal != ordinal && !work_between(&works, other.ordinal, ordinal) && submitter(other).is_some_and(|by| by != name)) {
+        let (findings, _) = parse_review_block(&block_for_round(other.ordinal, &other.text)?, other.ordinal, &other.role)?;
+        found.extend(findings.into_iter().filter(|finding| confirmations.iter().any(|item| item.id == finding.id)).map(|finding| (finding.id, other.file_name.clone())));
+    }
+    Ok(found)
+}
+
+/// 두 이름 이상의 세션이 낸 리뷰가 있는 티켓인가. 그러면 한 리뷰의 통과로 끝내지 않고 지적을 모두 본다.
+fn several_reviewers(rounds: &[Round]) -> bool {
+    let names: BTreeSet<String> = rounds.iter().filter(|round| round.role == INTERNAL_REVIEW_ROLE).filter_map(submitter).collect();
+    names.len() > 1
 }
 
 /// `_pm_review_section_review_blocks` — 그 라운드 파일 안의 리뷰 블록.
@@ -393,15 +501,16 @@ fn channel_label(role: &str, ordinal: &str) -> String {
     format!("reviewer {role} ordinal={ordinal}")
 }
 
-/// 리뷰 제안, PM 판정, 확인을 읽어 서로 맞는지 본다.
-fn read_review_records(ticket_text: &str, rounds: &[Round]) -> Result<ReviewRecords, ReviewError> {
-    let reviewer_sections = surface_rounds(rounds);
+/// 리뷰 제안, PM 판정, 확인을 읽어 서로 맞는지 본다. `submitting` 은 지금 내는 리뷰의 순번이다.
+fn read_review_records(ticket_text: &str, rounds: &[Round], submitting: Option<u64>) -> Result<ReviewRecords, ReviewError> {
+    let reviewer_sections = surface_with(rounds, submitting);
     let refused = refused_rounds(rounds);
+    let unsent = unsent_beside(rounds, submitting);
     let mut review_by_channel: Vec<((String, u64), Block)> = Vec::new();
     let mut dev_rounds_by_ordinal: BTreeMap<u64, &Round> = BTreeMap::new();
     let mut pending_dev_ordinals: BTreeSet<u64> = BTreeSet::new();
     for item in sorted_by_ordinal(rounds) {
-        if refused.contains(&(item.role.as_str(), item.ordinal)) {
+        if refused.contains(&(item.role.as_str(), item.ordinal)) || (item.role == INTERNAL_REVIEW_ROLE && unsent.contains(&item.ordinal)) {
             continue;
         }
         let is_developer = item.role == "developer";
@@ -665,13 +774,14 @@ fn read_review_records(ticket_text: &str, rounds: &[Round]) -> Result<ReviewReco
         }
     }
 
-    Ok(ReviewRecords { findings, dispositions, confirmations, machine_confirmations, last_confirmation_round })
+    let reviewers = reviewer_sections.iter().map(|round| (round.ordinal, submitter(round))).collect();
+    Ok(ReviewRecords { findings, dispositions, confirmations, machine_confirmations, last_confirmation_round, reviewers, works: submitted_works(rounds) })
 }
 
 /// `parse_pm_review_accepted` — 리뷰 제안·PM 판정·확인 상태를 accepted 만 남은 지적으로 줄인다. 지적이 없는 리뷰는 판정을 기다리지 않는다.
 pub fn parse_pm_review_accepted(ticket_text: &str, rounds: &[Round]) -> Result<ReviewAccepted, ReviewError> {
-    let records = read_review_records(ticket_text, rounds)?;
-    let ReviewRecords { findings, dispositions, confirmations, machine_confirmations, last_confirmation_round } = &records;
+    let records = read_review_records(ticket_text, rounds, None)?;
+    let ReviewRecords { findings, dispositions, confirmations, machine_confirmations, last_confirmation_round, .. } = &records;
     let disposition_of = |finding_id: &str| records.disposition_of(finding_id);
     let pending: Vec<&str> = {
         let mut ids: Vec<&str> =
@@ -739,9 +849,9 @@ pub fn parse_pm_review_accepted(ticket_text: &str, rounds: &[Round]) -> Result<R
 }
 
 /// 두 번 이어 풀리지 않은 지적과, 둘째로 그렇게 본 순번. 확인을 차례로 보며, 풀렸거나 그 사이에 설계를 냈으면 처음부터 센다. 거절한 지적과
-/// 지금 풀린 지적은 들지 않는다. 설계의 리뷰는 고친 코드를 보지 않으므로 거기서 풀리지 않은 것은 세지 않는다.
-pub fn repeated_findings(ticket_text: &str, rounds: &[Round]) -> Result<Vec<(String, u64)>, ReviewError> {
-    let records = read_review_records(ticket_text, rounds)?;
+/// 지금 풀린 지적은 들지 않는다. 설계의 리뷰는 고친 코드를 보지 않으므로 거기서 풀리지 않은 것은 세지 않는다. `submitting` 은 지금 내는 리뷰의 순번이다.
+pub fn repeated_findings(ticket_text: &str, rounds: &[Round], submitting: Option<u64>) -> Result<Vec<(String, u64)>, ReviewError> {
+    let records = read_review_records(ticket_text, rounds, submitting)?;
     let designs: Vec<u64> = rounds.iter().filter(|round| round.role == ARCHITECT_ROLE && !round.pending).map(|round| round.ordinal).collect();
     let mut found = Vec::new();
     for (finding, _) in records.open() {
@@ -792,6 +902,26 @@ pub fn pm_verified_evidence_problem(
             py_repr_str(reviewer_role)
         )));
     }
+    if let Some(problem) = unsettled_problem(ticket_text, rounds, reviewer_role, surface_floor)? {
+        return Ok(Some(problem));
+    }
+    let declared = collect_review_finding_declarations(reviewer_role, rounds, None)?;
+    let mut rejected: BTreeSet<String> = BTreeSet::new();
+    for item in surface_rounds(rounds) {
+        if item.role != reviewer_role {
+            continue;
+        }
+        rejected.extend(rejected_finding_ids(ticket_text, reviewer_role, item.ordinal)?);
+    }
+    let had_accepted = declared.iter().any(|id| !rejected.contains(id));
+    if had_accepted && machine_confirmation_count(ticket_text, reviewer_role)? < 1 {
+        return Ok(Some(format!("{reviewer_role} 채널의 기계 확인({PM_REVIEW_CONFIRMATION_BLOCK}) 기록이 없습니다")));
+    }
+    Ok(None)
+}
+
+/// 판정하지 않았거나, 받아들였고 풀리지 않은 지적이 있는 까닭. 지적의 수가 판정의 필수 지적 수에 못 미쳐도 까닭이다.
+fn unsettled_problem(ticket_text: &str, rounds: &[Round], reviewer_role: &str, surface_floor: Option<usize>) -> Result<Option<String>, ReviewError> {
     let review_accepted = match parse_pm_review_accepted(ticket_text, rounds) {
         Ok(review_accepted) => review_accepted,
         Err(error) if error.json_too_deep => return Err(error),
@@ -815,17 +945,6 @@ pub fn pm_verified_evidence_problem(
             "{reviewer_role} 채널 판정 범위 finding {}건이 남은 지적 {surface_floor}건에 못 미칩니다 — 전건 처분 후 다시 선언하세요",
             declared.len()
         )));
-    }
-    let mut rejected: BTreeSet<String> = BTreeSet::new();
-    for item in surface_rounds(rounds) {
-        if item.role != reviewer_role {
-            continue;
-        }
-        rejected.extend(rejected_finding_ids(ticket_text, reviewer_role, item.ordinal)?);
-    }
-    let had_accepted = declared.iter().any(|id| !rejected.contains(id));
-    if had_accepted && machine_confirmation_count(ticket_text, reviewer_role)? < 1 {
-        return Ok(Some(format!("{reviewer_role} 채널의 기계 확인({PM_REVIEW_CONFIRMATION_BLOCK}) 기록이 없습니다")));
     }
     Ok(None)
 }
@@ -908,24 +1027,22 @@ pub fn render_pm_review_summary(ticket_text: &str, rounds: &[Round]) -> Result<S
     Ok(format!("-- 리뷰 finding 요약 --\n{}\n", rows.join("\n")))
 }
 
-/// `review_residual` — 판정 범위 code-reviewer 라운드 가운데 마지막 것의 남은 must-fix 건수. 그 라운드가 없으면 None.
+/// `review_residual` — 마지막 리뷰와 같은 변경을 본 리뷰들의 남은 must-fix 건수의 합. 하나라도 읽지 못하면 미상이다. 리뷰가 없으면 None.
 /// Err 는 깊이 초과뿐이다.
 pub fn review_residual(rounds: &[Round]) -> Result<Option<ReviewResidual>, ReviewError> {
-    let Some(last) = surface_rounds(rounds).into_iter().filter(|item| item.role == INTERNAL_REVIEW_ROLE).last() else {
-        return Ok(None);
-    };
-    let assessment = round_verdict(&last.text)?;
-    let outcome = &assessment.outcome;
-    let must_fix = match (outcome.verdict, &outcome.must_fix_items) {
-        (Some(0), _) => Some(0),
-        (Some(1), Some(items)) => Some(items.len()),
-        _ => None,
-    };
-    let diagnostic = match (&must_fix, &assessment.diagnostic) {
-        (None, Some(diagnostic)) => Some(diagnostic.message()),
-        _ => None,
-    };
-    Ok(Some(ReviewResidual { ordinal: last.ordinal, must_fix, diagnostic }))
+    let mut residual: Option<ReviewResidual> = None;
+    for review in last_reviews(rounds) {
+        let assessment = round_verdict(&review.text)?;
+        let must_fix = match (assessment.outcome.verdict, &assessment.outcome.must_fix_items) {
+            (Some(0), _) => Some(0),
+            (Some(1), Some(items)) => Some(items.len()),
+            _ => None,
+        };
+        let (earlier, floor, unread) = residual.map_or((Some(0), 0, None), |found| (found.must_fix, found.floor, found.diagnostic));
+        let diagnostic = unread.or_else(|| assessment.diagnostic.filter(|_| must_fix.is_none()).map(|diagnostic| diagnostic.message()));
+        residual = Some(ReviewResidual { ordinal: review.ordinal, must_fix: earlier.zip(must_fix).map(|(earlier, more)| earlier + more), floor: floor.max(must_fix.unwrap_or(0)), diagnostic });
+    }
+    Ok(residual)
 }
 
 /// `_review_residual_problem` — 남은 것이 처분·확인되지 않은 사유 글.
@@ -947,10 +1064,12 @@ fn review_residual_problem(residual: &ReviewResidual, problem: &str) -> String {
 /// `review_completion_problem` — 완료를 막는 남은 리뷰 사유(없으면 None). Err 는 깊이 초과뿐이다.
 pub fn review_completion_problem(ticket_text: &str, rounds: &[Round]) -> Result<Option<String>, ReviewError> {
     let Some(residual) = review_residual(rounds)? else { return Ok(None) };
-    if residual.must_fix == Some(0) {
+    let several = several_reviewers(rounds);
+    if residual.must_fix == Some(0) && !several {
         return Ok(None);
     }
-    let problem = pm_verified_evidence_problem(ticket_text, rounds, INTERNAL_REVIEW_ROLE, residual.must_fix)?;
+    let read = if several { unsettled_problem } else { pm_verified_evidence_problem };
+    let problem = read(ticket_text, rounds, INTERNAL_REVIEW_ROLE, residual.must_fix.map(|_| residual.floor))?;
     Ok(problem.map(|problem| review_residual_problem(&residual, &problem)))
 }
 
@@ -1234,7 +1353,7 @@ pub fn pm_verified_resolution_input_problem(
         )));
     }
     if accepted_ids.is_empty() {
-        return pm_verified_evidence_problem(ticket_text, rounds, reviewer_role, Some(surface_floor));
+        return if several_reviewers(rounds) { Ok(None) } else { pm_verified_evidence_problem(ticket_text, rounds, reviewer_role, Some(surface_floor)) };
     }
     let in_channel = |ids: &mut dyn Iterator<Item = &str>| -> Vec<String> {
         let mut found: Vec<String> = ids.filter(|id| accepted_ids.contains(id)).map(str::to_string).collect();
@@ -1268,19 +1387,19 @@ pub fn pm_verified_resolution_input_problem(
     Ok(None)
 }
 
-/// 구현을 본 마지막 리뷰. 마지막 설계 라운드보다 뒤에 제출했고, 바로 앞의 설계나 구현 라운드가 구현인 것. 그 뒤의 수정 라운드는 상관없다.
-/// 제출 기록이 없는 라운드는 내지 않은 것이다.
-pub fn implementation_review(rounds: &[Round]) -> Option<&Round> {
+/// 구현을 본 마지막 리뷰들. 같은 변경을 함께 본 것 모두이고 순번 차례다. 마지막 설계 라운드보다 뒤에 제출했고, 바로 앞의 설계나 구현 라운드가 구현인
+/// 것. 그 뒤의 수정 라운드는 상관없다. 제출 기록이 없는 라운드는 내지 않은 것이다.
+pub fn implementation_reviews(rounds: &[Round]) -> Vec<Round> {
     let submitted: Vec<Round> = rounds.iter().filter(|round| !submit_records(&round.text).is_empty()).cloned().collect();
-    let last = |role: &str| submitted.iter().filter(|round| round.role == role).map(|round| round.ordinal).max();
-    let review = last(INTERNAL_REVIEW_ROLE).filter(|review| last(ARCHITECT_ROLE).is_none_or(|design| *review > design) && !is_design_review(&submitted, *review))?;
-    rounds.iter().find(|round| round.role == INTERNAL_REVIEW_ROLE && round.ordinal == review)
+    let design = submitted.iter().filter(|round| round.role == ARCHITECT_ROLE).map(|round| round.ordinal).max().unwrap_or(0);
+    last_reviews(&submitted).into_iter().filter(|review| review.ordinal > design && !is_design_review(&submitted, review.ordinal)).cloned().collect()
 }
 
 /// `review_resolution_input_problem` — 종결의 확인·처분 입력 선검사(남은 것이 없으면 None, 아니면 사유와 해결 방법). 명세 머리말
 /// 판독 실패와 깊이 초과는 엔진 오류다.
 pub fn review_resolution_input_problem(ticket_text: &str, rounds: &[Round]) -> Result<Option<String>, EngineError> {
-    let Some(last) = sorted_by_ordinal(rounds).into_iter().rev().find(|item| item.role == INTERNAL_REVIEW_ROLE) else {
+    let unsent = unsent_beside(rounds, None);
+    let Some(last) = sorted_by_ordinal(rounds).into_iter().rev().find(|item| item.role == INTERNAL_REVIEW_ROLE && !unsent.contains(&item.ordinal)) else {
         return review_absence_problem(ticket_text);
     };
     if last.pending {
@@ -1294,10 +1413,10 @@ pub fn review_resolution_input_problem(ticket_text: &str, rounds: &[Round]) -> R
             "판정 범위에 오른 code-reviewer 리뷰 라운드가 없습니다(전부 폐기). 다시 맡깁니다: `pm session assign code-reviewer <묶음> '<글>'`"
         )));
     };
-    if residual.must_fix == Some(0) {
+    if residual.must_fix == Some(0) && !several_reviewers(rounds) {
         return Ok(None);
     }
-    let problem = pm_verified_resolution_input_problem(ticket_text, rounds, INTERNAL_REVIEW_ROLE, residual.must_fix)
+    let problem = pm_verified_resolution_input_problem(ticket_text, rounds, INTERNAL_REVIEW_ROLE, residual.must_fix.map(|_| residual.floor))
         .map_err(review_engine_error)?;
     Ok(problem.map(|problem| review_residual_problem(&residual, &problem)))
 }
@@ -1348,27 +1467,28 @@ mod tests {
         let record = |by: &str| crate::session_rules::SubmitRecord { submitted: "2026-12-25T00:00:00+09:00".into(), by: by.into(), harness: "claude".into(), model: None, commits: Vec::new(), tests: Vec::new(), pm: "x".into(), extra: Vec::new() };
         let seen = |roles: &[(&str, bool)]| {
             let rounds: Vec<Round> = roles.iter().zip(1..).map(|((role, submitted), ordinal)| round(role, ordinal, &if *submitted { crate::session_rules::with_submit_record("글\n", &record(role)) } else { "글\n".into() })).collect();
-            implementation_review(&rounds).map(|round| round.ordinal)
+            implementation_reviews(&rounds).iter().map(|round| round.ordinal).collect::<Vec<_>>()
         };
+        const NONE: [u64; 0] = [];
         const DESIGN: (&str, bool) = ("architect", true);
         const BUILD: (&str, bool) = ("developer", true);
         const REVIEW: (&str, bool) = ("code-reviewer", true);
-        assert_eq!(seen(&[BUILD, REVIEW]), Some(2));
-        assert_eq!(seen(&[BUILD, REVIEW, BUILD]), Some(2), "수정 라운드는 막지 않는다");
-        assert_eq!(seen(&[DESIGN, REVIEW, BUILD, REVIEW]), Some(4));
-        assert_eq!(seen(&[DESIGN, REVIEW]), None, "설계 리뷰");
-        assert_eq!(seen(&[DESIGN, REVIEW, BUILD]), None);
-        assert_eq!(seen(&[BUILD, REVIEW, DESIGN]), None, "다시 설계했다");
-        assert_eq!(seen(&[BUILD, REVIEW, DESIGN, REVIEW]), None, "두 번째 설계 리뷰");
-        assert_eq!(seen(&[BUILD, ("code-reviewer", false)]), None, "내지 않은 리뷰");
-        assert_eq!(seen(&[]), None);
+        assert_eq!(seen(&[BUILD, REVIEW]), [2]);
+        assert_eq!(seen(&[BUILD, REVIEW, BUILD]), [2], "수정 라운드는 막지 않는다");
+        assert_eq!(seen(&[DESIGN, REVIEW, BUILD, REVIEW]), [4]);
+        assert_eq!(seen(&[DESIGN, REVIEW]), NONE, "설계 리뷰");
+        assert_eq!(seen(&[DESIGN, REVIEW, BUILD]), NONE);
+        assert_eq!(seen(&[BUILD, REVIEW, DESIGN]), NONE, "다시 설계했다");
+        assert_eq!(seen(&[BUILD, REVIEW, DESIGN, REVIEW]), NONE, "두 번째 설계 리뷰");
+        assert_eq!(seen(&[BUILD, ("code-reviewer", false)]), NONE, "내지 않은 리뷰");
+        assert_eq!(seen(&[]), NONE);
     }
 
     /// 지적과 확인을 담은 리뷰 라운드. 번호는 순번과 같다.
     fn review(ordinal: u64, findings: &[&str], confirmed: &[(&str, &str)]) -> Round {
         let findings: Vec<String> = findings.iter().map(|id| format!(r#"{{"id":"{id}","class":"implementation-defect","severity":"must-fix","authority":"a","evidence":"e","recommendation":"r","design_change":false}}"#)).collect();
         let confirmations: Vec<String> = confirmed.iter().map(|(id, status)| format!(r#"{{"id":"{id}","status":"{status}","evidence":"e"}}"#)).collect();
-        let verdict = if findings.is_empty() && confirmations.is_empty() { "## must-fix\n- 없음\n\n판정: 통과\n" } else { "## must-fix\n- 고친다\n\n판정: 반려\n" };
+        let verdict = if findings.is_empty() && confirmed.iter().all(|(_, status)| *status == "resolved") { "## must-fix\n- 없음\n\n판정: 통과\n" } else { "## must-fix\n- 고친다\n\n판정: 반려\n" };
         round(INTERNAL_REVIEW_ROLE, ordinal, &format!("{verdict}\n```pm-review-v1\n{{\"version\":2,\"findings\":[{}],\"confirmations\":[{}]}}\n```\n", findings.join(","), confirmations.join(",")))
     }
 
@@ -1417,8 +1537,82 @@ mod tests {
                 .collect();
             let accepted = decided(&[(2, "F-001", "accepted")]);
             let expected: Vec<(String, u64)> = repeated.map(|ordinal| ("F-001".to_string(), ordinal)).into_iter().collect();
-            assert_eq!(repeated_findings(&accepted, &rounds).unwrap(), expected, "{roles}");
+            assert_eq!(repeated_findings(&accepted, &rounds, None).unwrap(), expected, "{roles}");
             assert_eq!(!parse_pm_review_accepted(&accepted, &rounds).unwrap().accepted.is_empty(), open, "{roles}");
+        }
+    }
+
+    /// 두 이름의 리뷰. `D` 는 낸 구현, `1` 과 `2` 는 그 이름의 낸 통과, `x` 와 `y` 는 같은 이름들의 쓰는 중인 리뷰다. 같은 변경을 본 것은 이름마다 마지막
+    /// 하나이고, 다른 쪽을 냈으면 쓰는 중인 것은 세지 않는다. 확인할 것은 새 구현 뒤면 앞의 모두, 아니면 자기 것이나 그 구현 앞의 것이다.
+    #[test]
+    fn reviews_of_one_change_are_read_together() {
+        for (roles, last, first_confirms, second_confirms) in [
+            ("D1", &[2][..], &[2][..], &[][..]),
+            ("D12", &[2, 3], &[2], &[3]),
+            ("D21", &[2, 3], &[3], &[2]),
+            ("D12D", &[2, 3], &[2, 3], &[2, 3]),
+            ("D12D1", &[5], &[5], &[2, 3]),
+            ("D121", &[3, 4], &[4], &[3]),
+            ("D1y", &[2], &[2], &[]),
+            ("Dx2", &[3], &[], &[3]),
+            ("D1Dx", &[4], &[4], &[4]),
+            ("", &[], &[], &[]),
+        ] {
+            let rounds: Vec<Round> = roles
+                .chars()
+                .zip(1..)
+                .map(|(letter, ordinal)| match letter {
+                    'D' => sent(round("developer", ordinal, "d"), "developer"),
+                    '1' => sent(review(ordinal, &[], &[]), "code-reviewer"),
+                    '2' => sent(review(ordinal, &[], &[]), "code-reviewer#2"),
+                    _ => review(ordinal, &[], &[]),
+                })
+                .collect();
+            let confirms = |name| reviews_to_confirm(&rounds, name).iter().map(|(ordinal, _)| *ordinal).collect::<Vec<_>>();
+            assert_eq!(last_reviews(&rounds).iter().map(|round| round.ordinal).collect::<Vec<_>>(), last, "{roles}");
+            assert_eq!((confirms("code-reviewer"), confirms("code-reviewer#2")), (first_confirms.to_vec(), second_confirms.to_vec()), "{roles}");
+        }
+    }
+
+    fn sent(round: Round, by: &str) -> Round {
+        let record = crate::session_rules::SubmitRecord { submitted: "2026-12-27T00:00:00+09:00".into(), by: by.into(), harness: "claude".into(), model: None, commits: Vec::new(), tests: Vec::new(), pm: "x".into(), extra: Vec::new() };
+        Round { text: crate::session_rules::with_submit_record(&round.text, &record), ..round }
+    }
+
+    /// 두 리뷰의 확인이 다르면 낸 차례와 상관없이 풀리지 않은 것이고, 둘 다 풀리지 않았다고 해도 한 번 고친 것이다. 같은 세션이 다시 보고 풀렸다고 하면 풀린
+    /// 것이다. 뒤의 통과는 앞의 남은 지적을 덮지 않는다.
+    #[test]
+    fn two_reviews_that_differ_leave_the_finding_open() {
+        let (one, two) = ("code-reviewer", "code-reviewer#2");
+        let (yes, no) = ("resolved", "unresolved");
+        for (reviews, open) in [
+            (&[(one, no), (two, yes)][..], true),
+            (&[(one, yes), (two, no)], true),
+            (&[(one, no), (two, no)], true),
+            (&[(one, yes), (two, yes)], false),
+            (&[(one, no), (two, yes), (one, yes)], false),
+            (&[(one, no), (one, yes)], false),
+        ] {
+            let mut rounds = vec![sent(round("developer", 1, "d"), "developer"), sent(review(2, &["F-001"], &[]), one), sent(round("developer", 3, "d"), "developer")];
+            rounds.extend((4..).zip(reviews).map(|(ordinal, (name, status))| sent(review(ordinal, &[], &[("F-001", status)]), name)));
+            let ticket = decided(&[(2, "F-001", "accepted")]);
+            assert_eq!(!parse_pm_review_accepted(&ticket, &rounds).unwrap().accepted.is_empty(), open, "{reviews:?}");
+            assert!(repeated_findings(&ticket, &rounds, None).unwrap().is_empty(), "{reviews:?}");
+            let input = review_resolution_input_problem(&ticket, &rounds).unwrap();
+            assert_eq!(input.is_some(), open, "{reviews:?} {input:?}");
+            assert_eq!(review_completion_problem(&ticket, &rounds).unwrap().is_some(), open, "{reviews:?}");
+        }
+    }
+
+    /// 두 세션이 본 티켓은 뒤의 통과 하나로 끝나지 않는다. 그 리뷰가 적지 않은 지적이 남는다. 한 세션뿐이면 마지막 판정이 정한다.
+    #[test]
+    fn a_later_pass_does_not_settle_the_other_reviewer() {
+        for (other, open) in [("code-reviewer#2", true), ("code-reviewer", false)] {
+            let dev = |ordinal| sent(round("developer", ordinal, "d"), "developer");
+            let rounds = [dev(1), sent(review(2, &["F-001"], &[]), "code-reviewer"), sent(review(3, &["F-002"], &[]), other), dev(4), sent(review(5, &[], &[("F-001", "resolved")]), "code-reviewer")];
+            let ticket = decided(&[(2, "F-001", "accepted"), (3, "F-002", "accepted")]);
+            let left = review_completion_problem(&ticket, &rounds).unwrap();
+            assert_eq!(left.as_ref().map(|text| text.contains("F-002") && !text.contains("F-001")), open.then_some(true), "{left:?}");
         }
     }
 
@@ -1428,12 +1622,12 @@ mod tests {
         let dev = |ordinal| round("developer", ordinal, "d");
         let again = |id| [(id, "unresolved")];
         let rounds = [dev(1), review(2, &["F-001"], &[]), dev(3), review(4, &[], &again("F-001")), dev(5), review(6, &["F-002"], &again("F-001"))];
-        assert_eq!(repeated_findings(&decided(&[(2, "F-001", "accepted")]), &rounds).unwrap(), [("F-001".to_string(), 6)]);
+        assert_eq!(repeated_findings(&decided(&[(2, "F-001", "accepted")]), &rounds, None).unwrap(), [("F-001".to_string(), 6)]);
         assert_eq!(parse_pm_review_accepted(&decided(&[(2, "F-001", "accepted")]), &rounds).unwrap_err().code, ReviewErrorCode::Pending);
         for ticket in [decided(&[]), decided(&[(2, "F-001", "rejected")])] {
-            assert!(repeated_findings(&ticket, &rounds).unwrap().is_empty());
+            assert!(repeated_findings(&ticket, &rounds, None).unwrap().is_empty());
         }
-        assert!(repeated_findings("```pm-review-disposition-v1\n{\n```\n", &rounds).is_err());
+        assert!(repeated_findings("```pm-review-disposition-v1\n{\n```\n", &rounds, None).is_err());
     }
 
     /// 지적이 없는 리뷰는 판정을 기다리지 않는다. 1.x 가 적은 판정 블록은 읽고 지나간다.

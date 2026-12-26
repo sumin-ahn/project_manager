@@ -33,7 +33,7 @@ use pm_core::design_rules::DesignGap;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home_doc_rules::{adr_blank_sections, is_numbered};
 use pm_core::review_contract::has_undecided_findings;
-use pm_core::review_state::{parse_pm_review_accepted, review_residual, review_resolution_input_problem, PM_DIRECT_TIER};
+use pm_core::review_state::{last_reviews, parse_pm_review_accepted, review_resolution_input_problem, PM_DIRECT_TIER};
 use pm_core::module_rules::only_module;
 use pm_core::regression_rules::last_seconds;
 use pm_core::session_rules::{pm_of, submit_records, quoted_command, subject_particle, NoticeReason, ReviewStage, SessionRole, NOTICE_ASKED, PM_NAME};
@@ -445,8 +445,8 @@ enum Stage {
     ToDevelop(String),
     /// 제출했고 그 뒤의 리뷰가 없다. `closable` 은 앞의 리뷰를 고친 것이라 종결해도 되는가다.
     ToReview { closable: bool },
-    /// 판정하지 않은 지적이 있다.
-    ToDecide,
+    /// 판정하지 않은 지적이 있다. 리뷰마다의 (라운드 파일, 순번)이다.
+    ToDecide(Vec<(String, u64)>),
     /// 리뷰가 끝났고 남은 지적이 없다.
     Ready,
     Blocked(String),
@@ -457,30 +457,36 @@ fn is_pm_direct(ticket: &TicketFacts) -> bool {
     ticket.tier.as_deref() == Some(PM_DIRECT_TIER)
 }
 
+/// 판정하지 않은 지적이 있는, 제출한 리뷰들. 읽을 수 없으면 까닭이다.
+fn undecided(ticket: &TicketFacts) -> Result<Vec<(String, u64)>, String> {
+    let mut found = Vec::new();
+    for review in ticket.submitted_rounds().iter().filter(|round| round.role == SessionRole::CodeReviewer.as_str()) {
+        if has_undecided_findings(&ticket.text, review)? {
+            found.push((review.file_name.clone(), review.ordinal));
+        }
+    }
+    Ok(found)
+}
+
 fn stage(ticket: &TicketFacts) -> Result<Stage, EngineError> {
     // 맡길 일이 없는 티켓이다. 앞서 맡겼을 때의 리뷰가 있으면 종결이 그 처분을 보므로 여기서도 본다.
     if is_pm_direct(ticket) {
-        return Ok(match review_resolution_input_problem(&ticket.text, &ticket.rounds)? {
-            None => Stage::Ready,
-            Some(_) if ticket.last_submitted(SessionRole::CodeReviewer.as_str()).is_some_and(|review| has_undecided_findings(&ticket.text, review) == Ok(true)) => Stage::ToDecide,
-            Some(problem) => Stage::Blocked(format!("pm-direct 인데 앞서 맡긴 라운드가 끝나지 않았다. 이어 맡기려면 `pm board tier {} normal`. {}", ticket.id, problem.lines().next().unwrap_or_default())),
+        return Ok(match (review_resolution_input_problem(&ticket.text, &ticket.rounds)?, undecided(ticket)) {
+            (None, _) => Stage::Ready,
+            (Some(_), Ok(reviews)) if !reviews.is_empty() => Stage::ToDecide(reviews),
+            (Some(problem), _) => Stage::Blocked(format!("pm-direct 인데 앞서 맡긴 라운드가 끝나지 않았다. 이어 맡기려면 `pm board tier {} normal`. {}", ticket.id, problem.lines().next().unwrap_or_default())),
         });
     }
     let developer = SessionRole::Developer.as_str();
     let review = ticket.last_submitted(SessionRole::CodeReviewer.as_str());
     let of_code = review.is_some_and(|review| !ticket.reviews_design(review.ordinal));
     let problem = if of_code { review_resolution_input_problem(&ticket.text, &ticket.rounds)? } else { None };
-    let residual = match review_residual(&ticket.rounds) {
-        Ok(residual) => residual,
-        Err(error) => return Ok(Stage::Blocked(error.to_string())),
-    };
-    let settled = of_code && problem.is_none() && residual.is_some_and(|residual| residual.must_fix == Some(0));
-    if let Some(review) = review.filter(|_| !settled) {
-        match has_undecided_findings(&ticket.text, review) {
-            Ok(true) => return Ok(Stage::ToDecide),
-            Ok(false) => {}
-            Err(error) => return Ok(Stage::Blocked(error)),
-        }
+    let settled = of_code && problem.is_none();
+    match undecided(ticket) {
+        _ if settled => {}
+        Ok(reviews) if reviews.is_empty() => {}
+        Ok(reviews) => return Ok(Stage::ToDecide(reviews)),
+        Err(error) => return Ok(Stage::Blocked(error)),
     }
     match ticket.design_gap()? {
         Ok(None) => {}
@@ -519,7 +525,7 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &str, cluster:
     if cluster_field(&ctx.home, cluster, BRANCH_KEY, ctx.out)?.is_none() {
         return Ok(vec![new_cluster_item(first, task)]);
     }
-    if records.leases.iter().any(|lease| lease.session == task && lease.waiting.as_ref().is_some_and(|waiting| waiting.cluster == cluster)) {
+    if records.leases.iter().any(|lease| lease.session == task && lease.waiting.iter().any(|waiting| waiting.cluster == cluster)) {
         return Ok(vec![now("기다림", format!("{cluster}. 리뷰 앞의 전체 시험이 도는 중"))]);
     }
     // 묶음 브랜치를 든 폴더가 없으면 맡길 때 고른다. 모듈은 이 task 의 다른 슬롯에서 본다.
@@ -564,7 +570,13 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &str, cluster:
                 items.push(now("설계 맡기기", format!("{member} ({why}): `pm session assign {command} '<글>'`")));
             }
             Stage::ToReviewDesign => items.push(now("설계 리뷰 맡기기", format!("{member}: `pm session assign code-reviewer {member} --design '<글>'`"))),
-            Stage::ToDecide => items.push(now("지적 정하기", format!("{member}: `pm board review disposition-template --ticket {member}`"))),
+            // 마지막 리뷰 하나면 순번이 없는 명령이 그 리뷰의 양식을 낸다.
+            Stage::ToDecide(reviews) if last_reviews(&ticket.rounds).iter().map(|review| review.ordinal).eq(reviews.iter().map(|(_, ordinal)| *ordinal)) && reviews.len() == 1 => {
+                items.push(now("지적 정하기", format!("{member}: `pm board review disposition-template --ticket {member}`")));
+            }
+            Stage::ToDecide(reviews) => {
+                items.extend(reviews.iter().map(|(file, ordinal)| now("지적 정하기", format!("{member} 의 {file}: `pm board review disposition-template --ticket {member} --ordinal {ordinal}`"))));
+            }
             Stage::Blocked(problem) => items.push(stuck(format!("{member}. {problem}"))),
             Stage::ToReview { .. } | Stage::Ready => {}
         }

@@ -869,7 +869,7 @@ fn open_work_and_a_waiting_review_block() {
     let work = "{\"message\": 1, \"ticket\": \"T-0008\", \"cluster\": null, \"doc\": null, \"role\": \"developer\", \"module\": null, \"covers\": [], \"slot\": null, \"round\": null, \"approved\": null, \"commits\": [], \"since\": \"2026-12-25T00:00:00+09:00\", \"notice\": null}";
     rows("", work);
     assert_preflight_blocks(&fx, &CLOSE, &["developer 의 일이 끝나지 않았다: T-0008. 제출을 기다리거나 `pm session end developer --force` 로 거둔다"]);
-    rows(", \"waiting\": {\"cluster\": \"C-rc\", \"name\": \"code-reviewer\", \"text\": \"글\", \"harness\": null, \"model\": null, \"new\": false, \"since\": \"2026-12-25T00:00:00+09:00\"}", "");
+    rows(", \"waiting\": [{\"cluster\": \"C-rc\", \"name\": \"code-reviewer\", \"text\": \"글\", \"harness\": null, \"model\": null, \"new\": false, \"since\": \"2026-12-25T00:00:00+09:00\"}]", "");
     assert_preflight_blocks(&fx, &CLOSE, &["리뷰를 맡겨 전체 시험이 도는 중이다. 거두려면 `pm session end code-reviewer --force`"]);
 }
 

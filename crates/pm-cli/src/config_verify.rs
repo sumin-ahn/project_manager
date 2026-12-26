@@ -288,7 +288,7 @@ mod tests {
             bound: false,
             verify: verify.map(str::to_string),
             editing: Vec::new(),
-            waiting: None,
+            waiting: Vec::new(),
             extra: Vec::new(),
         }
     }

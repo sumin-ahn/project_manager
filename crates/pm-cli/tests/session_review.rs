@@ -234,6 +234,8 @@ fn a_review_without_new_rounds_ends_at_once() {
     lab.submit_review(&reviewer);
     let form = lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok();
     decide_as(&lab, "T-0001", &form, "rejected");
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    assert!(shown.contains("pm finish --cluster") && !shown.contains("멈춘 일"), "모두 받아들이지 않았으면 닫을 수 있다: {shown}");
     lab.shell(PM_SESSION, &format!("pm session assign code-reviewer {CLUSTER} '다시 본다'")).ok();
     let inbox = lab.shell(&reviewer, "pm session inbox").ok();
     assert!(inbox.contains("  받아들여지지 않은 지적: T-0001 F-001. 맞다\n") && !inbox.contains("판정을 낸 뒤에 보인다"), "{inbox}");

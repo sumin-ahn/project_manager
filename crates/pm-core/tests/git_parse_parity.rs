@@ -234,7 +234,7 @@ fn rust_result(group: &str, args: &JValue) -> JValue {
                 bound: false,
                 verify: None,
                 editing: Vec::new(),
-                waiting: None,
+                waiting: Vec::new(),
                 extra: Vec::new(),
             };
             let snapshot = match arg(args, 2) {

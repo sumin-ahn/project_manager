@@ -30,7 +30,7 @@ use pm_infra::record_push::{push_record, Edits, Place, Planned};
 use pm_infra::regression::Subject;
 use pm_infra::regression_store::read_rows;
 use pm_infra::repo_coordinates::RepoPath;
-use pm_infra::session_board::{records_of, review_names, round_path, round_shown, TicketFacts};
+use pm_infra::session_board::{copy_users, records_of, review_names, round_path, round_shown, TicketFacts};
 use pm_infra::session_commit::{content_of, with_slot_lock};
 use pm_infra::rename::follow_modules;
 use pm_infra::session_harness::{harness_for, session_title, Delivery, Launch, SessionError, SessionState};
@@ -164,7 +164,9 @@ pub(crate) fn assign_request(ctx: &Ctx, pm: &SessionRow, request: &Request, wait
         }
         // 구현을 보는 리뷰는 묶음의 일이다.
         if let (SessionRole::CodeReviewer, true, Some(slot)) = (plan.role, plan.clustered, &plan.slot) {
-            if lay_out_copy(ctx, slot, guard)?.is_none() {
+            // 먼저 맡은 리뷰가 쓰는 중이면 그대로 둔다. 같은 커밋을 본다.
+            let used = copy_users(&records_of(ctx)?).iter().any(|(used, _)| used == slot);
+            if !used && lay_out_copy(ctx, slot, &interrupted)?.is_none() {
                 return Ok(Assigned::Interrupted);
             }
         }
@@ -204,16 +206,16 @@ fn wait_for_tests(ctx: &Ctx, request: &Request, plan: &Plan, subject: &Subject) 
         new: request.new,
         since: now_local(ctx.clock)?,
     };
-    let write = |waiting: Option<Waiting>| {
+    let edit = |change: &dyn Fn(&mut Vec<Waiting>)| {
         edit_records(&ctx.home, |records| {
-            let lease = records.leases.iter_mut().find(|lease| Some(&lease.slot) == plan.slot.as_ref());
-            lease.ok_or_else(|| stop(format!("그 사이에 {} 을 반납했다", subject.place)))?.waiting = waiting;
+            still_leased(records, plan)?;
+            records.leases.iter_mut().filter(|lease| Some(&lease.slot) == plan.slot.as_ref()).for_each(|lease| change(&mut lease.waiting));
             Ok(())
         })
     };
-    write(Some(waiting))?;
+    edit(&|list| list.push(waiting.clone()))?;
     if let Err(error) = watch_over(ctx, &plan.pm.task) {
-        write(None)?;
+        edit(&|list| list.retain(|other| *other != waiting))?;
         return Err(error);
     }
     ctx.out.line(&format!("맡김: {} ← {} (전체 시험을 먼저 돌린다)", plan.name.full, plan.target));
@@ -224,6 +226,12 @@ fn wait_for_tests(ctx: &Ctx, request: &Request, plan: &Plan, subject: &Subject) 
     Ok(())
 }
 
+/// 일할 슬롯을 아직 이 task 가 빌리고 있는가. 확인한 뒤에 반납되었으면, 거기에 적은 일은 다음에 빌린 task 의 것이 된다.
+fn still_leased(records: &Records, plan: &Plan) -> Result<(), PmError> {
+    let Some(slot) = plan.slot.as_ref().filter(|slot| records.lease(slot).is_none_or(|lease| lease.session != plan.pm.task)) else { return Ok(()) };
+    Err(stop(format!("그 사이에 {slot} 을 반납했다. 다시 빌린 뒤 맡긴다: `pm config alloc <저장소> --task {}`", plan.pm.task)))
+}
+
 fn unsubmitted_lines(ctx: &Ctx, plan: &Plan) {
     for commit in &plan.unsubmitted {
         ctx.out.line(&format!("  제출을 거치지 않은 커밋: {}", commit.shown()));
@@ -231,12 +239,26 @@ fn unsubmitted_lines(ctx: &Ctx, plan: &Plan) {
 }
 
 /// 리뷰가 볼 커밋을 시험 사본에 꺼내 둔다. 끊기면 None 이다.
-fn lay_out_copy(ctx: &Ctx, slot: &str, guard: &InterruptGuard) -> Result<Option<()>, PmError> {
+fn lay_out_copy(ctx: &Ctx, slot: &str, interrupted: &dyn Fn() -> bool) -> Result<Option<()>, PmError> {
     let tree = slot_path(&ctx.home, slot);
-    with_slot_lock(ctx, slot, "리뷰의 시험 사본 만들기", &|| guard.interrupted(), || {
+    with_slot_lock(ctx, slot, "리뷰의 시험 사본 만들기", interrupted, || {
         let content = content_of(ctx, slot, &tree, &[])?;
         prepare(ctx, slot, &tree, &content).map(drop)
     })
+}
+
+/// 시험 사본을 쓰는 세션이 `before` 와 달라진 슬롯들.
+pub(crate) fn passed_copies(records: &Records, before: &[(String, u64)]) -> Vec<String> {
+    copy_users(records).into_iter().filter(|(slot, id)| before.iter().any(|(used, by)| used == slot && by != id)).map(|(slot, _)| slot).collect()
+}
+
+/// 앞의 리뷰가 끝나 다음 리뷰가 쓸 시험 사본을 다시 맞춘다. 앞의 일은 이미 끝났으므로 실패는 줄로 알린다.
+pub(crate) fn renew_copies(ctx: &Ctx, slots: &[String], interrupted: &dyn Fn() -> bool) {
+    for slot in slots {
+        if let Err(error) = lay_out_copy(ctx, slot, interrupted) {
+            ctx.out.line(&format!("{slot} 의 시험 사본을 남은 리뷰를 위해 다시 맞추지 못함: {}", problem_text(&error)));
+        }
+    }
 }
 
 /// 일할 슬롯을 묶음 브랜치로 바꾼다. 바꿀 것이 없으면 그대로다. 끊기면 None 이다.
@@ -442,14 +464,15 @@ fn record_work(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], waite
     let commits: Vec<(String, String)> = plan.unsubmitted.iter().map(|commit| (commit.sha.clone(), commit.patch.clone())).collect();
     let unsubmitted: Vec<(String, JValue)> = if commits.is_empty() { Vec::new() } else { vec![(UNSUBMITTED_KEY.to_string(), commit_pairs_value(&commits))] };
     edit_records(&ctx.home, |records| {
+        still_leased(records, plan)?;
         // 이름의 번호는 이 안에서 정해 함께 나눈 둘이 겹치지 않는다.
         let name = &match chosen {
             Chosen::Fork(row) => fork_name(records, task, &row.name),
             _ => plan.name.full.clone(),
         };
-        if waited.is_some() {
-            let lease = records.leases.iter_mut().find(|lease| lease.waiting.as_ref() == waited);
-            lease.ok_or_else(|| stop(format!("그 사이에 {} 의 리뷰를 거두었다", plan.cluster)))?.waiting = None;
+        if let Some(waited) = waited {
+            let lease = records.leases.iter_mut().find(|lease| lease.waiting.contains(waited));
+            lease.ok_or_else(|| stop(format!("그 사이에 {} 의 리뷰를 거두었다", plan.cluster)))?.waiting.retain(|other| other != waited);
         }
         // `end` 는 맡기기의 잠금을 잡지 않는다. 이어 쓰려던 등록이 없으면 띄우지 않은 행을 만들지 않고 멈춘다.
         if matches!(chosen, Chosen::Continue(row) if records.by_id(row.id).is_none()) {
@@ -886,8 +909,9 @@ fn learned_in(ctx: &Ctx, live: &[String], tree: &Path) -> Result<(Vec<Learned>, 
         let ticket = TicketFacts::load(ctx, id)?.map_err(stop)?;
         let mut wrong: Vec<(String, usize)> = Vec::new();
         for review in ticket.rounds.iter().filter(|round| round.role == SessionRole::CodeReviewer.as_str()) {
+            let by = submit_records(&review.text).pop().map(|record| record.by).unwrap_or_default();
             // 한 번으로 끝난 리뷰에는 대조가 없다.
-            let checks = read_lesson_checks(&review.text, &lesson_counts(&ticket, &review.file_name)).unwrap_or_default();
+            let checks = read_lesson_checks(&review.text, &lesson_counts(&ticket, &review.file_name, &by)).unwrap_or_default();
             let before = wrong.len();
             wrong.extend(checks.into_iter().filter(|check| !check.right).map(|check| (check.round, check.n)));
             if wrong.len() > before {

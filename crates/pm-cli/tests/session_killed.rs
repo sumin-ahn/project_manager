@@ -60,5 +60,5 @@ fn a_killed_test_run_leaves_no_test() {
     lab.until("시험의 시작", || running(&lab) == 1);
     killed(watcher);
     lab.until("남은 시험의 끝", || running(&lab) == 0);
-    assert!(lab.records().leases.iter().any(|lease| lease.waiting.is_some()));
+    assert!(lab.records().leases.iter().any(|lease| !lease.waiting.is_empty()));
 }

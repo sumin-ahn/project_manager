@@ -19,7 +19,7 @@ use pm_core::completion_rules::{dod_open_items, dropped_items, DOD_VALUE_FORMS};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::log_entries::build_log_entry;
 use pm_core::regression_rules::{short, Verdict};
-use pm_core::review_state::{implementation_review, PM_DIRECT_TIER};
+use pm_core::review_state::{implementation_reviews, last_reviews, PM_DIRECT_TIER};
 use pm_core::session_rules::{submit_records, ReviewStage, SessionRole, REBASED_KEY};
 use pm_core::shell_render::shlex_quote;
 use pm_core::ticket_rules::ownership_rejection;
@@ -424,7 +424,7 @@ impl<'a> Closer<'a> {
                 reasons.push(format!("{} 의 일이 끝나지 않았다: {}. 제출을 기다리거나 `pm session end {} --force` 로 거둔다", row.name, open.join(", "), row.name));
             }
         }
-        for waiting in records.leases.iter().filter_map(|lease| lease.waiting.as_ref()).filter(|waiting| waiting.cluster == self.request.cluster) {
+        for waiting in records.leases.iter().flat_map(|lease| &lease.waiting).filter(|waiting| waiting.cluster == self.request.cluster) {
             reasons.push(format!("리뷰를 맡겨 전체 시험이 도는 중이다. 거두려면 `pm session end {} --force`", waiting.name));
         }
         Ok(reasons)
@@ -444,13 +444,16 @@ impl<'a> Closer<'a> {
             };
             if let Some(problem) = review_resolution_input(self.ctx, id)? {
                 reasons.push(format!("리뷰 확인 입력 미충족 — {id}: {problem}"));
-            } else if !is_direct(&ticket) && implementation_review(&ticket.rounds).is_none() {
+            } else if !is_direct(&ticket) && implementation_reviews(&ticket.rounds).is_empty() {
                 reasons.push(format!("{id}: 구현을 본 리뷰가 없다. 마지막 설계 뒤의 구현을 리뷰해야 종결한다: `pm session assign code-reviewer {cluster} '<글>'`"));
             }
-            let Some(review) = ticket.last_round(SessionRole::CodeReviewer.as_str()) else { continue };
-            if committed_review_stage(self.ctx, &format!("{id}/{}", review.file_name))? == ReviewStage::Verdict {
+            for review in last_reviews(&ticket.rounds) {
+                if committed_review_stage(self.ctx, &format!("{id}/{}", review.file_name))? != ReviewStage::Verdict {
+                    continue;
+                }
+                let by = submit_records(&review.text).pop().map_or(SessionRole::CodeReviewer.as_str().to_string(), |record| record.by);
                 reasons.push(format!(
-                    "{id}: 리뷰 라운드 {} 이 판정만 내고 배운 점의 대조를 내지 않았다. 리뷰한 세션이 `pm session submit {cluster}` 로 낸다. 그 세션이 없으면 `pm session assign code-reviewer {cluster} '<글>'` 로 잇는다",
+                    "{id}: 리뷰 라운드 {} 이 판정만 내고 배운 점의 대조를 내지 않았다. 리뷰한 세션이 `pm session submit {cluster}` 로 낸다. 그 세션이 없으면 `pm session assign {by} {cluster} '<글>'` 로 잇는다",
                     review.file_name
                 ));
             }
@@ -537,8 +540,7 @@ impl<'a> Closer<'a> {
             // 읽지 못하는 티켓은 바로 위에서 까닭이 났다.
             let Ok(ticket) = TicketFacts::load(self.ctx, id)? else { continue };
             all_direct &= is_direct(&ticket);
-            let seen = implementation_review(&ticket.rounds).map(|review| submit_records(&review.text)).unwrap_or_default();
-            submitted.extend(seen.iter().flat_map(|record| record.unsubmitted()));
+            submitted.extend(implementation_reviews(&ticket.rounds).iter().flat_map(|review| submit_records(&review.text)).flat_map(|record| record.unsubmitted()));
         }
         if all_direct {
             return Ok(None);
@@ -866,7 +868,7 @@ impl<'a> Closer<'a> {
         let (Some((first, rest)), Some(why)) = (finished.split_first(), self.request.why) else { return Ok(Vec::new()) };
         let date = today_local(ctx.clock)?;
         let entry = |ticket: &str, mut body: String| -> Result<String, PmError> {
-            if TicketFacts::load(ctx, ticket)?.is_ok_and(|facts| implementation_review(&facts.rounds).is_none()) {
+            if TicketFacts::load(ctx, ticket)?.is_ok_and(|facts| implementation_reviews(&facts.rounds).is_empty()) {
                 body.push_str(&format!("\n\n{NO_REVIEW}"));
             }
             let title = ticket_title(&ticket_snapshot(&ctx.home, ticket)?);
@@ -889,7 +891,7 @@ impl<'a> Closer<'a> {
         let mut found = Vec::new();
         for id in &self.live {
             let Ok(ticket) = TicketFacts::load(self.ctx, id)? else { continue };
-            let Some(reviewed) = implementation_review(&ticket.rounds).map(|review| review.ordinal) else { continue };
+            let Some(reviewed) = implementation_reviews(&ticket.rounds).last().map(|review| review.ordinal) else { continue };
             for round in ticket.rounds.iter().filter(|round| round.ordinal > reviewed) {
                 let files: Vec<String> = submit_records(&round.text).iter().flat_map(|record| record.texts(REBASED_KEY)).collect();
                 if !files.is_empty() {

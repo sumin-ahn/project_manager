@@ -17,7 +17,7 @@ use crate::review::{
 };
 use crate::review_state::{
     block_for_round, collect_review_finding_declarations, collect_review_finding_ids, disposition_rows_for_ordinal,
-    parse_pm_review_accepted, parse_review_block, review_engine_error, surface_rounds, ReviewAccepted, VerifyTemplate,
+    next_review_finding_id, parse_pm_review_accepted, parse_review_block, review_engine_error, surface_rounds, ReviewAccepted, VerifyTemplate,
 };
 use crate::round_rules::Round;
 use pm_pycompat::pyfmt::{py_repr_str_list, py_rstrip};
@@ -174,9 +174,12 @@ pub fn review_collect_problem(
     }
     let collisions: BTreeSet<&String> = reply.findings.iter().filter(|id| existing.contains(*id)).collect();
     if !collisions.is_empty() {
+        let mut seen = rounds.to_vec();
+        seen.push(Round { ordinal: 0, role: reviewer_role.to_string(), file_name: String::new(), text: reply_text.to_string(), pending: false });
         return Ok(Some(format!(
-            "finding ID 재선언: {} — 티켓에 이미 있는 ID 라 이 라운드를 돌려받지 않았습니다(다음 라운드에서 새 ID 로 다시 내십시오)",
-            collisions.into_iter().map(String::as_str).collect::<Vec<_>>().join(", ")
+            "{} 는 다른 리뷰가 먼저 썼다. {} 부터 다시 매기고 같은 라운드로 낸다",
+            collisions.into_iter().map(String::as_str).collect::<Vec<_>>().join(", "),
+            next_review_finding_id(ticket_text, reviewer_role, &seen).map_err(review_engine_error)?
         )));
     }
     let declared = collect_review_finding_declarations(reviewer_role, rounds, None).map_err(review_engine_error)?;

@@ -124,7 +124,7 @@ impl TicketFacts {
     }
 
     fn repeated(&self) -> Result<Vec<(String, u64)>, EngineError> {
-        repeated_findings(&self.text, &self.rounds).map_err(review_engine_error)
+        repeated_findings(&self.text, &self.rounds, None).map_err(review_engine_error)
     }
 
     /// 순번 `review` 에서 두 번 이어 풀리지 않은 것이 된 지적들.
@@ -150,23 +150,26 @@ impl TicketFacts {
         self.last_submitted(SessionRole::Architect.as_str()).filter(|design| design.ordinal > reviewed)
     }
 
-    /// 리뷰 라운드 `review` 가 볼 제출된 구현 라운드. 앞의 끝난 리뷰보다 뒤이고 이 리뷰보다 앞이다. 없으면 한 번으로 끝나는 리뷰다. 설계를 보는
-    /// 리뷰에는 없다.
-    pub fn rounds_to_compare(&self, review: &str) -> Vec<&Round> {
+    /// `name` 의 리뷰 라운드 `review` 가 볼 제출된 구현 라운드. 앞의 끝난 리뷰보다 뒤이고 이 리뷰보다 앞이다. 다른 세션이 같은 변경을 먼저 본 것은 세지
+    /// 않는다. 없으면 한 번으로 끝나는 리뷰다. 설계를 보는 리뷰에는 없다.
+    pub fn rounds_to_compare(&self, review: &str, name: &str) -> Vec<&Round> {
         let before = parse_round_filename(review).map_or(u64::MAX, |(ordinal, _)| ordinal);
         if self.reviews_design(before) {
             return Vec::new();
         }
-        let reviewer = SessionRole::CodeReviewer.as_str();
+        let (reviewer, developer) = (SessionRole::CodeReviewer.as_str(), SessionRole::Developer.as_str());
+        let developed: Vec<&Round> = self.rounds.iter().filter(|round| round.role == developer && round.ordinal < before && !submit_records(&round.text).is_empty()).collect();
         let finished = self.rounds.iter().filter(|round| round.role == reviewer && round.ordinal < before && review_stage(&submit_records(&round.text)) == ReviewStage::Done);
-        let after = finished.map(|round| round.ordinal).max().unwrap_or(0);
-        let developer = SessionRole::Developer.as_str();
-        self.rounds.iter().filter(|round| round.role == developer && (after + 1..before).contains(&round.ordinal) && !submit_records(&round.text).is_empty()).collect()
+        let settled = finished.filter(|round| submitted_as(round, name) || developed.iter().any(|later| later.ordinal > round.ordinal));
+        let after = settled.map(|round| round.ordinal).max().unwrap_or(0);
+        developed.into_iter().filter(|round| round.ordinal > after).collect()
     }
 
-    /// 상태, 글, 라운드가 같은가.
+    /// 상태, 글, 라운드가 같은가. 내지 않은 리뷰의 글은 다른 세션이 쓰는 중일 수 있어 보지 않는다.
     pub fn same(&self, other: &TicketFacts) -> bool {
-        (&self.path, &self.text, &self.rounds) == (&other.path, &other.text, &other.rounds)
+        let writing = |round: &Round| round.role == SessionRole::CodeReviewer.as_str() && submit_records(&round.text).is_empty();
+        let same_round = |(one, other): (&Round, &Round)| one == other || (one.file_name == other.file_name && writing(one) && writing(other));
+        (&self.path, &self.text, self.rounds.len()) == (&other.path, &other.text, other.rounds.len()) && self.rounds.iter().zip(&other.rounds).all(same_round)
     }
 
     /// 이 task 가 맡길 수 없는 티켓인 까닭. 초안과 열린 티켓은 맡길 때 올리고 잡는다.
@@ -192,13 +195,26 @@ impl TicketFacts {
         self.rounds.iter().filter(|round| round.role == role && review_stage(&submit_records(&round.text)) == ReviewStage::Done).max_by_key(|round| round.ordinal)
     }
 
-    /// 다 내지 않은 마지막 라운드. 새 파일을 열지 않고 이어 쓴다. 그 뒤에 설계, 구현, 리뷰를 냈으면 차례가 어긋나므로 이어 쓰지 않는다.
-    pub fn open_round(&self, role: &str) -> Option<&Round> {
-        let open = self.last_round(role).filter(|round| review_stage(&submit_records(&round.text)) != ReviewStage::Done)?;
+    /// `name` 의 세션이 이어 쓸, 다 내지 않은 마지막 라운드. 새 파일을 열지 않는다. 그 뒤에 설계, 구현, 리뷰를 냈으면 차례가 어긋나므로 이어 쓰지 않는다.
+    /// 리뷰는 다른 세션이 뒤에 낸 리뷰를 보지 않고, 다른 세션의 열린 일이 쥔 라운드(`taken`)와 다른 세션이 판정까지 낸 라운드를 이어 쓰지 않는다.
+    /// 자기가 판정까지 낸 것이 있으면 그것이 먼저다.
+    pub fn open_round(&self, role: &str, name: &str, taken: &[&str]) -> Option<&Round> {
+        let reviewer = SessionRole::CodeReviewer.as_str();
+        let stage = |round: &Round| review_stage(&submit_records(&round.text));
+        let mine = |round: &Round| {
+            role != reviewer || (!taken.contains(&format!("{}/{}", self.id, round.file_name).as_str()) && (stage(round) == ReviewStage::Open || submitted_as(round, name)))
+        };
+        let open = self.rounds.iter().filter(|round| round.role == role && stage(round) != ReviewStage::Done && mine(round)).max_by_key(|round| (submitted_as(round, name), round.ordinal))?;
         let ordered = [SessionRole::Architect, SessionRole::Developer, SessionRole::CodeReviewer].map(SessionRole::as_str);
-        let passed = ordered.contains(&role) && ordered.iter().filter_map(|other| self.last_submitted(other)).any(|later| later.ordinal > open.ordinal);
+        let passes = |later: &Round| if role == reviewer && later.role == reviewer { submitted_as(later, name) } else { later.role == role || (ordered.contains(&role) && ordered.contains(&later.role.as_str())) };
+        let passed = self.rounds.iter().any(|later| later.ordinal > open.ordinal && stage(later) == ReviewStage::Done && passes(later));
         (!passed).then_some(open)
     }
+}
+
+/// `name` 의 세션이 낸 라운드인가.
+fn submitted_as(round: &Round, name: &str) -> bool {
+    submit_records(&round.text).iter().any(|record| record.by == name)
 }
 
 /// 티켓의 `touches` 가 드는 슬롯의 파일들과, 파일로 풀지 못한 touch 의 (글, 까닭).
@@ -251,7 +267,7 @@ pub fn hidden_rounds(ctx: &Ctx, row: &SessionRow) -> Result<Vec<(String, String)
         for work in works.iter().filter(|work| work.role == SessionRole::CodeReviewer.as_str()) {
             let (Some(ticket), Some(round)) = (&work.ticket, &work.round) else { continue };
             // 읽을 수 없는 티켓은 볼 라운드가 있는 것으로 본다.
-            compares |= TicketFacts::load(ctx, ticket)?.map_or(true, |facts| !facts.rounds_to_compare(round_file(round)).is_empty());
+            compares |= TicketFacts::load(ctx, ticket)?.map_or(true, |facts| !facts.rounds_to_compare(round_file(round), &row.name).is_empty());
         }
         for work in works.iter().filter(|work| compares && work.role == SessionRole::CodeReviewer.as_str()) {
             let (Some(ticket), Some(round)) = (&work.ticket, &work.round) else { continue };
@@ -281,6 +297,23 @@ pub fn round_shown(ctx: &Ctx, round: &str) -> String {
 /// 한 task 가 맡긴 열린 일. 프로젝트의 세션이 맡은 것도 든다.
 pub fn open_work<'r>(records: &'r Records, task: &'r str) -> impl Iterator<Item = (&'r SessionRow, &'r Work)> {
     records.sessions.iter().flat_map(|row| row.work.iter().map(move |work| (row, work))).filter(move |(row, work)| records.work_task(row, work) == Some(task))
+}
+
+/// 구현의 리뷰가 열린 슬롯과 그 시험 사본을 쓰는 세션. 먼저 맡은 세션이다.
+pub fn copy_users(records: &Records) -> Vec<(String, u64)> {
+    let mut reviews: Vec<(u64, &str, u64)> = records
+        .sessions
+        .iter()
+        .flat_map(|row| row.work.iter().filter(|work| work.role == SessionRole::CodeReviewer.as_str() && work.cluster.is_some()).filter_map(|work| Some((work.message, work.slot.as_deref()?, row.id))))
+        .collect();
+    reviews.sort_unstable();
+    let mut found: Vec<(String, u64)> = Vec::new();
+    for (_, slot, id) in reviews {
+        if !found.iter().any(|(known, _)| known == slot) {
+            found.push((slot.to_string(), id));
+        }
+    }
+    found
 }
 
 /// 리뷰마다의 대상과 맡긴 task(`C-coupon (main), C-rate (billing)`). 슬롯을 돌려주어 맡긴 task 를 모르면 대상만이다.

@@ -51,7 +51,7 @@ pub(crate) fn cmd_list(ctx: &Ctx, json: bool) -> Result<Exit, PmError> {
         None => records.sessions.iter().collect(),
     };
     let shown = observe(ctx, &records, &rows)?;
-    let waiting: Vec<(&Lease, &Waiting)> = records.leases.iter().filter(|lease| task.as_ref().is_none_or(|task| lease.session == *task)).filter_map(|lease| Some((lease, lease.waiting.as_ref()?))).collect();
+    let waiting: Vec<(&Lease, &Waiting)> = records.leases.iter().filter(|lease| task.as_ref().is_none_or(|task| lease.session == *task)).flat_map(|lease| lease.waiting.iter().map(move |waiting| (lease, waiting))).collect();
     if json {
         ctx.out.machine_line(&dumps(&document(ctx, &records, &shown, &waiting)?, JsonLayout::OneLine));
         return Ok(Exit::Success);

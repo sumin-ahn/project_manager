@@ -84,7 +84,7 @@ fn resolve_steps(ctx: &Ctx, ticket: &str, tree: &Path) -> Result<bool, Failure> 
     if let Some(problem) = review_resolution_input_problem(&spec, &rounds)? {
         return Err(Failure::Refused(format!("리뷰 확인 입력 preflight 실패: {problem}")));
     }
-    if review_residual(&rounds)?.is_some_and(|residual| residual.must_fix == Some(0)) {
+    if review_residual(&rounds)?.is_some_and(|residual| residual.must_fix == Some(0)) && review_completion_problem(&spec, &rounds)?.is_none() {
         ctx.out.line(&format!("{ticket}: 처분할 남은 리뷰 지적 없음(must-fix 0건) — 무대상"));
         return Ok(false);
     }

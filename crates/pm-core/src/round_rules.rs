@@ -399,7 +399,7 @@ mod tests {
         assert!(render_pm_review_disposition_template("", &rounds, None, None).unwrap().contains("F-001"));
         let pending = parse_pm_review_accepted("", &rounds).unwrap_err();
         assert!(pending.message.contains("F-001") && !pending.message.contains("finding.class"), "{}", pending.message);
-        let seed = crate::round_form::render_ticket_growth_section_form("code-reviewer", "", Some((2, &marked_text)), &[]).unwrap();
+        let seed = crate::round_form::render_ticket_growth_section_form("code-reviewer", "", Some((2, marked_text.as_str())), &[]).unwrap();
         assert!(seed.text.contains("\"confirmations\":[{\"id\":\"F-NNN\""));
         assert!(seed.warnings.is_empty());
     }

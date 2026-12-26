@@ -78,7 +78,7 @@ fn an_abandoned_seed_gives_its_finding_id_back() {
     // 표시가 없으면 같은 글의 ID 가 선언으로 남는다(전제 확인).
     let unmarked = vec![round(1, INTERNAL_REVIEW_ROLE, &review(&["F-001"], &[]), false), rounds[1].clone()];
     assert_eq!(next_review_finding_id("", INTERNAL_REVIEW_ROLE, &unmarked).unwrap(), "F-002");
-    assert!(problem(&review(&["F-001"], &[]), &unmarked).unwrap().contains("finding ID 재선언: F-001"));
+    assert_eq!(problem(&review(&["F-001"], &[]), &unmarked).unwrap(), "F-001 는 다른 리뷰가 먼저 썼다. F-002 부터 다시 매기고 같은 라운드로 낸다");
 }
 
 /// 확인 라운드가 앞 ID 를 `findings` 에 다시 실으면(확인과 함께든 혼자든) 돌려받지 않고, 규약대로 쓴 확인 라운드(앞 ID 는 확인,
@@ -89,7 +89,7 @@ fn redeclared_ids_are_refused_and_clean_confirmations_pass() {
     let first = vec![round(1, INTERNAL_REVIEW_ROLE, &review(&["F-007"], &[]), false)];
     let both = problem(&review(&["F-007"], &["F-007"]), &first).unwrap();
     assert!(both.contains("F-007"), "{both}");
-    assert!(problem(&review(&["F-007"], &[]), &first).unwrap().contains("finding ID 재선언: F-007"));
+    assert_eq!(problem(&review(&["F-007", "F-009"], &[]), &first).unwrap(), "F-007 는 다른 리뷰가 먼저 썼다. F-010 부터 다시 매기고 같은 라운드로 낸다");
     assert_eq!(problem(&review(&["F-008"], &["F-007"]), &first), None);
     assert_eq!(problem(&review(&[], &["F-007"]), &first), None);
     assert_eq!(problem(&review(&[], &[]), &first), None);

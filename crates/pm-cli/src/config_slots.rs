@@ -16,6 +16,7 @@ use pm_infra::git_hooks::install_protected_hooks_reporting;
 use pm_infra::paths::{bare_repo_path, display, slot_path};
 use pm_infra::pool_store::{find_task, slots_for_task};
 use pm_infra::session_identity::validate_task_name_engine;
+use pm_infra::session_store::caller;
 use pm_infra::sparse_checkout::slot_folders;
 use pm_infra::worktree_git::{current_branch_at, SlotGit, SlotGitError};
 use pm_infra::worktree_pool::{
@@ -375,11 +376,13 @@ fn dirty_release(ctx: &Ctx, slot: &str, forced: bool) -> Exit {
     refuse(ctx, &text)
 }
 
-/// `cmd_release` — `--force` 는 점유·소유를 넘는 강제 반납, 그 밖은 (명의를 주면 소유 확인 뒤) 반납.
+/// `cmd_release` — 터미널의 `--force` 는 점유·소유를 넘는 강제 반납, 그 밖은 (명의를 주면 소유 확인 뒤) 반납. 끝나지 않은 리뷰는 누가 불러도 막고, 등록된
+/// 세션은 `--force` 로도 자기 task 의 쉬는 폴더만 돌려준다.
 pub(crate) fn release(ctx: &Ctx, slot: &str, task: Option<&str>, force: bool) -> Result<Exit, PmError> {
     let quoted = py_repr_str(slot);
+    let by = caller(&ctx.home, ctx.env)?;
     if force {
-        let lease = match force_release(ctx, slot) {
+        let lease = match force_release(ctx, slot, by.as_ref()) {
             Ok(lease) => lease,
             Err(SlotOpError::Refused(refusal @ SlotRefusal::ReadonlySlotNotLeasable(_))) => return Ok(refuse_with(ctx, &refusal)),
             Err(SlotOpError::Refused(SlotRefusal::ReleaseRefused(_))) => return Ok(dirty_release(ctx, slot, true)),
@@ -391,7 +394,7 @@ pub(crate) fn release(ctx: &Ctx, slot: &str, task: Option<&str>, force: bool) ->
         }
         return Ok(Exit::Success);
     }
-    match release_slot(ctx, slot, task) {
+    match release_slot(ctx, slot, task, by.as_ref()) {
         Ok(_) => {}
         Err(SlotOpError::Refused(SlotRefusal::NoLease(_))) => return Ok(refuse(ctx, &format!("슬롯 {quoted} 에 대한 대여가 없다."))),
         Err(SlotOpError::Refused(refusal @ SlotRefusal::ReadonlySlotNotLeasable(_))) => return Ok(refuse_with(ctx, &refusal)),

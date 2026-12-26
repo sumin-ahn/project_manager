@@ -128,7 +128,7 @@ fn t0804_seed_only_round_output_stays_unknown() {
 fn pending_seed_round_leaves_prep_surface_output_bytes_unchanged() {
     let first = round(1, "code-reviewer", &review_text(&["F-001"]), false);
     let previous_header = first.text.lines().next().unwrap();
-    let body = render_ticket_growth_section_form("code-reviewer", "", Some((1, &first.text)), &[]).unwrap().text;
+    let body = render_ticket_growth_section_form("code-reviewer", "", Some((1, first.text.as_str())), &[]).unwrap().text;
     let pending = round(2, "code-reviewer", &format!("{previous_header}\n\n{body}"), true);
     assert_eq!(
         render_pm_review_disposition_template("", std::slice::from_ref(&first), None, None).unwrap(),
@@ -143,7 +143,7 @@ fn pm_verified_evidence_problem_ignores_a_pending_seed_round() {
     let developer = developer_text();
     let previous_header = first_text.lines().next().unwrap();
     let third_text =
-        format!("{previous_header}\n\n{}", render_ticket_growth_section_form("code-reviewer", "", Some((1, &first_text)), &[]).unwrap().text);
+        format!("{previous_header}\n\n{}", render_ticket_growth_section_form("code-reviewer", "", Some((1, first_text.as_str())), &[]).unwrap().text);
     let confirmation = format!(
         "```{PM_REVIEW_CONFIRMATION_BLOCK}\n{{\"version\":1,\"round\":2,\"confirmations\":[{{\"id\":\"F-001\",\"status\":\"resolved\",\"command\":\"echo hi\",\"observed\":\"hi\"}}]}}\n```\n"
     );
@@ -295,7 +295,7 @@ fn verify_template_output_reparses_through_the_confirmation_parser() {
 #[test]
 fn confirmation_round_seed_scope_comment_survives_pending_round_trip() {
     let previous = review_text(&["F-001"]);
-    let seed = render_round_form("code-reviewer", "", "2026-08-22", Some((1, &previous)), &[]).unwrap();
+    let seed = render_round_form("code-reviewer", "", "2026-08-22", Some((1, previous.as_str())), &[]).unwrap();
     let body = body_of(&seed.text);
     assert!(body.starts_with(&format!("<!-- {CONFIRM_ROUND_SCOPE_RULE} -->\n\n")));
     assert!(ticket_round_body_is_pending("code-reviewer", body).unwrap());
@@ -305,7 +305,7 @@ fn confirmation_round_seed_scope_comment_survives_pending_round_trip() {
 #[test]
 fn review_seed_with_an_old_scope_comment_is_pending() {
     let previous = review_text(&["F-001"]);
-    let seed = render_round_form("code-reviewer", "", "2026-08-22", Some((1, &previous)), &[]).unwrap();
+    let seed = render_round_form("code-reviewer", "", "2026-08-22", Some((1, previous.as_str())), &[]).unwrap();
     let body = body_of(&seed.text);
     let old_scope_rule = "이 라운드는 직전 must-fix의 해소 확인 전용이다 — 신규 탐색은 그 fix diff로 제한하고, 신규 발견은 `NEW`로만 분리해 보고한다.";
     let old_body = body.replace(CONFIRM_ROUND_SCOPE_RULE, old_scope_rule);

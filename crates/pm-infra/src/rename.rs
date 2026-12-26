@@ -167,7 +167,7 @@ impl Here {
                     }
                 }
             }
-            for waiting in records.leases.iter_mut().filter_map(|lease| lease.waiting.as_mut()) {
+            for waiting in records.leases.iter_mut().flat_map(|lease| &mut lease.waiting) {
                 if let Some(name) = moved_session(&waiting.name, old, new) {
                     waiting.name = name;
                 }
@@ -1240,6 +1240,9 @@ fn mark(records: &mut Records, task: &str, old: &str, new: &str) -> Result<Summa
     if records.named(task, new).is_some() {
         return Err(refused(format!("{place} 에 {new} 세션이 이미 있다")));
     }
+    if records.leases.iter().filter(|lease| task.is_empty() || lease.session == task).flat_map(|lease| &lease.waiting).any(|waiting| waiting.name == new) {
+        return Err(refused(format!("{new} 에 맡길 리뷰가 전체 시험을 기다린다. 맡긴 뒤에 바꾸거나 먼저 거둔다: `pm session end {new} --force`")));
+    }
     if let Some(row) = formerly(new).filter(|row| row.id != id) {
         return Err(refused(format!("{new} 은 {} 세션의 지난 이름이라 쓸 수 없다", row.name)));
     }
@@ -1247,7 +1250,7 @@ fn mark(records: &mut Records, task: &str, old: &str, new: &str) -> Result<Summa
     row.formerly = with_former(&row.formerly, old, new);
     row.name = new.to_string();
     for lease in records.leases.iter_mut().filter(|lease| task.is_empty() || lease.session == task) {
-        if let Some(waiting) = lease.waiting.as_mut().filter(|waiting| waiting.name == old) {
+        for waiting in lease.waiting.iter_mut().filter(|waiting| waiting.name == old) {
             waiting.name = new.to_string();
         }
     }

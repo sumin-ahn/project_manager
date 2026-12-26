@@ -689,6 +689,19 @@ fn review_command_difference(want: &JValue, got: JValue) -> JValue {
     JValue::Obj(pairs)
 }
 
+/// 알려진 차이(T-1200): 겹친 지적 번호의 거절은 비어 있는 다음 번호를 알린다. 겹친 번호가 같으면 같은 것으로 본다.
+fn taken_id_difference(got: JValue) -> JValue {
+    match got {
+        JValue::Str(text) => JValue::Str(match text.split_once(" 는 다른 리뷰가 먼저 썼다. ").filter(|(_, rest)| rest.ends_with(" 부터 다시 매기고 같은 라운드로 낸다")) {
+            Some((taken, _)) => format!("finding ID 재선언: {taken} — 티켓에 이미 있는 ID 라 이 라운드를 돌려받지 않았습니다(다음 라운드에서 새 ID 로 다시 내십시오)"),
+            None => text,
+        }),
+        JValue::Arr(items) => JValue::Arr(items.into_iter().map(taken_id_difference).collect()),
+        JValue::Obj(pairs) => JValue::Obj(pairs.into_iter().map(|(key, item)| (key, taken_id_difference(item))).collect()),
+        other => other,
+    }
+}
+
 /// `bundle` 줄을 모두 대조해 (줄 수, 불일치 글) 을 돌려준다.
 fn check(bundle: &str) -> (usize, Vec<String>) {
     let table = if bundle == "state" { text_table() } else { Vec::new() };
@@ -704,7 +717,7 @@ fn check(bundle: &str) -> (usize, Vec<String>) {
         let input = unhex(parts[2]);
         let args = loads(&input).expect("입력 JSON");
         let want = expand(loads(&unhex(parts[3])).expect("결과 JSON"), &table);
-        let got = rust_result(bundle, parts[1], list(&args)).map(|got| review_command_difference(&want, finish_items_difference(parts[1], design_evidence_difference(&want, got))));
+        let got = rust_result(bundle, parts[1], list(&args)).map(|got| review_command_difference(&want, finish_items_difference(parts[1], design_evidence_difference(&want, taken_id_difference(got)))));
         let want = compact(&want);
         match got {
             Some(got) if compact(&got) == want => {}

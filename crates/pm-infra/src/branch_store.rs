@@ -1093,7 +1093,7 @@ mod tests {
             bound: false,
             verify: None,
             editing: Vec::new(),
-            waiting: None,
+            waiting: Vec::new(),
             extra: Vec::new(),
         };
         let mut shared = SharedLookups::default();

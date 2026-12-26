@@ -14,6 +14,7 @@ mod logadr_support;
 mod release_lab;
 mod session_support;
 mod slot_home;
+mod slot_return;
 
 // 시험 파일.
 mod add_harness_process;
@@ -118,6 +119,7 @@ mod session_modules;
 mod session_other_pm;
 mod session_review;
 mod session_reviewer;
+mod session_second_reviewer;
 mod session_state;
 mod session_submit_pm;
 mod session_tests;

@@ -331,17 +331,17 @@ impl std::fmt::Display for RoundFormError {
     }
 }
 
-/// `render_round_form(role, ticket_text, today, previous_round, rounds)` — 라운드 파일 빈 양식(머리 줄 + 빈 줄 +
+/// `render_round_form(role, ticket_text, today, previous, rounds)` — 라운드 파일 빈 양식(머리 줄 + 빈 줄 +
 /// 역할 본문). 본문의 계약 거부(리뷰·위임 오류)는 `RoundsError` 로 옮긴다(Python `_render_round_form_body`).
-pub fn render_round_form(
+pub fn render_round_form<'a>(
     role: &str,
     ticket_text: &str,
     today: &str,
-    previous_round: Option<(u64, &str)>,
+    previous: impl IntoIterator<Item = (u64, &'a str)>,
     rounds: &[Round],
 ) -> Result<RoundForm, RoundFormError> {
     let header = render_round_header(role, today).map_err(RoundFormError::Rounds)?;
-    let body = render_ticket_growth_section_form(role, ticket_text, previous_round, rounds).map_err(|error| match error {
+    let body = render_ticket_growth_section_form(role, ticket_text, previous, rounds).map_err(|error| match error {
         ContractError::Engine(error) => RoundFormError::Engine(error),
         other => RoundFormError::Rounds(RoundsError(other.message().to_string())),
     })?;
@@ -500,23 +500,26 @@ fn developer_form(
     Ok(RoundForm { text: render_developer_round_form_body(&finish_items(ticket_text, rounds), &verify_rows), warnings })
 }
 
-fn review_form(
+fn review_form<'a>(
     role: &str,
     ticket_text: &str,
-    previous_round: Option<(u64, &str)>,
+    previous: impl IntoIterator<Item = (u64, &'a str)>,
     rounds: &[Round],
 ) -> Result<RoundForm, ContractError> {
     let mut warnings: Vec<String> = Vec::new();
     let placeholder_id = finding_placeholder_id(role)?;
-    let mut confirmation_ids = vec![placeholder_id.clone()];
-    if let Some((previous_ordinal, previous_text)) = previous_round {
+    let mut prefilled_ids: Option<Vec<String>> = None;
+    for (previous_ordinal, previous_text) in previous {
         if !refused_marker_present(previous_text) {
             let prefilled = round_ids(role, previous_ordinal, previous_text).and_then(|ids| {
                 let rejected = rejected_finding_ids(ticket_text, role, previous_ordinal)?;
                 Ok(ids.into_iter().filter(|id| !rejected.contains(id)).collect::<Vec<_>>())
             });
             match prefilled {
-                Ok(ids) => confirmation_ids = ids,
+                Ok(ids) => {
+                    let found = prefilled_ids.get_or_insert_default();
+                    ids.into_iter().for_each(|id| if !found.contains(&id) { found.push(id) });
+                }
                 Err(error) if error.json_too_deep => return Err(error.into()),
                 Err(error) => warnings.push(format!(
                     "경고: 직전 {role} 라운드의 finding ID prefill을 해소할 수 없어 {placeholder_id} 자리표시 빈 양식으로 낮춰 만듭니다: ordinal={previous_ordinal} · {}",
@@ -525,6 +528,7 @@ fn review_form(
             }
         }
     }
+    let confirmation_ids = prefilled_ids.unwrap_or_else(|| vec![placeholder_id]);
     let next_finding_id = next_review_finding_id(ticket_text, role, rounds)?;
     // 설계를 보는 리뷰는 구현의 완료 조건에 답하지 않는다.
     let submitted: Vec<Round> = rounds.iter().filter(|round| !submit_records(&round.text).is_empty()).cloned().collect();
@@ -533,14 +537,14 @@ fn review_form(
     Ok(RoundForm { text, warnings })
 }
 
-/// `render_ticket_growth_section_form(role, ticket_text, previous_round, rounds)` — 라운드 예약이 넣을 역할별
+/// `render_ticket_growth_section_form(role, ticket_text, previous, rounds)` — 라운드 예약이 넣을 역할별
 /// 본문 빈 양식. developer 는 판정을 세우지 못한 두 상태(PM 미판정·선행 결정 필요)는 리뷰 오류,
-/// 그 밖의 수락 지적 판독 실패는 경고 뒤 verify 블록 없는 빈 양식이다. 리뷰 역할은 직전 라운드 ID 를 미리 채우고 해소하지
+/// 그 밖의 수락 지적 판독 실패는 경고 뒤 verify 블록 없는 빈 양식이다. 리뷰 역할은 `previous` 의 라운드들의 ID 를 미리 채우고 해소하지
 /// 못하면 경고 뒤 자리표시 빈 양식이다. 블록 JSON 깊이 초과는 엔진 오류다.
-pub fn render_ticket_growth_section_form(
+pub fn render_ticket_growth_section_form<'a>(
     role: &str,
     ticket_text: &str,
-    previous_round: Option<(u64, &str)>,
+    previous: impl IntoIterator<Item = (u64, &'a str)>,
     rounds: &[Round],
 ) -> Result<RoundForm, ContractError> {
     if role == REVIEW_SUBJECT_ROLE {
@@ -552,7 +556,7 @@ pub fn render_ticket_growth_section_form(
     if !REVIEW_ROLES.contains(&role) {
         return Err(DelegateError::new(format!("역할별 라운드 빈 양식 미지원: {role}")).into());
     }
-    review_form(role, ticket_text, previous_round, rounds)
+    review_form(role, ticket_text, previous, rounds)
 }
 
 #[cfg(test)]
@@ -643,7 +647,7 @@ mod tests {
         let previous = format!(
             "## 추가 리뷰 (additional-reviewer · 2026-08-17)\n\n{refused_line}\n\n판정: 반려\n\n```pm-review-v1\n{{\"version\":3,\"findings\":[],\"confirmations\":[{{\"id\":\"X-001\",\"status\":\"resolved\",\"evidence\":\"e\"}}]}}\n```\n"
         );
-        let form = render_ticket_growth_section_form("additional-reviewer", "", Some((1, &previous)), &[]).unwrap();
+        let form = render_ticket_growth_section_form("additional-reviewer", "", Some((1, previous.as_str())), &[]).unwrap();
         assert_eq!(confirmation_ids(&form.text), ["X-NNN"]);
         assert!(form.warnings.is_empty());
     }

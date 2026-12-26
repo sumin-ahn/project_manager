@@ -999,12 +999,17 @@ impl SessionLab {
 
     /// 리뷰를 맡기고, 뜬 세션이 등록한다. 그 세션의 번호다.
     pub fn assigned_review(&self, target: &str) -> String {
-        self.shell(self.pm_session, &format!("pm session assign code-reviewer {target} '전체를 본다'")).ok();
+        self.assigned_review_to("code-reviewer", target, "")
+    }
+
+    /// 이 이름의 Reviewer 에게 맡긴다. `options` 는 명령의 끝에 붙인다.
+    pub fn assigned_review_to(&self, name: &str, target: &str, options: &str) -> String {
+        self.shell(self.pm_session, &format!("pm session assign {name} {target} '전체를 본다'{options}")).ok();
         // 모듈의 시험만 돌린 제출이면 전체 시험이 먼저다.
-        if self.records().leases.iter().any(|lease| lease.waiting.is_some()) {
+        if self.records().leases.iter().any(|lease| !lease.waiting.is_empty()) {
             self.watch_tests().ok();
         }
-        let session = self.row("code-reviewer").session;
+        let session = self.row(name).session;
         if session.is_empty() {
             let launched = self.launched();
             self.join(&launched);

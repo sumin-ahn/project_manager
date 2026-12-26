@@ -50,7 +50,7 @@ fn a_working_session_carries_on_under_the_new_names() {
     lab.shell(&developer, "pm session submit").ok();
     let reviewer = {
         lab.shell(PM_SESSION, &format!("pm session assign code-reviewer {CLUSTER} '전체를 본다'")).ok();
-        if lab.records().leases.iter().any(|lease| lease.waiting.is_some()) {
+        if lab.records().leases.iter().any(|lease| !lease.waiting.is_empty()) {
             lab.watch_tests().ok();
         }
         let session = lab.launches().last().unwrap().session.clone();

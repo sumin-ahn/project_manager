@@ -10,13 +10,13 @@ use crate::branch_checkout::apply_slot_folders;
 use crate::branch_store::{delete_branch_by_rule, record_preserved_branch, BranchDeletion};
 use crate::clock::now_utc;
 use crate::ctx::Ctx;
-use crate::fs::{force_rmtree, is_absent, FsError};
+use crate::fs::{force_rmtree, is_absent, lock_is_held, FsError};
 use crate::git::{
     env_git_timeout, limited_by, GitError, GIT_TIMEOUT_VAR, SUBMODULE_GIT_TIMEOUT_DEFAULT, SUBMODULE_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT,
 };
 use crate::install_files::ensure_pool_dir_ignored;
-use crate::paths::{bare_repo_path, display, is_pool_worktree_slot, slot_path, work_dir, SlotValueError};
-use crate::pool_store::{list_leases, read_leases, with_lease_lock, write_leases, ReadonlySlotMutation, ReadonlySlotNotLeasable};
+use crate::paths::{bare_repo_path, display, is_pool_worktree_slot, slot_lock_file, slot_path, work_dir, SlotValueError};
+use crate::pool_store::{list_leases, read_leases, read_records, with_lease_lock, write_leases, ReadonlySlotMutation, ReadonlySlotNotLeasable, Records};
 use crate::repo_coordinates::{slot_without_git_detail, SLOT_GIT_MARKER};
 use crate::slot_snapshot::snapshot_slot_git;
 use crate::sparse_checkout::{checkout_folders, index_gitlink_tags, require_clean_for_folders, require_sparse_git, require_tree_folders};
@@ -26,12 +26,13 @@ use crate::worktree_git::{
 };
 use pm_core::exit::{EngineError, PmError};
 use pm_core::identity_args::InvalidTaskName;
+use pm_core::session_rules::SessionRole;
 use pm_core::slot_git_rules::{apply_git_snapshot, normalize_folders, SKIP_WORKTREE_TAG};
 use pm_core::verify_rules::{render, VerifyNotationError, VerifyValue};
 use pm_core::worktree_records::{
     existing_slot_numbers, frozen_fallback_label, slot_for, slot_number_key, BareRepoMissing, CheckoutFailed, Lease, NeedsCreate,
-    NotTaskOwner, ReconcileResult, RefreshRefused, ReleaseRefused, RemoveRefused, SlotFoldersRefused, SlotResolutionError,
-    SubmoduleNotInSlot, SwitchRefused, TaskArchived, TaskBranchRefused, TaskEndRefused, TaskReopenRefused, BRANCH_PRESERVED,
+    NotTaskOwner, ReconcileResult, RefreshRefused, ReleaseRefused, RemoveRefused, SessionRow, SlotFoldersRefused, SlotResolutionError,
+    SubmoduleNotInSlot, SwitchRefused, TaskArchived, TaskBranchRefused, TaskEndRefused, TaskReopenRefused, Work, BRANCH_PRESERVED,
     LEASE_ROLE_READONLY, LEASE_ROLE_WORK, UNRECORDED_PRESERVED_REASONS,
 };
 use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list, py_strip};
@@ -427,7 +428,7 @@ pub(crate) fn mark_released(lease: &mut Lease) {
     lease.git = None;
     lease.bound = false;
     lease.editing.clear();
-    lease.waiting = None;
+    lease.waiting.clear();
 }
 
 /// 슬롯 폴더가 있으면 커밋 안 한 변경이 있는가(`.git` 없는 폴더는 E1).
@@ -486,10 +487,81 @@ pub(crate) fn no_lease(slot: &str) -> SlotOpError {
     SlotRefusal::NoLease(format!("no lease for slot {}", py_repr_str(slot))).into()
 }
 
-/// `release(home, slot, owner_task=)` — readonly 거절, (명의를 주면) 명의 확인, 커밋 안 한 변경 거절 뒤 idle 로 반납한다.
-pub fn release(ctx: &Ctx, slot: &str, owner_task: Option<&str>) -> Result<Lease, SlotOpError> {
+/// 이 폴더에서 끝나지 않은 리뷰(대상, 맡은 이름). 열린 것과 전체 시험을 기다리는 것을 함께 본다.
+pub fn open_reviews<'r>(records: &'r Records, lease: &'r Lease) -> Vec<(&'r str, &'r str)> {
+    let reviewer = SessionRole::CodeReviewer.as_str();
+    let open = works_on(records, lease).filter(|(_, work)| work.role == reviewer).map(|(row, work)| (work.target(), row.name.as_str()));
+    let mut found: Vec<(&str, &str)> = open.chain(lease.waiting.iter().map(|waiting| (waiting.cluster.as_str(), waiting.name.as_str()))).collect();
+    found.dedup();
+    found
+}
+
+/// 끝나지 않은 리뷰들의 글과 거두는 명령. `task` 가 맡긴 것이다.
+pub(crate) fn reviews_text(reviews: &[(&str, &str)], task: &str) -> String {
+    let open: Vec<String> = reviews.iter().map(|(target, reviewer)| format!("{target} ({reviewer})")).collect();
+    let mut commands: Vec<String> = Vec::new();
+    for (_, reviewer) in reviews {
+        let command = format!("`pm session end {reviewer} --task {task} --force`");
+        if !commands.contains(&command) {
+            commands.push(command);
+        }
+    }
+    format!("{}. 기다리거나 먼저 거둔다: {}", open.join(", "), commands.join(", "))
+}
+
+fn works_on<'r>(records: &'r Records, lease: &'r Lease) -> impl Iterator<Item = (&'r SessionRow, &'r Work)> {
+    records.sessions.iter().flat_map(|row| row.work.iter().map(move |work| (row, work))).filter(|(_, work)| work.slot.as_ref() == Some(&lease.slot))
+}
+
+/// 이 폴더를 쓰는 중인 까닭. `own` 이 표시한 파일은 세지 않는다.
+pub fn slot_in_use(records: &Records, lease: &Lease, own: Option<u64>, lock_held: bool) -> Option<String> {
+    if let Some((row, work)) = works_on(records, lease).next() {
+        return Some(format!("{} 가 맡은 {} 의 일이 열려 있다", row.name, work.target()));
+    }
+    if let Some(waiting) = lease.waiting.first() {
+        return Some(format!("{} 의 리뷰가 전체 시험을 기다린다", waiting.cluster));
+    }
+    let editing: Vec<&str> = lease.editing.iter().filter(|(_, id)| Some(*id) != own).map(|(path, _)| path.as_str()).collect();
+    if !editing.is_empty() {
+        return Some(format!("고치는 중인 파일이 있다 ({})", editing.join(", ")));
+    }
+    lock_held.then(|| "제출이나 시험, 종결이 쓰는 중이다".to_string())
+}
+
+/// 끝나지 않은 리뷰가 있어 돌려주거나 지울 수 없는 까닭. 돌려주면 다음에 빌린 task 의 PM 이 그 결과를 받는다.
+fn review_refusal(records: &Records, lease: &Lease) -> Option<SlotOpError> {
+    let reviews = open_reviews(records, lease);
+    (!reviews.is_empty()).then(|| kept(format!("{} 에 task {} 이 맡긴 리뷰가 끝나지 않았다: {}", lease.slot, lease.session, reviews_text(&reviews, &lease.session))))
+}
+
+/// `by` 가 부른 반납을 받을 수 없는 까닭. 등록된 세션이면 자기 task 의 쉬는 폴더만 돌려준다. None 은 사용자의 터미널과 관리자 앱이다.
+fn return_refusal(ctx: &Ctx, records: &Records, lease: &Lease, by: Option<&SessionRow>) -> Result<Option<SlotOpError>, SlotOpError> {
+    let slot = &lease.slot;
+    if let Some(row) = by.filter(|row| !lease.session.is_empty() && lease.session != row.task) {
+        return Ok(Some(kept(format!(
+            "{slot} 은 task {} 이 빌린 폴더다. 이 세션은 {} 이다. 그 task 의 PM 이 돌려주거나, 사용자가 터미널에서 `pm config release {slot}` 을 부른다",
+            lease.session,
+            if row.task.is_empty() { row.name.clone() } else { format!("task {} 의 {}", row.task, row.name) }
+        ))));
+    }
+    if let Some(refusal) = review_refusal(records, lease) {
+        return Ok(Some(refusal));
+    }
+    let Some(row) = by else { return Ok(None) };
+    let Some(reason) = slot_in_use(records, lease, Some(row.id), lock_is_held(&slot_lock_file(&ctx.home, slot))?) else { return Ok(None) };
+    let then = works_on(records, lease).next().map_or("끝난 뒤에 다시 부른다".to_string(), |(row, _)| format!("끝나기를 기다리거나 먼저 거둔다: `pm session end {} --force`", row.name));
+    Ok(Some(kept(format!("{slot} 을 쓰는 중이다. {reason}. {then}"))))
+}
+
+fn kept(text: String) -> SlotOpError {
+    SlotOpError::Pm(PmError::Reject(format!("멈춤: {text}")))
+}
+
+/// `release(home, slot, owner_task=)` — readonly 거절, 부른 세션과 리뷰의 확인, (명의를 주면) 명의 확인, 커밋 안 한 변경 거절 뒤 idle 로 반납한다.
+pub fn release(ctx: &Ctx, slot: &str, owner_task: Option<&str>, by: Option<&SessionRow>) -> Result<Lease, SlotOpError> {
     locked(ctx, || {
-        let mut leases = read_rows(ctx)?;
+        let records = read_records(&ctx.home)?;
+        let mut leases = records.leases.clone();
         let Some(index) = leases.iter().position(|lease| lease.slot == slot) else { return Err(no_lease(slot)) };
         let target = &leases[index];
         if target.role == LEASE_ROLE_READONLY {
@@ -503,6 +575,9 @@ pub fn release(ctx: &Ctx, slot: &str, owner_task: Option<&str>) -> Result<Lease,
             })
             .into());
         }
+        if let Some(refusal) = return_refusal(ctx, &records, target, by)? {
+            return Err(refusal);
+        }
         if slot_dirty(ctx, slot)? {
             return Err(SlotRefusal::ReleaseRefused(ReleaseRefused { slot: slot.to_string() }).into());
         }
@@ -513,13 +588,18 @@ pub fn release(ctx: &Ctx, slot: &str, owner_task: Option<&str>) -> Result<Lease,
     })
 }
 
-/// `force_release(home, slot)` — 명의를 보지 않고 idle 로. 행이 없으면 None. readonly 와 커밋 안 한 변경은 거절한다.
-pub fn force_release(ctx: &Ctx, slot: &str) -> Result<Option<Lease>, SlotOpError> {
+/// `force_release(home, slot)` — 터미널에서는 명의를 보지 않고 idle 로. 행이 없으면 None. readonly 와 커밋 안 한 변경, `release` 가 보는 부른 세션과 리뷰의
+/// 거절은 그대로다.
+pub fn force_release(ctx: &Ctx, slot: &str, by: Option<&SessionRow>) -> Result<Option<Lease>, SlotOpError> {
     locked(ctx, || {
-        let mut leases = read_rows(ctx)?;
+        let records = read_records(&ctx.home)?;
+        let mut leases = records.leases.clone();
         let Some(index) = leases.iter().position(|lease| lease.slot == slot) else { return Ok(None) };
         if leases[index].role == LEASE_ROLE_READONLY {
             return Err(SlotRefusal::ReadonlySlotNotLeasable(ReadonlySlotNotLeasable::new(slot, "force-release")).into());
+        }
+        if let Some(refusal) = return_refusal(ctx, &records, &leases[index], by)? {
+            return Err(refusal);
         }
         if slot_dirty(ctx, slot)? {
             return Err(SlotRefusal::ReleaseRefused(ReleaseRefused { slot: slot.to_string() }).into());
@@ -555,10 +635,14 @@ fn unleased_repo(ctx: &Ctx, slot: &str) -> Result<Option<String>, SlotOpError> {
 }
 
 /// `remove_slot(home, slot, force=, acked_branches=)` — 대여 확인, 등록 확인, 커밋 안 한 변경 확인 뒤 `worktree remove --force`,
-/// `worktree prune`, 브랜치 판정(보존이면 보존 기록), 행 지우기. 행도 git 의 작업 폴더도 없으면 None. `worktree prune` 실패는 엔진 오류(설계 D11).
+/// `worktree prune`, 브랜치 판정(보존이면 보존 기록), 행 지우기. 끝나지 않은 리뷰가 있으면 `force` 로도 지우지 않는다. 행도 git 의 작업 폴더도 없으면 None. `worktree prune` 실패는 엔진 오류(설계 D11).
 pub fn remove_slot(ctx: &Ctx, slot: &str, force: bool, acked_branches: &BTreeSet<String>) -> Result<Option<RemoveResult>, SlotOpError> {
     locked(ctx, || {
-        let mut leases = read_rows(ctx)?;
+        let records = read_records(&ctx.home)?;
+        let mut leases = records.leases.clone();
+        if let Some(refusal) = records.lease(slot).and_then(|lease| review_refusal(&records, lease)) {
+            return Err(refusal);
+        }
         let leased = leases.iter().find(|lease| lease.slot == slot).map(|lease| (lease.repo.clone(), lease.state.clone()));
         // 대여 행을 잃은 작업 폴더도 git 의 목록에 있으면 같은 확인으로 지운다.
         let Some((repo, state)) = leased.map_or_else(|| Ok::<_, SlotOpError>(unleased_repo(ctx, slot)?.map(|repo| (repo, STATE_IDLE.to_string()))), |found| Ok(Some(found)))? else { return Ok(None) };
@@ -711,7 +795,7 @@ pub fn create_slot(ctx: &Ctx, request: &CreateSlot) -> Result<Lease, SlotOpError
             bound: false,
             verify: None,
             editing: Vec::new(),
-            waiting: None,
+            waiting: Vec::new(),
             extra: Vec::new(),
         };
         let mut progress = CreateProgress { provisional_recorded: folders.is_none(), worktree_created: false };
@@ -1226,7 +1310,7 @@ pub(crate) mod fake {
             bound: false,
             verify: None,
             editing: Vec::new(),
-            waiting: None,
+            waiting: Vec::new(),
             extra: Vec::new(),
         }
     }
@@ -1396,7 +1480,7 @@ mod tests {
         home.make_slot("work/R_1");
         home.seed(&[leased_with_git("work/R_1", "t1")]);
         let git = FakeGit::new();
-        let released = release(&home.ctx(&git), "work/R_1", None).unwrap();
+        let released = release(&home.ctx(&git), "work/R_1", None, None).unwrap();
         assert_eq!((released.state.as_str(), released.session.as_str(), released.git.is_none(), released.bound), ("idle", "", true, false));
         assert_eq!(home.lease("work/R_1").unwrap(), released);
         assert_eq!(git.argvs(), [vec!["status", "--porcelain"]]);
@@ -1409,7 +1493,7 @@ mod tests {
         home.seed(&[lease("work/R_1", "R", "t1", "leased")]);
         let git = FakeGit::new();
         git.dirty.set(true);
-        let error = refusal(release(&home.ctx(&git), "work/R_1", None).unwrap_err());
+        let error = refusal(release(&home.ctx(&git), "work/R_1", None, None).unwrap_err());
         assert_eq!(error.to_string(), "refusing to release slot 'work/R_1' — uncommitted changes");
         assert!(!git.did(&["stash"]));
         assert_eq!(home.lease("work/R_1").unwrap().state, "leased");
@@ -1422,12 +1506,12 @@ mod tests {
         home.seed(&[lease("work/R_1", "R", "t2", "leased")]);
         let git = FakeGit::new();
         git.dirty.set(true);
-        let error = refusal(release(&home.ctx(&git), "work/R_1", Some("t1")).unwrap_err());
+        let error = refusal(release(&home.ctx(&git), "work/R_1", Some("t1"), None).unwrap_err());
         assert_eq!(error.to_string(), "슬롯 'work/R_1' 은 task 't1' 소유가 아님 — session 't2' 이(가) 보유 중");
         assert!(git.calls.borrow().is_empty(), "명의 확인이 dirty 확인보다 먼저다");
-        assert_eq!(release(&home.ctx(&git), "work/R_1", Some("t2")).unwrap_err().refusal().unwrap().type_name(), "ReleaseRefused");
+        assert_eq!(release(&home.ctx(&git), "work/R_1", Some("t2"), None).unwrap_err().refusal().unwrap().type_name(), "ReleaseRefused");
         git.dirty.set(false);
-        assert_eq!(release(&home.ctx(&git), "work/R_1", Some("t2")).unwrap().state, "idle");
+        assert_eq!(release(&home.ctx(&git), "work/R_1", Some("t2"), None).unwrap().state, "idle");
     }
 
     #[test]
@@ -1436,7 +1520,7 @@ mod tests {
         home.make_slot("work/R_1");
         home.seed(&[lease("work/R_1", "R", "someone", "leased")]);
         let git = FakeGit::new();
-        assert_eq!(release(&home.ctx(&git), "work/R_1", None).unwrap().state, "idle");
+        assert_eq!(release(&home.ctx(&git), "work/R_1", None, None).unwrap().state, "idle");
     }
 
     #[test]
@@ -1444,12 +1528,12 @@ mod tests {
         let home = PoolHome::new();
         home.seed(&[Lease { role: LEASE_ROLE_READONLY.into(), ..lease("work/R_1", "R", "", "leased") }]);
         let git = FakeGit::new();
-        let error = refusal(release(&home.ctx(&git), "work/R_9", None).unwrap_err());
+        let error = refusal(release(&home.ctx(&git), "work/R_9", None, None).unwrap_err());
         assert_eq!((error.type_name(), error.to_string().as_str()), ("키 없음", "\"no lease for slot 'work/R_9'\""));
-        assert_eq!(refusal(release(&home.ctx(&git), "work/R_1", None).unwrap_err()).type_name(), "ReadonlySlotNotLeasable");
-        let forced = refusal(force_release(&home.ctx(&git), "work/R_1").unwrap_err());
+        assert_eq!(refusal(release(&home.ctx(&git), "work/R_1", None, None).unwrap_err()).type_name(), "ReadonlySlotNotLeasable");
+        let forced = refusal(force_release(&home.ctx(&git), "work/R_1", None).unwrap_err());
         assert!(forced.to_string().contains("`force-release`(대여/반납)"), "{forced}");
-        assert_eq!(force_release(&home.ctx(&git), "work/R_9").unwrap(), None);
+        assert_eq!(force_release(&home.ctx(&git), "work/R_9", None).unwrap(), None);
     }
 
     #[test]
@@ -1459,9 +1543,9 @@ mod tests {
         home.seed(&[leased_with_git("work/R_1", "other")]);
         let git = FakeGit::new();
         git.dirty.set(true);
-        assert_eq!(refusal(force_release(&home.ctx(&git), "work/R_1").unwrap_err()).type_name(), "ReleaseRefused");
+        assert_eq!(refusal(force_release(&home.ctx(&git), "work/R_1", None).unwrap_err()).type_name(), "ReleaseRefused");
         git.dirty.set(false);
-        let released = force_release(&home.ctx(&git), "work/R_1").unwrap().unwrap();
+        let released = force_release(&home.ctx(&git), "work/R_1", None).unwrap().unwrap();
         assert_eq!((released.state.as_str(), released.session.as_str(), released.git.is_none(), released.bound), ("idle", "", true, false));
         assert_eq!(home.lease("work/R_1").unwrap(), released);
     }
@@ -1472,7 +1556,7 @@ mod tests {
         let home = PoolHome::new();
         home.seed(&[lease("work/R_1", "R", "t1", "leased")]);
         let git = FakeGit::new();
-        assert_eq!(release(&home.ctx(&git), "work/R_1", None).unwrap().state, "idle");
+        assert_eq!(release(&home.ctx(&git), "work/R_1", None, None).unwrap().state, "idle");
         assert!(git.calls.borrow().is_empty());
     }
 
@@ -2155,7 +2239,7 @@ mod tests {
         let leased = alloc(&home.ctx(&git), "proj", "proj_1", None).unwrap();
         assert_eq!((leased.state.as_str(), leased.session.as_str()), ("leased", "proj_1"));
         assert_eq!(home.lease("work/proj_1").unwrap(), leased);
-        let released = release(&home.ctx(&git), "work/proj_1", None).unwrap();
+        let released = release(&home.ctx(&git), "work/proj_1", None, None).unwrap();
         assert_eq!((released.state.as_str(), released.session.as_str(), released.git.is_none()), ("idle", "", true));
         assert_eq!(home.lease("work/proj_1").unwrap(), released);
         assert!(crate::paths::leases_lock(&home.home).is_file());

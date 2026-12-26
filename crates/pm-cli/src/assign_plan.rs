@@ -13,9 +13,9 @@ use pm_core::doc_pages::path_matches_covers;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::module_rules::{holders, only_module, overlaps, DocProblem, ModuleDoc};
 use pm_core::regression_rules::Verdict;
-use pm_core::review_state::PM_DIRECT_TIER;
+use pm_core::review_state::{reviews_to_confirm, PM_DIRECT_TIER};
 use pm_core::round_form::{render_round_form, RoundFormError};
-use pm_core::round_rules::{previous_round_of_role, Round};
+use pm_core::round_rules::Round;
 use pm_core::session_rules::{message_text_problem, name_for_tickets, parse_session_name, submit_records, SessionName, SessionRole};
 use pm_core::verify_rules::set_commands;
 use pm_core::worktree_records::{Lease, SessionRow, Waiting, Work};
@@ -44,7 +44,7 @@ use pm_infra::stores::local_config;
 use pm_infra::submitted_commits::{cluster_submitted, loose_commits, LooseCommit};
 use pm_infra::ticket_store::{all_clusters_strict, load_cluster, load_error, load_ticket};
 use pm_infra::verification::resolve;
-use pm_infra::worktree_pool::{slot_worktree, SlotOpError};
+use pm_infra::worktree_pool::{slot_in_use, slot_worktree, SlotOpError};
 use pm_pycompat::pyyaml::Value;
 use std::path::Path;
 
@@ -106,6 +106,10 @@ impl Kind {
             Kind::Qa => SessionRole::Qa,
             Kind::Research => SessionRole::Researcher,
         }
+    }
+
+    fn reviews(self) -> bool {
+        self.role() == SessionRole::CodeReviewer
     }
 
     /// 초안을 올리고, 잡고, 작업 폴더를 고르는 일인가.
@@ -223,9 +227,9 @@ pub(crate) fn plan_assign(ctx: &Ctx, pm: &SessionRow, request: &Request, waited:
     if request.fork && !handovers.is_empty() {
         problems.push("하던 일을 넘기는 것과 `--fork` 는 함께 하지 않는다. `--fork` 없이 맡긴다".into());
     }
-    problems.extend(open_work_problems(&records, task, kind, &tickets, &cluster, &handovers));
+    problems.extend(open_work_problems(&records, task, kind, &chosen.full, &tickets, &cluster, &handovers));
     if kind != Kind::Research && waited.is_none() {
-        problems.extend(waiting_problem(&records, task, &cluster));
+        problems.extend(waiting_problem(&records, task, &cluster, kind.reviews().then_some(&chosen.full)));
     }
     let (slot, switch) = match kind {
         Kind::Research => (None, None),
@@ -273,8 +277,10 @@ pub(crate) fn plan_assign(ctx: &Ctx, pm: &SessionRow, request: &Request, waited:
     let fork = if request.fork { plan_fork(ctx, request, &records, task, &name, &chosen, &mut problems)? } else { None };
     let values = if request.fork { fork.as_ref().map(|row| fork_values(ctx, row, &mut problems)).transpose()? } else { plan_launch(ctx, request.harness.as_deref(), request.model.as_deref(), &chosen, &mut problems)? };
     let mut planned = Vec::new();
+    // 다른 세션이 쓰는 중인 라운드.
+    let taken: Vec<&str> = records.sessions.iter().filter(|row| row.name != chosen.full).flat_map(|row| &row.work).filter_map(|work| work.round.as_deref()).collect();
     for ticket in &tickets {
-        let round = match plan_round(ctx, kind.role().as_str(), ticket, solves)? {
+        let round = match plan_round(ctx, kind.role().as_str(), &chosen.full, ticket, solves, &taken)? {
             Ok(round) => round,
             Err(problem) => {
                 problems.push(problem);
@@ -672,12 +678,16 @@ pub(crate) fn ack_problem(records: &Records, slot: Option<&str>, repo: &str) -> 
     (lease.repo != repo).then(|| format!("`--user-ack` 의 값 {repo} 가 시험할 저장소 {} 와 다르다. 사용자가 허락한 저장소의 이름을 그대로 적는다", lease.repo))
 }
 
-/// 겹치는 열린 일. 같은 티켓의 일과, 이 묶음의 구현을 보는 리뷰. 조사는 다른 일과 겹치지 않는다. 넘겨받을 일도 겹치는 것이 아니다.
-fn open_work_problems(records: &Records, task: &str, kind: Kind, tickets: &[TicketFacts], cluster: &str, handovers: &[Handover]) -> Vec<String> {
+/// 겹치는 열린 일. 같은 티켓의 일과, 이 묶음의 구현을 보는 리뷰. 조사는 다른 일과 겹치지 않는다. 넘겨받을 일과, 이름이 다른 두 Reviewer 의 리뷰도 겹치는
+/// 것이 아니다.
+fn open_work_problems(records: &Records, task: &str, kind: Kind, name: &str, tickets: &[TicketFacts], cluster: &str, handovers: &[Handover]) -> Vec<String> {
     let researcher = SessionRole::Researcher.as_str();
     let mut problems = Vec::new();
     for (row, work) in open_work(records, task).filter(|(_, work)| (work.role == researcher) == (kind == Kind::Research)) {
         if handovers.iter().any(|handover| handover.from.id == row.id && work.ticket.as_ref() == Some(&handover.ticket)) {
+            continue;
+        }
+        if kind.reviews() && work.role == SessionRole::CodeReviewer.as_str() && row.name != name {
             continue;
         }
         let same = work.ticket.as_deref().is_some_and(|id| tickets.iter().any(|ticket| ticket.id == id));
@@ -693,9 +703,10 @@ fn open_work_problems(records: &Records, task: &str, kind: Kind, tickets: &[Tick
     problems
 }
 
-/// 이 묶음의 리뷰가 전체 시험을 기다리면 그 까닭과 거두는 명령.
-pub(crate) fn waiting_problem(records: &Records, task: &str, cluster: &str) -> Option<String> {
-    let waiting = records.leases.iter().filter(|lease| lease.session == task).filter_map(|lease| lease.waiting.as_ref()).find(|waiting| waiting.cluster == cluster)?;
+/// 이 묶음의 리뷰가 전체 시험을 기다리면 그 까닭과 거두는 명령. `reviewer` 를 주면 그 이름의 것만 본다.
+fn waiting_problem(records: &Records, task: &str, cluster: &str, reviewer: Option<&String>) -> Option<String> {
+    let mut waiting = records.leases.iter().filter(|lease| lease.session == task).flat_map(|lease| &lease.waiting);
+    let waiting = waiting.find(|waiting| waiting.cluster == cluster && reviewer.is_none_or(|name| waiting.name == *name))?;
     Some(format!("{cluster} 의 리뷰를 맡겨 전체 시험이 도는 중이다. 거두려면 `pm session end {} --force`", waiting.name))
 }
 
@@ -799,17 +810,8 @@ enum SlotState {
 
 /// 이 슬롯을 다른 브랜치로 바꿀 수 없는 까닭.
 fn busy_slot(ctx: &Ctx, records: &Records, lease: &Lease, branch: &str) -> Result<Option<String>, PmError> {
-    if let Some((row, work)) = records.sessions.iter().flat_map(|row| row.work.iter().map(move |work| (row, work))).find(|(_, work)| work.slot.as_ref() == Some(&lease.slot)) {
-        return Ok(Some(format!("{} 가 맡은 {} 의 일이 열려 있다", row.name, work.target())));
-    }
-    if let Some(waiting) = &lease.waiting {
-        return Ok(Some(format!("{} 의 리뷰가 전체 시험을 기다린다", waiting.cluster)));
-    }
-    if !lease.editing.is_empty() {
-        return Ok(Some(format!("고치는 중인 파일이 있다 ({})", lease.editing.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>().join(", "))));
-    }
-    if lock_is_held(&slot_lock_file(&ctx.home, &lease.slot)).map_err(EngineError::from)? {
-        return Ok(Some("제출이나 시험, 종결이 쓰는 중이다".into()));
+    if let Some(reason) = slot_in_use(records, lease, None, lock_is_held(&slot_lock_file(&ctx.home, &lease.slot)).map_err(EngineError::from)?) {
+        return Ok(Some(reason));
     }
     let Some(tree) = slot_worktree(ctx, &lease.slot).map_err(slot_error)? else { return Ok(Some("폴더가 없다".into())) };
     let running = git_in_progress(ctx.git, &tree).map_err(EngineError::from)?;
@@ -911,12 +913,13 @@ pub(crate) fn plan_launch(ctx: &Ctx, harness: Option<&str>, model: Option<&str>,
 
 /// 이 티켓의 라운드 — 제출하지 않은 것이 있으면 이어 쓰고, 없으면 새 빈 양식을 만든다(아직 쓰지 않는다). `solves` 면 충돌을 푸는 구현이라 받아들인
 /// 지적이 없어도 되고, 그때는 지적의 확인 행이 없는 양식이다.
-fn plan_round(ctx: &Ctx, role: &str, ticket: &TicketFacts, solves: bool) -> Result<Result<PlannedRound, String>, PmError> {
-    if let Some(open) = ticket.open_round(role) {
+fn plan_round(ctx: &Ctx, role: &str, name: &str, ticket: &TicketFacts, solves: bool, taken: &[&str]) -> Result<Result<PlannedRound, String>, PmError> {
+    if let Some(open) = ticket.open_round(role, name, taken) {
         return Ok(Ok(PlannedRound::Continue(format!("{}/{}", ticket.id, open.file_name))));
     }
     let today = today_local(ctx.clock)?;
-    let form = |rounds: &[Round]| render_round_form(role, &ticket.text, &today, previous_round_of_role(&ticket.rounds, role), rounds);
+    let settled: Vec<Round> = ticket.rounds.iter().filter(|round| !taken.contains(&format!("{}/{}", ticket.id, round.file_name).as_str())).cloned().collect();
+    let form = |rounds: &[Round]| render_round_form(role, &ticket.text, &today, reviews_to_confirm(&settled, name), rounds);
     let made = match form(&ticket.rounds) {
         Err(RoundFormError::Rounds(_)) if solves => form(&[]),
         made => made,

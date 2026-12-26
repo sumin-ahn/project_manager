@@ -17,7 +17,7 @@ use pm_core::home::Home;
 use pm_core::doc_pages::path_matches_covers;
 use pm_core::module_rules::{holders, ModuleDoc};
 use pm_core::session_rules::{command_access, named_in, parse_session_name, hidden_round_named, CommandAccess, SessionRole, PM_NAME};
-use crate::session_board::{hidden_rounds, reviewed_developer_rounds};
+use crate::session_board::{copy_users, hidden_rounds, reviewed_developer_rounds};
 use pm_core::shell_read::ShellParseResult;
 use pm_pycompat::pyjson::JValue;
 use pm_core::verify_rules::VerifyValue;
@@ -88,7 +88,11 @@ pub fn write_refusal(home: &Home, records: &Records, row: &SessionRow, place: &P
         }
         Place::TestCopy { slot } => {
             let reviewing = |work: &Work| work.role == SessionRole::CodeReviewer.as_str() && work.slot.as_deref() == Some(slot);
-            (!row.work.iter().any(reviewing)).then(|| format!("시험 사본은 리뷰와 커밋할 때의 시험이 쓴다. {slot} 의 파일을 고친다"))
+            if !row.work.iter().any(reviewing) {
+                return Ok(Some(format!("시험 사본은 리뷰와 커밋할 때의 시험이 쓴다. {slot} 의 파일을 고친다")));
+            }
+            let user = copy_users(records).into_iter().find(|(used, _)| used == slot).filter(|(_, id)| *id != row.id).and_then(|(_, id)| records.by_id(id));
+            user.map(|user| format!("시험 사본은 먼저 맡은 {} 가 쓰는 중이다. 그 리뷰가 끝나면 쓸 수 있다. 읽는 것은 된다", user.name))
         }
         Place::Home(rel) => {
             let marked = mark_on(records, None, rel) == Some(row.id);

@@ -7,16 +7,16 @@ use std::path::PathBuf;
 
 const MODULE_TEST: &str = "git --version";
 
-struct Rig {
-    lab: SessionLab,
+pub struct Rig {
+    pub lab: SessionLab,
     developer: String,
     ran: PathBuf,
-    red: PathBuf,
+    pub red: PathBuf,
 }
 
 impl Rig {
     /// 티켓 하나를 제출한 홈. 제출은 모듈의 시험만 돌려 전체 시험의 기록이 없다.
-    fn submitted(tag: &str) -> Rig {
+    pub fn submitted(tag: &str) -> Rig {
         let lab = SessionLab::new(tag);
         let folder = lab.slots.tmp.0.clone();
         let (ran, red) = (folder.join("ran.txt"), folder.join("red"));
@@ -44,12 +44,12 @@ impl Rig {
         self.lab.shell(&self.developer, "pm session submit").ok();
     }
 
-    fn runs(&self) -> usize {
+    pub fn runs(&self) -> usize {
         std::fs::read_to_string(&self.ran).unwrap_or_default().lines().count()
     }
 
     fn waiting(&self) -> Option<String> {
-        self.lab.records().leases.into_iter().find(|lease| lease.slot == SLOT).unwrap().waiting.map(|waiting| waiting.name)
+        self.lab.records().leases.into_iter().find(|lease| lease.slot == SLOT).unwrap().waiting.into_iter().next().map(|waiting| waiting.name)
     }
 
     fn assign(&self) -> String {
