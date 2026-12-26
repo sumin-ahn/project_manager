@@ -9,13 +9,15 @@
 //! 있으면 그 목록만) → R3 쓸 자리) → 맞춘 판 기록(이 pm, 기본 받는 곳) → 인스턴스 소유 파일(받아들이기 또는 명령 줄 바꾸기, 바꾸기 전 백업)
 //! → 설치 기록(v1.11.0 출하본 기준) → manifest 자기 행 → 옛 log 나누기(B15) → 맞추기(`engine_update::sync_locked_then`: R6-06 → 진입
 //! 스크립트(B06) → `hooks/README.md` → 엔진 사본 폴더 → 기록). 어느 자리에서 멈춰도 `pm update` 한 줄로 이어 간다. 맞춘 판 기록을 쓰기 전에
-//! 1.11 이 이 PC 에만 둔 초안과 올리지 않은 board 변경을 원격에 올린다(할 것이 없으면 네트워크를 쓰지 않는다). 그 밖의 바뀐 파일은 커밋하지
-//! 않는다.
+//! 1.11 이 이 PC 에만 둔 초안과 올리지 않은 board 변경을 원격에 올리고, 열린 티켓과 돌려받은 라운드를 2.x 의 꼴로 잇는다(`bridge_board`. 할 것이
+//! 없으면 네트워크를 쓰지 않는다). 그 밖의 바뀐 파일은 커밋하지 않는다. 돌려받지 않은 위임이 있으면 첫 쓰기 전에 거절한다.
 //!
-//! 클론 단계: C1~C6(local.conf·훅·옛 폴더, 1.11 넘어가기가 `.local` 에 남긴 것) 뒤에 `.local` 기록 항목 B22~B33(`bridge_records`). 출력은
-//! 바꾼 것 줄 다음 알림 줄이다.
+//! 클론 단계: 훅과 옛 폴더, 1.11 넘어가기가 `.local` 에 남긴 것, `.local` 기록 항목 B22~B33(`bridge_records`), 역할 정의와 상태 문서와 옛 위임의
+//! 파일(`bridge_leftovers`), 마지막이 `local.conf`(C1) 다. `local.conf` 의 옛 키가 이 PC 가 아직 1.x 의 것이라는 표지라 끝에 지운다. 출력은 바꾼 것
+//! 줄 다음 알림 줄이다.
 
 use crate::adapter_config::{accept_adapter_config, adapter_config_targets, instance_owned_targets, template_dir, AcceptError, AdapterJudgment};
+use crate::bridge_board::refuse_uncollected;
 use crate::bridge_records::{old_drafts, share_board_records};
 use crate::clock::today_local;
 use crate::conf_store::load;
@@ -43,8 +45,8 @@ use pm_core::adapter_judgment::{content_sha256, ConfigStatus};
 use pm_core::adapter_specs::{adapter_config_mode, ADAPTER_CONFIG_MANAGED};
 use pm_core::areas_rules::{registered_repos, with_canonical_header};
 use pm_core::bridge_rules::{
-    bridge_conf_updates, current_log_header, dirty_blocked, entry_stub_text, is_entry_stub, is_handover_leftover, is_v111, legacy_log_archive, legacy_replacement,
-    parse_v1_dirty, rewrite_text, v111_table, v1_engine_rev, v1_marked, v1_stop_guide, DirtySource, ENTRY_STUB_SCRIPTS, PER_HARNESS_WINDOW_DISPLAY,
+    bridge_conf_updates, current_log_header, dirty_blocked, entry_stub_text, is_entry_stub, is_handover_leftover, is_retired_v1_key, is_v111, legacy_log_archive, legacy_replacement,
+    parse_v1_dirty, rewrite_text, v111_table, v1_delegate_off, v1_engine_rev, v1_marked, v1_stop_guide, DirtySource, ENTRY_STUB_SCRIPTS, PER_HARNESS_WINDOW_DISPLAY,
     V111_TABLE_VERSION, V1_ENGINE_INIT_REL, V1_TOOLS_REL,
 };
 use pm_core::engine_pin::{EngineIdentity, EnginePin};
@@ -78,7 +80,7 @@ const ENTRY_SCRIPTS: [&str; 4] = ["pm-config.cmd", "pm-config.sh", "pm-update.cm
 const SHELL_ENTRY_SUFFIX: &str = ".sh";
 const CONF_REL: &str = ".project_manager/local.conf";
 /// 보호 훅 폴더의 v1 옆 파일(C2).
-const REPO_HOOK_SIDE_FILES: [&str; 3] = ["engine-root", "gate-contract", "protected"];
+const REPO_HOOK_SIDE_FILES: [&str; 4] = ["engine-root", "gate-contract", "protected", "self-test-bypass.log"];
 /// 보호 훅 폴더 옆 v1 공용 폴더(C4)와 `.local` 아래 v1 원본 사본 폴더(C5).
 const COMMON_HOOKS_DIR: &str = "common";
 const UPSTREAM_CACHE_DIR: &str = "upstream-cache";
@@ -214,7 +216,7 @@ fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>,
             refuse_not_v111(root)?;
             ctx.out.line(&format!("다리: v1.11 홈을 {} 로 올린다: {}", running.short(), display(root)));
             refuse_before_pin(ctx, listed).map_err(|error| with_guides(error, &rerun_line()))?;
-            share_board_records(ctx).map_err(|error| with_guides(error, &rerun_line()))?.iter().for_each(|line| ctx.out.line(line));
+            share_board_records(ctx, true).map_err(|error| with_guides(error, &rerun_line()))?.iter().for_each(|line| ctx.out.line(line));
             let pinned = DestRoot::pin(root).map_err(engine)?;
             let pin = EnginePin { version: running.version.clone(), commit: running.commit.clone(), release: DEFAULT_RELEASE_BASE.to_string() };
             write_pin(&pinned, &pin)?;
@@ -239,7 +241,7 @@ fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>,
         }
         return Ok(exit);
     }
-    let (report, conf_backup) = clone_stage_with_backup(ctx).map_err(|error| with_guides(error, &rerun_line()))?;
+    let (report, conf_backup) = clone_stage_with_backup(ctx, true).map_err(|error| with_guides(error, &rerun_line()))?;
     report.lines().for_each(|line| ctx.out.line(line));
     print_guides(ctx, running, install, conf_backup.as_deref());
     Ok(Exit::Success)
@@ -330,6 +332,7 @@ fn refuse_not_v111(root: &Path) -> Result<(), PmError> {
 /// 올리기 전 거절(B03 모양, R2, R3) — 모두 첫 쓰기 전이다. R1 은 시작 줄 앞에서 본다.
 fn refuse_before_pin(ctx: &Ctx, listed: Option<&[String]>) -> Result<(), PmError> {
     let shape = home_shape(ctx)?;
+    refuse_uncollected(ctx)?;
     refuse_dirty(ctx, &shape, listed)?;
     refuse_unsafe_places(ctx, &shape)
 }
@@ -845,27 +848,26 @@ fn remove_engine_copy(ctx: &Ctx, root: &Path) -> Result<(), PmError> {
 
 // ── 클론 단계 ──
 
-/// 클론 단계(C1~C6, 기록 항목 B22~B33) — 항목마다 옛 꼴이 있을 때만 쓴다. 낸 줄을 돌려준다(부르는 쪽이 표준 출력에 쓴다). 정수 아닌 %
+/// 클론 단계 — 항목마다 옛 꼴이 있을 때만 쓴다. 낸 줄을 돌려준다(부르는 쪽이 표준 출력에 쓴다). 정수 아닌 %
 /// 옛 값은 쓰기 전 거절. 다른 PC 가 홈 단계를 마친 clone 이면 이 PC 의 옛 초안과 올리지 않은 board 변경부터 올린다(홈 단계를 도는 PC 는 맞춘 판
 /// 기록을 쓰기 전에 올렸다).
 pub fn clone_stage(ctx: &Ctx) -> Result<CloneReport, PmError> {
-    let shared = if v1_marked(&load(&ctx.home.local_conf).map_err(engine)?.values) || !old_drafts(&ctx.home)?.is_empty() {
-        share_board_records(ctx)?
-    } else {
-        Vec::new()
-    };
-    let (mut report, _) = clone_stage_with_backup(ctx)?;
+    let v1 = v1_marked(&load(&ctx.home.local_conf).map_err(engine)?.values);
+    let shared = if v1 || !old_drafts(&ctx.home)?.is_empty() { share_board_records(ctx, false)? } else { Vec::new() };
+    let (mut report, _) = clone_stage_with_backup(ctx, v1)?;
     report.changed.splice(0..0, shared);
     Ok(report)
 }
 
-/// 클론 단계와 local.conf 백업 자리(바꿨을 때).
-fn clone_stage_with_backup(ctx: &Ctx) -> Result<(CloneReport, Option<String>), PmError> {
+/// 클론 단계와 local.conf 백업 자리(바꿨을 때). `v1` 은 이 PC 가 아직 1.x 의 것인가. 그 표지인 `local.conf` 의 옛 키는 마지막에 지운다. 앞에서
+/// 끊기면 다음 실행이 남은 것부터 한다.
+fn clone_stage_with_backup(ctx: &Ctx, v1: bool) -> Result<(CloneReport, Option<String>), PmError> {
     let mut report = CloneReport::default();
     let values = load(&ctx.home.local_conf).map_err(engine)?.values;
     let backup_root = format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?);
+    let conf_updates = bridge_conf_updates(&values)
+        .map_err(|error| PmError::Reject(format!("[중단] local.conf {} 값이 정수가 아니다('{}'). 고친 뒤 다시 돌린다", error.key, error.value)))?;
     let lines = &mut report.changed;
-    let conf_backup = clone_conf(ctx, &values, &backup_root, lines)?;
     clone_protected_hooks(ctx, lines)?;
     if home_hook_needs_rewrite(ctx)? && install_home_hook(ctx)? {
         lines.push("  [클론] PM 홈 pre-push 훅 다시 씀".to_string());
@@ -896,7 +898,8 @@ fn clone_stage_with_backup(ctx: &Ctx) -> Result<(CloneReport, Option<String>), P
             }
         }
     }
-    crate::bridge_records::clone_records(ctx, &backup_root, &mut report)?;
+    crate::bridge_records::clone_records(ctx, &backup_root, v1, &mut report)?;
+    let conf_backup = clone_conf(ctx, &values, &conf_updates, &backup_root, &mut report)?;
     Ok((report, conf_backup))
 }
 
@@ -935,10 +938,8 @@ fn untracked_engine_copy_files(ctx: &Ctx, root: &Path) -> Result<Vec<String>, Pm
     Ok(parse_status_dirty(&output.stdout).into_iter().collect())
 }
 
-/// C1 — local.conf 의 v1 표지 키가 있으면 백업 뒤 옮김·지움. 백업 자리를 돌려준다.
-fn clone_conf(ctx: &Ctx, values: &[(String, String)], backup_root: &str, lines: &mut Vec<String>) -> Result<Option<String>, PmError> {
-    let updates = bridge_conf_updates(values)
-        .map_err(|error| PmError::Reject(format!("[중단] local.conf {} 값이 정수가 아니다('{}'). 고친 뒤 다시 돌린다", error.key, error.value)))?;
+/// C1 — local.conf 의 옮길 것이 있으면 백업 뒤 한 번에 쓴다. 백업 자리를 돌려준다. 낸 줄은 맨 앞에 둔다.
+fn clone_conf(ctx: &Ctx, values: &[(String, String)], updates: &[(String, Option<String>)], backup_root: &str, report: &mut CloneReport) -> Result<Option<String>, PmError> {
     if updates.is_empty() {
         return Ok(None);
     }
@@ -949,13 +950,17 @@ fn clone_conf(ctx: &Ctx, values: &[(String, String)], backup_root: &str, lines: 
     let set: BTreeSet<&str> = updates.iter().filter(|(_, value)| value.is_some()).map(|(key, _)| key.as_str()).collect();
     let mut moved = Vec::new();
     let mut removed = Vec::new();
-    for (key, value) in &updates {
-        if value.is_some() {
+    let mut copied = Vec::new();
+    for (key, value) in updates {
+        if let Some(value) = value {
+            copied.extend(key.starts_with("delegate.qa.").then(|| format!("{key}={value}")));
             continue;
         }
         match legacy_replacement(key) {
             Some(new) if new == PER_HARNESS_WINDOW_DISPLAY || set.contains(new.as_str()) => moved.push(format!("{key}→{new}")),
-            _ => removed.push(key.as_str()),
+            // 이제 없는 기능의 값은 다시 찾을 곳이 없으므로 보인다.
+            _ if is_retired_v1_key(key) => removed.push(format!("{key}={}", values.iter().find(|(known, _)| known == key).map_or("", |(_, value)| value))),
+            _ => removed.push(key.clone()),
         }
     }
     let mut parts = Vec::new();
@@ -965,8 +970,14 @@ fn clone_conf(ctx: &Ctx, values: &[(String, String)], backup_root: &str, lines: 
     if !moved.is_empty() {
         parts.push(format!("옮김 {}", moved.join(", ")));
     }
+    if !copied.is_empty() {
+        parts.push(format!("시험 역할에 developer 의 값을 넣음 {}", copied.join(", ")));
+    }
     let backup = backups.into_iter().next().map(|(_, target)| target).unwrap_or_default();
-    lines.push(format!("  [클론] local.conf {} (백업: {backup})", parts.join(", ")));
+    report.changed.insert(0, format!("  [클론] local.conf {} (백업: {backup})", parts.join(", ")));
+    if let Some(value) = v1_delegate_off(values) {
+        report.notices.push(format!("  [알림] 1.x 에서 위임을 꺼 두었다({value}). 2.x 는 티켓마다 정한다. PM 이 직접 고칠 티켓은 `pm board tier <티켓> pm-direct` 로 적는다"));
+    }
     Ok(Some(backup))
 }
 

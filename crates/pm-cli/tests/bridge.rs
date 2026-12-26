@@ -83,14 +83,18 @@ fn put_clone_local(tmp: &Tmp, home: &Path) {
     write(&rel_path(home, &format!("{CACHE_DIR}/x")), b"x\n");
 }
 
+/// v1.11.0 홈이 커밋하는 파일.
+pub(crate) fn put_v111_files(tmp: &Tmp, home: &Path) {
+    for (name, rel, executable) in fixture_rows().into_iter().filter(|(_, rel, _)| !is_clone_local(rel)) {
+        put_fixture(home, &tmp.0.join("upstream"), &name, &rel, executable);
+    }
+}
+
 /// v1.11.0 홈(커밋함, 시험 설치본 있음).
 pub(crate) fn v111_home(tag: &str) -> UpdateHome {
     let tmp = Tmp::new(tag);
     let home = tmp.0.join("home");
-    let upstream = tmp.0.join("upstream");
-    for (name, rel, executable) in fixture_rows().into_iter().filter(|(_, rel, _)| !is_clone_local(rel)) {
-        put_fixture(&home, &upstream, &name, &rel, executable);
-    }
+    put_v111_files(&tmp, &home);
     git(&tmp, &home, &["init", "-q"]);
     git(&tmp, &home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     put_clone_local(&tmp, &home);

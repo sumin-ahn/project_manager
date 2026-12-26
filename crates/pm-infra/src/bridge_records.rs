@@ -8,21 +8,25 @@
 
 use crate::board_git;
 use crate::bridge::CloneReport;
+use crate::bridge_board::{carry_open_work, ready_ticket, Carried, Scope};
+use crate::bridge_leftovers::{clear_v1_records, move_v1_documents};
 use crate::clock::now_utc;
+use crate::conf_store::load;
 use crate::ctx::Ctx;
 use crate::fs::{force_unlink, is_absent, is_dir, read_bytes, read_text, FsError};
 use crate::install_files::{backup_before_inplace_edit, DestRoot};
 use crate::paths::{areas_file, display, leases_file, task_todo_file, tasks_dir, tickets_dir};
 use crate::pool_store::{read_records_raw, read_tasks, with_lease_lock, write_records_raw};
-use crate::record_push::{changed_paths, has_unsent, push_record, Place, Planned};
+use crate::record_push::{changed_paths, has_unsent, push_record, unsent_paths, Edits, Place, Planned};
 use crate::ticket_store::{canonical_ticket_id, sorted_glob, ticket_files};
 use crate::task_store::{write_todo_doc_at, ENDED_DIR_NAME};
+use pm_core::bridge_rules::v1_marked;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::task_rules::todo_created_at;
 use pm_pycompat::pyfmt::py_repr_str;
 use pm_pycompat::pyjson::{loads, py_str_value, JValue};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// 대여 기록의 옛 칸(B22) — 대여 행과 task 행.
@@ -35,12 +39,12 @@ const WORKSPACE_REGRESSION_TAIL: &str = ".json";
 const WORKSPACE_KEY_LENGTH: usize = 64;
 const TODO_FILE_NAME: &str = "todo.json";
 
-fn engine(error: impl Into<EngineError>) -> PmError {
+pub(crate) fn engine(error: impl Into<EngineError>) -> PmError {
     PmError::Engine(error.into())
 }
 
 /// 링크를 따라가지 않고 있는가.
-fn exists(path: &Path) -> Result<bool, PmError> {
+pub(crate) fn exists(path: &Path) -> Result<bool, PmError> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if is_absent(&error) => Ok(false),
@@ -49,16 +53,16 @@ fn exists(path: &Path) -> Result<bool, PmError> {
 }
 
 /// 한 실행의 기록 항목이 함께 쓰는 것 — 고정한 홈 뿌리, 백업 뿌리, 다리 시각.
-struct Run<'a> {
-    ctx: &'a Ctx<'a>,
+pub(crate) struct Run<'a> {
+    pub ctx: &'a Ctx<'a>,
     root: DestRoot,
-    backup_root: &'a str,
+    pub backup_root: &'a str,
     at: String,
 }
 
 impl Run<'_> {
     /// 홈 뿌리 기준 `/` 경로. 홈 밖 자리는 엔진 오류(백업 자리를 홈 안에 둔다).
-    fn rel(&self, path: &Path) -> Result<String, PmError> {
+    pub(crate) fn rel(&self, path: &Path) -> Result<String, PmError> {
         let relative = path
             .strip_prefix(&self.ctx.home.root)
             .map_err(|_| engine(EngineError::new("실행 오류", format!("다리가 고칠 기록이 홈 밖에 있다: {}", display(path)))))?;
@@ -66,20 +70,24 @@ impl Run<'_> {
     }
 
     /// 바꾸기 전 백업 — 실제 백업 자리(홈 기준).
-    fn backup(&self, path: &Path) -> Result<String, PmError> {
+    pub(crate) fn backup(&self, path: &Path) -> Result<String, PmError> {
         let rel = self.rel(path)?;
         let written = backup_before_inplace_edit(&self.root, &[rel], Some(self.backup_root), &Default::default()).map_err(engine)?;
         Ok(written.into_iter().next().map(|(_, target)| target).unwrap_or_default())
     }
 }
 
-/// C6 뒤의 기록 항목 B22·B26·B33. `backup_root` 는 실행의 백업 뿌리(홈 기준).
-pub(crate) fn clone_records(ctx: &Ctx, backup_root: &str, report: &mut CloneReport) -> Result<(), PmError> {
+/// C6 뒤의 기록 항목 B22·B26·B33 과 옛 위임과 리뷰의 파일. `backup_root` 는 실행의 백업 뿌리(홈 기준), `v1` 은 이 PC 의 `local.conf` 가 아직 1.x 의
+/// 것인가(사람도 쓸 수 있는 이름의 문서는 그때만 옮긴다).
+pub(crate) fn clone_records(ctx: &Ctx, backup_root: &str, v1: bool, report: &mut CloneReport) -> Result<(), PmError> {
     let run = Run { ctx, root: DestRoot::pin(&ctx.home.root).map_err(engine)?, backup_root, at: now_utc(ctx.clock) };
     let tasks = lease_record(&run, report)?;
     old_test_records(&run, report)?;
     todo_created(&run, &tasks, report)?;
-    Ok(())
+    if v1 {
+        move_v1_documents(&run, &tasks, report)?;
+    }
+    clear_v1_records(&run, report)
 }
 
 // ── board 기록 올리기 ──
@@ -98,8 +106,9 @@ pub(crate) fn old_drafts(home: &Home) -> Result<Vec<PathBuf>, PmError> {
 }
 
 /// 1.11 은 초안을 그 PC 에만 두었고, 올리지 못한 board 변경을 남겨 두기도 했다. 2.x 는 원격에 있는 티켓만 잡으므로 이전할 때 모두 올린다.
-/// 올린 뒤에 옛 초안 폴더를 비운다. 올릴 것이 없으면 원격에 가지 않는다. 올리지 못하면 아무것도 바뀌지 않는다.
-pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
+/// 열린 티켓과 돌려받은 라운드도 2.x 의 꼴로 함께 올린다. 이 홈이 처음 넘어오면(`first`) 모두, 다른 PC 가 이미 넘겼으면 이 PC 가 이번에 올리는 파일만
+/// 고친다. 올린 뒤에 옛 초안 폴더를 비운다. 올릴 것이 없으면 원격에 가지 않는다. 올리지 못하면 아무것도 바뀌지 않는다.
+pub(crate) fn share_board_records(ctx: &Ctx, first: bool) -> Result<Vec<String>, PmError> {
     let tickets = tickets_dir(&ctx.home);
     let split = board_git::enabled(&ctx.home, ctx.env)?;
     let drafts = old_drafts(&ctx.home)?;
@@ -108,10 +117,20 @@ pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
     let among = [tickets.clone(), areas_file(&ctx.home)?];
     let mut held = changed_paths(ctx, Place::Board, (!split).then_some(&among[..]))?;
     held.retain(|path| !path.starts_with(&old_folder));
-    if drafts.is_empty() && held.is_empty() && !(split && has_unsent(ctx, Place::Board)?) {
-        return Ok(Vec::new());
+    // 1.x 의 값이 남은 PC 가 아니면 쓰는 중인 2.x 의 라운드일 수 있어 초안 말고는 보지 않는다.
+    let mut ours: BTreeSet<PathBuf> = BTreeSet::new();
+    if !first && v1_marked(&load(&ctx.home.local_conf).map_err(engine)?.values) {
+        ours.extend(held.iter().cloned());
+        ours.extend(if split { unsent_paths(ctx, Place::Board)? } else { Vec::new() });
+    }
+    let scope = if first { Scope::All } else { Scope::Only(&ours) };
+    let mut probe = Edits::in_repo(if split { &ctx.home.board_root } else { &ctx.home.root });
+    let probed = carry_open_work(ctx, &mut probe, scope, &drafts)?;
+    if !probed.changed() && drafts.is_empty() && held.is_empty() && !(split && has_unsent(ctx, Place::Board)?) {
+        return Ok(probed.notices);
     }
     let mut shared: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    let mut carried = Carried::default();
     let recorded = push_record(ctx, Place::Board, &mut |edits| {
         shared.clear();
         for path in &held {
@@ -125,7 +144,8 @@ pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
             let id = canonical_ticket_id(draft).map_err(engine)?.unwrap_or_else(|| name.to_string_lossy().into_owned());
             let mut others: Vec<PathBuf> = ticket_files(&ctx.home, &id).map_err(engine)?.into_iter().map(|(_, path)| path).filter(|path| *path != place).collect();
             others.extend(taken.insert(id.clone(), draft).map(Path::to_path_buf));
-            if edits.read(&place)?.is_some_and(|there| there != bytes) {
+            let ready = ready_ticket(&bytes);
+            if edits.read(&place)?.is_some_and(|there| there != bytes && there != ready) {
                 others.push(place.clone());
             }
             if let Some(other) = others.first() {
@@ -135,7 +155,7 @@ pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
                     display(other)
                 )));
             }
-            edits.write(&place, bytes.clone())?;
+            edits.write(&place, ready)?;
             shared.push((place, bytes));
         }
         if split {
@@ -145,6 +165,7 @@ pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
                 if rest.trim().is_empty() { edits.remove(&ignore)? } else { edits.write_text(&ignore, &rest)? }
             }
         }
+        carried = carry_open_work(ctx, edits, scope, &drafts)?;
         Ok(Planned::Go { message: "1.x 기록 올리기".to_string(), done: () })
     })?
     .expect("멈추지 않는 plan 이다");
@@ -161,6 +182,13 @@ pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
     if !held.is_empty() {
         lines.push(format!("  [board] 올리지 않은 변경 {}개를 올렸다{}", held.len(), recorded.note));
     }
+    if carried.changed() {
+        lines.push(format!(
+            "  [board] 열린 일을 2.x 로 이었다: 티켓과 묶음의 머리말 {}개, 돌려받은 라운드의 제출 기록 {}개{}",
+            carried.headers, carried.rounds, recorded.note
+        ));
+    }
+    lines.extend(carried.notices);
     if exists(&old_folder)? && std::fs::read_dir(&old_folder).map_err(|error| engine(FsError::io(error, &old_folder)))?.next().is_none() {
         std::fs::remove_dir(&old_folder).map_err(|error| engine(FsError::io(error, &old_folder)))?;
     }
@@ -362,7 +390,7 @@ mod tests {
             let root = self.root();
             let ctx = Ctx { home: home_at(&root, None, None).unwrap(), cwd: &root, env: &self.env, git: &self.git, out: &self.out, clock: &FixedUtcClock(AT) };
             let mut report = CloneReport::default();
-            clone_records(&ctx, BACKUP_ROOT, &mut report)?;
+            clone_records(&ctx, BACKUP_ROOT, true, &mut report)?;
             Ok(report)
         }
 

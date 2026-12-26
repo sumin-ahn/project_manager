@@ -426,28 +426,28 @@ pub fn rewrite_text(text: &str) -> TextRewrite {
 /// `_PER_HARNESS_WINDOW_DISPLAY` — 공통 한도 옛 키 둘이 가는 자리의 표시 이름.
 pub const PER_HARNESS_WINDOW_DISPLAY: &str = "harness.<name>.ctx_window_tokens";
 
-/// v1.10 `LEGACY_KEY_MAP` — 구표기 키와 새 이름(None 은 대체 없이 제거). 선언 순서 그대로. 엔진은 이 키를 모르는 키로 보고, 다리만
+/// v1.10 `LEGACY_KEY_MAP` — 구표기 키와 새 이름(None 은 대체 없이 제거). 선언 순서 그대로이고, v2 에 없는 키로 가던 옛 이름은 None 이다. 엔진은 이 키를 모르는 키로 보고, 다리만
 /// 옮긴다(`upstream`·`upstream_rev`·`upstream_seen_rev` 별칭은 다리가 v1 local.conf 의 그 키를 지우는 데 쓴다).
 pub const LEGACY_KEY_MAP: &[(&str, Option<&str>)] = &[
-    ("delegate_enabled", Some("delegate.enabled")),
-    ("delegate_timeout", Some("delegate.timeout")),
+    ("delegate_enabled", None),
+    ("delegate_timeout", None),
     ("delegate_idle_timeout", Some("delegate.idle_timeout")),
     ("additional_reviewer.enabled", None),
     ("additional_reviewer_enabled", None),
     ("external_review_enabled", None),
     ("additional_reviewer_round_limit", None),
     ("external_review_round_limit", None),
-    ("external_review_incomplete_round_limit", Some("additional_reviewer.incomplete_rounds_max")),
-    ("additional_reviewer_incomplete_round_limit", Some("additional_reviewer.incomplete_rounds_max")),
-    ("external_review_wave_budget", Some("additional_reviewer.session_budget")),
-    ("additional_reviewer_wave_budget", Some("additional_reviewer.session_budget")),
-    ("additional_reviewer.wave_budget", Some("additional_reviewer.session_budget")),
-    ("review_rounds_max", Some("additional_reviewer.rounds_max")),
-    ("review_paths", Some("additional_reviewer.paths")),
+    ("external_review_incomplete_round_limit", None),
+    ("additional_reviewer_incomplete_round_limit", None),
+    ("external_review_wave_budget", None),
+    ("additional_reviewer_wave_budget", None),
+    ("additional_reviewer.wave_budget", None),
+    ("review_rounds_max", None),
+    ("review_paths", None),
     ("review_denylist_extra", None),
-    ("external_review_timeout", Some("additional_reviewer.timeout")),
-    ("external_review_idle_timeout", Some("additional_reviewer.idle_timeout")),
-    ("external_review_progress_signal", Some("additional_reviewer.progress_signal")),
+    ("external_review_timeout", None),
+    ("external_review_idle_timeout", None),
+    ("external_review_progress_signal", None),
     ("reviewer_env_keep_extra", None),
     ("reviewer_home_artifacts_extra", None),
     ("reviewer_cmd", None),
@@ -508,6 +508,24 @@ pub fn v1_marked(values: &[(String, String)]) -> bool {
     values.iter().any(|(key, _)| V1_MARK_KEYS.contains(&key.as_str()))
 }
 
+/// 1.x 에서만 쓰던 위임과 추가 리뷰의 키인가. `delegate.<역할>[.hard].fallback.*` 는 1.x 의 대체 하네스다. 2.x 의 `delegate.developer.fallback.*` 는
+/// 이름이 `fallback` 인 모듈의 값이라, v1 표지 키가 있는 `local.conf` 에서만 묻는다.
+pub fn is_retired_v1_key(key: &str) -> bool {
+    let parts: Vec<&str> = key.split('.').collect();
+    matches!(key, "delegate.enabled" | "delegate.timeout")
+        || parts[0] == "additional_reviewer"
+        || matches!(parts[..], ["delegate", role, "fallback", _] | ["delegate", role, "hard", "fallback", _] if crate::conf_schema::ROLE_CHOICES.contains(&role))
+}
+
+/// 1.x 에서 위임을 꺼 둔 값(`delegate.enabled` 나 옛 이름). 켜 두었거나 적지 않았으면 None.
+pub fn v1_delegate_off(values: &[(String, String)]) -> Option<&str> {
+    let value = ["delegate.enabled", "delegate_enabled"].iter().find_map(|key| values.iter().find(|(known, _)| known == key)).map(|(_, value)| py_strip(value))?;
+    (v1_marked(values) && !value.is_empty() && !["1", "true", "yes", "on"].contains(&value.to_lowercase().as_str())).then_some(value)
+}
+
+/// 시험 역할의 값을 처음 채울 때 베끼는 칸.
+const QA_COPIED_FIELDS: [&str; 3] = ["harness", "model", "reasoning"];
+
 /// 정수가 아닌 남은 % 옛 값.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotInteger {
@@ -534,7 +552,8 @@ fn used_pct(key: &str, value: &str) -> Result<String, NotInteger> {
 }
 
 /// 다리의 local.conf 바꿀 목록(`None` 은 그 줄을 지움). v1 표지 키가 하나도 없으면 빈 목록(읽기만 한다).
-/// 옮김은 v1.10.0 `rename_updates` 와 같은 규칙이고, 그 뒤 대체 없는 옛 키와 v1 전용 키(옮김이 만든 같은 이름 포함)를 지운다.
+/// 옮김은 v1.10.0 `rename_updates` 와 같은 규칙이고, 그 뒤 대체 없는 옛 키와 v1 전용 키(옮김이 만든 같은 이름 포함)를 지운다. 위임과 추가 리뷰의
+/// 키를 지우고 시험 역할의 값을 developer 의 것으로 채우는 일은 [`v1_marked`] 일 때만 한다.
 pub fn bridge_conf_updates(values: &[(String, String)]) -> Result<Vec<(String, Option<String>)>, NotInteger> {
     let marked = values.iter().any(|(key, _)| V1_MARK_KEYS.contains(&key.as_str()) || is_legacy_key(key));
     if !marked {
@@ -580,6 +599,19 @@ pub fn bridge_conf_updates(values: &[(String, String)]) -> Result<Vec<(String, O
     for key in V1_ONLY_KEYS {
         if has(key) || updates.iter().any(|(known, _)| known == key) {
             put(&mut updates, key, None);
+        }
+    }
+    if v1_marked(values) {
+        for (key, _) in values.iter().filter(|(key, _)| is_retired_v1_key(key)) {
+            put(&mut updates, key, None);
+        }
+        if !values.iter().any(|(key, _)| key.starts_with("delegate.qa.")) {
+            for field in QA_COPIED_FIELDS {
+                let developer = format!("delegate.developer.{field}");
+                if let Some((_, value)) = values.iter().find(|(key, value)| *key == developer && !py_strip(value).is_empty()) {
+                    put(&mut updates, &format!("delegate.qa.{field}"), Some(value.clone()));
+                }
+            }
         }
     }
     Ok(updates)
@@ -864,7 +896,6 @@ mod tests {
             bridge_conf_updates(&values).unwrap(),
             updates(&[
                 ("delegate_enabled", None),
-                ("delegate.enabled", Some("true")),
                 ("ctx_nudge_pct", None),
                 ("ctx.checkpoint_at_pct", Some("70")),
                 ("ctx_stop_pct", None),
@@ -877,17 +908,51 @@ mod tests {
             ])
         );
         // 같은 새 키는 표에서 뒤에 선언된 이름이 이긴다.
-        let both = pairs(&[("review_rounds_max", "1"), ("external_review_wave_budget", "2"), ("additional_reviewer.wave_budget", "3")]);
+        let both = pairs(&[("ctx.nudge_pct", "20"), ("ctx_nudge_pct", "30"), ("external_review_wave_budget", "2")]);
         assert_eq!(
             bridge_conf_updates(&both).unwrap(),
+            updates(&[("external_review_wave_budget", None), ("ctx_nudge_pct", None), ("ctx.checkpoint_at_pct", Some("80")), ("ctx.nudge_pct", None)])
+        );
+    }
+
+    /// 1.x 의 위임과 추가 리뷰 키는 v1 표지가 있을 때만 지우고, 시험 역할은 developer 의 값으로 시작한다.
+    #[test]
+    fn retired_delegate_keys_leave_only_v1_conf() {
+        let mut values = pairs(&[
+            ("delegate.enabled", "Off"),
+            ("delegate.timeout", "60"),
+            ("delegate.idle_timeout", "9"),
+            ("delegate.developer.harness", "codex"),
+            ("delegate.developer.model", "m"),
+            ("delegate.developer.reasoning", ""),
+            ("delegate.developer.hard.model", "h"),
+            ("delegate.developer.fallback.harness", "claude"),
+            ("delegate.developer.hard.fallback.model", "x"),
+            ("delegate.code-reviewer.fallback.model", "y"),
+            ("additional_reviewer.mode", "auto"),
+            ("delegate.model_alias.fallback.codex", "z"),
+        ]);
+        assert_eq!((bridge_conf_updates(&values).unwrap(), v1_delegate_off(&values)), (Vec::new(), None));
+        values.push(("runtime.py".to_string(), "python3".to_string()));
+        assert_eq!(
+            bridge_conf_updates(&values).unwrap(),
             updates(&[
-                ("external_review_wave_budget", None),
-                ("additional_reviewer.session_budget", Some("3")),
-                ("additional_reviewer.wave_budget", None),
-                ("review_rounds_max", None),
-                ("additional_reviewer.rounds_max", Some("1")),
+                ("runtime.py", None),
+                ("delegate.enabled", None),
+                ("delegate.timeout", None),
+                ("delegate.developer.fallback.harness", None),
+                ("delegate.developer.hard.fallback.model", None),
+                ("delegate.code-reviewer.fallback.model", None),
+                ("additional_reviewer.mode", None),
+                ("delegate.qa.harness", Some("codex")),
+                ("delegate.qa.model", Some("m")),
             ])
         );
+        assert_eq!(v1_delegate_off(&values), Some("Off"));
+        values[0].1 = "Yes".to_string();
+        values.push(("delegate.qa.model".to_string(), "mine".to_string()));
+        assert_eq!(v1_delegate_off(&values), None);
+        assert!(bridge_conf_updates(&values).unwrap().iter().all(|(key, _)| !key.starts_with("delegate.qa.")), "사람이 정한 값은 그대로다");
     }
 
     /// 정수가 아닌 남은 % 값은 쓰기 전에 멈춘다(새 키가 이미 있으면 버려질 값이라 보지 않는다).

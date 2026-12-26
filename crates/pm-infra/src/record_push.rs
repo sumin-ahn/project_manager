@@ -1920,6 +1920,19 @@ pub fn has_unsent(ctx: &Ctx, place: Place) -> Result<bool, PmError> {
     Ok(repo.unsent_head(&repo.dest(None)?)?.is_some())
 }
 
+/// 원격에 없는 커밋이 바꾼 파일. 1.x 이전만 쓴다(v2.1.0 에서 다리와 함께 지운다).
+pub(crate) fn unsent_paths(ctx: &Ctx, place: Place) -> Result<Vec<PathBuf>, PmError> {
+    let repo = Repo::open(ctx, place)?;
+    let dest = repo.dest(None)?;
+    let (Dest::Push(up), Some(_)) = (&dest, repo.unsent_head(&dest)?) else { return Ok(Vec::new()) };
+    let args: &[&str] = match repo.git().rev(&up.tracking())? {
+        Some(_) => &["diff", "--name-only", "-z", "--no-renames", &format!("{}...HEAD", up.tracking())],
+        None => &["ls-files", "-z"],
+    };
+    let out = repo.git().accept(None, args, &[0])?.stdout;
+    Ok(out.split('\0').filter(|rel| !rel.is_empty()).map(|rel| repo.at(rel)).collect())
+}
+
 /// 올라갔는지 모르거나 이 PC 를 못 맞춘 기록이 남았는가. 다음에 쓰는 명령이 잇는다.
 pub fn record_pending(ctx: &Ctx, place: Place) -> Result<bool, PmError> {
     Ok(rename::left(&ctx.home)? || Repo::open(ctx, place)?.pending()?.is_some())

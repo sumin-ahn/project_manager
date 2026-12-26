@@ -49,6 +49,8 @@ mod board_ticket_growth;
 mod bootstrap_cli;
 mod bridge;
 mod bridge_records;
+mod bridge_sessions;
+mod bridge_this_pc;
 mod card_flow;
 mod clean_tmp_process;
 mod cli_base;

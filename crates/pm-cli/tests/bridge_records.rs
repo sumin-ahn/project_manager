@@ -73,7 +73,7 @@ fn the_repository_table_gets_the_new_columns() {
 }
 
 /// T21: 옛 꼴 기록이 든 v1.11 홈 `pm update`(다리) — 항목 줄 차례, 파일마다 새 꼴, 백업. 커밋 뒤 `pm update --finish` 는 트리를 바꾸지
-/// 않는다. 남은 `pm_state.md` 는 읽지도 만들지도 고치지도 않는다.
+/// 않는다.
 #[test]
 fn old_records_become_new_shapes_and_second_run_is_quiet() {
     let home = v111_home("brec-full");
@@ -96,8 +96,11 @@ fn old_records_become_new_shapes_and_second_run_is_quiet() {
     assert!(rows(&leases, "leases")[0].get("branch").is_none() && rows(&leases, "leases")[0].get("pid").is_none());
     let JValue::Obj(main) = &rows(&leases, "tasks")[0] else { panic!() };
     assert_eq!(main.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["name", "prefix", "started"]);
-    assert_eq!(home.read(&state_rel("odd")), "# 세션 식별 절 없음\n");
-    assert_eq!(home.read(&state_rel("main")), STATE_HEAD);
+    // 상태 문서는 백업 자리로 옮긴다.
+    for (task, text) in [("odd", "# 세션 식별 절 없음\n"), ("main", STATE_HEAD)] {
+        assert!(!home.path(&state_rel(task)).exists(), "{task}");
+        assert_eq!(std::fs::read_to_string(backup(&home, &state_rel(task))).unwrap(), text);
+    }
     assert!(!home.path(&state_rel("side")).exists());
     assert!(!home.path(REGRESSION).exists() && backup(&home, REGRESSION).is_file());
     let todo = json(&home, TODO);
@@ -208,7 +211,7 @@ fn old_todo_after_the_bridge_ends_in_an_engine_error() {
 }
 
 /// T26: 구표기 키(`delegate_enabled`)가 든 local.conf — `pm board list --mine` 은 멈추지 않고, lint 는 모르는 키 줄을 내고, 현황 JSON 은
-/// `conf.legacy` 없이 `conf.unknown` 에 그 키를 싣는다. 클론 단계는 그 키를 옮긴다.
+/// `conf.legacy` 없이 `conf.unknown` 에 그 키를 싣는다. 클론 단계는 이제 없는 기능의 그 키를 지운다.
 #[test]
 fn legacy_conf_key_is_an_unknown_key() {
     let home = UpdateHome::new("brec-conf", &format!("{CONF}identity.user=me\ndelegate_enabled=true\n"));
@@ -226,7 +229,7 @@ fn legacy_conf_key_is_an_unknown_key() {
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(run.out.contains("  [클론] local.conf "), "{}", run.out);
     let text = home.read(CONF_REL);
-    assert!(!text.contains("delegate_enabled") && text.contains("delegate.enabled=true"), "{text}");
+    assert!(!text.contains("delegate_enabled") && !text.contains("delegate.enabled"), "{text}");
 }
 
 // ── 1.11 의 초안과 올리지 않은 board 변경 ──
@@ -270,9 +273,11 @@ fn bridge_shares_drafts_and_held_changes() {
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     let remote = home.tmp.0.join("board.git");
     let on_remote = |rel: &str| git(&home.tmp, &remote, &["show", &format!("main:{rel}")]);
-    assert_eq!(on_remote("tickets/draft/T-0003-c.md"), ticket("T-0003", "draft"));
-    assert_eq!(on_remote("tickets/open/T-0002-b.md"), ticket("T-0002", "open"));
-    assert!(on_remote("tickets/open/T-0001-a.md").ends_with("고친 줄\n"));
+    // 열린 티켓에는 난이도 칸을 함께 채운다.
+    let ready = |id: &str, status: &str| ticket(id, status).replace("\n---\n\n", "\ntier: normal\n---\n\n");
+    assert_eq!(on_remote("tickets/draft/T-0003-c.md"), ready("T-0003", "draft"));
+    assert_eq!(on_remote("tickets/open/T-0002-b.md"), ready("T-0002", "open"));
+    assert_eq!(on_remote("tickets/open/T-0001-a.md"), format!("{}고친 줄\n", ready("T-0001", "open")));
     assert_eq!(on_remote(".gitignore"), "*.bak\n");
     assert!(home.path(&format!("{TICKETS}/draft/T-0003-c.md")).is_file() && !home.path(&format!("{TICKETS}/.drafts")).exists());
     // 다리가 새로 깐 양식만 남는다. 다음 `pm update` 가 올린다.
@@ -350,7 +355,13 @@ fn bridge_with_nothing_to_share_stays_offline() {
     let quiet = v111_board_home("brec-quiet");
     let board = quiet.path(BOARD);
     std::fs::remove_dir_all(board.join("tickets/.drafts")).unwrap();
-    git(&quiet.tmp, &board, &["commit", "-q", "-am", "held"]);
+    // 끝난 티켓은 고칠 것이 없다.
+    std::fs::create_dir_all(board.join("tickets/done")).unwrap();
+    for name in ["T-0001-a.md", "T-0002-b.md"] {
+        std::fs::rename(board.join("tickets/open").join(name), board.join("tickets/done").join(name)).unwrap();
+    }
+    git(&quiet.tmp, &board, &["add", "-A"]);
+    git(&quiet.tmp, &board, &["commit", "-q", "-m", "held"]);
     git(&quiet.tmp, &board, &["push", "-q", "origin", "HEAD:main"]);
     std::fs::rename(quiet.tmp.0.join("board.git"), quiet.tmp.0.join("away.git")).unwrap();
     let run = quiet.pm(&["update"]);

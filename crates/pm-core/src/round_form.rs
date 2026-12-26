@@ -292,7 +292,7 @@ fn form_placeholder_re() -> &'static Regex {
 }
 
 /// `_form_lines` — 주석을 지우고 꺾쇠 자리표시를 `<>` 로 바꾼 뒤 빈 줄을 뺀 줄 목록.
-fn form_lines(text: &str) -> Vec<String> {
+pub(crate) fn form_lines(text: &str) -> Vec<String> {
     let text = form_comment_re().replace_all(&normalized_newlines(text), "").into_owned();
     text.split('\n')
         .map(|raw| form_placeholder_re().replace_all(py_strip(raw), "<>").into_owned())
