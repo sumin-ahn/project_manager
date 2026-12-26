@@ -109,6 +109,24 @@ impl Two {
         edit_records(&self.lab.engine_home(), |records| Ok(change(records))).unwrap()
     }
 
+    /// `main` 이 잡은 티켓을 치운다. task 끝내기는 잡은 티켓이 없을 때만 리뷰를 본다. 치운 것을 돌려준다.
+    fn take_tickets(&self) -> Vec<(PathBuf, String)> {
+        let taken = ["T-0001-x.md", "T-0002-x.md"].map(|name| self.lab.board().join("tickets/claimed").join(name));
+        taken.into_iter().map(|path| (path.clone(), std::fs::read_to_string(&path).unwrap())).inspect(|(path, _)| std::fs::remove_file(path).unwrap()).collect()
+    }
+
+    /// `main` 의 끝내기가 거절된 글. 대여 기록과 task 의 폴더는 그대로다. 치운 티켓은 되돌려 놓는다.
+    fn task_not_ended(&self) -> String {
+        let taken = self.take_tickets();
+        self.lab.pm(None, &["config", "task", "close", TASK]).ok();
+        let folder = self.lab.home.join(format!(".project_manager/.local/tasks/{TASK}"));
+        let before = (self.lab.slots.leases(), folder.exists());
+        let refused = self.lab.pm(None, &["config", "task", "end", TASK]).exits(1);
+        assert_eq!((self.lab.slots.leases(), folder.exists()), before);
+        taken.iter().for_each(|(path, text)| write(path, text));
+        refused
+    }
+
     /// 그 task 의 PM 이 받은 편지.
     fn to_pm(&self, task: &str) -> Vec<Mail> {
         let id = self.lab.records().named(task, "pm").unwrap().id;
@@ -254,6 +272,63 @@ fn reviews_are_done_in_turn() {
     let out = lab.shell(&reviewer, &format!("pm session submit {CLUSTER}")).ok();
     assert!(out.contains(&format!("제출: T-0001 → pm@{TASK}")) && !out.contains("다음 리뷰") && !out.contains("이 턴을 끝낸다"), "{out}");
     assert_eq!(two.targets(), [OTHER_CLUSTER]);
+
+    // 낸 리뷰를 맡긴 편지는 일로 보이지 않는다. 이어서 보인 리뷰의 편지는 읽은 것이다.
+    let read = lab.shell(&reviewer, "pm session inbox").ok();
+    assert!(read.contains("이미 냈거나 거둔 리뷰다") && !read.contains("다시 본다"), "{read}");
+    two.assign(PM_SESSION, CLUSTER, "한 번 더 본다");
+    let out = two.finish(&reviewer, OTHER_REVIEW);
+    assert!(out.split_once("다음 리뷰\n").is_some_and(|(_, next)| next.contains("한 번 더 본다")), "{out}");
+    let read = lab.shell(&reviewer, "pm session inbox").ok();
+    assert!(read.contains("새 메시지 없음") && !read.contains("한 번 더 본다"), "{read}");
+}
+
+/// 맡긴 뒤에 PM 이 더 보낸 글은 앞 대화가 읽었어도 새 대화의 등록에 나온다. `--new` 와 닫힌 세션을 이어받는 길이 같다. 낸 리뷰를 맡긴 글은 나오지 않고,
+/// 같은 대화의 다시 등록과 다른 역할의 이어받기는 되풀이하지 않는다.
+#[test]
+fn a_new_conversation_sees_what_was_told_since() {
+    let two = Two::new("reviewer-told");
+    let lab = &two.lab;
+    let (reviewer, _) = two.both();
+    lab.shell(&reviewer, "pm session inbox").ok();
+    lab.write_review(&reviewer, OTHER_REVIEW, &[], &[]);
+    lab.shell(&reviewer, &format!("pm session submit {OTHER_CLUSTER}")).ok();
+    let round = lab.round(OTHER_REVIEW);
+    let text = std::fs::read_to_string(&round).unwrap();
+    lab.edit(&reviewer, &round, &text.replace("<맞음|틀림>, <까닭>", "맞음")).ok();
+    lab.shell(&reviewer, &format!("pm session submit {OTHER_CLUSTER}")).ok();
+    assert_eq!(two.targets(), [CLUSTER]);
+    let told = "빈 칸은 사용자가 정한 것이다";
+    lab.shell(PM_SESSION, &format!("pm session send code-reviewer '{told}'")).ok();
+    assert!(lab.shell(&reviewer, "pm session inbox").ok().contains(told));
+    let again = |session: &str| lab.shell(session, "pm session join code-reviewer").ok();
+    assert!(!again(&reviewer).contains(told));
+
+    lab.set_status(&reviewer, Some("idle"));
+    let out = lab.shell(OTHER_PM, &format!("pm session assign code-reviewer {OTHER_CLUSTER} '또 본다' --new")).ok();
+    assert!(out.contains("세션 새 대화로 바꿈"), "{out}");
+    let (fresh, joined) = two.join_shown();
+    let heard = |shown: &str| {
+        assert!(shown.matches(told).count() == 1 && shown.contains("쿠폰을 본다"), "{shown}");
+        assert!(!shown.contains("환율을 본다") && !shown.contains("또 본다") && !shown.contains(OTHER_SECRET), "{shown}");
+    };
+    assert_ne!(fresh, reviewer);
+    heard(&joined);
+    assert!(!again(&fresh).contains(told) && lab.shell(&fresh, "pm session inbox").ok().contains("새 메시지 없음"));
+
+    lab.set_status(&fresh, None);
+    heard(&again(USER_SESSION));
+    assert!(!again(USER_SESSION).contains(told));
+    assert_eq!(two.targets(), [CLUSTER, OTHER_CLUSTER]);
+
+    let lab = SessionLab::new("developer-told");
+    lab.open_pm();
+    let developer = lab.assigned("developer", "T-0001");
+    lab.shell(PM_SESSION, &format!("pm session send developer '{told}'")).ok();
+    assert!(lab.shell(&developer, "pm session inbox").ok().contains(told));
+    lab.set_status(&developer, None);
+    let joined = lab.shell(USER_SESSION, &format!("pm session join developer --task {TASK}")).ok();
+    assert!(joined.contains("T-0001 구현") && !joined.contains(told), "{joined}");
 }
 
 /// 대화를 바꿔도 다른 task 의 리뷰를 잃지 않는다. 실패한 대화를 거두기가 다시 깨우지 않고, 일하는 중인 대화는 바꾸지 않는다.
@@ -384,20 +459,11 @@ fn the_reviewer_outlives_its_tasks() {
     let reviewer = two.join();
     let id = two.reviewer().id;
     lab.shell(PM_SESSION, "pm session end developer").ok();
-    // 끝내기는 잡은 티켓이 없을 때만 여기까지 온다.
-    let claimed = lab.board().join("tickets/claimed");
-    let aside: Vec<(PathBuf, String)> = ["T-0001-x.md", "T-0002-x.md"].map(|name| (claimed.join(name), std::fs::read_to_string(claimed.join(name)).unwrap())).to_vec();
-    aside.iter().for_each(|(path, _)| std::fs::remove_file(path).unwrap());
-    lab.pm(None, &["config", "task", "close", TASK]).ok();
-    let folder = lab.home.join(format!(".project_manager/.local/tasks/{TASK}"));
-    let before = (lab.slots.leases(), folder.exists());
-    let refused = lab.pm(None, &["config", "task", "end", TASK]).exits(1);
+    let refused = two.task_not_ended();
     assert!(refused.contains(&format!("맡긴 리뷰가 끝나지 않았음: {CLUSTER} (code-reviewer). 기다리거나 먼저 거둔다: `pm session end code-reviewer --task {TASK} --force`")), "{refused}");
-    assert_eq!((lab.slots.leases(), folder.exists()), before);
-    aside.iter().for_each(|(path, text)| write(path, text));
     let out = two.finish(&reviewer, REVIEW);
     assert!(out.contains(&format!("제출: T-0001 → pm@{TASK}")), "{out}");
-    aside.iter().for_each(|(path, _)| std::fs::remove_file(path).unwrap());
+    two.take_tickets();
     lab.pm(None, &["config", "task", "end", TASK]).ok();
     assert!(lab.records().named(TASK, "pm").is_none());
     let row = two.reviewer();
@@ -424,8 +490,11 @@ fn a_pm_withdraws_only_its_own_reviews() {
     let refused = lab.shell(PM_SESSION, "pm session end code-reviewer").exits(1);
     assert!(refused.contains(&format!("code-reviewer 에 이 task 가 맡긴 리뷰가 열려 있다 ({CLUSTER}). 거두려면 `pm session end code-reviewer --force`. 다른 task 의 리뷰가 있어 세션은 남는다: {OTHER_CLUSTER} ({OTHER})")), "{refused}");
     let round = std::fs::read_to_string(lab.round(OTHER_REVIEW)).unwrap();
+    // 하던 리뷰에서 되물은 표시는 남은 리뷰의 것이 아니다.
+    two.change(|records| records.named_mut("", "code-reviewer").unwrap().work.iter_mut().for_each(|work| work.notice = Some("asked".into())));
     lab.shell(PM_SESSION, "pm session end code-reviewer --force").ok();
     let row = two.reviewer();
+    assert_eq!(row.work[0].notice, None);
     assert_eq!((row.id, row.session.as_str(), two.targets()), (id, reviewer.as_str(), vec![OTHER_CLUSTER.to_string()]));
     assert_eq!(std::fs::read_to_string(lab.round(OTHER_REVIEW)).unwrap(), round);
     assert!(lab.round(REVIEW).exists() && two.about_reviews(OTHER).is_empty());
@@ -500,6 +569,9 @@ fn a_review_waiting_for_the_tests_belongs_to_its_task() {
     let waiting = || lab.records().leases.iter().filter(|lease| lease.waiting.is_some()).count();
     let refused = lab.shell(OTHER_PM, "pm session end code-reviewer --force").exits(1);
     assert!(refused.contains(&format!("다른 task 의 리뷰가 있다: {CLUSTER} ({TASK})")) && waiting() == 1, "{refused}");
+    lab.shell(PM_SESSION, "pm session end developer").ok();
+    let refused = two.task_not_ended();
+    assert!(refused.contains(&format!("맡긴 리뷰가 끝나지 않았음: {CLUSTER} (code-reviewer)")) && waiting() == 1, "{refused}");
     let before = two.about_reviews(TASK).len();
     let out = lab.pm(None, &["session", "end", "code-reviewer", "--force"]).ok();
     assert!(out.contains(&format!("거둠: {CLUSTER} 의 리뷰를 맡기지 않는다")) && waiting() == 0, "{out}");
@@ -549,6 +621,16 @@ fn letters_name_the_task() {
     lab.shell(&reviewer, &format!("pm session send developer@{OTHER} '환율 칸은 어디인가'")).ok();
     let texts = |task: &str| two.about_reviews(task).into_iter().map(|mail| mail.text).collect::<Vec<_>>();
     assert_eq!((texts(TASK), texts(OTHER)), (vec!["쿠폰 칸이 비었다".to_string()], vec!["환율은 뒤에 본다".to_string()]));
+    // 티켓을 적으면 그 리뷰를 맡긴 PM 이 받는다. 맡지 않은 티켓이면 지금 리뷰의 PM 이다. 이름에 적은 task 가 먼저다.
+    for (to, ticket, task, words) in [("pm", "T-0003", OTHER, "환율 칸이 비었다"), ("pm", "T-0001", TASK, "쿠폰 이름이 길다"), ("pm", "T-0002", TASK, "둘째 티켓도 본다"), ("pm@main", "T-0003", TASK, "환율과 겹친다")] {
+        let count = |task: &str| two.about_reviews(task).len();
+        let before = count(TASK) + count(OTHER);
+        lab.shell(&reviewer, &format!("pm session send {to} '{words}' --ticket {ticket}"));
+        let last = two.about_reviews(task).pop().unwrap();
+        assert_eq!((last.text.as_str(), last.tickets.as_slice(), count(TASK) + count(OTHER)), (words, &[ticket.to_string()][..], before + 1));
+    }
+    let help = lab.pm(None, &["session", "send", "--help"]).ok();
+    assert!(help.contains("PM 과 code-reviewer 만 보낸다") && !help.contains("PM 만 보낸다"), "{help}");
     for (task, own) in [(TASK, "빈 칸은 왜 받나"), (OTHER, "환율 칸은 어디인가")] {
         let developer = lab.records().named(task, "developer").unwrap().clone();
         let read = lab.shell(&developer.session, "pm session inbox").ok();
@@ -592,6 +674,25 @@ fn a_review_whose_slot_was_returned_tells_nobody() {
     assert!(out.contains("제출: T-0001. 맡긴 task 에 PM 세션이 없어 알리지 않았다\n다음 리뷰\n"), "{out}");
     assert!(two.about_reviews(TASK).is_empty() && two.about_reviews(OTHER).is_empty());
     assert_eq!(lab.slots.git(&lab.slot(), &["branch", "--show-current"]).trim(), BRANCH);
+}
+
+/// 기다리는 리뷰를 먼저 내다 막히면, 출력이 알리라고 하는 이는 그 리뷰를 맡긴 PM 이다.
+#[test]
+fn a_blocked_submit_names_the_pm_of_that_review() {
+    let two = Two::new("reviewer-blocked");
+    let lab = &two.lab;
+    let (reviewer, _) = two.both();
+    lab.write_review(&reviewer, OTHER_REVIEW, &[], &[]);
+    let blocked = || lab.shell(&reviewer, &format!("pm session submit {OTHER_CLUSTER}")).exits(1);
+    lab.slots.git(&two.other_slot(), &["checkout", "-q", "--detach"]);
+    let told = blocked();
+    assert!(told.contains(&format!("`pm session send pm@{OTHER} '{OTHER_SLOT} 를 task/rate 로 바꿔 달라")), "{told}");
+    lab.slots.git(&two.other_slot(), &["checkout", "-q", "task/rate"]);
+    let record = std::fs::read_to_string(two.cluster_file()).unwrap();
+    write(&two.cluster_file(), &record.replace("branch: task/rate\n", ""));
+    let told = blocked();
+    assert!(told.contains(&format!("에 브랜치가 없다. PM 에게 알린다: `pm session send pm@{OTHER} '<글>'`")), "{told}");
+    assert_eq!(two.targets(), [CLUSTER, OTHER_CLUSTER]);
 }
 
 /// 라운드를 올린 뒤 맡은 일을 지우기 전에 끊겼으면, 다시 낸 것이 맡긴 PM 에게만 가고 다음 리뷰가 이어진다. 다음 리뷰를 보이다가 끊겼으면 등록 명령이

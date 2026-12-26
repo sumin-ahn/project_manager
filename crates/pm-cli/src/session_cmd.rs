@@ -110,13 +110,13 @@ pub fn session_command() -> Command {
         .arg(flag("fork", "fork").help("쉬고 있는 developer 세션의 대화를 나눠 새 세션에 맡긴다"));
     let send = Command::new("send")
         .about("다른 세션에 글을 보낸다. 글 자리의 `-` 는 표준 입력이다.")
-        .arg(name().help("받는 세션. 예: pm, developer. 이 PM 홈의 다른 task 의 PM 이면 `pm@<task>` 이고, PM 만 보낸다"))
+        .arg(name().help("받는 세션. 예: pm, developer. 이 PM 홈의 다른 task 의 PM 이면 `pm@<task>` 이고, PM 과 code-reviewer 만 보낸다. code-reviewer 는 다른 세션에도 `developer@<task>` 처럼 보내고, task 를 적지 않으면 `--ticket` 의 리뷰나 지금 리뷰를 맡긴 task 다"))
         .arg(value("text").value_name("글").required(true).help("보낼 글"))
         .arg(value("ticket").long("ticket").value_name("T-NNNN").help("무엇에 대한 글인지 적을 티켓"));
     let inbox = Command::new("inbox").about("안 읽은 메시지를 보인다.").arg(flag("wait", "wait").help("메시지가 올 때까지 기다린다"));
     let submit = Command::new("submit")
         .about("시험하고, 자기가 고친 파일만 커밋하고, 라운드를 낸다.")
-        .arg(several("rest", "티켓…, 글").help("낼 티켓과 커밋 제목. 티켓이 없으면 한 번에 맡은 것 모두. 따로 맡은 일이 둘 이상이면 적는다"))
+        .arg(several("rest", "티켓…, 글").help("낼 티켓과 커밋 제목. 티켓이 없으면 한 번에 맡은 것 모두. 따로 맡은 일이 둘 이상이면 적는다. code-reviewer 는 적지 않으면 지금 리뷰를 낸다"))
         .arg(repeated("add", "add").help("표시 없는 변경 가운데 자기가 바꾼 파일(되풀이)"))
         .arg(repeated("leave", "leave").help("표시 없는 변경 가운데 자기 것이 아닌 파일(되풀이)"))
         .arg(flag("commit_only", "commit-only").help("커밋만 하고 라운드는 내지 않는다"));
@@ -787,6 +787,10 @@ fn cmd_join(ctx: &Ctx, name: &str, task: Option<&str>) -> Result<Exit, PmError> 
             }
             row.harness = claim.harness.clone();
             row.session = claim.session.clone();
+            // 열린 리뷰를 맡긴 뒤에 온 글은 앞 대화가 읽었어도 새 대화가 다시 읽는다.
+            if let Some(first) = row.work.iter().map(|work| work.message).min().filter(|_| project_wide) {
+                row.read_to = row.read_to.min(first - 1);
+            }
         }
         row.joined = joined.clone();
         Ok(row.clone())
@@ -875,7 +879,8 @@ fn show_joined_work(ctx: &Ctx, row: &SessionRow) -> Result<Exit, PmError> {
             seen.push(path);
         }
     }
-    let assigned = |mail: &Mail| mail.kind == MailKind::Assign && row.work.iter().any(|work| work.message == mail.n);
+    // 프로젝트의 세션이 맡은 리뷰는 위나 다음 할 일에 나온다. 거기에 없는 것은 냈거나 거둔 리뷰다.
+    let assigned = |mail: &Mail| mail.kind == MailKind::Assign && (row.project_wide() || row.work.iter().any(|work| work.message == mail.n));
     let unread: Vec<Mail> = mails_after(&ctx.home, row.id, row.read_to)?.into_iter().filter(|mail| !assigned(mail)).collect();
     let mut read = row.mail_to;
     for (index, mail) in unread.iter().enumerate() {
@@ -894,7 +899,7 @@ fn show_joined_work(ctx: &Ctx, row: &SessionRow) -> Result<Exit, PmError> {
 
 // ── send, inbox ──────────────────────────────────────────────────────────
 
-/// 프로젝트의 세션은 어느 task 의 세션에나 보낸다. task 를 적지 않으면 지금 리뷰를 맡긴 task 다.
+/// 프로젝트의 세션은 어느 task 의 세션에나 보낸다. task 를 적지 않으면 `--ticket` 의 티켓을 맡은 리뷰, 그런 리뷰가 없으면 지금 리뷰를 맡긴 task 다.
 fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<Exit, PmError> {
     let guard = interrupt_guard()?;
     let sender = registered(ctx)?;
@@ -903,7 +908,8 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
     let records = records_of(ctx)?;
     let (role, task) = split_task(name);
     let project_wide = sender.project_wide();
-    let task = task.or_else(|| if project_wide { records.work_task(&sender, sender.work.first()?) } else { Some(&sender.task) });
+    let about = || sender.work.iter().find(|work| ticket.is_some() && work.ticket.as_deref() == ticket).or(sender.work.first());
+    let task = task.or_else(|| if project_wide { records.work_task(&sender, about()?) } else { Some(&sender.task) });
     let reachable = || {
         let rows: Vec<String> = if project_wide {
             records.sessions.iter().filter(|row| row.id != sender.id).map(|row| if row.project_wide() { row.name.clone() } else { named_in(&row.name, &row.task) }).collect()
@@ -1046,15 +1052,19 @@ fn assigned_later<'r>(row: &'r SessionRow, mail: &Mail) -> Option<&'r Work> {
     row.now_and_waiting().1.iter().find(|work| work.message == mail.n)
 }
 
-/// 편지 한 통의 머리와 글, 그 편지로 맡은 일의 범위와 파일. 기다리는 리뷰를 맡긴 편지면 머리와 한 줄이다.
+/// 편지 한 통의 머리와 글, 그 편지로 맡은 일의 범위와 파일. 기다리는 리뷰나 끝난 리뷰를 맡긴 편지면 머리와 한 줄이다.
 pub(crate) fn show_mail(ctx: &Ctx, records: &Records, row: &SessionRow, mail: &Mail, content: &mut Content) -> Result<(), PmError> {
     content.line(ctx, &mail_head(mail, &row.task));
     if let Some(work) = assigned_later(row, mail) {
         content.line(ctx, &format!("  {} 리뷰는 차례를 기다린다. 지금 리뷰를 내면 그 출력에 이어서 나온다", work.target()));
         return Ok(());
     }
-    ctx.out.line(&mail.text);
     let works: Vec<Work> = row.work.iter().filter(|work| work.message == mail.n).cloned().collect();
+    if row.project_wide() && mail.kind == MailKind::Assign && works.is_empty() {
+        content.line(ctx, "  이미 냈거나 거둔 리뷰다. 더 할 일은 없다");
+        return Ok(());
+    }
+    ctx.out.line(&mail.text);
     for line in work_lines(ctx, records, row, &works)? {
         content.line(ctx, &line);
     }

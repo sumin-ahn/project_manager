@@ -204,6 +204,7 @@ fn plan_submit(ctx: &Ctx, args: &SubmitArgs, row: SessionRow) -> Result<Plan, Pm
     };
     let mut problems: Vec<String> = text.as_deref().and_then(message_text_problem).into_iter().collect();
     let (docs, mut code): (Vec<Work>, Vec<Work>) = selected_works(&row, targets)?.into_iter().partition(|work| work.doc.is_some());
+    let pm = pm_to_tell(ctx, &row, code.first())?;
     let review = if code.iter().any(|work| work.role == SessionRole::CodeReviewer.as_str()) { Some(plan_review(ctx, &row, &mut code)?) } else { None };
     let mut slots: Vec<&str> = code.iter().filter_map(|work| work.slot.as_deref()).collect();
     slots.sort_unstable();
@@ -240,7 +241,7 @@ fn plan_submit(ctx: &Ctx, args: &SubmitArgs, row: SessionRow) -> Result<Plan, Pm
             let cluster = works.first().map(|item| item.ticket.cluster.clone()).unwrap_or_default();
             let branch = cluster_field(&ctx.home, &cluster, BRANCH_KEY, ctx.out)?;
             if branch.is_none() && !works.is_empty() {
-                problems.push(format!("묶음 기록 {cluster} 에 브랜치가 없다. PM 에게 알린다: `pm session send pm '<글>'`"));
+                problems.push(format!("묶음 기록 {cluster} 에 브랜치가 없다. PM 에게 알린다: `pm session send {pm} '<글>'`"));
             }
             branch.map(|branch| Site { slot, branch })
         }
@@ -253,6 +254,12 @@ fn plan_submit(ctx: &Ctx, args: &SubmitArgs, row: SessionRow) -> Result<Plan, Pm
     }
     stop_if_any(&problems)?;
     Ok(plan)
+}
+
+/// 이 일의 문제를 알릴 PM 의 이름. 프로젝트의 세션이면 그 리뷰를 맡긴 PM 이다. 기다리는 리뷰를 먼저 낼 때는 지금 리뷰를 맡긴 PM 이 아니다.
+fn pm_to_tell(ctx: &Ctx, row: &SessionRow, work: Option<&Work>) -> Result<String, PmError> {
+    let Some(work) = work.filter(|_| row.project_wide()) else { return Ok(PM_NAME.to_string()) };
+    Ok(records_of(ctx)?.work_task(row, work).map_or(PM_NAME.to_string(), pm_of))
 }
 
 /// 맡은 문서를 가리키는 말이면 그 문서의 경로. 경로 전체나 파일 이름을 받는다.
@@ -366,7 +373,7 @@ fn commit_changes(ctx: &Ctx, args: &SubmitArgs, plan: &Plan, guard: &InterruptGu
     let (tree, Site { slot, branch }) = (plan.tree(ctx), plan.site());
     let done = with_slot_lock(ctx, slot, &format!("{} 의 제출", plan.row.name), &|| guard.interrupted(), || {
         let solved = resume_halted(ctx, args, plan, &tree)?;
-        if let Some(problem) = tree_problem(ctx, &tree, branch)? {
+        if let Some(problem) = tree_problem(ctx, &tree, branch, &pm_to_tell(ctx, &plan.row, plan.works.first().map(|item| &item.work))?)? {
             return Err(stop(problem));
         }
         if plan.review.is_some() {
