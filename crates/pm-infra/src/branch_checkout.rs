@@ -13,7 +13,7 @@ use crate::branch_store::{
 use crate::cluster_store::{cluster_field, BRANCH_KEY};
 use crate::ctx::Ctx;
 use crate::git::{called_process_error, Captured};
-use crate::halted::{rebase_onto, Rebased};
+use crate::halted::{halted, rebase_onto, Rebased};
 use crate::lease_store::session_name;
 use crate::paths::{display, slot_path};
 use crate::pool_store::{read_lease, read_records, readonly_mutation};
@@ -167,8 +167,6 @@ fn skipped(slot: &str, reason: String) -> RebaseSlotResult {
     RebaseSlotResult { slot: slot.to_string(), outcome: REBASE_SKIPPED, reason: Some(reason), base: None, new_head: None }
 }
 
-/// `_rebase_one` — 슬롯 하나 재배치. 앞 확인(readonly·명의·폴더·dirty·진행 중·브랜치)과 충돌은 결과로, 재배치 성공 뒤 기록 실패는
-/// 오류로 올린다. `owner` 가 None(세션을 정하지 못함, 설계 D3)이면 어느 행과도 맞지 않는다.
 /// 그 슬롯에 맡은 일이 열린 세션과 대상.
 fn open_work_in(ctx: &Ctx, slot: &str) -> Result<Option<String>, SlotOpError> {
     let records = read_records(&ctx.home).map_err(EngineError::from)?;
@@ -176,6 +174,8 @@ fn open_work_in(ctx: &Ctx, slot: &str) -> Result<Option<String>, SlotOpError> {
     Ok((!found.is_empty()).then(|| found.join(", ")))
 }
 
+/// `_rebase_one` — 슬롯 하나 재배치. 앞 확인(readonly·명의·폴더·dirty·진행 중·브랜치)과 충돌은 결과로, 재배치 성공 뒤 기록 실패는
+/// 오류로 올린다. `owner` 가 None(세션을 정하지 못함, 설계 D3)이면 어느 행과도 맞지 않는다.
 fn rebase_one(ctx: &Ctx, slot: &str, onto: Option<&str>, owner: Option<&str>) -> Result<RebaseSlotResult, SlotOpError> {
     let lease = read_lease(&ctx.home, slot)?;
     if lease.as_ref().is_some_and(|lease| lease.role == LEASE_ROLE_READONLY) {
@@ -188,7 +188,7 @@ fn rebase_one(ctx: &Ctx, slot: &str, onto: Option<&str>, owner: Option<&str>) ->
     }
     let Some(path) = slot_worktree(ctx, slot)? else { return Ok(skipped(slot, "no-worktree".to_string())) };
     let git = slot_git(ctx, &path)?;
-    if rebase_in_progress(&git, &path)? {
+    if rebase_in_progress(&git, &path)? || halted(&git).map_err(SlotOpError::Pm)?.is_some() {
         return Ok(skipped(slot, "in-progress".to_string()));
     }
     // 고치는 세션의 발밑에서 파일을 바꾸지 않는다.

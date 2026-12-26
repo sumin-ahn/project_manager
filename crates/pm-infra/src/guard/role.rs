@@ -107,7 +107,7 @@ pub fn write_refusal(home: &Home, records: &Records, row: &SessionRow, place: &P
 }
 
 /// PM 이 파일로 고치지 않는 자리의 글. 라운드와 log 는 명령이 적고, 티켓은 명령이 만들고 옮긴다. 있는 티켓의 글은 고칠 수 있다.
-pub(crate) fn pm_write_refusal(home: &Home, place: &Place) -> Result<Option<String>, EngineError> {
+pub(crate) fn pm_write_refusal(home: &Home, place: &Place, task: &str) -> Result<Option<String>, EngineError> {
     let rel = match place {
         Place::Round { ticket, file } => return Ok(Some(format!("라운드 {ticket}/{file} 는 맡은 세션이 쓴다. PM 은 `pm session assign <역할> {ticket} '<글>'` 로 맡긴다"))),
         Place::Home(rel) => rel,
@@ -115,10 +115,13 @@ pub(crate) fn pm_write_refusal(home: &Home, place: &Place) -> Result<Option<Stri
     };
     let inside = |folder: &Path| rel.strip_prefix(&rel_to_repo(home, folder).replace('\\', "/")).is_some_and(|rest| rest.starts_with('/'));
     if inside(&wiki_dir(home).join("log")) {
-        return Ok(Some("기록(log)은 손으로 고치지 않는다. 적을 것은 `pm log add '<글>'` 로 더한다".to_string()));
+        return Ok(Some(format!("기록(log)은 손으로 고치지 않는다. 적을 것은 `pm log add fix '<제목>' --task {task} '<글>'` 로 더한다. `fix` 는 일의 종류를 적는 영어 낱말이다")));
+    }
+    if inside(&tickets_dir(home).join("clusters")) && !crate::fs::exists(&home.root.join(rel))? {
+        return Ok(Some(format!("묶음 기록은 손으로 만들지 않는다. `pm board cluster new <묶음 이름> --tickets <티켓> --task {task}` 로 만든다")));
     }
     if inside(&tickets_dir(home)) && !crate::fs::exists(&home.root.join(rel))? {
-        return Ok(Some("티켓 파일은 손으로 만들지 않는다. `pm board new '<제목>'` 으로 만들고, 나온 파일의 글을 고친다".to_string()));
+        return Ok(Some(format!("티켓 파일은 손으로 만들지 않는다. `pm board new '<제목>' --task {task}` 으로 만들고, 나온 파일의 글을 고친다")));
     }
     Ok(None)
 }

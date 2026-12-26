@@ -69,7 +69,7 @@ impl Syntax {
         }
     }
 
-    /// 기호 낱말 → 이음 기호. cmd 의 `&` 는 `;` 로 읽는다.
+    /// 기호 낱말 → 이음 기호. cmd 의 `&` 는 `;` 로, bash 의 `|&` 는 `|` 로, case 의 가지를 끝내는 기호는 `;` 로 읽는다.
     fn operator(self, text: &str) -> Option<Operator> {
         match text {
             "&&" => Some(Operator::And),
@@ -78,6 +78,8 @@ impl Syntax {
             "\n" => Some(Operator::Newline),
             "|" => Some(Operator::Pipe),
             "&" if self == Syntax::Cmd => Some(Operator::Seq),
+            "&" => Some(Operator::Background),
+            "|&" | ";;" | ";&" | ";;&" if self == Syntax::Bash => Some(if text == "|&" { Operator::Pipe } else { Operator::Seq }),
             _ => None,
         }
     }
@@ -137,6 +139,8 @@ pub enum Operator {
     Seq,
     Newline,
     Pipe,
+    /// 앞의 목록을 하위 셸에서 뒤로 돌린다. 앞의 `cd` 는 밖으로 퍼지지 않는다.
+    Background,
 }
 
 impl Operator {
@@ -147,6 +151,7 @@ impl Operator {
             Operator::Seq => ";",
             Operator::Newline => "\n",
             Operator::Pipe => "|",
+            Operator::Background => "&",
         }
     }
 }
@@ -366,6 +371,10 @@ pub fn shell_segments(command: &str, syntax: Syntax) -> Option<Segments> {
     let mut current = Vec::new();
     for token in tokens {
         if token.kind == TokenKind::Punct {
+            // PowerShell 의 명령 머리에 있는 `&` 는 뒤의 낱말을 명령으로 부른다.
+            if syntax == Syntax::PowerShell && token.text == "&" && current.is_empty() {
+                continue;
+            }
             if let Some(operator) = token_operator(&token, syntax) {
                 segments.push(std::mem::take(&mut current));
                 operators.push(operator);
@@ -379,6 +388,27 @@ pub fn shell_segments(command: &str, syntax: Syntax) -> Option<Segments> {
     }
     segments.push(current);
     Some(Segments { segments, operators })
+}
+
+/// case 의 무늬와 함수 정의의 머리를 떼어 몸의 명령만 남긴다. 뗀 것이 있으면 참이다. 몸이 도는지는 알 수 없다.
+pub fn strip_body_heads(segments: &mut [Vec<String>], syntax: Syntax) -> bool {
+    if syntax != Syntax::Bash {
+        return false;
+    }
+    let in_case = segments.iter().any(|segment| segment.first().is_some_and(|head| head == "case"));
+    let mut found = in_case;
+    for segment in segments {
+        if let Some(at) = segment.iter().position(|word| in_case && word.ends_with(')') && !word.contains("$(")) {
+            segment.drain(..=at);
+        }
+        // `이름() {`, `이름(){`, `function 이름 {`
+        let Some(at) = segment.iter().position(|word| word == "{" || word.ends_with("){")) else { continue };
+        if segment[at] != "{" || at > 0 && (segment[0] == "function" || segment[at - 1].ends_with(')')) {
+            segment.drain(..=at);
+            found = true;
+        }
+    }
+    found
 }
 
 const REDIRECTION_OPERATORS: &[&str] = &["<", ">", "<<", ">>", "<<<", "<>", ">|", "<&", ">&"];
@@ -639,6 +669,11 @@ fn groups(chars: &[char], syntax: Syntax) -> Result<Vec<(usize, usize)>, Nesting
                     quote = saved;
                 }
             }
+            // `이름()` 과 case 의 무늬 뒤는 명령 자리다.
+            if bash {
+                at_start = true;
+                word.clear();
+            }
             index += 1;
             continue;
         }
@@ -763,8 +798,6 @@ mod tests {
             assert_eq!(segments("git status\n\ngit reset --hard", syntax), seq(&["git", "status"], &["git", "reset", "--hard"], "\n"));
             assert_eq!(segments("git log 2>&1 | head -5", syntax), seq(&["git", "log", "2", ">&", "1"], &["head", "-5"], "|"));
             assert_eq!(segments("git -C C:\\work\\slot reset --hard", syntax), Some((parts(&[&["git", "-C", "C:\u{E000}work\u{E000}slot", "reset", "--hard"]]), vec![])));
-            assert_eq!(segments("git status ;; git reset --hard", syntax), None);
-            assert_eq!(segments("git status |& cat", syntax), None);
             // D4: 이음 기호 뒤 줄바꿈은 그 이음 기호다(Python 은 판독 불가).
             assert_eq!(segments("git status;\ngit reset --hard", syntax), seq(&["git", "status"], &["git", "reset", "--hard"], ";"));
             assert_eq!(segments("git status &&\n\ngit reset --hard", syntax), seq(&["git", "status"], &["git", "reset", "--hard"], "&&"));
@@ -772,14 +805,21 @@ mod tests {
             // D8: 따옴표 친 `;` 는 명령을 나누지 않는다(Python 은 `[echo] ; [git reset --hard]`).
             assert_eq!(segments("echo \";\" git reset --hard", syntax), Some((parts(&[&["echo", ";", "git", "reset", "--hard"]]), vec![])));
         }
-        assert_eq!(segments("git status &", Bash), None);
-        assert_eq!(segments("git status &", PowerShell), None);
+        for syntax in [PowerShell, Cmd] {
+            assert_eq!(segments("git status ;; git reset --hard", syntax), None);
+            assert_eq!(segments("git status |& cat", syntax), None);
+        }
+        assert_eq!(segments("a) x ;; b) y", Bash), seq(&["a)", "x"], &["b)", "y"], ";"));
+        assert_eq!(segments("git status |& cat", Bash), seq(&["git", "status"], &["cat"], "|"));
+        assert_eq!(segments("git status &", Bash), seq(&["git", "status"], &[], "&"));
+        assert_eq!(segments("git status &", PowerShell), seq(&["git", "status"], &[], "&"));
+        assert_eq!(segments("a; & git status", PowerShell), seq(&["a"], &["git", "status"], ";"));
         assert_eq!(segments("git status &", Cmd), seq(&["git", "status"], &[], ";"));
         assert_eq!(segments("git status & git reset --hard", Cmd), seq(&["git", "status"], &["git", "reset", "--hard"], ";"));
-        assert_eq!(segments("git status &\n", Bash), None, "bash 의 홀로 & 는 줄바꿈이 붙어도 판독 불가");
+        assert_eq!(segments("git status &\n", Bash), seq(&["git", "status"], &[], "&"));
         assert_eq!(segments("a #b\nc", Bash), seq(&["a"], &["c"], "\n"));
         assert_eq!(segments("a #b\nc", Cmd), seq(&["a", "#b"], &["c"], "\n"));
-        assert_eq!(segments("x ^& y", Bash), None);
+        assert_eq!(segments("x ^& y", Bash), seq(&["x", "^"], &["y"], "&"));
         assert_eq!(segments("x ^& y", Cmd), seq(&["x"], &["y"], ";"));
         assert_eq!(segments("git commit -m \"unclosed", Bash), None);
 

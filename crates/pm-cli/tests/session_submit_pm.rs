@@ -215,3 +215,40 @@ fn asked_files_need_one_typed_line_per_commit() {
     submit(&lab, "'다시'").exits(1);
     assert_eq!(published(&lab, "deploy/prod.yml"), "good\n");
 }
+
+/// 고침이 든 합친 커밋이 있으면 원격이 앞서도 재배치하지 않고 합쳐 올린다. 겹치면 고친 뒤 글 없이 잇는다.
+#[test]
+fn a_merge_with_edits_is_published_whole() {
+    let lab = on_main("pmsub-merge");
+    theirs(&lab, "b/y.txt", "다른 사람\n");
+    let git = |args: &[&str]| lab.slots.git(&lab.slot(), args);
+    write(&lab.slot().join("a/x.txt"), "PM\n");
+    git(&["commit", "-q", "-am", "하나"]);
+    git(&["fetch", "-q", "origin", "main:refs/remotes/origin/main"]);
+    git(&["merge", "-q", "--no-ff", "--no-commit", "origin/main"]);
+    write(&lab.slot().join("a/more.txt"), "합치며 더한 것\n");
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "합침"]);
+    theirs(&lab, "top2.txt", "위\n");
+    let out = submit(&lab, "").ok();
+    assert!(out.contains("재배치하지 않고 origin/main 를 합친다"), "{out}");
+    assert_eq!((published(&lab, "a/more.txt"), published(&lab, "a/x.txt"), published(&lab, "top2.txt")), ("합치며 더한 것\n".into(), "PM\n".into(), "위\n".into()));
+
+    // 올리지 못한 합침 위에서 겹쳐도 이어 끝낸다.
+    write(&lab.slot().join("a/x.txt"), "PM 둘\n");
+    git(&["commit", "-q", "-am", "둘"]);
+    // 원격의 작업 폴더는 받은 커밋을 따라오지 않는다.
+    lab.slots.git(&lab.shop_remote(), &["reset", "-q", "--hard"]);
+    theirs(&lab, "b/other.txt", "곁\n");
+    git(&["fetch", "-q", "origin", "main:refs/remotes/origin/main"]);
+    git(&["merge", "-q", "--no-ff", "--no-commit", "origin/main"]);
+    write(&lab.slot().join("a/more.txt"), "다시 더한 것\n");
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "합침 둘"]);
+    theirs(&lab, "a/x.txt", "다른 사람\n");
+    let told = submit(&lab, "").exits(1);
+    assert!(told.contains(&format!("합침 충돌. 원격의 새 변경과 겹친다.\n  {SLOT}/a/x.txt")), "{told}");
+    edit(&lab, "a/x.txt", "두 글\n");
+    submit(&lab, "").ok();
+    assert_eq!((published(&lab, "a/more.txt"), published(&lab, "a/x.txt")), ("다시 더한 것\n".into(), "두 글\n".into()));
+}

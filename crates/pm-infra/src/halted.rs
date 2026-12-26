@@ -7,10 +7,11 @@ use crate::ctx::Ctx;
 use crate::finish_git::current_branch;
 use crate::fs::{exists, is_absent, read_text, FsError};
 use crate::git::{GitOutput, RealGit};
+use crate::record_push::Git;
 use crate::session_board::{open_work, records_of, TicketFacts};
 use crate::pool_store::{edit_records, Records};
 use crate::session_commit::{git_ok, slot_changes, split_changes, SlotChange, UNTRACKED};
-use crate::submitted_commits::{cluster_submitted, loose_commits, LooseCommit, Submitted};
+use crate::submitted_commits::{adds_own_content, cluster_submitted, loose_commits, LooseCommit, Submitted};
 use crate::ticket_store::all_clusters_strict;
 use crate::cluster_store::{cluster_live_members, BRANCH_KEY};
 use crate::submodule_git::resync_submodules_selective;
@@ -87,7 +88,7 @@ pub fn halted(git: &SlotGit) -> Result<Option<Halted>, PmError> {
         }));
     }
     let Some(commit) = line_of(git, "MERGE_HEAD")? else { return Ok(None) };
-    Ok(Some(Halted { merge: true, branch: current_branch(git.runner, &git.cwd).map_err(EngineError::from)?, commit: Some(commit.clone()), onto: Some(commit), from: Some("HEAD".into()), unmerged: unmerged()? }))
+    Ok(Some(Halted { merge: true, branch: current_branch(git.runner, &git.cwd).map_err(EngineError::from)?, commit: Some(commit.clone()), onto: Some(commit), from: Some(git_ok(git.runner, &git.cwd, &["rev-parse", "HEAD"])?.trim().to_string()), unmerged: unmerged()? }))
 }
 
 /// 재배치나 합침을 돌린 끝.
@@ -109,12 +110,27 @@ fn ended(git: &SlotGit, output: GitOutput) -> Result<Rebased, PmError> {
     }
 }
 
-/// 지금 브랜치를 `onto` 위로 옮긴다. 충돌이면 그대로 둔다. 사용자의 설정에 따라 다른 자리에 멈추거나 다른 브랜치를 옮기지 않게 한다.
+/// 옮길 범위에 스스로 더한 내용이 있는 합친 커밋이 있어 재배치할 수 없는가. 재배치는 합친 커밋을 버리므로 거기에만 든 고침이 사라진다.
+pub fn must_merge(ctx: &Ctx, git: &SlotGit, onto: &str) -> Result<bool, PmError> {
+    for merge in git_ok(git.runner, &git.cwd, &["rev-list", "--merges", "HEAD", &format!("^{onto}"), "--"])?.lines() {
+        if adds_own_content(ctx, &git.cwd, merge)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 지금 브랜치를 `onto` 위로 옮긴다. 재배치할 수 없으면(`must_merge`) `onto` 를 한 번 합친다. 충돌이면 그대로 둔다. 사용자의 설정에 따라 다른 자리에
+/// 멈추거나 다른 브랜치를 옮기지 않게 한다.
 pub fn rebase_onto(ctx: &Ctx, git: &SlotGit, onto: &str, interrupted: &dyn Fn() -> bool) -> Result<Rebased, PmError> {
     positional(onto, "재배치의 바탕")?;
-    let args = ["-c", "rebase.autoSquash=false", "-c", "rebase.updateRefs=false", "-c", "rebase.autoStash=false", "rebase", "--merge", onto];
+    let args: &[&str] = if must_merge(ctx, git, onto)? {
+        &["-c", "merge.autoStash=false", "merge", "--no-ff", "--no-squash", "--commit", "--no-edit", onto]
+    } else {
+        &["-c", "rebase.autoSquash=false", "-c", "rebase.updateRefs=false", "-c", "rebase.autoStash=false", "rebase", "--merge", onto]
+    };
     // 커밋이 많으면 오래 걸리므로 시간 제한을 두지 않는다.
-    let output = git.runner.run(&git.cwd, &args, &NO_EDITOR, None).map_err(EngineError::from)?;
+    let output = git.runner.run(&git.cwd, args, &NO_EDITOR, None).map_err(EngineError::from)?;
     if output.code != 0 && interrupted() {
         git.runner.forget_remembered();
         return Ok(match call_off(ctx, git)? {
@@ -263,6 +279,7 @@ pub fn halted_text(ctx: &Ctx, git: &SlotGit, slot: &str, found: &Halted) -> Resu
 /// 슬롯의 대여 줄에서 이어 끝내는 재배치를 적는 칸. 세션이 바뀌어도 이어진다.
 const SOLVING_KEY: &str = "solving";
 const ONTO_KEY: &str = "onto";
+const FROM_KEY: &str = "from";
 const LOOSE_KEY: &str = "loose";
 
 /// 이어 끝내는 재배치. 제출이 끝나거나 되돌리면 지운다.
@@ -272,6 +289,8 @@ pub struct Solving {
     pub files: Vec<String>,
     /// 재배치의 새 바탕.
     pub onto: String,
+    /// 시작하기 전의 브랜치 끝.
+    pub from: String,
     /// 시작하기 전에도 제출을 거치지 않았던 커밋들. 재배치해도 그대로인 지은이, 시각, 제목이다.
     pub loose: Vec<String>,
 }
@@ -290,7 +309,7 @@ pub fn solving(records: &Records, slot: &str) -> Option<Solving> {
         Some(JValue::Arr(items)) => items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect(),
         _ => Vec::new(),
     };
-    Some(Solving { files: texts(REBASED_KEY), onto: row.get(ONTO_KEY)?.as_str()?.to_string(), loose: texts(LOOSE_KEY) })
+    Some(Solving { files: texts(REBASED_KEY), onto: row.get(ONTO_KEY)?.as_str()?.to_string(), from: row.get(FROM_KEY)?.as_str()?.to_string(), loose: texts(LOOSE_KEY) })
 }
 
 /// 적거나(`Some`) 지운다.
@@ -299,7 +318,7 @@ pub fn set_solving(ctx: &Ctx, slot: &str, solving: Option<&Solving>) -> Result<(
         for lease in records.leases.iter_mut().filter(|lease| lease.slot == slot) {
             lease.extra.retain(|(key, _)| key != SOLVING_KEY);
             if let Some(solving) = solving {
-                let pairs = [(REBASED_KEY, text_list(&solving.files)), (ONTO_KEY, JValue::Str(solving.onto.clone())), (LOOSE_KEY, text_list(&solving.loose))];
+                let pairs = [(REBASED_KEY, text_list(&solving.files)), (ONTO_KEY, JValue::Str(solving.onto.clone())), (FROM_KEY, JValue::Str(solving.from.clone())), (LOOSE_KEY, text_list(&solving.loose))];
                 lease.extra.push((SOLVING_KEY.into(), JValue::Obj(pairs.map(|(key, value)| (key.to_string(), value)).to_vec())));
             }
         }
@@ -341,9 +360,21 @@ fn known_commits(ctx: &Ctx, slot: &str, cluster: Option<&str>) -> Result<Submitt
     Ok(known)
 }
 
+/// 사용자가 터미널에서 되돌린 재배치의 기록을 지운다. 끝난 재배치면 그 바탕이 지금 브랜치에 들어 있다.
+fn forget_called_off(ctx: &Ctx, git: &SlotGit, slot: &str) -> Result<(), PmError> {
+    let Some(state) = solving(&records_of(ctx)?, slot) else { return Ok(()) };
+    if !(Git { runner: git.runner, root: &git.cwd }).contains("HEAD", &state.onto)? {
+        set_solving(ctx, slot, None)?;
+    }
+    Ok(())
+}
+
 /// 하다 만 재배치나 합침을 이 세션이 푼 파일로 이어 끝낸다. 부르는 쪽이 슬롯 잠금을 쥔다.
 pub fn resume(ctx: &Ctx, git: &SlotGit, solver: &Solver) -> Result<Resumed, PmError> {
-    let Some(found) = halted(git)? else { return Ok(Resumed::Nothing) };
+    let Some(found) = halted(git)? else {
+        forget_called_off(ctx, git, solver.slot)?;
+        return Ok(Resumed::Nothing);
+    };
     let stuck = |text: String| Ok(Resumed::Stuck(text));
     if found.broken() {
         return stuck(format!("{} 의 재배치가 강제로 끊겨 이을 수 없다. 이으면 커밋이 말없이 빠질 수 있다.", solver.slot));
@@ -380,12 +411,13 @@ pub fn resume(ctx: &Ctx, git: &SlotGit, solver: &Solver) -> Result<Resumed, PmEr
         return stuck(format!("이 세션의 것이 아닌 변경이 있어 이을 수 없다: {}. 자기가 바꿨으면 `--add` 로 적고, 아니면 고친 세션이 되돌린다", blocking.join(", ")));
     }
     let cluster = cluster_on(ctx, found.branch.as_deref())?.map(|(cluster, _)| cluster);
-    let mut state = match solving(&records, solver.slot) {
+    let (Some(onto), Some(from)) = (&found.onto, &found.from) else { return stuck("재배치의 바탕을 읽지 못했다".into()) };
+    // 적힌 것이 다른 재배치의 것이면 처음부터 다시 적는다.
+    let mut state = match solving(&records, solver.slot).filter(|state| state.onto == *onto && state.from == *from) {
         Some(state) => state,
         None => {
-            let (Some(onto), Some(from)) = (&found.onto, &found.from) else { return stuck("재배치의 바탕을 읽지 못했다".into()) };
             let loose = loose_commits(ctx, &git.cwd, onto, from, &known_commits(ctx, solver.slot, cluster.as_deref())?)?;
-            Solving { files: Vec::new(), onto: onto.clone(), loose: loose.iter().map(same_after_rebase).collect() }
+            Solving { files: Vec::new(), onto: onto.clone(), from: from.clone(), loose: loose.iter().map(same_after_rebase).collect() }
         }
     };
     let files: Vec<String> = found.unmerged.iter().chain(&split.mine).cloned().collect();

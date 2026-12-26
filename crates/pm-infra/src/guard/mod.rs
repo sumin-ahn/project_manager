@@ -210,10 +210,10 @@ fn judge_clean_tool_input(ctx: &Ctx, site: &GuardSite, tool_name: &str, tool_inp
             reason: guard_stop_reason(&cases, &detail, &[]),
         });
     }
-    if row.is_some() {
+    if let Some(row) = row {
         let mut refused = Vec::new();
         for target in &targets {
-            refused.extend(role::pm_write_refusal(&ctx.home, &role::place_of(&guard, target)?)?);
+            refused.extend(role::pm_write_refusal(&ctx.home, &role::place_of(&guard, target)?, &row.task)?);
         }
         if !refused.is_empty() {
             refused.dedup();

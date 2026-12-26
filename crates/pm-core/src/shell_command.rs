@@ -5,7 +5,7 @@
 
 use crate::platform::Os;
 use crate::session_rules::PM_NAME;
-use crate::shell_read::{is_ascii_number, shell_segments, Syntax};
+use crate::shell_read::{is_ascii_number, shell_segments, Syntax, RESERVED_WORDS};
 use crate::shell_removal::indirect_words;
 use regex::Regex;
 use std::sync::LazyLock;
@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 /// 인자 글을 셸·명령으로 다시 실행하는 명령(PowerShell·cmd 실행 파일 셋은 Rust 판에서 더했다, PM 확인 2). `script`, `tmux`, `screen`, `su`, `flock`
 /// 은 받은 글을 다른 터미널이나 셸에서 돌린다.
 const INDIRECT_EXECUTORS: &[&str] =
-    &["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "xargs", "find", "alias", "watch", "parallel", "cmd", "powershell", "pwsh", "script", "tmux", "screen", "su", "flock"];
+    &["sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "xargs", "find", "alias", "watch", "parallel", "cmd", "powershell", "pwsh", "script", "tmux", "screen", "su", "flock", "invoke-expression", "iex", "start-process"];
 /// 그 가운데 글을 sh 문법으로 돌리는 것.
 const TEXT_EXECUTORS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "eval", "script", "tmux", "screen", "su", "flock"];
 /// `find` 에서 뒤의 낱말을 명령으로 돌리는 동작.
@@ -88,12 +88,17 @@ fn sets_git_target(value: &str) -> bool {
     value.starts_with("GIT_WORK_TREE=") || value.starts_with("GIT_DIR=")
 }
 
+/// 뒤의 낱말을 명령으로 돌리는 낱말인가 — 감싸는 명령과 셸의 예약어.
+fn runs_next_word(name: &str) -> bool {
+    PREFIX_COMMANDS.contains(&name) || RESERVED_WORDS.contains(&name)
+}
+
 /// 앞붙임·감싸는 명령·옵션·숫자 낱말을 걷은 명령 낱말 자리(값 받는 옵션 뒤 값에서 멈춘다).
 pub fn command_word_index(values: &[String], os: Os) -> usize {
     values
         .iter()
         .position(|value| {
-            !(is_assignment(value) || COMMAND_WRAPPERS.contains(&command_name(value, os).as_str()) || value.starts_with('-') || is_ascii_number(value))
+            !(is_assignment(value) || COMMAND_WRAPPERS.contains(&command_name(value, os).as_str()) || PREFIX_COMMANDS.contains(&command_name(value, os).as_str()) || value.starts_with('-') || is_ascii_number(value))
         })
         .unwrap_or(values.len())
 }
@@ -294,6 +299,18 @@ pub fn shell_git_command(segment: &[String], os: Os) -> Option<ShellGitCommand> 
                     index += 1;
                 }
             }
+            name if runs_next_word(name) => {
+                index += 1;
+                let options = values[index..].iter().take_while(|word| word.starts_with('-')).count();
+                index += options;
+                let plain = |word: &String| is_git(word) || COMMAND_WRAPPERS.contains(&command_name(word, os).as_str()) || runs_next_word(&command_name(word, os));
+                if options == 0 || values.get(index).is_none_or(plain) {
+                    continue;
+                }
+                // 다음 낱말이 옵션의 값인지 모른다. 글만 다루는 명령의 인자는 자료다.
+                let data = values[index..].iter().position(|word| DATA_COMMANDS.contains(&command_name(word, os).as_str()) && !is_git(word)).map_or(values.len(), |at| index + at);
+                return uncertain_git(index, override_).filter(|found| found.index < data);
+            }
             _ => {
                 // 명령 낱말 자체가 변수·명령 치환이면 실행 시점에 감싸는 명령이 될 수 있다. 뒤 git 을 불확실로 올린다.
                 if values[index].contains(['$', '`']) {
@@ -357,7 +374,7 @@ pub fn only_shows(word: &str, os: Os) -> bool {
 }
 
 /// 뒤의 낱말을 명령으로 돌리는 명령. 옵션의 값과 명령을 가리지 않고, 뒤의 낱말마다 도는 것으로 본다.
-const PREFIX_COMMANDS: &[&str] = &["setsid", "stdbuf", "ionice", "time", "!"];
+const PREFIX_COMMANDS: &[&str] = &["setsid", "stdbuf", "ionice", "time", "!", "coproc"];
 
 /// 간단 명령이 실제로 돌리는 명령들. 실행 위치의 확실성은 보지 않는다. 명령 자신, 감싸는 명령(`env -u X`, `setsid`) 뒤의 것, 글을 다시 실행하는
 /// 명령(`sh -c`, `eval`)의 글 안의 것이다. 글만 다루는 명령(`echo`, `grep`)의 인자와 메시지 속의 낱말은 자료라 내지 않는다. `pm` 은 모르는 명령
@@ -382,6 +399,8 @@ pub fn runs(command: &[String], os: Os) -> Vec<Vec<String>> {
         // 넘기는 명령을 낱말로 알 수 있다.
         Some((index, name, texts)) if name == "find" => bare(index).chain(find_commands(&texts).into_iter().flat_map(|words| runs(words, os))).collect(),
         Some((index, name, texts)) if name == "xargs" => bare(index).chain(runs(xargs_command(&texts), os)).collect(),
+        // 인자들을 빈칸으로 이어 한 글로 돌린다.
+        Some((_, name, texts)) if name == "eval" => bare(command.len()).chain(text_runs(&texts.join(" "), os)).collect(),
         Some((_, name, texts)) if TEXT_EXECUTORS.contains(&name.as_str()) => bare(command.len()).chain(texts.iter().flat_map(|text| text_runs(text, os))).collect(),
         Some((_, _, texts)) => bare(command.len()).chain(pm_runs(&texts, os)).collect(),
     };
@@ -436,6 +455,15 @@ pub fn runs_text(command: &[String], os: Os) -> bool {
         "xargs" => !is_data(xargs_command(&texts)),
         _ => true,
     })
+}
+
+/// 이 명령이 표준 입력의 글을 셸로 돌리는가. 스크립트 파일이나 `-c` 의 글을 받은 셸에게 입력은 자료다.
+pub fn runs_input(command: &[String], os: Os) -> bool {
+    let Some((name, arguments)) = indirect_executor(command, command_word_index(command, os), os) else { return false };
+    let shell = matches!(name.as_str(), "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "cmd" | "powershell" | "pwsh" | "invoke-expression" | "iex");
+    let reads_all = |word: &String| matches!(word.as_str(), "-" | "-s" | "/dev/stdin");
+    let given_text = |word: &String| word.starts_with('-') && !word.starts_with("--") && word.to_lowercase().ends_with('c');
+    shell && (arguments.iter().any(reads_all) || arguments.iter().all(|word| word.starts_with(['-', '+', '/']) && !given_text(word)))
 }
 
 /// 하네스 세션을 task 의 이름 하나로 등록하는 `pm` 호출의 값(글 그대로. 미확장 여부는 부르는 쪽이 `unexpanded_parameters` 로

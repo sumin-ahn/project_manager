@@ -32,7 +32,7 @@ use pm_infra::ctx::Ctx;
 use pm_infra::finish_git::{current_branch, git_in_progress, FinishGitError};
 use pm_infra::finish_store::{ticket_snapshot, ticket_title};
 use pm_infra::fs::{force_rmtree, read_text_keep_newlines};
-use pm_infra::halted::{halted, halted_text, rebase_onto, Rebased};
+use pm_infra::halted::{halted, halted_text, must_merge, rebase_onto, Rebased};
 use pm_infra::integration::{Integration, Received};
 use pm_infra::log_store::append_entry;
 use pm_infra::out::{Encoding, Out, Sink};
@@ -671,7 +671,7 @@ impl<'a> Closer<'a> {
                     self.line(format!("합치기: 시험하는 동안 {} 에 새 커밋이 왔다. 다시 재배치한다", open.branch));
                     continue;
                 }
-                if let Err(why) = open.advance(&commit)? {
+                if let Err(why) = open.advance(local.as_deref(), &commit)? {
                     return Err(stop(format!("이 PC 의 {} 를 합친 커밋으로 옮기지 못했다: {why}\n까닭을 푼 뒤 같은 명령을 다시 부른다", open.branch)));
                 }
                 if !open.has_remote() {
@@ -686,7 +686,7 @@ impl<'a> Closer<'a> {
             match open.send(&commit)? {
                 Pushed::Accepted => {
                     self.line(format!("올리기: {} 를 {} 에 올렸다", short(&commit), open.shown()));
-                    if let Err(why) = open.advance(&commit)? {
+                    if let Err(why) = open.advance(local.as_deref(), &commit)? {
                         self.out().err_line(&format!("이 PC 의 {} 를 원격에 맞추지 못했다. 다음에 받을 때 맞춘다. {why}", open.branch));
                     }
                     watch_ci_of(self.ctx, self.request.task, &code.repo, &commit, &open.branch)?;
@@ -727,13 +727,18 @@ impl<'a> Closer<'a> {
             return Ok(true);
         }
         let git = SlotGit::new(self.ctx.git, self.ctx.env, &code.tree)?;
+        let merging = must_merge(self.ctx, &git, tip)?;
         match rebase_onto(self.ctx, &git, tip, self.interrupted)? {
             Rebased::Done => {}
             Rebased::Halted(found) => return Err(stop(halted_text(self.ctx, &git, &code.slot, &found)?)),
-            Rebased::Refused(why) => return Err(stop(format!("git 이 재배치를 시작하지 못했다. 바뀐 것은 없다.\n{why}"))),
+            Rebased::Refused(why) => return Err(stop(format!("git 이 {}. 바뀐 것은 없다.\n{why}", if merging { "통합 브랜치를 합치지 못했다" } else { "재배치를 시작하지 못했다" }))),
             Rebased::Interrupted => return Ok(false),
         }
         after_rebase(self.ctx, &code.slot, &git, tip).map_err(slot_error)?;
+        if merging {
+            self.line(format!("합치기: {} 의 새 커밋을 {} 에 합쳤다. 고침이 든 합친 커밋이 있어 재배치하지 않는다", open.branch, code.branch));
+            return Ok(true);
+        }
         let moved = open.commits_between(tip, &self.tip(code)?)?.len();
         self.line(format!("재배치: 커밋 {moved}개를 {} 위로 옮겼다", open.branch));
         Ok(true)

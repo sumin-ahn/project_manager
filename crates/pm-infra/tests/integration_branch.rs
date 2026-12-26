@@ -103,7 +103,7 @@ fn a_merged_commit_left_here_is_dropped_only_when_the_branch_keeps_it() {
 
     rig.on_base("theirs.txt", rig.remote.to_str().unwrap());
     let theirs = rig.tip(&rig.remote, BASE);
-    rig.open(|open| open.advance(&made).unwrap().unwrap());
+    rig.open(|open| open.advance(Some(&base), &made).unwrap().unwrap());
     assert!(matches!(rig.receive(), Received::Ready { tip: Some(tip), .. } if tip == theirs));
     assert_eq!(rig.tip(&rig.slot, BASE), theirs);
 
@@ -138,4 +138,31 @@ fn sending_tells_behind_refused_and_unreachable_apart() {
     assert_eq!(rig.tip(&rig.slot, BASE), before, "거절된 동안 이 PC 는 그대로다");
     assert_eq!(rig.open(|open| open.send(&made).unwrap()), Pushed::Accepted);
     assert_eq!(rig.open(|open| open.merged(&rig.tip(&rig.slot, BRANCH)).unwrap()), Some(made));
+}
+
+/// 사용자가 합친 커밋에 내용을 더했으면 묶음 브랜치가 남아 있어도 버리지 않는다. 아무 쪽도 바꾸지 않는다.
+#[test]
+fn a_merge_with_its_own_content_is_kept() {
+    let rig = Rig::new("int-own");
+    let made = rig.merged();
+    rig.git(&rig.slot, &["checkout", "-q", "--detach", &made]);
+    write(&rig.slot.join("added.txt"), "더한 것");
+    rig.git(&rig.slot, &["add", "-A"]);
+    rig.git(&rig.slot, &["commit", "-q", "--amend", "--no-edit"]);
+    let own = rig.tip(&rig.slot, "HEAD");
+    rig.on_base("theirs.txt", rig.remote.to_str().unwrap());
+    let theirs = rig.tip(&rig.remote, BASE);
+    rig.git(&rig.slot, &["update-ref", &format!("refs/heads/{BASE}"), &own]);
+    assert!(matches!(rig.receive(), Received::Split(_)));
+    assert_eq!((rig.tip(&rig.slot, BASE), rig.tip(&rig.remote, BASE)), (own, theirs));
+}
+
+/// 통합 브랜치를 든 폴더가 없을 때, 앞에서 본 끝과 다르면 옮기지 않는다.
+#[test]
+fn a_branch_moved_since_it_was_seen_is_left_alone() {
+    let rig = Rig::new("int-seen");
+    let (seen, made) = (rig.tip(&rig.slot, BASE), rig.merged());
+    let other = rig.on_base("other.txt", ".");
+    assert!(rig.open(|open| open.advance(Some(&seen), &made).unwrap()).is_err());
+    assert_eq!(rig.tip(&rig.slot, BASE), other);
 }

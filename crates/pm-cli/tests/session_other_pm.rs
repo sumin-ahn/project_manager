@@ -1,6 +1,6 @@
 //! 같은 PM 홈의 다른 task 의 PM 과 주고받는 메시지. 의견이고, 맡기기나 승인이 아니다.
 
-use crate::session_support::{SessionLab, PM_SESSION, TASK};
+use crate::session_support::{write, SessionLab, PM_SESSION, SLOT, TASK};
 use pm_core::git_policy::GRANT_HEAD;
 
 const BILLING_PM: &str = "bbbbbbbb-0000-4000-8000-000000000001";
@@ -69,4 +69,23 @@ fn only_pms_talk_across_tasks() {
     let run = lab.run_with(lab.pm_command(Some(PM_SESSION), &["session", "send", "pm@billing", "-"]), &format!("{GRANT_HEAD} git push\n"));
     assert_eq!(run.code, 1, "{}{}", run.out, run.err);
     assert_eq!(lab.mails().len(), before);
+}
+
+/// 다른 task 가 잡은 슬롯의 변경은 이름을 적어도 커밋하지 않는다. 잡은 쪽의 PM 은 낼 수 있다.
+#[test]
+fn a_pm_never_commits_in_a_slot_of_another_task() {
+    let lab = SessionLab::new("other-pm-slot");
+    lab.open_pm();
+    lab.pm(None, &["config", "task", "new", "billing"]).ok();
+    lab.shell(BILLING_PM, "pm bootstrap --task billing").ok();
+    write(&lab.slot().join("a/x.txt"), "main 의 것\n");
+    let view = || (lab.slots.git(&lab.slot(), &["rev-parse", "HEAD"]), lab.slots.git(&lab.slot(), &["status", "--porcelain"]));
+    let before = view();
+    for option in ["--add", "--leave"] {
+        let refused = lab.shell(BILLING_PM, &format!("pm session submit {option} {SLOT}/a/x.txt '남의 것'")).exits(1);
+        assert!(refused.contains(&format!("{SLOT} 은 task {TASK} 의 슬롯이다. 이 세션은 billing 의 것이다")), "{refused}");
+    }
+    assert_eq!(view(), before);
+    lab.shell(PM_SESSION, &format!("pm session submit --add {SLOT}/a/x.txt '내 것'")).ok();
+    assert_eq!(lab.slots.git(&lab.slot(), &["status", "--porcelain"]), "");
 }

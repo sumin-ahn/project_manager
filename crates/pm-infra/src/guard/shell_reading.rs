@@ -3,16 +3,16 @@
 //! 판독 규칙(낱말·이음 기호·heredoc·리다이렉션·명령 낱말)은 pm-core 함수다. 여기서는 그 결과로 이음 판정과 `cd` 추적, 글자 그대로인 변수 채우기를
 //! 한다. 괄호 묶음·명령 치환 속 글은 바깥에 `cd` 가 없을 때 지금 폴더에서 도는 것으로 읽고, 있으면 위치를 정하지 못한 호출로 둔다.
 
-use super::hand_git::{indirect_lost_git, parse_git_argv, EXPANSION_CHARS};
+use super::hand_git::{indirect_gits, indirect_lost_git, parse_git_argv, EXPANSION_CHARS};
 use super::{expand_user, Guard};
 use pm_core::exit::EngineError;
 use pm_core::platform::Os;
 use pm_core::shell_command::{
-    command_name, command_word_index, cwd_change_kind, engine_invocations, indirect_executor, pm_runs, runs, runs_text, shell_git_command, unexpanded_parameters, CwdChange,
+    command_name, command_word_index, cwd_change_kind, engine_invocations, indirect_executor, pm_runs, runs, runs_input, runs_text, shell_git_command, unexpanded_parameters, CwdChange,
 };
 use pm_core::shell_read::{
     git_bash_drive_path, hidden_target_change, merge_shell_readings, normalize_line_continuations, normalize_path_notation, shell_check, shell_segments, split_groups,
-    strip_heredoc_bodies, without_redirections, Operator, ShellGitInvocation, ShellName, ShellParseResult, Syntax,
+    strip_body_heads, strip_heredoc_bodies, without_redirections, Operator, ShellGitInvocation, ShellName, ShellParseResult, Syntax,
 };
 use pm_core::shell_removal::{indirect_file_removal_argvs, indirect_words, shell_removal_calls};
 use std::path::PathBuf;
@@ -175,8 +175,17 @@ impl Guard<'_> {
         };
         // 셸이 표준 입력으로 받아 실행하는 글이다.
         let has_body = executable.trim_end() != command.trim_end();
-        if has_body && shell_segments(&executable, syntax).is_none_or(|parsed| parsed.segments.iter().any(|segment| runs_text(segment, self.site.os))) {
-            reading.runs.extend(pm_runs(&indirect_words(command), self.site.os));
+        if has_body {
+            let segments = shell_segments(&executable, syntax).map(|parsed| parsed.segments);
+            if segments.as_ref().is_none_or(|segments| segments.iter().any(|segment| runs_text(segment, self.site.os))) {
+                reading.runs.extend(pm_runs(&indirect_words(command), self.site.os));
+            }
+            if let Some(segments) = segments.filter(|segments| segments.iter().any(|segment| runs_input(&without_redirections(segment).0, self.site.os))) {
+                let kept: Vec<&str> = executable.lines().collect();
+                let body: Vec<&str> = command.lines().enumerate().filter(|(at, line)| kept.get(*at).is_none_or(|kept| kept != line)).map(|(_, line)| line).collect();
+                let ran = self.text_reading(&body.join("\n"), Syntax::Bash, &Outside { here: !moves(&segments), values: Vec::new() })?;
+                reading = merge_shell_readings(reading, vec![ran]);
+            }
         }
         Ok(reading)
     }
@@ -196,11 +205,11 @@ impl Guard<'_> {
         Ok(result)
     }
 
-    /// 구문을 못 푼 명령 — 그 글 속 되돌릴 수 없는 git·파일 삭제를 위치를 정하지 못한 호출로 올린다(판정 불가를 통과로 두지 않는다).
+    /// 구문을 못 푼 명령 — 그 글 속 git 과 파일 삭제를 위치를 정하지 못한 호출로 올린다(판정 불가를 통과로 두지 않는다).
     fn unparsable_reading(&self, command: &str) -> ShellParseResult {
         let hidden = |argv: Vec<String>| ShellGitInvocation { cwd: self.directory.clone(), argv, certain: false, target_repo_certain: false };
         ShellParseResult {
-            invocations: indirect_lost_git(command, self.site.os).into_iter().map(hidden).collect(),
+            invocations: indirect_gits(command).into_iter().map(hidden).collect(),
             engine_invocations: Vec::new(),
             removal_invocations: indirect_file_removal_argvs(command, false, self.site.os).into_iter().map(hidden).collect(),
             runs: pm_runs(&indirect_words(command), self.site.os),
@@ -219,10 +228,10 @@ impl Guard<'_> {
             }
         }
         let operators = parsed.operators;
-        let segments = parsed.segments;
+        let mut segments = parsed.segments;
+        let bodies = strip_body_heads(&mut segments, syntax);
+        let unsupported_control = bodies || segments.iter().any(|segment| segment.first().is_some_and(|head| UNSUPPORTED_CONTROL.contains(&head.as_str())));
         let shell_words: Vec<String> = segments.iter().flatten().cloned().collect();
-        let unsupported_control =
-            segments.iter().any(|segment| segment.first().is_some_and(|head| UNSUPPORTED_CONTROL.contains(&head.as_str())));
         let has_grouping = shell_words.iter().any(|word| (word.starts_with('(') || word.ends_with(')')) && !word.starts_with(":("));
         let moves = moves(&segments);
         let certainty = Certainty {
@@ -238,7 +247,9 @@ impl Guard<'_> {
         let mut values = outside.values.clone();
         // 첫 묶음보다 앞에서 정한 값만 묶음 속에서도 그 값이다.
         let mut before_groups: Option<usize> = None;
-        let mut in_body = false;
+        let mut in_body = bodies;
+        // 뒤로 돌리는 목록을 읽는 동안, 그 끝의 자리와 밖의 위치.
+        let mut background: Option<(usize, Location)> = None;
         let mut result = ShellParseResult::default();
         let mut last_status: Option<bool> = None;
         let mut in_if_condition = false;
@@ -260,11 +271,21 @@ impl Guard<'_> {
                     here = location;
                 }
             }
+            if !matches!(previous, Some(Operator::And | Operator::Or)) {
+                let last = (i..operators.len()).find(|at| !matches!(operators[*at], Operator::And | Operator::Or | Operator::Pipe));
+                background = last.filter(|at| operators[*at] == Operator::Background).map(|at| (at, here.clone()));
+            }
             let base = passed.clone().unwrap_or_else(|| here.clone());
             let mut group_status: Option<bool> = None;
             // 이어진 명령 가운데 하나가 받은 글을 실행하면 앞 명령의 인자도 도는 글이다.
             if pipeline && segments[i..=end].iter().any(|segment| runs_text(segment, self.site.os)) {
                 result.runs.extend(segments[i..=end].iter().flat_map(|segment| pm_runs(segment, self.site.os)));
+                // 표준 입력의 글을 셸로 돌리는 명령이 있으면 앞 명령의 인자가 그 글이다.
+                if let Some(at) = (i + 1..=end).rev().find(|at| runs_input(&without_redirections(&segments[*at]).0, self.site.os)) {
+                    let texts = segments[i..at].iter().map(|segment| segment.join(" "));
+                    let hidden = texts.flat_map(|text| indirect_lost_git(&text, self.site.os)).map(|argv| ShellGitInvocation { cwd: self.directory.clone(), argv, certain: false, target_repo_certain: false });
+                    result.invocations.extend(hidden);
+                }
             }
 
             for segment in &segments[i..=end] {
@@ -306,7 +327,7 @@ impl Guard<'_> {
                 if !in_if_condition && !starts_then && !starts_else && if_body_check != Some(true) && check == Some(true) {
                     check = if_body_check;
                 }
-                let always = !pipeline && !in_body && matches!(previous, None | Some(Operator::Seq | Operator::Newline));
+                let always = !pipeline && !in_body && background.is_none() && matches!(previous, None | Some(Operator::Seq | Operator::Newline | Operator::Background));
                 if always && segment.first().is_some_and(|word| word == SET_BUILTIN) {
                     stops_on_error |= segment[1..].iter().any(|word| word == "errexit" || (word.starts_with('-') && !word.starts_with("--") && word.contains('e')));
                 }
@@ -343,6 +364,9 @@ impl Guard<'_> {
 
             if check != Some(false) {
                 last_status = group_status;
+            }
+            if let Some((_, outside)) = background.take_if(|(at, _)| *at == end) {
+                (here, passed) = (outside, None);
             }
             i = end + 1;
         }
@@ -387,7 +411,14 @@ impl Guard<'_> {
             }
         }
 
-        let name = command[0].as_str();
+        // 성공과 실패를 뒤집거나 시간을 세는 `cd` 도 자리를 옮긴다.
+        let name = match command.iter().find(|word| !matches!(word.as_str(), "!" | "time")) {
+            Some(word) if cwd_change_kind(word).is_some() && command[0] != *word => {
+                let nowhere = Location { repos: repos.clone(), certain: false };
+                return Ok(SimpleOutcome { after: nowhere, ..unchanged(None, engine_calls) });
+            }
+            _ => command[0].as_str(),
+        };
         let proven = |value: bool| if execute == Some(true) { Some(value) } else { None };
         if name == FAILURE_BUILTIN {
             return Ok(unchanged(proven(false), engine_calls));
@@ -446,7 +477,11 @@ impl Guard<'_> {
 /// 글을 다시 실행하는 명령(`bash -c`·`eval`·`xargs`)이 돌리는 git 과, 그 실행 위치가 이 명령의 것인지.
 fn indirect_git(words: &[String], os: Os) -> Vec<(Vec<String>, bool)> {
     let index = command_word_index(words, os);
-    let Some((_, texts)) = indirect_executor(words, index, os) else { return Vec::new() };
+    let Some((name, mut texts)) = indirect_executor(words, index, os) else { return Vec::new() };
+    if name == "start-process" {
+        // PowerShell 은 인자의 목록을 쉼표로 적는다.
+        texts.iter_mut().for_each(|text| *text = text.replace(',', " "));
+    }
     let stays = !texts.iter().flat_map(|text| indirect_words(text)).any(|word| cwd_change_kind(&word).is_some());
     let mut found: Vec<(Vec<String>, bool)> = runs(&words[index..], os).into_iter().filter(|run| command_name(&run[0], os) == GIT_WORD).map(|run| (run, stays)).collect();
     for argv in indirect_lost_git(&texts.join(" "), os) {

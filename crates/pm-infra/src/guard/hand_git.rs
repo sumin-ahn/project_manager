@@ -201,7 +201,12 @@ fn indirect_git_list_calls(text: &str) -> Vec<Vec<String>> {
 /// 셸·코드 글 속 git 호출 가운데 되돌릴 수 없는 꼴의 argv.
 pub(super) fn indirect_lost_git(text: &str, os: Os) -> Vec<Vec<String>> {
     let lost = |argv: &Vec<String>| parse_git_argv(argv, os).is_some_and(|parsed| parsed.hands(os).iter().any(|hand| hand.lost));
-    indirect_git_calls(text).into_iter().chain(indirect_git_list_calls(text)).filter(lost).collect()
+    indirect_gits(text).into_iter().filter(lost).collect()
+}
+
+/// 셸·코드 글 속 git 호출의 argv.
+pub(super) fn indirect_gits(text: &str) -> Vec<Vec<String>> {
+    indirect_git_calls(text).into_iter().chain(indirect_git_list_calls(text)).collect()
 }
 
 /// 손 git 을 막는 저장소.
@@ -352,7 +357,17 @@ impl Guard<'_> {
             Folder::Unknown => return Ok(Some(Judgment { verdict: Verdict::Warn, case: None, reason: UNKNOWN_FOLDER.to_string() })),
         };
         let Some(repo) = guarded_repo(&self.ctx.home, &folder)? else { return Ok(None) };
-        let reason = self.instead_text(&repo, &folder, &parsed, *hand, row)?;
+        let mut hand = *hand;
+        // 낱말 하나짜리 checkout 이 있는 파일을 가리키면 브랜치 바꾸기가 아니라 고친 것을 버리기다.
+        if parsed.subcommand == "checkout" && hand.instead == Instead::Switch {
+            let words = git_arguments(&parsed.args, "", &[], None).operands;
+            if let [only] = words.as_slice() {
+                if !only.contains(['*', '?', '[']) && crate::fs::exists(&folder.join(only))? {
+                    hand.instead = Instead::Undo;
+                }
+            }
+        }
+        let reason = self.instead_text(&repo, &folder, &parsed, hand, row)?;
         Ok(Some(Judgment { verdict: Verdict::Deny, case: Some(GuardCase::HandGit), reason }))
     }
 
@@ -488,11 +503,26 @@ impl Guard<'_> {
             None | Some(".") => None,
             Some(name) => name.rsplit_once('_').map(|(repo, _)| repo.to_string()),
         };
-        let repos = registered_repo_names(home)?;
+        // 읽기만 하는 git 은 칸을 읽지 못해도 지나간다.
+        let reads = |run: &&Vec<String>| parse_git_argv(run, os).is_some_and(|parsed| command_name(&run[0], os) == GIT_WORD && parsed.hands(os).is_empty());
+        let only_reads = candidates.iter().all(reads);
+        let repos = match registered_repo_names(home) {
+            Err(_) if only_reads => return Ok(Vec::new()),
+            repos => repos?,
+        };
         let mut denies = Vec::new();
         for repo in repos.iter().filter(|repo| here.as_ref().is_none_or(|here| here == *repo)) {
             let cell = repo_ask(home, repo)?.unwrap_or_default();
-            let rules = parse_ask(&cell).map_err(|why| EngineError::new("형식 오류", format!("{repo} 의 `ask` 칸을 읽을 수 없다. {why}")))?;
+            let rules = match parse_ask(&cell) {
+                Ok(rules) => rules,
+                Err(_) if only_reads => continue,
+                Err(why) => {
+                    let line = self.allowed(row, format!("pm config verify {repo} --ask '<명령>'"));
+                    let reason = format!("{repo} 의 `ask` 칸이 틀려 사용자의 확인이 필요한 명령인지 알 수 없다. {why}\n칸을 고친 뒤 다시 한다. 적을 것이 없으면 `none` 이다:\n  {line}");
+                    denies.push(Judgment { verdict: Verdict::Deny, case: Some(GuardCase::Ask), reason });
+                    continue;
+                }
+            };
             let release = repo_release(home, repo)?;
             for run in candidates.iter().filter(|run| command_asks(&rules, release.as_deref(), run, os)) {
                 let command = shlex_join(&run.iter().map(String::as_str).collect::<Vec<_>>());

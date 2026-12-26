@@ -20,7 +20,7 @@ use pm_infra::ctx::Ctx;
 use pm_infra::finish_git::current_branch;
 use pm_infra::fs::{exists, is_file};
 use pm_infra::guard::{place_in, Place as GuardPlace};
-use pm_infra::halted::{cluster_on, halted, halted_text, rebase_onto, resume, set_solving, solved_commits, solving, Rebased, Resumed, Solver, Solving};
+use pm_infra::halted::{cluster_on, halted, halted_text, must_merge, rebase_onto, resume, set_solving, solved_commits, solving, Rebased, Resumed, Solver, Solving};
 use pm_infra::integration::{is_integration, Integration, Received};
 use pm_infra::paths::{areas_file, slot_path, tickets_dir};
 use pm_infra::pool_store::{edit_records, Records};
@@ -188,12 +188,23 @@ fn touched_slots(ctx: &Ctx, request: &Request) -> Result<Vec<String>, PmError> {
         if marked.is_empty() && !named {
             continue;
         }
+        let others = || stop(match lease.session.as_str() {
+            "" => format!("{} 은 이 task 가 잡은 슬롯이 아니다. 잡은 슬롯에서 고쳐 낸다: `pm config alloc {} --task {}`", lease.slot, lease.repo, request.row.task),
+            task => format!("{} 은 task {task} 의 슬롯이다. 이 세션은 {} 의 것이다. 바뀐 것은 없다", lease.slot, request.row.task),
+        });
+        let foreign = lease.session != request.row.task;
+        if foreign && named {
+            return Err(others());
+        }
         let tree = slot_path(&ctx.home, &lease.slot);
         if !is_file(&tree.join(".git")).map_err(EngineError::from)? {
             return Err(stop(format!("{} 에 git 폴더가 없다. `pm config status` 로 본다", lease.slot)));
         }
         let changed = slot_changes(ctx.git, &tree)?.iter().any(|change| marked.contains(&&change.path));
-        if changed || named || halted(&SlotGit::new(ctx.git, ctx.env, &tree)?)?.is_some() {
+        if changed && foreign {
+            return Err(others());
+        }
+        if changed || named || !foreign && halted(&SlotGit::new(ctx.git, ctx.env, &tree)?)?.is_some() {
             found.push(lease.slot.clone());
         } else {
             clear_marks(ctx, &Desk { row: request.row, slot: &lease.slot, tree: &tree })?;
@@ -330,14 +341,18 @@ fn publish_own(ctx: &Ctx, desk: &Desk, open: &Integration, mut tested_tree: Opti
             Received::Ready { unsent, .. } => unsent,
             Received::Split(own) => {
                 let onto = open.tracked()?.expect("갈라졌으면 원격의 끝이 있다");
-                ctx.out.line(&format!("재배치: 원격이 앞섰다. 커밋 {}개를 {} 위로 옮긴다", own.len(), open.shown()));
+                ctx.out.line(&if must_merge(ctx, &git, &onto)? {
+                    format!("합치기: 원격이 앞섰다. 고침이 든 합친 커밋이 있어 재배치하지 않고 {} 를 합친다", open.shown())
+                } else {
+                    format!("재배치: 원격이 앞섰다. 커밋 {}개를 {} 위로 옮긴다", own.len(), open.shown())
+                });
                 match rebase_onto(ctx, &git, &onto, &|| guard.interrupted())? {
                     Rebased::Done => {}
                     Rebased::Interrupted => return Ok(None),
-                    Rebased::Refused(why) => return Err(stop(format!("{}\ngit 이 재배치를 시작하지 못했다. {why}\n{} 에 남은 변경을 내거나 되돌린 뒤 다시 부른다. {AGAIN}", split_text(open, &own)?, desk.slot))),
+                    Rebased::Refused(why) => return Err(stop(format!("{}\ngit 이 시작하지 못했다. {why}\n{} 에 남은 변경을 내거나 되돌린 뒤 다시 부른다. {AGAIN}", split_text(open, &own)?, desk.slot))),
                     Rebased::Halted(found) => {
                         let files: String = found.unmerged.iter().map(|path| format!("\n  {}/{path}", desk.slot)).collect();
-                        return Err(stop(format!("재배치 충돌. 원격의 새 변경과 겹친다.{files}\n충돌 표시를 고친 뒤 다시: `pm session submit`\n되돌리기: `pm worktree rebase {} --abort`", desk.slot)));
+                        return Err(stop(format!("{} 충돌. 원격의 새 변경과 겹친다.{files}\n충돌 표시를 고친 뒤 다시: `pm session submit`\n되돌리기: `pm worktree rebase {} --abort`", found.what(), desk.slot)));
                     }
                 }
                 after_rebase(ctx, desk.slot, &git, &onto).map_err(slot_error)?;

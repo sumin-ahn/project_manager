@@ -141,3 +141,30 @@ fn every_harness_judges_alike() {
         assert_eq!(judge(harness), claude, "{harness}");
     }
 }
+
+/// 파일 도구의 거절 글이 보이는 줄도 자리를 채우면 그대로 된다.
+#[test]
+fn refused_pm_writes_show_commands_that_run() {
+    let lab = SessionLab::new("hand-git-writes");
+    lab.leave_one_draft();
+    let pm = lab.open_pm();
+    for (path, filled) in [
+        (".project_manager/wiki/log/current.md", vec![]),
+        (".project_manager/board/tickets/clusters/C-new.md", vec![("<묶음 이름>", "C-new"), ("<티켓>", "T-0001")]),
+        (".project_manager/board/tickets/open/T-0100-x.md", vec![]),
+        (".project_manager/board/tickets/rounds/T-0001/01-developer.md", vec![("<역할>", "developer")]),
+    ] {
+        let input = object(&[("file_path", text(&lab.home.join(path).display().to_string())), ("content", text("x"))]);
+        let told = lab.blocked(&pm, "Write", input, false).unwrap_or_else(|| panic!("{path}"));
+        let lines: Vec<&str> = told.split('`').skip(1).step_by(2).filter(|line| line.starts_with("pm ")).collect();
+        assert!(!lines.is_empty(), "{path}: {told}");
+        for line in lines {
+            let line = filled.iter().fold(line.to_string(), |line, (blank, value)| line.replace(blank, value));
+            parses(&line).unwrap_or_else(|error| panic!("{path}: `{line}`\n{error}"));
+            if line.contains(" log ") || line.contains(" cluster ") {
+                lab.shell(&pm, &line).ok();
+                assert!(lab.home.join(path).exists(), "{line}");
+            }
+        }
+    }
+}

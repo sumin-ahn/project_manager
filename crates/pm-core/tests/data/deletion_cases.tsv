@@ -185,7 +185,6 @@ Bash	아님	python3 - <<EOF &\ndel x\nEOF
 Bash	아님	echo $((1 << 3)) & git rm x
 Bash	아님	npm run dev & npx wait-on http://x/?a=1\&b=rm
 Bash	아님	echo a # it's & rm x\ngit status
-Bash	읽지 못함	f() { rm x; }; f
 Bash	읽지 못함	python3 -c "import os; os.remove('x')"
 Bash	읽지 못함	node -e "fs.rmSync('x')"
 Bash	읽지 못함	perl -e 'unlink "x"'
@@ -204,7 +203,8 @@ Bash	읽지 못함	> x
 Bash	읽지 못함	truncate -s 0 x
 Bash	읽지 못함	trap 'rm x' EXIT
 Bash	읽지 못함	env -u X rm x
-Bash	읽지 못함	setsid rm x
+Bash	지우기	setsid rm x
+Bash	지우기	f() { rm x; }; f
 PowerShell	지우기	Remove-Item x
 PowerShell	지우기	Remove-Item -Recurse -Force .\build
 PowerShell	지우기	Remove-Item -Path x -Force

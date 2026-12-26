@@ -188,10 +188,32 @@ fn asked_commands_are_refused() {
         assert_eq!(judged(&rig, &Call::at("slot"), text).verdict, Pass, "{text}");
     }
     assert_eq!(judged(&rig, &Call::at("slot"), "terraform apply").verdict, Pass, "다른 저장소의 칸이다");
-    // 칸을 읽지 못하면 판정하지 못한 것이다. 보기만 하는 명령은 지나간다.
-    rig.write(&rig.home.join(".project_manager/areas.md"), "# areas\n\n| repo | ask |\n|---|---|\n| code | file:../x |\n");
-    assert!(rig.command_with(&Call::at("home"), "gh pr list").0.is_err());
-    assert_eq!(judged(&rig, &Call::at("home"), "cat .project_manager/areas.md").verdict, Pass);
+}
+
+/// 칸이 틀리면 읽는 git 과 보기만 하는 명령은 지나가고, 나머지는 고치는 명령을 보인다.
+#[test]
+fn reading_git_passes_when_the_ask_cell_is_broken() {
+    let rig = Rig::new();
+    let areas = rig.home.join(".project_manager/areas.md");
+    rig.write(&areas, "# areas\n\n| repo | ask |\n|---|---|\n| code | file:../x |\n");
+    let reads = ["git status", "git log --oneline | head", "git -C work/code_1 diff", "cat .project_manager/areas.md", "pm config verify code --ask none"];
+    for text in reads {
+        assert_eq!(short(&rig, "home", text), (Pass, None), "{text}");
+    }
+    for text in ["gh pr list", "cargo test", "git status && cargo test"] {
+        let found = judged(&rig, &Call::at("home"), text);
+        assert_eq!((found.verdict, found.case), (Deny, Some(Ask)), "{text}");
+        assert!(found.reason.contains("pm config verify code --ask '<명령>'"), "{}", found.reason);
+    }
+    assert_eq!(short(&rig, "slot", "git commit -m x").0, Deny);
+    std::fs::write(&areas, b"# areas\n\n| repo | ask |\n|---|---|\n| code | \xff |\n").unwrap();
+    for text in reads {
+        assert_eq!(short(&rig, "home", text), (Pass, None), "{text}");
+    }
+    assert!(rig.command_with(&Call::at("home"), "cargo test").0.is_err());
+    // 칸에 적은 git 명령은 읽기여도 막는다.
+    rig.write(&areas, "# areas\n\n| repo | ask |\n|---|---|\n| code | git log |\n");
+    assert_eq!(short(&rig, "home", "git log"), (Deny, Some(Ask)));
 }
 
 /// 티켓과 라운드 파일을 셸로 옮기거나 지우는 것.
@@ -207,4 +229,220 @@ fn ticket_files_are_not_moved_by_hand() {
         assert!(found.reason.contains("pm board discard"), "{}", found.reason);
     }
     assert_eq!(judged(&rig, &Call::at("home"), "rm .project_manager/wiki/notes.md").verdict, Pass);
+}
+
+/// 꼴마다 판정을 견준다. 거절의 종류는 폴더를 알 때 `HandGit`, 모를 때 `FolderUnknown` 이다.
+fn table(rig: &Rig, shell: ShellName, forms: &[(&str, (Verdict, Option<GuardCase>))]) {
+    for (text, expected) in forms {
+        let found = judged(rig, &Call::at("home").shell(shell), text);
+        assert_eq!((found.verdict, found.case), *expected, "{shell:?} {text}: {}", found.reason);
+    }
+}
+
+const HAND: (Verdict, Option<GuardCase>) = (Deny, Some(HandGit));
+const UNKNOWN: (Verdict, Option<GuardCase>) = (Deny, Some(FolderUnknown));
+const PASS: (Verdict, Option<GuardCase>) = (Pass, None);
+const TOLD: (Verdict, Option<GuardCase>) = (Warn, None);
+
+/// 낱말 하나짜리 checkout 은 고친 파일을 버리는 것일 수 있다. 폴더를 아는 연습용 저장소는 지나간다.
+#[test]
+fn a_checkout_that_may_discard_needs_a_known_folder() {
+    let rig = Rig::new();
+    let lab = rig.root.join("lab");
+    std::fs::create_dir_all(&lab).unwrap();
+    let lab = sh_path_text(&lab).unwrap();
+    rig.write(&rig.home.join("kept.txt"), "x\n");
+    let (known, cloned, fresh) = (format!("cd {lab} && git checkout ."), format!("git clone x {lab}/y && cd {lab}/y && git checkout main"), format!("git -C {lab} checkout src/a.rs"));
+    table(&rig, ShellName::Bash, &[
+        ("cd $X; git checkout .", UNKNOWN),
+        ("cd $X; git checkout src/a.rs", UNKNOWN),
+        ("for d in a b; do git -C $d checkout .; done", UNKNOWN),
+        ("cd $X; git checkout -", TOLD),
+        ("cd $X; git checkout --detach main", TOLD),
+        ("cd $X; git checkout -b new", TOLD),
+        ("cd $X; git checkout", PASS),
+        (&known, PASS),
+        (&cloned, PASS),
+        (&fresh, PASS),
+        ("git checkout .", HAND),
+        ("git checkout main", HAND),
+    ]);
+    for (text, undo) in [("git checkout .", true), ("git checkout kept.txt", true), ("git checkout main", false), ("git checkout -", false)] {
+        assert_eq!(rig.command("home", text).reason.contains("고치는 도구로 되돌린다"), undo, "{text}");
+    }
+}
+
+/// 뒤로 돌리는 명령, `|&`, case, 함수 정의 속의 손 git 도 판정한다. 그 곁의 읽기와 글은 지나간다.
+#[test]
+fn background_and_unread_commands_are_judged() {
+    let rig = Rig::new();
+    let lab = rig.root.join("lab");
+    std::fs::create_dir_all(&lab).unwrap();
+    let lab = sh_path_text(&lab).unwrap();
+    let left = format!("cd {lab} & git reset --hard");
+    let left_all = format!("cd {lab} && sleep 1 & git commit -m x");
+    let inside = format!("cd {lab} && git reset --hard &");
+    let function = format!("f() {{ cd {lab}; }}; f; git commit -m x");
+    let own = format!("cd {lab}; npm run dev & git commit -m x");
+    table(&rig, ShellName::Bash, &[
+        ("git commit -m x &", HAND),
+        ("git push origin main &", HAND),
+        ("npm run dev & git add -A && git commit -m x && git push", HAND),
+        ("sleep 1 & git commit -m x", HAND),
+        ("sleep 1 &\ngit commit -m x\nwait", HAND),
+        ("git commit -m x |& tee log", HAND),
+        ("git commit -m x &> log", HAND),
+        ("git push > log 2>&1 &", HAND),
+        ("case x in a) git push;; esac", HAND),
+        ("case $1 in\n  a|b) git push ;;\n  *) echo no ;;\nesac", HAND),
+        ("case x in a) (git push);; esac", HAND),
+        ("(git push) &", HAND),
+        ("f() { git reset --hard; }; f", HAND),
+        ("f(){ git reset --hard; }; f", HAND),
+        ("f() ( git reset --hard ); f", HAND),
+        ("function f { git reset --hard; }; f", HAND),
+        (&left, HAND),
+        (&left_all, HAND),
+        (&inside, PASS),
+        (&own, PASS),
+        (&function, TOLD),
+        ("npm run dev & grep -rn 'git reset --hard' .", PASS),
+        ("npm run dev & git status", PASS),
+        ("npm run dev & echo 'git push'", PASS),
+        ("git log |& head", PASS),
+        ("case x in a) echo 'git push';; b) git status;; esac", PASS),
+        ("f() { git status; echo 'git push'; }; f", PASS),
+        ("curl 'http://a/?x=1&y=2' && git status", PASS),
+        ("echo 'open", PASS),
+        ("echo 'open\ngit push", TOLD),
+        ("echo 'open\ngit reset --hard", UNKNOWN),
+    ]);
+    table(&rig, ShellName::PowerShell, &[
+        ("& \"C:\\Program Files\\Git\\cmd\\git.exe\" commit -m x", HAND),
+        ("& git commit -m x", HAND),
+        ("if ($x) { & git push }", HAND),
+        ("function f { git reset --hard }; f", HAND),
+        ("npm run dev &\ngit commit -m x", HAND),
+        ("& git status", PASS),
+        ("& npm run build; git log", PASS),
+    ]);
+}
+
+/// 뒤의 낱말을 돌리는 명령과 예약어 뒤의 손 git. 글만 다루는 명령의 인자는 자료다.
+#[test]
+fn prefixed_commands_are_judged() {
+    let rig = Rig::new();
+    let lab = rig.root.join("lab");
+    std::fs::create_dir_all(&lab).unwrap();
+    let lab = sh_path_text(&lab).unwrap();
+    let elsewhere = format!("time git -C {lab} reset --hard");
+    let moved = format!("if ! cd {lab}; then exit 1; fi; git commit -m x");
+    table(&rig, ShellName::Bash, &[
+        ("time git reset --hard", HAND),
+        ("time -p git push", HAND),
+        ("! git reset --hard", HAND),
+        ("if ! git push; then echo x; fi", HAND),
+        ("if a; then b; elif git push; then c; fi", HAND),
+        ("while ! git pull; do sleep 1; done", HAND),
+        ("setsid git push", HAND),
+        ("setsid -f git push --force", HAND),
+        ("stdbuf -oL git reset --hard", HAND),
+        ("stdbuf -o L git reset --hard", UNKNOWN),
+        ("ionice -c3 git clean -fd", HAND),
+        ("ionice -c 3 git clean -fd", UNKNOWN),
+        ("coproc git push", HAND),
+        ("coproc { git push; }", HAND),
+        ("time env A=1 git push", HAND),
+        ("eval git commit -m x", HAND),
+        ("eval 'git commit -m x'", HAND),
+        ("time bash -c 'git commit -m x'", HAND),
+        ("time rm -rf work/code_1", (Deny, Some(GuardCase::SlotRemove))),
+        (&elsewhere, PASS),
+        (&moved, TOLD),
+        ("setsid echo git push", PASS),
+        ("setsid -f echo git reset --hard", PASS),
+        ("ionice -c 3 grep -rn 'x' git reset --hard", PASS),
+        ("time grep -rn 'git reset --hard' .", PASS),
+        ("time git status", PASS),
+        ("if ! git diff --quiet; then echo dirty; fi", PASS),
+        ("eval echo git push", PASS),
+        ("time cargo test -- git", PASS),
+    ]);
+}
+
+/// 셸이 표준 입력이나 인자의 글로 돌리는 되돌릴 수 없는 git. 자료로 쓰는 글은 지나간다.
+#[test]
+fn lost_forms_in_text_run_by_a_shell_are_found() {
+    let rig = Rig::new();
+    let lab = rig.root.join("lab");
+    std::fs::create_dir_all(&lab).unwrap();
+    let lab = sh_path_text(&lab).unwrap();
+    let elsewhere = format!("bash <<EOF\ncd {lab} && git reset --hard\nEOF");
+    table(&rig, ShellName::Bash, &[
+        ("bash <<EOF\ngit reset --hard\nEOF", HAND),
+        ("sudo bash -s <<'EOF'\ngit clean -fd\nEOF", HAND),
+        ("cat <<EOF | sh\ngit reset --hard\nEOF", HAND),
+        ("echo 'git reset --hard' | bash", UNKNOWN),
+        ("printf 'git reset --hard' | sudo sh -s", UNKNOWN),
+        (&elsewhere, PASS),
+        ("bash <<EOF\ngit status\necho 'git reset --hard'\nEOF", PASS),
+        ("cat <<EOF\ngit reset --hard\nEOF", PASS),
+        ("tee note.md <<EOF\ngit reset --hard\nEOF", PASS),
+        ("bash check.sh <<EOF\ngit reset --hard\nEOF", PASS),
+        ("ssh host bash <<EOF\ngit reset --hard\nEOF", PASS),
+        ("echo 'git reset --hard' | grep git", PASS),
+        ("echo 'git reset --hard' | bash check.sh", PASS),
+        ("grep -rln 'git reset --hard' . | xargs sed -n 1p", PASS),
+        ("echo 'git status' | bash", PASS),
+    ]);
+    table(&rig, ShellName::PowerShell, &[
+        ("Invoke-Expression \"git reset --hard\"", UNKNOWN),
+        ("iex 'git reset --hard'", UNKNOWN),
+        ("'git reset --hard' | iex", UNKNOWN),
+        ("Start-Process git -ArgumentList 'reset','--hard' -Wait", UNKNOWN),
+        ("Start-Process -FilePath git -ArgumentList 'reset --hard'", UNKNOWN),
+        ("Invoke-Expression 'git status'", PASS),
+        ("Start-Process git -ArgumentList 'status'", PASS),
+        ("Start-Process code .", PASS),
+        ("Write-Output 'git reset --hard'", PASS),
+    ]);
+}
+
+/// 막는 꼴의 곁에 있는, 일하며 흔히 치는 명령은 글 없이 지나간다.
+#[test]
+fn everyday_commands_beside_the_refused_forms_pass() {
+    let rig = Rig::new();
+    let forms = [
+        "npm test & pid=$!; wait $pid",
+        "(cd work && make) &",
+        "command -v git && which git",
+        "while read line; do echo git push $line; done < list",
+        "timeout 5 git fetch origin &",
+        "if [ -d .git ]; then git status; else echo 'git init'; fi",
+        "sed 's/git reset --hard//' notes.md > out.md",
+        "python3 - <<'EOF'\ntext = 'git reset --hard'\nprint(text)\nEOF",
+        "cat > run.sh <<'EOF'\ngit push\nEOF\nchmod +x run.sh",
+        "git log --grep='reset --hard' & wait",
+        "awk '{ print $1 }' a.txt & sort b.txt",
+        "case \"$1\" in\n  start|stop) npm run $1 ;;\n  *) echo 'usage: git push' ;;\nesac",
+        "build() { cargo build \"$@\" && git rev-parse HEAD; }\nbuild --release",
+        "x=$(git rev-parse HEAD); time cargo test -- \"$x\"",
+        "! grep -q 'git commit' README.md",
+        "stdbuf -oL cargo test 2>&1 | tee log & tail -f log",
+        "setsid -f npm run dev > dev.log 2>&1 < /dev/null",
+        "curl -s 'http://x/?a=1&b=git' |& head",
+        "git fetch -f origin; git gc --auto",
+    ];
+    table(&rig, ShellName::Bash, &forms.map(|text| (text, PASS)));
+    let forms = [
+        "Get-Process | Where-Object { $_.Name -eq 'git' }",
+        "$a = @{ git = 'reset --hard' }; $a.git",
+        "& ./build.ps1 -Name git",
+        "try { & git fetch } catch { Write-Error 'git push' }",
+        "Start-Process powershell -ArgumentList '-File','run.ps1'",
+        "Get-Content a.txt | ForEach-Object { \"git push $_\" }",
+    ];
+    table(&rig, ShellName::PowerShell, &forms.map(|text| (text, PASS)));
+    let forms = ["git add . & git commit -m x & wait", "{ git push; } &", "until git push; do sleep 1; done", "time { git push; }", "nohup setsid git push", "sleep 1 & wait && git push"];
+    table(&rig, ShellName::Bash, &forms.map(|text| (text, HAND)));
 }

@@ -223,6 +223,7 @@ pub struct HandGit {
 }
 
 const REMOVE_BRANCH: Instead = Instead::Nothing("브랜치 지우기와 이름 바꾸기");
+const REWRITE: Instead = Instead::Nothing("이력을 다시 쓰거나 되찾을 기록을 지우기");
 const MOVE_REF: Instead = Instead::Nothing("ref 직접 옮기기");
 const MOVE_FOLDER: Instead = Instead::Nothing("작업 폴더 옮기기");
 const CHANGE_INNER: Instead = Instead::Nothing("안쪽 저장소를 더하거나 떼기");
@@ -260,7 +261,12 @@ pub fn hand_git(subcommand: &str, args: &[String]) -> Option<HandGit> {
             if paths || option_given(&parsed, &["-f", "--force", "-p", "--patch", "-m", "--merge", "--ours", "--theirs", "--pathspec-from-file"]) {
                 return stop(Instead::Undo, true);
             }
-            if parsed.operands.is_empty() && parsed.options.is_empty() { None } else { stop(Instead::Switch, false) }
+            if parsed.operands.is_empty() && parsed.options.is_empty() {
+                return None;
+            }
+            // 낱말 하나는 브랜치일 수도 고친 파일일 수도 있다.
+            let maybe_path = parsed.operands.iter().any(|word| word != "-") && !option_given(&parsed, &["--detach"]);
+            stop(Instead::Switch, maybe_path)
         }
         "switch" => {
             let parsed = parse("cC", &["--create", "--force-create", "--orphan"]);
@@ -322,9 +328,19 @@ pub fn hand_git(subcommand: &str, args: &[String]) -> Option<HandGit> {
             let parsed = parse("m", &["--message"]);
             if option_given(&parsed, &["-d", "--delete"]) || parsed.operands.len() > 1 { stop(MOVE_REF, true) } else { None }
         }
+        "filter-branch" => stop(REWRITE, true),
+        "reflog" if plain.operands.first().is_some_and(|first| first == "expire") && !dry_run => stop(REWRITE, true),
+        "gc" if plain.options.iter().any(|(name, value)| name == "--prune" && value.as_deref() != Some("never")) => stop(REWRITE, true),
+        "fetch" if !given(&["--dry-run"]) && forced_fetch(&plain) => stop(REWRITE, true),
         "read-tree" | "checkout-index" => stop(Instead::Submit, given(&["--reset", "-u", "-f", "--force"])),
         _ => None,
     }
+}
+
+/// 이 PC 의 브랜치를 강제로 옮기는 fetch 인가. 추적 ref 로 받는 것은 아니다.
+fn forced_fetch(parsed: &GitArguments) -> bool {
+    let all = option_given(parsed, &["-f", "--force"]);
+    parsed.operands.iter().filter(|word| all || word.starts_with('+')).filter_map(|word| word.split_once(':')).any(|(_, to)| !to.is_empty() && (to.starts_with("refs/heads/") || !to.starts_with("refs/")))
 }
 
 fn push_form(args: &[String]) -> Option<HandGit> {
@@ -455,7 +471,8 @@ mod tests {
             "tag --contains HEAD", "tag --points-at HEAD", "branch", "branch -a", "branch -vv", "branch --list x", "branch --show-current", "branch -u origin/x", "branch --unset-upstream",
             "branch --contains HEAD", "branch --merged main", "worktree", "worktree list", "worktree lock x", "worktree unlock x", "worktree repair", "worktree prune -n", "sparse-checkout",
             "sparse-checkout list", "submodule", "submodule status", "submodule summary", "submodule foreach git status", "submodule -h update", "symbolic-ref HEAD", "status", "log", "diff",
-            "show HEAD", "fetch", "fetch origin main:main", "config user.name x", "remote add x y", "reflog", "clone x", "init", "update-index --chmod=+x a", "bisect start", "ls-remote", "nuke",
+            "show HEAD", "fetch", "fetch origin main:main", "fetch -f", "fetch --prune origin", "fetch -f origin main", "fetch origin +refs/heads/*:refs/remotes/origin/*",
+            "fetch --dry-run origin +main:main", "reflog show", "reflog expire --dry-run --all", "gc", "gc --auto", "gc --no-prune", "gc --prune=never", "zap", "config user.name x", "remote add x y", "reflog", "clone x", "init", "update-index --chmod=+x a", "bisect start", "ls-remote", "nuke",
             "commit -h", "reset --help", "push -h", "merge --help",
         ] {
             assert_eq!(judged(passes), None, "{passes}");
@@ -475,7 +492,9 @@ mod tests {
             ("restore a", Undo, true),
             ("restore --staged a", Submit, false),
             ("restore -SW a", Undo, true),
-            ("checkout main", Switch, false),
+            ("checkout main", Switch, true),
+            ("checkout .", Switch, true),
+            ("checkout --detach main", Switch, false),
             ("checkout -", Switch, false),
             ("checkout -- a", Undo, true),
             ("checkout HEAD a", Undo, true),
@@ -539,6 +558,13 @@ mod tests {
             ("update-ref refs/tags/x HEAD", MOVE_REF, true),
             ("update-ref --stdin", MOVE_REF, true),
             ("symbolic-ref HEAD refs/heads/x", MOVE_REF, true),
+            ("filter-branch -f --tree-filter x HEAD", REWRITE, true),
+            ("reflog expire --expire=now --all", REWRITE, true),
+            ("gc --prune=now", REWRITE, true),
+            ("gc --aggressive --prune=all", REWRITE, true),
+            ("fetch origin +main:main", REWRITE, true),
+            ("fetch -f origin main:main", REWRITE, true),
+            ("fetch --force origin refs/heads/main:refs/heads/main", REWRITE, true),
             ("read-tree HEAD", Submit, false),
             ("read-tree --reset HEAD", Submit, true),
             ("checkout-index -a", Submit, false),

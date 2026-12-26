@@ -105,3 +105,29 @@ fn folders_made_or_removed_by_hand_are_shown() {
     let told = lab.shell(PM_SESSION, "pm config status").ok();
     assert!(!told.contains(SLOT), "{told}");
 }
+
+/// 풀던 재배치를 사용자가 터미널에서 되돌리고 더한 커밋은 세션이 낸 것으로 적히지 않는다. 종결은 리뷰를 다시 청한다.
+#[test]
+fn a_rebase_called_off_by_hand_leaves_no_solver_record() {
+    let lab = ready("ug-calledoff", "");
+    someone_changes(&lab, &["a/x.txt", "b/y.txt"]);
+    close(&lab).exits(1);
+    lab.shell(PM_SESSION, "pm session assign developer-order T-0001 '충돌을 푼다'").ok();
+    let order = lab.row("developer-order").session;
+    lab.shell(&order, "pm session inbox").ok();
+    lab.fill_round(&order, "T-0001/03-developer.md", "충돌을 풂");
+    lab.edit(&order, &lab.slot().join("a/x.txt"), "두 글을 합침\n").ok();
+    assert!(lab.shell(&order, "pm session submit T-0001").exits(1).contains("다음 커밋도 충돌한다"));
+    assert!(lab.slots.leases().contains("solving"));
+
+    git(&lab, &["rebase", "--abort"]);
+    write(&lab.slot().join("a/hand.txt"), "손으로\n");
+    git(&lab, &["add", "-A"]);
+    git(&lab, &["commit", "-q", "-m", "문구 수정"]);
+    let hand = git(&lab, &["rev-parse", "HEAD"]);
+    lab.shell(&order, "pm session submit T-0001 '다시'").ok();
+    assert!(!lab.slots.leases().contains("solving"));
+    assert!(!std::fs::read_to_string(lab.round("T-0001/03-developer.md")).unwrap().contains(&hand));
+    let told = close(&lab).exits(1);
+    assert!(told.contains(&format!("{} 문구 수정", &hand[..8])) && told.contains("pm session assign code-reviewer"), "{told}");
+}

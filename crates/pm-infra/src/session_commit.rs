@@ -562,7 +562,7 @@ pub fn remove_files(ctx: &Ctx, row: &SessionRow, paths: &[PathBuf]) -> Result<Re
             Place::Slot { slot, key } => (Some(slot.clone()), slot_path(&ctx.home, slot), key.clone()),
             Place::Home(_) if row.is_pm() => {
                 let rel = rel_to_repo(&ctx.home, path).replace('\\', "/");
-                if let Some(refused) = pm_write_refusal(&ctx.home, &Place::Home(rel.clone()))? {
+                if let Some(refused) = pm_write_refusal(&ctx.home, &Place::Home(rel.clone()), &row.task)? {
                     problems.push(refused);
                     continue;
                 }

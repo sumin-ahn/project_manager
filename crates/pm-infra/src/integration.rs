@@ -141,7 +141,7 @@ impl<'a> Integration<'a> {
         let Some(local) = local else { return ready(Some(origin), fresh, Vec::new()) };
         if git.contains(&origin, &local)? {
             if local != origin {
-                if let Err(why) = self.advance(&origin)? {
+                if let Err(why) = self.advance(Some(&local), &origin)? {
                     self.note(format!("이 PC 의 {} 를 원격에 맞추지 못했다. 원격의 것을 바탕으로 이어 간다. {why}", self.branch));
                 }
             }
@@ -212,9 +212,9 @@ impl<'a> Integration<'a> {
         Ok(Some((folder, slot)))
     }
 
-    /// 이 PC 의 브랜치를 그 커밋까지 감는다. 안쪽 Err 는 감지 못한 까닭이다.
-    pub fn advance(&self, commit: &str) -> Result<Result<(), String>, PmError> {
-        self.move_to(self.local()?.as_deref(), commit, &["merge", "-q", "--ff-only", commit])
+    /// 앞에서 본 끝(`seen`)에 있는 이 PC 의 브랜치를 그 커밋까지 감는다. 그 사이 다른 쪽이 옮겼으면 옮기지 않는다. 안쪽 Err 는 감지 못한 까닭이다.
+    pub fn advance(&self, seen: Option<&str>, commit: &str) -> Result<Result<(), String>, PmError> {
+        self.move_to(seen, commit, &["merge", "-q", "--ff-only", commit])
     }
 
     /// 남은 커밋을 버리고 `to` 로 돌아간다. 고치던 파일과 겹치면 git 이 거절한다.

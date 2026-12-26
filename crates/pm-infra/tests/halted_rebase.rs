@@ -34,6 +34,12 @@ impl Rig {
         self.git(&["commit", "-q", "-m", message]);
     }
 
+    fn file(&self, name: &str, text: &str) {
+        write(&self.slot.join(name), text);
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", name]);
+    }
+
     fn with<T>(&self, body: impl FnOnce(&pm_infra::ctx::Ctx, &SlotGit) -> T) -> T {
         self.rig.with_ctx(|ctx| body(ctx, &SlotGit::new(ctx.git, ctx.env, &self.slot).unwrap()))
     }
@@ -90,4 +96,34 @@ fn an_interrupted_rebase_and_a_merge_are_called_off() {
     assert_eq!((found.merge, found.broken(), found.branch.as_deref()), (true, false, Some("two")));
     assert_eq!(rig.with(|ctx, git| call_off(ctx, git).unwrap()), CalledOff::Done { left: Vec::new() });
     assert_eq!(rig.view(), before);
+}
+
+/// 고침이 든 합친 커밋이 있으면 재배치하지 않고 합친다. git 이 저절로 합친 커밋뿐이면 재배치한다. 한쪽의 변경을 버린 합침도 고침이다.
+#[test]
+fn only_merges_with_own_content_keep_a_branch_from_rebasing() {
+    for (tag, own) in [("halt-plain", None), ("halt-added", Some("added")), ("halt-dropped", Some("dropped"))] {
+        let rig = Rig::new(tag);
+        rig.git(&["checkout", "-q", "-B", "side", "one~1"]);
+        rig.file("side.txt", "곁");
+        rig.git(&["checkout", "-q", "two"]);
+        rig.git(&["merge", "-q", "--no-ff", "--no-commit", "side"]);
+        match own {
+            Some("added") => write(&rig.slot.join("more.txt"), "더한 것"),
+            Some(_) => std::fs::remove_file(rig.slot.join("side.txt")).unwrap(),
+            None => {}
+        }
+        rig.git(&["add", "-A"]);
+        rig.git(&["commit", "-q", "-m", "합침"]);
+        rig.git(&["checkout", "-q", "side"]);
+        rig.file("next.txt", "다음");
+        rig.git(&["checkout", "-q", "two"]);
+        let before = rig.git(&["rev-parse", "two"]);
+        assert_eq!(rig.with(|ctx, git| rebase_onto(ctx, git, "side", &|| false).unwrap()), Rebased::Done);
+        let merges = rig.git(&["rev-list", "--merges", "side..two"]).lines().count();
+        assert_eq!(merges, if own.is_some() { 2 } else { 0 }, "{tag}");
+        assert_eq!((rig.slot.join("more.txt").exists(), rig.slot.join("side.txt").exists(), rig.slot.join("next.txt").exists()), (own == Some("added"), own != Some("dropped"), true), "{tag}");
+        if own.is_some() {
+            assert_eq!(rig.git(&["rev-parse", "two^1"]), before);
+        }
+    }
 }

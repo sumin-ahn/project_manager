@@ -7,7 +7,7 @@ use crate::ctx::Ctx;
 use crate::git::RealGit;
 use crate::session_board::TicketFacts;
 use crate::session_commit::git_ok;
-use pm_core::exit::PmError;
+use pm_core::exit::{EngineError, PmError};
 use pm_core::regression_rules::short;
 use pm_core::session_rules::submit_records;
 use std::collections::BTreeSet;
@@ -75,7 +75,32 @@ pub fn cluster_submitted(ctx: &Ctx, cluster: &str) -> Result<Result<Submitted, S
     Ok(Ok(submitted))
 }
 
-/// `base..branch` 가운데 번호도 값도 `submitted` 에 없는 커밋들, 오래된 것부터. 합친 커밋은 번호로만 견주고, 바뀐 것이 없는 커밋은 보지 않는다.
+/// 합친 커밋이 스스로 더한 내용이 있는가. 어느 부모에도 없는 줄이 있거나, 한쪽이 바꾼 파일을 다른 쪽의 것으로 둔 때다. git 이 저절로 합친 것도 이름 바꾸기가
+/// 섞이면 참일 수 있다. 거짓이면 두 쪽의 변경이 모두 그대로 들어 있다.
+pub fn adds_own_content(ctx: &Ctx, tree: &Path, merge: &str) -> Result<bool, EngineError> {
+    let ask = |args: &[&str]| git_ok(ctx.git, tree, args);
+    if !ask(&["diff-tree", "--cc", "--no-commit-id", "--no-ext-diff", "--no-textconv", merge])?.trim().is_empty() {
+        return Ok(true);
+    }
+    let parents = ask(&["rev-parse", &format!("{merge}^@")])?;
+    let [one, two] = parents.lines().collect::<Vec<_>>()[..] else { return Ok(true) };
+    let bases = ctx.git.run(tree, &["merge-base", "--all", one, two], &[], None)?;
+    let [base] = bases.stdout.lines().collect::<Vec<_>>()[..] else { return Ok(true) };
+    let changed = |from: &str, to: &str| -> Result<BTreeSet<String>, EngineError> {
+        Ok(ask(&["diff-tree", "-r", "-z", "--name-only", "--no-renames", from, to])?.split('\0').filter(|path| !path.is_empty()).map(str::to_string).collect())
+    };
+    let between = changed(one, two)?;
+    for (kept, other) in [(one, two), (two, one)] {
+        let from_kept = changed(kept, merge)?;
+        if changed(base, other)?.iter().any(|path| between.contains(path) && !from_kept.contains(path)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `base..branch` 가운데 번호도 값도 `submitted` 에 없는 커밋들, 오래된 것부터. 합친 커밋은 번호로만 견준다. 바뀐 것이 없는 커밋과 스스로 더한 내용이
+/// 없는 합친 커밋은 보지 않는다.
 pub fn loose_commits(ctx: &Ctx, tree: &Path, base: &str, branch: &str, submitted: &Submitted) -> Result<Vec<LooseCommit>, PmError> {
     let listed = git_ok(ctx.git, tree, &["log", "--reverse", "--topo-order", FORMAT, branch, &format!("^{base}"), "--"])?;
     let git = RealGit::new(ctx.env)?;
@@ -87,6 +112,9 @@ pub fn loose_commits(ctx: &Ctx, tree: &Path, base: &str, branch: &str, submitted
             continue;
         }
         let patch = if parents.split(' ').count() > 1 {
+            if !adds_own_content(ctx, tree, sha)? {
+                continue;
+            }
             String::new()
         } else {
             let patch = git.patch_id(tree, sha)?;

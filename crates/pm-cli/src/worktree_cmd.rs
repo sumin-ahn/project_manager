@@ -172,7 +172,7 @@ pub(crate) fn rebase_skip_reason(ctx: &Ctx, reason: Option<&str>) -> Result<Stri
         "readonly" => "readonly 공유 슬롯 — mutation 불가(refresh 로만 갱신·)",
         "not-owner" => "내 명의(세션/task) 소유(leased) 슬롯이 아니다 — 남의/미점유 슬롯 rebase 차단",
         "dirty" => "미커밋 변경(dirty) — rebase 는 clean 전제(정리 후 재시도)",
-        "in-progress" => "이미 rebase 진행 중",
+        "in-progress" => "하다 만 재배치나 합침이 있다",
         "interrupted" => "Ctrl+C 로 멈췄다. 바뀐 것은 없다",
         "no-branch" => "슬롯이 브랜치 위에 있지 않다(detached) — rebase 할 브랜치가 없다",
         "no-parent" => "브랜치 부모 기록 없음 + --onto 없음 — `--onto <부모 브랜치>` 로 옮길 부모를 지정하라(추론 금지)",
