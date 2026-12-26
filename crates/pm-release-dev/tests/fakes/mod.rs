@@ -114,13 +114,11 @@ impl Lab {
         std::fs::read_to_string(self.root.join("state").join(format!("{name}.calls"))).unwrap_or_default().lines().map(str::to_string).collect()
     }
 
-    /// 가짜 프로그램이 앞에 있고 실제 `gh` 와 `pm` 이 든 폴더는 뺀 PATH.
+    /// 가짜 프로그램이 맨 앞에 있는 PATH. 실제 `gh` 의 폴더를 빼면 같은 폴더의 git 도 빠진다(CI 의 `/usr/bin`).
     fn command(&self, program: &Path) -> Command {
         let mut command = Command::new(program);
-        let real = |folder: &PathBuf| ["gh", "pm"].iter().any(|name| ["", ".exe", ".cmd"].iter().any(|end| folder.join(format!("{name}{end}")).exists()));
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let rest: Vec<PathBuf> = std::env::split_paths(&path).filter(|folder| !real(folder)).collect();
-        command.env("PATH", std::env::join_paths(std::iter::once(self.root.join("bin")).chain(rest)).unwrap());
+        command.env("PATH", std::env::join_paths(std::iter::once(self.root.join("bin")).chain(std::env::split_paths(&path))).unwrap());
         for (name, _) in std::env::vars_os().filter(|(name, _)| ["GIT_", "PM_"].iter().any(|head| name.to_string_lossy().starts_with(head))) {
             command.env_remove(name);
         }
