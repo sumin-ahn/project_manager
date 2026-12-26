@@ -60,6 +60,7 @@ mod old_names;
 mod record;
 mod release_cmd;
 mod rename_cmd;
+mod review_overlap;
 mod session_assign;
 mod session_cmd;
 mod session_full_test;

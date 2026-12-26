@@ -226,10 +226,10 @@ fn say(ctx: &Ctx, task: &str, found: &Found, recorded: &pm_infra::record_push::R
     Ok(Exit::Success)
 }
 
-/// 고치는 세션. 다른 task 의 세션이면 그 task 를 붙인다.
+/// 고치는 세션. 다른 task 의 세션이면 그 task 를 붙인다. 프로젝트의 세션이면 이름만이다.
 fn editing(records: &Records, task: &str, id: u64) -> String {
     let Some(row) = records.by_id(id) else { return "끝난 세션이 고침".to_string() };
-    let of = if row.task == task { String::new() } else { format!("{} 의 ", row.task) };
+    let of = if row.task == task || row.project_wide() { String::new() } else { format!("{} 의 ", row.task) };
     format!("{of}{} {} 고치는 중", row.name, subject_particle(&row.name))
 }
 

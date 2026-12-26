@@ -57,7 +57,7 @@ impl Rig {
     }
 
     fn reviewers(&self) -> usize {
-        self.lab.launches().iter().filter(|launch| launch.option("--name") == Some("main code-reviewer")).count()
+        self.lab.launches().iter().filter(|launch| launch.option("--name") == Some("code-reviewer")).count()
     }
 }
 

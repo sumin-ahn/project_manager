@@ -74,8 +74,8 @@ fn slot_of(ctx: &Ctx, tree: &Path) -> Result<String, PmError> {
     Ok(records.lease_at(&ctx.home, tree)?.map_or_else(|| display(tree), |lease| lease.slot.clone()))
 }
 
-/// 이 슬롯에서 커밋할 수 없는 까닭 — 다른 브랜치, git 이 도중에 멈춘 작업, 풀리지 않은 충돌.
-pub fn tree_problem(ctx: &Ctx, tree: &Path, branch: &str) -> Result<Option<String>, PmError> {
+/// 이 슬롯에서 커밋할 수 없는 까닭 — 다른 브랜치, git 이 도중에 멈춘 작업, 풀리지 않은 충돌. `pm` 은 부탁할 PM 의 이름이다.
+pub fn tree_problem(ctx: &Ctx, tree: &Path, branch: &str, pm: &str) -> Result<Option<String>, PmError> {
     let running = git_in_progress(ctx.git, tree).map_err(EngineError::from)?;
     if !running.is_empty() {
         return Ok(Some(format!("{} 에 git 이 도중에 멈춘 작업이 있다 ({}). 시작한 쪽이 마치거나 되돌린 뒤 다시 부른다", display(tree), running.join(", "))));
@@ -84,7 +84,7 @@ pub fn tree_problem(ctx: &Ctx, tree: &Path, branch: &str) -> Result<Option<Strin
     Ok(if current.as_deref() != Some(branch) {
         let place = slot_of(ctx, tree)?;
         Some(format!(
-            "{place} 가 묶음 브랜치 {branch} 가 아니라 {} 에 있다. PM 에게 부탁한다: `pm session send pm '{place} 를 {branch} 로 바꿔 달라: pm worktree switch {place} {branch}'`",
+            "{place} 가 묶음 브랜치 {branch} 가 아니라 {} 에 있다. PM 에게 부탁한다: `pm session send {pm} '{place} 를 {branch} 로 바꿔 달라: pm worktree switch {place} {branch}'`",
             current.as_deref().unwrap_or("브랜치 없는 커밋")
         ))
     } else {

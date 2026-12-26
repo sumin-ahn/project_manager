@@ -10,14 +10,17 @@ fn row(name: &str) -> SessionRow {
     document().sessions.into_iter().find(|row| row.name == name).unwrap_or_else(|| panic!("{name}"))
 }
 
-/// 확인할 것이 앞이고 나머지는 등록 차례다. 다른 task 의 세션은 들지 않는다.
+/// 확인할 것이 앞이고 나머지는 등록 차례다. 다른 task 와 프로젝트의 세션은 들지 않는다.
 #[test]
 fn rows_to_check_come_first_and_the_rest_keep_their_order() {
-    let rows = sessions_of(&document(), "demo");
-    assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [5, 1, 2, 3, 4, 6]);
-    assert_eq!(rows.iter().map(session_dot).collect::<Vec<_>>(), [Dot::Red, Dot::Orange, Dot::Gray, Dot::Orange, Dot::Gray, Dot::Gray]);
+    let mut document = document();
+    document.sessions[3].attention = Some("까닭".into());
+    let rows = sessions_of(&document, "demo");
+    assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [4, 1, 2, 3, 6]);
+    assert_eq!(rows.iter().map(session_dot).collect::<Vec<_>>(), [Dot::Red, Dot::Orange, Dot::Gray, Dot::Orange, Dot::Gray]);
+    assert_eq!(sessions_of(&document, "").iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["code-reviewer"]);
     assert_eq!(Dot::Red.name(), "red");
-    assert_eq!((attention_count(&document(), "demo"), attention_count(&document(), "live"), attention_count(&document(), "none")), (1, 1, 0));
+    assert_eq!(["demo", "live", "", "none"].map(|task| attention_count(&document, task)), [1, 1, 1, 0]);
 }
 
 #[test]
@@ -59,6 +62,9 @@ fn ending_stops_at_what_the_person_did_not_see() {
     assert_eq!(end_step(&shown, &[finished.clone()]), EndStep::Go(finished.clone()));
     assert_eq!(end_argv(&finished, false).join(" "), "session end developer-order --task demo");
     assert_eq!(end_argv(&shown, false).join(" "), "session end developer-order --task demo --force");
+    let reviewer = row("code-reviewer");
+    assert_eq!(end_argv(&reviewer, false).join(" "), "session end code-reviewer --force");
+    assert_eq!(end_argv(&SessionRow { work: Vec::new(), ..reviewer }, false).join(" "), "session end code-reviewer");
     assert_eq!(end_argv(&finished, true).last().map(String::as_str), Some("--force"));
 }
 

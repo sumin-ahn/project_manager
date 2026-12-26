@@ -125,7 +125,7 @@
     },
     {
       "id": 5,
-      "task": "demo",
+      "task": "",
       "name": "code-reviewer",
       "is_pm": false,
       "opened_by": "pm",
@@ -152,7 +152,7 @@
           "target": "C-refund",
           "role": "code-reviewer",
           "since": "2026-12-25T12:36:00+09:00",
-          "text": "C-refund 리뷰 (12분)"
+          "text": "C-refund 리뷰 (12분, demo)"
         }
       ],
       "editing": [],

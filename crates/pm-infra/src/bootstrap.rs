@@ -34,7 +34,7 @@ use pm_core::bootstrap_report::{
 };
 use pm_core::bootstrap_rules::{parse_board_counts, parse_claimed_tickets, parse_open_tickets};
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::session_rules::PM_NAME;
+use pm_core::session_rules::{session_label, PM_NAME};
 use pm_core::git_hook_rules::HOME_HOOK_REWRITTEN_BOOTSTRAP;
 use pm_core::task_rules::no_task_session_claim_text;
 use pm_core::worktree_records::Lease;
@@ -275,7 +275,7 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &
             return Ok(refused(ctx, &archived_refusal(task, &names)));
         }
         Err(BindRefusal::RoleSession(owner, name)) => {
-            return Ok(refused(ctx, &format!("[중단] 이 세션은 {owner} 의 {name} 로 등록돼 있어 PM 이 될 수 없다. 새 세션을 열어 `pm bootstrap --task {task}` 를 실행한다.")));
+            return Ok(refused(ctx, &format!("[중단] 이 세션은 {} 로 등록돼 있어 PM 이 될 수 없다. 새 세션을 열어 `pm bootstrap --task {task}` 를 실행한다.", session_label(&owner, &name))));
         }
     };
     if outcome.forced {

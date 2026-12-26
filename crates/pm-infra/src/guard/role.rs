@@ -16,7 +16,7 @@ use pm_core::git_policy::{Judgment, Verdict};
 use pm_core::home::Home;
 use pm_core::doc_pages::path_matches_covers;
 use pm_core::module_rules::{holders, ModuleDoc};
-use pm_core::session_rules::{command_access, parse_session_name, hidden_round_named, CommandAccess, SessionRole, PM_NAME};
+use pm_core::session_rules::{command_access, named_in, parse_session_name, hidden_round_named, CommandAccess, SessionRole, PM_NAME};
 use crate::session_board::{hidden_rounds, reviewed_developer_rounds};
 use pm_core::shell_read::ShellParseResult;
 use pm_pycompat::pyjson::JValue;
@@ -185,10 +185,10 @@ pub fn reviewer_notes(home: &Home) -> PathBuf {
     wiki_dir(home).join("roles/code-reviewer.local.md")
 }
 
-/// 다른 세션이 고치는 중인 파일의 거절 글.
+/// 다른 세션이 고치는 중인 파일의 거절 글. 프로젝트의 세션에게는 task 의 세션을 `이름@task` 로 적는다.
 pub fn editing_refusal(records: &Records, me: &SessionRow, key: &str, holder: u64) -> String {
     let (name, ticket) = match records.by_id(holder) {
-        Some(row) => (row.name.clone(), row.work.first().map(|work| work.target().to_string()).filter(|target| !target.is_empty())),
+        Some(row) => (if me.project_wide() && !row.project_wide() { named_in(&row.name, &row.task) } else { row.name.clone() }, row.work.first().map(|work| work.target().to_string()).filter(|target| !target.is_empty())),
         None => (format!("등록 번호 {holder}"), None),
     };
     let ticket = ticket.map(|ticket| format!(" ({ticket})")).unwrap_or_default();

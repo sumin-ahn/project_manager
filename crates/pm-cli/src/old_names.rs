@@ -10,7 +10,7 @@ use crate::session_cmd::{interrupt_guard, stop, SessionCommand};
 use pm_core::board_command_rules::READ_SUBCOMMANDS;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::rename_rules::moved_session;
-use pm_core::session_rules::{parse_session_name, split_task};
+use pm_core::session_rules::{parse_session_name, project_wide_name, split_task};
 use pm_core::shell_command::skip_root_options;
 use pm_core::shell_render::shlex_quote;
 use pm_core::ticket_rules::is_valid_ticket_id;
@@ -248,6 +248,7 @@ fn option_at(words: &[String], at: usize, option: &str) -> Option<(usize, String
 /// 행에 맞추는 명령이라(`assigns`), 행이 아직 옛 이름이어도 문서를 본다.
 fn session_now(ctx: &Ctx, records: &Records, task: Option<&str>, name: &str, assigns: bool) -> Result<Option<String>, PmError> {
     let task = match task {
+        _ if project_wide_name(name) => Some(String::new()),
         Some(task) => Some(task.to_string()),
         None => caller(&ctx.home, ctx.env)?.map(|row| row.task),
     };

@@ -19,6 +19,7 @@ use pm_core::conf_schema::HARNESS_CHOICES;
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
 use pm_core::platform::Os;
+use pm_core::session_rules::row_task;
 use pm_core::worktree_records::{OpenedBy, SessionRow};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::path::Path;
@@ -50,16 +51,16 @@ pub struct HarnessCan {
 /// 새 세션을 띄울 때의 값. 그 대화가 끝날 때까지 바꾸지 않는다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
-    /// 하네스의 목록에 보이는 이름(`<task> <세션 이름>`).
+    /// 하네스의 목록에 보이는 이름.
     pub title: String,
     pub model: Option<String>,
     pub reasoning: Option<String>,
     pub permission: Option<String>,
 }
 
-/// 하네스 목록에 보이는 세션 이름.
+/// 하네스 목록에 보이는 세션 이름(`<task> <이름>`). 프로젝트의 세션이면 이름만이다.
 pub fn session_title(task: &str, name: &str) -> String {
-    format!("{task} {name}")
+    format!("{} {name}", row_task(name, task)).trim_start().to_string()
 }
 
 /// 턴이 도는 꼴.

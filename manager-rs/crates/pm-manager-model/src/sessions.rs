@@ -54,6 +54,7 @@ pub struct SessionWork {
 pub struct SessionRow {
     /// 등록 번호.
     pub id: i64,
+    /// 빈 글이면 어느 task 에도 속하지 않는 프로젝트의 세션(Reviewer)이다.
     pub task: String,
     pub name: String,
     pub is_pm: bool,
@@ -101,14 +102,14 @@ pub fn merged_sessions(previous: &SessionsEntry, reply: Result<SessionsDocument,
     }
 }
 
-/// 그 task 의 세션. 확인이 필요한 것이 앞이고 나머지 차례는 그대로다.
+/// 그 task 의 세션(빈 글이면 프로젝트의 세션). 확인이 필요한 것이 앞이고 나머지 차례는 그대로다.
 pub fn sessions_of(document: &SessionsDocument, task: &str) -> Vec<SessionRow> {
     let mut rows: Vec<SessionRow> = document.sessions.iter().filter(|row| row.task == task).cloned().collect();
     rows.sort_by_key(|row| row.attention.is_none());
     rows
 }
 
-/// 그 task 에서 확인이 필요한 세션의 수.
+/// 그 task(빈 글이면 프로젝트)에서 확인이 필요한 세션의 수.
 pub fn attention_count(document: &SessionsDocument, task: &str) -> usize {
     document.sessions.iter().filter(|row| row.task == task && row.attention.is_some()).count()
 }
@@ -163,9 +164,12 @@ pub fn end_step(shown: &SessionRow, now: &[SessionRow]) -> EndStep {
     if new_work || started || renamed { EndStep::Changed(row.clone()) } else { EndStep::Go(row.clone()) }
 }
 
-/// `session end <이름> --task <task>`. 그 줄에 맡은 일이 있거나 `force` 면 `--force` 를 붙인다.
+/// `session end <이름> --task <task>`. 프로젝트의 세션이면 `--task` 가 없다. 그 줄에 맡은 일이 있거나 `force` 면 `--force` 를 붙인다.
 pub fn end_argv(row: &SessionRow, force: bool) -> Vec<String> {
-    let mut argv = ["session", "end", &row.name, "--task", &row.task].map(str::to_string).to_vec();
+    let mut argv = ["session", "end", &row.name].map(str::to_string).to_vec();
+    if !row.task.is_empty() {
+        argv.extend(["--task".to_string(), row.task.clone()]);
+    }
     if force || !row.work.is_empty() {
         argv.push("--force".to_string());
     }

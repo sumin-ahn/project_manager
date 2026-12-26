@@ -7,8 +7,10 @@
 use crate::common::{hermetic, isolated_path, Run};
 use crate::delegate_support::{fake_harness_exe, install};
 use crate::slot_home::{Layout, SlotHome, LEASES};
+use pm_core::session_rules::join_command;
 use pm_core::worktree_records::SessionRow;
 use pm_infra::pool_store::{read_records, Records};
+use pm_infra::session_harness::session_title;
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::cell::RefCell;
 use std::io::Write;
@@ -413,9 +415,9 @@ impl SessionLab {
         (first, self.shell(session, "pm session submit").ok())
     }
 
-    /// 맡은 리뷰 라운드의 배운 점 대조를 모두 맞음으로 적는다.
+    /// 지금 리뷰의 라운드에 배운 점 대조를 모두 맞음으로 적는다.
     pub fn compare_lessons(&self, session: &str) {
-        for work in self.records().by_session(session).unwrap().work.clone() {
+        for work in self.records().by_session(session).unwrap().now_and_waiting().0 {
             let path = self.round(work.round.as_deref().unwrap());
             let answered = std::fs::read_to_string(&path).unwrap().replace("<맞음|틀림>, <까닭>", "맞음");
             assert_eq!(self.edit(session, &path, &answered).denied, None);
@@ -1030,7 +1032,7 @@ impl SessionLab {
             "agy" => return format!("a9100000-aaaa-4000-{:04x}-{:012x}", row.id, self.mails().len()),
             _ => {}
         }
-        let title = format!("name\t{TASK} {}", row.name);
+        let title = format!("name\t{}", session_title(&row.task, &row.name));
         let named = |session: &str| std::fs::read_to_string(self.state.join("sessions").join(session)).unwrap().lines().any(|line| line == title);
         self.launches().into_iter().rev().find(|launch| named(&launch.session)).unwrap_or_else(|| panic!("{} 를 띄우지 않았다", row.name)).session
     }
@@ -1044,7 +1046,7 @@ impl SessionLab {
         let launched = self.launches().into_iter().find(|launched| launched.session == session);
         let command = match &launched {
             Some(launched) => launched.line().split('`').nth(1).expect("첫 글의 명령").to_string(),
-            None => format!("pm session join {} --task {TASK}", self.unregistered().name),
+            None => join_command(&self.unregistered().name, TASK),
         };
         self.shell(session, &command).ok()
     }

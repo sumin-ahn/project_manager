@@ -33,7 +33,7 @@ use pm_core::home::Home;
 use pm_core::platform::Os;
 use pm_core::prefix_rules::{IdMap, NO_PREFIX_LABEL};
 use pm_core::rename_rules::{module_links, moved_claims, moved_needs, moved_session, set_former, with_former, Places, Words};
-use pm_core::session_rules::pm_of;
+use pm_core::session_rules::{named_in, split_task};
 use pm_core::shell_render::shlex_quote;
 use pm_core::task_rules::validate_task_name;
 use pm_core::ticket_rules::{fold_key, ticket_id_from_filename, ticket_id_number, ticket_prefix, ACTIVE_STATUS_DIRS};
@@ -217,9 +217,12 @@ pub(crate) fn here_files(home: &Home, here: &Here) -> Result<Changes, PmError> {
         let top = if records == numbered { raw } else { records.changed_top(&numbered) };
         changes.files.push((leases_file(home), records_text(&top)));
     }
-    // 다른 task 의 PM 이 받은 편지에는 보낸 task 가 적힌다. 받은 쪽은 그 이름으로 답한다.
-    let sender = here.task.as_ref().map(|(old, new)| (JValue::Str(pm_of(old)), JValue::Str(pm_of(new))));
-    if !here.ids.is_empty() || sender.is_some() {
+    // 다른 task 의 세션이 받은 편지에는 보낸 task 가 적힌다. 받은 쪽은 그 이름으로 답한다.
+    let moved_name = |name: &JValue| {
+        let ((old, new), (name, task)) = (here.task.as_ref()?, split_task(name.as_str()?));
+        (task == Some(old)).then(|| JValue::Str(named_in(name, new)))
+    };
+    if !here.ids.is_empty() || here.task.is_some() {
         let mail = mail_file(home);
         if let Some(text) = optional_text(&mail)? {
             let mut moved = false;
@@ -228,12 +231,14 @@ pub(crate) fn here_files(home: &Home, here: &Here) -> Result<Changes, PmError> {
                 let bare = line.trim_end();
                 let mut value = if bare.is_empty() { JValue::Null } else { json_text(&mail, bare)? };
                 let mut changed = words.json(&mut value);
-                if let (JValue::Obj(row), Some((old, new))) = (&mut value, &sender) {
+                if let JValue::Obj(row) = &mut value {
                     for (_, names) in row.iter_mut().filter(|(key, _)| key == "names") {
                         let JValue::Arr(names) = names else { continue };
-                        for name in names.iter_mut().filter(|name| *name == old) {
-                            name.clone_from(new);
-                            changed = true;
+                        for name in names.iter_mut() {
+                            if let Some(new) = moved_name(name) {
+                                *name = new;
+                                changed = true;
+                            }
                         }
                     }
                 }
@@ -1212,10 +1217,11 @@ fn page_name(path: &str) -> &str {
     path.rsplit('/').next().and_then(|name| name.strip_suffix(".md")).unwrap_or(path)
 }
 
-/// 세션 하나의 `#` 뒤. `change` 면 기록에도 적는다.
+/// 세션 하나의 `#` 뒤. 프로젝트의 세션이면 `task` 는 빈 글이고, 전체 시험을 기다리는 모든 task 의 리뷰가 새 이름을 따라간다.
 fn mark(records: &mut Records, task: &str, old: &str, new: &str) -> Result<Summary, PmError> {
     let mut summary = Summary { changes: vec![(old.to_string(), new.to_string())], ..Summary::default() };
     let formerly = |name: &str| records.sessions.iter().find(|row| row.task == task && row.formerly.iter().any(|old| old == name));
+    let place = if task.is_empty() { "이 프로젝트".to_string() } else { format!("task {task}") };
     let Some(row) = records.named(task, old) else {
         return match formerly(old) {
             Some(row) if row.name == new => {
@@ -1224,15 +1230,15 @@ fn mark(records: &mut Records, task: &str, old: &str, new: &str) -> Result<Summa
             }
             Some(row) => Err(refused(format!("{old} 은 {} 로 바뀌었다. 다시 부른다: `pm session rename '{}' '{new}'`", row.name, row.name))),
             None => {
-                let known: Vec<&str> = records.sessions.iter().filter(|row| row.task == task).map(|row| row.name.as_str()).collect();
-                Err(refused(format!("task {task} 에 {old} 세션이 없다. 있는 세션: {}", list_or_none(&known))))
+                let known: Vec<&str> = records.sessions_of(task).map(|row| row.name.as_str()).collect();
+                Err(refused(format!("{place} 에 {old} 세션이 없다. 있는 세션: {}", list_or_none(&known))))
             }
         };
     };
     let id = row.id;
     summary.sessions.push(Affected { name: old.to_string(), work: row.work.iter().map(|work| work.target().to_string()).collect() });
     if records.named(task, new).is_some() {
-        return Err(refused(format!("task {task} 에 {new} 세션이 이미 있다")));
+        return Err(refused(format!("{place} 에 {new} 세션이 이미 있다")));
     }
     if let Some(row) = formerly(new).filter(|row| row.id != id) {
         return Err(refused(format!("{new} 은 {} 세션의 지난 이름이라 쓸 수 없다", row.name)));
@@ -1240,7 +1246,7 @@ fn mark(records: &mut Records, task: &str, old: &str, new: &str) -> Result<Summa
     let row = records.by_id_mut(id).expect("방금 찾은 행");
     row.formerly = with_former(&row.formerly, old, new);
     row.name = new.to_string();
-    for lease in records.leases.iter_mut().filter(|lease| lease.session == task) {
+    for lease in records.leases.iter_mut().filter(|lease| task.is_empty() || lease.session == task) {
         if let Some(waiting) = lease.waiting.as_mut().filter(|waiting| waiting.name == old) {
             waiting.name = new.to_string();
         }

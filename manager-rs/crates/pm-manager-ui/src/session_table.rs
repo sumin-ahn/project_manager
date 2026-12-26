@@ -1,4 +1,4 @@
-//! 현황 탭의 세션 표: task 하나의 세션마다 상태, 맡은 일, 고치는 중인 파일과 명령 복사, 이름 바꾸기, 끝내기.
+//! 현황 탭의 세션 표: task 하나나 프로젝트의 세션마다 상태, 맡은 일, 고치는 중인 파일과 명령 복사, 이름 바꾸기, 끝내기.
 //!
 //! 목록은 현황 탭이 열려 있고 창이 보이는 동안 가벼운 절을 읽을 때마다 한 번 읽는다(새 시계를 두지 않는다). 끝내기는 언제나 확인을 받고,
 //! 승인한 뒤 목록을 다시 읽어 사람이 본 것이 그대로일 때만 부른다.
@@ -153,7 +153,7 @@ fn end_to_the_last(run: ProjectRun, approved: EndAsk) -> oneshot::Receiver<EndAn
     delivered
 }
 
-/// task 하나의 세션 표.
+/// task 하나의 세션 표. `task` 가 빈 글이면 프로젝트의 세션(Reviewer)이다.
 #[component]
 pub fn SessionTable(task: String, entry: SessionsEntry, on_rename: EventHandler<RenameTarget>) -> Element {
     let run = use_project_run();
@@ -188,13 +188,15 @@ pub fn SessionTable(task: String, entry: SessionsEntry, on_rename: EventHandler<
     });
 
     let rows = entry.document.as_ref().map(|document| sessions_of(document, &task));
+    let shared = task.is_empty();
+    let place = if shared { "shared" } else { task.as_str() };
     let busy_now = busy();
     let copied_now = copied();
     rsx! {
-        section { "data-testid": "sessions-{task}", class: "space-y-1",
-            h2 { class: "font-medium", {head_text(rows.as_deref())} }
+        section { "data-testid": "sessions-{place}", class: "space-y-1",
+            h2 { class: "font-medium", {head_text(rows.as_deref(), shared)} }
             if let Some(error) = &entry.error {
-                p { "data-testid": "sessions-error-{task}", role: "alert", class: "break-words text-red-600",
+                p { "data-testid": "sessions-error-{place}", role: "alert", class: "break-words text-red-600",
                     "세션 목록을 읽지 못했다. {error.message}" }
             }
             if let Some(asked) = ask() {
@@ -237,10 +239,11 @@ pub fn SessionTable(task: String, entry: SessionsEntry, on_rename: EventHandler<
     }
 }
 
-fn head_text(rows: Option<&[SessionRow]>) -> String {
+fn head_text(rows: Option<&[SessionRow]>, shared: bool) -> String {
     let Some(rows) = rows else { return "세션 목록을 읽는 중".to_string() };
     let waiting = rows.iter().filter(|row| row.attention.is_some()).count();
     match (rows.len(), waiting) {
+        (0, _) if shared => "리뷰어 세션이 없다".to_string(),
         (0, _) => "이 task 에 등록한 세션이 없다".to_string(),
         (count, 0) => format!("세션 {count}개"),
         (count, waiting) => format!("세션 {count}개, 확인 필요 {waiting}개"),

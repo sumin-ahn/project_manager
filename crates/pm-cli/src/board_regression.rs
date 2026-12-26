@@ -51,7 +51,7 @@ pub(crate) fn target(ctx: &Ctx, command: &str, cwd: Option<&str>, repo: Option<&
         slot_worktree_at(&tree).map_err(slot_check_error)?;
         return Ok(named(tree));
     }
-    let mut slots: Vec<String> = caller(&ctx.home, ctx.env)?.into_iter().flat_map(|row| row.work).filter_map(|work| work.slot).collect();
+    let mut slots: Vec<String> = caller(&ctx.home, ctx.env)?.iter().flat_map(|row| row.now_and_waiting().0).filter_map(|work| work.slot.clone()).collect();
     slots.sort_unstable();
     slots.dedup();
     Ok(match slots.as_slice() {

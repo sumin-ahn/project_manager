@@ -608,7 +608,7 @@ fn plan_handovers(ctx: &Ctx, records: &Records, task: &str, name: &SessionName, 
 }
 
 /// 이 세션이 쉬고 있지 않은 까닭. 닫혔거나 턴이 실패해 끝난 것은 쉬는 것이다.
-fn busy_reason(ctx: &Ctx, row: &SessionRow) -> Result<Option<String>, PmError> {
+pub(crate) fn busy_reason(ctx: &Ctx, row: &SessionRow) -> Result<Option<String>, PmError> {
     let asked = harness_for(ctx, &row.harness).and_then(|harness| Ok((harness.state(row)?, harness.can(row).delivery)));
     Ok(match asked {
         // 넘긴 편지로 지켜보는 프로세스가 곧 턴을 띄운다.

@@ -3,7 +3,7 @@
 use crate::session_rig::{work, SessionRig};
 use pm_core::exit::Exit;
 use pm_core::session_rules::{Mail, WatchTiming};
-use pm_core::worktree_records::SessionRow;
+use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
 use pm_infra::pool_store::edit_records;
 use pm_infra::session_harness::{Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
 use pm_infra::session_store::{mails_after, post, write_seen, NewMail};
@@ -13,6 +13,7 @@ use std::time::Duration;
 
 const PM: u64 = 1;
 const DEVELOPER: u64 = 2;
+const REVIEWER: u64 = 4;
 const MS: fn(u64) -> Duration = Duration::from_millis;
 const NEVER: Duration = Duration::from_secs(3_600);
 const QUICK: WatchTiming = WatchTiming { poll: Duration::from_millis(2), turn_poll: Duration::from_millis(2), ask_again: Duration::from_millis(12), unregistered: Duration::from_millis(12), stalled: NEVER };
@@ -294,6 +295,82 @@ fn work_submitted_while_asking_is_not_reported() {
         watched.run(&QUICK, 1);
         assert!(watched.to(PM).is_empty(), "{tag}: {:?}", watched.to(PM));
     }
+}
+
+/// Reviewer 가 두 task 의 리뷰를 맡은 홈. 첫 리뷰는 `main`(PM), 둘째는 `billing` 의 것이다. 그 PM 의 등록 번호와 함께다.
+fn two_reviews(rig: &SessionRig) -> u64 {
+    edit_records(&rig.home, |records| {
+        let row = SessionRow { session: "s-billing".into(), ..SessionRow::new("billing", "pm", "claude", OpenedBy::User, "t".into()) };
+        let id = records.add_session(row);
+        records.leases.iter_mut().find(|lease| lease.slot == "work/code_2").unwrap().session = "billing".into();
+        let review = |message: u64, ticket: &str, cluster: &str, slot: &str| Work { message, cluster: Some(cluster.into()), ..work(ticket, "code-reviewer", slot) };
+        records.named_mut("billing", "code-reviewer").unwrap().work = vec![review(1, "T-0001", "C-coupon", "work/code_1"), review(2, "T-0003", "C-rate", "work/code_2")];
+        Ok(id)
+    })
+    .unwrap()
+}
+
+/// 멈춘 Reviewer 는 리뷰를 맡긴 PM 마다 자기 것만 적힌 편지 하나로 알린다. 되묻기는 지금 리뷰만 말한다. 맡은 일이 없으면 마지막 편지를 보낸
+/// PM 에게만 알린다.
+#[test]
+fn each_pm_is_told_about_its_own_reviews() {
+    for (tag, state, reason, mails) in [("watch-two-idle", SessionState::Idle, "제출하지 않고 쉰다", 1), ("watch-two-closed", SessionState::Closed, "닫혔다", 0)] {
+        let mut watched = Watched::new(tag, &[state.clone()]);
+        watched.script.after_wake = vec![SessionState::Working, state];
+        let other = two_reviews(&watched.rig);
+        let rounds = Cell::new(0);
+        watched.rig.with_ctx(|ctx| {
+            run_watch(ctx, REVIEWER, &QUICK, &|_| Ok(Box::new(Scripted(&watched.script)) as Box<dyn SessionHarness + '_>), &|| {
+                rounds.set(rounds.get() + 1);
+                rounds.get() > 120
+            })
+            .unwrap()
+        });
+        let asked = watched.to(REVIEWER);
+        assert_eq!(asked.len(), mails, "{asked:?}");
+        assert!(asked.iter().all(|mail| mail.text.starts_with("C-coupon 를 내지 않고 쉰다") && mail.tickets == ["T-0001"]), "{asked:?}");
+        for (pm, own, ticket, stranger) in [(PM, "C-coupon", "T-0001", "C-rate"), (other, "C-rate", "T-0003", "C-coupon")] {
+            let told = watched.to(pm);
+            assert_eq!(told.len(), 1, "{tag}: {told:?}");
+            assert!(told[0].text.starts_with(&format!("code-reviewer ({own}): ")) && told[0].text.contains(reason) && !told[0].text.contains(stranger) && told[0].tickets == [ticket], "{told:?}");
+        }
+        assert!(watched.rig.row("code-reviewer").work.iter().all(|work| work.notice.is_some()));
+    }
+
+    // 슬롯을 돌려준 리뷰의 멈춤은 다른 PM 에게 가지 않는다.
+    let watched = Watched::new("watch-returned", &[SessionState::Closed]);
+    let other = two_reviews(&watched.rig);
+    edit_records(&watched.rig.home, |records| {
+        let lease = records.leases.iter_mut().find(|lease| lease.slot == "work/code_2").unwrap();
+        (lease.state, lease.session) = ("idle".into(), String::new());
+        Ok(())
+    })
+    .unwrap();
+    let rounds = Cell::new(0);
+    watched.rig.with_ctx(|ctx| {
+        run_watch(ctx, REVIEWER, &QUICK, &|_| Ok(Box::new(Scripted(&watched.script)) as Box<dyn SessionHarness + '_>), &|| {
+            rounds.set(rounds.get() + 1);
+            rounds.get() > 8
+        })
+        .unwrap()
+    });
+    let told = watched.to(PM);
+    assert!(told.len() == 1 && !told[0].text.contains("C-rate") && watched.to(other).is_empty(), "{told:?}");
+
+    let turns = Turns::new("turn-two-pms");
+    let other = two_reviews(&turns.rig);
+    turns.launch_fails.set(true);
+    edit_records(&turns.rig.home, |records| {
+        let row = records.named_mut("", "code-reviewer").unwrap();
+        (row.harness, row.work) = ("codex".into(), Vec::new());
+        let billing = records.by_id(other).unwrap().clone();
+        post(&turns.rig.home, &pm_infra::clock::SystemClock, records, NewMail { kind: pm_core::session_rules::MailKind::Message, from: Some(&billing), to: REVIEWER, tickets: Vec::new(), rounds: Vec::new(), text: "물음".into() })
+    })
+    .unwrap();
+    let end = turns.rig.with_ctx(|ctx| run_watch(ctx, REVIEWER, &QUICK, &|name| Ok(Box::new(TurnHarness { turns: &turns, codex: pm_infra::session_harness::harness_for(ctx, name)? }) as Box<dyn SessionHarness + '_>), &|| false).unwrap());
+    let told = mails_after(&turns.rig.home, other, 0).unwrap();
+    assert!(end == Exit::Success && told.len() == 1 && told[0].text.starts_with("code-reviewer: 턴이 오류로 끝났다."), "{told:?}");
+    assert!(turns.told().is_empty(), "{:?}", turns.told());
 }
 
 // ── 프로세스로 도는 턴 ────────────────────────────────────────────────────

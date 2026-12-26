@@ -3,9 +3,9 @@
 use crate::session_rig::{work, write, SessionRig, TASK};
 use pm_core::exit::PmError;
 use pm_core::session_rules::MailKind;
-use pm_core::worktree_records::{OpenedBy, SessionRow};
+use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
 use pm_infra::clock::SystemClock;
-use pm_infra::pool_store::{edit_records, read_records};
+use pm_infra::pool_store::{edit_records, read_records, Records};
 use pm_infra::session_commit::{commit_content, content_of, remove_files, slot_changes, split_changes, CommitOutcome, SlotChange};
 use pm_infra::session_store::{fork_name, give_back, mail, mails_after, mark_read, move_work, post, NewMail};
 
@@ -76,6 +76,41 @@ fn session_ids_are_never_reused() {
         .unwrap()
     };
     assert_eq!((add("qa"), add("qa")), (5, 6));
+}
+
+/// Reviewer 는 어느 task 에서 찾아도 한 행이고 Developer 는 task 마다 다르다. 맡긴 task 는 그 리뷰의 슬롯을 빌린 task 라서 이름을 바꾸면 따라간다.
+#[test]
+fn the_reviewer_belongs_to_the_project() {
+    let rig = SessionRig::new("project");
+    edit_records(&rig.home, |records| {
+        for name in ["pm", "developer"] {
+            records.add_session(SessionRow { session: format!("s-billing-{name}"), ..SessionRow::new("billing", name, "claude", OpenedBy::Pm, "t".into()) });
+        }
+        records.leases[1].session = "billing".into();
+        let review = |message: u64, ticket: &str, slot: &str| Work { message, ..work(ticket, "code-reviewer", slot) };
+        records.named_mut(TASK, "code-reviewer").unwrap().work = vec![review(1, "T-0001", "work/code_1"), review(2, "T-0003", "work/code_2")];
+        Ok(())
+    })
+    .unwrap();
+    let records = rig.records();
+    let ids = |name: &str| ["", TASK, "billing", "gone"].map(|task| records.named(task, name).map(|row| row.id));
+    assert_eq!(ids("code-reviewer"), [Some(4); 4]);
+    assert_eq!((ids("developer"), records.named(TASK, "code-reviewer").unwrap().task.as_str()), ([None, Some(2), Some(6), None], ""));
+    let of = |task: &str| records.sessions_of(task).map(|row| row.id).collect::<Vec<_>>();
+    assert_eq!((of(TASK), of("billing")), (vec![1, 2, 3, 4], vec![4, 5, 6]));
+    let row = records.named("", "code-reviewer").unwrap();
+    let shares = |records: &Records| records.by_pm(row).into_iter().map(|(pm, own)| (pm, own.work.iter().filter_map(|work| work.ticket.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+    assert_eq!(shares(&records), [(1, vec!["T-0001".to_string()]), (5, vec!["T-0003".to_string()])]);
+    assert_eq!(row.work.iter().map(|work| records.work_task(row, work)).collect::<Vec<_>>(), [Some(TASK), Some("billing")]);
+
+    let mut renamed = records.clone();
+    renamed.leases[1].session = "payment".into();
+    renamed.by_id_mut(5).unwrap().task = "payment".into();
+    assert_eq!(renamed.work_task(row, &row.work[1]), Some("payment"));
+    assert_eq!(shares(&renamed), shares(&records));
+    // 슬롯을 돌려주었으면 맡긴 task 를 모른다. 다른 PM 의 것으로 세지 않는다.
+    renamed.leases[1].state = "idle".into();
+    assert_eq!((renamed.work_task(row, &row.work[1]), shares(&renamed).len()), (None, 1));
 }
 
 /// 읽을 수 없는 기록과 편지함은 빈 것으로 보지 않고 파일 이름을 적은 오류다.
