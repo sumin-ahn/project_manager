@@ -33,7 +33,7 @@ pub const HARNESS_ALL: &str = "all";
 pub const LITE_SUFFIX: &str = ".lite.md";
 
 /// `FREE_FORM_TOKENS` — 채우기 단계가 채우는 자유서술 자리 표시(중괄호 포함).
-pub const FREE_FORM_TOKENS: [&str; 3] = ["{{PROJECT_CONSTRAINTS}}", "{{PROTECTED_PATHS}}", "{{USER_GATE_ITEMS}}"];
+pub const FREE_FORM_TOKENS: [&str; 2] = ["{{PROJECT_CONSTRAINTS}}", "{{USER_GATE_ITEMS}}"];
 
 /// `INSTANCE_OWNED_ADAPTER_FILES` — 하네스 → 채택자 소유로 출하하는 판 기준 경로(하네스별 판 manifest 에 등재하지 않는다).
 /// 경로는 이름 차례다(Python frozenset 을 `sorted()` 로 보이는 차례).
@@ -162,8 +162,6 @@ pub fn lite_selection<'k>(rels: &[&'k str], weight: Weight) -> Vec<(String, &'k 
 
 /// `BACKUP_DIR_NAME` — 설치가 덮기 전 사본을 모으는 홈 뿌리 폴더(`<이름>/<날짜>/<상대 경로>`).
 pub const BACKUP_DIR_NAME: &str = ".pm_import_backups";
-/// `INSTANCE_SHARED_WIKI_PREFIX` — 설치 하네스 전원이 같은 물리 문서를 읽는 범위(인스턴스 wiki).
-pub const INSTANCE_SHARED_WIKI_PREFIX: &str = ".project_manager/wiki/";
 /// 둘 이상의 하네스가 함께 읽는 출하 자리와 독자. 독자 차례가 원본을 고르는 차례다.
 pub const SHARED_ADAPTER_PATHS: [(&str, &[&str]); 2] = [("AGENTS.md", &["codex", "opencode", "agy"]), (".agents/skills", &["codex", "agy"])];
 /// 카드를 쓴 실행의 다시 열기 알림(`SESSION_REOPEN_NOTICE`). 이 문장은 여기 한 곳에서만 나온다.
@@ -197,11 +195,6 @@ pub fn in_adapter_namespace(rel: &str, adapter_dirs: &[&str], root_doc: &str, ow
         || adapter_dirs.iter().any(|dir| rel == *dir || rel.starts_with(&format!("{dir}/")))
         || is_render_managed(rel, render_paths);
     in_scope && !is_render_managed(rel, owned_paths)
-}
-
-/// `_is_notation_fallback_scope(rel)` — manifest 소유자가 없을 때 설치 하네스 전체 표기를 써도 되는 경로(인스턴스 wiki 아래).
-pub fn is_notation_fallback_scope(rel: &str) -> bool {
-    rel.starts_with(INSTANCE_SHARED_WIKI_PREFIX)
 }
 
 /// `_parse_status_dirty(porcelain_z)` — `git status --porcelain -z` 의 바뀐·추적 안 된 경로 집합. 항목은 두 글자 상태, 공백,
@@ -289,8 +282,6 @@ mod tests {
         assert!(is_render_managed("CLAUDE.md", &managed));
         assert!(!is_render_managed(".claude/skillsX/a", &managed));
         assert!(!is_render_managed("CLAUDE.md.bak", &managed));
-        assert!(is_notation_fallback_scope(".project_manager/wiki/status.md"));
-        assert!(!is_notation_fallback_scope(".project_manager/tools/x.py"));
     }
 
     /// 이름 바꾸기 항목의 옛 경로를 바뀐 파일로 세지 않는다(Python `test_parse_status_dirty_handles_rename_old_path`).

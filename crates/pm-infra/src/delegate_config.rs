@@ -73,14 +73,9 @@ pub fn resolve_delegate(
     let model = pm_pycompat::pyfmt::py_strip(conf_get(conf, &format!("{key}.model")).unwrap_or(""));
     let reasoning = conf_get(conf, &format!("{key}.reasoning"));
     if harness.is_empty() || model.is_empty() {
-        if tier == "hard" {
-            return Err(DelegateError::new(format!(
-                "hard 프로필 미설정({key}.harness/.model) — normal 로 수준 낮춤 금지·명시 설정을 요구한다. local.conf 에 hard 티어 세트를 통째로 \
-                 설정하라."
-            )));
-        }
+        let model = if tier == "hard" { "어려운 일에 쓸 모델" } else { "모델" };
         return Err(DelegateError::new(format!(
-            "역할 매핑 미설정({key}.harness/.model) — 말없는 대체 동작 금지. local.conf 에 delegate.<role>.harness/.model 을 설정하라."
+            "역할 {role} 의 {model}을 정하지 않았다: pm config apply --set {key}.harness=<하네스> --set {key}.model=<모델>"
         )));
     }
     Ok(Resolved { harness: checked_harness(harness)?, model: model.to_string(), reasoning: normalize_reasoning(reasoning).map(str::to_string) })
@@ -243,7 +238,7 @@ mod tests {
         let normal_only = conf(&[("delegate.developer.harness", "codex"), ("delegate.developer.model", "normal-m")]);
         assert!(resolve_delegate(&normal_only, "developer", "hard", None, None, None).unwrap_err().message().contains("hard"));
         assert!(resolve_delegate(&conf(&[("delegate.developer.hard.harness", "codex")]), "developer", "hard", None, None, None).is_err());
-        assert!(resolve_delegate(&[], "researcher", "normal", None, None, None).unwrap_err().message().contains("매핑 미설정"));
+        assert!(resolve_delegate(&[], "researcher", "normal", None, None, None).unwrap_err().message().contains("pm config apply --set delegate.researcher.harness="));
         assert!(resolve_delegate(&[], "developer", "normal", Some("codex"), None, None).unwrap_err().message().contains("동반 필수"));
         let bad = conf(&[("delegate.developer.harness", "gemini"), ("delegate.developer.model", "m")]);
         assert!(resolve_delegate(&bad, "developer", "normal", None, None, None).unwrap_err().message().contains("미지원 harness"));

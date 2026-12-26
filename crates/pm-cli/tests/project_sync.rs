@@ -5,7 +5,9 @@
 use crate::import_support;
 
 use crate::common::{bare_remote, git};
-use import_support::Lab;
+use import_support::{Lab, RECEIPT};
+use pm_core::shipped_record::render_install_receipt;
+use pm_pycompat::pyjson::{loads, JValue};
 use std::path::{Path, PathBuf};
 
 const SYNCED_HEAD: &str = "[맞춤] 이 프로젝트 파일을 pm ";
@@ -261,4 +263,56 @@ fn accepted_adapter_settings_reach_the_remote() {
     assert_eq!((run.code, run.err.as_str()), (0, ""), "{run:?}");
     assert_eq!(run.out.lines().count(), 1, "{run:?}");
     assert_eq!(status(), " M CLAUDE.md\n");
+}
+
+/// 앞 판이 깐 옛 스킬과 앞 판의 진입 문서가 있는 홈으로 만든다. 스킬은 사용자가 고쳤다.
+fn as_an_older_home(home: &Path) {
+    fn at<'v>(value: &'v mut JValue, key: &str) -> &'v mut JValue {
+        let JValue::Obj(entries) = value else { panic!("{key} 를 담은 값이 객체가 아니다") };
+        &mut entries.iter_mut().find(|(name, _)| name == key).unwrap_or_else(|| panic!("{key} 가 없다")).1
+    }
+    let mut receipt = loads(&import_support::read(home, RECEIPT)).unwrap();
+    let shipped = at(&mut receipt, "shipped");
+    let skill = at(shipped, ".claude/skills/pm/SKILL.md").clone();
+    *at(at(shipped, "CLAUDE.md"), "template_sha256") = JValue::Str("0".repeat(64));
+    let JValue::Obj(entries) = shipped else { unreachable!() };
+    entries.push((OLD_SKILL.to_string(), skill));
+    import_support::write(home, RECEIPT, &render_install_receipt(&receipt));
+    import_support::write(home, OLD_SKILL, "내가 고친 옛 스킬\n");
+    set_version(home, "v0.0.1");
+}
+
+const OLD_SKILL: &str = ".claude/skills/pm-ticket/SKILL.md";
+
+/// 한 PC 의 두 프로젝트. 하나는 `pm update` 로, 다른 하나는 다른 명령이 맞춘다. 둘 다 남긴 옛 스킬과 바뀐 진입 문서의 이름을 보이고, 사용자의
+/// 파일과 다른 명령의 표준 출력은 그대로다.
+#[test]
+fn kept_files_are_named_whichever_command_syncs() {
+    const OWNED: &str = ".project_manager/wiki/pm_role.local.md";
+    let lab = Lab::new("project-sync-kept");
+    let (first, second) = (lab.installed("first", "claude", &[]), lab.installed("second", "claude", &[]));
+    let kept = format!("    - {OLD_SKILL}\n");
+    const ENTRY: &str = "인스턴스 소유 템플릿 변경 — CLAUDE.md · ";
+    let owned = "## 보호 영역\n\nsrc/core/**\n";
+
+    as_an_older_home(&first);
+    let run = lab.pm(&first, &["update", "--finish"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(run.out.contains(&kept) && run.out.contains(ENTRY), "{run:?}");
+
+    for args in [&["board", "list"][..], &["config", "apply", "--json"]] {
+        let baseline = lab.pm(&second, args);
+        assert_eq!((baseline.code, baseline.err.as_str()), (0, ""), "{baseline:?}");
+        as_an_older_home(&second);
+        import_support::write(&second, OWNED, owned);
+        let run = lab.pm(&second, args);
+        assert_eq!((run.code, run.out.as_str()), (0, baseline.out.as_str()), "{run:?}");
+        let (kept_at, entry_at, synced_at) = (run.err.find(&kept), run.err.find(ENTRY), run.err.find(SYNCED_HEAD));
+        assert!(kept_at.is_some() && kept_at < entry_at && entry_at < synced_at, "{args:?}: {}", run.err);
+        assert_eq!(import_support::read(&second, OLD_SKILL), "내가 고친 옛 스킬\n");
+        assert_eq!(import_support::read(&second, OWNED), owned);
+        // 한 번만 알린다.
+        let again = lab.pm(&second, args);
+        assert_eq!((again.code, again.out.as_str(), again.err.as_str()), (0, baseline.out.as_str(), ""), "{again:?}");
+    }
 }

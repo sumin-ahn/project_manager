@@ -10,7 +10,6 @@
 use crate::clock::Clock;
 use crate::codex_observation::append_codex_observation;
 use crate::delegate_channel::decide;
-use crate::env::Env;
 use crate::fs::utf8_error_message;
 use crate::harness::watchdog::HARNESS_SESSIONS;
 use crate::stores::local_config;
@@ -118,7 +117,6 @@ pub fn decide_agent_input(
     self_harness: &str,
     tier: Option<&str>,
     cwd: Option<&str>,
-    env: &Env,
 ) -> Result<AgentDecision, EngineError> {
     let decision = match normalize_agent_name(agent_name, self_harness, tier)? {
         None => {
@@ -134,7 +132,7 @@ pub fn decide_agent_input(
         }
         Some((role, tier)) => {
             let conf = local_config(home)?;
-            AgentDecision::Channel(decide(&home.root, role, tier, &conf, self_harness, env)?)
+            AgentDecision::Channel(decide(&home.root, role, tier, &conf, self_harness)?)
         }
     };
     Ok(materialized(decision, cwd))
@@ -142,7 +140,7 @@ pub fn decide_agent_input(
 
 /// Claude PreToolUse 훅(`evaluate_hook`). `Agent` 도구의 프레임워크 역할만 판정하고, 거부는 거부 응답, 카드 경고는 경고 응답,
 /// 그 밖은 응답 없음(`None`). `tool_input` 이 객체가 아니면 `TypeError`. 사유의 `<worktree>` 는 입력 `cwd` 가 글일 때 채운다.
-pub fn claude_delegate_hook(home: &Home, payload: &JValue, env: &Env) -> Result<Option<JValue>, EngineError> {
+pub fn claude_delegate_hook(home: &Home, payload: &JValue) -> Result<Option<JValue>, EngineError> {
     if payload.get(TOOL_NAME_KEY).and_then(JValue::as_str) != Some(AGENT_TOOL) {
         return Ok(None);
     }
@@ -156,7 +154,7 @@ pub fn claude_delegate_hook(home: &Home, payload: &JValue, env: &Env) -> Result<
     let Some(JValue::Str(agent_name)) = tool_input.get(SUBAGENT_TYPE_KEY) else { return Ok(None) };
     let Some((role, tier)) = normalize_agent_name(agent_name, CLAUDE_HARNESS, None)? else { return Ok(None) };
     let conf = local_config(home)?;
-    let mut decision = decide(&home.root, role, tier, &conf, CLAUDE_HARNESS, env)?;
+    let mut decision = decide(&home.root, role, tier, &conf, CLAUDE_HARNESS)?;
     let deny = decision.verdict() == VERDICT_DENY;
     if !deny && decision.row != ChannelRow::NativeCardWarning {
         return Ok(None);
@@ -168,7 +166,7 @@ pub fn claude_delegate_hook(home: &Home, payload: &JValue, env: &Env) -> Result<
 /// Codex PreToolUse spawn 훅(`_evaluate_codex_decision` + 관측). `cwd` 가 이 OS 의 절대경로가 아니면 판정보다 먼저 `ValueError` 이고
 /// 아무것도 쓰지 않는다. 역할 이름은 `tool_input.agent_type`(글이 아니면 빈 글). 판정 뒤 관측 줄을 쓰고, 그 OS 실패는 응답에 경고로
 /// 붙인다. 응답은 거부면 다섯 칸, 허용이면 `{}`.
-pub fn codex_pretooluse(home: &Home, payload: &JValue, env: &Env, clock: &dyn Clock) -> Result<JValue, EngineError> {
+pub fn codex_pretooluse(home: &Home, payload: &JValue, clock: &dyn Clock) -> Result<JValue, EngineError> {
     let cwd = match payload.get(CWD_KEY) {
         Some(JValue::Str(cwd)) if hook_cwd_is_absolute(py_strip(cwd)) => py_strip(cwd),
         other => {
@@ -180,7 +178,7 @@ pub fn codex_pretooluse(home: &Home, payload: &JValue, env: &Env, clock: &dyn Cl
         Some(JValue::Str(name)) => name.as_str(),
         _ => "",
     };
-    let decision = decide_agent_input(home, agent_name, CODEX_HARNESS, None, Some(cwd), env)?;
+    let decision = decide_agent_input(home, agent_name, CODEX_HARNESS, None, Some(cwd))?;
     let event = ObservedEvent::PreToolUse { verdict: decision.verdict(), reason: decision.reason() };
     let failure = append_codex_observation(home, payload, &event, clock).err();
     let answer = if decision.verdict() == VERDICT_DENY { CodexAnswer::Deny(decision.reason().to_string()) } else { CodexAnswer::Allow };
@@ -255,10 +253,6 @@ mod tests {
         pairs
     }
 
-    fn no_env() -> Env {
-        Env::from_pairs(Vec::<(String, String)>::new())
-    }
-
     fn claude_payload(agent: &str, tool: &str, cwd: &str) -> JValue {
         let cwd = pm_pycompat::pyjson::dumps_str(cwd);
         loads(&format!(r#"{{"hook_event_name":"PreToolUse","tool_name":"{tool}","tool_input":{{"subagent_type":"{agent}"}},"cwd":{cwd}}}"#)).unwrap()
@@ -321,7 +315,7 @@ mod tests {
                     conf.extend(mapping(role, mapped, if mapped == "claude" { "opus" } else { "gpt-5.6" }));
                 }
                 let test = test_home(&owned(&conf), Some("opus"));
-                let result = claude_delegate_hook(&test.home, &claude_payload(role, "Agent", CWD), &no_env()).unwrap();
+                let result = claude_delegate_hook(&test.home, &claude_payload(role, "Agent", CWD)).unwrap();
                 match mapped {
                     "codex" => assert_eq!(permission(result.as_ref().unwrap()), Some("deny"), "{role}"),
                     _ => assert_eq!(result, None, "{role} {mapped}"),
@@ -342,8 +336,8 @@ mod tests {
                         conf.extend(mapping(role, harness, if harness == "claude" { "opus" } else { "fixture-model" }));
                     }
                     let test = test_home(&owned(&conf), Some("sonnet"));
-                    let core = decide(&test.home.root, role, "normal", &local_config(&test.home).unwrap(), "claude", &no_env()).unwrap();
-                    let hook = claude_delegate_hook(&test.home, &claude_payload(role, "Agent", CWD), &no_env()).unwrap();
+                    let core = decide(&test.home.root, role, "normal", &local_config(&test.home).unwrap(), "claude").unwrap();
+                    let hook = claude_delegate_hook(&test.home, &claude_payload(role, "Agent", CWD)).unwrap();
                     match core.row {
                         ChannelRow::SwitchOff | ChannelRow::ConfigError | ChannelRow::Cross => assert_eq!(permission(hook.as_ref().unwrap()), Some("deny")),
                         ChannelRow::NativeCardWarning => {
@@ -364,7 +358,7 @@ mod tests {
             let mut conf = all_roles(harness, "opus");
             conf.push(("delegate.enabled".into(), "false".into()));
             let test = test_home(&owned(&conf), Some("opus"));
-            let result = claude_delegate_hook(&test.home, &claude_payload("developer-hard", "Agent", CWD), &no_env()).unwrap().unwrap();
+            let result = claude_delegate_hook(&test.home, &claude_payload("developer-hard", "Agent", CWD)).unwrap().unwrap();
             assert_eq!(deny_reason(&result), "[delegate-channel/deny] 위임이 꺼져 있습니다 — local.conf 에 `delegate.enabled=true` 를 두거나 그 줄을 지우세요(기본 허용).");
         }
         for value in [None, Some(""), Some("  ")] {
@@ -373,7 +367,7 @@ mod tests {
                 conf.push(("delegate.enabled".into(), value.into()));
             }
             let test = test_home(&owned(&conf), Some("opus"));
-            assert_eq!(claude_delegate_hook(&test.home, &claude_payload("architect", "Agent", CWD), &no_env()).unwrap(), None, "{value:?}");
+            assert_eq!(claude_delegate_hook(&test.home, &claude_payload("architect", "Agent", CWD)).unwrap(), None, "{value:?}");
         }
     }
 
@@ -385,8 +379,8 @@ mod tests {
         let quiet = test_home(&owned(&conf), Some("opus"));
         let drift = test_home(&owned(&conf), Some("sonnet"));
         for name in CARD_NAMES {
-            assert_eq!(claude_delegate_hook(&quiet.home, &claude_payload(name, "Agent", CWD), &no_env()).unwrap(), None, "{name}");
-            let warned = claude_delegate_hook(&drift.home, &claude_payload(name, "Agent", CWD), &no_env()).unwrap().unwrap();
+            assert_eq!(claude_delegate_hook(&quiet.home, &claude_payload(name, "Agent", CWD)).unwrap(), None, "{name}");
+            let warned = claude_delegate_hook(&drift.home, &claude_payload(name, "Agent", CWD)).unwrap().unwrap();
             let output = warned.get("hookSpecificOutput").unwrap();
             assert_eq!(output.get("permissionDecision"), None);
             let context = output.get("additionalContext").and_then(JValue::as_str).unwrap();
@@ -402,7 +396,7 @@ mod tests {
         let conf = all_roles("claude", "opus");
         let test = test_home(&owned(&conf), Some("opus"));
         let card = test.home.root.join(".claude").join("agents").join("architect.md");
-        let hook = || claude_delegate_hook(&test.home, &claude_payload("architect", "Agent", CWD), &no_env());
+        let hook = || claude_delegate_hook(&test.home, &claude_payload("architect", "Agent", CWD));
         std::fs::remove_file(&card).unwrap();
         let missing = hook().unwrap_err();
         assert_eq!(missing.kind, "OS 오류");
@@ -422,16 +416,16 @@ mod tests {
     #[test]
     fn partial_mapping_is_denied_with_the_engine_reason() {
         let test = test_home(&[("delegate.developer.harness", "claude")], Some("opus"));
-        let claude = claude_delegate_hook(&test.home, &claude_payload("developer", "Agent", CWD), &no_env()).unwrap().unwrap();
+        let claude = claude_delegate_hook(&test.home, &claude_payload("developer", "Agent", CWD)).unwrap().unwrap();
         assert!(deny_reason(&claude).starts_with("[delegate-channel/deny] 위임 설정 오류: "), "{}", deny_reason(&claude));
-        let codex = codex_pretooluse(&test.home, &spawn("v2", Some("developer"), Some(CWD)), &no_env(), &CLOCK).unwrap();
+        let codex = codex_pretooluse(&test.home, &spawn("v2", Some("developer"), Some(CWD)), &CLOCK).unwrap();
         assert_eq!(codex.get("decision").and_then(JValue::as_str), Some("block"));
         assert_eq!(codex.get("reason").and_then(JValue::as_str), Some(deny_reason(&claude)));
         let lines = observation_lines(&test.home);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains(r#""status":"decision_deny""#) && lines[0].contains(r#""role":"developer""#), "{}", lines[0]);
         let unknown = test_home(&[("delegate.developer.harness", "gemini"), ("delegate.developer.model", "x")], None);
-        let result = claude_delegate_hook(&unknown.home, &claude_payload("developer", "Agent", CWD), &no_env()).unwrap().unwrap();
+        let result = claude_delegate_hook(&unknown.home, &claude_payload("developer", "Agent", CWD)).unwrap().unwrap();
         assert!(deny_reason(&result).starts_with("[delegate-channel/deny] 위임 설정 오류: "));
     }
 
@@ -441,14 +435,14 @@ mod tests {
     fn non_agent_or_non_role_does_not_read_conf() {
         let test = test_home(&[], None);
         std::fs::write(&test.home.local_conf, b"delegate.enabled=\xff\n").unwrap();
-        assert_eq!(claude_delegate_hook(&test.home, &claude_payload("developer", "Bash", CWD), &no_env()).unwrap(), None);
-        assert_eq!(claude_delegate_hook(&test.home, &claude_payload("general-purpose", "Agent", CWD), &no_env()).unwrap(), None);
+        assert_eq!(claude_delegate_hook(&test.home, &claude_payload("developer", "Bash", CWD)).unwrap(), None);
+        assert_eq!(claude_delegate_hook(&test.home, &claude_payload("general-purpose", "Agent", CWD)).unwrap(), None);
         let number = loads(r#"{"tool_name":"Agent","tool_input":{"subagent_type":5}}"#).unwrap();
-        assert_eq!(claude_delegate_hook(&test.home, &number, &no_env()).unwrap(), None);
-        assert_eq!(claude_delegate_hook(&test.home, &claude_payload("developer", "Agent", CWD), &no_env()).unwrap_err().kind, "UTF-8 오류");
-        let general = decide_agent_input(&test.home, "general", "opencode", None, None, &no_env()).unwrap();
+        assert_eq!(claude_delegate_hook(&test.home, &number).unwrap(), None);
+        assert_eq!(claude_delegate_hook(&test.home, &claude_payload("developer", "Agent", CWD)).unwrap_err().kind, "UTF-8 오류");
+        let general = decide_agent_input(&test.home, "general", "opencode", None, None).unwrap();
         assert_eq!(dumps(&general.to_json(), JsonLayout::Compact), r#"{"verdict":"allow","reason":"[delegate-channel/record] 프레임워크 역할이 아닌 에이전트(opencode/general) — 판정 대상 아님","harness":"","model":""}"#);
-        let default = codex_pretooluse(&test.home, &spawn("v2", Some("default"), Some(CWD)), &no_env(), &CLOCK).unwrap();
+        let default = codex_pretooluse(&test.home, &spawn("v2", Some("default"), Some(CWD)), &CLOCK).unwrap();
         assert_eq!(default, JValue::Obj(vec![]));
     }
 
@@ -460,7 +454,7 @@ mod tests {
             (r#","tool_input":1.5"#, "float"), (r#","tool_input":true"#, "bool"), (r#","tool_input":[]"#, "list"), (r#","tool_input":null"#, "null")]
         {
             let payload = loads(&format!(r#"{{"tool_name":"Agent"{input}}}"#)).unwrap();
-            let error = claude_delegate_hook(&test.home, &payload, &no_env()).unwrap_err();
+            let error = claude_delegate_hook(&test.home, &payload).unwrap_err();
             assert_eq!((error.kind.as_str(), error.detail), ("형식 오류", format!("Claude PreToolUse 훅 입력 tool_input 이 JSON 객체가 아니다: {type_name}")));
         }
     }
@@ -470,11 +464,11 @@ mod tests {
     #[test]
     fn claude_deny_bytes_and_cwd() {
         let test = test_home(&owned(&mapping("researcher", "opencode", "qwen3-coder")), None);
-        let result = claude_delegate_hook(&test.home, &claude_payload("researcher", "Agent", CWD), &no_env()).unwrap().unwrap();
+        let result = claude_delegate_hook(&test.home, &claude_payload("researcher", "Agent", CWD)).unwrap().unwrap();
         let reason = format!(
-            "[delegate-channel/deny] conf 는 opencode/qwen3-coder — /pm-dev-delegate 스킬로 위임하라 (실행형 해결 방법: 1) 프롬프트를 파일로 저장한 뒤(경로: \
+            "[delegate-channel/deny] conf 는 opencode/qwen3-coder — 1) 프롬프트를 파일로 저장한 뒤(경로: \
              `.project_manager/.local/delegate/manual-researcher-normal-prompt.md`) 2) backbone `pm delegate --role researcher \
-             --prompt-file .project_manager/.local/delegate/manual-researcher-normal-prompt.md --cwd {CWD} --ticket <T-NNNN>`)"
+             --prompt-file .project_manager/.local/delegate/manual-researcher-normal-prompt.md --cwd {CWD} --ticket <T-NNNN>`"
         );
         assert_eq!(
             dumps(&result, JsonLayout::OneLine),
@@ -487,7 +481,7 @@ mod tests {
             fields.retain(|(key, _)| key != "cwd");
             fields.push(("cwd".into(), JValue::Str(spaced.into())));
         }
-        let result = claude_delegate_hook(&test.home, &payload, &no_env()).unwrap().unwrap();
+        let result = claude_delegate_hook(&test.home, &payload).unwrap().unwrap();
         assert!(deny_reason(&result).contains(&format!("--cwd {quoted} --ticket")), "{}", deny_reason(&result));
         assert!(!deny_reason(&result).contains("<worktree>"));
     }
@@ -498,10 +492,10 @@ mod tests {
         let mut conf = mapping("code-reviewer", "codex", "gpt");
         conf.extend(mapping("developer", "codex", "gpt"));
         let test = test_home(&owned(&conf), None);
-        let review = claude_delegate_hook(&test.home, &claude_payload("code-reviewer", "Agent", CWD), &no_env()).unwrap().unwrap();
+        let review = claude_delegate_hook(&test.home, &claude_payload("code-reviewer", "Agent", CWD)).unwrap().unwrap();
         assert!(deny_reason(&review).contains(&format!("`pm delegate --role code-reviewer --cluster C-<ticket-group> --cwd {CWD}`")));
         assert!(!deny_reason(&review).contains("--prompt-file") && !deny_reason(&review).contains("--ticket"));
-        let developer = claude_delegate_hook(&test.home, &claude_payload("developer", "Agent", CWD), &no_env()).unwrap().unwrap();
+        let developer = claude_delegate_hook(&test.home, &claude_payload("developer", "Agent", CWD)).unwrap().unwrap();
         assert!(deny_reason(&developer).contains("--ticket <T-NNNN>") && !deny_reason(&developer).contains("--cluster"));
     }
 
@@ -525,7 +519,7 @@ mod tests {
     fn codex_judges_agent_type_in_both_versions() {
         let test = test_home(&owned(&all_roles("claude", "opus")), None);
         for set in ["v1", "v2"] {
-            let result = codex_pretooluse(&test.home, &spawn(set, Some("developer"), Some(CWD)), &no_env(), &CLOCK).unwrap();
+            let result = codex_pretooluse(&test.home, &spawn(set, Some("developer"), Some(CWD)), &CLOCK).unwrap();
             assert_eq!(result.get("decision").and_then(JValue::as_str), Some("block"), "{set}");
         }
         let lines = observation_lines(&test.home);
@@ -540,7 +534,7 @@ mod tests {
         let broken = test_home(&[], None);
         std::fs::write(&broken.home.local_conf, b"delegate.enabled=\xff\n").unwrap();
         for agent in [Some("default"), None] {
-            assert_eq!(codex_pretooluse(&broken.home, &spawn("v2", agent, Some(CWD)), &no_env(), &CLOCK).unwrap(), JValue::Obj(vec![]));
+            assert_eq!(codex_pretooluse(&broken.home, &spawn("v2", agent, Some(CWD)), &CLOCK).unwrap(), JValue::Obj(vec![]));
         }
         let mut number = spawn("v2", None, Some(CWD));
         if let JValue::Obj(fields) = &mut number {
@@ -550,9 +544,9 @@ mod tests {
                 }
             }
         }
-        assert_eq!(codex_pretooluse(&broken.home, &number, &no_env(), &CLOCK).unwrap(), JValue::Obj(vec![]));
+        assert_eq!(codex_pretooluse(&broken.home, &number, &CLOCK).unwrap(), JValue::Obj(vec![]));
         let normal_only = test_home(&owned(&mapping("developer", "claude", "opus")), None);
-        assert_eq!(codex_pretooluse(&normal_only.home, &spawn("v2", Some("developer-hard"), Some(CWD)), &no_env(), &CLOCK).unwrap(), JValue::Obj(vec![]));
+        assert_eq!(codex_pretooluse(&normal_only.home, &spawn("v2", Some("developer-hard"), Some(CWD)), &CLOCK).unwrap(), JValue::Obj(vec![]));
         assert!(observation_lines(&normal_only.home)[0].contains("역할 매핑 미설정(delegate.developer.hard.harness/.model)"));
     }
 
@@ -564,29 +558,28 @@ mod tests {
         for conf in [vec![], all_roles("codex", "gpt"), all_roles("claude", "opus")] {
             let test = test_home(&owned(&conf), None);
             for (cwd, shown) in [(None, "None".to_string()), (Some("rel/x"), "'rel/x'".into()), (Some("   "), "'   '".into()), (Some(foreign), py_repr_str(foreign))] {
-                let error = codex_pretooluse(&test.home, &spawn("v2", Some("developer"), cwd), &no_env(), &CLOCK).unwrap_err();
+                let error = codex_pretooluse(&test.home, &spawn("v2", Some("developer"), cwd), &CLOCK).unwrap_err();
                 assert_eq!((error.kind.as_str(), error.detail), ("값 오류", format!("Codex PreToolUse 훅 입력 cwd 가 절대경로가 아니다: {shown}")));
             }
             let mut number = spawn("v2", Some("developer"), None);
             if let JValue::Obj(fields) = &mut number {
                 fields.push(("cwd".into(), JValue::Int(5)));
             }
-            assert_eq!(codex_pretooluse(&test.home, &number, &no_env(), &CLOCK).unwrap_err().detail, "Codex PreToolUse 훅 입력 cwd 가 절대경로가 아니다: 5");
+            assert_eq!(codex_pretooluse(&test.home, &number, &CLOCK).unwrap_err().detail, "Codex PreToolUse 훅 입력 cwd 가 절대경로가 아니다: 5");
             assert!(!test.home.local_dir.exists(), "판정 오류 뒤에 쓴 것이 있다");
         }
     }
 
     /// `test_codex_cross_mapping_denies_with_both_measured_fields_and_real_cwd`·`…cli_emits_exact_measured_json_bytes` — 교차 매핑은
-    /// 다섯 칸 거부 Compact 바이트, 해결 방법은 `CODEX_CI` 면 `$pm-dev-delegate` 와 공백 cwd 인용.
+    /// 다섯 칸 거부 Compact 바이트, 해결 방법은 공백이 든 cwd 를 인용한다.
     #[test]
     fn codex_cross_mapping_bytes() {
         let test = test_home(&owned(&all_roles("opencode", "qwen")), None);
-        let codex_env = Env::from_pairs([("CODEX_CI", "1")]);
         let spaced = if cfg!(windows) { "C:\\fixture\\work tree" } else { "/fixture/work tree" };
-        let result = codex_pretooluse(&test.home, &spawn("v2", Some("developer"), Some(spaced)), &codex_env, &CLOCK).unwrap();
+        let result = codex_pretooluse(&test.home, &spawn("v2", Some("developer"), Some(spaced)), &CLOCK).unwrap();
         let reason = result.get("reason").and_then(JValue::as_str).unwrap().to_string();
-        assert!(reason.starts_with("[delegate-channel/deny] conf 는 opencode/qwen — $pm-dev-delegate 스킬로 위임하라"), "{reason}");
-        assert!(reason.contains(&format!("--cwd {} --ticket <T-NNNN>`)", pm_core::shell_render::render_shell_token(Os::CURRENT, spaced))));
+        assert!(reason.starts_with("[delegate-channel/deny] conf 는 opencode/qwen — 1) 프롬프트를"), "{reason}");
+        assert!(reason.contains(&format!("--cwd {} --ticket <T-NNNN>`", pm_core::shell_render::render_shell_token(Os::CURRENT, spaced))));
         let shown = pm_pycompat::pyjson::dumps_str(&reason);
         assert_eq!(
             dumps(&result, JsonLayout::Compact),
@@ -598,7 +591,7 @@ mod tests {
     #[test]
     fn codex_native_mapping_allows_with_recorded_reason() {
         let test = test_home(&owned(&all_roles("codex", "gpt-x")), None);
-        assert_eq!(codex_pretooluse(&test.home, &spawn("v2", Some("architect"), Some(CWD)), &no_env(), &CLOCK).unwrap(), JValue::Obj(vec![]));
+        assert_eq!(codex_pretooluse(&test.home, &spawn("v2", Some("architect"), Some(CWD)), &CLOCK).unwrap(), JValue::Obj(vec![]));
         let lines = observation_lines(&test.home);
         assert!(lines[0].contains(r#""status":"decision_allow","reason":"[delegate-channel/allow] conf 와 native harness 일치(codex)""#), "{}", lines[0]);
     }
@@ -610,7 +603,7 @@ mod tests {
         let test = test_home(&owned(&all_roles("opencode", "qwen")), None);
         std::fs::create_dir_all(&test.home.local_dir).unwrap();
         std::fs::write(observation_dir(&test.home), "not a dir").unwrap();
-        let denied = codex_pretooluse(&test.home, &spawn("v2", Some("developer"), Some(CWD)), &no_env(), &CLOCK).unwrap();
+        let denied = codex_pretooluse(&test.home, &spawn("v2", Some("developer"), Some(CWD)), &CLOCK).unwrap();
         let JValue::Obj(fields) = &denied else { panic!() };
         assert_eq!(fields.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["decision", "reason", "hookSpecificOutput", "systemMessage", "suppressOutput"]);
         let reason = denied.get("reason").and_then(JValue::as_str).unwrap();
@@ -618,7 +611,7 @@ mod tests {
         assert_eq!(denied.get("systemMessage").and_then(JValue::as_str), Some(reason));
         assert_eq!(deny_reason(&denied), reason);
         set_conf(&test.home, &owned(&all_roles("codex", "gpt")));
-        let allowed = codex_pretooluse(&test.home, &spawn("v2", Some("developer"), Some(CWD)), &no_env(), &CLOCK).unwrap();
+        let allowed = codex_pretooluse(&test.home, &spawn("v2", Some("developer"), Some(CWD)), &CLOCK).unwrap();
         let JValue::Obj(fields) = &allowed else { panic!() };
         assert_eq!(fields.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["systemMessage", "suppressOutput"]);
         let observed = codex_subagent_start(&test.home, &start("v2"), &CLOCK);
@@ -631,7 +624,7 @@ mod tests {
     #[test]
     fn subagent_start_records_without_reading_conf() {
         let test = test_home(&owned(&all_roles("codex", "gpt")), None);
-        assert_eq!(codex_pretooluse(&test.home, &spawn("v2", Some("developer"), Some(CWD)), &no_env(), &CLOCK).unwrap(), JValue::Obj(vec![]));
+        assert_eq!(codex_pretooluse(&test.home, &spawn("v2", Some("developer"), Some(CWD)), &CLOCK).unwrap(), JValue::Obj(vec![]));
         std::fs::write(&test.home.local_conf, b"\xff").unwrap();
         let observed = codex_subagent_start(&test.home, &start("v2"), &CLOCK);
         assert_eq!(dumps(&observed, JsonLayout::OneLine), r#"{"suppressOutput": true}"#);
@@ -646,25 +639,25 @@ mod tests {
     #[test]
     fn decide_agent_input_rows() {
         let test = test_home(&owned(&all_roles("opencode", "qwen")), None);
-        let native = decide_agent_input(&test.home, "developer", "opencode", None, Some(CWD), &no_env()).unwrap();
+        let native = decide_agent_input(&test.home, "developer", "opencode", None, Some(CWD)).unwrap();
         assert_eq!(dumps(&native.to_json(), JsonLayout::Compact), r#"{"verdict":"allow","reason":"[delegate-channel/allow] conf 와 native harness 일치(opencode)","harness":"opencode","model":"qwen"}"#);
-        let hard = decide_agent_input(&test.home, "developer", " OpenCode ", Some("hard"), None, &no_env()).unwrap();
+        let hard = decide_agent_input(&test.home, "developer", " OpenCode ", Some("hard"), None).unwrap();
         assert_eq!((hard.verdict(), hard.reason()), ("allow", "[delegate-channel/allow] conf 와 native harness 일치(opencode)"));
-        let cross = decide_agent_input(&test.home, "developer", "claude", None, Some(CWD), &no_env()).unwrap();
+        let cross = decide_agent_input(&test.home, "developer", "claude", None, Some(CWD)).unwrap();
         assert!(cross.reason().contains(&format!("--cwd {CWD} --ticket")), "{}", cross.reason());
         let warned_home = test_home(&owned(&all_roles("claude", "opus")), Some("sonnet"));
-        let warned = decide_agent_input(&warned_home.home, "architect", "claude", None, None, &no_env()).unwrap();
+        let warned = decide_agent_input(&warned_home.home, "architect", "claude", None, None).unwrap();
         let json = warned.to_json();
         assert_eq!((json.get("verdict").and_then(JValue::as_str), json.get("model").and_then(JValue::as_str)), (Some("allow"), Some("opus")));
         assert!(warned.reason().starts_with("[delegate-channel/warn]"));
         std::fs::write(&test.home.local_conf, b"\xff").unwrap();
-        let record = decide_agent_input(&test.home, "general", "opencode", Some("bogus"), Some(CWD), &no_env()).unwrap();
+        let record = decide_agent_input(&test.home, "general", "opencode", Some("bogus"), Some(CWD)).unwrap();
         assert_eq!(record.verdict(), "allow");
-        let gemini = decide_agent_input(&test.home, "developer", "gemini", None, None, &no_env()).unwrap_err();
+        let gemini = decide_agent_input(&test.home, "developer", "gemini", None, None).unwrap_err();
         assert_eq!(gemini.detail, "위임 채널 판정 입력의 하네스를 알 수 없다: 'gemini'");
-        let tier = decide_agent_input(&test.home, "researcher", "opencode", Some("hard"), None, &no_env()).unwrap_err();
+        let tier = decide_agent_input(&test.home, "researcher", "opencode", Some("hard"), None).unwrap_err();
         assert_eq!(tier.detail, "에이전트 'researcher' 의 티어가 아니다: 'hard'");
-        assert_eq!(decide_agent_input(&test.home, "developer", "opencode", None, None, &no_env()).unwrap_err().kind, "UTF-8 오류");
+        assert_eq!(decide_agent_input(&test.home, "developer", "opencode", None, None).unwrap_err().kind, "UTF-8 오류");
     }
 
     /// 훅 입력 읽기의 다섯 오류: UTF-8 아님, JSON 아님(Python 글), 빈 입력, 겹침 상한 초과, 짝 없는 대리 코드, 객체 아님.

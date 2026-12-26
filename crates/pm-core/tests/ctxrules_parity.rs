@@ -7,7 +7,6 @@ use pm_core::ctx_recovery::{
     cap_snapshot_sections, claimed_tickets_line, classify, context_used_pct, fold_join,
     inflight_capped_line, inflight_safe_text, safe_marker_key, safe_session_id, uncollected_copies_line, unfinished_raw_line,
     warn2_threshold, CtxThresholds, CTX_GUARD_CONTINUITY_GUIDANCE, CTX_GUARD_REQUIRED_EXPRESSIONS,
-    SNAPSHOT_HEARSAY_WARNING,
 };
 use pm_core::principle_rules::{judge_recall, merge_layers, parse_registry, RecallOn, RecallResult, RuleLayer};
 use pm_pycompat::pyjson::{loads, JValue};
@@ -116,7 +115,6 @@ fn evaluate(group: &str, args: &JValue) -> JValue {
         "cap" => s(&cap_snapshot_sections(text(args, 0), &strings(arg(args, 1)), usize::try_from(int(args, 2)).unwrap())),
         "constants" => match text(args, 0) {
             "CTX_GUARD_CONTINUITY_GUIDANCE" => s(CTX_GUARD_CONTINUITY_GUIDANCE),
-            "SNAPSHOT_HEARSAY_WARNING" => s(SNAPSHOT_HEARSAY_WARNING),
             "CTX_GUARD_REQUIRED_EXPRESSIONS" => JValue::Arr(CTX_GUARD_REQUIRED_EXPRESSIONS.iter().map(|text| s(text)).collect()),
             other => panic!("모르는 상수: {other}"),
         },

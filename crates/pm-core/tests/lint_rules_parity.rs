@@ -9,11 +9,10 @@ use pm_core::codex_observation::{matcher_miss_finding, observation_misses};
 use pm_core::conf_lint::restated_conf_comments;
 use pm_core::lint_report::{render_lint_report, LintFinding, ADVISORY_LINT_KINDS};
 use pm_core::model_lint::lint_same_model;
-use pm_core::render_rules::{render_skill_entry_notation, render_tokens};
+use pm_core::render_rules::render_tokens;
 use pm_core::ticket_lint::{claim_residue_finding, dependency_findings, find_cycles, has_legacy_growth_markers, DepTicket};
 use pm_core::wiki_lint::{
-    adr_author_finding, adr_id_from_file_name, adr_lifecycle_findings, as_id_list, parse_adr_author, scope_finding, status_done_rows,
-    status_finding,
+    adr_author_finding, adr_id_from_file_name, adr_lifecycle_findings, as_id_list, parse_adr_author, scope_finding,
 };
 use pm_core::wikilink_rules::{
     dangling_findings, is_scaffold_src, leading_num, link_facts, unstable_findings, FileLinks, StructPath, Targets,
@@ -25,16 +24,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const FIXTURE: &str = include_str!("fixtures/lint_rules_cases.hex");
 /// Rust 판에서 지운 권고 종류 — 어댑터 어긋남(`adapter-drift`)은 맞춘 판 기록에 `shipped=` 가 없어져 지웠다(T-1181 PM-2). 문서 덮음
-/// (`coverage`)은 `pm domain coverage` 와 함께 지웠다(T-1174 PM-2). Python 자료의
+/// (`coverage`)은 `pm domain coverage` 와 함께 지웠다(T-1174 PM-2). 끝난 행 권고(`status-done-accum`)는 `status_done.md` 와 함께 지웠다(T-1198). Python 자료의
 /// `advisory_kinds` 묶음에서만 뺀다.
-const REMOVED_ADVISORY_KINDS: [&str; 2] = ["adapter-drift", "coverage"];
+const REMOVED_ADVISORY_KINDS: [&str; 3] = ["adapter-drift", "coverage", "status-done-accum"];
 const AREAS_REL: &str = ".project_manager/areas.md";
-/// 생성기의 고정 스킬 카드 이름.
-const SKILLS: [&str; 8] = ["pm-adr", "pm-bootstrap", "pm-cluster-claim", "pm-handoff", "spike-new", "pm", "pm-x", "pm x"];
-const GROUPS: [&str; 23] = [
+const GROUPS: [&str; 21] = [
     "advisory_kinds", "find_cycles", "dependency_findings", "claim_residue", "legacy_markers", "link_facts",
-    "leading_num", "is_scaffold_src", "wikilinks", "unstable_refs", "status", "as_id_list", "parse_adr_author", "adr_lifecycle",
-    "adr_author", "scope", "same_model", "restated", "render_tokens", "render", "duplicate_repo", "codex", "report",
+    "leading_num", "is_scaffold_src", "wikilinks", "unstable_refs", "as_id_list", "parse_adr_author", "adr_lifecycle",
+    "adr_author", "scope", "same_model", "restated", "render_tokens", "duplicate_repo", "codex", "report",
 ];
 
 fn unhex(s: &str) -> String {
@@ -82,10 +79,6 @@ fn text_list(value: &JValue) -> Vec<String> {
 
 fn set(value: &JValue) -> BTreeSet<String> {
     text_list(value).into_iter().collect()
-}
-
-fn is_marked(value: &JValue, key: &str) -> bool {
-    matches!(value.get(key), Some(JValue::Bool(true)))
 }
 
 /// (이름, 글) 목록에서 표시가 붙은 항목(없는 파일)을 뺀 링크 조각.
@@ -198,17 +191,6 @@ fn rust_result(group: &str, input: &JValue) -> JValue {
             .unwrap();
             findings(&found)
         }
-        "status" => {
-            if is_marked(input, "absent") {
-                return arr([]);
-            }
-            let rows = input.get("rows").and_then(JValue::as_int).unwrap() as usize;
-            let mut body = input.get("text").map(|t| text(t).to_string()).unwrap_or_default();
-            for index in 0..rows {
-                body.push_str(&format!("| | mod{index} | f{index}.py | ✅ | done |\n"));
-            }
-            findings(&status_finding(status_done_rows(&body)).into_iter().collect::<Vec<_>>())
-        }
         "as_id_list" => strings(as_id_list(Some(&yaml(input)))),
         "parse_adr_author" => parse_adr_author(Some(&yaml(input))).map_or(JValue::Null, |(u, slot)| strings([u, slot])),
         "adr_lifecycle" => findings(&adr_lifecycle_findings(&adr_docs(input))),
@@ -234,20 +216,6 @@ fn rust_result(group: &str, input: &JValue) -> JValue {
         "same_model" => arr(lint_same_model(&pairs(input)).into_iter().map(|(label, detail)| strings([label, detail]))),
         "restated" => arr(restated_conf_comments(text(input)).into_iter().map(|(k, v)| strings([k, v]))),
         "render_tokens" => strings(render_tokens(text(input))),
-        "render" => {
-            let case = items(input);
-            let dirs = text_list(&case[1]);
-            let dirs: Vec<&str> = dirs.iter().map(String::as_str).collect();
-            let source = case.get(2).and_then(JValue::as_str);
-            let skills: Vec<String> = match case.get(3) {
-                Some(list) => text_list(list),
-                None => SKILLS.iter().map(|name| name.to_string()).collect(),
-            };
-            match render_skill_entry_notation(text(&case[0]), &dirs, source, &skills) {
-                Ok(rendered) => s(&rendered),
-                Err(error) => raised("RenderLeakError", &error.0),
-            }
-        }
         "duplicate_repo" => {
             let rows: Vec<Vec<(String, String)>> = items(input).iter().map(pairs).collect();
             findings(&duplicate_repo_findings(&rows, AREAS_REL))

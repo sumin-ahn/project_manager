@@ -192,7 +192,7 @@ h.test("D7 역할 매핑이 일부만 있는 설정의 subagent 호출은 실제
   const home = h.engineHome("delegate partial", {conf: "delegate.developer.harness=opencode\n"});
   const hooks = await setupPlugin(home.load("delegate-channel-core.cjs").DelegateChannelPlugin, {directory: home.root});
   await assert.rejects(hooks.tool["execute.before"](toolEvent("subagent", "S", {agent: "developer"})),
-    (error) => error.message === "[delegate-channel/deny] 위임 설정 오류: 역할 매핑 미설정(delegate.developer.harness/.model) — 말없는 대체 동작 금지. local.conf 에 delegate.<role>.harness/.model 을 설정하라."
+    (error) => error.message === "[delegate-channel/deny] 위임 설정 오류: 역할 developer 의 모델을 정하지 않았다: pm config apply --set delegate.developer.harness=<하네스> --set delegate.developer.model=<모델>"
       || assert.fail(error.message));
   const context = contextEvent("S");
   await hooks.session.context(context);

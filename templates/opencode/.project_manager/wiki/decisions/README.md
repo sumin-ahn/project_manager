@@ -26,14 +26,9 @@ type: index
 |---|---|---|---|
 | — | *(앞 ADR 이 후속에 의해 개정되면 Accepted→여기로 이동)* | | |
 
-## 새 ADR 추가 절차
+## 새 ADR 추가
 
-1. 다음 번호로 파일 생성: `decisions/NNNN-short-slug.md`
-2. frontmatter — `title` / `created` / `updated` / `type: decision` / `status` / `scope` / `tags` (+ 개정 시 `amends`/`supersedes`/`refines`)
-3. 본문: `## Context` / `## Decision` / `## Consequences` / `## References`
-4. 이 README 표(Accepted)에 한 줄 추가
-5. **앞 ADR 을 개정한다면 — lifecycle 갱신**: 개정 ADR 에 `amends:`/`supersedes:` + 개정당한 ADR 의 `status:`→amended/superseded·`amended_by:`/`superseded_by:` + 헤더 note + Accepted→Amended 표 이동. (`refines`=추가는 status 불변.)
-6. `log/current.md` 에 `## [YYYY-MM-DD] decide | ADR-NNNN <slug>` append
+만들고 확정하는 명령은 `pm adr new --help` 에 있다.
 
 ## ADR 를 쓰는 시점
 

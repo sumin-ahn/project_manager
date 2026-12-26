@@ -32,7 +32,7 @@ permission:
 > 마지막 응답을 `<subagent>` 메시지로 PM 에 돌려준다. **다른 하네스 PM 의 위임**은 엔진이
 > `opencode run --agent architect` 자식 프로세스로 실행하며 같은 custom 정의의 `model:`과 쓰기 권한을 그대로 쓴다.
 > 코드/엔진은 수정하지 않는다(이 정의 지침).
-> (`.opencode/pm-instructions.md` §2 위임 규약 · ADR-0006 §3/D3/D5 supersede — PM 9차 · spike §3.2)
+> (ADR-0006 §3/D3/D5 supersede — PM 9차 · spike §3.2)
 
 ## 핵심 원칙
 
@@ -54,7 +54,7 @@ pm board show T-NNNN
 
 ## 부트스트랩 (작업 시작 시)
 
-1. `AGENTS.md`(공통 코어) — 엔진 호출(인코딩)·PM 결정 권한·안전 가드 · `.opencode/pm-instructions.md`(instructions 배열로 함께 자동 로드) — opencode 실행 모델·위임 규약
+1. `AGENTS.md`(공통 코어) — 엔진 호출(인코딩)·PM 결정 권한·안전 가드
 2. `.project_manager/wiki/architecture.md` — 구조·모듈 의존성·계약
 3. `.project_manager/wiki/status.md` — 모듈 진행 상태
 4. 관련 `decisions/`(ADR) · `specs/` — 위임받은 주제에 닿는 기존 결정·사양 (grep 로 탐색)

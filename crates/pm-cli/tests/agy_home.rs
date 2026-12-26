@@ -18,10 +18,6 @@ fn skill_files(home: &Path) -> usize {
     snapshot(&rel(home, ".agents/skills")).iter().filter(|(_, bytes)| bytes != b"<dir>").count()
 }
 
-fn title(home: &Path) -> String {
-    read(home, SKILL).lines().find(|line| line.starts_with("# ")).unwrap().to_string()
-}
-
 fn finish(lab: &Lab, home: &Path) -> String {
     lab.commit(home);
     let run = lab.pm(home, &["update", "--finish"]);
@@ -33,7 +29,7 @@ fn finish(lab: &Lab, home: &Path) -> String {
 #[test]
 fn new_homes_are_recorded_and_the_first_update_is_quiet() {
     let lab = Lab::new("agy-new");
-    for (harness, agents, prefix) in [("agy", "agy", "/"), ("claude,agy", "agy", "/"), ("opencode,agy", "opencode", "/"), ("codex,agy", "codex", "`$")] {
+    for (harness, agents) in [("agy", "agy"), ("claude,agy", "agy"), ("opencode,agy", "opencode"), ("codex,agy", "codex")] {
         let home = lab.at(&harness.replace(',', "-"));
         let run = lab.import(&["--new", &home.display().to_string(), "--harness", harness]);
         assert_eq!(run.code, 0, "{harness}: {}", run.err);
@@ -45,7 +41,6 @@ fn new_homes_are_recorded_and_the_first_update_is_quiet() {
         assert_eq!(skill_records(&home), skill_files(&home), "{harness}: 스킬이 설치 기록에 없다");
         assert!(skill_files(&home) > 0);
         assert!(read(&home, RECEIPT).contains(&format!("\"template\": \"templates/{agents}/AGENTS.md\"")), "{harness}");
-        assert!(title(&home).starts_with(&format!("# {prefix}pm-qa")), "{harness}: {}", title(&home));
         assert!(finish(&lab, &home).ends_with(&format!("{QUIET}\n")), "{harness}");
     }
     let run = lab.import(&["--new", &lab.at("plain").display().to_string(), "--harness", "claude"]);
@@ -79,22 +74,32 @@ fn update_refreshes_agy_skills_in_every_combination() {
     assert_eq!(read(&home, HOOKS), edited);
 }
 
-/// 함께 읽는 자리에 뒤에 더한 하네스: 두 순서 모두 두 표기, 고친 스킬은 백업, 사용자 스킬은 그대로, 설치와 더하기에서 없던 AGENTS.md 는 원본 하네스의 것.
+/// 함께 읽는 자리에 뒤에 더한 하네스: 두 순서 모두 고친 스킬과 사용자 스킬이 그대로이고, 다음 갱신이 고친 스킬만 백업하고 새 판으로 바꾼다. 설치와 더하기에서 없던 AGENTS.md 는 원본 하네스의 것.
 #[test]
 fn codex_and_agy_share_skills_in_both_orders() {
     let lab = Lab::new("agy-share");
     for (base, added) in [("codex", "agy"), ("agy", "codex")] {
         let home = lab.installed(&format!("{base}-{added}"), base, &[]);
-        let edited = format!("{}LOCAL\n", read(&home, SKILL));
+        let shipped = read(&home, SKILL);
+        let recorded = || pm_pycompat::pyjson::loads(&read(&home, RECEIPT)).unwrap().get("shipped").and_then(|rows| rows.get(SKILL)).cloned().unwrap();
+        let installed = recorded();
+        let edited = format!("{shipped}LOCAL\n");
         write(&home, SKILL, &edited);
         write(&home, ".agents/skills/mine/SKILL.md", "/pm-qa 를 부른다\n");
         let run = lab.pm(&home, &["config", "add-harness", added]);
         assert_eq!(run.code, 0, "{base}+{added}: {}", run.err);
-        assert!(title(&home).starts_with("# `$pm-qa`(codex) / `/pm-qa`(agy)"), "{base}+{added}: {}", title(&home));
+        assert_eq!(read(&home, SKILL), edited, "{base}+{added}");
+        // 고친 내용을 엔진이 쓴 것으로 적으면 다음 갱신이 백업 없이 덮는다.
+        assert_eq!(recorded(), installed, "{base}+{added}");
+        // 하네스 더하기가 바뀐 파일을 커밋하므로 다시 고쳐 git 이 되돌릴 수 없게 한다.
+        let edited = format!("{edited}LOCAL 2\n");
+        write(&home, SKILL, &edited);
+        let update = lab.pm(&home, &["update", "--finish"]);
+        assert!(update.code == 0 && update.out.contains("사용자가 고친 엔진 소유 파일 1개는"), "{base}+{added}: {} {}", update.out, update.err);
+        assert_eq!(read(&home, SKILL), shipped, "{base}+{added}");
         let today = crate::common::today_utc();
         assert_eq!(read(&home, &format!(".pm_import_backups/{today}/{SKILL}")), edited);
         assert_eq!(read(&home, ".agents/skills/mine/SKILL.md"), "/pm-qa 를 부른다\n");
-        finish(&lab, &home);
         assert!(finish(&lab, &home).ends_with(&format!("{QUIET}\n")), "{base}+{added}");
     }
     for by_import in [true, false] {
@@ -107,12 +112,10 @@ fn codex_and_agy_share_skills_in_both_orders() {
         };
         assert_eq!(run.code, 0, "{}", run.err);
         assert!(read(&home, RECEIPT).contains("\"template\": \"templates/codex/AGENTS.md\""), "import={by_import}");
-        // agy 판의 AGENTS.md 에만 있는 절이 없다.
-        assert!(!read(&home, "AGENTS.md").contains("## 11. agy 사용 안내"), "import={by_import}");
     }
 }
 
-/// 기록에서 하나를 빼고 갱신: 그 하네스만 쓰던 엔진 파일은 지우고 고친 파일·설정·진입 문서는 남기며, 함께 쓰던 자리는 남은 하네스의 표기로 다시 만든다.
+/// 기록에서 하나를 빼고 갱신: 그 하네스만 쓰던 엔진 파일은 지우고 고친 파일·설정·진입 문서는 남기며, 함께 쓰던 자리는 남는다.
 #[test]
 fn removing_one_harness_from_the_record() {
     let lab = Lab::new("agy-remove");
@@ -121,7 +124,7 @@ fn removing_one_harness_from_the_record() {
     let out = finish(&lab, &home);
     assert!(out.contains(&format!("  [delete] {RULES}")), "{out}");
     assert!(!rel(&home, RULES).exists() && rel(&home, ".codex/config.toml").is_file() && home.join("AGENTS.md").is_file());
-    assert!(title(&home).starts_with("# /pm-qa") && read(&home, MANIFEST).contains("@source=templates/agy/.project_manager/engine.manifest"));
+    assert!(rel(&home, SKILL).is_file() && read(&home, MANIFEST).contains("@source=templates/agy/.project_manager/engine.manifest"));
     assert!(finish(&lab, &home).ends_with(&format!("{QUIET}\n")));
     let home = lab.installed("edited", "codex,agy", &[]);
     write(&home, RULES, "# mine\n");
@@ -131,7 +134,7 @@ fn removing_one_harness_from_the_record() {
     let home = lab.installed("keep-codex", "codex,agy", &[]);
     drop_harness(&home, "agy");
     finish(&lab, &home);
-    assert!(title(&home).starts_with("# $pm-qa") && rel(&home, RULES).is_file());
+    assert!(rel(&home, SKILL).is_file() && rel(&home, RULES).is_file());
     assert!(rel(&home, HOOKS).is_file(), "하네스 설정은 남는다");
     let home = lab.installed("keep-claude", "claude,agy", &[]);
     drop_harness(&home, "agy");

@@ -72,11 +72,14 @@ fn halted_git_work_is_named() {
     someone_changes(&lab, &["a/x.txt"]);
     git(&lab, &["fetch", "-q", "origin", "main:refs/remotes/origin/main"]);
     let run = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(lab.slot()).args(["-c", "user.name=u", "-c", "user.email=u@example.invalid"]).args(args).env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
-    assert!(!run(&["rebase", "origin/main"]).status.success());
-    let told = close(&lab).exits(1);
-    assert!(told.contains("a/x.txt") && told.contains(&format!("pm worktree rebase {SLOT} --abort")), "{told}");
-    lab.shell(PM_SESSION, &format!("pm worktree rebase {SLOT} --abort")).ok();
-    assert_eq!(git(&lab, &["branch", "--show-current"]), BRANCH);
+    // git 2.25 의 기본은 뒤의 꼴이다.
+    for form in [&["rebase", "--merge", "origin/main"][..], &["-c", "rebase.backend=apply", "rebase", "origin/main"]] {
+        assert!(!run(form).status.success());
+        let told = close(&lab).exits(1);
+        assert!(told.contains("a/x.txt") && told.contains(&format!("pm worktree rebase {SLOT} --abort")), "{form:?}: {told}");
+        lab.shell(PM_SESSION, &format!("pm worktree rebase {SLOT} --abort")).ok();
+        assert_eq!(git(&lab, &["branch", "--show-current"]), BRANCH);
+    }
 
     assert!(!run(&["cherry-pick", "origin/main"]).status.success());
     let told = close(&lab).exits(1);

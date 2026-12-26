@@ -14,15 +14,14 @@ claude_code LLM 세션이 `CLAUDE.md` 를 진입으로 PM 을 구동한다 — o
 
 - **`CLAUDE.md`** (진입) — 세션 부트스트랩·작업 원칙·자주 쓰는 명령. Claude Code 가 자동 로드.
 - **`.claude/agents/`** — researcher · architect · developer · code-reviewer 서브에이전트 정의.
-- **`.claude/skills/`** — PM workflow slash command (`/pm-bootstrap` · `/pm-cluster-claim` · `/pm-dev-delegate` ·
-  `/pm-cluster-finish` · `/pm-handoff`). 목록·역할 단일 진실 = `pm_role.md` §"skill 카탈로그".
+- **`.claude/skills/`** — 입구 `/pm`(뒤에 적은 글을 `pm` 명령으로 실행)과 `/pm-qa` 둘.
 - **`.claude/settings*.json`** — PM 세션 권한(allow/deny) + 훅 등록(ctx 가드·위임 채널 가드·compaction breadcrumb).
 
 ### 위임 기제 = `Agent` 툴 `subagent_type`
 
 PM(메인 세션)이 `Agent` 툴을 `subagent_type=developer|architect|code-reviewer|researcher` 로
-호출하면 `.claude/agents/*.md` 정의가 별도 자식 세션에서 구동된다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다. 표준 위임 프롬프트는
-`/pm-dev-delegate` skill. (위임 *개념*·generate≠evaluate 는 루트 README 사용법·특징 절.)
+호출하면 `.claude/agents/*.md` 정의가 별도 자식 세션에서 구동된다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다.
+(위임 *개념*·generate≠evaluate 는 루트 README 사용법·특징 절.)
 
 ## 채택 (`pm import`)
 
@@ -64,8 +63,8 @@ instance-owned는 `settings.json`뿐이므로 기존 채택자는 자기 파일�
 ## 출하 파일의 원본 (메인테이너)
 
 이 폴더에는 이 타깃 고유 파일만 둔다. `.project_manager/engine.manifest` 가 저장소 뿌리에서 읽는 행(원본이 `templates/`
-밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만들며, `@render` 행은 이
-타깃의 호출 표기로 그린다. 그 자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
+밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만들며, `@render` 행은
+이 타깃의 모델 값으로 그린다. 그 자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
 
 ```bash
 cargo test --workspace --locked

@@ -211,6 +211,10 @@ fn asked_files_need_one_typed_line_per_commit() {
     edit(&lab, "deploy/prod.yml", "good\n");
     submit(&lab, "'배포'").ok();
     assert_eq!(published(&lab, "deploy/prod.yml"), "good\n");
+    // 적지 않은 파일은 묻지 않는다.
+    edit(&lab, "b/y.txt", "PM\n");
+    submit(&lab, "'적지 않은 파일'").ok();
+    assert_eq!(published(&lab, "b/y.txt"), "PM\n");
     edit(&lab, "deploy/prod.yml", "good 둘\n");
     submit(&lab, "'다시'").exits(1);
     assert_eq!(published(&lab, "deploy/prod.yml"), "good\n");

@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 const MANIFEST: &str = ".project_manager/wiki/pm_role.md\n";
 const COPIED: &str = "CLAUDE.md";
-const COPIED_TEXT: &str = "제약: {{PROJECT_CONSTRAINTS}}\n보호: {{PROTECTED_PATHS}}\n";
+const COPIED_TEXT: &str = "제약: {{PROJECT_CONSTRAINTS}}\n승인: {{USER_GATE_ITEMS}}\n";
 /// 빠른 시계의 배수(실제 1초 = 10 시계 초).
 const FAST: f64 = 10.0;
 /// 가짜 하네스가 단언이 기대는 일(출력, pid 파일)을 마친 뒤 줄을 더하는 표지 파일(가짜 폴더 안).
@@ -218,7 +218,7 @@ fn timed_fill(scratch: &Scratch, harness: &'static str, env: &Env, ready: &Arc<R
 fn suggested(filled: &Filled) -> (&[String], &str) {
     match filled.report.as_ref().unwrap() {
         FillReport::Suggested { argv, reply, tokens, .. } => {
-            assert_eq!(tokens, &["{{PROJECT_CONSTRAINTS}}", "{{PROTECTED_PATHS}}"]);
+            assert_eq!(tokens, &["{{PROJECT_CONSTRAINTS}}", "{{USER_GATE_ITEMS}}"]);
             (argv, reply)
         }
         other => panic!("제안이 아니다: {other:?}\n{}", filled.stderr),

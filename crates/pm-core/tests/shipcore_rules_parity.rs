@@ -12,15 +12,15 @@ use pm_core::install_rules::{
 };
 use pm_core::manifest_rules::{
     core_manifest_paths, dest_relpath_for, extract_added_harness_block, manifest_entry_line, manifest_marker_key, manifest_owner_index,
-    merge_manifest_texts, notation_template_map, parse_manifest_text, path_owned_by, strip_added_harness_block, ManifestEntry,
+    merge_manifest_texts, parse_manifest_text, path_owned_by, strip_added_harness_block, ManifestEntry,
     ADDED_HARNESS_MANIFEST_BEGIN, ADDED_HARNESS_MANIFEST_END, MANIFEST_SELF_REL,
 };
 use pm_core::markdown_text::normalized_newlines;
 use pm_core::render_rules::{
-    assert_no_leak, card_adapter_dir, card_harness_from_path, codex_operational_skill_name, delegate_harness_conf_keys,
-    delegate_harness_from_local_conf, fill_operational, flat_command_skill_name, local_conf_operational_map, neutralize_delegate_model_todo,
-    neutralize_model_todo, operational_from_local_conf, operational_keys, render_adapter, render_codex_operational_detail,
-    render_flat_command_reference, render_full_text, unused_delegate_profiles, Draw, DrawKind, ReasoningLookupError, RenderError,
+    assert_no_leak, card_adapter_dir, card_harness_from_path, delegate_harness_conf_keys,
+    delegate_harness_from_local_conf, fill_operational, is_flat_command, local_conf_operational_map, neutralize_delegate_model_todo,
+    neutralize_model_todo, operational_from_local_conf, operational_keys, render_adapter,
+    render_full_text, unused_delegate_profiles, Draw, DrawKind, ReasoningLookupError, RenderError,
     RenderInput, CARD_FIELD_TOKEN_PREFIXES, CARD_HARNESS_BY_ADAPTER_DIR, DELEGATE_MODEL_CONF_KEYS,
 };
 use pm_core::shipped_rules::{COPY_EXCLUDE_DIR_NAMES, COPY_EXCLUDE_RELPATHS};
@@ -223,31 +223,19 @@ fn fill_and_leak_match_python() {
     });
 }
 
-fn template_dirs_arg(value: &JValue) -> Option<Vec<String>> {
-    match value {
-        JValue::Null => None,
-        JValue::Str(dir) => Some(vec![dir.clone()]),
-        other => Some(strings(other)),
-    }
-}
-
 #[test]
 fn render_matches_python() {
     check("render", |name, args| match name {
         "render_adapter" => {
             let operational = pairs_arg(&args[1]);
             let empty = strings(&args[2]);
-            let dirs = template_dirs_arg(&args[3]);
             let harness = pairs_arg(&args[5]);
-            let skills = strings(&args[7]);
             let input = RenderInput {
                 operational: &operational,
                 empty_keys: &empty,
-                template_dirs: dirs.as_deref(),
                 source: opt(&args[4]),
                 delegate_harness: &harness,
                 card_path: opt(&args[6]),
-                skill_names: &skills,
                 check_reasoning: boolean(&args[8]),
             };
             render_result(render_adapter(text(&args[0]), &input, &mut static_reasoning))
@@ -255,21 +243,13 @@ fn render_matches_python() {
         "render_text" => {
             let draw = Draw {
                 kind: DrawKind::Full,
-                notation: template_dirs_arg(&args[2]),
-                flat_command: opt(&args[3]).map(str::to_string),
-                codex_detail: opt(&args[4]).map(|skill| codex_skill(skill)),
+                flat_command: false,
             };
-            let skills = strings(&args[6]);
             let source = normalized_newlines(text(&args[0]));
-            render_result(render_full_text(&source, RENDER_TEXT_SOURCE, &pairs_arg(&args[1]), &draw, opt(&args[5]), true, &skills, &mut static_reasoning))
+            render_result(render_full_text(&source, RENDER_TEXT_SOURCE, &pairs_arg(&args[1]), &draw, opt(&args[5]), true, &mut static_reasoning))
         }
         other => panic!("모르는 이름: {other}"),
     });
-}
-
-/// 자료의 codex 상세 스킬 이름을 `Draw` 의 정적 이름으로.
-fn codex_skill(skill: &str) -> &'static str {
-    ["pm-dev-delegate", "pm-review"].into_iter().find(|known| *known == skill).unwrap_or_else(|| panic!("모르는 codex 상세: {skill}"))
 }
 
 #[test]
@@ -287,10 +267,7 @@ fn conf_values_match_python() {
 #[test]
 fn minimal_rewrites_match_python() {
     check("minimal", |name, args| match name {
-        "flat_command_skill_name" => o(flat_command_skill_name(text(&args[0])).as_deref()),
-        "render_flat_command_reference" => s(&render_flat_command_reference(text(&args[0]), text(&args[1]))),
-        "codex_operational_skill_name" => o(codex_operational_skill_name(text(&args[0]))),
-        "render_codex_operational_detail" => render_result(render_codex_operational_detail(text(&args[0]), text(&args[1]))),
+        "flat_command_skill_name" => JValue::Bool(is_flat_command(text(&args[0]))),
         other => panic!("모르는 이름: {other}"),
     });
 }
@@ -314,12 +291,6 @@ fn manifest_rules_match_python() {
                 ]),
                 Err(error) => raised("값 오류", &error.to_string()),
             }
-        }
-        "notation_template_map" => {
-            let texts = manifest_texts(&args[0]);
-            let parsed: Vec<(String, Vec<ManifestEntry>)> = texts.iter().map(|(name, body)| (name.clone(), parse_manifest_text(body))).collect();
-            let refs: Vec<(&str, &[ManifestEntry])> = parsed.iter().map(|(name, entries)| (name.as_str(), entries.as_slice())).collect();
-            list(notation_template_map(&refs).into_iter().map(|(rel, names)| list([s(&rel), strs(&names)])))
         }
         "manifest_entry_line" => s(&manifest_entry_line(&entry_of(&args[0]))),
         "manifest_marker_key" => {

@@ -74,7 +74,7 @@ fn slot_git<'a>(ctx: &'a Ctx, path: &Path) -> Result<SlotGit<'a>, SlotOpError> {
 
 /// 행의 readonly 거절을 거절 형으로.
 fn refuse_readonly(ctx: &Ctx, slot: &str, op: &str) -> Result<(), SlotOpError> {
-    match readonly_mutation(&ctx.home, ctx.env, slot, op)? {
+    match readonly_mutation(&ctx.home, slot, op)? {
         Some(refused) => Err(SlotRefusal::ReadonlySlotMutation(refused).into()),
         None => Ok(()),
     }

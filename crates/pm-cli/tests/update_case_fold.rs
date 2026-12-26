@@ -1,5 +1,5 @@
 //! 출하에서 빠진 경로가 계획 경로와 대소문자만 다를 때(R6-06 수정 F-003, K2). 대소문자를 가리는 파일 시스템에서는 기록과 내용이 같은
-//! `.claude/skills/PM-BOOTSTRAP/SKILL.md` 가 계획의 `pm-bootstrap/SKILL.md` 와 다른 파일이라 지우고 `[delete]` 줄을 낸다. 대소문자를 가리지
+//! `.claude/skills/PM-QA/SKILL.md` 가 계획의 `pm-qa/SKILL.md` 와 다른 파일이라 지우고 `[delete]` 줄을 낸다. 대소문자를 가리지
 //! 않는 파일 시스템(Windows, macOS 기본값)에서는 그 경로가 계획의 파일로 열리므로 지우지 않고 기록에서만 빼며, 정확한 이름 없이 다른 파일로
 //! 열리는 빠진 경로는 지우지 않고 N2 로 알린다. 어느 갈래인지는 실행 때 시험 폴더에서 잰다(OS 이름으로 가르지 않는다).
 
@@ -10,8 +10,8 @@ use pm_core::adapter_judgment::content_sha256;
 use pm_core::shipped_record::{apply_receipt_patch, parse_shipped, render_install_receipt, ReceiptPatch, ShippedEntry};
 use pm_pycompat::pyjson::loads;
 
-const PLANNED: &str = ".claude/skills/pm-bootstrap/SKILL.md";
-const UPPER: &str = ".claude/skills/PM-BOOTSTRAP/SKILL.md";
+const PLANNED: &str = ".claude/skills/pm-qa/SKILL.md";
+const UPPER: &str = ".claude/skills/PM-QA/SKILL.md";
 
 fn record(home: &UpdateHome, rel: &str, bytes: &[u8]) {
     let mut document = loads(&home.read(RECEIPT)).unwrap();

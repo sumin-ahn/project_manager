@@ -23,7 +23,7 @@ use pm_infra::fs::{append_atomic, exclusive_file_lock, is_dir, is_file, read_tex
 use pm_infra::git::{called_process_error, GitOutput, CLONE_GIT_TIMEOUT};
 use pm_infra::install_files::{ensure_pool_dir_ignored, DestError};
 use pm_infra::git_hooks::{install_protected_hooks_reporting, protected_hook_dir, protected_hook_state, ProtectedHookState};
-use pm_infra::lease_store::{runtime_skill_entry, user_name};
+use pm_infra::lease_store::user_name;
 use pm_infra::paths::{bare_repo_path, display, repos_dir};
 use pm_infra::stores::areas_rows;
 use pm_infra::worktree_git::{bare_missing_branches, is_valid_bare, received, SlotGit};
@@ -479,7 +479,7 @@ fn print_protected_status(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
         ProtectedHookState::Current => HookStatusLine::Current,
     };
     let folder = display(&protected_hook_dir(&ctx.home, name));
-    for line in hook_status_lines(state, &folder, name, &runtime_skill_entry(ctx.env, "pm-bootstrap")) {
+    for line in hook_status_lines(state, &folder, name) {
         ctx.out.line(&line);
     }
     Ok(Exit::Success)

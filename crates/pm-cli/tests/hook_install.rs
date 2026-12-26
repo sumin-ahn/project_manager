@@ -74,8 +74,8 @@ fn status_line_follows_the_five_hook_states() {
     assert_eq!(
         status_tail(&home),
         format!(
-            "  훅: {shown} → ⚠ 훅 파일이 지금 pm 이 쓸 내용과 다르다\n    → 일치시키려면:  pm config repo add code   (또는 `/pm-bootstrap` 이 세션 시작에 \
-             자동으로 일치시킴)\n"
+            "  훅: {shown} → ⚠ 훅 파일이 지금 pm 이 쓸 내용과 다르다\n    → 일치시키려면:  pm config repo add code   (또는 `pm bootstrap` 이 세션을 시작할 때 \
+             맞춘다)\n"
         )
     );
     home.ok(&["config", "repo", "add", "code"]);

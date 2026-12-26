@@ -11,35 +11,28 @@ Claude Project Framework 의 **opencode 어댑터** 타깃. 루트 엔진(`.proj
 
 opencode LLM(로컬 gemma / 회사 Pro)이 `AGENTS.md` 를 진입으로 PM 을 self-driven 으로 구동한다.
 claude_code 의 `CLAUDE.md`+`.claude/` 에 대응하는 opencode 등가물 — 엔진은 루트와 공유하고
-여기 어댑터만 타깃 고유다. (PM 구동 = `AGENTS.md`(harness-neutral 공통 코어) + `.opencode/pm-instructions.md`
-(opencode 실행 모델·위임 규약·`instructions` 배열로 함께 자동 로드); 이 README 는 채택 경로 안내.)
+여기 어댑터만 타깃 고유다. (PM 구동 = `AGENTS.md`(harness-neutral 공통 코어). 이 README 는 채택 경로 안내.)
 
 - **`AGENTS.md`** (full 진입·harness-neutral 공통 코어) — PM 부트스트랩·엔진 호출(인코딩)·완료 기록·
-  결정 권한·안전 가드. opencode build 세션이 곧 PM 이다. (실행 모델·위임 규약은 아래 pm-instructions.)
-- **`.opencode/pm-instructions.md`** — opencode-고유 실행 모델·위임 규약. `opencode.jsonc` `instructions`
-  배열로 공통 코어와 함께 자동 로드된다 (@source 전파 — 방법론 갱신이 채택자에 도달·ADR-0069).
+  결정 권한·안전 가드. opencode build 세션이 곧 PM 이다.
 - **`AGENTS.lite.md`** (경량 진입) — 한 파일 + 공유 엔진 + `.claude/skills/` + `.opencode/command/`로 PM
   happy-path(부트스트랩 → 발행 → 위임 → finish)를 자족 운영하도록 압축한 판. 회사 200K 배포 1급.
   도입 시 `--weight lite` 로 선택 (아래 §채택).
 - **`.opencode/agents/`** — pm primary 정의(`mode: primary`) +
   researcher · developer · developer-hard · code-reviewer · architect 역할 정의(`mode: all`).
   같은 하네스 위임은 네이티브 `subagent` 도구가 이 정의를 별도 자식 세션에서 구동한다.
-- **`.claude/skills/`** — PM workflow canonical 스킬 16개. opencode 모델이 `skill` tool로 소비하는
-  채널이며 canonical은 이 경로 하나다. 스킬 스캔 비활성화 금지
+- **`.claude/skills/`** — 입구 `pm` 과 `pm-qa` 둘. opencode 모델이 `skill` tool로 소비한다. 스킬 스캔 비활성화 금지
   (`OPENCODE_DISABLE_CLAUDE_CODE_SKILLS` 미설정).
-- **`.opencode/command/`** — `/pm-bootstrap` 같은 사람 슬래시 팔레트 진입 16개. opencode 2.3.0
-  에서 팔레트는 `{command,commands}/**/*.md`, 스킬은 별도 `skill` tool 진입점이므로 둘 다
-  출하한다. 각 `<name>.md`는 root canonical `.claude/skills/<name>/SKILL.md`에서 빌드가
-  만들며 이 폴더에 command 파일을 두지 않는다(T-0674·ADR-0065 개정 대기).
+- **`.opencode/command/`** — 사람이 부르는 `/pm`, `/pm-qa` 둘. 각 `<name>.md` 는 뿌리의
+  `.claude/skills/<name>/SKILL.md` 에서 빌드가 만들며 이 폴더에 파일을 두지 않는다.
 
-### 위임 규약 단일 진실 = `.opencode/pm-instructions.md §2`
+### 위임
 
 같은 하네스 위임은 **opencode 네이티브 `subagent` 도구** 다 — PM(pm primary)이 `subagent` 도구를
 `agent=developer|architect|code-reviewer|researcher` 로 호출하면 opencode 가 `.opencode/agents/*.md`
 를 별도 자식 세션(새 컨텍스트·subagent `model:` 대로)에서 백그라운드로 구동하고, 끝나면 마지막 응답을
 `<subagent>` 메시지로 돌려준다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다.
-cross 는 엔진이 `opencode run --agent <role>` 로 실행한다(pm-instructions.md §2.7). 자세한 규약·프롬프트는
-`.opencode/pm-instructions.md §2`(공통 코어 `AGENTS.md` 와 함께 자동 로드)가 단일 진실. 결정 근거는 ADR-0006(§3·D2·D3·D5).
+cross 는 엔진이 `opencode run --agent <role>` 로 실행한다. 결정 근거는 ADR-0006(§3·D2·D3·D5).
 
 ## 지원 버전과 설치
 
@@ -118,8 +111,8 @@ subagent 카드(architect·developer·developer-hard·code-reviewer·researcher)
 ## 출하 파일의 원본 (메인테이너)
 
 이 폴더에는 이 타깃 고유 파일만 둔다. `.project_manager/engine.manifest` 가 저장소 뿌리에서 읽는 행(원본이 `templates/`
-밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만들며, `@render` 행은 이
-타깃의 호출 표기로 그린다. 그 자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
+밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만들며, `@render` 행은
+이 타깃의 모델 값으로 그린다. 그 자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
 
 ```bash
 cargo test --workspace --locked
@@ -128,6 +121,5 @@ cargo test --workspace --locked
 ## 참고
 
 - `AGENTS.md` — PM 부트스트랩·엔진 호출(인코딩)·완료 기록·결정·안전 가드 공통 코어 (= claude_code 의 `CLAUDE.md`).
-- `.opencode/pm-instructions.md` — opencode 실행 모델·위임 규약 (`opencode.jsonc` `instructions` 배열 자동 로드·@source 전파).
 - ADR-0006 · ADR-0069 — opencode 어댑터 타깃 + 진입 doc 공통 코어/하네스별 전달 채널 결정.
 - 루트 [`README.md`](../../README.md) — 프레임워크 전체 가이드(네 기둥·도입·워크플로·이식성·계보).

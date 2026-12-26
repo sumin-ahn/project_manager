@@ -1054,8 +1054,7 @@ fn workspace(h: &Home, leases: &str, task: &str, repo: Option<&str>, slot: Optio
     let file = h.tmp.0.join("leases.json");
     std::fs::write(&file, format!("{{\"leases\": [{leases}]}}")).unwrap();
     let identity = pm_core::identity_args::parse_identity(repo, slot, Some(task)).unwrap();
-    let env = pm_infra::env::Env::from_pairs(Vec::<(String, String)>::new());
-    pm_infra::lease_store::resolve_task_workspace(&identity, &file, &env).map_err(|error| match error {
+    pm_infra::lease_store::resolve_task_workspace(&identity, &file).map_err(|error| match error {
         pm_infra::lease_store::WorkspaceLookupError::Resolution(error) => error.0,
         other => panic!("해소 거절이 아닌 실패: {other:?}"),
     })

@@ -12,10 +12,9 @@ use crate::clock::now_utc;
 use crate::ctx::Ctx;
 use crate::fs::{force_rmtree, is_absent, FsError};
 use crate::git::{
-    env_git_timeout, GitError, GIT_TIMEOUT_VAR, SUBMODULE_GIT_TIMEOUT_DEFAULT, SUBMODULE_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT,
+    env_git_timeout, limited_by, GitError, GIT_TIMEOUT_VAR, SUBMODULE_GIT_TIMEOUT_DEFAULT, SUBMODULE_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT,
 };
 use crate::install_files::ensure_pool_dir_ignored;
-use crate::lease_store::runtime_skill_entry;
 use crate::paths::{bare_repo_path, display, is_pool_worktree_slot, slot_path, work_dir, SlotValueError};
 use crate::pool_store::{list_leases, read_leases, with_lease_lock, write_leases, ReadonlySlotMutation, ReadonlySlotNotLeasable};
 use crate::repo_coordinates::{slot_without_git_detail, SLOT_GIT_MARKER};
@@ -333,7 +332,7 @@ pub fn slot_worktree_at(path: &Path) -> Result<(), SlotOpError> {
 #[derive(Clone, Copy, Debug)]
 pub enum FetchFallback<'a> {
     /// 슬롯 만들기(공용 저장소에서 fetch).
-    CreateSlot { bare: &'a Path, base: &'a str, readonly: bool },
+    CreateSlot { bare: &'a Path, base: &'a str, readonly: bool, slot: &'a str },
     /// readonly 슬롯 갱신.
     Refresh { slot: &'a str, base: &'a str },
     /// 재배치.
@@ -362,11 +361,10 @@ pub fn fetch_origin_or_warn(ctx: &Ctx, git: &SlotGit, fallback: FetchFallback) -
     }
     let (code, excerpt) = (output.code, received_excerpt(&output));
     let warning = match fallback {
-        FetchFallback::CreateSlot { bare, base, readonly } => {
+        FetchFallback::CreateSlot { bare, base, readonly, slot } => {
             let tail = if readonly {
                 format!(
-                    "에서 readonly 슬롯을 detach 한다 — 네트워크 복구 후 `{} refresh` 로 최신 released tip 으로 갱신하라 (fail-soft).",
-                    runtime_skill_entry(ctx.env, "pm-worktree")
+                    "에서 readonly 슬롯을 detach 한다 — 네트워크가 돌아오면 `pm worktree refresh {slot}` 으로 맞춘다 (fail-soft)."
                 )
             } else {
                 "에서 슬롯을 시작한다 — 네트워크 복구 후 새 슬롯은 origin 최신에서 시작한다 (fail-soft).".to_string()
@@ -495,7 +493,7 @@ pub fn release(ctx: &Ctx, slot: &str, owner_task: Option<&str>) -> Result<Lease,
         let Some(index) = leases.iter().position(|lease| lease.slot == slot) else { return Err(no_lease(slot)) };
         let target = &leases[index];
         if target.role == LEASE_ROLE_READONLY {
-            return Err(SlotRefusal::ReadonlySlotNotLeasable(ReadonlySlotNotLeasable::new(ctx.env, slot, "release")).into());
+            return Err(SlotRefusal::ReadonlySlotNotLeasable(ReadonlySlotNotLeasable::new(slot, "release")).into());
         }
         if let Some(owner) = owner_task.filter(|owner| *owner != target.session) {
             return Err(SlotRefusal::NotTaskOwner(NotTaskOwner {
@@ -521,7 +519,7 @@ pub fn force_release(ctx: &Ctx, slot: &str) -> Result<Option<Lease>, SlotOpError
         let mut leases = read_rows(ctx)?;
         let Some(index) = leases.iter().position(|lease| lease.slot == slot) else { return Ok(None) };
         if leases[index].role == LEASE_ROLE_READONLY {
-            return Err(SlotRefusal::ReadonlySlotNotLeasable(ReadonlySlotNotLeasable::new(ctx.env, slot, "force-release")).into());
+            return Err(SlotRefusal::ReadonlySlotNotLeasable(ReadonlySlotNotLeasable::new(slot, "force-release")).into());
         }
         if slot_dirty(ctx, slot)? {
             return Err(SlotRefusal::ReleaseRefused(ReleaseRefused { slot: slot.to_string() }).into());
@@ -752,7 +750,7 @@ struct CreateSteps<'a> {
 impl CreateSteps<'_> {
     fn run(&self, leases: &mut Vec<Lease>, provisional: Lease, progress: &mut CreateProgress) -> Result<Lease, SlotOpError> {
         let ctx = self.ctx;
-        let fallback = FetchFallback::CreateSlot { bare: self.bare, base: self.base, readonly: self.readonly };
+        let fallback = FetchFallback::CreateSlot { bare: self.bare, base: self.base, readonly: self.readonly, slot: self.slot };
         let fetched = fetch_origin_or_warn(ctx, self.bare_git, fallback)?;
         let remote = format!("origin/{}", self.base);
         let git_ref = if fetched && self.bare_git.ref_exists(&format!("refs/remotes/{remote}"))? { remote } else { self.base.to_string() };
@@ -773,9 +771,9 @@ impl CreateSteps<'_> {
         }
         add_args.extend(["--detach", "--", path_text.as_str(), git_ref.as_str()]);
         let git_timeout = env_git_timeout(ctx.env, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT)?;
-        let code = ctx.git.run_interactive(self.bare, &add_args, ctx.out.child_streams()?, git_timeout)?;
+        let code = ctx.git.run_interactive(self.bare, &add_args, ctx.out.child_streams()?, git_timeout).map_err(|error| limited_by(error, GIT_TIMEOUT_VAR))?;
         if code != 0 {
-            return Err(self.add_failure(code, git_timeout));
+            return Err(self.add_failure(code));
         }
         progress.worktree_created = true;
         if let Some(folders) = self.folders {
@@ -801,7 +799,7 @@ impl CreateSteps<'_> {
 
     /// `worktree add` 실패의 `RuntimeError`. 안내는 공용 저장소 상태와 작업 폴더 목록·경로 상태로 가른다(설계 8장, git 글을 읽지
     /// 않는다).
-    fn add_failure(&self, code: i32, git_timeout: Option<std::time::Duration>) -> SlotOpError {
+    fn add_failure(&self, code: i32) -> SlotOpError {
         let ctx = self.ctx;
         let repo = self.repo;
         let hints = || -> Result<String, SlotOpError> {
@@ -826,16 +824,8 @@ impl CreateSteps<'_> {
             }
             Ok(hint)
         };
-        let timeout_text = git_timeout.map_or_else(|| "무제한".to_string(), |after| format!("{}초", after.as_secs()));
         let failure = |hint: &str| {
-            format!(
-                "git worktree add failed for {} (rc={code}, out=''). {hint}매우 느린 op(대형 repo·느린 디스크/VPN)이면 timeout({timeout_text}·\
-                 PM_GIT_TIMEOUT)에 걸렸을 수 있다 — 먼저 사용자에게 repo {} 슬롯 생성 승인을 요청하라. 승인한 사용자만 터미널에서 \
-                 `pm config worktree add {repo} --user-ack {repo}`를 대상 값에 맞춰 직접 실행하면 진행상황이 보이고, `PM_GIT_TIMEOUT=none` \
-                 으로 무제한 실행할 수 있다(세션 자동 부착 금지).",
-                py_repr_str(self.slot),
-                py_repr_str(repo)
-            )
+            format!("git worktree add failed for {} (rc={code}, out=''). {hint}", py_repr_str(self.slot)).trim_end().to_string()
         };
         match hints() {
             Ok(hint) => SlotRefusal::Runtime(failure(&hint)).into(),
@@ -858,7 +848,7 @@ impl CreateSteps<'_> {
         }
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let timeout = env_git_timeout(ctx.env, SUBMODULE_TIMEOUT_VAR, SUBMODULE_GIT_TIMEOUT_DEFAULT)?;
-        let code = ctx.git.run_interactive(self.path, &argv, ctx.out.child_streams()?, timeout)?;
+        let code = ctx.git.run_interactive(self.path, &argv, ctx.out.child_streams()?, timeout).map_err(|error| limited_by(error, SUBMODULE_TIMEOUT_VAR))?;
         if code != 0 {
             return Err(SlotRefusal::Runtime(format!(
                 "git submodule init failed for {}: rc={code}, argv={}, out=''",
@@ -1865,8 +1855,8 @@ mod tests {
             let error = refusal(create_slot(&home.ctx(&git), &create("R", "main")).unwrap_err());
             let text = error.to_string();
             assert_eq!(error.type_name(), "실행 오류");
-            assert!(text.starts_with("git worktree add failed for 'work/R_1' (rc=128, out=''). "), "{text}");
-            assert!(text.contains("timeout(1800초·PM_GIT_TIMEOUT)"), "{text}");
+            assert!(text.starts_with("git worktree add failed for 'work/R_1' (rc=128, out='')."), "{text}");
+            assert!(!text.contains("PM_GIT_TIMEOUT"), "시간이 다 된 것이 아니다: {text}");
             assert_eq!(text.contains(hint_registered), expected == Some(hint_registered), "{text}");
             assert_eq!(text.contains(hint_folder), expected == Some(hint_folder), "{text}");
             assert!(!git.did(&["worktree", "remove"]), "add 실패는 되돌리지 않는다");
@@ -1931,7 +1921,7 @@ mod tests {
         );
     }
 
-    /// readonly 슬롯의 fetch 실패 경고 꼬리(`refresh` 안내, 하네스 표기).
+    /// readonly 슬롯의 fetch 실패 경고 꼬리(`refresh` 안내).
     #[test]
     fn create_slot_readonly_fetch_warning_names_refresh() {
         let home = PoolHome::new();
@@ -1939,8 +1929,8 @@ mod tests {
         create_slot(&home.ctx(&git), &CreateSlot { readonly: true, ..create("R", "origin/main") }).unwrap_err();
         assert!(
             home.stderr().ends_with(
-                "\n  stale remote-tracking `origin/main`(직전 fetch 시점 동결)에서 readonly 슬롯을 detach 한다 — 네트워크 복구 후 \
-                 `/pm-worktree refresh` 로 최신 released tip 으로 갱신하라 (fail-soft).\n"
+                "\n  stale remote-tracking `origin/main`(직전 fetch 시점 동결)에서 readonly 슬롯을 detach 한다 — 네트워크가 돌아오면 \
+                 `pm worktree refresh work/R_1` 으로 맞춘다 (fail-soft).\n"
             ),
             "{}",
             home.stderr()
@@ -2032,7 +2022,7 @@ mod tests {
         home.env = crate::env::Env::from_pairs(vec![("PM_GIT_TIMEOUT", "none")]);
         let git = FakeGit::new().on(|args| args.starts_with(&["worktree", "add"]).then(|| ok(1, "")));
         let error = refusal(create_slot(&home.ctx(&git), &create("R", "main")).unwrap_err());
-        assert!(error.to_string().contains("timeout(무제한·PM_GIT_TIMEOUT)"), "{error}");
+        assert_eq!(error.to_string(), "git worktree add failed for 'work/R_1' (rc=1, out='').");
         let add = git.calls.borrow().iter().find(|call| call.args.starts_with(&["worktree".into(), "add".into()])).cloned().unwrap();
         assert_eq!((add.interactive, add.timeout), (true, None));
         let _ = GitOutput { code: 0, stdout: String::new(), stderr: String::new() };

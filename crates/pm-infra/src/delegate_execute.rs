@@ -78,8 +78,7 @@ pub fn native_advisory(env: &Env, harness: &str, _role: &str) -> Option<String> 
     }
     (session_harness(env) == Some(harness)).then(|| {
         format!(
-            "[pm-delegate] target 하네스({harness}) == PM 하네스 — 설계·구현·리뷰·조사는 native 위임이 규칙이다(어댑터 스킬 카드 transport 절 · \
-             advisory)."
+            "[pm-delegate] target 하네스({harness}) == PM 하네스 — 설계·구현·리뷰·조사는 native 위임이 규칙이다."
         )
     })
 }

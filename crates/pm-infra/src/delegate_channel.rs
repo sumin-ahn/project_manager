@@ -12,7 +12,6 @@ use crate::delegate_config::{delegate_enabled, resolve_delegate, runnable};
 use crate::delegate_execute::session_harness;
 use crate::env::Env;
 use crate::harness::watchdog::HARNESS_SESSIONS;
-use crate::lease_store::runtime_skill_entry;
 use crate::native_agent_card::{read_claude_native_agent_model, ENABLED_REMEDIATION};
 use pm_core::delegate_channel_rules::{
     is_unrendered_model_token, mapping_is_unset, ChannelDecision, ChannelRow, CLUSTER_PLACEHOLDER, CODEX_PROMPT_DIR, TICKET_PLACEHOLDER,
@@ -28,24 +27,21 @@ use std::path::Path;
 const CLAUDE: &str = "claude";
 const HARD_TIER: &str = "hard";
 const DEVELOPER_ROLE: &str = "developer";
-const DELEGATE_SKILL: &str = "pm-dev-delegate";
 const VALUE_ERROR: &str = "값 오류";
 
-/// cross 거부의 실행형 해결 방법(Python `_remediation`). 스킬 표기는 이 하네스의 사용자 호출 표기(`/`·`$`).
-fn remediation(role: &str, tier: &str, env: &Env) -> String {
-    let skill = runtime_skill_entry(env, DELEGATE_SKILL);
+/// cross 거부의 실행형 해결 방법(Python `_remediation`).
+fn remediation(role: &str, tier: &str) -> String {
     if role == INTERNAL_REVIEW_ROLE {
         return format!(
-            "{skill} 스킬로 위임하라 (실행형 해결 방법: backbone `pm delegate --role {role} --cluster {CLUSTER_PLACEHOLDER} --cwd \
-             {WORKTREE_PLACEHOLDER}`)"
+            "backbone `pm delegate --role {role} --cluster {CLUSTER_PLACEHOLDER} --cwd {WORKTREE_PLACEHOLDER}`"
         );
     }
     let tier_arg = if tier == HARD_TIER { " --tier hard" } else { "" };
     let prompt_file = format!("{CODEX_PROMPT_DIR}/manual-{role}-{tier}-prompt.md");
     format!(
-        "{skill} 스킬로 위임하라 (실행형 해결 방법: 1) 프롬프트를 파일로 저장한 뒤(경로: `{prompt_file}`) 2) backbone `pm delegate \
+        "1) 프롬프트를 파일로 저장한 뒤(경로: `{prompt_file}`) 2) backbone `pm delegate \
          --role {role}{tier_arg} --prompt-file {prompt_file} --cwd {WORKTREE_PLACEHOLDER} --ticket \
-         {TICKET_PLACEHOLDER}`)"
+         {TICKET_PLACEHOLDER}`"
     )
 }
 
@@ -76,14 +72,12 @@ fn decision(row: ChannelRow, reason: String, harness: &str, model: &str) -> Chan
 
 /// 위임 채널 판정(Python `decide(home, role, tier, conf, self_harness)`). 입력 정규화(하네스 strip·lower, 역할 strip, 등급
 /// strip·lower)와 판정 입력이 아닐 때의 `ValueError` 글이 Python 과 같다. 스위치 모르는 값은 `DelegateError` 엔진 오류(R4-06 D2).
-/// `env` 는 해결 방법 글의 스킬 표기만 읽는다.
 pub fn decide(
     root: &Path,
     role: &str,
     tier: &str,
     conf: &[(String, String)],
     self_harness: &str,
-    env: &Env,
 ) -> Result<ChannelDecision, EngineError> {
     let self_name = py_strip(self_harness).to_lowercase();
     if !HARNESS_SESSIONS.iter().any(|(name, _)| *name == self_name) {
@@ -120,7 +114,7 @@ pub fn decide(
     }
     Ok(decision(
         ChannelRow::Cross,
-        format!("[delegate-channel/deny] conf 는 {harness}/{model} — {}", remediation(role_name, &tier_name, env)),
+        format!("[delegate-channel/deny] conf 는 {harness}/{model} — {}", remediation(role_name, &tier_name)),
         harness,
         model,
     ))
@@ -147,7 +141,7 @@ pub fn prepare_channel_check(root: &Path, role: &str, tier: &str, conf: &[(Strin
                 .into(),
         ));
     };
-    let result = decide(root, role, tier, conf, pm_harness, env)?;
+    let result = decide(root, role, tier, conf, pm_harness)?;
     Ok(match result.row {
         ChannelRow::NativeMatch => PrepareChannel::Quiet,
         ChannelRow::MappingUnset | ChannelRow::NativeCardWarning => {
@@ -212,7 +206,7 @@ mod tests {
                         pairs.push((format!("delegate.{role}.harness"), if mapped == "self" { "opencode" } else { "claude" }.into()));
                         pairs.push((format!("delegate.{role}.model"), "fixture-model".into()));
                     }
-                    let result = decide(home.path(), role, "normal", &pairs, "opencode", &env(&[])).unwrap();
+                    let result = decide(home.path(), role, "normal", &pairs, "opencode").unwrap();
                     let expected = if !enabled || mapped == "cross" { "deny" } else { "allow" };
                     assert_eq!(result.verdict(), expected, "{role} {mapped} {enabled}");
                     let row = match (enabled, mapped) {
@@ -225,7 +219,7 @@ mod tests {
                 }
             }
         }
-        let off = decide(home.path(), "architect", "normal", &conf(&[("delegate.enabled", "false")]), "codex", &env(&[])).unwrap();
+        let off = decide(home.path(), "architect", "normal", &conf(&[("delegate.enabled", "false")]), "codex").unwrap();
         assert_eq!(off.reason, "[delegate-channel/deny] 위임이 꺼져 있습니다 — local.conf 에 `delegate.enabled=true` 를 두거나 그 줄을 지우세요(기본 허용).");
         assert_eq!((off.harness.as_str(), off.model.as_str()), ("", ""));
     }
@@ -240,7 +234,7 @@ mod tests {
             for harness in ["claude", "codex", "opencode"] {
                 for role in ROLES {
                     for tier in TIER_CHOICES {
-                        let key = match decide(home.path(), role, tier, pairs, harness, &env(&[])) {
+                        let key = match decide(home.path(), role, tier, pairs, harness) {
                             Ok(result) => format!("{:?}", result.row),
                             Err(error) => error.kind,
                         };
@@ -272,15 +266,14 @@ mod tests {
     #[test]
     fn odd_inputs_are_value_errors_or_normalized() {
         let home = TempDir::new();
-        let none = env(&[]);
-        let error = |harness: &str, role: &str, tier: &str| decide(home.path(), role, tier, &[], harness, &none).unwrap_err();
+        let error = |harness: &str, role: &str, tier: &str| decide(home.path(), role, tier, &[], harness).unwrap_err();
         assert_eq!(error("", "architect", "normal").detail, "위임 채널 판정 입력의 하네스를 알 수 없다: ''");
         assert_eq!(error("x", "architect", "normal").detail, "위임 채널 판정 입력의 하네스를 알 수 없다: 'x'");
         assert_eq!(error("codex", "Architect", "normal").detail, "위임 채널 판정 입력의 역할/티어가 프레임워크 역할이 아니다: 'Architect'/'normal'");
         assert_eq!(error("codex", "architect", "HARD").detail, "위임 채널 판정 입력의 역할/티어가 프레임워크 역할이 아니다: 'architect'/'HARD'");
         assert_eq!(error("codex", "additional-reviewer", "normal").kind, "값 오류");
-        assert_eq!(decide(home.path(), "architect", "normal", &[], "Claude ", &none).unwrap().row, ChannelRow::MappingUnset);
-        let hard = decide(home.path(), "developer", " hard ", &[], "codex", &none).unwrap();
+        assert_eq!(decide(home.path(), "architect", "normal", &[], "Claude ").unwrap().row, ChannelRow::MappingUnset);
+        let hard = decide(home.path(), "developer", " hard ", &[], "codex").unwrap();
         assert_eq!(hard.reason, "[delegate-channel/allow] 역할 매핑 미설정(delegate.developer.hard.harness/.model)");
     }
 
@@ -289,7 +282,6 @@ mod tests {
     #[test]
     fn tier_mapping_boundary_matrix() {
         let home = TempDir::new();
-        let none = env(&[]);
         let base = conf(&[
             ("delegate.enabled", "true"),
             ("delegate.developer.harness", "opencode"),
@@ -299,9 +291,9 @@ mod tests {
             ("delegate.developer.hard.harness", "claude"),
             ("delegate.developer.hard.model", "hard-model"),
         ]);
-        let normal = decide(home.path(), "developer", "normal", &base, "opencode", &none).unwrap();
+        let normal = decide(home.path(), "developer", "normal", &base, "opencode").unwrap();
         assert_eq!((normal.verdict(), normal.harness.as_str(), normal.model.as_str()), ("allow", "opencode", "normal-model"));
-        let hard = decide(home.path(), "developer", "hard", &base, "opencode", &none).unwrap();
+        let hard = decide(home.path(), "developer", "hard", &base, "opencode").unwrap();
         assert_eq!((hard.verdict(), hard.harness.as_str(), hard.model.as_str()), ("deny", "claude", "hard-model"));
         for tier in TIER_CHOICES {
             for configured in [false, true] {
@@ -321,7 +313,7 @@ mod tests {
                             pairs.push((format!("{key}.fallback.harness"), "claude".into()));
                             pairs.push((format!("{key}.fallback.model"), "fallback-must-be-ignored".into()));
                         }
-                        let result = decide(home.path(), "developer", tier, &pairs, "opencode", &none).unwrap();
+                        let result = decide(home.path(), "developer", tier, &pairs, "opencode").unwrap();
                         assert_eq!(result.verdict(), "allow");
                         let expected = if configured { ("opencode".to_string(), format!("{tier}-standard")) } else { (String::new(), String::new()) };
                         assert_eq!((result.harness, result.model), expected, "{tier} {configured} {nonstandard} {fallback}");
@@ -331,22 +323,22 @@ mod tests {
         }
     }
 
-    /// cross 해결 방법 글 — 스킬 표기(`/`·`$`), `pm delegate` 명령, `--tier hard`, 프롬프트 경로, code-reviewer 의 묶음 꼴.
+    /// cross 해결 방법 글 — `pm delegate` 명령, `--tier hard`, 프롬프트 경로, code-reviewer 의 묶음 꼴.
     #[test]
     fn cross_remediation_text() {
         let home = TempDir::new();
         let codex_conf = conf(&[("delegate.developer.hard.harness", "codex"), ("delegate.developer.hard.model", "gpt-x"),
             ("delegate.code-reviewer.harness", "codex"), ("delegate.code-reviewer.model", "gpt-x")]);
-        let hard = decide(home.path(), "developer", "hard", &codex_conf, "claude", &env(&[])).unwrap();
+        let hard = decide(home.path(), "developer", "hard", &codex_conf, "claude").unwrap();
         assert_eq!(hard.reason, format!(
-            "[delegate-channel/deny] conf 는 codex/gpt-x — /pm-dev-delegate 스킬로 위임하라 (실행형 해결 방법: 1) 프롬프트를 파일로 저장한 뒤(경로: \
+            "[delegate-channel/deny] conf 는 codex/gpt-x — 1) 프롬프트를 파일로 저장한 뒤(경로: \
              `.project_manager/.local/delegate/manual-developer-hard-prompt.md`) 2) backbone `pm delegate --role \
-             developer --tier hard --prompt-file .project_manager/.local/delegate/manual-developer-hard-prompt.md --cwd <worktree> --ticket <T-NNNN>`)"
+             developer --tier hard --prompt-file .project_manager/.local/delegate/manual-developer-hard-prompt.md --cwd <worktree> --ticket <T-NNNN>`"
         ));
-        let review = decide(home.path(), "code-reviewer", "normal", &codex_conf, "opencode", &env(&[("CODEX_CI", "1")])).unwrap();
+        let review = decide(home.path(), "code-reviewer", "normal", &codex_conf, "opencode").unwrap();
         assert_eq!(review.reason, format!(
-            "[delegate-channel/deny] conf 는 codex/gpt-x — $pm-dev-delegate 스킬로 위임하라 (실행형 해결 방법: backbone `pm delegate \
-             --role code-reviewer --cluster C-<ticket-group> --cwd <worktree>`)"
+            "[delegate-channel/deny] conf 는 codex/gpt-x — backbone `pm delegate \
+             --role code-reviewer --cluster C-<ticket-group> --cwd <worktree>`"
         ));
         for reason in [&hard.reason, &review.reason] {
             assert!(!reason.contains("python") && !reason.contains("py ") && !reason.contains(".py"), "{reason}");
@@ -360,11 +352,10 @@ mod tests {
     #[test]
     fn claude_card_warnings_and_errors() {
         let home = TempDir::new();
-        let none = env(&[]);
         let claude = mapping("claude", "sonnet");
         let row = |line: Option<&str>, role: &str, tier: &str| {
             cards(home.path(), line);
-            decide(home.path(), role, tier, &claude, "claude", &none)
+            decide(home.path(), role, tier, &claude, "claude")
         };
         assert_eq!(row(Some("model: sonnet"), "architect", "normal").unwrap().row, ChannelRow::NativeMatch);
         assert_eq!(row(Some("model: sonnet # 주석"), "architect", "normal").unwrap().row, ChannelRow::NativeMatch);
@@ -378,11 +369,11 @@ mod tests {
         assert_eq!(token.reason, "[delegate-channel/warn] Claude native model 카드 미렌더(role=architect, tier=normal, conf_model=sonnet, card=.claude/agents/architect.md, card_model={{DELEGATE_MODEL_X}}) — 카드가 지금 설정으로 렌더되지 않았다: 채택자 트리면 `pm update` 로 카드를 다시 렌더하라. 위임은 막지 않는다");
         assert!(row(None, "architect", "normal").unwrap().reason.contains("card_model=(없음)) — 카드가"));
         std::fs::remove_dir_all(home.path().join(".claude")).unwrap();
-        assert_eq!(decide(home.path(), "architect", "normal", &claude, "claude", &none).unwrap_err().kind, "OS 오류");
+        assert_eq!(decide(home.path(), "architect", "normal", &claude, "claude").unwrap_err().kind, "OS 오류");
         // codex·opencode 같은 하네스 판정은 Claude 카드를 읽지 않는다(카드가 없어도 일치).
         for harness in ["codex", "opencode"] {
             let own = mapping(harness, "m");
-            assert_eq!(decide(home.path(), "developer", "hard", &own, harness, &none).unwrap().row, ChannelRow::NativeMatch);
+            assert_eq!(decide(home.path(), "developer", "hard", &own, harness).unwrap().row, ChannelRow::NativeMatch);
         }
     }
 
@@ -411,11 +402,11 @@ mod tests {
         let PrepareChannel::Warn(warning) = prepare_channel_check(home.path(), "architect", "normal", &claude_map, &claude).unwrap() else { panic!() };
         assert!(warning.starts_with("[pm-delegate/warn] [delegate-channel/warn] Claude native model 불일치(") && warning.ends_with("위임은 막지 않는다 — prepare 통과(fail-open)"));
         let PrepareChannel::Refuse(cross) = prepare_channel_check(home.path(), "architect", "normal", &claude_map, &env(&[("OPENCODE", "1")])).unwrap() else { panic!() };
-        assert!(cross.message().starts_with("cross 역할은 수동 prepare 가 거부됩니다([delegate-channel/deny] conf 는 claude/sonnet — /pm-dev-delegate 스킬로"), "{cross}");
+        assert!(cross.message().starts_with("cross 역할은 수동 prepare 가 거부됩니다([delegate-channel/deny] conf 는 claude/sonnet — 1) 프롬프트를"), "{cross}");
         assert!(cross.message().ends_with(") — 주인 없는 빈 양식을 만들지 않는다. 이 역할의 위임은 실 실행(pm delegate --role architect --ticket <T-NNNN> --cwd <worktree> ...)이 안에서 자동으로 prepare 한다."));
         let config_error = conf(&[("delegate.architect.harness", "codex")]);
         let PrepareChannel::Refuse(refused) = prepare_channel_check(home.path(), "architect", "normal", &config_error, &claude).unwrap() else { panic!() };
-        assert!(refused.message().starts_with("[delegate-channel/deny] 위임 설정 오류: 역할 매핑 미설정(delegate.architect.harness/.model)"), "{refused}");
+        assert!(refused.message().starts_with("[delegate-channel/deny] 위임 설정 오류: 역할 architect 의 모델을 정하지 않았다: pm config apply --set delegate.architect.harness=<하네스> --set delegate.architect.model=<모델>"), "{refused}");
         let off = conf(&[("delegate.enabled", "off")]);
         let PrepareChannel::Refuse(switch) = prepare_channel_check(home.path(), "architect", "normal", &off, &claude).unwrap() else { panic!() };
         assert!(switch.message().starts_with("[delegate-channel/deny] 위임이 꺼져 있습니다"));

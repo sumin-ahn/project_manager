@@ -59,13 +59,6 @@ fn bash_timeouts_ms() -> (u64, u64) {
     (value("BASH_DEFAULT_TIMEOUT_MS"), value("BASH_MAX_TIMEOUT_MS"))
 }
 
-/// opencode PM 지침의 셸 도구 호출 `timeout: <ms>` 값.
-fn opencode_cap_ms() -> u64 {
-    let text = read(&["templates", "opencode", ".opencode", "pm-instructions.md"]);
-    let start = text.find("`timeout: ").expect("opencode PM 지침에 셸 도구 timeout 안내가 없다") + "`timeout: ".len();
-    text[start..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap()
-}
-
 /// 설정 없는 임시 홈에서 잰 위임 최악 예산(초) — 출하 기본 프로필과 기본 노브.
 fn worst_budget() -> u64 {
     let empty = EmptyHome::new();
@@ -89,7 +82,7 @@ fn ship_template_autocompact_canonical_toggle_only() {
     assert!(settings.get("env").and_then(|env| env.get("DISABLE_AUTO_COMPACT")).is_none());
 }
 
-/// 위임 최악 예산(primary+fallback) + 여유가 Claude Bash 상한과 opencode 셸 도구 상한 모두 이하다. 최악 경로는 opencode 두 시도
+/// 위임 최악 예산(primary+fallback) + 여유가 Claude Bash 상한 이하다. 최악 경로는 opencode 두 시도
 /// (Python `test_declared_wall_backstops_stay_under_harness_bash_cap`).
 #[test]
 fn declared_wall_backstops_stay_under_harness_bash_cap() {
@@ -100,9 +93,7 @@ fn declared_wall_backstops_stay_under_harness_bash_cap() {
     let none = Env::from_pairs::<&str, &str>([]);
     assert_eq!(harness_timeout_budget(&home, &none, "codex", 3600).unwrap() + harness_timeout_budget(&home, &none, "opencode", 14400).unwrap(), 18220);
     let (_, claude_cap) = bash_timeouts_ms();
-    for (surface, cap_ms) in [("claude settings", claude_cap), ("opencode instructions", opencode_cap_ms())] {
-        assert!((worst + HARNESS_CAP_MARGIN_SEC) * 1000 <= cap_ms, "{surface}: 최악 {worst}s + 여유 {HARNESS_CAP_MARGIN_SEC}s > 상한 {cap_ms}ms");
-    }
+    assert!((worst + HARNESS_CAP_MARGIN_SEC) * 1000 <= claude_cap, "최악 {worst}s + 여유 {HARNESS_CAP_MARGIN_SEC}s > 상한 {claude_cap}ms");
 }
 
 /// Bash 기본 시간은 상한보다 작고 위임 최악 예산을 담지 않는다(Python `test_claude_default_timeout_is_tight_and_not_a_delegation_budget`).
@@ -128,22 +119,4 @@ fn harness_bash_cap_margin_is_positive() {
     assert_eq!(HARNESS_CAP_MARGIN_SEC, 10);
     let slack = bash_timeouts_ms().1 / 1000 - worst_budget();
     assert!(slack >= 2 * HARNESS_CAP_MARGIN_SEC, "남는 공간 {slack}s");
-}
-
-/// 출하 pm-env 카드 넷(뿌리 원본과 판 셋, 딸린 참고 문서 포함)이 출하 settings 의 Bash 상한 값과 같은 글을 말한다(Python
-/// `test_idle_progress_watchdog.py::test_pm_env_cards_match_shipped_bash_cap`).
-#[test]
-fn pm_env_cards_match_shipped_bash_cap() {
-    let (_, cap_ms) = bash_timeouts_ms();
-    let shipped = |key: String| pm_infra::shipped::file(&key).unwrap_or_else(|| panic!("출하 표에 없다: {key}")).text().unwrap();
-    for card in [
-        ".claude/skills/pm-env",
-        "templates/claude_code/.claude/skills/pm-env",
-        "templates/codex/.agents/skills/pm-env",
-        "templates/opencode/.claude/skills/pm-env",
-    ] {
-        let text = format!("{}\n{}", shipped(format!("{card}/SKILL.md")), shipped(format!("{card}/references/operational-details.md")));
-        assert!(text.contains(&format!("출하 기본 {cap_ms}=")), "{card:?}");
-        assert!(text.contains(&format!("`timeout: {cap_ms}`")) && !text.contains("OPENCODE_EXPERIMENTAL"), "{card:?}");
-    }
 }

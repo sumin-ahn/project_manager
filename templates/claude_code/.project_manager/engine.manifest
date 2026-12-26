@@ -8,9 +8,8 @@
 # 한 줄 = 한 경로(파일/디렉토리), repo 루트 기준. '#' 주석. 디렉토리는 재귀 동기화.
 #
 # ⚠️ 커스터마이즈 가능한 엔진 문서 중 CLAUDE.md·README 스캐폴드·루트 .gitignore 는
-#    여기서 제외 — 덮어쓰면 채택자 커스터마이즈 손실. pm_role.md·pm_playbook.md 는
-#    포함(아래) — 프로젝트별 칸은 *.local.md / local.conf 오버레이로 분리.
-#    pm_playbook 누적 학습/도메인 사례는 pm_playbook.local.md 로 분리(manifest 밖·인스턴스 자산).
+#    여기서 제외 — 덮어쓰면 채택자 커스터마이즈 손실. pm_role.md 는 포함(아래) — 프로젝트별 칸은
+#    pm_role.local.md 로 분리.
 # ⚠️ `.claude/settings.json` 은 **의도적 manifest 밖**: 사용자가 손대는 인스턴스 소유
 #    파일이라 `pm update` 가 덮으면 커스터마이즈 손실. 파일 자체가 portable-by-construction —
 #    치환 토큰·절대경로 0(${CLAUDE_PROJECT_DIR})이라 import 복사만으로 어느 머신/프로젝트에서든 동작한다.
@@ -18,7 +17,6 @@
 
 # ── 방법론 문서 (엔진 · 프로젝트별 칸은 *.local.md / local.conf, manifest 밖) ──
 .project_manager/wiki/pm_role.md
-.project_manager/wiki/pm_playbook.md
 # pm_principles.md: 판단 원칙 레지스트리 출하층 — 엔진이 읽는 기계 입력이자
 #   사람이 읽는 문서. PM 홈 로컬층 `pm_principles.local.md` 는 의도적으로 미등재(인스턴스 소유).
 .project_manager/wiki/pm_principles.md
@@ -32,13 +30,13 @@
 # testing.md: 시험하는 법. 그 프로젝트만의 것은 `testing.local.md` 에 적는다(이 목록에 없다).
 .project_manager/wiki/testing.md
 
-# ── 템플릿 (엔진·skill 이 소비) ──────────────────────────────────
+# ── 템플릿 (엔진이 소비) ──────────────────────────────────
 .project_manager/wiki/tickets/_template.md
 .project_manager/wiki/raw/spikes/_template.md
 # domain/ *페이지*는 인스턴스 소유(manifest 밖) — _template.md 만 엔진 소유 스캐폴드
 .project_manager/wiki/domain/_template.md
 
-# ── 서브에이전트 · skill (엔진·@render — operational 토큰만) ──
+# ── 서브에이전트 · 스킬 pm, pm-qa (엔진·@render — operational 토큰만) ──
 # @render 는 토큰-form 을 채택자 local.conf 값으로 치환한다.
 .claude/agents    @render
 .claude/skills    @render

@@ -4,7 +4,7 @@
 //! 대화형 git(`PM_GIT_TIMEOUT`, 닫힌 스트림만 null 장치)이다.
 
 use crate::ctx::Ctx;
-use crate::git::{env_git_timeout, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT};
+use crate::git::{env_git_timeout, limited_by, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT};
 use crate::paths::slot_path;
 use crate::worktree_git::{is_dirty, received, SlotGit, SlotGitError};
 use pm_core::slot_git_rules::{
@@ -65,7 +65,8 @@ pub fn checkout_folders(ctx: &Ctx, slot: &str, path: &Path, folders: &[String]) 
     let mut args = vec!["set", "--cone", "--"];
     args.extend(folders.iter().map(String::as_str));
     run_sparse_checkout(&git, &args, slot)?;
-    let code = ctx.git.run_interactive(path, &["checkout", "--no-recurse-submodules"], ctx.out.child_streams()?, env_git_timeout(ctx.env, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT)?)?;
+    let timeout = env_git_timeout(ctx.env, GIT_TIMEOUT_VAR, WORKTREE_GIT_TIMEOUT_DEFAULT)?;
+    let code = ctx.git.run_interactive(path, &["checkout", "--no-recurse-submodules"], ctx.out.child_streams()?, timeout).map_err(|error| limited_by(error, GIT_TIMEOUT_VAR))?;
     if code != 0 {
         return Err(SlotFoldersRefused::new(slot, format!("`git checkout` 실패 (rc={code}): ")).into());
     }

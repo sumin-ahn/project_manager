@@ -1,18 +1,17 @@
-//! wiki 운영 문서 lint (Python `app/wiki_lint.py` 의 파일 몫): status.md 완료 행 누적, family scope, ADR 수명주기와 작성자.
+//! wiki 운영 문서 lint (Python `app/wiki_lint.py` 의 파일 몫): family scope, ADR 수명주기와 작성자.
 //! 판정과 글은 `pm_core::wiki_lint` 다.
 //!
 //! ADR·명세 머리말의 내용 문제(머리말 없음, YAML 오류, UTF-8 아님)와 폴더·없는 항목은 건너뛰고(Python 과 같음), OS 읽기 실패는
 //! 엔진 오류다(다른 동작 9). ADR 머리말이 참인 비매핑 값이면 그 파일을 건너뛴다(Python 은 traceback, 다른 동작 10).
 
 use crate::areas_store::registered_prefixes;
-use crate::fs::{is_absent, is_dir, read_text, FsError};
-use crate::manifest_store::strict_exists;
-use crate::paths::{decisions_dir, rel_to_repo, specs_dir, status_file};
+use crate::fs::{is_absent, is_dir, FsError};
+use crate::paths::{decisions_dir, rel_to_repo, specs_dir};
 use crate::ticket_lint::{cached, LintCtx};
 use crate::ticket_store::{load_ticket, sorted_glob, LoadError};
 use pm_core::exit::EngineError;
 use pm_core::lint_report::LintFinding;
-use pm_core::wiki_lint::{adr_author_finding, adr_id_from_file_name, adr_lifecycle_findings, scope_finding, status_done_rows, status_finding};
+use pm_core::wiki_lint::{adr_author_finding, adr_id_from_file_name, adr_lifecycle_findings, scope_finding};
 use pm_pycompat::pyyaml::Value;
 use std::path::Path;
 
@@ -37,16 +36,6 @@ fn load_document(path: &Path) -> Result<Option<Value>, EngineError> {
         Err(LoadError::Read(FsError::Io { error, .. })) if is_absent(&error) => Ok(None),
         Err(LoadError::Read(error)) => Err(error.into()),
     }
-}
-
-/// `lint_status` — status.md 가 없으면 0건. 읽기 실패는 엔진 오류(Python 도 잡지 않는다).
-pub fn lint_status(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineError> {
-    let path = status_file(ctx.home);
-    if !strict_exists(&path)? {
-        return Ok(Vec::new());
-    }
-    let text = read_text(&path)?;
-    Ok(status_finding(status_done_rows(&text)).into_iter().collect())
 }
 
 /// `lint_scopes` — decisions·specs 문서의 `family_scope` 원본 값 권고.

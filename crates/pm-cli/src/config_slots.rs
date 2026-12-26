@@ -11,10 +11,9 @@ use crate::config_repo::{ensure_bare_ticket_copy_exclude, exists, repo_add};
 use crate::config_cli::RepoAddArgs;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::worktree_records::Lease;
-use pm_infra::areas_store::repo_base;
+use pm_infra::areas_store::{registered_repo_names, repo_base};
 use pm_infra::ctx::Ctx;
 use pm_infra::git_hooks::install_protected_hooks_reporting;
-use pm_infra::lease_store::runtime_skill_entry;
 use pm_infra::paths::{bare_repo_path, display, slot_path};
 use pm_infra::pool_store::{find_task, slots_for_task};
 use pm_infra::session_identity::validate_task_name_engine;
@@ -59,6 +58,14 @@ fn refuse_with(ctx: &Ctx, refusal: &SlotRefusal) -> Exit {
     refuse(ctx, &refusal.to_string())
 }
 
+/// 등록하지 않은 저장소의 거절. 승인 값을 보기 전에 본다.
+fn unregistered(ctx: &Ctx, repo: &str) -> Result<Option<Exit>, PmError> {
+    if registered_repo_names(&ctx.home)?.contains(repo) {
+        return Ok(None);
+    }
+    Ok(Some(refuse(ctx, &format!("저장소 {repo} 을 등록하지 않았다. 먼저 등록한다: pm config repo add {} --git <주소>", shell_quote(repo)))))
+}
+
 /// 슬롯 폴더 제한 목록. 부르는 곳은 git 이 방금 만든 슬롯(`create_slot`)과 `alloc` 이 잠금 안에서 `.git` 을 확인한 슬롯뿐이다.
 /// 폴더 거절은 `[중단] {글}` 과 종료 1.
 fn print_slot_folders(ctx: &Ctx, slot: &str) -> Result<Option<Exit>, PmError> {
@@ -87,10 +94,8 @@ fn validate_prebound_task(ctx: &Ctx, task: &str) -> Result<Option<Exit>, PmError
         return Ok(Some(refuse(
             ctx,
             &format!(
-                "task {} 이(가) 아직 없다 — alloc/add 는 기존 task 에 슬롯을 붙일 뿐 정체성을 생성하지 않는다. 먼저 `pm config task new \
-                 {task}`(정체성만) 또는 `{} --task {task}`(생성+진입) 로 task 를 만든 뒤 다시 시도하라.",
-                py_repr_str(task),
-                runtime_skill_entry(ctx.env, "pm-bootstrap")
+                "task {} 이(가) 아직 없다. 먼저 만든다: `pm config task new {task}`",
+                py_repr_str(task)
             ),
         )));
     }
@@ -140,26 +145,13 @@ fn require_add_ack(ctx: &Ctx, repo: &str, user_ack: Option<&str>) -> bool {
     false
 }
 
-/// 슬롯 이름 `work/<repo>_<N>` 의 N(형식이 다르면 슬롯 이름 그대로).
-fn slot_number_text(lease: &Lease) -> String {
-    let tail = lease.slot.strip_prefix(&format!("work/{}_", lease.repo)).unwrap_or_default();
-    if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
-        tail.to_string()
-    } else {
-        lease.slot.clone()
-    }
-}
-
 fn print_created(ctx: &Ctx, lease: &Lease, readonly: bool, task: Option<&str>) {
     let path = display(&slot_path(&ctx.home, &lease.slot));
     let (slot, repo) = (&lease.slot, &lease.repo);
     if readonly {
         ctx.out.line(&format!(
             "✓ readonly 공유 슬롯 생성: {slot} (repo={repo}·role=readonly) → {path}\n  research 전용 read-only 기준면(detached HEAD·배타 대여 \
-             없음·session 없음). 코드를\n  *읽어* PM 홈 wiki(domain·architecture·status)를 쓰는 역할의 읽기 기준면이다.\n  갱신은 `{} refresh \
-             {repo}_{}` 로만(fetch→detach 이동·dirty=거부). rebase/dev/sync 는 거부된다.",
-            runtime_skill_entry(ctx.env, "pm-worktree"),
-            slot_number_text(lease)
+             없음·session 없음). 코드를\n  *읽어* PM 홈 wiki(domain·architecture·status)를 쓰는 역할의 읽기 기준면이다.\n  갱신은 `pm worktree refresh {slot}` 로만(fetch→detach 이동·dirty=거부). rebase/dev/sync 는 거부된다.",
         ));
     } else if let Some(task) = task {
         let quoted = py_repr_str(task);
@@ -174,10 +166,7 @@ fn print_created(ctx: &Ctx, lease: &Lease, readonly: bool, task: Option<&str>) {
              `.project_manager`.\n  이 슬롯은 idle 이다. task 가 빌려 쓴다: `pm config alloc {repo} --task <task>` (task 가 없으면 먼저 \
              `pm config task new <task>`)."
         ));
-        ctx.out.line(&format!(
-            "  세션 시작은 사용자가 `{} --task <task>` 로 한다. 세션이 이 안내를 읽고 스스로 실행하지 않는다.",
-            runtime_skill_entry(ctx.env, "pm-bootstrap")
-        ));
+        ctx.out.line("  일은 하네스에서 새 대화를 열고 `pm bootstrap --task <task>` 를 시켜 시작한다. 이 세션이 대신 부르지 않는다.");
     }
 }
 
@@ -200,10 +189,13 @@ fn make_branch(ctx: &Ctx, task: &str, slot: &str, branch: Option<&NewBranch>) ->
     Ok(made)
 }
 
-/// `cmd_worktree_add` — 승인 → base → 인자 조합 → task → (bare 가 없으면 등록 주소로 받기) → 슬롯 만들기 → 안내·폴더 → 제외 규칙
+/// `cmd_worktree_add` — 등록 → 승인 → base → 인자 조합 → task → (bare 가 없으면 등록 주소로 받기) → 슬롯 만들기 → 안내·폴더 → 제외 규칙
 /// → task 보유 목록.
 pub(crate) fn worktree_add(ctx: &Ctx, args: &WorktreeAddArgs) -> Result<Exit, PmError> {
     let repo = args.repo.as_str();
+    if let Some(stopped) = unregistered(ctx, repo)? {
+        return Ok(stopped);
+    }
     if !require_add_ack(ctx, repo, args.user_ack.as_deref()) {
         return Ok(Exit::Rejected);
     }
@@ -448,6 +440,9 @@ pub(crate) fn release(ctx: &Ctx, slot: &str, task: Option<&str>, force: bool) ->
 
 /// `cmd_alloc` — task 검사 → idle 최소 번호 슬롯 대여 → 안내·폴더 → task 보유 목록.
 pub(crate) fn alloc(ctx: &Ctx, repo: &str, task: &str, folders_arg: Option<&str>, branch: Option<&NewBranch>) -> Result<Exit, PmError> {
+    if let Some(stopped) = unregistered(ctx, repo)? {
+        return Ok(stopped);
+    }
     if let Some(stopped) = validate_prebound_task(ctx, task)? {
         return Ok(stopped);
     }
@@ -608,8 +603,7 @@ mod tests {
             out.ends_with(&format!(
                 "✓ worktree 슬롯 생성: work/code_1 (repo=code) → {path}\n  코드 작업은 이 슬롯 cwd 에서 — 보드/wiki 는 multi-PM 공유 \
                  `.project_manager`.\n  이 슬롯은 idle 이다. task 가 빌려 쓴다: `pm config alloc code --task <task>` (task 가 없으면 먼저 `pm config \
-                 task new <task>`).\n  세션 시작은 사용자가 `/pm-bootstrap --task <task>` 로 한다. 세션이 이 안내를 읽고 스스로 실행하지 \
-                 않는다.\n  폴더: (제한 없음)\n✓ 보호 브랜치 pre-push + pre-commit 훅 (재)설치: code.\n"
+                 task new <task>`).\n  일은 하네스에서 새 대화를 열고 `pm bootstrap --task <task>` 를 시켜 시작한다. 이 세션이 대신 부르지 않는다.\n  폴더: (제한 없음)\n✓ 보호 브랜치 pre-push + pre-commit 훅 (재)설치: code.\n"
             )),
             "{out}"
         );
@@ -641,7 +635,7 @@ mod tests {
         assert_eq!(home.lease("work/code_1").unwrap().session, "t1");
         let (code, out, _) = add(&home, &WorktreeAddArgs { readonly: true, ..add_args("code") });
         assert_eq!(code, "0");
-        assert!(out.contains("✓ readonly 공유 슬롯 생성: work/code_2 (repo=code·role=readonly) → ") && out.contains("`/pm-worktree refresh code_2` 로만"), "{out}");
+        assert!(out.contains("✓ readonly 공유 슬롯 생성: work/code_2 (repo=code·role=readonly) → ") && out.contains("`pm worktree refresh work/code_2` 로만"), "{out}");
         assert_eq!(home.lease("work/code_2").unwrap().role, "readonly");
         let (code, out, _) = add(&home, &WorktreeAddArgs { folders: Some(" a ".into()), ..add_args("code") });
         assert_eq!(code, "0", "{out}");

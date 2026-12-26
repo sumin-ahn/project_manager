@@ -279,8 +279,7 @@ fn add_harness_codex_refresh_preserves_different_instance_config() {
 }
 
 /// `test_pm_import.py::add_harness_codex_instance_config_bypasses_broken_backup_root`(바꿔 옮김, 둘) — 그대로 두는 설정 파일은 백업 계획에
-/// 없다. 백업 자리가 파일이면 공유 문서 다시 그리기의 백업 자리 확인이 쓰기 전에 1 로 막는다(R6-05 PM 판단 6, Python 은 다시 그리기를
-/// 건너뛰고 0). 하네스 설정 반영의 조회도 그 뒤라 하지 않는다. 홈과 그 파일 바이트가 그대로다.
+/// 없다. 백업 자리가 파일이면 미리 있던 스킬의 백업 자리 확인이 쓰기 전에 1 로 막는다. 하네스 설정 반영의 조회도 그 뒤라 하지 않는다. 홈과 그 파일 바이트가 그대로다.
 #[test]
 fn add_harness_codex_instance_config_bypasses_broken_backup_root() {
     let lab = Lab::new("ctx-ah-backup");
@@ -288,9 +287,8 @@ fn add_harness_codex_instance_config_bypasses_broken_backup_root() {
         let home = lab.installed(&format!("host-{}", relpath.replace(['/', '.'], "-")), "claude", &[]);
         let local = "# adopter-owned local policy\n";
         write(&home, relpath, local);
-        // 백업해야 바꿀 수 있는 공유 문서.
-        let raw = ".project_manager/wiki/raw/README.md";
-        write(&home, raw, &format!("{}\n채택자가 쓴 줄\n", read(&home, raw)));
+        // 백업해야 바꿀 수 있는, 미리 있던 스킬.
+        write(&home, ".agents/skills/pm-qa/SKILL.md", "채택자가 쓴 줄\n");
         write(&home, ".pm_import_backups", "not a directory");
         let calls = lab.harness_calls().len();
         refused_unchanged(&lab, &home, &["config", "add-harness", "codex"], 1, "오류: dst 조상 경로에 디렉토리가 아닌 파일이 있습니다: ");

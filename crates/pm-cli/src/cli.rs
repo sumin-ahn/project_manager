@@ -597,7 +597,7 @@ fn group(name: &'static str, subcommands: Vec<Command>) -> Command {
 fn r210_subcommands() -> Vec<Command> {
     let new = Command::new("new")
         .about("티켓을 만들어 원격까지 올린다. 빈 절이 있으면 초안으로 둔다.")
-        .after_help("고르는 기준:\n  --tier    여러 모듈에 걸치거나 파서, 권한, 기록의 꼴을 바꾸면 hard. 파일 둘 안에서 끝나고 답이 하나면 pm-direct\n  --design  모듈끼리 주고받는 것(함수, 명령, 파일의 꼴)이 바뀌면 required\n  --prefix  번호를 따로 셀 분야가 있을 때만")
+        .after_help("고르는 기준:\n  --tier    여러 모듈에 걸치거나 파서, 권한, 기록의 꼴을 바꾸면 hard. PM 이 맡기지 않고 바로 고칠 일이면 pm-direct\n  --design  모듈끼리 주고받는 것(함수, 명령, 파일의 꼴)이 바뀌면 required\n  --prefix  번호를 따로 셀 분야가 있을 때만")
         .arg(value("title").required(true).help("제목 한 줄"))
         .arg(value("touches").long("touches").help("고칠 파일이나 폴더. 여럿이면 쉼표로 나눈다"))
         .arg(value("depends").long("depends").help("먼저 끝나야 하는 티켓. 여럿이면 쉼표로 나눈다"))

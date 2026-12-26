@@ -96,4 +96,6 @@ fn exceptions_and_choices_name_real_commands() {
         let guide = seen.get(path).unwrap_or_else(|| panic!("없는 명령이다: {path}"));
         assert!(guide.as_deref().is_some_and(|guide| guide.lines().count() >= 2), "고르는 기준이 없다: {path}");
     }
+    let tier = seen["pm board new"].as_deref().unwrap();
+    assert!(tier.contains("PM 이 맡기지 않고 바로 고칠 일이면 pm-direct") && !tier.contains("파일 둘"), "{tier}");
 }

@@ -11,12 +11,10 @@ use std::path::Path;
 
 const CLAUDE_TRUST: &str = "Claude Code permissions.allow 적용 조건 안내";
 const CODEX_TRUST: &str = "2단계 trust 승인";
-const LITE_MARKER: &str = "lite 진입";
-const FULL_CLAUDE_MARKER: &str = "자동 로드되는 진입점";
-const FULL_AGENTS_MARKER: &str = "harness-neutral 공통 코어";
-const BOOTSTRAP_FILES: [&str; 11] = [
+/// 온 판에만 있는 절.
+const FULL_MARKER: &str = "## 폴더\n";
+const BOOTSTRAP_FILES: [&str; 10] = [
     "wiki/status.md",
-    "wiki/status_done.md",
     "wiki/architecture.md",
     "wiki/README.md",
     "wiki/log/current.md",
@@ -81,10 +79,10 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     bootstrap_contract(&home);
     let claude_md = read(&home, "CLAUDE.md");
     assert!(claude_md.contains("Banana Corp") && operational_tokens(&claude_md).is_empty(), "{claude_md}");
-    assert!(claude_md.contains(FULL_CLAUDE_MARKER) && !claude_md.contains(LITE_MARKER));
+    assert!(claude_md.contains(FULL_MARKER));
     assert!(claude_md.contains("TODO"), "자유서술 자리는 TODO 표시");
     assert!(!rel(&home, "CLAUDE.lite.md").exists());
-    for relpath in [".claude/agents/developer.md", ".claude/skills/pm-bootstrap/SKILL.md"] {
+    for relpath in [".claude/agents/developer.md", ".claude/skills/pm-qa/SKILL.md"] {
         assert!(operational_tokens(&read(&home, relpath)).is_empty(), "{relpath}");
     }
     assert_eq!(conf_value(&home, "project.name").as_deref(), Some("Banana Corp"));
@@ -156,7 +154,7 @@ fn new_codex_and_opencode_homes() {
     let codex = lab.at("codex");
     let run = lab.import(&["--new", &shown(&codex), "--harness", "codex", "--name", "Codex Proj"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    for relpath in ["AGENTS.md", ".codex/agents/developer.toml", ".codex/agents/architect.toml", ".codex/rules/default.rules", ".agents/skills/pm-adr/SKILL.md", CONF] {
+    for relpath in ["AGENTS.md", ".codex/agents/developer.toml", ".codex/agents/architect.toml", ".codex/rules/default.rules", ".agents/skills/pm-qa/SKILL.md", CONF] {
         assert!(rel(&codex, relpath).is_file(), "{relpath}");
     }
     assert!(!codex.join("CLAUDE.md").exists());
@@ -225,11 +223,9 @@ fn all_and_combinations() {
     }
     assert!(all.join("CLAUDE.md").is_file() && all.join("AGENTS.md").is_file());
     assert_eq!(receipt_harnesses(&all), HARNESSES);
-    let agents = read(&all, "AGENTS.md");
-    assert!(agents.contains("`/pm-bootstrap`(opencode·agy) / `$pm-bootstrap`(codex)"), "{agents}");
     assert!(read(&all, RECEIPT).contains("\"template\": \"templates/codex/AGENTS.md\""), "공유 AGENTS.md 는 중립 하네스 원본");
-    let role = read(&all, ".project_manager/wiki/pm_role.md");
-    assert!(role.contains("(codex)") && role.contains("(claude·opencode·agy)"), "공유 wiki 병기 표기");
+    // 공유 문서는 함께 깐 하네스에 따라 달라지지 않는다.
+    assert_eq!(read(&all, ROLE), shipped_text(ROLE));
     assert!(rel(&all, ".claude/agents/architect.md").is_file() && rel(&all, ".codex/agents/architect.toml").is_file());
     assert_eq!(run.out.matches(SESSION_REOPEN_NOTICE).count(), 1);
     let manifest = read(&all, MANIFEST);
@@ -251,28 +247,31 @@ fn all_and_combinations() {
     assert_eq!(lab.import(&["--new", &shown(&claude_codex), "--harness", "claude,codex", "--name", "Set Selection"]).code, 0);
     assert_manifest_is_selected_union(&claude_codex, &["claude_code", "codex"]);
     restores_after_one_update(&lab, &claude_codex, &[".claude/.gitignore", ".codex/agents/developer.toml"]);
-    // 공유 wiki 의 진입 표기는 설치한 하네스만 든다.
     let codex_opencode = lab.at("codex-opencode");
     assert_eq!(lab.import(&["--new", &shown(&codex_opencode), "--harness", "codex,opencode", "--name", "Shared Entry"]).code, 0);
-    for (home, labels) in [(&claude_codex, &["claude", "codex"][..]), (&codex_opencode, &["codex", "opencode"]), (&all, &["claude", "codex", "opencode", "agy"])] {
-        let (prefixes, found) = entry_notation(&read(home, ".project_manager/wiki/pm_role.md"));
-        assert_eq!(prefixes, ['$', '/'].into_iter().collect::<std::collections::BTreeSet<_>>(), "{}", shown(home));
-        assert_eq!(found, labels.iter().map(|label| label.to_string()).collect::<std::collections::BTreeSet<_>>(), "{}", shown(home));
+    for home in [&claude_codex, &codex_opencode] {
+        assert_eq!(read(home, ROLE), shipped_text(ROLE), "{}", shown(home));
     }
-    let agents = read(&codex_opencode, "AGENTS.md");
-    assert!(agents.contains("(codex)") && agents.contains("(opencode)"), "{agents}");
+    assert_eq!(read(&codex_opencode, "AGENTS.md").replace("Shared Entry", "all"), read(&all, "AGENTS.md"));
 
     let pair = lab.at("pair");
     let run = lab.import(&["--new", &shown(&pair), "--harness", "opencode,claude,opencode"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(run.out.starts_with(&format!("[pm import] --new {}  harness=claude,opencode  weight=full\n", shown(&pair))), "{}", run.out);
     assert!(pair.join(".claude").is_dir() && pair.join("CLAUDE.md").is_file() && pair.join(".opencode").is_dir() && pair.join("AGENTS.md").is_file());
-    assert!(read(&pair, "CLAUDE.md").contains(FULL_CLAUDE_MARKER) && read(&pair, "AGENTS.md").contains(FULL_AGENTS_MARKER));
+    assert!(read(&pair, "CLAUDE.md").contains(FULL_MARKER) && read(&pair, "AGENTS.md").contains(FULL_MARKER));
     assert!(!pair.join("AGENTS.lite.md").exists() && !pair.join("CLAUDE.lite.md").exists());
     assert_manifest_is_selected_union(&pair, &["claude_code", "opencode"]);
-    for relpath in [".opencode/agents/developer.md", ".opencode/lib/pm-hook.cjs", ".opencode/plugins/pm.js", ".opencode/pm-instructions.md"] {
+    for relpath in [".opencode/agents/developer.md", ".opencode/lib/pm-hook.cjs", ".opencode/plugins/pm.js"] {
         assert!(rel(&pair, relpath).is_file(), "{relpath}");
     }
+}
+
+const ROLE: &str = ".project_manager/wiki/pm_role.md";
+
+/// 실행 파일에 든 뿌리 원본의 글.
+fn shipped_text(rel: &str) -> String {
+    pm_infra::shipped::file(rel).unwrap().text().unwrap()
 }
 
 /// board submodule 의 ignore 는 `.gitmodules` 와 홈 git 설정 둘 다 all 이다.
@@ -314,27 +313,36 @@ fn restores_after_one_update(lab: &Lab, home: &Path, victims: &[&str]) {
     }
 }
 
-/// 공유 wiki 의 진입 표기(`` `/pm-…`(라벨) ``·`` `$pm-…`(라벨) ``)의 앞붙임과 라벨 집합.
-fn entry_notation(text: &str) -> (std::collections::BTreeSet<char>, std::collections::BTreeSet<String>) {
-    let mut prefixes = std::collections::BTreeSet::new();
-    let mut labels = std::collections::BTreeSet::new();
-    for (index, _) in text.match_indices("pm-") {
-        let Some(prefix) = text[..index].chars().last().filter(|c| *c == '/' || *c == '$') else { continue };
-        if !text[..index - prefix.len_utf8()].ends_with('`') {
-            continue;
+/// 새 홈의 스킬은 하네스마다 `pm`, `pm-qa` 둘이고, 없앤 문서는 깔리지 않으며, 공유 문서의 글은 함께 깐 하네스에 따라 달라지지 않는다.
+#[test]
+fn fresh_homes_have_two_skills() {
+    let lab = Lab::new("imp-skills");
+    let names = |home: &Path, dir: &str| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(rel(home, dir)).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    let all = lab.installed("all", "all", &["--name", "Same"]);
+    for (harness, skills) in [("claude", ".claude/skills"), ("codex", ".agents/skills"), ("opencode", ".claude/skills"), ("agy", ".agents/skills")] {
+        let home = lab.installed(harness, harness, &["--name", "Same"]);
+        for home in [&home, &all] {
+            assert_eq!(names(home, skills), ["pm", "pm-qa"], "{harness}");
+            for skill in ["pm", "pm-qa"] {
+                assert_eq!(names(home, &format!("{skills}/{skill}")), ["SKILL.md"], "{harness}");
+            }
+            if harness == "opencode" {
+                assert_eq!(names(home, ".opencode/command"), ["pm-qa.md", "pm.md"]);
+            }
+            for removed in ["wiki/pm_playbook.md", "wiki/pm_playbook.local.md", "wiki/status_done.md", "wiki/pm_state.md"] {
+                assert!(!rel(home, &format!(".project_manager/{removed}")).exists(), "{harness}: {removed}");
+            }
+            assert!(!rel(home, ".opencode/pm-instructions.md").exists());
+            assert_eq!(read(home, ROLE), shipped_text(ROLE), "{harness}");
         }
-        let rest = &text[index..];
-        let Some(close) = rest.find('`') else { continue };
-        let Some(tail) = rest[close + 1..].strip_prefix('(') else { continue };
-        let Some(end) = tail.find(')') else { continue };
-        let grouped = &tail[..end];
-        let names: Vec<&str> = grouped.split('·').collect();
-        if names.iter().all(|name| HARNESSES.contains(name)) && !rest[..close].contains(char::is_whitespace) {
-            prefixes.insert(prefix);
-            labels.extend(names.iter().map(|name| name.to_string()));
+        if harness == "codex" {
+            assert_eq!(read(&all, "AGENTS.md"), read(&home, "AGENTS.md"));
         }
     }
-    (prefixes, labels)
 }
 
 /// `--weight lite`: 진입 문서가 lite 변종(이름은 바뀌어 놓인다), 치환, 계획 줄, 설치 기록의 실제 원본.
@@ -352,7 +360,7 @@ fn lite_weight_places_lite_entries() {
     assert_eq!(run.code, 0, "{}", run.err);
     for doc in ["CLAUDE.md", "AGENTS.md"] {
         let text = read(&home, doc);
-        assert!(text.contains(LITE_MARKER) && !text.contains(FULL_CLAUDE_MARKER) && !text.contains(FULL_AGENTS_MARKER), "{doc}");
+        assert!(text.contains("## 일하는 법\n") && !text.contains(FULL_MARKER), "{doc}");
         assert!(operational_tokens(&text).is_empty() && (doc != "CLAUDE.md" || text.contains("Lite Sub")), "{doc}");
     }
     assert!(!home.join("CLAUDE.lite.md").exists() && !home.join("AGENTS.lite.md").exists());
@@ -820,7 +828,7 @@ fn into_installs_backs_up_and_keeps_user_values() {
     assert_eq!(receipt_harnesses(&home), ["claude", "codex"]);
 }
 
-/// 두 하네스 홈의 `--into`: 기존 독자 표기를 지키는 다시 그리기(백업 뒤), PM 이 깔지 않은 하네스 폴더는 독자로 보지 않음, 기록에서 뺀 하네스는
+/// 두 하네스 홈의 `--into`: 있던 문서는 그대로, PM 이 깔지 않은 하네스 폴더는 기록하지 않음, 기록에서 뺀 하네스는
 /// manifest 절도 빠짐, 이름·모델을 주지 않으면 홈 값 유지, 다른 하네스 절은 남김.
 /// Python `test_into_existing_instance_renders_for_both_reader_harnesses`, `test_into_claude_on_adopter_owned_codex_tree_ships_claude_only_notation`,
 /// `test_into_drops_a_harness_removed_from_the_install_record`, `test_into_without_name_or_model_keeps_the_homes_values`, R6-06 넘김
@@ -830,23 +838,20 @@ fn into_keeps_readers_and_home_values() {
     let lab = Lab::new("imp-readers");
     let codex = lab.installed("codex", "codex", &[]);
     let raw = ".project_manager/wiki/raw/README.md";
-    // 커밋하지 않은 줄이 있어 git 이 되돌릴 수 없는 공유 문서.
-    write(&codex, raw, &format!("{}\n채택자가 쓴 줄\n", read(&codex, raw)));
+    // 커밋하지 않은 줄이 있는 공유 문서.
+    let edited = format!("{}\n채택자가 쓴 줄\n", read(&codex, raw));
+    write(&codex, raw, &edited);
     let run = lab.import(&["--into", &shown(&codex), "--harness", "claude"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(run.out.contains(&format!("  [rerender] {raw}")), "{}", run.out);
-    let role = read(&codex, ".project_manager/wiki/pm_role.md");
-    assert!(role.contains("`$pm-bootstrap") && role.contains("`/pm-bootstrap"));
-    assert!(read(&codex, raw).contains("(claude) / `$") && read(&codex, raw).ends_with("채택자가 쓴 줄\n"), "{}", read(&codex, raw));
-    let today = common::today_utc();
-    assert!(rel(&codex, &format!(".pm_import_backups/{today}/{raw}")).is_file());
+    // 채택자의 문서는 그대로이고, 엔진의 문서는 함께 깐 하네스에 따라 달라지지 않는다.
+    assert_eq!((read(&codex, raw), read(&codex, ROLE)), (edited, shipped_text(ROLE)));
+    assert!(!rel(&codex, ".pm_import_backups").exists());
 
     let adopter = lab.repo("adopter");
     write(&adopter, ".codex/agents/mine.toml", "name = \"mine\"\n");
     let run = lab.import(&["--into", &shown(&adopter), "--harness", "claude"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    let role = read(&adopter, ".project_manager/wiki/pm_role.md");
-    assert!(role.contains("`/pm-bootstrap") && !role.contains("$pm-bootstrap") && !role.contains("(claude)"));
+    assert_eq!(receipt_harnesses(&adopter), ["claude"], "PM 이 깔지 않은 하네스 폴더는 기록하지 않는다");
 
     let all = lab.installed("all", "all", &["--name", "Keep Values", "--opencode-model", MODEL]);
     let conf = read(&all, CONF);
@@ -1041,7 +1046,7 @@ fn fill_auto_failure_marks_todo_and_exits_one() {
     let last = run.err.lines().last().unwrap();
     assert!(last.starts_with("오류: --fill auto 제안을 얻지 못했습니다(하니스 구동 실패 — ") && last.ends_with("). 자유서술 자리는 TODO 로 표시했습니다."), "{last}");
     assert!(!run.out.contains("(fail-soft)") && !run.err.contains("(fail-soft)"));
-    assert!(read(&home, "CLAUDE.md").contains("TODO") && rel(&home, RECEIPT).is_file() && rel(&home, ".project_manager/wiki/pm_playbook.local.md").is_file());
+    assert!(read(&home, "CLAUDE.md").contains("TODO") && rel(&home, RECEIPT).is_file());
     assert!(run.out.contains("✓ import 완료: "));
     assert!(lab.harness_calls().iter().any(|call| call.starts_with("claude ")));
 

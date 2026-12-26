@@ -1,7 +1,7 @@
 //! 출하 하네스 설정의 삭제 거부 규칙과 임시 폴더 지우기 허용·안내(T-1164 불변식 5, DoD 1·3).
 //!
 //! 세 하네스의 출하 `rm` 거부는 그대로이고, Claude Code 출하 설정의 허용은 `pm *` 한 줄이 PM 명령을 덮으며 `rm`·Python
-//! 을 여는 허용 줄이 없다. 출하 원칙 문서 셋은 지우는 명령을 말한다. 저장소의 `templates/` 를 읽는다. 이 첫 시험은 Python 판에 대응 시험이 없다(새 동작).
+//! 을 여는 허용 줄이 없다. 저장소의 `templates/` 를 읽는다. 이 첫 시험은 Python 판에 대응 시험이 없다(새 동작).
 //! 뒤의 OpenCode 출하 설정 시험은 Python 시험을 옮긴 것이다(T-1160 R9-04).
 
 use pm_core::jsonc::{mask_jsonc_comments, strip_jsonc_trailing_commas};
@@ -57,12 +57,6 @@ fn shipped_rm_refusals_stay_and_only_clean_tmp_is_allowed() {
     for (role, _) in OPENCODE_AGENT {
         let config = opencode_runtime_role_config(role).unwrap();
         assert!(config.contains("\"rm *\":\"deny\""), "{role}: {config}");
-    }
-
-    // 출하 원칙 문서 셋이 지우는 명령을 말한다.
-    for target in ["claude_code", "codex", "opencode"] {
-        let role = pm_infra::shipped::file(&format!("templates/{target}/.project_manager/wiki/pm_role.md")).unwrap().text().unwrap();
-        assert!(role.contains("`pm clean-tmp <경로>…`"), "{target}");
     }
 }
 
@@ -300,11 +294,10 @@ fn opencode_deny_mirrors_the_claude_settings_deny() {
     }
 }
 
-/// 출하 설정은 자동 압축을 끄지 않고, 적은 모델 한도마다 출력 상한이 창보다 작으며(계산 안내 주석 포함), opencode 고유 지침
-/// (`pm-instructions.md`)을 instructions 에 싣는다(Python `test_config_does_not_disable_auto_compaction`,
-/// `test_config_model_limits_keep_output_below_context`, `test_opencode_adapter_v2_docs.py::test_opencode_jsonc_registers_pm_instructions`).
+/// 출하 설정은 자동 압축을 끄지 않고, 적은 모델 한도마다 출력 상한이 창보다 작으며(계산 안내 주석 포함) (Python `test_config_does_not_disable_auto_compaction`,
+/// `test_config_model_limits_keep_output_below_context`).
 #[test]
-fn opencode_config_keeps_compaction_limits_and_instructions() {
+fn opencode_config_keeps_compaction_and_limits() {
     let project = opencode_project();
     match project.get("compaction").and_then(|compaction| compaction.get("auto")) {
         None | Some(JValue::Bool(true)) => {}
@@ -327,5 +320,4 @@ fn opencode_config_keeps_compaction_limits_and_instructions() {
     assert!(checked > 0, "출하 모델에 limit 이 없다");
     let raw = read(&["opencode", ".opencode", "opencode.jsonc"]);
     assert!(raw.contains("limit.context − 출력 상한"), "limit 계산 안내 주석이 없다");
-    assert!(strings(project.get("instructions")).iter().any(|item| item == ".opencode/pm-instructions.md"));
 }

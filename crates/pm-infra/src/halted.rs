@@ -1,6 +1,6 @@
 //! 하다 만 재배치와 합침 — 알아보기, 이어 끝내기, 되돌리기, 충돌을 푸는 세션 찾기 (ADR-0117).
 //!
-//! 상태는 git 폴더에만 있어 세션이나 `pm` 이 죽어도 이어진다. 재배치는 멈춘 커밋(`rebase-merge/stopped-sha`)이 있을 때만 잇는다. git 이 강제로 끊긴
+//! 상태는 git 폴더에만 있어 세션이나 `pm` 이 죽어도 이어진다. 재배치는 멈춘 커밋(`REBASES`)이 있을 때만 잇는다. git 이 강제로 끊긴
 //! 재배치를 이으면 옮기던 커밋이 말없이 빠질 수 있어 되돌리기만 한다. `REBASE_HEAD` 는 재배치가 끝난 뒤에도 남으므로 보지 않는다.
 
 use crate::ctx::Ctx;
@@ -31,7 +31,12 @@ const POINTER_MODE: &str = "160000";
 /// 줄 머리에 남은 git 의 충돌 표시. 가운데의 `=======` 는 문서의 제목 밑줄로도 쓰여 보지 않는다.
 const CONFLICT_MARKS: [&[u8]; 2] = [b"<<<<<<< ", b">>>>>>> "];
 
-/// 이어 끝낼 수 있는 하다 만 상태. 재배치(`rebase-merge/`)와 합침(`MERGE_HEAD`)뿐이다.
+/// 하다 만 재배치의 폴더와 그 안의 멈춘 커밋. git 2.25 의 기본과 `rebase.backend=apply` 는 뒤의 것이다. `git am` 도 그 폴더를 쓰지만 `HEAD_NAME` 이 없다.
+pub(crate) const REBASES: [(&str, &str); 2] = [("rebase-merge", "stopped-sha"), ("rebase-apply", "original-commit")];
+/// 재배치가 끝나면 돌아갈 브랜치 ref.
+pub(crate) const HEAD_NAME: &str = "head-name";
+
+/// 이어 끝낼 수 있는 하다 만 상태. 재배치(`REBASES`)와 합침(`MERGE_HEAD`)뿐이다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Halted {
     pub merge: bool,
@@ -76,14 +81,20 @@ pub fn halted(git: &SlotGit) -> Result<Option<Halted>, PmError> {
         let out = git_ok(git.runner, &git.cwd, &["diff", "--name-only", "--diff-filter=U", "-z"])?;
         Ok(out.split('\0').filter(|path| !path.is_empty()).map(str::to_string).collect())
     };
-    if exists(&git_file(git, "rebase-merge")?).map_err(EngineError::from)? {
-        let head = line_of(git, "rebase-merge/head-name")?;
+    for (folder, stopped) in REBASES {
+        let head = line_of(git, &format!("{folder}/{HEAD_NAME}"))?;
+        // 강제로 끊긴 재배치는 `rebase-merge` 만 남기기도 한다.
+        if head.is_none() && !(folder == REBASES[0].0 && exists(&git_file(git, folder)?).map_err(EngineError::from)?) {
+            continue;
+        }
+        // git 2.25 는 멈춘 커밋을 줄여 적는다.
+        let commit = line_of(git, &format!("{folder}/{stopped}"))?.map(|sha| git_ok(git.runner, &git.cwd, &["rev-parse", "--verify", &format!("{sha}^{{commit}}")])).transpose()?;
         return Ok(Some(Halted {
             merge: false,
             branch: head.and_then(|name| name.strip_prefix("refs/heads/").map(str::to_string)),
-            commit: line_of(git, "rebase-merge/stopped-sha")?,
-            onto: line_of(git, "rebase-merge/onto")?,
-            from: line_of(git, "rebase-merge/orig-head")?,
+            commit: commit.map(|sha| sha.trim().to_string()),
+            onto: line_of(git, &format!("{folder}/onto"))?,
+            from: line_of(git, &format!("{folder}/orig-head"))?,
             unmerged: unmerged()?,
         }));
     }

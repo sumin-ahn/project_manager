@@ -4,8 +4,8 @@
 //! 템플릿 README 셋(출하하지 않는 설명서)이다. `CHANGELOG.md`(기록)는 뺀다. Python→`pm` 대응은 `pm_core::bridge_rules`(대응표 한 곳)만 읽는다.
 //! 시험은 Python 해석기를 실행하지 않는다.
 //!
-//! 구성: 1 Python 표기 0, 2 문서의 `pm` 명령이 명령 나무에 있음, 3 스킬 참조, 4·6 문구 표(`WORDING`, 넘겨받은 Python 문구 시험을 한 곳으로),
-//! 5 구조 시험(카드 머리말·하네스 설정·스킬 카드·git 경로 규칙·귀속 줄의 `--task`·위키 뼈대 등). 실행 줄은 `pm <명령>` 꼴이다.
+//! 구성: 1 Python 표기 0, 2 문서의 `pm` 명령이 명령 나무에 있음, 3 스킬은 둘·손 git·시험 방법의 자리, 4·6 문구 표(`WORDING`, 넘겨받은 Python 문구 시험을 한 곳으로),
+//! 5 구조 시험(카드 머리말·하네스 설정·위키 뼈대 등). 실행 줄은 `pm <명령>` 꼴이다.
 
 use pm_core::bridge_rules::rewrite_line;
 use std::collections::BTreeSet;
@@ -342,36 +342,35 @@ fn documented_pm_commands_exist() {
     assert!(problems.is_empty(), "{} 곳:\n{}", problems.len(), problems.join("\n"));
 }
 
+/// 1.x 이전 코드(`bridge*`) 밖의 제품 소스 — (저장소 상대 경로, 글). `src` 바로 아래에서는 `lib.rs` 가 이름을 적은 파일만 빌드에 든다.
+fn product_sources() -> Vec<(String, String)> {
+    let root = repo_root();
+    let built = |path: &Path| {
+        let library = path.with_file_name("lib.rs");
+        !library.is_file() || std::fs::read_to_string(library).unwrap().contains(&format!("mod {};", path.file_stem().unwrap().to_string_lossy()))
+    };
+    let mut folders: Vec<PathBuf> = ["pm-core", "pm-infra", "pm-cli", "pm-pycompat"].iter().map(|name| root.join("crates").join(name).join("src")).collect();
+    let mut sources = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") && !path.file_name().unwrap().to_string_lossy().starts_with("bridge") && (path.ends_with("lib.rs") || path.ends_with("main.rs") || built(&path)) {
+                sources.push((path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"), std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    assert!(sources.len() > 100, "제품 소스를 찾지 못했다: {}", sources.len());
+    sources
+}
+
 /// 옛 상태 파일의 이름은 1.x 이전 코드(`bridge*`) 밖의 제품 코드와 `engine.manifest` 에 없다.
 #[test]
 fn the_old_state_file_is_only_known_to_the_1x_bridge() {
     const NAME: &str = "pm_state";
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut found = Vec::new();
-    let mut folders: Vec<PathBuf> = ["pm-core", "pm-infra", "pm-cli", "pm-pycompat"].iter().map(|name| root.join("crates").join(name).join("src")).collect();
-    let mut seen = 0;
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).unwrap() {
-            let path = entry.unwrap().path();
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if path.is_dir() {
-                folders.push(path);
-            } else if !name.starts_with("bridge") {
-                seen += 1;
-                if String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains(NAME) {
-                    found.push(path);
-                }
-            }
-        }
-    }
-    assert!(seen > 100, "제품 코드를 찾지 못했다: {seen}");
-    let manifest = ".project_manager/engine.manifest";
-    let targets = ["claude_code", "codex", "opencode", "agy"].map(|target| root.join("templates").join(target).join(manifest));
-    for path in std::iter::once(root.join(manifest)).chain(targets) {
-        if std::fs::read_to_string(&path).unwrap().contains(NAME) {
-            found.push(path);
-        }
-    }
+    let mut found: Vec<String> = product_sources().into_iter().filter(|(_, text)| text.contains(NAME)).map(|(path, _)| path).collect();
+    found.extend(docs().iter().filter(|doc| doc.key.ends_with("engine.manifest") && doc.text.contains(NAME)).map(|doc| doc.key.clone()));
     assert!(found.is_empty(), "{found:?}");
 }
 
@@ -388,7 +387,7 @@ fn command_check_names_missing_subcommands_and_options() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// 3. 스킬 참조 `/pm-…`, `$pm-…`
+// 3. 스킬은 둘, 손 git 과 시험 방법의 자리
 
 /// 글 안의 `<머리말><이름>` 참조(머리말은 `/` 나 `$`). 앞 글자가 경로 글자면 경로라서 뺀다.
 fn skill_refs(text: &str, sigil: char) -> BTreeSet<String> {
@@ -412,50 +411,66 @@ fn skill_refs(text: &str, sigil: char) -> BTreeSet<String> {
     found
 }
 
-fn skill_names(prefixes: &[&str]) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    for doc in docs() {
-        for prefix in prefixes {
-            if let Some(rest) = doc.key.strip_prefix(prefix) {
-                if let Some(name) = rest.strip_suffix("/SKILL.md").or_else(|| rest.strip_suffix(".md").filter(|name| !name.contains('/'))) {
-                    if !name.contains('/') {
-                        names.insert(name.to_string());
-                    }
-                }
-            }
-        }
+/// 스킬과 명령은 입구 `pm` 과 `pm-qa` 둘이고, 출하 글, 공개 글, 제품 소스가 다른 스킬을 부르라고 하지 않는다.
+#[test]
+fn only_the_entry_and_qa_skills_are_shipped_or_named() {
+    const TREES: [(&str, &str); 6] = [
+        (".claude/skills/", "/SKILL.md"),
+        ("templates/claude_code/.claude/skills/", "/SKILL.md"),
+        ("templates/opencode/.claude/skills/", "/SKILL.md"),
+        ("templates/codex/.agents/skills/", "/SKILL.md"),
+        ("templates/agy/.agents/skills/", "/SKILL.md"),
+        ("templates/opencode/.opencode/command/", ".md"),
+    ];
+    for (tree, tail) in TREES {
+        let files: Vec<&str> = pm_infra::shipped::files().filter_map(|file| file.key.strip_prefix(tree)).collect();
+        assert_eq!(files, [format!("pm-qa{tail}"), format!("pm{tail}")], "{tree}");
     }
-    names
+    let named = |text: &str| skill_refs(text, '/').into_iter().chain(skill_refs(text, '$')).filter(|name| name != "pm-qa").collect::<Vec<_>>();
+    assert_eq!(named("`/pm-bootstrap` 과 $spike-new 를 부른다"), ["pm-bootstrap", "spike-new"]);
+    assert_eq!(named("`/pm bootstrap --task main`, work/pm-x, pm-desktop, /pm-qa"), Vec::<String>::new());
+    let mut problems: Vec<String> = docs().iter().flat_map(|doc| named(&doc.text).into_iter().map(|name| format!("{}: {name}", doc.key))).collect();
+    problems.extend(named(doc("CLAUDE.md")).into_iter().map(|name| format!("CLAUDE.md: {name}")));
+    for (path, text) in product_sources() {
+        problems.extend(named(&text).into_iter().map(|name| format!("{path}: {name}")));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-#[test]
-fn documented_skill_references_exist() {
-    let claude = skill_names(&[".claude/skills/"]);
-    let opencode = {
-        let mut names = skill_names(&["templates/opencode/.claude/skills/", "templates/opencode/.opencode/command/"]);
-        names.extend(claude.iter().cloned());
-        names
-    };
-    let codex = skill_names(&["templates/codex/.agents/skills/"]);
-    assert!(claude.len() >= 16 && codex.len() >= 16, "{claude:?} {codex:?}");
-    let mut problems = Vec::new();
-    let mut checked = 0;
-    for doc in docs().iter().filter(|doc| doc.key.ends_with(".md") || doc.key.ends_with(".toml")) {
-        let (sigil, valid) = if doc.key.starts_with("templates/codex/") {
-            ('$', &codex)
-        } else if doc.key.starts_with("templates/opencode/") {
-            ('/', &opencode)
-        } else {
-            ('/', &claude)
-        };
-        for name in skill_refs(&doc.text, sigil) {
-            checked += 1;
-            if !valid.contains(&name) {
-                problems.push(format!("{}: {sigil}{name}", doc.key));
-            }
+/// 글의 코드 조각 가운데 이 세션이 칠 수 없는 git.
+fn writing_git(text: &str) -> Vec<String> {
+    let writes = |segment: &str| {
+        let mut words = segment.split_whitespace().peekable();
+        if words.next() != Some("git") {
+            return false;
         }
-    }
-    assert!(checked > 50, "스킬 참조를 거의 못 읽었다: {checked}");
+        while words.next_if_eq(&"-C").is_some() {
+            words.next();
+        }
+        let Some(verb) = words.next() else { return false };
+        pm_core::git_policy::hand_git(verb, &words.map(str::to_string).collect::<Vec<_>>()).is_some()
+    };
+    execution_segments(text).into_iter().filter(|(_, segment)| writes(segment)).map(|(line, segment)| format!("{line}: {segment}")).collect()
+}
+
+/// 출하 글과 공개 글은 손으로 칠 git 쓰기 명령을 싣지 않는다. 쓰기는 `pm` 명령이 한다.
+#[test]
+fn no_document_tells_to_type_a_writing_git() {
+    assert_eq!(writing_git("`git commit -m x` 뒤에 `git -C a push`\n```bash\ngit add -A\n```\n").len(), 3);
+    assert_eq!(writing_git("`git status` 와 `git log -3`, git commit 이라는 말\n"), Vec::<String>::new());
+    let problems: Vec<String> = docs().iter().filter(|doc| doc.key.ends_with(".md")).flat_map(|doc| writing_git(&doc.text).into_iter().map(|found| format!("{}:{found}", doc.key))).collect();
+    assert!(problems.is_empty(), "{} 곳:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// 시험하는 법은 `testing.md` 에만 적는다.
+#[test]
+fn test_methods_live_only_in_the_testing_document() {
+    let methods = |text: &str| ["PM_QA_", "qa.live.cmd", "regression run", "live-test record", "pytest"].into_iter().filter(|word| text.contains(word)).collect::<Vec<_>>();
+    assert_eq!(methods("`pm config apply --set \"qa.live.cmd=<명령>\"`"), ["qa.live.cmd"]);
+    let laid = docs().iter().filter(|doc| pm_infra::shipped::file(&doc.key).is_some());
+    let (testing, others): (Vec<&Doc>, Vec<&Doc>) = laid.partition(|doc| doc.key.ends_with("/wiki/testing.md"));
+    assert!(testing.len() == 5 && testing.iter().all(|doc| methods(&doc.text).contains(&"PM_QA_")), "{}", testing.len());
+    let problems: Vec<String> = others.iter().flat_map(|doc| methods(&doc.text).into_iter().map(|word| format!("{}: {word}", doc.key))).collect();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
@@ -605,6 +620,17 @@ fn codex_agent_cards_keep_the_toml_contract() {
     }
 }
 
+/// 보호 영역을 적는 자리는 저장소의 `ask` 칸 하나다. 채택자의 문서 양식에는 자리가 없고, PM 의 기준이 그 칸을 가리킨다.
+#[test]
+fn protected_files_have_one_place() {
+    for template in ["agy", "claude_code", "codex", "opencode"] {
+        let text = doc(&format!("templates/{template}/.project_manager/wiki/pm_role.local.md"));
+        assert!(!text.contains("보호 영역") && !text.contains("PROTECTED_PATHS"), "{template}");
+        assert!(text.contains("{{USER_GATE_ITEMS}}"), "{template}");
+    }
+    assert!(doc(".project_manager/wiki/pm_role.md").lines().any(|line| line.contains("보호 영역") && line.contains("`pm config verify <저장소>`")));
+}
+
 /// 렌더 범위의 어댑터 폴더(에이전트·스킬)는 각각 파일이 있고 자유 서술 렌더 토큰이 없다.
 #[test]
 fn render_scoped_adapters_carry_no_free_form_tokens() {
@@ -616,7 +642,7 @@ fn render_scoped_adapters_carry_no_free_form_tokens() {
         let files: Vec<&Doc> = docs().iter().filter(|doc| doc.key.starts_with(dir)).collect();
         assert!(!files.is_empty(), "{dir}: 렌더 범위 폴더에 파일이 없다");
         for file in files {
-            for token in ["{{PROJECT_CONSTRAINTS}}", "{{PROTECTED_PATHS}}", "{{USER_GATE_ITEMS}}"] {
+            for token in pm_core::install_rules::FREE_FORM_TOKENS {
                 assert!(!file.text.contains(token), "{}: 자유 서술 토큰 {token}", file.key);
             }
         }
@@ -672,256 +698,6 @@ fn collect_absolute_paths(value: &JValue, found: &mut Vec<String>) {
     }
 }
 
-/// 스킬 카드: 청중 라벨, 상세 문서 링크 하나, 상세 문서 내용, 환경 안내 링크, 닫힌 코드 블록.
-#[test]
-fn skill_cards_keep_audience_detail_links_and_closed_fences() {
-    const VALID: [&str; 2] = ["user-entrypoint", "pm-internal"];
-    const LINK: &str = "[references/operational-details.md](references/operational-details.md)";
-    let mut cards = 0;
-    for tree in [".claude/skills/", "templates/claude_code/.claude/skills/", "templates/opencode/.claude/skills/", "templates/codex/.agents/skills/"] {
-        let tree_cards: Vec<&Doc> = docs_with(tree, "/SKILL.md").into_iter().filter(|doc| doc.key[tree.len()..].matches('/').count() == 1).collect();
-        for card in tree_cards {
-            cards += 1;
-            let name = card.key[tree.len()..].trim_end_matches("/SKILL.md");
-            let audience = yaml_front_matter(&card.key, &card.text).get("audience").and_then(YamlValue::as_str).map(str::to_string);
-            assert!(audience.as_deref().is_some_and(|value| VALID.contains(&value)), "{}: audience 라벨 {audience:?}", card.key);
-            if ["pm-env", "pm-bootstrap", "pm-handoff"].contains(&name) {
-                assert_eq!(audience.as_deref(), Some("user-entrypoint"), "{}: 진입점은 user-entrypoint 다", card.key);
-            }
-            assert_eq!(card.text.lines().filter(|line| line.trim_start().starts_with("```")).count() % 2, 0, "{}: 닫히지 않은 코드 블록", card.key);
-            let detail_key = format!("{tree}{name}/references/operational-details.md");
-            let Some(detail) = docs().iter().find(|doc| doc.key == detail_key) else {
-                assert!(!card.text.contains(LINK), "{}: 없는 상세 문서를 링크한다", card.key);
-                continue;
-            };
-            assert_eq!(card.text.matches(LINK).count(), 1, "{}: 상세 문서 링크가 정확히 하나여야 한다", card.key);
-            assert!(detail.text.contains("상시 카드에서 분리한 원문"), "{detail_key}");
-            assert!(detail.text.lines().any(|line| line.starts_with("## ") || line.starts_with("### ")), "{detail_key}: 제목이 없다");
-            assert!(detail.text.len() >= 500, "{detail_key}: 껍데기 상세 문서");
-            for text in [&card.text, &detail.text] {
-                assert!(!text.contains("**Windows 노트:**") && !text.contains("**Windows 진입**:"), "{}: 환경별 안내가 카드에 남았다", card.key);
-            }
-            assert_eq!(card.text.matches("../references/environment-windows.md").count(), 1, "{}", card.key);
-            assert_eq!(card.text.matches("../references/environment-posix.md").count(), 1, "{}", card.key);
-        }
-    }
-    assert!(cards >= 56, "스킬 카드 수가 줄었다: {cards}");
-    // OpenCode 평면 명령은 모델용 스킬의 상세 문서와 같은 글을 쓴다.
-    let commands = docs_with("templates/opencode/.opencode/command/", ".md");
-    assert_eq!(commands.len(), 16);
-    for command in commands {
-        let name = command.key.rsplit('/').next().unwrap().trim_end_matches(".md");
-        let link = format!("[references/operational-details.md](../../.claude/skills/{name}/references/operational-details.md)");
-        let detail_key = format!("templates/opencode/.claude/skills/{name}/references/operational-details.md");
-        if docs().iter().any(|doc| doc.key == detail_key) {
-            assert_eq!(command.text.matches("[references/operational-details.md](").count(), 1, "{name}: 상세 문서 링크 수");
-            assert!(command.text.contains(&link), "{name}: 상세 문서 링크 대상");
-        } else {
-            assert!(!command.text.contains("operational-details.md"), "{name}: 없는 상세 문서를 링크한다");
-        }
-    }
-}
-
-// --- git 지시문의 경로 규칙 -----------------------------------------------------------------------------------------------------
-
-/// 머리말을 줄 수를 지킨 채 비우고, 줄 끝 `\` 이음을 한 줄로 합친다.
-fn without_front_matter_joined(text: &str) -> String {
-    let body = match text.strip_prefix("---\n").and_then(|rest| rest.find("\n---\n").map(|at| (rest, at))) {
-        Some((rest, at)) => format!("{}{}", "\n".repeat(rest[..at].matches('\n').count() + 3), &rest[at + 5..]),
-        None => text.to_string(),
-    };
-    let mut joined = String::new();
-    let mut lines = body.split('\n').peekable();
-    while let Some(line) = lines.next() {
-        match line.trim_end().strip_suffix('\\') {
-            Some(head) if lines.peek().is_some() => {
-                joined.push_str(head);
-                joined.push(' ');
-                if let Some(next) = lines.next() {
-                    joined.push_str(next.trim_start());
-                    joined.push('\n');
-                }
-            }
-            _ => {
-                joined.push_str(line);
-                joined.push('\n');
-            }
-        }
-    }
-    joined
-}
-
-/// `git <verb>` 로 시작하는 지시 조각: (줄 번호, 백틱·줄 끝까지의 글).
-fn git_invocations(text: &str, verbs: &[&str]) -> Vec<(usize, String)> {
-    let mut found = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        let mut rest = line;
-        while let Some(at) = rest.find("git ") {
-            let after = &rest[at + 4..];
-            if let Some(verb) = verbs.iter().find(|verb| after.starts_with(*verb) && after[verb.len()..].chars().next().is_none_or(|c| c.is_whitespace() || c == '`')) {
-                let command: String = rest[at..].chars().take_while(|c| *c != '`').collect();
-                found.push((index + 1, command));
-                let _ = verb;
-            }
-            rest = after;
-        }
-    }
-    found
-}
-
-fn has_pathspec_separator(command: &str) -> bool {
-    command.split_whitespace().any(|word| word == "--")
-}
-
-fn git_path_offenders(key: &str, text: &str) -> Vec<String> {
-    let joined = without_front_matter_joined(text);
-    let mut out = Vec::new();
-    for (line, command) in git_invocations(&joined, &["commit"]) {
-        let after = command["git commit".len()..].trim_start();
-        if after.starts_with('-') && !command.contains("--no-verify") && !has_pathspec_separator(&command) {
-            out.push(format!("{key}:{line}: 경로 없는 git commit: {}", command.trim()));
-        }
-        if command.contains('{') && command.contains(',') && command.contains('}') {
-            out.push(format!("{key}:{line}: brace expansion: {}", command.trim()));
-        }
-    }
-    for (line, command) in git_invocations(&joined, &["add", "stage"]) {
-        let command = command.trim().trim_end_matches([',', ')']).to_string();
-        let words: Vec<&str> = command.split_whitespace().skip(2).collect();
-        let (flags, targets): (Vec<&str>, Vec<&str>) = match words.iter().position(|word| *word == "--") {
-            Some(at) => (words[..at].to_vec(), words[at + 1..].to_vec()),
-            None => (words.clone(), words.clone()),
-        };
-        let everything = |word: &&str| matches!(*word, "." | "./" | "*" | ":/" | ":/*");
-        let separated = words.contains(&"--");
-        let blanket = if separated {
-            targets.is_empty() || targets.iter().any(everything)
-        } else {
-            !words.is_empty() && (flags.iter().any(|word| matches!(*word, "-A" | "--all" | "-u" | "--update")) || targets.iter().any(everything))
-        };
-        if blanket {
-            out.push(format!("{key}:{line}: 전부 stage 하는 git add: {command}"));
-        }
-        if command.contains('{') && command.contains(',') && command.contains('}') {
-            out.push(format!("{key}:{line}: brace expansion: {command}"));
-        }
-    }
-    // 명령 꼴이 아닌 `git commit` 언급은 그 언급 주변에서 경로 규칙을 말해야 한다.
-    const WINDOW: usize = 60;
-    const SCOPE_WORDS: [&str; 5] = ["pathspec", "경로를 명시", "경로 명시", "선언한 경로", "선언된 경로"];
-    let flat: Vec<char> = joined.chars().collect();
-    let needle: Vec<char> = "git commit".chars().collect();
-    let mut at = 0;
-    while at + needle.len() <= flat.len() {
-        if flat[at..at + needle.len()] == needle[..] {
-            let after: String = flat[at + needle.len()..].iter().take(3).collect();
-            let invoked = after.trim_start().starts_with('-') && after.starts_with(char::is_whitespace);
-            let before: String = flat[at.saturating_sub(WINDOW)..at].iter().collect();
-            let window: String = before.clone() + &flat[at + needle.len()..(at + needle.len() + WINDOW).min(flat.len())].iter().collect::<String>();
-            let prohibition = before.trim_end_matches('`').trim_end().ends_with("bare");
-            if !invoked && !prohibition && !SCOPE_WORDS.iter().any(|word| window.contains(word)) && !window.contains("--no-verify") {
-                let line = flat[..at].iter().filter(|c| **c == '\n').count() + 1;
-                out.push(format!("{key}:{line}: 경로 규칙 없는 git commit 언급"));
-            }
-            at += needle.len();
-        } else {
-            at += 1;
-        }
-    }
-    out
-}
-
-/// PM 이 읽고 따라 치는 문서(스킬 전 `.md`, 카드, 방법론, 진입 문서)의 git 커밋·stage 지시는 경로 범위를 말한다.
-#[test]
-fn documented_git_commands_declare_a_pathspec() {
-    const SKIP_PREFIXES: [&str; 3] = ["crates/", "tools/", "tests/"];
-    let surfaces: Vec<&Doc> = docs()
-        .iter()
-        .filter(|doc| doc.key.ends_with(".md") && !SKIP_PREFIXES.iter().any(|prefix| doc.key.starts_with(prefix)))
-        .filter(|doc| {
-            let key = doc.key.as_str();
-            key.contains("/skills/") || key.contains("/agents/") || key.ends_with("pm_role.md") || key.ends_with("pm_playbook.md")
-                || key.ends_with("CLAUDE.md") || key.ends_with("CLAUDE.lite.md") || key.ends_with("AGENTS.md") || key.ends_with("AGENTS.lite.md")
-        })
-        .collect();
-    assert!(surfaces.len() >= 60, "검사 범위가 너무 좁다: {}", surfaces.len());
-    let offenders: Vec<String> = surfaces.iter().flat_map(|doc| git_path_offenders(&doc.key, &doc.text)).collect();
-    assert!(offenders.is_empty(), "{} 곳:\n{}", offenders.len(), offenders.join("\n"));
-}
-
-/// 경로 규칙 판정이 잡아야 할 꼴을 잡는지 보이는 자리(경로 없는 커밋, 전부 stage, brace expansion, 맞는 꼴).
-#[test]
-fn git_path_check_names_bare_commit_blanket_add_and_brace_expansion() {
-    assert_eq!(git_path_offenders("t.md", "```bash\ngit commit -m x\n```\n").len(), 1);
-    assert!(git_path_offenders("t.md", "```bash\ngit commit -m x -- a.rs\n```\n").is_empty());
-    assert_eq!(git_path_offenders("t.md", "```bash\ngit add -A\n```\n").len(), 1);
-    assert_eq!(git_path_offenders("t.md", "```bash\ngit add -A -- .\n```\n").len(), 1);
-    assert_eq!(git_path_offenders("t.md", "```bash\ngit add -u\n```\n").len(), 1);
-    assert!(git_path_offenders("t.md", "```bash\ngit add -- a.rs b.rs\n```\n").is_empty());
-    assert_eq!(git_path_offenders("t.md", "```bash\ngit add -- {a,b}.rs\n```\n").len(), 1);
-    assert_eq!(git_path_offenders("t.md", "그 뒤에 git commit 한다.\n").len(), 1);
-    assert!(git_path_offenders("t.md", "git commit 은 선언한 경로 pathspec 만 싣는다.\n").is_empty());
-}
-
-// --- 귀속 호출 줄의 --task ---------------------------------------------------------------------------------------------------
-
-/// 귀속 쓰기(`pm board new|claim|cluster new`, `pm finish --cluster|T-…`)를 부르는 줄은 `--task` 를 갖고, 슬롯 세션 정체성 서술은 없다.
-#[test]
-fn board_attribution_lines_carry_task_and_describe_no_slot_identity() {
-    const SLOT_PHRASES: [&str; 6] = ["슬롯 세션", "세션명 canonical", "슬롯 태그", "슬롯별 prefix", "per-slot `pm_state", "claim 플래그 없음"];
-    let mut calls = 0;
-    let mut offenders = Vec::new();
-    for doc in docs().iter().filter(|doc| doc.key.ends_with(".md") && !doc.key.starts_with("crates/")) {
-        let text = without_front_matter_joined(&doc.text);
-        for line in text.lines() {
-            let words: Vec<&str> = line.split_whitespace().collect();
-            let attribution = words.windows(3).any(|w| w[0] == "pm" && w[1] == "board" && matches!(w[2], "claim" | "new") && words.len() > 3)
-                || words.windows(4).any(|w| w[0] == "pm" && w[1] == "board" && w[2] == "cluster" && w[3] == "new")
-                || (words.windows(3).any(|w| w[0] == "pm" && w[1] == "finish" && (w[2] == "--cluster" || w[2].starts_with("T-"))) && !line.contains("--reconcile-integrated"));
-            let inline_prose = line.contains("`pm board new`") || line.contains("`pm board claim`");
-            if attribution && !inline_prose {
-                calls += 1;
-                if !line.contains("--task") {
-                    offenders.push(format!("{}: --task 없는 귀속 호출: {}", doc.key, line.trim()));
-                }
-            }
-            for phrase in SLOT_PHRASES {
-                if line.contains(phrase) {
-                    offenders.push(format!("{}: 슬롯 세션 정체성 서술 '{phrase}': {}", doc.key, line.trim()));
-                }
-            }
-        }
-    }
-    assert!(calls > 20, "귀속 호출 줄을 거의 못 찾았다: {calls}");
-    assert!(offenders.is_empty(), "{} 곳:\n{}", offenders.len(), offenders.join("\n"));
-}
-
-// --- 긴 엔진 명령의 Bash timeout ---------------------------------------------------------------------------------------------
-
-/// Claude 가 읽는 위임 카드는 Bash 호출층 timeout 을 `settings.json` 의 상한값으로 명시하게 하고 CLI `--timeout` 과 구분한다. pm-env 카드는 두 노브를 출하값으로 광고한다.
-#[test]
-fn cross_delegate_and_env_cards_state_the_bash_timeouts() {
-    let settings = json_loads(doc("templates/claude_code/.claude/settings.json")).unwrap();
-    let env = settings.get("env").expect("settings.json 의 env");
-    let default_ms = json_string(env, "BASH_DEFAULT_TIMEOUT_MS").to_string();
-    let max_ms = json_string(env, "BASH_MAX_TIMEOUT_MS").to_string();
-    assert!(default_ms.parse::<u64>().unwrap() < max_ms.parse::<u64>().unwrap());
-    assert!(settings.get("env").and_then(|env| env.get("DISABLE_AUTO_COMPACT")).is_none(), "자동 압축 토글은 최상위 `autoCompactEnabled` 하나다");
-    let contract = format!("`timeout: {max_ms}`(ms)을 반드시");
-    for key in [".claude/skills/pm-dev-delegate/SKILL.md", "templates/claude_code/.claude/skills/pm-dev-delegate/SKILL.md", "templates/opencode/.claude/skills/pm-dev-delegate/SKILL.md"] {
-        let text = doc(key);
-        assert!(text.contains(&contract), "{key}: cross 위임 실행의 Bash timeout 명시가 없다");
-        assert!(text.contains("CLI `--timeout`"), "{key}: Bash 호출층 timeout 과 위임 turn timeout 의 구분이 없다");
-    }
-    for tree in [".claude/skills/", "templates/claude_code/.claude/skills/", "templates/codex/.agents/skills/", "templates/opencode/.claude/skills/"] {
-        let mut text = doc(&format!("{tree}pm-env/SKILL.md")).to_string();
-        text.push_str(doc(&format!("{tree}pm-env/references/operational-details.md")));
-        assert!(text.contains(&format!("`BASH_DEFAULT_TIMEOUT_MS`(ms·출하 기본 {default_ms}=30분)")), "{tree}pm-env");
-        assert!(text.contains(&format!("`BASH_MAX_TIMEOUT_MS`(ms·출하 기본 {max_ms}=8시간 8분 20초)")), "{tree}pm-env");
-        assert!(text.contains(&format!("`timeout: {max_ms}`")) && !text.contains("OPENCODE_EXPERIMENTAL"), "{tree}pm-env");
-    }
-}
-
 // --- 출하 타깃 열거와 위키 뼈대 ------------------------------------------------------------------------------------------------------
 
 /// 채택 가이드와 루트 문서는 존재하는 모든 출하 타깃의 하네스를 말한다.
@@ -972,8 +748,6 @@ fn agents_md_fits_the_agy_rule_file_limit() {
 /// 출하 위키: domain 뼈대 둘이 있고 `_template.md` 는 머리말로 시작하며, 상대 링크는 그 트리에서 풀린다.
 #[test]
 fn shipped_wiki_has_domain_skeleton_and_resolvable_links() {
-    // 없앤 파일. 안내 글(`wiki/README.md`)의 줄은 스킬을 없앨 때 함께 지운다.
-    const REMOVED_TARGETS: [&str; 1] = ["pm_state.md"];
     for name in ["claude_code", "codex", "opencode", "agy"] {
         let wiki = format!("templates/{name}/.project_manager/wiki/");
         for file in ["README.md", "_template.md"] {
@@ -990,7 +764,7 @@ fn shipped_wiki_has_domain_skeleton_and_resolvable_links() {
             for target in relative_links(&page.text) {
                 let resolved = join_relative(&dir, &target);
                 let exists = keys.contains(resolved.as_str()) || keys.iter().any(|key| key.starts_with(&format!("{resolved}/")));
-                assert!(exists || REMOVED_TARGETS.contains(&target.as_str()), "{}: 링크가 풀리지 않는다 {target}", page.key);
+                assert!(exists, "{}: 링크가 풀리지 않는다 {target}", page.key);
             }
         }
     }
@@ -1039,36 +813,9 @@ fn join_relative(dir: &str, target: &str) -> String {
     parts.join("/")
 }
 
-/// 종결 카드의 단계 표는 엔진의 6단계와 같은 행 수이고 카드는 `6단계` 를 말한다.
+/// Claude 진입 문서는 틀 기록(`[[ADR-<숫자>]]` 등)을 링크하지 않는다.
 #[test]
-fn cluster_finish_cards_state_the_engine_close_steps() {
-    const STEP_COUNT: usize = 6;
-    for tree in [".claude/skills/", "templates/claude_code/.claude/skills/", "templates/opencode/.claude/skills/", "templates/codex/.agents/skills/"] {
-        let card = doc(&format!("{tree}pm-cluster-finish/SKILL.md"));
-        assert!(card.contains(&format!("{STEP_COUNT}단계")), "{tree}: 종결 단계 수 표기가 없다");
-        let details = doc(&format!("{tree}pm-cluster-finish/references/operational-details.md"));
-        let rows = details
-            .lines()
-            .skip_while(|line| !line.starts_with("| # |"))
-            .skip(2)
-            .take_while(|line| line.starts_with('|'))
-            .count();
-        assert_eq!(rows, STEP_COUNT, "{tree}: 종결 단계 표 행 수");
-    }
-}
-
-/// 진입 문서와 방법론 문서는 직접 `pm board complete` 를 해결 방법으로 내지 않고 묶음 종결 진입을 말한다. Claude 진입 문서는 틀 기록(`[[ADR-<숫자>]]` 등)을 링크하지 않는다.
-#[test]
-fn guidance_uses_cluster_finish_and_does_not_wikilink_framework_records() {
-    let guides = ["templates/claude_code/CLAUDE.md", "templates/claude_code/CLAUDE.lite.md", "templates/codex/AGENTS.md", "templates/opencode/AGENTS.md", "templates/opencode/AGENTS.lite.md", "templates/agy/AGENTS.md"];
-    let methodology = [".project_manager/wiki/pm_role.md", ".project_manager/wiki/pm_playbook.md", ".project_manager/wiki/tickets/README.md"];
-    for key in guides.iter().chain(methodology.iter()) {
-        let text = doc(key);
-        for (index, line) in text.lines().enumerate() {
-            assert!(!line.trim_start().starts_with("pm board complete"), "{key}:{}: 직접 board complete 해결 방법", index + 1);
-        }
-        assert!(text.contains("pm finish") || text.contains("/pm-cluster-finish"), "{key}: 묶음 종결 진입이 없다");
-    }
+fn the_entry_documents_do_not_wikilink_framework_records() {
     for key in ["templates/claude_code/CLAUDE.md", "templates/claude_code/CLAUDE.lite.md"] {
         let text = doc(key);
         for head in ["[[ADR-", "[[T-", "[[idea-"] {
@@ -1078,24 +825,6 @@ fn guidance_uses_cluster_finish_and_does_not_wikilink_framework_records() {
             }
         }
     }
-}
-
-/// 실제로 리뷰를 보내는 `pm additional-reviewer` 예시(`--dry-run`·`--rounds-report`·`--resolve-review` 아님)는 티켓 지정을 고른다.
-#[test]
-fn additional_reviewer_send_examples_choose_review_ticket_accounting() {
-    let mut sends = 0;
-    for doc in docs().iter().filter(|doc| doc.key.ends_with(".md") && doc.key.contains("skills/")) {
-        for line in without_front_matter_joined(&doc.text).lines() {
-            let Some(at) = line.find("pm additional-reviewer ") else { continue };
-            let words: Vec<&str> = line[at..].split_whitespace().collect();
-            if words.iter().any(|word| matches!(*word, "--dry-run" | "--rounds-report" | "--resolve-review")) {
-                continue;
-            }
-            sends += 1;
-            assert!(words.iter().any(|word| matches!(*word, "--ticket" | "--review-ticket" | "--no-review-ticket")), "{}: {line}", doc.key);
-        }
-    }
-    assert!(sends >= 3, "실송 예시를 거의 못 찾았다: {sends}");
 }
 
 /// 옛 신원 플래그(`--session`, `--worktree-slot`, `--session-num`)는 출하 글에 다시 나타나지 않는다. 허용은 `--session-seq`·`--session-id`.
@@ -1118,36 +847,9 @@ fn shipped_surface_has_no_old_identity_flags() {
     assert!(offenders.is_empty(), "{} 곳:\n{}", offenders.len(), offenders.join("\n"));
 }
 
-/// 카드의 `ticket prepare ... --role` 목록(자리표시 목록과 글자 그대로의 역할)은 엔진 선택지와 같다. Codex 카드 머리는 `$<이름>`.
+/// Claude 카드의 `model:` 줄은 역할·티어별 렌더 토큰이고 리터럴 모델 이름이 없다.
 #[test]
-fn delegate_cards_list_the_engine_prepare_roles_and_codex_headings_use_dollar() {
-    let root = pm_cli::cli::command();
-    let prepare = root.find_subcommand("delegate").and_then(|command| command.find_subcommand("ticket")).and_then(|command| command.find_subcommand("prepare")).expect("pm delegate ticket prepare");
-    let role = prepare.get_arguments().find(|arg| arg.get_long() == Some("role")).expect("--role");
-    let engine: BTreeSet<String> = role.get_possible_values().iter().map(|value| value.get_name().to_string()).collect();
-    assert!(engine.len() >= 3, "{engine:?}");
-    for key in ["templates/claude_code/.claude/skills/pm-dev-delegate/SKILL.md", "templates/codex/.agents/skills/pm-dev-delegate/SKILL.md", "templates/opencode/.opencode/command/pm-dev-delegate.md"] {
-        let text = collapse(doc(key));
-        let mut roles = BTreeSet::new();
-        for (at, _) in text.match_indices("ticket prepare --cluster C-<ticket-group> --role ") {
-            let item = text[at + "ticket prepare --cluster C-<ticket-group> --role ".len()..].split_whitespace().next().unwrap();
-            roles.extend(item.trim_matches(|c| c == '<' || c == '>').split('|').map(str::to_string));
-        }
-        assert_eq!(roles, engine, "{key}: 준비 명령의 역할 목록이 엔진 선택지와 다르다");
-    }
-    for card in docs_with("templates/codex/.agents/skills/", "/SKILL.md") {
-        let name = card.key["templates/codex/.agents/skills/".len()..].trim_end_matches("/SKILL.md");
-        if name.contains('/') {
-            continue;
-        }
-        let heading = card.text.lines().find(|line| line.starts_with("# ")).unwrap();
-        assert!(heading.starts_with(&format!("# ${name}")), "{}: {heading}", card.key);
-    }
-}
-
-/// Claude 카드의 `model:` 줄은 역할·티어별 렌더 토큰이고 리터럴 모델 이름이 없다. Codex 위임 스킬의 native spawn 예시는 세 역할 셋이다.
-#[test]
-fn claude_cards_use_role_model_tokens_and_codex_skill_documents_three_native_spawns() {
+fn claude_cards_use_role_model_tokens() {
     for tree in [".claude/agents/", "templates/claude_code/.claude/agents/"] {
         for name in AGENT_NAMES {
             let key = format!("{tree}{name}.md");
@@ -1156,103 +858,10 @@ fn claude_cards_use_role_model_tokens_and_codex_skill_documents_three_native_spa
             assert_eq!(model, format!("model: \"{{{{DELEGATE_MODEL_{suffix}}}}}\""), "{key}");
         }
     }
-    let skill = doc("templates/codex/.agents/skills/pm-dev-delegate/SKILL.md");
-    assert_eq!(skill.matches("spawn_agent(").count(), 3, "native spawn_agent 예시는 developer·architect·code-reviewer 셋이다");
-    for role in ["developer", "architect", "code-reviewer"] {
-        assert!(skill.contains(&format!("agent_type=\"{role}\"")), "{role}");
-    }
-    assert!(!skill.contains("fork_turns=\"all\"\n)") && !skill.contains("fork_turns=\"all\","), "custom 역할 spawn 예시에 full-history fork 가 있다");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // 6. 문구 표 (넘겨받은 문구 시험)
-
-/// 다섯 출하 면(뿌리 스킬, claude_code·opencode 의 `.claude/skills`, codex 의 `.agents/skills`, opencode 평면 명령)의 스킬 카드 키.
-macro_rules! skill_surfaces {
-    ($name:literal) => {
-        &[
-            concat!(".claude/skills/", $name, "/SKILL.md"),
-            concat!("templates/claude_code/.claude/skills/", $name, "/SKILL.md"),
-            concat!("templates/opencode/.claude/skills/", $name, "/SKILL.md"),
-            concat!("templates/codex/.agents/skills/", $name, "/SKILL.md"),
-            concat!("templates/opencode/.opencode/command/", $name, ".md"),
-        ]
-    };
-}
-
-/// PC 단일 판 설치(T-1181)가 진입 스크립트·홈 실행 파일 폴더·어댑터 어긋남 lint 를 지운 뒤 그 절차를 안내하던 출하 문서(뿌리 원본과 세 템플릿 사본).
-const PC_INSTALL_GUIDES: &[&str] = &[
-    ".claude/skills/pm-bootstrap/SKILL.md",
-    ".claude/skills/pm-bootstrap/references/operational-details.md",
-    ".claude/skills/pm-dev-delegate/SKILL.md",
-    ".claude/skills/pm-dev-delegate/references/operational-details.md",
-    ".claude/skills/pm-env/SKILL.md",
-    ".claude/skills/pm-env/references/operational-details.md",
-    ".claude/skills/pm-manager/SKILL.md",
-    ".claude/skills/pm-manager/references/operational-details.md",
-    ".claude/skills/pm-release/SKILL.md",
-    ".claude/skills/pm-release/references/operational-details.md",
-    ".claude/skills/pm-update/SKILL.md",
-    ".claude/skills/references/environment-posix.md",
-    ".claude/skills/references/environment-windows.md",
-    ".project_manager/wiki/pm_playbook.md",
-    ".project_manager/wiki/pm_role.md",
-    "templates/claude_code/.claude/skills/pm-bootstrap/SKILL.md",
-    "templates/claude_code/.claude/skills/pm-bootstrap/references/operational-details.md",
-    "templates/claude_code/.claude/skills/pm-dev-delegate/SKILL.md",
-    "templates/claude_code/.claude/skills/pm-dev-delegate/references/operational-details.md",
-    "templates/claude_code/.claude/skills/pm-env/SKILL.md",
-    "templates/claude_code/.claude/skills/pm-env/references/operational-details.md",
-    "templates/claude_code/.claude/skills/pm-manager/SKILL.md",
-    "templates/claude_code/.claude/skills/pm-manager/references/operational-details.md",
-    "templates/claude_code/.claude/skills/pm-release/SKILL.md",
-    "templates/claude_code/.claude/skills/pm-release/references/operational-details.md",
-    "templates/claude_code/.claude/skills/pm-update/SKILL.md",
-    "templates/claude_code/.claude/skills/references/environment-posix.md",
-    "templates/claude_code/.claude/skills/references/environment-windows.md",
-    "templates/claude_code/.project_manager/wiki/pm_playbook.md",
-    "templates/claude_code/.project_manager/wiki/pm_role.md",
-    "templates/codex/.agents/skills/pm-bootstrap/SKILL.md",
-    "templates/codex/.agents/skills/pm-bootstrap/references/operational-details.md",
-    "templates/codex/.agents/skills/pm-dev-delegate/SKILL.md",
-    "templates/codex/.agents/skills/pm-dev-delegate/references/operational-details.md",
-    "templates/codex/.agents/skills/pm-env/SKILL.md",
-    "templates/codex/.agents/skills/pm-env/references/operational-details.md",
-    "templates/codex/.agents/skills/pm-manager/SKILL.md",
-    "templates/codex/.agents/skills/pm-manager/references/operational-details.md",
-    "templates/codex/.agents/skills/pm-release/SKILL.md",
-    "templates/codex/.agents/skills/pm-release/references/operational-details.md",
-    "templates/codex/.agents/skills/pm-update/SKILL.md",
-    "templates/codex/.agents/skills/references/environment-posix.md",
-    "templates/codex/.agents/skills/references/environment-windows.md",
-    "templates/codex/.project_manager/wiki/pm_playbook.md",
-    "templates/codex/.project_manager/wiki/pm_role.md",
-    "templates/codex/README.md",
-    "templates/opencode/.claude/skills/pm-bootstrap/SKILL.md",
-    "templates/opencode/.claude/skills/pm-bootstrap/references/operational-details.md",
-    "templates/opencode/.claude/skills/pm-dev-delegate/SKILL.md",
-    "templates/opencode/.claude/skills/pm-dev-delegate/references/operational-details.md",
-    "templates/opencode/.claude/skills/pm-env/SKILL.md",
-    "templates/opencode/.claude/skills/pm-env/references/operational-details.md",
-    "templates/opencode/.claude/skills/pm-manager/SKILL.md",
-    "templates/opencode/.claude/skills/pm-manager/references/operational-details.md",
-    "templates/opencode/.claude/skills/pm-release/SKILL.md",
-    "templates/opencode/.claude/skills/pm-release/references/operational-details.md",
-    "templates/opencode/.claude/skills/pm-update/SKILL.md",
-    "templates/opencode/.claude/skills/references/environment-posix.md",
-    "templates/opencode/.claude/skills/references/environment-windows.md",
-    "templates/opencode/.opencode/command/pm-bootstrap.md",
-    "templates/opencode/.opencode/command/pm-dev-delegate.md",
-    "templates/opencode/.opencode/command/pm-env.md",
-    "templates/opencode/.opencode/command/pm-manager.md",
-    "templates/opencode/.opencode/command/pm-release.md",
-    "templates/opencode/.opencode/command/pm-update.md",
-    "templates/opencode/.opencode/references/environment-posix.md",
-    "templates/opencode/.opencode/references/environment-windows.md",
-    "templates/opencode/.project_manager/wiki/pm_playbook.md",
-    "templates/opencode/.project_manager/wiki/pm_role.md",
-    "templates/opencode/README.md",
-];
 
 /// 설계자 카드 네 면.
 const ARCHITECT_CARDS: &[&str] = &[
@@ -1260,14 +869,6 @@ const ARCHITECT_CARDS: &[&str] = &[
     "templates/claude_code/.claude/agents/architect.md",
     "templates/opencode/.opencode/agents/architect.md",
     "templates/codex/.codex/agents/architect.toml",
-];
-
-/// 방법론 위키 네 곳(뿌리와 세 템플릿)의 `pm_playbook.md`.
-const PLAYBOOKS: &[&str] = &[
-    ".project_manager/wiki/pm_playbook.md",
-    "templates/claude_code/.project_manager/wiki/pm_playbook.md",
-    "templates/codex/.project_manager/wiki/pm_playbook.md",
-    "templates/opencode/.project_manager/wiki/pm_playbook.md",
 ];
 
 /// 시험 문서(뿌리와 네 템플릿).
@@ -1284,17 +885,6 @@ const TRANSPORT_RULE: &str = "설계·구현·리뷰·조사는 target 하네스
 const WORDING: &[Row] = &[
     Row {
         files: &[
-            ".project_manager/wiki/tickets/README.md",
-            "templates/claude_code/.project_manager/wiki/tickets/README.md",
-            "templates/codex/.project_manager/wiki/tickets/README.md",
-            "templates/opencode/.project_manager/wiki/tickets/README.md",
-        ],
-        has: &["pm board discard", "pm board reopen", "merged", "dropped"],
-        lacks: &[],
-        from: &["test_doc_constants_guard.py::test_tickets_readme_documents_disposition_and_reopen_commands"],
-    },
-    Row {
-        files: &[
             ".project_manager/wiki/README.md",
             "templates/claude_code/.project_manager/wiki/README.md",
             "templates/codex/.project_manager/wiki/README.md",
@@ -1305,145 +895,16 @@ const WORDING: &[Row] = &[
         from: &["test_wiki_readme_truth_model.py::test_readme_status_is_judgment_only"],
     },
     Row {
-        files: &[
-            ".claude/skills/pm-cluster-finish/references/operational-details.md",
-            "templates/claude_code/.claude/skills/pm-cluster-finish/references/operational-details.md",
-            "templates/codex/.agents/skills/pm-cluster-finish/references/operational-details.md",
-            "templates/opencode/.claude/skills/pm-cluster-finish/references/operational-details.md",
-        ],
-        has: &["판정 가능", "fail-soft", "ticket당 완료 entry 하나"],
-        lacks: &["선작성하지 않은 경우에만"],
-        from: &["test_doc_constants_guard.py::test_cluster_finish_docs_distinguish_dod_preflight_outcomes_and_single_log_entry"],
-    },
-    Row {
-        files: &["templates/claude_code/CLAUDE.md", "templates/codex/AGENTS.md", "templates/opencode/AGENTS.md"],
-        has: &["harness.<name>.ctx_window_tokens", "ctx.checkpoint_at_pct", "ctx.precompact_at_pct", "ctx.compact_at_pct"],
-        lacks: &["ctx_window_tokens_", "ctx.window_tokens", "ctx.checkpoint_pct", "ctx.precompact_pct"],
-        from: &["test_doc_constants_guard.py::test_ctx_budget_keys_documented_in_full_entry_docs"],
-    },
-    Row {
-        files: &[
-            ".claude/skills/references/environment-windows.md",
-            "templates/claude_code/.claude/skills/references/environment-windows.md",
-            "templates/codex/.agents/skills/references/environment-windows.md",
-            "templates/opencode/.claude/skills/references/environment-windows.md",
-            "templates/opencode/.opencode/references/environment-windows.md",
-        ],
-        has: &[
-            ".claude/skills/references/",
-            ".agents/skills/references/",
-            ".opencode/references/",
-            ".opencode/command/<skill>.md",
-            "../references/environment-*.md",
-            ".opencode/references/environment-*.md",
-        ],
-        lacks: &[],
-        from: &["test_skill_windows_notation_parity.py::test_t0681_environment_guides_ship_to_all_model_and_opencode_command_channels"],
-    },
-    Row {
-        files: &[".project_manager/wiki/pm_role.md"],
-        has: &["## 스킬 우선 운영 규율 (backbone 직접호출 금지)"],
-        lacks: &[],
-        from: &["test_pm_ops_skill_discipline.py::test_pm_role_discipline_section_exists"],
-    },
-    // --- 추가 리뷰어 ---
-    Row {
-        files: &["templates/codex/.agents/skills/pm-review/SKILL.md+templates/codex/.agents/skills/pm-review/references/operational-details.md"],
-        has: &["기계적 anti-loop 정지", "--rounds-report", "--reset-session-budget", "additional_reviewer.rounds_max", "라운드 상한 2회", "must-fix 잔존과 무관하게 차단", "발산 조기 차단", "현재 티켓을 정지", "사용자에게 보고", "새 티켓·분할·재설계로 남은 항목을 넘기지 않는다"],
-        lacks: &["additional_reviewer.enabled", "--ack-rounds", "사용자가 계속을 승인한 경우에만"],
-        from: &["test_additional_reviewer_onboarding.py::test_codex_pm_review_card_states_the_caps_without_a_consent_step"],
-    },
-    Row {
-        files: &["templates/codex/.agents/skills/pm-review/SKILL.md"],
-        has: &["# $pm-review — 추가 리뷰어 교차검증", "additional reviewer", "additional_reviewer.harness=codex", "additional_reviewer.model=gpt-5.6-sol", "additional_reviewer.reasoning=max"],
-        lacks: &["/pm-review —"],
-        from: &["test_additional_reviewer_onboarding.py::test_codex_pm_review_card_uses_codex_skill_entry_and_active_role_name"],
-    },
-    Row {
-        files: &[
-            ".claude/skills/pm-dev-delegate/SKILL.md",
-            "templates/codex/.agents/skills/pm-dev-delegate/SKILL.md",
-            "templates/opencode/.claude/skills/pm-dev-delegate/SKILL.md",
-        ],
-        has: &["위임자는 피위임자에게 자신과 같은 권한을 준다", "위임 방향·하네스 조합과 무관하다", "접근 권한·경로·env·볼 수 있는"],
-        lacks: &[],
-        from: &["test_additional_reviewer_onboarding.py::test_delegate_cards_state_equal_authority"],
-    },
-    Row {
         files: &["README.md"],
         has: &["부르면 도는 역할", "채널을 켜고 끄는 스위치도, 이 역할만의 별도 승인 기준도 없다", "`reviewer_cmd` 통짜 커맨드는 더 이상 읽히지 않는다", "additional_reviewer.harness=codex", "additional_reviewer.model=gpt-5.6-sol", "additional_reviewer.reasoning=max"],
         lacks: &["additional_reviewer.enabled"],
         from: &["test_additional_reviewer_onboarding.py::test_readme_documents_the_role_without_a_channel_switch"],
     },
     Row {
-        files: &[".project_manager/wiki/pm_playbook.md"],
-        has: &["additional_reviewer.harness=codex", "additional_reviewer.model=gpt-5.6-sol", "additional_reviewer.reasoning=max", "이 역할만 켜고 끄는 스위치는 없다", "reviewer_cmd"],
-        lacks: &["additional_reviewer.enabled"],
-        from: &["test_additional_reviewer_onboarding.py::test_playbook_states_the_profile_tuple_and_no_switch"],
-    },
-    Row {
-        files: &[".project_manager/wiki/pm_role.md"],
-        has: &["--reset-session-budget", "정상 마무리 ack", "이 역할만의 별도 승인 기준은 없다", "기계적 anti-loop 정지", "리뷰 라운드 상한은 연장 승인이 없고", "현재 티켓을 정지", "사용자에게 보고"],
-        lacks: &["--ack-rounds", "--confirm-fix"],
-        from: &["test_additional_reviewer_onboarding.py::test_pm_role_makes_cap_ack_autonomous_not_a_cost_check"],
-    },
-    Row {
-        files: &[
-            ".claude/skills/pm-review/SKILL.md+.claude/skills/pm-review/references/operational-details.md",
-            "templates/claude_code/.claude/skills/pm-review/SKILL.md+templates/claude_code/.claude/skills/pm-review/references/operational-details.md",
-            "templates/opencode/.claude/skills/pm-review/SKILL.md+templates/opencode/.claude/skills/pm-review/references/operational-details.md",
-        ],
-        has: &[
-            "# /pm-review — 추가 리뷰어 교차검증", "additional reviewer", "additional_reviewer.harness=codex", "additional_reviewer.model=gpt-5.6-sol", "additional_reviewer.reasoning=max",
-            "기계적 anti-loop 정지", "additional_reviewer.rounds_max", "라운드 상한 2회", "must-fix 잔존과 무관하게 차단", "발산 조기 차단", "현재 티켓을 정지", "사용자에게 보고",
-            "새 티켓·분할·재설계로 남은 항목을 넘기지 않는다", "--reset-session-budget", "리뷰마다·라운드 상한 재개마다 사용자에게 비용을 다시 묻지 않는다",
-        ],
-        lacks: &["additional_reviewer.enabled", "--ack-rounds", "사용자가 계속을 승인한 경우에만"],
-        from: &["test_additional_reviewer_onboarding.py::test_shared_pm_review_cards_use_active_role_and_the_caps"],
-    },
-    Row {
-        files: &[
-            ".claude/skills/pm-review/SKILL.md",
-            "templates/claude_code/.claude/skills/pm-review/SKILL.md",
-            "templates/opencode/.claude/skills/pm-review/SKILL.md",
-            "templates/opencode/.opencode/command/pm-review.md",
-            "templates/codex/.agents/skills/pm-review/SKILL.md",
-            ".project_manager/wiki/pm_playbook.md",
-            "templates/claude_code/.project_manager/wiki/pm_playbook.md",
-            "templates/opencode/.project_manager/wiki/pm_playbook.md",
-            "templates/codex/.project_manager/wiki/pm_playbook.md",
-        ],
-        has: &["canonical은 `additional_reviewer`", "개칭 전 이름 `external_review` 는 받지 않는다"],
-        lacks: &["`additional_reviewer` 는 엔진 모듈 파일 이름", "read-only 호환 이름"],
-        from: &["test_pm_ops_skill_discipline.py::test_review_operation_docs_keep_current_and_legacy_names_in_the_right_direction"],
-    },
-    // --- 위임 카드와 라운드 ---
-    Row {
-        files: &[".claude/skills/pm-dev-delegate/SKILL.md"],
-        has: &[
-            "ticket prepare", "ticket collect", "pm_principles.md", "--cluster C-<ticket-group> --role code-reviewer", "NN-developer.md", "NN-architect.md", "<prepare JSON의 copy>", "<prepare JSON의 prompt>", "spec.md", "rounds/",
-            "description:", "run_in_background:", "prompt:",
-        ],
-        lacks: &["다음 순번의 새 라운드 파일", "pm-ticket-section", "성장 티켓 사본", "capability", "transfer-from"],
-        from: &["test_claude_adapter_parity.py::test_claude_native_ticket_rounds_use_agent_contract_for_hand_spawned_roles"],
-    },
-    Row {
         files: &["templates/codex/.codex/agents/code-reviewer.toml"],
         has: &["NN-code-reviewer.md", "코드·board·git 수정 권한이 아니다", "PM은 위임 전후 git 상태를 감사", "지정된 라운드 파일 밖 파일 수정", "spec.md", "rounds/", "workspace-write"],
         lacks: &["pm-ticket-section", "성장 티켓 사본", "자기 절"],
         from: &["test_codex_adapter_delegation.py::test_codex_native_reviewer_can_write_only_its_round_file_by_role_contract"],
-    },
-    Row {
-        files: &["templates/codex/.agents/skills/pm-dev-delegate/SKILL.md+templates/codex/.agents/skills/pm-dev-delegate/references/operational-details.md"],
-        has: &[
-            "native 위임은 raw 출력 기록에는 남지 않지만 라운드 파일에는 남는다",
-            "`ticket collect --copy ... --cwd ...`로 돌려받은 뒤에만 재위임한다",
-            "`ticket copies --uncollected`가 돌려받지 않은 준비를 열거한다",
-            "fix 라운드면 엔진이 만든 검증 빈 양식을 accepted ID 전수로 채운다",
-            "`additional_reviewer.harness`/`.model`/`.reasoning`",
-        ],
-        lacks: &["native 위임은 기록에 남지 않는다"],
-        from: &["test_codex_adapter_delegation.py::test_codex_override_states_the_same_delegation_facts_as_canonical"],
     },
     Row {
         files: &["templates/codex/.codex/rules/default.rules"],
@@ -1460,19 +921,6 @@ const WORDING: &[Row] = &[
         lacks: &[],
         from: &["test_codex_adapter_delegation.py::test_default_permissions_allow_routine_work_and_auto_review_escalations"],
     },
-    Row {
-        files: &["templates/codex/.agents/skills/pm-dev-delegate/SKILL.md"],
-        has: &["custom `agent_type`과 full-history\n`fork_turns=\"all\"`은 함께 쓸 수 없다", "양의 정수"],
-        lacks: &[],
-        from: &["test_codex_adapter_delegation.py::test_pm_dev_delegate_custom_roles_never_use_full_history_fork"],
-    },
-    Row {
-        files: &["templates/codex/.agents/skills/pm-dev-delegate/SKILL.md"],
-        has: &[TRANSPORT_RULE, "ticket prepare --cluster C-<ticket-group> --role code-reviewer", "--role code-reviewer --cluster", "비동기로 진행"],
-        lacks: &["--background", "cluster wait", "subagent_type", "run_in_background"],
-        from: &["test_codex_adapter_delegation.py::test_pm_dev_delegate_documents_only_native_codex_spawn_fields"],
-    },
-    // --- Codex README ---
     Row {
         files: &["templates/codex/README.md"],
         has: &["첫 turn", "보호하지 못한다", "codex exec", "direct TUI", "미실측"],
@@ -1515,38 +963,11 @@ const WORDING: &[Row] = &[
         lacks: &[],
         from: &["test_codex_hook_dispatch.py::test_readme_states_that_report_files_stay_a_manual_accept"],
     },
-    // --- Claude 진입 문서 ---
-    Row {
-        files: &["templates/claude_code/CLAUDE.md"],
-        has: &["](.project_manager/wiki/architecture.md)", "domain", "researcher", "PM_SESSION_NAME"],
-        lacks: &[],
-        from: &[
-            "test_claude_adapter_v2_docs.py::test_claude_entry_docs_no_framework_wikilink", "test_claude_adapter_v2_docs.py::test_claude_md_links_architecture",
-            "test_claude_adapter_v2_docs.py::test_claude_md_mentions_domain_layer", "test_claude_adapter_v2_docs.py::test_claude_md_mentions_researcher", "test_claude_adapter_v2_docs.py::test_claude_md_uses_pm_session_name",
-        ],
-    },
-    Row {
-        files: &["templates/claude_code/CLAUDE.lite.md"],
-        has: &["](.project_manager/wiki/architecture.md)", "PM_SESSION_NAME"],
-        lacks: &[],
-        from: &["test_claude_adapter_v2_docs.py::test_claude_lite_links_architecture", "test_claude_adapter_v2_docs.py::test_claude_lite_uses_pm_session_name"],
-    },
-    // --- 위임 transport 규칙 ---
     Row {
         files: &[
-            ".claude/skills/pm-dev-delegate/SKILL.md",
-            "templates/codex/.agents/skills/pm-dev-delegate/SKILL.md",
-            "templates/opencode/.opencode/pm-instructions.md",
-            ".project_manager/wiki/pm_playbook.md",
-            "templates/opencode/.opencode/command/pm-dev-delegate.md",
-            "templates/claude_code/CLAUDE.lite.md",
-            "templates/opencode/AGENTS.lite.md",
             "templates/claude_code/README.md",
             "templates/opencode/README.md",
-            "templates/codex/AGENTS.md",
-            "templates/opencode/AGENTS.md",
             "templates/codex/README.md",
-            "templates/opencode/.opencode/agents/pm.md",
         ],
         has: &[TRANSPORT_RULE],
         lacks: &["하네스와 무관하게 엔진이 실행", "리뷰만 엔진", "리뷰는 준비 대상이 아니다", "cluster wait", "--background"],
@@ -1571,24 +992,6 @@ const WORDING: &[Row] = &[
         from: &["test_delegate_transport_rule.py::test_reviewer_card_states_both_execution_paths"],
     },
     Row {
-        files: &[".claude/skills/pm-dev-delegate/SKILL.md"],
-        has: &["subagent_type: developer", "subagent_type: architect", "subagent_type: code-reviewer"],
-        lacks: &[],
-        from: &["test_delegate_transport_rule.py::test_native_guidance_covers_design_implementation_and_review"],
-    },
-    Row {
-        files: &["templates/codex/.agents/skills/pm-dev-delegate/SKILL.md"],
-        has: &["agent_type=\"developer\"", "agent_type=\"architect\"", "agent_type=\"code-reviewer\""],
-        lacks: &[],
-        from: &["test_delegate_transport_rule.py::test_native_guidance_covers_design_implementation_and_review"],
-    },
-    Row {
-        files: &["templates/opencode/.opencode/pm-instructions.md"],
-        has: &["| developer | `developer` |", "| architect | `architect` |", "| code-reviewer | `code-reviewer` |"],
-        lacks: &[],
-        from: &["test_delegate_transport_rule.py::test_native_guidance_covers_design_implementation_and_review"],
-    },
-    Row {
         files: &[
             "templates/claude_code/.claude/agents/code-reviewer.md",
             "templates/codex/.codex/agents/code-reviewer.toml",
@@ -1598,85 +1001,6 @@ const WORDING: &[Row] = &[
         lacks: &[],
         from: &["test_delegate_transport_rule.py::test_native_reviewer_card_remains"],
     },
-    // --- 위임 설정·종결 정책 ---
-    Row {
-        files: &[".claude/skills/pm-dev-delegate/SKILL.md+README.md+.project_manager/wiki/pm_playbook.md"],
-        has: &["native", "cross transport", "cross 위임은 통상 과금이 발생하는 유료 호출이다", "delegate.enabled"],
-        lacks: &["cross-harness 판정과 위임"],
-        from: &["test_delegate_channel_guard.py::test_delegation_docs_distinguish_common_mapping_from_cross_transport"],
-    },
-    Row {
-        files: &[
-            ".claude/skills/pm-dev-delegate/SKILL.md",
-            "templates/claude_code/.claude/skills/pm-dev-delegate/SKILL.md",
-            "templates/codex/.agents/skills/pm-dev-delegate/SKILL.md",
-            "templates/opencode/.claude/skills/pm-dev-delegate/SKILL.md",
-            "templates/opencode/.opencode/command/pm-dev-delegate.md",
-        ],
-        has: &["클래스 전수 열거 의무", "역방향 확인 의무", "결함 클래스", "전수 나열", "열거한 인스턴스 목록", "반대 방향 실패"],
-        lacks: &[],
-        from: &["test_delegate_class_closure_policy.py::test_all_developer_delegate_surfaces_hold_class_closure_policy", "test_delegate_class_closure_policy.py::test_claude_and_codex_delegate_wording_is_concept_equivalent"],
-    },
-    Row {
-        files: PLAYBOOKS,
-        has: &["클래스 전수 열거 의무", "역방향 확인 의무", "결함 클래스", "전수 나열", "열거한 인스턴스 목록", "반대 방향 실패", "목록이 없으면", "PM 이 반려"],
-        lacks: &[],
-        from: &["test_delegate_class_closure_policy.py::test_all_playbook_surfaces_hold_class_closure_policy", "test_delegate_class_closure_policy.py::test_playbook_rejects_report_without_enumerated_instance_treatment"],
-    },
-    Row {
-        files: &[
-            ".claude/skills/pm-dev-delegate/SKILL.md",
-            "templates/claude_code/.claude/skills/pm-dev-delegate/SKILL.md",
-            "templates/codex/.agents/skills/pm-dev-delegate/SKILL.md",
-            "templates/opencode/.claude/skills/pm-dev-delegate/SKILL.md",
-            "templates/opencode/.opencode/command/pm-dev-delegate.md",
-        ],
-        has: &["발췌", "그대로", "전달", "제약 블록"],
-        lacks: &[],
-        from: &["test_fix_round_prescription_scope.py::test_skill_surfaces_instruct_verbatim_accepted_delivery"],
-    },
-    Row {
-        files: &["templates/opencode/.opencode/pm-instructions.md"],
-        has: &["opencode run --agent", "pm delegate", "`/pm-bootstrap", ".opencode/command/*.md", "인자를 그대로 전달한다"],
-        lacks: &["대체 동작", "자체 slash command를 뜻하지 않는다"],
-        from: &["test_opencode_adapter_delegation.py::test_pm_instructions_routes_cross_opencode_run_through_engine", "test_skill_entry_notation.py::test_opencode_entry_doc_states_both_true_notation_facts"],
-    },
-    Row {
-        files: &["templates/opencode/AGENTS.md"],
-        has: &["domain 지식 레이어", "pm domain list", "pm domain affected", "pm domain capture", "pm domain lint"],
-        lacks: &[],
-        from: &["test_opencode_adapter_v2_docs.py::test_agents_md_documents_domain_cli"],
-    },
-    Row {
-        files: &[".claude/skills/pm-adr/SKILL.md", "templates/claude_code/.claude/skills/pm-adr/SKILL.md"],
-        has: &["pm adr", "audience: pm-internal"],
-        lacks: &[],
-        from: &["test_pm_adr_live.py::test_pm_adr_skill_references_backbone_and_labeled"],
-    },
-    Row {
-        files: &[".claude/skills/pm-ticket/SKILL.md", "templates/claude_code/.claude/skills/pm-ticket/SKILL.md"],
-        has: &["pm board", "new", "promote", "lint", "audience: pm-internal"],
-        lacks: &[],
-        from: &["test_pm_ticket_live.py::test_skill_references_backbone_and_audience"],
-    },
-    Row {
-        files: &[
-            ".project_manager/wiki/pm_role.md",
-            ".claude/skills/pm-handoff/SKILL.md",
-            "templates/opencode/.claude/skills/pm-handoff/SKILL.md",
-            "templates/opencode/.opencode/command/pm-handoff.md",
-        ],
-        has: &[],
-        lacks: &["핵심 인계 사항", "핵심\n> 인계 사항"],
-        from: &["test_pm_handoff.py::test_shipped_handoff_procedure_docs_have_no_handfill_instruction"],
-    },
-    Row {
-        files: PLAYBOOKS,
-        has: &["opencode", "`subagent`", "AGENTS.md"],
-        lacks: &[],
-        from: &["test_pm_playbook_harness_neutral.py::test_delegation_section_has_opencode_harness_pointer"],
-    },
-    // --- 시험 문서와 QA 스킬 ---
     Row {
         files: TESTING_DOCS,
         has: &["PM_QA_RESULT_V1=", "PM_QA_PLATFORM", "PM_QA_EXPECTED_HEAD", "\"platform\"", "\"head\"", "\"status\"", "\"collected\"", "qa.live.cmd", "qa.platforms", "test.<이름>.cmd", "testing.local.md", "pm config verify", "pm board regression check", "--after-failure", "다음 실행의 시작에 치운다"],
@@ -1684,67 +1008,29 @@ const WORDING: &[Row] = &[
         from: &["T-1196 시험 문서"],
     },
     Row {
-        files: skill_surfaces!("pm-qa"),
+        files: &[
+            ".claude/skills/pm-qa/SKILL.md",
+            "templates/claude_code/.claude/skills/pm-qa/SKILL.md",
+            "templates/opencode/.claude/skills/pm-qa/SKILL.md",
+            "templates/codex/.agents/skills/pm-qa/SKILL.md",
+            "templates/agy/.agents/skills/pm-qa/SKILL.md",
+            "templates/opencode/.opencode/command/pm-qa.md",
+        ],
         has: &["pm session assign qa C-coupon", "--user-ack", ".project_manager/wiki/testing.md", "확인하지 못한 것"],
         lacks: &["pm board regression run", "pm board live-test record", "PM_QA_", "회귀(core)", "묶음에 따로 둔다", "--depends"],
         from: &["T-1196 pm-qa 스킬"],
     },
     Row {
-        files: &[".claude/skills/pm-release/SKILL.md", "templates/claude_code/.claude/skills/pm-release/SKILL.md"],
-        has: &["백그라운드", "다른 작업 트리", "완료·통합", "릴리즈", "플랫폼", "선언 순서대로 실제 실행", "이전 green", "qa.live.cmd", "--cwd", "사용자 승인", "rc"],
-        lacks: &["PM_ORCH_LIVE_RELEASE", "수집 N"],
-        from: &["test_pm_qa_contract.py::test_t0936_shipped_surfaces_share_phase_contract"],
-    },
-    Row {
-        files: &[".claude/skills/pm-regression/SKILL.md", "templates/claude_code/.claude/skills/pm-regression/SKILL.md"],
-        has: &["백그라운드", "다른 작업 트리", "완료·통합", "릴리즈", "플랫폼"],
-        lacks: &[],
-        from: &["test_pm_qa_contract.py::test_t0936_background_other_tree_and_completion_boundary"],
-    },
-    // --- pm_role 알림 ---
-    Row {
-        files: &[".project_manager/wiki/pm_role.md"],
-        has: &[
-            "검증 명령은 실행하지 않고", "pm config verify <repo> <값>", "gh release create", "태그만으론 릴리즈 아님", "gh release view", "/pm-cluster-finish", "pm finish --cluster C-<ticket-group> --task <task>",
-            "같은 6단계", "`none` 이면 \"시험 없음\"", "무티켓 작업 착수 전", "pm board new", "list", "--repo", "--slot",
-        ],
-        lacks: &["핸드오프 불가", "test_cmd", "test.cmd", "같은 7단계", "--no-pytest"],
-        from: &[
-            "test_pm_role_discipline_notices.py::test_handoff_and_first_turn_notices_follow_the_verify_method", "test_pm_role_discipline_notices.py::test_list_session_slot_scoping_notice_present",
-            "test_pm_role_discipline_notices.py::test_release_procedure_github_release_step_is_required", "test_pm_role_discipline_notices.py::test_test_less_cluster_finish_notice_follows_the_verify_method",
-            "test_pm_role_discipline_notices.py::test_unticketed_work_confirmation_notice_present",
-        ],
-    },
-    // --- URL 캐시·검증 카드 ---
-    Row {
-        files: skill_surfaces!("pm-env"),
-        has: &["git ls-remote", "https/ssh/file", "## verify", "verify <repo> none", "verify <repo> \"command: <명령>\"", "verify work/<repo>_<N> inherit", "정하지 않음", "cmd.exe"],
-        lacks: &["URL이면 cache clone", "가 URL이면 cache clone, 경로면 pull", "git clone"],
-        from: &["test_verify_shipped_docs.py::test_pm_env_card_teaches_the_verify_command_and_three_states"],
-    },
-    Row {
         files: &[
-            ".claude/skills/pm-update/SKILL.md",
-            "templates/claude_code/.claude/skills/pm-update/SKILL.md",
-            "templates/opencode/.claude/skills/pm-update/SKILL.md",
-            "templates/codex/.agents/skills/pm-update/SKILL.md",
-            "templates/opencode/.opencode/command/pm-update.md",
+            "README.md",
+            "ADOPT.md",
+            "templates/claude_code/README.md",
+            "templates/codex/README.md",
+            "templates/opencode/README.md",
+            "templates/agy/README.md",
         ],
-        has: &["pm update --check"],
-        lacks: &["./pm-update.sh", "$GIT", "protocol.allow", "credential.helper", "followRedirects", "fetch --all", "rev-parse HEAD"],
-        from: &["test_pm_update_url_cache.py::test_skill_card_shell_procedure_retired"],
-    },
-    Row {
-        files: &["templates/opencode/.project_manager/wiki/tickets/README.md"],
-        has: &["--repo", "--slot", "harness-무관"],
-        lacks: &["1. `CLAUDE_SESSION_NAME` 환경변수"],
-        from: &["test_pm_import.py::test_opencode_tickets_readme_no_claude_specific_session_env"],
-    },
-    // 1.x 진입 스크립트는 없다. 채택과 갱신은 PC 에 설치한 `pm` 으로 한다.
-    Row {
-        files: &["README.md", "ADOPT.md", "CLAUDE.md", "templates/claude_code/README.md", "templates/codex/README.md", "templates/opencode/README.md", "templates/agy/README.md"],
         has: &[],
-        lacks: &["pm-import.sh", "pm-import.cmd", "pm-config.sh", "pm-config.cmd", "pm-update.sh", "pm-update.cmd", "<manager>", "--all-targets"],
+        lacks: &["pm-import.sh", "pm-import.cmd", "pm-config.sh", "pm-config.cmd", "pm-update.sh", "pm-update.cmd", "<manager>", "--all-targets", ".project_manager/bin", "adapter-drift"],
         from: &[],
     },
     Row {
@@ -1756,14 +1042,12 @@ const WORDING: &[Row] = &[
         lacks: &["그대로 한 뒤 새 터미널에서"],
         from: &[],
     },
-    // 설치 뒤 PATH 가 닿는 자리(Linux 는 그 셸, Windows 는 새 터미널)와 PC 마다 한 번인 갱신.
     Row {
         files: &["README.md"],
         has: &["`pm board lint` 가 모르는 키 (`local-conf-unknown-key`)로 알린다", "`pm update` 가 새 키로 옮기거나"],
         lacks: &["실행 시점에 멈추고", "대신 고쳐 쓰지 않으므로"],
         from: &[],
     },
-    // 기록에서 뺀 하네스의 엔진 파일은 갱신이 지우고, 기록에 모르는 이름이 있으면 갱신이 멈춘다.
     Row {
         files: &["README.md"],
         has: &["엔진이 깔았고 고치지 않은 파일만 지우고", "등록되지 않은 이름이 있으면"],
@@ -1783,40 +1067,10 @@ const WORDING: &[Row] = &[
         from: &[],
     },
     Row {
-        files: PC_INSTALL_GUIDES,
-        has: &[],
-        lacks: &["./pm-config.sh", "./pm-update.sh", "pm-config.cmd", "pm-update.cmd", ".project_manager/bin", "adapter-drift"],
-        from: &[],
-    },
-    Row {
-        files: skill_surfaces!("pm-bootstrap"),
-        has: &["## 검증 방법을 정하지 않은 저장소", "verify <repo> none", "사용자"],
-        lacks: &[],
-        from: &["test_verify_shipped_docs.py::test_bootstrap_card_has_the_first_session_procedure"],
-    },
-    Row {
-        files: skill_surfaces!("pm-regression"),
-        has: &["regression run --task <task>", "pm --home <PM 홈 절대경로>", "검증 대상 아님", "`--task` 없이 부르면", "슬롯 대여 기록을 읽을 수 없다", "rc 1", "같은 내용과 명령의 통과 기록이 있으면 다시 돌리지 않는다"],
-        lacks: &["완료된 같은 HEAD·명령·작업공간의 전체 결과가 있으면 재사용한다", "슬롯 안 엔진 사본"],
-        from: &["test_verify_shipped_docs.py::test_regression_cards_name_the_pm_home_engine_and_task", "test_verify_shipped_docs.py::test_regression_card_says_run_always_executes_and_reuse_goes_through_check"],
-    },
-    Row {
         files: ARCHITECT_CARDS,
         has: &["no_tests_reason", "./이름", "command:", "existing: <경로>", "0 인지 아닌지만"],
         lacks: &[],
         from: &["test_verify_shipped_docs.py::test_architect_card_knows_no_tests_reason_and_the_path_rule", "test_verify_shipped_docs.py::test_t1086_architect_contract_rule_names_existing_targets_and_the_count_rule"],
-    },
-    Row {
-        files: skill_surfaces!("pm-dev-delegate"),
-        has: &["existing: <경로>", "0 인지 아닌지만"],
-        lacks: &[],
-        from: &["test_verify_shipped_docs.py::test_t1086_architect_contract_rule_names_existing_targets_and_the_count_rule"],
-    },
-    Row {
-        files: PLAYBOOKS,
-        has: &["existing: <경로>", "0 인지 아닌지만", "글자 그대로", "pm board regression run --cwd ."],
-        lacks: &[],
-        from: &["test_verify_shipped_docs.py::test_t1086_playbook_states_how_collect_judges_contracts", "test_verify_shipped_docs.py::test_playbook_update_step_pins_the_target_to_the_pm_home_tree"],
     },
     Row {
         files: &["templates/opencode/.opencode/agents/code-reviewer.md"],
@@ -1824,7 +1078,6 @@ const WORDING: &[Row] = &[
         lacks: &[],
         from: &["test_verify_shipped_docs.py::test_opencode_reviewer_encoding_note_names_only_the_engine_cli"],
     },
-    // --- 위키·스킬 구조 문구 ---
     Row {
         files: &[".project_manager/wiki/README.md", "templates/claude_code/.project_manager/wiki/README.md", "templates/codex/.project_manager/wiki/README.md", "templates/opencode/.project_manager/wiki/README.md"],
         has: &[],
@@ -1832,58 +1085,8 @@ const WORDING: &[Row] = &[
         from: &["test_manifest_render_token_guard.py::test_readme_has_no_operational_token"],
     },
     Row {
-        files: &[
-            ".claude/skills/pm-cluster-finish/SKILL.md",
-            "templates/claude_code/.claude/skills/pm-cluster-finish/SKILL.md",
-            "templates/codex/.agents/skills/pm-cluster-finish/SKILL.md",
-            "templates/opencode/.claude/skills/pm-cluster-finish/SKILL.md",
-            "templates/opencode/.opencode/command/pm-cluster-finish.md",
-        ],
-        has: &["종결은 슬롯을 반납하지 않는다"],
-        lacks: &["슬롯 반납 → board", "머지·반납·board", "슬롯 반납·board", "| 슬롯 반납 |", "slot released"],
-        from: &["test_template_scaffold_parity.py::test_finish_surfaces_say_close_keeps_slots"],
-    },
-    Row {
-        files: &[
-            ".claude/skills/pm-cluster-finish/references/operational-details.md",
-            "templates/claude_code/.claude/skills/pm-cluster-finish/references/operational-details.md",
-            "templates/codex/.agents/skills/pm-cluster-finish/references/operational-details.md",
-            "templates/opencode/.claude/skills/pm-cluster-finish/references/operational-details.md",
-            ".project_manager/wiki/pm_role.md",
-            ".project_manager/wiki/pm_playbook.md",
-            "templates/claude_code/.project_manager/wiki/pm_role.md",
-            "templates/claude_code/.project_manager/wiki/pm_playbook.md",
-            "templates/codex/.project_manager/wiki/pm_role.md",
-            "templates/codex/.project_manager/wiki/pm_playbook.md",
-            "templates/opencode/.project_manager/wiki/pm_role.md",
-            "templates/opencode/.project_manager/wiki/pm_playbook.md",
-        ],
-        has: &[],
-        lacks: &["슬롯 반납 → board", "머지·반납·board", "슬롯 반납·board", "| 슬롯 반납 |", "slot released"],
-        from: &["test_template_scaffold_parity.py::test_finish_surfaces_say_close_keeps_slots"],
-    },
-    Row {
-        files: &[
-            "templates/claude_code/CLAUDE.md",
-            "templates/claude_code/CLAUDE.lite.md",
-            "templates/codex/AGENTS.md",
-            "templates/opencode/AGENTS.md",
-            "templates/opencode/AGENTS.lite.md",
-            "templates/agy/AGENTS.md",
-        ],
-        has: &["pm finish"],
-        lacks: &[],
-        from: &["test_template_scaffold_parity.py::test_completion_guidance_uses_cluster_finish_not_direct_complete"],
-    },
-    Row {
-        files: &[".claude/skills/spike-new/SKILL.md", "templates/claude_code/.claude/skills/spike-new/SKILL.md", "templates/opencode/.opencode/command/spike-new.md"],
-        has: &["draft", "sealed", "immutable", "사인오프"],
-        lacks: &[],
-        from: &["test_spike_lifecycle_parity.py::test_surface_describes_adr0010_lifecycle"],
-    },
-    Row {
         files: &[".project_manager/wiki/raw/README.md", "templates/claude_code/.project_manager/wiki/raw/README.md", "templates/codex/.project_manager/wiki/raw/README.md", "templates/opencode/.project_manager/wiki/raw/README.md"],
-        has: &["## 예외", "status: draft", "sealed", "사인오프"],
+        has: &["## 예외", "status: draft", "sealed", "pm spike seal"],
         lacks: &[],
         from: &["test_spike_lifecycle_parity.py::test_raw_readme_contains_lifecycle_exception"],
     },
@@ -1905,32 +1108,11 @@ fn role_cards_ship_with_every_harness_and_stay_short() {
     }
 }
 
-/// 초안 폴더의 옛 이름은 1.x 이전 코드(`bridge_records.rs`) 한 곳에만 있다. 제품 코드와 출하 문서 어디에도 없다.
+/// 초안 폴더의 옛 이름은 1.x 이전 코드(`bridge*`) 밖의 제품 코드와 출하 문서에 없다.
 #[test]
 fn the_old_draft_folder_name_lives_only_in_the_bridge() {
     let old = concat!(".", "drafts");
     let mut found: Vec<String> = docs().iter().filter(|doc| doc.text.contains(old)).map(|doc| doc.key.clone()).collect();
-    // `src` 바로 아래에서는 `lib.rs` 가 이름을 적은 파일만 빌드에 든다.
-    let built = |path: &std::path::Path| {
-        let library = path.with_file_name("lib.rs");
-        let stem = path.file_stem().unwrap().to_string_lossy();
-        !library.is_file() || std::fs::read_to_string(library).unwrap().contains(&format!("mod {stem};"))
-    };
-    let mut folders: Vec<PathBuf> = ["pm-core", "pm-infra", "pm-cli", "pm-pycompat"].iter().map(|name| repo_root().join("crates").join(name).join("src")).collect();
-    let mut sources = 0;
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                folders.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") && built(&path) {
-                sources += 1;
-                if std::fs::read_to_string(&path).unwrap().contains(old) {
-                    found.push(path.file_name().unwrap().to_string_lossy().into_owned());
-                }
-            }
-        }
-    }
-    assert!(sources > 100 && docs().len() > 50, "{sources} {}", docs().len());
-    assert_eq!(found, ["bridge_records.rs"]);
+    found.extend(product_sources().into_iter().filter(|(_, text)| text.contains(old)).map(|(path, _)| path));
+    assert!(found.is_empty(), "{found:?}");
 }

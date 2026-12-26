@@ -7,6 +7,21 @@
 
 ## [Unreleased]
 
+### Changed
+
+- 부르는 이름이 `/pm`(Codex 는 `$pm`) 하나가 됐다. 뒤에 적은 글을 `pm` 명령으로 그대로 실행한다. 예: `/pm bootstrap --task main`. 나머지 일은 말로 시키고, 다음에 할 일과 명령은 `pm` 의 출력이 보인다.
+- 하네스마다 다르게 그리던 스킬 표기(`/이름`, `$이름`)가 없어졌다. 함께 깐 하네스가 달라도 공유 문서의 글이 같고, 하네스를 더해도 있던 문서를 고치지 않는다.
+- 등록하지 않은 저장소로 `pm config alloc`, `pm config worktree add` 를 부르면 승인을 묻기 전에 멈추고 `pm config repo add` 를 알린다.
+- `pm finish` 가 끝에 이번에 고친 파일을 적고 있는 `status.md` 줄의 이름을 보인다.
+- `local.conf` 가 없는 PC 에서는 `pm` 의 할 일 맨 앞에 `pm config init` 이 나온다.
+- 보호 영역을 적는 자리가 `areas.md` 의 `ask` 칸 하나가 됐다. `pm config verify <저장소> --ask 'file:<경로>'` 로 적으면 그 파일이 바뀐 제출이 멈추고 사용자에게 묻는다. 새 홈의 `pm_role.local.md` 에는 보호 영역 절이 없고, 있는 홈의 파일은 바꾸지 않는다.
+- 다른 명령을 부를 때 프로젝트 파일이 자동으로 맞춰져도, 남겨 둔 고친 파일과 출하본이 바뀐 진입 문서의 이름을 표준 오류에 보인다.
+
+### Removed
+
+- 스킬 15개(`pm-adr`, `pm-bootstrap`, `pm-cluster-claim`, `pm-cluster-finish`, `pm-dev-delegate`, `pm-env`, `pm-handoff`, `pm-manager`, `pm-regression`, `pm-release`, `pm-review`, `pm-ticket`, `pm-update`, `pm-worktree`, `spike-new`). 남은 스킬은 `pm`, `pm-qa` 둘이다.
+- 운영 문서 `pm_playbook.md`, `pm_playbook.local.md`(새 홈), `status_done.md`(새 홈), OpenCode 의 `pm-instructions.md`. 있는 홈의 `pm_playbook.local.md`, `status_done.md` 와 사용자가 고친 스킬은 지우지 않는다.
+
 ## [1.10.0] - 2026-12-02
 
 ### Added
@@ -2555,7 +2570,7 @@ task-단위 PM(named task 정체성·readonly 공유 슬롯·슬롯 git 엔진�
     - (a) 코드 읽기 기준면이 필요하면 readonly 슬롯을 만든다: `pm-config worktree add <repo> --readonly`
     - (b) 이 슬롯을 작업 브랜치로 전환한다(main 직접 checkout 이탈): `git -C work/<repo>_<N> switch -c <repo>_<N>`
   - **릴리즈 절차 재배선**: 릴리즈 livegate `--cwd`·codex `--paths` 가 지목하던 "origin/main 이 도는 slot-1" 역할은 readonly 공유 슬롯(detached·origin/main 기준면)으로 이전됐다(pm-release 스킬/커맨드 §2). readonly 슬롯은 무리스라 `--slot` 로 안 잡히므로 릴리즈는 `livegate record --cwd <readonly 슬롯 절대경로>` 로 핀한다.
-  - **다운스트림 lockstep** (finance/회사 등 채택자): BREAKING 이라 main-checkout 슬롯 운용은 갱신 후 거부된다. `pm_update`(엔진 흡수) 후 위 해소 절차대로 각 슬롯을 readonly 또는 작업 브랜치로 정리하고, 릴리즈 절차를 쓰는 채택자는 livegate 핀을 readonly 슬롯 `--cwd` 로 갱신한다.
+  - **다운스트림 lockstep** (다른 저장소의 채택자): BREAKING 이라 main-checkout 슬롯 운용은 갱신 후 거부된다. `pm_update`(엔진 흡수) 후 위 해소 절차대로 각 슬롯을 readonly 또는 작업 브랜치로 정리하고, 릴리즈 절차를 쓰는 채택자는 livegate 핀을 readonly 슬롯 `--cwd` 로 갱신한다.
 
 - **opencode `command/*.md` PM-workflow 사본 채널 은퇴 — canonical 스킬 단일 소비** (T-0364·ADR-0065) — opencode ≥**1.17.19** 가 `.claude/skills/*/SKILL.md` 를 네이티브 스캔하고 슬래시(`run --command <스킬명>`)로 호출하므로(라이브 실측), 수기 command 사본 11종을 제거하고 opencode 템플릿도 canonical `SKILL.md` 미러(`.claude/skills`·bare @render)를 싣는다. 수기 사본 pair-pin 재-pin 수고·silent-drift 채널 소멸.
   - **채택자 영향**: opencode 1.17.19 미만은 스킬 스캔이 없어 지원하지 않는다(폴백 없음). `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS` 미설정 전제. 기존 인스턴스의 `.opencode/command/*.md` 잔재는 무해하나 갱신 후 제거를 권장(엔진 lint 는 legacy-compat 로 계속 스캔).
@@ -2637,7 +2652,7 @@ v1.2.0 직후 backlog 소거 patch — 게이트 무결성·부트스트랩 오�
   - **free-form `--session <name>` CLI 제거** — 커스텀 세션명은 `$PM_SESSION_NAME` 환경변수(또는 `local.conf session=`)로 바인딩한다. `board.py claim` 은 이제 `--repo`/`--slot`(+ `--user`)만 받는다.
   - `--session-seq`(handoff 차수·뷰-무관)·하니스 `--session-id`(대화 연속성)는 정체성과 무관해 **유지**한다.
   - **채택자 마이그레이션**: `board.py claim --session myproj_1` → `board.py claim --repo myproj --slot 1` · `pm_handoff --session-num 19` → `--session-seq 19` · `--worktree-slot work/myproj_1` → `--repo myproj --slot 1`.
-  - **다운스트림 lockstep** (finance/회사 등 채택자): BREAKING 이라 미갱신 어댑터/스크립트의 구 플래그 호출은 깨진다. `pm_update`(엔진 흡수) + `add-harness` refresh(어댑터 표면)로 흡수한 뒤 위 매핑대로 호출 표기를 갱신한다.
+  - **다운스트림 lockstep** (다른 저장소의 채택자): BREAKING 이라 미갱신 어댑터/스크립트의 구 플래그 호출은 깨진다. `pm_update`(엔진 흡수) + `add-harness` refresh(어댑터 표면)로 흡수한 뒤 위 매핑대로 호출 표기를 갱신한다.
 
 ### Changed
 - **공용 `identity_args` 모듈** (T-0322) — 정체성 인자 파싱(`add_identity_args`/discriminated `parse_identity`)과 리스 원장 읽기를 전 도구 단일 진실로 수렴(도구별 복붙 제거·DRY).

@@ -66,6 +66,28 @@ fn a_conflict_is_seen_and_called_off() {
     assert_eq!(rig.with(|ctx, git| call_off(ctx, git).unwrap()), CalledOff::Nothing);
 }
 
+/// 사용자가 부른 재배치는 git 의 판과 설정에 따라 두 폴더 가운데 하나에 멈춘다. `git am` 이 멈춘 것은 재배치가 아니다.
+#[test]
+fn a_rebase_in_either_folder_is_seen() {
+    // git 2.25 에는 `--apply` 가 없고 그것이 기본이다.
+    for (form, args) in [("merge", &["rebase", "--merge", "one"][..]), ("apply", &["-c", "rebase.backend=apply", "rebase", "one"])] {
+        let rig = Rig::new(&format!("halt-user-{form}"));
+        let before = rig.view();
+        assert_ne!(rig.with(|ctx, git| ctx.git.run(&git.cwd, args, &[], None).unwrap().code), 0);
+        assert!(rig.slot.join(rig.git(&["rev-parse", "--git-path", &format!("rebase-{form}")]).trim()).is_dir());
+        let found = rig.with(|_, git| halted(git).unwrap()).unwrap();
+        assert_eq!((found.merge, found.broken(), found.branch.as_deref(), found.commit.as_deref()), (false, false, Some("two"), Some(before.0.trim())), "{form}");
+        assert_eq!((found.onto, found.from), (Some(rig.git(&["rev-parse", "one"]).trim().to_string()), Some(before.0.trim().to_string())), "{form}");
+        assert_eq!(rig.with(|ctx, git| call_off(ctx, git).unwrap()), CalledOff::Done { left: Vec::new() });
+        assert_eq!(rig.view(), before);
+    }
+    let rig = Rig::new("halt-am");
+    let folder = rig.slot.join(rig.git(&["rev-parse", "--git-path", "rebase-apply"]).trim());
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("applying"), "").unwrap();
+    assert_eq!(rig.with(|_, git| halted(git).unwrap()), None);
+}
+
 /// 끝난 재배치가 남기는 `REBASE_HEAD` 는 하다 만 것이 아니다. 멈춘 커밋이 없으면 강제로 끊긴 것이다.
 #[test]
 fn ended_and_broken_rebases_are_told_apart() {

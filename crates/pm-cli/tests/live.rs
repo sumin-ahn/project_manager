@@ -490,13 +490,17 @@ fn review_codex() {
 #[test]
 #[ignore = "실제 하네스 세션"]
 fn manager_claude() {
-    manager(Harness::Claude, "/pm-manager");
+    manager(Harness::Claude, "관리자 창을 띄워 줘");
 }
 
+/// 말로 시킨 시작과 인계를 `pm` 명령에 잇는가.
 #[test]
 #[ignore = "실제 하네스 세션"]
-fn manager_codex() {
-    manager(Harness::Codex, "$pm-manager");
+fn handoff_codex() {
+    let scene = Scene::new("handoff-codex");
+    let home = handoff_home(&scene, Harness::Codex);
+    let result = scene.session(Harness::Codex, &home, HANDOFF_PROMPT, SESSION_LIMIT);
+    scene.conclude(result, |_, _| handoff_problems(&home, TASK));
 }
 
 #[test]
@@ -964,7 +968,7 @@ fn review_judge() {
     assert_eq!(review_problems(&output), Vec::<String>::new());
 }
 
-/// 스킬이 부르는 한 줄을 설치본으로 직접 돌린 끝 상태가 통과다. 받기는 거울로만 간다.
+/// `pm desktop` 을 설치본으로 직접 돌린 끝 상태가 통과다. 받기는 거울로만 간다.
 #[test]
 fn manager_judge() {
     let scene = Scene::new("manager-judge");
@@ -982,13 +986,29 @@ fn manager_judge() {
     };
     let text = desktop();
     assert_eq!(manager_problems(&scene, &text), Vec::<String>::new());
-    let skill = import_support::read(&home, ".claude/skills/pm-manager/SKILL.md");
-    assert!(skill.contains("관리자 창을 띄웠다:"));
-    assert_names(&manager_problems(&scene, &skill), &["띄웠다는 줄이 없다"]);
+    // 그 줄을 말하기만 한 글은 띄운 것이 아니다.
+    assert_names(&manager_problems(&scene, "- rc 0: `관리자 창을 띄웠다:` 로 시작하는 줄을 그대로 보고한다."), &["띄웠다는 줄이 없다"]);
     desktop();
     assert_names(&manager_problems(&scene, &text), &["횟수가 하나가 아니다: 2"]);
     write_executable(&install.with_file_name("pm-desktop"), "다른 파일");
     assert_names(&manager_problems(&scene, &text), &["바이트와 다르다"]);
+}
+
+/// 시작하고 인계한 홈은 통과한다. 인계하지 않은 홈과 다음 일을 적지 않은 홈은 까닭이 나온다.
+#[test]
+fn handoff_judge() {
+    let judge = |name: &str, text: Option<&str>| {
+        let lab = SessionLab::of("codex", &format!("handoff-{name}"));
+        lab.add_remote();
+        let pm = lab.open_pm();
+        if let Some(text) = text {
+            lab.shell(&pm, &format!("pm handoff --task main --user-ack main '{text}'")).ok();
+        }
+        handoff_problems(&lab.home, "main")
+    };
+    assert_eq!(judge("done", Some("시작만 했다.\n다음: T-0002 를 맡긴다.")), Vec::<String>::new());
+    assert_names(&judge("open", None), &["인계 기록이 하나가 아니다: 0", "PM 이 닫히지 않았다"]);
+    assert_names(&judge("silent", Some("시작만 했다.\n다음: 이어서 한다.")), &["T-0002 가 없다"]);
 }
 
 #[test]

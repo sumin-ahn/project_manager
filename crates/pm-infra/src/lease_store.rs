@@ -195,23 +195,6 @@ pub fn identity_tag(
     })
 }
 
-/// `_CODEX_HARNESS_SESSION_MARKERS` — 값이 비지 않으면 Codex 하네스 안이다.
-const CODEX_HARNESS_SESSION_MARKERS: [&str; 2] = ["CODEX_THREAD_ID", "CODEX_CI"];
-/// Codex 의 스킬 진입 접두와 그 밖(slash)의 접두.
-const CODEX_SKILL_PREFIX: &str = "$";
-const SLASH_SKILL_PREFIX: &str = "/";
-
-/// `_runtime_skill_entry_prefix()` — Codex 표지 변수 가운데 비지 않은 값이 있으면 `$`, 아니면 `/`.
-pub fn runtime_skill_entry_prefix(env: &Env) -> &'static str {
-    let codex = CODEX_HARNESS_SESSION_MARKERS.iter().any(|key| env.get_os(key).is_some_and(|value| !value.is_empty()));
-    if codex { CODEX_SKILL_PREFIX } else { SLASH_SKILL_PREFIX }
-}
-
-/// `_runtime_skill_entry(skill)` — 사용자에게 보일 이 하네스의 PM 스킬 호출 표기.
-pub fn runtime_skill_entry(env: &Env, skill: &str) -> String {
-    format!("{}{skill}", runtime_skill_entry_prefix(env))
-}
-
 /// 객체 행만(Python `isinstance(row, dict)`).
 fn object_rows(rows: Vec<JValue>) -> Vec<JValue> {
     rows.into_iter().filter(|row| matches!(row, JValue::Obj(_))).collect()
@@ -241,10 +224,9 @@ pub enum WorkspaceLookupError {
 
 /// `resolve_task_workspace(identity, leases_file)` — task 보유 집합과 명시 repo/slot 좌표를 조인한다. 대여 기록 읽기 실패는
 /// 엔진 오류다(Python 판의 `ledger-unreadable` 거절 갈래가 없다, 다른 동작 6).
-pub fn resolve_task_workspace(identity: &Identity, leases_file: &Path, env: &Env) -> Result<Workspace, WorkspaceLookupError> {
+pub fn resolve_task_workspace(identity: &Identity, leases_file: &Path) -> Result<Workspace, WorkspaceLookupError> {
     let (status, rows) = read_lease_rows_status(leases_file).map_err(WorkspaceLookupError::Read)?;
-    let skill = runtime_skill_entry(env, "pm-env");
-    resolve_workspace_rows(identity, status, &rows, &display(leases_file), &skill)
+    resolve_workspace_rows(identity, status, &rows, &display(leases_file))
         .map_err(WorkspaceLookupError::Engine)?
         .map_err(WorkspaceLookupError::Resolution)
 }
@@ -934,7 +916,7 @@ mod tests {
         assert_eq!(identity_tag(&home, &env, &no_git(), Some("s2"), Some("u2")).unwrap().as_deref(), Some("u2/s2"));
     }
 
-    // ── 기록 상태 읽기와 스킬 표기(이 티켓이 옮김) ──
+    // ── 기록 상태 읽기 ──
 
     /// 다른 동작 3: 손상 기록은 "읽을 수 없음" 상태가 아니라 오류다.
     #[test]
@@ -959,18 +941,6 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         assert!(matches!(read_lease_rows_status(&folder).unwrap_err(), LeaseReadError::Fs(_)));
         assert!(matches!(lease_dict_rows(&folder).unwrap_err(), LeaseReadError::Fs(_)));
-    }
-
-    #[test]
-    fn runtime_skill_entry_prefix_follows_codex_markers() {
-        assert_eq!(runtime_skill_entry_prefix(&no_env()), "/");
-        assert_eq!(runtime_skill_entry(&no_env(), "pm-worktree"), "/pm-worktree");
-        for key in ["CODEX_THREAD_ID", "CODEX_CI"] {
-            assert_eq!(runtime_skill_entry_prefix(&Env::from_pairs([(key, "1")])), "$", "{key}");
-            assert_eq!(runtime_skill_entry_prefix(&Env::from_pairs([(key, "")])), "/", "빈 {key}");
-        }
-        assert_eq!(runtime_skill_entry(&Env::from_pairs([("CODEX_CI", ""), ("CODEX_THREAD_ID", "t")]), "pm-bootstrap"), "$pm-bootstrap");
-        assert_eq!(runtime_skill_entry_prefix(&Env::from_pairs([("CODEX_SESSION", "x")])), "/");
     }
 
     fn write_leases(pm_home: &Path, body: &str) {

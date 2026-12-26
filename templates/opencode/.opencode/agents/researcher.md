@@ -32,7 +32,7 @@ permission:
 > 세션(새 컨텍스트)에서 이 정의의 `model:`/`permission:` 대로 백그라운드로 구동하고, 끝나면 이 세션의
 > 마지막 응답을 `<subagent>` 메시지로 PM 에 돌려준다. **다른 하네스 PM 의 위임**은 엔진이
 > `opencode run --agent researcher` 자식 프로세스로 실행하며 같은 custom 정의의 read/glob/grep 중심 권한을 쓴다.
-> (`.opencode/pm-instructions.md` §2 위임 규약 · ADR-0006 §3/D3/D5 supersede — PM 9차)
+> (ADR-0006 §3/D3/D5 supersede — PM 9차)
 
 ## 핵심 원칙
 

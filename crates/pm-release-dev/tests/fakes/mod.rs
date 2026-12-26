@@ -9,7 +9,7 @@ const FILES: [&str; 7] = [
     "CHANGELOG.md",
     "crates/pm-core/src/lib.rs",
     ".project_manager/engine.manifest",
-    ".project_manager/wiki/pm_playbook.md",
+    ".project_manager/wiki/pm_role.md",
     "templates/claude_code/.project_manager/engine.manifest",
     "templates/codex/.project_manager/engine.manifest",
     "templates/opencode/.project_manager/engine.manifest",

@@ -6,7 +6,7 @@
 use crate::bootstrap_collect::{unset_repos, VerifyStop};
 use crate::cluster_store::{cluster_field, cluster_live_members, find_code_tree, BRANCH_KEY};
 use crate::ctx::Ctx;
-use crate::fs::{is_file, listed_names, read_text};
+use crate::fs::{exists, is_file, listed_names, read_text};
 use crate::halted::{halted, halted_text};
 use crate::home_docs::{home_rel, marked_docs, spikes, unreadable};
 use crate::lease_store::user_name;
@@ -98,7 +98,8 @@ pub fn next_items(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<NextItem
     }
     if row.is_pm() {
         let records = records_of(ctx)?;
-        let mut found = or_stuck(board_items(ctx, &records, &row.task));
+        let mut found = or_stuck(setup_items(ctx));
+        found.extend(or_stuck(board_items(ctx, &records, &row.task)));
         found.extend(or_stuck(release_items(ctx, &records, row)));
         found.extend(or_stuck(code_items(ctx, &records, row)));
         found.extend(home_items(ctx, &records, row)?);
@@ -146,6 +147,13 @@ fn or_stuck(items: Result<Vec<NextItem>, PmError>) -> Vec<NextItem> {
     })
 }
 
+/// 홈을 새로 받은 PC. 설정과 push 훅은 PC 마다 있어 git 으로 오지 않는다.
+fn setup_items(ctx: &Ctx) -> Result<Vec<NextItem>, PmError> {
+    let conf = &ctx.home.local_conf;
+    let ready = exists(conf).map_err(|error| unreadable(conf, error))?;
+    Ok(if ready { Vec::new() } else { vec![now("이 PC 갖추기", "이 PC 의 설정과 push 훅이 없다: `pm config init`".into())] })
+}
+
 /// PM 홈의 일. 결정 기록의 빈 절, 검증 방법, 올리지 않은 문서, 쓰던 조사, 할 일.
 fn home_items(ctx: &Ctx, records: &Records, row: &SessionRow) -> Result<Vec<NextItem>, PmError> {
     let (mut items, mut blank) = (Vec::new(), Vec::new());
@@ -178,7 +186,7 @@ fn home_items(ctx: &Ctx, records: &Records, row: &SessionRow) -> Result<Vec<Next
     }
     for row in areas_rows(&ctx.home)?.iter().filter(|row| row_get(row, "ask").unwrap_or_default().is_empty()) {
         let repo = shlex_quote(row_get(row, "repo").unwrap_or_default());
-        items.push(now("확인할 명령 적기", format!("{repo}: `pm config verify {repo} --ask '<명령>'`. 사용자의 확인이 필요한 명령이나 `file:<경로>` 다. 없으면 `pm config verify {repo} --ask none`")));
+        items.push(now("확인할 명령 적기", format!("{repo}: `pm config verify {repo} --ask '<명령>'`. 사용자의 확인이 필요한 명령이나 `file:<경로>` 다. 보호 영역의 파일과 폴더도 `file:<경로>` 로 적는다(폴더는 그 아래까지). 없으면 `pm config verify {repo} --ask none`")));
     }
     // 빈 절이 있는 문서는 채운 뒤에 올린다.
     items.extend(or_stuck(marked_docs(ctx, records, row.id).map(|docs| {
@@ -229,7 +237,7 @@ pub fn other_lines(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<String>
     }
     let mut lines = vec!["다른 일".to_string()];
     lines.extend(rows.iter().map(|(label, text)| line(label, text)));
-    lines.push("고르는 기준과 나머지 명령은 `pm <명령> --help` 에 있다.".to_string());
+    lines.push("명령의 목록은 `pm --help`, 고르는 기준은 `pm <명령> --help` 에 있다.".to_string());
     Ok(lines)
 }
 

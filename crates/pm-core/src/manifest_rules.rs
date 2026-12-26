@@ -158,20 +158,6 @@ pub fn merge_manifest_texts(manifests: &[(&str, &str)]) -> Result<MergedManifest
     Ok(MergedManifest { entries, text, conflicts: conflicts.into_iter().collect() })
 }
 
-/// `_entry_notation_templates_from_manifests` 의 표 — 항목 경로(`\` 를 `/` 로)마다 그 경로를 선언한 판 이름(선언 차례, 겹침 없음).
-pub fn notation_template_map(manifests: &[(&str, &[ManifestEntry])]) -> BTreeMap<String, Vec<String>> {
-    let mut contexts: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (template_dir, entries) in manifests {
-        for entry in *entries {
-            let variants = contexts.entry(entry.path.replace('\\', "/")).or_default();
-            if !variants.iter().any(|known| known == template_dir) {
-                variants.push(template_dir.to_string());
-            }
-        }
-    }
-    contexts
-}
-
 /// 추가 하네스 구획의 (시작 줄, 끝 줄) 번호 — 현재 표시만 읽는다. 시작 표시가 여럿이면 마지막 것이 끝 표시 앞의 시작이다.
 fn added_harness_block_bounds(lines: &[&str]) -> Option<(usize, usize)> {
     let mut begin = None;

@@ -177,8 +177,6 @@ mod tests {
     use crate::install_files::shown_path;
     use crate::out::{Encoding, Sink};
     use crate::tempdir::TempDir;
-    use pm_core::install_rules::{is_notation_fallback_scope, INSTANCE_SHARED_WIKI_PREFIX};
-    use pm_core::render_rules::SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR;
     use pm_core::shipped_rules::template_dirs as registered_template_dirs;
 
     fn shipped(key: &'static str, bytes: &'static [u8]) -> ShippedFile {
@@ -430,39 +428,5 @@ mod tests {
         let owned = owned_manifest_paths(&registered_template_dirs()).unwrap();
         assert!(!owned.is_empty());
         assert!(!is_render_managed(crate::install_receipt::INSTALL_RECEIPT_RELPATH, &owned));
-    }
-
-    /// 판의 manifest 미소유 출하 wiki 기록은 모두 표기 대체 범위 안이다(Python
-    /// `test_every_record_entry_is_inside_the_notation_fallback_scope`). 스킬 진입 표기가 든 출하 wiki 는 manifest 나 대체 범위로 그려지고
-    /// wiki README 는 manifest 다. 어댑터 설정·뿌리 문서는 대체 범위가 아니다(Python `test_every_shipped_wiki_with_skill_entry_has_render_channel`).
-    #[test]
-    fn shipped_wiki_has_a_notation_channel() {
-        for dir in registered_template_dirs() {
-            let owned = owned_manifest_paths(&[dir]).unwrap();
-            let channel = |rel: &str| {
-                if is_render_managed(rel, &owned) {
-                    Some("manifest")
-                } else if is_notation_fallback_scope(rel) {
-                    Some("install-fallback")
-                } else {
-                    None
-                }
-            };
-            let wiki: Vec<(String, ShippedFile)> =
-                shipped::template_files(dir, Weight::Full).unwrap().into_iter().filter(|(rel, _)| rel.starts_with(INSTANCE_SHARED_WIKI_PREFIX)).collect();
-            assert!(!wiki.is_empty(), "{dir}");
-            for (rel, _) in &wiki {
-                assert!(channel(rel).is_some(), "{dir}: {rel}");
-            }
-            let prefix = SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR.iter().find(|(name, _)| *name == dir).unwrap().1;
-            if prefix != "/" {
-                let with_entries = wiki.iter().filter(|(_, file)| file.text().is_ok_and(|text| text.contains("/pm-"))).count();
-                assert!(with_entries > 0, "{dir} wiki 에 볼 스킬 진입이 없다");
-            }
-            assert_eq!(channel(".project_manager/wiki/README.md"), Some("manifest"), "{dir}");
-            assert_ne!(channel(".codex/hooks.json"), Some("install-fallback"));
-            assert_ne!(channel("AGENTS.md"), Some("install-fallback"));
-            assert_ne!(channel("CLAUDE.md"), Some("install-fallback"));
-        }
     }
 }

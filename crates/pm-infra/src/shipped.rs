@@ -9,13 +9,12 @@
 use crate::render::{render_full, RenderCtx};
 use pm_core::install_rules::{lite_selection, Weight, HARNESS_TEMPLATE_DIRS};
 use pm_core::manifest_rules::{
-    dest_relpath_for, manifest_owner_index, merge_manifest_texts, notation_template_map, parse_manifest_text, remap_to_dest,
+    dest_relpath_for, manifest_owner_index, merge_manifest_texts, parse_manifest_text, remap_to_dest,
     source_root_rel, ManifestEntry, MergeManifestError, MergedManifest,
 };
 use pm_core::markdown_text::normalized_newlines;
-use pm_core::render_rules::{render_minimal, Draw, DrawKind, RenderError};
+use pm_core::render_rules::{Draw, DrawKind, RenderError};
 use pm_core::shipped_rules::{is_engine_copy, is_under, template_dirs as registered_template_dirs, template_key, template_rel, TEMPLATE_MANIFEST_REL};
-use std::collections::BTreeMap;
 use std::fmt;
 
 mod table {
@@ -143,13 +142,6 @@ pub fn merge_template_manifests(template_dirs: &[&str]) -> Result<MergedManifest
     merge_manifest_texts(&pairs).map_err(ShippedError::Merge)
 }
 
-/// `_entry_notation_templates_from_manifests` — 고른 판의 항목 경로 → 그 경로를 선언한 판 이름(선언 차례).
-pub fn notation_templates(template_dirs: &[&str]) -> Result<BTreeMap<String, Vec<String>>, ShippedError> {
-    let manifests = template_dirs.iter().map(|dir| template_manifest(dir)).collect::<Result<Vec<_>, _>>()?;
-    let pairs: Vec<(&str, &[ManifestEntry])> = template_dirs.iter().copied().zip(manifests.iter().map(Vec::as_slice)).collect();
-    Ok(notation_template_map(&pairs))
-}
-
 /// manifest 항목 하나의 출하 — (dest 경로, 출하 파일)들, 넣은 원본 없음(`@target-owned` 여부), 엔진 사본 항목.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryShipping {
@@ -186,7 +178,7 @@ pub fn entry_shipping(manifest: &[ManifestEntry], board_separated: bool) -> Vec<
         .collect()
 }
 
-/// 출하 파일을 그 갈래로 그린다 — 전면은 conf 값까지(`render::render_full`), 최소는 호출 표기·평탄 명령·codex 상세만, 복사는 글
+/// 출하 파일을 그 갈래로 그린다 — 전면은 conf 값까지(`render::render_full`), 복사는 글
 /// 그대로. 오류 글의 원본 표기는 출하 파일 키다(Python 은 체크아웃 절대 경로, 설계 D1).
 pub fn render_shipped(
     ctx: &RenderCtx,
@@ -199,7 +191,6 @@ pub fn render_shipped(
     let text = file.text()?;
     Ok(match draw.kind {
         DrawKind::Full => render_full(ctx, file.key, &text, conf, draw, card_path, check_reasoning)?,
-        DrawKind::Minimal => render_minimal(&text, file.key, draw, ctx.skill_names)?,
         DrawKind::Copy => text,
     })
 }
@@ -209,10 +200,9 @@ mod tests {
     use super::*;
     use crate::shipped_collect::{collect, table_source, write_out, CONTENT_DIR, TABLE_FILE};
     use pm_core::install_rules::{shared_path_readers, ADD_HARNESS_ADAPTER, INSTANCE_OWNED_ADAPTER_FILES, LITE_SUFFIX, REGISTERED_HARNESSES};
-    use pm_core::render_rules::{template_copy_bytes, SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR};
+    use pm_core::render_rules::template_copy_bytes;
     use pm_core::sha256::sha256_hex;
-    use pm_core::shipped_rules::{is_template_file, root_sources, template_skill_name, TEMPLATES_DIR};
-    use regex::Regex;
+    use pm_core::shipped_rules::{is_template_file, root_sources, TEMPLATES_DIR};
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -297,13 +287,11 @@ mod tests {
         expected.extend(derived.iter().map(|(key, (_, _, source))| (key.clone(), source.executable)));
         let embedded: BTreeMap<String, bool> = files().map(|file| (file.key.to_string(), file.executable)).collect();
         assert_eq!(embedded, expected);
-        let skills: BTreeSet<&str> = files().filter_map(|file| template_skill_name(file.key)).collect();
-        let skills: Vec<String> = skills.into_iter().map(str::to_string).collect();
         for shipped in files() {
             let bytes = match derived.get(shipped.key) {
                 Some((dir, entry, source)) => {
                     let dest = template_rel(shipped.key, dir).unwrap();
-                    template_copy_bytes(entry, dest, source.key, dir, source.bytes, &skills).unwrap()
+                    template_copy_bytes(entry, dest, source.bytes)
                 }
                 None => std::fs::read(root().join(shipped.key)).unwrap(),
             };
@@ -315,9 +303,8 @@ mod tests {
         assert!(files().all(|file| !file.key.contains("/.project_manager/tools/") && !file.key.starts_with(".project_manager/tools/")));
     }
 
-    /// 뿌리 스킬마다 opencode 판에 같은 이름의 사람 명령이 있고, 그 밖의 명령은 없다. 명령은 뿌리 스킬 글로 만든 것이라 상세 문서가 있는
-    /// 스킬은 상세 링크가 그 스킬 자리를 가리키고, 없는 스킬은 링크가 없다(Python `test_manifest_maps_every_command_to_root_canonical_skill`,
-    /// `test_opencode_command_copy_channel_restored`).
+    /// 뿌리 스킬마다 opencode 판에 같은 이름의 사람 명령이 있고, 그 밖의 명령은 없다. 명령은 뿌리 스킬 글에 인자 줄을 붙인 것이다
+    /// (Python `test_manifest_maps_every_command_to_root_canonical_skill`, `test_opencode_command_copy_channel_restored`).
     #[test]
     fn opencode_commands_pair_with_root_skills() {
         let skills: BTreeSet<&str> = files().filter_map(|file| file.key.strip_prefix(".claude/skills/")?.strip_suffix("/SKILL.md")).collect();
@@ -326,9 +313,9 @@ mod tests {
         assert!(!skills.is_empty());
         assert_eq!(commands, skills);
         for name in commands {
-            let text = file(&template_key("opencode", &format!(".opencode/command/{name}.md"))).unwrap().text().unwrap();
-            let linked = text.contains(&format!("](../../.claude/skills/{name}/references/operational-details.md)"));
-            assert_eq!(linked, file(&format!(".claude/skills/{name}/references/operational-details.md")).is_some(), "{name}");
+            let text = |key: &str| file(key).unwrap().text().unwrap();
+            let command = text(&template_key("opencode", &format!(".opencode/command/{name}.md")));
+            assert!(command.strip_prefix(&text(&format!(".claude/skills/{name}/SKILL.md"))).is_some_and(|rest| rest.contains("$ARGUMENTS")), "{name}");
         }
     }
 
@@ -462,7 +449,7 @@ mod tests {
     }
 
     /// manifest 미소유 출하 wiki 기록(인스턴스 상태 자리 파일, Python `UNOWNED_SHIPPED_WIKI_RECORDS`).
-    const UNOWNED_SHIPPED_WIKI_RECORDS: [&str; 20] = [
+    const UNOWNED_SHIPPED_WIKI_RECORDS: [&str; 19] = [
         ".project_manager/wiki/architecture.md",
         ".project_manager/wiki/decisions/README.md",
         ".project_manager/wiki/domain/README.md",
@@ -476,7 +463,6 @@ mod tests {
         ".project_manager/wiki/raw/README.md",
         ".project_manager/wiki/specs/README.md",
         ".project_manager/wiki/status.md",
-        ".project_manager/wiki/status_done.md",
         ".project_manager/wiki/tickets/README.md",
         ".project_manager/wiki/tickets/blocked/.gitkeep",
         ".project_manager/wiki/tickets/claimed/.gitkeep",
@@ -566,50 +552,6 @@ mod tests {
         }
     }
 
-    fn entry_prefix(template_dir: &str) -> &'static str {
-        SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR.iter().find(|(dir, _)| *dir == template_dir).unwrap().1
-    }
-
-    /// 스킬 카드 제목은 판의 진입 표기를 쓴다(claude·codex 는 `<폴더>/skills/<이름>/SKILL.md`, opencode 는 `.opencode/command/<이름>.md`).
-    #[test]
-    fn skill_card_headings_use_native_notation() {
-        let card = Regex::new(r"\A\.[^/]+/skills/([^/]+)/SKILL\.md\z").unwrap();
-        let command = Regex::new(r"\A\.opencode/command/([^/]+)\.md\z").unwrap();
-        for harness in REGISTERED_HARNESSES {
-            let dir = harness_template(harness);
-            let pattern = if harness == "opencode" { &command } else { &card };
-            let cards: Vec<(String, &'static str)> =
-                template_rels(dir).into_iter().filter_map(|rel| pattern.captures(rel).map(|caps| (caps[1].to_string(), rel))).collect();
-            assert!(!cards.is_empty(), "{harness}");
-            for (name, rel) in cards {
-                let heading = Regex::new(&format!(r"(?m)^# {}(?:\s|$)", regex::escape(&format!("{}{name}", entry_prefix(dir))))).unwrap();
-                let text = file(&template_key(dir, rel)).unwrap().text().unwrap();
-                assert!(heading.is_match(&text), "{dir}/{rel}");
-            }
-        }
-    }
-
-    /// 진입 문서가 판 표기의 시작 호출을 담았는가(틀린 접두의 같은 호출이 없어야 한다).
-    fn native_entry_ok(text: &str, template_dir: &str) -> bool {
-        let native = entry_prefix(template_dir);
-        let wrong = if native == "$" { "/" } else { "$" };
-        text.contains(&format!("`{native}pm-bootstrap")) && !text.contains(&format!("`{wrong}pm-bootstrap"))
-    }
-
-    /// 뿌리 진입 문서가 판 표기의 시작 호출을 담았고, 첫 호출의 접두를 틀린 것으로 바꾸면 판정이 깨진다.
-    #[test]
-    fn root_entry_docs_use_native_notation() {
-        for (harness, _, root_doc) in ADD_HARNESS_ADAPTER {
-            let dir = harness_template(harness);
-            let text = file(&template_key(dir, root_doc)).unwrap().text().unwrap();
-            assert!(native_entry_ok(&text, dir), "{harness}");
-            let native = entry_prefix(dir);
-            let wrong = if native == "$" { "/" } else { "$" };
-            let poisoned = text.replacen(&format!("`{native}pm-bootstrap"), &format!("`{wrong}pm-bootstrap"), 1);
-            assert!(!native_entry_ok(&poisoned, dir), "{harness}");
-        }
-    }
-
     /// 넣은 목록에 마크다운이 아닌 훅 설정·JS·명령 규칙 파일이 든다.
     #[test]
     fn embedded_set_includes_non_markdown_files() {
@@ -648,8 +590,7 @@ mod tests {
             }).collect();
             let template = if board_separated { ".project_manager/board/tickets/_template.md" } else { ".project_manager/wiki/tickets/_template.md" };
             assert!(dests.contains(&template), "{board_separated}");
-            let delegate = dests.iter().filter(|dest| **dest == ".agents/skills/pm-dev-delegate/SKILL.md").count();
-            assert_eq!(delegate, 1);
+            assert_eq!(dests.iter().filter(|dest| **dest == ".agents/skills/pm/SKILL.md").count(), 1);
         }
         let mut missing = manifest.clone();
         missing.push(pm_core::manifest_rules::parse_manifest_line(".x/none @target-owned").unwrap());

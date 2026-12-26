@@ -95,6 +95,16 @@ impl From<GitError> for EngineError {
     }
 }
 
+/// 엔진 오류로 바꾼다. 시간이 다 된 것이면 늘리는 변수를 덧붙인다.
+pub fn limited_by(error: GitError, var: &str) -> EngineError {
+    let timed_out = matches!(error, GitError::Timeout { .. });
+    let mut error = EngineError::from(error);
+    if timed_out {
+        error.detail.push_str(&format!(". 더 기다리려면 환경 변수 {var} 에 초를 적고 다시 실행한다. none 은 끝까지 기다린다"));
+    }
+    error
+}
+
 /// `git -C <cwd> <args>` 실행기. `env_add` 는 환경 표 위에 덧붙일 값, `timeout` 이 None 이면 끝까지 기다린다.
 pub trait GitRunner {
     fn run(&self, cwd: &Path, args: &[&str], env_add: &[(&str, &str)], timeout: Option<Duration>)
@@ -1259,6 +1269,20 @@ mod tests {
         let git = RealGit::new(&env).unwrap();
         assert_eq!(git.run_interactive(d.path(), &["--version"], NULL_STREAMS, Some(BOARD_GIT_TIMEOUT)).unwrap(), 0);
         assert_eq!(git.run_interactive(d.path(), &["rev-parse", "--verify", "nope"], NULL_STREAMS, None).unwrap(), 128);
+    }
+
+    #[test]
+    fn a_timed_out_git_names_the_limit_to_raise() {
+        let timed_out = || GitError::Timeout { argv: vec!["git".into(), "worktree".into()], after: Duration::from_secs(1800) };
+        assert_eq!(
+            limited_by(timed_out(), GIT_TIMEOUT_VAR).detail,
+            "Command '['git', 'worktree']' timed out after 1800 seconds. 더 기다리려면 환경 변수 PM_GIT_TIMEOUT 에 초를 적고 다시 실행한다. none 은 끝까지 기다린다"
+        );
+        assert!(limited_by(timed_out(), SUBMODULE_TIMEOUT_VAR).detail.contains(" PM_SUBMODULE_TIMEOUT 에 "));
+        for error in [|| GitError::Missing, || GitError::Io(std::io::ErrorKind::PermissionDenied.into())] {
+            let (kept, plain) = (limited_by(error(), GIT_TIMEOUT_VAR), EngineError::from(error()));
+            assert_eq!((kept.kind, kept.detail), (plain.kind, plain.detail));
+        }
     }
 
     #[test]

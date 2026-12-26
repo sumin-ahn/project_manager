@@ -3,7 +3,7 @@
 //!
 //! 치환 제외(방법론 문서·engine.manifest·소비 시점 토큰), 치환 지도와 한 번 훑는 치환, 줄마다 TODO 표시, 성분 차례, 템플릿 산출물
 //! 이름, 채우기 드라이버 표와 프롬프트, 켜는 값 판정, 채우기 하네스 고르기, 모델 고르기 안내와 입력 해석, 상한 줄, 결과 줄, 신뢰
-//! 안내 줄, playbook 스텁 글. 파일·프로세스를 건드리지 않고 바깥 입력이 무엇이든 panic 하지 않는다.
+//! 안내 줄. 파일·프로세스를 건드리지 않고 바깥 입력이 무엇이든 panic 하지 않는다.
 //!
 //! Python 판과 다른 곳(설계 6장): 치환은 한 번 훑어 값 안의 자리 표시를 다시 바꾸지 않는다(D5). TODO 표시는 토큰이 든 그 줄에
 //! 붙는다(D6, Python 은 줄 글을 문서 전체에서 처음 찾은 곳에 붙인다). 엔진 소스 갈래(`.project_manager/tools/**`)는 출하하지 않아
@@ -19,29 +19,6 @@ use std::collections::BTreeSet;
 pub const TODO_MARKER: &str = " <!-- TODO: 손으로 채우세요 -->";
 /// TODO 표시를 붙이지 않는 줄의 표지 글(대소문자 그대로).
 const TODO_WORD: &str = "TODO";
-/// `PM_PLAYBOOK_LOCAL_RELPATH` — 인스턴스 소유 playbook 스텁 자리.
-pub const PLAYBOOK_LOCAL_RELPATH: &str = ".project_manager/wiki/pm_playbook.local.md";
-/// `PM_PLAYBOOK_LOCAL_STUB` — 스텁 본문(Python 글 바이트 그대로, 910바이트).
-pub const PLAYBOOK_LOCAL_STUB: &str = "---
-title: PM Playbook — 프로젝트별 누적 학습 (instance)
-type: playbook-local
----
-
-# PM Playbook — 프로젝트 누적 학습·도메인 사례
-
-> [[pm_playbook]] (엔진 · `pm update` 가 자동 갱신하는 **순수 방법론**)의 **프로젝트별 칸**.
-> 이 파일은 **인스턴스 소유** — 프레임워크 갱신이 안 건드린다(manifest 밖·tracked).
-> 이 프로젝트의 **누적 묶음 학습·도메인 사례**를 여기 적는다 (방법론 일반론은 [[pm_playbook]]).
-
-## 누적 묶음 학습 (이 프로젝트 고유)
-
-<!-- TODO: 이 프로젝트에서 정착한 묶음 운영 학습·도메인 특수 패턴을 누적한다.
-  실시간 학습 trail 은 log/current.md entry 가 매체 — 여기엔 *정착된* 패턴만 받아 적는다. -->
-
-## 도메인 사례
-
-<!-- TODO: 이 프로젝트 도메인에 특화된 ticket/묶음 사례. 없으면 절 삭제. -->
-";
 /// 채우기 raw·프롬프트 파일 폴더(대상 기준).
 pub const FILL_DIR: &str = ".project_manager/.local/fill";
 /// `DEFAULT_TAGLINE` — `{{PROJECT_TAGLINE}}` 값.
@@ -215,7 +192,6 @@ pub fn fill_prompt(dest_shown: &str, tokens: &[&str]) -> String {
          확정이 아니라 사람이 검토할 *초안*이다. 다음 placeholder 각각에 대해 한국어로 제안하라:\n\
          {}\n\n  \
          - {{{{PROJECT_CONSTRAINTS}}}}: 이 프로젝트의 아키텍처 불변식·금지(핵심 결정 경계 등).\n  \
-         - {{{{PROTECTED_PATHS}}}}: code author + ADR 없이 건드리면 안 되는 파일/디렉토리.\n  \
          - {{{{USER_GATE_ITEMS}}}}: PM 자율 결정 밖 — 사용자 사전 동의가 필요한 행위.\n\
          불확실하면 빈 항목으로 두고 사람이 채우도록 TODO 를 남겨라.",
         token_lines.join("\n")
@@ -390,8 +366,7 @@ pub fn claude_trust_lines() -> &'static [&'static str] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::install_rules::{FREE_FORM_TOKENS, HARNESS_TEMPLATE_DIRS};
-    use crate::render_rules::{HARNESS_LABEL_BY_TEMPLATE_DIR, SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR};
+    use crate::install_rules::FREE_FORM_TOKENS;
 
     fn owned(rels: &[&str]) -> Vec<String> {
         rels.iter().map(|rel| rel.to_string()).collect()
@@ -444,10 +419,10 @@ mod tests {
     #[test]
     fn todo_marks_follow_each_line() {
         let tokens = FREE_FORM_TOKENS;
-        let text = "TODO x {{PROTECTED_PATHS}}\n{{PROTECTED_PATHS}}\n";
+        let text = "TODO x {{PROJECT_CONSTRAINTS}}\n{{PROJECT_CONSTRAINTS}}\n";
         let (marked, todos) = mark_todo_lines(text, &tokens).unwrap();
-        assert_eq!(marked, format!("TODO x {{{{PROTECTED_PATHS}}}}\n{{{{PROTECTED_PATHS}}}}{TODO_MARKER}\n"));
-        assert_eq!(todos, ["{{PROTECTED_PATHS}}"]);
+        assert_eq!(marked, format!("TODO x {{{{PROJECT_CONSTRAINTS}}}}\n{{{{PROJECT_CONSTRAINTS}}}}{TODO_MARKER}\n"));
+        assert_eq!(todos, ["{{PROJECT_CONSTRAINTS}}"]);
         assert_eq!(mark_todo_lines(&marked, &tokens), None);
         let (crlf, todos) = mark_todo_lines("{{PROJECT_CONSTRAINTS}} and {{USER_GATE_ITEMS}}\r\nz\rq {{USER_GATE_ITEMS}}\r", &tokens).unwrap();
         assert_eq!(crlf, format!("{{{{PROJECT_CONSTRAINTS}}}} and {{{{USER_GATE_ITEMS}}}}{TODO_MARKER}\r\nz\rq {{{{USER_GATE_ITEMS}}}}{TODO_MARKER}\r"));
@@ -505,9 +480,8 @@ mod tests {
     }
 
     /// 드라이버 표와 채우기 가능 하네스는 등록 표에서 나온다(Python `test_fill_capability_and_runner_mapping_are_registry_derived`).
-    /// 판 이름마다 표기 두 표에 값이 있다(표기 미등록 검사를 옮기지 않는 대신의 표 완결성).
     #[test]
-    fn driver_table_and_notation_tables_are_complete() {
+    fn driver_table_is_complete() {
         assert_eq!(fill_capable_harnesses(), REGISTERED_HARNESSES);
         for harness in fill_capable_harnesses() {
             let driver = fill_driver(harness).unwrap();
@@ -517,12 +491,6 @@ mod tests {
         assert_eq!(fill_driver("opencode").unwrap().transport, PromptTransport::File);
         assert!(!fill_driver("claude").unwrap().emits_progress);
         assert!(fill_driver("gemini").is_none());
-        for (_, dirs) in HARNESS_TEMPLATE_DIRS {
-            for dir in dirs {
-                assert!(SKILL_ENTRY_PREFIX_BY_TEMPLATE_DIR.iter().any(|(name, _)| name == dir), "{dir}");
-                assert!(HARNESS_LABEL_BY_TEMPLATE_DIR.iter().any(|(name, _)| name == dir), "{dir}");
-            }
-        }
     }
 
     /// 모델 고르기 입력 — EOF·빈 줄·정수 아님·0·범위 밖은 고름 없음, 유니코드 10진 숫자·부호·밑줄은 Python `int` 처럼 읽는다.
@@ -568,13 +536,12 @@ mod tests {
         assert_eq!(fill_limits_line(Some(900.0), 3600.0), "[fill auto] 실행 상한: idle=900초 · wall=3600초 (중단: Ctrl-C)");
     }
 
-    /// 채우기 하네스 고르기, 스텁 길이.
+    /// 채우기 하네스 고르기.
     #[test]
     fn small_rules() {
         assert_eq!(resolve_fill_harness(Some("codex"), &["claude"]), Some("codex"));
         assert_eq!(resolve_fill_harness(None, &["opencode", "codex"]), Some("opencode"));
         assert_eq!(resolve_fill_harness(None, &[]), None);
-        assert_eq!(PLAYBOOK_LOCAL_STUB.len(), 910);
         assert_eq!(substitution_map("n", "d")[1], ("{{PROJECT_TAGLINE}}", DEFAULT_TAGLINE.to_string()));
         assert!(fill_prompt("/x", &["{{A}}"]).contains("이 저장소(/x)를 분석해"));
         assert_eq!(codex_trust_lines().len(), 6);

@@ -10,7 +10,7 @@ Claude Project Framework 의 **agy(Google Antigravity CLI) 어댑터** 타깃. �
 
 - **`AGENTS.md`** (진입): agy 가 자동으로 읽는다. agy 는 규칙 파일 하나를 24,000바이트에서 자르므로 그 안에 둔다.
   홈에 `GEMINI.md` 가 있으면 agy 가 그것도 함께 읽는다. 엔진은 그 파일을 만들거나 고치지 않는다.
-- **`.agents/skills/`**: PM 스킬. `/<이름>` 으로 부른다. 원본은 저장소 뿌리의 `.claude/skills/` 다.
+- **`.agents/skills/`**: 입구 `/pm` 과 `/pm-qa` 둘. 원본은 저장소 뿌리의 `.claude/skills/` 다.
 
 - **`.agents/hooks.json`**: `pm hook agy` 를 부르는 훅. 도구 호출을 막고, 모델을 부르기 전에 알릴 글을 넣고, 턴이
   끝날 때 메시지를 기다리는 명령이 도는지 본다. 고치지 않은 파일은 `pm update` 가 새 판으로 바꾼다.
@@ -94,8 +94,8 @@ pm config add-harness agy                  # 다른 하네스를 쓰는 홈에 �
 
 ## 다른 하네스와 함께 쓰기
 
-`AGENTS.md` 와 `.agents/skills/` 는 다른 하네스도 읽는다. 함께 깔면 아래 하네스 판의 파일을 쓰고, 부르는 표기가 다르면 둘을 나란히
-적는다. 이미 있는 `AGENTS.md` 는 그대로 두고 부르는 표기만 고친다.
+`AGENTS.md` 와 `.agents/skills/` 는 다른 하네스도 읽는다. 함께 깔면 아래 하네스 판의 파일을 쓴다.
+이미 있는 `AGENTS.md` 는 그대로 둔다.
 
 | 함께 깐 하네스 | `AGENTS.md` | `.agents/skills/` |
 |---|---|---|

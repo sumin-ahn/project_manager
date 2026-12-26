@@ -3,86 +3,89 @@
 //! `<…>` 자리와 파일의 내용만 시험이 채운다. 출력에 나오지 않은 명령을 부르면 그 자리에서 실패한다.
 
 use crate::session_review::{decide, finish_as_shown, fixed};
+use pm_core::session_rules::first_line;
 use crate::session_support::{shipped, write, Follower, SessionLab, CLUSTER, PM_SESSION};
 
-/// 역할 카드, 시험 문서, 스킬을 비운다. 스킬 폴더 전체와 루트의 안내 글은 이 홈에 처음부터 없다.
+/// 홈에 까는 글(역할 카드, 시험 문서, PM 의 기준과 원칙, 스킬)을 비운다. 진입 문서는 이 홈에 처음부터 없다.
 fn emptied(lab: &SessionLab) {
-    let cards = ["architect", "developer", "code-reviewer", "qa", "researcher"].map(|role| format!(".project_manager/wiki/roles/{role}.md"));
-    let skills = ["pm-bootstrap", "pm-dev-delegate", "pm-qa"].map(|skill| format!(".claude/skills/{skill}/SKILL.md"));
-    for rel in cards.into_iter().chain(skills).chain([".project_manager/wiki/testing.md".to_string()]) {
+    let cards = ["architect", "developer", "code-reviewer", "qa", "researcher"].map(|role| format!("roles/{role}.md"));
+    let wiki = cards.into_iter().chain(["testing.md", "pm_role.md", "pm_principles.md"].map(str::to_string)).map(|name| format!(".project_manager/wiki/{name}"));
+    let skills = ["pm", "pm-qa"].map(|skill| format!(".claude/skills/{skill}/SKILL.md"));
+    for rel in wiki.chain(skills) {
         write(&lab.home.join(rel), "");
     }
 }
 
+/// 네 하네스 모두, 출력에 보인 명령만으로 초안에서 종결까지 간다.
 #[test]
 fn printed_commands_alone_finish_a_cluster() {
-    let lab = SessionLab::new("empty-home");
-    emptied(&lab);
-    lab.leave_one_draft();
-    let claimed = lab.board().join("tickets/claimed");
-    // 종결은 묶음을 통합 브랜치의 작업 트리에서 합친다.
-    lab.open_integration();
+    for harness in ["claude", "codex", "opencode", "agy"] {
+        let lab = SessionLab::of(harness, &format!("empty-{harness}"));
+        emptied(&lab);
+        lab.leave_one_draft();
+        let claimed = lab.board().join("tickets/claimed");
+        // 종결은 묶음을 통합 브랜치의 작업 트리에서 합친다.
+        lab.open_integration();
 
-    let pm = Follower::new(&lab);
-    let shown = lab.shell(PM_SESSION, "pm session").ok();
-    let shown = pm.follow(PM_SESSION, &shown, "pm bootstrap --task");
-    pm.follow(PM_SESSION, &shown, "pm board cluster new");
-    let shown = lab.shell(PM_SESSION, "pm session").ok();
+        let pm = Follower::new(&lab);
+        let shown = lab.shell(lab.pm_session, "pm session").ok();
+        let shown = pm.follow(lab.pm_session, &shown, "pm bootstrap --task");
+        pm.follow(lab.pm_session, &shown, "pm board cluster new");
+        let shown = lab.shell(lab.pm_session, "pm session").ok();
 
-    // 구현. 초안을 올리고 잡는 명령은 따로 없다.
-    let shown = pm.follow(PM_SESSION, &shown, "pm session assign developer T-0001");
-    assert!(shown.contains("  티켓 T-0001 올리고 잡음\n"), "{shown}");
-    let launched = lab.launches().pop().unwrap();
-    let developer = launched.session.clone();
-    let shown = pm.follow(&developer, launched.line(), "pm session join developer");
-    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
-    lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
-    pm.follow(&developer, &shown, "pm session submit T-0001");
+        // 구현. 초안을 올리고 잡는 명령은 따로 없다.
+        let shown = pm.follow(lab.pm_session, &shown, "pm session assign developer T-0001");
+        assert!(shown.contains("  티켓 T-0001 올리고 잡음\n"), "{shown}");
+        let developer = lab.launched();
+        let shown = pm.follow(&developer, &first_line("developer", "main"), "pm session join developer");
+        lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+        lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
+        pm.follow(&developer, &shown, "pm session submit T-0001");
 
-    // 리뷰와 지적.
-    let shown = lab.shell(PM_SESSION, "pm session").ok();
-    let shown = pm.follow(PM_SESSION, &shown, "pm session inbox");
-    pm.follow(PM_SESSION, &shown, "pm session assign code-reviewer");
-    let launched = lab.launches().pop().unwrap();
-    let reviewer = launched.session.clone();
-    let shown = pm.follow(&reviewer, launched.line(), "pm session join code-reviewer");
-    lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
-    let shown = pm.follow(&reviewer, &shown, "pm session submit");
-    lab.compare_lessons(&reviewer);
-    pm.follow(&reviewer, &shown, "pm session submit");
-    let shown = lab.shell(PM_SESSION, "pm session").ok();
-    let shown = pm.follow(PM_SESSION, &shown, "pm session inbox");
-    let form = pm.follow(PM_SESSION, &shown, "pm delegate review disposition-template");
-    decide(&lab, "T-0001", &form);
+        // 리뷰와 지적.
+        let shown = lab.shell(lab.pm_session, "pm session").ok();
+        let shown = pm.follow(lab.pm_session, &shown, "pm session inbox");
+        pm.follow(lab.pm_session, &shown, "pm session assign code-reviewer");
+        let reviewer = lab.launched();
+        let shown = pm.follow(&reviewer, &first_line("code-reviewer", "main"), "pm session join code-reviewer");
+        lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
+        let shown = pm.follow(&reviewer, &shown, "pm session submit");
+        lab.compare_lessons(&reviewer);
+        pm.follow(&reviewer, &shown, "pm session submit");
+        let shown = lab.shell(lab.pm_session, "pm session").ok();
+        let shown = pm.follow(lab.pm_session, &shown, "pm session inbox");
+        let form = pm.follow(lab.pm_session, &shown, "pm delegate review disposition-template");
+        decide(&lab, "T-0001", &form);
 
-    // 수정과 다시 리뷰.
-    let shown = lab.shell(PM_SESSION, "pm session").ok();
-    assert!(shown.contains("받아들인 지적 1건"), "{shown}");
-    pm.follow(PM_SESSION, &shown, "pm session assign developer T-0001");
-    let shown = lab.shell(&developer, "pm session").ok();
-    let shown = pm.follow(&developer, &shown, "pm session inbox");
-    let round = lab.round("T-0001/03-developer.md");
-    let form = std::fs::read_to_string(&round).unwrap();
-    lab.edit(&developer, &round, &fixed(&form)).ok();
-    pm.follow(&developer, &shown, "pm session submit T-0001");
-    let shown = lab.shell(PM_SESSION, "pm session").ok();
-    pm.follow(PM_SESSION, &shown, "pm session assign code-reviewer");
-    let shown = lab.shell(&reviewer, "pm session").ok();
-    let shown = pm.follow(&reviewer, &shown, "pm session inbox");
-    lab.write_review(&reviewer, "T-0001/04-code-reviewer.md", &[], &["F-001"]);
-    let shown = pm.follow(&reviewer, &shown, "pm session submit");
-    lab.compare_lessons(&reviewer);
-    pm.follow(&reviewer, &shown, "pm session submit");
+        // 수정과 다시 리뷰.
+        let shown = lab.shell(lab.pm_session, "pm session").ok();
+        assert!(shown.contains("받아들인 지적 1건"), "{shown}");
+        pm.follow(lab.pm_session, &shown, "pm session assign developer T-0001");
+        let shown = lab.shell(&developer, "pm session").ok();
+        let shown = pm.follow(&developer, &shown, "pm session inbox");
+        let round = lab.round("T-0001/03-developer.md");
+        let form = std::fs::read_to_string(&round).unwrap();
+        lab.edit(&developer, &round, &fixed(&form)).ok();
+        pm.follow(&developer, &shown, "pm session submit T-0001");
+        let shown = lab.shell(lab.pm_session, "pm session").ok();
+        pm.follow(lab.pm_session, &shown, "pm session assign code-reviewer");
+        let shown = lab.shell(&reviewer, "pm session").ok();
+        let shown = pm.follow(&reviewer, &shown, "pm session inbox");
+        lab.write_review(&reviewer, "T-0001/04-code-reviewer.md", &[], &["F-001"]);
+        let shown = pm.follow(&reviewer, &shown, "pm session submit");
+        lab.compare_lessons(&reviewer);
+        pm.follow(&reviewer, &shown, "pm session submit");
 
-    // 종결. 완료 조건의 칸은 PM 이 티켓에서 채운다.
-    let ticket = claimed.join("T-0001-x.md");
-    let text = std::fs::read_to_string(&ticket).unwrap();
-    std::fs::write(&ticket, text.replace("- [ ] 구현", "- [x] 구현")).unwrap();
-    let shown = lab.shell(PM_SESSION, "pm session").ok();
-    assert!(shown.contains("리뷰가 끝났고 남은 지적이 없음"), "{shown}");
-    pm.follow(PM_SESSION, &shown, "pm finish --cluster");
-    assert!(lab.board().join("tickets/done/T-0001-x.md").exists(), "{}", lab.slots.leases());
-    assert_eq!(pm.called.borrow().len(), 20, "{:?}", pm.called.borrow());
+        // 종결. 완료 조건의 칸은 PM 이 티켓에서 채운다.
+        let ticket = claimed.join("T-0001-x.md");
+        let text = std::fs::read_to_string(&ticket).unwrap();
+        std::fs::write(&ticket, text.replace("- [ ] 구현", "- [x] 구현")).unwrap();
+        let shown = lab.shell(lab.pm_session, "pm session").ok();
+        assert!(shown.contains("리뷰가 끝났고 남은 지적이 없음"), "{shown}");
+        pm.follow(lab.pm_session, &shown, "pm finish --cluster");
+        assert!(lab.board().join("tickets/done/T-0001-x.md").exists(), "{}", lab.slots.leases());
+        assert_eq!(pm.called.borrow().len(), 20, "{:?}", pm.called.borrow());
+    }
 }
 
 /// PM 혼자 티켓을 만들어 고치고 내고 합친다. 다른 세션을 띄우지 않는다.
@@ -137,22 +140,6 @@ fn a_pm_alone_finishes_a_ticket_from_printed_commands() {
     let log = lab.read(".project_manager/wiki/log/current.md");
     assert!(log.contains("리뷰 없음(PM 이 직접 했다)") && log.contains("쿠폰 칸이 정산에 필요하다"), "{log}");
     assert!(lab.launches().is_empty(), "다른 세션을 띄우지 않는다");
-}
-
-/// agy 세션도 첫 글과 출력의 명령만으로 제출까지 간다.
-#[test]
-fn an_agy_session_submits_from_printed_commands() {
-    let lab = SessionLab::of("agy", "empty-agy");
-    emptied(&lab);
-    let pm = Follower::new(&lab);
-    lab.open_pm();
-    lab.shell(lab.pm_session, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
-    let developer = lab.launched();
-    let shown = pm.follow(&developer, &pm_core::session_rules::first_line("developer", "main"), "pm session join developer");
-    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
-    lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
-    pm.follow(&developer, &shown, "pm session submit T-0001");
-    assert_eq!(lab.files_of("HEAD"), ["a/x.txt"]);
 }
 
 /// 규칙을 어긴 자리마다 거절 글이 할 일을 알려 주고, 그 글의 명령만으로 배운 점을 문서에 반영하는 데까지 간다.

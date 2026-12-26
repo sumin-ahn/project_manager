@@ -195,7 +195,7 @@ fn claude_grant_prompt(ctx: &Ctx, payload: &JValue) -> Result<Option<JValue>, Pm
 
 /// `pm hook claude delegate-channel` — 표준 입력 바이트를 R7-03 판정에 넘긴다.
 pub fn claude_delegate_channel(ctx: &Ctx, raw: &[u8]) -> Result<Option<JValue>, PmError> {
-    Ok(claude_delegate_hook(&ctx.home, &read_hook_object(raw)?, ctx.env)?)
+    Ok(claude_delegate_hook(&ctx.home, &read_hook_object(raw)?)?)
 }
 
 /// `pm hook claude ctx` 의 결과 — 응답(없을 수 있음)과 표준 오류에 낼 줄.
@@ -351,7 +351,7 @@ pub fn codex_feature_answer(ctx: &Ctx, feature: &CodexFeature, payload: &JValue)
         return Ok(empty());
     }
     match feature.kind {
-        FeatureKind::DelegateChannel => Ok(codex_pretooluse(&ctx.home, payload, ctx.env, ctx.clock)?),
+        FeatureKind::DelegateChannel => Ok(codex_pretooluse(&ctx.home, payload, ctx.clock)?),
         FeatureKind::CtxWarn => codex_ctx_warn(ctx, payload),
         FeatureKind::PrincipleRecall => {
             let Some((on, text)) = codex_recall_signal(payload).filter(|_| !codex_is_subagent(payload)) else { return Ok(empty()) };

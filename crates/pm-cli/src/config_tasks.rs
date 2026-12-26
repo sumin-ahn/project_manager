@@ -15,7 +15,7 @@ use pm_core::worktree_records::{short_sha, Task};
 use pm_infra::areas_store::registered_repo_names;
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::board_lock;
-use pm_infra::lease_store::{runtime_skill_entry, user_name};
+use pm_infra::lease_store::user_name;
 use pm_infra::paths::{display, normalize_slot, SlotValueError};
 use pm_infra::pool_store::{find_task, read_records};
 use pm_infra::prefix_registry::{require_prefix_user_ack, revalidate_prefix_user_ack};
@@ -29,14 +29,10 @@ use pm_pycompat::pyjson::{py_str_value, JValue};
 
 /// `_TASK_PREFIX_NONE_LITERAL` — 접두 해제 낱말(대소문자 무관).
 pub(crate) const TASK_PREFIX_NONE_LITERAL: &str = "none";
-/// 새 task 진입 스킬.
-const BOOTSTRAP_SKILL: &str = "pm-bootstrap";
+/// 새 task 로 들어가는 명령.
+const BOOTSTRAP: &str = "pm bootstrap";
 /// 접두 승인 확인의 표면 이름.
 const TASK_PREFIX_SURFACE: &str = "pm config task prefix";
-
-fn bootstrap(ctx: &Ctx) -> String {
-    runtime_skill_entry(ctx.env, BOOTSTRAP_SKILL)
-}
 
 fn registered(ctx: &Ctx) -> Result<Vec<String>, PmError> {
     Ok(registered_repo_names(&ctx.home)?.into_iter().collect())
@@ -64,15 +60,14 @@ pub(crate) fn task_new(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
         }
         Err(error) => return Err(unhandled(error)),
     };
-    let entry = bootstrap(ctx);
     if task.is_none() {
         return Ok(refuse(
             ctx,
-            &format!("task {quoted} 이(가) 이미 있다 — `task new` 는 정체성을 새로 만들 뿐 재개하지 않는다. 재개는 `{entry} --task {name}` 다."),
+            &format!("task {quoted} 이(가) 이미 있다 — `task new` 는 정체성을 새로 만들 뿐 재개하지 않는다. 재개는 `{BOOTSTRAP} --task {name}` 다."),
         ));
     }
     ctx.out.line(&format!("✓ task 생성: {quoted} (닫힘 · 슬롯 0) — 정체성만 만들었다(세션 묶기 없음)."));
-    ctx.out.line(&format!("  다음 진입: `{entry} --task {name}` (이 정체성을 재개로 이어받는다)."));
+    ctx.out.line(&format!("  다음 진입: `{BOOTSTRAP} --task {name}` (이 정체성을 재개로 이어받는다)."));
     ctx.out.line(&format!("  슬롯 대여: `pm config alloc <repo> --task {name}` · prefix 지정: `pm config task prefix {name} <p>`."));
     ctx.out.line(&format!("  이름을 바꾸려면 `pm config task rename {name} <새 이름>`"));
     Ok(Exit::Success)
@@ -114,7 +109,7 @@ pub(crate) fn task_close(ctx: &Ctx, name: &str) -> Result<Exit, PmError> {
     }
     close_task_session(ctx, name).map_err(unhandled)?;
     ctx.out.line(&format!("✓ task {quoted} 세션 기록을 닫았다 (열림 → 닫힘) — 복원 없음(기록만)."));
-    ctx.out.line(&format!("  이어서 진입하려면: `{} --task {name}`.", bootstrap(ctx)));
+    ctx.out.line(&format!("  이어서 진입하려면: `{} --task {name}`.", BOOTSTRAP));
     Ok(Exit::Success)
 }
 
@@ -211,7 +206,7 @@ pub(crate) fn task_reopen(ctx: &Ctx, name: &str, archive: Option<&str>) -> Resul
     };
     ctx.out.line(&format!("✓ task {quoted} 동일 정체성 복원: {} → {}", display(&result.moved_from), display(&result.moved_to)));
     ctx.out.line(&format!("  슬롯 대여 기록 재등록: prefix=None(reset) · 닫힘(종료 기록 상태) · started={}", result.task.started));
-    ctx.out.line(&format!("  다음 진입: `{} --task {name}`", bootstrap(ctx)));
+    ctx.out.line(&format!("  다음 진입: `{} --task {name}`", BOOTSTRAP));
     Ok(Exit::Success)
 }
 
@@ -222,7 +217,7 @@ fn todo_missing_task(ctx: &Ctx, name: &str) -> Exit {
         &format!(
             "task {} 이(가) 슬롯 대여 기록에 없다 — todo 는 기존 task 레코드에 달린다. 먼저 `pm config task new {name}`(정체성만) 또는 `{} --task {name}`(생성+진입) 로 task 를 만들어라.",
             py_repr_str(name),
-            bootstrap(ctx)
+            BOOTSTRAP
         ),
     )
 }
@@ -336,7 +331,7 @@ pub(crate) fn task_prefix(ctx: &Ctx, name: &str, value: &str, user_ack: Option<&
             ctx,
             &format!(
                 "task {quoted} 이(가) 아직 없다 — prefix 설정은 기존 task 레코드를 갱신할 뿐 정체성을 생성하지 않는다. 먼저 `pm config task new {name}`(정체성만) 또는 `{} --task {name}`(생성+진입) 로 task 를 만든 뒤 다시 설정하라.",
-                bootstrap(ctx)
+                BOOTSTRAP
             ),
         ));
     };
@@ -407,7 +402,7 @@ mod tests {
         assert_eq!((code.as_str(), err.as_str()), ("0", ""));
         assert_eq!(
             out,
-            "✓ task 생성: 'job' (닫힘 · 슬롯 0) — 정체성만 만들었다(세션 묶기 없음).\n  다음 진입: `/pm-bootstrap --task job` (이 정체성을 재개로 \
+            "✓ task 생성: 'job' (닫힘 · 슬롯 0) — 정체성만 만들었다(세션 묶기 없음).\n  다음 진입: `pm bootstrap --task job` (이 정체성을 재개로 \
              이어받는다).\n  슬롯 대여: `pm config alloc <repo> --task job` · prefix 지정: `pm config task prefix job <p>`.\n  이름을 바꾸려면 `pm config task rename job <새 이름>`\n"
         );
         assert_eq!(
@@ -429,7 +424,7 @@ mod tests {
         assert_eq!((code.as_str(), out.as_str()), ("1", ""));
         assert_eq!(
             err,
-            "[중단] task 'job' 이(가) 이미 있다 — `task new` 는 정체성을 새로 만들 뿐 재개하지 않는다. 재개는 `/pm-bootstrap --task job` 다.\n"
+            "[중단] task 'job' 이(가) 이미 있다 — `task new` 는 정체성을 새로 만들 뿐 재개하지 않는다. 재개는 `pm bootstrap --task job` 다.\n"
         );
         assert_eq!(home.read(LEASES), before);
     }
@@ -483,7 +478,7 @@ mod tests {
         assert_eq!(code, "1");
         assert!(err.starts_with("[중단] 부적합 task 명 '../x' — "), "{err}");
         let missing = "[중단] task 'ghost' 이(가) 슬롯 대여 기록에 없다 — todo 는 기존 task 레코드에 달린다. 먼저 `pm config task new ghost`(정체성만) \
-                       또는 `/pm-bootstrap --task ghost`(생성+진입) 로 task 를 만들어라.\n";
+                       또는 `pm bootstrap --task ghost`(생성+진입) 로 task 를 만들어라.\n";
         for result in [run(&home, |ctx| todo_add(ctx, "ghost", "일")), run(&home, |ctx| todo_done(ctx, "ghost", 1)), run(&home, |ctx| todo_list(ctx, "ghost"))] {
             assert_eq!(result, ("1".into(), String::new(), missing.into()));
         }
@@ -529,7 +524,7 @@ mod tests {
         assert!(opened(&home));
         let (code, out, _) = run(&home, |ctx| task_close(ctx, "t1"));
         assert_eq!(code, "0");
-        assert_eq!(out, "✓ task 't1' 세션 기록을 닫았다 (열림 → 닫힘) — 복원 없음(기록만).\n  이어서 진입하려면: `/pm-bootstrap --task t1`.\n");
+        assert_eq!(out, "✓ task 't1' 세션 기록을 닫았다 (열림 → 닫힘) — 복원 없음(기록만).\n  이어서 진입하려면: `pm bootstrap --task t1`.\n");
         assert!(!opened(&home));
     }
 
@@ -673,7 +668,7 @@ mod tests {
             out,
             format!(
                 "✓ task 'job' 동일 정체성 복원: {tasks}{sep}_ended{sep}job-20260827 → {tasks}{sep}job\n  슬롯 대여 기록 재등록: prefix=None(reset) · 닫힘(종료 기록 \
-                 상태) · started=2026-12-10T00:00:00+00:00\n  다음 진입: `/pm-bootstrap --task job`\n"
+                 상태) · started=2026-12-10T00:00:00+00:00\n  다음 진입: `pm bootstrap --task job`\n"
             )
         );
         let (code, _, err) = run(&home, |ctx| task_reopen(ctx, "nope", None));
@@ -723,7 +718,7 @@ mod tests {
         assert_eq!(code, "1");
         assert!(err.ends_with(
             "[중단] task 'ghost' 이(가) 아직 없다 — prefix 설정은 기존 task 레코드를 갱신할 뿐 정체성을 생성하지 않는다. 먼저 `pm config task new \
-             ghost`(정체성만) 또는 `/pm-bootstrap --task ghost`(생성+진입) 로 task 를 만든 뒤 다시 설정하라.\n"
+             ghost`(정체성만) 또는 `pm bootstrap --task ghost`(생성+진입) 로 task 를 만든 뒤 다시 설정하라.\n"
         ), "{err}");
         assert!(!err.contains("()"));
         let (code, _, _) = run(&home, |ctx| task_prefix(ctx, "job", "fresh", None));

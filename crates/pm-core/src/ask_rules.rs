@@ -35,8 +35,8 @@ pub fn parse_ask(cell: &str) -> Result<Vec<AskRule>, String> {
             };
             let path = path.trim().replace('\\', "/");
             let path = path.trim_end_matches('/');
-            if path.is_empty() || path.starts_with(['/', '~']) || path.contains(':') || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
-                return Err(format!("`{item}`: 저장소 뿌리에서의 경로를 적는다(예: {FILE_PREFIX}deploy/prod.yml)"));
+            if path.is_empty() || path.starts_with(['/', '~']) || path.contains([':', ANY]) || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+                return Err(format!("`{item}`: 저장소 뿌리에서의 경로를 `{ANY}` 없이 적는다. 폴더를 적으면 그 아래가 모두 든다(예: {FILE_PREFIX}deploy)"));
             }
             Ok(AskRule::File(path.to_string()))
         })
@@ -110,7 +110,7 @@ mod tests {
         assert_eq!(parse_ask(" none "), Ok(Vec::new()));
         assert_eq!(parse_ask(""), Ok(Vec::new()));
         assert_eq!(parse_ask("gh release *; file:deploy\\prod/"), Ok(vec![AskRule::Command("gh release *".into()), AskRule::File("deploy/prod".into())]));
-        for (cell, named) in [("gh a;;b", "gh a;;b"), ("none; gh a", "none"), ("gh a; file:../x", "file:../x"), ("file:/etc", "file:/etc"), ("file:C:\\x", "file:C:"), ("file:", "file:"), ("* x", "* x")] {
+        for (cell, named) in [("gh a;;b", "gh a;;b"), ("none; gh a", "none"), ("gh a; file:../x", "file:../x"), ("file:/etc", "file:/etc"), ("file:src/core/**", "file:src/core/**"), ("file:*.sql", "file:*.sql"), ("file:C:\\x", "file:C:"), ("file:", "file:"), ("* x", "* x")] {
             let problem = parse_ask(cell).unwrap_err();
             assert!(problem.contains(named), "{cell}: {problem}");
         }
