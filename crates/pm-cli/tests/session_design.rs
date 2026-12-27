@@ -142,6 +142,8 @@ fn a_required_design_is_written_and_reviewed_before_the_work() {
     let next = lab.shell(PM_SESSION, "pm session").ok();
     assert!(next.contains("설계 리뷰 맡기기 T-0001: `pm session assign code-reviewer T-0001 --design '<글>'`"), "{next}");
     let out = lab.shell(PM_SESSION, "pm session assign code-reviewer T-0001 --design '설계를 본다'").ok();
+    let waiting = lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").exits(1);
+    assert!(waiting.contains("T-0001 는 code-reviewer 가 리뷰 하는 중이다") && !waiting.contains("--design"), "하는 중인 리뷰를 또 맡기라고 하지 않는다: {waiting}");
     assert!(out.starts_with("맡김: code-reviewer ← T-0001 (설계 리뷰, 티켓 1건, "), "{out}");
     let reviewer = lab.launched();
     let joined = lab.join(&reviewer);

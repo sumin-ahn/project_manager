@@ -17,7 +17,7 @@ use pm_core::cluster_rules::ticket_cluster;
 use pm_core::design_rules::{design_gap, design_state, is_design_review, DesignGap, DESIGN_INVALID, DESIGN_REQUIRED, DESIGN_VALUE_FORMS};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::review::refused_marker_present;
-use pm_core::review_state::{parse_pm_review_accepted, repeated_findings, review_engine_error, ReviewAccepted};
+use pm_core::review_state::{last_reviews, parse_pm_review_accepted, repeated_findings, review_engine_error, ReviewAccepted};
 use pm_core::round_rules::{parse_round_filename, Round};
 use pm_core::session_rules::{parse_session_name, review_stage, submit_records, ReviewStage, SessionRole};
 use pm_core::worktree_records::{SessionRow, Work};
@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 
 /// 설계를 고치자는 지적의 분류.
 const DESIGN_FINDING: &str = "design-proposal";
+/// 끝난 티켓의 상태.
+const DONE: &str = "done";
 
 /// 티켓 하나.
 #[derive(Clone, Debug)]
@@ -73,7 +75,11 @@ impl TicketFacts {
             Err(RoundsLoadError::Rounds(error)) => return Ok(Err(format!("{id} 의 라운드를 읽을 수 없다. {error}"))),
             Err(RoundsLoadError::Engine(error)) => return Err(error),
         };
-        Ok(Ok(TicketFacts {
+        TicketFacts::from_parts(id, status, path, front, text, rounds).map(Ok)
+    }
+
+    fn from_parts(id: &str, status: String, path: PathBuf, front: Value, text: String, rounds: Vec<Round>) -> Result<TicketFacts, EngineError> {
+        Ok(TicketFacts {
             id: id.to_string(),
             status,
             path,
@@ -83,7 +89,26 @@ impl TicketFacts {
             text,
             rounds,
             front,
-        }))
+        })
+    }
+
+    /// 마지막 리뷰들을 커밋된 글로 본다. 판정까지만 올린 리뷰의 작업 파일에 적힌 기록 줄은 리뷰하는 세션이 고칠 수 있어 믿지 않는다.
+    pub fn trust_committed_verdicts(&mut self, ctx: &Ctx) -> Result<(), PmError> {
+        let last: Vec<u64> = last_reviews(&self.rounds).iter().map(|round| round.ordinal).collect();
+        for round in self.rounds.iter_mut().filter(|round| last.contains(&round.ordinal)) {
+            let path = round_path(ctx, &format!("{}/{}", self.id, round.file_name));
+            if let Some(text) = committed_text(ctx, Place::Board, &path)?.filter(|text| review_stage(&submit_records(text)) == ReviewStage::Verdict) {
+                round.text = text;
+            }
+        }
+        Ok(())
+    }
+
+    /// 파일 없이 만든 티켓.
+    #[cfg(test)]
+    pub(crate) fn in_memory(id: &str, status: &str, text: String, rounds: Vec<Round>) -> TicketFacts {
+        let (front, _) = pm_core::ticket_rules::parse_ticket_text(&text, id).unwrap();
+        TicketFacts::from_parts(id, status.to_string(), PathBuf::new(), front, text, rounds).unwrap()
     }
 
     /// 머리말의 `touches`.
@@ -111,7 +136,7 @@ impl TicketFacts {
         let design_of = |found: ReviewAccepted| -> Vec<(u64, bool)> {
             found.accepted.iter().zip(&found.seen).map(|((finding, _), seen)| (*seen, finding.design_change || finding.classification == DESIGN_FINDING)).collect()
         };
-        let mut accepted = match parse_pm_review_accepted(&self.text, &self.rounds) {
+        let mut accepted = match parse_pm_review_accepted(&self.text, &self.settled_rounds()) {
             _ if self.last_submitted(SessionRole::CodeReviewer.as_str()).is_none() => Vec::new(),
             Ok(found) => design_of(found),
             Err(error) if error.json_too_deep => return Err(review_engine_error(error)),
@@ -122,12 +147,13 @@ impl TicketFacts {
             accepted.extend(self.repeated()?.into_iter().map(|(_, ordinal)| (ordinal, true)));
         }
         let gap = design_gap(state == DESIGN_REQUIRED, &self.submitted_rounds(), &accepted);
-        let unsent = || self.unsent_design_review().and_then(|_| self.last_submitted(SessionRole::Architect.as_str())).map(|design| DesignGap::NotReviewed { design: design.ordinal });
+        // 구현을 이미 냈으면 그 앞의 설계 리뷰는 구현을 막지 않는다. 종결은 `cluster_next` 가 막는다.
+        let unsent = || self.unsent_design_review().filter(|_| self.reviews_design(u64::MAX)).and_then(|_| self.last_submitted(SessionRole::Architect.as_str())).map(|design| DesignGap::NotReviewed { design: design.ordinal });
         Ok(Ok(gap.or_else(unsent)))
     }
 
     fn repeated(&self) -> Result<Vec<(String, u64)>, EngineError> {
-        repeated_findings(&self.text, &self.rounds, None).map_err(review_engine_error)
+        repeated_findings(&self.text, &self.settled_rounds(), None).map_err(review_engine_error)
     }
 
     /// 순번 `review` 에서 두 번 이어 풀리지 않은 것이 된 지적들.
@@ -199,17 +225,18 @@ impl TicketFacts {
     }
 
     /// `name` 의 세션이 이어 쓸, 다 내지 않은 마지막 라운드. 새 파일을 열지 않는다. 그 뒤에 설계, 구현, 리뷰를 냈으면 차례가 어긋나므로 이어 쓰지 않는다.
-    /// 리뷰는 다른 세션이 뒤에 낸 리뷰를 보지 않고, 다른 세션의 열린 일이 쥔 라운드(`taken`)와 다른 세션이 판정까지 낸 라운드를 이어 쓰지 않는다.
+    /// 리뷰는 다른 세션이 뒤에 낸 리뷰를 보지 않고, 다른 세션의 열린 일이 쥔 라운드(`taken`)와 다른 세션이 판정까지 낸 라운드를 이어 쓰지 않는다. 글을 적은
+    /// 리뷰는 뒤에 설계나 구현을 냈어도 이어 쓴다. 적은 지적이 남아 있기 때문이다.
     /// 자기가 판정까지 낸 것이 있으면 그것이 먼저고, 글을 적은 것이 빈 양식보다 먼저다.
     pub fn open_round(&self, role: &str, name: &str, taken: &[&str]) -> Option<&Round> {
         let reviewer = SessionRole::CodeReviewer.as_str();
         let stage = |round: &Round| review_stage(&submit_records(&round.text));
         let mine = |round: &Round| {
-            role != reviewer || (!taken.contains(&format!("{}/{}", self.id, round.file_name).as_str()) && (stage(round) == ReviewStage::Open || submitted_as(round, name)))
+            role != reviewer || (!taken.contains(&format!("{}/{}", self.id, round.file_name).as_str()) && !refused_marker_present(&round.text) && (stage(round) == ReviewStage::Open || submitted_as(round, name)))
         };
         let open = self.rounds.iter().filter(|round| round.role == role && stage(round) != ReviewStage::Done && mine(round)).max_by_key(|round| (submitted_as(round, name), !round.pending, round.ordinal))?;
         let ordered = [SessionRole::Architect, SessionRole::Developer, SessionRole::CodeReviewer].map(SessionRole::as_str);
-        let passes = |later: &Round| if role == reviewer && later.role == reviewer { submitted_as(later, name) } else { later.role == role || (ordered.contains(&role) && ordered.contains(&later.role.as_str())) };
+        let passes = |later: &Round| if role == reviewer && later.role == reviewer { submitted_as(later, name) } else if role == reviewer && !open.pending { false } else { later.role == role || (ordered.contains(&role) && ordered.contains(&later.role.as_str())) };
         let passed = self.rounds.iter().any(|later| later.ordinal > open.ordinal && stage(later) == ReviewStage::Done && passes(later));
         (!passed).then_some(open)
     }
@@ -221,14 +248,34 @@ impl TicketFacts {
         self.rounds.iter().filter(left).max_by_key(|round| round.ordinal)
     }
 
-    /// 글을 적었으나 내지 않은 리뷰 라운드와, 맡기면 그 라운드를 이어 쓸 세션의 이름. 빈 양식은 세지 않고, 그 뒤에 설계나 구현을 낸 것은 `open_round` 가 뺀다. 쓰던 세션은 이미
-    /// 없을 수 있어, 그 뒤에 리뷰를 내지 않은 첫 이름을 고른다.
+    /// 글을 적고 다 내지 않은 리뷰인가. 판정까지만 낸 것도 든다. 1.x 의 엔진이 거부한 것은 `open_round` 가 이어 쓰지 않아 빠진다.
+    fn is_unsent_review(round: &Round) -> bool {
+        round.role == SessionRole::CodeReviewer.as_str() && !round.pending && review_stage(&submit_records(&round.text)) != ReviewStage::Done
+    }
+
+    /// 다 내지 않은 리뷰와 빈 양식을 뺀 라운드들. 그 지적은 아직 정할 것이 아니다.
+    pub fn settled_rounds(&self) -> Vec<Round> {
+        self.rounds.iter().filter(|round| round.role != SessionRole::CodeReviewer.as_str() || review_stage(&submit_records(&round.text)) == ReviewStage::Done).cloned().collect()
+    }
+
+    /// 글을 적고 다 내지 않은 마지막 리뷰 라운드와, 맡기면 그 라운드를 이어 쓸 세션의 이름. 쓰던 세션은 이미 없을 수 있어, 같은 변경의 리뷰를 내지 않은 첫
+    /// 이름을 고른다. 한 이름이 같은 변경을 두 번 내면 앞의 지적이 다음 리뷰의 확인에서 빠진다. 판정까지 낸 것은 낸 이름만 이어 쓴다. 끝난 티켓에서는 뒤에 구현을 낸 옛 라운드를 세지 않는다.
     pub fn unsent_review(&self) -> Option<(&Round, String)> {
         let reviewer = SessionRole::CodeReviewer.as_str();
-        let left = |round: &&Round| round.role == reviewer && !round.pending && !refused_marker_present(&round.text) && review_stage(&submit_records(&round.text)) == ReviewStage::Open;
-        let round = self.rounds.iter().filter(left).max_by_key(|round| round.ordinal)?;
-        let names = (1..=self.rounds.len() + 1).map(|number| if number == 1 { reviewer.to_string() } else { format!("{reviewer}#{number}") });
-        names.into_iter().find(|name| self.open_round(reviewer, name, &[]).is_some_and(|open| open.ordinal == round.ordinal)).map(|name| (round, name))
+        let works: Vec<u64> = self.submitted_rounds().iter().filter(|round| [SessionRole::Architect, SessionRole::Developer].iter().any(|role| role.as_str() == round.role)).map(|round| round.ordinal).collect();
+        let work = works.iter().copied().max().unwrap_or(0);
+        let mut left: Vec<&Round> = self.rounds.iter().filter(|round| Self::is_unsent_review(round) && (self.status != DONE || round.ordinal > work)).collect();
+        left.sort_by_key(|round| std::cmp::Reverse(round.ordinal));
+        let names = || (1..=self.rounds.len() + 1).map(|number| if number == 1 { reviewer.to_string() } else { format!("{reviewer}#{number}") });
+        let reviewed = |round: &Round, name: &str| {
+            let same_change = |other: &&Round| !works.iter().any(|work| (other.ordinal.min(round.ordinal)..other.ordinal.max(round.ordinal)).contains(work));
+            self.rounds.iter().filter(|other| other.role == reviewer && other.ordinal != round.ordinal).filter(same_change).any(|other| submitted_as(other, name))
+        };
+        left.into_iter().find_map(|round| {
+            let by = submit_records(&round.text).pop().map(|record| record.by);
+            let name = by.into_iter().chain(names().filter(|name| !reviewed(round, name))).find(|name| self.open_round(reviewer, name, &[]).is_some_and(|open| open.ordinal == round.ordinal))?;
+            Some((round, name))
+        })
     }
 
     /// 그것이 설계를 보는 리뷰일 때.

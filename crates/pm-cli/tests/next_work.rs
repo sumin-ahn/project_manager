@@ -376,44 +376,17 @@ fn beside(lab: &SessionLab) {
     lab.submit_review(&first);
 }
 
-/// 구현을 낸 뒤 이름마다 차례로 맡긴다. 라운드는 02, 03 이다. `findings` 가 있으면 글을 적고, `submits` 면 낸 뒤, 아니면 거둔다.
-fn reviews(lab: &SessionLab, order: [(&str, Option<&[&str]>, bool); 2]) {
-    developed(lab);
-    let sessions = order.map(|(name, ..)| lab.assigned_review_to(name, CLUSTER, ""));
-    for (at, (name, findings, submits)) in order.into_iter().enumerate() {
-        if let Some(findings) = findings {
-            lab.write_review(&sessions[at], &format!("T-0001/0{}-code-reviewer.md", at + 2), findings, &[]);
-        }
-        if submits { drop(lab.submit_review(&sessions[at])) } else { withdraw(lab, name) }
-    }
-}
-
-/// 통과한 이름이 다시 보다가 반려를 적고 거두어졌다.
-fn looked_again(lab: &SessionLab) {
-    passed(lab);
-    let reviewer = lab.assigned_review(CLUSTER);
-    lab.write_review(&reviewer, "T-0001/03-code-reviewer.md", &["F-001"], &[]);
-    withdraw(lab, "code-reviewer");
-}
-
-/// 설계의 리뷰 둘 가운데 뒤의 것이 반려를 적고 거두어졌다.
-fn design_reviews(lab: &SessionLab) {
-    needs_design(lab);
-    design(lab, "T-0001/01-architect.md");
-    let sessions = ["code-reviewer", "code-reviewer#2"].map(|name| lab.assigned_review_to(name, "T-0001", " --design"));
-    lab.write_review(&sessions[1], "T-0001/03-code-reviewer.md", &["F-001"], &[]);
+/// 두 Reviewer 에게 차례로 맡긴다. 라운드는 `first`, `first` + 1 이다. 앞의 것은 반려를 적고 거두어지고 뒤의 것은 통과를 낸다. 뒤에 낸 이름은 앞 라운드를
+/// 이어 쓰지 못한다.
+fn left_and_passed(lab: &SessionLab, target: &str, options: &str, first: u32) {
+    let round = |ordinal: u32| format!("T-0001/{ordinal:02}-code-reviewer.md");
+    let left = lab.assigned_review_to("code-reviewer#2", target, options);
+    let passes = lab.assigned_review_to("code-reviewer", target, options);
+    lab.write_review(&left, &round(first), &["F-001"], &[]);
     withdraw(lab, "code-reviewer#2");
-    lab.write_review(&sessions[0], "T-0001/02-code-reviewer.md", &[], &[]);
-    lab.shell(&sessions[0], "pm session submit").ok();
+    lab.write_review(&passes, &round(first + 1), &[], &[]);
+    lab.shell(&passes, "pm session submit").ok();
 }
-
-/// 내지 않은 리뷰가 남은 티켓을 PM 이 직접 하는 것으로 바꿨다.
-fn to_direct(lab: &SessionLab) {
-    looked_again(lab);
-    lab.shell(PM_SESSION, "pm board tier T-0001 pm-direct").ok();
-}
-
-const SECOND_PASSED: [(&str, Option<&[&str]>, bool); 2] = [("code-reviewer", Some(&[]), true), ("code-reviewer#2", Some(&["F-001"]), false)];
 
 fn failing(lab: &SessionLab) {
     lab.pm(None, &["config", "verify", "shop", "command: git rev-parse --verify nope"]).ok();
@@ -461,7 +434,6 @@ const CLOSE_TEXT: &str = "C-coupon. 리뷰가 끝났고 남은 지적이 없음:
 const UNSENT_FIX: &[(&str, &str)] = &[("구현 맡기기", "T-0001 (03-developer.md 를 내지 않음): `pm session assign developer T-0001 '<글>'`")];
 const UNSENT_FIRST: &[(&str, &str)] = &[("구현 맡기기", "T-0001 (01-developer.md 를 내지 않음): `pm session assign developer T-0001 '<글>'`")];
 const TO_REVIEW: &[(&str, &str)] = &[("리뷰 맡기기", "C-coupon. 구현 1건이 모두 제출됨: `pm session assign code-reviewer C-coupon '<글>'`")];
-const LEFT_REVIEW: &[(&str, &str)] = &[("리뷰 맡기기", "C-coupon. T-0001 의 03-code-reviewer.md 를 내지 않음: `pm session assign code-reviewer C-coupon '<글>'`")];
 const LOOSE: &[(&str, &str)] = &[("리뷰 맡기기", "가 있음: `pm session assign code-reviewer C-coupon '<글>'`")];
 const TO_CLOSE: &[(&str, &str)] = &[("종결", CLOSE_TEXT)];
 const CLOSE_OR_REVIEW: &[(&str, &str)] = &[("리뷰 맡기기", REVIEW), ("종결", "C-coupon. 리뷰의 지적을 모두 고쳐 냄: `pm finish ")];
@@ -534,61 +506,17 @@ fn states() -> Vec<State> {
         state("22 거절", |lab| decided(lab, "rejected"), TO_CLOSE, Closes, None),
         state("22 둘째", beside, &[], Refuses(&["code-reviewer#2 의 일이 끝나지 않았다: C-coupon"]), None),
         state("22 둘째의 빈 라운드", |lab| { beside(lab); withdraw(lab, "code-reviewer#2"); }, TO_CLOSE, Closes, None),
-        state("18 적음", |lab| {
+        state("22 앞의 리뷰가 남음", |lab| {
             developed(lab);
-            let reviewer = lab.assigned_review(CLUSTER);
-            lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
-            withdraw(lab, "code-reviewer");
-        }, &[("리뷰 맡기기", "C-coupon. T-0001 의 02-code-reviewer.md 를 내지 않음: `pm session assign code-reviewer C-coupon '<글>'`")], Refuses(&[]), None),
-        state("22 둘째가 반려를 적음", |lab| reviews(lab, SECOND_PASSED), LEFT_REVIEW, Refuses(&[]), None),
-        state("22 다시 보다 반려를 적음", looked_again, LEFT_REVIEW, Refuses(&[]), None),
-        // 앞 라운드가 남으면 뒤에 낸 이름은 그것을 이어 쓰지 않는다. 다른 이름을 보인다.
-        state("22 첫째가 반려를 적음", |lab| reviews(lab, [("code-reviewer#2", Some(&["F-001"]), false), ("code-reviewer", Some(&[]), true)]), &[("리뷰 맡기기", "C-coupon. T-0001 의 02-code-reviewer.md 를 내지 않음: `pm session assign code-reviewer#2 C-coupon '<글>'`")], Refuses(&[]), None),
-        state("22 적은 것과 빈 것", |lab| {
-            developed(lab);
-            let second = lab.assigned_review_to("code-reviewer#2", CLUSTER, "");
-            lab.write_review(&second, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
-            lab.assigned_review_to("code-reviewer#3", CLUSTER, "");
-            withdraw(lab, "code-reviewer#2");
-            withdraw(lab, "code-reviewer#3");
-        }, &[("리뷰 맡기기", "C-coupon. T-0001 의 02-code-reviewer.md 를 내지 않음: ")], Refuses(&[]), None),
-        state("22 (1.x) 빈 양식", |lab| {
-            passed(lab);
-            write(&lab.round("T-0001/03-code-reviewer.md"), &v1_form("code-reviewer.md"));
-            lab.commit_board("1.x");
-        }, TO_CLOSE, Closes, None),
-        state("22 (1.x) 엔진이 거부한 리뷰", |lab| {
-            passed(lab);
-            write(&lab.round("T-0001/03-code-reviewer.md"), &v1_form("refused.md"));
-            lab.commit_board("1.x");
-        }, TO_CLOSE, Closes, None),
-        // 고친 구현을 낸 뒤에는 그 앞의 리뷰가 막지 않는다.
-        state("22 앞 구현의 리뷰", |lab| {
-            reviews(lab, SECOND_PASSED);
-            let developer = given(lab, "developer", "T-0001");
-            change(lab, &developer, "더\n");
-            lab.fill_round(&developer, "T-0001/04-developer.md", "더 한 일");
-            lab.shell(&developer, "pm session submit").ok();
-            let reviewer = lab.assigned_review(CLUSTER);
-            lab.write_review(&reviewer, "T-0001/05-code-reviewer.md", &[], &[]);
-            lab.submit_review(&reviewer);
-        }, TO_CLOSE, Closes, None),
-        state("22 다른 묶음의 리뷰", |lab| {
-            passed(lab);
-            lab.ticket("T-0002", "normal", "n/a");
-            let path = claimed(lab, "T-0002");
-            write(&path, &std::fs::read_to_string(&path).unwrap().replace("cluster: C-coupon\n", ""));
-            let review = std::fs::read_to_string(lab.round("T-0001/02-code-reviewer.md")).unwrap();
-            write(&lab.round("T-0002/01-code-reviewer.md"), &format!("{}\n", without_engine_lines(&review)));
-            lab.commit_board("묶음이 다른 티켓");
-        }, TO_CLOSE, Closes, None),
-        state("22 직접 고치는 티켓", |lab| {
-            to_direct(lab);
-            change(lab, PM_SESSION, "PM 이 고침\n");
-            lab.shell(PM_SESSION, "pm session submit T-0001 'PM 이 고침'").ok();
-        }, LEFT_REVIEW, Refuses(&[]), None),
-        state("22 직접 고치기 전", to_direct, &[(STUCK, "이어 맡기려면 `pm board tier T-0001 normal`. T-0001 의 03-code-reviewer.md 를 내지 않음")], Refuses(&[]), Some("T-0001 에 낸 것이 없다.")),
-        state("31 둘째가 반려를 적음", design_reviews, &[("설계 리뷰 맡기기", "T-0001: `pm session assign code-reviewer T-0001 --design '<글>'`")], Refuses(&[]), Some("를 아직 리뷰하지 않았다 (03-code-reviewer.md 를 내지 않음): `pm session assign code-reviewer T-0001 --design '<글>'`")),
+            left_and_passed(lab, CLUSTER, "", 2);
+            lab.compare_lessons(&lab.row("code-reviewer").session);
+            lab.shell(&lab.row("code-reviewer").session, "pm session submit").ok();
+        }, &[("리뷰 맡기기", "C-coupon. T-0001 의 02-code-reviewer.md 를 내지 않음: `pm session assign code-reviewer#2 C-coupon '<글>'`")], Refuses(&[]), None),
+        state("31 앞의 리뷰가 남음", |lab| {
+            needs_design(lab);
+            design(lab, "T-0001/01-architect.md");
+            left_and_passed(lab, "T-0001", " --design", 2);
+        }, &[("설계 리뷰 맡기기", "T-0001: `pm session assign code-reviewer#2 T-0001 --design '<글>'`")], Refuses(&[]), Some("를 아직 리뷰하지 않았다 (02-code-reviewer.md 를 내지 않음): `pm session assign code-reviewer#2 T-0001 --design '<글>'`")),
         state("22 깨진 판정", |lab| {
             rejected(lab);
             let path = claimed(lab, "T-0001");

@@ -3,7 +3,7 @@
 use crate::session_full_test::Rig;
 use crate::session_review::{decide, finish_as_shown, fixed, unresolved};
 use crate::session_support::{object, text, write, SessionLab, CLUSTER, PM_SESSION, SLOT};
-use pm_core::session_rules::submit_records;
+use pm_core::session_rules::{review_stage, submit_records, with_submit_record, ReviewStage, SubmitRecord};
 use pm_infra::test_copy::copy_path;
 use std::path::PathBuf;
 
@@ -282,13 +282,29 @@ fn a_review_after_the_recorded_check_is_read() {
     }
 }
 
-/// 거둔 리뷰는 다른 쪽을 건드리지 않고, 빈 라운드든 쓰다 만 라운드든 판정과 다음 맡기기를 막지 않는다. 그 뒤에 고쳐 낸 구현이 있으면 종결도 막지 않는다. 다시 맡기면 그 라운드를 이어 쓴다.
+/// 종결이 막히고, 보인 명령으로 맡은 `name` 의 세션이 `ordinal` 의 글을 그대로 이어 낸다.
+fn continue_left(pair: &Pair, name: &str, ordinal: u32) {
+    let (rel, written) = (review_of(ordinal), pair.text(&review_of(ordinal)));
+    let shown = format!("- 리뷰 맡기기: {CLUSTER}. T-0001 의 {} 를 내지 않음: `pm session assign {name} {CLUSTER} '<글>'`", rel.trim_start_matches("T-0001/"));
+    let refused = pair.not_closed();
+    assert!(refused.contains(&shown), "{refused}");
+    let session = pair.lab.assigned_review_to(name, CLUSTER, "");
+    assert_eq!((pair.lab.row(name).work[0].round.as_deref(), pair.text(&rel)), (Some(rel.as_str()), written));
+    pair.lab.shell(&session, "pm session submit").ok();
+    if review_stage(&submit_records(&pair.text(&rel))) == ReviewStage::Verdict {
+        pair.lab.compare_lessons(&session);
+        pair.lab.shell(&session, "pm session submit").ok();
+    }
+}
+
+/// 거둔 리뷰는 다른 쪽을 건드리지 않고, 빈 라운드든 쓰다 만 라운드든 판정과 구현 맡기기를 막지 않는다. 글을 적은 것은 고쳐 낸 뒤에도 종결을 막고, 이어 낸
+/// 지적을 정하고 확인해야 닫힌다.
 #[test]
-fn a_withdrawn_review_does_not_hold_the_cluster() {
-    for (tag, left) in [("second-drop-blank", None), ("second-drop-broken", Some("```pm-review-v1\n{\"version\": 3, \"findings\": [{\n```\n"))] {
-        let pair = Pair::open(tag);
-        if let Some(left) = left {
-            pair.lab.edit(&pair.second, &pair.lab.round(&review_of(3)), &format!("## 리뷰 (code-reviewer · 2026-12-27)\n\n{left}")).ok();
+fn a_withdrawn_review_does_not_stop_the_fix() {
+    for written in [false, true] {
+        let pair = Pair::open(if written { "second-drop-written" } else { "second-drop-blank" });
+        if written {
+            pair.lab.write_review(&pair.second, &review_of(3), &["F-002"], &[]);
         }
         assert!(pair.pm("pm session end code-reviewer#2 --force").contains("끝냄: code-reviewer#2"));
         assert_eq!(pair.lab.row(FIRST).work.len(), 1);
@@ -296,10 +312,14 @@ fn a_withdrawn_review_does_not_hold_the_cluster() {
         assert!(pair.pm("pm session").contains("disposition-template --ticket T-0001`"), "낸 리뷰가 하나뿐이다");
         pair.accept(2);
         pair.fix(4);
+        if written {
+            continue_left(&pair, SECOND, 3);
+            pair.accept(3);
+        }
         pair.lab.assigned_review(CLUSTER);
         let form = pair.text(&review_of(5));
-        assert!(form.contains("F-001") && !form.contains("F-NNN\",\"status"), "{form}");
-        pair.review(&pair.first, 5, &[], &["F-001"]);
+        assert!(form.contains("F-001") && form.contains("\"id\":\"F-002\",\"status") == written && !form.contains("F-NNN\",\"status"), "{form}");
+        pair.review(&pair.first, 5, &[], if written { &["F-001", "F-002"] } else { &["F-001"] });
         finish_as_shown(&pair.lab, &["T-0001"]);
     }
 
@@ -314,23 +334,47 @@ fn a_withdrawn_review_does_not_hold_the_cluster() {
     assert!(pair.not_closed().contains("- 지적 정하기: T-0001 의 02-code-reviewer.md: `"), "순번이 앞인 반려도 남는다");
 }
 
-/// 한쪽이 통과한 뒤 다른 쪽이 반려를 적고 거두어지면 닫히지 않는다. 쓰던 세션이 없어도 보인 명령으로 맡은 세션이 그 글을 그대로 이어 내고, 그 지적을 정하게 된다.
+/// 리뷰를 한 번 낸 티켓을 고쳐 낸 뒤, 다음 리뷰가 반려를 적고 거두어져도 이어 맡기는 명령이 나온다.
 #[test]
-fn a_written_review_is_not_lost() {
-    let pair = Pair::open("second-written");
-    pair.review(&pair.first, 2, &[], &[]);
-    pair.lab.write_review(&pair.second, &review_of(3), &["F-001"], &[]);
-    let written = pair.text(&review_of(3));
-    pair.pm("pm session end code-reviewer#2 --force");
-    let shown = format!("- 리뷰 맡기기: {CLUSTER}. T-0001 의 03-code-reviewer.md 를 내지 않음: `pm session assign code-reviewer {CLUSTER} '<글>'`");
+fn the_next_review_left_unsent_goes_on() {
+    let pair = Pair::open_alone("second-next-left");
+    pair.review(&pair.first, 2, &["F-001"], &[]);
+    pair.accept(2);
+    pair.fix(3);
+    let again = pair.lab.assigned_review(CLUSTER);
+    pair.lab.write_review(&again, &review_of(4), &["F-002"], &["F-001"]);
+    pair.pm("pm session end code-reviewer --force");
+    continue_left(&pair, FIRST, 4);
+    pair.accept(4);
+    pair.fix(5);
+    pair.lab.assigned_review(CLUSTER);
+    pair.review(&pair.lab.row(FIRST).session, 6, &[], &["F-002"]);
+    finish_as_shown(&pair.lab, &["T-0001"]);
+}
+
+/// PM 이 직접 고치는 티켓에서 첫 리뷰가 반려를 적고 거두어지면 난이도를 바꾸지 않고 리뷰를 이어 맡긴다. 지적은 PM 이 고쳐 내고 다시 리뷰한다.
+#[test]
+fn a_review_of_a_direct_ticket_goes_on() {
+    let lab = SessionLab::new("second-direct");
+    lab.ticket("T-0001", "pm-direct", "n/a");
+    lab.cluster(&["T-0001"]);
+    lab.commit_board("PM 이 고치는 티켓");
+    lab.open_pm();
+    lab.edit(PM_SESSION, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.shell(PM_SESSION, "pm session submit T-0001 'PM 이 고침'").ok();
+    let first = lab.assigned_review(CLUSTER);
+    lab.write_review(&first, &review_of(1), &["F-001"], &[]);
+    let pair = Pair { lab, developer: String::new(), first, second: String::new() };
+    pair.pm("pm session end code-reviewer --force");
+    continue_left(&pair, FIRST, 1);
+    pair.accept(1);
     let refused = pair.not_closed();
-    assert!(refused.contains(&shown), "{refused}");
-    let first = pair.lab.assigned_review(CLUSTER);
-    assert_eq!((pair.lab.row(FIRST).work[0].round.as_deref(), pair.text(&review_of(3))), (Some("T-0001/03-code-reviewer.md"), written));
-    pair.lab.shell(&first, "pm session submit").ok();
-    assert!(pair.not_closed().contains("- 지적 정하기: T-0001: `pm board review disposition-template --ticket T-0001`"));
-    pair.accept(3);
-    pair.fix(4);
+    assert!(refused.contains("고친 것을 `pm session submit T-0001 '<글>'` 로 낸 뒤 `pm session assign code-reviewer C-coupon '<글>'`") && !refused.contains("pm board tier"), "{refused}");
+    pair.lab.edit(PM_SESSION, &pair.lab.slot().join("a/x.txt"), "고친 쿠폰\n").ok();
+    pair.pm("pm session submit T-0001 '지적을 고침'");
+    let again = pair.lab.assigned_review(CLUSTER);
+    pair.lab.write_review(&again, &review_of(2), &[], &["F-001"]);
+    pair.lab.shell(&again, "pm session submit").ok();
     finish_as_shown(&pair.lab, &["T-0001"]);
 }
 
@@ -345,8 +389,14 @@ fn a_verdict_stays_with_its_reviewer() {
     assert_eq!(pair.lab.row("code-reviewer#3").work[0].round.as_deref(), Some("T-0001/04-code-reviewer.md"));
     pair.pm("pm session end code-reviewer#3 --force");
     pair.review(&pair.second, 3, &[], &[]);
-    let refused = pair.not_closed();
-    assert!(refused.contains(&format!("- 리뷰 맡기기: {CLUSTER}. code-reviewer 가 판정까지만 냄: `pm session assign code-reviewer {CLUSTER} '<글>'`")), "{refused}");
+    // 커밋하지 않은 작업 파일에 끝났다는 기록 줄이 있어도 믿지 않는다.
+    let verdict = pair.text(&review_of(2));
+    let forged = SubmitRecord { extra: Vec::new(), ..submit_records(&verdict).pop().unwrap() };
+    for text in [with_submit_record(&verdict, &forged), verdict] {
+        std::fs::write(pair.lab.round(&review_of(2)), text).unwrap();
+        let refused = pair.not_closed();
+        assert!(refused.contains(&format!("- 리뷰 맡기기: {CLUSTER}. code-reviewer 가 판정까지만 냄: `pm session assign code-reviewer {CLUSTER} '<글>'`")), "{refused}");
+    }
     let first = pair.lab.assigned_review(CLUSTER);
     assert_eq!(pair.lab.row(FIRST).work[0].round.as_deref(), Some("T-0001/02-code-reviewer.md"));
     pair.lab.compare_lessons(&first);
@@ -454,4 +504,30 @@ fn both_wait_for_one_full_test() {
     let told = dropped(&rig);
     assert!(told.len() == 1 && told[0].starts_with(&format!("{CLUSTER} 의 리뷰(code-reviewer, code-reviewer#2)를 맡기지 않았다. 전체 시험이 실패했다")), "{told:?}");
     assert_eq!((rig.runs(), opened(&rig).len(), names_waiting(&rig.lab).len()), (1, 0, 0));
+}
+
+/// 판정까지만 내고 거두어진 리뷰가 있는 티켓의 설계를 다시 내면, 그 뒤의 구현을 맡길 수 있고 남은 판정은 그 다음에 이어 낸다.
+#[test]
+fn a_verdict_left_before_a_new_design_goes_on() {
+    let pair = Pair::open_alone("second-old-verdict");
+    pair.lab.write_review(&pair.first, &review_of(2), &["F-001"], &[]);
+    pair.lab.shell(&pair.first, "pm session submit").ok();
+    pair.pm("pm session end code-reviewer --force");
+    let architect = pair.lab.assigned("architect", "T-0001");
+    let path = pair.lab.round(&round_of(3, "architect"));
+    let head = std::fs::read_to_string(&path).unwrap().lines().next().unwrap().to_string();
+    pair.lab.edit(&architect, &path, &format!("{head}\n\n## 경계 실측\n- 봤다\n\n## 무엇이 통과하면 끝인가\n- 빈 칸을 거절한다\n")).ok();
+    pair.lab.shell(&architect, "pm session submit").ok();
+    pair.pm("pm session assign developer T-0001 '다시'");
+    pair.lab.shell(&pair.developer, "pm session inbox").ok();
+    pair.lab.fill_round_with(&pair.developer, &round_of(4, "developer"), "다시 구현", &["둘째 사실"]);
+    pair.lab.shell(&pair.developer, "pm session submit").ok();
+    let first = pair.lab.assigned_review(CLUSTER);
+    assert_eq!(pair.lab.row(FIRST).work[0].round.as_deref(), Some("T-0001/02-code-reviewer.md"));
+    pair.lab.compare_lessons(&first);
+    pair.lab.shell(&first, "pm session submit").ok();
+    pair.accept(2);
+    pair.lab.assigned_review(CLUSTER);
+    pair.review(&pair.lab.row(FIRST).session, 5, &[], &["F-001"]);
+    finish_as_shown(&pair.lab, &["T-0001"]);
 }

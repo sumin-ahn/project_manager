@@ -13,7 +13,7 @@ use pm_core::doc_pages::path_matches_covers;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::module_rules::{holders, only_module, overlaps, DocProblem, ModuleDoc};
 use pm_core::regression_rules::Verdict;
-use pm_core::review_state::{has_reviewed, reviews_to_confirm, PM_DIRECT_TIER};
+use pm_core::review_state::{has_reviewed, open_reviews_to_confirm, review_engine_error, PM_DIRECT_TIER};
 use pm_core::round_form::{render_round_form, RoundFormError};
 use pm_core::round_rules::Round;
 use pm_core::session_rules::{message_text_problem, name_for_tickets, parse_session_name, submit_records, SessionName, SessionRole};
@@ -288,7 +288,9 @@ pub(crate) fn plan_assign(ctx: &Ctx, pm: &SessionRow, request: &Request, waited:
             }
         };
         if kind == Kind::Develop && !solves {
-            problems.extend(gap_problem(ticket)?);
+            // 리뷰하는 중인 티켓은 `open_work_problems` 가 기다리라고 한다. 리뷰를 또 맡기라고 하지 않는다.
+            let reviewing = open_work(&records, task).any(|(_, work)| work.ticket.as_ref() == Some(&ticket.id) && work.role == SessionRole::CodeReviewer.as_str());
+            problems.extend(gap_problem(ticket)?.filter(|_| !reviewing));
         }
         let submitted_by = ticket.rounds.iter().flat_map(|round| submit_records(&round.text)).map(|record| record.by).collect();
         planned.push(PlannedTicket { id: ticket.id.clone(), facts: ticket.clone(), submitted_by, round });
@@ -938,8 +940,11 @@ fn plan_round(ctx: &Ctx, role: &str, name: &str, ticket: &TicketFacts, solves: b
     }
     let today = today_local(ctx.clock)?;
     let settled: Vec<Round> = ticket.rounds.iter().filter(|round| !taken.contains(&format!("{}/{}", ticket.id, round.file_name).as_str())).cloned().collect();
-    let form = |rounds: &[Round]| render_round_form(role, &ticket.text, &today, reviews_to_confirm(&settled, name), rounds);
-    let made = match form(&ticket.rounds) {
+    let confirms = open_reviews_to_confirm(&ticket.text, &settled, name).map_err(review_engine_error)?;
+    let form = |rounds: &[Round]| render_round_form(role, &ticket.text, &today, confirms.clone(), rounds);
+    // 다 내지 않은 리뷰의 지적은 아직 정할 것이 아니라 구현의 확인 행에 싣지 않는다.
+    let rounds = if role == SessionRole::Developer.as_str() { ticket.settled_rounds() } else { ticket.rounds.clone() };
+    let made = match form(&rounds) {
         Err(RoundFormError::Rounds(_)) if solves => form(&[]),
         made => made,
     };

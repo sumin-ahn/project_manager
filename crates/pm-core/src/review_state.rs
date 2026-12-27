@@ -245,6 +245,26 @@ pub fn reviews_to_confirm<'a>(rounds: &'a [Round], name: &str) -> Vec<(u64, &'a 
     shown(last_reviews(&rounds[..rounds.partition_point(|round| round.ordinal < work)]))
 }
 
+/// [`reviews_to_confirm`] 에, 받아들였고 아직 풀리지 않은 지적을 낸 더 앞의 리뷰를 더한 것. 뒤늦게 낸 리뷰의 지적은 마지막 리뷰의 것이 아니어서 그것만
+/// 보면 아무도 확인하지 않는다. 판정하지 않은 지적이 남은 티켓은 더할 것을 아직 모른다.
+pub fn open_reviews_to_confirm<'a>(ticket_text: &str, rounds: &'a [Round], name: &str) -> Result<Vec<(u64, &'a str)>, ReviewError> {
+    let mut found = reviews_to_confirm(rounds, name);
+    let work = submitted_works(rounds).into_iter().max().unwrap_or(0);
+    let accepted = match parse_pm_review_accepted(ticket_text, rounds) {
+        Ok(found) => found.accepted,
+        Err(error) if error.json_too_deep => return Err(error),
+        Err(_) => return Ok(found),
+    };
+    for round in rounds.iter().filter(|round| round.role == INTERNAL_REVIEW_ROLE && round.ordinal < work) {
+        let open = accepted.iter().any(|(finding, _)| finding.reviewer_ordinal == round.ordinal);
+        if open && found.iter().all(|(ordinal, _)| *ordinal != round.ordinal) {
+            found.push((round.ordinal, round.text.as_str()));
+        }
+    }
+    found.sort_by_key(|(ordinal, _)| *ordinal);
+    Ok(found)
+}
+
 /// 이 리뷰가 확인에 적은 지적 가운데, 같은 변경을 본 다른 세션의 리뷰가 낸 것 (번호, 그 라운드 파일). 고치기 전의 지적이라 확인할 것이 없다.
 pub fn confirmed_beside(rounds: &[Round], ordinal: u64, name: &str) -> Result<Vec<(String, String)>, ReviewError> {
     let Some(round) = rounds.iter().find(|round| round.role == INTERNAL_REVIEW_ROLE && round.ordinal == ordinal) else { return Ok(Vec::new()) };
