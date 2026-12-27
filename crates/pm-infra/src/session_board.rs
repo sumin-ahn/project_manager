@@ -16,6 +16,7 @@ use crate::ticket_store::{find_ticket_exact, load_error, load_ticket};
 use pm_core::cluster_rules::ticket_cluster;
 use pm_core::design_rules::{design_gap, design_state, is_design_review, DesignGap, DESIGN_INVALID, DESIGN_REQUIRED, DESIGN_VALUE_FORMS};
 use pm_core::exit::{EngineError, PmError};
+use pm_core::review::refused_marker_present;
 use pm_core::review_state::{parse_pm_review_accepted, repeated_findings, review_engine_error, ReviewAccepted};
 use pm_core::round_rules::{parse_round_filename, Round};
 use pm_core::session_rules::{parse_session_name, review_stage, submit_records, ReviewStage, SessionRole};
@@ -120,7 +121,9 @@ impl TicketFacts {
         if !accepted.is_empty() {
             accepted.extend(self.repeated()?.into_iter().map(|(_, ordinal)| (ordinal, true)));
         }
-        Ok(Ok(design_gap(state == DESIGN_REQUIRED, &self.submitted_rounds(), &accepted)))
+        let gap = design_gap(state == DESIGN_REQUIRED, &self.submitted_rounds(), &accepted);
+        let unsent = || self.unsent_design_review().and_then(|_| self.last_submitted(SessionRole::Architect.as_str())).map(|design| DesignGap::NotReviewed { design: design.ordinal });
+        Ok(Ok(gap.or_else(unsent)))
     }
 
     fn repeated(&self) -> Result<Vec<(String, u64)>, EngineError> {
@@ -144,10 +147,10 @@ impl TicketFacts {
         designs.max_by_key(|round| round.ordinal).filter(|_| self.reviews_design(before))
     }
 
-    /// 아직 리뷰하지 않은 설계 라운드. 뒤에 낸 리뷰가 없는 마지막 것이다.
+    /// 아직 리뷰하지 않은 설계 라운드. 뒤에 낸 리뷰가 없는 마지막 것이다. 낸 리뷰가 있어도 글을 적고 내지 않은 리뷰가 있으면 끝나지 않은 것이다.
     pub fn design_to_review(&self) -> Option<&Round> {
         let reviewed = self.last_submitted(SessionRole::CodeReviewer.as_str()).map_or(0, |review| review.ordinal);
-        self.last_submitted(SessionRole::Architect.as_str()).filter(|design| design.ordinal > reviewed)
+        self.last_submitted(SessionRole::Architect.as_str()).filter(|design| design.ordinal > reviewed || self.unsent_design_review().is_some())
     }
 
     /// `name` 의 리뷰 라운드 `review` 가 볼 제출된 구현 라운드. 앞의 끝난 리뷰보다 뒤이고 이 리뷰보다 앞이다. 다른 세션이 같은 변경을 먼저 본 것은 세지
@@ -197,14 +200,14 @@ impl TicketFacts {
 
     /// `name` 의 세션이 이어 쓸, 다 내지 않은 마지막 라운드. 새 파일을 열지 않는다. 그 뒤에 설계, 구현, 리뷰를 냈으면 차례가 어긋나므로 이어 쓰지 않는다.
     /// 리뷰는 다른 세션이 뒤에 낸 리뷰를 보지 않고, 다른 세션의 열린 일이 쥔 라운드(`taken`)와 다른 세션이 판정까지 낸 라운드를 이어 쓰지 않는다.
-    /// 자기가 판정까지 낸 것이 있으면 그것이 먼저다.
+    /// 자기가 판정까지 낸 것이 있으면 그것이 먼저고, 글을 적은 것이 빈 양식보다 먼저다.
     pub fn open_round(&self, role: &str, name: &str, taken: &[&str]) -> Option<&Round> {
         let reviewer = SessionRole::CodeReviewer.as_str();
         let stage = |round: &Round| review_stage(&submit_records(&round.text));
         let mine = |round: &Round| {
             role != reviewer || (!taken.contains(&format!("{}/{}", self.id, round.file_name).as_str()) && (stage(round) == ReviewStage::Open || submitted_as(round, name)))
         };
-        let open = self.rounds.iter().filter(|round| round.role == role && stage(round) != ReviewStage::Done && mine(round)).max_by_key(|round| (submitted_as(round, name), round.ordinal))?;
+        let open = self.rounds.iter().filter(|round| round.role == role && stage(round) != ReviewStage::Done && mine(round)).max_by_key(|round| (submitted_as(round, name), !round.pending, round.ordinal))?;
         let ordered = [SessionRole::Architect, SessionRole::Developer, SessionRole::CodeReviewer].map(SessionRole::as_str);
         let passes = |later: &Round| if role == reviewer && later.role == reviewer { submitted_as(later, name) } else { later.role == role || (ordered.contains(&role) && ordered.contains(&later.role.as_str())) };
         let passed = self.rounds.iter().any(|later| later.ordinal > open.ordinal && stage(later) == ReviewStage::Done && passes(later));
@@ -216,6 +219,21 @@ impl TicketFacts {
         let sent = [SessionRole::Architect, SessionRole::Developer, SessionRole::CodeReviewer].iter().filter_map(|role| self.last_submitted(role.as_str())).map(|round| round.ordinal).max();
         let left = |round: &&Round| round.role == SessionRole::Developer.as_str() && !round.pending && sent.is_none_or(|sent| round.ordinal > sent);
         self.rounds.iter().filter(left).max_by_key(|round| round.ordinal)
+    }
+
+    /// 글을 적었으나 내지 않은 리뷰 라운드와, 맡기면 그 라운드를 이어 쓸 세션의 이름. 빈 양식은 세지 않고, 그 뒤에 설계나 구현을 낸 것은 `open_round` 가 뺀다. 쓰던 세션은 이미
+    /// 없을 수 있어, 그 뒤에 리뷰를 내지 않은 첫 이름을 고른다.
+    pub fn unsent_review(&self) -> Option<(&Round, String)> {
+        let reviewer = SessionRole::CodeReviewer.as_str();
+        let left = |round: &&Round| round.role == reviewer && !round.pending && !refused_marker_present(&round.text) && review_stage(&submit_records(&round.text)) == ReviewStage::Open;
+        let round = self.rounds.iter().filter(left).max_by_key(|round| round.ordinal)?;
+        let names = (1..=self.rounds.len() + 1).map(|number| if number == 1 { reviewer.to_string() } else { format!("{reviewer}#{number}") });
+        names.into_iter().find(|name| self.open_round(reviewer, name, &[]).is_some_and(|open| open.ordinal == round.ordinal)).map(|name| (round, name))
+    }
+
+    /// 그것이 설계를 보는 리뷰일 때.
+    pub fn unsent_design_review(&self) -> Option<(&Round, String)> {
+        self.unsent_review().filter(|(round, _)| self.reviews_design(round.ordinal))
     }
 }
 

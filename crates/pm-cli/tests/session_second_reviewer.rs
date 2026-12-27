@@ -282,7 +282,7 @@ fn a_review_after_the_recorded_check_is_read() {
     }
 }
 
-/// 거둔 리뷰는 다른 쪽을 건드리지 않고, 빈 라운드든 쓰다 만 라운드든 판정, 종결, 다음 맡기기를 막지 않는다. 다시 맡기면 그 라운드를 이어 쓴다.
+/// 거둔 리뷰는 다른 쪽을 건드리지 않고, 빈 라운드든 쓰다 만 라운드든 판정과 다음 맡기기를 막지 않는다. 그 뒤에 고쳐 낸 구현이 있으면 종결도 막지 않는다. 다시 맡기면 그 라운드를 이어 쓴다.
 #[test]
 fn a_withdrawn_review_does_not_hold_the_cluster() {
     for (tag, left) in [("second-drop-blank", None), ("second-drop-broken", Some("```pm-review-v1\n{\"version\": 3, \"findings\": [{\n```\n"))] {
@@ -312,6 +312,26 @@ fn a_withdrawn_review_does_not_hold_the_cluster() {
     assert!(!pair.lab.round(&review_of(4)).exists());
     pair.review(&first, 2, &["F-001"], &[]);
     assert!(pair.not_closed().contains("- 지적 정하기: T-0001 의 02-code-reviewer.md: `"), "순번이 앞인 반려도 남는다");
+}
+
+/// 한쪽이 통과한 뒤 다른 쪽이 반려를 적고 거두어지면 닫히지 않는다. 쓰던 세션이 없어도 보인 명령으로 맡은 세션이 그 글을 그대로 이어 내고, 그 지적을 정하게 된다.
+#[test]
+fn a_written_review_is_not_lost() {
+    let pair = Pair::open("second-written");
+    pair.review(&pair.first, 2, &[], &[]);
+    pair.lab.write_review(&pair.second, &review_of(3), &["F-001"], &[]);
+    let written = pair.text(&review_of(3));
+    pair.pm("pm session end code-reviewer#2 --force");
+    let shown = format!("- 리뷰 맡기기: {CLUSTER}. T-0001 의 03-code-reviewer.md 를 내지 않음: `pm session assign code-reviewer {CLUSTER} '<글>'`");
+    let refused = pair.not_closed();
+    assert!(refused.contains(&shown), "{refused}");
+    let first = pair.lab.assigned_review(CLUSTER);
+    assert_eq!((pair.lab.row(FIRST).work[0].round.as_deref(), pair.text(&review_of(3))), (Some("T-0001/03-code-reviewer.md"), written));
+    pair.lab.shell(&first, "pm session submit").ok();
+    assert!(pair.not_closed().contains("- 지적 정하기: T-0001: `pm board review disposition-template --ticket T-0001`"));
+    pair.accept(3);
+    pair.fix(4);
+    finish_as_shown(&pair.lab, &["T-0001"]);
 }
 
 /// 판정까지 낸 리뷰를 다른 세션이 이어받지 않는다. 이어받으면 판정 없이 구현자의 설명을 본다. 낸 세션이 다시 맡아 끝낼 때까지 종결하지 않는다.

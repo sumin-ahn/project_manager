@@ -456,8 +456,8 @@ enum Stage {
     ToDevelop(String),
     /// 제출했고 그 뒤의 리뷰가 없다. `closable` 은 앞의 리뷰를 고친 것이라 종결해도 되는가다.
     ToReview { closable: bool },
-    /// 판정만 내고 대조를 내지 않은 리뷰가 있다. 그 리뷰를 낸 이름이다.
-    ToFinishReview(String),
+    /// 다 내지 않은 리뷰가 있다. 이어 쓸 이름과 까닭이다.
+    ToFinishReview { by: String, why: String },
     /// 판정하지 않은 지적이 있다. 리뷰마다의 (라운드 파일, 순번)이다.
     ToDecide(Vec<(String, u64)>),
     /// 리뷰가 끝났고 남은 지적이 없다.
@@ -481,18 +481,33 @@ fn undecided(ticket: &TicketFacts) -> Result<Vec<(String, u64)>, String> {
     Ok(found)
 }
 
+/// 맡기던 티켓을 `pm-direct` 로 바꿨는데 앞의 라운드가 남은 까닭.
+fn direct_problem(ticket: &TicketFacts, problem: &str) -> String {
+    format!("pm-direct 인데 앞서 맡긴 라운드가 끝나지 않았다. 이어 맡기려면 `pm board tier {} normal`. {problem}", ticket.id)
+}
+
+/// 글을 적고 내지 않은 리뷰가 있으면 그것을 이어 내게 한다. 적은 지적이 말없이 사라지지 않는다.
+fn unfinished_review(ticket: &TicketFacts) -> Option<Stage> {
+    let (round, by) = ticket.unsent_review()?;
+    let why = format!("{} 의 {} 를 내지 않음", ticket.id, round.file_name);
+    // PM 이 고친 것을 내지 않은 티켓에는 리뷰를 맡길 수 없다.
+    let unsent = is_pm_direct(ticket) && submit_records(&ticket.text).is_empty();
+    Some(if unsent { Stage::Blocked(direct_problem(ticket, &why)) } else { Stage::ToFinishReview { by, why } })
+}
+
 fn stage(ctx: &Ctx, ticket: &TicketFacts) -> Result<Stage, PmError> {
     for review in last_reviews(&ticket.rounds) {
         if committed_review_stage(ctx, &format!("{}/{}", ticket.id, review.file_name))? == ReviewStage::Verdict {
-            return Ok(Stage::ToFinishReview(submit_records(&review.text).pop().map_or(REVIEWER.to_string(), |record| record.by)));
+            let by = submit_records(&review.text).pop().map_or(REVIEWER.to_string(), |record| record.by);
+            return Ok(Stage::ToFinishReview { why: format!("{by} {} 판정까지만 냄", subject_particle(&by)), by });
         }
     }
     // 맡길 일이 없는 티켓이다. 앞서 맡겼을 때의 리뷰가 있으면 종결이 그 처분을 보므로 여기서도 본다.
     if is_pm_direct(ticket) {
         return Ok(match (review_resolution_input_problem(&ticket.text, &ticket.rounds)?, undecided(ticket)) {
-            (None, _) => Stage::Ready,
+            (None, _) => unfinished_review(ticket).unwrap_or(Stage::Ready),
             (Some(_), Ok(reviews)) if !reviews.is_empty() => Stage::ToDecide(reviews),
-            (Some(problem), _) => Stage::Blocked(format!("pm-direct 인데 앞서 맡긴 라운드가 끝나지 않았다. 이어 맡기려면 `pm board tier {} normal`. {}", ticket.id, problem.lines().next().unwrap_or_default())),
+            (Some(problem), _) => Stage::Blocked(direct_problem(ticket, problem.lines().next().unwrap_or_default())),
         });
     }
     let developer = SessionRole::Developer.as_str();
@@ -528,11 +543,9 @@ fn stage(ctx: &Ctx, ticket: &TicketFacts) -> Result<Stage, PmError> {
     let Some(developed) = ticket.last_submitted(developer).filter(|_| !ticket.reviews_design(u64::MAX)) else {
         return Ok(Stage::ToDevelop(format!("tier: {}", ticket.tier.as_deref().unwrap_or("없음"))));
     };
-    if review.is_none_or(|review| review.ordinal < developed.ordinal) {
-        return Ok(Stage::ToReview { closable: settled && reviewed });
-    }
-    if settled {
-        return Ok(Stage::Ready);
+    let waits = review.is_none_or(|review| review.ordinal < developed.ordinal);
+    if waits || settled {
+        return Ok(unfinished_review(ticket).unwrap_or(if waits { Stage::ToReview { closable: settled && reviewed } } else { Stage::Ready }));
     }
     Ok(match parse_pm_review_accepted(&ticket.text, &ticket.rounds) {
         Ok(found) if !found.accepted.is_empty() => Stage::ToDevelop(format!("받아들인 지적 {}건", found.accepted.len())),
@@ -641,14 +654,14 @@ pub fn cluster_next(ctx: &Ctx, records: &Records, task: &str, cluster: &str) -> 
     };
     next.before = tickets.iter().filter(|ticket| ticket.status != DONE).flat_map(|ticket| claim_steps(&ticket.id, &ticket.status, task)).collect();
     // 맡길 리뷰의 (이름, 까닭).
-    let half = stages.iter().flatten().find_map(|stage| if let Stage::ToFinishReview(by) = stage { Some(by) } else { None });
+    let half = stages.iter().flatten().find_map(|stage| if let Stage::ToFinishReview { by, why } = stage { Some((by, why)) } else { None });
     let review = if !loose.is_empty() {
         let more = if loose.len() > SHOWN_COMMITS { format!(" 외 {}개", loose.len() - SHOWN_COMMITS) } else { String::new() };
         let shas: Vec<String> = loose.iter().take(SHOWN_COMMITS).map(|commit| format!("{} \"{}\"", short(&commit.sha), commit.subject)).collect();
         Some((REVIEWER, format!("제출을 거치지 않은 커밋 {}{more} 가 있음", shas.join(", "))))
-    } else if let Some(by) = half {
+    } else if let Some((by, why)) = half {
         // 구현이나 설계가 남은 티켓이 있으면 그것이 먼저다.
-        all(&|stage| matches!(stage, Stage::Ready | Stage::ToReview { .. } | Stage::ToFinishReview(_) | Stage::ToDecide(_))).then(|| (by.as_str(), format!("{by} {} 판정까지만 냄", subject_particle(by))))
+        all(&|stage| matches!(stage, Stage::Ready | Stage::ToReview { .. } | Stage::ToFinishReview { .. } | Stage::ToDecide(_))).then(|| (by.as_str(), why.clone()))
     } else if !ready && all(&|stage| matches!(stage, Stage::Ready | Stage::ToReview { .. })) {
         Some((REVIEWER, format!("구현 {}건이 모두 제출됨", assigned.len())))
     } else {
@@ -680,7 +693,7 @@ fn ticket_items(ctx: &Ctx, records: &Records, ticket: &TicketFacts, stage: &Stag
             let command = if name == SessionRole::Developer.as_str() { format!("{} {id}", SessionRole::Architect.as_str()) } else { format!("{name} {id} --design") };
             vec![now("설계 맡기기", format!("{id} ({why}): {before}`pm session assign {command} '<글>'`"))]
         }
-        Stage::ToReviewDesign => vec![now("설계 리뷰 맡기기", format!("{id}: {before}`pm session assign code-reviewer {id} --design '<글>'`"))],
+        Stage::ToReviewDesign => vec![now("설계 리뷰 맡기기", format!("{id}: {before}`pm session assign {} {id} --design '<글>'`", ticket.unsent_design_review().map_or(REVIEWER.to_string(), |(_, name)| name)))],
         // 마지막 리뷰 하나면 순번이 없는 명령이 그 리뷰의 양식을 낸다.
         Stage::ToDecide(reviews) if last_reviews(&ticket.rounds).iter().map(|review| review.ordinal).eq(reviews.iter().map(|(_, ordinal)| *ordinal)) && reviews.len() == 1 => {
             vec![now("지적 정하기", format!("{id}: `pm board review disposition-template --ticket {id}`"))]
@@ -690,7 +703,7 @@ fn ticket_items(ctx: &Ctx, records: &Records, ticket: &TicketFacts, stage: &Stag
         }
         Stage::Blocked(problem) if problem.starts_with(id) => vec![stuck(problem.clone())],
         Stage::Blocked(problem) => vec![stuck(format!("{id}. {problem}"))],
-        Stage::ToReview { .. } | Stage::ToFinishReview(_) | Stage::Ready => Vec::new(),
+        Stage::ToReview { .. } | Stage::ToFinishReview { .. } | Stage::Ready => Vec::new(),
     })
 }
 

@@ -55,15 +55,10 @@ fn load(ctx: &Ctx) -> Result<Updated, PmError> {
         .collect()
 }
 
-/// 커밋하지 않은 변경 가운데 1.11 이 넘긴 사람의 목록에 없는 것을, 갱신이 바꾼 파일로 적어 둔다. 앞에서 적은 것은 바이트가 그대로면 남긴다. 그때의 목록에는
-/// 앞의 갱신이 바꾼 파일도 들어 있다.
+/// 커밋하지 않은 변경 가운데 1.11 이 넘긴 사람의 목록에 없는 것을, 갱신이 바꾼 파일로 적어 둔다. 앞에서 적은 것은 남긴다. 그때의 목록에는 앞의
+/// 갱신이 바꾼 파일도 들어 있다. 그 뒤에 사람이 고쳤는지는 읽는 쪽이 본다.
 pub(crate) fn remember_updated(ctx: &Ctx, listed: &[String]) -> Result<(), PmError> {
-    let mut updated = Updated::new();
-    for (rel, sha256) in load(ctx)? {
-        if digest(&at(ctx, &rel))?.as_ref() == Some(&sha256) {
-            updated.insert(rel, sha256);
-        }
-    }
+    let mut updated = load(ctx)?;
     let theirs = |rel: &str| listed.iter().any(|item| rel == item || (item.ends_with('/') && rel.starts_with(item.as_str())));
     for path in changed_paths(ctx, Place::Home, None)? {
         let rel = path.strip_prefix(&ctx.home.root).map(slashed).unwrap_or_else(|_| display(&path));
