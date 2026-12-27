@@ -20,6 +20,7 @@ use crate::pool_store::{list_leases, read_leases, read_records, with_lease_lock,
 use crate::repo_coordinates::{slot_without_git_detail, SLOT_GIT_MARKER};
 use crate::slot_snapshot::snapshot_slot_git;
 use crate::sparse_checkout::{checkout_folders, index_gitlink_tags, require_clean_for_folders, require_sparse_git, require_tree_folders};
+use crate::submodule_git::needs_submodule_update;
 use crate::worktree_git::{
     current_branch_at, git_slot_numbers, is_dirty, is_valid_bare, list_git_worktrees, received, rollback_worktree,
     worktree_registered, SlotGit, SlotGitError,
@@ -918,17 +919,21 @@ impl CreateSteps<'_> {
     }
 
     /// 대화형 `submodule update --init --recursive --force [-- 보이는 submodule]`(3,600초). 폴더 지정 슬롯은 꺼낸 gitlink 만.
+    /// 할 일이 없으면 부르지 않는다.
     fn init_submodules(&self) -> Result<(), SlotOpError> {
         let ctx = self.ctx;
+        let git = SlotGit::new(ctx.git, ctx.env, self.path)?;
         let mut args: Vec<String> = ["submodule", "update", "--init", "--recursive", "--force"].map(String::from).to_vec();
         if self.folders.is_some() {
-            let tags = index_gitlink_tags(&SlotGit::new(ctx.git, ctx.env, self.path)?, self.slot, None)?;
+            let tags = index_gitlink_tags(&git, self.slot, None)?;
             let shown: Vec<String> = tags.into_iter().filter(|(_, tag)| tag != SKIP_WORKTREE_TAG).map(|(sub, _)| sub).collect();
             if shown.is_empty() {
                 return Ok(());
             }
             args.push("--".to_string());
             args.extend(shown);
+        } else if !needs_submodule_update(&git)? {
+            return Ok(());
         }
         let argv: Vec<&str> = args.iter().map(String::as_str).collect();
         let timeout = env_git_timeout(ctx.env, SUBMODULE_TIMEOUT_VAR, SUBMODULE_GIT_TIMEOUT_DEFAULT)?;
@@ -1044,10 +1049,12 @@ pub(crate) mod fake {
     use crate::out::Out;
     use crate::paths::{bare_repo_path, display, home_at, slot_path};
     use crate::pool_store::{read_leases, with_lease_lock, write_leases};
+    use crate::submodule_git::{gitlink_entries, INDEX_ENTRIES};
     use crate::tempdir::TempDir;
     use crate::worktree_git::slot_fixture::FIXED_CLOCK;
     use pm_core::exit::EngineError;
     use pm_core::home::Home;
+    use pm_core::slot_git_rules::parse_submodule_paths;
     use pm_core::worktree_records::{Lease, LEASE_ROLE_WORK};
     use std::cell::{Cell, RefCell};
     use std::path::{Path, PathBuf};
@@ -1176,6 +1183,7 @@ pub(crate) mod fake {
                 ["config", rest @ ..] => self.answer_config(rest),
                 ["rev-list", "--left-right", "--count", ..] => ok(0, "0\t0\n"),
                 ["stash", "list", ..] => ok(0, ""),
+                args if *args == INDEX_ENTRIES => ok(0, &gitlink_entries(parse_submodule_paths(&self.submodule_status).iter().map(String::as_str))),
                 ["submodule", "status"] => ok(0, &self.submodule_status),
                 ["merge-base", "--is-ancestor", ..] => ok(0, ""),
                 ["status", "--porcelain"] => ok(0, if self.dirty.get() { " M file.py\n" } else { "" }),
@@ -1323,6 +1331,7 @@ mod tests {
     use super::fake::*;
     use super::*;
     use crate::git::GitOutput;
+    use crate::submodule_git::INDEX_ENTRIES;
     use pm_core::worktree_records::LEASE_ROLE_READONLY;
     use std::time::Duration;
 
@@ -1403,7 +1412,7 @@ mod tests {
                 vec!["config", "--type=bool", "--get", "core.sparseCheckout"],
                 vec!["symbolic-ref", "-q", "HEAD"],
                 vec!["rev-parse", "-q", "--verify", "HEAD"],
-                vec!["submodule", "status"],
+                INDEX_ENTRIES.to_vec(),
             ]
         );
         assert!(git.calls.borrow().iter().all(|call| call.cwd == path && call.timeout == POOL_TIMEOUT && !call.interactive));
@@ -1770,6 +1779,11 @@ mod tests {
         assert!(git.calls.borrow().is_empty());
     }
 
+    /// submodule 하나가 있는 저장소의 가짜 git.
+    fn one_submodule() -> FakeGit {
+        FakeGit { submodule_status: format!("-{} vendor/sub\n", "a".repeat(40)), ..FakeGit::new() }
+    }
+
     /// 풀 슬롯 만들기의 호출 순서·실행 방식·시간 제한(설계 5.3절, R3-03 D3 의 `-q`)과 확정 행(무소유 idle), `work/.gitignore`.
     #[test]
     fn create_slot_pool_slot_call_order_and_idle_row() {
@@ -1777,7 +1791,7 @@ mod tests {
         let bare = home.bare("R");
         let path = slot_path(&home.home, "work/R_1");
         let add_path = path.clone();
-        let git = FakeGit::new().on(move |args| {
+        let git = one_submodule().on(move |args| {
             (args.starts_with(&["worktree", "add"])).then(|| {
                 std::fs::create_dir_all(&add_path).unwrap();
                 std::fs::write(add_path.join(".git"), "gitdir: x\n").unwrap();
@@ -1798,9 +1812,11 @@ mod tests {
                 (false, "bare", vec!["fetch", "origin"], POOL_TIMEOUT),
                 (false, "bare", vec!["show-ref", "--verify", "--quiet", "refs/remotes/origin/main"], POOL_TIMEOUT),
                 (true, "bare", vec!["worktree", "add", "--detach", "--", path_text.as_str(), "origin/main"], POOL_TIMEOUT),
+                (false, "slot", INDEX_ENTRIES.to_vec(), POOL_TIMEOUT),
                 (true, "slot", vec!["submodule", "update", "--init", "--recursive", "--force"], SUBMODULE_TIMEOUT),
                 (false, "slot", vec!["symbolic-ref", "-q", "HEAD"], POOL_TIMEOUT),
                 (false, "slot", vec!["rev-parse", "-q", "--verify", "HEAD"], POOL_TIMEOUT),
+                (false, "slot", INDEX_ENTRIES.to_vec(), POOL_TIMEOUT),
                 (false, "slot", vec!["submodule", "status"], POOL_TIMEOUT),
             ]
         );
@@ -1953,7 +1969,7 @@ mod tests {
     #[test]
     fn create_slot_submodule_failure_rolls_back_worktree() {
         let home = PoolHome::new();
-        let git = FakeGit::new().on(|args| args.starts_with(&["submodule", "update"]).then(|| ok(1, "")));
+        let git = one_submodule().on(|args| args.starts_with(&["submodule", "update"]).then(|| ok(1, "")));
         let error = refusal(create_slot(&home.ctx(&git), &create("R", "main")).unwrap_err());
         assert_eq!(
             error.to_string(),
@@ -1968,7 +1984,7 @@ mod tests {
     #[test]
     fn create_slot_rollback_failure_still_raises_original() {
         let home = PoolHome::new();
-        let git = FakeGit::new()
+        let git = one_submodule()
             .on(|args| args.starts_with(&["submodule", "update"]).then(|| ok(1, "")))
             .on(|args| args.starts_with(&["worktree", "remove"]).then(|| ok(128, "fatal: remove\n")))
             .on(|args| (args == ["worktree", "prune"]).then(|| ok(128, "fatal: prune\n")));
@@ -2028,7 +2044,7 @@ mod tests {
         let home = PoolHome::new();
         let leases_file = crate::paths::leases_file(&home.home);
         let path = slot_path(&home.home, "work/R_1");
-        let git = FakeGit::new()
+        let git = one_submodule()
             .on(move |args| {
                 args.starts_with(&["worktree", "add"]).then(|| {
                     std::fs::create_dir_all(&path).unwrap();

@@ -11,6 +11,7 @@ use crate::git::called_process_error;
 use crate::lease_store::LeaseReadError;
 use crate::paths::{display, leases_file, slot_path};
 use crate::pool_store::{read_lease, read_leases, with_lease_lock, write_leases};
+use crate::submodule_git::submodule_status;
 use crate::worktree_git::{current_branch_at, SlotGit, SlotGitError};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::slot_git_rules::{apply_git_snapshot, stripped_value, submodule_pins};
@@ -31,8 +32,7 @@ pub fn slot_head(git: &SlotGit) -> Result<Option<String>, SlotGitError> {
 
 /// `_snapshot_submodule_pins` — `submodule status` 의 (경로, pin). 종료 코드 실패는 엔진 오류(F3).
 pub fn snapshot_submodule_pins(git: &SlotGit) -> Result<Vec<(String, String)>, SlotGitError> {
-    let output = git.run_checked(&["submodule", "status"])?;
-    Ok(submodule_pins(&output.stdout))
+    Ok(submodule_pins(&submodule_status(git)?))
 }
 
 /// `_snapshot_slot_git` — 슬롯 폴더가 없으면 None(K11). 있으면 `symbolic-ref -q HEAD`(D3), `rev-parse -q --verify HEAD`, `submodule status` 로
@@ -147,6 +147,7 @@ mod tests {
     use crate::git::{GitRunner, RealGit};
     use crate::pool_store::list_leases;
     use crate::worktree_git::slot_fixture::*;
+    use crate::submodule_git::{gitlink_entries, INDEX_ENTRIES};
     use pm_core::worktree_records::{LEASE_ROLE_READONLY, LEASE_ROLE_WORK};
     use pm_pycompat::pyjson::{dumps, loads, JsonLayout};
 
@@ -161,6 +162,7 @@ mod tests {
                 None => ok(1, "", ""),
             })
             .answer(&["rev-parse", "-q", "--verify", "HEAD"], || ok(0, &format!("{NEW_SHA}\n"), ""))
+            .answer(&INDEX_ENTRIES, move || ok(0, &gitlink_entries((!submodules.is_empty()).then_some("vendor/lib")), ""))
             .answer(&["submodule", "status"], move || ok(0, submodules, ""))
     }
 
@@ -218,7 +220,9 @@ mod tests {
         let expected = [("vendor/clean", "aaa111"), ("vendor/drift", "bbb222"), ("vendor/uninit", "ccc333")];
         assert_eq!(pins, expected.map(|(path, pin)| (path.to_string(), pin.to_string())));
         let sha = "47da353aa9d261e231ec9b6bbaf1a1cbc7626d9c";
-        let git = ScriptedGit::new().answer(&["submodule", "status"], move || ok(0, &format!("+{sha} vendor/my lib (heads/master)\n"), ""));
+        let git = ScriptedGit::new()
+            .answer(&INDEX_ENTRIES, || ok(0, &gitlink_entries(["vendor/my lib"]), ""))
+            .answer(&["submodule", "status"], move || ok(0, &format!("+{sha} vendor/my lib (heads/master)\n"), ""));
         let pins = snapshot_submodule_pins(&SlotGit::new(&git, &home.env, &home.slot).unwrap()).unwrap();
         assert_eq!(pins, [("vendor/my lib".to_string(), sha.to_string())]);
     }
@@ -229,6 +233,7 @@ mod tests {
         let home = SlotHome::bare_only();
         let git = ScriptedGit::new()
             .answer(&["rev-parse", "-q", "--verify", "HEAD"], || ok(128, "", "fatal: bad\n"))
+            .answer(&INDEX_ENTRIES, || ok(0, &gitlink_entries(["vendor/lib"]), ""))
             .answer(&["submodule", "status"], || ok(128, "", "fatal: bad\n"));
         let slot_git = SlotGit::new(&git, &home.env, &home.slot).unwrap();
         assert_eq!(slot_head(&slot_git).unwrap_err().type_name(), "명령 실패");
@@ -347,6 +352,7 @@ mod tests {
                 "int {slot} | submodule update --init --recursive --force | 3600",
                 "cap {slot} | symbolic-ref -q HEAD | 1800",
                 "cap {slot} | rev-parse -q --verify HEAD | 1800",
+                "cap {slot} | ls-files -s -z --full-name -- :/ | 1800",
                 "cap {slot} | submodule status | 1800",
             ]
         );
@@ -362,7 +368,7 @@ mod tests {
                 None => ok(1, "", ""),
             })
             .answer(&["rev-parse", "-q", "--verify", "HEAD"], move || ok(0, &format!("{head_sha}\n"), ""))
-            .answer(&["submodule", "status"], || ok(0, "", ""))
+            .answer(&INDEX_ENTRIES, || ok(0, "", ""))
             .answer(&["merge-base", "--is-ancestor", "--", OLD_SHA, NEW_SHA], move || ok(ancestor_rc, "", ""))
     }
 

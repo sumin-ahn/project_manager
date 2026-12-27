@@ -187,6 +187,7 @@ mod tests {
                 "cap {slot2} | -c core.quotePath=false sparse-checkout list | 1800",
                 "cap {slot2} | status --porcelain | 1800",
                 "cap {slot2} | sparse-checkout set --cone -- b | 1800",
+                "cap {slot2} | ls-files -s -z --full-name -- :/ | 1800",
                 "cap {slot2} | submodule status | 1800",
                 "cap {slot2} | ls-files -t -s -z -- :(literal)libs/한 글 :(literal)vendor/sub | 1800",
                 "cap {slot} | config --type=bool --get core.sparseCheckout | 1800",

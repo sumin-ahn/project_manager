@@ -22,7 +22,7 @@ use crate::session_commit::with_slot_lock;
 use crate::process::os_interrupt_raised;
 use crate::slot_snapshot::{record_git_snapshot, slot_head};
 use crate::sparse_checkout::{require_clean_for_folders, run_sparse_checkout};
-use crate::submodule_git::{checkout, classify_unset_submodules, resync_submodules_selective, submodule_entries};
+use crate::submodule_git::{checkout, classify_unset_submodules, needs_submodule_update, resync_submodules_selective, submodule_entries, submodule_status};
 use crate::worktree_git::{current_branch_at, is_dirty, positional, received, SlotGit, SlotGitError, SHOW_REF_MISSING_RC};
 use crate::worktree_pool::{fetch_origin_or_warn, received_excerpt, slot_worktree, FetchFallback, SlotOpError, SlotRefusal, STATE_LEASED};
 use pm_core::exit::EngineError;
@@ -130,10 +130,12 @@ pub fn refresh(ctx: &Ctx, slot: &str, onto: Option<&str>) -> Result<(String, Str
         let detail = format!("`git checkout --detach {git_ref}` 실패 (rc={}): {}{hint}", moved.code, received_excerpt(&moved));
         return Err(refresh_refused(slot, "git-error", detail));
     }
-    let updated = git.run(&["submodule", "update", "--init", "--recursive", "--force"])?;
-    if updated.code != 0 {
-        let detail = format!("submodule 재동기 실패 (rc={}): {}", updated.code, received_excerpt(&updated));
-        return Err(refresh_refused(slot, "git-error", detail));
+    if needs_submodule_update(&git)? {
+        let updated = git.run(&["submodule", "update", "--init", "--recursive", "--force"])?;
+        if updated.code != 0 {
+            let detail = format!("submodule 재동기 실패 (rc={}): {}", updated.code, received_excerpt(&updated));
+            return Err(refresh_refused(slot, "git-error", detail));
+        }
     }
     record_git_snapshot(ctx, slot, Some(&base_branch))?;
     Ok((git_ref, slot_head(&git)?.unwrap_or_default()))
@@ -505,12 +507,12 @@ pub fn dev(ctx: &Ctx, slot: &str, sub: &str, branch: &str) -> Result<(i32, Strin
     };
     let Some(path) = slot_worktree(ctx, slot)? else { return Err(not_in_slot(Vec::new())) };
     let git = slot_git(ctx, &path)?;
-    let status = git.run_checked(&["submodule", "status"])?;
-    let known = parse_submodule_paths(&status.stdout);
+    let status = submodule_status(&git)?;
+    let known = parse_submodule_paths(&status);
     if !known.iter().any(|known| known == sub) {
         return Err(not_in_slot(known));
     }
-    let classified = classify_unset_submodules(&git, &submodule_entries(&git.cwd, &status.stdout)?, slot)?;
+    let classified = classify_unset_submodules(&git, &submodule_entries(&git.cwd, &status)?, slot)?;
     if classified.iter().any(|(path, kind)| path == sub && DEV_UNAVAILABLE_KINDS.contains(kind)) {
         return Ok((1, format!("submodule {} 은 폴더 밖이거나 초기화 안 됨, sync 후 dev를 지정한다", py_repr_str(sub))));
     }
@@ -611,7 +613,7 @@ mod tests {
         let home = PoolHome::new();
         home.make_slot("work/R_1");
         home.seed(&[readonly("work/R_1", Some(r#"{"base": {"branch": "main", "commit": "old"}}"#))]);
-        let git = FakeGit::new();
+        let git = submodule_git("vendor/sub", false);
         let (git_ref, head) = refresh(&home.ctx(&git), "work/R_1", None).unwrap();
         assert_eq!((git_ref.as_str(), head.as_str()), ("origin/main", HEAD_SHA));
         assert!(git.did(&["checkout", "--detach", "origin/main"]));
@@ -644,7 +646,7 @@ mod tests {
         let git = FakeGit::new().on(|args| args.starts_with(&["checkout", "--detach"]).then(|| ok(1, "error: pathspec\n")));
         let error = refusal(refresh(&home.ctx(&git), "work/R_1", Some("nope")).unwrap_err());
         assert!(error.to_string().ends_with("— `git checkout --detach nope` 실패 (rc=1): error: pathspec — `--onto` 는 준 ref 를 그대로 해소한다(자동 대체 없음). 원격 기준을 원하면 `origin/<branch>` 로 명시하라"), "{error}");
-        let git = FakeGit::new().on(|args| args.starts_with(&["submodule", "update"]).then(|| ok(1, "x\n")));
+        let git = submodule_git("vendor/sub", false).on(|args| args.starts_with(&["submodule", "update"]).then(|| ok(1, "x\n")));
         assert_eq!(reason(refresh(&home.ctx(&git), "work/R_1", Some("main")).unwrap_err()), "git-error");
         assert_eq!(home.lease("work/R_1").unwrap().git, None, "실패하면 기록을 바꾸지 않는다");
     }
@@ -878,7 +880,7 @@ mod tests {
         let home = PoolHome::new();
         home.make_slot("work/R_1");
         home.seed(&[owned("work/R_1")]);
-        let failing = FakeGit::new().on(|args| (args == ["submodule", "status"]).then(|| ok(128, "fatal\n")));
+        let failing = submodule_git("vendor/sub", false).on(|args| (args == ["submodule", "status"]).then(|| ok(128, "fatal\n")));
         assert_eq!(engine_kind(dev(&home.ctx(&failing), "work/R_1", "vendor/sub", "d").unwrap_err()), "명령 실패");
         let listed = || FakeGit { submodule_status: " a1 vendor/sub (heads/main)\n".into(), ..FakeGit::new() };
         let error = refusal(dev(&home.ctx(&listed()), "work/R_1", "../x", "d").unwrap_err());
@@ -905,7 +907,7 @@ mod tests {
         assert!(git.calls.borrow().is_empty());
         home.seed(&[owned("work/R_1")]);
         sync(&home.ctx(&git), "work/R_1").unwrap();
-        assert_eq!(git.argvs(), [vec!["submodule", "status"]]);
+        assert_eq!(git.argvs(), [crate::submodule_git::INDEX_ENTRIES]);
     }
 
     /// 다른 동작 D17(리뷰 F-002): 대여 행은 있고 슬롯 폴더가 없으면 git 을 부르지 않고 엔진 오류다(Python 은 `submodule status`
@@ -1312,7 +1314,7 @@ mod tests {
         home.make_slot("work/R_1");
         home.seed(&[owned("work/R_1")]);
         let git = FakeGit { submodule_status: format!("-{} a/subm\n", "a".repeat(40)), ..FakeGit::new() }
-            .on(|args| (args.first() == Some(&"ls-files")).then(|| ok(1, "index failed")));
+            .on(|args| args.starts_with(&["ls-files", "-t"]).then(|| ok(1, "index failed")));
         let refused = refusal(crate::worktree_status::status(&home.ctx(&git), None, Some("work/R_1")).unwrap_err());
         assert_eq!(refused.type_name(), "SlotFoldersRefused");
         assert_eq!(refusal(dev(&home.ctx(&git), "work/R_1", "a/subm", "dev").unwrap_err()).type_name(), "SlotFoldersRefused");

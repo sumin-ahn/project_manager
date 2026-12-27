@@ -218,7 +218,7 @@ mod tests {
     }
 
     /// Python `test_populated_active_submodules_add_no_classification_probes`: 채워진 submodule(작업 트리 표지 `.git` 이 있다)만 있으면
-    /// 분류 조회(`ls-files`, `--show-prefix`)가 없고 폴더 제한 설정은 한 번만 묻는다.
+    /// 분류 조회(`ls-files -t`, `--show-prefix`)가 없고 폴더 제한 설정은 한 번만 묻는다.
     #[test]
     fn populated_active_submodules_add_no_classification_probes() {
         let home = PoolHome::new();
@@ -230,7 +230,7 @@ mod tests {
         let rows = status(&home.ctx(&git), None, Some("work/R_1")).unwrap();
         assert_eq!(rows[0].get("submodules").map(|subs| dumps(subs, JsonLayout::OneLine)).as_deref(), Some(r#"[{"path": "a/subm", "kind": "dev-ahead", "warning": false, "dirty": false}]"#));
         assert!(git.did(&["submodule", "status"]));
-        assert!(!git.argvs().iter().any(|args| args.first().map(String::as_str) == Some("ls-files") || args.contains(&"--show-prefix".to_string())));
+        assert!(!git.argvs().iter().any(|args| args.starts_with(&["ls-files".to_string(), "-t".to_string()]) || args.contains(&"--show-prefix".to_string())));
         assert_eq!(git.argvs().iter().filter(|args| *args == &["config", "--type=bool", "--get", "core.sparseCheckout"]).count(), 1);
     }
 }

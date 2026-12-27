@@ -513,24 +513,6 @@ fn board_git_behind_is_real_zero_one_or_unknown() {
 
 // ── 조회 결과 재사용 (T-1100) ─────────────────────────────────────────────
 
-/// `GIT_TRACE2_EVENT` 기록에서 직접 git 호출(부모가 git 이 아닌 git 프로세스, sid 에 `/` 가 없음)의 argv 목록.
-fn direct_git_calls(trace: &Path) -> Vec<Vec<String>> {
-    use pm_pycompat::pyjson::{loads, JValue};
-    let text = std::fs::read_to_string(trace).unwrap();
-    text.lines()
-        .filter_map(|line| {
-            let event = loads(line).unwrap();
-            let is_start = event.get("event").and_then(JValue::as_str) == Some("start");
-            let sid = event.get("sid").and_then(JValue::as_str).unwrap_or("/");
-            if !is_start || sid.contains('/') {
-                return None;
-            }
-            let Some(JValue::Arr(argv)) = event.get("argv") else { panic!("start 사건에 argv 가 없다: {line}") };
-            Some(argv.iter().skip(1).map(|a| a.as_str().unwrap().to_string()).collect())
-        })
-        .collect()
-}
-
 #[test]
 fn show_runs_each_read_query_once() {
     let tmp = Tmp::new("reuse");
@@ -543,7 +525,7 @@ fn show_runs_each_read_query_once() {
     let r = pm(&root, &["show", "T-0001"], &[("GIT_TRACE2_EVENT", trace.to_str().unwrap())]);
     assert_eq!(r.code, 0, "{}", r.err);
     assert_eq!(r.err, "board-git: 최신\n");
-    let calls = direct_git_calls(&trace);
+    let calls = common::direct_git_calls(&trace);
     let shown: Vec<String> = calls.iter().map(|argv| argv.join(" ")).collect();
     assert_eq!(calls.len(), 6, "직접 git 호출:\n{}", shown.join("\n"));
     let mut unique = shown.clone();

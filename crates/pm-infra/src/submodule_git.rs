@@ -10,7 +10,7 @@ use crate::worktree_git::{received, SlotGit, SlotGitError, SYMBOLIC_REF_DETACHED
 use crate::git::{called_process_error, GitOutput, GitRunner, BOARD_GIT_TIMEOUT};
 use crate::paths::display;
 use pm_core::exit::EngineError;
-use pm_core::slot_git_rules::{excerpt, parse_submodule_entries, porcelain_status_lines, SKIP_WORKTREE_TAG};
+use pm_core::slot_git_rules::{excerpt, parse_submodule_entries, porcelain_status_lines, GITLINK_MODE, SKIP_WORKTREE_TAG};
 use pm_core::worktree_records::SubmoduleStatus;
 use pm_pycompat::pyfmt::{py_repr_str, py_splitlines, py_strip};
 use std::collections::BTreeSet;
@@ -29,12 +29,53 @@ const FLAG_UNINITIALIZED: char = '-';
 const FLAG_PINNED: char = ' ';
 /// `submodule status` 의 표시: 기록된 커밋과 다른 커밋이 꺼내져 있음.
 const FLAG_DRIFTED: char = '+';
-const SUBMODULE_STATUS: [&str; 3] = ["submodule", "status", "--recursive"];
+const SUBMODULE_STATUS: [&str; 2] = ["submodule", "status"];
+const SUBMODULE_STATUS_RECURSIVE: [&str; 3] = ["submodule", "status", "--recursive"];
+/// 색인 전체의 항목. `git submodule` 처럼 부른 폴더와 상관없이 저장소 뿌리부터 본다.
+pub(crate) const INDEX_ENTRIES: [&str; 6] = ["ls-files", "-s", "-z", "--full-name", "--", ":/"];
+/// submodule 의 경로와 주소를 적는 파일.
+const GITMODULES: &str = ".gitmodules";
 /// submodule 작업 트리의 git 표지(파일 또는 폴더).
 const GIT_MARKER: &str = ".git";
 
 /// `@{upstream}` 이 풀리지 않는 상태(추적 없음, 추적 ref 사라짐, 분리 HEAD)로 git 이 알리는 종료 코드.
 const UPSTREAM_UNRESOLVED_RC: i32 = 128;
+
+/// `git submodule` 을 부를 까닭. 그 명령은 셸 스크립트라 Windows 에서 한 번에 수 초가 들어, 색인을 읽어 할 일이 없으면 부르지 않는다.
+struct IndexSubmodules {
+    /// gitlink 가 있다. 없으면 `submodule status` 는 0 과 빈 출력이다.
+    gitlink: bool,
+    /// `.gitmodules` 가 있다. gitlink 가 없어도 이 파일을 읽지 못하면 `submodule update` 는 128 로 끝난다.
+    gitmodules: bool,
+}
+
+fn index_submodules(git: &SlotGit) -> Result<IndexSubmodules, SlotGitError> {
+    let output = git.run_checked(&INDEX_ENTRIES)?;
+    let mut found = IndexSubmodules { gitlink: false, gitmodules: false };
+    for (meta, path) in output.stdout.split('\0').filter_map(|entry| entry.split_once('\t')) {
+        found.gitlink |= meta.split(' ').next() == Some(GITLINK_MODE);
+        found.gitmodules |= path == GITMODULES;
+    }
+    Ok(found)
+}
+
+/// 저장소 전체의 `submodule update --init` 을 불러야 하는가.
+pub fn needs_submodule_update(git: &SlotGit) -> Result<bool, SlotGitError> {
+    let index = index_submodules(git)?;
+    Ok(index.gitlink || index.gitmodules)
+}
+
+fn status_output(git: &SlotGit, args: &[&str]) -> Result<String, SlotGitError> {
+    if !index_submodules(git)?.gitlink {
+        return Ok(String::new());
+    }
+    Ok(git.run_checked(args)?.stdout)
+}
+
+/// `submodule status` 의 표준 출력. submodule 이 없으면 부르지 않고 빈 글이다. 실패는 엔진 오류다.
+pub fn submodule_status(git: &SlotGit) -> Result<String, SlotGitError> {
+    status_output(git, &SUBMODULE_STATUS)
+}
 
 /// `_upstream_status` — `rev-parse --abbrev-ref @{upstream}`. 종료 코드 0 이면 표준 출력의 앞뒤 공백을 뗀 이름(빈 이름은 미해소),
 /// 128 은 미해소 (None, 거짓)(K3), 그 밖은 엔진 오류(D7, Python 은 미해소).
@@ -127,13 +168,11 @@ pub fn submodule_entries(tree: &Path, stdout: &str) -> Result<Vec<(char, String)
 /// `_submodule_paths_in_tree` — `submodule status --recursive` 의 경로(superproject 상대) 가운데 초기화된 것, 중복 제거. 출력이 있는데
 /// 해석한 항목이 0 이면 `ValueError` 엔진 오류(첫 줄이 원인).
 pub fn tree_submodule_paths(git: &dyn GitRunner, tree: &Path) -> Result<Vec<String>, EngineError> {
-    let output = git.run(tree, &SUBMODULE_STATUS, &[], Some(BOARD_GIT_TIMEOUT))?;
-    if output.code != 0 {
-        return Err(called_process_error(tree, &SUBMODULE_STATUS, &output));
-    }
-    let entries = submodule_entries(tree, &output.stdout)?;
-    if entries.is_empty() && !py_strip(&output.stdout).is_empty() {
-        let first = py_splitlines(&output.stdout, false).into_iter().find(|line| !py_strip(line).is_empty()).unwrap_or_default();
+    let git = SlotGit { runner: git, cwd: tree.to_path_buf(), timeout: BOARD_GIT_TIMEOUT };
+    let status = status_output(&git, &SUBMODULE_STATUS_RECURSIVE)?;
+    let entries = submodule_entries(tree, &status)?;
+    if entries.is_empty() && !py_strip(&status).is_empty() {
+        let first = py_splitlines(&status, false).into_iter().find(|line| !py_strip(line).is_empty()).unwrap_or_default();
         return Err(EngineError::new(
             "값 오류",
             format!("submodule status --recursive 출력을 해석하지 못했다: {}", display(tree)),
@@ -149,10 +188,9 @@ fn kind_of<'k>(classified: &'k [(String, &'static str)], sub: &str) -> Option<&'
 }
 
 /// `_submodule_statuses` — submodule 마다 역할(`dev-ahead`·`pinned`·`drift`·`uninitialized`)과 경고·dirty. 폴더 밖 항목은 뺀다.
-/// `submodule status` 의 실패는 엔진 오류다(F1, submodule 이 없으면 0 과 빈 출력).
+/// `submodule status` 의 실패는 엔진 오류다(F1).
 pub fn submodule_statuses(git: &SlotGit, target: &str) -> Result<Vec<SubmoduleStatus>, SlotGitError> {
-    let output = git.run_checked(&["submodule", "status"])?;
-    let entries = submodule_entries(&git.cwd, &output.stdout)?;
+    let entries = submodule_entries(&git.cwd, &submodule_status(git)?)?;
     let classified = classify_unset_submodules(git, &entries, target)?;
     let mut statuses = Vec::new();
     for (flag, sub) in &entries {
@@ -186,8 +224,7 @@ pub fn submodule_statuses(git: &SlotGit, target: &str) -> Result<Vec<SubmoduleSt
 /// -- <sub>` 로 pin 에 맞춘다. 브랜치 위 submodule 은 건너뛰고, dirty 면 경고 뒤 건너뛰며(K3), 받기 실패는 경고 뒤 다음으로 간다
 /// (K2). 분류 거부는 경고 뒤 끝낸다(K1). `submodule status` 실패는 엔진 오류다(F2).
 pub fn resync_submodules_selective(ctx: &Ctx, git: &SlotGit) -> Result<(), SlotGitError> {
-    let output = git.run_checked(&["submodule", "status"])?;
-    let entries = submodule_entries(&git.cwd, &output.stdout)?;
+    let entries = submodule_entries(&git.cwd, &submodule_status(git)?)?;
     let classified = match classify_unset_submodules(git, &entries, &display(&git.cwd)) {
         Ok(classified) => classified,
         Err(SlotGitError::Refused(refused)) => {
@@ -318,6 +355,12 @@ pub fn push_inner_commits(git: &dyn GitRunner, tree: &Path, base: Option<&str>, 
     Ok(Ok(pushed))
 }
 
+/// 시험용 색인 답 — 이 경로들의 gitlink.
+#[cfg(test)]
+pub(crate) fn gitlink_entries<'p>(paths: impl IntoIterator<Item = &'p str>) -> String {
+    paths.into_iter().map(|path| format!("{GITLINK_MODE} {} 0\t{path}\0", "1".repeat(40))).collect()
+}
+
 #[cfg(test)]
 mod tests {
     //! Python 시험 7개(설계 12.2절 8·42~47)와 실제 저장소에서 설계 5.2절 호출 순서(재동기 깨끗함 7, dirty·브랜치 4, 조회 5),
@@ -343,14 +386,15 @@ mod tests {
             std::fs::write(dir.path().join(sub).join(".git"), "gitdir: x\n").unwrap();
         }
         std::fs::create_dir_all(dir.path().join("vendor").join("empty")).unwrap();
-        let git = ScriptedGit::new().answer(&SUBMODULE_STATUS, move || ok(0, stdout, ""));
+        let listed = || ScriptedGit::new().answer(&INDEX_ENTRIES, || ok(0, &gitlink_entries(["vendor/a"]), ""));
+        let git = listed().answer(&SUBMODULE_STATUS_RECURSIVE, move || ok(0, stdout, ""));
         assert_eq!(tree_submodule_paths(&git, dir.path()).unwrap(), ["vendor/a", "libs/한 글"]);
-        let empty = ScriptedGit::new().answer(&SUBMODULE_STATUS, || ok(0, "", ""));
+        let empty = listed().answer(&SUBMODULE_STATUS_RECURSIVE, || ok(0, "", ""));
         assert!(tree_submodule_paths(&empty, Path::new("/wt")).unwrap().is_empty());
-        let garbage = ScriptedGit::new().answer(&SUBMODULE_STATUS, || ok(0, "\nnonsense\n", ""));
+        let garbage = listed().answer(&SUBMODULE_STATUS_RECURSIVE, || ok(0, "\nnonsense\n", ""));
         let error = tree_submodule_paths(&garbage, Path::new("/wt")).unwrap_err();
         assert_eq!((error.kind.as_str(), error.causes.as_slice()), ("값 오류", ["nonsense".to_string()].as_slice()));
-        let failing = ScriptedGit::new().answer(&SUBMODULE_STATUS, || ok(128, "", ""));
+        let failing = listed().answer(&SUBMODULE_STATUS_RECURSIVE, || ok(128, "", ""));
         assert_eq!(tree_submodule_paths(&failing, Path::new("/wt")).unwrap_err().kind, "명령 실패");
     }
 
@@ -381,6 +425,7 @@ mod tests {
             self.calls.borrow_mut().push(args.iter().map(|arg| arg.to_string()).collect());
             let answer = |code: i32, stdout: &str| Ok(GitOutput { code, stdout: stdout.to_string(), stderr: String::new() });
             match args {
+                args if *args == INDEX_ENTRIES => answer(0, &gitlink_entries(self.subs.iter().map(|(sub, _, _)| *sub))),
                 ["submodule", "status"] if self.status_rc != 0 => answer(self.status_rc, ""),
                 ["submodule", "status"] => answer(0, &self.subs.iter().map(|(sub, _, _)| format!(" {} {sub}\n", "1".repeat(40))).collect::<String>()),
                 ["submodule", "update", ..] => answer(0, ""),
@@ -441,7 +486,7 @@ mod tests {
         // 12.2절 45: submodule 없음은 아무것도 하지 않는다. 47: 조회 실패는 Rust 에서 엔진 오류(F2, D5), submodule 별 조회 없음.
         let none = SubmoduleGit::new(&[], 0);
         resync(&none).0.unwrap();
-        assert_eq!(*none.calls.borrow(), [vec!["submodule".to_string(), "status".to_string()]]);
+        assert_eq!(*none.calls.borrow(), [INDEX_ENTRIES.map(String::from).to_vec()]);
         let failing = SubmoduleGit::new(&[("vendor/sub", false, false)], 1);
         let (result, _) = resync(&failing);
         assert_eq!(result.unwrap_err().type_name(), "명령 실패");
@@ -460,6 +505,7 @@ mod tests {
     fn unset_git(sub: &'static str, prefix: (i32, &'static str, &'static str)) -> ScriptedGit {
         let literal: &'static str = Box::leak(format!(":(literal){sub}").into_boxed_str());
         ScriptedGit::new()
+            .answer(&INDEX_ENTRIES, move || ok(0, &gitlink_entries([sub]), ""))
             .answer(&["submodule", "status"], move || ok(0, &format!("-{PIN} {sub}\n"), ""))
             .answer(&["ls-files", "-t", "-s", "-z", "--", literal], || ok(0, "", ""))
             .answer(&["-C", sub, "rev-parse", "--show-prefix"], move || ok(prefix.0, prefix.1, prefix.2))
@@ -486,6 +532,7 @@ mod tests {
         let status = |path: &str, kind: &str, warning: bool| SubmoduleStatus { path: path.into(), kind: kind.into(), warning, dirty: false };
         // (1) K2: a 의 받기 실패는 경고 한 줄 뒤 다음(b)으로 간다.
         let failing = ScriptedGit::new()
+            .answer(&INDEX_ENTRIES, || ok(0, &gitlink_entries(["a", "b"]), ""))
             .answer(&["submodule", "status"], || ok(0, &format!(" {PIN} a\n {PIN} b\n"), ""))
             .answer(&["submodule", "update", "--init", "--recursive", "--force", "--", "a"], || ok(1, "", "fatal: x\n"))
             .answer(&["submodule", "update", "--init", "--recursive", "--force", "--", "b"], || ok(0, "", ""));
@@ -496,14 +543,15 @@ mod tests {
         assert_eq!(failing.count(&["submodule", "update", "--init", "--recursive", "--force", "--", "b"]), 1);
         // (2) K1: 표시 `-` 항목의 gitlink 조회 실패는 경고 한 줄 뒤 끝낸다(받기 없음).
         let refused = ScriptedGit::new()
+            .answer(&INDEX_ENTRIES, || ok(0, &gitlink_entries(["c"]), ""))
             .answer(&["submodule", "status"], || ok(0, &format!("-{PIN} c\n"), ""))
             .answer(&["ls-files", "-t", "-s", "-z", "--", ":(literal)c"], || ok(128, "", "fatal: x\n"));
         let (result, stderr) = run_resync(&refused);
         result.unwrap();
         assert_eq!(stderr, format!("[경고] submodule 분류 실패: {slot_text} 폴더 제한 거부. `git ls-files -t -s` 실패 (rc=128): fatal: x\n"));
-        assert_eq!(scripted_calls(&refused), ["submodule status", "ls-files -t -s -z -- :(literal)c"]);
+        assert_eq!(scripted_calls(&refused), ["ls-files -s -z --full-name -- :/", "submodule status", "ls-files -t -s -z -- :(literal)c"]);
         // (3) 역할: '+' 분리 HEAD 는 drift·경고, 표시 '-' 이고 채워짐(show-prefix 0, 빈 표준 출력)은 pin 과 작업 HEAD 를 비교한다.
-        let plus = detached(ScriptedGit::new().answer(&["submodule", "status"], || ok(0, &format!("+{PIN} d\n"), "")), "d");
+        let plus = detached(ScriptedGit::new().answer(&INDEX_ENTRIES, || ok(0, &gitlink_entries(["d"]), "")).answer(&["submodule", "status"], || ok(0, &format!("+{PIN} d\n"), "")), "d");
         assert_eq!(statuses(&plus), [status("d", "drift", true)]);
         for (work, kind, noise) in [(PIN, "pinned", ""), (OTHER, "drift", ""), (PIN, "pinned", "trace: 잡음\n")] {
             let populated = detached(unset_git("e", (0, "", noise)), "e")
@@ -518,7 +566,7 @@ mod tests {
         let (result, stderr) = run_resync(&populated);
         result.unwrap();
         assert_eq!(stderr, "");
-        assert_eq!(scripted_calls(&populated), ["submodule status", "ls-files -t -s -z -- :(literal)e", "-C e rev-parse --show-prefix"]);
+        assert_eq!(scripted_calls(&populated), ["ls-files -s -z --full-name -- :/", "submodule status", "ls-files -t -s -z -- :(literal)e", "-C e rev-parse --show-prefix"]);
         // (4) 초기화 안 됨 항목의 재동기는 브랜치·dirty 확인 없이 받기만 부른다.
         let uninitialized = unset_git("f", (128, "", "fatal: cannot change to 'f'\n"))
             .answer(&["submodule", "update", "--init", "--recursive", "--force", "--", "f"], || ok(0, "", ""));
@@ -527,7 +575,7 @@ mod tests {
         assert_eq!(stderr, "");
         assert_eq!(
             scripted_calls(&uninitialized),
-            ["submodule status", "ls-files -t -s -z -- :(literal)f", "-C f rev-parse --show-prefix", "submodule update --init --recursive --force -- f"]
+            ["ls-files -s -z --full-name -- :/", "submodule status", "ls-files -t -s -z -- :(literal)f", "-C f rev-parse --show-prefix", "submodule update --init --recursive --force -- f"]
         );
     }
 
@@ -556,6 +604,42 @@ mod tests {
         let updates: Vec<String> = home.call_lines(&recorder.take()).into_iter().filter(|line| line.contains("submodule update")).collect();
         assert_eq!(updates, ["cap {slot} | submodule update --init --recursive --force -- libs/한 글 | 1800"]);
         assert_eq!(std::fs::read_to_string(home.slot.join("vendor/sub/s.txt")).unwrap(), "dirty\n", "끝 상태: dirty 는 그대로");
+    }
+
+    /// 색인에 gitlink 가 없으면 `submodule status` 를 부르지 않는다. `.gitmodules` 파일이 있는지로 보지 않는다. gitlink 가 있는데 파일이 없으면
+    /// 지금처럼 오류다. `submodule update` 는 `.gitmodules` 를 읽으므로 그 파일이 색인에 있으면 부른다. 색인을 읽지 못하면 엔진 오류다.
+    #[test]
+    fn git_submodule_runs_only_when_the_index_has_something_to_do() {
+        let home = SlotHome::bare_only();
+        let repo = home.home.root.join("work").join("q");
+        let inner = repo.join("d");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("f"), "x\n").unwrap();
+        home.git(&repo, &["init", "-q"]);
+        let real = RealGit::new(&home.env).unwrap();
+        // (status 의 성공, 부른 submodule 명령 수, update 를 불러야 하는가)
+        let seen = |cwd: &Path| {
+            let recorder = Recorder::new(&real);
+            let git = SlotGit::new(&recorder, &home.env, cwd).unwrap();
+            let status = submodule_status(&git).map_err(|error| error.type_name().to_string());
+            let asked = recorder.take().iter().filter(|call| call.args[0] == "submodule").count();
+            (status, asked, needs_submodule_update(&git).map_err(|error| error.type_name().to_string()))
+        };
+        assert_eq!(seen(&repo), (Ok(String::new()), 0, Ok(false)), "커밋도 색인도 없다");
+        home.git(&repo, &["add", "-A"]);
+        std::fs::write(repo.join(GITMODULES), "[submodule \"sub\"]\n\tpath = sub\n\turl = ../sub\n").unwrap();
+        assert_eq!(seen(&repo), (Ok(String::new()), 0, Ok(false)), "추적하지 않는 .gitmodules");
+        home.git(&repo, &["add", "-A"]);
+        assert_eq!(seen(&repo), (Ok(String::new()), 0, Ok(true)), ".gitmodules 만 있다");
+        home.git(&repo, &["update-index", "--add", "--cacheinfo", &format!("{GITLINK_MODE},{PIN},sub")]);
+        assert_eq!(seen(&repo), (Ok(format!("-{PIN} sub\n")), 1, Ok(true)));
+        let (status, asked, _) = seen(&inner);
+        assert!(status.unwrap().contains("sub") && asked == 1, "아래 폴더에서도 저장소 전체를 본다");
+        home.git(&repo, &["rm", "-q", "-f", "--cached", GITMODULES]);
+        std::fs::remove_file(repo.join(GITMODULES)).unwrap();
+        assert_eq!(seen(&repo), (Err("명령 실패".into()), 1, Ok(true)), "gitlink 만 있다");
+        std::fs::write(repo.join(".git").join("index"), "x").unwrap();
+        assert_eq!(seen(&repo), (Err("명령 실패".into()), 0, Err("명령 실패".into())), "깨진 색인");
     }
 
     #[test]
@@ -587,6 +671,7 @@ mod tests {
         assert_eq!(
             home.call_lines(&recorder.take()),
             [
+                "cap {slot} | ls-files -s -z --full-name -- :/ | 1800",
                 "cap {slot} | submodule status | 1800",
                 "cap {slot} | -C libs/한 글 symbolic-ref -q HEAD | 1800",
                 "cap {slot} | -C libs/한 글 status --porcelain | 1800",
@@ -598,6 +683,7 @@ mod tests {
         assert_eq!(
             home.call_lines(&recorder.take()),
             [
+                "cap {slot} | ls-files -s -z --full-name -- :/ | 1800",
                 "cap {slot} | submodule status | 1800",
                 "cap {slot} | -C libs/한 글 symbolic-ref -q HEAD | 1800",
                 "cap {slot} | -C libs/한 글 status --porcelain | 1800",
@@ -613,6 +699,7 @@ mod tests {
         assert_eq!(
             home.call_lines(&recorder.take()),
             [
+                "cap {slot} | ls-files -s -z --full-name -- :/ | 1800",
                 "cap {slot} | submodule status | 1800",
                 "cap {slot} | -C libs/한 글 symbolic-ref -q HEAD | 1800",
                 "cap {slot} | -C vendor/sub symbolic-ref -q HEAD | 1800",
@@ -638,6 +725,7 @@ mod tests {
         populate(&home.slot, "a");
         let sha = "1".repeat(40);
         let odd = crate::git::scripted::ScriptedGit::new()
+            .answer(&INDEX_ENTRIES, || crate::git::scripted::ok(0, &gitlink_entries(["a"]), ""))
             .answer(&["submodule", "status"], move || crate::git::scripted::ok(0, &format!(" {sha} a\n"), ""))
             .answer(&["-C", "a", "symbolic-ref", "-q", "HEAD"], || crate::git::scripted::ok(128, "", "fatal: not a git repository\n"))
             .answer(&["-C", "b", "status", "--porcelain"], || crate::git::scripted::ok(128, "", "fatal\n"));

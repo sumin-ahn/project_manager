@@ -55,3 +55,38 @@ fn switch_then_record_across_processes() {
     assert_eq!(home.git(&home.slot("work/code_2"), &["rev-parse", "HEAD"]), before);
     assert_eq!(home.git(&home.slot("work/code_2"), &["branch", "--show-current"]), "");
 }
+
+/// submodule 이 없는 슬롯에서는 어느 명령도 `git submodule` 을 부르지 않는다(셸 스크립트라 Windows 에서 한 번에 수 초가 든다).
+#[test]
+fn a_slot_without_submodules_never_runs_git_submodule() {
+    let home = SlotHome::new("wt-calls", Layout::N);
+    home.registered("code");
+    home.task("t1");
+    crate::common::record_pm_claim(&home.home, "t1", "S1");
+    let steps: [&[&str]; 11] = [
+        &["config", "worktree", "add", "code", "--user-ack", "code"],
+        &["config", "alloc", "code", "--task", "t1"],
+        &["config", "task", "branch", "t1", "code_1", "feat-t1", "--from", "main"],
+        &["worktree", "switch", "code_1", "feat-x"],
+        &["worktree", "status", "code_1"],
+        &["worktree", "record", "code_1"],
+        &["worktree", "sync", "--repo", "code", "--slot", "1"],
+        &["worktree", "rebase", "code_1", "--onto", "main"],
+        &["bootstrap", "--task", "t1"],
+        &["config", "worktree", "add", "code", "--readonly", "--user-ack", "code"],
+        &["worktree", "refresh", "code_2"],
+    ];
+    let mut called = Vec::new();
+    for (step, args) in steps.iter().enumerate() {
+        let trace = home.tmp.0.join(format!("trace-{step}.json"));
+        let run = home.pm_env(args, &[("GIT_TRACE2_EVENT", trace.to_str().unwrap())]);
+        assert_eq!(run.code, 0, "pm {args:?}\n{}{}", run.out, run.err);
+        let calls = crate::common::direct_git_calls(&trace);
+        assert!(calls.iter().any(|argv| argv.iter().any(|arg| arg == "ls-files")), "색인을 읽은 기록이 없다: {args:?} {calls:?}");
+        let count = calls.iter().filter(|argv| argv.iter().any(|arg| arg == "submodule")).count();
+        if count > 0 {
+            called.push(format!("{args:?}: {count}번"));
+        }
+    }
+    assert!(called.is_empty(), "{}", called.join("\n"));
+}

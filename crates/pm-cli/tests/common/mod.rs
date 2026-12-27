@@ -238,6 +238,24 @@ pub fn git_run(tmp: &Tmp, cwd: &Path, args: &[&str]) -> Run {
 /// 꾸미기 git 이 훅 자리로 쓰는 없는 폴더 이름.
 const FIXTURE_NO_HOOKS: &str = "fixture-no-hooks";
 
+/// `GIT_TRACE2_EVENT` 기록에서 직접 git 호출(부모가 git 이 아닌 git 프로세스, sid 에 `/` 가 없음)의 argv 목록.
+pub fn direct_git_calls(trace: &Path) -> Vec<Vec<String>> {
+    use pm_pycompat::pyjson::{loads, JValue};
+    let text = std::fs::read_to_string(trace).unwrap();
+    text.lines()
+        .filter_map(|line| {
+            let event = loads(line).unwrap();
+            let is_start = event.get("event").and_then(JValue::as_str) == Some("start");
+            let sid = event.get("sid").and_then(JValue::as_str).unwrap_or("/");
+            if !is_start || sid.contains('/') {
+                return None;
+            }
+            let Some(JValue::Arr(argv)) = event.get("argv") else { panic!("start 사건에 argv 가 없다: {line}") };
+            Some(argv.iter().skip(1).map(|a| a.as_str().unwrap().to_string()).collect())
+        })
+        .collect()
+}
+
 pub fn s(text: &str) -> Value {
     Value::Str(text.into())
 }
