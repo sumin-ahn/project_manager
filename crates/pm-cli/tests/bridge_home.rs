@@ -298,15 +298,20 @@ fn local_documents_are_carried() {
 fn documents_of_the_old_upstream_name_a_registered_repo() {
     let (plain, pinned, nested) = (format!("{WIKI}/status.md"), format!("{WIKI}/domain/a.md"), format!("{WIKI}/domain/sub/b.md"));
     let document = |tail: &str| format!("---\r\ntitle: 글\r\nrepo: upstream  # 받던 곳\r\n{tail}---\r\n본문의 repo: upstream\r\n");
+    // 짧은 번호가 0 으로 시작하고 모두 숫자인 커밋. 글을 정해 두어 번호가 언제나 같다.
+    let (tree, commit) = ("ab69b4abf3bb84d4e268bd42d84e4a9a5e242bd3", "063521660bc9007c9c0174cee8b95b31283386b5");
+    let object = format!("tree {tree}\nauthor t <t@t> 1700000000 +0000\ncommitter t <t@t> 1700000000 +0000\n\n검증한 커밋 32648\n");
     // 커밋이 든 저장소의 수마다 홈을 만든다. 등록하지 않은 저장소는 세지 않는다.
     let made = |tag: &str, holders: &[&str]| {
         let home = v111_home(tag);
         let seed = home.tmp.0.join("seed");
         write(&seed.join("x"), b"x\n");
-        for args in [&["init", "-q"][..], &["add", "."], &["commit", "-qm", "검증한 커밋"]] {
+        write(&home.tmp.0.join("commit"), object.as_bytes());
+        for args in [&["init", "-q"][..], &["add", "."]] {
             git(&home.tmp, &seed, args);
         }
-        let commit = git(&home.tmp, &seed, &["rev-parse", "HEAD"]).trim().to_string();
+        assert_eq!(git(&home.tmp, &seed, &["write-tree"]).trim(), tree);
+        assert_eq!(git(&home.tmp, &seed, &["hash-object", "-t", "commit", "-w", "--no-filters", "../commit"]).trim(), commit);
         let table = home.read(AREAS);
         let first = table.lines().find(|line| line.starts_with("| code ")).unwrap();
         put(&home, AREAS, &table.replace(first, &format!("{first}\n{}\n{}", first.replacen("| code ", "| web ", 1), first.replacen("| code ", "| gone ", 1))));
@@ -314,7 +319,7 @@ fn documents_of_the_old_upstream_name_a_registered_repo() {
             bare_remote(&home.tmp, &home.path(&format!(".repos/{name}.git")));
         }
         for name in holders {
-            git(&home.tmp, &seed, &["push", "-q", &home.path(&format!(".repos/{name}.git")).display().to_string(), "HEAD:refs/heads/main"]);
+            git(&home.tmp, &seed, &["push", "-q", &home.path(&format!(".repos/{name}.git")).display().to_string(), &format!("{commit}:refs/heads/main")]);
         }
         put(&home, &plain, &document(""));
         put(&home, &pinned, &document(&format!("verified_at: {}\r\n", &commit[..9])));

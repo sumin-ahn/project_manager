@@ -286,6 +286,16 @@ mod tests {
         assert_eq!(page.updated, Value::Date { year: 2026, month: 6, day: 19 });
     }
 
+    /// 커밋 번호가 수처럼 생겨도 적은 글 그대로다.
+    #[test]
+    fn parse_page_keeps_the_written_commit() {
+        let kit = Kit::bare();
+        for (written, text) in [("123456789", "123456789"), ("012345678", "012345678"), ("0000000", "0000000"), ("1234e5678", "1234e5678"), ("12e45678", "12e45678"), ("1234_5678", "1234_5678"), ("\"012345670\"", "012345670")] {
+            let path = page_file(&kit.domain(), "pin.md", &format!("title: 글\ntype: concept\nverified_at: {written}"));
+            assert_eq!(parse_page(&path).unwrap().verified_at.as_deref(), Some(text), "{written}");
+        }
+    }
+
     #[test]
     fn parse_page_derived_true() {
         let kit = Kit::bare();
