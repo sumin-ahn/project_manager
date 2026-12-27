@@ -224,10 +224,17 @@ enum Bridged {
     ByAnotherPc,
 }
 
+/// 겹친 초안의 번호를 바꾸고 바로 화면에 낸다. 뒤의 올리기에서 강제로 끊겨도 바꾼 번호가 보인다.
+fn report_renumbered(ctx: &Ctx, first: bool) -> Result<(), PmError> {
+    renumber_drafts(ctx, first)?.iter().for_each(|line| ctx.out.line(line));
+    ctx.out.flush();
+    Ok(())
+}
+
 /// board 와 PM 홈의 원격을 먼저 받는다. 원격에만 있는 1.x 의 티켓도 함께 고치고, 다른 PC 가 먼저 넘긴 홈을 다시 넘기지 않는다. 받지 못하거나 이 PC 의 것과 겹치면
 /// 아무것도 바꾸지 않고 멈춘다. 원격이 없으면 할 일이 없다.
 fn receive_first(ctx: &Ctx) -> Result<(), PmError> {
-    renumber_drafts(ctx, true)?.iter().for_each(|line| ctx.out.line(line));
+    report_renumbered(ctx, true)?;
     receive(ctx, Place::Board)?;
     if crate::board_git::enabled(&ctx.home, ctx.env)? { receive(ctx, Place::Home) } else { Ok(()) }
 }
@@ -935,7 +942,7 @@ pub fn clone_stage(ctx: &Ctx) -> Result<CloneReport, PmError> {
     let mut shared = Vec::new();
     if v1 || !old_drafts(&ctx.home)?.is_empty() {
         // 합치기 앞에 알린다. 뒤에서 멈춰도 바꾼 번호는 남는다.
-        renumber_drafts(ctx, false)?.iter().for_each(|line| ctx.out.line(line));
+        report_renumbered(ctx, false)?;
         shared = share_board_records(ctx, false)?;
     }
     let mut report = clone_stage_as(ctx, v1)?;

@@ -12,8 +12,8 @@ use crate::install_files::{ensure_dest_dir, write_dest_atomic};
 use crate::paths::{display, tasks_dir, tickets_dir};
 use crate::record_push::{changed_paths, committed_text, committed_with, git_path, in_base, once_committed, receive, remote_text, remote_view, unsent_paths, Place, RemoteView};
 use crate::stores::rounds_dir;
-use crate::ticket_store::{canonical_ticket_id, clusters_dir, next_id};
-use pm_core::cluster_rules::CLUSTER_ID_PREFIX;
+use crate::ticket_store::{canonical_ticket_id, cluster_tickets, clusters_dir, next_id, ticket_document};
+use pm_core::cluster_rules::{CLUSTER_ID_PREFIX, CLUSTER_STATUS_OPEN};
 use pm_core::exit::PmError;
 use pm_core::install_rules::BACKUP_DIR_NAME;
 use pm_core::prefix_rules::{format_ticket_id, IdMap};
@@ -21,6 +21,7 @@ use pm_core::rename_rules::{Places, Words};
 use pm_core::ticket_rules::{parse_ticket_text, ticket_id_from_filename, ticket_id_number, ticket_prefix, STATUS_DIRS};
 use pm_pycompat::pyfmt::py_str;
 use pm_pycompat::pyjson::{dumps, loads, JsonLayout, JValue};
+use pm_pycompat::pyyaml::Value;
 use std::path::{Path, PathBuf};
 
 /// 이 PC 의 할 일과 1.x 의 상태 문서.
@@ -75,6 +76,7 @@ pub(crate) fn renumber_drafts(ctx: &Ctx, first: bool) -> Result<Vec<String>, PmE
     }
     let Some(remote) = remote_view(ctx, Place::Board)? else { return Ok(Vec::new()) };
     let taken = remote_tickets(ctx, &remote);
+    let unsent = unsent_paths(ctx, Place::Board)?;
     let mut clashes: Vec<Clash> = Vec::new();
     let mut sent: Vec<PathBuf> = Vec::new();
     for draft in &drafts {
@@ -97,6 +99,10 @@ pub(crate) fn renumber_drafts(ctx: &Ctx, first: bool) -> Result<Vec<String>, PmE
             continue;
         }
         let Some(theirs) = theirs else { continue };
+        // 1.11 에서 버린 초안을 다시 열고 그 커밋을 올리지 못했다. 원격의 것은 이 PC 가 지운 자기 티켓이다.
+        if unsent.contains(&theirs) && committed_text(ctx, Place::Board, &theirs)?.is_none() {
+            continue;
+        }
         let new = free_id(ctx, &id, &taken, &drafts, &clashes)?;
         let cluster = cluster_in(&String::from_utf8_lossy(&bytes));
         clashes.push(Clash { id, new, draft: draft.clone(), theirs, cluster, their_cluster: cluster_in(&there) });
@@ -107,7 +113,7 @@ pub(crate) fn renumber_drafts(ctx: &Ctx, first: bool) -> Result<Vec<String>, PmE
     let ids: IdMap = clashes.iter().map(|clash| (clash.id.clone(), clash.new.clone())).collect();
     let stems: Vec<(String, String)> = clashes.iter().map(|clash| (clash.id.clone(), name_of(&clash.draft).trim_end_matches(".md").to_string())).collect();
     let words = Words::new(&ids, &stems);
-    let (mut texts, mut records, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut texts, mut clusters, mut unknown) = (Vec::new(), Vec::new(), Vec::new());
     if !clashes.is_empty() {
         if first {
             // 1.11 의 돌려받는 명령은 옛 번호를 찾는다.
@@ -117,11 +123,17 @@ pub(crate) fn renumber_drafts(ctx: &Ctx, first: bool) -> Result<Vec<String>, PmE
         refuse_shared_cluster(ctx, &words, &clashes)?;
         texts = own_texts(ctx, &words, &drafts, &clashes)?;
         texts.retain(|(old, _, _)| !sent.contains(old));
-        records = own_records(ctx, &words, &clashes)?;
+        let records = own_records(ctx, &words, &clashes)?;
         for (old, new) in texts.iter().map(|(old, new, _)| (old, new)).chain(records.iter().map(|(old, new)| (old, new))) {
             refuse_same_cluster(ctx, &remote, old, new)?;
         }
         unknown = left_texts(ctx, &words, &clashes, &records)?;
+        for record in clashes.iter().filter_map(|clash| record_of(ctx, &clash.cluster)) {
+            if !clusters.iter().any(|(known, _)| *known == record) {
+                let before = committed_text(ctx, Place::Board, &record)?;
+                clusters.push((record, before));
+            }
+        }
     }
 
     let backup_root = format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?);
@@ -140,18 +152,26 @@ pub(crate) fn renumber_drafts(ctx: &Ctx, first: bool) -> Result<Vec<String>, PmE
         moved.push(apply(&run, change)?);
     }
     remove_empty_rounds(ctx, &clashes)?;
-    if !records.is_empty() {
-        // 커밋된 기록은 다른 PC 가 고친 것 위에서 바꾼다.
+    let mut unjoined = Vec::new();
+    if !clusters.is_empty() {
+        // 묶음 기록은 다른 PC 가 고친 것 위에서 바꾼다.
         receive(ctx, Place::Board)?;
-        for (old, new) in records {
-            let bytes = match read_bytes(&old) {
-                Ok(bytes) => bytes,
-                Err(FsError::Io { error, .. }) if is_absent(&error) => continue,
-                Err(error) => return Err(engine(error)),
-            };
-            let (text, changed) = renamed(&words, bytes);
-            if changed || old != new {
-                moved.push(apply(&run, &(old, new, text))?);
+        for (record, before) in clusters {
+            let news: Vec<&str> = clashes.iter().filter(|clash| record_of(ctx, &clash.cluster).as_ref() == Some(&record)).map(|clash| clash.new.as_str()).collect();
+            let place = record_place(&words, &record);
+            match joined(&words, &record, &place, before, &news)? {
+                Joined::Has => {}
+                Joined::Write(old, text) => moved.push(apply(&run, &(old, place, text))?),
+                Joined::Restore(text) => {
+                    write(&run, &place, &text)?;
+                    moved.push(run.rel(&place)?);
+                }
+                Joined::Cannot => unjoined.push(format!(
+                    "  [할 일] 열린 묶음 기록 {} 가 없어 {} 가 어느 묶음에도 들지 않았다. 새로 묶는다: `pm board cluster new <새 이름> --tickets {} --task <task>`",
+                    name_of(&place).trim_end_matches(".md"),
+                    news.join(", "),
+                    news.join(",")
+                )),
             }
         }
     }
@@ -166,6 +186,7 @@ pub(crate) fn renumber_drafts(ctx: &Ctx, first: bool) -> Result<Vec<String>, PmE
     if !moved.is_empty() {
         lines.push(format!("  [board] 그 번호를 함께 바꾼 글: {}", moved.join(", ")));
     }
+    lines.extend(unjoined);
     if !unknown.is_empty() {
         let pairs: Vec<String> = ids.iter().map(|(old, new)| format!("{old}(이 PC 의 초안이면 {new})")).collect();
         lines.push(format!("  [알림] 어느 PC 의 번호인지 정할 수 없어 그대로 둔 글이 있다. 보고 고친다. {}: {}", pairs.join(", "), unknown.join(", ")));
@@ -183,6 +204,58 @@ fn renamed(words: &Words, bytes: Vec<u8>) -> (Vec<u8>, bool) {
         }
         Err(error) => (error.into_bytes(), false),
     }
+}
+
+/// 원격을 받은 뒤의 묶음 기록에 새 번호가 있게 하는 방법.
+enum Joined {
+    Has,
+    /// 이 옛 자리의 기록을 이 글로 바꾼다.
+    Write(PathBuf, Vec<u8>),
+    /// 없어진 기록을 이 글로 되살린다. 백업할 파일이 없다.
+    Restore(Vec<u8>),
+    /// 열린 기록이 없거나 읽을 수 없다.
+    Cannot,
+}
+
+/// 새 번호 `news` 가 든 묶음 기록의 글. 다른 PC 가 자기 티켓을 옮기며 옛 번호를 뺐으면 넣고, 파일까지 지웠으면 받기 앞의 글 `before` 로 되살린다. 그때 다른
+/// 티켓은 이미 다른 묶음에 들었으므로 새 번호만 넣는다.
+fn joined(words: &Words, record: &Path, place: &Path, before: Option<String>, news: &[&str]) -> Result<Joined, PmError> {
+    let mut found = None;
+    // 커밋된 적 없는 기록은 이미 새 자리로 옮겼다. 옛 자리에 있는 것은 받은 다른 PC 의 것이다.
+    let places = if before.is_some() { &[record, place][..] } else { &[place][..] };
+    for path in places {
+        match read_bytes(path) {
+            Ok(bytes) => {
+                found = Some((*path, bytes));
+                break;
+            }
+            Err(FsError::Io { error, .. }) if is_absent(&error) => {}
+            Err(error) => return Err(engine(error)),
+        }
+    }
+    let gone = found.is_none();
+    let Some((old, bytes)) = found.or(before.map(|text| (place, text.into_bytes()))) else { return Ok(Joined::Cannot) };
+    let (bytes, changed) = renamed(words, bytes);
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let Ok((Value::Map(mut front), body)) = parse_ticket_text(&text, "") else { return Ok(Joined::Cannot) };
+    let field = |front: &[(Value, Value)], key: &str| front.iter().position(|(name, _)| *name == Value::Str(key.to_string()));
+    if field(&front, "status").is_none_or(|at| py_str(&front[at].1) != CLUSTER_STATUS_OPEN) {
+        return Ok(Joined::Cannot);
+    }
+    let mut members = if gone { Vec::new() } else { cluster_tickets(&Value::Map(front.clone())) };
+    let missing: Vec<String> = news.iter().filter(|new| !members.iter().any(|member| member == *new)).map(|new| new.to_string()).collect();
+    if missing.is_empty() {
+        return Ok(if changed || old != place { Joined::Write(old.to_path_buf(), bytes) } else { Joined::Has });
+    }
+    members.extend(missing);
+    let members = Value::Seq(members.into_iter().map(Value::Str).collect());
+    match field(&front, "tickets") {
+        Some(at) => front[at].1 = members,
+        None => front.push((Value::Str("tickets".to_string()), members)),
+    }
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let text = ticket_document(&Value::Map(front), &body, newline).into_bytes();
+    Ok(if gone { Joined::Restore(text) } else { Joined::Write(old.to_path_buf(), text) })
 }
 
 /// 백업하고 새 자리에 쓴다. 새 자리의 이름을 돌려준다.
