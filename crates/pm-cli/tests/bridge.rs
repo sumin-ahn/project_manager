@@ -21,6 +21,7 @@ const CONF_REL: &str = ".project_manager/local.conf";
 const MANIFEST: &str = ".project_manager/engine.manifest";
 const LOCAL: &str = ".project_manager/.local";
 const DIRTY_LIST: &str = ".project_manager/.local/v1-dirty.json";
+const UPDATED: &str = ".project_manager/.local/v1-updated.json";
 const HOOK_DIR: &str = ".project_manager/.local/repo-hooks/code";
 const COMMON_DIR: &str = ".project_manager/.local/repo-hooks/common";
 const CACHE_DIR: &str = ".project_manager/.local/upstream-cache";
@@ -365,7 +366,10 @@ fn listed_dirty_paths_are_the_only_r2_input() {
     let (before, run) = listed_update(&home, r#"{"dirty": ["CLAUDE.md"]}"#);
     assert_eq!((run.code, run.out.as_str()), (1, started(&home).as_str()), "{}", run.err);
     assert_eq!(run.err, format!("[중단] 다리가 바꿀 파일에 커밋 안 된 변경이 있다(1개). 커밋하거나 치운 뒤 다시 돌린다:\n  - CLAUDE.md\n{RERUN}\n"));
-    assert_same_tree(&home.snapshot(), &before, "목록 거절");
+    // 갱신이 바꾼 파일의 기록 하나만 남는다.
+    let after: Vec<_> = home.snapshot().into_iter().filter(|(rel, _)| rel != UPDATED).collect();
+    assert_same_tree(&after, &before, "목록 거절");
+    assert!(home.read(UPDATED).contains(".claude/settings.json") && !home.read(UPDATED).contains("CLAUDE.md"), "{}", home.read(UPDATED));
     for bad in ["{broken", r#"["CLAUDE.md"]"#, r#"{"dirty": [1]}"#] {
         let (before, run) = listed_update(&home, bad);
         assert_eq!((run.code, run.out.as_str()), (1, ""), "{bad}: {}", run.err);
@@ -394,6 +398,70 @@ fn listed_dirty_paths_are_the_only_r2_input() {
     let run = v2.pm(&["update", "--v1-dirty", &v2.path(DIRTY_LIST).display().to_string()]);
     assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (1, "", "[중단] --v1-dirty 는 v1 홈의 다리에서만 쓴다\n"));
     assert_eq!(v2.snapshot(), before);
+}
+
+/// 사람이 `CLAUDE.md` 를 고치던 홈을 1.11 의 갱신이 바꾼 뒤 넘겨 거절된 모습. 갱신은 설정과 manifest 를 바꾸고, 파일 하나를 지우고, 엔진 폴더에 새 폴더를 더했다.
+fn refused_after_v111_update(tag: &str) -> UpdateHome {
+    let home = v111_home(tag);
+    write(&home.path("CLAUDE.md"), format!("{}\n사용자 줄\n", home.read("CLAUDE.md")).as_bytes());
+    write(&home.path(".claude/settings.json"), home.read(".claude/settings.json").replacen('{', "{\n", 1).as_bytes());
+    write(&home.path(MANIFEST), format!("{}# 1.11 의 줄\n", home.read(MANIFEST)).as_bytes());
+    std::fs::remove_file(home.path(".claude/ctx_statusline.sh")).unwrap();
+    write(&home.path(".project_manager/tools/extra/new.py"), b"# 1.11\n");
+    let (_, run) = listed_update(&home, r#"{"dirty": ["CLAUDE.md"]}"#);
+    assert_eq!(run.err, format!("[중단] 다리가 바꿀 파일에 커밋 안 된 변경이 있다(1개). 커밋하거나 치운 뒤 다시 돌린다:\n  - CLAUDE.md\n{RERUN}\n"));
+    home
+}
+
+fn commit_claude(home: &UpdateHome) {
+    git(&home.tmp, &home.home, &["add", "CLAUDE.md"]);
+    git(&home.tmp, &home.home, &["commit", "-q", "-m", "mine"]);
+}
+
+/// 지금 바뀐 파일을 모두 담은 목록. 1.11 의 갱신을 다시 부르면 앞의 갱신이 바꾼 것까지 넘긴다.
+fn every_dirty(home: &UpdateHome) -> String {
+    let status = git(&home.tmp, &home.home, &["-c", "core.quotePath=false", "status", "--porcelain", "-uall"]);
+    let rels: Vec<String> = status.lines().map(|line| pm_pycompat::pyjson::dumps_str(&line[3..])).collect();
+    format!("{{\"dirty\": [{}]}}", rels.join(", "))
+}
+
+/// 거절된 뒤 보인 파일만 커밋하면 이어진다. `pm update` 를 부르든 1.11 의 갱신을 다시 부르든 같다. 끝나면 모두 커밋돼 있고 기록이 남지 않는다.
+#[test]
+fn a_refused_move_continues_after_the_commit() {
+    for (tag, again) in [("bridge-refused", false), ("bridge-refused-v111", true)] {
+        let home = refused_after_v111_update(tag);
+        commit_claude(&home);
+        let run = if again { listed_update(&home, &every_dirty(&home)).1 } else { home.pm(&["update"]) };
+        assert_eq!(run.code, 0, "{tag}\n{}\n{}", run.out, run.err);
+        assert!(!exists(&home, UPDATED) && !exists(&home, ".project_manager/tools"), "{}", run.out);
+        assert!(home.read("CLAUDE.md").ends_with("\n사용자 줄\n"));
+        commit_without_stubs(&home);
+        assert_eq!(status(&home), "");
+    }
+}
+
+/// 거절과 다시 부르기 사이에 사람이 고친 파일은 갱신이 바꾼 것이어도 막고, 그 이름만 말한다. 갱신이 지운 자리에 둔 파일과 갱신이 더한 폴더에 넣은 파일도 같다.
+#[test]
+fn a_file_changed_after_the_refusal_still_stops() {
+    let edits: [(&str, &str); 3] = [(".claude/settings.json", ".claude/settings.json"), (".claude/ctx_statusline.sh", ".claude/ctx_statusline.sh"), (".project_manager/tools/extra/mine.py", ".project_manager/tools/extra/")];
+    for (index, (rel, folded)) in edits.into_iter().enumerate() {
+        for again in [false, true] {
+            let home = refused_after_v111_update(&format!("bridge-refused-edit{index}{again}"));
+            commit_claude(&home);
+            let mine = if exists(&home, rel) { format!("{}\n", home.read(rel)) } else { "# 사람의 글\n".to_string() };
+            write(&home.path(rel), mine.as_bytes());
+            let before = git(&home.tmp, &home.home, &["rev-parse", "HEAD"]);
+            let run = if again { listed_update(&home, &every_dirty(&home)).1 } else { home.pm(&["update"]) };
+            let named = if again { rel } else { folded };
+            assert_eq!(run.err, format!("[중단] 다리가 바꿀 파일에 커밋 안 된 변경이 있다(1개). 커밋하거나 치운 뒤 다시 돌린다:\n  - {named}\n{RERUN}\n"), "{rel} {again}");
+            assert_eq!((home.read(rel), git(&home.tmp, &home.home, &["rev-parse", "HEAD"])), (mine, before));
+        }
+    }
+    // 기록을 읽을 수 없으면 까닭과 할 일을 말한다.
+    let home = refused_after_v111_update("bridge-refused-broken");
+    write(&home.path(UPDATED), b"{broken");
+    let run = home.pm(&["update"]);
+    assert!(run.code == 1 && run.err.contains("v1-updated.json") && run.err.contains("이 파일을 지우고 다시 부른다"), "{}", run.err);
 }
 
 /// T06: 인스턴스 소유 파일이 링크면 R6-02 쓸 자리 거절이고 아무것도 쓰지 않는다.

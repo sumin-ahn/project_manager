@@ -181,3 +181,21 @@ fn lint_and_refresh_commands() {
     check_runtime_key_and_missing_id();
     check_broken_ticket_home();
 }
+
+/// 설계를 낸 큰 티켓에는 설계 판정을 남기라고 하지 않는다. 설계 라운드가 없거나 내지 않았으면 말한다.
+#[test]
+fn a_submitted_design_is_not_asked_for_again() {
+    let home = quiet_home("lint-design");
+    let tickets = ".project_manager/wiki/tickets";
+    let record = "<!-- pm {\"submitted\": \"2026-12-01T00:00:00+09:00\", \"by\": \"architect\", \"harness\": \"claude\", \"model\": null, \"commits\": [], \"tests\": [], \"pm\": \"main\"} -->\n";
+    let design = "## 설계 (architect · 2026-12-01)\n\n설계\n";
+    for (id, round) in [("T-0001", Some(format!("{design}\n{record}"))), ("T-0002", Some(design.to_string())), ("T-0003", None)] {
+        write(&home, &format!("{tickets}/open/{id}-x.md"), &healthy(id).replace("depends_on: []", "depends_on: []\nestimate: large\ndesign: n/a"));
+        if let Some(text) = round {
+            write(&home, &format!("{tickets}/rounds/{id}/01-architect.md"), &text);
+        }
+    }
+    let run = lint(&home, &[]);
+    let asked: Vec<&str> = run.out.lines().filter(|line| line.contains("[design-estimate]")).collect();
+    assert!(asked.len() == 2 && asked[0].contains("T-0002") && asked[1].contains("T-0003"), "{}", run.out);
+}

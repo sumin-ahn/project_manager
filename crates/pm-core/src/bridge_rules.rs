@@ -68,6 +68,8 @@ pub const V111_CHECKOUT_DIR: &str = "pm-v1.11.0";
 pub const V2_STAGING_PREFIX: &str = "pm-v2-";
 /// 1.11 같은 실행 넘어가기가 `--v1-dirty` 로 넘기는 목록 파일 이름(`.project_manager/.local` 아래).
 pub const V1_DIRTY_LIST_NAME: &str = "v1-dirty.json";
+/// 1.11 의 갱신이 바꾼 파일을 다음 실행까지 남기는 기록의 이름(`.project_manager/.local` 아래). 이전이 끝나면 지운다.
+pub const V1_UPDATED_NAME: &str = "v1-updated.json";
 /// 목록 파일의 경로 배열 키.
 const V1_DIRTY_KEY: &str = "dirty";
 /// 1.11.0 태그와 그 저장소(받는 곳 기본값 `DEFAULT_RELEASE_BASE` 의 저장소, 시험이 맞춘다).
@@ -90,9 +92,9 @@ pub fn v1_stop_guide(rev: Option<&str>) -> String {
     format!("[중단] 이 홈의 v1 엔진은 {} 이다(다리는 v1.11.x 만 받는다). {}", rev.unwrap_or(UNKNOWN_REV), v1_stop_tail())
 }
 
-/// 1.11 넘어가기가 `.project_manager/.local` 바로 아래에 남기는 항목인가(받은 1.11 폴더, 받은 pm 임시 폴더, 목록 파일).
+/// 1.11 넘어가기와 이전이 `.project_manager/.local` 바로 아래에 남기는 항목인가(받은 1.11 폴더, 받은 pm 임시 폴더, 목록 파일, 갱신이 바꾼 파일의 기록).
 pub fn is_handover_leftover(name: &str) -> bool {
-    name == V111_CHECKOUT_DIR || name.starts_with(V2_STAGING_PREFIX) || name == V1_DIRTY_LIST_NAME
+    name == V111_CHECKOUT_DIR || name.starts_with(V2_STAGING_PREFIX) || name == V1_DIRTY_LIST_NAME || name == V1_UPDATED_NAME
 }
 
 /// 목록 파일 글 — `dirty` 문자열 배열이 든 JSON 객체(다른 키는 받는다). 꼴이 틀리면 Err.
@@ -1241,10 +1243,10 @@ mod tests {
         assert_eq!(V1_REPOSITORY, repository);
     }
 
-    /// 1.11 넘어가기가 남기는 이름 셋만 고른다(이름이 비슷한 것은 아니다).
+    /// 1.11 넘어가기가 남기는 이름만 고른다(이름이 비슷한 것은 아니다).
     #[test]
     fn handover_leftover_names() {
-        for name in ["pm-v1.11.0", "pm-v2-abc123", "pm-v2-run", "v1-dirty.json"] {
+        for name in ["pm-v1.11.0", "pm-v2-abc123", "pm-v2-run", "v1-dirty.json", "v1-updated.json"] {
             assert!(is_handover_leftover(name), "{name}");
         }
         for name in ["pm-v1.11.1", "xpm-v2-a", "pm-v2", "v1-dirty.json.bak", "upstream-cache", "update.lock"] {

@@ -286,6 +286,25 @@ fn a_resumed_task_continues_from_the_last_handoff() {
     assert_eq!(std::fs::read_to_string(boot.local("tasks/job1/pm_state.md")).unwrap(), state);
 }
 
+/// 마지막 인계 뒤에 적힌 이 task 의 기록과 꼬리표 없는 기록의 수와 마지막 것을 보인다. 뒤의 기록이 없으면 그 줄이 없고, 인계가 없으면 없다고 한다.
+#[test]
+fn records_after_the_last_handoff_are_counted() {
+    let boot = Boot::new("boot-later");
+    boot.s.ok(&["config", "task", "new", "job1"]);
+    std::fs::create_dir_all(boot.log().parent().unwrap()).unwrap();
+    let handoff = "# log\n\n## [2026-07-18] handoff | PM 3차 (task:job1) → 다음 PM 세션\n\n인계 글\n";
+    let later = "\n## [2026-07-20] checkpoint | (task:job1) — 하나\n\n글\n\n## [2026-07-21] lint | 꼬리표 없음\n\n글\n\n## [2026-07-22] checkpoint | (task:other) — 남의 것\n\n글\n";
+    std::fs::write(boot.log(), format!("{handoff}{later}")).unwrap();
+    let run = boot.ok("job1", SESSION, &[]);
+    assert!(run.out.contains("### 마지막 인계\n- date: 2026-07-18\n- type: handoff\n- title: PM 3차 (task:job1) → 다음 PM 세션\n- 그 뒤의 기록 2건. 마지막: [2026-07-21] lint | 꼬리표 없음\n"), "{}", run.out);
+    std::fs::write(boot.log(), handoff).unwrap();
+    let run = boot.ok("job1", SESSION, &[]);
+    assert!(run.out.contains("인계 글") && !run.out.contains("그 뒤의 기록"), "{}", run.out);
+    std::fs::write(boot.log(), format!("# log\n{later}")).unwrap();
+    let run = boot.ok("job1", SESSION, &[]);
+    assert!(run.out.contains("### 마지막 인계\n- log/current.md 에 이 task 의 인계가 없다\n- 기록 2건. 마지막: [2026-07-21] lint | 꼬리표 없음\n"), "{}", run.out);
+}
+
 /// `test_task_tag_log_entry_attributed_and_session_inferred` — 자기 태그 handoff 항목의 본문과 차수(3 → 4).
 #[test]
 fn task_tag_log_entry_attributed_and_session_inferred() {

@@ -193,7 +193,10 @@ pub struct Report {
     pub board: BoardSummary,
     pub verify: VerifySummary,
     pub git: GitSummary,
+    /// 이 task 의 마지막 인계.
     pub log_entry: Option<LogEntryView>,
+    /// 그 뒤의(인계가 없으면 모든) 기록의 수와 마지막 것의 머리.
+    pub later_records: (usize, Option<String>),
     pub handoff: HandoffContext,
     pub task: TaskInfo,
 }
@@ -362,12 +365,17 @@ pub fn build_markdown(report: &Report) -> String {
     lines.push(String::new());
     lines.extend(verify_lines(&report.verify));
     lines.push(String::new());
-    lines.push("### log/current.md 마지막 entry".into());
+    lines.push("### 마지막 인계".into());
+    let later = |head: &str| match &report.later_records {
+        (count, Some(last)) => Some(format!("- {head} {count}건. 마지막: {last}")),
+        _ => None,
+    };
     match &report.log_entry {
         Some(entry) => {
             lines.push(format!("- date: {}", entry.date));
             lines.push(format!("- type: {}", entry.kind));
             lines.push(format!("- title: {}", entry.title));
+            lines.extend(later("그 뒤의 기록"));
             lines.push(String::new());
             lines.push("<details><summary>본문 (인계 컨텍스트)</summary>".into());
             lines.push(String::new());
@@ -375,7 +383,10 @@ pub fn build_markdown(report: &Report) -> String {
             lines.push(String::new());
             lines.push("</details>".into());
         }
-        None => lines.push("- (log/current.md 없음 또는 entry 파싱 실패)".into()),
+        None => {
+            lines.push("- log/current.md 에 이 task 의 인계가 없다".into());
+            lines.extend(later("기록"));
+        }
     }
     lines.push(String::new());
     lines.push("### 열린 todo".into());
@@ -683,6 +694,7 @@ mod tests {
                 user_continuity: None,
             },
             log_entry: None,
+            later_records: (0, None),
             handoff: HandoffContext {
                 session_num: 1,
                 todos: Vec::new(),
@@ -704,7 +716,7 @@ mod tests {
         let mut value = report();
         let markdown = build_markdown(&value);
         assert!(markdown.starts_with("## PM 1차 부트스트랩 (2026-12-11 12:37 KST)\n\n### task identity surface \n"), "{markdown}");
-        let at: Vec<usize> = ["### task identity", "### Board", "### Git", "### 검증", "### log/current.md 마지막 entry", "### 열린 todo"].iter().map(|title| markdown.find(title).unwrap()).collect();
+        let at: Vec<usize> = ["### task identity", "### Board", "### Git", "### 검증", "### 마지막 인계", "### 열린 todo"].iter().map(|title| markdown.find(title).unwrap()).collect();
         assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{at:?}");
         assert!(markdown.contains("\n- 받기 (board): 하지 못함. board 의 원격에 닿지 못했다\n") && !markdown.contains("받기 (PM 홈)"));
         assert!(markdown.contains("`pm config alloc <repo> --task t1`"));

@@ -166,7 +166,7 @@ fn other_pc_bridge_runs_only_the_clone_stage() {
     assert_same_tree(&pc2.snapshot(), &before, "읽기 명령");
     let run = pc2.pm(&["update", "--finish"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    assert!(!run.out.contains("다리: v1.11 홈을") && !run.out.contains("✓ 다리 끝"), "{}", run.out);
+    assert!(!run.out.contains("다리: v1.11 홈을") && run.out.contains("✓ 다리 끝") && !run.out.contains("커밋했다"), "{}", run.out);
     assert_in_order(
         &run.out,
         &[
@@ -397,7 +397,7 @@ fn bridge_of_an_inline_home_commits_only_the_records() {
 
 const RECORD: &str = ".project_manager/.local/delegate-rounds.jsonl";
 
-fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+pub fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
@@ -571,7 +571,7 @@ fn fill_draft(second: &UpdateHome) {
 fn product_slot(home: &UpdateHome) {
     let slot = home.path("work/code_1");
     write(&slot.join("README.md"), b"x\n");
-    for args in [&["init", "-q", "-b", "main"][..], &["add", "-A"], &["commit", "-qm", "seed"]] {
+    for args in [&["init", "-q"][..], &["symbolic-ref", "HEAD", "refs/heads/main"], &["add", "-A"], &["commit", "-qm", "seed"]] {
         git(&home.tmp, &slot, args);
     }
     write(&home.path(LEASES), br#"{"leases": [{"slot": "work/code_1", "repo": "code", "session": "main", "state": "leased", "role": "work"}], "tasks": [{"name": "main"}]}"#);

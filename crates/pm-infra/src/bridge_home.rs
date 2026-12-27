@@ -296,18 +296,25 @@ pub(crate) fn slashed(rel: &Path) -> String {
 
 /// M10. 없어진 문서와 위임을 가리키던 이름을 바꾼다.
 pub(crate) fn carry_local_docs(run: &Run) -> Result<(), PmError> {
-    for (path, new, left) in local_docs(run.ctx)? {
+    for (path, new, _) in local_docs(run.ctx)? {
         let rel = run.rel(&path)?;
         if read_bytes(&path).map_err(engine)? != new.as_bytes() {
             let backup = run.backup(&path)?;
             write_dest_atomic(&run.root, &rel, new.as_bytes()).map_err(engine)?;
             run.ctx.out.line(&format!("  [줄 바꿈] {rel} (백업: {backup})"));
         }
-        for line in left {
-            run.ctx.out.line(&format!("⚠️ {rel}:{line} 의 `[delegate: …]` 는 이제 없는 기준이라 되새김에서 빠진다. `[shell: …]` 로 고쳐 적는다"));
-        }
     }
     Ok(())
+}
+
+/// 손으로 고칠 원칙의 줄. 끝 안내 앞에 보인다.
+pub(crate) fn unread_principles(ctx: &Ctx) -> Result<Vec<String>, PmError> {
+    let mut lines = Vec::new();
+    for (path, _, left) in local_docs(ctx)? {
+        let rel = path.strip_prefix(&ctx.home.root).map(slashed).unwrap_or_else(|_| display(&path));
+        lines.extend(left.iter().map(|line| format!("⚠️ {rel}:{line} 의 `[delegate: …]` 는 이제 없는 기준이라 되새김에서 빠진다. `[shell: …]` 로 고쳐 적는다")));
+    }
+    Ok(lines)
 }
 
 // ── 옮긴 것 올리기 ──
@@ -381,10 +388,15 @@ fn is_stub(path: &Path) -> Result<bool, PmError> {
     Ok(ENTRY_STUB_SCRIPTS.contains(&name.as_str()) && is_entry_stub(&read_bytes(path).map_err(engine)?))
 }
 
-/// 앞에서 올리지 못한 이전의 파일. 커밋된 글에 1.11 의 엔진이 있고 작업 폴더에 없으면 그렇다. Windows 에서 비워 둔 진입 스크립트를 지운 것도 든다.
-pub(crate) fn unsent_move(ctx: &Ctx) -> Result<Vec<PathBuf>, PmError> {
+/// 옮긴 홈의 파일을 아직 커밋하지 못했는가. 커밋된 글에 1.11 의 엔진이 있고 작업 폴더에 없으면 그렇다.
+pub(crate) fn home_not_committed(ctx: &Ctx) -> Result<bool, PmError> {
     let marker = at(&ctx.home.root, V1_ENGINE_INIT_REL);
-    if !exists(&marker)? && committed_text(ctx, Place::Home, &marker)?.is_some() {
+    Ok(!exists(&marker)? && committed_text(ctx, Place::Home, &marker)?.is_some())
+}
+
+/// 앞에서 올리지 못한 이전의 파일. Windows 에서 비워 둔 진입 스크립트를 지운 것도 든다.
+pub(crate) fn unsent_move(ctx: &Ctx) -> Result<Vec<PathBuf>, PmError> {
+    if home_not_committed(ctx)? {
         return Ok(moved_files(ctx)?.iter().map(|rel| at(&ctx.home.root, rel)).collect());
     }
     let mut stubs = Vec::new();

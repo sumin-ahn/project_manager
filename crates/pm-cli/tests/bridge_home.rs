@@ -376,6 +376,48 @@ fn remote_head(home: &UpdateHome, remote: &Path) -> String {
     git(&home.tmp, remote, &["rev-parse", "main"])
 }
 
+/// 밀린 커밋이 있으면 올리기 앞에 수와 올릴 곳을, 끝에 올린 수를 보인다. 없으면 알리지 않는다. 원격의 주소는 나오지 않는다.
+#[test]
+fn unsent_commits_are_named_before_the_push() {
+    let home = v111_home("home-count");
+    let remote = with_remote(&home);
+    for name in ["하나.txt", "둘.txt"] {
+        put(&home, name, "글\n");
+        home.commit();
+    }
+    let run = ran(&home, &["update"]);
+    let at = |text: &str| run.out.find(text).unwrap_or_else(|| panic!("{text}\n{}", run.out));
+    assert!(at("[알림] 올리지 않은 커밋도 함께 올린다: PM 홈 2개(origin/main)\n") < at("  [기록] ") && !run.out.contains("origin.git"), "{}", run.out);
+    at("  - 바뀐 파일을 커밋하고 올렸다: PM 홈의 커밋 3개(origin/main)\n");
+    assert_eq!(head(&home), remote_head(&home, &remote));
+
+    let home = v111_home("home-count-none");
+    with_remote(&home);
+    let run = ran(&home, &["update"]);
+    assert!(!run.out.contains("올리지 않은 커밋도") && run.out.contains("  - 바뀐 파일을 커밋하고 올렸다: PM 홈의 커밋 1개(origin/main)\n"), "{}", run.out);
+
+    // board 만 원격이 있다.
+    let (home, _) = split_home("home-count-board");
+    commit_in(&home, &home.path(BOARD), "tickets/open/T-0003-c.md", &v1_ticket("T-0003", "이 PC"));
+    let run = ran(&home, &["update"]);
+    assert!(run.out.contains("[알림] 올리지 않은 커밋도 함께 올린다: board 1개(origin/main)\n"), "{}", run.out);
+    assert!(run.out.contains("  - 바뀐 파일을 커밋했다 (") && run.out.contains("  - 올렸다: board 의 커밋 "), "{}", run.out);
+}
+
+/// 알림은 올리기 앞에 화면에 나온다. 원격의 훅이 그때까지 나온 글을 적어 둔다.
+#[cfg(unix)]
+#[test]
+fn the_notice_is_shown_before_the_first_push() {
+    let (home, _) = split_home("home-count-early");
+    commit_in(&home, &home.path(BOARD), "tickets/open/T-0003-c.md", &v1_ticket("T-0003", "이 PC"));
+    let (out, seen) = (home.tmp.0.join("out.txt"), home.tmp.0.join("seen.txt"));
+    crate::common::fake_exec::write_executable(&home.tmp.0.join("board.git/hooks/pre-receive"), &format!("#!/bin/sh\n[ -f '{seen}' ] || cat '{out}' > '{seen}'\n", out = out.display(), seen = seen.display()));
+    let code = home.command(&["update"]).stdout(std::fs::File::create(&out).unwrap()).stderr(std::process::Stdio::null()).status().unwrap();
+    assert!(code.success());
+    let seen = std::fs::read_to_string(&seen).unwrap();
+    assert!(seen.contains("[알림] 올리지 않은 커밋도 함께 올린다: board 1개(origin/main)"), "{seen}");
+}
+
 /// 올리지 못하면 파일을 두고 1 이다. 다음 `pm update` 가 앞에서 옮긴 것을 모두 올린다.
 #[cfg(unix)]
 #[test]
@@ -401,6 +443,10 @@ fn the_next_update_sends_what_was_not_sent() {
     put(&home, mine, "사람이 새로 둔 글\n");
     let run = ran(&home, &["update", "--finish"]);
     assert_eq!(status(&home), format!(" M {mine}\n"), "{}", run.out);
+    // 이어서 끝낸 것도 이전의 끝이다. 그다음의 갱신에는 나오지 않는다.
+    assert!(run.out.contains("✓ 다리 끝: ") && run.out.contains("올렸다: PM 홈의 커밋 1개(origin/main)"), "{}", run.out);
+    let next = ran(&home, &["update", "--finish"]);
+    assert!(!next.out.contains("다리") && !next.out.contains("손으로 고친다"), "{}", next.out);
     assert_eq!(head(&home), remote_head(&home, &remote));
 }
 

@@ -483,6 +483,35 @@ fn a_move_stopped_on_this_pc_ends_with_the_shown_command() {
     }
 }
 
+/// 엔진 폴더를 지운 뒤 끊긴 이전도 이어서 끝내면 한 번에 끝난 것과 같은 안내로 끝난다: 손으로 고칠 줄, 백업 자리, 새 터미널, 다른 PC. 다 끝난 홈의 다음
+/// `pm update` 에는 나오지 않는다. 그 사이 손으로 고친 줄은 빠진다.
+#[test]
+fn a_resumed_move_ends_with_the_same_guide() {
+    let guide = |run: &Run| -> Vec<String> {
+        let from = run.out.lines().position(|line| line.starts_with("⚠️ 대응표로 옮기지 못한 줄 ")).unwrap_or_else(|| panic!("{}", run.out));
+        run.out.lines().skip(from).filter(|line| !line.starts_with("  - 이 PC 의 pm: ") && !line.starts_with("  - 바뀐 파일을 커밋했다")).map(str::to_string).collect()
+    };
+    let whole = v111_home("pc-guide-whole");
+    put_everything(&whole);
+    let whole = guide(&ran(&whole, &["update"]));
+    assert!(whole.iter().any(|line| line.contains("의 백업: ")) && whole.iter().any(|line| line.contains("새로 연 터미널")) && whole.last().unwrap().contains("다른 PC 는 pull 한 뒤"), "{whole:?}");
+    for way in [&["update"][..], &["update", "--finish"]] {
+        let home = v111_home(&format!("pc-guide{}", way.len()));
+        put_everything(&home);
+        with_v1_upstream(&home);
+        // 이 PC 의 단계에서 멈춘다.
+        let blocked = backup(&home, ".claude/agents");
+        write(&blocked, b"");
+        let run = home.pm(&["update"]);
+        std::fs::remove_file(&blocked).unwrap();
+        assert!(run.code == 1 && !exists(&home, ".project_manager/tools") && !run.out.contains("다리 끝"), "{}\n{}", run.out, run.err);
+        let run = ran(&home, way);
+        assert_eq!(guide(&run), whole, "{}", run.out);
+        let next = ran(&home, &["update", "--finish"]);
+        assert!(!next.out.contains("다리") && !next.out.contains("손으로 고친다"), "{}", next.out);
+    }
+}
+
 // ── 설정 ──
 
 /// 위임과 추가 리뷰의 키는 옛 값을 보이고 지운다. 시험 역할은 developer 의 값으로 시작한다. 남긴 키는 2.x 가 모두 안다.

@@ -495,6 +495,23 @@ fn lint_detects_stale_finding() {
     assert!(out.starts_with("  stale  ·  낡음  ·  ") && !out.contains("동료"), "{out}");
 }
 
+/// 등록하지 않은 저장소의 문서는 낡음을 볼 수 없다고 말한다. covers 가 없는 문서는 볼 것이 없고, 종료 코드는 그대로다.
+#[test]
+fn a_document_of_an_unknown_repo_is_reported() {
+    let h = git_home("dom-unknown-repo");
+    page(&h, "old.md", "title: 옛것\ntype: concept\nrepo: upstream\ncovers:\n  - src/**", "\n[[plain]] [[mine]]\n");
+    page(&h, "plain.md", "title: 그냥\ntype: concept\nrepo: upstream", "\n[[old]]\n");
+    page(&h, "mine.md", &format!("title: 내것\ntype: concept\ncovers:\n  - src/**\n{FRESH}"), "\n[[old]]\n");
+    let out = lint_out(&h);
+    let lines: Vec<&str> = out.lines().filter(|line| line.contains("domain-unverifiable")).collect();
+    assert!(matches!(lines[..], [line] if line.starts_with("  domain-unverifiable  ·  옛것  ·  ") && line.contains("소유 repo 미해소(local.conf upstream.path 미설정으로") && line.ends_with("머리말의 `repo:` 를 등록한 저장소의 이름으로 바꾼다")), "{out}");
+    assert!(!out.contains("양호"), "{out}");
+    // `pm board lint` 도 같은 할 일을 말한다.
+    page(&h, "old.md", "title: 옛것\ntype: concept\nrepo: upstream\nverified_at: abc1234\ncovers:\n  - src/**", "\n[[plain]] [[mine]]\n");
+    let board = h.run(&["board", "lint"]);
+    assert!(board.out.lines().any(|line| line.contains("[domain-unverifiable] 옛것") && line.ends_with("등록한 저장소의 이름으로 바꾼다")), "{}", board.out);
+}
+
 /// 다른 동작 27 — PM 홈이 git 저장소가 아니면 covers 가 있는 페이지의 낡음 판정을 얻지 못해 엔진 오류다(Python 은 rc 0 으로
 /// 표시 없는 줄을 찍는다). 판정을 얻지 못한 것을 "낡지 않음" 으로 찍지 않는다. capture 는 영향 절 머리를 찍은 뒤 첫 페이지에서 멈춘다.
 #[test]

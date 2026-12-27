@@ -1993,6 +1993,42 @@ pub(crate) fn remote_text(ctx: &Ctx, place: Place, remote: &RemoteView, path: &P
     text_at(ctx, place, &remote.tip, path)
 }
 
+/// 올릴 원격의 브랜치와 이 PC 가 마지막으로 본 그 끝. 1.x 이전만 쓴다(v2.1.0 에서 다리와 함께 지운다).
+pub(crate) struct RemoteTip {
+    /// `origin/main` 꼴. 원격의 주소는 담지 않는다.
+    pub branch: String,
+    pub tracking: String,
+    sha: Option<String>,
+}
+
+/// 커밋이 끝인 홈이면 None.
+pub(crate) fn remote_tip(ctx: &Ctx, place: Place) -> Result<Option<RemoteTip>, PmError> {
+    let repo = Repo::open(ctx, place)?;
+    let Dest::Push(up) = repo.dest(None)? else { return Ok(None) };
+    let tracking = up.tracking();
+    let branch = tracking.strip_prefix("refs/remotes/").unwrap_or(&tracking).to_string();
+    let sha = repo.git().rev(&tracking)?;
+    Ok(Some(RemoteTip { branch, tracking, sha }))
+}
+
+/// 원격을 받아 보기만 한다. 이 PC 의 파일과 커밋은 그대로다.
+pub(crate) fn fetch_only(ctx: &Ctx, place: Place) -> Result<(), PmError> {
+    remote_view(ctx, place).map(|_| ())
+}
+
+/// 그 끝 뒤에 `to` 까지 있는 커밋의 수. 원격이 비어 있었으면 모두다.
+pub(crate) fn commits_since(ctx: &Ctx, place: Place, tip: &RemoteTip, to: &str) -> Result<usize, PmError> {
+    let repo = Repo::open(ctx, place)?;
+    if repo.git().rev(to)?.is_none() {
+        return Ok(0);
+    }
+    let mut args = vec!["rev-list", "--count", to];
+    let from = tip.sha.as_ref().map(|sha| format!("^{sha}"));
+    args.extend(from.as_deref());
+    let count = repo.git().text(None, &args)?;
+    count.parse().map_err(|_| PmError::Engine(EngineError::new("git 오류", format!("커밋의 수가 아니다: {count}"))))
+}
+
 /// 원격에 없는 커밋이 바꾼 파일. 1.x 이전만 쓴다(v2.1.0 에서 다리와 함께 지운다).
 pub(crate) fn unsent_paths(ctx: &Ctx, place: Place) -> Result<Vec<PathBuf>, PmError> {
     let repo = Repo::open(ctx, place)?;

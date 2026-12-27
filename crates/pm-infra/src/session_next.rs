@@ -644,7 +644,7 @@ pub fn cluster_next(ctx: &Ctx, records: &Records, task: &str, cluster: &str) -> 
     let half = stages.iter().flatten().find_map(|stage| if let Stage::ToFinishReview(by) = stage { Some(by) } else { None });
     let review = if !loose.is_empty() {
         let more = if loose.len() > SHOWN_COMMITS { format!(" 외 {}개", loose.len() - SHOWN_COMMITS) } else { String::new() };
-        let shas: Vec<String> = loose.iter().take(SHOWN_COMMITS).map(|commit| short(&commit.sha)).collect();
+        let shas: Vec<String> = loose.iter().take(SHOWN_COMMITS).map(|commit| format!("{} \"{}\"", short(&commit.sha), commit.subject)).collect();
         Some((REVIEWER, format!("제출을 거치지 않은 커밋 {}{more} 가 있음", shas.join(", "))))
     } else if let Some(by) = half {
         // 구현이나 설계가 남은 티켓이 있으면 그것이 먼저다.

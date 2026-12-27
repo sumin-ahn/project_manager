@@ -837,7 +837,7 @@ fn a_commit_after_the_review_blocks_until_reviewed() {
     let fx = Fx::new("loose");
     let (sha, patch) = fx.submit_commit("src/hand.py", "H = 1\n", "손으로 고침");
     let short = &sha[..8];
-    assert_preflight_blocks(&fx, &CLOSE, &[&format!("리뷰 맡기기: C-rc. 제출을 거치지 않은 커밋 {short} 가 있음: `pm session assign code-reviewer C-rc '<글>'`")]);
+    assert_preflight_blocks(&fx, &CLOSE, &[&format!("리뷰 맡기기: C-rc. 제출을 거치지 않은 커밋 {short} \"손으로 고침\" 가 있음: `pm session assign code-reviewer C-rc '<글>'`")]);
     let review = fx.rounds("T-0007").join("03-code-reviewer.md");
     let mut record = pm_core::session_rules::submit_records(&std::fs::read_to_string(&review).unwrap()).pop().unwrap();
     record.extra.push((UNSUBMITTED_KEY.into(), pm_core::session_rules::commit_pairs_value(&[(sha, patch)])));
