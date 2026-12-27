@@ -290,7 +290,7 @@ pub(crate) fn local_docs_to_change(ctx: &Ctx) -> Result<Vec<String>, PmError> {
     Ok(docs.iter().filter_map(|(path, ..)| path.strip_prefix(&ctx.home.root).ok()).map(slashed).collect())
 }
 
-fn slashed(rel: &Path) -> String {
+pub(crate) fn slashed(rel: &Path) -> String {
     rel.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
 }
 

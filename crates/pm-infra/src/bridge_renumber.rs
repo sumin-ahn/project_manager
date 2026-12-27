@@ -413,7 +413,7 @@ fn own_texts(ctx: &Ctx, words: &Words, drafts: &[PathBuf], clashes: &[Clash]) ->
 /// 옛 번호를 말하지만 누구의 번호인지 정할 수 없어 두는 글의 이름. 커밋된 글과 이 PC 의 할 일이다. 다른 PC 의 티켓과 그 묶음, 그 라운드는 뺀다.
 fn left_texts(ctx: &Ctx, words: &Words, clashes: &[Clash], records: &[(PathBuf, PathBuf)]) -> Result<Vec<String>, PmError> {
     let tickets = tickets_dir(&ctx.home);
-    let shown = |path: &Path| crate::paths::rel_to_repo(&ctx.home, path);
+    let shown = |path: &Path| crate::bridge_home::slashed(path.strip_prefix(&ctx.home.root).unwrap_or(path));
     let mut left = Vec::new();
     let ids: Vec<String> = clashes.iter().map(|clash| clash.id.clone()).collect();
     for path in committed_with(ctx, Place::Board, &tickets, &ids)? {
