@@ -210,6 +210,13 @@ impl TicketFacts {
         let passed = self.rounds.iter().any(|later| later.ordinal > open.ordinal && stage(later) == ReviewStage::Done && passes(later));
         (!passed).then_some(open)
     }
+
+    /// 글을 적었으나 내지 않은 구현 라운드. 빈 양식과, 그 뒤에 설계나 구현이나 리뷰를 낸 것은 세지 않는다.
+    pub fn unsent_development(&self) -> Option<&Round> {
+        let sent = [SessionRole::Architect, SessionRole::Developer, SessionRole::CodeReviewer].iter().filter_map(|role| self.last_submitted(role.as_str())).map(|round| round.ordinal).max();
+        let left = |round: &&Round| round.role == SessionRole::Developer.as_str() && !round.pending && sent.is_none_or(|sent| round.ordinal > sent);
+        self.rounds.iter().filter(left).max_by_key(|round| round.ordinal)
+    }
 }
 
 /// `name` 의 세션이 낸 라운드인가.

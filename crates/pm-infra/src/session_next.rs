@@ -4,16 +4,16 @@
 //! 그 까닭을 항목으로 내고 나머지를 막지 않는다.
 
 use crate::bootstrap_collect::{unset_repos, VerifyStop};
-use crate::cluster_store::{cluster_field, cluster_live_members, find_code_tree, BRANCH_KEY};
+use crate::cluster_store::{cluster_field, cluster_live_members, find_code_tree, BASE_BRANCH_KEY, BRANCH_KEY};
 use crate::ctx::Ctx;
 use crate::fs::{exists, is_file, listed_names, read_text};
 use crate::halted::{halted, halted_text};
 use crate::home_docs::{home_rel, marked_docs, spikes, unreadable};
 use crate::lease_store::user_name;
 use crate::doc_page_store::module_docs;
-use crate::paths::{decisions_dir, slot_path, task_todo_file, tickets_dir};
+use crate::paths::{decisions_dir, display, slot_path, task_todo_file, tickets_dir};
 use crate::pool_store::Records;
-use crate::regression::{applied_command, tree_verification, TreeVerificationError};
+use crate::regression::{applied_command, judged, subject, tree_verification, TreeVerificationError};
 use crate::regression_store::read_rows;
 use crate::finish_git::current_branch;
 use crate::integration::{is_integration, Integration};
@@ -22,6 +22,7 @@ use crate::release_run::{integration_sites, release_repos, unfinished_release};
 use crate::session_board::{committed_review_stage, open_work, read_ticket, records_of, review_names, ticket_files, TicketFacts};
 use crate::session_harness::harness_for;
 use crate::stores::areas_rows;
+use crate::submitted_commits::{unreviewed_commits, LooseCommit};
 use crate::task_store::read_task_todos;
 use crate::ticket_access::distinct_ticket_users;
 use crate::ticket_store::sorted_glob;
@@ -33,9 +34,9 @@ use pm_core::design_rules::DesignGap;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home_doc_rules::{adr_blank_sections, is_numbered};
 use pm_core::review_contract::has_undecided_findings;
-use pm_core::review_state::{last_reviews, parse_pm_review_accepted, review_resolution_input_problem, PM_DIRECT_TIER};
+use pm_core::review_state::{implementation_reviews, last_reviews, parse_pm_review_accepted, review_resolution_input_problem, PM_DIRECT_TIER};
 use pm_core::module_rules::only_module;
-use pm_core::regression_rules::last_seconds;
+use pm_core::regression_rules::{last_seconds, short, Verdict};
 use pm_core::session_rules::{pm_of, submit_records, quoted_command, subject_particle, NoticeReason, ReviewStage, SessionRole, NOTICE_ASKED, PM_NAME};
 use pm_core::shell_render::shlex_quote;
 use pm_core::task_rules::todo_parts;
@@ -72,6 +73,13 @@ pub struct NextItem {
     pub text: String,
 }
 
+impl NextItem {
+    /// 종결의 거절 글에 넣는 한 줄.
+    pub fn reason(&self) -> String {
+        if self.label.is_empty() { self.text.clone() } else { format!("{}: {}", self.label, self.text) }
+    }
+}
+
 fn now(label: &str, text: String) -> NextItem {
     NextItem { group: NextGroup::Now, label: label.to_string(), text }
 }
@@ -88,6 +96,9 @@ const OPEN_LABEL: &str = "PM 으로 열기";
 const FILL_LABEL: &str = "본문 채우기";
 const SUBMIT: &str = "`pm session submit '<제목>'`";
 const DRAFT: &str = "draft";
+const CLAIMED: &str = "claimed";
+const DONE: &str = "done";
+const REVIEWER: &str = SessionRole::CodeReviewer.as_str();
 
 /// 부른 세션이 지금 할 수 있는 일. `caller` 가 없으면 등록하지 않은 세션이다.
 pub fn next_items(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<NextItem>, PmError> {
@@ -445,6 +456,8 @@ enum Stage {
     ToDevelop(String),
     /// 제출했고 그 뒤의 리뷰가 없다. `closable` 은 앞의 리뷰를 고친 것이라 종결해도 되는가다.
     ToReview { closable: bool },
+    /// 판정만 내고 대조를 내지 않은 리뷰가 있다. 그 리뷰를 낸 이름이다.
+    ToFinishReview(String),
     /// 판정하지 않은 지적이 있다. 리뷰마다의 (라운드 파일, 순번)이다.
     ToDecide(Vec<(String, u64)>),
     /// 리뷰가 끝났고 남은 지적이 없다.
@@ -468,7 +481,12 @@ fn undecided(ticket: &TicketFacts) -> Result<Vec<(String, u64)>, String> {
     Ok(found)
 }
 
-fn stage(ticket: &TicketFacts) -> Result<Stage, EngineError> {
+fn stage(ctx: &Ctx, ticket: &TicketFacts) -> Result<Stage, PmError> {
+    for review in last_reviews(&ticket.rounds) {
+        if committed_review_stage(ctx, &format!("{}/{}", ticket.id, review.file_name))? == ReviewStage::Verdict {
+            return Ok(Stage::ToFinishReview(submit_records(&review.text).pop().map_or(REVIEWER.to_string(), |record| record.by)));
+        }
+    }
     // 맡길 일이 없는 티켓이다. 앞서 맡겼을 때의 리뷰가 있으면 종결이 그 처분을 보므로 여기서도 본다.
     if is_pm_direct(ticket) {
         return Ok(match (review_resolution_input_problem(&ticket.text, &ticket.rounds)?, undecided(ticket)) {
@@ -478,10 +496,12 @@ fn stage(ticket: &TicketFacts) -> Result<Stage, EngineError> {
         });
     }
     let developer = SessionRole::Developer.as_str();
-    let review = ticket.last_submitted(SessionRole::CodeReviewer.as_str());
+    let review = ticket.last_submitted(REVIEWER);
     let of_code = review.is_some_and(|review| !ticket.reviews_design(review.ordinal));
     let problem = if of_code { review_resolution_input_problem(&ticket.text, &ticket.rounds)? } else { None };
     let settled = of_code && problem.is_none();
+    // 마지막 설계 뒤의 구현을 본 리뷰가 있다.
+    let reviewed = !implementation_reviews(&ticket.rounds).is_empty();
     match undecided(ticket) {
         _ if settled => {}
         Ok(reviews) if reviews.is_empty() => {}
@@ -490,6 +510,8 @@ fn stage(ticket: &TicketFacts) -> Result<Stage, EngineError> {
     }
     match ticket.design_gap()? {
         Ok(None) => {}
+        // 구현까지 리뷰하고 지적을 모두 푼 티켓은 리뷰하지 않은 설계로 되돌리지 않는다.
+        _ if settled && reviewed => {}
         Ok(Some(DesignGap::NotReviewed { .. })) => return Ok(Stage::ToReviewDesign),
         Ok(Some(DesignGap::NoDesign)) => return Ok(Stage::ToDesign("design: required".into())),
         Ok(Some(DesignGap::Reopened { review })) => {
@@ -499,12 +521,15 @@ fn stage(ticket: &TicketFacts) -> Result<Stage, EngineError> {
         Err(_) if settled => {}
         Err(problem) => return Ok(Stage::Blocked(problem)),
     }
+    if let Some(round) = ticket.unsent_development() {
+        return Ok(Stage::ToDevelop(format!("{} 를 내지 않음", round.file_name)));
+    }
     // 설계를 다시 냈으면 그 앞의 구현은 새 설계의 것이 아니다.
     let Some(developed) = ticket.last_submitted(developer).filter(|_| !ticket.reviews_design(u64::MAX)) else {
         return Ok(Stage::ToDevelop(format!("tier: {}", ticket.tier.as_deref().unwrap_or("없음"))));
     };
     if review.is_none_or(|review| review.ordinal < developed.ordinal) {
-        return Ok(Stage::ToReview { closable: of_code && problem.is_none() });
+        return Ok(Stage::ToReview { closable: settled && reviewed });
     }
     if settled {
         return Ok(Stage::Ready);
@@ -520,82 +545,193 @@ fn new_cluster_item(id: &str, task: &str) -> NextItem {
     now("묶음 만들기", format!("{id} 의 묶음에 브랜치가 없다: `pm board cluster new <묶음 이름> --tickets {id} --task {task}`"))
 }
 
-/// 묶음 하나의 항목들. `first` 는 그 묶음의 티켓이다.
-fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &str, cluster: &str) -> Result<Vec<NextItem>, PmError> {
-    if cluster_field(&ctx.home, cluster, BRANCH_KEY, ctx.out)?.is_none() {
-        return Ok(vec![new_cluster_item(first, task)]);
-    }
-    if records.leases.iter().any(|lease| lease.session == task && lease.waiting.iter().any(|waiting| waiting.cluster == cluster)) {
-        return Ok(vec![now("기다림", format!("{cluster}. 리뷰 앞의 전체 시험이 도는 중"))]);
+/// 티켓을 이 task 가 잡게 하는 명령들. 이미 잡은 것이면 비어 있다.
+fn claim_steps(ticket: &str, status: &str, task: &str) -> Vec<String> {
+    let first = match status {
+        CLAIMED => return Vec::new(),
+        DRAFT => Some(format!("`pm board promote {ticket}`")),
+        DONE => Some(reopen_step(ticket)),
+        _ => None,
+    };
+    first.into_iter().chain([format!("`pm board claim {ticket} --task {task}`")]).collect()
+}
+
+fn reopen_step(ticket: &str) -> String {
+    format!("`pm board reopen {ticket} --reason '<사유>'`")
+}
+
+/// 앞에 할 명령들을 다음 명령에 잇는 글.
+fn after(steps: &[String]) -> String {
+    if steps.is_empty() { String::new() } else { format!("{} 뒤에 ", steps.join(", ")) }
+}
+
+/// 묶음 하나의 다음 일. 할 일 목록과 종결의 거절이 같은 줄을 낸다. `직접 고치기` 와 `종결` 은 `items` 에 들지 않는다.
+#[derive(Default)]
+pub struct ClusterNext {
+    pub items: Vec<NextItem>,
+    /// 리뷰와 라운드가 종결을 막지 않는다. 완료 조건, 소유, 커밋하지 않은 변경은 종결이 따로 본다.
+    pub closable: bool,
+    /// PM 이 직접 고칠 수 있는 첫 티켓의 (번호, 상태).
+    direct: Option<(String, String)>,
+    /// 종결의 까닭과 먼저 할 명령들.
+    why: &'static str,
+    before: Vec<String>,
+    /// 지금 내용의 전체 시험이 실패했다.
+    failed: Option<NextItem>,
+    /// 묶음 브랜치를 든 폴더. 없으면 이 task 의 다른 슬롯이다.
+    tree: Option<PathBuf>,
+}
+
+/// 묶음의 다음 일을 정하는 한 자리.
+pub fn cluster_next(ctx: &Ctx, records: &Records, task: &str, cluster: &str) -> Result<ClusterNext, PmError> {
+    let mut next = ClusterNext::default();
+    let waiting = records.leases.iter().flat_map(|lease| &lease.waiting).filter(|waiting| waiting.cluster == cluster);
+    next.items.extend(waiting.map(|waiting| now("기다림", format!("{cluster}. 리뷰 앞의 전체 시험이 도는 중. 거두려면 `pm session end {} --force`", waiting.name))));
+    if !next.items.is_empty() {
+        return Ok(next);
     }
     // 묶음 브랜치를 든 폴더가 없으면 맡길 때 고른다. 모듈은 이 task 의 다른 슬롯에서 본다.
-    let tree = match find_code_tree(&ctx.home, ctx.git, cluster, ctx.out).map_err(EngineError::from)? {
-        Ok((tree, _)) => Some(tree),
-        Err(_) => records.leases.iter().find(|lease| lease.session == task).map(|lease| slot_path(&ctx.home, &lease.slot)),
-    };
+    let held = find_code_tree(&ctx.home, ctx.git, cluster, ctx.out).map_err(EngineError::from)?.ok();
+    // 멈춘 재배치나 합침이 먼저다. `halted_items` 와 종결이 그 글을 낸다.
+    if let Some((tree, _)) = &held {
+        if halted(&SlotGit::new(ctx.git, ctx.env, tree)?)?.is_some() {
+            return Ok(next);
+        }
+    }
+    next.tree = held.as_ref().map(|(tree, _)| tree.clone()).or_else(|| records.leases.iter().find(|lease| lease.session == task).map(|lease| slot_path(&ctx.home, &lease.slot)));
     let researcher = SessionRole::Researcher.as_str();
     let working = |ticket: &str| open_work(records, task).any(|(_, work)| work.ticket.as_deref() == Some(ticket) && work.role != researcher);
-    let (mut items, mut stages, mut assigned, mut direct) = (Vec::new(), Vec::new(), 0, Vec::new());
+    let (mut tickets, mut stages) = (Vec::new(), Vec::new());
     for member in cluster_live_members(&ctx.home, cluster, ctx.out)? {
         let ticket = match TicketFacts::load(ctx, &member)? {
             Ok(ticket) => ticket,
             Err(problem) => {
-                items.push(stuck(problem));
-                return Ok(items);
+                next.items.push(stuck(problem));
+                return Ok(next);
             }
         };
-        assigned += usize::from(!is_pm_direct(&ticket));
-        if working(&member) || !matches!(ticket.status.as_str(), "draft" | "open" | "claimed" | "done") {
+        let unfilled = || Ok::<bool, PmError>(ticket.status == DRAFT && !draft_gaps(ticket.front(), &read_ticket(ctx, &ticket.path).map_err(PmError::Reject)?.1).is_empty());
+        if working(&member) || !matches!(ticket.status.as_str(), DRAFT | "open" | CLAIMED | DONE) || unfilled()? {
             stages.push(None);
-            continue;
-        }
-        if ticket.status == DRAFT && !draft_gaps(ticket.front(), &read_ticket(ctx, &ticket.path).map_err(PmError::Reject)?.1).is_empty() {
-            stages.push(None);
-            continue;
-        }
-        let stage = stage(&ticket)?;
-        if matches!(stage, Stage::ToDevelop(_)) || (matches!(stage, Stage::Ready) && is_pm_direct(&ticket) && submit_records(&ticket.text).is_empty()) {
-            direct.push((member.clone(), ticket.status.clone()));
-        }
-        match &stage {
-            Stage::ToDevelop(_) | Stage::ToDesign(_) if ticket.tier.is_none() => items.push(now("난이도 정하기", format!("{member}: `pm board tier {member} <normal|hard>`"))),
-            Stage::ToDevelop(why) => {
-                let name = developer_for(ctx, records, &ticket, tree.as_deref())?;
-                items.push(now("구현 맡기기", format!("{member} ({why}): `pm session assign {name} {member} '<글>'`")));
+        } else {
+            let stage = stage(ctx, &ticket)?;
+            next.items.extend(ticket_items(ctx, records, &ticket, &stage, next.tree.as_deref())?);
+            // 구현 라운드가 있는 티켓은 PM 이 고쳐 내도 그 라운드가 남는다.
+            let to_make = matches!(stage, Stage::ToDevelop(_)) && ticket.last_round(SessionRole::Developer.as_str()).is_none();
+            if next.direct.is_none() && (to_make || (matches!(stage, Stage::Ready) && is_pm_direct(&ticket) && submit_records(&ticket.text).is_empty())) {
+                next.direct = Some((member, ticket.status.clone()));
             }
-            Stage::ToDesign(why) => {
-                // 파일이 한 모듈에 들면 그 모듈을 아는 세션이 설계한다.
-                let name = developer_for(ctx, records, &ticket, tree.as_deref())?;
-                let command = if name == SessionRole::Developer.as_str() { format!("{} {member}", SessionRole::Architect.as_str()) } else { format!("{name} {member} --design") };
-                items.push(now("설계 맡기기", format!("{member} ({why}): `pm session assign {command} '<글>'`")));
-            }
-            Stage::ToReviewDesign => items.push(now("설계 리뷰 맡기기", format!("{member}: `pm session assign code-reviewer {member} --design '<글>'`"))),
-            // 마지막 리뷰 하나면 순번이 없는 명령이 그 리뷰의 양식을 낸다.
-            Stage::ToDecide(reviews) if last_reviews(&ticket.rounds).iter().map(|review| review.ordinal).eq(reviews.iter().map(|(_, ordinal)| *ordinal)) && reviews.len() == 1 => {
-                items.push(now("지적 정하기", format!("{member}: `pm board review disposition-template --ticket {member}`")));
-            }
-            Stage::ToDecide(reviews) => {
-                items.extend(reviews.iter().map(|(file, ordinal)| now("지적 정하기", format!("{member} 의 {file}: `pm board review disposition-template --ticket {member} --ordinal {ordinal}`"))));
-            }
-            Stage::Blocked(problem) => items.push(stuck(format!("{member}. {problem}"))),
-            Stage::ToReview { .. } | Stage::Ready => {}
+            stages.push(Some(stage));
         }
-        stages.push(Some(stage));
-    }
-    if let Some((ticket, status)) = direct.first() {
-        items.push(now("직접 고치기", direct_steps(ctx, records, task, cluster, ticket, status, tree.as_deref())?));
+        tickets.push(ticket);
     }
     let all = |wanted: &dyn Fn(&Stage) -> bool| !stages.is_empty() && stages.iter().all(|stage| stage.as_ref().is_some_and(wanted));
-    if all(&|stage| matches!(stage, Stage::Ready | Stage::ToReview { closable: true })) {
-        let why = match (assigned, all(&|stage| matches!(stage, Stage::Ready))) {
-            (0, _) => "PM 이 직접 고치는 티켓뿐이다. 고친 것을 `pm session submit <티켓> '<글>'` 로 낸 뒤",
-            (_, true) => "리뷰가 끝났고 남은 지적이 없음:",
-            (_, false) => "리뷰의 지적을 모두 고쳐 냄:",
-        };
-        items.push(now("종결", format!("{cluster}. {why} `pm finish --cluster {cluster} --task {task} --why '<까닭>'`{}", finish_time(ctx, tree.as_deref())?)));
+    let ready = all(&|stage| matches!(stage, Stage::Ready));
+    next.closable = all(&|stage| matches!(stage, Stage::Ready | Stage::ToReview { closable: true }));
+    let assigned: Vec<&TicketFacts> = tickets.iter().filter(|ticket| !is_pm_direct(ticket)).collect();
+    let loose = match &held {
+        Some((tree, branch)) if next.closable => loose_since_review(ctx, records, cluster, tree, branch)?,
+        _ => Vec::new(),
+    };
+    next.closable &= loose.is_empty();
+    next.why = match (assigned.is_empty(), ready) {
+        (true, _) => "PM 이 직접 고치는 티켓뿐이다. 고친 것을 `pm session submit <티켓> '<글>'` 로 낸 뒤",
+        (_, true) => "리뷰가 끝났고 남은 지적이 없음:",
+        (_, false) => "리뷰의 지적을 모두 고쳐 냄:",
+    };
+    next.before = tickets.iter().filter(|ticket| ticket.status != DONE).flat_map(|ticket| claim_steps(&ticket.id, &ticket.status, task)).collect();
+    // 맡길 리뷰의 (이름, 까닭).
+    let half = stages.iter().flatten().find_map(|stage| if let Stage::ToFinishReview(by) = stage { Some(by) } else { None });
+    let review = if !loose.is_empty() {
+        let more = if loose.len() > SHOWN_COMMITS { format!(" 외 {}개", loose.len() - SHOWN_COMMITS) } else { String::new() };
+        let shas: Vec<String> = loose.iter().take(SHOWN_COMMITS).map(|commit| short(&commit.sha)).collect();
+        Some((REVIEWER, format!("제출을 거치지 않은 커밋 {}{more} 가 있음", shas.join(", "))))
+    } else if let Some(by) = half {
+        // 구현이나 설계가 남은 티켓이 있으면 그것이 먼저다.
+        all(&|stage| matches!(stage, Stage::Ready | Stage::ToReview { .. } | Stage::ToFinishReview(_) | Stage::ToDecide(_))).then(|| (by.as_str(), format!("{by} {} 판정까지만 냄", subject_particle(by))))
+    } else if !ready && all(&|stage| matches!(stage, Stage::Ready | Stage::ToReview { .. })) {
+        Some((REVIEWER, format!("구현 {}건이 모두 제출됨", assigned.len())))
+    } else {
+        None
+    };
+    if let Some((tree, _)) = held.as_ref().filter(|_| review.is_some() || next.closable) {
+        next.failed = failed_tests(ctx, records, cluster, tree, &tickets)?;
     }
-    if all(&|stage| matches!(stage, Stage::Ready | Stage::ToReview { .. })) && !all(&|stage| matches!(stage, Stage::Ready)) {
-        items.push(now("리뷰 맡기기", format!("{cluster}. 구현 {assigned}건이 모두 제출됨: `pm session assign code-reviewer {cluster} '<글>'`")));
+    if let Some((name, why)) = review {
+        // 리뷰는 잡은 티켓에만 맡긴다.
+        let steps: Vec<String> = assigned.iter().flat_map(|ticket| claim_steps(&ticket.id, &ticket.status, task)).collect();
+        let joined = if steps.is_empty() { ": ".to_string() } else { format!(". {}", after(&steps)) };
+        next.items.push(next.failed.clone().unwrap_or_else(|| now("리뷰 맡기기", format!("{cluster}. {why}{joined}`pm session assign {name} {cluster} '<글>'`"))));
+    }
+    Ok(next)
+}
+
+/// 티켓 하나의 자리에서 할 일. 묶음으로 하는 리뷰와 종결은 들지 않는다.
+fn ticket_items(ctx: &Ctx, records: &Records, ticket: &TicketFacts, stage: &Stage, tree: Option<&Path>) -> Result<Vec<NextItem>, PmError> {
+    let id = &ticket.id;
+    // 열린 티켓과 초안은 맡길 때 잡는다.
+    let before = if ticket.status == DONE { after(&[reopen_step(id)]) } else { String::new() };
+    Ok(match stage {
+        Stage::ToDevelop(_) | Stage::ToDesign(_) if ticket.tier.is_none() => vec![now("난이도 정하기", format!("{id}: `pm board tier {id} <normal|hard>`"))],
+        Stage::ToDevelop(why) => vec![now("구현 맡기기", format!("{id} ({why}): {before}`pm session assign {} {id} '<글>'`", developer_for(ctx, records, ticket, tree)?))],
+        Stage::ToDesign(why) => {
+            // 파일이 한 모듈에 들면 그 모듈을 아는 세션이 설계한다.
+            let name = developer_for(ctx, records, ticket, tree)?;
+            let command = if name == SessionRole::Developer.as_str() { format!("{} {id}", SessionRole::Architect.as_str()) } else { format!("{name} {id} --design") };
+            vec![now("설계 맡기기", format!("{id} ({why}): {before}`pm session assign {command} '<글>'`"))]
+        }
+        Stage::ToReviewDesign => vec![now("설계 리뷰 맡기기", format!("{id}: {before}`pm session assign code-reviewer {id} --design '<글>'`"))],
+        // 마지막 리뷰 하나면 순번이 없는 명령이 그 리뷰의 양식을 낸다.
+        Stage::ToDecide(reviews) if last_reviews(&ticket.rounds).iter().map(|review| review.ordinal).eq(reviews.iter().map(|(_, ordinal)| *ordinal)) && reviews.len() == 1 => {
+            vec![now("지적 정하기", format!("{id}: `pm board review disposition-template --ticket {id}`"))]
+        }
+        Stage::ToDecide(reviews) => {
+            reviews.iter().map(|(file, ordinal)| now("지적 정하기", format!("{id} 의 {file}: `pm board review disposition-template --ticket {id} --ordinal {ordinal}`"))).collect()
+        }
+        Stage::Blocked(problem) if problem.starts_with(id) => vec![stuck(problem.clone())],
+        Stage::Blocked(problem) => vec![stuck(format!("{id}. {problem}"))],
+        Stage::ToReview { .. } | Stage::ToFinishReview(_) | Stage::Ready => Vec::new(),
+    })
+}
+
+/// 줄 하나에 적는 커밋의 수.
+const SHOWN_COMMITS: usize = 3;
+
+/// 마지막 리뷰가 보지 않은, 제출을 거치지 않은 커밋. 바탕은 종결과 같고 원격에 가지 않는다. 바탕이 없으면(새 저장소) 보지 않는다.
+fn loose_since_review(ctx: &Ctx, records: &Records, cluster: &str, tree: &Path, branch: &str) -> Result<Vec<LooseCommit>, PmError> {
+    let (Some(lease), Some(base)) = (records.lease_at(&ctx.home, tree)?, cluster_field(&ctx.home, cluster, BASE_BRANCH_KEY, ctx.out)?) else { return Ok(Vec::new()) };
+    let Some(base) = Integration::open(ctx, tree, &lease.repo, &base)?.base()? else { return Ok(Vec::new()) };
+    unreviewed_commits(ctx, tree, cluster, &base, branch)?.map_err(PmError::Reject)
+}
+
+/// 지금 내용의 전체 시험이 실패한 기록이 있으면 멈춘 일 한 줄. 시험할 것을 정할 수 없으면 기록도 없는 것이다.
+fn failed_tests(ctx: &Ctx, records: &Records, cluster: &str, tree: &Path, tickets: &[TicketFacts]) -> Result<Option<NextItem>, PmError> {
+    let Ok(subject) = subject(ctx, tree, "HEAD")? else { return Ok(None) };
+    let Verdict::Failed(row) = judged(ctx, &subject)? else { return Ok(None) };
+    let (fix, again) = match tickets.iter().find(|ticket| !is_pm_direct(ticket)) {
+        Some(ticket) => {
+            let before = if ticket.status == DONE { after(&[reopen_step(&ticket.id)]) } else { String::new() };
+            (format!("{before}`pm session assign {} {} '<글>'`", developer_for(ctx, records, ticket, Some(tree))?, ticket.id), format!("`pm session assign qa {cluster} '<글>'`"))
+        }
+        None => ("고친 뒤 `pm session submit <티켓> '<글>'`".to_string(), format!("`pm board regression run --cwd {} --after-failure '<까닭>'`", shlex_quote(&display(tree)))),
+    };
+    Ok(Some(stuck(format!("{cluster}. 전체 시험이 실패했다: `{}` 종료 {} ({}). 고치려면 {fix}, 코드 밖의 원인이면 {again}", row.command, row.rc, row.commit_text()))))
+}
+
+/// 할 일 목록에 보이는 묶음 하나의 항목들. `first` 는 그 묶음의 티켓이다.
+fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &str, cluster: &str) -> Result<Vec<NextItem>, PmError> {
+    if cluster_field(&ctx.home, cluster, BRANCH_KEY, ctx.out)?.is_none() {
+        return Ok(vec![new_cluster_item(first, task)]);
+    }
+    let next = cluster_next(ctx, records, task, cluster)?;
+    let tree = next.tree.as_deref();
+    let mut items = next.items;
+    if let Some((ticket, status)) = &next.direct {
+        items.push(now("직접 고치기", direct_steps(ctx, records, task, cluster, ticket, status, tree)?));
+    }
+    if next.closable {
+        let close = || Ok::<NextItem, PmError>(now("종결", format!("{cluster}. {} {}`pm finish --cluster {cluster} --task {task} --why '<까닭>'`{}", next.why, after(&next.before), finish_time(ctx, tree)?)));
+        items.push(next.failed.clone().map_or_else(close, Ok)?);
     }
     Ok(items)
 }
@@ -603,13 +739,7 @@ fn cluster_items(ctx: &Ctx, records: &Records, task: &str, first: &str, cluster:
 /// PM 이 맡기지 않고 스스로 고칠 때의 명령들. 아직 하지 않은 것만 차례로 보인다.
 fn direct_steps(ctx: &Ctx, records: &Records, task: &str, cluster: &str, ticket: &str, status: &str, tree: Option<&Path>) -> Result<String, PmError> {
     let branch = cluster_field(&ctx.home, cluster, BRANCH_KEY, ctx.out)?.unwrap_or_default();
-    let mut steps = Vec::new();
-    if status == DRAFT {
-        steps.push(format!("`pm board promote {ticket}`"));
-    }
-    if status != "claimed" {
-        steps.push(format!("`pm board claim {ticket} --task {task}`"));
-    }
+    let mut steps = claim_steps(ticket, status, task);
     let holds = |tree: &Path| Ok::<bool, PmError>(current_branch(ctx.git, tree).map_err(EngineError::from)?.as_deref() == Some(&branch));
     match tree {
         None => steps.push(format!("`pm config alloc <저장소> --task {task}`")),
@@ -619,7 +749,7 @@ fn direct_steps(ctx: &Ctx, records: &Records, task: &str, cluster: &str, ticket:
         }
         Some(_) => {}
     }
-    let before = if steps.is_empty() { String::new() } else { format!("{} 뒤에 ", steps.join(", ")) };
+    let before = after(&steps);
     let place = tree.map(|tree| records.lease_at(&ctx.home, tree)).transpose()?.flatten().map_or("작업 폴더", |lease| lease.slot.as_str());
     Ok(format!("{ticket}. 맡기지 않고 PM 이 하려면 {before}{place} 에서 고치고 `pm session submit {ticket} '<글>'`"))
 }

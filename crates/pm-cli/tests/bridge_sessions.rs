@@ -3,7 +3,8 @@
 use crate::bridge::put_v111_files;
 use crate::common::{hermetic, Run};
 use crate::session_review::{decide, finish_as_shown, fixed, shown_command};
-use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION};
+use crate::next_work::work_lines;
+use crate::session_support::{write, Follower, SessionLab, CLUSTER, PM_SESSION};
 use pm_core::session_rules::submit_records;
 
 pub(crate) fn v1_form(name: &str) -> String {
@@ -98,8 +99,8 @@ fn open_tickets_go_on() {
     assert!(out.contains("  [board] 열린 일을 2.x 로 이었다: 티켓과 묶음의 머리말 5개, 돌려받은 라운드의 제출 기록 3개\n"), "{out}");
     lab.open_pm();
     let shown = lab.shell(PM_SESSION, "pm session").ok();
-    for id in ["T-0001", "T-0002", "T-0004"] {
-        assert!(shown.contains(&format!("  구현 맡기기      {id} (tier: normal)")), "{shown}");
+    for (id, why) in [("T-0001", "tier: normal"), ("T-0002", "01-developer.md 를 내지 않음"), ("T-0004", "01-developer.md 를 내지 않음")] {
+        assert!(shown.contains(&format!("  구현 맡기기      {id} ({why})")), "{shown}");
     }
     decide(&lab, "T-0003", &lab.shell(PM_SESSION, &shown_command(&lab, "pm board review disposition-template")).ok());
 
@@ -198,24 +199,76 @@ fn done_tickets_of_an_open_cluster_close() {
     finish_as_shown(&half_done("move-done", false), &["T-0002"]);
 }
 
-/// 합치지 않은 1.x 의 커밋이 있으면 종결이 리뷰를 다시 맡기게 하고, 글의 명령을 따라가면 닫힌다.
+/// 넘어온 묶음에서 할 일 목록과 종결의 거절이 같은 줄을 보이고, 그 명령만 차례로 부르면 닫힌다.
 #[test]
-fn loose_commits_of_a_half_done_cluster_are_reviewed_once_more() {
+fn moved_rounds_lead_to_one_next_work() {
+    // 하나가 먼저 끝났고 합치지 않은 1.x 의 커밋이 있다. 되살리고 잡은 뒤 구현 없이 리뷰로 간다.
     let lab = half_done("move-loose", true);
-    let refused = lab.shell(PM_SESSION, &shown_command(&lab, "pm finish --cluster")).exits(1);
-    assert!(refused.contains("리뷰 뒤에 제출을 거치지 않은 커밋이 있다") && refused.contains(&format!("`pm session assign code-reviewer {CLUSTER} ")), "{refused}");
-    let refused = lab.shell(PM_SESSION, &format!("pm session assign code-reviewer {CLUSTER} '전체를 본다'")).exits(1);
-    assert!(refused.contains("`pm board reopen T-0001 --reason"), "{refused}");
-    lab.shell(PM_SESSION, "pm board reopen T-0001 --reason '남은 커밋의 리뷰'").ok();
-    let developer = lab.assigned("developer", "T-0001");
-    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
-    lab.fill_round(&developer, "T-0001/03-developer.md", "남은 커밋을 확인했다");
-    lab.shell(&developer, "pm session submit").ok();
-    let reviewer = lab.assigned_review(CLUSTER);
-    for round in ["T-0001/04-code-reviewer.md", "T-0002/03-code-reviewer.md"] {
-        lab.write_review(&reviewer, round, &[], &[]);
+    let line = next_line(&lab, "리뷰 맡기기");
+    assert!(line.contains("제출을 거치지 않은 커밋 ") && line.contains("`pm board reopen T-0001 --reason '<사유>'`, `pm board claim T-0001 --task main` 뒤에 `"), "{line}");
+    let pm = Follower::new(&lab);
+    for step in ["pm board reopen", "pm board claim", "pm session assign code-reviewer"] {
+        pm.run(PM_SESSION, &line, step, &[("<사유>", "남은 커밋의 리뷰")]).ok();
     }
-    lab.submit_review(&reviewer);
+    // 제출을 거치지 않은 커밋이 있어 전체 시험이 먼저다.
+    lab.watch_tests().ok();
+    let reviewer = lab.launched();
+    lab.join(&reviewer);
+    for id in ["T-0001", "T-0002"] {
+        lab.write_review(&reviewer, &format!("{id}/03-code-reviewer.md"), &[], &[]);
+    }
+    // 새로 낸 구현이 없어 한 번으로 끝나는 리뷰다.
+    lab.shell(&reviewer, "pm session submit").ok();
     lab.shell(PM_SESSION, "pm session inbox").ok();
     finish_as_shown(&lab, &["T-0001", "T-0002"]);
+
+    // 받아들인 지적을 고쳐 커밋까지 했으나 수정 라운드를 내지 않은 채 넘어왔다.
+    let lab = SessionLab::new("move-fix");
+    v1_ticket(&lab, "T-0001");
+    lab.cluster(&["T-0001"]);
+    write(&lab.round("T-0001/01-developer.md"), &v1_written("developer.md"));
+    write(&lab.round("T-0001/02-code-reviewer.md"), &v1_review(Some("F-001")));
+    let ticket = lab.board().join("tickets/claimed/T-0001-x.md");
+    let accepted = "```pm-review-disposition-v1\n{\"version\":1,\"reviewer_role\":\"code-reviewer\",\"reviewer_ordinal\":2,\"dispositions\":[{\"id\":\"F-001\",\"decision\":\"accepted\",\"reason\":\"맞다\",\"scope\":\"a/x.txt\",\"prerequisite\":\"없음\"}]}\n```\n";
+    let judged = format!("{}\n{accepted}", std::fs::read_to_string(&ticket).unwrap());
+    write(&ticket, &judged);
+    let verify = "```pm-review-verify-v1\n{\"version\":1,\"verifications\":[{\"id\":\"F-001\",\"machine_verifiable\":true,\"command\":\"git --version\",\"expected\":\"git version\",\"before\":\"없었다\",\"reason\":\"\"}]}\n```\n";
+    write(&lab.round("T-0001/03-developer.md"), &format!("{}\n{verify}", v1_written("developer.md")));
+    write(&lab.slot().join("a/x.txt"), "1.x 에서 고침\n");
+    lab.slots.git(&lab.slot(), &["add", "-A"]);
+    lab.slots.git(&lab.slot(), &["commit", "-q", "-m", "T-0001 1.x"]);
+    lab.commit_board("1.x 의 수정 라운드");
+    move_over(&lab);
+    lab.open_pm();
+    let line = next_line(&lab, "구현 맡기기");
+    assert!(line.contains("T-0001 (03-developer.md 를 내지 않음): `pm session assign developer T-0001 "), "{line}");
+    Follower::new(&lab).follow(PM_SESSION, &line, "pm session assign developer");
+    let developer = lab.launched();
+    lab.join(&developer);
+    let fix = lab.round("T-0001/03-developer.md");
+    let old = std::fs::read_to_string(&fix).unwrap();
+    lab.edit(&developer, &fix, &old.replace("## DoD evidence\n", "## DoD evidence\n- 구현: 확인했다\n").replace("```pm-review-verify", "## 배운 점\n- 없음\n\n```pm-review-verify")).ok();
+    lab.shell(&developer, "pm session submit").ok();
+    // 1.x 의 커밋은 어느 제출에도 없어 리뷰가 본다.
+    let line = next_line(&lab, "리뷰 맡기기");
+    assert!(line.contains("제출을 거치지 않은 커밋 "), "{line}");
+    Follower::new(&lab).follow(PM_SESSION, &line, "pm session assign code-reviewer");
+    // 제출을 거치지 않은 커밋이 있어 전체 시험이 먼저다.
+    lab.watch_tests().ok();
+    let reviewer = lab.launched();
+    lab.join(&reviewer);
+    lab.write_review(&reviewer, "T-0001/04-code-reviewer.md", &[], &["F-001"]);
+    lab.submit_review(&reviewer);
+    lab.shell(PM_SESSION, "pm session inbox").ok();
+    finish_as_shown(&lab, &["T-0001"]);
+}
+
+/// 할 일 목록에 이 묶음의 줄로 `label` 하나만 있고 종결의 거절에도 같은 글이 있다. 그 글이다.
+fn next_line(lab: &SessionLab, label: &str) -> String {
+    let lines = work_lines(&lab.shell(PM_SESSION, "pm session").ok());
+    let [(shown, text)] = lines.as_slice() else { panic!("{lines:?}") };
+    assert_eq!(shown, label);
+    let refused = lab.shell(PM_SESSION, &format!("pm finish --cluster {CLUSTER} --task main --why '까닭' --dry-run")).exits(1);
+    assert!(refused.contains(&format!("- {label}: {text}\n")), "{text}\n{refused}");
+    text.clone()
 }

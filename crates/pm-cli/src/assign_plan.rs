@@ -253,7 +253,7 @@ pub(crate) fn plan_assign(ctx: &Ctx, pm: &SessionRow, request: &Request, waited:
     }
     let (mut full_tests, mut unsubmitted) = (None, Vec::new());
     if let (Some(slot), Kind::Review) = (&slot, kind) {
-        problems.extend(review_problems(ctx, &records, slot, &tickets)?);
+        problems.extend(review_problems(ctx, &records, task, slot, &tickets)?);
         match subject(ctx, &slot_path(&ctx.home, slot), "HEAD")? {
             Ok(subject) => {
                 let verdict = judged(ctx, &subject)?;
@@ -353,6 +353,12 @@ fn ticket_problems(ctx: &Ctx, leases: &LeaseRows, task: &str, kind: Kind, ticket
         return Ok(shared.into_iter().collect());
     }
     if !kind.prepares() {
+        if let Some(gap) = gap_problem(ticket)? {
+            return Ok(vec![gap]);
+        }
+        if ticket.last_submitted(SessionRole::Developer.as_str()).is_some() {
+            return Ok(vec![format!("{} 를 잡지 않았다 ({}). `pm board claim {} --task {task}` 뒤에 맡긴다", ticket.id, ticket.status, ticket.id)]);
+        }
         return Ok(vec![format!("{} 를 아직 맡기지 않았다 ({}). 구현을 먼저 맡긴다: `pm session assign developer {} '<글>'`", ticket.id, ticket.status, ticket.id)]);
     }
     let mut problems = Vec::new();
@@ -849,7 +855,7 @@ fn verify_problem(ctx: &Ctx, records: &Records, slot: &str) -> Result<Option<Str
 }
 
 /// 리뷰를 맡기기 전의 조건 — 티켓마다 제출한 구현 라운드가 있고 PM 의 판정을 읽을 수 있으며 슬롯에 남은 변경이 없다.
-fn review_problems(ctx: &Ctx, records: &Records, slot: &str, tickets: &[TicketFacts]) -> Result<Vec<String>, PmError> {
+fn review_problems(ctx: &Ctx, records: &Records, task: &str, slot: &str, tickets: &[TicketFacts]) -> Result<Vec<String>, PmError> {
     let mut problems = Vec::new();
     let developer = SessionRole::Developer.as_str();
     for ticket in tickets {
@@ -857,11 +863,21 @@ fn review_problems(ctx: &Ctx, records: &Records, slot: &str, tickets: &[TicketFa
             if !is_submitted(&ticket.text) {
                 problems.push(format!("{} 에 낸 것이 없다. 고친 것을 낸다: `pm session submit {} '<글>'`", ticket.id, ticket.id));
             }
-        } else if !ticket.last_round(developer).is_some_and(|round| is_submitted(&round.text)) {
-            problems.push(format!("{} 에 제출한 구현 라운드가 없다. `pm session assign developer {} '<글>'` 로 맡기고 제출을 기다린다", ticket.id, ticket.id));
-        } else if ticket.reviews_design(u64::MAX) {
-            problems.push(format!("{} 는 설계를 다시 낸 뒤 구현을 내지 않았다. `pm session assign developer {} '<글>'` 로 맡기고 제출을 기다린다", ticket.id, ticket.id));
+            continue;
         }
+        // 설계나 구현을 하는 중인 티켓은 `open_work_problems` 가 말한다.
+        if open_work(records, task).any(|(_, work)| work.ticket.as_ref() == Some(&ticket.id) && [developer, SessionRole::Architect.as_str()].contains(&work.role.as_str())) {
+            continue;
+        }
+        let missing = ticket.last_submitted(developer).is_none() || ticket.unsent_development().is_some();
+        if !missing && !ticket.reviews_design(u64::MAX) {
+            continue;
+        }
+        problems.push(match gap_problem(ticket)? {
+            Some(gap) => gap,
+            None if missing => format!("{} 에 제출한 구현 라운드가 없다. `pm session assign developer {} '<글>'` 로 맡기고 제출을 기다린다", ticket.id, ticket.id),
+            None => format!("{} 는 설계를 다시 낸 뒤 구현을 내지 않았다. `pm session assign developer {} '<글>'` 로 맡기고 제출을 기다린다", ticket.id, ticket.id),
+        });
     }
     for ticket in tickets {
         if let Err(reason) = readable_rejections(ticket)? {

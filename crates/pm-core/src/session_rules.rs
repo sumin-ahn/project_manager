@@ -49,7 +49,7 @@ impl SessionRole {
         SessionRole::Researcher,
     ];
 
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             SessionRole::Pm => PM_NAME,
             SessionRole::Architect => "architect",

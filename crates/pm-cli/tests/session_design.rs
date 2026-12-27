@@ -312,7 +312,7 @@ fn an_accepted_design_finding_reopens_the_design() {
     assert!(text.contains("설계만 맡았는데 고친 파일이 있다: a/x.txt"), "{text}");
     write(&lab.slot().join("a/x.txt"), "쿠폰\n");
     design(&lab, &developer, "T-0001/03-architect.md");
-    refused(&lab, "pm session assign code-reviewer C-coupon '글'", &["T-0001 는 설계를 다시 낸 뒤 구현을 내지 않았다"]);
+    refused(&lab, "pm session assign code-reviewer C-coupon '글'", &["T-0001 의 설계(03-architect.md)를 아직 리뷰하지 않았다: `pm session assign code-reviewer T-0001 --design "]);
 }
 
 /// 조사는 초안에도 맡기고 슬롯과 티켓을 건드리지 않는다. 내면 지켜보는 프로세스가 그 세션을 끝낸다.

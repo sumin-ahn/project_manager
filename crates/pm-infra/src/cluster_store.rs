@@ -24,6 +24,8 @@ use std::path::{Path, PathBuf};
 const DISCARDED_STATUS: &str = "discarded";
 /// 묶음 기록의 브랜치 칸.
 pub const BRANCH_KEY: &str = "branch";
+/// 묶음 기록의 통합 브랜치 칸.
+pub const BASE_BRANCH_KEY: &str = "base_branch";
 
 /// `cluster_members(home, cluster)` — 묶음 기록이 선언한 멤버(묶음 기록이 없으면 빈 목록).
 pub fn cluster_members(home: &Home, cluster: &str, out: &Out) -> Result<Vec<String>, EngineError> {

@@ -131,7 +131,7 @@ impl TestRow {
     }
 
     /// 화면에 보이는 커밋.
-    fn commit_text(&self) -> String {
+    pub fn commit_text(&self) -> String {
         if self.head.is_empty() { "커밋하기 전".into() } else { format!("커밋 {}", self.head.chars().take(SHOWN_COMMIT_CHARS).collect::<String>()) }
     }
 }

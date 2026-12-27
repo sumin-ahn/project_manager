@@ -159,7 +159,7 @@ fn both_reviews_must_be_settled() {
         assert!(pair.not_closed().contains("의 일이 끝나지 않았다"));
         pair.review(of(passes), passes, &[], &[]);
         let refused = pair.not_closed();
-        assert!(refused.contains("PM 미판정 finding=['F-001']"), "{refused}");
+        assert!(refused.contains(&format!("- 지적 정하기: T-0001 의 0{rejects}-code-reviewer.md: `")), "{refused}");
         assert!(pair.refused("pm session assign developer T-0001 '글'").contains("F-001"), "정하지 않은 지적이 있으면 구현도 맡기지 않는다");
         let shown = pair.pm("pm session");
         let command = format!("pm board review disposition-template --ticket T-0001 --ordinal {rejects}");
@@ -184,7 +184,7 @@ fn every_review_is_decided_on_its_own() {
     let shown = pair.pm("pm session");
     assert!([2, 3].iter().all(|ordinal| shown.contains(&format!("--ticket T-0001 --ordinal {ordinal}`"))), "{shown}");
     reject(&pair, 2);
-    assert!(pair.not_closed().contains("PM 미판정 finding=['F-002']"));
+    assert!(pair.not_closed().contains("- 지적 정하기: T-0001 의 03-code-reviewer.md: `"));
     let shown = pair.pm("pm session");
     assert!(!shown.contains("--ordinal 2`") && shown.contains("지적 정하기"), "{shown}");
     reject(&pair, 3);
@@ -221,7 +221,7 @@ fn the_next_review_confirms_both() {
     pair.lab.submit_review(&pair.first);
     pair.review(&pair.second, 6, &[], &["F-001", "F-002"]);
     let refused = pair.not_closed();
-    assert!(refused.contains("F-001") && !refused.contains("F-002"), "{refused}");
+    assert!(refused.contains("- 구현 맡기기: T-0001 (받아들인 지적 1건): `pm session assign developer T-0001 "), "{refused}");
     assert!(!pair.lab.mails().iter().any(|mail| mail.text.contains("두 번 이어 풀리지 않았다")), "한 번 고친 것이다");
     let form = pair.fix(7);
     assert!(form.contains("F-001") && !form.contains("F-002"), "{form}");
@@ -274,7 +274,7 @@ fn a_review_after_the_recorded_check_is_read() {
         } else {
             unresolved(&pair.lab, &pair.first, &review_of(next), "F-001");
             pair.lab.submit_review(&pair.first);
-            assert!(pair.not_closed().contains("F-001"));
+            assert!(pair.not_closed().contains("- 구현 맡기기: T-0001 (받아들인 지적 1건): `"));
             let shown = pair.pm("pm session");
             assert!(shown.contains("구현 맡기기") && !shown.contains("판정을 읽을 수 없다"), "{shown}");
             assert!(pair.fix(6).contains("F-001"), "한 번 고친 것이라 설계로 되돌리지 않는다");
@@ -311,7 +311,7 @@ fn a_withdrawn_review_does_not_hold_the_cluster() {
     assert_eq!(pair.lab.row(FIRST).work[0].round.as_deref(), Some("T-0001/02-code-reviewer.md"));
     assert!(!pair.lab.round(&review_of(4)).exists());
     pair.review(&first, 2, &["F-001"], &[]);
-    assert!(pair.not_closed().contains("PM 미판정 finding=['F-001']"), "순번이 앞인 반려도 남는다");
+    assert!(pair.not_closed().contains("- 지적 정하기: T-0001 의 02-code-reviewer.md: `"), "순번이 앞인 반려도 남는다");
 }
 
 /// 판정까지 낸 리뷰를 다른 세션이 이어받지 않는다. 이어받으면 판정 없이 구현자의 설명을 본다. 낸 세션이 다시 맡아 끝낼 때까지 종결하지 않는다.
@@ -326,12 +326,12 @@ fn a_verdict_stays_with_its_reviewer() {
     pair.pm("pm session end code-reviewer#3 --force");
     pair.review(&pair.second, 3, &[], &[]);
     let refused = pair.not_closed();
-    assert!(refused.contains("리뷰 라운드 02-code-reviewer.md 이 판정만 내고") && refused.contains(&format!("`pm session assign code-reviewer {CLUSTER} '<글>'` 로 잇는다")), "{refused}");
+    assert!(refused.contains(&format!("- 리뷰 맡기기: {CLUSTER}. code-reviewer 가 판정까지만 냄: `pm session assign code-reviewer {CLUSTER} '<글>'`")), "{refused}");
     let first = pair.lab.assigned_review(CLUSTER);
     assert_eq!(pair.lab.row(FIRST).work[0].round.as_deref(), Some("T-0001/02-code-reviewer.md"));
     pair.lab.compare_lessons(&first);
     pair.lab.shell(&first, "pm session submit").ok();
-    assert!(pair.not_closed().contains("PM 미판정 finding=['F-001']"));
+    assert!(pair.not_closed().contains("- 지적 정하기: T-0001 의 02-code-reviewer.md: `"));
 }
 
 /// 겹친 번호는 같은 라운드에서 다시 매겨 낸다. 옆 세션이 쓰는 중인 틀린 글과 겹친 번호는 막지 않는다. 같은 변경을 본 다른 리뷰의 지적은 확인에 적지 않는다.
