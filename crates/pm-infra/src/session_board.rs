@@ -17,7 +17,7 @@ use pm_core::cluster_rules::ticket_cluster;
 use pm_core::design_rules::{design_gap, design_state, is_design_review, DesignGap, DESIGN_INVALID, DESIGN_REQUIRED, DESIGN_VALUE_FORMS};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::review::refused_marker_present;
-use pm_core::review_state::{last_reviews, parse_pm_review_accepted, repeated_findings, review_engine_error, ReviewAccepted};
+use pm_core::review_state::{last_reviews, parse_pm_review_accepted, repeated_findings, review_engine_error, review_resolution_input_problem, ReviewAccepted};
 use pm_core::round_rules::{parse_round_filename, Round};
 use pm_core::session_rules::{parse_session_name, review_stage, submit_records, ReviewStage, SessionRole};
 use pm_core::worktree_records::{SessionRow, Work};
@@ -78,7 +78,8 @@ impl TicketFacts {
         TicketFacts::from_parts(id, status, path, front, text, rounds).map(Ok)
     }
 
-    fn from_parts(id: &str, status: String, path: PathBuf, front: Value, text: String, rounds: Vec<Round>) -> Result<TicketFacts, EngineError> {
+    /// 읽은 것으로 만든다.
+    pub fn from_parts(id: &str, status: String, path: PathBuf, front: Value, text: String, rounds: Vec<Round>) -> Result<TicketFacts, EngineError> {
         Ok(TicketFacts {
             id: id.to_string(),
             status,
@@ -276,6 +277,11 @@ impl TicketFacts {
             let name = by.into_iter().chain(names().filter(|name| !reviewed(round, name))).find(|name| self.open_round(reviewer, name, &[]).is_some_and(|open| open.ordinal == round.ordinal))?;
             Some((round, name))
         })
+    }
+
+    /// 앞서 한 리뷰에 할 일이 남았는가. 다 내지 않은 리뷰나 풀리지 않은 지적이다.
+    pub fn review_left(&self) -> Result<bool, EngineError> {
+        Ok(self.unsent_review().is_some() || (self.last_submitted(SessionRole::CodeReviewer.as_str()).is_some() && review_resolution_input_problem(&self.text, &self.settled_rounds())?.is_some()))
     }
 
     /// 그것이 설계를 보는 리뷰일 때.

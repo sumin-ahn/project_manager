@@ -411,12 +411,20 @@ fn a_review_of_a_direct_ticket_goes_on() {
     continue_left(&pair, FIRST, 1);
     pair.accept(1);
     let refused = pair.not_closed();
-    assert!(refused.contains("고친 것을 `pm session submit T-0001 '<글>'` 로 낸 뒤 `pm session assign code-reviewer C-coupon '<글>'`") && !refused.contains("pm board tier"), "{refused}");
+    assert!(refused.contains("고친 것을 낸다: `pm session submit T-0001 '<글>'`") && !refused.contains("pm board tier"), "{refused}");
     pair.lab.edit(PM_SESSION, &pair.lab.slot().join("a/x.txt"), "고친 쿠폰\n").ok();
     pair.pm("pm session submit T-0001 '지적을 고침'");
-    let again = pair.lab.assigned_review(CLUSTER);
-    pair.lab.write_review(&again, &review_of(2), &[], &["F-001"]);
-    pair.lab.shell(&again, "pm session submit").ok();
+    // 그 지적을 적지 않은 통과로는 닫히지 않고, 다음 양식에도 그 지적이 나온다.
+    for (ordinal, resolved) in [(2, &[][..]), (3, &["F-001"])] {
+        let again = pair.lab.assigned_review(CLUSTER);
+        assert!(pair.text(&review_of(ordinal)).contains("\"id\":\"F-001\",\"status"), "{}", pair.text(&review_of(ordinal)));
+        pair.lab.write_review(&again, &review_of(ordinal), &[], resolved);
+        pair.lab.shell(&again, "pm session submit").ok();
+        if resolved.is_empty() {
+            let refused = pair.not_closed();
+            assert!(refused.contains("- 리뷰 맡기기: C-coupon. T-0001 는 pm-direct 인데") && refused.contains("로 낸 뒤: `pm session assign code-reviewer C-coupon '<글>'`"), "{refused}");
+        }
+    }
     finish_as_shown(&pair.lab, &["T-0001"]);
 }
 

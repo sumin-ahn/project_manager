@@ -481,15 +481,20 @@ fn undecided(ticket: &TicketFacts) -> Result<Vec<(String, u64)>, String> {
     Ok(found)
 }
 
-/// `pm-direct` 티켓에 맡겼던 라운드가 남은 까닭. 맡긴 구현이 있으면 되돌려 이어 맡길 수 있고, 없으면 PM 이 고친 것을 낸 뒤의 리뷰로 끝낸다.
-/// 구현 라운드가 없으면 지적을 낸 이름만 그 지적을 확인할 수 있다.
-fn direct_problem(ticket: &TicketFacts, problem: &str) -> String {
+/// 앞서 한 리뷰가 끝나지 않은 `pm-direct` 티켓. 맡긴 구현이 있으면 되돌려 이어 맡기고, 없으면 PM 이 고친 것을 낸 뒤의 리뷰로 끝낸다. 판정을 적으면 낸 기록이 티켓의
+/// 끝이 아니게 되어 다시 낼 차례가 된다. 구현 라운드가 없으면 지적을 낸 이름만 그 지적을 확인할 수 있다.
+fn direct_stage(ticket: &TicketFacts, problem: &str) -> Stage {
     let id = &ticket.id;
-    let developed = ticket.last_submitted(SessionRole::Developer.as_str()).or(ticket.unsent_development()).is_some();
-    let left = || parse_pm_review_accepted(&ticket.text, &ticket.settled_rounds()).ok()?.accepted.first().map(|(finding, _)| finding.reviewer_ordinal);
-    let by = || ticket.unsent_review().map(|(_, name)| name).or_else(|| submit_records(&ticket.rounds.iter().find(|round| Some(round.ordinal) == left())?.text).pop().map(|record| record.by)).unwrap_or(REVIEWER.to_string());
-    let way = if developed { format!("이어 맡기려면 `pm board tier {id} normal`") } else { format!("고친 것을 `pm session submit {id} '<글>'` 로 낸 뒤 `pm session assign {} {} '<글>'`", by(), ticket.cluster) };
-    format!("pm-direct 인데 앞서 맡긴 라운드가 끝나지 않았다. {way}. {problem}")
+    let unfinished = "pm-direct 인데 앞서 맡긴 라운드가 끝나지 않았다";
+    if ticket.last_submitted(SessionRole::Developer.as_str()).or(ticket.unsent_development()).is_some() {
+        return Stage::Blocked(format!("{unfinished}. 이어 맡기려면 `pm board tier {id} normal`. {problem}"));
+    }
+    if submit_records(&ticket.text).is_empty() {
+        return Stage::Blocked(format!("{unfinished}. 고친 것을 낸다: `pm session submit {id} '<글>'`. {problem}"));
+    }
+    let left = parse_pm_review_accepted(&ticket.text, &ticket.settled_rounds()).ok().and_then(|found| found.accepted.first().map(|(finding, _)| finding.reviewer_ordinal));
+    let by = ticket.rounds.iter().find(|round| Some(round.ordinal) == left).and_then(|round| submit_records(&round.text).pop()).map_or(REVIEWER.to_string(), |record| record.by);
+    Stage::ToFinishReview { by, why: format!("{id} 는 {unfinished}. {problem}. 더 고친 것이 있으면 `pm session submit {id} '<글>'` 로 낸 뒤") }
 }
 
 /// 글을 적고 다 내지 않은 리뷰가 있으면 그것을 이어 내게 한다. 적은 지적이 말없이 사라지지 않는다.
@@ -502,7 +507,7 @@ fn unfinished_review(ticket: &TicketFacts) -> Option<Stage> {
     let why = if judged { format!("{by} {} 판정까지만 냄", subject_particle(&by)) } else { format!("{} 의 {} 를 내지 않음", ticket.id, round.file_name) };
     // PM 이 고친 것을 내지 않은 티켓에는 리뷰를 맡길 수 없다.
     let unsent = is_pm_direct(ticket) && submit_records(&ticket.text).is_empty();
-    Some(if unsent { Stage::Blocked(direct_problem(ticket, &why)) } else { Stage::ToFinishReview { by, why } })
+    Some(if unsent { direct_stage(ticket, &why) } else { Stage::ToFinishReview { by, why } })
 }
 
 fn stage(ticket: &TicketFacts) -> Result<Stage, PmError> {
@@ -511,7 +516,7 @@ fn stage(ticket: &TicketFacts) -> Result<Stage, PmError> {
     if is_pm_direct(ticket) {
         return Ok(match (review_resolution_input_problem(&ticket.text, &rounds)?, undecided(ticket)) {
             (Some(_), Ok(reviews)) if !reviews.is_empty() => Stage::ToDecide(reviews),
-            (problem, _) => unfinished_review(ticket).unwrap_or_else(|| problem.map_or(Stage::Ready, |problem| Stage::Blocked(direct_problem(ticket, problem.lines().next().unwrap_or_default())))),
+            (problem, _) => unfinished_review(ticket).unwrap_or_else(|| problem.map_or(Stage::Ready, |problem| direct_stage(ticket, problem.lines().next().unwrap_or_default()))),
         });
     }
     let developer = SessionRole::Developer.as_str();
@@ -522,7 +527,8 @@ fn stage(ticket: &TicketFacts) -> Result<Stage, PmError> {
     // 마지막 설계 뒤의 구현을 본 리뷰가 있다.
     let reviewed = !implementation_reviews(&rounds).is_empty();
     match undecided(ticket) {
-        _ if settled => {}
+        // 설계를 다시 냈으면 구현이 남아 있어, 정하지 않은 것을 두고 맡길 수 없다.
+        _ if settled && !ticket.reviews_design(u64::MAX) => {}
         Ok(reviews) if reviews.is_empty() => {}
         Ok(reviews) => return Ok(Stage::ToDecide(reviews)),
         Err(error) => return Ok(Stage::Blocked(error)),
@@ -640,8 +646,8 @@ pub fn cluster_next(ctx: &Ctx, records: &Records, task: &str, cluster: &str) -> 
     next_of(ctx, records, task, cluster, held, next, tickets)
 }
 
-/// 읽은 티켓들로 정한 묶음의 다음 일. `held` 는 묶음 브랜치를 든 폴더다.
-fn next_of(ctx: &Ctx, records: &Records, task: &str, cluster: &str, held: Option<(PathBuf, String)>, mut next: ClusterNext, members: Vec<Result<TicketFacts, String>>) -> Result<ClusterNext, PmError> {
+/// 읽은 티켓들로 정한 묶음의 다음 일. `held` 는 묶음 브랜치를 든 폴더다. 그것이 없으면 git 을 부르지 않는다.
+pub fn next_of(ctx: &Ctx, records: &Records, task: &str, cluster: &str, held: Option<(PathBuf, String)>, mut next: ClusterNext, members: Vec<Result<TicketFacts, String>>) -> Result<ClusterNext, PmError> {
     let researcher = SessionRole::Researcher.as_str();
     let working = |ticket: &str| open_work(records, task).any(|(_, work)| work.ticket.as_deref() == Some(ticket) && work.role != researcher);
     let (mut tickets, mut stages) = (Vec::new(), Vec::new());

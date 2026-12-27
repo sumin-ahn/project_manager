@@ -64,6 +64,8 @@ pub struct ReviewAccepted {
     pub seen: Vec<u64>,
 }
 
+const MUST_FIX: &str = "must-fix";
+
 /// 읽어 짝을 맞춘 리뷰의 제안, PM 의 판정, 확인. 판정이 남았는지는 보지 않는다.
 struct ReviewRecords {
     findings: Vec<Finding>,
@@ -112,9 +114,17 @@ impl ReviewRecords {
     fn open(&self) -> impl Iterator<Item = (&Finding, &Disposition)> {
         self.findings.iter().filter_map(|finding| {
             let disposition = self.disposition_of(&finding.id).filter(|disposition| disposition.decision == "accepted")?;
-            let resolved = self.events(&finding.id).last().is_some_and(|(_, status, _)| *status == PM_REVIEW_CONFIRMATION_RESOLVED);
-            (!resolved).then_some((finding, disposition))
+            (!self.resolved(finding)).then_some((finding, disposition))
         })
+    }
+
+    fn resolved(&self, finding: &Finding) -> bool {
+        self.events(&finding.id).last().is_some_and(|(_, status, _)| *status == PM_REVIEW_CONFIRMATION_RESOLVED)
+    }
+
+    /// 풀리지 않은 필수 지적을 PM 이 아직 정하지 않았는가.
+    fn undecided_must_fix(&self) -> bool {
+        self.findings.iter().any(|finding| finding.severity == MUST_FIX && self.disposition_of(&finding.id).is_none() && !self.resolved(finding))
     }
 }
 
@@ -246,7 +256,7 @@ pub fn reviews_to_confirm<'a>(rounds: &'a [Round], name: &str) -> Vec<(u64, &'a 
 }
 
 /// [`reviews_to_confirm`] 에, 받아들였고 아직 풀리지 않은 지적을 낸 더 앞의 리뷰를 더한 것. 뒤늦게 낸 리뷰의 지적은 마지막 리뷰의 것이 아니어서 그것만
-/// 보면 아무도 확인하지 않는다. 판정하지 않은 지적이 남은 티켓은 더할 것을 아직 모른다.
+/// 보면 아무도 확인하지 않는다. 같은 변경의 것은 자기가 낸 것만이다. PM 이 직접 고치는 티켓은 고친 것의 라운드가 없어 모두 같은 변경이다. 판정하지 않은 지적이 남은 티켓은 더할 것을 아직 모른다.
 pub fn open_reviews_to_confirm<'a>(ticket_text: &str, rounds: &'a [Round], name: &str) -> Result<Vec<(u64, &'a str)>, ReviewError> {
     let mut found = reviews_to_confirm(rounds, name);
     let work = submitted_works(rounds).into_iter().max().unwrap_or(0);
@@ -255,7 +265,7 @@ pub fn open_reviews_to_confirm<'a>(ticket_text: &str, rounds: &'a [Round], name:
         Err(error) if error.json_too_deep => return Err(error),
         Err(_) => return Ok(found),
     };
-    for round in rounds.iter().filter(|round| round.role == INTERNAL_REVIEW_ROLE && round.ordinal < work) {
+    for round in rounds.iter().filter(|round| round.role == INTERNAL_REVIEW_ROLE && (round.ordinal < work || submitter(round).as_deref() == Some(name))) {
         let open = accepted.iter().any(|(finding, _)| finding.reviewer_ordinal == round.ordinal);
         if open && found.iter().all(|(ordinal, _)| *ordinal != round.ordinal) {
             found.push((round.ordinal, round.text.as_str()));
@@ -836,7 +846,6 @@ pub fn parse_pm_review_accepted(ticket_text: &str, rounds: &[Round]) -> Result<R
             json_too_deep: false,
         });
     }
-    let decision_of = |finding_id: &str| disposition_of(finding_id).expect("미판정이 없으면 모든 finding 에 판정이 있다");
     let mut required: Vec<&str> =
         dispositions.iter().filter(|item| item.decision == "decision-required").map(|item| item.id.as_str()).collect();
     required.sort();
@@ -846,13 +855,6 @@ pub fn parse_pm_review_accepted(ticket_text: &str, rounds: &[Round]) -> Result<R
             ..malformed(format!("선행 권위 결정이 필요한 finding: {}", py_repr_str_list(&required)))
         });
     }
-    let mut confirmed: BTreeSet<&str> = confirmations.iter().map(|(id, _)| id.as_str()).collect();
-    confirmed.extend(machine_confirmations.iter().map(|(id, _)| id.as_str()));
-    let redisplayed: Vec<&str> = confirmed.into_iter().filter(|id| decision_of(id).decision == "rejected").collect();
-    if !redisplayed.is_empty() {
-        return Err(malformed(format!("rejected finding ID가 확인 라운드에 재등장: {}", py_repr_str_list(&redisplayed))));
-    }
-
     let accepted = records.open().map(|(finding, disposition)| (finding.clone(), disposition.clone())).collect();
     let of_design = |ordinal: u64| is_design_review(rounds, ordinal);
     let seen_at = |finding: &Finding| {
@@ -1049,13 +1051,13 @@ fn review_residual_problem(residual: &ReviewResidual, problem: &str) -> String {
     message
 }
 
-/// 한 세션의 마지막 리뷰가 통과면, 받아들인 지적이 모두 풀린 티켓은 나머지를 보지 않고 끝난다. 종결의 입력 확인과 완료 확인이 함께 쓴다.
+/// 한 세션의 마지막 리뷰가 통과면, 받아들인 지적이 모두 풀렸고 정하지 않은 필수 지적이 없는 티켓은 나머지를 보지 않고 끝난다. 종결의 입력 확인과 완료 확인이 함께 쓴다.
 fn settled_by_pass(ticket_text: &str, rounds: &[Round], residual: &ReviewResidual) -> Result<bool, ReviewError> {
     if residual.must_fix != Some(0) || several_reviewers(rounds) {
         return Ok(false);
     }
     match read_review_records(ticket_text, rounds, None) {
-        Ok(records) => Ok(records.open().next().is_none()),
+        Ok(records) => Ok(records.open().next().is_none() && !records.undecided_must_fix()),
         Err(error) if error.json_too_deep => Err(error),
         // 까닭은 부른 쪽이 이어서 읽으며 말한다.
         Err(_) => Ok(false),
@@ -1634,9 +1636,10 @@ mod tests {
     fn accepted_findings_close_only_when_a_later_review_confirms_them() {
         let (one, two) = ("code-reviewer", "code-reviewer#2");
         type Later<'a> = &'a [(&'a str, &'a [&'a str], &'a [(&'a str, &'a str)])];
-        let cases: [(&str, Later, Option<&str>); 10] = [
+        let cases: [(&str, Later, Option<&str>); 11] = [
             ("풀렸고 새 지적을 물리침", &[(one, &["F-002"], &[("F-001", "resolved")])], None),
             ("풀렸고 통과", &[(one, &[], &[("F-001", "resolved")])], None),
+            ("같은 세션이 새 지적을 다시 본 뒤 물리침", &[(one, &["F-002"], &[("F-001", "resolved")]), (one, &[], &[("F-002", "unresolved")])], None),
             ("고쳤다고만 함", &[], Some("F-001")),
             ("적지 않은 통과", &[(one, &[], &[])], Some("F-001")),
             ("적지 않고 새 지적을 물리침", &[(one, &["F-002"], &[])], Some("F-001")),

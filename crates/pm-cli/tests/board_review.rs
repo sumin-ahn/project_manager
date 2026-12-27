@@ -170,7 +170,7 @@ fn resolve_writes_confirmations_and_rechecks_completion() {
             lab.pm(None, &["board", "review", "resolve", "--cluster", CLUSTER, "--task", TASK]).ok()
         };
         assert!(out.contains("T-0001: 기계 확인 1건 기입 (미해소 0) · 실행 트리="), "{out}");
-        assert!(out.contains("T-0002: 처분할 남은 리뷰 지적 없음(must-fix 0건) — 무대상\n"), "{out}");
+        assert!(out.contains("T-0002: 처분할 남은 리뷰 지적 없음 — 무대상\n"), "{out}");
         assert!(spec_text(&lab, "T-0001").contains("PM 기계 확인"));
         assert!(lab.slots.git(&lab.board_remote(), &["log", "--format=%s", "main"]).contains("pm-review confirmation T-0001"));
     }

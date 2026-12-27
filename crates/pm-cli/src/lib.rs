@@ -65,6 +65,8 @@ pub mod spike;
 mod text_arg;
 pub mod ticket_finish;
 #[cfg(test)]
+mod cluster_walk_tests;
+#[cfg(test)]
 mod test_git;
 mod update;
 mod worktree_cmd;

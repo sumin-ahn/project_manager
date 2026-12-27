@@ -196,12 +196,18 @@ fn review_round_unknown_verdict_blocks_completion() {
 #[test]
 fn review_residual_reads_the_latest_review_round() {
     let h = live_board();
-    ticket_with_rounds(&h, "T-RVW-304", "", &[
-        (1, "code-reviewer", reviewer_round_text("F-001")),
-        (2, "developer", developer_round_text("F-001")),
-        (3, "code-reviewer", passed_review_round_text()),
-    ]);
-    assert!(!review_problems(&h, "T-RVW-304").iter().any(|item| item.contains("code-reviewer 리뷰 라운드")));
+    // 정하지 않은 필수 지적은 뒤의 통과가 풀렸다고 적어야 끝난다.
+    let silent = passed_review_round_text();
+    let resolved = silent.replace("\"confirmations\":[]", r#""confirmations":[{"id":"F-001","status":"resolved","evidence":"봤다"}]"#);
+    assert_ne!(silent, resolved);
+    for (id, last, blocked) in [("T-RVW-306", silent, true), ("T-RVW-304", resolved, false)] {
+        ticket_with_rounds(&h, id, "", &[
+            (1, "code-reviewer", reviewer_round_text("F-001")),
+            (2, "developer", developer_round_text("F-001")),
+            (3, "code-reviewer", last),
+        ]);
+        assert_eq!(review_problems(&h, id).iter().any(|item| item.contains("code-reviewer 리뷰 라운드")), blocked, "{id}");
+    }
 }
 
 #[test]
