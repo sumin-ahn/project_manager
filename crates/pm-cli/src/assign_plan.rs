@@ -13,7 +13,7 @@ use pm_core::doc_pages::path_matches_covers;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::module_rules::{holders, only_module, overlaps, DocProblem, ModuleDoc};
 use pm_core::regression_rules::Verdict;
-use pm_core::review_state::{reviews_to_confirm, PM_DIRECT_TIER};
+use pm_core::review_state::{has_reviewed, reviews_to_confirm, PM_DIRECT_TIER};
 use pm_core::round_form::{render_round_form, RoundFormError};
 use pm_core::round_rules::Round;
 use pm_core::session_rules::{message_text_problem, name_for_tickets, parse_session_name, submit_records, SessionName, SessionRole};
@@ -926,6 +926,7 @@ fn plan_round(ctx: &Ctx, role: &str, name: &str, ticket: &TicketFacts, solves: b
     };
     match made {
         Ok(form) => {
+            let form = if has_reviewed(&settled, name) { form } else { form.for_first_look() };
             for warning in &form.warnings {
                 ctx.out.err_line(warning);
             }

@@ -4,7 +4,7 @@
 //! 자리(`load_rounds`)는 같은 빈 양식 판정(`text_is_pending`)으로 대기 칸을 채운다.
 
 use pm_core::review::{
-    render_pm_review_block_skeleton, CONFIRM_ROUND_SCOPE_RULE, INTERNAL_REVIEW_ROLE, PM_REVIEW_BLOCK, PM_REVIEW_CONFIRMATION_BLOCK,
+    render_pm_review_block_skeleton, CONFIRM_ROUND_FOCUS, CONFIRM_ROUND_ID_RULE, INTERNAL_REVIEW_ROLE, PM_REVIEW_BLOCK, PM_REVIEW_CONFIRMATION_BLOCK,
     PM_REVIEW_DISPOSITION_BLOCK, PM_REVIEW_VERIFY_BLOCK,
 };
 use pm_core::review_contract::{render_pm_review_disposition_template, render_pm_review_verify_template};
@@ -274,6 +274,29 @@ fn verify_pending_judgment_reads_only_the_round_body() {
     assert!(ticket_round_body_is_pending("developer", &rebuilt.text).unwrap());
 }
 
+/// 확인 명령의 결과를 적은 뒤에 낸 리뷰도 읽는다. 지적의 상태는 순번이 뒤인 확인의 것이라, 늦게 적힌 앞 순번의 확인이 리뷰를 덮지 않는다. 지적을 낸 것보다 앞의
+/// 구현을 가리키는 확인은 여전히 읽지 않고, 다음 확인은 그 리뷰보다 뒤여야 한다.
+#[test]
+fn a_recorded_check_and_a_later_review_are_read_in_order() {
+    let (spec, mut rounds) = basic_ticket();
+    let judged = |status: &str| review_text(&[]).replace("\"confirmations\":[]", &format!("\"confirmations\":[{{\"id\":\"F-001\",\"status\":\"{status}\",\"evidence\":\"봤다\"}}]"));
+    let checked = |at: u64, status: &str, observed: &str| {
+        format!("{spec}```{PM_REVIEW_CONFIRMATION_BLOCK}\n{{\"version\":1,\"round\":{at},\"confirmations\":[{{\"id\":\"F-001\",\"status\":\"{status}\",\"command\":\"echo hi\",\"observed\":\"{observed}\"}}]}}\n```\n")
+    };
+    for (check, observed, review, open) in [("unresolved", "bye", "resolved", false), ("resolved", "hi", "unresolved", true), ("resolved", "hi", "resolved", false)] {
+        rounds.truncate(2);
+        rounds.push(round(3, "code-reviewer", &judged(review), false));
+        let read = parse_pm_review_accepted(&checked(2, check, observed), &rounds).unwrap();
+        assert_eq!(!read.accepted.is_empty(), open, "{check} 뒤의 {review}");
+        assert_eq!(read.confirmation_cursor, [("F-001".to_string(), 3)]);
+    }
+    let early = [round(1, "developer", &developer_text(), false), round(2, "code-reviewer", &review_text(&["F-001"]), false)];
+    let spec = checked(1, "resolved", "hi").replace("\"reviewer_ordinal\":1", "\"reviewer_ordinal\":2");
+    let error = parse_pm_review_accepted(&spec, &early).unwrap_err();
+    assert!(error.message.contains("보다 뒤가 아닙니다"), "{}", error.message);
+    assert_eq!(error.unreadable_place(), "티켓의 `pm-review-confirmation-v1` 블록");
+}
+
 /// `test_verify_template_output_reparses_through_the_confirmation_parser`.
 #[test]
 fn verify_template_output_reparses_through_the_confirmation_parser() {
@@ -297,8 +320,12 @@ fn confirmation_round_seed_scope_comment_survives_pending_round_trip() {
     let previous = review_text(&["F-001"]);
     let seed = render_round_form("code-reviewer", "", "2026-08-22", Some((1, previous.as_str())), &[]).unwrap();
     let body = body_of(&seed.text);
-    assert!(body.starts_with(&format!("<!-- {CONFIRM_ROUND_SCOPE_RULE} -->\n\n")));
+    assert!(body.starts_with(&format!("<!-- {CONFIRM_ROUND_FOCUS} {CONFIRM_ROUND_ID_RULE} -->\n\n")));
     assert!(ticket_round_body_is_pending("code-reviewer", body).unwrap());
+    // 처음 보는 Reviewer 의 양식도 빈 양식이다.
+    let first = seed.clone().for_first_look();
+    assert!(body_of(&first.text).starts_with(&format!("<!-- {CONFIRM_ROUND_ID_RULE} -->\n\n")) && !first.text.contains(CONFIRM_ROUND_FOCUS));
+    assert!(ticket_round_body_is_pending("code-reviewer", body_of(&first.text)).unwrap());
 }
 
 /// `test_review_seed_with_an_old_scope_comment_is_pending` — 빈 양식 판정은 주석 글을 맞대지 않는다.
@@ -308,8 +335,8 @@ fn review_seed_with_an_old_scope_comment_is_pending() {
     let seed = render_round_form("code-reviewer", "", "2026-08-22", Some((1, previous.as_str())), &[]).unwrap();
     let body = body_of(&seed.text);
     let old_scope_rule = "이 라운드는 직전 must-fix의 해소 확인 전용이다 — 신규 탐색은 그 fix diff로 제한하고, 신규 발견은 `NEW`로만 분리해 보고한다.";
-    let old_body = body.replace(CONFIRM_ROUND_SCOPE_RULE, old_scope_rule);
-    assert!(old_body != body && !old_body.contains(CONFIRM_ROUND_SCOPE_RULE));
+    let old_body = body.replace(&format!("{CONFIRM_ROUND_FOCUS} {CONFIRM_ROUND_ID_RULE}"), old_scope_rule);
+    assert!(old_body != body && !old_body.contains(CONFIRM_ROUND_ID_RULE));
     assert!(ticket_round_body_is_pending("code-reviewer", body).unwrap());
     assert!(ticket_round_body_is_pending("code-reviewer", &old_body).unwrap());
 }

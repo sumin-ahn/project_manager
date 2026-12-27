@@ -7,6 +7,7 @@
 use crate::bridge::CloneReport;
 use crate::bridge_leftovers::{once_committed, sweep, Fate, Swept};
 use crate::bridge_records::{engine, exists, Run};
+use crate::clock::today_local;
 use crate::conf_store::load;
 use crate::ctx::Ctx;
 use crate::fs::{is_absent, read_bytes, FsError};
@@ -23,7 +24,7 @@ use pm_core::adapter_judgment::content_sha256;
 use pm_core::areas_rules::{areas_set_cell_text, parse_areas_text, registered_repos, row_for_repo, row_get, with_canonical_header};
 use pm_core::bridge_rules::{carry_local_doc, is_entry_stub, protected_items, rewrite_text, v111_table, with_asked, ENTRY_STUB_SCRIPTS, V1_ENGINE_INIT_REL, V1_TOOLS_REL};
 use pm_core::exit::{EngineError, PmError};
-use pm_core::install_rules::HARNESS_TEMPLATE_DIRS;
+use pm_core::install_rules::{BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS};
 use pm_core::manifest_rules::dest_relpath_for;
 use pm_core::shipped_record::ShippedEntry;
 use pm_core::update_rules::{is_agent_card, FileAction, KIND_NEW};
@@ -102,6 +103,38 @@ pub(crate) fn remove_dropped_files(run: &Run, harnesses: &[&'static str], interr
     }
     report.notices.iter().for_each(|line| run.ctx.out.line(line));
     Ok(true)
+}
+
+/// Python 이 만드는 캐시의 꼬리.
+const BYTECODE: &str = ".pyc";
+/// 1.11 의 갱신기가 엔진의 사본을 바꾸는 동안 두던 폴더와 잠금.
+const ENGINE_TRANSFER_HEAD: &str = ".project_manager/tools/.pm-engine-";
+
+/// 지우거나 비울 엔진의 자리(`tools/`, 진입 스크립트, `hooks/README.md`)에 1.11 이 깐 글과 다른 것이 있으면 백업하고, 알릴 줄을 돌려준다. 이전이 비워 둔
+/// 스크립트와 Python 의 캐시는 사람의 것이 아니다. 링크는 따라가지 않고 가리키던 곳을 적는다.
+pub(crate) fn keep_own_text(ctx: &Ctx, path: &Path) -> Result<Option<String>, PmError> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if is_absent(&error) => return Ok(None),
+        Err(error) => return Err(engine(FsError::io(error, path))),
+    };
+    let rel = path.strip_prefix(&ctx.home.root).map(slashed).map_err(|_| engine(EngineError::new("실행 오류", format!("홈 밖의 경로다: {}", display(path)))))?;
+    if metadata_is_linklike(&metadata) {
+        let target = std::fs::read_link(path).map_err(|error| engine(FsError::io(error, path)))?;
+        return Ok(Some(format!("  [지움] {rel} (링크였다. 가리키던 곳은 그대로다: {})", display(&target))));
+    }
+    if rel.ends_with(BYTECODE) || rel.starts_with(ENGINE_TRANSFER_HEAD) {
+        return Ok(None);
+    }
+    let bytes = read_bytes(path).map_err(engine)?;
+    let shipped = v111_table().engine_sha256(&rel);
+    if shipped == Some(content_sha256(&bytes).as_str()) || is_entry_stub(&bytes) {
+        return Ok(None);
+    }
+    let backup_root = format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?);
+    let backup = Run::open(ctx, &backup_root)?.backup(path)?;
+    let why = if shipped.is_some() { "고친 파일이라" } else { "1.11 이 깔지 않은 파일이라" };
+    Ok(Some(format!("  [지움] {rel} ({why} 백업: {backup})")))
 }
 
 /// `path` 가 있던 폴더부터 빈 폴더를 지운다. 링크를 만나거나 홈 바로 아래의 폴더면 멈춘다.

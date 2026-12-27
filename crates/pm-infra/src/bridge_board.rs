@@ -1,6 +1,6 @@
 //! 1.x 이전에서 쓰기 전에 멈추는 일(돌려받지 않은 위임)과 board 에서 열린 일을 잇는 일. v2.1.0 에서 다리와 함께 지운다.
 
-use crate::bridge_records::engine;
+use crate::bridge_records::{engine, old_drafts};
 use crate::clock::now_local;
 use crate::ctx::Ctx;
 use crate::fs::{is_absent, read_bytes, read_text, FsError};
@@ -38,7 +38,7 @@ pub(crate) struct Uncollected {
     pub copy: PathBuf,
 }
 
-/// 돌려받지 않았고, 사본이 남아 있고, 티켓이 board 에 있으며 끝나지 않은 위임. 읽을 수 없는 줄은 지나간다.
+/// 돌려받지 않았고, 사본이 남아 있고, 티켓이 끝나지 않은 위임. 1.11 의 초안은 board 의 상태 폴더가 아니라 따로 둔 폴더에 있다. 읽을 수 없는 줄은 지나간다.
 pub(crate) fn uncollected(home: &Home) -> Result<Vec<Uncollected>, PmError> {
     let path = home.local_dir.join(V1_DELEGATIONS);
     let bytes = match read_bytes(&path) {
@@ -53,6 +53,10 @@ pub(crate) fn uncollected(home: &Home) -> Result<Vec<Uncollected>, PmError> {
             last.insert(copy, row);
         }
     }
+    let mut drafts = BTreeSet::new();
+    for draft in old_drafts(home)? {
+        drafts.extend(canonical_ticket_id(&draft).map_err(engine)?);
+    }
     let mut left = Vec::new();
     for (copy, row) in last {
         let closed = ["collected_at", "abandoned_at"].iter().any(|key| row.get(key).is_some_and(|at| *at != JValue::Null));
@@ -62,7 +66,7 @@ pub(crate) fn uncollected(home: &Home) -> Result<Vec<Uncollected>, PmError> {
         if closed || !crate::bridge_records::exists(&copy)? {
             continue;
         }
-        if ticket_files(home, &ticket).map_err(engine)?.iter().any(|(status, _)| ACTIVE_STATUS_DIRS.contains(&status.as_str())) {
+        if drafts.contains(&ticket) || ticket_files(home, &ticket).map_err(engine)?.iter().any(|(status, _)| ACTIVE_STATUS_DIRS.contains(&status.as_str())) {
             left.push(Uncollected { ticket, role, copy });
         }
     }
@@ -75,7 +79,7 @@ pub(crate) fn refuse_uncollected(ctx: &Ctx) -> Result<(), PmError> {
     if left.is_empty() {
         return Ok(());
     }
-    let mut lines = vec![format!("[중단] 돌려받지 않은 위임이 {}건 있다. 2.x 에는 돌려받는 명령이 없다. 바뀐 것은 없다. 건마다 돌려받거나 버린 뒤 다시 돌린다.", left.len())];
+    let mut lines = vec![format!("[중단] 돌려받지 않은 위임이 {}건 있다. 2.x 에는 돌려받는 명령이 없다. 원격을 받은 것 말고는 바뀐 것이 없다. 건마다 돌려받거나 버린 뒤 다시 돌린다.", left.len())];
     for item in &left {
         let copy = shell_word(&display(&item.copy));
         let run = format!("{} .project_manager/tools/pm_delegate.py ticket", if Os::CURRENT == Os::Windows { "py" } else { "python3" });

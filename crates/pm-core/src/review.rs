@@ -78,7 +78,9 @@ const COMMAND_FORBIDDEN_TOKENS: [(&str, &str); 9] = [
 ];
 pub(crate) const CONTRACT_PLACEHOLDER_WORDS: [&str; 8] = ["todo", "tbd", "placeholder", "n/a", "na", "none", "미정", "미기재"];
 
-pub const CONFIRM_ROUND_SCOPE_RULE: &str = "이 라운드는 직전 must-fix의 해소 확인 전용이다 — 신규 탐색은 그 fix diff로 제한하고, 신규 발견은 `NEW`로만 분리해 보고한다. 기존 finding 은 `confirmations` 로만 참조하고 `findings` 에는 신규 ID 만 쓴다 — 같은 ID 를 양쪽에 실으면 돌려받기가 그 라운드를 거부한다.";
+pub const CONFIRM_ROUND_FOCUS: &str = "이 라운드는 직전 must-fix의 해소 확인 전용이다 — 신규 탐색은 그 fix diff로 제한하고, 신규 발견은 `NEW`로만 분리해 보고한다.";
+/// 확인 라운드에서 앞의 지적을 적는 법. 처음 보는 Reviewer 의 양식에도 든다.
+pub const CONFIRM_ROUND_ID_RULE: &str = "기존 finding 은 `confirmations` 로만 참조하고 `findings` 에는 신규 ID 만 쓴다 — 같은 ID 를 양쪽에 실으면 돌려받기가 그 라운드를 거부한다.";
 const NEXT_FINDING_ID_RULE_HEAD: &str = "이번 라운드의 새 finding 은 `";
 const NEXT_FINDING_ID_RULE_TAIL: &str = "` 부터 연번으로 매긴다 — finding ID 는 티켓 전역 유일이라 명세·앞 라운드에 이미 있는 번호를 다시 선언하면 이 라운드를 돌려받지 못한다.";
 const PM_REVIEW_VERIFY_VALUE_RULES: &str = "reason 은 machine_verifiable=false 일 때만 채운다. expected 는 그 커맨드 output 에 그대로 나오는 짧은 부분 문자열만 적는다(수치·핵심 토큰 — 산문 설명은 이 자리가 아니라 라운드 본문에 쓴다). 확인은 rc 0 이고 expected 가 출력에 포함돼야 통과다 — 부재 단언은 `grep -L`/`-c 0` 이 rc 1 이라 통과할 수 없으니 실제 남은 건수를 기대값으로 쓴다.";
@@ -146,6 +148,15 @@ pub struct ReviewError {
     pub message: String,
     pub channels: Vec<(String, u64)>,
     pub json_too_deep: bool,
+}
+
+impl ReviewError {
+    /// 읽지 못한 블록이 있는 자리. 글이 블록을 말하지 않으면 PM 이 손으로 적는 판정이다.
+    pub fn unreadable_place(&self) -> String {
+        let blocks = [PM_REVIEW_DISPOSITION_BLOCK, PM_REVIEW_CONFIRMATION_BLOCK, PM_REVIEW_BLOCK];
+        let named = blocks.into_iter().filter_map(|block| self.message.find(block).map(|at| (at, block))).min().map_or(PM_REVIEW_DISPOSITION_BLOCK, |(_, block)| block);
+        format!("{} `{named}` 블록", if named == PM_REVIEW_BLOCK { "리뷰 라운드의" } else { "티켓의" })
+    }
 }
 
 impl std::fmt::Display for ReviewError {

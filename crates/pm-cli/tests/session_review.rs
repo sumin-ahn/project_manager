@@ -361,6 +361,40 @@ fn a_finding_unsolved_twice_goes_back_to_design() {
     finish_as_shown(&lab, &["T-0001"]);
 }
 
+/// 확인 명령이 통과한 기록이 티켓에 있고, 그 뒤의 리뷰가 새 지적을 내도 고치기를 맡길 수 있다. 고칠 것은 새 지적뿐이다.
+#[test]
+fn a_new_finding_after_the_recorded_check_can_be_assigned() {
+    let lab = SessionLab::new("review-after-check");
+    lab.cluster(&["T-0001"]);
+    lab.commit_board("티켓 하나");
+    lab.open_pm();
+    let developer = lab.assigned("developer", "T-0001");
+    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
+    lab.shell(&developer, "pm session submit").ok();
+    let judged = |ordinal: u32, findings: &[&str], resolved: &[&str]| {
+        let reviewer = lab.assigned_review(CLUSTER);
+        lab.write_review(&reviewer, &format!("T-0001/{ordinal:02}-code-reviewer.md"), findings, resolved);
+        lab.submit_review(&reviewer);
+        decide(&lab, "T-0001", &lab.shell(PM_SESSION, &format!("pm board review disposition-template --ticket T-0001 --ordinal {ordinal}")).ok());
+    };
+    let assign = || {
+        lab.shell(PM_SESSION, "pm session assign developer T-0001 '지적을 고친다'").ok();
+        lab.shell(&developer, "pm session inbox").ok();
+    };
+    judged(2, &["F-001"], &[]);
+    assign();
+    let path = lab.round("T-0001/03-developer.md");
+    lab.edit(&developer, &path, &fixed(&std::fs::read_to_string(&path).unwrap())).ok();
+    lab.shell(&developer, "pm session submit").ok();
+    lab.shell(PM_SESSION, &format!("pm board review resolve --cluster {CLUSTER} --task main")).exits(0);
+    judged(4, &["F-002"], &["F-001"]);
+    assert!(lab.shell(PM_SESSION, "pm session").ok().contains("받아들인 지적 1건"));
+    assign();
+    let form = std::fs::read_to_string(lab.round("T-0001/05-developer.md")).unwrap();
+    assert!(form.contains("\"F-002\"") && !form.contains("\"F-001\""), "{form}");
+}
+
 /// PM 이 지적을 모두 받아들이고 티켓에 적는다.
 pub fn decide(lab: &SessionLab, id: &str, form: &str) {
     decide_as(lab, id, form, "accepted");

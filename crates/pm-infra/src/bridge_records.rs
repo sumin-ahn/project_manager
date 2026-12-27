@@ -154,9 +154,11 @@ pub(crate) fn share_board_records(ctx: &Ctx, first: bool) -> Result<Vec<String>,
             }
             if let Some(other) = others.first() {
                 return Err(PmError::Reject(format!(
-                    "[중단] 옛 초안과 번호가 같은 티켓이 있다: {}, {}. 옛 초안의 파일 이름과 `id:` 를 안 쓴 번호로 바꾼 뒤 다시 돌린다",
+                    "[중단] 옛 초안과 번호가 같은 티켓이 있다: {}, {}. 옛 초안의 파일 이름과 `id:` 를 안 쓴 번호로 바꾼 뒤 다시 돌린다. 초안의 라운드 폴더({})와 묶음 기록({})의 번호도 함께 바꾼다",
                     display(draft),
-                    display(other)
+                    display(other),
+                    display(&crate::stores::rounds_dir(&tickets).join(&id)),
+                    display(&crate::ticket_store::clusters_dir(&ctx.home))
                 )));
             }
             edits.write(&place, ready)?;

@@ -32,6 +32,13 @@ fn review_of(ordinal: u32) -> String {
 impl Pair {
     /// 두 리뷰가 함께 열려 있다. 첫째는 02, 둘째(Codex)는 03 라운드다.
     fn open(tag: &str) -> Pair {
+        let mut pair = Pair::open_alone(tag);
+        pair.second = pair.again();
+        pair
+    }
+
+    /// 첫째의 리뷰(02)만 열려 있다.
+    fn open_alone(tag: &str) -> Pair {
         let lab = SessionLab::new(tag);
         lab.cluster(&["T-0001"]);
         lab.commit_board("티켓 하나");
@@ -41,7 +48,7 @@ impl Pair {
         lab.fill_round_with(&developer, &round_of(1, "developer"), SECRET, &["첫째 사실"]);
         lab.shell(&developer, "pm session submit").ok();
         let mut pair = Pair { lab, developer, first: String::new(), second: String::new() };
-        (pair.first, pair.second) = pair.assign_both();
+        pair.first = pair.lab.assigned_review(CLUSTER);
         pair
     }
 
@@ -81,10 +88,15 @@ impl Pair {
 
     /// 받아들인 지적을 고쳐 낸다. 그 라운드의 글이다.
     fn fix(&self, ordinal: u32) -> String {
+        self.fix_expecting(ordinal, "git version")
+    }
+
+    /// 확인 명령(`git --version`)의 바라는 출력을 `expected` 로 적는다.
+    fn fix_expecting(&self, ordinal: u32, expected: &str) -> String {
         self.pm("pm session assign developer T-0001 '지적을 고친다'");
         self.lab.shell(&self.developer, "pm session inbox").ok();
         let (rel, form) = (round_of(ordinal, "developer"), self.text(&round_of(ordinal, "developer")));
-        self.lab.edit(&self.developer, &self.lab.round(&rel), &fixed(&form)).ok();
+        self.lab.edit(&self.developer, &self.lab.round(&rel), &fixed(&form).replace("\"git version\"", &format!("\"{expected}\""))).ok();
         self.lab.shell(&self.developer, "pm session submit").ok();
         form
     }
@@ -216,6 +228,58 @@ fn the_next_review_confirms_both() {
     pair.again();
     pair.review(&pair.second, 8, &[], &["F-001"]);
     finish_as_shown(&pair.lab, &["T-0001"]);
+}
+
+/// 고친 뒤에 처음 맡은 둘째는 변경 전체를 본다. 확인할 지적의 줄은 있고, 고친 자리만 보라는 말은 없다. 다시 보는 첫째의 양식에는 있다.
+#[test]
+fn a_late_second_reviewer_looks_at_everything() {
+    const FOCUS: &str = "신규 탐색은 그 fix diff로 제한하고";
+    let mut pair = Pair::open_alone("second-late");
+    pair.review(&pair.first, 2, &["F-001"], &[]);
+    pair.accept(2);
+    pair.fix(3);
+    pair.lab.assigned_review(CLUSTER);
+    let form = pair.text(&review_of(4));
+    assert!(form.contains(FOCUS) && form.contains("F-001"), "{form}");
+    pair.review(&pair.first, 4, &[], &["F-001"]);
+    pair.second = pair.again();
+    let form = pair.text(&review_of(5));
+    assert!(!form.contains(FOCUS) && form.contains("F-001") && form.contains("같은 ID 를 양쪽에 실으면"), "{form}");
+}
+
+/// 확인 명령의 결과가 티켓에 적힌 뒤에 받은 리뷰도 읽힌다. 다 풀렸으면 할 일이 종결을 보이고 닫힌다. 확인 명령만 통과하고 리뷰가 풀리지 않았다고 하면 닫지 않는다.
+#[test]
+fn a_review_after_the_recorded_check_is_read() {
+    for (tag, solved) in [("second-after-check", true), ("second-after-check-open", false)] {
+        let pair = Pair::open(tag);
+        pair.review(&pair.first, 2, &["F-001"], &[]);
+        pair.review(&pair.second, 3, &[], &[]);
+        pair.accept(2);
+        // 확인 명령이 `solved` 면 실패하고, 아니면 통과한다. 어느 쪽이든 티켓에 04 의 확인이 적힌다.
+        pair.fix_expecting(4, if solved { "없는 글" } else { "git version" });
+        let resolve = pair.lab.shell(PM_SESSION, &format!("pm board review resolve --cluster {CLUSTER} --task main")).run.unwrap();
+        assert_eq!(resolve.code, i32::from(solved), "{}{}", resolve.out, resolve.err);
+        let ticket = std::fs::read_to_string(pair.lab.board().join("tickets/claimed/T-0001-x.md")).unwrap();
+        assert!(ticket.contains("```pm-review-confirmation-v1"), "{ticket}");
+        let next = if solved {
+            pair.fix(5);
+            6
+        } else {
+            5
+        };
+        pair.lab.assigned_review(CLUSTER);
+        if solved {
+            pair.review(&pair.first, next, &[], &["F-001"]);
+            finish_as_shown(&pair.lab, &["T-0001"]);
+        } else {
+            unresolved(&pair.lab, &pair.first, &review_of(next), "F-001");
+            pair.lab.submit_review(&pair.first);
+            assert!(pair.not_closed().contains("F-001"));
+            let shown = pair.pm("pm session");
+            assert!(shown.contains("구현 맡기기") && !shown.contains("판정을 읽을 수 없다"), "{shown}");
+            assert!(pair.fix(6).contains("F-001"), "한 번 고친 것이라 설계로 되돌리지 않는다");
+        }
+    }
 }
 
 /// 거둔 리뷰는 다른 쪽을 건드리지 않고, 빈 라운드든 쓰다 만 라운드든 판정, 종결, 다음 맡기기를 막지 않는다. 다시 맡기면 그 라운드를 이어 쓴다.

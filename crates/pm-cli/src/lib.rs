@@ -311,7 +311,13 @@ fn apply_branch(
     };
     match stopped {
         Some(exit) => Ok(Some(exit)),
-        None => auto_sync::remove_entry_stubs(pinned, cwd, env, out, clock, runner),
+        None => {
+            // 알림일 뿐이다. 읽지 못하는 설정은 그것을 쓰는 명령이 말한다.
+            if matches!(pm_infra::bridge::pc_left_behind(home), Ok(true)) {
+                out.err_line("[알림] 1.x 에서 옮기던 것이 이 PC 에 남았다. pm update 로 마친다");
+            }
+            auto_sync::remove_entry_stubs(pinned, cwd, env, out, clock, runner)
+        }
     }
 }
 

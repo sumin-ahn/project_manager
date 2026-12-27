@@ -27,6 +27,18 @@ const NEW_PLACES: [&str; 11] = [
     ".project_manager/wiki/testing.md",
 ];
 
+/// 이전이 지우는 엔진의 자리에 있는 사람의 글.
+const ENGINE_PLACES: [&str; 8] = [
+    ".project_manager/tools/my_tool.py",
+    ".project_manager/tools/my_notes/메모.md",
+    ".project_manager/tools/my_local/local.conf",
+    ".project_manager/tools/board.py",
+    ".project_manager/tools/pm_engine/infra/engine_transfer.py",
+    ".project_manager/hooks/README.md",
+    "pm-update.sh",
+    "pm-config.cmd",
+];
+
 fn put(home: &UpdateHome, rel: &str, text: &str) {
     write(&home.path(rel), text.as_bytes());
 }
@@ -69,17 +81,20 @@ fn edited_home(tag: &str) -> UpdateHome {
 #[test]
 fn an_edited_home_keeps_every_text() {
     let home = edited_home("home-edited");
+    // 엔진의 자리에 사람이 둔 파일과 고친 엔진의 파일. git 이 무시하는 것도 있다.
+    for rel in ENGINE_PLACES {
+        put(&home, rel, &format!("{rel} 에 사람이 적은 글\n"));
+    }
+    put(&home, ".project_manager/tools/__pycache__/board.cpython-312.pyc", "캐시");
+    home.commit();
     put(&home, ".opencode/agents/pm.md", "PC 마다 그리는 정의를 고친 글\n");
     let before = home.snapshot();
     let run = ran(&home, &["update"]);
     let after = home.snapshot();
     let kept: Vec<&Vec<u8>> = after.iter().filter(|(rel, _)| rel.starts_with(".pm_import_backups/")).map(|(_, bytes)| bytes).collect();
-    let as_shipped: Vec<&str> = v111_table().copied.iter().chain(&v111_table().rendered).map(|row| row.sha256.as_str()).collect();
-    // 엔진의 사본과 기록, PC 의 훅이다.
-    let engine_own = |rel: &str| {
-        let scripts = ["pm-config.cmd", "pm-config.sh", "pm-update.cmd", "pm-update.sh"];
-        rel.starts_with(".project_manager/tools") || rel.starts_with(".project_manager/.local/") || rel.starts_with(".project_manager/hooks") || rel.ends_with("adapter_baseline.json") || rel.ends_with("install.json") || scripts.contains(&rel)
-    };
+    let as_shipped: Vec<&str> = v111_table().copied.iter().chain(&v111_table().rendered).chain(&v111_table().engine).map(|row| row.sha256.as_str()).collect();
+    // 엔진의 기록, PC 의 훅, 파이썬의 캐시다.
+    let engine_own = |rel: &str| rel.starts_with(".project_manager/.local/") || rel.ends_with("adapter_baseline.json") || rel.ends_with("install.json") || rel.ends_with(".pyc");
     let mut lost = Vec::new();
     for (rel, bytes) in before.iter().filter(|(rel, bytes)| *bytes != b"<dir>" && !engine_own(rel)) {
         if after.iter().any(|(other, now)| other == rel && now == bytes) || as_shipped.contains(&content_sha256(bytes).as_str()) {
@@ -90,6 +105,12 @@ fn an_edited_home_keeps_every_text() {
         }
     }
     assert!(lost.is_empty(), "{lost:?}\n{}", run.out);
+    for rel in ENGINE_PLACES {
+        assert_eq!(std::fs::read_to_string(backup(&home, rel)).unwrap(), format!("{rel} 에 사람이 적은 글\n"));
+        let why = if rel.contains("my_") { "1.11 이 깔지 않은 파일이라" } else { "고친 파일이라" };
+        assert!(run.out.contains(&format!("  [지움] {rel} ({why} 백업: ")), "{rel}\n{}", run.out);
+    }
+    assert!(!run.out.contains(".pyc"), "{}", run.out);
 
     let shipped: Vec<String> = pm_infra::shipped::template_files("claude_code").unwrap().into_iter().chain(pm_infra::shipped::template_files("codex").unwrap()).chain(pm_infra::shipped::template_files("opencode").unwrap()).map(|(rel, _)| rel).collect();
     for rel in v111_paths().iter().filter(|rel| !shipped.contains(rel) && before.iter().any(|(there, _)| there == *rel)) {
@@ -120,6 +141,50 @@ fn an_edited_home_keeps_every_text() {
     ran(&home, &["update", "--finish"]);
     assert_same_tree(&home.snapshot(), &before, "두 번째 실행");
     assert_eq!(head(&home), at, "두 번째 실행은 커밋하지 않는다");
+}
+
+/// 1.11 이 깐 그대로인 엔진의 파일은 이름 없이 지운다. 끊긴 사이에 적은 글과, 다른 PC 에서 git 이 무시하던 파일은 백업한다. 링크가 가리키던 곳은 그대로다.
+#[test]
+fn text_written_into_the_engine_folder_is_kept() {
+    let (tool, script) = (".project_manager/tools/board.py", "pm-update.sh");
+    let home = v111_home("home-tools-late");
+    // 시험의 자료는 줄인 것이라, 1.11 이 깐 글은 진입 스크립트로 본다.
+    let shipped = |rel: &str| v111_table().engine_sha256(rel).unwrap() == content_sha256(&std::fs::read(home.path(rel)).unwrap());
+    assert!(shipped(script) && shipped("pm-config.sh"));
+    #[cfg(unix)]
+    {
+        write(&home.tmp.0.join("away.py"), "다른 곳의 도구\n".as_bytes());
+        std::os::unix::fs::symlink(home.tmp.0.join("away.py"), home.path(".project_manager/tools/linked.py")).unwrap();
+        home.commit();
+    }
+    // 엔진의 폴더를 지우기 직전에 멈추게 한다.
+    let blocked = backup(&home, ".project_manager/hooks");
+    put(&home, ".project_manager/hooks/README.md", "고친 안내\n");
+    home.commit();
+    write(&blocked, b"");
+    let run = home.pm(&["update"]);
+    assert!(run.code == 1 && exists(&home, tool) && !exists(&home, script), "{}\n{}", run.out, run.err);
+    assert!(!run.out.contains(&format!("{script} (")) && !backup(&home, script).exists(), "{}", run.out);
+    std::fs::remove_file(&blocked).unwrap();
+    put(&home, tool, "멈춘 사이에 적은 글\n");
+    put(&home, script, "멈춘 사이에 만든 스크립트\n");
+    let run = ran(&home, &["update"]);
+    assert_eq!(std::fs::read_to_string(backup(&home, tool)).unwrap(), "멈춘 사이에 적은 글\n");
+    assert_eq!(std::fs::read_to_string(backup(&home, script)).unwrap(), "멈춘 사이에 만든 스크립트\n");
+    assert!(!exists(&home, ".project_manager/tools") && status(&home).is_empty(), "{}", status(&home));
+    #[cfg(unix)]
+    {
+        assert!(run.out.contains("  [지움] .project_manager/tools/linked.py (링크였다. 가리키던 곳은 그대로다: "), "{}", run.out);
+        assert_eq!(std::fs::read_to_string(home.tmp.0.join("away.py")).unwrap(), "다른 곳의 도구\n");
+    }
+
+    let (_first, second) = pulled_pc2("home-tools-pc2");
+    let mine = ".project_manager/tools/.env";
+    put(&second, mine, "이 PC 만의 값\n");
+    put(&second, ".project_manager/tools/.gitignore", ".env\n.gitignore\n");
+    let run = ran(&second, &["update", "--finish"]);
+    assert_eq!(std::fs::read_to_string(backup(&second, mine)).unwrap(), "이 PC 만의 값\n");
+    assert!(run.out.contains(&format!("  [지움] {mine} (1.11 이 깔지 않은 파일이라 백업: ")) && !exists(&second, ".project_manager/tools"), "{}", run.out);
 }
 
 /// 고친 설정은 옛 훅의 줄과 기다리는 훅만 바뀐다. 이미 있던 Stop 훅과 사람의 다른 설정은 그대로다.
@@ -158,7 +223,7 @@ fn an_unreadable_settings_file_stops_before_any_write() {
     let before = home.snapshot();
     let run = home.pm(&["update"]);
     assert_eq!(run.code, 1, "{}", run.out);
-    assert!(run.err.contains("[중단] .claude/settings.json 을 읽지 못해 훅을 옮길 수 없다. 바뀐 것은 없다: "), "{}", run.err);
+    assert!(run.err.contains("[중단] .claude/settings.json 을 읽지 못해 훅을 옮길 수 없다. 원격을 받은 것 말고는 바뀐 것이 없다: "), "{}", run.err);
     assert_same_tree(&home.snapshot(), &before, "거절");
     put(&home, SETTINGS, &good);
     home.commit();

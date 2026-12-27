@@ -20,6 +20,7 @@ use crate::review::{
 };
 use crate::review::{verify_form_values, PM_REVIEW_VERIFY_GAP_REASON};
 use crate::review_verdict::{reply_outcome, round_verdict, ReplyOutcome};
+use crate::round_form::REVIEW_SUBJECT_ROLE;
 use crate::round_rules::Round;
 use crate::session_rules::submit_records;
 use crate::ticket_rules::parse_ticket_text;
@@ -214,6 +215,11 @@ pub fn last_reviews(rounds: &[Round]) -> Vec<&Round> {
     }
     found.reverse();
     found
+}
+
+/// 이 이름의 세션이 이 티켓의 리뷰를 낸 적이 있는가. 낸 이름을 모르는 라운드는 자기 것으로 본다.
+pub fn has_reviewed(rounds: &[Round], name: &str) -> bool {
+    rounds.iter().any(|round| round.role == INTERNAL_REVIEW_ROLE && !round.pending && submitter(round).is_none_or(|by| by == name))
 }
 
 /// 이 이름의 세션이 새 리뷰에서 확인할 지적을 낸 리뷰들(순번, 글). 새 설계나 구현 뒤의 리뷰면 그 앞의 리뷰 모두이고, 같은 변경을 다시 보면 자기가 낸
@@ -720,11 +726,8 @@ fn read_review_records(ticket_text: &str, rounds: &[Round], submitting: Option<u
                     row.id
                 )));
             };
-            let floor = confirmation_floor(
-                source_finding,
-                keyed(&confirmations, &row.id),
-                keyed(&machine_confirmations, &row.id),
-            );
+            // 이 확인을 적은 뒤에 낸 리뷰는 앞서 나와도 된다. 어느 것이 뒤인지는 `events` 가 순번으로 가른다.
+            let floor = confirmation_floor(source_finding, &[], keyed(&machine_confirmations, &row.id));
             if round_ordinal <= floor {
                 return Err(malformed(format!(
                     "{PM_REVIEW_CONFIRMATION_BLOCK} id={}의 round={round_ordinal}가 그 finding 의 선언/기존 확인(ordinal={floor}) 보다 뒤가 아닙니다 — 선-선언 round 차용이거나 과거 round 로 최신 관측을 덮어씁니다",
@@ -848,20 +851,23 @@ pub fn parse_pm_review_accepted(ticket_text: &str, rounds: &[Round]) -> Result<R
     Ok(ReviewAccepted { accepted, confirmation_cursor, seen })
 }
 
-/// 두 번 이어 풀리지 않은 지적과, 둘째로 그렇게 본 순번. 확인을 차례로 보며, 풀렸거나 그 사이에 설계를 냈으면 처음부터 센다. 거절한 지적과
+/// 두 번 이어 풀리지 않은 지적과, 둘째로 그렇게 본 순번. 앞에 센 확인보다 뒤에 고친 구현이
+/// 있을 때만 센다. 풀렸거나 그 사이에 설계를 냈으면 처음부터 센다. 거절한 지적과
 /// 지금 풀린 지적은 들지 않는다. 설계의 리뷰는 고친 코드를 보지 않으므로 거기서 풀리지 않은 것은 세지 않는다. `submitting` 은 지금 내는 리뷰의 순번이다.
 pub fn repeated_findings(ticket_text: &str, rounds: &[Round], submitting: Option<u64>) -> Result<Vec<(String, u64)>, ReviewError> {
     let records = read_review_records(ticket_text, rounds, submitting)?;
     let designs: Vec<u64> = rounds.iter().filter(|round| round.role == ARCHITECT_ROLE && !round.pending).map(|round| round.ordinal).collect();
+    let fixes: Vec<u64> = rounds.iter().filter(|round| round.role == REVIEW_SUBJECT_ROLE && !round.pending).map(|round| round.ordinal).collect();
     let mut found = Vec::new();
     for (finding, _) in records.open() {
-        let (mut unsolved, mut before, mut repeated) = (0, 0, None);
+        let (mut unsolved, mut before, mut counted, mut repeated) = (0, 0, finding.reviewer_ordinal, None);
         for (ordinal, status, by_reviewer) in records.events(&finding.id) {
             if !UNRESOLVED_STATES.contains(&status) || designs.iter().any(|design| (before..ordinal).contains(design)) {
                 (unsolved, repeated) = (0, None);
             }
-            if UNRESOLVED_STATES.contains(&status) && !(by_reviewer && is_design_review(rounds, ordinal)) {
-                unsolved += 1;
+            let fixed_since = fixes.iter().any(|fix| (counted + 1..=ordinal).contains(fix));
+            if UNRESOLVED_STATES.contains(&status) && !(by_reviewer && is_design_review(rounds, ordinal)) && fixed_since {
+                (unsolved, counted) = (unsolved + 1, ordinal);
             }
             if unsolved == REPEATED_UNRESOLVED_LIMIT {
                 repeated = repeated.or(Some(ordinal));
@@ -1514,6 +1520,11 @@ mod tests {
             ("d!dudrdu", None, true),
             ("d!dudrdudu", Some(10), true),
             ("d!dpdu", None, true),
+            // 한 번 고친 것의 확인은 몇 번이든 한 번이다. 고치지 않고 다시 본 것도 세지 않는다.
+            ("d!duu", None, true),
+            ("d!duuu", None, true),
+            ("d!uu", None, true),
+            ("d!duudu", Some(7), true),
             // 설계를 내면 처음부터 센다. 그 설계의 리뷰는 고친 코드를 보지 않는다.
             ("d!dudua", Some(6), true),
             ("d!duduau", None, true),

@@ -810,6 +810,8 @@ pub struct V111Row {
 pub struct V111Table {
     pub copied: Vec<V111Row>,
     pub rendered: Vec<V111Row>,
+    /// 이전이 지우는 엔진의 사본과 진입 스크립트.
+    pub engine: Vec<V111Row>,
     /// (출하 틀 키, 내용 해시)
     pub templates: Vec<(String, String)>,
 }
@@ -832,6 +834,7 @@ pub fn parse_v111_table(text: &str) -> Result<V111Table, String> {
         match kind {
             "copied" => table.copied.push(row),
             "rendered" => table.rendered.push(row),
+            "engine" => table.engine.push(row),
             "template" => table.templates.push((row.path, row.sha256)),
             other => return Err(format!("{}째 줄: 모르는 종류 '{other}'", index + 1)),
         }
@@ -866,6 +869,11 @@ impl V111Table {
             }
         }
         bases
+    }
+
+    /// 이전이 지우는 엔진의 파일의 v1.11.0 내용 해시. 1.11 이 깔지 않은 파일이면 None.
+    pub fn engine_sha256(&self, rel: &str) -> Option<&str> {
+        self.engine.iter().find(|row| row.path == rel).map(|row| row.sha256.as_str())
     }
 
     /// 인스턴스 소유 출하 틀 키의 v1.11.0 내용 해시.
@@ -1191,7 +1199,8 @@ mod tests {
     #[test]
     fn v111_table_parses() {
         let table = parse_v111_table(V111_TABLE_TEXT).unwrap();
-        assert_eq!((table.copied.len(), table.rendered.len(), table.templates.len()), (117, 20, 9));
+        assert_eq!((table.copied.len(), table.rendered.len(), table.engine.len(), table.templates.len()), (117, 20, 308, 9));
+        assert!(table.engine_sha256(".project_manager/tools/board.py").is_some() && table.engine_sha256(".project_manager/tools/my_tool.py").is_none());
         let copied: BTreeSet<&str> = table.copied.iter().map(|row| row.path.as_str()).collect();
         assert_eq!(copied.len(), table.copied.len());
         let documents: BTreeSet<&str> = table.rendered.iter().map(|row| row.path.as_str()).collect();
@@ -1206,7 +1215,7 @@ mod tests {
         assert!(table.template_sha256("templates/claude_code/CLAUDE.lite.md").is_some());
         assert!(parse_v111_table("copied\t*\tx\tnothex").is_err());
         let head: Vec<&str> = V111_TABLE_TEXT.lines().take_while(|line| line.starts_with('#')).collect();
-        assert_eq!(head.len(), 3);
+        assert_eq!(head.len(), 4);
         assert!(head[0].starts_with(&format!("# {V111_TABLE_VERSION} 출하본")) && !V111_TABLE_TEXT.contains("v1.10.0"), "{head:?}");
     }
 

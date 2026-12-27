@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 const LOCAL: &str = ".project_manager/.local";
 const TICKETS: &str = ".project_manager/wiki/tickets";
 const RECORD: &str = ".project_manager/.local/delegate-rounds.jsonl";
+const PIN: &str = ".project_manager/engine.pin";
 const CONF_REL: &str = ".project_manager/local.conf";
 const COPIES: &str = "work/app_1/.project_manager/.local/delegate-ticket-copies";
 const RUN_ID: &str = "939a094e352f4465a30f238b9b7f8b93";
@@ -82,7 +83,7 @@ fn uncollected_work_stops_before_any_write() {
     let before = home.snapshot();
     let run = home.pm(&["update"]);
     assert_eq!(run.code, 1, "{}\n{}", run.out, run.err);
-    assert!(run.err.contains("[중단] 돌려받지 않은 위임이 2건 있다. 2.x 에는 돌려받는 명령이 없다. 바뀐 것은 없다."), "{}", run.err);
+    assert!(run.err.contains("[중단] 돌려받지 않은 위임이 2건 있다. 2.x 에는 돌려받는 명령이 없다. 원격을 받은 것 말고는 바뀐 것이 없다. "), "{}", run.err);
     let python = if cfg!(windows) { "py" } else { "python3" };
     let slot = home.path("work/app_1").display().to_string();
     for (ticket, reason) in [("T-0001", ""), ("T-0002", " --discard-reason '<까닭>'")] {
@@ -94,6 +95,38 @@ fn uncollected_work_stops_before_any_write() {
     }
     assert!(run.err.contains("그 사본의 폴더를 다른 곳으로 옮긴다") && run.err.trim_end().ends_with("다시 돌리기: pm update"), "{}", run.err);
     assert_same_tree(&home.snapshot(), &before, "거절");
+}
+
+/// 티켓이 어느 상태든 끝나지 않았으면 막는다. 1.11 의 초안(`.drafts/`)도 같다. 끝난 티켓의 것, 돌려받은 초안의 것, 티켓이 없는 것만 있으면 지나간다.
+#[test]
+fn uncollected_work_stops_in_every_open_state() {
+    let make = |tag: &str, states: &[(&str, &str, &str)]| {
+        let home = v111_home(tag);
+        put_lease(&home, &["main"]);
+        let mut lines = String::new();
+        for (ticket, status, collected) in states {
+            if *status != "none" {
+                put_ticket(&home, ticket, status);
+            }
+            put_delegation(&home, ticket, &v1_written("developer.md"));
+            lines += &record_line(&home, ticket, collected, false);
+        }
+        put(&home, RECORD, &lines);
+        home.commit();
+        home
+    };
+    let open = [("T-0001", ".drafts", "null"), ("T-0002", "open", "null"), ("T-0003", "claimed", "null"), ("T-0004", "blocked", "null")];
+    for (index, state) in open.iter().enumerate() {
+        let home = make(&format!("pc-state{index}"), &[*state, ("T-0009", "done", "null")]);
+        let before = home.snapshot();
+        let run = home.pm(&["update"]);
+        assert!(run.code == 1 && run.err.contains("위임이 1건 있다") && run.err.contains(&format!("  - {} developer: ", state.0)), "{state:?}\n{}", run.err);
+        assert_same_tree(&home.snapshot(), &before, state.1);
+    }
+    let home = make("pc-state-all", &open);
+    assert!(home.pm(&["update"]).err.contains("위임이 4건 있다"));
+    let home = make("pc-state-none", &[("T-0001", ".drafts", "\"2026-12-26T22:00:00+00:00\""), ("T-0002", "done", "null"), ("T-0003", "none", "null")]);
+    ran(&home, &["update"]);
 }
 
 /// 돌려받았거나 버린 것, 사본이나 티켓이 없는 것, 끝난 티켓의 것은 막지 않는다. 잃을 글이 있던 사본은 백업에 남는다.
@@ -360,6 +393,8 @@ fn a_stopped_move_resumes() {
         put_everything(&home);
         put(&home, &format!("{LOCAL}/tasks/main/pm_state.md"), &state(&["결제 창 | 물음"]));
         put(&home, &format!("{LOCAL}/tasks/side/pm_state.md"), &state(&["환불 | 정함"]));
+        // 1.11 의 설치가 적는 상류. 2.x 의 개발 폴더로 읽으면 빌드하려다 멈춘다.
+        with_v1_upstream(&home);
         home
     };
     let whole = make("pc-whole");
@@ -390,13 +425,58 @@ fn a_stopped_move_resumes() {
         assert_eq!(run.code, 1, "{stop}\n{}", run.out);
         assert!(run.err.contains("[엔진 오류]") && run.err.contains(stop.rsplit('/').next().unwrap()), "{stop}\n{}", run.err);
         assert!(exists(&home, stop) && home.read(CONF_REL).contains("runtime.py="), "표지는 마지막에 지운다: {stop}");
+        assert!(run.err.ends_with("다시 돌리기: pm update\n"), "{stop}\n{}", run.err);
         set(&home, stop, 0o644);
-        ran(&home, &["update", "--finish"]);
+        ran(&home, &["update"]);
         let (left, right) = (shape(&home), shape(&whole));
         let differ: Vec<_> = left.iter().filter(|item| !right.contains(item)).chain(right.iter().filter(|item| !left.contains(item))).collect();
         assert!(differ.is_empty(), "{stop}: {differ:?}");
         for rel in backed_files().into_iter().filter(|rel| !rel.contains("/tasks/")) {
             assert_eq!(std::fs::read_to_string(backup(&home, &rel)).unwrap(), format!("{rel} 의 글\n"), "{stop}: {rel}");
+        }
+    }
+}
+
+/// 1.11 의 `local.conf` 에 있는 `upstream.path` 의 폴더.
+fn with_v1_upstream(home: &UpdateHome) {
+    let folder = home.tmp.0.join("upstream");
+    write(&folder.join("README.md"), b"1.x\n");
+    assert!(home.read(CONF_REL).contains(&format!("upstream.path={}", folder.display())));
+}
+
+/// 이 PC 의 단계에서 멈춘 홈은 세 길로 이어진다. 다른 명령은 이 PC 의 옛 파일을 건드리지 않고 칠 명령을 알리며, 옛 판의 기록을 맞춘 뒤에도 같다. 알린 명령이 끝낸다.
+#[test]
+fn a_move_stopped_on_this_pc_ends_with_the_shown_command() {
+    const LEFT: &str = "[알림] 1.x 에서 옮기던 것이 이 PC 에 남았다. pm update 로 마친다\n";
+    let left = |home: &UpdateHome| backed_files().into_iter().filter(|rel| exists(home, rel)).collect::<Vec<_>>();
+    // 백업할 폴더의 자리에 파일을 두어 그 앞에서 멈추게 한다.
+    for (index, folder) in [".claude/agents", ".opencode/agents", ".project_manager/.local", ".project_manager/.local/review"].into_iter().enumerate() {
+        for way in ["update", "finish", "command", "behind"] {
+            let home = v111_home(&format!("pc-way{index}-{way}"));
+            put_everything(&home);
+            with_v1_upstream(&home);
+            let blocked = backup(&home, folder);
+            write(&blocked, b"");
+            let run = home.pm(&["update"]);
+            assert!(run.code == 1 && run.err.ends_with("다시 돌리기: pm update\n"), "{folder}\n{}\n{}", run.out, run.err);
+            std::fs::remove_file(&blocked).unwrap();
+            let before = left(&home);
+            assert!(!before.is_empty() && !exists(&home, ".project_manager/tools"));
+            if way == "behind" {
+                put(&home, PIN, &home.read(PIN).replacen(&format!("version={}", pm_cli::engine_identity().version), "version=v1.9.0", 1));
+            }
+            if ["command", "behind"].contains(&way) {
+                let run = ran(&home, &["board", "list"]);
+                assert!(run.err.ends_with(LEFT) && run.err.contains("[맞춤]") == (way == "behind"), "{}", run.err);
+                assert_eq!(left(&home), before);
+            }
+            let run = ran(&home, if way == "finish" { &["update", "--finish"] } else { &["update"] });
+            assert!(!run.out.contains("빌드") && left(&home).is_empty(), "{folder} {way}\n{}", run.out);
+            for rel in backed_files() {
+                assert_eq!(std::fs::read_to_string(backup(&home, &rel)).unwrap(), format!("{rel} 의 글\n"), "{folder} {way}: {rel}");
+            }
+            let again = ran(&home, &["board", "list"]);
+            assert!(again.err.is_empty() && !home.read(CONF_REL).contains("upstream."), "{}", again.err);
         }
     }
 }

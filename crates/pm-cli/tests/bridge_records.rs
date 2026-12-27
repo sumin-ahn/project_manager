@@ -395,6 +395,142 @@ fn bridge_of_an_inline_home_commits_only_the_records() {
     assert!(status(&home) == "?? mine.txt\n" && !home.path(&format!("{tickets}/.drafts")).exists());
 }
 
+const RECORD: &str = ".project_manager/.local/delegate-rounds.jsonl";
+
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let place = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &place);
+        } else {
+            std::fs::copy(entry.path(), place).unwrap();
+        }
+    }
+}
+
+fn cluster_record(id: &str, ticket: &str) -> String {
+    format!("---\nid: {id}\ntickets:\n- {ticket}\nbase_branch: main\nbranch: null\nstatus: open\n---\n")
+}
+
+/// 다른 PC 가 먼저 넘기며 초안 T-0005 와 그 라운드를 올렸고, 이 PC 에도 T-0005 의 초안, 라운드, 묶음 기록, 그것을 가리키는 초안이 있다. 이 PC 의 홈은
+/// `split` 이면 board 를 뗀 것이고, 아니면 한 저장소다. 두 번째 것은 먼저 넘긴 PC 다.
+fn same_number_homes(tag: &str, split: bool, cluster: &str) -> (UpdateHome, UpdateHome) {
+    let first = if split { v111_board_home(tag) } else { v111_home(tag) };
+    let tickets = if split { TICKETS } else { ".project_manager/wiki/tickets" };
+    // 시험의 자료에는 1.11 의 훅이 부르는 엔진이 없다.
+    std::fs::remove_file(first.path(".git/hooks/pre-push")).unwrap();
+    bare_remote(&first.tmp, &first.tmp.0.join("home.git"));
+    git(&first.tmp, &first.home, &["remote", "add", "origin", first.tmp.0.join("home.git").to_str().unwrap()]);
+    git(&first.tmp, &first.home, &["push", "-q", "-u", "origin", "main"]);
+    // 등록된 저장소의 홈은 커밋까지만 한다. 이 시험은 올리는 홈을 본다.
+    let areas = first.read(".project_manager/areas.md");
+    write(&first.path(".project_manager/areas.md"), areas.lines().filter(|line| !line.starts_with("| pmhome ")).map(|line| format!("{line}\n")).collect::<String>().as_bytes());
+    first.commit();
+    git(&first.tmp, &first.home, &["push", "-q"]);
+    let copy = first.tmp.0.join("second");
+    copy_tree(&first.home, &copy);
+    let second = UpdateHome { tmp: crate::common::Tmp::new(&format!("{tag}-two")), home: copy };
+    let draft = |line: &str, extra: &str| format!("---\nid: T-0005\ntitle: t\nstatus: draft\n{extra}---\n\n{line}\n");
+    let put = |home: &UpdateHome, rel: &str, text: &str| write(&home.path(&format!("{tickets}/{rel}")), text.as_bytes());
+    put(&first, ".drafts/T-0005-coupon.md", &draft("첫 PC 의 쿠폰", ""));
+    put(&first, "rounds/T-0005/01-architect.md", "## 설계 (architect · 2026-12-26)\n\n첫 PC 의 설계\n");
+    put(&first, "clusters/C-first.md", &cluster_record("C-first", "T-0005"));
+    put(&second, ".drafts/T-0005-refund.md", &draft("둘째 PC 의 환불. T-0005 의 설계를 본다", &format!("cluster: {cluster}\n")));
+    put(&second, ".drafts/T-0006-next.md", "---\nid: T-0006\ntitle: t\nstatus: draft\ndepends_on:\n- T-0005\n---\n\n[[T-0005]] 다음이다.\n");
+    put(&second, "rounds/T-0005/01-architect.md", "## 설계 (architect · 2026-12-26)\n\n둘째 PC 의 T-0005 설계\n");
+    put(&second, &format!("clusters/{cluster}.md"), &cluster_record(cluster, "T-0005"));
+    let run = first.pm(&["update"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    (first, second)
+}
+
+/// 두 PC 가 같은 번호의 초안을 가졌으면 나중 PC 의 것을 안 쓴 번호로 바꿔 잇는다. 라운드, 묶음 기록, 그것을 가리키는 글도 함께 바뀌고 두 PC 의 글이 모두 남는다.
+#[test]
+fn a_draft_number_used_by_another_pc_moves() {
+    for (tag, split, cluster, args) in [("brec-num-split", true, "C-two", &["update"][..]), ("brec-num-inline", false, "C-T-0005", &["update"]), ("brec-num-finish", true, "C-two", &["update", "--finish"])] {
+        let (first, second) = same_number_homes(tag, split, cluster);
+        if args.len() > 1 {
+            git(&second.tmp, &second.home, &["pull", "-q", "--ff-only"]);
+        }
+        let tickets = if split { TICKETS } else { ".project_manager/wiki/tickets" };
+        let run = second.pm(args);
+        assert_eq!(run.code, 0, "{tag}\n{}\n{}", run.out, run.err);
+        assert!(run.out.contains("  [board] 초안의 번호를 바꿨다: T-0005 → T-0007. 다른 PC 가 T-0005 를 쓴다(T-0005-coupon.md). 라운드 1개와 "), "{}", run.out);
+        let (repo, folder) = if split { ("board.git", "tickets") } else { ("home.git", tickets) };
+        let remote = |rel: &str| git(&first.tmp, &first.tmp.0.join(repo), &["show", &format!("main:{folder}/{rel}")]);
+        assert!(remote("draft/T-0005-coupon.md").contains("첫 PC 의 쿠폰") && remote("rounds/T-0005/01-architect.md").contains("첫 PC 의 설계"));
+        let moved = remote("draft/T-0007-refund.md");
+        let moved_cluster = if cluster == "C-two" { "C-two" } else { "C-T-0007" };
+        assert!(moved.contains("id: T-0007\n") && moved.contains("둘째 PC 의 환불. T-0007 의 설계를 본다") && moved.contains(&format!("cluster: {moved_cluster}\n")), "{moved}");
+        assert!(remote("rounds/T-0007/01-architect.md").contains("둘째 PC 의 T-0007 설계"));
+        let next = remote("draft/T-0006-next.md");
+        assert!(next.contains("- T-0007\n") && next.contains("[[T-0007]]"), "{next}");
+        assert!(remote("clusters/C-first.md").contains("- T-0005\n") && remote(&format!("clusters/{moved_cluster}.md")).contains("- T-0007\n"));
+        assert!(!second.path(&format!("{tickets}/.drafts")).exists());
+        let board = if split { second.path(BOARD) } else { second.home.clone() };
+        assert_eq!(git(&second.tmp, &board, &["status", "--porcelain"]), "", "{tag}");
+        let again = second.pm(&["update", "--finish"]);
+        assert!(again.code == 0 && !again.out.contains("[board]"), "{}\n{}", again.out, again.err);
+    }
+}
+
+/// 번호를 바꾸다 끊겨 라운드와 묶음 기록만 새 번호이고 초안은 옛 번호여도, 같은 번호로 이어 한다.
+#[test]
+fn a_stopped_renumbering_goes_on_with_the_same_number() {
+    let (first, second) = same_number_homes("brec-num-cut", true, "C-two");
+    let rounds = |id: &str| second.path(&format!("{TICKETS}/rounds/{id}/01-architect.md"));
+    let text = second.read(&format!("{TICKETS}/rounds/T-0005/01-architect.md")).replace("T-0005", "T-0007");
+    write(&rounds("T-0007"), text.as_bytes());
+    std::fs::remove_file(rounds("T-0005")).unwrap();
+    write(&second.path(&format!("{TICKETS}/clusters/C-two.md")), cluster_record("C-two", "T-0007").as_bytes());
+    let run = second.pm(&["update"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    let remote = |rel: &str| git(&first.tmp, &first.tmp.0.join("board.git"), &["show", &format!("main:tickets/{rel}")]);
+    assert!(remote("draft/T-0007-refund.md").contains("id: T-0007\n") && remote("rounds/T-0007/01-architect.md").contains("둘째 PC 의 T-0007 설계"));
+    assert!(remote("clusters/C-two.md").contains("- T-0007\n") && remote("rounds/T-0005/01-architect.md").contains("첫 PC 의 설계"));
+}
+
+/// 초안의 라운드가 올리지 않은 커밋에 있으면 까닭과 그 커밋을 푸는 명령을 보이고 아무것도 바꾸지 않는다. 그대로 치고 다시 부르면 번호를 바꿔 잇는다. 같은 이름의
+/// 묶음도 저마다 만들었으면 고칠 자리를 보인다. 돌려받지 않은 위임이 있으면 옛 번호로 돌려받게 한다.
+#[test]
+fn a_number_that_cannot_move_says_what_to_do() {
+    let tree = |home: &UpdateHome| home.snapshot().into_iter().filter(|(rel, _)| !rel.contains("/.git/") && !rel.starts_with(".git/") && !rel.ends_with(".lock")).collect::<Vec<_>>();
+    let stopped = |home: &UpdateHome| {
+        let before = tree(home);
+        let run = home.pm(&["update"]);
+        assert!(run.code == 1 && run.err.ends_with("다시 돌리기: pm update\n"), "{}\n{}", run.out, run.err);
+        assert_same_tree(&tree(home), &before, &run.err);
+        run.err
+    };
+    let (first, second) = same_number_homes("brec-num-sent", true, "C-two");
+    let board = second.path(BOARD);
+    git(&second.tmp, &board, &["add", "-A"]);
+    git(&second.tmp, &board, &["commit", "-q", "-m", "rounds"]);
+    let said = stopped(&second);
+    assert!(said.contains("[중단] 이 PC 의 초안 T-0005 와 번호가 같은 티켓을 다른 PC 가 먼저 올렸다") && said.contains("rounds/T-0005/01-architect.md"), "{said}");
+    let command = said.split('`').nth(1).unwrap();
+    let base = command.rsplit(' ').next().unwrap();
+    assert!(command.starts_with("git -C ") && command.contains(" reset --soft "), "{command}");
+    git(&second.tmp, &board, &["reset", "--soft", base]);
+    let run = second.pm(&["update"]);
+    assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
+    assert!(git(&first.tmp, &first.tmp.0.join("board.git"), &["show", "main:tickets/rounds/T-0007/01-architect.md"]).contains("둘째 PC 의 T-0007 설계"));
+
+    let (_first, second) = same_number_homes("brec-num-cluster", true, "C-first");
+    let said = stopped(&second);
+    assert!(said.contains("[중단] 묶음 C-first 를 다른 PC 도 만들었다. ") && said.contains("clusters/C-first.md 의 파일 이름과 `id:`"), "{said}");
+
+    let (_first, second) = same_number_homes("brec-num-held", true, "C-two");
+    let copy = second.path("copies/C-two/1/T-0005/01-architect.md");
+    write(&copy, "설계\n".as_bytes());
+    let row = format!("{{\"copy\":{},\"role\":\"architect\",\"ticket\":\"T-0005\",\"collected_at\":null}}\n", pm_pycompat::pyjson::dumps_str(&copy.display().to_string()));
+    write(&second.path(RECORD), row.as_bytes());
+    let said = stopped(&second);
+    assert!(said.contains("[중단] 돌려받지 않은 위임이 1건 있다") && said.contains("  - T-0005 architect: "), "{said}");
+}
+
 /// 다른 PC 의 초안은 그 PC 의 `pm update --finish` 가 옮긴다. 두 번째 실행은 옮길 것이 없다.
 #[test]
 fn another_pc_shares_its_own_drafts() {

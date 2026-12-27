@@ -114,7 +114,7 @@ impl TicketFacts {
             _ if self.last_submitted(SessionRole::CodeReviewer.as_str()).is_none() => Vec::new(),
             Ok(found) => design_of(found),
             Err(error) if error.json_too_deep => return Err(review_engine_error(error)),
-            Err(error) => return Ok(Err(format!("{} 의 판정을 읽을 수 없다({}). 티켓의 `pm-review-disposition-v1` 블록을 고친 뒤 맡긴다", self.id, error.message))),
+            Err(error) => return Ok(Err(format!("{} 의 판정을 읽을 수 없다({}). {}을 고친 뒤 맡긴다", self.id, error.message, error.unreadable_place()))),
         };
         // 두 번 이어 풀리지 않은 지적은 어떤 것이든 설계로 되돌린다.
         if !accepted.is_empty() {

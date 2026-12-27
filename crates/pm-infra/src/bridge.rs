@@ -21,8 +21,9 @@
 
 use crate::adapter_config::{accept_adapter_config, adapter_config_targets, instance_owned_targets, template_dir, AcceptError, AdapterJudgment};
 use crate::bridge_board::refuse_uncollected;
-use crate::bridge_home::{carry_areas, carry_local_docs, dropped_files, local_docs_to_change, moved_files, remove_dropped_files, replace_edited_files, shipped_paths};
+use crate::bridge_home::{carry_areas, carry_local_docs, dropped_files, keep_own_text, local_docs_to_change, moved_files, remove_dropped_files, replace_edited_files, shipped_paths};
 use crate::bridge_records::{old_drafts, share_board_records, Run};
+use crate::bridge_renumber::renumber_drafts;
 use crate::clock::today_local;
 use crate::conf_store::load;
 use crate::ctx::Ctx;
@@ -58,6 +59,7 @@ use pm_core::bridge_rules::{
 use pm_core::engine_pin::{EngineIdentity, EnginePin};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::git_hook_rules::reinstall_no_bare;
+use pm_core::home::Home;
 use pm_core::install_rules::{parse_status_dirty, ADD_HARNESS_ADAPTER, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS};
 use pm_core::shipped_rules::template_key;
 use pm_core::manifest_rules::{dest_relpath_for, MANIFEST_SELF_REL};
@@ -189,6 +191,12 @@ pub fn v1_home(root: &Path) -> Result<bool, PmError> {
     v1_engine_present(root)
 }
 
+/// 이 PC 의 것을 아직 옮기지 않았는가. 다리가 끝에서 멈췄거나, 다른 PC 가 넘긴 홈을 받기만 했다. `local.conf` 의 옛 키가 표지다. 그 `upstream.path` 는
+/// 1.x 의 상류라 2.x 의 개발 폴더로 읽으면 안 된다.
+pub fn pc_left_behind(home: &Home) -> Result<bool, PmError> {
+    Ok(v1_marked(&load(&home.local_conf).map_err(engine)?.values))
+}
+
 /// 1.11 이 넘긴 변경 목록 파일을 읽는다. 읽기 실패는 OS 엔진 오류, 꼴 틀림은 값 오류 엔진 오류다.
 pub fn read_v1_dirty(path: &Path) -> Result<Vec<String>, PmError> {
     let text = crate::fs::read_text(path).map_err(engine)?;
@@ -219,6 +227,7 @@ enum Bridged {
 /// board 와 PM 홈의 원격을 먼저 받는다. 원격에만 있는 1.x 의 티켓도 함께 고치고, 다른 PC 가 먼저 넘긴 홈을 다시 넘기지 않는다. 받지 못하거나 이 PC 의 것과 겹치면
 /// 아무것도 바꾸지 않고 멈춘다. 원격이 없으면 할 일이 없다.
 fn receive_first(ctx: &Ctx) -> Result<(), PmError> {
+    renumber_drafts(ctx, true)?.iter().for_each(|line| ctx.out.line(line));
     receive(ctx, Place::Board)?;
     if crate::board_git::enabled(&ctx.home, ctx.env)? { receive(ctx, Place::Home) } else { Ok(()) }
 }
@@ -399,7 +408,7 @@ fn refuse_unreadable_settings(root: &Path, shape: &HomeShape) -> Result<(), PmEr
     }
     let bytes = crate::fs::read_bytes(&path).map_err(engine)?;
     let read = std::str::from_utf8(&bytes).map_err(|_| "UTF-8 이 아니다".to_string()).and_then(|text| with_stop_hook(text, &shipped_settings()?));
-    read.map(|_| ()).map_err(|why| PmError::Reject(format!("[중단] {SETTINGS_REL} 을 읽지 못해 훅을 옮길 수 없다. 바뀐 것은 없다: {why}")))
+    read.map(|_| ()).map_err(|why| PmError::Reject(format!("[중단] {SETTINGS_REL} 을 읽지 못해 훅을 옮길 수 없다. 원격을 받은 것 말고는 바뀐 것이 없다: {why}")))
 }
 
 /// 출하하는 Claude Code 설정의 글.
@@ -786,6 +795,9 @@ fn settle_entry_scripts(ctx: &Ctx, root: &DestRoot, os: Os) -> Result<(), PmErro
             removed.push(name);
         }
     }
+    for name in removed.iter().chain(&stubbed) {
+        keep_own_text(ctx, &home_path(root.path(), name))?.iter().for_each(|line| ctx.out.line(line));
+    }
     for name in &removed {
         remove_dest_file(root, name).map_err(engine)?;
     }
@@ -866,6 +878,7 @@ fn remove_hooks_readme(ctx: &Ctx, root: &Path) -> Result<(), PmError> {
         ));
         return Ok(());
     }
+    keep_own_text(ctx, &readme)?.iter().for_each(|line| ctx.out.line(line));
     std::fs::remove_file(&readme).map_err(|error| engine(FsError::io(error, &readme)))?;
     if std::fs::read_dir(&hooks).map_err(|error| engine(FsError::io(error, &hooks)))?.next().is_none() {
         std::fs::remove_dir(&hooks).map_err(|error| engine(FsError::io(error, &hooks)))?;
@@ -901,6 +914,7 @@ fn remove_engine_copy(ctx: &Ctx, root: &Path) -> Result<(), PmError> {
     let count = files.len();
     files.sort_by_key(|path| *path == marker);
     for path in files {
+        keep_own_text(ctx, &path)?.iter().for_each(|line| ctx.out.line(line));
         std::fs::remove_file(&path).map_err(|error| engine(FsError::io(error, &path)))?;
     }
     dirs.push(tools);
@@ -918,7 +932,12 @@ fn remove_engine_copy(ctx: &Ctx, root: &Path) -> Result<(), PmError> {
 /// 기록을 쓰기 전에 올렸다).
 pub fn clone_stage(ctx: &Ctx) -> Result<CloneReport, PmError> {
     let v1 = v1_marked(&load(&ctx.home.local_conf).map_err(engine)?.values);
-    let shared = if v1 || !old_drafts(&ctx.home)?.is_empty() { share_board_records(ctx, false)? } else { Vec::new() };
+    let mut shared = Vec::new();
+    if v1 || !old_drafts(&ctx.home)?.is_empty() {
+        // 합치기 앞에 알린다. 뒤에서 멈춰도 바꾼 번호는 남는다.
+        renumber_drafts(ctx, false)?.iter().for_each(|line| ctx.out.line(line));
+        shared = share_board_records(ctx, false)?;
+    }
     let mut report = clone_stage_as(ctx, v1)?;
     report.changed.splice(0..0, shared);
     Ok(report)
@@ -955,6 +974,12 @@ fn clone_stage_as(ctx: &Ctx, v1: bool) -> Result<CloneReport, PmError> {
         if output.stdout.is_empty() {
             let untracked = untracked_engine_copy_files(ctx, root)?;
             if untracked.is_empty() {
+                // git 이 무시해 드러나지 않던 사람의 파일도 있을 수 있다.
+                let mut files = Vec::new();
+                tree_entries(&tools, &mut files, &mut Vec::new())?;
+                for path in files {
+                    lines.extend(keep_own_text(ctx, &path)?);
+                }
                 force_rmtree(&tools).map_err(engine)?;
                 lines.push(format!("  [클론] 지움: {}", display(&tools)));
             } else {
@@ -1159,6 +1184,12 @@ mod tests {
         (value, stdout.text())
     }
 
+    /// 시험의 스크립트는 1.11 이 깐 글이 아니라 백업의 줄이 앞에 붙는다. 그 줄을 뺀 것과 그 수다.
+    fn without_backups(out: &str) -> (String, usize) {
+        let (backed, rest): (Vec<&str>, Vec<&str>) = out.split_inclusive('\n').partition(|line| line.contains(" 백업: "));
+        (rest.concat(), backed.len())
+    }
+
     /// U6: B06 Unix 갈래 — 있는 진입 스크립트를 모두 지우고 지운 것만 줄에 적는다.
     #[test]
     fn entry_scripts_are_removed_on_unix() {
@@ -1170,12 +1201,12 @@ mod tests {
         let pinned = DestRoot::pin(&root).unwrap();
         let (result, out) = with_out_ctx(&root, |ctx| settle_entry_scripts(ctx, &pinned, Os::Other));
         result.unwrap();
-        assert_eq!(out, "  [지움] pm-config.cmd, pm-config.sh, pm-update.cmd, pm-update.sh\n");
+        assert_eq!(without_backups(&out), ("  [지움] pm-config.cmd, pm-config.sh, pm-update.cmd, pm-update.sh\n".to_string(), 4));
         assert!(ENTRY_SCRIPTS.iter().all(|name| !root.join(name).exists()));
         write(&root, "pm-update.sh", b"v1\n");
         let (result, out) = with_out_ctx(&root, |ctx| settle_entry_scripts(ctx, &pinned, Os::Other));
         result.unwrap();
-        assert_eq!(out, "  [지움] pm-update.sh\n");
+        assert_eq!(without_backups(&out), ("  [지움] pm-update.sh\n".to_string(), 1));
         let (result, out) = with_out_ctx(&root, |ctx| settle_entry_scripts(ctx, &pinned, Os::Other));
         result.unwrap();
         assert_eq!(out, "", "지울 것이 없으면 줄도 없다");
@@ -1192,7 +1223,7 @@ mod tests {
         let pinned = DestRoot::pin(&root).unwrap();
         let (result, out) = with_out_ctx(&root, |ctx| settle_entry_scripts(ctx, &pinned, Os::Windows));
         result.unwrap();
-        assert_eq!(out, "  [지움] pm-config.sh, pm-update.sh\n  [비움] pm-config.cmd, pm-update.cmd (다음 pm 명령이 지운다)\n");
+        assert_eq!(without_backups(&out), ("  [지움] pm-config.sh, pm-update.sh\n  [비움] pm-config.cmd, pm-update.cmd (다음 pm 명령이 지운다)\n".to_string(), 4));
         assert!(!root.join("pm-config.sh").exists() && !root.join("pm-update.sh").exists());
         for name in ENTRY_STUB_SCRIPTS {
             assert_eq!(std::fs::read(root.join(name)).unwrap(), entry_stub_bytes(), "{name}");
@@ -1202,7 +1233,7 @@ mod tests {
         let pinned = DestRoot::pin(&only).unwrap();
         let (result, out) = with_out_ctx(&only, |ctx| settle_entry_scripts(ctx, &pinned, Os::Windows));
         result.unwrap();
-        assert_eq!(out, "  [비움] pm-update.cmd (다음 pm 명령이 지운다)\n");
+        assert_eq!(without_backups(&out), ("  [비움] pm-update.cmd (다음 pm 명령이 지운다)\n".to_string(), 1));
         assert!(!only.join("pm-config.cmd").exists(), "없는 .cmd 를 만들지 않는다");
     }
 

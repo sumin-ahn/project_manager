@@ -8,7 +8,7 @@ use pm_pycompat::pyjson::{JValue, JSON_MAX_NESTING_DEPTH};
 use crate::review::{
     concrete_fix_contract_notice, finding_placeholder_id, json_blocks, Block, next_finding_id_notice, refused_marker_present,
     render_pm_review_block_skeleton, render_pm_review_verify_skeleton,
-    requote_verify_placeholder, CONFIRM_ROUND_SCOPE_RULE, PM_REVIEW_BLOCK, PM_REVIEW_VERIFY_BLOCK,
+    requote_verify_placeholder, CONFIRM_ROUND_FOCUS, CONFIRM_ROUND_ID_RULE, PM_REVIEW_BLOCK, PM_REVIEW_VERIFY_BLOCK,
     PM_REVIEW_VERIFY_FORM_VALUE_KEYS, REVIEW_ROLES,
 };
 use crate::delegate_errors::DelegateError;
@@ -185,7 +185,7 @@ fn render_review_round_form_body(
     let placeholder_id = finding_placeholder_id(role)?;
     let is_confirmation_round = confirmation_ids != [placeholder_id.clone()];
     let scope_notice = if is_confirmation_round {
-        format!("<!-- {CONFIRM_ROUND_SCOPE_RULE} -->\n\n")
+        format!("<!-- {CONFIRM_ROUND_FOCUS} {CONFIRM_ROUND_ID_RULE} -->\n\n")
     } else {
         String::new()
     };
@@ -313,6 +313,14 @@ const FORM_TICKET_PLACEHOLDER: &str = "<T-NNNN>";
 pub struct RoundForm {
     pub text: String,
     pub warnings: Vec<String>,
+}
+
+impl RoundForm {
+    /// 이 티켓을 처음 보는 Reviewer 의 양식. 고친 자리만 보라는 말을 뺀다. 확인할 지적을 적는 법은 그대로다.
+    pub fn for_first_look(mut self) -> RoundForm {
+        self.text = self.text.replacen(&format!("{CONFIRM_ROUND_FOCUS} "), "", 1);
+        self
+    }
 }
 
 /// `render_round_form` 의 실패 — 라운드 규약 거부(머리 줄, 본문 계약 거부를 옮긴 것)와 엔진 오류(깊이 초과 등).

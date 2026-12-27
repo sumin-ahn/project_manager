@@ -1906,8 +1906,12 @@ pub fn changed_paths(ctx: &Ctx, place: Place, among: Option<&[PathBuf]>) -> Resu
 
 /// HEAD 에 커밋된 그 파일의 글. 없으면(첫 커밋 앞 포함) None.
 pub fn committed_text(ctx: &Ctx, place: Place, path: &Path) -> Result<Option<String>, PmError> {
+    text_at(ctx, place, "HEAD", path)
+}
+
+fn text_at(ctx: &Ctx, place: Place, commit: &str, path: &Path) -> Result<Option<String>, PmError> {
     let repo = Repo::open(ctx, place)?;
-    let name = format!("HEAD:{}", Edits::in_repo(&repo.root).rel(path)?);
+    let name = format!("{commit}:{}", Edits::in_repo(&repo.root).rel(path)?);
     Ok(match repo.git().rev(&name)? {
         Some(blob) => Some(repo.git().accept(None, &["cat-file", "blob", &blob], &[0])?.stdout),
         None => None,
@@ -1918,6 +1922,37 @@ pub fn committed_text(ctx: &Ctx, place: Place, path: &Path) -> Result<Option<Str
 pub fn has_unsent(ctx: &Ctx, place: Place) -> Result<bool, PmError> {
     let repo = Repo::open(ctx, place)?;
     Ok(repo.unsent_head(&repo.dest(None)?)?.is_some())
+}
+
+/// 방금 받은 원격의 모습. 1.x 이전만 쓴다(v2.1.0 에서 다리와 함께 지운다).
+pub(crate) struct RemoteView {
+    pub root: PathBuf,
+    tip: String,
+    /// 원격의 파일.
+    pub files: BTreeSet<PathBuf>,
+    /// 이 PC 의 커밋과 원격이 갈라진 자리.
+    pub base: Option<String>,
+}
+
+/// 원격을 받아 보기만 한다. 이 PC 의 파일과 커밋은 그대로다. 원격이 없거나 비었으면 None.
+pub(crate) fn remote_view(ctx: &Ctx, place: Place) -> Result<Option<RemoteView>, PmError> {
+    locked(ctx, place, |repo| {
+        let Dest::Push(up) = repo.dest(None)? else { return Ok(None) };
+        if let Err(why) = repo.fetch(&up)? {
+            return Err(stopped(format!("{}의 원격에 닿지 못했다. 바뀐 것은 없다 ({why})", repo.name())));
+        }
+        let git = repo.git();
+        let Some(tip) = git.rev(&up.tracking())? else { return Ok(None) };
+        let out = git.accept(None, &["ls-tree", "-r", "-z", "--name-only", &tip], &[0])?.stdout;
+        let found = git.accept(None, &["merge-base", "HEAD", &tip], &[0, 1, 128])?;
+        let base = (found.code == 0).then(|| found.stdout.trim().to_string());
+        Ok(Some(RemoteView { root: repo.root.clone(), files: out.split('\0').filter(|rel| !rel.is_empty()).map(|rel| repo.at(rel)).collect(), tip, base }))
+    })
+}
+
+/// 원격의 그 파일의 글. 없으면 None.
+pub(crate) fn remote_text(ctx: &Ctx, place: Place, remote: &RemoteView, path: &Path) -> Result<Option<String>, PmError> {
+    text_at(ctx, place, &remote.tip, path)
 }
 
 /// 원격에 없는 커밋이 바꾼 파일. 1.x 이전만 쓴다(v2.1.0 에서 다리와 함께 지운다).

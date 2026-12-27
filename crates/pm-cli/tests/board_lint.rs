@@ -109,7 +109,7 @@ fn check_runtime_key_and_missing_id() {
     assert_eq!(lines[1], "  [self-reference] T-0001: depends_on contains itself");
     let conf = ".project_manager/local.conf".replace('/', std::path::MAIN_SEPARATOR_STR);
     assert!(lines[2].starts_with(&format!("  [local-conf-unknown-key] {conf}: 엔진이 모르는 local.conf 키: `runtime.py` (")), "{lines:?}");
-    assert_eq!(run.err, "", "{run:?}");
+    assert_eq!(run.err, "[알림] 1.x 에서 옮기던 것이 이 PC 에 남았다. pm update 로 마친다\n", "{run:?}");
 }
 
 /// 홈 아래 모든 항목의 상대 경로(정렬).
