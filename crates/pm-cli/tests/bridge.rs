@@ -275,7 +275,7 @@ fn full_bridge_from_v111() {
     let identity = pm_cli::engine_identity();
     let lines: Vec<&str> = run.out.lines().collect();
     assert!(lines[0].starts_with("✓ 설치본: ") && lines[1].starts_with(&format!("다리: v1.11 홈을 {} 로 올린다: ", identity.short())), "{}", run.out);
-    for line in ["⚠️ 대응표로 옮기지 못한 줄 30개(손으로 고친다):", "    AGENTS.md:47 없어진 스킬 pm-handoff. 대신 `pm handoff`\n", "    CLAUDE.md:135", "    AGENTS.md:74", "/hooks", "  [클론] 보호 훅 다시 씀: code", "  [클론] PM 홈 pre-push 훅 다시 씀"] {
+    for line in ["⚠️ 옮기지 못한 자리 32곳(손으로 고친다. <…> 는 채울 값이다):", "    AGENTS.md:47 pm-handoff. 대신 `pm handoff --task <task> '<글>'`\n", "    CLAUDE.md:135 pm_log.py migrate. 이제 쓰지 않는다. 줄을 뺀다\n", "    AGENTS.md:74, 144 pm_handoff.py. 대신 `pm handoff`\n", "    AGENTS.md:182 .project_manager/wiki/pm_playbook.md. 이전이 지운 파일이다. 대신 `.project_manager/wiki/pm_role.md`\n", "/hooks", "  [클론] 보호 훅 다시 씀: code", "  [클론] PM 홈 pre-push 훅 다시 씀"] {
         assert!(run.out.contains(line), "{line}: {}", run.out);
     }
     assert!(run.out.contains(&format!("✓ 다리 끝: {}", identity.short())), "{}", run.out);

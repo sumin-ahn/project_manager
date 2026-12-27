@@ -158,8 +158,12 @@ fn move_away(run: &Run, path: &Path, report: &mut CloneReport) -> Result<Option<
 
 /// 여기서 지우는 파일 가운데 홈의 git 에 커밋돼 있을 수 있는 것(폴더 포함). 1.11 은 모두 무시하게 했지만 사람이 넣어 둔 홈이 있을 수 있다.
 pub(crate) fn once_committed() -> Vec<String> {
-    let roles = ROLE_DEFINITION_DIRS.iter().flat_map(|(folder, suffix)| ROLE_DEFINITIONS.iter().map(move |role| format!("{folder}/{role}.{suffix}")));
-    roles.chain([REVIEW_CONTEXT_REL, WIKI_STATE_REL, DASHBOARD_REL, LOCAL_REL].map(str::to_string)).collect()
+    role_definitions().chain([REVIEW_CONTEXT_REL, WIKI_STATE_REL, DASHBOARD_REL, LOCAL_REL].map(str::to_string)).collect()
+}
+
+/// 1.x 의 역할 정의의 홈 경로.
+pub(crate) fn role_definitions() -> impl Iterator<Item = String> {
+    ROLE_DEFINITION_DIRS.iter().flat_map(|(folder, suffix)| ROLE_DEFINITIONS.iter().map(move |role| format!("{folder}/{role}.{suffix}")))
 }
 
 /// 역할 정의, 리뷰 맥락, 상태 문서. 2.x 의 홈에서도 사람이 같은 이름의 파일을 둘 수 있으므로 1.x 의 표지가 있는 `local.conf` 의 PC 에서만 부른다.

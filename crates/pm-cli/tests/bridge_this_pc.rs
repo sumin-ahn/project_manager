@@ -483,21 +483,30 @@ fn a_move_stopped_on_this_pc_ends_with_the_shown_command() {
     }
 }
 
-/// 엔진 폴더를 지운 뒤 끊긴 이전도 이어서 끝내면 한 번에 끝난 것과 같은 안내로 끝난다: 손으로 고칠 줄, 백업 자리, 새 터미널, 다른 PC. 다 끝난 홈의 다음
+/// 엔진 폴더를 지운 뒤 끊긴 이전도 이어서 끝내면 한 번에 끝난 것과 같은 안내로 끝난다: 옮기지 못한 보호 영역, 손으로 고칠 줄, 저장소를 정하지 못한 문서, 백업 자리, 새 터미널, 다른 PC. 다 끝난 홈의 다음
 /// `pm update` 에는 나오지 않는다. 그 사이 손으로 고친 줄은 빠진다.
 #[test]
 fn a_resumed_move_ends_with_the_same_guide() {
     let guide = |run: &Run| -> Vec<String> {
-        let from = run.out.lines().position(|line| line.starts_with("⚠️ 대응표로 옮기지 못한 줄 ")).unwrap_or_else(|| panic!("{}", run.out));
+        let from = run.out.lines().position(|line| line.starts_with("⚠️ 옮기지 못한 보호 영역: ")).unwrap_or_else(|| panic!("{}", run.out));
         run.out.lines().skip(from).filter(|line| !line.starts_with("  - 이 PC 의 pm: ") && !line.starts_with("  - 바뀐 파일을 커밋했다")).map(str::to_string).collect()
     };
+    let put_all = |home: &UpdateHome| {
+        put_everything(home);
+        put(home, ".project_manager/wiki/pm_role.local.md", "## 보호 영역\n\n- `src/core/` 는 `pm_update` 로만\n- 운영 DB\n");
+        put(home, ".project_manager/wiki/domain/a.md", "---\ntitle: a\nrepo: upstream\n---\n글\n");
+        home.commit();
+    };
     let whole = v111_home("pc-guide-whole");
-    put_everything(&whole);
+    put_all(&whole);
     let whole = guide(&ran(&whole, &["update"]));
+    for line in ["    - `src/core/` 는 `pm_update` 로만", "⚠️ 옮기지 못한 자리 ", "⚠️ 문서 1개의 `repo: upstream` 이 "] {
+        assert!(whole.iter().any(|shown| shown.starts_with(line)), "{line}: {whole:?}");
+    }
     assert!(whole.iter().any(|line| line.contains("의 백업: ")) && whole.iter().any(|line| line.contains("새로 연 터미널")) && whole.last().unwrap().contains("다른 PC 는 pull 한 뒤"), "{whole:?}");
     for way in [&["update"][..], &["update", "--finish"]] {
         let home = v111_home(&format!("pc-guide{}", way.len()));
-        put_everything(&home);
+        put_all(&home);
         with_v1_upstream(&home);
         // 이 PC 의 단계에서 멈춘다.
         let blocked = backup(&home, ".claude/agents");

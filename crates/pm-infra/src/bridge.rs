@@ -22,7 +22,7 @@
 use crate::adapter_config::{accept_adapter_config, adapter_config_targets, instance_owned_targets, template_dir, AcceptError, AdapterJudgment};
 use crate::bridge_board::refuse_uncollected;
 use crate::bridge_home::{
-    carry_areas, carry_local_docs, dropped_files, home_not_committed, keep_own_text, local_docs_to_change, moved_files, remove_dropped_files, replace_edited_files, shipped_paths, unread_principles,
+    areas_to_fix, carry_areas, carry_doc_owners, carry_local_docs, dropped_files, home_not_committed, keep_own_text, local_docs_to_change, moved_files, remove_dropped_files, removed_files, replace_edited_files, shipped_paths, unowned_docs, unread_principles,
 };
 use crate::bridge_records::{old_drafts, share_board_records, Run};
 use crate::bridge_renumber::renumber_drafts;
@@ -56,7 +56,7 @@ use pm_core::adapter_specs::{adapter_config_mode, ADAPTER_CONFIG_MANAGED};
 use pm_core::areas_rules::registered_repos;
 use pm_core::bridge_rules::{
     bridge_conf_updates, current_log_header, dirty_blocked, entry_stub_text, is_entry_stub, is_handover_leftover, is_retired_v1_key, is_v111, legacy_log_archive, legacy_replacement,
-    parse_v1_dirty, rewrite_text, v111_table, with_stop_hook, v1_delegate_off, v1_engine_rev, v1_marked, v1_stop_guide, DirtySource, ENTRY_STUB_SCRIPTS, PER_HARNESS_WINDOW_DISPLAY,
+    hand_fixes, parse_v1_dirty, rewrite_text, v111_table, with_stop_hook, v1_delegate_off, v1_engine_rev, v1_marked, v1_stop_guide, DirtySource, ENTRY_STUB_SCRIPTS, PER_HARNESS_WINDOW_DISPLAY,
     V111_TABLE_VERSION, V1_ENGINE_INIT_REL, V1_TOOLS_REL,
 };
 use pm_core::engine_pin::{EngineIdentity, EnginePin};
@@ -337,8 +337,10 @@ pub(crate) fn still_moving(ctx: &Ctx) -> Result<bool, PmError> {
 
 /// 손으로 고칠 줄. 지금 파일에서 찾으므로 어느 길로 끝나도 같고, 그 사이 고친 줄은 나오지 않는다.
 fn hand_fix_lines(ctx: &Ctx) -> Result<(), PmError> {
+    areas_to_fix(ctx)?.iter().for_each(|line| ctx.out.line(line));
     let root = DestRoot::pin(&ctx.home.root).map_err(engine)?;
     let harnesses = read_install_receipt(root.path(), ctx.out).map_err(engine)?.unwrap_or_default();
+    let removed = removed_files(&ctx.home.root, &harnesses)?;
     let mut notices = Vec::new();
     for target in instance_owned_targets(&harnesses) {
         let bytes = match read_dest_bytes(&root, target.relpath) {
@@ -355,18 +357,19 @@ fn hand_fix_lines(ctx: &Ctx) -> Result<(), PmError> {
             notices.push(format!("{} (UTF-8 이 아니라 바꾸지 않았다)", target.relpath));
             continue;
         };
-        let found = rewrite_text(&text);
-        notices.extend(found.notices.iter().map(|line| format!("{}:{line}", target.relpath)));
-        notices.extend(found.skills.iter().map(|(name, new, lines)| {
-            let lines = lines.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
-            format!("{}:{lines} 없어진 스킬 {name}. 대신 `{}`", target.relpath, new.replace(", ", "`, `"))
+        notices.extend(hand_fixes(&text, &removed).iter().map(|fix| {
+            let lines = fix.lines.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+            let why = if removed.contains(&fix.word) { " 이전이 지운 파일이다." } else { "" };
+            let instead = fix.instead.as_ref().map_or("이제 쓰지 않는다. 줄을 뺀다".to_string(), |new| format!("대신 `{}`", new.replace(", ", "`, `")));
+            format!("{}:{lines} {}.{why} {instead}", target.relpath, fix.word)
         }));
     }
     if !notices.is_empty() {
-        ctx.out.line(&format!("⚠️ 대응표로 옮기지 못한 줄 {}개(손으로 고친다):", notices.len()));
+        ctx.out.line(&format!("⚠️ 옮기지 못한 자리 {}곳(손으로 고친다. <…> 는 채울 값이다):", notices.len()));
         notices.iter().for_each(|notice| ctx.out.line(&format!("    {notice}")));
     }
     unread_principles(ctx)?.iter().for_each(|line| ctx.out.line(line));
+    unowned_docs(ctx)?.iter().for_each(|line| ctx.out.line(line));
     Ok(())
 }
 
@@ -572,6 +575,7 @@ fn home_stage(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard) -
     let run = Run::open(ctx, &backup_root)?;
     carry_areas(&run)?;
     carry_local_docs(&run)?;
+    carry_doc_owners(&run)?;
     if !remove_dropped_files(&run, &shape.harnesses, interrupt)? || !replace_edited_files(&run, &shape.harnesses, interrupt)? {
         return Ok(Exit::Interrupted);
     }
@@ -690,22 +694,22 @@ fn rewrite_owned(ctx: &Ctx, root: &DestRoot, owned: &OwnedFile, bytes: &[u8], ba
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Ok(content_sha256(bytes));
     };
-    let rewritten = rewrite_text(text);
+    let (rewritten, changed) = rewrite_text(text);
     let waiting = if owned.rel == SETTINGS_REL {
-        with_stop_hook(&rewritten.text, &shipped_settings().map_err(|why| engine(EngineError::new("실행 오류", why)))?)
+        with_stop_hook(&rewritten, &shipped_settings().map_err(|why| engine(EngineError::new("실행 오류", why)))?)
             .map_err(|why| engine(EngineError::new("실행 오류", format!("{SETTINGS_REL}: {why}"))))?
     } else {
         None
     };
-    if rewritten.changed == 0 && waiting.is_none() {
+    if changed == 0 && waiting.is_none() {
         return Ok(content_sha256(bytes));
     }
     let added = if waiting.is_some() { ", 메시지를 기다리는 Stop 훅을 더함" } else { "" };
-    let new = waiting.unwrap_or(rewritten.text);
+    let new = waiting.unwrap_or(rewritten);
     let backups = backup_before_inplace_edit(root, &[owned.rel.to_string()], Some(backup_root), &BTreeSet::new()).map_err(engine)?;
     write_dest_atomic(root, owned.rel, new.as_bytes()).map_err(engine)?;
     let backup = backups.first().map(|(_, target)| target.as_str()).unwrap_or_default();
-    ctx.out.line(&format!("  [줄 바꿈] {} {}줄{added} (백업: {backup})", owned.rel, rewritten.changed));
+    ctx.out.line(&format!("  [줄 바꿈] {} {}줄{added} (백업: {backup})", owned.rel, changed));
     Ok(content_sha256(new.as_bytes()))
 }
 
@@ -940,7 +944,7 @@ fn remove_hooks_readme(ctx: &Ctx, root: &Path) -> Result<(), PmError> {
 }
 
 /// 트리의 파일(링크 포함, 따라가지 않음)과 폴더(깊은 것 먼저).
-fn tree_entries(dir: &Path, files: &mut Vec<PathBuf>, dirs: &mut Vec<PathBuf>) -> Result<(), PmError> {
+pub(crate) fn tree_entries(dir: &Path, files: &mut Vec<PathBuf>, dirs: &mut Vec<PathBuf>) -> Result<(), PmError> {
     for entry in std::fs::read_dir(dir).map_err(|error| engine(FsError::io(error, dir)))? {
         let path = entry.map_err(|error| engine(FsError::io(error, dir)))?.path();
         let metadata = std::fs::symlink_metadata(&path).map_err(|error| engine(FsError::io(error, &path)))?;

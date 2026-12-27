@@ -7,7 +7,7 @@
 //! 구성: 1 Python 표기 0, 2 문서의 `pm` 명령이 명령 나무에 있음, 3 스킬은 둘·손 git·시험 방법의 자리, 4·6 문구 표(`WORDING`, 넘겨받은 Python 문구 시험을 한 곳으로),
 //! 5 구조 시험(카드 머리말·하네스 설정·위키 뼈대 등). 실행 줄은 `pm <명령>` 꼴이다.
 
-use pm_core::bridge_rules::rewrite_line;
+use pm_core::bridge_rules::{hand_fixes, rewrite_line};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -140,10 +140,10 @@ fn pending_row(key: &str) -> Option<usize> {
 /// 줄 하나의 Python 표기 갈래. 없으면 None.
 fn notation_problem(line: &str) -> Option<String> {
     let rewritten = rewrite_line(line);
-    if rewritten.text != line {
+    if rewritten != line {
         return Some(format!("pm 표기로 바꿀 줄: {}", line.trim()));
     }
-    if rewritten.notice {
+    if !hand_fixes(line, &[]).is_empty() {
         return Some(format!("Python 표지가 남은 줄: {}", line.trim()));
     }
     doc_only_mark(line).map(|mark| format!("문서 전용 낱말({mark}): {}", line.trim()))
