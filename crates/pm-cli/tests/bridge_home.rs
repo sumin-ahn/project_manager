@@ -168,13 +168,13 @@ fn text_written_into_the_engine_folder_is_kept() {
     std::fs::remove_file(&blocked).unwrap();
     put(&home, tool, "멈춘 사이에 적은 글\n");
     put(&home, script, "멈춘 사이에 만든 스크립트\n");
-    let run = ran(&home, &["update"]);
+    let _run = ran(&home, &["update"]);
     assert_eq!(std::fs::read_to_string(backup(&home, tool)).unwrap(), "멈춘 사이에 적은 글\n");
     assert_eq!(std::fs::read_to_string(backup(&home, script)).unwrap(), "멈춘 사이에 만든 스크립트\n");
     assert!(!exists(&home, ".project_manager/tools") && status(&home).is_empty(), "{}", status(&home));
     #[cfg(unix)]
     {
-        assert!(run.out.contains("  [지움] .project_manager/tools/linked.py (링크였다. 가리키던 곳은 그대로다: "), "{}", run.out);
+        assert!(_run.out.contains("  [지움] .project_manager/tools/linked.py (링크였다. 가리키던 곳은 그대로다: "), "{}", _run.out);
         assert_eq!(std::fs::read_to_string(home.tmp.0.join("away.py")).unwrap(), "다른 곳의 도구\n");
     }
 
@@ -408,9 +408,12 @@ fn the_next_update_sends_what_was_not_sent() {
 #[test]
 fn a_stopped_home_move_resumes() {
     let shape = |home: &UpdateHome| -> Vec<(String, Vec<u8>)> {
+        // Windows 의 경로는 그대로, git 설정의 겹친 `\\`, 훅의 `/` 세 꼴로 적힌다.
         let shown = home.tmp.0.display().to_string();
+        let forms = [shown.replace('\\', "\\\\"), shown.replace('\\', "/"), shown];
+        let plain = |bytes: &[u8]| forms.iter().fold(String::from_utf8_lossy(bytes).into_owned(), |text, form| text.replace(form, "@"));
         let skipped = |rel: &str| rel.starts_with(".pm_import_backups") || rel == pm_infra::ctx_budget::CTX_BUDGET_RELPATH;
-        home.snapshot().into_iter().filter(|(rel, _)| !skipped(rel)).map(|(rel, bytes)| (rel, String::from_utf8_lossy(&bytes).replace(&shown, "@").into_bytes())).collect()
+        home.snapshot().into_iter().filter(|(rel, _)| !skipped(rel)).map(|(rel, bytes)| (rel, plain(&bytes).into_bytes())).collect()
     };
     let whole = edited_home("home-whole");
     ran(&whole, &["update"]);

@@ -31,7 +31,7 @@ const CLAUDE_LINE_OLD: &str = "python3 .project_manager/tools/board.py list --st
 const CLAUDE_LINE_NEW: &str = "pm board list --status open";
 const RERUN: &str = "  다시 돌리기: pm update";
 const PENDING: &str = "[중단] 다리가 끝나지 않았다. 인자 없이 pm update 로 먼저 마친다";
-const STUB_REMOVED: &str = "[맞춤] 다리가 비워 둔 진입 스크립트를 지웠다: pm-config.cmd, pm-update.cmd\n";
+pub(crate) const STUB_REMOVED: &str = "[맞춤] 다리가 비워 둔 진입 스크립트를 지웠다: pm-config.cmd, pm-update.cmd\n";
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("bridge_v111")

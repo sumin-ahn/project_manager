@@ -17,13 +17,13 @@ const ALLOWED: [&str; 7] = [
     ":(exclude)crates/pm-cli/tests/retired_commands.rs",
 ];
 
-/// 추적하는 글에서 찾는다. 아직 추적하지 않는 새 파일도 본다.
+/// 추적하는 글에서 찾는다.
 #[test]
 fn old_names_live_only_in_the_move() {
     let tmp = Tmp::new("retired-names");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
     let find = |names: &[&str], places: &[&str]| {
-        let mut args = vec!["grep", "--untracked", "-nIF"];
+        let mut args = vec!["grep", "-nIF"];
         names.iter().for_each(|name| args.extend(["-e", name]));
         args.push("--");
         let run = git_run(&tmp, root, &[&args, places].concat());

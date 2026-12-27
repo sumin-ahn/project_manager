@@ -1,7 +1,7 @@
 //! 1.x 이전에서 이 PC 에만 있던 파일: 쓰기 전의 거절(돌려받지 않은 위임), 옮기고 지우는 파일과 백업, 링크, 끊긴 뒤 이어 하기, 다른 PC, 이미 2.x 인 홈. 파일의
 //! 이름과 꼴은 1.11 의 코드가 만드는 것이다.
 
-use crate::bridge::{assert_same_tree, backup, pulled_pc2, v111_home};
+use crate::bridge::{assert_same_tree, backup, pulled_pc2, v111_home, STUB_REMOVED};
 use crate::bridge_sessions::{v1_form, v1_written};
 use crate::common::update_home::{write, UpdateHome, CONF};
 use crate::common::Run;
@@ -448,6 +448,8 @@ fn with_v1_upstream(home: &UpdateHome) {
 #[test]
 fn a_move_stopped_on_this_pc_ends_with_the_shown_command() {
     const LEFT: &str = "[알림] 1.x 에서 옮기던 것이 이 PC 에 남았다. pm update 로 마친다\n";
+    // Windows 는 도는 진입 스크립트를 지울 수 없어 비워 두고 다음 명령이 지운다.
+    let said = |run: &Run| if cfg!(windows) { run.err.replacen(STUB_REMOVED, "", 1) } else { run.err.clone() };
     let left = |home: &UpdateHome| backed_files().into_iter().filter(|rel| exists(home, rel)).collect::<Vec<_>>();
     // 백업할 폴더의 자리에 파일을 두어 그 앞에서 멈추게 한다.
     for (index, folder) in [".claude/agents", ".opencode/agents", ".project_manager/.local", ".project_manager/.local/review"].into_iter().enumerate() {
@@ -467,7 +469,7 @@ fn a_move_stopped_on_this_pc_ends_with_the_shown_command() {
             }
             if ["command", "behind"].contains(&way) {
                 let run = ran(&home, &["board", "list"]);
-                assert!(run.err.ends_with(LEFT) && run.err.contains("[맞춤]") == (way == "behind"), "{}", run.err);
+                assert!(said(&run).ends_with(LEFT) && said(&run).contains("[맞춤]") == (way == "behind"), "{}", run.err);
                 assert_eq!(left(&home), before);
             }
             let run = ran(&home, if way == "finish" { &["update", "--finish"] } else { &["update"] });
@@ -476,7 +478,7 @@ fn a_move_stopped_on_this_pc_ends_with_the_shown_command() {
                 assert_eq!(std::fs::read_to_string(backup(&home, &rel)).unwrap(), format!("{rel} 의 글\n"), "{folder} {way}: {rel}");
             }
             let again = ran(&home, &["board", "list"]);
-            assert!(again.err.is_empty() && !home.read(CONF_REL).contains("upstream."), "{}", again.err);
+            assert!(said(&again).is_empty() && !home.read(CONF_REL).contains("upstream."), "{}", again.err);
         }
     }
 }
