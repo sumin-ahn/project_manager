@@ -217,9 +217,14 @@ pub fn last_reviews(rounds: &[Round]) -> Vec<&Round> {
     found
 }
 
-/// 이 이름의 세션이 이 티켓의 리뷰를 낸 적이 있는가. 낸 이름을 모르는 라운드는 자기 것으로 본다.
+/// 이 이름의 세션이 다음 리뷰에서 볼 것을 전에 본 적이 있는가. 다음 리뷰가 구현을 보면 설계만 본 리뷰는 세지 않는다. 낸 이름을 모르는 라운드는
+/// 자기 것으로 본다.
 pub fn has_reviewed(rounds: &[Round], name: &str) -> bool {
-    rounds.iter().any(|round| round.role == INTERNAL_REVIEW_ROLE && !round.pending && submitter(round).is_none_or(|by| by == name))
+    let works = submitted_works(rounds);
+    let works: Vec<Round> = rounds.iter().filter(|round| works.contains(&round.ordinal)).cloned().collect();
+    let of_code = !is_design_review(&works, u64::MAX);
+    let mut own = rounds.iter().filter(|round| round.role == INTERNAL_REVIEW_ROLE && !round.pending && submitter(round).is_none_or(|by| by == name));
+    own.any(|round| !(of_code && is_design_review(&works, round.ordinal)))
 }
 
 /// 이 이름의 세션이 새 리뷰에서 확인할 지적을 낸 리뷰들(순번, 글). 새 설계나 구현 뒤의 리뷰면 그 앞의 리뷰 모두이고, 같은 변경을 다시 보면 자기가 낸

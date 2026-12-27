@@ -1950,6 +1950,44 @@ pub(crate) fn remote_view(ctx: &Ctx, place: Place) -> Result<Option<RemoteView>,
     })
 }
 
+/// 이 PC 와 원격이 갈라진 자리에 그 파일이 있었는가.
+pub(crate) fn in_base(ctx: &Ctx, place: Place, remote: &RemoteView, path: &Path) -> Result<bool, PmError> {
+    Ok(match &remote.base {
+        Some(base) => text_at(ctx, place, base, path)?.is_some(),
+        None => false,
+    })
+}
+
+/// 이 PC 나 원격의 커밋 가운데 그 파일이 `texts` 의 하나였던 때가 있는가. 줄 끝은 보지 않는다.
+pub(crate) fn once_committed(ctx: &Ctx, place: Place, remote: &RemoteView, path: &Path, texts: &[&[u8]]) -> Result<bool, PmError> {
+    let repo = Repo::open(ctx, place)?;
+    let mut args = vec!["rev-list", "--full-history", &remote.tip];
+    args.extend(repo.git().rev("HEAD")?.is_some().then_some("HEAD"));
+    let rel = Edits::in_repo(&repo.root).rel(path)?;
+    args.extend(["--", &rel]);
+    let plain = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+    for commit in repo.git().accept(None, &args, &[0])?.stdout.lines() {
+        if text_at(ctx, place, commit, path)?.is_some_and(|text| texts.iter().any(|known| plain(known) == plain(text.as_bytes()))) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// HEAD 의 `folder` 아래에서 `words` 의 하나가 든 파일.
+pub(crate) fn committed_with(ctx: &Ctx, place: Place, folder: &Path, words: &[String]) -> Result<Vec<PathBuf>, PmError> {
+    let repo = Repo::open(ctx, place)?;
+    if repo.git().rev("HEAD")?.is_none() {
+        return Ok(Vec::new());
+    }
+    let rel = Edits::in_repo(&repo.root).rel(folder)?;
+    let mut args = vec!["grep", "-l", "-z", "-F"];
+    args.extend(words.iter().flat_map(|word| ["-e", word.as_str()]));
+    args.extend(["HEAD", "--", &rel]);
+    let out = repo.git().accept(None, &args, &[0, 1])?.stdout;
+    Ok(out.split('\0').filter_map(|name| name.strip_prefix("HEAD:")).map(|rel| repo.at(rel)).collect())
+}
+
 /// 원격의 그 파일의 글. 없으면 None.
 pub(crate) fn remote_text(ctx: &Ctx, place: Place, remote: &RemoteView, path: &Path) -> Result<Option<String>, PmError> {
     text_at(ctx, place, &remote.tip, path)

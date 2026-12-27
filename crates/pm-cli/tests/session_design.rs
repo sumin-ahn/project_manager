@@ -1,6 +1,6 @@
 //! 맡기기의 앞 단계와 설계(AT-011). 초안을 한 명령으로 올리고 잡고 작업 폴더를 바꿔 맡기기, 설계와 설계 리뷰와 구현의 차례, 조사.
 
-use crate::session_review::{decide, unresolved};
+use crate::session_review::{decide, fixed, unresolved};
 use crate::session_support::{write, SessionLab, BRANCH, PM_SESSION, SLOT};
 use std::path::PathBuf;
 
@@ -178,6 +178,54 @@ fn designed(tag: &str) -> (SessionLab, String) {
     let architect = lab.assigned("architect", "T-0001");
     design(&lab, &architect, "T-0001/01-architect.md");
     (lab, architect)
+}
+
+/// 설계 리뷰에서 지적을 낸 Reviewer 도 구현은 처음 보므로 전체를 본다. 고친 설계를 다시 볼 때와 고친 구현을 다시 볼 때는 고친 자리만 보라는 양식이다.
+#[test]
+fn a_design_reviewer_sees_the_whole_first_implementation() {
+    const FOCUS: &str = "신규 탐색은 그 fix diff로 제한하고";
+    let (lab, architect) = designed("design-first-code");
+    let form = |round: &str| std::fs::read_to_string(lab.round(round)).unwrap();
+    let decided = || {
+        decide(&lab, "T-0001", &lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok());
+        lab.commit_board("받아들임");
+    };
+    lab.shell(PM_SESSION, "pm session assign code-reviewer T-0001 --design '설계를 본다'").ok();
+    let reviewer = lab.launched();
+    lab.join(&reviewer);
+    lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
+    lab.shell(&reviewer, "pm session submit").ok();
+    decided();
+    lab.shell(PM_SESSION, "pm session assign architect T-0001 '고친다'").ok();
+    lab.shell(&architect, "pm session inbox").ok();
+    design(&lab, &architect, "T-0001/03-architect.md");
+    lab.shell(PM_SESSION, "pm session assign code-reviewer T-0001 --design '다시 본다'").ok();
+    lab.shell(&reviewer, "pm session inbox").ok();
+    assert!(form("T-0001/04-code-reviewer.md").contains(FOCUS) && form("T-0001/04-code-reviewer.md").contains("F-001"));
+    lab.write_review(&reviewer, "T-0001/04-code-reviewer.md", &[], &["F-001"]);
+    lab.shell(&reviewer, "pm session submit").ok();
+
+    let developer = lab.assigned("developer", "T-0001");
+    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.fill_round(&developer, "T-0001/05-developer.md", "한 일");
+    lab.shell(&developer, "pm session submit").ok();
+    lab.shell(PM_SESSION, "pm session assign code-reviewer C-coupon '구현을 본다'").ok();
+    lab.shell(&reviewer, "pm session inbox").ok();
+    let first = form("T-0001/06-code-reviewer.md");
+    assert!(!first.contains(FOCUS) && first.contains("F-001"), "{first}");
+    lab.write_review(&reviewer, "T-0001/06-code-reviewer.md", &["F-002"], &["F-001"]);
+    lab.submit_review(&reviewer);
+    decided();
+
+    lab.shell(PM_SESSION, "pm session assign developer T-0001 '고친다'").ok();
+    lab.shell(&developer, "pm session inbox").ok();
+    lab.edit(&developer, &lab.slot().join("a/x.txt"), "고친 쿠폰\n").ok();
+    lab.edit(&developer, &lab.round("T-0001/07-developer.md"), &fixed(&form("T-0001/07-developer.md"))).ok();
+    lab.shell(&developer, "pm session submit").ok();
+    lab.shell(PM_SESSION, "pm session assign code-reviewer C-coupon '고친 것을 본다'").ok();
+    lab.shell(&reviewer, "pm session inbox").ok();
+    let again = form("T-0001/08-code-reviewer.md");
+    assert!(again.contains(FOCUS) && again.contains("F-002"), "{again}");
 }
 
 /// 지적이 없는 설계 리뷰는 판정할 것이 없고, 바로 구현을 맡긴다.
