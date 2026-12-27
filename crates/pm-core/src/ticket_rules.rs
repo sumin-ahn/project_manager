@@ -6,7 +6,7 @@ use crate::exit::EngineError;
 use crate::finish_rules::names_files;
 use crate::markdown_text::{normalized_newlines, without_bom};
 use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_str, py_strip};
-use pm_pycompat::pyyaml::{safe_load, LoadError, Value};
+use pm_pycompat::pyyaml::{safe_load_with_text, LoadError, Value};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -61,6 +61,9 @@ impl std::fmt::Display for TicketParseError {
     }
 }
 
+/// 적은 글 그대로 읽는 머리말의 칸. 커밋 번호는 모두 숫자이거나 0 으로 시작할 수 있고, 수로 읽으면 다른 번호가 된다.
+const TEXT_KEYS: [&str; 1] = ["verified_at"];
+
 /// `_parse_ticket_text(text, source)` — (머리말 값, 본문). 머리말이 비면 `{}`.
 pub fn parse_ticket_text(text: &str, source: &str) -> Result<(Value, String), TicketParseError> {
     let text = normalized_newlines(without_bom(text));
@@ -72,7 +75,7 @@ pub fn parse_ticket_text(text: &str, source: &str) -> Result<(Value, String), Ti
     };
     let fm_text = &after_open[..end];
     let body = after_open[end + 5..].to_string();
-    let fm = safe_load(fm_text).map_err(TicketParseError::Yaml)?;
+    let fm = safe_load_with_text(fm_text, &TEXT_KEYS).map_err(TicketParseError::Yaml)?;
     let fm = if fm.truthy() { fm } else { Value::Map(Vec::new()) };
     Ok((fm, body))
 }

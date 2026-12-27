@@ -655,6 +655,17 @@ mod tests {
         }
     }
 
+    /// 수처럼 생긴 커밋 번호도 적은 글 그대로 찾는다. 앞의 0 이 없어지거나 빈 값이 되지 않는다.
+    #[test]
+    fn a_numeric_commit_is_looked_up_as_written() {
+        let kit = Kit::new();
+        for sha in ["123456789", "012345670", "0000000", "1234e5678"] {
+            architecture(&kit, &format!("---\nverified_at: {sha}\n---\n"));
+            let found = lint_architecture_freshness(&ctx(&kit, &kit.git())).unwrap();
+            assert!(found.len() == 1 && found[0].detail.contains(&format!("verified_at({sha})")), "{found:?}");
+        }
+    }
+
     /// 깨진 머리말(닫힘 없음, YAML 오류, UTF-8 아님)과 읽기 OS 오류는 엔진 오류다(Python 은 조용히 건너뜀). 머리말이 목록이면
     /// Python 과 같은 `AttributeError`.
     #[test]

@@ -3,7 +3,7 @@
 //! R2-12 의 `lint`·`refresh` 는 `lint_domain`, `lint_architecture_freshness`, `lint_status_freshness`,
 //! `lint_domain_freshness` 를 이 차례로 부른다(T-1111 동작 규칙 1).
 
-use crate::areas_store::repo_base;
+use crate::areas_store::{registered_repo_names, repo_base};
 use crate::doc_page_store::{load_pages, module_docs, page_body, shape_error, Owner, Page};
 use crate::doc_staleness::{covers_pathspecs, page_stale};
 use crate::freshness_lint::{freshness_owner_repo, short_sha, unverifiable_sha_reason, DocCtx};
@@ -27,6 +27,7 @@ pub type PageFinding = (String, String, String);
 pub const OVERSIZED_LINES: usize = 200;
 /// 본문 글자 수 임계. 한 줄이 긴 문서는 줄 수로 알 수 없다.
 pub const OVERSIZED_CHARS: usize = 20_000;
+pub const KIND_DOMAIN_UNVERIFIABLE: &str = "domain-unverifiable";
 const UNVERIFIABLE_PREFIX: &str = "이 저장소에서 freshness 검증 불가(소유 페이지일 수 있음·소유 repo 에서 재검증) — ";
 
 /// 페이지 제목의 비교 열쇠 `(page["title"] or "").strip().lower()` — 참인 글 아닌 제목은 `AttributeError` 다.
@@ -39,7 +40,7 @@ fn title_key(page: &Page) -> Result<String, EngineError> {
 }
 
 /// `page["title"] or slug`.
-fn page_label(page: &Page) -> String {
+pub fn page_label(page: &Page) -> String {
     if page.title.truthy() { py_str(&page.title) } else { page_slug(&page.path) }
 }
 
@@ -178,6 +179,13 @@ fn base_files(ctx: &DocCtx, repo: &str) -> Result<Result<Vec<String>, String>, E
     Ok(Ok(output.stdout.split('\0').filter(|file| !file.is_empty()).map(str::to_string).collect()))
 }
 
+/// 소유 저장소를 찾지 못한 문서의 지적. `reason` 은 `freshness_owner_repo` 의 사유다. 등록한 저장소의 이름이면 고칠 것은 머리말이 아니다.
+pub fn unresolved_owner_detail(ctx: &DocCtx, owner: &Owner, reason: &str) -> Result<String, EngineError> {
+    let registered = matches!(owner, Owner::Text(name) if registered_repo_names(ctx.home)?.contains(name));
+    let fix = if registered { "" } else { ". 머리말의 `repo:` 를 등록한 저장소의 이름으로 바꾼다" };
+    Ok(format!("{UNVERIFIABLE_PREFIX}소유 repo 미해소({reason}){fix}"))
+}
+
 /// `lint_domain_freshness(home)` — 페이지 `verified_at` 기준 freshness(소유 저장소 시계).
 pub fn lint_domain_freshness(ctx: &DocCtx) -> Result<Vec<LintFinding>, EngineError> {
     let pages = load_pages(&domain_dir(ctx.home), ctx.out)?;
@@ -191,7 +199,7 @@ pub fn lint_domain_freshness(ctx: &DocCtx) -> Result<Vec<LintFinding>, EngineErr
         let repo = match freshness_owner_repo(ctx, &page.repo)? {
             Ok(repo) => repo,
             Err(reason) => {
-                findings.push(LintFinding::new(&label, "domain-unverifiable", format!("{UNVERIFIABLE_PREFIX}소유 repo 미해소({reason})")));
+                findings.push(LintFinding::new(&label, KIND_DOMAIN_UNVERIFIABLE, unresolved_owner_detail(ctx, &page.repo, &reason)?));
                 continue;
             }
         };
@@ -200,7 +208,7 @@ pub fn lint_domain_freshness(ctx: &DocCtx) -> Result<Vec<LintFinding>, EngineErr
             other => {
                 findings.push(LintFinding::new(
                     &label,
-                    "domain-unverifiable",
+                    KIND_DOMAIN_UNVERIFIABLE,
                     format!("{UNVERIFIABLE_PREFIX}{}", unverifiable_sha_reason(&other, sha)),
                 ));
                 continue;
@@ -215,7 +223,7 @@ pub fn lint_domain_freshness(ctx: &DocCtx) -> Result<Vec<LintFinding>, EngineErr
             reasons.push(format!("covers 패턴 미지원(형태·repo 밖·절대 경로): {}", split.unmappable.join(", ")));
         }
         if !reasons.is_empty() {
-            findings.push(LintFinding::new(&label, "domain-unverifiable", format!("{UNVERIFIABLE_PREFIX}{}", reasons.join(" · "))));
+            findings.push(LintFinding::new(&label, KIND_DOMAIN_UNVERIFIABLE, format!("{UNVERIFIABLE_PREFIX}{}", reasons.join(" · "))));
         }
         if !split.present.is_empty() && ctx.git.commits_between(&repo, &full, &split.present)? == Some(true) {
             findings.push(LintFinding::new(
@@ -319,7 +327,7 @@ mod tests {
         freshness_page(&kit, &["templates/codex/**"], Some(&pin), "codex 어댑터");
         let findings = run(&kit);
         let finding = one(&findings);
-        assert_eq!((finding.label.as_str(), finding.kind.as_str()), ("codex 어댑터", "domain-unverifiable"));
+        assert_eq!((finding.label.as_str(), finding.kind.as_str()), ("codex 어댑터", KIND_DOMAIN_UNVERIFIABLE));
         assert!(finding.detail.contains("관찰 불가") && finding.detail.contains("templates/codex/**"));
     }
 
@@ -329,7 +337,7 @@ mod tests {
         freshness_page(&kit, &["src/mod/**"], Some("deadbeef"), "모듈");
         let findings = run(&kit);
         let finding = one(&findings);
-        assert_eq!(finding.kind, "domain-unverifiable");
+        assert_eq!(finding.kind, KIND_DOMAIN_UNVERIFIABLE);
         assert!(finding.detail.contains("deadbeef") && finding.detail.contains("해소 안 됨"));
     }
 
@@ -342,7 +350,7 @@ mod tests {
         kit.sh(kit.root(), &["checkout", "-q", "main"]);
         freshness_page(&kit, &["src/mod/**"], Some(&side), "모듈");
         let finding = run(&kit);
-        assert!(one(&finding).kind == "domain-unverifiable" && one(&finding).detail.contains("선조 아님"), "{finding:?}");
+        assert!(one(&finding).kind == KIND_DOMAIN_UNVERIFIABLE && one(&finding).detail.contains("선조 아님"), "{finding:?}");
     }
 
     #[test]
@@ -356,7 +364,7 @@ mod tests {
             });
         let findings = lint_domain_freshness(&ctx(&kit, &git)).unwrap();
         let finding = one(&findings);
-        assert!(finding.kind == "domain-unverifiable" && finding.detail.contains("모호") && finding.detail.contains("재핀"));
+        assert!(finding.kind == KIND_DOMAIN_UNVERIFIABLE && finding.detail.contains("모호") && finding.detail.contains("재핀"));
     }
 
     #[test]
@@ -365,7 +373,7 @@ mod tests {
         freshness_page(&kit, &["src/mod/**"], Some("HEAD"), "모듈");
         let git = ScriptedGit::new();
         let findings = lint_domain_freshness(&ctx(&kit, &git)).unwrap();
-        assert!(one(&findings).kind == "domain-unverifiable" && one(&findings).detail.contains("고정 sha 아님"));
+        assert!(one(&findings).kind == KIND_DOMAIN_UNVERIFIABLE && one(&findings).detail.contains("고정 sha 아님"));
     }
 
     #[test]
@@ -374,7 +382,7 @@ mod tests {
         kit.sh(kit.root(), &["branch", "deadbeef"]);
         freshness_page(&kit, &["src/mod/**"], Some("deadbeef"), "모듈");
         let findings = run(&kit);
-        assert!(one(&findings).kind == "domain-unverifiable" && one(&findings).detail.contains("고정 sha 아님"), "{findings:?}");
+        assert!(one(&findings).kind == KIND_DOMAIN_UNVERIFIABLE && one(&findings).detail.contains("고정 sha 아님"), "{findings:?}");
     }
 
     #[test]
@@ -401,7 +409,7 @@ mod tests {
         let (kit, pin) = pinned_repo();
         freshness_page(&kit, &["src/gone/**"], Some(&pin), "이전-삭제 모듈");
         let findings = run(&kit);
-        assert_eq!(kinds(&findings), [("이전-삭제 모듈".to_string(), "domain-unverifiable".to_string())]);
+        assert_eq!(kinds(&findings), [("이전-삭제 모듈".to_string(), KIND_DOMAIN_UNVERIFIABLE.to_string())]);
         assert!(findings[0].detail.contains("관찰 불가"));
     }
 
@@ -412,7 +420,7 @@ mod tests {
         change_module(&kit);
         let mut found: Vec<String> = run(&kit).into_iter().map(|f| f.kind).collect();
         found.sort();
-        assert_eq!(found, ["domain-stale", "domain-unverifiable"]);
+        assert_eq!(found, ["domain-stale", KIND_DOMAIN_UNVERIFIABLE]);
     }
 
     #[test]
@@ -449,7 +457,7 @@ mod tests {
         let (kit, pin) = pinned_repo();
         freshness_page(&kit, &["../outside/**"], Some(&pin), "repo밖");
         let findings = run(&kit);
-        assert!(one(&findings).kind == "domain-unverifiable" && one(&findings).detail.contains("../outside/**"));
+        assert!(one(&findings).kind == KIND_DOMAIN_UNVERIFIABLE && one(&findings).detail.contains("../outside/**"));
     }
 
     #[test]
@@ -457,7 +465,7 @@ mod tests {
         let (kit, pin) = pinned_repo();
         freshness_page(&kit, &["*/**"], Some(&pin), "와일드prefix");
         let findings = run(&kit);
-        assert!(one(&findings).kind == "domain-unverifiable" && one(&findings).detail.contains("*/**"));
+        assert!(one(&findings).kind == KIND_DOMAIN_UNVERIFIABLE && one(&findings).detail.contains("*/**"));
     }
 
     #[test]
@@ -467,7 +475,7 @@ mod tests {
         change_module(&kit);
         let findings = run(&kit);
         let finding = one(&findings);
-        assert!(finding.kind == "domain-unverifiable" && finding.detail.contains("미지원") && finding.detail.contains("**.py"));
+        assert!(finding.kind == KIND_DOMAIN_UNVERIFIABLE && finding.detail.contains("미지원") && finding.detail.contains("**.py"));
     }
 
     fn pin_scripted(quiet: i32, merge_base: i32) -> ScriptedGit {

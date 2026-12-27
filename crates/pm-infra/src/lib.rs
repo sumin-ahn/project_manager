@@ -24,6 +24,7 @@ pub(crate) mod bridge_home;
 pub(crate) mod bridge_leftovers;
 pub mod bridge_records;
 mod bridge_renumber;
+mod bridge_resume;
 pub mod branch_checkout;
 pub mod branch_name;
 pub mod branch_store;

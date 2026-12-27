@@ -112,6 +112,26 @@ pub fn tickets_after_handoff(log: &str, names: &[String]) -> Result<Vec<String>,
     Ok(found)
 }
 
+/// log 머리의 task 꼬리표.
+fn task_tag_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\(task:([^)]+)\)").expect("상수 정규식"))
+}
+
+/// 마지막 인계 뒤에(없으면 처음부터) 적힌 기록의 수와 마지막 것의 머리(`## ` 를 뺀 글). 이 task 의 꼬리표가 있거나 꼬리표가 없는 것만 센다.
+pub fn records_after_handoff(log: &str, names: &[String]) -> Result<(usize, Option<String>), EngineError> {
+    let log = normalized_newlines(log);
+    let (_, entries) = split_entries(&log);
+    let after = last_of_task(&entries, names)?.map_or(0, |(index, _)| index + 1);
+    let heads = entries[after..].iter().filter_map(|(_, entry)| entry.lines().next());
+    let own = heads.filter(|head| {
+        let mut tags = task_tag_re().captures_iter(head).map(|caps| is_one(names, &caps[1])).peekable();
+        tags.peek().is_none() || tags.any(|own| own)
+    });
+    let found: Vec<&str> = own.collect();
+    Ok((found.len(), found.last().map(|head| head.trim_start_matches("## ").trim_end().to_string())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +180,20 @@ mod tests {
         for good in ["가".repeat(3_000), "## 다음\n글".to_string()] {
             assert_eq!(handoff_text_problem(Some(&good)), None);
         }
+    }
+
+    /// 마지막 인계 뒤의 이 task 의 기록과 꼬리표 없는 기록만 센다. 인계가 없으면 처음부터다. 제목 속의 다른 task 이름은 상관없다.
+    #[test]
+    fn records_after_the_handoff_are_counted() {
+        let entry = |head: &str| format!("\n## [2026-12-24] {head}\n\n- x\n");
+        let handoff = handoff_entry("main", 7, "2026-12-20", "글", &HandoffFacts::default());
+        let later = [entry("feat | [[T-0002]] — (task:doc) 를 고침 (task:main)"), entry("checkpoint | (task:doc) — 남의 것"), entry("lint | 꼬리표 없음")].concat();
+        for log in [format!("# log\n{}{handoff}{later}", entry("lint | 앞")), format!("# log\n{}{handoff}{later}", entry("lint | 앞")).replace('\n', "\r\n")] {
+            assert_eq!(records_after_handoff(&log, &names(&["main"])).unwrap(), (2, Some("[2026-12-24] lint | 꼬리표 없음".to_string())));
+            assert_eq!(records_after_handoff(&log, &names(&["new"])).unwrap().0, 2, "인계가 없으면 꼬리표 없는 것 모두");
+        }
+        assert_eq!(records_after_handoff(&format!("# log\n{handoff}"), &names(&["main"])).unwrap(), (0, None));
+        assert_eq!(records_after_handoff("", &names(&["main"])).unwrap(), (0, None));
     }
 
     /// 다른 task 의 항목은 보지 않는다. 채우지 않은 옛 인계는 본문 전체가 글이다.

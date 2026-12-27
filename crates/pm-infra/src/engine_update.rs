@@ -15,7 +15,8 @@
 //! 넘어가기가 넘긴다)은 v1 홈에서만 받는다. 다리의 홈 단계를 마친 홈이면 맞추기 잠금 안 첫머리에서 클론 단계를 돈다. `--check`·
 //! `--changes` 는 다리를 보지 않는다.
 
-use crate::bridge::{bridge_pending_line, bridge_state, clone_stage, interrupted_lines, pc_left_behind, read_v1_dirty, rerun_line, run_bridge, v1_home, BridgeState};
+use crate::bridge::{bridge_pending_line, bridge_state, clone_stage, interrupted_lines, pc_left_behind, print_guides, read_v1_dirty, rerun_line, run_bridge, still_moving, v1_home, BridgeState};
+use crate::bridge_resume::Uploads;
 use crate::conf_store::load;
 use crate::ctx::Ctx;
 use crate::engine_check::CheckForm;
@@ -217,12 +218,12 @@ pub fn run_engine_update(place: UpdatePlace<'_>, running: &EngineIdentity, optio
     }
     if options.finish {
         let Some(ctx) = place.project() else { unreachable!("--finish 는 홈을 찾은 뒤에만 온다") };
-        return finish(ctx, running, options.dry_run, interrupt).map(UpdateRun::kept);
+        return finish(ctx, running, options.dry_run, &places.install, interrupt).map(UpdateRun::kept);
     }
     if let (None, Some(ctx)) = (&options.source, place.project()) {
         if pc_left_behind(&ctx.home)? {
             ctx.out.line("다리: 이 PC 에 남은 1.x 의 것부터 옮긴다. 새 판은 그 뒤의 pm update 가 받는다");
-            return finish(ctx, running, options.dry_run, interrupt).map(UpdateRun::kept);
+            return finish(ctx, running, options.dry_run, &places.install, interrupt).map(UpdateRun::kept);
         }
     }
     let release = match place.project() {
@@ -242,7 +243,7 @@ pub fn run_engine_update(place: UpdatePlace<'_>, running: &EngineIdentity, optio
         place.out().line(&format!("이 PC 의 pm: {} (그대로)", pc.short()));
         if options.dry_run {
             return match place.project() {
-                Some(ctx) => finish(ctx, running, true, interrupt).map(UpdateRun::kept),
+                Some(ctx) => finish(ctx, running, true, &places.install, interrupt).map(UpdateRun::kept),
                 None => Ok(UpdateRun::kept(Exit::Success)),
             };
         }
@@ -340,24 +341,31 @@ fn release_notes_line(pin: &EnginePin) -> String {
 }
 
 /// 맞추기 — `--dry-run` 은 기록 엄격 읽기·새 판 거절 뒤 R6-06 미리보기, 쓰는 실행은 홈 갱신 잠금 안에서 원격을 받고 맞춘 뒤 올린다.
-/// 올리지 못하면 맞춘 파일을 두고 1 이다.
-pub fn finish(ctx: &Ctx, running: &EngineIdentity, dry_run: bool, interrupt: &InterruptGuard) -> Result<Exit, PmError> {
+/// 올리지 못하면 맞춘 파일을 두고 1 이다. 1.x 에서 옮기던 것을 끝내는 실행이면 `install`(이 PC 의 설치본)과 함께 이전의 끝 안내를 낸다.
+pub fn finish(ctx: &Ctx, running: &EngineIdentity, dry_run: bool, install: &Path, interrupt: &InterruptGuard) -> Result<Exit, PmError> {
     let interrupted = || interrupt.interrupted();
     if dry_run {
         refuse_ahead(&read_pin(&ctx.home.root)?, running)?;
         return run_update_locked(ctx, UpdateOptions { dry_run: true, changes: false }, &interrupted, Some(interrupt)).map(|outcome| outcome.exit);
     }
     Ok(with_update_lock(ctx, &interrupted, || {
-        clone_stage_if_home_done(ctx)?;
+        let moving = if still_moving(ctx)? { Some(Uploads::open(ctx, true)?) } else { None };
+        if let Some(uploads) = &moving {
+            uploads.tell_unsent(ctx)?;
+        }
+        let todos = clone_stage_if_home_done(ctx)?;
         let received = receive_home(ctx)?;
+        receive_board(ctx)?;
         let outcome = sync_locked_then(ctx, running, interrupt, &mut |_| Ok(()))?;
         if outcome.exit != Exit::Success {
             return Ok(outcome.exit);
         }
         Ok(match push_synced(ctx, running, received, &outcome)? {
             Ok(note) => {
-                if !note.is_empty() {
-                    ctx.out.line(&format!("맞춘 파일을 커밋했다{note}"));
+                match &moving {
+                    Some(uploads) => print_guides(ctx, running, install, todos, &note, uploads)?,
+                    None if !note.is_empty() => ctx.out.line(&format!("맞춘 파일을 커밋했다{note}")),
+                    None => {}
                 }
                 Exit::Success
             }
@@ -379,6 +387,20 @@ fn receive_home(ctx: &Ctx) -> Result<Result<(), String>, PmError> {
     }
 }
 
+/// board 를 뗀 홈이면 board 도 받는다. 다른 PC 가 바꿔 올린 티켓 양식을 이 PC 의 사람이 고친 것으로 보지 않게 한다. 받지 못하면 알리고 이어 간다.
+fn receive_board(ctx: &Ctx) -> Result<(), PmError> {
+    if !crate::board_git::enabled(&ctx.home, ctx.env)? {
+        return Ok(());
+    }
+    match receive(ctx, Place::Board) {
+        Err(PmError::Reject(why)) => {
+            ctx.out.err_line(&format!("[알림] board 를 받지 못했다: {why}"));
+            Ok(())
+        }
+        done => done,
+    }
+}
+
 /// 맞춘 파일을 올린다. 받지 못했으면 올릴 수도 없으므로 원격에 다시 가지 않는다.
 fn push_synced(ctx: &Ctx, running: &EngineIdentity, received: Result<(), String>, outcome: &UpdateOutcome) -> Result<Pushed, PmError> {
     match received {
@@ -395,12 +417,15 @@ fn refuse_ahead(pin: &EnginePin, running: &EngineIdentity) -> Result<(), PmError
     }
 }
 
-/// 다리의 홈 단계를 마친 홈이면 클론 단계를 돌고 낸 줄을 표준 출력에 쓴다(쓰는 `pm update` 의 잠금 안 첫머리, R9-02).
-fn clone_stage_if_home_done(ctx: &Ctx) -> Result<(), PmError> {
+/// 다리의 홈 단계를 마친 홈이면 클론 단계를 돌고 낸 줄을 표준 출력에 쓴다(쓰는 `pm update` 의 잠금 안 첫머리, R9-02). 할 일로 옮긴
+/// 결정의 수를 돌려준다.
+fn clone_stage_if_home_done(ctx: &Ctx) -> Result<usize, PmError> {
     if let BridgeState::HomeDone(_) = bridge_state(&ctx.home.root)? {
-        clone_stage(ctx)?.lines().for_each(|line| ctx.out.line(line));
+        let report = clone_stage(ctx)?;
+        report.lines().for_each(|line| ctx.out.line(line));
+        return Ok(report.todos);
     }
-    Ok(())
+    Ok(0)
 }
 
 /// 잠금을 쥔 맞추기 — 기록 엄격 읽기(없음·깨짐 거절), 새 판 거절, R6-06 출하본 맞추기, 끝 단계(`last`, 다리의 B13·B01), 기록 쓰기
@@ -452,6 +477,7 @@ pub fn sync_for_command(ctx: &Ctx, running: &EngineIdentity, interrupt: &Interru
         match check {
             RecordCheck::Same(_) => Ok(CommandSync::AlreadySame),
             RecordCheck::Behind(pin) => {
+                receive_board(ctx)?;
                 let outcome = sync_locked_then(ctx, running, interrupt, &mut |_| Ok(()))?;
                 let pushed = if outcome.exit == Exit::Success { push_synced(ctx, running, received, &outcome)? } else { Ok(String::new()) };
                 Ok(CommandSync::Synced { from: pin.identity(), outcome, pushed })

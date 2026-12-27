@@ -80,7 +80,7 @@ fn fs_error(error: FsError) -> EngineError {
 }
 
 /// bare `--git-dir` 로 묶은 git(감싼 저장소 설정으로 올라가지 않는다).
-fn bare_git(ctx: &Ctx, bare: &Path, args: &[&str]) -> Result<crate::git::GitOutput, EngineError> {
+pub(crate) fn bare_git(ctx: &Ctx, bare: &Path, args: &[&str]) -> Result<crate::git::GitOutput, EngineError> {
     let bare_text = display(bare);
     let mut argv = vec!["--git-dir", bare_text.as_str()];
     argv.extend_from_slice(args);

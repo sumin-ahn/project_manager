@@ -19,7 +19,7 @@ fn a_commit_after_the_review_needs_a_review() {
     git(&lab, &["commit", "-q", "-m", "문구 수정"]);
     let tip = git(&lab, &["rev-parse", "HEAD"]);
     let told = close(&lab).exits(1);
-    assert!(told.contains(&format!("{} 문구 수정", &tip[..8])) && told.contains(&format!("pm session assign code-reviewer {CLUSTER}")), "{told}");
+    assert!(told.contains(&format!("제출을 거치지 않은 커밋 {} \"문구 수정\" 가 있음", &tip[..8])) && told.contains(&format!("pm session assign code-reviewer {CLUSTER}")), "{told}");
     assert_eq!(git(&lab, &["rev-parse", BRANCH]), tip);
 }
 
@@ -131,5 +131,5 @@ fn a_rebase_called_off_by_hand_leaves_no_solver_record() {
     assert!(!lab.slots.leases().contains("solving"));
     assert!(!std::fs::read_to_string(lab.round("T-0001/03-developer.md")).unwrap().contains(&hand));
     let told = close(&lab).exits(1);
-    assert!(told.contains(&format!("{} 문구 수정", &hand[..8])) && told.contains("pm session assign code-reviewer"), "{told}");
+    assert!(told.contains(&format!("제출을 거치지 않은 커밋 {} \"문구 수정\" 가 있음", &hand[..8])) && told.contains("pm session assign code-reviewer"), "{told}");
 }

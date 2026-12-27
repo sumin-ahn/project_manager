@@ -11,7 +11,7 @@ mod load;
 mod resolve;
 
 pub use emit::{py_float_repr, safe_dump, safe_dump_flow};
-pub use load::{safe_load, LoadError};
+pub use load::{safe_load, safe_load_with_text, LoadError};
 pub use resolve::{resolve_plain, ImplicitTag};
 
 /// PyYAML 이 만드는 파이썬 값 가운데 safe 로더가 내는 것.

@@ -2,9 +2,10 @@
 # 탭 셋 칸: 종류 옛 새. `#` 로 시작하는 줄은 설명이다. 빈 칸은 `-`.
 # tool: Python 도구 이름 → pm 하위 명령. gone-tool: 대응 없는 도구. gone-sub: 도구와 없어진 하위 명령.
 # gone-arg: 도구(하위 명령이 붙으면 그 하위 명령일 때만)와 없어진 옵션. exact: JSON 글 토큰을 따옴표째 바꾼다(긴 것 먼저 적용).
-# mark: 바꾼 뒤에도 남으면 알리는 표지(tool·gone-tool 이름의 `<이름>.py` 도 표지다).
-# skill: 없어진 스킬 이름과 대신 부를 명령. 뜻이 명령 하나와 같지 않아 바꾸지 않고 줄 번호를 알린다.
-gone-tool	additional_reviewer	-
+# mark: 바꾼 뒤에도 남으면 알리는 낱말(tool·gone-tool 이름의 `<이름>.py` 도 알린다).
+# skill: 없어진 스킬 이름. 뜻이 명령 하나와 같지 않아 바꾸지 않고 알린다.
+# mark, gone-tool, skill 의 새 칸은 대신 쓸 명령이나 문서다(여럿이면 `, ` 로 잇고, `<…>` 는 채울 값, `-` 면 그 줄을 뺀다). 명령은 모두 실제 pm 으로 시험한다.
+gone-tool	additional_reviewer	pm session assign code-reviewer#2 <티켓> '<글>'
 tool	board	board
 tool	contradiction_lint	adr contradiction-lint
 tool	domain	domain
@@ -12,7 +13,7 @@ tool	local_conf	local-conf
 tool	pm_adr	adr
 tool	pm_bootstrap	bootstrap
 tool	pm_config	config
-gone-tool	pm_delegate	-
+gone-tool	pm_delegate	pm session assign <세션> <티켓> '<글>'
 tool	pm_handoff	handoff
 tool	pm_import	import
 tool	pm_log	log
@@ -38,6 +39,7 @@ gone-arg	ticket_finish	--section
 gone-arg	ticket_finish	--reconcile-integrated
 gone-arg	ticket_finish	--integrated-rev
 gone-arg	ticket_finish	--legacy-base-rev
+gone-arg	board lint	--gate
 gone-arg	board reid	--task
 gone-arg	pm_adr new	--amends
 gone-arg	pm_handoff	--ack-dirty
@@ -61,39 +63,40 @@ exact	"${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh --git-anchor-hook"	"pm --h
 exact	"${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh"	"pm --home \"${CLAUDE_PROJECT_DIR}\" hook claude ctx"
 exact	"${CLAUDE_PROJECT_DIR}/.claude/delegate_channel_guard_hook.sh"	"pm --home \"${CLAUDE_PROJECT_DIR}\" hook claude git-check"
 exact	".claude/ctx_statusline.sh"	"pm hook claude statusline"
-mark	.project_manager/tools	-
-mark	.project_manager\tools	-
+mark	.project_manager/tools	pm
 mark	ctx_guard.py	-
 mark	ctx_stop_hook.py	-
 mark	ctx_stop_hook.sh	-
-mark	ctx_statusline.py	-
-mark	ctx_statusline.sh	-
+mark	ctx_statusline.py	pm hook claude statusline
+mark	ctx_statusline.sh	pm hook claude statusline
 mark	delegate_channel_guard_hook.sh	-
-mark	pm_orch_claude.py	-
-mark	pm_orch_codex.py	-
-mark	pm_orch_opencode.py	-
-mark	pm_engine	-
+mark	pm_orch_claude.py	pm session assign <세션> <티켓> '<글>'
+mark	pm_orch_codex.py	pm session assign <세션> <티켓> '<글>'
+mark	pm_orch_opencode.py	pm session assign <세션> <티켓> '<글>'
+mark	pm_engine	pm
 mark	runtime.py	-
 mark	PYTHONUTF8	-
-mark	pm-config.sh	-
-mark	pm-config.cmd	-
-mark	pm-update.sh	-
-mark	pm-update.cmd	-
-mark	pm_playbook	-
-mark	pm_state	-
+mark	pm-config.sh manager	pm desktop
+mark	pm-config.cmd manager	pm desktop
+mark	pm-config.sh	pm config
+mark	pm-config.cmd	pm config
+mark	pm-update.sh	pm update
+mark	pm-update.cmd	pm update
+mark	pm_playbook	.project_manager/wiki/pm_role.md
+mark	pm_state	pm config task todo list <task>, pm handoff --task <task> '<글>'
 mark	pm-instructions	-
-skill	pm-adr	pm adr new
-skill	pm-bootstrap	pm bootstrap
-skill	pm-cluster-claim	pm board cluster new, pm session assign
-skill	pm-cluster-finish	pm finish
-skill	pm-dev-delegate	pm session assign
+skill	pm-adr	pm adr new --title '<제목>' --summary '<한 줄>' --slug <이름>
+skill	pm-bootstrap	pm bootstrap --task <task>
+skill	pm-cluster-claim	pm board cluster new <묶음> --tickets <티켓> --task <task>, pm session assign <세션> <티켓> '<글>'
+skill	pm-cluster-finish	pm finish <티켓> --task <task> --why '<까닭>'
+skill	pm-dev-delegate	pm session assign <세션> <티켓> '<글>'
 skill	pm-env	pm config
-skill	pm-handoff	pm handoff
+skill	pm-handoff	pm handoff --task <task> '<글>'
 skill	pm-manager	pm desktop
 skill	pm-regression	pm board regression run
-skill	pm-release	pm release
-skill	pm-review	pm session assign code-reviewer
-skill	pm-ticket	pm board new
+skill	pm-release	pm release <판>
+skill	pm-review	pm session assign code-reviewer <티켓> '<글>'
+skill	pm-ticket	pm board new '<제목>' --task <task>
 skill	pm-update	pm update
-skill	pm-worktree	pm worktree
-skill	spike-new	pm spike new
+skill	pm-worktree	pm worktree status
+skill	spike-new	pm spike new <주제> '<제목>'

@@ -96,6 +96,11 @@ fn the_authors_solve_their_commits_and_the_same_close_ends() {
     assert!(round.contains("\"rebased\": [\"a/x.txt\", \"b/y.txt\"]"), "{round}");
     assert!(!lab.slots.leases().contains("solving"), "{}", lab.slots.leases());
 
+    // 앞에서 거둔 라운드에 글이 남아 있다. 고칠 것이 없으면 그대로 낸다.
+    pm.follow(PM_SESSION, &close(&lab).exits(1), "pm session assign developer-order T-0001");
+    let order = lab.launched();
+    lab.join(&order);
+    lab.shell(&order, "pm session submit T-0001").ok();
     let out = close(&lab).exits(0);
     assert!(out.contains("리뷰 뒤에 푼 충돌: T-0002 (rounds/T-0002/03-developer.md) a/x.txt, b/y.txt."), "{out}");
     assert_eq!(lab.slots.git(&lab.shop_remote(), &["show", "main:a/x.txt"]), "두 글을 합침\n");
@@ -138,6 +143,11 @@ fn a_broken_rebase_is_only_called_off() {
     assert!(shown.contains("강제로 끊겨") && !shown.contains("assign"), "{shown}");
     pm.follow(PM_SESSION, &shown, "pm worktree rebase work/shop_1 --abort");
     assert!(lab.shell(PM_SESSION, "pm session end developer-order --force").ok().contains("developer-order"));
+    // 거둔 라운드에 글이 있어 그 라운드를 먼저 낸다.
+    pm.follow(PM_SESSION, &close(&lab).exits(1), "pm session assign developer-order T-0001");
+    let order = lab.launched();
+    lab.join(&order);
+    lab.shell(&order, "pm session submit T-0001").ok();
     assert!(close(&lab).exits(1).contains("a/x.txt   (T-0001, developer-order)"));
 }
 

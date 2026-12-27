@@ -404,7 +404,7 @@ impl Fx {
         let mark = if dod_closed { "x" } else { " " };
         let touches: String = touches.iter().map(|touch| format!("\n- {touch}")).collect();
         let text = format!(
-            "---\nid: {id}\ntitle: {title}\nstatus: {status}\ncreated: '2026-12-01'\ncreated_by: t/{TASK}\nclaimed_by: t/{TASK}\nclaimed_at: '2026-12-01T00:00:00+00:00'\ncompleted_at: null\ntouches:{touches}\ncluster: {CLUSTER}\ndesign: done\ntags: []\n{extra}---\n\n# {title}\n\n## 목표\n종결 시험용 티켓.\n\n## 설계\n해당 없음.\n\n## 완료 조건 (Definition of Done)\n- [{mark}] 코드가 바뀌었다\n"
+            "---\nid: {id}\ntitle: {title}\nstatus: {status}\ncreated: '2026-12-01'\ncreated_by: t/{TASK}\nclaimed_by: t/{TASK}\nclaimed_at: '2026-12-01T00:00:00+00:00'\ncompleted_at: null\ntouches:{touches}\ncluster: {CLUSTER}\ndesign: n/a\ntags: []\n{extra}---\n\n# {title}\n\n## 목표\n종결 시험용 티켓.\n\n## 설계\n해당 없음.\n\n## 완료 조건 (Definition of Done)\n- [{mark}] 코드가 바뀌었다\n"
         );
         for other in STATUS_DIRS {
             let stale = self.tickets().join(other).join(format!("{id}-x.md"));
@@ -782,7 +782,7 @@ fn a_commit_during_the_tests_repeats_the_rebase() {
     assert!(!fx.git(&fx.integration, &["ls-tree", "--name-only", "HEAD"]).contains("late.txt"));
     assert_eq!((fx.runs(), fx.status_of("T-0008")), (1, "claimed"));
     let again = fx.close();
-    assert!(again.code == 1 && again.err.contains("제출을 거치지 않은 커밋이 있다"), "{}", again.err);
+    assert!(again.code == 1 && again.err.contains("제출을 거치지 않은 커밋 "), "{}", again.err);
 }
 
 /// 통합 브랜치가 안쪽 저장소(submodule)의 커밋을 올렸으면 재배치한 뒤 그 폴더도 맞춰 이어 간다.
@@ -824,7 +824,7 @@ fn a_design_review_is_not_an_implementation_review() {
     std::fs::remove_file(rounds.join("01-architect.md")).unwrap();
     std::fs::remove_file(rounds.join("02-developer.md")).unwrap();
     fx.commit_board("design review only");
-    assert_preflight_blocks(&fx, &CLOSE, &["T-0008: 구현을 본 리뷰가 없다. 마지막 설계 뒤의 구현을 리뷰해야 종결한다: `pm session assign code-reviewer C-rc '<글>'`"]);
+    assert_preflight_blocks(&fx, &CLOSE, &["난이도 정하기: T-0008: `pm board tier T-0008 <normal|hard>`"]);
     write(&rounds.join("04-developer.md"), &developed);
     write(&rounds.join("05-code-reviewer.md"), &review);
     fx.commit_board("reviewed again");
@@ -837,8 +837,7 @@ fn a_commit_after_the_review_blocks_until_reviewed() {
     let fx = Fx::new("loose");
     let (sha, patch) = fx.submit_commit("src/hand.py", "H = 1\n", "손으로 고침");
     let short = &sha[..8];
-    let run = assert_preflight_blocks(&fx, &CLOSE, &[&format!("리뷰 뒤에 제출을 거치지 않은 커밋이 있다.\n  {short} 손으로 고침 (")]);
-    assert!(run.err.contains(&format!("\n리뷰를 다시 맡긴다: `pm session assign code-reviewer C-rc '추가된 커밋 {short} 을 본다.'`\n")), "{}", run.err);
+    assert_preflight_blocks(&fx, &CLOSE, &[&format!("리뷰 맡기기: C-rc. 제출을 거치지 않은 커밋 {short} \"손으로 고침\" 가 있음: `pm session assign code-reviewer C-rc '<글>'`")]);
     let review = fx.rounds("T-0007").join("03-code-reviewer.md");
     let mut record = pm_core::session_rules::submit_records(&std::fs::read_to_string(&review).unwrap()).pop().unwrap();
     record.extra.push((UNSUBMITTED_KEY.into(), pm_core::session_rules::commit_pairs_value(&[(sha, patch)])));
@@ -870,7 +869,7 @@ fn open_work_and_a_waiting_review_block() {
     rows("", work);
     assert_preflight_blocks(&fx, &CLOSE, &["developer 의 일이 끝나지 않았다: T-0008. 제출을 기다리거나 `pm session end developer --force` 로 거둔다"]);
     rows(", \"waiting\": [{\"cluster\": \"C-rc\", \"name\": \"code-reviewer\", \"text\": \"글\", \"harness\": null, \"model\": null, \"new\": false, \"since\": \"2026-12-25T00:00:00+09:00\"}]", "");
-    assert_preflight_blocks(&fx, &CLOSE, &["리뷰를 맡겨 전체 시험이 도는 중이다. 거두려면 `pm session end code-reviewer --force`"]);
+    assert_preflight_blocks(&fx, &CLOSE, &["기다림: C-rc. 리뷰 앞의 전체 시험이 도는 중. 거두려면 `pm session end code-reviewer --force`"]);
 }
 
 /// PM 홈 자신이 묶음 브랜치를 들었으면 종결하지 않는다.
@@ -913,9 +912,9 @@ fn close_finishes_a_pm_direct_member_without_review_rounds() {
     let run = assert_preflight_blocks(
         &untiered,
         &CLOSE,
-        &["리뷰 확인 입력 미충족 — T-0008: "],
+        &["난이도 정하기: T-0008: `pm board tier T-0008 <normal|hard>`"],
     );
-    assert!(run.err.contains("code-reviewer 리뷰 라운드가 없습니다"), "{}", run.err);
+    assert!(!run.err.contains("code-reviewer 리뷰 라운드가 없습니다"), "{}", run.err);
 
     let reviewed = Fx::new("pmdirect-reviewed");
     reviewed.ticket("T-0008", "claimed", &["src/b.py"], true, "tier: pm-direct\n");
@@ -924,7 +923,7 @@ fn close_finishes_a_pm_direct_member_without_review_rounds() {
     let run = assert_preflight_blocks(
         &reviewed,
         &CLOSE,
-        &["리뷰 확인 입력 미충족 — T-0008: "],
+        &["T-0008. pm-direct 인데 앞서 맡긴 라운드가 끝나지 않았다. 이어 맡기려면 `pm board tier T-0008 normal`. "],
     );
     assert!(!run.err.contains("리뷰 라운드가 없습니다"), "{}", run.err);
 }
@@ -1010,19 +1009,53 @@ fn close_preflight_refuses_a_member_without_a_collected_review() {
     for shape in ["absent", "pending"] {
         let fx = Fx::new(&format!("review-{shape}"));
         let review = fx.rounds("T-0008").join("03-code-reviewer.md");
-        let expected = if shape == "absent" {
+        if shape == "absent" {
             std::fs::remove_file(&review).unwrap();
-            "code-reviewer 리뷰 라운드가 없습니다"
         } else {
             let spec = std::fs::read_to_string(fx.spec("T-0008")).unwrap();
             let form = pm_core::round_form::render_round_form("code-reviewer", &spec, "2026-01-02", None, &[]).unwrap();
             write(&review, &form.text);
-            "끝나지 않았습니다"
-        };
+        }
         fx.commit_board(shape);
-        let run = assert_preflight_blocks(&fx, &CLOSE, &["리뷰 확인 입력 미충족 — T-0008: "]);
-        assert!(run.err.contains(expected), "{shape}: {}", run.err);
+        assert_preflight_blocks(&fx, &CLOSE, &["리뷰 맡기기: C-rc. 구현 2건이 모두 제출됨: `pm session assign code-reviewer C-rc '<글>'`"]);
     }
+}
+
+/// 글을 적고 내지 않은 구현 라운드가 있으면 닫지 않는다. 받아들인 지적의 확인 행을 채웠어도, 통과한 리뷰 뒤에 더 맡긴 것이어도 같다. 빈 양식은 막지 않는다.
+#[test]
+fn an_unsent_development_round_is_not_closed() {
+    // 받아들인 지적을 고친 라운드. 확인 행은 채워져 있다.
+    let fx = Fx::with_finding("unsent-fix");
+    let fix = fx.rounds("T-0007").join("04-developer.md");
+    let sent = std::fs::read_to_string(&fix).unwrap();
+    let unsent: String = sent.lines().filter(|line| !line.starts_with("<!-- pm {")).map(|line| format!("{line}\n")).collect();
+    assert_ne!(sent, unsent);
+    write(&fix, &unsent);
+    fx.commit_board("내지 않은 수정");
+    let reason = |ticket: &str, file: &str| format!("구현 맡기기: {ticket} ({file} 를 내지 않음): `pm session assign developer {ticket} '<글>'`");
+    let blocked = |fx: &Fx, ticket: &str, file: &str| {
+        // 난이도를 정하지 않은 티켓은 그것이 먼저다.
+        assert_preflight_blocks(fx, &CLOSE, &[&format!("난이도 정하기: {ticket}: `pm board tier {ticket} <normal|hard>`")]);
+        let spec = fx.spec(ticket);
+        write(&spec, &std::fs::read_to_string(&spec).unwrap().replace("tags: []\n", "tags: []\ntier: normal\n"));
+        fx.commit_board("난이도");
+        assert_preflight_blocks(fx, &CLOSE, &[&reason(ticket, file)]);
+    };
+    blocked(&fx, "T-0007", "04-developer.md");
+    write(&fix, &sent);
+    fx.commit_board("냄");
+    rerun_completes(&fx);
+
+    let fx = Fx::new("unsent-more");
+    let more = fx.rounds("T-0008").join("04-developer.md");
+    let developed = std::fs::read_to_string(fx.rounds("T-0008").join("02-developer.md")).unwrap();
+    write(&more, &developed.lines().filter(|line| !line.starts_with("<!-- pm {")).map(|line| format!("{line}\n")).collect::<String>());
+    fx.commit_board("더 맡긴 구현");
+    blocked(&fx, "T-0008", "04-developer.md");
+    let form = pm_core::round_form::render_round_form("developer", &std::fs::read_to_string(fx.spec("T-0008")).unwrap(), "2026-01-02", None, &[]).unwrap();
+    write(&more, &form.text);
+    fx.commit_board("빈 양식");
+    rerun_completes(&fx);
 }
 
 /// Python `native_review_must_fix_blocks_completion_until_disposed`: 처분 없는 must-fix 는 종결 선검사가 막고, 처분을 적은 뒤에는 끝까지
@@ -1034,7 +1067,7 @@ fn native_review_must_fix_blocks_completion_until_disposed() {
     let disposed = std::fs::read_to_string(&spec).unwrap();
     write(&spec, &disposed.replace(DISPOSITION, ""));
     fx.commit_board("no disposition");
-    assert_preflight_blocks(&fx, &CLOSE, &["리뷰 확인 입력 미충족 — T-0007: "]);
+    assert_preflight_blocks(&fx, &CLOSE, &["지적 정하기: T-0007: `pm board review disposition-template --ticket T-0007`"]);
     write(&spec, &disposed);
     fx.commit_board("disposition");
     let run = fx.close();
@@ -1255,7 +1288,7 @@ fn resolve_failure_stops_at_the_first_step() {
     let board = fx.count(&fx.board, "HEAD");
     let again = fx.close();
     assert_eq!(again.code, 1, "{}\n{}", again.out, again.err);
-    assert!(again.err.contains("멈춤: 종결할 수 없다.") && again.err.contains("리뷰 확인 입력 미충족 — T-0007: "), "{}", again.err);
+    assert!(again.err.contains("멈춤: 종결할 수 없다.") && again.err.contains("리뷰 맡기기: C-rc. 구현 2건이 모두 제출됨: `pm session assign code-reviewer C-rc '<글>'`"), "{}", again.err);
     assert_eq!(fx.count(&fx.board, "HEAD"), board);
 }
 

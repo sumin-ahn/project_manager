@@ -21,9 +21,12 @@
 
 use crate::adapter_config::{accept_adapter_config, adapter_config_targets, instance_owned_targets, template_dir, AcceptError, AdapterJudgment};
 use crate::bridge_board::refuse_uncollected;
-use crate::bridge_home::{carry_areas, carry_local_docs, dropped_files, keep_own_text, local_docs_to_change, moved_files, remove_dropped_files, replace_edited_files, shipped_paths};
+use crate::bridge_home::{
+    areas_to_fix, carry_areas, carry_doc_owners, carry_local_docs, dropped_files, home_not_committed, keep_own_text, local_docs_to_change, moved_files, remove_dropped_files, removed_files, replace_edited_files, shipped_paths, unowned_docs, unread_principles,
+};
 use crate::bridge_records::{old_drafts, share_board_records, Run};
 use crate::bridge_renumber::renumber_drafts;
+use crate::bridge_resume::{remember_updated, without_updated, Uploads};
 use crate::clock::today_local;
 use crate::conf_store::load;
 use crate::ctx::Ctx;
@@ -53,7 +56,7 @@ use pm_core::adapter_specs::{adapter_config_mode, ADAPTER_CONFIG_MANAGED};
 use pm_core::areas_rules::registered_repos;
 use pm_core::bridge_rules::{
     bridge_conf_updates, current_log_header, dirty_blocked, entry_stub_text, is_entry_stub, is_handover_leftover, is_retired_v1_key, is_v111, legacy_log_archive, legacy_replacement,
-    parse_v1_dirty, rewrite_text, v111_table, with_stop_hook, v1_delegate_off, v1_engine_rev, v1_marked, v1_stop_guide, DirtySource, ENTRY_STUB_SCRIPTS, PER_HARNESS_WINDOW_DISPLAY,
+    hand_fixes, parse_v1_dirty, rewrite_text, v111_table, with_stop_hook, v1_delegate_off, v1_engine_rev, v1_marked, v1_stop_guide, DirtySource, ENTRY_STUB_SCRIPTS, PER_HARNESS_WINDOW_DISPLAY,
     V111_TABLE_VERSION, V1_ENGINE_INIT_REL, V1_TOOLS_REL,
 };
 use pm_core::engine_pin::{EngineIdentity, EnginePin};
@@ -213,7 +216,7 @@ pub fn run_bridge(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>
     match with_update_lock(ctx, &interrupted, || bridge_locked(ctx, running, listed, install, interrupt))? {
         Some(Bridged::Ended(exit)) => Ok(exit),
         // 다른 PC 가 먼저 넘긴 것을 받았다. 이 PC 의 것만 남았다.
-        Some(Bridged::ByAnotherPc) => finish(ctx, running, false, interrupt),
+        Some(Bridged::ByAnotherPc) => finish(ctx, running, false, install, interrupt),
         None => Ok(Exit::Interrupted),
     }
 }
@@ -257,9 +260,12 @@ fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>,
             return Ok(Bridged::Ended(Exit::Success));
         }
     };
-    match pending {
+    let uploads = match pending {
         None => {
             refuse_not_v111(root)?;
+            if let Some(listed) = listed {
+                remember_updated(ctx, listed)?;
+            }
             ctx.out.line(&format!("다리: v1.11 홈을 {} 로 올린다: {}", running.short(), display(root)));
             receive_first(ctx).map_err(|error| with_guides(error, &rerun_line()))?;
             if let BridgeState::HomeDone(_) = bridge_state(root)? {
@@ -267,10 +273,13 @@ fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>,
                 return Ok(Bridged::ByAnotherPc);
             }
             refuse_before_pin(ctx, listed).map_err(|error| with_guides(error, &rerun_line()))?;
+            let uploads = Uploads::open(ctx, false)?;
+            uploads.tell_unsent(ctx)?;
             share_board_records(ctx, true).map_err(|error| with_guides(error, &rerun_line()))?.iter().for_each(|line| ctx.out.line(line));
             let pinned = DestRoot::pin(root).map_err(engine)?;
             let pin = EnginePin { version: running.version.clone(), commit: running.commit.clone(), release: DEFAULT_RELEASE_BASE.to_string() };
             write_pin(&pinned, &pin)?;
+            uploads
         }
         Some(pin) => {
             ctx.out.line(&format!("다리: 멈춘 자리에서 이어 간다: {}", display(root)));
@@ -280,8 +289,11 @@ fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>,
                 let pinned = DestRoot::pin(root).map_err(engine)?;
                 write_pin(&pinned, &EnginePin { version: running.version.clone(), commit: running.commit.clone(), ..pin })?;
             }
+            let uploads = Uploads::open(ctx, true)?;
+            uploads.tell_unsent(ctx)?;
+            uploads
         }
-    }
+    };
     if interrupted() {
         return Ok(Bridged::Ended(Exit::Interrupted));
     }
@@ -300,7 +312,7 @@ fn bridge_locked(ctx: &Ctx, running: &EngineIdentity, listed: Option<&[String]>,
     let moved = moved_files(ctx)?;
     match push_engine_files(ctx, &moved, &format!("pm update {}: 1.x 에서 옮김", running.version))? {
         Ok(note) => {
-            print_guides(ctx, running, install, report.todos, &note)?;
+            print_guides(ctx, running, install, report.todos, &note, &uploads)?;
             Ok(Bridged::Ended(Exit::Success))
         }
         Err(why) => {
@@ -318,13 +330,57 @@ fn with_guides(error: PmError, guides: &str) -> PmError {
     }
 }
 
-/// 끝 안내 — 첫 줄은 이 PC 의 설치본 자리다(PC 설치가 바꿨든 그대로든, PM-8).
-fn print_guides(ctx: &Ctx, running: &EngineIdentity, install: &Path, todos: usize, note: &str) -> Result<(), PmError> {
+/// 이 홈이나 이 PC 를 아직 옮기는 중인가. 이 PC 의 것이 남았거나, 옮긴 홈의 파일을 커밋하지 못했다.
+pub(crate) fn still_moving(ctx: &Ctx) -> Result<bool, PmError> {
+    Ok(pc_left_behind(&ctx.home)? || home_not_committed(ctx)?)
+}
+
+/// 손으로 고칠 줄. 지금 파일에서 찾으므로 어느 길로 끝나도 같고, 그 사이 고친 줄은 나오지 않는다.
+fn hand_fix_lines(ctx: &Ctx) -> Result<(), PmError> {
+    areas_to_fix(ctx)?.iter().for_each(|line| ctx.out.line(line));
+    let root = DestRoot::pin(&ctx.home.root).map_err(engine)?;
+    let harnesses = read_install_receipt(root.path(), ctx.out).map_err(engine)?.unwrap_or_default();
+    let removed = removed_files(&ctx.home.root, &harnesses)?;
+    let mut notices = Vec::new();
+    for target in instance_owned_targets(&harnesses) {
+        let bytes = match read_dest_bytes(&root, target.relpath) {
+            Ok(bytes) => bytes,
+            Err(error) if error.is_absent() => continue,
+            Err(error) => return Err(engine(error)),
+        };
+        let key = template_key(&template_dir(target.harness), target.relpath);
+        let shipped = file(&key).is_some_and(|file| content_sha256(file.bytes) == content_sha256(&bytes));
+        if shipped || adapter_config_mode(target.relpath) == Some(ADAPTER_CONFIG_MANAGED) {
+            continue;
+        }
+        let Ok(text) = String::from_utf8(bytes) else {
+            notices.push(format!("{} (UTF-8 이 아니라 바꾸지 않았다)", target.relpath));
+            continue;
+        };
+        notices.extend(hand_fixes(&text, &removed).iter().map(|fix| {
+            let lines = fix.lines.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+            let why = if removed.contains(&fix.word) { " 이전이 지운 파일이다." } else { "" };
+            let instead = fix.instead.as_ref().map_or("이제 쓰지 않는다. 줄을 뺀다".to_string(), |new| format!("대신 `{}`", new.replace(", ", "`, `")));
+            format!("{}:{lines} {}.{why} {instead}", target.relpath, fix.word)
+        }));
+    }
+    if !notices.is_empty() {
+        ctx.out.line(&format!("⚠️ 옮기지 못한 자리 {}곳(손으로 고친다. <…> 는 채울 값이다):", notices.len()));
+        notices.iter().for_each(|notice| ctx.out.line(&format!("    {notice}")));
+    }
+    unread_principles(ctx)?.iter().for_each(|line| ctx.out.line(line));
+    unowned_docs(ctx)?.iter().for_each(|line| ctx.out.line(line));
+    Ok(())
+}
+
+/// 손으로 고칠 줄과 끝 안내. 안내의 첫 줄은 이 PC 의 설치본 자리다(PC 설치가 바꿨든 그대로든, PM-8).
+pub(crate) fn print_guides(ctx: &Ctx, running: &EngineIdentity, install: &Path, todos: usize, note: &str, uploads: &Uploads) -> Result<(), PmError> {
+    hand_fix_lines(ctx)?;
     let backups = format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?);
     ctx.out.line(&format!("✓ 다리 끝: {}", running.short()));
     ctx.out.line(&format!("  - 이 PC 의 pm: {}", display(install)));
     ctx.out.line("  - 하네스 세션을 모두 새로 연 터미널에서 다시 시작한다(지운 옛 훅 파일을 부르는 세션은 막힌다)");
-    ctx.out.line(&format!("  - 바뀐 파일을 커밋했다{note}"));
+    uploads.done_lines(ctx, note)?.iter().for_each(|line| ctx.out.line(line));
     if exists(&home_path(&ctx.home.root, &backups))? {
         ctx.out.line(&format!("  - 지우거나 바꾼 글의 백업: {backups}/ (이 PC 에만 있다)"));
     }
@@ -455,6 +511,7 @@ fn refuse_dirty(ctx: &Ctx, shape: &HomeShape, listed: Option<&[String]>) -> Resu
             dirty_blocked(DirtySource::Status { dirty: &dirty, tracked: &tracked }, &targets)
         }
     };
+    let blocked = without_updated(ctx, blocked)?;
     if blocked.is_empty() {
         return Ok(());
     }
@@ -518,6 +575,7 @@ fn home_stage(ctx: &Ctx, running: &EngineIdentity, interrupt: &InterruptGuard) -
     let run = Run::open(ctx, &backup_root)?;
     carry_areas(&run)?;
     carry_local_docs(&run)?;
+    carry_doc_owners(&run)?;
     if !remove_dropped_files(&run, &shape.harnesses, interrupt)? || !replace_edited_files(&run, &shape.harnesses, interrupt)? {
         return Ok(Exit::Interrupted);
     }
@@ -571,11 +629,11 @@ fn baseline_hashes(root: &Path) -> Result<BTreeMap<String, String>, PmError> {
     Ok(hashes)
 }
 
-/// H2 — 인스턴스 소유 파일(U2 C, 표 규격-2). 돌려주는 것은 기록 항목이다. 알림 묶음은 여기서 낸다.
+/// H2 — 인스턴스 소유 파일(U2 C, 표 규격-2). 돌려주는 것은 기록 항목이다.
 fn instance_files(ctx: &Ctx, root: &DestRoot, shape: &HomeShape, running: &EngineIdentity) -> Result<Vec<(String, ShippedEntry)>, PmError> {
     let baseline = baseline_hashes(root.path())?;
     let backup_root = format!("{BACKUP_DIR_NAME}/{}", today_local(ctx.clock)?);
-    let (mut entries, mut notices) = (Vec::new(), Vec::new());
+    let mut entries = Vec::new();
     for owned in owned_files(shape)? {
         let bytes = match read_dest_bytes(root, owned.rel) {
             Ok(bytes) => bytes,
@@ -594,20 +652,16 @@ fn instance_files(ctx: &Ctx, root: &DestRoot, shape: &HomeShape, running: &Engin
                 accept(ctx, root, &owned, bytes, current)?
             }
             EntryKind::AdapterConfig => {
-                let after = rewrite_owned(ctx, root, &owned, &bytes, &backup_root, &mut notices)?;
+                let after = rewrite_owned(ctx, root, &owned, &bytes, &backup_root)?;
                 config_entry(&after, owned.key, &owned.v111_sha256, V111_TABLE_VERSION)
             }
             EntryKind::EntryDocument => {
-                rewrite_owned(ctx, root, &owned, &bytes, &backup_root, &mut notices)?;
+                rewrite_owned(ctx, root, &owned, &bytes, &backup_root)?;
                 ShippedEntry::EntryDocument { template: owned.key.to_string(), template_sha256: owned.v111_sha256.clone(), version: V111_TABLE_VERSION.to_string() }
             }
             EntryKind::EngineOwned => continue,
         };
         entries.push((owned.rel.to_string(), entry));
-    }
-    if !notices.is_empty() {
-        ctx.out.line(&format!("⚠️ 대응표로 옮기지 못한 줄 {}개(손으로 고친다):", notices.len()));
-        notices.iter().for_each(|notice| ctx.out.line(&format!("    {notice}")));
     }
     Ok(entries)
 }
@@ -634,33 +688,28 @@ fn accept(ctx: &Ctx, root: &DestRoot, owned: &OwnedFile, bytes: Vec<u8>, current
     Ok(accepted.entry)
 }
 
-/// 명령 줄 바꾸기 — 바뀐 줄이 있으면 백업 뒤 원자 교체. UTF-8 이 아니면 바꾸지 않고 파일 단위로 알린다. 바꾼 뒤 내용 해시를 돌려준다.
-fn rewrite_owned(ctx: &Ctx, root: &DestRoot, owned: &OwnedFile, bytes: &[u8], backup_root: &str, notices: &mut Vec<String>) -> Result<String, PmError> {
+/// 명령 줄 바꾸기 — 바뀐 줄이 있으면 백업 뒤 원자 교체. UTF-8 이 아니면 바꾸지 않는다. 옮기지 못한 줄은 `hand_fix_lines` 가
+/// 끝에 보인다. 바꾼 뒤 내용 해시를 돌려준다.
+fn rewrite_owned(ctx: &Ctx, root: &DestRoot, owned: &OwnedFile, bytes: &[u8], backup_root: &str) -> Result<String, PmError> {
     let Ok(text) = std::str::from_utf8(bytes) else {
-        notices.push(format!("{} (UTF-8 이 아니라 바꾸지 않았다)", owned.rel));
         return Ok(content_sha256(bytes));
     };
-    let rewritten = rewrite_text(text);
-    notices.extend(rewritten.notices.iter().map(|line| format!("{}:{line}", owned.rel)));
-    notices.extend(rewritten.skills.iter().map(|(name, new, lines)| {
-        let lines = lines.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
-        format!("{}:{lines} 없어진 스킬 {name}. 대신 `{}`", owned.rel, new.replace(", ", "`, `"))
-    }));
+    let (rewritten, changed) = rewrite_text(text);
     let waiting = if owned.rel == SETTINGS_REL {
-        with_stop_hook(&rewritten.text, &shipped_settings().map_err(|why| engine(EngineError::new("실행 오류", why)))?)
+        with_stop_hook(&rewritten, &shipped_settings().map_err(|why| engine(EngineError::new("실행 오류", why)))?)
             .map_err(|why| engine(EngineError::new("실행 오류", format!("{SETTINGS_REL}: {why}"))))?
     } else {
         None
     };
-    if rewritten.changed == 0 && waiting.is_none() {
+    if changed == 0 && waiting.is_none() {
         return Ok(content_sha256(bytes));
     }
     let added = if waiting.is_some() { ", 메시지를 기다리는 Stop 훅을 더함" } else { "" };
-    let new = waiting.unwrap_or(rewritten.text);
+    let new = waiting.unwrap_or(rewritten);
     let backups = backup_before_inplace_edit(root, &[owned.rel.to_string()], Some(backup_root), &BTreeSet::new()).map_err(engine)?;
     write_dest_atomic(root, owned.rel, new.as_bytes()).map_err(engine)?;
     let backup = backups.first().map(|(_, target)| target.as_str()).unwrap_or_default();
-    ctx.out.line(&format!("  [줄 바꿈] {} {}줄{added} (백업: {backup})", owned.rel, rewritten.changed));
+    ctx.out.line(&format!("  [줄 바꿈] {} {}줄{added} (백업: {backup})", owned.rel, changed));
     Ok(content_sha256(new.as_bytes()))
 }
 
@@ -895,7 +944,7 @@ fn remove_hooks_readme(ctx: &Ctx, root: &Path) -> Result<(), PmError> {
 }
 
 /// 트리의 파일(링크 포함, 따라가지 않음)과 폴더(깊은 것 먼저).
-fn tree_entries(dir: &Path, files: &mut Vec<PathBuf>, dirs: &mut Vec<PathBuf>) -> Result<(), PmError> {
+pub(crate) fn tree_entries(dir: &Path, files: &mut Vec<PathBuf>, dirs: &mut Vec<PathBuf>) -> Result<(), PmError> {
     for entry in std::fs::read_dir(dir).map_err(|error| engine(FsError::io(error, dir)))? {
         let path = entry.map_err(|error| engine(FsError::io(error, dir)))?.path();
         let metadata = std::fs::symlink_metadata(&path).map_err(|error| engine(FsError::io(error, &path)))?;

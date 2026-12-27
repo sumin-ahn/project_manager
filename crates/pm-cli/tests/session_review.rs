@@ -209,7 +209,7 @@ fn a_review_ends_with_the_comparison() {
     let text = lab.shell(&reviewer, "pm session submit").exits(1);
     assert!(text.contains("02-code-reviewer.md 의 대조가 끝나지 않았다. 볼 구현 라운드: T-0001/01-developer.md"), "{text}");
     let halfway = lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", "main"]).exits(1);
-    assert!(halfway.contains("T-0001: 리뷰 라운드 02-code-reviewer.md 이 판정만 내고 배운 점의 대조를 내지 않았다"), "{halfway}");
+    assert!(halfway.contains(&format!("- code-reviewer 의 일이 끝나지 않았다: {CLUSTER}. ")), "{halfway}");
 
     // 기록 줄을 지우고 판정을 바꿔도 앞 판정은 board 에 남아 있어 대조로 받는다.
     let answered: String = judged.replace("<맞음|틀림>, <까닭>", "맞음").lines().filter(|line| !line.starts_with("<!-- pm ")).map(|line| format!("{line}\n")).collect();
@@ -400,7 +400,7 @@ pub fn decide(lab: &SessionLab, id: &str, form: &str) {
     decide_as(lab, id, form, "accepted");
 }
 
-fn decide_as(lab: &SessionLab, id: &str, form: &str, decision: &str) {
+pub fn decide_as(lab: &SessionLab, id: &str, form: &str, decision: &str) {
     let block = &form[form.find("```").unwrap()..=form.rfind("```").unwrap() + 2];
     let accepted: String = block.lines().map(|line| if line.contains("\"decision\"") { format!("{}\n", replaced(line, decision)) } else { format!("{line}\n") }).collect();
     let path = lab.board().join(format!("tickets/claimed/{id}-x.md"));

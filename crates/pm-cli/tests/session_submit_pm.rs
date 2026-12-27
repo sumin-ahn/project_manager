@@ -140,7 +140,7 @@ fn a_ticket_keeps_the_commits_and_a_review_still_blocks() {
     lab.write_review(&reviewer, "T-0001/01-code-reviewer.md", &["F-001"], &[]);
     lab.shell(&reviewer, "pm session submit").ok();
     let blocked = lab.shell(PM_SESSION, &format!("pm finish --cluster {CLUSTER} --task main --why '까닭'")).exits(1);
-    assert!(blocked.contains("T-0001") && blocked.contains("리뷰 확인 입력 미충족"), "{blocked}");
+    assert!(blocked.contains("- 지적 정하기: T-0001: `"), "{blocked}");
     let refused = submit(&lab, "T-0002 '글'").exits(1);
     assert!(refused.contains("낼 것이 없다"), "{refused}");
 }

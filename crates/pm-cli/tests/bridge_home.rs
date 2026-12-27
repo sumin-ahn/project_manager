@@ -5,7 +5,8 @@ use crate::bridge::{assert_same_tree, backup, pulled_pc2, status, v111_home};
 use crate::common::update_home::{write, UpdateHome, CONF, ROLE};
 use crate::common::{bare_remote, git, Run};
 use pm_core::adapter_judgment::content_sha256;
-use pm_core::bridge_rules::v111_table;
+use pm_core::bridge_rules::{command_map, v111_table};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 const WIKI: &str = ".project_manager/wiki";
@@ -235,7 +236,7 @@ fn an_unreadable_settings_file_stops_before_any_write() {
 fn protected_paths_move_to_ask() {
     let home = v111_home("home-ask");
     let role = format!("{WIKI}/pm_role.local.md");
-    let text = "# PM Role\n\n## 보호 영역 (PM 수정 금지)\n\n- `src/core/**`\n- `deploy/` 는 운영 담당만\n- 운영 DB 스키마\n\n## 사용자 승인\n\n- 배포\n";
+    let text = "# PM Role\n\n## 보호 영역 (PM 수정 금지)\n\n- `src/core/**`\n- `deploy/` 는 `pm_update` 로만\n- 운영 DB 스키마\n- `pm_update`\n\n## 사용자 승인\n\n- 배포\n";
     put(&home, &role, text);
     let table = home.read(AREAS);
     let first = table.lines().find(|line| line.starts_with("| code ")).unwrap().to_string();
@@ -243,8 +244,8 @@ fn protected_paths_move_to_ask() {
     home.commit();
     let run = ran(&home, &["update"]);
     assert!(run.out.contains("  [옮김] 보호 영역 2개를 code, pmhome, web 의 ask 칸에 적었다: file:src/core, file:deploy. "), "{}", run.out);
-    assert!(run.out.contains("⚠️ 옮기지 못한 보호 영역: \"운영 DB 스키마\". `pm config verify <저장소> --ask 'file:<경로>'` 로 적는다\n"), "{}", run.out);
-    assert!(run.out.contains("    - `deploy/` 는 운영 담당만\n"), "{}", run.out);
+    assert!(run.out.contains("⚠️ 옮기지 못한 보호 영역: \"운영 DB 스키마\", \"`pm_update`\". `pm config verify <저장소> --ask 'file:<경로>'` 로 적는다\n"), "{}", run.out);
+    assert!(run.out.contains("    - `deploy/` 는 `pm_update` 로만\n"), "{}", run.out);
     for repo in ["code", "pmhome", "web"] {
         let shown = ran(&home, &["config", "verify", repo]);
         assert!(shown.out.contains("확인할 명령: file:src/core; file:deploy\n"), "{}", shown.out);
@@ -258,7 +259,7 @@ fn protected_paths_move_to_ask() {
     put(&odd, AREAS, &table.replace("| repo |", "| name |"));
     odd.commit();
     let run = ran(&odd, &["update"]);
-    assert!(run.out.contains("⚠️ 옮기지 못한 보호 영역: \"운영 DB 스키마\", \"src/core\", \"deploy\". "), "{}", run.out);
+    assert!(run.out.contains("⚠️ 옮기지 못한 보호 영역: \"운영 DB 스키마\", \"`pm_update`\", \"src/core\", \"deploy\". "), "{}", run.out);
 }
 
 /// 프로젝트가 적은 문서 둘의 없어진 이름을 바꾼다. 고치던 변경이 있으면 쓰기 전에 멈춘다. 바꿀 것이 없는 문서는 고치던 중이어도 막지 않는다.
@@ -292,6 +293,136 @@ fn local_documents_are_carried() {
     assert_eq!(status(&plain), format!(" M {playbook}\n"), "고치던 글은 커밋에 들지 않는다");
 }
 
+/// `repo: upstream` 인 문서는 검증한 커밋이 든 등록 저장소가 하나일 때만 그 이름을 얻는다. 없거나 둘이면 한 글자도 바꾸지 않고 알린다.
+#[test]
+fn documents_of_the_old_upstream_name_a_registered_repo() {
+    let (plain, pinned, nested) = (format!("{WIKI}/status.md"), format!("{WIKI}/domain/a.md"), format!("{WIKI}/domain/sub/b.md"));
+    let document = |tail: &str| format!("---\r\ntitle: 글\r\nrepo: upstream  # 받던 곳\r\n{tail}---\r\n본문의 repo: upstream\r\n");
+    // 짧은 번호가 0 으로 시작하고 모두 숫자인 커밋. 글을 정해 두어 번호가 언제나 같다.
+    let (tree, commit) = ("ab69b4abf3bb84d4e268bd42d84e4a9a5e242bd3", "063521660bc9007c9c0174cee8b95b31283386b5");
+    let object = format!("tree {tree}\nauthor t <t@t> 1700000000 +0000\ncommitter t <t@t> 1700000000 +0000\n\n검증한 커밋 32648\n");
+    // 커밋이 든 저장소의 수마다 홈을 만든다. 등록하지 않은 저장소는 세지 않는다.
+    let made = |tag: &str, holders: &[&str]| {
+        let home = v111_home(tag);
+        let seed = home.tmp.0.join("seed");
+        write(&seed.join("x"), b"x\n");
+        write(&home.tmp.0.join("commit"), object.as_bytes());
+        for args in [&["init", "-q"][..], &["add", "."]] {
+            git(&home.tmp, &seed, args);
+        }
+        assert_eq!(git(&home.tmp, &seed, &["write-tree"]).trim(), tree);
+        assert_eq!(git(&home.tmp, &seed, &["hash-object", "-t", "commit", "-w", "--no-filters", "../commit"]).trim(), commit);
+        let table = home.read(AREAS);
+        let first = table.lines().find(|line| line.starts_with("| code ")).unwrap();
+        put(&home, AREAS, &table.replace(first, &format!("{first}\n{}\n{}", first.replacen("| code ", "| web ", 1), first.replacen("| code ", "| gone ", 1))));
+        for name in ["web", "loose"] {
+            bare_remote(&home.tmp, &home.path(&format!(".repos/{name}.git")));
+        }
+        for name in holders {
+            git(&home.tmp, &seed, &["push", "-q", &home.path(&format!(".repos/{name}.git")).display().to_string(), &format!("{commit}:refs/heads/main")]);
+        }
+        put(&home, &plain, &document(""));
+        put(&home, &pinned, &document(&format!("verified_at: {}\r\n", &commit[..9])));
+        put(&home, &nested, &document("verified_at: 0123456789abcdef0123456789abcdef01234567\r\n"));
+        put(&home, &format!("{WIKI}/domain/other.md"), "---\ntitle: 다른 글\nrepo: self\n---\n");
+        home.commit();
+        home
+    };
+    let docs = [&plain, &pinned, &nested];
+
+    let home = made("home-owner", &["web", "loose"]);
+    // 고치던 문서가 있으면 쓰기 전에 멈춘다.
+    let old = home.read(&nested);
+    put(&home, &nested, &format!("{old}고치던 줄\r\n"));
+    let before = home.snapshot();
+    let run = home.pm(&["update"]);
+    assert!(run.code == 1 && run.err.contains(&format!("(1개). 커밋하거나 치운 뒤 다시 돌린다:\n  - {nested}\n")), "{}", run.err);
+    assert_same_tree(&home.snapshot(), &before, "거절");
+    put(&home, &nested, &old);
+    // 문서를 바꾸다 멈춰도 다시 부르면 남은 것을 같은 저장소로 바꾼다.
+    let blocked = backup(&home, &format!("{WIKI}/domain/sub"));
+    write(&blocked, b"");
+    let run = home.pm(&["update"]);
+    assert!(run.code == 1 && home.read(&nested) == old, "{}\n{}", run.out, run.err);
+    std::fs::remove_file(&blocked).unwrap();
+    put(&home, &plain, &format!("{}멈춘 사이에 적은 줄\r\n", home.read(&plain)));
+    let run = ran(&home, &["update"]);
+    assert!(run.out.contains("  [줄 바꿈] 문서 3개의 `repo: upstream` 을 `repo: web` 으로 바꿨다 (백업: .pm_import_backups/"), "{}", run.out);
+    assert!(run.out.contains("/.project_manager/wiki/)\n") && !run.out.contains("정하지 못했다"), "{}", run.out);
+    for rel in docs {
+        let kept = std::fs::read_to_string(backup(&home, rel)).unwrap();
+        assert!(kept.contains("\r\nrepo: upstream  # 받던 곳\r\n"));
+        assert_eq!(home.read(rel), kept.replacen("repo: upstream ", "repo: web ", 1).replacen("web  #", "web #", 1), "{rel}");
+    }
+    assert_eq!(status(&home), format!(" M {plain}\n"), "바꾼 문서도 커밋돼 있고, 사람이 고친 글은 커밋에 들지 않는다");
+
+    for (tag, holders, why) in [("home-owner-none", &["loose"][..], "검증한 커밋이 든 등록 저장소가 없다"), ("home-owner-two", &["code", "web"], "둘 이상이다: code, web")] {
+        let home = made(tag, holders);
+        // 바꾸지 않을 문서는 고치던 중이어도 막지 않는다.
+        put(&home, &nested, &format!("{}고치던 줄\r\n", home.read(&nested)));
+        let texts = docs.map(|rel| home.read(rel));
+        let run = ran(&home, &["update"]);
+        let line = run.out.lines().find(|line| line.starts_with("⚠️ 문서 ")).unwrap_or_else(|| panic!("{}", run.out));
+        assert!(line.starts_with(&format!("⚠️ 문서 3개의 `repo: upstream` 이 어느 저장소인지 정하지 못했다({why}). ")), "{line}");
+        assert!(["status.md", "domain/a.md", "domain/sub/b.md"].iter().all(|name| line.contains(name)) && !line.contains("other.md"), "{line}");
+        assert_eq!(docs.map(|rel| home.read(rel)), texts);
+        assert_eq!(status(&home), format!(" M {nested}\n"));
+    }
+}
+
+/// 이전이 지운 파일을 가리키는 줄은 그 경로와 함께 보인다. 남아 있는 파일을 가리키는 줄은 아니다.
+#[test]
+fn a_line_naming_a_removed_file_shows_its_name() {
+    let home = v111_home("home-removed-names");
+    let config = home.read(".opencode/opencode.jsonc").replace("    \".opencode/pm-instructions.md\"\n", "    \".opencode/pm-instructions.md\",\n    \".claude/agents/developer.md\",\n    \".project_manager/wiki/pm_role.md\"\n");
+    put(&home, ".opencode/opencode.jsonc", &config);
+    home.commit();
+    let at = |name: &str| config.lines().position(|line| line.contains(&format!("\"{name}\""))).unwrap() + 1;
+    let run = ran(&home, &["update"]);
+    for name in [".opencode/pm-instructions.md", ".claude/agents/developer.md"] {
+        let line = format!("    .opencode/opencode.jsonc:{} {name}. 이전이 지운 파일이다. 이제 쓰지 않는다. 줄을 뺀다\n", at(name));
+        assert!(run.out.contains(&line), "{line}{}", run.out);
+    }
+    assert!(!run.out.contains(&format!("opencode.jsonc:{}", at(".project_manager/wiki/pm_role.md"))), "{}", run.out);
+}
+
+/// 대신 쓰라고 보이는 명령은 실제 `pm` 이 받는다. `<…>` 를 채우면 인자 오류가 없고, 도구 이름을 바꾸는 명령과 옵션을 뺀 명령은 도움말을 낸다.
+#[test]
+fn every_command_shown_instead_is_accepted() {
+    let home = UpdateHome::new("home-instead", CONF);
+    ran(&home, &["update", "--finish"]);
+    let map = command_map();
+    let shown: BTreeSet<&str> = map.marks.iter().chain(&map.gone_tools).filter_map(|(_, instead)| instead.as_deref()).chain(map.skills.iter().map(|(_, new)| new.as_str())).flat_map(|cell| cell.split(", ")).collect();
+    let samples = [("<task>", "main"), ("<티켓>", "T-0001"), ("<세션>", "developer"), ("<묶음>", "group"), ("<판>", "v9.9.9"), ("<제목>", "x"), ("<한 줄>", "x"), ("<이름>", "x"), ("<글>", "x"), ("<주제>", "topic"), ("<까닭>", "x")];
+    let mut called = 0;
+    for command in shown {
+        if command == ".project_manager/wiki/pm_role.md" {
+            assert!(exists(&home, command));
+            continue;
+        }
+        let filled = samples.iter().fold(command.to_string(), |text, (name, value)| text.replace(name, value));
+        let mut args: Vec<&str> = filled.split(' ').map(|word| word.trim_matches('\'')).collect();
+        assert!(args.remove(0) == "pm" && !filled.contains('<'), "{command}");
+        // 창을 띄우고 받는 명령, 자기를 바꾸는 명령, 실행 파일의 이름만 말하는 것은 받는지만 본다.
+        if matches!(args[..], ["desktop"] | ["update"] | []) {
+            args.push("--help");
+        }
+        let run = home.pm(&args);
+        assert!(run.code != 2 && !run.err.contains("Usage:") && !run.err.contains("를 지정하라") && !run.err.contains("`--task <task>` 가 필요하다"), "{command}: {} {}", run.code, run.err);
+        called += 1;
+    }
+    assert!(called > 15, "{called}");
+    let tools = map.tools.iter().map(|(_, new)| new.clone());
+    let without_option = map.gone_args.iter().map(|(tool, sub, _)| {
+        let new = &map.tools.iter().find(|(old, _)| old == tool).unwrap().1;
+        sub.as_ref().map_or(new.clone(), |sub| format!("{new} {sub}"))
+    });
+    for command in tools.chain(without_option).collect::<BTreeSet<String>>() {
+        let args: Vec<&str> = command.split(' ').chain(["--help"]).collect();
+        assert_eq!(home.pm(&args).code, 0, "{command}");
+    }
+}
+
 /// 지울 자리가 링크면 두고 알린다. 가리키는 폴더의 파일은 그대로다. 글을 쓸 자리가 링크면 지금처럼 아무것도 쓰지 않고 멈춘다.
 #[cfg(unix)]
 #[test]
@@ -305,8 +436,10 @@ fn links_at_old_places_are_left_alone() {
         if path.is_dir() { std::fs::remove_dir_all(&path).unwrap() } else { std::fs::remove_file(&path).unwrap() }
         std::os::unix::fs::symlink(away.join(target), path).unwrap();
     }
+    put(&home, "CLAUDE.md", "우리 훅은 .claude/ctx_stop_hook.sh 다\n");
     home.commit();
     let run = ran(&home, &["update"]);
+    assert!(run.out.contains("    CLAUDE.md:1 ctx_stop_hook.sh. 이제 쓰지 않는다.") && !run.out.contains("이전이 지운 파일이다. 이제"), "{}", run.out);
     for rel in [".claude/skills/pm-update", ".claude/ctx_stop_hook.sh"] {
         assert!(home.path(rel).is_symlink());
         assert_eq!(run.out.matches(&format!("  [둠] {rel} 는 링크라 그대로 두었다. 이제 쓰이지 않는다\n")).count(), 1, "{}", run.out);
@@ -376,6 +509,48 @@ fn remote_head(home: &UpdateHome, remote: &Path) -> String {
     git(&home.tmp, remote, &["rev-parse", "main"])
 }
 
+/// 밀린 커밋이 있으면 올리기 앞에 수와 올릴 곳을, 끝에 올린 수를 보인다. 없으면 알리지 않는다. 원격의 주소는 나오지 않는다.
+#[test]
+fn unsent_commits_are_named_before_the_push() {
+    let home = v111_home("home-count");
+    let remote = with_remote(&home);
+    for name in ["하나.txt", "둘.txt"] {
+        put(&home, name, "글\n");
+        home.commit();
+    }
+    let run = ran(&home, &["update"]);
+    let at = |text: &str| run.out.find(text).unwrap_or_else(|| panic!("{text}\n{}", run.out));
+    assert!(at("[알림] 올리지 않은 커밋도 함께 올린다: PM 홈 2개(origin/main)\n") < at("  [기록] ") && !run.out.contains("origin.git"), "{}", run.out);
+    at("  - 바뀐 파일을 커밋하고 올렸다: PM 홈의 커밋 3개(origin/main)\n");
+    assert_eq!(head(&home), remote_head(&home, &remote));
+
+    let home = v111_home("home-count-none");
+    with_remote(&home);
+    let run = ran(&home, &["update"]);
+    assert!(!run.out.contains("올리지 않은 커밋도") && run.out.contains("  - 바뀐 파일을 커밋하고 올렸다: PM 홈의 커밋 1개(origin/main)\n"), "{}", run.out);
+
+    // board 만 원격이 있다.
+    let (home, _) = split_home("home-count-board");
+    commit_in(&home, &home.path(BOARD), "tickets/open/T-0003-c.md", &v1_ticket("T-0003", "이 PC"));
+    let run = ran(&home, &["update"]);
+    assert!(run.out.contains("[알림] 올리지 않은 커밋도 함께 올린다: board 1개(origin/main)\n"), "{}", run.out);
+    assert!(run.out.contains("  - 바뀐 파일을 커밋했다 (") && run.out.contains("  - 올렸다: board 의 커밋 "), "{}", run.out);
+}
+
+/// 알림은 올리기 앞에 화면에 나온다. 원격의 훅이 그때까지 나온 글을 적어 둔다.
+#[cfg(unix)]
+#[test]
+fn the_notice_is_shown_before_the_first_push() {
+    let (home, _) = split_home("home-count-early");
+    commit_in(&home, &home.path(BOARD), "tickets/open/T-0003-c.md", &v1_ticket("T-0003", "이 PC"));
+    let (out, seen) = (home.tmp.0.join("out.txt"), home.tmp.0.join("seen.txt"));
+    crate::common::fake_exec::write_executable(&home.tmp.0.join("board.git/hooks/pre-receive"), &format!("#!/bin/sh\n[ -f '{seen}' ] || cat '{out}' > '{seen}'\n", out = out.display(), seen = seen.display()));
+    let code = home.command(&["update"]).stdout(std::fs::File::create(&out).unwrap()).stderr(std::process::Stdio::null()).status().unwrap();
+    assert!(code.success());
+    let seen = std::fs::read_to_string(&seen).unwrap();
+    assert!(seen.contains("[알림] 올리지 않은 커밋도 함께 올린다: board 1개(origin/main)"), "{seen}");
+}
+
 /// 올리지 못하면 파일을 두고 1 이다. 다음 `pm update` 가 앞에서 옮긴 것을 모두 올린다.
 #[cfg(unix)]
 #[test]
@@ -401,6 +576,10 @@ fn the_next_update_sends_what_was_not_sent() {
     put(&home, mine, "사람이 새로 둔 글\n");
     let run = ran(&home, &["update", "--finish"]);
     assert_eq!(status(&home), format!(" M {mine}\n"), "{}", run.out);
+    // 이어서 끝낸 것도 이전의 끝이다. 그다음의 갱신에는 나오지 않는다.
+    assert!(run.out.contains("✓ 다리 끝: ") && run.out.contains("올렸다: PM 홈의 커밋 1개(origin/main)"), "{}", run.out);
+    let next = ran(&home, &["update", "--finish"]);
+    assert!(!next.out.contains("다리") && !next.out.contains("손으로 고친다"), "{}", next.out);
     assert_eq!(head(&home), remote_head(&home, &remote));
 }
 

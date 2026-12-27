@@ -10,7 +10,7 @@ use clap::{ArgAction, ArgGroup, ArgMatches, Command};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_infra::ctx::Ctx;
 use pm_infra::doc_affected::{directory_touch_location, files_for_directory_touch_in, pages_for_touches, touch_checkout, uncovered_path_groups};
-use pm_infra::doc_lint::{lint_modules, lint_pages, ModuleLint, OVERSIZED_LINES};
+use pm_infra::doc_lint::{lint_modules, lint_pages, page_label, unresolved_owner_detail, ModuleLint, KIND_DOMAIN_UNVERIFIABLE, OVERSIZED_LINES};
 use pm_infra::doc_page_store::{load_error, load_pages, Page};
 use pm_infra::doc_staleness::page_stale;
 use pm_infra::finish_store::touches_of;
@@ -319,12 +319,21 @@ fn cmd_lint(doc: &DocCtx) -> Result<Exit, PmError> {
     let owner_repo = |page: &Page| -> Result<Option<PathBuf>, EngineError> { Ok(freshness_owner_repo(doc, &page.repo)?.ok()) };
     let findings = lint_pages(doc, &pages, &owner_repo, OVERSIZED_LINES)?;
     let modules = lint_modules(doc)?;
-    if findings.is_empty() && modules == ModuleLint::default() {
+    let mut unresolved = Vec::new();
+    for page in pages.iter().filter(|page| page.covers.iter().any(|glob| !glob.trim().is_empty())) {
+        if let Err(reason) = freshness_owner_repo(doc, &page.repo)? {
+            unresolved.push((page_label(page), unresolved_owner_detail(doc, &page.repo, &reason)?));
+        }
+    }
+    if findings.is_empty() && unresolved.is_empty() && modules == ModuleLint::default() {
         doc.out.line("✓ domain freshness 양호");
         return Ok(Exit::Success);
     }
     for (kind, page, detail) in &findings {
         doc.out.line(&format!("  {kind}  ·  {page}  ·  {detail}"));
+    }
+    for (page, detail) in &unresolved {
+        doc.out.line(&format!("  {KIND_DOMAIN_UNVERIFIABLE}  ·  {page}  ·  {detail}"));
     }
     for problem in &modules.problems {
         doc.out.line(&format!("  {}  ·  {}  ·  {}", problem.kind, problem.path, problem.text));

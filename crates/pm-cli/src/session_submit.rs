@@ -68,9 +68,9 @@ pub(crate) fn short_sha(sha: &str) -> &str {
 }
 
 /// 티켓의 일 하나와 읽은 티켓.
-struct Submitting {
-    work: Work,
-    ticket: TicketFacts,
+pub(crate) struct Submitting {
+    pub work: Work,
+    pub ticket: TicketFacts,
 }
 
 /// 코드의 자리 — 슬롯과 묶음 브랜치.
@@ -81,7 +81,7 @@ struct Site {
 
 /// 리뷰를 내는 방법.
 #[derive(Clone, Copy, PartialEq)]
-enum Review {
+pub(crate) enum Review {
     /// 볼 구현 라운드가 없는 리뷰. 한 번에 끝난다.
     Once,
     /// 판정. 낸 뒤 구현 라운드를 보인다.
@@ -289,17 +289,22 @@ fn selected_works(row: &SessionRow, targets: &[String]) -> Result<Vec<Work>, PmE
 /// 리뷰를 내는 방법. 볼 구현 라운드가 있으면 판정과 대조로 두 번 낸다. 판정을 내지 않은 티켓이 남았으면 그 티켓들만 이번에 낸다.
 fn plan_review(ctx: &Ctx, row: &SessionRow, works: &mut Vec<Work>) -> Result<Review, PmError> {
     let messages: Vec<u64> = works.iter().map(|work| work.message).collect();
-    let mut compares = false;
+    let mut together = Vec::new();
     for work in row.work.iter().filter(|work| messages.contains(&work.message)) {
         let (Some(ticket), Some(round)) = (&work.ticket, &work.round) else { continue };
-        compares |= TicketFacts::load(ctx, ticket)?.is_ok_and(|facts| !facts.rounds_to_compare(round_file(round), &row.name).is_empty());
+        together.extend(TicketFacts::load(ctx, ticket)?.ok().map(|facts| (facts, round_file(round))));
     }
-    if !compares {
+    review_way(&together, &row.name, works, &|work| committed_review_stage(ctx, work.round.as_deref().unwrap_or_default()))
+}
+
+/// 함께 맡은 리뷰들(티켓, 라운드 파일)로 정한다. `stage` 는 올린 글로 본 단계다.
+pub(crate) fn review_way(together: &[(TicketFacts, &str)], name: &str, works: &mut Vec<Work>, stage: &dyn Fn(&Work) -> Result<ReviewStage, PmError>) -> Result<Review, PmError> {
+    if together.iter().all(|(facts, round)| facts.rounds_to_compare(round, name).is_empty()) {
         return Ok(Review::Once);
     }
     let mut open = Vec::new();
     for work in works.iter() {
-        if committed_review_stage(ctx, work.round.as_deref().unwrap_or_default())? == ReviewStage::Open {
+        if stage(work)? == ReviewStage::Open {
             open.push(work.clone());
         }
     }
@@ -311,7 +316,7 @@ fn plan_review(ctx: &Ctx, row: &SessionRow, works: &mut Vec<Work>) -> Result<Rev
 }
 
 /// `name` 의 세션이 맡은 라운드를 낼 수 없는 까닭. 리뷰는 낸 라운드하고만 견준다. 옆 세션이 쓰는 중인 라운드의 틀린 꼴은 상관없다.
-fn round_problem(item: &Submitting, review: Option<Review>, name: &str) -> Result<Option<String>, PmError> {
+pub(crate) fn round_problem(item: &Submitting, review: Option<Review>, name: &str) -> Result<Option<String>, PmError> {
     let (ticket, work) = (&item.ticket, &item.work);
     let file = round_file(work.round.as_deref().unwrap_or_default());
     let Some((round, (ordinal, role))) = ticket.rounds.iter().find(|round| round.file_name == file).zip(parse_round_filename(file)) else {
@@ -353,7 +358,7 @@ fn round_problem(item: &Submitting, review: Option<Review>, name: &str) -> Resul
 }
 
 /// 구현과 구현을 보는 리뷰의 라운드에 답하지 않은 완료 조건이 있으면 그 글. 빈 양식은 다른 까닭으로 이미 걸린다.
-fn unanswered(item: &Submitting) -> Option<String> {
+pub(crate) fn unanswered(item: &Submitting) -> Option<String> {
     let (ticket, file) = (&item.ticket, round_file(item.work.round.as_deref().unwrap_or_default()));
     let round = ticket.rounds.iter().find(|round| round.file_name == file && !round.pending)?;
     let answers = round.role == SessionRole::Developer.as_str() || (round.role == SessionRole::CodeReviewer.as_str() && ticket.reviewed_design(file).is_none());
@@ -1053,15 +1058,11 @@ fn close_rounds(ctx: &Ctx, plan: &Plan) -> Result<Option<String>, PmError> {
             let round = item.work.round.as_deref().unwrap_or_default();
             let path = round_path(ctx, round);
             let mut text = edits.read_text(&path)?.ok_or_else(|| stop(format!("라운드 파일 {} 이 없다", shown(ctx, &path))))?;
-            match plan.review {
-                Some(Review::Verdict) => text = format!("{}\n\n{}", text.trim_end(), lesson_check_section(&lesson_counts(&now.ticket, round_file(round), &plan.row.name))),
-                Some(Review::Compare) => {
-                    let committed = committed_text(ctx, RecordPlace::Board, &path)?.unwrap_or_default();
-                    text = with_committed_records(&text, &submit_records(&committed));
-                }
-                _ => {}
+            if plan.review == Some(Review::Compare) {
+                let committed = committed_text(ctx, RecordPlace::Board, &path)?.unwrap_or_default();
+                text = with_committed_records(&text, &submit_records(&committed));
             }
-            edits.write_text(&path, &with_submit_record(&text, &record))?;
+            edits.write_text(&path, &closed_text(&now, plan.review, &plan.row.name, &text, &record))?;
             edits.include(&path)?;
         }
         // 원격에도 같은 라운드의 글이 있으면 겹친 곳을 표시해 이 세션이 고치게 한다.
@@ -1069,6 +1070,15 @@ fn close_rounds(ctx: &Ctx, plan: &Plan) -> Result<Option<String>, PmError> {
         Ok(Planned::Go { message: format!("session submit {} {}", plan.row.name, plan.tickets().join(" ")), done: () })
     })?;
     recorded.map(|recorded| recorded.commit).map_err(|_| unreachable!("멈추지 않는 plan 이다"))
+}
+
+/// 이 제출이 남기는 라운드의 글. 판정이면 대조할 자리를 더한다.
+pub(crate) fn closed_text(item: &Submitting, review: Option<Review>, name: &str, text: &str, record: &SubmitRecord) -> String {
+    if review != Some(Review::Verdict) {
+        return with_submit_record(text, record);
+    }
+    let file = round_file(item.work.round.as_deref().unwrap_or_default());
+    with_submit_record(&format!("{}\n\n{}", text.trim_end(), lesson_check_section(&lesson_counts(&item.ticket, file, name))), record)
 }
 
 /// 판정을 남긴 뒤 구현 라운드를 보인다. 맡은 일은 대조를 낼 때까지 그대로다.

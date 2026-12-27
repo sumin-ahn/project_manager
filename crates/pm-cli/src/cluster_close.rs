@@ -9,7 +9,7 @@
 
 use crate::assign_plan::slot_error;
 use crate::board_regression::{changed_text, retry_commands};
-use crate::board_ticket::{complete_edit, complete_problems, review_completion_of, review_resolution_input, round_completion_problems};
+use crate::board_ticket::{complete_edit, complete_problems, review_completion_of, round_completion_problems};
 use crate::board_review::resolve;
 use crate::log::body_problem;
 use crate::session_assign::assign_lessons;
@@ -19,15 +19,15 @@ use pm_core::completion_rules::{dod_open_items, dropped_items, DOD_VALUE_FORMS};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::log_entries::build_log_entry;
 use pm_core::regression_rules::{short, Verdict};
-use pm_core::review_state::{implementation_reviews, last_reviews, PM_DIRECT_TIER};
-use pm_core::session_rules::{submit_records, ReviewStage, SessionRole, REBASED_KEY};
+use pm_core::review_state::implementation_reviews;
+use pm_core::session_rules::{submit_records, REBASED_KEY};
 use pm_core::shell_render::shlex_quote;
 use pm_core::ticket_rules::ownership_rejection;
 use pm_core::wiki_lint::status_rows_for;
 use pm_infra::branch_checkout::after_rebase;
 use pm_infra::clock::today_local;
 use pm_infra::cluster_binding::cluster_complete_binding_problem;
-use pm_infra::cluster_store::{cluster_field, cluster_members, find_code_tree, BRANCH_KEY};
+use pm_infra::cluster_store::{cluster_field, cluster_members, find_code_tree, BASE_BRANCH_KEY, BRANCH_KEY};
 use pm_infra::ctx::Ctx;
 use pm_infra::finish_git::{current_branch, git_in_progress, FinishGitError};
 use pm_infra::finish_store::{ticket_snapshot, ticket_title};
@@ -37,13 +37,14 @@ use pm_infra::integration::{Integration, Received};
 use pm_infra::log_store::append_entry;
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::{display, log_file, slot_path, status_file, ticket_tmp_dir};
-use pm_infra::pool_store::read_records;
+use pm_infra::pool_store::{read_records, Records};
 use pm_infra::record_push::{push_board_and_home, receive, require_shared_ticket, Place, Planned, Pushed};
 use pm_infra::rename::{share_names, Slots};
 use pm_infra::regression::{full_tests, judged, subject, NoSubject, Ran, Shown, Subject};
-use pm_infra::session_board::{committed_review_stage, records_of, TicketFacts};
+use pm_infra::session_board::{records_of, TicketFacts};
 use pm_infra::session_commit::{slot_changes, with_slot_lock};
-use pm_infra::submitted_commits::{cluster_submitted, loose_commits, LooseCommit};
+use pm_infra::session_next::{cluster_next, NextItem};
+use pm_infra::submitted_commits::LooseCommit;
 use pm_infra::submodule_git::push_inner_commits;
 use pm_infra::test_copy;
 use pm_infra::ticket_access::ticket_ownership;
@@ -64,8 +65,6 @@ const CLUSTER_STATUS_CLOSED: &str = "closed";
 const TICKET_STATUS_DONE: &str = "done";
 const TICKET_STATUS_CLAIMED: &str = "claimed";
 const TICKET_STATUS_DISCARDED: &str = "discarded";
-/// 묶음 기록의 통합 브랜치 칸.
-const BASE_BRANCH_KEY: &str = "base_branch";
 /// 원격이 앞서 다시 받고 재배치하고 시험하는 수.
 pub(crate) const PUBLISH_TRIES: usize = 5;
 /// log 항목의 종류.
@@ -370,10 +369,18 @@ impl<'a> Closer<'a> {
             }
             reasons.extend(self.why_reason());
             reasons.extend(self.dropped_reason()?);
-            reasons.extend(self.open_work()?);
-            reasons.extend(self.review_reasons()?);
+            let records = records_of(self.ctx)?;
+            reasons.extend(self.open_work(&records));
+            let next = cluster_next(self.ctx, &records, self.request.task, self.request.cluster)?;
+            if !next.closable {
+                reasons.extend(next.items.iter().map(NextItem::reason));
+            }
             reasons.extend(self.completion_reasons()?);
             reasons.extend(self.code_reasons(code)?);
+            // 하는 중인 일과 잡지 않은 티켓은 다음 일의 줄이 없다. 그 까닭은 위에서 났어야 한다.
+            if reasons.is_empty() && !next.closable {
+                reasons.push("끝나지 않은 일이 있다. `pm session` 으로 본다".into());
+            }
         }
         if reasons.is_empty() {
             return Ok(());
@@ -413,9 +420,8 @@ impl<'a> Closer<'a> {
         )))
     }
 
-    /// 이 묶음의 열린 일과 기다리는 리뷰.
-    fn open_work(&self) -> Result<Vec<String>, PmError> {
-        let records = read_records(&self.ctx.home).map_err(EngineError::from)?;
+    /// 이 묶음의 열린 일.
+    fn open_work(&self, records: &Records) -> Vec<String> {
         let mut reasons = Vec::new();
         for row in &records.sessions {
             let mine = |ticket: &str| self.declared.iter().any(|declared| declared == ticket);
@@ -424,41 +430,7 @@ impl<'a> Closer<'a> {
                 reasons.push(format!("{} 의 일이 끝나지 않았다: {}. 제출을 기다리거나 `pm session end {} --force` 로 거둔다", row.name, open.join(", "), row.name));
             }
         }
-        for waiting in records.leases.iter().flat_map(|lease| &lease.waiting).filter(|waiting| waiting.cluster == self.request.cluster) {
-            reasons.push(format!("리뷰를 맡겨 전체 시험이 도는 중이다. 거두려면 `pm session end {} --force`", waiting.name));
-        }
-        Ok(reasons)
-    }
-
-    /// 멤버마다 리뷰 지적의 처분, 구현을 본 리뷰, 배운 점의 대조. PM 이 직접 한 티켓은 리뷰가 없어도 된다.
-    fn review_reasons(&self) -> Result<Vec<String>, PmError> {
-        let cluster = self.request.cluster;
-        let mut reasons = Vec::new();
-        for id in &self.live {
-            let ticket = match TicketFacts::load(self.ctx, id)? {
-                Ok(ticket) => ticket,
-                Err(problem) => {
-                    reasons.push(problem);
-                    continue;
-                }
-            };
-            if let Some(problem) = review_resolution_input(self.ctx, id)? {
-                reasons.push(format!("리뷰 확인 입력 미충족 — {id}: {problem}"));
-            } else if !is_direct(&ticket) && implementation_reviews(&ticket.rounds).is_empty() {
-                reasons.push(format!("{id}: 구현을 본 리뷰가 없다. 마지막 설계 뒤의 구현을 리뷰해야 종결한다: `pm session assign code-reviewer {cluster} '<글>'`"));
-            }
-            for review in last_reviews(&ticket.rounds) {
-                if committed_review_stage(self.ctx, &format!("{id}/{}", review.file_name))? != ReviewStage::Verdict {
-                    continue;
-                }
-                let by = submit_records(&review.text).pop().map_or(SessionRole::CodeReviewer.as_str().to_string(), |record| record.by);
-                reasons.push(format!(
-                    "{id}: 리뷰 라운드 {} 이 판정만 내고 배운 점의 대조를 내지 않았다. 리뷰한 세션이 `pm session submit {cluster}` 로 낸다. 그 세션이 없으면 `pm session assign {by} {cluster} '<글>'` 로 잇는다",
-                    review.file_name
-                ));
-            }
-        }
-        Ok(reasons)
+        reasons
     }
 
     /// 완료 기록의 읽기 전용 막는 사유. 이미 done 인 멤버는 보지 않는다.
@@ -524,38 +496,8 @@ impl<'a> Closer<'a> {
             }
             reasons.extend(self.in_progress_reason(&name, &folder)?);
         }
-        reasons.extend(self.unreviewed_commits(code, &base)?);
         reasons.extend(self.test_subject(code)?.err());
         Ok(reasons)
-    }
-
-    /// 제출도 마지막 구현 리뷰도 거치지 않은 커밋. 리뷰 뒤에 생겨 아무도 보지 않은 코드다. 모두 PM 이 직접 한 티켓이면 리뷰가 없으므로 보지 않는다.
-    fn unreviewed_commits(&self, code: &Code, base: &str) -> Result<Option<String>, PmError> {
-        let mut submitted = match cluster_submitted(self.ctx, self.request.cluster)? {
-            Ok(submitted) => submitted,
-            Err(problem) => return Ok(Some(problem)),
-        };
-        let mut all_direct = true;
-        for id in &self.live {
-            // 읽지 못하는 티켓은 바로 위에서 까닭이 났다.
-            let Ok(ticket) = TicketFacts::load(self.ctx, id)? else { continue };
-            all_direct &= is_direct(&ticket);
-            submitted.extend(implementation_reviews(&ticket.rounds).iter().flat_map(|review| submit_records(&review.text)).flat_map(|record| record.unsubmitted()));
-        }
-        if all_direct {
-            return Ok(None);
-        }
-        let loose = loose_commits(self.ctx, &code.tree, base, &code.branch, &submitted)?;
-        if loose.is_empty() {
-            return Ok(None);
-        }
-        let names: Vec<String> = loose.iter().map(|commit| short(&commit.sha)).collect();
-        Ok(Some(format!(
-            "리뷰 뒤에 제출을 거치지 않은 커밋이 있다.{}\n리뷰를 다시 맡긴다: `pm session assign code-reviewer {} '추가된 커밋 {} 을 본다.'`",
-            commit_lines(&loose),
-            self.request.cluster,
-            names.join(", ")
-        )))
     }
 
     /// 지금의 묶음 브랜치를 시험하는 것. 안쪽 Err 는 시험할 수 없는 까닭이다.
@@ -913,11 +855,6 @@ impl<'a> Closer<'a> {
         }
         Ok(())
     }
-}
-
-/// PM 이 직접 한 티켓인가.
-fn is_direct(ticket: &TicketFacts) -> bool {
-    ticket.tier.as_deref() == Some(PM_DIRECT_TIER)
 }
 
 /// 이 PC 와 원격의 통합 브랜치가 갈라졌을 때의 글. PM 의 제출도 쓴다.

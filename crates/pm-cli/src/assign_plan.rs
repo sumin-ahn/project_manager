@@ -13,8 +13,8 @@ use pm_core::doc_pages::path_matches_covers;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::module_rules::{holders, only_module, overlaps, DocProblem, ModuleDoc};
 use pm_core::regression_rules::Verdict;
-use pm_core::review_state::{has_reviewed, reviews_to_confirm, PM_DIRECT_TIER};
-use pm_core::round_form::{render_round_form, RoundFormError};
+use pm_core::review_state::{has_reviewed, open_reviews_to_confirm, review_engine_error, PM_DIRECT_TIER};
+use pm_core::round_form::{render_round_form, RoundForm, RoundFormError};
 use pm_core::round_rules::Round;
 use pm_core::session_rules::{message_text_problem, name_for_tickets, parse_session_name, submit_records, SessionName, SessionRole};
 use pm_core::verify_rules::set_commands;
@@ -84,7 +84,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    fn of(name: &SessionName, design: bool) -> Result<Kind, String> {
+    pub(crate) fn of(name: &SessionName, design: bool) -> Result<Kind, String> {
         Ok(match (name.role, design) {
             (SessionRole::Pm, _) => return Err("PM 에게는 맡기지 않는다. 맡을 이름은 developer, architect, code-reviewer, qa, researcher 다".into()),
             (SessionRole::Developer, false) => Kind::Develop,
@@ -253,7 +253,7 @@ pub(crate) fn plan_assign(ctx: &Ctx, pm: &SessionRow, request: &Request, waited:
     }
     let (mut full_tests, mut unsubmitted) = (None, Vec::new());
     if let (Some(slot), Kind::Review) = (&slot, kind) {
-        problems.extend(review_problems(ctx, &records, slot, &tickets)?);
+        problems.extend(review_problems(ctx, &records, task, slot, &tickets)?);
         match subject(ctx, &slot_path(&ctx.home, slot), "HEAD")? {
             Ok(subject) => {
                 let verdict = judged(ctx, &subject)?;
@@ -288,7 +288,9 @@ pub(crate) fn plan_assign(ctx: &Ctx, pm: &SessionRow, request: &Request, waited:
             }
         };
         if kind == Kind::Develop && !solves {
-            problems.extend(gap_problem(ticket)?);
+            // 리뷰하는 중인 티켓은 `open_work_problems` 가 기다리라고 한다. 리뷰를 또 맡기라고 하지 않는다.
+            let reviewing = open_work(&records, task).any(|(_, work)| work.ticket.as_ref() == Some(&ticket.id) && work.role == SessionRole::CodeReviewer.as_str());
+            problems.extend(gap_problem(ticket)?.filter(|_| !reviewing));
         }
         let submitted_by = ticket.rounds.iter().flat_map(|round| submit_records(&round.text)).map(|record| record.by).collect();
         planned.push(PlannedTicket { id: ticket.id.clone(), facts: ticket.clone(), submitted_by, round });
@@ -353,6 +355,12 @@ fn ticket_problems(ctx: &Ctx, leases: &LeaseRows, task: &str, kind: Kind, ticket
         return Ok(shared.into_iter().collect());
     }
     if !kind.prepares() {
+        if let Some(gap) = gap_problem(ticket)? {
+            return Ok(vec![gap]);
+        }
+        if ticket.last_submitted(SessionRole::Developer.as_str()).is_some() {
+            return Ok(vec![format!("{} 를 잡지 않았다 ({}). `pm board claim {} --task {task}` 뒤에 맡긴다", ticket.id, ticket.status, ticket.id)]);
+        }
         return Ok(vec![format!("{} 를 아직 맡기지 않았다 ({}). 구현을 먼저 맡긴다: `pm session assign developer {} '<글>'`", ticket.id, ticket.status, ticket.id)]);
     }
     let mut problems = Vec::new();
@@ -373,7 +381,7 @@ fn ticket_problems(ctx: &Ctx, leases: &LeaseRows, task: &str, kind: Kind, ticket
 }
 
 /// 구현 앞에 남은 설계나 설계 리뷰.
-fn gap_problem(ticket: &TicketFacts) -> Result<Option<String>, PmError> {
+pub(crate) fn gap_problem(ticket: &TicketFacts) -> Result<Option<String>, PmError> {
     let id = &ticket.id;
     let gap = match ticket.design_gap()? {
         Ok(Some(gap)) => gap,
@@ -383,7 +391,10 @@ fn gap_problem(ticket: &TicketFacts) -> Result<Option<String>, PmError> {
     let file = |ordinal: u64| ticket.rounds.iter().find(|round| round.ordinal == ordinal).map_or("", |round| round.file_name.as_str());
     Ok(Some(match gap {
         DesignGap::NoDesign => format!("{id} 에 설계 라운드가 없다 (design: required). 먼저 맡긴다: `pm session assign architect {id} '<글>'`"),
-        DesignGap::NotReviewed { design } => format!("{id} 의 설계({})를 아직 리뷰하지 않았다: `pm session assign code-reviewer {id} --design '<글>'`", file(design)),
+        DesignGap::NotReviewed { design } => {
+            let (left, name) = ticket.unsent_design_review().map_or((String::new(), SessionRole::CodeReviewer.as_str().to_string()), |(round, name)| (format!(" ({} 를 내지 않음)", round.file_name), name));
+            format!("{id} 의 설계({})를 아직 리뷰하지 않았다{left}: `pm session assign {name} {id} --design '<글>'`", file(design))
+        }
         DesignGap::Reopened { review } if !ticket.repeated_at(review)?.is_empty() => format!(
             "{id} 의 지적 {} 이 두 번 이어 풀리지 않았다({}). 설계를 다시 맡긴다: `pm session assign architect {id} '<글>'`",
             ticket.repeated_at(review)?.join(", "),
@@ -530,15 +541,26 @@ fn target_tickets(ctx: &Ctx, task: &str, kind: Kind, name: &SessionName, targets
             Err(problem) => problems.push(problem),
         }
     }
-    // PM 이 직접 고치는 티켓이 맡긴 티켓과 섞였으면 라운드를 열지 않는다. 그 변경은 범위의 diff 에 함께 보인다. 모두 PM 이 직접 고쳤으면 리뷰는 맡길 수 있다.
+    Ok((members_to_assign(kind, what, task, &cluster, found, problems)?, cluster))
+}
+
+/// 묶음의 티켓들 가운데 이 일을 맡길 것.
+pub(crate) fn members_to_assign(kind: Kind, what: &str, task: &str, cluster: &str, mut found: Vec<TicketFacts>, problems: &mut Vec<String>) -> Result<Vec<TicketFacts>, PmError> {
+    // PM 이 직접 고치는 티켓이 맡긴 티켓과 섞였으면, 앞서 한 리뷰가 끝나지 않은 것에만 라운드를 연다. 나머지의 변경은 범위의 diff 에 함께 보인다. 모두 PM 이 직접 고쳤으면 리뷰는 맡길 수 있다.
     let loaded = found.len();
     let direct = |ticket: &TicketFacts| ticket.tier.as_deref() == Some(PM_DIRECT_TIER);
     if kind != Kind::Review || !found.iter().all(direct) {
-        found.retain(|ticket| !direct(ticket));
+        let mut kept = Vec::new();
+        for ticket in found {
+            if !direct(&ticket) || (kind == Kind::Review && ticket.review_left()?) {
+                kept.push(ticket);
+            }
+        }
+        found = kept;
     }
     if loaded > 0 && found.is_empty() {
         problems.push(format!("묶음 {cluster} 에 {what}를 맡길 티켓이 없다. 모두 PM 이 직접 고치는 티켓(pm-direct)이다. 고친 것을 `pm session submit <티켓> '<글>'` 로 낸 뒤 `pm finish --cluster {cluster} --task {task} --why '<까닭>'` 로 종결한다"));
-        return Ok((found, cluster));
+        return Ok(found);
     }
     let wanted = |ticket: &TicketFacts| -> Result<bool, PmError> {
         Ok(match kind {
@@ -560,7 +582,13 @@ fn target_tickets(ctx: &Ctx, task: &str, kind: Kind, name: &SessionName, targets
             _ => format!("묶음 {cluster} 에 리뷰를 기다리는 설계가 없다"),
         });
     }
-    Ok((kept, cluster))
+    Ok(kept)
+}
+
+/// 설계의 리뷰를 맡겼는데 볼 설계가 없는 까닭.
+pub(crate) fn no_design_problem(kind: Kind, ticket: &TicketFacts) -> Option<String> {
+    let id = &ticket.id;
+    (kind == Kind::DesignReview && ticket.design_to_review().is_none()).then(|| format!("{id} 에 리뷰를 기다리는 설계가 없다. 설계를 먼저 맡긴다: `pm session assign architect {id} '<글>'`"))
 }
 
 /// 번호로 적은 티켓들. 한 묶음의 것이어야 한다.
@@ -574,9 +602,7 @@ fn named_tickets(ctx: &Ctx, kind: Kind, targets: &[String], problems: &mut Vec<S
         match TicketFacts::load(ctx, target)? {
             Ok(_) if found.iter().any(|ticket| ticket.id == *target) => problems.push(format!("{target} 를 두 번 적었다")),
             Ok(ticket) => {
-                if kind == Kind::DesignReview && ticket.design_to_review().is_none() {
-                    problems.push(format!("{target} 에 리뷰를 기다리는 설계가 없다. 설계를 먼저 맡긴다: `pm session assign architect {target} '<글>'`"));
-                }
+                problems.extend(no_design_problem(kind, &ticket));
                 found.push(ticket);
             }
             Err(problem) => problems.push(problem),
@@ -849,25 +875,11 @@ fn verify_problem(ctx: &Ctx, records: &Records, slot: &str) -> Result<Option<Str
 }
 
 /// 리뷰를 맡기기 전의 조건 — 티켓마다 제출한 구현 라운드가 있고 PM 의 판정을 읽을 수 있으며 슬롯에 남은 변경이 없다.
-fn review_problems(ctx: &Ctx, records: &Records, slot: &str, tickets: &[TicketFacts]) -> Result<Vec<String>, PmError> {
-    let mut problems = Vec::new();
-    let developer = SessionRole::Developer.as_str();
-    for ticket in tickets {
-        if ticket.tier.as_deref() == Some(PM_DIRECT_TIER) {
-            if !is_submitted(&ticket.text) {
-                problems.push(format!("{} 에 낸 것이 없다. 고친 것을 낸다: `pm session submit {} '<글>'`", ticket.id, ticket.id));
-            }
-        } else if !ticket.last_round(developer).is_some_and(|round| is_submitted(&round.text)) {
-            problems.push(format!("{} 에 제출한 구현 라운드가 없다. `pm session assign developer {} '<글>'` 로 맡기고 제출을 기다린다", ticket.id, ticket.id));
-        } else if ticket.reviews_design(u64::MAX) {
-            problems.push(format!("{} 는 설계를 다시 낸 뒤 구현을 내지 않았다. `pm session assign developer {} '<글>'` 로 맡기고 제출을 기다린다", ticket.id, ticket.id));
-        }
-    }
-    for ticket in tickets {
-        if let Err(reason) = readable_rejections(ticket)? {
-            problems.push(format!("{} 의 판정을 읽을 수 없다({reason}). 티켓의 `pm-review-disposition-v1` 블록을 고친 뒤 맡긴다", ticket.id));
-        }
-    }
+fn review_problems(ctx: &Ctx, records: &Records, task: &str, slot: &str, tickets: &[TicketFacts]) -> Result<Vec<String>, PmError> {
+    // 설계나 구현을 하는 중인 티켓은 `open_work_problems` 가 말한다.
+    let works = [SessionRole::Developer.as_str(), SessionRole::Architect.as_str()];
+    let doing = |ticket: &TicketFacts| open_work(records, task).any(|(_, work)| work.ticket.as_ref() == Some(&ticket.id) && works.contains(&work.role.as_str()));
+    let mut problems = unreviewable(tickets, &doing)?;
     let changes = slot_changes(ctx.git, &slot_path(&ctx.home, slot))?;
     if !changes.is_empty() {
         let editing = records.leases.iter().find(|lease| lease.slot == slot).map(|lease| lease.editing.as_slice()).unwrap_or_default();
@@ -879,6 +891,38 @@ fn review_problems(ctx: &Ctx, records: &Records, slot: &str, tickets: &[TicketFa
             })
             .collect();
         problems.push(format!("{slot} 에 커밋하지 않은 변경이 있다: {}. 고친 세션이 제출하거나 되돌린 뒤 맡긴다", shown.join(", ")));
+    }
+    Ok(problems)
+}
+
+/// 구현의 리뷰를 맡길 수 없는 티켓의 까닭들. `doing` 은 설계나 구현을 하는 중인 티켓인가다.
+pub(crate) fn unreviewable(tickets: &[TicketFacts], doing: &dyn Fn(&TicketFacts) -> bool) -> Result<Vec<String>, PmError> {
+    let mut problems = Vec::new();
+    let developer = SessionRole::Developer.as_str();
+    for ticket in tickets {
+        if ticket.tier.as_deref() == Some(PM_DIRECT_TIER) {
+            if !is_submitted(&ticket.text) {
+                problems.push(format!("{} 에 낸 것이 없다. 고친 것을 낸다: `pm session submit {} '<글>'`", ticket.id, ticket.id));
+            }
+            continue;
+        }
+        if doing(ticket) {
+            continue;
+        }
+        let missing = ticket.last_submitted(developer).is_none() || ticket.unsent_development().is_some();
+        if !missing && !ticket.reviews_design(u64::MAX) {
+            continue;
+        }
+        problems.push(match gap_problem(ticket)? {
+            Some(gap) => gap,
+            None if missing => format!("{} 에 제출한 구현 라운드가 없다. `pm session assign developer {} '<글>'` 로 맡기고 제출을 기다린다", ticket.id, ticket.id),
+            None => format!("{} 는 설계를 다시 낸 뒤 구현을 내지 않았다. `pm session assign developer {} '<글>'` 로 맡기고 제출을 기다린다", ticket.id, ticket.id),
+        });
+    }
+    for ticket in tickets {
+        if let Err(reason) = readable_rejections(ticket)? {
+            problems.push(format!("{} 의 판정을 읽을 수 없다({reason}). 티켓의 `pm-review-disposition-v1` 블록을 고친 뒤 맡긴다", ticket.id));
+        }
     }
     Ok(problems)
 }
@@ -914,28 +958,43 @@ pub(crate) fn plan_launch(ctx: &Ctx, harness: Option<&str>, model: Option<&str>,
 /// 이 티켓의 라운드 — 제출하지 않은 것이 있으면 이어 쓰고, 없으면 새 빈 양식을 만든다(아직 쓰지 않는다). `solves` 면 충돌을 푸는 구현이라 받아들인
 /// 지적이 없어도 되고, 그때는 지적의 확인 행이 없는 양식이다.
 fn plan_round(ctx: &Ctx, role: &str, name: &str, ticket: &TicketFacts, solves: bool, taken: &[&str]) -> Result<Result<PlannedRound, String>, PmError> {
-    if let Some(open) = ticket.open_round(role, name, taken) {
-        return Ok(Ok(PlannedRound::Continue(format!("{}/{}", ticket.id, open.file_name))));
+    let form = match draw_round(&today_local(ctx.clock)?, role, name, ticket, solves, taken)? {
+        Ok(DrawnRound::Continue(file)) => return Ok(Ok(PlannedRound::Continue(format!("{}/{file}", ticket.id)))),
+        Ok(DrawnRound::Open(form)) => form,
+        Err(problem) => return Ok(Err(problem)),
+    };
+    for warning in &form.warnings {
+        ctx.out.err_line(warning);
     }
-    let today = today_local(ctx.clock)?;
-    let settled: Vec<Round> = ticket.rounds.iter().filter(|round| !taken.contains(&format!("{}/{}", ticket.id, round.file_name).as_str())).cloned().collect();
-    let form = |rounds: &[Round]| render_round_form(role, &ticket.text, &today, reviews_to_confirm(&settled, name), rounds);
-    let made = match form(&ticket.rounds) {
+    let path = match next_round_path(&tickets_dir(&ctx.home), &ticket.id, role)? {
+        Ok(path) => path,
+        Err(error) => return Ok(Err(format!("{}: {error}", ticket.id))),
+    };
+    Ok(Ok(PlannedRound::Open { round: format!("{}/{}", ticket.id, path.file_name().unwrap_or_default().to_string_lossy()), form: form.text }))
+}
+
+/// 이어 쓸 라운드의 파일 이름이나 새로 그린 양식.
+pub(crate) enum DrawnRound {
+    Continue(String),
+    Open(RoundForm),
+}
+
+pub(crate) fn draw_round(today: &str, role: &str, name: &str, ticket: &TicketFacts, solves: bool, taken: &[&str]) -> Result<Result<DrawnRound, String>, PmError> {
+    if let Some(open) = ticket.open_round(role, name, taken) {
+        return Ok(Ok(DrawnRound::Continue(open.file_name.clone())));
+    }
+    let mut settled = ticket.settled_rounds();
+    settled.retain(|round| !taken.contains(&format!("{}/{}", ticket.id, round.file_name).as_str()));
+    let confirms = open_reviews_to_confirm(&ticket.text, &settled, name).map_err(review_engine_error)?;
+    let form = |rounds: &[Round]| render_round_form(role, &ticket.text, today, confirms.clone(), rounds);
+    // 다 내지 않은 리뷰의 지적은 아직 정할 것이 아니라 구현의 확인 행에 싣지 않는다.
+    let rounds = if role == SessionRole::Developer.as_str() { ticket.settled_rounds() } else { ticket.rounds.clone() };
+    let made = match form(&rounds) {
         Err(RoundFormError::Rounds(_)) if solves => form(&[]),
         made => made,
     };
     match made {
-        Ok(form) => {
-            let form = if has_reviewed(&settled, name) { form } else { form.for_first_look() };
-            for warning in &form.warnings {
-                ctx.out.err_line(warning);
-            }
-            let path = match next_round_path(&tickets_dir(&ctx.home), &ticket.id, role)? {
-                Ok(path) => path,
-                Err(error) => return Ok(Err(format!("{}: {error}", ticket.id))),
-            };
-            Ok(Ok(PlannedRound::Open { round: format!("{}/{}", ticket.id, path.file_name().unwrap_or_default().to_string_lossy()), form: form.text }))
-        }
+        Ok(form) => Ok(Ok(DrawnRound::Open(if has_reviewed(&settled, name) { form } else { form.for_first_look() }))),
         Err(RoundFormError::Rounds(error)) => Ok(Err(format!("{}: {}", ticket.id, error.to_string().replace("<T-NNNN>", &ticket.id)))),
         Err(RoundFormError::Engine(error)) => Err(error.into()),
     }

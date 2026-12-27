@@ -34,6 +34,11 @@ enum Frame {
 
 /// `yaml.safe_load(text)` — 문서가 없으면 `Value::Null`, 둘 이상이면 오류.
 pub fn safe_load(text: &str) -> Result<Value, LoadError> {
+    safe_load_with_text(text, &[])
+}
+
+/// `safe_load` 와 같되, 맨 바깥 매핑의 `text_keys` 칸은 적은 글 그대로다. 따옴표 없는 `123456789`, `012345678` 도 수로 읽지 않는다. 빈 값은 그대로 없음이다.
+pub fn safe_load_with_text(text: &str, text_keys: &[&str]) -> Result<Value, LoadError> {
     let mut parser = Parser::new_from_str(text);
     let mut stack: Vec<Frame> = Vec::new();
     let mut documents: Vec<Value> = Vec::new();
@@ -74,7 +79,11 @@ pub fn safe_load(text: &str) -> Result<Value, LoadError> {
                         ),
                     ));
                 }
-                Some(construct_scalar(&value, style)?)
+                let as_text = match stack.as_slice() {
+                    [Frame::Map(_, Some(Value::Str(key)))] => text_keys.contains(&key.as_str()) && resolve_plain(&value) != ImplicitTag::Null,
+                    _ => false,
+                };
+                Some(if as_text { Value::Str(value) } else { construct_scalar(&value, style)? })
             }
             Event::SequenceStart(_, tag) | Event::MappingStart(_, tag) if tag.is_some() => {
                 return Err(err("YAML 오류", "명시 태그는 지원하지 않는다"));
@@ -314,6 +323,34 @@ mod tests {
             v.get("tags"),
             Some(&Value::Seq(vec![Value::Str("a".into()), Value::Int(2026)]))
         );
+    }
+
+    /// 정한 칸은 어떤 꼴이든 적은 글이다. 안쪽 매핑과 다른 칸은 그대로이고, 빈 값은 없음이다.
+    #[test]
+    fn named_keys_keep_the_written_text() {
+        let read = |written: &str| safe_load_with_text(&format!("at: {written}\n"), &["at"]).unwrap().get("at").cloned();
+        for (written, text) in [
+            ("123456789", "123456789"),
+            ("012345678", "012345678"),
+            ("012345670", "012345670"),
+            ("000000000", "000000000"),
+            ("1234e5678", "1234e5678"),
+            ("12e45678", "12e45678"),
+            ("1.2e+10", "1.2e+10"),
+            ("0x1234567", "0x1234567"),
+            ("1234_5678", "1234_5678"),
+            ("2026-01-02", "2026-01-02"),
+            ("no", "no"),
+            ("\"012345678\"", "012345678"),
+            ("'1234e5678'", "1234e5678"),
+            ("012345678  # 확인함", "012345678"),
+            ("''", ""),
+        ] {
+            assert_eq!(read(written), Some(Value::Str(text.into())), "{written}");
+        }
+        assert_eq!([read(""), read("~"), read("null")], [const { Some(Value::Null) }; 3]);
+        let nested = safe_load_with_text("other: 012\nin:\n  at: 012\nat: [012]\n", &["at"]).unwrap();
+        assert_eq!([nested.get("other"), nested.get("in").unwrap().get("at"), nested.get("at")], [Some(&Value::Int(10)), Some(&Value::Int(10)), Some(&Value::Seq(vec![Value::Int(10)]))]);
     }
 
     #[test]

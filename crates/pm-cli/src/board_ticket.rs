@@ -9,7 +9,7 @@ use crate::task_args::{actor_session_override, claim_head_rev, execution_actor, 
 use pm_core::cluster_rules::{new_cluster_fm, CLUSTER_ID_PREFIX};
 use pm_core::completion_rules::{dod_open_items, log_mentions};
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::review_state::{review_completion_problem, review_engine_error, review_resolution_input_problem};
+use pm_core::review_state::{review_completion_problem, review_engine_error};
 use pm_core::round_rules::{PROBLEM_DUPLICATE, PROBLEM_GAP};
 use pm_core::ticket_rules::{ownership_rejection, ACTIVE_STATUS_DIRS, TERMINAL_STATUS_DIRS};
 use pm_infra::clock::{now_utc, today_local};
@@ -493,20 +493,4 @@ pub(crate) fn review_completion_of(ctx: &Ctx, tid: &str) -> Result<Option<String
         Ok(spec_text) => review_completion(ctx, tid, &spec_text),
         Err(reason) => Ok(Some(reason)),
     }
-}
-
-/// `_review_resolution_input_problem(home, tid)` — 종결 선검사의 리뷰 입력(돌려받은 리뷰가 없거나 확인 입력이 모자라면 사유).
-pub(crate) fn review_resolution_input(ctx: &Ctx, tid: &str) -> Result<Option<String>, PmError> {
-    let spec_text = match review_spec_text(ctx, tid)? {
-        Ok(spec_text) => spec_text,
-        Err(reason) => return Ok(Some(reason)),
-    };
-    let rounds = match load_rounds(&tickets_dir(&ctx.home), tid) {
-        Ok(rounds) => rounds,
-        Err(RoundsLoadError::Rounds(error)) => {
-            return Ok(Some(format!("리뷰 라운드를 읽지 못해 남은 리뷰 항목을 판정할 수 없습니다: {error}")))
-        }
-        Err(RoundsLoadError::Engine(error)) => return Err(error.into()),
-    };
-    Ok(review_resolution_input_problem(&spec_text, &rounds)?)
 }

@@ -57,7 +57,7 @@
 `--new` 는 도착한 파일을 `PM 홈 시작` 커밋으로 남긴다. `--into` 는 커밋하지 않으므로 바뀐 파일을 보고 직접 커밋한다. 순서대로:
 
 1. **작업 폴더 만들기** — `pm config worktree add <repo> --user-ack <repo>`. 코드 checkout 을 늘리는 일이라 사용자가 승인값을 직접 준다. `<repo>` 는 import 가 areas.md 에 등록한 이름(새 홈이면 그 폴더 이름)이고 import 출력도 같은 명령을 안내한다.
-2. **`/pm bootstrap --task <task>`** — 이 세션이 맡을 작업 흐름(task)을 열고 보드·git·회귀·log 마지막 entry 를 한 번에 측정한다. 처음 쓰는 이름이면 새로 만든다. 작업 폴더는 PM 이 `alloc` 으로 빌리고, 새 폴더는 브랜치 없이 만들어지므로 `pm` 이 보이는 명령으로 작업 브랜치를 만든다.
+2. **`/pm bootstrap --task <task>`** — 이 세션이 맡을 작업 흐름(task)을 열고 보드·git·회귀·마지막 인계와 그 뒤의 기록을 한 번에 측정한다. 처음 쓰는 이름이면 새로 만든다. 작업 폴더는 PM 이 `alloc` 으로 빌리고, 새 폴더는 브랜치 없이 만들어지므로 `pm` 이 보이는 명령으로 작업 브랜치를 만든다.
 3. 저장소 더하기, 갱신, 관리자 앱은 말로 시키거나 `/pm config --help`, `/pm update`, `/pm desktop` 으로 부른다. 관리자 앱은 이 PC 의 pm 과 같은 판을 받아 띄운다.
 
 설치된 하네스 목록은 `.project_manager/install.json`(git 추적)이 기록한다 — 하네스를 제거했거나

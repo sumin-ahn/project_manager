@@ -9,6 +9,7 @@ use crate::session_board::TicketFacts;
 use crate::session_commit::git_ok;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::regression_rules::short;
+use pm_core::review_state::{implementation_reviews, PM_DIRECT_TIER};
 use pm_core::session_rules::submit_records;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -73,6 +74,28 @@ pub fn cluster_submitted(ctx: &Ctx, cluster: &str) -> Result<Result<Submitted, S
         submitted.patches.extend(found.patches);
     }
     Ok(Ok(submitted))
+}
+
+/// `base..branch` 가운데 제출도 마지막 구현 리뷰도 거치지 않은 커밋. 모두 PM 이 직접 한 티켓이면 리뷰가 없으므로 보지 않는다. 안쪽 `Err` 는 티켓을 읽지 못한
+/// 까닭이다.
+pub fn unreviewed_commits(ctx: &Ctx, tree: &Path, cluster: &str, base: &str, branch: &str) -> Result<Result<Vec<LooseCommit>, String>, PmError> {
+    let mut submitted = match cluster_submitted(ctx, cluster)? {
+        Ok(submitted) => submitted,
+        Err(problem) => return Ok(Err(problem)),
+    };
+    let mut all_direct = true;
+    for member in cluster_live_members(&ctx.home, cluster, ctx.out)? {
+        let ticket = match TicketFacts::load(ctx, &member)? {
+            Ok(ticket) => ticket,
+            Err(problem) => return Ok(Err(problem)),
+        };
+        all_direct &= ticket.tier.as_deref() == Some(PM_DIRECT_TIER);
+        submitted.extend(implementation_reviews(&ticket.rounds).iter().flat_map(|review| submit_records(&review.text)).flat_map(|record| record.unsubmitted()));
+    }
+    if all_direct {
+        return Ok(Ok(Vec::new()));
+    }
+    loose_commits(ctx, tree, base, branch, &submitted).map(Ok)
 }
 
 /// 합친 커밋이 스스로 더한 내용이 있는가. 어느 부모에도 없는 줄이 있거나, 한쪽이 바꾼 파일을 다른 쪽의 것으로 둔 때다. git 이 저절로 합친 것도 이름 바꾸기가

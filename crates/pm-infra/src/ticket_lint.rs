@@ -16,7 +16,7 @@ use crate::git::GitRunner;
 use crate::out::Out;
 use crate::paths::{hooks_dir, ideas_dir, rel_to_repo, tickets_dir};
 use crate::render_lint::lint_render_leak;
-use crate::stores::{rounds_dir, verify_rounds, RoundsLoadError, ROUND_TEMPORARY_PREFIX};
+use crate::stores::{load_rounds, rounds_dir, verify_rounds, RoundsLoadError, ROUND_TEMPORARY_PREFIX};
 use crate::ticket_scan::{Scanned, TicketScan};
 use crate::ticket_store::{all_clusters, cluster_tickets, find_ticket_exact, load_ticket_soft, name_order, record_id, sorted_glob};
 use crate::wiki_lint::{lint_adr_author, lint_adr_lifecycle, lint_scopes, AdrDoc};
@@ -34,6 +34,7 @@ use pm_core::ticket_lint::{
     legacy_growth_finding, round_stray_detail, round_temporary_detail, round_unreadable_detail, DepTicket, KIND_CLUSTER_DUPLICATE,
     KIND_CLUSTER_MEMBER, KIND_ROUND_STRAY, KIND_ROUND_TEMPORARY, KIND_ROUND_UNREADABLE,
 };
+use pm_core::session_rules::{submit_records, SessionRole};
 use pm_core::ticket_rules::{IDEA_STATUS_DIRS, STATUS_DIRS};
 use pm_pycompat::pyfmt::{py_repr, py_str};
 use pm_pycompat::pyyaml::Value;
@@ -119,11 +120,25 @@ pub fn lint_bodies(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineError> {
         }
         let estimate = scanned.fm.get("estimate").unwrap_or(&Value::Null);
         let design = scanned.fm.get("design").unwrap_or(&Value::Null);
-        for (label, kind, detail) in design_estimate_advisory(&tid, estimate, design) {
+        let advisory = design_estimate_advisory(&tid, estimate, design);
+        if advisory.is_empty() || design_submitted(ctx, &tid)? {
+            continue;
+        }
+        for (label, kind, detail) in advisory {
             findings.push(LintFinding::new(label, kind, detail));
         }
     }
     Ok(findings)
+}
+
+/// 이 티켓의 설계를 낸 적이 있는가. 읽을 수 없는 라운드는 `lint_rounds` 가 말하므로 낸 것으로 보지 않는다.
+fn design_submitted(ctx: &LintCtx, ticket: &str) -> Result<bool, EngineError> {
+    match load_rounds(&tickets_dir(ctx.home), ticket) {
+        Ok(rounds) => Ok(rounds.iter().any(|round| round.role == SessionRole::Architect.as_str() && !submit_records(&round.text).is_empty())),
+        Err(RoundsLoadError::Rounds(_)) => Ok(false),
+        Err(RoundsLoadError::Engine(error)) if error.kind == UNICODE_DECODE_ERROR => Ok(false),
+        Err(RoundsLoadError::Engine(error)) => Err(error),
+    }
 }
 
 /// `lint_ideas` — 폴더와 머리말 `status` 가 다른 idea.

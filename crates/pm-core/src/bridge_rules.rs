@@ -35,6 +35,8 @@ const V111_TABLE_TEXT: &str = include_str!("bridge_v111_sha256.tsv");
 /// 경로 꼴의 머리와 꼬리.
 const TOOLS_PATH_HEAD: &str = ".project_manager/tools/";
 const PY_SUFFIX: &str = ".py";
+/// 대응표에서 대신 쓸 것이 없다는 칸.
+const NOTHING_INSTEAD: &str = "-";
 /// 맨 이름 꼴을 바꾼 머리.
 const BARE_PM: &str = "pm";
 /// 경로 꼴 앞의 해석기(긴 것 먼저 본다. `py -3.<수>` 는 따로 본다).
@@ -68,6 +70,8 @@ pub const V111_CHECKOUT_DIR: &str = "pm-v1.11.0";
 pub const V2_STAGING_PREFIX: &str = "pm-v2-";
 /// 1.11 같은 실행 넘어가기가 `--v1-dirty` 로 넘기는 목록 파일 이름(`.project_manager/.local` 아래).
 pub const V1_DIRTY_LIST_NAME: &str = "v1-dirty.json";
+/// 1.11 의 갱신이 바꾼 파일을 다음 실행까지 남기는 기록의 이름(`.project_manager/.local` 아래). 이전이 끝나면 지운다.
+pub const V1_UPDATED_NAME: &str = "v1-updated.json";
 /// 목록 파일의 경로 배열 키.
 const V1_DIRTY_KEY: &str = "dirty";
 /// 1.11.0 태그와 그 저장소(받는 곳 기본값 `DEFAULT_RELEASE_BASE` 의 저장소, 시험이 맞춘다).
@@ -90,9 +94,9 @@ pub fn v1_stop_guide(rev: Option<&str>) -> String {
     format!("[중단] 이 홈의 v1 엔진은 {} 이다(다리는 v1.11.x 만 받는다). {}", rev.unwrap_or(UNKNOWN_REV), v1_stop_tail())
 }
 
-/// 1.11 넘어가기가 `.project_manager/.local` 바로 아래에 남기는 항목인가(받은 1.11 폴더, 받은 pm 임시 폴더, 목록 파일).
+/// 1.11 넘어가기와 이전이 `.project_manager/.local` 바로 아래에 남기는 항목인가(받은 1.11 폴더, 받은 pm 임시 폴더, 목록 파일, 갱신이 바꾼 파일의 기록).
 pub fn is_handover_leftover(name: &str) -> bool {
-    name == V111_CHECKOUT_DIR || name.starts_with(V2_STAGING_PREFIX) || name == V1_DIRTY_LIST_NAME
+    name == V111_CHECKOUT_DIR || name.starts_with(V2_STAGING_PREFIX) || name == V1_DIRTY_LIST_NAME || name == V1_UPDATED_NAME
 }
 
 /// 목록 파일 글 — `dirty` 문자열 배열이 든 JSON 객체(다른 키는 받는다). 꼴이 틀리면 Err.
@@ -157,14 +161,16 @@ pub fn is_entry_stub(bytes: &[u8]) -> bool {
 pub struct CommandMap {
     /// (옛 도구 이름, 새 `pm` 하위 명령 낱말)
     pub tools: Vec<(String, String)>,
-    pub gone_tools: Vec<String>,
+    /// (없어진 도구, 대신 쓸 것)
+    pub gone_tools: Vec<(String, Option<String>)>,
     /// (도구, 없어진 하위 명령)
     pub gone_subs: Vec<(String, String)>,
     /// (도구, 하위 명령(있으면 그 하위 명령일 때만), 없어진 옵션)
     pub gone_args: Vec<(String, Option<String>, String)>,
     /// (옛 토큰, 새 토큰) — 긴 옛 토큰 먼저.
     pub exact: Vec<(String, String)>,
-    pub marks: Vec<String>,
+    /// (알릴 낱말, 대신 쓸 것). 긴 낱말 먼저.
+    pub marks: Vec<(String, Option<String>)>,
     /// (없어진 스킬 이름, 대신 부를 명령)
     pub skills: Vec<(String, String)>,
 }
@@ -181,9 +187,10 @@ pub fn parse_command_map(text: &str) -> Result<CommandMap, String> {
         if old.is_empty() || new.is_empty() {
             return Err(format!("{}째 줄: 빈 칸이 있다", index + 1));
         }
+        let instead = || (new != NOTHING_INSTEAD).then(|| new.to_string());
         match kind {
             "tool" => map.tools.push((old.to_string(), new.to_string())),
-            "gone-tool" => map.gone_tools.push(old.to_string()),
+            "gone-tool" => map.gone_tools.push((old.to_string(), instead())),
             "gone-sub" => map.gone_subs.push((old.to_string(), new.to_string())),
             "gone-arg" => {
                 let (tool, sub) = match old.split_once(' ') {
@@ -193,12 +200,13 @@ pub fn parse_command_map(text: &str) -> Result<CommandMap, String> {
                 map.gone_args.push((tool, sub, new.to_string()));
             }
             "exact" => map.exact.push((old.to_string(), new.to_string())),
-            "mark" => map.marks.push(old.to_string()),
+            "mark" => map.marks.push((old.to_string(), instead())),
             "skill" => map.skills.push((old.to_string(), new.to_string())),
             other => return Err(format!("{}째 줄: 모르는 종류 '{other}'", index + 1)),
         }
     }
     map.exact.sort_by(|left, right| right.0.len().cmp(&left.0.len()));
+    map.marks.sort_by(|left, right| right.0.len().cmp(&left.0.len()));
     Ok(map)
 }
 
@@ -215,34 +223,97 @@ impl CommandMap {
 
     /// 도구 뒤 명령 범위의 낱말로 보아 바꾸면 안 되는가(없어진 도구·하위 명령·옵션).
     fn blocked(&self, tool: &str, words: &[&str]) -> bool {
-        if self.gone_tools.iter().any(|gone| gone == tool) {
-            return true;
-        }
+        self.gone_tools.iter().any(|(gone, _)| gone == tool) || self.gone_word(tool, words).is_some()
+    }
+
+    /// 없어진 하위 명령이나 옵션과, 그것 없이 쓸 수 있는 명령(하위 명령이 없어졌으면 None).
+    fn gone_word(&self, tool: &str, words: &[&str]) -> Option<(&str, Option<String>)> {
         let first = words.iter().find(|word| !word.starts_with('-')).copied();
-        if self.gone_subs.iter().any(|(gone_tool, sub)| gone_tool == tool && Some(sub.as_str()) == first) {
-            return true;
+        if let Some((_, sub)) = self.gone_subs.iter().find(|(gone_tool, sub)| gone_tool == tool && Some(sub.as_str()) == first) {
+            return Some((sub, None));
         }
-        self.gone_args.iter().any(|(gone_tool, sub, option)| {
+        let (_, sub, option) = self.gone_args.iter().find(|(gone_tool, sub, option)| {
             gone_tool == tool
                 && sub.as_deref().is_none_or(|sub| Some(sub) == first)
                 && words.iter().any(|word| word.split('=').next() == Some(option.as_str()))
-        })
+        })?;
+        let sub = sub.as_deref().map(|sub| format!(" {sub}")).unwrap_or_default();
+        Some((option, self.new_words(tool).map(|new| format!("{BARE_PM} {new}{sub}"))))
     }
 
-    /// 표지가 남았는가 — `mark` 행 글이 들어 있거나, 앞뒤가 이름 글자가 아닌 `<도구>.py` 가 있다.
-    fn has_mark(&self, text: &str) -> bool {
-        if self.marks.iter().any(|mark| text.contains(mark.as_str())) {
-            return true;
+    /// `<도구>.py` 하나가 말할 낱말과 대신 쓸 것. `rest` 는 그 뒤의 글이다. 대응표에 없는 도구면 None.
+    fn tool_fix(&self, tool: &str, rest: &str) -> Option<(String, Option<String>)> {
+        if let Some((_, instead)) = self.gone_tools.iter().find(|(gone, _)| gone == tool) {
+            return Some((format!("{tool}{PY_SUFFIX}"), instead.clone()));
         }
-        self.tools.iter().map(|(old, _)| old.as_str()).chain(self.gone_tools.iter().map(String::as_str)).any(|tool| {
-            let needle = format!("{tool}{PY_SUFFIX}");
-            text.match_indices(&needle).any(|(at, _)| {
-                let before = text[..at].chars().next_back();
-                let after = text[at + needle.len()..].chars().next();
-                !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-') && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
-            })
+        let new = self.new_words(tool)?;
+        Some(match self.gone_word(tool, &command_words(rest)) {
+            Some((gone, instead)) => (format!("{tool}{PY_SUFFIX} {gone}"), instead),
+            None => (format!("{tool}{PY_SUFFIX}"), Some(format!("{BARE_PM} {new}"))),
         })
     }
+}
+
+/// 손으로 고칠 낱말 하나. `instead` 가 없으면 그 줄을 뺀다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandFix {
+    pub word: String,
+    pub instead: Option<String>,
+    /// 1부터.
+    pub lines: Vec<usize>,
+}
+
+/// 옮긴 글에 남은 손으로 고칠 낱말. `removed` 는 이전이 지운 파일의 홈 경로다. 한 자리는 한 번만 말한다(지운 파일의 경로, 도구 이름, 표의 낱말, 스킬 차례).
+pub fn hand_fixes(text: &str, removed: &[String]) -> Vec<HandFix> {
+    let mut fixes: Vec<HandFix> = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        for (word, instead) in line_fixes(line, removed) {
+            match fixes.iter_mut().find(|fix| fix.word == word && fix.instead == instead) {
+                Some(fix) if fix.lines.last() == Some(&(index + 1)) => {}
+                Some(fix) => fix.lines.push(index + 1),
+                None => fixes.push(HandFix { word, instead, lines: vec![index + 1] }),
+            }
+        }
+    }
+    fixes
+}
+
+fn line_fixes(line: &str, removed: &[String]) -> Vec<(String, Option<String>)> {
+    let map = command_map();
+    let (mut rest, mut found) = (line.replace('\\', "/"), Vec::new());
+    for path in removed {
+        if !names_word(&rest, path) {
+            continue;
+        }
+        // 경로에 든 이름이 대신 쓸 것을 정한다.
+        let instead = map.marks.iter().find(|(mark, instead)| instead.is_some() && path.contains(mark.as_str())).and_then(|(_, instead)| instead.clone());
+        let instead = instead.or_else(|| map.skills.iter().find(|(name, _)| names_word(path, name)).map(|(_, new)| new.clone()));
+        found.push((path.clone(), instead));
+        rest = rest.replace(path.as_str(), &blank(path));
+    }
+    let mut search = 0;
+    while let Some(at) = rest[search..].find(PY_SUFFIX).map(|at| search + at) {
+        search = at + PY_SUFFIX.len();
+        let start = rest[..at].char_indices().rev().find(|(_, c)| !is_name_char(*c)).map_or(0, |(index, c)| index + c.len_utf8());
+        let part_of_name = rest[..start].ends_with('-') || rest[search..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let Some(fix) = map.tool_fix(&rest[start..at], &rest[search..]).filter(|_| !part_of_name) else { continue };
+        found.push(fix);
+        let start = if rest[..start].ends_with(TOOLS_PATH_HEAD) { start - TOOLS_PATH_HEAD.len() } else { start };
+        rest.replace_range(start..search, &blank(&rest[start..search]));
+    }
+    for (mark, instead) in &map.marks {
+        if rest.contains(mark.as_str()) {
+            found.push((mark.clone(), instead.clone()));
+            rest = rest.replace(mark.as_str(), &blank(mark));
+        }
+    }
+    found.extend(map.skills.iter().filter(|(name, _)| names_word(&rest, name)).map(|(name, new)| (name.clone(), Some(new.clone()))));
+    found
+}
+
+/// 이미 말한 글의 자리. 자리의 수가 같아 뒤의 글이 밀리지 않는다.
+fn blank(text: &str) -> String {
+    " ".repeat(text.len())
 }
 
 /// `text` 에 `name` 이 온 낱말로 있는가. `pm-update.sh` 처럼 다른 이름의 일부는 아니다.
@@ -391,54 +462,30 @@ fn rewrite_bare_form(map: &CommandMap, line: &str) -> String {
     out
 }
 
-/// 한 줄 바꾸기 결과 — 바꾼 글과 알림(바꾼 뒤에도 표지가 남음).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LineRewrite {
-    pub text: String,
-    pub notice: bool,
-}
-
 /// 줄 끝 없는 한 줄을 바꾼다.
-pub fn rewrite_line(line: &str) -> LineRewrite {
+pub fn rewrite_line(line: &str) -> String {
     let map = command_map();
     let mut text = line.to_string();
     for (old, new) in &map.exact {
         text = text.replace(old.as_str(), new);
     }
-    let text = rewrite_bare_form(map, &rewrite_path_form(map, &text));
-    let notice = map.has_mark(&text);
-    LineRewrite { text, notice }
+    rewrite_bare_form(map, &rewrite_path_form(map, &text))
 }
 
-/// 글 바꾸기 결과 — 바꾼 글(줄 끝 보존), 바꾼 줄 수, 알림 줄 번호(1부터), 없어진 스킬을 적은 줄(이름, 대신 부를 명령, 줄 번호).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TextRewrite {
-    pub text: String,
-    pub changed: usize,
-    pub notices: Vec<usize>,
-    pub skills: Vec<(&'static str, &'static str, Vec<usize>)>,
-}
-
-/// 글 전체를 줄마다 바꾼다(`\n`·`\r\n`·끝 줄 끝 없음을 그대로 둔다).
-pub fn rewrite_text(text: &str) -> TextRewrite {
+/// 글 전체를 줄마다 바꾼 글과 바꾼 줄 수(`\n`·`\r\n`·끝 줄 끝 없음을 그대로 둔다). 바꾸지 못한 것은 [`hand_fixes`] 가 말한다.
+pub fn rewrite_text(text: &str) -> (String, usize) {
     let mut out = String::with_capacity(text.len());
-    let (mut changed, mut notices) = (0, Vec::new());
-    let mut skills: Vec<(&'static str, &'static str, Vec<usize>)> = command_map().skills.iter().map(|(name, new)| (name.as_str(), new.as_str(), Vec::new())).collect();
-    for (index, piece) in text.split_inclusive('\n').enumerate() {
+    let mut changed = 0;
+    for piece in text.split_inclusive('\n') {
         let body = piece.strip_suffix('\n').map(|body| body.strip_suffix('\r').unwrap_or(body)).unwrap_or(piece);
         let rewritten = rewrite_line(body);
-        if rewritten.text != body {
+        if rewritten != body {
             changed += 1;
         }
-        if rewritten.notice {
-            notices.push(index + 1);
-        }
-        skills.iter_mut().filter(|(name, ..)| names_word(body, name)).for_each(|(.., lines)| lines.push(index + 1));
-        out.push_str(&rewritten.text);
+        out.push_str(&rewritten);
         out.push_str(&piece[body.len()..]);
     }
-    skills.retain(|(.., lines)| !lines.is_empty());
-    TextRewrite { text: out, changed, notices, skills }
+    (out, changed)
 }
 
 // ── 고친 `.claude/settings.json` 의 기다리는 훅 ──
@@ -508,10 +555,12 @@ pub fn protected_items(role_doc: &str) -> Protected {
         if !line.chars().any(char::is_alphanumeric) || line.starts_with("```") || NOTHING_PROTECTED.contains(&said.as_str()) || blank_place {
             continue;
         }
-        let quoted: Vec<&str> = line.split('`').skip(1).step_by(2).collect();
+        // 백틱 안의 명령이나 이름은 경로가 아니다. 적지 않고 줄을 보인다.
+        let (quoted, named): (Vec<&str>, Vec<&str>) = line.split('`').skip(1).step_by(2).partition(|word| looks_like_path(word));
         let plain = line.split('`').step_by(2).flat_map(|part| part.split(|c: char| c.is_whitespace() || matches!(c, ',' | '|')));
         let plain: Vec<&str> = plain.map(|word| word.trim_matches(['(', ')', '"', '\'', ':'])).filter(|word| word.chars().any(char::is_alphanumeric)).collect();
-        let (paths, prose): (Vec<&str>, Vec<&str>) = plain.into_iter().partition(|word| quoted.is_empty() && looks_like_path(word));
+        let (paths, mut prose): (Vec<&str>, Vec<&str>) = plain.into_iter().partition(|word| quoted.is_empty() && looks_like_path(word));
+        prose.extend(named);
         let words = if quoted.is_empty() { paths } else { quoted };
         let items: Vec<Option<String>> = words.iter().map(|word| file_item(word)).collect();
         if items.is_empty() || items.contains(&None) {
@@ -910,7 +959,8 @@ mod tests {
 
     fn line(text: &str) -> (String, bool) {
         let rewritten = rewrite_line(text);
-        (rewritten.text, rewritten.notice)
+        let left = !hand_fixes(&rewritten, &[]).is_empty();
+        (rewritten, left)
     }
 
     fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -1017,19 +1067,19 @@ mod tests {
     fn text_keeps_line_endings_and_is_idempotent() {
         let text = "a\r\npython3 .project_manager/tools/board.py list\r\nPYTHONUTF8=1 x\nboard.py show T-1";
         let once = rewrite_text(text);
-        assert_eq!(once.text, "a\r\npm board list\r\nPYTHONUTF8=1 x\npm board show T-1");
-        assert_eq!((once.changed, once.notices.clone()), (2, vec![3]));
-        let twice = rewrite_text(&once.text);
-        assert_eq!((twice.text.as_str(), twice.changed, twice.notices), (once.text.as_str(), 0, vec![3]));
-        assert_eq!(rewrite_text("x\n").text, "x\n");
+        assert_eq!(once, ("a\r\npm board list\r\nPYTHONUTF8=1 x\npm board show T-1".to_string(), 2));
+        assert_eq!(rewrite_text(&once.0), (once.0.clone(), 0));
+        assert_eq!(rewrite_text("x\n").0, "x\n");
         // 어느 글자 사이에서도 멈추지 않는다(여러 바이트 글자를 꼴 앞뒤·가운데에 둔다).
         for around in ["", "·", "한", "`", " ", "é."] {
             for core in [".project_manager/tools/board.py list", "board.py list", "py -3.1·", "python3 ·", ".project_manager/tools/·.py", "board·.py x", "ctx_stop_hook.sh"] {
                 let text = format!("{around}{core}{around}{core}{around}");
-                assert_eq!(rewrite_text(&rewrite_text(&text).text).text, rewrite_text(&text).text, "{text}");
+                let once = rewrite_text(&text).0;
+                assert_eq!(rewrite_text(&once).0, once, "{text}");
+                hand_fixes(&text, &[".project_manager/tools/·.py".to_string()]);
             }
         }
-        assert_eq!(rewrite_text("").changed, 0);
+        assert_eq!(rewrite_text("").1, 0);
     }
 
     /// 해석기가 앞에 남게 되는 자리는 바꾸지 않고 알린다 — 인식 목록 밖 해석기 이름·경로·옵션 붙은 해석기, `py` 런처, 해석기 뒤 맨 이름 꼴.
@@ -1186,9 +1236,9 @@ mod tests {
     #[test]
     fn command_map_parses() {
         let map = parse_command_map(COMMAND_MAP_TEXT).unwrap();
-        assert_eq!((map.tools.len(), map.gone_tools.len(), map.gone_subs.len(), map.gone_args.len(), map.exact.len(), map.marks.len()), (13, 5, 12, 23, 4, 21));
+        assert_eq!((map.tools.len(), map.gone_tools.len(), map.gone_subs.len(), map.gone_args.len(), map.exact.len(), map.marks.len()), (13, 5, 12, 24, 4, 22));
         assert_eq!(map.skills.len(), 15);
-        let names: BTreeSet<&str> = map.tools.iter().map(|(old, _)| old.as_str()).chain(map.gone_tools.iter().map(String::as_str)).collect();
+        let names: BTreeSet<&str> = map.tools.iter().map(|(old, _)| old.as_str()).chain(map.gone_tools.iter().map(|(old, _)| old.as_str())).collect();
         assert_eq!(names.len(), 18);
         assert!(map.gone_subs.iter().map(|(tool, _)| tool).chain(map.gone_args.iter().map(|(tool, _, _)| tool)).all(|tool| names.contains(tool.as_str())));
         assert!(parse_command_map("tool\tx").unwrap_err().starts_with("1째 줄"));
@@ -1241,10 +1291,10 @@ mod tests {
         assert_eq!(V1_REPOSITORY, repository);
     }
 
-    /// 1.11 넘어가기가 남기는 이름 셋만 고른다(이름이 비슷한 것은 아니다).
+    /// 1.11 넘어가기가 남기는 이름만 고른다(이름이 비슷한 것은 아니다).
     #[test]
     fn handover_leftover_names() {
-        for name in ["pm-v1.11.0", "pm-v2-abc123", "pm-v2-run", "v1-dirty.json"] {
+        for name in ["pm-v1.11.0", "pm-v2-abc123", "pm-v2-run", "v1-dirty.json", "v1-updated.json"] {
             assert!(is_handover_leftover(name), "{name}");
         }
         for name in ["pm-v1.11.1", "xpm-v2-a", "pm-v2", "v1-dirty.json.bak", "upstream-cache", "update.lock"] {
@@ -1325,13 +1375,31 @@ mod tests {
         assert!(!v1_marked(&pairs(&[("user", "me"), ("upstream.path", "/x")])));
     }
 
-    /// 없어진 스킬은 바꾸지 않고 줄 번호와 대신 부를 명령을 준다. 이름의 일부만 같은 글은 아니다.
+    /// 손으로 고칠 낱말과 대신 쓸 것, 줄 번호. 한 자리는 한 번만, 가장 자세한 이름으로 말한다. 이름의 일부만 같은 글은 아니다.
     #[test]
-    fn old_skills_are_named_with_the_new_command() {
-        let text = "`/pm-adr` 로 만든다\n./pm-update.sh, my-pm-adr, pm-adr-x, pm-qa\r\n$pm-adr, pm-dev-delegate.\n";
-        let rewritten = rewrite_text(text);
-        assert_eq!((rewritten.text.as_str(), rewritten.notices), (text, vec![2]));
-        assert_eq!(rewritten.skills, [("pm-adr", "pm adr new", vec![1, 3]), ("pm-dev-delegate", "pm session assign", vec![3])]);
+    fn hand_fixes_name_the_word_and_what_replaces_it() {
+        let removed = [".opencode/pm-instructions.md", ".project_manager/wiki/pm_playbook.md", ".claude/skills/pm-update/SKILL.md", ".claude/agents/developer.md"].map(str::to_string);
+        let adr = "pm adr new --title '<제목>' --summary '<한 줄>' --slug <이름>";
+        let state = "pm config task todo list <task>, pm handoff --task <task> '<글>'";
+        let assign = "pm session assign <세션> <티켓> '<글>'";
+        for (text, want) in [
+            ("`/pm-adr` 로 만든다\nmy-pm-adr, pm-adr-x, pm-qa\r\n$pm-adr, pm-dev-delegate. $pm-adr\n", vec![("pm-adr", adr, vec![1, 3]), ("pm-dev-delegate", assign, vec![3])]),
+            ("x\n[`pm_state.md`](.project_manager/wiki/pm_state.md), `board.py`·pm_log.py", vec![("board.py", "pm board", vec![2]), ("pm_log.py", "pm log", vec![2]), ("pm_state", state, vec![2])]),
+            (r".\pm-config.cmd manager, .\pm-config.cmd, PYTHONUTF8=1", vec![("pm-config.cmd manager", "pm desktop", vec![1]), ("pm-config.cmd", "pm config", vec![1]), ("PYTHONUTF8", "", vec![1])]),
+            // 없어진 하위 명령에는 대신 쓸 것이 없고, 없어진 옵션은 그것 없이 부르는 명령을 말한다.
+            ("python3 .project_manager/tools/pm_log.py migrate\nboard.py lint --gate", vec![("pm_log.py migrate", "", vec![1]), ("board.py --gate", "pm board lint", vec![2])]),
+            (r"py -3 .project_manager\tools\board.py list, .project_manager\tools\", vec![("board.py", "pm board", vec![1]), (".project_manager/tools", "pm", vec![1])]),
+            ("pm_delegate.py, pm_principles.py", vec![("pm_delegate.py", assign, vec![1]), ("pm_principles.py", "", vec![1])]),
+            // 지운 파일의 경로는 그 경로로 말하고, 같은 줄의 다른 낱말도 빠지지 않는다.
+            ("\".opencode/pm-instructions.md\" pm_state", vec![(".opencode/pm-instructions.md", "", vec![1]), ("pm_state", state, vec![1])]),
+            ("pm-instructions.md 로", vec![("pm-instructions", "", vec![1])]),
+            (r".claude\agents\developer.md, .claude/agents/developer.md.bak", vec![(".claude/agents/developer.md", "", vec![1])]),
+            (".project_manager/wiki/pm_playbook.md\n/x/.claude/skills/pm-update/SKILL.md", vec![(".project_manager/wiki/pm_playbook.md", ".project_manager/wiki/pm_role.md", vec![1]), (".claude/skills/pm-update/SKILL.md", "pm update", vec![2])]),
+            ("board.pyc my-board.py manage.py `pm board list` .claude/agents/developer.local.md", vec![]),
+        ] {
+            let want: Vec<HandFix> = want.into_iter().map(|(word, instead, lines)| HandFix { word: word.into(), instead: (!instead.is_empty()).then(|| instead.into()), lines }).collect();
+            assert_eq!(hand_fixes(text, &removed), want, "{text}");
+        }
         for (text, notice) in [("pm_playbook.md 를 본다", true), ("python3 .project_manager/tools/pm_delegate.py run", true), ("additional_reviewer.py --cluster C-a", true), ("board.py design T-1 done", true)] {
             assert_eq!(line(text), (text.to_string(), notice), "{text}");
         }
@@ -1370,11 +1438,11 @@ mod tests {
             assert_eq!(protected_items(&doc(empty)), Protected::default(), "{empty}");
         }
         let read = protected_items(&doc(
-            "- `src/core/**`\r\n- `deploy/`, `Makefile`: 운영\n* src/a/*, ./src/b\n1. config/prod.yml 은 고치지 않는다\n- 운영 DB 스키마\n- `*.sql`\n- `gh release delete`\n- `work/pm_<N>` 과 `src\\win\\`\n- `/etc/x`\n- `src/core`\n| migrations/ | 이력 |",
+            "- `src/core/**`\r\n- `tools/` (`pm_update` 로만 받는다)\n- src/plain 은 `pm_update` 로만\n- `tools/`, `pm_config`\n- `Makefile`\n- `pm_update --all`\n- `deploy/`, `Makefile`: 운영\n* src/a/*, ./src/b\n1. config/prod.yml 은 고치지 않는다\n- 운영 DB 스키마\n- `*.sql`\n- `gh release delete`\n- `work/pm_<N>` 과 `src\\win\\`\n- `/etc/x`\n- `src/core`\n| migrations/ | 이력 |",
         ));
-        assert_eq!(read.items, ["file:src/core", "file:deploy", "file:Makefile", "file:src/a", "file:src/b", "file:config/prod.yml", "file:src/win", "file:migrations"]);
-        assert_eq!(read.partly, ["`deploy/`, `Makefile`: 운영", "1. config/prod.yml 은 고치지 않는다", "| migrations/ | 이력 |"]);
-        assert_eq!(read.unread, ["운영 DB 스키마", "`*.sql`", "`gh release delete`", "`work/pm_<N>` 과 `src\\win\\`", "`/etc/x`"]);
+        assert_eq!(read.items, ["file:src/core", "file:tools", "file:src/plain", "file:deploy", "file:src/a", "file:src/b", "file:config/prod.yml", "file:src/win", "file:migrations"]);
+        assert_eq!(read.partly, ["`tools/` (`pm_update` 로만 받는다)", "src/plain 은 `pm_update` 로만", "`tools/`, `pm_config`", "`deploy/`, `Makefile`: 운영", "1. config/prod.yml 은 고치지 않는다", "| migrations/ | 이력 |"]);
+        assert_eq!(read.unread, ["`Makefile`", "`pm_update --all`", "운영 DB 스키마", "`*.sql`", "`gh release delete`", "`work/pm_<N>` 과 `src\\win\\`", "`/etc/x`"]);
         assert_eq!(protected_items("## 다른 절\n- `src`\n"), Protected::default());
         assert!(crate::ask_rules::parse_ask(&read.items.join("; ")).is_ok());
     }

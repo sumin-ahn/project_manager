@@ -142,6 +142,8 @@ fn a_required_design_is_written_and_reviewed_before_the_work() {
     let next = lab.shell(PM_SESSION, "pm session").ok();
     assert!(next.contains("설계 리뷰 맡기기 T-0001: `pm session assign code-reviewer T-0001 --design '<글>'`"), "{next}");
     let out = lab.shell(PM_SESSION, "pm session assign code-reviewer T-0001 --design '설계를 본다'").ok();
+    let waiting = lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").exits(1);
+    assert!(waiting.contains("T-0001 는 code-reviewer 가 리뷰 하는 중이다") && !waiting.contains("--design"), "하는 중인 리뷰를 또 맡기라고 하지 않는다: {waiting}");
     assert!(out.starts_with("맡김: code-reviewer ← T-0001 (설계 리뷰, 티켓 1건, "), "{out}");
     let reviewer = lab.launched();
     let joined = lab.join(&reviewer);
@@ -312,7 +314,7 @@ fn an_accepted_design_finding_reopens_the_design() {
     assert!(text.contains("설계만 맡았는데 고친 파일이 있다: a/x.txt"), "{text}");
     write(&lab.slot().join("a/x.txt"), "쿠폰\n");
     design(&lab, &developer, "T-0001/03-architect.md");
-    refused(&lab, "pm session assign code-reviewer C-coupon '글'", &["T-0001 는 설계를 다시 낸 뒤 구현을 내지 않았다"]);
+    refused(&lab, "pm session assign code-reviewer C-coupon '글'", &["T-0001 의 설계(03-architect.md)를 아직 리뷰하지 않았다: `pm session assign code-reviewer T-0001 --design "]);
 }
 
 /// 조사는 초안에도 맡기고 슬롯과 티켓을 건드리지 않는다. 내면 지켜보는 프로세스가 그 세션을 끝낸다.

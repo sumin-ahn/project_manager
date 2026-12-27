@@ -4,17 +4,19 @@
 //! 평소의 `pm update` 는 사람이 고친 파일을 남기거나 git 에 있으면 백업 없이 덮는다. 이전에서만 여기서 먼저 백업하고 지우거나 바꾸므로, 뒤에 도는 맞추기에는
 //! 남은 일이 없다. 파일마다 옛 꼴이 있을 때만 하므로 끊긴 뒤 다시 부르면 남은 것부터 한다.
 
-use crate::bridge::CloneReport;
-use crate::bridge_leftovers::{once_committed, sweep, Fate, Swept};
+use crate::areas_store::registered_repo_names;
+use crate::bridge::{tree_entries, CloneReport};
+use crate::bridge_leftovers::{once_committed, role_definitions, sweep, Fate, Swept};
 use crate::bridge_records::{engine, exists, Run};
 use crate::clock::today_local;
 use crate::conf_store::load;
 use crate::ctx::Ctx;
-use crate::fs::{is_absent, read_bytes, FsError};
-use crate::install_files::{metadata_is_linklike, read_dest_text_keeping_newlines, write_dest_atomic};
+use crate::fs::{is_absent, is_dir, read_bytes, FsError};
+use crate::git_hooks::bare_git;
+use crate::install_files::{metadata_is_linklike, write_dest_atomic};
 use crate::install_receipt::{load_install_receipt, INSTALL_RECEIPT_RELPATH};
 use crate::manifest_store::is_board_separated;
-use crate::paths::{areas_file, display, wiki_dir};
+use crate::paths::{architecture_file, areas_file, bare_repo_path, display, domain_dir, status_file, wiki_dir};
 use crate::process::InterruptGuard;
 use crate::record_push::{changed_paths, committed_text, Place};
 use crate::shipped::{entry_shipping, merge_template_manifests, EntryShipping};
@@ -22,16 +24,22 @@ use crate::update_apply::write_planned;
 use crate::update_plan::{plan_update, PlanStop};
 use pm_core::adapter_judgment::content_sha256;
 use pm_core::areas_rules::{areas_set_cell_text, parse_areas_text, registered_repos, row_for_repo, row_get, with_canonical_header};
-use pm_core::bridge_rules::{carry_local_doc, is_entry_stub, protected_items, rewrite_text, v111_table, with_asked, ENTRY_STUB_SCRIPTS, V1_ENGINE_INIT_REL, V1_TOOLS_REL};
+use pm_core::bridge_rules::{carry_local_doc, is_entry_stub, protected_items, rewrite_text, Protected, v111_table, with_asked, ENTRY_STUB_SCRIPTS, V1_ENGINE_INIT_REL, V1_TOOLS_REL};
+use pm_core::bridge_round_rules::edit_frontmatter;
+use pm_core::doc_pages::NON_PAGE_FILES;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::install_rules::{BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS};
 use pm_core::manifest_rules::dest_relpath_for;
 use pm_core::shipped_record::ShippedEntry;
+use pm_core::ticket_rules::parse_ticket_text;
 use pm_core::update_rules::{is_agent_card, FileAction, KIND_NEW};
+use pm_pycompat::pyyaml::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const ASK_COLUMN: &str = "ask";
+/// 커밋을 가리키는 가장 짧은 글.
+const SHORT_COMMIT: usize = 7;
 const ROLE_LOCAL: &str = "pm_role.local.md";
 /// 옛 이름이 남으면 되새김이 멎거나 없는 문서를 가리키는, 프로젝트가 적은 문서.
 const LOCAL_DOCS: [&str; 2] = ["pm_playbook.local.md", "pm_principles.local.md"];
@@ -76,6 +84,19 @@ pub(crate) fn dropped_files(root: &Path, harnesses: &[&'static str]) -> Result<V
     let separated = is_board_separated(root).map_err(engine)?;
     let old = v111_table().engine_bases(harnesses).into_iter().map(|(path, sha256)| (dest_relpath_for(path, separated), sha256));
     Ok(old.filter(|(rel, _)| !shipped.contains(rel)).collect())
+}
+
+/// 이전이 지웠고 지금 없는 파일의 홈 경로. 설정과 진입 문서가 아직 가리키는지 본다.
+pub(crate) fn removed_files(root: &Path, harnesses: &[&'static str]) -> Result<Vec<String>, PmError> {
+    let dropped = dropped_files(root, harnesses)?.into_iter().map(|(rel, _)| rel);
+    let known = dropped.chain(RETIRED_BY_V111.map(str::to_string)).chain(role_definitions()).chain(crate::bridge::REMOVED_RELS.map(str::to_string));
+    let mut gone = Vec::new();
+    for rel in known {
+        if !exists(&at(root, &rel))? {
+            gone.push(rel);
+        }
+    }
+    Ok(gone)
 }
 
 /// M4. 이제 깔지 않는 파일을 지운다. 남기면 하네스가 없어진 스킬과 명령을 계속 보여 준다. 고친 파일은 백업한다. 끊기면 거짓이다.
@@ -197,72 +218,102 @@ fn own_place(rel: &str) -> Option<String> {
     own.then(|| format!("{WIKI}{stem}.local.md"))
 }
 
-/// M9 와 `areas.md` 의 머리. 옛 머리와 구분선을 정식의 두 줄로 바꾸고, 1.x 의 보호 영역을 모든 저장소의 `ask` 칸에 더한다. 옮기지 못한 줄은 모두 보인다.
-pub(crate) fn carry_areas(run: &Run) -> Result<(), PmError> {
-    let ctx = run.ctx;
-    let role = match read_bytes(&wiki_dir(&ctx.home).join(ROLE_LOCAL)) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(FsError::Io { error, .. }) if is_absent(&error) => String::new(),
-        Err(error) => return Err(engine(error)),
+/// `areas.md` 의 정식 머리와 1.x 의 보호 영역을 적은 결과. 이미 적은 표로 다시 불러도 같은 답이라, 끝의 알림은 파일에서 다시 만든다.
+struct Areas {
+    path: PathBuf,
+    text: String,
+    new: String,
+    protected: Protected,
+    wide: bool,
+    /// 보호 영역이 모두 적힌 저장소.
+    asked: Vec<String>,
+    /// 적지 못한 저장소와 까닭.
+    failed: Vec<String>,
+    /// 표의 머리를 읽지 못한 까닭.
+    unread: Option<String>,
+}
+
+fn areas_with_protected(ctx: &Ctx) -> Result<Areas, PmError> {
+    let read = |path: &Path| match read_bytes(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(FsError::Io { error, .. }) if is_absent(&error) => Ok(None),
+        Err(error) => Err(engine(error)),
     };
-    let protected = protected_items(&role);
+    let role = read(&wiki_dir(&ctx.home).join(ROLE_LOCAL))?.unwrap_or_default();
+    let protected = protected_items(&String::from_utf8_lossy(&role));
     let path = areas_file(&ctx.home)?;
-    let rel = run.rel(&path)?;
-    let text = match read_dest_text_keeping_newlines(&run.root, &rel) {
-        Ok(text) => text,
-        Err(error) if error.is_absent() => String::new(),
-        Err(error) => return Err(engine(error)),
+    let text = match read(&path)? {
+        Some(bytes) => String::from_utf8(bytes).map_err(|_| engine(EngineError::new("실행 오류", format!("{} 가 UTF-8 이 아니다", display(&path)))))?,
+        None => String::new(),
     };
-    let mut new = text.clone();
-    let (mut head, mut asked, mut failed) = ("", Vec::new(), Vec::new());
-    match with_canonical_header(&text) {
+    let mut found = Areas { new: text.clone(), path, text, protected, wide: false, asked: Vec::new(), failed: Vec::new(), unread: None };
+    match with_canonical_header(&found.text) {
         Ok(wide) => {
-            head = if wide.is_some() { " 의 머리" } else { "" };
-            new = wide.unwrap_or(new);
-            let rows = parse_areas_text(&new).1;
-            for repo in registered_repos(&rows).into_iter().filter(|_| !protected.items.is_empty()) {
-                let cell = row_for_repo(&rows, &repo).and_then(|row| row_get(row, ASK_COLUMN)).unwrap_or_default();
-                match with_asked(cell, &protected.items) {
-                    Ok(None) => asked.push(repo),
-                    Ok(Some(cell)) => match areas_set_cell_text(&new, &repo, ASK_COLUMN, &cell) {
-                        Ok((changed, _)) => {
-                            new = changed;
-                            asked.push(repo);
-                        }
-                        Err(error) => failed.push(format!("{repo} ({error})")),
-                    },
-                    Err(why) => failed.push(format!("{repo} (지금 값 {why})")),
-                }
-            }
+            found.wide = wide.is_some();
+            found.new = wide.unwrap_or(found.new);
         }
-        Err(error) => ctx.out.err_line(&format!("  [알림] {error}")),
+        Err(error) => {
+            found.unread = Some(error.to_string());
+            return Ok(found);
+        }
     }
-    if new != text {
-        let backup = run.backup(&path)?;
-        write_dest_atomic(&run.root, &rel, new.as_bytes()).map_err(engine)?;
-        ctx.out.line(&format!("  [줄 바꿈] {rel}{head} (백업: {backup})"));
+    let rows = parse_areas_text(&found.new).1;
+    for repo in registered_repos(&rows).into_iter().filter(|_| !found.protected.items.is_empty()) {
+        let cell = row_for_repo(&rows, &repo).and_then(|row| row_get(row, ASK_COLUMN)).unwrap_or_default();
+        match with_asked(cell, &found.protected.items) {
+            Ok(None) => found.asked.push(repo),
+            Ok(Some(cell)) => match areas_set_cell_text(&found.new, &repo, ASK_COLUMN, &cell) {
+                Ok((changed, _)) => {
+                    found.new = changed;
+                    found.asked.push(repo);
+                }
+                Err(error) => found.failed.push(format!("{repo} ({error})")),
+            },
+            Err(why) => found.failed.push(format!("{repo} (지금 값 {why})")),
+        }
     }
-    if !protected.items.is_empty() && !asked.is_empty() {
+    Ok(found)
+}
+
+/// M9 와 `areas.md` 의 머리. 옛 머리와 구분선을 정식의 두 줄로 바꾸고, 1.x 의 보호 영역을 모든 저장소의 `ask` 칸에 더한다.
+pub(crate) fn carry_areas(run: &Run) -> Result<(), PmError> {
+    let (ctx, areas) = (run.ctx, areas_with_protected(run.ctx)?);
+    if areas.new != areas.text {
+        let rel = run.rel(&areas.path)?;
+        let backup = run.backup(&areas.path)?;
+        write_dest_atomic(&run.root, &rel, areas.new.as_bytes()).map_err(engine)?;
+        ctx.out.line(&format!("  [줄 바꿈] {rel}{} (백업: {backup})", if areas.wide { " 의 머리" } else { "" }));
+    }
+    let items = &areas.protected.items;
+    if !items.is_empty() && !areas.asked.is_empty() {
         ctx.out.line(&format!(
             "  [옮김] 보호 영역 {}개를 {} 의 ask 칸에 적었다: {}. 이 파일이 든 변경은 올리기 전에 사용자의 확인을 받는다",
-            protected.items.len(),
-            asked.join(", "),
-            protected.items.join(", ")
+            items.len(),
+            areas.asked.join(", "),
+            items.join(", ")
         ));
     }
-    let moved: Vec<String> = if asked.is_empty() { protected.items.iter().map(|item| item.trim_start_matches("file:").to_string()).collect() } else { Vec::new() };
-    let left: Vec<String> = protected.unread.iter().chain(&moved).map(|line| format!("\"{line}\"")).collect();
-    if !left.is_empty() {
-        ctx.out.line(&format!("⚠️ 옮기지 못한 보호 영역: {}. `pm config verify <저장소> --ask 'file:<경로>'` 로 적는다", left.join(", ")));
-    }
-    if !failed.is_empty() {
-        ctx.out.line(&format!("⚠️ 보호 영역을 적지 못한 저장소: {}. `pm config verify <저장소> --ask '{}'` 로 적는다", failed.join(", "), protected.items.join("; ")));
-    }
-    if !asked.is_empty() && !protected.partly.is_empty() {
-        ctx.out.line("  [알림] 보호 영역의 줄에 경로가 아닌 글도 있다. 빠진 것이 없는지 본다:");
-        protected.partly.iter().for_each(|line| ctx.out.line(&format!("    - {line}")));
-    }
     Ok(())
+}
+
+/// 옮기지 못한 보호 영역. 끝 안내 앞에 모두 보인다.
+pub(crate) fn areas_to_fix(ctx: &Ctx) -> Result<Vec<String>, PmError> {
+    let areas = areas_with_protected(ctx)?;
+    let items = &areas.protected.items;
+    let mut lines: Vec<String> = areas.unread.iter().map(|error| format!("⚠️ {error}")).collect();
+    let moved = items.iter().filter(|_| areas.asked.is_empty()).map(|item| item.trim_start_matches("file:"));
+    let left: Vec<String> = areas.protected.unread.iter().map(String::as_str).chain(moved).map(|line| format!("\"{line}\"")).collect();
+    if !left.is_empty() {
+        lines.push(format!("⚠️ 옮기지 못한 보호 영역: {}. `pm config verify <저장소> --ask 'file:<경로>'` 로 적는다", left.join(", ")));
+    }
+    if !areas.failed.is_empty() {
+        lines.push(format!("⚠️ 보호 영역을 적지 못한 저장소: {}. `pm config verify <저장소> --ask '{}'` 로 적는다", areas.failed.join(", "), items.join("; ")));
+    }
+    if !areas.asked.is_empty() && !areas.protected.partly.is_empty() {
+        lines.push("  [알림] 보호 영역의 줄에 경로가 아닌 글도 있다. 빠진 것이 없는지 본다:".to_string());
+        lines.extend(areas.protected.partly.iter().map(|line| format!("    - {line}")));
+    }
+    Ok(lines)
 }
 
 /// M10 이 고칠 문서의 경로, 바꾼 글, 바꾸지 못한 원칙의 줄 번호. 고칠 것이 없는 문서와 UTF-8 이 아닌 문서는 들지 않는다.
@@ -286,8 +337,12 @@ fn local_docs(ctx: &Ctx) -> Result<Vec<(PathBuf, String, Vec<usize>)>, PmError> 
 
 /// M10 이 바꿀 파일의 홈 경로. 고치던 변경이 있거나 링크면 쓰기 전에 멈추게 한다.
 pub(crate) fn local_docs_to_change(ctx: &Ctx) -> Result<Vec<String>, PmError> {
-    let docs = local_docs(ctx)?;
-    Ok(docs.iter().filter_map(|(path, ..)| path.strip_prefix(&ctx.home.root).ok()).map(slashed).collect())
+    let mut paths: Vec<PathBuf> = local_docs(ctx)?.into_iter().map(|(path, ..)| path).collect();
+    let docs = upstream_docs(ctx)?;
+    if repos_of(ctx, &docs)?.len() == 1 {
+        paths.extend(docs.into_iter().map(|doc| doc.path));
+    }
+    Ok(paths.iter().filter_map(|path| path.strip_prefix(&ctx.home.root).ok()).map(slashed).collect())
 }
 
 pub(crate) fn slashed(rel: &Path) -> String {
@@ -296,18 +351,142 @@ pub(crate) fn slashed(rel: &Path) -> String {
 
 /// M10. 없어진 문서와 위임을 가리키던 이름을 바꾼다.
 pub(crate) fn carry_local_docs(run: &Run) -> Result<(), PmError> {
-    for (path, new, left) in local_docs(run.ctx)? {
+    for (path, new, _) in local_docs(run.ctx)? {
         let rel = run.rel(&path)?;
         if read_bytes(&path).map_err(engine)? != new.as_bytes() {
             let backup = run.backup(&path)?;
             write_dest_atomic(&run.root, &rel, new.as_bytes()).map_err(engine)?;
             run.ctx.out.line(&format!("  [줄 바꿈] {rel} (백업: {backup})"));
         }
-        for line in left {
-            run.ctx.out.line(&format!("⚠️ {rel}:{line} 의 `[delegate: …]` 는 이제 없는 기준이라 되새김에서 빠진다. `[shell: …]` 로 고쳐 적는다"));
-        }
     }
     Ok(())
+}
+
+/// 손으로 고칠 원칙의 줄. 끝 안내 앞에 보인다.
+pub(crate) fn unread_principles(ctx: &Ctx) -> Result<Vec<String>, PmError> {
+    let mut lines = Vec::new();
+    for (path, _, left) in local_docs(ctx)? {
+        let rel = path.strip_prefix(&ctx.home.root).map(slashed).unwrap_or_else(|_| display(&path));
+        lines.extend(left.iter().map(|line| format!("⚠️ {rel}:{line} 의 `[delegate: …]` 는 이제 없는 기준이라 되새김에서 빠진다. `[shell: …]` 로 고쳐 적는다")));
+    }
+    Ok(lines)
+}
+
+/// 1.x 가 문서의 `repo` 칸에 적던, 프레임워크를 받던 저장소의 이름. 이전은 그 자리를 정하던 `upstream.path` 를 지운다.
+const OLD_OWNER: &str = "upstream";
+const OWNER_FIELD: &str = "repo";
+
+/// 낡음을 판정하는 문서 하나.
+struct OwnedDoc {
+    path: PathBuf,
+    text: String,
+    verified_at: Option<String>,
+}
+
+/// 낡음을 판정하는 문서(domain, architecture, status)의 경로.
+fn judged_docs(ctx: &Ctx) -> Result<Vec<PathBuf>, PmError> {
+    let (mut paths, folder) = (Vec::new(), domain_dir(&ctx.home));
+    if is_dir(&folder).map_err(engine)? {
+        tree_entries(&folder, &mut paths, &mut Vec::new())?;
+    }
+    paths.retain(|path| path.extension().is_some_and(|extension| extension == "md") && !NON_PAGE_FILES.iter().any(|name| path.ends_with(name)));
+    paths.extend([architecture_file(&ctx.home), status_file(&ctx.home)]);
+    paths.sort();
+    Ok(paths)
+}
+
+/// 머리말의 `name` 칸이 글이면 그 글. 머리말을 읽을 수 없으면 None 이고 그 문서는 `pm domain lint` 가 말한다.
+fn header_text(text: &str, name: &str) -> Option<String> {
+    match parse_ticket_text(text, "").ok()?.0.get(name)? {
+        Value::Str(value) => Some(value.clone()),
+        _ => None,
+    }
+}
+
+/// `repo: upstream` 인 문서.
+fn upstream_docs(ctx: &Ctx) -> Result<Vec<OwnedDoc>, PmError> {
+    let mut docs = Vec::new();
+    for path in judged_docs(ctx)? {
+        let bytes = match read_bytes(&path) {
+            Ok(bytes) => bytes,
+            Err(FsError::Io { error, .. }) if is_absent(&error) => continue,
+            Err(error) => return Err(engine(error)),
+        };
+        let Ok(text) = String::from_utf8(bytes) else { continue };
+        if header_text(&text, OWNER_FIELD).as_deref() == Some(OLD_OWNER) {
+            let commit = |value: &String| value.len() >= SHORT_COMMIT && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+            docs.push(OwnedDoc { verified_at: header_text(&text, "verified_at").filter(commit), path, text });
+        }
+    }
+    Ok(docs)
+}
+
+/// 문서를 검증한 커밋이 하나라도 든 등록 저장소. 받은 주소와 폴더는 PC 마다 달라 견주지 않는다.
+fn repos_of(ctx: &Ctx, docs: &[OwnedDoc]) -> Result<Vec<String>, PmError> {
+    let commits: BTreeSet<&str> = docs.iter().filter_map(|doc| doc.verified_at.as_deref()).collect();
+    let mut found = Vec::new();
+    if commits.is_empty() {
+        return Ok(found);
+    }
+    for repo in registered_repo_names(&ctx.home).map_err(engine)? {
+        let bare = bare_repo_path(&ctx.home, &repo);
+        if !is_dir(&bare).map_err(engine)? {
+            continue;
+        }
+        for commit in &commits {
+            if bare_git(ctx, &bare, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).map_err(engine)?.code == 0 {
+                found.push(repo);
+                break;
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// 문서의 `repo: upstream` 을 같은 저장소의 등록한 이름으로 바꾼다. 하나로 정할 수 없으면 두고, 끝에서 `unowned_docs` 가 알린다.
+pub(crate) fn carry_doc_owners(run: &Run) -> Result<(), PmError> {
+    let docs = upstream_docs(run.ctx)?;
+    let [repo] = &repos_of(run.ctx, &docs)?[..] else { return Ok(()) };
+    // 저장소를 정해 준 문서를 끝에 바꾼다. 바꾸다 끊겨도 남은 문서로 다시 정할 수 있다.
+    let (mut docs, mut last) = (docs, Vec::new());
+    for index in (0..docs.len()).rev() {
+        if !repos_of(run.ctx, &docs[index..=index])?.is_empty() {
+            last.push(docs.remove(index));
+        }
+    }
+    docs.append(&mut last);
+    let (mut changed, mut folder) = (0, String::new());
+    for doc in &docs {
+        let Ok(new) = edit_frontmatter(&doc.text, &[(OWNER_FIELD, Some(repo))]) else { continue };
+        let rel = run.rel(&doc.path)?;
+        let backup = run.backup(&doc.path)?;
+        folder = backup.split("/wiki/").next().unwrap_or_default().to_string();
+        write_dest_atomic(&run.root, &rel, new.as_bytes()).map_err(engine)?;
+        changed += 1;
+    }
+    if changed > 0 {
+        run.ctx.out.line(&format!("  [줄 바꿈] 문서 {changed}개의 `repo: {OLD_OWNER}` 을 `repo: {repo}` 으로 바꿨다 (백업: {folder}/wiki/)"));
+    }
+    Ok(())
+}
+
+/// 어느 저장소의 문서인지 정하지 못한 문서. 끝 안내 앞에 보인다.
+pub(crate) fn unowned_docs(ctx: &Ctx) -> Result<Vec<String>, PmError> {
+    let docs = upstream_docs(ctx)?;
+    if docs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let why = match &repos_of(ctx, &docs)?[..] {
+        [] => "검증한 커밋이 든 등록 저장소가 없다".to_string(),
+        [repo] => format!("머리말을 고쳐 쓰지 못했다. 저장소는 {repo} 다"),
+        repos => format!("둘 이상이다: {}", repos.join(", ")),
+    };
+    let names: Vec<String> = docs.iter().map(|doc| doc.path.strip_prefix(wiki_dir(&ctx.home)).map(slashed).unwrap_or_else(|_| display(&doc.path))).collect();
+    Ok(vec![format!(
+        "⚠️ 문서 {}개의 `repo: {OLD_OWNER}` 이 어느 저장소인지 정하지 못했다({why}). 그대로 두면 낡음을 판정하지 못하고 맡은 일에 실리지 않는다. 등록하지 않은 저장소면 `pm config repo add <이름> --git <주소>` 뒤에, 머리말을 `repo: <이름>` 으로 고친다: {}",
+        docs.len(),
+        names.join(", ")
+    )])
 }
 
 // ── 옮긴 것 올리기 ──
@@ -351,6 +530,19 @@ pub(crate) fn moved_files(ctx: &Ctx) -> Result<Vec<String>, PmError> {
             moved.push(path);
         }
     }
+    let repos = registered_repo_names(&ctx.home).map_err(engine)?;
+    for path in changed_paths(ctx, Place::Home, Some(&judged_docs(ctx)?))? {
+        let now = match read_bytes(&path) {
+            Ok(bytes) => bytes,
+            Err(FsError::Io { error, .. }) if is_absent(&error) => continue,
+            Err(error) => return Err(engine(error)),
+        };
+        let Some(repo) = std::str::from_utf8(&now).ok().and_then(|text| header_text(text, OWNER_FIELD)).filter(|repo| repos.contains(repo)) else { continue };
+        let Some(old) = committed_text(ctx, Place::Home, &path)?.filter(|text| header_text(text, OWNER_FIELD).as_deref() == Some(OLD_OWNER)) else { continue };
+        if edit_frontmatter(&old, &[(OWNER_FIELD, Some(&repo))]).is_ok_and(|text| content_sha256(text.as_bytes()) == content_sha256(&now)) {
+            moved.push(path);
+        }
+    }
     let inside = |path: PathBuf| path.strip_prefix(root).map(slashed).map_err(|_| engine(EngineError::new("실행 오류", format!("홈 밖의 경로다: {}", display(&path)))));
     moved.into_iter().map(inside).collect()
 }
@@ -369,7 +561,7 @@ fn under_link(root: &Path, path: &Path) -> Result<bool, PmError> {
 }
 
 fn rewritten(text: &str) -> String {
-    rewrite_text(text).text
+    rewrite_text(text).0
 }
 
 fn carried(text: &str) -> String {
@@ -381,10 +573,15 @@ fn is_stub(path: &Path) -> Result<bool, PmError> {
     Ok(ENTRY_STUB_SCRIPTS.contains(&name.as_str()) && is_entry_stub(&read_bytes(path).map_err(engine)?))
 }
 
-/// 앞에서 올리지 못한 이전의 파일. 커밋된 글에 1.11 의 엔진이 있고 작업 폴더에 없으면 그렇다. Windows 에서 비워 둔 진입 스크립트를 지운 것도 든다.
-pub(crate) fn unsent_move(ctx: &Ctx) -> Result<Vec<PathBuf>, PmError> {
+/// 옮긴 홈의 파일을 아직 커밋하지 못했는가. 커밋된 글에 1.11 의 엔진이 있고 작업 폴더에 없으면 그렇다.
+pub(crate) fn home_not_committed(ctx: &Ctx) -> Result<bool, PmError> {
     let marker = at(&ctx.home.root, V1_ENGINE_INIT_REL);
-    if !exists(&marker)? && committed_text(ctx, Place::Home, &marker)?.is_some() {
+    Ok(!exists(&marker)? && committed_text(ctx, Place::Home, &marker)?.is_some())
+}
+
+/// 앞에서 올리지 못한 이전의 파일. Windows 에서 비워 둔 진입 스크립트를 지운 것도 든다.
+pub(crate) fn unsent_move(ctx: &Ctx) -> Result<Vec<PathBuf>, PmError> {
+    if home_not_committed(ctx)? {
         return Ok(moved_files(ctx)?.iter().map(|rel| at(&ctx.home.root, rel)).collect());
     }
     let mut stubs = Vec::new();

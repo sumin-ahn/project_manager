@@ -28,6 +28,7 @@ use crate::worktree_status::RepoReads;
 use crate::areas_store::require_home_git_top;
 use pm_core::areas_rules::registered_repos;
 use pm_core::bootstrap_history::{last_handoff_header_line, task_handoff_entry};
+use pm_core::handoff_text::records_after_handoff;
 use pm_core::bootstrap_report::{
     archived_refusal, blocking_lint_warning, build_json, build_markdown, elsewhere_refusal, force_handover_notice, lint_result,
     switched_notice, BoardSummary, GitSummary, HandoffContext, Handover, LogEntryView, Report, TaskInfo,
@@ -321,6 +322,7 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &
         title: entry.title.to_string(),
         body: entry.body.unwrap_or_default().to_string(),
     });
+    let later_records = records_after_handoff(log.as_deref().unwrap_or_default(), &names)?;
     let user_continuity = collect_user_continuity(ctx, log.as_deref().and_then(|log| last_handoff_header_line(log, &names)))?;
     let session_num = next_task_session(&ctx.home, &names, log.as_deref().unwrap_or_default())?;
     let now = ctx.clock.now();
@@ -347,6 +349,7 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &
             user_continuity,
         },
         log_entry,
+        later_records,
         handoff,
         task: TaskInfo {
             name: outcome.task.name.clone(),
