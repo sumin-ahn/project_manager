@@ -289,12 +289,12 @@ fn is_done(case: &Case, ordinal: u64) -> bool {
     review_stage(&submit_records(&case.rounds[ordinal as usize - 1].text)) == ReviewStage::Done
 }
 
-/// 닫힐 때까지 보인 첫 줄만 따라간다. 남은 리뷰를 내기 전에는 닫히지 않고, 먼저 할 일이 없으면 첫 명령이 그 라운드를 이어 쓴다.
-fn close(mut case: Case, ordinal: u64, decision: &str) {
+/// 닫힐 때까지 보인 첫 줄만 따라간다. `left` 는 남은 리뷰의 순번이다. 그것을 내기 전에는 닫히지 않고, 먼저 할 일이 없으면 첫 명령이 그 라운드를 이어 쓴다.
+fn close(mut case: Case, left: Option<u64>, decision: &str) {
     let mut steps = Vec::new();
     loop {
         let (ticket, now) = (case.ticket(), next(case.ticket()));
-        let waiting = !is_done(&case, ordinal);
+        let waiting = left.is_some_and(|ordinal| !is_done(&case, ordinal));
         assert!(!(waiting && now.closable), "[{}] 닫힌다: {steps:#?}", case.name);
         if now.closable {
             assert_eq!(accepted(&ticket), Vec::<String>::new(), "[{}] 확인하지 않은 지적이 있는데 닫힌다: {steps:#?}", case.name);
@@ -306,9 +306,9 @@ fn close(mut case: Case, ordinal: u64, decision: &str) {
         // 정할 지적이 있거나, 낼 것이 있어 리뷰를 맡길 수 없는 때.
         let first = undecided(&ticket).is_ok_and(|reviews| !reviews.is_empty())
             || (case.direct && !case.sent)
-            || (!case.direct && !ticket.reviews_design(ordinal) && (ticket.unsent_development().is_some() || ticket.reviews_design(u64::MAX)));
+            || (!case.direct && !left.is_some_and(|ordinal| ticket.reviews_design(ordinal)) && (ticket.unsent_development().is_some() || ticket.reviews_design(u64::MAX)));
         let went = follow(&mut case, item, decision);
-        assert!(!waiting || first || went == Some(ordinal), "[{}] 남은 라운드를 이어 쓰지 않는다: {steps:#?}", case.name);
+        assert!(!waiting || first || went == left, "[{}] 남은 라운드를 이어 쓰지 않는다: {steps:#?}", case.name);
     }
 }
 
@@ -329,14 +329,96 @@ fn a_written_review_always_holds_the_cluster() {
                 continue;
             }
             case.name = format!("{left:?} | {}", case.name);
-            // 앞에서 받아들인 지적이 있는데 마지막 반려를 모두 물리치면, 남은 리뷰가 없어도 종결이 기계 확인을 바란다. 여기서 볼 것이 아니다.
-            if left == Left::Reject && case.name.ends_with("그 뒤 없음") && !case.dispositions.contains("accepted") {
-                work.push((case.clone(), ordinal, "rejected"));
+            if left == Left::Reject && case.name.ends_with("그 뒤 없음") {
+                work.push((case.clone(), Some(ordinal), "rejected"));
             }
-            work.push((case, ordinal, "accepted"));
+            work.push((case, Some(ordinal), "accepted"));
         }
     }
-    assert_eq!(work.len(), 855);
+    assert_eq!(work.len(), 891);
+    close_all(&work);
+}
+
+/// 받아들인 지적의 확인.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Confirms {
+    Silent,
+    Resolved,
+    Unresolved,
+}
+
+/// `by` 가 낸 리뷰. 양식이 보인 지적의 확인과 새 지적이다.
+fn review(case: &mut Case, by: &str, confirms: Confirms, new: Other) {
+    let ids = if confirms == Confirms::Silent { Vec::new() } else { confirmable(case, by) };
+    let ordinal = case.ordinal();
+    let id = format!("F-{ordinal:03}");
+    let mut text = review_text((new != Other::Passed).then_some(id.as_str()), &ids);
+    if confirms == Confirms::Unresolved {
+        text = text.replace("\"status\":\"resolved\"", "\"status\":\"unresolved\"");
+    }
+    case.push(REVIEWER, with_submit_record(&text, &record(by)));
+    if let Some(decision) = match new { Other::Accepted => Some("accepted"), Other::Rejected => Some("rejected"), _ => None } {
+        case.decide(ordinal, decision);
+    }
+}
+
+/// 남은 리뷰가 없는 평범한 티켓. 받아들인 지적을 고친 뒤의 리뷰, 그 뒤에 고친 것, 그 뒤의 리뷰가 어떤 것이든 막혔으면 되는 명령이 있고, 따라가면 확인하지 않은
+/// 지적 없이 닫힌다. 첫 지적을 어느 리뷰도 풀렸다고 적지 않았으면 처음부터 닫히지는 않는다.
+#[test]
+fn every_reviewed_ticket_has_a_way_to_close() {
+    let mut work = Vec::new();
+    let confirms = [Confirms::Silent, Confirms::Resolved, Confirms::Unresolved];
+    for first in confirms {
+        for new in [Other::Passed, Other::Undecided, Other::Accepted, Other::Rejected] {
+            for by in [REVIEWER, SECOND] {
+                let mut start = beginnings().remove(0);
+                other(&mut start, REVIEWER, Other::Accepted);
+                start.work(DEVELOPER);
+                review(&mut start, by, first, new);
+                start.name = format!("평범함 | {by} {first:?} {new:?}");
+                for fixed in [false, true] {
+                    let mut start = start.clone();
+                    if fixed {
+                        start.work(DEVELOPER);
+                        start.name.push_str(" | 고친 구현");
+                    }
+                    for direct in [false, true] {
+                        let mut case = start.clone();
+                        (case.direct, case.sent) = (direct, direct);
+                        case.name.push_str(if direct { " | pm-direct" } else { "" });
+                        let now = next(case.ticket());
+                        assert!(first == Confirms::Resolved || !now.closable, "[{}] 닫힌다", case.name);
+                        assert!(first != Confirms::Resolved || !matches!(new, Other::Passed | Other::Rejected) || now.closable, "[{}] 막힌다: {:?}", case.name, now.items.first().map(|item| &item.text));
+                        work.push((case, None, "accepted"));
+                    }
+                    for (again, last) in confirms.into_iter().flat_map(|again| [(again, Other::Passed), (again, Other::Rejected)]) {
+                        let mut case = start.clone();
+                        review(&mut case, REVIEWER, again, last);
+                        case.name.push_str(&format!(" | {again:?} {last:?}"));
+                        work.push((case, None, "rejected"));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(work.len(), 384);
+    close_all(&work);
+}
+
+/// 1.x 의 리뷰는 판정의 글과 블록이 서로 다를 수 있다. 막고, 다시 리뷰하는 명령을 보인다.
+#[test]
+fn an_unreadable_verdict_is_reviewed_again() {
+    let mut case = beginnings().remove(0);
+    other(&mut case, REVIEWER, Other::Accepted);
+    case.work(DEVELOPER);
+    let text = review_text(None, &confirmable(&case, REVIEWER)).replace("- 없음", "- 고칠 것이 있다").replace("판정: 통과", "판정: 반려");
+    case.push(REVIEWER, with_submit_record(&text, &record(REVIEWER)));
+    let now = next(case.ticket());
+    assert!(!now.closable && now.items[0].text.contains("`pm session assign code-reviewer C-coupon '<글>'`"), "{:?}", now.items[0].text);
+    close(case, None, "accepted");
+}
+
+fn close_all(work: &[(Case, Option<u64>, &str)]) {
     std::thread::scope(|scope| {
         for part in work.chunks(work.len().div_ceil(4)) {
             scope.spawn(move || part.iter().for_each(|(case, ordinal, decision)| close(case.clone(), *ordinal, decision)));

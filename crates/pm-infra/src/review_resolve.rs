@@ -213,6 +213,25 @@ mod tests {
         assert!(written.contains("\"status\":\"unresolved\""), "{written}");
     }
 
+    /// 뒤에 낸 리뷰가 새 지적을 냈고 PM 이 모두 물리친 1.x 의 티켓. 앞 지적은 기계 확인이든 리뷰의 확인이든 하나가 있으면 끝난다. 둘 다 없고 되는 확인 명령이
+    /// 있으면 돌려 적는다.
+    #[test]
+    fn one_confirmation_is_enough_when_the_new_findings_are_rejected() {
+        let (spec, mut rounds) = review_fixture::accepted_ticket("git --version", "git version");
+        let machine = resolve(&spec, &rounds).3.split_once("# T-0001\n").unwrap().1.to_string();
+        let silent = review_fixture::reviewer_round_text(&[review_fixture::finding("F-002")]);
+        let resolved = silent.replace("\"confirmations\":[]", r#""confirmations":[{"id":"F-001","status":"resolved","evidence":"봤다"}]"#);
+        assert_ne!(silent, resolved);
+        let rejected = review_fixture::disposition_block(3, vec![review_fixture::decision("F-002", "rejected", None)]);
+        for (name, area, text, ran) in [("기계 확인", &machine, &silent, false), ("리뷰의 확인", &spec, &resolved, false), ("둘 다", &machine, &resolved, false), ("없음", &spec, &silent, true)] {
+            rounds.truncate(2);
+            rounds.push(review_fixture::round(3, "code-reviewer", text.clone()));
+            let (result, out, err, written) = resolve(&format!("{area}\n{rejected}"), &rounds);
+            assert!(result.unwrap(), "{name}: {err}");
+            assert_eq!((out.contains("기계 확인 1건 기입 (미해소 0)"), written.matches("## PM 기계 확인").count()), (ran, usize::from(ran || area == &machine)), "{name}: {out}");
+        }
+    }
+
     /// must-fix 0 이면 명령을 돌리지 않고 무대상, PM 소유 행만 있으면 실행 없이 기입, 입력 점검 실패는 명령 앞에서 거절.
     #[test]
     fn no_target_pm_owned_and_review_refusals() {

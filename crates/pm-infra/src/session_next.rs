@@ -34,7 +34,7 @@ use pm_core::design_rules::DesignGap;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home_doc_rules::{adr_blank_sections, is_numbered};
 use pm_core::review_contract::has_undecided_findings;
-use pm_core::review_state::{implementation_reviews, last_reviews, parse_pm_review_accepted, review_resolution_input_problem, PM_DIRECT_TIER};
+use pm_core::review_state::{fixed_but_unconfirmed, implementation_reviews, last_reviews, parse_pm_review_accepted, review_engine_error, review_resolution_input_problem, PM_DIRECT_TIER};
 use pm_core::module_rules::only_module;
 use pm_core::regression_rules::{last_seconds, short, Verdict};
 use pm_core::session_rules::{pm_of, submit_records, quoted_command, subject_particle, NoticeReason, ReviewStage, SessionRole, NOTICE_ASKED, PM_NAME};
@@ -561,8 +561,15 @@ fn stage(ticket: &TicketFacts) -> Result<Stage, PmError> {
         return Ok(Stage::Ready);
     }
     Ok(match parse_pm_review_accepted(&ticket.text, &rounds) {
-        Ok(found) if !found.accepted.is_empty() => Stage::ToDevelop(format!("받아들인 지적 {}건", found.accepted.len())),
-        Ok(_) => Stage::Blocked(problem.and_then(|problem| problem.lines().next().map(str::to_string)).unwrap_or_default()),
+        Ok(found) if !found.accepted.is_empty() => {
+            let unconfirmed = fixed_but_unconfirmed(&ticket.text, &rounds).map_err(review_engine_error)?;
+            if !unconfirmed.is_empty() {
+                return Ok(Stage::ToFinishReview { by: REVIEWER.to_string(), why: format!("{} 의 고친 지적 {} 를 확인한 리뷰가 없음", ticket.id, unconfirmed.join(", ")) });
+            }
+            Stage::ToDevelop(format!("받아들인 지적 {}건", found.accepted.len()))
+        }
+        // 마지막 리뷰의 판정을 읽을 수 없다. 다시 낸 리뷰가 그것을 대신한다.
+        Ok(_) => Stage::ToFinishReview { by: REVIEWER.to_string(), why: problem.and_then(|problem| problem.lines().next().map(str::to_string)).unwrap_or_default() },
         Err(error) => Stage::Blocked(error.to_string()),
     })
 }
