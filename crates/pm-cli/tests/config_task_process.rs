@@ -132,7 +132,7 @@ fn close_does_not_report_what_the_session_was_doing() {
     let home = SlotHome::new("close-quiet", Layout::N);
     open_task(&home, "job");
     let run = home.ok(&["config", "task", "close", "job"]);
-    for forbidden in ["claim 중인 티켓", "돌려받지 않은 위임 준비", "라운드 단계", "마지막 기록"] {
+    for forbidden in ["claim 중인 티켓", "마지막 기록"] {
         assert!(!run.out.contains(forbidden), "{forbidden}: {}", run.out);
     }
 }

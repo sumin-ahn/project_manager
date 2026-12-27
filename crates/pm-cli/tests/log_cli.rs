@@ -1,4 +1,4 @@
-//! `pm log add|tail|archive` 명령 시험(R5-02 설계 6장·표 2-1·12-2·12-3).
+//! `pm log add|tail|archive|material` 명령 시험(R5-02 설계 6장·표 2-1·12-2·12-3).
 //!
 //! Python `test_pm_log.py` 의 옮김·바꿔 옮김 시험과 다른 동작 9·11~15 의 시험, 시간대 셋의 현지 날짜, 핸드오프·완료 기록이 쓴 log
 //! 항목을 읽는 왕복 시험이다. 프로세스 안 실행은 언제나 `--home <임시 홈>` 이다.
@@ -379,4 +379,46 @@ fn add_with_an_unreachable_or_advanced_remote() {
     let (first, second) = (h.log().find("| 먼저").unwrap(), h.log().find("| 나중").unwrap());
     assert!(first < second);
     assert_eq!(h.on_remote(LOG), h.log());
+}
+
+// ── material ──
+
+fn done_ticket(home: &LHome, id: &str, completed: &str) {
+    home.write(
+        &format!(".project_manager/board/tickets/done/{id}-t.md"),
+        &format!("---\nid: {id}\ntitle: 제목 {id}\nstatus: done\ncompleted_at: '{completed}'\n---\n# {id}\n\n## 목표\n새 명령 신설.\n\n## 결정\n- 기본값\n\n## 완료 조건 (Definition of Done)\n- [ ] 출하\n"),
+    );
+}
+
+/// 앞 판의 커밋 뒤에 끝난 티켓만 내고 아무것도 바꾸지 않는다. 코드 저장소나 커밋을 찾지 못하면 까닭을 낸다.
+#[test]
+fn material_lists_tickets_finished_after_the_commit() {
+    let h = LHome::new("log-material");
+    done_ticket(&h, "T-0007", "2099-01-01T00:00:00+00:00");
+    done_ticket(&h, "T-0008", "2000-01-01T00:00:00+00:00");
+    let refused = |conf: &str, since: &str, text: &str| {
+        h.write(".project_manager/local.conf", conf);
+        let run = h.run(&["log", "material", "--since", since]);
+        assert!(run.code == 1 && run.out.is_empty() && run.err.starts_with(&format!("오류: log material 실패: {text}")), "{conf}: {}", run.err);
+    };
+    refused("", "HEAD", "코드 체크아웃을 해소하지 못했습니다 — ");
+    refused("upstream.path=nope\n", "HEAD", "코드 체크아웃이 로컬 디렉터리가 아닙니다: nope — ");
+    refused(&format!("upstream.path={}\n", h.root.display()), "no-such-rev", "rev 를 해소하지 못했습니다: no-such-rev (체크아웃 ");
+    let before = h.documents();
+    let run = h.ok(&["log", "material", "--since", "HEAD"]);
+    assert!(run.out.starts_with("## T-0007 — 제목 T-0007\n- 완료: 2099-01-01T00:00:00+00:00\n") && !run.out.contains("T-0008"), "{}", run.out);
+    assert_eq!(h.documents(), before);
+    std::fs::remove_file(h.path(".project_manager/board/tickets/done/T-0007-t.md")).unwrap();
+    assert_eq!(h.ok(&["log", "material", "--since", "HEAD"]).out, "HEAD 뒤에 끝난 티켓이 없다\n");
+}
+
+/// `upstream.path` 가 `.git` 이 없는 작업 폴더면 위 폴더(PM 홈)의 커밋 시각을 쓰지 않고 멈춘다.
+#[test]
+fn material_refuses_a_slot_without_git() {
+    let lab = crate::session_support::SessionLab::new("log-material-slot");
+    let conf = lab.home.join(".project_manager/local.conf");
+    std::fs::write(&conf, format!("upstream.path={}\n", lab.slot().display())).unwrap();
+    std::fs::remove_file(lab.slot().join(".git")).unwrap();
+    let run = lab.pm(None, &["log", "material", "--since", "HEAD"]).run.unwrap();
+    assert!(run.code == 1 && run.err.starts_with("[엔진 오류] "), "{}", run.err);
 }

@@ -7,6 +7,7 @@
 
 use super::{is_home, session_env, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
 use crate::ctx::Ctx;
+use crate::harness::contract::fixed_reasoning_problem;
 use crate::paths::display;
 use crate::pool_store::edit_records;
 use crate::process::ChildEnv;
@@ -125,6 +126,10 @@ impl<'a> Claude<'a> {
 impl SessionHarness for Claude<'_> {
     fn can(&self, _row: &SessionRow) -> HarnessCan {
         HarnessCan { fork: true, delivery: Delivery::WhenIdle, output_bytes: None }
+    }
+
+    fn values_problem(&self, settings: &str, _model: &str, reasoning: Option<&str>) -> Option<String> {
+        fixed_reasoning_problem(NAME, settings, reasoning)
     }
 
     fn start(&self, launch: &Launch, from: Option<&SessionRow>, line: &str) -> Result<Turn, SessionError> {

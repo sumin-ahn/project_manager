@@ -17,7 +17,7 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::identity_args::validate_task_name;
 use pm_core::platform::Os;
 use pm_infra::ctx::Ctx;
-use pm_infra::delegate_records::is_valid_cluster_id;
+use pm_core::cluster_rules::is_valid_cluster_id;
 use pm_infra::finish_store::ticket_cluster_record;
 use pm_infra::process::InterruptGuard;
 use pm_infra::stores::areas_rows;
@@ -29,7 +29,7 @@ pub const FINISH_COMMAND: &str = "finish";
 const TARGET_COUNT_ERROR: &str =
     "완료 기록 대상은 하나다 — ticket ID 를 주거나 `--cluster <ticket-group>` 으로 묶음을 종결하라(둘 다 지정하거나 둘 다 생략할 수 없다).";
 const TASK_REQUIRED_ERROR: &str = "정상 종결은 --task <task> 가 필요하다 — 종결의 정체성(log 머리말·소유 대조)은 task 하나다. `pm finish --cluster C-<ticket-group> --task <task> --why '<까닭>'` 로 다시 실행하라.";
-/// `rounds resolve` 와 같은 묶음 ID 꼴 거절 글(PM 판단 6).
+/// `pm board review resolve` 와 같은 묶음 ID 꼴 거절 글(PM 판단 6).
 const CLUSTER_ID_FORM: &str = "--cluster는 board 묶음 기록 id 형식이어야 합니다";
 
 /// 종결 대상 — 티켓 하나(그 묶음으로 해소) 또는 묶음 하나.
@@ -162,7 +162,7 @@ mod tests {
         assert!(error.render().to_string().contains(TASK_REQUIRED_ERROR), "{}", error.render());
     }
 
-    /// 접두 없는 묶음 이름은 `rounds resolve` 와 같은 글로 종료 2(D8). 티켓 꼴의 묶음은 그 티켓의 크기 1 묶음 ID 다.
+    /// 접두 없는 묶음 이름은 종료 2(D8). 티켓 꼴의 묶음은 그 티켓의 크기 1 묶음 ID 다.
     #[test]
     fn cluster_must_be_a_record_id() {
         for bad in ["rc", "c-rc", "C-", "C-rc/x"] {

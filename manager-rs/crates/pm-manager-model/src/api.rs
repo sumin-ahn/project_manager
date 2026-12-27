@@ -328,8 +328,6 @@ pub struct ConfKeyRow {
     pub members: Option<Vec<ConfKeyMember>>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub unit: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub governed_by: Option<ConfGovernor>,
 }
 
 /// 패턴 키군에서 전개된 실명 한 행.
@@ -346,8 +344,6 @@ pub struct ConfKeyMember {
     pub recommended: Option<String>,
     #[serde(deserialize_with = "Option::deserialize")]
     pub unit: Option<String>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub governed_by: Option<ConfGovernor>,
     /// 이 행이 비었을 때 값을 물려주는 세트(모듈의 행에만 있다).
     #[serde(deserialize_with = "Option::deserialize")]
     pub inherits: Option<String>,
@@ -370,15 +366,6 @@ pub struct ConfChoices {
 pub struct ConfFetch {
     pub value: Option<String>,
     pub variants_of: Option<String>,
-}
-
-/// 그 절을 켜는 스위치 — `on` 은 켜짐으로 치는 값 목록이고 None 이면 "값이 있으면 켜짐".
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct ConfGovernor {
-    pub key: String,
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub on: Option<Vec<String>>,
-    pub reason: String,
 }
 
 /// local.conf 값 — 키 순서는 파일 순서다(그 밖의 키 절의 행 순서). 값이 글이 아니면 문서 읽기가 실패한다.

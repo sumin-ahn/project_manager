@@ -85,10 +85,9 @@ fn new_inline_issues_open_ticket_with_size_one_cluster() {
     let cluster = home.cluster("C-T-0001").expect("묶음 기록");
     assert_eq!(cluster.get("base_branch"), Some(&s("main")));
     assert_eq!(cluster.get("tickets"), Some(&seq(&["T-0001"])));
-    // 브랜치 선언은 `cluster new` 몫이라 비어 있고 예산은 기본값이다(`test_new_creates_a_size_one_cluster_and_keeps_the_existing_stdout_lines`).
+    // 브랜치 선언은 `cluster new` 몫이라 비어 있다(`test_new_creates_a_size_one_cluster_and_keeps_the_existing_stdout_lines`).
     assert_eq!(cluster.get("branch"), Some(&Value::Null));
-    let budget = pm_core::cluster_rules::CLUSTER_BUDGET_DEFAULT.iter().map(|(name, count)| (s(name), Value::Int(*count))).collect();
-    assert_eq!(cluster.get("budget"), Some(&Value::Map(budget)));
+    assert!(cluster.get("budget").is_none());
     assert!(home.board_md().contains("T-0001"));
 }
 
@@ -896,7 +895,7 @@ fn discard_accepts_a_draft_and_commits_the_move() {
 /// 돌려받지 않은 라운드 빈 양식(developer, 2026-01-02).
 const DEVELOPER_FORM: &str = "## 구현 보충 (developer · 2026-01-02)\n\n## 변경 파일\n- `<경로>`: <변경 내용과 이유>\n\n## 신규 테스트\n- 추가한 테스트: <N개 · 파일/케이스>\n\n## DoD evidence\n- <완료 조건>: <충족 근거>\n\n## 민감도\n- <상수/가드 임시 변경 → red, 복원 → green 실측>\n\n## 배운 점\n- <모듈 문서에 남길 사실을 한 건씩. 없으면 \"없음\">\n";
 
-/// 돌려받지 않은 라운드가 있어도 draft 의 discard 는 막히지 않고, 돌려받지 않은 라운드 기록에서 푼 포기 명령 한 줄만 안내한다.
+/// 내지 않은 라운드가 있어도 draft 의 discard 는 막히지 않고, 한 줄로 알린다.
 /// 커밋은 옮긴 두 경로만 담고 board git 에 올라 있던 라운드 파일은 바이트 그대로다.
 #[test]
 fn discard_of_a_draft_with_a_pending_round_passes_with_a_notice() {
@@ -909,27 +908,9 @@ fn discard_of_a_draft_with_a_pending_round_passes_with_a_notice() {
     home.git(&home.board_root, &["commit", "-qm", "seed pending round"]);
     let round_before = std::fs::read(&round_path).unwrap();
     let before = board_head(&home);
-    let run_id = "f".repeat(32);
-    let copy_root = home.tmp.0.join("delegate-cwd");
-    // 마디마다 붙인다(한 글에 `/` 를 섞으면 Windows 에서 구분자가 섞인 경로가 되고, 엔진은 마디로 다시 짜 `\` 만 쓴다).
-    let copy_path = [".project_manager", ".local", "delegate-ticket-copies", "C-T-0001", &run_id, "T-0001", "01-developer.md"].iter().fold(copy_root.clone(), |path, part| path.join(part));
-    std::fs::create_dir_all(copy_path.parent().unwrap()).unwrap();
-    std::fs::write(&copy_path, DEVELOPER_FORM).unwrap();
-    let row = format!(
-        "{{\"board_rel\": \"tickets/rounds/T-0001/01-developer.md\", \"cluster\": \"C-T-0001\", \"collected_at\": null, \"copy\": {}, \"ordinal\": 1, \"prepared_at\": \"2026-01-02T00:00:00+00:00\", \"role\": \"developer\", \"run_id\": \"{run_id}\", \"ticket\": \"T-0001\"}}\n",
-        pm_pycompat::pyjson::dumps_str(&pm_infra::paths::display(&copy_path))
-    );
-    std::fs::write(home.pm_dir().join(".local/delegate-rounds.jsonl"), row).unwrap();
-    let run = home.pm(&["discard", "T-0001", "dropped", "--reason", "폐기 — 라운드 돌려받지 않음"]);
+    let run = home.pm(&["discard", "T-0001", "dropped", "--reason", "폐기 — 내지 않은 라운드"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    let notices: Vec<&str> = run.err.lines().filter(|line| line.contains("round-pending")).collect();
-    assert_eq!(notices.len(), 1, "{}", run.err);
-    let expected = format!(
-        "pm delegate ticket abandon --copy {} --cwd {} --assume-dead",
-        pm_infra::paths::display(&copy_path),
-        pm_infra::paths::display(&copy_root)
-    );
-    assert!(notices[0].contains("01-developer.md") && notices[0].contains(&expected), "{}", notices[0]);
+    assert!(run.err.contains("ⓘ  내지 않은 라운드 1건(01-developer.md). 맡은 세션은 `pm session list` 로 본다\n"), "{}", run.err);
     let discarded = files_in(&home, "discarded");
     assert_eq!(discarded.len(), 1);
     assert_ne!(board_head(&home), before);

@@ -1,6 +1,6 @@
 //! 지켜보는 프로세스가 밖에서 강제로 죽은 뒤. 띄운 턴과 전체 시험이 남지 않아 다음 명령이 띄우는 것 하나만 돈다.
 
-use crate::delegate_support::fake_harness_exe;
+use crate::fake_harness::fake_harness_exe;
 use crate::session_support::{SessionLab, CLUSTER, PM_SESSION, SLOT};
 use std::process::{Child, Stdio};
 
@@ -60,5 +60,5 @@ fn a_killed_test_run_leaves_no_test() {
     lab.until("시험의 시작", || running(&lab) == 1);
     killed(watcher);
     lab.until("남은 시험의 끝", || running(&lab) == 0);
-    assert!(lab.records().leases.iter().any(|lease| lease.waiting.is_some()));
+    assert!(lab.records().leases.iter().any(|lease| !lease.waiting.is_empty()));
 }

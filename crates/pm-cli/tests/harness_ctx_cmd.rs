@@ -264,11 +264,11 @@ fn add_harness_codex_refresh_preserves_different_instance_config() {
         assert_eq!(lab.pm(&home, &["config", "add-harness", "codex"]).code, 0);
         let local = "# adopter-owned local policy\n";
         write(&home, relpath, local);
-        write(&home, ".codex/agents/developer.toml", "LOCAL AGENT CUSTOMIZATION\n");
+        write(&home, ".codex/rules/default.rules", "LOCAL RULES\n");
         let run = lab.pm(&home, &["config", "add-harness", "codex"]);
         assert_eq!(run.code, 0, "{}", run.err);
         assert!(run.out.lines().any(|line| line == format!("  [keep] {relpath}")), "{}", run.out);
-        assert!(!read(&home, ".codex/agents/developer.toml").contains("LOCAL AGENT CUSTOMIZATION"));
+        assert!(!read(&home, ".codex/rules/default.rules").contains("LOCAL RULES"));
         if relpath == CODEX_CONFIG {
             assert_eq!(read(&home, relpath), format!("{local}model_auto_compact_token_limit = 180000\n"));
             assert!(run.out.contains("  ✓ 하네스 설정 반영: .codex/config.toml model_auto_compact_token_limit (없음) → 180000\n"), "{}", run.out);

@@ -8,10 +8,10 @@ use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::session_store::write_seen;
 use std::path::PathBuf;
 
-const OTHER: &str = "billing";
-const OTHER_PM: &str = "bbbbbbbb-0000-4000-8000-000000000001";
+pub const OTHER: &str = "billing";
+pub const OTHER_PM: &str = "bbbbbbbb-0000-4000-8000-000000000001";
 const OTHER_CODEX_PM: &str = "019c0de0-8888-7000-8000-000000000001";
-const OTHER_CLUSTER: &str = "C-rate";
+pub const OTHER_CLUSTER: &str = "C-rate";
 const OTHER_SLOT: &str = "work/shop_2";
 const USER_SESSION: &str = "cccccccc-0000-4000-8000-000000000001";
 /// 구현 라운드에만 있는 글.
@@ -55,7 +55,7 @@ impl Two {
         self.lab.board().join(format!("tickets/clusters/{OTHER_CLUSTER}.md"))
     }
 
-    fn other_slot(&self) -> PathBuf {
+    pub fn other_slot(&self) -> PathBuf {
         self.lab.slots.slot(OTHER_SLOT)
     }
 
@@ -68,7 +68,7 @@ impl Two {
     }
 
     /// 방금 뜬 세션이 등록한다. 그 번호다.
-    fn join(&self) -> String {
+    pub fn join(&self) -> String {
         self.join_shown().0
     }
 
@@ -79,7 +79,7 @@ impl Two {
         (session, shown)
     }
 
-    fn assign(&self, pm: &str, cluster: &str, words: &str) -> String {
+    pub fn assign(&self, pm: &str, cluster: &str, words: &str) -> String {
         self.lab.shell(pm, &format!("pm session assign code-reviewer {cluster} '{words}'")).ok()
     }
 
@@ -128,7 +128,7 @@ impl Two {
     }
 
     /// 그 task 의 PM 이 받은 편지.
-    fn to_pm(&self, task: &str) -> Vec<Mail> {
+    pub fn to_pm(&self, task: &str) -> Vec<Mail> {
         let id = self.lab.records().named(task, "pm").unwrap().id;
         self.lab.mails().into_iter().filter(|mail| mail.to == id).collect()
     }
@@ -566,7 +566,7 @@ fn a_review_waiting_for_the_tests_belongs_to_its_task() {
     lab.pm(None, &["config", "verify", "shop", "command: git --exec-path"]).ok();
     let out = two.assign(PM_SESSION, CLUSTER, "다시 본다");
     assert!(out.contains("전체 시험을 먼저 돌린다"), "{out}");
-    let waiting = || lab.records().leases.iter().filter(|lease| lease.waiting.is_some()).count();
+    let waiting = || lab.records().leases.iter().filter(|lease| !lease.waiting.is_empty()).count();
     let refused = lab.shell(OTHER_PM, "pm session end code-reviewer --force").exits(1);
     assert!(refused.contains(&format!("다른 task 의 리뷰가 있다: {CLUSTER} ({TASK})")) && waiting() == 1, "{refused}");
     lab.shell(PM_SESSION, "pm session end developer").ok();
@@ -726,7 +726,7 @@ fn a_second_review_of_a_cluster_stays_apart() {
     lab.submit_review(&reviewer);
     two.assign(OTHER_PM, OTHER_CLUSTER, "환율을 본다");
     lab.shell(&reviewer, "pm session inbox").ok();
-    let form = lab.shell(PM_SESSION, "pm delegate review disposition-template --ticket T-0001").ok();
+    let form = lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok();
     decide(lab, "T-0001", &form);
     let developer = lab.records().named(TASK, "developer").unwrap().session.clone();
     lab.shell(PM_SESSION, "pm session assign developer T-0001 '고친다'").ok();

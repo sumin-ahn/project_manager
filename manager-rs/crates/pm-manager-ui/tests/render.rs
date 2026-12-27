@@ -515,7 +515,7 @@ fn settings_tab_with(conf: ConfSection, values: ConfValues, show_unset: bool, ad
 fn first_view_is_the_first_marked_group_with_nav_marks_and_banner() {
     let html = settings_tab(settings_conf(&["qa.live.cmd"], Value::Null), demo_values(), false);
     let nav = text(&element(&html, "settings-nav").expect("settings-nav"));
-    assert_eq!(nav, "프로젝트 정보실행·테스트1사용자업데이트컨텍스트 한도도구별 설정작업 위임교차 검토그 밖의 키2어댑터 파일");
+    assert_eq!(nav, "프로젝트 정보실행·테스트1사용자업데이트컨텍스트 한도도구별 설정작업 위임그 밖의 키2어댑터 파일");
     assert_eq!(text(&element(&html, "nav-marks-runtime").expect("배지 수")), "1");
     assert!(element(&html, "nav-marks-ctx").is_none());
     assert!(element(&html, "group-runtime").is_some() && element(&html, "conf-qa.live.cmd").is_some(), "{html}");
@@ -542,7 +542,7 @@ fn extra_keys_show_unknown_marks() {
 /// 모듈마다의 줄이 접히지 않고, 비어 있으면 물려받을 값을 보인다. 물려주는 줄에는 그 설명이, 절의 머리에는 엔진의 글이 선다.
 #[test]
 fn module_rows_show_the_values_they_take() {
-    let marked = settings_conf(&["delegate.timeout"], Value::Null);
+    let marked = settings_conf(&["delegate.idle_timeout"], Value::Null);
     let values = conf_values(&[("delegate.developer.harness", "claude"), ("delegate.developer.model", "sonnet"),
                                ("delegate.developer.order.harness", "codex")]);
     let html = settings_tab(marked, values, false);

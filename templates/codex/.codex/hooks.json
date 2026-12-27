@@ -1,9 +1,9 @@
 {
-  "description": "Every hook event runs this PC's pm from PATH as `pm hook codex` followed by the event name; pm takes the home as the nearest folder holding .project_manager/install.json from the session folder up (a slot's .git does not stop the search). PreToolUse opens only for Bash, apply_patch and the sub-agent spawn tool and blocks the call when pm is missing or exits abnormally; the other events warn and continue. SubagentStart records matcher drift but never denies. Compaction hooks create a deduplicated checkpoint skeleton and re-inject the engine-owned PM snapshot without blocking compaction. Execpolicy remains argv-only and cannot enforce spawn metadata.",
+  "description": "Every hook event runs this PC's pm from PATH as `pm hook codex` followed by the event name; pm takes the home as the nearest folder holding .project_manager/install.json from the session folder up (a slot's .git does not stop the search). PreToolUse opens only for Bash and apply_patch and blocks the call when pm is missing or exits abnormally; the other events warn and continue. Compaction hooks never block compaction; the first tool call after it carries the work this session holds.",
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(Bash|apply_patch|.*spawn_agent)$",
+        "matcher": "^(Bash|apply_patch)$",
         "hooks": [
           {
             "type": "command",
@@ -36,19 +36,6 @@
             "timeout": 15,
             "command": "fallback='{\"systemMessage\":\"[hook-dispatch/warn] adapter-fallback: pm missing or exited abnormally; PostToolUse guards skipped fail-open.\",\"suppressOutput\":false}'; out=$(pm hook codex PostToolUse); rc=$?; if [ \"$rc\" -eq 0 ] && [ -n \"$out\" ]; then printf '%s\\n' \"$out\"; else printf '%s\\n' \"$fallback\"; fi",
             "commandWindows": "$fallback = '{\"systemMessage\":\"[hook-dispatch/warn] adapter-fallback: pm missing or exited abnormally; PostToolUse guards skipped fail-open.\",\"suppressOutput\":false}'; $out = & pm hook codex PostToolUse; if ($LASTEXITCODE -eq 0 -and $null -ne $out -and @($out).Count -gt 0) { Write-Output $out } else { Write-Output $fallback }"
-          }
-        ]
-      }
-    ],
-    "SubagentStart": [
-      {
-        "matcher": ".*",
-        "hooks": [
-          {
-            "type": "command",
-            "timeout": 15,
-            "command": "fallback='{\"systemMessage\":\"[hook-dispatch/warn] adapter-fallback: pm missing or exited abnormally; SubagentStart guards skipped fail-open.\",\"suppressOutput\":false}'; out=$(pm hook codex SubagentStart); rc=$?; if [ \"$rc\" -eq 0 ] && [ -n \"$out\" ]; then printf '%s\\n' \"$out\"; else printf '%s\\n' \"$fallback\"; fi",
-            "commandWindows": "$fallback = '{\"systemMessage\":\"[hook-dispatch/warn] adapter-fallback: pm missing or exited abnormally; SubagentStart guards skipped fail-open.\",\"suppressOutput\":false}'; $out = & pm hook codex SubagentStart; if ($LASTEXITCODE -eq 0 -and $null -ne $out -and @($out).Count -gt 0) { Write-Output $out } else { Write-Output $fallback }"
           }
         ]
       }

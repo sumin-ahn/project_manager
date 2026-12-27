@@ -171,10 +171,10 @@ mod status_call {
         let server = TestServer::start("status-read-only");
         let home = server.home("demo");
         std::fs::write(home.home.join(".project_manager/local.conf"), "a.key=1\n").expect("local.conf");
-        home.script(json!({"config status": {"stdout": "{\"schema\":2}"}, "local-conf": {"stdout": "{\"schema\":7}"}}));
+        home.script(json!({"config status": {"stdout": "{\"schema\":2}"}, "local-conf": {"stdout": "{\"schema\":8}"}}));
         let before = home.snapshot();
         assert_eq!(server.post("status", status_args(&home.path(), true, true, true)), json!({"schema": 2}));
-        assert_eq!(server.post("conf_keys", json!([home.path()])), json!({"schema": 7}));
+        assert_eq!(server.post("conf_keys", json!([home.path()])), json!({"schema": 8}));
         assert_eq!(server.post("conf_values", json!([home.path()])), json!({"values": {"a.key": "1"}}));
         assert_eq!(home.snapshot(), before);
         assert_eq!(home.calls().len(), 2);
@@ -208,16 +208,16 @@ mod conf_calls {
     fn a_registry_without_the_choice_fields_is_an_old_generation() {
         let server = TestServer::start("conf-keys-old");
         let home = server.home("demo");
-        for found in ["1", "5"] {
+        for found in ["1", "7"] {
             home.script(json!({"local-conf": {"stdout": format!("{{\"schema\":{found}}}")}}));
             let response = server.post("conf_keys", json!([home.path()]));
             assert_eq!(response, json!({"error": {"kind": "old-generation",
-                "message": format!("이 사본의 키 레지스트리는 schema {found} 다 — 화면이 읽는 것은 schema 7(선택지·권장값·안 채웠을 때 \
-                                    일어나는 일·한 세트 묶음·절 스위치)이니 먼저 갱신하라."),
+                "message": format!("이 사본의 키 레지스트리는 schema {found} 다 — 화면이 읽는 것은 schema 8(선택지·권장값·안 채웠을 때 \
+                                    일어나는 일·한 세트 묶음)이니 먼저 갱신하라."),
                 "stderr": "", "rc": 0}}));
         }
-        home.script(json!({"local-conf": {"stdout": "{\"schema\":7}"}}));
-        assert_eq!(server.post("conf_keys", json!([home.path()])), json!({"schema": 7}));
+        home.script(json!({"local-conf": {"stdout": "{\"schema\":8}"}}));
+        assert_eq!(server.post("conf_keys", json!([home.path()])), json!({"schema": 8}));
     }
 
     #[test]
@@ -235,9 +235,9 @@ mod conf_calls {
     fn a_key_list_that_is_not_a_json_object_is_not_json() {
         let server = TestServer::start("conf-keys-array");
         let home = server.home("demo");
-        home.script(json!({"local-conf": {"stdout": "[{\"schema\":7}]"}}));
+        home.script(json!({"local-conf": {"stdout": "[{\"schema\":8}]"}}));
         let response = server.post("conf_keys", json!([home.path()]));
-        assert_eq!(error_of(&response), ("not-json".into(), "키 목록 출력이 JSON 객체가 아니다".into(), "[{\"schema\":7}]".into(), json!(0)));
+        assert_eq!(error_of(&response), ("not-json".into(), "키 목록 출력이 JSON 객체가 아니다".into(), "[{\"schema\":8}]".into(), json!(0)));
     }
 
     /// 값은 파일 차례이고 같은 키는 마지막 값이 첫 자리에 남는다. 키 표에 없는 키도 그대로다.

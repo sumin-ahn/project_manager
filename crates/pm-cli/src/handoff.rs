@@ -207,7 +207,7 @@ fn say(ctx: &Ctx, task: &str, found: &Found, recorded: &pm_infra::record_push::R
         .map(|(row, work)| format!("{} {} {} 일하는 중{}", work.target(), row.name, subject_particle(&row.name), at(&work.slot)))
         .collect();
     others.extend(found.records.leases.iter().filter(|lease| lease.session == task).filter_map(|lease| {
-        lease.waiting.as_ref().map(|waiting| format!("{} 리뷰가 전체 시험을 기다리는 중 ({})", waiting.cluster, lease.slot))
+        lease.waiting.first().map(|waiting| format!("{} 리뷰가 전체 시험을 기다리는 중 ({})", waiting.cluster, lease.slot))
     }));
     line("다른 세션의 일", others);
     line("함께 올린 문서", shown_docs(ctx, &found.docs)?);

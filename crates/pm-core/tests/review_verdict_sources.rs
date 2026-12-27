@@ -171,7 +171,7 @@ fn t0804_both_sources_unusable_offers_rereview_last() {
         let paid = diagnostic.repair.find("유료 호출").expect("유료 호출 표기");
         let rereview = diagnostic.repair.find("재리뷰 시").expect("재리뷰 안내");
         assert!(paid < rereview, "{}", diagnostic.repair);
-        assert!(diagnostic.repair.contains("--pm-verified") && !diagnostic.repair.contains("--confirm-fix"));
+        assert!(diagnostic.repair.contains("`pm board review resolve --cluster <묶음>`") && !diagnostic.repair.contains("--confirm-fix"));
         assert!(completion_problem(&text).is_some());
     }
 }

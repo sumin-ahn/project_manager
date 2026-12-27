@@ -57,7 +57,7 @@ pub fn template_file(home: &Home) -> PathBuf {
     tickets_dir(home).join("_template.md")
 }
 
-/// `home.local_dir.parent.parent` — 기록을 가진 소유 PM 홈 뿌리(위임 원문·리뷰 라운드 기록의 기준). Python `Path.parent` 처럼 뿌리의
+/// `home.local_dir.parent.parent` — 기록을 가진 소유 PM 홈 뿌리. Python `Path.parent` 처럼 뿌리의
 /// 부모는 뿌리 자신이다.
 pub(crate) fn local_owner_root(home: &Home) -> PathBuf {
     let parent = |path: &Path| path.parent().filter(|p| !p.as_os_str().is_empty()).map_or_else(|| path.to_path_buf(), Path::to_path_buf);
@@ -457,27 +457,11 @@ mod platform {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PmHomeResolutionError(pub String);
 
-/// `TargetRepoResolutionError` — 명시 대상 저장소의 PM 홈을 정하지 못했다.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TargetRepoResolutionError(pub String);
-
-/// 경로 해소 실패 — Python 이 이름으로 잡는 두 예외와 그 밖의 엔진 오류.
+/// 경로 해소 실패 — Python 이 이름으로 잡는 예외와 그 밖의 엔진 오류.
 #[derive(Debug)]
 pub enum PathError {
     PmHome(PmHomeResolutionError),
-    TargetRepo(TargetRepoResolutionError),
     Engine(EngineError),
-}
-
-impl PathError {
-    /// Python 예외 이름.
-    pub fn type_name(&self) -> &str {
-        match self {
-            PathError::PmHome(_) => "PmHomeResolutionError",
-            PathError::TargetRepo(_) => "TargetRepoResolutionError",
-            PathError::Engine(error) => &error.kind,
-        }
-    }
 }
 
 impl From<EngineError> for PathError {
@@ -576,15 +560,6 @@ pub fn pm_home_declaration(target: &Path) -> Result<Option<PathBuf>, PathError> 
 /// `owning_pm_home` — 대상 저장소 `.git` 선언이 지목하는 소유 PM 홈. 지목하지 않으면 그 사유로 실패한다.
 pub fn owning_pm_home(target_repo: &Path) -> Result<PathBuf, PathError> {
     declaration(target_repo)?.map_err(|text| PathError::PmHome(PmHomeResolutionError(text)))
-}
-
-/// `resolve_pm_home_for_repo` — 명시 대상 저장소의 소유 PM 홈. 정하지 못하면 `TargetRepoResolutionError`(같은 글).
-pub fn resolve_pm_home_for_repo(target_repo: &Path) -> Result<PathBuf, PathError> {
-    let target = resolve_lenient(target_repo)?;
-    owning_pm_home(&target).map_err(|error| match error {
-        PathError::PmHome(PmHomeResolutionError(text)) => PathError::TargetRepo(TargetRepoResolutionError(text)),
-        other => other,
-    })
 }
 
 /// `_pm_home_worktree_wrong_repo` — 홈 뿌리가 다른 PM 홈의 작업 폴더면 그 PM 홈, 아니면 None.
@@ -884,80 +859,10 @@ pub fn slot_from_cwd(home: &Home, cwd: &Path) -> Result<Option<String>, EngineEr
     Ok(relative.components().next().map(|first| format!("{WORK_SEGMENT}/{}", first.as_os_str().to_string_lossy())))
 }
 
-// ── 저장소 뿌리 (R4-03, Python `pm_paths._path_repo_root`·`repo_root_from_cwd`·`_repo_root_for_cwd`) ────────
-
-/// `git rev-parse --show-toplevel` 이 저장소 밖·`.git` 안에서 끝나는 종료 코드.
-const TOPLEVEL_NOT_A_WORK_TREE: i32 = 128;
-
 /// 상대 경로는 현재 폴더 기준으로 붙이고 링크를 푼다(Python `Path.resolve()`).
 pub(crate) fn resolve_from_process(path: &Path) -> Result<PathBuf, EngineError> {
     let absolute = std::path::absolute(path).map_err(|error| engine(FsError::io(error, path)))?;
     resolve_lenient(&absolute)
-}
-
-/// `_path_repo_root(path)` — 있는 경로(파일이면 부모)에서 가장 가까운 git 작업 트리 뿌리. 저장소 밖·`.git` 안(128)과 빈 출력은
-/// None 이다. git 없음과 그 밖의 종료 코드는 엔진 오류다(Python 은 None, D7).
-pub fn path_repo_root(runner: &dyn crate::git::GitRunner, path: &Path) -> Result<Option<PathBuf>, EngineError> {
-    let start = if is_dir(path)? { path.to_path_buf() } else { path.parent().map_or_else(PathBuf::new, Path::to_path_buf) };
-    let args = ["rev-parse", "--show-toplevel"];
-    let output = runner.run(&start, &args, &[], None)?;
-    match output.code {
-        0 => {
-            let top = py_strip(&output.stdout);
-            if top.is_empty() { Ok(None) } else { Ok(Some(resolve_from_process(Path::new(top))?)) }
-        }
-        TOPLEVEL_NOT_A_WORK_TREE => Ok(None),
-        _ => Err(crate::git::called_process_error(&start, &args, &output)),
-    }
-}
-
-/// `repo_root_from_cwd(cwd)` — 호출 폴더에서 가장 가까운 제품 저장소 뿌리(`.project_manager` 를 요구하지 않는다). 없으면 None.
-pub fn repo_root_from_cwd(runner: &dyn crate::git::GitRunner, cwd: Option<&Path>) -> Result<Option<PathBuf>, EngineError> {
-    match cwd {
-        None => Ok(None),
-        Some(cwd) => path_repo_root(runner, &resolve_from_process(cwd)?),
-    }
-}
-
-/// `_repo_root_for_cwd(cwd)` — 명시 `--cwd` 를 제품 git 뿌리로(저장소 밖이면 그 폴더 자신). 상대 경로는 `DelegateError` 다.
-pub fn repo_root_for_cwd(
-    runner: &dyn crate::git::GitRunner,
-    cwd: &Path,
-) -> Result<Result<PathBuf, pm_core::delegate_errors::DelegateError>, EngineError> {
-    if !cwd.is_absolute() {
-        return Ok(Err(pm_core::delegate_errors::DelegateError::new("--cwd 는 절대경로여야 합니다")));
-    }
-    let resolved = resolve_lenient(cwd)?;
-    let root = repo_root_from_cwd(runner, Some(&resolved))?.unwrap_or(resolved);
-    Ok(Ok(resolve_lenient(&root)?))
-}
-
-// ── 실 board 소유 (R4-03 이 넘긴 `pm_paths._owns_real_board`) ────────────────
-
-/// 실 티켓 파일 이름 꼴(`T-*.md`)의 앞과 끝.
-const REAL_TICKET_PREFIX: &str = "T-";
-const REAL_TICKET_SUFFIX: &str = ".md";
-
-/// `_owns_real_board(pm_dir)` — `.project_manager` 폴더(`pm_dir`)의 `board/tickets`·`wiki/tickets` 상태 폴더 가운데 `T-*.md` 항목이
-/// 하나라도 있는가. 빈 뼈대(상태 폴더만, README·`_template` 만)는 거짓이다. `wiki/tickets` 는 board 저장소를 따로 두지 않은 홈의 기본
-/// 배치다(R9-03 PM-1). 폴더를 읽지 못한 실패는 엔진 오류다.
-pub fn owns_real_board(pm_dir: &Path) -> Result<bool, EngineError> {
-    for base in [pm_dir.join(BOARD_DIR_NAME).join(TICKETS_DIR_NAME), pm_dir.join(WIKI_DIR_NAME).join(TICKETS_DIR_NAME)] {
-        if !is_dir(&base).map_err(engine)? {
-            continue;
-        }
-        for status in pm_core::ticket_rules::STATUS_DIRS {
-            let status_dir = base.join(status);
-            if !is_dir(&status_dir).map_err(engine)? {
-                continue;
-            }
-            let names = crate::fs::listed_names(&status_dir).map_err(engine)?;
-            if names.iter().any(|name| name.starts_with(REAL_TICKET_PREFIX) && name.ends_with(REAL_TICKET_SUFFIX)) {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
 }
 
 #[cfg(test)]
@@ -1487,28 +1392,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_pm_home_for_repo_wraps_resolution_error() {
-        let d = TempDir::new();
-        let w = plain(&d);
-        let home = repository(&w.join("H"), true);
-        let linked = w.join("W");
-        git(&home, &["worktree", "add", "-q", "--detach", &display(&linked)]);
-        assert_eq!(resolve_pm_home_for_repo(&linked).unwrap(), home);
-        let broken = w.join("broken");
-        fs::create_dir_all(&broken).unwrap();
-        fs::write(broken.join(".git"), "not a pointer\n").unwrap();
-        let error = resolve_pm_home_for_repo(&broken).unwrap_err();
-        assert_eq!(error.type_name(), "TargetRepoResolutionError");
-        match error {
-            PathError::TargetRepo(TargetRepoResolutionError(text)) => assert_eq!(
-                text,
-                format!("{}: `.git` 포인터에서 공용 Git 저장소를 읽지 못했습니다.", display(&broken))
-            ),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
     fn slot_and_task_record_paths() {
         let home = Home {
             root: PathBuf::from("R"),
@@ -1629,123 +1512,5 @@ mod tests {
         assert!(is_pool_worktree_slot(&home, "work/legacy-dir").unwrap());
         assert!(!is_pool_worktree_slot(&home, ".").unwrap());
         assert!(!is_pool_worktree_slot(&home, "work/A_1/sub").unwrap());
-    }
-
-    // ── 저장소 뿌리 (R4-03) ──────────────────────────────────────────────
-
-    /// 격리한 실제 실행기(사용자 git 설정과 물려받은 `GIT_` 변수를 읽지 않는다).
-    fn real_env(dir: &Path) -> crate::env::Env {
-        let mut pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
-            .filter(|(name, _)| {
-                let upper = name.to_string_lossy().to_ascii_uppercase();
-                !upper.starts_with("GIT_") && !["HOME", "XDG_CONFIG_HOME"].contains(&upper.as_str())
-            })
-            .collect();
-        pairs.push(("HOME".into(), dir.join("no-gitconfig").into_os_string()));
-        pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
-        pairs.push(("GIT_CEILING_DIRECTORIES".into(), Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp").into_os_string()));
-        crate::env::Env::from_pairs(pairs)
-    }
-
-    /// Python `test_repo_root_from_cwd_stops_at_markerless_linked_app_worktree` — `.git` 파일만 있는 연결 작업 트리도 자기 뿌리다.
-    /// 저장소 밖·`.git` 안은 None, `--cwd` 가 상대 경로면 `DelegateError`, 저장소 밖 `--cwd` 는 그 폴더 자신이다.
-    #[test]
-    fn repo_root_from_cwd_stops_at_markerless_linked_app_worktree() {
-        let dir = TempDir::new();
-        let root = plain(&dir);
-        let env = real_env(&root);
-        let runner = crate::git::RealGit::new(&env).unwrap();
-        let pm_home = root.join("pm-home");
-        let bare = bare_repository(&pm_home, &root);
-        let slot = pm_home.join("work").join("app_1");
-        git(&root, &["-C", &display(&bare), "worktree", "add", "-q", "-b", "task/app", &display(&slot)]);
-        let nested = slot.join("src").join("package");
-        fs::create_dir_all(&nested).unwrap();
-        assert!(slot.join(".git").is_file() && !slot.join(PM_DIR_NAME).exists());
-        let expected = resolve_lenient(&slot).unwrap();
-        assert_eq!(repo_root_from_cwd(&runner, Some(&nested)).unwrap(), Some(expected.clone()));
-        assert_eq!(path_repo_root(&runner, &nested.join("file.txt")).unwrap(), Some(expected.clone()));
-        assert_eq!(repo_root_from_cwd(&runner, None).unwrap(), None);
-        let outside = root.join("outside");
-        fs::create_dir_all(&outside).unwrap();
-        assert_eq!(path_repo_root(&runner, &outside).unwrap(), None);
-        assert_eq!(path_repo_root(&runner, &resolve_lenient(&slot).unwrap().join("..").join("..").join(".repos").join("code.git")).unwrap(), None, "bare 저장소 안");
-        assert_eq!(repo_root_for_cwd(&runner, &nested).unwrap().unwrap(), expected);
-        assert_eq!(repo_root_for_cwd(&runner, &outside).unwrap().unwrap(), resolve_lenient(&outside).unwrap());
-        assert_eq!(repo_root_for_cwd(&runner, Path::new("rel")).unwrap().unwrap_err().message(), "--cwd 는 절대경로여야 합니다");
-    }
-
-    /// D7: `rev-parse --show-toplevel` 의 0·128 밖 종료 코드와 git 없음은 None 이 아니라 엔진 오류다.
-    #[test]
-    fn repo_root_other_failures_are_engine_errors() {
-        use crate::git::scripted::{ok, ScriptedGit};
-        use crate::git::GitError;
-        let dir = TempDir::new();
-        let args: [&str; 2] = ["rev-parse", "--show-toplevel"];
-        let code = |code: i32| ScriptedGit::new().answer(&args, move || ok(code, "", "fatal: x\n"));
-        assert_eq!(path_repo_root(&code(128), dir.path()).unwrap(), None);
-        let error = path_repo_root(&code(129), dir.path()).unwrap_err();
-        assert_eq!(error.kind, "명령 실패");
-        assert!(error.detail.ends_with("returned non-zero exit status 129."), "{}", error.detail);
-        assert_eq!(error.causes, ["fatal: x"]);
-        let missing = ScriptedGit::new().answer(&args, || Err(GitError::Missing));
-        assert_eq!(path_repo_root(&missing, dir.path()).unwrap_err().kind, "OS 오류");
-        let empty = ScriptedGit::new().answer(&args, || ok(0, "  \n", ""));
-        assert_eq!(path_repo_root(&empty, dir.path()).unwrap(), None);
-        // 파일 경로는 부모 폴더에서 묻는다.
-        let file = dir.path().join("f.txt");
-        fs::write(&file, "x").unwrap();
-        let found = ScriptedGit::new().answer(&args, || ok(0, "/\n", ""));
-        assert!(path_repo_root(&found, &file).unwrap().is_some());
-        assert_eq!(found.calls.borrow()[0].0, dir.path());
-    }
-
-    // ── owns_real_board (R4-03·R4-11 이 넘긴 시험 셋) ──
-
-    fn seed_ticket(pm_dir: &Path, layout: &str, status: &str, name: &str) {
-        let folder = pm_dir.join(layout).join("tickets").join(status);
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join(name), "---\n---\n").unwrap();
-    }
-
-    /// Python `test_owns_real_board_true_with_ticket`·`test_owns_real_board_false_empty_scaffold`·
-    /// `test_additional_reviewer_owns_real_board_matches_board_for_every_status`·`test_owns_real_board_legacy_wiki_tickets`.
-    #[test]
-    fn owns_real_board_sees_a_ticket_in_every_status_and_layout() {
-        let dir = TempDir::new();
-        for (index, status) in pm_core::ticket_rules::STATUS_DIRS.iter().enumerate() {
-            let pm_dir = dir.path().join(format!("home{index}/.project_manager"));
-            seed_ticket(&pm_dir, "board", status, "T-0001-x.md");
-            assert!(owns_real_board(&pm_dir).unwrap(), "{status}");
-        }
-        let legacy = dir.path().join("legacy/.project_manager");
-        seed_ticket(&legacy, "wiki", "claimed", "T-0009-y.md");
-        assert!(owns_real_board(&legacy).unwrap());
-        // 빈 뼈대: 상태 폴더와 README·_template 만.
-        let scaffold = dir.path().join("scaffold/.project_manager");
-        seed_ticket(&scaffold, "board", "open", "README.md");
-        fs::create_dir_all(scaffold.join("board/tickets/_template")).unwrap();
-        fs::write(scaffold.join("board/tickets/_template/T-template.txt"), "x").unwrap();
-        assert!(!owns_real_board(&scaffold).unwrap());
-        // 상태 폴더가 아닌 자리의 T-*.md 는 보지 않는다.
-        seed_ticket(&scaffold, "board", "rounds", "T-0001.md");
-        assert!(!owns_real_board(&scaffold).unwrap());
-        assert!(!owns_real_board(&dir.path().join("nothing/.project_manager")).unwrap());
-    }
-
-    /// 상태 폴더를 읽지 못하면 "티켓 없음" 이 아니라 엔진 오류다.
-    #[cfg(unix)]
-    #[test]
-    fn owns_real_board_unreadable_status_folder_is_an_engine_error() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = TempDir::new();
-        let pm_dir = dir.path().join(".project_manager");
-        seed_ticket(&pm_dir, "board", "open", "T-0001.md");
-        let open = pm_dir.join("board/tickets/open");
-        fs::set_permissions(&open, fs::Permissions::from_mode(0o000)).unwrap();
-        let outcome = owns_real_board(&pm_dir);
-        fs::set_permissions(&open, fs::Permissions::from_mode(0o700)).unwrap();
-        let error = outcome.unwrap_err();
-        assert_eq!(error.kind, "OS 오류", "{error:?}");
     }
 }

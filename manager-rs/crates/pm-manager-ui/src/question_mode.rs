@@ -1,13 +1,13 @@
 //! 질문형 (`QuestionMode.tsx`) — 편집형과 같은 항목 목록을 한 번에 하나씩 묻는다(별도 화면이 아니라 표시 모드다).
 //! 기본값이 있는 항목은 Enter 로 넘어가고, 끝나면 모은 답을 편집형과 같은 저장 경로로 한 번에 보낸다. 값이 없는 항목은
-//! 엔진이 준 권장값으로 미리 채운다. 그 절을 켜는 스위치가 꺼진 항목은 묻지 않는다.
+//! 엔진이 준 권장값으로 미리 채운다.
 
 use dioxus::prelude::*;
-use pm_manager_model::{next_asked, prefill, recommended_updates, unset_hint, ConfValues, Edits, SettingRow};
+use pm_manager_model::{prefill, recommended_updates, unset_hint, ConfValues, Edits, SettingRow};
 
 #[component]
 pub fn QuestionMode(rows: Vec<SettingRow>, values: ConfValues, on_finish: EventHandler<Edits>) -> Element {
-    let mut index = use_signal(|| next_asked(&rows, 0, &values, &Edits::default()));
+    let mut index = use_signal(|| 0);
     let mut updates = use_signal(Edits::default);
     let row = rows.get(index()).cloned();
     let mut draft = use_signal(|| row.as_ref().map(|row| prefill(row, &values)).unwrap_or_default());
@@ -35,7 +35,7 @@ pub fn QuestionMode(rows: Vec<SettingRow>, values: ConfValues, on_finish: EventH
                 next.set(&row.key, Some(draft()));
             }
             updates.set(next.clone());
-            let following = next_asked(&rows, index() + 1, &values, &next);
+            let following = index() + 1;
             if following < rows.len() {
                 index.set(following);
             } else {

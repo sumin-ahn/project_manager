@@ -3,11 +3,13 @@
 //! 도움말 글과 clap 오류 글은 Python 판과 맞추지 않는다. 종료 코드는 맞춘다(해석 오류 2, 도움말 0).
 //! 값을 받는 인자는 모두 `-` 로 시작하는 수를 값으로 받는다(공통 규칙). `--slot` 은 Python `int()` 처럼 읽는다(`py_int`).
 
+use crate::board_review::{parse_review, review_command, ReviewCommand};
 use crate::config_cli::{self, ConfigCommand, WorktreeCommand};
 use crate::rename_cmd::{dry_run_flag, json_flag};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use pm_core::engine_place_rules::CommandBranch;
 use pm_core::exit::Exit;
+use pm_core::review::ADDITIONAL_REVIEWER_ROLE;
 use pm_core::round_rules::ROLE_LABELS;
 use pm_core::ticket_rules::{DISPOSITION_KINDS, IDEA_STATUS_DIRS, STATUS_DIRS, TICKET_TIERS};
 use pm_pycompat::pyfmt::{py_int, py_repr_str};
@@ -15,9 +17,9 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 const STATUS_ALL: &str = "all";
-const TASK_VALUE_NAME: &str = "이름";
-const TICKET_VALUE_NAME: &str = "T-NNNN";
-const SLOT_VALUE_NAME: &str = "N";
+pub(crate) const TASK_VALUE_NAME: &str = "이름";
+pub(crate) const TICKET_VALUE_NAME: &str = "T-NNNN";
+pub(crate) const SLOT_VALUE_NAME: &str = "N";
 const USER_VALUE_NAME: &str = "USER";
 const TIER_VALUE_NAME: &str = "pm-direct|normal|hard";
 /// 처분 종류 위치 인자의 표기(`"|".join(DISPOSITION_KINDS)`, 시험이 같은지 본다).
@@ -216,6 +218,7 @@ pub enum BoardCommand {
     Refresh,
     Init(InitArgs),
     Cluster(ClusterCommand),
+    Review(ReviewCommand),
     SectionAdd(SectionAddArgs),
     Regression(RegressionArgs),
     LiveTest(LiveTestArgs),
@@ -274,6 +277,10 @@ impl BoardCommand {
             BoardCommand::Init(_) => "init",
             BoardCommand::Cluster(ClusterCommand::New(_)) => "cluster new",
             BoardCommand::Cluster(ClusterCommand::Show { .. }) => "cluster show",
+            BoardCommand::Review(ReviewCommand::DispositionTemplate { .. }) => "review disposition-template",
+            BoardCommand::Review(ReviewCommand::Accepted { .. }) => "review accepted",
+            BoardCommand::Review(ReviewCommand::VerifyTemplate { .. }) => "review verify-template",
+            BoardCommand::Review(ReviewCommand::Resolve { .. }) => "review resolve",
             BoardCommand::SectionAdd(_) => "section-add",
             BoardCommand::Regression(_) => "regression",
             BoardCommand::LiveTest(_) => "live-test",
@@ -291,9 +298,6 @@ pub enum PmCommand {
     /// `pm hook git pre-push|pre-commit|home-pre-push` — git 이 부르는 짧은 훅 파일의 판정(R7-06).
     Hook(crate::hook_git::HookCommand),
     Worktree(WorktreeCommand),
-    Delegate(crate::delegate_cli::DelegateCommand),
-    /// `pm additional-reviewer …` — 추가 리뷰(R4-11).
-    AdditionalReviewer(pm_infra::reviewer_command::AdditionalReviewArgs),
     /// `pm local-conf --keys [--json]` — 홈 밖에서도 돈다. JSON 만 홈의 모듈을 더한다.
     LocalConf { json: bool },
     /// `pm handoff` — 세션 종료 핸드오프.
@@ -451,10 +455,11 @@ fn identity_args(command: Command) -> Command {
         .arg(task())
 }
 
-/// R4-04 하위 명령. 묶음(`cluster new|show`), 라운드 자리(`section-add`), 전체 시험(`regression run|check`), 실제 환경 시험
+/// R4-04 하위 명령. 묶음(`cluster new|show`), 리뷰의 판정(`review`), 라운드 자리(`section-add`), 전체 시험(`regression run|check`), 실제 환경 시험
 /// (`live-test record|check`).
 fn r404_subcommands() -> Vec<Command> {
-    let roles: Vec<&str> = ROLE_LABELS.iter().map(|(role, _)| *role).collect();
+    // 추가 리뷰의 라운드는 1.x 가 만들었다. 읽기만 한다.
+    let roles: Vec<&str> = ROLE_LABELS.iter().map(|(role, _)| *role).filter(|role| *role != ADDITIONAL_REVIEWER_ROLE).collect();
     let cluster = group(
         "cluster",
         vec![
@@ -489,7 +494,7 @@ fn r404_subcommands() -> Vec<Command> {
             .arg(value("rev").long("rev").help("check 가 볼 커밋. 없으면 그 폴더의 HEAD"))
             .arg(value("cwd").long("cwd").help("시험할 폴더. 없으면 이 세션이 맡은 작업 폴더, 그것도 없으면 PM 홈")),
     );
-    vec![cluster, section_add, regression.mut_arg("task", |task| task.help("이 task 의 작업 폴더를 시험한다. `--cwd` 와 함께 주지 않는다")), live_test.mut_arg("task", |task| task.help("이 task 의 작업 폴더를 시험한다. `--cwd` 와 함께 주지 않는다"))]
+    vec![cluster, review_command(), section_add, regression.mut_arg("task", |task| task.help("이 task 의 작업 폴더를 시험한다. `--cwd` 와 함께 주지 않는다")), live_test.mut_arg("task", |task| task.help("이 task 의 작업 폴더를 시험한다. `--cwd` 와 함께 주지 않는다"))]
 }
 
 /// 기계 입력 진입인 `pm hook` 갈래(git 훅 `hook git` 은 사람 출력이다).
@@ -533,6 +538,7 @@ fn parse_r404(name: &str, m: &ArgMatches) -> Option<BoardCommand> {
                 other => unreachable!("정의하지 않은 cluster 하위 명령: {other}"),
             })
         }
+        "review" => BoardCommand::Review(parse_review(m)),
         "section-add" => BoardCommand::SectionAdd(SectionAddArgs { id: required(m, "id"), role: required(m, "role"), label: text(m, "label") }),
         "regression" => BoardCommand::Regression(RegressionArgs {
             action: if required(m, "action") == "run" { RegressionAction::Run } else { RegressionAction::Check },
@@ -589,7 +595,7 @@ fn dry_run() -> Arg {
 }
 
 /// 안쪽 하위 명령이 필수인 묶음(`idea`·`prefix`) — 도움말 하위 명령은 끈다.
-fn group(name: &'static str, subcommands: Vec<Command>) -> Command {
+pub(crate) fn group(name: &'static str, subcommands: Vec<Command>) -> Command {
     Command::new(name).subcommand_required(true).disable_help_subcommand(true).subcommands(subcommands)
 }
 
@@ -765,12 +771,10 @@ pub fn command() -> Command {
         .subcommand(crate::bootstrap::bootstrap_command())
         .subcommand(crate::handoff::handoff_command())
         .subcommand(crate::hook_git::hook_command())
-        .subcommand(crate::delegate_cli::delegate_command())
         .subcommand(crate::log::log_command())
         .subcommand(crate::adr::adr_command())
         .subcommand(crate::spike::spike_command())
         .subcommand(crate::domain::domain_command())
-        .subcommand(crate::additional_reviewer::additional_reviewer_command())
         .subcommand(crate::ticket_finish::finish_command())
         .subcommand(crate::update::update_command())
         .subcommand(crate::import_cli::import_command())
@@ -797,14 +801,10 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         "hook" => return Ok(Invocation { home, command: crate::hook_git::parse_hook(board) }),
         crate::import_cli::IMPORT_COMMAND => return Ok(Invocation { home, command: PmCommand::Import(Box::new(crate::import_cli::parse_import(board))) }),
         crate::update::UPDATE_COMMAND => return Ok(Invocation { home, command: PmCommand::Update(crate::update::parse_update(board)) }),
-        crate::delegate_cli::DELEGATE_COMMAND => return Ok(Invocation { home, command: PmCommand::Delegate(crate::delegate_cli::parse_delegate(board)?) }),
         crate::log::LOG_COMMAND => return Ok(Invocation { home, command: crate::log::parse_log(board) }),
         crate::adr::ADR_COMMAND => return Ok(Invocation { home, command: crate::adr::parse_adr(board) }),
         crate::spike::SPIKE_COMMAND => return Ok(Invocation { home, command: crate::spike::parse_spike(board) }),
         crate::domain::DOMAIN_COMMAND => return Ok(Invocation { home, command: crate::domain::parse_domain(board) }),
-        crate::additional_reviewer::ADDITIONAL_REVIEWER_COMMAND => {
-            return Ok(Invocation { home, command: PmCommand::AdditionalReviewer(crate::additional_reviewer::parse_additional_reviewer(board)) })
-        }
         crate::ticket_finish::FINISH_COMMAND => return Ok(Invocation { home, command: PmCommand::Finish(crate::ticket_finish::parse_finish(board)?) }),
         crate::clean_tmp::CLEAN_TMP_COMMAND => return Ok(Invocation { home, command: PmCommand::CleanTmp(crate::clean_tmp::parse_clean_tmp(board)) }),
         crate::session_cmd::SESSION_COMMAND => return Ok(Invocation { home, command: crate::session_cmd::parse_session(board) }),
@@ -875,12 +875,12 @@ fn repin_args(m: &ArgMatches) -> RepinArgs {
     }
 }
 
-fn text(matches: &ArgMatches, id: &str) -> Option<String> {
+pub(crate) fn text(matches: &ArgMatches, id: &str) -> Option<String> {
     matches.get_one::<String>(id).cloned()
 }
 
 /// clap 이 필수로 확인한 인자.
-fn required(matches: &ArgMatches, id: &str) -> String {
+pub(crate) fn required(matches: &ArgMatches, id: &str) -> String {
     text(matches, id).expect("clap 이 확인한 필수 인자")
 }
 
@@ -943,7 +943,7 @@ mod tests {
         let status = subcommand("list").get_arguments().find(|arg| arg.get_id() == "status").unwrap().clone();
         let values: Vec<String> = status.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
         assert_eq!(values, ["draft", "open", "claimed", "blocked", "done", "discarded", "all"]);
-        let table: [(&str, &[&str], &[&str]); 25] = [
+        let table: [(&str, &[&str], &[&str]); 26] = [
             ("list", &["all", "mine", "status", "tag", "task"], &[]),
             ("show", &[], &["T-NNNN"]),
             ("claim", &["repo", "slot", "task", "user"], &["T-NNNN"]),
@@ -965,6 +965,7 @@ mod tests {
             ("refresh", &[], &[]),
             ("init", &["area", "owner", "prefix", "repo", "task", "user", "user-ack"], &[]),
             ("cluster", &[], &[]),
+            ("review", &[], &[]),
             ("section-add", &["label", "role"], &["T-NNNN"]),
             ("regression", &["after-failure", "cwd", "repo", "slot", "task"], &["action"]),
             ("live-test", &["cwd", "repo", "rev", "slot", "task"], &["action"]),
@@ -983,7 +984,7 @@ mod tests {
         assert_eq!(names, expected);
         // 위치 인자 표기 `T-NNNN` 은 티켓을 받는 모든 하위 명령이 같다(`test_board_list_scope` 의 표기 시험을 넓힘).
         let without_ticket =
-            ["list", "new", "promote-scope", "idea", "reid", "prefix", "lint", "refresh", "init", "cluster", "regression", "live-test", "verified-at-repin"];
+            ["list", "new", "promote-scope", "idea", "reid", "prefix", "lint", "refresh", "init", "cluster", "review", "regression", "live-test", "verified-at-repin"];
         for (name, _, positional) in table.iter().filter(|(name, _, _)| !without_ticket.contains(name)) {
             assert_eq!(positional[0], "T-NNNN", "{name}");
         }
@@ -1494,10 +1495,11 @@ mod tests {
 
     #[test]
     fn r404_section_add_role_choices_come_from_the_role_table() {
-        for (role, _) in ROLE_LABELS {
+        for (role, _) in ROLE_LABELS.iter().filter(|(role, _)| *role != ADDITIONAL_REVIEWER_ROLE) {
             let BoardCommand::SectionAdd(args) = board(&["section-add", "T-0001", "--role", role]) else { panic!() };
-            assert_eq!((args.id.as_str(), args.role.as_str(), args.label), ("T-0001", role, None));
+            assert_eq!((args.id.as_str(), args.role.as_str(), args.label), ("T-0001", *role, None));
         }
+        assert_eq!(error_code(&["board", "section-add", "T-0001", "--role", ADDITIONAL_REVIEWER_ROLE]), 2);
         let BoardCommand::SectionAdd(args) = board(&["section-add", "T-0001", "--role", "developer", "--label", ""]) else { panic!() };
         assert_eq!(args.label.as_deref(), Some(""));
         assert_eq!(error_code(&["board", "section-add", "T-0001", "--role", "pm"]), 2);
@@ -1527,7 +1529,7 @@ mod tests {
             &["hook", "claude", "ctx"][..],
             &["--home", "x", "hook", "claude", "ctx"],
             &["--home=x", "hook", "codex", "PreToolUse"],
-            &["--home", "hook", "hook", "opencode", "delegate-channel"],
+            &["--home", "hook", "hook", "opencode", "context"],
             &["hook", "opencode", "tool"],
         ] {
             assert!(words(args), "{args:?}");
@@ -1552,10 +1554,6 @@ mod tests {
         assert_eq!(harness(&["claude", "ctx"]), HarnessHook::Claude { name: "ctx".into() });
         assert_eq!(harness(&["claude", "nope"]), HarnessHook::Claude { name: "nope".into() });
         assert_eq!(harness(&["codex", "Stop"]), HarnessHook::Codex { event: "Stop".into() });
-        assert_eq!(
-            harness(&["opencode", "delegate-channel", "--role", "developer", "--cwd", "/w"]),
-            HarnessHook::OpencodeDelegateChannel { role: "developer".into(), cwd: "/w".into(), tier: None }
-        );
         for name in pm_core::hook_rules::OPENCODE_HOOK_NAMES {
             assert_eq!(harness(&["opencode", name]), HarnessHook::Opencode { name: name.into() });
         }
@@ -1563,7 +1561,7 @@ mod tests {
         assert_eq!(error_code(&["hook", "opencode", "nope"]), 2);
         assert_eq!(error_code(&["hook", "codex"]), 2);
         assert_eq!(error_code(&["hook", "claude"]), 2);
-        assert_eq!(error_code(&["hook", "opencode", "delegate-channel", "--cwd", "/w"]), 2);
+        assert_eq!(error_code(&["hook", "opencode", "tool", "context"]), 2);
     }
 
     /// AT-008: `pm desktop` 은 인자 없는 최상위 명령이고(뿌리 `--home` 은 받는다), `desktop` 뒤 인자와 지운 관리자 하위 명령(config 아래)은 해석 오류다.

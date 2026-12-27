@@ -99,14 +99,17 @@ fn check_runtime_key_and_missing_id() {
     let home = quiet_home("lint-runtime");
     write(&home, ".project_manager/local.conf", "runtime.py=python3\n");
     write(&home, ".project_manager/wiki/tickets/open/T-0001-x.md", "---\ntitle: x\ndepends_on: [T-0001]\n---\n# T-0001\n\n## 목표\nx\n\n## 완료 조건 (Definition of Done)\n- [ ] x\n\n## 참고\n- x\n");
+    let files = || tree(&home).into_iter().filter(|rel| !rel.starts_with(".git")).collect::<Vec<_>>();
+    let before = files();
     let run = lint(&home, &[]);
+    assert_eq!(files(), before, "lint 는 파일을 만들거나 지우지 않는다");
     assert_eq!(run.code, 1, "{run:?}");
     let lines = report_lines(&run);
     assert_eq!(lines[0], "⚠️  2 lint issue(s):", "{lines:?}");
     assert_eq!(lines[1], "  [self-reference] T-0001: depends_on contains itself");
     let conf = ".project_manager/local.conf".replace('/', std::path::MAIN_SEPARATOR_STR);
     assert!(lines[2].starts_with(&format!("  [local-conf-unknown-key] {conf}: 엔진이 모르는 local.conf 키: `runtime.py` (")), "{lines:?}");
-    assert_eq!(run.err, "", "{run:?}");
+    assert_eq!(run.err, "[알림] 1.x 에서 옮기던 것이 이 PC 에 남았다. pm update 로 마친다\n", "{run:?}");
 }
 
 /// 홈 아래 모든 항목의 상대 경로(정렬).
@@ -124,32 +127,6 @@ fn tree(home: &Home) -> Vec<String> {
     walk(&home.root, &home.root, &mut found);
     found.sort();
     found
-}
-
-/// Codex 관측 로그만 있고 잠금 파일이 없는 홈: `lint` 는 잠금 파일을 만들지 않고 홈 파일 목록이 그대로다(읽기 명령). 짝 없는
-/// `SubagentStart` 는 한 건. Python 이 읽는 줄을 Rust 가 읽지 못하면(겹침 200) 파일과 줄 번호를 담은 엔진 오류로 끝난다(다른 동작 14).
-fn check_codex_observation_home() {
-    let home = quiet_home("lint-codex");
-    let observations = ".project_manager/.local/delegate-channel/codex-observations.jsonl";
-    let start = r#"{"hook_event_name":"SubagentStart","session_id":"s","turn_id":"t","agent_id":"a"}"#;
-    write(&home, observations, &format!("not json\n{start}\n"));
-    let before = tree(&home);
-    let run = lint(&home, &[]);
-    assert_eq!(run.code, 1, "{run:?}");
-    let lines = report_lines(&run);
-    assert_eq!(lines[0], "⚠️  1 lint issue(s):", "{lines:?}");
-    assert!(lines[1].starts_with("  [codex-delegate-matcher-miss] Codex SubagentStart: 일치하는 PreToolUse 처리 기록이 없는 SubagentStart 1건"), "{lines:?}");
-    assert!(!home.root.join(format!("{observations}.lock")).exists(), "잠금 파일을 만들었다");
-    assert_eq!(tree(&home), before, "lint 가 홈 파일을 바꿨다");
-
-    let deep = format!(r#"{{"hook_event_name":"SubagentStart","x":{}{}}}"#, "[".repeat(200), "]".repeat(200));
-    write(&home, observations, &format!("{start}\n{deep}\n"));
-    let run = lint(&home, &[]);
-    assert_eq!(run.code, 1, "{run:?}");
-    let shown = home.root.join(observations.replace('/', std::path::MAIN_SEPARATOR_STR));
-    let head = format!("[엔진 오류] 깊이 초과: Codex 관측 기록을 읽지 못했다: {}: line=2: ", shown.display());
-    assert!(run.err.starts_with(&head), "{run:?}");
-    assert_eq!(report_lines(&run), Vec::<&str>::new(), "{run:?}");
 }
 
 const BROKEN_FRONTMATTER: &str = "---\nid: T-0002\ntitle: 손상 티켓\ndesign: required: 인용 없는 콜론\n---\n## 목표\n본문\n";
@@ -202,6 +179,5 @@ fn lint_and_refresh_commands() {
     check_clean_and_advisory();
     check_hook_file_and_refresh();
     check_runtime_key_and_missing_id();
-    check_codex_observation_home();
     check_broken_ticket_home();
 }

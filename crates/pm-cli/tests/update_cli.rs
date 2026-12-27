@@ -1,15 +1,15 @@
 //! 실제 실행 파일 `pm --home <홈> update`·`pm --home <홈> config update` 시험(R6-06 설계 7장·10장·16장): 실행 파일 안 출하본으로 빈 홈을
 //! 채우고(git 홈, 설치 기록, 판별 자기 행 하나의 manifest, local.conf) 두 번째 실행은 조용함, 두 자리의 결과가 같음, 없는 인자 일곱은 2,
 //! `--changes` 와 `--dry-run` 함께, 막는 조건(링크 자리, 설치 기록 없음, 홈 manifest 없음, 뿌리 manifest 꼴, git 아닌 홈, 그리기 실패)은
-//! 홈 트리를 바이트로 그대로 두고 1, R7-03 이 넘긴 카드 모델(local.conf 위임 모델을 바꾼 뒤 갱신하면 카드 model 줄이 그 값). 홈은 시험
+//! 홈 트리를 바이트로 그대로 두고 1, R7-03 이 넘긴 모델(local.conf 의 opencode 모델을 바꾼 뒤 갱신하면 PM 에이전트 정의의 model 줄이 그 값). 홈은 시험
 //! 폴더 안의 임시 홈이고 언제나 `--home` 을 준다. 홈 폴더 환경 변수도 그 안으로 돌린다. 하네스를 띄우지 않는다.
 
 use crate::common;
 
 #[cfg(unix)]
 use common::git;
-use common::update_home::{write, UpdateHome, CARD, CLAUDE_NOT_ON_PATH, CONF, MANIFEST, RECEIPT, ROLE};
-use pm_core::install_rules::SESSION_REOPEN_NOTICE;
+use common::update_home::{write, UpdateHome, CLAUDE_NOT_ON_PATH, CONF, MANIFEST, RECEIPT, ROLE};
+use pm_core::render_rules::PM_CARD_REL;
 
 /// 끝 대 끝(설계 16장 `update_cli`).
 #[test]
@@ -33,8 +33,8 @@ fn update_fills_refuses_and_follows_conf() {
     // 첫 실행은 채우고, 두 번째는 조용하다.
     let first = home.pm(&["update", "--finish"]);
     assert_eq!((first.code, first.err.as_str()), (0, CLAUDE_NOT_ON_PATH), "{}", first.out);
-    assert!(first.out.ends_with(&format!("✓ {count} 파일 동기화\n{SESSION_REOPEN_NOTICE}\n맞춘 파일을 커밋했다 (원격이 없어 커밋까지)\n")), "{}", first.out);
-    assert!(first.out.contains(&format!("  [render] {}\n", CARD)) && first.out.contains(&format!("  [new] {}\n", ROLE)), "{}", first.out);
+    assert!(first.out.ends_with(&format!("✓ {count} 파일 동기화\n맞춘 파일을 커밋했다 (원격이 없어 커밋까지)\n")), "{}", first.out);
+    assert!(first.out.contains(&format!("  [new] {}\n", ROLE)), "{}", first.out);
     home.commit();
     let second = home.pm(&["config", "update", "--finish"]);
     let unchanged = format!("{}최신 — 변경 없음.\n", home.install_lines(&["update", "--finish"]));
@@ -60,15 +60,18 @@ fn update_fills_refuses_and_follows_conf() {
     assert_eq!(without_record(home.snapshot()), without_record(other.snapshot()));
     home.commit();
 
-    // R7-03 넘김: local.conf 의 위임 모델을 바꾸면 다음 갱신이 카드를 그 값으로 다시 그린다(두 번 갱신, 각각 그 값).
-    for model in ["opus", "sonnet"] {
-        write(&home.path(".project_manager/local.conf"), format!("{CONF}delegate.developer.harness=claude\ndelegate.developer.model={model}\n").as_bytes());
-        let run = home.pm(&["update", "--finish"]);
+    // R7-03 넘김: local.conf 의 opencode 모델을 바꾸면 다음 갱신이 PM 에이전트 정의를 그 값으로 다시 그린다(두 번 갱신, 각각 그 값).
+    let opencode = UpdateHome::build("update-cli-model", CONF, "opencode", &[], "");
+    for model in ["ollama/m-one", "ollama/m-two"] {
+        write(&opencode.path(".project_manager/local.conf"), format!("{CONF}harness.opencode.pro_model={model}\n").as_bytes());
+        let run = opencode.pm(&["update", "--finish"]);
         assert_eq!(run.code, 0, "{}", run.err);
-        assert!(run.out.contains(&format!("  [render] {}\n", CARD)), "{}", run.out);
-        assert!(home.read(CARD).lines().any(|line| line == format!("model: \"{model}\"")), "{model}: {}", home.read(CARD));
+        assert!(run.out.contains(&format!("  [render] {PM_CARD_REL}\n")), "{}", run.out);
+        assert!(opencode.read(PM_CARD_REL).lines().any(|line| line == format!("model: \"{model}\"")), "{model}: {}", opencode.read(PM_CARD_REL));
     }
-    home.commit();
+    opencode.commit();
+    write(&opencode.path(".project_manager/local.conf"), format!("{CONF}harness.opencode.pro_model=\n").as_bytes());
+    opencode.refused(&["update", "--finish"], "[중단] 갱신을 마치지 못했습니다: ");
 
     // 막는 조건 — 모두 쓰기 전이고 홈 트리 바이트가 그대로다.
     #[cfg(unix)]
@@ -82,12 +85,8 @@ fn update_fills_refuses_and_follows_conf() {
         std::fs::remove_file(home.path(ROLE)).unwrap();
         git(&home.tmp, &home.home, &["checkout", "--", ROLE]);
     }
-    let conf = home.read(".project_manager/local.conf");
-    write(&home.path(".project_manager/local.conf"), format!("{CONF}delegate.developer.model=\n").as_bytes());
-    home.refused(&["update", "--finish"], "[중단] 갱신을 마치지 못했습니다: ");
-    write(&home.path(".project_manager/local.conf"), conf.as_bytes());
     let manifest = home.read(MANIFEST);
-    write(&home.path(MANIFEST), b".project_manager/engine.manifest\n.claude/agents    @render\n");
+    write(&home.path(MANIFEST), b".project_manager/engine.manifest\n.claude/skills    @render\n");
     home.refused(&["update", "--finish"], "[중단] 홈 engine.manifest 의 자기 행이 하네스별 판을 가리키지 않아 이 실행 파일의 출하본으로 맞출 수 없다: ");
     std::fs::remove_file(home.path(MANIFEST)).unwrap();
     home.refused(&["update", "--finish"], "[중단] 홈에 .project_manager/engine.manifest 가 없어 설치된 하네스별 판을 알 수 없다: ");

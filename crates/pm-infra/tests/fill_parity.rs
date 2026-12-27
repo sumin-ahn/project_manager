@@ -13,14 +13,12 @@ use pm_core::install_rules::{HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
 use pm_core::manifest_rules::parse_manifest_text;
 use pm_infra::clock::{Clock, UtcInstant};
 use pm_infra::env::Env;
-use pm_infra::harness::contract::{ListingCtx, ModelListings};
 use pm_infra::harness::watchdog::{Completed, TimeoutAxis, WatchdogError, WatchdogFailure};
 use pm_infra::install_files::DestRoot;
 use pm_infra::install_fill::{self, AutoFill, FillOutcome, ModelPath, ModelPrompt};
 use pm_infra::install_render::{self, RenderRun};
 use pm_infra::out::{Encoding, Out, Sink};
-use pm_infra::process::{ChildEnv, LaunchError, SystemClock};
-use pm_infra::render::RenderCtx;
+use pm_infra::process::{LaunchError, SystemClock};
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use pm_pycompat::pyyaml::py_float_repr;
 use std::cell::RefCell;
@@ -371,15 +369,9 @@ fn render_row(row: &Row) -> JValue {
     scratch.write(MANIFEST_REL, text(row, 1).as_bytes());
     let rels = scratch.write_files(&row.args[0]);
     let subs = subs_of(&row.args[2]);
-    let mut listings = ModelListings::new();
-    let env = Env::from_pairs(Vec::<(String, String)>::new());
-    let home_root = scratch.0.join("home");
-    let listing = ListingCtx { listings: RefCell::new(&mut listings), env: &env, base: &home_root, clock: Arc::new(SystemClock), interrupt: None };
-    let child_env: ChildEnv = Vec::new();
-    let ctx = RenderCtx { home_root: &home_root, child_env: &child_env, listing: &listing };
     let dest = scratch.pin();
     let subs = borrowed(&subs);
-    let run = RenderRun { ctx: &ctx, dest: &dest, subs: &subs, copied: &rels, conf: &[] };
+    let run = RenderRun { dest: &dest, subs: &subs, copied: &rels, conf: &[] };
     match install_render::render_managed_files(&run) {
         Ok(changed) => obj(vec![("changed", int(changed)), ("stderr", s("")), ("files", scratch.files_after(&rels))]),
         Err(error) => raised(&error),

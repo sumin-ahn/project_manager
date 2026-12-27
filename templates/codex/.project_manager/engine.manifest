@@ -42,14 +42,11 @@
 # ── 스킬 pm, pm-qa. 원본은 저장소 뿌리의 `.claude/skills` 하나다 ──
 .agents/skills    @render @source=.claude/skills
 
-# ── codex 어댑터 (@render + @source — framework-owned 전파·claude `.claude/*`·opencode `.opencode/*` 대칭) ──
+# ── codex 어댑터 (@source — framework-owned 전파) ──
 # canonical 소스 = 프레임워크 루트의 templates/codex/.codex/*(루트=claude·.codex/ 부재). @source 마커가
-#   그 소스를 채택자 dest `.codex/*` 로 remap. .codex/agents 는 model·model_reasoning_effort 에 위임 토큰({{DELEGATE_MODEL_*}}·
-#   {{DELEGATE_REASONING_*}}) 보유 → @render. config.toml·hooks.json 은
-#   제외 — instance-owned adopter config(opencode.jsonc/AGENTS.md 대칭·아래 root-doc 절).
-#   프로젝트 이름 토큰 {{PROJECT_NAME}} 은 카드에 두지 않는다(값이 clone 마다 따로인 local.conf 에 있다).
-.codex/agents               @render @source=templates/codex/.codex/agents
-# 위임 네 역할 command policy (execpolicy `.rules`·비-.md 라 @render 아님·byte-copy). codex 는
+#   그 소스를 채택자 dest `.codex/*` 로 remap. config.toml·hooks.json 은 제외 — instance-owned adopter
+#   config(opencode.jsonc/AGENTS.md 대칭·아래 root-doc 절).
+# command policy (execpolicy `.rules`·byte-copy). codex 는
 #   `.codex/rules/` **디렉토리의 `*.rules` 전부**를 로드하므로(0.146.0 실측 — "loaded N .rules files
 #   in <dir>") 채택자 커스텀은 형제 파일(예 `local.rules`)로 분리할 수 있다 → `default.rules` 자체는
 #   프레임워크 소유·전파 대상(AGENTS.md 안전 경계의 기계 강제분이라 상류가 계속 진화시킨다).

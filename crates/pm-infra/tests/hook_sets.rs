@@ -150,7 +150,7 @@ fn hook_sets_read_judge_and_match_python_frames() {
     let partial = home();
     std::fs::remove_file(path_of(partial.path(), ".codex/hooks.json")).unwrap();
     let settings = file(hook_set("claude").unwrap().template_key).unwrap().text().unwrap();
-    let narrowed = settings.replacen("\"matcher\": \"Agent\"", "\"matcher\": \"AgentX\"", 1);
+    let narrowed = settings.replacen("\"matcher\": \"*\"", "\"matcher\": \"Read\"", 1);
     assert_ne!(narrowed, settings);
     put(partial.path(), ".claude/settings.json", narrowed.as_bytes());
     let report = check_hook_sets(partial.path(), &harnesses).unwrap();
@@ -160,7 +160,7 @@ fn hook_sets_read_judge_and_match_python_frames() {
     assert_eq!(
         lines,
         [
-            "⚠️  어댑터 훅 진입점 누락(claude) — .claude/settings.json 에 PreToolUse 진입점(matcher 'Agent' → pm hook claude delegate-channel)이 없다 — 이 진입점의 가드는 실행되지 않는다.",
+            "⚠️  어댑터 훅 진입점 누락(claude) — .claude/settings.json 에 PreToolUse 진입점(matcher '*' → pm hook claude ctx)이 없다 — 이 진입점의 가드는 실행되지 않는다.",
             "    → pm config sync-adapter-config --accept .claude/settings.json (이 판의 진입점을 담은 config 로 되돌린다)",
             "    → 채택자가 그 이벤트의 훅을 의도적으로 끈 상태면 이 줄은 무시해도 된다(차단 아님)",
         ]
@@ -230,7 +230,7 @@ fn hook_sets_read_judge_and_match_python_frames() {
     big.push_str("{\"hooks\": []}]}}");
     put(broken.path(), ".claude/settings.json", big.as_bytes());
     let report = check_hook_sets(broken.path(), &["claude"]).unwrap();
-    assert!(report.findings.is_empty() && report.entrypoints.len() == 6, "아주 큰 파일: {}", report.entrypoints.len());
+    assert!(report.findings.is_empty() && report.entrypoints.len() == 5, "아주 큰 파일: {}", report.entrypoints.len());
     std::fs::remove_file(path_of(broken.path(), ".claude/settings.json")).unwrap();
     std::fs::create_dir_all(path_of(broken.path(), ".claude/settings.json")).unwrap();
     let error = check_hook_sets(broken.path(), &["claude"]).expect_err("폴더");

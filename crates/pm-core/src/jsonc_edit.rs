@@ -193,18 +193,22 @@ fn newline_of(text: &str) -> &'static str {
 /// `_jsonc_set_value` — 키 경로에 값을 쓴다. (새 글, 옛 값 글 또는 None). 키가 있으면 마지막 같은 키의 값 자리만 바꾸고, 없으면 그 객체의
 /// 마지막 멤버 뒤에 넣는다(경로 중간의 없는 객체는 차례로 만든다). 경로가 객체가 아닌 값을 지나거나 문법이 깨졌으면 거부한다.
 pub fn set_value(text: &str, path: &[String], value: &CtxValue) -> Edit<(String, Option<String>)> {
+    set_literal(text, path, &value.literal())
+}
+
+/// `set_value` 와 같되 값의 글을 그대로 받는다.
+pub(crate) fn set_literal(text: &str, path: &[String], literal: &str) -> Edit<(String, Option<String>)> {
     if path.is_empty() {
         return fail("jsonc 키 경로가 비어 있다");
     }
     let chars: Vec<char> = text.chars().collect();
     let masked: Vec<char> = mask_jsonc_comments(text).chars().collect();
     let newline = newline_of(text);
-    let literal = value.literal();
     let mut open_index = find_open(&masked)?;
     for (depth, key) in path.iter().enumerate() {
         let (members, close_index) = object_members(&masked, open_index)?;
         let Some(member) = members.iter().rev().find(|member| member.key == *key) else {
-            return Ok((insert_member(&chars, open_index, close_index, &members, &path[depth..], &literal, newline), None));
+            return Ok((insert_member(&chars, open_index, close_index, &members, &path[depth..], literal, newline), None));
         };
         if depth == path.len() - 1 {
             let old = slice(&chars, member.value_start, member.value_end);

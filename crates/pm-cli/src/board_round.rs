@@ -6,7 +6,8 @@ use crate::cli::{SectionAddArgs, ShowArgs, TierArgs};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::ticket_rules::TICKET_TIERS;
 use pm_core::round_form::{render_round_form, RoundFormError};
-use pm_core::round_rules::{previous_round_of_role, round_form_header_override, section_label};
+use pm_core::review_state::reviews_to_confirm;
+use pm_core::round_rules::{round_form_header_override, section_label};
 use pm_infra::clock::today_local;
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::read_text_keep_newlines;
@@ -112,7 +113,7 @@ fn section_plan(ctx: &Ctx, edits: &mut Edits, id: &str, role: &str, label: &str,
         Err(RoundsLoadError::Rounds(error)) => return Ok(Planned::Stop(cannot_section_add(ctx, error))),
         Err(RoundsLoadError::Engine(error)) => return Err(error.into()),
     };
-    let form = match render_round_form(role, &spec, today, previous_round_of_role(&rounds, role), &rounds, None) {
+    let form = match render_round_form(role, &spec, today, reviews_to_confirm(&rounds, role), &rounds) {
         Ok(form) => form,
         Err(RoundFormError::Rounds(error)) => return Ok(Planned::Stop(cannot_section_add(ctx, error))),
         Err(RoundFormError::Engine(error)) => return Err(error.into()),

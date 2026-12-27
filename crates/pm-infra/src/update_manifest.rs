@@ -145,20 +145,20 @@ mod tests {
         let (plan, _) = load_plan_manifest(&root, &["opencode", "codex"]).unwrap();
         assert!(plan.text.starts_with(variant_text("codex").trim_end()) && plan.text.contains(ADDED_HARNESS_MANIFEST_BEGIN), "{}", plan.text);
         let paths: Vec<&str> = plan.entries.iter().map(|entry| entry.path.as_str()).collect();
-        assert!(!paths.contains(&".claude/agents") && !paths.contains(&".claude/settings.json"), "{paths:?}");
+        assert!(!paths.contains(&".claude/settings.json"), "{paths:?}");
         assert!(paths.contains(&".opencode/lib") && paths.contains(&".opencode/plugins"), "{paths:?}");
         // claude 홈에 codex 를 더한 구획 — 홈 사본 줄(`.codex/stale.toml`)은 버리고 codex 판 manifest 에서 다시 만든다.
-        let home = format!("{}\n{ADDED_HARNESS_MANIFEST_BEGIN}\n.codex/agents    @render    @target-owned\n.codex/stale.toml    @target-owned\n{ADDED_HARNESS_MANIFEST_END}\n", self_row("claude_code"));
+        let home = format!("{}\n{ADDED_HARNESS_MANIFEST_BEGIN}\n.codex/rules/default.rules    @target-owned\n.codex/stale.toml    @target-owned\n{ADDED_HARNESS_MANIFEST_END}\n", self_row("claude_code"));
         std::fs::write(home_manifest_path(&root), &home).unwrap();
         let (plan, _) = load_plan_manifest(&root, &["claude", "codex"]).unwrap();
-        assert!(plan.text.contains(".codex/agents    @render    @target-owned    @source=templates/codex/.codex/agents\n"), "{}", plan.text);
+        assert!(plan.text.contains(".agents/skills    @render    @target-owned    @source="), "{}", plan.text);
         assert!(plan.text.contains(".codex/rules/default.rules    @target-owned    @source=templates/codex/.codex/rules/default.rules\n"));
         assert!(!plan.text.contains(".codex/stale.toml") && !plan.text.contains(".project_manager/wiki/pm_role.md    @target-owned"), "{}", plan.text);
         // 자기 행의 하네스를 기록에서 빼면 남은 하네스의 판이 첫 판이고, 구획에 있던 하네스가 핵심이 된다.
         let (plan, _) = load_plan_manifest(&root, &["codex"]).unwrap();
         assert_eq!(plan.text, variant_text("codex"));
         // N7(뿌리 manifest 사본 꼴: 자기 행에 `@source` 없음), N5(홈 manifest 없음).
-        std::fs::write(home_manifest_path(&root), format!("{MANIFEST_SELF_REL}\n.claude/agents    @render\n")).unwrap();
+        std::fs::write(home_manifest_path(&root), format!("{MANIFEST_SELF_REL}\n.claude/skills    @render\n")).unwrap();
         let error = load_plan_manifest(&root, &["claude"]).unwrap_err();
         assert_eq!(error.refusal_line().unwrap(), format!("[중단] 홈 engine.manifest 의 자기 행이 하네스별 판을 가리키지 않아 이 실행 파일의 출하본으로 맞출 수 없다: {}", display(&home_manifest_path(&root))));
         std::fs::remove_file(home_manifest_path(&root)).unwrap();

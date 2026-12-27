@@ -1,11 +1,10 @@
 //! 티켓 보드 lint 전체 (Python `app/ticket_lint.py` 의 `lint_tickets` 와 파일을 읽는 검사들).
 //!
-//! 검사 26개를 Python 순서대로 돌린다(Python 의 필수 키 검사는 Rust 키 표에 필수 키가 없어 옮기지 않았다, C4). 명령 하나의 맥락(`LintCtx`)이 티켓 머리말(`TicketScan`), 설정 판독, wikilink 대상 파일의
+//! 검사 25개를 Python 순서대로 돌린다(Python 의 필수 키 검사는 Rust 키 표에 필수 키가 없어 옮기지 않았다, C4). 명령 하나의 맥락(`LintCtx`)이 티켓 머리말(`TicketScan`), 설정 판독, wikilink 대상 파일의
 //! 링크 조각, 스킬 이름, ADR 머리말을 처음 쓸 때 한 번 만들어 검사들이 함께 쓴다. 이 모듈의 검사는 git 을 부르지 않는다(git 은
 //! 문서 신선도 검사의 `DocCtx` 만). 채택자 lint 훅 파일은 실행하지 않고 `removed_lint_hook_findings` 가 차단 finding 으로 알린다.
 
 use crate::areas_lint::{lint_areas_duplicate_repo, lint_areas_merge_union, lint_areas_repo_unregistered};
-use crate::codex_observation::{observation_dir, scan_codex_observation_misses};
 use crate::conf_lint::{
     lint_delegate, lint_local_conf, lint_local_conf_keys, lint_local_conf_readable, ConfRead,
 };
@@ -25,7 +24,6 @@ use crate::wikilink_lint::{lint_unstable_refs, lint_wikilinks};
 use pm_core::wikilink_rules::FileLinks;
 use pm_core::board_dashboard::file_ticket_id;
 use pm_core::body_lint::format_issues;
-use pm_core::codex_observation::matcher_miss_finding;
 use pm_core::design_rules::design_estimate_advisory;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
@@ -219,12 +217,6 @@ pub fn lint_legacy_growth_sections(ctx: &LintCtx) -> Result<Vec<LintFinding>, En
         .collect())
 }
 
-/// `lint_codex_delegate_observations` — 짝 없는 Codex `SubagentStart` 가 있으면 한 줄.
-pub fn lint_codex_delegate_observations(ctx: &LintCtx) -> Result<Vec<LintFinding>, PmError> {
-    let misses = scan_codex_observation_misses(&observation_dir(&ctx.home))?;
-    Ok(matcher_miss_finding(&misses).into_iter().collect())
-}
-
 /// `lint_claim_identity` — 열린 티켓에 남은 소유 표시.
 pub fn lint_claim_identity(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineError> {
     Ok(ctx
@@ -236,7 +228,7 @@ pub fn lint_claim_identity(ctx: &LintCtx) -> Result<Vec<LintFinding>, EngineErro
         .collect())
 }
 
-/// `lint_tickets` — 검사 26개를 Python 순서대로.
+/// `lint_tickets` — 검사 25개를 Python 순서대로.
 pub fn lint_tickets(ctx: &LintCtx) -> Result<Vec<LintFinding>, PmError> {
     let mut findings = lint_dependencies(ctx)?;
     findings.extend(lint_bodies(ctx)?);
@@ -261,7 +253,6 @@ pub fn lint_tickets(ctx: &LintCtx) -> Result<Vec<LintFinding>, PmError> {
     findings.extend(lint_rounds(ctx)?);
     findings.extend(lint_clusters(ctx)?);
     findings.extend(lint_legacy_growth_sections(ctx)?);
-    findings.extend(lint_codex_delegate_observations(ctx)?);
     findings.extend(lint_claim_identity(ctx)?);
     Ok(findings)
 }

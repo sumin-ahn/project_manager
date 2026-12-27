@@ -25,9 +25,9 @@ use pm_core::fill_rules::{
     LIVE_HARNESS_ENV, OPENCODE_MODEL_TOKEN,
 };
 use pm_core::import_rules::{default_pick_line, option_value_refusal, pick_harnesses, target_path_refusal, FillMode};
-use pm_core::install_rules::{session_reopen_notice, BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
+use pm_core::install_rules::{BACKUP_DIR_NAME, HARNESS_TEMPLATE_DIRS, REGISTERED_HARNESSES};
 use pm_core::manifest_rules::MergedManifest;
-use pm_core::render_rules::RenderError;
+use pm_core::render_rules::RenderLeakError;
 use pm_core::adapter_judgment::content_sha256;
 use pm_core::shipped_record::{entry_kind, EntryKind, ReceiptPatch, ShippedEntry};
 use pm_core::update_rules::is_agent_card;
@@ -35,7 +35,7 @@ use pm_core::update_rules::receipt_missing_line;
 use pm_core::upstream_rules::validate_upstream_value;
 use pm_core::ENGINE_REV;
 use pm_infra::adapter_config::{in_sync_config_entries, judge_adapter_configs};
-use pm_infra::agent_cards::{card_targets, draw_agent_cards, CardError};
+use pm_infra::agent_cards::{draw_pm_card, CardError};
 use pm_infra::areas_store::{require_home_git_top, HomeGitError, HOME_GIT_RULE};
 use pm_infra::board_seed::{git_init, setup_board_submodule, setup_done_line, BoardSeedError, BOARD_SUBMODULE_PATH};
 use pm_infra::clock::{today_local, Clock};
@@ -69,7 +69,6 @@ use pm_infra::out::Out;
 use pm_infra::paths::{display, home_at, resolve_lenient};
 use pm_infra::process::{child_env_of, InterruptGuard, SystemClock};
 use pm_infra::record_push::{changed_paths, Place, Planned};
-use pm_infra::render::RenderCtx;
 use pm_infra::manifest_store::is_board_separated;
 use pm_infra::shipped::{entry_shipping, template_dirs, EntryShipping, ShippedError};
 use pm_infra::update_manifest::{load_plan_manifest, PlanManifestError};
@@ -149,8 +148,7 @@ impl Rerun {
 /// 출하 파일 표 실패 → 엔진 오류.
 pub(crate) fn shipped_error(error: ShippedError) -> EngineError {
     match error {
-        ShippedError::Render(RenderError::Engine(error)) => error,
-        ShippedError::Render(error) => EngineError::new(error.type_name().to_string(), error.to_string()),
+        ShippedError::Render(error) => EngineError::new(RenderLeakError::TYPE_NAME, error.0),
         ShippedError::Merge(error) => EngineError::new("값 오류", error.to_string()),
         other => EngineError::new("ShippedError", other.to_string()),
     }
@@ -175,7 +173,7 @@ pub(crate) fn dest_failure(error: DestError) -> PmError {
 
 /// 그리기 누출(`RenderLeakError`)은 `[중단] {head}: … 고친 뒤 <다시 실행할 명령> 다시 실행하십시오.` 한 줄로, 그 밖은 엔진 오류.
 pub(crate) fn render_failure(error: EngineError, head: &str, rerun: &Rerun) -> PmError {
-    if error.kind == pm_core::render_rules::RenderLeakError::TYPE_NAME {
+    if error.kind == RenderLeakError::TYPE_NAME {
         PmError::Reject(format!("[중단] {head}: {} 고친 뒤 {} 다시 실행하십시오.", error.detail, rerun.command()))
     } else {
         PmError::Engine(error)
@@ -303,7 +301,7 @@ const STAGE_RENDER: &str = "치환·그리기";
 const STAGE_INIT: &str = "board init";
 const STAGE_CONF: &str = "local.conf 기록";
 const STAGE_RECEIPT: &str = "설치 기록";
-const STAGE_CARDS: &str = "에이전트 카드";
+const STAGE_CARDS: &str = "PM 에이전트 정의";
 const STAGE_HARNESS_CTX: &str = "하네스 설정 반영";
 const STAGE_FILL: &str = "채우기";
 const STAGE_PC: &str = "PC 설치";
@@ -432,7 +430,7 @@ fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&D
     let git_safe = if target.is_new { BTreeSet::new() } else { git_safe_relpaths(base.git, &target.dest)? };
     let harnesses: Vec<&'static str> =
         REGISTERED_HARNESSES.into_iter().filter(|name| existing.harnesses.contains(name) || selected.contains(name)).collect();
-    let files = tree_files(&trees, &harnesses, args.weight).map_err(shipped_error)?;
+    let files = tree_files(&trees, &harnesses).map_err(shipped_error)?;
     let (kept_files, lacking) = match root {
         Some(root) => {
             let owned = owned_manifest_paths(&trees).map_err(shipped_error)?;
@@ -473,7 +471,7 @@ fn make_plan(base: &RunBase, args: &ImportArgs, target: &Target, root: Option<&D
 fn print_plan(base: &RunBase, args: &ImportArgs, target: &Target, selected: &[&'static str], plan: &Plan, fill_harness: &str, live: bool) -> Result<(), PmError> {
     let out = base.out;
     let mode = if target.is_new { "--new" } else { "--into" };
-    out.line(&format!("[pm import] {mode} {}  harness={}  weight={}", target.shown, selected.join(","), args.weight.name()));
+    out.line(&format!("[pm import] {mode} {}  harness={}", target.shown, selected.join(",")));
     out.line(&format!("  소스: pm {ENGINE_REV} 에 든 출하 파일 (templates/{})", plan.trees.join("+")));
     for action in &plan.actions {
         out.line(&action.describe(&target.dest).map_err(EngineError::from)?);
@@ -827,8 +825,7 @@ fn substitute_and_render(
     if let Some(line) = model_line(&model) {
         out.line(&line);
     }
-    let render = RenderCtx { home_root: &target.dest, child_env: &child_env, listing: &listing };
-    let run = RenderRun { ctx: &render, dest: root, subs: &subs, copied, conf: &existing.conf };
+    let run = RenderRun { dest: root, subs: &subs, copied, conf: &existing.conf };
     let rendered = render_managed_files(&run).map_err(|error| render_failure(error, "설치를 마치지 못했습니다", &base.rerun()))?;
     if rendered > 0 {
         out.line(&format!("✓ {rendered} 파일 render (operational 토큰 치환)"));
@@ -920,7 +917,7 @@ fn apply(
         return Ok(stopped);
     }
     root.check_unchanged().map_err(dest_failure)?;
-    let drawn = draw_cards(&ctx, &root)?;
+    draw_card(&ctx, &root)?;
     if let Some(stopped) = base.finish_stage(STAGE_CARDS) {
         return Ok(stopped);
     }
@@ -952,10 +949,6 @@ fn apply(
         "  다음: (--fill auto 했으면) 자유서술 placeholder 제안 검토·반영 → {commit_step}`pm config worktree add <repo> --user-ack <repo>` → 하네스를 열고 `pm bootstrap --task <task>` 를 시킨다."
     ));
     selected.iter().flat_map(|harness| first_use_lines(harness)).for_each(|line| out.line(line));
-    let written: Vec<&String> = copied.iter().chain(&drawn).collect();
-    if let Some(notice) = session_reopen_notice(&written) {
-        out.line(notice);
-    }
     if let Some(line) = kept_notice_line(&plan.lacking) {
         out.line(&line);
     }
@@ -985,14 +978,12 @@ fn install_engine(root: &DestRoot, engine: Option<EnginePlan>) -> Result<(), PmE
     apply_engine(root, &plan, &crate::engine_identity())
 }
 
-/// 차례 15 — 설치 기록의 하네스 카드를 이 홈 local.conf 로 그린다. 그리기 오류는 `[중단]` 한 줄.
-fn draw_cards(ctx: &Ctx, root: &DestRoot) -> Result<Vec<String>, PmError> {
-    let targets = card_targets(root, ctx.out).map_err(EngineError::from)?;
-    match draw_agent_cards(ctx, root, &targets) {
-        Ok(drawn) => Ok(drawn),
-        Err(CardError::Render(error)) => Err(PmError::Reject(format!("[중단] 에이전트 카드를 그리지 못했습니다: {error} 다시 그리는 명령: {FACADE_PROG} init"))),
-        Err(error) => Err(EngineError::from(error).into()),
-    }
+/// 차례 15 — PM 에이전트 정의를 이 홈 local.conf 로 그린다. 그리기 오류는 `[중단]` 한 줄.
+fn draw_card(ctx: &Ctx, root: &DestRoot) -> Result<(), PmError> {
+    draw_pm_card(ctx, root).map_err(|error| match error {
+        CardError::Render(error) => PmError::Reject(format!("[중단] PM 에이전트 정의를 그리지 못했습니다: {error} 다시 그리는 명령: {FACADE_PROG} init")),
+        error => EngineError::from(error).into(),
+    })
 }
 
 /// 차례 16 — 자유서술 채우기. 자동 채우기가 제안을 얻지 못하면 TODO 표시를 마친 뒤 그 사유를 돌려준다(PM 판단 1, 종료 코드 1).

@@ -143,9 +143,12 @@ pub(crate) fn remove_entry_stubs(pinned: &Path, cwd: &Path, env: &Env, out: &Out
     let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     let git = CachingGit::new(runner);
     let ctx = Ctx { home: home_at(pinned, None, None)?, cwd, env, git: &git, out, clock };
-    let Some(removed) = remove_stub_files(&ctx, &guard)? else { return Ok(Some(Exit::Interrupted)) };
+    let Some((removed, pushed)) = remove_stub_files(&ctx, &guard)? else { return Ok(Some(Exit::Interrupted)) };
     if !removed.is_empty() {
         out.err_line(&format!("[맞춤] 다리가 비워 둔 진입 스크립트를 지웠다: {}", removed.join(", ")));
+    }
+    if let Err(why) = pushed {
+        out.err_line(&format!("[맞춤] 그 지움을 올리지 못했다. pm update 가 올린다: {why}"));
     }
     Ok(None)
 }
@@ -178,7 +181,7 @@ mod tests {
             "[맞춤] 하네스 설정이 바뀌었다 (.claude/settings.json). 하네스 세션을 다시 시작한다 (Codex 는 /hooks 에서 다시 신뢰)"
         );
         assert_eq!(
-            harness_line(&changed(&[".codex/hooks.json", ".agents/skills/a/SKILL.md", ".opencode/x", ".claude/agents/d.md", ".claude/agents/e.md"])).unwrap(),
+            harness_line(&changed(&[".codex/hooks.json", ".agents/skills/a/SKILL.md", ".opencode/x", ".claude/skills/d/SKILL.md", ".claude/skills/e/SKILL.md"])).unwrap(),
             "[맞춤] 하네스 설정이 바뀌었다 (.codex/hooks.json, .agents/skills/a/SKILL.md, .opencode/x 외 2개). 하네스 세션을 다시 시작한다 (Codex 는 /hooks 에서 다시 신뢰)"
         );
         assert_eq!(

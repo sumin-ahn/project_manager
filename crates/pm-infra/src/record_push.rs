@@ -1906,8 +1906,12 @@ pub fn changed_paths(ctx: &Ctx, place: Place, among: Option<&[PathBuf]>) -> Resu
 
 /// HEAD 에 커밋된 그 파일의 글. 없으면(첫 커밋 앞 포함) None.
 pub fn committed_text(ctx: &Ctx, place: Place, path: &Path) -> Result<Option<String>, PmError> {
+    text_at(ctx, place, "HEAD", path)
+}
+
+fn text_at(ctx: &Ctx, place: Place, commit: &str, path: &Path) -> Result<Option<String>, PmError> {
     let repo = Repo::open(ctx, place)?;
-    let name = format!("HEAD:{}", Edits::in_repo(&repo.root).rel(path)?);
+    let name = format!("{commit}:{}", Edits::in_repo(&repo.root).rel(path)?);
     Ok(match repo.git().rev(&name)? {
         Some(blob) => Some(repo.git().accept(None, &["cat-file", "blob", &blob], &[0])?.stdout),
         None => None,
@@ -1918,6 +1922,88 @@ pub fn committed_text(ctx: &Ctx, place: Place, path: &Path) -> Result<Option<Str
 pub fn has_unsent(ctx: &Ctx, place: Place) -> Result<bool, PmError> {
     let repo = Repo::open(ctx, place)?;
     Ok(repo.unsent_head(&repo.dest(None)?)?.is_some())
+}
+
+/// 방금 받은 원격의 모습. 1.x 이전만 쓴다(v2.1.0 에서 다리와 함께 지운다).
+pub(crate) struct RemoteView {
+    pub root: PathBuf,
+    tip: String,
+    /// 원격의 파일.
+    pub files: BTreeSet<PathBuf>,
+    /// 이 PC 의 커밋과 원격이 갈라진 자리.
+    pub base: Option<String>,
+}
+
+/// 원격을 받아 보기만 한다. 이 PC 의 파일과 커밋은 그대로다. 원격이 없거나 비었으면 None.
+pub(crate) fn remote_view(ctx: &Ctx, place: Place) -> Result<Option<RemoteView>, PmError> {
+    locked(ctx, place, |repo| {
+        let Dest::Push(up) = repo.dest(None)? else { return Ok(None) };
+        if let Err(why) = repo.fetch(&up)? {
+            return Err(stopped(format!("{}의 원격에 닿지 못했다. 바뀐 것은 없다 ({why})", repo.name())));
+        }
+        let git = repo.git();
+        let Some(tip) = git.rev(&up.tracking())? else { return Ok(None) };
+        let out = git.accept(None, &["ls-tree", "-r", "-z", "--name-only", &tip], &[0])?.stdout;
+        let found = git.accept(None, &["merge-base", "HEAD", &tip], &[0, 1, 128])?;
+        let base = (found.code == 0).then(|| found.stdout.trim().to_string());
+        Ok(Some(RemoteView { root: repo.root.clone(), files: out.split('\0').filter(|rel| !rel.is_empty()).map(|rel| repo.at(rel)).collect(), tip, base }))
+    })
+}
+
+/// 이 PC 와 원격이 갈라진 자리에 그 파일이 있었는가.
+pub(crate) fn in_base(ctx: &Ctx, place: Place, remote: &RemoteView, path: &Path) -> Result<bool, PmError> {
+    Ok(match &remote.base {
+        Some(base) => text_at(ctx, place, base, path)?.is_some(),
+        None => false,
+    })
+}
+
+/// 이 PC 나 원격의 커밋 가운데 그 파일이 `texts` 의 하나였던 때가 있는가. 줄 끝은 보지 않는다.
+pub(crate) fn once_committed(ctx: &Ctx, place: Place, remote: &RemoteView, path: &Path, texts: &[&[u8]]) -> Result<bool, PmError> {
+    let repo = Repo::open(ctx, place)?;
+    let mut args = vec!["rev-list", "--full-history", &remote.tip];
+    args.extend(repo.git().rev("HEAD")?.is_some().then_some("HEAD"));
+    let rel = Edits::in_repo(&repo.root).rel(path)?;
+    args.extend(["--", &rel]);
+    let plain = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+    for commit in repo.git().accept(None, &args, &[0])?.stdout.lines() {
+        if text_at(ctx, place, commit, path)?.is_some_and(|text| texts.iter().any(|known| plain(known) == plain(text.as_bytes()))) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// HEAD 의 `folder` 아래에서 `words` 의 하나가 든 파일.
+pub(crate) fn committed_with(ctx: &Ctx, place: Place, folder: &Path, words: &[String]) -> Result<Vec<PathBuf>, PmError> {
+    let repo = Repo::open(ctx, place)?;
+    if repo.git().rev("HEAD")?.is_none() {
+        return Ok(Vec::new());
+    }
+    let rel = Edits::in_repo(&repo.root).rel(folder)?;
+    let mut args = vec!["grep", "-l", "-z", "-F"];
+    args.extend(words.iter().flat_map(|word| ["-e", word.as_str()]));
+    args.extend(["HEAD", "--", &rel]);
+    let out = repo.git().accept(None, &args, &[0, 1])?.stdout;
+    Ok(out.split('\0').filter_map(|name| name.strip_prefix("HEAD:")).map(|rel| repo.at(rel)).collect())
+}
+
+/// 원격의 그 파일의 글. 없으면 None.
+pub(crate) fn remote_text(ctx: &Ctx, place: Place, remote: &RemoteView, path: &Path) -> Result<Option<String>, PmError> {
+    text_at(ctx, place, &remote.tip, path)
+}
+
+/// 원격에 없는 커밋이 바꾼 파일. 1.x 이전만 쓴다(v2.1.0 에서 다리와 함께 지운다).
+pub(crate) fn unsent_paths(ctx: &Ctx, place: Place) -> Result<Vec<PathBuf>, PmError> {
+    let repo = Repo::open(ctx, place)?;
+    let dest = repo.dest(None)?;
+    let (Dest::Push(up), Some(_)) = (&dest, repo.unsent_head(&dest)?) else { return Ok(Vec::new()) };
+    let args: &[&str] = match repo.git().rev(&up.tracking())? {
+        Some(_) => &["diff", "--name-only", "-z", "--no-renames", &format!("{}...HEAD", up.tracking())],
+        None => &["ls-files", "-z"],
+    };
+    let out = repo.git().accept(None, args, &[0])?.stdout;
+    Ok(out.split('\0').filter(|rel| !rel.is_empty()).map(|rel| repo.at(rel)).collect())
 }
 
 /// 올라갔는지 모르거나 이 PC 를 못 맞춘 기록이 남았는가. 다음에 쓰는 명령이 잇는다.

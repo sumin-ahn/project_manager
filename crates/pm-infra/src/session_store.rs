@@ -56,7 +56,7 @@ pub fn session_home(root: &Path) -> Result<Home, PmError> {
     let owner = match pm_home_declaration(root) {
         Ok(owner) => owner,
         // `.git` 이 PM 홈을 가리키지 않거나 읽을 수 없는 저장소는 자기가 홈이다.
-        Err(PathError::PmHome(_) | PathError::TargetRepo(_)) => None,
+        Err(PathError::PmHome(_)) => None,
         Err(PathError::Engine(error)) => return Err(error.into()),
     };
     match owner {

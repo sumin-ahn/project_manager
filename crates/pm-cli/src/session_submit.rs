@@ -2,7 +2,8 @@
 //!
 //! 커밋은 자기가 고친 파일만 한다. 끊기거나 실패한 뒤 다시 부르면 이미 한 커밋을 건너뛰고 이어 간다.
 
-use crate::session_cmd::{interrupt_guard, is_target, not_shared, registered, show_mail, stop, stop_if_any, wake_or_reason, Content as Shown, Unreached};
+use crate::session_assign::{passed_copies, renew_copies};
+use crate::session_cmd::{interrupt_guard, is_submitted, is_target, not_shared, registered, show_mail, stop, stop_if_any, wake_or_reason, Content as Shown, Unreached};
 use crate::assign_plan::slot_error;
 use crate::session_submit_pm::submit_as_pm;
 use crate::text_arg::read_text_arg;
@@ -13,7 +14,7 @@ use pm_core::module_rules::TestPlan;
 use pm_core::platform::Os;
 use pm_core::regression_rules::{verdict_text, Verdict};
 use pm_core::review_contract::review_collect_problem;
-use pm_core::review_state::review_engine_error;
+use pm_core::review_state::{confirmed_beside, repeated_findings, review_engine_error};
 use pm_core::review_verdict::round_verdict;
 use pm_core::round_form::{developer_submit_problem, lessons, missing_answers_problem, plain_submit_problem, qa_submit_problem};
 use pm_core::round_rules::{parse_round_filename, Round};
@@ -40,7 +41,7 @@ use pm_infra::record_push::{changed_paths, committed_text, push_record, Place as
 use pm_infra::rename::{share_names, Slots};
 use pm_infra::regression::{judged, record_submit_tests, share_or_say, subject, Subject};
 use pm_infra::regression_store::read_rows;
-use pm_infra::session_board::{committed_review_stage, records_of, round_file, round_path, round_shown, shown, TicketFacts};
+use pm_infra::session_board::{committed_review_stage, copy_users, records_of, round_file, round_path, round_shown, shown, TicketFacts};
 use pm_infra::session_commit::{
     commit_content, content_of, inner_branch_problem, is_stray_repo, run_submit_tests, slot_changes, split_changes, test_plan, tree_problem, with_slot_lock, CommitOutcome,
     Content, TestsRun,
@@ -188,7 +189,7 @@ pub(crate) fn cmd_submit(ctx: &Ctx, args: &SubmitArgs) -> Result<Exit, PmError> 
             return show_developer_rounds(ctx, &plan, commit.as_deref());
         }
     }
-    finish_work(ctx, &plan, &summary.join("\n"))
+    finish_work(ctx, &plan, &summary.join("\n"), &guard)
 }
 
 // ── 단계 1 ───────────────────────────────────────────────────────────────
@@ -231,7 +232,7 @@ fn plan_submit(ctx: &Ctx, args: &SubmitArgs, row: SessionRow) -> Result<Plan, Pm
     }
     if !args.commit_only {
         for item in &works {
-            problems.extend(round_problem(item, review)?);
+            problems.extend(round_problem(item, review, &row.name)?);
             problems.extend(unanswered(item));
         }
     }
@@ -291,7 +292,7 @@ fn plan_review(ctx: &Ctx, row: &SessionRow, works: &mut Vec<Work>) -> Result<Rev
     let mut compares = false;
     for work in row.work.iter().filter(|work| messages.contains(&work.message)) {
         let (Some(ticket), Some(round)) = (&work.ticket, &work.round) else { continue };
-        compares |= TicketFacts::load(ctx, ticket)?.is_ok_and(|facts| !facts.rounds_to_compare(round_file(round)).is_empty());
+        compares |= TicketFacts::load(ctx, ticket)?.is_ok_and(|facts| !facts.rounds_to_compare(round_file(round), &row.name).is_empty());
     }
     if !compares {
         return Ok(Review::Once);
@@ -309,8 +310,8 @@ fn plan_review(ctx: &Ctx, row: &SessionRow, works: &mut Vec<Work>) -> Result<Rev
     Ok(Review::Verdict)
 }
 
-/// 맡은 라운드를 낼 수 없는 까닭.
-fn round_problem(item: &Submitting, review: Option<Review>) -> Result<Option<String>, PmError> {
+/// `name` 의 세션이 맡은 라운드를 낼 수 없는 까닭. 리뷰는 낸 라운드하고만 견준다. 옆 세션이 쓰는 중인 라운드의 틀린 꼴은 상관없다.
+fn round_problem(item: &Submitting, review: Option<Review>, name: &str) -> Result<Option<String>, PmError> {
     let (ticket, work) = (&item.ticket, &item.work);
     let file = round_file(work.round.as_deref().unwrap_or_default());
     let Some((round, (ordinal, role))) = ticket.rounds.iter().find(|round| round.file_name == file).zip(parse_round_filename(file)) else {
@@ -328,10 +329,15 @@ fn round_problem(item: &Submitting, review: Option<Review>) -> Result<Option<Str
     if round.pending {
         return Ok(Some(format!("{}: {file} 이 빈 양식 그대로다. 판정과 지적을 적는다", ticket.id)));
     }
-    let others: Vec<Round> = ticket.rounds.iter().filter(|other| !(other.ordinal == ordinal && other.role == role)).cloned().collect();
+    let others: Vec<Round> = ticket.rounds.iter().filter(|other| !(other.ordinal == ordinal && other.role == role) && is_submitted(&other.text)).cloned().collect();
     let problem = review_collect_problem(&round.text, &ticket.text, &others, &role)?;
     if let Some(problem) = problem {
         return Ok(Some(format!("{}: {file} 를 받을 수 없다. {problem}", ticket.id)));
+    }
+    let beside = confirmed_beside(&ticket.rounds, ordinal, name).map_err(review_engine_error)?;
+    if !beside.is_empty() {
+        let found: Vec<String> = beside.iter().map(|(finding, round)| format!("{finding} ({round})")).collect();
+        return Ok(Some(format!("{}: {file} 의 확인에 같은 변경을 본 다른 리뷰의 지적이 있다: {}. 아직 고치지 않은 것이라 확인하지 않는다. 그 행을 지운다", ticket.id, found.join(", "))));
     }
     let verdict = round_verdict(&round.text).map_err(review_engine_error)?;
     if let Some(diagnostic) = verdict.diagnostic {
@@ -340,8 +346,8 @@ fn round_problem(item: &Submitting, review: Option<Review>) -> Result<Option<Str
     if review != Some(Review::Compare) {
         return Ok(None);
     }
-    Ok(read_lesson_checks(&round.text, &lesson_counts(ticket, file)).err().map(|missing| {
-        let rounds: Vec<String> = ticket.rounds_to_compare(file).iter().map(|round| format!("{}/{}", ticket.id, round.file_name)).collect();
+    Ok(read_lesson_checks(&round.text, &lesson_counts(ticket, file, name)).err().map(|missing| {
+        let rounds: Vec<String> = ticket.rounds_to_compare(file, name).iter().map(|round| format!("{}/{}", ticket.id, round.file_name)).collect();
         format!("{}: {file} 의 대조가 끝나지 않았다. 볼 구현 라운드: {}\n    {}", ticket.id, rounds.join(", "), missing.join("\n    "))
     }))
 }
@@ -354,9 +360,9 @@ fn unanswered(item: &Submitting) -> Option<String> {
     answers.then(|| missing_answers_problem(&ticket.text, &ticket.rounds, round, &format!("{}/{file}", ticket.id))).flatten()
 }
 
-/// 이 리뷰가 볼 구현 라운드마다의 배운 점 수.
-pub(crate) fn lesson_counts(ticket: &TicketFacts, review: &str) -> Vec<(String, usize)> {
-    ticket.rounds_to_compare(review).iter().map(|round| (round.file_name.clone(), lessons(&round.text).map_or(0, |found| found.len()))).collect()
+/// `name` 의 세션이 내는 이 리뷰가 볼 구현 라운드마다의 배운 점 수.
+pub(crate) fn lesson_counts(ticket: &TicketFacts, review: &str, name: &str) -> Vec<(String, usize)> {
+    ticket.rounds_to_compare(review, name).iter().map(|round| (round.file_name.clone(), lessons(&round.text).map_or(0, |found| found.len()))).collect()
 }
 
 // ── 단계 2 ───────────────────────────────────────────────────────────────
@@ -794,9 +800,10 @@ fn review_summary(ctx: &Ctx, plan: &Plan, tree: &Path) -> Result<String, PmError
 }
 
 fn verdict_summary(ctx: &Ctx, plan: &Plan) -> Result<String, PmError> {
-    let (mut now, mut first) = (RoundVerdicts::default(), RoundVerdicts::default());
+    let (mut now, mut first, mut repeated) = (RoundVerdicts::default(), RoundVerdicts::default(), String::new());
     for item in &plan.works {
         let path = round_path(ctx, item.work.round.as_deref().unwrap_or_default());
+        repeated.push_str(&repeated_line(item));
         now.add(&read_text_keep_newlines(&path).map_err(EngineError::from)?)?;
         if plan.review == Some(Review::Compare) {
             first.add(&committed_text(ctx, RecordPlace::Board, &path)?.unwrap_or_default())?;
@@ -804,7 +811,22 @@ fn verdict_summary(ctx: &Ctx, plan: &Plan) -> Result<String, PmError> {
     }
     ctx.out.line(&format!("판정: {now}"));
     let changed = if plan.review == Some(Review::Compare) && first != now { format!(". 구현 라운드를 보기 전의 판정은 {first}") } else { String::new() };
-    Ok(format!("리뷰 제출. 판정 {now}{changed}"))
+    Ok(format!("리뷰 제출. 판정 {now}{changed}{repeated}"))
+}
+
+/// 이 리뷰에서 두 번 이어 풀리지 않은 것이 된 지적을 PM 에게 알리는 줄. 티켓의 판정 블록을 읽을 수 없어도 리뷰는 내고, 그 까닭을 알린다.
+fn repeated_line(item: &Submitting) -> String {
+    let id = &item.ticket.id;
+    let review = parse_round_filename(round_file(item.work.round.as_deref().unwrap_or_default())).map(|(ordinal, _)| ordinal);
+    let found = match repeated_findings(&item.ticket.text, &item.ticket.rounds, review) {
+        Ok(found) => found,
+        Err(error) => return format!("\n{id} 의 판정을 읽을 수 없어 앞 지적이 되풀이됐는지 보지 못했다. {}", error.message),
+    };
+    let findings: Vec<String> = found.into_iter().filter(|(_, ordinal)| Some(*ordinal) == review).map(|(finding, _)| finding).collect();
+    if findings.is_empty() {
+        return String::new();
+    }
+    format!("\n같은 지적이 두 번 이어 풀리지 않았다: {id} {}. 다시 설계하거나 티켓을 나눈다: `pm session assign architect {id} '<글>'`", findings.join(", "))
 }
 
 /// 설계와 조사는 커밋하지 않는다. 이 세션이 그 슬롯에서 고친 파일이 있으면 거절이다.
@@ -1025,14 +1047,14 @@ fn close_rounds(ctx: &Ctx, plan: &Plan) -> Result<Option<String>, PmError> {
             // 원격을 받아 다시 불렸으면 라운드나 티켓이 달라졌을 수 있다.
             let ticket = TicketFacts::load(ctx, &item.ticket.id)?.map_err(stop)?;
             let now = Submitting { work: item.work.clone(), ticket };
-            if let Some(problem) = round_problem(&now, plan.review)?.or_else(|| unanswered(&now)) {
+            if let Some(problem) = round_problem(&now, plan.review, &plan.row.name)?.or_else(|| unanswered(&now)) {
                 return Err(stop(problem));
             }
             let round = item.work.round.as_deref().unwrap_or_default();
             let path = round_path(ctx, round);
             let mut text = edits.read_text(&path)?.ok_or_else(|| stop(format!("라운드 파일 {} 이 없다", shown(ctx, &path))))?;
             match plan.review {
-                Some(Review::Verdict) => text = format!("{}\n\n{}", text.trim_end(), lesson_check_section(&lesson_counts(&now.ticket, round_file(round)))),
+                Some(Review::Verdict) => text = format!("{}\n\n{}", text.trim_end(), lesson_check_section(&lesson_counts(&now.ticket, round_file(round), &plan.row.name))),
                 Some(Review::Compare) => {
                     let committed = committed_text(ctx, RecordPlace::Board, &path)?.unwrap_or_default();
                     text = with_committed_records(&text, &submit_records(&committed));
@@ -1056,7 +1078,7 @@ fn show_developer_rounds(ctx: &Ctx, plan: &Plan, commit: Option<&str>) -> Result
     ctx.out.line("이제 구현자의 설명을 본다. 맡은 라운드의 `## 배운 점 대조` 절에 배운 점마다 맞음이나 틀림을 적고, 판정을 바꿀 것이 있으면 까닭과 함께 고친다.");
     let mut content = Shown::new(ctx, &plan.row);
     for item in &plan.works {
-        for round in item.ticket.rounds_to_compare(round_file(item.work.round.as_deref().unwrap_or_default())) {
+        for round in item.ticket.rounds_to_compare(round_file(item.work.round.as_deref().unwrap_or_default()), &plan.row.name) {
             let round = format!("{}/{}", item.ticket.id, round.file_name);
             content.file(&round_path(ctx, &round), &round_shown(ctx, &round))?.iter().for_each(|line| ctx.out.line(line));
         }
@@ -1066,7 +1088,7 @@ fn show_developer_rounds(ctx: &Ctx, plan: &Plan, commit: Option<&str>) -> Result
 }
 
 /// 맡은 일을 지우고 맡긴 PM 에게 알린다. PM 을 깨우지 못해도 제출은 끝난 것이다. 프로젝트의 세션에 다음 리뷰가 있으면 이어서 보인다.
-fn finish_work(ctx: &Ctx, plan: &Plan, summary: &str) -> Result<Exit, PmError> {
+fn finish_work(ctx: &Ctx, plan: &Plan, summary: &str, guard: &InterruptGuard) -> Result<Exit, PmError> {
     let rounds: Vec<String> = plan.works.iter().filter_map(|item| item.work.round.clone()).collect();
     let text = match &plan.text {
         Some(text) => format!("{summary}\n{text}"),
@@ -1074,8 +1096,10 @@ fn finish_work(ctx: &Ctx, plan: &Plan, summary: &str) -> Result<Exit, PmError> {
     };
     // 한 제출은 한 슬롯의 일이라 맡긴 task 도 하나다.
     let submitted = plan.works.iter().map(|item| &item.work).chain(&plan.docs).next().expect("낼 일이 있다");
+    let mut passed = Vec::new();
     let (sent, next) = edit_records(&ctx.home, |records| {
         let mut next = None;
+        let before = copy_users(records);
         if let Some(row) = records.by_id_mut(plan.row.id) {
             let current = |row: &SessionRow| row.work.first().map(|work| work.message);
             let before = current(row);
@@ -1086,12 +1110,14 @@ fn finish_work(ctx: &Ctx, plan: &Plan, summary: &str) -> Result<Exit, PmError> {
                 row.work.iter_mut().for_each(|work| work.notice = None);
             }
         }
+        passed = passed_copies(records, &before);
         let task = records.work_task(&plan.row, submitted).map(str::to_string);
         let Some((task, pm)) = task.and_then(|task| records.named(&task, PM_NAME).map(|row| row.id).map(|pm| (task, pm))) else { return Ok((None, next)) };
         let mail = NewMail { kind: MailKind::Submit, from: Some(&plan.row), to: pm, tickets: plan.tickets(), rounds: rounds.clone(), text: text.clone() };
         let number = post(&ctx.home, ctx.clock, records, mail)?.n;
         Ok((Some((task, pm, number)), next))
     })?;
+    renew_copies(ctx, &passed, &|| guard.interrupted());
     let targets = plan.tickets().into_iter().chain(plan.docs.iter().map(|work| work.target().to_string())).collect::<Vec<_>>().join(", ");
     let project_wide = plan.row.project_wide();
     match &sent {

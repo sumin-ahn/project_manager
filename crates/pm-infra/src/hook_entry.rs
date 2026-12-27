@@ -1,13 +1,12 @@
 //! 하네스 훅 진입의 몸통 (Python 어댑터 훅의 판정 연결).
 //!
-//! 판정은 R7-02(`guard`)·R7-03(`delegate_channel_hook`)·R7-04(`ctx_hooks`·`session_snapshot`)의 공개 함수에 맡긴다. 여기서는
+//! 판정은 R7-02(`guard`)·R7-04(`ctx_hooks`·`session_snapshot`)의 공개 함수에 맡긴다. 여기서는
 //! 하네스 입력에서 판정 입력을 고르고, 판정 결과를 응답 값(`pm_core::hook_rules`)으로 옮긴다. 출력기에 쓰지 않는다 — 실패 경계와
 //! 쓰기는 명령 층(`pm-cli` 의 `hook.rs`)이 진입마다 정한다. 판정을 얻지 못하면 `Err` 이고 다른 값으로 바꾸지 않는다. 보이는 경고로
 //! 남기는 실패는 원칙 recall 의 판독 실패(Q-08)다. OpenCode 의 몸통은 `hook_opencode` 다.
 
 use crate::ctx::Ctx;
 use crate::ctx_hooks::{claim_notice, context_status, judge_context, recall_principles, reset_principles, CtxDecision, NoticeClaim};
-use crate::delegate_channel_hook::{claude_delegate_hook, codex_pretooluse, codex_subagent_start, read_hook_object};
 use crate::fs::utf8_error_message;
 use crate::guard::{forged_tool_input, hidden_round_refusal, judge_git_check_command, judge_tool_input, record_git_grants, GrantError, GuardSite, NOT_FOUND, NOT_TYPED, TYPE_IN_TERMINAL, Judgment, ShellName};
 use crate::hook_readers::{codex_turn_trigger, claude_transcript_reading, codex_rollout_tokens, statusline_tokens, TranscriptReading};
@@ -29,7 +28,7 @@ use pm_core::hook_rules::{
 };
 use pm_core::platform::Os;
 use pm_core::principle_rules::RecallOn;
-use pm_core::reviewer_budget::python_type_name;
+use pm_core::hook_rules::python_type_name;
 use pm_core::session_rules::{unread_line, wake_line};
 use pm_pycompat::pyfmt::py_splitlines;
 use pm_pycompat::pyjson::{loads, py_truthy, JValue, JsonErrorKind};
@@ -45,7 +44,7 @@ pub const REJECT_KIND: &str = "거절";
 const OS_OR_UNICODE_KINDS: [&str; 2] = ["OS 오류", "UTF-8 오류"];
 /// 훅 입력이 객체가 아닐 때(Python 어댑터 `TypeError` 글).
 const NOT_OBJECT: &str = "훅 입력이 JSON 객체가 아님";
-/// 짝 없는 대리 코드가 든 입력의 오류 종류(R7-03 과 같다).
+/// 짝 없는 대리 코드가 든 입력의 오류 종류.
 const HOOK_INPUT_KIND: &str = "훅 입력";
 
 /// 실패 하나의 (종류, 내용) — 거절은 `거절`, 엔진 오류는 그 종류와 글(원인은 `; 원인: ` 으로 잇는다).
@@ -191,11 +190,6 @@ fn claude_grant_prompt(ctx: &Ctx, payload: &JValue) -> Result<Option<JValue>, Pm
         Err(GrantError::Rejected(refusal)) => Ok(Some(claude_grant_refusal(&refusal))),
         Err(GrantError::Engine(error)) => Err(error.into()),
     }
-}
-
-/// `pm hook claude delegate-channel` — 표준 입력 바이트를 R7-03 판정에 넘긴다.
-pub fn claude_delegate_channel(ctx: &Ctx, raw: &[u8]) -> Result<Option<JValue>, PmError> {
-    Ok(claude_delegate_hook(&ctx.home, &read_hook_object(raw)?)?)
 }
 
 /// `pm hook claude ctx` 의 결과 — 응답(없을 수 있음)과 표준 오류에 낼 줄.
@@ -351,7 +345,6 @@ pub fn codex_feature_answer(ctx: &Ctx, feature: &CodexFeature, payload: &JValue)
         return Ok(empty());
     }
     match feature.kind {
-        FeatureKind::DelegateChannel => Ok(codex_pretooluse(&ctx.home, payload, ctx.clock)?),
         FeatureKind::CtxWarn => codex_ctx_warn(ctx, payload),
         FeatureKind::PrincipleRecall => {
             let Some((on, text)) = codex_recall_signal(payload).filter(|_| !codex_is_subagent(payload)) else { return Ok(empty()) };
@@ -364,7 +357,6 @@ pub fn codex_feature_answer(ctx: &Ctx, feature: &CodexFeature, payload: &JValue)
             reset_principles(&ctx.home, session)?;
             Ok(empty())
         }
-        FeatureKind::SubagentObserve => Ok(codex_subagent_start(&ctx.home, payload, ctx.clock)),
         // 이 이벤트의 글은 모델에 닿지 않는다. 다음 도구 호출 전의 `session-note` 가 넣는다.
         FeatureKind::CompactionSnapshot => {
             leave(&ctx.home, session, &Note::Compacted)?;

@@ -13,14 +13,6 @@ pub const PM_REVIEW_BLOCK: &str = "pm-review-v1";
 pub const PM_REVIEW_DISPOSITION_BLOCK: &str = "pm-review-disposition-v1";
 pub const PM_REVIEW_VERIFY_BLOCK: &str = "pm-review-verify-v1";
 pub const PM_REVIEW_CONFIRMATION_BLOCK: &str = "pm-review-confirmation-v1";
-pub const ARCHITECT_TEST_BLOCK: &str = "pm-architect-tests-v1";
-pub(crate) const ARCHITECT_TEST_VERSION: i128 = 1;
-pub(crate) const ARCHITECT_TEST_PAYLOAD_KEYS: [&str; 2] = ["version", "tests"];
-pub(crate) const ARCHITECT_TEST_ROW_KEYS: [&str; 5] = ["id", "target", "command", "expected", "negative"];
-/// 붙일 시험이 없는 설계의 사유 칸 — `tests` 가 빈 배열일 때만 쓰고 그때는 구체값이 필수다.
-pub const ARCHITECT_TEST_NO_TESTS_REASON_KEY: &str = "no_tests_reason";
-/// 기존 시험 재실행을 뜻하는 계약 대상 접두.
-pub(crate) const PM_REVIEW_EXISTING_TEST_PREFIX: &str = "existing:";
 /// 엔진이 라운드에 붙이는 거부 표시의 이름.
 pub const PM_REVIEW_REFUSED_MARKER: &str = "pm-review-refused";
 pub const PM_REVIEW_VERSION: i128 = 3;
@@ -86,11 +78,13 @@ const COMMAND_FORBIDDEN_TOKENS: [(&str, &str); 9] = [
 ];
 pub(crate) const CONTRACT_PLACEHOLDER_WORDS: [&str; 8] = ["todo", "tbd", "placeholder", "n/a", "na", "none", "미정", "미기재"];
 
-pub const CONFIRM_ROUND_SCOPE_RULE: &str = "이 라운드는 직전 must-fix의 해소 확인 전용이다 — 신규 탐색은 그 fix diff로 제한하고, 신규 발견은 `NEW`로만 분리해 보고한다. 기존 finding 은 `confirmations` 로만 참조하고 `findings` 에는 신규 ID 만 쓴다 — 같은 ID 를 양쪽에 실으면 돌려받기가 그 라운드를 거부한다.";
+pub const CONFIRM_ROUND_FOCUS: &str = "이 라운드는 직전 must-fix의 해소 확인 전용이다 — 신규 탐색은 그 fix diff로 제한하고, 신규 발견은 `NEW`로만 분리해 보고한다.";
+/// 확인 라운드에서 앞의 지적을 적는 법. 처음 보는 Reviewer 의 양식에도 든다.
+pub const CONFIRM_ROUND_ID_RULE: &str = "기존 finding 은 `confirmations` 로만 참조하고 `findings` 에는 신규 ID 만 쓴다 — 같은 ID 를 양쪽에 실으면 돌려받기가 그 라운드를 거부한다.";
 const NEXT_FINDING_ID_RULE_HEAD: &str = "이번 라운드의 새 finding 은 `";
 const NEXT_FINDING_ID_RULE_TAIL: &str = "` 부터 연번으로 매긴다 — finding ID 는 티켓 전역 유일이라 명세·앞 라운드에 이미 있는 번호를 다시 선언하면 이 라운드를 돌려받지 못한다.";
 const PM_REVIEW_VERIFY_VALUE_RULES: &str = "reason 은 machine_verifiable=false 일 때만 채운다. expected 는 그 커맨드 output 에 그대로 나오는 짧은 부분 문자열만 적는다(수치·핵심 토큰 — 산문 설명은 이 자리가 아니라 라운드 본문에 쓴다). 확인은 rc 0 이고 expected 가 출력에 포함돼야 통과다 — 부재 단언은 `grep -L`/`-c 0` 이 rc 1 이라 통과할 수 없으니 실제 남은 건수를 기대값으로 쓴다.";
-pub(crate) const PM_REVIEW_FIX_TEST_RULE: &str = "fix_contract.test는 새 시험 추가·수정이면 그 시험 파일 경로로 시작한다(구분자 / 가 든 경로, 최상위 파일은 ./이름). 기존 시험 재실행은 existing: 다음 공백 뒤에 그 경로를 적는다. 경로 뒤 설명에 적은 다른 파일은 연결하지 않는다. 트리 안 경로는 새 시험이면 그 파일의 변경을, 기존 시험이면 실재 파일과 location 수정 경로 변경을 요구한다. 절대 경로와 트리 밖 경로는 파일을 보지 않는다. command는 실제 실행한다. 시험 경로가 없는 지적은 location 수정 경로 변경을 요구한다.";
+pub(crate) const PM_REVIEW_FIX_TEST_RULE: &str = "test, command, expected 에 무엇을 어떤 명령으로 확인하면 되는지 적으면, 고치는 developer 가 그 명령을 돌려 결과를 라운드에 적는다.";
 
 fn concrete_fix_contract_rule() -> String {
     format!(
@@ -107,7 +101,6 @@ pub enum ReviewErrorCode {
     Malformed,
     Pending,
     DecisionRequired,
-    RepeatedUnresolved,
 }
 
 impl ReviewErrorCode {
@@ -117,7 +110,6 @@ impl ReviewErrorCode {
             ReviewErrorCode::Malformed => "malformed",
             ReviewErrorCode::Pending => "pending",
             ReviewErrorCode::DecisionRequired => "decision-required",
-            ReviewErrorCode::RepeatedUnresolved => "repeated-unresolved",
         }
     }
 
@@ -127,17 +119,13 @@ impl ReviewErrorCode {
     }
 }
 
-/// `_pm_review_prescription(code, ticket, channels)` — 판정 거부 코드별 해결 방법. "pending" 이고 채널이 있으면 채널마다
+/// `_pm_review_prescription(code, ticket, channels)` — 판정 거부 코드별 해결 방법. "pending" 이고 채널이 있으면 그 라운드마다
 /// 실행할 명령을 낸다.
 pub fn pm_review_prescription(code: ReviewErrorCode, ticket: &str, channels: &[(String, u64)]) -> String {
     if code == ReviewErrorCode::Pending && !channels.is_empty() {
         let commands: Vec<String> = channels
             .iter()
-            .map(|(role, ordinal)| {
-                format!(
-                    "`pm delegate review disposition-template --ticket {ticket} --reviewer-role {role} --ordinal {ordinal}`"
-                )
-            })
+            .map(|(_, ordinal)| format!("`pm board review disposition-template --ticket {ticket} --ordinal {ordinal}`"))
             .collect();
         return format!("다음 빈 양식을 생성해 PM이 finding ID를 전수 disposition하세요: {}", commands.join("; "));
     }
@@ -145,11 +133,9 @@ pub fn pm_review_prescription(code: ReviewErrorCode, ticket: &str, channels: &[(
         ReviewErrorCode::Unsealed => "라운드 순번이 깨졌다 — `tickets/rounds/<ticket>/` 의 빠진 순번을 board git 이력에서 복원하라(라운드 파일은 돌려받은 뒤 불변이다)".to_string(),
         ReviewErrorCode::Malformed => "오류 문구가 가리키는 블록(리뷰 라운드의 pm-review-v1 블록 또는 명세의 PM 판정 블록)을 versioned block 계약에 맞춰 보정한 뒤 다시 판정하세요".to_string(),
         ReviewErrorCode::Pending => format!(
-            "다음 빈 양식을 생성해 PM이 finding ID를 전수 disposition한 뒤 다시 실행하세요: `pm delegate review disposition-template --ticket {ticket}` (오류의 대상 채널이 여러 개면 채널마다 `--reviewer-role <{}>`를 붙여 반복하세요)",
-            REVIEW_ROLES.join("|")
+            "다음 빈 양식을 생성해 PM이 finding ID를 전수 disposition한 뒤 다시 실행하세요: `pm board review disposition-template --ticket {ticket}`"
         ),
         ReviewErrorCode::DecisionRequired => "현재 티켓을 정지하고 필요한 사용자 결정을 요청하세요".to_string(),
-        ReviewErrorCode::RepeatedUnresolved => "추가 fix/review loop를 열지 말고 현재 티켓을 정지해 사용자에게 보고하세요".to_string(),
     }
 }
 
@@ -162,6 +148,15 @@ pub struct ReviewError {
     pub message: String,
     pub channels: Vec<(String, u64)>,
     pub json_too_deep: bool,
+}
+
+impl ReviewError {
+    /// 읽지 못한 블록이 있는 자리. 글이 블록을 말하지 않으면 PM 이 손으로 적는 판정이다.
+    pub fn unreadable_place(&self) -> String {
+        let blocks = [PM_REVIEW_DISPOSITION_BLOCK, PM_REVIEW_CONFIRMATION_BLOCK, PM_REVIEW_BLOCK];
+        let named = blocks.into_iter().filter_map(|block| self.message.find(block).map(|at| (at, block))).min().map_or(PM_REVIEW_DISPOSITION_BLOCK, |(_, block)| block);
+        format!("{} `{named}` 블록", if named == PM_REVIEW_BLOCK { "리뷰 라운드의" } else { "티켓의" })
+    }
 }
 
 impl std::fmt::Display for ReviewError {
@@ -815,24 +810,6 @@ pub(crate) fn obj(entries: Vec<(&str, FormJson)>) -> FormJson {
     FormJson::Obj(entries.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 
-/// `render_architect_test_skeleton`.
-pub fn render_architect_test_skeleton() -> String {
-    let mut fields = vec![("id", s("AT-001"))];
-    fields.extend(ARCHITECT_TEST_SKELETON_FIELDS.iter().map(|(key, text)| (*key, s(text))));
-    let row = obj(fields);
-    let payload = obj(vec![("version", FormJson::Int(1)), ("tests", FormJson::Arr(vec![row]))]);
-    format!("```{ARCHITECT_TEST_BLOCK}\n{}\n```\n", render_json(&payload))
-}
-
-/// architect 시험 계약 빈 양식의 행 칸 글(id 밖 넷). 렌더(`render_architect_test_skeleton`)와 판정(`parse_architect_tests` 의 칸
-/// 대조)이 함께 읽는다.
-pub const ARCHITECT_TEST_SKELETON_FIELDS: [(&str, &str); 4] = [
-    ("target", "<테스트 파일/케이스 또는 검증 대상 · 첫 공백 구분 토큰 하나만 결속한다(여러 파일은 계약 행을 여러 개 쓴다)>"),
-    ("command", "<shell 메타문자 없는 단일 테스트 명령>"),
-    ("expected", "<성공 output에 포함될 짧은 문자열>"),
-    ("negative", "<변경 전 실패하거나 거부돼야 하는 음성 사례>"),
-];
-
 /// `render_pm_review_block_skeleton(role, confirmation_ids, next_finding_id)`.
 pub fn render_pm_review_block_skeleton(
     role: &str,
@@ -1051,10 +1028,9 @@ mod tests {
             ReviewErrorCode::Malformed,
             ReviewErrorCode::Pending,
             ReviewErrorCode::DecisionRequired,
-            ReviewErrorCode::RepeatedUnresolved,
         ];
         let names: Vec<&str> = codes.iter().map(ReviewErrorCode::as_str).collect();
-        assert_eq!(names, ["unsealed", "malformed", "pending", "decision-required", "repeated-unresolved"]);
+        assert_eq!(names, ["unsealed", "malformed", "pending", "decision-required"]);
     }
 
     #[test]

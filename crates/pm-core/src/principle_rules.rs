@@ -16,23 +16,21 @@ pub const MAX_INJECT_CHARS: usize = 10_000;
 /// 주입 글 줄의 앞머리.
 pub const INJECT_PREFIX: &str = "[principle-recall]";
 
-/// recall 기준(`[shell: …]` 등의 넷).
+/// recall 기준(`[shell: …]` 등의 셋).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RecallOn {
     Shell,
     Edit,
-    Delegate,
     Prompt,
 }
 
 impl RecallOn {
-    pub const ALL: [RecallOn; 4] = [RecallOn::Shell, RecallOn::Edit, RecallOn::Delegate, RecallOn::Prompt];
+    pub const ALL: [RecallOn; 3] = [RecallOn::Shell, RecallOn::Edit, RecallOn::Prompt];
 
     pub fn as_str(self) -> &'static str {
         match self {
             RecallOn::Shell => "shell",
             RecallOn::Edit => "edit",
-            RecallOn::Delegate => "delegate",
             RecallOn::Prompt => "prompt",
         }
     }

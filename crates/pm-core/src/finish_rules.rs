@@ -1,15 +1,11 @@
 //! 완료 기록·종결의 판정과 안내 글 (Python `domain/finish_rules.py` 의 4단계 R4-01 몫).
 //!
 //! 값 형(`StageScope`, `RepoStagePlan`)은 처음 쓰는 티켓(R4-12)이 옮긴다. 예외 `StatusObservationError`·`_CloseObservationFailure`
-//! 는 R4-03 이 옮겼다(파일 끝). Python 판과 다르게 가는 곳: touches 의 글이 아닌 값은 오류(D8), hunk 머리 숫자는 ASCII 와 `u64` 범위만(D5),
-//! 코드 확장자는 모든 OS 에서 한 규칙(D9), diff 추가 줄은 `\n` 으로만 나눈다(D11).
+//! 는 R4-03 이 옮겼다(파일 끝). Python 판과 다르게 가는 곳: touches 의 글이 아닌 값은 오류(D8),
+//! 코드 확장자는 모든 OS 에서 한 규칙(D9).
 
-use crate::review_diff_rules::diff_block_path;
 use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyyaml::Value;
-use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 
 /// writer 꼴 UTC 시각(`YYYY-MM-DDTHH:MM:SS[.ffffff]` 과 `Z`·`+00:00`). 필드 순서가 시각 순서다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -151,88 +147,6 @@ fn is_test_file_name(name: &str) -> bool {
     TEST_STEMS.contains(&stem) || TEST_STEM_SUFFIXES.iter().any(|suffix| stem.ends_with(suffix))
 }
 
-/// `_WORKTREE_TOUCH_PREFIX` (`^work/[^/]+_\d+(?:/|$)`).
-fn worktree_touch_prefix_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^work/[^/]+_\d+(?:/|$)").expect("슬롯 접두 정규식"))
-}
-
-/// Python `$` 가 끝 줄바꿈 하나 앞에서도 맞는 갈래(`work/a_1\n`).
-fn worktree_touch_slot_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^work/[^/]+_\d+$").expect("슬롯 이름 정규식"))
-}
-
-/// `_has_worktree_touch_prefix` — touch 가 `work/<repo>_<N>` 슬롯 접두를 가졌는가.
-pub fn has_worktree_touch_prefix(path: &str) -> bool {
-    let normalized = path.replace('\\', "/");
-    let mut norm = normalized.as_str();
-    while let Some(rest) = norm.strip_prefix("./") {
-        norm = rest;
-    }
-    worktree_touch_prefix_re().is_match(norm) || norm.strip_suffix('\n').is_some_and(|text| worktree_touch_slot_re().is_match(text))
-}
-
-/// `_PRIVATE_REF_UNCOMMITTED_NOTE`.
-pub const PRIVATE_REF_UNCOMMITTED_NOTE: &str = " (미커밋 신규)";
-
-/// `_PRIVATE_REF_UNMERGED_NOTE.format(sha=)`.
-pub fn private_ref_unmerged_note(sha: &str) -> String {
-    format!(" (통합 미반영 {sha})")
-}
-
-/// `_DIFF_HUNK_HEADER_RE` 를 ASCII 숫자로(D5).
-fn diff_hunk_header_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@").expect("hunk 머리 정규식"))
-}
-
-const DIFF_BLOCK_PREFIX: &str = "diff --git ";
-
-/// hunk 머리의 새 파일 시작 줄. 꼴이 틀리거나 `u64` 를 넘으면 None(그 hunk 의 줄은 세지 않는다, D5).
-fn hunk_new_start(line: &str) -> Option<u64> {
-    diff_hunk_header_re().captures(line)?.get(1)?.as_str().parse().ok()
-}
-
-/// `_parsed_diff_added_lines` — 0-컨텍스트 unified diff → (새 파일 경로별 추가 줄 번호, 경로 미확정 머리 줄). 줄은 git 줄 구분
-/// `\n` 으로만 나눈다(D11).
-pub fn parsed_diff_added_lines(diff_text: &str) -> (BTreeMap<String, BTreeSet<u64>>, Vec<String>) {
-    let mut blocks: Vec<Vec<&str>> = Vec::new();
-    for line in diff_text.split_inclusive('\n') {
-        if line.starts_with(DIFF_BLOCK_PREFIX) {
-            blocks.push(vec![line]);
-        } else if let Some(block) = blocks.last_mut() {
-            block.push(line);
-        }
-    }
-    let mut added: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
-    let mut unresolved = Vec::new();
-    for block in blocks {
-        let Some(path) = diff_block_path(&block) else {
-            unresolved.push(block[0].trim_end_matches(['\r', '\n']).to_string());
-            continue;
-        };
-        let mut current_line: Option<u64> = None;
-        for line in &block[1..] {
-            if line.starts_with("@@") {
-                current_line = hunk_new_start(line);
-                continue;
-            }
-            let Some(number) = current_line else { continue };
-            if line.starts_with('\\') {
-                continue;
-            }
-            if line.starts_with('+') {
-                added.entry(path.clone()).or_default().insert(number);
-                current_line = number.checked_add(1);
-            } else if !line.starts_with('-') {
-                current_line = number.checked_add(1);
-            }
-        }
-    }
-    (added, unresolved)
-}
-
 /// `_CLOSE_CODE_TREE_MISSING.format(key=, branch=, folders=)`.
 pub fn close_code_tree_missing(key: &str, branch: &str, folders: usize) -> String {
     format!(
@@ -243,11 +157,6 @@ pub fn close_code_tree_missing(key: &str, branch: &str, folders: usize) -> Strin
 /// `_CLOSE_TREE_AMBIGUOUS.format(branch=, count=, trees=)`. `trees` 는 부르는 쪽이 `", "` 로 이은 표시 글.
 pub fn close_tree_ambiguous(branch: &str, count: usize, trees: &str) -> String {
     format!("{branch} 를 체크아웃한 작업 트리가 {count}개다 ({trees}) — 어느 트리에서 돌지 고르지 않는다. 한 트리만 그 브랜치를 쥐게 한 뒤 다시 실행하라.")
-}
-
-/// `_UNBORN_BASELINE_GUARD_OFF.format(ticket=, branch=)`.
-pub fn unborn_baseline_guard_off(ticket: &str, branch: &str) -> String {
-    format!("{ticket} 기준선 없음 — 묶음 기록이 선언한 통합 브랜치 {branch} 가 이 트리가 든 그 브랜치이고 커밋이 0이다. 잴 범위(기준선·HEAD)가 없어 이 기준의 가드를 끕니다(측정 불가 = 가드 off).")
 }
 
 // ── 관측 실패 (R4-03 이 처음 던진다) ─────────────────────────────────────
@@ -306,29 +215,6 @@ mod tests {
         assert!(touches("touches: none").unwrap().is_empty());
         assert!(touches("x: 1").unwrap().is_empty());
         assert!(touches("touches:").unwrap().is_empty());
-    }
-
-    /// D5: Python `int()` 는 hunk 머리의 비 ASCII 숫자와 `u64` 를 넘는 숫자도 읽는다. Rust 는 그 hunk 의 줄을 세지 않는다.
-    #[test]
-    fn hunk_header_needs_ascii_u64_digits() {
-        let (added, unresolved) = parsed_diff_added_lines("diff --git a/f b/f\n@@ -1 +\u{661}\u{662} @@\n+x\n");
-        assert!(added.is_empty() && unresolved.is_empty());
-        let (added, _) = parsed_diff_added_lines("diff --git a/f b/f\n@@ -1 +99999999999999999999 @@\n+x\n");
-        assert!(added.is_empty());
-        // u64 끝에서 더하기가 넘치면 다음 줄부터 세지 않는다(panic 없음).
-        let (added, _) = parsed_diff_added_lines("diff --git a/f b/f\n@@ -1 +18446744073709551615 @@\n+x\n+y\n");
-        assert_eq!(added["f"], BTreeSet::from([u64::MAX]));
-    }
-
-    /// D11: Python `splitlines` 는 U+2028 등에서도 줄을 나눠 뒤 줄 번호를 민다. Rust 는 git 줄 구분 `\n` 으로만 나눈다.
-    #[test]
-    fn added_lines_split_on_newline_only() {
-        let (added, _) = parsed_diff_added_lines("diff --git a/f b/f\n@@ -1 +1,3 @@\n+a\u{2028}b\n+c\n");
-        assert_eq!(added["f"], BTreeSet::from([1, 2]));
-        for separator in ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\u{85}", "\u{2029}", "\r"] {
-            let (added, _) = parsed_diff_added_lines(&format!("diff --git a/f b/f\n@@ -1 +1,3 @@\n+a{separator}b\n+c\n"));
-            assert_eq!(added["f"], BTreeSet::from([1, 2]), "{separator:?}");
-        }
     }
 
     #[test]

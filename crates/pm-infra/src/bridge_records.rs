@@ -1,4 +1,4 @@
-//! 다리의 board 기록 올리기(`share_board_records`)와 클론 단계의 기록 항목(R9-03, B22~B33) — v1.10 이 남긴 `.local` 기록의 옛 꼴을 v2 꼴로 바꾼다. v2.1.0 에서 다리와 함께 지운다.
+//! 다리의 board 기록 올리기(`share_board_records`)와 클론 단계의 기록 항목(R9-03, B22·B26·B33) — v1.10 이 남긴 `.local` 기록의 옛 꼴을 v2 꼴로 바꾼다. v2.1.0 에서 다리와 함께 지운다.
 //!
 //! 항목마다 자기 옛 꼴이 없으면 아무것도 쓰지 않는다(새 홈과 두 번째 실행에서 바뀐 파일·백업·잠금 파일 0). 잠금 없이 먼저 읽어 바꿀 것이
 //! 있을 때만 잠금을 쥐고 다시 읽어 바꾼다. 바꾸는 파일은 먼저 실행의 백업 뿌리에
@@ -8,29 +8,25 @@
 
 use crate::board_git;
 use crate::bridge::CloneReport;
-use crate::clock::{iso_utc_auto, now_utc};
-use crate::codex_observation::{audit_paths, observation_dir, replace_observation_file, with_observation_lock, OBSERVATION_FILE_NAME};
+use crate::bridge_board::{carry_open_work, ready_ticket, Carried, Scope};
+use crate::bridge_leftovers::{clear_v1_records, move_v1_documents};
+use crate::clock::now_utc;
+use crate::conf_store::load;
 use crate::ctx::Ctx;
-use crate::delegate_copy_store::{pm_home_root, replace_record, sorted_row, with_record_lock};
-use crate::delegate_records::{check_row, record_path};
 use crate::fs::{force_unlink, is_absent, is_dir, read_bytes, read_text, FsError};
 use crate::install_files::{backup_before_inplace_edit, DestRoot};
-use crate::paths::{areas_file, display, leases_file, slot_path, task_todo_file, tasks_dir, tickets_dir};
+use crate::paths::{areas_file, display, leases_file, task_todo_file, tasks_dir, tickets_dir};
 use crate::pool_store::{read_records_raw, read_tasks, with_lease_lock, write_records_raw};
-use crate::random::uuid4_hex;
-use crate::record_push::{changed_paths, has_unsent, push_record, Place, Planned};
-use crate::review_rounds::{read_records_raw as read_round_records_raw, round_record_lock, round_record_path, write_records};
+use crate::record_push::{changed_paths, has_unsent, push_record, unsent_paths, Edits, Place, Planned};
 use crate::ticket_store::{canonical_ticket_id, sorted_glob, ticket_files};
 use crate::task_store::{write_todo_doc_at, ENDED_DIR_NAME};
-use pm_core::bridge_rules::{
-    convert_round_records, merge_old_round_records, old_row_cluster, rust_unreadable_json_line, RoundNotes, BRIDGE_CLOSE_REASON,
-};
+use pm_core::bridge_rules::v1_marked;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::task_rules::todo_created_at;
-use pm_pycompat::pyfmt::{py_repr_str, py_splitlines, py_strip};
-use pm_pycompat::pyjson::{dumps, loads, py_str_value, JValue, JsonLayout};
-use std::collections::BTreeMap;
+use pm_pycompat::pyfmt::py_repr_str;
+use pm_pycompat::pyjson::{loads, py_str_value, JValue};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// 대여 기록의 옛 칸(B22) — 대여 행과 task 행.
@@ -41,16 +37,14 @@ const OLD_TEST_RECORDS: [&str; 2] = ["regression.json", "live-test.json"];
 const WORKSPACE_REGRESSION_HEAD: &str = "regression-workspace-";
 const WORKSPACE_REGRESSION_TAIL: &str = ".json";
 const WORKSPACE_KEY_LENGTH: usize = 64;
-/// 슬롯 안 옛 리뷰 라운드 기록 자리(B28).
-const SLOT_ROUND_RECORD_PARTS: [&str; 3] = [".project_manager", ".local", "review_rounds.json"];
 const TODO_FILE_NAME: &str = "todo.json";
 
-fn engine(error: impl Into<EngineError>) -> PmError {
+pub(crate) fn engine(error: impl Into<EngineError>) -> PmError {
     PmError::Engine(error.into())
 }
 
 /// 링크를 따라가지 않고 있는가.
-fn exists(path: &Path) -> Result<bool, PmError> {
+pub(crate) fn exists(path: &Path) -> Result<bool, PmError> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if is_absent(&error) => Ok(false),
@@ -59,16 +53,20 @@ fn exists(path: &Path) -> Result<bool, PmError> {
 }
 
 /// 한 실행의 기록 항목이 함께 쓰는 것 — 고정한 홈 뿌리, 백업 뿌리, 다리 시각.
-struct Run<'a> {
-    ctx: &'a Ctx<'a>,
-    root: DestRoot,
-    backup_root: &'a str,
+pub(crate) struct Run<'a> {
+    pub ctx: &'a Ctx<'a>,
+    pub root: DestRoot,
+    pub backup_root: &'a str,
     at: String,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    pub(crate) fn open(ctx: &'a Ctx<'a>, backup_root: &'a str) -> Result<Run<'a>, PmError> {
+        Ok(Run { ctx, root: DestRoot::pin(&ctx.home.root).map_err(engine)?, backup_root, at: now_utc(ctx.clock) })
+    }
+
     /// 홈 뿌리 기준 `/` 경로. 홈 밖 자리는 엔진 오류(백업 자리를 홈 안에 둔다).
-    fn rel(&self, path: &Path) -> Result<String, PmError> {
+    pub(crate) fn rel(&self, path: &Path) -> Result<String, PmError> {
         let relative = path
             .strip_prefix(&self.ctx.home.root)
             .map_err(|_| engine(EngineError::new("실행 오류", format!("다리가 고칠 기록이 홈 밖에 있다: {}", display(path)))))?;
@@ -76,24 +74,24 @@ impl Run<'_> {
     }
 
     /// 바꾸기 전 백업 — 실제 백업 자리(홈 기준).
-    fn backup(&self, path: &Path) -> Result<String, PmError> {
+    pub(crate) fn backup(&self, path: &Path) -> Result<String, PmError> {
         let rel = self.rel(path)?;
         let written = backup_before_inplace_edit(&self.root, &[rel], Some(self.backup_root), &Default::default()).map_err(engine)?;
         Ok(written.into_iter().next().map(|(_, target)| target).unwrap_or_default())
     }
 }
 
-/// C6 뒤의 기록 항목 B22~B33. `backup_root` 는 실행의 백업 뿌리(홈 기준).
-pub(crate) fn clone_records(ctx: &Ctx, backup_root: &str, report: &mut CloneReport) -> Result<(), PmError> {
-    let run = Run { ctx, root: DestRoot::pin(&ctx.home.root).map_err(engine)?, backup_root, at: now_utc(ctx.clock) };
+/// C6 뒤의 기록 항목 B22·B26·B33 과 옛 위임과 리뷰의 파일. `backup_root` 는 실행의 백업 뿌리(홈 기준), `v1` 은 이 PC 의 `local.conf` 가 아직 1.x 의
+/// 것인가(사람도 쓸 수 있는 이름의 문서는 그때만 옮긴다).
+pub(crate) fn clone_records(ctx: &Ctx, backup_root: &str, v1: bool, report: &mut CloneReport) -> Result<(), PmError> {
+    let run = Run::open(ctx, backup_root)?;
     let tasks = lease_record(&run, report)?;
     old_test_records(&run, report)?;
-    delegate_record(&run, report)?;
-    old_round_records(&run, report)?;
-    round_record_shapes(&run, report)?;
-    observation_lines(&run, report)?;
     todo_created(&run, &tasks, report)?;
-    Ok(())
+    if v1 {
+        move_v1_documents(&run, &tasks, report)?;
+    }
+    clear_v1_records(&run, report)
 }
 
 // ── board 기록 올리기 ──
@@ -112,8 +110,9 @@ pub(crate) fn old_drafts(home: &Home) -> Result<Vec<PathBuf>, PmError> {
 }
 
 /// 1.11 은 초안을 그 PC 에만 두었고, 올리지 못한 board 변경을 남겨 두기도 했다. 2.x 는 원격에 있는 티켓만 잡으므로 이전할 때 모두 올린다.
-/// 올린 뒤에 옛 초안 폴더를 비운다. 올릴 것이 없으면 원격에 가지 않는다. 올리지 못하면 아무것도 바뀌지 않는다.
-pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
+/// 열린 티켓과 돌려받은 라운드도 2.x 의 꼴로 함께 올린다. 이 홈이 처음 넘어오면(`first`) 모두, 다른 PC 가 이미 넘겼으면 이 PC 가 이번에 올리는 파일만
+/// 고친다. 올린 뒤에 옛 초안 폴더를 비운다. 올릴 것이 없으면 원격에 가지 않는다. 올리지 못하면 아무것도 바뀌지 않는다.
+pub(crate) fn share_board_records(ctx: &Ctx, first: bool) -> Result<Vec<String>, PmError> {
     let tickets = tickets_dir(&ctx.home);
     let split = board_git::enabled(&ctx.home, ctx.env)?;
     let drafts = old_drafts(&ctx.home)?;
@@ -122,10 +121,20 @@ pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
     let among = [tickets.clone(), areas_file(&ctx.home)?];
     let mut held = changed_paths(ctx, Place::Board, (!split).then_some(&among[..]))?;
     held.retain(|path| !path.starts_with(&old_folder));
-    if drafts.is_empty() && held.is_empty() && !(split && has_unsent(ctx, Place::Board)?) {
-        return Ok(Vec::new());
+    // 1.x 의 값이 남은 PC 가 아니면 쓰는 중인 2.x 의 라운드일 수 있어 초안 말고는 보지 않는다.
+    let mut ours: BTreeSet<PathBuf> = BTreeSet::new();
+    if !first && v1_marked(&load(&ctx.home.local_conf).map_err(engine)?.values) {
+        ours.extend(held.iter().cloned());
+        ours.extend(if split { unsent_paths(ctx, Place::Board)? } else { Vec::new() });
+    }
+    let scope = if first { Scope::All } else { Scope::Only(&ours) };
+    let mut probe = Edits::in_repo(if split { &ctx.home.board_root } else { &ctx.home.root });
+    let probed = carry_open_work(ctx, &mut probe, scope, &drafts)?;
+    if !probed.changed() && drafts.is_empty() && held.is_empty() && !(split && has_unsent(ctx, Place::Board)?) {
+        return Ok(probed.notices);
     }
     let mut shared: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    let mut carried = Carried::default();
     let recorded = push_record(ctx, Place::Board, &mut |edits| {
         shared.clear();
         for path in &held {
@@ -139,17 +148,20 @@ pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
             let id = canonical_ticket_id(draft).map_err(engine)?.unwrap_or_else(|| name.to_string_lossy().into_owned());
             let mut others: Vec<PathBuf> = ticket_files(&ctx.home, &id).map_err(engine)?.into_iter().map(|(_, path)| path).filter(|path| *path != place).collect();
             others.extend(taken.insert(id.clone(), draft).map(Path::to_path_buf));
-            if edits.read(&place)?.is_some_and(|there| there != bytes) {
+            let ready = ready_ticket(&bytes);
+            if edits.read(&place)?.is_some_and(|there| there != bytes && there != ready) {
                 others.push(place.clone());
             }
             if let Some(other) = others.first() {
                 return Err(PmError::Reject(format!(
-                    "[중단] 옛 초안과 번호가 같은 티켓이 있다: {}, {}. 옛 초안의 파일 이름과 `id:` 를 안 쓴 번호로 바꾼 뒤 다시 돌린다",
+                    "[중단] 옛 초안과 번호가 같은 티켓이 있다: {}, {}. 옛 초안의 파일 이름과 `id:` 를 안 쓴 번호로 바꾼 뒤 다시 돌린다. 초안의 라운드 폴더({})와 묶음 기록({})의 번호도 함께 바꾼다",
                     display(draft),
-                    display(other)
+                    display(other),
+                    display(&crate::stores::rounds_dir(&tickets).join(&id)),
+                    display(&crate::ticket_store::clusters_dir(&ctx.home))
                 )));
             }
-            edits.write(&place, bytes.clone())?;
+            edits.write(&place, ready)?;
             shared.push((place, bytes));
         }
         if split {
@@ -159,6 +171,7 @@ pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
                 if rest.trim().is_empty() { edits.remove(&ignore)? } else { edits.write_text(&ignore, &rest)? }
             }
         }
+        carried = carry_open_work(ctx, edits, scope, &drafts)?;
         Ok(Planned::Go { message: "1.x 기록 올리기".to_string(), done: () })
     })?
     .expect("멈추지 않는 plan 이다");
@@ -175,6 +188,13 @@ pub(crate) fn share_board_records(ctx: &Ctx) -> Result<Vec<String>, PmError> {
     if !held.is_empty() {
         lines.push(format!("  [board] 올리지 않은 변경 {}개를 올렸다{}", held.len(), recorded.note));
     }
+    if carried.changed() {
+        lines.push(format!(
+            "  [board] 열린 일을 2.x 로 이었다: 티켓과 묶음의 머리말 {}개, 돌려받은 라운드의 제출 기록 {}개{}",
+            carried.headers, carried.rounds, recorded.note
+        ));
+    }
+    lines.extend(carried.notices);
     if exists(&old_folder)? && std::fs::read_dir(&old_folder).map_err(|error| engine(FsError::io(error, &old_folder)))?.next().is_none() {
         std::fs::remove_dir(&old_folder).map_err(|error| engine(FsError::io(error, &old_folder)))?;
     }
@@ -254,321 +274,6 @@ fn old_test_records(run: &Run, report: &mut CloneReport) -> Result<(), PmError> 
     Ok(())
 }
 
-// ── B27 위임 기록 묶음 칸 ──
-
-/// 줄 끝 문자를 뗀 몸통 길이(`py_splitlines` 의 줄 경계와 같은 문자).
-fn line_body(piece: &str) -> &str {
-    py_splitlines(piece, false).into_iter().next().unwrap_or("")
-}
-
-fn text_field<'a>(row: &'a JValue, key: &str) -> &'a str {
-    row.get(key).and_then(JValue::as_str).unwrap_or("")
-}
-
-/// 묶음 칸을 넣은 행(검사를 지나면). 묶음 칸이 있거나 객체가 아니거나 티켓이 글이 아니면 None.
-fn with_cluster(row: &JValue, line_number: usize) -> Result<Option<JValue>, PmError> {
-    let JValue::Obj(fields) = row else { return Ok(None) };
-    if fields.iter().any(|(key, _)| key == "cluster") {
-        return Ok(None);
-    }
-    let Some(JValue::Str(ticket)) = row.get("ticket") else { return Ok(None) };
-    let mut filled = fields.clone();
-    filled.push(("cluster".to_string(), JValue::Str(old_row_cluster(ticket))));
-    let filled = JValue::Obj(filled);
-    Ok(check_row(&filled, line_number)?.is_ok().then_some(filled))
-}
-
-/// 덧붙이는 닫기 행 — 바꾼 행 사본에 놓은 시각과 사유.
-fn closing_row(row: &JValue, at: &str) -> JValue {
-    let mut fields = match row {
-        JValue::Obj(fields) => fields.clone(),
-        _ => unreachable!("바꾼 행은 객체다"),
-    };
-    fields.push(("abandoned_at".to_string(), JValue::Str(at.to_string())));
-    fields.push(("discard_reason".to_string(), JValue::Str(BRIDGE_CLOSE_REASON.to_string())));
-    JValue::Obj(fields)
-}
-
-/// B27 — 위임 기록의 묶음 칸 없는 행에 `C-<티켓>` 을 채우고, copy 별 마지막 행이 바꾼 끝나지 않은 행이면 닫는 행을 덧붙인다. UTF-8 이 아닌
-/// 기록과 손상 행은 두어 읽는 쪽이 보고한다.
-fn delegate_record(run: &Run, report: &mut CloneReport) -> Result<(), PmError> {
-    let record = record_path(&pm_home_root(&run.ctx.home));
-    if !exists(&record)? {
-        return Ok(());
-    }
-    let closed_at = iso_utc_auto(run.ctx.clock.now());
-    if delegate_changes(&read_bytes(&record).map_err(engine)?, &closed_at)?.is_none() {
-        return Ok(());
-    }
-    with_record_lock(&record, || {
-        let Some(DelegateChanges { text, filled, closed }) = delegate_changes(&read_bytes(&record).map_err(engine)?, &closed_at)? else { return Ok(()) };
-        let backup = run.backup(&record)?;
-        replace_record(&record, text.as_bytes()).map_err(engine)?;
-        report.changed.push(format!("  [클론] 위임 기록 옛 행 {filled}개에 묶음 칸 채움 (백업: {backup})"));
-        for row in closed {
-            let copy = text_field(&row, "copy");
-            let left = if exists(Path::new(copy))? { "남음" } else { "없음" };
-            report.changed.push(format!(
-                "  [클론] 끝나지 않은 옛 위임 닫음: {} {} {} — 사본 {copy} ({left})",
-                text_field(&row, "ticket"),
-                text_field(&row, "role"),
-                py_str_value(row.get("ordinal"))
-            ));
-        }
-        Ok(())
-    })
-}
-
-/// B27 을 적용한 위임 기록 — 새 글, 묶음 칸을 채운 행 수, 닫은 행.
-struct DelegateChanges {
-    text: String,
-    filled: usize,
-    closed: Vec<JValue>,
-}
-
-/// 위임 기록 바이트에 B27 을 적용한다. 바꿀 행이 없거나 UTF-8 이 아니면 None.
-fn delegate_changes(raw: &[u8], closed_at: &str) -> Result<Option<DelegateChanges>, PmError> {
-    {
-        let Ok(text) = std::str::from_utf8(raw) else { return Ok(None) };
-        let mut out = String::with_capacity(text.len());
-        let mut filled = 0usize;
-        // copy → (마지막 행, 이 실행이 바꾼 행인가)
-        let mut last: BTreeMap<String, (JValue, bool)> = BTreeMap::new();
-        let mut order: Vec<String> = Vec::new();
-        for (index, piece) in py_splitlines(text, true).into_iter().enumerate() {
-            let body = line_body(piece);
-            let ending = &piece[body.len()..];
-            let row = if py_strip(body).is_empty() { None } else { loads(body).ok() };
-            let converted = match &row {
-                Some(row) => with_cluster(row, index + 1)?,
-                None => None,
-            };
-            let current = match (&converted, row) {
-                (Some(converted), _) => {
-                    out.push_str(&dumps(&sorted_row(converted), JsonLayout::Compact));
-                    out.push_str(ending);
-                    filled += 1;
-                    Some((converted.clone(), true))
-                }
-                (None, Some(row)) => {
-                    out.push_str(piece);
-                    check_row(&row, index + 1)?.is_ok().then_some((row, false))
-                }
-                (None, None) => {
-                    out.push_str(piece);
-                    None
-                }
-            };
-            if let Some((row, changed)) = current {
-                let copy = text_field(&row, "copy").to_string();
-                if !last.contains_key(&copy) {
-                    order.push(copy.clone());
-                }
-                last.insert(copy, (row, changed));
-            }
-        }
-        if filled == 0 {
-            return Ok(None);
-        }
-        let mut closed = Vec::new();
-        for copy in &order {
-            let (row, changed) = &last[copy];
-            if *changed && row.get("collected_at") == Some(&JValue::Null) && row.get("abandoned_at").is_none() {
-                if !out.is_empty() && !out.ends_with('\n') {
-                    out.push('\n');
-                }
-                out.push_str(&dumps(&sorted_row(&closing_row(row, closed_at)), JsonLayout::Compact));
-                out.push('\n');
-                closed.push(row.clone());
-            }
-        }
-        Ok(Some(DelegateChanges { text: out, filled, closed }))
-    }
-}
-
-// ── B28~B31 리뷰 라운드 기록 ──
-
-/// 두 자리가 같은 파일 자리인가(링크를 푼 경로). 없는 자리는 부모를 풀어 이름을 붙인다.
-fn resolved(path: &Path) -> Result<PathBuf, PmError> {
-    match std::fs::canonicalize(path) {
-        Ok(real) => Ok(real),
-        Err(error) if is_absent(&error) => {
-            let parent = path.parent().unwrap_or(path);
-            let name = path.file_name().unwrap_or_default();
-            match std::fs::canonicalize(parent) {
-                Ok(real) => Ok(real.join(name)),
-                Err(error) if is_absent(&error) => Ok(path.to_path_buf()),
-                Err(error) => Err(engine(FsError::io(error, parent))),
-            }
-        }
-        Err(error) => Err(engine(FsError::io(error, path))),
-    }
-}
-
-/// 대여 기록 슬롯들의 옛 자리 리뷰 라운드 기록(파일이고 지금 기록과 다른 자리). git 을 부르지 않는다.
-fn slot_round_records(run: &Run) -> Result<Vec<PathBuf>, PmError> {
-    let home = &run.ctx.home;
-    if !exists(&leases_file(home))? {
-        return Ok(Vec::new());
-    }
-    let mut top = read_records_raw(home).map_err(EngineError::from).map_err(engine)?;
-    let slots: Vec<String> = object_rows(&mut top, "leases")
-        .into_iter()
-        .filter_map(|fields| fields.iter().find(|(key, _)| key == "slot").and_then(|(_, value)| value.as_str()).map(str::to_string))
-        .collect();
-    let current = resolved(&round_record_path(home))?;
-    let mut found = Vec::new();
-    for slot in slots {
-        let folder = slot_path(home, &slot);
-        if !is_dir(&folder).map_err(engine)? {
-            continue;
-        }
-        let old = SLOT_ROUND_RECORD_PARTS.iter().fold(folder, |path, part| path.join(part));
-        let is_file = std::fs::symlink_metadata(&old).map(|metadata| metadata.is_file());
-        match is_file {
-            Ok(true) if resolved(&old)? != current && !found.contains(&old) => found.push(old),
-            Ok(_) => {}
-            Err(error) if is_absent(&error) => {}
-            Err(error) => return Err(engine(FsError::io(error, &old))),
-        }
-    }
-    Ok(found)
-}
-
-/// 옛 자리 기록 읽기 — UTF-8·JSON·객체가 아니면 그 파일을 적은 엔진 오류.
-fn read_old_round_record(path: &Path) -> Result<JValue, PmError> {
-    let text = read_text(path).map_err(engine)?;
-    loads(&text).map_err(|error| engine(EngineError::new("값 오류", format!("옛 리뷰 라운드 기록을 읽지 못했다: {}: {}", display(path), error.message))))
-}
-
-/// B28 — 슬롯의 옛 자리 기록을 지금 기록에 합치고(지금 기록에 없는 리뷰 집계 티켓만), 지금 기록을 쓴 뒤 옛 파일을 백업하고 지운다.
-fn old_round_records(run: &Run, report: &mut CloneReport) -> Result<(), PmError> {
-    let home = &run.ctx.home;
-    let current_path = round_record_path(home);
-    for old_path in slot_round_records(run)? {
-        round_record_lock(home, || {
-            let mut current = read_round_records_raw(&current_path)?;
-            let old = read_old_round_record(&old_path)?;
-            let (moved, kept) = merge_old_round_records(&mut current, &old)
-                .map_err(|problem| engine(EngineError::new("값 오류", format!("옛 리뷰 라운드 기록 형식 오류: {} ({problem})", display(&old_path)))))?;
-            let mut backups = Vec::new();
-            if !moved.is_empty() {
-                if exists(&current_path)? {
-                    backups.push(run.backup(&current_path)?);
-                }
-                write_records(&current_path, &current).map_err(engine)?;
-            }
-            backups.push(run.backup(&old_path)?);
-            std::fs::remove_file(&old_path).map_err(|error| engine(FsError::io(error, &old_path)))?;
-            report.changed.push(format!(
-                "  [클론] 리뷰 라운드 기록 옮김: {} → {} (옮김 {}, 이미 있어 둠 {}) (백업: {})",
-                display(&old_path),
-                display(&current_path),
-                moved.len(),
-                kept.len(),
-                backups.join(", ")
-            ));
-            Ok(())
-        })?;
-    }
-    Ok(())
-}
-
-/// 변환 결과 한 줄.
-fn round_notes_line(notes: &RoundNotes, backup: &str) -> String {
-    let budget = if notes.budget.is_empty() { "없음".to_string() } else { notes.budget.join(", ") };
-    format!(
-        "  [클론] 리뷰 라운드 기록 고침: acked_through 지움 {}항목, 순번 채움 {}행, count 맞춤 {}항목(채운 행 {}), 예산 절 {budget} (백업: {backup})",
-        notes.acked,
-        notes.numbered,
-        notes.counts.len(),
-        notes.filled
-    )
-}
-
-/// B29~B31 — 지금 자리 기록의 `acked_through`, `number` 만 있는 행, count·예산 절을 바꾼다.
-fn round_record_shapes(run: &Run, report: &mut CloneReport) -> Result<(), PmError> {
-    let home = &run.ctx.home;
-    let path = round_record_path(home);
-    if !exists(&path)? {
-        return Ok(());
-    }
-    let mut probe = read_round_records_raw(&path).map_err(engine)?;
-    if !convert_round_records(&mut probe, &run.at, &mut uuid4_hex).map_err(engine)?.changed() {
-        return Ok(());
-    }
-    round_record_lock(home, || {
-        let mut records = read_round_records_raw(&path)?;
-        let notes = convert_round_records(&mut records, &run.at, &mut uuid4_hex)?;
-        if !notes.changed() {
-            return Ok(());
-        }
-        let backup = run.backup(&path)?;
-        write_records(&path, &records).map_err(engine)?;
-        report.changed.push(round_notes_line(&notes, &backup));
-        Ok(())
-    })
-}
-
-// ── B32 Codex 관측 줄 ──
-
-/// 관측 파일 하나에서 Rust 가 읽지 못하는 줄을 뺀 글과 그 줄 번호(1부터). UTF-8 이 아니거나 없으면 None(읽는 쪽처럼 건너뜀).
-fn without_unreadable_lines(path: &Path) -> Result<Option<(String, Vec<usize>)>, PmError> {
-    if is_dir(path).map_err(engine)? {
-        return Ok(None);
-    }
-    let raw = match read_bytes(path) {
-        Ok(raw) => raw,
-        Err(FsError::Io { error, .. }) if is_absent(&error) => return Ok(None),
-        Err(error) => return Err(engine(error)),
-    };
-    let Ok(text) = std::str::from_utf8(&raw) else { return Ok(None) };
-    let (mut kept, mut dropped) = (String::with_capacity(text.len()), Vec::new());
-    for (index, piece) in py_splitlines(text, true).into_iter().enumerate() {
-        if rust_unreadable_json_line(line_body(piece)) {
-            dropped.push(index + 1);
-        } else {
-            kept.push_str(piece);
-        }
-    }
-    Ok(Some((kept, dropped)))
-}
-
-/// 관측 파일들 가운데 지울 줄이 있는 것.
-fn unreadable_observations(target: &Path) -> Result<Vec<(PathBuf, String, Vec<usize>)>, PmError> {
-    let mut found = Vec::new();
-    for path in audit_paths(target)? {
-        if let Some((kept, dropped)) = without_unreadable_lines(&path)? {
-            if !dropped.is_empty() {
-                found.push((path, kept, dropped));
-            }
-        }
-    }
-    Ok(found)
-}
-
-/// B32 — Codex 관측 기록에서 Rust 가 읽지 못하는 줄(겹침 초과, 짝 없는 대리 코드)을 백업 뒤 지운다. 깨진 JSON 줄은 두 판 모두 건너뛰므로 둔다.
-/// 지울 줄이 없으면 잠금 파일도 만들지 않는다.
-fn observation_lines(run: &Run, report: &mut CloneReport) -> Result<(), PmError> {
-    let dir = observation_dir(&run.ctx.home);
-    if !is_dir(&dir).map_err(engine)? {
-        return Ok(());
-    }
-    let target = dir.join(OBSERVATION_FILE_NAME);
-    if unreadable_observations(&target)?.is_empty() {
-        return Ok(());
-    }
-    with_observation_lock(&target, || {
-        for (path, kept, dropped) in unreadable_observations(&target)? {
-            let backup = run.backup(&path)?;
-            replace_observation_file(&path, kept.as_bytes()).map_err(engine)?;
-            let numbers: Vec<String> = dropped.iter().map(usize::to_string).collect();
-            report.changed.push(format!("  [클론] Codex 관측 기록의 읽지 못하는 줄 지움: {} 줄 {} (백업: {backup})", display(&path), numbers.join(", ")));
-        }
-        Ok(())
-    })
-}
-
 // ── B33 할 일 등록 시각 ──
 
 /// 할 일 문서의 등록 시각이 엔진 꼴이 아닌 행을 다리 시각으로 바꾼다. 바꾼 (id, 옛 값). 문서가 객체가 아니거나 `todos` 가 배열이 아니면 둔다.
@@ -646,14 +351,12 @@ mod tests {
     use crate::out::{Encoding, Out, Sink};
     use crate::paths::home_at;
     use crate::tempdir::TempDir;
-    use pm_core::bridge_rules::BRIDGE_CLOSE_REASON;
     use pm_pycompat::pyjson::loads;
 
     /// 2026-12-21T05:06:07+00:00.
     const AT: UtcInstant = UtcInstant { secs: 1_797_829_567, micros: 0 };
     const AT_TEXT: &str = "2026-12-21T05:06:07+00:00";
     const BACKUP_ROOT: &str = ".pm_import_backups/2026-12-21";
-    const RUN_ID: &str = "0123456789abcdef0123456789abcdef";
 
     struct Fixture {
         dir: TempDir,
@@ -693,7 +396,7 @@ mod tests {
             let root = self.root();
             let ctx = Ctx { home: home_at(&root, None, None).unwrap(), cwd: &root, env: &self.env, git: &self.git, out: &self.out, clock: &FixedUtcClock(AT) };
             let mut report = CloneReport::default();
-            clone_records(&ctx, BACKUP_ROOT, &mut report)?;
+            clone_records(&ctx, BACKUP_ROOT, true, &mut report)?;
             Ok(report)
         }
 
@@ -718,10 +421,6 @@ mod tests {
                 (name, bytes)
             }).collect()
         }
-
-        fn copy(&self, name: &str) -> String {
-            display(&self.root().join("copies").join(name))
-        }
     }
 
     fn collect(base: &Path, dir: &Path, found: &mut Vec<String>) {
@@ -735,23 +434,10 @@ mod tests {
         }
     }
 
-    /// 묶음 칸 없는 v1.10 위임 행(키 정렬, 한 줄).
-    fn old_row(ticket: &str, copy: &str, collected: Option<&str>) -> String {
-        let collected = collected.map_or("null".to_string(), |at| format!("\"{at}\""));
-        format!(
-            r#"{{"board_rel":"tickets/rounds/{ticket}/01-architect.md","collected_at":{collected},"copy":{},"ordinal":1,"prepared_at":"2026-01-01T00:00:00+00:00","role":"architect","run_id":"{RUN_ID}","ticket":"{ticket}"}}"#,
-            pm_pycompat::pyjson::dumps_str(copy)
-        )
-    }
-
-    /// v2 새 꼴 기록 전부(대여·task·회귀·위임·리뷰·관측·할 일).
+    /// v2 새 꼴 기록 전부(대여·task·회귀·할 일).
     fn new_shape_home(fixture: &Fixture) {
         fixture.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [{"slot": "work/app_1", "repo": "app", "session": "", "started": "t", "state": "idle"}], "tasks": [{"name": "main", "prefix": null, "started": "t", "closed_session": 2}]}"#);
         fixture.write(".project_manager/.local/tasks/main/todo.json", "{\n  \"next_id\": 2,\n  \"todos\": [{\"id\": 1, \"text\": \"t\", \"created\": \"2026-12-01T00:00:00+00:00\"}]\n}\n");
-        let row = old_row("T-0001", &fixture.copy("a.md"), Some("2026-01-02T00:00:00+00:00")).replace(r#""collected_at""#, r#""cluster":"C-T-0001","collected_at""#);
-        fixture.write(".project_manager/.local/delegate-rounds.jsonl", &format!("{row}\n"));
-        fixture.write(".project_manager/.local/review_rounds.json", r#"{"T-0001": {"count": 1, "sequence": 1, "records": [{"id": "a", "number": 1, "sequence": 1}]}, "wave": {"id": "g", "started": null, "spent": 0}}"#);
-        fixture.write(".project_manager/.local/delegate-channel/codex-observations.jsonl", "{\"event\": \"x\"}\n{broken\n");
         fixture.write(".project_manager/.local/regression-old-task.json", "{\"scope\": \"x\"}");
     }
 
@@ -824,136 +510,6 @@ mod tests {
         }
         assert!(matches!(result, Err(PmError::Engine(error)) if error.kind == "OS 오류"));
         assert!(path.exists() && fixture.backups().is_empty());
-    }
-
-    /// B27: 묶음 칸 없는 행에 `C-<티켓>` 을 채우고(키 정렬 한 줄), 손상 행·빈 줄·묶음 칸 있는 행은 바이트 그대로다. copy 별 마지막 행이 바꾼
-    /// 끝나지 않은 행이면 닫는 행을 덧붙인다. 백업은 원본 바이트다.
-    #[test]
-    fn delegate_rows_get_a_cluster_and_unfinished_old_copies_close() {
-        let fixture = Fixture::new();
-        let open_copy = fixture.copy("open.md");
-        std::fs::create_dir_all(fixture.root().join("copies")).unwrap();
-        std::fs::write(&open_copy, "x").unwrap();
-        let with_cluster = old_row("T-0003", &fixture.copy("new.md"), None).replace(r#""collected_at""#, r#""cluster":"C-x","collected_at""#);
-        let original = format!(
-            "{}\r\n\n{{broken\n{}\n{with_cluster}\n{}",
-            old_row("T-0001", &fixture.copy("done.md"), Some("2026-01-02T00:00:00+00:00")),
-            old_row("T-0002", &open_copy, None),
-            old_row("T-0004", &fixture.copy("gone.md"), None)
-        );
-        fixture.write(".project_manager/.local/delegate-rounds.jsonl", &original);
-        let report = fixture.run().unwrap();
-        assert_eq!(report.changed[0], format!("  [클론] 위임 기록 옛 행 3개에 묶음 칸 채움 (백업: {BACKUP_ROOT}/.project_manager/.local/delegate-rounds.jsonl)"));
-        assert_eq!(report.changed[1], format!("  [클론] 끝나지 않은 옛 위임 닫음: T-0002 architect 1 — 사본 {open_copy} (남음)"));
-        assert_eq!(report.changed[2], format!("  [클론] 끝나지 않은 옛 위임 닫음: T-0004 architect 1 — 사본 {} (없음)", fixture.copy("gone.md")));
-        let written = fixture.read(".project_manager/.local/delegate-rounds.jsonl");
-        let lines: Vec<&str> = written.split('\n').collect();
-        assert!(lines[0].starts_with(r#"{"board_rel":"tickets/rounds/T-0001/01-architect.md","cluster":"C-T-0001","collected_at":"2026"#) && lines[0].ends_with('\r'));
-        assert_eq!((lines[1], lines[2], lines[4]), ("", "{broken", with_cluster.as_str()));
-        assert!(lines[3].contains(r#""cluster":"C-T-0002""#) && lines[5].contains(r#""cluster":"C-T-0004""#));
-        let closing = loads(lines[6]).unwrap();
-        assert_eq!((closing.get("ticket"), closing.get("abandoned_at"), closing.get("discard_reason")), (Some(&JValue::Str("T-0002".into())), Some(&JValue::Str(AT_TEXT.into())), Some(&JValue::Str(BRIDGE_CLOSE_REASON.into()))));
-        assert_eq!(loads(lines[7]).unwrap().get("ticket"), Some(&JValue::Str("T-0004".into())));
-        assert_eq!(lines.len(), 9);
-        assert_eq!(std::fs::read_to_string(fixture.path(&format!("{BACKUP_ROOT}/.project_manager/.local/delegate-rounds.jsonl"))).unwrap(), original);
-        // 다리 뒤 기록은 Rust 읽기가 모두 받고(손상 행 하나만 건너뜀) 끝나지 않은 위임은 원래 묶음 칸이 있던 T-0003 하나다.
-        let (out, err) = crate::board_git::testhome::captured();
-        let rows = crate::delegate_records::ticket_copy_records(&fixture.root(), &out, None, true).unwrap();
-        assert_eq!(rows.iter().map(|row| text_field(row, "ticket")).collect::<Vec<_>>(), ["T-0003"]);
-        assert_eq!(err.text().lines().count(), 1, "{}", err.text());
-        assert!(fixture.run().unwrap().changed.is_empty());
-    }
-
-    /// I3: 다른 스레드가 위임 기록 잠금을 쥐면 B27 은 기다린다.
-    #[test]
-    fn delegate_record_waits_for_the_record_lock() {
-        let fixture = Fixture::new();
-        let original = format!("{}\n", old_row("T-0001", &fixture.copy("done.md"), Some("2026-01-02T00:00:00+00:00")));
-        fixture.write(".project_manager/.local/delegate-rounds.jsonl", &original);
-        let record = fixture.path(".project_manager/.local/delegate-rounds.jsonl");
-        let (held_tx, held_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-        let holder = {
-            let record = record.clone();
-            std::thread::spawn(move || {
-                with_record_lock(&record, || {
-                    held_tx.send(()).unwrap();
-                    release_rx.recv().unwrap();
-                    Ok(())
-                })
-                .unwrap();
-            })
-        };
-        held_rx.recv().unwrap();
-        let root = fixture.root();
-        let runner = std::thread::spawn(move || {
-            let sink = || Sink { writer: Box::new(std::io::sink()), terminal: false, encoding: Encoding::Utf8 };
-            let (git, env, out) = (ScriptedGit::new(), crate::env::Env::from_pairs(Vec::<(String, String)>::new()), Out::new(sink(), sink()));
-            let ctx = Ctx { home: home_at(&root, None, None).unwrap(), cwd: &root, env: &env, git: &git, out: &out, clock: &FixedUtcClock(AT) };
-            let mut report = CloneReport::default();
-            clone_records(&ctx, BACKUP_ROOT, &mut report).map(|()| report.changed.len()).map_err(|error| format!("{error:?}"))
-        });
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert_eq!(std::fs::read_to_string(&record).unwrap(), original, "잠금을 쥔 동안 바꾸면 안 된다");
-        release_tx.send(()).unwrap();
-        holder.join().unwrap();
-        assert_eq!(runner.join().unwrap().unwrap(), 1);
-        assert!(std::fs::read_to_string(&record).unwrap().contains(r#""cluster":"C-T-0001""#));
-    }
-
-    /// B28~B31: 슬롯의 옛 자리 기록은 지금 기록에 없는 티켓만 옮기고 옛 파일을 백업 뒤 지운다. 이어 acked_through·count·예산 절을 고친다.
-    #[test]
-    fn old_round_records_merge_then_convert() {
-        let fixture = Fixture::new();
-        fixture.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [{"slot": "work/app_1", "repo": "app", "state": "idle"}, {"slot": "work/gone_1", "repo": "gone"}], "tasks": []}"#);
-        fixture.write(".project_manager/.local/review_rounds.json", r#"{"T-0001": {"count": 9, "records": []}}"#);
-        let old = r#"{"T-0001": {"count": 1, "records": []}, "T-0002": {"acked_through": 1, "count": 2, "records": [{"id": "a", "number": 1}]}, "wave": {"id": "x"}}"#;
-        fixture.write("work/app_1/.project_manager/.local/review_rounds.json", old);
-        let report = fixture.run().unwrap();
-        let current = fixture.path(".project_manager/.local/review_rounds.json");
-        let old_path = fixture.path("work/app_1/.project_manager/.local/review_rounds.json");
-        assert_eq!(report.changed[0], format!(
-            "  [클론] 리뷰 라운드 기록 옮김: {} → {} (옮김 1, 이미 있어 둠 1) (백업: {BACKUP_ROOT}/.project_manager/.local/review_rounds.json, {BACKUP_ROOT}/work/app_1/.project_manager/.local/review_rounds.json)",
-            display(&old_path), display(&current)
-        ));
-        assert!(report.changed[1].starts_with("  [클론] 리뷰 라운드 기록 고침: acked_through 지움 1항목, 순번 채움 1행, count 맞춤 2항목(채운 행 10), 예산 절 없음 (백업: "), "{:?}", report.changed);
-        assert!(!old_path.exists());
-        assert_eq!(std::fs::read_to_string(fixture.path(&format!("{BACKUP_ROOT}/work/app_1/.project_manager/.local/review_rounds.json"))).unwrap(), old);
-        let records = crate::review_rounds::read_records(&current).unwrap();
-        assert!(records.get("wave").is_none());
-        assert_eq!(records.get("T-0002").unwrap().get("count"), Some(&JValue::Int(2)));
-        assert!(fixture.run().unwrap().changed.is_empty());
-    }
-
-    /// I4: 옛 자리 기록이 JSON 이 아니면 그 파일을 적은 엔진 오류이고 지금 기록과 옛 파일은 그대로다.
-    #[test]
-    fn unreadable_old_round_record_is_an_engine_error() {
-        let fixture = Fixture::new();
-        fixture.write(".project_manager/.local/worktree-leases.json", r#"{"leases": [{"slot": "work/app_1", "repo": "app"}], "tasks": []}"#);
-        fixture.write(".project_manager/.local/review_rounds.json", r#"{"T-0001": {"count": 0, "records": []}}"#);
-        fixture.write("work/app_1/.project_manager/.local/review_rounds.json", "{broken");
-        let Err(PmError::Engine(error)) = fixture.run() else { panic!("엔진 오류가 아니다") };
-        assert!(error.detail.contains(&display(&fixture.path("work/app_1/.project_manager/.local/review_rounds.json"))), "{}", error.detail);
-        assert_eq!(fixture.read(".project_manager/.local/review_rounds.json"), r#"{"T-0001": {"count": 0, "records": []}}"#);
-        assert!(fixture.path("work/app_1/.project_manager/.local/review_rounds.json").exists());
-    }
-
-    /// B32: Rust 가 읽지 못하는 관측 줄만 백업 뒤 지우고 깨진 JSON 줄과 다른 줄은 바이트 그대로다.
-    #[test]
-    fn unreadable_observation_lines_removed() {
-        let fixture = Fixture::new();
-        let deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
-        let original = format!("{{\"event\": \"a\"}}\r\n{deep}\n{{broken\n{{\"x\": \"\\ud800\"}}\n{{\"event\": \"b\"}}");
-        fixture.write(".project_manager/.local/delegate-channel/codex-observations.jsonl", &original);
-        let report = fixture.run().unwrap();
-        let path = fixture.path(".project_manager/.local/delegate-channel/codex-observations.jsonl");
-        assert_eq!(report.changed, [format!(
-            "  [클론] Codex 관측 기록의 읽지 못하는 줄 지움: {} 줄 2, 4 (백업: {BACKUP_ROOT}/.project_manager/.local/delegate-channel/codex-observations.jsonl)",
-            display(&path)
-        )]);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"event\": \"a\"}\r\n{broken\n{\"event\": \"b\"}");
-        assert!(crate::codex_observation::scan_codex_observation_misses(path.parent().unwrap()).is_ok());
-        assert!(fixture.run().unwrap().changed.is_empty());
     }
 
     /// B33: 등록 task 와 보관 task 의 할 일 가운데 등록 시각이 엔진 꼴이 아닌 행을 다리 시각으로 채운다.

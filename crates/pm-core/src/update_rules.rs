@@ -11,7 +11,7 @@ use crate::manifest_rules::{
     source_root_rel, ManifestEntry, MergeManifestError, MergedManifest, ADDED_HARNESS_MANIFEST_BEGIN, ADDED_HARNESS_MANIFEST_END,
     MANIFEST_SELF_REL,
 };
-use crate::render_rules::CARD_HARNESS_BY_ADAPTER_DIR;
+use crate::render_rules::PM_CARD_REL;
 use crate::shipped_rules::{TEMPLATES_DIR, TEMPLATE_MANIFEST_REL};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -23,9 +23,6 @@ pub const KIND_RENDER: &str = "render";
 pub const KIND_DELETE: &str = "delete";
 /// 변경 0 의 끝 줄(Python 글 그대로).
 pub const UNCHANGED_LINE: &str = "최신 — 변경 없음.";
-/// 카드 폴더 이름과 카드 경로의 성분 수(`<어댑터>/agents/<파일>`).
-const CARD_FOLDER: &str = "agents";
-const CARD_PATH_PARTS: usize = 3;
 /// 다시 실행하라는 안내의 명령 표기.
 const RERUN_HINT: &str = "위 해결 방법을 적용한 뒤 `pm update` 를 다시 실행하고 `pm config sync-adapter-config --check`를 통과시켜라.";
 
@@ -73,14 +70,9 @@ pub fn judge_dropped(base: &str, dest: Option<&str>) -> FileAction {
     }
 }
 
-/// 클론마다 그리는 에이전트 카드인가 — `<어댑터>/agents/<파일>`(점으로 시작하는 파일은 카드가 아니다).
+/// 클론마다 그리는 PM 에이전트 정의인가.
 pub fn is_agent_card(rel: &str) -> bool {
-    let parts: Vec<&str> = rel.split('/').collect();
-    parts.len() == CARD_PATH_PARTS
-        && parts[1] == CARD_FOLDER
-        && !parts[2].is_empty()
-        && !parts[2].starts_with('.')
-        && CARD_HARNESS_BY_ADAPTER_DIR.iter().any(|(dir, _)| *dir == parts[0])
+    rel == PM_CARD_REL
 }
 
 /// 고르기 실패 — 자기 행이 하네스별 판을 가리키지 않음(N7), 행이 가리킨 판이 출하본에 없음, 합치기 실패.
@@ -336,8 +328,8 @@ mod tests {
         assert_eq!(judge_dropped("b", Some("b")), Delete);
         assert_eq!(judge_dropped("b", Some("d")), Release);
         for (rel, card) in [
-            (".claude/agents/developer.md", true),
-            (".codex/agents/developer.toml", true),
+            (".claude/agents/developer.md", false),
+            (".codex/agents/developer.toml", false),
             (".opencode/agents/pm.md", true),
             (".claude/agents/.gitignore", false),
             (".claude/skills/pm-x/SKILL.md", false),

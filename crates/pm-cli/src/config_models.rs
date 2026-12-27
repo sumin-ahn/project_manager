@@ -30,7 +30,7 @@ pub(crate) fn delegate_models(ctx: &Ctx, harness: &str) -> Result<Exit, PmError>
         ctx.out.err_line(&format!("[중단] 미지원 harness {} — 지원: {}.", py_repr_str(harness), supported.join(", ")));
         return Ok(Exit::UsageError);
     };
-    crate::delegate_sub::interruptible(ctx, |guard| {
+    crate::session_cmd::interruptible(ctx, |guard| {
         let child_env = child_env_of(ctx.env);
         let mut listings = ModelListings::new();
         let listing = match listings.get(source, &ctx.home.root, &child_env, ctx.env, &ctx.home.root, Arc::new(SystemClock), Some(guard)) {

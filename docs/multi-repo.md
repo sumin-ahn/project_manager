@@ -15,7 +15,7 @@ pm config repo add <name> [--git <url>]  # repo 등록 + .repos clone (신규=--
 pm config worktree add <repo> --user-ack <repo>       # 사용자 승인값에 연결된 새 worktree 슬롯 + submodule init
 pm config alloc <repo> --task <task>                  # idle 최소 번호 슬롯을 task 명의로 대여
 pm config status | whoami                             # 풀/대여 + 이 세션 repo/슬롯/branch
-pm config release <slot> [--force]                    # 작업완료 반납 / 수동 강제(백스톱)
+pm config release <slot> [--force]                    # 작업완료 반납 / 사용자가 터미널에서 강제
 pm config update [--from <upstream>]                  # 엔진 갱신 (pm update 로 받아 반영)
 ```
 
@@ -23,7 +23,8 @@ pm config update [--from <upstream>]                  # 엔진 갱신 (pm update
 승인하고, `--user-ack` 값은 대상 repo와 정확히 같아야 한다. 세션은 풀 소진 시 이 플래그를
 자가 부착하지 말고 먼저 사용자에게 슬롯 생성 승인을 요청한다.
 
-슬롯 대여는 `pm config alloc <repo> --task <task>`, 반납은 `pm config release <slot>`(`--force` 는 강제
-반납)이다. 부트스트랩·핸드오프는 슬롯을 빌리거나 반납하지 않는다. 슬롯에 새 브랜치는
+슬롯 대여는 `pm config alloc <repo> --task <task>`, 반납은 `pm config release <slot>`(`--force` 는 사용자가
+터미널에서 하는 강제 반납)이다. 등록된 세션은 `--force` 로도 자기 task 의 쉬는 폴더만 돌려주고, 끝나지 않은 리뷰가
+있는 폴더는 누구도 돌려주거나 지우지 못한다(거절이 거두는 명령을 보인다). 부트스트랩·핸드오프는 슬롯을 빌리거나 반납하지 않는다. 슬롯에 새 브랜치는
 `pm config task branch`, 있는 브랜치로 전환은 `pm worktree switch` 다. 저장소가 1개여도 작업
 폴더는 이 파사드(`worktree add`·`alloc`)로 만든다.

@@ -22,7 +22,7 @@ use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::home_at;
 use pm_infra::render_lint::lint_render_leak;
 use pm_infra::ticket_lint::{
-    lint_bodies, lint_claim_identity, lint_clusters, lint_codex_delegate_observations, lint_dependencies, lint_ideas,
+    lint_bodies, lint_claim_identity, lint_clusters, lint_dependencies, lint_ideas,
     lint_legacy_growth_sections, lint_rounds, lint_tickets, LintCtx,
 };
 use pm_infra::wiki_lint::{lint_adr_author, lint_adr_lifecycle, lint_scopes};
@@ -76,7 +76,6 @@ fn checks() -> Vec<(&'static str, Check)> {
         ("lint_rounds", |c| engine(lint_rounds(c))),
         ("lint_clusters", |c| engine(lint_clusters(c))),
         ("lint_legacy_growth_sections", |c| engine(lint_legacy_growth_sections(c))),
-        ("lint_codex_delegate_observations", lint_codex_delegate_observations),
         ("lint_claim_identity", |c| engine(lint_claim_identity(c))),
         ("lint_tickets", lint_tickets),
     ]
@@ -245,7 +244,7 @@ fn lint_checks_match_python_per_home() {
             failures.push(format!("줄 {} [{label}] {name}\nwant {want:?}\ngot  {got:?}", index + 1));
         }
     }
-    assert_eq!(homes.len() * table.len(), compared + skipped, "홈마다 검사 23개");
+    assert_eq!(homes.len() * table.len(), compared + skipped, "홈마다 검사 22개");
     assert!(compared > 0);
     assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n----\n"));
 }

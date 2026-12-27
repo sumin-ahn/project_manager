@@ -15,14 +15,13 @@ approvals_reviewer = "auto_review"
 #   model_auto_compact_token_limit = floor(E × ctx.compact_at_pct / 100).
 #   엔진 최상위 model_context_window override는 두지 않는다. 사용자 global/profile은 보존한다.
 #   metadata가 unknown이면 `pm config apply`가 쓰기를 거부한다. 아래 숫자는 기존 출하 기본값이며 actual C의 근거가 아니다.
-#   hooks.json PreCompact는 compaction을 통과시키고 직전 내구 경계 이후의 checkpoint 기록을 안내한다.
+#   훅은 압축을 막지 않는다. 압축 뒤의 첫 도구 호출에 맡은 일을 적은 글을 넣는다.
 model_auto_compact_token_limit = 180000
 
 [features]
-multi_agent = true    # .codex/agents/*.toml in-session spawn (stable·기본 on·명시)
-hooks = true          # 비차단 PreCompact checkpoint 안내 실행 전제
+multi_agent = true    # Codex 자체의 서브에이전트 기능 (stable·기본 on·명시)
+hooks = true          # hooks.json 의 훅이 도는 전제
 
 [sandbox_workspace_write]
 # 대화형 PM의 기본값이다. on-request 승인 정책에서 네트워크 명령의 승격을 요청한다.
-# pm delegate의 승인 없는 CLI 실행은 건별 승격을 요청할 수 없으므로 실행별 override로 네트워크를 허용한다.
 network_access = false

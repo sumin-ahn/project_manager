@@ -54,7 +54,7 @@ fn printed_commands_alone_finish_a_cluster() {
         pm.follow(&reviewer, &shown, "pm session submit");
         let shown = lab.shell(lab.pm_session, "pm session").ok();
         let shown = pm.follow(lab.pm_session, &shown, "pm session inbox");
-        let form = pm.follow(lab.pm_session, &shown, "pm delegate review disposition-template");
+        let form = pm.follow(lab.pm_session, &shown, "pm board review disposition-template");
         decide(&lab, "T-0001", &form);
 
         // 수정과 다시 리뷰.

@@ -13,8 +13,7 @@ use crate::engine_support::which;
 use crate::import_support::Lab;
 use pm_core::platform::Os;
 use pm_infra::env::Env;
-use pm_infra::harness::contract::build_codex_argv;
-use pm_infra::harness::delegate_env::child_env;
+use pm_infra::harness::child_env::child_env;
 use pm_infra::process::{run_captured, CaptureError, Captured, ChildEnv, ExecSearch, InterruptGuard, SpawnSpec, SystemClock, KILL_GRACE};
 use pm_pycompat::pyjson::{loads, JValue};
 use std::ffi::{OsStr, OsString};
@@ -32,6 +31,8 @@ pub const SESSION_LIMIT: Duration = Duration::from_secs(600);
 const CLAUDE_MODEL: &str = "sonnet";
 /// codex 모델(1.x 실제 세션 시험의 기본값).
 const CODEX_MODEL: &str = "gpt-5.6-terra";
+/// 서비스를 쓰지 않고 창 안에서 도는 OpenCode.
+const STANDALONE: &str = "--standalone";
 const AUTH_FILE: &str = "auth.json";
 const CODEX_FOLDER: &str = ".codex";
 const PRIVATE_DIR_MODE: u32 = 0o700;
@@ -111,26 +112,18 @@ fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| item.to_string()).collect()
 }
 
-/// 세션 인자. codex 는 제품이 위임에 쓰는 인자 함수를 그대로 쓰고 시험에만 필요한 둘을 더한다: 임시 `CODEX_HOME` 에는 훅 신뢰 기록이
-/// 없어 `--dangerously-bypass-hook-trust` 를, 프롬프트는 인자로 준다. claude 와 opencode 의 인자 함수는 위임용(역할 도구 제한, 첨부 파일
-/// 프롬프트)이라 PM 세션에 맞지 않아 여기서 만든다.
+/// 세션 인자. 임시 `CODEX_HOME` 에는 훅 신뢰 기록이 없어 codex 에 `--dangerously-bypass-hook-trust` 를 준다. 프롬프트는 인자로 준다.
 pub fn session_argv(harness: Harness, root: &Path, model: &str, codex_sandbox: Option<&str>, prompt: &str) -> Vec<String> {
     let mut argv = match harness {
         Harness::Claude => strings(&[
             "claude", "-p", "--model", model, "--setting-sources", "project", "--no-session-persistence", "--dangerously-skip-permissions",
             "--output-format", "stream-json", "--verbose",
         ]),
-        Harness::Codex => {
-            let mut argv = build_codex_argv(model, None, "developer", Some(&root.display().to_string()), None).unwrap();
-            let sandbox = argv.iter().position(|item| item == "-s").expect("codex 샌드박스 인자") + 1;
-            if let Some(mode) = codex_sandbox {
-                argv[sandbox] = mode.to_string();
-            }
-            let exec = argv.iter().position(|item| item == "exec").expect("codex exec");
-            argv.insert(exec + 1, "--dangerously-bypass-hook-trust".to_string());
-            argv
-        }
-        Harness::OpenCode => strings(&["opencode", "run", "--standalone", "--format", "json", "--agent", "build", "--auto", "-m", model]),
+        Harness::Codex => strings(&[
+            "codex", "-a", "never", "-s", codex_sandbox.unwrap_or("workspace-write"), "-c", "sandbox_workspace_write.network_access=true", "exec",
+            "--dangerously-bypass-hook-trust", "--json", "--skip-git-repo-check", "-C", &root.display().to_string(), "-m", model,
+        ]),
+        Harness::OpenCode => strings(&["opencode", "run", STANDALONE, "--format", "json", "--agent", "build", "--auto", "-m", model]),
     };
     argv.push(prompt.to_string());
     argv
@@ -213,7 +206,7 @@ impl Drop for SessionHome {
     }
 }
 
-/// 세션 환경 — 제품이 위임 자식에 쓰는 허용 목록(`child_env`)에서 홈·자료 폴더·PATH 를 장면 값으로 바꾼다.
+/// 세션 환경 — 제품이 하네스 자식에 쓰는 허용 목록(`child_env`)에서 홈·자료 폴더·PATH 를 장면 값으로 바꾼다.
 pub fn session_env(harness: Harness, source: &Env, cwd: &Path, session_home: &Path, path: &OsStr, codex_home: Option<&Path>) -> ChildEnv {
     let mut env = child_env(Os::CURRENT, harness.name(), source, cwd).unwrap().unwrap_or_else(|error| panic!("세션 환경: {}", error.message()));
     env.retain(|(name, _)| !["HOME", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "CODEX_HOME"].iter().any(|replaced| name == replaced));
@@ -224,6 +217,9 @@ pub fn session_env(harness: Harness, source: &Env, cwd: &Path, session_home: &Pa
     }
     env
 }
+
+/// OpenCode 의 서비스가 자리를 적는 폴더를 옮기는 변수. 사용자의 공용 서비스와 만나지 않게 한다.
+const SERVICE_FOLDERS: [(&str, &str); 3] = [("XDG_RUNTIME_DIR", "run"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache")];
 
 /// 하네스가 낸 글 — JSON 줄은 안에 든 문자열을 모두 풀어 잇고(이스케이프한 한글·따옴표도 글자로 견준다), 그 밖의 줄은 그대로 둔다.
 pub fn said(captured: &Captured) -> String {
@@ -341,7 +337,11 @@ impl Scene {
             };
             CodexHome::new(&std::env::temp_dir(), &user, cwd)
         });
-        let env = session_env(harness, &source, cwd, &session_home.path, path, codex_home.as_ref().map(CodexHome::path));
+        let mut env = session_env(harness, &source, cwd, &session_home.path, path, codex_home.as_ref().map(CodexHome::path));
+        if self.service_root().is_dir() {
+            env.retain(|(name, _)| !SERVICE_FOLDERS.iter().any(|(own, _)| name == own));
+            env.extend(SERVICE_FOLDERS.map(|(name, folder)| (name.into(), self.service_root().join(folder).into_os_string())));
+        }
         let spec = SpawnSpec { argv, cwd: Some(cwd.to_path_buf()), env, stdin: None, grace: KILL_GRACE };
         let search = ExecSearch { path: Some(path), pathext: None, base: cwd };
         let result = run_captured(&spec, &search, limit, Arc::new(SystemClock), Some(&guard));
@@ -364,10 +364,38 @@ impl Scene {
         }
     }
 
-    /// PM 세션 하나 — 설치본이 PATH 에 있는 홈에서 프롬프트를 준다.
+    /// `pm` 에 등록하는 세션 하나 — 설치본이 PATH 에 있는 홈에서 프롬프트를 준다. `pm` 은 서비스에서 돌지 않는 OpenCode 창을 등록하지 않으므로
+    /// 장면의 서비스를 띄우고 그 위에서 연다. 부른 쪽이 `stop_service` 로 끝낸다.
     pub fn session(&self, harness: Harness, home: &Path, prompt: &str, limit: Duration) -> Result<Captured, String> {
-        let argv = session_argv(harness, home, &harness.model(home), None, prompt);
+        let mut argv = session_argv(harness, home, &harness.model(home), None, prompt);
+        if harness == Harness::OpenCode {
+            argv.retain(|word| word != STANDALONE);
+            for (_, folder) in SERVICE_FOLDERS {
+                std::fs::DirBuilder::new().recursive(true).mode(PRIVATE_DIR_MODE).create(self.service_root().join(folder)).unwrap();
+            }
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port().to_string();
+            self.opencode(home, &["service", "set", "port", &port])?;
+        }
         self.run(harness, argv, home, &self.session_path(harness, PmOnPath::Installed, None), limit)
+    }
+
+    /// 장면의 서비스를 멈춘다. 띄우지 않았으면 하지 않는다.
+    pub fn stop_service(&self, home: &Path) {
+        if self.service_root().is_dir() {
+            if let Err(reason) = self.opencode(home, &["service", "stop"]) {
+                eprintln!("OpenCode 서비스를 멈추지 못했다. 손으로 멈춘다: {reason}");
+            }
+        }
+    }
+
+    fn service_root(&self) -> PathBuf {
+        self.root().join("service")
+    }
+
+    fn opencode(&self, home: &Path, args: &[&str]) -> Result<(), String> {
+        let argv = [&["opencode"], args].concat().into_iter().map(str::to_string).collect();
+        let done = self.run(Harness::OpenCode, argv, home, &self.session_path(Harness::OpenCode, PmOnPath::Installed, None), SESSION_LIMIT)?;
+        if done.returncode == 0 { Ok(()) } else { Err(format!("opencode {args:?} 종료 {}: {}", done.returncode, said(&done))) }
     }
 
     /// 판정 — 문제가 없으면 작업 폴더를 지우고, 있으면 남긴 채 그 경로와 함께 실패한다.

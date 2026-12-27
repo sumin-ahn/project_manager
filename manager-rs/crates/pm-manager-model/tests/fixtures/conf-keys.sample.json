@@ -1,5 +1,5 @@
 {
-  "schema": 7,
+  "schema": 8,
   "groups": [
     "project",
     "runtime",
@@ -7,8 +7,7 @@
     "upstream",
     "ctx",
     "harness",
-    "delegate",
-    "additional_reviewer"
+    "delegate"
   ],
   "group_labels": {
     "project": "프로젝트 정보",
@@ -17,27 +16,19 @@
     "upstream": "업데이트",
     "ctx": "컨텍스트 한도",
     "harness": "도구별 설정",
-    "delegate": "작업 위임",
-    "additional_reviewer": "교차 검토"
+    "delegate": "작업 위임"
   },
   "units": {
     "delegate.developer": "구현(보통)",
     "delegate.developer.hard": "구현(어려움)",
-    "delegate.developer.fallback": "구현(대체)",
-    "delegate.developer.hard.fallback": "구현(어려움 대체)",
-    "delegate.researcher": "조사(보통)",
-    "delegate.researcher.fallback": "조사(대체)",
-    "delegate.architect": "설계(보통)",
-    "delegate.architect.fallback": "설계(대체)",
-    "delegate.code-reviewer": "검토(보통)",
-    "delegate.code-reviewer.fallback": "검토(대체)",
-    "delegate.qa": "시험(보통)",
-    "delegate.qa.fallback": "시험(대체)",
+    "delegate.researcher": "조사",
+    "delegate.architect": "설계",
+    "delegate.code-reviewer": "검토",
+    "delegate.qa": "시험",
     "delegate.developer.coupon": "구현 coupon(보통)",
     "delegate.developer.coupon.hard": "구현 coupon(어려움)",
     "delegate.developer.order": "구현 order(보통)",
-    "delegate.developer.order.hard": "구현 order(어려움)",
-    "additional_reviewer": "교차 검토"
+    "delegate.developer.order.hard": "구현 order(어려움)"
   },
   "unit_fields": {
     "harness": "도구",
@@ -66,8 +57,7 @@
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": null
+      "unit": null
     },
     {
       "key": "project.tagline",
@@ -82,8 +72,7 @@
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": null
+      "unit": null
     },
     {
       "key": "project.date",
@@ -98,8 +87,7 @@
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": null
+      "unit": null
     },
     {
       "key": "qa.platforms",
@@ -114,8 +102,7 @@
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": null
+      "unit": null
     },
     {
       "key": "qa.live.cmd",
@@ -130,8 +117,7 @@
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": null
+      "unit": null
     },
     {
       "key": "identity.user",
@@ -146,8 +132,7 @@
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": null
+      "unit": null
     },
     {
       "key": "upstream.path",
@@ -162,8 +147,7 @@
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": null
+      "unit": null
     },
     {
       "key": "ctx.checkpoint_at_pct",
@@ -178,8 +162,7 @@
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": null
+      "unit": null
     },
     {
       "key": "ctx.precompact_at_pct",
@@ -194,8 +177,7 @@
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": null
+      "unit": null
     },
     {
       "key": "ctx.compact_at_pct",
@@ -210,55 +192,13 @@
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": null
-    },
-    {
-      "key": "delegate.enabled",
-      "group": "delegate",
-      "label": "위임 사용",
-      "description": "끄면 다른 도구에 작업을 맡기지 않습니다.",
-      "default": "true",
-      "unset": null,
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": null,
-      "recommended": null,
-      "unit": null,
-      "governed_by": null
-    },
-    {
-      "key": "delegate.timeout",
-      "group": "delegate",
-      "label": "위임 최대 실행 시간 (초)",
-      "description": "이 시간을 넘으면 중단합니다.",
-      "default": null,
-      "unset": "도구마다 정해진 기본 시간을 씁니다.",
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": null,
-      "recommended": null,
-      "unit": null,
-      "governed_by": {
-        "key": "delegate.enabled",
-        "on": [
-          "true",
-          "1",
-          "yes",
-          "on"
-        ],
-        "reason": "위임 사용이 켜져 있어야 쓰입니다."
-      }
+      "unit": null
     },
     {
       "key": "delegate.idle_timeout",
       "group": "delegate",
-      "label": "위임 응답 없을 때 대기 (초)",
-      "description": "이만큼 출력이 없으면 멈춘 것으로 봅니다.",
+      "label": "움직임 없는 세션을 알리는 시간 (초)",
+      "description": "맡은 일이 있는 세션이 이만큼 움직이지 않으면 PM 에게 알립니다. 세션을 멈추지는 않습니다.",
       "default": null,
       "unset": "도구마다 정해진 기본 시간을 씁니다.",
       "required": false,
@@ -267,260 +207,7 @@
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": {
-        "key": "delegate.enabled",
-        "on": [
-          "true",
-          "1",
-          "yes",
-          "on"
-        ],
-        "reason": "위임 사용이 켜져 있어야 쓰입니다."
-      }
-    },
-    {
-      "key": "additional_reviewer.harness",
-      "group": "additional_reviewer",
-      "label": "교차 검토 도구",
-      "description": "다른 모델로 한 번 더 검토할 때 쓸 도구입니다. 모델과 함께 채웁니다.",
-      "default": null,
-      "unset": "교차 검토를 하지 않습니다.",
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": {
-        "depends_on": null,
-        "values": {
-          "": [
-            "claude",
-            "codex",
-            "opencode",
-            "agy"
-          ]
-        },
-        "fetch": null,
-        "free_text": false
-      },
-      "recommended": null,
-      "unit": "additional_reviewer",
-      "governed_by": null
-    },
-    {
-      "key": "additional_reviewer.model",
-      "group": "additional_reviewer",
-      "label": "교차 검토 모델",
-      "description": "그 도구가 받는 표기 그대로 적습니다.",
-      "default": null,
-      "unset": "교차 검토를 하지 않습니다.",
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": {
-        "depends_on": "additional_reviewer.harness",
-        "values": {},
-        "fetch": {
-          "command": "delegate models",
-          "arg": "harness"
-        },
-        "free_text": true
-      },
-      "recommended": null,
-      "unit": "additional_reviewer",
-      "governed_by": null
-    },
-    {
-      "key": "additional_reviewer.reasoning",
-      "group": "additional_reviewer",
-      "label": "교차 검토 생각 깊이",
-      "description": "고를 수 있는 값은 도구마다 다릅니다.",
-      "default": null,
-      "unset": "교차 검토를 하지 않습니다.",
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": {
-        "depends_on": "additional_reviewer.harness",
-        "values": {
-          "codex": [
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max"
-          ],
-          "claude": [
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max"
-          ]
-        },
-        "fetch": {
-          "command": "delegate models",
-          "arg": "harness",
-          "variants_of": "additional_reviewer.model"
-        },
-        "free_text": false
-      },
-      "recommended": null,
-      "unit": "additional_reviewer",
-      "governed_by": null
-    },
-    {
-      "key": "additional_reviewer.rounds_max",
-      "group": "additional_reviewer",
-      "label": "교차 검토 최대 횟수",
-      "description": "한 건을 다시 볼 최대 횟수입니다.",
-      "default": "2",
-      "unset": null,
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": null,
-      "recommended": null,
-      "unit": null,
-      "governed_by": {
-        "key": "additional_reviewer.harness",
-        "on": null,
-        "reason": "교차 검토 도구를 정해야 쓰입니다."
-      }
-    },
-    {
-      "key": "additional_reviewer.incomplete_rounds_max",
-      "group": "additional_reviewer",
-      "label": "교차 검토 재시도 횟수",
-      "description": "결과 없이 끝난 호출을 다시 부를 최대 횟수입니다.",
-      "default": "2",
-      "unset": null,
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": null,
-      "recommended": null,
-      "unit": null,
-      "governed_by": {
-        "key": "additional_reviewer.harness",
-        "on": null,
-        "reason": "교차 검토 도구를 정해야 쓰입니다."
-      }
-    },
-    {
-      "key": "additional_reviewer.session_budget",
-      "group": "additional_reviewer",
-      "label": "교차 검토 세션당 총 횟수",
-      "description": "한 세션에서 쓸 수 있는 전체 호출 수입니다.",
-      "default": "24",
-      "unset": null,
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": null,
-      "recommended": null,
-      "unit": null,
-      "governed_by": {
-        "key": "additional_reviewer.harness",
-        "on": null,
-        "reason": "교차 검토 도구를 정해야 쓰입니다."
-      }
-    },
-    {
-      "key": "additional_reviewer.paths",
-      "group": "additional_reviewer",
-      "label": "교차 검토할 폴더",
-      "description": "쉼표나 공백으로 구분한 경로 목록입니다.",
-      "default": "src/,tests/,scripts/",
-      "unset": null,
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": null,
-      "recommended": null,
-      "unit": null,
-      "governed_by": {
-        "key": "additional_reviewer.harness",
-        "on": null,
-        "reason": "교차 검토 도구를 정해야 쓰입니다."
-      }
-    },
-    {
-      "key": "additional_reviewer.timeout",
-      "group": "additional_reviewer",
-      "label": "교차 검토 최대 실행 시간 (초)",
-      "description": "이 시간을 넘으면 중단합니다.",
-      "default": null,
-      "unset": "도구마다 정해진 기본 시간을 씁니다.",
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": null,
-      "recommended": null,
-      "unit": null,
-      "governed_by": {
-        "key": "additional_reviewer.harness",
-        "on": null,
-        "reason": "교차 검토 도구를 정해야 쓰입니다."
-      }
-    },
-    {
-      "key": "additional_reviewer.idle_timeout",
-      "group": "additional_reviewer",
-      "label": "교차 검토 응답 없을 때 대기 (초)",
-      "description": "이만큼 출력이 없으면 멈춘 것으로 봅니다.",
-      "default": null,
-      "unset": "도구마다 정해진 기본 시간을 씁니다.",
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": null,
-      "recommended": null,
-      "unit": null,
-      "governed_by": {
-        "key": "additional_reviewer.harness",
-        "on": null,
-        "reason": "교차 검토 도구를 정해야 쓰입니다."
-      }
-    },
-    {
-      "key": "additional_reviewer.progress_signal",
-      "group": "additional_reviewer",
-      "label": "교차 검토 진행 출력 형식",
-      "description": "그 도구가 진행 상황을 어떤 모양으로 내는지 정합니다.",
-      "default": null,
-      "unset": "도구에 맞춰 자동으로 고릅니다.",
-      "required": false,
-      "kind": "key",
-      "members": null,
-      "unit_labels": {},
-      "choices": {
-        "depends_on": null,
-        "values": {
-          "": [
-            "event-stream",
-            "plaintext",
-            "none"
-          ]
-        },
-        "fetch": null,
-        "free_text": false
-      },
-      "recommended": null,
-      "unit": null,
-      "governed_by": {
-        "key": "additional_reviewer.harness",
-        "on": null,
-        "reason": "교차 검토 도구를 정해야 쓰입니다."
-      }
+      "unit": null
     },
     {
       "key": "harness.<name>.{idle_timeout,wall_timeout,ctx_window_tokens,pro_model}",
@@ -539,7 +226,6 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
           "inherits": null
         },
         {
@@ -549,7 +235,6 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
           "inherits": null
         },
         {
@@ -559,7 +244,6 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
           "inherits": null
         },
         {
@@ -569,7 +253,6 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
           "inherits": null
         },
         {
@@ -579,7 +262,6 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
           "inherits": null
         },
         {
@@ -589,7 +271,6 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
           "inherits": null
         },
         {
@@ -599,7 +280,6 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
           "inherits": null
         },
         {
@@ -609,7 +289,6 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
           "inherits": null
         },
         {
@@ -619,7 +298,6 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
           "inherits": null
         },
         {
@@ -638,7 +316,6 @@
           },
           "recommended": null,
           "unit": null,
-          "governed_by": null,
           "inherits": null
         },
         {
@@ -648,7 +325,6 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
           "inherits": null
         },
         {
@@ -658,7 +334,6 @@
           "choices": null,
           "recommended": null,
           "unit": null,
-          "governed_by": null,
           "inherits": null
         }
       ],
@@ -678,23 +353,22 @@
       },
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": null
+      "unit": null
     },
     {
-      "key": "delegate.<role>[.hard][.fallback].{harness,model,reasoning}",
+      "key": "delegate.<role>[.hard].{harness,model,reasoning}",
       "group": "delegate",
       "label": "역할별 담당 도구",
-      "description": "역할마다 도구·모델·생각 깊이를 한 묶음으로 정합니다. 실패 시 대신 쓸 묶음을 따로 둘 수 있습니다(어려운 작업용 묶음은 구현만).",
+      "description": "역할마다 도구·모델·생각 깊이를 한 묶음으로 정합니다. 어려운 작업용 묶음은 구현에만 있습니다.",
       "default": null,
-      "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+      "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
       "required": false,
       "kind": "pattern",
       "members": [
         {
           "key": "delegate.developer.harness",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": null,
             "values": {
@@ -710,22 +384,12 @@
           },
           "recommended": "claude",
           "unit": "delegate.developer",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.developer.model",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": "delegate.developer.harness",
             "values": {},
@@ -737,22 +401,12 @@
           },
           "recommended": "sonnet",
           "unit": "delegate.developer",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.developer.reasoning",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": "delegate.developer.harness",
             "values": {
@@ -780,22 +434,12 @@
           },
           "recommended": "high",
           "unit": "delegate.developer",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.developer.hard.harness",
           "default": null,
-          "unset": "어려운 작업 위임이 멈춥니다. 보통 묶음으로 대신하지 않습니다.",
+          "unset": "어려운 작업을 맡기지 못하고 멈춥니다. 보통 묶음으로 대신하지 않습니다.",
           "choices": {
             "depends_on": null,
             "values": {
@@ -811,22 +455,12 @@
           },
           "recommended": "claude",
           "unit": "delegate.developer.hard",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.developer.hard.model",
           "default": null,
-          "unset": "어려운 작업 위임이 멈춥니다. 보통 묶음으로 대신하지 않습니다.",
+          "unset": "어려운 작업을 맡기지 못하고 멈춥니다. 보통 묶음으로 대신하지 않습니다.",
           "choices": {
             "depends_on": "delegate.developer.hard.harness",
             "values": {},
@@ -838,22 +472,12 @@
           },
           "recommended": "opus",
           "unit": "delegate.developer.hard",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.developer.hard.reasoning",
           "default": null,
-          "unset": "어려운 작업 위임이 멈춥니다. 보통 묶음으로 대신하지 않습니다.",
+          "unset": "어려운 작업을 맡기지 못하고 멈춥니다. 보통 묶음으로 대신하지 않습니다.",
           "choices": {
             "depends_on": "delegate.developer.hard.harness",
             "values": {
@@ -881,224 +505,12 @@
           },
           "recommended": "high",
           "unit": "delegate.developer.hard",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.developer.fallback.harness",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": null,
-            "values": {
-              "": [
-                "claude",
-                "codex",
-                "opencode",
-                "agy"
-              ]
-            },
-            "fetch": null,
-            "free_text": false
-          },
-          "recommended": null,
-          "unit": "delegate.developer.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.developer.fallback.model",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": "delegate.developer.fallback.harness",
-            "values": {},
-            "fetch": {
-              "command": "delegate models",
-              "arg": "harness"
-            },
-            "free_text": true
-          },
-          "recommended": null,
-          "unit": "delegate.developer.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.developer.fallback.reasoning",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": "delegate.developer.fallback.harness",
-            "values": {
-              "codex": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ],
-              "claude": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ]
-            },
-            "fetch": {
-              "command": "delegate models",
-              "arg": "harness",
-              "variants_of": "delegate.developer.fallback.model"
-            },
-            "free_text": false
-          },
-          "recommended": null,
-          "unit": "delegate.developer.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.developer.hard.fallback.harness",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": null,
-            "values": {
-              "": [
-                "claude",
-                "codex",
-                "opencode",
-                "agy"
-              ]
-            },
-            "fetch": null,
-            "free_text": false
-          },
-          "recommended": null,
-          "unit": "delegate.developer.hard.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.developer.hard.fallback.model",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": "delegate.developer.hard.fallback.harness",
-            "values": {},
-            "fetch": {
-              "command": "delegate models",
-              "arg": "harness"
-            },
-            "free_text": true
-          },
-          "recommended": null,
-          "unit": "delegate.developer.hard.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.developer.hard.fallback.reasoning",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": "delegate.developer.hard.fallback.harness",
-            "values": {
-              "codex": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ],
-              "claude": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ]
-            },
-            "fetch": {
-              "command": "delegate models",
-              "arg": "harness",
-              "variants_of": "delegate.developer.hard.fallback.model"
-            },
-            "free_text": false
-          },
-          "recommended": null,
-          "unit": "delegate.developer.hard.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.researcher.harness",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": null,
             "values": {
@@ -1114,22 +526,12 @@
           },
           "recommended": "claude",
           "unit": "delegate.researcher",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.researcher.model",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": "delegate.researcher.harness",
             "values": {},
@@ -1141,22 +543,12 @@
           },
           "recommended": "sonnet",
           "unit": "delegate.researcher",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.researcher.reasoning",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": "delegate.researcher.harness",
             "values": {
@@ -1184,123 +576,12 @@
           },
           "recommended": "medium",
           "unit": "delegate.researcher",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.researcher.fallback.harness",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": null,
-            "values": {
-              "": [
-                "claude",
-                "codex",
-                "opencode",
-                "agy"
-              ]
-            },
-            "fetch": null,
-            "free_text": false
-          },
-          "recommended": null,
-          "unit": "delegate.researcher.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.researcher.fallback.model",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": "delegate.researcher.fallback.harness",
-            "values": {},
-            "fetch": {
-              "command": "delegate models",
-              "arg": "harness"
-            },
-            "free_text": true
-          },
-          "recommended": null,
-          "unit": "delegate.researcher.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.researcher.fallback.reasoning",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": "delegate.researcher.fallback.harness",
-            "values": {
-              "codex": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ],
-              "claude": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ]
-            },
-            "fetch": {
-              "command": "delegate models",
-              "arg": "harness",
-              "variants_of": "delegate.researcher.fallback.model"
-            },
-            "free_text": false
-          },
-          "recommended": null,
-          "unit": "delegate.researcher.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.architect.harness",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": null,
             "values": {
@@ -1316,22 +597,12 @@
           },
           "recommended": "claude",
           "unit": "delegate.architect",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.architect.model",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": "delegate.architect.harness",
             "values": {},
@@ -1343,22 +614,12 @@
           },
           "recommended": "opus",
           "unit": "delegate.architect",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.architect.reasoning",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": "delegate.architect.harness",
             "values": {
@@ -1386,123 +647,12 @@
           },
           "recommended": "xhigh",
           "unit": "delegate.architect",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.architect.fallback.harness",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": null,
-            "values": {
-              "": [
-                "claude",
-                "codex",
-                "opencode",
-                "agy"
-              ]
-            },
-            "fetch": null,
-            "free_text": false
-          },
-          "recommended": null,
-          "unit": "delegate.architect.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.architect.fallback.model",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": "delegate.architect.fallback.harness",
-            "values": {},
-            "fetch": {
-              "command": "delegate models",
-              "arg": "harness"
-            },
-            "free_text": true
-          },
-          "recommended": null,
-          "unit": "delegate.architect.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.architect.fallback.reasoning",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": "delegate.architect.fallback.harness",
-            "values": {
-              "codex": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ],
-              "claude": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ]
-            },
-            "fetch": {
-              "command": "delegate models",
-              "arg": "harness",
-              "variants_of": "delegate.architect.fallback.model"
-            },
-            "free_text": false
-          },
-          "recommended": null,
-          "unit": "delegate.architect.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.code-reviewer.harness",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": null,
             "values": {
@@ -1518,22 +668,12 @@
           },
           "recommended": "claude",
           "unit": "delegate.code-reviewer",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.code-reviewer.model",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": "delegate.code-reviewer.harness",
             "values": {},
@@ -1545,22 +685,12 @@
           },
           "recommended": "opus",
           "unit": "delegate.code-reviewer",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.code-reviewer.reasoning",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": "delegate.code-reviewer.harness",
             "values": {
@@ -1588,123 +718,12 @@
           },
           "recommended": "xhigh",
           "unit": "delegate.code-reviewer",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.code-reviewer.fallback.harness",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": null,
-            "values": {
-              "": [
-                "claude",
-                "codex",
-                "opencode",
-                "agy"
-              ]
-            },
-            "fetch": null,
-            "free_text": false
-          },
-          "recommended": null,
-          "unit": "delegate.code-reviewer.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.code-reviewer.fallback.model",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": "delegate.code-reviewer.fallback.harness",
-            "values": {},
-            "fetch": {
-              "command": "delegate models",
-              "arg": "harness"
-            },
-            "free_text": true
-          },
-          "recommended": null,
-          "unit": "delegate.code-reviewer.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.code-reviewer.fallback.reasoning",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": "delegate.code-reviewer.fallback.harness",
-            "values": {
-              "codex": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ],
-              "claude": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ]
-            },
-            "fetch": {
-              "command": "delegate models",
-              "arg": "harness",
-              "variants_of": "delegate.code-reviewer.fallback.model"
-            },
-            "free_text": false
-          },
-          "recommended": null,
-          "unit": "delegate.code-reviewer.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.qa.harness",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": null,
             "values": {
@@ -1720,22 +739,12 @@
           },
           "recommended": null,
           "unit": "delegate.qa",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.qa.model",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": "delegate.qa.harness",
             "values": {},
@@ -1747,22 +756,12 @@
           },
           "recommended": null,
           "unit": "delegate.qa",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
           "key": "delegate.qa.reasoning",
           "default": null,
-          "unset": "이 역할로 위임하면 설정이 없다며 멈춥니다.",
+          "unset": "이 역할에 일을 맡기면 설정이 없다며 멈춥니다.",
           "choices": {
             "depends_on": "delegate.qa.harness",
             "values": {
@@ -1790,117 +789,6 @@
           },
           "recommended": null,
           "unit": "delegate.qa",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.qa.fallback.harness",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": null,
-            "values": {
-              "": [
-                "claude",
-                "codex",
-                "opencode",
-                "agy"
-              ]
-            },
-            "fetch": null,
-            "free_text": false
-          },
-          "recommended": null,
-          "unit": "delegate.qa.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.qa.fallback.model",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": "delegate.qa.fallback.harness",
-            "values": {},
-            "fetch": {
-              "command": "delegate models",
-              "arg": "harness"
-            },
-            "free_text": true
-          },
-          "recommended": null,
-          "unit": "delegate.qa.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
-          "inherits": null
-        },
-        {
-          "key": "delegate.qa.fallback.reasoning",
-          "default": null,
-          "unset": "실패하면 대신 쓰지 않고 실패로 끝납니다.",
-          "choices": {
-            "depends_on": "delegate.qa.fallback.harness",
-            "values": {
-              "codex": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ],
-              "claude": [
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max"
-              ]
-            },
-            "fetch": {
-              "command": "delegate models",
-              "arg": "harness",
-              "variants_of": "delegate.qa.fallback.model"
-            },
-            "free_text": false
-          },
-          "recommended": null,
-          "unit": "delegate.qa.fallback",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": null
         },
         {
@@ -1922,16 +810,6 @@
           },
           "recommended": null,
           "unit": "delegate.developer.coupon",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": "delegate.developer"
         },
         {
@@ -1949,16 +827,6 @@
           },
           "recommended": null,
           "unit": "delegate.developer.coupon",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": "delegate.developer"
         },
         {
@@ -1992,16 +860,6 @@
           },
           "recommended": null,
           "unit": "delegate.developer.coupon",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": "delegate.developer"
         },
         {
@@ -2023,16 +881,6 @@
           },
           "recommended": null,
           "unit": "delegate.developer.coupon.hard",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": "delegate.developer.hard"
         },
         {
@@ -2050,16 +898,6 @@
           },
           "recommended": null,
           "unit": "delegate.developer.coupon.hard",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": "delegate.developer.hard"
         },
         {
@@ -2093,16 +931,6 @@
           },
           "recommended": null,
           "unit": "delegate.developer.coupon.hard",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": "delegate.developer.hard"
         },
         {
@@ -2124,16 +952,6 @@
           },
           "recommended": null,
           "unit": "delegate.developer.order",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": "delegate.developer"
         },
         {
@@ -2151,16 +969,6 @@
           },
           "recommended": null,
           "unit": "delegate.developer.order",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": "delegate.developer"
         },
         {
@@ -2194,16 +1002,6 @@
           },
           "recommended": null,
           "unit": "delegate.developer.order",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": "delegate.developer"
         },
         {
@@ -2225,16 +1023,6 @@
           },
           "recommended": null,
           "unit": "delegate.developer.order.hard",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": "delegate.developer.hard"
         },
         {
@@ -2252,16 +1040,6 @@
           },
           "recommended": null,
           "unit": "delegate.developer.order.hard",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": "delegate.developer.hard"
         },
         {
@@ -2295,33 +1073,13 @@
           },
           "recommended": null,
           "unit": "delegate.developer.order.hard",
-          "governed_by": {
-            "key": "delegate.enabled",
-            "on": [
-              "true",
-              "1",
-              "yes",
-              "on"
-            ],
-            "reason": "위임 사용이 켜져 있어야 쓰입니다."
-          },
           "inherits": "delegate.developer.hard"
         }
       ],
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": {
-        "key": "delegate.enabled",
-        "on": [
-          "true",
-          "1",
-          "yes",
-          "on"
-        ],
-        "reason": "위임 사용이 켜져 있어야 쓰입니다."
-      }
+      "unit": null
     },
     {
       "key": "delegate.model_alias.<name>",
@@ -2336,8 +1094,7 @@
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": null
+      "unit": null
     },
     {
       "key": "test.<platform>.cmd",
@@ -2352,8 +1109,7 @@
       "unit_labels": {},
       "choices": null,
       "recommended": null,
-      "unit": null,
-      "governed_by": null
+      "unit": null
     }
   ]
 }

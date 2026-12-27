@@ -7,7 +7,7 @@ use crate::cli::{flag, value, PmCommand};
 use crate::assign_plan::{dead_hint, unsubmitted_commits};
 use crate::rename_cmd::{dry_run_flag, json_flag, session_rename, SessionRenameArgs};
 use crate::session_full_test::cmd_watch_tests;
-use crate::session_assign::{cmd_assign, post_known, AssignArgs};
+use crate::session_assign::{cmd_assign, passed_copies, post_known, renew_copies, AssignArgs};
 use crate::session_list::cmd_list;
 use crate::session_submit::{cmd_submit, SubmitArgs};
 use crate::review_overlap::overlap_lines;
@@ -24,7 +24,7 @@ use pm_core::worktree_records::{Lease, OpenedBy, SessionRow, Work};
 use pm_infra::clock::now_local;
 use pm_infra::cluster_store::{cluster_field, BRANCH_KEY};
 use pm_infra::ctx::Ctx;
-use pm_infra::harness::delegate_env::harness_profile;
+use pm_infra::harness::child_env::harness_profile;
 use pm_infra::doc_affected::{pages_for_work, work_touches};
 use pm_infra::doc_page_store::{load_pages, module_docs};
 use pm_infra::freshness_lint::DocCtx;
@@ -37,7 +37,7 @@ use pm_infra::paths::{display, domain_dir, resolve_lenient, slot_path, ticket_tm
 use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::process::InterruptGuard;
 use pm_infra::regression::{judged, shared_rows, subject, NoSubject};
-use pm_infra::session_board::{records_of, role_card, round_file, round_path, round_shown, shown, ticket_files, work_summary, TicketFacts};
+use pm_infra::session_board::{copy_users, records_of, role_card, round_file, round_path, round_shown, shown, ticket_files, work_summary, TicketFacts};
 use pm_infra::session_commit::remove_files;
 use pm_infra::session_harness::{harness_for, unreachable_problem, Delivery, SessionError, SessionState};
 use pm_infra::record_push::Recorded;
@@ -107,7 +107,8 @@ pub fn session_command() -> Command {
         .arg(value("model").long("model").value_name("모델").help("이번에 띄울 모델(--harness 와 함께)"))
         .arg(flag("new", "new").help("같은 이름의 새 대화로 바꾼다"))
         .arg(value("user_ack").long("user-ack").value_name("저장소").help("qa 의 실제 환경 시험을 사용자가 허락했다. 값은 시험할 저장소의 이름이다"))
-        .arg(flag("fork", "fork").help("쉬고 있는 developer 세션의 대화를 나눠 새 세션에 맡긴다"));
+        .arg(flag("fork", "fork").help("쉬고 있는 developer 세션의 대화를 나눠 새 세션에 맡긴다"))
+        .after_help("다른 하네스의 둘째 의견: `pm session assign code-reviewer#2 <묶음> '<글>' --harness <하네스> --model <모델>`");
     let send = Command::new("send")
         .about("다른 세션에 글을 보낸다. 글 자리의 `-` 는 표준 입력이다.")
         .arg(name().help("받는 세션. 예: pm, developer. 이 PM 홈의 다른 task 의 PM 이면 `pm@<task>` 이고, PM 과 code-reviewer 만 보낸다. code-reviewer 는 다른 세션에도 `developer@<task>` 처럼 보내고, task 를 적지 않으면 `--ticket` 의 리뷰나 지금 리뷰를 맡긴 task 다"))
@@ -384,6 +385,17 @@ pub(crate) fn interrupt_guard() -> Result<InterruptGuard, PmError> {
     Ok(InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?)
 }
 
+/// Ctrl+C 를 받으며 `body` 를 돌린다. 받았으면 어느 갈래로 끝나든(오류면 그 글을 쓰고) 130 이다.
+pub(crate) fn interruptible(ctx: &Ctx, body: impl FnOnce(&InterruptGuard) -> Result<Exit, PmError>) -> Result<Exit, PmError> {
+    let guard = interrupt_guard()?;
+    let result = body(&guard);
+    if !guard.interrupted() {
+        return result;
+    }
+    pm_infra::exit_report::report(ctx.out, &result);
+    Ok(Exit::Interrupted)
+}
+
 /// 세션을 여는 명령(모르면 None). 사용자가 띄운 세션은 닫혔을 때만 준다. 도는 것을 한 번 더 열면 대화의 복사본이 생긴다.
 pub(crate) fn open_command(ctx: &Ctx, row: &SessionRow, closed: bool) -> Option<String> {
     let harness = harness_for(ctx, &row.harness).ok().filter(|_| closed || row.opened_by == OpenedBy::Pm)?;
@@ -542,7 +554,9 @@ fn work_lines(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) ->
         let copy = copy_path(&ctx.home, slot);
         if is_dir(&copy).map_err(EngineError::from)? {
             let commit = git_text(ctx, &copy, &["rev-parse", "--short", "HEAD"])?;
-            lines.push(format!("  시험 사본: {} (커밋 {}). 결함을 넣어 볼 때는 슬롯이 아니라 여기에 넣는다", quoted(&copy), commit.trim()));
+            let user = copy_users(records).into_iter().find(|(used, _)| used == slot).filter(|(_, id)| *id != row.id).and_then(|(_, id)| records.by_id(id));
+            let how = user.map_or("결함을 넣어 볼 때는 슬롯이 아니라 여기에 넣는다".to_string(), |user| format!("먼저 맡은 {} 가 쓰는 중이라 그 리뷰가 끝날 때까지는 읽기만 한다", user.name));
+            lines.push(format!("  시험 사본: {} (커밋 {}). {how}", quoted(&copy), commit.trim()));
         }
         let changed = git_text(ctx, &tree, &["diff", "--name-only", "--no-renames", "-z", &range])?;
         let changed: Vec<String> = changed.split('\0').filter(|path| !path.is_empty()).map(str::to_string).collect();
@@ -1145,7 +1159,7 @@ fn withdrawn_text(clusters: &[String]) -> String {
 /// 이 이름의 세션에 맡기려고 전체 시험을 기다리던 리뷰를 거두고 그 묶음들을 돌려준다. `task` 가 None 이면 모든 task 의 것이다. `force` 가 아니면 거절이다.
 /// 이 명령을 부르지 않은 PM 에게는 편지로 알린다.
 fn withdraw_waiting(ctx: &Ctx, task: Option<&str>, name: &str, force: bool) -> Result<Vec<String>, PmError> {
-    let of = |lease: &Lease| lease.waiting.as_ref().filter(|waiting| task.is_none_or(|task| lease.session == task) && waiting.name == name).map(|waiting| waiting.cluster.clone());
+    let of = |lease: &Lease| lease.waiting.iter().find(|waiting| task.is_none_or(|task| lease.session == task) && waiting.name == name).map(|waiting| waiting.cluster.clone());
     let records = records_of(ctx)?;
     let clusters: Vec<String> = records.leases.iter().filter_map(of).collect();
     if clusters.is_empty() {
@@ -1164,7 +1178,7 @@ fn withdraw_waiting(ctx: &Ctx, task: Option<&str>, name: &str, force: bool) -> R
         let mut dropped = Vec::new();
         for at in 0..records.leases.len() {
             let Some(cluster) = of(&records.leases[at]) else { continue };
-            records.leases[at].waiting = None;
+            records.leases[at].waiting.retain(|waiting| waiting.name != name);
             let pm = records.named(&records.leases[at].session, PM_NAME).map(|pm| pm.id);
             if let Some(pm) = pm.filter(|pm| asked_by != Some(*pm)) {
                 let text = format!("{cluster} 의 리뷰를 거뒀다. 도는 전체 시험은 멈춘다");
@@ -1192,7 +1206,7 @@ fn reviews_by(records: &Records, row: &SessionRow, task: &str) -> Reviews {
         return found;
     }
     let open = row.work.iter().map(|work| (work.target(), records.work_task(row, work)));
-    let waiting = records.leases.iter().filter_map(|lease| Some((lease.waiting.as_ref().filter(|waiting| waiting.name == row.name)?.cluster.as_str(), Some(lease.session.as_str()))));
+    let waiting = records.leases.iter().flat_map(|lease| lease.waiting.iter().filter(|waiting| waiting.name == row.name).map(|waiting| (waiting.cluster.as_str(), Some(lease.session.as_str()))));
     for (target, by) in open.chain(waiting) {
         let (list, shown) = match by.filter(|by| *by != task) {
             Some(by) => (&mut found.others, format!("{target} ({by})")),
@@ -1224,6 +1238,7 @@ fn withdraw_own(ctx: &Ctx, row: &SessionRow, task: &str, force: bool, waited: &[
     // 실패한 대화를 깨우면 같은 실패가 되풀이된다. 남은 리뷰의 PM 은 그 실패를 이미 안다.
     let failed = matches!(harness_for(ctx, &row.harness).and_then(|harness| harness.state(row)), Ok(SessionState::Failed(_)));
     let asked_by = caller(&ctx.home, ctx.env)?.map_or(0, |row| row.id);
+    let mut passed = Vec::new();
     let (own, left, told) = edit_records(&ctx.home, |records| {
         // 앞에서 본 뒤에 리뷰를 냈거나 다른 PM 이 더 맡겼을 수 있다.
         let now = records.by_id(row.id).cloned().ok_or_else(|| stop(format!("그 사이에 {} 를 끝냈다", row.name)))?;
@@ -1234,8 +1249,10 @@ fn withdraw_own(ctx: &Ctx, row: &SessionRow, task: &str, force: bool, waited: &[
         let mut own: Vec<String> = dropped.iter().map(|work| work.target().to_string()).collect();
         own.dedup();
         let current = kept.first().is_some_and(|next| next.message != now.work[0].message);
+        let before = copy_users(records);
+        records.by_id_mut(row.id).expect("방금 찾은 행").work = kept;
+        passed = passed_copies(records, &before);
         let edited = records.by_id_mut(row.id).expect("방금 찾은 행");
-        edited.work = kept;
         if current && !failed {
             // 되묻기와 쉰다는 알림은 거둔 리뷰의 것이다. 다음 리뷰는 처음부터 본다.
             edited.work.iter_mut().filter(|work| work.notice.as_deref().is_some_and(notice_cleared_by_mail)).for_each(|work| work.notice = None);
@@ -1256,6 +1273,7 @@ fn withdraw_own(ctx: &Ctx, row: &SessionRow, task: &str, force: bool, waited: &[
         let now = records.by_id(row.id).cloned().expect("방금 고친 행");
         Ok((own, reviews_by(records, &now, task).others, !failed))
     })?;
+    renew_copies(ctx, &passed, &|| false);
     if !own.is_empty() {
         ctx.out.line(&format!("거둠: {} 의 리뷰. 라운드는 남아 있다", own.join(", ")));
     }
@@ -1298,6 +1316,7 @@ fn end_session(ctx: &Ctx, row: &SessionRow, task: Option<&str>, force: bool) -> 
         return Err(stop(format!("{name} 를 끄지 못해 등록을 지우지 않았다. {reason}. 등록만 지우려면 `pm session end {name} --force`")));
     }
     let asked_by = caller(&ctx.home, ctx.env)?.map_or(0, |row| row.id);
+    let mut passed = Vec::new();
     let dropped = edit_records(&ctx.home, |records| {
         let Some(now) = records.by_id(row.id).cloned() else { return Ok(String::new()) };
         let others = task.map(|task| reviews_by(records, &now, task).others).unwrap_or_default();
@@ -1307,8 +1326,9 @@ fn end_session(ctx: &Ctx, row: &SessionRow, task: Option<&str>, force: bool) -> 
         if !now.work.is_empty() && !force {
             return Err(refuse_open(&now));
         }
-        let told = records.by_pm(&now);
+        let (told, before) = (records.by_pm(&now), copy_users(records));
         drop_row(records, row.id);
+        passed = passed_copies(records, &before);
         for (pm, own) in told.into_iter().filter(|(_, own)| !own.work.is_empty()) {
             let text = format!("{name} 를 끝내며 맡은 일을 취소했다: {}. 라운드와 고치던 변경은 남아 있다", open(&own));
             let tickets = own.work.iter().filter_map(|work| work.ticket.clone()).collect();
@@ -1317,6 +1337,7 @@ fn end_session(ctx: &Ctx, row: &SessionRow, task: Option<&str>, force: bool) -> 
         Ok(open(&now))
     })?;
     remove_session_files(&ctx.home, row)?;
+    renew_copies(ctx, &passed, &|| false);
     Ok(Ended { dropped, left })
 }
 

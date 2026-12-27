@@ -66,7 +66,7 @@ impl Drop for Rig {
     }
 }
 
-fn isolated_env(dir: &Path, extra: &[(&str, &str)]) -> Env {
+fn isolated_env(dir: &Path) -> Env {
     let mut pairs: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {
             let upper = name.to_string_lossy().to_ascii_uppercase();
@@ -77,9 +77,6 @@ fn isolated_env(dir: &Path, extra: &[(&str, &str)]) -> Env {
     pairs.push(("HOME".into(), dir.join("git-home").into_os_string()));
     pairs.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
     pairs.push(("GIT_CEILING_DIRECTORIES".into(), dir.as_os_str().to_os_string()));
-    for (name, value) in extra {
-        pairs.push(((*name).into(), (*value).into()));
-    }
     Env::from_pairs(pairs)
 }
 
@@ -120,7 +117,7 @@ impl Rig {
         let root = PathBuf::from(root.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\"));
         std::fs::create_dir_all(root.join("git-home")).unwrap();
         std::fs::write(root.join("git-home").join(".gitconfig"), "[user]\n\tname = t\n\temail = t@example.invalid\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n").unwrap();
-        let env = isolated_env(&root, &[]);
+        let env = isolated_env(&root);
         let home = root.join("H");
         let rig = Rig { root, env, home, repo };
         rig.build();
@@ -216,7 +213,7 @@ impl Rig {
 
     /// 셸 명령 판정과 그동안의 git 호출들.
     pub(crate) fn command_with(&self, at: &Call, text: &str) -> (Result<Judgment, pm_core::exit::EngineError>, Vec<Vec<String>>) {
-        let env = isolated_env(&self.root, &at.env);
+        let env = isolated_env(&self.root);
         let git = Counting { inner: RealGit::new(&env).unwrap(), calls: RefCell::new(Vec::new()), missing: at.missing_git };
         let out = null_out();
         let ctx = Ctx { home: home_at(&self.home, None, None).unwrap(), cwd: &self.root, env: &env, git: &git, out: &out, clock: &SystemClock };
@@ -233,7 +230,7 @@ impl Rig {
     }
 
     pub(crate) fn tool_with(&self, at: &Call, name: &str, input: &str) -> Result<Judgment, pm_core::exit::EngineError> {
-        let env = isolated_env(&self.root, &at.env);
+        let env = isolated_env(&self.root);
         let git = Counting { inner: RealGit::new(&env).unwrap(), calls: RefCell::new(Vec::new()), missing: at.missing_git };
         let out = null_out();
         let ctx = Ctx { home: home_at(&self.home, None, None).unwrap(), cwd: &self.root, env: &env, git: &git, out: &out, clock: &SystemClock };
@@ -273,13 +270,12 @@ pub(crate) struct Call {
     main_thread: bool,
     shell: ShellName,
     os: Os,
-    env: Vec<(&'static str, &'static str)>,
     missing_git: bool,
 }
 
 impl Call {
     pub(crate) fn at(cwd: &'static str) -> Call {
-        Call { cwd, session: "S", main_thread: true, shell: ShellName::Bash, os: Os::CURRENT, env: Vec::new(), missing_git: false }
+        Call { cwd, session: "S", main_thread: true, shell: ShellName::Bash, os: Os::CURRENT, missing_git: false }
     }
     pub(crate) fn session(self, session: &'static str) -> Call {
         Call { session, ..self }
@@ -292,9 +288,6 @@ impl Call {
     }
     pub(crate) fn os(self, os: Os) -> Call {
         Call { os, ..self }
-    }
-    pub(crate) fn env(self, name: &'static str, value: &'static str) -> Call {
-        Call { env: vec![(name, value)], ..self }
     }
     pub(crate) fn missing_git(self) -> Call {
         Call { missing_git: true, ..self }
@@ -369,9 +362,6 @@ fn write_tools_follow_the_owner_task_and_todo_rule() {
     }
     assert_eq!(tool(Call::at("slot").session("S2"), "Write", r#"{"file_path": "rel.txt", "content": "x"}"#).verdict, Deny);
     assert_eq!(tool(Call::at("home").session("S2"), "Read", r#"{"file_path": "{SLOT}/a.txt"}"#).verdict, Pass);
-    // 위임 환경 변수 — 세션이 없으면 그 task 로, 세션이 다른 task 를 열었으면 환경을 보지 않는다.
-    assert_eq!(tool(Call::at("home").session("").env("PM_DELEGATE_TASK", "t1"), "Write", slot_write).verdict, Warn);
-    assert_eq!(tool(Call::at("home").session("S2").env("PM_DELEGATE_TASK", "t1"), "Write", slot_write).verdict, Deny);
     // 위임받은 에이전트의 슬롯 거부는 PM 에게 돌려주라는 안내다.
     let found = tool(Call::at("home").session("S2").delegated(), "Edit", r#"{"file_path": "{SLOT}/a.txt", "old_string": "a", "new_string": "b"}"#);
     assert!(found.reason.contains(GuardCase::DelegatedTask.action_line().unwrap()), "{}", found.reason);

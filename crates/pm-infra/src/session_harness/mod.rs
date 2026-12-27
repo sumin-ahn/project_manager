@@ -11,7 +11,7 @@ mod opencode;
 use crate::ctx::Ctx;
 use crate::env::Env;
 use crate::fs::{lock_is_held, read_text, write_atomic_shared, FsError};
-use crate::harness::delegate_env::child_env;
+use crate::harness::child_env::child_env;
 use crate::paths::{display, resolve_lenient, session_file};
 use crate::process::{child_path, resolve_executable, run_captured, run_until_exit, CaptureError, Captured, ChildEnv, ExecSearch, InterruptGuard, ProcessTree, SpawnSpec, SystemClock, KILL_GRACE};
 use crate::session_store::{SessionClaim, HARNESS_SESSION_ENV};

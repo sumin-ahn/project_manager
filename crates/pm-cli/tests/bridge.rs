@@ -31,7 +31,7 @@ const CLAUDE_LINE_OLD: &str = "python3 .project_manager/tools/board.py list --st
 const CLAUDE_LINE_NEW: &str = "pm board list --status open";
 const RERUN: &str = "  다시 돌리기: pm update";
 const PENDING: &str = "[중단] 다리가 끝나지 않았다. 인자 없이 pm update 로 먼저 마친다";
-const STUB_REMOVED: &str = "[맞춤] 다리가 비워 둔 진입 스크립트를 지웠다: pm-config.cmd, pm-update.cmd\n";
+pub(crate) const STUB_REMOVED: &str = "[맞춤] 다리가 비워 둔 진입 스크립트를 지웠다: pm-config.cmd, pm-update.cmd\n";
 
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("bridge_v111")
@@ -83,14 +83,18 @@ fn put_clone_local(tmp: &Tmp, home: &Path) {
     write(&rel_path(home, &format!("{CACHE_DIR}/x")), b"x\n");
 }
 
+/// v1.11.0 홈이 커밋하는 파일.
+pub(crate) fn put_v111_files(tmp: &Tmp, home: &Path) {
+    for (name, rel, executable) in fixture_rows().into_iter().filter(|(_, rel, _)| !is_clone_local(rel)) {
+        put_fixture(home, &tmp.0.join("upstream"), &name, &rel, executable);
+    }
+}
+
 /// v1.11.0 홈(커밋함, 시험 설치본 있음).
 pub(crate) fn v111_home(tag: &str) -> UpdateHome {
     let tmp = Tmp::new(tag);
     let home = tmp.0.join("home");
-    let upstream = tmp.0.join("upstream");
-    for (name, rel, executable) in fixture_rows().into_iter().filter(|(_, rel, _)| !is_clone_local(rel)) {
-        put_fixture(&home, &upstream, &name, &rel, executable);
-    }
+    put_v111_files(&tmp, &home);
     git(&tmp, &home, &["init", "-q"]);
     git(&tmp, &home, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     put_clone_local(&tmp, &home);
@@ -238,6 +242,17 @@ fn bridged_home(tag: &str) -> UpdateHome {
     home
 }
 
+/// 다른 PC 가 커밋한 채움 본문을 지우면 그 지움도 커밋한다.
+#[test]
+fn a_committed_entry_stub_leaves_git_too() {
+    let home = bridged_home("bridge-stub-commit");
+    put_stubs(&home);
+    home.commit();
+    let run = home.pm(&["board", "list"]);
+    assert_eq!((run.code, run.err.as_str()), (0, STUB_REMOVED), "{}", run.out);
+    assert_eq!(status(&home), "");
+}
+
 /// 채움 본문 `.cmd` 가 있으면 지우고 커밋한다.
 fn commit_without_stubs(home: &UpdateHome) {
     for name in ENTRY_STUB_SCRIPTS {
@@ -259,12 +274,13 @@ fn full_bridge_from_v111() {
     let identity = pm_cli::engine_identity();
     let lines: Vec<&str> = run.out.lines().collect();
     assert!(lines[0].starts_with("✓ 설치본: ") && lines[1].starts_with(&format!("다리: v1.11 홈을 {} 로 올린다: ", identity.short())), "{}", run.out);
-    for line in ["⚠️ 대응표로 옮기지 못한 줄 9개(손으로 고친다):", "    CLAUDE.md:135", "    AGENTS.md:74", "/hooks", "  [클론] 보호 훅 다시 씀: code", "  [클론] PM 홈 pre-push 훅 다시 씀"] {
+    for line in ["⚠️ 대응표로 옮기지 못한 줄 30개(손으로 고친다):", "    AGENTS.md:47 없어진 스킬 pm-handoff. 대신 `pm handoff`\n", "    CLAUDE.md:135", "    AGENTS.md:74", "/hooks", "  [클론] 보호 훅 다시 씀: code", "  [클론] PM 홈 pre-push 훅 다시 씀"] {
         assert!(run.out.contains(line), "{line}: {}", run.out);
     }
     assert!(run.out.contains(&format!("✓ 다리 끝: {}", identity.short())), "{}", run.out);
     assert!(!run.out.contains("사용자가 고친 엔진 소유 파일"), "v1.11.0 기준값이 없으면 N1 이다: {}", run.out);
     assert_bridged(&home, &run.out, &fixture_bytes(&home));
+    assert_eq!(status(&home), "", "옮긴 것은 모두 커밋돼 있다");
     assert_eq!(std::fs::read(isolated_install(&home.tmp.0)).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_pm")).unwrap());
     let bare = home.home.join(".repos").join("code.git");
     let wired = git(&home.tmp, &home.home, &["config", "--file", &bare.join("config").display().to_string(), "core.hooksPath"]);
@@ -533,7 +549,7 @@ fn edited_configs() {
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     let after = home.read(".claude/settings.json");
     assert!(after.contains("\"Bash(pm board *)\"") && !after.contains("tools/board.py"), "{after}");
-    for name in ["ctx", "git-check", "delegate-channel"] {
+    for name in ["ctx", "git-check"] {
         assert!(after.contains(&format!("--home \\\"${{CLAUDE_PROJECT_DIR}}\\\" hook claude {name}\"")), "{name}");
     }
     assert!(after.contains("\"pm hook claude statusline\""), "{after}");

@@ -3,7 +3,7 @@
 //! 흐름으로 만들 수 없어, 같은 판정 함수에 라운드 값을 직접 넣는다(바꿔 옮김).
 
 use pm_core::review::{INTERNAL_REVIEW_ROLE, PM_REVIEW_BLOCK, PM_REVIEW_DISPOSITION_BLOCK, PM_REVIEW_VERIFY_BLOCK};
-use pm_core::review_contract::{pm_review_refused_line, render_pm_review_disposition_template, review_collect_problem};
+use pm_core::review_contract::{render_pm_review_disposition_template, review_collect_problem};
 use pm_core::review_state::{next_review_finding_id, pm_review_verify_template};
 use pm_core::round_form::render_round_form;
 use pm_core::round_rules::Round;
@@ -69,16 +69,16 @@ fn gap(id: &str) -> String {
 /// `test_an_abandoned_seed_gives_its_finding_id_back_to_the_next_round`).
 #[test]
 fn an_abandoned_seed_gives_its_finding_id_back() {
-    let seed = render_round_form(INTERNAL_REVIEW_ROLE, "", "2026-12-15", None, &[], None).unwrap().text;
+    let seed = render_round_form(INTERNAL_REVIEW_ROLE, "", "2026-12-15", None, &[]).unwrap().text;
     assert!(seed.replace(' ', "").contains("\"id\":\"F-001\"") || seed.contains("F-NNN"), "{seed}");
-    let marked = format!("{}{}\n", seed.replace("F-NNN", "F-001"), pm_review_refused_line(INTERNAL_REVIEW_ROLE));
+    let marked = format!("{}{}\n", seed.replace("F-NNN", "F-001"), "<!-- pm-review-refused role=code-reviewer -->");
     let rounds = vec![round(1, INTERNAL_REVIEW_ROLE, &marked, false), round(2, INTERNAL_REVIEW_ROLE, &review(&[], &[]), false)];
     assert_eq!(next_review_finding_id("", INTERNAL_REVIEW_ROLE, &rounds).unwrap(), "F-001");
     assert_eq!(problem(&review(&["F-001"], &[]), &rounds), None);
     // 표시가 없으면 같은 글의 ID 가 선언으로 남는다(전제 확인).
     let unmarked = vec![round(1, INTERNAL_REVIEW_ROLE, &review(&["F-001"], &[]), false), rounds[1].clone()];
     assert_eq!(next_review_finding_id("", INTERNAL_REVIEW_ROLE, &unmarked).unwrap(), "F-002");
-    assert!(problem(&review(&["F-001"], &[]), &unmarked).unwrap().contains("finding ID 재선언: F-001"));
+    assert_eq!(problem(&review(&["F-001"], &[]), &unmarked).unwrap(), "F-001 는 다른 리뷰가 먼저 썼다. F-002 부터 다시 매기고 같은 라운드로 낸다");
 }
 
 /// 확인 라운드가 앞 ID 를 `findings` 에 다시 실으면(확인과 함께든 혼자든) 돌려받지 않고, 규약대로 쓴 확인 라운드(앞 ID 는 확인,
@@ -89,7 +89,7 @@ fn redeclared_ids_are_refused_and_clean_confirmations_pass() {
     let first = vec![round(1, INTERNAL_REVIEW_ROLE, &review(&["F-007"], &[]), false)];
     let both = problem(&review(&["F-007"], &["F-007"]), &first).unwrap();
     assert!(both.contains("F-007"), "{both}");
-    assert!(problem(&review(&["F-007"], &[]), &first).unwrap().contains("finding ID 재선언: F-007"));
+    assert_eq!(problem(&review(&["F-007", "F-009"], &[]), &first).unwrap(), "F-007 는 다른 리뷰가 먼저 썼다. F-010 부터 다시 매기고 같은 라운드로 낸다");
     assert_eq!(problem(&review(&["F-008"], &["F-007"]), &first), None);
     assert_eq!(problem(&review(&[], &["F-007"]), &first), None);
     assert_eq!(problem(&review(&[], &[]), &first), None);
@@ -111,7 +111,7 @@ fn first_review_round_cannot_confirm_anything() {
 fn review_seed_prefills_confirmations_from_the_previous_round() {
     let previous = review(&["F-042"], &[]);
     let rounds = vec![round(1, INTERNAL_REVIEW_ROLE, &previous, false)];
-    let seed = render_round_form(INTERNAL_REVIEW_ROLE, "", "2026-12-15", Some((1, previous.as_str())), &rounds, None).unwrap().text;
+    let seed = render_round_form(INTERNAL_REVIEW_ROLE, "", "2026-12-15", Some((1, previous.as_str())), &rounds).unwrap().text;
     let block = seed.split(&format!("```{PM_REVIEW_BLOCK}")).nth(1).unwrap().replace(' ', "");
     assert!(block.contains("{\"id\":\"F-042\",\"status\":\"<"), "{block}");
     assert!(!block.contains("\"confirmations\":[{\"id\":\"F-NNN\""), "{block}");
@@ -124,9 +124,9 @@ fn review_seed_prefills_confirmations_from_the_previous_round() {
 fn pending_guidance_names_the_unjudged_ordinal() {
     let rounds = vec![round(1, INTERNAL_REVIEW_ROLE, &review(&["F-001"], &[]), false), round(2, INTERNAL_REVIEW_ROLE, &review(&["F-002"], &[]), false)];
     let spec = format!("{DESIGN_DONE}{}", disposition(2, &[("F-002", "rejected")]));
-    let Err(error) = render_round_form("developer", &spec, "2026-12-15", None, &rounds, None) else { panic!("빈 양식을 냈다") };
+    let Err(error) = render_round_form("developer", &spec, "2026-12-15", None, &rounds) else { panic!("빈 양식을 냈다") };
     let message = format!("{error:?}");
-    assert!(message.contains("[pending]") && message.contains("--ordinal 1") && message.contains("--reviewer-role code-reviewer"), "{message}");
+    assert!(message.contains("[pending]") && message.contains("--ordinal 1"), "{message}");
     assert!(!message.contains("--ordinal 2"), "{message}");
     let latest = render_pm_review_disposition_template(&spec, &rounds, Some(2), Some(INTERNAL_REVIEW_ROLE)).unwrap_err().message().to_string();
     assert!(latest.contains("미판정 finding이 없습니다"), "{latest}");

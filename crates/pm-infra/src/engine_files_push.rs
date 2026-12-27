@@ -57,6 +57,8 @@ fn engine_paths(ctx: &Ctx, written: &[String]) -> Result<Vec<PathBuf>, PmError> 
     let at = |rel: &str| rel.split('/').fold(root.clone(), |path, part| path.join(part));
     let mut paths: BTreeSet<PathBuf> = written.iter().map(|rel| at(rel)).collect();
     paths.extend([INSTALL_RECEIPT_RELPATH, ENGINE_PIN_RELPATH, MANIFEST_SELF_REL].map(at));
+    // 1.x 이전이 올리지 못한 것(v2.1.0 에서 다리와 함께 지운다).
+    paths.extend(crate::bridge_home::unsent_move(ctx)?);
     let shipped = load_install_receipt(root, ctx.out).map_err(engine)?.map(|receipt| receipt.shipped).unwrap_or_default();
     for (rel, entry) in &shipped {
         let ours = match entry {

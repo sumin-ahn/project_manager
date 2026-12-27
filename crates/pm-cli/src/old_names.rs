@@ -128,7 +128,7 @@ fn reads(command: &PmCommand) -> bool {
     match command {
         PmCommand::Board(command) => READ_SUBCOMMANDS.contains(&command.name()),
         PmCommand::Session(SessionCommand::Next | SessionCommand::List { .. }) => true,
-        PmCommand::Log(LogCommand::Tail) => true,
+        PmCommand::Log(LogCommand::Tail | LogCommand::Material { .. }) => true,
         PmCommand::Domain(DomainCommand::List | DomainCommand::Affected(_) | DomainCommand::Lint) => true,
         PmCommand::Config(ConfigCommand::Status { .. } | ConfigCommand::Whoami | ConfigCommand::DelegateModels { .. }) => true,
         _ => false,

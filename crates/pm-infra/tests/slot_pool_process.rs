@@ -275,7 +275,7 @@ fn child_alloc_release() {
             std::fs::OpenOptions::new().write(true).create_new(true).open(&mark).expect("같은 슬롯을 두 명의가 쥐었다");
             std::thread::sleep(POLL);
             std::fs::remove_file(&mark).unwrap();
-            release(ctx, &lease.slot, Some(&helper.tag)).unwrap_or_else(|error| panic!("{error}"));
+            release(ctx, &lease.slot, Some(&helper.tag), None).unwrap_or_else(|error| panic!("{error}"));
         });
     }
 }

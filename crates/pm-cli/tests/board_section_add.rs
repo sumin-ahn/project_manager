@@ -8,7 +8,6 @@ use common::{map, s, Home, Run};
 use std::path::{Path, PathBuf};
 
 const BODY: &str = "\n# 성장 테스트\n\n## 목표\n위임 라운드 기록을 누적한다.\n\n## 인터페이스\nboard.py CLI 두 개를 쓴다.\n\n## 결정\n라운드 파일 하나로 왕복한다.\n\n## 설계\n- **경계 실측**: 성장 테스트 픽스처\n- **불변식**: 이 파일의 범위 밖\n- **표면 상한**: 픽스처 1건\n- **테스트 전략**: 정상·실패 경로\n\n## 완료 조건 (Definition of Done)\n- [ ] 실제 동작 검증\n\n## 참고\n- T-0675\n\n## 메모\n원본 메모.\n";
-const WARNING_MARK: &str = "산출 없는 developer 라운드 위에서 준비합니다";
 
 fn ok(run: &Run) {
     assert_eq!(run.code, 0, "{run:?}");
@@ -96,7 +95,7 @@ fn section_add_form_is_the_shared_render() {
     let run = home.pm(&["section-add", "T-1014", "--role", "developer"]);
     ok(&run);
     let spec = std::fs::read_to_string(&path).unwrap();
-    let expected = pm_core::round_form::render_round_form("developer", &spec, &today(), None, &[], None).unwrap().text;
+    let expected = pm_core::round_form::render_round_form("developer", &spec, &today(), None, &[]).unwrap().text;
     let written = std::fs::read_to_string(rounds_dir(&home, "T-1014").join("01-developer.md")).unwrap();
     assert_eq!(written, expected);
     let shown = Path::new(".project_manager").join("board").join("tickets").join("rounds").join("T-1014").join("01-developer.md");
@@ -184,8 +183,7 @@ fn assert_refuses_record_ticket(tag: &str, status: &str, role: &str, tid: &str) 
     assert!(round_names(&home, tid).is_empty());
     assert_eq!(std::fs::read(&path).unwrap(), before_spec);
     assert_eq!(head(&home), before);
-    assert!(run.err.starts_with(&format!("cannot section-add {tid}: 묶음 기록 C-{tid} 가 이 티켓의 라운드 수열을 소유한다")), "{run:?}");
-    assert!(run.err.contains(&format!("pm delegate ticket prepare --ticket {tid} --role {role} --cwd <작업공간 절대경로>")), "{run:?}");
+    assert!(run.err.starts_with(&format!("cannot section-add {tid}: 묶음 C-{tid} 의 티켓이라 라운드는 맡길 때 만든다. `pm session assign {role} {tid} '<글>'`\n")), "{run:?}");
 }
 
 #[test]
@@ -214,7 +212,7 @@ fn section_add_on_a_recorded_ticket_refuses_before_the_loud_spec_read() {
     let run = home.pm(&["section-add", tid, "--role", "developer"]);
     code(&run, 1);
     assert!(run.err.contains("티켓을 읽지 못해 건너뜁니다"), "{run:?}");
-    assert!(run.err.contains(&format!("묶음 기록 C-{tid}")) && run.err.contains("ticket prepare"), "{run:?}");
+    assert!(run.err.contains(&format!("묶음 C-{tid} 의 티켓")) && run.err.contains("pm session assign developer"), "{run:?}");
     assert!(round_names(&home, tid).is_empty());
     assert_eq!(head(&home), before);
 }
@@ -249,45 +247,4 @@ fn section_add_rejects_an_empty_label() {
         assert_eq!(run.err, "cannot section-add: --label 은 비어 있거나 개행을 포함할 수 없다\n");
     }
     assert!(round_names(&home, "T-1030").is_empty());
-}
-
-// ── 산출 없는 developer 라운드(Python `test_review_round_dev_evidence.py`) ─
-
-#[test]
-fn board_section_add_applies_the_same_rule() {
-    let home = board_env("sa-dev-evidence");
-    seed(&home, "T-7808", "open");
-    ok(&home.pm(&["section-add", "T-7808", "--role", "developer"]));
-    let run = home.pm(&["section-add", "T-7808", "--role", "code-reviewer"]);
-    ok(&run);
-    assert!(run.err.contains(WARNING_MARK) && run.err.contains("01-developer.md"), "{run:?}");
-}
-
-#[test]
-fn both_review_channels_get_the_same_rule() {
-    for (tid, role) in [("T-7814", "code-reviewer"), ("T-7815", "additional-reviewer")] {
-        let home = board_env(&format!("sa-channel-{role}"));
-        seed(&home, tid, "open");
-        ok(&home.pm(&["section-add", tid, "--role", "developer"]));
-        let run = home.pm(&["section-add", tid, "--role", role]);
-        ok(&run);
-        assert!(run.err.contains(WARNING_MARK) && run.err.contains("01-developer.md"), "{role}: {run:?}");
-    }
-}
-
-#[test]
-fn board_section_add_is_silent_on_the_normal_path() {
-    let home = board_env("sa-silent");
-    seed(&home, "T-7809", "open");
-    ok(&home.pm(&["section-add", "T-7809", "--role", "developer"]));
-    let landed = rounds_dir(&home, "T-7809").join("01-developer.md");
-    let text = std::fs::read_to_string(&landed).unwrap();
-    std::fs::write(&landed, format!("{text}\n## 실 산출\n- 값\n")).unwrap();
-    let run = home.pm(&["section-add", "T-7809", "--role", "code-reviewer"]);
-    ok(&run);
-    assert!(!run.err.contains(WARNING_MARK), "{run:?}");
-    seed(&home, "T-7810", "open");
-    let run = home.pm(&["section-add", "T-7810", "--role", "code-reviewer"]);
-    ok(&run);
-    assert!(!run.err.contains(WARNING_MARK), "{run:?}");
 }

@@ -6,7 +6,6 @@ use crate::import_support;
 
 use common::git;
 use import_support::*;
-use pm_core::install_rules::SESSION_REOPEN_NOTICE;
 use std::path::Path;
 
 const CLAUDE_TRUST: &str = "Claude Code permissions.allow 적용 조건 안내";
@@ -58,12 +57,12 @@ fn refused(lab: &Lab, args: &[&str], target: &Path, needle: &str) -> String {
 /// `--new` claude 한 번: 트리·`.git`·local.conf·카드·기록·안내, 치환, git 상태, 그 뒤 `pm update` 가 할 일 없음.
 /// Python `test_new_creates_tree_and_inits`, `test_new_substitutes_operational_placeholders`[claude], `test_new_project_name_applied`,
 /// `test_local_conf_operational_values_synced`, `test_claude_import_prints_permissions_allow_trust_guidance`,
-/// `test_non_codex_import_no_trust_guidance`, `test_install_says_to_reopen_sessions_once`(claude), `test_claude_import_satisfies_bootstrap_contract`,
+/// `test_non_codex_import_no_trust_guidance`, `test_claude_import_satisfies_bootstrap_contract`,
 /// `test_new_import_records_the_installed_harness`, `test_receipt_is_git_tracked_scope_not_per_clone`,
 /// `test_import_claude_does_not_record_opencode_model`, `test_fill_manual_is_default_and_marks_todo`, `test_weight_default_is_full_no_lite_variants`,
 /// `test_dry_run_claude_only_no_model_plan`(쓰기 쪽 같은 판정), `test_a_fresh_home_lists_no_work_folder`, `test_inline_default_unchanged`,
 /// `test_new_claude_home_hides_engine_files_without_root_ignore_rules`(엔진 파일 부분, PC 전용 설정 파일은 7단계),
-/// `test_fresh_clone_init_says_to_reopen_sessions_once`, R6-06 넘김 `test_fresh_clone_init_then_update_finishes`·
+/// R6-06 넘김 `test_fresh_clone_init_then_update_finishes`·
 /// `test_import_then_update_roundtrip_does_not_oscillate`.
 #[test]
 fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
@@ -72,7 +71,7 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     let run = lab.import(&["--new", &shown(&home), "--harness", "claude", "--name", "Banana Corp"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
     assert!(home.join(".git").exists());
-    for relpath in ["CLAUDE.md", ".claude/agents/developer.md", ".claude/agents/architect.md", CONF, ".project_manager/wiki/pm_role.md"] {
+    for relpath in ["CLAUDE.md", ".claude/settings.json", ".claude/skills/pm-qa/SKILL.md", CONF, ".project_manager/wiki/pm_role.md"] {
         assert!(rel(&home, relpath).is_file(), "{relpath}");
     }
     assert!(!rel(&home, ".project_manager/tools").exists(), "엔진 사본을 깔지 않는다(U1-A)");
@@ -81,10 +80,8 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     assert!(claude_md.contains("Banana Corp") && operational_tokens(&claude_md).is_empty(), "{claude_md}");
     assert!(claude_md.contains(FULL_MARKER));
     assert!(claude_md.contains("TODO"), "자유서술 자리는 TODO 표시");
-    assert!(!rel(&home, "CLAUDE.lite.md").exists());
-    for relpath in [".claude/agents/developer.md", ".claude/skills/pm-qa/SKILL.md"] {
-        assert!(operational_tokens(&read(&home, relpath)).is_empty(), "{relpath}");
-    }
+    assert!(!rel(&home, ".claude/agents").exists(), "역할 정의는 깔지 않는다");
+    assert!(operational_tokens(&read(&home, ".claude/skills/pm-qa/SKILL.md")).is_empty());
     assert_eq!(conf_value(&home, "project.name").as_deref(), Some("Banana Corp"));
     assert_eq!(conf_value(&home, "test.cmd"), None);
     assert_eq!(conf_value(&home, "harness.opencode.pro_model"), None);
@@ -95,7 +92,6 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     assert!(out.contains(CLAUDE_TRUST) && out.contains("Ignoring N permissions.allow entries") && out.contains("전역 설정에 의존"));
     assert!(out.contains("첫 대화형 `claude` 세션에서 trust 다이얼로그를 수락하면 적용"));
     assert!(!out.contains(CODEX_TRUST) && !out.contains("hook trust"));
-    assert_eq!(out.matches(SESSION_REOPEN_NOTICE).count(), 1, "{out}");
     assert!(!out.contains("opencode 모델") && !run.err.contains("(fail-soft)"));
     assert!(out.contains(&format!("✓ import 완료: {}", shown(&home))));
     assert!(!home.join(".gitmodules").exists() && !rel(&home, ".project_manager/board").exists());
@@ -132,13 +128,12 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
     assert_eq!(without_receipt(after_first.clone()), without_receipt(before), "설치 뒤 갱신이 파일을 바꿨다(왕복이 흔들린다)");
     assert_eq!(lab.pm(&home, &["update", "--finish"]).code, 0);
     assert_eq!(without_receipt(snapshot(&home)), without_receipt(after_first.clone()), "두 번째 갱신이 파일을 바꿨다");
-    // 같은 홈을 다른 폴더로 받아(clone) init 하면 카드를 그리고 다시 열기 알림은 한 번.
+    // 같은 홈을 다른 폴더로 받아(clone) init 하고 갱신해도 끝까지 간다.
     let clone = lab.at("clone");
     git(&lab.tmp, lab.root(), &["clone", "-q", &shown(&home), &shown(&clone)]);
     assert!(!rel(&clone, CONF).exists(), "local.conf 는 clone 마다 따로다");
     let init = lab.pm(&clone, &["config", "init"]);
     assert_eq!(init.code, 0, "{}\n{}", init.out, init.err);
-    assert_eq!(init.out.matches(SESSION_REOPEN_NOTICE).count(), 1, "{}", init.out);
     let updated = lab.pm(&clone, &["update", "--finish"]);
     assert_eq!(updated.code, 0, "{}\n{}", updated.out, updated.err);
 }
@@ -147,14 +142,14 @@ fn new_claude_home_is_complete_and_update_has_nothing_to_do() {
 /// Python `test_codex_new_creates_tree_and_inits`, `test_codex_import_prints_trust_guidance`,
 /// `test_non_claude_import_omits_permissions_allow_trust_guidance`(codex·opencode), `test_new_substitutes_operational_placeholders`[codex·opencode],
 /// `test_opencode_import_satisfies_bootstrap_contract`, `test_opencode_only_install_draws_no_claude_cards`,
-/// `test_import_todo_does_not_record_opencode_model`, `test_import_codex_declares_toml_render_entry`.
+/// `test_import_todo_does_not_record_opencode_model`.
 #[test]
 fn new_codex_and_opencode_homes() {
     let lab = Lab::new("imp-new-codex");
     let codex = lab.at("codex");
     let run = lab.import(&["--new", &shown(&codex), "--harness", "codex", "--name", "Codex Proj"]);
     assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-    for relpath in ["AGENTS.md", ".codex/agents/developer.toml", ".codex/agents/architect.toml", ".codex/rules/default.rules", ".agents/skills/pm-qa/SKILL.md", CONF] {
+    for relpath in ["AGENTS.md", ".codex/rules/default.rules", ".agents/skills/pm-qa/SKILL.md", CONF] {
         assert!(rel(&codex, relpath).is_file(), "{relpath}");
     }
     assert!(!codex.join("CLAUDE.md").exists());
@@ -162,8 +157,8 @@ fn new_codex_and_opencode_homes() {
     assert!(run.out.contains(CODEX_TRUST) && run.out.contains("hook trust") && !run.out.contains("trust_level") && !run.out.contains("안 먹는다"));
     assert!(run.out.to_lowercase().contains("codex") && !run.out.contains('①') && !run.out.contains('②'));
     assert!(!run.out.contains(CLAUDE_TRUST) && !run.out.contains("아직 untrusted"));
-    assert!(read(&codex, MANIFEST).lines().any(|line| line.starts_with(".codex/agents") && line.contains("@render")));
-    for relpath in ["AGENTS.md", ".codex/agents/developer.toml"] {
+    assert!(!rel(&codex, ".codex/agents").exists(), "역할 정의는 깔지 않는다");
+    for relpath in ["AGENTS.md", ".agents/skills/pm-qa/SKILL.md"] {
         assert!(operational_tokens(&read(&codex, relpath)).is_empty(), "{relpath}");
     }
     assert_eq!(receipt_harnesses(&codex), ["codex"]);
@@ -177,7 +172,7 @@ fn new_codex_and_opencode_homes() {
     assert_eq!(conf_value(&opencode, "harness.opencode.pro_model"), None);
     let mut cards: Vec<String> = std::fs::read_dir(rel(&opencode, ".opencode/agents")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|name| name.ends_with(".md")).collect();
     cards.sort();
-    assert_eq!(cards, ["architect.md", "code-reviewer.md", "developer-hard.md", "developer.md", "pm.md", "researcher.md"]);
+    assert_eq!(cards, ["pm.md"]);
     assert!(rel(&opencode, ".claude/skills").is_dir() && !rel(&opencode, ".claude/agents").exists());
     assert!(operational_tokens(&read(&opencode, "AGENTS.md")).is_empty());
     // 하네스 부름은 그 설치의 하네스 설정 반영 조회(codex 앱 서버, opencode 모델 목록)와 opencode 모델 해소의 목록뿐이다.
@@ -187,17 +182,11 @@ fn new_codex_and_opencode_homes() {
 }
 
 /// Python `test_fresh_adopter_runtime_smoke.py::test_fresh_codex_adopter_scaffold_lints_clean_and_bootstrap_card` — codex 로 설치한 새 홈은
-/// 위임 역할 TOML 넷에 자리 표시가 남지 않고 PM 카드(pm.toml)가 없으며(PM 은 메인 세션), 막는 lint 가 깨끗하다. 트리·신뢰 안내는
-/// `new_codex_and_opencode_homes`, 부트스트랩 카드의 codex 절은 `pm-core` `bootstrap_card` 시험이 본다.
+/// 막는 lint 가 깨끗하다. 트리·신뢰 안내는 `new_codex_and_opencode_homes` 가 본다.
 #[test]
 fn fresh_codex_home_lints_clean() {
     let lab = Lab::new("imp-codex-lint");
     let home = lab.installed("codex", "codex", &[]);
-    for name in ["architect", "code-reviewer", "developer", "researcher"] {
-        let text = read(&home, &format!(".codex/agents/{name}.toml"));
-        assert!(!text.contains("{{"), "{name}: {text}");
-    }
-    assert!(!rel(&home, ".codex/agents/pm.toml").exists());
     for relpath in [".codex/config.toml", ".codex/hooks.json"] {
         assert!(rel(&home, relpath).is_file(), "{relpath}");
     }
@@ -206,11 +195,11 @@ fn fresh_codex_home_lints_clean() {
     assert_eq!(lint.code, 0, "{}\n{}", lint.out, lint.err);
 }
 
-/// `all` 과 조합: 어댑터 셋, 공유 `AGENTS.md` 는 중립 원본과 두 표기, 공유 wiki 표기, 카드, 다시 열기 알림 한 번, manifest 는 고른 판의
+/// `all` 과 조합: 어댑터 셋, 공유 `AGENTS.md` 는 중립 원본과 두 표기, 공유 wiki 표기, manifest 는 고른 판의
 /// 합집합, 그 뒤 갱신은 조용함. Python `test_fresh_adopter_all_installs_every_registered_harness_adapter`,
 /// `test_fresh_adopter_all_folds_shared_agents_entry_to_neutral_source`, `test_harness_combination_is_order_independent_and_duplicate_safe`,
-/// `test_multi_harness_shared_wiki_lists_only_installed_native_entries`(3), `test_new_install_draws_the_cards_of_the_installed_harnesses`,
-/// `test_install_says_to_reopen_sessions_once`, `test_weight_full_excludes_lite_variants`, R6-06 넘김
+/// `test_multi_harness_shared_wiki_lists_only_installed_native_entries`(3),
+/// `test_weight_full_excludes_lite_variants`, R6-06 넘김
 /// `test_combination_install_manifest_is_selected_tree_union`·`test_arbitrary_selection_manifest_union_survives_pm_update`(2).
 #[test]
 fn all_and_combinations() {
@@ -226,10 +215,9 @@ fn all_and_combinations() {
     assert!(read(&all, RECEIPT).contains("\"template\": \"templates/codex/AGENTS.md\""), "공유 AGENTS.md 는 중립 하네스 원본");
     // 공유 문서는 함께 깐 하네스에 따라 달라지지 않는다.
     assert_eq!(read(&all, ROLE), shipped_text(ROLE));
-    assert!(rel(&all, ".claude/agents/architect.md").is_file() && rel(&all, ".codex/agents/architect.toml").is_file());
-    assert_eq!(run.out.matches(SESSION_REOPEN_NOTICE).count(), 1);
+    assert!(rel(&all, ".opencode/agents/pm.md").is_file());
     let manifest = read(&all, MANIFEST);
-    for path in [".claude/agents", ".codex/agents", ".opencode/agents"] {
+    for path in [".claude/skills", ".codex/rules/default.rules", ".opencode/agents"] {
         assert!(manifest.lines().any(|line| line.starts_with(path)), "합집합에 {path} 가 없다");
     }
     assert!(run.out.contains("  engine.manifest: 선택된 4개 트리 선언의 합집합"));
@@ -242,11 +230,11 @@ fn all_and_combinations() {
     assert!(added_block_paths(&all).is_empty(), "추가 하네스 구획이 생겼다");
     assert_manifest_is_selected_union(&all, &["claude_code", "opencode", "codex", "agy"]);
     // 엔진 소유 파일을 내용만 망가뜨리면(줄 끝 표기는 그대로) 갱신 한 번이 설치 직후 바이트로 되돌린다.
-    restores_after_one_update(&lab, &all, &[".claude/.gitignore", ".opencode/plugins/pm.js", ".codex/agents/developer.toml"]);
+    restores_after_one_update(&lab, &all, &[".claude/.gitignore", ".opencode/plugins/pm.js", ".codex/rules/default.rules"]);
     let claude_codex = lab.at("claude-codex");
     assert_eq!(lab.import(&["--new", &shown(&claude_codex), "--harness", "claude,codex", "--name", "Set Selection"]).code, 0);
     assert_manifest_is_selected_union(&claude_codex, &["claude_code", "codex"]);
-    restores_after_one_update(&lab, &claude_codex, &[".claude/.gitignore", ".codex/agents/developer.toml"]);
+    restores_after_one_update(&lab, &claude_codex, &[".claude/.gitignore", ".codex/rules/default.rules"]);
     let codex_opencode = lab.at("codex-opencode");
     assert_eq!(lab.import(&["--new", &shown(&codex_opencode), "--harness", "codex,opencode", "--name", "Shared Entry"]).code, 0);
     for home in [&claude_codex, &codex_opencode] {
@@ -257,12 +245,11 @@ fn all_and_combinations() {
     let pair = lab.at("pair");
     let run = lab.import(&["--new", &shown(&pair), "--harness", "opencode,claude,opencode"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(run.out.starts_with(&format!("[pm import] --new {}  harness=claude,opencode  weight=full\n", shown(&pair))), "{}", run.out);
+    assert!(run.out.starts_with(&format!("[pm import] --new {}  harness=claude,opencode\n", shown(&pair))), "{}", run.out);
     assert!(pair.join(".claude").is_dir() && pair.join("CLAUDE.md").is_file() && pair.join(".opencode").is_dir() && pair.join("AGENTS.md").is_file());
     assert!(read(&pair, "CLAUDE.md").contains(FULL_MARKER) && read(&pair, "AGENTS.md").contains(FULL_MARKER));
-    assert!(!pair.join("AGENTS.lite.md").exists() && !pair.join("CLAUDE.lite.md").exists());
     assert_manifest_is_selected_union(&pair, &["claude_code", "opencode"]);
-    for relpath in [".opencode/agents/developer.md", ".opencode/lib/pm-hook.cjs", ".opencode/plugins/pm.js"] {
+    for relpath in [".opencode/agents/pm.md", ".opencode/lib/pm-hook.cjs", ".opencode/plugins/pm.js"] {
         assert!(rel(&pair, relpath).is_file(), "{relpath}");
     }
 }
@@ -345,28 +332,6 @@ fn fresh_homes_have_two_skills() {
     }
 }
 
-/// `--weight lite`: 진입 문서가 lite 변종(이름은 바뀌어 놓인다), 치환, 계획 줄, 설치 기록의 실제 원본.
-/// Python `test_weight_lite_claude_places_lite_entry`, `test_weight_lite_opencode_places_lite_entry`,
-/// `test_weight_lite_combination_places_both_lite_entries`, `test_weight_lite_substitutes_operational_placeholders`,
-/// `test_weight_lite_dry_run_shows_rename`, `test_lite_import_receipt_records_actual_renamed_entry_source`.
-#[test]
-fn lite_weight_places_lite_entries() {
-    let lab = Lab::new("imp-lite");
-    let home = lab.at("lite");
-    let dry = lab.import(&["--new", &shown(&home), "--harness", "claude", "--weight", "lite", "--dry-run"]);
-    assert_eq!(dry.code, 0);
-    assert!(dry.out.contains("CLAUDE.lite.md") && dry.out.contains("CLAUDE.md") && !home.exists(), "{}", dry.out);
-    let run = lab.import(&["--new", &shown(&home), "--harness", "claude,opencode", "--weight", "lite", "--name", "Lite Sub"]);
-    assert_eq!(run.code, 0, "{}", run.err);
-    for doc in ["CLAUDE.md", "AGENTS.md"] {
-        let text = read(&home, doc);
-        assert!(text.contains("## 일하는 법\n") && !text.contains(FULL_MARKER), "{doc}");
-        assert!(operational_tokens(&text).is_empty() && (doc != "CLAUDE.md" || text.contains("Lite Sub")), "{doc}");
-    }
-    assert!(!home.join("CLAUDE.lite.md").exists() && !home.join("AGENTS.lite.md").exists());
-    assert!(!run.err.contains("CLAUDE.md") && !run.err.contains("AGENTS.md"), "진입 문서 충돌 경고: {}", run.err);
-    assert!(read(&home, RECEIPT).contains("\"template\": \"templates/claude_code/CLAUDE.lite.md\""), "{}", read(&home, RECEIPT));
-}
 
 /// `--harness` 생략은 PATH 에 있는 하네스, 없으면 쓰기 전 거절, 고른 하네스가 PATH 에 없으면 거절(R7-05 가 남긴 설치 앞 PATH 검사 포함).
 /// Python `test_t1082_default_installs_only_harnesses_on_path`, `test_t1082_default_with_every_harness_on_path_is_all`,
@@ -400,7 +365,7 @@ fn harness_default_follows_path() {
     }
     // 기록에 셋이 있는 홈을 PATH 에 claude 만 두고 `--into`: claude 만 다시 깔고 다른 하네스 파일은 그대로, 기록은 셋 그대로.
     lab.commit(&every);
-    let kept: Vec<(&str, Vec<u8>)> = [".codex/agents/developer.toml", ".codex/config.toml", ".opencode/opencode.jsonc"].into_iter().map(|path| (path, std::fs::read(rel(&every, path)).unwrap())).collect();
+    let kept: Vec<(&str, Vec<u8>)> = [".codex/rules/default.rules", ".codex/config.toml", ".opencode/opencode.jsonc"].into_iter().map(|path| (path, std::fs::read(rel(&every, path)).unwrap())).collect();
     let run = lab.pm_with(lab.root(), lab.root(), &["import", "--into", &shown(&every)], &lab.path_with(&["claude"]), &[]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert_eq!(run.out.lines().next().unwrap(), "[pm import] 하네스(--harness 생략): PATH 에 있는 claude 를 설치합니다. PATH 에 없어 뺀 하네스: opencode, codex, agy.");
@@ -545,7 +510,6 @@ fn argument_errors_exit_two() {
         vec!["--new", &t, "--from", "x"],
         vec!["--new", &t, "--into", &t],
         vec!["--new", &t, "--fill-harness", "bogus"],
-        vec!["--new", &t, "--weight", "heavy"],
         vec!["--harness", "claude"],
     ] {
         let run = lab.import(&args);
@@ -764,9 +728,9 @@ fn broken_existing_records_are_refused_before_writing() {
 }
 
 /// `--into`: 빈 저장소·파일 있는 저장소에 설치, 기존 파일 중앙 백업, 프로젝트의 `.gitignore`·진입 문서는 그대로(그대로 두는 파일 안내), 다시 설치는 board 를 건드리지
-/// 않고 사용자 local.conf 키·추가 리뷰어 값을 지킨다, 기록은 기존 ∪ 고른 것, 진입 문서 백업 줄은 실제로 쓴 자리.
+/// 않고 사용자 local.conf 키·역할 값을 지킨다, 기록은 기존 ∪ 고른 것, 진입 문서 백업 줄은 실제로 쓴 자리.
 /// Python `test_into_existing_dir_still_works`(빈 git 저장소), `test_into_backs_up_existing_files`, `test_idempotent_rerun_into`,
-/// `test_into_local_conf_init_keys_take_precedence`, `test_into_reimport_round_trips_additional_reviewer_profile`(2),
+/// `test_into_local_conf_init_keys_take_precedence`, 다시 설치해도 역할의 하네스와 모델이 남는 시험,
 /// `test_into_records_the_union_of_existing_and_selected`,
 /// `test_claude_import_into_prints_conditional_trust_guidance`, `test_into_install_keeps_the_projects_gitignore_out_of_the_kept_notice`,
 /// `test_into_install_keeps_the_projects_gitignore_and_hides_pc_settings`(PC 전용 설정 부분은 7단계),
@@ -807,16 +771,16 @@ fn into_installs_backs_up_and_keeps_user_values() {
     lab.commit(&project);
     assert_eq!(lab.status(&project), "");
 
-    // 설치된 홈 다시: board 그대로, 사용자 키·추가 리뷰어 값 유지, 기록은 기존 ∪ 고른 것.
+    // 설치된 홈 다시: board 그대로, 사용자 키·역할 값 유지, 기록은 기존 ∪ 고른 것.
     let home = lab.installed("home", "codex", &["--name", "Re"]);
     let conf = read(&home, CONF);
-    write(&home, CONF, &format!("{conf}session=mine\nadditional_reviewer.harness=codex\nadditional_reviewer.model=gpt-5.2\nadditional_reviewer.reasoning=high\n"));
+    write(&home, CONF, &format!("{conf}session=mine\ndelegate.architect.harness=codex\ndelegate.architect.model=gpt-5.2\ndelegate.architect.reasoning=high\n"));
     lab.commit(&home);
     let board_before = snapshot(&rel(&home, ".project_manager/wiki/tickets"));
     let run = lab.import(&["--into", &shown(&home), "--harness", "claude", "--name", "Re"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert_eq!(snapshot(&rel(&home, ".project_manager/wiki/tickets")), board_before);
-    for (key, value) in [("session", "mine"), ("additional_reviewer.harness", "codex"), ("additional_reviewer.model", "gpt-5.2"), ("additional_reviewer.reasoning", "high")] {
+    for (key, value) in [("session", "mine"), ("delegate.architect.harness", "codex"), ("delegate.architect.model", "gpt-5.2"), ("delegate.architect.reasoning", "high")] {
         assert_eq!(conf_value(&home, key).as_deref(), Some(value), "{key}");
     }
     assert_eq!(conf_value(&home, "reviewer_cmd"), None);
@@ -854,8 +818,6 @@ fn into_keeps_readers_and_home_values() {
     assert_eq!(receipt_harnesses(&adopter), ["claude"], "PM 이 깔지 않은 하네스 폴더는 기록하지 않는다");
 
     let all = lab.installed("all", "all", &["--name", "Keep Values", "--opencode-model", MODEL]);
-    let conf = read(&all, CONF);
-    write(&all, CONF, &format!("{conf}delegate.architect.harness=claude\ndelegate.architect.model=opus\n"));
     let manifest = read(&all, MANIFEST);
     for (case, harness_args) in [("생략", vec![]), ("claude", vec!["--harness", "claude"])] {
         let mut argv = vec!["--into", ""];
@@ -879,10 +841,8 @@ fn into_keeps_readers_and_home_values() {
     let first = without_backups(snapshot(&all));
     assert_eq!(lab.import(&["--into", &shown(&all), "--harness", "all"]).code, 0);
     assert_eq!(without_backups(snapshot(&all)), first, "같은 판 다시 설치가 파일을 바꿨다");
-    assert!(read(&all, ".opencode/agents/architect.md").contains("conf 의 이 역할 하네스는 claude 라 미사용 프로필이다"));
     assert_eq!(conf_value(&all, "project.name").as_deref(), Some("Keep Values"));
     assert!(read(&all, ".opencode/agents/pm.md").contains(&format!("model: \"{MODEL}\"")));
-    assert!(read(&all, ".claude/agents/architect.md").lines().any(|line| line == "model: \"opus\""));
     lab.commit(&all);
     let update = lab.pm(&all, &["update", "--finish", "--dry-run"]);
     assert_eq!((update.code, update.out.as_str()), (0, format!("{}최신 — 변경 없음.\n", common::dry_kept_install_line(lab.root())).as_str()), "{}", update.err);
@@ -912,27 +872,25 @@ fn opencode_model_flag_is_drawn_and_recorded() {
     assert!(conf_value(&home, "ctx.checkpoint_at_pct").is_some());
 }
 
-/// 그리기 누출은 `[중단]` 한 줄과 1, 값을 고친 뒤 같은 `--into` 가 맞춘다. 빈 위임 모델도 같은 꼴.
+/// 그리기 누출은 `[중단]` 한 줄과 1, 값을 고친 뒤 같은 `--into` 가 맞춘다.
 /// Python `test_into_render_failure_stops_with_one_line_and_rerun_converges`, `test_into_with_empty_delegate_model_stops_like_update`.
 #[test]
 fn render_failure_stops_with_one_line_and_rerun_converges() {
     let lab = Lab::new("imp-render");
-    let home = lab.installed("home", "claude", &["--name", "R"]);
+    let home = lab.installed("home", "opencode", &["--name", "R"]);
     let conf = read(&home, CONF);
     let h = shown(&home);
-    for (line, needle) in [("delegate.architect.reasoning=bogus", "`delegate.architect.reasoning=bogus`"), ("delegate.architect.model=", "`delegate.architect.model=` 가 빈값")] {
-        write(&home, CONF, &format!("{conf}{line}\n"));
-        let run = lab.import(&["--into", &h, "--harness", "claude", "--name", "R"]);
-        assert_eq!(run.code, 1, "{line}: {}", run.out);
-        let stops: Vec<&str> = run.err.lines().filter(|text| text.starts_with("[중단]")).collect();
-        assert_eq!(stops.len(), 1, "{}", run.err);
-        assert!(stops[0].contains(needle) && stops[0].ends_with("고친 뒤 같은 명령을 다시 실행하십시오."), "{}", stops[0]);
-        assert!(!run.err.contains("import 미완") && !run.err.contains("Traceback"));
-    }
+    write(&home, CONF, &format!("{conf}harness.opencode.pro_model=\n"));
+    let run = lab.import(&["--into", &h, "--harness", "opencode", "--name", "R"]);
+    assert_eq!(run.code, 1, "{}", run.out);
+    let stops: Vec<&str> = run.err.lines().filter(|text| text.starts_with("[중단]")).collect();
+    assert_eq!(stops.len(), 1, "{}", run.err);
+    assert!(stops[0].contains("`harness.opencode.pro_model=` 가 빈값") && stops[0].ends_with("고친 뒤 같은 명령을 다시 실행하십시오."), "{}", stops[0]);
+    assert!(!run.err.contains("import 미완") && !run.err.contains("Traceback"));
     write(&home, CONF, &conf);
-    let run = lab.import(&["--into", &h, "--harness", "claude", "--name", "R"]);
+    let run = lab.import(&["--into", &h, "--harness", "opencode", "--name", "R"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    for entry in std::fs::read_dir(rel(&home, ".claude/agents")).unwrap().flatten() {
+    for entry in std::fs::read_dir(rel(&home, ".opencode/agents")).unwrap().flatten() {
         let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
         assert!(operational_tokens(&text).is_empty(), "{}", entry.path().display());
     }
@@ -969,10 +927,10 @@ fn mid_run_failures_stop_before_the_records() {
     assert!(!rel(&home, RECEIPT).exists());
 
     let copy = lab.repo("copyfail");
-    std::fs::create_dir_all(rel(&copy, ".claude/agents")).unwrap();
-    std::fs::set_permissions(rel(&copy, ".claude/agents"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::create_dir_all(rel(&copy, ".claude/skills")).unwrap();
+    std::fs::set_permissions(rel(&copy, ".claude/skills"), std::fs::Permissions::from_mode(0o555)).unwrap();
     let run = lab.import(&["--into", &shown(&copy), "--harness", "claude"]);
-    std::fs::set_permissions(rel(&copy, ".claude/agents"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(rel(&copy, ".claude/skills"), std::fs::Permissions::from_mode(0o755)).unwrap();
     if run.code == 0 {
         return; // root 로 돌면 권한이 막지 않는다.
     }

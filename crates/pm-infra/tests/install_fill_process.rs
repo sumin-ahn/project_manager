@@ -152,7 +152,7 @@ fn env_with(scratch: &Scratch, extra: &[(&str, &str)], system_folders: bool) -> 
         ("USERPROFILE".into(), home.into_os_string()),
     ];
     if cfg!(windows) {
-        let wanted: Vec<&str> = pm_core::delegate_run_rules::REQUIRED_CHILD_ENV_KEYS_WINDOWS.iter().copied().filter(|key| *key != "PATH").chain(["PATHEXT"]).collect();
+        let wanted: Vec<&str> = pm_core::child_env_rules::REQUIRED_CHILD_ENV_KEYS_WINDOWS.iter().copied().filter(|key| *key != "PATH").chain(["PATHEXT"]).collect();
         for (name, value) in Env::capture().iter() {
             if wanted.iter().any(|key| name.eq_ignore_ascii_case(key)) {
                 pairs.push((name.to_os_string(), value.to_os_string()));

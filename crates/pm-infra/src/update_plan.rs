@@ -6,30 +6,24 @@
 //! 기록에만 있는 경로는 표 9-2 로 판정하되, 홈 manifest 나 계획 manifest 가 소유하지 않는 경로(엔진 사본 자리 포함)와 계획 경로와 대소문자만
 //! 다른 경로는 지우지 않는다(기록만 지운다). "같음" 은 내용 해시(`content_sha256`)가 같음이다(K5).
 
-use crate::ctx::Ctx;
-use crate::harness::contract::{ListingCtx, ModelListings};
 use crate::fs::FsError;
 use crate::install_files::{preflight_render_outputs, read_dest_bytes, DestError, DestRoot};
 use crate::install_receipt::InstallReceipt;
 use crate::manifest_store::is_board_separated;
-use crate::process::{ChildEnv, SystemClock};
-use crate::render::RenderCtx;
 use crate::shipped::{entry_shipping, render_shipped, EntryShipping, ShippedError, ShippedFile};
 use crate::ticket_store::dominant_newline;
 use crate::update_manifest::{load_plan_manifest, PlanManifestError};
 use pm_core::adapter_judgment::content_sha256;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::manifest_rules::{manifest_owner_index, source_root_rel, ManifestEntry, MergedManifest, MANIFEST_SELF_REL};
-use pm_core::render_rules::{draw_for, Draw, DrawKind, RenderError};
+use pm_core::render_rules::{draw_for, Draw, DrawKind};
 use pm_core::shipped_record::{entry_kind, EntryKind, ShippedEntry};
 use pm_core::shipped_rules::is_engine_copy;
 use pm_core::update_rules::{
     is_agent_card, judge_dropped, judge_shipped, plan_line, BackupReason, FileAction, KIND_DELETE, KIND_NEW, KIND_RENDER, KIND_UPDATE,
 };
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 const LF: &str = "\n";
 /// 쓸 내용 — 그린 LF 글(새 파일이면 원본 글의 지배 줄 끝, 있던 파일이면 그 파일의 줄 끝으로 쓴다), 또는 출하 바이트 그대로.
@@ -160,22 +154,6 @@ fn dest_hash(root: &DestRoot, rel: &str) -> Result<Option<String>, PmError> {
     }
 }
 
-/// 그리기 결과 — 누출(막는 조건)은 글로, 그 밖은 엔진 오류로.
-enum Drawn {
-    Text(String),
-    Leak(String),
-}
-
-fn drawn(result: Result<String, ShippedError>) -> Result<Drawn, PmError> {
-    match result {
-        Ok(text) => Ok(Drawn::Text(text)),
-        Err(ShippedError::Render(RenderError::Leak(error))) => Ok(Drawn::Leak(error.to_string())),
-        Err(ShippedError::Render(RenderError::Engine(error))) => Err(PmError::Engine(error)),
-        Err(ShippedError::Render(other)) => Err(engine(EngineError::new(other.type_name().to_string(), other.to_string()))),
-        Err(other) => Err(engine(EngineError::new("실행 오류", other.to_string()))),
-    }
-}
-
 /// 계획 줄 종류 — 그린 파일은 render, 복사는 있음·없음에 따라 update·new.
 fn draw_kind(draw: &Draw, exists: bool) -> &'static str {
     match draw.kind {
@@ -186,7 +164,7 @@ fn draw_kind(draw: &Draw, exists: bool) -> &'static str {
 }
 
 /// 출하 파일 하나의 new — 자기 행 manifest 는 계획 manifest 글, 그리지 않는 파일은 출하 바이트.
-fn new_content(manifest: &MergedManifest, entry: &ManifestEntry, dest: &str, file: &ShippedFile, inputs: &PlanInputs, render: &RenderCtx)
+fn new_content(manifest: &MergedManifest, entry: &ManifestEntry, dest: &str, file: &ShippedFile, inputs: &PlanInputs)
     -> Result<Result<(NewContent, Draw), String>, PmError> {
     if dest == MANIFEST_SELF_REL {
         let draw = Draw { kind: DrawKind::Copy, flat_command: false };
@@ -196,13 +174,14 @@ fn new_content(manifest: &MergedManifest, entry: &ManifestEntry, dest: &str, fil
     if draw.kind == DrawKind::Copy {
         return Ok(Ok((NewContent::Bytes(*file), draw)));
     }
-    Ok(match drawn(render_shipped(render, file, inputs.conf, &draw, Some(dest), true))? {
-        Drawn::Text(text) => {
+    match render_shipped(file, inputs.conf, &draw) {
+        Ok(text) => {
             let new_file_newline = std::str::from_utf8(file.bytes).map_or(LF, |source| dominant_newline(source, LF));
-            Ok((NewContent::Text { text, new_file_newline }, draw))
+            Ok(Ok((NewContent::Text { text, new_file_newline }, draw)))
         }
-        Drawn::Leak(message) => Err(message),
-    })
+        Err(ShippedError::Render(error)) => Ok(Err(error.to_string())),
+        Err(other) => Err(engine(EngineError::new("실행 오류", other.to_string()))),
+    }
 }
 
 /// 지울 수 있는 자리인가 — 홈 manifest 나 계획 manifest 가 소유하고 그 항목이 엔진 사본 행이 아니다.
@@ -281,7 +260,7 @@ fn same_file(left: &Path, right: &Path) -> Result<bool, PmError> {
 
 /// 계획 — 출하 파일마다 자리 확인·new·판정, 그 뒤 출하에서 빠진 경로. 자리 거절과 그리기 실패는 모아 돌려주고(쓰기 전 막는 조건), 원본
 /// 없음(`Missing` 이고 `@target-owned` 아님, 빌드가 막는 자리)·읽기 실패는 엔진 오류다.
-pub fn plan_files(root: &DestRoot, render: &RenderCtx, inputs: PlanInputs) -> Result<UpdatePlan, PmError> {
+pub fn plan_files(root: &DestRoot, inputs: PlanInputs) -> Result<UpdatePlan, PmError> {
     let mut files = Vec::new();
     let mut refusals = Vec::new();
     let mut render_error = None;
@@ -301,7 +280,7 @@ pub fn plan_files(root: &DestRoot, render: &RenderCtx, inputs: PlanInputs) -> Re
             if preflight(root, dest, &mut refusals)? {
                 continue;
             }
-            let (new, draw) = match new_content(&inputs.manifest, entry, dest, file, &inputs, render)? {
+            let (new, draw) = match new_content(&inputs.manifest, entry, dest, file, &inputs)? {
                 Ok(made) => made,
                 Err(message) => {
                     render_error.get_or_insert(message);
@@ -366,13 +345,10 @@ impl From<PmError> for PlanStop {
     }
 }
 
-/// `_resolve_engine_sync_plan` — 홈 manifest 로 계획 manifest 를 고르고(N5·N7 거절), 출하 목록과 그리는 맥락을 만들어 `plan_files` 를 부른다. 쓰기가 없다. `conf` 는 추론 값 정리 판정이 남긴 값이고 모델 목록 조회 기억은
-/// 부르는 쪽 것을 함께 쓴다.
+/// `_resolve_engine_sync_plan` — 홈 manifest 로 계획 manifest 를 고르고(N5·N7 거절), 출하 목록을 만들어 `plan_files` 를 부른다. 쓰기가 없다. `conf` 는 추론 값 정리
+/// 판정이 남긴 값이다.
 pub fn plan_update(
-    ctx: &Ctx,
     root: &DestRoot,
-    listings: &mut ModelListings,
-    child_env: &ChildEnv,
     receipt: &InstallReceipt,
     harnesses: &[&str],
     conf: &[(String, String)],
@@ -391,20 +367,16 @@ pub fn plan_update(
     };
     let board_separated = is_board_separated(root.path()).map_err(engine)?;
     let shipping = entry_shipping(&manifest.entries, board_separated);
-    let listing = ListingCtx { listings: RefCell::new(listings), env: ctx.env, base: &ctx.home.root, clock: Arc::new(SystemClock), interrupt: None };
-    let render = RenderCtx { home_root: root.path(), child_env, listing: &listing };
     let inputs = PlanInputs { manifest, shipping, records: &receipt.shipped, home_entries: &home_entries, board_separated, conf };
-    Ok(plan_files(root, &render, inputs)?)
+    Ok(plan_files(root, inputs)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::env::Env;
     use crate::tempdir::TempDir;
     use pm_core::manifest_rules::parse_manifest_line;
     use std::path::Path;
-    use std::sync::Arc;
 
     fn shipped(key: &'static str, text: &'static str) -> ShippedFile {
         ShippedFile { key, bytes: text.as_bytes(), sha256: "-", executable: false }
@@ -417,14 +389,9 @@ mod tests {
     /// 손으로 만든 출하 목록으로 계획한다.
     fn plan_with(root: &Path, entries: Vec<ManifestEntry>, shipping: Vec<EntryShipping>, records: &BTreeMap<String, ShippedEntry>, conf: &[(String, String)]) -> Result<UpdatePlan, PmError> {
         let pinned = DestRoot::pin(root).unwrap();
-        let mut listings = ModelListings::new();
-        let env = Env::from_pairs(Vec::<(String, String)>::new());
-        let listing = ListingCtx { listings: std::cell::RefCell::new(&mut listings), env: &env, base: root, clock: Arc::new(SystemClock), interrupt: None };
-        let child_env: ChildEnv = Vec::new();
-        let render = RenderCtx { home_root: root, child_env: &child_env, listing: &listing };
         let manifest = MergedManifest { entries, text: "# m\n".into(), conflicts: Vec::new() };
         let home_entries = manifest.entries.clone();
-        plan_files(&pinned, &render, PlanInputs { manifest, shipping, records, home_entries: &home_entries, board_separated: false, conf })
+        plan_files(&pinned, PlanInputs { manifest, shipping, records, home_entries: &home_entries, board_separated: false, conf })
     }
 
     fn write(root: &Path, rel: &str, bytes: &[u8]) {
@@ -471,16 +438,16 @@ mod tests {
         let d = TempDir::new();
         let root = d.path().join("home");
         std::fs::create_dir_all(&root).unwrap();
-        let entries = vec![entry("wiki"), entry(".claude/agents    @render"), entry(".project_manager/tools/board.py"), entry("gone.md")];
+        let entries = vec![entry("wiki"), entry(".opencode/agents    @render"), entry(".project_manager/tools/board.py"), entry("gone.md")];
         let source = shipped("templates/x/wiki/a.md", "a\nb\n");
         let wiki: Vec<(String, ShippedFile)> = ["same", "crlf", "edited", "unrecorded", "fresh", "binary", "recorded"]
             .iter()
             .map(|name| (format!("wiki/{name}.md"), source))
             .collect();
-        let card = shipped("templates/x/.claude/agents/dev.md", "model: x\n");
+        let card = shipped("templates/x/.opencode/agents/pm.md", "model: x\n");
         let shipping = vec![
             EntryShipping::Files(wiki),
-            EntryShipping::Files(vec![(".claude/agents/dev.md".into(), card)]),
+            EntryShipping::Files(vec![(".opencode/agents/pm.md".into(), card)]),
             EntryShipping::EngineCopy,
             EntryShipping::Missing { target_owned: true },
         ];
@@ -490,7 +457,7 @@ mod tests {
         write(&root, "wiki/unrecorded.md", b"old\n");
         write(&root, "wiki/binary.md", b"\xff\xfe");
         write(&root, "wiki/recorded.md", b"old\n");
-        write(&root, ".claude/agents/dev.md", b"model: mine\n");
+        write(&root, ".opencode/agents/pm.md", b"model: mine\n");
         write(&root, "gone.md", b"g\n");
         write(&root, "wiki/Gone2.md", b"g\n");
         write(&root, "outside-scope.md", b"o\n");
@@ -499,7 +466,7 @@ mod tests {
         let records: BTreeMap<String, ShippedEntry> = [
             ("wiki/edited.md", engine_owned(&content_sha256(b"base\n"))),
             ("wiki/recorded.md", engine_owned(&old)),
-            (".claude/agents/dev.md", engine_owned("card")),
+            (".opencode/agents/pm.md", engine_owned("card")),
             ("gone.md", engine_owned(&content_sha256(b"g\n"))),
             ("wiki/kept.md", engine_owned(&content_sha256(b"base\n"))),
             ("wiki/missing.md", engine_owned("m")),
@@ -525,11 +492,11 @@ mod tests {
                 ("wiki/fresh.md", Write, KIND_NEW),
                 ("wiki/binary.md", BackupThenWrite(NewlyOwned), KIND_UPDATE),
                 ("wiki/recorded.md", Write, KIND_UPDATE),
-                (".claude/agents/dev.md", Write, KIND_RENDER),
+                (".opencode/agents/pm.md", Write, KIND_RENDER),
             ]
         );
-        assert!(plan.files.iter().find(|file| file.rel == ".claude/agents/dev.md").is_some_and(|file| file.per_clone && file.base.is_none()));
-        assert_eq!(plan.record_only, [".claude/agents/dev.md"]);
+        assert!(plan.files.iter().find(|file| file.rel == ".opencode/agents/pm.md").is_some_and(|file| file.per_clone && file.base.is_none()));
+        assert_eq!(plan.record_only, [".opencode/agents/pm.md"]);
         let dropped: Vec<(&str, FileAction)> = plan.dropped.iter().map(|file| (file.rel.as_str(), file.action)).collect();
         assert_eq!(
             dropped,
@@ -553,11 +520,11 @@ mod tests {
         // `@render` 폴더 안: 텍스트는 확장자와 무관하게 그리고(토큰 채움), UTF-8 이 아닌 파일은 출하 바이트 그대로다. 새 파일은 원본 글의
         // 줄 끝(CRLF 원본이면 CRLF)으로 쓴다(Python `test_render_dir_text_files_rendered_binary_copied`·
         // `test_render_write_uses_source_notation_for_new_destination`).
-        let toml = shipped("templates/x/.claude/agents/d.toml", "description = \"{{PROJECT_NAME}}\"\r\n");
-        let binary = ShippedFile { key: "templates/x/.claude/agents/icon.bin", bytes: b"\xff\xfe\x00binary\x00", sha256: "-", executable: false };
-        let files = vec![(".claude/agents/d.toml".to_string(), toml), (".claude/agents/icon.bin".to_string(), binary)];
+        let toml = shipped("templates/x/.claude/skills/d.toml", "description = \"{{PROJECT_NAME}}\"\r\n");
+        let binary = ShippedFile { key: "templates/x/.claude/skills/icon.bin", bytes: b"\xff\xfe\x00binary\x00", sha256: "-", executable: false };
+        let files = vec![(".claude/skills/d.toml".to_string(), toml), (".claude/skills/icon.bin".to_string(), binary)];
         let conf = [("project.name".to_string(), "acme".to_string())];
-        let drawn = plan_with(&root, vec![entry(".claude/agents    @render")], vec![EntryShipping::Files(files)], &BTreeMap::new(), &conf).unwrap();
+        let drawn = plan_with(&root, vec![entry(".claude/skills    @render")], vec![EntryShipping::Files(files)], &BTreeMap::new(), &conf).unwrap();
         assert!(drawn.render_error.is_none(), "{:?}", drawn.render_error);
         match &drawn.files[0].new {
             NewContent::Text { text, new_file_newline } => assert_eq!((text.as_str(), *new_file_newline), ("description = \"acme\"\n", "\r\n")),

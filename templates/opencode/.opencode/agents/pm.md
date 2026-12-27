@@ -8,12 +8,6 @@ permission:
   glob: allow
   grep: allow
   list: allow
-  task:
-    "*": deny
-    architect: allow
-    developer: allow
-    code-reviewer: allow
-    researcher: allow
   # 위험 bash 명령 기본 가드 — project .opencode/opencode.jsonc 패턴맵과 동일하게 명시.
   # coarse `bash: allow` 면 deny 룰 뒤에 `allow *` 가 누적돼 매칭 규칙에 따라 우회될 수
   # 있으므로 agent 레벨에도 패턴맵을 박아 어떤 매칭에서도 deny 가 보존되게 한다.

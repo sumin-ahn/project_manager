@@ -1,9 +1,12 @@
-//! 위임 모델 안내의 alias 선언 읽기 (Python `cli/config_models._model_alias_members`).
+//! `delegate.*` 설정의 난이도와 시간 키, 모델 별칭 읽기.
 //!
 //! `delegate.model_alias.<이름>=m1, m2` 는 같은 기반 모델의 다른 표기 묶음이다. 안내(`pm config` 콘솔 `[m]`)는 그 멤버를 "이 환경에서
 //! 쓰는 모델" 로 보일 뿐 뜻을 바꾸지 않는다. 같은 키가 여러 줄이면 뒤 줄이 이긴다(Python dict 와 같다).
 
 use std::collections::BTreeMap;
+
+/// 하네스 공통 시간 키. 하네스별 키가 이긴다.
+pub const DELEGATE_IDLE_TIMEOUT_KEY: &str = "delegate.idle_timeout";
 
 /// alias 선언 키의 앞.
 pub const MODEL_ALIAS_CONF_PREFIX: &str = "delegate.model_alias.";

@@ -10,17 +10,16 @@
 use crate::assign_plan::slot_error;
 use crate::board_regression::{changed_text, retry_commands};
 use crate::board_ticket::{complete_edit, complete_problems, review_completion_of, review_resolution_input, round_completion_problems};
-use crate::delegate_review::rounds_resolve;
+use crate::board_review::resolve;
 use crate::log::body_problem;
 use crate::session_assign::assign_lessons;
 use crate::session_cmd::{confirmed, end_forks, problem_text, stop, watch_ci_of};
 use pm_core::cluster_rules::cluster_name_of;
 use pm_core::completion_rules::{dod_open_items, dropped_items, DOD_VALUE_FORMS};
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::identity_args::{Identity, IdentityKind};
 use pm_core::log_entries::build_log_entry;
 use pm_core::regression_rules::{short, Verdict};
-use pm_core::review_state::{implementation_review, PM_DIRECT_TIER};
+use pm_core::review_state::{implementation_reviews, last_reviews, PM_DIRECT_TIER};
 use pm_core::session_rules::{submit_records, ReviewStage, SessionRole, REBASED_KEY};
 use pm_core::shell_render::shlex_quote;
 use pm_core::ticket_rules::ownership_rejection;
@@ -425,7 +424,7 @@ impl<'a> Closer<'a> {
                 reasons.push(format!("{} 의 일이 끝나지 않았다: {}. 제출을 기다리거나 `pm session end {} --force` 로 거둔다", row.name, open.join(", "), row.name));
             }
         }
-        for waiting in records.leases.iter().filter_map(|lease| lease.waiting.as_ref()).filter(|waiting| waiting.cluster == self.request.cluster) {
+        for waiting in records.leases.iter().flat_map(|lease| &lease.waiting).filter(|waiting| waiting.cluster == self.request.cluster) {
             reasons.push(format!("리뷰를 맡겨 전체 시험이 도는 중이다. 거두려면 `pm session end {} --force`", waiting.name));
         }
         Ok(reasons)
@@ -445,13 +444,16 @@ impl<'a> Closer<'a> {
             };
             if let Some(problem) = review_resolution_input(self.ctx, id)? {
                 reasons.push(format!("리뷰 확인 입력 미충족 — {id}: {problem}"));
-            } else if !is_direct(&ticket) && implementation_review(&ticket.rounds).is_none() {
+            } else if !is_direct(&ticket) && implementation_reviews(&ticket.rounds).is_empty() {
                 reasons.push(format!("{id}: 구현을 본 리뷰가 없다. 마지막 설계 뒤의 구현을 리뷰해야 종결한다: `pm session assign code-reviewer {cluster} '<글>'`"));
             }
-            let Some(review) = ticket.last_round(SessionRole::CodeReviewer.as_str()) else { continue };
-            if committed_review_stage(self.ctx, &format!("{id}/{}", review.file_name))? == ReviewStage::Verdict {
+            for review in last_reviews(&ticket.rounds) {
+                if committed_review_stage(self.ctx, &format!("{id}/{}", review.file_name))? != ReviewStage::Verdict {
+                    continue;
+                }
+                let by = submit_records(&review.text).pop().map_or(SessionRole::CodeReviewer.as_str().to_string(), |record| record.by);
                 reasons.push(format!(
-                    "{id}: 리뷰 라운드 {} 이 판정만 내고 배운 점의 대조를 내지 않았다. 리뷰한 세션이 `pm session submit {cluster}` 로 낸다. 그 세션이 없으면 `pm session assign code-reviewer {cluster} '<글>'` 로 잇는다",
+                    "{id}: 리뷰 라운드 {} 이 판정만 내고 배운 점의 대조를 내지 않았다. 리뷰한 세션이 `pm session submit {cluster}` 로 낸다. 그 세션이 없으면 `pm session assign {by} {cluster} '<글>'` 로 잇는다",
                     review.file_name
                 ));
             }
@@ -538,8 +540,7 @@ impl<'a> Closer<'a> {
             // 읽지 못하는 티켓은 바로 위에서 까닭이 났다.
             let Ok(ticket) = TicketFacts::load(self.ctx, id)? else { continue };
             all_direct &= is_direct(&ticket);
-            let seen = implementation_review(&ticket.rounds).map(|review| submit_records(&review.text)).unwrap_or_default();
-            submitted.extend(seen.iter().flat_map(|record| record.unsubmitted()));
+            submitted.extend(implementation_reviews(&ticket.rounds).iter().flat_map(|review| submit_records(&review.text)).flat_map(|record| record.unsubmitted()));
         }
         if all_direct {
             return Ok(None);
@@ -604,7 +605,7 @@ impl<'a> Closer<'a> {
 
     // ── 단계 ────────────────────────────────────────────────────────
 
-    /// 남은 리뷰 지적이 있는 멤버가 있으면 `rounds resolve` 를 한 번 부른다. 끊기면 거짓이다.
+    /// 남은 리뷰 지적이 있는 멤버가 있으면 `pm board review resolve` 와 같은 일을 한 번 한다. 끊기면 거짓이다.
     fn step_resolve(&self) -> Result<bool, PmError> {
         let mut pending = false;
         for ticket in &self.live {
@@ -617,13 +618,11 @@ impl<'a> Closer<'a> {
             return Ok(true);
         }
         let CloseRequest { cluster, task, .. } = self.request;
-        let argv = format!("rounds resolve --cluster {cluster} --pm-verified --task {task}");
         self.line("처분: 남은 리뷰 지적의 확인을 적는다");
         let (stdout, stderr) = (Captured::default(), Captured::default());
         let captured = Out::new(stdout.sink(), stderr.sink());
         let inner = Ctx { home: self.ctx.home.clone(), cwd: &self.ctx.home.root, env: self.ctx.env, git: self.ctx.git, out: &captured, clock: self.ctx.clock };
-        let identity = Identity { kind: IdentityKind::None, repo: None, slot: None, task: Some(task.to_string()) };
-        let result = rounds_resolve(&inner, cluster, Some(&identity), self.interrupted);
+        let result = resolve(&inner, cluster, task, self.interrupted);
         captured.finish()?;
         self.ctx.git.forget_remembered();
         let mut stderr_text = stderr.text();
@@ -640,7 +639,7 @@ impl<'a> Closer<'a> {
             Err(PmError::Reject(_)) => Exit::Rejected.code(),
             Err(error @ PmError::Engine(_)) => return Err(error),
         };
-        Err(stop(format!("리뷰 지적의 처분이 실패했다 (rc={code}, `pm delegate {argv}`). 위의 까닭을 푼 뒤 같은 명령을 다시 부른다")))
+        Err(stop(format!("리뷰 지적의 처분이 실패했다 (rc={code}, `pm board review resolve --cluster {cluster} --task {task}`). 위의 까닭을 푼 뒤 같은 명령을 다시 부른다")))
     }
 
     /// 받기, 재배치, 시험, 올리기를 원격이 받아들일 때까지. 통합 브랜치에 든 커밋을 돌려준다. 끊기면 None 이다.
@@ -869,7 +868,7 @@ impl<'a> Closer<'a> {
         let (Some((first, rest)), Some(why)) = (finished.split_first(), self.request.why) else { return Ok(Vec::new()) };
         let date = today_local(ctx.clock)?;
         let entry = |ticket: &str, mut body: String| -> Result<String, PmError> {
-            if TicketFacts::load(ctx, ticket)?.is_ok_and(|facts| implementation_review(&facts.rounds).is_none()) {
+            if TicketFacts::load(ctx, ticket)?.is_ok_and(|facts| implementation_reviews(&facts.rounds).is_empty()) {
                 body.push_str(&format!("\n\n{NO_REVIEW}"));
             }
             let title = ticket_title(&ticket_snapshot(&ctx.home, ticket)?);
@@ -892,7 +891,7 @@ impl<'a> Closer<'a> {
         let mut found = Vec::new();
         for id in &self.live {
             let Ok(ticket) = TicketFacts::load(self.ctx, id)? else { continue };
-            let Some(reviewed) = implementation_review(&ticket.rounds).map(|review| review.ordinal) else { continue };
+            let Some(reviewed) = implementation_reviews(&ticket.rounds).last().map(|review| review.ordinal) else { continue };
             for round in ticket.rounds.iter().filter(|round| round.ordinal > reviewed) {
                 let files: Vec<String> = submit_records(&round.text).iter().flat_map(|record| record.texts(REBASED_KEY)).collect();
                 if !files.is_empty() {

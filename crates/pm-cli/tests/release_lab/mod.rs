@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use crate::common::{bare_remote, fake_exec::write_executable, Run};
-use crate::delegate_support::compile_fake;
+use crate::fake_harness::compile_fake;
 use crate::session_support::{harness_of, text, write, SessionLab, ToolRun, BRANCH, CLUSTER, TASK};
 use pm_core::git_policy::{GRANT_DIR_NAME, GRANT_HEAD};
 use pm_pycompat::pyjson::dumps_str;

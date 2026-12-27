@@ -11,7 +11,7 @@ const LOOKUP_TIMEOUT_MS = 1000;
 const PARENT_LIMIT = 32;
 const EVENT_TYPES = Object.freeze(["session.step.ended", "session.compaction.ended"]);
 
-// 판정을 얻지 못한 도구 호출을 막는 오류 — 원인과 다음에 할 일을 싣는다. 판정 경계와 위임 채널이 함께 쓴다.
+// 판정을 얻지 못한 도구 호출을 막는 오류 — 원인과 다음에 할 일을 싣는다.
 function noVerdict(guard, cause) {
   return new Error(
     `[${guard}/판정 실패] 이 도구 호출의 판정을 얻지 못해 실행하지 않았다(${cause}). 같은 호출을 한 번 다시 실행하라. `

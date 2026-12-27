@@ -13,26 +13,18 @@ opencode LLM(로컬 gemma / 회사 Pro)이 `AGENTS.md` 를 진입으로 PM 을 s
 claude_code 의 `CLAUDE.md`+`.claude/` 에 대응하는 opencode 등가물 — 엔진은 루트와 공유하고
 여기 어댑터만 타깃 고유다. (PM 구동 = `AGENTS.md`(harness-neutral 공통 코어). 이 README 는 채택 경로 안내.)
 
-- **`AGENTS.md`** (full 진입·harness-neutral 공통 코어) — PM 부트스트랩·엔진 호출(인코딩)·완료 기록·
+- **`AGENTS.md`** (진입 문서·harness-neutral 공통 코어) — PM 부트스트랩·엔진 호출(인코딩)·완료 기록·
   결정 권한·안전 가드. opencode build 세션이 곧 PM 이다.
-- **`AGENTS.lite.md`** (경량 진입) — 한 파일 + 공유 엔진 + `.claude/skills/` + `.opencode/command/`로 PM
-  happy-path(부트스트랩 → 발행 → 위임 → finish)를 자족 운영하도록 압축한 판. 회사 200K 배포 1급.
-  도입 시 `--weight lite` 로 선택 (아래 §채택).
-- **`.opencode/agents/`** — pm primary 정의(`mode: primary`) +
-  researcher · developer · developer-hard · code-reviewer · architect 역할 정의(`mode: all`).
-  같은 하네스 위임은 네이티브 `subagent` 도구가 이 정의를 별도 자식 세션에서 구동한다.
+- **`.opencode/agents/pm.md`** — 주 에이전트 정의(`mode: primary`). 모델 값은 이 PC 의 `local.conf` 로 그린다.
 - **`.claude/skills/`** — 입구 `pm` 과 `pm-qa` 둘. opencode 모델이 `skill` tool로 소비한다. 스킬 스캔 비활성화 금지
   (`OPENCODE_DISABLE_CLAUDE_CODE_SKILLS` 미설정).
 - **`.opencode/command/`** — 사람이 부르는 `/pm`, `/pm-qa` 둘. 각 `<name>.md` 는 뿌리의
   `.claude/skills/<name>/SKILL.md` 에서 빌드가 만들며 이 폴더에 파일을 두지 않는다.
 
-### 위임
+### 일 맡기기
 
-같은 하네스 위임은 **opencode 네이티브 `subagent` 도구** 다 — PM(pm primary)이 `subagent` 도구를
-`agent=developer|architect|code-reviewer|researcher` 로 호출하면 opencode 가 `.opencode/agents/*.md`
-를 별도 자식 세션(새 컨텍스트·subagent `model:` 대로)에서 백그라운드로 구동하고, 끝나면 마지막 응답을
-`<subagent>` 메시지로 돌려준다. 설계·구현·리뷰·조사는 target 하네스 == PM 하네스면 native, 다르면 `pm delegate` cross 다.
-cross 는 엔진이 `opencode run --agent <role>` 로 실행한다. 결정 근거는 ADR-0006(§3·D2·D3·D5).
+설계·구현·리뷰·조사는 `pm session assign` 으로 역할 세션에 맡긴다. OpenCode 의 역할 세션은
+공용 서비스(`opencode service`)에서 돈다. `subagent` 도구는 막지 않으나 라운드와 제출의 기록이 남지 않는다.
 
 ## 지원 버전과 설치
 
@@ -67,9 +59,7 @@ checkpoint 안내를 사이클당 한 번씩 추가할 뿐 prompt, 도구 실행
 남기고 다음 사이클을 다시 켠다. log 와 checkpoint 는 만들지 않는다.
 `subagent` 도구가 만든 자식 세션은 checkpoint 안내 대상에서 제외되고 자체 compaction으로 정리된다.
 
-안내를 받은 PM은 현재 ticket 경계를 닫고 수동 checkpoint의 진행·결정·검증 상태를 기록한다. 기본 하네스로 채택한 인스턴스의 plugin은
-`pm update` 갱신 대상이고, 추가 하네스로 붙인 plugin은 위 §갱신 채널대로 `add-harness opencode`를
-다시 실행해 갱신한다.
+안내를 받은 PM은 티켓과 라운드에 없는 결정이나 사정을 `pm log add checkpoint` 로 적는다.
 
 ### 모델 선택 (`{{OPENCODE_PRO_MODEL}}` 해소 · T-0033)
 
@@ -90,10 +80,8 @@ opencode 어댑터의 PM primary 카드(`.opencode/agents/pm.md`) `model:` 필�
    (graceful — 깨진 미해소 placeholder 로 agent 가 거부되지 않음). 원하는 모델을 쓰려면 그 줄의
    주석(`#`)을 해제하고 `provider/model` 로 치환하거나 `--opencode-model` 로 재import 한다.
 
-subagent 카드(architect·developer·developer-hard·code-reviewer·researcher)의 `model:`·`variant:` 는
-`{{DELEGATE_MODEL_<ROLE>}}`·`{{DELEGATE_REASONING_<ROLE>}}` 이고 local.conf `delegate.<role>.model`·
-`.reasoning` 값으로 채워진다(developer-hard 는 `delegate.developer.hard.model`·
-`delegate.developer.hard.reasoning`). 값이 없으면 줄이 주석으로 바뀌어 opencode 기본 모델로 뜬다.
+고른 뒤에는 `pm config apply --set harness.opencode.pro_model=<공급자>/<모델>` 로 바꾼다. 역할 세션의 모델은 이 값이 아니라
+`delegate.<역할>.model` 이다.
 
 ## 갱신 채널 (채택자 관점 · ADR-0058)
 
@@ -104,15 +92,15 @@ subagent 카드(architect·developer·developer-hard·code-reviewer·researcher)
   소유라 유지된다 (claude `CLAUDE.md` 대칭).
 - **claude 인스턴스에 두 하네스 구성으로 얹은 opencode** (`add-harness opencode` — opencode 가 추가 하네스) —
   이 `.opencode/*` 는 기본 하네스 manifest 의 추가 하네스 절에 등재돼 `pm update` 가 함께 전파한다: 렌더물
-  (`@render`·agent 카드 등)은 채택자 `local.conf` 값으로 다시 렌더하고, 엔진 파일은 byte-copy 로
+  (`@render`·`pm.md`)은 채택자 `local.conf` 값으로 다시 렌더하고, 엔진 파일은 byte-copy 로
   갱신한다. `add-harness opencode` 재실행은 어댑터 파일이 새로 추가/폐기됐을 때 등재를 갱신하는
   용도다 (기존 인스턴스 위 live-safe·ADR-0048).
 
 ## 출하 파일의 원본 (메인테이너)
 
 이 폴더에는 이 타깃 고유 파일만 둔다. `.project_manager/engine.manifest` 가 저장소 뿌리에서 읽는 행(원본이 `templates/`
-밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만들며, `@render` 행은
-이 타깃의 모델 값으로 그린다. 그 자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
+밖인 행)의 파일은 여기 두지 않고 뿌리에서 고친다. 빌드가 뿌리 원본으로 이 타깃의 출하 파일을 만든다. 그
+자리에 사본이 추적되면 빌드가 실패한다. 고친 뒤 저장소 뿌리에서 확인한다:
 
 ```bash
 cargo test --workspace --locked

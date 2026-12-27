@@ -1,9 +1,9 @@
 //! `pm hook claude|codex|opencode|agy …` — 하네스 훅 진입의 명령, 출력 바이트, 실패 경계 (Python 어댑터
 //! `.claude/pm_orch_claude.py`·`ctx_stop_hook.py`·`ctx_statusline.py` 의 `main`, `.codex/pm_orch_codex.py` 의 `run_hook_dispatch`·
-//! `dispatch_hook`, `delegate_channel_guard.py decide`).
+//! `dispatch_hook`).
 //!
 //! 몸통은 `pm_infra::hook_entry` 이고 판정은 R7-02~R7-04 함수다. 이 모듈은 진입마다 실패 경계를 정한다.
-//! - Claude 가드(`git-check`, `delegate-channel`): 프로세스가 뜬 뒤의 어떤 실패(표준 입력, 홈 찾기, git 실행기, 입력, 판정, 출력
+//! - Claude 가드(`git-check`): 프로세스가 뜬 뒤의 어떤 실패(표준 입력, 홈 찾기, git 실행기, 입력, 판정, 출력
 //!   쓰기, 패닉)도 표준 출력 0바이트, 종료 코드 2, 표준 오류에 판정 실패 글 한 줄이다(I-1). 응답은 끝에서 한 번 쓴다.
 //! - Claude `ctx`·`statusline`: 실패는 엔진 오류 1(막지 않음, I-3).
 //! - OpenCode: 글이 있으면 그 글과 줄바꿈, 없으면 0바이트이고 종료 코드는 0 이다. 판정하지 못하면 1 이고 플러그인이 도구 호출과 입력을 막는다.
@@ -24,14 +24,13 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::hook_rules::{
     blocks_the_call, claude_combine_outputs, claude_system_message, codex_features_document, codex_is_subagent, feature_route, hook_failure_envelope, hook_refusal_text,
     hook_session, merge_hook_envelopes, model_text_field, no_verdict_text, statusline_failure, statusline_with_notice, system_message_envelope, FeatureKind, Route,
-    CLAUDE_CTX, CLAUDE_DELEGATE_CHANNEL, CLAUDE_GIT_CHECK, CLAUDE_HOOK_NAMES, CLAUDE_STATUSLINE, CLAUDE_STOP, CODEX_ENTRYPOINT_EVENTS,
+    CLAUDE_CTX, CLAUDE_GIT_CHECK, CLAUDE_HOOK_NAMES, CLAUDE_STATUSLINE, CLAUDE_STOP, CODEX_ENTRYPOINT_EVENTS,
     CODEX_FEATURES, CODEX_FEATURES_COMMAND, DISPATCH_TIMEOUT_DETAIL, HOOK_BUDGET_SECS, OPENCODE_HOOK_NAMES, OPENCODE_TOOL, PIN_DRIFT_STATUSLINE, POST_COMPACT, PRE_COMPACT, PRE_TOOL_USE,
     USER_PROMPT_SUBMIT,
 };
 use pm_infra::clock::{Clock, SystemClock};
 use pm_infra::ctx::Ctx;
 use pm_infra::ctx_hooks::{claim_notice, NoticeClaim};
-use pm_infra::delegate_channel_hook::{decide_agent_input, hook_cwd_is_absolute};
 use pm_infra::env::Env;
 use pm_infra::engine_pin_store::hook_record_warning;
 use pm_infra::exit_report::{catch_guarded, PanicText};
@@ -40,7 +39,7 @@ use pm_infra::git::{CachingGit, RealGit};
 use pm_infra::home_lookup::locate_root;
 use pm_infra::hook_agy::{agy_pre_invocation, agy_pre_tool, agy_statusline, agy_turn_end};
 use pm_infra::hook_entry::{
-    claude_ctx, claude_delegate_channel, claude_git_check, claude_statusline, claude_stop, codex_feature_answer, failure_parts, parse_hook_payload,
+    claude_ctx, claude_git_check, claude_statusline, claude_stop, codex_feature_answer, failure_parts, parse_hook_payload,
     read_claude_payload,
 };
 use pm_infra::hook_opencode::opencode_hook;
@@ -59,28 +58,22 @@ const CLAUDE: &str = "claude";
 const CODEX: &str = "codex";
 const OPENCODE: &str = "opencode";
 const AGY: &str = "agy";
-const DELEGATE_CHANNEL: &str = "delegate-channel";
-/// OpenCode 위임 채널 판정의 자기 하네스.
-const OPENCODE_HARNESS: &str = "opencode";
 /// 패닉의 실패 종류.
 const PANIC_KIND: &str = "패닉";
-const RELATIVE_CWD: &str = "[중단] --cwd 는 절대경로여야 한다";
 const UNKNOWN_EVENT_DETAIL: &str = "이 디스패처 버전에 없는 진입점 이벤트";
 const WORKER_GONE_DETAIL: &str = "작업 스레드가 답 없이 끝났다";
 
 /// `pm hook` 의 하네스 갈래.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HarnessHook {
-    /// `pm hook claude <이름>` — 이름은 값 목록이 아닌 글로 받는다(다섯 밖은 거절 1, I-3).
+    /// `pm hook claude <이름>` — 이름은 값 목록이 아닌 글로 받는다(넷 밖은 거절 1, I-3).
     Claude { name: String },
     /// `pm hook agy <이름>` — 이름은 글로 받는다. 모르는 이름은 거부 답이다.
     Agy { name: String },
-    /// `pm hook codex <이벤트>` — 이벤트는 아무 글이나 받는다(여섯 밖은 실패 응답 하나). `features` 는 기능 표.
+    /// `pm hook codex <이벤트>` — 이벤트는 아무 글이나 받는다(다섯 밖은 실패 응답 하나). `features` 는 기능 표.
     Codex { event: String },
     /// `pm hook opencode <이름>` — 플러그인이 훅의 값을 표준 입력의 JSON 으로 준다.
     Opencode { name: String },
-    /// `pm hook opencode delegate-channel --role R --cwd C [--tier T]`.
-    OpencodeDelegateChannel { role: String, cwd: String, tier: Option<String> },
 }
 
 /// `hook` 아래 하네스 하위 명령.
@@ -96,17 +89,8 @@ pub fn harness_subcommands() -> Vec<Command> {
             .about("Codex 의 훅. 표준 입력으로 훅의 JSON 을 받는다. `features` 는 등록한 기능을 보인다.")
             .arg(value("event").value_name("이벤트").required(true).help("하네스가 알리는 이벤트 이름이나 features")),
         Command::new(OPENCODE)
-            .about("OpenCode 플러그인이 부른다.")
-            .disable_help_subcommand(true)
-            .subcommand_required(true)
-            .subcommands(OPENCODE_HOOK_NAMES.map(|name| Command::new(name).hide(true)))
-            .subcommand(
-                Command::new(DELEGATE_CHANNEL)
-                    .about("서브에이전트 위임 채널 판정 한 줄.")
-                    .arg(value("role").long("role").required(true))
-                    .arg(value("cwd").long("cwd").required(true))
-                    .arg(value("tier").long("tier")),
-            ),
+            .about("OpenCode 플러그인의 훅. 표준 입력으로 훅의 JSON 을 받는다.")
+            .arg(value("name").value_name("이름").required(true).value_parser(OPENCODE_HOOK_NAMES).hide_possible_values(true).help("플러그인이 부르는 훅 이름")),
     ]
 }
 
@@ -117,17 +101,7 @@ pub fn parse_harness(group: &str, matches: &ArgMatches) -> HarnessHook {
         CLAUDE => HarnessHook::Claude { name: text(matches, "name").expect("필수 인자") },
         AGY => HarnessHook::Agy { name: text(matches, "name").expect("필수 인자") },
         CODEX => HarnessHook::Codex { event: text(matches, "event").expect("필수 인자") },
-        OPENCODE => {
-            let (name, m) = matches.subcommand().expect("opencode 의 하위 명령은 필수");
-            if name != DELEGATE_CHANNEL {
-                return HarnessHook::Opencode { name: name.to_string() };
-            }
-            HarnessHook::OpencodeDelegateChannel {
-                role: text(m, "role").expect("필수 인자"),
-                cwd: text(m, "cwd").expect("필수 인자"),
-                tier: text(m, "tier"),
-            }
-        }
+        OPENCODE => HarnessHook::Opencode { name: text(matches, "name").expect("필수 인자") },
         other => unreachable!("정의하지 않은 hook 갈래: {other}"),
     }
 }
@@ -152,17 +126,13 @@ fn with_ctx<T>(home: Option<&Path>, cwd: &Path, env: &Env, out: &Out, clock: &dy
 pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &Env, out: &Out, clock: &dyn Clock) -> Result<Exit, PmError> {
     match hook {
         HarnessHook::Claude { name } => match name.as_str() {
-            CLAUDE_GIT_CHECK => Ok(claude_guard(CLAUDE_GIT_CHECK, false, out, || {
+            CLAUDE_GIT_CHECK => Ok(claude_guard(out, || {
                 let raw = read_stdin()?;
                 with_ctx(home, cwd, env, out, clock, |ctx| {
                     let payload = read_claude_payload(&raw)?;
                     let verdict = claude_git_check(ctx, &payload)?;
                     Ok(claude_combine_outputs(verdict, pin_warning_once(ctx, hook_session(&payload))?.map(|warning| claude_system_message(&warning))))
                 })
-            })),
-            CLAUDE_DELEGATE_CHANNEL => Ok(claude_guard(CLAUDE_DELEGATE_CHANNEL, true, out, || {
-                let raw = read_stdin()?;
-                with_ctx(home, cwd, env, out, clock, |ctx| claude_delegate_channel(ctx, &raw))
             })),
             CLAUDE_CTX => {
                 let payload = read_claude_payload(&read_stdin()?)?;
@@ -246,15 +216,6 @@ pub fn run_harness(hook: &HarnessHook, home: Option<&Path>, cwd: &Path, env: &En
             }
             Ok(Exit::Success)
         }
-        HarnessHook::OpencodeDelegateChannel { role, cwd: role_cwd, tier } => {
-            if !role_cwd.is_empty() && !hook_cwd_is_absolute(role_cwd) {
-                return Err(PmError::Reject(RELATIVE_CWD.into()));
-            }
-            let given = (!role_cwd.is_empty()).then_some(role_cwd.as_str());
-            let decision = with_ctx(home, cwd, env, out, clock, |ctx| Ok(decide_agent_input(&ctx.home, role, OPENCODE_HARNESS, tier.as_deref(), given)?))?;
-            out.machine_line(&dumps(&decision.to_json(), JsonLayout::Compact));
-            Ok(Exit::Success)
-        }
     }
 }
 
@@ -276,17 +237,12 @@ fn panic_parts(panic: PanicText) -> (String, String) {
     (PANIC_KIND.to_string(), format!("{} ({})", panic.message, panic.location))
 }
 
-/// Claude 가드의 경계 — 응답(한 줄 기본, `newline` 이면 끝 줄바꿈)을 끝에서 한 번 쓰고, 어떤 실패도 판정 실패 글과 2 다.
-fn claude_guard(guard: &str, newline: bool, out: &Out, judge: impl FnOnce() -> Result<Option<JValue>, PmError>) -> Exit {
+/// Claude 가드의 경계 — 응답 한 줄(끝 줄바꿈 없음)을 끝에서 한 번 쓰고, 어떤 실패도 판정 실패 글과 2 다.
+fn claude_guard(out: &Out, judge: impl FnOnce() -> Result<Option<JValue>, PmError>) -> Exit {
     let failure = match catch_guarded(judge) {
         Ok(Ok(None)) => return Exit::Success,
         Ok(Ok(Some(output))) => {
-            let text = dumps(&output, JsonLayout::OneLine);
-            if newline {
-                out.machine_line(&text);
-            } else {
-                out.machine_text(&text);
-            }
+            out.machine_text(&dumps(&output, JsonLayout::OneLine));
             match out.finish() {
                 Ok(()) => return Exit::Success,
                 Err(error) => (error.kind, error.detail),
@@ -295,7 +251,7 @@ fn claude_guard(guard: &str, newline: bool, out: &Out, judge: impl FnOnce() -> R
         Ok(Err(error)) => failure_parts(&error),
         Err(panic) => panic_parts(panic),
     };
-    out.err_line(&no_verdict_text(guard, &failure.0, &failure.1));
+    out.err_line(&no_verdict_text(CLAUDE_GIT_CHECK, &failure.0, &failure.1));
     // 판정 실패 글마저 쓰지 못해도 막는 종료 코드 2 는 그대로다(1 은 Claude Code 가 막지 않는 오류로 읽는다).
     final_exit(out, Exit::UsageError)
 }
@@ -513,7 +469,7 @@ pub fn early_failure(argv: &[OsString], out: &Out, error: &EngineError) -> Optio
     let crate::cli::PmCommand::Hook(crate::hook_git::HookCommand::Harness(hook)) = invocation.command else { return None };
     let detail = format!("{}: {}", error.kind, error.detail);
     match hook {
-        HarnessHook::Claude { name } if name == CLAUDE_GIT_CHECK || name == CLAUDE_DELEGATE_CHANNEL => {
+        HarnessHook::Claude { name } if name == CLAUDE_GIT_CHECK => {
             out.err_line(&no_verdict_text(&name, &error.kind, &error.detail));
             Some(final_exit(out, Exit::UsageError).code())
         }

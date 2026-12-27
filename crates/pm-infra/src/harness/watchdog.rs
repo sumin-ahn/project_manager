@@ -67,8 +67,6 @@ pub const HARNESS_PROFILES: [(&str, HarnessProfile); 4] = [
 /// 모르는 하네스 — 진행 신호를 모르므로 무진행 판정을 하지 않고 벽시계는 가장 관대한 값.
 pub const UNKNOWN_HARNESS_PROFILE: HarnessProfile =
     HarnessProfile { progress_signal: PROGRESS_SIGNAL_NONE, startup_watchdog: false, idle_timeout: DEFAULT_IDLE_TIMEOUT_SEC, wall_timeout: DEFAULT_WALL_TIMEOUT_SEC };
-/// 모르는 리뷰어 명령.
-pub const REVIEWER_FALLBACK_PROFILE: HarnessProfile = UNKNOWN_HARNESS_PROFILE;
 
 /// local.conf 하네스별 무진행 상한 키.
 pub fn harness_idle_timeout_key(harness: &str) -> String {
@@ -187,26 +185,22 @@ fn conf_seconds(conf: &[(String, String)], key: Option<&str>) -> Result<Option<f
     }
 }
 
-/// 하네스 → 시간 예산을 푼 프로필. 뒤가 이긴다: 선언 → 공통 legacy 키 → 하네스별 키. 모르는 하네스는 `fallback`(없으면
-/// `UNKNOWN_HARNESS_PROFILE`).
+/// 하네스 → 시간 예산을 푼 프로필. 뒤가 이긴다: 선언 → `shared_idle_key`(하네스 공통 키) → 하네스별 키. 모르는 하네스는
+/// `UNKNOWN_HARNESS_PROFILE` 이다.
 pub fn resolve_harness_profile(
     harness: &str,
     conf: &[(String, String)],
-    fallback: Option<HarnessProfile>,
-    legacy_idle_key: Option<&str>,
-    legacy_wall_key: Option<&str>,
+    shared_idle_key: Option<&str>,
 ) -> Result<HarnessProfile, HarnessContractError> {
     let declared = HARNESS_PROFILES.iter().find(|(name, _)| *name == harness).map(|(_, profile)| *profile);
-    let mut profile = declared.or(fallback).unwrap_or(UNKNOWN_HARNESS_PROFILE);
-    for key in [legacy_idle_key.map(str::to_string), Some(harness_idle_timeout_key(harness))] {
+    let mut profile = declared.unwrap_or(UNKNOWN_HARNESS_PROFILE);
+    for key in [shared_idle_key.map(str::to_string), Some(harness_idle_timeout_key(harness))] {
         if let Some(value) = conf_seconds(conf, key.as_deref())? {
             profile.idle_timeout = value;
         }
     }
-    for key in [legacy_wall_key.map(str::to_string), Some(harness_wall_timeout_key(harness))] {
-        if let Some(value) = conf_seconds(conf, key.as_deref())? {
-            profile.wall_timeout = value;
-        }
+    if let Some(value) = conf_seconds(conf, Some(&harness_wall_timeout_key(harness)))? {
+        profile.wall_timeout = value;
     }
     Ok(profile)
 }
@@ -318,17 +312,6 @@ pub struct Completed {
 pub enum TimeoutAxis {
     Idle,
     Wall,
-    FirstEvent,
-}
-
-impl TimeoutAxis {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TimeoutAxis::Idle => "idle",
-            TimeoutAxis::Wall => "wall",
-            TimeoutAxis::FirstEvent => "first-event",
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -1339,12 +1322,12 @@ mod tests {
         for raw in ["abc", "0.5", "nan", "-5", "1e400"] {
             let conf = vec![("harness.codex.idle_timeout".to_string(), format!(" {raw} "))];
             assert_eq!(
-                resolve_harness_profile("codex", &conf, None, None, None).unwrap_err().message(),
+                resolve_harness_profile("codex", &conf, None).unwrap_err().message(),
                 format!("local.conf harness.codex.idle_timeout='{raw}' 은 유한한 정수 초(최소 1)가 아니다 — 고치거나 지운 뒤 다시 실행한다")
             );
         }
-        let wall = vec![("delegate.timeout".to_string(), "x".to_string())];
-        assert!(resolve_harness_profile("codex", &wall, None, None, Some("delegate.timeout")).is_err());
+        let shared = vec![("delegate.idle_timeout".to_string(), "x".to_string())];
+        assert!(resolve_harness_profile("codex", &shared, Some("delegate.idle_timeout")).is_err());
     }
 
     /// 세션 표가 지원 하네스를 모두 갖고 각 하네스에 감지 변수가 있다(Python `test_runtime_harness_cap_table_matches_session_markers`,
@@ -1357,10 +1340,5 @@ mod tests {
         registered.sort_unstable();
         assert_eq!(names, registered);
         assert!(HARNESS_SESSIONS.iter().all(|(_, session)| !session.markers.is_empty()));
-    }
-
-    #[test]
-    fn timeout_axis_names() {
-        assert_eq!([TimeoutAxis::Idle, TimeoutAxis::Wall, TimeoutAxis::FirstEvent].map(TimeoutAxis::as_str), ["idle", "wall", "first-event"]);
     }
 }

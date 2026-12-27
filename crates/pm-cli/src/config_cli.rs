@@ -73,7 +73,7 @@ pub enum ConfigCommand {
     TodoAdd { name: String, text: String },
     TodoList { name: String },
     TodoDone { name: String, todo_id: i64 },
-    /// `init [<board init 인자>]`(R6-02) — board init 을 같은 프로세스에서 부른 뒤 에이전트 카드를 그린다.
+    /// `init [<board init 인자>]`(R6-02) — board init 을 같은 프로세스에서 부른 뒤 PM 에이전트 정의를 그린다.
     Init(InitArgs),
     /// `update [--dry-run] [--changes]`(R6-06) — 뿌리 `update` 와 같은 정의·같은 차례.
     Update(pm_infra::engine_update::EngineUpdateOptions),
@@ -179,8 +179,8 @@ pub fn config_command() -> Command {
     let release = Command::new("release")
         .about("빌린 작업 폴더를 돌려준다. 폴더는 지우지 않는다.")
         .arg(required("slot").help("돌려줄 작업 폴더. 예: work/shop_1"))
-        .arg(opt("task", "task", TASK_VALUE).help("이 task 가 빌린 것일 때만 돌려준다. 주지 않으면 누가 빌렸는지 보지 않고 돌려준다"))
-        .arg(flag("force", "force").help("`--task` 를 함께 주어도 누가 빌렸는지 보지 않고 돌려준다. 커밋하지 않은 변경이 있으면 그래도 멈춘다"));
+        .arg(opt("task", "task", TASK_VALUE).help("이 task 가 빌린 것일 때만 돌려준다. 터미널에서 주지 않으면 누가 빌렸는지 보지 않고 돌려준다"))
+        .arg(flag("force", "force").help("터미널에서 `--task` 를 함께 주어도 누가 빌렸는지 보지 않고 돌려준다. 커밋하지 않은 변경이나 끝나지 않은 리뷰가 있으면 그래도 멈춘다. 등록된 세션은 이것으로도 자기 task 의 쉬는 폴더만 돌려준다"));
     let status = Command::new("status")
         .about("task 와 작업 폴더의 상태를 보인다.")
         .arg(flag("json", "json").help("프로그램이 읽을 JSON 으로 낸다"))
@@ -678,7 +678,7 @@ mod tests {
             }
             PmCommand::LocalConf { json } => object(vec![("keys", JValue::Bool(true)), ("json", JValue::Bool(*json))]),
             PmCommand::Board(BoardCommand::Init(a)) => init_values(a),
-            PmCommand::Board(_) | PmCommand::Session(_) | PmCommand::Bootstrap(_) | PmCommand::Delegate(_) | PmCommand::AdditionalReviewer(_) | PmCommand::Hook(_) | PmCommand::Help { .. } | PmCommand::ConfigBare { .. } | PmCommand::Handoff(_) | PmCommand::Finish(_) | PmCommand::Update(_) | PmCommand::Import(_) | PmCommand::Release(_) => panic!("값이 있는 해석이 아니다"),
+            PmCommand::Board(_) | PmCommand::Session(_) | PmCommand::Bootstrap(_) | PmCommand::Hook(_) | PmCommand::Help { .. } | PmCommand::ConfigBare { .. } | PmCommand::Handoff(_) | PmCommand::Finish(_) | PmCommand::Update(_) | PmCommand::Import(_) | PmCommand::Release(_) => panic!("값이 있는 해석이 아니다"),
             PmCommand::Log(_) | PmCommand::Adr(_) | PmCommand::Spike(_) | PmCommand::Domain(_) | PmCommand::CleanTmp(_) | PmCommand::Desktop => {
                 panic!("값이 있는 해석이 아니다")
             }

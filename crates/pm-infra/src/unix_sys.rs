@@ -39,14 +39,6 @@ pub fn open_dir(path: &Path) -> io::Result<OwnedFd> {
     owned(unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) })
 }
 
-/// 폴더를 마지막 성분의 링크를 따라가지 않고 연다(`O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`).
-pub fn open_dir_nofollow(path: &Path) -> io::Result<OwnedFd> {
-    let path = c_name(path.as_os_str())?;
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    // SAFETY: path 는 NUL 로 끝나는 글이다.
-    owned(unsafe { libc::open(path.as_ptr(), flags) })
-}
-
 /// `dir` 안의 폴더 `name` 을 링크를 따라가지 않고 연다(`openat(…, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`).
 pub fn open_dir_at(dir: &OwnedFd, name: &OsStr) -> io::Result<OwnedFd> {
     let name = c_name(name)?;
@@ -226,7 +218,8 @@ pub fn has_exited(pid: u32) -> io::Result<bool> {
     Ok(info.si_signo != 0)
 }
 
-/// 신호 0 으로 `pid` 가 있는지만 묻는다(Python `os.kill(pid, 0)`). 판정은 부르는 쪽이 오류 번호로 한다.
+/// 신호 0 으로 `pid` 가 있는지만 묻는다. 시험이 남은 자식을 확인할 때 쓴다.
+#[cfg(test)]
 pub fn kill_probe(pid: libc::pid_t) -> io::Result<()> {
     // SAFETY: kill 은 값 인자만 받고 신호 0 은 아무것도 보내지 않는다.
     if unsafe { libc::kill(pid, 0) } < 0 {

@@ -14,7 +14,6 @@ use crate::conf_store;
 use crate::env::Env;
 use crate::fs::{os_error_text, utf8_error_message, OS_ERROR_KIND};
 use crate::harness::contract::{model_source, parse_codex_json, parse_opencode_json, ListingCtx, ListingError, OPENCODE_ATTACHED_MSG};
-use crate::harness::delegate_run::py_format_g;
 use crate::harness::watchdog::{
     first_event_timeout_default, format_partial_output, harness_cap_advisory, idle_timeout_for_signal, resolve_harness_profile,
     run_with_first_event_watchdog, stall_retries_default, watchdog_execution_budget, CapAdvisoryText, Completed, HarnessProfile, TimeoutAxis,
@@ -62,6 +61,33 @@ const PATH_ENV: &str = "PATH";
 
 fn engine_error(kind: &str, detail: impl std::fmt::Display) -> EngineError {
     EngineError::new(kind, detail.to_string())
+}
+
+/// Python `format(value, "g")` — 유효 숫자 6자리, 지수가 -4 미만이거나 6 이상이면 지수 꼴, 끝 0 과 소수점은 뗀다.
+pub(crate) fn py_format_g(value: f64) -> String {
+    const PRECISION: i32 = 6;
+    if value.is_nan() {
+        return "nan".to_string();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "inf" } else { "-inf" }.to_string();
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() { "-0" } else { "0" }.to_string();
+    }
+    let scientific = format!("{:.*e}", (PRECISION - 1) as usize, value);
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let strip = |text: &str| -> String {
+        if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text.to_string() }
+    };
+    if (-4..PRECISION).contains(&exponent) {
+        let decimals = (PRECISION - 1 - exponent).max(0) as usize;
+        strip(&format!("{value:.decimals$}"))
+    } else {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        format!("{}e{sign}{:02}", strip(mantissa), exponent.abs())
+    }
 }
 
 // ── 복사분 읽기 ──
@@ -233,7 +259,7 @@ fn fill_local_conf(dest: &Path) -> Result<Vec<(String, String)>, EngineError> {
 
 /// 프로필(local.conf 덮어쓰기 포함)과 첫 이벤트 창·재시도. 깨진 값은 엔진 오류다(R4-05 D11·D12).
 fn resolve_limits(driver: &FillDriver, conf: &[(String, String)], env: &Env) -> Result<FillLimits, EngineError> {
-    let profile = resolve_harness_profile(driver.harness, conf, None, None, None)?;
+    let profile = resolve_harness_profile(driver.harness, conf, None)?;
     let signal = if driver.emits_progress { profile.progress_signal } else { PROGRESS_SIGNAL_NONE };
     let idle = idle_timeout_for_signal(signal, Some(profile.idle_timeout)).map_err(|error| engine_error("값 오류", error))?;
     let (first_event, retries) =
@@ -304,8 +330,8 @@ pub fn classify_fill_run(harness: &str, run: Result<Completed, WatchdogError>) -
     let error = match run {
         Ok(done) if done.returncode == 0 => {
             let reply = match harness {
-                "codex" => parse_codex_json(&done.stdout).1,
-                "opencode" => parse_opencode_json(&done.stdout).1,
+                "codex" => parse_codex_json(&done.stdout),
+                "opencode" => parse_opencode_json(&done.stdout),
                 "agy" => turn_reply(&done.stdout),
                 _ => Some(done.stdout.clone()),
             };
@@ -432,7 +458,7 @@ fn run_driver(
     Ok((argv, result))
 }
 
-/// `fill_harness_cap_advisory(harness, cwd)` — 위임·리뷰와 같은 호출층 상한 판정(안내 글만, 막지 않는다). 깨진 local.conf·환경 값은
+/// `fill_harness_cap_advisory(harness, cwd)` — 호출층 상한 판정(안내 글만, 막지 않는다). 깨진 local.conf·환경 값은
 /// 엔진 오류다.
 pub fn fill_harness_cap_advisory(harness: &str, dest: &Path, env: &Env) -> Result<Option<String>, EngineError> {
     let driver = fill_driver(harness).ok_or_else(|| unknown_fill_harness(harness))?;
@@ -845,7 +871,7 @@ mod tests {
     #[test]
     fn plans_read_shipped_bytes() {
         let action = |dir: &'static str, rel: &str| {
-            let (dest, source) = crate::shipped::template_files(dir, pm_core::install_rules::Weight::Full)
+            let (dest, source) = crate::shipped::template_files(dir)
                 .unwrap()
                 .into_iter()
                 .find(|(dest, _)| dest == rel)
@@ -1222,7 +1248,7 @@ mod tests {
         }
         let mut pairs: Vec<(std::ffi::OsString, std::ffi::OsString)> = Env::capture()
             .iter()
-            .filter(|(name, _)| pm_core::delegate_run_rules::REQUIRED_CHILD_ENV_KEYS_WINDOWS[1..].iter().any(|key| name.eq_ignore_ascii_case(key)) || name.eq_ignore_ascii_case("PATHEXT"))
+            .filter(|(name, _)| pm_core::child_env_rules::REQUIRED_CHILD_ENV_KEYS_WINDOWS[1..].iter().any(|key| name.eq_ignore_ascii_case(key)) || name.eq_ignore_ascii_case("PATHEXT"))
             .filter(|_| cfg!(windows))
             .map(|(name, value)| (name.to_os_string(), value.to_os_string()))
             .collect();
@@ -1266,5 +1292,24 @@ mod tests {
         assert!(!harness_binary_available("claude", &env, &base).unwrap());
         assert_eq!(harness_binary_available("gemini", &env, &base).unwrap_err().kind, "값 오류");
         assert!(installed_harnesses(&env, &base).unwrap().is_empty());
+    }
+
+    /// Python `format(x, "g")`.
+    #[test]
+    fn format_g_follows_python() {
+        for (value, expected) in [
+            (2.0, "2"),
+            (3600.0, "3600"),
+            (14400.0, "14400"),
+            (1234567.0, "1.23457e+06"),
+            (0.5, "0.5"),
+            (2.0123456, "2.01235"),
+            (0.00001, "1e-05"),
+            (0.0001, "0.0001"),
+            (999999.5, "1e+06"),
+            (0.0, "0"),
+        ] {
+            assert_eq!(py_format_g(value), expected, "{value}");
+        }
     }
 }

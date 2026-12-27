@@ -65,5 +65,5 @@
 
 ## 참고
 
-- `pm import --help` — 전체 플래그(`--weight`·`--fill`·`--name`·`--opencode-model` 등).
+- `pm import --help` — 전체 플래그(`--fill`·`--name`·`--opencode-model` 등).
 - 설계 근거: ADR-0026(빈 홈 표준)·ADR-0027(import 의미·두 git)·ADR-0032(upstream 하이브리드).

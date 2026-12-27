@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// 추가 리뷰어가 읽는 인스턴스 덮개 파일(`.project_manager/` 아래, 정확한 이름으로 무시).
+/// 1.x 의 리뷰어가 읽던 파일(`.project_manager/` 아래, 정확한 이름으로 무시).
 const OVERLAY_FILE_NAME: &str = "review_context.local.md";
 /// 채택자가 추적 여부를 정하는 문서 — 엔진 ignore 가 무시하면 안 된다.
 const ADOPTER_OWNED_LOCAL_DOCS: [&str; 2] = ["wiki/pm_role.local.md", "wiki/testing.local.md"];

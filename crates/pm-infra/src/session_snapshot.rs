@@ -2,7 +2,7 @@
 //!
 //! 정체성은 하네스 세션 ID 로 그 세션이 연 task 하나다(`resolve_session_task`, cwd 와 열린 task 수를 보지 않는다). 절 차례는 정체성 →
 //! 전언 경고(늘 남김) → 기록 위치 → 진행 중 작업 → 열린 할 일 → 복구 포인터이고, 전체 3초 안에 못 끝내면 정체성과 전언 경고만 낸다.
-//! 결과는 8,000자·24,000바이트 안이다(뒤 절부터 통째로 뺀다). 기록 조회는 같은 프로세스에서 하고 raw 기록 잠금을 잡지 않으며, 띄우는
+//! 결과는 8,000자·24,000바이트 안이다(뒤 절부터 통째로 뺀다). 기록 조회는 같은 프로세스에서 하며, 띄우는
 //! 프로세스는 작업 중 변경 조회 `git --no-optional-locks status --porcelain` 뿐이다(많아야 3회, 회당 1초, 남은 시간을 회마다 다시 잰다).
 //! 아무것도 쓰지 않는다.
 //!
@@ -10,19 +10,17 @@
 //! `board/` 폴더로 바뀌지 않는다, 10), 작업 중 변경 대상은 git 을 부르기 전에 모두 확인해 `.git` 없는 대상은 git 0회 엔진 오류(7)이고
 //! 폴더 없는 대여 슬롯은 `<슬롯> 폴더 없음`(8, PM 확인 1), git 시간 초과만 `조회 불가`이고 그 밖의 git 실패는 엔진 오류(9, PM 확인 2).
 //! 안내 글의 명령 표기는 `pm …` 이다(1). 기록·인자·홈 경로에서 읽어 글에 넣는 값(세션, task 이름, 경로, 다른 대여 행 state, 대여 slot
-//! 이름, task 폴더 이름, 할 일 줄, raw 칸, claimed 파일 이름, 슬롯 이름)은 모두 `inflight_safe_text` 로 줄 경계를 접는다(Python 판은
-//! 할 일·state·slot·task·세션을 그대로 넣고 raw 칸의 U+2028·U+2029·U+0085 를 남긴다, 다른 동작 17·18). 그래서 글을 `py_splitlines` 로
+//! 이름, task 폴더 이름, 할 일 줄, claimed 파일 이름, 슬롯 이름)은 모두 `inflight_safe_text` 로 줄 경계를 접는다(Python 판은
+//! 할 일·state·slot·task·세션을 그대로 넣는다, 다른 동작 17·18). 그래서 글을 `py_splitlines` 로
 //! 나눈 줄 가운데 `## ` 로 시작하는 줄은 절 머리뿐이다.
 
 use crate::ctx::Ctx;
 use crate::ctx_hooks::data_root;
-use crate::delegate_records::ticket_copy_records;
 use crate::fs::{is_absent, is_file, FsError};
 use crate::git::GitError;
 use crate::guard::reviewer_notes;
 use crate::lease_store::lease_dict_rows;
 use crate::paths::{display, leases_file, resolve_lenient, tickets_dir};
-use crate::raw_output::{raw_records, raw_storage_paths};
 use crate::repo_coordinates::{slot_without_git_detail, SLOT_GIT_MARKER};
 use crate::session_board::{records_of, role_card, round_shown, shown, work_summary};
 use crate::session_identity::{active_tasks, lease_slot_path, resolve_session_task, text_field};
@@ -30,8 +28,8 @@ use crate::session_next::next_lines;
 use crate::session_store::{mail, mails_after};
 use crate::task_store::{format_todo_line, read_task_todos};
 use pm_core::ctx_recovery::{
-    cap_snapshot_sections, claimed_tickets_line, fold_join, inflight_capped_line, inflight_safe_text, uncollected_copies_line,
-    unfinished_raw_line, CTX_GUARD_CONTINUITY_GUIDANCE, INFLIGHT_MAX_LINES, INFLIGHT_SLOT_SHOWN, SNAPSHOT_HEARSAY_WARNING,
+    cap_snapshot_sections, claimed_tickets_line, fold_join, inflight_capped_line, inflight_safe_text,
+    CTX_GUARD_CONTINUITY_GUIDANCE, INFLIGHT_SLOT_SHOWN, SNAPSHOT_HEARSAY_WARNING,
     SNAPSHOT_IDENTITY_HEADING, SNAPSHOT_MAX_CHARS, SNAPSHOT_TIMEOUT_SECS, TODO_MAX_SHOWN, WIP_PROBE_MAX_CALLS, WIP_PROBE_TIMEOUT_SECS,
 };
 use pm_core::exit::{EngineError, PmError};
@@ -54,8 +52,6 @@ const TICKET_PREFIX: &str = "T-";
 const TICKET_SUFFIX: &str = ".md";
 /// claimed 상태 폴더 이름.
 const CLAIMED_STATUS: &str = "claimed";
-/// raw 기록의 표면 이름.
-const RAW_SURFACE: &str = "delegate";
 /// 대여 행 칸.
 const LEASED_STATE: &str = "leased";
 
@@ -299,25 +295,13 @@ fn wip_slot_line(ctx: &Ctx, task: &str, deadline: f64, monotonic: &dyn Fn() -> f
     Ok(inflight_capped_line("- 슬롯 WIP: ", &content, ""))
 }
 
-/// `_inflight_section` — 돌려받지 않은 라운드 준비·미마감 raw(잠금 없이)·claimed 티켓·작업 중 변경, 몸통 8줄 상한.
+/// `_inflight_section` — claimed 티켓과 작업 중 변경.
 fn inflight_section(ctx: &Ctx, task: &str, deadline: f64, monotonic: &dyn Fn() -> f64) -> Result<String, EngineError> {
-    let pm_home = data_root(&ctx.home);
-    let uncollected = ticket_copy_records(pm_home, ctx.out, None, true)?;
-    let (_, record_path) = raw_storage_paths(pm_home, RAW_SURFACE, None)?;
-    let unfinished = raw_records(&record_path, true, false)?;
     let claimed: Vec<String> = ticket_names(&tickets_dir(&ctx.home).join(CLAIMED_STATUS))?
         .into_iter()
         .map(|name| name[..name.len() - TICKET_SUFFIX.len()].to_string())
         .collect();
-    let lines = [
-        uncollected_copies_line(&uncollected),
-        unfinished_raw_line(&unfinished, &shown_path(&record_path)),
-        claimed_tickets_line(&claimed),
-        wip_slot_line(ctx, task, deadline, monotonic)?,
-    ];
-    let joined = lines.join("\n");
-    let body: Vec<&str> = py_splitlines(&joined, false).into_iter().take(INFLIGHT_MAX_LINES).collect();
-    Ok(format!("## 진행 중 작업 (기록 실측)\n{}\n", body.join("\n")))
+    Ok(format!("## 진행 중 작업 (기록 실측)\n{}\n{}\n", claimed_tickets_line(&claimed), wip_slot_line(ctx, task, deadline, monotonic)?))
 }
 
 /// `build_snapshot(home, session_id, monotonic=)` — 절마다 끝낸 뒤 3초를 넘겼으면 정체성과 전언 경고만으로 끝낸다.
@@ -476,28 +460,6 @@ mod tests {
         assert!(text.chars().count() <= SNAPSHOT_MAX_CHARS && text.len() <= SNAPSHOT_MAX_BYTES);
     }
 
-    fn seed_rounds(home: &PoolHome, rows: &[String]) {
-        let body = rows.join("\n") + if rows.is_empty() { "" } else { "\n" };
-        std::fs::write(home.home.local_dir.join("delegate-rounds.jsonl"), body).unwrap();
-    }
-
-    /// 라운드 준비 행. `copy` 는 그 OS 의 절대 경로여야 읽힌다(Windows 에서 `/c/…` 는 절대 경로가 아니라 행을 건너뛴다).
-    fn round_row(ticket: &str, collected: bool) -> String {
-        let collected = if collected { r#""2026-08-20T00:00:00.000000+00:00""# } else { "null" };
-        let copy = Path::new(env!("CARGO_MANIFEST_DIR")).join("c").join(format!("{ticket}.md"));
-        format!(
-            r#"{{"ticket": "{ticket}", "cluster": "C-{ticket}", "role": "architect", "ordinal": 1, "run_id": "{}", "copy": {}, "board_rel": "wiki/tickets/rounds/{ticket}/architect-1.md", "prepared_at": "2026-08-21T00:00:00.000000+00:00", "collected_at": {collected}}}"#,
-            "a".repeat(32),
-            pm_pycompat::pyjson::dumps_str(&display(&copy))
-        )
-    }
-
-    fn seed_raw(home: &PoolHome, records: &str) {
-        std::fs::write(home.home.local_dir.join("raw_outputs.json"), format!(r#"{{"version": 1, "records": [{records}]}}"#)).unwrap();
-    }
-
-    const RAW_R1: &str = r#"{"id": "r1", "surface": "delegate", "harness": "codex", "model": "gpt", "role": "architect", "attempt": "1", "pid": 999, "started_at": "2026-08-21T00:00:00.000000+00:00", "raw_path": "/r/raw-r1.txt", "finished_at": null}"#;
-
     fn seed_todos(home: &PoolHome, task: &str, todos: &[(&str, &str)]) {
         let rows: Vec<String> = todos.iter().enumerate().map(|(i, (text, created))| format!(r#"{{"id": {}, "text": "{text}", "created": "{created}"}}"#, i + 1)).collect();
         let path = task_dir(&home.home, task).join("todo.json");
@@ -506,7 +468,7 @@ mod tests {
     }
 
     /// 기록에서 읽은 값의 줄 경계는 접힌다(다른 동작 17·18) — 할 일 글, 다른 대여 행 state, 이 task 의 slot 이름, 둘째 task 폴더 이름, 세션
-    /// 값(기록 행과 인자), raw surface 에 글자와 `## 가짜` 를 넣어도 `py_splitlines` 로 나눈 줄 가운데 `## ` 로 시작하는 줄은 여섯 절 머리뿐이다.
+    /// 값(기록 행과 인자)에 글자와 `## 가짜` 를 넣어도 `py_splitlines` 로 나눈 줄 가운데 `## ` 로 시작하는 줄은 여섯 절 머리뿐이다.
     /// 파일 이름에 쓸 수 없는 글자(Windows 의 C0 제어 글자)는 폴더를 만드는 두 칸에서만 뺀다.
     #[test]
     fn record_fields_with_line_breaks_do_not_forge_headings() {
@@ -533,7 +495,6 @@ mod tests {
             }
             let path = task_dir(&home.home, "main").join("todo.json");
             std::fs::write(path, format!(r#"{{"next_id": 2, "todos": [{{"id": 1, "text": {}, "created": "2026-12-01T00:00:00+00:00"}}]}}"#, as_json(&forged))).unwrap();
-            seed_raw(&home, &format!(r#"{{"id": "r1", "surface": {}, "harness": "codex", "started_at": "2026-08-21T00:00:00Z", "raw_path": "/r"}}"#, as_json(&forged)));
             let text = text_of(snapshot_with(&home, &FakeGit::new(), Some(&session), &zero).unwrap());
             let headings: Vec<&str> = py_splitlines(&text, false).into_iter().filter(|line| line.starts_with("## ")).collect();
             assert_eq!(headings, HEADINGS, "{boundary:?}\n{text}");
@@ -628,51 +589,21 @@ mod tests {
         assert_eq!(ticket_counts(&home.home).unwrap().1[3], ("blocked", 0));
     }
 
-    /// `test_inflight_section_surfaces_uncollected_raw_claimed_and_wip`.
+    /// `test_inflight_section_surfaces_uncollected_raw_claimed_and_wip` 바꿔 옮김 — claimed 티켓과 작업 중 변경 두 줄이다.
     #[test]
-    fn inflight_section_surfaces_uncollected_raw_claimed_and_wip() {
+    fn inflight_section_shows_claimed_and_wip() {
         let home = snapshot_home(&["main"], "main");
-        seed_rounds(&home, &[round_row("T-0787", false), round_row("T-0786", true)]);
-        seed_raw(&home, RAW_R1);
         std::fs::write(tickets_dir(&home.home).join("claimed").join("T-9999-extra.md"), "fixture\n").unwrap();
-        let text = snapshot(&home);
-        let section = section(&text, "## 진행 중 작업 (기록 실측)");
-        let record = home.home.local_dir.join("raw_outputs.json");
-        let rows = crate::raw_output::raw_records(&record, true, false).unwrap();
         assert_eq!(
-            section,
-            format!(
-                "- 돌려받지 않은 라운드 준비 1건: T-0787 architect#1 → `pm delegate ticket copies --uncollected`\n{}\n\
-                 - claimed 티켓 2건: T-0000-fixture · T-9999-extra\n\
-                 - 슬롯 WIP: work/product_1 staged 0 / 미staged 0 / untracked 0 · PM 홈 staged 0 / 미staged 0 / untracked 0\n",
-                unfinished_raw_line(&rows, &display(&record))
-            )
+            section(&snapshot(&home), "## 진행 중 작업 (기록 실측)"),
+            "- claimed 티켓 2건: T-0000-fixture · T-9999-extra\n\
+             - 슬롯 WIP: work/product_1 staged 0 / 미staged 0 / untracked 0 · PM 홈 staged 0 / 미staged 0 / untracked 0\n"
         );
-        assert!(section.contains("- 미마감 위임 raw 1건: 2026-08-21T00:00:00.000000+00:00 delegate/codex (기록 파일: "));
     }
 
-    /// `test_inflight_section_absent_records_render_zero_counts`.
-    #[test]
-    fn inflight_section_absent_records_render_zero_counts() {
-        let home = snapshot_home(&["main"], "main");
-        let text = snapshot(&home);
-        assert!(text.contains("돌려받지 않은 라운드 준비 0건") && text.contains("미마감 위임 raw 0건") && text.contains("claimed 티켓 1건: T-0000-fixture"));
-    }
-
-    /// `test_inflight_section_corrupt_delegate_record_fails_snapshot` — UTF-8 아닌 위임 기록은 snapshot 을 실패시킨다.
-    #[test]
-    fn inflight_section_corrupt_delegate_record_fails_snapshot() {
-        let home = snapshot_home(&["main"], "main");
-        std::fs::write(home.home.local_dir.join("delegate-rounds.jsonl"), b"\xff\xfe \xf8\xa1 not valid utf-8\n").unwrap();
-        assert!(snapshot_with(&home, &FakeGit::new(), Some("s-main"), &zero).is_err());
-    }
-
-    /// 대여 기록·raw 기록·할 일 손상과 task 폴더 읽기 실패는 엔진 오류이고 쓰지 않는다.
+    /// 대여 기록·할 일 손상과 task 폴더 읽기 실패는 엔진 오류이고 쓰지 않는다.
     #[test]
     fn damaged_records_fail_snapshot() {
-        let raw = snapshot_home(&["main"], "main");
-        std::fs::write(raw.home.local_dir.join("raw_outputs.json"), "{").unwrap();
-        assert!(snapshot_with(&raw, &FakeGit::new(), Some("s-main"), &zero).is_err());
         let todo = snapshot_home(&["main"], "main");
         std::fs::write(task_dir(&todo.home, "main").join("todo.json"), "[").unwrap();
         assert!(snapshot_with(&todo, &FakeGit::new(), Some("s-main"), &zero).is_err());
@@ -684,23 +615,10 @@ mod tests {
         assert!(snapshot_with(&broken, &FakeGit::new(), Some("s-main"), &zero).is_err());
     }
 
-    /// `test_inflight_raw_query_never_enters_record_lock` 바꿔 옮김 — raw 기록 잠금 파일(`raw_outputs.json.lock`)이 없을 때 snapshot 뒤에도
-    /// 생기지 않는다(잠금을 잡았다면 잠금 파일을 만든다). 미마감 행은 그대로 읽는다.
-    #[test]
-    fn inflight_raw_query_never_enters_record_lock() {
-        let home = snapshot_home(&["main"], "main");
-        seed_raw(&home, RAW_R1);
-        let lock = home.home.local_dir.join("raw_outputs.json.lock");
-        assert!(!lock.exists());
-        assert!(snapshot(&home).contains("미마감 위임 raw 1건"));
-        assert!(!lock.exists(), "snapshot 은 raw 기록 잠금을 잡지 않는다");
-    }
-
-    /// `test_inflight_section_folds_pathological_counts_within_line_and_section_caps` — 돌려받지 않은 500·claimed 300.
+    /// `test_inflight_section_folds_pathological_counts_within_line_and_section_caps` — claimed 300.
     #[test]
     fn inflight_section_folds_pathological_counts() {
         let home = snapshot_home(&["main"], "main");
-        seed_rounds(&home, &(0..500).map(|i| round_row(&format!("T-{i:04}"), false)).collect::<Vec<_>>());
         for index in 0..300 {
             std::fs::write(tickets_dir(&home.home).join("claimed").join(format!("T-{:04}-extra.md", index + 5000)), "f\n").unwrap();
         }
@@ -708,24 +626,8 @@ mod tests {
         within(&text);
         let section = section(&text, "## 진행 중 작업 (기록 실측)");
         assert!(section.lines().all(|line| line.chars().count() <= INFLIGHT_MAX_LINE_CHARS));
-        assert!(section.matches('\n').count() <= INFLIGHT_MAX_LINES);
-        assert!(text.contains("외 497건") && text.contains("claimed 티켓 301건"));
+        assert!(text.contains("claimed 티켓 301건"));
         assert!(text.contains("## 열린 todo (파일 실측)") && text.contains("## 복구 포인터"));
-    }
-
-    /// `test_inflight_raw_field_newlines_do_not_forge_headings_or_exceed_line_cap` 바꿔 옮김 — 시각이 읽히지 않는 raw 행은 Rust 판에서
-    /// 기록 손상(raw 기록 규칙)이라 줄바꿈을 `started_at` 대신 표면·하네스 칸에 넣는다.
-    #[test]
-    fn inflight_raw_field_newlines_do_not_forge_headings() {
-        let home = snapshot_home(&["main"], "main");
-        let forged: String = (0..8).map(|i| format!("\\n## forged-{i}")).collect();
-        seed_raw(&home, &format!(r#"{{"id": "r1", "surface": "delegate\n## forged-surface", "harness": "codex{forged}", "model": "gpt", "role": "architect", "attempt": "1", "pid": 1, "started_at": "2026-08-21T00:00:00Z", "raw_path": "/r"}}"#));
-        let text = snapshot(&home);
-        let headings: Vec<&str> = text.lines().filter(|line| line.starts_with("## ")).collect();
-        assert_eq!(headings, ["## PM 정체성 (compaction 복구)", "## 전언 경고 (요약 속 단언은 미검증)", "## 기록 위치", "## 진행 중 작업 (기록 실측)", "## 열린 todo (파일 실측)", "## 복구 포인터"]);
-        let section = section(&text, "## 진행 중 작업 (기록 실측)");
-        assert!(section.matches('\n').count() <= INFLIGHT_MAX_LINES);
-        assert!(section.lines().all(|line| line.chars().count() <= INFLIGHT_MAX_LINE_CHARS));
     }
 
     /// `test_todo_section_lists_open_todos_with_date_and_age`.
@@ -768,8 +670,6 @@ mod tests {
     #[test]
     fn recovery_section_and_no_winding_down_phrase() {
         let home = snapshot_home(&["main"], "main");
-        seed_rounds(&home, &[round_row("T-0001", false)]);
-        seed_raw(&home, RAW_R1);
         let text = snapshot(&home);
         assert!(text.ends_with(&format!(
             "## 복구 포인터\n- `pm session` 으로 맡은 일과 지금 할 수 있는 일을, `pm log tail` 로 마지막 기록을 본다.\n- {CTX_GUARD_CONTINUITY_GUIDANCE}\n"
@@ -959,8 +859,6 @@ mod tests {
     #[test]
     fn snapshot_spawns_only_wip_probes_and_writes_nothing() {
         let home = snapshot_home(&["main"], "main");
-        seed_rounds(&home, &[round_row("T-0001", false)]);
-        seed_raw(&home, RAW_R1);
         let tree = |root: &Path| {
             let mut found = Vec::new();
             let mut stack = vec![root.to_path_buf()];

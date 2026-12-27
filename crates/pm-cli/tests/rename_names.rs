@@ -108,17 +108,20 @@ fn renaming_the_reviewer_keeps_every_review() {
     pm_infra::pool_store::edit_records(&lab.engine_home(), |records| {
         records.named_mut("", "code-reviewer").unwrap().work.pop();
         let lease = records.leases.iter_mut().find(|lease| Some(&lease.slot) == work.slot.as_ref()).unwrap();
-        lease.waiting = Some(pm_core::worktree_records::Waiting { cluster: "C-rate".into(), name: "code-reviewer".into(), text: "환율을 본다".into(), harness: None, model: None, new: false, since: "2026-12-01T00:00:00+00:00".into() });
+        lease.waiting = [("code-reviewer", "환율을 본다"), ("code-reviewer#ux", "화면을 본다")].map(|(name, text)| pm_core::worktree_records::Waiting { cluster: "C-rate".into(), name: name.into(), text: text.into(), harness: None, model: None, new: false, since: "2026-12-01T00:00:00+00:00".into() }).to_vec();
         Ok(())
     })
     .unwrap();
+    // 기다리는 리뷰가 쓸 이름으로는 바꾸지 못한다. 한 이름의 줄이 둘이 된다.
+    let taken = lab.rename(&["session", "rename", "code-reviewer", "code-reviewer#ux"]);
+    assert!(taken.code == 1 && taken.err.contains("code-reviewer#ux 에 맡길 리뷰가 전체 시험을 기다린다"), "{taken:?}");
     let done = lab.rename(&["session", "rename", "code-reviewer", "code-reviewer#2"]);
     assert_eq!(done.code, 0, "{done:?}");
     let records = lab.records();
     let row = records.named("billing", "code-reviewer#2").unwrap();
     assert_eq!((row.session.as_str(), row.task.as_str(), row.formerly.as_slice(), row.work.len()), (reviewer.as_str(), "", &["code-reviewer".to_string()][..], 1));
-    let waiting = records.leases.iter().find_map(|lease| lease.waiting.as_ref()).unwrap();
-    assert_eq!((waiting.name.as_str(), waiting.text.as_str()), ("code-reviewer#2", "환율을 본다"));
+    let waiting: Vec<(&str, &str)> = records.leases.iter().flat_map(|lease| &lease.waiting).map(|waiting| (waiting.name.as_str(), waiting.text.as_str())).collect();
+    assert_eq!(waiting, [("code-reviewer#2", "환율을 본다"), ("code-reviewer#ux", "화면을 본다")]);
     assert!(records.named("", "code-reviewer").is_none());
     // 옛 이름으로 부르면 새 이름을 알려 주고 하나 더 띄우지 않는다.
     let launches = lab.launches().len();

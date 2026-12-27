@@ -19,8 +19,8 @@ const PM_FILE = process.platform === "win32" ? "pm.exe" : "pm";
 for (const [name, value] of Object.entries({FAKE_PM, REAL_PM, OPENCODE_DIR, WORK_DIR})) {
   if (!value) throw new Error(`인자 없음: ${name}`);
 }
-const LIB_FILES = ["delegate-channel-core.cjs", "pm-hook.cjs"];
-const PLUGIN_FILES = ["delegate-channel.js", "pm.js"];
+const LIB_FILES = ["pm-hook.cjs"];
+const PLUGIN_FILES = ["pm.js"];
 // 세 하네스 한도 200,000·비율 70/80/90 기록(`tests/hook_cli.rs` 의 `BUDGET_RECORD` 와 같은 값).
 const BUDGET_RECORD = {
   applied_at: "2026-12-10T20:00:00+00:00",

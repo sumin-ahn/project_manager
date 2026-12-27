@@ -1780,7 +1780,7 @@ async fn nav_shows_one_group_and_upstream_has_its_own_section() {
         .map(|button| button.text_content().expect("글").trim_end_matches(|c: char| c.is_ascii_digit()).to_string())
         .collect();
     assert_eq!(labels, strings(&["프로젝트 정보", "실행·테스트", "사용자", "업데이트", "컨텍스트 한도", "도구별 설정", "작업 위임",
-                                 "교차 검토", pm_manager_model::EXTRA_GROUP, pm_manager_model::ADAPTER_NAV]));
+                                 pm_manager_model::EXTRA_GROUP, pm_manager_model::ADAPTER_NAV]));
     assert_eq!(text_of(&root, "nav-marks-runtime"), "1");
     assert_eq!(text_of(&root, &format!("nav-marks-{}", pm_manager_model::EXTRA_GROUP)), "2");
     assert!(!has(&root, "nav-marks-ctx") && has(&root, "nav-ctx"));
@@ -1884,12 +1884,12 @@ async fn applied_lines_fill_one_result_box_without_alert() {
     assert_eq!(text_of(&root, "settings-command"), "반영:\n.claude/settings.json autoCompactWindow 180000 → 170000");
     assert!(root.query_selector(r#"[role="alert"]"#).expect("선택자").is_none());
     SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult {
-        applied: strings(&[".claude/agents/architect.md 다시 그림"]) })));
+        applied: strings(&[".opencode/agents/pm.md 다시 그림"]) })));
     click(&root, "nav-runtime").await;
     change(&root, r#"input[aria-label="qa.live.cmd"]"#, "python3.12", "input").await;
     click(&root, "save").await;
     assert_eq!(count(&root, "settings-command"), 1);
-    assert_eq!(text_of(&root, "settings-command"), "반영:\n.claude/agents/architect.md 다시 그림");
+    assert_eq!(text_of(&root, "settings-command"), "반영:\n.opencode/agents/pm.md 다시 그림");
     assert!(!has(&root, "settings-note"));
     SAVE_REPLY.with(|slot| *slot.borrow_mut() = Some(Ok(ConfSaveResult { applied: Vec::new() })));
     change(&root, r#"input[aria-label="qa.live.cmd"]"#, "python3.13", "input").await;
@@ -2111,69 +2111,22 @@ async fn model_list_failure_shows_the_reason_and_keeps_a_text_field() {
     assert_eq!(settings_calls(), vec![("delegate_models".to_string(), serde_json::json!([DEMO, "claude"]))]);
 }
 
-// ── 교차 검토 세트와 절 스위치, 엔진이 적는 키 (SettingsTab 34~38) ─────────────────
-
-/// 교차 검토 세트에 도구·모델을 적은 값.
-fn reviewer_tuple() -> ConfValues {
-    demo_with(&[("additional_reviewer.harness", "claude"), ("additional_reviewer.model", "model-a")])
-}
+// ── 세트 끄기 (SettingsTab 34) ─────────────────────────────────────────────
 
 /// SettingsTab 34 — 세트를 끄면 적혀 있던 줄만 함께 지운다(없던 생각 깊이 줄은 건드리지 않는다).
 #[wasm_bindgen_test]
 async fn turning_a_unit_off_deletes_only_present_lines() {
-    reset_settings(scene(reviewer_tuple()));
+    reset_settings(scene(demo_with(&[("delegate.architect.harness", "claude"), ("delegate.architect.model", "model-a")])));
     let root = mount(settings_app);
     settle().await;
-    click(&root, "nav-additional_reviewer").await;
-    assert_eq!(all(&by_testid(&root, "unit-additional_reviewer"), r#"input[type="checkbox"]"#).len(), 1);
-    toggle(&root, "additional_reviewer").await;
+    click(&root, "nav-delegate").await;
+    assert_eq!(all(&by_testid(&root, "unit-delegate.architect"), r#"input[type="checkbox"]"#).len(), 1);
+    toggle(&root, "delegate.architect").await;
     click(&root, "save").await;
     let calls = settings_calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(serde_json::to_string(&calls[0].1).expect("글"),
-               format!(r#"["{DEMO}",{{"additional_reviewer.harness":null,"additional_reviewer.model":null}}]"#));
-}
-
-/// SettingsTab 35 — 교차 검토 도구가 없으면 그 절의 나머지 칸이 잠기고 까닭 한 줄이 선다. 세트 자체는 잠기지 않는다.
-#[wasm_bindgen_test]
-async fn reviewer_switch_off_locks_the_rest_of_the_group() {
-    let reason = registry_row("additional_reviewer.rounds_max").governed_by.expect("스위치").reason;
-    reset_settings(scene(demo_values()));
-    let root = mount(settings_app);
-    settle().await;
-    click(&root, "nav-additional_reviewer").await;
-    assert!(text_of(&root, "switched-off-additional_reviewer").contains(&reason));
-    assert!(field_disabled(&root, r#"input[aria-label="additional_reviewer.rounds_max 직접 정함"]"#));
-    assert!(root.query_selector(r#"input[aria-label="additional_reviewer.rounds_max"]"#).expect("선택자").is_none());
-    assert!(!field_disabled(&root, r#"input[aria-label="additional_reviewer 직접 정함"]"#));
-    reset_settings(scene(reviewer_tuple()));
-    let again = mount(settings_app);
-    settle().await;
-    click(&again, "nav-additional_reviewer").await;
-    assert!(!has(&again, "switched-off-additional_reviewer") && has(&again, "group-additional_reviewer"));
-    assert!(!field_disabled(&again, r#"input[aria-label="additional_reviewer.rounds_max 직접 정함"]"#));
-}
-
-/// SettingsTab 36·37 — 위임 사용을 끄면 역할 세트가 잠기고 값은 회색으로 남는다. 줄이 없으면 기본값(켜짐)이라 잠기지 않는다.
-#[wasm_bindgen_test]
-async fn delegate_switch_locks_role_units_only_when_off() {
-    let reason = registry_row("delegate.timeout").governed_by.expect("스위치").reason;
-    reset_settings(scene(demo_with(&[("delegate.enabled", "false")])));
-    let root = mount(settings_app);
-    settle().await;
-    click(&root, "nav-delegate").await;
-    assert!(text_of(&root, "switched-off-delegate").contains(&reason));
-    assert!(field_disabled(&root, r#"input[aria-label="delegate.developer 직접 정함"]"#));
-    assert!(root.query_selector(r#"[aria-label="delegate.developer.harness"]"#).expect("선택자").is_none());
-    assert!(text_of(&root, "conf-delegate.developer.harness").contains("claude"));
-    assert!(!field_disabled(&root, r#"input[aria-label="delegate.enabled 직접 정함"]"#));
-    assert!(disabled(&root, "save"));
-    reset_settings(scene(demo_values()));
-    let again = mount(settings_app);
-    settle().await;
-    click(&again, "nav-delegate").await;
-    assert!(!has(&again, "switched-off-delegate") && has(&again, "group-delegate"));
-    assert!(!field_disabled(&again, r#"input[aria-label="delegate.developer 직접 정함"]"#));
+               format!(r#"["{DEMO}",{{"delegate.architect.harness":null,"delegate.architect.model":null}}]"#));
 }
 
 // ── 접기와 원본 위치 (SettingsTab 40·41·44) ──────────────────────────────────
@@ -2425,7 +2378,7 @@ async fn names_wrap_and_nothing_is_truncated() {
 
     click(&root, "nav-delegate").await;
     let caption = element_with_text(&root, "caption",
-                                    &registry_description("delegate.<role>[.hard][.fallback].{harness,model,reasoning}"));
+                                    &registry_description("delegate.<role>[.hard].{harness,model,reasoning}"));
     assert_eq!(caption.tag_name(), "CAPTION");
     assert!(!has_class(&caption, "truncate"));
     let head = caption.closest("table").expect("선택자").expect("표").query_selector("th").expect("선택자").expect("머리 칸");
@@ -2483,46 +2436,21 @@ async fn fill_recommended_saves_once_and_shows_only_on_the_first_question() {
     assert!(settings_calls().is_empty());
 }
 
-/// QuestionMode 5·6 — 스위치를 끈 값이면 그 스위치가 잠그는 항목은 묻지 않고, 기본값(켜짐)이면 묻는다. 질문 중에 끄는 답을 하면
-/// 그 뒤의 잠긴 항목을 건너뛴다. 바뀐 답이 없으면 저장을 부르지 않는다.
+/// QuestionMode 5·6 — 묻는 행을 차례대로 끝까지 하나씩 묻는다. 바뀐 답이 없으면 저장을 부르지 않고, 있으면 한 번 부른다.
 #[wasm_bindgen_test]
-async fn question_mode_skips_rows_switched_off_by_answers() {
-    let governed: Vec<String> = asked_rows().into_iter()
-        .filter(|row| row.governed_by.as_ref().is_some_and(|governor| governor.on.is_some())).map(|row| row.key).collect();
-    assert!(!governed.is_empty());
-    reset_settings(scene(conf_values(&[("delegate.enabled", "false")])));
-    let root = mount(settings_app);
-    settle().await;
-    press(&root, "질문형으로").await;
-    let asked = ask_to_the_end(&root).await;
-    assert!(asked.iter().any(|key| key == "delegate.enabled"), "{asked:?}");
-    assert!(governed.iter().all(|key| !asked.contains(key)), "{asked:?}");
-    assert!(settings_calls().is_empty());
-
-    reset_settings(scene(conf_values(&[])));
-    let again = mount(settings_app);
-    settle().await;
-    press(&again, "질문형으로").await;
-    let asked = ask_to_the_end(&again).await;
-    assert!(governed.iter().all(|key| asked.contains(key)), "{asked:?}");
-    assert_eq!(settings_calls().len(), 1);
-
-    reset_settings(scene(conf_values(&[])));
-    let third = mount(settings_app);
-    settle().await;
-    press(&third, "질문형으로").await;
-    while question_title(&third) != "delegate.enabled" {
-        enter(&third, r#"[data-testid="question-mode"] input"#).await;
+async fn question_mode_asks_every_row_and_saves_only_changes() {
+    let rows = asked_rows();
+    let every: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
+    let filled: Vec<(String, String)> =
+        rows.iter().filter_map(|row| row.recommended.clone().map(|value| (row.key.clone(), value))).collect();
+    for (values, saves) in [(ConfValues::new(filled), 0), (conf_values(&[]), 1)] {
+        reset_settings(scene(values));
+        let root = mount(settings_app);
+        settle().await;
+        press(&root, "질문형으로").await;
+        assert_eq!(ask_to_the_end(&root).await, every);
+        assert_eq!(settings_calls().len(), saves);
     }
-    change(&third, r#"input[aria-label="delegate.enabled 값"]"#, "false", "input").await;
-    enter(&third, r#"input[aria-label="delegate.enabled 값"]"#).await;
-    assert_eq!(question_title(&third), "additional_reviewer.harness");
-    let rest = ask_to_the_end(&third).await;
-    assert!(governed.iter().all(|key| !rest.contains(key)), "{rest:?}");
-    let calls = settings_calls();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].1[1]["delegate.enabled"], "false");
-    assert!(calls[0].1[1].get("delegate.developer.harness").is_none());
 }
 
 /// [편집형으로] 로 질문형을 떠나면 자리·답이 버려지고, 다시 [질문형으로] 는 첫 자리부터다. 저장하지 않는다.

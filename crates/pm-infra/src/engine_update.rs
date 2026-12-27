@@ -15,7 +15,7 @@
 //! 넘어가기가 넘긴다)은 v1 홈에서만 받는다. 다리의 홈 단계를 마친 홈이면 맞추기 잠금 안 첫머리에서 클론 단계를 돈다. `--check`·
 //! `--changes` 는 다리를 보지 않는다.
 
-use crate::bridge::{bridge_pending_line, bridge_state, clone_stage, interrupted_lines, read_v1_dirty, rerun_line, run_bridge, v1_home, BridgeState};
+use crate::bridge::{bridge_pending_line, bridge_state, clone_stage, interrupted_lines, pc_left_behind, read_v1_dirty, rerun_line, run_bridge, v1_home, BridgeState};
 use crate::conf_store::load;
 use crate::ctx::Ctx;
 use crate::engine_check::CheckForm;
@@ -218,6 +218,12 @@ pub fn run_engine_update(place: UpdatePlace<'_>, running: &EngineIdentity, optio
     if options.finish {
         let Some(ctx) = place.project() else { unreachable!("--finish 는 홈을 찾은 뒤에만 온다") };
         return finish(ctx, running, options.dry_run, interrupt).map(UpdateRun::kept);
+    }
+    if let (None, Some(ctx)) = (&options.source, place.project()) {
+        if pc_left_behind(&ctx.home)? {
+            ctx.out.line("다리: 이 PC 에 남은 1.x 의 것부터 옮긴다. 새 판은 그 뒤의 pm update 가 받는다");
+            return finish(ctx, running, options.dry_run, interrupt).map(UpdateRun::kept);
+        }
     }
     let release = match place.project() {
         Some(ctx) => read_pin(&ctx.home.root)?.release,

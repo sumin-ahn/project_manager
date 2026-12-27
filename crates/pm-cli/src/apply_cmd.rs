@@ -10,9 +10,8 @@ use crate::record::push_files;
 use pm_core::conf_reasoning::{is_reasoning_profile_key, reasoning_values, PER_MODEL_REASONING_HARNESSES};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::harness_ctx_rules::is_input_key;
-use pm_core::install_rules::session_reopen_notice;
-use pm_core::render_rules::{delegate_harness_conf_keys, local_conf_operational_map};
-use pm_infra::agent_cards::{card_targets, plan_agent_cards, CardError};
+use pm_core::conf_schema::OPERATIONAL_CONF_KEYS;
+use pm_infra::agent_cards::{plan_pm_card, CardError};
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::local_conf_write_lock;
 use pm_infra::harness_ctx::{plan_in_process, printable_violations, CtxFailure};
@@ -20,9 +19,7 @@ use pm_infra::harness::contract::{normalize_reasoning, reasoning_allowed, Listin
 use pm_infra::install_conf::{proposed_conf_values, write_conf_keys_locked};
 use pm_infra::install_files::{write_render_outputs, DestRoot, RenderOutput};
 use pm_infra::process::{child_env_of, InterruptGuard};
-use pm_infra::render::RenderCtx;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
-use std::collections::BTreeSet;
 
 const LOCAL_CONF_REL: &str = ".project_manager/local.conf";
 /// 이 명령으로 바꾸지 않는 키 묶음(upstream 은 `pm config upstream` 이 정한다, BE-2 설계 P-2).
@@ -57,17 +54,11 @@ impl ApplyError {
     }
 }
 
-/// 반영 결과 — local.conf 가 바뀌었나, 바꾼 파일, 반영 줄, 다시 열기 알림.
+/// 반영 결과 — local.conf 가 바뀌었나, 바꾼 파일, 반영 줄.
 struct Applied {
     written: Vec<String>,
     changed: bool,
     applied: Vec<String>,
-    reopen: Option<&'static str>,
-}
-
-/// 렌더 값이 되는 local.conf 키(운영 키·위임 모델/추론 키와 위임 하네스 키, Python `render_input_conf_keys`).
-fn render_input_conf_keys() -> BTreeSet<String> {
-    local_conf_operational_map().into_iter().map(|(key, _)| key).chain(delegate_harness_conf_keys().into_iter().map(|(_, key)| key)).collect()
 }
 
 pub(crate) fn run(ctx: &Ctx, sets: &[(String, String)], json: bool) -> Result<Exit, PmError> {
@@ -158,11 +149,10 @@ fn engine_failure(error: impl Into<EngineError>) -> ApplyFailure {
 /// 잠금 안 — 제안 값, 계획, 기록.
 fn apply(ctx: &Ctx, root: &DestRoot, updates: &[(String, Option<String>)], guard: &InterruptGuard) -> Result<Applied, ApplyFailure> {
     let values = proposed_conf_values(&ctx.home.local_conf, updates)?;
-    let render_keys = render_input_conf_keys();
     let all = updates.is_empty();
     let ctx_step = all || updates.iter().any(|(key, _)| is_input_key(key));
     let reasoning_step = all || updates.iter().any(|(key, _)| is_reasoning_profile_key(key));
-    let render_step = all || updates.iter().any(|(key, _)| render_keys.contains(key));
+    let render_step = all || updates.iter().any(|(key, _)| OPERATIONAL_CONF_KEYS.iter().any(|(_, known)| known == key));
     let child_env = child_env_of(ctx.env);
     let mut listings = ModelListings::new();
     let listing = listing_ctx(&ctx.home.root, ctx.env, guard, &mut listings);
@@ -177,16 +167,14 @@ fn apply(ctx: &Ctx, root: &DestRoot, updates: &[(String, Option<String>)], guard
     if reasoning_step {
         plan_reasoning(&ctx.home.root, &values, &child_env, &listing)?;
     }
-    let outputs = if render_step {
-        let render = RenderCtx { home_root: &ctx.home.root, child_env: &child_env, listing: &listing };
-        let targets = card_targets(root, ctx.out).map_err(|error| engine_failure(EngineError::from(error)))?;
-        match plan_agent_cards(&render, root, &targets, &values) {
-            Ok(outputs) => outputs,
+    let output = if render_step {
+        match plan_pm_card(root, ctx.out, &values) {
+            Ok(output) => output,
             Err(CardError::Render(error)) => return Err(ApplyFailure::Apply(ApplyError::refused(vec![error.to_string()]))),
-            Err(error) => return Err(engine_failure(EngineError::from(error))),
+            Err(error) => return Err(engine_failure(error)),
         }
     } else {
-        Vec::new()
+        None
     };
     let changed = if all {
         false
@@ -202,9 +190,11 @@ fn apply(ctx: &Ctx, root: &DestRoot, updates: &[(String, Option<String>)], guard
         written.extend(ctx_written);
         applied.extend(lines);
     }
-    commit_render(root, &outputs, &mut written)?;
-    applied.extend(outputs.iter().map(|output| format!("{} 다시 그림", output.relpath)));
-    Ok(Applied { changed, applied, reopen: session_reopen_notice(&written), written })
+    if let Some(output) = output {
+        commit_render(root, &output, &mut written)?;
+        applied.push(format!("{} 다시 그림", output.relpath));
+    }
+    Ok(Applied { changed, applied, written })
 }
 
 /// 사용 한도 단계 실패 → 반영 실패(계획 거부 3, 쓰기 단계 1 — 앞 단계가 바꾼 파일을 앞에 적는다), Ctrl+C, 엔진 오류.
@@ -262,27 +252,24 @@ fn plan_reasoning(
     }
 }
 
-/// 그리기 단계 기록 — 파일마다 쓰고, 실패면 그때까지 바꾼 파일을 적은 쓰기 단계 실패.
-fn commit_render(root: &DestRoot, outputs: &[RenderOutput], written: &mut Vec<String>) -> Result<(), ApplyFailure> {
-    for output in outputs {
-        if let Err(error) = write_render_outputs(root, std::slice::from_ref(output)) {
-            return Err(ApplyFailure::Apply(ApplyError {
-                violations: vec![format!("{} 를 쓰지 못했습니다 ({}).", output.relpath, EngineError::from(error).detail)],
-                written: written.clone(),
-                write_stage: true,
-            }));
-        }
-        written.push(output.relpath.clone());
+/// 그리기 단계 기록 — 실패면 그때까지 바꾼 파일을 적은 쓰기 단계 실패.
+fn commit_render(root: &DestRoot, output: &RenderOutput, written: &mut Vec<String>) -> Result<(), ApplyFailure> {
+    if let Err(error) = write_render_outputs(root, std::slice::from_ref(output)) {
+        return Err(ApplyFailure::Apply(ApplyError {
+            violations: vec![format!("{} 를 쓰지 못했습니다 ({}).", output.relpath, EngineError::from(error).detail)],
+            written: written.clone(),
+            write_stage: true,
+        }));
     }
+    written.push(output.relpath.clone());
     Ok(())
 }
 
-/// 출력 — `--json` 은 한 줄(`{"changed": …, "applied": [반영 줄…, 다시 열기 알림]}`), 아니면 사람용 줄.
+/// 출력 — `--json` 은 한 줄(`{"changed": …, "applied": [반영 줄…]}`), 아니면 사람용 줄.
 fn print_result(ctx: &Ctx, updates: &[(String, Option<String>)], applied: &Applied, json: bool) {
     let out = ctx.out;
-    let reopen: Vec<String> = applied.reopen.iter().map(|notice| notice.to_string()).collect();
     if json {
-        let lines = applied.applied.iter().chain(&reopen).map(|line| JValue::Str(line.clone())).collect();
+        let lines = applied.applied.iter().map(|line| JValue::Str(line.clone())).collect();
         let value = JValue::Obj(vec![("changed".to_string(), JValue::Bool(applied.changed)), ("applied".to_string(), JValue::Arr(lines))]);
         out.line(&dumps(&value, JsonLayout::OneLine));
         return;
@@ -296,8 +283,5 @@ fn print_result(ctx: &Ctx, updates: &[(String, Option<String>)], applied: &Appli
     }
     if applied.applied.is_empty() {
         out.line("파생 파일: 바뀐 줄 없음 (이미 local.conf 값과 같다).");
-    }
-    for line in &reopen {
-        out.line(line);
     }
 }

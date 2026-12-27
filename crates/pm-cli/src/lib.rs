@@ -5,7 +5,6 @@
 //! 먼저이고 git 실행기는 홈을 찾은 뒤 만든다. 실행 파일(`main.rs`)과 시험이 함께 부르는 진입은 `main_with` 하나다. 둘이 다른 것은
 //! 시계와 git 실행기 감싸기뿐이다.
 
-pub mod additional_reviewer;
 pub mod adr;
 mod auto_sync;
 pub mod bootstrap;
@@ -25,6 +24,7 @@ mod board_prefix;
 mod board_init;
 mod board_regression;
 mod board_repin;
+pub mod board_review;
 mod board_round;
 mod board_ticket;
 mod clean_tmp;
@@ -40,14 +40,7 @@ mod config_status;
 mod config_tasks;
 mod config_upstream;
 mod config_verify;
-mod delegate;
 mod desktop;
-pub mod delegate_cli;
-mod delegate_raw;
-mod delegate_review;
-mod delegate_sub;
-pub mod delegate_sub_cli;
-mod delegate_ticket;
 mod dispatch;
 pub mod cluster_close;
 mod handoff;
@@ -187,8 +180,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         return Ok(Exit::Success);
     }
     let root = locate_root(cwd, home.as_deref())?;
-    // 세션과 시험의 명령은 슬롯에 `.project_manager` 가 있는 저장소에서 불러도 PM 홈의 기록을 쓴다.
-    let home = if matches!(command, PmCommand::Session(_) | PmCommand::Release(_) | PmCommand::Board(BoardCommand::Regression(_) | BoardCommand::LiveTest(_))) { session_home(&root)? } else { home_at(&root, None, None)? };
+    let home = if reads_owner_home(&command) { session_home(&root)? } else { home_at(&root, None, None)? };
     // 가드·소유 홈 해석이 먼저다(가드 글이 기록 글보다 이긴다). 맞춘 판 기록은 명령이 기록을 읽고 쓰는 홈에서 본다.
     let pinned = match dispatch::pin_home(&command, &home, out)? {
         dispatch::PinHome::Stop(exit) => return Ok(exit),
@@ -213,12 +205,10 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         PmCommand::Bootstrap(args) => return bootstrap::run(&ctx, &args),
         PmCommand::Handoff(args) => return handoff::run_handoff_cmd(&ctx, &args),
         PmCommand::Hook(command) => return hook_git::cmd_hook(&ctx, &command),
-        PmCommand::Delegate(command) => return delegate::run_delegate(&ctx, &command),
         PmCommand::Log(command) => return log::run_log(&ctx, &command),
         PmCommand::Adr(command) => return adr::run_adr(&ctx, &command),
         PmCommand::Spike(command) => return spike::run_spike(&ctx, &command),
         PmCommand::Domain(command) => return domain::run_domain(&ctx, &command),
-        PmCommand::AdditionalReviewer(args) => return additional_reviewer::cmd_additional_reviewer(&ctx, &args),
         PmCommand::Session(command) => return session_cmd::run(&ctx, &command),
         PmCommand::Release(command) => return release_cmd::run(&ctx, &command),
         PmCommand::Finish(args) => return ticket_finish::run_finish(&ctx, &args),
@@ -250,10 +240,22 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         BoardCommand::Refresh => board_lint::cmd_refresh(&ctx),
         BoardCommand::Init(args) => board_init::board_init(&ctx, args, false),
         BoardCommand::Cluster(command) => board_cluster::cmd_cluster(&ctx, command),
+        BoardCommand::Review(command) => board_review::run(&ctx, command),
         BoardCommand::SectionAdd(args) => board_round::cmd_section_add(&ctx, args),
         BoardCommand::Regression(args) => board_regression::cmd_regression(&ctx, args),
         BoardCommand::LiveTest(args) => board_live_test::cmd_live_test(&ctx, args),
         BoardCommand::VerifiedAtRepin(args) => board_repin::cmd_verified_at_repin(&ctx, args),
+    }
+}
+
+/// 슬롯에 `.project_manager` 가 있는 저장소에서 불러도 처음부터 PM 홈의 기록을 쓰는 명령. 판정의 양식과 목록은 티켓에 붙이는 글이라 다른 board
+/// 읽기처럼 첫 줄에 대상 저장소를 적지 않는다.
+fn reads_owner_home(command: &PmCommand) -> bool {
+    match command {
+        PmCommand::Session(_) | PmCommand::Release(_) | PmCommand::Log(log::LogCommand::Material { .. }) => true,
+        PmCommand::Board(BoardCommand::Regression(_) | BoardCommand::LiveTest(_)) => true,
+        PmCommand::Board(BoardCommand::Review(command)) => !matches!(command, board_review::ReviewCommand::Resolve { .. }),
+        _ => false,
     }
 }
 
@@ -309,7 +311,13 @@ fn apply_branch(
     };
     match stopped {
         Some(exit) => Ok(Some(exit)),
-        None => auto_sync::remove_entry_stubs(pinned, cwd, env, out, clock, runner),
+        None => {
+            // 알림일 뿐이다. 읽지 못하는 설정은 그것을 쓰는 명령이 말한다.
+            if matches!(pm_infra::bridge::pc_left_behind(home), Ok(true)) {
+                out.err_line("[알림] 1.x 에서 옮기던 것이 이 PC 에 남았다. pm update 로 마친다");
+            }
+            auto_sync::remove_entry_stubs(pinned, cwd, env, out, clock, runner)
+        }
     }
 }
 

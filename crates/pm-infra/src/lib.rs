@@ -1,6 +1,6 @@
 //! 파일·git·저장·환경·출력 (Python `pm_engine.infra` 대응).
 
-// 단위 시험이 시험 폴더의 임시 홈(`tests/support/copy_flow.rs`, 바깥 이름 `pm_infra::` 로 적힘)을 함께 쓴다.
+// 단위 시험이 시험 폴더의 도우미(바깥 이름 `pm_infra::` 로 적힘)를 함께 쓴다.
 #[cfg(test)]
 extern crate self as pm_infra;
 
@@ -19,16 +19,18 @@ pub mod bootstrap;
 pub mod bootstrap_collect;
 pub mod bootstrap_slots;
 pub mod bridge;
+pub(crate) mod bridge_board;
+pub(crate) mod bridge_home;
+pub(crate) mod bridge_leftovers;
 pub mod bridge_records;
+mod bridge_renumber;
 pub mod branch_checkout;
 pub mod branch_name;
 pub mod branch_store;
 pub mod ci_watch;
 pub mod clock;
 pub mod cluster_binding;
-pub mod completion_check;
 pub mod cluster_store;
-pub mod codex_observation;
 pub mod compaction_store;
 pub mod conf_lint;
 pub mod conf_prune;
@@ -37,22 +39,7 @@ pub mod console;
 pub mod ctx;
 pub mod ctx_budget;
 pub mod ctx_hooks;
-pub mod delegate_changelog;
-pub mod delegate_channel;
-pub mod delegate_channel_hook;
-pub mod delegate_cluster_review;
-pub mod delegate_collect;
 pub mod delegate_config;
-pub mod delegate_copy_git;
-pub mod delegate_copy_store;
-pub mod delegate_execute;
-pub mod delegate_prepare;
-pub mod delegate_raw;
-pub mod delegate_prompt;
-pub mod delegate_records;
-pub mod delegate_resolve;
-pub mod delegate_scope_audit;
-pub mod delegate_scope_git;
 pub mod detached;
 pub mod doc_affected;
 pub mod doc_git;
@@ -98,7 +85,7 @@ pub mod install_receipt;
 pub mod install_render;
 pub mod integration;
 pub mod lease_store;
-pub mod native_agent_card;
+pub mod log_material;
 pub mod log_store;
 pub mod manager_launch;
 #[cfg(windows)]
@@ -113,31 +100,18 @@ pub mod principle_store;
 pub mod process;
 pub mod py_glob;
 pub mod random;
-pub mod raw_output;
 pub mod record_push;
 pub mod regression;
 pub mod regression_store;
 pub mod release;
 pub mod release_run;
 pub mod rename;
-pub mod render;
 pub mod render_lint;
 pub mod repo_coordinates;
 pub mod repo_files;
 pub mod review_command;
-pub mod review_diff;
 pub mod review_evidence;
-pub mod review_rounds;
-pub mod reviewer_collect;
-pub mod reviewer_command;
-pub mod reviewer_prompt;
-pub mod reviewer_raw;
-pub mod reviewer_reservation;
-pub mod reviewer_rounds;
-pub mod reviewer_run;
-pub mod reviewer_scope;
-pub mod reviewer_target;
-pub mod reviewer_ticket;
+pub mod review_resolve;
 pub mod round_maintenance;
 pub mod round_store;
 pub mod session_board;
@@ -188,12 +162,6 @@ pub mod update_plan;
 
 #[cfg(test)]
 pub(crate) mod tempdir;
-#[cfg(test)]
-mod reviewer_command_tests;
-#[cfg(test)]
-mod reviewer_collect_command_tests;
-#[cfg(test)]
-mod reviewer_scope_command_tests;
 #[cfg(test)]
 #[path = "../tests/support/fake_exec.rs"]
 pub(crate) mod fake_exec;

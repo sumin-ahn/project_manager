@@ -52,7 +52,7 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
     }
     assert_eq!(names(&format!("{CLAUDE_PM}ctxx")), ["ctxx"], "ctxx 를 ctx 로 세지 않는다");
     assert_eq!(names(&format!("{CLAUDE_PM}'git-check'")), ["git-check"]);
-    assert_eq!(names(&format!("{CLAUDE_PM}\"delegate-channel\"; true")), ["delegate-channel"]);
+    assert_eq!(names(&format!("{CLAUDE_PM}\"session-note\"; true")), ["session-note"]);
     assert_eq!(names(r"C:\Users\u\AppData\Local\project_manager\bin\PM.exe hook claude statusline"), ["statusline"], "역슬래시 경로, 대소문자, .exe");
     assert_eq!(names("pm hook claude ctx && pm hook claude git-check"), ["ctx", "git-check"]);
     assert!(names("pm hook claude ctx.x").is_empty(), "이름 뒤 글자가 경계가 아니다");
@@ -74,7 +74,7 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
     }
     assert_eq!(hook_set_for_config(".codex/hooks.json").map(|spec| spec.harness), Some("codex"));
 
-    // ── 출하본에서 뽑은 기대 진입점: Claude 6, Codex 6, agy 3 ──
+    // ── 출하본에서 뽑은 기대 진입점: Claude 5, Codex 5, agy 3 ──
     let claude = hook_set("claude").unwrap();
     let codex = hook_set("codex").unwrap();
     let claude_units = template(claude.template_key);
@@ -85,17 +85,16 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
         [
             entry("PreToolUse", Some("*"), "ctx"),
             entry("PreToolUse", Some(guarded), "git-check"),
-            entry("PreToolUse", Some("Agent"), "delegate-channel"),
             entry("UserPromptSubmit", None, "ctx"),
             entry("UserPromptSubmit", None, "git-check"),
             entry("Stop", None, "stop"),
         ]
     );
     let codex_expected = expected_entrypoints(&codex_units, "codex");
-    let mut wanted = vec![entry("PreToolUse", Some("^(Bash|apply_patch|.*spawn_agent)$"), "PreToolUse")];
+    let mut wanted = vec![entry("PreToolUse", Some("^(Bash|apply_patch)$"), "PreToolUse")];
     wanted.extend(CODEX_ENTRYPOINT_EVENTS[1..].iter().map(|event| entry(event, Some(".*"), event)));
     assert_eq!(codex_expected, wanted);
-    assert_eq!(codex_units.len(), 12, "이벤트 여섯의 command·commandWindows");
+    assert_eq!(codex_units.len(), 10, "이벤트 다섯의 command·commandWindows");
     for unit in &codex_units {
         assert_eq!(invoked_names(&unit.command, "codex"), [unit.event.clone()], "command·commandWindows 가 같은 이름: {}", unit.event);
     }
@@ -127,9 +126,9 @@ fn hook_set_rules_judge_binary_names_and_entrypoints() {
     assert!(entrypoint_is_present(&[unit("UserPromptSubmit", None, &format!("{CLAUDE_PM}ctx"))], "claude", &entry("UserPromptSubmit", None, "ctx")));
 
     // ── 묶음 하나를 지운 설정: 그 진입점만 빠짐 ──
-    let without_agent: Vec<HookUnit> = claude_units.iter().filter(|unit| unit.matcher != Matcher::Text("Agent".into())).cloned().collect();
-    let missing = judge_entrypoints(claude, &without_agent, &expected_entrypoints(&claude_units, "claude"));
-    assert_eq!(missing.iter().map(|finding| finding.entrypoint.clone()).collect::<Vec<_>>(), [entry("PreToolUse", Some("Agent"), "delegate-channel")]);
+    let without_ctx: Vec<HookUnit> = claude_units.iter().filter(|unit| unit.matcher != Matcher::Text("*".into())).cloned().collect();
+    let missing = judge_entrypoints(claude, &without_ctx, &expected_entrypoints(&claude_units, "claude"));
+    assert_eq!(missing.iter().map(|finding| finding.entrypoint.clone()).collect::<Vec<_>>(), [entry("PreToolUse", Some("*"), "ctx")]);
 
     // ── 정방향 판정: 모르는 이름(처음 나온 차례, 겹침 없음), 채택자 훅은 판정 밖 ──
     let units = vec![

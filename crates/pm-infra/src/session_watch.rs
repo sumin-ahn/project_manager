@@ -535,7 +535,7 @@ pub fn ensure_watchers(ctx: &Ctx, task: &str, program: &Path) -> Result<(), PmEr
     if !caller(&ctx.home, ctx.env)?.is_some_and(|row| row.is_pm() && row.task == task) {
         return Ok(());
     }
-    for lease in records.leases.iter().filter(|lease| lease.session == task && lease.waiting.is_some()) {
+    for lease in records.leases.iter().filter(|lease| lease.session == task && !lease.waiting.is_empty()) {
         if lock_is_held(&tests_lock_file(&ctx.home, &lease.slot)).map_err(EngineError::from)? {
             continue;
         }

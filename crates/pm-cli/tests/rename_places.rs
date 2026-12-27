@@ -140,6 +140,9 @@ fn filled() -> SessionLab {
         row.extra.push(("made".into(), value(r#"{"tickets": ["T-0001"], "commits": [["c", "p"]], "tests": [["check T-0001", 0]], "rebased": ["T-0001.txt"]}"#)));
         let lease = records.leases.iter_mut().find(|lease| lease.slot == SLOT).unwrap();
         lease.extra.push(("solving".into(), value(r#"{"rebased": ["T-0001.txt"], "onto": "c", "from": "d", "loose": ["t@t 1 T-0001 의 칸"]}"#)));
+        // 전체 시험을 기다리는 두 리뷰.
+        let waiting = |name: &str| pm_core::worktree_records::Waiting { cluster: "C-T-0001".into(), name: name.into(), text: "T-0001 을 본다".into(), harness: None, model: None, new: false, since: "2026-12-27T00:00:00+09:00".into() };
+        lease.waiting = ["code-reviewer", "code-reviewer#2"].map(waiting).to_vec();
         Ok(())
     })
     .unwrap();

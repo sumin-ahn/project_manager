@@ -9,7 +9,6 @@
 use crate::common;
 
 use common::{git, hermetic, Run, Tmp};
-use pm_core::install_rules::Weight;
 use pm_infra::shipped::template_files;
 use std::path::{Path, PathBuf};
 
@@ -34,7 +33,7 @@ impl HookHome {
         let home = tmp.0.join("home");
         std::fs::create_dir_all(home.join(".project_manager/.local")).unwrap();
         for (_, template_dir, owned) in OWNED {
-            for (rel, file) in template_files(template_dir, Weight::Full).unwrap() {
+            for (rel, file) in template_files(template_dir).unwrap() {
                 if owned.contains(&rel.as_str()) {
                     write(&home.join(&rel), file.bytes);
                 }

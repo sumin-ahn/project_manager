@@ -5,7 +5,7 @@
 
 use pm_core::ctx_recovery::{
     cap_snapshot_sections, claimed_tickets_line, classify, context_used_pct, fold_join,
-    inflight_capped_line, inflight_safe_text, safe_marker_key, safe_session_id, uncollected_copies_line, unfinished_raw_line,
+    inflight_capped_line, inflight_safe_text, safe_marker_key, safe_session_id,
     warn2_threshold, CtxThresholds, CTX_GUARD_CONTINUITY_GUIDANCE, CTX_GUARD_REQUIRED_EXPRESSIONS,
 };
 use pm_core::principle_rules::{judge_recall, merge_layers, parse_registry, RecallOn, RecallResult, RuleLayer};
@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const FIXTURE: &str = include_str!("fixtures/ctxrules_cases.hex");
 /// 자료의 묶음 이름(생성기 `GROUPS` 와 같은 차례).
-const GROUPS: [&str; 14] = [
-    "used_pct", "classify", "session_key", "marker_key", "safe_text", "fold_join", "capped", "uncollected", "unfinished",
+const GROUPS: [&str; 12] = [
+    "used_pct", "classify", "session_key", "marker_key", "safe_text", "fold_join", "capped",
     "claimed", "cap", "constants", "parse", "judge",
 ];
 
@@ -69,13 +69,6 @@ fn strings(value: &JValue) -> Vec<String> {
     }
 }
 
-fn list(value: &JValue) -> Vec<JValue> {
-    match value {
-        JValue::Arr(items) => items.clone(),
-        _ => panic!("목록이 아니다"),
-    }
-}
-
 fn s(value: &str) -> JValue {
     JValue::Str(value.to_string())
 }
@@ -109,8 +102,6 @@ fn evaluate(group: &str, args: &JValue) -> JValue {
         "safe_text" => s(&inflight_safe_text(text(args, 0))),
         "fold_join" => s(&fold_join(&strings(arg(args, 0)), usize::try_from(int(args, 1)).unwrap(), text(args, 2))),
         "capped" => s(&inflight_capped_line(text(args, 0), text(args, 1), text(args, 2))),
-        "uncollected" => s(&uncollected_copies_line(&list(arg(args, 0)))),
-        "unfinished" => s(&unfinished_raw_line(&list(arg(args, 0)), text(args, 1))),
         "claimed" => s(&claimed_tickets_line(&strings(arg(args, 0)))),
         "cap" => s(&cap_snapshot_sections(text(args, 0), &strings(arg(args, 1)), usize::try_from(int(args, 2)).unwrap())),
         "constants" => match text(args, 0) {

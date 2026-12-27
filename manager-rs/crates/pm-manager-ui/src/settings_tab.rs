@@ -15,7 +15,7 @@ use dioxus::prelude::*;
 use futures::future::LocalBoxFuture;
 use pm_manager_model::{
     applied_text, banner_text, budget_harness, build_items, build_sections, field_blocked, field_of, field_view, foldable,
-    inherited_text, is_present, marked_keys, mismatch_text, new_platform_key, off_reason, pick_label, question_rows, set_toggle_label,
+    inherited_text, is_present, marked_keys, mismatch_text, new_platform_key, pick_label, question_rows, set_toggle_label,
     toggle_edits, unset_hint, value_names,
     value_of, BridgeError, CommandResult, ConfSaveResult, ConfSection, CtxBudget, DelegateModelsDocument, Edits,
     Entry, FieldInput, FieldView, GroupItem, SettingRow, SettingsEntry, ADAPTER_NAV, EXTRA_GROUP, REAPPLY_LABEL,
@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 const INPUT: &str = "w-full rounded border border-slate-200 px-1 font-mono text-[11px]";
-/// 직접 정하지 않은 칸·스위치가 꺼진 칸.
+/// 직접 정하지 않은 칸.
 const GREY: &str = "block min-w-0 break-words text-[11px] text-slate-400";
 /// 고르기에서 글 칸으로 돌아가는 항목 — 목록 밖 값을 칠 자리다.
 const MANUAL_OPTION: &str = "직접 입력";
@@ -322,21 +322,12 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
     let rows_in_order: Vec<SettingRow> = sections.iter().flat_map(|section| section.rows.clone()).collect();
     let unit_labels: BTreeMap<String, String> = keys.keys.iter().flat_map(|entry| entry.unit_labels.clone()).collect();
     let marked = marked_keys(&conf);
-    // 절을 켜는 스위치 — 이것이 접히면 켤 자리가 보이지 않는다.
-    let switches: BTreeSet<String> =
-        rows_in_order.iter().filter_map(|row| row.governed_by.as_ref().map(|governor| governor.key.clone())).collect();
     let folds = |row: &SettingRow| {
-        !edits_now.contains(&row.key) && !switches.contains(&row.key)
-            && foldable(row, value_of(&values, &edits_now, &row.key), &marked)
+        !edits_now.contains(&row.key) && foldable(row, value_of(&values, &edits_now, &row.key), &marked)
     };
     let folded_item = |item: &GroupItem| match item {
         GroupItem::Key(row) => folds(row),
         GroupItem::Unit { cells, .. } => cells.iter().all(|cell| folds(cell)),
-    };
-    let default_of = |key: &str| rows_in_order.iter().find(|row| row.key == key).and_then(|row| row.default.clone());
-    let switched_off = |row: &SettingRow| -> Option<String> {
-        let governor = row.governed_by.as_ref()?;
-        off_reason(Some(governor), value_of(&values, &edits_now, &governor.key), default_of(&governor.key).as_deref())
     };
     let label_of_key = |key: &str| keys.keys.iter().find(|entry| entry.key == key).map(|entry| entry.label.clone())
         .unwrap_or_else(|| key.to_string());
@@ -354,17 +345,11 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
     let items = chosen.as_ref().map(|section| build_items(&section.rows)).unwrap_or_default();
     let folded_count = items.iter().filter(|item| folded_item(item)).count();
     let shown: Vec<GroupItem> = items.iter().filter(|item| show_unset_now || !folded_item(item)).cloned().collect();
-    let mut off_reasons: Vec<String> = Vec::new();
-    for reason in chosen.iter().flat_map(|section| section.rows.iter().filter_map(|row| switched_off(row))) {
-        if !off_reasons.contains(&reason) {
-            off_reasons.push(reason);
-        }
-    }
 
-    let checkbox = |flag: String, rows: Vec<SettingRow>, on: bool, off: bool| -> Element {
+    let checkbox = |flag: String, rows: Vec<SettingRow>, on: bool| -> Element {
         let values = values.clone();
         rsx! {
-            input { r#type: "checkbox", "aria-label": "{flag} {set_toggle_label()}", checked: on, disabled: busy_now || off,
+            input { r#type: "checkbox", "aria-label": "{flag} {set_toggle_label()}", checked: on, disabled: busy_now,
                     onchange: move |event: FormEvent| {
                         let next = event.checked();
                         set_keys.write().insert(flag.clone(), next);
@@ -372,13 +357,9 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
                     } }
         }
     };
-    // 직접 정하지 않았거나 스위치가 꺼진 칸 — 값이 있으면 그 값, 없으면 물려받을 값이나 안 정했을 때 일어나는 일.
-    let grey = |row: &SettingRow, on: bool| -> Element {
-        let text = if on {
-            value_of(&values, &edits_now, &row.key).to_string()
-        } else {
-            inherited_text(row, &rows_in_order, &keys.units, &values, &edits_now).unwrap_or_else(|| unset_hint(row))
-        };
+    // 직접 정하지 않은 칸 — 물려받을 값이나 안 정했을 때 일어나는 일.
+    let grey = |row: &SettingRow| -> Element {
+        let text = inherited_text(row, &rows_in_order, &keys.units, &values, &edits_now).unwrap_or_else(|| unset_hint(row));
         rsx! { span { class: GREY, "{text}" } }
     };
     let field = |row: &SettingRow| -> Element {
@@ -457,7 +438,6 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
     };
     let key_row = |row: &SettingRow| -> Element {
         let on = set_keys.read().get(&row.key).copied().unwrap_or_else(|| is_present(&values, &edits_now, &row.key));
-        let off = switched_off(row).is_some();
         let label = unit_labels.get(&row.key).cloned().unwrap_or_else(|| row.label.clone());
         let nonstandard = conf.nonstandard.iter().any(|entry| entry.key == row.key);
         let reset_key = row.key.clone();
@@ -465,13 +445,13 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
             tr { key: "{row.key}", "data-testid": "conf-{row.key}",
                 {name_cell(&label, &row.key, &row.description)}
                 td { class: "w-6 py-0.5",
-                    {checkbox(row.key.clone(), vec![row.clone()], on, off)}
+                    {checkbox(row.key.clone(), vec![row.clone()], on)}
                 }
                 td { class: "py-0.5 pr-2",
-                    if on && !off {
+                    if on {
                         {field(row)}
                     } else {
-                        {grey(row, on)}
+                        {grey(row)}
                     }
                     {budget_block(&row.key)}
                 }
@@ -490,30 +470,25 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
     let unit_row = |unit: &str, cells: &[SettingRow]| -> Element {
         let on = set_keys.read().get(unit).copied()
             .unwrap_or_else(|| cells.iter().any(|cell| is_present(&values, &edits_now, &cell.key)));
-        let off = switched_off(&cells[0]).is_some();
         let label = keys.units.get(unit).cloned().unwrap_or_else(|| unit.to_string());
         let gives = rows_in_order.iter().any(|row| row.inherits.as_deref() == Some(unit));
         rsx! {
             tr { key: "{unit}", "data-testid": "unit-{unit}",
                 {name_cell(&label, unit, if gives { GIVES_VALUES } else { "" })}
-                td { class: "w-6 py-0.5", {checkbox(unit.to_string(), cells.to_vec(), on, off)} }
+                td { class: "w-6 py-0.5", {checkbox(unit.to_string(), cells.to_vec(), on)} }
                 if on {
                     for cell in cells.iter() {
                         td { key: "{cell.key}", "data-testid": "conf-{cell.key}", class: "py-0.5 pr-2",
                             span { class: "flex items-center gap-1",
                                 span { class: "min-w-0 flex-1",
-                                    if off {
-                                        {grey(cell, on)}
-                                    } else {
-                                        {field(cell)}
-                                    }
+                                    {field(cell)}
                                 }
                                 RowMarks { row_key: cell.key.clone(), conf: conf.clone() }
                             }
                         }
                     }
                 } else {
-                    td { colspan: "{cells.len()}", class: "py-0.5 pr-2", {grey(&cells[0], on)} }
+                    td { colspan: "{cells.len()}", class: "py-0.5 pr-2", {grey(&cells[0])} }
                 }
             }
         }
@@ -650,10 +625,6 @@ fn SettingsTabBody(path: String, light: Option<Entry>, settings: Option<Settings
                                 for note in keys.group_notes.get(&chosen.group).cloned().unwrap_or_default() {
                                     p { key: "{note}", "data-testid": "group-note-{chosen.group}",
                                         class: "mb-1 break-words text-[11px] text-slate-500", "{note}" }
-                                }
-                                for reason in off_reasons {
-                                    p { key: "{reason}", "data-testid": "switched-off-{chosen.group}", class: "mb-1 text-[11px] text-slate-500",
-                                        "회색 칸은 지금 쓰이지 않습니다. {reason}" }
                                 }
                                 {tables}
                                 if folded_count > 0 && !show_unset_now {

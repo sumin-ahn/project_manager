@@ -26,7 +26,7 @@ const LEASE_KEYS: [&str; 11] = ["slot", "repo", "session", "started", "state", "
 /// `_TASK_CANONICAL_KEYS` 가운데 칸으로 읽는 키(옛 칸 `open`·`pid`·`todos` 는 모르는 키다).
 const TASK_KEYS: [&str; 4] = ["name", "prefix", "started", FORMERLY];
 
-/// 전체 시험이 끝나기를 기다리는 리뷰 맡기기. 슬롯 하나에 하나다.
+/// 전체 시험이 끝나기를 기다리는 리뷰 맡기기. 슬롯 하나에 이름마다 하나다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Waiting {
     pub cluster: String,
@@ -92,8 +92,8 @@ pub struct Lease {
     pub verify: Option<String>,
     /// 고치는 중인 파일(슬롯 뿌리 기준 상대 경로, `/` 구분)과 그 세션의 등록 번호. 비면 쓰지 않는다.
     pub editing: Vec<(String, u64)>,
-    /// 이 슬롯의 전체 시험이 끝나기를 기다리는 리뷰. 없으면 쓰지 않는다.
-    pub waiting: Option<Waiting>,
+    /// 이 슬롯의 전체 시험이 끝나기를 기다리는 리뷰들. 맡긴 차례이고, 비면 쓰지 않는다.
+    pub waiting: Vec<Waiting>,
     /// 정한 키 밖의 키(옛 칸 포함), 원래 순서.
     pub extra: Vec<(String, JValue)>,
 }
@@ -175,7 +175,11 @@ impl Lease {
                     .ok_or_else(|| format!("leases[{index}].editing 의 값이 등록 번호가 아니다"))?,
                 Some(_) => return Err(format!("leases[{index}].editing 이 객체가 아니다")),
             },
-            waiting: row.get("waiting").map(|value| Waiting::from_value(index, value)).transpose()?,
+            waiting: match row.get("waiting") {
+                None => Vec::new(),
+                Some(JValue::Arr(items)) => items.iter().map(|item| Waiting::from_value(index, item)).collect::<Result<_, _>>()?,
+                Some(_) => return Err(format!("leases[{index}].waiting 이 배열이 아니다")),
+            },
             extra: extra_pairs(pairs, &LEASE_KEYS),
         })
     }
@@ -206,8 +210,8 @@ impl Lease {
             let marks = self.editing.iter().map(|(path, id)| (path.clone(), JValue::Int((*id).into()))).collect();
             pairs.push(("editing".to_string(), JValue::Obj(marks)));
         }
-        if let Some(waiting) = &self.waiting {
-            pairs.push(("waiting".to_string(), waiting.to_value()));
+        if !self.waiting.is_empty() {
+            pairs.push(("waiting".to_string(), JValue::Arr(self.waiting.iter().map(Waiting::to_value).collect())));
         }
         pairs.extend(self.extra.iter().cloned());
         JValue::Obj(pairs)
@@ -1278,7 +1282,7 @@ mod tests {
             bound: false,
             verify: None,
             editing: Vec::new(),
-            waiting: None,
+            waiting: Vec::new(),
             extra: Vec::new(),
         };
         assert!(lease_is_open(&lease("leased", "t1")));
@@ -1317,7 +1321,7 @@ mod tests {
             bound: false,
             verify: None,
             editing: Vec::new(),
-            waiting: None,
+            waiting: Vec::new(),
             extra: Vec::new(),
         }
     }
@@ -1347,7 +1351,7 @@ mod tests {
         let row = lease(marked);
         assert_eq!(row.editing, [("b.rs".to_string(), 7), ("a.rs".to_string(), 5)]);
         assert_eq!(one_line(&row.to_row()), marked);
-        assert_eq!(one_line(&Lease { editing: Vec::new(), waiting: None, extra: Vec::new(), ..row }.to_row()), OLD);
+        assert_eq!(one_line(&Lease { editing: Vec::new(), waiting: Vec::new(), extra: Vec::new(), ..row }.to_row()), OLD);
         for bad in [r#"{"slot": "s", "repo": "r", "editing": []}"#, r#"{"slot": "s", "repo": "r", "editing": {"a": "7"}}"#, r#"{"slot": "s", "repo": "r", "editing": {"a": -1}}"#] {
             assert!(Lease::from_row(0, &json(bad)).unwrap_err().contains("editing"), "{bad}");
         }
@@ -1363,15 +1367,16 @@ mod tests {
         assert!(SessionRow::from_row(0, &json("[]")).is_err());
     }
 
-    /// 기다리는 리뷰는 적었다 읽어도 같다. 칸이 빠지면 그 칸을 알린다.
+    /// 기다리는 리뷰들은 적었다 읽어도 같다. 칸이 빠지면 그 칸을 알린다.
     #[test]
     fn a_waiting_review_round_trips() {
-        let text = r#"{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "waiting": {"cluster": "C-a", "name": "code-reviewer", "text": "글", "harness": null, "model": "m", "new": true, "since": "t2"}}"#;
+        let text = r#"{"slot": "work/A_1", "repo": "A", "session": "me", "started": "t", "state": "leased", "waiting": [{"cluster": "C-a", "name": "code-reviewer", "text": "글", "harness": null, "model": "m", "new": true, "since": "t2"}, {"cluster": "C-a", "name": "code-reviewer#2", "text": "둘째", "harness": "codex", "model": "x", "new": false, "since": "t3"}]}"#;
         let row = lease(text);
-        let waiting = row.waiting.clone().unwrap();
+        assert_eq!(row.waiting.iter().map(|waiting| waiting.name.as_str()).collect::<Vec<_>>(), ["code-reviewer", "code-reviewer#2"]);
+        let waiting = row.waiting[0].clone();
         assert_eq!((waiting.cluster.as_str(), waiting.harness, waiting.model.as_deref(), waiting.new), ("C-a", None, Some("m"), true));
         assert_eq!(one_line(&row.to_row()), text);
-        let error = Lease::from_row(0, &json(&text.replace("\"cluster\": \"C-a\", ", ""))).unwrap_err();
+        let error = Lease::from_row(0, &json(&text.replacen("\"cluster\": \"C-a\", ", "", 1))).unwrap_err();
         assert!(error.starts_with("waiting 을 읽을 수 없다: ") && error.contains("cluster"), "{error}");
     }
 

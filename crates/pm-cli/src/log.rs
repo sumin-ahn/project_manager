@@ -1,4 +1,4 @@
-//! `pm log add|tail|archive` (Python `cli/log.py` 의 `cmd_tail`·`cmd_archive` 와 파서).
+//! `pm log add|tail|archive|material`.
 //!
 //! `add` 와 `archive` 는 원격까지 올린 뒤에 파일을 바꾼다. Python 판과 다른 곳(R5-02 설계
 //! 10장): `current.md` 가 없으면 rc 2 `(… — migrate 먼저)` 가 아니라 엔진 오류 `기록 파일 없음`(다른 동작 9), 틀린 항목 날짜는
@@ -14,9 +14,11 @@ use pm_core::log_entries::{build_log_entry, split_entries};
 use pm_infra::clock::today_local;
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::{is_file, read_text_keep_newlines, utf8_error_message, FsError};
+use pm_infra::log_material::{code_checkout, materials_since, render_materials, since_instant};
 use pm_infra::log_store::{append_entry, next_archive_index, ARCHIVE_DIR_NAME};
 use pm_infra::record_push::{Edits, Place, Planned};
 use pm_infra::paths::{log_file, rel_to_repo};
+use pm_infra::stores::local_config;
 use pm_pycompat::pydate::{date_fromisoformat, PyDate};
 use pm_pycompat::pyfmt::{py_int, py_repr_str, py_rstrip};
 use std::path::Path;
@@ -46,6 +48,8 @@ pub enum LogCommand {
     Add(AddArgs),
     Tail,
     Archive(ArchiveArgs),
+    /// `material --since <rev>` — 릴리즈 노트의 재료.
+    Material { since: String },
 }
 
 /// `_positive_int` — Python `int()` 로 읽고 1 이상만(아니면 해석 오류 2).
@@ -93,6 +97,11 @@ pub fn log_command() -> Command {
                 )
                 .arg(flag("dry_run", "dry-run").help("바꾸지 않고 무엇을 할지만 보인다")),
         )
+        .subcommand(
+            Command::new("material")
+                .about("그 커밋 뒤에 끝난 티켓의 목표, 결정, 완료 조건을 낸다. 릴리즈 노트를 쓸 때 본다.")
+                .arg(value("since").long("since").value_name("태그|커밋").required(true).help("앞 판의 태그나 커밋. `upstream.path` 의 저장소에서 찾는다")),
+        )
 }
 
 pub fn parse_log(matches: &ArgMatches) -> PmCommand {
@@ -110,6 +119,7 @@ pub fn parse_log(matches: &ArgMatches) -> PmCommand {
             keep_last: m.get_one::<i64>("keep_last").copied(),
             dry_run: m.get_flag("dry_run"),
         }),
+        "material" => LogCommand::Material { since: m.get_one::<String>("since").cloned().expect("필수 인자") },
         other => unreachable!("정의하지 않은 log 하위 명령: {other}"),
     })
 }
@@ -119,6 +129,7 @@ pub fn run_log(ctx: &Ctx, command: &LogCommand) -> Result<Exit, PmError> {
         LogCommand::Add(args) => cmd_add(ctx, args),
         LogCommand::Tail => cmd_tail(ctx),
         LogCommand::Archive(args) => cmd_archive(ctx, args),
+        LogCommand::Material { since } => cmd_material(ctx, since),
     }
 }
 
@@ -181,6 +192,24 @@ fn cmd_add(ctx: &Ctx, args: &AddArgs) -> Result<Exit, PmError> {
         append_entry(edits, &log, &entry)?;
         Ok(Planned::Go { message: format!("log {}: {title}", args.kind), done: format!("✓ log 에 적었다: {date} {}", args.kind) })
     })
+}
+
+/// `pm log material` — 앞 판 뒤에 끝난 티켓의 재료. 아무것도 바꾸지 않는다.
+fn cmd_material(ctx: &Ctx, since: &str) -> Result<Exit, PmError> {
+    let rendered = (|| {
+        let checkout = code_checkout(&ctx.home, &local_config(&ctx.home).map_err(EngineError::from)?)?;
+        Ok(render_materials(&materials_since(&ctx.home, since_instant(ctx, &checkout, since)?)?))
+    })();
+    match rendered {
+        Ok(text) if text.is_empty() => ctx.out.line(&format!("{since} 뒤에 끝난 티켓이 없다")),
+        Ok(text) => ctx.out.text(&text),
+        Err(PmError::Reject(text)) => {
+            ctx.out.err_line(&format!("오류: log material 실패: {text}"));
+            return Ok(Exit::Rejected);
+        }
+        Err(error) => return Err(error),
+    }
+    Ok(Exit::Success)
 }
 
 /// 보관 갈래 — 날짜(엄격히 미만) 또는 최근 개수.

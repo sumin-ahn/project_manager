@@ -395,7 +395,7 @@ fn create_slot_starts_detached_without_branch_or_parent() {
     assert_eq!(std::fs::read_to_string(dir.join("README.md")).unwrap(), "seed\n", "슬롯이 그 저장소의 작업 폴더가 아니다");
     let common = rig.git(&dir, &["rev-parse", "--git-common-dir"]);
     assert_eq!(std::fs::canonicalize(common).unwrap(), std::fs::canonicalize(&bare).unwrap());
-    assert_eq!(rig.run(|ctx| release(ctx, "work/A_1", None)).unwrap().state, "idle");
+    assert_eq!(rig.run(|ctx| release(ctx, "work/A_1", None, None)).unwrap().state, "idle");
     // 단언 대조로 더함(Python `test_real_git_create_slot_base_starts_detached_at_base`): origin 받기 설정 없는 공용 저장소에서 base 가
     // 로컬 develop 이면 그 끝에서 브랜치 없이 시작한다.
     let rig = Rig::new();
@@ -506,7 +506,7 @@ fn alloc_release_and_reconcile() {
     rig.create("A", "main");
     let lease = rig.run(|ctx| alloc(ctx, "A", "t1", None)).unwrap();
     assert_eq!((lease.slot.as_str(), lease.state.as_str(), lease.session.as_str()), ("work/A_1", "leased", "t1"));
-    let released = rig.run(|ctx| release(ctx, "work/A_1", Some("t1"))).unwrap();
+    let released = rig.run(|ctx| release(ctx, "work/A_1", Some("t1"), None)).unwrap();
     assert_eq!((released.state.as_str(), released.session.as_str()), ("idle", ""));
     let report = rig.run(reconcile_worktrees).unwrap();
     assert!(report.orphans.is_empty() && report.stale.is_empty() && report.incomplete.is_empty(), "{report:?}");
@@ -584,7 +584,7 @@ fn remove_slot_refuses_leased_and_dirty() {
     rig.run(|ctx| alloc(ctx, "A", "t1", None)).unwrap();
     let leased = rig.run(|ctx| remove_slot(ctx, "work/A_1", false, &no_acks())).unwrap_err();
     assert_eq!(leased.refusal().unwrap().type_name(), "RemoveRefused");
-    rig.run(|ctx| release(ctx, "work/A_1", Some("t1"))).unwrap();
+    rig.run(|ctx| release(ctx, "work/A_1", Some("t1"), None)).unwrap();
     std::fs::write(rig.slot_dir("work/A_1").join("dirty.txt"), "x").unwrap();
     let dirty = rig.run(|ctx| remove_slot(ctx, "work/A_1", false, &no_acks())).unwrap_err();
     assert_eq!(dirty.refusal().unwrap().type_name(), "RemoveRefused");
@@ -847,7 +847,7 @@ fn parent_record_survives_release() {
     let git = rig.slot_git(&runner, &bare);
     let before = read_branch_parent(&git, "A_1").unwrap().unwrap();
     assert_eq!(before.name, "main");
-    assert_eq!(rig.run(|ctx| release(ctx, "work/A_1", Some("t1"))).unwrap().state, "idle");
+    assert_eq!(rig.run(|ctx| release(ctx, "work/A_1", Some("t1"), None)).unwrap().state, "idle");
     assert_eq!(read_branch_parent(&git, "A_1").unwrap(), Some(before));
 }
 
@@ -1268,7 +1268,7 @@ fn recreate_after_task_branch_release_remove() {
     assert_eq!((lease.slot.as_str(), slot_name_refs(&rig, &bare).as_str()), ("work/A_1", ""));
     rig.run(|ctx| create_task_branch(ctx, "work/A_1", "task/x", "main", "t1")).unwrap();
     assert_eq!(rig.run(|ctx| current_branch(ctx, "work/A_1")).unwrap().as_deref(), Some("task/x"));
-    rig.run(|ctx| release(ctx, "work/A_1", Some("t1"))).unwrap();
+    rig.run(|ctx| release(ctx, "work/A_1", Some("t1"), None)).unwrap();
     let result = rig.run(|ctx| remove_slot(ctx, "work/A_1", false, &no_acks())).unwrap().unwrap();
     assert_eq!((result.branch.as_deref(), result.branch_deletion.unwrap().action.as_str()), (Some("task/x"), BRANCH_DELETED));
     assert!(!rig.branch_exists(&bare, "task/x"));
@@ -1573,7 +1573,7 @@ fn dirty_sparse_slot_refuses_disable_and_keeps_released_folders() {
     let rig = Rig::new();
     rig.folder_bare(&rig.folder_origin(false));
     let slot = rig.create_folders(Some(&["a"]), Some("t"));
-    rig.run(|ctx| release(ctx, &slot, Some("t"))).unwrap();
+    rig.run(|ctx| release(ctx, &slot, Some("t"), None)).unwrap();
     let folders = || rig.run(|ctx| pm_infra::sparse_checkout::slot_folders(ctx, &slot)).unwrap();
     assert_eq!(folders(), Some(vec!["a".to_string()]));
     std::fs::write(rig.slot_dir(&slot).join("a/x"), "edited\n").unwrap();
@@ -1673,7 +1673,7 @@ fn slots_without_folders_never_touch_the_shared_config() {
     let leased = rig.alloc_folders("t", None).unwrap();
     assert_eq!((leased.slot.as_str(), leased.state.as_str()), (slot.as_str(), "leased"));
     assert_shared_config_untouched(&rig, &bare, &baseline);
-    rig.run(|ctx| release(ctx, &slot, Some("t"))).unwrap();
+    rig.run(|ctx| release(ctx, &slot, Some("t"), None)).unwrap();
     assert_shared_config_untouched(&rig, &bare, &baseline);
     rig.alloc_folders("t2", None).unwrap();
     assert_shared_config_untouched(&rig, &bare, &baseline);

@@ -869,7 +869,7 @@ fn open_work_and_a_waiting_review_block() {
     let work = "{\"message\": 1, \"ticket\": \"T-0008\", \"cluster\": null, \"doc\": null, \"role\": \"developer\", \"module\": null, \"covers\": [], \"slot\": null, \"round\": null, \"approved\": null, \"commits\": [], \"since\": \"2026-12-25T00:00:00+09:00\", \"notice\": null}";
     rows("", work);
     assert_preflight_blocks(&fx, &CLOSE, &["developer 의 일이 끝나지 않았다: T-0008. 제출을 기다리거나 `pm session end developer --force` 로 거둔다"]);
-    rows(", \"waiting\": {\"cluster\": \"C-rc\", \"name\": \"code-reviewer\", \"text\": \"글\", \"harness\": null, \"model\": null, \"new\": false, \"since\": \"2026-12-25T00:00:00+09:00\"}", "");
+    rows(", \"waiting\": [{\"cluster\": \"C-rc\", \"name\": \"code-reviewer\", \"text\": \"글\", \"harness\": null, \"model\": null, \"new\": false, \"since\": \"2026-12-25T00:00:00+09:00\"}]", "");
     assert_preflight_blocks(&fx, &CLOSE, &["리뷰를 맡겨 전체 시험이 도는 중이다. 거두려면 `pm session end code-reviewer --force`"]);
 }
 
@@ -1015,7 +1015,7 @@ fn close_preflight_refuses_a_member_without_a_collected_review() {
             "code-reviewer 리뷰 라운드가 없습니다"
         } else {
             let spec = std::fs::read_to_string(fx.spec("T-0008")).unwrap();
-            let form = pm_core::round_form::render_round_form("code-reviewer", &spec, "2026-01-02", None, &[], None).unwrap();
+            let form = pm_core::round_form::render_round_form("code-reviewer", &spec, "2026-01-02", None, &[]).unwrap();
             write(&review, &form.text);
             "끝나지 않았습니다"
         };
@@ -1250,7 +1250,7 @@ fn resolve_failure_stops_at_the_first_step() {
     write(&fix, &std::fs::read_to_string(&fix).unwrap().replace("\"command\":\"git --version\"", "\"command\":\"git rev-parse --is-inside-work-tree\""));
     fx.commit_board("bye");
     let run = fx.close();
-    assert_step_failure(&run, "리뷰 지적의 처분이 실패했다 (rc=1, `pm delegate rounds resolve --cluster C-rc --pm-verified --task t1`).");
+    assert_step_failure(&run, "리뷰 지적의 처분이 실패했다 (rc=1, `pm board review resolve --cluster C-rc --task t1`).");
     assert!(run.out.contains("\n  오류: 남은 리뷰 지적 확인 실패: T-0007"), "{}", run.out);
     let board = fx.count(&fx.board, "HEAD");
     let again = fx.close();

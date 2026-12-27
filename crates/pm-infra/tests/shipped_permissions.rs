@@ -5,14 +5,12 @@
 //! 뒤의 OpenCode 출하 설정 시험은 Python 시험을 옮긴 것이다(T-1160 R9-04).
 
 use pm_core::jsonc::{mask_jsonc_comments, strip_jsonc_trailing_commas};
-use pm_infra::harness::contract::{opencode_runtime_role_config, OPENCODE_AGENT};
 use pm_pycompat::pyjson::{loads, JValue};
 use std::path::PathBuf;
 
 const CLAUDE_DENY: [&str; 5] =
     ["Bash(rm *)", "Bash(git push --force *)", "Bash(git push -f *)", "Bash(git reset --hard *)", "Bash(git clean -f *)"];
 const PM_ALLOW: &str = "Bash(pm *)";
-const OPENCODE_CARDS: [&str; 6] = ["architect", "code-reviewer", "developer-hard", "developer", "pm", "researcher"];
 
 fn templates() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("templates")
@@ -45,19 +43,12 @@ fn shipped_rm_refusals_stay_and_only_clean_tmp_is_allowed() {
     let rm_rule = rules.split("prefix_rule(").find(|block| block.contains("pattern = [\"rm\"]")).expect("rm 규칙");
     assert!(rm_rule.contains("decision = \"forbidden\""), "{rm_rule}");
 
-    // OpenCode: 프로젝트 설정, 카드 6장, 엔진 실행 역할 설정의 `"rm *": "deny"`.
+    // OpenCode: 프로젝트 설정, PM 에이전트 정의, 엔진 실행 역할 설정의 `"rm *": "deny"`.
     let project = loads(&strip_jsonc_trailing_commas(&mask_jsonc_comments(&read(&["opencode", ".opencode", "opencode.jsonc"])))).unwrap();
     let bash = project.get("permission").and_then(|permission| permission.get("bash")).unwrap();
     assert_eq!(bash.get("rm *").and_then(JValue::as_str), Some("deny"));
-    for card in OPENCODE_CARDS {
-        let text = read(&["opencode", ".opencode", "agents", &format!("{card}.md")]);
-        let front = text.split("\n---").next().unwrap();
-        assert!(front.lines().any(|line| line.trim() == "\"rm *\": deny"), "{card}");
-    }
-    for (role, _) in OPENCODE_AGENT {
-        let config = opencode_runtime_role_config(role).unwrap();
-        assert!(config.contains("\"rm *\":\"deny\""), "{role}: {config}");
-    }
+    let pm = read(&["opencode", ".opencode", "agents", "pm.md"]);
+    assert!(pm.split("\n---").next().unwrap().lines().any(|line| line.trim() == "\"rm *\": deny"));
 }
 
 /// 묻지 않고 허용하는 git 은 읽기와 `fetch` 뿐이다. 손 git 의 쓰기는 훅이 막고 `pm` 명령이 대신한다.
@@ -172,8 +163,6 @@ fn rule_matches(pattern: &[RuleCell], argv: &[String]) -> bool {
 const OPENCODE_DENY: [&str; 4] = ["rm *", "git push --force*", "git push -f*", "git clean -f*"];
 /// opencode 는 되돌릴 수 있는 reset --hard 를 묻는다.
 const OPENCODE_ASK: [&str; 1] = ["git reset --hard*"];
-/// 실행 역할 카드(패턴맵 bash 가 프로젝트 설정과 같아야 하는 카드).
-const OPENCODE_EXEC_CARDS: [&str; 4] = ["developer", "architect", "code-reviewer", "pm"];
 
 fn opencode_project() -> JValue {
     loads(&strip_jsonc_trailing_commas(&mask_jsonc_comments(&read(&["opencode", ".opencode", "opencode.jsonc"])))).expect("opencode.jsonc 가 JSONC 로 읽힌다")
@@ -225,51 +214,22 @@ fn opencode_project_config_guards_dangerous_bash() {
     }
 }
 
-/// 실행 역할 카드 넷의 bash 권한은 패턴맵이고 프로젝트 설정과 같다(위험 거부·reset 묻기 포함, Python
-/// `test_agents_bash_permission_is_pattern_map_not_coarse`, `test_agents_deny_required_patterns`, `test_agents_ask_required_patterns`,
-/// `test_agents_match_project_config`).
+/// PM 카드는 편집을 쓰고, 없는 역할 정의를 가리키는 `task` 와 옛 `tools` 칸을 두지 않는다. bash 권한은 패턴맵이고 프로젝트 설정과 같다(위험
+/// 거부·reset 묻기 포함).
 #[test]
-fn opencode_exec_cards_bash_matches_the_project_config() {
-    let project = json_pairs(opencode_project().get("permission").and_then(|permission| permission.get("bash")));
-    for card in OPENCODE_EXEC_CARDS {
-        let front = opencode_card(card);
-        let bash = yaml_pairs(front.get("permission").and_then(|permission| permission.get("bash")));
-        assert_eq!(bash, project, "{card}");
-        for pattern in OPENCODE_DENY {
-            assert_eq!(value_of(&bash, pattern), Some("deny"), "{card} {pattern}");
-        }
-        assert_eq!(value_of(&bash, OPENCODE_ASK[0]), Some("ask"), "{card}");
-    }
-}
-
-/// PM 카드는 편집을 쓰고 위임은 네 역할만 허용한다. 다른 역할 카드는 다시 위임하지 않고 옛 `tools` 칸을 두지 않는다. researcher 는
-/// 두 길(native·cross) 공용(`mode: all`)이고 읽기 도구·편집 허용, bash 는 위험 거부 패턴맵, task 거부다(Python
-/// `test_pm_can_delegate_only_the_four_framework_roles`, `test_worker_agents_cannot_redelegate_and_use_permission_only`,
-/// `test_opencode_adapter_v2_docs.py::test_opencode_researcher_writes_only_its_ticket_section`).
-#[test]
-fn opencode_cards_limit_delegation_and_researcher_tools() {
+fn opencode_pm_card_follows_the_project_config() {
     use pm_pycompat::pyyaml::Value;
+    let project = json_pairs(opencode_project().get("permission").and_then(|permission| permission.get("bash")));
     let pm = opencode_card("pm");
-    assert!(pm.get("tools").is_none());
     let permission = pm.get("permission").unwrap();
+    assert!(pm.get("tools").is_none() && permission.get("task").is_none());
     assert_eq!(permission.get("edit").and_then(Value::as_str), Some("allow"));
-    assert_eq!(
-        yaml_pairs(permission.get("task")),
-        [("*", "deny"), ("architect", "allow"), ("developer", "allow"), ("code-reviewer", "allow"), ("researcher", "allow")]
-            .map(|(key, value)| (key.to_string(), value.to_string()))
-    );
-    for card in ["developer", "architect", "code-reviewer", "researcher"] {
-        let front = opencode_card(card);
-        assert!(front.get("tools").is_none(), "{card}");
-        assert_eq!(front.get("permission").and_then(|p| p.get("task")).and_then(Value::as_str), Some("deny"), "{card}");
+    let bash = yaml_pairs(permission.get("bash"));
+    assert_eq!(bash, project);
+    for pattern in OPENCODE_DENY {
+        assert_eq!(value_of(&bash, pattern), Some("deny"), "{pattern}");
     }
-    let researcher = opencode_card("researcher");
-    assert_eq!(researcher.get("mode").and_then(Value::as_str), Some("all"));
-    let permission = researcher.get("permission").unwrap();
-    for tool in ["read", "glob", "grep", "list", "edit"] {
-        assert_eq!(permission.get(tool).and_then(Value::as_str), Some("allow"), "{tool}");
-    }
-    assert_eq!(value_of(&yaml_pairs(permission.get("bash")), "rm *"), Some("deny"));
+    assert_eq!(value_of(&bash, OPENCODE_ASK[0]), Some("ask"));
 }
 
 /// opencode 거부가 claude 출하 설정의 위험 거부 명령(rm, force push 둘, clean -f)을 같은 명령으로 따라간다(Python

@@ -7,15 +7,13 @@
 //! 본다. 모르는 이름 줄은 실패다.
 
 use pm_core::shell_policy;
-use pm_infra::harness::contract::{self, HarnessContractError, Usage};
-use pm_infra::process::ChildEnv;
+use pm_infra::harness::contract::{self, HarnessContractError};
 use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use pm_pycompat::pyyaml::py_float_repr;
-use std::ffi::OsString;
 
 const FIXTURE: &str = include_str!("fixtures/hrun_cases.hex");
-const BUNDLES: [&str; 14] = [
-    "split", "argv", "role", "resume", "wire", "codex", "opencode", "claude", "listing", "timeout", "profile", "budget", "partial", "scenario",
+const BUNDLES: [&str; 10] = [
+    "split", "role", "codex", "opencode", "listing", "timeout", "profile", "budget", "partial", "scenario",
 ];
 
 struct Row {
@@ -140,22 +138,6 @@ fn pairs_of(value: &JValue) -> Vec<(String, String)> {
     }
 }
 
-fn child_env(value: &JValue) -> ChildEnv {
-    pairs_of(value).into_iter().map(|(name, value)| (OsString::from(name), OsString::from(value))).collect()
-}
-
-fn env_pairs(env: &ChildEnv) -> JValue {
-    JValue::Arr(
-        env.iter()
-            .map(|(name, value)| JValue::Arr(vec![s(name.to_str().expect("UTF-8 이름")), s(value.to_str().expect("UTF-8 값"))]))
-            .collect(),
-    )
-}
-
-fn usage_pairs(fields: &[(&str, u64)]) -> JValue {
-    JValue::Arr(fields.iter().map(|(name, value)| JValue::Arr(vec![s(*name), int(*value)])).collect())
-}
-
 // ── 묶음별 ──
 
 fn split_row(row: &Row) -> JValue {
@@ -171,86 +153,23 @@ fn split_row(row: &Row) -> JValue {
     }
 }
 
-fn argv_row(row: &Row) -> JValue {
-    match row.name {
-        "contract::build_codex_argv" => contract_result(
-            contract::build_codex_argv(text(row, 0), opt_text(row, 1), text(row, 2), opt_text(row, 3), opt_text(row, 4)),
-            |argv| strings(&argv),
-        ),
-        "contract::build_claude_argv" => {
-            contract_result(contract::build_claude_argv(text(row, 0), opt_text(row, 1), text(row, 2), opt_text(row, 3)), |argv| strings(&argv))
-        }
-        "contract::build_opencode_argv" => {
-            contract_result(contract::build_opencode_argv(text(row, 0), opt_text(row, 1), text(row, 2), text(row, 3)), |argv| strings(&argv))
-        }
-        "contract::perm_kind" => s(contract::perm_kind(text(row, 0))),
-        "contract::claude_tools" => s(contract::claude_tools(text(row, 0))),
-        "contract::read_codex_global_section" => contract_result(contract::read_codex_global_section(&texts(&row.args[0])), |(index, pairs)| {
-            JValue::Arr(vec![
-                int(index as i128),
-                JValue::Arr(pairs.iter().map(|(option, value)| strings(&[option, value])).collect()),
-            ])
-        }),
-        "contract::with_codex_workspace_dirs" => {
-            contract_result(contract::with_codex_workspace_dirs(&texts(&row.args[0]), &texts(&row.args[1])), |argv| strings(&argv))
-        }
-        other => panic!("모르는 이름: {other}"),
-    }
-}
-
 fn role_row(row: &Row) -> JValue {
     match row.name {
-        "contract::opencode_runtime_role_config" => contract_result(contract::opencode_runtime_role_config(text(row, 0)), s),
-        "contract::with_harness_runtime_role" => {
-            contract_result(contract::with_harness_runtime_role(&child_env(&row.args[0]), text(row, 1), text(row, 2)), |env| env_pairs(&env))
-        }
-        "contract::validate_harness" => contract_result(contract::validate_harness(text(row, 0)), s),
         "contract::normalize_reasoning" => opt_s(contract::normalize_reasoning(opt_text(row, 0))),
         other => panic!("모르는 이름: {other}"),
     }
 }
 
-fn resume_row(row: &Row) -> JValue {
-    match row.name {
-        "contract::harness_supports_resume" => JValue::Bool(contract::harness_supports_resume(text(row, 0))),
-        "contract::is_resumable_session_id" => JValue::Bool(contract::is_resumable_session_id(text(row, 0))),
-        other => panic!("모르는 이름: {other}"),
-    }
-}
-
-fn usage_value(usage: &Option<Usage>) -> JValue {
-    match usage {
-        None => JValue::Null,
-        Some(Usage::Claude(fields)) => usage_pairs(&fields.fields()),
-        Some(Usage::Codex(fields)) => usage_pairs(&fields.fields()),
-    }
-}
-
+/// Python 의 결과는 `[세션 id, 회신, …]` 이고 Rust 의 판독은 회신만 낸다. 다른 칸은 자료의 값을 그대로 둔다.
 fn wire_row(row: &Row) -> JValue {
-    match row.name {
-        "contract::extract_harness_result" => contract_result(contract::extract_harness_result(text(row, 0), text(row, 1)), |observed| {
-            JValue::Arr(vec![opt_s(observed.reply), opt_s(observed.session_id), usage_value(&observed.usage)])
-        }),
-        "contract::extract_harness_reply" => contract_result(contract::extract_harness_reply(text(row, 0), text(row, 1)), opt_s),
-        "contract::parse_codex_json" => {
-            let (thread_id, reply, usage) = contract::parse_codex_json(text(row, 0));
-            JValue::Arr(vec![opt_s(thread_id), opt_s(reply), usage.map_or(JValue::Null, |usage| usage_pairs(&usage.fields()))])
-        }
-        "contract::parse_opencode_json" => {
-            let (session_id, reply) = contract::parse_opencode_json(text(row, 0));
-            JValue::Arr(vec![opt_s(session_id), opt_s(reply)])
-        }
-        "contract::parse_stream_json_events" => {
-            let (session_id, result, total, usage) = contract::parse_stream_json_events(text(row, 0));
-            JValue::Arr(vec![
-                opt_s(session_id),
-                opt_s(result),
-                total.map_or(JValue::Null, |total| int(i128::try_from(total).expect("자료의 합은 i128 안"))),
-                usage.map_or(JValue::Null, |usage| usage_pairs(&usage.fields())),
-            ])
-        }
+    let reply = match row.name {
+        "contract::parse_codex_json" => contract::parse_codex_json(text(row, 0)),
+        "contract::parse_opencode_json" => contract::parse_opencode_json(text(row, 0)),
         other => panic!("모르는 이름: {other}"),
-    }
+    };
+    let JValue::Arr(mut cells) = loads(&row.expected).expect("결과 JSON") else { panic!("결과가 목록이 아님") };
+    cells[1] = opt_s(reply);
+    JValue::Arr(cells)
 }
 
 #[test]
@@ -270,23 +189,8 @@ fn split() {
 }
 
 #[test]
-fn argv() {
-    check_bundle("argv", argv_row);
-}
-
-#[test]
 fn role() {
     check_bundle("role", role_row);
-}
-
-#[test]
-fn resume() {
-    check_bundle("resume", resume_row);
-}
-
-#[test]
-fn wire() {
-    check_bundle("wire", wire_row);
 }
 
 #[test]
@@ -297,11 +201,6 @@ fn codex() {
 #[test]
 fn opencode() {
     check_bundle("opencode", wire_row);
-}
-
-#[test]
-fn claude() {
-    check_bundle("claude", wire_row);
 }
 
 // ── 시간 값·프로필·예산·부분 출력 ──
@@ -358,15 +257,7 @@ fn profile_value(profile: HarnessProfile) -> JValue {
 fn profile_row(row: &Row) -> JValue {
     match row.name {
         "watchdog::resolve_harness_profile" => {
-            let fallback = opt_text(row, 2).map(|name| match name {
-                "reviewer" => watchdog::REVIEWER_FALLBACK_PROFILE,
-                "unknown" => watchdog::UNKNOWN_HARNESS_PROFILE,
-                other => panic!("모르는 대체 프로필: {other}"),
-            });
-            contract_result(
-                watchdog::resolve_harness_profile(text(row, 0), &pairs_of(&row.args[1]), fallback, opt_text(row, 3), opt_text(row, 4)),
-                profile_value,
-            )
+            contract_result(watchdog::resolve_harness_profile(text(row, 0), &pairs_of(&row.args[1]), opt_text(row, 2)), profile_value)
         }
         "watchdog::idle_timeout_for_signal" => match watchdog::idle_timeout_for_signal(text(row, 0), opt_float_arg(&row.args[1])) {
             Ok(value) => value.map_or(JValue::Null, float),
@@ -437,7 +328,7 @@ fn partial() {
 
 // ── scenario: 대본 가짜 프로세스(생성기 `ScriptProc` 과 같은 규칙)와 가짜 시계 ──
 
-use pm_infra::harness::watchdog::{run_with_first_event_watchdog, WatchdogFailure, WatchdogRun};
+use pm_infra::harness::watchdog::{run_with_first_event_watchdog, TimeoutAxis, WatchdogFailure, WatchdogRun};
 use pm_infra::process::{DrainError, LaunchError, Launcher, MonotonicClock, WatchedProcess};
 use std::sync::{Arc, Mutex};
 
@@ -624,7 +515,7 @@ fn scenario_row(row: &Row) -> JValue {
         ),
         Err(error) => {
             let (axis, threshold, silence) = match &error.failure {
-                WatchdogFailure::Timeout { axis, threshold, silence } => (s(axis.as_str()), float(*threshold), silence.map_or(JValue::Null, float)),
+                WatchdogFailure::Timeout { axis, threshold, silence } => (s(if *axis == TimeoutAxis::Idle { "idle" } else { "wall" }), float(*threshold), silence.map_or(JValue::Null, float)),
                 WatchdogFailure::Stall { threshold, silence, .. } => (s("first-event"), float(*threshold), silence.map_or(JValue::Null, float)),
                 _ => (JValue::Null, JValue::Null, JValue::Null),
             };
@@ -710,7 +601,7 @@ fn listing_row(row: &Row) -> JValue {
             let captured = Captured { returncode, stdout: bytes_arg(&row.args[2]), stderr: bytes_arg(&row.args[3]) };
             contract_result(contract::read_listing(source, &captured), listing_value)
         }
-        "contract::validate_reasoning" | "contract::reasoning_allowed" => {
+        "contract::reasoning_allowed" => {
             let mut listings = contract::ModelListings::new();
             let env = Env::from_pairs(Vec::<(String, String)>::new());
             let base = std::env::temp_dir();
@@ -721,11 +612,7 @@ fn listing_row(row: &Row) -> JValue {
                 clock: Arc::new(pm_infra::process::SystemClock),
                 interrupt: None,
             };
-            let result = if row.name == "contract::validate_reasoning" {
-                contract::validate_reasoning(text(row, 0), opt_text(row, 1), opt_text(row, 2), &base, &Vec::new(), &ctx).map(opt_s)
-            } else {
-                contract::reasoning_allowed(text(row, 0), opt_text(row, 1), &base, &Vec::new(), &ctx).map(|values| strings(&values))
-            };
+            let result = contract::reasoning_allowed(text(row, 0), opt_text(row, 1), &base, &Vec::new(), &ctx).map(|values| strings(&values));
             match result {
                 Ok(value) => value,
                 Err(contract::ListingError::Contract(error)) => raised(HarnessContractError::TYPE_NAME, error),

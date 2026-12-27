@@ -1,10 +1,10 @@
 //! 설정 탭의 행 만들기와 판정 (`SettingsTab.tsx` 의 `registryRows`·`buildSections`·`buildItems`·`fieldOf`·`bannerText`·
 //! `mismatchText`·`appliedText`·`ValueField` 의 칸 꼴 판정·`toggle`, `QuestionMode.tsx` 의 `prefill`·`recommendedUpdates`·
-//! `nextAsked`, `lib/settings-rows.ts` 의 접기·안 정함 글·스위치 판정, `App.tsx` 의 설정 두 조회 합치기와 모델 목록 선읽기 대상).
+//! `lib/settings-rows.ts` 의 접기·안 정함 글 판정, `App.tsx` 의 설정 두 조회 합치기와 모델 목록 선읽기 대상).
 //! 값은 엔진 레지스트리·판정 그대로이고 화면이 새로 판정하지 않는다. 접기 규칙은 TypeScript 화면과 같은 파일 하나다.
 
 use crate::app::trim_input;
-use crate::api::{BridgeError, ConfChoices, ConfGovernor, ConfKeyKind, ConfKeysDocument, ConfSection, ConfValues,
+use crate::api::{BridgeError, ConfChoices, ConfKeyKind, ConfKeysDocument, ConfSection, ConfValues,
                  ConfValuesDocument, CtxBudgetMismatch, DelegateModelsDocument, Edits};
 use serde::Deserialize;
 use serde_json::Value;
@@ -78,7 +78,6 @@ pub struct SettingRow {
     pub choices: Option<ConfChoices>,
     pub recommended: Option<String>,
     pub unit: Option<String>,
-    pub governed_by: Option<ConfGovernor>,
     /// 직접 정하지 않았을 때 값을 물려주는 세트.
     pub inherits: Option<String>,
 }
@@ -108,7 +107,7 @@ fn registry_rows(keys: &ConfKeysDocument) -> Vec<SettingRow> {
                 key: entry.key.clone(), group: entry.group.clone(), label: entry.label.clone(),
                 description: entry.description.clone(), default: entry.default.clone(), unset: entry.unset.clone(),
                 required: entry.required, choices: entry.choices.clone(), recommended: entry.recommended.clone(),
-                unit: entry.unit.clone(), governed_by: entry.governed_by.clone(), inherits: None,
+                unit: entry.unit.clone(), inherits: None,
             });
             continue;
         }
@@ -117,7 +116,7 @@ fn registry_rows(keys: &ConfKeysDocument) -> Vec<SettingRow> {
                 key: member.key.clone(), group: entry.group.clone(), label: entry.label.clone(),
                 description: entry.description.clone(), default: member.default.clone(), unset: member.unset.clone(),
                 required: entry.required, choices: member.choices.clone(), recommended: member.recommended.clone(),
-                unit: member.unit.clone(), governed_by: member.governed_by.clone(), inherits: member.inherits.clone(),
+                unit: member.unit.clone(), inherits: member.inherits.clone(),
             });
         }
     }
@@ -152,7 +151,7 @@ pub fn build_sections(keys: &ConfKeysDocument, names: &[String]) -> Vec<SettingS
     }).filter(|section| !section.rows.is_empty() || section.free_input_family.is_some() || upstream_group.as_ref() == Some(&section.group)).collect();
     let extra: Vec<SettingRow> = names.iter().filter(|key| !known.contains(key.as_str())).map(|key| SettingRow {
         key: key.clone(), group: EXTRA_GROUP.to_string(), label: key.clone(), description: String::new(), default: None,
-        unset: None, required: false, choices: None, recommended: None, unit: None, governed_by: None, inherits: None,
+        unset: None, required: false, choices: None, recommended: None, unit: None, inherits: None,
     }).collect();
     if !extra.is_empty() {
         sections.push(SettingSection { group: EXTRA_GROUP.to_string(), rows: extra, free_input_family: None });
@@ -254,19 +253,6 @@ pub fn inherited_text(row: &SettingRow, rows: &[SettingRow], units: &BTreeMap<St
     })
 }
 
-/// 그 절을 켜는 스위치가 꺼져 있으면 엔진이 준 그 한 줄, 켜져 있으면 None. 빈 값은 스위치의 기본값으로 읽고, 앞뒤 공백과
-/// 대소문자는 무시한다(엔진의 `delegate.enabled` 읽기와 같다).
-pub fn off_reason(governor: Option<&ConfGovernor>, value: &str, fallback: Option<&str>) -> Option<String> {
-    let governor = governor?;
-    let chosen = if trim_input(value).is_empty() { fallback.unwrap_or("") } else { value };
-    let effective = trim_input(chosen).to_lowercase();
-    let on = match &governor.on {
-        None => !effective.is_empty(),
-        Some(list) => list.iter().any(|item| *item == effective),
-    };
-    (!on).then(|| governor.reason.clone())
-}
-
 /// 지금 값 — 고친 값이 있으면 그것(지움은 빈 글), 없으면 파일 값, 둘 다 없으면 빈 글.
 pub fn value_of<'a>(values: &'a ConfValues, edits: &'a Edits, key: &str) -> &'a str {
     match edits.get(key) {
@@ -346,21 +332,6 @@ pub fn recommended_updates(rows: &[SettingRow], values: &ConfValues) -> Edits {
         }
     }
     updates
-}
-
-/// `from` 부터 물을 첫 항목의 자리 — 지금까지의 답(`answers` 가 파일 값 위에 덮인다)으로 스위치가 꺼진 항목은 건너뛴다.
-/// 스위치 항목이 목록에 없으면 건너뛰지 않는다. 끝까지 건너뛰면 `rows.len()` 이다.
-pub fn next_asked(rows: &[SettingRow], from: usize, values: &ConfValues, answers: &Edits) -> usize {
-    let mut index = from;
-    while index < rows.len() {
-        let Some(governor) = &rows[index].governed_by else { break };
-        let Some(master) = rows.iter().find(|row| row.key == governor.key) else { break };
-        if off_reason(Some(governor), value_of(values, answers, &governor.key), master.default.as_deref()).is_none() {
-            break;
-        }
-        index += 1;
-    }
-    index
 }
 
 /// 값 칸의 꼴 (`ValueField`) — 목록 원천 규칙 하나로 정한다. 하네스 이름으로 가르지 않는다.

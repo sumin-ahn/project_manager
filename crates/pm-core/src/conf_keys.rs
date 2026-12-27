@@ -5,20 +5,18 @@
 
 use crate::agy_session_rules::{AGY_COMPACT_ENV, AGY_COMPACT_TOKENS};
 use crate::conf_schema::{
-    default_for, harness_suffixes, key_spec, pattern_for, recommended_for, role_tiers, unset_for, KeySpec, DELEGATE_ENABLED_VALUES,
-    DELEGATE_ROLE_PATTERN, HARNESS_CHOICES, HARNESS_PATTERN, KEY_GROUPS, KEY_REGISTRY, MASTER_SWITCHES, PATTERN_REGISTRY,
-    PROGRESS_SIGNAL_EVENT_STREAM, PROGRESS_SIGNAL_NONE, PROGRESS_SIGNAL_PLAINTEXT, REASONING_ALLOWED, REVIEWER_UNIT, ROLE_CHOICES,
-    ROLE_SUFFIXES,
+    default_for, harness_suffixes, key_spec, pattern_for, recommended_for, role_tiers, unset_for, KeySpec, DELEGATE_ROLE_PATTERN,
+    HARNESS_CHOICES, HARNESS_PATTERN, KEY_GROUPS, KEY_REGISTRY, PATTERN_REGISTRY, REASONING_ALLOWED, ROLE_CHOICES, ROLE_SUFFIXES,
 };
 use pm_pycompat::pyfmt::py_rstrip;
 use pm_pycompat::pyjson::JValue;
 use pm_pycompat::width::local_conf_display_width;
 
 /// `KEY_JSON_SCHEMA` — 키 표 기계 JSON 의 판 번호.
-pub const KEY_JSON_SCHEMA: i64 = 7;
+pub const KEY_JSON_SCHEMA: i64 = 8;
 
 /// 절 이름의 사람 말(`GROUP_LABELS`, `KEY_GROUPS` 순서).
-pub const GROUP_LABELS: [(&str, &str); 8] = [
+pub const GROUP_LABELS: [(&str, &str); 7] = [
     ("project", "프로젝트 정보"),
     ("runtime", "실행·테스트"),
     ("identity", "사용자"),
@@ -26,7 +24,6 @@ pub const GROUP_LABELS: [(&str, &str); 8] = [
     ("ctx", "컨텍스트 한도"),
     ("harness", "도구별 설정"),
     ("delegate", "작업 위임"),
-    ("additional_reviewer", "교차 검토"),
 ];
 
 /// 사람 표의 머리 칸(`_KEY_TABLE_HEADERS`).
@@ -49,8 +46,8 @@ const ROLE_LABELS: [(&str, &str); 5] =
     [("developer", "구현"), ("researcher", "조사"), ("architect", "설계"), ("code-reviewer", "검토"), ("qa", "시험")];
 /// 묶음 칸 이름(`_ROLE_FIELD_LABELS`).
 const ROLE_FIELD_LABELS: [(&str, &str); 3] = [("harness", "도구"), ("model", "모델"), ("reasoning", "생각 깊이")];
-/// 티어 이름(`_TIER_LABELS`).
-const TIER_LABELS: [(&str, &str); 4] = [("", "보통"), (".hard", "어려움"), (".fallback", "대체"), (".hard.fallback", "어려움 대체")];
+/// 난이도의 이름. 난이도가 둘인 역할의 줄에만 붙는다.
+const TIER_LABELS: [(&str, &str); 2] = [("", "보통"), (".hard", "어려움")];
 /// 도구 군의 칸 이름(`_HARNESS_SUFFIX_LABELS`).
 const HARNESS_SUFFIX_LABELS: [(&str, &str); 4] = [
     ("idle_timeout", "응답 없을 때 대기 (초)"),
@@ -62,9 +59,6 @@ const HARNESS_SUFFIX_LABELS: [(&str, &str); 4] = [
 const CHOICE_HARNESS: &str = "harness";
 const CHOICE_MODEL: &str = "model";
 const CHOICE_REASONING: &str = "reasoning";
-const CHOICE_PROGRESS_SIGNAL: &str = "progress_signal";
-/// 위임 사용 스위치 키.
-const DELEGATE_ENABLED_KEY: &str = "delegate.enabled";
 /// 모듈마다 자기 줄을 갖는 역할.
 const DEVELOPER: &str = "developer";
 const HARNESS_GROUP: &str = "harness";
@@ -162,14 +156,8 @@ fn choice_values(kind: &str) -> JValue {
         CHOICE_REASONING => {
             JValue::Obj(REASONING_ALLOWED.iter().map(|(harness, values)| (harness.to_string(), strings(values))).collect())
         }
-        CHOICE_PROGRESS_SIGNAL => bucket(&progress_signal_kinds()),
         _ => JValue::Obj(Vec::new()),
     }
-}
-
-/// `_progress_signal_kinds()` — 화면에 세울 순서(강함 → 없음).
-fn progress_signal_kinds() -> [&'static str; 3] {
-    [PROGRESS_SIGNAL_EVENT_STREAM, PROGRESS_SIGNAL_PLAINTEXT, PROGRESS_SIGNAL_NONE]
 }
 
 /// `_harness_of(key)` — 키에 도구 이름이 박힌 군이면 그 이름.
@@ -198,7 +186,7 @@ fn choices_json(key: &str) -> JValue {
     } else {
         JValue::Null
     };
-    let depends_on = (harness.is_none() && kind != CHOICE_HARNESS && kind != CHOICE_PROGRESS_SIGNAL)
+    let depends_on = (harness.is_none() && kind != CHOICE_HARNESS)
         .then(|| format!("{}.harness", key_prefix(key)));
     obj(vec![
         ("depends_on", opt(depends_on.as_deref())),
@@ -239,21 +227,20 @@ struct RoleUnit {
 
 /// 역할과 등급마다의 줄 다음에 모듈마다 보통과 어려움의 줄.
 fn role_units(modules: &[String]) -> Vec<RoleUnit> {
-    let name = |role: &str, module: &str, tier: &str| format!("{}{module}({})", label(&ROLE_LABELS, role), label(&TIER_LABELS, tier));
+    let name = |role: &str, module: &str, tier: &str| {
+        let name = format!("{}{module}", label(&ROLE_LABELS, role));
+        if role_tiers(role).len() > 1 { format!("{name}({})", label(&TIER_LABELS, tier)) } else { name }
+    };
     let mut units: Vec<RoleUnit> = ROLE_CHOICES
         .iter()
         .flat_map(|role| role_tiers(role).into_iter().map(move |tier| RoleUnit { unit: format!("delegate.{role}{tier}"), label: name(role, "", tier), inherits: None }))
         .collect();
     for module in modules {
-        let own = ["", ".hard"].map(|tier| RoleUnit {
+        units.extend(role_tiers(DEVELOPER).into_iter().map(|tier| RoleUnit {
             unit: format!("delegate.{DEVELOPER}.{module}{tier}"),
             label: name(DEVELOPER, &format!(" {module}"), tier),
             inherits: Some(format!("delegate.{DEVELOPER}{tier}")),
-        });
-        // 이름이 `fallback` 인 모듈의 키는 대체 줄의 키와 같아 모듈의 값으로 읽히지 않는다.
-        if !units.iter().any(|unit| unit.unit == own[0].unit) {
-            units.extend(own);
-        }
+        }));
     }
     units
 }
@@ -277,21 +264,12 @@ fn pattern_members(pattern: &str, units: &[RoleUnit]) -> JValue {
                     ("choices", choices_json(key)),
                     ("recommended", opt(recommended_for(key))),
                 ];
-                pairs.extend(row_fields(key));
+                pairs.push(("unit", opt(unit_of(key).as_deref())));
                 pairs.push(("inherits", opt(*inherits)));
                 obj(pairs)
             })
             .collect(),
     )
-}
-
-/// `_row_fields(key)` — 묶음 이름과 스위치(엔진이 적는 키 칸 `readonly` 는 R9-03 으로 지웠다).
-fn row_fields(key: &str) -> Vec<(&'static str, JValue)> {
-    let spec = key_spec(key);
-    vec![
-        ("unit", opt(unit_of(key).as_deref())),
-        ("governed_by", governed_json(spec.as_ref())),
-    ]
 }
 
 /// `unit_of(key)` — 도구·모델·생각 깊이를 한 세트로 읽는 묶음이면 그 이름(키의 마지막 점 앞).
@@ -300,21 +278,12 @@ pub fn unit_of(key: &str) -> Option<String> {
     if !ROLE_SUFFIXES.contains(&suffix) {
         return None;
     }
-    (prefix == REVIEWER_UNIT || pattern_for(key) == Some(DELEGATE_ROLE_PATTERN)).then(|| prefix.to_string())
+    (pattern_for(key) == Some(DELEGATE_ROLE_PATTERN)).then(|| prefix.to_string())
 }
 
 /// `_units_json()` — 묶음 이름 → 줄 이름.
 fn units_json(units: &[RoleUnit]) -> JValue {
-    let mut pairs: Vec<(String, JValue)> = units.iter().map(|unit| (unit.unit.clone(), s(&unit.label))).collect();
-    pairs.push((REVIEWER_UNIT.to_string(), s(label(&GROUP_LABELS, REVIEWER_UNIT))));
-    JValue::Obj(pairs)
-}
-
-/// `_governed_json(spec)` — 그 절을 켜는 스위치(`on` 이 null 이면 "값이 있으면 켜짐").
-fn governed_json(spec: Option<&KeySpec>) -> JValue {
-    let Some(master) = spec.and_then(|spec| spec.governed_by) else { return JValue::Null };
-    let on = if master == DELEGATE_ENABLED_KEY { strings(&DELEGATE_ENABLED_VALUES) } else { JValue::Null };
-    obj(vec![("key", s(master)), ("on", on), ("reason", s(label(&MASTER_SWITCHES, master)))])
+    JValue::Obj(units.iter().map(|unit| (unit.unit.clone(), s(&unit.label))).collect())
 }
 
 /// 절의 머리에 보일 글. 글이 없는 절은 넣지 않는다.
@@ -334,7 +303,7 @@ pub fn key_registry_json(modules: &[String], unread: &[String]) -> JValue {
     let mut keys: Vec<JValue> = KEY_REGISTRY
         .iter()
         .map(|(key, spec)| {
-            let mut pairs = vec![
+            obj(vec![
                 ("key", s(key)),
                 ("group", s(spec.group)),
                 ("label", s(spec.label)),
@@ -347,9 +316,8 @@ pub fn key_registry_json(modules: &[String], unread: &[String]) -> JValue {
                 ("unit_labels", JValue::Obj(Vec::new())),
                 ("choices", choices_json(key)),
                 ("recommended", opt(recommended_for(key))),
-            ];
-            pairs.extend(row_fields(key));
-            obj(pairs)
+                ("unit", opt(unit_of(key).as_deref())),
+            ])
         })
         .collect();
     keys.extend(PATTERN_REGISTRY.iter().map(|(pattern, spec)| {
@@ -367,7 +335,6 @@ pub fn key_registry_json(modules: &[String], unread: &[String]) -> JValue {
             ("choices", JValue::Null),
             ("recommended", JValue::Null),
             ("unit", JValue::Null),
-            ("governed_by", governed_json(Some(spec))),
         ])
     }));
     obj(vec![
@@ -404,7 +371,7 @@ mod tests {
     }
 
     /// `test_keys_cli_lists_all_keys`, `test_the_human_table_is_byte_identical_with_or_without_the_json_flag`(표 글 몫),
-    /// `test_keys_json_carries_both_registries_split_by_kind`, `test_every_row_carries_unit_switch_and_readonly`(readonly 칸 지움, PM-4),
+    /// `test_keys_json_carries_both_registries_split_by_kind`, `test_every_row_carries_unit_switch_and_readonly`(묶음 칸만),
     /// `test_harness_window_member_label_default_and_rule`, T4 합침(`harness_budget_keys_are_documented_in_the_registry`,
     /// `live_test_command_key_is_registered_without_a_default`, `the_registry_documents_the_keys_the_conf_no_longer_explains`) —
     /// 묶음 순서·행 칸·폭(local_conf 폭)·`runtime.py` 행 없음.
@@ -418,7 +385,7 @@ mod tests {
             assert!(lines.iter().any(|line| line.starts_with(&format!("{name} "))), "{name}");
         }
         assert!(!table.contains("runtime.py"));
-        for value in ["70", "80", "90", "24", "필수"] {
+        for value in ["70", "80", "90", "필수"] {
             assert!(table.contains(value), "{value}");
         }
         let headers: Vec<String> = lines.iter().filter(|line| line.starts_with('[')).map(|line| line.to_string()).collect();
@@ -431,7 +398,7 @@ mod tests {
         assert!(lines.iter().all(|line| line.trim_end() == *line));
 
         let document = key_registry_json(&[], &[]);
-        assert_eq!(document.get("schema"), Some(&JValue::Int(7)));
+        assert_eq!(document.get("schema"), Some(&JValue::Int(8)));
         assert_eq!(document.get("groups"), Some(&strings(&KEY_GROUPS)));
         let JValue::Arr(keys) = document.get("keys").unwrap() else { panic!() };
         let named: Vec<&str> = keys.iter().filter(|row| row.get("kind") == Some(&s("key"))).map(key).collect();
@@ -439,27 +406,22 @@ mod tests {
         assert_eq!(named, KEY_REGISTRY.iter().map(|(name, _)| *name).collect::<Vec<_>>());
         assert_eq!(patterns, PATTERN_REGISTRY.iter().map(|(name, _)| *name).collect::<Vec<_>>());
         let field_order = ["key", "group", "label", "description", "default", "unset", "required", "kind", "members", "unit_labels",
-            "choices", "recommended", "unit", "governed_by"];
+            "choices", "recommended", "unit"];
         for row in keys {
             let JValue::Obj(pairs) = row else { panic!() };
             assert_eq!(pairs.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), field_order, "{}", key(row));
         }
         let all = rows(&document);
-        assert!(all.iter().all(|row| ["unit", "governed_by"].iter().all(|name| row.get(name).is_some()) && row.get("readonly").is_none()));
+        assert!(all.iter().all(|row| row.get("unit").is_some()));
         assert!(!all.iter().any(|row| ["upstream.rev", "upstream.seen_rev"].contains(&key(row))));
-        let reviewer: Vec<&str> = all.iter().filter(|row| row.get("unit") == Some(&s(REVIEWER_UNIT))).map(|row| key(row)).collect();
-        assert_eq!(reviewer, ROLE_SUFFIXES.map(|suffix| format!("additional_reviewer.{suffix}")));
         let JValue::Obj(units) = document.get("units").unwrap() else { panic!() };
         for row in &all {
             if let Some(JValue::Str(unit)) = row.get("unit") {
                 assert!(units.iter().any(|(name, _)| name == unit), "{unit}");
             }
         }
-        let switches: Vec<&str> =
-            all.iter().filter_map(|row| row.get("governed_by")).filter_map(|g| g.get("key")).filter_map(JValue::as_str).collect();
-        for (master, _) in MASTER_SWITCHES {
-            assert!(switches.contains(&master) && is_known_key(master), "{master}");
-        }
+        let labels: Vec<&str> = units.iter().map(|(_, label)| label.as_str().unwrap()).collect();
+        assert_eq!(labels, ["구현(보통)", "구현(어려움)", "조사", "설계", "검토", "시험"]);
         // 도구 군: 사용 한도 멤버의 기본값·줄 이름, 패턴 설명의 규칙 문장.
         let harness = keys.iter().find(|row| key(row) == HARNESS_PATTERN).unwrap();
         let rule = "설정한 희망 기준을 보존하며, 실제 적용 기준은 독립 근거로 확인한 모델의 가용 한도 이하로 제한합니다.";
@@ -527,8 +489,10 @@ mod tests {
         let units = document.get("units").unwrap();
         assert_eq!(units.get("delegate.developer.order"), Some(&s("구현 order(보통)")));
         assert_eq!(units.get("delegate.developer.order.hard"), Some(&s("구현 order(어려움)")));
-        // 대체 줄과 키가 같은 이름은 줄을 더하지 않는다.
-        assert_eq!(members(&key_registry_json(&owned(&["fallback"]), &[])), before);
+        // 1.x 의 대체 하네스 이름이던 `fallback` 도 다른 모듈과 같다.
+        let fallback = key_registry_json(&owned(&["fallback"]), &[]);
+        assert_eq!(members(&fallback).len(), before.len() + 2 * ROLE_SUFFIXES.len());
+        assert_eq!(fallback.get("units").unwrap().get("delegate.developer.fallback"), Some(&s("구현 fallback(보통)")));
     }
 
     /// 절의 머리 글. agy 의 값은 띄울 때 쓰는 상수이고, 읽지 못한 문서마다 한 줄이다.

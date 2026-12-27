@@ -56,13 +56,12 @@ fn sections_expand_patterns_and_gather_conf_only_keys_in_registry_order() {
     assert_eq!((extra.rows[0].label.as_str(), extra.rows[0].default.clone(), extra.rows[0].unset.clone()),
                ("delegate_enabled", None, None));
     let groups: Vec<&str> = sections.iter().map(|section| section.group.as_str()).collect();
-    assert_eq!(groups, ["project", "runtime", "identity", "upstream", "ctx", "harness", "delegate", "additional_reviewer",
-                        EXTRA_GROUP]);
+    assert_eq!(groups, ["project", "runtime", "identity", "upstream", "ctx", "harness", "delegate", EXTRA_GROUP]);
     let free: Vec<(&str, Option<&str>)> =
         sections.iter().map(|section| (section.group.as_str(), section.free_input_family.as_deref())).collect();
     assert_eq!(free.iter().filter(|(_, family)| family.is_some()).collect::<Vec<_>>(), [&("runtime", Some(FREE_INPUT_FAMILY))]);
     // 값이 없으면 그 밖의 키 절이 없다.
-    assert_eq!(build_sections(&keys, &[]).last().map(|section| section.group.as_str()), Some("additional_reviewer"));
+    assert_eq!(build_sections(&keys, &[]).last().map(|section| section.group.as_str()), Some("delegate"));
 }
 
 /// 값 칸 이름은 파일 값 순서 다음에 고친 것 가운데 새 키다(`{...values, ...edits}` 의 키 순서).
@@ -87,7 +86,7 @@ fn items_group_unit_rows_in_engine_order() {
     let (first, cells) = units[0];
     assert_eq!(first, "delegate.developer");
     assert_eq!(cells.iter().map(|cell| field_of(&cell.key)).collect::<Vec<_>>(), ["harness", "model", "reasoning"]);
-    assert!(matches!(&items[0], GroupItem::Key(row) if row.key == "delegate.enabled"), "{:?}", items[0]);
+    assert!(matches!(&items[0], GroupItem::Key(row) if row.key == "delegate.idle_timeout"), "{:?}", items[0]);
     // 모듈의 줄은 역할의 줄들 뒤에 모듈마다 보통, 어려움의 차례로 선다.
     let modules: Vec<&str> = units.iter().skip_while(|(_, cells)| cells[0].inherits.is_none()).map(|(unit, _)| *unit).collect();
     assert_eq!(modules, ["delegate.developer.coupon", "delegate.developer.coupon.hard", "delegate.developer.order",
@@ -152,30 +151,6 @@ fn inherited_text_follows_the_giving_unit_and_edits() {
     edits.set("delegate.developer.reasoning", None);
     assert_eq!(text("delegate.developer.order.harness", &edits).as_deref(), Some("구현(보통) 값을 씀: claude, opus"));
     assert_eq!(text("delegate.developer.harness", &edits), None);
-}
-
-/// 스위치 판정 — 켜짐 목록이 없으면 값이 있을 때 켜짐, 있으면 그 목록 안(앞뒤 공백·대소문자 무시)만 켜짐. 빈 값은 스위치의
-/// 기본값으로 읽는다. 스위치가 없는 행은 늘 None 이다.
-#[test]
-fn off_reason_reads_switch_value_or_its_default() {
-    let delegate = row("delegate.timeout").governed_by.expect("위임 사용 스위치");
-    assert_eq!(off_reason(Some(&delegate), "false", Some("true")), Some(delegate.reason.clone()));
-    assert_eq!(off_reason(Some(&delegate), " TRUE ", Some("true")), None);
-    assert_eq!(off_reason(Some(&delegate), "", Some("true")), None);
-    assert_eq!(off_reason(Some(&delegate), "", None), Some(delegate.reason.clone()));
-    let reviewer = row("additional_reviewer.rounds_max").governed_by.expect("교차 검토 도구 스위치");
-    assert_eq!(off_reason(Some(&reviewer), "", None), Some(reviewer.reason.clone()));
-    assert_eq!(off_reason(Some(&reviewer), "claude", None), None);
-    assert_eq!(off_reason(None, "", None), None);
-}
-
-/// 스위치 값의 앞뒤 공백도 JS `trim` 과 같은 글자 집합으로 뺀다 — U+FEFF 만 있는 값은 빈 값(기본값)으로 읽는다.
-#[test]
-fn off_reason_trims_the_javascript_set() {
-    let delegate = row("delegate.timeout").governed_by.expect("위임 사용 스위치");
-    assert_eq!(off_reason(Some(&delegate), "\u{feff}TRUE\u{3000}", Some("false")), None);
-    assert_eq!(off_reason(Some(&delegate), "\u{feff}", Some("true")), None);
-    assert_eq!(off_reason(Some(&delegate), "\u{85}true", Some("true")), Some(delegate.reason.clone()));
 }
 
 /// "직접 정함" 끄기는 파일에 있던 줄만 지움으로 두고, 켜기는 파일에 없고 기본값이 있는 키만 그 값을 넣는다. 다시 넣은 키는
@@ -350,38 +325,6 @@ fn prefill_and_recommended_updates_keep_human_values() {
     assert!(updates.iter().all(|(key, value)| value == all.iter().find(|row| row.key == key).and_then(|row| row.recommended.as_deref())));
 }
 
-/// Enter 만으로 끝까지 물은 키 — 스위치를 끄는 값이면 그 스위치가 잠그는 행은 건너뛰고, 스위치가 기본값(켜짐)이면 묻는다.
-fn asked_keys(file: &ConfValues) -> Vec<String> {
-    let rows = question_rows(&build_sections(&keys(), &[]));
-    let mut asked = Vec::new();
-    let mut index = next_asked(&rows, 0, file, &Edits::default());
-    while index < rows.len() {
-        asked.push(rows[index].key.clone());
-        index = next_asked(&rows, index + 1, file, &Edits::default());
-    }
-    asked
-}
-
-#[test]
-fn next_asked_skips_rows_switched_off_by_answers() {
-    let governed: Vec<String> = question_rows(&build_sections(&keys(), &[])).into_iter()
-        .filter(|row| row.governed_by.as_ref().is_some_and(|governor| governor.on.is_some()))
-        .map(|row| row.key).collect();
-    assert!(!governed.is_empty());
-    let off = asked_keys(&values(&[("delegate.enabled", "false")]));
-    assert!(off.contains(&"delegate.enabled".to_string()));
-    assert!(governed.iter().all(|key| !off.contains(key)), "{off:?}");
-    let on = asked_keys(&values(&[]));
-    assert!(governed.iter().all(|key| on.contains(key)), "{on:?}");
-    // 앞에서 한 답이 파일 값을 덮는다 — 끄는 답을 하면 그 뒤를 건너뛴다.
-    let rows = question_rows(&build_sections(&keys(), &[]));
-    let switch = rows.iter().position(|row| row.key == "delegate.enabled").expect("위임 사용 행");
-    let mut answers = Edits::default();
-    answers.set("delegate.enabled", Some("false".to_string()));
-    let next = next_asked(&rows, switch + 1, &values(&[]), &answers);
-    assert!(rows[next].governed_by.as_ref().is_none_or(|governor| governor.key != "delegate.enabled"), "{}", rows[next].key);
-}
-
 // ── App 의 설정 두 조회 ──
 
 fn failure(message: &str) -> BridgeError {
@@ -439,7 +382,7 @@ fn merged_settings_background_success_replaces_the_values() {
 #[test]
 fn prefetch_asks_each_chosen_harness_once() {
     let file = values(&[("delegate.developer.harness", "claude"), ("delegate.researcher.harness", "opencode"),
-                        ("delegate.architect.harness", "claude"), ("additional_reviewer.harness", "")]);
+                        ("delegate.architect.harness", "claude"), ("delegate.qa.harness", "")]);
     assert_eq!(prefetch_harnesses(&keys(), &file), ["claude", "opencode"]);
     assert!(prefetch_harnesses(&keys(), &values(&[])).is_empty());
 }
@@ -477,7 +420,7 @@ fn settings_documents_read_measured_shapes() {
             "codex": {"status": "ok", "E": 200000, "P": 180000, "checkpoint": 140000, "precompact": 160000, "checkpoint_at_pct": 70,
                       "precompact_at_pct": 80, "models": ["fixture-model"], "applied_at": "2026-12-09T16:29:30+00:00", "warning": null,
                       "C": 200000, "basis_text": "Codex 모델 목록 · 창 200,000 × 100%", "settings_mismatch": []}},
-        "missing_required": [], "unknown": ["additional_reviewer.enabled", "nope.nope"], "nonstandard": [],
+        "missing_required": [], "unknown": ["old.key", "nope.nope"], "nonstandard": [],
         "missing_for_latest": null})).expect("판정 절");
     assert_eq!((section.unknown.len(), section.missing_for_latest.clone()), (2, None));
     assert!(matches!(&section.ctx_budget["codex"], CtxBudget::Ok { e: 200000, .. }));
@@ -489,7 +432,7 @@ fn settings_documents_read_measured_shapes() {
     assert_eq!(models.variants, None);
     let saved: ConfSaveResult = serde_json::from_value(json!({"changed": true, "conf": {}, "applied": []})).expect("저장 결과");
     assert!(saved.applied.is_empty());
-    assert!(keys().keys.iter().any(|entry| entry.choices.as_ref().and_then(|choices| choices.fetch.as_ref())
+    assert!(keys().keys.iter().flat_map(|entry| entry.members.iter().flatten()).any(|member| member.choices.as_ref().and_then(|choices| choices.fetch.as_ref())
         .is_some_and(|fetch| fetch.variants_of.is_some() && fetch.value.is_none())));
 }
 
@@ -499,30 +442,24 @@ fn settings_documents_read_measured_shapes() {
 fn settings_documents_fail_when_an_always_sent_key_is_missing() {
     let base_keys: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/conf-keys.sample.json")).expect("시험 자료");
-    let reasoning = base_keys["keys"].as_array().expect("행").iter()
-        .position(|entry| entry["key"] == "additional_reviewer.reasoning").expect("교차 검토 생각 깊이");
-    let rounds = base_keys["keys"].as_array().expect("행").iter()
-        .position(|entry| entry["key"] == "additional_reviewer.rounds_max").expect("교차 검토 최대 횟수");
     let pattern = base_keys["keys"].as_array().expect("행").iter()
-        .position(|entry| entry["kind"] == "pattern" && entry["members"].as_array().is_some_and(|members| !members.is_empty()))
-        .expect("전개된 군");
-    let row = format!("/keys/{reasoning}");
-    let member = format!("/keys/{pattern}/members/0");
-    let governor = format!("/keys/{rounds}/governed_by");
-    let choices = format!("/keys/{reasoning}/choices");
+        .position(|entry| entry["kind"] == "pattern" && entry["group"] == "delegate" && !entry["members"].as_array().is_some_and(Vec::is_empty))
+        .expect("역할 군");
+    let reasoning = base_keys["keys"][pattern]["members"].as_array().expect("전개된 군").iter()
+        .position(|entry| entry["key"] == "delegate.developer.reasoning").expect("생각 깊이");
+    let row = "/keys/0".to_string();
+    let member = format!("/keys/{pattern}/members/{reasoning}");
+    let choices = format!("{member}/choices");
     let mut cases: Vec<(&str, &str)> = ["groups", "group_labels", "units", "unit_fields", "group_notes", "keys"].iter().map(|key| ("", *key)).collect();
     for key in ["key", "group", "label", "description", "unit_labels", "default", "unset", "required", "kind", "choices", "recommended",
-                "members", "unit", "governed_by"] {
+                "members", "unit"] {
         cases.push((row.as_str(), key));
     }
-    for key in ["key", "default", "unset", "choices", "recommended", "unit", "governed_by", "inherits"] {
+    for key in ["key", "default", "unset", "choices", "recommended", "unit", "inherits"] {
         cases.push((member.as_str(), key));
     }
     for key in ["depends_on", "values", "fetch", "free_text"] {
         cases.push((choices.as_str(), key));
-    }
-    for key in ["key", "on", "reason"] {
-        cases.push((governor.as_str(), key));
     }
     for (pointer, key) in cases {
         let mut value = base_keys.clone();

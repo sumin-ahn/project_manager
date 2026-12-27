@@ -1,6 +1,5 @@
 //! v1.11.x 홈을 v2 로 올리는 다리(R9-02·R9-03, N4)의 순수 규칙 — 판 읽기, 명령 줄 바꾸기(U2 C), local.conf 옮김·지움(v1.10 구표기 키 표는
-//! 여기에만 있다. 1.11 의 기록 꼴은 1.10 과 같다), v1.11.0 출하본 sha256 표, 옛 log 나누기와 기록 옛 꼴 바꾸기(위임 기록 묶음 칸, 리뷰
-//! 라운드 기록, Codex 관측 줄), 1.11 이 아닌 v1 홈의 멈춤 글, 1.11 넘어가기가 넘기는 변경 목록과 남기는 자리, Windows 진입 스크립트의 채움
+//! 여기에만 있다. 1.11 의 기록 꼴은 1.10 과 같다), v1.11.0 출하본 sha256 표, 옛 log 나누기, 1.11 이 아닌 v1 홈의 멈춤 글, 1.11 넘어가기가 넘기는 변경 목록과 남기는 자리, Windows 진입 스크립트의 채움
 //! 본문.
 //!
 //! 자료 둘은 실행 파일에 넣는다: 명령 줄 대응표 `bridge_command_map.tsv`(R9-08 의 문서 표기 고침도 읽는 단일 기준)와 v1.11.0 출하본
@@ -12,9 +11,12 @@
 //! 같다.
 
 use crate::adapter_judgment::content_sha256;
-use crate::reviewer_budget::{recorded_round_outcomes, session_budget_frame_corruption, session_budget_spent_corruption, SESSION_BUDGET_SECTION_KEY};
+use crate::ask_rules::parse_ask;
+use crate::harness_ctx_rules::parse_settings;
+use crate::jsonc_edit::set_literal;
+use crate::principle_rules::{parse_registry, RecallOn, RuleLayer};
 use pm_pycompat::pyfmt::py_strip;
-use pm_pycompat::pyjson::{loads, JValue, JsonErrorKind};
+use pm_pycompat::pyjson::{loads, JValue};
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -163,8 +165,9 @@ pub struct CommandMap {
     /// (옛 토큰, 새 토큰) — 긴 옛 토큰 먼저.
     pub exact: Vec<(String, String)>,
     pub marks: Vec<String>,
+    /// (없어진 스킬 이름, 대신 부를 명령)
+    pub skills: Vec<(String, String)>,
 }
-
 
 /// 대응표 글을 읽는다. 꼴이 틀린 줄은 그 줄 번호와 사유.
 pub fn parse_command_map(text: &str) -> Result<CommandMap, String> {
@@ -191,6 +194,7 @@ pub fn parse_command_map(text: &str) -> Result<CommandMap, String> {
             }
             "exact" => map.exact.push((old.to_string(), new.to_string())),
             "mark" => map.marks.push(old.to_string()),
+            "skill" => map.skills.push((old.to_string(), new.to_string())),
             other => return Err(format!("{}째 줄: 모르는 종류 '{other}'", index + 1)),
         }
     }
@@ -239,6 +243,16 @@ impl CommandMap {
             })
         })
     }
+}
+
+/// `text` 에 `name` 이 온 낱말로 있는가. `pm-update.sh` 처럼 다른 이름의 일부는 아니다.
+fn names_word(text: &str, name: &str) -> bool {
+    let part = |c: char| is_name_char(c) || c == '-';
+    text.match_indices(name).any(|(at, _)| {
+        let mut after = text[at + name.len()..].chars();
+        let next = after.next();
+        !text[..at].chars().next_back().is_some_and(part) && !next.is_some_and(part) && !(next == Some('.') && after.next().is_some_and(is_name_char))
+    })
 }
 
 /// 이름 글자(`[A-Za-z0-9_]`).
@@ -396,18 +410,20 @@ pub fn rewrite_line(line: &str) -> LineRewrite {
     LineRewrite { text, notice }
 }
 
-/// 글 바꾸기 결과 — 바꾼 글(줄 끝 보존), 바꾼 줄 수, 알림 줄 번호(1부터).
+/// 글 바꾸기 결과 — 바꾼 글(줄 끝 보존), 바꾼 줄 수, 알림 줄 번호(1부터), 없어진 스킬을 적은 줄(이름, 대신 부를 명령, 줄 번호).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextRewrite {
     pub text: String,
     pub changed: usize,
     pub notices: Vec<usize>,
+    pub skills: Vec<(&'static str, &'static str, Vec<usize>)>,
 }
 
 /// 글 전체를 줄마다 바꾼다(`\n`·`\r\n`·끝 줄 끝 없음을 그대로 둔다).
 pub fn rewrite_text(text: &str) -> TextRewrite {
     let mut out = String::with_capacity(text.len());
     let (mut changed, mut notices) = (0, Vec::new());
+    let mut skills: Vec<(&'static str, &'static str, Vec<usize>)> = command_map().skills.iter().map(|(name, new)| (name.as_str(), new.as_str(), Vec::new())).collect();
     for (index, piece) in text.split_inclusive('\n').enumerate() {
         let body = piece.strip_suffix('\n').map(|body| body.strip_suffix('\r').unwrap_or(body)).unwrap_or(piece);
         let rewritten = rewrite_line(body);
@@ -417,10 +433,169 @@ pub fn rewrite_text(text: &str) -> TextRewrite {
         if rewritten.notice {
             notices.push(index + 1);
         }
+        skills.iter_mut().filter(|(name, ..)| names_word(body, name)).for_each(|(.., lines)| lines.push(index + 1));
         out.push_str(&rewritten.text);
         out.push_str(&piece[body.len()..]);
     }
-    TextRewrite { text: out, changed, notices }
+    skills.retain(|(.., lines)| !lines.is_empty());
+    TextRewrite { text: out, changed, notices, skills }
+}
+
+// ── 고친 `.claude/settings.json` 의 기다리는 훅 ──
+
+const SETTINGS_LABEL: &str = "settings.json";
+const STOP_PATH: [&str; 2] = ["hooks", "Stop"];
+/// 턴이 끝난 뒤 메시지를 기다리는 훅의 명령에 드는 글.
+const STOP_COMMAND: &str = "hook claude stop";
+
+/// `hooks.Stop` 의 끝에 출하 설정의 기다리는 묶음을 넣은 글. 이미 있으면 None 이다. 넣은 글 말고는 한 글자도 바뀌지 않는다. 설정이나 그 칸을 읽을 수 없으면
+/// `Err` 다.
+pub fn with_stop_hook(settings: &str, shipped: &str) -> Result<Option<String>, String> {
+    let waits = |text: &str| parse_settings(SETTINGS_LABEL, text).map(|document| waits_after_turn(&document)).map_err(|error| error.violations.join(" "));
+    if waits(settings)? {
+        return Ok(None);
+    }
+    let path = STOP_PATH.map(str::to_string);
+    let value_of = |text: &str| set_literal(text, &path, "null").map(|(_, old)| old).map_err(|error| error.to_string());
+    let newline = if settings.contains("\r\n") { "\r\n" } else { "\n" };
+    let group = value_of(shipped)?.ok_or("출하 설정에 기다리는 훅이 없다")?.replace("\r\n", "\n").replace('\n', newline);
+    let value = match value_of(settings)? {
+        None => group,
+        Some(old) => {
+            let inner = old.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).ok_or("hooks.Stop 이 배열이 아니다")?;
+            let kept = inner.trim_end();
+            let added = group[1..group.len() - 1].trim_end();
+            let comma = if kept.is_empty() || kept.ends_with(',') { "" } else { "," };
+            format!("[{kept}{comma}{added}{}]", &inner[kept.len()..])
+        }
+    };
+    let edited = set_literal(settings, &path, &value).map_err(|error| error.to_string())?.0;
+    if waits(&edited)? { Ok(Some(edited)) } else { Err("기다리는 훅을 넣을 자리를 찾지 못했다".to_string()) }
+}
+
+fn waits_after_turn(settings: &JValue) -> bool {
+    let rows = |value: Option<&JValue>| if let Some(JValue::Arr(rows)) = value { rows.clone() } else { Vec::new() };
+    let groups = rows(settings.get(STOP_PATH[0]).and_then(|hooks| hooks.get(STOP_PATH[1])));
+    groups.iter().flat_map(|group| rows(group.get("hooks"))).any(|hook| hook.get("command").and_then(JValue::as_str).is_some_and(|command| command.contains(STOP_COMMAND)))
+}
+
+// ── 보호 영역 ──
+
+const PROTECTED_HEADING: &str = "## 보호 영역";
+/// 절에 있어도 보호할 것이 아닌 글(1.x 의 틀이 시키던 말).
+const NOTHING_PROTECTED: [&str; 4] = ["없음", "none", "n/a", "-"];
+
+/// 보호 영역 절에서 읽은 것.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Protected {
+    /// `areas.md` 의 `ask` 칸에 적을 항목(`file:<경로>`).
+    pub items: Vec<String>,
+    /// 항목이 나왔지만 다른 글도 있는 줄. 그 글이 다른 것을 말할 수 있어 보인다.
+    pub partly: Vec<String>,
+    /// 경로를 읽지 못한 줄.
+    pub unread: Vec<String>,
+}
+
+/// 1.x 의 `pm_role.local.md` 의 보호 영역. 줄마다 백틱 안의 글을, 백틱이 없으면 경로처럼 생긴 낱말을 읽는다. 읽지 못한 것은 줄 그대로 돌려준다.
+pub fn protected_items(role_doc: &str) -> Protected {
+    let mut found = Protected::default();
+    let text = crate::markdown_text::without_comments(&role_doc.replace("\r\n", "\n"));
+    let section = text.lines().skip_while(|line| !line.starts_with(PROTECTED_HEADING)).skip(1).take_while(|line| !line.starts_with("# ") && !line.starts_with("## "));
+    for raw in section {
+        let line = raw.trim().trim_start_matches(['-', '*', '+', '>', ' ']).trim();
+        let said = line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '.' | '*')).to_lowercase();
+        let blank_place = line.starts_with("{{") && line.ends_with("}}");
+        if !line.chars().any(char::is_alphanumeric) || line.starts_with("```") || NOTHING_PROTECTED.contains(&said.as_str()) || blank_place {
+            continue;
+        }
+        let quoted: Vec<&str> = line.split('`').skip(1).step_by(2).collect();
+        let plain = line.split('`').step_by(2).flat_map(|part| part.split(|c: char| c.is_whitespace() || matches!(c, ',' | '|')));
+        let plain: Vec<&str> = plain.map(|word| word.trim_matches(['(', ')', '"', '\'', ':'])).filter(|word| word.chars().any(char::is_alphanumeric)).collect();
+        let (paths, prose): (Vec<&str>, Vec<&str>) = plain.into_iter().partition(|word| quoted.is_empty() && looks_like_path(word));
+        let words = if quoted.is_empty() { paths } else { quoted };
+        let items: Vec<Option<String>> = words.iter().map(|word| file_item(word)).collect();
+        if items.is_empty() || items.contains(&None) {
+            found.unread.push(line.to_string());
+        } else if !prose.is_empty() {
+            found.partly.push(line.to_string());
+        }
+        for item in items.into_iter().flatten() {
+            if !found.items.contains(&item) {
+                found.items.push(item);
+            }
+        }
+    }
+    found
+}
+
+fn looks_like_path(word: &str) -> bool {
+    word.contains(['/', '\\']) || word.trim_end_matches('.').contains('.')
+}
+
+/// 경로 하나의 `ask` 항목. 폴더 아래를 모두 이르던 `/**`, `/*`, `/` 는 뗀다. `ask` 칸이 받지 않는 글이면 None.
+fn file_item(word: &str) -> Option<String> {
+    let mut path = word.trim().replace('\\', "/");
+    while let Some(rest) = ["/**", "/*", "/"].iter().find_map(|tail| path.strip_suffix(tail)) {
+        path = rest.to_string();
+    }
+    let path = path.strip_prefix("./").unwrap_or(&path);
+    if path.contains(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '<' | '>' | '{' | '}' | '?' | '[' | ']' | '$' | '"')) {
+        return None;
+    }
+    let item = format!("file:{path}");
+    parse_ask(&item).is_ok().then_some(item)
+}
+
+/// `ask` 칸에 `items` 를 더한 글. 이미 있는 것은 더하지 않는다. 바뀌지 않으면 None, 지금 칸을 읽을 수 없으면 `Err` 다.
+pub fn with_asked(cell: &str, items: &[String]) -> Result<Option<String>, String> {
+    let known = parse_ask(cell)?;
+    let mut all: Vec<&str> = if known.is_empty() { Vec::new() } else { cell.split(';').map(str::trim).collect() };
+    let before = all.len();
+    all.extend(items.iter().filter(|item| parse_ask(item).is_ok_and(|rules| !known.contains(&rules[0]))).map(String::as_str));
+    Ok((all.len() > before).then(|| all.join("; ")))
+}
+
+// ── 프로젝트가 적던 문서 둘 ──
+
+const OLD_PLAYBOOK_LINK: &str = "[[pm_playbook";
+const NEW_PLAYBOOK_LINK: &str = "[[pm_role";
+const DELEGATE_TAG: &str = "`[delegate:";
+/// 일을 맡기는 명령. 1.x 에서 위임 글에 맞추던 정규식을 이 명령의 글에 맞춘다.
+const ASSIGN_COMMAND: &str = r"\bpm(\.exe)?\s+(--home\s+\S+\s+)?session\s+assign\b[\s\S]*";
+
+/// `pm_playbook.local.md` 와 `pm_principles.local.md` 의 없어진 이름을 바꾼 글과, 바꾸지 못한 원칙의 줄 번호(1부터).
+pub fn carry_local_doc(text: &str) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(text.len());
+    let mut left = Vec::new();
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        let mut line = line.to_string();
+        for end in ["]]", "|"] {
+            line = line.replace(&format!("{OLD_PLAYBOOK_LINK}{end}"), &format!("{NEW_PLAYBOOK_LINK}{end}"));
+        }
+        if line.trim_start_matches(['-', ' ', '\t']).starts_with(DELEGATE_TAG) {
+            match with_shell_tag(&line) {
+                Some(new) => line = new,
+                None => left.push(index + 1),
+            }
+        }
+        out.push_str(&line);
+    }
+    (out, left)
+}
+
+/// 위임할 때 되새기던 원칙을 `pm session assign` 을 부를 때 되새기게 한다. 새 꼴로 읽히지 않으면 None.
+fn with_shell_tag(line: &str) -> Option<String> {
+    let start = line.find(DELEGATE_TAG)?;
+    let rest = &line[start + DELEGATE_TAG.len()..];
+    let end = rest.find("]`")?;
+    let old = rest[..end].trim();
+    // 위임 글의 첫머리에 맞추던 것은 명령의 글에 맞지 않는다.
+    if old.is_empty() || old.replace("[^", "").contains('^') {
+        return None;
+    }
+    let new = format!("{}`[shell: {ASSIGN_COMMAND}(?:{old}){}", &line[..start], &rest[end..]);
+    let (rules, broken) = parse_registry(&new, RuleLayer::Local);
+    (broken == 0 && rules.first().is_some_and(|rule| rule.on == Some(RecallOn::Shell))).then_some(new)
 }
 
 // ── local.conf ──
@@ -428,28 +603,28 @@ pub fn rewrite_text(text: &str) -> TextRewrite {
 /// `_PER_HARNESS_WINDOW_DISPLAY` — 공통 한도 옛 키 둘이 가는 자리의 표시 이름.
 pub const PER_HARNESS_WINDOW_DISPLAY: &str = "harness.<name>.ctx_window_tokens";
 
-/// v1.10 `LEGACY_KEY_MAP` — 구표기 키와 새 이름(None 은 대체 없이 제거). 선언 순서 그대로. 엔진은 이 키를 모르는 키로 보고, 다리만
+/// v1.10 `LEGACY_KEY_MAP` — 구표기 키와 새 이름(None 은 대체 없이 제거). 선언 순서 그대로이고, v2 에 없는 키로 가던 옛 이름은 None 이다. 엔진은 이 키를 모르는 키로 보고, 다리만
 /// 옮긴다(`upstream`·`upstream_rev`·`upstream_seen_rev` 별칭은 다리가 v1 local.conf 의 그 키를 지우는 데 쓴다).
 pub const LEGACY_KEY_MAP: &[(&str, Option<&str>)] = &[
-    ("delegate_enabled", Some("delegate.enabled")),
-    ("delegate_timeout", Some("delegate.timeout")),
+    ("delegate_enabled", None),
+    ("delegate_timeout", None),
     ("delegate_idle_timeout", Some("delegate.idle_timeout")),
     ("additional_reviewer.enabled", None),
     ("additional_reviewer_enabled", None),
     ("external_review_enabled", None),
     ("additional_reviewer_round_limit", None),
     ("external_review_round_limit", None),
-    ("external_review_incomplete_round_limit", Some("additional_reviewer.incomplete_rounds_max")),
-    ("additional_reviewer_incomplete_round_limit", Some("additional_reviewer.incomplete_rounds_max")),
-    ("external_review_wave_budget", Some("additional_reviewer.session_budget")),
-    ("additional_reviewer_wave_budget", Some("additional_reviewer.session_budget")),
-    ("additional_reviewer.wave_budget", Some("additional_reviewer.session_budget")),
-    ("review_rounds_max", Some("additional_reviewer.rounds_max")),
-    ("review_paths", Some("additional_reviewer.paths")),
+    ("external_review_incomplete_round_limit", None),
+    ("additional_reviewer_incomplete_round_limit", None),
+    ("external_review_wave_budget", None),
+    ("additional_reviewer_wave_budget", None),
+    ("additional_reviewer.wave_budget", None),
+    ("review_rounds_max", None),
+    ("review_paths", None),
     ("review_denylist_extra", None),
-    ("external_review_timeout", Some("additional_reviewer.timeout")),
-    ("external_review_idle_timeout", Some("additional_reviewer.idle_timeout")),
-    ("external_review_progress_signal", Some("additional_reviewer.progress_signal")),
+    ("external_review_timeout", None),
+    ("external_review_idle_timeout", None),
+    ("external_review_progress_signal", None),
     ("reviewer_env_keep_extra", None),
     ("reviewer_home_artifacts_extra", None),
     ("reviewer_cmd", None),
@@ -510,6 +685,24 @@ pub fn v1_marked(values: &[(String, String)]) -> bool {
     values.iter().any(|(key, _)| V1_MARK_KEYS.contains(&key.as_str()))
 }
 
+/// 1.x 에서만 쓰던 위임과 추가 리뷰의 키인가. `delegate.<역할>[.hard].fallback.*` 는 1.x 의 대체 하네스다. 2.x 의 `delegate.developer.fallback.*` 는
+/// 이름이 `fallback` 인 모듈의 값이라, v1 표지 키가 있는 `local.conf` 에서만 묻는다.
+pub fn is_retired_v1_key(key: &str) -> bool {
+    let parts: Vec<&str> = key.split('.').collect();
+    matches!(key, "delegate.enabled" | "delegate.timeout")
+        || parts[0] == "additional_reviewer"
+        || matches!(parts[..], ["delegate", role, "fallback", _] | ["delegate", role, "hard", "fallback", _] if crate::conf_schema::ROLE_CHOICES.contains(&role))
+}
+
+/// 1.x 에서 위임을 꺼 둔 값(`delegate.enabled` 나 옛 이름). 켜 두었거나 적지 않았으면 None.
+pub fn v1_delegate_off(values: &[(String, String)]) -> Option<&str> {
+    let value = ["delegate.enabled", "delegate_enabled"].iter().find_map(|key| values.iter().find(|(known, _)| known == key)).map(|(_, value)| py_strip(value))?;
+    (v1_marked(values) && !value.is_empty() && !["1", "true", "yes", "on"].contains(&value.to_lowercase().as_str())).then_some(value)
+}
+
+/// 시험 역할의 값을 처음 채울 때 베끼는 칸.
+const QA_COPIED_FIELDS: [&str; 3] = ["harness", "model", "reasoning"];
+
 /// 정수가 아닌 남은 % 옛 값.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotInteger {
@@ -536,7 +729,8 @@ fn used_pct(key: &str, value: &str) -> Result<String, NotInteger> {
 }
 
 /// 다리의 local.conf 바꿀 목록(`None` 은 그 줄을 지움). v1 표지 키가 하나도 없으면 빈 목록(읽기만 한다).
-/// 옮김은 v1.10.0 `rename_updates` 와 같은 규칙이고, 그 뒤 대체 없는 옛 키와 v1 전용 키(옮김이 만든 같은 이름 포함)를 지운다.
+/// 옮김은 v1.10.0 `rename_updates` 와 같은 규칙이고, 그 뒤 대체 없는 옛 키와 v1 전용 키(옮김이 만든 같은 이름 포함)를 지운다. 위임과 추가 리뷰의
+/// 키를 지우고 시험 역할의 값을 developer 의 것으로 채우는 일은 [`v1_marked`] 일 때만 한다.
 pub fn bridge_conf_updates(values: &[(String, String)]) -> Result<Vec<(String, Option<String>)>, NotInteger> {
     let marked = values.iter().any(|(key, _)| V1_MARK_KEYS.contains(&key.as_str()) || is_legacy_key(key));
     if !marked {
@@ -584,6 +778,19 @@ pub fn bridge_conf_updates(values: &[(String, String)]) -> Result<Vec<(String, O
             put(&mut updates, key, None);
         }
     }
+    if v1_marked(values) {
+        for (key, _) in values.iter().filter(|(key, _)| is_retired_v1_key(key)) {
+            put(&mut updates, key, None);
+        }
+        if !values.iter().any(|(key, _)| key.starts_with("delegate.qa.")) {
+            for field in QA_COPIED_FIELDS {
+                let developer = format!("delegate.developer.{field}");
+                if let Some((_, value)) = values.iter().find(|(key, value)| *key == developer && !py_strip(value).is_empty()) {
+                    put(&mut updates, &format!("delegate.qa.{field}"), Some(value.clone()));
+                }
+            }
+        }
+    }
     Ok(updates)
 }
 
@@ -603,6 +810,8 @@ pub struct V111Row {
 pub struct V111Table {
     pub copied: Vec<V111Row>,
     pub rendered: Vec<V111Row>,
+    /// 이전이 지우는 엔진의 사본과 진입 스크립트.
+    pub engine: Vec<V111Row>,
     /// (출하 틀 키, 내용 해시)
     pub templates: Vec<(String, String)>,
 }
@@ -625,6 +834,7 @@ pub fn parse_v111_table(text: &str) -> Result<V111Table, String> {
         match kind {
             "copied" => table.copied.push(row),
             "rendered" => table.rendered.push(row),
+            "engine" => table.engine.push(row),
             "template" => table.templates.push((row.path, row.sha256)),
             other => return Err(format!("{}째 줄: 모르는 종류 '{other}'", index + 1)),
         }
@@ -661,6 +871,11 @@ impl V111Table {
         bases
     }
 
+    /// 이전이 지우는 엔진의 파일의 v1.11.0 내용 해시. 1.11 이 깔지 않은 파일이면 None.
+    pub fn engine_sha256(&self, rel: &str) -> Option<&str> {
+        self.engine.iter().find(|row| row.path == rel).map(|row| row.sha256.as_str())
+    }
+
     /// 인스턴스 소유 출하 틀 키의 v1.11.0 내용 해시.
     pub fn template_sha256(&self, key: &str) -> Option<&str> {
         self.templates.iter().find(|(known, _)| known == key).map(|(_, sha256)| sha256.as_str())
@@ -686,195 +901,6 @@ pub fn current_log_header(seed: &str) -> &str {
         Some(at) => &seed[..at + 1],
         None => seed,
     }
-}
-
-// ── 위임 기록 묶음 칸(B27) ──
-
-/// 묶음 칸 없는 v1.10 위임 행에 채우는 묶음 — 옛 사본 자리 `<뿌리>/<티켓>/<run_id>` 는 티켓 하나짜리 묶음과 같다.
-pub fn old_row_cluster(ticket: &str) -> String {
-    format!("C-{ticket}")
-}
-
-/// 묶음 칸을 채운 끝나지 않은 옛 위임을 다리가 닫는 사유(Rust 놓기와 같은 덧붙이기 행의 `discard_reason`).
-pub const BRIDGE_CLOSE_REASON: &str = "v1.10 옛 꼴 위임이라 다리가 닫음(돌려받으려면 다시 준비)";
-
-// ── Codex 관측 줄(B32) ──
-
-/// Python 은 읽고 Rust 는 읽지 못하는 JSON 줄인가(겹침 상한 초과, 짝 없는 대리 코드). 깨진 JSON 은 두 판 모두 건너뛰므로 아니다.
-pub fn rust_unreadable_json_line(line: &str) -> bool {
-    matches!(loads(line), Err(error) if error.kind != JsonErrorKind::Invalid)
-}
-
-// ── 리뷰 라운드 기록(B28~B31) ──
-
-/// 리뷰 라운드 기록 변환 결과 — acked_through 지운 항목 수, `sequence` 를 채운 행 수, count 를 맞춘 항목(티켓, 옛 count, 새 count), 채운 예약
-/// 행 수, 고친 예산 절 칸.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RoundNotes {
-    pub acked: usize,
-    pub numbered: usize,
-    pub counts: Vec<(String, i64, i64)>,
-    pub filled: usize,
-    pub budget: Vec<String>,
-}
-
-impl RoundNotes {
-    /// 바꾼 것이 있는가.
-    pub fn changed(&self) -> bool {
-        self.acked + self.numbered + self.counts.len() + self.budget.len() > 0
-    }
-}
-
-/// 폐지 칸(옛 라운드 연장 승인).
-const RETIRED_ACK_FIELD: &str = "acked_through";
-/// 예산 절을 통째로 바꿨을 때의 표기.
-const BUDGET_REPLACED: &str = "절 다시 만듦";
-
-/// 객체의 칸 하나를 넣거나 바꾼다(넣은 차례 보존).
-fn put_key(pairs: &mut Vec<(String, JValue)>, key: &str, value: JValue) {
-    match pairs.iter_mut().find(|(name, _)| name == key) {
-        Some(slot) => slot.1 = value,
-        None => pairs.push((key.to_string(), value)),
-    }
-}
-
-/// 옛 자리(슬롯) 리뷰 라운드 기록을 지금 기록에 합친다 — 지금 기록에 없는 리뷰 집계 티켓 키만 옮긴다(v1.10 `_inherit_legacy_round_entry`
-/// 규칙). 예산 절(`wave`)은 옮기지 않는다. (옮긴 키, 이미 있어 둔 키). 옛 기록이 객체가 아니면 그 꼴을 적은 글.
-pub fn merge_old_round_records(current: &mut JValue, old: &JValue) -> Result<(Vec<String>, Vec<String>), String> {
-    let JValue::Obj(old_pairs) = old else { return Err(format!("최상위가 {} 다", crate::reviewer_budget::python_type_name(old))) };
-    let JValue::Obj(current_pairs) = current else { return Err(format!("지금 기록의 최상위가 {} 다", crate::reviewer_budget::python_type_name(current))) };
-    let (mut moved, mut kept) = (Vec::new(), Vec::new());
-    for (key, entry) in old_pairs {
-        if key == SESSION_BUDGET_SECTION_KEY {
-            continue;
-        }
-        if current_pairs.iter().any(|(name, _)| name == key) {
-            kept.push(key.clone());
-        } else {
-            current_pairs.push((key.clone(), entry.clone()));
-            moved.push(key.clone());
-        }
-    }
-    Ok((moved, kept))
-}
-
-/// 예약 행 하나(채운 행) — 마감된 판정 행.
-fn filled_row(id: String, sequence: i128, at: &str) -> JValue {
-    JValue::Obj(vec![
-        ("id".into(), JValue::Str(id)),
-        ("number".into(), JValue::Int(sequence)),
-        ("sequence".into(), JValue::Int(sequence)),
-        ("started_at".into(), JValue::Str(at.into())),
-        ("target_rev".into(), JValue::Null),
-        ("deadline".into(), JValue::Null),
-        ("finished_at".into(), JValue::Str(at.into())),
-        ("verdict".into(), JValue::Bool(true)),
-    ])
-}
-
-/// 리뷰 집계 티켓 항목 하나(B29~B31). records 칸이 없거나 배열이 아니면(null·객체·글·수) 예약 행 0개로 본다 — 두 판의 읽는 쪽이 그 값을
-/// 빈 목록으로 읽고, v1.10 은 그런 항목의 count 를 판정으로 셌다(예약 행 이전 꼴 `{acked_through, count}`). 모자란 행을 채울 때만 records 칸을
-/// 배열로 만든다. 객체가 아닌 항목, 객체가 아닌 예약 행이 든 records(count 를 맞추지 않음), 정수가 아니거나 i64 밖인 count 는 두어 읽는 쪽의
-/// 엔진 오류로 남긴다.
-fn convert_entry<E>(name: &str, entry: &mut JValue, at: &str, new_id: &mut dyn FnMut() -> Result<String, E>, notes: &mut RoundNotes) -> Result<(), E> {
-    let JValue::Obj(pairs) = entry else { return Ok(()) };
-    let before = pairs.len();
-    pairs.retain(|(key, _)| key != RETIRED_ACK_FIELD);
-    if pairs.len() != before {
-        notes.acked += 1;
-    }
-    let entry_sequence = pairs.iter().find(|(key, _)| key == "sequence").and_then(|(_, value)| value.as_int()).unwrap_or(0);
-    let count = pairs.iter().find(|(key, _)| key == "count").map(|(_, value)| value.clone());
-    let mut highest = entry_sequence;
-    let mut reserved = 0;
-    if let Some(JValue::Arr(rows)) = pairs.iter_mut().find(|(key, _)| key == "records").map(|(_, value)| value) {
-        for row in rows.iter_mut() {
-            if let JValue::Obj(fields) = row {
-                if !fields.iter().any(|(key, _)| key == "sequence") {
-                    if let Some(number) = fields.iter().find(|(key, _)| key == "number").map(|(_, value)| value.clone()) {
-                        fields.push(("sequence".into(), number));
-                        notes.numbered += 1;
-                    }
-                }
-            }
-        }
-        if rows.iter().any(|row| !matches!(row, JValue::Obj(_))) {
-            return Ok(());
-        }
-        reserved = rows.len() as i64;
-        highest = rows.iter().filter_map(|row| row.get("sequence").and_then(JValue::as_int)).fold(highest, i128::max);
-    }
-    let Some(count) = count.as_ref().and_then(JValue::as_int).and_then(|count| i64::try_from(count).ok()) else { return Ok(()) };
-    if count < reserved {
-        put_key(pairs, "count", JValue::Int(reserved.into()));
-        notes.counts.push((name.to_string(), count, reserved));
-        return Ok(());
-    }
-    let missing = count - reserved;
-    if missing == 0 || highest.checked_add(i128::from(missing)).is_none() {
-        return Ok(());
-    }
-    let mut filled = Vec::new();
-    for offset in 1..=i128::from(missing) {
-        filled.push(filled_row(new_id()?, highest + offset, at));
-    }
-    notes.filled += filled.len();
-    match pairs.iter_mut().find(|(key, _)| key == "records").map(|(_, value)| value) {
-        Some(JValue::Arr(rows)) => {
-            rows.splice(0..0, filled);
-        }
-        _ => put_key(pairs, "records", JValue::Arr(filled)),
-    }
-    put_key(pairs, "sequence", JValue::Int(highest + i128::from(missing)));
-    notes.counts.push((name.to_string(), count, count));
-    Ok(())
-}
-
-/// 예산 절(`wave`, T-1134 6.5절). 옛 리뷰 집계 티켓 항목이거나 객체가 아니면(null 은 둠) 새 절, 아니면 started → id → spent 차례로 고친다.
-fn convert_budget<E>(records: &mut Vec<(String, JValue)>, new_id: &mut dyn FnMut() -> Result<String, E>, notes: &mut RoundNotes) -> Result<(), E> {
-    let Some(raw) = records.iter().find(|(key, _)| key == SESSION_BUDGET_SECTION_KEY).map(|(_, value)| value.clone()) else { return Ok(()) };
-    let all = recorded_round_outcomes(records, None);
-    if session_budget_frame_corruption(Some(&raw)).is_some() {
-        let section = JValue::Obj(vec![("id".into(), JValue::Str(new_id()?)), ("started".into(), JValue::Null), ("spent".into(), JValue::Int(all as i128))]);
-        put_key(records, SESSION_BUDGET_SECTION_KEY, section);
-        notes.budget.push(BUDGET_REPLACED.to_string());
-        return Ok(());
-    }
-    let JValue::Obj(mut section) = raw else { return Ok(()) };
-    match section.iter().find(|(key, _)| key == "started").map(|(_, value)| value) {
-        None | Some(JValue::Null) => {}
-        Some(JValue::Str(text)) if !text.is_empty() => {}
-        Some(_) => {
-            put_key(&mut section, "started", JValue::Null);
-            notes.budget.push("started".into());
-        }
-    }
-    if !matches!(section.iter().find(|(key, _)| key == "id").map(|(_, value)| value), Some(JValue::Str(id)) if !id.is_empty()) {
-        put_key(&mut section, "id", JValue::Str(new_id()?));
-        notes.budget.push("id".into());
-    }
-    if section.iter().find(|(key, _)| key == "spent").is_some_and(|(_, spent)| session_budget_spent_corruption(spent).is_some()) {
-        let started = section.iter().find(|(key, _)| key == "started").and_then(|(_, value)| value.as_str()).map(str::to_string);
-        let spent = recorded_round_outcomes(records, started.as_deref());
-        put_key(&mut section, "spent", JValue::Int(spent as i128));
-        notes.budget.push("spent".into());
-    }
-    put_key(records, SESSION_BUDGET_SECTION_KEY, JValue::Obj(section));
-    Ok(())
-}
-
-/// 지금 자리 리뷰 라운드 기록의 옛 꼴을 바꾼다(B29 `acked_through` 지움, B30 `number` 만 있는 행에 `sequence`, B31 count·예산 절). `at` 은
-/// 다리 시각, `new_id` 는 새 uuid4 16진. 최상위가 객체가 아니면 두어 읽는 쪽의 엔진 오류로 남긴다.
-pub fn convert_round_records<E>(records: &mut JValue, at: &str, new_id: &mut dyn FnMut() -> Result<String, E>) -> Result<RoundNotes, E> {
-    let mut notes = RoundNotes::default();
-    let JValue::Obj(pairs) = records else { return Ok(notes) };
-    for (name, entry) in pairs.iter_mut() {
-        if name != SESSION_BUDGET_SECTION_KEY {
-            convert_entry(name, entry, at, new_id, &mut notes)?;
-        }
-    }
-    convert_budget(pairs, new_id, &mut notes)?;
-    Ok(notes)
 }
 
 #[cfg(test)]
@@ -956,7 +982,7 @@ mod tests {
         for (old, name) in [
             (r#""${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh --git-anchor-hook""#, "git-check"),
             (r#""${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh""#, "ctx"),
-            (r#""${CLAUDE_PROJECT_DIR}/.claude/delegate_channel_guard_hook.sh""#, "delegate-channel"),
+            (r#""${CLAUDE_PROJECT_DIR}/.claude/delegate_channel_guard_hook.sh""#, "git-check"),
         ] {
             assert_eq!(line(&format!(r#"            "command": {old},"#)), (format!(r#"            "command": {},"#, hook(name)), false));
         }
@@ -965,11 +991,11 @@ mod tests {
         assert_eq!(line("ctx_stop_hook.sh 를 부른다"), ("ctx_stop_hook.sh 를 부른다".to_string(), true));
     }
 
-    /// 도구 열다섯 각각 경로 꼴과 맨 이름 꼴이 같은 `pm <새> x` 줄이 되고, 대응표 글(역사선은 `/` 로 읽음)에 홈 실행 파일 자리가 없다.
+    /// 도구 열셋 각각 경로 꼴과 맨 이름 꼴이 같은 `pm <새> x` 줄이 되고, 대응표 글(역사선은 `/` 로 읽음)에 홈 실행 파일 자리가 없다.
     #[test]
     fn path_and_bare_forms_meet_and_map_has_no_home_binary() {
         let map = command_map();
-        assert_eq!(map.tools.len(), 15);
+        assert_eq!(map.tools.len(), 13);
         for (tool, new) in &map.tools {
             let expected = (format!("pm {new} x"), false);
             assert_eq!(line(&format!("python3 .project_manager/tools/{tool}.py x")), expected, "{tool} 경로 꼴");
@@ -1055,7 +1081,6 @@ mod tests {
             bridge_conf_updates(&values).unwrap(),
             updates(&[
                 ("delegate_enabled", None),
-                ("delegate.enabled", Some("true")),
                 ("ctx_nudge_pct", None),
                 ("ctx.checkpoint_at_pct", Some("70")),
                 ("ctx_stop_pct", None),
@@ -1068,17 +1093,54 @@ mod tests {
             ])
         );
         // 같은 새 키는 표에서 뒤에 선언된 이름이 이긴다.
-        let both = pairs(&[("review_rounds_max", "1"), ("external_review_wave_budget", "2"), ("additional_reviewer.wave_budget", "3")]);
+        let both = pairs(&[("ctx.nudge_pct", "20"), ("ctx_nudge_pct", "30"), ("external_review_wave_budget", "2")]);
         assert_eq!(
             bridge_conf_updates(&both).unwrap(),
+            updates(&[("external_review_wave_budget", None), ("ctx_nudge_pct", None), ("ctx.checkpoint_at_pct", Some("80")), ("ctx.nudge_pct", None)])
+        );
+    }
+
+    /// 1.x 의 위임과 추가 리뷰 키는 v1 표지가 있을 때만 지우고, 시험 역할은 developer 의 값으로 시작한다.
+    #[test]
+    fn retired_delegate_keys_leave_only_v1_conf() {
+        let mut values = pairs(&[
+            ("delegate.enabled", "Off"),
+            ("delegate.timeout", "60"),
+            ("delegate.idle_timeout", "9"),
+            ("delegate.developer.harness", "codex"),
+            ("delegate.developer.model", "m"),
+            ("delegate.developer.reasoning", ""),
+            ("delegate.developer.hard.model", "h"),
+            ("delegate.developer.fallback.harness", "claude"),
+            ("delegate.developer.hard.fallback.model", "x"),
+            ("delegate.code-reviewer.fallback.model", "y"),
+            ("additional_reviewer.mode", "auto"),
+            ("delegate.model_alias.fallback.codex", "z"),
+        ]);
+        assert_eq!((bridge_conf_updates(&values).unwrap(), v1_delegate_off(&values)), (Vec::new(), None));
+        values.push(("runtime.py".to_string(), "python3".to_string()));
+        assert_eq!(
+            bridge_conf_updates(&values).unwrap(),
             updates(&[
-                ("external_review_wave_budget", None),
-                ("additional_reviewer.session_budget", Some("3")),
-                ("additional_reviewer.wave_budget", None),
-                ("review_rounds_max", None),
-                ("additional_reviewer.rounds_max", Some("1")),
+                ("runtime.py", None),
+                ("delegate.enabled", None),
+                ("delegate.timeout", None),
+                ("delegate.developer.fallback.harness", None),
+                ("delegate.developer.hard.fallback.model", None),
+                ("delegate.code-reviewer.fallback.model", None),
+                ("additional_reviewer.mode", None),
+                ("delegate.qa.harness", Some("codex")),
+                ("delegate.qa.model", Some("m")),
             ])
         );
+        for removed in ["delegate.enabled", "delegate.timeout", "delegate.code-reviewer.fallback.model", "additional_reviewer.mode", "additional_reviewer.harness"] {
+            assert!(crate::conf_schema::key_spec(removed).is_none(), "{removed}");
+        }
+        assert_eq!(v1_delegate_off(&values), Some("Off"));
+        values[0].1 = "Yes".to_string();
+        values.push(("delegate.qa.model".to_string(), "mine".to_string()));
+        assert_eq!(v1_delegate_off(&values), None);
+        assert!(bridge_conf_updates(&values).unwrap().iter().all(|(key, _)| !key.starts_with("delegate.qa.")), "사람이 정한 값은 그대로다");
     }
 
     /// 정수가 아닌 남은 % 값은 쓰기 전에 멈춘다(새 키가 이미 있으면 버려질 값이라 보지 않는다).
@@ -1124,7 +1186,8 @@ mod tests {
     #[test]
     fn command_map_parses() {
         let map = parse_command_map(COMMAND_MAP_TEXT).unwrap();
-        assert_eq!((map.tools.len(), map.gone_tools.len(), map.gone_subs.len(), map.gone_args.len(), map.exact.len(), map.marks.len()), (15, 3, 3, 19, 4, 14));
+        assert_eq!((map.tools.len(), map.gone_tools.len(), map.gone_subs.len(), map.gone_args.len(), map.exact.len(), map.marks.len()), (13, 5, 12, 23, 4, 21));
+        assert_eq!(map.skills.len(), 15);
         let names: BTreeSet<&str> = map.tools.iter().map(|(old, _)| old.as_str()).chain(map.gone_tools.iter().map(String::as_str)).collect();
         assert_eq!(names.len(), 18);
         assert!(map.gone_subs.iter().map(|(tool, _)| tool).chain(map.gone_args.iter().map(|(tool, _, _)| tool)).all(|tool| names.contains(tool.as_str())));
@@ -1136,7 +1199,8 @@ mod tests {
     #[test]
     fn v111_table_parses() {
         let table = parse_v111_table(V111_TABLE_TEXT).unwrap();
-        assert_eq!((table.copied.len(), table.rendered.len(), table.templates.len()), (117, 20, 9));
+        assert_eq!((table.copied.len(), table.rendered.len(), table.engine.len(), table.templates.len()), (117, 20, 308, 9));
+        assert!(table.engine_sha256(".project_manager/tools/board.py").is_some() && table.engine_sha256(".project_manager/tools/my_tool.py").is_none());
         let copied: BTreeSet<&str> = table.copied.iter().map(|row| row.path.as_str()).collect();
         assert_eq!(copied.len(), table.copied.len());
         let documents: BTreeSet<&str> = table.rendered.iter().map(|row| row.path.as_str()).collect();
@@ -1151,7 +1215,7 @@ mod tests {
         assert!(table.template_sha256("templates/claude_code/CLAUDE.lite.md").is_some());
         assert!(parse_v111_table("copied\t*\tx\tnothex").is_err());
         let head: Vec<&str> = V111_TABLE_TEXT.lines().take_while(|line| line.starts_with('#')).collect();
-        assert_eq!(head.len(), 3);
+        assert_eq!(head.len(), 4);
         assert!(head[0].starts_with(&format!("# {V111_TABLE_VERSION} 출하본")) && !V111_TABLE_TEXT.contains("v1.10.0"), "{head:?}");
     }
 
@@ -1261,156 +1325,85 @@ mod tests {
         assert!(!v1_marked(&pairs(&[("user", "me"), ("upstream.path", "/x")])));
     }
 
-    /// B27 묶음 값과 B32 줄 판정 — 겹침 129 줄과 짝 없는 대리 코드는 Rust 만 못 읽고, 깨진 JSON 은 두 판 모두 건너뛴다.
+    /// 없어진 스킬은 바꾸지 않고 줄 번호와 대신 부를 명령을 준다. 이름의 일부만 같은 글은 아니다.
     #[test]
-    fn old_row_cluster_and_unreadable_lines() {
-        assert_eq!(old_row_cluster("T-0778"), "C-T-0778");
-        let deep = format!("{}{}", "[".repeat(129), "]".repeat(129));
-        assert!(rust_unreadable_json_line(&deep));
-        assert!(rust_unreadable_json_line(r#"{"x": "\ud800"}"#));
-        assert!(!rust_unreadable_json_line("{broken"));
-        assert!(!rust_unreadable_json_line(r#"{"event": "x"}"#));
-        assert!(!rust_unreadable_json_line(""));
-    }
-
-    fn ids() -> impl FnMut() -> Result<String, ()> {
-        let mut next = 0;
-        move || {
-            next += 1;
-            Ok(format!("id{next}"))
+    fn old_skills_are_named_with_the_new_command() {
+        let text = "`/pm-adr` 로 만든다\n./pm-update.sh, my-pm-adr, pm-adr-x, pm-qa\r\n$pm-adr, pm-dev-delegate.\n";
+        let rewritten = rewrite_text(text);
+        assert_eq!((rewritten.text.as_str(), rewritten.notices), (text, vec![2]));
+        assert_eq!(rewritten.skills, [("pm-adr", "pm adr new", vec![1, 3]), ("pm-dev-delegate", "pm session assign", vec![3])]);
+        for (text, notice) in [("pm_playbook.md 를 본다", true), ("python3 .project_manager/tools/pm_delegate.py run", true), ("additional_reviewer.py --cluster C-a", true), ("board.py design T-1 done", true)] {
+            assert_eq!(line(text), (text.to_string(), notice), "{text}");
         }
     }
 
-    fn convert(text: &str) -> (JValue, RoundNotes) {
-        let mut records = loads(text).unwrap();
-        let notes = convert_round_records(&mut records, "2026-12-21T00:00:00+00:00", &mut ids()).unwrap();
-        (records, notes)
-    }
+    const SHIPPED_SETTINGS: &str = include_str!("../../../templates/claude_code/.claude/settings.json");
 
-    fn one(value: &JValue) -> String {
-        pm_pycompat::pyjson::dumps(value, pm_pycompat::pyjson::JsonLayout::OneLine)
-    }
-
-    /// B29~B31 리뷰 집계 티켓 항목: acked_through 지움, number 만 있는 행에 sequence, count > 예약 행이면 판정 행을 순번 최댓값 뒤로 앞에
-    /// 채움, count < 예약 행이면 count 를 행 수로. 두 번째 적용은 바꾸지 않는다.
+    /// 기다리는 훅만 더하고 다른 글자는 그대로다.
     #[test]
-    fn round_entries_convert_and_second_run_is_quiet() {
-        let text = r#"{"T-1": {"acked_through": 2, "count": 4, "sequence": 3, "records": [{"id": "a", "number": 5}, {"id": "b", "number": 2, "sequence": 2}]},
-                       "T-2": {"count": 1, "records": [{"id": "c", "sequence": 1}, {"id": "d", "sequence": 2}]}, "T-3": {"count": 1, "records": [{"id": "e", "sequence": 1}]}}"#;
-        let (records, notes) = convert(text);
-        assert_eq!((notes.acked, notes.numbered, notes.filled), (1, 1, 2));
-        assert_eq!(notes.counts, vec![("T-1".to_string(), 4, 4), ("T-2".to_string(), 1, 2)]);
-        assert!(notes.budget.is_empty());
-        let first = records.get("T-1").unwrap();
-        assert!(first.get("acked_through").is_none());
-        assert_eq!(first.get("sequence"), Some(&JValue::Int(7)));
-        let JValue::Arr(rows) = first.get("records").unwrap() else { panic!() };
-        assert_eq!(one(&rows[0]), r#"{"id": "id1", "number": 6, "sequence": 6, "started_at": "2026-12-21T00:00:00+00:00", "target_rev": null, "deadline": null, "finished_at": "2026-12-21T00:00:00+00:00", "verdict": true}"#);
-        assert_eq!((rows[1].get("sequence"), rows[1].get("verdict")), (Some(&JValue::Int(7)), Some(&JValue::Bool(true))));
-        assert_eq!(one(&rows[2]), r#"{"id": "a", "number": 5, "sequence": 5}"#);
-        assert_eq!(records.get("T-2").unwrap().get("count"), Some(&JValue::Int(2)));
-        let (again, quiet) = convert(&one(&records));
-        assert_eq!((one(&again), quiet.changed()), (one(&records), false));
-    }
-
-    /// 객체가 아닌 항목·행, 수가 아닌 count, i64 밖 count, 최상위가 객체가 아닌 기록은 패닉 없이 둔다(I5).
-    #[test]
-    fn damaged_round_records_are_left_alone() {
-        for text in [r#"[1]"#, r#"{"T-1": 3}"#, r#"{"T-1": {"count": "2", "records": []}}"#, r#"{"T-1": {"count": "2"}}"#,
-                     r#"{"T-1": {"count": 2.5, "records": [1, null]}}"#, r#"{"T-1": {"count": 99999999999999999999999, "records": []}}"#,
-                     r#"{"T-1": {"count": 1, "records": [1, "x"]}}"#] {
-            let (records, notes) = convert(text);
-            assert_eq!((one(&records), notes.changed()), (one(&loads(text).unwrap()), false), "{text}");
+    fn settings_get_the_waiting_hook() {
+        let command = r#""command": "pm --home \"${CLAUDE_PROJECT_DIR}\" hook claude stop""#;
+        assert_eq!(with_stop_hook(SHIPPED_SETTINGS, SHIPPED_SETTINGS), Ok(None));
+        let mine = r#"{"hooks": [{"type": "command", "command": "say done"}]}"#;
+        for (settings, head, tail) in [
+            ("{\n  \"a\": 1, // 주석\n  \"hooks\": {\n    \"X\": []\n  },\n  \"b\": 2\n}\n".to_string(), "{\n  \"a\": 1, // 주석\n  \"hooks\": {\n    \"X\": []", "\n  },\n  \"b\": 2\n}\n"),
+            (format!("{{\n  \"hooks\": {{\n    \"Stop\": [\n      {mine}\n    ]\n  }}\n}}"), "{\n  \"hooks\": {\n    \"Stop\": [\n      {\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]}", "\n    ]\n  }\n}"),
+            ("{\r\n  \"b\": 2\r\n}\r\n".to_string(), "{\r\n  \"b\": 2", "\r\n}\r\n"),
+            ("{\"hooks\": {\"Stop\": []}}".to_string(), "{\"hooks\": {\"Stop\": [", "]}}"),
+        ] {
+            let edited = with_stop_hook(&settings, SHIPPED_SETTINGS).unwrap().unwrap();
+            assert!(edited.starts_with(head) && edited.ends_with(tail) && edited.contains(command) && edited.contains("asyncRewake"), "{edited}");
+            assert_eq!(edited.contains("\r\n"), settings.contains("\r\n"));
+            assert_eq!(edited.replace("\r\n", "").contains('\n'), !settings.contains("\r\n"), "줄 끝");
+            assert_eq!(with_stop_hook(&edited, SHIPPED_SETTINGS), Ok(None), "두 번 넣지 않는다");
+        }
+        for broken in ["{\"a\": ", "[]", "{\"hooks\": []}", "{\"hooks\": {\"Stop\": {}}}"] {
+            assert!(with_stop_hook(broken, SHIPPED_SETTINGS).is_err(), "{broken}");
         }
     }
 
-    /// 큰 count 도 상한 없이 모자란 행을 모두 채운다(F-001). 순번은 1 부터 count 까지, 두 번째 적용은 바꾸지 않는다.
+    /// 읽은 경로와 읽지 못한 줄이 절의 모든 줄을 덮는다.
     #[test]
-    fn large_count_fills_every_missing_row() {
-        let (records, notes) = convert(r#"{"T-1": {"count": 10001, "records": []}}"#);
-        assert_eq!((notes.filled, notes.counts.clone()), (10001, vec![("T-1".to_string(), 10001, 10001)]));
-        let entry = records.get("T-1").unwrap();
-        let JValue::Arr(rows) = entry.get("records").unwrap() else { panic!() };
-        assert_eq!(rows.len(), 10001);
-        assert_eq!((rows[0].get("sequence"), rows[10000].get("sequence")), (Some(&JValue::Int(1)), Some(&JValue::Int(10001))));
-        assert_eq!(entry.get("sequence"), Some(&JValue::Int(10001)));
-        let (_, quiet) = convert(&one(&records));
-        assert!(!quiet.changed());
-    }
-
-    /// 채울 행 번호가 i128 을 넘는 항목(sequence 가 상한 근처)은 panic 하지 않고 그대로 둔다(count 가 i64 밖인 항목과 같은 처리, I5).
-    #[test]
-    fn sequence_near_the_top_is_left_alone() {
-        let text = r#"{"T-1": {"count": 2, "records": [{"sequence": 170141183460469231731687303715884105727}]}}"#;
-        let (records, notes) = convert(text);
-        assert_eq!(notes.filled, 0);
-        let JValue::Arr(rows) = records.get("T-1").unwrap().get("records").unwrap() else { panic!() };
-        assert_eq!(rows.len(), 1);
-    }
-
-    /// 예약 행 이전 꼴 `{acked_through, count}`(records 칸 없음) — count 만큼 판정 행을 채워 records 칸을 만든다. count 0 이고 칸이 없는 항목은
-    /// 그대로다(F-002).
-    #[test]
-    fn entry_without_records_gets_filled_rows() {
-        let text = r#"{"T-0456": {"acked_through": 1, "count": 3}, "T-0457": {"count": 0}}"#;
-        let (records, notes) = convert(text);
-        assert_eq!((notes.acked, notes.filled, notes.counts.clone()), (1, 3, vec![("T-0456".to_string(), 3, 3)]));
-        let entry = records.get("T-0456").unwrap();
-        let JValue::Arr(rows) = entry.get("records").unwrap() else { panic!() };
-        let sequences: Vec<_> = rows.iter().map(|row| row.get("sequence").cloned()).collect();
-        assert_eq!(sequences, [1, 2, 3].map(|number| Some(JValue::Int(number))));
-        assert!(rows.iter().all(|row| row.get("verdict") == Some(&JValue::Bool(true))));
-        assert_eq!(entry.get("sequence"), Some(&JValue::Int(3)));
-        assert_eq!(one(records.get("T-0457").unwrap()), r#"{"count": 0}"#);
-        let (_, quiet) = convert(&one(&records));
-        assert!(!quiet.changed());
-    }
-
-    /// records 칸의 꼴 다섯(없음, null, 객체, 글, 배열)과 수 — 배열이 아니면 예약 행 0개로 보아 count 만큼 채운 배열로 바꾸고, count 0 이면 칸을
-    /// 그대로 둔다. 음수 count 는 예약 행 수(0)로 맞추고 칸은 그대로다.
-    #[test]
-    fn records_slot_kinds_follow_the_count_rule() {
-        for slot in ["null", "{}", r#""x""#, "5", "[]"] {
-            let (records, notes) = convert(&format!(r#"{{"T-1": {{"count": 2, "records": {slot}}}}}"#));
-            assert_eq!((notes.filled, notes.counts.clone()), (2, vec![("T-1".to_string(), 2, 2)]), "{slot}");
-            let JValue::Arr(rows) = records.get("T-1").unwrap().get("records").unwrap() else { panic!("{slot}") };
-            assert_eq!(rows.len(), 2, "{slot}");
-            let quiet = format!(r#"{{"T-1": {{"count": 0, "records": {slot}}}}}"#);
-            let (same, notes) = convert(&quiet);
-            assert_eq!((one(&same), notes.changed()), (one(&loads(&quiet).unwrap()), false), "{slot}");
+    fn protected_areas_are_read_or_shown() {
+        let doc = |body: &str| format!("# 문서\n\n- `src/no`\n\n## 보호 영역 (PM 수정 금지)\n\n{body}\n\n## 사용자 승인\n\n- `src/other`\n");
+        for empty in ["{{PROTECTED_PATHS}} <!-- TODO: 손으로 채우세요 -->\n\n<!-- 예: src/core/**,\n 운영 config -->", "없음", "- 없음.", "(없음)", ""] {
+            assert_eq!(protected_items(&doc(empty)), Protected::default(), "{empty}");
         }
-        let (records, notes) = convert(r#"{"T-1": {"count": -1, "records": "x"}}"#);
-        assert_eq!((one(&records), notes.counts), (r#"{"T-1": {"count": 0, "records": "x"}}"#.to_string(), vec![("T-1".to_string(), -1, 0)]));
+        let read = protected_items(&doc(
+            "- `src/core/**`\r\n- `deploy/`, `Makefile`: 운영\n* src/a/*, ./src/b\n1. config/prod.yml 은 고치지 않는다\n- 운영 DB 스키마\n- `*.sql`\n- `gh release delete`\n- `work/pm_<N>` 과 `src\\win\\`\n- `/etc/x`\n- `src/core`\n| migrations/ | 이력 |",
+        ));
+        assert_eq!(read.items, ["file:src/core", "file:deploy", "file:Makefile", "file:src/a", "file:src/b", "file:config/prod.yml", "file:src/win", "file:migrations"]);
+        assert_eq!(read.partly, ["`deploy/`, `Makefile`: 운영", "1. config/prod.yml 은 고치지 않는다", "| migrations/ | 이력 |"]);
+        assert_eq!(read.unread, ["운영 DB 스키마", "`*.sql`", "`gh release delete`", "`work/pm_<N>` 과 `src\\win\\`", "`/etc/x`"]);
+        assert_eq!(protected_items("## 다른 절\n- `src`\n"), Protected::default());
+        assert!(crate::ask_rules::parse_ask(&read.items.join("; ")).is_ok());
     }
 
-    /// 예산 절(T-1134 6.5절 여섯 갈래): 옛 항목·객체 아님은 새 절(모든 산출 수), started 손상은 null, id 없음·빈 글·글 아님은 새 id, spent 손상은
-    /// started 뒤 산출 수(없으면 모든 산출 수). null 절과 정상 절은 둔다.
     #[test]
-    fn budget_section_six_branches() {
-        let rounds = r#""T-1": {"count": 0, "records": [], "rounds": [{"ts": "2026-01-01T00:00:00+00:00"}, {"ts": "2026-03-01T00:00:00+00:00"}, 5]}"#;
-        let budget = |wave: &str| {
-            let (records, notes) = convert(&format!("{{{rounds}, \"wave\": {wave}}}"));
-            (one(records.get("wave").unwrap()), notes.budget)
-        };
-        assert_eq!(budget(r#"{"count": 1}"#), (r#"{"id": "id1", "started": null, "spent": 2}"#.to_string(), vec![BUDGET_REPLACED.to_string()]));
-        assert_eq!(budget("[1]"), (r#"{"id": "id1", "started": null, "spent": 2}"#.to_string(), vec![BUDGET_REPLACED.to_string()]));
-        assert_eq!(budget(r#"{"id": "g", "started": 5, "spent": 1}"#), (r#"{"id": "g", "started": null, "spent": 1}"#.to_string(), vec!["started".to_string()]));
-        assert_eq!(budget(r#"{"id": "", "started": null, "spent": 1}"#), (r#"{"id": "id1", "started": null, "spent": 1}"#.to_string(), vec!["id".to_string()]));
-        assert_eq!(budget(r#"{"started": null, "spent": 1}"#), (r#"{"started": null, "spent": 1, "id": "id1"}"#.to_string(), vec!["id".to_string()]));
-        assert_eq!(budget(r#"{"id": "g", "started": "2026-02-01T00:00:00+00:00", "spent": -3}"#),
-            (r#"{"id": "g", "started": "2026-02-01T00:00:00+00:00", "spent": 1}"#.to_string(), vec!["spent".to_string()]));
-        assert_eq!(budget(r#"{"id": "g", "started": "", "spent": "x"}"#), (r#"{"id": "g", "started": null, "spent": 2}"#.to_string(), vec!["started".to_string(), "spent".to_string()]));
-        assert_eq!(budget("null"), ("null".to_string(), Vec::<String>::new()));
-        assert_eq!(budget(r#"{"id": "g", "started": null, "spent": 0}"#), (r#"{"id": "g", "started": null, "spent": 0}"#.to_string(), Vec::<String>::new()));
+    fn asked_items_join_what_is_there() {
+        let items = ["file:src/core".to_string(), "file:deploy".to_string()];
+        for (cell, want) in [("", "file:src/core; file:deploy"), ("none", "file:src/core; file:deploy"), ("gh release delete; file:deploy/", "gh release delete; file:deploy/; file:src/core")] {
+            assert_eq!(with_asked(cell, &items).unwrap().as_deref(), Some(want));
+            assert_eq!(with_asked(want, &items), Ok(None));
+        }
+        assert_eq!(with_asked("none", &[]), Ok(None));
+        assert!(with_asked("file:/etc", &items).is_err());
     }
 
-    /// B28 합치기: 지금 기록에 없는 키만 옮기고 예산 절은 옮기지 않는다. 옛 기록이 객체가 아니면 글.
+    /// 위임할 때의 원칙은 맡기는 명령의 원칙이 된다. 새 꼴로 읽히지 않는 것은 그대로 두고 줄 번호를 준다.
     #[test]
-    fn merge_moves_only_missing_review_tickets() {
-        let mut current = loads(r#"{"T-1": {"count": 9}}"#).unwrap();
-        let old = loads(r#"{"T-1": {"count": 1}, "T-2": {"count": 2}, "wave": {"id": "x"}}"#).unwrap();
-        assert_eq!(merge_old_round_records(&mut current, &old).unwrap(), (vec!["T-2".to_string()], vec!["T-1".to_string()]));
-        assert_eq!(one(&current), r#"{"T-1": {"count": 9}, "T-2": {"count": 2}}"#);
-        assert_eq!(merge_old_round_records(&mut current, &loads("[]").unwrap()).unwrap_err(), "최상위가 list 다");
+    fn local_documents_lose_the_old_names() {
+        use crate::principle_rules::{judge_recall, merge_layers};
+        let text = "> [[pm_playbook]] 과 [[pm_playbook|운영]] [[pm_playbooks]]\r\n- `[delegate: codex|review(er)?]` 코드에만 쓴다.\n- `[delegate: (?<=x)y]` 뒤\n- `[delegate: ^너는]` 앞\n- `[shell: rm]` 그대로";
+        let (new, left) = carry_local_doc(text);
+        assert_eq!(left, [3, 4]);
+        assert!(new.starts_with("> [[pm_role]] 과 [[pm_role|운영]] [[pm_playbooks]]\r\n- `[shell: ") && new.ends_with("- `[shell: rm]` 그대로"), "{new}");
+        assert!(new.contains("- `[delegate: (?<=x)y]` 뒤\n- `[delegate: ^너는]` 앞\n"), "{new}");
+        assert_eq!(carry_local_doc(&new), (new.clone(), left));
+        let (rules, broken) = parse_registry(new.lines().nth(1).unwrap(), RuleLayer::Local);
+        let rules = merge_layers(Vec::new(), rules);
+        let recalled = |command: &str| judge_recall(&rules, broken, RecallOn::Shell, command, &BTreeSet::new()).is_some();
+        assert!(recalled("pm session assign code-reviewer T-1 'x'") && recalled("pm --home /x session assign developer T-1 '첫 줄\ncodex 로'"));
+        assert!(!recalled("pm session assign developer T-1 'x'") && !recalled("codex review"));
     }
 }

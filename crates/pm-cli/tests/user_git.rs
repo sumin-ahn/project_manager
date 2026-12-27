@@ -49,7 +49,6 @@ fn a_switched_branch_is_told_with_the_way_back() {
     let told = close(&lab).exits(1);
     let back = format!("pm worktree switch {SLOT} {BRANCH}");
     assert!(told.contains("user/try") && told.contains(&back), "{told}");
-    lab.shell(PM_SESSION, "pm session assign developer T-0002 '더'").exits(1);
     lab.shell(PM_SESSION, &back).ok();
     assert_eq!(git(&lab, &["branch", "--show-current"]), BRANCH);
     close(&lab).ok();
