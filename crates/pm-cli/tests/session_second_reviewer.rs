@@ -1,5 +1,6 @@
 //! 둘째 Reviewer(T-1200, AT-013, AT-014) — 다른 하네스의 세션이 같은 묶음을 나란히 보고, 둘 다 끝나고 두 쪽의 지적이 모두 풀려야 종결한다.
 
+use crate::common::saved::Stage;
 use crate::session_full_test::Rig;
 use crate::session_review::{decide, decide_as, finish_as_shown, fixed, unresolved};
 use crate::session_support::{object, text, write, SessionLab, CLUSTER, PM_SESSION, SLOT};
@@ -32,24 +33,59 @@ fn review_of(ordinal: u32) -> String {
 impl Pair {
     /// 두 리뷰가 함께 열려 있다. 첫째는 02, 둘째(Codex)는 03 라운드다.
     fn open(tag: &str) -> Pair {
-        let mut pair = Pair::open_alone(tag);
-        pair.second = pair.again();
-        pair
+        static STAGE: Stage<[String; 3]> = Stage::new();
+        Pair::staged(&STAGE, tag, || {
+            let mut pair = Pair::open_alone(tag);
+            pair.second = pair.again();
+            pair
+        })
     }
 
     /// 첫째의 리뷰(02)만 열려 있다.
     fn open_alone(tag: &str) -> Pair {
-        let lab = SessionLab::new(tag);
-        lab.cluster(&["T-0001"]);
-        lab.commit_board("티켓 하나");
-        lab.open_pm();
-        let developer = lab.assigned("developer", "T-0001");
-        lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
-        lab.fill_round_with(&developer, &round_of(1, "developer"), SECRET, &["첫째 사실"]);
-        lab.shell(&developer, "pm session submit").ok();
-        let mut pair = Pair { lab, developer, first: String::new(), second: String::new() };
-        pair.first = pair.lab.assigned_review(CLUSTER);
-        pair
+        static STAGE: Stage<[String; 3]> = Stage::new();
+        Pair::staged(&STAGE, tag, || {
+            let lab = SessionLab::one_ticket("claude", tag);
+            let developer = lab.assigned("developer", "T-0001");
+            lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+            lab.fill_round_with(&developer, &round_of(1, "developer"), SECRET, &["첫째 사실"]);
+            lab.shell(&developer, "pm session submit").ok();
+            let mut pair = Pair { lab, developer, first: String::new(), second: String::new() };
+            pair.first = pair.lab.assigned_review(CLUSTER);
+            pair
+        })
+    }
+
+    /// 첫째만 보고 낸 지적 F-001 을 PM 이 받아들였다.
+    fn accepted_alone(tag: &str) -> Pair {
+        static STAGE: Stage<[String; 3]> = Stage::new();
+        Pair::staged(&STAGE, tag, || {
+            let pair = Pair::open_alone(tag);
+            pair.review(&pair.first, 2, &["F-001"], &[]);
+            pair.accept(2);
+            pair
+        })
+    }
+
+    /// 첫째는 F-001 을, 둘째는 F-002 를 냈다.
+    fn both_rejected(tag: &str) -> Pair {
+        static STAGE: Stage<[String; 3]> = Stage::new();
+        Pair::staged(&STAGE, tag, || {
+            let pair = Pair::open(tag);
+            pair.review(&pair.first, 2, &["F-001"], &[]);
+            pair.review(&pair.second, 3, &["F-002"], &[]);
+            pair
+        })
+    }
+
+    /// 세션들의 번호까지 이어받는 사본.
+    fn staged(stage: &Stage<[String; 3]>, tag: &str, build: impl FnOnce() -> Pair) -> Pair {
+        let build = || {
+            let Pair { lab, developer, first, second } = build();
+            (lab, [developer, first, second])
+        };
+        let (lab, [developer, first, second]) = SessionLab::staged(stage, "claude", tag, build);
+        Pair { lab, developer, first, second }
     }
 
     fn assign_both(&self) -> (String, String) {
@@ -182,9 +218,7 @@ fn both_reviews_must_be_settled() {
 /// 두 쪽이 모두 반려하면 저마다 정하고, 하나만 정한 채로는 닫지도 고치지도 못한다. PM 이 모두 받아들이지 않으면 고칠 것 없이 닫는다.
 #[test]
 fn every_review_is_decided_on_its_own() {
-    let pair = Pair::open("second-both-reject");
-    pair.review(&pair.first, 2, &["F-001"], &[]);
-    pair.review(&pair.second, 3, &["F-002"], &[]);
+    let pair = Pair::both_rejected("second-both-reject");
     let shown = pair.pm("pm session");
     assert!([2, 3].iter().all(|ordinal| shown.contains(&format!("--ticket T-0001 --ordinal {ordinal}`"))), "{shown}");
     reject(&pair, 2);
@@ -207,9 +241,7 @@ fn reject(pair: &Pair, ordinal: u32) {
 /// 고친 뒤의 양식은 두 리뷰의 지적을 함께 싣는다. 두 쪽의 확인이 다르면 풀리지 않은 것이라 닫지 않고, 다시 고쳐 본 뒤에 닫는다.
 #[test]
 fn the_next_review_confirms_both() {
-    let pair = Pair::open("second-confirm");
-    pair.review(&pair.first, 2, &["F-001"], &[]);
-    pair.review(&pair.second, 3, &["F-002"], &[]);
+    let pair = Pair::both_rejected("second-confirm");
     pair.accept(2);
     pair.accept(3);
     let form = pair.fix(4);
@@ -238,9 +270,7 @@ fn the_next_review_confirms_both() {
 #[test]
 fn a_late_second_reviewer_looks_at_everything() {
     const FOCUS: &str = "신규 탐색은 그 fix diff로 제한하고";
-    let mut pair = Pair::open_alone("second-late");
-    pair.review(&pair.first, 2, &["F-001"], &[]);
-    pair.accept(2);
+    let mut pair = Pair::accepted_alone("second-late");
     pair.fix(3);
     pair.lab.assigned_review(CLUSTER);
     let form = pair.text(&review_of(4));
@@ -254,11 +284,15 @@ fn a_late_second_reviewer_looks_at_everything() {
 /// 확인 명령의 결과가 티켓에 적힌 뒤에 받은 리뷰도 읽힌다. 다 풀렸으면 할 일이 종결을 보이고 닫힌다. 확인 명령만 통과하고 리뷰가 풀리지 않았다고 하면 닫지 않는다.
 #[test]
 fn a_review_after_the_recorded_check_is_read() {
+    static STAGE: Stage<[String; 3]> = Stage::new();
     for (tag, solved) in [("second-after-check", true), ("second-after-check-open", false)] {
-        let pair = Pair::open(tag);
-        pair.review(&pair.first, 2, &["F-001"], &[]);
-        pair.review(&pair.second, 3, &[], &[]);
-        pair.accept(2);
+        let pair = Pair::staged(&STAGE, tag, || {
+            let pair = Pair::open(tag);
+            pair.review(&pair.first, 2, &["F-001"], &[]);
+            pair.review(&pair.second, 3, &[], &[]);
+            pair.accept(2);
+            pair
+        });
         // 확인 명령이 `solved` 면 실패하고, 아니면 통과한다. 어느 쪽이든 티켓에 04 의 확인이 적힌다.
         pair.fix_expecting(4, if solved { "없는 글" } else { "git version" });
         let resolve = pair.lab.shell(PM_SESSION, &format!("pm board review resolve --cluster {CLUSTER} --task main")).run.unwrap();
@@ -341,9 +375,7 @@ fn a_withdrawn_review_does_not_stop_the_fix() {
 /// 리뷰를 한 번 낸 티켓을 고쳐 낸 뒤, 다음 리뷰가 반려를 적고 거두어져도 이어 맡기는 명령이 나온다.
 #[test]
 fn the_next_review_left_unsent_goes_on() {
-    let pair = Pair::open_alone("second-next-left");
-    pair.review(&pair.first, 2, &["F-001"], &[]);
-    pair.accept(2);
+    let pair = Pair::accepted_alone("second-next-left");
     pair.fix(3);
     let again = pair.lab.assigned_review(CLUSTER);
     pair.lab.write_review(&again, &review_of(4), &["F-002"], &["F-001"]);
@@ -368,14 +400,13 @@ fn a_fixed_finding_needs_one_confirming_review() {
         assert_ne!(changed, text);
         changed
     };
-    let fixed = |tag| {
-        let pair = Pair::open_alone(tag);
-        pair.review(&pair.first, 2, &["F-001"], &[]);
-        pair.accept(2);
+    static STAGE: Stage<[String; 3]> = Stage::new();
+    let fixed = |tag| Pair::staged(&STAGE, tag, || {
+        let pair = Pair::accepted_alone(tag);
         pair.fix_written(3, by_reviewer);
         pair.lab.assigned_review(CLUSTER);
         pair
-    };
+    });
     let pair = fixed("second-all-rejected");
     pair.review(&pair.lab.row(FIRST).session, 4, &["F-002"], &["F-001"]);
     decide_as(&pair.lab, "T-0001", &pair.form(4), "rejected");
@@ -505,7 +536,8 @@ fn names_waiting(lab: &SessionLab) -> Vec<String> {
 /// 전체 시험은 한 번 돌고 두 리뷰를 맡긴 차례로 연다. 한 쪽을 거두거나 맡기지 못해도 다른 쪽은 열린다. 실패하면 둘 다 뜨지 않고 메시지는 하나다.
 #[test]
 fn both_wait_for_one_full_test() {
-    let wait = |tag: &str, codex_first: bool| {
+    static STAGES: [Stage<()>; 2] = [const { Stage::new() }; 2];
+    let wait = |tag: &str, codex_first: bool| Rig::staged(&STAGES[usize::from(codex_first)], tag, || {
         let rig = Rig::submitted(tag);
         let mut order = [(FIRST, ""), (SECOND, BY_CODEX)];
         order.sort_by_key(|(name, _)| codex_first == (*name == FIRST));
@@ -515,7 +547,7 @@ fn both_wait_for_one_full_test() {
         }
         assert_eq!(names_waiting(&rig.lab), order.map(|(name, _)| name));
         rig
-    };
+    });
     let opened = |rig: &Rig| -> Vec<String> { rig.lab.records().sessions.into_iter().filter(|row| row.project_wide() && !row.work.is_empty()).map(|row| row.name).collect() };
     let dropped = |rig: &Rig| -> Vec<String> { rig.lab.mails().into_iter().map(|mail| mail.text).filter(|text| text.contains("맡기지 않았다")).collect() };
 

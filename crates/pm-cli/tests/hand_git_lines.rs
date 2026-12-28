@@ -58,9 +58,8 @@ fn denied(lab: &SessionLab, session: &str, command: &str) -> Option<String> {
 
 #[test]
 fn every_shown_line_is_a_command_this_session_may_call() {
-    let lab = SessionLab::new("hand-git-lines");
-    let pm = lab.open_pm();
-    let developer = lab.assigned("developer", "T-0001");
+    let (lab, developer) = SessionLab::developing("claude", "hand-git-lines");
+    let pm = lab.pm_session.to_string();
     let home = lab.home.display().to_string().replace('\\', "/");
     let mut shown = 0;
     for (who, session) in [("pm", pm.as_str()), ("developer", developer.as_str()), ("unregistered", "00000000-0000-4000-8000-00000000ffff")] {
@@ -94,9 +93,8 @@ fn every_shown_line_is_a_command_this_session_may_call() {
 /// 값은 기록에서 채운다.
 #[test]
 fn the_lines_are_filled_from_the_records() {
-    let lab = SessionLab::new("hand-git-values");
-    let pm = lab.open_pm();
-    let developer = lab.assigned("developer", "T-0001");
+    let (lab, developer) = SessionLab::developing("claude", "hand-git-values");
+    let pm = lab.pm_session.to_string();
     let slot = lab.slot().display().to_string().replace('\\', "/");
     let told = |session: &str, form: &str| denied(&lab, session, &format!("git -C {slot} {form}")).unwrap();
     for (session, form, line) in [
@@ -125,8 +123,8 @@ fn the_lines_are_filled_from_the_records() {
 #[test]
 fn every_harness_judges_alike() {
     let judge = |harness: &str| {
-        let lab = SessionLab::of(harness, &format!("hand-git-{harness}"));
-        let pm = lab.open_pm();
+        let lab = SessionLab::opened(harness, &format!("hand-git-{harness}"));
+        let pm = lab.pm_session.to_string();
         let commands = ["git commit -m x", "git reset --hard", "git push", "git status", "git log | head", "git branch -D x", "git -C /nowhere commit -m x", "S=$(pwd); git -C $S reset --hard", "S=$(pwd); git -C $S commit -m x"];
         let answers: Vec<Option<String>> = commands.iter().map(|command| denied(&lab, &pm, command).map(|told| told.replace("[git-check/deny] ", ""))).collect();
         // 대상을 모르는 것의 알림은 세션마다 한 번이다.

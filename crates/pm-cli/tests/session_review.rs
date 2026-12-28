@@ -1,13 +1,18 @@
 //! 리뷰 맡기기와 제출, 그 뒤의 수정(AT-013).
 
-use crate::session_support::{object, text, write, SessionLab, CLUSTER, LESSON_BLANK, PM_SESSION, SLOT};
+use crate::common::saved::Stage;
+use crate::session_support::{harness_at, object, text, write, SessionLab, CLUSTER, LESSON_BLANK, PM_SESSION, SLOT};
 use pm_core::session_rules::submit_records;
 use pm_pycompat::pyjson::JValue;
 
 /// 묶음의 두 티켓을 한 세션이 구현해 낸 홈. 개발 세션의 번호를 돌려준다.
 fn developed(tag: &str) -> (SessionLab, String) {
-    let lab = SessionLab::new(tag);
-    lab.open_pm();
+    static STAGE: Stage<String> = Stage::new();
+    SessionLab::staged(&STAGE, "claude", tag, || both_submitted(tag))
+}
+
+fn both_submitted(tag: &str) -> (SessionLab, String) {
+    let lab = SessionLab::opened("claude", tag);
     let session = lab.assigned("developer", "T-0001 T-0002");
     lab.edit(&session, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
     for id in ["T-0001", "T-0002"] {
@@ -15,6 +20,33 @@ fn developed(tag: &str) -> (SessionLab, String) {
     }
     lab.shell(&session, "pm session submit").ok();
     (lab, session)
+}
+
+/// 그 묶음의 리뷰가 T-0001 에 지적 F-001 을 냈다. 개발 세션의 번호를 돌려준다.
+fn one_rejected(tag: &str) -> (SessionLab, String) {
+    static STAGE: Stage<String> = Stage::new();
+    SessionLab::staged(&STAGE, "claude", tag, || {
+        let (lab, developer) = developed(tag);
+        let reviewer = lab.assigned_review(CLUSTER);
+        lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
+        lab.write_review(&reviewer, "T-0002/02-code-reviewer.md", &[], &[]);
+        lab.submit_review(&reviewer);
+        (lab, developer)
+    })
+}
+
+/// 티켓 하나짜리 묶음의 첫 리뷰가 낸 F-001 을 PM 이 받아들였다. 개발 세션과 리뷰 세션의 번호를 돌려준다.
+fn accepted(tag: &str) -> (SessionLab, String, String) {
+    static STAGE: Stage<(String, String)> = Stage::new();
+    let (lab, (developer, reviewer)) = SessionLab::staged(&STAGE, "claude", tag, || {
+        let (lab, developer) = SessionLab::submitted(tag);
+        let reviewer = lab.assigned_review(CLUSTER);
+        lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
+        lab.submit_review(&reviewer);
+        decide(&lab, "T-0001", &lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok());
+        (lab, (developer, reviewer))
+    });
+    (lab, developer, reviewer)
 }
 
 /// 묶음으로 맡기면 티켓마다 라운드가 열리고, 범위 한 줄을 보고, 낸 판정이 PM 에게 간다.
@@ -58,10 +90,14 @@ const REVIEW_ROUND: &str = "T-0001/02-code-reviewer.md";
 
 /// 한 하네스에서 리뷰를 맡아 등록한 세션. 구현 라운드에는 `SECRET` 이 있다. (홈, 리뷰 세션, 등록의 출력)이다.
 fn reviewing(harness: &str, tag: &str) -> (SessionLab, String, String) {
-    let lab = SessionLab::of(harness, &format!("{tag}-{harness}"));
-    lab.cluster(&["T-0001"]);
-    lab.commit_board("티켓 하나");
-    lab.open_pm();
+    static STAGES: [Stage<(String, String)>; 4] = [const { Stage::new() }; 4];
+    let tag = format!("{tag}-{harness}");
+    let (lab, (reviewer, joined)) = SessionLab::staged(&STAGES[harness_at(harness)], harness, &tag, || review_joined(harness, &tag));
+    (lab, reviewer, joined)
+}
+
+fn review_joined(harness: &str, tag: &str) -> (SessionLab, (String, String)) {
+    let lab = SessionLab::one_ticket(harness, tag);
     let developer = lab.assigned("developer", "T-0001");
     lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
     lab.fill_round_with(&developer, DEVELOPER_ROUND, SECRET, &["첫째 사실", "둘째 사실"]);
@@ -69,7 +105,7 @@ fn reviewing(harness: &str, tag: &str) -> (SessionLab, String, String) {
     lab.shell(lab.pm_session, &format!("pm session assign code-reviewer {CLUSTER} '전체를 본다'")).ok();
     let reviewer = lab.launched();
     let joined = lab.join(&reviewer);
-    (lab, reviewer, joined)
+    (lab, (reviewer, joined))
 }
 
 /// 판정을 내기 전에는 `pm` 의 어느 출력과 훅의 글에도 구현 라운드가 없고, 도구로도 열지 못한다. 낸 뒤에는 막지 않는다.
@@ -247,9 +283,7 @@ fn a_review_without_new_rounds_ends_at_once() {
 /// 내지 않은 구현이나 커밋하지 않은 변경이 있으면 리뷰를 맡기지 않는다. 리뷰하는 동안 그 묶음의 구현도 맡기지 않는다.
 #[test]
 fn reviews_start_from_submitted_and_clean_work() {
-    let lab = SessionLab::new("review-early");
-    lab.open_pm();
-    let session = lab.assigned("developer", "T-0001");
+    let (lab, session) = SessionLab::developing("claude", "review-early");
     let refuse = |hints: &[&str]| {
         let text = lab.shell(PM_SESSION, &format!("pm session assign code-reviewer {CLUSTER} '글'")).exits(1);
         for hint in hints {
@@ -277,11 +311,7 @@ fn reviews_start_from_submitted_and_clean_work() {
 /// 받아들인 지적의 확인 행을 지운 수정 라운드는 내지 못한다.
 #[test]
 fn a_fix_round_keeps_its_confirmation_rows() {
-    let (lab, developer) = developed("review-fix");
-    let reviewer = lab.assigned_review(CLUSTER);
-    lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
-    lab.write_review(&reviewer, "T-0002/02-code-reviewer.md", &[], &[]);
-    lab.submit_review(&reviewer);
+    let (lab, developer) = one_rejected("review-fix");
     let form = lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok();
     decide(&lab, "T-0001", &form);
     lab.shell(PM_SESSION, "pm session assign developer T-0001 '지적을 고친다'").ok();
@@ -309,18 +339,7 @@ pub fn unresolved(lab: &SessionLab, reviewer: &str, round: &str, finding: &str) 
 #[test]
 fn a_finding_unsolved_twice_goes_back_to_design() {
     const REPEATED: &str = "같은 지적이 두 번 이어 풀리지 않았다: T-0001 F-001. 다시 설계하거나 티켓을 나눈다: `pm session assign architect T-0001 '<글>'`";
-    let lab = SessionLab::new("review-repeat");
-    lab.cluster(&["T-0001"]);
-    lab.commit_board("티켓 하나");
-    lab.open_pm();
-    let developer = lab.assigned("developer", "T-0001");
-    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
-    lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
-    lab.shell(&developer, "pm session submit").ok();
-    let reviewer = lab.assigned_review(CLUSTER);
-    lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
-    lab.submit_review(&reviewer);
-    decide(&lab, "T-0001", &lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok());
+    let (lab, developer, reviewer) = accepted("review-repeat");
 
     let assign = "pm session assign developer T-0001 '지적을 고친다'";
     let fix = |ordinal: u32| {
@@ -364,14 +383,7 @@ fn a_finding_unsolved_twice_goes_back_to_design() {
 /// 확인 명령이 통과한 기록이 티켓에 있고, 그 뒤의 리뷰가 새 지적을 내도 고치기를 맡길 수 있다. 고칠 것은 새 지적뿐이다.
 #[test]
 fn a_new_finding_after_the_recorded_check_can_be_assigned() {
-    let lab = SessionLab::new("review-after-check");
-    lab.cluster(&["T-0001"]);
-    lab.commit_board("티켓 하나");
-    lab.open_pm();
-    let developer = lab.assigned("developer", "T-0001");
-    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
-    lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
-    lab.shell(&developer, "pm session submit").ok();
+    let (lab, developer, _) = accepted("review-after-check");
     let judged = |ordinal: u32, findings: &[&str], resolved: &[&str]| {
         let reviewer = lab.assigned_review(CLUSTER);
         lab.write_review(&reviewer, &format!("T-0001/{ordinal:02}-code-reviewer.md"), findings, resolved);
@@ -382,7 +394,6 @@ fn a_new_finding_after_the_recorded_check_can_be_assigned() {
         lab.shell(PM_SESSION, "pm session assign developer T-0001 '지적을 고친다'").ok();
         lab.shell(&developer, "pm session inbox").ok();
     };
-    judged(2, &["F-001"], &[]);
     assign();
     let path = lab.round("T-0001/03-developer.md");
     lab.edit(&developer, &path, &fixed(&std::fs::read_to_string(&path).unwrap())).ok();
@@ -477,11 +488,7 @@ fn a_cluster_with_a_pm_direct_ticket_is_reviewed() {
 /// 남은 지적이 있는 티켓을 pm-direct 로 바꿔도 종결로 보내지 않는다. 지적을 정하고, 고치기로 한 것이면 되돌려 맡기는 명령을 보인다.
 #[test]
 fn a_pm_direct_ticket_with_open_findings_is_not_ready() {
-    let (lab, _) = developed("review-direct-open");
-    let reviewer = lab.assigned_review(CLUSTER);
-    lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
-    lab.write_review(&reviewer, "T-0002/02-code-reviewer.md", &[], &[]);
-    lab.submit_review(&reviewer);
+    let (lab, _) = one_rejected("review-direct-open");
     lab.shell(PM_SESSION, "pm board tier T-0001 pm-direct").ok();
     let shown = lab.shell(PM_SESSION, "pm session").ok();
     assert!(shown.contains("disposition-template --ticket T-0001") && !shown.contains("pm finish"), "{shown}");

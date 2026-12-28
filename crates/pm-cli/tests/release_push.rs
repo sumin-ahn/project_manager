@@ -56,8 +56,8 @@ fn a_typed_line_pushes_once() {
 /// Codex 는 대화 기록에서 그 턴을 시작한 것이 사람의 입력일 때만 허용을 기록한다. 입력은 막지 않고, 기록하지 않은 까닭을 알린다.
 #[test]
 fn codex_counts_only_a_turn_a_person_started() {
-    let lab = SessionLab::of("codex", "push-codex-origin");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("codex", "push-codex-origin");
+    let pm = lab.pm_session.to_string();
     let line = format!("{GRANT_HEAD} git push --force");
     let grants = lab.home.join(".project_manager/.local").join(pm_core::git_policy::GRANT_DIR_NAME);
     let recorded = || std::fs::read_dir(&grants).map_or(0, |entries| entries.count());

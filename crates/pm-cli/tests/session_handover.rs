@@ -166,9 +166,8 @@ fn a_failed_handover_gives_the_work_back() {
 /// 넘긴 줄은 쓴 글이 아니다. 앞 세션이 아무것도 적지 않은 라운드는 그대로 낼 수 없다.
 #[test]
 fn a_handover_line_does_not_fill_the_round() {
-    let lab = SessionLab::new("move-empty");
-    let pm = lab.open_pm();
-    let old = lab.assigned("developer", "T-0001");
+    let (lab, old) = SessionLab::developing("claude", "move-empty");
+    let pm = lab.pm_session.to_string();
     status(&lab, &old, "idle");
     lab.shell(&pm, "pm board tier T-0001 hard").ok();
     lab.shell(&pm, "pm session assign developer T-0001 '글'").ok();

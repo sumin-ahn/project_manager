@@ -77,9 +77,7 @@ fn a_working_session_carries_on_under_the_new_names() {
 /// 두 번호를 맞바꾸면 본문, 라운드, 묶음, 맡은 일, 편지가 서로 바뀐다.
 #[test]
 fn a_swap_exchanges_everything() {
-    let lab = SessionLab::new("rename-swap");
-    lab.open_pm();
-    let developer = lab.assigned("developer", "T-0001");
+    let (lab, developer) = SessionLab::developing("claude", "rename-swap");
     lab.fill_round(&developer, "T-0001/01-developer.md", "T-0001 뒤에 T-0002");
     ok(lab.rename(&["board", "reid", "T-0001=T-0002", "T-0002=T-0001"]));
     assert!(std::fs::read_to_string(lab.round("T-0002/01-developer.md")).unwrap().contains("T-0002 뒤에 T-0001"));
@@ -95,9 +93,7 @@ fn a_swap_exchanges_everything() {
 #[cfg(unix)]
 #[test]
 fn renumbering_waits_for_a_running_submission() {
-    let lab = SessionLab::new("rename-wait");
-    lab.open_pm();
-    let developer = lab.assigned("developer", "T-0001");
+    let (lab, developer) = SessionLab::developing("claude", "rename-wait");
     lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
     lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
     let (began, go) = (lab.slots.tmp.0.join("began"), lab.slots.tmp.0.join("go"));
@@ -140,8 +136,7 @@ fn wait_line(child: &mut Child) -> String {
 /// 함께 바꾸는 두 명령은 한 줄로 선다. 뒤의 것은 앞의 것이 바꾼 기록에서 정한다.
 #[test]
 fn two_renames_run_one_after_the_other() {
-    let lab = SessionLab::new("rename-two");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "rename-two");
     let both = [&["board", "reid", "T-0001=T-0101"][..], &["board", "reid", "T-0002=T-0101"]].map(|args| lab.spawn_pm(PM_SESSION, args));
     let codes = both.map(|child| finish(child).code);
     let mut sorted = codes;
@@ -156,9 +151,7 @@ fn two_renames_run_one_after_the_other() {
 #[cfg(unix)]
 #[test]
 fn submit_finish_and_handoff_wait_for_a_rename() {
-    let lab = SessionLab::new("rename-share");
-    lab.open_pm();
-    let developer = lab.assigned("developer", "T-0001");
+    let (lab, developer) = SessionLab::developing("claude", "rename-share");
     let held = pm_infra::fs::hold_now(&pm_infra::paths::names_lock_file(&lab.engine_home(), Some(SLOT)), false).unwrap().unwrap();
     for (session, args) in [
         (developer.as_str(), &["session", "submit"][..]),
@@ -215,8 +208,7 @@ fn board_writes_called_during_a_rename_do_not_run() {
 /// 이름 바꾸기가 돌지 않으면 board 와 task 의 쓰는 명령은 서로 기다리지 않는다. 읽는 명령은 언제나 돈다.
 #[test]
 fn board_writes_share_the_name_lock() {
-    let lab = SessionLab::new("rename-shared");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "rename-shared");
     let lock = pm_infra::paths::names_lock_file(&lab.engine_home(), None);
     let held = pm_infra::fs::hold_now(&lock, true).unwrap().unwrap();
     lab.pm(Some(PM_SESSION), &["board", "tier", "T-0001", "hard"]).ok();

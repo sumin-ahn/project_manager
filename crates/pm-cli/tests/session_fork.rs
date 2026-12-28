@@ -12,9 +12,7 @@ const MEMBERS: [&str; 5] = ["T-0001", "T-0002", "T-0003", "T-0004", "T-0005"];
 
 /// T-0001 을 내고 쉬는 `developer` 세션.
 fn rested(harness: &str, tag: &str) -> (SessionLab, String) {
-    let lab = SessionLab::of(harness, &format!("{tag}-{harness}"));
-    lab.open_pm();
-    let session = lab.assigned("developer", "T-0001");
+    let (lab, session) = SessionLab::developing(harness, &format!("{tag}-{harness}"));
     lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
     lab.shell(&session, "pm session submit").ok();
     lab.set_status(&session, Some("idle"));
@@ -142,8 +140,7 @@ fn refused_forks_write_nothing() {
 /// agy 의 대화는 나눌 수 없다. 이어서 맡기는 길과 새로 시작하는 길을 보이고 아무것도 쓰지 않는다.
 #[test]
 fn an_agy_conversation_is_not_forked() {
-    let lab = SessionLab::of("agy", "fork-agy");
-    lab.open_pm();
+    let lab = SessionLab::opened("agy", "fork-agy");
     lab.assigned("developer", "T-0001");
     let before = (lab.slots.leases(), lab.mails().len());
     let text = lab.shell(lab.pm_session, "pm session assign developer T-0002 '글' --fork").exits(1);
@@ -248,8 +245,8 @@ fn the_close_ends_the_forks_of_its_cluster() {
 /// 실패한 Codex 세션에 새 글을 보낸 직후는 곧 턴이 도는 때다. 나누지도 넘기지도 않는다. 그 글로 턴을 돌린 뒤에는 나눈다.
 #[test]
 fn a_codex_session_about_to_retry_is_not_forked() {
-    let lab = SessionLab::of("codex", "fork-retry");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("codex", "fork-retry");
+    let pm = lab.pm_session.to_string();
     lab.assigned("developer", "T-0001");
     let id = lab.row("developer").id;
     std::fs::write(lab.home.join(format!(".project_manager/.local/sessions/{id}.turn")), "{\"running\": false, \"error\": \"종료 1. 한도 초과\"}").unwrap();

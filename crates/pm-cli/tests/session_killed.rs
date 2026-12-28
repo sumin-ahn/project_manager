@@ -23,8 +23,8 @@ fn killed(mut watcher: Child) {
 /// 도는 턴이 함께 끝나고, 보낸 메시지로 뜬 턴 하나만 돈다.
 #[test]
 fn a_killed_watcher_leaves_no_turn() {
-    let mut lab = SessionLab::of("codex", "killed-turn");
-    let pm = lab.open_pm();
+    let mut lab = SessionLab::opened("codex", "killed-turn");
+    let pm = lab.pm_session.to_string();
     lab.shell(&pm, "pm session assign developer T-0001 '글'").ok();
     lab.allow_watchers();
     let watcher = watcher(&lab, &["session", "watch", &lab.row("developer").id.to_string()]);

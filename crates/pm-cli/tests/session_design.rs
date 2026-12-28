@@ -53,8 +53,7 @@ fn design(lab: &SessionLab, session: &str, round: &str) {
 /// 초안 하나를 올리고, 잡고, 묶음 브랜치로 작업 폴더를 바꿔, 라운드까지 커밋 하나로 맡긴다.
 #[test]
 fn a_draft_is_assigned_with_one_command() {
-    let lab = SessionLab::new("design-draft");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "design-draft");
     put_back(&lab, "T-0001", "draft", |text| text);
     put_back(&lab, "T-0002", "open", |text| text);
     lab.commit_board("초안과 열린 티켓");
@@ -75,8 +74,7 @@ fn a_draft_is_assigned_with_one_command() {
 /// 걸린 것이 있으면 한 번에 모두 말하고 board, 슬롯, 대여 기록을 바꾸지 않는다.
 #[test]
 fn refused_preparations_change_nothing() {
-    let lab = SessionLab::new("design-refused");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "design-refused");
     let draft = put_back(&lab, "T-0001", "draft", |text| text.replace("쿠폰 칸을 더한다.\n", "무엇을 만들 / 바꿀 / 검증할지 1~3 문장.\n").replace("touches: [a/x.txt]", "touches: []").replace("depends_on: []", "depends_on: [T-0002]"));
     lab.commit_board("빈 초안");
     leave_branch(&lab, "task/idle");
@@ -285,14 +283,7 @@ fn an_unsolved_design_finding_keeps_the_work_waiting() {
 /// 설계가 필요 없던 티켓도 리뷰에서 설계 지적을 받아들이면 설계를 다시 맡긴다. 구현하는 세션이 그 설계를 할 수 있다.
 #[test]
 fn an_accepted_design_finding_reopens_the_design() {
-    let lab = SessionLab::new("design-reopen");
-    lab.cluster(&["T-0001"]);
-    lab.commit_board("티켓 하나");
-    lab.open_pm();
-    let developer = lab.assigned("developer", "T-0001");
-    lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
-    lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
-    lab.shell(&developer, "pm session submit").ok();
+    let (lab, developer) = SessionLab::submitted("design-reopen");
     let reviewer = lab.assigned_review("C-coupon");
     lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &["F-001"], &[]);
     let path = lab.round("T-0001/02-code-reviewer.md");
@@ -320,8 +311,7 @@ fn an_accepted_design_finding_reopens_the_design() {
 /// 조사는 초안에도 맡기고 슬롯과 티켓을 건드리지 않는다. 내면 지켜보는 프로세스가 그 세션을 끝낸다.
 #[test]
 fn a_researcher_ends_after_its_round() {
-    let mut lab = SessionLab::new("design-research");
-    lab.open_pm();
+    let mut lab = SessionLab::opened("claude", "design-research");
     let draft = put_back(&lab, "T-0001", "draft", |text| text.replace("touches: [a/x.txt]", "touches: []"));
     lab.commit_board("초안");
     let before = std::fs::read_to_string(&draft).unwrap();

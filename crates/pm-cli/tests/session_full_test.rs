@@ -2,7 +2,9 @@
 //!
 //! 검증 명령은 부를 때마다 저장소 밖의 파일에 한 줄을 더한다. 모듈 문서가 있는 저장소라 제출은 모듈의 시험만 돌린다.
 
-use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION, SLOT};
+use crate::common::saved::Stage;
+use crate::common::ISOLATED_USER_HOME;
+use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION, SLOT, TASK};
 use std::path::PathBuf;
 
 const MODULE_TEST: &str = "git --version";
@@ -17,23 +19,37 @@ pub struct Rig {
 impl Rig {
     /// 티켓 하나를 제출한 홈. 제출은 모듈의 시험만 돌려 전체 시험의 기록이 없다.
     pub fn submitted(tag: &str) -> Rig {
-        let lab = SessionLab::new(tag);
-        let folder = lab.slots.tmp.0.clone();
-        let (ran, red) = (folder.join("ran.txt"), folder.join("red"));
+        static STAGE: Stage<()> = Stage::new();
+        Rig::staged(&STAGE, tag, || Rig::built(tag))
+    }
+
+    pub fn staged(stage: &Stage<()>, tag: &str, build: impl FnOnce() -> Rig) -> Rig {
+        Rig::at(SessionLab::staged(stage, "claude", tag, || (build().lab, ())).0)
+    }
+
+    fn at(lab: SessionLab) -> Rig {
+        let folder = lab.slots.tmp.0.join(ISOLATED_USER_HOME);
+        let developer = lab.records().named(TASK, "developer").map(|row| row.session.clone()).unwrap_or_default();
+        Rig { lab, developer, ran: folder.join("ran.txt"), red: folder.join("red") }
+    }
+
+    fn built(tag: &str) -> Rig {
+        let mut rig = Rig::at(SessionLab::new(tag));
+        let lab = &rig.lab;
+        // 명령은 board 에 커밋되어 사본에서 고칠 수 없으므로, 파일의 자리는 사용자 홈으로 적는다.
         let command = if cfg!(windows) {
-            let script = folder.join("count.cmd");
-            write(&script, &format!("@echo off\r\necho x>>\"{}\"\r\nif exist \"{}\" exit /b 101\r\nexit /b 0\r\n", ran.display(), red.display()));
-            format!("\"{}\"", script.display())
+            let script = "@echo off\r\necho x>>\"%USERPROFILE%\\ran.txt\"\r\nif exist \"%USERPROFILE%\\red\" exit /b 101\r\nexit /b 0\r\n";
+            write(&rig.ran.with_file_name("count.cmd"), script);
+            "\"%USERPROFILE%\\count.cmd\""
         } else {
-            format!("echo x>>'{}'; if test -e '{}'; then exit 101; fi", ran.display(), red.display())
+            "echo x>>\"$HOME/ran.txt\"; if test -e \"$HOME/red\"; then exit 101; fi"
         };
         lab.pm(None, &["config", "verify", "shop", &format!("command: {command}")]).ok();
         lab.module("order", &["a/**"], &[], MODULE_TEST);
         lab.cluster(&["T-0001"]);
         lab.commit_board("티켓 하나");
         lab.open_pm();
-        let developer = lab.assigned("developer", "T-0001");
-        let rig = Rig { lab, developer, ran, red };
+        rig.developer = lab.assigned("developer", "T-0001");
         rig.submit("쿠폰\n", "T-0001/01-developer.md");
         rig
     }

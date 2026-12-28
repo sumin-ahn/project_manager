@@ -1,11 +1,20 @@
 //! 종결의 재배치 충돌 — 낸 세션이 풀고, 같은 종결이 잇고, 되돌린다.
 
+use crate::common::saved::Stage;
 use crate::session_support::{write, Follower, SessionLab, BRANCH, CLUSTER, PM_SESSION, SLOT};
 
 const CONFLICT: &str = "재배치 충돌. 통합 브랜치의 새 변경과 겹친다.";
 
 /// 두 세션이 `a/x.txt` 와 `b/y.txt` 를 하나씩 고쳐 냈고 리뷰가 끝나 종결만 남은 홈. `test` 는 `a/` 의 시험이다.
 pub fn ready(tag: &str, test: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    if test.is_empty() {
+        return SessionLab::staged(&STAGE, "claude", tag, || (reviewed(tag, test), ())).0;
+    }
+    reviewed(tag, test)
+}
+
+fn reviewed(tag: &str, test: &str) -> SessionLab {
     let lab = SessionLab::new(tag);
     lab.module("order", &["a/**"], &[], test);
     lab.open_integration();
@@ -176,8 +185,7 @@ fn failed_tests_after_solving_are_run_again() {
 /// 맡은 세션은 티켓의 임시 폴더에 쓸 수 있고 다른 티켓의 것에는 쓰지 못한다. 종결이 지운다.
 #[test]
 fn an_assigned_session_writes_in_the_ticket_folder() {
-    let lab = SessionLab::new("tmpfolder");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "tmpfolder");
     let out = lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").ok();
     let line = "  임시 폴더 .project_manager/.local/tmp/T-0001 (묶음을 닫을 때 지운다)\n";
     assert!(out.contains(line), "{out}");
@@ -198,6 +206,11 @@ fn someone_writes(lab: &SessionLab, file: &str, text: &str) {
 
 /// 사용자가 합치다 만 슬롯에서 맡은 세션이 `a/more.txt` 를 더해 냈다. 그 파일은 합친 커밋에만 있다.
 fn edited_in_a_merge(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    SessionLab::staged(&STAGE, "claude", tag, || (merged_by_hand(tag), ())).0
+}
+
+fn merged_by_hand(tag: &str) -> SessionLab {
     let lab = ready(tag, "");
     someone_writes(&lab, "top2.txt", "위\n");
     lab.slots.git(&lab.slot(), &["fetch", "-q", "origin", "main:refs/remotes/origin/main"]);

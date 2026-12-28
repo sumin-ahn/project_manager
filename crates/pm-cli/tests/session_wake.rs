@@ -6,10 +6,7 @@ const USER_SESSION: &str = "88880000-0000-4000-8000-000000000001";
 
 /// PM 과 `developer` 가 등록된 홈. 개발자는 가짜 하네스의 목록에 있다.
 fn opened(tag: &str) -> (SessionLab, String) {
-    let lab = SessionLab::new(tag);
-    lab.open_pm();
-    let session = lab.assigned("developer", "T-0001");
-    (lab, session)
+    SessionLab::developing("claude", tag)
 }
 
 /// 기다리는 PM 의 훅이 제출을 받아 종료 2 와 깨우는 줄로 끝난다.
@@ -149,8 +146,7 @@ fn missed_mails_are_kept_and_explained() {
 /// 사용자가 띄운 세션은 멈추거나 이어 열지 않는다.
 #[test]
 fn a_user_opened_session_is_never_resumed() {
-    let lab = SessionLab::new("wake-user");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "wake-user");
     lab.shell(USER_SESSION, "pm session join developer --task main").ok();
     lab.set_status(USER_SESSION, Some("idle"));
     let text = lab.shell(PM_SESSION, "pm session send developer '글'").exits(1);
@@ -169,8 +165,7 @@ fn a_user_opened_session_is_never_resumed() {
 /// 기다리는 훅이 없거나 뒤에서 돌지 않는 설정이면 등록도 부트스트랩도 하지 않는다.
 #[test]
 fn sessions_need_the_waiting_hook() {
-    let lab = SessionLab::new("wake-settings");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "wake-settings");
     let settings = lab.home.join(".claude/settings.json");
     let shipped = std::fs::read_to_string(&settings).unwrap();
     for broken in [shipped.replace("\"asyncRewake\": true,", ""), shipped.replace("hook claude stop", "hook claude ctx"), "{}".to_string()] {
@@ -297,8 +292,7 @@ fn a_waiter_that_starts_late_gets_the_mail() {
 /// 기다리는 동안 맡은 일의 슬롯과 라운드가 나온다.
 #[test]
 fn waiting_inbox_shows_the_new_work() {
-    let lab = SessionLab::new("wake-new-work");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "wake-new-work");
     lab.shell(USER_SESSION, "pm session join developer --task main").ok();
     let wait = lab.spawn_pm(USER_SESSION, &["session", "inbox", "--wait"]);
     let id = lab.row("developer").id;

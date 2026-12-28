@@ -56,8 +56,7 @@ fn changes_are_carried_only_from_the_two_places() {
 /// 기록을 지금 상태로 바꾸려면 세션은 사용자의 확인을 적는다.
 #[test]
 fn a_session_records_a_slot_only_with_the_users_word() {
-    let lab = SessionLab::new("slot-record");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "slot-record");
     lab.slots.git(&lab.slot(), &["checkout", "-q", "-b", "user/own"]);
     let before = lab.slots.leases();
     let refused = lab.shell(PM_SESSION, &format!("pm worktree record {SLOT}")).exits(1);
@@ -105,8 +104,7 @@ fn more_folders_are_taken_out() {
 /// 확인할 명령. 빈 칸이면 할 일에 나오고, `none` 이면 없다고 정한 것이라 나오지 않는다.
 #[test]
 fn asked_commands_are_written_once() {
-    let lab = SessionLab::new("slot-ask");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "slot-ask");
     let shown = lab.shell(PM_SESSION, "pm session").ok();
     assert!(shown.contains("확인할 명령 적기 shop: `pm config verify shop --ask '<명령>'`"), "{shown}");
     let refused = lab.shell(PM_SESSION, "pm config verify shop --ask 'gh release delete; file:../x'").exits(1);

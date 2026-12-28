@@ -4,7 +4,8 @@
 //! 명령(T26)을 본다. 하네스는 PATH 에 두지 않는다.
 
 use crate::bridge::{assert_same_tree, backup, pulled_pc2, status, v111_home};
-use crate::common::{bare_remote, git};
+use crate::common::saved::Stage;
+use crate::common::{bare_remote, git, Tmp};
 use crate::common::update_home::{write, UpdateHome, CONF};
 use pm_pycompat::pyjson::{loads, JValue};
 
@@ -417,7 +418,24 @@ fn cluster_record(id: &str, ticket: &str) -> String {
 /// 다른 PC 가 먼저 넘기며 초안 T-0005 와 그 라운드를 올렸고, 이 PC 에도 T-0005 의 초안, 라운드, 묶음 기록, 그것을 가리키는 초안이 있다. 이 PC 의 홈은
 /// `split` 이면 board 를 뗀 것이고, 아니면 한 저장소다. `pushed` 이면 이 PC 의 묶음 기록은 1.11 의 `cluster new` 처럼 이미 커밋하고 올렸다. 첫 값이 먼저 넘긴
 /// PC, 둘째 값이 이 PC 다.
-fn same_number_homes(tag: &str, split: bool, cluster: &str, pushed: bool) -> (UpdateHome, UpdateHome) {
+pub fn same_number_homes(tag: &str, split: bool, cluster: &str, pushed: bool) -> (UpdateHome, UpdateHome) {
+    static KINDS: [(bool, &str, bool); 6] = [(true, "C-two", true), (true, "C-two", false), (true, "C-T-0005", true), (true, "C-T-0005", false), (true, "C-first", false), (false, "C-T-0005", true)];
+    static STAGES: [Stage<()>; 6] = [const { Stage::new() }; 6];
+    let kind = KINDS.iter().position(|kind| *kind == (split, cluster, pushed)).expect("준비를 두지 않은 꼴");
+    let tmp = Tmp::new(tag);
+    STAGES[kind].copy(&tmp, || {
+        let homes = made_same_number_homes(tag, split, cluster, pushed);
+        let root = homes.0.tmp.0.clone();
+        (homes, root, ())
+    });
+    let (first, second) = (tmp.0.join("home"), tmp.0.join(SECOND));
+    (UpdateHome { tmp, home: first }, UpdateHome { tmp: Tmp::new(&format!("{tag}-two")), home: second })
+}
+
+/// 이 PC 의 홈 폴더 이름. 먼저 넘긴 PC 의 시험 폴더 안에 둔다.
+const SECOND: &str = "second";
+
+fn made_same_number_homes(tag: &str, split: bool, cluster: &str, pushed: bool) -> (UpdateHome, UpdateHome) {
     let first = if split { v111_board_home(tag) } else { v111_home(tag) };
     let tickets = if split { TICKETS } else { ".project_manager/wiki/tickets" };
     // 시험의 자료에는 1.11 의 훅이 부르는 엔진이 없다.
@@ -427,12 +445,14 @@ fn same_number_homes(tag: &str, split: bool, cluster: &str, pushed: bool) -> (Up
     git(&first.tmp, &first.home, &["push", "-q", "-u", "origin", "main"]);
     // 등록된 저장소의 홈은 커밋까지만 한다. 이 시험은 올리는 홈을 본다.
     let areas = first.read(".project_manager/areas.md");
+    // 저장소의 주소는 커밋되어 사본에서 고칠 수 없으므로 시험 폴더의 경로를 뺀다. 이전은 이 칸으로 PM 홈 자신의 행인지만 가린다.
+    let areas = areas.replace(&format!("file://{}/", first.home.display()), "https://lab.invalid/");
     write(&first.path(".project_manager/areas.md"), areas.lines().filter(|line| !line.starts_with("| pmhome ")).map(|line| format!("{line}\n")).collect::<String>().as_bytes());
     first.commit();
     git(&first.tmp, &first.home, &["push", "-q"]);
-    let copy = first.tmp.0.join("second");
+    let copy = first.tmp.0.join(SECOND);
     copy_tree(&first.home, &copy);
-    let second = UpdateHome { tmp: crate::common::Tmp::new(&format!("{tag}-two")), home: copy };
+    let second = UpdateHome { tmp: Tmp::new(&format!("{tag}-two")), home: copy };
     let draft = |line: &str, extra: &str| format!("---\nid: T-0005\ntitle: t\nstatus: draft\n{extra}---\n\n{line}\n");
     let put = |home: &UpdateHome, rel: &str, text: &str| write(&home.path(&format!("{tickets}/{rel}")), text.as_bytes());
     put(&first, ".drafts/T-0005-coupon.md", &draft("첫 PC 의 쿠폰", ""));

@@ -35,8 +35,7 @@ fn is_open(lab: &SessionLab) -> bool {
 /// 까닭을 모두 한 번에 내고 아무것도 바꾸지 않는다. 글이 까닭일 때만 적을 것과 예가 붙는다.
 #[test]
 fn every_reason_is_listed_and_nothing_changes() {
-    let lab = SessionLab::new("handoff-reasons");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "handoff-reasons");
     write(&lab.slot().join("api/order.py"), "누가 고쳤는지 모르는 것\n");
     let before = (lab.read(LOG), lab.slots.leases());
     let shown = lab.shell(PM_SESSION, "pm handoff --task main").exits(1);
@@ -230,8 +229,7 @@ fn closed_ended_and_reopened_tasks() {
 #[cfg(unix)]
 #[test]
 fn the_date_is_the_local_one() {
-    let lab = SessionLab::new("handoff-date");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "handoff-date");
     let date = |zone: &str| {
         let mut command = lab.pm_command(None, &["handoff", "--task", TASK, "--dry-run", TEXT]);
         command.env("TZ", zone);

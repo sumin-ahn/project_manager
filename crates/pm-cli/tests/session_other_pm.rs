@@ -14,8 +14,7 @@ fn shown_line(shown: &str, start: &str, message: &str) -> String {
 /// 두 task 의 PM 이 할 일에 나온 줄과 편지의 답 줄만으로 주고받는다. 쉬고 있는 PM 은 같은 task 의 편지처럼 깨어난다.
 #[test]
 fn two_pms_exchange_opinions() {
-    let lab = SessionLab::new("other-pm");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "other-pm");
     lab.pm(None, &["config", "task", "new", "billing"]).ok();
     lab.shell(BILLING_PM, "pm bootstrap --task billing").ok();
 
@@ -48,8 +47,7 @@ fn two_pms_exchange_opinions() {
 /// task 의 이름을 바꿔도 편지가 닿고 답이 돌아온다. 쉬는 세션이 없어 보내기는 편지함에 남기고 종료 1 이다. 앞서 읽은 편지의 옛 이름으로 부르면 고친 줄을 보인다.
 #[test]
 fn letters_and_answers_follow_a_renamed_task() {
-    let lab = SessionLab::new("other-pm-rename");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "other-pm-rename");
     lab.pm(None, &["config", "task", "new", "billing"]).ok();
     lab.shell(BILLING_PM, "pm bootstrap --task billing").ok();
     lab.shell(PM_SESSION, "pm session send pm@billing '하나'").exits(1);
@@ -76,8 +74,7 @@ fn letters_and_answers_follow_a_renamed_task() {
 /// 다른 task 에서는 PM 에게만, PM 만 보낸다. 허용 줄이 든 글은 같은 task 의 것처럼 거절한다. 거절된 글은 편지함에 없다.
 #[test]
 fn only_pms_talk_across_tasks() {
-    let lab = SessionLab::new("other-pm-refused");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "other-pm-refused");
     lab.pm(None, &["config", "task", "new", "billing"]).ok();
     // 아직 연 적 없는 PM 에게 보낸 글은 남고, 그 PM 을 열면 보인다.
     let closed = lab.shell(PM_SESSION, "pm session send pm@billing '있나'").exits(1);
@@ -102,8 +99,7 @@ fn only_pms_talk_across_tasks() {
 /// 다른 task 가 잡은 슬롯의 변경은 이름을 적어도 커밋하지 않는다. 잡은 쪽의 PM 은 낼 수 있다.
 #[test]
 fn a_pm_never_commits_in_a_slot_of_another_task() {
-    let lab = SessionLab::new("other-pm-slot");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "other-pm-slot");
     lab.pm(None, &["config", "task", "new", "billing"]).ok();
     lab.shell(BILLING_PM, "pm bootstrap --task billing").ok();
     write(&lab.slot().join("a/x.txt"), "main 의 것\n");

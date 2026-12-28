@@ -1,7 +1,8 @@
 //! 프로젝트에 하나인 Reviewer 세션(T-1203) — 두 task 의 PM 이 한 대화에 리뷰를 맡기고, 차례로 받고, 자기 것만 거둔다.
 
+use crate::common::saved::Stage;
 use crate::session_review::decide;
-use crate::session_support::{object, text, write, SessionLab, BRANCH, CLUSTER, PM_SESSION, SLOT, TASK};
+use crate::session_support::{harness_at, object, text, write, SessionLab, BRANCH, CLUSTER, PM_SESSION, SLOT, TASK};
 use pm_core::session_rules::{join_command, Mail, MailKind};
 use pm_core::worktree_records::SessionRow;
 use pm_infra::pool_store::{edit_records, Records};
@@ -32,8 +33,25 @@ impl Two {
     }
 
     pub fn of(harness: &str, tag: &str) -> Two {
-        let lab = SessionLab::of(harness, tag);
-        let two = Two { lab, other_pm: if harness == "codex" { OTHER_CODEX_PM } else { OTHER_PM } };
+        static STAGES: [Stage<()>; 4] = [const { Stage::new() }; 4];
+        Two::staged(&STAGES[harness_at(harness)], harness, tag, || (Two::built(harness, tag), ())).0
+    }
+
+    fn staged<T: Clone>(stage: &Stage<T>, harness: &str, tag: &str, build: impl FnOnce() -> (Two, T)) -> (Two, T) {
+        let build = || {
+            let (two, value) = build();
+            (two.lab, value)
+        };
+        let (lab, value) = SessionLab::staged(stage, harness, tag, build);
+        (Two::at(harness, lab), value)
+    }
+
+    fn at(harness: &str, lab: SessionLab) -> Two {
+        Two { lab, other_pm: if harness == "codex" { OTHER_CODEX_PM } else { OTHER_PM } }
+    }
+
+    fn built(harness: &str, tag: &str) -> Two {
+        let two = Two::at(harness, SessionLab::of(harness, tag));
         let lab = &two.lab;
         lab.cluster(&["T-0001"]);
         let ticket = std::fs::read_to_string(lab.board().join("tickets/claimed/T-0001-x.md")).unwrap();
@@ -81,6 +99,27 @@ impl Two {
 
     pub fn assign(&self, pm: &str, cluster: &str, words: &str) -> String {
         self.lab.shell(pm, &format!("pm session assign code-reviewer {cluster} '{words}'")).ok()
+    }
+
+    /// `main` 의 리뷰를 맡아 등록한 Reviewer.
+    pub fn reviewing(tag: &str) -> (Two, String) {
+        static STAGE: Stage<String> = Stage::new();
+        Two::staged(&STAGE, "claude", tag, || {
+            let two = Two::new(tag);
+            two.assign(PM_SESSION, CLUSTER, "쿠폰을 본다");
+            let reviewer = two.join();
+            (two, reviewer)
+        })
+    }
+
+    /// `both` 까지 한 홈과 Reviewer.
+    pub fn with_both(harness: &str, tag: &str) -> (Two, String) {
+        static STAGES: [Stage<String>; 4] = [const { Stage::new() }; 4];
+        Two::staged(&STAGES[harness_at(harness)], harness, tag, || {
+            let two = Two::of(harness, tag);
+            let (reviewer, _) = two.both();
+            (two, reviewer)
+        })
     }
 
     /// `main` 이 먼저, `billing` 이 뒤에 맡긴 Reviewer. 앞의 것으로 등록했다.
@@ -189,10 +228,8 @@ fn two_tasks_share_one_reviewer() {
 /// 찬 대화도 이어 쓴다. 같은 만큼 찬 Developer 는 새 대화다. `--new` 를 주면 Reviewer 도 새 대화다.
 #[test]
 fn a_full_conversation_goes_on() {
-    let two = Two::new("reviewer-full");
+    let (two, reviewer) = Two::reviewing("reviewer-full");
     let lab = &two.lab;
-    two.assign(PM_SESSION, CLUSTER, "쿠폰을 본다");
-    let reviewer = two.join();
     two.finish(&reviewer, REVIEW);
     let full = |session: &str| write_seen(&lab.engine_home(), session, Some(95), None, None).unwrap();
     full(&reviewer);
@@ -218,10 +255,8 @@ fn a_full_conversation_goes_on() {
 /// 앞 리뷰를 하는 동안 뒤 리뷰는 이름만 보이고, 앞의 것을 내면 뒤의 내용이 이어진다. 앞의 판정은 뒤의 구현 라운드를 열지 않는다.
 #[test]
 fn reviews_are_done_in_turn() {
-    let two = Two::new("reviewer-turns");
+    let (two, reviewer) = Two::reviewing("reviewer-turns");
     let lab = &two.lab;
-    two.assign(PM_SESSION, CLUSTER, "쿠폰을 본다");
-    let reviewer = two.join();
     // 오래 멈췄다고 이미 알린 뒤다. 다시 알리지 않으므로 맡긴 출력이 말한다.
     two.change(|records| records.named_mut("", "code-reviewer").unwrap().work[0].notice = Some("stalled".into()));
     let out = two.assign(OTHER_PM, OTHER_CLUSTER, "환율을 본다");
@@ -287,9 +322,8 @@ fn reviews_are_done_in_turn() {
 /// 같은 대화의 다시 등록과 다른 역할의 이어받기는 되풀이하지 않는다.
 #[test]
 fn a_new_conversation_sees_what_was_told_since() {
-    let two = Two::new("reviewer-told");
+    let (two, reviewer) = Two::with_both("claude", "reviewer-told");
     let lab = &two.lab;
-    let (reviewer, _) = two.both();
     lab.shell(&reviewer, "pm session inbox").ok();
     lab.write_review(&reviewer, OTHER_REVIEW, &[], &[]);
     lab.shell(&reviewer, &format!("pm session submit {OTHER_CLUSTER}")).ok();
@@ -321,9 +355,7 @@ fn a_new_conversation_sees_what_was_told_since() {
     assert!(!again(USER_SESSION).contains(told));
     assert_eq!(two.targets(), [CLUSTER, OTHER_CLUSTER]);
 
-    let lab = SessionLab::new("developer-told");
-    lab.open_pm();
-    let developer = lab.assigned("developer", "T-0001");
+    let (lab, developer) = SessionLab::developing("claude", "developer-told");
     lab.shell(PM_SESSION, &format!("pm session send developer '{told}'")).ok();
     assert!(lab.shell(&developer, "pm session inbox").ok().contains(told));
     lab.set_status(&developer, None);
@@ -334,9 +366,8 @@ fn a_new_conversation_sees_what_was_told_since() {
 /// 대화를 바꿔도 다른 task 의 리뷰를 잃지 않는다. 실패한 대화를 거두기가 다시 깨우지 않고, 일하는 중인 대화는 바꾸지 않는다.
 #[test]
 fn a_new_conversation_takes_over_the_reviews() {
-    let two = Two::of("codex", "reviewer-new");
+    let (two, reviewer) = Two::with_both("codex", "reviewer-new");
     let lab = &two.lab;
-    let (reviewer, _) = two.both();
     let id = two.reviewer().id;
     let turn = |running: bool, error: &str| write(&pm_infra::paths::session_file(&lab.engine_home(), id, "turn"), &format!("{{\"running\": {running}, \"error\": {error}}}"));
     // 읽지 않은 편지가 없는 실패한 대화다.
@@ -378,10 +409,8 @@ fn a_new_conversation_takes_over_the_reviews() {
 /// 진행 중인 다른 묶음이 같은 파일이나 모듈을 고치면 한 줄이 보인다. 겹치지 않거나 끝난 묶음은 나오지 않고, 견주지 못해도 리뷰는 이어진다.
 #[test]
 fn a_review_sees_what_other_clusters_change() {
-    let two = Two::new("reviewer-overlap");
+    let (two, reviewer) = Two::reviewing("reviewer-overlap");
     let lab = &two.lab;
-    two.assign(PM_SESSION, CLUSTER, "쿠폰을 본다");
-    let reviewer = two.join();
     let look = || {
         let shown = lab.shell(&reviewer, "pm session join code-reviewer").ok();
         assert!(shown.contains("  범위: git -C ") && shown.contains("쿠폰을 본다") && !shown.contains("T-0003"), "{shown}");
@@ -453,10 +482,8 @@ fn a_design_review_compares_the_touches() {
 /// 열린 리뷰가 있는 task 는 끝나지 않는다. 리뷰를 낸 뒤 끝내도 Reviewer 와 그 대화는 남고, 이름을 바꾼 task 의 PM 도 결과를 받는다.
 #[test]
 fn the_reviewer_outlives_its_tasks() {
-    let two = Two::new("reviewer-outlives");
+    let (two, reviewer) = Two::reviewing("reviewer-outlives");
     let lab = &two.lab;
-    two.assign(PM_SESSION, CLUSTER, "쿠폰을 본다");
-    let reviewer = two.join();
     let id = two.reviewer().id;
     lab.shell(PM_SESSION, "pm session end developer").ok();
     let refused = two.task_not_ended();
@@ -483,9 +510,8 @@ fn the_reviewer_outlives_its_tasks() {
 /// 표 7. PM 은 자기 task 의 리뷰만 거둔다. 모두 끝내는 것은 사용자의 터미널이고, 맡긴 PM 마다 자기 것만 적힌 편지가 간다.
 #[test]
 fn a_pm_withdraws_only_its_own_reviews() {
-    let two = Two::new("reviewer-withdraw");
+    let (two, reviewer) = Two::with_both("claude", "reviewer-withdraw");
     let lab = &two.lab;
-    let (reviewer, _) = two.both();
     let id = two.reviewer().id;
     let refused = lab.shell(PM_SESSION, "pm session end code-reviewer").exits(1);
     assert!(refused.contains(&format!("code-reviewer 에 이 task 가 맡긴 리뷰가 열려 있다 ({CLUSTER}). 거두려면 `pm session end code-reviewer --force`. 다른 task 의 리뷰가 있어 세션은 남는다: {OTHER_CLUSTER} ({OTHER})")), "{refused}");
@@ -538,10 +564,8 @@ fn a_pm_withdraws_only_its_own_reviews() {
 /// PM 이 세션을 끄는 사이에 다른 PM 이 맡긴 리뷰는 지워지지 않는다.
 #[test]
 fn a_review_assigned_while_ending_is_kept() {
-    let two = Two::new("reviewer-end-race");
+    let (two, _) = Two::reviewing("reviewer-end-race");
     let lab = &two.lab;
-    two.assign(PM_SESSION, CLUSTER, "쿠폰을 본다");
-    two.join();
     let id = two.reviewer().id;
     lab.hold_harness("stop");
     let ending = lab.spawn_pm(PM_SESSION, &["session", "end", "code-reviewer", "--force"]);
@@ -557,9 +581,8 @@ fn a_review_assigned_while_ending_is_kept() {
 /// 전체 시험을 기다리는 리뷰도 그 task 의 것이다. 다른 PM 은 거두지 못하고, 터미널이 거두면 맡긴 PM 이 안다. 기다리는 동안 task 는 끝나지 않는다.
 #[test]
 fn a_review_waiting_for_the_tests_belongs_to_its_task() {
-    let two = Two::new("reviewer-waiting");
+    let (two, reviewer) = Two::with_both("claude", "reviewer-waiting");
     let lab = &two.lab;
-    let (reviewer, _) = two.both();
     two.finish(&reviewer, REVIEW);
     two.finish(&reviewer, OTHER_REVIEW);
     // 다른 명령으로 바꾼 저장소라 시험의 기록이 없다.
@@ -612,9 +635,8 @@ fn a_user_session_becomes_the_reviewer() {
 /// Reviewer 의 글은 지금 리뷰를 맡긴 PM 에게 간다. 맡은 리뷰가 없으면 이름에 task 를 적어야 한다. 이름을 바꾼 task 에도 답이 닿는다.
 #[test]
 fn letters_name_the_task() {
-    let two = Two::new("reviewer-letters");
+    let (two, reviewer) = Two::with_both("claude", "reviewer-letters");
     let lab = &two.lab;
-    let (reviewer, _) = two.both();
     lab.shell(&reviewer, "pm session send pm '쿠폰 칸이 비었다'");
     lab.shell(&reviewer, &format!("pm session send pm@{OTHER} '환율은 뒤에 본다'"));
     lab.shell(&reviewer, "pm session send developer '빈 칸은 왜 받나'").ok();
@@ -663,9 +685,8 @@ fn letters_name_the_task() {
 /// 슬롯을 돌려주어 맡긴 task 를 모르는 리뷰는 제출되지만 다른 PM 에게 알리지 않는다. 어느 PM 이나 거둘 수 있다.
 #[test]
 fn a_review_whose_slot_was_returned_tells_nobody() {
-    let two = Two::new("reviewer-returned");
+    let (two, reviewer) = Two::with_both("claude", "reviewer-returned");
     let lab = &two.lab;
-    let (reviewer, _) = two.both();
     two.change(|records| {
         let lease = records.leases.iter_mut().find(|lease| lease.slot == SLOT).unwrap();
         (lease.state, lease.session) = ("idle".into(), String::new());
@@ -679,9 +700,8 @@ fn a_review_whose_slot_was_returned_tells_nobody() {
 /// 기다리는 리뷰를 먼저 내다 막히면, 출력이 알리라고 하는 이는 그 리뷰를 맡긴 PM 이다.
 #[test]
 fn a_blocked_submit_names_the_pm_of_that_review() {
-    let two = Two::new("reviewer-blocked");
+    let (two, reviewer) = Two::with_both("claude", "reviewer-blocked");
     let lab = &two.lab;
-    let (reviewer, _) = two.both();
     lab.write_review(&reviewer, OTHER_REVIEW, &[], &[]);
     let blocked = || lab.shell(&reviewer, &format!("pm session submit {OTHER_CLUSTER}")).exits(1);
     lab.slots.git(&two.other_slot(), &["checkout", "-q", "--detach"]);
@@ -699,9 +719,8 @@ fn a_blocked_submit_names_the_pm_of_that_review() {
 /// 다시 보인다.
 #[test]
 fn an_interrupted_submit_reaches_its_own_pm() {
-    let two = Two::new("reviewer-cut");
+    let (two, reviewer) = Two::with_both("claude", "reviewer-cut");
     let lab = &two.lab;
-    let (reviewer, _) = two.both();
     let open = two.reviewer().work;
     two.finish(&reviewer, REVIEW);
     let before = two.about_reviews(TASK).len();
@@ -718,10 +737,8 @@ fn an_interrupted_submit_reaches_its_own_pm() {
 /// 받아들인 지적을 고친 뒤의 둘째 리뷰도 같은 대화가 맡고, 그 사이의 다른 task 의 리뷰와 섞이지 않는다.
 #[test]
 fn a_second_review_of_a_cluster_stays_apart() {
-    let two = Two::new("reviewer-second");
+    let (two, reviewer) = Two::reviewing("reviewer-second");
     let lab = &two.lab;
-    two.assign(PM_SESSION, CLUSTER, "쿠폰을 본다");
-    let reviewer = two.join();
     lab.write_review(&reviewer, REVIEW, &["F-001"], &[]);
     lab.submit_review(&reviewer);
     two.assign(OTHER_PM, OTHER_CLUSTER, "환율을 본다");

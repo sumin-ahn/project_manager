@@ -101,9 +101,7 @@ fn a_failed_test_commits_nothing() {
 /// 커밋만 한 뒤의 제출은 그 커밋과 시험을 그대로 적고 새로 시험하지 않는다.
 #[test]
 fn commit_only_is_carried_into_the_submission() {
-    let lab = SessionLab::new("files-only");
-    lab.open_pm();
-    let session = lab.assigned("developer", "T-0001");
+    let (lab, session) = SessionLab::developing("claude", "files-only");
     lab.edit(&session, &lab.slot().join("a/x.txt"), "하나\n").ok();
     let out = lab.shell(&session, "pm session submit --commit-only '첫 커밋'").ok();
     assert!(out.contains("커밋: ") && !out.contains("제출:"), "{out}");
@@ -118,9 +116,7 @@ fn commit_only_is_carried_into_the_submission() {
 /// 맡은 일이 없으면 고치지 못하고, PM 에게 넘기는 글을 준다. 빈 양식은 내지 못한다.
 #[test]
 fn work_is_needed_to_edit_and_a_filled_round_to_submit() {
-    let lab = SessionLab::new("files-idle");
-    lab.open_pm();
-    let session = lab.assigned("developer", "T-0001");
+    let (lab, session) = SessionLab::developing("claude", "files-idle");
     lab.edit(&session, &lab.slot().join("a/x.txt"), "하나\n").ok();
     let text = lab.shell(&session, "pm session submit").exits(1);
     assert!(text.contains("T-0001: ") && text.contains("01-developer.md"), "{text}");
@@ -136,9 +132,7 @@ fn work_is_needed_to_edit_and_a_filled_round_to_submit() {
 /// 역할 세션의 PM 명령은 훅 없이도 막힌다.
 #[test]
 fn pm_commands_are_refused_without_the_hook() {
-    let lab = SessionLab::new("files-entry");
-    lab.open_pm();
-    let session = lab.assigned("developer", "T-0001");
+    let (lab, session) = SessionLab::developing("claude", "files-entry");
     for args in [&["update"][..], &["finish", "--cluster", "C-coupon", "--task", "main"], &["session", "assign", "developer", "T-0002", "글"]] {
         let text = lab.pm(Some(&session), args).exits(1);
         assert!(text.contains("이 명령은 PM 의 일이다 (developer 세션에서 부를 수 없다)"), "{args:?}\n{text}");
@@ -165,9 +159,7 @@ fn another_sessions_change_is_never_swept_in() {
 /// 슬롯의 대여 기록이 없으면 어느 저장소의 시험인지 모르므로 전체 시험으로 이어 가지 않고 멈춘다.
 #[test]
 fn a_slot_without_its_record_stops_the_submit() {
-    let lab = SessionLab::new("files-no-lease");
-    lab.open_pm();
-    let session = lab.assigned("developer", "T-0001");
+    let (lab, session) = SessionLab::developing("claude", "files-no-lease");
     lab.edit(&session, &lab.slot().join("a/x.txt"), "하나\n").ok();
     lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
     edit_records(&lab.engine_home(), |records| {

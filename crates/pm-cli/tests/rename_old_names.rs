@@ -55,8 +55,7 @@ fn old_names_are_corrected_or_refused() {
 /// 작은 번호로 옮긴 뒤에도 새 티켓은 지난 번호를 쓰지 않는다. 새 티켓이 그 번호를 쓰면 옛 번호로 부른 명령이 다른 티켓을 고친다.
 #[test]
 fn a_new_ticket_skips_former_numbers() {
-    let lab = SessionLab::new("old-next");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "old-next");
     assert_eq!(lab.rename(&["board", "reid", "T-0002=T-0009"]).code, 0);
     assert_eq!(lab.rename(&["board", "reid", "T-0009=T-0003"]).code, 0);
     let created = new_ticket(&lab, TASK);
@@ -76,8 +75,7 @@ fn a_number_names_the_last_ticket_that_had_it() {
         ("old-shift", &["T-0001..T-0002=T-0002"][..], "T-0002=T-0009", "[T-0001, T-0002]", ("T-0003", "")),
         ("old-swap", &["T-0001=T-0002", "T-0002=T-0001"], "T-0002=T-0009", "[T-0001, T-0002]", ("T-0001", "")),
     ] {
-        let lab = SessionLab::new(tag);
-        lab.open_pm();
+        let lab = SessionLab::opened("claude", tag);
         assert_eq!(lab.rename(&[&["board", "reid"], first].concat()).code, 0);
         assert_eq!(lab.rename(&["board", "reid", then]).code, 0);
         assert_eq!((former(&lab, "T-0009").as_str(), former(&lab, other.0).as_str()), (moved, other.1), "{tag}");

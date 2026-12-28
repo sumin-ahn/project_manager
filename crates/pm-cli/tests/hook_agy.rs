@@ -438,9 +438,7 @@ fn registered_sessions_get_their_own_lines() {
 /// `session_review` 가 본다.
 #[test]
 fn subagents_follow_the_rules_of_their_session() {
-    let lab = SessionLab::of("agy", "agy-sub");
-    lab.open_pm();
-    let role = lab.assigned("developer", "T-0001");
+    let (lab, role) = SessionLab::developing("agy", "agy-sub");
     assert_eq!(lab.agy_tool(&role, &role, "invoke_subagent", object(&[("Subagents", JValue::Arr(vec![object(&[("Prompt", text("a/x.txt 를 읽는다"))])]))])), None);
     let write = |path: PathBuf| ("write_file", object(&[("Path", text(&path.display().to_string())), ("Content", text("x"))]));
     let shell = |command: String| ("run_command", object(&[("CommandLine", text(&command))]));
@@ -463,8 +461,8 @@ fn subagents_follow_the_rules_of_their_session() {
 /// 턴의 끝: 사용자가 연 세션은 기다리는 명령이 없을 때, `pm` 이 띄운 세션은 뒤에 남긴 일이 있을 때 한 번 잇는다.
 #[test]
 fn an_ending_turn_is_continued_once() {
-    let lab = SessionLab::of("agy", "agy-end");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("agy", "agy-end");
+    let pm = lab.pm_session.to_string();
     lab.shell(AGY_ROLE, "pm session join developer --task main").ok();
     let turn = |name: &str| std::fs::read_to_string(pm_infra::paths::session_file(&lab.engine_home(), lab.row(name).id, "turn")).unwrap();
     let (working, resting) = (r#"{"running": true, "error": null}"#, r#"{"running": false, "error": null}"#);
@@ -501,8 +499,8 @@ fn an_ending_turn_is_continued_once() {
 /// 바로 쥔다. 시험이 늦어 훅의 기다리는 시간 안에 쥐었다고 볼 수 없는 차례는 아무것도 말해 주지 않으므로 답을 보지 않고 새로 한다.
 #[test]
 fn a_waiter_that_starts_during_the_stop_hook_counts() {
-    let lab = SessionLab::of("agy", "agy-late-waiter");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("agy", "agy-late-waiter");
+    let pm = lab.pm_session.to_string();
     let file = |kind: &str| pm_infra::paths::session_file(&lab.engine_home(), lab.row("pm").id, kind);
     let ending = [("fullyIdle", JValue::Bool(false)), ("continuationActive", JValue::Bool(false)), ("terminationReason", text("NO_TOOL_CALL"))];
     for _ in 0..20 {
@@ -530,9 +528,7 @@ fn a_waiter_that_starts_during_the_stop_hook_counts() {
 /// 대여 기록이 깨진 때에도 기록이 필요 없는 읽기는 지나가 무엇이 깨졌는지 볼 수 있다. 파일 쓰기와 `pm` 명령은 거부한다.
 #[test]
 fn reads_pass_while_the_records_are_unreadable() {
-    let lab = SessionLab::of("agy", "agy-broken");
-    lab.open_pm();
-    let role = lab.assigned("developer", "T-0001");
+    let (lab, role) = SessionLab::developing("agy", "agy-broken");
     let records = lab.home.join(".project_manager/.local/worktree-leases.json");
     assert!(records.is_file());
     std::fs::write(&records, "{깨짐").unwrap();

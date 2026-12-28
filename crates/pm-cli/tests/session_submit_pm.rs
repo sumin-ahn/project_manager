@@ -148,8 +148,7 @@ fn a_ticket_keeps_the_commits_and_a_review_still_blocks() {
 /// 다른 세션이 하는 티켓과 잡지 않은 티켓은 받지 않는다.
 #[test]
 fn a_ticket_of_another_is_refused() {
-    let lab = SessionLab::new("pmsub-other");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "pmsub-other");
     lab.assigned("developer", "T-0001");
     edit(&lab, "b/y.txt", "PM\n");
     let refused = submit(&lab, "T-0001 '글'").exits(1);

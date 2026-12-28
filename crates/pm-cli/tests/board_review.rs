@@ -239,8 +239,7 @@ fn interrupted_resolve_exits_130() {
 /// 역할 세션은 부르지 못하고 PM 은 부른다.
 #[test]
 fn only_the_pm_calls_it() {
-    let lab = SessionLab::new("breview-role");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "breview-role");
     let developer = lab.assigned("developer", "T-0001 T-0002");
     for command in ["disposition-template --ticket T-0001", "accepted --ticket T-0001", "verify-template --ticket T-0001", "resolve --cluster C-coupon"] {
         let words: Vec<&str> = ["board", "review"].into_iter().chain(command.split(' ')).collect();

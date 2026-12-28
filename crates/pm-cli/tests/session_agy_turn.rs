@@ -156,8 +156,8 @@ fn a_refused_reasoning_value_is_cleared_by_the_printed_command() {
 /// 사용자가 연 세션은 뒤에서 기다리는 명령이 메시지를 받는다. 기다리지 않으면 보낸 쪽이 안다.
 #[test]
 fn a_terminal_session_waits_with_a_command() {
-    let lab = SessionLab::of("agy", "agy-terminal");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("agy", "agy-terminal");
+    let pm = lab.pm_session.to_string();
     let joined = lab.shell(AGY_ROLE, "pm session join developer --task main").ok();
     assert_eq!(joined.lines().nth(1), Some("메시지를 받으려면 `pm session inbox --wait` 를 기다리지 않고 뒤에서 띄워 둔다(데몬으로 띄우지 않는다). 끝나면 그 출력대로 한다."), "{joined}");
     let send = |text: &str| lab.shell(&pm, &format!("pm session send developer '{text}'"));

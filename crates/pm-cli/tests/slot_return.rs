@@ -38,9 +38,7 @@ fn the_result_goes_to_the_pm_that_assigned_it() {
     let wrong: Vec<(&str, usize, usize)> = ways
         .into_iter()
         .map(|(tag, by, args)| {
-            let two = Two::new(tag);
-            two.assign(PM_SESSION, CLUSTER, "쿠폰을 본다");
-            let reviewer = two.join();
+            let (two, reviewer) = Two::reviewing(tag);
             let results = |task: &str| two.to_pm(task).iter().filter(|mail| mail.text.starts_with("리뷰 제출. ")).count();
             two.lab.pm(by, args);
             two.lab.pm(None, &["config", "alloc", "shop", "--task", OTHER]);
@@ -154,9 +152,8 @@ fn a_terminal_returns_what_holds_no_review() {
     assert_eq!(state(lab), "idle");
 
     // 끝난 리뷰만 있는 폴더를 다른 task 의 리뷰를 보는 중인 Reviewer 가 막지 않는다.
-    let two = Two::new("return-finished");
+    let (two, reviewer) = Two::with_both("claude", "return-finished");
     let lab = &two.lab;
-    let (reviewer, _) = two.both();
     lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &[], &[]);
     lab.submit_review(&reviewer);
     assert_eq!(lab.row("code-reviewer").work.len(), 1);

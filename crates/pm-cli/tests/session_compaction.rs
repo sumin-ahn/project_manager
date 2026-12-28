@@ -7,8 +7,8 @@ const HARNESSES: [&str; 4] = ["claude", "codex", "opencode", "agy"];
 
 /// 고치던 파일과 안 읽은 메시지가 있는 역할 세션.
 fn working(harness: &str, tag: &str, letter: &str) -> (SessionLab, String) {
-    let lab = SessionLab::of(harness, &format!("{tag}-{harness}"));
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened(harness, &format!("{tag}-{harness}"));
+    let pm = lab.pm_session.to_string();
     lab.shell_with(&pm, "pm session assign developer T-0001 -", letter).ok();
     let session = lab.launched();
     lab.join(&session);
@@ -106,8 +106,7 @@ fn the_reviewer_keeps_its_place() {
 /// 서브에이전트의 호출과 막힌 호출은 담아 둔 글을 꺼내지 않는다. 사용자가 띄운 Codex 도 같다.
 #[test]
 fn codex_keeps_the_text_for_the_conversation() {
-    let lab = SessionLab::of("codex", "compact-kept");
-    lab.open_pm();
+    let lab = SessionLab::opened("codex", "compact-kept");
     let session = "019c0de0-bbbb-7000-8000-000000000001";
     lab.shell(session, "pm session join developer --task main").ok();
     // 구간 안내와 압축 기록은 PM 의 것이라 역할 세션에서는 아무 답도 없다.
@@ -127,8 +126,8 @@ fn codex_keeps_the_text_for_the_conversation() {
 #[test]
 fn the_pm_text_and_failures() {
     for harness in HARNESSES {
-        let lab = SessionLab::of(harness, &format!("compact-pm-{harness}"));
-        let pm = lab.open_pm();
+        let lab = SessionLab::opened(harness, &format!("compact-pm-{harness}"));
+        let pm = lab.pm_session.to_string();
         let told = after_compaction(&lab, &pm);
         assert!(!told.is_empty() && !told.contains("압축으로 앞 대화가 줄었다"), "{harness}: {told}");
     }

@@ -23,8 +23,8 @@ fn api_calls(lab: &SessionLab) -> Vec<(String, String, String)> {
 #[test]
 fn the_same_cycle_in_every_harness() {
     for (harness, values, hard) in [("codex", "codex gpt-5.5 high", "codex gpt-5.5-hard high"), ("opencode", "opencode ollama/glm high", "opencode ollama/glm-hard high"), ("agy", "agy gemini-a", "agy gemini-a-hard")] {
-        let lab = SessionLab::of(harness, &format!("cycle-{harness}"));
-        let pm = lab.open_pm();
+        let lab = SessionLab::opened(harness, &format!("cycle-{harness}"));
+        let pm = lab.pm_session.to_string();
         let out = lab.shell(&pm, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
         assert!(out.starts_with("맡김: developer ← T-0001 (tier: normal, 메시지 1)\n"), "{out}");
         assert!(out.contains(&format!("  슬롯 {SLOT} (묶음 {CLUSTER})\n  임시 폴더 .project_manager/.local/tmp/T-0001 (묶음을 닫을 때 지운다)\n  세션 새로 띄움 ({values})\n결과나 문제는 메시지로 온다.\n")), "{out}");
@@ -105,8 +105,8 @@ fn the_same_cycle_in_every_harness() {
 #[test]
 fn every_harness_prints_the_same_role_cards() {
     for (harness, template, number) in [("claude", "claude_code", "99990000-0000-4000-8000-00000000001"), ("codex", "codex", "019c0de0-bbbb-7000-8000-00000000001"), ("opencode", "opencode", "ses_role000000000000000000001"), ("agy", "agy", "a9100000-bbbb-4000-8000-00000000001")] {
-        let lab = SessionLab::of(harness, &format!("cards-{harness}"));
-        let pm = lab.open_pm();
+        let lab = SessionLab::opened(harness, &format!("cards-{harness}"));
+        let pm = lab.pm_session.to_string();
         for (index, role) in ["architect", "developer", "code-reviewer", "qa", "researcher"].into_iter().enumerate() {
             let rel = format!(".project_manager/wiki/roles/{role}.md");
             let card = pm_infra::shipped::file(&format!("templates/{template}/{rel}")).unwrap().text().unwrap();
@@ -123,8 +123,8 @@ fn every_harness_prints_the_same_role_cards() {
 /// OpenCode 에 만들기는 역할 세션의 agent 와 모델을 주고, 꺼진 서비스는 부른 쪽의 환경에서 세션 번호만 뺀 것으로 켠다.
 #[test]
 fn opencode_sessions_are_created_with_their_own_agent() {
-    let lab = SessionLab::of("opencode", "oc-create");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("opencode", "oc-create");
+    let pm = lab.pm_session.to_string();
     write(&lab.state.join("service-stopped"), "");
     let mut command = lab.pm_command(Some(&pm), &["session", "assign", "developer", "T-0001", "글"]);
     command.env("PROVIDER_KEY", "k");
@@ -138,8 +138,8 @@ fn opencode_sessions_are_created_with_their_own_agent() {
     assert!(!names.lines().any(|name| name == "OPENCODE_SESSION_ID"), "{names}");
 
     // 첫 글을 넣지 못하면 만든 세션을 지우고, 일은 남지 않는다.
-    let lab = SessionLab::of("opencode", "oc-undo");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("opencode", "oc-undo");
+    let pm = lab.pm_session.to_string();
     std::fs::write(lab.state.join("fail-synthetic"), "HTTP 500 x\n").unwrap();
     let out = lab.shell(&pm, "pm session assign developer T-0001 '글'").exits(1);
     assert!(out.contains("developer 를 띄우지 못했다") && out.contains("HTTP 500"), "{out}");
@@ -151,8 +151,8 @@ fn opencode_sessions_are_created_with_their_own_agent() {
 /// 허용 대기, 실패, 닫힘은 물은 답 그대로다. 등록 전의 세션은 여러 쪽의 목록에서 제목과 폴더로 찾는다. 서비스가 꺼져 있으면 켜지 않고 쉰다고 본다.
 #[test]
 fn opencode_states_come_from_the_service() {
-    let lab = SessionLab::of("opencode", "oc-state");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("opencode", "oc-state");
+    let pm = lab.pm_session.to_string();
     lab.shell(&pm, "pm session assign developer T-0001 '글'").ok();
     let session = lab.launched();
     let state_of = |name: &str| {
@@ -186,8 +186,8 @@ fn opencode_states_come_from_the_service() {
 /// 맡기기가 켠 서비스가 남아 있어도 `pm` 을 부른 쪽은 출력의 끝을 받는다. Windows 의 자식은 물려받을 수 있는 손잡이를 모두 받는다.
 #[test]
 fn a_started_service_does_not_hold_the_output() {
-    let lab = SessionLab::of("opencode", "oc-holds");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("opencode", "oc-holds");
+    let pm = lab.pm_session.to_string();
     let stopped = lab.state.join("service-stopped");
     write(&stopped, "");
     write(&lab.state.join("service-lingers"), "");
@@ -203,8 +203,8 @@ fn a_started_service_does_not_hold_the_output() {
 #[test]
 fn unreached_sessions_are_woken_by_the_next_mail() {
     for harness in ["codex", "opencode"] {
-        let lab = SessionLab::of(harness, &format!("unreached-{harness}"));
-        let pm = lab.open_pm();
+        let lab = SessionLab::opened(harness, &format!("unreached-{harness}"));
+        let pm = lab.pm_session.to_string();
         let session = role_number(harness);
         lab.shell(session, "pm session join developer --task main").ok();
         assert_eq!(lab.row("developer").opened_by, OpenedBy::User);
@@ -226,8 +226,8 @@ fn unreached_sessions_are_woken_by_the_next_mail() {
         assert!(inbox.contains("첫째") && inbox.contains("둘째"), "{inbox}");
     }
 
-    let lab = SessionLab::of("codex", "queued");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("codex", "queued");
+    let pm = lab.pm_session.to_string();
     lab.shell(CODEX_ROLE, "pm session join developer --task main").ok();
     std::fs::write(lab.state.join("queue-reply"), "0\nWarning: message was queued, but could not resume thread x: start a local daemon first\n").unwrap();
     let out = lab.shell(&pm, "pm session send developer '글'").exits(1);
@@ -241,8 +241,8 @@ fn unreached_sessions_are_woken_by_the_next_mail() {
 #[test]
 fn a_missing_program_writes_nothing() {
     for harness in ["codex", "opencode"] {
-        let lab = SessionLab::of(harness, &format!("missing-{harness}"));
-        let pm = lab.open_pm();
+        let lab = SessionLab::opened(harness, &format!("missing-{harness}"));
+        let pm = lab.pm_session.to_string();
         for name in [harness.to_string(), format!("{harness}.cmd"), format!("{harness}.exe")] {
             let _ = std::fs::remove_file(lab.bin.join(name));
         }
@@ -252,8 +252,8 @@ fn a_missing_program_writes_nothing() {
         assert_eq!(lab.slots.leases(), before);
         assert!(!lab.round("T-0001").exists() && lab.mails().is_empty());
     }
-    let lab = SessionLab::of("opencode", "bad-model");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("opencode", "bad-model");
+    let pm = lab.pm_session.to_string();
     let out = lab.shell(&pm, "pm session assign developer T-0001 '글' --harness opencode --model glm").exits(1);
     assert!(out.contains("`<공급자>/<모델>` 로 적는다") && !lab.round("T-0001").exists(), "{out}");
 }
@@ -280,8 +280,8 @@ fn a_standalone_window_is_refused() {
 #[test]
 fn codex_output_stays_below_the_cut() {
     const CUT: usize = 40_000;
-    let lab = SessionLab::of("codex", "long");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("codex", "long");
+    let pm = lab.pm_session.to_string();
     lab.shell(&pm, "pm session assign developer T-0001 '글'").ok();
     for number in 0..12 {
         lab.shell_with(&pm, "pm session send developer -", &format!("{number}번째 {}", "가".repeat(1_900))).ok();
@@ -310,8 +310,8 @@ fn codex_output_stays_below_the_cut() {
 #[test]
 fn commands_inside_the_codex_sandbox_are_refused() {
     use std::os::unix::fs::PermissionsExt;
-    let lab = SessionLab::of("codex", "sandbox");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("codex", "sandbox");
+    let pm = lab.pm_session.to_string();
     let mode = |mode: u32| {
         for file in [".git/HEAD", ".git/config"] {
             std::fs::set_permissions(lab.home.join(file), std::fs::Permissions::from_mode(mode)).unwrap();
@@ -370,8 +370,8 @@ fn the_watcher_outlives_the_tool_command() {
 /// 사용자가 띄운 PM 은 어느 하네스에 있든 다른 하네스의 역할 세션이 낸 것으로 깨어난다.
 #[test]
 fn a_pm_in_another_harness_is_woken() {
-    let lab = SessionLab::of("opencode", "mixed");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("opencode", "mixed");
+    let pm = lab.pm_session.to_string();
     lab.shell(CODEX_ROLE, "pm session join developer --task main").ok();
     let known = lab.launches().len();
     lab.shell(CODEX_ROLE, "pm session send pm '물음'").ok();
@@ -423,8 +423,7 @@ fn a_turn_that_failed_before_joining_names_end() {
 /// 사용자가 띄운 Codex 는 상태를 물을 수 없다. 둘째 창의 등록은 거절하되 앞의 창이 살아 있다고 하지 않는다.
 #[test]
 fn a_second_codex_window_hears_the_state_is_unknown() {
-    let lab = SessionLab::of("codex", "codex-second");
-    lab.open_pm();
+    let lab = SessionLab::opened("codex", "codex-second");
     lab.shell(CODEX_ROLE, "pm session join developer --task main").ok();
     let out = lab.shell("019c0de0-bbbb-7000-8000-000000000002", "pm session join developer --task main").exits(1);
     assert!(out.contains("살아 있는지 알 수 없다") && !out.contains("살아 있다") && out.contains("`pm session end developer`"), "{out}");
@@ -436,8 +435,8 @@ fn a_second_codex_window_hears_the_state_is_unknown() {
 #[test]
 fn a_wrong_reasoning_value_refuses_the_assignment() {
     for harness in ["claude", "codex", "opencode"] {
-        let lab = SessionLab::of(harness, &format!("reasoning-{harness}"));
-        let pm = lab.open_pm();
+        let lab = SessionLab::opened(harness, &format!("reasoning-{harness}"));
+        let pm = lab.pm_session.to_string();
         write(&lab.home.join(".project_manager/install.json"), &format!("{{\"harnesses\": [\"{harness}\"]}}\n"));
         let conf = lab.home.join(".project_manager/local.conf");
         let written = std::fs::read_to_string(&conf).unwrap();
@@ -464,9 +463,8 @@ fn the_harness_may_start_its_own_agents() {
         ("codex", "spawn_agent", object(&[("message", text("a/x.txt 를 읽고 요약한다"))])),
         ("opencode", "subagent", object(&[("agent", text("developer")), ("prompt", text("a/x.txt 를 읽고 요약한다"))])),
     ] {
-        let lab = SessionLab::of(harness, &format!("own-agents-{harness}"));
-        let pm = lab.open_pm();
-        let developer = lab.assigned("developer", "T-0001");
+        let (lab, developer) = SessionLab::developing(harness, &format!("own-agents-{harness}"));
+        let pm = lab.pm_session.to_string();
         for session in [&pm, &developer] {
             assert_eq!(lab.blocked(session, tool, input.clone(), false), None, "{harness} {session}");
         }

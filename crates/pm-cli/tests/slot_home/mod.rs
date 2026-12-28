@@ -6,6 +6,7 @@
 //! - 코드 원격: 브랜치 main·develop·feat-x, 파일 `a/x.txt`·`b/y.txt`·`top.txt`.
 #![allow(dead_code)]
 
+use crate::common::saved::Stage;
 use crate::common::{git, hermetic, Run, Tmp};
 use std::path::{Path, PathBuf};
 
@@ -31,6 +32,18 @@ pub struct SlotHome {
 
 impl SlotHome {
     pub fn new(tag: &str, layout: Layout) -> SlotHome {
+        static STAGES: [Stage<()>; 3] = [const { Stage::new() }; 3];
+        let tmp = Tmp::new(tag);
+        STAGES[layout as usize].copy(&tmp, || {
+            let made = SlotHome::made(tag, layout);
+            let root = made.tmp.0.clone();
+            (made, root, ())
+        });
+        let home = tmp.0.join("home");
+        SlotHome { tmp, home, layout }
+    }
+
+    fn made(tag: &str, layout: Layout) -> SlotHome {
         let tmp = Tmp::new(tag);
         tmp.set_git_email("t@t");
         let mut config = std::fs::read_to_string(tmp.gitconfig()).unwrap();

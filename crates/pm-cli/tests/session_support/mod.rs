@@ -4,7 +4,8 @@
 //! 모델이 없어 결과가 시간에 기대지 않는다.
 #![allow(dead_code)]
 
-use crate::common::{hermetic, isolated_path, Run};
+use crate::common::saved::Stage;
+use crate::common::{hermetic, isolated_path, Run, Tmp};
 use crate::fake_harness::{fake_harness_exe, install};
 use crate::slot_home::{Layout, SlotHome, LEASES};
 use pm_core::session_rules::join_command;
@@ -25,6 +26,7 @@ pub const SLOT: &str = "work/shop_1";
 pub const BRANCH: &str = "task/coupon";
 /// 시험이 연 PM 의 하네스 세션 번호.
 pub const PM_SESSION: &str = "99990000-0000-4000-8000-000000000001";
+const LOCAL_CONF: &str = ".project_manager/local.conf";
 const HOME_IGNORE: &str = ".project_manager/.local/\nwork/\n.repos/\n.project_manager/board/\n";
 const CONF: &str = "delegate.developer.harness=claude\ndelegate.developer.model=sonnet\ndelegate.developer.reasoning=high\n\
 delegate.developer.hard.harness=claude\ndelegate.developer.hard.model=opus\ndelegate.developer.hard.reasoning=high\n\
@@ -46,6 +48,11 @@ pub fn harness_of(session: &str) -> (&'static str, &'static str) {
         id if id.starts_with("ses_") => ("opencode", "OPENCODE_SESSION_ID"),
         _ => ("claude", "CLAUDE_CODE_SESSION_ID"),
     }
+}
+
+/// 하네스마다의 준비를 두는 자리.
+pub fn harness_at(harness: &str) -> usize {
+    crate::common::REAL_HARNESSES.iter().position(|name| *name == harness).unwrap()
 }
 
 /// 하네스 하나로 모든 역할을 돌리는 설정.
@@ -221,6 +228,15 @@ fn locked(path: &Path) -> std::fs::File {
     file
 }
 
+/// 저장소 `shop` 의 등록에 적는 주소. 등록은 board 에 커밋되어 사본에서 고칠 수 없으므로 임시 폴더의 경로를 적지 않는다. 자리는 시험 폴더의 git 설정이 정한다.
+const SHOP_REMOTE: &str = "https://lab.invalid/shop-remote";
+
+/// git 설정 파일 `config` 를 읽는 git 이 `https://lab.invalid/<이름>` 을 시험 폴더의 `<이름>` 으로 읽게 한다.
+fn name_remotes(tmp: &Tmp, config: &Path) {
+    let mut file = std::fs::OpenOptions::new().append(true).open(config).unwrap();
+    write!(file, "[url \"{}/\"]\n\tinsteadOf = https://lab.invalid/\n", tmp.0.display().to_string().replace('\\', "/")).unwrap();
+}
+
 pub fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
@@ -266,12 +282,35 @@ pub fn text(value: &str) -> JValue {
     JValue::Str(value.to_string())
 }
 
-/// 떠 있는 지켜보는 프로세스는 기록에서 세션이 사라진 것을 다음 확인에서 보고 끝난다.
+/// 떠 있는 지켜보는 프로세스와 전체 시험의 프로세스를 끝낸 뒤에 폴더를 지우게 한다.
 impl Drop for SessionLab {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(self.leases_path());
         // 도는 가짜 Codex 의 턴을 끝낸다.
         let _ = std::fs::write(self.state.join("turn-all.end"), "");
+        if let Err(problem) = self.end_watchers() {
+            let text = format!("{}: {problem}", self.home.display());
+            // 이미 실패한 시험에서 다시 panic 하면 시험 프로세스가 통째로 끝난다.
+            if std::thread::panicking() {
+                eprintln!("{text}");
+            } else {
+                panic!("{text}");
+            }
+        }
+    }
+}
+
+/// 잠금 `path` 를 쥔다. 다른 쪽이 `LIMIT` 안에 놓지 않으면 까닭이다.
+fn hold(path: &Path) -> Result<std::fs::File, String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).map_err(failed)?;
+    let started = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::Error(error)) => return Err(failed(error)),
+            Err(std::fs::TryLockError::WouldBlock) if started.elapsed() >= LIMIT => return Err(format!("{} 를 쥔 프로세스가 {}초 안에 끝나지 않았다", path.display(), LIMIT.as_secs())),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
     }
 }
 
@@ -282,21 +321,83 @@ impl SessionLab {
 
     /// PM 과 역할 세션이 모두 `harness` 인 홈.
     pub fn of(harness: &str, tag: &str) -> SessionLab {
-        let slots = SlotHome::new(tag, Layout::B);
-        let home = slots.home.clone();
-        write(&home.join(".gitignore"), HOME_IGNORE);
-        // 홈 표지. 없으면 `pm` 과 훅이 위 폴더로 올라가 이 저장소를 담은 다른 홈을 잡는다.
-        write(&home.join(".project_manager/install.json"), "{}");
-        write(&home.join(".claude/settings.json"), &shipped("templates/claude_code/.claude/settings.json"));
-        write(&home.join(".project_manager/local.conf"), &conf_of(harness));
-        write(&home.join(".project_manager/wiki/log/current.md"), "# 로그\n");
-        for args in [&["init", "-q"][..], &["symbolic-ref", "HEAD", "refs/heads/main"], &["add", "-A"], &["commit", "-q", "-m", "home"]] {
-            slots.git(&home, args);
+        static STAGE: Stage<()> = Stage::new();
+        let lab = SessionLab::staged(&STAGE, harness, tag, || (SessionLab::built(tag), ())).0;
+        // 여기까지는 하네스마다 이 PC 의 설정만 다르다.
+        write(&lab.home.join(LOCAL_CONF), &conf_of(harness));
+        lab
+    }
+
+    /// PM 까지 연 홈.
+    pub fn opened(harness: &str, tag: &str) -> SessionLab {
+        static STAGES: [Stage<()>; 4] = [const { Stage::new() }; 4];
+        SessionLab::staged(&STAGES[harness_at(harness)], harness, tag, || {
+            let lab = SessionLab::of(harness, tag);
+            lab.open_pm();
+            (lab, ())
+        })
+        .0
+    }
+
+    /// 묶음의 티켓이 T-0001 하나이고 PM 까지 연 홈.
+    pub fn one_ticket(harness: &str, tag: &str) -> SessionLab {
+        static STAGES: [Stage<()>; 4] = [const { Stage::new() }; 4];
+        SessionLab::staged(&STAGES[harness_at(harness)], harness, tag, || {
+            let lab = SessionLab::of(harness, tag);
+            lab.cluster(&["T-0001"]);
+            lab.commit_board("티켓 하나");
+            lab.open_pm();
+            (lab, ())
+        })
+        .0
+    }
+
+    /// PM 을 연 홈에서 `developer` 가 T-0001 을 맡아 등록했다. 그 세션의 번호도 준다.
+    pub fn developing(harness: &str, tag: &str) -> (SessionLab, String) {
+        static STAGES: [Stage<String>; 4] = [const { Stage::new() }; 4];
+        SessionLab::staged(&STAGES[harness_at(harness)], harness, tag, || {
+            let lab = SessionLab::opened(harness, tag);
+            let developer = lab.assigned("developer", "T-0001");
+            (lab, developer)
+        })
+    }
+
+    /// 티켓 하나짜리 묶음의 구현을 내어 리뷰를 맡길 수 있는 홈과 Developer.
+    pub fn submitted(tag: &str) -> (SessionLab, String) {
+        static STAGE: Stage<String> = Stage::new();
+        SessionLab::staged(&STAGE, "claude", tag, || {
+            let lab = SessionLab::one_ticket("claude", tag);
+            let developer = lab.assigned("developer", "T-0001");
+            lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+            lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
+            lab.shell(&developer, "pm session submit").ok();
+            (lab, developer)
+        })
+    }
+
+    /// `build` 가 끌고 간 자리에서 시작하는 홈. `build` 는 시험 프로세스에서 한 번만 돌고 시험마다 그 사본을 받는다. 도는 프로세스, 바꾼 권한 방식과 환경 변수는
+    /// 사본에 들지 않는다.
+    pub fn staged<T: Clone>(stage: &Stage<T>, harness: &str, tag: &str, build: impl FnOnce() -> (SessionLab, T)) -> (SessionLab, T) {
+        let tmp = Tmp::new(tag);
+        let value = stage.copy(&tmp, || {
+            let (lab, value) = build();
+            let root = lab.slots.tmp.0.clone();
+            (lab, root, value)
+        });
+        let home = tmp.0.join("home");
+        let lab = SessionLab::at(harness, SlotHome { tmp, home, layout: Layout::B });
+        // 사본은 새 파일이라 git 이 고친 것으로 본다. 그대로면 `git sparse-checkout` 이 고친 파일이라며 지우지 않고 둔다.
+        for slot in std::fs::read_dir(lab.home.join("work")).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.join(".git").exists()) {
+            lab.slots.git(&slot, &["update-index", "-q", "--refresh"]);
         }
+        (lab, value)
+    }
+
+    /// 만들어진 홈의 잠금을 쥔다.
+    fn at(harness: &str, slots: SlotHome) -> SessionLab {
+        let home = slots.home.clone();
         let (bin, state) = (slots.tmp.0.join("fake-bin"), slots.tmp.0.join("fake-state"));
-        install(&bin, &state, fake_harness_exe());
-        write(&state.join("session-mode"), "");
-        let watch_locks = (1..=LOCKED_IDS).map(|id| locked(&home.join(format!(".project_manager/.local/sessions/{id}.watch.lock")))).collect();
+        let watch_locks = (1..=LOCKED_IDS).map(|id| locked(&SessionLab::watch_lock(&home, id))).collect();
         let tests_lock = Mutex::new(Some(locked(&home.join(TESTS_LOCK))));
         let pm_session = match harness {
             "codex" => CODEX_PM,
@@ -304,8 +405,29 @@ impl SessionLab {
             "agy" => AGY_PM,
             _ => PM_SESSION,
         };
-        let lab = SessionLab { slots, home, bin, state, permission: "auto", env: Vec::new(), pm_session, watch_locks, tests_lock };
-        lab.slots.registered("shop");
+        SessionLab { slots, home, bin, state, permission: "auto", env: Vec::new(), pm_session, watch_locks, tests_lock }
+    }
+
+    fn built(tag: &str) -> SessionLab {
+        let slots = SlotHome::new(tag, Layout::B);
+        name_remotes(&slots.tmp, &slots.tmp.gitconfig());
+        let home = slots.home.clone();
+        write(&home.join(".gitignore"), HOME_IGNORE);
+        // 홈 표지. 없으면 `pm` 과 훅이 위 폴더로 올라가 이 저장소를 담은 다른 홈을 잡는다.
+        write(&home.join(".project_manager/install.json"), "{}");
+        write(&home.join(".claude/settings.json"), &shipped("templates/claude_code/.claude/settings.json"));
+        write(&home.join(LOCAL_CONF), &conf_of("claude"));
+        write(&home.join(".project_manager/wiki/log/current.md"), "# 로그\n");
+        for args in [&["add", "-A"][..], &["commit", "-q", "-m", "home"]] {
+            slots.git(&home, args);
+        }
+        install(&slots.tmp.0.join("fake-bin"), &slots.tmp.0.join("fake-state"), fake_harness_exe());
+        write(&slots.tmp.0.join("fake-state/session-mode"), "");
+        let lab = SessionLab::at("claude", slots);
+        lab.slots.code_remote("shop-remote");
+        lab.slots.ok(&["config", "repo", "add", "shop", "--git", SHOP_REMOTE]);
+        // 실제 하네스의 시험(`live.rs`)에는 시험 폴더의 git 설정을 읽지 않는 자식이 있다.
+        name_remotes(&lab.slots.tmp, &lab.slots.bare("shop").join("config"));
         lab.slots.task(TASK);
         lab.pm(None, &["config", "verify", "shop", &format!("command: {PASSING_VERIFY}")]).ok();
         lab.pm(None, &["config", "worktree", "add", "shop", "--user-ack", "shop"]).ok();
@@ -316,6 +438,31 @@ impl SessionLab {
         lab.cluster(&["T-0001", "T-0002"]);
         lab.commit_board("tickets");
         lab
+    }
+
+    fn watch_lock(home: &Path, id: u64) -> PathBuf {
+        home.join(format!(".project_manager/.local/sessions/{id}.watch.lock"))
+    }
+
+    /// 띄우게 한 프로세스가 모두 끝나기를 기다린다. 그 프로세스는 기록에서 세션이 사라진 것을 다음 확인에서 보고 끝난다. 기록은 엔진의 잠금 안에서
+    /// 지운다. 그러지 않으면 기록을 고치던 프로세스가 지운 것을 되살린다. 끝에는 띄우게 하기 전처럼 잠금을 모두 쥐어, 늦게 뜬 프로세스도 하는 일 없이 끝난다.
+    fn end_watchers(&mut self) -> Result<(), String> {
+        let tests_lock = self.tests_lock.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !self.watch_locks.is_empty() && tests_lock.is_some() {
+            return Ok(());
+        }
+        let records = hold(&self.home.join(".project_manager/.local/worktree-leases.lock"))?;
+        match std::fs::remove_file(self.home.join(LEASES)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("{LEASES}: {error}")),
+            _ => drop(records),
+        }
+        if tests_lock.is_none() {
+            *tests_lock = Some(hold(&self.home.join(TESTS_LOCK))?);
+        }
+        if self.watch_locks.is_empty() {
+            self.watch_locks = (1..=LOCKED_IDS).map(|id| hold(&SessionLab::watch_lock(&self.home, id))).collect::<Result<_, _>>()?;
+        }
+        Ok(())
     }
 
     /// 진짜 지켜보는 프로세스가 뜨게 한다.
@@ -1130,6 +1277,11 @@ impl Follower<'_> {
 
 /// 모듈 `order` 의 세션이 배운 점 하나씩을 적어 두 티켓을 내고 리뷰까지 끝난 묶음. 닫을 수 있다.
 pub fn with_lessons(tag: &str) -> (SessionLab, String) {
+    static STAGE: Stage<String> = Stage::new();
+    SessionLab::staged(&STAGE, "claude", tag, || lessons_written(tag))
+}
+
+fn lessons_written(tag: &str) -> (SessionLab, String) {
     let lab = SessionLab::new(tag);
     lab.module("order", &["a/**"], &[], "git --version");
     lab.open_pm();

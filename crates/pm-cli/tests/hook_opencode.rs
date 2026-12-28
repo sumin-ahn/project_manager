@@ -12,8 +12,7 @@ const PRINCIPLES: &str = ".project_manager/wiki/pm_principles.md";
 
 /// 출하 원칙과 대화 한도 기록이 있는 OpenCode 홈. PM 은 등록해 두었다.
 fn lab(tag: &str) -> SessionLab {
-    let lab = SessionLab::of("opencode", tag);
-    lab.open_pm();
+    let lab = SessionLab::opened("opencode", tag);
     lab.opencode_context(PM);
     write(&lab.home.join(PRINCIPLES), &shipped(PRINCIPLES));
     write(&lab.home.join(".project_manager/.local/ctx-budget.json"), crate::hook_cli::BUDGET_RECORD);

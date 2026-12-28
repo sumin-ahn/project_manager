@@ -10,6 +10,7 @@
 use crate::common;
 use crate::finish_support;
 
+use common::saved::Stage;
 use common::{git_run, hermetic, plain_path, Run, Tmp};
 use finish_support::{Captured, Fixed, Probe, Rule};
 use pm_cli::cluster_close::{close_cluster, CloseRequest};
@@ -178,19 +179,33 @@ impl Fx {
     }
 
     fn build(tag: &str, finding: bool) -> Fx {
+        static STAGES: [Stage<()>; 2] = [const { Stage::new() }; 2];
         let tmp = temp_root(tag);
+        STAGES[usize::from(finding)].copy(&tmp, || {
+            let fx = Fx::built(tag, finding);
+            let root = fx.tmp.0.clone();
+            (fx, root, ())
+        });
+        Fx::at(tmp)
+    }
+
+    fn at(tmp: Tmp) -> Fx {
         let root = tmp.0.join("proj");
-        let pm = root.join(".project_manager");
-        let board = pm.join("board");
-        let fx = Fx {
+        Fx {
             env: common::engine_env(&tmp),
-            board: board.clone(),
+            board: root.join(".project_manager").join("board"),
             bare: root.join(".repos").join("code.git"),
             work: under(&root, WORK_SLOT),
             integration: under(&root, INTEGRATION_SLOT),
-            root: root.clone(),
+            root,
             tmp,
-        };
+        }
+    }
+
+    fn built(tag: &str, finding: bool) -> Fx {
+        let fx = Fx::at(temp_root(tag));
+        let (root, board) = (fx.root.clone(), fx.board.clone());
+        let pm = root.join(".project_manager");
         std::fs::create_dir_all(pm.join(".local")).unwrap();
         write(&pm.join("local.conf"), "identity.user=t\n");
         common::write_engine_pin(&root);
@@ -200,7 +215,8 @@ impl Fx {
         }
         write(
             &board.join("areas.md"),
-            &format!("# Area Registry\n\n| repo | git | base | verify |\n|---|---|---|---|\n| code | {} | t1 | command: exit 0 |\n", fx.bare.display()),
+            // 주소는 board 에 커밋되어 사본에서 고칠 수 없으므로 임시 폴더의 경로를 적지 않는다. 종결은 이 칸으로 PM 홈 자신의 행인지만 가린다.
+            "# Area Registry\n\n| repo | git | base | verify |\n|---|---|---|---|\n| code | https://lab.invalid/code.git | t1 | command: exit 0 |\n",
         );
         fx.git(&board, &["init", "-q"]);
         fx.git(&board, &["symbolic-ref", "HEAD", "refs/heads/main"]);
@@ -317,18 +333,9 @@ impl Fx {
 
     /// 같은 board 원격을 보는 다른 PC. 지금의 커밋과 브랜치를 그대로 받은 코드 저장소와 슬롯 둘을 갖는다.
     pub fn other_pc(&self, tag: &str) -> Fx {
-        let tmp = temp_root(tag);
-        let root = tmp.0.join("proj");
+        let fx = Fx::at(temp_root(tag));
+        let root = fx.root.clone();
         let pm = root.join(".project_manager");
-        let fx = Fx {
-            env: common::engine_env(&tmp),
-            board: pm.join("board"),
-            bare: root.join(".repos").join("code.git"),
-            work: under(&root, WORK_SLOT),
-            integration: under(&root, INTEGRATION_SLOT),
-            root: root.clone(),
-            tmp,
-        };
         fx.git(&fx.tmp.0, &["clone", "-q", self.root.to_str().unwrap(), root.to_str().unwrap()]);
         fx.git(&fx.tmp.0, &["clone", "-q", self.tmp.0.join("board.git").to_str().unwrap(), fx.board.to_str().unwrap()]);
         fx.git(&fx.tmp.0, &["clone", "-q", "--bare", self.bare.to_str().unwrap(), fx.bare.to_str().unwrap()]);
@@ -521,11 +528,10 @@ impl Fx {
         found
     }
 
-    /// 진행 중 상태의 바이트 — 표지 자리마다 있음과 내용(폴더면 그 아래 파일 목록), 색인의 풀리지 않은 항목, HEAD 가 든 브랜치.
+    /// 진행 중 상태의 바이트 — 표지 자리마다 있음과 내용(폴더면 그 아래 파일 목록). 풀리지 않은 항목과 브랜치는 `REPO_STATUS` 에 있다.
     fn in_progress_view(&self, tree: &Path) -> Vec<(String, Vec<u8>)> {
         let mut found = Vec::new();
-        for marker in IN_PROGRESS {
-            let path = self.marker_path(tree, marker);
+        for (marker, path) in IN_PROGRESS.iter().zip(self.marker_paths(tree, &IN_PROGRESS)) {
             let bytes = if path.is_dir() {
                 let mut inner = Vec::new();
                 collect(&path, &path, &mut inner);
@@ -539,14 +545,17 @@ impl Fx {
             };
             found.push((format!("{} {marker}", tree.display()), bytes));
         }
-        found.push((format!("{} unmerged", tree.display()), self.git(tree, &["ls-files", "--unmerged", "-z"]).into_bytes()));
-        found.push((format!("{} HEAD ref", tree.display()), git_run(&self.tmp, tree, &["symbolic-ref", "-q", "HEAD"]).out.into_bytes()));
         found
     }
 
     /// 그 트리의 표지 자리(`git rev-parse --git-path`).
     fn marker_path(&self, tree: &Path, marker: &str) -> PathBuf {
-        tree.join(self.git(tree, &["rev-parse", "--git-path", marker]).trim())
+        self.marker_paths(tree, &[marker]).remove(0)
+    }
+
+    fn marker_paths(&self, tree: &Path, markers: &[&str]) -> Vec<PathBuf> {
+        let args: Vec<&str> = std::iter::once("rev-parse").chain(markers.iter().flat_map(|marker| ["--git-path", marker])).collect();
+        self.git(tree, &args).lines().map(|line| tree.join(line)).collect()
     }
 
     /// 새 git 은 원격을 받을 때 `origin/HEAD` 가 없으면 스스로 만든다. 종결은 거절하기 전에도 board 를 받으므로 견주지 않는다.
@@ -571,12 +580,7 @@ impl Fx {
         let mut found = Vec::new();
         collect(&self.root, &self.root, &mut found);
         for repo in [&self.root, &self.board, &self.work, &self.integration] {
-            for args in [
-                &["status", "--porcelain", "-z", "--untracked-files=all"][..],
-                &["diff", "--cached", "--name-status", "-z"][..],
-                &["for-each-ref", "--format=%(refname) %(objectname)"][..],
-                &["rev-parse", "HEAD"][..],
-            ] {
+            for args in [&REPO_STATUS[..], &["for-each-ref", "--format=%(refname) %(objectname)"][..]] {
                 found.push((format!("{} {}", repo.display(), args.join(" ")), self.lines_of(repo, args)));
             }
         }
@@ -606,6 +610,9 @@ fn collect(root: &Path, dir: &Path, found: &mut Vec<(String, Vec<u8>)>) {
         }
     }
 }
+
+/// 저장소 하나의 HEAD 커밋과 브랜치, 색인에 올린 것(모드와 blob), 고친 것, 풀리지 않은 항목의 세 판, 추적하지 않는 파일.
+const REPO_STATUS: [&str; 5] = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"];
 
 /// 상태 묶음 둘이 같은가 — 다르면 다른 첫 항목을 보인다.
 pub fn assert_same_state(before: &[(String, Vec<u8>)], after: &[(String, Vec<u8>)]) {

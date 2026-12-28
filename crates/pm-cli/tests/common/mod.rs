@@ -9,6 +9,7 @@
 #[path = "../../../pm-infra/tests/support/fake_exec.rs"]
 pub mod fake_exec;
 pub mod engine_pin;
+pub mod saved;
 pub mod update_home;
 pub mod verify_home;
 
@@ -319,11 +320,23 @@ pub struct Home {
 impl Home {
     /// 인라인 홈 — `wiki/tickets/<상태>`, `wiki/log`, `.local`, `local.conf`(`identity.user=<user>`).
     pub fn inline(tag: &str, user: Option<&str>) -> Home {
-        Home::inline_in(Tmp::new(tag), user)
+        Home::copied(tag, &format!("inline {user:?}"), "wiki", || Home::made_inline(tag, user))
     }
 
-    /// 주어진 임시 뿌리에 만든 인라인 홈.
-    pub fn inline_in(tmp: Tmp, user: Option<&str>) -> Home {
+    /// 같은 꼴의 홈은 한 번 만들어 그 사본을 준다.
+    fn copied(tag: &str, kind: &str, board: &str, build: impl FnOnce() -> Home) -> Home {
+        let tmp = Tmp::new(tag);
+        saved::named(kind.to_string()).copy(&tmp, || {
+            let home = build();
+            let root = home.tmp.0.clone();
+            (home, root, ())
+        });
+        let root = tmp.0.join("proj");
+        Home { board_root: root.join(".project_manager").join(board), root, tmp }
+    }
+
+    fn made_inline(tag: &str, user: Option<&str>) -> Home {
+        let tmp = Tmp::new(tag);
         let root = tmp.0.join("proj");
         let pm = root.join(".project_manager");
         let board_root = pm.join("wiki");
@@ -362,12 +375,11 @@ impl Home {
     /// board git 홈 — 인라인 홈 위에 `.project_manager/board/tickets/<상태>` 와 `areas.md` 를 두고 bare 원격
     /// `<tmp>/remote.git` 으로 처음 커밋을 올린다(`remote` 가 참일 때). 원격이 없으면 로컬 저장소만 만든다.
     pub fn board_git(tag: &str, user: Option<&str>, remote: bool) -> Home {
-        Home::board_git_in(Tmp::new(tag), user, remote)
+        Home::copied(tag, &format!("board_git {user:?} {remote}"), "board", || Home::made_board_git(tag, user, remote))
     }
 
-    /// 주어진 임시 뿌리에 만든 board git 홈.
-    pub fn board_git_in(tmp: Tmp, user: Option<&str>, remote: bool) -> Home {
-        let mut home = Home::inline_in(tmp, user);
+    fn made_board_git(tag: &str, user: Option<&str>, remote: bool) -> Home {
+        let mut home = Home::inline(tag, user);
         let board = home.root.join(".project_manager").join("board");
         for status in STATUS_DIRS {
             std::fs::create_dir_all(board.join("tickets").join(status)).unwrap();

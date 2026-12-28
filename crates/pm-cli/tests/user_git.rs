@@ -89,8 +89,7 @@ fn halted_git_work_is_named() {
 /// 손으로 만들거나 지운 작업 폴더는 상태에 보이고 정리하는 명령이 붙는다.
 #[test]
 fn folders_made_or_removed_by_hand_are_shown() {
-    let lab = SessionLab::new("ug-folders");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "ug-folders");
     let folder = lab.home.join("work/shop_7");
     git(&lab, &["worktree", "add", "-q", "--detach", folder.to_str().unwrap()]);
     let told = lab.shell(PM_SESSION, "pm config status").ok();

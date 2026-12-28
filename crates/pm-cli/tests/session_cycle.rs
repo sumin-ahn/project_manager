@@ -8,8 +8,8 @@ use pm_core::worktree_records::OpenedBy;
 /// 맡기기부터 받기까지 — 띄우기의 인자, 등록 출력, 커밋, 라운드의 제출 기록, 편지, 세션 행.
 #[test]
 fn one_cycle_leaves_every_record() {
-    let lab = SessionLab::new("cycle");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("claude", "cycle");
+    let pm = lab.pm_session.to_string();
     let out = lab.shell(&pm, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
     assert!(out.starts_with("맡김: developer ← T-0001 (tier: normal, 메시지 1)\n  라운드 .project_manager/board/tickets/rounds/T-0001/01-developer.md\n"), "{out}");
     assert!(out.contains(&format!("  슬롯 {SLOT} (묶음 {CLUSTER})\n  임시 폴더 .project_manager/.local/tmp/T-0001 (묶음을 닫을 때 지운다)\n  세션 새로 띄움 (claude sonnet high)\n결과나 문제는 메시지로 온다.\n")), "{out}");
@@ -96,8 +96,8 @@ fn a_required_design_goes_from_draft_to_the_close() {
 /// 어려운 티켓은 `developer-hard` 와 그 모델로 간다. 글은 표준 입력으로도 준다.
 #[test]
 fn hard_ticket_goes_to_the_hard_session_and_text_comes_from_stdin() {
-    let lab = SessionLab::new("cycle-hard");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("claude", "cycle-hard");
+    let pm = lab.pm_session.to_string();
     lab.ticket("T-0001", "hard", "n/a");
     let out = lab.shell_with(&pm, "pm session assign developer T-0001 -", "`x` 와 $HOME 을 그대로\n둘째 줄\n").ok();
     assert!(out.starts_with("맡김: developer-hard ← T-0001 (tier: hard, 메시지 1)\n"), "{out}");
@@ -109,8 +109,8 @@ fn hard_ticket_goes_to_the_hard_session_and_text_comes_from_stdin() {
 /// 확인에서 걸린 것은 한 번에 나오고 아무것도 쓰지 않는다.
 #[test]
 fn refused_assignments_write_nothing() {
-    let lab = SessionLab::new("cycle-refuse");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("claude", "cycle-refuse");
+    let pm = lab.pm_session.to_string();
     let before = lab.slots.leases();
     let commits = lab.slots.board_commits();
     let refuse = |command: &str, input: &str, hints: &[&str]| {
@@ -171,8 +171,8 @@ pub fn grant_text() -> String {
 /// 띄우지 못하면 맡은 일과 새 행이 남지 않고, 연 라운드는 다음 맡기기가 이어 쓴다.
 #[test]
 fn failed_launch_leaves_no_work_and_the_round_is_reused() {
-    let lab = SessionLab::new("cycle-launch");
-    let pm = lab.open_pm();
+    let lab = SessionLab::opened("claude", "cycle-launch");
+    let pm = lab.pm_session.to_string();
     lab.fail_harness("bg", Some("error: unknown model\n"));
     let text = lab.shell(&pm, "pm session assign developer T-0001 '글'").exits(1);
     assert!(text.contains("developer 를 띄우지 못했다") && text.contains("unknown model") && text.contains("delegate.developer.harness"), "{text}");
@@ -194,8 +194,7 @@ fn failed_launch_leaves_no_work_and_the_round_is_reused() {
 /// 등록은 검사 훅이 남긴 기록이 있어야 한다. 다른 홈의 훅이 남긴 기록, 다른 세션의 기록, 이미 등록한 세션은 거절이다.
 #[test]
 fn join_needs_the_claim_left_by_this_home() {
-    let lab = SessionLab::new("cycle-join");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "cycle-join");
     let session = "88880000-0000-4000-8000-000000000001";
     let refused = |run: crate::session_support::ToolRun, hint: &str| {
         let text = run.exits(1);
@@ -244,9 +243,8 @@ fn join_needs_the_claim_left_by_this_home() {
 /// 슬롯이 묶음 브랜치를 들고 있지 않으면 맡기지도 내지도 않는다.
 #[test]
 fn work_happens_only_on_the_cluster_branch() {
-    let lab = SessionLab::new("cycle-branch");
-    let pm = lab.open_pm();
-    let session = lab.assigned("developer", "T-0001");
+    let (lab, session) = SessionLab::developing("claude", "cycle-branch");
+    let pm = lab.pm_session.to_string();
     lab.edit(&session, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
     lab.fill_round(&session, "T-0001/01-developer.md", "한 일");
     lab.slots.git(&lab.slot(), &["checkout", "-q", "-b", "other"]);
@@ -265,8 +263,7 @@ fn ended(child: std::process::Child) -> (i32, String) {
 #[test]
 fn overlapping_assigns_open_one_session() {
     for (tag, fails) in [("cycle-overlap", false), ("cycle-overlap-fail", true)] {
-        let lab = SessionLab::new(tag);
-        lab.open_pm();
+        let lab = SessionLab::opened("claude", tag);
         lab.hold_harness("bg");
         if fails {
             std::fs::write(lab.state.join("fail-next-bg"), "한도").unwrap();
@@ -291,8 +288,7 @@ fn overlapping_assigns_open_one_session() {
 /// 띄운 역할 세션은 맡긴 세션의 번호를 물려받지 않는다.
 #[test]
 fn launched_sessions_do_not_inherit_the_caller() {
-    let lab = SessionLab::new("cycle-env");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "cycle-env");
     lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").ok();
     let names = std::fs::read_to_string(lab.state.join("launch-env")).unwrap();
     assert!(!names.lines().any(|name| name == "CLAUDE_CODE_SESSION_ID"), "{names}");
@@ -425,9 +421,7 @@ fn waiting_for_the_remote_blocks_only_the_records() {
 /// submodule 로 등록하지 않은 안쪽 저장소는 커밋에 넣지 않는다. 넣으면 다른 곳에서 받을 수 없는 커밋을 가리킨다.
 #[test]
 fn a_nested_repository_file_is_refused() {
-    let lab = SessionLab::new("cycle-nested");
-    lab.open_pm();
-    let session = lab.assigned("developer", "T-0001");
+    let (lab, session) = SessionLab::developing("claude", "cycle-nested");
     let nested = lab.slot().join("inner");
     write(&nested.join("f.txt"), "처음\n");
     for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-q", "-m", "inner"]] {

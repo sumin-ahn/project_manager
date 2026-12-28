@@ -8,10 +8,7 @@ use pm_pycompat::pyjson::{loads, JValue};
 const USER_SESSION: &str = "88880000-0000-4000-8000-000000000001";
 
 fn opened(tag: &str) -> (SessionLab, String) {
-    let lab = SessionLab::new(tag);
-    lab.open_pm();
-    let session = lab.assigned("developer", "T-0001");
-    (lab, session)
+    SessionLab::developing("claude", tag)
 }
 
 fn listed(lab: &SessionLab, session: Option<&str>) -> Vec<JValue> {
@@ -46,7 +43,9 @@ fn shape(value: &JValue) -> Vec<String> {
 /// 표와 JSON 이 같은 것을 보인다. 설정을 바꾸면 도는 값과 다르다고 알린다.
 #[test]
 fn the_list_shows_state_work_and_files() {
-    let (lab, session) = opened("state-list");
+    // 맡긴 지 0분인 것을 보므로 맡긴 뒤의 사본에서 시작하지 않는다.
+    let lab = SessionLab::opened("claude", "state-list");
+    let session = lab.assigned("developer", "T-0001");
     lab.edit(&session, &lab.slot().join("a/x.txt"), "고침\n").ok();
     let conf = lab.home.join(".project_manager/local.conf");
     let changed = std::fs::read_to_string(&conf).unwrap().replace("delegate.developer.model=sonnet", "delegate.developer.model=opus");
@@ -239,8 +238,7 @@ fn a_task_with_role_sessions_does_not_end() {
 /// 맡기면 지켜보는 프로세스가 하나 뜨고, 도구 명령이 끝난 뒤에도 살며, 등록이 사라지면 끝난다.
 #[test]
 fn assigning_starts_one_detached_watcher() {
-    let mut lab = SessionLab::new("state-watch");
-    lab.open_pm();
+    let mut lab = SessionLab::opened("claude", "state-watch");
     lab.allow_watchers();
     let session = lab.assigned("developer", "T-0001");
     let id = lab.row("developer").id;
@@ -301,8 +299,7 @@ fn next_lines_name_what_can_be_done() {
 /// 다른 PM 홈에서 도는 같은 이름의 세션은 이 홈의 것이 아니다. 상태로 읽지도 끄지도 않는다.
 #[test]
 fn a_same_title_in_another_home_is_not_ours() {
-    let lab = SessionLab::new("state-title");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "state-title");
     lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").ok();
     let ours = lab.launches().pop().unwrap().session;
     lab.set_status(&ours, None);
@@ -322,8 +319,7 @@ fn a_same_title_in_another_home_is_not_ours() {
 /// 등록하지 않고 끝난 세션에는 거두고 다시 맡기라고 알리고, 그대로 하면 이어진다.
 #[test]
 fn an_unregistered_dead_session_names_end() {
-    let lab = SessionLab::new("state-dead");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "state-dead");
     lab.shell(PM_SESSION, "pm session assign developer T-0001 '글'").ok();
     let launched = lab.launches().pop().unwrap().session;
     lab.stop_outside(&launched);
@@ -358,8 +354,7 @@ fn a_bad_checkpoint_value_is_refused() {
 /// 사용자가 띄운 세션이 닫히면 메시지로 이어 열지 못한다. 사용자가 할 일을 말한다.
 #[test]
 fn a_closed_window_is_reopened_by_the_user() {
-    let lab = SessionLab::new("state-window");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "state-window");
     let window = "99990000-0000-4000-8000-00000000000a";
     lab.set_status(window, Some("idle"));
     lab.shell(window, "pm session join developer --task main").ok();

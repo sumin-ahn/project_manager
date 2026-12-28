@@ -1,23 +1,20 @@
 //! 배운 점과 PM 홈 문서 — 종결 뒤 맡기기, 문서만 커밋하는 제출(AT-016).
 
 use crate::common;
+use crate::common::saved::Stage;
 use crate::session_review::finish_as_shown;
 use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION, SLOT};
 
 const IDS: [&str; 2] = ["T-0001", "T-0002"];
 
-/// `developer-order` 가 `lessons` 를 적어 T-0001 을, `developer` 가 T-0002 를 내고 리뷰가 끝난 홈. `wrong` 의 배운 점은 틀림이다.
+/// `with_order` 의 홈에서 `developer-order` 가 `lessons` 를 적어 T-0001 을 내고 묶음의 리뷰가 끝난다. `wrong` 의 배운 점은 틀림이다.
 fn reviewed(lab: &SessionLab, lessons: &[&str], file: &str, wrong: &[usize]) -> String {
-    lab.open_pm();
     let order = lab.assigned("developer-order", "T-0001");
     if !file.is_empty() {
         lab.edit(&order, &lab.slot().join(file), "쿠폰\n").ok();
     }
     lab.fill_round_with(&order, "T-0001/01-developer.md", "한 일", lessons);
     lab.shell(&order, "pm session submit").ok();
-    let other = lab.assigned("developer", "T-0002");
-    lab.fill_round(&other, "T-0002/01-developer.md", "한 일");
-    lab.shell(&other, "pm session submit").ok();
     let reviewer = lab.assigned_review(CLUSTER);
     for id in IDS {
         lab.write_review(&reviewer, &format!("{id}/02-code-reviewer.md"), &[], &[]);
@@ -44,6 +41,31 @@ fn reviewed(lab: &SessionLab, lessons: &[&str], file: &str, wrong: &[usize]) -> 
     order
 }
 
+/// 시험이 없는 모듈 `order` 의 문서가 있고, PM 을 열어 `developer` 가 T-0002 를 낸 홈과 그 문서.
+fn with_order(tag: &str) -> (SessionLab, String) {
+    static STAGE: Stage<String> = Stage::new();
+    SessionLab::staged(&STAGE, "claude", tag, || {
+        let lab = SessionLab::new(tag);
+        let doc = lab.module("order", &["a/**"], &[], "");
+        lab.open_pm();
+        let other = lab.assigned("developer", "T-0002");
+        lab.fill_round(&other, "T-0002/01-developer.md", "한 일");
+        lab.shell(&other, "pm session submit").ok();
+        (lab, doc)
+    })
+}
+
+/// 그 홈에서 배운 점 "칸의 사실" 하나로 리뷰까지 끝났다. 모듈 세션과 문서다.
+fn one_lesson(tag: &str) -> (SessionLab, String, String) {
+    static STAGE: Stage<(String, String)> = Stage::new();
+    let (lab, (order, doc)) = SessionLab::staged(&STAGE, "claude", tag, || {
+        let (lab, doc) = with_order(tag);
+        let order = reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
+        (lab, (order, doc))
+    });
+    (lab, order, doc)
+}
+
 /// 두 티켓의 touches 를 바꾼다.
 fn touches(lab: &SessionLab, value: &str) {
     for id in IDS {
@@ -65,8 +87,7 @@ fn home_head(lab: &SessionLab) -> String {
 /// 종결하면 틀리지 않은 배운 점이 그 모듈 세션의 일이 되고, 제출하면 고친 문서만 커밋된다.
 #[test]
 fn the_close_hands_lessons_to_the_module_session() {
-    let lab = SessionLab::new("docs-close");
-    let doc = lab.module("order", &["a/**"], &[], "");
+    let (lab, doc) = with_order("docs-close");
     let order = reviewed(&lab, &["칸은 빈 글을 받지 않는다", "버릴 배운 점"], "a/x.txt", &[2]);
     write(&lab.home.join("unrelated.md"), "PM 이 쓰던 글\n");
     let copy = pm_infra::test_copy::copy_path(&lab.engine_home(), SLOT);
@@ -113,8 +134,7 @@ fn the_close_hands_lessons_to_the_module_session() {
 /// 고칠 것이 없으면 까닭으로 낸다. 이미 넘던 문서를 줄이는 제출은 받는다.
 #[test]
 fn nothing_to_fix_is_submitted_with_a_reason() {
-    let lab = SessionLab::new("docs-none");
-    let doc = lab.module("order", &["a/**"], &[], "");
+    let (lab, doc) = with_order("docs-none");
     let long = std::fs::read_to_string(lab.home.join(&doc)).unwrap() + &"긴 줄\n".repeat(260);
     write(&lab.home.join(&doc), &long);
     lab.slots.git(&lab.home, &["commit", "-q", "-am", "긴 문서"]);
@@ -142,24 +162,20 @@ fn nothing_to_fix_is_submitted_with_a_reason() {
 /// 맡길 문서가 없거나 세션을 띄우지 못해도 종결은 끝나고, 배운 점이 남은 자리를 알려 준다.
 #[test]
 fn lessons_that_cannot_be_handed_over_are_named() {
-    let lab = SessionLab::new("docs-left");
-    lab.module("order", &["a/**"], &[], "");
+    let (lab, _) = with_order("docs-left");
     touches(&lab, "shared.txt");
     reviewed(&lab, &["공용 파일의 사실"], "shared.txt", &[]);
     let out = finish_as_shown(&lab, &IDS);
     assert!(out.contains("담은 문서가 없는 파일: shared.txt (배운 점 1건은 T-0001/01-developer.md 에 남아 있다)\n"), "{out}");
     assert!(lab.row("developer-order").work.is_empty());
 
-    let lab = SessionLab::new("docs-no-files");
-    lab.module("order", &["a/**"], &[], "");
+    let (lab, _) = with_order("docs-no-files");
     touches(&lab, "");
     reviewed(&lab, &["조사한 사실"], "", &[]);
     let out = finish_as_shown(&lab, &IDS);
     assert!(out.contains("배운 점 1건은 커밋한 파일이 없어 맡길 문서를 정하지 못했다. T-0001/01-developer.md 에 남아 있다\n"), "{out}");
 
-    let lab = SessionLab::new("docs-unreached");
-    let doc = lab.module("order", &["a/**"], &[], "");
-    let order = reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
+    let (lab, order, doc) = one_lesson("docs-unreached");
     lab.set_status(&order, Some("idle"));
     lab.shell(PM_SESSION, "pm session end developer-order --force").ok();
     lab.fail_harness("bg", Some("한도 초과"));
@@ -209,9 +225,7 @@ fn other_documents_go_to_the_general_developer() {
 /// 종결을 다시 불러도 배운 점은 한 번만 맡긴다.
 #[test]
 fn a_repeated_close_hands_lessons_over_once() {
-    let lab = SessionLab::new("docs-again");
-    let doc = lab.module("order", &["a/**"], &[], "");
-    reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
+    let (lab, _, doc) = one_lesson("docs-again");
     closable(&lab);
     let close = || lab.shell(PM_SESSION, &format!("pm finish --cluster {CLUSTER} --task main --why '까닭'"));
     let handed = || handed(&lab).len();
@@ -247,8 +261,7 @@ fn handed(lab: &SessionLab) -> Vec<String> {
 /// 맡기지 않는다.
 #[test]
 fn a_close_stopped_after_the_record_hands_the_rest() {
-    let lab = SessionLab::new("docs-late-stop");
-    lab.module("order", &["a/**"], &[], "");
+    let (lab, _) = with_order("docs-late-stop");
     lab.doc("general", "type: guide\ncovers: [a/**]\n", "");
     reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
     closable(&lab);
@@ -278,9 +291,7 @@ fn a_close_stopped_after_the_record_hands_the_rest() {
 /// 배운 점을 맡아 새로 뜬 세션의 등록 출력은 문서의 저장소와 범위를 적는다.
 #[test]
 fn a_new_session_for_lessons_sees_the_repository() {
-    let lab = SessionLab::new("docs-join");
-    lab.module("order", &["a/**"], &[], "");
-    let order = reviewed(&lab, &["칸의 사실"], "a/x.txt", &[]);
+    let (lab, order, _) = one_lesson("docs-join");
     lab.set_status(&order, Some("idle"));
     lab.shell(PM_SESSION, "pm session end developer-order --force").ok();
     finish_as_shown(&lab, &IDS);
@@ -291,8 +302,7 @@ fn a_new_session_for_lessons_sees_the_repository() {
 /// 문서를 올리지 못한 제출은 표시와 맡은 일을 두고, 이어진 뒤 다시 부르면 그 문서만 올린다. 끝낸 세션의 문서 표시는 남지 않는다.
 #[test]
 fn a_document_that_could_not_be_pushed_is_sent_again() {
-    let lab = SessionLab::new("docs-offline");
-    let doc = lab.module("order", &["a/**"], &[], "");
+    let (lab, doc) = with_order("docs-offline");
     let other = lab.module("web", &["web/**"], &[], "");
     let remote = lab.slots.tmp.0.join("home-remote.git");
     common::bare_remote(&lab.slots.tmp, &remote);

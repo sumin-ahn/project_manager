@@ -21,9 +21,7 @@ fn with_modules(tag: &str) -> (SessionLab, String) {
 
 #[test]
 fn a_task_is_renamed_with_its_tickets_and_records() {
-    let lab = SessionLab::new("rename-task");
-    lab.open_pm();
-    let session = lab.assigned("developer", "T-0001");
+    let (lab, session) = SessionLab::developing("claude", "rename-task");
     lab.pm(None, &["config", "task", "todo", "add", TASK, "할 일"]).ok();
     lab.pm(None, &["config", "task", "new", "other"]).ok();
     refused(&lab.rename(&["config", "task", "rename", TASK, "other"]), "task other 이 이미 있다");
@@ -100,9 +98,8 @@ fn only_modules_and_marks_can_be_renamed() {
 /// 프로젝트에 하나인 Reviewer 는 어느 PM 이나 이름을 바꾼다. 리뷰와 기다리는 리뷰는 그대로이고, 옛 이름으로 맡겨도 하나 더 뜨지 않는다.
 #[test]
 fn renaming_the_reviewer_keeps_every_review() {
-    let two = Two::new("rename-reviewer");
+    let (two, reviewer) = Two::with_both("claude", "rename-reviewer");
     let lab = &two.lab;
-    let (reviewer, _) = two.both();
     // 전체 시험을 기다리는 리뷰.
     let work = lab.row("code-reviewer").work[1].clone();
     pm_infra::pool_store::edit_records(&lab.engine_home(), |records| {

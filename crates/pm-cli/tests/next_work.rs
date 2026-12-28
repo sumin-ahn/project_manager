@@ -1,5 +1,6 @@
 //! 인자 없는 `pm` 의 지금 할 수 있는 일과 다른 일(스킬 설계 3.2절).
 
+use crate::common::saved::Stage;
 use crate::common::Tmp;
 use crate::bridge_sessions::{v1_form, v1_written};
 use crate::finish_conflict::someone_changes;
@@ -95,8 +96,7 @@ fn every_kind_of_work_has_its_command() {
 /// 홈을 새로 받은 PC 의 PM 에게 갖추는 명령이 맨 먼저 보인다. 갖추면 줄이 없어지고 역할 세션에는 보이지 않는다.
 #[test]
 fn this_pc_is_set_up_first() {
-    let lab = SessionLab::new("next-setup");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "next-setup");
     let conf = lab.home.join(".project_manager/local.conf");
     let kept = std::fs::read(&conf).unwrap();
     let developer = lab.assigned("developer", "T-0001");
@@ -123,8 +123,7 @@ fn this_pc_is_set_up_first() {
 /// 다른 PM 의 일은 보이지 않고 열려 있다는 줄만 붙는다. 등록하지 않은 세션과 터미널에는 있는 task 가 모두 보이고 역할 세션에는 `다른 일` 이 없다.
 #[test]
 fn each_session_sees_its_own_work() {
-    let lab = SessionLab::new("next-who");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "next-who");
     lab.pm(None, &["config", "task", "new", "doc"]).ok();
     lab.pm(None, &["config", "task", "todo", "add", "doc", "문서의 할 일"]).ok();
     let out = lab.shell(PM_SESSION, "pm").ok();
@@ -148,8 +147,7 @@ fn each_session_sees_its_own_work() {
 /// 읽지 못하는 문서는 까닭 한 줄이 되고 나머지를 가리지 않는다. 깨진 세션 기록은 1 이고, 기록이 없으면 task 가 없는 것이다.
 #[test]
 fn unreadable_places_are_named() {
-    let lab = SessionLab::new("next-broken");
-    lab.open_pm();
+    let lab = SessionLab::opened("claude", "next-broken");
     lab.pm(None, &["config", "task", "todo", "add", TASK, "보이는 할 일"]).ok();
     write(&lab.board().join("tickets/claimed/T-0002-x.md"), "머리말이 없다\n");
     let adr = format!("{WIKI}/decisions/0001-x.md");
@@ -253,6 +251,8 @@ use Finish::{Closes, Refuses};
 /// 상태 하나. `next` 는 할 일 목록의 (이름표, 글의 일부) 전부다.
 struct State {
     name: &'static str,
+    /// 다른 상태와 함께 쓰는 준비.
+    start: fn(&str) -> SessionLab,
     build: fn(&SessionLab),
     /// 할 일 목록이 비면 기다리는 것이다.
     next: &'static [(&'static str, &'static str)],
@@ -263,8 +263,8 @@ struct State {
     follow: &'static [&'static str],
 }
 
-fn state(name: &'static str, build: fn(&SessionLab), next: &'static [(&'static str, &'static str)], finish: Finish, review: Option<&'static str>) -> State {
-    State { name, build, next, finish, review, follow: &[] }
+fn state(name: &'static str, start: fn(&str) -> SessionLab, build: fn(&SessionLab), next: &'static [(&'static str, &'static str)], finish: Finish, review: Option<&'static str>) -> State {
+    State { name, start, build, next, finish, review, follow: &[] }
 }
 
 fn claimed(lab: &SessionLab, id: &str) -> std::path::PathBuf {
@@ -299,81 +299,126 @@ fn commit_by_hand(lab: &SessionLab, words: &str) {
     lab.slots.git(&lab.slot(), &["commit", "-q", "-m", "손으로 한 커밋"]);
 }
 
-fn developed(lab: &SessionLab) {
+// 상태들의 준비. 저마다 앞의 준비에서 이어 간다.
+
+/// QA 를 맡길 수 있고 묶음의 티켓이 T-0001 하나인 홈.
+fn one(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    let build = || {
+        let lab = SessionLab::new(tag);
+        let conf = lab.home.join(".project_manager/local.conf");
+        write(&conf, &format!("{}delegate.qa.harness=claude\ndelegate.qa.model=sonnet\n", std::fs::read_to_string(&conf).unwrap()));
+        lab.cluster(&["T-0001"]);
+        write(&claimed(&lab, "T-0001"), &std::fs::read_to_string(claimed(&lab, "T-0001")).unwrap().replace("- [ ] 구현", "- [x] 구현"));
+        lab.commit_board("티켓 하나");
+        lab.open_pm();
+        (lab, ())
+    };
+    SessionLab::staged(&STAGE, "claude", tag, build).0
+}
+
+fn from(stage: &Stage<()>, tag: &str, start: fn(&str) -> SessionLab, build: impl FnOnce(&SessionLab)) -> SessionLab {
+    let build = || {
+        let lab = start(tag);
+        build(&lab);
+        (lab, ())
+    };
+    SessionLab::staged(stage, "claude", tag, build).0
+}
+
+fn develop(lab: &SessionLab) {
     let developer = given(lab, "developer", "T-0001");
     change(lab, &developer, "쿠폰\n");
     lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
     lab.shell(&developer, "pm session submit").ok();
 }
 
-fn judged(lab: &SessionLab, findings: &[&str]) {
-    developed(lab);
-    let reviewer = lab.assigned_review(CLUSTER);
+fn developed(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    from(&STAGE, tag, one, develop)
+}
+
+fn reviewing(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    from(&STAGE, tag, developed, |lab| {
+        lab.assigned_review(CLUSTER);
+    })
+}
+
+fn judge(lab: &SessionLab, findings: &[&str]) {
+    let reviewer = lab.row("code-reviewer").session;
     lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", findings, &[]);
     lab.submit_review(&reviewer);
 }
 
-fn passed(lab: &SessionLab) {
-    judged(lab, &[]);
+fn passed(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    from(&STAGE, tag, reviewing, |lab| judge(lab, &[]))
 }
 
-fn rejected(lab: &SessionLab) {
-    judged(lab, &["F-001"]);
+fn rejected(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    from(&STAGE, tag, reviewing, |lab| judge(lab, &["F-001"]))
 }
 
 fn decided(lab: &SessionLab, decision: &str) {
-    rejected(lab);
     let form = lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok();
     decide_as(lab, "T-0001", &form, decision);
     lab.commit_board("판정");
 }
 
-fn accepted(lab: &SessionLab) {
-    decided(lab, "accepted");
+fn accepted(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    from(&STAGE, tag, rejected, |lab| decided(lab, "accepted"))
 }
 
-/// 받아들인 지적을 고치는 라운드에 글을 적었다. `filled` 면 확인 행도 채운다.
-fn fixing(lab: &SessionLab, filled: bool) -> String {
-    accepted(lab);
-    let developer = given(lab, "developer", "T-0001");
-    let path = lab.round("T-0001/03-developer.md");
-    if filled {
+/// 받아들인 지적을 고치는 라운드에 글만 적었다.
+fn fixing(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    from(&STAGE, tag, accepted, |lab| {
+        let developer = given(lab, "developer", "T-0001");
+        lab.fill_round(&developer, "T-0001/03-developer.md", "고치는 중");
+    })
+}
+
+/// 확인 행까지 채웠다.
+fn fix_filled(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    from(&STAGE, tag, accepted, |lab| {
+        let developer = given(lab, "developer", "T-0001");
+        let path = lab.round("T-0001/03-developer.md");
         let form = std::fs::read_to_string(&path).unwrap();
         lab.edit(&developer, &path, &fixed(&form)).ok();
-    } else {
-        lab.fill_round(&developer, "T-0001/03-developer.md", "고치는 중");
-    }
-    developer
+    })
 }
 
-fn fixed_unsent(lab: &SessionLab) {
-    fixing(lab, true);
-    withdraw(lab, "developer");
+fn fixed_unsent(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    from(&STAGE, tag, fix_filled, |lab| withdraw(lab, "developer"))
 }
 
 /// 통과한 뒤 더 맡긴 구현.
-fn more_work(lab: &SessionLab) -> String {
-    passed(lab);
-    given(lab, "developer", "T-0001")
+fn more_work(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    from(&STAGE, tag, passed, |lab| {
+        given(lab, "developer", "T-0001");
+    })
 }
 
 fn verdict_only(lab: &SessionLab, findings: &[&str]) {
-    developed(lab);
-    let first = lab.assigned_review(CLUSTER);
-    let second = lab.assigned_review_to("code-reviewer#2", CLUSTER, "");
-    lab.write_review(&first, "T-0001/02-code-reviewer.md", &[], &[]);
-    lab.submit_review(&first);
+    let second = lab.row("code-reviewer#2").session;
     lab.write_review(&second, "T-0001/03-code-reviewer.md", findings, &[]);
     lab.shell(&second, "pm session submit").ok();
     withdraw(lab, "code-reviewer#2");
 }
 
-fn beside(lab: &SessionLab) {
-    developed(lab);
-    let first = lab.assigned_review(CLUSTER);
-    lab.assigned_review_to("code-reviewer#2", CLUSTER, "");
-    lab.write_review(&first, "T-0001/02-code-reviewer.md", &[], &[]);
-    lab.submit_review(&first);
+/// 두 Reviewer 가 함께 보다가 첫째만 통과를 냈다.
+fn beside(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    from(&STAGE, tag, reviewing, |lab| {
+        lab.assigned_review_to("code-reviewer#2", CLUSTER, "");
+        judge(lab, &[]);
+    })
 }
 
 /// 두 Reviewer 에게 차례로 맡긴다. 라운드는 `first`, `first` + 1 이다. 앞의 것은 반려를 적고 거두어지고 뒤의 것은 통과를 낸다. 뒤에 낸 이름은 앞 라운드를
@@ -400,14 +445,22 @@ fn design(lab: &SessionLab, round: &str) {
     lab.shell(&architect, "pm session submit").ok();
 }
 
-fn needs_design(lab: &SessionLab) {
-    lab.ticket("T-0001", "normal", "required");
-    lab.commit_board("설계가 필요한 티켓");
+fn needs_design(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    from(&STAGE, tag, one, |lab| {
+        lab.ticket("T-0001", "normal", "required");
+        lab.commit_board("설계가 필요한 티켓");
+    })
 }
 
-fn redesigned(lab: &SessionLab) {
-    passed(lab);
-    design(lab, "T-0001/03-architect.md");
+fn designed(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    from(&STAGE, tag, needs_design, |lab| design(lab, "T-0001/01-architect.md"))
+}
+
+fn redesigned(tag: &str) -> SessionLab {
+    static STAGE: Stage<()> = Stage::new();
+    from(&STAGE, tag, passed, |lab| design(lab, "T-0001/03-architect.md"))
 }
 
 fn closing(lab: &SessionLab) -> String {
@@ -443,121 +496,112 @@ const DEVELOPING: &[&str] = &["developer 의 일이 끝나지 않았다: T-0001.
 /// 설계 라운드의 상태 표 32가지. 번호는 그 표의 것이다. 24와 25의 할 일 목록은 종결을 보인 채 둔다(PM 판단 1): 종결이 맞는 할 일을 말하고 그대로 하면 닫힌다.
 fn states() -> Vec<State> {
     vec![
-        state("1", |_| {}, &[("구현 맡기기", "T-0001 (tier: normal): `pm session assign developer"), ("직접 고치기", "T-0001. ")], Refuses(&[]), NOT_DEVELOPED),
-        state("1 빈 양식", |lab| { given(lab, "developer", "T-0001"); withdraw(lab, "developer"); }, &[("구현 맡기기", "T-0001 (tier: normal): ")], Refuses(&[]), NOT_DEVELOPED),
-        state("1 (1.x)", |lab| { write(&lab.round("T-0001/01-developer.md"), &v1_form("developer.md")); lab.commit_board("1.x"); }, UNSENT_FIRST, Refuses(&[]), NOT_DEVELOPED),
-        state("2", |lab| {
+        state("1", one, |_| {}, &[("구현 맡기기", "T-0001 (tier: normal): `pm session assign developer"), ("직접 고치기", "T-0001. ")], Refuses(&[]), NOT_DEVELOPED),
+        state("1 빈 양식", one, |lab| { given(lab, "developer", "T-0001"); withdraw(lab, "developer"); }, &[("구현 맡기기", "T-0001 (tier: normal): ")], Refuses(&[]), NOT_DEVELOPED),
+        state("1 (1.x)", one, |lab| { write(&lab.round("T-0001/01-developer.md"), &v1_form("developer.md")); lab.commit_board("1.x"); }, UNSENT_FIRST, Refuses(&[]), NOT_DEVELOPED),
+        state("2", one, |lab| {
             let developer = given(lab, "developer", "T-0001");
             lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
             withdraw(lab, "developer");
         }, UNSENT_FIRST, Refuses(&[]), NOT_DEVELOPED),
-        state("2 (1.x)", |lab| {
+        state("2 (1.x)", one, |lab| {
             write(&lab.round("T-0001/01-developer.md"), &v1_written("developer.md"));
             commit_by_hand(lab, "1.x\n");
             lab.commit_board("1.x");
         }, UNSENT_FIRST, Refuses(&[]), NOT_DEVELOPED),
-        state("3", |lab| { given(lab, "developer", "T-0001"); }, &[], Refuses(DEVELOPING), Some("T-0001 는 developer 가 구현 하는 중이다")),
-        state("4", |lab| { fixing(lab, false); }, &[], Refuses(DEVELOPING), Some("T-0001 는 developer 가 구현 하는 중이다")),
-        state("5", |lab| { fixing(lab, false); withdraw(lab, "developer"); }, UNSENT_FIX, Refuses(&[]), NOT_DEVELOPED),
-        state("5 (1.x)", |lab| { fixing(lab, false); withdraw(lab, "developer"); commit_by_hand(lab, "고침\n"); to_v1(lab); }, UNSENT_FIX, Refuses(&[]), NOT_DEVELOPED),
-        state("6", |lab| { fixed_unsent(lab); commit_by_hand(lab, "고침\n"); }, UNSENT_FIX, Refuses(&[]), NOT_DEVELOPED),
-        state("6 (1.x)", |lab| { fixed_unsent(lab); commit_by_hand(lab, "고침\n"); to_v1(lab); }, UNSENT_FIX, Refuses(&[]), NOT_DEVELOPED),
-        state("7", |lab| { let developer = fixing(lab, true); change(lab, &developer, "고침\n"); withdraw(lab, "developer"); }, UNSENT_FIX, Refuses(&["커밋하지 않은 변경이 있다: a/x.txt"]), NOT_DEVELOPED),
-        state("8", fixed_unsent, UNSENT_FIX, Refuses(&[]), NOT_DEVELOPED),
-        state("9", |lab| { let developer = more_work(lab); lab.fill_round(&developer, "T-0001/03-developer.md", "더 한 일"); withdraw(lab, "developer"); }, UNSENT_FIX, Refuses(&[]), NOT_DEVELOPED),
-        state("9 커밋", |lab| {
-            let developer = more_work(lab);
+        state("3", one, |lab| { given(lab, "developer", "T-0001"); }, &[], Refuses(DEVELOPING), Some("T-0001 는 developer 가 구현 하는 중이다")),
+        state("4", fixing, |_| {}, &[], Refuses(DEVELOPING), Some("T-0001 는 developer 가 구현 하는 중이다")),
+        state("5", fixing, |lab| { withdraw(lab, "developer"); }, UNSENT_FIX, Refuses(&[]), NOT_DEVELOPED),
+        state("5 (1.x)", fixing, |lab| { withdraw(lab, "developer"); commit_by_hand(lab, "고침\n"); to_v1(lab); }, UNSENT_FIX, Refuses(&[]), NOT_DEVELOPED),
+        state("6", fixed_unsent, |lab| { commit_by_hand(lab, "고침\n"); }, UNSENT_FIX, Refuses(&[]), NOT_DEVELOPED),
+        state("6 (1.x)", fixed_unsent, |lab| { commit_by_hand(lab, "고침\n"); to_v1(lab); }, UNSENT_FIX, Refuses(&[]), NOT_DEVELOPED),
+        state("7", fix_filled, |lab| { let developer = lab.row("developer").session; change(lab, &developer, "고침\n"); withdraw(lab, "developer"); }, UNSENT_FIX, Refuses(&["커밋하지 않은 변경이 있다: a/x.txt"]), NOT_DEVELOPED),
+        state("8", fixed_unsent, |_| {}, UNSENT_FIX, Refuses(&[]), NOT_DEVELOPED),
+        state("9", more_work, |lab| { let developer = lab.row("developer").session; lab.fill_round(&developer, "T-0001/03-developer.md", "더 한 일"); withdraw(lab, "developer"); }, UNSENT_FIX, Refuses(&[]), NOT_DEVELOPED),
+        state("9 커밋", more_work, |lab| {
+            let developer = lab.row("developer").session;
             lab.fill_round(&developer, "T-0001/03-developer.md", "더 한 일");
             withdraw(lab, "developer");
             commit_by_hand(lab, "더\n");
         }, UNSENT_FIX, Refuses(&[]), NOT_DEVELOPED),
-        state("10", |lab| { more_work(lab); withdraw(lab, "developer"); }, TO_CLOSE, Closes, None),
-        state("11", |lab| {
+        state("10", more_work, |lab| withdraw(lab, "developer"), TO_CLOSE, Closes, None),
+        state("11", one, |lab| {
             lab.cluster(&["T-0001", "T-0002"]);
             lab.commit_board("티켓 둘");
-            developed(lab);
+            develop(lab);
         }, &[("구현 맡기기", "T-0002 (tier: normal): "), ("직접 고치기", "T-0002. ")], Refuses(&[]), Some("T-0002 에 제출한 구현 라운드가 없다. `pm session assign developer T-0002 '<글>'`")),
-        state("12", |lab| { accepted(lab); change(lab, PM_SESSION, "PM 이 고침\n"); lab.shell(PM_SESSION, "pm session submit T-0001 'PM 이 고침'").ok(); }, &[("구현 맡기기", "T-0001 (받아들인 지적 1건): ")], Refuses(&[]), None),
-        state("13", developed, TO_REVIEW, Refuses(&[]), None),
-        state("14", |lab| { let developer = fixing(lab, true); change(lab, &developer, "고침\n"); lab.shell(&developer, "pm session submit").ok(); }, CLOSE_OR_REVIEW, Closes, None),
-        state("14 더", |lab| {
-            let developer = more_work(lab);
+        state("12", accepted, |lab| { change(lab, PM_SESSION, "PM 이 고침\n"); lab.shell(PM_SESSION, "pm session submit T-0001 'PM 이 고침'").ok(); }, &[("구현 맡기기", "T-0001 (받아들인 지적 1건): ")], Refuses(&[]), None),
+        state("13", developed, |_| {}, TO_REVIEW, Refuses(&[]), None),
+        state("14", fix_filled, |lab| { let developer = lab.row("developer").session; change(lab, &developer, "고침\n"); lab.shell(&developer, "pm session submit").ok(); }, CLOSE_OR_REVIEW, Closes, None),
+        state("14 더", more_work, |lab| {
+            let developer = lab.row("developer").session;
             change(lab, &developer, "더\n");
             lab.fill_round(&developer, "T-0001/03-developer.md", "더 한 일");
             lab.shell(&developer, "pm session submit").ok();
         }, CLOSE_OR_REVIEW, Closes, None),
-        state("15", |lab| { developed(lab); commit_by_hand(lab, "손으로\n"); lab.shell(PM_SESSION, &REVIEW.replace('`', "")).ok(); }, &[("기다림", "C-coupon. 리뷰 앞의 전체 시험이 도는 중. 거두려면 `pm session end code-reviewer --force`")], Refuses(&[]), Some("전체 시험이 도는 중이다")),
-        State { follow: &["pm session assign developer"], ..state("16", |lab| {
-            developed(lab);
+        state("15", developed, |lab| { commit_by_hand(lab, "손으로\n"); lab.shell(PM_SESSION, &REVIEW.replace('`', "")).ok(); }, &[("기다림", "C-coupon. 리뷰 앞의 전체 시험이 도는 중. 거두려면 `pm session end code-reviewer --force`")], Refuses(&[]), Some("전체 시험이 도는 중이다")),
+        State { follow: &["pm session assign developer"], ..state("16", developed, |lab| {
             failing(lab);
             lab.shell(PM_SESSION, &REVIEW.replace('`', "")).ok();
             lab.watch_tests();
         }, &[(STUCK, "C-coupon. 전체 시험이 실패했다: `git rev-parse --verify nope` 종료 128 (커밋 ")], Refuses(&[]), Some("실패: `git rev-parse --verify nope`")) },
-        state("17", |lab| { developed(lab); lab.assigned_review(CLUSTER); }, &[], Refuses(&["code-reviewer 의 일이 끝나지 않았다: C-coupon"]), Some("code-reviewer 가 리뷰 하는 중이다")),
-        state("18", |lab| { developed(lab); lab.assigned_review(CLUSTER); withdraw(lab, "code-reviewer"); }, TO_REVIEW, Refuses(&[]), None),
-        state("18 (1.x)", |lab| { developed(lab); lab.assigned_review(CLUSTER); withdraw(lab, "code-reviewer"); to_v1(lab); }, TO_REVIEW, Refuses(&[]), None),
-        state("19", |lab| verdict_only(lab, &[]), &[("리뷰 맡기기", "C-coupon. code-reviewer#2 가 판정까지만 냄: `pm session assign code-reviewer#2 C-coupon '<글>'`")], Refuses(&[]), None),
-        state("19 지적", |lab| verdict_only(lab, &["F-001"]), &[("리뷰 맡기기", "C-coupon. code-reviewer#2 가 판정까지만 냄: ")], Refuses(&[]), None),
-        state("20", rejected, &[("지적 정하기", "T-0001: `pm board review disposition-template --ticket T-0001`")], Refuses(&[]), None),
-        state("20 (1.x)", |lab| { rejected(lab); to_v1(lab); }, &[("지적 정하기", "T-0001: ")], Refuses(&[]), None),
-        state("21", accepted, &[("구현 맡기기", "T-0001 (받아들인 지적 1건): ")], Refuses(&[]), None),
-        state("21 (1.x)", |lab| { accepted(lab); to_v1(lab); }, &[("구현 맡기기", "T-0001 (받아들인 지적 1건): ")], Refuses(&[]), None),
-        state("22 통과", passed, TO_CLOSE, Closes, None),
-        state("22 거절", |lab| decided(lab, "rejected"), TO_CLOSE, Closes, None),
-        state("22 둘째", beside, &[], Refuses(&["code-reviewer#2 의 일이 끝나지 않았다: C-coupon"]), None),
-        state("22 둘째의 빈 라운드", |lab| { beside(lab); withdraw(lab, "code-reviewer#2"); }, TO_CLOSE, Closes, None),
-        state("22 앞의 리뷰가 남음", |lab| {
-            developed(lab);
+        state("17", reviewing, |_| {}, &[], Refuses(&["code-reviewer 의 일이 끝나지 않았다: C-coupon"]), Some("code-reviewer 가 리뷰 하는 중이다")),
+        state("18", reviewing, |lab| withdraw(lab, "code-reviewer"), TO_REVIEW, Refuses(&[]), None),
+        state("18 (1.x)", reviewing, |lab| { withdraw(lab, "code-reviewer"); to_v1(lab); }, TO_REVIEW, Refuses(&[]), None),
+        state("19", beside, |lab| verdict_only(lab, &[]), &[("리뷰 맡기기", "C-coupon. code-reviewer#2 가 판정까지만 냄: `pm session assign code-reviewer#2 C-coupon '<글>'`")], Refuses(&[]), None),
+        state("19 지적", beside, |lab| verdict_only(lab, &["F-001"]), &[("리뷰 맡기기", "C-coupon. code-reviewer#2 가 판정까지만 냄: ")], Refuses(&[]), None),
+        state("20", rejected, |_| {}, &[("지적 정하기", "T-0001: `pm board review disposition-template --ticket T-0001`")], Refuses(&[]), None),
+        state("20 (1.x)", rejected, to_v1, &[("지적 정하기", "T-0001: ")], Refuses(&[]), None),
+        state("21", accepted, |_| {}, &[("구현 맡기기", "T-0001 (받아들인 지적 1건): ")], Refuses(&[]), None),
+        state("21 (1.x)", accepted, to_v1, &[("구현 맡기기", "T-0001 (받아들인 지적 1건): ")], Refuses(&[]), None),
+        state("22 통과", passed, |_| {}, TO_CLOSE, Closes, None),
+        state("22 거절", rejected, |lab| decided(lab, "rejected"), TO_CLOSE, Closes, None),
+        state("22 둘째", beside, |_| {}, &[], Refuses(&["code-reviewer#2 의 일이 끝나지 않았다: C-coupon"]), None),
+        state("22 둘째의 빈 라운드", beside, |lab| withdraw(lab, "code-reviewer#2"), TO_CLOSE, Closes, None),
+        state("22 앞의 리뷰가 남음", developed, |lab| {
             left_and_passed(lab, CLUSTER, "", 2);
             lab.compare_lessons(&lab.row("code-reviewer").session);
             lab.shell(&lab.row("code-reviewer").session, "pm session submit").ok();
         }, &[("리뷰 맡기기", "C-coupon. T-0001 의 02-code-reviewer.md 를 내지 않음: `pm session assign code-reviewer#2 C-coupon '<글>'`")], Refuses(&[]), None),
-        state("31 앞의 리뷰가 남음", |lab| {
-            needs_design(lab);
-            design(lab, "T-0001/01-architect.md");
-            left_and_passed(lab, "T-0001", " --design", 2);
-        }, &[("설계 리뷰 맡기기", "T-0001: `pm session assign code-reviewer#2 T-0001 --design '<글>'`")], Refuses(&[]), Some("를 아직 리뷰하지 않았다 (02-code-reviewer.md 를 내지 않음): `pm session assign code-reviewer#2 T-0001 --design '<글>'`")),
-        state("22 깨진 판정", |lab| {
-            rejected(lab);
+        state("31 앞의 리뷰가 남음", designed, |lab| left_and_passed(lab, "T-0001", " --design", 2), &[("설계 리뷰 맡기기", "T-0001: `pm session assign code-reviewer#2 T-0001 --design '<글>'`")], Refuses(&[]), Some("를 아직 리뷰하지 않았다 (02-code-reviewer.md 를 내지 않음): `pm session assign code-reviewer#2 T-0001 --design '<글>'`")),
+        state("22 깨진 판정", rejected, |lab| {
             let path = claimed(lab, "T-0001");
             let text = std::fs::read_to_string(&path).unwrap();
             write(&path, &format!("{text}\n```pm-review-disposition-v1\n{{\"version\":1\n```\n"));
         }, &[(STUCK, "T-0001")], Refuses(&[]), Some("판정을 읽을 수 없다")),
-        state("23", |lab| { passed(lab); commit_by_hand(lab, "손으로\n"); }, LOOSE, Refuses(&["C-coupon. 제출을 거치지 않은 커밋 "]), None),
-        state("23 (1.x)", |lab| { passed(lab); to_v1(lab); }, LOOSE, Refuses(&["C-coupon. 제출을 거치지 않은 커밋 "]), None),
-        state("24", |lab| { passed(lab); write(&lab.slot().join("b/y.txt"), "고치던 것\n"); }, TO_CLOSE, Refuses(&["커밋하지 않은 변경이 있다: b/y.txt. 맡은 세션이 `pm session submit` 으로 제출하거나 되돌린다"]), Some("커밋하지 않은 변경이 있다: b/y.txt")),
-        state("25", |lab| {
-            passed(lab);
+        state("23", passed, |lab| commit_by_hand(lab, "손으로\n"), LOOSE, Refuses(&["C-coupon. 제출을 거치지 않은 커밋 "]), None),
+        state("23 (1.x)", passed, to_v1, LOOSE, Refuses(&["C-coupon. 제출을 거치지 않은 커밋 "]), None),
+        state("24", passed, |lab| write(&lab.slot().join("b/y.txt"), "고치던 것\n"), TO_CLOSE, Refuses(&["커밋하지 않은 변경이 있다: b/y.txt. 맡은 세션이 `pm session submit` 으로 제출하거나 되돌린다"]), Some("커밋하지 않은 변경이 있다: b/y.txt")),
+        state("25", passed, |lab| {
             let path = claimed(lab, "T-0001");
             write(&path, &std::fs::read_to_string(&path).unwrap().replace("- [x] 구현", "- [ ] 구현"));
         }, TO_CLOSE, Refuses(&["완료 조건(DoD) 미마감 — T-0001 (1건)"]), None),
-        State { follow: &["pm session assign qa"], ..state("26", |lab| {
-            passed(lab);
+        State { follow: &["pm session assign qa"], ..state("26", passed, |lab| {
             lab.open_integration();
             failing(lab);
             assert!(closing(lab).contains("실패"));
         }, &[(STUCK, "C-coupon. 전체 시험이 실패했다: `git rev-parse --verify nope` 종료 128 (커밋 ")], Closes, Some("실패: `git rev-parse --verify nope`")) },
-        State { follow: &["pm session assign developer T-0001"], ..state("27", |lab| {
+        State { follow: &["pm session assign developer T-0001"], ..state("27", one, |lab| {
             write(&lab.shop_remote().join("a/x.txt"), "처음\n");
-            passed(lab);
+            develop(lab);
+            lab.assigned_review(CLUSTER);
+            judge(lab, &[]);
             lab.open_integration();
             lab.slots.git(&lab.shop_remote(), &["add", "-A"]);
             someone_changes(lab, &["a/x.txt"]);
             assert!(closing(lab).contains("재배치 충돌"));
         }, &[(STUCK, "work/shop_1. 재배치 충돌. ")], Refuses(&["재배치 충돌. 통합 브랜치의 새 변경과 겹친다.\n  a/x.txt   (T-0001, developer)", DEVELOP_CONFLICT]), Some("재배치 충돌")) },
-        state("28", redesigned, &[("구현 맡기기", "T-0001 (tier: normal): ")], Refuses(&[]), Some("T-0001 는 설계를 다시 낸 뒤 구현을 내지 않았다. `pm session assign developer T-0001 '<글>'`")),
-        state("29", |lab| {
-            redesigned(lab);
+        state("28", redesigned, |_| {}, &[("구현 맡기기", "T-0001 (tier: normal): ")], Refuses(&[]), Some("T-0001 는 설계를 다시 낸 뒤 구현을 내지 않았다. `pm session assign developer T-0001 '<글>'`")),
+        state("29", redesigned, |lab| {
             let developer = given(lab, "developer", "T-0001");
             change(lab, &developer, "새 설계\n");
             lab.fill_round(&developer, "T-0001/04-developer.md", "새 설계대로");
             lab.shell(&developer, "pm session submit").ok();
         }, TO_REVIEW, Refuses(&[]), None),
-        state("30", needs_design, &[("설계 맡기기", "T-0001 (design: required): `pm session assign architect T-0001 '<글>'`")], Refuses(&[]), Some("T-0001 에 설계 라운드가 없다 (design: required). 먼저 맡긴다: `pm session assign architect T-0001 '<글>'`")),
-        state("31", |lab| { needs_design(lab); design(lab, "T-0001/01-architect.md"); }, &[("설계 리뷰 맡기기", "T-0001: `pm session assign code-reviewer T-0001 --design '<글>'`")], Refuses(&[]), Some("를 아직 리뷰하지 않았다: `pm session assign code-reviewer T-0001 --design '<글>'`")),
-        state("31 (1.x)", |lab| { needs_design(lab); design(lab, "T-0001/01-architect.md"); to_v1(lab); }, &[("설계 리뷰 맡기기", "T-0001: ")], Refuses(&[]), Some("를 아직 리뷰하지 않았다: ")),
-        state("32", |lab| {
-            passed(lab);
+        state("30", needs_design, |_| {}, &[("설계 맡기기", "T-0001 (design: required): `pm session assign architect T-0001 '<글>'`")], Refuses(&[]), Some("T-0001 에 설계 라운드가 없다 (design: required). 먼저 맡긴다: `pm session assign architect T-0001 '<글>'`")),
+        state("31", designed, |_| {}, &[("설계 리뷰 맡기기", "T-0001: `pm session assign code-reviewer T-0001 --design '<글>'`")], Refuses(&[]), Some("를 아직 리뷰하지 않았다: `pm session assign code-reviewer T-0001 --design '<글>'`")),
+        state("31 (1.x)", designed, to_v1, &[("설계 리뷰 맡기기", "T-0001: ")], Refuses(&[]), Some("를 아직 리뷰하지 않았다: ")),
+        state("32", passed, |lab| {
             to_v1(lab);
             let done = std::fs::read_to_string(claimed(lab, "T-0001")).unwrap().replace("status: claimed", "status: done");
             write(&lab.board().join("tickets/done/T-0001-x.md"), &done);
@@ -569,8 +613,7 @@ fn states() -> Vec<State> {
             lab.commit_board("하나가 먼저 끝난 1.x 의 묶음");
         }, &[("리뷰 맡기기", "가 있음. `pm board reopen T-0001 --reason '<사유>'`, `pm board claim T-0001 --task main` 뒤에 `pm session assign code-reviewer C-coupon '<글>'`"), ("직접 고치기", "T-0002. ")], Refuses(&["C-coupon. 제출을 거치지 않은 커밋 "]), Some("T-0001 는 끝난 티켓이다 (done). 다시 맡기려면 `pm board reopen T-0001 --reason '<사유>'` 뒤에 맡긴다")),
         // 표에 없는 하나: 설계를 따로 리뷰하지 않고 구현의 리뷰까지 끝난 티켓은 지금처럼 닫힌다.
-        state("설계 리뷰 없이 통과", |lab| {
-            passed(lab);
+        state("설계 리뷰 없이 통과", passed, |lab| {
             let path = claimed(lab, "T-0001");
             write(&path, &std::fs::read_to_string(&path).unwrap().replace("design: n/a", "design: required"));
             lab.commit_board("설계가 필요하다고 적음");
@@ -582,13 +625,7 @@ const DEVELOP_CONFLICT: &str = "맡기기: `pm session assign developer T-0001 '
 
 /// 상태 하나를 만들어 네 자리를 견준다.
 fn check(index: usize, state: &State) {
-    let lab = SessionLab::new(&format!("next-state-{index}"));
-    let conf = lab.home.join(".project_manager/local.conf");
-    write(&conf, &format!("{}delegate.qa.harness=claude\ndelegate.qa.model=sonnet\n", std::fs::read_to_string(&conf).unwrap()));
-    lab.cluster(&["T-0001"]);
-    write(&claimed(&lab, "T-0001"), &std::fs::read_to_string(claimed(&lab, "T-0001")).unwrap().replace("- [ ] 구현", "- [x] 구현"));
-    lab.commit_board("티켓 하나");
-    lab.open_pm();
+    let lab = (state.start)(&format!("next-state-{index}"));
     (state.build)(&lab);
     let name = state.name;
     let shown = lab.shell(PM_SESSION, "pm session").ok();
