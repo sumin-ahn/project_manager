@@ -11,18 +11,43 @@ defaults:
     shell: bash
 jobs:
   build-test-compare:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.name || matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # Windows 는 프로세스를 띄우는 일이 느려, 실제 `pm` 을 부르는 시험(pm-cli 의 `it`)을 셋으로 나눠 함께 돌린다.
+        include:
+          - { os: ubuntu-latest, part: all }
+          - { os: windows-latest, part: rest }
+          - { os: windows-latest, part: 0, name: windows-latest-it-1 }
+          - { os: windows-latest, part: 1, name: windows-latest-it-2 }
+          - { os: windows-latest, part: 2, name: windows-latest-it-3 }
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      - run: cargo test --workspace --locked
+      - name: cargo test (${{ matrix.part }})
+        env:
+          PART: ${{ matrix.part }}
+          PARTS: 3
+        run: |
+          if [ "$PART" = all ]; then
+            exec cargo test --workspace --locked
+          fi
+          if [ "$PART" = rest ]; then
+            cargo test --workspace --exclude pm-cli --locked
+            cargo test -p pm-cli --locked --doc
+            others=$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[] | select(.name == "pm-cli").targets[] | select(.kind == ["test"] and .name != "it") | "--test " + .name' | tr -d '\r')
+            exec cargo test -p pm-cli --locked --lib --bins $others
+          fi
+          # 시험이 부르는 가짜 실행 파일(examples)까지 먼저 만든다. 묶음을 시험이 많은 것부터 차례로 나눠 갖는다.
+          cargo test -p pm-cli --locked --no-run
+          mine=$(cargo test -p pm-cli --locked --test it -- --list | tr -d '\r' | sed -n 's/: test$//p' | sed 's/::.*/::/' | sort | uniq -c | sort -k1,1nr -k2 | awk -v part="$PART" -v parts="$PARTS" '(NR - 1) % parts == part { print $2 }')
+          test -n "$mine"
+          exec cargo test -p pm-cli --locked --test it -- $mine
       # 관리자 뒤쪽을 실제 pm 과 맞댄다(시험 전용 PM_BIN 은 뿌리 작업공간이 빌드한 pm, T-1158).
-      - run: |
+      - if: matrix.part == 'all' || matrix.part == 'rest'
+        run: |
           cargo build --locked -p pm-cli
           PM_BIN="$PWD/target/debug/pm$(if [ "$RUNNER_OS" = Windows ]; then echo .exe; fi)" cargo test --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-backend --test real_pm -- --ignored
       # 엔진 릴리즈 자산과 같은 Linux 정적 빌드(musl)가 평소에도 깨지지 않는지 본다(release.yml 이 릴리즈 때 같은 빌드를 한다).
