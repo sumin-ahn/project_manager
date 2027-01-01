@@ -70,12 +70,19 @@ fn the_same_line_finishes_a_release() {
     // 태그의 CI 가 끝나면 알림이 오므로 쉬는 PM 은 내가 할 것이 아니다. 끝난 것을 읽고도 쉬면 내가 할 것이다.
     rig.lab.set_status(PM_SESSION, Some("idle"));
     rig.lab.shell(PM_SESSION, "pm session inbox").ok();
-    let mine = || progress(&rig.lab, Some(PM_SESSION)).get("todo").and_then(|todo| if let JValue::Arr(todo) = todo { Some(todo.len()) } else { None });
-    rig.lab.until("지켜보는 CI", || release() == Some(("릴리즈 v1.0.0".into(), "CI 가 끝나기를 기다림".into())));
-    assert_eq!(mine(), Some(0));
+    // 앞 커밋의 CI 를 지켜보던 프로세스가 늦게 끝나기도 해, 줄과 할 것은 한 번에 읽은 것을 견준다.
+    let seen = |now: &str, todo: usize| {
+        let found = progress(&rig.lab, Some(PM_SESSION));
+        let mine = if let Some(JValue::Arr(todo)) = found.get("todo") { Some(todo.len()) } else { None };
+        works(&found).iter().any(|work| work.id == "release-shop-v1.0.0" && work.now == now) && mine == Some(todo)
+    };
+    rig.lab.until("지켜보는 CI", || seen("CI 가 끝나기를 기다림", 0));
     rig.ends("ci-v1.0.0", Some("0"));
     rig.lab.until("끝난 CI", || rig.lab.shell(PM_SESSION, "pm session inbox").ok().contains("CI 통과: shop v1.0.0"));
-    assert_eq!((release().unwrap().1.as_str(), mine()), ("PM 이 하던 중", Some(1)));
+    rig.lab.until("쉬는 PM", || {
+        rig.lab.shell(PM_SESSION, "pm session inbox").ok();
+        seen("PM 이 하던 중", 1)
+    });
     rig.lab.set_status(PM_SESSION, None);
     let done = rig.settled(&again(&tagged), 0);
     for line in ["5 태그           이미 올라가 있다", "6 공개           공개했다", "7 보호 브랜치    main 을 올렸다", "8 마무리         마쳤다"] {
