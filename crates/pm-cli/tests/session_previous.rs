@@ -78,6 +78,7 @@ fn converse(lab: &SessionLab, asker: &str, shown: &str, before: &str, name: &str
 fn a_new_pm(harness: &str) {
     let (mut lab, next) = SessionLab::handed(harness, &format!("prev-pm-{harness}"));
     lab.allow_watchers();
+    lab.allow_deliveries();
     let shown = lab.shell(&next, &format!("pm bootstrap --task {TASK}")).ok();
     assert!(offer(&shown).unwrap().contains(&format!("물음마다 앞 대화({harness}, 찬 정도 모름")), "{shown}");
     converse(&lab, &next, &shown, lab.pm_session, "pm");

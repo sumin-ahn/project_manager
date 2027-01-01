@@ -1165,6 +1165,7 @@ impl SessionLab {
             // 닫은 대화다. OpenCode 는 서비스에 남는다.
             lab.set_status(lab.pm_session, (harness == "opencode").then_some("idle"));
             let next = lab.next_pm();
+            lab.allow_deliveries();
             lab.shell(&next, &format!("pm bootstrap --task {TASK}")).ok();
             (lab, next)
         })
