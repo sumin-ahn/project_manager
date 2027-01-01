@@ -41,6 +41,7 @@ mod config_tasks;
 mod config_upstream;
 mod config_verify;
 mod desktop;
+mod fix_cmd;
 mod dispatch;
 pub mod cluster_close;
 mod handoff;
@@ -49,6 +50,7 @@ mod hook_git;
 mod import_cli;
 mod import_cmd;
 pub mod log;
+mod old_forms;
 mod old_names;
 mod record;
 mod release_cmd;
@@ -213,6 +215,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         PmCommand::Domain(command) => return domain::run_domain(&ctx, &command),
         PmCommand::Session(command) => return session_cmd::run(&ctx, &command),
         PmCommand::Release(command) => return release_cmd::run(&ctx, &command),
+        PmCommand::Undo(args) => return fix_cmd::cmd_undo(&ctx, &args),
         PmCommand::Finish(args) => return ticket_finish::run_finish(&ctx, &args),
         PmCommand::ConfigBare { .. } => return config_console::run_console(&ctx, input.reader.as_mut(), &config_console::CommandActions),
         PmCommand::CleanTmp(paths) => return clean_tmp::run(&ctx, &paths),
@@ -223,15 +226,14 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
     match &command {
         BoardCommand::List(args) => board::cmd_list(&ctx, args),
         BoardCommand::Show(args) => board::cmd_show(&ctx, args),
-        BoardCommand::TierSignals(args) => board_round::cmd_tier_signals(&ctx, args),
         BoardCommand::Claim(args) => board_ticket::cmd_claim(&ctx, args),
         BoardCommand::Complete(args) => board_ticket::cmd_complete(&ctx, args),
-        BoardCommand::Discard(args) => board_ticket::cmd_discard(&ctx, args),
-        BoardCommand::Reopen(args) => board_ticket::cmd_reopen(&ctx, args),
+        BoardCommand::Edit(args) => fix_cmd::cmd_edit(&ctx, args),
+        BoardCommand::Discard(args) => fix_cmd::cmd_discard(&ctx, args),
+        BoardCommand::Reopen(args) => fix_cmd::cmd_reopen(&ctx, args),
         BoardCommand::Block(args) => board_ticket::cmd_block(&ctx, args),
         BoardCommand::Unclaim(args) => board_ticket::cmd_unclaim(&ctx, args),
         BoardCommand::Unblock(args) => board_ticket::cmd_unblock(&ctx, args),
-        BoardCommand::Tier(args) => board_round::cmd_tier(&ctx, args),
         BoardCommand::New(args) => board_new::cmd_new(&ctx, args),
         BoardCommand::Promote(args) => board_new::cmd_promote(&ctx, args),
         BoardCommand::PromoteScope(args) => board_new::cmd_promote_scope(&ctx, args),

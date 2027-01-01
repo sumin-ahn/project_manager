@@ -100,7 +100,7 @@ fn board_read(ctx: &Ctx, read: BoardRead) -> Result<BoardOutput, PmError> {
     let exit = match read {
         BoardRead::List { status, task } => list_tickets(
             &inner,
-            &ListArgs { status: status.map(str::to_string), tag: None, mine: false, all: false, task: Some(task.to_string()) },
+            &ListArgs { status: status.map(str::to_string), tag: None, mine: false, all: false, task: Some(task.to_string()), json: false },
             // 시작은 목록에서 티켓의 줄만 읽는다.
             false,
         )?,

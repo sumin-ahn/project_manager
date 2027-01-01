@@ -8,7 +8,7 @@ use pm_core::design_rules::{
     design_estimate_advisory, design_state, resolve_design, validate_design, DESIGN_REQUIRED_ESTIMATE, DESIGN_VALUE_FORMS,
 };
 use pm_core::ticket_rules::{
-    canonical_tier_touch, fold_key, fold_lookup, is_tier_document, is_valid_ticket_id, normalized_touches,
+    fold_key, fold_lookup, is_valid_ticket_id, normalized_touches,
     owner_session_fix, ownership_rejection, slugify, table_cell, ticket_id_number, touch_notation, touch_paths_overlap,
     validate_prefix, OwnershipVerdict, DISPOSITION_KINDS, IDEA_STATUS_DIRS, TICKET_TIERS,
 };
@@ -101,8 +101,6 @@ fn ticket_rule(name: &str, a: &[JValue]) -> Option<J> {
         }
         "normalized_touches" => normalized_touches(&arg_yaml(&a[0])).map(|v| strs(&v)).unwrap_or(J::Null),
         "touch_notation" => opt(touch_notation(arg_str(&a[0]))),
-        "canonical_tier_touch" => s(canonical_tier_touch(arg_str(&a[0]))),
-        "is_tier_document" => J::Bool(is_tier_document(arg_str(&a[0]))),
         "touch_paths_overlap" => J::Bool(touch_paths_overlap(arg_str(&a[0]), arg_str(&a[1]))),
         "validate_prefix" => opt(validate_prefix(arg_str(&a[0]))),
         "fold_key" => opt(fold_key(arg_opt_str(&a[0]))),

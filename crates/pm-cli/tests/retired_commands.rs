@@ -3,12 +3,14 @@
 use crate::common::{git_run, Tmp};
 use std::path::Path;
 
-/// 옛 위임과 추가 리뷰만 쓰던 이름.
-const NAMES: [&str; 8] =
-    ["pm delegate", "pm additional-reviewer", "delegate-channel", "delegate.enabled", "delegate.timeout", "additional_reviewer.", "--weight", "PM_DELEGATE_TASK"];
+/// 옛 위임, 추가 리뷰, 난이도의 명령만 쓰던 이름.
+const NAMES: [&str; 10] =
+    ["pm delegate", "pm additional-reviewer", "delegate-channel", "delegate.enabled", "delegate.timeout", "additional_reviewer.", "--weight", "PM_DELEGATE_TASK", "board tier", "tier-signals"];
 /// 옛 이름을 적어야 하는 자리. 1.x 홈을 옮기는 코드와 그 표, 시험, 자료, 그리고 바뀐 기록이다.
-const ALLOWED: [&str; 7] = [
+const ALLOWED: [&str; 8] = [
     ":(exclude)CHANGELOG.md",
+    // 옛 꼴로 부른 것에 새 명령을 보이는 코드와 그 시험.
+    ":(exclude)crates/pm-cli/src/old_forms.rs",
     ":(exclude)tools/bridge/*",
     ":(exclude)crates/pm-core/src/bridge*",
     ":(exclude)crates/pm-infra/src/bridge*",

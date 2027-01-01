@@ -82,7 +82,7 @@ fn every_kind_of_work_has_its_command() {
         "  문서 올리기      .project_manager/wiki/roadmap.md: `pm session submit '<제목>'`\n",
         "  조사 확정        new-2026-12-02. 사용자가 확인하면: `pm spike seal new-2026-12-02 --user-ack new-2026-12-02`\n  조사 확정        old-2026-12-01. ",
         "  할 일            3. 셋: `pm config task todo done main 3`\n  할 일            외 2건\n",
-        "\n다른 일\n  새 티켓          `pm board new '<제목>' --touches '<경로,…>' --task main`\n",
+        "\n다른 일\n  새 티켓          `pm board new '<제목>' --touches '<경로,…>' --task main`\n  고치기           `pm board edit`, 버리기 `pm board discard`, 되돌리기 `pm undo`\n",
         "  이름 바꾸기      `pm config task rename`, `pm session rename`, `pm board reid`, `pm board prefix rename`\n",
         "  끝낼 때          사용자가 끝내자고 하면 `pm handoff --task main --user-ack main '<글>'`\n명령의 목록은 `pm --help`, 고르는 기준은 `pm <명령> --help` 에 있다.\n",
     ] {

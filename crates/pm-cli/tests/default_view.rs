@@ -245,3 +245,17 @@ fn all_mutually_exclusive_with_mine_task_and_repo() {
     assert_eq!(p.run(&["--all", "--repo", "proj", "--slot", "1"], PM1).0, 2);
     assert_eq!(p.run(&["--all"], PM1).0, 0);
 }
+
+/// task 하나의 목록에는 그 task 가 낸 열린 티켓만 든다. task 가 적히지 않은 옛 티켓은 이 사용자의 것이면 든다.
+#[test]
+fn a_task_sees_only_its_own_open_tickets() {
+    let p = Proj::new(Some("alice"));
+    p.seed("T-0001", "open", None, Some("alice/coupon"));
+    p.seed("T-0002", "open", None, Some("alice/main"));
+    p.seed("T-0003", "open", None, Some("bob/coupon"));
+    p.seed("T-0004", "open", None, Some("alice"));
+    p.seed("T-0005", "claimed", Some("alice/coupon"), Some("alice/main"));
+    assert_eq!(set(p.ids(&["--task", "coupon"], None)), ["T-0001", "T-0004", "T-0005"]);
+    assert_eq!(set(p.ids(&["--task", "main"], None)), ["T-0002", "T-0004"]);
+    assert_eq!(set(p.ids(&["--mine"], None)), ["T-0001", "T-0002", "T-0004", "T-0005"]);
+}

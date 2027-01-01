@@ -1,7 +1,6 @@
 //! 완료 조건 절 판정 (Python `app/completion_check.py` 의 `_DOD_*` 와 `_dod_section_texts`·`_dod_heading_mismatch`·`_dod_open_items`).
 
 use crate::markdown_text::{section_text, section_texts, without_fenced_code};
-use crate::ticket_rules::DISPOSITION_KINDS;
 use pm_pycompat::pyfmt::{py_repr_str, py_splitlines, py_strip};
 use regex::Regex;
 use std::sync::OnceLock;
@@ -122,8 +121,7 @@ pub fn dod_open_items(body: &str) -> Vec<String> {
         ));
     } else if deferred_count == checkbox_count {
         problems.push(format!(
-            "DoD 전량 이월(사유 있는 이월 {deferred_count} / 체크박스 {checkbox_count}개): 구현된 항목이 하나도 없다 — done 이 아니라 **처분**이다. 병합·폐기라면 `pm board discard <ID> {} --reason <사유>` 로 종결하라(부분 이월은 `[x]` 가 하나 이상일 때 통과한다)",
-            DISPOSITION_KINDS.join("|")
+            "DoD 전량 이월(사유 있는 이월 {deferred_count} / 체크박스 {checkbox_count}개): 구현된 항목이 하나도 없다 — done 이 아니라 **처분**이다. 버릴 것이면 `pm board discard <티켓> --reason '<까닭>'` 로 끝내라(부분 이월은 `[x]` 가 하나 이상일 때 통과한다)"
         ));
     }
     problems

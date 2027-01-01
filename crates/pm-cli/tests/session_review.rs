@@ -492,13 +492,13 @@ fn a_cluster_with_a_pm_direct_ticket_is_reviewed() {
 #[test]
 fn a_pm_direct_ticket_with_open_findings_is_not_ready() {
     let (lab, _) = one_rejected("review-direct-open");
-    lab.shell(PM_SESSION, "pm board tier T-0001 pm-direct").ok();
+    lab.shell(PM_SESSION, "pm board edit T-0001 --tier pm-direct").ok();
     let shown = lab.shell(PM_SESSION, "pm session").ok();
     assert!(shown.contains("disposition-template --ticket T-0001") && !shown.contains("pm finish"), "{shown}");
     decide(&lab, "T-0001", &lab.shell(PM_SESSION, "pm board review disposition-template --ticket T-0001").ok());
     let shown = lab.shell(PM_SESSION, "pm session").ok();
-    assert!(shown.contains("`pm board tier T-0001 normal`") && !shown.contains("pm finish"), "{shown}");
-    lab.shell(PM_SESSION, "pm board tier T-0001 normal").ok();
+    assert!(shown.contains("`pm board edit T-0001 --tier normal`") && !shown.contains("pm finish"), "{shown}");
+    lab.shell(PM_SESSION, "pm board edit T-0001 --tier normal").ok();
     assert!(lab.shell(PM_SESSION, "pm session").ok().contains("`pm session assign developer T-0001 '<글>'`"));
 }
 

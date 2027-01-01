@@ -60,7 +60,7 @@ fn after_rename(ctx: &Ctx) -> Result<Exit, PmError> {
 fn writes_names(command: &PmCommand) -> bool {
     match command {
         PmCommand::Board(BoardCommand::Reid(_) | BoardCommand::Prefix(_) | BoardCommand::Regression(_) | BoardCommand::LiveTest(_) | BoardCommand::Init(_)) => false,
-        PmCommand::Board(_) => !reads(command),
+        PmCommand::Board(_) | PmCommand::Undo(_) => !reads(command),
         PmCommand::Config(command) => matches!(
             command,
             ConfigCommand::TaskNew { .. }
@@ -100,7 +100,7 @@ fn now_named(ctx: &Ctx, argv: &[OsString], command: PmCommand) -> Result<PmComma
     if !continues(&command) {
         return Err(stop(format!("{said}. 이 명령은 돌지 않았다\n다시 부른다: `{}`", shown(&fixed))));
     }
-    ctx.out.line(&said);
+    ctx.out.err_line(&said);
     let again = cli::parse(fixed.into_iter().map(OsString::from));
     Ok(again.map_err(|error| EngineError::new("실행 오류", error.to_string()))?.command)
 }
@@ -128,6 +128,7 @@ fn reads(command: &PmCommand) -> bool {
     match command {
         PmCommand::Board(command) => READ_SUBCOMMANDS.contains(&command.name()),
         PmCommand::Session(SessionCommand::Next | SessionCommand::List { .. }) => true,
+        PmCommand::Undo(args) => args.commit.is_none(),
         PmCommand::Log(LogCommand::Tail | LogCommand::Material { .. }) => true,
         PmCommand::Domain(DomainCommand::List | DomainCommand::Affected(_) | DomainCommand::Lint) => true,
         PmCommand::Config(ConfigCommand::Status { .. } | ConfigCommand::Whoami | ConfigCommand::DelegateModels { .. }) => true,
@@ -170,7 +171,8 @@ fn fixed_words(ctx: &Ctx, words: &[String]) -> Result<(Vec<String>, Vec<(String,
         };
         let mut ids = Vec::new();
         for id in value.split(',') {
-            let bare = id.trim();
+            // 목록 값의 `+T-0012`, `-T-0012` 도 그 번호다.
+            let bare = id.trim().trim_start_matches(['+', '-']);
             match bare.strip_prefix(CLUSTER_HEAD).unwrap_or(bare) {
                 number if is_valid_ticket_id(number) => match ticket_now(&ctx.home, ctx.out, number)? {
                     Some(now) => {

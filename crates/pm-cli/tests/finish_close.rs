@@ -831,7 +831,7 @@ fn a_design_review_is_not_an_implementation_review() {
     std::fs::remove_file(rounds.join("01-architect.md")).unwrap();
     std::fs::remove_file(rounds.join("02-developer.md")).unwrap();
     fx.commit_board("design review only");
-    assert_preflight_blocks(&fx, &CLOSE, &["난이도 정하기: T-0008: `pm board tier T-0008 <normal|hard>`"]);
+    assert_preflight_blocks(&fx, &CLOSE, &["난이도 정하기: T-0008: `pm board edit T-0008 --tier <normal|hard>`"]);
     write(&rounds.join("04-developer.md"), &developed);
     write(&rounds.join("05-code-reviewer.md"), &review);
     fx.commit_board("reviewed again");
@@ -919,7 +919,7 @@ fn close_finishes_a_pm_direct_member_without_review_rounds() {
     let run = assert_preflight_blocks(
         &untiered,
         &CLOSE,
-        &["난이도 정하기: T-0008: `pm board tier T-0008 <normal|hard>`"],
+        &["난이도 정하기: T-0008: `pm board edit T-0008 --tier <normal|hard>`"],
     );
     assert!(!run.err.contains("code-reviewer 리뷰 라운드가 없습니다"), "{}", run.err);
 
@@ -930,7 +930,7 @@ fn close_finishes_a_pm_direct_member_without_review_rounds() {
     let run = assert_preflight_blocks(
         &reviewed,
         &CLOSE,
-        &["T-0008. pm-direct 인데 앞서 맡긴 라운드가 끝나지 않았다. 이어 맡기려면 `pm board tier T-0008 normal`. "],
+        &["T-0008. pm-direct 인데 앞서 맡긴 라운드가 끝나지 않았다. 이어 맡기려면 `pm board edit T-0008 --tier normal`. "],
     );
     assert!(!run.err.contains("리뷰 라운드가 없습니다"), "{}", run.err);
 }
@@ -1042,7 +1042,7 @@ fn an_unsent_development_round_is_not_closed() {
     let reason = |ticket: &str, file: &str| format!("구현 맡기기: {ticket} ({file} 를 내지 않음): `pm session assign developer {ticket} '<글>'`");
     let blocked = |fx: &Fx, ticket: &str, file: &str| {
         // 난이도를 정하지 않은 티켓은 그것이 먼저다.
-        assert_preflight_blocks(fx, &CLOSE, &[&format!("난이도 정하기: {ticket}: `pm board tier {ticket} <normal|hard>`")]);
+        assert_preflight_blocks(fx, &CLOSE, &[&format!("난이도 정하기: {ticket}: `pm board edit {ticket} --tier <normal|hard>`")]);
         let spec = fx.spec(ticket);
         write(&spec, &std::fs::read_to_string(&spec).unwrap().replace("tags: []\n", "tags: []\ntier: normal\n"));
         fx.commit_board("난이도");

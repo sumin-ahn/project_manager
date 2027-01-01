@@ -14,6 +14,7 @@ use pm_core::exit::EngineError;
 use pm_core::home::Home;
 use pm_core::lint_report::LintFinding;
 use pm_core::platform::Os;
+use pm_core::rename_rules::former_names;
 use pm_core::ticket_rules::{IDEA_STATUS_DIRS, STATUS_DIRS};
 use pm_core::wikilink_rules::{dangling_findings, leading_num, link_facts, unstable_findings, FileLinks, StructPath, Targets};
 use pm_pycompat::pyyaml::Value;
@@ -79,15 +80,15 @@ fn numbers(dir: &Path) -> Result<BTreeSet<String>, EngineError> {
 
 /// `_resolve_wikilink_targets` — 티켓 훑기(경고를 다시 낸다)와 번호 대상.
 fn targets(ctx: &LintCtx) -> Result<Targets, EngineError> {
-    let ticket_ids = ctx
-        .scan
-        .scan(&STATUS_DIRS)?
-        .into_iter()
-        .filter_map(|scanned| match scanned.fm.get("id") {
-            Some(Value::Str(id)) if !id.is_empty() => Some(id.clone()),
-            _ => None,
-        })
-        .collect();
+    let mut ticket_ids = BTreeSet::new();
+    for scanned in ctx.scan.scan(&STATUS_DIRS)? {
+        if let Some(Value::Str(id)) = scanned.fm.get("id").filter(|id| id.truthy()) {
+            ticket_ids.insert(id.clone());
+        }
+        // 지난 번호도 지금 티켓을 가리킨다.
+        let former = former_names(&scanned.fm).map_err(|why| EngineError::new("값 오류", format!("{}: {why}", scanned.file_name())))?;
+        ticket_ids.extend(former);
+    }
     let decisions = decisions_dir(ctx.home);
     let adr_nums = if is_dir(&decisions)? { numbers(&decisions)? } else { BTreeSet::new() };
     let mut idea_nums = BTreeSet::new();

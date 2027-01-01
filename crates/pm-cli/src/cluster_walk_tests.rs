@@ -457,7 +457,7 @@ impl World {
                     _ => return Err(format!("모르는 이름: {command}")),
                 },
                 ["pm", "session", "submit", id, ..] => self.send(id),
-                ["pm", "board", "tier", id, tier] => self.tier(id, tier),
+                ["pm", "board", "edit", id, "--tier", tier] => self.tier(id, tier),
                 ["pm", "board", "review", "disposition-template", "--ticket", id, ref rest @ ..] => self.decide(id, rest.get(1).map(|ordinal| ordinal.parse().unwrap()))?,
                 _ => return Err(format!("모르는 명령: {command}")),
             }

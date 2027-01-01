@@ -442,7 +442,7 @@ fn a_review_of_a_direct_ticket_goes_on() {
     continue_left(&pair, FIRST, 1);
     pair.accept(1);
     let refused = pair.not_closed();
-    assert!(refused.contains("고친 것을 낸다: `pm session submit T-0001 '<글>'`") && !refused.contains("pm board tier"), "{refused}");
+    assert!(refused.contains("고친 것을 낸다: `pm session submit T-0001 '<글>'`") && !refused.contains("--tier"), "{refused}");
     pair.lab.edit(PM_SESSION, &pair.lab.slot().join("a/x.txt"), "고친 쿠폰\n").ok();
     pair.pm("pm session submit T-0001 '지적을 고침'");
     // 그 지적을 적지 않은 통과로는 닫히지 않고, 다음 양식에도 그 지적이 나온다.

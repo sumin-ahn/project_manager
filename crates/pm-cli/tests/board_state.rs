@@ -19,10 +19,9 @@ const DOD_DONE: &str = "## 완료 조건 (Definition of Done)\n- [x] 구현\n";
 const DOD_ALL_DEFERRED: &str = "## 완료 조건 (Definition of Done)\n- [>] 구현 (이월: T-0002 로 병합 — PM 2단계 분할 판정)\n- [>] 테스트 (이월: T-0002 로 병합 — PM 2단계 분할 판정)\n";
 
 /// 명령마다 (출발 상태, 인자, 통과 때 도착 상태).
-const COMMANDS: [(&str, &str, &[&str], &str); 5] = [
+const COMMANDS: [(&str, &str, &[&str], &str); 4] = [
     ("block", "claimed", &["--reason", "차단 사유"], "blocked"),
     ("complete", "claimed", &["--tests-pass", "--allow-missing-log"], "done"),
-    ("discard", "claimed", &["merged", "--reason", "T-0002 로 병합"], "discarded"),
     ("unblock", "blocked", &[], "claimed"),
     ("unclaim", "claimed", &[], "open"),
 ];
@@ -43,7 +42,6 @@ fn seed_with(h: &Home, tid: &str, status: &str, claimed_by: Option<&str>, create
         ("claimed_at", opt(claimed_by.map(|_| "2026-08-20T00:00:00+00:00"))),
         ("completed_at", Value::Null),
         ("depends_on", seq(&[])),
-        ("blocks", seq(&[])),
         ("touches", seq(&[])),
         ("estimate", s("small")),
         ("tags", seq(&[])),
@@ -255,15 +253,29 @@ fn blocked_owner_can_unclaim_without_takeover() {
 fn discard_closes_from_every_active_status() {
     for source in ["open", "claimed", "blocked"] {
         let h = owner_home();
+        h.product_slot("binding", 1, TASK);
         let owner = if source == "open" { None } else { Some("alice/pm_1") };
         seed_with(&h, "T-0001", source, owner, "alice/pm_1", DOD_DONE, &[]);
-        let run = h.pm_env(&["discard", "T-0001", "merged", "--reason", "T-0002 로 병합 — 2단계 분할"], &[SESSION]);
+        let run = h.pm_env(&["discard", "T-0001", "--reason", "T-0002 로 병합 — 2단계 분할"], &[SESSION]);
         assert_eq!(run.code, 0, "{source}: {run:?}");
         let (fm, body) = load(&h.at("T-0001", "discarded"));
         assert_eq!(fm.get("status"), Some(&s("discarded")));
-        assert_eq!(fm.get("disposition"), Some(&s("merged")));
+        assert_eq!(fm.get("disposition"), Some(&s("dropped")));
         assert_eq!(fm.get("disposition_reason"), Some(&s("T-0002 로 병합 — 2단계 분할")));
         assert!(body.contains("## Discarded"));
+    }
+}
+
+/// 다른 사용자나 이 PC 에 없는 task 가 잡은 티켓은 버리지 못한다. 잡은 이가 없으면 된다.
+#[test]
+fn discard_keeps_a_ticket_someone_else_holds() {
+    for (owner, code) in [(Some("bob/pm_1"), 1), (Some("alice/pm_9"), 1), (None, 0)] {
+        let h = owner_home();
+        h.product_slot("binding", 1, TASK);
+        let path = seed_with(&h, "T-0001", "claimed", owner, "alice/pm_1", DOD_DONE, &[]);
+        let run = h.pm_env(&["discard", "T-0001", "--reason", "폐기"], &[SESSION]);
+        assert_eq!((run.code, path.exists()), (code, code == 1), "{owner:?} {run:?}");
+        assert!(owner.is_none_or(|owner| run.err.contains(&format!("{owner} 이 잡았다"))), "{run:?}");
     }
 }
 
@@ -271,7 +283,7 @@ fn discard_closes_from_every_active_status() {
 fn discard_rejects_an_already_terminal_ticket() {
     let h = owner_home();
     seed(&h, "done");
-    let run = h.pm_env(&["discard", "T-0001", "dropped", "--reason", "폐기"], &[SESSION]);
+    let run = h.pm_env(&["discard", "T-0001", "--reason", "폐기"], &[SESSION]);
     assert_eq!(run.code, 1);
     assert!(h.find("T-0001", "done").is_some());
 }
@@ -281,7 +293,7 @@ fn discard_requires_a_reason() {
     let h = owner_home();
     let path = seed(&h, "claimed");
     let before = std::fs::read(&path).unwrap();
-    assert_eq!(h.pm_env(&["discard", "T-0001", "dropped", "--reason=   "], &[SESSION]).code, 1);
+    assert_eq!(h.pm_env(&["discard", "T-0001", "--reason=   "], &[SESSION]).code, 2);
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
@@ -392,10 +404,10 @@ fn all_deferred_completion_is_refused_but_the_discard_path_works() {
     assert_eq!(h.pm_env(&["reopen", "T-0001", "--reason", "처분 종결로 재분류(T-0781 backfill)"], &[SESSION]).code, 0);
     assert_eq!(claim_with_task(&h, "T-0001").code, 0);
     assert_eq!(h.pm_env(&["unclaim", "T-0001"], &[SESSION]).code, 0);
-    let run = h.pm_env(&["discard", "T-0001", "merged", "--reason", "T-0002 로 병합 — 구현분 없음(T-0781 backfill)"], &[SESSION]);
+    let run = h.pm_env(&["discard", "T-0001", "--reason", "T-0002 로 병합 — 구현분 없음(T-0781 backfill)"], &[SESSION]);
     assert_eq!(run.code, 0, "{run:?}");
     let (fm, _) = load(&h.at("T-0001", "discarded"));
-    assert_eq!(fm.get("disposition"), Some(&s("merged")));
+    assert_eq!(fm.get("disposition"), Some(&s("dropped")));
     assert!(h.find("T-0001", "done").is_none());
 }
 
@@ -409,7 +421,7 @@ fn board_git_home(status: &str) -> Home {
     let fm = map(vec![
         ("id", s("T-0001")), ("title", s("t")), ("status", s(status)), ("created", s("2026-08-20")),
         ("created_by", s("bob/other_1")), ("claimed_by", s("bob/other_1")), ("claimed_at", s("2026-08-20T00:00:00+00:00")),
-        ("completed_at", Value::Null), ("depends_on", seq(&[])), ("blocks", seq(&[])), ("touches", seq(&[])),
+        ("completed_at", Value::Null), ("depends_on", seq(&[])), ("touches", seq(&[])),
         ("estimate", s("small")), ("tags", seq(&[])),
     ]);
     common::dump(&board.join("tickets").join(status).join("T-0001-t.md"), &fm, &format!("# T-0001 — t\n\n## 목표\nx\n\n{DOD_DONE}"));
@@ -508,8 +520,8 @@ fn expected_rejection_text(command: &str, tid: &str, status: &str) -> String {
         "block" => format!("cannot block from {status}/"),
         "unclaim" => format!("cannot unclaim {tid}: in {status}/, must be {}", UNCLAIM_SOURCES.join("/")),
         "unblock" => format!("cannot unblock {tid}: in {status}/, must be blocked"),
-        "discard" => format!("cannot discard {tid}: in {status}/, must be {}", pm_core::ticket_rules::ACTIVE_STATUS_DIRS.join("/")),
-        "reopen" => format!("cannot reopen {tid}: in {status}/, must be {}", pm_core::ticket_rules::TERMINAL_STATUS_DIRS.join("/")),
+        "discard" => format!("  {tid}: 이미 끝난 티켓이다 ({status})"),
+        "reopen" => format!("  {tid}: 끝나지 않은 티켓이라 다시 열 것이 없다 ({status})"),
         other => panic!("{other}"),
     }
 }
@@ -522,7 +534,7 @@ fn lifecycle_seed(h: &Home, tid: &str, status: &str) -> PathBuf {
     let fm = map(vec![
         ("id", s(tid)), ("title", s("t")), ("status", s(status)), ("created", s("2026-08-20")),
         ("claimed_by", Value::Null), ("claimed_at", Value::Null), ("completed_at", Value::Null),
-        ("depends_on", seq(&[])), ("blocks", seq(&[])), ("touches", seq(&[])), ("estimate", s("small")), ("tags", seq(&[])),
+        ("depends_on", seq(&[])), ("touches", seq(&[])), ("estimate", s("small")), ("tags", seq(&[])),
     ]);
     h.put(tid, status, &fm, &format!("# {tid} — t\n\n## 목표\nx\n\n## 완료 조건 (Definition of Done)\n- [x] 구현\n"))
 }
@@ -536,7 +548,7 @@ fn lifecycle_args(h: &Home, command: &str, tid: &str) -> Vec<String> {
         "complete" => &["--tests-pass", "--allow-missing-log"],
         "block" => &["--reason", "사유"],
         "unclaim" | "unblock" => &[],
-        "discard" => &["merged", "--reason", "사유"],
+        "discard" => &["--reason", "사유"],
         "reopen" => &["--reason", "사유"],
         other => panic!("{other}"),
     };
@@ -652,7 +664,7 @@ impl Scope {
         let fm = map(vec![
             ("id", s(&tid)), ("title", s(title)), ("status", s("open")), ("created", s("2026-08-20")),
             ("created_by", s(&format!("{user}/{task}"))), ("claimed_by", Value::Null), ("claimed_at", Value::Null),
-            ("completed_at", Value::Null), ("depends_on", seq(&[])), ("blocks", seq(&[])), ("touches", seq(&[])),
+            ("completed_at", Value::Null), ("depends_on", seq(&[])), ("touches", seq(&[])),
             ("estimate", s("small")), ("tags", seq(&[])),
         ]);
         let path = self.h.tickets().join("open").join(format!("{tid}-x.md"));
@@ -788,7 +800,8 @@ fn task_lens_isolates_by_binding() {
     assert!(!ids.contains(&comp.al1_claim) && !ids.contains(&comp.al2_claim));
     assert!(!ids.contains(&be_docs));
     assert!(comp.bob_all().is_disjoint(&ids));
-    assert_eq!(ids, set_of(&[&al_refactor, &comp.al1_open, &comp.al2_open]));
+    // 같은 사용자의 다른 task 가 낸 열린 티켓은 들지 않는다.
+    assert_eq!(ids, set_of(&[&al_refactor]));
 }
 
 #[test]
@@ -802,7 +815,7 @@ fn list_task_flag_is_consumed_not_silent_noop() {
     assert!(comp.bob_all().is_disjoint(&task_ids));
     let none_ids = sc.view(&["--task", "nonexistent"], None);
     assert!(!none_ids.contains(&al_refactor) && !none_ids.contains(&comp.al1_claim));
-    assert_eq!(none_ids, set_of(&[&comp.al1_open, &comp.al2_open]));
+    assert_eq!(none_ids, set_of(&[]));
 }
 
 #[test]
@@ -910,8 +923,8 @@ fn write_command_finishes_dashboard_and_sync_with_an_id_less_ticket() {
 fn non_mapping_frontmatter_stops_every_write_command_before_any_change() {
     let cases: [(&str, &[&str]); 6] = [
         ("open", &["block", "T-0002", "--reason", "r"]),
-        ("open", &["tier", "T-0002", "hard"]),
-        ("open", &["discard", "T-0002", "dropped", "--reason", "r"]),
+        ("open", &["edit", "T-0002", "--tier", "hard"]),
+        ("open", &["discard", "T-0002", "--reason", "r"]),
         ("claimed", &["complete", "T-0002", "--tests-pass", "--allow-missing-log"]),
         ("claimed", &["unclaim", "T-0002"]),
         ("open", &["claim", "T-0002", "--task", "pm_1"]),
@@ -1003,7 +1016,7 @@ fn discard_stops_before_moving_when_rounds_cannot_be_read() {
     std::fs::create_dir_all(&rounds).unwrap();
     std::fs::write(rounds.join("notes.txt"), "x").unwrap();
     let before = tree_snapshot(&h.tickets());
-    let run = h.pm_env(&["discard", "T-0001", "dropped", "--reason", "r"], &[SESSION]);
+    let run = h.pm_env(&["discard", "T-0001", "--reason", "r"], &[SESSION]);
     assert_eq!(run.code, 1, "{run:?}");
     assert!(run.err.contains("[엔진 오류] RoundsError"), "{}", run.err);
     assert_eq!(tree_snapshot(&h.tickets()), before);
@@ -1107,18 +1120,19 @@ fn real_git(real: pm_infra::git::RealGit<'_>) -> Box<dyn pm_infra::git::GitRunne
 }
 
 /// block·complete·discard·reopen·unclaim --takeover 의 이동·쓰기가 board 잠금 안인지 — 이동 뒤 첫 시각 읽기(노트·완료 시각)에서
-/// 잠금이 잡혀 있어야 한다. 시각을 읽지 않는 unblock·`--takeover` 없는 unclaim·tier·design 은 이 방법으로 볼 수 없다(라운드 파일).
+/// 잠금이 잡혀 있어야 한다. 시각을 읽지 않는 unblock·`--takeover` 없는 unclaim 은 이 방법으로 볼 수 없다(라운드 파일).
 #[test]
 fn write_commands_move_and_write_inside_the_board_lock() {
     let cases: [(&str, &str, Option<&str>, &[&str], &str); 5] = [
         ("block", "claimed", Some("alice/pm_1"), &["--reason", "r"], "blocked"),
         ("complete", "claimed", Some("alice/pm_1"), &["--tests-pass", "--allow-missing-log"], "done"),
-        ("discard", "claimed", Some("alice/pm_1"), &["merged", "--reason", "r"], "discarded"),
+        ("discard", "claimed", Some("alice/pm_1"), &["--reason", "r"], "discarded"),
         ("reopen", "done", Some("alice/pm_1"), &["--reason", "r"], "open"),
         ("unclaim", "claimed", Some("bob/other_1"), &["--takeover", "--reason", "r", "--task", TASK], "open"),
     ];
     for (command, source, owner, args, dest) in cases {
         let h = owner_home();
+        h.product_slot("binding", 1, TASK);
         let path = seed_with(&h, "T-0001", source, owner, "alice/pm_1", DOD_DONE, &[]);
         let clock = LockPeekClock {
             home: h.engine_home(),

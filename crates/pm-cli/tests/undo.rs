@@ -1,0 +1,179 @@
+//! 고치는 명령이 한 것을 되돌리는 `pm undo`(T-1210).
+
+use crate::board_edit::{commands, done, lab, place, refused, state, ticket, typed, OTHER};
+use crate::common::Home;
+use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION, TASK};
+
+/// 두 저장소의 커밋된 글 전부와 작업 폴더의 고친 것.
+fn trees(lab: &SessionLab) -> Vec<String> {
+    let one = |folder: std::path::PathBuf| [lab.slots.git(&folder, &["rev-parse", "HEAD^{tree}"]), lab.slots.git(&folder, &["diff", "HEAD"])];
+    // PM 홈의 트리에는 board 의 커밋 번호가 들어 있다.
+    let home = lab.slots.git(&lab.home, &["ls-tree", "-r", "HEAD"]).lines().filter(|line| !line.starts_with("160000")).collect::<Vec<_>>().join("\n");
+    one(lab.board()).into_iter().chain([home]).collect()
+}
+
+/// 결과의 끝 줄에 적힌 되돌리는 명령의 커밋.
+fn undo_of(out: &str) -> String {
+    commands(out).last().unwrap().strip_prefix("pm undo ").unwrap_or_else(|| panic!("{out}")).to_string()
+}
+
+/// S3. 고친 명령마다 되돌리면 두 저장소의 글이 바이트까지 처음과 같고, 되돌린 것을 되돌리면 고친 것이 된다.
+#[test]
+fn every_fix_goes_back_to_the_same_bytes() {
+    let lab = lab("undo-bytes");
+    lab.pm(Some(PM_SESSION), &["board", "cluster", "new", "pay", "--tickets", "T-0006,T-0007", "--task", TASK]).ok();
+    done(&lab, &["board", "discard", "T-0005", "--reason", "필요 없음"]);
+    for args in [
+        &["board", "edit", "T-0003", "--title", "정산 내려받기", "--tag", "+ui,-api", "--depends", "T-0004", "--touches", "none", "--tier", "hard"][..],
+        &["board", "edit", "T-0003", "T-0004", "--move-to", OTHER],
+        &["board", "edit", "T-0006", "T-0007", "--cluster", CLUSTER],
+        &["board", "edit", "T-0006", "--move-to", OTHER],
+        &["board", "discard", "T-0004", "T-0006", "--into", "T-0003", "--reason", "잘못 만듦"],
+        &["board", "reopen", "T-0005", "--reason", "필요함"],
+    ] {
+        let before = trees(&lab);
+        let fixed = done(&lab, args);
+        let after = trees(&lab);
+        assert_ne!(before, after);
+        let back = done(&lab, &["undo", &undo_of(&fixed)]);
+        assert_eq!(trees(&lab), before, "{args:?}\n{back}");
+        done(&lab, &["undo", &undo_of(&back)]);
+        assert_eq!(trees(&lab), after, "{args:?}");
+        done(&lab, &["undo", &undo_of(&fixed)]);
+        assert_eq!(done(&lab, &["undo", &undo_of(&fixed)]), "이미 되돌아가 있다\n");
+        assert_eq!(trees(&lab), before, "{args:?}");
+    }
+}
+
+/// 고친 뒤에 잡고, 다른 칸과 본문을 고치고, 새 글을 쓰는 중이어도 그 고침만 되돌린다.
+#[test]
+fn later_changes_stay() {
+    let lab = lab("undo-later");
+    let fixed = undo_of(&done(&lab, &["board", "edit", "T-0003", "--title", "정산 내려받기", "--tag", "+ui"]));
+    done(&lab, &["board", "edit", "T-0003", "--tier", "hard", "--cluster", CLUSTER]);
+    lab.pm(Some(PM_SESSION), &["board", "claim", "T-0003", "--task", TASK]).ok();
+    let path = lab.board().join("tickets/claimed/T-0003-정산-내려받기.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.clone() + "\n## 메모\n올린 글\n").unwrap();
+    lab.commit_board("본문");
+    std::fs::write(&path, text + "\n## 메모\n올린 글\n쓰는 중인 글\n").unwrap();
+    let guide = lab.home.join(".project_manager/wiki/domain/guide.md");
+    write(&guide, &(std::fs::read_to_string(&guide).unwrap() + "쓰는 중인 안내\n"));
+
+    let out = done(&lab, &["undo", &fixed]);
+    for line in ["T-0003 제목: 정산 내려받기 → 정산 내려받끼", "T-0003 태그: -ui", "파일 이름: T-0003-정산-내려받기.md → T-0003-정산-내려받끼.md"] {
+        assert!(out.contains(&format!("  {line}\n")), "{line}\n{out}");
+    }
+    assert!(out.contains("알릴 것\n  쓰던 글도 함께 올라간다"), "{out}");
+    assert_eq!(place(&lab, "T-0003"), "claimed/T-0003-정산-내려받끼.md");
+    let text = ticket(&lab, "T-0003");
+    for kept in ["tier: hard\n", "claimed_by: t@t/main\n", "\n# T-0003 — 정산 내려받끼\n", "tags: [api]\n", "올린 글\n쓰는 중인 글\n"] {
+        assert!(text.contains(kept), "{kept}\n{text}");
+    }
+    let guide = lab.read(".project_manager/wiki/domain/guide.md");
+    assert!(guide.contains("T-0003-정산-내려받끼.md") && guide.ends_with("쓰는 중인 안내\n"), "{guide}");
+}
+
+/// 고칠 때 쓰던 본문은 따로 커밋되어 되돌려도 남는다.
+#[test]
+fn a_body_being_written_survives_the_undo() {
+    let lab = lab("undo-draft");
+    let path = lab.board().join("tickets/open/T-0004-x.md");
+    let text = std::fs::read_to_string(&path).unwrap() + "쓰던 본문\n";
+    std::fs::write(&path, &text).unwrap();
+    let out = done(&lab, &["board", "edit", "T-0004", "--tier", "hard"]);
+    assert!(out.contains("쓰던 글도 함께 올라간다(따로 커밋해서 되돌려도 남는다): .project_manager/board/tickets/open/T-0004-x.md"), "{out}");
+    assert_eq!(lab.slots.git(&lab.board(), &["log", "-2", "--format=%s"]), "edit T-0004 (난이도)\n쓰던 글\n");
+    done(&lab, &["undo", &undo_of(&out)]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+/// 같은 곳이 또 바뀌었으면 아무것도 바꾸지 않고 앞의 값과 지금 값을 보인다. PM 홈의 것도 board 를 올리기 전에 본다.
+#[test]
+fn a_place_changed_again_stops_the_undo() {
+    let lab = lab("undo-again");
+    let fixed = undo_of(&done(&lab, &["board", "edit", "T-0003", "--title", "정산 내려받기", "--tag", "+ui"]));
+    let second = undo_of(&done(&lab, &["board", "edit", "T-0003", "--title", "정산 내려받기 v2"]));
+    let said = refused(&lab, &["undo", &fixed]);
+    assert!(said.starts_with(&format!("멈춤: {fixed} edit T-0003 (제목, 태그) 뒤에 같은 자리가 또 바뀌었다.\n")), "{said}");
+    assert!(said.contains("  T-0003 제목: 앞의 값 \"정산 내려받끼\", 지금 \"정산 내려받기 v2\"\n") && said.contains("고치려면: `pm board edit T-0003 --title '<제목>'`"), "{said}");
+    done(&lab, &["undo", &second]);
+
+    let guide = ".project_manager/wiki/domain/guide.md";
+    let text = lab.read(guide);
+    write(&lab.home.join(guide), &text.replace("[정산]", "[정산 안내]"));
+    for args in [&["commit", "-qam", "안내 고침"][..], &["push", "-q"]] {
+        lab.slots.git(&lab.home, args);
+    }
+    let said = refused(&lab, &["undo", &fixed]);
+    assert!(said.contains(guide), "{said}");
+}
+
+/// 그 뒤에 달라진 기다림과 묶음을 깨는 되돌리기는 까닭을 보이고 멈춘다.
+#[test]
+fn an_undo_keeps_what_edit_would_refuse() {
+    let lab = lab("undo-rules");
+    let freed = undo_of(&done(&lab, &["board", "edit", "T-0005", "--depends", "none"]));
+    done(&lab, &["board", "edit", "T-0004", "--depends", "T-0005"]);
+    assert!(refused(&lab, &["undo", &freed]).contains("  T-0005 먼저 끝낼 티켓이 돌고 돈다: T-0005 → T-0004 → T-0005\n"));
+    done(&lab, &["board", "discard", "T-0004", "--reason", "필요 없음"]);
+    assert!(refused(&lab, &["undo", &freed]).contains("  T-0005 T-0004 는 버린 티켓이라 먼저 끝낼 수 없다\n"));
+    let opened = undo_of(&done(&lab, &["board", "reopen", "T-0004", "--reason", "필요함"]));
+    done(&lab, &["board", "edit", "T-0006", "--depends", "T-0004"]);
+    let said = refused(&lab, &["undo", &opened]);
+    assert!(said.contains("  T-0004 T-0006 가 이 티켓을 기다린다. 그것까지 고치며 버린다: `pm board discard T-0004 --reason '<까닭>'`\n"), "{said}");
+
+    done(&lab, &["board", "edit", "T-0007", "--cluster", CLUSTER]);
+    let left = undo_of(&done(&lab, &["board", "edit", "T-0007", "--cluster", "none"]));
+    let record = lab.board().join(format!("tickets/clusters/{CLUSTER}.md"));
+    write(&record, &std::fs::read_to_string(&record).unwrap().replace("status: open", "status: done"));
+    lab.commit_board("닫힘");
+    assert!(refused(&lab, &["undo", &left]).contains(&format!("  T-0007 묶음 {CLUSTER} 은 끝났거나 끝내는 중이라 티켓을 더할 수 없다\n")));
+}
+
+/// 되돌리지 않는 것마다 대신 할 것을 보인다.
+#[test]
+fn other_commits_name_what_to_do_instead() {
+    let lab = lab("undo-others");
+    assert_eq!(lab.pm(None, &["undo"]).ok(), "되돌릴 수 있는 고침이 없다\n");
+    let head = |lab: &SessionLab| lab.slots.git(&lab.board(), &["rev-parse", "--short=7", "HEAD"]).trim().to_string();
+    lab.pm(Some(PM_SESSION), &["board", "edit", "T-0003", "--cluster", CLUSTER]).ok();
+    lab.pm(Some(PM_SESSION), &["board", "claim", "T-0003", "--task", TASK]).ok();
+    let said = refused(&lab, &["undo", &head(&lab)]);
+    assert!(said.contains("claim T-0003") && said.contains("pm board unclaim"), "{said}");
+    let fixed = undo_of(&done(&lab, &["board", "edit", "T-0004", "--tier", "hard"]));
+    for given in ["0123456", "xyz"] {
+        assert!(refused(&lab, &["undo", given]).contains("`pm undo`"), "{given}");
+    }
+    // 번호가 바뀌었으면 지금 번호를 보인다.
+    assert_eq!(lab.rename(&["board", "reid", "T-0004=T-0104"]).code, 0);
+    assert!(refused(&lab, &["undo", &fixed]).contains("  T-0004 번호가 T-0104 로 바뀌었다. 지금 번호로 고친다: `pm board edit T-0104 …`\n"));
+    let said = refused(&lab, &["undo", &head(&lab)]);
+    assert!(said.contains("이름이나 번호를 바꾼 것은 같은 명령에 지금 것과 앞의 것을 거꾸로 적어 다시 바꾼다"), "{said}");
+    // 목록에 나온 것을 그대로 되돌린다. 읽기만 한다.
+    let before = state(&lab);
+    let shown = lab.pm(None, &["undo"]).ok();
+    assert_eq!(state(&lab), before);
+    let rows: Vec<&str> = shown.lines().filter(|line| line.starts_with("  ")).collect();
+    assert!(rows.len() == 2 && rows[0].ends_with("edit T-0004 (난이도)") && rows[1].ends_with(&format!("edit T-0003 (묶음)")), "{shown}");
+    assert_eq!(typed(&lab, &format!("pm undo {} --dry-run", rows[0].split_whitespace().next().unwrap())).code, 1);
+}
+
+/// board 를 떼지 않은 홈. 티켓과 문서가 커밋 하나다.
+#[test]
+fn a_home_without_a_separate_board_undoes_one_commit() {
+    let home = Home::inline("undo-inline", Some("alice"));
+    let path = home.tickets().join("open/T-0001-x.md");
+    write(&path, "---\nid: T-0001\ntitle: 옛 제목\nstatus: open\ncreated_by: alice/main\nclaimed_by: null\ndepends_on: []\ntags: [api]\n---\n# T-0001 — 옛 제목\n");
+    home.write(".project_manager/wiki/log/current.md", "# 로그\n[앞](../tickets/open/T-0001-x.md)\n");
+    let remote = home.with_home_remote();
+    let tree = || home.git(&home.root, &["rev-parse", "HEAD^{tree}"]);
+    let before = tree();
+    let run = home.pm(&["edit", "T-0001", "--title", "새 제목"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(std::fs::read_to_string(home.root.join(".project_manager/wiki/log/current.md")).unwrap().contains("T-0001-새-제목.md"));
+    let mut undo = crate::common::hermetic(env!("CARGO_BIN_EXE_pm"), &home.tmp);
+    let undo = undo.arg("--home").arg(&home.root).args(["undo", &undo_of(&run.out)]).output().unwrap();
+    assert_eq!((undo.status.code(), tree()), (Some(0), before.clone()), "{undo:?}");
+    assert_eq!(home.git(&remote, &["rev-parse", "main^{tree}"]), before);
+}

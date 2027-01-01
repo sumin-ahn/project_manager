@@ -126,7 +126,7 @@ fn refused_assignments_write_nothing() {
     refuse("pm session assign developer T-0001 -", &grant_text(), &["1회 허용"]);
     refuse("pm session assign developer T-0009 '글'", "", &["T-0009 티켓이 없다"]);
     refuse("pm session assign qa T-0001 '글'", "", &["qa"]);
-    refuse("pm session assign developer-hard T-0001 '글'", "", &["`pm board tier T-0001 hard`"]);
+    refuse("pm session assign developer-hard T-0001 '글'", "", &["`pm board edit T-0001 --tier hard`"]);
     refuse("pm session assign developer C-coupon '글'", "", &["티켓 번호로 맡긴다"]);
     refuse("pm session assign Developer T-0001 '글'", "", &["세션 이름"]);
     assert_eq!(lab.shell(&pm, "pm session assign developer T-0001").exits(2).contains("사용법"), true);

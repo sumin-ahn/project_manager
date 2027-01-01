@@ -9,7 +9,7 @@ use crate::cli::{ClusterCommand, ClusterNewArgs};
 use crate::session_cmd::stop;
 use crate::task_args::{claim_code_tree, execution_actor};
 use pm_core::cluster_rules::{
-    cluster_branch_name, cluster_id_for_name, is_auto_cluster_id, new_cluster_fm, validate_cluster_name, CLUSTER_MEMBER_REJECT_STATUSES,
+    cluster_branch_name, cluster_id_for_name, new_cluster_fm, validate_cluster_name, CLUSTER_MEMBER_REJECT_STATUSES,
     CLUSTER_STATUS_OPEN,
 };
 use pm_core::exit::{EngineError, Exit, PmError};
@@ -23,12 +23,16 @@ use pm_infra::home_docs::spike_problem;
 use pm_infra::lease_store::read_lease_rows_once;
 use pm_infra::paths::{display, rel_to_repo};
 use pm_infra::record_push::{push_record_saying, record_pending, Edits, Place, Planned};
+use pm_infra::pool_store::read_records;
+use pm_infra::session_store::caller;
+use pm_infra::ticket_fix::{left_lines, may_fix, move_member, Act};
 use pm_infra::ticket_store::{
     cluster_of_record, cluster_record_path, cluster_tickets, find_ticket_exact, load_cluster, load_ticket_soft, read_ticket, write_cluster,
     write_ticket,
 };
 use pm_pycompat::pyfmt::{py_repr_str, py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const DRAFT_STATUS: &str = "draft";
@@ -63,13 +67,13 @@ fn parse_members(raw: &str) -> Result<Vec<String>, String> {
     Ok(members)
 }
 
-/// 확인한 멤버 — ID, 경로, 머리말, 본문, 옛 묶음.
+/// 확인한 멤버 — ID, 상태, 경로, 머리말, 본문.
 struct Member {
     tid: String,
+    status: String,
     path: PathBuf,
     fm: Value,
     body: String,
-    owner: Option<String>,
 }
 
 /// 만든 묶음. 멤버, draft 인 멤버, 통합 브랜치의 설명.
@@ -77,6 +81,8 @@ struct NewCluster {
     members: Vec<Member>,
     drafts: Vec<String>,
     branch_note: String,
+    /// 다른 묶음에서 옮겨 온 것의 줄.
+    moved: Vec<String>,
 }
 
 /// 이 명령이 새로 만든 통합 브랜치.
@@ -92,34 +98,6 @@ fn stripped(fm: &Value, key: &str) -> String {
         Some(value) if value.truthy() => py_strip(&py_str(value)).to_string(),
         _ => String::new(),
     }
-}
-
-fn set_key(fm: &mut Value, key: &str, value: Value) -> Result<(), PmError> {
-    let Value::Map(entries) = fm else {
-        return Err(EngineError::new("형식 오류", format!("머리말이 매핑이 아니다 ({})", fm.type_name())).into());
-    };
-    match entries.iter_mut().find(|(name, _)| matches!(name, Value::Str(k) if k == key)) {
-        Some((_, slot)) => *slot = value,
-        None => entries.push((Value::Str(key.to_string()), value)),
-    }
-    Ok(())
-}
-
-/// `_cluster_release_member(home, cluster, tid)` — 옛 묶음 기록에서 멤버를 뺀다. 발행이 만든 크기 1 묶음 기록(이름이 티켓 ID, 브랜치
-/// 없음)이 비면 파일을 지운다(없음은 이미 원하는 상태).
-fn release_member(ctx: &Ctx, edits: &mut Edits, owner: &str, tid: &str) -> Result<(), PmError> {
-    let Some(mut fm) = load_cluster(&ctx.home, owner, ctx.out)? else { return Ok(()) };
-    let members: Vec<String> = cluster_tickets(&fm).into_iter().filter(|member| member != tid).collect();
-    set_key(&mut fm, "tickets", Value::Seq(members.iter().map(|member| Value::Str(member.clone())).collect()))?;
-    if members.is_empty() && is_auto_cluster_id(owner).is_some() && field_is_empty(&fm, "branch") {
-        return edits.remove(&cluster_record_path(&ctx.home, owner));
-    }
-    write_cluster(edits, &ctx.home, &fm).map(|_| ())
-}
-
-/// `not fm.get(key)` — 칸이 없거나 거짓 값인가.
-fn field_is_empty(fm: &Value, key: &str) -> bool {
-    !fm.get(key).is_some_and(Value::truthy)
 }
 
 /// Python `f"{value}"` — None 은 `None`.
@@ -166,7 +144,7 @@ fn cmd_cluster_new(ctx: &Ctx, args: &ClusterNewArgs) -> Result<Exit, PmError> {
             ctx.out.err_line(&format!("  ⚠ 방금 만든 통합 브랜치 {branch} 를 지우지 못했다: {}", crate::record::reason(&error)));
         }
     }
-    let (NewCluster { members: members_found, drafts, branch_note }, note) = match recorded? {
+    let (NewCluster { members: members_found, drafts, branch_note, moved }, note) = match recorded? {
         Ok(recorded) => (recorded.done, recorded.note),
         Err(exit) => return Ok(exit),
     };
@@ -177,6 +155,9 @@ fn cmd_cluster_new(ctx: &Ctx, args: &ClusterNewArgs) -> Result<Exit, PmError> {
         members.join(", ")
     ));
     ctx.out.line(&format!("  통합 브랜치 {branch} — {branch_note}"));
+    for line in &moved {
+        ctx.out.line(&format!("  {line}"));
+    }
     if let Some(spike) = &spike {
         ctx.out.line(&format!("  설계 spike: {spike}"));
     }
@@ -210,6 +191,8 @@ fn new_plan(
             &format!("[중단] 이미 있는 묶음 기록: {} (멤버 조회는 `cluster show`)", rel_to_repo(&ctx.home, &record_path)),
         )));
     }
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    let caller = caller(&ctx.home, ctx.env)?;
     let mut resolved: Vec<Member> = Vec::new();
     let mut drafts: Vec<String> = Vec::new();
     for tid in members {
@@ -223,20 +206,17 @@ fn new_plan(
         let (fm, body) = read_ticket(edits, &ctx.home, &path)?;
         let owner = cluster_of_record(&ctx.home, tid, ctx.out)?;
         if let Some(owner) = owner.as_deref().filter(|owner| *owner != cluster) {
-            let size = cluster_members(&ctx.home, owner, ctx.out)?.len();
-            if size > 1 {
-                return Ok(Planned::Stop(reject(
-                    ctx,
-                    &format!(
-                        "[중단] {tid} 는 이미 다른 묶음의 멤버다: {owner}(멤버 {size}) — 소속 이동은 엔진이 조용히 하지 않는다(옛 묶음을 먼저 정리하라)."
-                    ),
-                )));
+            // 여럿이 든 묶음에서 나오는 것은 옮기기다. 일하는 중이거나 잡은 티켓은 옮기지 않는다.
+            if cluster_members(&ctx.home, owner, ctx.out)?.len() > 1 {
+                if let Some(why) = may_fix(ctx, &records, caller.as_ref(), tid, &status, &fm, Act::Move)? {
+                    return Ok(Planned::Stop(reject(ctx, &format!("[중단] {tid} 는 묶음 {owner} 의 멤버다. {why}"))));
+                }
             }
         }
         if status == DRAFT_STATUS {
             drafts.push(tid.clone());
         }
-        resolved.push(Member { tid: tid.clone(), path, fm, body, owner });
+        resolved.push(Member { tid: tid.clone(), status, path, fm, body });
     }
     let (tree, current) = publish_base_branch(ctx, Some(identity))?;
     let Some(tree) = tree else {
@@ -266,16 +246,18 @@ fn new_plan(
     let tid_list: Vec<String> = members.to_vec();
     let record = new_cluster_fm(cluster, &tid_list, Some(&base), Some(branch), spike);
     write_cluster(edits, &ctx.home, &record)?;
+    let mut left: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for member in &mut resolved {
-        if stripped(&member.fm, "cluster") != cluster {
-            set_key(&mut member.fm, "cluster", Value::Str(cluster.to_string()))?;
+        let before = stripped(&member.fm, "cluster");
+        if let Some(owner) = move_member(ctx, edits, &mut member.fm, &member.tid, &member.status, Some(cluster))? {
+            left.entry(owner).or_default().push(member.tid.clone());
+        }
+        if before != cluster {
             write_ticket(edits, &member.path, &member.fm, &member.body)?;
         }
-        if let Some(owner) = member.owner.as_deref().filter(|owner| *owner != cluster) {
-            release_member(ctx, edits, owner, &member.tid)?;
-        }
     }
-    Ok(Planned::Go { message: format!("cluster new {cluster}"), done: NewCluster { members: resolved, drafts, branch_note } })
+    let moved = left_lines(ctx, edits, &left)?;
+    Ok(Planned::Go { message: format!("cluster new {cluster}"), done: NewCluster { members: resolved, drafts, branch_note, moved } })
 }
 
 /// 링크를 따라가는 있음 확인 — 없음은 `NotFound`·`NotADirectory` 뿐.

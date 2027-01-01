@@ -8,6 +8,13 @@ fn new_ticket(lab: &SessionLab, task: &str) -> String {
     lab.pm(Some(PM_SESSION), &["board", "new", "새 티켓", "--task", task, "--touches", "none"]).ok()
 }
 
+/// 지난 이름으로 부른 조회의 표준 출력. 안내 `told` 는 표준 오류의 첫 줄이다.
+fn read(lab: &SessionLab, args: &[&str], told: &str) -> String {
+    let run = lab.pm(None, args).run.unwrap();
+    assert!(run.code == 0 && run.err.starts_with(told), "{args:?} {run:?}");
+    run.out
+}
+
 #[test]
 fn old_names_are_corrected_or_refused() {
     let lab = SessionLab::new("old-names");
@@ -18,11 +25,11 @@ fn old_names_are_corrected_or_refused() {
         assert_eq!(lab.rename(args).code, 0, "{args:?}");
     }
     let board = lab.slots.board_commits();
-    // 읽는 명령은 첫 줄에 알리고 이어 간다.
-    let shown = lab.pm(None, &["board", "show", "T-0001"]).ok();
-    assert!(shown.starts_with("T-0001 는 T-0101 로 바뀌었다\n") && shown.contains("# T-0101"), "{shown}");
-    assert!(lab.pm(None, &["domain", "affected", "--ticket=T-0001"]).ok().starts_with("T-0001 는 T-0101 로 바뀌었다\n"));
-    assert!(lab.pm(None, &["board", "list", "--task", TASK]).ok().starts_with("main 는 coupon 로 바뀌었다\n"));
+    // 읽는 명령은 표준 오류에 알리고 이어 간다.
+    let shown = read(&lab, &["board", "show", "T-0001"], "T-0001 는 T-0101 로 바뀌었다\n");
+    assert!(shown.contains("# T-0101"), "{shown}");
+    read(&lab, &["domain", "affected", "--ticket=T-0001"], "T-0001 는 T-0101 로 바뀌었다\n");
+    read(&lab, &["board", "list", "--task", TASK], "main 는 coupon 로 바뀌었다\n");
     // 쓰는 명령은 돌지 않고 고친 명령을 보인다.
     let long = "가".repeat(100);
     for (session, args, wanted) in [
@@ -79,8 +86,8 @@ fn a_number_names_the_last_ticket_that_had_it() {
         assert_eq!(lab.rename(&[&["board", "reid"], first].concat()).code, 0);
         assert_eq!(lab.rename(&["board", "reid", then]).code, 0);
         assert_eq!((former(&lab, "T-0009").as_str(), former(&lab, other.0).as_str()), (moved, other.1), "{tag}");
-        let shown = lab.pm(None, &["board", "show", "T-0002"]).ok();
-        assert!(shown.starts_with("T-0002 는 T-0009 로 바뀌었다\n") && shown.contains("# T-0009"), "{tag}: {shown}");
+        let shown = read(&lab, &["board", "show", "T-0002"], "T-0002 는 T-0009 로 바뀌었다\n");
+        assert!(shown.contains("# T-0009"), "{tag}: {shown}");
         let refused = lab.pm(Some(PM_SESSION), &["board", "claim", "T-0002", "--task", TASK]).exits(1);
         assert!(refused.contains("pm board claim T-0009") || refused.contains(" board claim T-0009 "), "{tag}: {refused}");
     }
@@ -158,8 +165,7 @@ fn only_the_value_of_an_option_is_corrected() {
     lab.pm(None, &["config", "task", "new", "task"]).ok();
     lab.open_pm();
     assert_eq!(lab.rename(&["config", "task", "rename", "task", "doc"]).code, 0);
-    let shown = lab.pm(None, &["board", "list", "--task=task"]).ok();
-    assert!(shown.starts_with("task 는 doc 로 바뀌었다\n"), "{shown}");
+    read(&lab, &["board", "list", "--task=task"], "task 는 doc 로 바뀌었다\n");
     let refused = lab.pm(Some(PM_SESSION), &["board", "claim", "T-0001", "--task=task"]).exits(1);
     assert!(refused.contains("board claim T-0001 --task=doc`"), "{refused}");
 }

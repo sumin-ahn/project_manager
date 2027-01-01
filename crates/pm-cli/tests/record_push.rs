@@ -85,7 +85,7 @@ fn a_command_that_cannot_push_leaves_nothing() {
     let w = Pcs::new("rp-away");
     let before = (status(&w.a), w.a.git(&w.a.board_root, &["rev-parse", "HEAD"]), w.on_remote());
     std::fs::rename(w.a.remote(), w.away()).unwrap();
-    for args in [&["board", "new", "x", "--task", TASK][..], &["board", "claim", "T-0001", "--task", TASK], &["board", "discard", "T-0001", "dropped", "--reason", "r", "--task", TASK]] {
+    for args in [&["board", "new", "x", "--task", TASK][..], &["board", "claim", "T-0001", "--task", TASK], &["board", "discard", "T-0001", "--reason", "r"]] {
         let run = pm(&w.a, args);
         assert_eq!((run.code, run.out.as_str()), (1, ""), "{run:?}");
         assert!(run.err.contains(UNREACHABLE), "{run:?}");

@@ -5,13 +5,14 @@
 //! 확인을 모두 지난 뒤에만 파일을 옮긴다.
 //! 제품 트리·기준 브랜치는 한 번만 구한다(Python 은 잠금 밖과 안에서 두 번, 다른 동작 14).
 
-use crate::cli::{NewArgs, PromoteScopeArgs, ShowArgs};
+use crate::cli::{NewArgs, PromoteArgs, PromoteScopeArgs};
 use crate::record::record;
 use crate::task_args::{claim_code_tree, execution_actor, task_required};
 use pm_core::body_lint::{format_issues, LintIssue};
 use pm_core::cluster_rules::{new_cluster_fm, ticket_cluster, CLUSTER_ID_PREFIX};
 use pm_core::design_rules::{resolve_design, validate_design};
 use pm_core::exit::{EngineError, Exit, PmError};
+use pm_core::fix_rules::words;
 use pm_core::identity_args::Identity;
 use pm_core::ticket_rules::{created_by_session, slugify, validate_prefix};
 use pm_core::wiki_lint::{family_scope, valid_family_scope};
@@ -26,9 +27,10 @@ use pm_infra::lease_store::{identity_tag, read_lease_rows_once, task_prefix, Lea
 use pm_infra::paths::{decisions_dir, display, rel_to_repo, resolve_lenient, specs_dir, template_file, tickets_dir};
 use pm_infra::prefix_registry::{require_prefix_user_ack, revalidate_prefix_user_ack};
 use pm_infra::stores::rounds_dir;
+use pm_infra::ticket_fix::depend_problem;
 use pm_infra::record_push::{changed_paths, push_record_saying, Edits, Place, Planned};
 use pm_infra::ticket_store::{
-    find_ticket_for_mutation, load_error, load_ticket, move_ticket_edit, next_id, read_ticket, require_mapping, ticket_document, write_cluster,
+    find_ticket_for_mutation, load_error, load_ticket, move_ticket_edit, next_id, read_ticket, require_mapping, set_key, ticket_document, write_cluster,
     write_ticket, FindTicketError, LoadError,
 };
 use pm_pycompat::pyfmt::{py_repr_str, py_str, py_strip};
@@ -51,18 +53,9 @@ fn text(value: &str) -> Value {
     Value::Str(value.to_string())
 }
 
-/// 머리말 키 하나를 바꾸거나 끝에 더한다(Python `fm[key] = value`, 있던 키는 제자리).
-fn set_key(fm: &mut Value, key: &str, value: Value) {
-    let Value::Map(entries) = fm else { unreachable!("매핑 확인을 지난 머리말") };
-    match entries.iter_mut().find(|(name, _)| matches!(name, Value::Str(k) if k == key)) {
-        Some((_, slot)) => *slot = value,
-        None => entries.push((text(key), value)),
-    }
-}
-
-/// `x.split(",") if x else []`.
-fn split_list(raw: Option<&str>) -> Value {
-    Value::Seq(raw.filter(|raw| !raw.is_empty()).map(|raw| raw.split(',').map(text).collect()).unwrap_or_default())
+/// 쉼표로 나눈 값의 목록 칸.
+fn list_value(raw: Option<&str>) -> Value {
+    Value::Seq(words(raw.unwrap_or_default()).iter().map(|word| text(word)).collect())
 }
 
 fn fs_error(error: FsError) -> PmError {
@@ -164,7 +157,7 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
         _ => String::new(),
     };
     let draft_body = tmpl_body.replace(TEMPLATE_ID_TOKEN, &draft_lint_id).replace(TEMPLATE_TITLE_TOKEN, &args.title);
-    let touches = split_list(args.touches.as_deref());
+    let touches = list_value(args.touches.as_deref());
     let draft_first = !format_issues(&draft_lint_id, &draft_body, true, Some(&touches)).is_empty();
     // Python `args.repo or args.slot` — 빈 `--repo`·`--slot 0` 은 위치 인자가 아니다. 잠금 안 판정도 이 값을 쓴다.
     let positional = args.repo.as_deref().is_some_and(|repo| !repo.is_empty()) || args.slot.is_some_and(|slot| slot != 0);
@@ -186,6 +179,13 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
             let expected = precheck.as_deref().expect("잠금 밖 판정이 있는 접두");
             prefix = Some(revalidate_prefix_user_ack(&ctx.home, ctx.out, requested, args.user_ack.as_deref(), expected, choice.surface)?);
         }
+        let mut problems = Vec::new();
+        for dep in words(args.depends.as_deref().unwrap_or_default()) {
+            problems.extend(depend_problem(ctx, None, &dep)?);
+        }
+        if !problems.is_empty() {
+            return Ok(Planned::Stop(reject_line(ctx, &format!("멈춤: {}\n만든 것은 없다", problems.join("\n")))));
+        }
         let tid = next_id(&ctx.home, ctx.out, prefix.as_deref())?;
         let filename = format!("{tid}-{}.md", slugify(&args.title));
         let body = tmpl_body.replace(TEMPLATE_ID_TOKEN, &tid).replace(TEMPLATE_TITLE_TOKEN, &args.title);
@@ -201,9 +201,8 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
             set_key(&mut fm, key, Value::Null);
         }
         set_key(&mut fm, "touches", touches.clone());
-        set_key(&mut fm, "depends_on", split_list(args.depends.as_deref()));
-        set_key(&mut fm, "blocks", Value::Seq(Vec::new()));
-        set_key(&mut fm, "tags", split_list(args.tag.as_deref()));
+        set_key(&mut fm, "depends_on", list_value(args.depends.as_deref()));
+        set_key(&mut fm, "tags", list_value(args.tag.as_deref()));
         set_key(&mut fm, "estimate", text(&args.estimate));
         set_key(&mut fm, "design", design_value.clone());
         set_key(&mut fm, "tier", text(&args.tier));
@@ -298,7 +297,7 @@ pub(crate) fn promote_edit(ctx: &Ctx, edits: &mut Edits, id: &str, path: &Path) 
 }
 
 /// `cmd_promote`.
-pub(crate) fn cmd_promote(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
+pub(crate) fn cmd_promote(ctx: &Ctx, args: &PromoteArgs) -> Result<Exit, PmError> {
     let id = args.id.as_str();
     // 대여 기록은 처음에 한 번 엄격히 읽는다(손상은 파일을 옮기기 전에 엔진 오류, 다른 동작 5·6).
     let leases = read_lease_rows_once(&ctx.home).map_err(EngineError::from)?;

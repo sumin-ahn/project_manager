@@ -151,12 +151,12 @@ pub fn name_for_tickets(name: &SessionName, tickets: &[(String, Option<String>)]
     let mut problems = Vec::new();
     for (ticket, tier) in tickets {
         match tier.as_deref() {
-            None => problems.push(format!("{ticket} 에 tier 가 없다. `pm board tier {ticket} normal` 이나 `pm board tier {ticket} hard` 로 정한다")),
+            None => problems.push(format!("{ticket} 에 tier 가 없다. `pm board edit {ticket} --tier normal` 이나 `pm board edit {ticket} --tier hard` 로 정한다")),
             Some(PM_DIRECT_TIER) => {
-                problems.push(format!("{ticket} 는 pm-direct 라 PM 이 직접 고친다. 맡기려면 `pm board tier {ticket} normal`"));
+                problems.push(format!("{ticket} 는 pm-direct 라 PM 이 직접 고친다. 맡기려면 `pm board edit {ticket} --tier normal`"));
             }
             Some(tier) if !TICKET_TIERS.contains(&tier) => {
-                problems.push(format!("{ticket} 의 tier {tier:?} 를 읽을 수 없다. `pm board tier {ticket} normal` 로 고친다"));
+                problems.push(format!("{ticket} 의 tier {tier:?} 를 읽을 수 없다. `pm board edit {ticket} --tier normal` 로 고친다"));
             }
             Some(_) => {}
         }
@@ -182,7 +182,7 @@ pub fn name_for_tickets(name: &SessionName, tickets: &[(String, Option<String>)]
         let easier = SessionName::build(name.role, name.module.clone(), false, None).full;
         return Err(normal
             .iter()
-            .map(|ticket| format!("{ticket} 는 tier: normal 인데 {} 에게 맡겼다. `pm board tier {ticket} hard` 로 바꾸거나 이름을 {easier} 로 적는다", name.full))
+            .map(|ticket| format!("{ticket} 는 tier: normal 인데 {} 에게 맡겼다. `pm board edit {ticket} --tier hard` 로 바꾸거나 이름을 {easier} 로 적는다", name.full))
             .collect());
     }
     if name.hard {
@@ -1107,10 +1107,10 @@ mod tests {
             let error = pick(who, tiers).expect_err(hint).join("\n");
             assert!(error.contains(hint), "{error}");
         };
-        refused("developer-order-hard", &[Some("normal")], "`pm board tier T-0001 hard`");
+        refused("developer-order-hard", &[Some("normal")], "`pm board edit T-0001 --tier hard`");
         refused("developer-order#2", &[Some("hard")], "developer-order-hard");
         refused("developer", &[Some("pm-direct")], "PM 이 직접");
-        refused("developer", &[None], "`pm board tier T-0001 normal`");
+        refused("developer", &[None], "`pm board edit T-0001 --tier normal`");
         refused("developer", &[Some("huge")], "읽을 수 없다");
         refused("developer", &[Some("normal"), Some("hard")], "`pm session assign developer-hard T-0002 '<글>'`");
         assert_eq!(pick("developer", &[None, Some("pm-direct")]).unwrap_err().len(), 2, "걸린 것을 모두 낸다");

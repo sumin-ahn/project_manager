@@ -109,7 +109,11 @@ pub fn preview_then(run: impl Fn(&[&str]) -> Run, args: &[&str]) -> Run {
     let shown = run(&[args, &["--dry-run"]].concat());
     let done = run(args);
     assert_eq!(shown.code, done.code, "{args:?}\n{shown:?}\n{done:?}");
-    if let Some(shown) = shown.out.strip_prefix("바꿀 것\n") {
+    if done.code != 0 {
+        // 거절은 같은 글을 표준 오류로 낸다.
+        let without_end = |text: &str| text.replace("바뀐 것 없음\n", "");
+        assert_eq!(without_end(&done.err), without_end(&format!("{}{}", shown.out, shown.err)), "{args:?}");
+    } else if let Some(shown) = shown.out.strip_prefix("바꿀 것\n") {
         let shown: Vec<&str> = shown.lines().filter(|line| !line.starts_with("실행: ") && !line.starts_with("  새 접두 ")).collect();
         let done: Vec<&str> = done.out.split_once("바꾼 것\n").expect("실행의 결과다").1.lines().collect();
         assert_eq!(shown, done[..shown.len()], "{args:?}");

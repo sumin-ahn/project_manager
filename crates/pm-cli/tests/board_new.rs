@@ -66,7 +66,9 @@ fn head_files(home: &Home) -> Vec<String> {
 #[test]
 fn new_inline_issues_open_ticket_with_size_one_cluster() {
     let home = inline_home("new-inline");
-    let run = home.pm(&["new", "첫 티켓", "--task", TASK, "--touches", "a.py,b.py", "--tag", "x,y", "--depends", "T-0009"]);
+    let depended = common::map(vec![("id", s("T-0000")), ("title", s("앞 일")), ("status", s("done"))]);
+    home.put("T-0000", "done", &depended, "# T-0000\n");
+    let run = home.pm(&["new", "첫 티켓", "--task", TASK, "--touches", "a.py, b.py", "--tag", "x,y", "--depends", "T-0000"]);
     assert_eq!(run.code, 0, "{}", run.err);
     let path = home.at("T-0001", "open");
     assert_eq!(path.file_name().unwrap(), "T-0001-첫-티켓.md");
@@ -78,7 +80,7 @@ fn new_inline_issues_open_ticket_with_size_one_cluster() {
     assert_eq!(fm.get("created_by"), Some(&s(&format!("{USER}/{TASK}"))));
     assert_eq!(fm.get("created"), Some(&s(&today_utc())));
     assert_eq!(fm.get("touches"), Some(&seq(&["a.py", "b.py"])));
-    assert_eq!(fm.get("depends_on"), Some(&seq(&["T-0009"])));
+    assert_eq!(fm.get("depends_on"), Some(&seq(&["T-0000"])));
     assert_eq!(fm.get("tags"), Some(&seq(&["x", "y"])));
     assert_eq!((fm.get("status"), fm.get("design"), fm.get("cluster")), (Some(&s("open")), Some(&s("n/a")), Some(&s("C-T-0001"))));
     assert!(body.contains("# T-0001 — 채운 제목"), "{body}");
@@ -874,7 +876,7 @@ fn discard_accepts_a_draft_and_commits_the_move() {
     assert_eq!(home.pm(&["new", "치울 draft", "--task", TASK, "--touches", "none"]).code, 0);
     let draft_path = draft_path_of(&home);
     let before = board_head(&home);
-    let run = home.pm(&["discard", "T-0001", "dropped", "--reason", "폐기 — 대상 아님"]);
+    let run = home.pm(&["discard", "T-0001", "--reason", "폐기 — 대상 아님"]);
     assert_eq!(run.code, 0, "{}", run.err);
     assert!(!draft_path.exists());
     let discarded = files_in(&home, "discarded");
@@ -908,9 +910,9 @@ fn discard_of_a_draft_with_a_pending_round_passes_with_a_notice() {
     home.git(&home.board_root, &["commit", "-qm", "seed pending round"]);
     let round_before = std::fs::read(&round_path).unwrap();
     let before = board_head(&home);
-    let run = home.pm(&["discard", "T-0001", "dropped", "--reason", "폐기 — 내지 않은 라운드"]);
+    let run = home.pm(&["discard", "T-0001", "--reason", "폐기 — 내지 않은 라운드"]);
     assert_eq!(run.code, 0, "{}", run.err);
-    assert!(run.err.contains("ⓘ  내지 않은 라운드 1건(01-developer.md). 맡은 세션은 `pm session list` 로 본다\n"), "{}", run.err);
+    assert!(run.out.contains("알릴 것\n  T-0001: 내지 않은 라운드 1건(01-developer.md). 맡은 세션은 `pm session list` 로 본다\n"), "{}", run.out);
     let discarded = files_in(&home, "discarded");
     assert_eq!(discarded.len(), 1);
     assert_ne!(board_head(&home), before);
@@ -925,7 +927,7 @@ fn discard_of_a_draft_with_a_pending_round_passes_with_a_notice() {
 fn reopen_of_a_draft_discard_returns_to_drafts() {
     let home = board_home("dc-reopen", STUB_TEMPLATE);
     assert_eq!(home.pm(&["new", "되돌릴 draft", "--task", TASK, "--touches", "none"]).code, 0);
-    assert_eq!(home.pm(&["discard", "T-0001", "dropped", "--reason", "일단 폐기"]).code, 0);
+    assert_eq!(home.pm(&["discard", "T-0001", "--reason", "일단 폐기"]).code, 0);
     let discarded_name = names(&home.tickets().join("discarded")).remove(0);
     let before = board_head(&home);
     let run = home.pm(&["reopen", "T-0001", "--reason", "다시 필요함"]);

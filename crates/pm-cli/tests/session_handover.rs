@@ -52,7 +52,7 @@ fn the_work_moves_with_its_round_files_and_commits() {
             Ok(())
         })
         .unwrap();
-        lab.shell(pm, &format!("pm board tier T-0001 {tier}")).ok();
+        lab.shell(pm, &format!("pm board edit T-0001 --tier {tier}")).ok();
         let out = lab.shell(pm, "pm session assign developer T-0001 '빈 칸은 거절한다'").ok();
         assert!(out.starts_with(&format!("맡김: {latter} ← T-0001 (tier: {tier}, 메시지 2)\n넘김: T-0001 {former} → {latter} (이어받은 파일 2개)\n  라운드 .project_manager/board/tickets/rounds/{ROUND}\n")), "{out}");
 
@@ -99,8 +99,8 @@ fn the_work_moves_with_its_round_files_and_commits() {
 fn refused_handovers_write_nothing() {
     for harness in ["claude", "opencode"] {
         let (lab, old) = halfway(harness, "move-refuse", "developer");
-        lab.shell(lab.pm_session, "pm board tier T-0001 hard").ok();
-        lab.shell(lab.pm_session, "pm board tier T-0002 hard").ok();
+        lab.shell(lab.pm_session, "pm board edit T-0001 --tier hard").ok();
+        lab.shell(lab.pm_session, "pm board edit T-0002 --tier hard").ok();
         let refuse = |arguments: &str, hint: &str| {
             let state = || (lab.slots.leases(), lab.mails().len(), round_text(&lab), lab.slots.board_commits());
             let before = state();
@@ -120,7 +120,7 @@ fn refused_handovers_write_nothing() {
         refuse("T-0001 '글' --fork", "`--fork` 는 함께 하지 않는다");
 
         // 그 슬롯에서 맡은 일이 둘이면 고친 파일을 나눌 수 없다.
-        lab.shell(lab.pm_session, "pm board tier T-0002 normal").ok();
+        lab.shell(lab.pm_session, "pm board edit T-0002 --tier normal").ok();
         lab.shell(lab.pm_session, "pm session assign developer T-0002 '둘째'").ok();
         lab.shell(&old, "pm session inbox").ok();
         status(&lab, &old, "idle");
@@ -135,7 +135,7 @@ fn refused_handovers_write_nothing() {
 fn a_failed_handover_gives_the_work_back() {
     for harness in ["claude", "opencode"] {
         let (lab, old) = halfway(harness, "move-back", "developer");
-        lab.shell(lab.pm_session, "pm board tier T-0001 hard").ok();
+        lab.shell(lab.pm_session, "pm board edit T-0001 --tier hard").ok();
         let (work, editing, mail_to) = (lab.row("developer").work, lab.editing(), lab.row("developer").mail_to);
         let launch = if harness == "claude" { "bg" } else { "create" };
         lab.fail_harness(launch, Some("띄우지 못함\n"));
@@ -156,7 +156,7 @@ fn a_failed_handover_gives_the_work_back() {
     lab.fill_round(&hard, "T-0002/01-developer.md", "한 일");
     status(&lab, &hard, "idle");
     lab.shell(&hard, "pm session submit --leave a/x.txt --leave a/new.txt").ok();
-    lab.shell(lab.pm_session, "pm board tier T-0001 hard").ok();
+    lab.shell(lab.pm_session, "pm board edit T-0001 --tier hard").ok();
     lab.fail_harness("stop", Some("멈추지 못함\n"));
     let text = lab.shell(lab.pm_session, "pm session assign developer T-0001 '글' --new").exits(1);
     assert!(text.contains("developer-hard 의 앞 대화를 끄려 했으나"), "{text}");
@@ -169,7 +169,7 @@ fn a_handover_line_does_not_fill_the_round() {
     let (lab, old) = SessionLab::developing("claude", "move-empty");
     let pm = lab.pm_session.to_string();
     status(&lab, &old, "idle");
-    lab.shell(&pm, "pm board tier T-0001 hard").ok();
+    lab.shell(&pm, "pm board edit T-0001 --tier hard").ok();
     lab.shell(&pm, "pm session assign developer T-0001 '글'").ok();
     let session = lab.launched();
     lab.join(&session);
@@ -183,7 +183,7 @@ fn a_handover_line_does_not_fill_the_round() {
 fn an_ended_session_leaves_its_round_to_the_next() {
     let (lab, _) = halfway("claude", "move-ended", "developer");
     lab.shell(lab.pm_session, "pm session end developer --force").ok();
-    lab.shell(lab.pm_session, "pm board tier T-0001 hard").ok();
+    lab.shell(lab.pm_session, "pm board edit T-0001 --tier hard").ok();
     let out = lab.shell(lab.pm_session, "pm session assign developer T-0001 '글'").ok();
     assert!(out.contains(&format!("rounds/{ROUND}")) && !out.contains("넘김:"), "{out}");
     assert!(handover_lines(&lab).is_empty() && !lab.round("T-0001/02-developer.md").exists());
@@ -197,7 +197,7 @@ fn a_handover_that_cannot_be_pushed_leaves_the_work() {
             continue;
         }
         let (lab, _) = halfway("claude", if refused { "move-refused" } else { "move-away" }, "developer");
-        lab.shell(lab.pm_session, "pm board tier T-0001 hard").ok();
+        lab.shell(lab.pm_session, "pm board edit T-0001 --tier hard").ok();
         let state = || (lab.slots.leases(), lab.mails().len(), round_text(&lab), lab.slots.board_commits(), lab.launches().len());
         let before = state();
         let (remote, hook) = (lab.board_remote(), lab.board_remote().join("hooks/pre-receive"));
@@ -225,7 +225,7 @@ fn a_handover_that_cannot_be_pushed_leaves_the_work() {
 #[test]
 fn a_handover_without_an_answer_is_continued() {
     let (lab, _) = halfway("claude", "move-unknown", "developer");
-    lab.shell(lab.pm_session, "pm board tier T-0001 hard").ok();
+    lab.shell(lab.pm_session, "pm board edit T-0001 --tier hard").ok();
     let before = (lab.slots.leases(), lab.mails().len(), round_text(&lab), lab.launches().len());
     let (remote, away) = (lab.board_remote(), lab.board_remote().with_extension("away"));
     // 올린 뒤 원격이 사라지고 git 은 실패로 끝난다.
@@ -250,7 +250,7 @@ fn a_handover_without_an_answer_is_continued() {
 #[test]
 fn a_reversal_that_cannot_be_pushed_is_told() {
     let (lab, _) = halfway("claude", "move-stuck", "developer");
-    lab.shell(lab.pm_session, "pm board tier T-0001 hard").ok();
+    lab.shell(lab.pm_session, "pm board edit T-0001 --tier hard").ok();
     let (work, editing) = (lab.row("developer").work, lab.editing());
     lab.fail_harness("bg", Some("띄우지 못함\n"));
     lab.hold_harness("bg");
@@ -275,7 +275,7 @@ fn a_reversal_that_cannot_be_pushed_is_told() {
 #[test]
 fn a_handover_checks_again_after_receiving() {
     let (lab, _) = halfway("claude", "move-behind", "developer");
-    lab.shell(lab.pm_session, "pm board tier T-0001 hard").ok();
+    lab.shell(lab.pm_session, "pm board edit T-0001 --tier hard").ok();
     let other = lab.slots.tmp.0.join("other-pc");
     lab.slots.git(&lab.home, &["clone", "-q", "-b", "main", &lab.board_remote().display().to_string(), &other.display().to_string()]);
     let push = |rel: &str, change: &dyn Fn(String) -> String| {
@@ -301,7 +301,7 @@ fn a_handover_checks_again_after_receiving() {
 #[test]
 fn a_ctrl_c_after_the_push_takes_the_line_back() {
     let (lab, _) = halfway("claude", "move-interrupt", "developer");
-    lab.shell(lab.pm_session, "pm board tier T-0001 hard").ok();
+    lab.shell(lab.pm_session, "pm board edit T-0001 --tier hard").ok();
     let before = (lab.slots.leases(), lab.mails().len(), lab.launches().len());
     let real = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|folder| folder.join("git")).find(|path| path.is_file()).unwrap();
     // 첫 push 를 마친 뒤 부모인 `pm` 에 INT 를 보낸다.

@@ -28,6 +28,8 @@ gone-sub	board	design
 gone-sub	board	git-grant
 gone-sub	board	hook-context
 gone-sub	board	hook-tool
+gone-sub	board	tier
+gone-sub	board	tier-signals
 gone-sub	domain	capture-draft
 gone-sub	domain	coverage
 gone-sub	pm_log	migrate
@@ -41,6 +43,7 @@ gone-arg	ticket_finish	--integrated-rev
 gone-arg	ticket_finish	--legacy-base-rev
 gone-arg	board lint	--gate
 gone-arg	board reid	--task
+gone-arg	board discard	--task
 gone-arg	pm_adr new	--amends
 gone-arg	pm_handoff	--ack-dirty
 gone-arg	pm_handoff	--auto-trigger

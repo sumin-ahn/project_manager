@@ -210,18 +210,27 @@ fn cluster_new_refuses_unknown_member_without_writing() {
     assert!(!branch_exists(&home, &slot, "task/ghost"));
 }
 
+/// 다른 묶음의 멤버는 옮겨 담고, 비게 된 기록은 지운다. 잡은 티켓은 먼저 놓으라고 한다.
 #[test]
-fn cluster_new_refuses_a_member_of_another_multi_cluster() {
+fn cluster_new_takes_members_of_another_cluster() {
     let (home, _slot) = env("cl-thief");
-    let first = issue(&home, "먼저 차지한 멤버");
-    let second = issue(&home, "먼저 차지한 멤버 둘");
-    let third = issue(&home, "새 묶음 멤버");
-    ok(&home.pm(&["cluster", "new", "owner", "--tickets", &format!("{first},{second}"), "--task", TASK]));
+    let [first, second, third] = ["하나", "둘", "셋"].map(|title| issue(&home, title));
+    let both = format!("{first},{second}");
+    ok(&home.pm(&["cluster", "new", "owner", "--tickets", &both, "--task", TASK]));
     let run = home.pm(&["cluster", "new", "thief", "--tickets", &format!("{first},{third}"), "--task", TASK]);
+    ok(&run);
+    assert!(run.out.contains(&format!("  묶음 C-owner 에서 뺌: {first} (남은 멤버 {second})\n")), "{run:?}");
+    assert_eq!((ticket_cluster(&home, &first), ticket_cluster(&home, &second)), (Some(s("C-thief")), Some(s("C-owner"))));
+    assert_eq!(common::load(&record_path(&home, "C-owner")).0.get("tickets"), Some(&common::seq(&[&second])));
+    let run = home.pm(&["cluster", "new", "last", "--tickets", &second, "--task", TASK]);
+    ok(&run);
+    assert!(run.out.contains(&format!("  묶음 C-owner 에서 뺌: {second} (남은 멤버가 없어 묶음을 지운다. 브랜치 task/owner 은 남는다)\n")) && !record_path(&home, "C-owner").exists(), "{run:?}");
+
+    ok(&home.pm(&["claim", &first, "--task", TASK]));
+    let run = home.pm(&["cluster", "new", "again", "--tickets", &first, "--task", TASK]);
     code(&run, 1);
-    assert!(run.err.contains(&format!("[중단] {first} 는 이미 다른 묶음의 멤버다: C-owner(멤버 2)")), "{run:?}");
-    assert!(!record_path(&home, "C-thief").exists());
-    assert_eq!(ticket_cluster(&home, &first), Some(s("C-owner")));
+    assert!(run.err.contains(&format!("[중단] {first} 는 묶음 C-thief 의 멤버다. 잡은 티켓이다. 먼저 놓는다: `pm board unclaim {first} --task {TASK}`")), "{run:?}");
+    assert_eq!((ticket_cluster(&home, &first), record_path(&home, "C-again").exists()), (Some(s("C-thief")), false));
 }
 
 #[test]

@@ -321,10 +321,10 @@ impl Fill<'_> {
 
     fn common_lines(&self, instead: Instead, call: &GitCall) -> Vec<Line> {
         match instead {
-            Instead::Remove if call.ticket_file => vec![Line::Run("pm board discard <티켓> dropped --reason '<까닭>'".to_string())],
+            Instead::Remove if call.ticket_file => vec![Line::Run("pm board discard <티켓> --reason '<까닭>'".to_string())],
             Instead::Remove => vec![Line::Run(format!("pm session remove {}", call.file))],
             Instead::Move => vec![Line::Say("mv <옛 자리> <새 자리>".to_string()), Line::Run(format!("{} --add <옛 자리> --add <새 자리>", self.submit()))],
-            Instead::Undo => vec![Line::Say("고치는 도구로 되돌린다. 앞의 글은 `git show HEAD:<파일>` 로 본다".to_string())],
+            Instead::Undo => vec![Line::Say("고치는 도구로 되돌린다. 앞의 글은 `git show HEAD:<파일>` 로 본다. 명령으로 고친 기록이면:".to_string()), Line::Run("pm undo".to_string())],
             _ => vec![Line::Run(self.submit())],
         }
     }

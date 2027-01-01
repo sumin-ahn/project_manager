@@ -237,6 +237,7 @@ pub fn other_lines(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<String>
     };
     let mut rows = vec![
         ("새 티켓", format!("`pm board new '<제목>' --touches '<경로,…>' --task {task}`")),
+        ("고치기", "`pm board edit`, 버리기 `pm board discard`, 되돌리기 `pm undo`".to_string()),
         ("결정 기록", "`pm adr new --title '<제목>' --slug <영문 이름> --summary '<한 줄>'`".to_string()),
         ("설계 조사", "`pm spike new <주제> '<제목>'`".to_string()),
         ("작업 폴더", format!("`pm config alloc <저장소> --task {task} --branch <이름> --from <부모>`")),
@@ -511,7 +512,7 @@ fn direct_stage(ticket: &TicketFacts, problem: &str) -> Stage {
     let id = &ticket.id;
     let unfinished = "pm-direct 인데 앞서 맡긴 라운드가 끝나지 않았다";
     if ticket.last_submitted(SessionRole::Developer.as_str()).or(ticket.unsent_development()).is_some() {
-        return Stage::Blocked(format!("{unfinished}. 이어 맡기려면 `pm board tier {id} normal`. {problem}"));
+        return Stage::Blocked(format!("{unfinished}. 이어 맡기려면 `pm board edit {id} --tier normal`. {problem}"));
     }
     if submit_records(&ticket.text).is_empty() {
         return Stage::Blocked(format!("{unfinished}. 고친 것을 낸다: `pm session submit {id} '<글>'`. {problem}"));
@@ -745,7 +746,7 @@ fn ticket_items(ctx: &Ctx, records: &Records, ticket: &TicketFacts, stage: &Stag
     // 열린 티켓과 초안은 맡길 때 잡는다.
     let before = if ticket.status == DONE { after(&[reopen_step(id)]) } else { String::new() };
     Ok(match stage {
-        Stage::ToDevelop(_) | Stage::ToDesign(_) if ticket.tier.is_none() => vec![now("난이도 정하기", format!("{id}: `pm board tier {id} <normal|hard>`"))],
+        Stage::ToDevelop(_) | Stage::ToDesign(_) if ticket.tier.is_none() => vec![now("난이도 정하기", format!("{id}: `pm board edit {id} --tier <normal|hard>`"))],
         Stage::ToDevelop(why) => vec![now("구현 맡기기", format!("{id} ({why}): {before}`pm session assign {} {id} '<글>'`", developer_for(ctx, records, ticket, tree)?))],
         Stage::ToDesign(why) => {
             // 파일이 한 모듈에 들면 그 모듈을 아는 세션이 설계한다.

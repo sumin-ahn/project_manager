@@ -1,4 +1,4 @@
-//! 티켓 보드 lint 의 순수 판정 (Python `app/ticket_lint.py`): 의존 그래프(부재·자기 참조·짝 없음·순환), 소유 표시 잔존,
+//! 티켓 보드 lint 의 순수 판정 (Python `app/ticket_lint.py`): 의존 그래프(부재·자기 참조·순환), 소유 표시 잔존,
 //! 본문에 남은 구 역할 절 주석, 라운드·묶음 finding 글.
 //!
 //! 의존 검사는 Python dict 의미를 따른다. 키는 머리말 `id` 값이고(같은 키가 다시 나오면 자리는 처음, 값은 나중 것),
@@ -7,6 +7,7 @@
 
 use crate::lint_report::LintFinding;
 use crate::ticket_rules::PyTypeError;
+use crate::wikilink_rules::KIND_DANGLING;
 use pm_pycompat::pyfmt::{py_lstrip, py_repr, py_splitlines, py_str};
 use pm_pycompat::pyyaml::Value;
 use std::collections::{HashMap, HashSet};
@@ -14,10 +15,10 @@ use std::hash::{Hash, Hasher};
 
 const KIND_SELF_REFERENCE: &str = "self-reference";
 const KIND_UNKNOWN: &str = "unknown";
-const KIND_ASYMMETRIC: &str = "asymmetric";
 const KIND_CYCLE: &str = "cycle";
 const DEPENDS_ON: &str = "depends_on";
-const BLOCKS: &str = "blocks";
+const MISSING_HEAD: &str = "depends_on references missing ";
+const CYCLE_HEAD: &str = "circular depends_on: ";
 const CYCLE_JOINER: &str = " → ";
 
 /// `open-claimed-contradiction` 이 보는 소유 표시 세 필드(순서대로).
@@ -159,11 +160,29 @@ impl<'a> TicketTable<'a> {
     }
 }
 
-fn contains(items: &[Value], value: &Value) -> bool {
-    items.iter().any(|item| py_eq(item, value))
+/// 보고 뒤에 붙는 `고치기` 줄들. 선행의 문제는 그대로 칠 명령이고, 끊긴 `[[ ]]` 는 고친 파일을 올리는 명령이다.
+pub fn fix_lines(findings: &[LintFinding]) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for finding in findings {
+        let dep = match finding.kind.as_str() {
+            KIND_SELF_REFERENCE => Some(finding.label.as_str()),
+            KIND_UNKNOWN => finding.detail.strip_prefix(MISSING_HEAD),
+            KIND_CYCLE => finding.detail.strip_prefix(CYCLE_HEAD).and_then(|path| path.split(CYCLE_JOINER).nth(1)),
+            _ => None,
+        };
+        let line = match dep {
+            Some(dep) => format!("고치기: `pm board edit {} --depends -{dep}`", finding.label),
+            None if finding.kind == KIND_DANGLING => "고치기: 끊긴 `[[ ]]` 는 적은 파일을 고친 뒤 `pm session submit '<제목>'`".to_string(),
+            None => continue,
+        };
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    lines
 }
 
-/// `lint_dependencies` 의 판정 — 표 순서로 자기 참조·부재·짝 없음, 끝에 순환.
+/// `lint_dependencies` 의 판정 — 표 순서로 자기 참조와 부재, 끝에 순환.
 pub fn dependency_findings(tickets: &[DepTicket]) -> Result<Vec<LintFinding>, PyTypeError> {
     let table = TicketTable::build(tickets)?;
     let mut findings = Vec::new();
@@ -171,28 +190,12 @@ pub fn dependency_findings(tickets: &[DepTicket]) -> Result<Vec<LintFinding>, Py
         let fm = table.fms[at];
         let label = py_str(tid);
         let deps = dep_items(fm, DEPENDS_ON)?;
-        let blocks = dep_items(fm, BLOCKS)?;
-        for (items, field) in [(&deps, DEPENDS_ON), (&blocks, BLOCKS)] {
-            if contains(items, tid) {
-                findings.push(LintFinding::new(&label, KIND_SELF_REFERENCE, format!("{field} contains itself")));
-            }
+        if deps.iter().any(|dep| py_eq(dep, tid)) {
+            findings.push(LintFinding::new(&label, KIND_SELF_REFERENCE, format!("{DEPENDS_ON} contains itself")));
         }
-        for (items, field) in [(&deps, DEPENDS_ON), (&blocks, BLOCKS)] {
-            for reference in items.iter() {
-                if !py_eq(reference, tid) && table.position(reference)?.is_none() {
-                    findings.push(LintFinding::new(&label, KIND_UNKNOWN, format!("{field} references missing {}", py_str(reference))));
-                }
-            }
-        }
-        for reference in &blocks {
-            if py_eq(reference, tid) {
-                continue;
-            }
-            let Some(other) = table.position(reference)? else { continue };
-            let other_deps = dep_items(table.fms[other], DEPENDS_ON)?;
-            if !contains(&other_deps, tid) {
-                let shown = py_str(reference);
-                findings.push(LintFinding::new(&label, KIND_ASYMMETRIC, format!("blocks {shown} but {shown}.depends_on lacks {label}")));
+        for reference in &deps {
+            if !py_eq(reference, tid) && table.position(reference)?.is_none() {
+                findings.push(LintFinding::new(&label, KIND_UNKNOWN, format!("{MISSING_HEAD}{}", py_str(reference))));
             }
         }
     }
@@ -225,7 +228,7 @@ pub fn dependency_findings(tickets: &[DepTicket]) -> Result<Vec<LintFinding>, Py
                 }
             }
         }
-        findings.push(LintFinding::new(py_str(table.keys[cycle[0]]), KIND_CYCLE, format!("circular depends_on: {}", parts.join(CYCLE_JOINER))));
+        findings.push(LintFinding::new(py_str(table.keys[cycle[0]]), KIND_CYCLE, format!("{CYCLE_HEAD}{}", parts.join(CYCLE_JOINER))));
     }
     Ok(findings)
 }

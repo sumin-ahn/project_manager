@@ -5,13 +5,18 @@
 
 use crate::board_review::{parse_review, review_command, ReviewCommand};
 use crate::config_cli::{self, ConfigCommand, WorktreeCommand};
+use crate::fix_cmd::{fix_json_flag, DiscardArgs, EditArgs, ReopenArgs, UndoArgs};
 use crate::rename_cmd::{dry_run_flag, json_flag};
+use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use pm_core::engine_place_rules::CommandBranch;
+use pm_core::design_rules::{DESIGN_NA, DESIGN_REQUIRED};
 use pm_core::exit::Exit;
+use pm_core::fix_rules::{list_edit, words, ListEdit, NOTHING};
 use pm_core::review::ADDITIONAL_REVIEWER_ROLE;
 use pm_core::round_rules::ROLE_LABELS;
-use pm_core::ticket_rules::{DISPOSITION_KINDS, IDEA_STATUS_DIRS, STATUS_DIRS, TICKET_TIERS};
+use pm_core::ticket_rules::{is_valid_ticket_id, IDEA_STATUS_DIRS, STATUS_DIRS, TICKET_TIERS};
+use pm_infra::ticket_fix::TicketEdit;
 use pm_pycompat::pyfmt::{py_int, py_repr_str};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -21,9 +26,6 @@ pub(crate) const TASK_VALUE_NAME: &str = "이름";
 pub(crate) const TICKET_VALUE_NAME: &str = "T-NNNN";
 pub(crate) const SLOT_VALUE_NAME: &str = "N";
 const USER_VALUE_NAME: &str = "USER";
-const TIER_VALUE_NAME: &str = "pm-direct|normal|hard";
-/// 처분 종류 위치 인자의 표기(`"|".join(DISPOSITION_KINDS)`, 시험이 같은지 본다).
-const DISPOSITION_VALUE_NAME: &str = "merged|dropped";
 /// `new --estimate` 의 가능한 값과 기본값.
 const ESTIMATE_VALUES: [&str; 3] = ["small", "medium", "large"];
 const ESTIMATE_DEFAULT: &str = "small";
@@ -40,9 +42,16 @@ pub struct ListArgs {
     pub mine: bool,
     pub all: bool,
     pub task: Option<String>,
+    pub json: bool,
 }
 
 pub struct ShowArgs {
+    pub id: String,
+    pub links: bool,
+    pub json: bool,
+}
+
+pub struct PromoteArgs {
     pub id: String,
 }
 
@@ -67,18 +76,6 @@ pub struct CompleteArgs {
     pub task: Option<String>,
 }
 
-pub struct DiscardArgs {
-    pub id: String,
-    pub disposition: String,
-    pub reason: String,
-    pub task: Option<String>,
-}
-
-pub struct ReopenArgs {
-    pub id: String,
-    pub reason: String,
-}
-
 pub struct BlockArgs {
     pub id: String,
     pub reason: String,
@@ -95,11 +92,6 @@ pub struct UnclaimArgs {
 pub struct UnblockArgs {
     pub id: String,
     pub task: Option<String>,
-}
-
-pub struct TierArgs {
-    pub id: String,
-    pub tier: String,
 }
 
 pub struct NewArgs {
@@ -201,15 +193,14 @@ pub enum BoardCommand {
     Show(ShowArgs),
     Claim(ClaimArgs),
     Complete(CompleteArgs),
+    Edit(Box<EditArgs>),
     Discard(DiscardArgs),
     Reopen(ReopenArgs),
     Block(BlockArgs),
     Unclaim(UnclaimArgs),
     Unblock(UnblockArgs),
-    Tier(TierArgs),
-    TierSignals(ShowArgs),
     New(NewArgs),
-    Promote(ShowArgs),
+    Promote(PromoteArgs),
     PromoteScope(PromoteScopeArgs),
     Idea(IdeaCommand),
     Reid(ReidArgs),
@@ -252,13 +243,12 @@ impl BoardCommand {
             BoardCommand::Show(_) => "show",
             BoardCommand::Claim(_) => "claim",
             BoardCommand::Complete(_) => "complete",
+            BoardCommand::Edit(_) => "edit",
             BoardCommand::Discard(_) => "discard",
             BoardCommand::Reopen(_) => "reopen",
             BoardCommand::Block(_) => "block",
             BoardCommand::Unclaim(_) => "unclaim",
             BoardCommand::Unblock(_) => "unblock",
-            BoardCommand::Tier(_) => "tier",
-            BoardCommand::TierSignals(_) => "tier-signals",
             BoardCommand::New(_) => "new",
             BoardCommand::Promote(_) => "promote",
             BoardCommand::PromoteScope(_) => "promote-scope",
@@ -312,6 +302,8 @@ pub enum PmCommand {
     Domain(crate::domain::DomainCommand),
     /// `pm session …` — 역할 세션(ADR-0116).
     Session(crate::session_cmd::SessionCommand),
+    /// `pm undo [<커밋>]` — 고치는 명령이 한 것을 되돌린다(T-1210).
+    Undo(UndoArgs),
     /// `pm release …` — 릴리즈(ADR-0117).
     Release(crate::release_cmd::ReleaseCommand),
     /// `pm finish` — 묶음 종결(R4-13).
@@ -386,6 +378,64 @@ fn reason(required: bool) -> Arg {
     value("reason").long("reason").required(required).help("까닭. 티켓에 남는다")
 }
 
+/// 티켓 번호 하나. 번호가 아닌 낱말은 해석 오류다.
+fn ticket_number(text: &str) -> Result<String, String> {
+    if is_valid_ticket_id(text) { Ok(text.to_string()) } else { Err(format!("{text} 는 티켓 번호가 아니다. 예: T-0012, T-pay-0012")) }
+}
+
+/// 쉼표로 나눈 티켓 번호들.
+fn ticket_list(text: &str) -> Result<ListEdit, String> {
+    let ids = words(text);
+    if ids.is_empty() {
+        return Err("티켓 번호가 없다".to_string());
+    }
+    ids.iter().map(|id| ticket_number(id)).collect::<Result<Vec<_>, _>>().map(ListEdit::Set)
+}
+
+fn ticket_ids(help: &'static str) -> Arg {
+    Arg::new("ids").value_name(TICKET_VALUE_NAME).required(true).num_args(1..).action(ArgAction::Append).value_parser(ticket_number).help(help)
+}
+
+/// 비지 않은 한 줄.
+fn one_line(text: &str) -> Result<String, String> {
+    let text = text.trim();
+    if text.is_empty() || text.contains(['\n', '\r']) { Err("비지 않은 한 줄로 적는다".to_string()) } else { Ok(text.to_string()) }
+}
+
+/// 비지 않은 까닭.
+fn fix_reason() -> Arg {
+    let filled = |text: &str| if text.trim().is_empty() { Err("까닭을 적는다".to_string()) } else { Ok(text.trim().to_string()) };
+    reason(true).value_parser(filled)
+}
+
+/// 더하고 빼는 목록 값을 받는 옵션. 뺄 값은 `-` 로 시작하므로 그것도 값으로 받되, 다음 옵션은 삼키지 않는다.
+fn list_option(id: &'static str, option: &'static str, help: &'static str) -> Arg {
+    let read = move |text: &str| {
+        if text.starts_with("--") {
+            return Err(format!("{option} 의 값이 없다"));
+        }
+        list_edit(option, text)
+    };
+    Arg::new(id).long(&option[2..]).value_name("a,b|+a,-b|none").allow_hyphen_values(true).value_parser(read).help(help)
+}
+
+fn edit_command() -> Command {
+    Command::new("edit")
+        .about("만든 티켓의 제목, task, 선행 티켓, 고칠 파일, 태그, 난이도, 묶음을 고친다.")
+        .arg(ticket_ids("고칠 티켓. 여럿이면 띄어 적는다"))
+        .arg(value("title").long("title").value_parser(one_line).help("새 제목. 파일 이름과 그 이름을 적은 글도 함께 바뀐다. 티켓이 하나일 때만 준다"))
+        .arg(value("move_to").long("move-to").value_name("task").value_parser(one_line).help("옮길 task. 다른 묶음에 남는 멤버가 있으면 그 묶음에서 뺀다"))
+        .arg(list_option("depends", "--depends", "먼저 끝나야 하는 티켓. `a,b` 는 통째로 바꾸고, `+a,-b` 는 더하고 빼고, `none` 은 모두 지운다"))
+        .arg(list_option("touches", "--touches", "고칠 파일이나 폴더. 값의 꼴은 `--depends` 와 같다"))
+        .arg(list_option("tag", "--tag", "태그. 값의 꼴은 `--depends` 와 같다"))
+        .arg(value("tier").long("tier").value_parser(TICKET_TIERS).help("난이도. 맡을 세션과 모델을 정한다. pm-direct 는 PM 이 직접 고치는 작은 일"))
+        .arg(value("design").long("design").value_parser([DESIGN_REQUIRED, DESIGN_NA]).help("구현 앞에 설계를 거치는가"))
+        .arg(value("estimate").long("estimate").value_parser(ESTIMATE_VALUES).help("크기"))
+        .arg(value("cluster").long("cluster").value_name("묶음|none").value_parser(one_line).help("넣을 묶음. 다른 묶음에 있으면 거기서 뺀다. none 이면 빼기만 한다"))
+        .arg(dry_run())
+        .arg(fix_json_flag())
+}
+
 fn board_subcommands() -> Vec<Command> {
     let list = Command::new("list")
         .about("티켓을 보인다. 끝난 것과 버린 것은 `--status` 를 줄 때만 보인다.")
@@ -393,8 +443,13 @@ fn board_subcommands() -> Vec<Command> {
         .arg(value("tag").long("tag").value_name("TAG").help("이 태그가 있는 것만"))
         .arg(flag("mine", "mine").help("이 사용자가 내거나 잡은 것만"))
         .arg(flag("all", "all").help("다른 사람과 다른 task 의 것도"))
-        .arg(task().help("이 task 가 잡은 것과 이 사용자가 낸 것만"));
-    let show = Command::new("show").about("티켓의 본문, 라운드, 리뷰의 판정을 보인다.").arg(ticket_id());
+        .arg(task().help("이 task 의 것만. 잡기 전에는 만든 task, 잡은 뒤에는 잡은 task 로 본다"))
+        .arg(fix_json_flag());
+    let show = Command::new("show")
+        .about("티켓의 본문, 라운드, 리뷰의 판정과 이어진 티켓을 보인다.")
+        .arg(ticket_id())
+        .arg(flag("links", "links").help("이 티켓이 적은 티켓과, 이 티켓을 적은 글의 자리도 보인다"))
+        .arg(fix_json_flag());
     // `add_identity_args` — `--repo`·`--slot`·`--task`(폴더를 고르는 실행 명령).
     let claim = Command::new("claim")
         .about("열린 티켓을 이 task 의 것으로 잡는다. 맡길 때는 `pm session assign` 이 함께 잡는다.")
@@ -414,18 +469,21 @@ fn board_subcommands() -> Vec<Command> {
         .arg(task());
     let discard = Command::new("discard")
         .about("하지 않을 티켓을 까닭과 함께 닫는다. 끝난 티켓은 먼저 `pm board reopen` 으로 연다.")
-        .arg(ticket_id())
-        .arg(value("disposition").value_name(DISPOSITION_VALUE_NAME).required(true).value_parser(DISPOSITION_KINDS).help("merged 는 다른 티켓에 합친 것, dropped 는 하지 않기로 한 것"))
-        .arg(reason(true))
-        .arg(task());
-    let reopen = Command::new("reopen").about("끝났거나 버린 티켓을 다시 연다.").arg(ticket_id()).arg(reason(true));
+        .arg(ticket_ids("버릴 티켓. 여럿이면 띄어 적는다"))
+        .arg(fix_reason())
+        .arg(value("into").long("into").value_name("T-NNNN,…").value_parser(ticket_list).help("이 일을 이어받은 티켓. 버리는 티켓을 기다리던 티켓이 이것을 기다린다. 없으면 기다리지 않게 한다"))
+        .arg(dry_run())
+        .arg(fix_json_flag());
+    let reopen = Command::new("reopen")
+        .about("끝났거나 버린 티켓을 다시 연다. 잘못 버린 것을 그대로 되돌리려면 `pm undo`.")
+        .arg(ticket_ids("다시 열 티켓. 여럿이면 띄어 적는다"))
+        .arg(fix_reason())
+        .arg(dry_run())
+        .arg(fix_json_flag());
     let block = Command::new("block").about("열렸거나 잡은 티켓을 막힌 것으로 표시한다.").arg(ticket_id()).arg(reason(true)).arg(task());
     let unclaim = Command::new("unclaim").about("잡은 티켓을 놓는다.").arg(ticket_id()).arg(flag("takeover", "takeover").help("다른 task 가 잡은 것을 푼다. `--task` 와 `--reason` 을 함께 준다")).arg(reason(false).help("까닭. `--takeover` 일 때 티켓에 남는다")).arg(task());
     let unblock = Command::new("unblock").about("막힌 티켓을 푼다. 잡은 사람이 있으면 잡은 상태로, 없으면 열린 상태로 돌아간다.").arg(ticket_id()).arg(task());
-    // tier 의 값은 자유 글이다. 허용값 밖은 명령이 종료 코드 1 로 거절한다.
-    let tier = Command::new("tier").about("티켓의 난이도를 바꾼다. 난이도가 맡을 세션과 모델을 정한다.").arg(ticket_id()).arg(value("tier").value_name(TIER_VALUE_NAME).required(true).help("pm-direct 는 PM 이 직접 고치는 작은 일, hard 는 어려운 일"));
-    let tier_signals = Command::new("tier-signals").about("티켓이 고칠 파일이 문서뿐인지 보인다.").arg(ticket_id());
-    let mut commands = vec![list, show, claim, complete, discard, reopen, block, unclaim, unblock, tier, tier_signals];
+    let mut commands = vec![list, show, edit_command(), claim, complete, discard, reopen, block, unclaim, unblock];
     commands.extend(r210_subcommands());
     // R2-12 — `lint [--blocking]`, `refresh`(인자 없음).
     commands.push(Command::new("lint").about("티켓, 기록, 문서를 검사한다. 문제가 있으면 1 로 끝난다.").arg(flag("blocking", "blocking").help("push 를 막는 문제가 있을 때만 1 로 끝난다")));
@@ -698,7 +756,7 @@ fn parse_r210(name: &str, m: &ArgMatches) -> Option<BoardCommand> {
             slot: m.get_one::<i64>("slot").copied(),
             task: text(m, "task"),
         }),
-        "promote" => BoardCommand::Promote(ShowArgs { id: id() }),
+        "promote" => BoardCommand::Promote(PromoteArgs { id: id() }),
         "promote-scope" => BoardCommand::PromoteScope(PromoteScopeArgs { file: required(m, "file"), to: required(m, "to") }),
         "idea" => {
             let (leaf, m) = m.subcommand().expect("idea 의 하위 명령은 필수");
@@ -781,11 +839,16 @@ pub fn command() -> Command {
         .subcommand(crate::clean_tmp::clean_tmp_command())
         .subcommand(crate::desktop::desktop_command())
         .subcommand(crate::session_cmd::session_command())
+        .subcommand(crate::fix_cmd::undo_command())
         .subcommand(crate::release_cmd::release_command())
 }
 
 /// `argv`(실행 파일 이름 포함)를 해석한다. 해석 오류·도움말은 clap 오류로 돌려준다.
 pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, clap::Error> {
+    let argv: Vec<OsString> = argv.into_iter().collect();
+    if let Some(instead) = crate::old_forms::instead(&argv) {
+        return Err(clap::Error::raw(ErrorKind::InvalidSubcommand, instead + "\n"));
+    }
     let matches = command().try_get_matches_from(argv)?;
     let home = matches.get_one::<PathBuf>("home").cloned();
     // 명령을 모르는 사람이나 모델이 가장 먼저 치는 것이 `pm` 이다.
@@ -809,6 +872,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         crate::clean_tmp::CLEAN_TMP_COMMAND => return Ok(Invocation { home, command: PmCommand::CleanTmp(crate::clean_tmp::parse_clean_tmp(board)) }),
         crate::session_cmd::SESSION_COMMAND => return Ok(Invocation { home, command: crate::session_cmd::parse_session(board) }),
         pm_core::session_rules::RELEASE_COMMAND => return Ok(Invocation { home, command: crate::release_cmd::parse_release(board) }),
+        crate::fix_cmd::UNDO_COMMAND => return Ok(Invocation { home, command: PmCommand::Undo(crate::fix_cmd::parse_undo(board)) }),
         crate::desktop::DESKTOP_COMMAND => return Ok(Invocation { home, command: PmCommand::Desktop }),
         _ => {}
     }
@@ -821,8 +885,10 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
             mine: m.get_flag("mine"),
             all: m.get_flag("all"),
             task: text(m, "task"),
+            json: m.get_flag("json"),
         }),
-        "show" => BoardCommand::Show(ShowArgs { id: id() }),
+        "show" => BoardCommand::Show(ShowArgs { id: id(), links: m.get_flag("links"), json: m.get_flag("json") }),
+        "edit" => BoardCommand::Edit(Box::new(edit_args(m)?)),
         "claim" => BoardCommand::Claim(ClaimArgs {
             id: id(),
             repo: text(m, "repo"),
@@ -838,12 +904,16 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
             task: text(m, "task"),
         }),
         "discard" => BoardCommand::Discard(DiscardArgs {
-            id: id(),
-            disposition: required(m, "disposition"),
+            ids: ids(m),
+            into: match m.get_one::<ListEdit>("into") {
+                Some(ListEdit::Set(ids)) => ids.clone(),
+                _ => Vec::new(),
+            },
             reason: required(m, "reason"),
-            task: text(m, "task"),
+            dry_run: m.get_flag("dry_run"),
+            json: m.get_flag("json"),
         }),
-        "reopen" => BoardCommand::Reopen(ReopenArgs { id: id(), reason: required(m, "reason") }),
+        "reopen" => BoardCommand::Reopen(ReopenArgs { ids: ids(m), reason: required(m, "reason"), dry_run: m.get_flag("dry_run"), json: m.get_flag("json") }),
         "block" => BoardCommand::Block(BlockArgs { id: id(), reason: required(m, "reason"), task: text(m, "task") }),
         "unclaim" => BoardCommand::Unclaim(UnclaimArgs {
             id: id(),
@@ -852,8 +922,6 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
             task: text(m, "task"),
         }),
         "unblock" => BoardCommand::Unblock(UnblockArgs { id: id(), task: text(m, "task") }),
-        "tier" => BoardCommand::Tier(TierArgs { id: id(), tier: required(m, "tier") }),
-        "tier-signals" => BoardCommand::TierSignals(ShowArgs { id: id() }),
         "lint" => BoardCommand::Lint(LintArgs { blocking: m.get_flag("blocking") }),
         "refresh" => BoardCommand::Refresh,
         "init" => BoardCommand::Init(init_args(m)),
@@ -877,6 +945,34 @@ fn repin_args(m: &ArgMatches) -> RepinArgs {
 
 pub(crate) fn text(matches: &ArgMatches, id: &str) -> Option<String> {
     matches.get_one::<String>(id).cloned()
+}
+
+fn ids(matches: &ArgMatches) -> Vec<String> {
+    matches.get_many::<String>("ids").expect("clap 이 확인한 필수 인자").cloned().collect()
+}
+
+fn edit_args(m: &ArgMatches) -> Result<EditArgs, clap::Error> {
+    let list = |id: &str| m.get_one::<ListEdit>(id).cloned();
+    let ids = ids(m);
+    let edit = TicketEdit {
+        title: text(m, "title"),
+        move_to: text(m, "move_to"),
+        depends: list("depends"),
+        touches: list("touches"),
+        tags: list("tag"),
+        tier: text(m, "tier"),
+        design: text(m, "design"),
+        estimate: text(m, "estimate"),
+        cluster: text(m, "cluster").map(|cluster| (cluster != NOTHING).then_some(cluster)),
+    };
+    if edit == TicketEdit::default() {
+        let text = format!("고칠 것을 적지 않았다. 예: `pm board edit {} --tag +<태그>`. 고칠 수 있는 것은 `pm board edit --help` 에 있다\n", ids.join(" "));
+        return Err(clap::Error::raw(ErrorKind::MissingRequiredArgument, text));
+    }
+    if edit.title.is_some() && ids.len() > 1 {
+        return Err(clap::Error::raw(ErrorKind::ArgumentConflict, format!("`--title` 은 티켓 하나에만 준다. 적은 티켓: {}\n", ids.join(", "))));
+    }
+    Ok(EditArgs { ids, edit, dry_run: m.get_flag("dry_run"), json: m.get_flag("json") })
 }
 
 /// clap 이 필수로 확인한 인자.
@@ -943,18 +1039,17 @@ mod tests {
         let status = subcommand("list").get_arguments().find(|arg| arg.get_id() == "status").unwrap().clone();
         let values: Vec<String> = status.get_possible_values().iter().map(|v| v.get_name().to_string()).collect();
         assert_eq!(values, ["draft", "open", "claimed", "blocked", "done", "discarded", "all"]);
-        let table: [(&str, &[&str], &[&str]); 26] = [
-            ("list", &["all", "mine", "status", "tag", "task"], &[]),
-            ("show", &[], &["T-NNNN"]),
+        let table: [(&str, &[&str], &[&str]); 25] = [
+            ("list", &["all", "json", "mine", "status", "tag", "task"], &[]),
+            ("show", &["json", "links"], &["T-NNNN"]),
+            ("edit", &["cluster", "depends", "design", "dry-run", "estimate", "json", "move-to", "tag", "tier", "title", "touches"], &["T-NNNN"]),
             ("claim", &["repo", "slot", "task", "user"], &["T-NNNN"]),
             ("complete", &["allow-missing-log", "allow-untested", "task", "tests-pass"], &["T-NNNN"]),
-            ("discard", &["reason", "task"], &["T-NNNN", "merged|dropped"]),
-            ("reopen", &["reason"], &["T-NNNN"]),
+            ("discard", &["dry-run", "into", "json", "reason"], &["T-NNNN"]),
+            ("reopen", &["dry-run", "json", "reason"], &["T-NNNN"]),
             ("block", &["reason", "task"], &["T-NNNN"]),
             ("unclaim", &["reason", "takeover", "task"], &["T-NNNN"]),
             ("unblock", &["task"], &["T-NNNN"]),
-            ("tier", &[], &["T-NNNN", "pm-direct|normal|hard"]),
-            ("tier-signals", &[], &["T-NNNN"]),
             ("new", &["depends", "design", "estimate", "prefix", "repo", "slot", "tag", "task", "tier", "touches", "user", "user-ack"], &["title"]),
             ("promote", &[], &["T-NNNN"]),
             ("promote-scope", &["to"], &["file"]),
@@ -971,7 +1066,6 @@ mod tests {
             ("live-test", &["cwd", "repo", "rev", "slot", "task"], &["action"]),
             ("verified-at-repin", &["dry-run", "page", "repo", "sha"], &[]),
         ];
-        assert_eq!(DISPOSITION_VALUE_NAME, DISPOSITION_KINDS.join("|"));
         for (name, options, positional) in table {
             assert_eq!(longs(name), options, "{name}");
             assert_eq!(positionals(name), positional, "{name}");
@@ -1020,13 +1114,13 @@ mod tests {
             }
             _ => panic!(),
         }
-        match board(&["discard", "T-0001", "merged", "--r", "x", "--reason", "y", "--ta", "t1"]) {
+        match board(&["discard", "T-0001", "T-0002", "--r", "x", "--reason", "y", "--in", "T-0020, T-0021"]) {
             BoardCommand::Discard(d) => {
-                assert_eq!((d.disposition.as_str(), d.reason.as_str(), d.task.as_deref()), ("merged", "y", Some("t1")))
+                assert_eq!((d.ids.join(" ").as_str(), d.reason.as_str(), d.into.join(" ").as_str()), ("T-0001 T-0002", "y", "T-0020 T-0021"))
             }
             _ => panic!(),
         }
-        match board(&["discard", "T-0001", "dropped", "--reason=-막힘 사유"]) {
+        match board(&["discard", "T-0001", "--reason=-막힘 사유"]) {
             BoardCommand::Discard(d) => assert_eq!(d.reason, "-막힘 사유"),
             _ => panic!(),
         }
@@ -1038,11 +1132,30 @@ mod tests {
             BoardCommand::Block(b) => assert_eq!(b.reason, "  공백  "),
             _ => panic!(),
         }
-        match board(&["tier", "T-0001", "bogus"]) {
-            BoardCommand::Tier(t) => assert_eq!(t.tier, "bogus"),
-            _ => panic!(),
+    }
+
+    /// 고치는 명령의 값. 뺄 값은 `-` 로 시작해도 받고, 다음 옵션은 값으로 삼키지 않는다.
+    #[test]
+    fn edit_reads_its_lists_and_refuses_bad_shapes() {
+        let BoardCommand::Edit(edit) = board(&["edit", "T-0001", "T-0002", "--depends", "-T-0009", "--tag", "+ui,-api", "--touches", "none", "--cluster", "none", "--dry-run"]) else { panic!() };
+        let change = |add: &[&str], drop: &[&str]| ListEdit::Change { add: add.iter().map(|word| word.to_string()).collect(), drop: drop.iter().map(|word| word.to_string()).collect() };
+        assert_eq!((edit.ids.len(), edit.edit.depends.clone(), edit.edit.tags.clone()), (2, Some(change(&[], &["T-0009"])), Some(change(&["ui"], &["api"]))));
+        assert_eq!((edit.edit.touches.clone(), edit.edit.cluster.clone(), edit.dry_run), (Some(ListEdit::Set(vec![])), Some(None), true));
+        for args in [
+            &["T-0001"][..],
+            &["T-0001", "--dry-run"],
+            &["--tier", "hard"],
+            &["T-0001", "--tier", "huge"],
+            &["T-0001", "T-0002", "--title", "x"],
+            &["T-0001", "--title", "  "],
+            &["T-0001", "--title", "a\nb"],
+            &["T-0001", "--depends", "--tag", "x"],
+            &["T-0001", "--depends", "+T-0002,T-0003"],
+            &["T-0001", "--tier", "hard", "--task", "main"],
+            &["T1", "--tier", "hard"],
+        ] {
+            assert_eq!(error_code(&[&["board", "edit"], args].concat()), 2, "{args:?}");
         }
-        assert!(matches!(board(&["tier-signals", "T-0001"]), BoardCommand::TierSignals(s) if s.id == "T-0001"));
     }
 
     /// `test_add_identity_args_defaults_none_when_omitted`.
@@ -1112,11 +1225,11 @@ mod tests {
             &["board", "complete", "T-0001", "--tests-pass=1"],
             &["board", "complete", "T-0001", "--cluster-close", "C-x"],
             &["board", "discard", "T-0001", "bogus", "--reason", "x"],
-            &["board", "discard", "T-0001", "merged"],
-            &["board", "discard", "T-0001", "--reason", "x"],
-            &["board", "discard", "T-0001", "mer", "--reason", "x"],
-            &["board", "discard", "T-0001", "MERGED", "--reason", "x"],
-            &["board", "discard", "T-0001", "merged", "--reason", "-막힘 사유"],
+            &["board", "discard", "T-0001"],
+            &["board", "discard", "T-0001", "--reason", " "],
+            &["board", "discard", "T-0001", "merged", "--reason", "x"],
+            &["board", "discard", "T-0001", "--into", "x", "--reason", "x"],
+            &["board", "discard", "T-0001", "--reason", "-막힘 사유"],
             &["board", "reopen", "T-0001"],
             &["board", "reopen", "T-0001", "--task", "t1", "--reason", "x"],
             &["board", "reopen", "T-0001", "--t", "t1", "--reason", "x"],
@@ -1124,10 +1237,6 @@ mod tests {
             &["board", "unclaim", "T-0001", "--ta", "t1"],
             &["board", "unclaim", "T-0001", "--takeover=yes"],
             &["board", "unblock", "T-0001", "--reason", "x"],
-            &["board", "tier", "T-0001"],
-            &["board", "tier", "T-0001", "hard", "x"],
-            &["board", "tier-signals"],
-            &["board", "tier-signals", "T-0001", "--task", "t1"],
             &["board", "cla", "T-0001"],
         ] {
             assert_eq!(error_code(args), 2, "{args:?}");
