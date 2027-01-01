@@ -6,7 +6,8 @@
 use crate::areas_store::{repo_base, repo_ci, repo_protected, registered_repo_names};
 use crate::ci_watch::ci_state;
 use crate::ctx::Ctx;
-use crate::finish_git::{current_branch, git_in_progress};
+use crate::cluster_store::CodeTrees;
+use crate::finish_git::git_in_progress;
 use crate::fs::{force_rmtree, is_absent, is_dir, is_file, read_bytes, read_text, write_atomic_shared, FsError};
 use crate::git::CLONE_GIT_TIMEOUT;
 use crate::board_git::Net;
@@ -153,7 +154,7 @@ fn site(ctx: &Ctx, repo: &str, task: &str, slot: &str, tree: &Path, branch: &str
 
 /// 이 저장소의 통합 슬롯들. `task` 가 None 이면 모든 task 의 것이다. 통합 브랜치를 든 대여 슬롯이다. 하나도 없으면, 통합 브랜치가 곧 보호 브랜치일 때
 /// 브랜치 없이 그 끝(이나 그 앞, 그 뒤의 릴리즈 커밋)에 있고 맡긴 일이 없는 슬롯이다. 그 저장소에서는 보호 브랜치를 든 슬롯을 만들지 않는다.
-pub(crate) fn integration_sites(ctx: &Ctx, records: &Records, task: Option<&str>, repo: &str) -> Result<Vec<Site>, PmError> {
+pub(crate) fn integration_sites(ctx: &Ctx, records: &Records, trees: &CodeTrees, task: Option<&str>, repo: &str) -> Result<Vec<Site>, PmError> {
     let branches = integration_branches(ctx, repo)?;
     let mut leases: Vec<(Option<u64>, &Lease)> = Vec::new();
     for lease in records.leases.iter().filter(|lease| lease.repo == repo && lease.state == LEASE_STATE_LEASED && task.is_none_or(|task| lease.session == task)) {
@@ -166,7 +167,7 @@ pub(crate) fn integration_sites(ctx: &Ctx, records: &Records, task: Option<&str>
         if !is_dir(&tree).map_err(EngineError::from)? {
             continue;
         }
-        match current_branch(ctx.git, &tree).map_err(EngineError::from)? {
+        match trees.branch(&tree).map_err(EngineError::from)? {
             Some(branch) if branches.contains(&branch) => holding.push(site(ctx, repo, &lease.session, &lease.slot, &tree, &branch)?),
             None if !records.sessions.iter().flat_map(|row| &row.work).any(|work| work.slot.as_ref() == Some(&lease.slot)) => detached.push((lease, tree)),
             _ => {}
@@ -235,7 +236,7 @@ pub fn find_site(ctx: &Ctx, task: Option<&str>, repo: &str, slot: Option<i64>, w
         return Ok(Err(stop));
     }
     ctx.git.forget_remembered();
-    let sites = integration_sites(ctx, &records_of(ctx)?, task, repo)?;
+    let sites = integration_sites(ctx, &records_of(ctx)?, &CodeTrees::new(&ctx.home, ctx.git), task, repo)?;
     match want {
         Want::Release(version) => release_site(ctx, task, repo, slot, version, sites),
         Want::Commit(given) => commit_site(ctx, task, repo, given, &shared, sites),

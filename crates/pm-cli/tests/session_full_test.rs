@@ -4,6 +4,7 @@
 
 use crate::common::saved::Stage;
 use crate::common::ISOLATED_USER_HOME;
+use crate::session_progress::{progress, works};
 use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION, SLOT, TASK};
 use std::path::PathBuf;
 
@@ -90,8 +91,8 @@ fn a_review_waits_for_the_tests_and_opens() {
     let refused = rig.lab.shell(PM_SESSION, "pm session assign developer T-0001 '더'").exits(1);
     assert!(refused.contains(&format!("{CLUSTER} 의 리뷰를 맡겨 전체 시험이 도는 중이다. 거두려면 `pm session end code-reviewer --force`")), "{refused}");
     assert!(rig.lab.shell(PM_SESSION, "pm session").ok().contains(&format!("{CLUSTER}. 리뷰 앞의 전체 시험이 도는 중")));
-    let listed = rig.lab.shell(PM_SESSION, "pm session list --json").ok();
-    assert!(listed.contains("\"waiting\": [{\"slot\": \"work/shop_1\", \"cluster\": \"C-coupon\", \"name\": \"code-reviewer\"") || listed.contains("\"waiting\":[{\"slot\":\"work/shop_1\""), "{listed}");
+    let work = works(&progress(&rig.lab, Some(PM_SESSION))).remove(0);
+    assert_eq!((work.id.as_str(), work.turn.as_str(), work.now.as_str()), (CLUSTER, "working", "리뷰 앞의 전체 시험이 도는 중"));
     assert!(rig.lab.shell(PM_SESSION, "pm session list").ok().contains("전체 시험을 기다리는 리뷰: C-coupon → code-reviewer"));
 
     rig.lab.watch_tests().ok();

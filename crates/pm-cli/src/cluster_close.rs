@@ -27,7 +27,7 @@ use pm_core::wiki_lint::status_rows_for;
 use pm_infra::branch_checkout::after_rebase;
 use pm_infra::clock::today_local;
 use pm_infra::cluster_binding::cluster_complete_binding_problem;
-use pm_infra::cluster_store::{cluster_field, cluster_members, find_code_tree, BASE_BRANCH_KEY, BRANCH_KEY};
+use pm_infra::cluster_store::{cluster_field, cluster_members, find_code_tree, CodeTrees, BASE_BRANCH_KEY, BRANCH_KEY};
 use pm_infra::ctx::Ctx;
 use pm_infra::finish_git::{current_branch, git_in_progress, FinishGitError};
 use pm_infra::finish_store::{ticket_snapshot, ticket_title};
@@ -371,7 +371,7 @@ impl<'a> Closer<'a> {
             reasons.extend(self.dropped_reason()?);
             let records = records_of(self.ctx)?;
             reasons.extend(self.open_work(&records));
-            let next = cluster_next(self.ctx, &records, self.request.task, self.request.cluster)?;
+            let next = cluster_next(self.ctx, &records, &CodeTrees::new(&self.ctx.home, self.ctx.git), self.request.task, self.request.cluster)?;
             if !next.closable {
                 reasons.extend(next.items.iter().map(NextItem::reason));
             }

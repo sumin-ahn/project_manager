@@ -1,15 +1,17 @@
-//! 현황 탭 (`StatusTab.tsx`) — 보드 counts · 회귀/라이브 시험 · 티켓 · task 별 탭 · 세션 표 · 슬롯 표와 행 동작.
+//! 현황 탭 (`StatusTab.tsx`) — 일의 진행 · 보드 counts · 회귀/라이브 시험 · 티켓 · task 별 탭 · 세션 표 · 슬롯 표와 행 동작.
 
+use crate::progress::ProgressSection;
 use crate::rename_dialog::RenameDialog;
 use crate::row_actions::{SlotRowActions, SlotTableAllocate, TaskRowActions, TaskSlotAllocate, TaskTodoList};
 use crate::session_table::{use_sessions, SessionTable};
+use crate::run::use_optional_project_run;
 use crate::slot_remote::SlotRemote;
 use crate::status_dot::StatusDot;
 use crate::tabs::TabTrigger;
 use crate::ticket_detail::TicketDetail;
 use crate::ticket_table::TicketSection;
 use dioxus::prelude::*;
-use pm_manager_model::{attention_count, board_counts_line, live_test_line, regression_line, row_dot, slot_holder_line, Entry, RenameTarget,
+use pm_manager_model::{board_counts_line, live_test_line, regression_line, row_dot, slot_holder_line, Entry, RenameTarget,
                        SessionsEntry, SlotRow, TaskRow};
 use serde_json::{Map, Value};
 
@@ -31,18 +33,47 @@ fn MachineRecord(name: &'static str, label: &'static str, line: String, record: 
 
 #[component]
 pub fn StatusTab(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry>) -> Element {
+    if use_optional_project_run().is_none() {
+        return rsx! { p { class: "px-4 py-3 text-slate-500", "현황 조회 전" } };
+    }
+    rsx! { StatusBody { light, heavy, remote } }
+}
+
+/// 고른 프로젝트의 현황. 일의 진행은 가벼운 절을 기다리지 않고 먼저 읽어 보인다.
+#[component]
+fn StatusBody(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry>) -> Element {
     // 창으로 연 티켓. 여기에 번호를 넣으면 그 티켓이 열린다.
     let mut opened = use_signal(|| None::<String>);
     let at = light.as_ref().and_then(|last| last.at);
     let heavy_at = heavy.as_ref().and_then(|last| last.at);
-    let Some(document) = light.as_ref().and_then(|last| last.status.clone()) else {
-        let message = match light.and_then(|last| last.error) {
-            Some(error) => format!("현황을 읽지 못했습니다 — {}", error.message),
-            None => "현황 조회 전".to_string(),
-        };
-        return rsx! { p { class: "px-4 py-3 text-slate-500", "{message}" } };
+    let sessions = use_sessions(at);
+    let document = light.as_ref().and_then(|last| last.status.clone());
+    let message = match light.and_then(|last| last.error) {
+        Some(error) => format!("현황을 읽지 못했습니다 — {}", error.message),
+        None => "현황 조회 전".to_string(),
     };
-    let names: Vec<String> = document.tasks.iter().map(|task| task.name.clone()).collect();
+    let names: Vec<String> = document.iter().flat_map(|document| &document.tasks).map(|task| task.name.clone()).collect();
+    rsx! {
+        div { class: "space-y-4 px-4 py-3",
+            ProgressSection { entry: sessions(), opened }
+            if document.is_some() {
+                BoardSection { heavy }
+                TicketSection { tasks: names.clone(), light_at: at, heavy_at, opened }
+            } else {
+                p { class: "text-slate-500", "{message}" }
+            }
+            if let Some(id) = opened() {
+                TicketDetail { id, tasks: names, on_open: move |id| opened.set(Some(id)), on_close: move |_| opened.set(None) }
+            }
+            if let Some(document) = document {
+                TaskTabs { tasks: document.tasks, slots: document.slots, remote, sessions: sessions() }
+            }
+        }
+    }
+}
+
+#[component]
+fn BoardSection(heavy: Option<Entry>) -> Element {
     let board = heavy.as_ref().and_then(|last| last.status.as_ref()).and_then(|document| document.board.clone());
     let board_message = match heavy.and_then(|last| last.error) {
         Some(error) => format!("보드를 읽지 못했습니다 — {}", error.message),
@@ -51,26 +82,19 @@ pub fn StatusTab(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entr
     let regression = board.as_ref().and_then(|board| board.regression.clone());
     let live_test = board.as_ref().and_then(|board| board.live_test.clone());
     rsx! {
-        div { class: "space-y-4 px-4 py-3",
-            section {
-                h2 { class: "mb-1 font-medium", "보드" }
-                if let Some(board) = board {
-                    p { "data-testid": "board-counts", class: "text-slate-600", {board_counts_line(&board)} }
-                } else {
-                    p { class: "text-slate-500", "{board_message}" }
-                }
-                if let Some(record) = regression {
-                    MachineRecord { name: "regression", label: "회귀", line: regression_line(&record), record }
-                }
-                if let Some(record) = live_test {
-                    MachineRecord { name: "live-test", label: "라이브 시험", line: live_test_line(&record), record }
-                }
+        section {
+            h2 { class: "mb-1 font-medium", "보드" }
+            if let Some(board) = board {
+                p { "data-testid": "board-counts", class: "text-slate-600", {board_counts_line(&board)} }
+            } else {
+                p { class: "text-slate-500", "{board_message}" }
             }
-            TicketSection { tasks: names.clone(), light_at: at, heavy_at, opened }
-            if let Some(id) = opened() {
-                TicketDetail { id, tasks: names, on_open: move |id| opened.set(Some(id)), on_close: move |_| opened.set(None) }
+            if let Some(record) = regression {
+                MachineRecord { name: "regression", label: "회귀", line: regression_line(&record), record }
             }
-            TaskTabs { tasks: document.tasks, slots: document.slots, remote, at }
+            if let Some(record) = live_test {
+                MachineRecord { name: "live-test", label: "라이브 시험", line: live_test_line(&record), record }
+            }
         }
     }
 }
@@ -109,12 +133,10 @@ fn SlotTable(rows: Vec<SlotRow>, remote: Option<Entry>) -> Element {
 }
 
 /// task 별 탭 — 탭 하나가 task 하나이고, 그 안에 그 task 의 상태와 보유 슬롯만 선다.
-/// 프로젝트의 세션(Reviewer)과 어느 task 도 쥐지 않은 슬롯은 마지막 `공용` 탭에 모인다. 고르지 않은 탭의 이름에는 확인이 필요한 세션의 수가 붙는다.
-/// `at` 은 가벼운 절을 읽은 시각이고, 바뀔 때마다 세션 목록을 읽는다. 이름 바꾸기 창은 여기서 연다(이름이 바뀌어 task 화면이 새로 그려져도
+/// 프로젝트의 세션(Reviewer)과 어느 task 도 쥐지 않은 슬롯은 마지막 `공용` 탭에 모인다. 이름 바꾸기 창은 여기서 연다(이름이 바뀌어 task 화면이 새로 그려져도
 /// 창과 결과가 남는다).
 #[component]
-pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>, at: Option<f64>) -> Element {
-    let sessions = use_sessions(at);
+pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>, sessions: SessionsEntry) -> Element {
     let mut renaming = use_signal(|| None::<RenameTarget>);
     let first = tasks.first().map(|task| task.name.clone()).unwrap_or_else(|| SHARED.to_string());
     // 처음 고른 탭은 처음 그릴 때의 첫 탭이다. 프로젝트를 바꿔 고른 탭이 사라지면 지금의 첫 탭을 보인다.
@@ -123,11 +145,6 @@ pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>,
     let active = if picked_now == SHARED || tasks.iter().any(|task| task.name == picked_now) { picked_now } else { first };
     let shared: Vec<SlotRow> = slots.iter().filter(|row| row.task.is_none()).cloned().collect();
     let task = tasks.iter().find(|task| task.name == active).cloned();
-    // 보일 글, 세션을 찾을 task, 탭의 값.
-    let label = |shown: &str, task: &str, tab: &str| {
-        let waiting = sessions.read().document.as_ref().map_or(0, |document| attention_count(document, task));
-        if waiting == 0 || tab == active { shown.to_string() } else { format!("{shown} (확인 필요 {waiting})") }
-    };
     rsx! {
         div {
             div { role: "tablist", class: "flex border-b border-slate-200",
@@ -135,7 +152,7 @@ pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>,
                     TabTrigger {
                         key: "{task.name}",
                         active: active == task.name,
-                        label: label(&task.name, &task.name, &task.name),
+                        label: task.name.clone(),
                         testid: format!("task-tab-{}", task.name),
                         on_pick: {
                             let name = task.name.clone();
@@ -143,12 +160,12 @@ pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>,
                         },
                     }
                 }
-                TabTrigger { active: active == SHARED, label: label("공용", "", SHARED), testid: "task-tab-shared".to_string(),
+                TabTrigger { active: active == SHARED, label: "공용".to_string(), testid: "task-tab-shared".to_string(),
                              on_pick: move |_| picked.set(SHARED.to_string()) }
             }
             if active == SHARED {
                 div { role: "tabpanel", "data-state": "active", class: "space-y-4 pt-2",
-                    SessionTable { task: "", entry: sessions(), on_rename: move |target| renaming.set(Some(target)) }
+                    SessionTable { task: "", entry: sessions, on_rename: move |target| renaming.set(Some(target)) }
                     section { class: "space-y-1",
                         div { class: "flex items-center gap-2",
                             h2 { class: "font-medium", "어느 task 도 쥐지 않은 슬롯" }
@@ -167,7 +184,7 @@ pub fn TaskTabs(tasks: Vec<TaskRow>, slots: Vec<SlotRow>, remote: Option<Entry>,
                     held: slots.iter().filter(|row| row.task.as_deref() == Some(task.name.as_str())).cloned().collect::<Vec<_>>(),
                     task,
                     remote,
-                    sessions: sessions(),
+                    sessions,
                     on_rename: move |target| renaming.set(Some(target)),
                 }
             }

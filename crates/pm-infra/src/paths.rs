@@ -470,13 +470,12 @@ impl From<EngineError> for PathError {
     }
 }
 
-/// `_git_common_dir_from_files` — `.git` 포인터만으로 공용 Git 폴더를 푼다. 포인터 내용 문제(UTF-8 아님, `gitdir:`
-/// 없음, 빈 `commondir`, NUL 이 든 경로)는 None 이고, 읽기의 OS 실패는 엔진 오류다.
-fn git_common_dir_from_files(repo: &Path) -> Result<Option<PathBuf>, EngineError> {
+/// `.git` 만 읽고 푼 그 폴더의 git 폴더. 포인터의 내용이 틀렸거나 `.git` 이 없으면 None 이고, 읽기의 OS 실패는 엔진 오류다.
+pub fn git_dir_from_files(repo: &Path) -> Result<Option<PathBuf>, EngineError> {
     let repo = resolve_lenient(repo)?;
     let dot_git = repo.join(GIT_DIR_NAME);
-    let git_dir = if is_dir(&dot_git).map_err(engine)? {
-        dot_git
+    if is_dir(&dot_git).map_err(engine)? {
+        Ok(Some(dot_git))
     } else if is_file(&dot_git).map_err(engine)? {
         let Some(pointer) = read_pointer(&dot_git)? else { return Ok(None) };
         let Some(target) = pointer.strip_prefix(GITDIR_POINTER_PREFIX) else { return Ok(None) };
@@ -485,10 +484,16 @@ fn git_common_dir_from_files(repo: &Path) -> Result<Option<PathBuf>, EngineError
             return Ok(None);
         }
         let target = PathBuf::from(target);
-        if target.is_absolute() { target } else { repo.join(target) }
+        Ok(Some(if target.is_absolute() { target } else { repo.join(target) }))
     } else {
-        return Ok(None);
-    };
+        Ok(None)
+    }
+}
+
+/// `_git_common_dir_from_files` — `.git` 포인터만으로 공용 Git 폴더를 푼다. 포인터 내용 문제(UTF-8 아님, `gitdir:`
+/// 없음, 빈 `commondir`, NUL 이 든 경로)는 None 이고, 읽기의 OS 실패는 엔진 오류다.
+fn git_common_dir_from_files(repo: &Path) -> Result<Option<PathBuf>, EngineError> {
+    let Some(git_dir) = git_dir_from_files(repo)? else { return Ok(None) };
     let common_pointer = git_dir.join(COMMONDIR_NAME);
     if !is_file(&common_pointer).map_err(engine)? {
         return resolve_lenient(&git_dir).map(Some);

@@ -214,5 +214,166 @@
       "open_command": "claude attach 70000000"
     }
   ],
-  "waiting": []
+  "progress": {
+    "todo": [
+      {
+        "session": 5,
+        "title": "환불 오류",
+        "text": "code-reviewer 가 허용을 기다린다. 창을 열어 정한다",
+        "command": "claude attach 50000000"
+      }
+    ],
+    "works": [
+      {
+        "task": "demo",
+        "id": "C-refund",
+        "title": "환불 오류",
+        "tickets": [
+          {
+            "id": "T-0430",
+            "title": "환불 오류",
+            "text": "리뷰 중"
+          }
+        ],
+        "steps": [
+          {
+            "state": "done",
+            "text": "설계 끝"
+          },
+          {
+            "state": "done",
+            "text": "구현 끝"
+          },
+          {
+            "state": "now",
+            "text": "리뷰 중"
+          },
+          {
+            "state": "later",
+            "text": "합치기 전"
+          }
+        ],
+        "begun": true,
+        "turn": "user",
+        "now": "내 차례: 허용 정하기 (code-reviewer)"
+      },
+      {
+        "task": "demo",
+        "id": "C-coupon",
+        "title": "쿠폰 만료 외 1건",
+        "tickets": [
+          {
+            "id": "T-0421",
+            "title": "쿠폰 만료",
+            "text": "구현 중"
+          },
+          {
+            "id": "T-0422",
+            "title": "쿠폰 화면",
+            "text": "리뷰 차례"
+          }
+        ],
+        "steps": [
+          {
+            "state": "none",
+            "text": "설계 없음"
+          },
+          {
+            "state": "now",
+            "text": "구현 중 (1/2 끝)"
+          },
+          {
+            "state": "later",
+            "text": "리뷰 전"
+          },
+          {
+            "state": "later",
+            "text": "합치기 전"
+          }
+        ],
+        "begun": true,
+        "turn": "working",
+        "now": "developer-order 가 하는 중 (9분)"
+      },
+      {
+        "task": "live",
+        "id": "C-pay",
+        "title": "결제 화면",
+        "tickets": [
+          {
+            "id": "T-0412",
+            "title": "결제 화면",
+            "text": "고칠 차례"
+          }
+        ],
+        "steps": [
+          {
+            "state": "done",
+            "text": "설계 끝"
+          },
+          {
+            "state": "now",
+            "text": "고칠 차례"
+          },
+          {
+            "state": "later",
+            "text": "리뷰 전"
+          },
+          {
+            "state": "later",
+            "text": "합치기 전"
+          }
+        ],
+        "begun": true,
+        "turn": "pm",
+        "now": "PM 차례: 구현 맡기기"
+      },
+      {
+        "task": "live",
+        "id": "release-shop",
+        "title": "릴리즈 v2.0.0",
+        "tickets": [],
+        "steps": [],
+        "begun": true,
+        "turn": "working",
+        "now": "PM 이 하는 중"
+      },
+      {
+        "task": "demo",
+        "id": "C-later",
+        "title": "검색 속도",
+        "tickets": [
+          {
+            "id": "T-0501",
+            "title": "검색 속도",
+            "text": "구현 차례"
+          }
+        ],
+        "steps": [
+          {
+            "state": "none",
+            "text": "설계 없음"
+          },
+          {
+            "state": "now",
+            "text": "구현 차례"
+          },
+          {
+            "state": "later",
+            "text": "리뷰 전"
+          },
+          {
+            "state": "later",
+            "text": "합치기 전"
+          }
+        ],
+        "begun": false,
+        "turn": "pm",
+        "now": "PM 차례: 구현 맡기기"
+      }
+    ],
+    "notes": [
+      "PM 이 쉬고 있다(마지막 움직임 12분 전). PM 이 물은 것이 있으면 그 창에 있다"
+    ]
+  }
 }

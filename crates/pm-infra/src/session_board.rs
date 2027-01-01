@@ -46,7 +46,7 @@ pub struct TicketFacts {
 }
 
 /// 비지 않은 글 칸.
-fn front_text(front: &Value, key: &str) -> Option<String> {
+pub(crate) fn front_text(front: &Value, key: &str) -> Option<String> {
     front.get(key).filter(|value| value.truthy()).map(|value| py_strip(&py_str(value)).to_string()).filter(|text| !text.is_empty())
 }
 

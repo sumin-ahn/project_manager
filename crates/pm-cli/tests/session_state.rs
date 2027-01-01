@@ -24,9 +24,13 @@ fn text<'v>(row: &'v JValue, key: &str) -> Option<&'v str> {
     row.get(key).and_then(JValue::as_str)
 }
 
+fn sample() -> JValue {
+    loads(include_str!("../../../manager-rs/crates/pm-manager-model/tests/fixtures/session-list.sample.json")).unwrap()
+}
+
 /// 관리자 앱의 시험 자료에서 그 이름의 줄.
 fn sample_row(name: &str) -> JValue {
-    let document = loads(include_str!("../../../manager-rs/crates/pm-manager-model/tests/fixtures/session-list.sample.json")).unwrap();
+    let document = sample();
     let Some(JValue::Arr(rows)) = document.get("sessions") else { panic!("{document:?}") };
     rows.iter().find(|row| text(row, "name") == Some(name)).unwrap().clone()
 }
@@ -114,11 +118,18 @@ fn attention_and_unknown_states_carry_a_reason() {
     let (state, why) = attention(Some("waiting"));
     assert!(state == "waiting" && why.unwrap().contains("허용을 기다린다"));
     assert_eq!(listed(&lab, None)[1].get("differs"), Some(&JValue::Bool(false)), "설정과 같은 값으로 돈다");
+    // 할 것과 일이 하나씩 있을 때의 칸이 앱의 시험 자료와 같다. 표에는 나오지 않는다.
+    let whole = loads(&lab.pm(None, &["session", "list", "--json"]).ok()).unwrap();
+    assert_eq!(shape(&whole).iter().filter(|key| !key.contains('.')).collect::<Vec<_>>(), ["schema", "sessions", "progress"]);
+    assert_eq!(shape(whole.get("progress").unwrap()), shape(sample().get("progress").unwrap()));
+    assert!(!lab.pm(None, &["session", "list"]).ok().contains("내 차례"));
     let (state, why) = attention(None);
     assert!(state == "closed" && why.unwrap().contains("맡은 일이 있다"));
     assert_eq!(attention(Some("idle")), ("idle".to_string(), None));
     lab.shell(PM_SESSION, "pm session end developer --force").ok();
     lab.shell(USER_SESSION, "pm session join developer --task main").ok();
+    lab.set_status(USER_SESSION, Some("waiting"));
+    assert_eq!(text(&listed(&lab, None)[1], "attention"), Some("허용이나 답을 기다린다. 그 창에서 정한다"));
     lab.set_status(USER_SESSION, Some("idle"));
     lab.shell(PM_SESSION, "pm session send developer '글'").exits(1);
     let row = listed(&lab, None).remove(1);

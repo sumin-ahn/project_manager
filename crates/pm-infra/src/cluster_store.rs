@@ -3,10 +3,10 @@
 //! 묶음 기록 읽기·쓰기 자체는 `ticket_store`(`load_cluster`, `cluster_tickets`, `dump_cluster`)에 있다. 이 파일은 선언 멤버, 처분되지
 //! 않은 멤버, 묶음 브랜치를 체크아웃한 작업 트리를 낸다. 대여 기록을 읽지 못하면 `CloseObservationFailure` 다.
 
-use crate::finish_git::{worktree_list, FinishGitError};
+use crate::finish_git::{current_branch, worktree_list, FinishGitError};
 use crate::fs::{is_absent, read_text, FsError};
 use crate::git::GitRunner;
-use crate::halted::{git_files, HEAD_NAME, REBASES};
+use crate::halted::{git_files, no_marks, HEAD_NAME, REBASES};
 use crate::lease_store::read_lease_rows_status;
 use crate::out::Out;
 use crate::paths::{display, leases_file, local_owner_root, resolve_from_process, slot_folder};
@@ -17,6 +17,7 @@ use pm_core::home::Home;
 use pm_pycompat::pyfmt::py_strip;
 use pm_pycompat::pyjson::py_str_or_empty;
 use pm_pycompat::pyyaml::Value;
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 
 /// 처분 종결 상태 폴더.
@@ -68,6 +69,9 @@ pub fn cluster_field(home: &Home, cluster: &str, key: &str, out: &Out) -> Result
 
 /// 그 폴더에서 멈춘 재배치가 끝나면 돌아갈 브랜치 ref. 멈춘 재배치가 없으면 None 이다.
 fn halted_head(runner: &dyn GitRunner, folder: &Path) -> Result<Option<String>, EngineError> {
+    if no_marks(folder)? {
+        return Ok(None);
+    }
     let names = REBASES.map(|(rebase, _)| format!("{rebase}/{HEAD_NAME}"));
     for place in git_files(runner, folder, &names.each_ref().map(String::as_str))? {
         match read_text(&place) {
@@ -81,11 +85,90 @@ fn halted_head(runner: &dyn GitRunner, folder: &Path) -> Result<Option<String>, 
 
 /// `resolve_code_tree` 의 판정 — (트리, 묶음 브랜치). 화면에 내지 않는다.
 pub fn find_code_tree(home: &Home, runner: &dyn GitRunner, cluster: &str, out: &Out) -> Result<Result<(PathBuf, String), String>, FinishGitError> {
-    let Some(branch) = cluster_field(home, cluster, BRANCH_KEY, out)? else {
-        return Ok(Err(format!(
-            "{cluster}는 제품 브랜치에 연결되지 않은 묶음 기록이다. 기존 `pm board cluster new <ticket-group> --tickets <티켓들> --task <task>`(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가)으로 명시적으로 다시 연결하라"
-        )));
-    };
+    CodeTrees::new(home, runner).holding(cluster, out)
+}
+
+/// 한 번 읽은 작업 폴더와 작업 트리들.
+struct ListedTrees {
+    /// 대여 행의 폴더. (푼 경로, 대여 행의 경로)다.
+    folders: Vec<(PathBuf, PathBuf)>,
+    /// 그 저장소들의 작업 트리. (푼 경로, 목록의 경로, 든 브랜치의 ref)다.
+    trees: Vec<(PathBuf, PathBuf, Option<String>)>,
+}
+
+/// 이 PC 의 작업 트리들과 든 브랜치. 처음 쓸 때 저장소마다 한 번 읽어 여러 묶음이 함께 쓴다. 쓰기를 한 뒤에는 새로 만든다.
+pub struct CodeTrees<'a> {
+    home: &'a Home,
+    runner: &'a dyn GitRunner,
+    listed: OnceCell<ListedTrees>,
+    /// 재배치가 멈춘 폴더와 끝나면 돌아갈 브랜치의 ref.
+    halted: OnceCell<Vec<(PathBuf, String)>>,
+}
+
+const HEADS: &str = "refs/heads/";
+
+impl<'a> CodeTrees<'a> {
+    pub fn new(home: &'a Home, runner: &'a dyn GitRunner) -> Self {
+        CodeTrees { home, runner, listed: OnceCell::new(), halted: OnceCell::new() }
+    }
+
+    /// 읽지 못하면 기억하지 않는다.
+    fn listed(&self) -> Result<&ListedTrees, FinishGitError> {
+        if self.listed.get().is_none() {
+            let _ = self.listed.set(list_trees(self.home, self.runner)?);
+        }
+        Ok(self.listed.get().expect("방금 채운 목록"))
+    }
+
+    fn halted(&self, folders: &[(PathBuf, PathBuf)]) -> Result<&[(PathBuf, String)], EngineError> {
+        if self.halted.get().is_none() {
+            let mut found = Vec::new();
+            for (_, folder) in folders {
+                found.extend(halted_head(self.runner, folder)?.map(|head| (folder.clone(), head)));
+            }
+            let _ = self.halted.set(found);
+        }
+        Ok(self.halted.get().expect("방금 채운 목록"))
+    }
+
+    /// 그 폴더가 든 브랜치. 떨어져 있으면 None 이다. 목록을 읽지 못하거나 그 폴더가 없으면 그 폴더에 직접 묻는다.
+    pub fn branch(&self, tree: &Path) -> Result<Option<String>, FinishGitError> {
+        let resolved = resolve_from_process(tree)?;
+        let known = self.listed().ok().and_then(|listed| listed.trees.iter().find(|(known, _, _)| *known == resolved));
+        match known {
+            Some((_, _, reference)) => Ok(reference.as_deref().and_then(|name| name.strip_prefix(HEADS)).map(str::to_string)),
+            None => current_branch(self.runner, tree),
+        }
+    }
+
+    /// 묶음 브랜치를 든 (트리, 브랜치). 없거나 둘 이상이면 까닭이다. 브랜치가 없는 묶음은 트리를 읽지 않는다.
+    pub fn holding(&self, cluster: &str, out: &Out) -> Result<Result<(PathBuf, String), String>, FinishGitError> {
+        let Some(branch) = cluster_field(self.home, cluster, BRANCH_KEY, out)? else {
+            return Ok(Err(format!(
+                "{cluster}는 제품 브랜치에 연결되지 않은 묶음 기록이다. 기존 `pm board cluster new <ticket-group> --tickets <티켓들> --task <task>`(task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가)으로 명시적으로 다시 연결하라"
+            )));
+        };
+        let ListedTrees { folders, trees } = self.listed()?;
+        let target = format!("{HEADS}{branch}");
+        let held = trees.iter().filter(|(_, _, reference)| reference.as_deref() == Some(target.as_str()));
+        let leased = |resolved: &PathBuf| folders.iter().find(|(known, _)| known == resolved).map(|(_, folder)| folder.clone());
+        let mut holders: Vec<PathBuf> = held.map(|(resolved, tree, _)| leased(resolved).unwrap_or_else(|| tree.clone())).collect();
+        if holders.is_empty() {
+            // 재배치가 멈춘 폴더는 목록에 브랜치 없이 나온다.
+            holders.extend(self.halted(folders)?.iter().filter(|(_, head)| *head == target).map(|(folder, _)| folder.clone()));
+        }
+        match holders.as_slice() {
+            [] => Ok(Err(close_code_tree_missing(BRANCH_KEY, &branch, folders.len()))),
+            [holder] => Ok(Ok((holder.clone(), branch))),
+            several => {
+                let trees: Vec<String> = several.iter().map(|tree| display(tree)).collect();
+                Ok(Err(close_tree_ambiguous(&branch, several.len(), &trees.join(", "))))
+            }
+        }
+    }
+}
+
+fn list_trees(home: &Home, runner: &dyn GitRunner) -> Result<ListedTrees, FinishGitError> {
     let leases = leases_file(home);
     let (_status, rows) = read_lease_rows_status(&leases).map_err(|_| {
         FinishGitError::Close(CloseObservationFailure(format!("대여 기록을 읽지 못했다 ({}) — 작업 트리를 찾을 곳을 정할 수 없다.", display(&leases))))
@@ -107,47 +190,26 @@ pub fn find_code_tree(home: &Home, runner: &dyn GitRunner, cluster: &str, out: &
             folders.push((resolved, folder));
         }
     }
-    let target = format!("refs/heads/{branch}");
-    let mut listed: Vec<PathBuf> = Vec::new();
-    let mut holders: Vec<PathBuf> = Vec::new();
+    let mut trees: Vec<(PathBuf, PathBuf, Option<String>)> = Vec::new();
     for (resolved_folder, folder) in &folders {
-        if listed.contains(resolved_folder) {
+        if trees.iter().any(|(known, _, _)| known == resolved_folder) {
             continue;
         }
         for (tree, reference) in worktree_list(runner, folder)? {
             let resolved = resolve_from_process(&tree)?;
-            if listed.contains(&resolved) {
-                continue;
-            }
-            listed.push(resolved.clone());
-            if reference.as_deref() == Some(target.as_str()) {
-                let lease_path = folders.iter().find(|(known, _)| *known == resolved).map(|(_, folder)| folder.clone());
-                holders.push(lease_path.unwrap_or(tree));
+            if !trees.iter().any(|(known, _, _)| *known == resolved) {
+                trees.push((resolved, tree, reference));
             }
         }
     }
-    if holders.is_empty() {
-        // 재배치가 멈춘 폴더는 목록에 브랜치 없이 나온다.
-        for (_, folder) in &folders {
-            if halted_head(runner, folder)?.as_deref() == Some(target.as_str()) {
-                holders.push(folder.clone());
-            }
-        }
-    }
-    match holders.as_slice() {
-        [] => Ok(Err(close_code_tree_missing(BRANCH_KEY, &branch, folders.len()))),
-        [holder] => Ok(Ok((holder.clone(), branch))),
-        several => {
-            let trees: Vec<String> = several.iter().map(|tree| display(tree)).collect();
-            Ok(Err(close_tree_ambiguous(&branch, several.len(), &trees.join(", "))))
-        }
-    }
+    Ok(ListedTrees { folders, trees })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::board_git::testhome::{hermetic_env, sh, Memory, PlainDir};
+    use crate::git::scripted::Intercept;
     use crate::git::RealGit;
     use crate::out::{Encoding, Sink};
 
@@ -279,6 +341,41 @@ mod tests {
         let trees = format!("{}, {}", display(&b.home.root.join("work").join("code_1")), display(&other));
         assert_eq!(resolve_code_tree(&b.home, &runner, "x", &out).unwrap(), Err(close_tree_ambiguous("task/x", 2, &trees)));
         assert_eq!(stdout.text(), "");
+    }
+
+    /// 묶음이 여럿이어도 작업 트리의 목록은 저장소마다 한 번 읽는다. 멈춘 재배치의 폴더도 찾고, 든 브랜치는 git 의 답과 같다.
+    #[test]
+    fn code_trees_are_listed_once() {
+        let b = board();
+        let (out, _, _) = recording_out();
+        slots(&b, &["task/x", "task/y", "task/z", "task/free"]);
+        leases(&b, &["work/code_1", "work/code_2", "work/code_3", "work/code_4"]);
+        let slot = |number: usize| b.home.root.join("work").join(format!("code_{number}"));
+        // 셋째 폴더에서 재배치가 멈춘다. 넷째는 브랜치에서 떨어져 있다.
+        for (folder, text) in [(slot(1), "x\n"), (slot(3), "z\n")] {
+            std::fs::write(folder.join("a.txt"), text).unwrap();
+            sh(&b.env, &folder, &["commit", "-qam", "고침"]);
+        }
+        let real = RealGit::new(&b.env).unwrap();
+        assert_ne!(real.run(&slot(3), &["rebase", "task/x"], &[], None).unwrap().code, 0);
+        sh(&b.env, &slot(4), &["checkout", "-q", "--detach"]);
+        for (name, branch) in [("a", "task/x"), ("b", "task/y"), ("c", "task/z"), ("d", "task/none")] {
+            cluster(&b, name, &format!("branch: {branch}\n"));
+        }
+        cluster(&b, "unlinked", "");
+
+        let git = Intercept::new(&real);
+        let trees = CodeTrees::new(&b.home, &git);
+        assert!(trees.holding("unlinked", &out).unwrap().is_err() && git.calls.borrow().is_empty());
+        for (name, folder) in [("a", 1), ("b", 2), ("c", 3)] {
+            assert_eq!(trees.holding(name, &out).unwrap().unwrap().0, slot(folder), "{name}");
+        }
+        assert_eq!(trees.holding("d", &out).unwrap(), Err(close_code_tree_missing("branch", "task/none", 4)));
+        for folder in 1..=4 {
+            assert_eq!(trees.branch(&slot(folder)).unwrap(), current_branch(&real, &slot(folder)).unwrap(), "{folder}");
+        }
+        let lists = git.calls.borrow().iter().filter(|call| call.0.first().is_some_and(|arg| arg == "worktree")).count();
+        assert_eq!((lists, git.calls.borrow().len()), (1, 2), "{:?}", git.calls.borrow());
     }
 
     /// 대여 기록을 읽지 못하면 빈 목록이 아니라 관측 실패다.

@@ -4,6 +4,7 @@ use crate::common::saved::Stage;
 use crate::common::Tmp;
 use crate::bridge_sessions::{v1_form, v1_written};
 use crate::finish_conflict::someone_changes;
+use crate::session_progress::{progress, works};
 use crate::session_review::{decide_as, fixed};
 use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION, TASK};
 use crate::shipped_docs::command_problems;
@@ -623,6 +624,49 @@ fn states() -> Vec<State> {
 
 const DEVELOP_CONFLICT: &str = "맡기기: `pm session assign developer T-0001 '재배치 충돌을 푼다.'`";
 
+/// 상태마다 화면에 보이는 지금 단계와 차례(설계의 표). 분은 뺀 글이다.
+fn shown_step(name: &str) -> (&'static str, &'static str) {
+    const DEVELOP: &str = "PM 차례: 구현 맡기기";
+    const ASK_REVIEW: &str = "PM 차례: 리뷰 맡기기";
+    match name {
+        "1" | "1 빈 양식" | "1 (1.x)" | "2" | "2 (1.x)" | "28" => ("구현 차례", DEVELOP),
+        "11" => ("구현 차례 (1/2 끝)", DEVELOP),
+        "3" => ("구현 중", "developer 가 하는 중"),
+        "4" => ("고치는 중", "developer 가 하는 중"),
+        "5" | "5 (1.x)" | "6" | "6 (1.x)" | "7" | "8" | "9" | "9 커밋" | "12" | "21" | "21 (1.x)" => ("고칠 차례", DEVELOP),
+        "13" | "18" | "18 (1.x)" | "19" | "19 지적" | "22 앞의 리뷰가 남음" | "23" | "23 (1.x)" | "29" => ("리뷰 차례", ASK_REVIEW),
+        "15" => ("시험 중", "리뷰 앞의 전체 시험이 도는 중"),
+        "16" => ("리뷰 멈춤", "멈춤: 전체 시험 실패"),
+        "17" => ("리뷰 중", "code-reviewer 가 하는 중"),
+        "22 둘째" => ("리뷰 중", "code-reviewer#2 가 하는 중"),
+        "20" | "20 (1.x)" => ("지적 정할 차례", "PM 차례: 지적 정하기"),
+        "22 깨진 판정" => ("리뷰 멈춤", "멈춤: 기록을 확인해야 함"),
+        "26" => ("합치기 멈춤", "멈춤: 전체 시험 실패"),
+        "27" => ("합치기 멈춤", "멈춤: 다른 변경과 겹침"),
+        "30" => ("설계 차례", "PM 차례: 설계 맡기기"),
+        "31" | "31 (1.x)" | "31 앞의 리뷰가 남음" => ("설계 확인 차례", "PM 차례: 설계 리뷰 맡기기"),
+        "32" => ("구현 차례 (1/2 끝)", "PM 차례: 직접 고치기"),
+        "10" | "14" | "14 더" | "22 통과" | "22 거절" | "22 둘째의 빈 라운드" | "24" | "25" | "설계 리뷰 없이 통과" => ("합칠 차례", "PM 차례: 종결"),
+        other => panic!("표에 없는 상태 {other}"),
+    }
+}
+
+/// 화면의 단계와 차례가 표와 같고, `PM 차례` 의 이름표는 할 일 목록과 시작할 때의 목록이 그 묶음에 낸 줄에 있다.
+fn check_progress(lab: &SessionLab, name: &str, lines: &[(String, String)]) {
+    lab.set_status(PM_SESSION, Some("busy"));
+    let work = works(&progress(lab, Some(PM_SESSION))).into_iter().find(|work| work.id == CLUSTER).unwrap();
+    assert_eq!((work.step.as_str(), work.now.as_str()), shown_step(name), "[{name}]");
+    let has = |lines: &[(String, String)], label: &str| lines.iter().any(|(own, _)| own == label);
+    if let Some(label) = work.now.strip_prefix("PM 차례: ") {
+        assert!(has(lines, label), "[{name}] {label} {lines:?}");
+        if matches!(name, "1" | "13" | "30") {
+            assert!(has(&work_lines(&lab.shell(PM_SESSION, &format!("pm bootstrap --task {TASK}")).ok()), label), "[{name}]");
+        }
+    }
+    assert!(!has(lines, STUCK) || work.now.starts_with("멈춤: "), "[{name}] {}", work.now);
+    lab.set_status(PM_SESSION, None);
+}
+
 /// 상태 하나를 만들어 네 자리를 견준다.
 fn check(index: usize, state: &State) {
     let lab = (state.start)(&format!("next-state-{index}"));
@@ -632,6 +676,7 @@ fn check(index: usize, state: &State) {
     let lines = work_lines(&shown);
     let matches = lines.len() == state.next.len() && lines.iter().zip(state.next).all(|((label, text), (wanted, part))| label == wanted && text.contains(part));
     assert!(matches, "[{name}] 할 일 목록 {lines:#?}\n바란 것 {:#?}", state.next);
+    check_progress(&lab, name, &lines);
 
     // 다음 일이 아닌 것을 맡기라고 하지 않는다.
     let only_shown = |told: &str| commands_of(told).into_iter().filter(|command| command.starts_with("pm session assign")).all(|command| shown.contains(command));

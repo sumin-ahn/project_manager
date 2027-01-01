@@ -11,6 +11,7 @@ use pm_core::review::PM_REVIEW_REFUSED_MARKER;
 use pm_core::review_state::open_reviews_to_confirm;
 use pm_core::round_form::{render_round_form, text_is_pending};
 use pm_core::round_rules::Round;
+use pm_core::worktree_records::Work;
 use pm_core::session_rules::{with_submit_record, SubmitRecord, STAGE_VERDICT};
 
 const ID: &str = "T-0001";
@@ -222,12 +223,22 @@ fn accepted(ticket: &TicketFacts) -> Vec<String> {
 
 /// `cluster_next` 가 읽은 티켓으로 답하는 것. git 을 부르면 `ScriptedGit` 이 멈춘다.
 fn next(ticket: TicketFacts) -> ClusterNext {
+    next_with(ticket, None)
+}
+
+/// `role` 이 있으면 그 역할의 세션이 이 티켓을 맡고 있다.
+fn next_with(ticket: TicketFacts, role: Option<&str>) -> ClusterNext {
     let root = PathBuf::from("no-such-home");
     let (out, _) = Out::capture();
     let (env, git) = (Env::from_pairs(Vec::<(std::ffi::OsString, std::ffi::OsString)>::new()), ScriptedGit::new());
     let home = home_at(&root, None, None).unwrap();
     let ctx = Ctx { home: home.clone(), cwd: &root, env: &env, git: &git, out: &out, clock: &SystemClock };
-    let records = records_from(&home, Vec::new()).unwrap();
+    let mut records = records_from(&home, Vec::new()).unwrap();
+    if let Some(role) = role {
+        let mut row = SessionRow::new("main", role, "claude", OpenedBy::Pm, String::new());
+        row.work.push(Work { message: 1, ticket: Some(ID.into()), cluster: None, doc: None, role: role.into(), module: None, covers: Vec::new(), slot: None, round: None, approved: None, commits: Vec::new(), since: String::new(), notice: None, extra: Vec::new() });
+        records.add_session(row);
+    }
     next_of(&ctx, &records, "main", CLUSTER, None, ClusterNext::default(), vec![Ok(ticket)]).map_err(|_| "엔진 오류").unwrap()
 }
 
@@ -246,6 +257,46 @@ fn a_written_review_always_holds_the_cluster() {
         }
     }
     assert_eq!(count, 828);
+}
+
+/// 단계와 보이는 이름표는 어긋나지 않는다. 일하는 중인 티켓에는 단계만 있고 할 일 줄이 없다.
+#[test]
+fn the_step_agrees_with_what_is_next() {
+    let mut steps = std::collections::BTreeSet::new();
+    let all = [Left::Reject, Left::Pass, Left::Verdict, Left::OldForm].into_iter().flat_map(|left| {
+        let put = move |case: &mut Case| {
+            let text = left_text(case, left);
+            case.push(REVIEWER, text);
+        };
+        cases(&put)
+    });
+    for case in beginnings().into_iter().chain(all.map(|(case, _)| case)) {
+        let now = next(case.ticket());
+        let step = step_of(&now.members, false).unwrap();
+        steps.insert(step);
+        if now.closable {
+            assert_eq!(step, if now.direct.is_some() { Step::Build } else { Step::Merge }, "[{}]", case.name);
+        } else {
+            assert_ne!(step, Step::Merge, "[{}]", case.name);
+        }
+        let expected = match label(&now.items, Some(step)) {
+            // 종결과 직접 고치기의 줄은 여기에 들지 않는다.
+            _ if now.closable => step,
+            Some("설계 맡기기" | "설계 리뷰 맡기기") => Step::Design,
+            Some("구현 맡기기") => Step::Build,
+            Some("지적 정하기" | "리뷰 맡기기") => Step::Review,
+            Some(other) => panic!("[{}] {other}", case.name),
+            None => step,
+        };
+        assert_eq!(step, expected, "[{}]", case.name);
+        assert_eq!(now.items.iter().any(|item| item.group == NextGroup::Stuck), now.halt == Some(Halt::Record), "[{}]", case.name);
+
+        for (role, at) in [(DEVELOPER, Step::Build), (ARCHITECT, Step::Design)] {
+            let busy = next_with(case.ticket(), Some(role));
+            assert!(busy.items.is_empty() && step_of(&busy.members, false) == Some(at), "[{} | {role}]", case.name);
+        }
+    }
+    assert_eq!(steps.len(), 4);
 }
 
 /// 1.x 의 리뷰는 판정의 글과 블록이 서로 다를 수 있다. 막고, 다시 리뷰하는 명령을 보인다.

@@ -4,9 +4,9 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use dioxus::prelude::*;
-use pm_manager_model::{BridgeError, CheckEntry, ConfKeysDocument, Project, ConfSection, ConfValues, Edits, Entry, RenameTarget, SessionsEntry, SettingsEntry, SlotParent,
+use pm_manager_model::{BridgeError, CheckEntry, ConfKeysDocument, Project, ConfSection, ConfValues, Edits, Entry, Progress, RenameTarget, SessionsEntry, SettingsEntry, SlotParent,
                        SlotRemote as SlotRemoteValue, SlotUpstream, StatusDocument, VerifyEffective, VerifySource};
-use pm_manager_ui::{AppBridge, AppCalls, AreaState, ConfigTab, ConfirmDialog, Header, NewProjectDialog, ProjectList, RefreshBar, ProjectRun, ProjectRunProvider, QuestionMode, ReceivedOutput, Runner, HomeBridge, HomeCalls,
+use pm_manager_ui::{AppBridge, AppCalls, AreaState, ConfigTab, ConfirmDialog, Header, NewProjectDialog, ProgressSection, ProjectList, RefreshBar, ProjectRun, ProjectRunProvider, QuestionMode, ReceivedOutput, Runner, HomeBridge, HomeCalls,
                     SessionTable, SettingsBridge, SettingsCalls,
                     SettingsTab, SlotLine, SlotRowActions, SlotTableAllocate, StatusTab, TaskRowActions, UpdateBridge,
                     UpdateCalls, UpdateTab};
@@ -950,7 +950,7 @@ fn session_rows_show_what_to_check_first() {
     let mut entry = session_entry();
     entry.document.as_mut().expect("목록").sessions[3].attention = Some("움직임이 없다".into());
     let html = session_table("demo", entry);
-    assert!(text(&html).starts_with("세션 5개, 확인 필요 1개"), "{}", text(&html));
+    assert!(text(&html).starts_with("세션 5개"), "{}", text(&html));
     let order: Vec<&str> = html.match_indices(r#"data-testid="session-dot-"#).map(|(at, found)| &html[at + found.len()..at + found.len() + 1]).collect();
     assert_eq!(order, ["4", "1", "2", "3", "6"]);
     let row = |id: i64| element(&html, &format!("session-{id}")).unwrap_or_else(|| panic!("{id}: {html}"));
@@ -975,7 +975,7 @@ fn session_rows_show_what_to_check_first() {
 #[test]
 fn the_reviewer_has_its_own_table() {
     let html = session_table("", session_entry());
-    assert!(text(&html).starts_with("세션 1개, 확인 필요 1개") && element(&html, "sessions-shared").is_some(), "{html}");
+    assert!(text(&html).starts_with("세션 1개") && element(&html, "sessions-shared").is_some(), "{html}");
     let row = text(&element(&html, "session-5").expect("Reviewer"));
     for part in ["code-reviewer", "허용 대기", "C-refund 리뷰 (12분, demo)", "허용을 기다린다. 여는 명령으로 창을 열어 정한다", "이름 바꾸기", "끝내기"] {
         assert!(row.contains(part), "{part}: {row}");
@@ -997,19 +997,80 @@ fn session_table_folds_files_and_tells_missing_from_empty() {
     assert!(text(&session_table("demo", SessionsEntry::default())).starts_with("세션 목록을 읽는 중"));
     entry.error = Some(BridgeError { kind: "engine".into(), message: "pm 이 종료 코드 1 로 끝났다: 까닭".into(), stderr: "까닭\n".into(), rc: Some(1) });
     let failed = session_table("demo", entry);
-    assert!(text(&element(&failed, "sessions-error-demo").expect("까닭")).contains("종료 코드 1"), "{failed}");
     assert!(element(&failed, "session-3").is_some(), "마지막 목록은 남는다");
+    let error = Some(BridgeError { kind: "engine".into(), message: "까닭".into(), stderr: String::new(), rc: Some(1) });
+    assert!(text(&session_table("demo", SessionsEntry { document: None, error })).starts_with("세션 목록을 읽지 못했다"));
 }
 
 // ── 티켓 ──
 
-/// 차례는 보드, 티켓, task 탭이다. 읽기 전에는 읽는 중이라고 하고, 버튼은 고른 것이 있어야 나온다.
+/// 차례는 일의 진행, 보드, 티켓, task 탭이다. 읽기 전에는 읽는 중이라고 하고, 버튼은 고른 것이 있어야 나온다.
 #[test]
 fn tickets_stand_between_the_board_and_the_tasks() {
     let html = in_run(rsx! { StatusTab { light: entry(fixture()), heavy: entry(fixture()), remote: None } });
     let at = |testid: &str| html.find(&format!(r#"data-testid="{testid}""#)).unwrap_or_else(|| panic!("{testid}: {html}"));
     let first_task = html.find(r#"data-testid="task-tab-"#).expect("task 탭");
+    assert!(at("progress") < html.find("보드").expect("보드") && text(&element(&html, "progress").expect("진행")) == "일의 진행을 읽는 중");
+    assert!(!text(&html).contains("확인 필요"), "{}", text(&html));
     assert!(html.find("보드").expect("보드") < at("tickets") && at("tickets") < first_task);
     let section = text(&element(&html, "tickets").expect("티켓 절"));
     assert!(section.contains("읽는 중") && !section.contains("없다") && element(&html, "tickets-move").is_none() && element(&html, "ticket-detail").is_none(), "{section}");
+}
+
+// ── 일의 진행 ──
+
+#[component]
+fn ProgressIn(entry: SessionsEntry) -> Element {
+    let opened = use_signal(|| None::<String>);
+    rsx! { ProgressSection { entry, opened } }
+}
+
+/// 요소마다 띄어 읽은 글.
+fn words(fragment: &str) -> String {
+    text(&fragment.replace('<', " <"))
+}
+
+fn progress(entry: SessionsEntry) -> String {
+    in_run(rsx! { ProgressIn { entry } })
+}
+
+/// 단계마다의 말이 글로 있고, 할 것은 수와 함께 맨 위다. 누르는 것은 복사와 번호뿐이다.
+#[test]
+fn progress_is_told_in_words() {
+    let html = progress(session_entry());
+    let shown = words(&html);
+    assert!(shown.starts_with("내가 할 것 1 환불 오류 code-reviewer 가 허용을 기다린다. 창을 열어 정한다 여는 명령 복사 PM 이 쉬고 있다(마지막 움직임 12분 전)."), "{shown}");
+    let work = element(&html, "work-C-coupon").expect("일");
+    let line = words(&work);
+    for part in ["demo", "쿠폰 만료 외 1건", "T-0421", "쿠폰 화면", "설계 없음", "구현 중 (1/2 끝)", "리뷰 전", "합치기 전", "developer-order 가 하는 중 (9분)"] {
+        assert!(line.contains(part), "{part}: {line}");
+    }
+    assert!(work.contains(r#"aria-current="step""#) && work.matches("aria-current").count() == 1, "{work}");
+    assert!(shown.contains("진행 중인 일 4") && shown.contains("시작하지 않은 일 1") && !html.contains("C-refund<"), "{shown}");
+    assert_eq!(html.matches("<button").count(), 1 + 6, "복사 하나와 티켓 번호");
+    let waiting = element(&html, "works-waiting").expect("시작하지 않은 일");
+    assert!(!has_attribute(&waiting, "open"), "진행 중인 일이 있으면 접는다");
+}
+
+/// 비었을 때, 읽는 중일 때, 읽지 못했을 때의 말이 다르다. 읽지 못했으면 할 것이 없다고 하지 않는다.
+#[test]
+fn progress_tells_empty_from_unread() {
+    let mut entry = session_entry();
+    let progress_of = |entry: &mut SessionsEntry, change: &dyn Fn(&mut Progress)| change(&mut entry.document.as_mut().expect("목록").progress);
+    progress_of(&mut entry, &|progress| {
+        progress.todo.clear();
+        progress.works.retain(|work| !work.begun);
+    });
+    let html = progress(entry.clone());
+    assert!(words(&html).contains("내가 할 것 없음") && words(&html).contains("진행 중인 일 없음") && !words(&html).contains("PM 창에서 할 일을 말하면"), "{html}");
+    assert!(has_attribute(&element(&html, "works-waiting").expect("시작하지 않은 일"), "open"));
+    assert!(!element(&html, "work-C-later").expect("일").contains("demo"), "task 가 하나면 이름을 붙이지 않는다");
+    progress_of(&mut entry, &|progress| progress.works.clear());
+    assert!(words(&progress(entry)).ends_with("진행 중인 일 없음 PM 창에서 할 일을 말하면 여기에 보인다"));
+
+    let error = Some(BridgeError { kind: "engine".into(), message: "종료 코드 1".into(), stderr: String::new(), rc: Some(1) });
+    let failed = words(&progress(SessionsEntry { document: None, error: error.clone() }));
+    assert_eq!(failed, "일의 진행과 세션을 읽지 못했다. 종료 코드 1");
+    let kept = words(&progress(SessionsEntry { error, ..session_entry() }));
+    assert!(kept.starts_with("일의 진행과 세션을 읽지 못했다. 종료 코드 1 내가 할 것 1"), "{kept}");
 }

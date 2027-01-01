@@ -19,10 +19,34 @@ const UNKNOWN: &str = "모름";
 /// 이만큼까지는 고치는 중인 파일을 접지 않고 보인다.
 const SHOWN_FILES: usize = 3;
 
-/// 고른 프로젝트의 세션 목록. `at`(가벼운 절을 읽은 시각)이 바뀔 때마다 한 번 읽는다.
+/// 고른 프로젝트의 세션 목록. 처음 한 번 읽고, 그 뒤로는 `at`(가벼운 절을 읽은 시각)이 바뀔 때마다 한 번 읽는다.
 pub(crate) fn use_sessions(at: Option<f64>) -> Signal<SessionsEntry> {
     let run = use_project_run();
-    use_listed(at, use_callback(move |_| (run.home.0.sessions)(run.path.clone())))
+    use_listed(Some(at), use_callback(move |_| (run.home.0.sessions)(run.path.clone())))
+}
+
+/// 여는 명령의 복사. 마지막에 누른 세션과 됐는지, 누를 때 부르는 것이다.
+pub(crate) fn use_copy() -> (Signal<Option<(i64, bool)>>, Callback<(i64, String)>) {
+    let run = use_project_run();
+    let mut copied = use_signal(|| None);
+    let copy = use_callback(move |(id, command): (i64, String)| {
+        let reply = (run.home.0.copy)(command);
+        spawn(async move { copied.set(Some((id, reply.await))) });
+    });
+    (copied, copy)
+}
+
+/// 복사한 결과. 하지 못했으면 명령을 골라 복사할 수 있게 보인다.
+#[component]
+pub(crate) fn CopyResult(copied: Option<bool>, command: Option<String>, testid: String) -> Element {
+    match (copied, command) {
+        (Some(true), _) => rsx! { p { class: DETAIL, "복사했다" } },
+        (Some(false), Some(command)) => rsx! {
+            p { class: DETAIL, "복사하지 못했다. 아래 명령을 골라 복사한다" }
+            pre { "data-testid": testid, class: "select-all whitespace-pre-wrap bg-slate-50 p-2 font-mono text-[11px]", "{command}" }
+        },
+        _ => rsx! {},
+    }
 }
 
 /// 끝내기의 확인 하나.
@@ -110,8 +134,7 @@ pub fn SessionTable(task: String, entry: SessionsEntry, on_rename: EventHandler<
     let mut ask = use_signal(|| None::<EndAsk>);
     let mut result = use_signal(|| None::<EndResult>);
     let mut busy = use_signal(|| false);
-    // 마지막에 복사를 누른 줄과 됐는지.
-    let mut copied = use_signal(|| None::<(i64, bool)>);
+    let (copied, copy) = use_copy();
 
     let end = use_callback({
         let run = run.clone();
@@ -129,13 +152,6 @@ pub fn SessionTable(task: String, entry: SessionsEntry, on_rename: EventHandler<
             });
         }
     });
-    let copy = use_callback({
-        let run = run.clone();
-        move |(id, command): (i64, String)| {
-            let reply = (run.home.0.copy)(command);
-            spawn(async move { copied.set(Some((id, reply.await))) });
-        }
-    });
 
     let rows = entry.document.as_ref().map(|document| sessions_of(document, &task));
     let shared = task.is_empty();
@@ -144,11 +160,7 @@ pub fn SessionTable(task: String, entry: SessionsEntry, on_rename: EventHandler<
     let copied_now = copied();
     rsx! {
         section { "data-testid": "sessions-{place}", class: "space-y-1",
-            h2 { class: "font-medium", {head_text(rows.as_deref(), shared)} }
-            if let Some(error) = &entry.error {
-                p { "data-testid": "sessions-error-{place}", role: "alert", class: "break-words text-red-600",
-                    "세션 목록을 읽지 못했다. {error.message}" }
-            }
+            h2 { class: "font-medium", {head_text(rows.as_deref(), shared, entry.error.is_some())} }
             if let Some(asked) = ask() {
                 ConfirmDialog {
                     title: asked.title(),
@@ -189,14 +201,14 @@ pub fn SessionTable(task: String, entry: SessionsEntry, on_rename: EventHandler<
     }
 }
 
-fn head_text(rows: Option<&[SessionRow]>, shared: bool) -> String {
-    let Some(rows) = rows else { return "세션 목록을 읽는 중".to_string() };
-    let waiting = rows.iter().filter(|row| row.attention.is_some()).count();
-    match (rows.len(), waiting) {
-        (0, _) if shared => "리뷰어 세션이 없다".to_string(),
-        (0, _) => "이 task 에 등록한 세션이 없다".to_string(),
-        (count, 0) => format!("세션 {count}개"),
-        (count, waiting) => format!("세션 {count}개, 확인 필요 {waiting}개"),
+fn head_text(rows: Option<&[SessionRow]>, shared: bool, failed: bool) -> String {
+    match rows.map(<[SessionRow]>::len) {
+        // 까닭은 맨 위의 절이 보인다.
+        None if failed => "세션 목록을 읽지 못했다".to_string(),
+        None => "세션 목록을 읽는 중".to_string(),
+        Some(0) if shared => "리뷰어 세션이 없다".to_string(),
+        Some(0) => "이 task 에 등록한 세션이 없다".to_string(),
+        Some(count) => format!("세션 {count}개"),
     }
 }
 
@@ -268,15 +280,7 @@ fn SessionLines(row: SessionRow, busy: bool, copied: Option<bool>, on_copy: Even
                     if let Some(configured) = configured {
                         p { class: DETAIL, "설정은 {configured}. 새로 띄우는 세션부터 쓴다" }
                     }
-                    match (copied, command) {
-                        (Some(true), _) => rsx! { p { class: DETAIL, "복사했다" } },
-                        (Some(false), Some(command)) => rsx! {
-                            p { class: DETAIL, "복사하지 못했다. 아래 명령을 골라 복사한다" }
-                            pre { "data-testid": "session-command-{id}",
-                                  class: "select-all whitespace-pre-wrap bg-slate-50 p-2 font-mono text-[11px]", "{command}" }
-                        },
-                        _ => rsx! {},
-                    }
+                    CopyResult { copied, command, testid: "session-command-{id}" }
                 }
             }
         }

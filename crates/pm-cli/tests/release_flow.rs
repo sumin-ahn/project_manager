@@ -1,7 +1,8 @@
 //! `pm release <판>` 을 되풀이해 부르는 릴리즈 하나 (ADR-0117, AT-005). 원격은 임시 폴더의 맨 저장소, 릴리즈 명령과 CI 와 `gh` 는 가짜다.
 
 use crate::release_lab::{ReleaseLab, GO, V};
-use crate::session_support::write;
+use crate::session_progress::{progress, works};
+use crate::session_support::{write, PM_SESSION};
 
 const CHECK: &str = "publish v1.0.0 --check";
 const PUBLISH: &str = "publish v1.0.0";
@@ -43,6 +44,8 @@ fn the_same_line_finishes_a_release() {
     assert!(first.contains("멈춤: 실제 환경 시험의 기록이 없다") && first.contains("기록이 없는 명령: `fake-release live`"), "{first}");
     assert!(first.contains(&format!("--onto {}", &commit[..8])) && first.contains("`pm session assign qa <티켓> 'v1.0.0 의 실제 환경 시험' --user-ack shop`"), "{first}");
     assert!(rig.next().contains("진행 중인 릴리즈 `pm release v1.0.0`"));
+    let release = || works(&progress(&rig.lab, Some(PM_SESSION))).into_iter().find(|work| work.id == "release-shop").map(|work| (work.title, work.begun));
+    assert_eq!(release(), Some(("릴리즈 v1.0.0".to_string(), true)));
 
     assert_eq!(rig.live().code, 0);
     let ask = rig.settled(&again(&first), 1);
@@ -70,7 +73,7 @@ fn the_same_line_finishes_a_release() {
     assert_eq!((rig.count(PUBLISH), rig.count(AFTER), rig.count(PREPARE)), (1, 1, 1));
     assert_eq!(std::fs::read_to_string(rig.state.join("published-version")).unwrap().trim(), V);
     assert!(rig.log_text().contains(&format!("커밋 {commit} 의 태그, 공개, main 을 올렸다. 사용자의 확인 ")), "{}", rig.log_text());
-    assert!(!rig.next().contains("진행 중인 릴리즈"));
+    assert!(!rig.next().contains("진행 중인 릴리즈") && release().is_none());
     assert_done(&rig, &commit);
 }
 

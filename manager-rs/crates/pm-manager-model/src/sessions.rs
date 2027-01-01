@@ -3,6 +3,7 @@
 //! 상태의 말, 확인할 까닭, 설정과 다른지는 엔진이 준 칸 그대로다. 화면은 차례와 색만 정하고, 끝내기 앞에서 사람이 본 줄과 지금 줄을 견준다.
 
 use crate::entry::Listed;
+use crate::progress::Progress;
 use crate::status::Dot;
 use serde::Deserialize;
 
@@ -83,6 +84,7 @@ pub struct SessionRow {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct SessionsDocument {
     pub sessions: Vec<SessionRow>,
+    pub progress: Progress,
 }
 
 /// 고른 프로젝트의 마지막 목록.
@@ -93,11 +95,6 @@ pub fn sessions_of(document: &SessionsDocument, task: &str) -> Vec<SessionRow> {
     let mut rows: Vec<SessionRow> = document.sessions.iter().filter(|row| row.task == task).cloned().collect();
     rows.sort_by_key(|row| row.attention.is_none());
     rows
-}
-
-/// 그 task(빈 글이면 프로젝트)에서 확인이 필요한 세션의 수.
-pub fn attention_count(document: &SessionsDocument, task: &str) -> usize {
-    document.sessions.iter().filter(|row| row.task == task && row.attention.is_some()).count()
 }
 
 /// 확인이 필요하면 빨강, 일하는 중이면 주황, 나머지는 회색.

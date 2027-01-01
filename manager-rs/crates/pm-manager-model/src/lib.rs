@@ -9,6 +9,7 @@
 //! - `entry`: 영역별 마지막 값 (`App.tsx` 의 `Entry`·`merged`)
 //! - `status`: 상태 점·슬롯 요약 (`lib/status.ts`, `lib/status-dots.json`)
 //! - `slot_lines`: 슬롯 관계·원격 줄 (`SlotRemote.tsx`)
+//! - `progress`: 일의 진행의 자료형, 시작한 일과 아닌 일 나누기
 //! - `sessions`: 세션 목록의 자료형, 표의 차례와 색, 끝내기 전의 판정과 명령
 //! - `fix`: 고치는 명령과 이름 바꾸기의 미리보기, 실행할 낱말, 답의 자료형
 //! - `rename`: 이름 바꾸기 창의 명령
@@ -29,6 +30,7 @@ pub mod fix;
 pub mod records;
 pub mod rename;
 pub mod request;
+pub mod progress;
 pub mod sessions;
 pub mod settings;
 pub mod slot_lines;
@@ -45,6 +47,7 @@ pub use fix::*;
 pub use records::*;
 pub use rename::*;
 pub use request::*;
+pub use progress::*;
 pub use sessions::*;
 pub use settings::*;
 pub use slot_lines::*;

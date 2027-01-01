@@ -5,6 +5,7 @@
 use crate::assign_plan::launch_unit;
 use crate::session_assign::{running_text, values_text};
 use crate::session_cmd::open_command;
+use crate::session_progress::{progress, progress_value, Progress};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::session_rules::{parse_session_name, quoted_command, NoticeReason, SessionRole, NOTICE_ASKED};
 use pm_core::worktree_records::{Lease, OpenedBy, SessionRow, Waiting, Work};
@@ -25,21 +26,41 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCHEMA: i128 = 1;
-const HOME_FILES: &str = "PM 홈";
+pub(crate) const HOME_FILES: &str = "PM 홈";
 const HEADERS: [&str; 6] = ["이름", "하네스와 모델", "상태", "대화", "맡은 일", "마지막 움직임"];
 
 /// 한 세션을 보인 것.
-struct Shown<'r> {
-    row: &'r SessionRow,
-    state: SessionState,
-    seen: Option<Seen>,
-    unread: usize,
+pub(crate) struct Shown<'r> {
+    pub row: &'r SessionRow,
+    pub state: SessionState,
+    pub seen: Option<Seen>,
+    pub unread: usize,
     /// 지금 설정의 값. 사용자가 띄운 세션이면 None 이다.
     configured: Option<Resolved>,
     /// 슬롯과 그 안의 경로. PM 홈의 문서는 `HOME_FILES` 와 홈 기준 경로다.
-    editing: Vec<(String, String)>,
-    attention: Option<String>,
-    open_command: Option<String>,
+    pub editing: Vec<(String, String)>,
+    pub attention: Option<Attention>,
+    pub open_command: Option<String>,
+}
+
+/// 확인이 필요한 까닭.
+pub(crate) struct Attention {
+    text: String,
+    /// 사용자가 할 것이면 그 갈래. None 이면 PM 이 정한다.
+    pub user: Option<UserTurn>,
+}
+
+/// 사용자가 세션에 할 것.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UserTurn {
+    /// 허용이나 답을 정한다.
+    Ask,
+    /// 닫은 창을 다시 연다.
+    Closed,
+    /// 기다리지 않는 창에 말을 건다.
+    Unread,
+    /// 오류로 끝난 턴을 잇는다.
+    Failed,
 }
 
 pub(crate) fn cmd_list(ctx: &Ctx, json: bool) -> Result<Exit, PmError> {
@@ -51,11 +72,15 @@ pub(crate) fn cmd_list(ctx: &Ctx, json: bool) -> Result<Exit, PmError> {
         None => records.sessions.iter().collect(),
     };
     let shown = observe(ctx, &records, &rows)?;
-    let waiting: Vec<(&Lease, &Waiting)> = records.leases.iter().filter(|lease| task.as_ref().is_none_or(|task| lease.session == *task)).flat_map(|lease| lease.waiting.iter().map(move |waiting| (lease, waiting))).collect();
     if json {
-        ctx.out.machine_line(&dumps(&document(ctx, &records, &shown, &waiting)?, JsonLayout::OneLine));
+        let tasks: Vec<&str> = match &task {
+            Some(task) => vec![task],
+            None => records.tasks.iter().map(|task| task.name.as_str()).collect(),
+        };
+        ctx.out.machine_line(&dumps(&document(ctx, &records, &shown, &progress(ctx, &records, &shown, &tasks))?, JsonLayout::OneLine));
         return Ok(Exit::Success);
     }
+    let waiting: Vec<(&Lease, &Waiting)> = records.leases.iter().filter(|lease| task.as_ref().is_none_or(|task| lease.session == *task)).flat_map(|lease| lease.waiting.iter().map(move |waiting| (lease, waiting))).collect();
     if rows.is_empty() {
         ctx.out.line("등록한 세션 없음");
     } else if task.is_some() {
@@ -125,23 +150,28 @@ fn observe<'r>(ctx: &Ctx, records: &Records, rows: &[&'r SessionRow]) -> Result<
 }
 
 /// 확인이 필요한 까닭과 할 일. 없으면 None 이다. `lost` 는 메시지로 이어지지 않는 세션의 할 일이다.
-fn attention(row: &SessionRow, state: &SessionState, unread: usize, waits: bool, lost: Option<&str>) -> Option<String> {
+fn attention(row: &SessionRow, state: &SessionState, unread: usize, waits: bool, lost: Option<&str>) -> Option<Attention> {
     // 답하지 않는 앞 대화는 지켜보는 프로세스가 끝내고 알린다.
     if row.is_previous() {
         return None;
     }
     let notice = row.work.iter().filter_map(|work| work.notice.as_deref()).find(|notice| *notice != NOTICE_ASKED).and_then(NoticeReason::from_notice);
-    match state {
-        SessionState::WaitingForUser(_) => Some("허용을 기다린다. 여는 명령으로 창을 열어 정한다".into()),
-        SessionState::Closed if !row.work.is_empty() => Some(format!("닫혔는데 맡은 일이 있다. {}", lost.unwrap_or("메시지를 보내면 이어 연다"))),
-        SessionState::Closed if unread > 0 && row.is_pm() => Some(format!("닫혔는데 안 읽은 메시지가 {unread}건 있다. 다음 `pm bootstrap --task {}` 가 보인다", row.task)),
-        SessionState::Closed if unread > 0 => Some(format!("닫혔는데 안 읽은 메시지가 {unread}건 있다{}", lost.map(|then| format!(". {then}")).unwrap_or_default())),
-        SessionState::Idle if unread > 0 && !waits && row.opened_by == OpenedBy::User => {
-            Some(format!("안 읽은 메시지가 {unread}건 있는데 기다리지 않아 깨울 수 없다. 그 창에 아무 말이나 하면 이어진다"))
+    // 사용자가 띄운 창은 사용자만 이어 갈 수 있다. `pm` 이 띄운 세션은 PM 이 정한다.
+    let by_user = row.opened_by == OpenedBy::User;
+    let (text, user) = match state {
+        SessionState::WaitingForUser(_) if by_user => ("허용이나 답을 기다린다. 그 창에서 정한다".into(), Some(UserTurn::Ask)),
+        SessionState::WaitingForUser(_) => ("허용을 기다린다. 여는 명령으로 창을 열어 정한다".into(), Some(UserTurn::Ask)),
+        SessionState::Closed if !row.work.is_empty() => (format!("닫혔는데 맡은 일이 있다. {}", lost.unwrap_or("메시지를 보내면 이어 연다")), by_user.then_some(UserTurn::Closed)),
+        // 닫힌 PM 은 남은 일이 있는지도 보고 `progress` 가 정한다.
+        SessionState::Closed if unread > 0 && row.is_pm() => (format!("닫혔는데 안 읽은 메시지가 {unread}건 있다. 다음 `pm bootstrap --task {}` 가 보인다", row.task), None),
+        SessionState::Closed if unread > 0 => (format!("닫혔는데 안 읽은 메시지가 {unread}건 있다{}", lost.map(|then| format!(". {then}")).unwrap_or_default()), by_user.then_some(UserTurn::Closed)),
+        SessionState::Idle if unread > 0 && !waits && by_user => {
+            (format!("안 읽은 메시지가 {unread}건 있는데 기다리지 않아 깨울 수 없다. 그 창에 아무 말이나 하면 이어진다"), Some(UserTurn::Unread))
         }
-        SessionState::Failed(reason) => Some(format!("턴이 오류로 끝났다: {reason}{}", lost.map(|then| format!(". {then}")).unwrap_or_default())),
-        _ => notice.map(|reason| format!("{}. PM 이 이어 갈지 정한다", reason.describe())),
-    }
+        SessionState::Failed(reason) => (format!("턴이 오류로 끝났다: {reason}{}", lost.map(|then| format!(". {then}")).unwrap_or_default()), by_user.then_some(UserTurn::Failed)),
+        _ => (format!("{}. PM 이 이어 갈지 정한다", notice?.describe()), None),
+    };
+    Some(Attention { text, user })
 }
 
 fn state_name(state: &SessionState) -> &'static str {
@@ -175,9 +205,14 @@ fn differs(shown: &Shown) -> Option<String> {
     (configured != values_text(&row.harness, row.model.as_deref(), row.reasoning.as_deref())).then_some(configured)
 }
 
+/// 그때부터 지난 분.
+pub(crate) fn minutes_since(since: &str, now: UtcInstant) -> Option<i64> {
+    parse_iso_seconds(since).map(|since| (now.secs - since.secs).max(0) / 60)
+}
+
 /// 맡은 일 하나와 지난 시간(`T-0012 구현 (9분)`). 프로젝트의 세션이면 맡긴 task 와, 차례를 기다리는지도 적는다(`C-rate 리뷰 기다림 (2분, billing)`).
 fn work_text(records: &Records, row: &SessionRow, work: &Work, now: UtcInstant) -> String {
-    let minutes = parse_iso_seconds(&work.since).map(|since| format!("{}분", (now.secs - since.secs).max(0) / 60));
+    let minutes = minutes_since(&work.since, now).map(|minutes| format!("{minutes}분"));
     let task = records.work_task(row, work).filter(|_| row.project_wide()).map(str::to_string);
     let waits = if row.now_and_waiting().1.iter().any(|waiting| waiting.message == work.message) { " 기다림" } else { "" };
     let notes: Vec<String> = minutes.into_iter().chain(task).collect();
@@ -223,7 +258,7 @@ fn table(ctx: &Ctx, records: &Records, rows: &[&Shown]) -> Result<Vec<String>, P
         }
         if let Some(attention) = &shown.attention {
             let open = shown.open_command.as_ref().map(|command| format!(". 여는 명령 {}", quoted_command(command))).unwrap_or_default();
-            lines.push(format!("확인할 세션: {}. {attention}{open}", shown.row.name));
+            lines.push(format!("확인할 세션: {}. {}{open}", shown.row.name, attention.text));
         }
         if let Some(configured) = differs(shown) {
             lines.push(format!("설정과 다른 값으로 도는 세션: {} (설정은 {configured}). 새로 띄울 때부터 쓴다.", shown.row.name));
@@ -252,11 +287,11 @@ fn editing_lines(rows: &[&Shown]) -> Vec<String> {
 
 // ── JSON ─────────────────────────────────────────────────────────────────
 
-fn text(value: Option<&str>) -> JValue {
+pub(crate) fn text(value: Option<&str>) -> JValue {
     value.map_or(JValue::Null, |value| JValue::Str(value.to_string()))
 }
 
-fn object(pairs: Vec<(&str, JValue)>) -> JValue {
+pub(crate) fn object(pairs: Vec<(&str, JValue)>) -> JValue {
     JValue::Obj(pairs.into_iter().map(|(key, value)| (key.to_string(), value)).collect())
 }
 
@@ -270,10 +305,9 @@ fn local_iso(ctx: &Ctx, at: SystemTime) -> Result<Option<String>, EngineError> {
     Ok(Some(iso_seconds(at, ctx.clock.local_offset(at)?)))
 }
 
-fn document(ctx: &Ctx, records: &Records, shown: &[Shown], waiting: &[(&Lease, &Waiting)]) -> Result<JValue, PmError> {
+fn document(ctx: &Ctx, records: &Records, shown: &[Shown], progress: &Progress) -> Result<JValue, PmError> {
     let sessions = shown.iter().map(|shown| session(ctx, records, shown)).collect::<Result<Vec<_>, _>>()?;
-    let waiting = waiting.iter().map(|(lease, waiting)| object(vec![("slot", text(Some(&lease.slot))), ("cluster", text(Some(&waiting.cluster))), ("name", text(Some(&waiting.name))), ("since", text(Some(&waiting.since)))])).collect();
-    Ok(object(vec![("schema", JValue::Int(SCHEMA)), ("sessions", JValue::Arr(sessions)), ("waiting", JValue::Arr(waiting))]))
+    Ok(object(vec![("schema", JValue::Int(SCHEMA)), ("sessions", JValue::Arr(sessions)), ("progress", progress_value(progress))]))
 }
 
 fn session(ctx: &Ctx, records: &Records, shown: &Shown) -> Result<JValue, PmError> {
@@ -307,7 +341,7 @@ fn session(ctx: &Ctx, records: &Records, shown: &Shown) -> Result<JValue, PmErro
         ("moved", shown.seen.as_ref().map_or(JValue::Null, |seen| JValue::Str(moved_text(seen.at)))),
         ("work", JValue::Arr(shown_works(row).into_iter().map(work).collect())),
         ("editing", JValue::Arr(shown.editing.iter().map(|(slot, path)| JValue::Str(if slot == HOME_FILES { path.clone() } else { format!("{slot}/{path}") })).collect())),
-        ("attention", text(shown.attention.as_deref())),
+        ("attention", text(shown.attention.as_ref().map(|attention| attention.text.as_str()))),
         ("open_command", text(shown.open_command.as_deref())),
     ]))
 }

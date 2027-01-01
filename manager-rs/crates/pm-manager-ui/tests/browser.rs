@@ -7,7 +7,7 @@ use futures::channel::oneshot;
 use pm_manager_model::{folder_name, AdapterMatrixDocument, AdapterResponse, ApplyDefaults, ApplyFailure, ApplyResult, ApplyStep,
                        BridgeError, Call, CommandResult, ConfKeysDocument, ConfSaveResult, ConfSection, ConfValues,
                        ConfValuesDocument, DelegateModelsDocument, Edits, Entry, Project, ProjectsResponse, Preview, SessionRow, SessionState,
-                       SessionWork, SessionsDocument, SettingsEntry, StatusDocument, TicketDocument, TicketRow, TicketsDocument, UpdateCheckDocument, VerifyEffective, VerifySource};
+                       SessionWork, SessionsDocument, SessionsEntry, SettingsEntry, StatusDocument, TicketDocument, TicketRow, TicketsDocument, UpdateCheckDocument, VerifyEffective, VerifySource};
 use pm_manager_ui::{AdapterMatrix, AdapterSection, AppBridge, AppCalls, AppView, ConfigTab, MainTabs, NewProjectDialog, Outcome,
                     ProjectList, ProjectRun, ProjectRunProvider, QuestionMode, Runner, HomeBridge, HomeCalls, SettingsBridge, SettingsCalls, SettingsTab,
                     SlotRowActions, SlotTableAllocate, StatusTab, Subscription, TaskRowActions, TaskTabs, UpdateBridge, UpdateCalls,
@@ -231,7 +231,7 @@ fn held_by_live(count: usize) -> StatusDocument {
 
 fn task_tabs(document: StatusDocument) -> Element {
     let run = use_fake_run(document.clone());
-    rsx! { ProjectRunProvider { run: Some(run), TaskTabs { tasks: document.tasks, slots: document.slots, remote: None, at: None } } }
+    rsx! { ProjectRunProvider { run: Some(run), TaskTabs { tasks: document.tasks, slots: document.slots, remote: None, sessions: SessionsEntry::default() } } }
 }
 
 fn fixture_tabs() -> Element { task_tabs(fixture()) }
@@ -5414,11 +5414,10 @@ async fn sessions_are_read_once_per_light_read_while_the_status_tab_is_open() {
     let fake = FakeApp::new();
     *fake.registered.borrow_mut() = listed(&[DEMO, OTHER]);
     let root = mount_app(&fake).await;
+    // 탭을 열 때의 것과 가벼운 절이 온 뒤의 것이 이어지면 한 번으로 합친다.
     assert_eq!(fake.args_of("session_list"), [serde_json::json!([DEMO])]);
     assert!(text_of(&root, "sessions-demo").starts_with("세션 5개"), "{}", root.inner_html());
-    // 고르지 않은 task 의 탭 이름에 확인할 수가 붙는다.
-    assert_eq!((text_of(&root, "task-tab-live"), text_of(&root, "task-tab-demo")), ("live (확인 필요 1)".to_string(), "demo".to_string()));
-    assert_eq!(text_of(&root, "task-tab-shared"), "공용 (확인 필요 1)");
+    assert_eq!(["task-tab-live", "task-tab-demo", "task-tab-shared"].map(|tab| text_of(&root, tab)), ["live", "demo", "공용"]);
     tick(&fake).await;
     assert_eq!(fake.count("session_list"), 2);
     press_app(&root, "새로고침").await;
@@ -5469,13 +5468,49 @@ async fn a_slow_or_failed_read_keeps_the_last_list() {
     assert_eq!(fake.count("session_list"), 2);
     *fake.sessions.borrow_mut() = Err(bridge_error("engine", "pm 이 종료 코드 1 로 끝났다", Some(1)));
     tick(&fake).await;
-    assert!(text_of(&root, "sessions-error-demo").contains("종료 코드 1") && has(&root, "session-3"));
+    assert!(text_of(&root, "progress-error").contains("종료 코드 1") && has(&root, "session-3") && has(&root, "work-C-refund"));
     *fake.sessions.borrow_mut() = Ok(sample_sessions());
     tick(&fake).await;
-    assert!(!has(&root, "sessions-error-demo"));
+    assert!(!has(&root, "progress-error"));
     *fake.sessions.borrow_mut() = Err(bridge_error("not-allowed", "도는 중", Some(2)));
     tick(&fake).await;
-    assert!(!has(&root, "sessions-error-demo") && has(&root, "session-3"));
+    assert!(!has(&root, "progress-error") && has(&root, "session-3"));
+}
+
+/// 진행은 가벼운 절을 기다리지 않고 보인다. 여는 명령을 복사하고, 번호를 누르면 상세가 열리고 닫으면 그 번호로 돌아온다. 다시 읽어도 펼친 것이
+/// 접히지 않는다.
+#[wasm_bindgen_test]
+async fn progress_is_shown_first_and_opens_what_it_names() {
+    let fake = FakeApp::new();
+    let light = hold(&fake, "status");
+    let root = mount_app(&fake).await;
+    assert!(!has(&root, "task-tab-demo"), "가벼운 절이 오지 않았다");
+    assert!(text_of(&root, "progress").starts_with("내가 할 것 1") && has(&root, "work-C-coupon"), "{}", root.inner_html());
+    let folded = by_testid(&root, "work-tickets-C-coupon");
+    folded.set_attribute("open", "").expect("펼치기");
+    light.send(()).expect("가벼운 절을 연다");
+    settle_app().await;
+    assert!(has(&root, "task-tab-demo"));
+    let mut document = sample_sessions();
+    document.progress.works[1].now = "developer-order 가 하는 중 (10분)".into();
+    *fake.sessions.borrow_mut() = Ok(document);
+    tick(&fake).await;
+    assert!(text_of(&root, "work-C-coupon").contains("(10분)") && by_testid(&root, "work-tickets-C-coupon").has_attribute("open"));
+
+    let root = mount_sessions(ok("")).await;
+    COPY_WORKS.with(|works| works.set(false));
+    click(&root, "todo-copy-5").await;
+    assert_eq!(COPIED.with(|copied| copied.borrow().clone()), ["claude attach 50000000"]);
+    assert_eq!(text_of(&root, "todo-command-5"), "claude attach 50000000");
+    COPY_WORKS.with(|works| works.set(true));
+    click(&root, "todo-copy-5").await;
+    assert!(text_of(&root, "todo-5").ends_with("복사했다") && !has(&root, "todo-command-5"));
+    click(&root, "work-open-T-0430").await;
+    settle_app().await;
+    assert_eq!(SHOWN.with(|asked| asked.borrow()[0].0.clone()), "T-0430");
+    click(&root, "ticket-close").await;
+    settle_app().await;
+    assert_eq!(js("return document.activeElement.getAttribute('data-testid')").as_string().as_deref(), Some("work-open-T-0430"));
 }
 
 /// `demo` task 의 화면. 다시 읽기를 부르면 `RENAMED` 의 이름으로 바뀐 문서를 준다(이름 바꾸기 뒤의 앱과 같다). `leave` 는 가운데 탭이나
@@ -5491,11 +5526,12 @@ fn session_tabs() -> Element {
     });
     let run = ProjectRun { runner: use_hook(fake_runner), path: DEMO.to_string(), status: Some(document()), on_changed, now: NOW_MS,
                            home: use_hook(fake_home), visible: true };
+    let entry = Some(Entry { status: Some(document()), error: None, at: Some(1.0) });
     rsx! {
         ProjectRunProvider { run: Some(run),
             button { "data-testid": "leave", onclick: move |_| shown.set(false) }
             if shown() {
-                TaskTabs { tasks: document().tasks, slots: document().slots, remote: None, at: Some(1.0) }
+                StatusTab { light: entry.clone(), heavy: entry, remote: None }
             }
         }
     }
