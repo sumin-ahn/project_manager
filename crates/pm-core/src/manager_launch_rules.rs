@@ -301,16 +301,16 @@ pub fn manager_command_line(program: &str) -> String {
 /// WMI 로 프로세스를 작업 개체 밖에서 멈춘 채 만들고 `ReturnValue`·`ProcessId` 를 내는 PowerShell 5.1 스크립트.
 pub fn windows_start_script(command_line: &str, folder: &str, program: OutsideProgram) -> String {
     let startup = match program {
-        OutsideProgram::Windowed => format!("CreateFlags = [uint32]{WINDOWS_WINDOWED_FLAGS}"),
+        OutsideProgram::Windowed => format!("$s.CreateFlags = [uint32]{WINDOWS_WINDOWED_FLAGS}"),
         OutsideProgram::HiddenConsole => format!(
-            "CreateFlags = [uint32]{WINDOWS_HIDDEN_CONSOLE_FLAGS}; ShowWindow = [uint16]0; \
-             EnvironmentVariables = [string[]]@(Get-ChildItem env: | ForEach-Object {{ $_.Name + '=' + $_.Value }})"
+            "$s.CreateFlags = [uint32]{WINDOWS_HIDDEN_CONSOLE_FLAGS}; $s.ShowWindow = [uint16]0; $s.EnvironmentVariables = \
+             [string[]]@([Environment]::GetEnvironmentVariables().GetEnumerator() | ForEach-Object {{ $_.Key + '=' + $_.Value }})"
         ),
     };
+    // 모듈에 든 명령(`New-CimInstance`, `Get-ChildItem`)을 쓰지 않는다. 큰 모듈이 깔린 PC 에서는 그 명령을 찾느라 1분을 넘긴다.
     format!(
-        "$ErrorActionPreference = 'Stop'; $s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property \
-         @{{{startup}}}; $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments \
-         @{{CommandLine = {}; CurrentDirectory = {}; ProcessStartupInformation = $s}}; $r.ReturnValue; $r.ProcessId",
+        "$ErrorActionPreference = 'Stop'; $s = ([wmiclass]'Win32_ProcessStartup').CreateInstance(); {startup}; \
+         $r = ([wmiclass]'Win32_Process').Create({}, {}, $s); $r.ReturnValue; $r.ProcessId",
         ps_literal(command_line),
         ps_literal(folder)
     )
@@ -545,14 +545,19 @@ mod tests {
             let command_line = manager_command_line(&program);
             assert_eq!(command_line, format!("\"{program}\" --log desktop.log"));
             let script = windows_start_script(&command_line, folder, OutsideProgram::Windowed);
-            assert!(script.contains(&format!("CommandLine = {};", ps_literal(&command_line))), "{script}");
-            assert!(script.contains(&format!("CurrentDirectory = {};", ps_literal(folder))), "{script}");
+            assert!(script.contains(&format!(".Create({}, {}, $s);", ps_literal(&command_line), ps_literal(folder))), "{script}");
             assert!(script.starts_with("$ErrorActionPreference = 'Stop'; "), "{script}");
-            assert!(script.contains("@{CreateFlags = [uint32]16777228}"), "{script}");
-            assert!(script.ends_with("ProcessStartupInformation = $s}; $r.ReturnValue; $r.ProcessId"), "{script}");
+            assert!(script.contains("; $s.CreateFlags = [uint32]16777228; $r = "), "{script}");
+            assert!(script.ends_with("; $r.ReturnValue; $r.ProcessId"), "{script}");
             assert!(!script.contains("cmd") && !script.contains("python"), "{script}");
             let hidden = windows_start_script(&command_line, folder, OutsideProgram::HiddenConsole);
-            assert!(hidden.contains("@{CreateFlags = [uint32]16777236; ShowWindow = [uint16]0; EnvironmentVariables = [string[]]@(Get-ChildItem env: | ForEach-Object { $_.Name + '=' + $_.Value })}"), "{hidden}");
+            let startup = "; $s.CreateFlags = [uint32]16777236; $s.ShowWindow = [uint16]0; $s.EnvironmentVariables = [string[]]@([Environment]::GetEnvironmentVariables().GetEnumerator() | ForEach-Object { $_.Key + '=' + $_.Value }); $r = ";
+            assert!(hidden.contains(startup), "{hidden}");
+            // 모듈을 찾게 하는 명령이 없다. `ForEach-Object` 는 PowerShell 자신의 것이다.
+            for text in [&script, &hidden] {
+                let text = text.replace(&ps_literal(&command_line), "").replace(&ps_literal(folder), "");
+                assert!(["Cim", "Get-", "New-", "Invoke-", "Import-"].iter().all(|word| !text.contains(word)), "{text}");
+            }
         }
     }
 

@@ -26,15 +26,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      # 새 기계의 첫 PowerShell 과 WMI 실행은 1분 안팎 걸린다. 제품이 프로세스를 떼어 띄우는 것과 같은 길을 먼저 한 번 지나, 시험의 시간 한도가 그것을 치르지 않게 한다.
-      - name: first WMI process
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{CreateFlags = [uint32]16777232; ShowWindow = [uint16]0; EnvironmentVariables = [string[]]@(Get-ChildItem env: | ForEach-Object { $_.Name + '=' + $_.Value })}
-          $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine = 'cmd.exe /c exit 0'; CurrentDirectory = $env:TEMP; ProcessStartupInformation = $s}
-          if ($r.ReturnValue -ne 0) { throw "Win32_Process.Create returned $($r.ReturnValue)" }
       - name: cargo test (${{ matrix.part }})
         env:
           PART: ${{ matrix.part }}

@@ -508,7 +508,8 @@ mod tests {
     #[test]
     fn budget_overrun_blocks_pretooluse_naming_the_running_feature() {
         let (release, wait) = mpsc::channel::<()>();
-        let envelope = codex_run("PreToolUse", SHORT, move |shared| {
+        // 작업이 기능 id 를 적은 뒤에 예산이 끝나야 한다. 바쁜 기계는 스레드를 띄우는 데만 수백 ms 가 든다.
+        let envelope = codex_run("PreToolUse", Duration::from_secs(3), move |shared| {
             locked(&shared).answers.push(pm_core::hook_rules::codex_git_check_envelope("warn", "앞 기능 경고"));
             locked(&shared).running = Some("git-check");
             let _released = wait.recv();
