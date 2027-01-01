@@ -64,6 +64,28 @@ fn a_broken_link_names_its_fix() {
     lab.pm(Some(PM_SESSION), &claim).ok();
 }
 
+/// log 와 결정 기록의 끊긴 `[[ ]]` 는 그 글을 바로 고치는 명령이 나오고, 맞는 글을 넣어 치면 문제가 없어진다.
+#[test]
+fn a_broken_link_in_a_record_is_fixed_by_the_shown_command() {
+    let lab = lab("links-records");
+    let wiki = lab.home.join(".project_manager/wiki");
+    crate::session_support::write(&wiki.join("decisions/README.md"), crate::adr_fix::INDEX);
+    crate::session_support::write(&wiki.join("decisions/0001-first.md"), &crate::adr_fix::record(1, "첫 결정", "status: accepted\n", "[[T-0998]] 을 본다"));
+    for args in [&["add", "-A"][..], &["commit", "-qm", "기록"], &["push", "-q"]] {
+        lab.slots.git(&lab.home, args);
+    }
+    lab.pm(Some(PM_SESSION), &["log", "add", "note", "끊김", "[[T-0999]] 를 끝냈다"]).ok();
+    let lint = lab.pm(None, &["board", "lint"]).run.unwrap().out;
+    let fixes: Vec<String> = commands(&lint).into_iter().filter(|command| command.starts_with("pm adr edit") || command.starts_with("pm log edit")).collect();
+    assert_eq!(fixes, ["pm adr edit 0001 '[[T-0998]]' '<맞는 글>'", "pm log edit '[[T-0999]]' '<맞는 글>'"], "{lint}");
+    for fix in fixes {
+        let run = typed(&lab, &fix.replace("<맞는 글>", "[[T-0003]]"));
+        assert_eq!(run.code, 0, "{run:?}");
+    }
+    let lint = lab.pm(None, &["board", "lint"]).run.unwrap().out;
+    assert!(!lint.contains("T-0998") && !lint.contains("T-0999"), "{lint}");
+}
+
 /// 앱이 읽는 JSON. 표준 출력은 그 한 줄뿐이고, 안내는 표준 오류다.
 #[test]
 fn json_has_one_line_and_every_field() {

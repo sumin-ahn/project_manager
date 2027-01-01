@@ -177,3 +177,51 @@ fn a_home_without_a_separate_board_undoes_one_commit() {
     assert_eq!((undo.status.code(), tree()), (Some(0), before.clone()), "{undo:?}");
     assert_eq!(home.git(&remote, &["rev-parse", "main^{tree}"]), before);
 }
+
+/// 결정 기록과 log 를 고치고 물린 것을 되돌리면 그 파일들이 처음과 같다. 그 뒤에 더한 기록과 항목은 남는다.
+#[test]
+fn records_go_back_and_later_ones_stay() {
+    let h = crate::adr_fix::home("undo-records");
+    let documents = || h.documents();
+    h.ok(&["log", "add", "note", "앞 항목", "첫 글"]);
+    h.ok(&["log", "add", "note", "가운데", "둘째 글"]);
+    let undo = |out: &str| h.ok(&["undo", &undo_of(out)]).out;
+    for args in [
+        &["adr", "discard", "3", "--reason", "두 번 냄"][..],
+        &["adr", "edit", "3", "매일", "매주", "--title", "새 제목", "--tags", "none", "--amends", "2", "--status", "proposed"],
+        &["adr", "edit", "3", "--supersedes", "1", "--amends", "none"],
+        &["log", "edit", "첫 글", "고친 글"],
+        &["log", "discard", "첫 글", "--reason", "잘못"],
+        &["log", "discard", "둘째 글", "--reason", "잘못"],
+    ] {
+        let before = documents();
+        let out = h.ok(args).out;
+        assert_ne!(documents(), before);
+        undo(&out);
+        assert_eq!(documents(), before, "{args:?}");
+    }
+
+    let discarded = h.ok(&["adr", "discard", "3", "--reason", "두 번 냄"]).out;
+    let corrected = h.ok(&["adr", "edit", "2", "한 번에", "두 번에"]).out;
+    let gone = h.ok(&["log", "discard", "첫 글", "--reason", "잘못"]).out;
+    h.ok(&["adr", "new", "--title", "넷째", "--summary", "s", "--slug", "fourth", "--author", "u", "--amends", "2"]);
+    for out in [&gone, &corrected, &discarded] {
+        undo(out);
+    }
+    let read = |name: &str| h.read(&format!(".project_manager/wiki/decisions/{name}"));
+    let (index, log) = (read("README.md"), h.log());
+    for kept in ["| [0003](0003-third.md) | 셋째 |", "| [0004](0004-fourth.md) | 넷째 |", "| [[ADR-0003]] | 요약 3 |", "| [[ADR-0004]] | s |"] {
+        assert!(index.contains(kept), "{kept}\n{index}");
+    }
+    assert!(log.contains("첫 글") && log.contains("둘째 글") && log.contains("[[ADR-0004]] — 넷째") && !log.contains("물림"), "{log}");
+    assert!(read("0001-first.md").contains("status: amended\namended_by: [ADR-0003]\n"));
+    assert!(read("0002-second.md").contains("status: amended\namended_by: [ADR-0004]\n") && read("0002-second.md").contains("한 번에"));
+
+    // 되돌아올 앞 결정을 그 사이 다른 기록이 바꿨으면 아무것도 바꾸지 않는다.
+    let discarded = h.ok(&["adr", "discard", "3", "--reason", "두 번 냄"]).out;
+    h.ok(&["adr", "edit", "4", "--amends", "+1"]);
+    let before = documents();
+    let run = h.run(&["undo", &undo_of(&discarded)]);
+    assert!(run.code == 1 && run.err.ends_with("바뀐 것 없음\n"), "{run:?}");
+    assert_eq!(documents(), before);
+}

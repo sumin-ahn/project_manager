@@ -1,4 +1,4 @@
-//! `pm adr new|contradiction-lint` 명령 시험(R5-02 설계 7장·9.4절·10장 다른 동작 1~7·23·24·28·30).
+//! `pm adr new` 명령 시험(R5-02 설계 7장·9.4절·10장 다른 동작 1~5·7·23·24·28·30).
 //!
 //! Python `test_pm_adr.py` 의 CLI 시험 넷과 `test_contradiction_lint.py` 의 CLI·발행 연결 시험, 여러 파일을 고치는 발행의 단계별 도중
 //! 실패 뒤 상태(남는 파일·종료 코드·글)다. 사례 바이트는 설계 측정(`cases_adr.py` 의 ADR1·ADR2·README_FULL)과 같다.
@@ -39,8 +39,8 @@ fn new_args<'a>(extra: &[&'a str]) -> Vec<&'a str> {
     args
 }
 
-/// 측정 A05 의 모순 안내(표준 출력, 명령 표기는 `pm adr contradiction-lint`).
-const A05_ADVISORY: &str = "[모순 lint] ADR-0003 가 개정한 결정(ADR-0001)을 참조하는 문서 2개 — 새 결정과 모순되는 남은 서술이 있는지 대조하라(판정=사람·차단 아님):\n  · .project_manager/wiki/decisions/0002-second.md  (참조: ADR-0001)\n  · .project_manager/wiki/raw/note.md  (참조: ADR-0001)\n  탐지 = LLM(기본 dry·미호출). 위 문서를 새 결정과 대조해 남은 모순을 확인하라.\n  프롬프트 재생성: pm adr contradiction-lint --new-adr ADR-0003 --amends ADR-0001 --show-prompt\n";
+/// 측정 A05 의 모순 안내(표준 출력).
+const A05_ADVISORY: &str = "[모순 lint] ADR-0003 가 개정한 결정(ADR-0001)을 참조하는 문서 2개 — 새 결정과 모순되는 남은 서술이 있는지 대조하라(판정=사람·차단 아님):\n  · .project_manager/wiki/decisions/0002-second.md  (참조: ADR-0001)\n  · .project_manager/wiki/raw/note.md  (참조: ADR-0001)\n  위 문서를 새 결정과 대조해 남은 모순을 확인한다.\n";
 
 // ── new: 입구 거절 ──
 
@@ -171,7 +171,7 @@ fn pm_adr_amends_triggers_advisory() {
     ref_docs(&h);
     let run = h.ok(&new_args(&["--author", "u", "--supersedes", "2"]));
     assert!(run.out.contains("\n[모순 lint] ADR-0003 가 개정한 결정(ADR-0002)을 참조하는 문서 2개"), "{}", run.out);
-    assert!(run.out.ends_with("  프롬프트 재생성: pm adr contradiction-lint --new-adr ADR-0003 --amends ADR-0002 --show-prompt\n"), "{}", run.out);
+    assert!(run.out.ends_with("  위 문서를 새 결정과 대조해 남은 모순을 확인한다.\n"), "{}", run.out);
     assert_eq!(h.read(&dec("0002-second.md")), ADR2.replace("status: accepted\n", "status: superseded\nsuperseded_by: [ADR-0003]\n"));
 }
 
@@ -205,43 +205,35 @@ fn missing_target_blocks_before_writes() {
     assert_blocked(
         &h,
         &new_args(&["--author", "u", "--amends", "ADR-0099"]),
-        "[엔진 오류] OS 오류: amends 대상 ADR-0099 파일을 decisions/ 에서 못 찾음 — 발행 중단\n",
+        "[엔진 오류] OS 오류: amends 대상 ADR-0099 파일을 decisions/ 에서 못 찾음 — 바뀐 것 없음\n",
     );
     assert_blocked(
         &h,
         &new_args(&["--author", "u", "--supersedes", "3"]),
-        "[엔진 오류] OS 오류: supersedes 대상 ADR-0003 파일을 decisions/ 에서 못 찾음 — 발행 중단\n",
+        "[엔진 오류] OS 오류: supersedes 대상 ADR-0003 파일을 decisions/ 에서 못 찾음 — 바뀐 것 없음\n",
     );
 }
 
-/// README 없음(측정 A20·A25), 대상 절 없음(A21·A27, 절 추가 안내), 대상 머리말 없음·닫히지 않음(A22·A32), Accepted 에 행 없음(A43).
+/// README 없음(측정 A20·A25), 대상 머리말 없음·닫히지 않음(A22·A32), Accepted 에 행 없음(A43).
 #[test]
 fn readme_and_target_defects_block_before_writes() {
     let h = home("adr-a20");
     std::fs::remove_file(h.path(&dec("README.md"))).unwrap();
     let readme = h.path(&dec("README.md"));
-    assert_blocked(&h, &new_args(&["--author", "u"]), &format!("[엔진 오류] OS 오류: README({}) 부재 — 발행 중단\n", readme.display()));
-
-    let h = home("adr-a21");
-    h.write(&dec("README.md"), README_FULL.split("## Amended").next().unwrap());
-    assert_blocked(
-        &h,
-        &new_args(&["--author", "u", "--amends", "1"]),
-        "[엔진 오류] 값 오류: README 에 Amended 섹션을 못 찾음 — 대상 ADR-0001 이동 불가, 발행 중단. README 에 `## Amended` 절과 표(머리 줄·구분 줄)를 더한 뒤 다시 실행하라.\n",
-    );
+    assert_blocked(&h, &new_args(&["--author", "u"]), &format!("[엔진 오류] OS 오류: README({}) 부재 — 바뀐 것 없음\n", readme.display()));
 
     let h = home("adr-a22");
     h.write(&dec("0001-first.md"), "# 머리말 없음\n");
-    assert_blocked(&h, &new_args(&["--author", "u", "--amends", "1"]), "[엔진 오류] 값 오류: ADR-0001 frontmatter 파싱 실패 — 발행 중단\n");
+    assert_blocked(&h, &new_args(&["--author", "u", "--amends", "1"]), "[엔진 오류] 값 오류: ADR-0001 frontmatter 파싱 실패 — 바뀐 것 없음\n");
     h.write(&dec("0001-first.md"), "---\ntitle: x\nstatus: accepted\n");
-    assert_blocked(&h, &new_args(&["--author", "u", "--amends", "1"]), "[엔진 오류] 값 오류: ADR-0001 frontmatter 파싱 실패 — 발행 중단\n");
+    assert_blocked(&h, &new_args(&["--author", "u", "--amends", "1"]), "[엔진 오류] 값 오류: ADR-0001 frontmatter 파싱 실패 — 바뀐 것 없음\n");
 
     let h = home("adr-a43");
     h.write(&dec("README.md"), &README_FULL.replace("| [0001](0001-first.md) | 첫 결정 | 2026-12-01 | a |\n| [0002](0002-second.md) | 둘째 결정 | 2026-12-02 |  |\n", ""));
     assert_blocked(
         &h,
         &new_args(&["--author", "u", "--supersedes", "1"]),
-        "[엔진 오류] 값 오류: README Accepted 표에서 ADR-0001 행을 못 찾음 — 발행 중단\n",
+        "[엔진 오류] 값 오류: README 의 표에서 ADR-0001 행을 못 찾음 — 바뀐 것 없음\n",
     );
 }
 
@@ -397,19 +389,13 @@ fn readonly_readme_is_replaced_and_a_symlinked_target_is_refused() {
 }
 
 /// 다른 동작 30 — 모순 범위는 쓰기 전에 모으므로 이 실행이 쓰는 새 ADR·README·log 는 범위에 들지 않는다. 제목에 개정 대상
-/// wikilink 를 넣고 다른 참조 문서가 없으면 "참조하는 문서가 없음" 안내다(Python 은 쓴 뒤 모아 세 문서를 안내한다). 같은 홈에서
-/// 뒤에 돌린 `contradiction-lint` 는 그 세 문서를 센다.
+/// wikilink 를 넣고 다른 참조 문서가 없으면 "참조하는 문서가 없음" 안내다(Python 은 쓴 뒤 모아 세 문서를 안내한다).
 #[test]
 fn advisory_scope_excludes_files_written_by_this_run() {
     let h = home("adr-30");
     h.write(&dec("0002-second.md"), &ADR2.replace("[[ADR-0001]] 을 확장.", "본문."));
     let run = h.ok(&["adr", "new", "--title", "[[ADR-0001]] 개정", "--summary", "s", "--slug", "x", "--author", "u", "--amends", "ADR-0001"]);
     assert!(run.out.ends_with("\n[모순 lint] ADR-0003 개정 대상(ADR-0001)을 참조하는 문서가 없음 — 남은 모순 스코프 없음.\n"), "{}", run.out);
-    let after = h.ok(&["adr", "contradiction-lint", "--new-adr", "ADR-0003", "--amends", "ADR-0001"]);
-    assert!(after.out.starts_with("[모순 lint] ADR-0003 가 개정한 결정(ADR-0001)을 참조하는 문서 3개 — "), "{}", after.out);
-    for path in [".project_manager/wiki/decisions/0003-x.md", ".project_manager/wiki/decisions/README.md", ".project_manager/wiki/log/current.md"] {
-        assert!(after.out.contains(&format!("  · {path}  (참조: ADR-0001)\n")), "{path} {}", after.out);
-    }
 }
 
 /// 다른 동작 24 — 같은 이름의 새 ADR 파일이 이미 있으면 덮어쓰지 않는다. 번호는 `[0-9]*.md` 최대+1 이라 폴더 이름도 센다.
@@ -422,75 +408,33 @@ fn existing_numbered_entry_is_never_overwritten() {
     assert!(h.exists(&dec("0004-new-one.md")));
 }
 
-// ── contradiction-lint ──
-
-/// `test_cli_no_targets_is_noop`.
-#[test]
-fn cli_no_targets_is_noop() {
-    let h = LHome::new("cl-noop");
-    let run = h.ok(&["adr", "contradiction-lint", "--new-adr", "ADR-0062"]);
-    assert_eq!(run.out, "[모순 lint] 개정 대상(--amends/--supersedes) 없음 — 신규 plain 발행은 참조 스코프가 없어 no-op(개정만 남은 모순을 만든다).\n");
-}
-
-/// `test_cli_dry_reports_scope` — 범위 줄·재생성 줄(`pm` 표기)·프롬프트(제목 읽음), 표준 출력.
-#[test]
-fn cli_dry_reports_scope() {
-    let h = home("cl-scope");
-    ref_docs(&h);
-    let run = h.ok(&["adr", "contradiction-lint", "--new-adr", "2", "--amends", "1", "--show-prompt"]);
-    let (advisory, prompt) = run.out.split_once("\n\n── LLM 탐지 프롬프트 ──\n").expect("프롬프트 머리");
-    assert_eq!(
-        advisory,
-        "[모순 lint] ADR-0002 가 개정한 결정(ADR-0001)을 참조하는 문서 2개 — 새 결정과 모순되는 남은 서술이 있는지 대조하라(판정=사람·차단 아님):\n  · .project_manager/wiki/decisions/0002-second.md  (참조: ADR-0001)\n  · .project_manager/wiki/raw/note.md  (참조: ADR-0001)\n  탐지 = LLM(기본 dry·미호출). 위 문서를 새 결정과 대조해 남은 모순을 확인하라.\n  프롬프트 재생성: pm adr contradiction-lint --new-adr ADR-0002 --amends ADR-0001 --show-prompt"
-    );
-    assert!(prompt.contains("둘째 결정") && prompt.contains("NO_CONTRADICTIONS"), "{prompt}");
-    assert_eq!(run.err, "");
-}
-
-/// 범위 없음 — 없음 글, 프롬프트 없음.
-#[test]
-fn cli_empty_scope_has_no_prompt() {
-    let h = home("cl-empty");
-    let run = h.ok(&["adr", "contradiction-lint", "--new-adr", "ADR-0002", "--amends", "ADR-0050", "--show-prompt"]);
-    assert_eq!(run.out, "[모순 lint] ADR-0002 개정 대상(ADR-0050)을 참조하는 문서가 없음 — 남은 모순 스코프 없음.\n");
-}
-
-/// 다른 동작 5 — 틀린 ID 는 rc 2(`--new-adr`·`--amends` 모두), 쓰기 0.
+/// 다른 동작 5 — 틀린 ID 는 rc 2, 쓰기 0.
 #[test]
 fn bad_ids_are_rejected() {
-    let h = home("cl-ids");
-    let run = h.run(&["adr", "contradiction-lint", "--new-adr", "2", "--amends", "qq,ADR-x,0001"]);
-    assert_eq!(run.code, 2);
+    let h = home("adr-ids");
+    let before = h.tree();
+    let run = h.run(&new_args(&["--amends", "qq,ADR-x,0001"]));
+    assert_eq!((run.code, h.tree()), (2, before));
     assert_eq!(run.err, "[중단] 개정대상 ID 형식 오류 — ADR id 형식 어긋남: 'qq' (기대 'ADR-NNNN' 또는 정수) (`ADR-NNNN` 또는 숫자만 허용)\n");
-    assert_eq!(h.run(&["adr", "contradiction-lint", "--new-adr", "zz", "--amends", "1"]).code, 2);
-    // 소문자 접두는 받는다(`adr-1`).
-    assert_eq!(h.run(&["adr", "contradiction-lint", "--new-adr", "adr-2", "--amends", "adr-1"]).code, 0);
 }
 
-/// 다른 동작 6 — `--new-adr` 파일이 없으면 엔진 오류.
+/// 출하 색인에는 Superseded 절이 없고, 이미 한 번 바뀐 기록의 줄은 Amended 표에 있다. 둘 다 손대지 않고 대신할 수 있다.
 #[test]
-fn missing_new_adr_is_engine_error() {
-    let h = home("cl-c04");
-    ref_docs(&h);
-    let run = h.run(&["adr", "contradiction-lint", "--new-adr", "ADR-0099", "--supersedes", "ADR-0001", "--show-prompt"]);
-    assert_eq!((run.code, run.out.as_str(), run.err.as_str()), (1, "", "[엔진 오류] OS 오류: 새 ADR ADR-0099 파일을 decisions/ 에서 못 찾음\n"));
-}
-
-/// 다른 동작 7 — 범위 파일이 UTF-8 이 아니면 엔진 오류(건너뛰지 않는다).
-#[test]
-fn non_utf8_scope_file_is_engine_error() {
-    let h = home("cl-c08");
-    h.write_bytes(".project_manager/wiki/raw/bad.md", b"\xff [[ADR-0001]]\n");
-    let run = h.run(&["adr", "contradiction-lint", "--new-adr", "ADR-0002", "--amends", "1"]);
-    assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("[엔진 오류] UTF-8 오류: "), "{run:?}");
+fn a_changed_record_is_superseded_without_touching_the_index() {
+    let h = home("adr-c2");
+    h.write(&dec("README.md"), README_FULL.split("## Superseded").next().unwrap());
+    h.ok(&new_args(&["--author", "u", "--amends", "1"]));
+    h.ok(&["adr", "new", "--title", "넷째", "--summary", "모두 바꾼다", "--slug", "fourth", "--author", "u", "--supersedes", "1"]);
+    let readme = h.read(&dec("README.md"));
+    assert!(readme.contains("| [0001](0001-first.md) | 첫 결정 | [[ADR-0004]] | 하나로 합친다; 모두 바꾼다 |") && readme.matches("](0001-first.md)").count() == 1, "{readme}");
+    assert!(h.read(&dec("0001-first.md")).contains("status: superseded\nsuperseded_by: [ADR-0004]\namended_by: [ADR-0003]\n"));
 }
 
 /// 인자 오류는 clap 2(하위 명령 없음, 필수 인자 없음, 고정 값 밖).
 #[test]
 fn adr_usage_errors_are_clap_errors() {
     let h = LHome::new("adr-usage");
-    for args in [&["adr"][..], &["adr", "new", "--slug", "a", "--summary", "s"], &["adr", "new", "--title", "t", "--slug", "s"], &["adr", "new", "--title", "t", "--summary", "s", "--slug", "s", "--scope", "other"], &["adr", "contradiction-lint"]] {
+    for args in [&["adr"][..], &["adr", "new", "--slug", "a", "--summary", "s"], &["adr", "new", "--title", "t", "--slug", "s"], &["adr", "new", "--title", "t", "--summary", "s", "--slug", "s", "--scope", "other"]] {
         assert_usage_error(&h.run(args));
     }
 }

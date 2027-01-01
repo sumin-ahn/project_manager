@@ -2,7 +2,7 @@
 //!
 //! 계획 함수 하나를 미리보기와 실행이 함께 부른다. 못 하는 것이 하나라도 있으면 아무것도 바꾸지 않고, 할 수 있는 것만 적은 명령을 보인다.
 
-use crate::session_cmd::interrupt_guard;
+use crate::session_cmd::{interrupt_guard, refuse_in_sandbox};
 use crate::cli::{flag, text, value};
 use clap::{Arg, ArgMatches, Command};
 use pm_core::exit::{Exit, PmError};
@@ -204,6 +204,14 @@ pub(crate) fn run(ctx: &Ctx, request: &FixRequest, dry_run: bool, json: bool) ->
     Ok(Exit::Success)
 }
 
+/// PM 홈의 문서만 고치는 명령. 쓸 수 없는 샌드박스 안이면 먼저 멈춘다.
+pub(crate) fn run_at_home(ctx: &Ctx, verb: &str, command: &str, plan: Plan, dry_run: bool, json: bool) -> Result<Exit, PmError> {
+    if !dry_run {
+        refuse_in_sandbox(ctx)?;
+    }
+    run(ctx, &FixRequest { verb, command: &|_| command.to_string(), place: Place::Home, plan, home: None }, dry_run, json)
+}
+
 // ── 티켓 ────────────────────────────────────────────────────────────────────
 
 pub struct EditArgs {
@@ -213,7 +221,7 @@ pub struct EditArgs {
     pub json: bool,
 }
 
-fn list_text(edit: &ListEdit) -> String {
+pub(crate) fn list_text(edit: &ListEdit) -> String {
     match edit {
         ListEdit::Set(words) if words.is_empty() => NOTHING.to_string(),
         ListEdit::Set(words) => words.join(","),
@@ -301,7 +309,7 @@ pub struct UndoArgs {
 
 pub(crate) fn undo_command() -> Command {
     Command::new(UNDO_COMMAND)
-        .about("고치는 명령(`pm board edit`, `discard`, `reopen`)이 한 것을 되돌린다. 커밋을 적지 않으면 되돌릴 수 있는 최근의 것을 보인다.")
+        .about("고치는 명령(`pm board`, `pm adr`, `pm log` 의 `edit`, `discard` 와 `pm board reopen`)이 한 것을 되돌린다. 커밋을 적지 않으면 되돌릴 수 있는 최근의 것을 보인다.")
         .arg(value("commit").value_name("커밋").help("되돌릴 커밋. 고친 명령의 끝 줄에 나온 것이다"))
         .arg(flag("dry_run", "dry-run").help("바꾸지 않고 무엇을 할지만 보인다"))
         .arg(fix_json_flag())

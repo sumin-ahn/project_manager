@@ -255,7 +255,7 @@ impl Mention {
 }
 
 /// 티켓 파일이나 라운드 파일이 누구의 것인가.
-fn ticket_of(ctx: &Ctx, path: &Path) -> Option<String> {
+pub(crate) fn ticket_of(ctx: &Ctx, path: &Path) -> Option<String> {
     let tickets = tickets_dir(&ctx.home);
     if let Ok(rel) = path.strip_prefix(rounds_dir(&tickets)) {
         return rel.iter().next().map(|folder| folder.to_string_lossy().into_owned());

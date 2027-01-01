@@ -5,8 +5,10 @@
 //! `ReadmeRuleError`(쓰기 전 엔진 오류, 다른 동작 1)이고, ADR 행이 없는 표에는 자리 표시 행을 바꿔 넣거나 구분 줄 바로 뒤에 넣는다
 //! (Python 은 Accepted 에는 넣지 않고 옮긴 행은 절 끝 표 밖에 넣는다, 다른 동작 2).
 
-use pm_pycompat::pyfmt::{py_isspace, py_repr_str, py_strip};
-use pm_pycompat::pyyaml::{safe_dump_flow, Value};
+use crate::rename_rules::{front_block, set_front};
+use crate::wiki_lint::as_id_list;
+use pm_pycompat::pyfmt::{py_repr_str, py_str, py_strip};
+use pm_pycompat::pyyaml::{safe_dump_flow, safe_load, Value};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -24,6 +26,19 @@ impl LifecycleVerb {
             LifecycleVerb::Amends => ("amended", "amended_by"),
             LifecycleVerb::Supersedes => ("superseded", "superseded_by"),
         }
+    }
+
+    /// 새 기록의 칸과 옵션의 이름.
+    pub fn name(self) -> &'static str {
+        match self {
+            LifecycleVerb::Amends => "amends",
+            LifecycleVerb::Supersedes => "supersedes",
+        }
+    }
+
+    /// 대상의 back-ref 칸.
+    pub fn back_field(self) -> &'static str {
+        self.target_fields().1
     }
 
     /// README 에서 옮겨 갈 절 이름.
@@ -59,8 +74,12 @@ pub struct ReadmeRuleError(pub String);
 const ACCEPTED: &str = "Accepted";
 /// ADR 행이 없는 표의 자리 표시 행 머리(출하 README 의 `| — | *(…)* | | |`).
 const PLACEHOLDER_ROW_PREFIX: &str = "| — |";
-/// 발행을 멈추는 README 규칙 글의 꼬리.
-const STOP_TAIL: &str = "발행 중단";
+/// 기록의 행이 있을 수 있는 표.
+const TABLES: [&str; 3] = [ACCEPTED, "Amended", "Superseded"];
+/// 넷째 칸에서 요약을 잇는 글.
+const PIECE_JOINER: &str = "; ";
+/// 쓰기 전에 멈추는 README 규칙 글의 꼬리.
+const STOP_TAIL: &str = "바뀐 것 없음";
 
 /// `ADR-{n:04}`.
 pub fn adr_id(n: u64) -> String {
@@ -173,48 +192,67 @@ pub fn adr_filename(number: u64, slug: &str) -> String {
 }
 
 /// `_split_frontmatter(text)` — `---\n` 로 시작하고 처음 `\n---\n` 까지의 머리말 안쪽과 `---\n…` 나머지.
-fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
+pub fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
     let after = text.strip_prefix("---\n")?;
     let end = after.find("\n---\n")?;
     Some((&after[..end], &after[end + 1..]))
 }
 
-/// `_parse_flow_list_value(line, field)` — `field: [a, b]` 또는 `field: a, b` 의 값들.
-fn flow_list_values(line: &str) -> Vec<String> {
-    let value = line.split_once(':').map_or("", |(_, rest)| rest);
-    let value = py_strip(py_strip(value).trim_matches(['[', ']']));
-    value.split(|c: char| c == ',' || py_isspace(c)).map(py_strip).filter(|part| !part.is_empty()).map(str::to_string).collect()
+/// 머리말의 칸 하나의 값. 칸이 없거나 그 칸을 YAML 로 읽지 못하면 None.
+pub fn front_field(text: &str, key: &str) -> Option<Value> {
+    let (from, to) = front_block(text, key)?;
+    safe_load(&text[from..to]).ok()?.get(key).cloned()
 }
 
-/// 줄이 `<키>:` 로 시작하는가(Python `re.match(rf"^{key}:\s*", line)`).
-fn starts_key(line: &str, key: &str) -> bool {
-    line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':'))
+/// 머리말의 목록 값. `[a, b]`, `a, b`, 줄마다 `- a` 를 모두 읽는다.
+pub fn front_list(text: &str, key: &str) -> Vec<String> {
+    as_id_list(front_field(text, key).as_ref())
 }
 
-/// `apply_lifecycle_backref(target_text, new_id, verb)` — 머리말의 첫 `status:` 를 바꾸고 back-ref 칸에 새 ID 를 덧붙이거나 status 줄
-/// 바로 뒤(없으면 머리말 끝)에 넣은 글. 머리말이 없거나 닫히지 않으면 None(Python 은 원문을 돌려준다).
-pub fn apply_lifecycle_backref(target_text: &str, new_id: &str, verb: LifecycleVerb) -> Option<String> {
-    let (want_status, back_field) = verb.target_fields();
-    let (fm_body, rest) = split_frontmatter(target_text)?;
-    let mut lines: Vec<String> = fm_body.split('\n').map(str::to_string).collect();
-    let status_index = lines.iter().position(|line| starts_key(line, "status"));
-    if let Some(index) = status_index {
-        lines[index] = format!("status: {want_status}");
+/// `[a, b]` 꼴의 YAML 글.
+pub fn flow_list(items: &[String]) -> String {
+    yaml_value(&string_list(items))
+}
+
+/// 새 기록이 앞 기록을 바꾸는 관계 하나를 더하거나 뺀다.
+pub struct Relation<'a> {
+    pub verb: LifecycleVerb,
+    pub add: bool,
+    /// 바꾸는 쪽의 기록.
+    pub id: &'a str,
+    /// 바꾸는 쪽의 요약. 색인의 넷째 칸에 든다.
+    pub summary: &'a str,
+}
+
+/// 관계 하나를 바꾼 대상의 글과 색인의 글. 상태는 남은 관계로 정하고, 색인의 행은 그 상태의 표 하나에만 있다. 셋째는 알릴 것이다.
+pub fn change_relation(target_text: &str, index: &str, target: u64, relation: &Relation) -> Result<(String, String, Option<String>), ReadmeRuleError> {
+    let target_id = adr_id(target);
+    if relation.add && front_text(target_text, "status") == "deprecated" {
+        return Err(ReadmeRuleError(format!("{target_id} 는 물린 기록이라 바꿀 수 없다 — {STOP_TAIL}")));
     }
-    match lines.iter().position(|line| starts_key(line, back_field)) {
-        Some(index) => {
-            let mut existing = flow_list_values(&lines[index]);
-            if !existing.iter().any(|item| item == new_id) {
-                existing.push(new_id.to_string());
-            }
-            lines[index] = format!("{back_field}: [{}]", existing.join(", "));
-        }
-        None => {
-            let at = status_index.map_or(lines.len(), |index| index + 1);
-            lines.insert(at, format!("{back_field}: [{new_id}]"));
-        }
+    let changed = change_backref(target_text, relation).ok_or_else(|| ReadmeRuleError(format!("{target_id} frontmatter 파싱 실패 — {STOP_TAIL}")))?;
+    let (index, note) = settle_row(index, target, &changed, relation)?;
+    Ok((changed, index, note))
+}
+
+/// 대상의 머리말에서 `amended_by`, `superseded_by` 와 상태를 맞춘다. 머리말이 없거나 닫히지 않으면 None.
+fn change_backref(target_text: &str, relation: &Relation) -> Option<String> {
+    split_frontmatter(target_text)?;
+    let back_field = relation.verb.back_field();
+    let mut ids = front_list(target_text, back_field);
+    ids.retain(|id| id != relation.id || relation.add);
+    if relation.add && !ids.iter().any(|id| id == relation.id) {
+        ids.push(relation.id.to_string());
     }
-    Some(format!("---\n{}\n{rest}", lines.join("\n")))
+    let value = format!("[{}]", ids.join(", "));
+    let text = set_front(target_text, back_field, (!ids.is_empty()).then_some(&value), &["status"]);
+    let status = settled_verb(&text).map_or("accepted", |verb| verb.target_fields().0);
+    Some(if front_block(&text, "status").is_some() { set_front(&text, "status", Some(status), &[]) } else { text })
+}
+
+/// 남은 관계가 정하는 상태. 없으면 None(`accepted`).
+fn settled_verb(text: &str) -> Option<LifecycleVerb> {
+    [LifecycleVerb::Supersedes, LifecycleVerb::Amends].into_iter().find(|verb| !front_list(text, verb.back_field()).is_empty())
 }
 
 fn any_h2_re() -> &'static Regex {
@@ -262,8 +300,11 @@ fn insert_place(lines: &[String], start: usize, end: usize) -> Option<(usize, bo
     Some((next, placeholder))
 }
 
-/// 절에 행을 넣는다(자리 표시 행이면 바꾼다).
+/// 절에 행을 넣는다(자리 표시 행이면 바꾼다). 바뀐 기록의 절이 없으면 표와 함께 만든다(출하 색인에는 Superseded 절이 없다).
 fn place_row(lines: &mut Vec<String>, name: &str, row: String) -> Result<(), ReadmeRuleError> {
+    if section_bounds(lines, name).is_none() {
+        add_section(lines, name)?;
+    }
     let (start, end) = section_bounds(lines, name).ok_or_else(|| missing_section(name))?;
     let (at, replace) =
         insert_place(lines, start, end).ok_or_else(|| ReadmeRuleError(format!("README {name} 표를 못 찾음 — {STOP_TAIL}")))?;
@@ -275,9 +316,20 @@ fn place_row(lines: &mut Vec<String>, name: &str, row: String) -> Result<(), Rea
     Ok(())
 }
 
-/// 개정 대상 절이 없을 때의 손 마무리 안내(티켓 결정 PM 판단 1 — 출하 README 에는 Superseded 절이 없다).
-fn add_section_hint(section: &str) -> String {
-    format!("README 에 `## {section}` 절과 표(머리 줄·구분 줄)를 더한 뒤 다시 실행하라.")
+/// 있는 마지막 표의 절 바로 뒤에 빈 표를 둔다.
+fn add_section(lines: &mut Vec<String>, name: &str) -> Result<(), ReadmeRuleError> {
+    let (title, by, what) = match name {
+        "Amended" => ("Amended (유효 · 후속이 일부 개정)", "amended_by", "무엇이 바뀌었나"),
+        "Superseded" => ("Superseded (비권위 · 후속이 완전 대체)", "superseded_by", "무엇이 대체됐나"),
+        _ => return Err(missing_section(name)),
+    };
+    let end = TABLES.iter().filter_map(|table| section_bounds(lines, table)).map(|(_, end)| end).max().ok_or_else(|| missing_section(ACCEPTED))?;
+    let mut added = vec![format!("## {title}"), String::new(), format!("| # | Title | {by} | {what} |"), "|---|---|---|---|".to_string(), String::new()];
+    if !lines[end - 1].is_empty() {
+        added.insert(0, String::new());
+    }
+    lines.splice(end..end, added);
+    Ok(())
 }
 
 fn missing_section(name: &str) -> ReadmeRuleError {
@@ -301,53 +353,150 @@ pub fn insert_accepted_row(text: &str, number: u64, slug: &str, title: &str, dat
     Ok(lines.join("\n"))
 }
 
-/// `move_or_append_backref_row(...)` — 개정 대상 행을 Accepted 에서 Amended·Superseded 표로 옮기거나, 이미 그 표에 있으면 셋째 칸에
-/// `·[[새 ID]]`, 넷째 칸에 `; <요약>` 을 덧붙인 글.
-pub fn move_or_append_backref_row(text: &str, target: u64, new_id: &str, verb: LifecycleVerb, summary: &str) -> Result<String, ReadmeRuleError> {
-    let section = verb.readme_section();
-    let target_id = adr_id(target);
-    let link_ref = format!("[[{new_id}]]");
+/// 세 표에서 그 번호의 행. (표 이름, 줄 번호)이고 줄 차례다.
+fn rows_of(lines: &[String], number: u64) -> Vec<(&'static str, usize)> {
+    let rows = |table: &'static str| {
+        let (start, end) = section_bounds(lines, table).unwrap_or_default();
+        (start..end).filter(|&at| row_number(&lines[at]) == Some(number)).map(move |at| (table, at)).collect::<Vec<_>>()
+    };
+    let mut found: Vec<_> = TABLES.into_iter().flat_map(rows).collect();
+    found.sort_by_key(|(_, at)| *at);
+    found
+}
+
+fn row_line(cells: &[String]) -> String {
+    format!("| {} |", cells.join(" | "))
+}
+
+/// 그 번호의 행에서 제목(표마다)과 태그(Accepted 표)를 바꾼 글.
+pub fn update_row(text: &str, number: u64, title: Option<&str>, tags: Option<&[String]>) -> String {
     let mut lines = lines_of(text);
-    let (start, end) = section_bounds(&lines, section)
-        .ok_or_else(|| ReadmeRuleError(format!("README 에 {section} 섹션을 못 찾음 — 대상 {target_id} 이동 불가, {STOP_TAIL}. {}", add_section_hint(section))))?;
-    if let Some(index) = (start..end).find(|&index| row_number(&lines[index]) == Some(target)) {
-        let mut cells = row_cells(&lines[index]);
-        if cells.len() < 3 {
-            return Err(ReadmeRuleError(format!("README {section} 표의 {target_id} 행 파싱 실패 — {STOP_TAIL}")));
+    for (table, at) in rows_of(&lines, number) {
+        let mut cells = row_cells(&lines[at]);
+        if let (Some(title), Some(cell)) = (title, cells.get_mut(1)) {
+            *cell = title.to_string();
         }
-        if !cells[2].contains(&link_ref) {
-            cells[2] = format!("{}·{link_ref}", cells[2]);
-            match cells.get_mut(3).filter(|cell| !cell.is_empty()) {
-                Some(cell) => *cell = format!("{cell}; {summary}"),
-                None => {
-                    cells.truncate(3);
-                    cells.push(summary.to_string());
-                }
-            }
-            lines[index] = format!("| {} |", cells.join(" | "));
+        if let (Some(tags), ACCEPTED, Some(cell)) = (tags, table, cells.get_mut(3)) {
+            *cell = tags.join(", ");
         }
-        return Ok(lines.join("\n"));
+        if cells != row_cells(&lines[at]) {
+            lines[at] = row_line(&cells);
+        }
     }
-    let (start, end) = section_bounds(&lines, ACCEPTED)
-        .ok_or_else(|| ReadmeRuleError(format!("README Accepted 섹션 부재 — 대상 {target_id} 이동 불가, {STOP_TAIL}")))?;
-    let index = (start..end)
-        .find(|&index| row_number(&lines[index]) == Some(target))
-        .ok_or_else(|| ReadmeRuleError(format!("README Accepted 표에서 {target_id} 행을 못 찾음 — {STOP_TAIL}")))?;
-    let cells = row_cells(&lines[index]);
-    if cells.len() < 2 {
+    lines.join("\n")
+}
+
+/// 그 번호의 행을 모두 뺀 글.
+pub fn drop_row(text: &str, number: u64) -> String {
+    let mut lines = lines_of(text);
+    for (_, at) in rows_of(&lines, number).into_iter().rev() {
+        lines.remove(at);
+    }
+    lines.join("\n")
+}
+
+/// 바꾼 기록의 옛 요약을 그것이 적힌 행의 넷째 칸에서 새 요약으로 바꾼 글.
+pub fn update_summary(text: &str, number: u64, old: &str, new: &str) -> String {
+    let mut lines = lines_of(text);
+    for (_, at) in rows_of(&lines, number) {
+        let mut cells = row_cells(&lines[at]);
+        if let Some(cell) = cells.get_mut(3).and_then(|cell| replace_piece(cell, old, Some(new)).map(|new| (cell, new))) {
+            *cell.0 = cell.1;
+            lines[at] = row_line(&cells);
+        }
+    }
+    lines.join("\n")
+}
+
+/// `; ` 로 이은 글에서 그 조각 하나를 바꾸거나 뺀다. 그런 조각이 없으면 None.
+fn replace_piece(cell: &str, piece: &str, new: Option<&str>) -> Option<String> {
+    let (wrapped, piece) = (format!("{PIECE_JOINER}{cell}{PIECE_JOINER}"), format!("{PIECE_JOINER}{piece}{PIECE_JOINER}"));
+    let at = wrapped.find(&piece)?;
+    let new = new.map_or(PIECE_JOINER.to_string(), |new| format!("{PIECE_JOINER}{new}{PIECE_JOINER}"));
+    let out = format!("{}{new}{}", &wrapped[..at], &wrapped[at + piece.len()..]);
+    Some(out.strip_prefix(PIECE_JOINER).and_then(|out| out.strip_suffix(PIECE_JOINER)).unwrap_or_default().to_string())
+}
+
+/// 대상의 행을 그 상태(`changed` 의 머리말)의 표 하나에 둔다. 있던 행은 세 표에서 모두 찾고, 둘이면 하나로 합친다. 넷째 칸에서는 그 기록의 요약만 더하고 뺀다.
+fn settle_row(text: &str, target: u64, changed: &str, relation: &Relation) -> Result<(String, Option<String>), ReadmeRuleError> {
+    let target_id = adr_id(target);
+    let verb = settled_verb(changed);
+    let section = verb.map_or(ACCEPTED, LifecycleVerb::readme_section);
+    let mut lines = lines_of(text);
+    let rows = rows_of(&lines, target);
+    // 옮길 표에 있던 행이 먼저고, 없으면 바뀐 내용이 적힌 행(Accepted 가 아닌 표)이다.
+    let (from, at) = *rows
+        .iter()
+        .min_by_key(|(table, _)| (*table != section, *table == ACCEPTED))
+        .ok_or_else(|| ReadmeRuleError(format!("README 의 표에서 {target_id} 행을 못 찾음 — {STOP_TAIL}")))?;
+    let mut cells = row_cells(&lines[at]);
+    if cells.len() < 3 {
         return Err(ReadmeRuleError(format!("README {target_id} 행 파싱 실패 — {STOP_TAIL}")));
     }
-    let row = format!("| {} | {} | {link_ref} | {summary} |", cells[0], cells[1]);
-    lines.remove(index);
-    place_row(&mut lines, section, row)?;
-    Ok(lines.join("\n"))
+    cells.resize(cells.len().max(4), String::new());
+    // 바뀐 내용을 적은 행. 고른 행이 Accepted 의 것이면 다른 표에 있던 것을 읽는다.
+    let told = if from == ACCEPTED { rows.iter().find(|(table, _)| *table != ACCEPTED).copied() } else { Some((from, at)) };
+    let mut what = told.and_then(|(_, at)| row_cells(&lines[at]).get(3).cloned()).unwrap_or_default();
+    let link = format!("[[{}]]", relation.id);
+    let listed = from == section && from != ACCEPTED;
+    let mine = section == relation.verb.readme_section();
+    let mut note = None;
+    if !relation.add {
+        match replace_piece(&what, relation.summary, None) {
+            Some(left) => what = left,
+            None if !what.is_empty() && told.is_some_and(|(table, _)| table == relation.verb.readme_section()) => {
+                let done = if section == ACCEPTED { "뺐다" } else { "두었다" };
+                note = Some(format!("색인의 {target_id} 행에 손으로 적은 글을 {done}: {what}"));
+            }
+            None => {}
+        }
+    } else if mine && !(listed && cells[2].contains(&link)) {
+        what = if what.is_empty() { relation.summary.to_string() } else { format!("{what}{PIECE_JOINER}{}", relation.summary) };
+    }
+    let row = match verb {
+        None => vec![cells[0].clone(), cells[1].clone(), front_text(changed, "created"), front_list(changed, "tags").join(", ")],
+        Some(verb) => {
+            let links = match (listed, mine, relation.add) {
+                (true, true, true) if !cells[2].contains(&link) => format!("{}·{link}", cells[2]),
+                (true, true, false) => without_link(&cells[2], &link),
+                (true, _, _) => cells[2].clone(),
+                _ => front_list(changed, verb.back_field()).iter().map(|id| format!("[[{id}]]")).collect::<Vec<_>>().join("·"),
+            };
+            vec![cells[0].clone(), cells[1].clone(), links, what]
+        }
+    };
+    let row = row_line(&row);
+    let stays = from == section;
+    if stays && row_cells(&lines[at]) != row_cells(&row) {
+        lines[at] = row.clone();
+    }
+    for (_, other) in rows.iter().rev().filter(|(_, other)| !stays || *other != at) {
+        lines.remove(*other);
+    }
+    if !stays {
+        // Accepted 표로 돌아가는 행은 번호 차례의 자리에 넣는다.
+        let later = section_bounds(&lines, section).filter(|_| verb.is_none()).and_then(|(start, end)| (start..end).find(|&at| row_number(&lines[at]).is_some_and(|number| number > target)));
+        match later {
+            Some(later) => lines.insert(later, row),
+            None => place_row(&mut lines, section, row)?,
+        }
+    }
+    Ok((lines.join("\n"), note))
+}
+
+/// `·` 로 이은 링크에서 하나를 뺀다.
+fn without_link(cell: &str, link: &str) -> String {
+    [format!("·{link}"), format!("{link}·"), link.to_string()].iter().find(|found| cell.contains(found.as_str())).map_or(cell.to_string(), |found| cell.replacen(found.as_str(), "", 1))
+}
+
+fn front_text(text: &str, key: &str) -> String {
+    front_field(text, key).as_ref().map(py_str).unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     //! Python `test_pm_adr.py` 의 규칙 시험(40~372행)과 다른 동작 1·2 의 단위 시험.
     use super::*;
-    use pm_pycompat::pyyaml::safe_load;
 
     fn meta<'a>(title: &'a str, amends: &'a [u64], supersedes: &'a [u64], refines: &'a [u64], related: &'a [String], tags: &'a [String]) -> AdrMeta<'a> {
         AdrMeta { title, summary: "요약 한 줄", scope: "internal-process", author: "me/main", date: "2026-07-19", status: "accepted", amends, supersedes, refines, related, tags }
@@ -451,48 +600,6 @@ amends: [ADR-0002]\nsupersedes: [ADR-0003]\nrefines: [ADR-0004]\nrelated: [ADR-0
         assert_eq!(adr_filename(12, "my-slug"), "0012-my-slug.md");
     }
 
-    /// `test_apply_lifecycle_backref_amends_inserts_field` — status 줄 바로 뒤에 넣고 본문은 그대로.
-    #[test]
-    fn apply_lifecycle_backref_amends_inserts_field() {
-        let text = "---\ntitle: T\nstatus: accepted\nscope: x\n---\n\n# 본문\nstatus: 본문 줄\n";
-        assert_eq!(
-            apply_lifecycle_backref(text, "ADR-0009", LifecycleVerb::Amends).unwrap(),
-            "---\ntitle: T\nstatus: amended\namended_by: [ADR-0009]\nscope: x\n---\n\n# 본문\nstatus: 본문 줄\n"
-        );
-        let no_status = "---\ntitle: T\n---\n본문\n";
-        assert_eq!(apply_lifecycle_backref(no_status, "ADR-0009", LifecycleVerb::Amends).unwrap(), "---\ntitle: T\namended_by: [ADR-0009]\n---\n본문\n");
-    }
-
-    /// `test_apply_lifecycle_backref_supersedes`.
-    #[test]
-    fn apply_lifecycle_backref_supersedes() {
-        let text = "---\nstatus: accepted\n---\n";
-        assert_eq!(apply_lifecycle_backref(text, "ADR-0002", LifecycleVerb::Supersedes).unwrap(), "---\nstatus: superseded\nsuperseded_by: [ADR-0002]\n---\n");
-    }
-
-    /// `test_apply_lifecycle_backref_appends_to_existing_and_idempotent` — 있는 목록(`[a]`·`a, b` 꼴)에 덧붙이고 같은 ID 는 그대로.
-    #[test]
-    fn apply_lifecycle_backref_appends_to_existing_and_idempotent() {
-        let text = "---\nstatus: amended\namended_by: [ADR-0003]\n---\n";
-        let once = apply_lifecycle_backref(text, "ADR-0005", LifecycleVerb::Amends).unwrap();
-        assert_eq!(once, "---\nstatus: amended\namended_by: [ADR-0003, ADR-0005]\n---\n");
-        assert_eq!(apply_lifecycle_backref(&once, "ADR-0005", LifecycleVerb::Amends).unwrap(), once);
-        let bare = "---\nstatus: amended\namended_by: ADR-0001, ADR-0002\n---\n";
-        assert_eq!(
-            apply_lifecycle_backref(bare, "ADR-0007", LifecycleVerb::Amends).unwrap(),
-            "---\nstatus: amended\namended_by: [ADR-0001, ADR-0002, ADR-0007]\n---\n"
-        );
-    }
-
-    /// `test_apply_lifecycle_backref_malformed_frontmatter_returns_original` 바꿔 옮김 — 머리말이 없거나 닫히지 않으면 None(부르는
-    /// 쪽이 쓰기 전 엔진 오류로 끝낸다, 다른 동작 1).
-    #[test]
-    fn apply_lifecycle_backref_malformed_frontmatter_is_none() {
-        for text in ["# 머리말 없음\n", "---\nstatus: accepted\n", "---status: x\n---\n", ""] {
-            assert_eq!(apply_lifecycle_backref(text, "ADR-0002", LifecycleVerb::Amends), None, "{text:?}");
-        }
-    }
-
     /// `test_insert_accepted_row_appends` — 마지막 ADR 행 뒤.
     #[test]
     fn insert_accepted_row_appends() {
@@ -506,11 +613,11 @@ amends: [ADR-0002]\nsupersedes: [ADR-0003]\nrefines: [ADR-0004]\nrelated: [ADR-0
     fn insert_accepted_row_missing_section_or_table_is_error() {
         assert_eq!(
             insert_accepted_row("# 없음\n", 1, "s", "t", "d", &[]),
-            Err(ReadmeRuleError("README 에 Accepted 섹션을 못 찾음 — 발행 중단".into()))
+            Err(ReadmeRuleError("README 에 Accepted 섹션을 못 찾음 — 바뀐 것 없음".into()))
         );
         assert_eq!(
             insert_accepted_row("## Accepted\n\n표 없음\n", 1, "s", "t", "d", &[]),
-            Err(ReadmeRuleError("README Accepted 표를 못 찾음 — 발행 중단".into()))
+            Err(ReadmeRuleError("README Accepted 표를 못 찾음 — 바뀐 것 없음".into()))
         );
     }
 
@@ -529,47 +636,97 @@ amends: [ADR-0002]\nsupersedes: [ADR-0003]\nrefines: [ADR-0004]\nrelated: [ADR-0
         );
     }
 
-    /// `test_move_row_accepted_to_amended` — Accepted 에서 빼 Amended 마지막 ADR 행 뒤에.
-    #[test]
-    fn move_row_accepted_to_amended() {
-        let out = move_or_append_backref_row(README, 1, "ADR-0009", LifecycleVerb::Amends, "바꿈").unwrap();
-        assert!(!out.contains("| [0001](0001-a.md) | A | 2026-01-01 | x |"));
-        assert!(out.contains("| [0003](0003-c.md) | C | [[ADR-0004]] | 요약 |\n| [0001](0001-a.md) | A | [[ADR-0009]] | 바꿈 |\n\n## Superseded"), "{out}");
+    const TARGET: &str = "---\ntitle: A\ncreated: 2026-01-01\nstatus: accepted\ntags: [x]\n---\n\n# ADR-0001 — A\nstatus: 본문 줄\n";
+
+    fn relation<'a>(verb: LifecycleVerb, add: bool, id: &'a str, summary: &'a str) -> Relation<'a> {
+        Relation { verb, add, id, summary }
     }
 
-    /// `test_supersede_moves_to_superseded_table` — 행이 없는 Superseded 표는 구분 줄 바로 뒤(표 안, 다른 동작 2).
+    /// 더하면 status 줄 바로 뒤에 칸이 들고 행이 그 표로 옮겨 가며, 빼면 글과 색인이 처음과 같다. 본문은 그대로다.
     #[test]
-    fn supersede_moves_to_superseded_table() {
-        let out = move_or_append_backref_row(README, 2, "ADR-0009", LifecycleVerb::Supersedes, "대체").unwrap();
-        assert!(out.contains("| # | Title | superseded_by | 무엇 |\n|---|---|---|---|\n| [0002](0002-b.md) | B | [[ADR-0009]] | 대체 |\n\n## 절차"), "{out}");
+    fn a_relation_added_and_removed_leaves_both_files_as_they_were() {
+        use LifecycleVerb::{Amends, Supersedes};
+        for (verb, head, row) in [
+            (Amends, "status: amended\namended_by: [ADR-0009]\ntags", "| [0003](0003-c.md) | C | [[ADR-0004]] | 요약 |\n| [0001](0001-a.md) | A | [[ADR-0009]] | 바꿈 |\n\n## Superseded"),
+            (Supersedes, "status: superseded\nsuperseded_by: [ADR-0009]\ntags", "|---|---|---|---|\n| [0001](0001-a.md) | A | [[ADR-0009]] | 바꿈 |\n\n## 절차"),
+        ] {
+            let (target, index, note) = change_relation(TARGET, README, 1, &relation(verb, true, "ADR-0009", "바꿈")).unwrap();
+            assert!(target.contains(head) && target.ends_with("# ADR-0001 — A\nstatus: 본문 줄\n"), "{target}");
+            assert!(index.contains(row) && index.matches("[0001]").count() == 1 && note.is_none(), "{index}");
+            assert_eq!(change_relation(&target, &index, 1, &relation(verb, true, "ADR-0009", "바꿈")).unwrap(), (target.clone(), index.clone(), None), "두 번 더한다");
+            assert_eq!(change_relation(&target, &index, 1, &relation(verb, false, "ADR-0009", "바꿈")).unwrap(), (TARGET.to_string(), README.to_string(), None));
+        }
     }
 
-    /// `test_move_row_already_in_amended_appends_backref` — 셋째 칸에 `·[[새 ID]]`, 넷째 칸에 요약을 잇고, 두 번이면 그대로. 빈 넷째 칸은 채운다.
+    /// 이미 한 번 바뀐 기록도 통째로 대신할 수 있고, 남은 관계가 상태와 표를 정한다. 여러 줄 목록도 읽는다.
     #[test]
-    fn move_row_already_in_amended_appends_backref() {
-        let out = move_or_append_backref_row(README, 3, "ADR-0009", LifecycleVerb::Amends, "또 바꿈").unwrap();
-        assert!(out.contains("| [0003](0003-c.md) | C | [[ADR-0004]]·[[ADR-0009]] | 요약; 또 바꿈 |"), "{out}");
-        assert_eq!(move_or_append_backref_row(&out, 3, "ADR-0009", LifecycleVerb::Amends, "또 바꿈").unwrap(), out);
-        let empty = README.replace("| [[ADR-0004]] | 요약 |", "| [[ADR-0004]] |  |");
-        let filled = move_or_append_backref_row(&empty, 3, "ADR-0009", LifecycleVerb::Amends, "바꿈").unwrap();
-        assert!(filled.contains("| [[ADR-0004]]·[[ADR-0009]] | 바꿈 |"), "{filled}");
+    fn the_remaining_relations_decide_status_and_table() {
+        use LifecycleVerb::{Amends, Supersedes};
+        let amended = "---\nstatus: amended\namended_by:\n  - ADR-0004\nscope: x\n---\n본문\n";
+        let (target, index, _) = change_relation(amended, README, 3, &relation(Amends, true, "ADR-0009", "또 바꿈")).unwrap();
+        assert_eq!(target, "---\nstatus: amended\namended_by: [ADR-0004, ADR-0009]\nscope: x\n---\n본문\n");
+        assert!(index.contains("| [0003](0003-c.md) | C | [[ADR-0004]]·[[ADR-0009]] | 요약; 또 바꿈 |"), "{index}");
+
+        let (target, index, _) = change_relation(&target, &index, 3, &relation(Supersedes, true, "ADR-0010", "대체")).unwrap();
+        assert!(target.contains("status: superseded\nsuperseded_by: [ADR-0010]\namended_by: [ADR-0004, ADR-0009]\n"), "{target}");
+        assert!(index.contains("| [0003](0003-c.md) | C | [[ADR-0010]] | 요약; 또 바꿈; 대체 |\n\n## 절차") && index.matches("[0003]").count() == 1, "{index}");
+        // 대신한 것이 남아 있으면 다른 관계를 더하고 빼도 그 표에 있다.
+        let (same, kept, note) = change_relation(&target, &index, 3, &relation(Amends, false, "ADR-0009", "또 바꿈")).unwrap();
+        assert!(same.contains("status: superseded\n") && kept.contains("| [[ADR-0010]] | 요약; 대체 |") && note.is_none(), "{same}{kept}");
+
+        let (target, index, _) = change_relation(&target, &index, 3, &relation(Supersedes, false, "ADR-0010", "대체")).unwrap();
+        assert!(target.contains("status: amended\namended_by: [ADR-0004, ADR-0009]\n"), "{target}");
+        assert!(index.contains("| [0003](0003-c.md) | C | [[ADR-0004]]·[[ADR-0009]] | 요약; 또 바꿈 |\n\n## Superseded"), "{index}");
+        let (_, index, _) = change_relation(&target, &index, 3, &relation(Amends, false, "ADR-0004", "요약")).unwrap();
+        assert!(index.contains("| [0003](0003-c.md) | C | [[ADR-0009]] | 또 바꿈 |"), "{index}");
     }
 
-    /// `test_move_row_target_absent_failsoft` 바꿔 옮김 — 행·대상 절이 없으면 쓰기 전 오류(다른 동작 1·3).
+    /// 두 표에 있던 행은 하나로 합친다. 사람이 고쳐 쓴 글은 빼지 않고 알린다.
     #[test]
-    fn move_row_target_absent_is_error() {
-        assert_eq!(
-            move_or_append_backref_row(README, 99, "ADR-0100", LifecycleVerb::Amends, "x"),
-            Err(ReadmeRuleError("README Accepted 표에서 ADR-0099 행을 못 찾음 — 발행 중단".into()))
-        );
-        let no_superseded = README.split("## Superseded").next().unwrap().to_string();
-        assert_eq!(
-            move_or_append_backref_row(&no_superseded, 1, "ADR-0100", LifecycleVerb::Supersedes, "x"),
-            Err(ReadmeRuleError(
-                "README 에 Superseded 섹션을 못 찾음 — 대상 ADR-0001 이동 불가, 발행 중단. README 에 `## Superseded` 절과 표(머리 줄·구분 줄)를 더한 뒤 다시 실행하라."
-                    .into()
-            ))
-        );
+    fn doubled_rows_merge_and_hand_written_notes_stay() {
+        let doubled = README.replace("## Amended (유효)", "| [0003](0003-c.md) | 옛 C | 2026-01-03 |  |\n\n## Amended (유효)").replace("| y |\n\n|", "| y |\n|");
+        let amended = "---\ncreated: 2026-01-03\nstatus: amended\namended_by: [ADR-0004]\n---\n";
+        let (_, index, _) = change_relation(amended, &doubled, 3, &relation(LifecycleVerb::Amends, true, "ADR-0009", "또")).unwrap();
+        assert_eq!(index.matches("[0003]").count(), 1, "{index}");
+        assert!(index.contains("| C | [[ADR-0004]]·[[ADR-0009]] | 요약; 또 |"), "옮길 표에 있던 행이 남는다: {index}");
+        let (_, index, note) = change_relation(amended, &doubled, 3, &relation(LifecycleVerb::Amends, false, "ADR-0004", "다른 요약")).unwrap();
+        assert_eq!(index.matches("[0003]").count(), 1, "{index}");
+        assert!(index.contains("| y |\n| [0003](0003-c.md) | 옛 C | 2026-01-03 |  |"), "{index}");
+        assert_eq!(note.unwrap(), "색인의 ADR-0003 행에 손으로 적은 글을 뺐다: 요약");
+    }
+
+    /// 출하 색인에는 Superseded 절이 없다. 마지막 표 뒤에 만들어 넣는다. 파일의 끝이어도 된다.
+    #[test]
+    fn a_missing_table_is_made_after_the_last_one() {
+        let made = "## Superseded (비권위 · 후속이 완전 대체)\n\n| # | Title | superseded_by | 무엇이 대체됐나 |\n|---|---|---|---|\n| [0001](0001-a.md) | A | [[ADR-0009]] | 대체 |\n";
+        let (head, tail) = (README.split("## Superseded").next().unwrap(), "## 절차\n\n본문\n");
+        for (index, want) in [(format!("{head}{tail}"), format!("| 요약 |\n\n{made}\n{tail}")), (head.trim_end().to_string() + "\n", format!("| 요약 |\n\n{made}"))] {
+            let (_, out, _) = change_relation(TARGET, &index, 1, &relation(LifecycleVerb::Supersedes, true, "ADR-0009", "대체")).unwrap();
+            assert!(out.ends_with(&want), "{out}");
+        }
+    }
+
+    /// 머리말이나 행이 없으면 쓰기 전 오류다.
+    #[test]
+    fn a_broken_target_or_a_missing_row_is_an_error() {
+        let add = relation(LifecycleVerb::Amends, true, "ADR-0100", "x");
+        for text in ["# 머리말 없음\n", "---\nstatus: accepted\n", "---status: x\n---\n", ""] {
+            assert_eq!(change_relation(text, README, 1, &add), Err(ReadmeRuleError("ADR-0001 frontmatter 파싱 실패 — 바뀐 것 없음".into())), "{text:?}");
+        }
+        let dropped = TARGET.replace("status: accepted", "status: deprecated");
+        assert_eq!(change_relation(&dropped, README, 1, &add), Err(ReadmeRuleError("ADR-0001 는 물린 기록이라 바꿀 수 없다 — 바뀐 것 없음".into())));
+        assert_eq!(change_relation(TARGET, README, 99, &add), Err(ReadmeRuleError("README 의 표에서 ADR-0099 행을 못 찾음 — 바뀐 것 없음".into())));
+    }
+
+    /// 제목은 표마다, 태그는 Accepted 표만, 요약은 같은 조각만 바뀐다. 다른 행은 그대로다.
+    #[test]
+    fn a_row_is_updated_and_dropped_alone() {
+        let out = update_row(&update_row(README, 1, Some("새 제목"), Some(&strings(&["v2", "x"]))), 3, Some("다"), Some(&[]));
+        assert_eq!(out, README.replace("| A | 2026-01-01 | x |", "| 새 제목 | 2026-01-01 | v2, x |").replace("| C |", "| 다 |"));
+        assert_eq!(update_summary(README, 3, "요약", "새 요약"), README.replace("| 요약 |", "| 새 요약 |"));
+        assert_eq!(update_summary(README, 3, "요", "새 요약"), README, "조각이 통째로 같을 때만이다");
+        assert_eq!(drop_row(README, 2), README.replace("| [0002](0002-b.md) | B | 2026-01-02 | y |\n", ""));
+        assert_eq!(drop_row(README, 9), README);
     }
 
     /// 요약은 색인 표의 칸에 드는 한 줄이다.

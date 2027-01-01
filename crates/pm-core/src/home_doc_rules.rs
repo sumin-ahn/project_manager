@@ -44,7 +44,7 @@ pub fn doc_problem(change: &DocChange, shipped: bool) -> Option<String> {
     }
     if change.before.is_some() && change.after.is_none() {
         let number = name.split(|letter: char| !letter.is_ascii_digit()).next().unwrap_or_default();
-        return Some(format!("{path}: 발행한 결정 기록은 지우거나 이름을 바꾸지 않는다. 파일을 되돌리고, 결정을 바꾸려면: `pm adr new --supersedes {number} --title '<제목>' --slug <영문 이름> --summary '<한 줄>'`"));
+        return Some(format!("{path}: 발행한 결정 기록은 지우거나 이름을 바꾸지 않는다. 파일을 되돌리고, 결정을 바꾸려면: `pm adr new --supersedes {number} --title '<제목>' --slug <영문 이름> --summary '<한 줄>'`. 잘못 만든 기록이면: `pm adr discard {number} --reason '<까닭>'`"));
     }
     let blank = adr_blank_sections(change.after?);
     (!blank.is_empty()).then(|| format!("{path}: 빈 절이 있다. {}", blank.join(", ")))
@@ -102,7 +102,7 @@ mod tests {
         assert_eq!(problem(&adr, Some(blank), Some(blank), false), Some(format!("{adr}: 빈 절이 있다. Context, Decision")));
         assert_eq!(problem(&adr, Some(blank), Some(FILLED), false), None);
         let removed = problem(&adr, Some(FILLED), None, false).unwrap();
-        assert!(removed.starts_with(&format!("{adr}: 발행한 결정 기록은 지우거나 이름을 바꾸지 않는다.")) && removed.contains("`pm adr new --supersedes 0118 "), "{removed}");
+        assert!(removed.starts_with(&format!("{adr}: 발행한 결정 기록은 지우거나 이름을 바꾸지 않는다.")) && removed.contains("`pm adr new --supersedes 0118 ") && removed.ends_with("`pm adr discard 0118 --reason '<까닭>'`"), "{removed}");
         assert_eq!(problem(&adr, None, None, false), None, "올린 적 없는 파일");
         assert_eq!(problem(&wiki("decisions/notes.md"), Some("x"), None, false), None, "번호가 없는 문서");
         assert_eq!(problem(&wiki("decisions/README.md"), None, Some("## 빈 절\n"), false), None);

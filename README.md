@@ -266,6 +266,8 @@ sequenceDiagram
 | 티켓 만들기 | `pm board new '쿠폰 만료 오류' --task main --touches src/coupon.py` |
 | 티켓 고치기(제목, task, 선행, 고칠 파일, 태그, 난이도, 묶음) | `pm board edit T-0012 --title '쿠폰 만료 오류 고치기'` |
 | 티켓 버리기, 다른 티켓에 합치기 | `pm board discard T-0012 --reason '<까닭>'`, `pm board discard T-0012 --into T-0020 --reason '<까닭>'` |
+| 결정 기록 고치기, 잘못 만든 것 물리기 | `pm adr edit 0118 '한 시간마다' '하루마다'`, `pm adr discard 0118 --reason '두 번 냈다'` |
+| log 에 잘못 적은 글 고치기, 지우기 | `pm log edit '세 번 실패' '두 번 실패'`, `pm log discard '세 번 실패' --reason '다른 일의 기록'` |
 | 고친 것 되돌리기 | `pm undo` 로 최근의 고침을 보고 `pm undo <커밋>` |
 | 티켓과 이어진 티켓, 그것을 적은 글 보기 | `pm board show T-0012 --links` |
 | 묶음 만들기 | `pm board cluster new coupon --tickets T-0012 --task main` |

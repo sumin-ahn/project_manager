@@ -237,7 +237,7 @@ pub fn other_lines(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<String>
     };
     let mut rows = vec![
         ("새 티켓", format!("`pm board new '<제목>' --touches '<경로,…>' --task {task}`")),
-        ("고치기", "`pm board edit`, 버리기 `pm board discard`, 되돌리기 `pm undo`".to_string()),
+        ("고치기", "티켓 `pm board edit`, 결정 기록 `pm adr edit`, log `pm log edit`. 버리기는 `edit` 자리에 `discard`, 되돌리기 `pm undo`".to_string()),
         ("결정 기록", "`pm adr new --title '<제목>' --slug <영문 이름> --summary '<한 줄>'`".to_string()),
         ("설계 조사", "`pm spike new <주제> '<제목>'`".to_string()),
         ("작업 폴더", format!("`pm config alloc <저장소> --task {task} --branch <이름> --from <부모>`")),

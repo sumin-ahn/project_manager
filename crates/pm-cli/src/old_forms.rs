@@ -1,4 +1,4 @@
-//! 없앴거나 꼴을 바꾼 board 명령을 옛 꼴로 부른 것. 대신 칠 명령을 그대로 보인다.
+//! 없앴거나 꼴을 바꾼 명령을 옛 꼴로 부른 것. 대신 칠 명령을 그대로 보인다.
 
 use pm_core::shell_command::skip_root_options;
 use pm_core::shell_render::shlex_quote;
@@ -9,6 +9,9 @@ use std::ffi::OsString;
 pub(crate) fn instead(argv: &[OsString]) -> Option<String> {
     let words: Vec<String> = argv.iter().map(|word| word.to_string_lossy().into_owned()).collect();
     let (group, rest) = skip_root_options(words.get(1..)?)?.1.split_first()?;
+    if group == "adr" && rest.first().is_some_and(|name| name == "contradiction-lint") {
+        return Some("`pm adr contradiction-lint` 는 없앴다. 바뀐 결정을 적은 문서는 `pm adr new` 와 `pm adr edit` 가 `--amends`, `--supersedes` 의 결과에 보인다".to_string());
+    }
     if group != "board" || rest.iter().any(|word| word == "--help" || word == "-h") {
         return None;
     }
@@ -67,6 +70,7 @@ mod tests {
         let said = |line: &[&str]| instead(&std::iter::once("pm").chain(line.iter().copied()).map(OsString::from).collect::<Vec<_>>());
         for (line, expected) in [
             (&["board", "tier", "T-0001", "hard"][..], "`pm board edit T-0001 --tier hard`"),
+            (&["adr", "contradiction-lint", "--new-adr", "3"], "`pm adr edit` 가 `--amends`"),
             (&["--home", "/x", "board", "tier"], "`pm board edit <티켓> --tier <난이도>`"),
             (&["board", "tier-signals", "T-0001"], "`pm board show T-0001`"),
             (&["board", "discard", "T-0001", "dropped", "--reason", "필요 없음", "--task", "main"], "`pm board discard T-0001 --reason '필요 없음'`"),

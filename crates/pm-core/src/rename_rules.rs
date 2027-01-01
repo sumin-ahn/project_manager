@@ -279,21 +279,25 @@ pub(crate) fn yaml_text(name: &str) -> String {
     }
 }
 
-/// 머리말의 `formerly` 칸을 그 목록으로 바꾼다. 비면 지우고, 없으면 `id` 칸(없으면 `type` 칸) 뒤에 넣는다. 머리말이 없으면 그대로다.
-pub fn set_former(text: &str, names: &[String]) -> String {
+/// 머리말의 칸 하나를 그 글(YAML)로 바꾼다. None 이면 뺀다. 여러 줄 목록도 한 칸이다. 없던 칸은 `after` 가운데 먼저 있는 칸 뒤에, 그것도 없으면 머리말의
+/// 끝에 넣는다. 머리말이 없으면 그대로다.
+pub fn set_front(text: &str, key: &str, value: Option<&str>, after: &[&str]) -> String {
+    let Some(lines) = front_lines(text) else { return text.to_string() };
     // 문서의 많은 쪽 줄 끝을 쓴다.
     let end_of_line = if text.matches("\r\n").count() * 2 > text.matches('\n').count() { "\r\n" } else { "\n" };
-    let line = if names.is_empty() {
-        String::new()
-    } else {
-        format!("{FORMERLY}: [{}]{end_of_line}", names.iter().map(|name| yaml_text(name)).collect::<Vec<_>>().join(", "))
-    };
-    let place = front_block(text, FORMERLY).or_else(|| {
-        let (_, after) = front_block(text, "id").or_else(|| front_block(text, "type"))?;
-        Some((after, after))
+    let line = value.map_or(String::new(), |value| format!("{key}: {value}{end_of_line}"));
+    let (from, to) = front_block(text, key).unwrap_or_else(|| {
+        let end = after.iter().find_map(|known| front_block(text, known)).map(|(_, end)| end);
+        let end = end.or(lines.last().map(|(_, end)| *end)).unwrap_or_else(|| text.find('\n').map_or(text.len(), |at| at + 1));
+        (end, end)
     });
-    let Some((from, to)) = place else { return text.to_string() };
     format!("{}{line}{}", &text[..from], &text[to..])
+}
+
+/// 머리말의 `formerly` 칸을 그 목록으로 바꾼다. 비면 지우고, 없으면 `id` 칸(없으면 `type` 칸) 뒤에 넣는다.
+pub fn set_former(text: &str, names: &[String]) -> String {
+    let list = format!("[{}]", names.iter().map(|name| yaml_text(name)).collect::<Vec<_>>().join(", "));
+    set_front(text, FORMERLY, (!names.is_empty()).then_some(&list), &["id", "type"])
 }
 
 /// 잡은 사람과 만든 사람(`<사용자>/<task>`)의 task 부분을 고친다. 다른 사용자의 것은 둔다. `created_by` 는 `/` 가 없으면 사용자의 이름이라 이

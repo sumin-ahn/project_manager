@@ -7,6 +7,7 @@ use crate::finish_rules::NO_FILES;
 use crate::rename_rules::{front_block, yaml_text};
 use crate::ticket_rules::parse_ticket_text;
 use pm_pycompat::pyfmt::py_str;
+use pm_pycompat::pydifflib::{OpTag, SequenceMatcher};
 use pm_pycompat::pyyaml::{safe_dump, safe_load, Value};
 
 /// 목록을 비우는 값.
@@ -108,6 +109,12 @@ pub fn field_name(key: &str) -> &str {
         "tickets" => "멤버",
         "status" => "상태",
         "disposition_reason" => "버린 까닭",
+        "amends" => "한 부분을 바꾼 결정",
+        "supersedes" => "통째로 바꾼 결정",
+        "refines" => "덧붙인 결정",
+        "related" => "함께 볼 것",
+        "amended_by" => "바꾼 기록",
+        "superseded_by" => "대신한 기록",
         other => other,
     }
 }
@@ -161,6 +168,9 @@ pub const LINE_GONE: &str = "줄이 바뀌었거나 없다";
 
 /// 티켓의 자리를 정하는 칸. 그 뒤에 상태가 바뀌었으면 거꾸로 하지 않는다. 잡힌 티켓이 다른 task 로 가거나 잡은 것이 풀리지 않게 한다.
 const PLACE_KEYS: [&str; 4] = ["status", "created_by", "claimed_by", "cluster"];
+
+/// 고칠 때마다 바뀌는 날짜.
+const UPDATED: &str = "updated";
 
 /// 글을 머리말(닫는 `---` 줄까지)과 나머지로 나눈다. 머리말이 없으면 앞이 빈 글이다.
 pub fn split_front(text: &str) -> (&str, &str) {
@@ -220,7 +230,8 @@ pub fn undo_front(now: &str, before: &str, after: &str) -> Result<String, Vec<St
     for change in field_changes(&before_value, &after_value) {
         let key = change.key.as_str();
         let current = now_value.get(key);
-        if current == change.before.as_ref() {
+        // 그 뒤에 또 고친 날짜는 그대로 둔다.
+        if current == change.before.as_ref() || (key == UPDATED && current != change.after.as_ref()) {
             continue;
         }
         let place = front_block(&text, key);
@@ -258,6 +269,25 @@ fn conflict(change: &FieldChange, now: Option<&Value>) -> String {
     format!("{}: 앞의 값 \"{before}\", 지금 \"{now}\"", field_name(&change.key))
 }
 
+/// 결과에 보이는 글의 길이.
+const BRIEF: usize = 60;
+
+/// 한 줄로 줄인 글.
+pub fn brief(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown: String = line.chars().take(BRIEF).collect();
+    if shown.len() < line.len() { shown + "…" } else { shown }
+}
+
+/// 꼭 한 곳에 있는 글을 바꾼다. `Err` 는 찾은 자리의 줄 번호다(없으면 빈 목록). 겹쳐 놓인 자리도 센다.
+pub fn replace_once(text: &str, old: &str, new: &str) -> Result<String, Vec<usize>> {
+    let places: Vec<usize> = text.char_indices().map(|(at, _)| at).filter(|at| !old.is_empty() && text[*at..].starts_with(old)).collect();
+    match places.as_slice() {
+        [at] => Ok(format!("{}{new}{}", &text[..*at], &text[at + old.len()..])),
+        places => Err(places.iter().map(|at| text[..*at].matches('\n').count() + 1).collect()),
+    }
+}
+
 // ── 줄에서 거꾸로 하기 ──────────────────────────────────────────────────────
 
 /// 바뀐 줄의 묶음. `at` 은 커밋 뒤의 글에서의 자리, `old` 와 `new` 는 앞뒤의 줄이다.
@@ -267,37 +297,32 @@ struct Hunk<'a> {
     new: &'a [&'a str],
 }
 
+/// 앞뒤의 같은 줄을 뗀 가운데에서 바뀐 묶음들. 표의 줄이 다른 표로 옮겨 간 것도 줄마다의 묶음이다.
 fn hunks<'a>(before: &'a [&'a str], after: &'a [&'a str]) -> Vec<Hunk<'a>> {
-    if before.len() != after.len() {
-        let same = |pairs: &mut dyn Iterator<Item = (&&str, &&str)>| pairs.take_while(|(one, two)| one == two).count();
-        let head = same(&mut before.iter().zip(after));
-        let most = before.len().min(after.len()) - head;
-        let tail = same(&mut before.iter().rev().zip(after.iter().rev())).min(most);
-        return vec![Hunk { at: head, old: &before[head..before.len() - tail], new: &after[head..after.len() - tail] }];
-    }
-    let mut found = Vec::new();
-    let mut at = 0;
-    while at < after.len() {
-        let length = before[at..].iter().zip(&after[at..]).take_while(|(one, two)| one != two).count();
-        if length > 0 {
-            found.push(Hunk { at, old: &before[at..at + length], new: &after[at..at + length] });
-        }
-        at += length + 1;
-    }
-    found
+    let same = |pairs: &mut dyn Iterator<Item = (&&str, &&str)>| pairs.take_while(|(one, two)| one == two).count();
+    let head = same(&mut before.iter().zip(after));
+    let most = before.len().min(after.len()) - head;
+    let tail = same(&mut before.iter().rev().zip(after.iter().rev())).min(most);
+    let (before, after) = (&before[head..before.len() - tail], &after[head..after.len() - tail]);
+    let changed = SequenceMatcher::new(before, after, false).get_opcodes().into_iter().filter(|code| code.tag != OpTag::Equal);
+    changed.map(|code| Hunk { at: head + code.j1, old: &before[code.i1..code.i2], new: &after[code.j1..code.j2] }).collect()
 }
 
-/// 묶음이 지금 글에서 있는 자리. 한 곳이 아니면 바로 위의 줄을 하나씩 붙여 한 곳이 될 때까지 찾는다.
+/// 묶음이 지금 글에서 있는 자리. 한 곳이 아니면 바로 위의 줄을 하나씩 붙여 한 곳이 될 때까지 찾고, 위의 줄이 바뀌었으면 아래의 줄로 찾는다.
 fn place_of(now: &[&str], after: &[&str], hunk: &Hunk) -> Option<usize> {
-    for context in 0..=hunk.at {
-        let wanted = &after[hunk.at - context..hunk.at + hunk.new.len()];
-        if wanted.is_empty() {
-            continue;
-        }
+    let end = hunk.at + hunk.new.len();
+    let above = (0..=hunk.at).map(|context| (&after[hunk.at - context..end], context));
+    let below = (1..=after.len() - end).map(|context| (&after[hunk.at..end + context], 0));
+    only_place(now, above).or_else(|| only_place(now, below))
+}
+
+/// 차례로 길어지는 글 가운데 지금 글의 한 곳에만 있는 것의 자리. 한 곳도 없게 되면 그친다.
+fn only_place<'a>(now: &[&str], wanted: impl Iterator<Item = (&'a [&'a str], usize)>) -> Option<usize> {
+    for (wanted, skip) in wanted.filter(|(wanted, _)| !wanted.is_empty()) {
         let mut seen = now.windows(wanted.len()).enumerate().filter(|(_, window)| *window == wanted).map(|(at, _)| at);
         match (seen.next(), seen.next()) {
             (None, _) => return None,
-            (Some(at), None) => return Some(at + context),
+            (Some(at), None) => return Some(at + skip),
             _ => {}
         }
     }
@@ -358,7 +383,7 @@ pub fn undoable(subject: &str) -> Result<(), &'static str> {
         "complete" => "끝낸 티켓은 다시 연다: `pm board reopen <티켓> --reason '<까닭>'`",
         "block" => "막은 티켓은 푼다: `pm board unblock <티켓>`",
         "이름" => "이름이나 번호를 바꾼 것은 같은 명령에 지금 것과 앞의 것을 거꾸로 적어 다시 바꾼다",
-        _ => "`pm undo` 는 `pm board edit`, `pm board discard`, `pm board reopen` 처럼 고치는 명령이 한 것만 되돌린다. 되돌릴 수 있는 것은 `pm undo` 로 본다",
+        _ => "`pm undo` 는 `pm board edit`, `pm adr edit`, `pm log edit` 처럼 고치는 명령이 한 것만 되돌린다. 되돌릴 수 있는 것은 `pm undo` 로 본다",
     })
 }
 
@@ -405,6 +430,10 @@ mod tests {
         // 적힌 꼴이 `[a]` 면 그 꼴로 적는다.
         let flow = now.replace("tags:\n- b\n- c\n- d\n", "tags: [b, c, d]\n");
         assert!(undo_front(&flow, &before, &after).unwrap().contains("\ntags: [a, b, d]\n"));
+        // 고친 날짜는 되돌리되, 그 뒤에 또 고쳤으면 그 날짜를 둔다.
+        let dated = |title: &str, day: &str| text(&format!("title: {title}\nupdated: 2026-12-0{day}\n"), "");
+        assert_eq!(undo_front(&dated("새", "2"), &dated("옛", "1"), &dated("새", "2")).unwrap(), dated("옛", "1"));
+        assert_eq!(undo_front(&dated("새", "5"), &dated("옛", "1"), &dated("새", "2")).unwrap(), dated("옛", "5"));
         // 그대로면 앞의 것과 바이트까지 같다.
         assert_eq!(undo_front(&after, &before, &after).unwrap(), before);
     }
@@ -436,7 +465,11 @@ mod tests {
         assert_eq!(undo_lines("쓰던 글\n\n## 절\n값\n", "글\n", "글\n\n## 절\n값\n").unwrap(), "쓰던 글\n");
         assert_eq!(undo_lines("a\nx\nb\nx\nz\n", "a\nx\nb\nx\ny\n", "a\nx\nb\nx\n").unwrap(), "a\nx\nb\nx\ny\nz\n");
         assert_eq!(undo_lines("a\n-\nc\n-\ne\n", "a\n-\nb\n-\ne\n", "a\n-\nc\n-\ne\n").unwrap(), "a\n-\nb\n-\ne\n");
-        assert!(undo_lines("x\nx\n", "y\nx\nx\n", "x\nx\n").is_err(), "자리를 정할 수 없다");
+        // 다른 표로 옮긴 줄 사이에 그 뒤에 더한 줄은 남는다.
+        assert_eq!(undo_lines("표\n2\n3\n새 줄\n\n표 둘\n1\n", "표\n1\n2\n3\n\n표 둘\n", "표\n2\n3\n\n표 둘\n1\n").unwrap(), "표\n1\n2\n3\n새 줄\n\n표 둘\n");
+        // 바로 위의 줄이 바뀌었으면 아래의 줄로 찾는다. 둘 다 없으면 자리를 정할 수 없다.
+        assert_eq!(undo_lines("x\nx\n", "y\nx\nx\n", "x\nx\n").unwrap(), "y\nx\nx\n");
+        assert!(undo_lines("가\n나", "x\ny\nz", "x\nz").is_err());
     }
 
     #[test]
@@ -461,5 +494,17 @@ mod tests {
         for (subject, said) in [("new T-0001", "discard"), ("claim T-0001", "unclaim"), ("complete T-0001", "reopen"), ("이름 바꾸기 a → b", "거꾸로"), ("edited by hand", "pm undo")] {
             assert!(undoable(subject).unwrap_err().contains(said), "{subject}");
         }
+    }
+
+    /// 한 곳에 있을 때만 바꾼다. 없으면 빈 목록, 여럿이면 줄 번호다. 겹쳐 놓인 것도 센다.
+    #[test]
+    fn a_text_is_replaced_only_when_it_is_in_one_place() {
+        let text = "가\n| 나 | 다 |\n```\n나\n```\n";
+        assert_eq!(replace_once(text, "다 |\n```", "라 |\n```").unwrap(), "가\n| 나 | 라 |\n```\n나\n```\n");
+        assert_eq!(replace_once(text, "가\n", "").unwrap(), &text["가\n".len()..]);
+        assert_eq!(replace_once(text, "나", "x"), Err(vec![2, 4]));
+        assert_eq!(replace_once("aaa", "aa", "b"), Err(vec![1, 1]));
+        assert_eq!(replace_once(text, "없음", "x"), Err(Vec::new()));
+        assert_eq!(replace_once(text, "", "x"), Err(Vec::new()));
     }
 }

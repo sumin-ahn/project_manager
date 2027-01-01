@@ -38,7 +38,7 @@
 ├── roles/            # 역할마다의 판단 기준 (architect·developer·code-reviewer·qa·researcher)
 ├── testing.md        # 시험하는 법 (이 프로젝트만의 것은 testing.local.md)
 ├── domain/           # 살아있는 프로젝트 지식 (concept·guide·research · covers: 코드 링크 · freshness)
-├── log/              # 작업 일지. current.md(활성, append-only) + archive/(확정, pm log archive)
+├── log/              # 작업 일지. current.md(활성) + archive/(확정, pm log archive)
 │
 ├── tickets/          # 작업 단위. open/ claimed/ blocked/ done/ 하위 + _template.md
 ├── specs/            # current 사양 단일 진실 (포맷·한도·인터페이스·API)
@@ -57,7 +57,7 @@
 | `roles/` | 역할마다의 판단 기준. 세션이 열릴 때 그 역할의 것이 함께 실린다 |
 | `testing.md` | 시험하는 법의 단일 진실 |
 | `domain/` | **살아있는 프로젝트 지식**  — *현재 무엇·어떻게*. `concept`(무엇·왜 이 모양) / `guide`(절차) / `research`(누적 조사). `covers:` 글롭으로 코드에 링크 — 코드가 바뀌면 freshness 점검. (대비: `decisions/` = *왜 결정했나*·동결) |
-| `log/` | 작업 일지. `current.md` = 활성(append-only), `archive/NNNN-*.md` = 확정. `pm log archive` 로 잘라 보관. 읽기는 의미 단위(마지막 handoff entry) |
+| `log/` | 작업 일지. `current.md` = 활성. 새 항목은 끝에 더하고, 잘못 적은 것은 `pm log edit`, `pm log discard` 로 바로잡는다. `archive/NNNN-*.md` = 확정. `pm log archive` 로 잘라 보관. 읽기는 의미 단위(마지막 handoff entry) |
 | `tickets/` | 한 작업 = 한 ticket. `pm board` 가 `open/claimed/blocked/done/` 디렉토리로 관리 |
 | `specs/` | 자주 변하는 사양(포맷·한도·endpoint)의 단일 진실. 설계 문서 본문에 두지 않고 추출 |
 | `decisions/` | **현재 구속력 없음** — 현재-기준은 `architecture.md`  |

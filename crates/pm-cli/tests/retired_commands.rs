@@ -4,8 +4,8 @@ use crate::common::{git_run, Tmp};
 use std::path::Path;
 
 /// 옛 위임, 추가 리뷰, 난이도의 명령만 쓰던 이름.
-const NAMES: [&str; 10] =
-    ["pm delegate", "pm additional-reviewer", "delegate-channel", "delegate.enabled", "delegate.timeout", "additional_reviewer.", "--weight", "PM_DELEGATE_TASK", "board tier", "tier-signals"];
+const NAMES: [&str; 11] =
+    ["pm delegate", "pm additional-reviewer", "delegate-channel", "delegate.enabled", "delegate.timeout", "additional_reviewer.", "--weight", "PM_DELEGATE_TASK", "board tier", "tier-signals", "contradiction-lint"];
 /// 옛 이름을 적어야 하는 자리. 1.x 홈을 옮기는 코드와 그 표, 시험, 자료, 그리고 바뀐 기록이다.
 const ALLOWED: [&str; 8] = [
     ":(exclude)CHANGELOG.md",

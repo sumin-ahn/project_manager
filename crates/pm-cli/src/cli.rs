@@ -294,7 +294,7 @@ pub enum PmCommand {
     Handoff(crate::handoff::HandoffArgs),
     /// `pm log add|tail|archive` (R5-02).
     Log(crate::log::LogCommand),
-    /// `pm adr new|contradiction-lint` (R5-02).
+    /// `pm adr new|edit|discard`.
     Adr(crate::adr::AdrCommand),
     /// `pm spike new|seal` — 설계 조사.
     Spike(crate::spike::SpikeCommand),
@@ -397,19 +397,19 @@ fn ticket_ids(help: &'static str) -> Arg {
 }
 
 /// 비지 않은 한 줄.
-fn one_line(text: &str) -> Result<String, String> {
+pub(crate) fn one_line(text: &str) -> Result<String, String> {
     let text = text.trim();
     if text.is_empty() || text.contains(['\n', '\r']) { Err("비지 않은 한 줄로 적는다".to_string()) } else { Ok(text.to_string()) }
 }
 
 /// 비지 않은 까닭.
-fn fix_reason() -> Arg {
+pub(crate) fn fix_reason() -> Arg {
     let filled = |text: &str| if text.trim().is_empty() { Err("까닭을 적는다".to_string()) } else { Ok(text.trim().to_string()) };
     reason(true).value_parser(filled)
 }
 
 /// 더하고 빼는 목록 값을 받는 옵션. 뺄 값은 `-` 로 시작하므로 그것도 값으로 받되, 다음 옵션은 삼키지 않는다.
-fn list_option(id: &'static str, option: &'static str, help: &'static str) -> Arg {
+pub(crate) fn list_option(id: &'static str, option: &'static str, help: &'static str) -> Arg {
     let read = move |text: &str| {
         if text.starts_with("--") {
             return Err(format!("{option} 의 값이 없다"));
@@ -865,7 +865,7 @@ pub fn parse(argv: impl IntoIterator<Item = OsString>) -> Result<Invocation, cla
         crate::import_cli::IMPORT_COMMAND => return Ok(Invocation { home, command: PmCommand::Import(Box::new(crate::import_cli::parse_import(board))) }),
         crate::update::UPDATE_COMMAND => return Ok(Invocation { home, command: PmCommand::Update(crate::update::parse_update(board)) }),
         crate::log::LOG_COMMAND => return Ok(Invocation { home, command: crate::log::parse_log(board) }),
-        crate::adr::ADR_COMMAND => return Ok(Invocation { home, command: crate::adr::parse_adr(board) }),
+        crate::adr::ADR_COMMAND => return Ok(Invocation { home, command: crate::adr::parse_adr(board)? }),
         crate::spike::SPIKE_COMMAND => return Ok(Invocation { home, command: crate::spike::parse_spike(board) }),
         crate::domain::DOMAIN_COMMAND => return Ok(Invocation { home, command: crate::domain::parse_domain(board) }),
         crate::ticket_finish::FINISH_COMMAND => return Ok(Invocation { home, command: PmCommand::Finish(crate::ticket_finish::parse_finish(board)?) }),

@@ -38,9 +38,9 @@ const DRAFT: &str = "draft";
 const OPEN: &str = "open";
 const DISCARDED: &str = "discarded";
 /// 티켓의 결과 줄에 보이지 않는 칸. 상태와 까닭의 줄이 함께 말한다.
-const QUIET_KEYS: [&str; 6] = ["disposition", "discarded_from", "claimed_by", "claimed_at", "claimed_rev", "completed_at"];
+const QUIET_KEYS: [&str; 7] = ["updated", "disposition", "discarded_from", "claimed_by", "claimed_at", "claimed_rev", "completed_at"];
 
-fn stopped(text: impl std::fmt::Display) -> PmError {
+pub(crate) fn stopped(text: impl std::fmt::Display) -> PmError {
     PmError::Reject(format!("멈춤: {text}\n바뀐 것 없음"))
 }
 

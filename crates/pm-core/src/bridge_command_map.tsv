@@ -7,7 +7,7 @@
 # mark, gone-tool, skill 의 새 칸은 대신 쓸 명령이나 문서다(여럿이면 `, ` 로 잇고, `<…>` 는 채울 값, `-` 면 그 줄을 뺀다). 명령은 모두 실제 pm 으로 시험한다.
 gone-tool	additional_reviewer	pm session assign code-reviewer#2 <티켓> '<글>'
 tool	board	board
-tool	contradiction_lint	adr contradiction-lint
+gone-tool	contradiction_lint	pm adr new --amends <번호> --title '<제목>' --slug <영문 이름> --summary '<한 줄>'
 tool	domain	domain
 tool	local_conf	local-conf
 tool	pm_adr	adr

@@ -36,6 +36,9 @@
 - `pm handoff` 가 끝에 이 창을 닫아도 되는지 알린다.
 - 만든 티켓을 명령 하나로 고친다. `pm board edit <티켓…>` 이 제목, task, 선행 티켓, 고칠 파일, 태그, 난이도, 설계, 크기, 묶음을 바꾸고, 제목을 바꾸면 파일 이름과 그 이름을 적은 글도 바뀐다. 여럿 가운데 못 고치는 것이 있으면 아무것도 바꾸지 않고 까닭과 할 수 있는 것만의 명령을 보인다. `--dry-run` 으로 먼저 볼 수 있다.
 - `pm undo` 가 `edit`, `discard`, `reopen` 을 되돌린다. 그 명령이 바꾼 칸과 줄만 되돌려, 그 뒤에 티켓을 잡았거나 본문을 고쳤어도 된다. 같은 곳이 또 바뀌었으면 아무것도 바꾸지 않고 앞의 값과 지금 값을 보인다.
+- 올린 결정 기록과 log 를 명령으로 바로잡는다. `pm adr edit` 가 글, 제목, 상태, 다른 결정과의 관계, 태그를 고치고 색인과 앞 결정의 상태를 함께 맞춘다. `pm adr discard` 는 잘못 만든 기록을 물린다. 파일과 번호는 남는다. `pm log edit`, `pm log discard` 는 적힌 글의 한 조각으로 항목을 찾아 고치거나 지운다. 모두 `--dry-run` 과 `pm undo` 를 받는다.
+- `pm adr new --supersedes` 가 이미 한 번 바뀐 결정도 대신하고, 색인에 Superseded 표가 없으면 만든다.
+- `pm undo` 가 그 뒤에 같은 표나 문서에 줄이 더해졌어도 그 명령이 바꾼 줄을 되돌린다.
 - `pm board discard` 가 티켓 여럿을 받고, 이어받은 티켓은 `--into <티켓>` 으로 적는다. 버리는 티켓을 기다리던 티켓의 선행도 함께 고친다. `merged`, `dropped` 를 적던 자리와 `--task` 는 없어졌고, 옛 꼴로 부르면 새로 칠 줄이 나온다.
 - `pm board show` 가 먼저 끝낼 티켓, 기다리는 티켓, 같은 묶음, 버린 까닭을 첫머리에 보인다. `--links` 는 그 티켓을 적은 글의 자리까지 보인다.
 - `pm board list --task <task>` 가 다른 task 에서 만든 열린 티켓을 보이지 않는다.
@@ -46,6 +49,7 @@
 
 ### Removed
 
+- `pm adr contradiction-lint`. 바뀐 결정을 적은 문서의 목록은 `pm adr new` 와 `pm adr edit` 의 결과에 나온다.
 - `pm board tier`, `pm board tier-signals`. 난이도는 `pm board edit <티켓> --tier <난이도>` 로 바꾼다. 쓰지 않던 티켓의 `blocks` 칸도 없어졌다.
 - `pm delegate`, `pm additional-reviewer` 와 거기에만 쓰이던 라운드 사본, 원문 기록, 티켓 없는 리뷰.
 - 역할 정의 파일 15개(`.claude/agents/`, `.codex/agents/`, `.opencode/agents/` 의 architect, code-reviewer, developer, developer-hard, researcher). OpenCode 의 `pm.md` 는 남는다.

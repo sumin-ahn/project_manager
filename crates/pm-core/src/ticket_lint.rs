@@ -7,7 +7,7 @@
 
 use crate::lint_report::LintFinding;
 use crate::ticket_rules::PyTypeError;
-use crate::wikilink_rules::KIND_DANGLING;
+use crate::wikilink_rules::{sources_of, KIND_DANGLING};
 use pm_pycompat::pyfmt::{py_lstrip, py_repr, py_splitlines, py_str};
 use pm_pycompat::pyyaml::Value;
 use std::collections::{HashMap, HashSet};
@@ -160,7 +160,10 @@ impl<'a> TicketTable<'a> {
     }
 }
 
-/// 보고 뒤에 붙는 `고치기` 줄들. 선행의 문제는 그대로 칠 명령이고, 끊긴 `[[ ]]` 는 고친 파일을 올리는 명령이다.
+/// 홈의 문서 폴더.
+const WIKI_SEGMENT: &str = ".project_manager/wiki/";
+
+/// 보고 뒤에 붙는 `고치기` 줄들. 그대로 칠 명령이고, 명령으로 고치지 않는 문서의 끊긴 `[[ ]]` 는 고친 파일을 올리는 명령이다.
 pub fn fix_lines(findings: &[LintFinding]) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for finding in findings {
@@ -170,16 +173,30 @@ pub fn fix_lines(findings: &[LintFinding]) -> Vec<String> {
             KIND_CYCLE => finding.detail.strip_prefix(CYCLE_HEAD).and_then(|path| path.split(CYCLE_JOINER).nth(1)),
             _ => None,
         };
-        let line = match dep {
-            Some(dep) => format!("고치기: `pm board edit {} --depends -{dep}`", finding.label),
-            None if finding.kind == KIND_DANGLING => "고치기: 끊긴 `[[ ]]` 는 적은 파일을 고친 뒤 `pm session submit '<제목>'`".to_string(),
+        let found = match dep {
+            Some(dep) => vec![format!("고치기: `pm board edit {} --depends -{dep}`", finding.label)],
+            None if finding.kind == KIND_DANGLING => sources_of(&finding.detail).iter().map(|source| link_fix(&finding.label, source)).collect(),
             None => continue,
         };
-        if !lines.contains(&line) {
-            lines.push(line);
+        for line in found {
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
         }
     }
     lines
+}
+
+/// 끊긴 `[[ ]]` 를 적은 파일 하나의 고치기. log 와 결정 기록은 그 글을 바로 고친다.
+fn link_fix(name: &str, source: &str) -> String {
+    let (old, new) = (format!("'[[{name}]]'"), "'<맞는 글>'");
+    let rel = source.split_once(WIKI_SEGMENT).map_or("", |(_, rel)| rel);
+    let number = rel.strip_prefix("decisions/").and_then(|file| file.split_once('-')).map(|(number, _)| number);
+    match number.filter(|number| number.bytes().all(|byte| byte.is_ascii_digit())) {
+        Some(number) => format!("고치기: `pm adr edit {number} {old} {new}`"),
+        None if rel.starts_with("log/") => format!("고치기: `pm log edit {old} {new}`"),
+        None => "고치기: 끊긴 `[[ ]]` 는 적은 파일을 고친 뒤 `pm session submit '<제목>'`".to_string(),
+    }
 }
 
 /// `lint_dependencies` 의 판정 — 표 순서로 자기 참조와 부재, 끝에 순환.

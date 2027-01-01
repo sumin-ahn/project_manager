@@ -169,10 +169,20 @@ pub fn is_scaffold_src(src: &str) -> bool {
     SCAFFOLD_PATH_PREFIXES.iter().any(|prefix| norm.starts_with(prefix))
 }
 
+/// 사용처를 적는 글의 머리.
+const SOURCES_HEAD: &str = "사용처: ";
+
 /// 사용처 앞 3개와 `(외 N개)`.
 pub fn shown_sources(srcs: &[String]) -> String {
     let shown = srcs.iter().take(SHOWN_SOURCES).cloned().collect::<Vec<_>>().join(", ");
     if srcs.len() > SHOWN_SOURCES { format!("{shown} (외 {}개)", srcs.len() - SHOWN_SOURCES) } else { shown }
+}
+
+/// `shown_sources` 의 글에 이름이 나온 사용처(`/` 경로).
+pub fn sources_of(detail: &str) -> Vec<String> {
+    let shown = detail.rsplit_once(SOURCES_HEAD).map_or("", |(_, shown)| shown);
+    let shown = shown.rsplit_once(" (외 ").map_or(shown, |(names, _)| names);
+    shown.split(", ").filter(|name| !name.is_empty()).map(|name| name.replace('\\', "/")).collect()
 }
 
 /// dangling wikilink 한 건 — 티켓이 아니고 사용처가 모두 scaffold 면 권고 종류.
@@ -185,7 +195,7 @@ pub fn dangling_finding(name: &str, is_ticket: bool, srcs: &[String]) -> LintFin
             format!("[[{name}]] 대상 파일 없음 (어댑터 scaffold 참조 · 채택자 decisions/ 에 framework ADR 부재 = 정상) · 사용처: {shown}"),
         );
     }
-    LintFinding::new(name, KIND_DANGLING, format!("[[{name}]] 대상 파일 없음 · 사용처: {shown}"))
+    LintFinding::new(name, KIND_DANGLING, format!("[[{name}]] 대상 파일 없음 · {SOURCES_HEAD}{shown}"))
 }
 
 /// 권고(dangling 아님)를 면제하는 사용처인가 — 확정 복사본(`raw/`) 아래.

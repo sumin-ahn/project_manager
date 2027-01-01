@@ -1,19 +1,22 @@
-//! `pm log add|tail|archive|material`.
+//! `pm log add|edit|discard|tail|archive|material`.
 //!
-//! `add` 와 `archive` 는 원격까지 올린 뒤에 파일을 바꾼다. Python 판과 다른 곳(R5-02 설계
+//! `tail` 과 `material` 밖의 명령은 원격까지 올린 뒤에 파일을 바꾼다. Python 판과 다른 곳(R5-02 설계
 //! 10장): `current.md` 가 없으면 rc 2 `(… — migrate 먼저)` 가 아니라 엔진 오류 `기록 파일 없음`(다른 동작 9), 틀린 항목 날짜는
 //! traceback 대신 날짜를 적은 엔진 오류(11)다. `migrate` 는 옮기지 않는다.
 
-use crate::cli::{flag, value, PmCommand};
+use crate::cli::{fix_reason, flag, value, PmCommand};
+use crate::fix_cmd::{fix_json_flag, run_at_home};
 use crate::record::record;
 use crate::session_cmd::refuse_in_sandbox;
-use crate::text_arg::read_text_arg;
+use crate::text_arg::{fix_texts, read_text_arg};
 use clap::{ArgMatches, Command};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::log_entries::{build_log_entry, split_entries};
+use pm_core::shell_render::shlex_quote;
 use pm_infra::clock::today_local;
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::{is_file, read_text_keep_newlines, utf8_error_message, FsError};
+use pm_infra::log_fix::{plan_log_discard, plan_log_edit};
 use pm_infra::log_material::{code_checkout, materials_since, render_materials, since_instant};
 use pm_infra::log_store::{append_entry, next_archive_index, ARCHIVE_DIR_NAME};
 use pm_infra::record_push::{Edits, Place, Planned};
@@ -34,6 +37,24 @@ pub struct AddArgs {
     pub task: Option<String>,
 }
 
+/// `pm log edit` 인자.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogEditArgs {
+    pub old: String,
+    pub new: String,
+    pub dry_run: bool,
+    pub json: bool,
+}
+
+/// `pm log discard` 인자.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogDiscardArgs {
+    pub piece: String,
+    pub reason: String,
+    pub dry_run: bool,
+    pub json: bool,
+}
+
 /// `pm log archive` 인자.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveArgs {
@@ -46,6 +67,8 @@ pub struct ArchiveArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogCommand {
     Add(AddArgs),
+    Edit(LogEditArgs),
+    Discard(LogDiscardArgs),
     Tail,
     Archive(ArchiveArgs),
     /// `material --since <rev>` — 릴리즈 노트의 재료.
@@ -83,6 +106,22 @@ pub fn log_command() -> Command {
                 .arg(value("text").value_name("글").allow_hyphen_values(true).help("본문. `-` 면 표준 입력에서 읽는다"))
                 .arg(value("task").long("task").value_name("이름").help("머리에 적을 task 이름")),
         )
+        .subcommand(
+            Command::new("edit")
+                .about("적은 항목의 글을 고친다. 예: pm log edit '세 번 실패' '두 번 실패'")
+                .arg(value("old").value_name("옛 글").required(true).allow_hyphen_values(true).help("바꿀 글. 머리나 본문의 한 곳에만 있어야 한다"))
+                .arg(value("new").value_name("새 글").required(true).allow_hyphen_values(true).help("바꿔 넣을 글. 빈 글이면 지우고, `-` 면 표준 입력에서 읽는다"))
+                .arg(flag("dry_run", "dry-run").help("바꾸지 않고 무엇을 할지만 보인다"))
+                .arg(fix_json_flag()),
+        )
+        .subcommand(
+            Command::new("discard")
+                .about("잘못 적은 항목 하나를 지운다. 지운 글은 git 이력에 남고 `pm undo` 로 되돌린다.")
+                .arg(value("piece").value_name("글").required(true).allow_hyphen_values(true).help("지울 항목의 글 한 조각. 한 곳에만 있어야 한다"))
+                .arg(fix_reason().help("까닭. 커밋 제목에 남는다"))
+                .arg(flag("dry_run", "dry-run").help("바꾸지 않고 무엇을 할지만 보인다"))
+                .arg(fix_json_flag()),
+        )
         .subcommand(Command::new("tail").about("마지막 항목을 보인다."))
         .subcommand(
             Command::new("archive")
@@ -113,6 +152,18 @@ pub fn parse_log(matches: &ArgMatches) -> PmCommand {
             text: m.get_one::<String>("text").cloned(),
             task: m.get_one::<String>("task").cloned(),
         }),
+        "edit" => LogCommand::Edit(LogEditArgs {
+            old: m.get_one::<String>("old").cloned().expect("필수 인자"),
+            new: m.get_one::<String>("new").cloned().expect("필수 인자"),
+            dry_run: m.get_flag("dry_run"),
+            json: m.get_flag("json"),
+        }),
+        "discard" => LogCommand::Discard(LogDiscardArgs {
+            piece: m.get_one::<String>("piece").cloned().expect("필수 인자"),
+            reason: m.get_one::<String>("reason").cloned().expect("필수 인자"),
+            dry_run: m.get_flag("dry_run"),
+            json: m.get_flag("json"),
+        }),
         "tail" => LogCommand::Tail,
         "archive" => LogCommand::Archive(ArchiveArgs {
             before: m.get_one::<String>("before").cloned(),
@@ -127,6 +178,8 @@ pub fn parse_log(matches: &ArgMatches) -> PmCommand {
 pub fn run_log(ctx: &Ctx, command: &LogCommand) -> Result<Exit, PmError> {
     match command {
         LogCommand::Add(args) => cmd_add(ctx, args),
+        LogCommand::Edit(args) => cmd_edit(ctx, args),
+        LogCommand::Discard(args) => cmd_discard(ctx, args),
         LogCommand::Tail => cmd_tail(ctx),
         LogCommand::Archive(args) => cmd_archive(ctx, args),
         LogCommand::Material { since } => cmd_material(ctx, since),
@@ -192,6 +245,18 @@ fn cmd_add(ctx: &Ctx, args: &AddArgs) -> Result<Exit, PmError> {
         append_entry(edits, &log, &entry)?;
         Ok(Planned::Go { message: format!("log {}: {title}", args.kind), done: format!("✓ log 에 적었다: {date} {}", args.kind) })
     })
+}
+
+fn cmd_edit(ctx: &Ctx, args: &LogEditArgs) -> Result<Exit, PmError> {
+    let (old, new) = fix_texts(&args.old, &args.new)?;
+    let command = format!("pm log edit {} {}", shlex_quote(&old), shlex_quote(&new));
+    run_at_home(ctx, "log edit", &command, &|ctx, edits| plan_log_edit(ctx, &old, &new, edits), args.dry_run, args.json)
+}
+
+fn cmd_discard(ctx: &Ctx, args: &LogDiscardArgs) -> Result<Exit, PmError> {
+    let (piece, _) = fix_texts(&args.piece, "")?;
+    let command = format!("pm log discard {} --reason {}", shlex_quote(&piece), shlex_quote(&args.reason));
+    run_at_home(ctx, "log discard", &command, &|ctx, edits| plan_log_discard(ctx, &piece, &args.reason, edits), args.dry_run, args.json)
 }
 
 /// `pm log material` — 앞 판 뒤에 끝난 티켓의 재료. 아무것도 바꾸지 않는다.
