@@ -12,10 +12,13 @@ const LIMITS: [(&str, usize); 9] = [
     ("session list", 15),
     ("session submit (구현)", 71),
     ("session assign code-reviewer", 64),
-    ("session submit (리뷰)", 50),
-    ("finish --dry-run", 38),
-    ("finish", 161),
+    ("session submit (리뷰)", 52),
+    ("finish --dry-run", 40),
+    ("finish", 153),
 ];
+
+/// 묶음의 티켓들. 둘이라 티켓마다 되풀이하는 읽기도 센다.
+const TICKETS: [&str; 2] = ["T-0001", "T-0002"];
 
 /// 명령을 차례대로 돌리며 부른 git 을 모은다.
 struct Counted {
@@ -66,10 +69,10 @@ fn over_limit(name: &str, limit: usize, calls: &[String]) -> String {
     text
 }
 
-/// 작업 폴더 둘인 홈에서 시작부터 종결까지의 한 바퀴.
+/// 작업 폴더 둘과 티켓 둘인 홈에서 시작부터 종결까지의 한 바퀴.
 #[test]
 fn commands_stay_under_their_git_calls() {
-    let lab = SessionLab::one_ticket("claude", "git-calls");
+    let lab = SessionLab::opened("claude", "git-calls");
     lab.pm(None, &["config", "worktree", "add", "shop", "--user-ack", "shop"]).ok();
     lab.pm(None, &["config", "alloc", "shop", "--task", "main"]).ok();
     write(&lab.board().join("tickets/_template.md"), &shipped(".project_manager/wiki/tickets/_template.md"));
@@ -81,31 +84,39 @@ fn commands_stay_under_their_git_calls() {
     assert_eq!(counted.lab.blocked(PM_SESSION, "Bash", object(&[("command", text("pm bootstrap --task main"))]), false), None);
     counted.pm("bootstrap", PM_SESSION, &["bootstrap", "--task", "main"]);
     counted.pm("board new", PM_SESSION, &["board", "new", "다음 일", "--task", "main", "--touches", "none"]);
-    counted.pm("session assign developer", PM_SESSION, &["session", "assign", "developer", "T-0001", "쿠폰 칸을 더한다"]);
+    counted.pm("session assign developer", PM_SESSION, &["session", "assign", "developer", TICKETS[0], TICKETS[1], "쿠폰 칸을 더한다"]);
     let developer = counted.lab.launched();
     counted.lab.join(&developer);
     counted.pm("session list", PM_SESSION, &["session", "list"]);
     counted.lab.edit(&developer, &counted.lab.slot().join("a/x.txt"), "쿠폰\n").ok();
-    counted.lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
+    for id in TICKETS {
+        counted.lab.fill_round(&developer, &format!("{id}/01-developer.md"), "한 일");
+    }
     counted.pm("session submit (구현)", &developer, &["session", "submit"]);
     counted.pm("session assign code-reviewer", PM_SESSION, &["session", "assign", "code-reviewer", CLUSTER, "전체를 본다"]);
     let reviewer = counted.lab.launched();
     counted.lab.join(&reviewer);
-    counted.lab.write_review(&reviewer, "T-0001/02-code-reviewer.md", &[], &[]);
+    for id in TICKETS {
+        counted.lab.write_review(&reviewer, &format!("{id}/02-code-reviewer.md"), &[], &[]);
+    }
     counted.pm("session submit (리뷰)", &reviewer, &["session", "submit"]);
     counted.lab.compare_lessons(&reviewer);
     counted.lab.pm(Some(&reviewer), &["session", "submit"]).ok();
 
     counted.lab.open_integration();
-    let ticket = counted.lab.board().join("tickets/claimed/T-0001-x.md");
-    let before = std::fs::read_to_string(&ticket).unwrap();
-    std::fs::write(&ticket, before.replace("- [ ] 구현", "- [x] 구현")).unwrap();
+    for id in TICKETS {
+        let ticket = counted.lab.board().join(format!("tickets/claimed/{id}-x.md"));
+        let before = std::fs::read_to_string(&ticket).unwrap();
+        std::fs::write(&ticket, before.replace("- [ ] 구현", "- [x] 구현")).unwrap();
+    }
     let command = shown_command(&counted.lab, "pm finish --cluster");
     let words = shell_words(&command);
     let finish: Vec<&str> = words[1..].iter().map(String::as_str).collect();
     counted.pm("finish --dry-run", PM_SESSION, &[&finish[..], &["--dry-run"]].concat());
     counted.pm("finish", PM_SESSION, &finish);
-    assert!(counted.lab.board().join("tickets/done/T-0001-x.md").exists());
+    for id in TICKETS {
+        assert!(counted.lab.board().join(format!("tickets/done/{id}-x.md")).exists(), "{id}");
+    }
 
     assert_eq!(counted.calls.iter().map(|(name, _)| *name).collect::<Vec<_>>(), LIMITS.map(|(name, _)| name));
     let over: Vec<String> = counted.calls.iter().zip(LIMITS).filter(|((_, calls), (_, limit))| calls.len() > *limit).map(|((name, calls), (_, limit))| over_limit(name, limit, calls)).collect();

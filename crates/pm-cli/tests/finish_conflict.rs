@@ -182,6 +182,47 @@ fn failed_tests_after_solving_are_run_again() {
     assert_eq!(lab.slots.git(&lab.shop_remote(), &["show", "main:a/x.txt"]), "good\n");
 }
 
+/// 푼 파일을 남이 또 고치고 있으면 그것을 두고 자기 파일만 낸다. 푼 파일까지 견주면 몇 번을 불러도 멈춘다. 맡은 세션과 PM 이 같다.
+#[test]
+fn a_solved_file_changed_again_by_someone_else_does_not_stop_the_commit() {
+    let (lab, developer) = SessionLab::submitted("solvedleft");
+    solved_then_left(&lab, &developer, "pm session submit T-0001", "");
+
+    let lab = SessionLab::new("solvedleft-pm");
+    lab.cluster(&["T-0001"]);
+    lab.ticket("T-0001", "pm-direct", "n/a");
+    lab.commit_board("PM 이 고치는 티켓");
+    lab.open_pm();
+    lab.edit(PM_SESSION, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
+    lab.shell(PM_SESSION, "pm session submit T-0001 '쿠폰 칸'").ok();
+    solved_then_left(&lab, PM_SESSION, "pm session submit T-0001 '충돌을 풂'", "work/shop_1/");
+}
+
+/// `session` 이 낸 `a/x.txt` 의 충돌을 풀고, 시험이 실패한 뒤, 남이 또 고친 그 파일을 두고 `c/new.txt` 만 낸다. `at` 은 `--leave` 의 경로 앞에 붙는다.
+fn solved_then_left(lab: &SessionLab, session: &str, submit: &str, at: &str) {
+    lab.open_integration();
+    someone_changes(lab, &["a/x.txt"]);
+    lab.slots.git(&lab.slot(), &["fetch", "-q", "origin", "main:refs/remotes/origin/main"]);
+    lab.pm(None, &["config", "verify", "shop", "command: git grep --no-index -q -e good -- c"]).ok();
+    let shown = lab.shell(PM_SESSION, "pm worktree rebase work/shop_1 --onto origin/main").exits(1);
+    assert!(shown.contains("재배치 충돌") && shown.contains("a/x.txt"), "{shown}");
+    if session != PM_SESSION {
+        lab.shell(PM_SESSION, "pm session assign developer T-0001 '충돌을 푼다'").ok();
+        lab.shell(session, "pm session inbox").ok();
+        lab.fill_round(session, "T-0001/02-developer.md", "충돌을 풂");
+    }
+    lab.edit(session, &lab.slot().join("a/x.txt"), "두 글을 합침\n").ok();
+    let red = lab.shell(session, submit).exits(1);
+    assert!(red.contains("재배치를 이어 끝냈다") && red.contains("시험이 실패해 커밋하지 않았다."), "{red}");
+
+    write(&lab.slot().join("a/x.txt"), "남의 글\n");
+    lab.edit(session, &lab.slot().join("c/new.txt"), "good\n").ok();
+    let out = lab.shell(session, &format!("{submit} --leave {at}a/x.txt")).exits(0);
+    assert!(out.contains("시험: 전체 통과"), "{out}");
+    assert_eq!(lab.files_of("HEAD"), ["c/new.txt"]);
+    assert_eq!(lab.slots.git(&lab.slot(), &["status", "--porcelain"]), " M a/x.txt\n");
+}
+
 /// 맡은 세션은 티켓의 임시 폴더에 쓸 수 있고 다른 티켓의 것에는 쓰지 못한다. 종결이 지운다.
 #[test]
 fn an_assigned_session_writes_in_the_ticket_folder() {
