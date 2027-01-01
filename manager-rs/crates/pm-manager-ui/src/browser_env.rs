@@ -1,5 +1,5 @@
 //! 브라우저 API 감싸개 (`api.ts` 의 `subscribeChanges`·`chooseFolder` 의 경로 입력, `App.tsx` 의 창 보임). wasm 전용.
-//! 서버 알림 구독, 창 보임, 클립보드, 경로 직접 입력. web-sys 기능을 더하지 않고 `js_sys::Reflect` 로 부른다(`app.rs` 의 브라우저 저장소와 같다).
+//! 서버 알림 구독, 창 보임, 클립보드, 초점, 경로 직접 입력. web-sys 기능을 더하지 않고 `js_sys::Reflect` 로 부른다(`app.rs` 의 브라우저 저장소와 같다).
 
 use crate::app_bridge::Subscription;
 use futures::future::LocalBoxFuture;
@@ -68,6 +68,32 @@ pub fn copy_text(text: String) -> LocalBoxFuture<'static, bool> {
             Err(_) => false,
         }
     })
+}
+
+/// `data-testid` 가 그것인 자리에 초점을 둔다. 그 자리가 없으면 그대로 둔다.
+pub fn focus(testid: &str) {
+    let document = document();
+    let found = function(&document, "querySelector").call1(&document, &format!("[data-testid=\"{testid}\"]").into()).expect("자리를 찾지 못했다");
+    if !found.is_null() {
+        function(&found, "focus").call0(&found).expect("초점을 두지 못했다");
+    }
+}
+
+/// 누른 자리가 꺼져 초점을 잃었으면 `testids` 가운데 처음으로 켜져 있는 자리에 둔다. 사람이 다른 곳에 둔 초점은 옮기지 않는다.
+pub fn restore_focus(testids: &[String]) {
+    let document = document();
+    let (active, body) = (get(&document, "activeElement"), get(&document, "body"));
+    if !active.is_null() && active != body && get(&active, "disabled").as_bool() != Some(true) {
+        return;
+    }
+    for testid in testids {
+        let selector = format!("[data-testid=\"{testid}\"]:not([disabled])");
+        let found = function(&document, "querySelector").call1(&document, &selector.into()).expect("자리를 찾지 못했다");
+        if !found.is_null() {
+            function(&found, "focus").call0(&found).expect("초점을 두지 못했다");
+            return;
+        }
+    }
 }
 
 /// 브라우저 손님의 폴더 고르기 — 경로를 직접 받는다. 취소나 공백뿐인 글은 None.

@@ -109,7 +109,9 @@ fn project_key(call: &Call) -> Option<&str> {
         Call::Status { path, .. }
         | Call::Run { path, .. }
         | Call::SessionList { path }
-        | Call::RenamePreview { path, .. }
+        | Call::TicketList { path, .. }
+        | Call::TicketShow { path, .. }
+        | Call::Preview { path, .. }
         | Call::ConfKeys { path }
         | Call::ConfValues { path }
         | Call::ConfSave { path, .. }
@@ -139,7 +141,9 @@ fn is_write(call: &Call) -> bool {
         Call::ListProjects
         | Call::Status { .. }
         | Call::SessionList { .. }
-        | Call::RenamePreview { .. }
+        | Call::TicketList { .. }
+        | Call::TicketShow { .. }
+        | Call::Preview { .. }
         | Call::ConfKeys { .. }
         | Call::ConfValues { .. }
         | Call::DelegateModels { .. }
@@ -245,7 +249,9 @@ fn execute(backend: &Backend, call: &Call) -> Result<Value, Failure> {
         Call::ConfValues { path } => engine::conf_values(backend, path),
         Call::Run { path, argv } => engine::run(backend, path, argv),
         Call::SessionList { path } => engine::session_list(backend, path),
-        Call::RenamePreview { path, argv } => engine::rename_preview(backend, path, argv),
+        Call::TicketList { path, ended } => engine::ticket_list(backend, path, *ended),
+        Call::TicketShow { path, id, links } => engine::ticket_show(backend, path, id, *links),
+        Call::Preview { path, argv } => engine::preview(backend, path, argv),
         Call::PickFolder => pick_folder(backend),
         Call::ConfSave { path, updates } => settings_calls::conf_save(backend, path, updates),
         Call::ConfReset { path, key } => settings_calls::conf_reset(backend, path, key),
@@ -292,9 +298,11 @@ mod tests {
             calls.push(Call::from_request(name, &[json!("/p"), json!("v")]).expect("이름"));
         }
         calls.push(Call::from_request("status", &[json!("/p"), json!(false), json!(false), json!(false)]).expect("이름"));
-        for name in ["run", "rename_preview"] {
+        for name in ["run", "preview"] {
             calls.push(Call::from_request(name, &[json!("/p"), json!([])]).expect("이름"));
         }
+        calls.push(Call::from_request("ticket_list", &[json!("/p"), json!(true)]).expect("이름"));
+        calls.push(Call::from_request("ticket_show", &[json!("/p"), json!("T-0001"), json!(false)]).expect("이름"));
         calls.push(Call::from_request("conf_save", &[json!("/p"), json!({})]).expect("이름"));
         let apply: Vec<Value> = ["/d", "", "", "", "", "", ""].iter().map(|arg| json!(arg)).collect();
         calls.push(Call::from_request("apply_new", &apply).expect("이름"));
@@ -312,7 +320,7 @@ mod tests {
         let keys: HashMap<&str, &str> = calls.iter().filter_map(|call| project_key(call).map(|key| (call.name(), key))).collect();
         assert_eq!(keys["apply_new"], "/d");
         assert_eq!(keys["status"], "/p");
-        for name in ["update_check", "session_list", "rename_preview"] {
+        for name in ["update_check", "session_list", "ticket_list", "ticket_show", "preview"] {
             assert_eq!(keys[name], "/p", "{name}");
         }
     }

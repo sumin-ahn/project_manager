@@ -6,10 +6,10 @@ use dioxus::prelude::*;
 use futures::channel::oneshot;
 use pm_manager_model::{folder_name, AdapterMatrixDocument, AdapterResponse, ApplyDefaults, ApplyFailure, ApplyResult, ApplyStep,
                        BridgeError, Call, CommandResult, ConfKeysDocument, ConfSaveResult, ConfSection, ConfValues,
-                       ConfValuesDocument, DelegateModelsDocument, Edits, Entry, Project, ProjectsResponse, RenamePreview, SessionRow, SessionState,
-                       SessionWork, SessionsDocument, SettingsEntry, StatusDocument, UpdateCheckDocument, VerifyEffective, VerifySource};
+                       ConfValuesDocument, DelegateModelsDocument, Edits, Entry, Project, ProjectsResponse, Preview, SessionRow, SessionState,
+                       SessionWork, SessionsDocument, SettingsEntry, StatusDocument, TicketDocument, TicketRow, TicketsDocument, UpdateCheckDocument, VerifyEffective, VerifySource};
 use pm_manager_ui::{AdapterMatrix, AdapterSection, AppBridge, AppCalls, AppView, ConfigTab, MainTabs, NewProjectDialog, Outcome,
-                    ProjectList, ProjectRun, ProjectRunProvider, QuestionMode, Runner, SessionBridge, SessionCalls, SettingsBridge, SettingsCalls, SettingsTab,
+                    ProjectList, ProjectRun, ProjectRunProvider, QuestionMode, Runner, HomeBridge, HomeCalls, SettingsBridge, SettingsCalls, SettingsTab,
                     SlotRowActions, SlotTableAllocate, StatusTab, Subscription, TaskRowActions, TaskTabs, UpdateBridge, UpdateCalls,
                     UpdateTab};
 use std::cell::{Cell, RefCell};
@@ -52,31 +52,80 @@ thread_local! {
     static LIST_GATE: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
     /// 미리보기를 부른 명령.
     static PREVIEWED: RefCell<Vec<Vec<String>>> = const { RefCell::new(Vec::new()) };
-    static RENAME_REPLY: RefCell<Option<Result<RenamePreview, BridgeError>>> = const { RefCell::new(None) };
+    static FIX_REPLY: RefCell<Option<Result<Preview, BridgeError>>> = const { RefCell::new(None) };
     static COPIED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static COPY_WORKS: Cell<bool> = const { Cell::new(true) };
 }
 
-fn fake_sessions() -> SessionBridge {
-    SessionBridge::new(SessionCalls {
-        list: Box::new(|_| {
+fn sample_tickets() -> TicketsDocument {
+    serde_json::from_str(include_str!("../../pm-manager-model/tests/fixtures/ticket-list.sample.json")).expect("시험 자료 ticket-list.sample.json")
+}
+
+/// 그 번호의 상세. 관계와 본문은 T-0421 것만 있다.
+fn sample_ticket(id: &str, links: bool) -> TicketDocument {
+    let mut document: TicketDocument =
+        serde_json::from_str(include_str!("../../pm-manager-model/tests/fixtures/ticket.sample.json")).expect("시험 자료 ticket.sample.json");
+    if !links {
+        (document.links_to, document.links_from) = (None, None);
+    }
+    if id != document.row.id {
+        (document.waits_for, document.waited_by, document.taken_by, document.cluster_members) = Default::default();
+    }
+    document.row = TICKETS.with(|list| list.borrow().clone()).expect("목록").tickets.into_iter().find(|row| row.id == id).expect(id);
+    document
+}
+
+thread_local! {
+    static TICKETS: RefCell<Result<TicketsDocument, BridgeError>> = const { RefCell::new(Ok(TicketsDocument { tickets: Vec::new() })) };
+    /// 읽을 때마다 끝난 것까지였는가.
+    static TICKET_READS: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+    static TICKET_GATE: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
+    /// 상세를 읽은 번호와 적은 곳까지였는가.
+    static SHOWN: RefCell<Vec<(String, bool)>> = const { RefCell::new(Vec::new()) };
+    static SHOW_GATE: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
+    static SHOW_ERROR: RefCell<Option<BridgeError>> = const { RefCell::new(None) };
+    static PREVIEW_GATE: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
+}
+
+/// 문이 있으면 열린 뒤의 답.
+async fn after<T>(gate: Option<oneshot::Receiver<()>>, reply: T) -> T {
+    if let Some(gate) = gate {
+        gate.await.expect("시험이 문을 연다");
+    }
+    reply
+}
+
+/// 고른 프로젝트를 읽는 가짜 자리.
+fn fake_home() -> HomeBridge {
+    HomeBridge::new(HomeCalls {
+        sessions: Box::new(|_| {
             SESSION_READS.with(|reads| reads.set(reads.get() + 1));
             let reply = SESSION_LISTS.with(|lists| {
                 let mut lists = lists.borrow_mut();
                 if lists.len() > 1 { lists.remove(0) } else { lists[0].clone() }
             });
             let gate = LIST_GATE.with(|gate| gate.borrow_mut().take());
-            Box::pin(async move {
-                if let Some(gate) = gate {
-                    gate.await.expect("시험이 문을 연다");
-                }
-                reply
-            })
+            Box::pin(after(gate, reply))
         }),
-        rename_preview: Box::new(|_, argv| {
+        tickets: Box::new(|_, ended| {
+            TICKET_READS.with(|reads| reads.borrow_mut().push(ended));
+            let reply = TICKETS.with(|list| list.borrow().clone()).map(|mut document| {
+                document.tickets.retain(|row| ended || !["done", "discarded"].contains(&row.status.as_str()));
+                document
+            });
+            let gate = TICKET_GATE.with(|gate| gate.borrow_mut().take());
+            Box::pin(after(gate, reply))
+        }),
+        ticket: Box::new(|_, id, links| {
+            SHOWN.with(|asked| asked.borrow_mut().push((id.clone(), links)));
+            let gate = SHOW_GATE.with(|gate| gate.borrow_mut().take());
+            Box::pin(after(gate, SHOW_ERROR.with(|error| error.borrow().clone()).map_or_else(|| Ok(sample_ticket(&id, links)), Err)))
+        }),
+        preview: Box::new(|_, argv| {
             PREVIEWED.with(|asked| asked.borrow_mut().push(argv));
-            let reply = RENAME_REPLY.with(|slot| slot.borrow().clone()).expect("시험이 미리보기 답을 정한다");
-            Box::pin(async move { reply })
+            let reply = FIX_REPLY.with(|slot| slot.borrow().clone()).expect("시험이 미리보기 답을 정한다");
+            let gate = PREVIEW_GATE.with(|gate| gate.borrow_mut().take());
+            Box::pin(after(gate, reply))
         }),
         copy: Box::new(|text| {
             COPIED.with(|copied| copied.borrow_mut().push(text));
@@ -98,6 +147,10 @@ fn reset(reply: Outcome) {
     SESSION_READS.with(|reads| reads.set(0));
     SESSION_LISTS.with(|lists| *lists.borrow_mut() = vec![Ok(sample_sessions())]);
     PREVIEWED.with(|asked| asked.borrow_mut().clear());
+    TICKETS.with(|list| *list.borrow_mut() = Ok(sample_tickets()));
+    TICKET_READS.with(|reads| reads.borrow_mut().clear());
+    SHOWN.with(|asked| asked.borrow_mut().clear());
+    SHOW_ERROR.with(|error| *error.borrow_mut() = None);
     COPIED.with(|copied| copied.borrow_mut().clear());
     COPY_WORKS.with(|works| works.set(true));
 }
@@ -128,7 +181,7 @@ fn fake_runner() -> Runner {
 fn use_fake_run(document: StatusDocument) -> ProjectRun {
     let on_changed = use_callback(|path: String| CHANGED.with(|changed| changed.borrow_mut().push(path)));
     let runner = use_hook(fake_runner);
-    ProjectRun { runner, path: DEMO.to_string(), status: Some(document), on_changed, now: NOW_MS, sessions: use_hook(fake_sessions), visible: true }
+    ProjectRun { runner, path: DEMO.to_string(), status: Some(document), on_changed, now: NOW_MS, home: use_hook(fake_home), visible: true }
 }
 
 fn slot_row(name: &'static str) -> Element {
@@ -905,7 +958,7 @@ fn two_projects() -> Element {
     let document = fixture();
     let on_changed = use_callback(|path: String| CHANGED.with(|changed| changed.borrow_mut().push(path)));
     let runner = use_hook(fake_runner);
-    let run = ProjectRun { runner, path: path(), status: Some(document.clone()), on_changed, now: NOW_MS, sessions: use_hook(fake_sessions),
+    let run = ProjectRun { runner, path: path(), status: Some(document.clone()), on_changed, now: NOW_MS, home: use_hook(fake_home),
                            visible: true };
     let mut light_document = document;
     light_document.conf = demo_conf();
@@ -3650,6 +3703,7 @@ struct FakeApp {
     remove_answer: RefCell<Option<Answer<Vec<Project>>>>,
     status: RefCell<StatusAnswer>,
     sessions: RefCell<Answer<SessionsDocument>>,
+    tickets: RefCell<Answer<TicketsDocument>>,
     check: RefCell<CheckAnswer>,
     /// 키 조회가 이 번째 호출(0 부터)부터 거절된다.
     settings_fail_from: Cell<Option<usize>>,
@@ -3682,6 +3736,7 @@ impl FakeApp {
             remove_answer: RefCell::new(None),
             status: RefCell::new(Rc::new(|_, _, _, _| Ok(fixture()))),
             sessions: RefCell::new(Ok(sample_sessions())),
+            tickets: RefCell::new(Ok(sample_tickets())),
             check: RefCell::new(Rc::new(|_| Ok(check_document("same")))),
             settings_fail_from: Cell::new(None),
             stored: RefCell::new(Vec::new()),
@@ -4006,11 +4061,11 @@ fn app_update(fake: &Rc<FakeApp>) -> UpdateBridge {
     })
 }
 
-/// 앱의 세션 묶음: 목록만 답한다.
-fn app_sessions(fake: &Rc<FakeApp>) -> SessionBridge {
-    let list = fake.clone();
-    SessionBridge::new(SessionCalls {
-        list: Box::new(move |path| {
+/// 앱이 고른 프로젝트를 읽는 자리: 세션과 티켓의 목록만 답한다.
+fn app_home(fake: &Rc<FakeApp>) -> HomeBridge {
+    let (list, tickets) = (fake.clone(), fake.clone());
+    HomeBridge::new(HomeCalls {
+        sessions: Box::new(move |path| {
             if !list.alive() {
                 return forever();
             }
@@ -4018,7 +4073,16 @@ fn app_sessions(fake: &Rc<FakeApp>) -> SessionBridge {
             let answer = list.sessions.borrow().clone();
             list.answer("session_list", answer)
         }),
-        rename_preview: Box::new(|_, _| panic!("앱 시험은 이름을 바꾸지 않는다")),
+        tickets: Box::new(move |path, ended| {
+            if !tickets.alive() {
+                return forever();
+            }
+            tickets.record_call(&Call::TicketList { path, ended });
+            let answer = tickets.tickets.borrow().clone();
+            tickets.answer("ticket_list", answer)
+        }),
+        ticket: Box::new(|_, _, _| panic!("앱 시험은 티켓을 열지 않는다")),
+        preview: Box::new(|_, _| panic!("앱 시험은 고치지 않는다")),
         copy: Box::new(|_| panic!("앱 시험은 복사하지 않는다")),
     })
 }
@@ -4033,8 +4097,8 @@ fn app_view() -> Element {
     let settings = use_hook(|| app_settings(&fake));
     let update = use_hook(|| app_update(&fake));
     let runner = use_hook(|| Runner::new(|_, _| panic!("앱 시험은 행 동작을 누르지 않는다")));
-    let sessions = use_hook(|| app_sessions(&fake));
-    rsx! { AppView { calls, runner, settings, update, sessions } }
+    let home = use_hook(|| app_home(&fake));
+    rsx! { AppView { calls, runner, settings, update, home } }
 }
 
 fn new_project_view() -> Element {
@@ -5425,7 +5489,7 @@ fn session_tabs() -> Element {
         }
     });
     let run = ProjectRun { runner: use_hook(fake_runner), path: DEMO.to_string(), status: Some(document()), on_changed, now: NOW_MS,
-                           sessions: use_hook(fake_sessions), visible: true };
+                           home: use_hook(fake_home), visible: true };
     rsx! {
         ProjectRunProvider { run: Some(run),
             button { "data-testid": "leave", onclick: move |_| shown.set(false) }
@@ -5647,7 +5711,7 @@ async fn the_open_command_is_copied_or_shown() {
 
 fn preview_reply(reply: Result<serde_json::Value, BridgeError>) {
     let reply = reply.map(|value| serde_json::from_value(value).expect("미리보기"));
-    RENAME_REPLY.with(|slot| *slot.borrow_mut() = Some(reply));
+    FIX_REPLY.with(|slot| *slot.borrow_mut() = Some(reply));
 }
 
 fn previewed() -> Vec<Vec<String>> {
@@ -5716,6 +5780,7 @@ async fn a_renamed_task_stays_selected() {
     click(&root, "rename-preview").await;
     assert_eq!(previewed(), [strings(&argv)]);
     click(&root, "rename-apply").await;
+    assert_eq!(previewed().len(), 2, "부르기 앞에 한 번 더 본다");
     assert!(text_of(&root, "rename-done").contains("바뀐 것 없음") && !text_of(&root, "rename-done").contains("바뀐 이름") && has(&root, "task-demo"));
 
     REPLY.with(|slot| *slot.borrow_mut() = Some(ok("바꾼 것\n")));
@@ -5788,4 +5853,371 @@ async fn env_copy_answers_whether_it_worked() {
     clipboard("undefined");
     assert!(!pm_manager_ui::browser_env::copy_text("x".to_string()).await);
     js("delete navigator.clipboard;");
+}
+
+// ── 티켓 ──
+
+/// 현황 탭 전체. `reread` 는 두 절을 다시 읽은 것과 같다.
+fn ticket_tab() -> Element {
+    let mut at = use_signal(|| 1.0);
+    let mut shown = use_signal(|| true);
+    let on_changed = use_callback(move |path: String| {
+        CHANGED.with(|changed| changed.borrow_mut().push(path));
+        at += 1.0;
+    });
+    let mut document = fixture();
+    document.tasks[1].name = "coupon".to_string();
+    let run = ProjectRun { runner: use_hook(fake_runner), path: DEMO.to_string(), status: Some(document.clone()), on_changed, now: NOW_MS,
+                           home: use_hook(fake_home), visible: true };
+    let entry = Some(Entry { status: Some(document), error: None, at: Some(at()) });
+    rsx! {
+        ProjectRunProvider { run: Some(run),
+            button { "data-testid": "reread", onclick: move |_| at += 1.0 }
+            button { "data-testid": "leave", onclick: move |_| shown.set(false) }
+            if shown() {
+                StatusTab { light: entry.clone(), heavy: entry, remote: None }
+            }
+        }
+    }
+}
+
+async fn mount_tickets(reply: Outcome) -> web_sys::HtmlElement {
+    reset(reply);
+    let root = mount(ticket_tab);
+    settle_app().await;
+    root
+}
+
+async fn tap(root: &web_sys::HtmlElement, testid: &str) {
+    click(root, testid).await;
+    settle_app().await;
+}
+
+async fn choose(root: &web_sys::HtmlElement, testid: &str, value: &str) {
+    change(root, &format!(r#"[data-testid="{testid}"]"#), value, "change").await;
+    settle_app().await;
+}
+
+fn ticket_reads() -> Vec<bool> {
+    TICKET_READS.with(|reads| reads.borrow().clone())
+}
+
+/// 그려진 줄의 번호.
+fn drawn(root: &web_sys::HtmlElement) -> Vec<String> {
+    let found = root.query_selector_all(r#"[data-testid^="open-"]"#).expect("선택자");
+    (0..found.length()).map(|at| found.item(at).expect("번호").text_content().expect("글")).collect()
+}
+
+fn picked(root: &web_sys::HtmlElement, testid: &str) -> bool {
+    by_testid(root, testid).unchecked_into::<web_sys::HtmlInputElement>().checked()
+}
+
+fn field(root: &web_sys::HtmlElement, testid: &str) -> String {
+    by_testid(root, testid).unchecked_into::<web_sys::HtmlInputElement>().value()
+}
+
+fn focused(testid: &str) -> bool {
+    let document = web_sys::window().expect("창").document().expect("문서");
+    document.active_element().and_then(|element| element.get_attribute("data-testid")).as_deref() == Some(testid)
+}
+
+/// 꺼진 자리의 초점은 브라우저가 다음에 그릴 때 거둔다. 시험은 그 그리기를 기다리지 않는다.
+fn lose_focus_of_disabled() {
+    let active = web_sys::window().expect("창").document().expect("문서").active_element().expect("초점 요소");
+    assert!(active.has_attribute("disabled") || active.tag_name() == "BODY", "{}", active.outer_html());
+    active.unchecked_into::<web_sys::HtmlElement>().blur().expect("초점 거두기");
+}
+
+fn fix_preview(changes: &[&str], argv: &[&str], blocked: &[(&str, &str)]) {
+    let changes: Vec<_> = changes.iter().map(|id| (id, "task demo → coupon")).collect();
+    preview_reply(Ok(serde_json::json!({"changes": changes, "lines": ["바꿀 것", "  T-0421 task demo → coupon"], "argv": argv, "blocked": blocked})));
+}
+
+fn fix_answer(rc: i64, lines: &[&str], undo: Option<&[&str]>) -> Outcome {
+    let stdout = serde_json::json!({"changes": [], "lines": lines, "undo": undo, "blocked": []}).to_string();
+    Ok(CommandResult { rc, stdout, stderr: String::new() })
+}
+
+fn set_reply(reply: Outcome) {
+    REPLY.with(|slot| *slot.borrow_mut() = Some(reply));
+}
+
+const MOVE: [&str; 4] = ["board", "edit", "T-0421", "--move-to=coupon"];
+
+/// T-0421 을 골라 coupon 으로 옮기는 미리보기까지.
+async fn preview_move(root: &web_sys::HtmlElement) {
+    tap(root, "pick-T-0421").await;
+    tap(root, "tickets-move").await;
+    assert!(disabled(root, "tickets-preview") && disabled(root, "tickets-apply"));
+    choose(root, "tickets-task", "coupon").await;
+    fix_preview(&["T-0421"], &MOVE, &[]);
+    tap(root, "tickets-preview").await;
+    assert_eq!(previewed().last(), Some(&strings(&MOVE)));
+}
+
+/// task 마다 모아 보인다. 끝난 것은 사람이 고른 뒤에만 읽고, 없을 때 찾는 단추가 있다.
+#[wasm_bindgen_test]
+async fn tickets_are_found_and_ended_ones_are_read_on_request() {
+    let root = mount_tickets(ok("")).await;
+    assert_eq!((drawn(&root), ticket_reads()), (strings(&["T-0420", "T-0421", "T-0422", "T-0430"]), vec![false]));
+    assert!(text_of(&root, "tickets-of-demo").contains("demo (3)") && text_of(&root, "ticket-T-0420").contains("먼저: T-0419"));
+    fill(&root, "tickets-text", "결제 화면").await;
+    assert_eq!((drawn(&root), text_of(&root, "tickets-count")), (strings(&["T-0420", "T-0422"]), "2장".to_string()));
+    fill(&root, "tickets-text", "결제 API").await;
+    assert!(text_of(&root, "tickets-none").contains("끝나지 않은 티켓에는 없다") && ticket_reads() == [false]);
+    let (open, gate) = oneshot::channel();
+    TICKET_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    tap(&root, "tickets-find-ended").await;
+    assert!(has(&root, "tickets-waiting") && !has(&root, "tickets-none"));
+    open.send(()).expect("목록 답을 연다");
+    settle_app().await;
+    assert_eq!((drawn(&root), ticket_reads()), (strings(&["T-0419", "T-0418"]), vec![false, true]));
+    assert!(text_of(&root, "ticket-T-0418").contains("(두 번 냄 (T-0419 에 합침))") && !has(&root, "tickets-waiting"));
+    fill(&root, "tickets-text", "없는 글").await;
+    assert_eq!(text_of(&root, "tickets-none"), "없다");
+    choose(&root, "tickets-state", "끝나지 않은 것").await;
+    tap(&root, "reread").await;
+    assert_eq!(ticket_reads(), [false, true, false, false]);
+    TICKETS.with(|list| *list.borrow_mut() = Err(bridge_error("timeout", "60초 안에 응답이 없다", None)));
+    fill(&root, "tickets-text", "").await;
+    tap(&root, "reread").await;
+    assert!(text_of(&root, "tickets-error").contains("60초 안에 응답이 없다") && drawn(&root).len() == 4, "마지막 목록은 남는다");
+}
+
+/// 고른 것은 다시 읽어도 남고, 사라지거나 걸러진 것은 빠진다.
+#[wasm_bindgen_test]
+async fn the_selection_follows_what_is_shown() {
+    let root = mount_tickets(ok("")).await;
+    tap(&root, "pick-of-demo").await;
+    assert!(text_of(&root, "tickets-chosen").contains("3장") && picked(&root, "pick-of-demo"));
+    tap(&root, "reread").await;
+    assert!(text_of(&root, "tickets-chosen").contains("3장") && picked(&root, "pick-T-0421"));
+    TICKETS.with(|list| list.borrow_mut().as_mut().expect("목록").tickets.retain(|row| row.id != "T-0421"));
+    tap(&root, "reread").await;
+    assert!(text_of(&root, "tickets-chosen").contains("2장"));
+    TICKETS.with(|list| *list.borrow_mut() = Ok(sample_tickets()));
+    tap(&root, "reread").await;
+    assert!(text_of(&root, "tickets-chosen").contains("2장") && !picked(&root, "pick-T-0421"), "돌아온 것이 저절로 골라졌다");
+    fill(&root, "tickets-text", "T-0420").await;
+    fill(&root, "tickets-text", "").await;
+    assert!(text_of(&root, "tickets-chosen").contains("1장") && !picked(&root, "pick-T-0422"), "보이지 않던 것이 골라져 있다");
+    tap(&root, "pick-T-0420").await;
+    assert!(!has(&root, "tickets-chosen") && !has(&root, "tickets-move"));
+}
+
+/// 미리 본 것만 옮기고, 이어서 되돌린다. 되돌리기도 먼저 보인다.
+#[wasm_bindgen_test]
+async fn a_move_is_previewed_applied_and_undone() {
+    let root = mount_tickets(fix_answer(0, &["바꾼 것", "  T-0421 task demo → coupon"], Some(&["undo", "1a2b3c4"]))).await;
+    preview_move(&root).await;
+    assert!(calls().is_empty() && text_of(&root, "tickets-lines").contains("T-0421 task demo → coupon") && text_of(&root, "tickets-apply") == "옮기기");
+    let open = hold_next_reply();
+    by_testid(&root, "tickets-apply").click();
+    tap(&root, "tickets-apply").await;
+    assert!(disabled(&root, "tickets-apply") && disabled(&root, "pick-T-0420") && disabled(&root, "tickets-task") && text_of(&root, "tickets").contains("바꾸는 중"));
+    open.send(()).expect("답을 연다");
+    settle_app().await;
+    let ran = |words: &[&str]| (DEMO.to_string(), strings(words));
+    assert_eq!(calls(), [ran(&["board", "edit", "--json", "T-0421", "--move-to=coupon"])], "두 번 눌러도 한 번이다");
+    assert_eq!((changed(), ticket_reads().len()), (strings(&[DEMO]), 2), "끝나면 다시 읽는다");
+    assert!(text_of(&root, "tickets-done").contains("바꾼 것") && text_of(&root, "tickets-chosen").contains("0장") && !has(&root, "tickets-lines"));
+
+    preview_reply(Ok(serde_json::json!({"changes": [["T-0421", "task coupon → demo"]], "lines": ["바꿀 것", "  T-0421 task coupon → demo"],
+                                        "argv": ["undo", "1a2b3c4"], "blocked": []})));
+    set_reply(fix_answer(0, &["되돌린 것"], None));
+    tap(&root, "tickets-undo").await;
+    assert_eq!((previewed().last(), calls().len()), (Some(&strings(&["undo", "1a2b3c4"])), 1));
+    assert!(text_of(&root, "tickets-lines").contains("coupon → demo") && text_of(&root, "tickets-apply") == "되돌리기" && has(&root, "tickets-done"));
+    tap(&root, "tickets-apply").await;
+    assert_eq!(calls().last(), Some(&ran(&["undo", "--json", "1a2b3c4"])));
+    assert!(text_of(&root, "tickets-done").contains("되돌린 것") && !has(&root, "tickets-undo"));
+    tap(&root, "tickets-close").await;
+    assert!(!has(&root, "tickets-done") && !has(&root, "tickets-close"));
+}
+
+/// 못 하는 것이 있으면 까닭과 할 수 있는 것만의 단추가 나온다. 하나도 못 하면 켜지지 않는다.
+#[wasm_bindgen_test]
+async fn only_the_possible_ones_run_when_some_are_blocked() {
+    let root = mount_tickets(fix_answer(0, &["바꾼 것"], Some(&["undo", "1a2b3c4"]))).await;
+    tap(&root, "pick-T-0420").await;
+    tap(&root, "pick-T-0421").await;
+    tap(&root, "tickets-discard").await;
+    fill(&root, "tickets-into", "T-0419").await;
+    assert!(disabled(&root, "tickets-preview"), "까닭이 없다");
+    fill(&root, "tickets-reason", "--force").await;
+    fix_preview(&["T-0421"], &["board", "discard", "T-0421", "--into=T-0419", "--reason=--force"], &[("T-0420", "잡은 티켓이다")]);
+    by_testid(&root, "tickets-reason").focus().expect("초점");
+    let (open, gate) = oneshot::channel();
+    PREVIEW_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    enter(&root, r#"[data-testid="tickets-reason"]"#).await;
+    lose_focus_of_disabled();
+    open.send(()).expect("미리보기 답을 연다");
+    settle_app().await;
+    assert!(focused("tickets-apply"), "칸이 꺼지며 잃은 초점이 다음에 누를 단추로 간다");
+    assert_eq!(previewed(), [strings(&["board", "discard", "T-0420", "T-0421", "--into=T-0419", "--reason=--force"])]);
+    assert_eq!(text_of(&root, "tickets-apply"), "할 수 있는 1장만 버리기");
+    by_testid(&root, "tickets-apply").focus().expect("초점");
+    let open = hold_next_reply();
+    tap(&root, "tickets-apply").await;
+    lose_focus_of_disabled();
+    open.send(()).expect("답을 연다");
+    settle_app().await;
+    assert_eq!(calls(), [(DEMO.to_string(), strings(&["board", "discard", "--json", "T-0421", "--into=T-0419", "--reason=--force"]))]);
+    assert!(text_of(&root, "tickets-left") == "T-0420: 잡은 티켓이다" && focused("tickets-undo"));
+    assert_eq!((field(&root, "tickets-reason"), field(&root, "tickets-into")), (String::new(), String::new()));
+
+    tap(&root, "pick-T-0420").await;
+    tap(&root, "tickets-reopen").await;
+    assert!(!has(&root, "tickets-done") && !has(&root, "tickets-into"));
+    fill(&root, "tickets-reason", "필요하다").await;
+    fix_preview(&[], &[], &[("T-0420", "끝나지 않은 티켓이다")]);
+    tap(&root, "tickets-preview").await;
+    assert!(has(&root, "tickets-lines") && disabled(&root, "tickets-apply") && text_of(&root, "tickets-apply") == "다시 열기");
+}
+
+/// 미리 본 뒤 바뀌었으면 부르지 않고 새것을 보인다. 그것을 보고 다시 눌러야 부른다.
+#[wasm_bindgen_test]
+async fn what_changed_after_the_preview_is_shown_again() {
+    let root = mount_tickets(fix_answer(1, &["못 하는 것", "  T-0421: 그 사이 끝났다"], None)).await;
+    preview_move(&root).await;
+    fix_preview(&["T-0421"], &MOVE, &[("T-0420", "잡은 티켓이다")]);
+    tap(&root, "tickets-apply").await;
+    assert!(calls().is_empty() && changed().is_empty() && text_of(&root, "tickets-again").contains("그 사이 바뀌어"));
+    assert!(has(&root, "tickets-lines") && text_of(&root, "tickets-apply") == "할 수 있는 1장만 옮기기");
+    tap(&root, "tickets-apply").await;
+    assert_eq!(calls().len(), 1);
+    // 부르는 사이에 바뀌어 엔진이 거절했다. 고른 것과 글이 남고 다시 미리 봐야 한다.
+    assert!(text_of(&root, "tickets-done").contains("그 사이 끝났다") && !has(&root, "tickets-left") && !has(&root, "tickets-undo"));
+    assert!(text_of(&root, "tickets-chosen").contains("1장") && disabled(&root, "tickets-apply") && !disabled(&root, "tickets-preview"));
+
+    // 부르기 앞의 미리보기가 실패하면 부르지 않는다.
+    fix_preview(&["T-0421"], &MOVE, &[]);
+    tap(&root, "tickets-preview").await;
+    preview_reply(Err(bridge_error("engine", "원격을 읽지 못했다", Some(1))));
+    tap(&root, "tickets-apply").await;
+    assert!(calls().len() == 1 && text_of(&root, "tickets-refused").contains("실행하지 않았다. 원격을 읽지 못했다") && disabled(&root, "tickets-apply"));
+
+    for (reply, text) in [(Ok(CommandResult { rc: 1, stdout: String::new(), stderr: "멈춤: 원격에 닿지 못했다\n".into() }), "원격에 닿지 못했다"),
+                          (Err(bridge_error("timeout", "900초 안에 응답이 없다", None)), "목록에서 확인한다")] {
+        set_reply(reply);
+        fix_preview(&["T-0421"], &MOVE, &[]);
+        tap(&root, "tickets-preview").await;
+        tap(&root, "tickets-apply").await;
+        assert!(text_of(&root, "tickets-done").contains(text) && text_of(&root, "tickets-chosen").contains("1장"), "{}", text_of(&root, "tickets-done"));
+    }
+}
+
+/// 답을 기다리는 사이 칸을 고치면 옛 답을 보이지 않는다.
+#[wasm_bindgen_test]
+async fn a_late_preview_of_old_fields_is_dropped() {
+    let root = mount_tickets(fix_answer(0, &["바꾼 것"], None)).await;
+    tap(&root, "pick-T-0421").await;
+    tap(&root, "pick-T-0420").await;
+    tap(&root, "tickets-move").await;
+    choose(&root, "tickets-task", "coupon").await;
+    fix_preview(&["T-0421"], &MOVE, &[]);
+    let (open, gate) = oneshot::channel();
+    PREVIEW_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    tap(&root, "tickets-preview").await;
+    assert!(text_of(&root, "tickets").contains("바뀔 것을 읽는 중") && disabled(&root, "tickets-preview"));
+    TICKETS.with(|list| list.borrow_mut().as_mut().expect("목록").tickets.retain(|row| row.id != "T-0420"));
+    tap(&root, "reread").await;
+    open.send(()).expect("미리보기 답을 연다");
+    settle_app().await;
+    assert!(!has(&root, "tickets-lines") && disabled(&root, "tickets-apply") && !disabled(&root, "tickets-preview"));
+}
+
+/// 누른 일은 화면을 떠나도 끝까지 가고 한 번만 부른다.
+#[wasm_bindgen_test]
+async fn an_applied_fix_goes_on_after_the_screen_is_left() {
+    let root = mount_tickets(fix_answer(0, &["바꾼 것"], None)).await;
+    preview_move(&root).await;
+    let (open, gate) = oneshot::channel();
+    PREVIEW_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    tap(&root, "tickets-apply").await;
+    tap(&root, "leave").await;
+    assert!(!has(&root, "tickets") && calls().is_empty());
+    open.send(()).expect("떠난 뒤에도 답을 기다린다");
+    settle_app().await;
+    assert_eq!((calls().len(), changed()), (1, strings(&[DEMO])));
+}
+
+/// 상세는 바뀐 칸만 보낸다. 목록이 다시 읽혀도 고치던 칸을 덮지 않고, 고친 뒤에는 그 티켓을 다시 읽는다.
+#[wasm_bindgen_test]
+async fn the_detail_edits_only_what_was_changed() {
+    let root = mount_tickets(fix_answer(0, &["바꾼 것"], Some(&["undo", "1a2b3c4"]))).await;
+    tap(&root, "open-T-0421").await;
+    assert!(focused("ticket-detail"));
+    assert!(text_of(&root, "ticket-detail").contains("이어받은 티켓"), "{}", text_of(&root, "ticket-detail"));
+    assert!(disabled(&root, "ticket-preview"));
+    assert_eq!((field(&root, "ticket-title"), field(&root, "ticket-touches")), ("쿠폰 만료 문구".to_string(), "crates, docs".to_string()));
+    fill(&root, "ticket-title", "새 제목").await;
+    fill(&root, "ticket-depends", "").await;
+    tap(&root, "reread").await;
+    assert_eq!((field(&root, "ticket-title"), SHOWN.with(|asked| asked.borrow().len())), ("새 제목".to_string(), 1));
+    let words = ["board", "edit", "T-0421", "--title=새 제목", "--depends=-T-0419"];
+    fix_preview(&["T-0421"], &words, &[]);
+    tap(&root, "ticket-preview").await;
+    assert_eq!(previewed(), [strings(&words)]);
+    TICKETS.with(|list| list.borrow_mut().as_mut().expect("목록").tickets[1].title = "새 제목".to_string());
+    tap(&root, "ticket-apply").await;
+    assert_eq!(calls(), [(DEMO.to_string(), strings(&["board", "edit", "--json", "T-0421", "--title=새 제목", "--depends=-T-0419"]))]);
+    assert_eq!(SHOWN.with(|asked| asked.borrow().clone()), vec![("T-0421".to_string(), false); 2]);
+    assert!(field(&root, "ticket-depends") == "T-0419" && disabled(&root, "ticket-preview") && has(&root, "ticket-undo"), "다시 읽은 값이다");
+    tap(&root, "ticket-close").await;
+    assert!(!has(&root, "ticket-detail") && focused("open-T-0421"));
+}
+
+/// 이어진 번호를 눌러 옮겨 가고 [뒤로] 로 돌아온다. 적은 곳은 펼칠 때 읽는다. Escape 로 닫는다.
+#[wasm_bindgen_test]
+async fn related_tickets_open_and_go_back() {
+    let root = mount_tickets(ok("")).await;
+    tap(&root, "open-T-0421").await;
+    tap(&root, "ticket-links").await;
+    assert_eq!(SHOWN.with(|asked| asked.borrow().last().cloned()), Some(("T-0421".to_string(), true)));
+    assert!(text_of(&root, "ticket-mentions").contains("T-0430-환불-안내.md:12 (2곳) T-0421 의 글을 따른다"), "{}", text_of(&root, "ticket-mentions"));
+    tap(&root, "ticket-links").await;
+    assert!(!has(&root, "ticket-mentions") && !has(&root, "ticket-back"));
+    fill(&root, "ticket-title", "고치던 것").await;
+    let (open, gate) = oneshot::channel();
+    SHOW_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    tap(&root, "go-T-0430").await;
+    assert!(text_of(&root, "ticket-detail").contains("티켓을 읽는 중") && !has(&root, "ticket-title"), "앞 티켓의 칸이 남았다");
+    tap(&root, "ticket-back").await;
+    open.send(()).expect("늦은 답");
+    settle_app().await;
+    assert_eq!(field(&root, "ticket-title"), "쿠폰 만료 문구", "늦은 답이 덮었다");
+    SHOW_ERROR.with(|error| *error.borrow_mut() = Some(bridge_error("engine", "T-0430 을 읽지 못했다", Some(1))));
+    tap(&root, "go-T-0430").await;
+    assert!(text_of(&root, "ticket-error").contains("T-0430 을 읽지 못했다") && has(&root, "ticket-back"));
+    let init = web_sys::KeyboardEventInit::new();
+    init.set_bubbles(true);
+    init.set_key("Escape");
+    by_testid(&root, "ticket-detail").dispatch_event(&web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &init).expect("사건")).expect("보내기");
+    settle_app().await;
+    assert!(!has(&root, "ticket-detail"));
+}
+
+/// 티켓 1,224장: 처음에는 200줄만 그린다. 고르는 것도 그린 줄까지다. 읽고 거르는 시간을 적는다.
+#[wasm_bindgen_test]
+async fn a_large_board_draws_a_part_first() {
+    let sample = sample_tickets().tickets;
+    let tickets: Vec<TicketRow> = (0..1224).map(|at| {
+        let mut row = sample[1].clone();
+        (row.id, row.title) = (format!("T-{at:04}"), format!("{at}번째 티켓의 조금 긴 제목이며 결제와 쿠폰을 함께 다룬다"));
+        row.task = if at % 3 == 0 { "coupon".into() } else { "demo".into() };
+        row.touches = vec!["crates/pm-cli/src/board_edit.rs".into(); 12];
+        row
+    }).collect();
+    reset(ok(""));
+    TICKETS.with(|list| *list.borrow_mut() = Ok(TicketsDocument { tickets }));
+    let root = mount(ticket_tab);
+    settle_app().await;
+    assert_eq!((drawn(&root).len(), text_of(&root, "tickets-count")), (200, "1224장".to_string()));
+    tap(&root, "pick-of-demo").await;
+    assert!(text_of(&root, "tickets-chosen").contains("200장"), "{}", text_of(&root, "tickets-chosen"));
+    tap(&root, "tickets-more").await;
+    assert_eq!(drawn(&root).len(), 400);
+    fill(&root, "tickets-text", "1223번째").await;
+    assert_eq!(drawn(&root), ["T-1223"]);
 }

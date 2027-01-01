@@ -1,4 +1,4 @@
-//! 홈의 pm 을 부르는 호출(`status`, `conf_keys`, `conf_values`, `run`, `session_list`, `rename_preview`)을 시험 서버와 가짜 pm 으로 본다. 가짜 pm 기록으로 argv·작업
+//! 홈의 pm 을 부르는 호출(`status`, `conf_keys`, `conf_values`, `run`, `session_list`, `ticket_list`, `ticket_show`, `preview`)을 시험 서버와 가짜 pm 으로 본다. 가짜 pm 기록으로 argv·작업
 //! 폴더를 보고, 띄움 0 은 기록이 없음으로 본다. 엔진 문서 내용은 엔진 시험이 보고 여기서는 넘기기만 본다.
 
 mod common;
@@ -452,7 +452,7 @@ mod session_calls {
         let home = server.home("demo");
         let document = json!({"changes": [["it's a", "b c"]], "lines": ["바꿀 것"], "command": "pm config task rename 'it'\"'\"'s a' 'b c'"});
         home.script(json!({"config task rename": {"stdout": document.to_string()}}));
-        let answer = server.post("rename_preview", json!([home.path(), ["config", "task", "rename", "it's a", "b c"]]));
+        let answer = server.post("preview", json!([home.path(), ["config", "task", "rename", "it's a", "b c"]]));
         assert_eq!(answer["argv"], json!(["config", "task", "rename", "it's a", "b c"]));
         assert_eq!((&answer["changes"], &answer["lines"]), (&document["changes"], &document["lines"]));
         assert_eq!(home.argvs(), vec![vec!["config", "task", "rename", "--dry-run", "--json", "it's a", "b c"]]);
@@ -467,18 +467,51 @@ mod session_calls {
         let refusal = "멈춤: T-0013 는 이미 있다\n바뀐 것 없음\n";
         for rc in [1, 2] {
             home.script(json!({"board reid": {"rc": rc, "stderr": refusal}}));
-            let found = error_of(&server.post("rename_preview", reid.clone()));
+            let found = error_of(&server.post("preview", reid.clone()));
             assert_eq!((found.0.as_str(), found.2.as_str(), found.3), ("engine", refusal, json!(rc)));
         }
-        for stdout in ["바뀐 것 없음\n", "{\"changes\":[]}", "{\"command\":\"rm -r x\"}", "{\"command\":\"pm 'x\"}", "{\"command\":\"\"}"] {
+        for stdout in ["바뀐 것 없음\n", "{\"changes\":[]}", "{\"command\":\"rm -r x\"}", "{\"command\":\"pm 'x\"}"] {
             home.script(json!({"board reid": {"stdout": stdout}}));
-            let found = error_of(&server.post("rename_preview", reid.clone()));
+            let found = error_of(&server.post("preview", reid.clone()));
             assert_eq!((found.0.as_str(), found.2.as_str()), ("not-json", stdout));
         }
         let before = home.calls().len();
         for argv in [json!(["session", "end", "developer"]), json!(["config", "task", "end", "t1"]), json!([])] {
-            assert_eq!(error_of(&server.post("rename_preview", json!([home.path(), argv]))).0, "not-allowed");
+            assert_eq!(error_of(&server.post("preview", json!([home.path(), argv]))).0, "not-allowed");
         }
         assert_eq!(home.calls().len(), before, "이름 바꾸기가 아닌 명령은 띄우지 않는다");
+    }
+
+    /// 끝난 것까지인지와 적은 곳까지인지는 명령의 낱말이다. 번호는 `--` 뒤라 무엇을 넣어도 옵션이 아니다.
+    #[test]
+    fn tickets_are_read_with_the_words_of_the_engine() {
+        let server = TestServer::start("tickets");
+        let home = server.home("demo");
+        home.script(json!({"board list": {"stdout_file": fixture("ticket-list.sample.json")}, "board show": {"stdout_file": fixture("ticket.sample.json")}}));
+        for ended in [false, true] {
+            assert_eq!(server.post("ticket_list", json!([home.path(), ended])), fixture_value("ticket-list.sample.json"));
+        }
+        for (id, links) in [("T-0421", false), ("--links", true)] {
+            assert_eq!(server.post("ticket_show", json!([home.path(), id, links])), fixture_value("ticket.sample.json"));
+        }
+        assert_eq!(home.argvs(), [vec!["board", "list", "--all", "--json"], vec!["board", "list", "--all", "--json", "--status", "all"],
+                                  vec!["board", "show", "--json", "--", "T-0421"], vec!["board", "show", "--json", "--links", "--", "--links"]]);
+        home.script(json!({"board": {"stdout": "{\"tickets\":[]}"}}));
+        for (found, name) in [(server.post("ticket_list", json!([home.path(), false])), "티켓 목록 JSON"), (server.post("ticket_show", json!([home.path(), "T-1", false])), "티켓 JSON")] {
+            let found = error_of(&found);
+            assert!(found.0 == "old-generation" && found.1.contains(name), "{found:?}");
+        }
+    }
+
+    /// 할 수 있는 것이 없으면 실행할 낱말이 비고 까닭이 온다.
+    #[test]
+    fn a_preview_with_nothing_to_do_has_no_words() {
+        let server = TestServer::start("preview-blocked");
+        let home = server.home("demo");
+        let document = json!({"changes": [], "lines": ["못 하는 것"], "command": "", "blocked": [["T-0421", "잡은 티켓이다"]]});
+        home.script(json!({"board discard": {"stdout": document.to_string()}}));
+        let answer = server.post("preview", json!([home.path(), ["board", "discard", "T-0421", "--reason=--json"]]));
+        assert_eq!((&answer["argv"], &answer["blocked"]), (&json!([]), &document["blocked"]));
+        assert_eq!(home.argvs(), [vec!["board", "discard", "--dry-run", "--json", "T-0421", "--reason=--json"]]);
     }
 }

@@ -5,7 +5,8 @@
 use crate::browser_env;
 use pm_manager_model::{AdapterMatrixDocument, AdapterResponse, ApplyDefaults, ApplyFailure, ApplyReply, ApplyResult, BridgeError,
                        Call, CommandResult, ErrorKind, ConfKeysDocument, ConfSaveResult, ConfValuesDocument, DelegateModelsDocument, Edits,
-                       NewProject, PickedFolder, ProjectsResponse, RenamePreview, Reply, SessionsDocument, StatusDocument, UpdateCheckDocument};
+                       NewProject, PickedFolder, Preview, ProjectsResponse, Reply, SessionsDocument, StatusDocument, TicketDocument, TicketsDocument,
+                       UpdateCheckDocument};
 use serde::de::DeserializeOwned;
 
 /// 창이 자기를 밝히는 표시 — 창이 여는 주소의 질의 하나다(그 밖의 손님은 브라우저다).
@@ -67,8 +68,16 @@ pub async fn session_list(path: String) -> Result<SessionsDocument, BridgeError>
     call(Call::SessionList { path }).await
 }
 
-pub async fn rename_preview(path: String, argv: Vec<String>) -> Result<RenamePreview, BridgeError> {
-    call(Call::RenamePreview { path, argv }).await
+pub async fn ticket_list(path: String, ended: bool) -> Result<TicketsDocument, BridgeError> {
+    call(Call::TicketList { path, ended }).await
+}
+
+pub async fn ticket_show(path: String, id: String, links: bool) -> Result<TicketDocument, BridgeError> {
+    call(Call::TicketShow { path, id, links }).await
+}
+
+pub async fn preview(path: String, argv: Vec<String>) -> Result<Preview, BridgeError> {
+    call(Call::Preview { path, argv }).await
 }
 
 pub async fn run(path: String, argv: Vec<String>) -> Result<CommandResult, BridgeError> {

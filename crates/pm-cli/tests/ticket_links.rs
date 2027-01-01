@@ -9,6 +9,15 @@ fn texts<'a>(value: &'a JValue, key: &str) -> Vec<&'a str> {
     items.iter().map(|item| item.get(key).unwrap().as_str().unwrap()).collect()
 }
 
+/// 칸의 이름. 안에 객체가 든 칸은 그 이름까지다.
+fn shape(value: &JValue) -> Vec<String> {
+    match value {
+        JValue::Obj(pairs) => pairs.iter().flat_map(|(key, value)| std::iter::once(key.clone()).chain(shape(value))).collect(),
+        JValue::Arr(items) => items.first().map(shape).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 /// 한 티켓에서 두 방향을 본다. 지난 번호로 적은 곳도 든다.
 #[test]
 fn a_ticket_shows_both_directions() {
@@ -106,6 +115,11 @@ fn json_has_one_line_and_every_field() {
     let fields = ["id", "title", "status", "task", "user", "cluster", "depends_on", "touches", "tags", "tier", "design", "estimate", "created", "formerly", "ended"];
     assert_eq!(keys(&rows[0]), fields);
     assert_eq!((rows[4].get("task").unwrap().as_str(), rows[4].get("user").unwrap().as_str(), rows[4].get("cluster").unwrap().as_str()), (Some(TASK), Some("t@t"), Some("C-coupon")));
+    let sample = |text: &str| loads(text).unwrap();
+    let list_sample = sample(include_str!("../../../manager-rs/crates/pm-manager-model/tests/fixtures/ticket-list.sample.json"));
+    assert_eq!(shape(&list), shape(&list_sample), "관리자 앱의 시험 자료와 다르다");
+    let (all, _) = read(&["board", "list", "--all", "--json", "--status", "all"]);
+    assert!(texts(all.get("tickets").unwrap(), "id").contains(&"T-0006"));
     let (gone, _) = read(&["board", "list", "--all", "--status", "discarded", "--json"]);
     assert_eq!(texts(gone.get("tickets").unwrap(), "ended"), ["같은 일 (T-0003 에 합침)"]);
 
@@ -117,4 +131,11 @@ fn json_has_one_line_and_every_field() {
     assert_eq!(texts(shown.get("taken_by").unwrap(), "id"), ["T-0003"]);
     let (shown, _) = read(&["board", "show", "T-0003", "--json", "--links"]);
     assert_eq!(texts(shown.get("links_from").unwrap(), "path"), [".project_manager/board/tickets/discarded/T-0006-x.md", ".project_manager/board/tickets/rounds/T-0104/01-developer.md", ".project_manager/wiki/domain/guide.md"]);
+    let detail = sample(include_str!("../../../manager-rs/crates/pm-manager-model/tests/fixtures/ticket.sample.json"));
+    assert_eq!(keys(&shown), keys(&detail), "관리자 앱의 시험 자료와 다르다");
+    for key in ["links_from", "links_to", "waits_for", "waited_by", "taken_by"] {
+        let want = if key == "links_from" { "links_from" } else { "waits_for" };
+        let JValue::Arr(items) = shown.get(key).unwrap() else { panic!("{key}") };
+        assert!(items.is_empty() || shape(shown.get(key).unwrap()) == shape(detail.get(want).unwrap()), "{key}");
+    }
 }

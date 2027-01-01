@@ -472,7 +472,9 @@ mod write_lock {
         assert_eq!(server.post("run", json!([key, ["config", "repo", "list"]])), busy(&key));
         assert_eq!(server.post("conf_values", json!([key])), busy(&key));
         assert_eq!(server.post("session_list", json!([key])), busy(&key));
-        assert_eq!(server.post("rename_preview", json!([key, ["board", "reid", "T-0012=T-0112"]])), busy(&key));
+        assert_eq!(server.post("ticket_list", json!([key, true])), busy(&key));
+        assert_eq!(server.post("ticket_show", json!([key, "T-0421", false])), busy(&key));
+        assert_eq!(server.post("preview", json!([key, ["board", "reid", "T-0012=T-0112"]])), busy(&key));
         assert_eq!(server.post("conf_keys", json!([key])), busy(&key));
         assert_eq!(server.post("add_project", json!([key])), busy(&key));
         assert_eq!(server.post("remove_project", json!([key])), busy(&key));
@@ -554,13 +556,17 @@ mod event_stream {
         server.post("run", json!([home.path(), ["config", "repo", "list"]]));
         let event = json!({"name": "run", "path": home.path()}).to_string();
         assert_eq!(next_data(&mut stream), format!("data: {event}\n"));
+        server.post("run", json!([home.path(), ["board", "edit", "--json", "T-0421", "--move-to=coupon"]]));
+        assert_eq!(next_data(&mut stream), format!("data: {event}\n"), "고치는 명령도 쓰기다");
         server.post("run", json!([home.path(), ["config", "whoami"]]));
         assert_eq!(next_data(&mut stream), format!("data: {event}\n"), "허용 밖 run 도 실행에 들어간 쓰기라 알린다");
         server.post("status", json!([home.path(), "no", false, false]));
         server.post("conf_save", json!([home.path()]));
         // 보기만 하는 호출은 다른 화면이 다시 읽게 하지 않는다.
         server.post("session_list", json!([home.path()]));
-        server.post("rename_preview", json!([home.path(), ["board", "reid", "T-0012=T-0112"]]));
+        server.post("ticket_list", json!([home.path(), false]));
+        server.post("ticket_show", json!([home.path(), "T-0421", true]));
+        server.post("preview", json!([home.path(), ["board", "reid", "T-0012=T-0112"]]));
         server.post("run", json!([format!("{}x", home.path()), ["config", "repo", "list"]]));
         let other = json!({"name": "run", "path": format!("{}x", home.path())}).to_string();
         assert_eq!(next_data(&mut stream), format!("data: {other}\n"), "거절한 요청은 알림이 없다");

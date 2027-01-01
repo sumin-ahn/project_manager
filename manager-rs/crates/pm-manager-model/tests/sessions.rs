@@ -72,11 +72,11 @@ fn ending_stops_at_what_the_person_did_not_see() {
 #[test]
 fn a_failed_read_keeps_the_last_list() {
     let failure = |kind: ErrorKind| BridgeError { kind: kind.as_str().into(), message: "까닭".into(), stderr: String::new(), rc: None };
-    let last = merged_sessions(&SessionsEntry::default(), Ok(document()));
-    let failed = merged_sessions(&last, Err(failure(ErrorKind::Timeout)));
+    let last = merged_list(&SessionsEntry::default(), Ok(document()));
+    let failed = merged_list(&last, Err(failure(ErrorKind::Timeout)));
     assert!(failed.document == last.document && failed.error.is_some());
-    assert_eq!(merged_sessions(&failed, Err(failure(ErrorKind::NotAllowed))), failed);
-    assert_eq!(merged_sessions(&failed, Ok(document())), last);
+    assert_eq!(merged_list(&failed, Err(failure(ErrorKind::NotAllowed))), failed);
+    assert_eq!(merged_list(&failed, Ok(document())), last);
 }
 
 /// 엔진이 늘 싣는 칸이 빠지거나 모르는 상태가 오면 읽지 않는다.

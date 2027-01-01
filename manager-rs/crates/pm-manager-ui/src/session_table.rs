@@ -5,15 +5,12 @@
 
 use crate::command_output::CommandOutput;
 use crate::confirm_dialog::ConfirmDialog;
-use crate::run::{use_project_run, Outcome, ProjectRun};
+use crate::run::{use_listed, use_project_run, Outcome, ProjectRun};
 use crate::status_dot::StatusDot;
 use dioxus::prelude::*;
 use futures::channel::oneshot;
-use futures::future::LocalBoxFuture;
-use futures::StreamExt;
-use pm_manager_model::{end_argv, end_note, end_step, merged_sessions, session_dot, sessions_of, works_text, BridgeError, EndStep, RenamePreview,
-                       RenameTarget, SessionOpener, SessionRow, SessionsDocument, SessionsEntry};
-use std::rc::Rc;
+use pm_manager_model::{end_argv, end_note, end_step, session_dot, sessions_of, works_text, EndStep, RenameTarget, SessionOpener, SessionRow,
+                       SessionsEntry};
 
 const BUTTON: &str = "rounded border border-slate-200 px-2 py-0.5 disabled:opacity-40";
 /// 줄 아래에 붙는 한 줄.
@@ -22,57 +19,10 @@ const UNKNOWN: &str = "모름";
 /// 이만큼까지는 고치는 중인 파일을 접지 않고 보인다.
 const SHOWN_FILES: usize = 3;
 
-type Reply<T> = LocalBoxFuture<'static, Result<T, BridgeError>>;
-
-/// 세션 표와 이름 바꾸기 창이 바깥을 쓰는 자리.
-pub struct SessionCalls {
-    pub list: Box<dyn Fn(String) -> Reply<SessionsDocument>>,
-    pub rename_preview: Box<dyn Fn(String, Vec<String>) -> Reply<RenamePreview>>,
-    /// 클립보드에 넣고, 됐는지를 돌려준다. 부르는 즉시 브라우저에 넘긴다(미루면 사람이 누른 것으로 치지 않는다).
-    pub copy: Box<dyn Fn(String) -> LocalBoxFuture<'static, bool>>,
-}
-
-#[derive(Clone)]
-pub struct SessionBridge(pub(crate) Rc<SessionCalls>);
-
-impl SessionBridge {
-    pub fn new(calls: SessionCalls) -> Self {
-        Self(Rc::new(calls))
-    }
-}
-
-/// 같은 할당일 때만 같다.
-impl PartialEq for SessionBridge {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-/// 고른 프로젝트의 세션 목록. `at`(가벼운 절을 읽은 시각)이 바뀔 때마다 한 번 읽는다. 읽는 동안 바뀐 것은 끝난 뒤 한 번으로 합친다.
+/// 고른 프로젝트의 세션 목록. `at`(가벼운 절을 읽은 시각)이 바뀔 때마다 한 번 읽는다.
 pub(crate) fn use_sessions(at: Option<f64>) -> Signal<SessionsEntry> {
     let run = use_project_run();
-    let mut entry = use_signal(SessionsEntry::default);
-    // 효과는 처음 그릴 때의 닫힌 값을 계속 쓴다. 그릴 때마다 새 값을 적어 두고, 신호가 아니어서 창이 보이게 된 것만으로는 읽지 않는다(그때는
-    // 앱이 가벼운 절을 읽어 `at` 이 바뀐다).
-    let mut visible = use_hook(|| CopyValue::new(false));
-    visible.set(run.visible);
-    let reader = use_coroutine(move |mut asked: UnboundedReceiver<()>| {
-        let run = run.clone();
-        async move {
-            while asked.next().await.is_some() {
-                while asked.try_recv().is_ok() {}
-                let reply = (run.sessions.0.list)(run.path.clone()).await;
-                let next = merged_sessions(&entry.peek(), reply);
-                entry.set(next);
-            }
-        }
-    });
-    use_effect(use_reactive!(|at| {
-        if at.is_some() && visible() {
-            reader.send(());
-        }
-    }));
-    entry
+    use_listed(at, use_callback(move |_| (run.home.0.sessions)(run.path.clone())))
 }
 
 /// 끝내기의 확인 하나.
@@ -116,7 +66,7 @@ enum EndAnswer {
 
 /// 승인한 것을 끝낸다. 목록을 다시 읽어 사람이 본 것이 그대로일 때만 한 번 부른다.
 async fn end_approved(run: ProjectRun, approved: EndAsk) -> EndAnswer {
-    let document = match (run.sessions.0.list)(run.path.clone()).await {
+    let document = match (run.home.0.sessions)(run.path.clone()).await {
         Ok(document) => document,
         Err(error) => return EndAnswer::Show(EndResult::Failed(Err(error))),
     };
@@ -182,7 +132,7 @@ pub fn SessionTable(task: String, entry: SessionsEntry, on_rename: EventHandler<
     let copy = use_callback({
         let run = run.clone();
         move |(id, command): (i64, String)| {
-            let reply = (run.sessions.0.copy)(command);
+            let reply = (run.home.0.copy)(command);
             spawn(async move { copied.set(Some((id, reply.await))) });
         }
     });

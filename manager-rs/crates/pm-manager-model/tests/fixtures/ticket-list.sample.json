@@ -1,0 +1,130 @@
+{
+  "schema": 1,
+  "tickets": [
+    {
+      "id": "T-0420",
+      "title": "결제 실패 화면",
+      "status": "claimed",
+      "task": "demo",
+      "user": "kim",
+      "cluster": "C-pay",
+      "depends_on": [
+        "T-0419"
+      ],
+      "touches": [
+        "crates"
+      ],
+      "tags": [
+        "ui"
+      ],
+      "tier": "normal",
+      "design": "n/a",
+      "estimate": "small",
+      "created": "2027-01-01",
+      "formerly": [],
+      "ended": ""
+    },
+    {
+      "id": "T-0421",
+      "title": "쿠폰 만료 문구",
+      "status": "open",
+      "task": "demo",
+      "user": "kim",
+      "cluster": "",
+      "depends_on": [
+        "T-0419"
+      ],
+      "touches": [
+        "crates",
+        "docs"
+      ],
+      "tags": [
+        "ui"
+      ],
+      "tier": "normal",
+      "design": "n/a",
+      "estimate": "small",
+      "created": "2027-01-01",
+      "formerly": [
+        "T-0042"
+      ],
+      "ended": ""
+    },
+    {
+      "id": "T-0422",
+      "title": "결제 화면의 글",
+      "status": "open",
+      "task": "demo",
+      "user": "kim",
+      "cluster": "C-pay",
+      "depends_on": [],
+      "touches": [
+        "none"
+      ],
+      "tags": [],
+      "tier": "normal",
+      "design": "n/a",
+      "estimate": "small",
+      "created": "2027-01-01",
+      "formerly": [],
+      "ended": ""
+    },
+    {
+      "id": "T-0430",
+      "title": "환불 안내",
+      "status": "claimed",
+      "task": "coupon",
+      "user": "kim",
+      "cluster": "",
+      "depends_on": [],
+      "touches": [
+        "crates"
+      ],
+      "tags": [],
+      "tier": "normal",
+      "design": "n/a",
+      "estimate": "small",
+      "created": "2027-01-01",
+      "formerly": [],
+      "ended": ""
+    },
+    {
+      "id": "T-0419",
+      "title": "결제 API",
+      "status": "done",
+      "task": "demo",
+      "user": "kim",
+      "cluster": "",
+      "depends_on": [],
+      "touches": [
+        "crates"
+      ],
+      "tags": [],
+      "tier": "normal",
+      "design": "n/a",
+      "estimate": "small",
+      "created": "2027-01-01",
+      "formerly": [],
+      "ended": ""
+    },
+    {
+      "id": "T-0418",
+      "title": "결제 API 둘",
+      "status": "discarded",
+      "task": "demo",
+      "user": "kim",
+      "cluster": "",
+      "depends_on": [],
+      "touches": [
+        "crates"
+      ],
+      "tags": [],
+      "tier": "normal",
+      "design": "n/a",
+      "estimate": "small",
+      "created": "2027-01-01",
+      "formerly": [],
+      "ended": "두 번 냄 (T-0419 에 합침)"
+    }
+  ]
+}

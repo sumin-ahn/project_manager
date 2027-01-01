@@ -12,7 +12,7 @@ use pm_infra::paths::display;
 use pm_infra::process::{child_path, DrainError, ExecSearch, LaunchError, ProcessTree, SpawnSpec, SystemClock, WatchedProcess,
                         KILL_GRACE};
 use pm_infra::session_harness::watch_env;
-use pm_manager_model::{ErrorKind, CONF_KEYS_SCHEMA, SESSION_LIST_SCHEMA, STATUS_SCHEMA, UPDATE_CHECK_SCHEMA};
+use pm_manager_model::{ErrorKind, CONF_KEYS_SCHEMA, SESSION_LIST_SCHEMA, STATUS_SCHEMA, TICKET_LIST_SCHEMA, TICKET_SCHEMA, UPDATE_CHECK_SCHEMA};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 use std::sync::Arc;
@@ -156,6 +156,22 @@ const SESSION_LIST_DOCUMENT: DocumentKind = DocumentKind {
     },
 };
 
+const TICKET_LIST_DOCUMENT: DocumentKind = DocumentKind {
+    output: "티켓 목록 출력",
+    schema: TICKET_LIST_SCHEMA,
+    old_generation: |found| {
+        format!("이 사본의 티켓 목록 JSON 은 schema {found} 이다. 화면이 읽는 것은 schema {TICKET_LIST_SCHEMA} 이니 먼저 갱신하라.")
+    },
+};
+
+const TICKET_DOCUMENT: DocumentKind = DocumentKind {
+    output: "티켓 출력",
+    schema: TICKET_SCHEMA,
+    old_generation: |found| {
+        format!("이 사본의 티켓 JSON 은 schema {found} 이다. 화면이 읽는 것은 schema {TICKET_SCHEMA} 이니 먼저 갱신하라.")
+    },
+};
+
 /// 엔진이 0 으로 끝낸 표준 출력의 JSON 객체 하나(`what` 은 실패 글의 머리).
 pub(crate) fn json_object(completed: &Completed, what: &str) -> Result<Map<String, Value>, Failure> {
     let shown = if completed.stderr.is_empty() { &completed.stdout } else { &completed.stderr };
@@ -224,9 +240,31 @@ pub(crate) fn session_list(backend: &Backend, path: &str) -> Result<Value, Failu
     engine_document(run_pm(backend, &home, &["session", "list", "--json"], backend.limits.read)?, &SESSION_LIST_DOCUMENT)
 }
 
-/// 이름 바꾸기의 미리보기: 엔진 문서에 실행할 낱말(`argv`, 엔진의 `command` 에서 `pm` 을 뗀 것)을 더한다.
-pub(crate) fn rename_preview(backend: &Backend, path: &str, argv: &[String]) -> Result<Value, Failure> {
-    const OUTPUT: &str = "이름 바꾸기 미리보기 출력";
+/// 그 홈의 티켓 목록(`board list --all --json`). `ended` 면 끝나고 버린 것까지다.
+pub(crate) fn ticket_list(backend: &Backend, path: &str, ended: bool) -> Result<Value, Failure> {
+    let home = resolve_home(path, &backend.cwd(path)?)?;
+    let mut args = vec!["board", "list", "--all", "--json"];
+    if ended {
+        args.extend(["--status", "all"]);
+    }
+    engine_document(run_pm(backend, &home, &args, backend.limits.read)?, &TICKET_LIST_DOCUMENT)
+}
+
+/// 그 홈의 티켓 하나(`board show --json`). `links` 면 적은 곳도 읽는다. 번호는 `--` 뒤라 옵션으로 읽히지 않는다.
+pub(crate) fn ticket_show(backend: &Backend, path: &str, id: &str, links: bool) -> Result<Value, Failure> {
+    let home = resolve_home(path, &backend.cwd(path)?)?;
+    let mut args = vec!["board", "show", "--json"];
+    if links {
+        args.push("--links");
+    }
+    args.extend(["--", id]);
+    engine_document(run_pm(backend, &home, &args, backend.limits.read)?, &TICKET_DOCUMENT)
+}
+
+/// 고치는 명령과 이름 바꾸기의 미리보기: 엔진 문서에 실행할 낱말(`argv`, 엔진의 `command` 에서 `pm` 을 뗀 것)을 더한다. 할 수 있는
+/// 것이 없으면 `command` 가 빈 글이고 `argv` 도 빈다.
+pub(crate) fn preview(backend: &Backend, path: &str, argv: &[String]) -> Result<Value, Failure> {
+    const OUTPUT: &str = "미리보기 출력";
     let args = preview_args(argv)?;
     let home = resolve_home(path, &backend.cwd(path)?)?;
     let completed = run_pm(backend, &home, &args, backend.limits.read)?;
@@ -234,8 +272,14 @@ pub(crate) fn rename_preview(backend: &Backend, path: &str, argv: &[String]) -> 
         return Err(engine_exit(completed.rc, &completed.stderr));
     }
     let mut document = json_object(&completed, OUTPUT)?;
-    let words = document.get("command").and_then(Value::as_str).and_then(|command| shlex_split(command).ok()).unwrap_or_default();
-    let Some((_, rest)) = words.split_first().filter(|(program, _)| *program == "pm") else {
+    let command = document.get("command").and_then(Value::as_str);
+    let words = command.and_then(|command| shlex_split(command).ok()).unwrap_or_default();
+    let rest = match words.split_first() {
+        None if command == Some("") => Some(&[][..]),
+        Some((program, rest)) if program == "pm" => Some(rest),
+        _ => None,
+    };
+    let Some(rest) = rest else {
         return Err(Failure::new(ErrorKind::NotJson, format!("{OUTPUT}의 command 가 pm 명령이 아니다"))
             .with_output(completed.stdout.as_str(), i64::from(completed.rc)));
     };
