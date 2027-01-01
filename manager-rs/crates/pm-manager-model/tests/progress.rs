@@ -14,7 +14,7 @@ fn progress_is_read_as_the_engine_wrote_it() {
     let mut progress = document.progress;
     let ids = |works: Vec<&WorkLine>| works.iter().map(|work| work.id.clone()).collect::<Vec<_>>();
     let (begun, waiting) = progress.split();
-    assert_eq!((ids(begun), ids(waiting)), (vec!["C-refund".into(), "C-coupon".into(), "C-pay".into(), "release-shop".into()], vec!["C-later".to_string()]));
+    assert_eq!((ids(begun), ids(waiting)), (vec!["C-refund".into(), "C-coupon".into(), "C-pay".into(), "release-shop-v2.0.0".into()], vec!["C-later".to_string()]));
     assert_eq!((progress.works[0].turn, progress.works[1].steps[1].state, progress.works[1].steps[0].state), (Turn::User, StepState::Now, StepState::None));
     assert!(progress.several_tasks());
     progress.works.retain(|work| work.task == "demo");

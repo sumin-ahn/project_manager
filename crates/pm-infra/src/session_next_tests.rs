@@ -283,7 +283,7 @@ fn the_step_agrees_with_what_is_next() {
             // 종결과 직접 고치기의 줄은 여기에 들지 않는다.
             _ if now.closable => step,
             Some("설계 맡기기" | "설계 리뷰 맡기기") => Step::Design,
-            Some("구현 맡기기") => Step::Build,
+            Some(DEVELOP_LABEL | FIX_LABEL) => Step::Build,
             Some("지적 정하기" | "리뷰 맡기기") => Step::Review,
             Some(other) => panic!("[{}] {other}", case.name),
             None => step,

@@ -1039,7 +1039,7 @@ fn an_unsent_development_round_is_not_closed() {
     assert_ne!(sent, unsent);
     write(&fix, &unsent);
     fx.commit_board("내지 않은 수정");
-    let reason = |ticket: &str, file: &str| format!("구현 맡기기: {ticket} ({file} 를 내지 않음): `pm session assign developer {ticket} '<글>'`");
+    let reason = |ticket: &str, file: &str| format!("수정 맡기기: {ticket} ({file} 를 내지 않음): `pm session assign developer {ticket} '<글>'`");
     let blocked = |fx: &Fx, ticket: &str, file: &str| {
         // 난이도를 정하지 않은 티켓은 그것이 먼저다.
         assert_preflight_blocks(fx, &CLOSE, &[&format!("난이도 정하기: {ticket}: `pm board edit {ticket} --tier <normal|hard>`")]);

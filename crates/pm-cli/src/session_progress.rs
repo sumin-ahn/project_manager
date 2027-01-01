@@ -3,15 +3,16 @@
 //! 일의 단계와 PM 의 다음 일은 `pm bootstrap` 의 할 일 목록과 같은 판정(`board_next`)이다. 여기서는 세션의 상태를 더하기만 한다.
 
 use crate::session_list::{minutes_since, object, text, Shown, UserTurn, HOME_FILES};
-use pm_core::session_rules::{join_command, subject_particle, NoticeReason, SessionRole, NOTICE_ASKED, PM_NAME};
+use pm_core::session_rules::{asker_name, join_command, subject_particle, NoticeReason, SessionRole, NOTICE_ASKED, PM_NAME};
 use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
+use pm_infra::ci_watch::watched_repos;
 use pm_infra::cluster_store::CodeTrees;
 use pm_infra::ctx::Ctx;
 use pm_infra::pool_store::Records;
 use pm_infra::session_board::open_work;
 use pm_infra::session_harness::SessionState;
 use pm_infra::session_next::{board_next, reason_line, unfinished_releases, WorkNext};
-use pm_infra::session_steps::{steps, Step, StepState, StepView};
+use pm_infra::session_steps::{steps, Halt, Step, StepState, StepView};
 use pm_infra::session_store::moved_text;
 use pm_pycompat::pyjson::JValue;
 
@@ -95,12 +96,15 @@ impl<'v> View<'v, '_> {
             SessionState::Failed(_) => Some(NoticeReason::Failed),
             _ => None,
         };
+        // 다시 일하기 시작한 세션에도 앞의 표시가 잠시 남아 있다.
+        let working = self.shown(row.id).is_some_and(|shown| shown.state == SessionState::Working);
+        let notice = notice.filter(|notice| !working || *notice == NoticeReason::Stalled);
         notice.or_else(seen).map(NoticeReason::describe)
     }
 
-    /// 이 task 에서 움직이는 것이 있는가. 사용자를 기다리는 세션도 PM 이 기다려야 하는 것이다.
+    /// 이 task 에서 움직이는 것이 있는가. 사용자를 기다리는 세션과 물음에 답하는 앞 대화도 PM 이 기다려야 하는 것이다.
     fn moving(&self, task: &str) -> bool {
-        open_work(self.records, task).any(|(row, work)| self.stuck(row, work).is_none()) || self.records.leases.iter().any(|lease| lease.session == task && !lease.waiting.is_empty())
+        self.records.sessions_of(task).any(SessionRow::is_previous) || open_work(self.records, task).any(|(row, work)| self.stuck(row, work).is_none()) || self.records.leases.iter().any(|lease| lease.session == task && !lease.waiting.is_empty())
     }
 
     /// 맡은 세션들로 정한 차례. 맡은 세션이 없으면 None 이다. `next` 는 PM 의 다음 일의 이름표다.
@@ -138,8 +142,10 @@ impl<'v> View<'v, '_> {
         Some((Turn::Working, text + &more))
     }
 
-    fn work_line(&self, task: &str, work: WorkNext, own: &[(&SessionRow, &Work)], closed: &str) -> WorkLine {
+    /// `rests` 는 PM 이 쉬는가, `closed` 는 PM 이 이어 가지 않는 까닭의 괄호다.
+    fn work_line(&self, task: &str, work: WorkNext, own: &[(&SessionRow, &Work)], rests: bool, closed: &str) -> WorkLine {
         let label = work.label.as_deref();
+        let mut by_pm = false;
         let (turn, now) = if let Some(found) = self.assigned(own, label, closed) {
             found
         } else if let Some(since) = &work.testing {
@@ -147,7 +153,8 @@ impl<'v> View<'v, '_> {
         } else if let Some(halt) = work.halt {
             (Turn::Stuck, format!("멈춤: {}{closed}", halt.text()))
         } else if work.by_pm.is_some() && work.step == Some(Step::Build) {
-            (Turn::Working, "PM 이 직접 고치는 중".into())
+            by_pm = !rests;
+            if rests { (Turn::Pm, format!("PM 이 직접 고치던 중{closed}")) } else { (Turn::Working, "PM 이 직접 고치는 중".into()) }
         } else if let Some(label) = label {
             (Turn::Pm, format!("PM 차례: {label}{closed}"))
         } else {
@@ -157,7 +164,7 @@ impl<'v> View<'v, '_> {
         WorkLine {
             task: task.to_string(),
             title: titled(first, work.tickets.len()),
-            steps: steps(&work.members, work.testing.is_some(), turn == Turn::Stuck),
+            steps: steps(&work.members, work.testing.is_some(), turn == Turn::Stuck, by_pm),
             begun: work.begun || !own.is_empty(),
             id: work.id,
             tickets: work.tickets,
@@ -193,10 +200,10 @@ impl<'v> View<'v, '_> {
         shown.seen.as_ref().map(|seen| format!("(마지막 움직임 {})", moved_text(seen.at))).unwrap_or_default()
     }
 
-    /// PM 이 쉬거나 닫혔을 때의 할 것과 알림. `begun` 은 시작한 일이 남아 있는가다.
-    fn pm_turn(&self, shown: &Shown, begun: bool) -> (Option<String>, Option<String>) {
+    /// PM 이 쉬거나 닫혔을 때의 할 것과 알림. `begun` 은 시작한 일이 남아 있는가, `ci` 는 릴리즈의 CI 를 기다리는가다.
+    fn pm_turn(&self, shown: &Shown, begun: bool, ci: bool) -> (Option<String>, Option<String>) {
         let (row, moved) = (shown.row, self.moved(shown));
-        let moving = self.moving(&row.task);
+        let moving = ci || self.moving(&row.task);
         match &shown.state {
             SessionState::Closed if row.session.is_empty() => ((shown.unread > 0).then(|| "PM 에게 온 메시지가 있다. PM 을 새로 연다".into()), None),
             SessionState::Closed => ((begun || shown.unread > 0).then(|| "PM 창이 닫혔다. 다시 열고 이어 가라고 한다".into()), None),
@@ -247,28 +254,43 @@ pub(crate) fn progress(ctx: &Ctx, records: &Records, shown: &[Shown], tasks: &[&
     let mut found = Progress::default();
     // 세션마다 맡은 일의 제목. task 마다의 시작한 일이 있는가.
     let (mut titles, mut begun): (Vec<(u64, String)>, Vec<&str>) = (Vec::new(), Vec::new());
+    // 릴리즈의 CI 가 도는 task.
+    let mut in_ci: Vec<&str> = Vec::new();
+    let watched = watched_repos(&ctx.home).unwrap_or_else(|error| {
+        found.notes.push(reason_line(error.into()));
+        Vec::new()
+    });
     for task in tasks.iter().copied() {
         let pm = records.named(task, PM_NAME).and_then(|row| view.shown(row.id));
-        let closed = if pm.is_none_or(|pm| pm.state == SessionState::Closed) { " (PM 창이 닫혀 있음)" } else { "" };
-        let rests = pm.is_none_or(|pm| matches!(pm.state, SessionState::Idle | SessionState::Closed));
+        let rests = pm.is_none_or(|pm| matches!(pm.state, SessionState::Idle | SessionState::Closed | SessionState::Failed(_)));
+        let closed = if pm.is_none_or(|pm| pm.state == SessionState::Closed) {
+            " (PM 창이 닫혀 있음)"
+        } else if rests && records.sessions_of(task).any(|row| asker_name(&row.name) == Some(PM_NAME)) {
+            " (PM 이 앞 대화의 답을 기다림)"
+        } else {
+            ""
+        };
+        // 단계가 없는 줄.
+        let plain = |id: String, title: String, turn: Turn, now: String| WorkLine { task: task.to_string(), id, title, tickets: Vec::new(), steps: Vec::new(), begun: true, turn, now };
+        let (mut listed, mut slots, mut lines) = (Vec::new(), Vec::new(), Vec::new());
         let next = board_next(ctx, records, &trees, task).unwrap_or_else(|error| {
             found.notes.push(reason_line(error));
+            lines.push(plain(format!("unread-{task}"), "일의 목록을 읽지 못함".into(), Turn::Stuck, format!("멈춤: {}{closed}", Halt::Record.text())));
             Default::default()
         });
         found.notes.extend(next.unread);
-        let (mut listed, mut slots, mut lines) = (Vec::new(), Vec::new(), Vec::new());
         for work in next.works {
             let holds = |own: &Work| own.cluster.as_deref() == Some(&work.id) || own.ticket.as_ref().is_some_and(|id| work.tickets.iter().any(|(known, _, _)| known == id));
             let own: Vec<(&SessionRow, &Work)> = open_work(records, task).filter(|(_, own)| holds(own)).collect();
             listed.extend(own.iter().map(|(row, work)| work_key(row, work)));
             slots.extend(work.by_pm.clone());
-            let line = view.work_line(task, work, &own, closed);
+            let line = view.work_line(task, work, &own, rests, closed);
             titles.extend(own.iter().map(|(row, _)| (row.id, line.title.clone())));
             lines.push(line);
         }
         let of_pm = |id: String, title: String, doing: String, done: String| {
-            let (turn, now) = if rests { (Turn::Pm, done) } else { (Turn::Working, doing) };
-            WorkLine { task: task.to_string(), id, title, tickets: Vec::new(), steps: Vec::new(), begun: true, turn, now }
+            let (turn, now) = if rests { (Turn::Pm, done + closed) } else { (Turn::Working, doing) };
+            plain(id, title, turn, now)
         };
         let releases = unfinished_releases(ctx, records, &trees, task).unwrap_or_else(|error| {
             found.notes.push(reason_line(error));
@@ -277,7 +299,18 @@ pub(crate) fn progress(ctx: &Ctx, records: &Records, shown: &[Shown], tasks: &[&
         let several = releases.iter().any(|(repo, _)| *repo != releases[0].0);
         for (repo, version) in releases {
             let of = if several { format!(" ({repo})") } else { String::new() };
-            lines.push(of_pm(format!("release-{repo}"), format!("릴리즈 {version}{of}"), "PM 이 하는 중".into(), "PM 이 하던 중".into()));
+            let (id, title) = (format!("release-{repo}-{version}"), format!("릴리즈 {version}{of}"));
+            // 브랜치 없는 슬롯 둘이 같은 릴리즈를 들 수 있다.
+            if lines.iter().any(|line| line.id == id) {
+                continue;
+            }
+            // 릴리즈의 CI 는 끝나면 PM 을 깨운다.
+            if rests && watched.contains(&repo) {
+                in_ci.push(task);
+                lines.push(plain(id, title, Turn::Working, format!("CI 가 끝나기를 기다림{closed}")));
+            } else {
+                lines.push(of_pm(id, title, "PM 이 하는 중".into(), "PM 이 하던 중".into()));
+            }
         }
         let files = pm.map_or(0, |pm| pm.editing.iter().filter(|(slot, _)| slot == HOME_FILES || !slots.contains(slot)).count());
         if files > 0 {
@@ -297,7 +330,7 @@ pub(crate) fn progress(ctx: &Ctx, records: &Records, shown: &[Shown], tasks: &[&
         let text = match shown.attention.as_ref().and_then(|attention| attention.user) {
             Some(turn) => Some(view.user_text(row, turn)),
             None if row.is_pm() => {
-                let (text, note) = view.pm_turn(shown, begun.contains(&row.task.as_str()));
+                let (text, note) = view.pm_turn(shown, begun.contains(&row.task.as_str()), in_ci.contains(&row.task.as_str()));
                 found.notes.extend(note);
                 text
             }

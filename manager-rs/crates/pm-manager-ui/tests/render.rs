@@ -4,7 +4,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use dioxus::prelude::*;
-use pm_manager_model::{BridgeError, CheckEntry, ConfKeysDocument, Project, ConfSection, ConfValues, Edits, Entry, Progress, RenameTarget, SessionsEntry, SettingsEntry, SlotParent,
+use pm_manager_model::{BridgeError, CheckEntry, ConfKeysDocument, Project, ConfSection, ConfValues, Edits, Entry, Progress, RenameTarget, SessionsEntry, SettingsEntry, SlotParent, Turn,
                        SlotRemote as SlotRemoteValue, SlotUpstream, StatusDocument, VerifyEffective, VerifySource};
 use pm_manager_ui::{AppBridge, AppCalls, AreaState, ConfigTab, ConfirmDialog, Header, NewProjectDialog, ProgressSection, ProjectList, RefreshBar, ProjectRun, ProjectRunProvider, QuestionMode, ReceivedOutput, Runner, HomeBridge, HomeCalls,
                     SessionTable, SettingsBridge, SettingsCalls,
@@ -1050,6 +1050,18 @@ fn progress_is_told_in_words() {
     assert_eq!(html.matches("<button").count(), 1 + 6, "복사 하나와 티켓 번호");
     let waiting = element(&html, "works-waiting").expect("시작하지 않은 일");
     assert!(!has_attribute(&waiting, "open"), "진행 중인 일이 있으면 접는다");
+}
+
+/// 빨간색은 사용자가 할 일에만 쓴다.
+#[test]
+fn only_my_turn_is_red() {
+    let mut entry = session_entry();
+    for (turn, mine) in [(Turn::User, true), (Turn::Stuck, false), (Turn::Pm, false), (Turn::Working, false)] {
+        let works = &mut entry.document.as_mut().expect("목록").progress.works;
+        works.iter_mut().find(|work| work.id == "C-coupon").expect("일").turn = turn;
+        let work = element(&progress(entry.clone()), "work-C-coupon").expect("일");
+        assert_eq!((work.contains("text-red-700"), work.contains("text-amber-800")), (mine, turn == Turn::Stuck), "{work}");
+    }
 }
 
 /// 비었을 때, 읽는 중일 때, 읽지 못했을 때의 말이 다르다. 읽지 못했으면 할 것이 없다고 하지 않는다.

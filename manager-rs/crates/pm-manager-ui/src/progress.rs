@@ -169,7 +169,9 @@ fn WorkTitle(work: WorkLine, several: bool, on_open: Callback<(String, String)>)
 #[component]
 fn WorkItem(work: WorkLine, several: bool, on_open: Callback<(String, String)>) -> Element {
     let tone = match work.turn {
-        Turn::User | Turn::Stuck => "font-medium text-red-700",
+        // 빨간색은 사용자가 할 일에만 쓴다.
+        Turn::User => "font-medium text-red-700",
+        Turn::Stuck => "font-medium text-amber-800",
         Turn::Working => "text-slate-600",
         Turn::Pm => "text-slate-800",
     };

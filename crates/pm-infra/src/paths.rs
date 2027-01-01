@@ -749,6 +749,11 @@ pub fn ci_lock_file(home: &Home, repo: &str, commit: &str, branch: &str) -> Path
     ci_log_file(home, repo, commit, branch).with_extension("lock")
 }
 
+/// 잠금 파일의 이름에 든 저장소.
+pub fn ci_lock_repo(path: &Path) -> Option<&str> {
+    path.file_stem()?.to_str()?.rsplitn(3, '-').nth(2)
+}
+
 /// 저장소의 릴리즈 명령을 부르는 사본.
 pub fn release_copy_dir(home: &Home, repo: &str) -> PathBuf {
     test_copies_dir(home).join(format!("release-{repo}"))

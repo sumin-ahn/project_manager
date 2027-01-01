@@ -330,7 +330,7 @@
       },
       {
         "task": "live",
-        "id": "release-shop",
+        "id": "release-shop-v2.0.0",
         "title": "릴리즈 v2.0.0",
         "tickets": [],
         "steps": [],

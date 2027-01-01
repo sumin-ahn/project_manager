@@ -98,11 +98,15 @@ const LINES_PER_LABEL: usize = 3;
 const OPEN_LABEL: &str = "PM 으로 열기";
 const FILL_LABEL: &str = "본문 채우기";
 pub(crate) const WAITING_LABEL: &str = "기다림";
+pub(crate) const DEVELOP_LABEL: &str = "구현 맡기기";
+/// 리뷰가 되돌린 구현을 맡길 때의 이름표. 명령은 같다.
+pub(crate) const FIX_LABEL: &str = "수정 맡기기";
 const SUBMIT: &str = "`pm session submit '<제목>'`";
 const OTHER: &str = "다른 일";
 const DRAFT: &str = "draft";
 const CLAIMED: &str = "claimed";
 const DONE: &str = "done";
+const BLOCKED: &str = "blocked";
 const REVIEWER: &str = SessionRole::CodeReviewer.as_str();
 
 /// 부른 세션이 지금 할 수 있는 일. `caller` 가 없으면 등록하지 않은 세션이다.
@@ -465,7 +469,7 @@ pub struct BoardNext {
     pub unread: Vec<String>,
 }
 
-/// 이 task 의 초안, 열린, 잡은 티켓들의 다음 일과 단계를 묶음마다. 올리기와 잡기는 맡길 때 함께 한다.
+/// 이 task 의 초안, 열린, 잡은, 막아 둔 티켓들의 다음 일과 단계를 묶음마다. 올리기와 잡기는 맡길 때 함께 한다.
 pub fn board_next(ctx: &Ctx, records: &Records, trees: &CodeTrees, task: &str) -> Result<BoardNext, PmError> {
     let areas = areas_rows(&ctx.home)?;
     let user = user_name(&ctx.home, ctx.git, None)?;
@@ -478,12 +482,14 @@ pub fn board_next(ctx: &Ctx, records: &Records, trees: &CodeTrees, task: &str) -
     let mut next = BoardNext::default();
     // 묶음마다의 항목. 이름표를 고르는 데 쓴다.
     let mut own: Vec<Vec<NextItem>> = Vec::new();
-    for status in ["claimed", "open", DRAFT] {
+    for status in [CLAIMED, "open", DRAFT, BLOCKED] {
+        // 막아 둔 티켓만 남은 묶음도 일이지만 할 일의 줄은 없다.
+        let listed = status != BLOCKED;
         for ticket in viewed(ctx, &inputs, &several_users, status, tickets_dir(&ctx.home).join(status))? {
             let Viewed { id, title, cluster, blank } = match ticket {
                 Ok(ticket) => ticket,
                 Err(problem) => {
-                    next.items.push(stuck(problem.clone()));
+                    next.items.extend(listed.then(|| stuck(problem.clone())));
                     next.unread.push(problem);
                     continue;
                 }
@@ -504,6 +510,7 @@ pub fn board_next(ctx: &Ctx, records: &Records, trees: &CodeTrees, task: &str) -
                     if work.members.is_empty() && work.halt.is_some() {
                         next.unread.extend(items.iter().filter(|item| item.group == NextGroup::Stuck).map(|item| item.text.clone()));
                     }
+                    let items = if listed { items } else { Vec::new() };
                     next.items.extend(items.iter().cloned());
                     next.works.push(work);
                     own.push(items);
@@ -685,6 +692,11 @@ fn stage(ticket: &TicketFacts) -> Result<Stage, PmError> {
     })
 }
 
+/// 리뷰가 본 구현인가. 다시 맡기면 고치는 일이다.
+fn is_returned(ticket: &TicketFacts) -> bool {
+    !implementation_reviews(&ticket.settled_rounds()).is_empty()
+}
+
 /// 자리마다의 단계와 글.
 fn place(ticket: &TicketFacts, stage: &Stage) -> Place {
     let of = |step: Step, doing: &'static str, waiting: &'static str| Place { step, doing, waiting };
@@ -693,7 +705,7 @@ fn place(ticket: &TicketFacts, stage: &Stage) -> Place {
         Stage::ToDesign(_) if sent(SessionRole::Architect) => of(Step::Design, "설계 고치는 중", "설계 고칠 차례"),
         Stage::ToDesign(_) => of(Step::Design, "설계 중", "설계 차례"),
         Stage::ToReviewDesign => of(Step::Design, "설계 확인 중", "설계 확인 차례"),
-        Stage::ToDevelop(_) if !implementation_reviews(&ticket.settled_rounds()).is_empty() => of(Step::Build, "고치는 중", "고칠 차례"),
+        Stage::ToDevelop(_) if is_returned(ticket) => of(Step::Build, "고치는 중", "고칠 차례"),
         Stage::ToDevelop(_) => of(Step::Build, "구현 중", "구현 차례"),
         Stage::Ready if is_pm_direct(ticket) && submit_records(&ticket.text).is_empty() => of(Step::Build, "구현 중", "구현 차례"),
         Stage::ToReview { closable: false } | Stage::ToFinishReview { .. } => of(Step::Review, "리뷰 중", "리뷰 차례"),
@@ -913,7 +925,7 @@ fn ticket_items(ctx: &Ctx, records: &Records, ticket: &TicketFacts, stage: &Stag
     let before = if ticket.status == DONE { after(&[reopen_step(id)]) } else { String::new() };
     Ok(match stage {
         Stage::ToDevelop(_) | Stage::ToDesign(_) if ticket.tier.is_none() => vec![now("난이도 정하기", format!("{id}: `pm board edit {id} --tier <normal|hard>`"))],
-        Stage::ToDevelop(why) => vec![now("구현 맡기기", format!("{id} ({why}): {before}`pm session assign {} {id} '<글>'`", developer_for(ctx, records, ticket, tree)?))],
+        Stage::ToDevelop(why) => vec![now(if is_returned(ticket) { FIX_LABEL } else { DEVELOP_LABEL }, format!("{id} ({why}): {before}`pm session assign {} {id} '<글>'`", developer_for(ctx, records, ticket, tree)?))],
         Stage::ToDesign(why) => {
             // 파일이 한 모듈에 들면 그 모듈을 아는 세션이 설계한다.
             let name = developer_for(ctx, records, ticket, tree)?;

@@ -1,10 +1,15 @@
 //! `pm session list --json` 의 `progress` — 내가 할 것, 일마다의 단계와 차례.
 
-use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION, TASK};
+use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION, SLOT, TASK};
+use pm_core::worktree_records::Waiting;
 use pm_infra::pool_store::edit_records;
 use pm_infra::session_store::write_seen;
 use pm_pycompat::pyjson::{loads, JValue};
 
+/// 앞 세션이 다 하지 않고 쉴 때 지켜보는 프로세스가 적는 표시.
+const IDLE_NOTICE: &str = "idle";
+const APPROVAL_NOTICE: &str = "approval";
+const PM_RESTS: &str = "PM 이 쉬고 있고 도는 일이 없다";
 const WINDOW: &str = "99990000-0000-4000-8000-00000000000b";
 
 pub fn progress(lab: &SessionLab, session: Option<&str>) -> JValue {
@@ -54,6 +59,21 @@ pub fn works(progress: &JValue) -> Vec<Work> {
 /// (제목, 글, 여는 명령이 있는가).
 fn todo(progress: &JValue) -> Vec<(String, String, bool)> {
     rows(progress, "todo").iter().map(|row| (string(row, "title"), string(row, "text"), row.get("command") != Some(&JValue::Null))).collect()
+}
+
+/// 내가 할 것이 쉬는 PM 하나인가.
+fn rests_only(lab: &SessionLab, session: &str) -> bool {
+    let todo = todo(&progress(lab, Some(session)));
+    assert!(todo.len() <= 1, "{todo:?}");
+    todo.first().is_some_and(|(title, text, _)| title == "PM" && text.starts_with(PM_RESTS))
+}
+
+fn mark(lab: &SessionLab, name: &str, notice: &str) {
+    edit_records(&lab.engine_home(), |records| {
+        records.named_mut(TASK, name).unwrap().work.iter_mut().for_each(|work| work.notice = Some(notice.into()));
+        Ok(())
+    })
+    .unwrap();
 }
 
 fn notes(progress: &JValue) -> Vec<String> {
@@ -164,7 +184,15 @@ fn work_without_a_cluster_or_a_session_is_shown() {
     assert_eq!((now.step.as_str(), now.now.as_str(), now.begun), ("구현 차례", "PM 차례: 직접 고치기", false));
     lab.edit(PM_SESSION, &lab.slot().join("a/x.txt"), "고침\n").ok();
     let now = of(CLUSTER).unwrap();
-    assert_eq!((now.step.as_str(), now.now.as_str(), now.begun), ("구현 차례", "PM 이 직접 고치는 중", true));
+    assert_eq!((now.step.as_str(), now.now.as_str(), now.begun), ("구현 중", "PM 이 직접 고치는 중", true));
+    for (status, expected) in [("idle", "PM 이 직접 고치던 중"), ("waiting", "PM 이 직접 고치는 중")] {
+        lab.set_status(PM_SESSION, Some(status));
+        assert_eq!(of(CLUSTER).unwrap().now, expected);
+    }
+    lab.set_status(PM_SESSION, None);
+    let closed = of(CLUSTER).unwrap();
+    assert_eq!((closed.step.as_str(), closed.now.as_str(), closed.turn.as_str()), ("구현 차례", "PM 이 직접 고치던 중 (PM 창이 닫혀 있음)", "pm"));
+    lab.set_status(PM_SESSION, Some("busy"));
     assert!(of("pm-main").is_none(), "묶음의 작업 폴더에서 고치는 것은 그 일의 줄에 있다");
     lab.shell(PM_SESSION, "pm session submit T-0001 'PM 이 고침'").ok();
     assert_eq!(of(CLUSTER).unwrap().now, "PM 차례: 종결");
@@ -216,4 +244,110 @@ fn other_open_work_is_a_line_and_a_previous_conversation_is_not() {
     let now = progress(&lab, Some(&next));
     assert_eq!(todo(&now)[0].0, "문서 정리 (order.md)");
     assert_eq!(works(&now)[0].id, line.id, "내 차례인 일이 맨 위로 온다");
+}
+
+/// 넘긴 PM 이 고치던 티켓과 턴이 오류로 끝난 PM 이 고치던 파일은 고치는 중이 아니다. 사용자가 연 세션의 오류는 내가 할 것이다.
+#[test]
+fn a_pm_that_stopped_is_not_working() {
+    let lab = SessionLab::one_ticket("claude", "progress-handed");
+    lab.set_status(PM_SESSION, Some("busy"));
+    lab.edit(PM_SESSION, &lab.slot().join("a/x.txt"), "고침\n").ok();
+    let first = || works(&progress(&lab, None)).remove(0).now;
+    assert_eq!(first(), "PM 이 직접 고치는 중");
+    lab.shell(PM_SESSION, &format!("pm handoff --task {TASK} --user-ack {TASK} '다음'")).ok();
+    assert_eq!(first(), "PM 이 직접 고치던 중 (PM 창이 닫혀 있음)");
+
+    let lab = SessionLab::opened("opencode", "progress-failed");
+    let pm = lab.pm_session;
+    lab.edit(pm, &lab.home.join(".project_manager/wiki/status.md"), "고침\n").ok();
+    for (status, expected) in [("busy", "PM 이 고치는 중 (파일 1개)"), ("failed", "PM 이 고치던 중 (파일 1개)")] {
+        lab.set_status(pm, Some(status));
+        let now = progress(&lab, Some(pm));
+        assert_eq!(works(&now).pop().unwrap().now, expected);
+        assert_eq!(todo(&now).iter().map(|(_, text, _)| text.as_str()).collect::<Vec<_>>(), if status == "failed" { vec!["PM 의 턴이 오류로 끝났다. 그 창에서 이어 간다"] } else { vec![] });
+    }
+}
+
+/// 답이나 시험을 기다리는 PM 은 내가 할 것이 아니고, 기다리던 것이 끝났는데도 쉬면 그때 센다.
+#[test]
+fn a_pm_waiting_for_something_known_is_not_mine() {
+    let (lab, next) = SessionLab::handed("claude", "progress-answer");
+    lab.shell(&next, "pm session assign developer T-0001 '글'").ok();
+    let developer = lab.launched();
+    lab.join(&developer);
+    lab.set_status(&developer, None);
+    lab.set_status(&next, Some("idle"));
+    assert!(rests_only(&lab, &next));
+    lab.shell(&next, "pm session send prev:pm '물음'").ok();
+    assert!(!rests_only(&lab, &next));
+    assert!(works(&progress(&lab, Some(&next)))[0].now.ends_with(" (PM 이 앞 대화의 답을 기다림)"));
+    lab.shell(&next, "pm session end prev:pm --force").ok();
+    lab.shell(&next, "pm session inbox").ok();
+    assert!(rests_only(&lab, &next));
+
+    // 구현을 낸 일의 리뷰 앞에 전체 시험이 돈다.
+    let (lab, developer) = SessionLab::submitted("progress-tests");
+    lab.set_status(PM_SESSION, Some("idle"));
+    lab.set_status(&developer, Some("idle"));
+    lab.shell(PM_SESSION, "pm session inbox").ok();
+    assert!(rests_only(&lab, PM_SESSION));
+    edit_records(&lab.engine_home(), |records| {
+        let waiting = Waiting { cluster: CLUSTER.into(), name: "code-reviewer".into(), text: "글".into(), harness: None, model: None, new: false, since: "2026-12-25T00:00:00+09:00".into() };
+        records.leases.iter_mut().find(|lease| lease.slot == SLOT).unwrap().waiting.push(waiting);
+        Ok(())
+    })
+    .unwrap();
+    assert!(!rests_only(&lab, PM_SESSION));
+}
+
+/// 앞의 표시가 남아 있어도 지금 일하거나 허용을 기다리는 세션은 멈춘 것이 아니다. 오래 움직임이 없는 것은 일하는 중이어도 멈춤이다.
+#[test]
+fn an_old_mark_does_not_stop_a_session() {
+    let (lab, developer) = SessionLab::developing("claude", "progress-marks");
+    lab.fill_round(&developer, "T-0001/01-developer.md", "한 일");
+    lab.set_status(PM_SESSION, Some("idle"));
+    let turn = || works(&progress(&lab, Some(PM_SESSION))).remove(0).turn;
+    for (notice, status, expected, pm) in [(IDLE_NOTICE, "idle", "stuck", true), (IDLE_NOTICE, "busy", "working", false), ("stalled", "busy", "stuck", true), (APPROVAL_NOTICE, "waiting", "user", false)] {
+        mark(&lab, "developer", notice);
+        lab.set_status(&developer, Some(status));
+        assert_eq!((turn().as_str(), rests_only(&lab, PM_SESSION)), (expected, pm), "{notice} {status}");
+    }
+    assert_eq!(todo(&progress(&lab, Some(PM_SESSION)))[0].1, "developer 가 허용을 기다린다. 창을 열어 정한다");
+}
+
+/// 조사만 도는 티켓은 PM 도 이어서 구현을 맡길 수 있다.
+#[test]
+fn research_does_not_hide_the_next_work() {
+    let lab = SessionLab::opened("claude", "progress-research");
+    lab.assigned("researcher", "T-0001");
+    let work = works(&progress(&lab, Some(PM_SESSION))).remove(0);
+    assert_eq!((work.step.as_str(), work.now.as_str(), work.turn.as_str()), ("구현 차례", "researcher 가 조사하는 중, PM 차례: 구현 맡기기", "working"));
+}
+
+/// 진행하던 일의 티켓을 모두 막아도 일은 남는다. 할 일의 줄은 없다. 일의 목록을 통째로 읽지 못하면 일이 없다고 하지 않는다.
+#[test]
+fn held_back_and_unread_work_does_not_vanish() {
+    let (lab, _) = SessionLab::submitted("progress-blocked");
+    lab.set_status(PM_SESSION, Some("busy"));
+    // 둘째 티켓은 묶음이 없고 시작하지 않았다.
+    let loose = lab.board().join("tickets/claimed/T-0002-x.md");
+    write(&loose, &std::fs::read_to_string(&loose).unwrap().replace(&format!("cluster: {CLUSTER}\n"), ""));
+    for id in ["T-0001", "T-0002"] {
+        lab.shell(PM_SESSION, &format!("pm board block {id} --reason '사용자의 결정을 기다림'")).ok();
+    }
+    let now = progress(&lab, Some(PM_SESSION));
+    let work = works(&now).remove(0);
+    assert_eq!((work.id.as_str(), work.now.as_str(), work.begun, notes(&now).len()), (CLUSTER, "PM 이 정할 차례", true, 0));
+    let alone = works(&now).pop().unwrap();
+    assert!(alone.id.contains("T-0002") && alone.now == "PM 이 정할 차례" && !alone.begun, "{alone:?}");
+    let shown = lab.shell(PM_SESSION, "pm session").ok();
+    assert!(!shown.contains("T-0001") && !shown.contains("T-0002") && !shown.contains(CLUSTER), "{shown}");
+
+    lab.shell(PM_SESSION, "pm session inbox").ok();
+    lab.set_status(PM_SESSION, Some("idle"));
+    std::fs::write(lab.slots.areas(), b"\xff\xfe").unwrap();
+    let now = progress(&lab, Some(PM_SESSION));
+    let work = works(&now).remove(0);
+    assert_eq!((work.title.as_str(), work.now.as_str(), work.turn.as_str(), work.begun), ("일의 목록을 읽지 못함", "멈춤: PM 이 기록을 확인해야 함", "stuck", true));
+    assert!(notes(&now)[0].contains("utf-8") && rests_only(&lab, PM_SESSION), "{now:?}");
 }

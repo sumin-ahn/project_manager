@@ -1,6 +1,6 @@
 //! 일 하나의 네 단계와 그 글. 판정은 `session_next` 가 하고 여기서는 파일과 git 을 읽지 않는다.
 
-use crate::session_next::NextItem;
+use crate::session_next::{NextItem, DEVELOP_LABEL, FIX_LABEL};
 use pm_core::session_rules::SessionRole;
 
 /// 일이 지나는 단계. 앞의 것이 먼저다.
@@ -28,7 +28,7 @@ impl Step {
     fn labels(self) -> &'static [&'static str] {
         match self {
             Step::Design => &["설계 맡기기", "설계 리뷰 맡기기"],
-            Step::Build => &["구현 맡기기", "직접 고치기"],
+            Step::Build => &[DEVELOP_LABEL, FIX_LABEL, "직접 고치기"],
             Step::Review => &["지적 정하기", "리뷰 맡기기"],
             Step::Merge => &["종결"],
         }
@@ -113,7 +113,7 @@ impl Halt {
         match self {
             Halt::Conflict => "다른 변경과 겹침",
             Halt::TestsFailed => "전체 시험 실패",
-            Halt::Record => "기록을 확인해야 함",
+            Halt::Record => "PM 이 기록을 확인해야 함",
         }
     }
 }
@@ -131,8 +131,8 @@ pub fn step_of(members: &[Member], testing: bool) -> Option<Step> {
     members.iter().map(|member| seat(member, testing).0).min()
 }
 
-/// 네 단계. 티켓이 없으면 빈 목록. `stuck` 이면 지금 단계의 글이 `<단계> 멈춤` 이다.
-pub fn steps(members: &[Member], testing: bool, stuck: bool) -> Vec<StepView> {
+/// 네 단계. 티켓이 없으면 빈 목록. `stuck` 이면 지금 단계의 글이 `<단계> 멈춤` 이다. `by_pm` 은 맡은 세션 없이 PM 이 고치는 중인가다.
+pub fn steps(members: &[Member], testing: bool, stuck: bool, by_pm: bool) -> Vec<StepView> {
     let Some(now) = step_of(members, testing) else { return Vec::new() };
     let here: Vec<&Member> = members.iter().filter(|member| seat(member, testing).0 == now).collect();
     let passed = members.len() - here.len();
@@ -140,7 +140,13 @@ pub fn steps(members: &[Member], testing: bool, stuck: bool) -> Vec<StepView> {
         let name = step.name();
         if step == now {
             let first = here.iter().find(|member| !member.roles.is_empty()).unwrap_or(&here[0]);
-            let text = if stuck { format!("{name} 멈춤") } else { seat(first, testing).1.to_string() };
+            let text = if stuck {
+                format!("{name} 멈춤")
+            } else if by_pm {
+                first.place.doing.to_string()
+            } else {
+                seat(first, testing).1.to_string()
+            };
             let of = if passed > 0 { format!(" ({passed}/{} 끝)", members.len()) } else { String::new() };
             return StepView { state: StepState::Now, text: text + &of };
         }
@@ -176,7 +182,7 @@ mod tests {
     }
 
     fn shown(members: &[Member], testing: bool, stuck: bool) -> String {
-        steps(members, testing, stuck).iter().map(|step| if step.state == StepState::Now { format!("[{}]", step.text) } else { step.text.clone() }).collect::<Vec<_>>().join(" > ")
+        steps(members, testing, stuck, false).iter().map(|step| if step.state == StepState::Now { format!("[{}]", step.text) } else { step.text.clone() }).collect::<Vec<_>>().join(" > ")
     }
 
     #[test]
@@ -202,6 +208,7 @@ mod tests {
         ] {
             assert_eq!(shown(&members, testing, stuck), expected);
         }
+        assert_eq!(steps(&[direct(BUILD)], false, false, true)[1].text, "구현 중");
         assert_eq!(Member { blocked: true, ..member(BUILD, &[]) }.text(), "막아 둠");
     }
 }
