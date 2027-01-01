@@ -503,6 +503,8 @@ const MESSAGE_TOOL: &str = "SendMessage";
 /// 1.x 가 관리자 앱을 띄우던 허용과 2.x 의 허용.
 const OLD_ALLOW: &str = "Bash(./pm-config.sh manager)";
 const PM_ALLOW: &str = "Bash(pm *)";
+/// `pm` 을 묻지 않게 하는 같은 뜻의 허용.
+const PM_ALLOWED_BY: [&str; 3] = [PM_ALLOW, "Bash(pm:*)", "Bash"];
 
 /// 고친 `.claude/settings.json` 을 2.x 에 맞게 바꾼 글.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -534,9 +536,10 @@ pub fn carry_settings(settings: &str, shipped: &str) -> Result<CarriedSettings, 
     Ok(CarriedSettings { text, lines, done })
 }
 
-/// 설정에 `Bash(pm *)` 허용이 없어 Claude Code 가 `pm` 을 부를 때 묻는가. 설정을 읽을 수 없으면 `Err` 다.
+/// 설정에 `Bash(pm *)` 나 같은 뜻의 허용이 없어 Claude Code 가 `pm` 을 부를 때 묻는가. 설정을 읽을 수 없으면 `Err` 다.
 pub fn asks_before_pm(settings: &str) -> Result<bool, String> {
-    Ok(!allows(&read_settings(settings)?, PM_ALLOW))
+    let document = read_settings(settings)?;
+    Ok(!PM_ALLOWED_BY.iter().any(|command| allows(&document, command)))
 }
 
 fn read_settings(text: &str) -> Result<JValue, String> {
@@ -1542,6 +1545,9 @@ mod tests {
         assert_eq!(carried.text, with_stop_hook(&swapped, SHIPPED_SETTINGS).unwrap().unwrap());
         assert_eq!(carry_settings(&carried.text, SHIPPED_SETTINGS), Ok(CarriedSettings { text: carried.text.clone(), lines: 0, done: Vec::new() }), "두 번 해도 같다");
         assert!(asks_before_pm(&v111).unwrap() && !asks_before_pm(&carried.text).unwrap() && asks_before_pm("{}").unwrap());
+        for (allow, asks) in [("Bash(pm:*)", false), ("Bash", false), ("Bash(pm)", true), ("Bash(pm-x *)", true)] {
+            assert_eq!(asks_before_pm(&format!("{{\"permissions\": {{\"allow\": [\"Read\", \"{allow}\"]}}}}")), Ok(asks), "{allow}");
+        }
 
         // 기다리는 훅은 이미 있다. 그 밖의 두 자리만 본다.
         let check = r#""hooks": [{"type": "command", "command": "pm hook claude git-check"}]"#;

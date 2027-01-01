@@ -1,6 +1,6 @@
 //! 1.x 의 틀에서 온 진입 문서(`CLAUDE.md`, `AGENTS.md`)를 2.x 의 짧은 문서로 옮기는 규칙. v2.1.0 에서 1.x 이전과 함께 지운다.
 //!
-//! 줄마다 1.x 의 글인지 `bridge_v1_entry_lines.txt` 로 가르고, 1.x 의 글이 아닌 줄은 모두 새 문서로 옮긴다. 한 줄 설명, 고유 제약, 폴더 표의 줄, 직접 쓴
+//! 줄마다 1.x 의 글인지 `bridge_v1_entry_lines.txt` 로 가르고(있던 자리가 다르면 사용자의 글이다. 주석 속 예시를 꺼내 쓴 줄이 그렇다), 1.x 의 글이 아닌 줄은 모두 새 문서로 옮긴다. 한 줄 설명, 고유 제약, 폴더 표의 줄, 직접 쓴
 //! 절은 제자리로 가고, 1.x 의 절에 더한 나머지는 끝의 절 하나에 1.x 의 절마다 모은다. 1.x 의 줄과 글자가 같은 줄은 1.x 의 것으로 본다.
 
 use crate::bridge_rules::{is_interpreter_word, rewrite_text, WORD_BREAK};
@@ -9,7 +9,7 @@ use crate::install_rules::FREE_FORM_TOKENS;
 use crate::markdown_text::strip_code;
 use crate::sha256::sha256_hex;
 use pm_pycompat::pyfmt::{py_rstrip, py_strip};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 const V1_LINES_TEXT: &str = include_str!("bridge_v1_entry_lines.txt");
@@ -28,15 +28,46 @@ const FOLDERS_TODO: &str = "<!-- TODO: 이 프로젝트의 코드 폴더";
 const TODO_HEAD: &str = "<!-- TODO: ";
 const GATHERED: &str = "## 1.x 의 절에 적어 둔 글";
 const GATHERED_NOTE: &str = "1.x 문서의 절에 이 프로젝트가 더한 글이다. 맞는 절로 옮기고 이 절을 지운다.";
-const LABEL_HEAD: &str = "### ";
+/// 모은 절 안에서 1.x 의 절마다 붙이는 제목의 머리. 사용자의 소제목과 갈린다.
+const LABEL_HEAD: &str = "### 1.x 의 절: ";
 /// 첫 제목 앞의 글을 모을 때의 이름.
 const BEFORE_HEADINGS: &str = "머리말";
 const COMMENT_OPEN: &str = "<!--";
 const COMMENT_CLOSE: &str = "-->";
-const FENCES: [&str; 2] = ["```", "~~~"];
+const FENCES: [char; 2] = ['`', '~'];
+const FENCE_LENGTH: usize = 3;
+/// 견줄 때 해석기 이름 대신 넣는 낱말.
+const ANY_INTERPRETER: &str = "python";
 
-/// 줄 하나, 또는 여는 줄부터 닫는 줄까지의 코드 블록이나 주석.
-type Block<'a> = Vec<&'a str>;
+/// 줄이 있는 자리. 1.x 의 줄은 1.x 에서 있던 자리에 있을 때만 1.x 의 것이다.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Text,
+    Comment,
+    Code,
+    /// 블록을 여닫는 줄.
+    Edge,
+}
+
+impl Place {
+    /// 자료에 적은 글자.
+    fn mark(self) -> char {
+        match self {
+            Place::Text => 't',
+            Place::Comment => 'c',
+            Place::Code => 'f',
+            Place::Edge => 'e',
+        }
+    }
+}
+
+/// 본문의 줄 하나, 또는 여는 줄부터 닫는 줄까지의 코드 블록이나 주석.
+struct Block<'a> {
+    place: Place,
+    lines: Vec<&'a str>,
+    /// 닫는 줄이 원문에 있었는가.
+    closed: bool,
+}
 
 struct Section<'a> {
     /// 제목 줄. 첫 제목 앞의 글이면 비어 있다.
@@ -45,24 +76,29 @@ struct Section<'a> {
     blocks: Vec<Block<'a>>,
 }
 
-/// 해석기 이름, TODO 표시, 낱말 사이의 글자를 뺀 줄.
+/// 해석기 이름을 하나로 맞추고 TODO 표시와 줄 끝의 빈칸을 뺀 줄. 나머지 글자는 들여쓰기까지 그대로다.
 fn plain(line: &str) -> String {
-    py_rstrip(&line.replace(TODO_MARKER, "")).split(WORD_BREAK).filter(|word| !is_interpreter_word(word)).collect()
+    let line = line.replace(TODO_MARKER, "");
+    let same = |piece: &str| {
+        let word = piece.strip_suffix(WORD_BREAK).unwrap_or(piece);
+        if is_interpreter_word(word) { format!("{ANY_INTERPRETER}{}", &piece[word.len()..]) } else { piece.to_string() }
+    };
+    py_rstrip(&line).split_inclusive(WORD_BREAK).map(same).collect()
 }
 
-fn v1_lines() -> &'static BTreeSet<&'static str> {
-    static LINES: OnceLock<BTreeSet<&'static str>> = OnceLock::new();
-    LINES.get_or_init(|| V1_LINES_TEXT.lines().filter(|line| !line.starts_with('#')).collect())
+/// 줄의 해시와 그 줄이 있던 자리들.
+fn v1_lines() -> &'static BTreeMap<&'static str, &'static str> {
+    static LINES: OnceLock<BTreeMap<&'static str, &'static str>> = OnceLock::new();
+    LINES.get_or_init(|| V1_LINES_TEXT.lines().filter(|line| !line.starts_with('#')).filter_map(|line| line.split_once(' ')).collect())
 }
 
 fn project_name(line: &str) -> Option<&str> {
     py_strip(line).strip_prefix(NAME_HEAD)?.strip_suffix(NAME_TAIL)
 }
 
-/// 빈 줄이거나 1.x 의 진입 문서에 있던 줄인가.
-fn is_v1(line: &str) -> bool {
-    let plain = plain(line);
-    py_strip(line).is_empty() || project_name(line).is_some() || !plain.is_empty() && v1_lines().contains(&sha256_hex(plain.as_bytes())[..HASH_CHARS])
+/// 빈 줄이거나 1.x 의 진입 문서의 그 자리에 있던 줄인가.
+fn is_v1(line: &str, place: Place) -> bool {
+    is_blank(line) || project_name(line).is_some() || v1_lines().get(&sha256_hex(plain(line).as_bytes())[..HASH_CHARS]).is_some_and(|places| places.contains(place.mark()))
 }
 
 /// 제목 줄이면 `#` 의 수, 아니면 0.
@@ -78,32 +114,45 @@ fn title(line: &str) -> &str {
     if rest.len() < text.len() { rest.strip_prefix(". ").unwrap_or(text) } else { text }
 }
 
-/// 코드 블록이나 여러 줄 주석을 여는 줄이면 닫는 글.
-fn block_end(line: &str) -> Option<&'static str> {
-    if let Some(fence) = FENCES.into_iter().find(|fence| line.trim_start().starts_with(fence)) {
-        return Some(fence);
+/// 코드 블록이나 여러 줄 주석을 여는 줄이면 그 자리와 닫는 글. 울타리는 들여쓰기와 길이까지 여는 줄과 같다.
+fn opened(line: &str) -> Option<(Place, &str)> {
+    let text = line.trim_start();
+    for mark in FENCES {
+        let rest = text.trim_start_matches(mark);
+        // 백틱 뒤에 백틱이 또 있으면 한 줄 코드다.
+        if text.len() - rest.len() >= FENCE_LENGTH && !(mark == '`' && rest.contains(mark)) {
+            return Some((Place::Code, &line[..line.len() - rest.len()]));
+        }
     }
     let text = strip_code(line);
-    (text.rfind(COMMENT_OPEN)? >= text.rfind(COMMENT_CLOSE).map_or(0, |at| at + 1)).then_some(COMMENT_CLOSE)
+    (text.rfind(COMMENT_OPEN)? >= text.rfind(COMMENT_CLOSE).map_or(0, |at| at + 1)).then_some((Place::Comment, COMMENT_CLOSE))
+}
+
+fn closes(line: &str, place: Place, end: &str) -> bool {
+    if place == Place::Comment {
+        return line.contains(end);
+    }
+    // 여는 울타리와 같은 글자만, 그 길이 이상이다.
+    let (fence, line) = (end.trim_start(), py_strip(line));
+    line.strip_prefix(fence).is_some_and(|rest| rest.chars().all(|c| fence.starts_with(c)))
 }
 
 /// 줄들을 블록으로 나눈다. 닫지 않은 블록에는 닫는 글을 더한다. 그러지 않으면 뒤에 붙는 글이 그 안에 든다.
 fn blocks<'a>(lines: &[&'a str]) -> Vec<Block<'a>> {
     let (mut found, mut rest) = (Vec::new(), lines);
     while let [first, after @ ..] = rest {
-        let Some(end) = block_end(first) else {
-            found.push(vec![*first]);
+        let Some((place, end)) = opened(first) else {
+            found.push(Block { place: Place::Text, lines: vec![*first], closed: true });
             rest = after;
             continue;
         };
-        let closes = |line: &&str| if end == COMMENT_CLOSE { line.contains(end) } else { line.trim_start().starts_with(end) };
-        match after.iter().position(closes) {
+        match after.iter().position(|line| closes(line, place, end)) {
             Some(at) => {
-                found.push(rest[..at + 2].to_vec());
+                found.push(Block { place, lines: rest[..at + 2].to_vec(), closed: true });
                 rest = &rest[at + 2..];
             }
             None => {
-                found.push([rest, &[end]].concat());
+                found.push(Block { place, lines: [rest, &[end]].concat(), closed: false });
                 rest = &[];
             }
         }
@@ -115,10 +164,10 @@ fn blocks<'a>(lines: &[&'a str]) -> Vec<Block<'a>> {
 fn sections<'a>(lines: &[&'a str]) -> Vec<Section<'a>> {
     let mut found = vec![Section { heading: "", from_v1: true, blocks: Vec::new() }];
     for block in blocks(lines) {
-        let level = if block.len() == 1 { depth(block[0]) } else { 0 };
-        let from_v1 = level > 0 && is_v1(block[0]);
+        let level = if block.place == Place::Text { depth(block.lines[0]) } else { 0 };
+        let from_v1 = level > 0 && is_v1(block.lines[0], Place::Text);
         if from_v1 || [1, 2].contains(&level) {
-            found.push(Section { heading: block[0], from_v1, blocks: Vec::new() });
+            found.push(Section { heading: block.lines[0], from_v1, blocks: Vec::new() });
         } else if let Some(section) = found.last_mut() {
             section.blocks.push(block);
         }
@@ -126,35 +175,65 @@ fn sections<'a>(lines: &[&'a str]) -> Vec<Section<'a>> {
     found
 }
 
-/// 1.x 의 줄이 아닌 것. 글자가 없는 줄(빈 줄, 표의 칸막이)은 바로 앞 줄을 남겼을 때만 남긴다.
-fn own_lines<'a>(lines: &[&'a str], mut kept_last: bool) -> Vec<&'a str> {
-    let keep = |line: &&&str| {
-        kept_last = !is_v1(line) || kept_last && !line.chars().any(char::is_alphanumeric);
-        kept_last
-    };
-    lines.iter().filter(keep).copied().collect()
+/// 블록에서 사용자가 쓴 줄. 여닫는 줄이 1.x 의 것이 아니면 사용자의 블록이라 통째로 남긴다. 1.x 의 블록이면 1.x 의 줄이 아닌 것만 여닫는 줄과 함께 남긴다.
+fn own_block<'a>(block: &Block<'a>) -> Vec<&'a str> {
+    let [head, inner @ .., tail] = &block.lines[..] else { return Vec::new() };
+    if !is_v1(head, Place::Edge) || block.closed && !is_v1(tail, Place::Edge) {
+        return block.lines.clone();
+    }
+    let mut kept_last = false;
+    let own: Vec<&str> = inner.iter().copied().filter(|line| keeps(!is_v1(line, block.place), line, &mut kept_last)).collect();
+    if own.is_empty() { own } else { [&[*head], &own[..], &[*tail]].concat() }
 }
 
-/// 블록을 여닫는 줄에 사용자의 글이 없는가. 표시만 있는 줄은 해시로 가를 글이 없다.
-fn is_v1_edge(line: &str) -> bool {
-    is_v1(line) || py_strip(line).chars().all(|c| matches!(c, '`' | '~'))
+/// 줄을 남기는가. 글자가 없는 줄(빈 줄, 표의 칸막이)은 1.x 의 줄과 같아도 바로 앞을 남겼으면 남긴다.
+fn keeps(own: bool, line: &str, kept_last: &mut bool) -> bool {
+    *kept_last = own || *kept_last && !line.chars().any(char::is_alphanumeric);
+    *kept_last
 }
 
-/// 1.x 의 절에 사용자가 더한 줄. 코드 블록과 주석은 안에 남길 줄이 있거나 여닫는 줄이 1.x 의 것이 아니면 여닫는 줄과 함께 남긴다.
-fn own_text<'a>(blocks: &[Block<'a>]) -> Vec<&'a str> {
+/// 1.x 의 절에 사용자가 더한 줄. `filled_by_user` 는 사용자가 채우는 절이다. 1.x 가 그 본문에 둔 것은 자리 글과 주석뿐이라, 다른 글은 1.x 의 다른 절에 있던 줄이어도
+/// 사용자의 것이다.
+fn own_text<'a>(blocks: &[Block<'a>], filled_by_user: bool) -> Vec<&'a str> {
     let (mut kept, mut kept_last) = (Vec::new(), false);
     for block in blocks {
-        let own = match &block[..] {
-            [head, inner @ .., tail] => {
-                let inner = own_lines(inner, false);
-                if inner.is_empty() && is_v1_edge(head) && is_v1_edge(tail) { Vec::new() } else { [&[*head], &inner[..], &[*tail]].concat() }
+        match block.place {
+            Place::Text => {
+                let line = block.lines[0];
+                let placed = !filled_by_user || is_blank(line) || line.trim_start().starts_with(COMMENT_OPEN) || [LIMITS_TOKEN, DEFAULT_TAGLINE].contains(&plain(line).as_str());
+                if keeps(!(placed && is_v1(line, Place::Text)), line, &mut kept_last) {
+                    kept.push(line);
+                }
             }
-            line => own_lines(line, kept_last),
-        };
-        kept_last = !own.is_empty();
-        kept.extend(own);
+            _ => {
+                let own = if filled_by_user && block.place == Place::Code { block.lines.clone() } else { own_block(block) };
+                kept_last = !own.is_empty();
+                kept.extend(own);
+            }
+        }
     }
     kept
+}
+
+/// 1.x 의 폴더 표에 사용자가 더하거나 고친 줄을 블록들에서 떼어 낸다. 1.x 의 표의 줄에 이어진 것만이다(사이의 한 줄 주석은 이어진 것으로 본다). 코드 블록, 주석, 따로 둔 표는
+/// 그대로 둔다.
+fn take_folder_rows<'a>(blocks: &mut Vec<Block<'a>>) -> Vec<&'a str> {
+    let (mut rows, mut in_table) = (Vec::new(), false);
+    blocks.retain(|block| {
+        let line = block.lines[0];
+        if block.place == Place::Text && line.trim_start().starts_with(COMMENT_OPEN) {
+            return true;
+        }
+        let written = block.place == Place::Text && line.starts_with('|') && line.chars().any(char::is_alphanumeric);
+        let own = written && !is_v1(line, Place::Text);
+        if own && in_table {
+            rows.push(line);
+            return false;
+        }
+        in_table = written && !own || in_table && block.place == Place::Text && line.starts_with('|');
+        true
+    });
+    rows
 }
 
 fn is_blank(line: &str) -> bool {
@@ -228,21 +307,18 @@ pub fn carry_entry_doc(old: &str, template: &str) -> Option<String> {
         first.from_v1 = true;
         first.heading
     });
-    let name = sections.iter().flat_map(|section| section.blocks.iter().flatten()).find_map(|line| project_name(line)).filter(|name| !name.is_empty());
+    let name = sections.iter().flat_map(|section| section.blocks.iter().flat_map(|block| &block.lines)).find_map(|line| project_name(line)).filter(|name| !name.is_empty());
     let (mut slots, mut own_sections, mut groups) = (Slots::default(), Vec::new(), Vec::new());
-    for section in &sections {
+    for section in &mut sections {
         if !section.from_v1 {
-            own_sections.push(trimmed([vec![section.heading], section.blocks.concat()].concat()));
+            own_sections.push(trimmed(std::iter::once(section.heading).chain(section.blocks.iter().flat_map(|block| block.lines.iter().copied())).collect()));
             continue;
         }
         let label = title(section.heading);
-        let mut own = own_text(&section.blocks);
         if label.ends_with(FOLDERS) {
-            let (rows, rest) = own.into_iter().partition(|line| line.starts_with('|') && line.chars().any(char::is_alphanumeric));
-            slots.folders.extend::<Vec<&str>>(rows);
-            own = rest;
+            slots.folders.extend(take_folder_rows(&mut section.blocks));
         }
-        let own = trimmed(own);
+        let own = trimmed(own_text(&section.blocks, [TAGLINE, LIMITS].contains(&label)));
         match label {
             _ if own.is_empty() => {}
             TAGLINE => add_paragraph(&mut slots.tagline, own),
@@ -270,8 +346,10 @@ pub fn carry_entry_doc(old: &str, template: &str) -> Option<String> {
 
 /// 사람이 나눠 옮길 글을 모은 절의 줄 번호(1부터)와 1.x 의 절 이름. 그 절이 없으면 None 이다.
 pub fn gathered(doc: &str) -> Option<(usize, Vec<String>)> {
-    let at = doc.lines().position(|line| line == GATHERED)? + 1;
-    let labels = doc.lines().skip(at).take_while(|line| !line.starts_with("## ")).filter_map(|line| line.strip_prefix(LABEL_HEAD));
+    let lines: Vec<&str> = doc.lines().collect();
+    let at = lines.iter().position(|line| *line == GATHERED)? + 1;
+    let texts = blocks(&lines[at..]).into_iter().filter(|block| block.place == Place::Text).map(|block| block.lines[0]);
+    let labels = texts.take_while(|line| !line.starts_with("## ")).filter_map(|line| line.strip_prefix(LABEL_HEAD));
     Some((at, labels.map(str::to_string).collect()))
 }
 
@@ -301,6 +379,16 @@ mod tests {
         mark_todo_lines(&filled, &FREE_FORM_TOKENS).map_or(filled, |(text, _)| text)
     }
 
+    fn joined<'a>(blocks: &[Block<'a>]) -> Vec<&'a str> {
+        blocks.iter().flat_map(|block| block.lines.iter().copied()).collect()
+    }
+
+    /// 모은 절에서 1.x 의 절 하나의 글.
+    fn under<'a>(doc: &'a str, label: &str) -> &'a str {
+        let text = doc.split_once(&format!("\n{LABEL_HEAD}{label}\n\n")).unwrap_or_else(|| panic!("{label}\n{doc}")).1;
+        text.split_once(&format!("\n\n{LABEL_HEAD}")).map_or(text.trim_end(), |(text, _)| text)
+    }
+
     /// `old` 의 줄 하나를 바꾼다.
     fn with(text: &str, old: &str, new: &str) -> String {
         assert_eq!(text.matches(old).count(), 1, "{old}");
@@ -309,7 +397,7 @@ mod tests {
 
     #[test]
     fn untouched_documents_become_the_installed_text() {
-        assert!(v1_lines().len() == 980 && v1_lines().iter().all(|hash| hash.len() == HASH_CHARS && hash.bytes().all(|byte| byte.is_ascii_hexdigit())));
+        assert!(v1_lines().len() == 1015 && v1_lines().iter().all(|(hash, places)| hash.len() == HASH_CHARS && places.chars().all(|place| "tcfe".contains(place))));
         let new = TEMPLATES.map(|template| installed(template, ""));
         for interpreter in ["python3", "python", "py", "/opt/v/bin/python3.12", r"C:\v\Scripts\python.exe"] {
             let old = [V100, V150, V190_LITE].map(|text| installed(text, interpreter)).into_iter().chain(V111.map(|text| text.replace("\r\n", "\n").replace("python3", interpreter)));
@@ -327,14 +415,19 @@ mod tests {
 
     #[test]
     fn every_added_text_is_kept() {
-        let texts: [&[&str]; 7] = [
+        let texts: [&[&str]; 11] = [
             &["우리 규칙 하나."],
             &["#### 사용자의 소제목"],
             &["| `deploy/` | 배포 스크립트 |"],
             &["```sh", "make release", "```"],
             &["<!-- 사용자가 적은", "     두 줄 주석 -->"],
-            // 글이 여닫는 줄에만 있다.
-            &["```x``` 로 적지 않는다", "```"],
+            &["```x``` 로 적지 않는다"],
+            // 여닫는 줄에만 새 글이 있다.
+            &["```sh 우리 명령", "python3 .project_manager/tools/board.py list", "```"],
+            &["````md", "```bash", "make check", "```", "````"],
+            // 1.x 가 주석 안에 둔 예시를 꺼내 썼다.
+            &["       - 외부 입력은 sanitize 후에만 핵심 로직/LLM 에 전달."],
+            &["<!--", "| `old/` | 꺼 둔 줄 |", "-->"],
             &["## 배포", "", "- 금요일에는 하지 않는다."],
         ];
         for template in [V100, V150, V190_LITE].map(|text| installed(text, "python3")) {
@@ -343,15 +436,17 @@ mod tests {
             let new = installed(TEMPLATES[0], "");
             for at in 0..=blocks.len() {
                 for text in texts {
-                    if text[0] == "## 배포" && !blocks.get(at).is_none_or(|next| next[0].starts_with("## ")) {
+                    if text[0] == "## 배포" && !blocks.get(at).is_none_or(|next| next.lines[0].starts_with("## ")) {
                         continue;
                     }
-                    let old = [&blocks[..at].concat(), text, &blocks[at..].concat()].concat().join("\n") + "\n";
+                    let old = [&joined(&blocks[..at]), text, &joined(&blocks[at..])].concat().join("\n") + "\n";
                     let carried = carry_entry_doc(&old, TEMPLATES[0]).unwrap();
+                    // 옛 명령만 새 명령이 된다.
+                    let text = rewrite_text(&text.join("\n")).0;
+                    assert!(format!("\n{carried}").contains(&format!("\n{text}\n")), "잃거나 갈라진 글 {text}\n{old}\n=====\n{carried}");
                     let mut rest: Vec<&str> = carried.lines().collect();
-                    for line in text.iter().filter(|line| !line.is_empty()) {
-                        let place = rest.iter().position(|kept| kept == line).unwrap_or_else(|| panic!("잃은 줄 {line}\n{old}\n=====\n{carried}"));
-                        rest.remove(place);
+                    for line in text.lines().filter(|line| !line.is_empty()) {
+                        rest.remove(rest.iter().position(|kept| *kept == line).unwrap());
                     }
                     let known = |line: &&str| line.is_empty() || new.lines().any(|known| known == *line) || [GATHERED, GATHERED_NOTE].contains(line) || line.starts_with(LABEL_HEAD);
                     rest.retain(|line| !known(line));
@@ -362,9 +457,9 @@ mod tests {
         }
         // 닫지 않은 블록은 닫힌다. 그 뒤에 붙는 글이 블록 안에 들지 않는다.
         let base = installed(V150, "python3");
-        for (open, close) in [("```\n우리 명령\n", "```\n"), ("<!-- 우리 메모\n둘째 줄\n", "-->\n")] {
+        for (open, close) in [("```\n우리 명령\n", "```\n"), ("  ~~~~\n  우리 명령\n~~~\n", "  ~~~~\n"), ("<!-- 우리 메모\n둘째 줄\n", "-->\n")] {
             let carried = carry_entry_doc(&format!("{base}{open}"), TEMPLATES[0]).unwrap();
-            assert!(carried.ends_with(&format!("### {FOLDERS}\n\n{open}{close}")), "{carried}");
+            assert!(carried.ends_with(&format!("{LABEL_HEAD}{FOLDERS}\n\n{open}{close}")), "{carried}");
         }
         // 틀에 자리가 없으면 모은다.
         let old = with(&with(&base, DEFAULT_TAGLINE, "결제한다."), "{{PROJECT_CONSTRAINTS}} <!-- TODO: 손으로 채우세요 -->", "- 정수만.");
@@ -393,7 +488,7 @@ mod tests {
         let filled = shown.join("\n") + "\n";
         let filled = with(&filled, "# CLAUDE.md\n", "# CLAUDE.md (결제 서버)\n");
         let filled = with(&with(&filled, PROJECT_TAGLINE_TOKEN, "가맹점의 결제를 받아 정산한다."), LIMITS_TOKEN, "- 금액은 정수로만 다룬다.");
-        let tail = "\n## 배포\n\n- 배포 전에 `pm board list` 를 본다.\n\n## 1.x 의 절에 적어 둔 글\n\n1.x 문서의 절에 이 프로젝트가 더한 글이다. 맞는 절로 옮기고 이 절을 지운다.\n\n### 작업 원칙 (반드시)\n\n- **커밋은 영어로 쓴다.**\n";
+        let tail = "\n## 배포\n\n- 배포 전에 `pm board list` 를 본다.\n\n## 1.x 의 절에 적어 둔 글\n\n1.x 문서의 절에 이 프로젝트가 더한 글이다. 맞는 절로 옮기고 이 절을 지운다.\n\n### 1.x 의 절: 작업 원칙 (반드시)\n\n- **커밋은 영어로 쓴다.**\n";
         let want = format!("{filled}| `src/` | 서버 코드 |\n{tail}");
         let carried = carry_entry_doc(&old, TEMPLATES[0]).unwrap();
         assert_eq!(carried, want);
@@ -411,6 +506,69 @@ mod tests {
         let (head, rest) = old.split_once("### 프로젝트 고유 제약").unwrap();
         let without = carry_entry_doc(&format!("{head}{}", &rest[rest.find("## 배포").unwrap()..]), TEMPLATES[0]).unwrap();
         assert!(!without.contains("고유 제약") && without.contains("## 폴더\n"), "{without}");
+    }
+
+    /// 1.x 가 고유 제약의 주석에 둔 예시를 꺼내 쓴 것과, 1.x 의 다른 절에 있던 글을 옮겨 적은 것은 사용자의 제약이다.
+    #[test]
+    fn limits_taken_from_the_old_examples_are_kept() {
+        let old = V111[0].replace("\r\n", "\n");
+        let (head, rest) = old.split_once(&format!("### {LIMITS}\n")).unwrap();
+        let (seat, rest) = rest.split_once("<!-- TODO: 이").unwrap();
+        let (comment, tail) = rest.split_once("-->\n").unwrap();
+        let examples: Vec<&str> = comment.lines().filter(|line| line.starts_with("       - ")).collect();
+        assert_eq!(examples.len(), 3);
+        let all = [examples[2].trim_start(), examples[0]].join("\n");
+        let moved = "- **최소 변경.** ticket 요구만 수행하고 무관한 리포맷·기능 추가 금지.\n\n```bash\npm board list\n```";
+        assert!(is_v1(moved.lines().next().unwrap(), Place::Text));
+        for text in [examples[2].trim_start().to_string(), examples.join("\n").trim_start().to_string(), format!("- 금액은 정수로만 다룬다.\n{all}\n- 로그에 카드 번호를 남기지 않는다."), moved.to_string()] {
+            // 주석을 지웠거나 그대로 두고 그 앞이나 뒤에 적었다.
+            for body in [format!("\n{text}\n"), format!("\n{text}\n<!-- TODO: 이{comment}-->\n"), format!("{seat}<!-- TODO: 이{comment}-->\n{text}\n")] {
+                let carried = carry_entry_doc(&format!("{head}### {LIMITS}\n{body}{tail}"), TEMPLATES[0]).unwrap();
+                assert!(carried.contains(&format!("## {LIMITS}\n\n{text}\n\n## 폴더\n")), "{text}\n{carried}");
+                assert_eq!(gathered(&carried), None);
+            }
+        }
+    }
+
+    /// 꺼 둔 표의 줄, 폴더 그림, 따로 둔 표는 새 폴더 표로 흩어지지 않는다. 1.x 의 표에 이어 적은 줄만 간다.
+    #[test]
+    fn only_rows_of_the_old_folder_table_move_to_the_new_table() {
+        let base = installed(V150, "python3");
+        let apart = "<!--\n| `old/` | 꺼 둔 줄 |\n-->\n\n```\nsrc\n|-- api\n|-- web\n```\n\n| 서버 | 포트 | 담당 |\n|---|---|---|\n| 결제 | 80 | 가 |";
+        let carried = carry_entry_doc(&format!("{base}| `src/` | 코드 |\n\n{apart}\n"), TEMPLATES[0]).unwrap();
+        assert_eq!(under(&carried, FOLDERS), apart);
+        assert!(carried.contains("자리는 그 안의 `README.md` |\n| `src/` | 코드 |\n\n## 1.x"), "{carried}");
+        let broken = "| `old/` | 글 <!-- 여러 줄\n메모 -->";
+        assert_eq!(under(&carry_entry_doc(&format!("{base}{broken}\n"), TEMPLATES[0]).unwrap(), FOLDERS), broken);
+        // 고친 줄과 표 가운데에 더한 줄도 1.x 의 표에 이어져 있다.
+        let edited = with(&base, "| `.claude/agents/` | researcher", "| `docs/` | 문서 |\n| `.claude/agents/` | 우리 researcher");
+        let carried = carry_entry_doc(&edited, TEMPLATES[0]).unwrap();
+        assert!(carried.contains("`README.md` |\n| `docs/` | 문서 |\n| `.claude/agents/` | 우리 researcher") && gathered(&carried).is_none(), "{carried}");
+    }
+
+    /// 1.x 의 절에 적은 글은 울타리, 표의 칸막이, 빈 줄까지 그대로 이어져 있다.
+    #[test]
+    fn added_blocks_stay_in_one_piece() {
+        let base = installed(V150, "python3");
+        for text in [
+            "````\n```sh\n```\n````\n\n뒤의 글이다.",
+            "````md\n```bash\npm board list\n```\n````\n뒤의 글이다.",
+            "```sh\n``` 이 줄은 닫지 않는다\nmake\n```\n뒤의 글이다.",
+            "~~~\n```\n~~~\n뒤의 글이다.",
+            "```sh\nmake\n`````\n뒤의 글이다.",
+            "| 단계 | 사람 |\n|---|---|\n| 리뷰 | 가 |\n\n첫 문단이다.\n\n둘째 문단이다.",
+        ] {
+            let carried = carry_entry_doc(&with(&base, "### 프로젝트 고유 제약", &format!("{text}\n\n### 프로젝트 고유 제약")), TEMPLATES[0]).unwrap();
+            assert_eq!(under(&carried, "작업 원칙 (반드시)"), text);
+        }
+    }
+
+    /// 안내의 절 이름은 1.x 의 절뿐이고 빠진 것이 없다. 사용자의 소제목과 코드 블록 안의 `## ` 는 세지 않는다.
+    #[test]
+    fn gathered_names_every_old_section() {
+        let old = with(&installed(V150, "python3"), "### 프로젝트 고유 제약", "### 우리 규칙\n\n```sh\n## 배포\n### 1.x 의 절: 가짜\nmake\n```\n\n### 프로젝트 고유 제약");
+        let carried = carry_entry_doc(&format!("{}\n막히면 묻는다.\n", with(&old, "## 작업이 끝나면\n", "## 작업이 끝나면\n\n로그를 본다.\n")), TEMPLATES[0]).unwrap();
+        assert_eq!(gathered(&carried).unwrap().1, ["작업이 끝나면", "작업 원칙 (반드시)", FOLDERS], "{carried}");
     }
 
     #[test]

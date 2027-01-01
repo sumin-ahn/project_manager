@@ -257,7 +257,7 @@ fn edited_entry_documents_become_the_new_ones() {
         assert!(run.out.contains(&format!("  [바꿈] {rel} 를 2.x 의 문서로 바꾸고 직접 쓴 글을 옮겼다 (백업: ")), "{}", run.out);
     }
     let claude = home.read("CLAUDE.md");
-    assert!(claude.contains("\n## 배포\n\n- `pm board list` 를 먼저 본다.\n") && claude.contains("\n### 새 세션 부트스트랩\n\n- 아침에는 배포하지 않는다.\n"), "{claude}");
+    assert!(claude.contains("\n## 배포\n\n- `pm board list` 를 먼저 본다.\n") && claude.contains("\n### 1.x 의 절: 새 세션 부트스트랩\n\n- 아침에는 배포하지 않는다.\n"), "{claude}");
     let line = gathered(&claude).unwrap().0;
     let shown = format!("⚠️ 옮기지 못한 자리 1곳(손으로 고친다. <…> 는 채울 값이다):\n    CLAUDE.md:{line} 1.x 의 절에 적어 둔 글(새 세션 부트스트랩). 맞는 절로 옮기고 이 절을 지운다\n");
     assert!(run.out.contains(&shown) && !run.out.contains("템플릿 변경"), "{}", run.out);
