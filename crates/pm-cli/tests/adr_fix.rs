@@ -195,6 +195,43 @@ fn a_session_asks_before_changing_a_mission_record() {
     assert!(text().contains("status: deprecated\n"));
 }
 
+/// 내부 범위의 기록으로 미션 범위의 결정을 대체하거나 바꿔도 사용자의 확인을 받는다. 미션 범위의 기록이 그대로면 묻지 않는다.
+#[test]
+fn a_session_asks_before_an_internal_record_changes_a_mission_one() {
+    let lab = SessionLab::new("adr-fix-through");
+    session_support::write(&lab.home.join(dec("README.md")), INDEX);
+    for (name, number, more) in [
+        ("0001-first.md", 1, "status: amended\namended_by: [ADR-0003]\nscope: mission\n"),
+        ("0002-second.md", 2, "status: accepted\nscope: internal-process\n"),
+        ("0003-third.md", 3, "status: accepted\nscope: internal-process\namends: [ADR-0001]\n"),
+    ] {
+        session_support::write(&lab.home.join(dec(name)), &record(number, "결정", more, "정한다."));
+    }
+    lab.open_pm();
+    let text = || lab.read(&dec("0001-first.md"));
+    let before = text();
+    let new = "pm adr new --title '새 결정' --summary '바꾼다' --slug";
+    for (command, ack) in [
+        (format!("{new} by-amend --amends ADR-0001"), "by-amend"),
+        (format!("{new} by-supersede --supersedes ADR-0001"), "by-supersede"),
+        ("pm adr edit 2 --supersedes 1".to_string(), "ADR-0002"),
+        ("pm adr edit 3 --amends none".to_string(), "ADR-0003"),
+        ("pm adr discard 3 --reason '잘못'".to_string(), "ADR-0003"),
+    ] {
+        let said = lab.shell(PM_SESSION, &command).exits(1);
+        assert!(said.contains("사용자에게 물을 것: 미션 범위의 결정 ADR-0001 \"결정\"") && said.contains(&format!("`--user-ack {ack}`")), "{command}: {said}");
+        assert_eq!(text(), before, "{command}");
+        lab.shell(PM_SESSION, &format!("{command} --dry-run")).ok();
+    }
+    // 관계가 미션 범위의 기록에 아무것도 적지 않으면 묻지 않는다.
+    lab.shell(PM_SESSION, &format!("{new} by-refine --refines ADR-0001")).ok();
+    lab.shell(PM_SESSION, "pm adr edit 2 --amends 3").ok();
+    assert_eq!(text(), before);
+    lab.shell(PM_SESSION, "pm adr edit 2 --supersedes 1 --user-ack ADR-0002").ok();
+    assert!(text().contains("status: superseded\n"), "{}", text());
+    lab.pm(None, &["adr", "edit", "3", "--amends", "none"]).ok();
+}
+
 /// 세션은 미션 범위 기록의 상태, 관계, 물림을 되돌리지 못하고, 사용자가 칠 줄을 본다. 글과 제목은 되돌린다. 터미널에서는 모두 된다.
 #[test]
 fn a_session_does_not_undo_a_mission_decision() {

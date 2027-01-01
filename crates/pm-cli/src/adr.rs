@@ -5,7 +5,7 @@
 //! 경고 줄은 없다(Python 의 경고 다섯은 쓰기 전 엔진 오류, 다른 동작 1). 끝 줄바꿈이 붙은 slug 는 쓰기 전에 rc 2 다(28).
 
 use crate::cli::{fix_reason, flag, list_option, one_line, text, value, PmCommand};
-use crate::fix_cmd::{fix_json_flag, given, list_text, run_at_home};
+use crate::fix_cmd::{fix_json_flag, given, list_text, run_at_home, Plan};
 use crate::text_arg::fix_texts;
 use clap::{error::ErrorKind, ArgAction, ArgMatches, Command};
 use pm_core::adr_rules::{adr_id, parse_adr_num, summary_problem, validate_slug, BODY_SECTIONS, MISSION};
@@ -14,7 +14,7 @@ use pm_core::fix_rules::{list_edit, ListEdit};
 use pm_core::shell_render::shlex_quote;
 use crate::session_cmd::{confirmed, labeled, refuse_in_sandbox, shared_note, show_next, stop_if_any};
 use pm_infra::adr_contradiction::{collect_reference_scope, default_scope_files, format_advisory};
-use pm_infra::adr_fix::{plan_adr_discard, plan_adr_edit, title_and_scope, AdrEdit};
+use pm_infra::adr_fix::{changed_missions, plan_adr_discard, plan_adr_edit, AdrEdit};
 use pm_infra::adr_issue::{plan_adr, AdrInput};
 use pm_infra::clock::today_local;
 use pm_infra::ctx::Ctx;
@@ -94,7 +94,7 @@ fn number() -> clap::Arg {
 }
 
 fn fix_ack() -> clap::Arg {
-    value("user_ack").long("user-ack").value_name("ADR-NNNN").help("사용자가 미션 범위의 기록을 바꾸는 것을 확인했다. 값은 그 기록의 번호다")
+    value("user_ack").long("user-ack").value_name("ADR-NNNN").help("사용자가 미션 범위의 결정이 바뀌는 것을 확인했다. 값은 이 명령에 준 번호다")
 }
 
 /// 결정 기록의 목록 값. 번호는 `ADR-NNNN` 으로 맞춘다.
@@ -309,6 +309,7 @@ fn cmd_new(ctx: &Ctx, args: &AdrNewArgs) -> Result<Exit, PmError> {
         }
         return Ok(Exit::Success);
     }
+    confirm_missions(ctx, &mut preview, args.user_ack.as_deref(), &args.slug, &format!("새 기록: {}", args.title))?;
     refuse_in_sandbox(ctx)?;
     let recorded = push_record(ctx, Place::Home, &mut |edits| {
         let done = plan_adr(edits, &decisions, &readme, &log, &date, &input)?;
@@ -353,16 +354,28 @@ fn issue_problems(ctx: &Ctx, args: &AdrNewArgs, input: &AdrInput) -> Result<Vec<
     Ok(problems)
 }
 
-/// 미션 범위의 기록을 세션이 바꾸면 사용자의 확인을 받는다. `new` 와 같다.
-fn confirm_mission(ctx: &Ctx, number: u64, ack: Option<&str>, asked: &str) -> Result<(), PmError> {
-    let (title, scope) = title_and_scope(ctx, number)?;
-    let id = adr_id(number);
-    if scope != MISSION || confirmed(ctx, ack, &id)? {
+/// 세션의 편집이 미션 범위의 기록의 상태나 관계를 바꾸면 사용자의 확인을 받는다. 내부 범위의 기록을 고쳐 따라 바뀌는 것도 같다.
+fn confirm_missions(ctx: &Ctx, edits: &mut Edits, ack: Option<&str>, target: &str, why: &str) -> Result<(), PmError> {
+    let changed = changed_missions(ctx, edits)?;
+    if changed.is_empty() || confirmed(ctx, ack, target)? {
         return Ok(());
     }
     Err(PmError::Reject(format!(
-        "멈춤: 미션 범위의 결정은 사용자의 확인이 있어야 한다. 사용자에게 물을 것: 미션 범위의 결정 {id} \"{title}\" {asked} 그러라고 하면 같은 명령에 `--user-ack {id}` 를 붙인다\n바뀐 것 없음"
+        "멈춤: 미션 범위의 결정은 사용자의 확인이 있어야 한다. 사용자에게 물을 것: 미션 범위의 결정 {} 의 상태나 관계를 바꿀까? {why}. 그러라고 하면 같은 명령에 `--user-ack {target}` 를 붙인다\n바뀐 것 없음",
+        changed.join(", ")
     )))
+}
+
+/// 고치거나 물리기 앞의 확인. 미리보기와 어차피 멈출 고침은 묻지 않는다.
+fn confirm_fix(ctx: &Ctx, plan: Plan, dry_run: bool, ack: Option<&str>, number: u64, why: &str) -> Result<(), PmError> {
+    if dry_run {
+        return Ok(());
+    }
+    let mut edits = Edits::in_repo(&ctx.home.root);
+    if plan(ctx, &mut edits)?.blocked.is_empty() {
+        confirm_missions(ctx, &mut edits, ack, &adr_id(number), why)?;
+    }
+    Ok(())
 }
 
 fn edit_line(number: u64, edit: &AdrEdit) -> String {
@@ -389,18 +402,17 @@ fn cmd_edit(ctx: &Ctx, args: &AdrEditArgs) -> Result<Exit, PmError> {
     if let Some(title) = edit.title.as_ref().filter(|title| title.contains('|')) {
         return Err(PmError::Reject(format!("멈춤: 제목에 `|` 를 쓰지 않는다. 색인 표의 칸에 든다: {title}\n바뀐 것 없음")));
     }
-    if !args.dry_run && edit.changes_standing() {
-        confirm_mission(ctx, args.number, args.user_ack.as_deref(), "의 상태나 관계를 바꿀까?")?;
-    }
-    run_at_home(ctx, "adr edit", &edit_line(args.number, &edit), &|ctx, edits| plan_adr_edit(ctx, args.number, &edit, edits), args.dry_run, args.json)
+    let plan = |ctx: &Ctx, edits: &mut Edits| plan_adr_edit(ctx, args.number, &edit, edits);
+    let command = edit_line(args.number, &edit);
+    confirm_fix(ctx, &plan, args.dry_run, args.user_ack.as_deref(), args.number, &format!("부른 명령: {command}"))?;
+    run_at_home(ctx, "adr edit", &command, &plan, args.dry_run, args.json)
 }
 
 fn cmd_discard(ctx: &Ctx, args: &AdrDiscardArgs) -> Result<Exit, PmError> {
-    if !args.dry_run {
-        confirm_mission(ctx, args.number, args.user_ack.as_deref(), &format!("를 물릴까? 까닭: {}.", args.reason))?;
-    }
+    let plan = |ctx: &Ctx, edits: &mut Edits| plan_adr_discard(ctx, args.number, &args.reason, edits);
     let command = format!("pm adr discard {:04}{}", args.number, given("--reason", &args.reason));
-    run_at_home(ctx, "adr discard", &command, &|ctx, edits| plan_adr_discard(ctx, args.number, &args.reason, edits), args.dry_run, args.json)
+    confirm_fix(ctx, &plan, args.dry_run, args.user_ack.as_deref(), args.number, &format!("부른 명령: {command}"))?;
+    run_at_home(ctx, "adr discard", &command, &plan, args.dry_run, args.json)
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use crate::record_undo::{recent, short};
 use crate::ticket_fix::{changed_lines, stopped, Fix};
 use crate::ticket_links::{counted, field, list_field, ticket_of, Mention};
 use pm_core::adr_rules::{
-    adr_id, change_relation, drop_row, flow_list, front_list, parse_adr_num, split_frontmatter, summary_problem, update_row, update_summary, yaml_value, LifecycleVerb, Relation,
+    adr_id, change_relation, MISSION, STANDING, drop_row, flow_list, front_list, parse_adr_num, split_frontmatter, summary_problem, update_row, update_summary, yaml_value, LifecycleVerb, Relation,
 };
 use pm_core::exit::{EngineError, PmError};
 use pm_core::fix_rules::{brief, replace_once, retitled, split_front, ListEdit};
@@ -50,8 +50,8 @@ pub struct AdrEdit {
 }
 
 impl AdrEdit {
-    /// 상태나 다른 결정과의 관계를 바꾸는가. 미션 범위의 기록이면 사용자가 확인한다.
-    pub fn changes_standing(&self) -> bool {
+    /// 상태나 다른 결정과의 관계를 바꾸는가.
+    fn changes_standing(&self) -> bool {
         self.status.is_some() || self.amends.is_some() || self.supersedes.is_some() || self.refines.is_some()
     }
 }
@@ -82,10 +82,26 @@ fn front_of(id: &str, text: &str) -> Result<Value, EngineError> {
     }
 }
 
-/// 그 기록의 제목과 범위.
-pub fn title_and_scope(ctx: &Ctx, number: u64) -> Result<(String, String), PmError> {
-    let record = take(ctx, number, &mut Edits::in_repo(&ctx.home.root))?;
-    Ok((field(&record.front, "title"), field(&record.front, "scope")))
+/// 미션 범위의 기록에서 상태나 다른 결정과의 관계가 바뀌는가. 물림도 상태다.
+pub(crate) fn changes_mission(now: &Value, new: &Value) -> bool {
+    field(now, "scope") == MISSION && STANDING.iter().any(|key| now.get(key) != new.get(key))
+}
+
+/// `edits` 가 상태나 관계를 바꾸는 미션 범위의 기록. 다른 기록의 관계를 따라 바뀌는 것도 든다. `ADR-NNNN "제목"` 꼴이다.
+pub fn changed_missions(ctx: &Ctx, edits: &mut Edits) -> Result<Vec<String>, PmError> {
+    let (decisions, mut now) = (decisions_dir(&ctx.home), Edits::in_repo(&ctx.home.root));
+    let mut found = Vec::new();
+    for path in edits.changed_files() {
+        let number = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.get(..4)?.parse().ok());
+        let (Some(number), true) = (number, path.parent() == Some(decisions.as_path())) else { continue };
+        let id = adr_id(number);
+        let (Some(before), Some(after)) = (now.read_text(&path)?, edits.read_text(&path)?) else { continue };
+        let before = front_of(&id, &before)?;
+        if changes_mission(&before, &front_of(&id, &after)?) {
+            found.push(format!("{id} \"{}\"", field(&before, "title")));
+        }
+    }
+    Ok(found)
 }
 
 fn index_path(ctx: &Ctx) -> PathBuf {

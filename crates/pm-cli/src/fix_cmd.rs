@@ -25,7 +25,7 @@ pub(crate) fn fix_json_flag() -> Arg {
     flag("json", "json").help("프로그램이 읽을 JSON 으로 낸다")
 }
 
-type Plan<'a> = &'a dyn Fn(&Ctx, &mut Edits) -> Result<Fix, PmError>;
+pub(crate) type Plan<'a> = &'a dyn Fn(&Ctx, &mut Edits) -> Result<Fix, PmError>;
 type HomePlan<'a> = &'a dyn Fn(&Ctx, &Fix, &mut Edits) -> Result<Vec<String>, PmError>;
 
 /// 고치는 명령 하나.

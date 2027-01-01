@@ -2,6 +2,7 @@
 //!
 //! 커밋이 바꾼 칸과 줄만 지금 글에서 거꾸로 하므로 그 뒤에 잡혔거나 본문을 고쳤어도 된다. 같은 곳이 또 바뀌었으면 `Fix::blocked` 에 적는다.
 
+use crate::adr_fix::changes_mission;
 use crate::board_git;
 use crate::cluster_store::BRANCH_KEY;
 use crate::ctx::Ctx;
@@ -12,7 +13,6 @@ use crate::session_store::{caller, sessions_in_env};
 use crate::ticket_fix::{changed_lines, cluster_problem, depend_problem, may_fix, ticket_id_at, waits_on, Act, Fix};
 use crate::ticket_links::{field, list_field, waiting_for};
 use crate::ticket_store::{clusters_dir, find_ticket_for_mutation, ticket_now, FindTicketError};
-use pm_core::adr_rules::{MISSION, STANDING};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::fix_rules::{split_front, undo_front, undo_lines, undoable};
 use pm_core::ticket_rules::{parse_ticket_text, TERMINAL_STATUS_DIRS};
@@ -304,11 +304,6 @@ fn waiting_problem(ctx: &Ctx, id: &str, act: Act, now: &[String], new: &[String]
 
 fn shown_name(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-/// 미션 범위의 기록에서 상태나 다른 결정과의 관계가 바뀌는가. 물림도 상태다.
-fn changes_mission(now: &Value, new: &Value) -> bool {
-    field(now, "scope") == MISSION && STANDING.iter().any(|key| now.get(key) != new.get(key))
 }
 
 /// 티켓이 아닌 파일. `beside` 면 티켓과 함께 바뀐 것이라 결과의 뒤에 적는다.
