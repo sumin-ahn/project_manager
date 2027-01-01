@@ -21,6 +21,7 @@ use crate::session_commit::slot_changes;
 use crate::release_run::{integration_sites, release_repos, unfinished_release};
 use crate::session_board::{committed_review_stage, open_work, read_ticket, records_of, review_names, ticket_files, TicketFacts};
 use crate::session_harness::harness_for;
+use crate::session_previous::{asker_of, offer_text, settled};
 use crate::stores::areas_rows;
 use crate::submitted_commits::{unreviewed_commits, LooseCommit};
 use crate::task_store::read_task_todos;
@@ -95,6 +96,7 @@ const LINES_PER_LABEL: usize = 3;
 const OPEN_LABEL: &str = "PM 으로 열기";
 const FILL_LABEL: &str = "본문 채우기";
 const SUBMIT: &str = "`pm session submit '<제목>'`";
+const OTHER: &str = "다른 일";
 const DRAFT: &str = "draft";
 const CLAIMED: &str = "claimed";
 const DONE: &str = "done";
@@ -147,15 +149,18 @@ fn unregistered_items(ctx: &Ctx) -> Result<Vec<NextItem>, PmError> {
     Ok(items)
 }
 
+/// 오류의 까닭 한 줄.
+pub(crate) fn reason_line(error: PmError) -> String {
+    let text = match error {
+        PmError::Reject(text) => text,
+        PmError::Engine(error) => error.detail,
+    };
+    text.trim_start_matches("멈춤: ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// 읽지 못한 곳은 그 까닭 하나로 바꾼다. 나머지를 막지 않는다.
 fn or_stuck(items: Result<Vec<NextItem>, PmError>) -> Vec<NextItem> {
-    items.unwrap_or_else(|error| {
-        let text = match error {
-            PmError::Reject(text) => text,
-            PmError::Engine(error) => error.detail,
-        };
-        vec![stuck(text.trim_start_matches("멈춤: ").split_whitespace().collect::<Vec<_>>().join(" "))]
-    })
+    items.unwrap_or_else(|error| vec![stuck(reason_line(error))])
 }
 
 /// 홈을 새로 받은 PC. 설정과 push 훅은 PC 마다 있어 git 으로 오지 않는다.
@@ -218,12 +223,13 @@ fn home_items(ctx: &Ctx, records: &Records, row: &SessionRow) -> Result<Vec<Next
     Ok(items)
 }
 
-/// `다른 일` 묶음과 끝줄. 상태와 관계없이 쓰는 명령이다. 역할 세션이면 비어 있다.
+/// `다른 일` 묶음과 끝줄. 상태와 관계없이 쓰는 명령이다. 역할 세션에는 앞 대화에 묻는 줄만 있고, 물을 수 없으면 비어 있다.
 pub fn other_lines(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<String>, PmError> {
-    if caller.is_some_and(|row| !row.is_pm()) {
-        return Ok(Vec::new());
-    }
     let records = records_of(ctx)?;
+    let ask = caller.and_then(|row| offer_text(ctx, &records, row)).map(|text| line("앞 대화에 묻기", &text));
+    if caller.is_some_and(|row| !row.is_pm()) {
+        return Ok(ask.map(|ask| vec![OTHER.to_string(), ask]).unwrap_or_default());
+    }
     let task = match (caller, records.tasks.as_slice()) {
         (Some(row), _) => row.task.as_str(),
         (None, [only]) => only.name.as_str(),
@@ -246,7 +252,8 @@ pub fn other_lines(ctx: &Ctx, caller: Option<&SessionRow>) -> Result<Vec<String>
             rows.push(("다른 PM", format!("{} {} 열려 있다. 의견 보내기: `pm session send {to} '<글>'`", open.join(", "), subject_particle(last))));
         }
     }
-    let mut lines = vec!["다른 일".to_string()];
+    let mut lines = vec![OTHER.to_string()];
+    lines.extend(ask);
     lines.extend(rows.iter().map(|(label, text)| line(label, text)));
     lines.push("명령의 목록은 `pm --help`, 고르는 기준은 `pm <명령> --help` 에 있다.".to_string());
     Ok(lines)
@@ -305,6 +312,9 @@ const TEST_TIME: &str = "(시험이 끝날 때까지 기다린다. 시험이 길
 
 /// 지금 할 일을 내거나 막혔을 때의 명령. 기다리는 리뷰는 이름만 보인다.
 fn role_items(ctx: &Ctx, row: &SessionRow) -> Result<Vec<NextItem>, PmError> {
+    if row.is_previous() {
+        return answer_items(ctx, row);
+    }
     let (doing, waiting) = row.now_and_waiting();
     let of = |docs: bool| {
         let mut targets: Vec<&str> = Vec::new();
@@ -345,6 +355,20 @@ fn role_items(ctx: &Ctx, row: &SessionRow) -> Result<Vec<NextItem>, PmError> {
         items.push(now("기다리는 리뷰", review_names(&records_of(ctx)?, row, waiting)));
     }
     Ok(items)
+}
+
+/// 이어 열린 앞 대화가 할 일. 온 물음을 모두 읽은 뒤에 나오고, 답하면 없다.
+fn answer_items(ctx: &Ctx, row: &SessionRow) -> Result<Vec<NextItem>, PmError> {
+    let records = records_of(ctx)?;
+    let asker = asker_of(&ctx.home, &records, row)?.map(|asker| asker.name.as_str());
+    let Some(asker) = asker.filter(|_| row.mail_to <= row.read_to) else { return Ok(Vec::new()) };
+    if settled(&ctx.home, &records, row)? {
+        return Ok(Vec::new());
+    }
+    Ok(vec![now(
+        "답하기",
+        format!("하던 일은 {asker} {} 이어받았다. 이 대화에서 아는 것으로 온 물음에 모아 답한다: `pm session send {asker} '<답>'`. 모르면 모른다고 적는다. 2,000자까지이고 넘으면 나눠 보낸다. 다른 일은 하지 않는다", subject_particle(asker)),
+    )])
 }
 
 // ── 티켓의 다음 일 ──────────────────────────────────────────────────────

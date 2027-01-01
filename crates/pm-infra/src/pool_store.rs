@@ -308,6 +308,15 @@ impl Records {
         self.sessions.iter().find(|row| !session.is_empty() && row.session == session)
     }
 
+    /// 하네스가 새로 준 번호를 적는다. 그 대화를 앞 대화로 기억하는 행의 번호도 함께 바꾼다.
+    pub fn renew_session(&mut self, id: u64, session: &str) {
+        let Some(row) = self.by_id_mut(id) else { return };
+        let old = std::mem::replace(&mut row.session, session.to_string());
+        for previous in self.sessions.iter_mut().filter_map(|row| row.previous.as_mut()).filter(|previous| previous.session == old) {
+            previous.session = session.to_string();
+        }
+    }
+
     /// 행을 더하고 새 등록 번호를 준다.
     pub fn add_session(&mut self, row: SessionRow) -> u64 {
         self.last_session_id += 1;

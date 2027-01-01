@@ -8,7 +8,7 @@
 //! 상태 폴더의 `alive-<pid>` 는 도는 동안 쥐는 잠금이다. `--sleep-child <상태 폴더>` 로 부르면 그 잠금을 쥐고 잠만 잔다.
 //!
 //! `claude` 의 창 없는 세션 명령 넷(실제 2.1.357 로 확인한 동작)에는 언제나 답한다. 세션 하나가 `sessions/<번호>` 파일(한 줄에
-//! `<칸>\t<값>`: `name`, `status`, `waiting`, `cwd`, `stopped_at`)이고, 받은 띄우기는 `launches` 에 `<종류>\t<번호>\t<앞 번호>\t<인자 JSON>` 으로
+//! `<칸>\t<값>`: `name`, `status`, `waiting`, `cwd`, `stopped_at`, 터미널에서 연 창이면 `kind`)이고, 받은 띄우기는 `launches` 에 `<종류>\t<번호>\t<앞 번호>\t<인자 JSON>` 으로
 //! 남는다(종류 `new`, `resume`, `copy`).
 //! - `--bg [옵션] <글>`: 새 번호로 목록에 넣고 `busy` 다.
 //! - `--resume <번호> --bg <글>`: 옵션이 하나도 없고, 멈춘 지 1초가 넘었거나 목록에 없는 세션이면 같은 번호로 잇는다. 아니면 새 번호의
@@ -124,8 +124,9 @@ fn list_sessions(folder: &Path) -> String {
         .map(|id| {
             let fields = session_fields(&folder.join(id));
             let mut row = format!(
-                "{{\"id\": {}, \"kind\": \"background\", \"sessionId\": {}, \"name\": {}, \"cwd\": {}",
+                "{{\"id\": {}, \"kind\": {}, \"sessionId\": {}, \"name\": {}, \"cwd\": {}",
                 json_text(&id[..8]),
+                json_text(field(&fields, "kind").unwrap_or("background")),
                 json_text(id),
                 json_text(field(&fields, "name").unwrap_or_default()),
                 json_text(field(&fields, "cwd").unwrap_or_default())

@@ -16,7 +16,7 @@ use pm_core::git_policy::{Judgment, Verdict};
 use pm_core::home::Home;
 use pm_core::doc_pages::path_matches_covers;
 use pm_core::module_rules::{holders, ModuleDoc};
-use pm_core::session_rules::{command_access, named_in, parse_session_name, hidden_round_named, CommandAccess, SessionRole, PM_NAME};
+use pm_core::session_rules::{asker_name, command_access, named_in, parse_session_name, hidden_round_named, CommandAccess, SessionRole, PM_NAME};
 use crate::session_board::{copy_users, hidden_rounds, reviewed_developer_rounds};
 use pm_core::shell_read::ShellParseResult;
 use pm_pycompat::pyjson::JValue;
@@ -74,9 +74,17 @@ fn ask_module(records: &Records, row: &SessionRow, doc: &ModuleDoc) -> String {
     format!("이 파일은 {} 모듈의 것이다. `pm session send {to} '<부탁>'` 로 부탁한다", doc.name)
 }
 
+/// 물음에 답하는 앞 대화가 고치거나 시키지 못하는 까닭. 앞 대화가 아니면 None 이다.
+fn answer_only(row: &SessionRow) -> Option<String> {
+    asker_name(&row.name).map(|asker| format!("앞 대화는 답만 한다. 고치거나 시킬 것은 답에 적는다: `pm session send {asker} '<답>'`"))
+}
+
 /// 역할 세션이 이 자리에 쓸 수 없는 까닭. 통과면 None. 이미 이 세션이 고치는 중인 파일은 다시 판정하지 않는다. 맡은 범위 밖의 파일이면 모듈 문서를
 /// 읽어, 어느 문서에도 없는 공용 파일만 지나게 한다.
 pub fn write_refusal(home: &Home, records: &Records, row: &SessionRow, place: &Place) -> Result<Option<String>, EngineError> {
+    if let Some(reason) = answer_only(row) {
+        return Ok(Some(reason));
+    }
     Ok(match place {
         Place::Outside => None,
         Place::Round { ticket, file } => {
@@ -282,7 +290,7 @@ pub fn command_refusal(row: &SessionRow, args: &[String]) -> Option<String> {
     match command_access(args) {
         CommandAccess::Allowed => None,
         CommandAccess::QaOnly if role_of(row) == SessionRole::Qa => None,
-        _ => Some(format!("이 명령은 PM 의 일이다 ({} 세션에서 부를 수 없다). `pm session send pm '<부탁>'` 로 부탁한다", row.name)),
+        _ => answer_only(row).or_else(|| Some(format!("이 명령은 PM 의 일이다 ({} 세션에서 부를 수 없다). `pm session send pm '<부탁>'` 로 부탁한다", row.name))),
     }
 }
 

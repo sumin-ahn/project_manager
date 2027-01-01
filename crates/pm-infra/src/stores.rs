@@ -3,7 +3,8 @@
 
 use crate::fs::{is_dir, is_file, read_text, read_text_keep_newlines, FsError};
 use crate::paths::areas_file;
-use pm_core::exit::EngineError;
+use pm_core::exit::{EngineError, PmError};
+use pm_core::harness_ctx_rules::ctx_value;
 use pm_core::home::Home;
 use pm_core::areas_rules::parse_areas_text;
 use pm_core::conf_schema;
@@ -33,6 +34,13 @@ pub fn local_config_file(path: &Path) -> Result<Vec<(String, String)>, FsError> 
         Err(crate::fs::FsError::Io { error, .. }) if crate::fs::is_absent(&error) => Ok(Vec::new()),
         Err(error) => Err(error),
     }
+}
+
+/// 대화가 찬 정도(%)의 설정값 하나.
+pub fn ctx_pct(home: &Home, key: &str) -> Result<i64, PmError> {
+    let conf = local_config(home).map_err(EngineError::from)?;
+    let value = ctx_value(&conf, key);
+    value.parse().map_err(|_| PmError::Reject(format!("멈춤: 설정 {key} 의 값 {value:?} 가 정수가 아니다. local.conf 에서 고친 뒤 다시 부른다")))
 }
 
 /// `areas_store._parse_areas(home)` 의 행 목록 — 없음·중간이 폴더 아님은 빈 목록, 그 밖의 읽기 실패는 엔진 오류.

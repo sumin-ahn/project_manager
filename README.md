@@ -100,7 +100,7 @@ flowchart TB
 |---|---|
 | 세션 시작 | `/pm bootstrap --task <task>` 로 그 작업 흐름을 열고 현재 상태와 다음 선택지를 받는다. |
 | 작업 중 | "티켓 만들어줘", "4번 slot 받아줘", "developer 에게 맡기고 검토해줘"처럼 말한다. |
-| 세션 교대 | "인계해 줘" 라고 말하면 다음 세션이 이어받을 기록을 남긴다. |
+| 세션 교대 | "인계해 줘" 라고 말하면 다음 세션이 이어받을 기록을 남긴다. 그 창은 닫아도 된다. 다음 세션은 기록에 없는 것을 앞 대화에 물을 수 있고, 물을 때만 그 대화를 뒤에서 잠깐 이어 연다. |
 
 ### 1. 세션 열고 부트스트랩하기
 
@@ -275,6 +275,7 @@ sequenceDiagram
 | 조사 맡기기 | `pm session assign researcher T-0012 '<글>'` |
 | 맡은 일 내기 | `pm session submit` |
 | 세션끼리 묻고 답하기 | `pm session send developer '<글>'`, `pm session inbox` |
+| 이어받은 세션이 앞 대화에 묻기 | `pm session send prev:pm '<물음>'` |
 | 세션의 상태와 맡은 일 보기 | `pm session list` |
 | 리뷰의 지적 정하기 | `pm board review disposition-template --ticket T-0012` |
 | 묶음 끝내기 | `pm finish --cluster C-coupon --task main --why '<글>'` |

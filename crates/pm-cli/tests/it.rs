@@ -124,6 +124,7 @@ mod session_harnesses;
 mod session_killed;
 mod session_modules;
 mod session_other_pm;
+mod session_previous;
 mod session_review;
 mod session_reviewer;
 mod session_second_reviewer;

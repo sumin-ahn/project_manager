@@ -322,17 +322,26 @@ impl Call<'_> {
         Ok(ExecSearch { path: child_path(self.env), pathext: self.ctx.env.get("PATHEXT")?, base: self.ctx.cwd })
     }
 
+    /// Ctrl+C 로 끊긴 뒤에도 끝까지 돌리는 정리.
+    fn cleanup(&self, argv: Vec<String>, timeout: Duration) -> Result<(), SessionError> {
+        self.ran(argv, timeout, false, None).map(drop)
+    }
+
     /// 두 출력을 받는다.
     fn outputs(&self, argv: Vec<String>, timeout: Duration, leaves_service: bool) -> Result<(String, String), SessionError> {
-        let program = argv.first().cloned().unwrap_or_default();
         let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
+        self.ran(argv, timeout, leaves_service, Some(&guard))
+    }
+
+    fn ran(&self, argv: Vec<String>, timeout: Duration, leaves_service: bool, guard: Option<&InterruptGuard>) -> Result<(String, String), SessionError> {
+        let program = argv.first().cloned().unwrap_or_default();
         let search = self.search()?;
         let spec = SpawnSpec { argv, cwd: Some(self.ctx.home.root.clone()), env: self.env.clone(), stdin: None, grace: KILL_GRACE };
         let clock = Arc::new(SystemClock);
         let ran = if leaves_service {
-            run_until_exit(&spec, &search, timeout, clock, Some(&guard), DRAIN_AFTER_EXIT)
+            run_until_exit(&spec, &search, timeout, clock, guard, DRAIN_AFTER_EXIT)
         } else {
-            run_captured(&spec, &search, timeout, clock, Some(&guard))
+            run_captured(&spec, &search, timeout, clock, guard)
         };
         let Captured { returncode, stdout, stderr } = ran.map_err(|error| match error {
             CaptureError::Launch(error) => SessionError::Launch(format!("`{program}` 를 띄우지 못했다: {error}")),

@@ -349,13 +349,17 @@ const LETTER_MARGIN_CHARS: usize = 300;
 fn role_snapshot(ctx: &Ctx, row: &SessionRow) -> Result<String, PmError> {
     let records = records_of(ctx)?;
     let mut identity = format!(
-        "{} 다 (등록 번호 {}). 압축으로 앞 대화가 줄었다. 등록은 그대로라 다시 하지 않는다.\n역할 카드 {}\n",
+        "{} 다 (등록 번호 {}). 압축으로 앞 대화가 줄었다. 등록은 그대로라 다시 하지 않는다.\n",
         session_label(&row.task, &row.name),
         row.id,
-        shown(ctx, &role_card(ctx, &row.name))
     );
+    // 앞 대화는 답만 해 카드가 쓰이지 않는다.
+    let works = !row.is_previous();
+    if works {
+        identity.push_str(&format!("역할 카드 {}\n", shown(ctx, &role_card(ctx, &row.name))));
+    }
     let notes = reviewer_notes(&ctx.home);
-    if row.project_wide() && is_file(&notes).map_err(EngineError::from)? {
+    if works && row.project_wide() && is_file(&notes).map_err(EngineError::from)? {
         identity.push_str(&format!("Reviewer 문서 {}\n", shown(ctx, &notes)));
     }
     // 기다리는 리뷰는 다음 할 일에 이름만 나온다.

@@ -3,9 +3,10 @@
 use crate::session_rig::{work, SessionRig};
 use pm_core::exit::Exit;
 use pm_core::session_rules::{Mail, WatchTiming};
-use pm_core::worktree_records::{OpenedBy, SessionRow, Work};
+use pm_core::worktree_records::{OpenedBy, Previous, SessionRow, Work};
 use pm_infra::pool_store::edit_records;
 use pm_infra::session_harness::{Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
+use pm_infra::session_previous::post_question;
 use pm_infra::session_store::{mails_after, post, write_seen, NewMail};
 use pm_infra::session_watch::run_watch;
 use std::cell::{Cell, RefCell};
@@ -28,6 +29,10 @@ struct Script {
     wake_fails: bool,
     /// 상태를 답하기 전에 하는 일.
     on_state: Option<Box<dyn Fn()>>,
+    stops: Cell<usize>,
+    stop_fails: bool,
+    /// 끄는 동안 일어나는 일.
+    on_stop: Option<Box<dyn Fn()>>,
 }
 
 struct Scripted<'s>(&'s Script);
@@ -61,8 +66,13 @@ impl SessionHarness for Scripted<'_> {
             state => Ok(state.clone()),
         }
     }
-    fn stop(&self, _row: &SessionRow) -> Result<(), SessionError> {
-        panic!("지켜보는 프로세스는 세션을 끄지 않는다")
+    fn stop(&self, row: &SessionRow) -> Result<(), SessionError> {
+        assert!(row.is_previous(), "지켜보는 프로세스는 세션을 끄지 않는다");
+        self.0.stops.set(self.0.stops.get() + 1);
+        if let Some(act) = &self.0.on_stop {
+            act();
+        }
+        if self.0.stop_fails { Err(SessionError::TimedOut(30)) } else { Ok(()) }
     }
     fn open_command(&self, _row: &SessionRow) -> Option<String> {
         Some("연다".into())
@@ -79,7 +89,7 @@ impl Watched {
     fn new(tag: &str, states: &[SessionState]) -> Watched {
         let rig = SessionRig::new(tag);
         rig.change("developer", |row| row.work.push(work("T-0001", "developer", "work/code_1")));
-        Watched { rig, script: Script { delivery: Delivery::WhenIdle, states: states.to_vec(), after_wake: Vec::new(), asked: Cell::new(0), wakes: RefCell::new(Vec::new()), wake_fails: false, on_state: None } }
+        Watched { rig, script: Script { delivery: Delivery::WhenIdle, states: states.to_vec(), after_wake: Vec::new(), asked: Cell::new(0), wakes: RefCell::new(Vec::new()), wake_fails: false, on_state: None, stops: Cell::new(0), stop_fails: false, on_stop: None } }
     }
 
     /// 되풀이를 `rounds` 번 하고 끊는다.
@@ -88,9 +98,13 @@ impl Watched {
     }
 
     fn run_with(&self, timing: &WatchTiming, stop: &dyn Fn(usize) -> bool) -> Exit {
+        self.run_for(DEVELOPER, timing, stop)
+    }
+
+    fn run_for(&self, id: u64, timing: &WatchTiming, stop: &dyn Fn(usize) -> bool) -> Exit {
         let round = Cell::new(0);
         self.rig.with_ctx(|ctx| {
-            run_watch(ctx, DEVELOPER, timing, &|_| Ok(Box::new(Scripted(&self.script)) as Box<dyn SessionHarness + '_>), &|| {
+            run_watch(ctx, id, timing, &|_| Ok(Box::new(Scripted(&self.script)) as Box<dyn SessionHarness + '_>), &|| {
                 // 끊겼는지는 되풀이의 앞에서 묻는다. `round` 번을 마친 뒤의 물음이다.
                 stop(round.replace(round.get() + 1))
             })
@@ -373,6 +387,210 @@ fn each_pm_is_told_about_its_own_reviews() {
     assert!(turns.told().is_empty(), "{:?}", turns.told());
 }
 
+// ── 물음에 답하는 앞 대화 ─────────────────────────────────────────────────
+
+const PREVIOUS: u64 = 5;
+
+/// PM 이 앞 대화에 물었다. 그 대화의 행은 `PREVIOUS` 다.
+fn ask(rig: &SessionRig, harness: &str) {
+    rig.change("pm", |row| row.previous = Some(Previous { harness: harness.into(), session: "s-before".into(), model: None, reasoning: None, handoff: None }));
+    let (row, _, made) = question(rig);
+    assert_eq!((row.id, row.name.as_str(), made), (PREVIOUS, "prev:pm", true));
+}
+
+fn question(rig: &SessionRig) -> (SessionRow, u64, bool) {
+    rig.with_ctx(|ctx| post_question(ctx, &rig.row("pm"), Vec::new(), "물음").unwrap())
+}
+
+/// 앞 대화가 온 물음을 모두 읽고 답한다.
+fn answer(home: &pm_core::home::Home) {
+    edit_records(home, |records| {
+        let row = records.by_id_mut(PREVIOUS).unwrap();
+        row.read_to = row.mail_to;
+        let row = row.clone();
+        post(home, &pm_infra::clock::SystemClock, records, NewMail { kind: pm_core::session_rules::MailKind::Message, from: Some(&row), to: PM, tickets: Vec::new(), rounds: Vec::new(), text: "답".into() })
+    })
+    .unwrap();
+}
+
+fn is_open(rig: &SessionRig) -> bool {
+    rig.records().by_id(PREVIOUS).is_some()
+}
+
+/// 도는 대화는 답했어도 끄지 않고, 쉬면 끄고 행을 지운다. 답하지 않으면 까닭을 한 번만 알린다. 물은 세션이 먼저 끝났으면 알리지 않는다.
+#[test]
+fn a_question_leaves_nothing_behind() {
+    let asked = |tag: &str, states: &[SessionState]| {
+        let watched = Watched::new(tag, states);
+        ask(&watched.rig, "claude");
+        watched
+    };
+    let no_end = |round: usize| {
+        assert!(round < 2_000, "끝나지 않는다");
+        false
+    };
+    let watched = asked("prev-answered", &[SessionState::Working]);
+    answer(&watched.rig.home);
+    assert_eq!(watched.run_for(PREVIOUS, &QUICK, &|round| round > 20), Exit::Interrupted);
+    assert!(is_open(&watched.rig) && watched.script.stops.get() == 0);
+    let watched = asked("prev-settled", &[SessionState::Working, SessionState::Working, SessionState::Idle]);
+    answer(&watched.rig.home);
+    assert_eq!(watched.run_for(PREVIOUS, &QUICK, &no_end), Exit::Success);
+    assert!(!is_open(&watched.rig) && watched.script.stops.get() == 1);
+    assert_eq!(watched.to(PM).len(), 1, "답 하나뿐이다: {:?}", watched.to(PM));
+
+    for (tag, state, stops, reason) in [
+        ("prev-idle", SessionState::Idle, 1, "답하지 않고 쉰다"),
+        ("prev-approval", SessionState::WaitingForUser("permission prompt".into()), 1, "허용을 기다린다"),
+        ("prev-closed", SessionState::Closed, 0, "세션이 닫혔다"),
+        ("prev-failed", SessionState::Failed("한도 초과".into()), 1, "한도 초과"),
+    ] {
+        let watched = asked(tag, &[state]);
+        assert_eq!(watched.run_for(PREVIOUS, &QUICK, &no_end), Exit::Success, "{tag}");
+        let told = watched.to(PM);
+        assert_eq!((told.len(), is_open(&watched.rig), watched.script.stops.get()), (1, false, stops), "{tag}: {told:?}");
+        assert_eq!(told[0].text, format!("앞 대화가 메시지 1 에 답하지 못했다. {reason}. 기록과 코드로 이어 간다"));
+        // 다시 물을 수 있다.
+        assert!(watched.rig.row("pm").previous.is_some());
+    }
+    let watched = asked("prev-stalled", &[SessionState::Working]);
+    assert_eq!(watched.run_for(PREVIOUS, &WatchTiming { stalled: MS(20), ..QUICK }, &no_end), Exit::Success);
+    assert!(watched.to(PM).len() == 1 && watched.script.stops.get() == 1 && !is_open(&watched.rig));
+
+    let watched = asked("prev-alone", &[SessionState::Idle]);
+    edit_records(&watched.rig.home, |records| {
+        records.sessions.retain(|row| row.id != PM);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(watched.run_for(PREVIOUS, &WatchTiming { ask_again: NEVER, ..QUICK }, &no_end), Exit::Success);
+    assert!(watched.to(PM).is_empty() && !is_open(&watched.rig));
+}
+
+/// 끝내 끄지 못하면 답하지 못한 것과 함께 한 통으로 알린다. 물은 세션이 없으면 행만 지운다.
+#[test]
+fn an_unstoppable_conversation_is_reported_once() {
+    for (tag, asker) in [("prev-unstopped", true), ("prev-unstopped-alone", false)] {
+        let mut watched = Watched::new(tag, &[SessionState::Idle]);
+        watched.script.stop_fails = true;
+        ask(&watched.rig, "claude");
+        if !asker {
+            edit_records(&watched.rig.home, |records| {
+                records.sessions.retain(|row| row.id != PM);
+                Ok(())
+            })
+            .unwrap();
+        }
+        let end = watched.run_for(PREVIOUS, &QUICK, &|round| {
+            assert!(round < 2_000, "끝나지 않는다");
+            false
+        });
+        assert_eq!((end, watched.script.stops.get(), is_open(&watched.rig)), (Exit::Success, 3, false));
+        let told: Vec<String> = watched.to(PM).into_iter().map(|mail| mail.text).collect();
+        let expected = "앞 대화가 메시지 1 에 답하지 못했다. 답하지 않고 쉰다. 기록과 코드로 이어 간다. 앞 대화를 끄지 못해 켜진 채 남았다. 하네스가 30초 안에 답하지 않았다. 사용자가 `연다` 로 열어 끝낸다";
+        assert_eq!(told, if asker { vec![expected] } else { vec![] });
+    }
+}
+
+/// 물음을 적는 순간에 물은 세션이나 답할 대화가 바뀌었으면 아무 행에도 적지 않는다. 끄는 사이에 새 번호로 다시 열린 대화의 행은 지우지 않는다.
+#[test]
+fn a_changed_conversation_is_not_touched() {
+    let changes: [(&str, fn(&mut pm_infra::pool_store::Records)); 3] = [
+        ("prev-asker-changed", |records| records.by_id_mut(PM).unwrap().session = "s-other".into()),
+        ("prev-answers-other", |records| records.by_id_mut(PREVIOUS).unwrap().session = "s-older".into()),
+        ("prev-at-work", |records| records.by_id_mut(PREVIOUS).unwrap().name = "qa".into()),
+    ];
+    for (tag, change) in changes {
+        let watched = Watched::new(tag, &[SessionState::Idle]);
+        ask(&watched.rig, "claude");
+        let asker = watched.rig.row("pm");
+        edit_records(&watched.rig.home, |records| {
+            change(records);
+            Ok(())
+        })
+        .unwrap();
+        let before = watched.rig.records();
+        let refused = watched.rig.with_ctx(|ctx| post_question(ctx, &asker, Vec::new(), "둘째 물음").unwrap_err());
+        assert!(format!("{refused:?}").contains("그 사이에 앞 대화가 바뀌었다"), "{tag}: {refused:?}");
+        assert!(watched.rig.records() == before && watched.to(PREVIOUS).len() == 1, "{tag}");
+    }
+
+    let mut watched = Watched::new("prev-renewed", &[SessionState::Idle]);
+    ask(&watched.rig, "claude");
+    answer(&watched.rig.home);
+    let (home, renewed) = (watched.rig.home.clone(), Cell::new(false));
+    watched.script.on_stop = Some(Box::new(move || {
+        if !renewed.replace(true) {
+            edit_records(&home, |records| {
+                records.renew_session(PREVIOUS, "s-copy");
+                Ok(())
+            })
+            .unwrap();
+        }
+    }));
+    let end = watched.run_for(PREVIOUS, &QUICK, &|round| {
+        assert!(round < 2_000, "끝나지 않는다");
+        false
+    });
+    assert_eq!((end, watched.script.stops.get(), is_open(&watched.rig)), (Exit::Success, 2, false), "새 번호의 대화도 끈다");
+}
+
+/// 끄는 동안 온 물음은 잃지 않는다. 그 사이의 훅이 깨우는 데 써 버렸어도 대화를 다시 열어 답하게 한다.
+#[test]
+fn a_question_that_comes_while_ending_is_answered() {
+    let mut watched = Watched::new("prev-again", &[SessionState::Idle]);
+    watched.script.after_wake = vec![SessionState::Working, SessionState::Working, SessionState::Idle];
+    ask(&watched.rig, "claude");
+    answer(&watched.rig.home);
+    let (home, asked) = (watched.rig.home.clone(), Cell::new(false));
+    watched.script.on_stop = Some(Box::new(move || {
+        if !asked.replace(true) {
+            edit_records(&home, |records| {
+                let pm = records.by_id(PM).unwrap().clone();
+                post(&home, &pm_infra::clock::SystemClock, records, NewMail { kind: pm_core::session_rules::MailKind::Message, from: Some(&pm), to: PREVIOUS, tickets: Vec::new(), rounds: Vec::new(), text: "둘째 물음".into() })?;
+                let row = records.by_id_mut(PREVIOUS).unwrap();
+                row.woke_to = row.mail_to;
+                Ok(())
+            })
+            .unwrap();
+        }
+    }));
+    let answered = Cell::new(false);
+    let end = watched.run_for(PREVIOUS, &WatchTiming { ask_again: NEVER, ..QUICK }, &|round| {
+        assert!(round < 2_000, "끝나지 않는다");
+        if !watched.script.wakes.borrow().is_empty() && !answered.replace(true) {
+            answer(&watched.rig.home);
+        }
+        false
+    });
+    assert_eq!((end, watched.script.wakes.borrow().len(), watched.script.stops.get(), is_open(&watched.rig)), (Exit::Success, 1, 2, false));
+    assert!(watched.to(PM).iter().all(|mail| mail.text == "답"), "{:?}", watched.to(PM));
+}
+
+/// 이 프로세스가 쥔 턴이 움직이지 않으면 행을 지우고 턴을 끊는다. 자기가 쥔 턴이 끝나기를 기다리지 않는다. 답하고 끝난 턴이면 알리지 않는다.
+#[test]
+fn a_held_turn_is_cut_with_the_question() {
+    let stuck = WatchTiming { stalled: MS(200), ..QUICK };
+    for (tag, answers) in [("prev-turn-stuck", false), ("prev-turn-done", true)] {
+        let turns = Turns::new(tag);
+        ask(&turns.rig, "codex");
+        let timing = if answers { QUICK } else { stuck };
+        let started = std::time::Instant::now();
+        let end = turns.run_for(PREVIOUS, &timing, &|| {
+            if answers && turns.count() == 1 && !turns.end_file(1).exists() {
+                answer(&turns.rig.home);
+                turns.end(1, 0, "");
+            }
+            false
+        });
+        assert!(started.elapsed() < MS(25_000), "자기가 쥔 턴을 기다렸다");
+        assert_eq!((end.unwrap(), turns.count(), is_open(&turns.rig)), (Exit::Success, 1, false));
+        assert!(turns.started.borrow()[0].starts_with("resume s-before [pm 메시지 1] main 의 pm 이 prev:pm 에게."), "{:?}", turns.started.borrow());
+        let expected = if answers { "답" } else { "앞 대화가 메시지 1 에 답하지 못했다. 오래 움직임이 없다. 기록과 코드로 이어 간다" };
+        assert_eq!(turns.told(), [expected]);
+    }
+}
+
 // ── 프로세스로 도는 턴 ────────────────────────────────────────────────────
 
 /// 턴 프로세스가 끝내기를 기다리는 파일. 첫 줄이 종료 코드, 나머지가 표준 오류다.
@@ -493,9 +711,13 @@ impl Turns {
     }
 
     fn run_at(&self, timing: &WatchTiming, step: &dyn Fn() -> bool) -> Result<Exit, pm_core::exit::PmError> {
+        self.run_for(DEVELOPER, timing, step)
+    }
+
+    fn run_for(&self, id: u64, timing: &WatchTiming, step: &dyn Fn() -> bool) -> Result<Exit, pm_core::exit::PmError> {
         let started = std::time::Instant::now();
         self.rig.with_ctx(|ctx| {
-            run_watch(ctx, DEVELOPER, timing, &|name| Ok(Box::new(TurnHarness { turns: self, codex: pm_infra::session_harness::harness_for(ctx, name)? }) as Box<dyn SessionHarness + '_>), &|| {
+            run_watch(ctx, id, timing, &|name| Ok(Box::new(TurnHarness { turns: self, codex: pm_infra::session_harness::harness_for(ctx, name)? }) as Box<dyn SessionHarness + '_>), &|| {
                 assert!(started.elapsed() < LIMIT, "턴 {}개, {} {:?}", self.count(), self.turn_text(), self.told());
                 step()
             })

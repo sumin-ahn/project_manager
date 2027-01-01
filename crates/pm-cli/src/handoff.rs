@@ -2,7 +2,7 @@
 
 use crate::cli::{flag, value};
 use crate::log::{missing_log, read_log};
-use crate::session_cmd::{interrupt_guard, labeled, not_shared, refuse_in_sandbox, stop};
+use crate::session_cmd::{interrupt_guard, labeled, not_shared, problem_text, refuse_in_sandbox, stop};
 use crate::text_arg::read_text_arg;
 use clap::{ArgMatches, Command};
 use pm_core::exit::{EngineError, Exit, PmError};
@@ -28,6 +28,7 @@ use pm_infra::rename::{share_names, Slots};
 use pm_infra::regression::{slot_check_error, slot_state};
 use pm_infra::session_board::{open_work, records_of};
 use pm_infra::session_commit::{slot_changes, split_changes, ChangeSplit};
+use pm_infra::session_previous::{asking, Asking};
 use pm_infra::slot_snapshot::snapshot_slot_git;
 use pm_infra::task_store::{read_task_todos, task_archive_candidates};
 use pm_infra::ticket_store::ticket_files;
@@ -169,8 +170,17 @@ pub fn run_handoff_cmd(ctx: &Ctx, args: &HandoffArgs) -> Result<Exit, PmError> {
         let place = if recorded.pushed { "올라가 있고" } else { "커밋돼 있고" };
         return Ok(cut_off(ctx, &format!("인계 {}차는 {place} task {task} 는 열려 있다. 같은 명령을 다시 부르면 항목을 더하지 않고 닫는다: `{} '<같은 글>'`", recorded.done.number, command(task))));
     }
-    close(ctx, task, &found)?;
-    say(ctx, task, &found, &recorded, facts.todos.len(), &facts.open)
+    close(ctx, task, &found, recorded.done.number)?;
+    let exit = say(ctx, task, &found, &recorded, facts.todos.len(), &facts.open)?;
+    // 등록한 창이 인계했을 때만이다. 인계는 끝났으므로 판정하지 못해도 실패가 아니다.
+    let records = records_of(ctx)?;
+    let left = found.pm.filter(|pm| found.records.by_id(*pm).is_some_and(|row| !row.session.is_empty())).and_then(|pm| records.by_id(pm));
+    match left.map(|row| asking(ctx, &records, row)) {
+        Some(Ok(Asking::Ready(..))) => ctx.out.line("이 창은 닫아도 된다. 다음 세션이 물으면 이 대화를 이어 연다"),
+        Some(Err(error)) => ctx.out.err_line(&format!("다음 세션이 이 대화에 물을 수 있는지 모른다: {}", problem_text(&error))),
+        _ => {}
+    }
+    Ok(exit)
 }
 
 /// Ctrl+C 로 끊긴 자리와 남은 것을 말한다.
@@ -361,8 +371,8 @@ fn planned_entry(ctx: &Ctx, task: &str, log: &str, text: &str, date: &str, facts
     Ok(Entry { number, finished, text: Some(entry) })
 }
 
-/// 슬롯의 git 상태를 적고, `pm` 행의 세션과 문서의 표시를 비운다.
-fn close(ctx: &Ctx, task: &str, found: &Found) -> Result<(), PmError> {
+/// 슬롯의 git 상태를 적고, `pm` 행의 세션을 이 인계를 적은 앞 대화로 옮기고, 문서의 표시를 비운다.
+fn close(ctx: &Ctx, task: &str, found: &Found, number: u64) -> Result<(), PmError> {
     edit_records(&ctx.home, |records| {
         for lease in records.leases.iter_mut().filter(|lease| lease.session == task) {
             if let Some(slot) = found.slots.iter().find(|slot| slot.name == lease.slot) {
@@ -371,7 +381,7 @@ fn close(ctx: &Ctx, task: &str, found: &Found) -> Result<(), PmError> {
         }
         if let Some(id) = found.pm {
             if let Some(row) = records.by_id_mut(id) {
-                row.session = String::new();
+                row.leave(Some(number));
             }
             records.clear_home_marks(id);
         }

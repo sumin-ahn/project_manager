@@ -6,7 +6,7 @@
 use crate::worktree_records::TITLE_KEY;
 use crate::cluster_rules::CLUSTER_ID_PREFIX;
 use crate::prefix_rules::IdMap;
-use crate::session_rules::{module_name_ok, parse_session_name, SessionRole, REBASED_KEY};
+use crate::session_rules::{asker_name, module_name_ok, parse_session_name, previous_name, SessionRole, REBASED_KEY};
 use crate::ticket_rules::{fold_key, is_valid_ticket_id, ticket_id_number, ticket_prefix, STATUS_DIRS};
 use pm_pycompat::pyjson::JValue;
 use pm_pycompat::pyyaml::{safe_load, Value};
@@ -392,8 +392,11 @@ pub fn name_change(old: &str, new: &str) -> Result<NameChange, String> {
     }
 }
 
-/// `old` 모듈의 세션이면 `new` 모듈의 이름. `-hard` 와 `#` 뒤는 그대로다.
+/// `old` 모듈의 세션이면 `new` 모듈의 이름. `-hard` 와 `#` 뒤는 그대로다. 앞 대화의 이름은 묻는 세션을 따른다.
 pub fn moved_session(name: &str, old: &str, new: &str) -> Option<String> {
+    if let Some(asker) = asker_name(name) {
+        return moved_session(asker, old, new).map(|name| previous_name(&name));
+    }
     let parsed = parse_session_name(name).ok().filter(|parsed| parsed.module.as_deref() == Some(old))?;
     let head = format!("{}-", SessionRole::Developer.as_str());
     let tail = name.strip_prefix(&head)?.strip_prefix(old)?;
@@ -614,7 +617,8 @@ mod tests {
             assert!(name_change(old, new).unwrap_err().contains(why), "{old} {new}");
         }
         assert_eq!(moved_session("developer-order-hard#2", "order", "sales").as_deref(), Some("developer-sales-hard#2"));
-        for other in ["developer-order2", "developer-order-x", "developer", "qa"] {
+        assert_eq!(moved_session("prev:developer-order", "order", "sales").as_deref(), Some("prev:developer-sales"));
+        for other in ["developer-order2", "developer-order-x", "developer", "qa", "prev:developer"] {
             assert_eq!(moved_session(other, "order", "sales"), None, "{other}");
         }
     }
