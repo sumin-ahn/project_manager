@@ -1,13 +1,17 @@
 //! 편지를 기다리는 쪽 — 이어받기, 편지 하나에 한 번, 사라진 하네스(AT-006).
 
 use crate::session_rig::{write, SessionRig};
-use pm_core::exit::PmError;
+use pm_core::exit::{Exit, PmError};
 use pm_core::session_rules::MailKind;
-use pm_core::worktree_records::OpenedBy;
+use pm_core::worktree_records::{OpenedBy, SessionRow};
 use pm_infra::clock::SystemClock;
 use pm_infra::pool_store::edit_records;
+use pm_infra::process::ChildEnv;
+use pm_infra::session_delivery::deliver_mails;
+use pm_infra::session_harness::{Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
 use pm_infra::session_store::{mark_read, post, NewMail};
 use pm_infra::session_wake::{reach, take_wake, undo_wake, wait_for_mail, waiter_present, Missed, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -180,4 +184,75 @@ fn a_sender_waits_for_the_delivering_process() {
     });
     assert_eq!(changed.into_iter().find(|end| !matches!(end, Err(Missed::Unknown(_)))), Some(Err(Missed::UserClosed)));
     drop(held);
+}
+
+/// 대본대로 답하는 창. `reached` 는 볼 때마다의 답(끝나면 마지막 것을 되풀이한다)이고, 처음 `refused` 번의 넣기는 실패한다.
+struct Window {
+    reached: &'static [bool],
+    refused: usize,
+    looks: Cell<usize>,
+    lines: RefCell<Vec<String>>,
+}
+
+struct Scripted<'w>(&'w Window);
+
+impl SessionHarness for Scripted<'_> {
+    fn can(&self, _row: &SessionRow) -> HarnessCan {
+        HarnessCan { fork: false, delivery: Delivery::FromInside, output_bytes: None }
+    }
+    fn start(&self, _launch: &Launch, _from: Option<&SessionRow>, _line: &str) -> Result<Turn, SessionError> {
+        panic!("배달 프로세스는 세션을 띄우지 않는다")
+    }
+    fn wake(&self, _row: &SessionRow, line: &str) -> Result<Turn, SessionError> {
+        self.0.lines.borrow_mut().push(line.into());
+        if self.0.lines.borrow().len() <= self.0.refused { Err(SessionError::Launch("닿지 않았다".into())) } else { Ok(Turn::ByHarness) }
+    }
+    fn state(&self, _row: &SessionRow) -> Result<SessionState, SessionError> {
+        Ok(SessionState::Idle)
+    }
+    fn stop(&self, _row: &SessionRow) -> Result<(), SessionError> {
+        panic!("배달 프로세스는 세션을 끄지 않는다")
+    }
+    fn open_command(&self, _row: &SessionRow) -> Option<String> {
+        None
+    }
+    fn unreachable_reason(&self, _session: &str, _opened_by: OpenedBy) -> Result<Option<String>, SessionError> {
+        let at = self.0.looks.replace(self.0.looks.get() + 1).min(self.0.reached.len() - 1);
+        Ok((!self.0.reached[at]).then(|| "닿지 않는다".into()))
+    }
+    fn inside_env(&self, _row: &SessionRow) -> Result<Option<ChildEnv>, SessionError> {
+        Ok(Some(Vec::new()))
+    }
+}
+
+/// 열린 창이 한두 번 답하지 않아도(절전에서 깨어난 직후, 넣는 순간) 배달은 이어지고 편지는 들어간다. 잇따라 세 번이면 닫힌 것이고 편지는 남는다.
+#[test]
+fn a_missed_look_is_not_a_closed_window() {
+    // (볼 때마다의 답, 실패하는 넣기의 수, 끝, 넣어 본 수, 본 수, 적은 편지)
+    let rows: [(&'static [bool], usize, Exit, usize, usize, u64); 4] = [
+        (&[false, false, true, false, false, true], 0, Exit::Interrupted, 1, 6, 1),
+        (&[true, false, true], 1, Exit::Interrupted, 2, 3, 1),
+        (&[false], 0, Exit::Success, 0, 3, 0),
+        (&[true, false], usize::MAX, Exit::Success, 1, 4, 0),
+    ];
+    std::thread::scope(|scope| {
+        for (at, (reached, refused, end, tried, looks, woke)) in rows.into_iter().enumerate() {
+            scope.spawn(move || {
+                let rig = SessionRig::new(&format!("wait-missed-{at}"));
+                rig.change("developer", |row| row.opened_by = OpenedBy::User);
+                send(&rig, "글");
+                let window = Window { reached, refused, looks: Cell::new(0), lines: RefCell::new(Vec::new()) };
+                let started = Instant::now();
+                // 대본을 다 쓰고 넣었으면 시험이 끊는다. 닫힌 창은 스스로 끝나야 한다.
+                let interrupted = || started.elapsed() > Duration::from_secs(60) || window.looks.get() >= reached.len() && rig.row("developer").woke_to == 1;
+                let row = rig.row("developer");
+                let ended = rig.with_ctx(|ctx| deliver_mails(ctx, &row, &|_| Ok(Box::new(Scripted(&window))), &interrupted)).unwrap();
+                let lines = window.lines.borrow();
+                assert_eq!((ended, lines.len(), window.looks.get(), rig.row("developer").woke_to), (Some(end), tried, looks, woke), "{reached:?}");
+                assert!(lines.iter().all(|line| line.starts_with("[pm 메시지 1]")), "{lines:?}");
+                assert!(!rig.home.local_dir.join("sessions/2.log").exists(), "거절로 적었다: {reached:?}");
+                assert_eq!(rig.row("developer").read_to, 0);
+            });
+        }
+    });
 }

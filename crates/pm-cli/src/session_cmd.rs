@@ -43,7 +43,7 @@ use pm_infra::session_delivery::{deliver_mails, ensure_delivery};
 use pm_infra::session_harness::{harness_for, unreachable_problem, Delivery, SessionError, SessionState};
 use pm_infra::record_push::Recorded;
 use pm_infra::session_next::{next_lines, other_lines, LABEL_WIDTH};
-use pm_infra::session_store::{caller, drop_row, mail, mails_after, mark_read, post, remove_session_files, sessions_in_env, take_claim, NewMail};
+use pm_infra::session_store::{caller, drop_row, is_tool_env, mail, mails_after, mark_read, post, remove_session_files, sessions_in_env, take_claim, NewMail};
 use pm_infra::session_watch::{ensure_watchers, run_watch};
 use pm_infra::session_wake::{failed_before_joining, missed_text, Missed, reach, wait_for_mail, HarnessWatch, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
 use pm_infra::test_copy::copy_path;
@@ -1405,8 +1405,12 @@ fn cmd_watch(ctx: &Ctx, id: u64) -> Result<Exit, PmError> {
     let guard = interrupt_guard()?;
     let records = records_of(ctx)?;
     let Some(row) = records.by_id(id) else { return Ok(Exit::Success) };
-    if let Some(exit) = deliver_mails(ctx, row, &|| guard.interrupted())? {
+    if let Some(exit) = deliver_mails(ctx, row, &|name| harness_for(ctx, name), &|| guard.interrupted())? {
         return Ok(exit);
+    }
+    // 지켜보는 프로세스는 `watch_env` 로 떠 이 변수들이 없다. 있으면 뜨는 사이에 이름을 잃은 배달 프로세스다. 앞 창의 접속 열쇠를 쥔 채 남지 않는다.
+    if ctx.env.iter().any(|(name, _)| is_tool_env(name)) {
+        return Ok(Exit::Success);
     }
     let profile = harness_profile(&ctx.home, &row.harness, None)?;
     let timing = WatchTiming::standard(Duration::from_secs_f64(profile.idle_timeout));

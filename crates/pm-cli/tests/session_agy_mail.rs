@@ -146,6 +146,61 @@ fn a_refused_mail_tells_why() {
     assert!(!std::fs::read_to_string(local(&lab, row.id, "turn")).unwrap().contains("받지 않았다"));
 }
 
+/// 일하는 중에 거절된 까닭은 그 턴의 훅이 지우지 않아 다음에 보낸 쪽도 듣는다. 다시 받으면 까닭만 없어진다.
+#[test]
+fn a_mail_refused_during_a_turn_keeps_its_reason() {
+    let (lab, pm) = joined("agy-mail-busy");
+    let turn = || std::fs::read_to_string(local(&lab, lab.row("developer").id, "turn")).unwrap();
+    lab.agy_turn(AGY_ROLE, AGY_ROLE, 0, "x");
+    lab.fail_harness("send", Some("거절한 까닭"));
+    for invocation in 1..3 {
+        let out = send(&lab, &pm, "developer", "글").exits(1);
+        assert!(out.contains("agy 가 메시지를 받지 않았다: 거절한 까닭. 그 창에서 `pm session` 을 실행하면 다시 받는다"), "{out}");
+        lab.agy_turn(AGY_ROLE, AGY_ROLE, invocation, "x");
+        assert!(turn().contains(r#""running": true"#) && turn().contains("거절한 까닭"), "{}", turn());
+    }
+    lab.fail_harness("send", None);
+    lab.shell(AGY_ROLE, "pm session").ok();
+    lab.until("다시 받은 메시지", || lab.row("developer").woke_to == 2);
+    assert_eq!((turn().as_str(), lab.woken(AGY_ROLE).len()), (r#"{"running": true, "error": null}"#, 1));
+}
+
+/// 닿지 않는 창에서 부른 명령은 띄워 보지 않고 까닭을 말한다. 명령의 일은 마쳤으므로 종료 0 이다.
+#[test]
+fn an_unreachable_window_is_named() {
+    let (lab, _) = joined("agy-mail-unreachable");
+    lab.close_window(AGY_ROLE);
+    lab.until("배달 프로세스의 끝", || !lab.delivering(AGY_ROLE));
+    let before = mark(&lab);
+    let out = lab.shell(AGY_ROLE, "pm session").exits(0);
+    assert!(out.contains("멈춤: agy 의 창(127.0.0.1:") && out.contains("도구 명령이 샌드박스 안에서 돌면 밖에서 돌게 한 뒤"), "{out}");
+    assert!(!out.contains("뜨지 않았다") && mark(&lab) == before, "{out}");
+}
+
+/// 뜨는 사이에 이름이 다른 대화로 넘어간 배달 프로세스는 지켜보는 프로세스가 되지 않고 끝난다.
+#[test]
+fn a_delivery_that_lost_its_name_ends() {
+    let (mut lab, pm) = joined("agy-mail-lost");
+    lab.shell(&pm, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
+    lab.close_window(AGY_ROLE);
+    lab.until("배달 프로세스의 끝", || !lab.delivering(AGY_ROLE));
+    lab.shell(OTHER, JOIN).ok();
+    let id = lab.row("developer").id.to_string();
+    // 잠금을 놓아야 지켜보는 프로세스가 될 수 있는 자리다.
+    lab.allow_watchers();
+    let mut command = lab.pm_command(Some(AGY_ROLE), &["session", "watch", &id]);
+    let mut late = command.env_remove("ANTIGRAVITY_ROOT_CONVERSATION_ID").spawn().unwrap();
+    let started = std::time::Instant::now();
+    while late.try_wait().unwrap().is_none() && started.elapsed() < std::time::Duration::from_secs(20) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let ended = late.try_wait().unwrap();
+    let _ = late.kill();
+    let _ = late.wait();
+    assert_eq!(ended.and_then(|status| status.code()), Some(0), "앞 창의 열쇠를 쥔 채 남았다");
+    assert!(lab.delivering(OTHER));
+}
+
 /// 시험 폴더의 파일들. 가짜 agy 가 견주는 창 목록과 `pm` 실행 파일은 뺀다.
 fn files(lab: &SessionLab) -> Vec<(PathBuf, Vec<u8>)> {
     let (mut folders, mut found) = (vec![lab.slots.tmp.0.clone()], Vec::new());
@@ -208,7 +263,8 @@ fn the_key_stays_in_the_environment() {
     heard += &refused;
     heard += &lab.shell(OTHER, "pm session join architect --task main").exits(1);
     lab.close_window(AGY_ROLE);
-    heard += &lab.shell(AGY_ROLE, "pm session").ok();
+    lab.until("배달 프로세스의 끝", || !lab.delivering(AGY_ROLE));
+    heard += &lab.shell(AGY_ROLE, "pm session").exits(0);
 
     for key in &keys {
         assert!(!heard.contains(key), "출력에 열쇠가 있다");
