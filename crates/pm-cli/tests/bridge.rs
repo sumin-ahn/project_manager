@@ -28,8 +28,6 @@ const CACHE_DIR: &str = ".project_manager/.local/upstream-cache";
 const HOME_HOOK: &str = ".git/hooks/pre-push";
 const SIDE_FILES: [&str; 3] = ["engine-root", "gate-contract", "protected"];
 const ENTRY_SCRIPTS: [&str; 4] = ["pm-config.cmd", "pm-config.sh", "pm-update.cmd", "pm-update.sh"];
-const CLAUDE_LINE_OLD: &str = "python3 .project_manager/tools/board.py list --status open";
-const CLAUDE_LINE_NEW: &str = "pm board list --status open";
 const RERUN: &str = "  다시 돌리기: pm update";
 const PENDING: &str = "[중단] 다리가 끝나지 않았다. 인자 없이 pm update 로 먼저 마친다";
 pub(crate) const STUB_REMOVED: &str = "[맞춤] 다리가 비워 둔 진입 스크립트를 지웠다: pm-config.cmd, pm-update.cmd\n";
@@ -209,9 +207,11 @@ fn assert_bridged(home: &UpdateHome, out: &str, before: &dyn Fn(&str) -> Vec<u8>
     assert_eq!(std::fs::read(backup(home, ".claude/settings.json")).unwrap(), before(".claude/settings.json"));
     let hooks = pm_infra::shipped::file("templates/codex/.codex/hooks.json").unwrap();
     assert_eq!(std::fs::read(home.path(".codex/hooks.json")).unwrap(), hooks.bytes);
-    let claude = home.read("CLAUDE.md");
-    assert!(claude.contains(CLAUDE_LINE_NEW) && !claude.contains(CLAUDE_LINE_OLD), "{claude}");
-    assert_eq!(std::fs::read(backup(home, "CLAUDE.md")).unwrap(), before("CLAUDE.md"));
+    for rel in ["CLAUDE.md", "AGENTS.md"] {
+        let text = home.read(rel);
+        assert!(text.contains("\n## 일하는 법\n") && !text.contains("## 프로젝트 한 줄") && !text.contains("1.x"), "{rel}\n{text}");
+        assert_eq!(std::fs::read(backup(home, rel)).unwrap(), before(rel));
+    }
     let conf = home.read(CONF_REL);
     assert!(!conf.contains("runtime.py") && !conf.contains("upstream."), "{conf}");
     assert_eq!(std::fs::read(backup(home, CONF_REL)).unwrap(), before(CONF_REL));
@@ -275,10 +275,11 @@ fn full_bridge_from_v111() {
     let identity = pm_cli::engine_identity();
     let lines: Vec<&str> = run.out.lines().collect();
     assert!(lines[0].starts_with("✓ 설치본: ") && lines[1].starts_with(&format!("다리: v1.11 홈을 {} 로 올린다: ", identity.short())), "{}", run.out);
-    for line in ["⚠️ 옮기지 못한 자리 32곳(손으로 고친다. <…> 는 채울 값이다):", "    AGENTS.md:47 pm-handoff. 대신 `pm handoff --task <task> '<글>'`\n", "    CLAUDE.md:135 pm_log.py migrate. 이제 쓰지 않는다. 줄을 뺀다\n", "    AGENTS.md:74, 144 pm_handoff.py. 대신 `pm handoff`\n", "    AGENTS.md:182 .project_manager/wiki/pm_playbook.md. 이전이 지운 파일이다. 대신 `.project_manager/wiki/pm_role.md`\n", "/hooks", "  [클론] 보호 훅 다시 씀: code", "  [클론] PM 홈 pre-push 훅 다시 씀"] {
+    for line in ["  [바꿈] CLAUDE.md 를 2.x 의 문서로 바꾸고 직접 쓴 글을 옮겼다 (백업: .pm_import_backups/", "  [바꿈] AGENTS.md 를 2.x 의 문서로 바꾸고 직접 쓴 글을 옮겼다 (백업: .pm_import_backups/", "/hooks", "  [클론] 보호 훅 다시 씀: code", "  [클론] PM 홈 pre-push 훅 다시 씀"] {
         assert!(run.out.contains(line), "{line}: {}", run.out);
     }
     assert!(run.out.contains(&format!("✓ 다리 끝: {}", identity.short())), "{}", run.out);
+    assert!(!run.out.contains("옮기지 못한 자리") && !run.out.contains("템플릿 변경") && !run.out.contains("permissions.allow"), "{}", run.out);
     assert!(!run.out.contains("사용자가 고친 엔진 소유 파일"), "v1.11.0 기준값이 없으면 N1 이다: {}", run.out);
     assert_bridged(&home, &run.out, &fixture_bytes(&home));
     assert_eq!(status(&home), "", "옮긴 것은 모두 커밋돼 있다");

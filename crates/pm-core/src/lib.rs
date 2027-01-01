@@ -17,6 +17,7 @@ pub mod board_command_rules;
 pub mod board_dashboard;
 pub mod board_git_rules;
 pub mod body_lint;
+pub mod bridge_entry_doc;
 pub mod bridge_round_rules;
 pub mod bridge_rules;
 pub mod bootstrap_history;

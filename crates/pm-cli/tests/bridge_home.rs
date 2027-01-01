@@ -5,6 +5,7 @@ use crate::bridge::{assert_same_tree, backup, pulled_pc2, status, v111_home};
 use crate::common::update_home::{write, UpdateHome, CONF, ROLE};
 use crate::common::{bare_remote, git, Run};
 use pm_core::adapter_judgment::content_sha256;
+use pm_core::bridge_entry_doc::{carry_entry_doc, gathered};
 use pm_core::bridge_rules::{command_map, v111_table};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -64,6 +65,29 @@ fn v111_paths() -> Vec<String> {
     v111_table().engine_bases(&harnesses).into_iter().map(|(path, _)| path.to_string()).collect()
 }
 
+/// 1.x 의 틀에서 온 두 진입 문서에 사람이 글을 더한 것. `CLAUDE.md` 는 1.11 의 글, `AGENTS.md` 는 1.0 의 글에서 고쳤다.
+fn put_entry_documents(home: &UpdateHome) -> [(&'static str, String); 2] {
+    let old = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bridge_v111/entry/v1.0.0-AGENTS.md");
+    let old = std::fs::read_to_string(old).unwrap().replace("\r\n", "\n");
+    let agents = old
+        .replace("{{PY}}", "python3")
+        .replace("{{TEST_CMD}}", "python3 -m pytest tests/ -q")
+        .replace("{{PROJECT_NAME}}", "probe")
+        .replace("{{PROJECT_TAGLINE}}", "가맹점의 결제를 받아 정산한다.")
+        .replace("{{PROJECT_CONSTRAINTS}}", "- 금액은 정수로만 다룬다.");
+    let claude = home.read("CLAUDE.md").replacen("\n## 새 세션 부트스트랩\n", "\n## 배포\n\n- `python3 .project_manager/tools/board.py list` 를 먼저 본다.\n\n## 새 세션 부트스트랩\n\n- 아침에는 배포하지 않는다.\n", 1);
+    assert!(claude.contains("## 배포") && agents.contains("정산한다"));
+    let documents = [("CLAUDE.md", claude), ("AGENTS.md", agents)];
+    documents.iter().for_each(|(rel, text)| put(home, rel, text));
+    documents
+}
+
+/// 그 글을 옮긴 글.
+fn carried(rel: &str, text: &str) -> String {
+    let template = if rel == "CLAUDE.md" { "templates/claude_code/CLAUDE.md" } else { "templates/opencode/AGENTS.md" };
+    carry_entry_doc(text, &pm_infra::shipped::file(template).unwrap().text().unwrap()).unwrap()
+}
+
 /// 1.11 이 깐 파일을 모두 사람이 고쳤고, 2.x 가 새로 까는 자리에도 사람의 파일이 있는 홈.
 fn edited_home(tag: &str) -> UpdateHome {
     let home = v111_home(tag);
@@ -74,6 +98,7 @@ fn edited_home(tag: &str) -> UpdateHome {
     let ignore = home.read(".project_manager/.gitignore");
     put(&home, ".project_manager/.gitignore", &format!("{ignore}# 사람의 줄\n"));
     put(&home, ".claude/agents/.gitignore", "/developer.md\n# 사람의 줄\n");
+    put_entry_documents(&home);
     home.commit();
     home
 }
@@ -188,7 +213,7 @@ fn text_written_into_the_engine_folder_is_kept() {
     assert!(run.out.contains(&format!("  [지움] {mine} (1.11 이 깔지 않은 파일이라 백업: ")) && !exists(&second, ".project_manager/tools"), "{}", run.out);
 }
 
-/// 고친 설정은 옛 훅의 줄과 기다리는 훅만 바뀐다. 이미 있던 Stop 훅과 사람의 다른 설정은 그대로다.
+/// 고친 설정은 옛 훅의 줄, 기다리는 훅, git 명령 검사의 도구 묶음, 관리자 앱의 허용만 바뀐다. 이미 있던 Stop 훅과 사람의 다른 설정은 그대로다.
 #[test]
 fn settings_gain_only_the_named_lines() {
     let home = v111_home("home-settings");
@@ -203,14 +228,76 @@ fn settings_gain_only_the_named_lines() {
         .replace("\"${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh --git-anchor-hook\"", &hook("git-check"))
         .replace("\"${CLAUDE_PROJECT_DIR}/.claude/ctx_stop_hook.sh\"", &hook("ctx"))
         .replace("\"${CLAUDE_PROJECT_DIR}/.claude/delegate_channel_guard_hook.sh\"", &hook("git-check"))
-        .replace("\".claude/ctx_statusline.sh\"", "\"pm hook claude statusline\"");
+        .replace("\".claude/ctx_statusline.sh\"", "\"pm hook claude statusline\"")
+        .replacen("|Agent|Task\"", "|Agent|Task|SendMessage\"", 1)
+        .replacen("\"Bash(./pm-config.sh manager)\"", "\"Bash(pm *)\"", 1);
     let group = format!(
         ",\n      {{\n        \"hooks\": [\n          {{\n            \"type\": \"command\",\n            \"command\": {},\n            \"asyncRewake\": true,\n            \"timeout\": 86400\n          }}\n        ]\n      }}\n    ],\n    \"UserPromptSubmit\": [",
         hook("stop")
     );
     assert_eq!(new, expected.replacen("\n    ],\n    \"UserPromptSubmit\": [", &group, 1));
-    assert!(run.out.contains("  [줄 바꿈] .claude/settings.json 6줄, 메시지를 기다리는 Stop 훅을 더함 (백업: "), "{}", run.out);
+    assert!(run.out.contains("  [줄 바꿈] .claude/settings.json 6줄, 메시지를 기다리는 Stop 훅을 더함, git 명령 검사에 SendMessage 를 더함, `Bash(./pm-config.sh manager)` 허용을 `Bash(pm *)` 로 바꿈 (백업: "), "{}", run.out);
+    assert!(!format!("{}{}", run.out, run.err).contains("어댑터 훅 진입점 누락") && !run.out.contains("permissions.allow"), "{}\n{}", run.out, run.err);
     assert_eq!(std::fs::read_to_string(backup(&home, SETTINGS)).unwrap(), old);
+    assert_eq!(status(&home), "");
+}
+
+/// 1.x 의 틀에서 온 진입 문서는 2.x 의 문서가 되고, 사람이 더한 글은 그 안에 있다. 원본은 백업에 있고, 바뀐 문서는 커밋된다. 다시 불러도 그대로다.
+#[test]
+fn edited_entry_documents_become_the_new_ones() {
+    let home = v111_home("home-entry");
+    let documents = put_entry_documents(&home);
+    home.commit();
+    let run = ran(&home, &["update"]);
+    for (rel, old) in &documents {
+        let new = home.read(rel);
+        assert_eq!(new, carried(rel, old));
+        assert_eq!(&std::fs::read_to_string(backup(&home, rel)).unwrap(), old);
+        assert_eq!(git(&home.tmp, &home.home, &["show", &format!("HEAD:{rel}")]), new);
+        assert!(run.out.contains(&format!("  [바꿈] {rel} 를 2.x 의 문서로 바꾸고 직접 쓴 글을 옮겼다 (백업: ")), "{}", run.out);
+    }
+    let claude = home.read("CLAUDE.md");
+    assert!(claude.contains("\n## 배포\n\n- `pm board list` 를 먼저 본다.\n") && claude.contains("\n### 새 세션 부트스트랩\n\n- 아침에는 배포하지 않는다.\n"), "{claude}");
+    let line = gathered(&claude).unwrap().0;
+    let shown = format!("⚠️ 옮기지 못한 자리 1곳(손으로 고친다. <…> 는 채울 값이다):\n    CLAUDE.md:{line} 1.x 의 절에 적어 둔 글(새 세션 부트스트랩). 맞는 절로 옮기고 이 절을 지운다\n");
+    assert!(run.out.contains(&shown) && !run.out.contains("템플릿 변경"), "{}", run.out);
+    assert!(home.read("AGENTS.md").contains("\n- 금액은 정수로만 다룬다.\n"));
+    assert_eq!(status(&home), "");
+
+    let (before, at) = (home.snapshot(), head(&home));
+    ran(&home, &["update", "--finish"]);
+    assert_same_tree(&home.snapshot(), &before, "두 번째 실행");
+    assert_eq!(head(&home), at);
+}
+
+/// 손으로 쓴 진입 문서는 옛 명령의 줄만 바뀐다. 바꾸지 못한 자리는 끝 안내가 줄 번호와 대신 쓸 것을 말한다. 관리자 앱의 허용이 없던 설정에는 `pm` 의 허용을 넣지 않고
+/// 알린다.
+#[test]
+fn documents_written_by_hand_change_only_old_commands() {
+    let home = v111_home("home-hand-written");
+    let command = "python3 .project_manager/tools/board.py list --status open";
+    let old = format!("# 결제 서버\r\n\r\n## 프로젝트\r\n\r\n- `{command}` 를 먼저 본다.  \r\n- 끝낼 때 `/pm-handoff` 를 부른다.\r\n- `pm_log.py migrate` 는 한 번만.\r\n\r\n\r\n[방법](.project_manager/wiki/pm_playbook.md) 끝");
+    put(&home, "CLAUDE.md", &old);
+    let settings = home.read(SETTINGS).replacen(",\n      \"Bash(./pm-config.sh manager)\"", "", 1);
+    put(&home, SETTINGS, &settings);
+    home.commit();
+    let run = ran(&home, &["update"]);
+    let new = old.replace(command, "pm board list --status open");
+    assert_eq!(home.read("CLAUDE.md"), new);
+    assert_eq!(std::fs::read_to_string(backup(&home, "CLAUDE.md")).unwrap(), old);
+    assert_eq!(git(&home.tmp, &home.home, &["show", "HEAD:CLAUDE.md"]), new);
+    for line in [
+        "  [줄 바꿈] CLAUDE.md 1줄 (백업: ",
+        "⚠️ 옮기지 못한 자리 6곳(손으로 고친다. <…> 는 채울 값이다):\n    .claude/settings.json:",
+        "    CLAUDE.md:6 pm-handoff. 대신 `pm handoff --task <task> '<글>'`\n",
+        "    CLAUDE.md:7 pm_log.py migrate. 이제 쓰지 않는다. 줄을 뺀다\n",
+        "    CLAUDE.md:10 .project_manager/wiki/pm_playbook.md. 이전이 지운 파일이다. 대신 `.project_manager/wiki/pm_role.md`\n",
+        "  [바꿈] AGENTS.md 를 2.x 의 문서로 바꾸고",
+        "  - .claude/settings.json 의 permissions.allow 에 \"Bash(pm *)\" 한 줄을 더하면 Claude Code 가 pm 을 부를 때 묻지 않는다\n",
+    ] {
+        assert!(run.out.contains(line), "{line}\n{}", run.out);
+    }
+    assert!(!home.read(SETTINGS).contains("Bash(pm *)") && !run.out.contains("템플릿 변경 — CLAUDE.md"), "{}", run.out);
     assert_eq!(status(&home), "");
 }
 
@@ -596,7 +683,7 @@ fn a_stopped_home_move_resumes() {
     };
     let whole = edited_home("home-whole");
     ran(&whole, &["update"]);
-    for (index, stop) in [".claude", ".agents/skills/pm-update", ".opencode/plugins", ".project_manager/wiki/roles"].into_iter().enumerate() {
+    for (index, stop) in [".claude", ".opencode", ".agents/skills/pm-update", ".opencode/plugins", ".project_manager/wiki/roles"].into_iter().enumerate() {
         let home = edited_home(&format!("home-stop{index}"));
         let blocked = backup(&home, stop);
         write(&blocked, b"");
@@ -604,9 +691,18 @@ fn a_stopped_home_move_resumes() {
         std::fs::remove_file(&blocked).unwrap();
         assert!(run.code == 1 && run.err.contains("[엔진 오류]") && run.err.ends_with("다시 돌리기: pm update\n"), "{stop}\n{}\n{}", run.out, run.err);
         assert!(exists(&home, PIN) && exists(&home, ".project_manager/tools"), "{stop}");
+        let committed = ["CLAUDE.md", "AGENTS.md"].map(|rel| (rel, git(&home.tmp, &home.home, &["show", &format!("HEAD:{rel}")])));
+        if stop == ".opencode" {
+            let moved = committed.each_ref().map(|(rel, old)| home.read(rel) != *old);
+            assert_eq!(moved, [true, false], "두 진입 문서 사이에서 멈춘다");
+        }
         ran(&home, &["update"]);
         assert_same_tree(&shape(&home), &shape(&whole), stop);
         assert_eq!(status(&home), "", "{stop}");
+        for (rel, old) in &committed {
+            assert_eq!(&std::fs::read_to_string(backup(&home, rel)).unwrap(), old, "{stop}: {rel}");
+            assert_eq!(home.read(rel), carried(rel, old), "{stop}: {rel}");
+        }
         for rel in [".agents/skills/pm-update/SKILL.md", ".opencode/plugins/ctx-guard.js", ".project_manager/wiki/roles/qa.md"] {
             assert_eq!(std::fs::read_to_string(backup(&home, rel)).unwrap_or_else(|error| panic!("{stop}: {rel} {error}")), format!("{rel} 에 사람이 적은 글\n"), "{stop}: {rel}");
         }
