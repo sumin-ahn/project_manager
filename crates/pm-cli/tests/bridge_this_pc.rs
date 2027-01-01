@@ -495,12 +495,13 @@ fn a_resumed_move_ends_with_the_same_guide() {
         put_everything(home);
         put(home, ".project_manager/wiki/pm_role.local.md", "## 보호 영역\n\n- `src/core/` 는 `pm_update` 로만\n- 운영 DB\n");
         put(home, ".project_manager/wiki/domain/a.md", "---\ntitle: a\nrepo: upstream\n---\n글\n");
+        put(home, "CLAUDE.md", &home.read("CLAUDE.md").replacen("\n## 새 세션 부트스트랩\n", "\n## 새 세션 부트스트랩\n\n- 아침에는 배포하지 않는다.\n", 1));
         home.commit();
     };
     let whole = v111_home("pc-guide-whole");
     put_all(&whole);
     let whole = guide(&ran(&whole, &["update"]));
-    for line in ["    - `src/core/` 는 `pm_update` 로만", "⚠️ 옮기지 못한 자리 ", "⚠️ 문서 1개의 `repo: upstream` 이 "] {
+    for line in ["    - `src/core/` 는 `pm_update` 로만", "⚠️ 옮기지 못한 자리 1곳", "    CLAUDE.md:", "⚠️ 문서 1개의 `repo: upstream` 이 "] {
         assert!(whole.iter().any(|shown| shown.starts_with(line)), "{line}: {whole:?}");
     }
     assert!(whole.iter().any(|line| line.contains("의 백업: ")) && whole.iter().any(|line| line.contains("새로 연 터미널")) && whole.last().unwrap().contains("다른 PC 는 pull 한 뒤"), "{whole:?}");

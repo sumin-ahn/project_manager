@@ -330,6 +330,7 @@ check_bridged() {  # <홈> <다리를 돈 실행의 표준 출력>
   expect_absent "홈 bin" "$home/.project_manager/bin"
   expect_no_text "다리 출력" "$bridged_out" "사용자가 고친 엔진 소유 파일"
   expect_text "다리 끝 줄" "$bridged_out" "✓ 다리 끝"
+  expect_no_text "진입 문서의 1.x 절" "$home/CLAUDE.md" "## 프로젝트 한 줄"
   expect_equal "다리 뒤 git 상태" "$(git_state "$home")" ""
   expect_equal "남은 스킬" "$(ls "$home/.claude/skills" | tr '\n' ' ')" "pm pm-qa "
   expect_same_bytes "설치본" "$INSTALLED" "$REL_DIR/$ASSET"

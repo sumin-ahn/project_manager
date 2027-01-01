@@ -5,7 +5,7 @@
 //! 남은 일이 없다. 파일마다 옛 꼴이 있을 때만 하므로 끊긴 뒤 다시 부르면 남은 것부터 한다.
 
 use crate::areas_store::registered_repo_names;
-use crate::bridge::{tree_entries, CloneReport};
+use crate::bridge::{carried_document, tree_entries, CloneReport};
 use crate::bridge_leftovers::{once_committed, role_definitions, sweep, Fate, Swept};
 use crate::bridge_records::{engine, exists, Run};
 use crate::clock::today_local;
@@ -517,16 +517,23 @@ pub(crate) fn moved_files(ctx: &Ctx) -> Result<Vec<String>, PmError> {
     if committed_text(ctx, Place::Home, &at(root, crate::bridge::CURRENT_LOG_REL))?.is_none() {
         moved.extend(crate::bridge::SPLIT_LOG_RELS.iter().map(|rel| at(root, rel)));
     }
-    let documents = receipt.shipped.iter().filter(|(_, entry)| matches!(entry, ShippedEntry::EntryDocument { .. })).map(|(rel, _)| (at(root, rel), rewritten as fn(&str) -> String));
-    let documents = documents.chain(LOCAL_DOCS.iter().map(|name| (wiki_dir(&ctx.home).join(name), carried as fn(&str) -> String)));
-    for (path, change) in documents {
+    let entry_documents = receipt.shipped.iter().filter_map(|(rel, entry)| match entry {
+        ShippedEntry::EntryDocument { template, .. } => Some((at(root, rel), Some(template))),
+        _ => None,
+    });
+    for (path, template) in entry_documents.chain(LOCAL_DOCS.iter().map(|name| (wiki_dir(&ctx.home).join(name), None))) {
         let now = match read_bytes(&path) {
             Ok(bytes) => bytes,
             Err(FsError::Io { error, .. }) if is_absent(&error) => continue,
             Err(error) => return Err(engine(error)),
         };
+        let Some(old) = committed_text(ctx, Place::Home, &path)? else { continue };
+        let new = match template {
+            Some(template) => carried_document(&old, template)?.unwrap_or_else(|| rewrite_text(&old).0),
+            None => carry_local_doc(&old).0,
+        };
         // 줄 끝은 git 이 바꿀 수 있어 견주지 않는다.
-        if committed_text(ctx, Place::Home, &path)?.is_some_and(|text| content_sha256(change(&text).as_bytes()) == content_sha256(&now)) {
+        if content_sha256(new.as_bytes()) == content_sha256(&now) {
             moved.push(path);
         }
     }
@@ -558,14 +565,6 @@ fn under_link(root: &Path, path: &Path) -> Result<bool, PmError> {
         }
     }
     Ok(false)
-}
-
-fn rewritten(text: &str) -> String {
-    rewrite_text(text).0
-}
-
-fn carried(text: &str) -> String {
-    carry_local_doc(text).0
 }
 
 fn is_stub(path: &Path) -> Result<bool, PmError> {

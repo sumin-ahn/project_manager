@@ -8,7 +8,7 @@
 //! 첫 쓰기 앞에서 board 와 PM 홈의 원격을 먼저 받는다. 받지 못하면 멈추고, 다른 PC 가 먼저 넘긴 홈이면 이 PC 의 것만 옮긴다(`engine_update::finish`).
 //!
 //! 홈 단계(갱신 잠금 안): 거절(R1 판, 1.11 이 아니면 멈춤 줄과 같은 두 명령 안내 → B03 모양 → R2 커밋 안 된 변경(1.11 이 넘긴 목록이
-//! 있으면 그 목록만) → R3 쓸 자리) → 맞춘 판 기록(이 pm, 기본 받는 곳) → 인스턴스 소유 파일(받아들이기 또는 명령 줄 바꾸기, 바꾸기 전 백업)
+//! 있으면 그 목록만) → R3 쓸 자리) → 맞춘 판 기록(이 pm, 기본 받는 곳) → 인스턴스 소유 파일(받아들이기, 진입 문서 옮기기, 명령 줄 바꾸기. 바꾸기 전 백업)
 //! → 설치 기록(v1.11.0 출하본 기준) → manifest 자기 행 → 옛 log 나누기(B15) → 보호 영역, 문서, 깔지 않는 파일,
 //! 고친 파일(`bridge_home`) → 맞추기(`engine_update::sync_locked_then`: R6-06 → 진입
 //! 스크립트(B06) → `hooks/README.md` → 엔진 사본 폴더 → 기록). 어느 자리에서 멈춰도 `pm update` 한 줄로 이어 간다. 맞춘 판 기록을 쓰기 전에
@@ -54,9 +54,10 @@ use crate::update_manifest::{check_self_row, PlanManifestError};
 use pm_core::adapter_judgment::{content_sha256, ConfigStatus};
 use pm_core::adapter_specs::{adapter_config_mode, ADAPTER_CONFIG_MANAGED};
 use pm_core::areas_rules::registered_repos;
+use pm_core::bridge_entry_doc::{carry_entry_doc, gathered};
 use pm_core::bridge_rules::{
-    bridge_conf_updates, current_log_header, dirty_blocked, entry_stub_text, is_entry_stub, is_handover_leftover, is_retired_v1_key, is_v111, legacy_log_archive, legacy_replacement,
-    hand_fixes, parse_v1_dirty, rewrite_text, v111_table, with_stop_hook, v1_delegate_off, v1_engine_rev, v1_marked, v1_stop_guide, DirtySource, ENTRY_STUB_SCRIPTS, PER_HARNESS_WINDOW_DISPLAY,
+    asks_before_pm, bridge_conf_updates, carry_settings, current_log_header, dirty_blocked, entry_stub_text, is_entry_stub, is_handover_leftover, is_retired_v1_key, is_v111, legacy_log_archive, legacy_replacement,
+    hand_fixes, parse_v1_dirty, rewrite_text, v111_table, v1_delegate_off, v1_engine_rev, v1_marked, v1_stop_guide, DirtySource, ENTRY_STUB_SCRIPTS, PER_HARNESS_WINDOW_DISPLAY,
     V111_TABLE_VERSION, V1_ENGINE_INIT_REL, V1_TOOLS_REL,
 };
 use pm_core::engine_pin::{EngineIdentity, EnginePin};
@@ -363,6 +364,9 @@ fn hand_fix_lines(ctx: &Ctx) -> Result<(), PmError> {
             let instead = fix.instead.as_ref().map_or("이제 쓰지 않는다. 줄을 뺀다".to_string(), |new| format!("대신 `{}`", new.replace(", ", "`, `")));
             format!("{}:{lines} {}.{why} {instead}", target.relpath, fix.word)
         }));
+        if entry_kind(target.relpath) == EntryKind::EntryDocument {
+            notices.extend(gathered(&text).map(|(line, labels)| format!("{}:{line} 1.x 의 절에 적어 둔 글({}). 맞는 절로 옮기고 이 절을 지운다", target.relpath, labels.join(", "))));
+        }
     }
     if !notices.is_empty() {
         ctx.out.line(&format!("⚠️ 옮기지 못한 자리 {}곳(손으로 고친다. <…> 는 채울 값이다):", notices.len()));
@@ -384,11 +388,25 @@ pub(crate) fn print_guides(ctx: &Ctx, running: &EngineIdentity, install: &Path, 
     if exists(&home_path(&ctx.home.root, &backups))? {
         ctx.out.line(&format!("  - 지우거나 바꾼 글의 백업: {backups}/ (이 PC 에만 있다)"));
     }
+    if pm_not_allowed(ctx)? {
+        ctx.out.line(&format!("  - {SETTINGS_REL} 의 permissions.allow 에 \"Bash(pm *)\" 한 줄을 더하면 Claude Code 가 pm 을 부를 때 묻지 않는다"));
+    }
     if todos > 0 {
         ctx.out.line(&format!("  - 상태 문서의 결정 {todos}건을 할 일로 옮겼다: pm config task todo list <task>"));
     }
     ctx.out.line("  - 다른 PC 는 pull 한 뒤 이 폴더에서 pm update --finish 를 한 번 실행한다(그 PC 에 pm 이 없으면 릴리즈에서 받은 파일로 실행한다). 1.11 로 남은 PC 와 섞어 쓰지 않는다");
     Ok(())
+}
+
+/// 옮긴 Claude Code 설정에 `pm` 의 허용이 없는가. 허용을 넓히는 일이라 엔진이 더하지 않고 알린다.
+fn pm_not_allowed(ctx: &Ctx) -> Result<bool, PmError> {
+    let root = &ctx.home.root;
+    let path = home_path(root, SETTINGS_REL);
+    if !read_install_receipt(root, ctx.out).map_err(engine)?.unwrap_or_default().contains(&"claude") || !is_file(&path).map_err(engine)? {
+        return Ok(false);
+    }
+    let text = crate::fs::read_text(&path).map_err(engine)?;
+    asks_before_pm(&text).map_err(|why| engine(EngineError::new("실행 오류", format!("{SETTINGS_REL}: {why}"))))
 }
 
 // ── 거절 ──
@@ -470,7 +488,7 @@ fn refuse_unreadable_settings(root: &Path, shape: &HomeShape) -> Result<(), PmEr
         return Ok(());
     }
     let bytes = crate::fs::read_bytes(&path).map_err(engine)?;
-    let read = std::str::from_utf8(&bytes).map_err(|_| "UTF-8 이 아니다".to_string()).and_then(|text| with_stop_hook(text, &shipped_settings()?));
+    let read = std::str::from_utf8(&bytes).map_err(|_| "UTF-8 이 아니다".to_string()).and_then(|text| carry_settings(text, &shipped_settings()?));
     read.map(|_| ()).map_err(|why| PmError::Reject(format!("[중단] {SETTINGS_REL} 을 읽지 못해 훅을 옮길 수 없다. 원격을 받은 것 말고는 바뀐 것이 없다: {why}")))
 }
 
@@ -656,8 +674,8 @@ fn instance_files(ctx: &Ctx, root: &DestRoot, shape: &HomeShape, running: &Engin
                 config_entry(&after, owned.key, &owned.v111_sha256, V111_TABLE_VERSION)
             }
             EntryKind::EntryDocument => {
-                rewrite_owned(ctx, root, &owned, &bytes, &backup_root)?;
-                ShippedEntry::EntryDocument { template: owned.key.to_string(), template_sha256: owned.v111_sha256.clone(), version: V111_TABLE_VERSION.to_string() }
+                carry_document(ctx, root, &owned, &bytes, &backup_root)?;
+                ShippedEntry::EntryDocument { template: owned.key.to_string(), template_sha256: v2, version: running.version.clone() }
             }
             EntryKind::EngineOwned => continue,
         };
@@ -688,29 +706,48 @@ fn accept(ctx: &Ctx, root: &DestRoot, owned: &OwnedFile, bytes: Vec<u8>, current
     Ok(accepted.entry)
 }
 
-/// 명령 줄 바꾸기 — 바뀐 줄이 있으면 백업 뒤 원자 교체. UTF-8 이 아니면 바꾸지 않는다. 옮기지 못한 줄은 `hand_fix_lines` 가
+/// 진입 문서를 2.x 의 문서로 옮긴 글. `template` 은 출하 틀의 키다. 손으로 쓴 문서면 None 이다.
+pub(crate) fn carried_document(text: &str, template: &str) -> Result<Option<String>, PmError> {
+    let shipped = file(template).and_then(|file| file.text().ok()).ok_or_else(|| engine(EngineError::new("실행 오류", format!("출하 틀이 실행 파일에 없다: {template}"))))?;
+    Ok(carry_entry_doc(text, &shipped))
+}
+
+/// 1.x 의 틀에서 온 진입 문서는 2.x 의 문서로 바꾸고 직접 쓴 글을 옮긴다. 손으로 쓴 문서는 옛 명령의 줄만 바꾼다.
+fn carry_document(ctx: &Ctx, root: &DestRoot, owned: &OwnedFile, bytes: &[u8], backup_root: &str) -> Result<(), PmError> {
+    let carried = std::str::from_utf8(bytes).ok().map(|text| carried_document(text, owned.key)).transpose()?.flatten();
+    let Some(new) = carried else { return rewrite_owned(ctx, root, owned, bytes, backup_root).map(|_| ()) };
+    let backup = replace_text(root, owned.rel, &new, backup_root)?;
+    ctx.out.line(&format!("  [바꿈] {} 를 2.x 의 문서로 바꾸고 직접 쓴 글을 옮겼다 (백업: {backup})", owned.rel));
+    Ok(())
+}
+
+/// 명령 줄 바꾸기. 바뀐 글이 있으면 백업 뒤 원자 교체. UTF-8 이 아니면 바꾸지 않는다. 옮기지 못한 줄은 `hand_fix_lines` 가
 /// 끝에 보인다. 바꾼 뒤 내용 해시를 돌려준다.
 fn rewrite_owned(ctx: &Ctx, root: &DestRoot, owned: &OwnedFile, bytes: &[u8], backup_root: &str) -> Result<String, PmError> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Ok(content_sha256(bytes));
     };
-    let (rewritten, changed) = rewrite_text(text);
-    let waiting = if owned.rel == SETTINGS_REL {
-        with_stop_hook(&rewritten, &shipped_settings().map_err(|why| engine(EngineError::new("실행 오류", why)))?)
-            .map_err(|why| engine(EngineError::new("실행 오류", format!("{SETTINGS_REL}: {why}"))))?
+    let (new, lines, done) = if owned.rel == SETTINGS_REL {
+        let carried = shipped_settings().and_then(|shipped| carry_settings(text, &shipped)).map_err(|why| engine(EngineError::new("실행 오류", format!("{SETTINGS_REL}: {why}"))))?;
+        (carried.text, carried.lines, carried.done)
     } else {
-        None
+        let (new, lines) = rewrite_text(text);
+        (new, lines, Vec::new())
     };
-    if changed == 0 && waiting.is_none() {
+    if new == text {
         return Ok(content_sha256(bytes));
     }
-    let added = if waiting.is_some() { ", 메시지를 기다리는 Stop 훅을 더함" } else { "" };
-    let new = waiting.unwrap_or(rewritten);
-    let backups = backup_before_inplace_edit(root, &[owned.rel.to_string()], Some(backup_root), &BTreeSet::new()).map_err(engine)?;
-    write_dest_atomic(root, owned.rel, new.as_bytes()).map_err(engine)?;
-    let backup = backups.first().map(|(_, target)| target.as_str()).unwrap_or_default();
-    ctx.out.line(&format!("  [줄 바꿈] {} {}줄{added} (백업: {backup})", owned.rel, changed));
+    let backup = replace_text(root, owned.rel, &new, backup_root)?;
+    let done: String = done.iter().map(|done| format!(", {done}")).collect();
+    ctx.out.line(&format!("  [줄 바꿈] {} {lines}줄{done} (백업: {backup})", owned.rel));
     Ok(content_sha256(new.as_bytes()))
+}
+
+/// 백업한 뒤 원자 교체하고 백업 자리를 돌려준다.
+fn replace_text(root: &DestRoot, rel: &str, text: &str, backup_root: &str) -> Result<String, PmError> {
+    let backups = backup_before_inplace_edit(root, &[rel.to_string()], Some(backup_root), &BTreeSet::new()).map_err(engine)?;
+    write_dest_atomic(root, rel, text.as_bytes()).map_err(engine)?;
+    Ok(backups.into_iter().next().map(|(_, target)| target).unwrap_or_default())
 }
 
 /// H3 — 설치 기록: schema 3, 하네스, 출하 기록 전체(v1.11.0 기준), v1 칸 지움. 이어서 B04 는 부르는 쪽이 지운다.

@@ -16,7 +16,7 @@ use crate::harness_ctx_rules::parse_settings;
 use crate::jsonc_edit::set_literal;
 use crate::principle_rules::{parse_registry, RecallOn, RuleLayer};
 use pm_pycompat::pyfmt::py_strip;
-use pm_pycompat::pyjson::{loads, JValue};
+use pm_pycompat::pyjson::{dumps_str, loads, JValue};
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -47,7 +47,7 @@ const COMMAND_END: [char; 7] = ['`', '|', ';', '&', '#', ')', '"'];
 /// 맨 이름 꼴 앞에 올 수 있는 글자(줄 처음 포함).
 const BARE_LEAD: [char; 6] = [' ', '\t', '`', '\'', '"', '('];
 /// 바꿀 자리 앞 낱말을 끊는 글자.
-const WORD_BREAK: [char; 6] = [' ', '\t', '`', '\'', '"', '('];
+pub(crate) const WORD_BREAK: [char; 6] = [' ', '\t', '`', '\'', '"', '('];
 /// 해석기 꼴 낱말의 마지막 경로 성분(소문자): 이 머리로 시작하거나 이 이름과 같다.
 const INTERPRETER_WORD_HEAD: &str = "python";
 const INTERPRETER_WORD_LAUNCHER: &str = "py";
@@ -364,7 +364,7 @@ fn previous_word(text: &str, end: usize) -> Option<(&str, usize)> {
 }
 
 /// 해석기 꼴 낱말인가 — 마지막 경로 성분이 대소문자 무시로 `python` 으로 시작하거나 `py` 와 같다(`=` 가 든 환경 변수 대입은 아니다).
-fn is_interpreter_word(word: &str) -> bool {
+pub(crate) fn is_interpreter_word(word: &str) -> bool {
     if word.contains('=') {
         return false;
     }
@@ -488,17 +488,122 @@ pub fn rewrite_text(text: &str) -> (String, usize) {
     (out, changed)
 }
 
-// ── 고친 `.claude/settings.json` 의 기다리는 훅 ──
+// ── 고친 `.claude/settings.json` ──
 
 const SETTINGS_LABEL: &str = "settings.json";
 const STOP_PATH: [&str; 2] = ["hooks", "Stop"];
 /// 턴이 끝난 뒤 메시지를 기다리는 훅의 명령에 드는 글.
 const STOP_COMMAND: &str = "hook claude stop";
+const TOOL_HOOKS_PATH: [&str; 2] = ["hooks", "PreToolUse"];
+const ALLOW_PATH: [&str; 2] = ["permissions", "allow"];
+/// git 명령을 검사하는 훅의 명령에 드는 글과, 그 훅의 도구 묶음에 있던 도구와 더할 도구.
+const GIT_CHECK_COMMAND: &str = "hook claude git-check";
+const SHELL_TOOL: &str = "Bash";
+const MESSAGE_TOOL: &str = "SendMessage";
+/// 1.x 가 관리자 앱을 띄우던 허용과 2.x 의 허용.
+const OLD_ALLOW: &str = "Bash(./pm-config.sh manager)";
+const PM_ALLOW: &str = "Bash(pm *)";
+/// `pm` 을 묻지 않게 하는 같은 뜻의 허용.
+const PM_ALLOWED_BY: [&str; 3] = [PM_ALLOW, "Bash(pm:*)", "Bash"];
+
+/// 고친 `.claude/settings.json` 을 2.x 에 맞게 바꾼 글.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CarriedSettings {
+    pub text: String,
+    /// 옛 명령을 바꾼 줄 수.
+    pub lines: usize,
+    /// 그 밖에 한 일. 화면에 `, ` 로 이어 보인다.
+    pub done: Vec<&'static str>,
+}
+
+/// 옛 명령의 줄을 바꾸고, 메시지를 기다리는 훅을 더하고, git 명령 검사의 도구 묶음과 관리자 앱의 허용을 한 자리씩 고친다. 다른 글은 한 글자도 바뀌지 않고, 두 번 해도
+/// 같다. 설정을 읽을 수 없으면 `Err` 다.
+pub fn carry_settings(settings: &str, shipped: &str) -> Result<CarriedSettings, String> {
+    let (mut text, lines) = rewrite_text(settings);
+    let mut done = Vec::new();
+    if let Some(new) = with_stop_hook(&text, shipped)? {
+        text = new;
+        done.push("메시지를 기다리는 Stop 훅을 더함");
+    }
+    if let Some(new) = with_message_tool(&text)? {
+        text = new;
+        done.push("git 명령 검사에 SendMessage 를 더함");
+    }
+    if let Some(new) = with_pm_allowed(&text)? {
+        text = new;
+        done.push("`Bash(./pm-config.sh manager)` 허용을 `Bash(pm *)` 로 바꿈");
+    }
+    Ok(CarriedSettings { text, lines, done })
+}
+
+/// 설정에 `Bash(pm *)` 나 같은 뜻의 허용이 없어 Claude Code 가 `pm` 을 부를 때 묻는가. 설정을 읽을 수 없으면 `Err` 다.
+pub fn asks_before_pm(settings: &str) -> Result<bool, String> {
+    let document = read_settings(settings)?;
+    Ok(!PM_ALLOWED_BY.iter().any(|command| allows(&document, command)))
+}
+
+fn read_settings(text: &str) -> Result<JValue, String> {
+    parse_settings(SETTINGS_LABEL, text).map_err(|error| error.violations.join(" "))
+}
+
+/// 두 단 아래의 배열. 없거나 배열이 아니면 비어 있다.
+fn rows<'a>(settings: &'a JValue, path: [&str; 2]) -> &'a [JValue] {
+    match settings.get(path[0]).and_then(|outer| outer.get(path[1])) {
+        Some(JValue::Arr(rows)) => rows,
+        _ => &[],
+    }
+}
+
+fn allows(settings: &JValue, command: &str) -> bool {
+    rows(settings, ALLOW_PATH).iter().any(|row| row.as_str() == Some(command))
+}
+
+/// 훅 묶음 하나가 `command` 가 든 명령을 부르는가.
+fn calls(group: &JValue, command: &str) -> bool {
+    let Some(JValue::Arr(hooks)) = group.get("hooks") else { return false };
+    hooks.iter().any(|hook| hook.get("command").and_then(JValue::as_str).is_some_and(|text| text.contains(command)))
+}
+
+/// git 명령 검사의 도구 묶음에 `SendMessage` 를 더한 글. 그 도구를 보는 검사가 이미 있거나 `Bash` 를 보는 검사가 없으면 None 이다.
+fn with_message_tool(settings: &str) -> Result<Option<String>, String> {
+    let document = read_settings(settings)?;
+    let groups = rows(&document, TOOL_HOOKS_PATH);
+    let checks: Vec<(usize, &str)> = groups.iter().enumerate().filter(|(_, group)| calls(group, GIT_CHECK_COMMAND)).filter_map(|(at, group)| Some((at, group.get("matcher")?.as_str()?))).collect();
+    if checks.iter().any(|(_, tools)| tools.contains(MESSAGE_TOOL)) {
+        return Ok(None);
+    }
+    let Some((at, tools)) = checks.into_iter().find(|(_, tools)| tools.split('|').any(|tool| tool == SHELL_TOOL)) else { return Ok(None) };
+    let new = format!("{tools}|{MESSAGE_TOOL}");
+    swap_in(settings, TOOL_HOOKS_PATH, tools, &new, &|now| rows(now, TOOL_HOOKS_PATH).get(at).and_then(|group| group.get("matcher")).and_then(JValue::as_str) == Some(&new))
+}
+
+/// 관리자 앱의 허용을 `pm` 의 허용으로 바꾼 글. 그 허용이 없거나 `pm` 의 허용이 이미 있으면 None 이다.
+fn with_pm_allowed(settings: &str) -> Result<Option<String>, String> {
+    let document = read_settings(settings)?;
+    if !allows(&document, OLD_ALLOW) || allows(&document, PM_ALLOW) {
+        return Ok(None);
+    }
+    swap_in(settings, ALLOW_PATH, OLD_ALLOW, PM_ALLOW, &|now| allows(now, PM_ALLOW))
+}
+
+/// 배열 `path` 에서 글 `from` 하나를 `to` 로 바꾼 글. 같은 글이 여럿이거나 주석에도 있으면, 바꾼 뒤 다시 읽은 설정이 `right` 인 자리를 고른다. 없으면 None 이다.
+fn swap_in(settings: &str, path: [&str; 2], from: &str, to: &str, right: &dyn Fn(&JValue) -> bool) -> Result<Option<String>, String> {
+    let (path, quoted) = (path.map(str::to_string), dumps_str(from));
+    let put = |value: &str| set_literal(settings, &path, value).map_err(|error| error.to_string());
+    let Some(old) = put("null")?.1 else { return Ok(None) };
+    for (at, _) in old.match_indices(&quoted) {
+        let edited = put(&format!("{}{}{}", &old[..at], dumps_str(to), &old[at + quoted.len()..]))?.0;
+        if right(&read_settings(&edited)?) {
+            return Ok(Some(edited));
+        }
+    }
+    Ok(None)
+}
 
 /// `hooks.Stop` 의 끝에 출하 설정의 기다리는 묶음을 넣은 글. 이미 있으면 None 이다. 넣은 글 말고는 한 글자도 바뀌지 않는다. 설정이나 그 칸을 읽을 수 없으면
 /// `Err` 다.
-pub fn with_stop_hook(settings: &str, shipped: &str) -> Result<Option<String>, String> {
-    let waits = |text: &str| parse_settings(SETTINGS_LABEL, text).map(|document| waits_after_turn(&document)).map_err(|error| error.violations.join(" "));
+fn with_stop_hook(settings: &str, shipped: &str) -> Result<Option<String>, String> {
+    let waits = |text: &str| read_settings(text).map(|document| waits_after_turn(&document));
     if waits(settings)? {
         return Ok(None);
     }
@@ -521,9 +626,7 @@ pub fn with_stop_hook(settings: &str, shipped: &str) -> Result<Option<String>, S
 }
 
 fn waits_after_turn(settings: &JValue) -> bool {
-    let rows = |value: Option<&JValue>| if let Some(JValue::Arr(rows)) = value { rows.clone() } else { Vec::new() };
-    let groups = rows(settings.get(STOP_PATH[0]).and_then(|hooks| hooks.get(STOP_PATH[1])));
-    groups.iter().flat_map(|group| rows(group.get("hooks"))).any(|hook| hook.get("command").and_then(JValue::as_str).is_some_and(|command| command.contains(STOP_COMMAND)))
+    rows(settings, STOP_PATH).iter().any(|group| calls(group, STOP_COMMAND))
 }
 
 // ── 보호 영역 ──
@@ -1427,6 +1530,62 @@ mod tests {
         }
         for broken in ["{\"a\": ", "[]", "{\"hooks\": []}", "{\"hooks\": {\"Stop\": {}}}"] {
             assert!(with_stop_hook(broken, SHIPPED_SETTINGS).is_err(), "{broken}");
+        }
+    }
+
+    /// 도구 묶음과 허용의 두 자리만 바뀐다. 이미 맞거나 고칠 자리가 없으면 그대로다.
+    #[test]
+    fn edited_settings_change_in_two_places() {
+        let v111 = include_str!("../../pm-cli/tests/fixtures/bridge_v111/14-settings.json").replace("\r\n", "\n");
+        let lines = ["메시지를 기다리는 Stop 훅을 더함", "git 명령 검사에 SendMessage 를 더함", "`Bash(./pm-config.sh manager)` 허용을 `Bash(pm *)` 로 바꿈"];
+        let carried = carry_settings(&v111, SHIPPED_SETTINGS).unwrap();
+        assert_eq!((carried.lines, &carried.done[..]), (6, &lines[..]));
+        let last = "Agent|Task\"";
+        let swapped = rewrite_text(&v111).0.replacen(last, "Agent|Task|SendMessage\"", 1).replacen(OLD_ALLOW, PM_ALLOW, 1);
+        assert_eq!(carried.text, with_stop_hook(&swapped, SHIPPED_SETTINGS).unwrap().unwrap());
+        assert_eq!(carry_settings(&carried.text, SHIPPED_SETTINGS), Ok(CarriedSettings { text: carried.text.clone(), lines: 0, done: Vec::new() }), "두 번 해도 같다");
+        assert!(asks_before_pm(&v111).unwrap() && !asks_before_pm(&carried.text).unwrap() && asks_before_pm("{}").unwrap());
+        for (allow, asks) in [("Bash(pm:*)", false), ("Bash", false), ("Bash(pm)", true), ("Bash(pm-x *)", true)] {
+            assert_eq!(asks_before_pm(&format!("{{\"permissions\": {{\"allow\": [\"Read\", \"{allow}\"]}}}}")), Ok(asks), "{allow}");
+        }
+
+        // 기다리는 훅은 이미 있다. 그 밖의 두 자리만 본다.
+        let check = r#""hooks": [{"type": "command", "command": "pm hook claude git-check"}]"#;
+        let mine = r#""hooks": [{"type": "command", "command": "say"}]"#;
+        let whole = |allow: &str, rest: &str, groups: &str| {
+            format!("{{\n  // 주석 \"Bash\"\n  \"permissions\": {{\"allow\": [{allow}], {rest}}},\n  \"hooks\": {{\"Stop\": [{{\"hooks\": [{{\"command\": \"pm hook claude stop\"}}]}}],\n    \"PreToolUse\": [{groups}]}}\n}}\n")
+        };
+        let other = format!("\"deny\": [\"{OLD_ALLOW}\"], \"ask\": [\"{OLD_ALLOW}\"]");
+        let old = format!("\"Read\", \"{OLD_ALLOW}\"");
+        for (allow, groups, want_allow, want_groups) in [
+            // 1.8 의 묶음, 1.7 의 묶음.
+            (old.clone(), format!("{{\"matcher\": \"Bash|PowerShell|Agent\", {check}}}"), format!("\"Read\", \"{PM_ALLOW}\""), format!("{{\"matcher\": \"Bash|PowerShell|Agent|SendMessage\", {check}}}")),
+            ("\"Read\"".into(), format!("{{\"matcher\": \"Bash\", {check}}}"), "\"Read\"".into(), format!("{{\"matcher\": \"Bash|SendMessage\", {check}}}")),
+            // 같은 묶음을 쓰는 사용자의 훅과, 같은 글이 든 주석이 앞에 있다.
+            (
+                format!("/* \"{OLD_ALLOW}\" */ \"{OLD_ALLOW}\""),
+                format!("{{\"matcher\": \"Bash\", {mine}}}, /* \"Bash\" */ {{\"matcher\": \"Bash\", {check}}}"),
+                format!("/* \"{OLD_ALLOW}\" */ \"{PM_ALLOW}\""),
+                format!("{{\"matcher\": \"Bash\", {mine}}}, /* \"Bash\" */ {{\"matcher\": \"Bash|SendMessage\", {check}}}"),
+            ),
+        ] {
+            for end in ["\n", "\r\n"] {
+                let (from, to) = (whole(&allow, &other, &groups).replace('\n', end), whole(&want_allow, &other, &want_groups).replace('\n', end));
+                assert_eq!(carry_settings(&from, SHIPPED_SETTINGS).unwrap().text, to);
+            }
+        }
+        for (allow, groups) in [
+            (String::new(), String::new()),
+            (format!("\"{OLD_ALLOW}\", \"{PM_ALLOW}\""), format!("{{\"matcher\": \"Bash|SendMessage\", {check}}}")),
+            ("\"Read\"".into(), format!("{{\"matcher\": \"Bash\", {check}}}, {{\"matcher\": \"SendMessage\", {check}}}")),
+            ("\"Read\"".into(), format!("{{\"matcher\": \"*\", {check}}}, {{{check}}}, {{\"matcher\": \"BashOutput\", {check}}}, {{\"matcher\": \"Bash\", {mine}}}")),
+        ] {
+            let same = whole(&allow, &other, &groups);
+            assert_eq!(carry_settings(&same, SHIPPED_SETTINGS), Ok(CarriedSettings { text: same.clone(), lines: 0, done: Vec::new() }));
+        }
+        assert!(carry_settings("{\"permissions\": []}", SHIPPED_SETTINGS).unwrap().text.starts_with("{\"permissions\": []"), "고칠 자리가 없으면 꼴을 묻지 않는다");
+        for broken in ["", "{\"a\": ", "[]", "{\"hooks\": []}"] {
+            assert!(carry_settings(broken, SHIPPED_SETTINGS).is_err(), "{broken}");
         }
     }
 
