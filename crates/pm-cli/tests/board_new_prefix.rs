@@ -129,6 +129,28 @@ fn a_moved_task_prefix_is_not_revived() {
     }
 }
 
+/// 티켓만 모두 뗀 프리픽스는 등록부에 있으면 그대로 만든다. 없으면 보인 글자를 붙여 만들고, 그 뒤에는 묻지 않는다.
+#[test]
+fn a_prefix_whose_tickets_all_left_still_makes_tickets() {
+    for registered in [true, false] {
+        let home = board();
+        if registered {
+            areas(&home, &[("code", "pay")]);
+        }
+        task_prefix(&home, "pay");
+        dump(&home.tickets().join("open/T-0007-x.md"), &map(vec![("id", s("T-0007")), ("title", s("t")), ("status", s("open")), ("formerly", common::seq(&["T-pay-0001"]))]), "# t\n");
+        if !registered {
+            let refused = publish(&home, &[]);
+            let words = refused.err.split('`').find(|text| text.starts_with("--prefix")).unwrap_or_else(|| panic!("{refused:?}"));
+            assert_eq!((refused.code, words), (1, "--prefix pay --user-ack pay"), "{refused:?}");
+            let made = publish(&home, &words.split(' ').collect::<Vec<_>>());
+            assert_eq!((made.code, opened(&home, "T-pay-0002-").len()), (0, 1), "{made:?}");
+        }
+        let run = publish(&home, &[]);
+        assert_eq!((run.code, opened(&home, if registered { "T-pay-0002-" } else { "T-pay-0003-" }).len()), (0, 1), "{run:?}");
+    }
+}
+
 #[test]
 fn cmd_new_accepts_uppercase_prefix() {
     let home = board();

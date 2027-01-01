@@ -14,7 +14,7 @@ use pm_core::platform::Os;
 use pm_core::prefix_rules::{ticket_id_digits, NextNumber, FIRST_DIGITS};
 use pm_core::rename_rules::{former_names, FORMERLY};
 use pm_core::ticket_rules::{
-    fold_key, parse_ticket_text, py_decimal_value, ticket_id_from_filename, ticket_id_number, ticket_prefix, TicketParseError,
+    fold_key, parse_ticket_text, py_decimal_value, ticket_id_from_filename, ticket_id_number, ticket_ids_in_name, ticket_prefix, TicketParseError,
     IDEA_STATUS_DIRS, STATUS_DIRS,
 };
 use pm_pycompat::pyfmt::{py_repr_str, py_rstrip, py_str, py_strip};
@@ -403,7 +403,7 @@ pub fn tickets_numbered(home: &Home, out: &Out, number: u64) -> Result<Vec<(Stri
     let mut found = Vec::new();
     for (status, dir) in search_dirs(home) {
         for path in sorted_glob(&dir, "T-*.md")? {
-            let Some(id) = path.file_name().and_then(|name| ticket_id_from_filename(&name.to_string_lossy())) else { continue };
+            let Some(id) = canonical_ticket_id(&path)? else { continue };
             if wanted.contains(&id) || ticket_id_number(&id)? == Some(number) {
                 found.push((id, status.to_string(), path));
             }
@@ -412,8 +412,8 @@ pub fn tickets_numbered(home: &Home, out: &Out, number: u64) -> Result<Vec<(Stri
     Ok(found)
 }
 
-/// 그 프리픽스의 다음 번호. 번호와 지난 번호의 프리픽스를 대소문자 접어 모은다. 표기는 번호가 가장 작은 티켓의 것이고, 쓰는 티켓이 없으면 지난 번호,
-/// 그것도 없으면 `prefix` 그대로다. 프리픽스가 없는 번호는 파일 이름에서 읽는다.
+/// 그 프리픽스의 다음 번호. 번호와 지난 번호의 프리픽스를 대소문자 접어 모은다. 표기는 번호가 가장 작은 티켓의 것이고, 쓰는 티켓이 없으면
+/// `prefix` 그대로다. 프리픽스가 없는 번호는 파일 이름에서 읽는다.
 pub fn next_number(home: &Home, out: &Out, prefix: Option<&str>) -> Result<NextNumber, EngineError> {
     let prefix = prefix.filter(|prefix| !prefix.is_empty());
     let fold = fold_key(prefix);
@@ -423,6 +423,7 @@ pub fn next_number(home: &Home, out: &Out, prefix: Option<&str>) -> Result<NextN
         for name in glob_names(&dir, "T-*.md")? {
             let id = match prefix {
                 Some(_) => issued_ticket_id(home, &dir.join(&name), out)?,
+                None if prefixed_digits(&dir.join(&name), &name)? => None,
                 None => legacy_name_re().captures(&name).map(|found| format!("T-{}", &found[1])),
             };
             let Some(id) = id.filter(|id| fold_key(ticket_prefix(id).as_deref()) == fold) else { continue };
@@ -433,10 +434,19 @@ pub fn next_number(home: &Home, out: &Out, prefix: Option<&str>) -> Result<NextN
     for (id, _) in former_ids(home, out)?.into_iter().filter(|(id, _)| fold_key(ticket_prefix(id).as_deref()) == fold) {
         former.extend(ticket_id_number(&id)?.map(|number| (number, id)));
     }
-    let written = found.iter().min().or(former.iter().min()).and_then(|(_, id)| ticket_prefix(id));
+    let written = found.iter().min().and_then(|(_, id)| ticket_prefix(id));
     let last = found.iter().chain(&former).map(|(number, id)| (*number, ticket_id_digits(id))).max();
     let number = last.map_or(0, |(number, _)| number).checked_add(1).ok_or_else(|| EngineError::new("범위 초과", "다음 번호가 u64 범위를 넘는다".to_string()))?;
     Ok(NextNumber { written: written.or_else(|| prefix.map(str::to_string)), number, digits: last.map_or(FIRST_DIGITS, |(_, digits)| digits), used: last.is_some() })
+}
+
+/// 숫자로만 된 프리픽스의 티켓(`T-2027-0001`)인가. 이름이 갈릴 때만 머리말을 읽고, 읽지 못하면 아닌 것으로 보아 이름의 숫자를 센다.
+fn prefixed_digits(path: &Path, name: &str) -> Result<bool, EngineError> {
+    if ticket_ids_in_name(name).len() < 2 {
+        return Ok(false);
+    }
+    let Ok((fm, _)) = load_ticket(path) else { return Ok(false) };
+    Ok(fm.get("id").is_some() && issued_id_from(path, Some(&fm))?.is_some_and(|id| ticket_prefix(&id).is_some()))
 }
 
 /// 새 티켓의 번호.
@@ -670,7 +680,7 @@ mod tests {
         seed(&home, "open", "T-0003-a.md", "---\nid: T-0003\nformerly: [T-0040, T-Pay-009]\n---\n");
         seed(&home, "done", "T-mall-002-b.md", "---\nid: T-mall-002\nformerly: [T-0011]\n---\nformerly\n");
         assert_eq!(next_id(&home, &quiet(), None).unwrap(), "T-0041");
-        assert_eq!(next_id(&home, &quiet(), Some("pay")).unwrap(), "T-Pay-010");
+        assert_eq!(next_id(&home, &quiet(), Some("pay")).unwrap(), "T-pay-010");
         assert_eq!(next_id(&home, &quiet(), Some("MALL")).unwrap(), "T-mall-003");
         assert_eq!(ticket_now(&home, &quiet(), "T-0011").unwrap().as_deref(), Some("T-mall-002"));
         for id in ["T-0003", "T-0099"] {

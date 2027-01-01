@@ -6,7 +6,7 @@ use crate::undo::undo_of;
 use pm_pycompat::pyjson::loads;
 
 /// 커밋된 글 전부. 지난 번호의 줄은 뺀다.
-fn texts(lab: &SessionLab) -> Vec<(String, String)> {
+pub fn texts(lab: &SessionLab) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for folder in [lab.board(), lab.home.clone()] {
         for path in lab.slots.git(&folder, &["-c", "core.quotepath=false", "ls-files"]).lines().filter(|path| path.ends_with(".md")) {
@@ -173,7 +173,7 @@ fn undo_returns_the_default_prefix() {
     for into in ["none", "mall"] {
         let out = done(&lab, &["board", "prefix", "rename", "pay", into]);
         let back = undo(&lab, &out);
-        assert!(back.contains("  pay 를 쓰던 task 나 저장소의 기본 프리픽스는 돌아가지 않는다. 다시 정하려면: `pm config task prefix <task> pay`\n"), "{back}");
+        assert!(back.contains("  pay 를 쓰던 task 나 저장소의 기본 프리픽스는 돌아가지 않는다. 다시 정하려면: task 는 `pm config task prefix <task> pay`, 저장소는 `pm board init --repo <저장소> --prefix pay`\n"), "{back}");
         assert_eq!(place(&lab, "T-pay-0001"), "open/T-pay-0001-정산-내려받끼.md");
         assert!(std::fs::read_to_string(&areas).unwrap().contains("| mall | mall |"));
         assert_eq!(typed(&lab, &commands(&back)[0].replace("<task>", TASK)).code, 0);
@@ -181,6 +181,43 @@ fn undo_returns_the_default_prefix() {
         lab.commit_board("areas");
         lab.slots.git(&lab.board(), &["push", "-q"]);
     }
+}
+
+/// 쓰는 티켓이 없으면 친 표기가 그 프리픽스의 표기다. 티켓, 등록부, task 가 같은 글로 바뀌고 그 뒤의 명령이 돈다.
+#[test]
+fn a_prefix_used_again_takes_the_typed_spelling() {
+    let lab = lab("prefix-again");
+    let areas = lab.board().join("areas.md");
+    write(&areas, "| repo | prefix |\n|---|---|\n| shop | order |\n");
+    lab.commit_board("areas");
+    done(&lab, &["board", "prefix", "set", "PAY", "T-0003", "--user-ack", "PAY"]);
+    done(&lab, &["board", "prefix", "set", "none", "T-PAY-0001"]);
+    lab.pm(None, &["config", "task", "prefix", TASK, "order"]).ok();
+    done(&lab, &["board", "prefix", "set", "order", "T-0004"]);
+    let shown = lab.pm(None, &["board", "prefix", "rename", "order", "pay", "--dry-run"]).run.unwrap();
+    assert!(shown.code == 0 && shown.out.contains("  전에 쓰던 프리픽스 pay 를 다시 쓴다. 사용자가 확인하면 실행한다\n") && !shown.out.contains("새 프리픽스"), "{shown:?}");
+    let out = done(&lab, &["board", "prefix", "rename", "order", "pay", "--user-ack", "pay"]);
+    assert!(out.contains("  T-order-0001 → T-pay-0002\n") && out.contains("  전에 쓰던 프리픽스 pay 를 다시 쓴다\n"), "{out}");
+    assert!(std::fs::read_to_string(&areas).unwrap().contains("| shop | pay |"));
+    assert_eq!(lab.records().tasks.iter().find(|task| task.name == TASK).unwrap().prefix.as_deref(), Some("pay"));
+    done(&lab, &["board", "prefix", "set", "pay", "T-0005"]);
+    assert_eq!(place(&lab, "T-pay-0003"), "open/T-pay-0003-x.md");
+    write(&lab.board().join("tickets/_template.md"), &crate::session_support::shipped(".project_manager/wiki/tickets/_template.md"));
+    lab.commit_board("양식");
+    let made = lab.pm(Some(PM_SESSION), &["board", "new", "다음", "--task", TASK, "--touches", "none"]).run.unwrap();
+    assert!(made.code == 0 && made.out.contains("T-pay-0004"), "{made:?}");
+}
+
+/// 숫자로만 된 프리픽스의 티켓은 프리픽스 없는 번호로 세지 않는다.
+#[test]
+fn a_prefix_of_digits_does_not_move_plain_numbers() {
+    let lab = lab("prefix-digits");
+    done(&lab, &["board", "prefix", "set", "2027", "T-0003", "--user-ack", "2027"]);
+    done(&lab, &["board", "prefix", "set", "pay", "T-0004", "--user-ack", "pay"]);
+    put(&lab, "done", "T-pay-0009-x", "처음부터 pay", "depends_on: []\n");
+    lab.commit_board("처음부터 pay");
+    let out = done(&lab, &["board", "prefix", "set", "none", "T-pay-0009"]);
+    assert!(out.contains("  T-pay-0009 → T-0008\n"), "{out}");
 }
 
 /// 맞바꾼 번호도 되돌린다. 되돌린 뒤 다시 부르면 또 바뀌지 않는다.

@@ -10,7 +10,8 @@ const OTHER_PM: &str = "bbbbbbbb-0000-4000-8000-000000000001";
 
 /// 그 상태의 티켓 파일. 본문의 첫 제목줄도 제목이다.
 pub fn put(lab: &SessionLab, status: &str, name: &str, title: &str, more: &str) -> PathBuf {
-    let id = name.splitn(3, '-').take(2).collect::<Vec<_>>().join("-");
+    // 이름이 갈리면 짧은 것이 번호다.
+    let id = pm_core::ticket_rules::ticket_ids_in_name(&format!("{name}.md")).pop().unwrap();
     let path = lab.board().join(format!("tickets/{status}/{name}.md"));
     write(&path, &format!("---\nid: {id}\ntitle: {title}\nstatus: {status}\ncreated: '2026-12-01'\ncreated_by: t@t/{TASK}\nclaimed_by: null\nclaimed_at: null\ncompleted_at: null\n{more}estimate: small\ndesign: n/a\n---\n\n# {id} — {title}\n\n## 목표\n칸을 더한다.\n"));
     path

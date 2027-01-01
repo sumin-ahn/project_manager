@@ -5,7 +5,7 @@
 
 use crate::lint_report::LintFinding;
 use crate::markdown_text::strip_code;
-use crate::ticket_rules::{is_valid_ticket_id, ticket_id_from_filename, IDEA_STATUS_DIRS, STATUS_DIRS};
+use crate::ticket_rules::{is_valid_ticket_id, ticket_ids_in_name, IDEA_STATUS_DIRS, STATUS_DIRS};
 use pm_pycompat::pyfmt::py_strip;
 use regex::Regex;
 use std::collections::{BTreeSet, HashMap};
@@ -217,7 +217,11 @@ pub fn struct_path_detail(path: &StructPath, exists: bool) -> Option<(String, bo
             (file.clone(), dangling, detail)
         }
         StructPath::Ticket(file) => {
-            let tid = ticket_id_from_filename(file);
+            // 제목이 숫자로 끝나 번호가 갈리면 바꿀 글을 적지 않는다.
+            let tid = match ticket_ids_in_name(file).as_slice() {
+                [id] => Some(id.clone()),
+                _ => None,
+            };
             let detail = match (dangling, tid) {
                 (true, Some(tid)) => format!("tickets/.../{file} 실재 안 함 (슬러그 링크 dangling) → [[{tid}]] 로 교체"),
                 (true, None) => format!("tickets/.../{file} 실재 안 함 (슬러그 링크 dangling)"),
@@ -346,6 +350,16 @@ pub fn unstable_findings<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 번호가 갈리는 이름이면 바꿀 글을 지어내지 않는다.
+    #[test]
+    fn a_link_to_a_name_that_reads_two_ways_names_no_number() {
+        for (file, shown) in [("T-0008-x.md", true), ("T-0008-phase-2.md", false)] {
+            let (_, _, said) = struct_path_detail(&StructPath::Ticket(file.to_string()), true).unwrap();
+            assert_eq!(said.contains("[[T-0008]] 권고"), shown, "{said}");
+            assert!(shown || !said.contains("[["), "{said}");
+        }
+    }
 
     /// 정규식 `\s` 는 regex crate 의 뜻이라 U+001F 는 공백이 아니다(Python 은 공백, 다른 동작 16).
     #[test]

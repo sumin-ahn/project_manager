@@ -82,10 +82,11 @@ fn status_file(path: &str) -> Option<(&str, &str)> {
     (matches!(kind, "tickets" | "ideas") && status != "rounds").then_some((base, name))
 }
 
-/// 티켓 파일의 (번호, 번호를 뗀 나머지 이름).
-fn ticket_name(path: &str) -> Option<(String, &str)> {
+/// 티켓 파일의 (번호, 번호를 뗀 나머지 이름). 제목이 숫자로 끝나면 번호가 둘 이상으로 읽힌다. `shortest` 면 짧은 것이다.
+fn ticket_name(path: &str, shortest: bool) -> Option<(String, &str)> {
     let (_, name) = status_file(path)?;
-    let id = crate::ticket_rules::ticket_id_from_filename(name)?;
+    let mut ids = crate::ticket_rules::ticket_ids_in_name(name);
+    let id = if shortest { ids.pop()? } else { ids.into_iter().next()? };
     let rest = &name[id.len()..];
     Some((id, rest))
 }
@@ -98,8 +99,8 @@ pub fn pairs(gone: &[String], added: &BTreeSet<String>) -> BTreeMap<String, Stri
         gone.iter().filter_map(|old| Some((old.clone(), folded.get(&old.to_lowercase())?.to_string()))).collect();
     // 이름까지 같은 것(상태 폴더 이동) 먼저, 그다음 번호를 뗀 나머지가 같은 것(번호 바꾸기).
     let moved = |path: &str| status_file(path).map(|(base, name)| format!("{base}/{name}"));
-    let renumbered = |path: &str| ticket_name(path).filter(|(_, rest)| *rest != ".md").map(|(_, rest)| rest.to_string());
-    for key in [&moved as &dyn Fn(&str) -> Option<String>, &renumbered] {
+    let renumbered = |path: &str, shortest: bool| ticket_name(path, shortest).filter(|(_, rest)| *rest != ".md").map(|(_, rest)| rest.to_string());
+    for key in [&moved as &dyn Fn(&str) -> Option<String>, &|path| renumbered(path, false), &|path| renumbered(path, true)] {
         let taken: BTreeSet<&String> = out.iter().flat_map(|(old, new)| [old, new]).collect();
         let (mut olds, mut news): (BTreeMap<String, Vec<&String>>, BTreeMap<String, Vec<&String>>) = Default::default();
         for path in gone.iter().filter(|path| !taken.contains(path)) {
@@ -118,7 +119,7 @@ pub fn pairs(gone: &[String], added: &BTreeSet<String>) -> BTreeMap<String, Stri
         out.extend(found);
     }
     let ids: BTreeMap<String, String> =
-        out.iter().filter_map(|(old, new)| Some((ticket_name(old)?.0, ticket_name(new)?.0))).collect();
+        out.iter().flat_map(|(old, new)| [false, true].map(|shortest| Some((ticket_name(old, shortest)?, ticket_name(new, shortest)?)))).flatten().filter(|((_, old), (_, new))| old == new).map(|((old, _), (new, _))| (old, new)).collect();
     for old in gone {
         let parts: Vec<&str> = old.split('/').collect();
         let [base @ .., "rounds", id, name] = parts.as_slice() else { continue };
@@ -233,6 +234,12 @@ mod tests {
         // 번호 바꾸기와 그 티켓의 라운드.
         let found = pair(&["tickets/open/T-0001-x.md", "tickets/rounds/T-0001/01-dev.md"], &["tickets/draft/T-PAY-001-x.md", "tickets/rounds/T-PAY-001/01-dev.md"]);
         assert_eq!(found.len(), 2, "{found:?}");
+        // 제목이 숫자로 끝나 번호가 갈리는 이름도 같다.
+        for (old, new) in [("T-0008", "T-pay-0001"), ("T-pay-0001", "T-0008")] {
+            let (from, to) = (format!("tickets/open/{old}-phase-2.md"), format!("tickets/open/{new}-phase-2.md"));
+            let rounds = [old, new].map(|id| format!("tickets/rounds/{id}/01-dev.md"));
+            assert_eq!(pair(&[&from, &rounds[0]], &[&to, &rounds[1]]), [(from.clone(), to.clone()), (rounds[0].clone(), rounds[1].clone())]);
+        }
         // 짝이 아닌 것: 이름만 같은 다른 티켓의 라운드, 후보가 둘, 이름이 없는 번호끼리, 티켓 자리가 아닌 파일.
         assert!(pair(&["tickets/rounds/T-0001/01-dev.md"], &["tickets/rounds/T-0050/01-dev.md"]).is_empty());
         assert!(pair(&["tickets/open/T-0001-x.md", "tickets/open/T-0002-x.md"], &["tickets/open/T-0101-x.md", "tickets/open/T-0102-x.md"]).is_empty());

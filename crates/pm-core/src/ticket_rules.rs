@@ -90,17 +90,28 @@ pub fn is_py_digit(c: char) -> bool {
     c.is_ascii_digit() || (!c.is_ascii() && py_digit_re().is_match(c.encode_utf8(&mut [0; 4])))
 }
 
-/// `_ticket_id_from_filename` — `({ID})(?=-|\.md\Z)` 의 역추적 순서를 그대로 따른다
-/// (Rust `regex` 는 전방 탐색을 받지 않아 후보를 직접 늘어놓는다).
+/// 티켓 파일의 이름만으로 읽은 번호. 제목이 숫자로 끝나면 갈리므로(`ticket_ids_in_name`) 글이나 아는 번호가 있으면 그것을 먼저 쓴다.
 pub fn ticket_id_from_filename(filename: &str) -> Option<String> {
+    ticket_ids_in_name(filename).into_iter().next()
+}
+
+/// 이름의 머리에서 아는 번호 가운데 맞는 것. 없으면 이름만으로 읽는다.
+pub fn ticket_id_in_name(filename: &str, known: impl Fn(&str) -> bool) -> Option<String> {
+    let ids = ticket_ids_in_name(filename);
+    ids.iter().find(|id| known(id)).or(ids.first()).cloned()
+}
+
+/// 티켓 파일 이름의 머리에서 번호로 읽히는 것 모두, 긴 것부터. `T-0008-phase-2.md` 는 `T-0008-phase-2`(프리픽스 `0008-phase`)와 `T-0008` 이다.
+pub fn ticket_ids_in_name(filename: &str) -> Vec<String> {
     let c: Vec<char> = filename.chars().collect();
+    let mut found = Vec::new();
     if c.len() < 3 || c[0] != 'T' || c[1] != '-' {
-        return None;
+        return found;
     }
     let lookahead_ok = |end: usize| {
         c.get(end) == Some(&'-') || (end + 3 == c.len() && c[end..] == ['.', 'm', 'd'])
     };
-    let take = |end: usize| Some(c[..end].iter().collect::<String>());
+    let take = |end: usize| c[..end].iter().collect::<String>();
     let alnum = |ch: char| ch.is_ascii_alphanumeric();
     // 대안 1: T-<prefix>-<digits>
     if alnum(c[2]) {
@@ -116,11 +127,7 @@ pub fn ticket_id_from_filename(filename: &str) -> Option<String> {
             while d < c.len() && is_py_digit(c[d]) {
                 d += 1;
             }
-            for dend in (star_end + 2..=d).rev() {
-                if lookahead_ok(dend) {
-                    return take(dend);
-                }
-            }
+            found.extend((star_end + 2..=d).rev().filter(|&dend| lookahead_ok(dend)).map(take));
         }
     }
     // 대안 2: T-<digits>
@@ -128,7 +135,8 @@ pub fn ticket_id_from_filename(filename: &str) -> Option<String> {
     while d < c.len() && is_py_digit(c[d]) {
         d += 1;
     }
-    (3..=d).rev().find(|&dend| lookahead_ok(dend)).and_then(take)
+    found.extend((3..=d).rev().filter(|&dend| lookahead_ok(dend)).map(take));
+    found
 }
 
 fn prefix_re() -> &'static Regex {
@@ -437,6 +445,12 @@ mod tests {
         // 숫자로 끝나는 slug 는 prefixed 로 읽힌다(파이썬과 같은 모호성).
         assert_eq!(ticket_id_from_filename("T-0036-fix-123.md").as_deref(), Some("T-0036-fix-123"));
         assert_eq!(ticket_id_from_filename("T-0001.md").as_deref(), Some("T-0001"));
+        // 아는 번호가 있으면 그것이다.
+        for (name, id) in [("T-0036-fix-123.md", "T-0036"), ("T-0036-2.md", "T-0036"), ("T-pay-0001-phase-2.md", "T-pay-0001"), ("T-2027-0001-x.md", "T-2027-0001"), ("T-0036-결제-2.md", "T-0036")] {
+            assert_eq!(ticket_id_in_name(name, |known| known == id).as_deref(), Some(id), "{name}");
+        }
+        assert_eq!(ticket_ids_in_name("T-0036-fix-1-2.md"), ["T-0036-fix-1-2", "T-0036-fix-1", "T-0036"]);
+        assert_eq!(ticket_ids_in_name("T-pay-0001-x.md"), ["T-pay-0001"]);
         assert_eq!(ticket_id_from_filename("X-1.md"), None);
         assert_eq!(ticket_id_from_filename("T-abc.md"), None);
     }

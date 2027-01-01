@@ -1,6 +1,6 @@
 //! 티켓이 가리키는 것과 가리켜지는 것(T-1210).
 
-use crate::board_edit::{commands, done, lab, ticket, typed};
+use crate::board_edit::{commands, done, lab, put, ticket, typed};
 use crate::session_support::{PM_SESSION, TASK};
 use pm_pycompat::pyjson::{loads, JValue};
 
@@ -159,4 +159,12 @@ fn a_bare_number_finds_every_ticket() {
     assert_eq!((json.code, json.out.as_str(), json.err.as_str()), (1, "", rows));
     assert!(show(&["6", "--json"]).out.contains("\"id\": \"T-0006\""));
     assert_eq!(show(&["999"]).code, 2);
+    // 제목이 숫자로 끝나는 티켓도 제 번호로 찾고, 적은 곳도 그 번호로 모은다.
+    put(&lab, "open", "T-0008-phase-2", "phase 2", "depends_on: []\n");
+    put(&lab, "open", "T-0009-x", "T-0008 뒤에", "depends_on: []\n");
+    let run = show(&["8"]);
+    assert!(run.code == 0 && run.out.contains("-- T-0008 (open/) --\n"), "{run:?}");
+    assert!(!show(&["2"]).out.contains("phase"));
+    let run = show(&["T-0008", "--links"]);
+    assert!(run.code == 0 && run.out.contains("T-0009-x.md") && !run.out.contains("T-0008-phase-2.md:"), "{run:?}");
 }

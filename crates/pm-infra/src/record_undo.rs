@@ -11,16 +11,16 @@ use crate::prefix_registry::{prefix_scan, ScannedTicket};
 use crate::record_push::{commit_changes, commit_moves, git_at, pair_line, Edits, FileChange, Git, Place, PAIR_HEAD};
 use crate::rename::{held_by_others, records_now, Change, Decided, Renumber, PREFIX_HEAD};
 use crate::session_store::{caller, sessions_in_env};
-use crate::ticket_fix::{changed_lines, cluster_problem, depend_problem, may_fix, ticket_id_at, waits_on, Act, Fix};
+use crate::ticket_fix::{changed_lines, cluster_problem, depend_problem, may_fix, ticket_name_at, waits_on, Act, Fix};
 use crate::ticket_links::{field, list_field, waiting_for};
-use crate::ticket_store::{clusters_dir, find_ticket_for_mutation, ticket_now, FindTicketError};
+use crate::ticket_store::{clusters_dir, find_ticket_for_mutation, issued_id_from, ticket_now, FindTicketError};
 use pm_core::adr_rules::changes_mission;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::fix_rules::{renumbered, split_front, undo_front, undo_lines, undoable};
 use pm_core::prefix_rules::NO_PREFIX_LABEL;
-use pm_core::ticket_rules::{parse_ticket_text, ticket_prefix, TERMINAL_STATUS_DIRS};
+use pm_core::ticket_rules::{parse_ticket_text, ticket_id_in_name, ticket_prefix, TERMINAL_STATUS_DIRS};
 use pm_pycompat::pyyaml::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// 되돌릴 고침 하나. 두 저장소에 걸쳤으면 `home` 이 PM 홈의 짝 커밋이다.
@@ -125,6 +125,9 @@ pub fn find(ctx: &Ctx, given: &str) -> Result<Result<FixCommit, String>, PmError
         }
         let Some(commit) = read_log(&git.text(None, &["log", "-1", FORMAT, DATE, &sha])?).pop() else { continue };
         if let Err(instead) = undoable(&commit.subject) {
+            // 티켓 없이 프리픽스의 칸만 바꾼 커밋은 본문에 그 줄이 있다.
+            let cells: Vec<String> = commit.prefixes.iter().map(|(old, new)| cells_again(old, new.as_deref())).collect();
+            let instead = if cells.is_empty() { instead.to_string() } else { cells.join("\n") };
             return Ok(Err(format!("{} 은 되돌리지 않는다: {}\n{instead}", short(&sha), commit.subject)));
         }
         if commit.parents != 1 {
@@ -146,6 +149,19 @@ pub fn find(ctx: &Ctx, given: &str) -> Result<Result<FixCommit, String>, PmError
         return Ok(Ok(FixCommit { board, home, subject: commit.subject, at: commit.at, prefixes: commit.prefixes }));
     }
     Ok(Err(format!("커밋 {given} 이 이 기록에 없거나 번호가 짧아 하나로 정해지지 않는다. 되돌릴 수 있는 것은 `pm undo` 로 본다")))
+}
+
+/// 비운 기본 프리픽스를 다시 정하는 명령. `ack` 는 그 프리픽스를 쓰는 티켓이 없을 때 붙일 확인이다.
+fn default_again(prefix: &str, ack: &str) -> String {
+    format!("다시 정하려면: task 는 `pm config task prefix <task> {prefix}{ack}`, 저장소는 `pm board init --repo <저장소> --prefix {prefix}{ack}`")
+}
+
+fn cells_again(old: &str, new: Option<&str>) -> String {
+    let ack = format!(" --user-ack {old}");
+    match new {
+        Some(new) => format!("사용자가 {old} 로 돌리라고 하면: `pm board prefix rename {new} {old}{ack}`"),
+        None => format!("사용자가 {old} 를 다시 쓰라고 하면 {}", default_again(old, &ack)),
+    }
 }
 
 pub fn short(sha: &str) -> &str {
@@ -188,7 +204,10 @@ pub fn plan_undo(ctx: &Ctx, place: Place, commit: &str, edits: &mut Edits) -> Re
     let mut tickets: BTreeMap<String, TicketChange> = BTreeMap::new();
     let mut files: Vec<FileChange> = Vec::new();
     for change in commit_changes(ctx, place, commit)? {
-        let Some(id) = ticket_id_at(ctx, &change.path) else {
+        // 이름만으로는 번호가 갈릴 수 있어 커밋의 글에 적힌 것을 쓴다.
+        let given = [&change.after, &change.before].into_iter().flatten().map(|text| front(&plain(text))).find(|front| front.get("id").is_some());
+        let id = if ticket_name_at(ctx, &change.path).is_some() { issued_id_from(&change.path, given.as_ref())? } else { None };
+        let Some(id) = id else {
             files.push(change);
             continue;
         };
@@ -369,10 +388,11 @@ fn undo_file(ctx: &Ctx, change: FileChange, commit: &str, beside: bool, edits: &
     Ok(())
 }
 
-/// 티켓 파일의 (번호, 이름에서 번호를 뺀 나머지).
-fn id_and_tail(ctx: &Ctx, path: &Path) -> Option<(String, String)> {
-    let id = ticket_id_at(ctx, path)?;
-    let tail = shown_name(path)[id.len()..].to_string();
+/// 티켓 파일의 (번호, 이름에서 번호를 뺀 나머지). 이름만으로는 번호가 갈릴 수 있어 쓰거나 쓰던 번호와 맞춘다.
+fn id_and_tail(ctx: &Ctx, path: &Path, known: &BTreeSet<&str>) -> Option<(String, String)> {
+    let name = ticket_name_at(ctx, path)?;
+    let id = ticket_id_in_name(&name, |id| known.contains(id))?;
+    let tail = name[id.len()..].to_string();
     Some((id, tail))
 }
 
@@ -380,15 +400,16 @@ fn id_and_tail(ctx: &Ctx, path: &Path) -> Option<(String, String)> {
 /// 번호에서 찾으므로 그 뒤에 잡혔거나 글이 바뀌었어도 번호만 돌아간다.
 pub fn numbers_back(ctx: &Ctx, found: &FixCommit) -> Result<Decided, PmError> {
     let (gone, made) = commit_moves(ctx, Place::Board, found.commit())?;
-    let read = |paths: Vec<PathBuf>| paths.iter().filter_map(|path| id_and_tail(ctx, path)).collect::<Vec<_>>();
-    let (gone, made) = (read(gone), read(made));
     let scanned = prefix_scan(&ctx.home, ctx.out, "undo")?;
+    let known: BTreeSet<&str> = scanned.iter().flat_map(|ticket| ticket.ticket.formerly.iter().chain([&ticket.ticket.id])).map(String::as_str).collect();
+    let read = |paths: Vec<PathBuf>| paths.iter().filter_map(|path| id_and_tail(ctx, path, &known)).collect::<Vec<_>>();
+    let (gone, made) = (read(gone), read(made));
     let (mut ids, mut back, mut picked) = (Vec::new(), Vec::new(), Vec::<&ScannedTicket>::new());
     let mut change = Renumber::default();
     for (old, tail) in &gone {
         // 번호를 맞바꾼 커밋이면 지난 번호만으로는 되돌린 뒤인지 알 수 없어 이름의 나머지도 본다.
         let swapped = made.iter().any(|(new, _)| new == old);
-        let was = |ticket: &&ScannedTicket| ticket.ticket.formerly.contains(old) && (!swapped || id_and_tail(ctx, &ticket.path).is_some_and(|(_, now)| now == *tail));
+        let was = |ticket: &&ScannedTicket| ticket.ticket.formerly.contains(old) && (!swapped || id_and_tail(ctx, &ticket.path, &known).is_some_and(|(_, now)| now == *tail));
         let holder = scanned.iter().find(was);
         match (holder, scanned.iter().find(|ticket| ticket.ticket.id == *old)) {
             (Some(ticket), _) if made.iter().any(|(new, _)| *new == ticket.ticket.id) => {
@@ -410,13 +431,16 @@ pub fn numbers_back(ctx: &Ctx, found: &FixCommit) -> Result<Decided, PmError> {
     if ids.is_empty() && change.blocked.is_empty() {
         // 이 PC 의 기록이 아직 옛것이면 맞춘다.
         let swapped = back.iter().any(|(_, old)| back.iter().any(|(new, _)| new == old));
-        return Ok(if swapped || back.is_empty() { Decided::Nothing("이미 되돌아가 있다".to_string()) } else { Decided::Go(Change::Tickets(Renumber { ids: back, ..Renumber::default() })) });
+        if swapped || back.is_empty() {
+            return Ok(Decided::Nothing("이미 되돌아가 있다".to_string()));
+        }
+        ids = back;
     }
     change.ids = ids;
     for (old, new) in &found.prefixes {
         match new {
             Some(new) => change.prefixes.push((new.clone(), Some(old.clone()))),
-            None => change.notes.push(format!("{old} 를 쓰던 task 나 저장소의 기본 프리픽스는 돌아가지 않는다. 다시 정하려면: `pm config task prefix <task> {old}`")),
+            None => change.notes.push(format!("{old} 를 쓰던 task 나 저장소의 기본 프리픽스는 돌아가지 않는다. {}", default_again(old, ""))),
         }
     }
     Ok(Decided::Go(Change::Tickets(change)))

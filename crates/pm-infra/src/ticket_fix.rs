@@ -28,7 +28,7 @@ use pm_core::rename_rules::{Places, Words};
 use pm_core::session_rules::project_wide_name;
 use pm_core::shell_render::shlex_quote;
 use pm_core::ticket_lint::find_cycles;
-use pm_core::ticket_rules::{is_valid_ticket_id, slugify, ticket_id_from_filename, DISPOSITION_DROPPED, DISPOSITION_MERGED, STATUS_DIRS, TERMINAL_STATUS_DIRS};
+use pm_core::ticket_rules::{is_valid_ticket_id, slugify, DISPOSITION_DROPPED, DISPOSITION_MERGED, STATUS_DIRS, TERMINAL_STATUS_DIRS};
 use pm_core::worktree_records::SessionRow;
 use pm_pycompat::pyyaml::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -708,10 +708,10 @@ pub fn drafts_note(ctx: &Ctx, place: Place, edits: &Edits) -> Result<Option<Stri
     Ok((!files.is_empty()).then(|| format!("쓰던 글도 함께 올라간다(따로 커밋해서 되돌려도 남는다): {}", files.join(", "))))
 }
 
-/// 파일의 티켓 번호. 티켓 파일이 아니면 None.
-pub(crate) fn ticket_id_at(ctx: &Ctx, path: &Path) -> Option<String> {
+/// 티켓 파일의 이름. 티켓 파일이 아니면 None.
+pub(crate) fn ticket_name_at(ctx: &Ctx, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(tickets_dir(&ctx.home)).ok()?;
     let mut parts = rel.iter().map(|part| part.to_string_lossy());
     let (status, name) = (parts.next()?, parts.next()?);
-    (STATUS_DIRS.contains(&status.as_ref()) && parts.next().is_none()).then(|| ticket_id_from_filename(&name)).flatten()
+    (STATUS_DIRS.contains(&status.as_ref()) && parts.next().is_none() && name.starts_with("T-")).then(|| name.into_owned())
 }

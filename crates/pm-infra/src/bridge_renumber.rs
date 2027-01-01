@@ -18,7 +18,7 @@ use pm_core::exit::PmError;
 use pm_core::install_rules::BACKUP_DIR_NAME;
 use pm_core::prefix_rules::{format_ticket_id, IdMap};
 use pm_core::rename_rules::{Places, Words};
-use pm_core::ticket_rules::{parse_ticket_text, ticket_id_from_filename, ticket_id_number, ticket_prefix, STATUS_DIRS};
+use pm_core::ticket_rules::{parse_ticket_text, ticket_id_number, ticket_ids_in_name, ticket_prefix, STATUS_DIRS};
 use pm_pycompat::pyfmt::py_str;
 use pm_pycompat::pyjson::{dumps, loads, JsonLayout, JValue};
 use pm_pycompat::pyyaml::Value;
@@ -37,11 +37,11 @@ fn write(run: &Run, path: &Path, bytes: &[u8]) -> Result<(), PmError> {
     write_dest_atomic(&run.root, &run.rel(path)?, bytes).map_err(engine)
 }
 
-/// 원격의 티켓 (번호, 파일).
+/// 원격의 티켓 (번호, 파일). 제목이 숫자로 끝나 번호가 갈리면 읽히는 것 모두다.
 fn remote_tickets(ctx: &Ctx, remote: &RemoteView) -> Vec<(String, PathBuf)> {
     let tickets = tickets_dir(&ctx.home);
     let in_status = |path: &Path| path.parent().is_some_and(|folder| folder.parent() == Some(tickets.as_path()) && STATUS_DIRS.contains(&name_of(folder).as_str()));
-    remote.files.iter().filter(|path| in_status(path)).filter_map(|path| Some((ticket_id_from_filename(&name_of(path))?, path.clone()))).collect()
+    remote.files.iter().filter(|path| in_status(path)).flat_map(|path| ticket_ids_in_name(&name_of(path)).into_iter().map(|id| (id, path.clone()))).collect()
 }
 
 /// 번호가 겹친 초안 하나.

@@ -558,6 +558,22 @@ fn another_pc_follows_a_prefix_change() {
             }
             let again = lab.pm_at(&other, PM_SESSION, &args);
             assert!(again.code == 0 && again.out.ends_with("바꿀 것이 없다\n"), "{case}: {again:?}");
+            // 되돌린 것도 따라온다. `none` 으로 모은 것은 어느 task 였는지 몰라 task 의 프리픽스는 그대로다.
+            let sha = lab.slots.git(&lab.board(), &["rev-parse", "HEAD"]);
+            let undo = ["undo", sha.trim()];
+            assert_eq!(lab.rename(&undo).code, 0, "{case}");
+            if pulled {
+                lab.slots.git(&other.join(".project_manager/board"), &["pull", "-q", "--ff-only"]);
+            }
+            let run = lab.pm_at(&other, PM_SESSION, &undo);
+            assert!(run.code == 0 && run.out.contains("이 PC 의 기록을 맞췄다\n"), "{case}: {run:?}");
+            for home in [&lab.home, &other] {
+                let records = pm_infra::pool_store::read_records(&pm_infra::paths::home_at(home, None, None).unwrap()).unwrap();
+                assert_eq!(records.named(TASK, "developer").unwrap().work[0].ticket.as_deref(), Some("T-pay-0001"), "{case}");
+                assert_eq!(records.tasks.iter().find(|task| task.name == TASK).unwrap().prefix.as_deref(), (tag != "prefix-merge").then_some("pay"), "{case}");
+            }
+            let again = lab.pm_at(&other, PM_SESSION, &undo);
+            assert!(again.code == 0 && again.out.contains("바꿀 것이 없다\n"), "{case}: {again:?}");
         }
     }
 }

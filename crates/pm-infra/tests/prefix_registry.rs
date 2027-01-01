@@ -369,7 +369,7 @@ fn known_prefixes_task_source_alone() {
 fn next_number_counts_former_numbers() {
     let board = Board::new();
     board.seed_text("T-0003-a.md", "---\nid: T-0003\ntitle: a\nstatus: open\nformerly: [T-Pay-0012, T-0009]\n---\n");
-    assert_eq!((board.next(Some("pay")), board.next(None)), ("T-Pay-0013".to_string(), "T-0010".to_string()));
+    assert_eq!((board.next(Some("pay")), board.next(None)), ("T-pay-0013".to_string(), "T-0010".to_string()));
     board.seed("T-PAY-001", "done");
     assert_eq!(board.next(Some("pay")), "T-PAY-0013");
 }

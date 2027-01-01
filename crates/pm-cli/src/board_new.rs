@@ -15,7 +15,7 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::fix_rules::words;
 use pm_core::identity_args::Identity;
 use pm_core::prefix_rules::{parse_prefix_arg, NO_PREFIX_LABEL};
-use pm_core::ticket_rules::{created_by_session, slugify, validate_prefix};
+use pm_core::ticket_rules::{created_by_session, fold_key, slugify, validate_prefix};
 use pm_core::wiki_lint::{family_scope, valid_family_scope};
 use pm_infra::areas_store::{id_prefix, registered_prefixes};
 use pm_infra::body_lint::{body_lint_issues, FactSources, LintOptions};
@@ -123,13 +123,16 @@ fn choose_prefix(ctx: &Ctx, args: &NewArgs, task: &str) -> Result<PrefixChoice, 
     Ok(PrefixChoice { prefix, from_registry, surface })
 }
 
-/// task 의 프리픽스가 지난 번호에만 남았으면 멈춘다. 그대로 만들면 다른 PC 가 바꾼 프리픽스를 되살린다.
+/// task 의 프리픽스가 지난 번호에만 남았으면 멈춘다. 그대로 만들면 다른 PC 가 바꾼 프리픽스를 되살린다. 등록부에 있으면 티켓만 모두 뗀 것이다.
 fn refuse_moved_prefix(ctx: &Ctx, prefix: &str) -> Result<(), PmError> {
+    if registered_prefixes(&ctx.home)?.iter().any(|known| fold_key(Some(known)) == fold_key(Some(prefix))) {
+        return Ok(());
+    }
     let (tickets, _) = scan_prefix_tickets(&ctx.home, ctx.out)?;
     let Some(now) = moved_prefix(&tickets, prefix) else { return Ok(()) };
     let said = now.as_ref().map_or("떼어졌다".to_string(), |now| format!("{now} 로 바뀌었다"));
     Err(PmError::Reject(format!(
-        "멈춤: 프리픽스 {prefix} 는 {said}. 이 PC 를 맞춘다: `pm board prefix rename {prefix} {}`\n{prefix} 로 계속 만들려면 `--prefix {prefix}` 를 붙인다\n만든 것은 없다",
+        "멈춤: 프리픽스 {prefix} 는 {said}. 이 PC 를 맞춘다: `pm board prefix rename {prefix} {}`\n사용자가 {prefix} 로 계속 만들라고 하면 `--prefix {prefix} --user-ack {prefix}` 를 붙인다\n만든 것은 없다",
         now.as_deref().unwrap_or(NO_PREFIX_LABEL)
     )))
 }

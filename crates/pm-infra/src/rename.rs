@@ -28,7 +28,7 @@ use crate::record_push::{
 use crate::record_undo::short;
 use crate::stores::rounds_dir_for_ticket;
 use crate::task_store::{task_archive_candidates, ENDED_DIR_NAME};
-use crate::ticket_store::{all_clusters, cluster_record_path, cluster_tickets, clusters_dir, sorted_glob};
+use crate::ticket_store::{all_clusters, canonical_ticket_id, cluster_record_path, cluster_tickets, clusters_dir, sorted_glob};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::home::Home;
 use pm_core::platform::Os;
@@ -37,7 +37,7 @@ use pm_core::rename_rules::{module_links, moved_claims, moved_needs, moved_sessi
 use pm_core::session_rules::{named_in, previous_name, split_task};
 use pm_core::shell_render::shlex_quote;
 use pm_core::task_rules::validate_task_name;
-use pm_core::ticket_rules::{fold_key, ticket_id_from_filename, ticket_id_number, ticket_prefix, ACTIVE_STATUS_DIRS};
+use pm_core::ticket_rules::{fold_key, ticket_id_in_name, ticket_id_number, ticket_prefix, ACTIVE_STATUS_DIRS};
 use pm_core::worktree_records::{SessionRow, Work, LEASE_STATE_LEASED};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::cell::Cell;
@@ -524,6 +524,8 @@ pub struct Summary {
     pub kept: Vec<String>,
     /// 새 프리픽스가 생기면 `--user-ack` 에 줄 값.
     pub approval: Option<String>,
+    /// 그 프리픽스를 전에 쓴 적이 있는가.
+    again: bool,
     blocked: Vec<(String, String)>,
     rest: Option<String>,
     said: Vec<String>,
@@ -602,7 +604,12 @@ impl Summary {
             line(format!("쓰던 글이 함께 올라가는 파일: {}", self.editing.join(", ")));
         }
         if let Some(prefix) = &self.approval {
-            line(if done && !blocked { format!("새 프리픽스 {prefix} 가 생겼다") } else { format!("새 프리픽스 {prefix} 가 생긴다. 사용자가 확인하면 실행한다") });
+            line(match (self.again, done && !blocked) {
+                (false, true) => format!("새 프리픽스 {prefix} 가 생겼다"),
+                (false, false) => format!("새 프리픽스 {prefix} 가 생긴다. 사용자가 확인하면 실행한다"),
+                (true, true) => format!("전에 쓰던 프리픽스 {prefix} 를 다시 쓴다"),
+                (true, false) => format!("전에 쓰던 프리픽스 {prefix} 를 다시 쓴다. 사용자가 확인하면 실행한다"),
+            });
         }
         self.said.iter().cloned().for_each(line);
         if blocked {
@@ -844,11 +851,15 @@ fn stem(ticket: &ScannedTicket) -> String {
     ticket.path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// 파일 이름의 머리에 적힌 번호. 머리말의 번호와 다르면 이름만으로 읽은 것이다.
+fn written_id(ticket: &ScannedTicket) -> String {
+    ticket_id_in_name(&format!("{}.md", stem(ticket)), |id| id == ticket.ticket.id).unwrap_or_default()
+}
+
 /// 번호를 바꿔도 그대로인 것으로 가리킨 티켓. 만든 때와, 파일 이름에서 번호를 뺀 나머지다.
 fn lasting(ticket: &ScannedTicket) -> String {
     let name = stem(ticket);
-    let id = ticket_id_from_filename(&format!("{name}.md")).unwrap_or_default();
-    format!("{} {}", ticket.ticket.created, &name[id.len()..])
+    format!("{} {}", ticket.ticket.created, &name[written_id(ticket).len()..])
 }
 
 /// 새 번호가 이 묶음의 옛 번호이기도 한가(밀기, 맞바꾸기).
@@ -901,6 +912,8 @@ fn plan_numbers(ctx: &Ctx, change: &Renumber, edits: &mut Edits) -> Result<Summa
     let one = |id: &str| by_id.get(id).map(Vec::as_slice).unwrap_or_default();
     let records = records_now(ctx)?;
     let mut summary = Summary { changes: if ids.is_empty() { prefix_pairs(&change.prefixes) } else { ids.clone() }, approval: change.approval.clone(), ..Summary::default() };
+    let was = |prefix: &String| scanned.iter().flat_map(|ticket| &ticket.ticket.formerly).any(|id| fold_key(ticket_prefix(id).as_deref()) == fold_key(Some(prefix)));
+    summary.again = change.approval.as_ref().is_some_and(was);
     summary.blocked.clone_from(&change.blocked);
     summary.rest.clone_from(&change.rest);
     summary.said.clone_from(&change.notes);
@@ -950,9 +963,7 @@ fn plan_numbers(ctx: &Ctx, change: &Renumber, edits: &mut Edits) -> Result<Summa
     let mut former: HashMap<&Path, Vec<String>> = scanned.iter().map(|ticket| (ticket, left_behind(ticket))).filter(|(ticket, left)| *left != ticket.ticket.formerly).map(|(ticket, left)| (ticket.path.as_path(), left)).collect();
     for (ticket, (old, new)) in tickets.iter().zip(ids) {
         let name = stem(ticket);
-        // 파일 이름과 머리말의 번호가 다르면 이름은 파일 이름의 번호에서 바꾼다.
-        let written = if name.starts_with(old.as_str()) { old.clone() } else { ticket_id_from_filename(&format!("{name}.md")).unwrap_or_default() };
-        let to = ticket.path.with_file_name(format!("{new}{}.md", &name[written.len()..]));
+        let to = ticket.path.with_file_name(format!("{new}{}.md", &name[written_id(ticket).len()..]));
         here.stems.push((old.clone(), name));
         former.insert(&ticket.path, with_former(&left_behind(ticket), old, new));
         moves.push((ticket.path.clone(), to));
@@ -1240,7 +1251,7 @@ fn plan_module(ctx: &Ctx, old: &str, new: &str, edits: &mut Edits) -> Result<Sum
     let mut links = 0;
     for status in ACTIVE_STATUS_DIRS {
         for path in sorted_glob(&tickets_dir(home).join(status), "T-*.md")? {
-            let Some(id) = path.file_name().and_then(|name| ticket_id_from_filename(&name.to_string_lossy())) else { continue };
+            let Some(id) = canonical_ticket_id(&path)? else { continue };
             let rounds = files_under(&rounds_dir(home, &id)?)?.into_iter().filter(|path| has_markdown_name(path));
             let mut count = 0;
             for path in [path.clone()].into_iter().chain(rounds) {
