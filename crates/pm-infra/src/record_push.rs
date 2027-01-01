@@ -167,10 +167,17 @@ impl Git<'_> {
 
     /// `older` 가 `newer` 에 들어 있는가. 둘 가운데 하나가 없으면 거짓.
     pub(crate) fn contains(&self, newer: &str, older: &str) -> Result<bool, PmError> {
-        if self.rev(&format!("{newer}^{{commit}}"))?.is_none() || !self.has(older)? {
-            return Ok(false);
+        if newer == older {
+            return Ok(true);
         }
-        Ok(self.accept(None, &["merge-base", "--is-ancestor", older, newer], &[0, 1])?.code == 0)
+        let args = ["merge-base", "--is-ancestor", older, newer];
+        let output = self.run(None, &args)?;
+        match output.code {
+            0 => Ok(true),
+            1 => Ok(false),
+            _ if self.rev(&format!("{newer}^{{commit}}"))?.is_none() || !self.has(older)? => Ok(false),
+            _ => Err(called_process_error(self.root, &args, &output).into()),
+        }
     }
 
     fn has(&self, commit: &str) -> Result<bool, PmError> {
@@ -1912,6 +1919,10 @@ pub fn committed_text(ctx: &Ctx, place: Place, path: &Path) -> Result<Option<Str
 fn text_at(ctx: &Ctx, place: Place, commit: &str, path: &Path) -> Result<Option<String>, PmError> {
     let repo = Repo::open(ctx, place)?;
     let name = format!("{commit}:{}", Edits::in_repo(&repo.root).rel(path)?);
+    let whole = repo.git().run(None, &["cat-file", "blob", &name])?;
+    if whole.code == 0 {
+        return Ok(Some(whole.stdout));
+    }
     Ok(match repo.git().rev(&name)? {
         Some(blob) => Some(repo.git().accept(None, &["cat-file", "blob", &blob], &[0])?.stdout),
         None => None,
@@ -2047,32 +2058,49 @@ pub fn record_pending(ctx: &Ctx, place: Place) -> Result<bool, PmError> {
     Ok(rename::left(&ctx.home)? || Repo::open(ctx, place)?.pending()?.is_some())
 }
 
-/// 티켓이 원격에 한 번 있는가. 이 PC 가 마지막으로 받은 원격의 내용에서 찾으므로 오가지 않는다. 커밋이 끝인 홈은 HEAD 를 본다.
-/// 안쪽 `Err` 는 거절 글이다.
-pub fn require_shared_ticket(ctx: &Ctx, id: &str) -> Result<Result<(), String>, PmError> {
+/// 이 PC 가 마지막으로 받은 원격에 있는 티켓 파일들. 커밋이 끝인 홈이면 HEAD 의 것이다.
+pub struct SharedTickets {
+    root: PathBuf,
+    /// `tickets` 앞의 경로.
+    base: String,
+    place: &'static str,
+    files: Vec<String>,
+}
+
+/// 원격을 오가지 않고 읽는다.
+pub fn shared_tickets(ctx: &Ctx) -> Result<SharedTickets, PmError> {
     let repo = Repo::open(ctx, Place::Board)?;
     let (tip, place) = match repo.dest(None)? {
         Dest::Push(up) => (up.tracking(), "원격"),
         Dest::Here(_) => ("HEAD".to_string(), "커밋"),
     };
     let folder = scope_relpath(&repo.root, &tickets_dir(&ctx.home))?.unwrap_or_default();
-    let base = folder.strip_suffix("tickets").unwrap_or_default();
-    let mut shared = Vec::new();
+    let mut files = Vec::new();
     if repo.git().rev(&tip)?.is_some() {
         let out = repo.git().accept(None, &["ls-tree", "-r", "-z", "--name-only", &tip, "--", &format!("{folder}/")], &[0])?.stdout;
-        shared = out.split('\0').filter(|rel| rel.strip_prefix(base).is_some_and(|rel| ticket_status_in_tree(rel, id).is_some())).map(|rel| repo.at(rel)).collect();
+        files = out.split('\0').map(str::to_string).collect();
     }
-    let here = crate::ticket_store::ticket_files(&ctx.home, id)?.into_iter().map(|(_, path)| path).collect::<Vec<_>>();
-    if let Some(twice) = [&shared, &here].into_iter().find(|paths| paths.len() > 1) {
-        let listed = twice.iter().map(|path| crate::paths::rel_to_repo(&ctx.home, path)).collect::<Vec<_>>();
-        return Ok(Err(format!("멈춤: {id} 의 파일이 둘 이상이다: {}", listed.join(", "))));
+    Ok(SharedTickets { base: folder.strip_suffix("tickets").unwrap_or_default().to_string(), root: repo.root.to_path_buf(), place, files })
+}
+
+impl SharedTickets {
+    /// 티켓이 거기에 한 번 있는가. 안쪽 `Err` 는 거절 글이다.
+    pub fn require(&self, ctx: &Ctx, id: &str) -> Result<Result<(), String>, PmError> {
+        let of_ticket = |rel: &&String| rel.strip_prefix(&self.base).is_some_and(|rel| ticket_status_in_tree(rel, id).is_some());
+        let shared: Vec<PathBuf> = self.files.iter().filter(of_ticket).map(|rel| self.root.join(rel)).collect();
+        let here = crate::ticket_store::ticket_files(&ctx.home, id)?.into_iter().map(|(_, path)| path).collect::<Vec<_>>();
+        if let Some(twice) = [&shared, &here].into_iter().find(|paths| paths.len() > 1) {
+            let listed = twice.iter().map(|path| crate::paths::rel_to_repo(&ctx.home, path)).collect::<Vec<_>>();
+            return Ok(Err(format!("멈춤: {id} 의 파일이 둘 이상이다: {}", listed.join(", "))));
+        }
+        if shared.is_empty() {
+            return Ok(Err(format!(
+                "멈춤: {id} 은 {}에 없다. `pm board new` 로 만든 티켓이 아니다.\n내용을 옮겨 새로 만든다: `pm board new '<제목>' --task main`",
+                self.place
+            )));
+        }
+        Ok(Ok(()))
     }
-    if shared.is_empty() {
-        return Ok(Err(format!(
-            "멈춤: {id} 은 {place}에 없다. `pm board new` 로 만든 티켓이 아니다.\n내용을 옮겨 새로 만든다: `pm board new '<제목>' --task main`"
-        )));
-    }
-    Ok(Ok(()))
 }
 
 /// 지금 올리는 커밋이 `pm` 이 만든 PM 홈 기록인가. PM 홈의 push 훅은 이 커밋을 바로 통과시킨다(훅의 lint 는 작업 폴더를 보는데 올리는

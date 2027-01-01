@@ -22,7 +22,7 @@ use crate::guard::reviewer_notes;
 use crate::lease_store::lease_dict_rows;
 use crate::paths::{display, leases_file, resolve_lenient, tickets_dir};
 use crate::repo_coordinates::{slot_without_git_detail, SLOT_GIT_MARKER};
-use crate::session_board::{records_of, role_card, round_shown, shown, work_summary};
+use crate::session_board::{hidden_for, records_of, role_card, round_shown, shown, work_summary};
 use crate::session_identity::{active_tasks, lease_slot_path, resolve_session_task, text_field};
 use crate::session_next::next_lines;
 use crate::session_store::{mail, mails_after};
@@ -362,10 +362,11 @@ fn role_snapshot(ctx: &Ctx, row: &SessionRow) -> Result<String, PmError> {
     let (doing, _) = row.now_and_waiting();
     // 맡긴 글 하나씩의 (요약 줄, 글).
     let mut works: Vec<(Vec<String>, Option<String>)> = Vec::new();
+    let hidden = hidden_for(ctx, row, doing)?;
     for group in doing.chunk_by(|work, next| work.message == next.message) {
         let mut lines = Vec::new();
         for work in group {
-            lines.extend(work_summary(ctx, &records, row, work)?);
+            lines.extend(work_summary(ctx, &records, row, work, &hidden)?);
             lines.extend(work.round.as_deref().map(|round| format!("  라운드 {}", round_shown(ctx, round))));
         }
         works.push((lines, mail(&ctx.home, group[0].message)?.map(|mail| mail.text)));

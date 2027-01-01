@@ -261,10 +261,15 @@ pub fn require_home_git_top(runner: &dyn GitRunner, home: &Home) -> Result<(), H
 }
 
 /// `self_repo_git(home)` — 이 홈의 git 좌표: `origin` 주소, origin 이 없으면(`git remote` 목록에 없음·빈 주소) 홈의 절대 경로.
-/// 주소는 목록에 origin 이 있을 때만 `remote get-url origin` 으로 묻는다. 두 조회의 0 아닌 종료는 `HomeGitError::Command` 다. 홈이
+/// 주소를 먼저 묻고, 답하지 않으면 목록으로 origin 이 없는 것과 실패를 가른다. 두 조회의 0 아닌 종료는 `HomeGitError::Command` 다. 홈이
 /// 자기 저장소의 최상위가 아니면 `HomeGitError` 다. 값은 자격 증명을 담을 수 있어 호출부가 출력하지 않는다.
 pub fn self_repo_git(runner: &dyn GitRunner, home: &Home) -> Result<String, HomeGitError> {
     require_home_git_top(runner, home)?;
+    let origin = run_home_git(runner, home, &ORIGIN_ARGS)?;
+    if origin.code == 0 {
+        let url = py_strip(&origin.stdout);
+        return Ok(if url.is_empty() { display(&home.root) } else { url.to_string() });
+    }
     let remotes = run_home_git(runner, home, &REMOTE_LIST_ARGS)?;
     if remotes.code != 0 {
         return Err(command_failure(home, &REMOTE_LIST_ARGS, &remotes));
@@ -272,12 +277,7 @@ pub fn self_repo_git(runner: &dyn GitRunner, home: &Home) -> Result<String, Home
     if !py_splitlines(&remotes.stdout, false).into_iter().any(|name| name == ORIGIN_NAME) {
         return Ok(display(&home.root));
     }
-    let origin = run_home_git(runner, home, &ORIGIN_ARGS)?;
-    if origin.code != 0 {
-        return Err(command_failure(home, &ORIGIN_ARGS, &origin));
-    }
-    let url = py_strip(&origin.stdout);
-    Ok(if url.is_empty() { display(&home.root) } else { url.to_string() })
+    Err(command_failure(home, &ORIGIN_ARGS, &origin))
 }
 
 /// `self_repo_coordinates(home)` — 자기 행에 적을 (git, base). base 는 `symbolic-ref` 의 `refs/heads/` 뒤 이름(커밋 0개에서도
@@ -404,7 +404,7 @@ mod tests {
         (d, home)
     }
 
-    /// 가짜 실행기로 갈래를 본다: 저장소 아님·최상위 아님, 원격 목록에 origin 없음(주소를 묻지 않는다)·있음·빈 주소, 목록 128·주소
+    /// 가짜 실행기로 갈래를 본다: 저장소 아님·최상위 아님, 원격 목록에 origin 없음, 주소 있음(목록을 묻지 않는다)·빈 주소, 목록 128·주소
     /// 128, symbolic-ref 1·128, 사용자 정보, 칸을 깨는 글자.
     #[test]
     fn home_git_branches_with_a_scripted_runner() {
@@ -426,27 +426,18 @@ mod tests {
         let parent = display(home.root.parent().unwrap());
         let nested = ScriptedGit::new().answer(&TOPLEVEL_ARGS, move || ok(0, &format!("{parent}\n"), ""));
         assert!(matches!(self_repo_git(&nested, &home).unwrap_err(), HomeGitError::NotTop { .. }));
-        // 목록에 origin 이 없으면(빈 목록, 다른 이름만, `origin` 을 앞붙임으로 가진 이름) 주소를 묻지 않는다.
+        // 주소가 답하지 않고 목록에 origin 이 없으면(빈 목록, 다른 이름만, `origin` 을 앞붙임으로 가진 이름) 홈 경로다.
         for remotes in ["", "upstream\n", "origin2\nmy-origin\n"] {
-            let runner = ScriptedGit::new().answer(&TOPLEVEL_ARGS, top.clone()).answer(&REMOTE_LIST_ARGS, move || ok(0, remotes, ""));
+            let runner = ScriptedGit::new().answer(&TOPLEVEL_ARGS, top.clone()).answer(&ORIGIN_ARGS, || ok(2, "", "error: No such remote 'origin'\n")).answer(&REMOTE_LIST_ARGS, move || ok(0, remotes, ""));
             assert_eq!(self_repo_git(&runner, &home).unwrap(), root, "{remotes:?}");
-            assert_eq!(runner.count(&ORIGIN_ARGS), 0, "{remotes:?}");
         }
-        let cases: [(&str, &str, Option<String>); 3] = [
-            ("origin\n", "\n", Some(root.clone())),
-            ("origin\n", " git@h:me/a.git \n", Some("git@h:me/a.git".into())),
-            ("upstream\norigin\n", "ssh://h/x\n", Some("ssh://h/x".into())),
-        ];
-        for (remotes, stdout, expected) in cases {
-            let stdout = stdout.to_string();
-            let runner = ScriptedGit::new()
-                .answer(&TOPLEVEL_ARGS, top.clone())
-                .answer(&REMOTE_LIST_ARGS, move || ok(0, remotes, ""))
-                .answer(&ORIGIN_ARGS, move || ok(0, &stdout, ""));
-            assert_eq!(self_repo_git(&runner, &home).ok(), expected);
-            assert_eq!(runner.count(&ORIGIN_ARGS), 1);
+        // 주소가 답하면 목록을 묻지 않는다.
+        for (stdout, expected) in [("\n", root.as_str()), (" git@h:me/a.git \n", "git@h:me/a.git")] {
+            let runner = ScriptedGit::new().answer(&TOPLEVEL_ARGS, top.clone()).answer(&ORIGIN_ARGS, move || ok(0, stdout, ""));
+            assert_eq!(self_repo_git(&runner, &home).unwrap(), expected);
+            assert_eq!(runner.calls.borrow().len(), 2);
         }
-        let broken_list = ScriptedGit::new().answer(&TOPLEVEL_ARGS, top.clone()).answer(&REMOTE_LIST_ARGS, || ok(128, "", "fatal: bad config line 1\n"));
+        let broken_list = ScriptedGit::new().answer(&TOPLEVEL_ARGS, top.clone()).answer(&ORIGIN_ARGS, || ok(128, "", "fatal: bad config line 1\n")).answer(&REMOTE_LIST_ARGS, || ok(128, "", "fatal: bad config line 1\n"));
         assert_eq!(
             self_repo_git(&broken_list, &home).unwrap_err().to_string(),
             format!("[중단] git remote 가 종료 코드 128 로 끝났습니다: {root}. (git: fatal: bad config line 1)")
@@ -462,7 +453,6 @@ mod tests {
         let coordinates = |origin: &'static str, symref_code: i32, symref: &'static str| {
             let runner = ScriptedGit::new()
                 .answer(&TOPLEVEL_ARGS, top.clone())
-                .answer(&REMOTE_LIST_ARGS, || ok(0, "origin\n", ""))
                 .answer(&ORIGIN_ARGS, move || ok(0, origin, ""))
                 .answer(&SYMREF_ARGS, move || ok(symref_code, symref, "fatal: ref HEAD is not a symbolic ref\n"));
             self_repo_coordinates(&runner, &home)

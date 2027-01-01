@@ -6,13 +6,12 @@
 use crate::clock::now_local;
 use crate::ctx::Ctx;
 use crate::finish_git::current_branch;
-use crate::fs::is_dir;
 use crate::git::git_head_at;
 use crate::paths::{display, normalize_absolute};
 use crate::pool_store::read_records;
 use crate::record_push::{push_record, Place, Planned};
 use crate::regression_store::{add_row, read_rows};
-use crate::session_commit::{git_ok, slot_changes, SlotChange, UNTRACKED};
+use crate::session_commit::{commit_and_tree, git_ok, slot_changes, SlotChange, UNTRACKED};
 use crate::shell_run::{run_logged_until, run_tee};
 use crate::stores::{areas_rows, local_config_file};
 use crate::ticket_store::{all_clusters_strict, cluster_record_path, load_cluster, read_ticket, record_id, write_ticket};
@@ -105,8 +104,6 @@ pub struct Subject {
     pub head: String,
     /// 내용의 열쇠.
     pub key: String,
-    /// 커밋하지 않은 변경(추적하지 않는 파일 포함).
-    pub dirty: Vec<String>,
     /// 이 브랜치를 적은 열린 묶음 기록.
     pub cluster: Option<String>,
     /// None 이면 검증하지 않기로 한 저장소다.
@@ -173,11 +170,29 @@ pub fn commit_subject(ctx: &Ctx, repo: &str, folder: &Path, commit: &str) -> Res
     };
     let without_records = own.iter().any(|name| name == repo);
     let key = content_key(ctx, folder, commit, without_records)?;
-    Ok(Ok(Subject { folder: folder.to_path_buf(), place: display(folder), repo: repo.into(), head: commit.into(), key, dirty: Vec::new(), cluster: None, command, without_records }))
+    Ok(Ok(Subject { folder: folder.to_path_buf(), place: display(folder), repo: repo.into(), head: commit.into(), key, cluster: None, command, without_records }))
 }
 
-/// 폴더 `folder` 에서 `treeish`(`HEAD`, 커밋 번호, 제출할 내용의 트리)를 시험하는 것. 검증 방법을 정하지 않은 저장소는 거절이다.
-pub fn subject(ctx: &Ctx, folder: &Path, treeish: &str) -> Result<Result<Subject, NoSubject>, PmError> {
+/// 폴더 `folder` 에서 커밋 `commit`(`HEAD` 나 번호)을 시험하는 것. 검증 방법을 정하지 않은 저장소는 거절이다.
+pub fn subject(ctx: &Ctx, folder: &Path, commit: &str) -> Result<Result<Subject, NoSubject>, PmError> {
+    subject_with(ctx, folder, |without_records| {
+        if let Some((head, tree)) = commit_and_tree(ctx.git, folder, commit)? {
+            return Ok((head, if without_records { content_key(ctx, folder, commit, true)? } else { tree }));
+        }
+        // 하나씩 다시 물어 까닭을 낸다.
+        git_ok(ctx.git, folder, &["cat-file", "-t", commit])?;
+        let head = git_ok(ctx.git, folder, &["rev-parse", "--verify", &format!("{commit}^{{commit}}")])?.trim().to_string();
+        Ok((head, content_key(ctx, folder, commit, without_records)?))
+    })
+}
+
+/// 커밋하기 전의 내용(트리의 번호)을 시험하는 것. 커밋의 번호는 빈 글이다.
+pub fn tree_subject(ctx: &Ctx, folder: &Path, tree: &str) -> Result<Result<Subject, NoSubject>, PmError> {
+    subject_with(ctx, folder, |without_records| Ok((String::new(), if without_records { content_key(ctx, folder, tree, true)? } else { tree.to_string() })))
+}
+
+/// `content` 는 기록 폴더를 빼는 홈인지를 받아 (커밋, 내용의 열쇠)를 낸다.
+fn subject_with(ctx: &Ctx, folder: &Path, content: impl FnOnce(bool) -> Result<(String, String), EngineError>) -> Result<Result<Subject, NoSubject>, PmError> {
     let refused = |text: String| Ok(Err(NoSubject::Refused(text)));
     let judged = match tree_verification(ctx, folder) {
         Ok(judged) => judged,
@@ -200,21 +215,22 @@ pub fn subject(ctx: &Ctx, folder: &Path, treeish: &str) -> Result<Result<Subject
         SlotOpError::Refused(refusal) => PmError::Reject(format!("멈춤: {refusal}")),
     })?;
     let without_records = slot.is_none() || own.contains(&repo);
-    let kind = git_ok(ctx.git, folder, &["cat-file", "-t", treeish])?;
-    let head = if kind.trim() == "tree" { String::new() } else { git_ok(ctx.git, folder, &["rev-parse", "--verify", &format!("{treeish}^{{commit}}")])?.trim().to_string() };
-    let mut subject = Subject {
+    let (head, key) = content(without_records)?;
+    Ok(Ok(Subject {
         folder: folder.to_path_buf(),
         place: slot.unwrap_or_else(|| ".".into()),
         repo,
         head,
-        key: content_key(ctx, folder, treeish, without_records)?,
-        dirty: Vec::new(),
+        key,
         cluster: open_cluster_of(ctx, folder)?,
         command,
         without_records,
-    };
-    subject.dirty = subject.mine(slot_changes(ctx.git, folder)?).into_iter().map(|change| change.path).collect();
-    Ok(Ok(subject))
+    }))
+}
+
+/// 커밋하지 않은 변경(추적하지 않는 파일 포함). 기록을 빼고 보는 홈이면 기록은 뺀다.
+pub fn uncommitted(ctx: &Ctx, subject: &Subject) -> Result<Vec<String>, PmError> {
+    Ok(subject.mine(slot_changes(ctx.git, &subject.folder)?).into_iter().map(|change| change.path).collect())
 }
 
 // ── 판정 ──────────────────────────────────────────────────────────────────
@@ -244,31 +260,24 @@ pub fn judged(ctx: &Ctx, subject: &Subject) -> Result<Verdict, PmError> {
     Ok(judge(&rows, &subject.key, command))
 }
 
-/// 인계와 시작 출력이 보이는 슬롯의 판정. 폴더가 없으면 견줄 내용이 없어 기록 없음이다.
-pub fn slot_verdict(ctx: &Ctx, tree: &Path) -> Result<Verdict, PmError> {
-    if !is_dir(tree).map_err(EngineError::from)? {
-        return Ok(Verdict::Missing);
-    }
-    match subject(ctx, tree, "HEAD")? {
-        Ok(subject) => judged(ctx, &subject),
-        Err(NoSubject::NotATarget) => Ok(Verdict::NoTests),
-        Err(NoSubject::Refused(reason)) => Err(PmError::Reject(format!("멈춤: {reason}"))),
-    }
+/// 빌린 작업 폴더의 전체 시험 상태. 인계와 시작이 함께 쓴다.
+pub struct SlotState {
+    /// 한 줄. 판정할 수 없으면 `알 수 없음. <까닭>` 이다.
+    pub text: String,
+    /// 판정할 수 없으면 거절의 글이다.
+    pub verdict: Result<Verdict, String>,
 }
 
-/// 빌린 슬롯의 전체 시험 상태 한 줄. 인계와 시작이 함께 쓴다. 판정할 수 없으면 그 까닭이다.
-pub fn slot_state_text(ctx: &Ctx, folder: &Path) -> Result<String, PmError> {
-    let unknown = |reason: &str| Ok(format!("알 수 없음. {}", reason.trim_start_matches("멈춤: ").lines().next().unwrap_or_default()));
-    let judged = subject(ctx, folder, "HEAD").and_then(|found| match found {
-        Ok(subject) => Ok(Ok(subject.verdict_text(&judged(ctx, &subject)?))),
-        Err(NoSubject::NotATarget) => Ok(Err("이 폴더를 areas.md 의 저장소로 알 수 없다".to_string())),
-        Err(NoSubject::Refused(reason)) => Ok(Err(reason)),
+pub fn slot_state(ctx: &Ctx, folder: &Path) -> Result<SlotState, PmError> {
+    let unknown = |reason: &str| format!("알 수 없음. {}", reason.trim_start_matches("멈춤: ").lines().next().unwrap_or_default());
+    let found = subject(ctx, folder, "HEAD").and_then(|found| match found {
+        Ok(subject) => judged(ctx, &subject).map(|verdict| SlotState { text: subject.verdict_text(&verdict), verdict: Ok(verdict) }),
+        Err(NoSubject::NotATarget) => Ok(SlotState { text: unknown("이 폴더를 areas.md 의 저장소로 알 수 없다"), verdict: Ok(Verdict::NoTests) }),
+        Err(NoSubject::Refused(reason)) => Err(PmError::Reject(format!("멈춤: {reason}"))),
     });
-    match judged {
-        Ok(Ok(text)) => Ok(text),
-        Ok(Err(reason)) => unknown(&reason),
-        Err(PmError::Reject(reason)) => unknown(&reason),
-        Err(error) => Err(error),
+    match found {
+        Err(PmError::Reject(reason)) => Ok(SlotState { text: unknown(&reason), verdict: Err(reason) }),
+        found => found,
     }
 }
 
@@ -300,8 +309,8 @@ pub fn start_line(ctx: &Ctx, command: &str, place: &str) -> Result<String, Engin
     Ok(format!("시험 시작: `{command}` ({place}{last})"))
 }
 
-/// 전체 시험. 통과나 까닭 없는 실패의 기록이 있으면 돌리지 않는다. 슬롯 잠금은 부르는 쪽이 쥔다.
-pub fn full_tests(ctx: &Ctx, subject: &Subject, after_failure: Option<&str>, shown: Shown, stop: &dyn Fn() -> bool) -> Result<Ran, PmError> {
+/// 전체 시험. 통과나 까닭 없는 실패의 기록이 있으면 돌리지 않는다. 슬롯 잠금은 부르는 쪽이 쥔다. `dirty` 는 부르는 쪽이 바로 앞에서 읽은 `uncommitted` 다.
+pub fn full_tests(ctx: &Ctx, subject: &Subject, dirty: &[String], after_failure: Option<&str>, shown: Shown, stop: &dyn Fn() -> bool) -> Result<Ran, PmError> {
     let verdict = judged(ctx, subject)?;
     let Some(command) = subject.command.as_deref() else { return Ok(Ran::Kept(verdict)) };
     if matches!(verdict, Verdict::Passed(_)) || (matches!(verdict, Verdict::Failed(_)) && after_failure.is_none()) {
@@ -317,7 +326,7 @@ pub fn full_tests(ctx: &Ctx, subject: &Subject, after_failure: Option<&str>, sho
     };
     // 화면의 Ctrl+C 는 자식이 신호로 끝나 실패처럼 보인다.
     let Some(rc) = rc.filter(|_| !stop()) else { return Ok(Ran::Stopped) };
-    if !subject.dirty.is_empty() {
+    if !dirty.is_empty() {
         return Ok(Ran::Unrecorded(rc));
     }
     let changed = changed_since(ctx, subject)?;

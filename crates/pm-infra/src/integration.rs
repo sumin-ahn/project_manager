@@ -138,7 +138,7 @@ impl<'a> Integration<'a> {
         let Some(origin) = tracked else { return ready(local, 0, Vec::new()) };
         let seen = before.or_else(|| local.clone());
         let fresh = match &seen {
-            Some(seen) if git.contains(&origin, seen)? => git.text(None, &["rev-list", "--count", &format!("{seen}..{origin}")])?.parse().unwrap_or(0),
+            Some(seen) if *seen != origin && git.contains(&origin, seen)? => git.text(None, &["rev-list", "--count", &format!("{seen}..{origin}")])?.parse().unwrap_or(0),
             _ => 0,
         };
         let Some(local) = local else { return ready(Some(origin), fresh, Vec::new()) };

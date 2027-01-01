@@ -4,7 +4,7 @@
 //! 검사(등록 저장소 예약 이름까지, 거절은 해석 오류 2) → Ctrl+C 처리기 → `pm_infra::bootstrap::run_bootstrap`. board 조회는 같은 프로세스에서 `pm board list`·
 //! `pm board lint --blocking` 을 부르고 표준 출력 뒤 표준 오류를 버퍼로 받는다(5단계 P3). `--with-pytest` 는 없는 인자다.
 
-use crate::board::cmd_list;
+use crate::board::list_tickets;
 use crate::board_lint::cmd_lint;
 use crate::cli::{flag, value, LintArgs, ListArgs, PmCommand};
 use crate::session_cmd::{show_next_for_pm, show_other, show_unread, watch_over};
@@ -98,9 +98,11 @@ fn board_read(ctx: &Ctx, read: BoardRead) -> Result<BoardOutput, PmError> {
     let out = Out::new(stdout.sink(), stderr.sink());
     let inner = Ctx { home: ctx.home.clone(), cwd: ctx.cwd, env: ctx.env, git: ctx.git, out: &out, clock: ctx.clock };
     let exit = match read {
-        BoardRead::List { status, task } => cmd_list(
+        BoardRead::List { status, task } => list_tickets(
             &inner,
             &ListArgs { status: status.map(str::to_string), tag: None, mine: false, all: false, task: Some(task.to_string()) },
+            // 시작은 목록에서 티켓의 줄만 읽는다.
+            false,
         )?,
         BoardRead::LintBlocking => cmd_lint(&inner, &LintArgs { blocking: true })?,
     };

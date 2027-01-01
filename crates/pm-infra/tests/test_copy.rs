@@ -21,7 +21,12 @@ fn laid(rig: &SessionRig, content: &Content) -> PathBuf {
 }
 
 fn commit(rig: &SessionRig, files: &[&str], tested: &Content) -> CommitOutcome {
-    rig.with_ctx(|ctx| commit_content(ctx, SLOT, &rig.slot(), BRANCH, &owned(files), tested, "T-0001 일").unwrap())
+    commit_now(rig, files, tested, None)
+}
+
+/// `now` 는 시험이 끝난 뒤에 만들어 둔 내용이다.
+fn commit_now(rig: &SessionRig, files: &[&str], tested: &Content, now: Option<Content>) -> CommitOutcome {
+    rig.with_ctx(|ctx| commit_content(ctx, SLOT, &rig.slot(), BRANCH, &owned(files), tested, now, "T-0001 일").unwrap())
 }
 
 /// 슬롯의 파일 상태, index, 브랜치와 HEAD.
@@ -105,8 +110,33 @@ fn a_change_after_the_test_is_not_committed() {
     let before = slot_state(&rig);
     assert_eq!(commit(&rig, &["a.txt"], &tested), CommitOutcome::Changed(vec!["a.txt".into()]));
     assert_eq!(slot_state(&rig), before);
+    // 시험이 끝난 뒤에 만들어 둔 내용을 받아도 같다.
+    let now = content(&rig, &["a.txt"]);
+    assert_eq!(commit_now(&rig, &["a.txt"], &tested, Some(now.clone())), CommitOutcome::Changed(vec!["a.txt".into()]));
+    assert_eq!(slot_state(&rig), before);
+    // 그 뒤에 또 바뀌었으면 커밋이 시험한 것과 다르다고 말한다.
+    write(&tree.join("a.txt"), "셋\n");
+    let CommitOutcome::Differs { paths, .. } = commit_now(&rig, &["a.txt"], &now, Some(now.clone())) else { panic!("다른 내용이 시험한 것으로 커밋됐다") };
+    assert_eq!(paths, ["a.txt"]);
     write(&tree.join("a.txt"), "하나\n");
-    assert!(matches!(commit(&rig, &["a.txt"], &tested), CommitOutcome::Made { .. }));
+    let tested = content(&rig, &["a.txt"]);
+    assert!(matches!(commit_now(&rig, &["a.txt"], &tested, Some(tested.clone())), CommitOutcome::Made { .. }));
+}
+
+/// 바꾼 파일이 없으면 HEAD 그대로다. 첫 커밋 앞이면 HEAD 를 읽지 못한 까닭이다.
+#[test]
+fn no_files_mean_the_content_of_head() {
+    let rig = SessionRig::new("copy-head");
+    let tree = rig.slot();
+    write(&tree.join("a.txt"), "남의 것\n");
+    let head = content(&rig, &[]);
+    let id = |name: &str| rig.git(&tree, &["rev-parse", name]).trim().to_string();
+    assert_eq!((head.commit, head.tree, head.inner.len()), (id("HEAD"), id("HEAD^{tree}"), 0));
+    rig.git(&tree, &["symbolic-ref", "HEAD", "refs/heads/none"]);
+    let error = rig.with_ctx(|ctx| content_of(ctx, SLOT, &tree, &[]).unwrap_err());
+    let pm_core::exit::PmError::Engine(error) = error else { panic!("엔진 오류여야 한다") };
+    let text = error.lines().join("\n");
+    assert!(text.contains("'rev-parse', 'HEAD']' returned non-zero exit status 128"), "{text}");
 }
 
 /// 끊긴 앞 시도가 남긴 잠금과 반쯤 만든 폴더는 다음 준비가 치운다. 사본은 슬롯마다 하나뿐이다.

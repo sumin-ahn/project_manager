@@ -80,6 +80,11 @@ fn ticket_paths_in(os: Os, dir: &Path) -> Result<Vec<PathBuf>, PmError> {
 
 /// `cmd_list`.
 pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
+    list_tickets(ctx, args, true)
+}
+
+/// 티켓 목록. `freshness` 가 거짓이면 board 를 원격과 견준 줄을 만들지 않는다.
+pub(crate) fn list_tickets(ctx: &Ctx, args: &ListArgs, freshness: bool) -> Result<Exit, PmError> {
     let home = &read_home(&ctx.home, "list", ctx.out)?;
     let (out, env, git) = (ctx.out, ctx.env, ctx.git);
     let explicit_mine = args.mine;
@@ -183,7 +188,9 @@ pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
             "⚠ 세션격리(strict-exclude): 다중사용자 보드에서 귀속이 미해소되거나 현재 사용자와 어긋난 티켓을 이 뷰에서 제외했다. 단일 사용자인데 email(git config user.email)을 바꿨다면 옛 티켓의 created_by/claimed_by 가 옛 email 이다(머리말을 고쳐 맞춘다). 진짜 다중사용자면 정체성 설정 `pm board init --owner <you>`.",
         );
     }
-    print_board_freshness(home, env, git, out)?;
+    if freshness {
+        print_board_freshness(home, env, git, out)?;
+    }
     if rows.is_empty() {
         out.line("(no tickets)");
         return Ok(Exit::Success);

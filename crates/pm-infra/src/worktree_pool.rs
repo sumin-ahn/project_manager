@@ -1179,7 +1179,7 @@ pub(crate) mod fake {
             match args {
                 ["rev-parse", "-q", "--verify", "HEAD"] => ok(0, &format!("{}\n", self.head_sha)),
                 ["rev-parse", "--verify", target] if target.ends_with("^{commit}") => ok(0, &format!("{}\n", self.head_sha)),
-                ["rev-parse", "--git-path", name] => ok(0, &format!("gitdir/{name}\n")),
+                ["rev-parse", "--git-path", rest @ ..] => ok(0, &rest.iter().filter(|word| **word != "--git-path").map(|name| format!("gitdir/{name}\n")).collect::<String>()),
                 ["config", rest @ ..] => self.answer_config(rest),
                 ["rev-list", "--left-right", "--count", ..] => ok(0, "0\t0\n"),
                 ["stash", "list", ..] => ok(0, ""),

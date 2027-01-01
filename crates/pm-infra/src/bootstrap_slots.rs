@@ -11,16 +11,16 @@ use crate::env::Env;
 use crate::git::{run_captured, Captured, GitRunner};
 use crate::paths::{display, slot_path};
 use crate::ctx::Ctx;
-use crate::slot_snapshot::compare_slot_git;
+use crate::bootstrap_collect::slot_op_error;
+use crate::slot_snapshot::{compare_slot_git, slot_head};
 use crate::submodule_git::upstream_status;
-use crate::worktree_git::current_branch_at;
-use crate::worktree_status::{slot_git_status, RepoReads};
+use crate::worktree_git::{current_branch_at, is_dirty};
+use crate::worktree_pool::slot_worktree;
 use pm_core::bootstrap_report::SlotRow;
 use pm_core::bootstrap_rules::{phase0_diverge_reason, FIX_BRANCH_PREFIX, FIX_BRANCH_SUFFIX_LIMIT};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::worktree_records::Lease;
-use pm_pycompat::pyjson::JValue;
 use std::path::Path;
 
 /// 첫 번호 후보(`task/<이름>-2`).
@@ -143,10 +143,15 @@ pub fn slot_fault(ctx: &Ctx, lease: &Lease, task: &str, path: Option<&Path>) -> 
 }
 
 /// `_task_slot_row(home, lease, slot)` — 정체성 절 행: branch(없으면 `(detached)`)·head 앞 12글자(없으면 `(미상)`)·dirty 와 기록↔live
-/// (`unrecorded`·`diverged`·`ok`).
-pub fn slot_row(ctx: &Ctx, lease: &Lease, repo_reads: &mut RepoReads) -> Result<SlotRow, PmError> {
-    let status = slot_git_status(ctx, &lease.slot, repo_reads).map_err(crate::bootstrap_collect::slot_op_error)?;
-    let text = |key: &str| status.get(key).and_then(JValue::as_str).filter(|value| !value.is_empty()).map(str::to_string);
+/// (`unrecorded`·`diverged`·`ok`). 폴더가 없으면 branch 와 head 가 없고 dirty 가 아니다.
+pub fn slot_row(ctx: &Ctx, lease: &Lease) -> Result<SlotRow, PmError> {
+    let path = slot_worktree(ctx, &lease.slot).map_err(slot_op_error)?;
+    let git = path.map(|path| crate::worktree_git::SlotGit::new(ctx.git, ctx.env, &path)).transpose()?;
+    let (branch, head) = match &git {
+        Some(git) => (current_branch_at(git)?, slot_head(git)?),
+        None => (None, None),
+    };
+    // `status` 는 앞에서 읽은 답을 잊게 하므로 같은 것을 묻는 대조가 먼저다.
     let compared = compare_slot_git(ctx, &lease.slot)?;
     let record_live = if compared.unrecorded {
         "unrecorded"
@@ -158,9 +163,9 @@ pub fn slot_row(ctx: &Ctx, lease: &Lease, repo_reads: &mut RepoReads) -> Result<
     Ok(SlotRow {
         slot: lease.slot.clone(),
         repo: lease.repo.clone(),
-        branch: text("branch").unwrap_or_else(|| "(detached)".into()),
-        head: text("head").map_or_else(|| "(미상)".into(), |head| head.chars().take(HEAD_DISPLAY_CHARS).collect()),
-        dirty: status.get("dirty") == Some(&JValue::Bool(true)),
+        branch: branch.unwrap_or_else(|| "(detached)".into()),
+        head: head.map_or_else(|| "(미상)".into(), |head| head.chars().take(HEAD_DISPLAY_CHARS).collect()),
+        dirty: git.as_ref().map_or(Ok(false), is_dirty)?,
         record_live,
     })
 }
@@ -387,7 +392,32 @@ mod tests {
         home.seed(std::slice::from_ref(&row));
         home.make_slot("work/R_1");
         let git = FakeGit::new();
-        let shown = slot_row(&home.ctx(&git), &row, &mut RepoReads::default()).unwrap();
+        let shown = slot_row(&home.ctx(&git), &row).unwrap();
         assert_eq!((shown.branch.as_str(), shown.head.as_str(), shown.dirty, shown.record_live), ("(detached)", "abc123000000", false, "unrecorded"));
+    }
+
+    /// 보이지 않는 값(stash 목록, 부모 기록)은 읽지 않아 그것이 깨져 있어도 줄이 나온다. 보이는 값을 읽지 못하면 멈춘다. 폴더가 없으면 git 을 부르지 않는다.
+    #[test]
+    fn a_slot_row_reads_only_what_it_shows() {
+        let home = pool();
+        let row = lease("work/R_1", "R", "t1", "leased");
+        home.seed(std::slice::from_ref(&row));
+        let gone = FakeGit::new();
+        let shown = slot_row(&home.ctx(&gone), &row).unwrap();
+        assert_eq!((shown.branch.as_str(), shown.head.as_str(), shown.dirty), ("(detached)", "(미상)", false));
+        assert!(gone.calls.borrow().is_empty());
+        home.make_slot("work/R_1");
+        let broken = |bad: &'static [&'static str]| FakeGit::new().with_head("feat").on(move |args| args.starts_with(bad).then(|| ok(128, "")));
+        for hidden in [&["stash"][..], &["config", "--get-regexp"]] {
+            let git = broken(hidden);
+            git.dirty.set(true);
+            let shown = slot_row(&home.ctx(&git), &row).unwrap();
+            assert_eq!((shown.branch.as_str(), shown.dirty), ("feat", true), "{hidden:?}");
+            assert!(!git.did(hidden), "{hidden:?}");
+        }
+        for (read, argv) in [(&["symbolic-ref"][..], "'symbolic-ref', '-q', 'HEAD'"), (&["rev-parse"], "'rev-parse', '-q', '--verify', 'HEAD'"), (&["status"], "'status', '--porcelain'")] {
+            let PmError::Engine(error) = slot_row(&home.ctx(&broken(read)), &row).unwrap_err() else { panic!("엔진 오류여야 한다") };
+            assert!(error.detail.contains(argv), "{}", error.detail);
+        }
     }
 }

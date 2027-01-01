@@ -24,7 +24,6 @@ use crate::stores::areas_rows;
 use crate::task_lifecycle::{bind_task, BindRefusal};
 use crate::task_store::{read_task_todos, task_archive_candidates, format_todo_line};
 use crate::worktree_pool::slot_worktree;
-use crate::worktree_status::RepoReads;
 use crate::areas_store::require_home_git_top;
 use pm_core::areas_rules::registered_repos;
 use pm_core::bootstrap_history::{last_handoff_header_line, task_handoff_entry};
@@ -327,10 +326,9 @@ fn write_stage(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn, unread: &
     let session_num = next_task_session(&ctx.home, &names, log.as_deref().unwrap_or_default())?;
     let now = ctx.clock.now();
     let handoff = HandoffContext { session_num, todo_lines: todos.iter().map(|todo| format_todo_line(todo, now)).collect(), todos };
-    let mut repo_reads = RepoReads::default();
     let mut slot_set = Vec::new();
     for lease in &leases {
-        slot_set.push(slot_row(ctx, lease, &mut repo_reads)?);
+        slot_set.push(slot_row(ctx, lease)?);
     }
     let report = Report {
         timestamp,
@@ -440,6 +438,7 @@ mod tests {
                 ["log", "--oneline", "-5"] => (if self.fail_log { 128 } else { 0 }, "abc1234 init\n".into()),
                 // 원격이 없는 홈의 받기.
                 ["remote"] => (0, String::new()),
+                ["remote", "get-url", "origin"] => (2, String::new()),
                 ["config", "--get-regexp", ..] => (1, String::new()),
                 ["rev-parse", "--git-path", rest @ ..] => (0, rest.iter().filter(|word| **word != "--git-path").map(|word| format!(".git/{word}\n")).collect()),
                 other => panic!("답이 없는 git 호출: {other:?}"),

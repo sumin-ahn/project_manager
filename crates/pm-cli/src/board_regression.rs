@@ -12,7 +12,7 @@ use pm_core::shell_render::shlex_quote;
 use pm_core::worktree_records::SessionRow;
 use pm_infra::ctx::Ctx;
 use pm_infra::paths::display;
-use pm_infra::regression::{absolute_text, full_tests, judged, slot_check_error, subject, NoSubject, Ran, Shown, Subject};
+use pm_infra::regression::{absolute_text, full_tests, judged, slot_check_error, subject, uncommitted, NoSubject, Ran, Shown, Subject};
 use pm_infra::session_board::records_of;
 use pm_infra::session_commit::with_slot_lock;
 use pm_infra::session_store::{caller, sessions_in_env};
@@ -179,7 +179,8 @@ pub(crate) fn test_tree(ctx: &Ctx, tree: &Path, after_failure: Option<&str>, sto
             return Err(stop(format!("실패한 기록이 없어 까닭을 적을 것이 없다. {}", subject.verdict_text(&verdict))));
         }
     }
-    match full_tests(ctx, &subject, after_failure, Shown::Screen, stopped)? {
+    let dirty = uncommitted(ctx, &subject)?;
+    match full_tests(ctx, &subject, &dirty, after_failure, Shown::Screen, stopped)? {
         Ran::Kept(verdict) => show_kept(ctx, &subject, &verdict),
         Ran::Judged(verdict @ Verdict::Failed(_)) => {
             ctx.out.err_line(&subject.verdict_text(&verdict));
@@ -193,7 +194,7 @@ pub(crate) fn test_tree(ctx: &Ctx, tree: &Path, after_failure: Option<&str>, sto
         }
         Ran::Changed(files) => Err(stop(changed_text(&files))),
         Ran::Unrecorded(rc) => {
-            ctx.out.err_line(&format!("커밋하지 않은 변경이 있어 결과를 적지 않았다. 시험은 종료 {rc}. 변경: {}", subject.dirty.join(", ")));
+            ctx.out.err_line(&format!("커밋하지 않은 변경이 있어 결과를 적지 않았다. 시험은 종료 {rc}. 변경: {}", dirty.join(", ")));
             Ok(if rc == 0 { Exit::Success } else { Exit::Rejected })
         }
         Ran::Stopped => Ok(Exit::Interrupted),
