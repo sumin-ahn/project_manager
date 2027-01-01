@@ -131,6 +131,71 @@ fn an_undo_keeps_what_edit_would_refuse() {
     assert!(refused(&lab, &["undo", &left]).contains(&format!("  T-0007 묶음 {CLUSTER} 은 끝났거나 끝내는 중이라 티켓을 더할 수 없다\n")));
 }
 
+/// 버린 티켓을 되살리는 되돌리기도 새로 여는 것과 같다. 그 사이 버린 선행을 기다리게 하거나 끝난 묶음에 넣지 않고, 까닭에 적힌 명령을 치면 열린다.
+#[test]
+fn a_ticket_comes_back_only_into_a_live_place() {
+    let lab = lab("undo-revive");
+    let first = undo_of(&done(&lab, &["board", "discard", "T-0005", "--reason", "필요 없음"]));
+    let second = undo_of(&done(&lab, &["board", "discard", "T-0004", "--reason", "필요 없음"]));
+    let said = refused(&lab, &["undo", &first]);
+    assert!(said.contains("  T-0005 T-0004 는 버린 티켓이라 먼저 끝낼 수 없다. 그것을 빼고 열려면: `pm board reopen T-0005 --reason '<까닭>'`\n"), "{said}");
+    // 버린 차례의 거꾸로면 둘 다 돌아온다.
+    let (second, first) = (undo_of(&done(&lab, &["undo", &second])), undo_of(&done(&lab, &["undo", &first])));
+    assert!(ticket(&lab, "T-0005").contains("depends_on:\n- T-0004\n") && place(&lab, "T-0005").starts_with("open/"));
+    done(&lab, &["undo", &first]);
+    done(&lab, &["undo", &second]);
+    let reopened = undo_of(&done(&lab, &["board", "reopen", "T-0005", "--reason", "필요함"]));
+    // 다시 버리는 티켓은 아무것도 기다리지 않으니 버린 선행이 돌아와도 된다.
+    done(&lab, &["undo", &reopened]);
+    assert!(ticket(&lab, "T-0005").contains("- T-0004\n") && place(&lab, "T-0005").starts_with("discarded/"));
+
+    done(&lab, &["board", "edit", "T-0006", "T-0007", "--cluster", CLUSTER]);
+    let gone = undo_of(&done(&lab, &["board", "discard", "T-0006", "--reason", "필요 없음"]));
+    let record = lab.board().join(format!("tickets/clusters/{CLUSTER}.md"));
+    write(&record, &std::fs::read_to_string(&record).unwrap().replace("status: open", "status: done"));
+    lab.commit_board("닫힘");
+    let said = refused(&lab, &["undo", &gone]);
+    assert!(said.contains(&format!("  T-0006 묶음 {CLUSTER} 은 끝났거나 끝내는 중이라 티켓을 더할 수 없다. 묶음에서 빼고 열려면: ")), "{said}");
+    for command in commands(&said) {
+        let run = typed(&lab, &command);
+        assert_eq!(run.code, 0, "{command} {run:?}");
+    }
+    assert!(ticket(&lab, "T-0006").contains("cluster: C-T-0006\n") && place(&lab, "T-0006").starts_with("open/"));
+}
+
+/// 함께 버린 둘은 함께 돌아오고, 그것을 다시 되돌리면 함께 버려진다. 남이 잡은 티켓과 이 갈래에 없는 커밋은 건드리지 않는다.
+#[test]
+fn an_undo_never_touches_what_others_hold() {
+    let lab = lab("undo-held");
+    let back = undo_of(&done(&lab, &["board", "discard", "T-0004", "T-0005", "--reason", "필요 없음"]));
+    let again = undo_of(&done(&lab, &["undo", &back]));
+    assert!(ticket(&lab, "T-0005").contains("- T-0004\n"));
+    done(&lab, &["undo", &again]);
+    assert!(["T-0004", "T-0005"].iter().all(|id| place(&lab, id).starts_with("discarded/")));
+
+    let fixed = undo_of(&done(&lab, &["board", "edit", "T-0003", "--tag", "+ui"]));
+    let path = lab.board().join("tickets").join(place(&lab, "T-0003"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let held = lab.board().join("tickets/claimed").join(path.file_name().unwrap());
+    std::fs::remove_file(&path).unwrap();
+    // 다른 사용자의 것과, 이 사용자의 것이지만 이 PC 에 없는 task 의 것.
+    for holder in ["kim@k/main", "t@t/elsewhere"] {
+        write(&held, &text.replace("status: open", "status: claimed").replace("claimed_by: null", &format!("claimed_by: {holder}")));
+        lab.commit_board("남이 잡음");
+        for args in [&["undo", fixed.as_str()][..], &["board", "edit", "T-0003", "--tier", "hard"], &["board", "discard", "T-0003", "--reason", "x"]] {
+            let said = refused(&lab, args);
+            assert!(said.contains(&format!("{holder} 이 잡았다. 그쪽이 놓거나 끝낸 뒤에 고친다")), "{said}");
+        }
+    }
+
+    let board = lab.board();
+    lab.slots.git(&board, &["checkout", "-q", "-b", "side"]);
+    lab.slots.git(&board, &["commit", "-q", "--allow-empty", "-m", "edit T-0006 (태그)"]);
+    let side = lab.slots.git(&board, &["rev-parse", "--short=7", "HEAD"]).trim().to_string();
+    lab.slots.git(&board, &["checkout", "-q", "main"]);
+    assert!(refused(&lab, &["undo", &side]).contains(&format!("커밋 {side} 이 이 기록에 없거나")));
+}
+
 /// 되돌리지 않는 것마다 대신 할 것을 보인다.
 #[test]
 fn other_commits_name_what_to_do_instead() {
@@ -200,6 +265,20 @@ fn records_go_back_and_later_ones_stay() {
         undo(&out);
         assert_eq!(documents(), before, "{args:?}");
     }
+
+    // 같은 줄이 두 항목에 있다. 고친 항목의 줄만 돌아가고, 그 줄이 또 바뀌었으면 다른 항목의 줄을 대신 바꾸지 않는다.
+    h.ok(&["log", "add", "note", "하나", "- 검증: 통과"]);
+    h.ok(&["log", "add", "note", "둘", "- 검증: 실패"]);
+    let before = h.log();
+    let first = h.ok(&["log", "edit", "- 검증: 실패", "- 검증: 통과"]).out;
+    undo(&first);
+    assert_eq!(h.log(), before);
+    let first = h.ok(&["log", "edit", "- 검증: 실패", "- 검증: 통과"]).out;
+    h.ok(&["log", "edit", "둘\n\n- 검증: 통과", "둘\n\n- 검증: 보류"]);
+    let before = documents();
+    let run = h.run(&["undo", &undo_of(&first)]);
+    assert!(run.code == 1 && run.err.contains("줄이 바뀌었거나 없다: - 검증: 통과"), "{run:?}");
+    assert_eq!(documents(), before);
 
     let discarded = h.ok(&["adr", "discard", "3", "--reason", "두 번 냄"]).out;
     let corrected = h.ok(&["adr", "edit", "2", "한 번에", "두 번에"]).out;

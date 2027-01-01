@@ -5,7 +5,7 @@
 //! traceback 대신 날짜를 적은 엔진 오류(11)다. `migrate` 는 옮기지 않는다.
 
 use crate::cli::{fix_reason, flag, value, PmCommand};
-use crate::fix_cmd::{fix_json_flag, run_at_home};
+use crate::fix_cmd::{fix_json_flag, given, run_at_home};
 use crate::record::record;
 use crate::session_cmd::refuse_in_sandbox;
 use crate::text_arg::{fix_texts, read_text_arg};
@@ -255,7 +255,7 @@ fn cmd_edit(ctx: &Ctx, args: &LogEditArgs) -> Result<Exit, PmError> {
 
 fn cmd_discard(ctx: &Ctx, args: &LogDiscardArgs) -> Result<Exit, PmError> {
     let (piece, _) = fix_texts(&args.piece, "")?;
-    let command = format!("pm log discard {} --reason {}", shlex_quote(&piece), shlex_quote(&args.reason));
+    let command = format!("pm log discard {}{}", shlex_quote(&piece), given("--reason", &args.reason));
     run_at_home(ctx, "log discard", &command, &|ctx, edits| plan_log_discard(ctx, &piece, &args.reason, edits), args.dry_run, args.json)
 }
 

@@ -629,3 +629,17 @@ fn lint_clusters_reads_only_the_records() {
     assert!(lines[0].starts_with("    [cluster-member-missing] C-record: 멤버 티켓 부재: T-9998"), "{lines:?}");
     assert!(!run.out.contains("통합 브랜치") && !run.err.contains("통합 브랜치"), "{run:?}");
 }
+
+/// 혼자 든 묶음에서도 일하는 중인 티켓은 데려가지 않는다. 그 세션의 제출이 막힌다.
+#[test]
+fn cluster_new_leaves_a_working_member_of_a_named_cluster() {
+    use crate::session_support::{CLUSTER, TASK};
+    let lab = crate::board_edit::lab("cl-working");
+    lab.pm(None, &["board", "unclaim", "T-0002", "--task", TASK]).ok();
+    lab.pm(None, &["board", "edit", "T-0002", "--cluster", "none"]).ok();
+    lab.assigned("developer", "T-0001");
+    let before = (crate::board_edit::state(&lab), crate::board_edit::ticket(&lab, "T-0001"));
+    let run = lab.pm(None, &["board", "cluster", "new", "both", "--tickets", "T-0001,T-0003", "--task", TASK]).run.unwrap();
+    assert!(run.code == 1 && run.err.contains(&format!("T-0001 는 묶음 {CLUSTER} 의 멤버다. ")) && run.err.contains("developer 가 일하는 중이다"), "{run:?}");
+    assert_eq!((crate::board_edit::state(&lab), crate::board_edit::ticket(&lab, "T-0001")), before);
+}

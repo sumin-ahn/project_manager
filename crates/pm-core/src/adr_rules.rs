@@ -12,6 +12,11 @@ use pm_pycompat::pyyaml::{safe_dump_flow, safe_load, Value};
 use regex::Regex;
 use std::sync::OnceLock;
 
+/// 사용자의 확인을 받아 정하는 결정의 범위.
+pub const MISSION: &str = "mission";
+/// 결정이 지금 서 있는 자리를 정하는 칸. 물린 기록은 `status` 가 바뀐다.
+pub const STANDING: [&str; 6] = ["status", "amends", "supersedes", "refines", "amended_by", "superseded_by"];
+
 /// 개정 동사(`refines` 는 대상이 바뀌지 않아 back-ref 대상이 아니다).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LifecycleVerb {

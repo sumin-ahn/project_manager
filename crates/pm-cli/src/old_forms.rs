@@ -1,7 +1,7 @@
 //! 없앴거나 꼴을 바꾼 명령을 옛 꼴로 부른 것. 대신 칠 명령을 그대로 보인다.
 
+use crate::fix_cmd::given as option_text;
 use pm_core::shell_command::skip_root_options;
-use pm_core::shell_render::shlex_quote;
 use pm_core::ticket_rules::{is_valid_ticket_id, DISPOSITION_KINDS, DISPOSITION_MERGED};
 use std::ffi::OsString;
 
@@ -57,8 +57,8 @@ fn discard(given: &[String]) -> Option<String> {
     let into = into.or_else(|| words.contains(&DISPOSITION_MERGED).then(|| "<이어받은 티켓>".to_string()));
     let into = into.map(|into| format!(" --into {into}")).unwrap_or_default();
     let ids = if ids.is_empty() { "<티켓>".to_string() } else { ids.join(" ") };
-    let reason = reason.map_or("'<까닭>'".to_string(), |reason| shlex_quote(&reason));
-    Some(format!("{why}.\n대신: `pm board discard {ids}{into} --reason {reason}`"))
+    let reason = reason.map_or(" --reason '<까닭>'".to_string(), |reason| option_text("--reason", &reason));
+    Some(format!("{why}.\n대신: `pm board discard {ids}{into}{reason}`"))
 }
 
 #[cfg(test)]

@@ -9,14 +9,13 @@ use crate::cli::{ClusterCommand, ClusterNewArgs};
 use crate::session_cmd::stop;
 use crate::task_args::{claim_code_tree, execution_actor};
 use pm_core::cluster_rules::{
-    cluster_branch_name, cluster_id_for_name, new_cluster_fm, validate_cluster_name, CLUSTER_MEMBER_REJECT_STATUSES,
+    cluster_branch_name, cluster_id_for_name, is_auto_cluster_id, new_cluster_fm, validate_cluster_name, CLUSTER_MEMBER_REJECT_STATUSES,
     CLUSTER_STATUS_OPEN,
 };
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::identity_args::Identity;
 use pm_core::ticket_rules::is_valid_ticket_id;
 use pm_infra::cluster_binding::{cluster_drop_branch, cluster_ensure_branch, cluster_new_base_branch, cluster_overlap_material, slot_material_repo};
-use pm_infra::cluster_store::cluster_members;
 use pm_infra::ctx::Ctx;
 use pm_infra::fs::{is_absent, FsError};
 use pm_infra::home_docs::spike_problem;
@@ -206,8 +205,8 @@ fn new_plan(
         let (fm, body) = read_ticket(edits, &ctx.home, &path)?;
         let owner = cluster_of_record(&ctx.home, tid, ctx.out)?;
         if let Some(owner) = owner.as_deref().filter(|owner| *owner != cluster) {
-            // 여럿이 든 묶음에서 나오는 것은 옮기기다. 일하는 중이거나 잡은 티켓은 옮기지 않는다.
-            if cluster_members(&ctx.home, owner, ctx.out)?.len() > 1 {
+            // 만든 묶음에서 나오는 것은 옮기기다. 일하는 중이거나 잡은 티켓은 옮기지 않는다.
+            if is_auto_cluster_id(owner).is_none() {
                 if let Some(why) = may_fix(ctx, &records, caller.as_ref(), tid, &status, &fm, Act::Move)? {
                     return Ok(Planned::Stop(reject(ctx, &format!("[중단] {tid} 는 묶음 {owner} 의 멤버다. {why}"))));
                 }

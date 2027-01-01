@@ -5,10 +5,10 @@
 //! 경고 줄은 없다(Python 의 경고 다섯은 쓰기 전 엔진 오류, 다른 동작 1). 끝 줄바꿈이 붙은 slug 는 쓰기 전에 rc 2 다(28).
 
 use crate::cli::{fix_reason, flag, list_option, one_line, text, value, PmCommand};
-use crate::fix_cmd::{fix_json_flag, list_text, run_at_home};
+use crate::fix_cmd::{fix_json_flag, given, list_text, run_at_home};
 use crate::text_arg::fix_texts;
 use clap::{error::ErrorKind, ArgAction, ArgMatches, Command};
-use pm_core::adr_rules::{adr_id, parse_adr_num, summary_problem, validate_slug, BODY_SECTIONS};
+use pm_core::adr_rules::{adr_id, parse_adr_num, summary_problem, validate_slug, BODY_SECTIONS, MISSION};
 use pm_core::exit::{Exit, PmError};
 use pm_core::fix_rules::{list_edit, ListEdit};
 use pm_core::shell_render::shlex_quote;
@@ -30,7 +30,6 @@ use pm_pycompat::pyfmt::{py_isspace, py_strip};
 
 /// 하위 명령 이름.
 pub const ADR_COMMAND: &str = "adr";
-const MISSION: &str = "mission";
 const SCOPES: [&str; 2] = ["internal-process", MISSION];
 const STATUSES: [&str; 2] = ["proposed", "accepted"];
 const README_NAME: &str = "README.md";
@@ -381,7 +380,7 @@ fn edit_line(number: u64, edit: &AdrEdit) -> String {
         ("--related", list(&edit.related)),
         ("--tags", list(&edit.tags)),
     ];
-    options.into_iter().filter_map(|(option, value)| Some((option, value?))).fold(line, |line, (option, value)| format!("{line} {option} {}", shlex_quote(&value)))
+    options.into_iter().filter_map(|(option, value)| Some((option, value?))).fold(line, |line, (option, value)| line + &given(option, &value))
 }
 
 fn cmd_edit(ctx: &Ctx, args: &AdrEditArgs) -> Result<Exit, PmError> {
@@ -400,7 +399,7 @@ fn cmd_discard(ctx: &Ctx, args: &AdrDiscardArgs) -> Result<Exit, PmError> {
     if !args.dry_run {
         confirm_mission(ctx, args.number, args.user_ack.as_deref(), &format!("를 물릴까? 까닭: {}.", args.reason))?;
     }
-    let command = format!("pm adr discard {:04} --reason {}", args.number, shlex_quote(&args.reason));
+    let command = format!("pm adr discard {:04}{}", args.number, given("--reason", &args.reason));
     run_at_home(ctx, "adr discard", &command, &|ctx, edits| plan_adr_discard(ctx, args.number, &args.reason, edits), args.dry_run, args.json)
 }
 

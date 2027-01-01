@@ -3,6 +3,7 @@
 use crate::board_edit::commands;
 use crate::common::preview_then;
 use crate::logadr_support::{LHome, LOG_HEADER};
+use crate::session_support::shell_words;
 
 const LOG: &str = ".project_manager/wiki/log/current.md";
 const SLICE: &str = ".project_manager/wiki/log/archive/0001-2026-10-01_to_2026-10-02.md";
@@ -93,7 +94,9 @@ fn one_entry_is_discarded() {
     done(&h, &["log", "discard", "고쳤다", "--reason", "두 번 적음"]);
     assert_eq!(h.log(), format!("{LOG_HEADER}{}{}", ENTRIES[1], ENTRIES[2].strip_suffix('\n').unwrap()));
     assert!(done(&h, &["log", "discard", "이어서 한다", "--reason", "x"]).contains("알릴 것\n  인계 항목이다."));
-    done(&h, &["log", "discard", "보관한 글", "--reason", "x"]);
+    // 보인 명령은 `-` 로 시작하는 까닭도 그대로 된다.
+    let shown = commands(&h.ok(&["log", "discard", "보관한 글", "--reason=-잘못", "--dry-run"]).out).pop().unwrap();
+    h.ok(&shell_words(&shown)[1..].iter().map(String::as_str).collect::<Vec<_>>());
     assert!(h.read(SLICE).ends_with("> 수정 금지.\n\n## [2026-10-02] note | 옛 일 둘\n\n다른 글\n"));
     let recent = h.ok(&["undo"]).out;
     assert!(recent.contains("  log discard 2026-12-04 fix: 끝 (두 번 적음)\n"), "{recent}");

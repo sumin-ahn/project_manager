@@ -5,13 +5,14 @@
 use crate::board_git;
 use crate::cluster_store::BRANCH_KEY;
 use crate::ctx::Ctx;
-use crate::paths::rel_to_repo;
+use crate::paths::{decisions_dir, rel_to_repo};
 use crate::record_push::{commit_changes, git_at, pair_line, Edits, FileChange, Git, Place, PAIR_HEAD};
 use crate::rename::records_now;
-use crate::session_store::caller;
+use crate::session_store::{caller, sessions_in_env};
 use crate::ticket_fix::{changed_lines, cluster_problem, depend_problem, may_fix, ticket_id_at, waits_on, Act, Fix};
 use crate::ticket_links::{field, list_field, waiting_for};
 use crate::ticket_store::{clusters_dir, find_ticket_for_mutation, ticket_now, FindTicketError};
+use pm_core::adr_rules::{MISSION, STANDING};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::fix_rules::{split_front, undo_front, undo_lines, undoable};
 use pm_core::ticket_rules::{parse_ticket_text, TERMINAL_STATUS_DIRS};
@@ -194,7 +195,7 @@ pub fn plan_undo(ctx: &Ctx, place: Place, commit: &str, edits: &mut Edits) -> Re
     let beside = !tickets.is_empty();
     // 티켓을 되돌릴 수 없으면 그것을 따라 바뀐 파일은 볼 것이 없다.
     for change in files.into_iter().filter(|_| fix.blocked.is_empty()).collect::<Vec<_>>() {
-        undo_file(ctx, change, beside, edits, &mut fix)?;
+        undo_file(ctx, change, commit, beside, edits, &mut fix)?;
     }
     Ok(fix)
 }
@@ -249,11 +250,17 @@ fn undo_ticket(ctx: &Ctx, id: &str, change: &TicketChange, together: &[String], 
     };
     let (records, caller) = (records_now(ctx)?, caller(&ctx.home, ctx.env)?);
     let mut why = may_fix(ctx, &records, caller.as_ref(), id, &status, &now_front, act)?;
-    if why.is_none() && act == Act::Move {
-        why = cluster_problem(ctx, &records, caller.as_ref(), &field(&new_front, "cluster"))?;
+    // 끝난 티켓이 다시 열리면 선행과 묶음을 새로 더하는 것과 같다. 끝난 채로 두는 티켓의 선행은 아무도 기다리지 않는다.
+    let ends = TERMINAL_STATUS_DIRS.contains(&field(&new_front, "status").as_str());
+    let opens = TERMINAL_STATUS_DIRS.contains(&status.as_str()) && !ends;
+    if why.is_none() && (act == Act::Move || opens) {
+        let with = if opens { format!(". 묶음에서 빼고 열려면: `pm board reopen {id} --reason '<까닭>'`, `pm board edit {id} --cluster none`") } else { String::new() };
+        why = cluster_problem(ctx, &records, caller.as_ref(), &field(&new_front, "cluster"))?.map(|why| why + &with);
     }
     if why.is_none() {
-        why = waiting_problem(ctx, id, act, &list_field(&now_front, "depends_on"), &list_field(&new_front, "depends_on"), together)?;
+        let (now, new) = (list_field(&now_front, "depends_on"), list_field(&new_front, "depends_on"));
+        let with = if opens { format!(". 그것을 빼고 열려면: `pm board reopen {id} --reason '<까닭>'`") } else { String::new() };
+        why = waiting_problem(ctx, id, act, if opens { &[] } else { &now }, if ends { &[] } else { &new }, together)?.map(|why| why + &with);
     }
     if let Some(why) = why {
         block(why);
@@ -299,8 +306,13 @@ fn shown_name(path: &Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// 미션 범위의 기록에서 상태나 다른 결정과의 관계가 바뀌는가. 물림도 상태다.
+fn changes_mission(now: &Value, new: &Value) -> bool {
+    field(now, "scope") == MISSION && STANDING.iter().any(|key| now.get(key) != new.get(key))
+}
+
 /// 티켓이 아닌 파일. `beside` 면 티켓과 함께 바뀐 것이라 결과의 뒤에 적는다.
-fn undo_file(ctx: &Ctx, change: FileChange, beside: bool, edits: &mut Edits, fix: &mut Fix) -> Result<(), PmError> {
+fn undo_file(ctx: &Ctx, change: FileChange, commit: &str, beside: bool, edits: &mut Edits, fix: &mut Fix) -> Result<(), PmError> {
     let record = change.path.starts_with(clusters_dir(&ctx.home));
     let label = if record { change.path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default() } else { rel_to_repo(&ctx.home, &change.path).replace('\\', "/") };
     let (before, after) = (change.before.as_deref().map(plain), change.after.as_deref().map(plain));
@@ -332,6 +344,9 @@ fn undo_file(ctx: &Ctx, change: FileChange, beside: bool, edits: &mut Edits, fix
                 }
                 if new != now {
                     edits.write_text(&change.path, &new)?;
+                }
+                if change.path.starts_with(decisions_dir(&ctx.home)) && !sessions_in_env(ctx.env)?.is_empty() && changes_mission(&front(&now), &front(&new)) {
+                    fix.blocked.push((label.clone(), format!("미션 범위의 결정이라 상태와 관계는 세션이 되돌리지 않는다. 사용자가 터미널에서 부른다: `pm undo {}`", short(commit))));
                 }
             }
             Err(problems) => fix.blocked.extend(problems.into_iter().map(|why| (label.clone(), why))),

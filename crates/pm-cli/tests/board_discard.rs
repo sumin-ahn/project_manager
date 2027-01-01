@@ -38,6 +38,15 @@ fn a_dropped_ticket_leaves_nobody_waiting() {
     assert!(shown.out.contains("  .project_manager/board/tickets/claimed/T-0006-x.md:"), "{shown:?}");
 }
 
+/// 이어받는 티켓이 기다리던 티켓을 기다리면 빼기만 한다. 넣으면 돌고 돈다.
+#[test]
+fn a_taker_that_waits_for_the_waiting_one_is_not_added() {
+    let lab = lab("discard-loop");
+    done(&lab, &["board", "edit", "T-0006", "--depends", "T-0005"]);
+    let out = done(&lab, &["board", "discard", "T-0004", "--into", "T-0006", "--reason", "같은 일"]);
+    assert!(out.contains("  T-0005 먼저 끝낼 티켓: -T-0004\n") && ticket(&lab, "T-0005").contains("depends_on: []\n"), "{out}");
+}
+
 #[test]
 fn what_cannot_be_discarded_says_why() {
     let lab = lab("discard-refuse");
@@ -77,5 +86,12 @@ fn reopen_takes_several_and_keeps_the_rest() {
     assert!(ticket(&lab, "T-0004").contains("cluster: C-T-0004\n") && !ticket(&lab, "T-0004").contains("disposition"));
     // 버리며 뺀 선행은 그대로다. 그것까지 돌리는 것은 `pm undo` 다.
     assert!(ticket(&lab, "T-0005").contains("depends_on: []\n"));
+    // 그 사이 버린 선행은 빼고 연다. 함께 여는 선행은 그대로다.
+    done(&lab, &["board", "edit", "T-0005", "--depends", "T-0004,T-0006"]);
+    done(&lab, &["board", "discard", "T-0005", "--reason", "필요 없음"]);
+    done(&lab, &["board", "discard", "T-0004", "T-0006", "--reason", "필요 없음"]);
+    let out = done(&lab, &["board", "reopen", "T-0005", "T-0006", "--reason", "필요함"]);
+    assert!(out.contains("  T-0005 먼저 끝낼 티켓: -T-0004\n") && ticket(&lab, "T-0005").contains("depends_on:\n- T-0006\n"), "{out}");
+    done(&lab, &["board", "reopen", "T-0004", "--reason", "필요함"]);
     assert!(refused(&lab, &["board", "reopen", "T-0004", "--reason", "또"]).contains("  T-0004: 끝나지 않은 티켓이라 다시 열 것이 없다 (open)\n"));
 }

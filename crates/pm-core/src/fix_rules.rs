@@ -9,6 +9,7 @@ use crate::ticket_rules::parse_ticket_text;
 use pm_pycompat::pyfmt::py_str;
 use pm_pycompat::pydifflib::{OpTag, SequenceMatcher};
 use pm_pycompat::pyyaml::{safe_dump, safe_load, Value};
+use std::collections::HashMap;
 
 /// 목록을 비우는 값.
 pub const NOTHING: &str = "none";
@@ -297,36 +298,65 @@ struct Hunk<'a> {
     new: &'a [&'a str],
 }
 
-/// 앞뒤의 같은 줄을 뗀 가운데에서 바뀐 묶음들. 표의 줄이 다른 표로 옮겨 간 것도 줄마다의 묶음이다.
+/// 바뀐 묶음들. 두 글에 한 번씩만 있는 줄을 짝지어 나누고 그 사이마다 견준다. 통째로 견주면 빈 줄이 많은 큰 log 에서 몇 분이 걸린다. 표의 줄이 다른
+/// 표로 옮겨 간 것도 줄마다의 묶음이다.
 fn hunks<'a>(before: &'a [&'a str], after: &'a [&'a str]) -> Vec<Hunk<'a>> {
-    let same = |pairs: &mut dyn Iterator<Item = (&&str, &&str)>| pairs.take_while(|(one, two)| one == two).count();
-    let head = same(&mut before.iter().zip(after));
-    let most = before.len().min(after.len()) - head;
-    let tail = same(&mut before.iter().rev().zip(after.iter().rev())).min(most);
-    let (before, after) = (&before[head..before.len() - tail], &after[head..after.len() - tail]);
-    let changed = SequenceMatcher::new(before, after, false).get_opcodes().into_iter().filter(|code| code.tag != OpTag::Equal);
-    changed.map(|code| Hunk { at: head + code.j1, old: &before[code.i1..code.i2], new: &after[code.j1..code.j2] }).collect()
-}
-
-/// 묶음이 지금 글에서 있는 자리. 한 곳이 아니면 바로 위의 줄을 하나씩 붙여 한 곳이 될 때까지 찾고, 위의 줄이 바뀌었으면 아래의 줄로 찾는다.
-fn place_of(now: &[&str], after: &[&str], hunk: &Hunk) -> Option<usize> {
-    let end = hunk.at + hunk.new.len();
-    let above = (0..=hunk.at).map(|context| (&after[hunk.at - context..end], context));
-    let below = (1..=after.len() - end).map(|context| (&after[hunk.at..end + context], 0));
-    only_place(now, above).or_else(|| only_place(now, below))
-}
-
-/// 차례로 길어지는 글 가운데 지금 글의 한 곳에만 있는 것의 자리. 한 곳도 없게 되면 그친다.
-fn only_place<'a>(now: &[&str], wanted: impl Iterator<Item = (&'a [&'a str], usize)>) -> Option<usize> {
-    for (wanted, skip) in wanted.filter(|(wanted, _)| !wanted.is_empty()) {
-        let mut seen = now.windows(wanted.len()).enumerate().filter(|(_, window)| *window == wanted).map(|(at, _)| at);
-        match (seen.next(), seen.next()) {
-            (None, _) => return None,
-            (Some(at), None) => return Some(at + skip),
-            _ => {}
-        }
+    let (mut found, mut from) = (Vec::new(), (0, 0));
+    for (one, two) in single_lines(before, after).into_iter().chain([(before.len(), after.len())]) {
+        let (before, after) = (&before[from.0..one], &after[from.1..two]);
+        let same = |pairs: &mut dyn Iterator<Item = (&&str, &&str)>| pairs.take_while(|(one, two)| one == two).count();
+        let head = same(&mut before.iter().zip(after));
+        let most = before.len().min(after.len()) - head;
+        let tail = same(&mut before.iter().rev().zip(after.iter().rev())).min(most);
+        let (before, after) = (&before[head..before.len() - tail], &after[head..after.len() - tail]);
+        let changed = SequenceMatcher::new(before, after, false).get_opcodes().into_iter().filter(|code| code.tag != OpTag::Equal);
+        found.extend(changed.map(|code| Hunk { at: from.1 + head + code.j1, old: &before[code.i1..code.i2], new: &after[code.j1..code.j2] }));
+        from = (one + 1, two + 1);
     }
-    None
+    found
+}
+
+/// 두 글에 한 번씩만 있는 줄의 자리 짝. 차례가 어긋나지 않는 가장 긴 것만이다.
+fn single_lines(before: &[&str], after: &[&str]) -> Vec<(usize, usize)> {
+    fn once<'a>(lines: &[&'a str]) -> HashMap<&'a str, Option<usize>> {
+        let mut seen = HashMap::new();
+        for (at, line) in lines.iter().enumerate() {
+            seen.entry(*line).and_modify(|found| *found = None).or_insert(Some(at));
+        }
+        seen
+    }
+    let (first, second) = (once(before), once(after));
+    let pairs: Vec<(usize, usize)> = before.iter().enumerate().filter(|(_, line)| first[*line].is_some()).filter_map(|(at, line)| Some((at, (*second.get(*line)?)?))).collect();
+    // ends[n] 은 길이 n+1 인 차례의 끝 가운데 뒤쪽 자리가 가장 앞인 것이다.
+    let (mut ends, mut previous): (Vec<usize>, Vec<Option<usize>>) = (Vec::new(), Vec::new());
+    for (at, pair) in pairs.iter().enumerate() {
+        let length = ends.partition_point(|end| pairs[*end].1 < pair.1);
+        previous.push(length.checked_sub(1).map(|before| ends[before]));
+        if length == ends.len() { ends.push(at) } else { ends[length] = at }
+    }
+    let mut chain: Vec<(usize, usize)> = std::iter::successors(ends.last().copied(), |at| previous[*at]).map(|at| pairs[at]).collect();
+    chain.reverse();
+    chain
+}
+
+/// 묶음이 지금 글에서 있는 자리. `later` 는 커밋 뒤의 글에서 지금 글까지 바뀐 묶음들이다. 위에서 늘고 준 줄만큼 옮기고, 그 뒤에 묶음의 줄이 바뀌었으면
+/// 없다. 글이 같은 줄이 여러 곳이어도 다른 줄을 고르지 않는다.
+fn place_of(later: &[Hunk], hunk: &Hunk) -> Option<usize> {
+    let end = hunk.at + hunk.new.len();
+    let (mut added, mut gone) = (0, 0);
+    for change in later {
+        let from = change.at + gone - added;
+        let to = from + change.old.len();
+        if from >= end {
+            break;
+        }
+        if to > hunk.at {
+            return None;
+        }
+        added += change.new.len();
+        gone += change.old.len();
+    }
+    Some(hunk.at + added - gone)
 }
 
 /// 본문과 머리말 없는 글에서 거꾸로 하기. `Err` 는 찾지 못한 줄이다.
@@ -334,15 +364,17 @@ pub fn undo_lines(now: &str, before: &str, after: &str) -> Result<String, Vec<St
     if before == after {
         return Ok(now.to_string());
     }
-    let split = |text: &'_ str| -> Vec<String> { text.split('\n').map(str::to_string).collect() };
-    let (before, after, mut now) = (split(before), split(after), split(now));
-    let (before, after): (Vec<&str>, Vec<&str>) = (before.iter().map(String::as_str).collect(), after.iter().map(String::as_str).collect());
-    let mut problems = Vec::new();
+    fn split(text: &str) -> Vec<&str> {
+        text.split('\n').collect()
+    }
+    let (before, after, now) = (split(before), split(after), split(now));
+    let later = hunks(&after, &now);
+    let (mut lines, mut problems) = (now.clone(), Vec::new());
+    // 뒤에서부터 바꾸므로 앞의 자리가 밀리지 않는다.
     for hunk in hunks(&before, &after).iter().rev() {
-        let lines: Vec<&str> = now.iter().map(String::as_str).collect();
-        match place_of(&lines, &after, hunk) {
+        match place_of(&later, hunk) {
             Some(at) => {
-                now.splice(at..at + hunk.new.len(), hunk.old.iter().map(|line| line.to_string()));
+                lines.splice(at..at + hunk.new.len(), hunk.old.iter().copied());
             }
             None => {
                 let line = hunk.new.iter().chain(hunk.old).find(|line| !line.trim().is_empty()).copied().unwrap_or_default();
@@ -350,7 +382,7 @@ pub fn undo_lines(now: &str, before: &str, after: &str) -> Result<String, Vec<St
             }
         }
     }
-    if problems.is_empty() { Ok(now.join("\n")) } else { Err(problems) }
+    if problems.is_empty() { Ok(lines.join("\n")) } else { Err(problems) }
 }
 
 // ── 제목과 커밋 ─────────────────────────────────────────────────────────────
@@ -467,9 +499,34 @@ mod tests {
         assert_eq!(undo_lines("a\n-\nc\n-\ne\n", "a\n-\nb\n-\ne\n", "a\n-\nc\n-\ne\n").unwrap(), "a\n-\nb\n-\ne\n");
         // 다른 표로 옮긴 줄 사이에 그 뒤에 더한 줄은 남는다.
         assert_eq!(undo_lines("표\n2\n3\n새 줄\n\n표 둘\n1\n", "표\n1\n2\n3\n\n표 둘\n", "표\n2\n3\n\n표 둘\n1\n").unwrap(), "표\n1\n2\n3\n새 줄\n\n표 둘\n");
-        // 바로 위의 줄이 바뀌었으면 아래의 줄로 찾는다. 둘 다 없으면 자리를 정할 수 없다.
+        // 같은 줄이 다른 곳에 있어도 그 커밋이 바꾼 줄만 본다. 그 줄이 또 바뀌었으면 멈춘다.
+        let (before, after) = ("가\n- 통과\n나\n- 실패", "가\n- 통과\n나\n- 통과");
+        assert_eq!(undo_lines("가\n- 통과\n나\n- 보류", before, after).unwrap_err(), ["줄이 바뀌었거나 없다: - 통과"]);
+        assert_eq!(undo_lines("앞\n가\n- 보류\n나\n- 통과\n뒤", before, after).unwrap(), "앞\n가\n- 보류\n나\n- 실패\n뒤");
+        // 지운 줄의 자리에 그 뒤의 줄이 더해졌으면 그 앞에 돌아온다.
+        assert_eq!(undo_lines("a\n새\nc", "a\nb\nc", "a\nc").unwrap(), "a\nb\n새\nc");
+        // 위의 줄이 바뀌었어도 자리는 그대로다. 지운 자리를 둘러싼 줄이 모두 바뀌었으면 정할 수 없다.
         assert_eq!(undo_lines("x\nx\n", "y\nx\nx\n", "x\nx\n").unwrap(), "y\nx\nx\n");
         assert!(undo_lines("가\n나", "x\ny\nz", "x\nz").is_err());
+    }
+
+    /// 같은 줄이 많은 글을 마구 고쳐도, 그 앞뒤에 더한 줄만 남기고 처음으로 돌아온다.
+    #[test]
+    fn any_change_goes_back_between_later_lines() {
+        let mut seed = 7u64;
+        let mut next = |most: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % most
+        };
+        for _ in 0..3000 {
+            let mut lines = |most: u64| (0..1 + next(most)).map(|_| next(9).to_string()).collect::<Vec<_>>();
+            let (before, mut after) = (lines(12), lines(4));
+            after.splice(0..0, before.iter().take(before.len() / 2).cloned());
+            let (before, after) = (before.join("\n"), after.join("\n"));
+            let now = |text: &str| format!("앞\n둘\n{text}\n뒤");
+            let wrapped = |text: &str| format!("둘\n{text}");
+            assert_eq!(undo_lines(&now(&after), &wrapped(&before), &wrapped(&after)).unwrap(), now(&before), "{before:?} {after:?}");
+        }
     }
 
     #[test]

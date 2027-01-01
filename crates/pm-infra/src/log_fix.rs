@@ -12,12 +12,13 @@ use pm_core::exit::PmError;
 use pm_core::fix_rules::{brief, replace_once};
 use pm_core::log_entries::split_entries;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::rc::Rc;
 
-/// 글 조각이 있는 자리.
+/// 글 조각이 있는 자리. 한 파일의 자리들은 글 하나를 함께 본다.
 struct Place {
-    path: PathBuf,
-    text: String,
+    path: Rc<Path>,
+    text: Rc<str>,
     at: usize,
     /// 그 조각이 든 항목.
     entry: Range<usize>,
@@ -43,13 +44,14 @@ impl Place {
 /// 항목마다 그 조각이 있는 자리. 파일 머리의 설명은 보지 않는다. 겹쳐 놓인 자리도 센다.
 fn places_in(path: &Path, text: &str, piece: &str) -> Vec<Place> {
     let (preamble, entries) = split_entries(text);
+    let (path, shared): (Rc<Path>, Rc<str>) = (path.into(), text.into());
     let mut from = preamble.len();
     let mut found = Vec::new();
     for (_, entry) in entries {
         let range = from..from + entry.len();
         from = range.end;
         let starts = entry.char_indices().map(|(at, _)| range.start + at).filter(|at| !piece.is_empty() && text[*at..].starts_with(piece));
-        found.extend(starts.map(|at| Place { path: path.to_path_buf(), text: text.to_string(), at, entry: range.clone() }));
+        found.extend(starts.map(|at| Place { path: path.clone(), text: shared.clone(), at, entry: range.clone() }));
     }
     found
 }
@@ -68,7 +70,7 @@ fn find(ctx: &Ctx, piece: &str, edits: &mut Edits) -> Result<Place, PmError> {
         if !found.is_empty() {
             found.push(only);
             let row = |place: &Place| {
-                let file = if place.path == current { String::new() } else { format!("{} ", place.path.file_name().unwrap_or_default().to_string_lossy()) };
+                let file = if *place.path == *current { String::new() } else { format!("{} ", place.path.file_name().unwrap_or_default().to_string_lossy()) };
                 let (name, title) = place.name();
                 format!("\n  {name} | {} ({file}{}행)", brief(&title), place.line())
             };
@@ -137,5 +139,19 @@ fn after_discard(_entry: &str, _reason: &str) -> (String, &'static str) {
 
 fn archived(ctx: &Ctx, place: &Place) -> Vec<String> {
     let name = || place.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    if place.path == log_file(&ctx.home) { Vec::new() } else { vec![format!("보관한 파일: {}", name())] }
+    if *place.path == *log_file(&ctx.home) { Vec::new() } else { vec![format!("보관한 파일: {}", name())] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 자리마다 행과 항목이 다르고, 글은 한 벌을 함께 본다. 자리마다 글을 베끼면 큰 log 에서 메모리가 자리 수만큼 는다.
+    #[test]
+    fn places_share_one_text() {
+        let text = "# 로그\n둘\n\n## [2026-12-01] note | 둘\n둘 둘\n\n## [2026-12-02] note | 셋\n글\n";
+        let found = places_in(Path::new("current.md"), text, "둘");
+        assert_eq!(found.iter().map(|place| (place.line(), place.name().1)).collect::<Vec<_>>(), [(4, "둘".to_string()), (5, "둘".to_string()), (5, "둘".to_string())]);
+        assert!(found.iter().all(|place| Rc::ptr_eq(&place.text, &found[0].text) && Rc::ptr_eq(&place.path, &found[0].path)));
+    }
 }

@@ -99,6 +99,7 @@ fn a_text_that_cannot_be_placed_is_refused() {
     assert!(refused(&h, &["adr", "edit", "3", "없음\n", ""]).contains("References 절이 비게 된다"));
     assert!(refused(&h, &["adr", "edit", "3", "> 요약 3", "> a | b"]).contains("요약이 바뀌었다"));
     assert!(refused(&h, &["adr", "edit", "9", "--title", "x"]).contains("ADR-0009 가 없다"));
+    assert!(refused(&h, &["adr", "edit", "1", "--title", "가|나"]).contains("제목에 `|` 를 쓰지 않는다"));
     assert!(refused(&h, &["adr", "edit", "1", "--status", "accepted"]).contains("관계를 뺀다: `pm adr edit 0003 --amends -0001`"));
     assert!(refused(&h, &["adr", "edit", "3", "--refines", "3"]).contains("자기 자신"));
     assert!(refused(&h, &["adr", "edit", "3", "--supersedes", "+42"]).contains("ADR-0042 가 없다"));
@@ -162,9 +163,14 @@ fn a_discarded_record_gives_back_what_it_changed() {
     assert_eq!(typed(&h, &back).code, 0);
     assert!(h.read(&dec("0001-first.md")).contains("status: amended\namended_by: [ADR-0003]\n"));
     relations_agree(&h);
-    // 막던 관계를 빼면 물릴 수 있다.
+    // 막던 관계를 빼면 물릴 수 있다. 보인 명령은 `-` 로 시작하는 까닭도 그대로 된다.
     assert_eq!(typed(&h, &fix).code, 0);
-    done(&h, &["adr", "discard", "1", "--reason", "잘못"]);
+    for args in [["adr", "edit", "1", "--title=-가"], ["adr", "discard", "1", "--reason=-잘못"]] {
+        let shown = commands(&h.ok(&[&args[..], &["--dry-run"]].concat()).out).pop().unwrap();
+        let run = typed(&h, &shown);
+        assert_eq!(run.code, 0, "{shown} {run:?}");
+    }
+    assert!(h.read(&dec("0001-first.md")).contains("): -잘못\n"));
 }
 
 /// 세션이 미션 범위의 상태, 관계를 바꾸거나 물리면 사용자의 확인을 받는다. 글의 바로잡음은 묻지 않는다.
@@ -187,6 +193,45 @@ fn a_session_asks_before_changing_a_mission_record() {
     lab.shell(PM_SESSION, "pm adr edit 1 '정한다.' '정했다.'").ok();
     lab.shell(PM_SESSION, "pm adr discard 1 --reason '잘못' --user-ack ADR-0001").ok();
     assert!(text().contains("status: deprecated\n"));
+}
+
+/// 세션은 미션 범위 기록의 상태, 관계, 물림을 되돌리지 못하고, 사용자가 칠 줄을 본다. 글과 제목은 되돌린다. 터미널에서는 모두 된다.
+#[test]
+fn a_session_does_not_undo_a_mission_decision() {
+    use crate::board_edit::{lab, refused, typed};
+    let lab = lab("adr-undo-session");
+    session_support::write(&lab.home.join(dec("README.md")), INDEX);
+    session_support::write(&lab.home.join(dec("0001-first.md")), &record(1, "첫 결정", "status: amended\namended_by: [ADR-0003]\nscope: mission\n", "새벽에 지운다."));
+    session_support::write(&lab.home.join(dec("0002-second.md")), &record(2, "둘째", "status: accepted\nscope: internal-process\n", "한 번에 지운다."));
+    session_support::write(&lab.home.join(dec("0003-third.md")), &record(3, "셋째", "status: accepted\nscope: internal-process\namends: [ADR-0001]\n", "매일 지운다."));
+    for args in [&["add", "-A"][..], &["commit", "-qm", "기록"], &["push", "-q"]] {
+        lab.slots.git(&lab.home, args);
+    }
+    let text = || lab.read(&dec("0001-first.md"));
+    let original = text();
+    for (command, mission) in [
+        (&["adr", "edit", "3", "--amends", "none"][..], true),
+        (&["adr", "edit", "1", "--refines", "2"], true),
+        (&["adr", "edit", "2", "--status", "proposed"], false),
+        (&["adr", "edit", "1", "새벽에", "아침에", "--title", "새 제목"], false),
+    ] {
+        let fixed = commands(&lab.pm(None, command).ok()).pop().unwrap();
+        let words = shell_words(&fixed);
+        let undo = [words[1].as_str(), words[2].as_str()];
+        if mission {
+            let said = refused(&lab, &undo);
+            assert!(said.contains("0001-first.md 미션 범위의 결정이라 상태와 관계는 세션이 되돌리지 않는다. 사용자가 터미널에서 부른다: ") && commands(&said) == [fixed.as_str()], "{said}");
+            assert_eq!(typed(&lab, &fixed).code, 0);
+        } else {
+            lab.pm(Some(PM_SESSION), &undo).ok();
+        }
+        assert_eq!(text(), original, "{command:?}");
+    }
+    lab.pm(None, &["adr", "edit", "3", "--amends", "none"]).ok();
+    let gone = commands(&lab.pm(None, &["adr", "discard", "1", "--reason", "잘못"]).ok()).pop().unwrap();
+    assert_eq!(commands(&refused(&lab, &[shell_words(&gone)[1].as_str(), shell_words(&gone)[2].as_str()])), [gone.as_str()]);
+    assert!(text().contains("status: deprecated\n"));
+    assert_eq!(typed(&lab, &gone).code, 0);
 }
 
 /// 원격이 거절하거나 닿지 못하면 부르기 전과 같다. 올린 바로 뒤 죽으면 다음 쓰는 명령이 맞춘다.

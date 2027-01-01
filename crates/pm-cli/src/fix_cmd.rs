@@ -229,6 +229,11 @@ pub(crate) fn list_text(edit: &ListEdit) -> String {
     }
 }
 
+/// 명령에 적는 옵션 하나. `-` 로 시작하는 값은 `=` 로 이어야 다른 옵션으로 읽히지 않는다.
+pub(crate) fn given(option: &str, value: &str) -> String {
+    format!(" {option}{}{}", if value.starts_with('-') { '=' } else { ' ' }, shlex_quote(value))
+}
+
 fn edit_command(ids: &[String], edit: &TicketEdit) -> String {
     let values = [
         ("--title", edit.title.clone()),
@@ -241,7 +246,7 @@ fn edit_command(ids: &[String], edit: &TicketEdit) -> String {
         ("--estimate", edit.estimate.clone()),
         ("--cluster", edit.cluster.as_ref().map(|cluster| cluster.clone().unwrap_or_else(|| NOTHING.to_string()))),
     ];
-    let options = values.into_iter().filter_map(|(option, value)| Some(format!(" {option} {}", shlex_quote(&value?)))).collect::<String>();
+    let options = values.into_iter().filter_map(|(option, value)| Some(given(option, &value?))).collect::<String>();
     format!("pm board edit {}{options}", ids.join(" "))
 }
 
@@ -269,7 +274,7 @@ pub(crate) fn cmd_discard(ctx: &Ctx, args: &DiscardArgs) -> Result<Exit, PmError
     let into = if args.into.is_empty() { String::new() } else { format!(" --into {}", args.into.join(",")) };
     let request = FixRequest {
         verb: "discard",
-        command: &|ids| format!("pm board discard {}{into} --reason {}", ids.join(" "), shlex_quote(&args.reason)),
+        command: &|ids| format!("pm board discard {}{into}{}", ids.join(" "), given("--reason", &args.reason)),
         place: Place::Board,
         plan: &|ctx, edits| plan_discard(ctx, &args.ids, &args.into, &args.reason, edits),
         home: None,
@@ -287,7 +292,7 @@ pub struct ReopenArgs {
 pub(crate) fn cmd_reopen(ctx: &Ctx, args: &ReopenArgs) -> Result<Exit, PmError> {
     let request = FixRequest {
         verb: "reopen",
-        command: &|ids| format!("pm board reopen {} --reason {}", ids.join(" "), shlex_quote(&args.reason)),
+        command: &|ids| format!("pm board reopen {}{}", ids.join(" "), given("--reason", &args.reason)),
         place: Place::Board,
         plan: &|ctx, edits| plan_reopen(ctx, &args.ids, &args.reason, edits),
         home: None,

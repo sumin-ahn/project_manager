@@ -15,7 +15,7 @@ use crate::record_push::{Edits, Place};
 use crate::rename::{being_edited, document_text, files_under, has_markdown_name, home_documents, records_now, refuse_occupied, shipped};
 use crate::round_maintenance::discard_round_pending_notice;
 use crate::session_store::caller;
-use crate::ticket_links::{counted, field, list_field, mentions, ticket_paths, waiting_for, Mention};
+use crate::ticket_links::{counted, field, list_field, mentions, owner, ticket_paths, waiting_for, Mention};
 use crate::ticket_store::{
     cluster_of_record, cluster_record_path, cluster_tickets, clusters_dir, find_ticket_exact, find_ticket_for_mutation, load_cluster, load_ticket_mapping, load_ticket_soft,
     move_ticket_edit, pop_key, read_ticket, set_key, ticket_document, ticket_now, write_cluster, write_ticket, FindTicketError,
@@ -383,16 +383,19 @@ pub fn plan_edit(ctx: &Ctx, ids: &[String], edit: &TicketEdit, edits: &mut Edits
     // 빼기만 하는 고침은 이미 잘못된 선행을 고치는 것이라 막지 않는다.
     let adds = matches!(&edit.depends, Some(ListEdit::Set(wanted) | ListEdit::Change { add: wanted, .. }) if !wanted.is_empty());
     let depends_after = |fm: &Value| edit.depends.as_ref().map(|depends| depends.apply(&list_field(fm, "depends_on")));
+    let alone = |fm: &Value| matches!(field(fm, "cluster").as_str(), cluster if cluster.is_empty() || is_auto_cluster_id(cluster).is_some());
     let mut tickets = look.take(ctx, ids, edits, &mut fix, &|ticket| {
         if adds && depends_after(&ticket.fm).is_some_and(|depends| depends.contains(&ticket.id)) {
             return depend_problem(ctx, Some(&ticket.id), &ticket.id);
         }
         // 이미 그 자리에 있는 티켓은 옮기지 않는다.
         let there = |key: &str, wanted: &str| field(&ticket.fm, key) == wanted;
-        let stays = new_owner.as_deref().is_none_or(|owner| there("created_by", owner))
+        // 잡은 티켓은 잡은 쪽의 것이다. 만든 쪽만 보면 다른 task 가 잡은 것을 그대로라고 한다.
+        let (_, held_by) = owner(&look.records, &ticket.status, &ticket.fm);
+        let stays = new_owner.as_deref().is_none_or(|owner| there("created_by", owner) && edit.move_to.as_ref() == Some(&held_by))
             && cluster.as_ref().is_none_or(|cluster| match cluster {
                 Some(cluster) => there("cluster", cluster),
-                None => there("cluster", "") || is_auto_cluster_id(&field(&ticket.fm, "cluster")).is_some(),
+                None => alone(&ticket.fm),
             });
         look.may(ctx, ticket, if moves && !stays { Act::Move } else { Act::Fields })
     })?;
@@ -401,7 +404,7 @@ pub fn plan_edit(ctx: &Ctx, ids: &[String], edit: &TicketEdit, edits: &mut Edits
     }
     let going: BTreeSet<String> = tickets.iter().map(|ticket| ticket.id.clone()).collect();
     let mut left: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut renames = Vec::new();
+    let (mut renames, mut same) = (Vec::new(), Vec::new());
     for ticket in &tickets {
         let (id, mut fm, mut body) = (&ticket.id, ticket.fm.clone(), ticket.body.clone());
         if let Some(title) = &edit.title {
@@ -439,12 +442,13 @@ pub fn plan_edit(ctx: &Ctx, ids: &[String], edit: &TicketEdit, edits: &mut Edits
                 }
             }
         }
-        if let Some(cluster) = &cluster {
+        if let Some(cluster) = cluster.as_ref().filter(|cluster| cluster.is_some() || !alone(&fm)) {
             if let Some(cluster) = move_member(ctx, edits, &mut fm, id, &ticket.status, cluster.as_deref())? {
                 left.entry(cluster).or_default().push(id.clone());
             }
         }
         if fm == ticket.fm && body == ticket.body {
+            same.push(id.as_str());
             continue;
         }
         let shown = if cluster.is_some() { fm.clone() } else { without_cluster_change(&fm, &ticket.fm) };
@@ -467,6 +471,9 @@ pub fn plan_edit(ctx: &Ctx, ids: &[String], edit: &TicketEdit, edits: &mut Edits
             let tell = look.caller.as_ref().map(|_| format!(". 바뀐 것을 알린다: {}", working.iter().map(|(name, _)| format!("`pm session send {name} '<글>'`")).collect::<Vec<_>>().join(", ")));
             fix.notes.push(format!("{} 가 {id} 를 일하는 중이다{}", names(&working), tell.unwrap_or_default()));
         }
+    }
+    if !same.is_empty() {
+        fix.notes.insert(0, format!("이미 그 값이라 바꾸지 않는다: {}", same.join(", ")));
     }
     refuse_occupied(&ctx.home, &renames)?;
     fix.also.extend(left_lines(ctx, edits, &left)?);
@@ -668,6 +675,16 @@ pub fn plan_reopen(ctx: &Ctx, ids: &[String], reason: &str, edits: &mut Edits) -
         }
         for key in ["claimed_rev", "disposition", "disposition_reason", "discarded_from"] {
             pop_key(&mut fm, key);
+        }
+        // 그 사이 버렸거나 없어진 선행은 뺀다. 남기면 끝나지 않을 것을 기다린다.
+        let (depends, mut live) = (list_field(&fm, "depends_on"), Vec::new());
+        for dep in &depends {
+            if tickets.iter().any(|ticket| ticket.id == *dep) || depend_problem(ctx, Some(id), dep)?.is_none() {
+                live.push(dep.clone());
+            }
+        }
+        if live != depends {
+            set_key(&mut fm, "depends_on", texts(&live));
         }
         // 열린 티켓은 언제나 묶음에 든다. 담은 기록이 있으면 그것이고, 없으면 한 장짜리를 만든다.
         if dest == OPEN && field(&fm, "cluster").is_empty() {

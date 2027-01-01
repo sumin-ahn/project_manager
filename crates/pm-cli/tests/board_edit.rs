@@ -141,13 +141,15 @@ fn tickets_move_together_or_not_at_all() {
     let said = refused(&lab, &["board", "edit", "T-0001", "T-0002", "T-0003", "T-0099", "--move-to", TASK]);
     for line in [
         "바꿀 것\n  T-0003 task: coupon → main\n",
-        "  T-0001: 잡은 티켓이고 developer 가 일하는 중이다. 먼저 거두고 놓는다: `pm session end developer --force`, `pm board unclaim T-0001 --task main`\n",
+        "알릴 것\n  이미 그 값이라 바꾸지 않는다: T-0001, T-0002\n",
         "  T-0099: 그런 티켓이 없다. 번호 보기: `pm board list`\n",
         "할 수 있는 것만: `pm board edit T-0003 --move-to main`\n바뀐 것 없음\n",
     ] {
-        assert!(said.contains(line) || (line.contains("T-0001") && !said.contains("  T-0001:")), "{line}\n{said}");
+        assert!(said.contains(line), "{line}\n{said}");
     }
+    assert!(!said.contains("  T-0001") && !said.contains("  T-0002"), "{said}");
     let said = refused(&lab, &["board", "edit", "T-0001", "--move-to", OTHER]);
+    assert!(said.contains("  T-0001: 잡은 티켓이고 developer 가 일하는 중이다. 먼저 거두고 놓는다: `pm session end developer --force`, `pm board unclaim T-0001 --task main`\n"), "{said}");
     let fixes = commands(&said);
     assert_eq!(fixes.len(), 2, "{said}");
     let from_terminal = lab.pm(None, &["board", "edit", "T-0001", "--move-to", OTHER]).run.unwrap();
@@ -161,6 +163,60 @@ fn tickets_move_together_or_not_at_all() {
     assert!(ticket(&lab, "T-0001").contains("cluster: C-T-0001\n"));
     // 없는 task 는 있는 것을 보인다.
     assert!(refused(&lab, &["board", "edit", "T-0003", "--move-to", "nowhere"]).contains("task nowhere 이 없다. 있는 task: "));
+}
+
+/// 이미 그 값인 티켓은 번호로 알린다. 다른 task 가 잡은 티켓은 만든 task 로 옮겨도 그대로가 아니다.
+#[test]
+fn an_unchanged_ticket_is_named() {
+    let lab = lab("edit-same");
+    done(&lab, &["board", "edit", "T-0003", "--move-to", OTHER]);
+    let out = done(&lab, &["board", "edit", "T-0003", "T-0004", "T-0005", "--move-to", OTHER]);
+    assert!(out.contains("  T-0004 task: main → coupon\n  T-0005 task: main → coupon\n알릴 것\n  이미 그 값이라 바꾸지 않는다: T-0003\n"), "{out}");
+    let path = lab.board().join("tickets/claimed/T-0002-x.md");
+    write(&path, &std::fs::read_to_string(&path).unwrap().replace("claimed_by: t@t/main", "claimed_by: t@t/coupon"));
+    lab.commit_board("다른 task 가 잡음");
+    let before = state(&lab);
+    let run = lab.pm(None, &["board", "edit", "T-0002", "--move-to", TASK]).run.unwrap();
+    assert!(run.code == 1 && run.err.contains("  T-0002: 잡은 티켓이다. 먼저 놓는다: `pm board unclaim T-0002 --task coupon`\n"), "{run:?}");
+    assert_eq!(state(&lab), before);
+}
+
+/// `-` 로 시작하는 값도 보인 명령을 그대로 치면 된다. 앱은 JSON 의 명령을 나눠 부른다.
+#[test]
+fn the_shown_command_runs_as_it_is() {
+    let lab = lab("edit-dash");
+    for args in [
+        &["board", "edit", "T-0003", "--title=- 정산"][..],
+        &["board", "edit", "T-0003", "--depends=-T-0004", "--tag=-api"],
+        &["board", "discard", "T-0003", "--reason=-잘못"],
+        &["board", "reopen", "T-0003", "--reason=--force"],
+        &["board", "discard", "T-0003", "--into=T-0004", "--reason=--dry-run"],
+    ] {
+        let shown = lab.pm(None, &[args, &["--dry-run"]].concat()).ok();
+        let json = lab.pm(None, &[args, &["--dry-run", "--json"]].concat()).ok();
+        let command = pm_pycompat::pyjson::loads(json.trim_end()).unwrap().get("command").unwrap().as_str().unwrap().to_string();
+        assert_eq!(commands(&shown).last(), Some(&command));
+        let run = typed(&lab, &command);
+        assert!(run.code == 0 && run.out.contains("되돌리기: "), "{command} {run:?}");
+    }
+    assert!(ticket(&lab, "T-0003").contains("--dry-run (T-0004 에 합침)"));
+}
+
+/// 묶음의 모두가 함께 가면 묶음도 그대로다. git 이 무시하는 문서는 고치지 않고 알린다.
+#[test]
+fn a_whole_cluster_moves_together() {
+    let lab = lab("edit-whole");
+    lab.pm(Some(PM_SESSION), &["board", "cluster", "new", "pay", "--tickets", "T-0006,T-0007", "--task", TASK]).ok();
+    let out = done(&lab, &["board", "edit", "T-0006", "T-0007", "--move-to", OTHER]);
+    assert!(!out.contains("묶음") && members(&lab, "C-pay") == ["T-0006", "T-0007"] && ticket(&lab, "T-0006").contains("cluster: C-pay\n"), "{out}");
+
+    let ignored = ".project_manager/wiki/domain/mine.md";
+    let text = "T-0003-정산-내려받끼.md\n";
+    write(&lab.home.join(ignored), text);
+    let exclude = lab.home.join(".git/info/exclude");
+    write(&exclude, &(std::fs::read_to_string(&exclude).unwrap_or_default() + "mine.md\n"));
+    let out = done(&lab, &["board", "edit", "T-0003", "--title", "정산 내려받기"]);
+    assert!(out.contains(&format!("git 이 무시하는 문서라 옛 파일 이름을 그대로 둔다: {ignored}\n")) && lab.read(ignored) == text, "{out}");
 }
 
 /// S2. 제목, 첫 제목줄, 파일 이름과 그 이름을 적은 글이 함께 바뀐다.
@@ -228,6 +284,13 @@ fn clusters_take_and_give_members() {
     for id in ["T-0003", "T-0004", "T-0006"] {
         assert!(ticket(&lab, id).contains(&format!("cluster: C-{id}\n")) && members(&lab, &format!("C-{id}")) == [id], "{id}");
     }
+    // 묶음이 없는 티켓은 뺄 것이 없다. 기록을 만들거나 올리지 않는다.
+    for id in ["T-0003", "T-0005"] {
+        let (before, text) = (state(&lab), ticket(&lab, id));
+        assert_eq!(done(&lab, &["board", "edit", id, "--cluster", "none"]), "바꿀 것이 없다\n");
+        assert_eq!((state(&lab), ticket(&lab, id)), (before, text), "{id}");
+    }
+    assert!(!lab.board().join("tickets/clusters/C-T-0005.md").exists());
     assert!(refused(&lab, &["board", "edit", "T-0003", "--cluster", "nowhere"]).contains(&format!("묶음 C-nowhere 이 없다. 열린 묶음: {CLUSTER}")));
 }
 
@@ -263,6 +326,24 @@ fn a_held_ticket_keeps_its_owner() {
     }
     // 사용자가 터미널에서 부르면 이 PC 의 어느 task 것이든 된다.
     assert_eq!(lab.pm(None, &["board", "edit", "T-0002", "--tier", "hard"]).run.unwrap().code, 0);
+}
+
+/// 전체 시험을 기다리는 리뷰의 묶음도 일하는 중이다.
+#[test]
+fn a_waiting_review_holds_its_cluster() {
+    let lab = lab("edit-waiting");
+    lab.assigned("developer", "T-0001");
+    lab.pm(None, &["session", "end", "developer", "--force", "--task", TASK]).ok();
+    pm_infra::pool_store::edit_records(&lab.engine_home(), |records| {
+        let waiting = pm_core::worktree_records::Waiting { cluster: CLUSTER.into(), name: "code-reviewer".into(), text: "본다".into(), harness: None, model: None, new: false, since: "2026-12-01T00:00:00+00:00".into() };
+        records.leases[0].waiting = vec![waiting];
+        Ok(())
+    })
+    .unwrap();
+    for args in [["board", "discard", "T-0002", "--reason", "x"], ["board", "edit", "T-0003", "--cluster", CLUSTER]] {
+        let said = refused(&lab, &args);
+        assert!(said.contains("code-reviewer 가 ") && said.contains("`pm session end code-reviewer --force`"), "{said}");
+    }
 }
 
 /// 앱이 읽는 JSON. 표준 출력에는 그 한 줄뿐이다.
