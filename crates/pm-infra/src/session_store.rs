@@ -15,6 +15,7 @@ use pm_core::home::Home;
 use pm_core::session_rules::{named_in, notice_cleared_by_mail, parse_session_name, project_wide_name, session_label, Mail, MailKind};
 use pm_core::worktree_records::{SessionRow, Work};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
+use std::ffi::OsStr;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -49,6 +50,17 @@ pub const HARNESS_SESSION_ENV: [(&str, &str); 4] = [
     ("opencode", "OPENCODE_SESSION_ID"),
     ("agy", "ANTIGRAVITY_ROOT_CONVERSATION_ID"),
 ];
+/// agy 가 도구 명령에 주는 변수의 앞부분. 대화 번호와 창의 주소, 접속 열쇠다.
+const AGY_ENV_PREFIX: &str = "ANTIGRAVITY_";
+
+pub(crate) fn is_agy_env(name: &OsStr) -> bool {
+    name.as_encoded_bytes().get(..AGY_ENV_PREFIX.len()).is_some_and(|head| head.eq_ignore_ascii_case(AGY_ENV_PREFIX.as_bytes()))
+}
+
+/// 그 세션의 도구 명령만 받아야 하는 변수인가. 오래 사는 프로세스와 출력을 기록에 남기는 명령에는 주지 않는다.
+pub fn is_tool_env(name: &OsStr) -> bool {
+    is_agy_env(name) || HARNESS_SESSION_ENV.iter().any(|(_, own)| name.eq_ignore_ascii_case(own))
+}
 
 /// 세션 명령과 훅이 기록을 쓰는 홈 — `root` 가 다른 PM 홈의 작업 폴더면 그 PM 홈, 아니면 `root`. 슬롯에 `.project_manager` 가 있는
 /// 저장소에서도 PM 홈의 기록을 쓴다.

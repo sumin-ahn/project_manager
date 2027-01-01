@@ -13,11 +13,11 @@ Claude Project Framework 의 **agy(Google Antigravity CLI) 어댑터** 타깃. �
 - **`.agents/skills/`**: 입구 `/pm` 과 `/pm-qa` 둘. 원본은 저장소 뿌리의 `.claude/skills/` 다.
 
 - **`.agents/hooks.json`**: `pm hook agy` 를 부르는 훅. 도구 호출을 막고, 모델을 부르기 전에 알릴 글을 넣고, 턴이
-  끝날 때 메시지를 기다리는 명령이 도는지 본다. 고치지 않은 파일은 `pm update` 가 새 판으로 바꾼다.
+  끝난 때를 적는다. 고치지 않은 파일은 `pm update` 가 새 판으로 바꾼다.
 
 ## 지원 판과 설치 자리
 
-확인한 판은 Linux 와 Windows 모두 1.6.4 다. 1.5.30 보다 낮은 판은 지원하지 않는다. `pm` 은 PATH 에서 `agy` 를 찾는다.
+확인한 판은 Linux 1.6.7, Windows 1.6.4 다. 1.5.30 보다 낮은 판은 지원하지 않는다. `pm` 은 PATH 에서 `agy` 를 찾는다.
 
 | OS | 실행 파일 |
 |---|---|
@@ -33,6 +33,27 @@ Claude Project Framework 의 **agy(Google Antigravity CLI) 어댑터** 타깃. �
 ## 권한
 
 agy 는 권한을 사용자 설정에서만 읽어 저장소에 실어 보낼 수 없다. 명령 실행과 파일 쓰기를 허용할지는 agy 가 물을 때 정한다.
+
+Windows 의 Auto 모드는 `pm` 을 샌드박스 안에서 `Access is denied.` 로 한 번 실패시킨 뒤 밖에서 돌릴지 묻는다. 묻지 않게 하려면 agy 설정
+파일(`~/.gemini/antigravity-cli/settings.json`)의 `permissions.allow` 에 다음 규칙을 직접 넣는다. `pm` 은 그 파일을 읽지도 쓰지도 않는다.
+
+```json
+"permissions": {"allow": ["command(regex:pm( [^;&|<>`$()\\r\\n]*)?)"]}
+```
+
+- 이미 `permissions` 가 있으면 그 안의 `allow` 에 규칙 하나만 더한다. `command(pm)` 은 명령 줄 전체가 `pm` 일 때만 맞아 소용이 없다.
+- 줄이 둘 이상이거나 `;`, `&`, `|`, `<`, `>`, 백틱, `$`, 괄호가 든 명령은 맞지 않아 전처럼 묻는다. 다른 명령을 이어 붙이지 못하게 하려는 것이다.
+- `pm config verify` 에 적은 검증 명령처럼 `pm` 이 돌리는 명령도 함께 허용하는 것이다.
+
+## 터미널에서 연 세션
+
+- 등록 한 번(`pm session join <이름>`, PM 은 `pm bootstrap --task <task>`)으로 그 뒤의 메시지가 창에 계속 들어온다. 등록이 창마다 작은
+  프로세스 하나를 뒤에 띄우고, 그것이 `agy agentapi send-message` 로 넣는다. 따로 칠 명령은 없다.
+- 쉬는 창은 새 턴을 시작하고, 일하는 창은 도는 도구 명령이 끝난 뒤에 읽는다.
+- 메시지는 창이 아니라 등록한 대화가 받는다. `/new` 나 `/resume` 으로 다른 대화로 옮기면 앞 대화가 화면에 보이지 않는 채 받아서 일한다.
+  옮긴 대화로 받으려면 거기서 `pm session end <이름> --task <task>` 뒤에 다시 등록한다. PM 은 `pm bootstrap --task <task> --force` 다.
+- 창을 닫으면 그 프로세스도 끝난다. 같은 대화를 다시 열었으면 `pm session` 을 한 번 부른다. 그동안 온 메시지는 남아 있다가 들어온다.
+- 창에 접속하는 열쇠는 agy 가 도구 명령에 주는 환경 변수로만 받아, 그 프로세스의 환경에만 둔다. 파일이나 기록에 적지 않는다.
 
 ## `pm` 이 띄우는 세션
 

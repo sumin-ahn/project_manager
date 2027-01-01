@@ -13,6 +13,10 @@ use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 pub const AGY_COMPACT_ENV: &str = "AGY_CLI_AUTO_COMPACT_OVERRIDE";
 /// `pm` 이 띄우는 세션의 압축 한도이자 찬 정도의 분모. 창 없는 출력에는 한도가 없다.
 pub const AGY_COMPACT_TOKENS: i64 = 200_000;
+/// 사용자가 연 대화에 글을 넣은 답의 칸.
+const SENT: &str = "sendMessage";
+/// 답에 섞인 접속 열쇠를 가린 글.
+const HIDDEN_KEY: &str = "(열쇠)";
 const SUCCESS: &str = "SUCCESS";
 /// 표준 오류에서 실패의 까닭이 JSON 으로 오는 줄의 머리.
 const ERROR_LINE: &str = "AGY_ERROR:";
@@ -163,6 +167,38 @@ pub fn turn_reply(stdout: &str) -> Option<String> {
     result(stdout)?.get("response").and_then(JValue::as_str).filter(|reply| !reply.trim().is_empty()).map(str::to_string)
 }
 
+// ── 사용자가 연 대화에 글 넣기 ────────────────────────────────────────────
+
+/// 사용자가 연 대화에 글 하나를 넣는 명령. 사용자의 글로 넣는 `--as-user` 는 쓰지 않는다.
+pub fn send_argv(program: &str, conversation: &str, line: &str) -> Vec<String> {
+    [program, "agentapi", "send-message", conversation, line].map(str::to_string).to_vec()
+}
+
+/// 글 전체와 줄마다에서 읽은 JSON.
+fn answers(output: &str) -> impl Iterator<Item = JValue> + '_ {
+    std::iter::once(output).chain(output.lines()).filter_map(|text| loads(text.trim()).ok())
+}
+
+fn told_error(answer: &JValue) -> Option<&str> {
+    answer.get("error").and_then(JValue::as_str).filter(|error| !error.trim().is_empty())
+}
+
+/// 글을 받았다는 답인가. 표준 출력이 `response.sendMessage` 가 있고 오류가 없는 JSON 이면 참이다.
+pub fn message_sent(stdout: &str) -> bool {
+    let sent = |answer: &JValue| answer.get("response").and_then(|response| response.get(SENT)).is_some_and(|sent| *sent != JValue::Null);
+    answers(stdout).any(|answer| sent(&answer) && told_error(&answer).is_none())
+}
+
+/// 받지 않은 까닭 한 줄(200자까지). `output` 은 두 출력을 이은 글이다. `key` 는 `(열쇠)` 로 가린 뒤에 자른다.
+pub fn send_error(output: &str, key: &str) -> String {
+    let hidden = |text: &str| if key.is_empty() { text.to_string() } else { text.replace(key, HIDDEN_KEY) };
+    let output = hidden(output);
+    // JSON 이 다르게 적은 글자는 읽은 뒤에야 열쇠와 같아진다.
+    let told = answers(&output).find_map(|answer| first_text_line(hidden(told_error(&answer)?).lines()));
+    let reason = told.or_else(|| first_text_line(output.lines().rev())).unwrap_or_else(|| "까닭을 말하지 않았다".into());
+    reason.trim_end_matches('.').to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,6 +240,29 @@ mod tests {
         for passed in ["pm session remove x", "Write-Output delete-me-not", "git rm x", "echo rm", "rmx y", "pm --home D:/h session submit", "pm session send pm '첫 줄\ndel 키를 더했다'", "git commit -m '첫 줄\n\nerase 를 뺐다'", "Get-Content x\nWrite-Output rm"] {
             assert!(!rule.is_match(passed), "{passed}");
         }
+    }
+
+    /// 사용자가 연 대화에 넣는 명령, 받았다는 답, 까닭. 실패의 글은 실제 agy 1.6.7 의 것이다.
+    #[test]
+    fn a_line_for_an_open_conversation_is_sent_and_judged() {
+        assert_eq!(send_argv("/b/agy", "c1", "글 `x`"), ["/b/agy", "agentapi", "send-message", "c1", "글 `x`"]);
+        for sent in [r#"{"response": {"sendMessage": {"recipientId": "c1"}}}"#, "{\n  \"response\": {\"sendMessage\": {}}\n}\n", "앞줄\n{\"response\": {\"sendMessage\": {}}, \"error\": \"\"}\r\n"] {
+            assert!(message_sent(sent), "{sent}");
+        }
+        for unsent in ["", "ok", "[]", "{}", r#"{"response": {}}"#, r#"{"response": {"sendMessage": null}}"#, r#"{"response": {"sendMessage": {}}, "error": "x"}"#, r#"{"sendMessage": {}}"#, r#"{"response": "sendMessage"}"#] {
+            assert!(!message_sent(unsent), "{unsent}");
+        }
+        let refused = r#"{"response": {}, "error": "rpc error: code = Unauthenticated desc = unauthenticated: invalid CSRF token"}"#;
+        assert_eq!(send_error(refused, "k-1"), "rpc error: code = Unauthenticated desc = unauthenticated: invalid CSRF token");
+        assert_eq!(send_error("경고\n{\"error\": \"\\n첫 줄.\\n둘째\"}\n끝", "k-1"), "첫 줄");
+        assert_eq!(send_error("앞\n끝 줄\n\n", ""), "끝 줄");
+        assert_eq!(send_error(" \n", "k-1"), "까닭을 말하지 않았다");
+        // 열쇠는 어느 자리에 어떻게 적혀 있어도 가리고, 가린 뒤에 자른다.
+        for output in ["token k-1 refused", r#"{"error": "token k-1 refused"}"#, r#"{"error": "token k\u002d1 refused"}"#] {
+            assert_eq!(send_error(output, "k-1"), "token (열쇠) refused", "{output}");
+        }
+        let cut = send_error(&format!("{}secret-key", "가".repeat(197)), "secret-key");
+        assert_eq!(cut, format!("{}(열쇠", "가".repeat(197)));
     }
 
     fn ended(fields: &str) -> String {

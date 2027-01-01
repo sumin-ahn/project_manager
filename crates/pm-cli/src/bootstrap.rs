@@ -7,7 +7,7 @@
 use crate::board::list_tickets;
 use crate::board_lint::cmd_lint;
 use crate::cli::{flag, value, LintArgs, ListArgs, PmCommand};
-use crate::session_cmd::{show_next_for_pm, show_other, show_unread, watch_over};
+use crate::session_cmd::{keep_delivery, show_next_for_pm, show_other, show_unread, watch_over};
 use clap::error::ErrorKind;
 use clap::{ArgMatches, Command};
 use pm_core::areas_rules::registered_repos;
@@ -138,8 +138,16 @@ pub fn run(ctx: &Ctx, args: &BootstrapArgs) -> Result<Exit, PmError> {
     if exit != Exit::Interrupted {
         watch_over(ctx, &args.task)?;
         if reported.get() {
+            let kept = keep_delivery(ctx, records_of(ctx)?.named(&args.task, PM_NAME), true)?;
+            if kept == Exit::Interrupted {
+                return Ok(kept);
+            }
             show_next_for_pm(ctx, &args.task)?;
             show_other(ctx, records_of(ctx)?.named(&args.task, PM_NAME))?;
+            // 메시지를 받지 못하는 등록은 끝나지 않은 것이다.
+            if kept != Exit::Success {
+                return Ok(kept);
+            }
         }
     }
     Ok(exit)

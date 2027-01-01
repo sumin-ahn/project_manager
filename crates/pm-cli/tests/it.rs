@@ -107,6 +107,7 @@ mod rename_places;
 mod rename_running;
 mod retired_commands;
 mod saved_home;
+mod session_agy_mail;
 mod session_agy_turn;
 mod session_codex_turn;
 mod session_ci;

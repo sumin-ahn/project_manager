@@ -1,11 +1,12 @@
 //! 리뷰 지적의 확인 명령 실행 (Python `infra/review_command.py` 의 `run_pm_review_confirmation_command`).
 //!
-//! 명령은 금지 토큰 거절 → POSIX `shlex.split` → 셸 없이 띄움(작업 폴더 = 저장소 뿌리, 환경은 부모 그대로)이다. 시간 초과는
+//! 명령은 금지 토큰 거절 → POSIX `shlex.split` → 셸 없이 띄움(작업 폴더 = 저장소 뿌리, 환경은 다른 검증 명령과 같은 `run_env`)이다. 시간 초과는
 //! 프로세스 트리째 끊는다(D9). 띄우기 실패와 시간 초과는 `unresolved` 관측으로 남긴다(통과로 접지 않는다).
 
 use crate::ctx::Ctx;
 use crate::fs::os_error_text;
 use crate::process::{run_captured, CaptureError, Captured, ExecSearch, InterruptGuard, LaunchError, SpawnSpec, SystemClock, INTERRUPTED_TYPE_NAME, KILL_GRACE};
+use crate::shell_run::run_env;
 use pm_core::exit::EngineError;
 use pm_core::review::{
     assert_verify_command_shape, expected_match, MachineConfirmation, ReviewError, ReviewErrorCode, PM_REVIEW_CONFIRMATION_RESOLVED,
@@ -99,7 +100,7 @@ fn split_argv(command: &str) -> Result<Vec<String>, ConfirmationError> {
 fn run_once(ctx: &Ctx, spawn: &Spawn, argv: Vec<String>, cwd: &Path, timeout: Duration) -> Result<Outcome, ConfirmationError> {
     let pathext = ctx.env.get("PATHEXT")?;
     let search = ExecSearch { path: ctx.env.get_os("PATH"), pathext, base: ctx.cwd };
-    let spec = SpawnSpec { argv, cwd: Some(cwd.to_path_buf()), env: crate::process::child_env_of(ctx.env), stdin: None, grace: KILL_GRACE };
+    let spec = SpawnSpec { argv, cwd: Some(cwd.to_path_buf()), env: run_env(ctx), stdin: None, grace: KILL_GRACE };
     let outcome = match spawn(&spec, &search, timeout) {
         Ok(captured) => {
             let mut output = text_of(&captured.stdout);
@@ -221,6 +222,20 @@ mod tests {
         let out = Out::new(sink(), sink());
         let ctx = Ctx { home: crate::paths::home_at(&root, None, None).unwrap(), cwd: &root, env: &env, git: &git, out: &out, clock: &WallClock };
         body(&ctx, &root)
+    }
+
+    /// 관측한 출력은 티켓에 적힌다. 부른 세션의 번호와 창의 접속 열쇠를 명령에 주지 않는다.
+    #[test]
+    fn the_command_gets_no_session_variables() {
+        with_ctx(|ctx, root| {
+            let own = ["ANTIGRAVITY_CSRF_TOKEN", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_ROOT_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID", "PROVIDER_KEY"];
+            let env = Env::from_pairs(ctx.env.iter().map(|(name, value)| (name.to_os_string(), value.to_os_string())).chain(own.map(|name| (name.into(), "v".into()))));
+            let spawn = |spec: &SpawnSpec, _: &ExecSearch, _: Duration| finished(0, &spec.env.iter().map(|(name, _)| format!("{}\n", name.to_string_lossy())).collect::<String>());
+            let ctx = Ctx { home: ctx.home.clone(), env: &env, ..*ctx };
+            let run = run_confirmation_with(&ctx, &spawn, "t", root, "PROVIDER_KEY", Duration::from_secs(5)).unwrap();
+            assert_eq!(run.status, "resolved", "{}", run.observed);
+            assert!(!run.observed.contains("ANTIGRAVITY") && !run.observed.contains("SESSION_ID"), "{}", run.observed);
+        });
     }
 
     fn finished(returncode: i32, stdout: &str) -> Result<Captured, CaptureError> {

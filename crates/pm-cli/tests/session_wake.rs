@@ -131,7 +131,7 @@ fn missed_mails_are_kept_and_explained() {
     lab.set_status(&session, Some("idle"));
     lab.fail_harness("bg", Some("usage limit\n"));
     let text = lab.shell(PM_SESSION, "pm session send developer '글'").exits(1);
-    assert!(text.contains("이어 열지 못했다") && text.contains("usage limit"), "{text}");
+    assert!(text.contains("developer 를 깨우지 못했다") && text.contains("usage limit"), "{text}");
     assert_eq!(lab.row("developer").woke_to, 0);
     lab.fail_harness("bg", None);
     lab.shell(PM_SESSION, "pm session send developer '글'").ok();

@@ -14,9 +14,13 @@ use pm_infra::pool_store::{read_records, Records};
 use pm_infra::session_harness::session_title;
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::Write;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -91,6 +95,26 @@ pub struct SessionLab {
     watch_locks: Vec<std::fs::File>,
     /// 전체 시험을 돌리는 프로세스의 잠금. 같은 까닭으로 쥐고 있다가 `watch_tests` 가 놓는다.
     tests_lock: Mutex<Option<std::fs::File>>,
+    /// 대화 번호마다의 agy 창. 그 대화의 명령을 처음 부를 때 연다.
+    windows: Mutex<BTreeMap<String, AgyWindow>>,
+}
+
+/// 사용자가 연 agy 창 노릇을 하는 것. 닫힌 창은 듣지 않고, 주소와 열쇠는 그 창이 남긴 환경으로 남는다.
+struct AgyWindow {
+    listener: Option<TcpListener>,
+    address: String,
+    key: String,
+    /// 창이 지금 받는 열쇠. `change_key` 뒤에는 `key` 와 다르다.
+    accepts: String,
+}
+
+impl AgyWindow {
+    fn open() -> AgyWindow {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let key = format!("csrf-{}-{:08}", std::process::id(), COUNT.fetch_add(1, Ordering::SeqCst));
+        AgyWindow { address: listener.local_addr().unwrap().to_string(), listener: Some(listener), accepts: key.clone(), key }
+    }
 }
 
 /// 잠금을 미리 쥐어 두는 등록 번호의 끝. 한 시험이 만드는 세션보다 많다.
@@ -405,7 +429,7 @@ impl SessionLab {
             "agy" => AGY_PM,
             _ => PM_SESSION,
         };
-        SessionLab { slots, home, bin, state, permission: "auto", env: Vec::new(), pm_session, watch_locks, tests_lock }
+        SessionLab { slots, home, bin, state, permission: "auto", env: Vec::new(), pm_session, watch_locks, tests_lock, windows: Mutex::new(BTreeMap::new()) }
     }
 
     fn built(tag: &str) -> SessionLab {
@@ -448,9 +472,12 @@ impl SessionLab {
     /// 지운다. 그러지 않으면 기록을 고치던 프로세스가 지운 것을 되살린다. 끝에는 띄우게 하기 전처럼 잠금을 모두 쥐어, 늦게 뜬 프로세스도 하는 일 없이 끝난다.
     fn end_watchers(&mut self) -> Result<(), String> {
         let tests_lock = self.tests_lock.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !self.watch_locks.is_empty() && tests_lock.is_some() {
+        let windows = !self.windows.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty();
+        if !self.watch_locks.is_empty() && tests_lock.is_some() && !windows {
             return Ok(());
         }
+        // 글을 넣다가 멈춰 둔 배달 프로세스를 놓아준다.
+        let _ = std::fs::remove_file(self.state.join("hold-send"));
         let records = hold(&self.home.join(".project_manager/.local/worktree-leases.lock"))?;
         match std::fs::remove_file(self.home.join(LEASES)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("{LEASES}: {error}")),
@@ -461,6 +488,12 @@ impl SessionLab {
         }
         if self.watch_locks.is_empty() {
             self.watch_locks = (1..=LOCKED_IDS).map(|id| hold(&SessionLab::watch_lock(&self.home, id))).collect::<Result<_, _>>()?;
+        }
+        if windows {
+            // 배달 프로세스가 기록에서 세션이 사라진 것을 보고 끝나기를 기다린다.
+            for id in 1..=LOCKED_IDS {
+                hold(&self.home.join(format!(".project_manager/.local/sessions/{id}.wait.lock")))?;
+            }
         }
         Ok(())
     }
@@ -642,8 +675,79 @@ impl SessionLab {
         command.env("PATH", std::env::join_paths(path).unwrap()).current_dir(&self.home).envs(self.env.iter().cloned());
         if let Some(session) = session {
             command.env(harness_of(session).1, session);
+            if harness_of(session).0 == "agy" {
+                command.envs(self.window_env(session));
+            }
         }
         command
+    }
+
+    /// agy 가 대화 `session` 의 도구 명령에 주는 환경. 창이 없으면 연다.
+    pub fn window_env(&self, session: &str) -> Vec<(&'static str, OsString)> {
+        let mut windows = self.windows.lock().unwrap();
+        if !windows.contains_key(session) {
+            windows.insert(session.to_string(), AgyWindow::open());
+            self.list_windows(&windows);
+        }
+        let window = &windows[session];
+        let program = self.bin.join(if cfg!(windows) { "agy.cmd" } else { "agy" });
+        vec![
+            ("ANTIGRAVITY_ROOT_CONVERSATION_ID", session.into()),
+            ("ANTIGRAVITY_CONVERSATION_ID", session.into()),
+            ("ANTIGRAVITY_LS_ADDRESS", window.address.clone().into()),
+            ("ANTIGRAVITY_CSRF_TOKEN", window.key.clone().into()),
+            ("ANTIGRAVITY_AGENTAPI_EXE", program.into()),
+        ]
+    }
+
+    /// 가짜 agy 가 보는 창 목록을 통째로 다시 쓴다.
+    fn list_windows(&self, windows: &BTreeMap<String, AgyWindow>) {
+        let rows: String = windows.iter().map(|(session, window)| format!("{}\t{}\t{session}\n", window.address, window.accepts)).collect();
+        pm_infra::fs::write_atomic_shared(&self.state.join("agy-windows"), rows.as_bytes()).unwrap();
+    }
+
+    /// 사용자가 창을 닫는다. 그 창에서 뜬 명령의 환경은 닫힌 창을 가리킨다.
+    pub fn close_window(&self, session: &str) {
+        self.windows.lock().unwrap().get_mut(session).unwrap().listener = None;
+    }
+
+    /// 같은 대화를 새 창으로 연다. 주소와 열쇠가 새것이다.
+    pub fn reopen_window(&self, session: &str) {
+        let mut windows = self.windows.lock().unwrap();
+        windows.insert(session.to_string(), AgyWindow::open());
+        self.list_windows(&windows);
+    }
+
+    /// 창이 그 창에서 뜬 명령의 열쇠를 더는 받지 않게 한다.
+    pub fn change_key(&self, session: &str) {
+        let mut windows = self.windows.lock().unwrap();
+        windows.get_mut(session).unwrap().accepts = "changed".into();
+        self.list_windows(&windows);
+    }
+
+    /// 열린 agy 창이 받은 (대화 번호, 인자).
+    pub fn sent(&self) -> Vec<(String, Vec<String>)> {
+        let text = std::fs::read_to_string(self.state.join("sent")).unwrap_or_default();
+        let row = |line: &str| {
+            let (session, args) = line.split_once('\t').unwrap();
+            let JValue::Arr(args) = loads(args).unwrap() else { panic!("{line}") };
+            (session.to_string(), args.iter().map(|arg| arg.as_str().unwrap().to_string()).collect())
+        };
+        text.lines().map(row).collect()
+    }
+
+    /// 사용자가 연 세션에 하네스가 넣은 깨우는 줄들.
+    pub fn woken(&self, session: &str) -> Vec<String> {
+        if harness_of(session).0 == "agy" {
+            return self.sent().into_iter().filter(|(to, _)| to == session).filter_map(|(_, args)| args.last().cloned()).collect();
+        }
+        self.launches().into_iter().filter(|launch| launch.session == session).map(|launch| launch.line().to_string()).collect()
+    }
+
+    /// 그 세션의 창에 메시지를 넣는 프로세스가 도는가.
+    pub fn delivering(&self, session: &str) -> bool {
+        let id = self.records().by_session(session).unwrap().id;
+        pm_infra::session_wake::waiter_present(&self.engine_home(), id).unwrap()
     }
 
     /// `pm --home <홈> <args…>`. 훅을 거치지 않는다.
@@ -849,14 +953,6 @@ impl SessionLab {
         }
         assert_eq!(answer.get("decision").and_then(JValue::as_str), Some("continue"));
         Some(answer.get("reason").and_then(JValue::as_str).unwrap().to_string())
-    }
-
-    /// agy 세션이 뒤에서 돌리는 `pm session inbox --wait`. 잠금을 쥘 때까지 기다린다.
-    pub fn agy_waiter(&self, session: &str) -> Child {
-        let child = self.spawn_pm(session, &["session", "inbox", "--wait"]);
-        let id = self.records().by_session(session).unwrap().id;
-        self.until("기다리는 명령", || pm_infra::session_wake::waiter_present(&self.engine_home(), id).unwrap());
-        child
     }
 
     /// OpenCode 의 모델 호출 앞 훅과 도구 앞 훅.

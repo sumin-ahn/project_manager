@@ -1,7 +1,7 @@
-//! 진짜로 뜬 지켜보는 프로세스가 돌리는 agy 의 턴과, 사용자가 터미널에서 연 agy 의 기다리기. 하네스만 가짜다.
+//! 진짜로 뜬 지켜보는 프로세스가 돌리는 agy 의 턴. 하네스만 가짜다.
 
 use crate::session_codex_turn::{end_turn, held, lab, local, running, told, turn, turns};
-use crate::session_support::{SessionLab, AGY_ROLE, TASK};
+use crate::session_support::{SessionLab, TASK};
 use pm_infra::session_store::read_fill;
 use std::io::Write;
 
@@ -37,7 +37,8 @@ fn mails_become_turns_of_one_conversation() {
     let session = first.session;
     let id = lab.row("developer").id;
     let joined = lab.join(&session);
-    assert!(!joined.contains("inbox --wait"), "`pm` 이 띄운 세션은 기다리는 명령을 띄우지 않는다: {joined}");
+    assert!(joined.starts_with("developer 로 등록했다"), "{joined}");
+    assert!(!lab.delivering(&session), "`pm` 이 띄운 세션에는 배달 프로세스가 없다");
 
     lab.shell(&pm, "pm session send developer '빈 칸도 본다'").ok();
     lab.edit(&session, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
@@ -153,46 +154,11 @@ fn a_refused_reasoning_value_is_cleared_by_the_printed_command() {
     }
 }
 
-/// 사용자가 연 세션은 뒤에서 기다리는 명령이 메시지를 받는다. 기다리지 않으면 보낸 쪽이 안다.
+/// agy 는 추론 값을 받지 않는다. 거절은 아무것도 쓰지 않는다.
 #[test]
-fn a_terminal_session_waits_with_a_command() {
+fn a_reasoning_value_is_refused_before_writing() {
     let lab = SessionLab::opened("agy", "agy-terminal");
     let pm = lab.pm_session.to_string();
-    let joined = lab.shell(AGY_ROLE, "pm session join developer --task main").ok();
-    assert_eq!(joined.lines().nth(1), Some("메시지를 받으려면 `pm session inbox --wait` 를 기다리지 않고 뒤에서 띄워 둔다(데몬으로 띄우지 않는다). 끝나면 그 출력대로 한다."), "{joined}");
-    let send = |text: &str| lab.shell(&pm, &format!("pm session send developer '{text}'"));
-    let ended = |child: std::process::Child| {
-        let output = child.wait_with_output().unwrap();
-        assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
-        String::from_utf8(output.stdout).unwrap()
-    };
-
-    let waiter = lab.agy_waiter(AGY_ROLE);
-    assert_eq!(lab.agy_stop(AGY_ROLE, AGY_ROLE, false, false), None);
-    send("첫째").ok();
-    let heard = ended(waiter);
-    assert!(heard.starts_with("먼저 `pm session inbox --wait` 를 뒤에서 다시 띄운다.\n") && heard.contains("첫째"), "{heard}");
-
-    // 쉬는데 기다리지 않는다. 메시지는 남아 다음에 읽는다.
-    let out = send("둘째").exits(1);
-    assert!(out.contains("developer 가 쉬는데 메시지를 기다리지 않는다") && out.contains("창을 닫았으면 그 대화를 다시 연 뒤에 한다"), "{out}");
-    let heard = ended(lab.spawn_pm(AGY_ROLE, &["session", "inbox", "--wait"]));
-    assert!(heard.contains("둘째"), "{heard}");
-
-    // Esc 로 끊은 턴에는 끝을 알리는 훅이 없다. 일하는 중으로 남았다가, 뜬 기다리는 명령이 메시지를 받고 다음 턴의 끝에서 쉰다.
-    let state = || lab.shell(&pm, "pm session list").ok().lines().find(|line| line.starts_with("developer")).unwrap().to_string();
-    lab.agy_turn(AGY_ROLE, AGY_ROLE, 0, "x");
-    assert!(state().contains("일하는 중"), "{}", state());
-    let waiter = lab.agy_waiter(AGY_ROLE);
-    send("셋째").ok();
-    assert!(ended(waiter).contains("셋째"));
-    lab.agy_turn(AGY_ROLE, AGY_ROLE, 0, "x");
-    let _waiter = lab.agy_waiter(AGY_ROLE);
-    assert_eq!(lab.agy_stop(AGY_ROLE, AGY_ROLE, false, false), None);
-    assert!(state().contains("쉼"), "{}", state());
-
-    // 여는 명령은 두 줄이라 문장에서는 줄마다 감싼다. 나누기와 추론 값은 받지 않는다.
-    lab.shell(&pm, "pm session end developer").ok();
     let conf = lab.home.join(".project_manager/local.conf");
     let before = std::fs::read_to_string(&conf).unwrap();
     std::fs::write(&conf, format!("{before}delegate.developer.reasoning=high\n")).unwrap();

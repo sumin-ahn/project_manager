@@ -37,7 +37,7 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::session_rules::{session_label, PM_NAME};
 use pm_core::git_hook_rules::HOME_HOOK_REWRITTEN_BOOTSTRAP;
 use pm_core::task_rules::no_task_session_claim_text;
-use pm_core::worktree_records::Lease;
+use pm_core::worktree_records::{Lease, OpenedBy};
 use pm_pycompat::pyfmt::py_repr_str;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use std::path::PathBuf;
@@ -169,7 +169,7 @@ fn plan(ctx: &Ctx, request: &BootstrapRequest, board: &BoardFn) -> Result<Plan, 
         let path = display(&session_claim_file(&ctx.home, task, PM_NAME));
         return Ok(Plan::Refused(format!("[중단] {}", no_task_session_claim_text(task, &path))));
     };
-    if let Some(problem) = unreachable_problem(ctx, &claim)? {
+    if let Some(problem) = unreachable_problem(ctx, &claim, OpenedBy::User)? {
         return Ok(Plan::Refused(format!("[중단] {problem}")));
     }
     if let Some(problem) = wait_hook_problem(&ctx.home.root, &claim.harness)? {

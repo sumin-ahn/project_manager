@@ -117,6 +117,7 @@ pub mod round_maintenance;
 pub mod round_store;
 pub mod session_board;
 pub mod session_commit;
+pub mod session_delivery;
 pub mod session_harness;
 pub mod session_identity;
 pub mod session_snapshot;
