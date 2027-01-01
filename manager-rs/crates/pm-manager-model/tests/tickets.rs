@@ -42,7 +42,7 @@ fn groups_follow_the_tasks_of_this_computer() {
     assert_eq!(names(&rows, &["demo"]), [("kim/demo".to_string(), 3), ("lee/demo".to_string(), 1), ("kim/coupon".to_string(), 1), ("task 없음".to_string(), 1)]);
 }
 
-/// 사람이 친 글은 `--이름=값` 한 낱말이다. 꼭 적을 칸이나 고른 것이 비면 명령이 없다.
+/// 사람이 친 글은 `--이름=값` 한 낱말이거나 `--` 뒤에 있다. 꼭 적을 칸이나 고른 것이 비면 명령이 없다.
 #[test]
 fn what_a_person_typed_stays_inside_its_option() {
     let ids = texts(&["T-0421", "T-0430"]);
@@ -52,6 +52,9 @@ fn what_a_person_typed_stays_inside_its_option() {
     assert_eq!(discard(" --force ", ""), Some(texts(&["board", "discard", "T-0421", "T-0430", "--reason=--force"])));
     assert_eq!(discard("합침", " T-0001 ,, T-0002,T-0001"), Some(texts(&["board", "discard", "T-0421", "T-0430", "--into=T-0001,T-0002", "--reason=합침"])));
     assert_eq!(built(BulkFix::Reopen { reason: "필요함".into() }), Some(texts(&["board", "reopen", "T-0421", "T-0430", "--reason=필요함"])));
+    let prefix = |prefix: &str| built(BulkFix::Prefix { prefix: prefix.into() });
+    assert_eq!(prefix(" pay "), Some(texts(&["board", "prefix", "set", "--", "pay", "T-0421", "T-0430"])));
+    assert_eq!(prefix("  "), Some(texts(&["board", "prefix", "set", "--", "none", "T-0421", "T-0430"])));
     assert_eq!((discard("  ", "T-0001"), built(BulkFix::Move { task: String::new() }), built(BulkFix::Reopen { reason: " ".into() })), (None, None, None));
     assert_eq!(bulk_argv(&[], &BulkFix::Move { task: "coupon".into() }), None);
 }

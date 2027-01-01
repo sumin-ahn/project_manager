@@ -1339,7 +1339,7 @@ mod tests {
     #[test]
     fn command_map_parses() {
         let map = parse_command_map(COMMAND_MAP_TEXT).unwrap();
-        assert_eq!((map.tools.len(), map.gone_tools.len(), map.gone_subs.len(), map.gone_args.len(), map.exact.len(), map.marks.len()), (12, 6, 14, 25, 4, 22));
+        assert_eq!((map.tools.len(), map.gone_tools.len(), map.gone_subs.len(), map.gone_args.len(), map.exact.len(), map.marks.len()), (12, 6, 14, 27, 4, 22));
         assert_eq!(map.skills.len(), 15);
         let names: BTreeSet<&str> = map.tools.iter().map(|(old, _)| old.as_str()).chain(map.gone_tools.iter().map(|(old, _)| old.as_str())).collect();
         assert_eq!(names.len(), 18);

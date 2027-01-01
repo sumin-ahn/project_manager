@@ -273,9 +273,9 @@ fn task_command() -> Command {
         .arg(dry_run_flag())
         .arg(json_flag());
     let prefix = named("prefix")
-        .about("task 가 만드는 티켓의 접두를 정한다.")
-        .arg(required("value").help("접두. none 이면 없앤다"))
-        .arg(opt("user_ack", "user-ack", "<prefix>").help("사용자가 허락한 새 접두. 값은 그 접두 그대로다"));
+        .about("task 가 만드는 티켓의 프리픽스를 정한다.")
+        .arg(required("value").help("프리픽스. none 이면 없앤다"))
+        .arg(opt("user_ack", "user-ack", "<prefix>").help("처음 쓰는 프리픽스일 때 사용자가 확인한 그 프리픽스"));
     let branch = named("branch")
         .about("작업 폴더에 새 브랜치를 만들고 부모 브랜치를 적는다.")
         .arg(required("slot").help("작업 폴더. 예: work/shop_1"))

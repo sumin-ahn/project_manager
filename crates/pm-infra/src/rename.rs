@@ -1,9 +1,9 @@
-//! task, 모듈, 세션, 티켓 번호와 접두의 이름 바꾸기 (구현 설계 18장).
+//! task, 모듈, 세션, 티켓 번호와 프리픽스의 이름 바꾸기 (구현 설계 18장).
 //!
 //! 미리보기와 실행이 같은 계획 함수를 부른다. 공유 기록은 `record_push` 가 올리고, 이 PC 의 기록(`.local/`)에서 바꿀 것은 그 표식에 함께
 //! 적는다. 원격이 받기 전에 끊기면 표식을 버리고, 받은 뒤면 다음 명령이 이어 끝낸다. 되돌리는 코드는 없다.
 
-use crate::areas_store::{registered_repo_names, rename_prefix_cells};
+use crate::areas_store::{registered_prefixes, registered_repo_names, rename_prefix_cells};
 use crate::board_dashboard::BOARD_FILE_NAME;
 use crate::board_git;
 use crate::cluster_store::BRANCH_KEY;
@@ -25,6 +25,7 @@ use crate::prefix_registry::{prefix_scan, ScannedTicket};
 use crate::record_push::{
     at, changed_paths, hold_lines, marker_text, push_board_and_home, push_record, reason, renamed_first, resume_rename, say_lines, Edits, Lines, Place, Planned, Recorded,
 };
+use crate::record_undo::short;
 use crate::stores::rounds_dir_for_ticket;
 use crate::task_store::{task_archive_candidates, ENDED_DIR_NAME};
 use crate::ticket_store::{all_clusters, cluster_record_path, cluster_tickets, clusters_dir, sorted_glob};
@@ -460,10 +461,29 @@ pub enum Change {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Renumber {
     pub ids: IdMap,
-    /// (옛 접두, 새 접두). 접두 명령만 적는다.
+    /// (옛 프리픽스, 새 프리픽스). 프리픽스를 통째로 바꿀 때만 적는다.
     pub prefixes: Vec<(String, Option<String>)>,
-    /// 새로 생기는 접두. 사용자가 확인한 값이 있어야 실행한다.
+    /// 새로 생기는 프리픽스. 사용자가 확인한 값이 있어야 실행한다.
     pub approval: Option<String>,
+    /// (번호, 까닭과 대신 할 명령). 비어 있지 않으면 미리보기만 된다.
+    pub blocked: Vec<(String, String)>,
+    /// `blocked` 가 있을 때 할 수 있는 것만의 명령.
+    pub rest: Option<String>,
+    /// 결과에 덧붙일 줄(건너뛴 티켓, 돌아가지 않는 것).
+    pub notes: Vec<String>,
+}
+
+impl Renumber {
+    /// 바꿀 것이 없고 까닭만 있는가.
+    fn is_empty(&self) -> bool {
+        self.ids.is_empty() && self.prefixes.is_empty()
+    }
+}
+
+impl Change {
+    fn is_blocked(&self) -> bool {
+        matches!(self, Change::Tickets(change) if !change.blocked.is_empty())
+    }
 }
 
 /// 무엇을 바꿀지 정한 결과. `Nothing` 은 바꿀 것이 없는 까닭이고, `Stop` 은 까닭을 낸 뒤의 종료 코드다.
@@ -502,8 +522,15 @@ pub struct Summary {
     /// 쓰던 글이 함께 올라가는 파일(홈 기준 상대 경로).
     pub editing: Vec<String>,
     pub kept: Vec<String>,
-    /// 새 접두가 생기면 `--user-ack` 에 줄 값.
+    /// 새 프리픽스가 생기면 `--user-ack` 에 줄 값.
     pub approval: Option<String>,
+    blocked: Vec<(String, String)>,
+    rest: Option<String>,
+    said: Vec<String>,
+    /// 커밋 글의 본문. 되돌릴 때 읽는다.
+    record: Vec<String>,
+    /// 되돌리는 명령에 적는 커밋. 번호를 바꿨을 때만 있다.
+    commit: Option<String>,
     /// 원격까지 가지 못했거나 이어서 할 일이 남았을 때의 글.
     pub notes: Vec<String>,
     /// 공유 기록은 이미 바뀌어 있다. 값은 이 PC 의 기록에 맞출 것이 있는가이다.
@@ -534,7 +561,7 @@ impl Summary {
 
     pub fn lines(&self, done: bool, command: &str) -> Vec<String> {
         if let Some(why) = &self.nothing {
-            return vec![why.clone()];
+            return why.lines().map(str::to_string).collect();
         }
         if let Some(local) = self.already {
             let olds: Vec<String> = if self.changes.len() > SHOWN_PAIRS {
@@ -547,9 +574,13 @@ impl Summary {
                 (true, false) => "이 PC 의 기록만 맞춘다",
                 (false, _) => "바꿀 것이 없다",
             };
-            return olds.into_iter().chain([rest.to_string()]).chain(self.notes.iter().cloned()).collect();
+            return olds.into_iter().chain([rest.to_string()]).chain(self.said.iter().chain(&self.notes).cloned()).collect();
         }
-        let mut lines = vec![if done { "바꾼 것" } else { "바꿀 것" }.to_string()];
+        let blocked = !self.blocked.is_empty();
+        let mut lines = Vec::new();
+        if !self.changes.is_empty() || !self.said.is_empty() {
+            lines.push(if done && !blocked { "바꾼 것" } else { "바꿀 것" }.to_string());
+        }
         let mut line = |text: String| lines.push(format!("  {text}"));
         if !self.changes.is_empty() {
             line(shown_pairs(&self.changes, SHOWN_PAIRS));
@@ -570,32 +601,55 @@ impl Summary {
         if !self.editing.is_empty() {
             line(format!("쓰던 글이 함께 올라가는 파일: {}", self.editing.join(", ")));
         }
-        if let Some(prefix) = self.approval.as_ref().filter(|_| !done) {
-            line(format!("새 접두 {prefix} 이 생긴다. 사용자가 확인하면 실행한다"));
+        if let Some(prefix) = &self.approval {
+            line(if done && !blocked { format!("새 프리픽스 {prefix} 가 생겼다") } else { format!("새 프리픽스 {prefix} 가 생긴다. 사용자가 확인하면 실행한다") });
+        }
+        self.said.iter().cloned().for_each(line);
+        if blocked {
+            lines.push("못 하는 것".to_string());
+            lines.extend(self.blocked.iter().map(|(id, why)| format!("  {id}: {why}")));
+            lines.extend(Some(self.run_command(command)).filter(|command| !command.is_empty()).map(|command| format!("할 수 있는 것만: `{command}`")));
+            lines.extend(done.then(|| "바뀐 것 없음".to_string()));
+            return lines;
         }
         lines.push("그대로 두는 것".to_string());
         lines.extend(self.kept.iter().map(|text| format!("  {text}")));
         lines.extend(self.notes.iter().cloned());
-        if !done {
+        if done {
+            lines.extend(self.commit.iter().map(|commit| format!("되돌리기: `pm undo {commit}`")));
+        } else {
             lines.push(format!("실행: `{}`", self.run_command(command)));
         }
         lines
     }
 
+    /// 아무것도 바꾸지 않고 못 하는 것만 보이는가.
+    pub fn is_blocked(&self) -> bool {
+        !self.blocked.is_empty()
+    }
+
+    /// 막혔으면 할 수 있는 것만의 명령. 없으면 빈 글이다.
     fn run_command(&self, command: &str) -> String {
-        match &self.approval {
+        let command = if self.is_blocked() { self.rest.as_deref().unwrap_or_default() } else { command };
+        match self.approval.as_ref().filter(|_| !command.is_empty()) {
             Some(prefix) => format!("{command} --user-ack {}", shlex_quote(prefix)),
             None => command.to_string(),
         }
     }
 
-    /// 관리자 앱의 창이 읽는 미리보기. `lines` 는 사람에게 보이는 글 그대로다.
-    pub fn json(&self, command: &str) -> JValue {
+    /// 관리자 앱의 창이 읽는 미리보기나 결과. `lines` 는 사람에게 보이는 글 그대로다.
+    pub fn json(&self, command: &str, done: bool) -> JValue {
+        let text = |text: &str| JValue::Str(text.to_string());
+        let last = match &self.commit {
+            _ if !done => ("command", JValue::Str(self.run_command(command))),
+            Some(commit) => ("undo", JValue::Arr(vec![text("undo"), text(commit)])),
+            None => ("undo", JValue::Null),
+        };
         let fields = [
             ("changes", JValue::Arr(self.changes.iter().map(pair).collect())),
-            ("lines", JValue::Arr(self.lines(false, command).into_iter().map(JValue::Str).collect())),
-            ("command", JValue::Str(self.run_command(command))),
-            ("blocked", JValue::Arr(Vec::new())),
+            ("lines", JValue::Arr(self.lines(done, command).into_iter().map(JValue::Str).collect())),
+            last,
+            ("blocked", JValue::Arr(self.blocked.iter().map(pair).collect())),
         ];
         JValue::Obj(fields.into_iter().map(|(key, value)| (key.to_string(), value)).collect())
     }
@@ -700,22 +754,30 @@ pub(crate) fn records_now(ctx: &Ctx) -> Result<Records, PmError> {
     Ok(read_records(&ctx.home).map_err(EngineError::from)?)
 }
 
-// ── 번호와 접두 ─────────────────────────────────────────────────────────────
+// ── 번호와 프리픽스 ─────────────────────────────────────────────────────────────
 
-/// 번호가 겹치는가를 견주는 값. 자릿수와 접두의 대소문자는 보지 않는다.
+/// 번호가 겹치는가를 견주는 값. 자릿수와 프리픽스의 대소문자는 보지 않는다.
 fn number_key(id: &str) -> Result<(Option<String>, Option<u64>), PmError> {
     Ok((fold_key(ticket_prefix(id).as_deref()), ticket_id_number(id)?))
 }
 
-/// 다른 사용자나 이 PC 에 없는 task 가 잡은 산 티켓이 있으면 거절한다. 그 세션의 기록은 고칠 수 없다.
-fn refuse_held_by_others(ctx: &Ctx, records: &Records, tickets: &[&ScannedTicket]) -> Result<(), PmError> {
+/// 다른 사용자나 이 PC 에 없는 task 가 잡은 산 티켓과 그 까닭. 그 세션의 기록은 고칠 수 없다.
+pub fn held_by_others(ctx: &Ctx, tickets: &[&ScannedTicket]) -> Result<Vec<(String, String)>, PmError> {
+    let held = held(ctx, &records_now(ctx)?, tickets)?;
+    Ok(held.into_iter().map(|ticket| (ticket.ticket.id.clone(), format!("{} 이 잡았다. 그쪽이 놓거나 끝낸 뒤에 바꾼다", ticket.claimed_by))).collect())
+}
+
+fn held<'a>(ctx: &Ctx, records: &Records, tickets: &[&'a ScannedTicket]) -> Result<Vec<&'a ScannedTicket>, PmError> {
     let me = user_name(&ctx.home, ctx.git, None)?;
     let mine = |owner: &str| {
         let (user, task) = owner.rsplit_once('/').map_or((None, owner), |(user, task)| (Some(user), task));
         user.is_none_or(|user| me.as_deref() == Some(user)) && records.tasks.iter().any(|row| row.name == task)
     };
-    let held: Vec<&&ScannedTicket> = tickets.iter().filter(|ticket| ticket.is_active() && !ticket.claimed_by.is_empty() && !mine(&ticket.claimed_by)).collect();
-    match held.as_slice() {
+    Ok(tickets.iter().copied().filter(|ticket| ticket.is_active() && !ticket.claimed_by.is_empty() && !mine(&ticket.claimed_by)).collect())
+}
+
+fn refuse_held_by_others(ctx: &Ctx, records: &Records, tickets: &[&ScannedTicket]) -> Result<(), PmError> {
+    match held(ctx, records, tickets)?.as_slice() {
         [] => Ok(()),
         [ticket] => Err(refused(format!("{} 는 {} 이 잡았다. 그쪽이 놓거나 끝낸 뒤에 바꾼다", ticket.ticket.id, ticket.claimed_by))),
         several => {
@@ -736,7 +798,7 @@ fn refuse_taken_numbers(ids: &IdMap, scanned: &[ScannedTicket]) -> Result<(), Pm
     }
     let mut former = HashMap::new();
     for ticket in scanned {
-        for name in &ticket.formerly {
+        for name in &ticket.ticket.formerly {
             former.entry(number_key(name)?).or_insert_with(Vec::new).push(ticket);
         }
     }
@@ -807,7 +869,7 @@ enum Shared {
 /// 없어 대여 기록의 `numbers` 를 본다. 이 PC 도 따라간 맞바꾸기를 다시 부르면 되돌리는 것이다.
 fn shared(records: &Records, scanned: &[ScannedTicket], ids: &IdMap) -> Shared {
     let find = |id: &str| scanned.iter().find(|ticket| ticket.ticket.id == id);
-    let moved: Option<Vec<&ScannedTicket>> = ids.iter().map(|(old, new)| find(new).filter(|ticket| ticket.formerly.contains(old))).collect();
+    let moved: Option<Vec<&ScannedTicket>> = ids.iter().map(|(old, new)| find(new).filter(|ticket| ticket.ticket.formerly.contains(old))).collect();
     let live = ids.iter().filter(|(old, _)| find(old).is_some()).count();
     match moved.filter(|moved| !moved.is_empty()) {
         None => Shared::NotYet,
@@ -839,6 +901,13 @@ fn plan_numbers(ctx: &Ctx, change: &Renumber, edits: &mut Edits) -> Result<Summa
     let one = |id: &str| by_id.get(id).map(Vec::as_slice).unwrap_or_default();
     let records = records_now(ctx)?;
     let mut summary = Summary { changes: if ids.is_empty() { prefix_pairs(&change.prefixes) } else { ids.clone() }, approval: change.approval.clone(), ..Summary::default() };
+    summary.blocked.clone_from(&change.blocked);
+    summary.rest.clone_from(&change.rest);
+    summary.said.clone_from(&change.notes);
+    summary.record = prefix_record(home, &records, &scanned, &change.prefixes)?;
+    if change.is_empty() {
+        return Ok(summary);
+    }
     let documents = home_documents(ctx)?;
     summary.ignored = Edits::in_repo(&home.root).ignored(ctx.git, &documents)?;
     let mut here = Here { ids: ids.clone(), prefixes: change.prefixes.clone(), ..Here::default() };
@@ -877,8 +946,8 @@ fn plan_numbers(ctx: &Ctx, change: &Renumber, edits: &mut Edits) -> Result<Summa
     refuse_taken_numbers(ids, &scanned)?;
     let mut moves: Vec<(PathBuf, PathBuf)> = Vec::new();
     // 지난 번호 하나는 그 번호를 마지막에 쓴 티켓에만 남긴다. 이번에 비는 번호를 앞서 가졌던 티켓에서는 뺀다.
-    let left_behind = |ticket: &ScannedTicket| -> Vec<String> { ticket.formerly.iter().filter(|id| !ids.iter().any(|(old, _)| old == *id)).cloned().collect() };
-    let mut former: HashMap<&Path, Vec<String>> = scanned.iter().map(|ticket| (ticket, left_behind(ticket))).filter(|(ticket, left)| *left != ticket.formerly).map(|(ticket, left)| (ticket.path.as_path(), left)).collect();
+    let left_behind = |ticket: &ScannedTicket| -> Vec<String> { ticket.ticket.formerly.iter().filter(|id| !ids.iter().any(|(old, _)| old == *id)).cloned().collect() };
+    let mut former: HashMap<&Path, Vec<String>> = scanned.iter().map(|ticket| (ticket, left_behind(ticket))).filter(|(ticket, left)| *left != ticket.ticket.formerly).map(|(ticket, left)| (ticket.path.as_path(), left)).collect();
     for (ticket, (old, new)) in tickets.iter().zip(ids) {
         let name = stem(ticket);
         // 파일 이름과 머리말의 번호가 다르면 이름은 파일 이름의 번호에서 바꾼다.
@@ -970,7 +1039,23 @@ fn plan_numbers(ctx: &Ctx, change: &Renumber, edits: &mut Edits) -> Result<Summa
     Ok(summary)
 }
 
-/// 티켓 없이 접두 칸만 바꿀 때 보이는 짝.
+/// 커밋 글의 본문에 적는 프리픽스의 줄의 머리. `prefix pay=order` 는 거꾸로 할 수 있는 것이고, `prefix pay` 는 어느 칸이 그것이었는지 되돌릴 때
+/// 알 수 없는 것이다(비웠거나, 받는 프리픽스를 이미 쓰고 있었다).
+pub(crate) const PREFIX_HEAD: &str = "prefix ";
+
+/// 등록부나 이 PC 의 task 에서 칸이 바뀌는 프리픽스의 줄.
+fn prefix_record(home: &Home, records: &Records, scanned: &[ScannedTicket], prefixes: &[(String, Option<String>)]) -> Result<Vec<String>, PmError> {
+    let mut cells: BTreeSet<Option<String>> = registered_prefixes(home)?.iter().map(|prefix| fold_key(Some(prefix))).collect();
+    cells.extend(records.tasks.iter().map(|task| fold_key(task.prefix.as_deref())));
+    let used = |prefix: &str| cells.contains(&fold_key(Some(prefix))) || scanned.iter().any(|ticket| fold_key(ticket.ticket.prefix.as_deref()) == fold_key(Some(prefix)));
+    let line = |(old, new): &(String, Option<String>)| match new {
+        Some(new) if fold_key(Some(new)) == fold_key(Some(old)) || !used(new) => format!("{PREFIX_HEAD}{old}={new}"),
+        _ => format!("{PREFIX_HEAD}{old}"),
+    };
+    Ok(prefixes.iter().filter(|(old, _)| cells.contains(&fold_key(Some(old)))).map(line).collect())
+}
+
+/// 티켓 없이 프리픽스 칸만 바꿀 때 보이는 짝.
 fn prefix_pairs(prefixes: &[(String, Option<String>)]) -> Vec<(String, String)> {
     prefixes.iter().map(|(old, new)| (old.clone(), new.clone().unwrap_or_else(|| NO_PREFIX_LABEL.to_string()))).collect()
 }
@@ -1295,28 +1380,34 @@ fn joined(mut board: Summary, home: Summary) -> Summary {
 
 /// 바꿀 것을 정하기만 한다. 네트워크와 잠금을 쓰지 않고 이 PC 가 받은 내용으로 본다. `Err` 는 까닭을 낸 뒤의 종료 코드다.
 pub fn preview(ctx: &Ctx, request: &Request) -> Result<Result<Summary, Exit>, PmError> {
-    let change = match (request.decide)(ctx)? {
-        Decided::Go(change) => change,
-        Decided::Nothing(why) => return Ok(Ok(Summary::unchanged(why))),
-        Decided::Stop(exit) => return Ok(Err(exit)),
-    };
+    Ok(match (request.decide)(ctx)? {
+        Decided::Go(change) => Ok(look(ctx, &change)?),
+        Decided::Nothing(why) => Ok(Summary::unchanged(why)),
+        Decided::Stop(exit) => Err(exit),
+    })
+}
+
+fn look(ctx: &Ctx, change: &Change) -> Result<Summary, PmError> {
     let mut home = Edits::in_repo(&ctx.home.root);
-    Ok(Ok(match &change {
+    Ok(match change {
         Change::Tickets(_) if board_git::enabled(&ctx.home, ctx.env)? => {
-            let board = plan_board(ctx, &change, &mut Edits::in_place(ctx, Place::Board)?)?;
-            if board.already.is_some() { board } else { finish_preview(ctx, &change, board, &mut home)? }
+            let board = plan_board(ctx, change, &mut Edits::in_place(ctx, Place::Board)?)?;
+            finish_preview(ctx, change, board, &mut home)?
         }
         Change::Tickets(_) => {
-            let board = plan_board(ctx, &change, &mut home)?;
-            if board.already.is_some() { board } else { finish_preview(ctx, &change, board, &mut home)? }
+            let board = plan_board(ctx, change, &mut home)?;
+            finish_preview(ctx, change, board, &mut home)?
         }
-        Change::Task { .. } => plan_board(ctx, &change, &mut Edits::in_place(ctx, Place::Board)?)?,
-        Change::Module { .. } => plan_home(ctx, &change, &Summary::default(), &mut home)?,
+        Change::Task { .. } => plan_board(ctx, change, &mut Edits::in_place(ctx, Place::Board)?)?,
+        Change::Module { .. } => plan_home(ctx, change, &Summary::default(), &mut home)?,
         Change::Mark { task, old, new } => mark(&mut records_now(ctx)?, task, old, new)?,
-    }))
+    })
 }
 
 fn finish_preview(ctx: &Ctx, change: &Change, board: Summary, edits: &mut Edits) -> Result<Summary, PmError> {
+    if board.already.is_some() {
+        return Ok(board);
+    }
     let home = plan_home(ctx, change, &board, edits)?;
     Ok(joined(board, home))
 }
@@ -1330,6 +1421,7 @@ pub fn rename(ctx: &Ctx, request: &Request, interrupted: &dyn Fn() -> bool) -> R
             say_lines(ctx, said);
         }
         let slots = match decided? {
+            Decided::Go(change) if change.is_blocked() => return Ok(Ok(look(ctx, &change)?)),
             Decided::Go(change) => slots_of(ctx, &change)?,
             Decided::Nothing(why) => return Ok(Ok(Summary::unchanged(why))),
             Decided::Stop(exit) => return Ok(Err(exit)),
@@ -1364,6 +1456,7 @@ fn rename_held(ctx: &Ctx, request: &Request, slots: &Slots, said: &mut Lines) ->
     let result = match &first {
         Decided::Stop(exit) => Err(*exit),
         Decided::Nothing(why) => Ok(Summary::unchanged(why.clone())),
+        Decided::Go(change) if change.is_blocked() => Ok(look(ctx, change)?),
         Decided::Go(Change::Mark { task, old, new }) => Ok(edit_records(&ctx.home, |records| mark(records, task, old, new))?),
         Decided::Go(Change::Task { old, new }) => recorded(push_record(ctx, Place::Board, &mut |edits| {
             let done = plan_task(ctx, old, new, edits)?;
@@ -1383,30 +1476,37 @@ fn rename_held(ctx: &Ctx, request: &Request, slots: &Slots, said: &mut Lines) ->
         Decided::Go(Change::Tickets(_)) => {
             let mut home_part = Summary::default();
             let mut change = Renumber::default();
-            let mut nothing = None;
+            let mut stopped = None;
             let mut board_plan = |edits: &mut Edits| {
                 match hold_lines(ctx, said, &decide)? {
                     Decided::Go(Change::Tickets(now)) => change = now,
                     Decided::Go(_) => unreachable!("같은 명령은 같은 것을 바꾼다"),
                     Decided::Nothing(why) => {
-                        nothing = Some(why);
+                        stopped = Some(Summary::unchanged(why));
                         return Ok(Planned::Stop(Exit::Success));
                     }
                     Decided::Stop(exit) => return Ok(Planned::Stop(exit)),
                 }
                 let done = plan_numbers(ctx, &change, edits)?;
-                Ok(Planned::Go { message: message(&done.changes), done: (change.clone(), done) })
+                if done.is_blocked() {
+                    stopped = Some(done);
+                    return Ok(Planned::Stop(Exit::Rejected));
+                }
+                let body = if done.record.is_empty() { String::new() } else { format!("\n\n{}", done.record.join("\n")) };
+                Ok(Planned::Go { message: message(&done.changes) + &body, done: (change.clone(), done) })
             };
             let pushed = push_board_and_home(ctx, &mut board_plan, &mut |(change, board), edits| {
                 home_part = if board.already.is_some() { Summary::default() } else { plan_numbers_home(ctx, change, board, edits)? };
                 Ok(())
             })?;
             pushed.map(|pushed| {
-                let Recorded { done: (_, board), commit, pushed, note } = pushed;
-                Recorded { done: joined(board, home_part), commit, pushed, note }
+                let Recorded { done: (change, board), commit, pushed, note } = pushed;
+                let mut done = joined(board, home_part);
+                done.commit = commit.as_deref().filter(|_| !change.ids.is_empty()).map(|commit| short(commit).to_string());
+                Recorded { done, commit, pushed, note }
             })
             .map(with_note)
-            .or_else(|exit| nothing.map(Summary::unchanged).ok_or(exit))
+            .or_else(|exit| stopped.ok_or(exit))
         }
     };
     Ok((!more.get()).then_some(result))

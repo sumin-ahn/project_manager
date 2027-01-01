@@ -116,8 +116,8 @@ pub fn preview_then(run: impl Fn(&[&str]) -> Run, args: &[&str]) -> Run {
     } else if let Some(shown) = shown.out.strip_prefix("바꿀 것\n") {
         // 여러 줄의 글을 고치면 끝의 명령도 여러 줄이다.
         let shown = shown.split("\n실행: ").next().unwrap_or_default();
-        let shown: Vec<&str> = shown.lines().filter(|line| !line.starts_with("  새 접두 ")).collect();
-        let done: Vec<&str> = done.out.split_once("바꾼 것\n").expect("실행의 결과다").1.lines().collect();
+        let shown: Vec<&str> = shown.lines().filter(|line| !line.starts_with("  새 프리픽스 ")).collect();
+        let done: Vec<&str> = done.out.split_once("바꾼 것\n").expect("실행의 결과다").1.lines().filter(|line| !line.starts_with("  새 프리픽스 ")).collect();
         assert_eq!(shown, done[..shown.len()], "{args:?}");
     }
     done

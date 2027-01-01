@@ -14,6 +14,7 @@ use pm_core::design_rules::{resolve_design, validate_design};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::fix_rules::words;
 use pm_core::identity_args::Identity;
+use pm_core::prefix_rules::{parse_prefix_arg, NO_PREFIX_LABEL};
 use pm_core::ticket_rules::{created_by_session, slugify, validate_prefix};
 use pm_core::wiki_lint::{family_scope, valid_family_scope};
 use pm_infra::areas_store::{id_prefix, registered_prefixes};
@@ -25,7 +26,7 @@ use pm_infra::fs::{is_absent, FsError};
 use pm_infra::git::{cluster_current_branch, git_head_at, git_run};
 use pm_infra::lease_store::{identity_tag, read_lease_rows_once, task_prefix, LeaseRows};
 use pm_infra::paths::{decisions_dir, display, rel_to_repo, resolve_lenient, specs_dir, template_file, tickets_dir};
-use pm_infra::prefix_registry::{require_prefix_user_ack, revalidate_prefix_user_ack};
+use pm_infra::prefix_registry::{moved_prefix, require_prefix_user_ack, revalidate_prefix_user_ack, scan_prefix_tickets};
 use pm_infra::stores::rounds_dir;
 use pm_infra::ticket_fix::depend_problem;
 use pm_infra::record_push::{changed_paths, push_record_saying, Edits, Place, Planned};
@@ -42,9 +43,6 @@ const PROMOTE_SOURCE_STATUSES: [&str; 2] = ["open", "draft"];
 const DRAFT_STATUS: &str = "draft";
 /// `binding_message` — 발행의 코드 트리·기준 브랜치를 읽지 못했을 때.
 const BINDING_MESSAGE: &str = "[중단] 발행의 코드 트리와 기준 브랜치를 task 폴더에서 읽지 못했다 (`--task <task>`, task 의 폴더가 2개 이상이면 `--repo <repo> --slot <N>` 추가). 코드 없는 초안은 draft로 작성한 뒤 기존 cluster new로 연결하라.";
-const MULTI_REPO_MESSAGE: &str = "multi-repo 네임스페이스 모드(등록 repo ≥2) — prefix 필요(미해소). `--prefix <PFX>` 로 명시하거나 task prefix 를 지정하라(`pm config task prefix <task> <PFX>`). 새 카테고리가 필요하면 1순위로 사용자에게 그 prefix 승인을 요청하라. 승인한 사용자만 부차적으로 `pm board init --prefix <PFX> --area <name> --user-ack <PFX>`를 대상값에 연결해 실행한다(세션 자동 부착 금지).";
-/// 등록 접두가 이 수 이상이면 접두 없이 발행하지 않는다.
-const MULTI_REPO_THRESHOLD: usize = 2;
 /// 템플릿 본문의 자리 표시.
 const TEMPLATE_ID_TOKEN: &str = "T-NNNN";
 const TEMPLATE_TITLE_TOKEN: &str = "<제목>";
@@ -90,10 +88,10 @@ pub(crate) fn publish_base_branch(ctx: &Ctx, identity: Option<&Identity>) -> Res
     Ok((Some(tree), branch))
 }
 
-/// 발행 접두 — 명시값, task 접두, 하나뿐인 등록 접두 순. 명시값은 형식을 먼저 본다.
+/// 새 티켓의 프리픽스. 명시값(`none` 이면 없음), task 의 것, 등록부에 하나뿐인 것, 없음의 차례다. 명시값은 꼴을 먼저 본다.
 struct PrefixChoice {
     prefix: Option<String>,
-    /// 명시값도 task 접두도 없어 등록부에서 정했는가.
+    /// 명시값도 task 의 프리픽스도 없어 등록부에서 정했는가.
     from_registry: bool,
     surface: &'static str,
 }
@@ -102,13 +100,20 @@ fn choose_prefix(ctx: &Ctx, args: &NewArgs, task: &str) -> Result<PrefixChoice, 
     let requested = args.prefix.as_deref().filter(|p| !p.is_empty());
     let surface = if requested.is_some() { "board new --prefix" } else { "board new derived prefix" };
     let explicit = match requested {
+        Some(requested) if parse_prefix_arg(requested).is_none() => return Ok(PrefixChoice { prefix: None, from_registry: false, surface }),
         Some(requested) => {
             if let Some(reason) = validate_prefix(requested) {
                 return Err(PmError::Reject(format!("[중단] {reason}")));
             }
             Some(requested.to_string())
         }
-        None => task_prefix(&ctx.home, task).map_err(EngineError::from)?,
+        None => {
+            let prefix = task_prefix(&ctx.home, task).map_err(EngineError::from)?;
+            if let Some(prefix) = &prefix {
+                refuse_moved_prefix(ctx, prefix)?;
+            }
+            prefix
+        }
     };
     let from_registry = explicit.is_none();
     let prefix = match explicit {
@@ -116,6 +121,17 @@ fn choose_prefix(ctx: &Ctx, args: &NewArgs, task: &str) -> Result<PrefixChoice, 
         None => id_prefix(&ctx.home, None)?,
     };
     Ok(PrefixChoice { prefix, from_registry, surface })
+}
+
+/// task 의 프리픽스가 지난 번호에만 남았으면 멈춘다. 그대로 만들면 다른 PC 가 바꾼 프리픽스를 되살린다.
+fn refuse_moved_prefix(ctx: &Ctx, prefix: &str) -> Result<(), PmError> {
+    let (tickets, _) = scan_prefix_tickets(&ctx.home, ctx.out)?;
+    let Some(now) = moved_prefix(&tickets, prefix) else { return Ok(()) };
+    let said = now.as_ref().map_or("떼어졌다".to_string(), |now| format!("{now} 로 바뀌었다"));
+    Err(PmError::Reject(format!(
+        "멈춤: 프리픽스 {prefix} 는 {said}. 이 PC 를 맞춘다: `pm board prefix rename {prefix} {}`\n{prefix} 로 계속 만들려면 `--prefix {prefix}` 를 붙인다\n만든 것은 없다",
+        now.as_deref().unwrap_or(NO_PREFIX_LABEL)
+    )))
 }
 
 /// 만든 티켓. ID, 경로, 머리말, draft 인가.
@@ -141,9 +157,6 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
     }
     let precheck = prefix.clone();
     let registered = registered_prefixes(&ctx.home)?;
-    if registered.len() >= MULTI_REPO_THRESHOLD && prefix.is_none() {
-        return Ok(reject_line(ctx, MULTI_REPO_MESSAGE));
-    }
     let design = resolve_design(args.design.as_deref(), Some(&args.estimate));
     if let Some(reason) = validate_design(&design) {
         return Ok(reject_line(ctx, &format!("[중단] {reason}")));
@@ -171,9 +184,9 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
     }
     let recorded = push_record_saying(ctx, Place::Board, &mut |ctx, edits| {
         let mut prefix = prefix.clone();
-        // 명시한 접두도 task 의 접두도 없는 발행은 등록부에서 접두를 정했다. 원격을 받아 다시 짤 때 등록부가 달라졌으면 처음부터 다시 정한다.
+        // 명시한 것도 task 의 것도 없으면 등록부에서 프리픽스를 정했다. 원격을 받아 다시 짤 때 등록부가 달라졌으면 처음부터 다시 정한다.
         if choice.from_registry && registered_prefixes(&ctx.home)? != registered {
-            return Ok(Planned::Stop(reject_line(ctx, "[중단] 그 사이 다른 PC 가 등록부의 접두를 바꿨다. 만든 것은 없다. 같은 명령을 다시 부른다")));
+            return Ok(Planned::Stop(reject_line(ctx, "[중단] 그 사이 다른 PC 가 등록부의 프리픽스를 바꿨다. 만든 것은 없다. 같은 명령을 다시 부른다")));
         }
         if let Some(requested) = &prefix {
             let expected = precheck.as_deref().expect("잠금 밖 판정이 있는 접두");
@@ -239,7 +252,7 @@ pub(crate) fn cmd_new(ctx: &Ctx, args: &NewArgs) -> Result<Exit, PmError> {
     } else {
         ctx.out.err_line(&format!("  ⓘ 크기 1 묶음 기록 생성: {}", fm.get("cluster").map(py_str).unwrap_or_default()));
     }
-    ctx.out.line(&format!("  번호를 바꾸려면 `pm board reid {tid}=<새 번호>`"));
+    ctx.out.line(&format!("  프리픽스를 바꾸거나 떼려면 `pm board prefix set <프리픽스|none> {tid}`, 번호를 고르려면 `pm board reid {tid}=<새 번호>`"));
     let repo = slot_material_repo(&ctx.home, &leases, identity.repo.as_deref(), identity.task.as_deref())?;
     for line in publish_overlap_material(&ctx.home, ctx.out, &leases, &tid, fm.get("touches"), repo.as_deref())? {
         ctx.out.err_line(&line);

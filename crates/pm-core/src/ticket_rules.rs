@@ -327,13 +327,13 @@ fn prefix_format_re() -> &'static Regex {
 pub fn validate_prefix(prefix: &str) -> Option<String> {
     if PREFIX_RESERVED.contains(&prefix.to_lowercase().as_str()) {
         return Some(format!(
-            "prefix {} 은 예약어 — 무prefix(T-NNNN) 네임스페이스의 1급 인자다(rename/merge·`none` 은 case-insensitive). 실 prefix 로 쓸 수 없다.",
+            "프리픽스로 쓸 수 없다: {}. 프리픽스가 없다는 뜻으로 쓰는 낱말이다",
             py_repr_str(prefix)
         ));
     }
     if py_dollar_match(prefix_format_re(), prefix).is_none() {
         return Some(format!(
-            "prefix {} 형식 위반 — 작업 카테고리는 `[A-Za-z0-9][A-Za-z0-9_]*`(첫 글자 영숫자·이후 영숫자/`_`·대소문자 허용·). 하이픈·특수문자·공백·빈 문자열은 금지(하이픈은 `T-{{prefix}}-NNN` ID 구분자와 충돌).",
+            "프리픽스로 쓸 수 없다: {}. 영문자나 숫자로 시작하고 영문자, 숫자, `_` 만 쓴다",
             py_repr_str(prefix)
         ));
     }

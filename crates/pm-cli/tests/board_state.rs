@@ -1075,7 +1075,7 @@ fn a_read_only_ticket_moves_on_every_os() {
     let mut permissions = std::fs::metadata(&areas).unwrap().permissions();
     permissions.set_readonly(true);
     std::fs::set_permissions(&areas, permissions).unwrap();
-    let run = h.pm(&["prefix", "delete", "zzz"]);
+    let run = h.pm(&["prefix", "rename", "zzz", "none"]);
     assert_eq!((run.code, run.err.as_str()), (0, ""), "{run:?}");
     assert!(!std::fs::read_to_string(&areas).unwrap().contains("zzz"));
     assert!(!pm_infra::paths::record_marker_file(&h.engine_home(), false).exists());

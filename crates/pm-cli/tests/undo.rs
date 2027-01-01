@@ -13,7 +13,7 @@ fn trees(lab: &SessionLab) -> Vec<String> {
 }
 
 /// 결과의 끝 줄에 적힌 되돌리는 명령의 커밋.
-fn undo_of(out: &str) -> String {
+pub fn undo_of(out: &str) -> String {
     commands(out).last().unwrap().strip_prefix("pm undo ").unwrap_or_else(|| panic!("{out}")).to_string()
 }
 
@@ -213,15 +213,19 @@ fn other_commits_name_what_to_do_instead() {
     // 번호가 바뀌었으면 지금 번호를 보인다.
     assert_eq!(lab.rename(&["board", "reid", "T-0004=T-0104"]).code, 0);
     assert!(refused(&lab, &["undo", &fixed]).contains("  T-0004 번호가 T-0104 로 바뀌었다. 지금 번호로 고친다: `pm board edit T-0104 …`\n"));
+    let path = lab.board().join("tickets/open/T-0007-x.md");
+    write(&path, &std::fs::read_to_string(&path).unwrap().replace("created_by: t@t/main", "created_by: t@t/coupon"));
+    lab.commit_board("다른 task 의 티켓");
+    lab.pm(None, &["config", "task", "rename", OTHER, "shop"]).ok();
     let said = refused(&lab, &["undo", &head(&lab)]);
-    assert!(said.contains("이름이나 번호를 바꾼 것은 같은 명령에 지금 것과 앞의 것을 거꾸로 적어 다시 바꾼다"), "{said}");
+    assert!(said.contains("이름을 바꾼 것은 같은 명령에 지금 것과 앞의 것을 거꾸로 적어 다시 바꾼다"), "{said}");
     // 목록에 나온 것을 그대로 되돌린다. 읽기만 한다.
     let before = state(&lab);
     let shown = lab.pm(None, &["undo"]).ok();
     assert_eq!(state(&lab), before);
     let rows: Vec<&str> = shown.lines().filter(|line| line.starts_with("  ")).collect();
-    assert!(rows.len() == 2 && rows[0].ends_with("edit T-0004 (난이도)") && rows[1].ends_with(&format!("edit T-0003 (묶음)")), "{shown}");
-    assert_eq!(typed(&lab, &format!("pm undo {} --dry-run", rows[0].split_whitespace().next().unwrap())).code, 1);
+    assert!(rows.len() == 3 && rows[0].ends_with("이름 바꾸기 T-0004 → T-0104") && rows[1].ends_with("edit T-0004 (난이도)") && rows[2].ends_with("edit T-0003 (묶음)"), "{shown}");
+    assert_eq!(typed(&lab, &format!("pm undo {} --dry-run", rows[1].split_whitespace().next().unwrap())).code, 1);
 }
 
 /// board 를 떼지 않은 홈. 티켓과 문서가 커밋 하나다.

@@ -141,7 +141,7 @@ fn read_argv(subcommand: &str) -> Vec<&str> {
 }
 
 /// 이 실행 파일에 등록된 쓰는 명령의 최소 인자(Python `_MUTATION_ARGVS` 가운데 등록된 몫).
-const MUTATION_ARGVS: [&[&str]; 25] = [
+const MUTATION_ARGVS: [&[&str]; 23] = [
     &["new", "stray 유발"],
     &["promote", "T-0100"],
     &["claim", "T-0100"],
@@ -158,9 +158,7 @@ const MUTATION_ARGVS: [&[&str]; 25] = [
     &["idea", "promote", "0001"],
     &["idea", "kill", "0001"],
     &["prefix", "rename", "AAA", "BBB"],
-    &["prefix", "strip", "AAA"],
-    &["prefix", "merge", "AAA", "--into", "BBB"],
-    &["prefix", "delete", "AAA"],
+    &["prefix", "set", "AAA", "T-0100"],
     &["refresh"],
     &["init"],
     &["section-add", "T-0100", "--role", "developer"],
@@ -513,7 +511,7 @@ fn lint_falsealarm_root_detected_but_read_paths_ungated() {
 fn every_subcommand_is_classified() {
     // 이 실행 파일의 등록 하위 명령은 모두 분류돼 있다. 분류 표의 나머지(뒤 티켓 몫)는 그 티켓이 등록할 때 같은 시험이 본다.
     let registered = registered_subcommands();
-    assert_eq!(registered.len(), 36, "{registered:?}");
+    assert_eq!(registered.len(), 34, "{registered:?}");
     for name in &registered {
         let classified = MUTATION_SUBCOMMANDS.contains(&name.as_str()) || READ_SUBCOMMANDS.contains(&name.as_str()) || SIDECAR_SUBCOMMANDS.contains(&name.as_str());
         assert!(classified, "미분류 하위 명령 {name}");

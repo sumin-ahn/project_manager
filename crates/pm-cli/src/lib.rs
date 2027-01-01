@@ -198,7 +198,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
     let git = CachingGit::new(runner.as_ref());
     let ctx = Ctx { home, cwd, env, git: &git, out, clock };
     // 이름 잠금은 명령이 끝날 때까지 쥔다.
-    let (command, _names) = match old_names::enter(&ctx, &argv, command)? {
+    let (command, names) = match old_names::enter(&ctx, &argv, command)? {
         Ok(entered) => entered,
         Err(exit) => return Ok(exit),
     };
@@ -215,7 +215,7 @@ fn run(argv: Vec<OsString>, cwd: &Path, env: &Env, out: &Out, mut input: Input, 
         PmCommand::Domain(command) => return domain::run_domain(&ctx, &command),
         PmCommand::Session(command) => return session_cmd::run(&ctx, &command),
         PmCommand::Release(command) => return release_cmd::run(&ctx, &command),
-        PmCommand::Undo(args) => return fix_cmd::cmd_undo(&ctx, &args),
+        PmCommand::Undo(args) => return fix_cmd::cmd_undo(&ctx, &args, names),
         PmCommand::Finish(args) => return ticket_finish::run_finish(&ctx, &args),
         PmCommand::ConfigBare { .. } => return config_console::run_console(&ctx, input.reader.as_mut(), &config_console::CommandActions),
         PmCommand::CleanTmp(paths) => return clean_tmp::run(&ctx, &paths),

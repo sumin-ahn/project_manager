@@ -1,6 +1,7 @@
 //! 없앴거나 꼴을 바꾼 명령을 옛 꼴로 부른 것. 대신 칠 명령을 그대로 보인다.
 
 use crate::fix_cmd::given as option_text;
+use pm_core::prefix_rules::NO_PREFIX_LABEL;
 use pm_core::shell_command::skip_root_options;
 use pm_core::ticket_rules::{is_valid_ticket_id, DISPOSITION_KINDS, DISPOSITION_MERGED};
 use std::ffi::OsString;
@@ -22,6 +23,7 @@ pub(crate) fn instead(argv: &[OsString]) -> Option<String> {
         "tier" => Some(format!("`pm board tier` 는 없앴다. 난이도 바꾸기: `pm board edit {ticket} --tier {}`", plain.get(1).copied().unwrap_or("<난이도>"))),
         "tier-signals" => Some(format!("`pm board tier-signals` 는 없앴다. 고칠 파일 보기: `pm board show {ticket}`")),
         "discard" => discard(given),
+        "prefix" => prefix(given),
         _ => None,
     }
 }
@@ -61,6 +63,31 @@ fn discard(given: &[String]) -> Option<String> {
     Some(format!("{why}.\n대신: `pm board discard {ids}{into}{reason}`"))
 }
 
+/// 1.x 의 `prefix strip`, `merge`, `delete`. `rename` 이 셋을 모두 한다.
+fn prefix(given: &[String]) -> Option<String> {
+    let (action, given) = given.split_first()?;
+    let (mut names, mut into) = (Vec::new(), None);
+    let mut at = given.iter();
+    while let Some(word) = at.next() {
+        match word.split_once('=').map_or((word.as_str(), None), |(option, value)| (option, Some(value.to_string()))) {
+            ("--into", value) => into = value.or_else(|| at.next().cloned()),
+            ("--user-ack", None) => {
+                at.next();
+            }
+            (option, _) if option.starts_with('-') => {}
+            _ => names.push(word.as_str()),
+        }
+    }
+    let into = match action.as_str() {
+        "strip" | "delete" => NO_PREFIX_LABEL.to_string(),
+        "merge" => into.unwrap_or_else(|| "<받는 프리픽스>".to_string()),
+        _ => return None,
+    };
+    let names = if names.is_empty() { vec!["<프리픽스>"] } else { names };
+    let lines: Vec<String> = names.iter().map(|name| format!("`pm board prefix rename {name} {into}`")).collect();
+    Some(format!("`pm board prefix {action}` 명령은 없앴다. 대신: {}", lines.join(", ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,12 +103,15 @@ mod tests {
             (&["board", "discard", "T-0001", "dropped", "--reason", "필요 없음", "--task", "main"], "`pm board discard T-0001 --reason '필요 없음'`"),
             (&["board", "discard", "T-0001", "merged", "--reason=x"], "`pm board discard T-0001 --into <이어받은 티켓> --reason x`"),
             (&["board", "discard", "T-0001", "--reason", "x", "--task", "main"], "`pm board discard T-0001 --reason x`"),
+            (&["board", "prefix", "strip", "pay", "--dry-run"], "`pm board prefix rename pay none`"),
+            (&["board", "prefix", "delete", "pay"], "`pm board prefix rename pay none`"),
+            (&["board", "prefix", "merge", "a", "b", "--into", "c", "--user-ack", "c"], "`pm board prefix rename a c`, `pm board prefix rename b c`"),
         ] {
             let shown = said(line).unwrap_or_else(|| panic!("{line:?}"));
             assert!(shown.contains(expected), "{line:?}: {shown}");
         }
         // 까닭의 낱말은 옛 꼴로 읽지 않는다. 도움말과 잘못 적은 번호는 해석기의 몫이다.
-        for line in [&["board", "discard", "T-0001", "--reason", "dropped"][..], &["board", "discard", "T1", "--reason", "x"], &["board", "tier", "--help"], &["log", "tail"], &[]] {
+        for line in [&["board", "discard", "T-0001", "--reason", "dropped"][..], &["board", "discard", "T1", "--reason", "x"], &["board", "tier", "--help"], &["board", "prefix", "rename", "a", "b"], &["log", "tail"], &[]] {
             assert_eq!(said(line), None, "{line:?}");
         }
     }

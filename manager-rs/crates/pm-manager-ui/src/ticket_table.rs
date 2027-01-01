@@ -24,11 +24,16 @@ enum Action {
     Move,
     Discard,
     Reopen,
+    Prefix,
 }
 
 impl Action {
-    const ALL: [(Action, &'static str, &'static str); 3] =
-        [(Action::Move, "tickets-move", "옮기기"), (Action::Discard, "tickets-discard", "버리기"), (Action::Reopen, "tickets-reopen", "다시 열기")];
+    const ALL: [(Action, &'static str, &'static str); 4] = [
+        (Action::Move, "tickets-move", "옮기기"),
+        (Action::Prefix, "tickets-prefix", "프리픽스"),
+        (Action::Discard, "tickets-discard", "버리기"),
+        (Action::Reopen, "tickets-reopen", "다시 열기"),
+    ];
 }
 
 /// 티켓 절. `light_at`, `heavy_at` 은 그 절을 읽은 시각이고, 번호를 누르면 `opened` 에 넣는다.
@@ -42,6 +47,7 @@ pub fn TicketSection(tasks: Vec<String>, light_at: Option<f64>, heavy_at: Option
     let mut action = use_signal(|| None::<Action>);
     let mut busy = use_signal(|| false);
     let (mut task, mut reason, mut into) = (use_signal(String::new), use_signal(String::new), use_signal(String::new));
+    let mut prefix = use_signal(String::new);
 
     let ended = state().reads_ended();
     let at = if ended { heavy_at } else { light_at };
@@ -96,6 +102,7 @@ pub fn TicketSection(tasks: Vec<String>, light_at: Option<f64>, heavy_at: Option
         Action::Move => BulkFix::Move { task: task() },
         Action::Discard => BulkFix::Discard { reason: reason(), into: into() },
         Action::Reopen => BulkFix::Reopen { reason: reason() },
+        Action::Prefix => BulkFix::Prefix { prefix: prefix() },
     });
     let find_ended = state() == StateFilter::Live && total == 0 && !text().trim().is_empty();
     rsx! {
@@ -174,12 +181,13 @@ pub fn TicketSection(tasks: Vec<String>, light_at: Option<f64>, heavy_at: Option
                     key: "{testid}",
                     name: "tickets",
                     argv: bulk_argv(&chosen, &fix),
-                    verb,
+                    verb: if matches!(fix, BulkFix::Prefix { .. }) { "프리픽스 바꾸기" } else { verb },
                     on_busy: move |now| busy.set(now),
                     on_done: move |_| {
                         picked.write().clear();
                         reason.set(String::new());
                         into.set(String::new());
+                        prefix.set(String::new());
                     },
                     if matches!(fix, BulkFix::Move { .. }) {
                         label { class: "flex items-center gap-1 text-slate-500", "옮길 task"
@@ -189,6 +197,11 @@ pub fn TicketSection(tasks: Vec<String>, light_at: Option<f64>, heavy_at: Option
                                     option { key: "{name}", value: "{name}", selected: task() == *name, "{name}" }
                                 }
                             }
+                        }
+                    } else if matches!(fix, BulkFix::Prefix { .. }) {
+                        label { class: "flex min-w-0 items-center gap-1 text-slate-500", "프리픽스 (비우면 뗀다)"
+                            input { "data-testid": "tickets-prefix-name", value: "{prefix}", disabled: busy(), class: "{FIELD} w-40 font-mono",
+                                    oninput: move |event: FormEvent| prefix.set(event.value()) }
                         }
                     } else {
                         label { class: "flex min-w-0 items-center gap-1 text-slate-500", "까닭"

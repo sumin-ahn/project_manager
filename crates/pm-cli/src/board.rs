@@ -31,7 +31,7 @@ use pm_infra::session_store::caller;
 use pm_infra::stores::{areas_rows, load_rounds, RoundsLoadError};
 use pm_infra::ticket_access::{distinct_ticket_users, validate_actor_task};
 use pm_infra::ticket_links::{counted, links_to, mentions, relations, row, Mention, Row};
-use pm_infra::ticket_store::{find_ticket, load_ticket_mapping, load_ticket_soft, name_order, FindTicketError};
+use pm_infra::ticket_store::{find_ticket, load_ticket_mapping, load_ticket_soft, name_order, tickets_numbered, FindTicketError};
 use pm_pycompat::pyfmt::py_str;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use pm_pycompat::pyyaml::Value;
@@ -246,7 +246,20 @@ fn print_board_freshness(home: &Home, env: &Env, git: &dyn GitRunner, out: &Out)
 /// `cmd_show`. 티켓이 없으면 `ticket not found: <ID>` 와 인자 오류(2).
 pub fn cmd_show(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
     let home = &home_to_read(&ctx.home, "show", (!args.json).then_some(ctx.out))?;
-    let (out, env, git, id) = (ctx.out, ctx.env, ctx.git, args.id.as_str());
+    let (out, env, git) = (ctx.out, ctx.env, ctx.git);
+    let numbered;
+    let args = if args.id.is_empty() || !args.id.bytes().all(|byte| byte.is_ascii_digit()) {
+        args
+    } else {
+        match numbered_ticket(home, args, out)? {
+            Ok(id) => {
+                numbered = ShowArgs { id, links: args.links, json: args.json };
+                &numbered
+            }
+            Err(exit) => return Ok(exit),
+        }
+    };
+    let id = args.id.as_str();
     let (status, path) = match find_ticket(home, id, out) {
         Ok(found) => found,
         Err(FindTicketError::NotFound(msg) | FindTicketError::Duplicate(msg)) => {
@@ -299,6 +312,29 @@ pub fn cmd_show(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
         }
     }
     Ok(Exit::Success)
+}
+
+/// 숫자만 적은 것의 티켓. 하나가 아니면 보이고 끝낸다.
+fn numbered_ticket(home: &Home, args: &ShowArgs, out: &Out) -> Result<Result<String, Exit>, PmError> {
+    let found = match args.id.parse() {
+        Ok(number) => tickets_numbered(home, out, number)?,
+        Err(_) => Vec::new(),
+    };
+    Ok(Err(match found.as_slice() {
+        [] => {
+            out.err_line(&format!("번호가 {} 인 티켓이 없다", args.id));
+            Exit::UsageError
+        }
+        [(id, ..)] => return Ok(Ok(id.clone())),
+        several => {
+            let title = |path: &Path| load_ticket_soft(home, path, out).and_then(|(fm, _)| fm.get("title").map(py_str)).unwrap_or_default();
+            let mut lines: Vec<String> = several.iter().map(|(id, status, path)| format!("{id} ({status}) {}", title(path))).collect();
+            lines.push(format!("하나를 보려면: `pm board show {}`", several[several.len() - 1].0));
+            // JSON 을 읽는 쪽에는 표준 출력을 비운다.
+            lines.iter().for_each(|line| if args.json { out.err_line(line) } else { out.line(line) });
+            if args.json { Exit::Rejected } else { Exit::Success }
+        }
+    }))
 }
 
 /// 앱이 읽는 JSON 의 판.

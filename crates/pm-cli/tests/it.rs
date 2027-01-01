@@ -97,6 +97,7 @@ mod next_work;
 mod opencode_plugin;
 mod pc_install;
 mod prefix_ack;
+mod prefix_set;
 mod project_sync;
 mod record_push;
 mod records_empty_home;

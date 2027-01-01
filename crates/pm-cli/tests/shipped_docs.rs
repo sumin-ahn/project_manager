@@ -379,7 +379,7 @@ fn the_old_state_file_is_only_known_to_the_1x_bridge() {
 #[test]
 fn command_check_names_missing_subcommands_and_options() {
     let root = pm_cli::cli::command();
-    assert!(command_problems("t.md", "`pm board prefix merge|rename --dry-run`\n", &root).is_empty());
+    assert!(command_problems("t.md", "`pm board prefix set|rename --dry-run`\n", &root).is_empty());
     assert!(command_problems("t.md", "`pm --home x hook codex features`\n", &root).is_empty());
     assert_eq!(command_problems("t.md", "`pm board lsit`\n", &root).len(), 1);
     assert_eq!(command_problems("t.md", "```bash\npm finish --cluster C-x --reconcile-integrated\n```\n", &root).len(), 1);

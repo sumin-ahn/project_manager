@@ -33,20 +33,20 @@ fn a_working_session_carries_on_under_the_new_names() {
     ok(lab.rename(&["board", "prefix", "rename", "none", "mall", "--user-ack", "mall"]));
 
     let row = lab.records().by_session(&developer).unwrap().clone();
-    assert_eq!((row.task.as_str(), row.name.as_str(), row.work[0].round.as_deref()), ("coupon", "developer-sales", Some("T-mall-101/01-developer.md")));
-    assert_eq!(lab.mails()[0].tickets, ["T-mall-101"]);
-    lab.fill_round(&developer, "T-mall-101/01-developer.md", "한 일");
+    assert_eq!((row.task.as_str(), row.name.as_str(), row.work[0].round.as_deref()), ("coupon", "developer-sales", Some("T-mall-0101/01-developer.md")));
+    assert_eq!(lab.mails()[0].tickets, ["T-mall-0101"]);
+    lab.fill_round(&developer, "T-mall-0101/01-developer.md", "한 일");
     lab.shell(&developer, "pm session send pm '물음'").exits(1);
     lab.shell(PM_SESSION, "pm session send developer-sales '답'").ok();
     assert!(lab.shell(&developer, "pm session inbox").ok().contains("답"));
     let submitted = lab.shell(&developer, "pm session submit").ok();
-    assert!(submitted.contains("제출: T-mall-101 → pm"), "{submitted}");
-    assert_eq!(lab.slot_commits()[0].split(' ').next(), Some("T-mall-101"));
+    assert!(submitted.contains("제출: T-mall-0101 → pm"), "{submitted}");
+    assert_eq!(lab.slot_commits()[0].split(' ').next(), Some("T-mall-0101"));
 
-    lab.shell(PM_SESSION, "pm session assign developer-sales T-mall-102 '둘째'").ok();
+    lab.shell(PM_SESSION, "pm session assign developer-sales T-mall-0102 '둘째'").ok();
     lab.shell(&developer, "pm session inbox").ok();
     lab.edit(&developer, &lab.slot().join("a/y.txt"), "둘\n").ok();
-    lab.fill_round(&developer, "T-mall-102/01-developer.md", "한 일");
+    lab.fill_round(&developer, "T-mall-0102/01-developer.md", "한 일");
     lab.shell(&developer, "pm session submit").ok();
     let reviewer = {
         lab.shell(PM_SESSION, &format!("pm session assign code-reviewer {CLUSTER} '전체를 본다'")).ok();
@@ -57,19 +57,19 @@ fn a_working_session_carries_on_under_the_new_names() {
         lab.join(&session);
         session
     };
-    for ticket in ["T-mall-101", "T-mall-102"] {
+    for ticket in ["T-mall-0101", "T-mall-0102"] {
         lab.write_review(&reviewer, &format!("{ticket}/02-code-reviewer.md"), &[], &[]);
     }
     lab.submit_review(&reviewer);
-    for ticket in ["T-mall-101", "T-mall-102"] {
+    for ticket in ["T-mall-0101", "T-mall-0102"] {
         let path = lab.board().join(format!("tickets/claimed/{ticket}-x.md"));
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("- [ ] 구현", "- [x] 구현")).unwrap();
     }
     lab.open_integration();
     let closed = lab.pm(Some(PM_SESSION), &["finish", "--cluster", CLUSTER, "--task", "coupon", "--why", "까닭"]).ok();
-    assert!(closed.contains("T-mall-101"), "{closed}");
-    assert!(lab.board().join("tickets/done/T-mall-101-x.md").is_file(), "{closed}");
+    assert!(closed.contains("T-mall-0101"), "{closed}");
+    assert!(lab.board().join("tickets/done/T-mall-0101-x.md").is_file(), "{closed}");
     let handed = lab.pm(Some(PM_SESSION), &["handoff", "--task", "coupon", "--user-ack", "coupon", "다음: 없음. 사용자가 정할 것: 없음."]).ok();
     assert!(handed.contains("인계 기록: 1차 (task coupon)"), "{handed}");
 }

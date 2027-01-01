@@ -208,7 +208,7 @@ fn a_ticket_follows_the_registry_another_pc_changed() {
     let before = w.on_remote();
     let run = new(&w.a, "one");
     assert_eq!((run.code, run.out.as_str()), (1, ""), "{run:?}");
-    assert!(run.err.contains("등록부의 접두를 바꿨다"), "{run:?}");
+    assert!(run.err.contains("등록부의 프리픽스를 바꿨다"), "{run:?}");
     assert_eq!(w.on_remote(), before);
     let run = new(&w.a, "one");
     assert!(run.code == 0 && run.out.starts_with("created T-PAY-"), "{run:?}");

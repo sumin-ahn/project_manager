@@ -7,16 +7,18 @@ use crate::board_git;
 use crate::cluster_store::BRANCH_KEY;
 use crate::ctx::Ctx;
 use crate::paths::{decisions_dir, rel_to_repo};
-use crate::record_push::{commit_changes, git_at, pair_line, Edits, FileChange, Git, Place, PAIR_HEAD};
-use crate::rename::records_now;
+use crate::prefix_registry::{prefix_scan, ScannedTicket};
+use crate::record_push::{commit_changes, commit_moves, git_at, pair_line, Edits, FileChange, Git, Place, PAIR_HEAD};
+use crate::rename::{held_by_others, records_now, Change, Decided, Renumber, PREFIX_HEAD};
 use crate::session_store::{caller, sessions_in_env};
 use crate::ticket_fix::{changed_lines, cluster_problem, depend_problem, may_fix, ticket_id_at, waits_on, Act, Fix};
 use crate::ticket_links::{field, list_field, waiting_for};
 use crate::ticket_store::{clusters_dir, find_ticket_for_mutation, ticket_now, FindTicketError};
 use pm_core::adr_rules::changes_mission;
 use pm_core::exit::{EngineError, PmError};
-use pm_core::fix_rules::{split_front, undo_front, undo_lines, undoable};
-use pm_core::ticket_rules::{parse_ticket_text, TERMINAL_STATUS_DIRS};
+use pm_core::fix_rules::{renumbered, split_front, undo_front, undo_lines, undoable};
+use pm_core::prefix_rules::NO_PREFIX_LABEL;
+use pm_core::ticket_rules::{parse_ticket_text, ticket_prefix, TERMINAL_STATUS_DIRS};
 use pm_pycompat::pyyaml::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -28,12 +30,19 @@ pub struct FixCommit {
     pub home: Option<String>,
     pub subject: String,
     pub at: String,
+    /// 번호를 바꾼 커밋이 함께 바꾼 프리픽스의 (옛것, 새것). 어느 칸이었는지 몰라 되돌리지 못하면 새것이 None 이다.
+    pub prefixes: Vec<(String, Option<String>)>,
 }
 
 impl FixCommit {
     /// 되돌리는 명령에 적는 커밋.
     pub fn commit(&self) -> &str {
         self.board.as_deref().or(self.home.as_deref()).expect("둘 가운데 하나는 있다")
+    }
+
+    /// 번호를 바꾼 것인가. 그러면 `numbers_back` 이 되돌린다.
+    pub fn is_renumbering(&self) -> bool {
+        renumbered(&self.subject)
     }
 }
 
@@ -46,12 +55,13 @@ struct Commit {
     subject: String,
     /// 짝인 board 의 커밋. PM 홈의 커밋에만 있다.
     pair: Option<String>,
+    prefixes: Vec<(String, Option<String>)>,
 }
 
 const FORMAT: &str = "--format=%H%x1f%ct%x1f%cd%x1f%P%x1f%s%x1f%b%x1e";
 const DATE: &str = "--date=format-local:%Y-%m-%d %H:%M";
 /// `undoable` 이 받는 제목을 git 이 먼저 고른다.
-const FIXES: &str = "^(edit|discard|reopen|undo|adr edit|adr discard|log edit|log discard) ";
+const FIXES: &str = "^(edit|discard|reopen|undo|adr edit|adr discard|log edit|log discard) |^이름 바꾸기 T-";
 
 fn read_log(text: &str) -> Vec<Commit> {
     let read = |entry: &str| {
@@ -64,6 +74,7 @@ fn read_log(text: &str) -> Vec<Commit> {
             parents: parents.split_whitespace().count(),
             subject: subject.to_string(),
             pair: body.lines().find_map(|line| line.strip_prefix(PAIR_HEAD)).map(|sha| sha.trim().to_string()),
+            prefixes: body.lines().filter_map(|line| line.trim_end().strip_prefix(PREFIX_HEAD)).map(|line| line.split_once('=').map_or((line.to_string(), None), |(old, new)| (old.to_string(), Some(new.to_string())))).collect(),
         })
     };
     text.split('\u{1e}').filter_map(read).collect()
@@ -93,7 +104,7 @@ pub fn recent(ctx: &Ctx, count: usize) -> Result<Vec<FixCommit>, PmError> {
     Ok(found
         .into_iter()
         .take(count)
-        .map(|(_, place, commit)| FixCommit { board: of(place, Place::Board, &commit.sha), home: of(place, Place::Home, &commit.sha), subject: commit.subject, at: commit.at })
+        .map(|(_, place, commit)| FixCommit { board: of(place, Place::Board, &commit.sha), home: of(place, Place::Home, &commit.sha), subject: commit.subject, at: commit.at, prefixes: commit.prefixes })
         .collect())
 }
 
@@ -132,7 +143,7 @@ pub fn find(ctx: &Ctx, given: &str) -> Result<Result<FixCommit, String>, PmError
             Place::Board => (Some(sha), None),
             Place::Home => (commit.pair, Some(sha)),
         };
-        return Ok(Ok(FixCommit { board, home, subject: commit.subject, at: commit.at }));
+        return Ok(Ok(FixCommit { board, home, subject: commit.subject, at: commit.at, prefixes: commit.prefixes }));
     }
     Ok(Err(format!("커밋 {given} 이 이 기록에 없거나 번호가 짧아 하나로 정해지지 않는다. 되돌릴 수 있는 것은 `pm undo` 로 본다")))
 }
@@ -356,6 +367,59 @@ fn undo_file(ctx: &Ctx, change: FileChange, commit: &str, beside: bool, edits: &
         fix.changes.extend(lines.into_iter().map(|line| (label.clone(), line)));
     }
     Ok(())
+}
+
+/// 티켓 파일의 (번호, 이름에서 번호를 뺀 나머지).
+fn id_and_tail(ctx: &Ctx, path: &Path) -> Option<(String, String)> {
+    let id = ticket_id_at(ctx, path)?;
+    let tail = shown_name(path)[id.len()..].to_string();
+    Some((id, tail))
+}
+
+/// 번호를 바꾼 커밋에서 무엇을 거꾸로 할지. 지운 파일의 번호가 옛 번호이고 만든 파일의 번호가 새 번호다. 둘의 짝은 지금 티켓의 지난
+/// 번호에서 찾으므로 그 뒤에 잡혔거나 글이 바뀌었어도 번호만 돌아간다.
+pub fn numbers_back(ctx: &Ctx, found: &FixCommit) -> Result<Decided, PmError> {
+    let (gone, made) = commit_moves(ctx, Place::Board, found.commit())?;
+    let read = |paths: Vec<PathBuf>| paths.iter().filter_map(|path| id_and_tail(ctx, path)).collect::<Vec<_>>();
+    let (gone, made) = (read(gone), read(made));
+    let scanned = prefix_scan(&ctx.home, ctx.out, "undo")?;
+    let (mut ids, mut back, mut picked) = (Vec::new(), Vec::new(), Vec::<&ScannedTicket>::new());
+    let mut change = Renumber::default();
+    for (old, tail) in &gone {
+        // 번호를 맞바꾼 커밋이면 지난 번호만으로는 되돌린 뒤인지 알 수 없어 이름의 나머지도 본다.
+        let swapped = made.iter().any(|(new, _)| new == old);
+        let was = |ticket: &&ScannedTicket| ticket.ticket.formerly.contains(old) && (!swapped || id_and_tail(ctx, &ticket.path).is_some_and(|(_, now)| now == *tail));
+        let holder = scanned.iter().find(was);
+        match (holder, scanned.iter().find(|ticket| ticket.ticket.id == *old)) {
+            (Some(ticket), _) if made.iter().any(|(new, _)| *new == ticket.ticket.id) => {
+                ids.push((ticket.ticket.id.clone(), old.clone()));
+                picked.push(ticket);
+            }
+            (_, Some(ticket)) => back.extend(ticket.ticket.formerly.iter().rev().find(|name| made.iter().any(|(new, _)| new == *name)).map(|new| (new.clone(), old.clone()))),
+            (Some(ticket), None) => {
+                let now = &ticket.ticket.id;
+                let prefix = ticket_prefix(old).unwrap_or_else(|| NO_PREFIX_LABEL.to_string());
+                change.blocked.push((old.clone(), format!("그 뒤에 번호가 {now} 로 또 바뀌었다. 옛 프리픽스로 돌리려면: `pm board prefix set {prefix} {now}`")));
+            }
+            (None, None) => change.blocked.push((old.clone(), "그 번호였던 티켓이 없다".to_string())),
+        }
+    }
+    let held = held_by_others(ctx, &picked)?;
+    ids.retain(|(new, _)| !held.iter().any(|(id, _)| id == new));
+    change.blocked.extend(held);
+    if ids.is_empty() && change.blocked.is_empty() {
+        // 이 PC 의 기록이 아직 옛것이면 맞춘다.
+        let swapped = back.iter().any(|(_, old)| back.iter().any(|(new, _)| new == old));
+        return Ok(if swapped || back.is_empty() { Decided::Nothing("이미 되돌아가 있다".to_string()) } else { Decided::Go(Change::Tickets(Renumber { ids: back, ..Renumber::default() })) });
+    }
+    change.ids = ids;
+    for (old, new) in &found.prefixes {
+        match new {
+            Some(new) => change.prefixes.push((new.clone(), Some(old.clone()))),
+            None => change.notes.push(format!("{old} 를 쓰던 task 나 저장소의 기본 프리픽스는 돌아가지 않는다. 다시 정하려면: `pm config task prefix <task> {old}`")),
+        }
+    }
+    Ok(Decided::Go(Change::Tickets(change)))
 }
 
 /// 두 저장소에 걸친 고침의 board 몫. PM 홈의 겹침도 올리기 전에 알도록 함께 짜 본다.

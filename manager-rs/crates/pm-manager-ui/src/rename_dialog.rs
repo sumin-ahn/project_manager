@@ -1,6 +1,6 @@
-//! 이름 바꾸기 창: task, 세션과 모듈, 티켓 번호, 접두. 미리보기를 본 뒤에만 바꾼다.
+//! 이름 바꾸기 창: task, 세션과 모듈, 티켓 번호, 프리픽스. 미리보기를 본 뒤에만 바꾼다.
 //!
-//! 미리보기의 글과 실행할 낱말은 엔진이 준다. 칸을 고치면 앞의 미리보기를 지워 [바꾸기] 가 꺼진다. 새 접두가 생기는 때의 `--user-ack` 도
+//! 미리보기의 글과 실행할 낱말은 엔진이 준다. 칸을 고치면 앞의 미리보기를 지워 [바꾸기] 가 꺼진다. 새 프리픽스가 생기는 때의 `--user-ack` 도
 //! 엔진이 준 낱말에 들어 있고, 그 글을 보고 [바꾸기] 를 누르는 것이 사용자의 확인이다.
 
 use crate::fix_panel::FixPanel;
@@ -9,7 +9,7 @@ use dioxus::prelude::*;
 use pm_manager_model::{rename_argv, trim_input, Preview, RenameTarget};
 
 const FIELD: &str = "w-56 rounded border border-slate-200 px-1 font-mono text-[11px] disabled:bg-slate-50";
-/// 고르는 칸의 접두 값.
+/// 고르는 칸의 프리픽스 값.
 const BY_PREFIX: &str = "prefix";
 
 #[component]
@@ -38,8 +38,8 @@ pub fn RenameDialog(target: RenameTarget, on_close: EventHandler<()>, on_task_re
     let (title, noun) = match &target {
         RenameTarget::Task { .. } => ("task 이름 바꾸기", "이름"),
         RenameTarget::Session { .. } => ("세션 이름 바꾸기", "이름"),
-        RenameTarget::Tickets { .. } if by_prefix() => ("티켓 번호와 접두 바꾸기", "접두"),
-        RenameTarget::Tickets { .. } => ("티켓 번호와 접두 바꾸기", "번호"),
+        RenameTarget::Tickets { .. } if by_prefix() => ("티켓 번호와 프리픽스 바꾸기", "프리픽스"),
+        RenameTarget::Tickets { .. } => ("티켓 번호와 프리픽스 바꾸기", "번호"),
     };
     let prefix = match &target {
         RenameTarget::Tickets { prefix } => Some(prefix.clone().unwrap_or_default()),
@@ -66,7 +66,7 @@ pub fn RenameDialog(target: RenameTarget, on_close: EventHandler<()>, on_task_re
                                  new.set(String::new());
                              },
                         option { value: "number", "티켓 번호" }
-                        option { value: BY_PREFIX, "접두" }
+                        option { value: BY_PREFIX, "프리픽스" }
                     }
                 }
             }

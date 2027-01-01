@@ -139,3 +139,24 @@ fn json_has_one_line_and_every_field() {
         assert!(items.is_empty() || shape(shown.get(key).unwrap()) == shape(detail.get(want).unwrap()), "{key}");
     }
 }
+
+/// 숫자만 적으면 프리픽스를 가리지 않고, 전에 쓰던 번호로도 찾는다. 여럿이면 모두 보인다.
+#[test]
+fn a_bare_number_finds_every_ticket() {
+    let lab = lab("links-number");
+    done(&lab, &["board", "prefix", "set", "pay", "T-0003", "T-0004", "--user-ack", "pay"]);
+    done(&lab, &["board", "prefix", "set", "ops", "T-0005", "--user-ack", "ops"]);
+    let show = |args: &[&str]| lab.pm(None, &[&["board", "show"], args].concat()).run.unwrap();
+    for given in ["4", "0004"] {
+        let run = show(&[given]);
+        assert!(run.code == 0 && run.out.contains("-- T-pay-0002 (open/) --\n"), "{run:?}");
+    }
+    let run = show(&["1"]);
+    let rows = run.out.split_once("(PM 홈)\n").expect("읽은 저장소의 줄").1;
+    assert_eq!((run.code, rows), (0, "T-ops-0001 (open) 다섯째\nT-pay-0001 (open) 정산 내려받끼\nT-0001 (claimed) 쿠폰 칸 T-0001\n하나를 보려면: `pm board show T-0001`\n"));
+    assert_eq!(typed(&lab, &commands(&run.out)[0]).code, 0);
+    let json = show(&["1", "--json"]);
+    assert_eq!((json.code, json.out.as_str(), json.err.as_str()), (1, "", rows));
+    assert!(show(&["6", "--json"]).out.contains("\"id\": \"T-0006\""));
+    assert_eq!(show(&["999"]).code, 2);
+}

@@ -1972,12 +1972,12 @@ pub(crate) struct FileChange {
     pub after: Option<String>,
 }
 
-/// git 은 `diff-tree` 한 번과 글마다 `cat-file` 한 번이다. board 포인터는 뺀다.
-pub(crate) fn commit_changes(ctx: &Ctx, place: Place, commit: &str) -> Result<Vec<FileChange>, PmError> {
-    let repo = Repo::open(ctx, place)?;
+/// 커밋 하나가 바꾼 파일과 그 앞뒤의 블롭. 만들면 앞이, 지우면 뒤가 None 이다. board 포인터는 뺀다.
+type ChangedBlobs = (PathBuf, Option<String>, Option<String>);
+
+fn changed_blobs(repo: &Repo, commit: &str) -> Result<Vec<ChangedBlobs>, PmError> {
     let git = repo.git();
     let out = git.accept(None, &["diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--ignore-submodules=all", commit], &[0])?.stdout;
-    let text = |blob: &str| git.accept(None, &["cat-file", "blob", blob], &[0]).map(|output| output.stdout);
     let mut found = Vec::new();
     let mut tokens = out.split('\0');
     while let (Some(meta), Some(rel)) = (tokens.next().filter(|meta| !meta.is_empty()), tokens.next()) {
@@ -1988,11 +1988,25 @@ pub(crate) fn commit_changes(ctx: &Ctx, place: Place, commit: &str) -> Result<Ve
         if [old_mode, new_mode].contains(&&POINTER_MODE) {
             continue;
         }
-        let before = if *status == "A" { None } else { Some(text(old)?) };
-        let after = if *status == "D" { None } else { Some(text(new)?) };
-        found.push(FileChange { path: repo.at(rel), before, after });
+        let blob = |sha: &str, gone: bool| (!gone).then(|| sha.to_string());
+        found.push((repo.at(rel), blob(old, *status == "A"), blob(new, *status == "D")));
     }
     Ok(found)
+}
+
+/// 커밋 하나가 바꾼 파일과 앞뒤의 글. git 은 `diff-tree` 한 번과 글마다 `cat-file` 한 번이다.
+pub(crate) fn commit_changes(ctx: &Ctx, place: Place, commit: &str) -> Result<Vec<FileChange>, PmError> {
+    let repo = Repo::open(ctx, place)?;
+    let text = |blob: String| repo.git().accept(None, &["cat-file", "blob", &blob], &[0]).map(|output| output.stdout);
+    let read = |(path, before, after): ChangedBlobs| Ok(FileChange { path, before: before.map(text).transpose()?, after: after.map(text).transpose()? });
+    changed_blobs(&repo, commit)?.into_iter().map(read).collect()
+}
+
+/// 커밋 하나가 지운 파일과 만든 파일. git 은 `diff-tree` 한 번이다.
+pub(crate) fn commit_moves(ctx: &Ctx, place: Place, commit: &str) -> Result<(Vec<PathBuf>, Vec<PathBuf>), PmError> {
+    let changed = changed_blobs(&Repo::open(ctx, place)?, commit)?;
+    let pick = |gone: bool| changed.iter().filter(|(_, before, after)| if gone { after.is_none() } else { before.is_none() }).map(|(path, ..)| path.clone()).collect();
+    Ok((pick(true), pick(false)))
 }
 
 fn text_at(ctx: &Ctx, place: Place, commit: &str, path: &Path) -> Result<Option<String>, PmError> {

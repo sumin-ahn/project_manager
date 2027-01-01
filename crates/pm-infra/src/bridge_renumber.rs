@@ -12,7 +12,7 @@ use crate::install_files::{ensure_dest_dir, write_dest_atomic};
 use crate::paths::{display, tasks_dir, tickets_dir};
 use crate::record_push::{changed_paths, committed_text, committed_with, git_path, in_base, once_committed, receive, remote_text, remote_view, unsent_paths, Place, RemoteView};
 use crate::stores::rounds_dir;
-use crate::ticket_store::{canonical_ticket_id, cluster_tickets, clusters_dir, next_id, ticket_document};
+use crate::ticket_store::{canonical_ticket_id, cluster_tickets, clusters_dir, next_number, ticket_document};
 use pm_core::cluster_rules::{CLUSTER_ID_PREFIX, CLUSTER_STATUS_OPEN};
 use pm_core::exit::PmError;
 use pm_core::install_rules::BACKUP_DIR_NAME;
@@ -289,11 +289,12 @@ fn free_id(ctx: &Ctx, id: &str, taken: &[(String, PathBuf)], drafts: &[PathBuf],
     for draft in drafts {
         known.extend(canonical_ticket_id(draft).map_err(engine)?);
     }
-    let mut number = ticket_id_number(&next_id(&ctx.home, ctx.out, prefix.as_deref()).map_err(engine)?).map_err(engine)?.unwrap_or(1);
+    let next = next_number(&ctx.home, ctx.out, prefix.as_deref()).map_err(engine)?;
+    let mut number = next.number;
     for other in known.iter().filter(|other| fold(other) == fold(id)) {
         number = number.max(ticket_id_number(other).map_err(engine)?.unwrap_or(0) + 1);
     }
-    Ok(format_ticket_id(prefix.as_deref(), number))
+    Ok(format_ticket_id(prefix.as_deref(), number, next.digits))
 }
 
 /// 초안과 다른 PC 의 티켓이 저마다 같은 묶음에 들었다고 적었으면, 커밋된 그 묶음 기록의 번호가 어느 쪽인지 정할 수 없다. 커밋하지 않은
