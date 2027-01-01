@@ -13,7 +13,7 @@ use pm_core::git_hook_rules::HOME_HOOK_INSTALLED;
 use pm_core::ticket_access::AreaRow;
 use pm_core::ticket_rules::validate_prefix;
 use pm_infra::areas_store::{
-    append_row, id_prefix, registered_prefixes, require_home_git_top, self_repo_coordinates, set_cell, NewAreaRow,
+    append_row, id_prefix, require_home_git_top, self_repo_coordinates, set_cell, NewAreaRow,
 };
 use pm_infra::board_git::{self, configure_board_submodule};
 use pm_infra::conf_lint::lint_local_conf_keys;
@@ -33,8 +33,6 @@ use pm_pycompat::pyfmt::{py_repr_str, py_strip};
 /// 완료 안내(`INIT_GUIDE`, Python 글 그대로). `{mode}`·`{id_line}` 자리를 채운다.
 pub(crate) const INIT_GUIDE: &str = "─ init 완료 — 이 clone setup 끝 ({mode}) ─\n  3계층: 엔진(upstream) / 공유상태(main: board·status·log·ADR) / per-clone 로컬(local.conf · git-ignored)\n  규칙: 내구 진실은 공유 채널에만 · 공유 파일 직접 난편집 금지\n  ID:   {id_line}\n";
 const PREFIX_SURFACE: &str = "board init --prefix";
-/// 완료 안내가 카테고리 모호로 가는 등록 카테고리 수.
-const AMBIGUOUS_CATEGORY_COUNT: usize = 2;
 const NOTHING_WRITTEN: &str = "등록·conf 어떤 것도 쓰지 않았다";
 
 fn reject(text: String) -> PmError {
@@ -240,22 +238,12 @@ fn register(
     Ok(message)
 }
 
-/// 완료 안내 — 이 클론에서 `pm board new` 가 실제로 낼 ID 꼴(등록 카테고리가 둘 이상이면 모호).
+/// 완료 안내 — 이 클론에서 `pm board new` 가 실제로 낼 ID 꼴(등록 카테고리가 둘 이상이면 프리픽스 없음).
 fn completion_guide(ctx: &Ctx, repo_name: &str) -> Result<(), PmError> {
     let issued = id_prefix(&ctx.home, None)?;
-    let ambiguous = issued.is_none() && registered_prefixes(&ctx.home)?.len() >= AMBIGUOUS_CATEGORY_COUNT;
-    let (mode, id_line) = if ambiguous {
-        (
-            format!("repo {repo_name} · 카테고리 모호(등록 카테고리 ≥2)"),
-            "무명시 `pm board new` 발행 불가 — 등록 카테고리가 여럿이다. `pm board new --prefix <PFX> --user-ack <PFX>` 로 명시하거나 task prefix 를 지정하라(`pm config task prefix <task> <PFX>`).".to_string(),
-        )
-    } else {
-        let idfmt = issued.as_deref().map_or_else(|| "T-NNNN (none 카테고리)".to_string(), |prefix| format!("T-{prefix}-NNN"));
-        (
-            format!("repo {repo_name} · 카테고리 {}", issued.as_deref().unwrap_or("none(무prefix)")),
-            format!("`pm board new` 로 {idfmt} 발행"),
-        )
-    };
+    let idfmt = issued.as_deref().map_or_else(|| "T-NNNN (none 카테고리)".to_string(), |prefix| format!("T-{prefix}-NNNN"));
+    let mode = format!("repo {repo_name} · 카테고리 {}", issued.as_deref().unwrap_or("none(무prefix)"));
+    let id_line = format!("`pm board new` 로 {idfmt} 발행");
     let guide = INIT_GUIDE.replace("{mode}", &mode).replace("{id_line}", &id_line);
     for line in guide.split('\n') {
         ctx.out.line(line);
@@ -378,7 +366,7 @@ mod tests {
         assert_eq!(code, "0", "{out}");
         assert!(out.starts_with("[승인 감사]"), "{out}");
         assert!(out.contains("✓ areas.md 등록: repo=home | prefix=acct | "), "{out}");
-        assert!(out.contains("(repo home · 카테고리 acct) ─\n") && out.contains("  ID:   `pm board new` 로 T-acct-NNN 발행\n"), "{out}");
+        assert!(out.contains("(repo home · 카테고리 acct) ─\n") && out.contains("  ID:   `pm board new` 로 T-acct-NNNN 발행\n"), "{out}");
         let conf = home.read(LOCAL_CONF);
         assert!(!conf.contains("identity.") && !conf.contains("prefix"), "{conf}");
         let (code, out, _) = init(&home, &InitArgs { prefix: Some("ACCT".into()), ..args() });
@@ -393,7 +381,7 @@ mod tests {
         assert_eq!(rows(&other).len(), 1);
         assert_eq!(id_prefix(&other.home, None).unwrap().as_deref(), Some("home"));
         let out_sink = &other.out;
-        assert_eq!(pm_infra::ticket_store::next_id(&other.home, out_sink, Some("home")).unwrap(), "T-home-001");
+        assert_eq!(pm_infra::ticket_store::next_id(&other.home, out_sink, Some("home")).unwrap(), "T-home-0001");
     }
 
     /// `test_cmd_init_fold_reuses_registered_canonical_prefix`, `test_cmd_init_fold_reuses_ticket_prefix_canonical_case`,
@@ -546,17 +534,16 @@ mod tests {
         assert!(!twice.path(LOCAL_CONF).exists(), "실패한 init 이 local.conf 를 썼다");
     }
 
-    /// `test_completion_surface_flags_ambiguity_instead_of_a_bare_id_it_cannot_issue` — 등록 카테고리가 둘이면 완료 안내가 무접두 ID 를
-    /// 내지 않고 `--prefix <PFX>` 를 가리킨다.
+    /// 등록 카테고리가 둘이면 프리픽스 없이 만든다고 안내한다.
     #[test]
-    fn completion_guide_flags_ambiguity() {
+    fn completion_guide_with_two_prefixes() {
         let home = home();
         init(&home, &args());
         home.write(AREAS, &format!("{}| other | ops |  |  | other_1 |  |  |  |\n", home.read(AREAS)));
         let (code, out, _) = init(&home, &prefixed("acct", Some("회계")));
         assert_eq!(code, "0", "{out}");
-        assert!(out.contains("(repo home · 카테고리 모호(등록 카테고리 ≥2)) ─\n"), "{out}");
-        assert!(out.contains("--prefix <PFX>") && !out.contains("T-NNNN (none 카테고리)") && !out.contains("세션이 바인딩") && !out.contains("세션 미바인딩"), "{out}");
+        assert!(out.contains("(repo home · 카테고리 none(무prefix)) ─\n"), "{out}");
+        assert!(out.contains("T-NNNN (none 카테고리)") && !out.contains("세션이 바인딩") && !out.contains("세션 미바인딩"), "{out}");
     }
 
     /// 설계 D7 — local.conf 를 읽지 못하는 홈(UTF-8 아님)은 등록부(칸 고치기 갈래 포함)를 바꾸기 전에 엔진 오류로 멈춘다(부분 init 없음).

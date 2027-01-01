@@ -208,7 +208,7 @@ fn TaskPanel(task: TaskRow, held: Vec<SlotRow>, remote: Option<Entry>, sessions:
                                  let prefix = task.prefix.clone();
                                  move |_| on_rename.call(RenameTarget::Tickets { prefix: prefix.clone() })
                              },
-                             "티켓 번호와 접두 바꾸기" }
+                             "티켓 번호와 프리픽스 바꾸기" }
                 }
                 TaskRowActions { row: task.clone() }
             }

@@ -455,7 +455,8 @@ fn made_same_number_homes(tag: &str, split: bool, cluster: &str, pushed: bool) -
     let second = UpdateHome { tmp: Tmp::new(&format!("{tag}-two")), home: copy };
     let draft = |line: &str, extra: &str| format!("---\nid: T-0005\ntitle: t\nstatus: draft\n{extra}---\n\n{line}\n");
     let put = |home: &UpdateHome, rel: &str, text: &str| write(&home.path(&format!("{tickets}/{rel}")), text.as_bytes());
-    put(&first, ".drafts/T-0005-coupon.md", &draft("첫 PC 의 쿠폰", ""));
+    // 제목이 숫자로 끝나 이름만으로는 번호가 갈린다.
+    put(&first, ".drafts/T-0005-coupon-2.md", &draft("첫 PC 의 쿠폰", ""));
     put(&first, "rounds/T-0005/01-architect.md", "## 설계 (architect · 2026-12-26)\n\n첫 PC 의 설계\n");
     put(&first, "clusters/C-first.md", &cluster_record("C-first", "T-0005"));
     put(&second, ".drafts/T-0005-refund.md", &draft("둘째 PC 의 환불. T-0005 의 설계를 본다", &format!("cluster: {cluster}\n")));
@@ -490,7 +491,7 @@ fn a_draft_number_used_by_another_pc_moves() {
         let tickets = if split { TICKETS } else { ".project_manager/wiki/tickets" };
         let run = second.pm(args);
         assert_eq!(run.code, 0, "{tag}\n{}\n{}", run.out, run.err);
-        assert!(run.out.contains("  [board] 초안의 번호를 바꿨다: T-0005 → T-0007. 다른 PC 가 T-0005 를 쓴다(T-0005-coupon.md) (백업: "), "{}", run.out);
+        assert!(run.out.contains("  [board] 초안의 번호를 바꿨다: T-0005 → T-0007. 다른 PC 가 T-0005 를 쓴다(T-0005-coupon-2.md) (백업: "), "{}", run.out);
         let texts = run.out.lines().find(|line| line.starts_with("  [board] 그 번호를 함께 바꾼 글: ")).unwrap_or_else(|| panic!("{}", run.out));
         for name in ["rounds/T-0007/01-architect.md", ".drafts/T-0006-next.md", if cluster == "C-two" { "clusters/C-two.md" } else { "clusters/C-T-0007.md" }] {
             assert!(texts.contains(name), "{texts}");
@@ -498,7 +499,7 @@ fn a_draft_number_used_by_another_pc_moves() {
         assert!(!run.out.contains("정할 수 없어"), "{}", run.out);
         let (repo, folder) = if split { ("board.git", "tickets") } else { ("home.git", tickets) };
         let remote = |rel: &str| git(&first.tmp, &first.tmp.0.join(repo), &["show", &format!("main:{folder}/{rel}")]);
-        assert!(remote("draft/T-0005-coupon.md").contains("첫 PC 의 쿠폰") && remote("rounds/T-0005/01-architect.md").contains("첫 PC 의 설계"));
+        assert!(remote("draft/T-0005-coupon-2.md").contains("첫 PC 의 쿠폰") && remote("rounds/T-0005/01-architect.md").contains("첫 PC 의 설계"));
         let moved = remote("draft/T-0007-refund.md");
         let moved_cluster = if cluster == "C-two" { "C-two" } else { "C-T-0007" };
         assert!(moved.contains("id: T-0007\n") && moved.contains("둘째 PC 의 환불. T-0007 의 설계를 본다") && moved.contains(&format!("cluster: {moved_cluster}\n")), "{moved}");
@@ -747,13 +748,13 @@ fn a_reopened_draft_is_not_another_pcs_ticket() {
 #[test]
 fn a_cluster_both_pcs_claim_is_not_guessed() {
     let (first, second) = same_number_homes("brec-num-both", true, "C-two", true);
-    let coupon = format!("{TICKETS}/draft/T-0005-coupon.md");
+    let coupon = format!("{TICKETS}/draft/T-0005-coupon-2.md");
     write(&first.path(&coupon), first.read(&coupon).replace("status: draft\n", "status: draft\ncluster: C-two\n").as_bytes());
     git(&first.tmp, &first.path(BOARD), &["commit", "-q", "-am", "cluster"]);
     git(&first.tmp, &first.path(BOARD), &["push", "-q", "origin", "HEAD:main"]);
     let run = second.pm(&["update"]);
     let draft = format!("{TICKETS}/.drafts/T-0005-refund.md");
-    assert!(run.code == 1 && run.err.contains("(T-0005-coupon.md) 가 모두 묶음 C-two 에 들었다고 적혀 있어") && run.err.contains("`cluster:` 를 `null` 로 고치고"), "{}\n{}", run.out, run.err);
+    assert!(run.code == 1 && run.err.contains("(T-0005-coupon-2.md) 가 모두 묶음 C-two 에 들었다고 적혀 있어") && run.err.contains("`cluster:` 를 `null` 로 고치고"), "{}\n{}", run.out, run.err);
     assert!(second.path(&draft).is_file() && second.path(&format!("{TICKETS}/rounds/T-0005/01-architect.md")).is_file());
     write(&second.path(&draft), second.read(&draft).replace("cluster: C-two", "cluster: null").as_bytes());
     let run = second.pm(&["update"]);

@@ -75,11 +75,11 @@ fn sorted(items: &[&str]) -> Vec<String> {
 enum Surface {
     New,
     Rename,
-    Merge,
+    Set,
     Reid,
 }
 
-const SURFACES: [Surface; 4] = [Surface::New, Surface::Rename, Surface::Merge, Surface::Reid];
+const SURFACES: [Surface; 4] = [Surface::New, Surface::Rename, Surface::Set, Surface::Reid];
 
 impl Surface {
     /// 준비(옮길 티켓)와 명령 인자.
@@ -90,9 +90,9 @@ impl Surface {
                 seed(home, "T-old-001");
                 vec!["prefix".into(), "rename".into(), "old".into(), target.into()]
             }
-            Surface::Merge => {
+            Surface::Set => {
                 seed(home, "T-old-001");
-                vec!["prefix".into(), "merge".into(), "old".into(), "--into".into(), target.into()]
+                vec!["prefix".into(), "set".into(), target.into(), "T-old-001".into()]
             }
             Surface::Reid => {
                 seed(home, "T-0036");
@@ -144,6 +144,12 @@ fn prefix_surface_matrix_calls_shared_loader() {
                 for want in ["1순위: 사용자에게", "현재 카테고리", "부차 수단"] {
                     assert!(result.err.contains(want), "{surface:?} {name}: {want}: {result:?}");
                 }
+                if !matches!(surface, Surface::New) {
+                    // 보인 명령을 그대로 치면 된다.
+                    let typed = result.err.split("사용자가 확인했으면: `pm board ").nth(1).unwrap().split('`').next().unwrap();
+                    let again = home.pm(&typed.split(' ').collect::<Vec<_>>());
+                    assert!(again.code == 0 && ids(&home) != before, "{typed}: {again:?}");
+                }
             } else {
                 assert!(!result.out.contains("[승인 감사]"), "{surface:?} {name}: {result:?}");
             }
@@ -180,10 +186,10 @@ fn cmd_new_derived_prefixes_share_canonical_check() {
                 assert!(result.err.contains("'AAA'") && result.err.contains("'aaa'"), "{label}: {}", result.err);
             } else {
                 assert_eq!(result.code, 0, "{label}: {result:?}");
-                assert_eq!(ids(&home), sorted(&["T-AAA-001"]), "{label}");
+                assert_eq!(ids(&home), sorted(&["T-AAA-0001"]), "{label}");
                 assert!(!result.err.contains("case 변형이 2개 이상"), "{label}: {}", result.err);
                 if derived == "task" {
-                    let (fm, _) = common::load(&home.at("T-AAA-001", "open"));
+                    let (fm, _) = common::load(&home.at("T-AAA-0001", "open"));
                     assert!(common::get_str(&fm, "created_by").unwrap().ends_with("/job"), "{fm:?}");
                 }
             }
@@ -270,7 +276,7 @@ fn run_while_board_lock_held(home: &Home, argv: &[String]) -> Run {
 /// 접두 승인이 필요하다는 안내를 낸다(티켓 그대로).
 #[test]
 fn relabel_dry_run_needs_no_ack_but_reports_execution_requirement() {
-    for surface in [Surface::Rename, Surface::Merge, Surface::Reid] {
+    for surface in [Surface::Rename, Surface::Set, Surface::Reid] {
         let home = home("ackdry");
         let mut argv = surface.prepare(&home, "fresh", None);
         if matches!(surface, Surface::Reid) {
@@ -282,20 +288,21 @@ fn relabel_dry_run_needs_no_ack_but_reports_execution_requirement() {
         let result = run_while_board_lock_held(&home, &argv);
         assert_eq!(result.code, 0, "{surface:?}: {result:?}");
         assert_eq!(ids(&home), before, "{surface:?}");
-        assert!(result.out.contains("  새 접두 fresh 이 생긴다. 사용자가 확인하면 실행한다\n") && result.out.ends_with(" --user-ack fresh`\n"), "{surface:?}: {}", result.out);
+        assert!(result.out.contains("  새 프리픽스 fresh 가 생긴다. 사용자가 확인하면 실행한다\n") && result.out.ends_with(" --user-ack fresh`\n"), "{surface:?}: {}", result.out);
     }
 }
 
-/// `test_relabel_empty_map_noop_needs_no_ack_or_lock` — 옮길 티켓이 없으면 승인도 잠금도 없이 "바뀐 것 없음" 으로 끝난다.
+/// 옮길 티켓이 없으면 승인도 잠금도 없이 끝난다.
 #[test]
 fn relabel_empty_map_noop_needs_no_ack_or_lock() {
-    let argvs: [&[&str]; 2] = [&["prefix", "rename", "ghost", "fresh"], &["prefix", "merge", "ghost", "--into", "fresh"]];
+    let argvs: [&[&str]; 2] = [&["prefix", "rename", "ghost", "fresh"], &["prefix", "set", "fresh", "T-fresh-001"]];
     for argv in argvs {
         let home = home("acknoop");
+        seed(&home, "T-fresh-001");
         let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         let result = run_while_board_lock_held(&home, &argv);
         assert_eq!(result.code, 0, "{argv:?}: {result:?}");
-        assert!(result.out.contains("바뀐 것 없음"), "{argv:?}: {}", result.out);
+        assert!(result.out.ends_with("바꿀 것이 없다\n"), "{argv:?}: {}", result.out);
         assert!(!result.err.contains("사용자 명시 승인"), "{argv:?}: {}", result.err);
     }
 }

@@ -1,22 +1,18 @@
-//! 파이썬 대조: `tools/twoway/gen_prefix_rule_cases.py` 가 Python 판 접두 규칙(rename·merge 맵, 충돌, 등록부 접두 칸
-//! 비우기, 작은 글 규칙)을 입력마다 돌려 적은 결과와 Rust 결과가 같은가.
+//! 파이썬 대조: `tools/twoway/gen_prefix_rule_cases.py` 가 Python 판 접두 규칙(등록부 접두 칸 비우기, 작은 글 규칙)을 입력마다 돌려 적은 결과와 Rust 결과가 같은가.
 //!
-//! 자료 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 모든 줄이 세 묶음 가운데 하나에 맡겨졌는지는
+//! 자료 한 줄은 `묶음 이름<TAB>입력 JSON hex<TAB>결과 JSON hex` 다. 모든 줄이 두 묶음 가운데 하나에 맡겨졌는지는
 //! `rows` 가 본다.
 
 use pm_core::areas_rules::replace_prefix_cells;
 use pm_core::idea_rules::{idea_list_line, NO_IDEAS_LINE};
-use pm_core::prefix_rules::{
-    detect_collisions, format_ticket_id, merge_append_map, merge_reorder_map, parse_prefix_arg, prefix_list_lines, rename_map,
-    validate_dst_prefix, IdMap, PrefixBucket, PrefixTicket,
-};
+use pm_core::prefix_rules::{parse_prefix_arg, prefix_list_lines, validate_dst_prefix, PrefixBucket};
 use pm_core::ticket_rules::{ticket_id_number, ticket_prefix};
 use pm_core::wiki_lint::{family_scope, valid_family_scope};
 use pm_pycompat::pyjson::{loads, JValue};
 use pm_pycompat::pyyaml::{safe_load, Value};
 
 const FIXTURE: &str = include_str!("fixtures/prefix_rule_cases.hex");
-const GROUPS: [&str; 3] = ["maps", "areas_clear", "small"];
+const GROUPS: [&str; 2] = ["areas_clear", "small"];
 
 fn unhex(s: &str) -> String {
     String::from_utf8((0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()).unwrap()
@@ -54,53 +50,8 @@ fn items(value: &JValue) -> &[JValue] {
     }
 }
 
-fn pairs(value: &JValue) -> IdMap {
-    items(value).iter().map(|pair| (text(&items(pair)[0]).to_string(), text(&items(pair)[1]).to_string())).collect()
-}
-
 fn strings(value: &JValue) -> Vec<String> {
     items(value).iter().map(|item| text(item).to_string()).collect()
-}
-
-fn options(value: &JValue) -> Vec<Option<String>> {
-    items(value).iter().map(|item| opt(item).map(str::to_string)).collect()
-}
-
-fn tickets(value: &JValue) -> Vec<PrefixTicket> {
-    items(value)
-        .iter()
-        .map(|ticket| PrefixTicket {
-            id: text(ticket.get("id").unwrap()).to_string(),
-            num: ticket.get("num").unwrap().as_int().unwrap() as u64,
-            prefix: opt(ticket.get("prefix").unwrap()).map(str::to_string),
-            created: text(ticket.get("created").unwrap()).to_string(),
-        })
-        .collect()
-}
-
-#[test]
-fn maps_match_python() {
-    let mut failures = Vec::new();
-    for (input, want) in rows("maps") {
-        let args = items(&input);
-        let (kind, set, extra) = (text(&args[0]), tickets(&args[1]), items(&args[2]));
-        let got: Vec<String> = match kind {
-            "rename" => flat(rename_map(opt(&extra[0]), opt(&extra[1]), &set)),
-            "append" => flat(merge_append_map(&options(&extra[0]), opt(&extra[1]), &set)),
-            "reorder" => flat(merge_reorder_map(&options(&extra[0]), opt(&extra[1]), &set)),
-            "collisions" => detect_collisions(&pairs(&extra[0]), &strings(&extra[1])).unwrap(),
-            other => panic!("모르는 맵 종류: {other}"),
-        };
-        let want: Vec<String> = if kind == "collisions" { strings(&want) } else { flat(pairs(&want)) };
-        if got != want {
-            failures.push(format!("{kind} {extra:?}\nwant {want:?}\ngot {got:?}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}건 불일치:\n{}", failures.len(), failures.join("\n----\n"));
-}
-
-fn flat(map: IdMap) -> Vec<String> {
-    map.into_iter().map(|(old, new)| format!("{old}→{new}")).collect()
 }
 
 /// Python 의 줄바꿈 번역 읽기(`\r\n`·`\r` → `\n`).
@@ -134,10 +85,6 @@ fn small_rules_match_python() {
         kinds.insert(kind.to_string());
         match kind {
             "parse" => assert_eq!(parse_prefix_arg(text(&args[1])).as_deref(), opt(&want), "{args:?}"),
-            "format" => {
-                let num = args[2].as_int().unwrap() as u64;
-                assert_eq!(format_ticket_id(opt(&args[1]), num), text(&want), "{args:?}");
-            }
             "validate_dst" => {
                 let raw = text(&args[1]);
                 let parsed = parse_prefix_arg(raw);
@@ -180,6 +127,6 @@ fn small_rules_match_python() {
             other => panic!("모르는 small 종류: {other}"),
         }
     }
-    let expected = ["family_scope", "format", "idea_list", "parse", "prefix_list", "scope_valid", "validate_dst"];
+    let expected = ["family_scope", "idea_list", "parse", "prefix_list", "scope_valid", "validate_dst"];
     assert_eq!(kinds.iter().map(String::as_str).collect::<Vec<_>>(), expected);
 }

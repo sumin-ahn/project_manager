@@ -11,14 +11,15 @@ use crate::record_push::Edits;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::home::Home;
 use pm_core::platform::Os;
-use pm_core::prefix_rules::format_ticket_id;
+use pm_core::prefix_rules::{ticket_id_digits, NextNumber, FIRST_DIGITS};
 use pm_core::rename_rules::{former_names, FORMERLY};
 use pm_core::ticket_rules::{
-    parse_ticket_text, py_decimal_value, ticket_id_from_filename, ticket_id_number, ticket_prefix, TicketParseError,
+    fold_key, parse_ticket_text, py_decimal_value, ticket_id_from_filename, ticket_id_number, ticket_ids_in_name, ticket_prefix, TicketParseError,
     IDEA_STATUS_DIRS, STATUS_DIRS,
 };
 use pm_pycompat::pyfmt::{py_repr_str, py_rstrip, py_str, py_strip};
 use regex::Regex;
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use pm_pycompat::pyyaml::{safe_dump, Value};
 use std::path::{Path, PathBuf};
@@ -393,55 +394,64 @@ pub fn ticket_now(home: &Home, out: &Out, id: &str) -> Result<Option<String>, Pm
     Ok(former_ids(home, out)?.into_iter().find(|(former, _)| former == id).map(|(_, now)| now))
 }
 
-/// `fold`(소문자 접두, 무접두는 None)의 지난 번호 가운데 가장 큰 것.
-fn highest_former(home: &Home, out: &Out, fold: Option<&str>) -> Result<u64, EngineError> {
-    let mut highest = 0;
-    for (former, _) in former_ids(home, out)? {
-        if ticket_prefix(&former).map(|prefix| prefix.to_lowercase()).as_deref() == fold {
-            highest = highest.max(ticket_id_number(&former)?.unwrap_or(0));
+/// 그 숫자를 번호로 쓰거나 전에 쓴 티켓(번호, 상태, 경로). 프리픽스를 가리지 않는다.
+pub fn tickets_numbered(home: &Home, out: &Out, number: u64) -> Result<Vec<(String, String, PathBuf)>, EngineError> {
+    let mut wanted = BTreeSet::new();
+    for (former, now) in former_ids(home, out)? {
+        wanted.extend((ticket_id_number(&former)? == Some(number)).then_some(now));
+    }
+    let mut found = Vec::new();
+    for (status, dir) in search_dirs(home) {
+        for path in sorted_glob(&dir, "T-*.md")? {
+            let Some(id) = canonical_ticket_id(&path)? else { continue };
+            if wanted.contains(&id) || ticket_id_number(&id)? == Some(number) {
+                found.push((id, status.to_string(), path));
+            }
         }
     }
-    Ok(highest)
+    Ok(found)
 }
 
-/// `_next_prefixed_id(home, prefix)` — 발행 ID 와 지난 번호의 접두를 대소문자 접어 같은 시리즈의 최대 번호 + 1. 정본 대소문자는 가장 낮은
-/// `(번호, ID)` 티켓의 것이고 시리즈가 없으면 입력 표기다.
-pub fn next_prefixed_id(home: &Home, out: &Out, prefix: &str) -> Result<String, EngineError> {
-    let fold = prefix.to_lowercase();
-    let mut max_num: u64 = 0;
-    let mut lowest: Option<(u64, String)> = None;
+/// 그 프리픽스의 다음 번호. 번호와 지난 번호의 프리픽스를 대소문자 접어 모은다. 표기는 번호가 가장 작은 티켓의 것이고, 쓰는 티켓이 없으면
+/// `prefix` 그대로다. 프리픽스가 없는 번호는 파일 이름에서 읽는다.
+pub fn next_number(home: &Home, out: &Out, prefix: Option<&str>) -> Result<NextNumber, EngineError> {
+    let prefix = prefix.filter(|prefix| !prefix.is_empty());
+    let fold = fold_key(prefix);
+    let mut found: Vec<(u64, String)> = Vec::new();
     for status in STATUS_DIRS {
         let dir = tickets_dir(home).join(status);
         for name in glob_names(&dir, "T-*.md")? {
-            let Some(tid) = issued_ticket_id(home, &dir.join(&name), out)? else { continue };
-            let Some(tid_prefix) = ticket_prefix(&tid) else { continue };
-            if tid_prefix.to_lowercase() != fold {
-                continue;
-            }
-            let Some(num) = ticket_id_number(&tid)? else { continue };
-            max_num = max_num.max(num);
-            if lowest.as_ref().is_none_or(|current| (num, &tid) < (current.0, &current.1)) {
-                lowest = Some((num, tid));
-            }
+            let id = match prefix {
+                Some(_) => issued_ticket_id(home, &dir.join(&name), out)?,
+                None if prefixed_digits(&dir.join(&name), &name)? => None,
+                None => legacy_name_re().captures(&name).map(|found| format!("T-{}", &found[1])),
+            };
+            let Some(id) = id.filter(|id| fold_key(ticket_prefix(id).as_deref()) == fold) else { continue };
+            found.extend(ticket_id_number(&id)?.map(|number| (number, id)));
         }
     }
-    let canonical = match &lowest {
-        Some((_, tid)) => ticket_prefix(tid).expect("접두를 가진 ID"),
-        None => prefix.to_string(),
-    };
-    let next = max_num.max(highest_former(home, out, Some(&fold))?).checked_add(1).ok_or_else(|| EngineError::new("범위 초과", "다음 번호가 u64 범위를 넘는다".to_string()))?;
-    Ok(format_ticket_id(Some(&canonical), next))
+    let mut former = Vec::new();
+    for (id, _) in former_ids(home, out)?.into_iter().filter(|(id, _)| fold_key(ticket_prefix(id).as_deref()) == fold) {
+        former.extend(ticket_id_number(&id)?.map(|number| (number, id)));
+    }
+    let written = found.iter().min().and_then(|(_, id)| ticket_prefix(id));
+    let last = found.iter().chain(&former).map(|(number, id)| (*number, ticket_id_digits(id))).max();
+    let number = last.map_or(0, |(number, _)| number).checked_add(1).ok_or_else(|| EngineError::new("범위 초과", "다음 번호가 u64 범위를 넘는다".to_string()))?;
+    Ok(NextNumber { written: written.or_else(|| prefix.map(str::to_string)), number, digits: last.map_or(FIRST_DIGITS, |(_, digits)| digits), used: last.is_some() })
 }
 
-/// `_next_id(home, prefix)` — 접두가 있으면 그 시리즈, 없으면 파일 이름 `T-(\d+)-` 와 지난 번호의 최대 + 1 을 `T-NNNN` 으로.
-pub fn next_id(home: &Home, out: &Out, prefix: Option<&str>) -> Result<String, EngineError> {
-    match prefix.filter(|p| !p.is_empty()) {
-        Some(prefix) => next_prefixed_id(home, out, prefix),
-        None => {
-            let next = next_numeric_id(&tickets_dir(home), &STATUS_DIRS, "T-*.md", legacy_name_re())?;
-            Ok(format_ticket_id(None, next.max(highest_former(home, out, None)?.saturating_add(1))))
-        }
+/// 숫자로만 된 프리픽스의 티켓(`T-2027-0001`)인가. 이름이 갈릴 때만 머리말을 읽고, 읽지 못하면 아닌 것으로 보아 이름의 숫자를 센다.
+fn prefixed_digits(path: &Path, name: &str) -> Result<bool, EngineError> {
+    if ticket_ids_in_name(name).len() < 2 {
+        return Ok(false);
     }
+    let Ok((fm, _)) = load_ticket(path) else { return Ok(false) };
+    Ok(fm.get("id").is_some() && issued_id_from(path, Some(&fm))?.is_some_and(|id| ticket_prefix(&id).is_some()))
+}
+
+/// 새 티켓의 번호.
+pub fn next_id(home: &Home, out: &Out, prefix: Option<&str>) -> Result<String, EngineError> {
+    Ok(next_number(home, out, prefix)?.id())
 }
 
 /// `_next_idea_id(home)` — idea 파일 이름 `(\d+)-` 의 최대 + 1 을 네 자리로.

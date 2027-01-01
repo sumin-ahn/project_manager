@@ -44,6 +44,8 @@ gone-arg	ticket_finish	--legacy-base-rev
 gone-arg	board lint	--gate
 gone-arg	board reid	--task
 gone-arg	board discard	--task
+gone-arg	board prefix	--into
+gone-arg	board prefix	--reorder-chronological
 gone-arg	pm_adr new	--amends
 gone-arg	pm_handoff	--ack-dirty
 gone-arg	pm_handoff	--auto-trigger

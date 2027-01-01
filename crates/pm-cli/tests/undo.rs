@@ -1,7 +1,8 @@
 //! 고치는 명령이 한 것을 되돌리는 `pm undo`(T-1210).
 
-use crate::board_edit::{commands, done, lab, place, refused, state, ticket, typed, OTHER};
+use crate::board_edit::{commands, done, lab, place, put, refused, state, ticket, typed, OTHER};
 use crate::common::Home;
+use crate::prefix_set::texts;
 use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION, TASK};
 
 /// 두 저장소의 커밋된 글 전부와 작업 폴더의 고친 것.
@@ -13,7 +14,7 @@ fn trees(lab: &SessionLab) -> Vec<String> {
 }
 
 /// 결과의 끝 줄에 적힌 되돌리는 명령의 커밋.
-fn undo_of(out: &str) -> String {
+pub fn undo_of(out: &str) -> String {
     commands(out).last().unwrap().strip_prefix("pm undo ").unwrap_or_else(|| panic!("{out}")).to_string()
 }
 
@@ -43,6 +44,56 @@ fn every_fix_goes_back_to_the_same_bytes() {
         assert_eq!(done(&lab, &["undo", &undo_of(&fixed)]), "이미 되돌아가 있다\n");
         assert_eq!(trees(&lab), before, "{args:?}");
     }
+}
+
+/// 제목이 숫자로 끝나 이름만으로는 번호가 갈리는 티켓도 고침과 번호 바꾸기를 되돌린다.
+#[test]
+fn a_name_that_reads_two_ways_goes_back() {
+    let lab = lab("undo-names");
+    for (name, title) in [("T-0008-phase-2", "phase 2"), ("T-pay-0009-phase-2", "phase 2"), ("T-0010-결제-2", "결제 2"), ("T-0011-2027", "2027")] {
+        put(&lab, "open", name, title, "depends_on: []\ntier: normal\n");
+    }
+    lab.commit_board("이름");
+    let ids = ["T-0008", "T-pay-0009", "T-0010", "T-0011"];
+    for args in [&[&["board", "edit"], &ids[..], &["--tier", "hard"]].concat()[..], &["board", "edit", "T-0003", "--title", "Phase 2"], &["board", "edit", "T-0008", "--title", "3"], &["board", "edit", "T-0011", "--title", "넷"]] {
+        let before = trees(&lab);
+        let fixed = done(&lab, args);
+        done(&lab, &["undo", &undo_of(&fixed)]);
+        assert_eq!(trees(&lab), before, "{args:?}");
+    }
+    let before = texts(&lab);
+    for prefix in ["ops", "2027"] {
+        let out = done(&lab, &[&["board", "prefix", "set", prefix], &ids[..], &["--user-ack", prefix]].concat());
+        assert!(out.contains(&format!("T-0008 → T-{prefix}-0001")), "{out}");
+        let back = done(&lab, &["undo", &undo_of(&out)]);
+        assert_eq!(texts(&lab), before, "{back}");
+        done(&lab, &["undo", &undo_of(&back)]);
+        done(&lab, &["undo", &undo_of(&out)]);
+        assert_eq!(texts(&lab), before);
+    }
+}
+
+/// 티켓 없이 등록부의 칸만 비운 것은 되돌리지 않고, 그대로 쳐서 되는 명령을 보인다.
+#[test]
+fn a_cleared_default_prefix_shows_how_to_set_it() {
+    let lab = lab("undo-cells");
+    let areas = lab.board().join("areas.md");
+    write(&areas, "| repo | prefix | git | verify | owner | base | protected | area_owner | ci | ask | release |\n|---|---|---|---|---|---|---|---|---|---|---|\n| shop | pay | | | | | | | | | |\n");
+    lab.commit_board("areas");
+    let out = lab.pm(None, &["board", "prefix", "rename", "pay", "none"]).run.unwrap();
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(!std::fs::read_to_string(&areas).unwrap().contains("pay"));
+    let sha = lab.slots.git(&lab.board(), &["rev-parse", "HEAD"]);
+    let said = refused(&lab, &["undo", sha.trim()]);
+    assert!(!said.contains("거꾸로"), "{said}");
+    let commands = commands(&said);
+    assert_eq!(commands, ["pm config task prefix <task> pay --user-ack pay", "pm board init --repo <저장소> --prefix pay --user-ack pay"], "{said}");
+    for command in &commands {
+        let run = typed(&lab, &command.replace("<task>", TASK).replace("<저장소>", "shop"));
+        assert_eq!(run.code, 0, "{run:?}");
+    }
+    assert!(std::fs::read_to_string(&areas).unwrap().contains("| shop | pay |"));
+    assert_eq!(lab.records().tasks.iter().find(|task| task.name == TASK).unwrap().prefix.as_deref(), Some("pay"));
 }
 
 /// 고친 뒤에 잡고, 다른 칸과 본문을 고치고, 새 글을 쓰는 중이어도 그 고침만 되돌린다.
@@ -213,15 +264,19 @@ fn other_commits_name_what_to_do_instead() {
     // 번호가 바뀌었으면 지금 번호를 보인다.
     assert_eq!(lab.rename(&["board", "reid", "T-0004=T-0104"]).code, 0);
     assert!(refused(&lab, &["undo", &fixed]).contains("  T-0004 번호가 T-0104 로 바뀌었다. 지금 번호로 고친다: `pm board edit T-0104 …`\n"));
+    let path = lab.board().join("tickets/open/T-0007-x.md");
+    write(&path, &std::fs::read_to_string(&path).unwrap().replace("created_by: t@t/main", "created_by: t@t/coupon"));
+    lab.commit_board("다른 task 의 티켓");
+    lab.pm(None, &["config", "task", "rename", OTHER, "shop"]).ok();
     let said = refused(&lab, &["undo", &head(&lab)]);
-    assert!(said.contains("이름이나 번호를 바꾼 것은 같은 명령에 지금 것과 앞의 것을 거꾸로 적어 다시 바꾼다"), "{said}");
+    assert!(said.contains("이름을 바꾼 것은 같은 명령에 지금 것과 앞의 것을 거꾸로 적어 다시 바꾼다"), "{said}");
     // 목록에 나온 것을 그대로 되돌린다. 읽기만 한다.
     let before = state(&lab);
     let shown = lab.pm(None, &["undo"]).ok();
     assert_eq!(state(&lab), before);
     let rows: Vec<&str> = shown.lines().filter(|line| line.starts_with("  ")).collect();
-    assert!(rows.len() == 2 && rows[0].ends_with("edit T-0004 (난이도)") && rows[1].ends_with(&format!("edit T-0003 (묶음)")), "{shown}");
-    assert_eq!(typed(&lab, &format!("pm undo {} --dry-run", rows[0].split_whitespace().next().unwrap())).code, 1);
+    assert!(rows.len() == 3 && rows[0].ends_with("이름 바꾸기 T-0004 → T-0104") && rows[1].ends_with("edit T-0004 (난이도)") && rows[2].ends_with("edit T-0003 (묶음)"), "{shown}");
+    assert_eq!(typed(&lab, &format!("pm undo {} --dry-run", rows[1].split_whitespace().next().unwrap())).code, 1);
 }
 
 /// board 를 떼지 않은 홈. 티켓과 문서가 커밋 하나다.

@@ -73,7 +73,7 @@ fn new_inline_issues_open_ticket_with_size_one_cluster() {
     let path = home.at("T-0001", "open");
     assert_eq!(path.file_name().unwrap(), "T-0001-첫-티켓.md");
     let shown = pm_infra::paths::display(path.strip_prefix(&home.root).unwrap());
-    assert_eq!(run.out, format!("created T-0001 ({shown}) (원격이 없어 커밋까지)\n  번호를 바꾸려면 `pm board reid T-0001=<새 번호>`\n"));
+    assert_eq!(run.out, format!("created T-0001 ({shown}) (원격이 없어 커밋까지)\n  프리픽스를 바꾸거나 떼려면 `pm board prefix set <프리픽스|none> T-0001`, 번호를 고르려면 `pm board reid T-0001=<새 번호>`\n"));
     assert_eq!(home.git(&home.root, &["status", "--porcelain", "--", ".project_manager/wiki/tickets/open", ".project_manager/wiki/tickets/clusters"]), "");
     assert!(run.err.contains("  ⓘ 크기 1 묶음 기록 생성: C-T-0001"), "{}", run.err);
     let (fm, body) = load(&path);
@@ -116,16 +116,15 @@ fn new_numbers_after_highest_file_name() {
     assert!(home.find("T-0043", "open").is_some());
 }
 
-/// `--task` 없음, 위치 인자만, 설계 값 오류, 접두 형식·예약어 — 아무것도 쓰기 전에 거절(1).
+/// `--task` 없음, 위치 인자만, 설계 값 오류, 프리픽스의 꼴 — 아무것도 쓰기 전에 거절(1).
 #[test]
 fn new_rejections_write_nothing() {
     let home = inline_home("new-reject");
-    let cases: [(&[&str], &str); 5] = [
+    let cases: [(&[&str], &str); 4] = [
         (&["new", "x"], "[중단] new: 귀속 쓰기는 `--task <task>` 가 필요하다"),
         (&["new", "x", "--repo", "code"], "`--repo`/`--slot` 은 task 가 보유한 폴더를 고르는 위치 인자다"),
         (&["new", "x", "--task", TASK, "--touches", "none", "--design", "exempt"], "[중단] design 값 인식 불가: 'exempt'"),
-        (&["new", "x", "--task", TASK, "--touches", "none", "--prefix", "a-b"], "[중단] prefix 'a-b' 형식 위반"),
-        (&["new", "x", "--task", TASK, "--touches", "none", "--prefix", "NONE"], "[중단] prefix 'NONE' 은 예약어"),
+        (&["new", "x", "--task", TASK, "--touches", "none", "--prefix", "a-b"], "[중단] 프리픽스로 쓸 수 없다: 'a-b'"),
     ];
     for (args, want) in cases {
         let run = home.pm(args);
@@ -185,16 +184,6 @@ fn cmd_new_created_by_honors_explicit_user() {
     assert_eq!(load(&home.at("T-0001", "open")).0.get("created_by"), Some(&s("bob/t1")));
 }
 
-/// 등록 접두가 둘 이상이고 접두를 못 정하면 multi-repo 거절(`cmd_new_guard_rejects_missing_prefix_in_multi_mode` 와 같은 가드).
-#[test]
-fn new_multi_repo_without_prefix_is_rejected() {
-    let home = inline_home("new-multi");
-    home.write(".project_manager/areas.md", "| repo | prefix |\n|---|---|\n| a | P1 |\n| b | P2 |\n");
-    let run = home.pm(&["new", "x", "--task", TASK, "--touches", "none"]);
-    assert_eq!(run.code, 1);
-    assert!(run.err.starts_with("multi-repo 네임스페이스 모드(등록 repo ≥2)"), "{}", run.err);
-}
-
 /// 양식 그대로인 발행은 `draft/` 에 만들고 원격까지 올린다. 묶음 기록은 만들지 않는다.
 #[test]
 fn new_placeholder_body_is_pushed_as_a_draft() {
@@ -203,7 +192,7 @@ fn new_placeholder_body_is_pushed_as_a_draft() {
     let shown = pm_infra::paths::display(&home.at("T-0001", "draft").strip_prefix(&home.root).unwrap().to_path_buf());
     assert_eq!(
         (run.code, run.out.as_str(), run.err.as_str()),
-        (0, format!("created T-0001 ({shown})\n  → 본문의 빈 절을 채운 뒤 `pm board promote T-0001`\n  번호를 바꾸려면 `pm board reid T-0001=<새 번호>`\n").as_str(), "")
+        (0, format!("created T-0001 ({shown})\n  → 본문의 빈 절을 채운 뒤 `pm board promote T-0001`\n  프리픽스를 바꾸거나 떼려면 `pm board prefix set <프리픽스|none> T-0001`, 번호를 고르려면 `pm board reid T-0001=<새 번호>`\n").as_str(), "")
     );
     assert!(names(&home.tickets().join("open")).is_empty());
     assert_eq!(names(&home.tickets().join("draft")), ["T-0001-어떤-제목.md"]);

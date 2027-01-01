@@ -1,4 +1,4 @@
-//! 만든 것을 고치는 명령(`board edit`, `board discard`, `board reopen`, `undo`)과 이름 바꾸기의 미리보기, 실행할 낱말, 답.
+//! 만든 것을 고치는 명령(`board edit`, `board discard`, `board reopen`, `board prefix set`, `undo`)과 이름 바꾸기의 미리보기, 실행할 낱말, 답.
 
 use crate::api::CommandResult;
 use serde::Deserialize;
@@ -13,7 +13,7 @@ pub struct Preview {
     pub lines: Vec<String>,
     /// 실행할 `pm` 뒤의 낱말.
     pub argv: Vec<String>,
-    /// (번호, 못 하는 까닭). 이름 바꾸기에는 없다.
+    /// (번호, 못 하는 까닭).
     #[serde(default)]
     pub blocked: Vec<(String, String)>,
 }
@@ -37,7 +37,7 @@ pub struct FixDone {
 }
 
 /// 답을 JSON 으로 받는 명령. 이름 바꾸기는 글로 답한다.
-pub const FIX_COMMANDS: [&[&str]; 4] = [&["board", "edit"], &["board", "discard"], &["board", "reopen"], &["undo"]];
+pub const FIX_COMMANDS: [&[&str]; 5] = [&["board", "edit"], &["board", "discard"], &["board", "reopen"], &["board", "prefix", "set"], &["undo"]];
 
 /// 실행할 낱말. 고치는 명령이면 명령의 낱말 바로 뒤에 `--json` 을 넣는다. 사람이 친 글보다 앞이라 그 글이 무엇이든 듣는다.
 pub fn run_words(argv: &[String]) -> Vec<String> {

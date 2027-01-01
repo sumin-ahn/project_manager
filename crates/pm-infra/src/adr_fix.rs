@@ -381,8 +381,8 @@ pub fn plan_adr_discard(ctx: &Ctx, number: u64, reason: &str, edits: &mut Edits)
     append_entry(edits, &log, &build_log_entry("decide", None, &format!("[[{id}]] 물림 — {title}"), &reason, &date))?;
     fix.also.push("log 에 한 항목을 더한다".to_string());
     let root = &ctx.home.root;
-    let mention = |hit: ScopeHit| Mention { ticket: ticket_of(ctx, &root.join(&hit.path)), path: hit.path, line: 0, text: String::new(), count: hit.matched_ids.len() };
-    let mentions: Vec<Mention> = other_documents(ctx, number, &[number])?.into_iter().map(mention).collect();
+    let mention = |hit: ScopeHit| -> Result<Mention, PmError> { Ok(Mention { ticket: ticket_of(ctx, &root.join(&hit.path))?, path: hit.path, line: 0, text: String::new(), count: hit.matched_ids.len() }) };
+    let mentions: Vec<Mention> = other_documents(ctx, number, &[number])?.into_iter().map(mention).collect::<Result<_, _>>()?;
     if !mentions.is_empty() {
         fix.also.push(format!("적은 곳: {} (그대로 둔다)", counted(ctx, &mentions)));
     }

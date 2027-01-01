@@ -29,7 +29,7 @@ const ALLOWED_COMMANDS: [&[&str]; 18] = [
     &["config", "verify"],
     &["session", "end"],
 ];
-/// 이름 바꾸기 넷. 미리보기는 이것과 고치는 명령 넷(`FIX_COMMANDS`)만 받고, `run` 도 둘 다 받는다.
+/// 이름 바꾸기 넷. 미리보기는 이것과 고치는 명령(`FIX_COMMANDS`)만 받고, `run` 도 둘 다 받는다.
 const RENAME_COMMANDS: [&[&str]; 4] = [
     &["config", "task", "rename"],
     &["session", "rename"],
@@ -113,7 +113,7 @@ mod tests {
     }
 
     /// 화면이 실제로 보내는 argv 꼴 — 명령마다 하나.
-    const SCREEN_ARGV: [&[&str]; 26] = [
+    const SCREEN_ARGV: [&[&str]; 27] = [
         &["config", "status", "--json"],
         &["config", "repo", "list"],
         &["config", "repo", "add", "app", "--git", "/tmp/app.git", "--protected", "main"],
@@ -139,6 +139,7 @@ mod tests {
         &["board", "edit", "--json", "T-0421", "--move-to=coupon"],
         &["board", "discard", "--json", "T-0421", "--reason=--force"],
         &["board", "reopen", "--json", "T-0421", "--reason=필요하다"],
+        &["board", "prefix", "set", "--json", "pay", "T-0421", "--user-ack", "pay"],
         &["undo", "--json", "1a2b3c4"],
     ];
 
@@ -206,7 +207,7 @@ mod tests {
             r#"config repo list · config repo add · config repo protected · config worktree add · config worktree remove · "#,
             r#"config worktree prune-stale · config add-harness · config alloc · config release · config task new · config task close · "#,
             r#"config task prefix · config task end · config task reopen · config task todo · config verify · session end · "#,
-            r#"config task rename · session rename · board reid · board prefix rename · board edit · board discard · board reopen · undo)","stderr":"","rc":2}}"#));
+            r#"config task rename · session rename · board reid · board prefix rename · board edit · board discard · board reopen · board prefix set · undo)","stderr":"","rc":2}}"#));
         let empty = checked_argv(&[]).unwrap_err();
         assert!(empty.message.starts_with("화면이 부르는 pm 명령이 아니다: (빈 인자) (허용: config status · "), "{}", empty.message);
         let force = checked_argv(&argv(&["config", "worktree", "remove", "s", "--force=1"])).unwrap_err();

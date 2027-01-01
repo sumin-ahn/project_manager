@@ -269,6 +269,8 @@ sequenceDiagram
 | 티켓 버리기, 다른 티켓에 합치기 | `pm board discard T-0012 --reason '<까닭>'`, `pm board discard T-0012 --into T-0020 --reason '<까닭>'` |
 | 결정 기록 고치기, 잘못 만든 것 물리기 | `pm adr edit 0118 '한 시간마다' '하루마다'`, `pm adr discard 0118 --reason '두 번 냈다'` |
 | log 에 잘못 적은 글 고치기, 지우기 | `pm log edit '세 번 실패' '두 번 실패'`, `pm log discard '세 번 실패' --reason '다른 일의 기록'` |
+| 티켓 번호에 프리픽스 붙이기, 떼기 | `pm board prefix set pay T-0012 T-0013`, `pm board prefix set none T-pay-0001` |
+| 프리픽스를 통째로 바꾸기 | `pm board prefix rename pay order` |
 | 고친 것 되돌리기 | `pm undo` 로 최근의 고침을 보고 `pm undo <커밋>` |
 | 티켓과 이어진 티켓, 그것을 적은 글 보기 | `pm board show T-0012 --links` |
 | 묶음 만들기 | `pm board cluster new coupon --tickets T-0012 --task main` |
@@ -337,7 +339,7 @@ flowchart TB
 ```
 
 slot 을 새로 만드는 것은 코드 checkout 을 추가하는 물리 작업이라 사용자가 명시적으로 승인한다.
-하지만 대여, 반납, task 종료, ticket prefix 같은 일상 조작은 보통 PM 에게 자연어로 요청한다.
+하지만 대여, 반납, task 종료, 티켓 프리픽스 같은 일상 조작은 보통 PM 에게 자연어로 요청한다.
 
 ```text
 4번 slot 받아서 doc task 로 README 작업하자.

@@ -166,14 +166,14 @@ fn only_the_kept_places_hold_the_old_names() {
     }
     // 둔 자리는 그대로다.
     assert_eq!(lab.read(".project_manager/wiki/pm_role.md"), "예: T-0001\n");
-    assert_eq!(lab.read("README.md"), "T-newpre-101 과 wip/T-0001\n");
-    assert!(lab.read(".project_manager/wiki/log/current.md").contains("T-newpre-101 (task:alphatask)"));
-    let round = std::fs::read_to_string(lab.round("T-newpre-101/01-developer.md")).unwrap();
-    assert!(round.contains("T-newpre-101 의 구현") && round.contains("developer-ordermod"), "{round}");
+    assert_eq!(lab.read("README.md"), "T-newpre-0101 과 wip/T-0001\n");
+    assert!(lab.read(".project_manager/wiki/log/current.md").contains("T-newpre-0101 (task:alphatask)"));
+    let round = std::fs::read_to_string(lab.round("T-newpre-0101/01-developer.md")).unwrap();
+    assert!(round.contains("T-newpre-0101 의 구현") && round.contains("developer-ordermod"), "{round}");
     let leases = lab.slots.leases().split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(leases.contains("t@t 1 T-0001 의 칸") && leases.contains("pm session submit T-newpre-101") && leases.contains("\"tickets\": [ \"T-newpre-101\" ]"), "{leases}");
-    assert_eq!(lab.read(".project_manager/.local/tmp/T-newpre-101/log.txt"), "시험의 출력\n");
+    assert!(leases.contains("t@t 1 T-0001 의 칸") && leases.contains("pm session submit T-newpre-0101") && leases.contains("\"tickets\": [ \"T-newpre-0101\" ]"), "{leases}");
+    assert_eq!(lab.read(".project_manager/.local/tmp/T-newpre-0101/log.txt"), "시험의 출력\n");
     // 두 원격에도 같은 글이 있다.
-    assert!(lab.remote_text(".project_manager/wiki/domain/salesmod.md").contains("T-newpre-101 을 배웠다"));
-    assert!(lab.slots.git(&lab.board_remote(), &["show", "main:tickets/claimed/T-newpre-002-x.md"]).contains("T-newpre-101, [T-newpre-101](T-newpre-101-x.md), wip/T-0001"));
+    assert!(lab.remote_text(".project_manager/wiki/domain/salesmod.md").contains("T-newpre-0101 을 배웠다"));
+    assert!(lab.slots.git(&lab.board_remote(), &["show", "main:tickets/claimed/T-newpre-0002-x.md"]).contains("T-newpre-0101, [T-newpre-0101](T-newpre-0101-x.md), wip/T-0001"));
 }

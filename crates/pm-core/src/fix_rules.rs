@@ -5,7 +5,7 @@
 
 use crate::finish_rules::NO_FILES;
 use crate::rename_rules::{front_block, yaml_text};
-use crate::ticket_rules::parse_ticket_text;
+use crate::ticket_rules::{is_valid_ticket_id, parse_ticket_text};
 use pm_pycompat::pyfmt::py_str;
 use pm_pycompat::pydifflib::{OpTag, SequenceMatcher};
 use pm_pycompat::pyyaml::{safe_dump, safe_load, Value};
@@ -404,9 +404,14 @@ pub fn retitled(body: &str, id: &str, title: &str) -> String {
 /// 되돌리는 커밋의 제목의 앞부분. 명령으로 만든 기록을 고친 것이다.
 const FIX_VERBS: [&str; 8] = ["edit ", "discard ", "reopen ", "undo ", "adr edit ", "adr discard ", "log edit ", "log discard "];
 
+/// 티켓의 번호를 바꾼 커밋인가. task 나 세션의 이름을 바꾼 것은 아니다.
+pub fn renumbered(subject: &str) -> bool {
+    subject.strip_prefix("이름 바꾸기 ").and_then(|rest| rest.split(' ').next()).is_some_and(is_valid_ticket_id)
+}
+
 /// 되돌릴 수 있는 커밋의 글인가. 아니면 대신 할 것의 글.
 pub fn undoable(subject: &str) -> Result<(), &'static str> {
-    if FIX_VERBS.iter().any(|verb| subject.starts_with(verb)) {
+    if FIX_VERBS.iter().any(|verb| subject.starts_with(verb)) || renumbered(subject) {
         return Ok(());
     }
     Err(match subject.split(' ').next().unwrap_or_default() {
@@ -414,7 +419,7 @@ pub fn undoable(subject: &str) -> Result<(), &'static str> {
         "claim" => "잡은 티켓은 놓는다: `pm board unclaim <티켓>`",
         "complete" => "끝낸 티켓은 다시 연다: `pm board reopen <티켓> --reason '<까닭>'`",
         "block" => "막은 티켓은 푼다: `pm board unblock <티켓>`",
-        "이름" => "이름이나 번호를 바꾼 것은 같은 명령에 지금 것과 앞의 것을 거꾸로 적어 다시 바꾼다",
+        "이름" => "이름을 바꾼 것은 같은 명령에 지금 것과 앞의 것을 거꾸로 적어 다시 바꾼다",
         _ => "`pm undo` 는 `pm board edit`, `pm adr edit`, `pm log edit` 처럼 고치는 명령이 한 것만 되돌린다. 되돌릴 수 있는 것은 `pm undo` 로 본다",
     })
 }

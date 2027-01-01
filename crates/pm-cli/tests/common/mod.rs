@@ -114,10 +114,12 @@ pub fn preview_then(run: impl Fn(&[&str]) -> Run, args: &[&str]) -> Run {
         let without_end = |text: &str| text.replace("바뀐 것 없음\n", "");
         assert_eq!(without_end(&done.err), without_end(&format!("{}{}", shown.out, shown.err)), "{args:?}");
     } else if let Some(shown) = shown.out.strip_prefix("바꿀 것\n") {
+        // 처음이거나 다시 쓰는 프리픽스의 줄은 "생긴다" 와 "생겼다" 로 다르다.
+        let same = |line: &&str| !["  새 프리픽스 ", "  전에 쓰던 프리픽스 "].iter().any(|head| line.starts_with(head));
         // 여러 줄의 글을 고치면 끝의 명령도 여러 줄이다.
         let shown = shown.split("\n실행: ").next().unwrap_or_default();
-        let shown: Vec<&str> = shown.lines().filter(|line| !line.starts_with("  새 접두 ")).collect();
-        let done: Vec<&str> = done.out.split_once("바꾼 것\n").expect("실행의 결과다").1.lines().collect();
+        let shown: Vec<&str> = shown.lines().filter(same).collect();
+        let done: Vec<&str> = done.out.split_once("바꾼 것\n").expect("실행의 결과다").1.lines().filter(same).collect();
         assert_eq!(shown, done[..shown.len()], "{args:?}");
     }
     done

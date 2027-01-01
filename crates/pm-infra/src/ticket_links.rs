@@ -7,7 +7,7 @@ use crate::paths::{decisions_dir, rel_to_repo, tickets_dir, wiki_dir};
 use crate::pool_store::Records;
 use crate::rename::{files_under, has_markdown_name, home_documents, shipped};
 use crate::stores::{rounds_dir, rounds_dir_for_ticket};
-use crate::ticket_store::{clusters_dir, find_ticket_exact, former_ids, load_ticket_mapping, load_ticket_soft, sorted_glob};
+use crate::ticket_store::{canonical_ticket_id, clusters_dir, find_ticket_exact, former_ids, load_ticket_mapping, load_ticket_soft, sorted_glob};
 use pm_core::cluster_rules::is_auto_cluster_id;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::rename_rules::{former_names, named_tickets};
@@ -255,19 +255,19 @@ impl Mention {
 }
 
 /// 티켓 파일이나 라운드 파일이 누구의 것인가.
-pub(crate) fn ticket_of(ctx: &Ctx, path: &Path) -> Option<String> {
+pub(crate) fn ticket_of(ctx: &Ctx, path: &Path) -> Result<Option<String>, PmError> {
     let tickets = tickets_dir(&ctx.home);
     if let Ok(rel) = path.strip_prefix(rounds_dir(&tickets)) {
-        return rel.iter().next().map(|folder| folder.to_string_lossy().into_owned());
+        return Ok(rel.iter().next().map(|folder| folder.to_string_lossy().into_owned()));
     }
-    path.starts_with(&tickets).then(|| ticket_id_from_filename(&path.file_name()?.to_string_lossy())).flatten()
+    Ok(if path.starts_with(&tickets) { canonical_ticket_id(path)? } else { None })
 }
 
 /// 지난 번호마다의 지금 번호와, 지금 번호 자신. 다시 쓴 번호는 지금 티켓의 것이다.
 fn known_numbers(ctx: &Ctx) -> Result<HashMap<String, String>, PmError> {
     let mut known: HashMap<String, String> = former_ids(&ctx.home, ctx.out)?.into_iter().collect();
     for (_, path) in ticket_paths(ctx, &STATUS_DIRS)? {
-        known.extend(ticket_of(ctx, &path).map(|id| (id.clone(), id)));
+        known.extend(ticket_of(ctx, &path)?.map(|id| (id.clone(), id)));
     }
     Ok(known)
 }
@@ -283,7 +283,7 @@ pub fn mentions(ctx: &Ctx, ids: &[String]) -> Result<BTreeMap<String, Vec<Mentio
     let mut found: BTreeMap<String, Vec<Mention>> = ids.iter().map(|id| (id.clone(), Vec::new())).collect();
     for path in files {
         let text = text_of(&path)?;
-        let ticket = ticket_of(ctx, &path);
+        let ticket = ticket_of(ctx, &path)?;
         let mut here: BTreeMap<String, (usize, usize)> = BTreeMap::new();
         for (at, now) in named_tickets(&text, &known) {
             here.entry(now).or_insert((at, 0)).1 += 1;

@@ -37,11 +37,12 @@ pub(crate) fn run(ctx: &Ctx, request: &Request, dry_run: bool, json: bool) -> Re
         Err(exit) => return Ok(exit),
     };
     if json {
-        ctx.out.machine_line(&dumps(&summary.json(&request.command), JsonLayout::OneLine));
+        ctx.out.machine_line(&dumps(&summary.json(&request.command, !dry_run), JsonLayout::OneLine));
     } else {
-        summary.lines(!dry_run, &request.command).iter().for_each(|line| ctx.out.line(line));
+        let refused = summary.is_blocked() && !dry_run;
+        summary.lines(!dry_run, &request.command).iter().for_each(|line| if refused { ctx.out.err_line(line) } else { ctx.out.line(line) });
     }
-    Ok(Exit::Success)
+    Ok(if summary.is_blocked() && !(dry_run && json) { Exit::Rejected } else { Exit::Success })
 }
 
 pub(crate) fn task_rename(ctx: &Ctx, old: &str, new: &str, dry_run: bool, json: bool) -> Result<Exit, PmError> {

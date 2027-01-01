@@ -158,6 +158,9 @@ fn words(text: &str) -> Vec<String> {
     found
 }
 
+/// 프리픽스를 떼는 낱말.
+const NO_PREFIX: &str = "none";
+
 /// 여럿에 하는 일 하나.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BulkFix {
@@ -165,12 +168,22 @@ pub enum BulkFix {
     /// `into` 는 일을 이어받은 티켓이다. 쉼표로 나눠 여럿을 적는다. 비어도 된다.
     Discard { reason: String, into: String },
     Reopen { reason: String },
+    /// 빈 글이면 뗀다.
+    Prefix { prefix: String },
 }
 
-/// 그 티켓들에 그 일을 하는 명령. 고른 것이 없거나 꼭 적을 칸이 비었으면 None. 사람이 친 글은 `--이름=값` 한 낱말이라 옵션으로 읽히지 않는다.
+/// 그 티켓들에 그 일을 하는 명령. 고른 것이 없거나 꼭 적을 칸이 비었으면 None. 사람이 친 글은 `--이름=값` 한 낱말이거나 `--` 뒤라 옵션으로 읽히지 않는다.
 pub fn bulk_argv(ids: &[String], fix: &BulkFix) -> Option<Vec<String>> {
     let filled = |text: &str| Some(trim_input(text).to_string()).filter(|text| !text.is_empty());
+    if ids.is_empty() {
+        return None;
+    }
     let (command, options) = match fix {
+        BulkFix::Prefix { prefix } => {
+            let prefix = filled(prefix).unwrap_or_else(|| NO_PREFIX.to_string());
+            // 위치 인자라 `--` 뒤에 둔다.
+            return Some(["board", "prefix", "set", "--"].map(str::to_string).into_iter().chain([prefix]).chain(ids.iter().cloned()).collect());
+        }
         BulkFix::Move { task } => ("edit", vec![format!("--move-to={}", filled(task)?)]),
         BulkFix::Discard { reason, into } => {
             let into = words(into);
@@ -180,7 +193,7 @@ pub fn bulk_argv(ids: &[String], fix: &BulkFix) -> Option<Vec<String>> {
         BulkFix::Reopen { reason } => ("reopen", vec![format!("--reason={}", filled(reason)?)]),
     };
     let head = ["board", command].map(str::to_string);
-    (!ids.is_empty()).then(|| head.into_iter().chain(ids.iter().cloned()).chain(options).collect())
+    Some(head.into_iter().chain(ids.iter().cloned()).chain(options).collect())
 }
 
 /// 상세에서 고치는 다섯 칸. 목록은 쉼표로 이은 글이다.

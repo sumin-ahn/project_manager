@@ -52,7 +52,12 @@ fn a_module_is_renamed_with_its_sessions_links_and_settings() {
     let conf = lab.home.join(".project_manager/local.conf");
     let before = std::fs::read_to_string(&conf).unwrap();
     write(&conf, &format!("{before}delegate.developer.order.model=opus\ndelegate.developer.order-x.model=haiku\n"));
+    // 제목이 숫자로 끝나는 티켓의 라운드에 적힌 링크.
+    crate::board_edit::put(&lab, "open", "T-0008-phase-2", "phase 2", "");
+    write(&lab.board().join("tickets/rounds/T-0008/01-architect.md"), "[글](../../../../wiki/domain/order.md)\n");
+    lab.commit_board("링크");
     let done = lab.rename(&["session", "rename", "developer-order", "developer-sales"]);
+    assert!(done.out.contains("  산 티켓에 적힌 문서 링크 1곳 (T-0008)\n"), "{}", done.out);
     assert_eq!(done.code, 0, "{done:?}");
     assert!(done.out.contains("  order → sales\n  다른 티켓과 문서의 글 4곳 (파일 2개)\n  도는 세션의 이름이나 맡은 일: developer-order (T-0001)\n"), "{}", done.out);
     let records = lab.records();

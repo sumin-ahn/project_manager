@@ -5737,7 +5737,7 @@ async fn renaming_runs_only_what_the_preview_gave() {
     assert_eq!(previewed(), [strings(&["board", "reid", "T-0012=T-0112"])]);
     assert!(text_of(&root, "rename-refused") == refusal && disabled(&root, "rename-apply"));
 
-    preview_reply(Ok(serde_json::json!({"changes": [], "lines": ["접두 GHOST 인 티켓이 없다. 바뀐 것 없음"], "argv": ["board", "prefix", "rename", "GHOST", "SHOP"]})));
+    preview_reply(Ok(serde_json::json!({"changes": [], "lines": ["프리픽스 GHOST 를 쓰는 티켓이 없다"], "argv": ["board", "prefix", "rename", "GHOST", "SHOP"]})));
     change(&root, r#"[data-testid="rename-kind"]"#, "prefix", "change").await;
     assert!(!has(&root, "rename-refused"));
     fill(&root, "rename-old", "GHOST").await;
@@ -5747,11 +5747,11 @@ async fn renaming_runs_only_what_the_preview_gave() {
 
     let words = ["board", "prefix", "rename", "ACME", "SHOP", "--user-ack", "SHOP"];
     preview_reply(Ok(serde_json::json!({"changes": [["T-ACME-1", "T-SHOP-1"], ["T-ACME-2", "T-SHOP-2"]],
-                                        "lines": ["바꿀 것", "  새 접두 SHOP 이 생긴다. 사용자가 확인하면 실행한다"], "argv": words})));
+                                        "lines": ["바꿀 것", "  새 프리픽스 SHOP 가 생긴다. 사용자가 확인하면 실행한다"], "argv": words})));
     fill(&root, "rename-old", "ACME").await;
     click(&root, "rename-preview").await;
     assert_eq!(previewed().last(), Some(&strings(&["board", "prefix", "rename", "ACME", "SHOP"])));
-    assert!(text_of(&root, "rename-lines").contains("새 접두 SHOP") && !disabled(&root, "rename-apply"));
+    assert!(text_of(&root, "rename-lines").contains("새 프리픽스 SHOP") && !disabled(&root, "rename-apply"));
     fill(&root, "rename-new", "SHOPS").await;
     assert!(disabled(&root, "rename-apply") && !has(&root, "rename-lines"), "고친 칸의 옛 미리보기가 남았다");
     fill(&root, "rename-new", "SHOP").await;
@@ -6074,6 +6074,32 @@ async fn only_the_possible_ones_run_when_some_are_blocked() {
     fix_preview(&[], &[], &[("T-0420", "끝나지 않은 티켓이다")]);
     tap(&root, "tickets-preview").await;
     assert!(has(&root, "tickets-lines") && disabled(&root, "tickets-apply") && text_of(&root, "tickets-apply") == "다시 열기");
+}
+
+/// 프리픽스를 붙이고 뗀다. 처음 쓰는 프리픽스는 미리보기가 알리고, 엔진이 준 확인이 든 낱말을 그대로 부른다.
+#[wasm_bindgen_test]
+async fn a_prefix_is_put_on_and_taken_off() {
+    let root = mount_tickets(fix_answer(0, &["바꾼 것", "  T-0421 → T-pay-0001"], Some(&["undo", "1a2b3c4"]))).await;
+    tap(&root, "pick-T-0421").await;
+    tap(&root, "tickets-prefix").await;
+    assert!(!has(&root, "tickets-reason") && !disabled(&root, "tickets-preview"), "비우면 뗀다");
+    fill(&root, "tickets-prefix-name", " pay ").await;
+    let argv = ["board", "prefix", "set", "pay", "T-0421", "--user-ack", "pay"];
+    preview_reply(Ok(serde_json::json!({"changes": [["T-0421", "T-pay-0001"]], "argv": argv, "blocked": [],
+                                        "lines": ["바꿀 것", "  T-0421 → T-pay-0001", "  새 프리픽스 pay 가 생긴다. 사용자가 확인하면 실행한다"]})));
+    tap(&root, "tickets-preview").await;
+    assert_eq!(previewed(), [strings(&["board", "prefix", "set", "--", "pay", "T-0421"])]);
+    assert!(text_of(&root, "tickets-lines").contains("새 프리픽스 pay 가 생긴다") && text_of(&root, "tickets-apply") == "프리픽스 바꾸기");
+    tap(&root, "tickets-apply").await;
+    assert_eq!(calls(), [(DEMO.to_string(), strings(&["board", "prefix", "set", "--json", "pay", "T-0421", "--user-ack", "pay"]))]);
+    assert!(text_of(&root, "tickets-done").contains("T-pay-0001") && has(&root, "tickets-undo") && field(&root, "tickets-prefix-name").is_empty());
+
+    tap(&root, "pick-T-0420").await;
+    preview_reply(Ok(serde_json::json!({"changes": [], "lines": ["T-0420 는 이미 프리픽스가 없다", "바꿀 것이 없다"],
+                                        "argv": ["board", "prefix", "set", "none", "T-0420"], "blocked": []})));
+    tap(&root, "tickets-preview").await;
+    assert_eq!(previewed().last(), Some(&strings(&["board", "prefix", "set", "--", "none", "T-0420"])));
+    assert!(text_of(&root, "tickets-lines").contains("이미 프리픽스가 없다") && disabled(&root, "tickets-apply"));
 }
 
 /// 미리 본 뒤 바뀌었으면 부르지 않고 새것을 보인다. 그것을 보고 다시 눌러야 부른다.

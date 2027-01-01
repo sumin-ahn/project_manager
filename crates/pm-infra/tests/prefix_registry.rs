@@ -9,7 +9,7 @@ use pm_infra::areas_store::{id_prefix, registered_prefixes, registered_repo_name
 use pm_infra::lease_store::task_prefix;
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::home_at;
-use pm_infra::prefix_registry::{known_prefixes, prefix_target_snapshot, require_prefix_user_ack, PrefixSourceError};
+use pm_infra::prefix_registry::{known_prefixes, moved_prefix, prefix_target_snapshot, require_prefix_user_ack, scan_prefix_tickets, PrefixSourceError};
 use pm_infra::ticket_store::next_id;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -135,8 +135,8 @@ fn next_id_solo_first_is_four_digit() {
 }
 
 #[test]
-fn next_id_prefixed_first_is_three_digit() {
-    assert_eq!(Board::new().next(Some("PAY")), "T-PAY-001");
+fn a_new_prefix_starts_with_four_digits() {
+    assert_eq!(Board::new().next(Some("PAY")), "T-PAY-0001");
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn next_id_substring_prefix_boundary() {
     let board = Board::new();
     board.seed("T-ABC-001", "open");
     board.seed("T-ABC-002", "open");
-    assert_eq!(board.next(Some("AB")), "T-AB-001");
+    assert_eq!(board.next(Some("AB")), "T-AB-0001");
     board.seed("T-AB-005", "open");
     assert_eq!((board.next(Some("AB")), board.next(Some("ABC"))), ("T-AB-006".to_string(), "T-ABC-003".to_string()));
 }
@@ -364,7 +364,17 @@ fn known_prefixes_task_source_alone() {
     assert_eq!(board.known(), set(&["TASK"]));
 }
 
-/// 다른 PC 가 접두를 바꾸면 옛 접두는 이 PC 의 task 행에만 남는다. 새 접두로 보고, 승인 글에 task 를 맞추는 명령을 싣는다.
+/// 지난 번호도 센다. 쓰는 티켓이 없으면 표기도 지난 번호의 것이고, 자릿수는 가장 큰 번호의 것이다.
+#[test]
+fn next_number_counts_former_numbers() {
+    let board = Board::new();
+    board.seed_text("T-0003-a.md", "---\nid: T-0003\ntitle: a\nstatus: open\nformerly: [T-Pay-0012, T-0009]\n---\n");
+    assert_eq!((board.next(Some("pay")), board.next(None)), ("T-pay-0013".to_string(), "T-0010".to_string()));
+    board.seed("T-PAY-001", "done");
+    assert_eq!(board.next(Some("pay")), "T-PAY-0013");
+}
+
+/// 다른 PC 가 프리픽스를 바꾸면 옛것은 이 PC 의 task 행에만 남는다. 새 프리픽스로 본다.
 #[test]
 fn a_prefix_renamed_on_another_pc_is_not_revived() {
     let board = Board::new();
@@ -372,7 +382,9 @@ fn a_prefix_renamed_on_another_pc_is_not_revived() {
     board.seed_text("T-mall-001-a.md", "---\nid: T-mall-001\ntitle: a\nstatus: open\nformerly: [T-pay-001]\n---\n");
     assert_eq!(board.known(), set(&["mall"]));
     let text = board.ack_rejection("pay", None);
-    assert!(text.contains("접두 pay 는 mall 로 바뀌었다") && text.contains(" mall`"), "{text}");
+    assert!(text.contains("새 prefix 'pay' 신설"), "{text}");
+    let (tickets, _) = scan_prefix_tickets(&board.home(), &null_out()).unwrap();
+    assert_eq!((moved_prefix(&tickets, "PAY"), moved_prefix(&tickets, "mall"), moved_prefix(&tickets, "shop")), (Some(Some("mall".to_string())), None, None));
     // 그 접두의 티켓이 남아 있으면 쓰고 있는 접두다.
     board.seed("T-pay-002", "open");
     assert_eq!(board.known(), set(&["mall", "pay"]));

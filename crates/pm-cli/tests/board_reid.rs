@@ -163,7 +163,7 @@ fn reid_rejects_new_hyphen_prefix_even_with_user_ack() {
     let result = reid(&home, &["T-0036=T-new-label-001", "--user-ack", "new-label"]);
     assert_eq!(result.code, 1);
     assert_eq!(ids_on_disk(&home), ids(&["T-0036"]));
-    assert!(result.err.contains("신규 prefix 'new-label' 형식 위반"), "{}", result.err);
+    assert!(result.err.contains("신규 프리픽스로 쓸 수 없다: 'new-label'"), "{}", result.err);
 }
 
 #[test]
@@ -485,9 +485,9 @@ fn the_preview_is_also_json() {
         other => panic!("{other:?}"),
     };
     let shown = reid(&home, &["T-0036=T-new-1", "--dry-run"]).out;
-    assert!(lines(&row) == shown && shown.contains("새 접두 new 이 생긴다"), "{shown}");
+    assert!(lines(&row) == shown && shown.contains("새 프리픽스 new 가 생긴다"), "{shown}");
     assert_eq!(row.get("command").and_then(|value| value.as_str()), Some("pm board reid T-0036=T-new-1 --user-ack new"));
-    assert_eq!(reid(&home, &["T-0036=T-0250", "--dry-run"]).out.matches("새 접두").count(), 0);
+    assert_eq!(reid(&home, &["T-0036=T-0250", "--dry-run"]).out.matches("새 프리픽스").count(), 0);
     assert_eq!(home.pm(&["reid", "T-0036=T-0250", "--json"]).code, 2);
     // 이미 바꾼 번호에도 같은 글이 있다.
     assert_eq!(reid(&home, &["T-0036=T-0250"]).code, 0);

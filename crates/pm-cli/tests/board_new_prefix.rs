@@ -48,20 +48,18 @@ fn cmd_new_allows_user_approved_unregistered_prefix() {
     let home = board();
     areas(&home, &[("pay", "pay")]);
     assert_eq!(publish(&home, &["--prefix", "acc", "--user-ack", "acc"]).code, 0);
-    let created = opened(&home, "T-acc-001-");
+    let created = opened(&home, "T-acc-0001-");
     assert_eq!(created.len(), 1);
-    assert_eq!(load(&created[0]).0.get("id"), Some(&s("T-acc-001")));
+    assert_eq!(load(&created[0]).0.get("id"), Some(&s("T-acc-0001")));
 }
 
+/// 등록된 프리픽스가 둘이어도 정한 것이 없으면 프리픽스 없이 만든다.
 #[test]
-fn cmd_new_guard_rejects_missing_prefix_in_multi_mode() {
+fn two_registered_prefixes_need_no_choice() {
     let home = board();
     areas(&home, &[("PAY", "PAY"), ("ACC", "ACC")]);
     let run = publish(&home, &[]);
-    assert_ne!(run.code, 0);
-    for needle in ["prefix 필요", "1순위로 사용자에게", "승인을 요청", "승인한 사용자만", "--user-ack <PFX>", "세션 자동 부착 금지"] {
-        assert!(run.err.contains(needle), "{needle}: {}", run.err);
-    }
+    assert_eq!((run.code, opened(&home, "T-0001-").len()), (0, 1), "{run:?}");
 }
 
 #[test]
@@ -69,9 +67,9 @@ fn cmd_new_guard_allows_registered_prefix() {
     let home = board();
     areas(&home, &[("pay", "pay")]);
     assert_eq!(publish(&home, &["--prefix", "pay"]).code, 0);
-    let created = opened(&home, "T-pay-001-");
+    let created = opened(&home, "T-pay-0001-");
     assert_eq!(created.len(), 1);
-    assert_eq!(load(&created[0]).0.get("id"), Some(&s("T-pay-001")));
+    assert_eq!(load(&created[0]).0.get("id"), Some(&s("T-pay-0001")));
 }
 
 #[test]
@@ -87,9 +85,9 @@ fn cmd_new_single_registered_repo_derives_prefix() {
     areas(&home, &[("PAY", "PAY")]);
     let run = publish(&home, &[]);
     assert_eq!(run.code, 0, "{}", run.err);
-    let created = opened(&home, "T-PAY-001-");
+    let created = opened(&home, "T-PAY-0001-");
     assert_eq!(created.len(), 1);
-    assert_eq!(load(&created[0]).0.get("id"), Some(&s("T-PAY-001")));
+    assert_eq!(load(&created[0]).0.get("id"), Some(&s("T-PAY-0001")));
 }
 
 #[test]
@@ -97,17 +95,59 @@ fn cmd_new_single_registered_repo_honors_explicit_prefix() {
     let home = board();
     areas(&home, &[("pay", "pay")]);
     assert_eq!(publish(&home, &["--prefix", "pay"]).code, 0);
-    assert_eq!(opened(&home, "T-pay-001-").len(), 1);
+    assert_eq!(opened(&home, "T-pay-0001-").len(), 1);
 }
 
+/// `--prefix none` 은 이 티켓만 프리픽스 없이 만든다.
 #[test]
-fn cmd_new_rejects_reserved_prefix_none() {
+fn prefix_none_wins_over_the_task_and_the_registry() {
     let home = board();
+    areas(&home, &[("code", "PAY")]);
+    task_prefix(&home, "PAY");
     let run = publish(&home, &["--prefix", "none"]);
-    assert_eq!(run.code, 1);
-    assert!(run.err.contains("예약어"), "{}", run.err);
-    for status in ["open", "claimed", "blocked", "done"] {
-        assert!(home.find("T-0001", status).is_none());
+    assert_eq!((run.code, opened(&home, "T-0001-").len()), (0, 1), "{run:?}");
+}
+
+/// 다른 PC 가 task 의 프리픽스를 바꿨으면 멈추고 맞추는 명령을 보인다. 옛 프리픽스를 되살리지 않는다.
+#[test]
+fn a_moved_task_prefix_is_not_revived() {
+    for (now, shown) in [("T-order-0001", "order"), ("T-0007", "none")] {
+        let home = board();
+        home.git(&home.root, &["init", "-q"]);
+        task_prefix(&home, "pay");
+        dump(&home.tickets().join(format!("open/{now}-x.md")), &map(vec![("id", s(now)), ("title", s("t")), ("status", s("open")), ("formerly", common::seq(&["T-pay-0001"]))]), "# t\n");
+        home.git(&home.root, &["add", "-A"]);
+        home.git(&home.root, &["commit", "-qm", "seed"]);
+        let refused = publish(&home, &[]);
+        let command = format!("pm board prefix rename pay {shown}");
+        assert!(refused.code == 1 && refused.err.contains(&format!("`{command}`")) && refused.err.ends_with("만든 것은 없다\n"), "{refused:?}");
+        assert!(opened(&home, "T-pay-").is_empty());
+        let words: Vec<&str> = command.split(' ').skip(2).collect();
+        assert_eq!(home.pm(&words).code, 0);
+        assert_eq!(publish(&home, &[]).code, 0);
+        assert_eq!(opened(&home, if shown == "order" { "T-order-0002-" } else { "T-0008-" }).len(), 1);
+    }
+}
+
+/// 티켓만 모두 뗀 프리픽스는 등록부에 있으면 그대로 만든다. 없으면 보인 글자를 붙여 만들고, 그 뒤에는 묻지 않는다.
+#[test]
+fn a_prefix_whose_tickets_all_left_still_makes_tickets() {
+    for registered in [true, false] {
+        let home = board();
+        if registered {
+            areas(&home, &[("code", "pay")]);
+        }
+        task_prefix(&home, "pay");
+        dump(&home.tickets().join("open/T-0007-x.md"), &map(vec![("id", s("T-0007")), ("title", s("t")), ("status", s("open")), ("formerly", common::seq(&["T-pay-0001"]))]), "# t\n");
+        if !registered {
+            let refused = publish(&home, &[]);
+            let words = refused.err.split('`').find(|text| text.starts_with("--prefix")).unwrap_or_else(|| panic!("{refused:?}"));
+            assert_eq!((refused.code, words), (1, "--prefix pay --user-ack pay"), "{refused:?}");
+            let made = publish(&home, &words.split(' ').collect::<Vec<_>>());
+            assert_eq!((made.code, opened(&home, "T-pay-0002-").len()), (0, 1), "{made:?}");
+        }
+        let run = publish(&home, &[]);
+        assert_eq!((run.code, opened(&home, if registered { "T-pay-0002-" } else { "T-pay-0003-" }).len()), (0, 1), "{run:?}");
     }
 }
 
@@ -115,16 +155,16 @@ fn cmd_new_rejects_reserved_prefix_none() {
 fn cmd_new_accepts_uppercase_prefix() {
     let home = board();
     assert_eq!(publish(&home, &["--prefix", "AAA", "--user-ack", "AAA"]).code, 0);
-    let created = opened(&home, "T-AAA-001-");
+    let created = opened(&home, "T-AAA-0001-");
     assert_eq!(created.len(), 1);
-    assert_eq!(load(&created[0]).0.get("id"), Some(&s("T-AAA-001")));
+    assert_eq!(load(&created[0]).0.get("id"), Some(&s("T-AAA-0001")));
 }
 
 #[test]
 fn cmd_new_accepts_valid_lowercase_prefix() {
     let home = board();
     assert_eq!(publish(&home, &["--prefix", "pay", "--user-ack", "pay"]).code, 0);
-    assert_eq!(opened(&home, "T-pay-001-").len(), 1);
+    assert_eq!(opened(&home, "T-pay-0001-").len(), 1);
 }
 
 #[test]
@@ -191,10 +231,10 @@ fn new_task_prefix_and_created_by() {
     task_prefix(&home, "PAY");
     let run = publish(&home, &[]);
     assert_eq!(run.code, 0, "{run:?}");
-    let created = opened(&home, "T-PAY-001-");
+    let created = opened(&home, "T-PAY-0001-");
     assert_eq!(created.len(), 1, "{run:?}");
     let (fm, _) = load(&created[0]);
-    assert_eq!(fm.get("id"), Some(&s("T-PAY-001")));
+    assert_eq!(fm.get("id"), Some(&s("T-PAY-0001")));
     assert_eq!(fm.get("created_by"), Some(&s(&format!("alice/{TASK}"))));
 }
 
@@ -206,6 +246,6 @@ fn new_explicit_prefix_wins_over_task() {
     task_prefix(&home, "PAY");
     let run = publish(&home, &["--prefix", "ACC"]);
     assert_eq!(run.code, 0, "{run:?}");
-    assert_eq!(opened(&home, "T-ACC-001-").len(), 1, "{run:?}");
+    assert_eq!(opened(&home, "T-ACC-0001-").len(), 1, "{run:?}");
     assert!(opened(&home, "T-PAY-").is_empty());
 }

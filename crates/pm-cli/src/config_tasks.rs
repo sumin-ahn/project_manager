@@ -713,7 +713,7 @@ mod tests {
         }
         let (code, _, err) = run(&home, |ctx| task_prefix(ctx, "job", "bad-prefix", Some("bad-prefix")));
         assert_eq!(code, "1");
-        assert!(err.starts_with("[중단] ") && err.contains("형식 위반"), "{err}");
+        assert!(err.starts_with("[중단] ") && err.contains("프리픽스로 쓸 수 없다"), "{err}");
         let (code, _, err) = run(&home, |ctx| task_prefix(ctx, "ghost", "pay", Some("pay")));
         assert_eq!(code, "1");
         assert!(err.ends_with(

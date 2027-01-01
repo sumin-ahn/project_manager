@@ -368,7 +368,7 @@ pub fn parse_pairs(args: &[String], existing: &[String], former: &[String]) -> R
         };
         let ((prefix, from, _), (last_prefix, to, _)) = (read_id(first)?, read_id(last)?);
         if prefix != last_prefix || from >= to {
-            return form(format!("{old} 는 범위가 아니다. 같은 접두의 작은 번호에서 큰 번호로 적는다. 예: T-0012..T-0014=T-0112"));
+            return form(format!("{old} 는 범위가 아니다. 같은 프리픽스의 작은 번호에서 큰 번호로 적는다. 예: T-0012..T-0014=T-0112"));
         }
         let inside = |ids: &[String]| -> Vec<(u64, String)> {
             let read = ids.iter().filter_map(|id| Some((read_id(id).ok()?, id.clone())));

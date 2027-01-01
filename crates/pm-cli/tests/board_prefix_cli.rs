@@ -88,7 +88,7 @@ fn areas(home: &Home, rows: &[&str]) -> PathBuf {
     home.write(".project_manager/areas.md", &format!("{AREAS_HEAD}{}", rows.iter().map(|r| format!("{r}\n")).collect::<String>()))
 }
 
-// ── rename / strip ──────────────────────────────────────────────────────
+// ── rename ──────────────────────────────────────────────────────
 
 #[test]
 fn rename_no_collision_swaps_prefix_and_files() {
@@ -102,15 +102,16 @@ fn rename_no_collision_swaps_prefix_and_files() {
     assert_eq!(std::fs::read_to_string(wiki).unwrap(), "refs [[T-bar-001]] and T-bar-002\n");
 }
 
+/// 같은 숫자가 받는 쪽에 있어도 멈추지 않고 그 다음 번호로 합친다. 번호는 만든 차례다.
 #[test]
-fn rename_collision_guides_to_merge_and_aborts() {
+fn a_used_prefix_receives_its_next_numbers() {
     let home = board();
-    seed_ticket(&home, "T-foo-003");
-    seed_ticket(&home, "T-bar-003");
-    let result = run(&home, &["prefix", "rename", "foo", "bar"]);
-    assert_eq!(result.code, 1);
-    assert!(result.err.contains("같은 번호가 이미 있다: ") && result.err.contains("merge foo --into bar"), "{}", result.err);
-    assert_eq!(ids_on_disk(&home), ids(&["T-bar-003", "T-foo-003"]));
+    seed_created(&home, "T-foo-003", "2026-06-10");
+    seed_created(&home, "T-foo-004", "2026-06-05");
+    seed_created(&home, "T-bar-003", "2026-01-01");
+    let done = run(&home, &["prefix", "rename", "foo", "bar"]);
+    assert!(done.code == 0 && done.out.starts_with("바꾼 것\n  T-foo-004 → T-bar-004, T-foo-003 → T-bar-005\n"), "{done:?}");
+    assert_eq!(ids_on_disk(&home), ids(&["T-bar-003", "T-bar-004", "T-bar-005"]));
 }
 
 #[test]
@@ -118,7 +119,7 @@ fn rename_to_none_strips_name() {
     let home = board();
     seed_ticket(&home, "T-foo-005");
     assert_eq!(run(&home, &["prefix", "rename", "foo", "none"]).code, 0);
-    assert_eq!(ids_on_disk(&home), ids(&["T-0005"]));
+    assert_eq!(ids_on_disk(&home), ids(&["T-005"]));
 }
 
 #[test]
@@ -126,7 +127,7 @@ fn rename_none_to_prefix_applies_name() {
     let home = board();
     seed_ticket(&home, "T-0005");
     assert_eq!(run(&home, &["prefix", "rename", "none", "foo", "--user-ack", "foo"]).code, 0);
-    assert_eq!(ids_on_disk(&home), ids(&["T-foo-005"]));
+    assert_eq!(ids_on_disk(&home), ids(&["T-foo-0005"]));
 }
 
 #[test]
@@ -134,7 +135,7 @@ fn rename_same_src_dst_rejected() {
     let home = board();
     seed_ticket(&home, "T-foo-001");
     let result = run(&home, &["prefix", "rename", "foo", "foo"]);
-    assert_eq!(result.code, 1);
+    assert_eq!(result.code, 2);
     assert!(result.err.contains("같다"), "{}", result.err);
 }
 
@@ -143,8 +144,8 @@ fn rename_invalid_dst_format_rejected() {
     let home = board();
     seed_ticket(&home, "T-foo-001");
     let result = run(&home, &["prefix", "rename", "foo", "Bad-Name"]);
-    assert_eq!(result.code, 1);
-    assert!(result.err.contains("형식"), "{}", result.err);
+    assert_eq!(result.code, 2);
+    assert!(result.err.contains("프리픽스로 쓸 수 없다"), "{}", result.err);
     assert_eq!(ids_on_disk(&home), ids(&["T-foo-001"]));
 }
 
@@ -154,7 +155,7 @@ fn rename_no_matching_tickets_is_noop() {
     seed_ticket(&home, "T-0001");
     let result = run(&home, &["prefix", "rename", "ghost", "bar"]);
     assert_eq!(result.code, 0);
-    assert!(result.out.contains("티켓이 없다"), "{}", result.out);
+    assert!(result.out.ends_with("바꿀 것이 없다\n"), "{}", result.out);
 }
 
 #[test]
@@ -184,34 +185,20 @@ fn rename_source_is_case_insensitive() {
     assert_eq!(ids_on_disk(&home), ids(&["T-bbb-001", "T-bbb-002"]));
 }
 
+/// 대소문자만 바꾸는 것은 새 프리픽스가 아니라 확인을 묻지 않는다. 섞여 있던 표기도 하나가 된다.
 #[test]
-fn rename_polluted_fold_namespace_collides() {
+fn only_the_case_changes() {
     let home = board();
-    seed(&home, "T-AAA-001", "2026-07-01", "open", "upper", "");
-    seed(&home, "T-aaa-001", "2026-07-01", "open", "lower", "");
-    let result = run(&home, &["prefix", "rename", "aaa", "ccc"]);
-    assert_eq!(result.code, 1);
-    assert!(result.err.contains("같은 번호가 이미 있다: "), "{}", result.err);
-    assert_eq!(ids_on_disk(&home), ids(&["T-AAA-001", "T-aaa-001"]));
-}
-
-#[test]
-fn strip_equals_rename_to_none() {
-    let home = board();
-    seed_ticket(&home, "T-foo-005");
-    seed_ticket(&home, "T-foo-006");
-    assert_eq!(run(&home, &["prefix", "strip", "foo"]).code, 0);
-    assert_eq!(ids_on_disk(&home), ids(&["T-0005", "T-0006"]));
-}
-
-#[test]
-fn strip_dry_run_no_write() {
-    let home = board();
-    seed_ticket(&home, "T-foo-005");
-    let result = run(&home, &["prefix", "strip", "foo", "--dry-run"]);
-    assert_eq!(result.code, 0);
-    assert!(result.out.starts_with("바꿀 것\n"));
-    assert_eq!(ids_on_disk(&home), ids(&["T-foo-005"]));
+    let path = areas(&home, &["| shop | pay | g:shop |  |  |  |  |  |"]);
+    seed(&home, "T-pay-001", "2026-07-01", "open", "lower", "");
+    assert_eq!(run(&home, &["prefix", "rename", "pay", "PAY"]).code, 0);
+    assert_eq!(ids_on_disk(&home), ids(&["T-PAY-001"]));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("| shop | PAY |"));
+    let again = run(&home, &["prefix", "rename", "pay", "PAY"]);
+    assert_eq!((again.code, again.out.as_str()), (0, "이미 PAY 다\n바꿀 것이 없다\n"));
+    seed(&home, "T-pay-001", "2026-07-02", "open", "other", "");
+    assert_eq!(run(&home, &["prefix", "rename", "pay", "PAY"]).code, 0);
+    assert_eq!(ids_on_disk(&home), ids(&["T-PAY-001", "T-PAY-002"]));
 }
 
 /// 접두를 바꾸면 등록부의 칸과 task 의 접두도 함께 바뀐다. 남이 잡은 티켓이 하나라도 있으면 아무것도 바꾸지 않는다.
@@ -225,7 +212,9 @@ fn the_prefix_cells_and_the_task_follow() {
     let before = std::fs::read_to_string(&held).unwrap();
     std::fs::write(&held, before.replacen("status: open", "status: open\nclaimed_by: bob/one", 1)).unwrap();
     let refused = run(&home, &["prefix", "rename", "foo", "baz", "--user-ack", "baz"]);
-    assert_eq!((refused.code, refused.err.as_str()), (1, "멈춤: T-foo-001 는 bob/one 이 잡았다. 그쪽이 놓거나 끝낸 뒤에 바꾼다\n바뀐 것 없음\n"));
+    assert_eq!(refused.code, 1, "{refused:?}");
+    assert!(refused.err.ends_with("못 하는 것\n  T-foo-001: bob/one 이 잡았다. 그쪽이 놓거나 끝낸 뒤에 바꾼다\n할 수 있는 것만: `pm board prefix set baz T-foo-002 --user-ack baz`\n바뀐 것 없음\n"), "{refused:?}");
+    assert_eq!(ids_on_disk(&home), ids(&["T-foo-001", "T-foo-002"]));
     assert!(std::fs::read_to_string(&path).unwrap().contains("| shop | foo |"));
     std::fs::write(&held, before).unwrap();
     assert_eq!(run(&home, &["prefix", "rename", "foo", "baz", "--user-ack", "baz"]).code, 0);
@@ -233,200 +222,31 @@ fn the_prefix_cells_and_the_task_follow() {
     assert_eq!(prefixes(), [Some("baz".to_string()), Some("bar".to_string())]);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("| shop | baz | g:shop |") && text.contains("| api | bar | g:api |"), "{text}");
-    // 지난 번호는 다시 쓰지 않는다: baz 를 비우고 다시 합쳐도 002 뒤다.
-    assert_eq!(run(&home, &["prefix", "strip", "baz"]).code, 0);
+    // 없애면 칸이 비고, 지난 번호는 다시 쓰지 않는다.
+    assert_eq!(run(&home, &["prefix", "rename", "baz", "none"]).code, 0);
     assert_eq!(prefixes()[0], None);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("| shop |  | g:shop |"));
     seed_ticket(&home, "T-qux-001");
-    assert_eq!(run(&home, &["prefix", "merge", "qux", "--into", "baz", "--user-ack", "baz"]).code, 0);
-    assert_eq!(ids_on_disk(&home), ids(&["T-0001", "T-0002", "T-baz-003"]));
+    assert_eq!(run(&home, &["prefix", "rename", "qux", "baz", "--user-ack", "baz"]).code, 0);
+    assert_eq!(ids_on_disk(&home), ids(&["T-001", "T-002", "T-baz-003"]));
 }
 
-// ── merge ───────────────────────────────────────────────────────────────
+// ── 티켓이 없는 프리픽스 ────────────────────────────────────────────────
 
+/// 등록부에만 남은 프리픽스도 바꾸고 없앤다. 다른 행은 그대로다.
 #[test]
-fn merge_append_default_numbering() {
+fn a_prefix_without_tickets_changes_only_its_cells() {
     let home = board();
-    seed_created(&home, "T-0001", "2026-01-01");
-    seed_created(&home, "T-0002", "2026-01-02");
-    seed_created(&home, "T-foo-001", "2026-06-10");
-    seed_created(&home, "T-foo-002", "2026-06-05");
-    assert_eq!(run(&home, &["prefix", "merge", "foo", "--into", "none"]).code, 0);
-    assert_eq!(ids_on_disk(&home), ids(&["T-0001", "T-0002", "T-0003", "T-0004"]));
-}
-
-#[test]
-fn merge_append_preserves_target_numbers() {
-    let home = board();
-    seed_created(&home, "T-acc-005", "2026-01-01");
-    seed_created(&home, "T-foo-001", "2026-06-01");
-    assert_eq!(run(&home, &["prefix", "merge", "foo", "--into", "acc"]).code, 0);
-    assert_eq!(ids_on_disk(&home), ids(&["T-acc-005", "T-acc-006"]));
-}
-
-#[test]
-fn merge_reorder_chronological_renumbers_all() {
-    let home = board();
-    seed_created(&home, "T-0009", "2026-06-04");
-    seed_created(&home, "T-foo-001", "2026-06-01");
-    seed_created(&home, "T-foo-002", "2026-06-08");
-    assert_eq!(run(&home, &["prefix", "merge", "foo", "--into", "none", "--reorder-chronological"]).code, 0);
-    assert_eq!(ids_on_disk(&home), ids(&["T-0001", "T-0002", "T-0003"]));
-}
-
-#[test]
-fn merge_reorder_swap_survives_file_rename() {
-    let home = board();
-    seed_created(&home, "T-foo-001", "2026-06-08");
-    seed_created(&home, "T-foo-002", "2026-06-01");
-    seed_created(&home, "T-bar-001", "2026-06-04");
-    assert_eq!(run(&home, &["prefix", "merge", "bar", "--into", "foo", "--reorder-chronological"]).code, 0);
-    assert_eq!(ids_on_disk(&home), ids(&["T-foo-001", "T-foo-002", "T-foo-003"]));
-    assert_eq!(load(&home.tickets().join("open/T-foo-001-slug.md")).0.get("id"), Some(&s("T-foo-001")));
-}
-
-#[test]
-fn merge_into_self_rejected() {
-    let home = board();
-    seed_ticket(&home, "T-foo-001");
-    let result = run(&home, &["prefix", "merge", "foo", "--into", "foo"]);
-    assert_eq!(result.code, 1);
-    assert!(result.err.contains("합칠 접두에도 있다"), "{}", result.err);
-}
-
-#[test]
-fn merge_no_source_tickets_is_noop() {
-    let home = board();
-    seed_ticket(&home, "T-0001");
-    let result = run(&home, &["prefix", "merge", "ghost", "--into", "none"]);
-    assert_eq!(result.code, 0);
-    assert_eq!(result.out, "합칠 티켓이 없다. 바뀐 것 없음\n");
-}
-
-#[test]
-fn merge_fold_reuses_existing_into_canonical_case() {
-    let home = board();
-    seed_ticket(&home, "T-AAA-001");
-    seed_ticket(&home, "T-bbb-001");
-    assert_eq!(run(&home, &["prefix", "merge", "bbb", "--into", "aaa"]).code, 0);
-    assert_eq!(ids_on_disk(&home), ids(&["T-AAA-001", "T-AAA-002"]));
-}
-
-#[test]
-fn merge_into_exact_canonical_case_appends() {
-    let home = board();
-    seed_ticket(&home, "T-AAA-001");
-    seed_ticket(&home, "T-bbb-001");
-    assert_eq!(run(&home, &["prefix", "merge", "bbb", "--into", "AAA"]).code, 0);
-    assert_eq!(ids_on_disk(&home), ids(&["T-AAA-001", "T-AAA-002"]));
-}
-
-#[test]
-fn merge_source_is_case_insensitive() {
-    let home = board();
-    seed_created(&home, "T-bbb-001", "2026-06-01");
-    seed_created(&home, "T-AAA-001", "2026-08-01");
-    assert_eq!(run(&home, &["prefix", "merge", "aaa", "--into", "bbb"]).code, 0);
-    assert_eq!(ids_on_disk(&home), ids(&["T-bbb-001", "T-bbb-002"]));
-}
-
-#[test]
-fn merge_source_case_insensitive_reorder() {
-    let home = board();
-    seed_created(&home, "T-bbb-001", "2026-08-01");
-    seed_created(&home, "T-AAA-001", "2026-06-01");
-    assert_eq!(run(&home, &["prefix", "merge", "aaa", "--into", "bbb", "--reorder-chronological"]).code, 0);
-    assert_eq!(ids_on_disk(&home), ids(&["T-bbb-001", "T-bbb-002"]));
-}
-
-#[test]
-fn merge_self_into_via_fold_rejected() {
-    let home = board();
-    seed_ticket(&home, "T-AAA-001");
-    let result = run(&home, &["prefix", "merge", "aaa", "--into", "AAA"]);
-    assert_eq!(result.code, 1);
-    assert!(result.err.contains("합칠 접두에도 있다"), "{}", result.err);
-    assert_eq!(ids_on_disk(&home), ids(&["T-AAA-001"]));
-}
-
-#[test]
-fn merge_dry_run_reports_scale_no_write() {
-    let home = board();
-    seed_ticket(&home, "T-0001");
-    seed_ticket(&home, "T-foo-001");
-    seed_wiki(&home, "0001-x.md", "see T-foo-001\n");
-    let result = run(&home, &["prefix", "merge", "foo", "--into", "none", "--dry-run"]);
-    assert_eq!(result.code, 0);
-    assert!(result.out.starts_with("바꿀 것\n  T-foo-001 → T-0002\n  티켓 1, 다른 티켓과 문서의 글 1곳 (파일 1개)\n"), "{}", result.out);
-    assert_eq!(ids_on_disk(&home), ids(&["T-0001", "T-foo-001"]));
-}
-
-// ── delete ──────────────────────────────────────────────────────────────
-
-#[test]
-fn delete_unregistered_prefix_confirm_only() {
-    let home = board();
-    seed_ticket(&home, "T-0001");
-    let result = run(&home, &["prefix", "delete", "foo"]);
-    assert_eq!(result.code, 0);
-    assert!(result.out == "접두 foo 는 티켓도 등록도 없다. 바뀐 것 없음\n", "{}", result.out);
-}
-
-#[test]
-fn delete_registered_prefix_clears_areas_cell() {
-    let home = board();
-    let path = areas(&home, &["| foo | foo | g:foo |  |  |  |  | alice |"]);
-    let result = run(&home, &["prefix", "delete", "foo"]);
-    assert_eq!(result.code, 0);
-    assert!(result.out.starts_with("바꾼 것\n  foo → none\n"), "{}", result.out);
-    let text = std::fs::read_to_string(path).unwrap();
-    assert!(text.contains("| foo |  | g:foo |") && text.contains("| alice |"), "{text}");
-}
-
-#[test]
-fn delete_dry_run_registered_no_write() {
-    let home = board();
-    let path = areas(&home, &["| foo | foo |  |  |  |  |  |  |"]);
+    let path = areas(&home, &["| foo | foo | g:foo |  |  |  |  | alice |", "| bar | bar | g:bar |  |  |  |  |  |"]);
     let before = std::fs::read(&path).unwrap();
-    let result = run(&home, &["prefix", "delete", "foo", "--dry-run"]);
-    assert_eq!(result.code, 0);
-    assert!(result.out.starts_with("바꿀 것\n"));
+    let shown = run(&home, &["prefix", "rename", "foo", "none", "--dry-run"]);
+    assert!(shown.code == 0 && shown.out.starts_with("바꿀 것\n  foo → none\n"), "{shown:?}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
-}
-
-#[test]
-fn areas_clear_prefix_cell_preserves_other_rows() {
-    let home = board();
-    let path = areas(&home, &["| foo | foo | g:foo |  |  |  |  |  |", "| bar | bar | g:bar |  |  |  |  |  |"]);
-    assert_eq!(run(&home, &["prefix", "delete", "foo"]).code, 0);
+    let done = run(&home, &["prefix", "rename", "foo", "none"]);
+    assert!(done.code == 0 && done.out.starts_with("바꾼 것\n  foo → none\n") && !done.out.contains("pm undo"), "{done:?}");
     let text = std::fs::read_to_string(path).unwrap();
-    assert!(text.contains("| foo |  | g:foo |") && text.contains("| bar | bar | g:bar |"), "{text}");
-}
-
-#[test]
-fn delete_nonempty_prefix_fails_loud() {
-    let home = board();
-    seed_ticket(&home, "T-foo-001");
-    let result = run(&home, &["prefix", "delete", "foo"]);
-    assert_eq!(result.code, 1);
-    assert!(result.err.contains("티켓이 1개") && result.err.contains("rename") && result.err.contains("merge"), "{}", result.err);
-    assert_eq!(ids_on_disk(&home), ids(&["T-foo-001"]));
-}
-
-#[test]
-fn delete_count_is_case_insensitive() {
-    let home = board();
-    seed_ticket(&home, "T-aaa-001");
-    let result = run(&home, &["prefix", "delete", "AAA"]);
-    assert_eq!(result.code, 1);
-    assert!(result.err.contains("티켓이 1개"), "{}", result.err);
-}
-
-#[test]
-fn delete_none_rejected() {
-    let home = board();
-    let result = run(&home, &["prefix", "delete", "none"]);
-    assert_eq!(result.code, 1);
-    assert!(result.err.contains("지울 것이 없다"), "{}", result.err);
+    assert!(text.contains("| foo |  | g:foo |") && text.contains("| alice |") && text.contains("| bar | bar | g:bar |"), "{text}");
+    assert_eq!(run(&home, &["prefix", "rename", "foo", "none"]).out, "프리픽스 foo 를 쓰는 티켓이 없다\n바꿀 것이 없다\n");
 }
 
 // ── 홈 git·board git ────────────────────────────────────────────────────
@@ -573,11 +393,8 @@ fn scan_reports_the_skipped_ticket_to_its_caller() {
 
 #[test]
 fn id_reassigning_verbs_abort_on_an_unreadable_ticket() {
-    let cases: [(&str, &[&str]); 3] = [
-        ("prefix rename", &["prefix", "rename", "foo", "bar", "--user-ack", "bar"]),
-        ("prefix merge", &["prefix", "merge", "foo", "--into", "bar", "--user-ack", "bar"]),
-        ("prefix delete", &["prefix", "delete", "ghost"]),
-    ];
+    let cases: [(&str, &[&str]); 2] =
+        [("prefix rename", &["prefix", "rename", "foo", "bar", "--user-ack", "bar"]), ("prefix set", &["prefix", "set", "bar", "T-foo-001", "--user-ack", "bar"])];
     for (verb, args) in cases {
         let home = board();
         seed_ticket(&home, "T-foo-001");
@@ -702,30 +519,29 @@ fn mutation_lookup_refuses_a_prefix_only_match() {
     assert!(result.err.contains(MISSING_LEGACY_ID) && result.err.contains(COEXISTING_PREFIXED_ID), "{}", result.err);
 }
 
-// ── 다른 PC, 바꿀 것이 없을 때, 같은 접두 ───────────────────────────────────
+// ── 다른 PC, 바꿀 것이 없을 때 ───────────────────────────────────
 
-/// 한 PC 가 접두를 바꾸거나 합친 뒤, 다른 PC 가 같은 명령을 부르면 그 PC 의 기록과 task 의 접두가 따라간다.
+/// 한 PC 가 프리픽스를 바꾼 뒤, 다른 PC 가 같은 명령을 부르면 그 PC 의 기록과 task 의 프리픽스가 따라간다. `set` 은 티켓만 바꾼다.
 #[cfg(unix)]
 #[test]
 fn another_pc_follows_a_prefix_change() {
     use crate::session_support::{SessionLab, PM_SESSION, TASK};
     for (tag, args, wanted) in [
-        ("prefix-rename", &["rename", "pay", "mall", "--user-ack", "mall"][..], "T-mall-001"),
-        ("prefix-merge", &["merge", "pay", "--into", "none"], "T-0003"),
-        ("prefix-strip", &["strip", "pay"], "T-0001"),
+        ("prefix-rename", &["prefix", "rename", "pay", "mall", "--user-ack", "mall"][..], "T-mall-0001"),
+        ("prefix-merge", &["prefix", "rename", "pay", "none"], "T-0001"),
+        ("prefix-set", &["prefix", "set", "none", "T-pay-0001"], "T-0001"),
     ] {
         for pulled in [false, true] {
             let case = format!("{tag} pulled={pulled}");
             let lab = SessionLab::new(&format!("{tag}-{pulled}"));
-            // 합칠 대상에는 티켓이 남아 있어야 새 번호가 뒤에 붙는다.
-            let moved = if tag == "prefix-merge" { &["reid", "T-0001=T-pay-001", "--user-ack", "pay"][..] } else { &["prefix", "rename", "none", "pay", "--user-ack", "pay"] };
-            assert_eq!(lab.pm(None, &[&["board"], moved].concat()).run.unwrap().code, 0, "{case}");
+            let moved = ["board", "prefix", "rename", "none", "pay", "--user-ack", "pay"];
+            assert_eq!(lab.pm(None, &moved).run.unwrap().code, 0, "{case}");
             lab.add_remote();
             lab.open_pm();
             lab.pm(Some(PM_SESSION), &["config", "task", "prefix", TASK, "pay"]).ok();
-            lab.assigned("developer", "T-pay-001");
+            lab.assigned("developer", "T-pay-0001");
             let other = lab.other_pc();
-            let args = [&["board", "prefix"], args].concat();
+            let args = [&["board"], args].concat();
             assert_eq!(lab.rename(&args).code, 0, "{case}");
             if pulled {
                 lab.slots.git(&other.join(".project_manager/board"), &["pull", "-q", "--ff-only"]);
@@ -736,12 +552,28 @@ fn another_pc_follows_a_prefix_change() {
                 let records = pm_infra::pool_store::read_records(&pm_infra::paths::home_at(home, None, None).unwrap()).unwrap();
                 let work = &records.named(TASK, "developer").unwrap().work[0];
                 assert_eq!((work.ticket.as_deref(), work.round.as_deref()), (Some(wanted), Some(format!("{wanted}/01-developer.md").as_str())), "{case}");
-                assert_eq!(records.tasks.iter().find(|task| task.name == TASK).unwrap().prefix.as_deref(), (tag == "prefix-rename").then_some("mall"), "{case}");
+                assert_eq!(records.tasks.iter().find(|task| task.name == TASK).unwrap().prefix.as_deref(), match tag { "prefix-rename" => Some("mall"), "prefix-merge" => None, _ => Some("pay") }, "{case}");
                 let mail = std::fs::read_to_string(home.join(".project_manager/.local/mail.jsonl")).unwrap();
-                assert!(mail.contains(wanted) && !mail.contains("T-pay-"), "{case}: {mail}");
+                assert!(mail.contains(wanted) && !mail.contains("T-pay-0001"), "{case}: {mail}");
             }
             let again = lab.pm_at(&other, PM_SESSION, &args);
             assert!(again.code == 0 && again.out.ends_with("바꿀 것이 없다\n"), "{case}: {again:?}");
+            // 되돌린 것도 따라온다. `none` 으로 모은 것은 어느 task 였는지 몰라 task 의 프리픽스는 그대로다.
+            let sha = lab.slots.git(&lab.board(), &["rev-parse", "HEAD"]);
+            let undo = ["undo", sha.trim()];
+            assert_eq!(lab.rename(&undo).code, 0, "{case}");
+            if pulled {
+                lab.slots.git(&other.join(".project_manager/board"), &["pull", "-q", "--ff-only"]);
+            }
+            let run = lab.pm_at(&other, PM_SESSION, &undo);
+            assert!(run.code == 0 && run.out.contains("이 PC 의 기록을 맞췄다\n"), "{case}: {run:?}");
+            for home in [&lab.home, &other] {
+                let records = pm_infra::pool_store::read_records(&pm_infra::paths::home_at(home, None, None).unwrap()).unwrap();
+                assert_eq!(records.named(TASK, "developer").unwrap().work[0].ticket.as_deref(), Some("T-pay-0001"), "{case}");
+                assert_eq!(records.tasks.iter().find(|task| task.name == TASK).unwrap().prefix.as_deref(), (tag != "prefix-merge").then_some("pay"), "{case}");
+            }
+            let again = lab.pm_at(&other, PM_SESSION, &undo);
+            assert!(again.code == 0 && again.out.contains("바꿀 것이 없다\n"), "{case}: {again:?}");
         }
     }
 }
@@ -752,29 +584,15 @@ fn nothing_to_change_is_also_json() {
     let home = board();
     seed_ticket(&home, "T-0001");
     for (args, said) in [
-        (&["prefix", "rename", "ghost", "bar"][..], "접두 ghost 인 티켓이 없다. 바뀐 것 없음\n"),
-        (&["prefix", "strip", "ghost"], "접두 ghost 인 티켓이 없다. 바뀐 것 없음\n"),
-        (&["prefix", "merge", "ghost", "--into", "none"], "합칠 티켓이 없다. 바뀐 것 없음\n"),
-        (&["prefix", "delete", "ghost"], "접두 ghost 는 티켓도 등록도 없다. 바뀐 것 없음\n"),
+        (&["prefix", "rename", "ghost", "bar"][..], ["프리픽스 ghost 를 쓰는 티켓이 없다", "바꿀 것이 없다"]),
+        (&["prefix", "set", "none", "T-0001"], ["T-0001 는 이미 프리픽스가 없다", "바꿀 것이 없다"]),
     ] {
         let plain = run(&home, args);
-        assert_eq!((plain.code, plain.out.as_str()), (0, said));
+        assert_eq!((plain.code, plain.out), (0, said.map(|line| format!("{line}\n")).concat()));
         let json = run(&home, &[args, &["--dry-run", "--json"]].concat());
         let row = pm_pycompat::pyjson::loads(json.out.trim()).unwrap_or_else(|_| panic!("{json:?}"));
         assert_eq!(json.code, 0);
-        assert!(json.out.starts_with(&format!(r#"{{"changes": [], "lines": ["{}"], "command": "pm board prefix "#, said.trim_end())), "{}", json.out);
+        assert!(json.out.starts_with(&format!(r#"{{"changes": [], "lines": ["{}"], "command": "pm board prefix "#, said.join("\", \""))), "{}", json.out);
         assert_eq!(row.get("command").and_then(|value| value.as_str()), Some(format!("pm board {}", args.join(" ")).as_str()));
     }
-}
-
-/// 새 접두의 정본 표기가 지금 접두와 같으면 까닭을 말하고 멈춘다.
-#[test]
-fn the_same_prefix_in_another_case_is_refused() {
-    let home = board();
-    seed_ticket(&home, "T-foo-001");
-    for args in [&["prefix", "rename", "foo", "FOO"][..], &["prefix", "rename", "FOO", "foo"]] {
-        let result = run(&home, args);
-        assert_eq!((result.code, result.err.as_str()), (1, "멈춤: 새 접두가 지금 접두와 같다: foo\n바뀐 것 없음\n"), "{args:?}");
-    }
-    assert_eq!(ids_on_disk(&home), ids(&["T-foo-001"]));
 }

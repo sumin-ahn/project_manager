@@ -2,6 +2,7 @@
 //!
 //! 계획 함수 하나를 미리보기와 실행이 함께 부른다. 못 하는 것이 하나라도 있으면 아무것도 바꾸지 않고, 할 수 있는 것만 적은 명령을 보인다.
 
+use crate::rename_cmd;
 use crate::session_cmd::{interrupt_guard, refuse_in_sandbox};
 use crate::cli::{flag, text, value};
 use clap::{Arg, ArgMatches, Command};
@@ -9,8 +10,10 @@ use pm_core::exit::{Exit, PmError};
 use pm_core::fix_rules::{ListEdit, LINE_GONE, NOTHING};
 use pm_core::shell_render::shlex_quote;
 use pm_infra::ctx::Ctx;
+use pm_infra::fs::HeldLock;
 use pm_infra::record_push::{push_board_and_home_saying, push_record_saying, Edits, Place, Planned};
-use pm_infra::record_undo::{find, plan_undo_fix, plan_undo_home, recent, short};
+use pm_infra::record_undo::{find, numbers_back, plan_undo_fix, plan_undo_home, recent, short};
+use pm_infra::rename::Request;
 use pm_infra::ticket_fix::{drafts_note, plan_discard, plan_edit, plan_names, plan_reopen, Fix, TicketEdit};
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use std::cell::RefCell;
@@ -314,7 +317,7 @@ pub struct UndoArgs {
 
 pub(crate) fn undo_command() -> Command {
     Command::new(UNDO_COMMAND)
-        .about("고치는 명령(`pm board`, `pm adr`, `pm log` 의 `edit`, `discard` 와 `pm board reopen`)이 한 것을 되돌린다. 커밋을 적지 않으면 되돌릴 수 있는 최근의 것을 보인다.")
+        .about("고치는 명령(`pm board`, `pm adr`, `pm log` 의 `edit`, `discard` 와 `pm board reopen`, `pm board prefix`)이 한 것을 되돌린다. 커밋을 적지 않으면 되돌릴 수 있는 최근의 것을 보인다.")
         .arg(value("commit").value_name("커밋").help("되돌릴 커밋. 고친 명령의 끝 줄에 나온 것이다"))
         .arg(flag("dry_run", "dry-run").help("바꾸지 않고 무엇을 할지만 보인다"))
         .arg(fix_json_flag())
@@ -340,10 +343,15 @@ fn undo_refused(fix: &Fix) -> Vec<String> {
     lines
 }
 
-pub(crate) fn cmd_undo(ctx: &Ctx, args: &UndoArgs) -> Result<Exit, PmError> {
+/// `names` 는 이 명령이 쥔 이름 잠금이다. 번호를 되돌리는 것은 이름 바꾸기라 그 잠금을 놓고 혼자 쥔다.
+pub(crate) fn cmd_undo(ctx: &Ctx, args: &UndoArgs, names: Option<HeldLock>) -> Result<Exit, PmError> {
     let Some(commit) = &args.commit else { return show_recent(ctx, args.json) };
     let found = find(ctx, commit)?.map_err(|why| PmError::Reject(format!("멈춤: {why}\n바뀐 것 없음")))?;
     let command = format!("pm undo {}", short(found.commit()));
+    if found.is_renumbering() {
+        drop(names);
+        return rename_cmd::run(ctx, &Request { command, decide: &|ctx| numbers_back(ctx, &found) }, args.dry_run, args.json);
+    }
     let home = |ctx: &Ctx, _: &Fix, edits: &mut Edits| plan_undo_home(ctx, &found, edits);
     let request = FixRequest {
         verb: UNDO_COMMAND,
