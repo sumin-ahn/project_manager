@@ -1,7 +1,9 @@
 //! PM 홈 문서를 커밋하기 전의 규칙(스킬 설계 3.4절). 제출과 인계가 함께 부른다.
 
+use crate::adr_rules::changes_mission;
 use crate::markdown_text::{normalized_newlines, section_name, split_sections, without_comments};
 use crate::spike_rules::{spike_name, spike_state, SpikeState};
+use crate::ticket_rules::parse_ticket_text;
 
 const WIKI: &str = ".project_manager/wiki/";
 const RAW: &str = "raw/";
@@ -45,6 +47,14 @@ pub fn doc_problem(change: &DocChange, shipped: bool) -> Option<String> {
     if change.before.is_some() && change.after.is_none() {
         let number = name.split(|letter: char| !letter.is_ascii_digit()).next().unwrap_or_default();
         return Some(format!("{path}: 발행한 결정 기록은 지우거나 이름을 바꾸지 않는다. 파일을 되돌리고, 결정을 바꾸려면: `pm adr new --supersedes {number} --title '<제목>' --slug <영문 이름> --summary '<한 줄>'`. 잘못 만든 기록이면: `pm adr discard {number} --reason '<까닭>'`"));
+    }
+    // 명령은 스스로 올려 이 함수를 지나지 않는다.
+    let front = |text: Option<&str>| parse_ticket_text(text?, path).ok().map(|(front, _)| front);
+    if front(change.before).zip(front(change.after)).is_some_and(|(before, after)| changes_mission(&before, &after)) {
+        let number = name.get(..4).unwrap_or(name);
+        return Some(format!(
+            "{path}: 미션 범위의 결정의 상태, 관계, 범위는 명령으로 바꾼다. 머리말을 되돌리고 `pm adr edit {number} --help` 를 본다. 범위를 바꾸려면 새 결정으로 낸다: `pm adr new --supersedes {number} --help`"
+        ));
     }
     let blank = adr_blank_sections(change.after?);
     (!blank.is_empty()).then(|| format!("{path}: 빈 절이 있다. {}", blank.join(", ")))
@@ -93,6 +103,17 @@ mod tests {
         assert_eq!(problem(&spike, None, Some(SEALED), false), Some(by_hand), "올린 적 없는 조사도 같다");
         assert_eq!(problem(&spike, Some(DRAFT), Some(&format!("{DRAFT}더 씀\n")), false), None);
         assert_eq!(problem(&spike, Some(DRAFT), None, false), None, "쓰던 조사는 지울 수 있다");
+        // 미션 범위의 결정은 상태, 관계, 범위를 손으로 바꾸지 않는다. 글과 제목, 내부 범위의 결정은 막지 않는다.
+        let decision = wiki("decisions/0118-coupon.md");
+        let front = |lines: &str| FILLED.replace("status: accepted", lines);
+        let (mission, internal) = (front("status: accepted\nscope: mission"), front("status: accepted\nscope: internal-process"));
+        for changed in ["status: deprecated\nscope: mission", "status: accepted\nscope: mission\namends: [ADR-0001]", "status: accepted\nscope: internal-process"] {
+            let said = problem(&decision, Some(&mission), Some(&front(changed)), false).unwrap_or_default();
+            assert!(said.starts_with(&format!("{decision}: 미션 범위의 결정의 상태, 관계, 범위는 명령으로 바꾼다.")) && said.contains("`pm adr edit 0118 --help`"), "{changed}: {said}");
+        }
+        assert!(problem(&decision, Some(&internal), Some(&mission), false).is_some(), "미션 범위가 되는 것도 확인을 받는다");
+        assert_eq!(problem(&decision, Some(&mission), Some(&front("title: 새 제목\nstatus: accepted\nscope: mission").replace("글", "새 글")), false), None);
+        assert_eq!(problem(&decision, Some(&internal), Some(&front("status: proposed\nscope: internal-process")), false), None);
         assert_eq!(problem(&wiki("raw/other/x.md"), None, Some(SEALED), false), None, "조사가 아닌 문서");
         assert_eq!(problem(&spike, None, Some(DRAFT), false), None);
 

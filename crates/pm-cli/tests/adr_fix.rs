@@ -232,6 +232,33 @@ fn a_session_asks_before_an_internal_record_changes_a_mission_one() {
     lab.pm(None, &["adr", "edit", "3", "--amends", "none"]).ok();
 }
 
+/// 파일을 손으로 고쳐도 확인을 비켜 가지 못한다. 그대로 내는 것도, 다른 칸을 고치는 명령에 딸려 보내는 것도 멈춘다.
+#[test]
+fn a_hand_edit_does_not_carry_a_mission_change() {
+    use crate::board_edit::lab;
+    let lab = lab("adr-by-hand");
+    session_support::write(&lab.home.join(dec("README.md")), INDEX);
+    let first = record(1, "결정", "status: accepted\nscope: mission\n", "정한다.");
+    session_support::write(&lab.home.join(dec("0001-first.md")), &first);
+    session_support::write(&lab.home.join(dec("0002-second.md")), &record(2, "둘째", "status: accepted\nscope: internal-process\n", "정한다."));
+    for args in [&["add", "-A"][..], &["commit", "-qm", "기록"], &["push", "-q"]] {
+        lab.slots.git(&lab.home, args);
+    }
+    let committed = || lab.slots.git(&lab.home, &["show", &format!("HEAD:{}", dec("0001-first.md"))]);
+    let original = committed();
+    for (from, to) in [("status: accepted", "status: proposed"), ("scope: mission", "scope: internal-process")] {
+        lab.edit(PM_SESSION, &lab.home.join(dec("0001-first.md")), &first.replace(from, to)).ok();
+        let said = lab.shell(PM_SESSION, "pm session submit '고침'").exits(1);
+        assert!(said.contains("0001-first.md: 미션 범위의 결정의 상태, 관계, 범위는 명령으로 바꾼다"), "{to}: {said}");
+        let said = lab.shell(PM_SESSION, "pm adr edit 1 --title '새 제목'").exits(1);
+        assert!(said.contains("`--user-ack ADR-0001`"), "{to}: {said}");
+        assert_eq!(committed(), original, "{to}");
+    }
+    lab.edit(PM_SESSION, &lab.home.join(dec("0001-first.md")), &first.replace("정한다.", "정했다.")).ok();
+    lab.shell(PM_SESSION, "pm session submit '글만 고침'").ok();
+    assert!(committed().contains("정했다."));
+}
+
 /// 세션은 미션 범위 기록의 상태, 관계, 물림을 되돌리지 못하고, 사용자가 칠 줄을 본다. 글과 제목은 되돌린다. 터미널에서는 모두 된다.
 #[test]
 fn a_session_does_not_undo_a_mission_decision() {

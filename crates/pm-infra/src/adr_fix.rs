@@ -9,21 +9,21 @@ use crate::ctx::Ctx;
 use crate::home_docs::spike_problem;
 use crate::log_store::append_entry;
 use crate::paths::{decisions_dir, display, log_file, rel_to_repo};
-use crate::record_push::Edits;
+use crate::record_push::{committed_text, Edits, Place};
 use crate::record_undo::{recent, short};
 use crate::ticket_fix::{changed_lines, stopped, Fix};
 use crate::ticket_links::{counted, field, list_field, ticket_of, Mention};
 use pm_core::adr_rules::{
-    adr_id, change_relation, MISSION, STANDING, drop_row, flow_list, front_list, parse_adr_num, split_frontmatter, summary_problem, update_row, update_summary, yaml_value, LifecycleVerb, Relation,
+    adr_id, change_relation, changes_mission, drop_row, flow_list, front_list, parse_adr_num, split_frontmatter, summary_problem, update_row, update_summary, yaml_value, LifecycleVerb, Relation,
 };
 use pm_core::exit::{EngineError, PmError};
 use pm_core::fix_rules::{brief, replace_once, retitled, split_front, ListEdit};
 use pm_core::home_doc_rules::adr_blank_sections;
 use pm_core::log_entries::build_log_entry;
-use pm_core::markdown_text::{section_name, split_sections};
+use pm_core::markdown_text::{normalized_newlines, section_name, split_sections};
 use pm_core::rename_rules::set_front;
 use pm_pycompat::pyyaml::{safe_load, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 머리말에서 고치는 칸의 차례. 없던 칸은 이 차례의 앞 칸 뒤에 든다.
 const FIELDS: [&str; 7] = ["status", "scope", "amends", "supersedes", "refines", "related", "tags"];
@@ -82,20 +82,23 @@ fn front_of(id: &str, text: &str) -> Result<Value, EngineError> {
     }
 }
 
-/// 미션 범위의 기록에서 상태나 다른 결정과의 관계가 바뀌는가. 물림도 상태다.
-pub(crate) fn changes_mission(now: &Value, new: &Value) -> bool {
-    field(now, "scope") == MISSION && STANDING.iter().any(|key| now.get(key) != new.get(key))
+/// 바뀜을 견줄 바탕. 손으로 고쳐 둔 것이 딸려 가지 않게 마지막 커밋의 글이고, 커밋한 적이 없으면 지금 글이다.
+pub(crate) fn recorded_text(ctx: &Ctx, path: &Path) -> Result<Option<String>, PmError> {
+    match committed_text(ctx, Place::Home, path)? {
+        Some(text) => Ok(Some(normalized_newlines(&text))),
+        None => Edits::in_repo(&ctx.home.root).read_text(path),
+    }
 }
 
 /// `edits` 가 상태나 관계를 바꾸는 미션 범위의 기록. 다른 기록의 관계를 따라 바뀌는 것도 든다. `ADR-NNNN "제목"` 꼴이다.
 pub fn changed_missions(ctx: &Ctx, edits: &mut Edits) -> Result<Vec<String>, PmError> {
-    let (decisions, mut now) = (decisions_dir(&ctx.home), Edits::in_repo(&ctx.home.root));
+    let decisions = decisions_dir(&ctx.home);
     let mut found = Vec::new();
     for path in edits.changed_files() {
         let number = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.get(..4)?.parse().ok());
         let (Some(number), true) = (number, path.parent() == Some(decisions.as_path())) else { continue };
         let id = adr_id(number);
-        let (Some(before), Some(after)) = (now.read_text(&path)?, edits.read_text(&path)?) else { continue };
+        let (Some(before), Some(after)) = (recorded_text(ctx, &path)?, edits.read_text(&path)?) else { continue };
         let before = front_of(&id, &before)?;
         if changes_mission(&before, &front_of(&id, &after)?) {
             found.push(format!("{id} \"{}\"", field(&before, "title")));

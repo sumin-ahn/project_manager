@@ -15,7 +15,12 @@ use std::sync::OnceLock;
 /// 사용자의 확인을 받아 정하는 결정의 범위.
 pub const MISSION: &str = "mission";
 /// 결정이 지금 서 있는 자리를 정하는 칸. 물린 기록은 `status` 가 바뀐다.
-pub const STANDING: [&str; 6] = ["status", "amends", "supersedes", "refines", "amended_by", "superseded_by"];
+const STANDING: [&str; 7] = ["status", "scope", "amends", "supersedes", "refines", "amended_by", "superseded_by"];
+
+/// 두 머리말 사이에 미션 범위의 결정의 상태, 관계, 범위가 바뀌는가. 미션 범위가 되거나 벗어나는 것도 든다.
+pub fn changes_mission(before: &Value, after: &Value) -> bool {
+    [before, after].iter().any(|front| front.get("scope").and_then(Value::as_str) == Some(MISSION)) && STANDING.iter().any(|key| before.get(key) != after.get(key))
+}
 
 /// 개정 동사(`refines` 는 대상이 바뀌지 않아 back-ref 대상이 아니다).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

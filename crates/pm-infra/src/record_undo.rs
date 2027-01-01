@@ -2,7 +2,7 @@
 //!
 //! 커밋이 바꾼 칸과 줄만 지금 글에서 거꾸로 하므로 그 뒤에 잡혔거나 본문을 고쳤어도 된다. 같은 곳이 또 바뀌었으면 `Fix::blocked` 에 적는다.
 
-use crate::adr_fix::changes_mission;
+use crate::adr_fix::recorded_text;
 use crate::board_git;
 use crate::cluster_store::BRANCH_KEY;
 use crate::ctx::Ctx;
@@ -13,6 +13,7 @@ use crate::session_store::{caller, sessions_in_env};
 use crate::ticket_fix::{changed_lines, cluster_problem, depend_problem, may_fix, ticket_id_at, waits_on, Act, Fix};
 use crate::ticket_links::{field, list_field, waiting_for};
 use crate::ticket_store::{clusters_dir, find_ticket_for_mutation, ticket_now, FindTicketError};
+use pm_core::adr_rules::changes_mission;
 use pm_core::exit::{EngineError, PmError};
 use pm_core::fix_rules::{split_front, undo_front, undo_lines, undoable};
 use pm_core::ticket_rules::{parse_ticket_text, TERMINAL_STATUS_DIRS};
@@ -340,7 +341,8 @@ fn undo_file(ctx: &Ctx, change: FileChange, commit: &str, beside: bool, edits: &
                 if new != now {
                     edits.write_text(&change.path, &new)?;
                 }
-                if change.path.starts_with(decisions_dir(&ctx.home)) && !sessions_in_env(ctx.env)?.is_empty() && changes_mission(&front(&now), &front(&new)) {
+                let recorded = || Ok::<_, PmError>(recorded_text(ctx, &change.path)?.is_some_and(|recorded| changes_mission(&front(&recorded), &front(&new))));
+                if change.path.starts_with(decisions_dir(&ctx.home)) && !sessions_in_env(ctx.env)?.is_empty() && recorded()? {
                     fix.blocked.push((label.clone(), format!("미션 범위의 결정이라 상태와 관계는 세션이 되돌리지 않는다. 사용자가 터미널에서 부른다: `pm undo {}`", short(commit))));
                 }
             }
