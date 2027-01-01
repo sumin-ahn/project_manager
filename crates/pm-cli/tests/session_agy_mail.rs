@@ -51,6 +51,7 @@ fn one_join_receives_every_mail() {
 
     // PM 의 창은 `pm bootstrap` 이 같은 일을 한다.
     let lab = SessionLab::opened("agy", "agy-mail-pm");
+    lab.allow_deliveries();
     let pm = lab.pm_session.to_string();
     assert!(!lab.delivering(&pm));
     lab.shell(&pm, &format!("pm bootstrap --task {TASK}")).ok();
@@ -226,6 +227,7 @@ fn has(bytes: &[u8], word: &str) -> bool {
 #[test]
 fn the_key_stays_in_the_environment() {
     let mut lab = SessionLab::one_ticket("agy", "agy-mail-key");
+    lab.allow_deliveries();
     let pm = lab.pm_session.to_string();
     lab.env.push(("PROVIDER_KEY", "provider-value".into()));
     let print = if cfg!(windows) { "command: set" } else { "command: env" };

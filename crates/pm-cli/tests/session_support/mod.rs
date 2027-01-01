@@ -9,7 +9,7 @@ use crate::common::{hermetic, isolated_path, Run, Tmp};
 use crate::fake_harness::{fake_harness_exe, install};
 use crate::slot_home::{Layout, SlotHome, LEASES};
 use pm_core::session_rules::join_command;
-use pm_core::worktree_records::SessionRow;
+use pm_core::worktree_records::{OpenedBy, SessionRow};
 use pm_infra::pool_store::{read_records, Records};
 use pm_infra::session_harness::session_title;
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
@@ -95,8 +95,28 @@ pub struct SessionLab {
     watch_locks: Vec<std::fs::File>,
     /// 전체 시험을 돌리는 프로세스의 잠금. 같은 까닭으로 쥐고 있다가 `watch_tests` 가 놓는다.
     tests_lock: Mutex<Option<std::fs::File>>,
+    /// 준비의 사본에 이미 등록돼 있던 agy 창의 편지함 잠금. 시험이 쥐고 있으면 명령이 배달 프로세스를 띄우지 않는다. Windows 에서는 하나를 띄우는 데에도
+    /// PowerShell 이 들어 느리다. 등록(`join`, `bootstrap`)은 언제나 새로 띄우므로 여기서 막지 못한다.
+    wait_locks: Mutex<Vec<HeldMailbox>>,
     /// 대화 번호마다의 agy 창. 그 대화의 명령을 처음 부를 때 연다.
     windows: Mutex<BTreeMap<String, AgyWindow>>,
+}
+
+/// 시험이 쥔 편지함. `mark` 는 쥘 때의 표식이다. 달라졌으면 그 뒤에 배달 프로세스가 떴다.
+struct HeldMailbox {
+    path: PathBuf,
+    mark: Option<Vec<u8>>,
+    _lock: std::fs::File,
+}
+
+impl HeldMailbox {
+    fn mark_of(path: &Path) -> Option<Vec<u8>> {
+        std::fs::read(path.with_extension("")).ok()
+    }
+
+    fn hold(path: PathBuf) -> HeldMailbox {
+        HeldMailbox { mark: HeldMailbox::mark_of(&path), _lock: locked(&path), path }
+    }
 }
 
 /// 사용자가 연 agy 창 노릇을 하는 것. 닫힌 창은 듣지 않고, 주소와 열쇠는 그 창이 남긴 환경으로 남는다.
@@ -429,7 +449,12 @@ impl SessionLab {
             "agy" => AGY_PM,
             _ => PM_SESSION,
         };
-        SessionLab { slots, home, bin, state, permission: "auto", env: Vec::new(), pm_session, watch_locks, tests_lock, windows: Mutex::new(BTreeMap::new()) }
+        let lab = SessionLab { slots, home, bin, state, permission: "auto", env: Vec::new(), pm_session, watch_locks, tests_lock, wait_locks: Mutex::default(), windows: Mutex::default() };
+        let records = lab.records();
+        // `pm` 이 띄운 세션의 것을 쥐면 기다리는 쪽이 있는 것으로 보인다.
+        let windows = records.sessions.iter().filter(|row| row.opened_by == OpenedBy::User && row.harness == "agy");
+        *lab.wait_locks.lock().unwrap() = windows.map(|row| HeldMailbox::hold(SessionLab::wait_lock(&lab.home, row.id))).collect();
+        lab
     }
 
     fn built(tag: &str) -> SessionLab {
@@ -468,11 +493,18 @@ impl SessionLab {
         home.join(format!(".project_manager/.local/sessions/{id}.watch.lock"))
     }
 
+    fn wait_lock(home: &Path, id: u64) -> PathBuf {
+        home.join(format!(".project_manager/.local/sessions/{id}.wait.lock"))
+    }
+
     /// 띄우게 한 프로세스가 모두 끝나기를 기다린다. 그 프로세스는 기록에서 세션이 사라진 것을 다음 확인에서 보고 끝난다. 기록은 엔진의 잠금 안에서
     /// 지운다. 그러지 않으면 기록을 고치던 프로세스가 지운 것을 되살린다. 끝에는 띄우게 하기 전처럼 잠금을 모두 쥐어, 늦게 뜬 프로세스도 하는 일 없이 끝난다.
     fn end_watchers(&mut self) -> Result<(), String> {
         let tests_lock = self.tests_lock.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
         let windows = !self.windows.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty();
+        let held = std::mem::take(self.wait_locks.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        let late = held.iter().find(|held| HeldMailbox::mark_of(&held.path) != held.mark).map(|held| held.path.display().to_string());
+        drop(held);
         if !self.watch_locks.is_empty() && tests_lock.is_some() && !windows {
             return Ok(());
         }
@@ -492,15 +524,23 @@ impl SessionLab {
         if windows {
             // 배달 프로세스가 기록에서 세션이 사라진 것을 보고 끝나기를 기다린다.
             for id in 1..=LOCKED_IDS {
-                hold(&self.home.join(format!(".project_manager/.local/sessions/{id}.wait.lock")))?;
+                hold(&SessionLab::wait_lock(&self.home, id))?;
             }
         }
-        Ok(())
+        match late {
+            Some(path) => Err(format!("{path} 를 시험이 쥔 동안 배달 프로세스가 떴다. 다시 등록하는 시험은 먼저 allow_deliveries 를 부른다")),
+            None => Ok(()),
+        }
     }
 
     /// 진짜 지켜보는 프로세스가 뜨게 한다.
     pub fn allow_watchers(&mut self) {
         self.watch_locks.clear();
+    }
+
+    /// 사본에 등록돼 있던 agy 창에도 진짜 배달 프로세스가 뜨게 한다. 그 창에 메시지가 들어가거나 그 세션이 다시 등록하는 시험이 부른다.
+    pub fn allow_deliveries(&self) {
+        self.wait_locks.lock().unwrap().clear();
     }
 
     /// 진짜 전체 시험의 프로세스가 뜨게 한다.

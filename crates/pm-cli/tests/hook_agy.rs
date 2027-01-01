@@ -1,6 +1,7 @@
 //! `pm hook agy <이름>`(T-1202) — 실행 파일을 agy 의 입력 꼴로 띄워 막기, 다음 모델 호출에 싣는 글, 압축, 상태줄을 본다. agy 는 띄우지 않는다.
 //! `fixtures/agy_hooks/` 는 agy 1.5.32 의 실제 훅 입력에서 값만 바꾼 자료다.
 
+use crate::common::saved::Stage;
 use crate::common::Run;
 use crate::session_support::{object, text, write, Said, SessionLab, AGY_CHILD, AGY_ROLE, TASK};
 use pm_core::home::Home;
@@ -25,6 +26,32 @@ struct Agy {
 impl Agy {
     fn new(tag: &str) -> Agy {
         let lab = SessionLab::new(tag);
+        let home = lab.engine_home();
+        Agy { lab, home }
+    }
+
+    /// PM 까지 연 홈. 배달 프로세스는 준비를 만들 때만 뜬다.
+    fn opened(tag: &str) -> Agy {
+        static STAGE: Stage<()> = Stage::new();
+        Agy::staged(&STAGE, tag, || {
+            let agy = Agy::new(tag);
+            agy.open_pm();
+            agy
+        })
+    }
+
+    /// 역할까지 등록한 홈.
+    fn with_developer(tag: &str) -> Agy {
+        static STAGE: Stage<()> = Stage::new();
+        Agy::staged(&STAGE, tag, || {
+            let agy = Agy::opened(tag);
+            agy.open_developer();
+            agy
+        })
+    }
+
+    fn staged(stage: &Stage<()>, tag: &str, build: impl FnOnce() -> Agy) -> Agy {
+        let lab = SessionLab::staged(stage, "claude", tag, || (build().lab, ())).0;
         let home = lab.engine_home();
         Agy { lab, home }
     }
@@ -232,8 +259,7 @@ fn tools_are_judged_like_the_other_harnesses() {
 /// 지우는 명령의 전수 표는 `pm-core` 의 `deletion_cases.tsv` 다. 여기서는 진입이 그 판정을 쓰는지, 1회 허용을 쓰지 않는지 본다.
 #[test]
 fn deletions_are_refused_even_after_a_grant() {
-    let agy = Agy::new("agy-delete");
-    agy.open_pm();
+    let agy = Agy::opened("agy-delete");
     for command in ["git status", "git rm -n x", "pm session remove a.txt", "pm clean-tmp d", "echo rm x", "python3 -c \"l.remove(1)\""] {
         assert_eq!(agy.shell(command), None, "{command}");
     }
@@ -254,8 +280,7 @@ fn deletions_are_refused_even_after_a_grant() {
 
 #[test]
 fn grants_are_recorded_once_from_the_users_text() {
-    let agy = Agy::new("agy-grant");
-    agy.open_pm();
+    let agy = Agy::opened("agy-grant");
     let command = agy.reset_slot();
     let line = format!("해 줘\n{GRANT_HEAD} {command}");
     // 둘째 모델 호출과 서브에이전트의 글은 기록하지 않는다.
@@ -277,7 +302,9 @@ fn grants_are_recorded_once_from_the_users_text() {
     assert!(refused.model.is_empty() && refused.stopped.unwrap().starts_with("[git-check/허용 거부]"));
 
     // 역할로 등록한 세션은 기록하지 않는다.
-    agy.open_developer();
+    let agy = Agy::with_developer("agy-grant-role");
+    let command = agy.reset_slot();
+    let line = format!("해 줘\n{GRANT_HEAD} {command}");
     let role = agy.turn_in(OTHER, OTHER, 0, &line).model;
     assert!(role.contains("1회 허용은 PM 세션에 적는다"), "{role}");
     assert!(agy.shell_in(OTHER, OTHER, &command).is_some());
@@ -285,8 +312,7 @@ fn grants_are_recorded_once_from_the_users_text() {
 
 #[test]
 fn warnings_wait_for_the_next_model_call() {
-    let agy = Agy::new("agy-warn");
-    agy.open_pm();
+    let agy = Agy::opened("agy-warn");
     let command = agy.warned_command();
     assert_eq!(agy.shell(&command), None);
     assert_eq!(agy.said(1, "x").matches("[git-check/warn]").count(), 1);
@@ -307,8 +333,7 @@ fn warnings_wait_for_the_next_model_call() {
 /// 담아 둔 글의 잠금을 시험이 쥐어, 12초 안에 끝나지 않는 일을 만든다.
 #[test]
 fn a_stuck_engine_refuses_tools_and_keeps_what_it_said() {
-    let agy = Agy::new("agy-lock");
-    agy.open_pm();
+    let agy = Agy::opened("agy-lock");
     leave(&agy.home, MAIN, &Note::Text("담아 둔 글".into())).unwrap();
     let lock = pm_infra::paths::session_notes_file(&agy.home, MAIN).with_extension("notes.lock");
     let lock = std::fs::OpenOptions::new().write(true).open(lock).unwrap();
@@ -331,12 +356,11 @@ fn a_stuck_engine_refuses_tools_and_keeps_what_it_said() {
 
 #[test]
 fn compaction_and_levels_are_told_once() {
-    let agy = Agy::new("agy-compact");
+    let agy = Agy::opened("agy-compact");
     write(&agy.lab.home.join(".project_manager/wiki/pm_principles.md"), "#### 번들\n- `[prompt: 배포]` 배포 원칙이다.\n");
     let conf = agy.lab.home.join(".project_manager/local.conf");
     let before = std::fs::read_to_string(&conf).unwrap();
     std::fs::write(&conf, format!("{before}ctx.checkpoint_at_pct=60\nctx.precompact_at_pct=80\n")).unwrap();
-    agy.open_pm();
     let used = |pct: f64, invocation: i128| {
         agy.status(pct);
         agy.said(invocation, "x")
@@ -362,8 +386,8 @@ fn compaction_and_levels_are_told_once() {
         for folder in ["sessions", pm_infra::compaction_store::CTX_MARKER_DIR] {
             let Ok(entries) = std::fs::read_dir(agy.home.local_dir.join(folder)) else { continue };
             for path in entries.map(|entry| entry.unwrap().path()).filter(|path| path.is_file()) {
-                // 지켜보는 프로세스의 잠금은 시험이 쥐고 있어 읽지 않는다.
-                if !path.to_string_lossy().ends_with(".watch.lock") {
+                // 누가 쥔 잠금 파일은 Windows 에서 읽지 못한다.
+                if !path.to_string_lossy().ends_with(".lock") {
                     found.insert(path.clone(), (std::fs::read(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap()));
                 }
             }
@@ -466,6 +490,7 @@ fn subagents_follow_the_rules_of_their_session() {
 #[test]
 fn an_ending_turn_is_continued_once() {
     let lab = SessionLab::opened("agy", "agy-end");
+    lab.allow_deliveries();
     let pm = lab.pm_session.to_string();
     lab.shell(AGY_ROLE, "pm session join developer --task main").ok();
     let turn = |name: &str| std::fs::read_to_string(pm_infra::paths::session_file(&lab.engine_home(), lab.row(name).id, "turn")).unwrap();

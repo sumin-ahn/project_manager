@@ -24,6 +24,7 @@ fn api_calls(lab: &SessionLab) -> Vec<(String, String, String)> {
 fn the_same_cycle_in_every_harness() {
     for (harness, values, hard) in [("codex", "codex gpt-5.5 high", "codex gpt-5.5-hard high"), ("opencode", "opencode ollama/glm high", "opencode ollama/glm-hard high"), ("agy", "agy gemini-a", "agy gemini-a-hard")] {
         let lab = SessionLab::opened(harness, &format!("cycle-{harness}"));
+        lab.allow_deliveries();
         let pm = lab.pm_session.to_string();
         let out = lab.shell(&pm, "pm session assign developer T-0001 '쿠폰 칸을 더한다'").ok();
         assert!(out.starts_with("맡김: developer ← T-0001 (tier: normal, 메시지 1)\n"), "{out}");

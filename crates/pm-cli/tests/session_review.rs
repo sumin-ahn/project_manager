@@ -93,11 +93,14 @@ fn reviewing(harness: &str, tag: &str) -> (SessionLab, String, String) {
     static STAGES: [Stage<(String, String)>; 4] = [const { Stage::new() }; 4];
     let tag = format!("{tag}-{harness}");
     let (lab, (reviewer, joined)) = SessionLab::staged(&STAGES[harness_at(harness)], harness, &tag, || review_joined(harness, &tag));
+    // 리뷰의 제출이 PM 의 창에 들어간다.
+    lab.allow_deliveries();
     (lab, reviewer, joined)
 }
 
 fn review_joined(harness: &str, tag: &str) -> (SessionLab, (String, String)) {
     let lab = SessionLab::one_ticket(harness, tag);
+    lab.allow_deliveries();
     let developer = lab.assigned("developer", "T-0001");
     lab.edit(&developer, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
     lab.fill_round_with(&developer, DEVELOPER_ROUND, SECRET, &["첫째 사실", "둘째 사실"]);
