@@ -92,9 +92,9 @@ pub struct SessionLab {
     /// 시험이 연 PM 의 번호.
     pub pm_session: &'static str,
     /// 지켜보는 프로세스의 잠금. 시험이 쥐고 있으면 `pm` 이 그 프로세스를 띄우지 않아 결과가 시간에 기대지 않는다.
-    watch_locks: Vec<std::fs::File>,
+    watch_locks: Vec<HeldFile>,
     /// 전체 시험을 돌리는 프로세스의 잠금. 같은 까닭으로 쥐고 있다가 `watch_tests` 가 놓는다.
-    tests_lock: Mutex<Option<std::fs::File>>,
+    tests_lock: Mutex<Option<HeldFile>>,
     /// 준비의 사본에 이미 등록돼 있던 agy 창의 편지함 잠금. 시험이 쥐고 있으면 명령이 배달 프로세스를 띄우지 않는다. Windows 에서는 하나를 띄우는 데에도
     /// PowerShell 이 들어 느리다. 등록(`join`, `bootstrap`)은 언제나 새로 띄우므로 여기서 막지 못한다.
     wait_locks: Mutex<Vec<HeldMailbox>>,
@@ -106,7 +106,7 @@ pub struct SessionLab {
 struct HeldMailbox {
     path: PathBuf,
     mark: Option<Vec<u8>>,
-    _lock: std::fs::File,
+    _lock: HeldFile,
 }
 
 impl HeldMailbox {
@@ -265,11 +265,20 @@ impl Drop for Waiting {
 
 const TESTS_LOCK: &str = ".project_manager/.local/slot-locks/shop_1.tests.lock";
 
-fn locked(path: &Path) -> std::fs::File {
+fn locked(path: &Path) -> HeldFile {
     write(path, "");
     let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
     file.lock().unwrap();
-    file
+    HeldFile(file)
+}
+
+/// 시험이 쥔 잠금. 닫기만 하면 그 순간 다른 시험이 띄우던 자식이 파일을 함께 쥐고 있어 잠깐 잠긴 채로 보인다. 먼저 푼다.
+struct HeldFile(std::fs::File);
+
+impl Drop for HeldFile {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 /// 저장소 `shop` 의 등록에 적는 주소. 등록은 board 에 커밋되어 사본에서 고칠 수 없으므로 임시 폴더의 경로를 적지 않는다. 자리는 시험 폴더의 git 설정이 정한다.
@@ -344,13 +353,13 @@ impl Drop for SessionLab {
 }
 
 /// 잠금 `path` 를 쥔다. 다른 쪽이 `LIMIT` 안에 놓지 않으면 까닭이다.
-fn hold(path: &Path) -> Result<std::fs::File, String> {
+fn hold(path: &Path) -> Result<HeldFile, String> {
     let failed = |error: std::io::Error| format!("{}: {error}", path.display());
     let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).map_err(failed)?;
     let started = Instant::now();
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(HeldFile(file)),
             Err(std::fs::TryLockError::Error(error)) => return Err(failed(error)),
             Err(std::fs::TryLockError::WouldBlock) if started.elapsed() >= LIMIT => return Err(format!("{} 를 쥔 프로세스가 {}초 안에 끝나지 않았다", path.display(), LIMIT.as_secs())),
             Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
