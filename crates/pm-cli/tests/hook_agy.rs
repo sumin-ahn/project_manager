@@ -7,9 +7,7 @@ use pm_core::home::Home;
 use pm_infra::session_notes::{leave, Note};
 use pm_infra::session_store::{read_fill, read_seen};
 use pm_pycompat::pyjson::{dumps, dumps_str, loads, JValue, JsonLayout};
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const MAIN: &str = "aaaa0000-0000-4000-8000-000000000001";
@@ -87,7 +85,7 @@ impl Agy {
     /// agy 의 도구 명령 환경에서 부른 `pm`.
     fn pm(&self, conversation: &str, args: &[&str]) -> Run {
         let mut command = self.lab.pm_command(None, args);
-        command.env("ANTIGRAVITY_ROOT_CONVERSATION_ID", conversation);
+        command.envs(self.lab.window_env(conversation));
         self.lab.run_with(command, "")
     }
 
@@ -408,9 +406,15 @@ fn registered_sessions_get_their_own_lines() {
     let notice = agy.said(2, "x");
     assert!(notice.starts_with("[ctx-budget]") && notice.contains(pm_core::agy_hook_rules::AGY_STATUSLINE_SETUP), "{notice}");
     for _ in 0..2 {
-        assert!(agy.said(0, "x").starts_with("[pm-session]"));
+        let line = agy.said(0, "x");
+        assert!(line.starts_with("[pm-session]") && !line.contains("메시지가 들어오지 않는다"), "{line}");
         assert_eq!(agy.said(1, "x"), "");
     }
+    // 창이 닫혀 배달 프로세스가 끝났으면 그 줄에 할 일이 붙는다.
+    agy.lab.close_window(MAIN);
+    agy.lab.until("배달 프로세스의 끝", || !agy.lab.delivering(MAIN));
+    let line = agy.said(0, "x");
+    assert!(line.ends_with("`pm session` 이 보인다. 지금은 메시지가 들어오지 않는다. `pm session` 을 실행하면 다시 들어온다"), "{line}");
     // 역할로 등록한 세션: 구간 안내가 없고, 압축 뒤 글이 나온 호출에는 세션을 알리는 한 줄을 겹쳐 내지 않는다.
     agy.open_developer();
     let said = |invocation| agy.turn_in(OTHER, OTHER, invocation, "x").model;
@@ -458,7 +462,7 @@ fn subagents_follow_the_rules_of_their_session() {
     }
 }
 
-/// 턴의 끝: 사용자가 연 세션은 기다리는 명령이 없을 때, `pm` 이 띄운 세션은 뒤에 남긴 일이 있을 때 한 번 잇는다.
+/// 턴의 끝: 사용자가 연 세션은 잇지 않고 끝난 것만 적는다. `pm` 이 띄운 세션은 뒤에 남긴 일이 있을 때 한 번 잇는다.
 #[test]
 fn an_ending_turn_is_continued_once() {
     let lab = SessionLab::opened("agy", "agy-end");
@@ -466,22 +470,16 @@ fn an_ending_turn_is_continued_once() {
     lab.shell(AGY_ROLE, "pm session join developer --task main").ok();
     let turn = |name: &str| std::fs::read_to_string(pm_infra::paths::session_file(&lab.engine_home(), lab.row(name).id, "turn")).unwrap();
     let (working, resting) = (r#"{"running": true, "error": null}"#, r#"{"running": false, "error": null}"#);
+    // 사본의 PM 창에는 배달 프로세스가 없고, 등록한 역할의 창에는 있다. 어느 쪽도 턴을 잇지 않는다.
+    assert_eq!((lab.delivering(&pm), lab.delivering(AGY_ROLE)), (false, true));
     for (session, name) in [(pm.as_str(), "pm"), (AGY_ROLE, "developer")] {
         lab.agy_turn(session, session, 0, "x");
         assert_eq!(turn(name), working);
         // 서브에이전트의 끝은 세션의 끝이 아니다.
         assert_eq!(lab.agy_stop(AGY_CHILD, session, true, false), None);
-        let more = lab.agy_stop(session, session, true, false).unwrap();
-        assert!(more.contains("`pm session inbox --wait` 를 기다리지 않고 뒤에서 띄운다"), "{more}");
-        assert_eq!(turn(name), working, "이은 턴은 끝나지 않았다");
-        assert_eq!(lab.agy_stop(session, session, true, true), None, "두 번 잇지 않는다");
+        assert_eq!(turn(name), working);
+        assert_eq!(lab.agy_stop(session, session, true, false), None);
         assert_eq!(turn(name), resting);
-        lab.agy_turn(session, session, 0, "x");
-        let mut waiter = lab.agy_waiter(session);
-        assert_eq!(lab.agy_stop(session, session, false, false), None, "기다리는 명령이 돈다");
-        assert_eq!(turn(name), resting);
-        waiter.kill().unwrap();
-        waiter.wait().unwrap();
     }
     // 오류로 끝난 턴은 잇지 않는다.
     let failed = lab.agy_payload(AGY_ROLE, AGY_ROLE, &[("fullyIdle", JValue::Bool(true)), ("continuationActive", JValue::Bool(false)), ("terminationReason", text("ERROR"))]);
@@ -493,36 +491,6 @@ fn an_ending_turn_is_continued_once() {
     assert!(more.contains("뒤에서 도는 명령이나 서브에이전트가 있다"), "{more}");
     assert_eq!(lab.agy_stop(&launched, &launched, false, true), None);
     assert!(!pm_infra::paths::session_file(&lab.engine_home(), lab.row("developer#2").id, "turn").exists(), "지켜보는 프로세스만 적는다");
-}
-
-/// 끝 훅이 먼저 돌고 기다리는 명령이 조금 뒤에 뜬 때에도 턴을 잇지 않는다. 명령을 띄우는 시간은 PC 의 부하에 달려, 명령이 쥐는 잠금을 시험이
-/// 바로 쥔다. 시험이 늦어 훅의 기다리는 시간 안에 쥐었다고 볼 수 없는 차례는 아무것도 말해 주지 않으므로 답을 보지 않고 새로 한다.
-#[test]
-fn a_waiter_that_starts_during_the_stop_hook_counts() {
-    let lab = SessionLab::opened("agy", "agy-late-waiter");
-    let pm = lab.pm_session.to_string();
-    let file = |kind: &str| pm_infra::paths::session_file(&lab.engine_home(), lab.row("pm").id, kind);
-    let ending = [("fullyIdle", JValue::Bool(false)), ("continuationActive", JValue::Bool(false)), ("terminationReason", text("NO_TOOL_CALL"))];
-    for _ in 0..20 {
-        lab.agy_turn(&pm, &pm, 0, "x");
-        let mut hook = lab.pm_command(None, &["hook", "agy", "stop"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        // 훅은 입력이 닫힌 뒤에 본다. 그때부터의 시간이 훅이 기다린 시간보다 길거나 같다.
-        std::thread::sleep(Duration::from_millis(500));
-        let asked = Instant::now();
-        hook.stdin.take().unwrap().write_all(lab.agy_payload(&pm, &pm, &ending).as_bytes()).unwrap();
-        std::thread::sleep(Duration::from_millis(500));
-        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(file("wait.lock")).unwrap();
-        lock.lock().unwrap();
-        let in_time = asked.elapsed() < Duration::from_secs(1);
-        let answer = hook.wait_with_output().unwrap();
-        drop(lock);
-        if in_time {
-            assert_eq!((answer.status.code(), String::from_utf8(answer.stdout).unwrap().trim()), (Some(0), "{}"));
-            assert_eq!(std::fs::read_to_string(file("turn")).unwrap(), r#"{"running": false, "error": null}"#);
-            return;
-        }
-    }
-    panic!("스무 번 모두 시험이 1초 안에 잠금을 쥐지 못했다");
 }
 
 /// 대여 기록이 깨진 때에도 기록이 필요 없는 읽기는 지나가 무엇이 깨졌는지 볼 수 있다. 파일 쓰기와 `pm` 명령은 거부한다.

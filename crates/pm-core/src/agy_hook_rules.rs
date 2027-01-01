@@ -205,9 +205,6 @@ pub fn deletion_refusal(command: &str) -> String {
 /// `pm` 이 띄운 세션이 뒤에 일을 남기고 끝내려 할 때 턴을 잇는 글.
 pub const WORK_LEFT_TEXT: &str =
     "뒤에서 도는 명령이나 서브에이전트가 있다. 결과가 필요하면 끝나기를 기다리고, 아니면 그것을 끝낸다. 그 뒤에 턴을 끝낸다";
-/// 사용자가 연 세션이 메시지를 기다리지 않고 끝내려 할 때 턴을 잇는 글.
-pub const NOT_WAITING_TEXT: &str = "메시지를 기다리는 명령이 돌고 있지 않다. `pm session inbox --wait` 를 기다리지 않고 뒤에서 띄운다(데몬으로 띄우지 \
-     않는다). 그 뒤에 턴을 끝낸다";
 
 /// 모델에 넣을 글을 만들지 못한 까닭.
 pub fn say_failure_text(detail: &str) -> String {

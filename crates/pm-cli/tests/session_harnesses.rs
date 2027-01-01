@@ -46,7 +46,6 @@ fn the_same_cycle_in_every_harness() {
         lab.edit(&session, &lab.slot().join("a/x.txt"), "쿠폰\n").ok();
         assert_eq!(lab.editing(), [("a/x.txt".to_string(), row.id)]);
         lab.fill_round(&session, "T-0001/01-developer.md", "쿠폰 칸을 더했다.");
-        let waiter = (harness == "agy").then(|| lab.agy_waiter(&pm));
         let submitted = lab.shell(&session, "pm session submit T-0001 '쿠폰 칸'").run.unwrap();
         assert_eq!(submitted.code, 0, "{}{}", submitted.out, submitted.err);
         assert!(submitted.out.contains("제출: T-0001 → pm (메시지 3)\n"), "{}", submitted.out);
@@ -54,15 +53,12 @@ fn the_same_cycle_in_every_harness() {
         assert_eq!((lab.slot_commits(), lab.files_of("HEAD")), (vec!["T-0001 쿠폰 칸".to_string()], vec!["a/x.txt".to_string()]));
         let round = std::fs::read_to_string(lab.round("T-0001/01-developer.md")).unwrap();
         assert_eq!(submit_records(&round)[0].harness, harness);
-        // 사용자가 띄운 PM 이 제출로 깨어났다. agy 의 PM 은 자기가 띄운 기다리는 명령이 끝나 깨어난다.
-        let inbox = match waiter {
-            Some(waiter) => String::from_utf8(waiter.wait_with_output().unwrap().stdout).unwrap(),
-            None => lab.shell(&pm, "pm session inbox").ok(),
-        };
+        // 사용자가 띄운 PM 이 제출로 깨어났다.
+        let inbox = lab.shell(&pm, "pm session inbox").ok();
         assert!(inbox.contains("구현 제출. 커밋 "), "{inbox}");
-        let woken = lab.launches().into_iter().filter(|launch| launch.session == pm).collect::<Vec<_>>();
-        assert_eq!(woken.len(), usize::from(harness != "agy"), "{harness}: {woken:?}");
-        assert!(harness == "agy" || woken[0].line().starts_with("[pm 메시지 3] main 의 developer 가 pm 에게 (T-0001). `pm session inbox` 를 실행해 읽는다."), "{woken:?}");
+        let woken = lab.woken(&pm);
+        assert_eq!(woken.len(), 1, "{harness}: {woken:?}");
+        assert!(woken[0].starts_with("[pm 메시지 3] main 의 developer 가 pm 에게 (T-0001). `pm session inbox` 를 실행해 읽는다."), "{woken:?}");
 
         // 같은 세션에 다음 티켓을 맡기고 묶음을 리뷰한다.
         let out = lab.shell(&pm, "pm session assign developer T-0002 '둘째'").ok();

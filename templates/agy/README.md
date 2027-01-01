@@ -13,7 +13,7 @@ Claude Project Framework 의 **agy(Google Antigravity CLI) 어댑터** 타깃. �
 - **`.agents/skills/`**: 입구 `/pm` 과 `/pm-qa` 둘. 원본은 저장소 뿌리의 `.claude/skills/` 다.
 
 - **`.agents/hooks.json`**: `pm hook agy` 를 부르는 훅. 도구 호출을 막고, 모델을 부르기 전에 알릴 글을 넣고, 턴이
-  끝날 때 메시지를 기다리는 명령이 도는지 본다. 고치지 않은 파일은 `pm update` 가 새 판으로 바꾼다.
+  끝난 때를 적는다. 고치지 않은 파일은 `pm update` 가 새 판으로 바꾼다.
 
 ## 지원 판과 설치 자리
 
@@ -33,6 +33,14 @@ Claude Project Framework 의 **agy(Google Antigravity CLI) 어댑터** 타깃. �
 ## 권한
 
 agy 는 권한을 사용자 설정에서만 읽어 저장소에 실어 보낼 수 없다. 명령 실행과 파일 쓰기를 허용할지는 agy 가 물을 때 정한다.
+
+## 터미널에서 연 세션
+
+- 등록 한 번(`pm session join <이름>`, PM 은 `pm bootstrap --task <task>`)으로 그 뒤의 메시지가 창에 계속 들어온다. 등록이 창마다 작은
+  프로세스 하나를 뒤에 띄우고, 그것이 `agy agentapi send-message` 로 넣는다. 따로 칠 명령은 없다.
+- 쉬는 창은 새 턴을 시작하고, 일하는 창은 도는 도구 명령이 끝난 뒤에 읽는다.
+- 창을 닫으면 그 프로세스도 끝난다. 같은 대화를 다시 열었으면 `pm session` 을 한 번 부른다. 그동안 온 메시지는 남아 있다가 들어온다.
+- 창에 접속하는 열쇠는 agy 가 도구 명령에 주는 환경 변수로만 받아, 그 프로세스의 환경에만 둔다. 파일이나 기록에 적지 않는다.
 
 ## `pm` 이 띄우는 세션
 

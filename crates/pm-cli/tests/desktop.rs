@@ -303,8 +303,9 @@ fn an_absent_desktop_is_fetched_beside_this_pm_and_launched() {
     let lab = Lab::new("desk-fetch");
     let bytes = fake("ready", None);
     lab.publish_fake(&bytes);
-    let run = lab.run();
-    assert_eq!((run.code, run.out.as_str()), (0, lab.launched().as_str()), "{run:?}");
+    // agy 창에서 부른 것처럼 한다. 앱은 그 창보다 오래 살므로 창의 것을 물려받지 않는다.
+    let output = lab.command().env("ANTIGRAVITY_CSRF_TOKEN", "k").env("ANTIGRAVITY_ROOT_CONVERSATION_ID", "c").output().unwrap();
+    assert_eq!((output.status.code(), String::from_utf8_lossy(&output.stdout).as_ref()), (Some(0), lab.launched().as_str()), "{output:?}");
     assert_eq!(sha256_hex(&std::fs::read(&lab.desktop).unwrap()), sha256_hex(&bytes));
     assert_eq!(mode_of(&lab.desktop), 0o755);
     assert!(!lab.staged.exists());
@@ -317,6 +318,11 @@ fn an_absent_desktop_is_fetched_beside_this_pm_and_launched() {
     assert!(std::fs::read_to_string(lab.log()).unwrap().starts_with(&format!("관리자 주소: {ADDRESS}\n")));
     #[cfg(target_os = "linux")]
     assert!(lab.started().iter().all(|pid| alive(*pid)), "주소 뒤에도 관리자는 산다");
+    #[cfg(target_os = "linux")]
+    for pid in lab.started() {
+        let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
+        assert!(!environ.is_empty() && !String::from_utf8_lossy(&environ).contains("ANTIGRAVITY_"), "앱의 환경에 창의 것이 있다");
+    }
 }
 
 /// 판이 다른 데스크톱 앱(DoD 1)은 받은 것으로 바꾼 뒤 띄운다 — 띄운 것은 받은 파일 하나다.

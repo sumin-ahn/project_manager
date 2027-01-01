@@ -160,7 +160,7 @@ fn harness_features(harness: &str, keys: &BTreeSet<String>) -> Result<BTreeSet<S
                 rows.extend(invoked_names(&unit.command, "agy").into_iter().flat_map(|name| match name.as_str() {
                     "pre-tool" => vec!["git-check".to_string()],
                     "pre-invocation" => vec!["ctx-guard".into(), "principle-recall".into()],
-                    "stop" => vec!["mail-wait".into()],
+                    "stop" => vec!["turn-end".into()],
                     _ => vec![name],
                 }));
             }
@@ -184,8 +184,10 @@ fn declared() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
     table.insert("pm", ["opencode"].into());
     // 의도: 상태줄 명령을 바꿔 끼우는 설정은 claude 에만 있다.
     table.insert("statusline", ["claude"].into());
-    // 의도: 턴의 끝에서 메시지를 기다리게 하는 훅은 claude(훅이 기다림)와 agy(기다리는 명령이 도는지 봄)에만 있다.
-    table.insert("mail-wait", ["claude", "agy"].into());
+    // 의도: 턴의 끝에서 메시지를 기다리는 훅은 claude 에만 있다. 다른 하네스는 창이나 지켜보는 프로세스가 메시지를 받는다.
+    table.insert("mail-wait", ["claude"].into());
+    // 의도: 일하는 중인지를 물을 길이 없는 agy 만 턴이 끝난 때를 훅으로 적는다.
+    table.insert("turn-end", ["agy"].into());
     table
 }
 

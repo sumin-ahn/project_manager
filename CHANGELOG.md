@@ -31,6 +31,7 @@
 - `pm domain lint` 와 `pm board lint` 가 저장소를 찾지 못한 문서의 이름과 할 일을 보인다.
 - 제출한 설계 라운드가 있는 티켓에는 `pm board lint` 가 설계 판정을 묻지 않는다.
 - 명령 하나가 같은 git 읽기를 되풀이하지 않는다. git 한 번이 느린 Windows 에서 `pm bootstrap`, `pm finish`, 일을 맡기고 내는 명령이 빨라진다.
+- 터미널에서 연 agy 세션은 `pm session join`(PM 은 `pm bootstrap`) 한 번으로 그 뒤의 메시지를 계속 받는다. 창을 닫았다가 다시 열었으면 `pm session` 을 한 번 부른다.
 
 ### Removed
 

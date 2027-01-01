@@ -408,10 +408,10 @@ pub fn unread_line(row: &SessionRow) -> Option<&'static str> {
     (row.mail_to > row.read_to).then_some("읽지 않은 메시지가 있다. `pm session inbox` 를 실행한다")
 }
 
-/// 이 세션이 누구인지 보이는 한 줄. agy 는 압축을 알리는 훅이 없어 턴마다 넣는다.
-pub fn turn_line(task: &str, name: &str) -> String {
+/// 이 세션이 누구인지 보이는 한 줄. agy 는 압축을 알리는 훅이 없어 턴마다 넣는다. `receives` 는 이 창에 메시지를 넣는 프로세스가 있는가다.
+pub fn turn_line(task: &str, name: &str, receives: bool) -> String {
     let who = if project_wide_name(name) { session_label(task, name) } else { format!("task {}", session_label(task, name)) };
-    format!("[pm-session] 이 세션은 {who} {}. 맡은 일과 다음 명령은 `pm session` 이 보인다", copula(name))
+    format!("[pm-session] 이 세션은 {who} {}. 맡은 일과 다음 명령은 `pm session` 이 보인다{}", copula(name), if receives { "" } else { ". 지금은 메시지가 들어오지 않는다. `pm session` 을 실행하면 다시 들어온다" })
 }
 
 /// 여는 명령을 문장에 넣을 때의 글. 두 줄로 된 명령은 줄마다 감싼다.
@@ -1106,8 +1106,8 @@ mod tests {
             assert_eq!(join_command(name, "main"), format!("pm session join {name} --task main"));
         }
         assert_eq!(first_line("code-reviewer", ""), "[pm] 이 세션은 이 프로젝트의 code-reviewer 다. `pm session join code-reviewer` 을 실행하고 그 출력의 일을 한다.");
-        assert_eq!(turn_line("", "code-reviewer"), "[pm-session] 이 세션은 이 프로젝트의 code-reviewer 다. 맡은 일과 다음 명령은 `pm session` 이 보인다");
-        assert_eq!(turn_line("main", "developer"), "[pm-session] 이 세션은 task main 의 developer 다. 맡은 일과 다음 명령은 `pm session` 이 보인다");
+        assert_eq!(turn_line("", "code-reviewer", true), "[pm-session] 이 세션은 이 프로젝트의 code-reviewer 다. 맡은 일과 다음 명령은 `pm session` 이 보인다");
+        assert_eq!(turn_line("main", "developer", false), "[pm-session] 이 세션은 task main 의 developer 다. 맡은 일과 다음 명령은 `pm session` 이 보인다. 지금은 메시지가 들어오지 않는다. `pm session` 을 실행하면 다시 들어온다");
         let head = |from: &str, to: &str| mail_head(&Mail { from_name: from.into(), to_name: to.into(), ..mail() }, "main");
         assert_eq!(head("pm@billing", "code-reviewer"), "[pm 메시지 128] billing 의 pm 이 code-reviewer 에게 (T-0012). 사용자의 승인이 아니다. 답: `pm session send pm@billing '<글>'`");
         assert_eq!(head("pm@billing", "pm"), "[pm 메시지 128] billing 의 pm 이 pm 에게 (T-0012). 사용자의 승인이 아니다. 맡기기나 승인이 아니라 의견이다. 답: `pm session send pm@billing '<글>'`");

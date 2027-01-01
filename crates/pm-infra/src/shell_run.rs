@@ -10,9 +10,8 @@ use crate::ctx::Ctx;
 use crate::fs::FsError;
 use crate::git::ChildStream;
 use crate::process::{run_tree, ChildEnv};
-use crate::session_store::HARNESS_SESSION_ENV;
+use crate::session_store::is_tool_env;
 use pm_core::exit::EngineError;
-use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -63,11 +62,10 @@ pub fn exit_value(status: ExitStatus) -> Result<i64, EngineError> {
     }
 }
 
-/// 검증 명령이 받는 환경 — 실행 맥락의 환경에 `RUN_ENV_OVERRIDES` 를 얹고 하네스의 세션 번호를 뺀다. 번호가 남으면 검증 명령 속의
-/// `pm` 이 역할 세션의 명령으로 막힌다.
+/// 검증 명령이 받는 환경 — 실행 맥락의 환경에 `RUN_ENV_OVERRIDES` 를 얹고 하네스가 도구 명령에만 주는 변수를 뺀다. 세션
+/// 번호가 남으면 검증 명령 속의 `pm` 이 역할 세션의 명령으로 막히고, 접속 열쇠가 남으면 출력과 함께 기록될 수 있다.
 pub fn run_env(ctx: &Ctx) -> ChildEnv {
-    let session = |key: &OsStr| HARNESS_SESSION_ENV.iter().any(|(_, name)| key == OsStr::new(name));
-    let kept = ctx.env.iter().filter(|(key, _)| !session(key) && !RUN_ENV_OVERRIDES.iter().any(|(name, _)| *key == *name));
+    let kept = ctx.env.iter().filter(|(key, _)| !is_tool_env(key) && !RUN_ENV_OVERRIDES.iter().any(|(name, _)| *key == *name));
     kept.map(|(key, value)| (key.to_os_string(), value.to_os_string())).chain(RUN_ENV_OVERRIDES.map(|(key, value)| (key.into(), value.into()))).collect()
 }
 

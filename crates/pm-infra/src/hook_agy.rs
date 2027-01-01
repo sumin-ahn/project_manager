@@ -17,7 +17,7 @@ use crate::stores::local_config;
 use crate::user_home::SystemPasswd;
 use pm_core::agy_hook_rules::{
     agy_call, agy_end, agy_tool, agy_used_pct, deletion_refusal, looks_compacted, named_text, statusline_missing_text, AgyCall, AgyTool, AgyTurn,
-    NOT_WAITING_TEXT, WORK_LEFT_TEXT,
+    WORK_LEFT_TEXT,
 };
 use pm_core::ctx_recovery::{classify, CtxThresholds};
 use pm_core::exit::{EngineError, PmError};
@@ -31,16 +31,11 @@ use pm_core::shell_removal::deletion_command;
 use pm_core::worktree_records::{OpenedBy, SessionRow};
 use pm_pycompat::pyjson::JValue;
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 const AGY: &str = "agy";
 const SAME_TEXT_ONCE: &str = "같은 글은 다시 보내도 기록하지 않으므로, 또 허용하려면 사용자가 글을 조금 바꿔 보낸다";
 /// agy 가 명령을 돌리는 셸.
 const SHELL: ShellName = if cfg!(windows) { ShellName::PowerShell } else { ShellName::Bash };
-
-/// 턴이 끝날 때 기다리는 명령이 뜨기를 기다리는 시간. 방금 띄운 명령은 아직 잠금을 쥐지 않았을 수 있다.
-const WAITER_LIMIT: Duration = Duration::from_secs(2);
-const WAITER_POLL: Duration = Duration::from_millis(100);
 
 fn bad_input(detail: String) -> PmError {
     EngineError::new("값 오류", detail).into()
@@ -142,7 +137,7 @@ pub fn agy_pre_invocation(ctx: &Ctx, payload: &JValue, call: &AgyCall, turn: &Ag
         }
     }
     if let Some(row) = users.filter(|_| first && !compacted) {
-        say(turn_line(&row.task, &row.name));
+        say(turn_line(&row.task, &row.name, waiter_present(home, row.id)?));
     }
     match now {
         Some(used) if row.is_none_or(SessionRow::is_pm) => {
@@ -164,8 +159,8 @@ pub fn agy_pre_invocation(ctx: &Ctx, payload: &JValue, call: &AgyCall, turn: &Ag
     Ok(None)
 }
 
-/// `pm hook agy stop` — 이 턴을 한 번 더 이을 글이고, None 이면 멈추게 둔다. `pm` 이 띄운 세션은 뒤에 남긴 일을, 사용자가 연 세션은 메시지를
-/// 기다리는 명령을 본다. 사용자가 연 세션의 턴이 끝난 것도 여기서 적는다.
+/// `pm hook agy stop` — 이 턴을 한 번 더 이을 글이고, None 이면 멈추게 둔다. `pm` 이 띄운 세션이 뒤에 남긴 일을
+/// 본다. 사용자가 연 세션의 턴은 잇지 않고 끝난 것만 적는다.
 pub fn agy_turn_end(ctx: &Ctx, payload: &JValue) -> Result<Option<String>, PmError> {
     let call = agy_call(payload).map_err(bad_input)?;
     let end = agy_end(payload);
@@ -174,24 +169,8 @@ pub fn agy_turn_end(ctx: &Ctx, payload: &JValue) -> Result<Option<String>, PmErr
     if row.opened_by == OpenedBy::Pm {
         return Ok((end.can_continue && end.work_left).then(|| WORK_LEFT_TEXT.to_string()));
     }
-    if end.can_continue && !waiter_comes(&ctx.home, row.id)? {
-        return Ok(Some(NOT_WAITING_TEXT.to_string()));
-    }
     write_turn(&ctx.home, row.id, false, None)?;
     Ok(None)
-}
-
-fn waiter_comes(home: &Home, id: u64) -> Result<bool, EngineError> {
-    let started = Instant::now();
-    loop {
-        if waiter_present(home, id)? {
-            return Ok(true);
-        }
-        if started.elapsed() >= WAITER_LIMIT {
-            return Ok(false);
-        }
-        std::thread::sleep(WAITER_POLL);
-    }
 }
 
 fn limits(home: &Home) -> Result<CtxThresholds, PmError> {

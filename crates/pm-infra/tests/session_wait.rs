@@ -1,12 +1,13 @@
 //! 편지를 기다리는 쪽 — 이어받기, 편지 하나에 한 번, 사라진 하네스(AT-006).
 
-use crate::session_rig::SessionRig;
+use crate::session_rig::{write, SessionRig};
 use pm_core::exit::PmError;
 use pm_core::session_rules::MailKind;
+use pm_core::worktree_records::OpenedBy;
 use pm_infra::clock::SystemClock;
 use pm_infra::pool_store::edit_records;
 use pm_infra::session_store::{mark_read, post, NewMail};
-use pm_infra::session_wake::{take_wake, undo_wake, wait_for_mail, waiter_present, WaitEnd, WaitFor, WaitTiming};
+use pm_infra::session_wake::{reach, take_wake, undo_wake, wait_for_mail, waiter_present, Missed, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -138,4 +139,45 @@ fn a_mail_after_the_harness_is_gone_is_left() {
     });
     assert_eq!(end, WaitEnd::Gone);
     assert_eq!(rig.row("developer").woke_to, 0);
+}
+
+/// 창 안의 배달 프로세스가 넣는 세션에서 보낸 쪽의 답: 넣은 뒤에만 닿았다고 하고, 넣는 쪽이 없으면 남긴 까닭이나 닫힘, 있으면 모름이다.
+#[test]
+fn a_sender_waits_for_the_delivering_process() {
+    let rig = SessionRig::new("wait-deliver");
+    rig.change("developer", |row| (row.harness, row.opened_by) = ("agy".into(), OpenedBy::User));
+    let patient = ReachTiming { waiter: Duration::from_millis(50), delivered: Duration::from_secs(20), poll: Duration::from_millis(5) };
+    let ask = |timing: &ReachTiming| rig.with_ctx(|ctx| reach(ctx, DEVELOPER, timing).unwrap());
+    assert_eq!(ask(&patient), Ok(Reach::Delivered), "넣을 편지가 없다");
+    send(&rig, "첫째");
+    assert_eq!(ask(&patient), Err(Missed::UserClosed));
+    let turn = rig.home.local_dir.join("sessions/2.turn");
+    write(&turn, r#"{"running": true, "error": "받지 않았다"}"#);
+    assert_eq!(ask(&patient), Err(Missed::Failed("받지 않았다".into())));
+
+    let lock = rig.home.local_dir.join("sessions/2.wait.lock");
+    let held = pm_infra::fs::try_hold(&lock).unwrap().unwrap();
+    let brief = ReachTiming { delivered: Duration::from_millis(60), ..patient };
+    assert!(matches!(ask(&brief), Err(Missed::Unknown(text)) if text.contains("넣는 프로세스가 마저 넣는다")));
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| ask(&patient));
+        // 쥔 쪽이 있으면 `waiter` 가 지나도 닫힘이라고 하지 않는다.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!asked.is_finished(), "넣기 전에 답했다");
+        rig.change("developer", |row| row.woke_to = 1);
+        assert_eq!(asked.join().unwrap(), Ok(Reach::Delivered));
+    });
+    send(&rig, "둘째");
+    // 기다리는 동안 등록이 바뀌면 그 창은 닫힌 것이다. 물음이 바꾸기보다 늦었으면 새 세션을 기다리다 모름이 되므로 다시 한다.
+    let short = ReachTiming { delivered: Duration::from_secs(1), ..patient };
+    let changed = (0..20).map(|round| {
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| ask(&short));
+            std::thread::sleep(Duration::from_millis(50));
+            rig.change("developer", |row| row.session = format!("s-new-{round}"));
+            asked.join().unwrap()
+        })
+    });
+    assert_eq!(changed.into_iter().find(|end| !matches!(end, Err(Missed::Unknown(_)))), Some(Err(Missed::UserClosed)));
+    drop(held);
 }

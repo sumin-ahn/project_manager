@@ -18,6 +18,7 @@ use pm_infra::out::Out;
 use pm_infra::paths::display;
 use pm_infra::pc_install::{remove_old_binaries, with_install_lock};
 use pm_infra::process::InterruptGuard;
+use pm_infra::session_harness::watch_env;
 use std::path::Path;
 
 /// 최상위 명령 이름.
@@ -68,7 +69,8 @@ fn prepare_and_launch(place: &ManagerPlace, cwd: &Path, env: &Env, out: &Out, gu
             return Err(ManagerStop::Lines { lines: vec![not_desktop_line(&display(&place.desktop), &reason)], exit: Exit::Rejected })
         }
     }
-    launch_and_wait(place, env, cwd, MANAGER_WAIT, Some(guard))
+    // 앱은 이 명령을 부른 세션보다 오래 산다. 그 세션의 번호와 접속 열쇠를 주지 않는다.
+    launch_and_wait(place, &Env::from_pairs(watch_env(env)), cwd, MANAGER_WAIT, Some(guard))
 }
 
 /// 멈춤 → 줄과 종료 코드. 깃발이 섰으면 130.

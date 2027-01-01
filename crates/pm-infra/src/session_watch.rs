@@ -380,10 +380,10 @@ fn deliver_step(ctx: &Ctx, row: &SessionRow, seen: &Observation, timing: &WatchT
     Ok(false)
 }
 
-/// 기다리는 쪽이 뜨기를 기다리는 시간은 확인 간격보다 길지 않다.
+/// 기다리는 쪽이 뜨기를 기다리는 시간은 확인 간격보다 길지 않다. 배달 프로세스가 창에 넣는 시간은 줄이지 않는다.
 fn reach_timing(timing: &WatchTiming) -> ReachTiming {
     let standard = ReachTiming::standard();
-    ReachTiming { waiter: standard.waiter.min(timing.poll), poll: standard.poll.min(timing.poll) }
+    ReachTiming { waiter: standard.waiter.min(timing.poll), delivered: standard.delivered, poll: standard.poll.min(timing.poll) }
 }
 
 fn open_command(row: &SessionRow, harness: &MakeHarness) -> Option<String> {
@@ -520,6 +520,11 @@ pub fn watcher_present(ctx: &Ctx, id: u64) -> Result<bool, EngineError> {
     Ok(lock_is_held(&session_file(&ctx.home, id, WATCH_LOCK))?)
 }
 
+/// 등록 번호 `id` 로 뜨는 프로세스의 인자. 사용자가 연 창 안에서는 배달 프로세스, 밖에서는 지켜보는 프로세스다.
+pub(crate) fn watch_args(home: &Home, id: u64) -> [String; 5] {
+    ["--home", &display(&home.root), "session", "watch", &id.to_string()].map(str::to_string)
+}
+
 /// `task` 의 세션과 프로젝트의 세션 가운데 열린 일이 있거나 지켜보는 프로세스가 돌릴 편지가 있는데 그 프로세스가 없는 세션마다 하나씩 띄운다. `program` 은 이 `pm` 이다.
 pub fn ensure_watchers(ctx: &Ctx, task: &str, program: &Path) -> Result<(), PmError> {
     let records = read_records(&ctx.home).map_err(EngineError::from)?;
@@ -528,8 +533,7 @@ pub fn ensure_watchers(ctx: &Ctx, task: &str, program: &Path) -> Result<(), PmEr
         if (row.work.is_empty() && !runs_turns(row, &|name| harness_for(ctx, name))?) || watcher_present(ctx, row.id)? {
             continue;
         }
-        let args = ["--home", &display(&ctx.home.root), "session", "watch", &row.id.to_string()].map(str::to_string);
-        spawn_detached(program, &args, &watch_env(ctx.env), &cwd)?;
+        spawn_detached(program, &watch_args(&ctx.home, row.id), &watch_env(ctx.env), &cwd)?;
     }
     // 전체 시험은 PM 이 부를 때만 띄운다. 역할 세션의 샌드박스 안에서 띄우면 그 제한을 물려받는다.
     if !caller(&ctx.home, ctx.env)?.is_some_and(|row| row.is_pm() && row.task == task) {

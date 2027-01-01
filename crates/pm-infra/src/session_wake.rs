@@ -1,15 +1,16 @@
 //! 편지를 기다리는 쪽과 받는 세션을 깨우는 쪽 (ADR-0116).
 //!
-//! 기다리는 쪽(`Stop` 훅, `inbox --wait`)은 세션마다 하나만 잠금을 쥔다. 새로 온 쪽이 자기 표식을 적으면 앞의 쪽이 그것을 보고 끝난다.
-//! 편지 하나로는 한 번만 깨운다. 깨우는 쪽은 언제나 `take_wake` 로 `woke_to` 를 먼저 올린다.
+//! 기다리는 쪽(`Stop` 훅, `inbox --wait`, 창 안의 배달 프로세스)은 세션마다 하나만 잠금을 쥔다. 새로 온 쪽이 자기 표식을 적으면 앞의 쪽이 그것을 보고 끝난다.
+//! 편지 하나로는 한 번만 깨운다. 깨우는 쪽은 `take_wake` 로 `woke_to` 를 먼저 올린다. 배달 프로세스만 창이 받았다고 답한
+//! 뒤에 올린다(`mark_woken`). 혼자 넣으므로 두 번 깨우지 않고, 넣다가 죽으면 잃지 않고 한 번 더 넣는다.
 
 use crate::ctx::Ctx;
-use crate::fs::{exclusive_file_lock_interruptible, lock_is_held, read_text, write_atomic_shared, DEFAULT_LOCK_MODE};
+use crate::fs::{exclusive_file_lock_interruptible, is_absent, lock_is_held, read_text, write_atomic_shared, FsError, DEFAULT_LOCK_MODE};
 use crate::paths::session_file;
 use crate::pool_store::{edit_records, read_records};
 use crate::process::InterruptGuard;
 use crate::session_board::shown;
-use crate::session_harness::{harness_for, Delivery, SessionError, SessionHarness, SessionState};
+use crate::session_harness::{harness_for, read_turn, Delivery, SessionError, SessionHarness, SessionState};
 use crate::session_store::{mail, mails_after};
 use crate::session_watch::{watcher_present, MakeHarness, WATCH_LOG};
 use pm_core::exit::{EngineError, PmError};
@@ -70,6 +71,15 @@ fn new_mark() -> String {
     format!("{}-{random:016x}", std::process::id())
 }
 
+/// 등록 번호 `id` 의 편지함을 마지막으로 쥐려 한 쪽의 표식. 없으면 None 이다.
+pub(crate) fn waiter_mark(home: &Home, id: u64) -> Result<Option<String>, EngineError> {
+    match read_text(&session_file(home, id, WAIT_MARK)) {
+        Ok(mark) => Ok(Some(mark)),
+        Err(FsError::Io { error, .. }) if is_absent(&error) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// 등록 번호 `id`(하네스 번호 `session`)에 편지가 오기를 기다린다. `gone` 은 하네스가 사라졌는가다.
 pub fn wait_for_mail(
     home: &Home,
@@ -79,6 +89,26 @@ pub fn wait_for_mail(
     timing: &WaitTiming,
     gone: &dyn Fn() -> Result<bool, EngineError>,
     interrupted: &dyn Fn() -> bool,
+) -> Result<WaitEnd, PmError> {
+    hold_mailbox(home, id, session, timing, gone, interrupted, &|row| {
+        let found = match wait {
+            WaitFor::Wake if row.mail_to > row.read_to.max(row.woke_to) => take_wake(home, id)?.map(|woken| woken.mail),
+            WaitFor::Read if row.mail_to > row.read_to => mails_after(home, id, row.read_to)?.into_iter().next(),
+            _ => None,
+        };
+        Ok(found.map(WaitEnd::Mail))
+    })
+}
+
+/// 이 세션의 편지함을 혼자 쥔다. 되풀이마다 `step` 에 지금의 행을 준다. `step` 이 끝을 답하거나, 새로 뜬 쪽이 이어받거나, 등록이 바뀌면 끝난다.
+pub(crate) fn hold_mailbox(
+    home: &Home,
+    id: u64,
+    session: &str,
+    timing: &WaitTiming,
+    gone: &dyn Fn() -> Result<bool, EngineError>,
+    interrupted: &dyn Fn() -> bool,
+    step: &dyn Fn(&SessionRow) -> Result<Option<WaitEnd>, PmError>,
 ) -> Result<WaitEnd, PmError> {
     let (mark_path, mark) = (session_file(home, id, WAIT_MARK), new_mark());
     write_atomic_shared(&mark_path, mark.as_bytes()).map_err(EngineError::from)?;
@@ -110,13 +140,8 @@ pub fn wait_for_mail(
         }
         let records = read_records(home).map_err(EngineError::from)?;
         let Some(row) = records.by_id(id).filter(|row| row.session == session) else { return Ok(WaitEnd::Gone) };
-        let found = match wait {
-            WaitFor::Wake if row.mail_to > row.read_to.max(row.woke_to) => take_wake(home, id)?.map(|woken| woken.mail),
-            WaitFor::Read if row.mail_to > row.read_to => mails_after(home, id, row.read_to)?.into_iter().next(),
-            _ => None,
-        };
-        if let Some(mail) = found {
-            return Ok(WaitEnd::Mail(mail));
+        if let Some(end) = step(row)? {
+            return Ok(end);
         }
         std::thread::sleep(timing.poll);
     })?;
@@ -126,14 +151,29 @@ pub fn wait_for_mail(
     }
 }
 
+/// 이 세션에 온 마지막 편지. 온 것이 있을 때 부른다.
+pub(crate) fn last_mail(home: &Home, row: &SessionRow) -> Result<Mail, PmError> {
+    Ok(mail(home, row.mail_to)?
+        .ok_or_else(|| EngineError::new("형식 오류", format!("편지함에 메시지 {} 이 없다. 세션 {} 에 온 마지막 번호다", row.mail_to, row.name)))?)
+}
+
 /// 깨울 편지가 있으면 `woke_to` 를 올리고 그 편지와 앞의 값을 돌려준다. 없으면 None 이다.
 pub fn take_wake(home: &Home, id: u64) -> Result<Option<Woken>, PmError> {
     edit_records(home, |records| {
         let Some(row) = records.by_id_mut(id).filter(|row| row.mail_to > row.read_to.max(row.woke_to)) else { return Ok(None) };
-        let found = mail(home, row.mail_to)?
-            .ok_or_else(|| EngineError::new("형식 오류", format!("편지함에 메시지 {} 이 없다. 세션 {} 에 온 마지막 번호다", row.mail_to, row.name)))?;
+        let found = last_mail(home, row)?;
         let before = std::mem::replace(&mut row.woke_to, row.mail_to);
         Ok(Some(Woken { mail: found, before }))
+    })
+}
+
+/// 창에 넣은 편지의 번호를 적는다. 뒤로 가지 않는다.
+pub(crate) fn mark_woken(home: &Home, id: u64, n: u64) -> Result<(), PmError> {
+    edit_records(home, |records| {
+        if let Some(row) = records.by_id_mut(id) {
+            row.woke_to = row.woke_to.max(n);
+        }
+        Ok(())
     })
 }
 
@@ -197,12 +237,14 @@ pub enum Missed {
 pub struct ReachTiming {
     /// 쉬는 세션에 기다리는 쪽이 뜨기를 기다리는 시간(턴이 끝난 뒤 훅이 뜨기까지의 틈).
     pub waiter: Duration,
+    /// 배달 프로세스가 창에 넣기를 기다리는 시간. 도는 쪽이 앞 편지를 넣는 중일 수 있다.
+    pub delivered: Duration,
     pub poll: Duration,
 }
 
 impl ReachTiming {
     pub fn standard() -> ReachTiming {
-        ReachTiming { waiter: Duration::from_secs(3), poll: Duration::from_millis(100) }
+        ReachTiming { waiter: Duration::from_secs(3), delivered: Duration::from_secs(30), poll: Duration::from_millis(100) }
     }
 }
 
@@ -246,6 +288,9 @@ pub(crate) fn reach_with(ctx: &Ctx, id: u64, timing: &ReachTiming, make: &MakeHa
         }
         if row.session.is_empty() {
             return Ok(if row.is_pm() { Err(Missed::PmClosed) } else if by_pm { Ok(Reach::OnJoin) } else { Err(Missed::UserClosed) });
+        }
+        if delivery == Delivery::FromInside {
+            return deliverer_takes(ctx, &row, timing, &guard);
         }
         if waiter_present(&ctx.home, id)? {
             return Ok(Ok(Reach::Waiting));
@@ -310,6 +355,36 @@ fn watcher_takes(ctx: &Ctx, id: u64, timing: &ReachTiming, guard: &InterruptGuar
         std::thread::sleep(timing.poll);
     }
     Ok(Ok(Reach::Waiting))
+}
+
+/// 창 안의 배달 프로세스가 지금까지 온 편지를 그 창에 넣기를 기다린다. 그 프로세스가 없으면 창이 닫힌 것이고, 남긴 까닭이 있으면 그 까닭이다.
+fn deliverer_takes(ctx: &Ctx, row: &SessionRow, timing: &ReachTiming, guard: &InterruptGuard) -> Result<Result<Reach, Missed>, PmError> {
+    let closed = if row.is_pm() { Missed::PmClosed } else { Missed::UserClosed };
+    let started = Instant::now();
+    let mut held_at = started;
+    loop {
+        // 잠금을 먼저 본다. 기록을 먼저 보면, 그 사이에 넣고 끝난 프로세스의 일을 놓친다.
+        let held = waiter_present(&ctx.home, row.id)?;
+        let records = read_records(&ctx.home).map_err(EngineError::from)?;
+        let Some(now) = records.by_id(row.id).filter(|now| now.session == row.session) else { return Ok(Err(closed)) };
+        if row.mail_to <= now.read_to.max(now.woke_to) {
+            return Ok(Ok(Reach::Delivered));
+        }
+        if guard.interrupted() {
+            return Ok(Err(Missed::Interrupted));
+        }
+        if held {
+            held_at = Instant::now();
+        } else if held_at.elapsed() >= timing.waiter {
+            // 다시 등록하면 새 프로세스가 이어받는 동안 잠금이 잠깐 빈다. 그래서 그 시간만큼 기다린 뒤에 말한다.
+            let left = read_turn(&ctx.home, row.id)?.and_then(|(_, reason)| reason);
+            return Ok(Err(left.map_or(closed, Missed::Failed)));
+        }
+        if started.elapsed() >= timing.delivered {
+            return Ok(Err(Missed::Unknown(format!("{}초 안에 창에 넣지 못했다. 메시지는 남아 있고, 넣는 프로세스가 마저 넣는다", timing.delivered.as_secs()))));
+        }
+        std::thread::sleep(timing.poll);
+    }
 }
 
 /// 상태와 관계없이 줄을 받는 하네스에 바로 넣는다.
@@ -377,11 +452,11 @@ pub fn missed_text(missed: &Missed, row: &SessionRow, open: Option<&str>) -> Str
     match missed {
         Missed::PmClosed => format!("PM 세션이 닫혀 있다. 다음 `pm bootstrap --task {}` 가 보인다. 다시 보내지 않는다", row.task),
         Missed::UserClosed => format!("{name} 세션이 닫혀 있다. 사용자가 다시 열어 `{}` 을 실행하면 읽는다", join_command(name, &row.task)),
-        Missed::NotWaiting => format!("{name} 가 쉬는데 메시지를 기다리지 않는다. 사용자가 그 창에 아무 말이나 하면 턴이 끝날 때 다시 이어진다. 창을 닫았으면 그 대화를 다시 연 뒤에 한다"),
+        Missed::NotWaiting => format!("{name} 가 쉬는데 메시지를 기다리지 않는다. 사용자가 그 창에 아무 말이나 하면 턴이 끝날 때 다시 이어진다."),
         Missed::Approval(what) if what.is_empty() => format!("{name} 가 허용을 기다린다. {}", opened("정한다")),
         Missed::Approval(what) => format!("{name} 가 허용을 기다린다 ({what}). {}", opened("정한다")),
         Missed::Unknown(reason) => format!("{name} 의 상태를 모른다. {reason}"),
-        Missed::Failed(reason) => format!("{name} 를 이어 열지 못했다. {reason}"),
+        Missed::Failed(reason) => format!("{name} 를 깨우지 못했다. {reason}"),
         Missed::Interrupted => format!("{name} 를 깨우다가 Ctrl+C 로 멈췄다"),
     }
 }

@@ -26,6 +26,9 @@
 //! - `codex queue … --thread <번호> --message <글>`: 종류 `queue`. `queue-reply`(첫 줄 종료 코드, 나머지 표준 오류)대로 끝난다. 없으면 0 이다.
 //! - `agy --input-format stream-json … --settings <파일>`: 종류 `exec`. 설정을 `settings-<차례>.json` 으로 베끼고, `turn-<차례>.out` 에 새로 생기는
 //!   줄을 도는 중에 낸다. 끝은 `codex` 와 같다. `.out` 이 없으면 끝에 성공한 결과 사건을 낸다. `agy models` 는 모델 두 줄이다.
+//! - `agy agentapi send-message <대화 번호> <글>`: 종류 `send`(실제 1.6.7 의 꼴). 환경의 주소와 열쇠가 `agy-windows`(줄마다 `<주소>\t<열쇠>\t<대화
+//!   번호>`)의 창과 맞고 그 주소에서 누가 듣고 있어야 받는다. 받으면 `sent` 에 `<대화 번호>\t<인자 JSON>` 을, 환경의 이름을 `send-env` 에 적는다. 실패는
+//!   언제나 표준 출력의 JSON 과 종료 1 이고, 열쇠가 다르면 글에 받은 열쇠를 담는다(가리는지 보려는 것이다).
 //! - `opencode service status`: `service-stopped` 파일이 있으면 `stopped`. 종류 `status`.
 //! - `opencode api <METHOD> <경로> …`: 종류는 하는 일의 이름(`create`, `fork`, `synthetic`, `active`, `list`, `get`, `rename`, `delete`,
 //!   `interrupt`, `permission`, `form`). `api` 에 `<METHOD>\t<경로>\t<몸>` 을 적는다. 꺼진 서비스는 켜고 받은 환경의 이름을 `service-env` 에 적는다.
@@ -50,6 +53,8 @@ const SERVICE_CHILD: &str = "--service-child";
 const IDLE_SLEEP_SEC: u64 = 60;
 const UNKNOWN_COMMAND_EXIT: u8 = 64;
 const USAGE_EXIT: u8 = 2;
+/// 열린 agy 창에 글을 넣는 명령의 종류.
+const SEND: &str = "send";
 
 fn read_or(path: &Path, default: &str) -> String {
     fs::read_to_string(path).unwrap_or_else(|_| default.to_string())
@@ -151,6 +156,15 @@ fn claude_session_command(state: &Path, args: &[String]) -> Option<ExitCode> {
     Some(gated(state, kind, || answer_session_command(state, args, kind)))
 }
 
+/// 종류마다의 실패. `agy agentapi` 만 표준 출력의 JSON 으로 말한다.
+fn refuse(kind: &str, text: &str) -> ExitCode {
+    if kind != SEND {
+        return fail(text, 1);
+    }
+    println!("{{\"response\": {{}}, \"error\": {}}}", json_text(text.trim_end()));
+    ExitCode::from(1)
+}
+
 /// 기록, 멈춤, 실패를 거쳐 답한다.
 fn gated(state: &Path, kind: &str, answer: impl FnOnce() -> ExitCode) -> ExitCode {
     append(&state.join("began"), &format!("{kind}\n"));
@@ -164,9 +178,9 @@ fn gated(state: &Path, kind: &str, answer: impl FnOnce() -> ExitCode) -> ExitCod
     let once = state.join(format!("fail-next-{kind}"));
     let code = if let Ok(text) = fs::read_to_string(&once) {
         fs::remove_file(once).expect("한 번 실패 지우기");
-        fail(&text, 1)
+        refuse(kind, &text)
     } else if let Ok(text) = fs::read_to_string(state.join(format!("fail-{kind}"))) {
-        fail(&text, 1)
+        refuse(kind, &text)
     } else {
         answer()
     };
@@ -279,8 +293,41 @@ fn codex_session_command(state: &Path, args: &[String]) -> ExitCode {
     })
 }
 
+/// 열린 창에 글을 넣는 `agy agentapi send-message`.
+fn agy_send(state: &Path, args: &[String]) -> ExitCode {
+    let [to, _] = args else { return fail(&format!("모르는 인자 {args:?}\n"), USAGE_EXIT) };
+    if args.iter().any(|arg| arg.starts_with("--")) {
+        return fail(&format!("모르는 인자 {args:?}\n"), USAGE_EXIT);
+    }
+    gated(state, SEND, || {
+        let given = |name: &str| std::env::var(name).unwrap_or_default();
+        let (address, key) = (given("ANTIGRAVITY_LS_ADDRESS"), given("ANTIGRAVITY_CSRF_TOKEN"));
+        if address.is_empty() {
+            return refuse(SEND, "ANTIGRAVITY_LS_ADDRESS is not set");
+        }
+        if let Err(error) = std::net::TcpStream::connect(address.as_str()) {
+            return refuse(SEND, &format!("rpc error: code = Unavailable desc = connection error: {error}"));
+        }
+        let windows = fs::read_to_string(state.join("agy-windows")).expect("창 목록");
+        let windows: Vec<Vec<&str>> = windows.lines().map(|line| line.split('\t').collect()).filter(|window: &Vec<&str>| window[0] == address).collect();
+        if !windows.iter().any(|window| window[1] == key) {
+            return refuse(SEND, &format!("rpc error: code = Unauthenticated desc = unauthenticated: invalid CSRF token {key}"));
+        }
+        if !windows.iter().any(|window| window[2] == to) {
+            return refuse(SEND, &format!("rpc error: code = NotFound desc = not_found: recipient conversation \"{to}\" not found"));
+        }
+        write_env_names(&state.join("send-env"));
+        append(&state.join("sent"), &format!("{to}\t{}\n", json_list(args)));
+        println!("{{\"response\": {{\"sendMessage\": {{\"recipientId\": {}}}}}}}", json_text(to));
+        ExitCode::SUCCESS
+    })
+}
+
 /// 세션 노릇을 하는 `agy`.
 fn agy_session_command(state: &Path, args: &[String]) -> ExitCode {
+    if args.get(..2).is_some_and(|head| head == ["agentapi", "send-message"]) {
+        return agy_send(state, &args[2..]);
+    }
     if args == ["models"] {
         eprintln!("Fetching available models...");
         println!("gemini-a\tGemini A\ngemini-a-hard\tGemini A (Hard)");

@@ -10,7 +10,7 @@ use crate::ctx::Ctx;
 use crate::paths::display;
 use crate::process::ChildEnv;
 use pm_core::shell_render::shlex_quote;
-use pm_core::worktree_records::SessionRow;
+use pm_core::worktree_records::{OpenedBy, SessionRow};
 use pm_pycompat::pyjson::{dumps, loads, JValue, JsonLayout};
 use std::cell::{Cell, OnceCell};
 use std::time::Duration;
@@ -259,7 +259,7 @@ impl SessionHarness for Opencode<'_> {
 
     /// 도구 명령은 도는 턴 안에서 불린다. 공용 서비스의 도는 목록에 자기 번호가 없으면 다른 서버(`--standalone`)에서 도는 창이라, 보낸 글이 그
     /// 창에 보이지 않는다.
-    fn unreachable_reason(&self, session: &str) -> Result<Option<String>, SessionError> {
+    fn unreachable_reason(&self, session: &str, _opened_by: OpenedBy) -> Result<Option<String>, SessionError> {
         if self.service_running()? && self.is_active(session)? {
             return Ok(None);
         }

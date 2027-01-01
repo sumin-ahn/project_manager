@@ -14,7 +14,7 @@ use crate::fs::{lock_is_held, read_text, write_atomic_shared, FsError};
 use crate::harness::child_env::child_env;
 use crate::paths::{display, resolve_lenient, session_file};
 use crate::process::{child_path, resolve_executable, run_captured, run_until_exit, CaptureError, Captured, ChildEnv, ExecSearch, InterruptGuard, ProcessTree, SpawnSpec, SystemClock, KILL_GRACE};
-use crate::session_store::{SessionClaim, HARNESS_SESSION_ENV};
+use crate::session_store::{is_tool_env, SessionClaim};
 use pm_core::conf_schema::HARNESS_CHOICES;
 use pm_core::exit::EngineError;
 use pm_core::home::Home;
@@ -35,8 +35,8 @@ pub enum Delivery {
     AnyTime,
     /// 명령이 넣지 않는다. 지켜보는 프로세스가 턴으로 돌린다.
     ByWatcher,
-    /// 명령이 넣지 않는다. 세션이 뒤에서 돌리는 `pm session inbox --wait` 가 읽는다.
-    ByCommand,
+    /// 명령이 넣지 않는다. 그 창 안에서 뜬 배달 프로세스가 넣는다.
+    FromInside,
 }
 
 /// 세션에 되는 것.
@@ -143,8 +143,12 @@ pub trait SessionHarness {
     fn values_problem(&self, _settings: &str, _model: &str, _reasoning: Option<&str>) -> Option<String> {
         None
     }
-    /// 도구 명령에서 부른 세션 `session` 을 밖에서 깨울 수 없으면 그 까닭.
-    fn unreachable_reason(&self, _session: &str) -> Result<Option<String>, SessionError> {
+    /// 도구 명령에서 부른, `opened_by` 가 연 세션 `session` 에 메시지를 넣을 수 없으면 그 까닭.
+    fn unreachable_reason(&self, _session: &str, _opened_by: OpenedBy) -> Result<Option<String>, SessionError> {
+        Ok(None)
+    }
+    /// 이 프로세스가 사용자가 연 `row` 의 창 안에 있고 그 창에 글을 넣을 수 있으면, 배달 프로세스에 줄 환경.
+    fn inside_env(&self, _row: &SessionRow) -> Result<Option<ChildEnv>, SessionError> {
         Ok(None)
     }
     /// 종료 코드와 출력으로 안 턴의 실패. None 이면 성공이다.
@@ -163,11 +167,11 @@ pub trait SessionHarness {
 }
 
 /// 등록하려는 세션에 보낸 메시지가 닿지 않을 까닭. PM 과 역할의 등록이 함께 쓴다.
-pub fn unreachable_problem(ctx: &Ctx, claim: &SessionClaim) -> Result<Option<String>, EngineError> {
-    match harness_for(ctx, &claim.harness).and_then(|harness| harness.unreachable_reason(&claim.session)) {
+pub fn unreachable_problem(ctx: &Ctx, claim: &SessionClaim, opened_by: OpenedBy) -> Result<Option<String>, EngineError> {
+    match harness_for(ctx, &claim.harness).and_then(|harness| harness.unreachable_reason(&claim.session, opened_by)) {
         Ok(reason) => Ok(reason),
         Err(SessionError::Engine(error)) => Err(error),
-        Err(error) => Ok(Some(format!("이 세션을 밖에서 깨울 수 있는지 확인하지 못했다. {error}"))),
+        Err(error) => Ok(Some(format!("이 세션에 메시지를 넣을 수 있는지 확인하지 못했다. {error}"))),
     }
 }
 
@@ -191,12 +195,12 @@ pub fn session_env(harness: &str, source: &Env, cwd: &Path) -> Result<ChildEnv, 
     child_env(Os::CURRENT, harness, source, cwd)?.map_err(|error| SessionError::Launch(error.message().to_string()))
 }
 
-/// 지켜보는 프로세스와 관리자 앱이 부르는 `pm` 의 환경: 부른 쪽의 환경에서 하네스 세션 번호의 변수만 뺀 것이다. 다른 하네스의 PM 도 깨우고, 꺼진 OpenCode 서비스를
+/// 지켜보는 프로세스와 관리자 앱이 부르는 `pm` 의 환경: 부른 쪽의 환경에서 하네스가 도구 명령에만 주는 변수(세션 번호, agy 창의 접속 열쇠)를 뺀 것이다. 다른 하네스의 PM 도 깨우고, 꺼진 OpenCode 서비스를
 /// 띄울 수도 있어 하네스 하나의 허용 목록으로 줄이지 않는다. 하네스를 부를 때는 `session_env` 가 다시 줄인다. 앱의 명령은
 /// 어디에서 띄웠든 사용자가 부른 것이라 그 세션의 task 로 좁히지 않는다.
 pub fn watch_env(source: &Env) -> ChildEnv {
     // Windows 는 드라이브마다의 폴더를 `=C:` 같은 이름으로 함께 준다. 넘길 수 있는 변수가 아니다.
-    let passes = |name: &std::ffi::OsStr| !name.as_encoded_bytes().contains(&b'=') && !HARNESS_SESSION_ENV.iter().any(|(_, own)| *name == **own);
+    let passes = |name: &std::ffi::OsStr| !name.as_encoded_bytes().contains(&b'=') && !is_tool_env(name);
     source.iter().filter(|(name, _)| passes(name)).map(|(name, value)| (name.to_os_string(), value.to_os_string())).collect()
 }
 
@@ -350,10 +354,10 @@ mod tests {
     use crate::paths::home_at;
     use crate::tempdir::TempDir;
 
-    /// 지켜보는 프로세스의 환경에는 세 하네스의 변수가 있고 세션 번호는 없다. 하네스마다의 환경에는 자기 것만 있다.
+    /// 지켜보는 프로세스의 환경에는 세 하네스의 변수가 있고 세션 번호와 agy 창의 접속 열쇠는 없다. 하네스마다의 환경에는 자기 것만 있다.
     #[test]
     fn environments_carry_no_session_number() {
-        let pairs = ["PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG", "PROVIDER_KEY", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID", "SystemRoot", "ComSpec", "TEMP"];
+        let pairs = ["PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG", "PROVIDER_KEY", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN", "Antigravity_Other", "SystemRoot", "ComSpec", "TEMP"];
         let source = Env::from_pairs(pairs.map(|name| (std::ffi::OsString::from(name), std::ffi::OsString::from("x"))));
         let names = |env: ChildEnv| env.into_iter().map(|(name, _)| name.into_string().unwrap()).collect::<Vec<_>>();
         assert_eq!(names(watch_env(&source)), ["PATH", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG", "PROVIDER_KEY", "SystemRoot", "ComSpec", "TEMP"]);

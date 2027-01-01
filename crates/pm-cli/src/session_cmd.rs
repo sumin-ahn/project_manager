@@ -39,6 +39,7 @@ use pm_infra::process::InterruptGuard;
 use pm_infra::regression::{judged, shared_rows, subject, NoSubject};
 use pm_infra::session_board::{copy_users, hidden_for, records_of, role_card, round_file, round_path, round_shown, shown, ticket_files, work_summary, TicketFacts};
 use pm_infra::session_commit::remove_files;
+use pm_infra::session_delivery::{deliver_mails, ensure_delivery};
 use pm_infra::session_harness::{harness_for, unreachable_problem, Delivery, SessionError, SessionState};
 use pm_infra::record_push::Recorded;
 use pm_infra::session_next::{next_lines, other_lines, LABEL_WIDTH};
@@ -68,7 +69,7 @@ pub enum SessionCommand {
     List { json: bool },
     End { name: String, task: Option<String>, force: bool },
     Rename(SessionRenameArgs),
-    /// 도움말에 보이지 않는 지켜보는 프로세스.
+    /// 도움말에 보이지 않는 지켜보는 프로세스. 사용자가 연 창 안에서 뜨면 그 창에 메시지를 넣는 프로세스다.
     Watch { id: u64 },
     /// 도움말에 보이지 않는, 리뷰 앞의 전체 시험을 돌리는 프로세스.
     WatchTests { slot: String },
@@ -184,14 +185,36 @@ pub fn parse_session(matches: &ArgMatches) -> PmCommand {
 pub fn run(ctx: &Ctx, command: &SessionCommand) -> Result<Exit, PmError> {
     let exit = run_command(ctx, command)?;
     let bare = matches!(command, SessionCommand::List { json: true } | SessionCommand::Watch { .. }) || matches!(command, SessionCommand::Rename(args) if args.dry_run);
-    if !bare && !matches!(exit, Exit::Interrupted | Exit::UsageError) {
-        let row = caller(&ctx.home, ctx.env)?;
-        show_next(ctx, row.as_ref())?;
-        if matches!(command, SessionCommand::Next) {
-            show_other(ctx, row.as_ref())?;
-        }
+    if bare || matches!(exit, Exit::Interrupted | Exit::UsageError) {
+        return Ok(exit);
     }
-    Ok(exit)
+    let row = caller(&ctx.home, ctx.env)?;
+    let joins = matches!(command, SessionCommand::Join { .. });
+    // `list` 는 프로젝트의 판을 맞추지 않는 명령이다. 여기서 띄우면 뒤에서 뜬 `pm` 이 대신 맞춘다.
+    let kept = if matches!(command, SessionCommand::List { .. }) { Exit::Success } else { keep_delivery(ctx, row.as_ref(), joins)? };
+    if kept == Exit::Interrupted {
+        return Ok(kept);
+    }
+    show_next(ctx, row.as_ref())?;
+    if matches!(command, SessionCommand::Next) {
+        show_other(ctx, row.as_ref())?;
+    }
+    // 메시지를 받지 못하는 등록은 끝나지 않은 것이다. 다른 명령은 제 일을 마쳤다.
+    Ok(if joins && kept != Exit::Success { kept } else { exit })
+}
+
+/// 이 명령을 부른 창이 메시지를 받게 한다(`ensure_delivery`). 하지 못하면 까닭을 표준 오류에 내고 그 종료 코드를 돌려준다. 부른 명령의 일은 이미
+/// 끝났으므로 오류로 올리지 않는다.
+pub(crate) fn keep_delivery(ctx: &Ctx, row: Option<&SessionRow>, again: bool) -> Result<Exit, PmError> {
+    let Some(row) = row else { return Ok(Exit::Success) };
+    let guard = interrupt_guard()?;
+    let kept = ensure_delivery(ctx, row, &this_pm()?, again, &|| guard.interrupted());
+    pm_infra::exit_report::report(ctx.out, &kept);
+    Ok(kept.unwrap_or(Exit::Rejected))
+}
+
+fn this_pm() -> Result<PathBuf, PmError> {
+    Ok(std::env::current_exe().map_err(|error| EngineError::new("OS 오류", format!("이 pm 의 자리를 읽지 못했다: {error}")))?)
 }
 
 /// 지금 할 수 있는 일을 낸다. 없으면 아무것도 내지 않는다.
@@ -404,8 +427,7 @@ pub(crate) fn open_command(ctx: &Ctx, row: &SessionRow, closed: bool) -> Option<
 
 /// 열린 일이 있는 세션을 지켜보는 프로세스를 띄운다. 이미 있으면 아무것도 하지 않는다.
 pub(crate) fn watch_over(ctx: &Ctx, task: &str) -> Result<(), PmError> {
-    let program = std::env::current_exe().map_err(|error| EngineError::new("OS 오류", format!("이 pm 의 자리를 읽지 못했다: {error}")))?;
-    ensure_watchers(ctx, task, &program)
+    ensure_watchers(ctx, task, &this_pm()?)
 }
 
 /// 띄우거나 깨우지 못한 것.
@@ -758,7 +780,9 @@ fn cmd_join(ctx: &Ctx, name: &str, task: Option<&str>) -> Result<Exit, PmError> 
     if let Some(problem) = wait_hook_problem(&ctx.home.root, &claim.harness)? {
         return Err(stop(problem));
     }
-    if let Some(problem) = unreachable_problem(ctx, &claim)? {
+    // 앞 대화가 닫힌 이름을 이어받은 세션은 사용자가 연 것이다.
+    let launched = records.named(task, name).is_some_and(|row| row.opened_by == OpenedBy::Pm && (row.session.is_empty() || row.session == claim.session));
+    if let Some(problem) = unreachable_problem(ctx, &claim, if launched { OpenedBy::Pm } else { OpenedBy::User })? {
         return Err(stop(problem));
     }
     // 같은 이름의 다른 대화가 닫혔는지는 잠금 밖에서 묻는다. 하네스가 답하는 동안 다른 세션의 기록을 막지 않는다.
@@ -814,16 +838,13 @@ fn cmd_join(ctx: &Ctx, name: &str, task: Option<&str>) -> Result<Exit, PmError> 
     for line in covered_lines(ctx, &records_of(ctx)?, &row, parsed.module.as_deref())? {
         ctx.out.line(&line);
     }
-    if waits_by_command(ctx, &row)? {
-        ctx.out.line("메시지를 받으려면 `pm session inbox --wait` 를 기다리지 않고 뒤에서 띄워 둔다(데몬으로 띄우지 않는다). 끝나면 그 출력대로 한다.");
-    }
     show_joined_work(ctx, &row)
 }
 
-/// 세션이 뒤에서 돌리는 `pm session inbox --wait` 로만 메시지를 받는 세션인가.
-fn waits_by_command(ctx: &Ctx, row: &SessionRow) -> Result<bool, PmError> {
+/// 창 안의 프로세스가 메시지를 넣어 주는 세션인가. 기다리는 명령이 돌면 그 프로세스를 밀어낸다.
+fn receives_by_itself(ctx: &Ctx, row: &SessionRow) -> Result<bool, PmError> {
     match harness_for(ctx, &row.harness) {
-        Ok(harness) => Ok(harness.can(row).delivery == Delivery::ByCommand),
+        Ok(harness) => Ok(harness.can(row).delivery == Delivery::FromInside),
         Err(SessionError::Engine(error)) => Err(error.into()),
         Err(error) => Err(stop(error.to_string())),
     }
@@ -1013,17 +1034,14 @@ fn cmd_inbox(ctx: &Ctx, wait: bool) -> Result<Exit, PmError> {
     if !wait {
         return show_unread(ctx, &row, "새 메시지 없음");
     }
+    if receives_by_itself(ctx, &row)? {
+        return Err(stop("이 창에는 메시지가 저절로 들어온다. 들어오지 않으면 `pm session` 을 한 번 실행한다. 기다리지 말고 턴을 끝낸다"));
+    }
     let guard = interrupt_guard()?;
     let harness = HarnessWatch::new();
-    let again = waits_by_command(ctx, &row)?;
     match wait_for_mail(&ctx.home, row.id, &row.session, WaitFor::Read, &WaitTiming::standard(), &|| harness.gone(), &|| guard.interrupted())? {
         // 기다리는 동안 일이 맡겨졌을 수 있다. 행을 다시 읽는다.
-        WaitEnd::Mail(_) | WaitEnd::TimedOut => {
-            if again {
-                ctx.out.line("먼저 `pm session inbox --wait` 를 뒤에서 다시 띄운다.");
-            }
-            show_unread(ctx, &registered(ctx)?, "새 메시지 없음")
-        }
+        WaitEnd::Mail(_) | WaitEnd::TimedOut => show_unread(ctx, &registered(ctx)?, "새 메시지 없음"),
         WaitEnd::Replaced | WaitEnd::Gone => {
             ctx.out.line("다른 기다림이 이어받았다");
             Ok(Exit::Success)
@@ -1387,6 +1405,9 @@ fn cmd_watch(ctx: &Ctx, id: u64) -> Result<Exit, PmError> {
     let guard = interrupt_guard()?;
     let records = records_of(ctx)?;
     let Some(row) = records.by_id(id) else { return Ok(Exit::Success) };
+    if let Some(exit) = deliver_mails(ctx, row, &|| guard.interrupted())? {
+        return Ok(exit);
+    }
     let profile = harness_profile(&ctx.home, &row.harness, None)?;
     let timing = WatchTiming::standard(Duration::from_secs_f64(profile.idle_timeout));
     run_watch(ctx, id, &timing, &|name| harness_for(ctx, name), &|| guard.interrupted())
