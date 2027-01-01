@@ -1616,6 +1616,7 @@ async fn question_mode_asks_in_order_and_saves_changed_answers_once() {
     press(&root, "질문형으로").await;
     assert!(!has(&root, "show-unset") && !has(&root, "save"));
     assert_eq!(by_testid(&root, "question-key").get_attribute("title").as_deref(), Some("project.name"));
+    assert!(focused("question-answer"), "누르지 않고 바로 적는다");
     change(&root, r#"input[aria-label="project.name 값"]"#, "새 이름", "input").await;
     enter(&root, r#"input[aria-label="project.name 값"]"#).await;
     let asked = ask_to_the_end(&root).await;

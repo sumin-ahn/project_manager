@@ -2,6 +2,7 @@
 //! 기본값이 있는 항목은 Enter 로 넘어가고, 끝나면 모은 답을 편집형과 같은 저장 경로로 한 번에 보낸다. 값이 없는 항목은
 //! 엔진이 준 권장값으로 미리 채운다.
 
+use crate::focus;
 use dioxus::prelude::*;
 use pm_manager_model::{prefill, recommended_updates, unset_hint, ConfValues, Edits, SettingRow};
 
@@ -17,6 +18,9 @@ pub fn QuestionMode(rows: Vec<SettingRow>, values: ConfValues, on_finish: EventH
             draft.set(prefill(row, &values));
         }
     }));
+
+    // `onmounted` 는 칸이 문서에 들기 전에 불려 초점이 가지 않는다.
+    use_effect(|| focus("question-answer"));
 
     let Some(row) = row else {
         return rsx! { p { class: "text-slate-500", "물어볼 항목이 없습니다." } };
@@ -55,10 +59,7 @@ pub fn QuestionMode(rows: Vec<SettingRow>, values: ConfValues, on_finish: EventH
             p { "data-testid": "question-key", title: "{row.key}", "{row.label}" }
             p { class: "text-[11px] text-slate-500", "{row.description}" }
             div { class: "flex items-center gap-2",
-                input { "aria-label": "{row.key} 값", value: "{draft}", class: "w-[36rem] rounded border border-slate-200 px-1",
-                        onmounted: move |event: MountedEvent| async move {
-                            event.set_focus(true).await.expect("질문 칸에 초점을 두지 못했다");
-                        },
+                input { "data-testid": "question-answer", "aria-label": "{row.key} 값", value: "{draft}", class: "w-[36rem] rounded border border-slate-200 px-1",
                         oninput: move |event: FormEvent| draft.set(event.value()),
                         onkeydown: move |event: KeyboardEvent| {
                             if event.key() == Key::Enter {
