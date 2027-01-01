@@ -33,7 +33,7 @@ use pm_core::home::Home;
 use pm_core::platform::Os;
 use pm_core::prefix_rules::{IdMap, NO_PREFIX_LABEL};
 use pm_core::rename_rules::{module_links, moved_claims, moved_needs, moved_session, set_former, with_former, Places, Words};
-use pm_core::session_rules::{named_in, split_task};
+use pm_core::session_rules::{named_in, previous_name, split_task};
 use pm_core::shell_render::shlex_quote;
 use pm_core::task_rules::validate_task_name;
 use pm_core::ticket_rules::{fold_key, ticket_id_from_filename, ticket_id_number, ticket_prefix, ACTIVE_STATUS_DIRS};
@@ -1237,8 +1237,8 @@ fn mark(records: &mut Records, task: &str, old: &str, new: &str) -> Result<Summa
     };
     let id = row.id;
     summary.sessions.push(Affected { name: old.to_string(), work: row.work.iter().map(|work| work.target().to_string()).collect() });
-    if records.named(task, new).is_some() {
-        return Err(refused(format!("{place} 에 {new} 세션이 이미 있다")));
+    if let Some(taken) = [new.to_string(), previous_name(new)].iter().find(|name| records.named(task, name).is_some()) {
+        return Err(refused(format!("{place} 에 {taken} 세션이 이미 있다")));
     }
     if records.leases.iter().filter(|lease| task.is_empty() || lease.session == task).flat_map(|lease| &lease.waiting).any(|waiting| waiting.name == new) {
         return Err(refused(format!("{new} 에 맡길 리뷰가 전체 시험을 기다린다. 맡긴 뒤에 바꾸거나 먼저 거둔다: `pm session end {new} --force`")));
@@ -1249,6 +1249,10 @@ fn mark(records: &mut Records, task: &str, old: &str, new: &str) -> Result<Summa
     let row = records.by_id_mut(id).expect("방금 찾은 행");
     row.formerly = with_former(&row.formerly, old, new);
     row.name = new.to_string();
+    // 답하는 중인 앞 대화도 지금 이름의 것이다.
+    if let Some(previous) = records.named_mut(task, &previous_name(old)) {
+        previous.name = previous_name(new);
+    }
     for lease in records.leases.iter_mut().filter(|lease| task.is_empty() || lease.session == task) {
         for waiting in lease.waiting.iter_mut().filter(|waiting| waiting.name == old) {
             waiting.name = new.to_string();

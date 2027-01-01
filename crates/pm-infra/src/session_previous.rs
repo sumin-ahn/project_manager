@@ -14,7 +14,7 @@ use crate::session_store::{mail, mails_after, moved_text, post, read_seen, NewMa
 use crate::stores::ctx_pct;
 use pm_core::exit::PmError;
 use pm_core::home::Home;
-use pm_core::session_rules::{copula, named_in, pm_of, previous_name, session_label, MailKind};
+use pm_core::session_rules::{copula, named_in, pm_of, previous_name, quoted_command, session_label, MailKind};
 use pm_core::worktree_records::{OpenedBy, Previous, SessionRow};
 
 /// 물음과 답 하나가 더 채우는 정도의 어림값(%p).
@@ -118,8 +118,18 @@ pub fn settled(home: &Home, records: &Records, row: &SessionRow) -> Result<bool,
     Ok(row.mail_to <= row.read_to && mails_after(home, asker.id, row.mail_to)?.iter().any(|mail| mail.from == Some(row.id)))
 }
 
-/// 답하지 못한 물음을 물은 세션에 알리는 편지.
-pub fn unanswered<'m>(asker: &SessionRow, row: &SessionRow, reason: &str) -> NewMail<'m> {
-    let text = format!("앞 대화가 메시지 {} 에 답하지 못했다. {}. 기록과 코드로 이어 간다", row.mail_to, reason.trim_end_matches('.'));
+/// 답하지 못한 물음을 알리는 글.
+pub fn unanswered(row: &SessionRow, reason: &str) -> String {
+    format!("앞 대화가 메시지 {} 에 답하지 못했다. {}. 기록과 코드로 이어 간다", row.mail_to, reason.trim_end_matches('.'))
+}
+
+/// 물음이 끝났는데 끄지 못한 앞 대화를 알리는 글. `open` 은 그 대화를 여는 명령이다.
+pub fn left_on(reason: &str, open: Option<&str>) -> String {
+    let by_hand = open.map(|open| format!(". 사용자가 {} 로 열어 끝낸다", quoted_command(open))).unwrap_or_default();
+    format!("앞 대화를 끄지 못해 켜진 채 남았다. {}{by_hand}", reason.trim_end_matches('.'))
+}
+
+/// 물은 세션에 알리는 편지.
+pub fn asker_notice<'m>(asker: &SessionRow, text: String) -> NewMail<'m> {
     NewMail { kind: MailKind::Notice, from: None, to: asker.id, tickets: Vec::new(), rounds: Vec::new(), text }
 }

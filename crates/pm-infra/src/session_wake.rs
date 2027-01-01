@@ -5,7 +5,7 @@
 //! 뒤에 올린다(`mark_woken`). 혼자 넣으므로 두 번 깨우지 않고, 넣다가 죽으면 잃지 않고 한 번 더 넣는다.
 
 use crate::ctx::Ctx;
-use crate::fs::{exclusive_file_lock_interruptible, is_absent, lock_is_held, read_text, write_atomic_shared, FsError, DEFAULT_LOCK_MODE};
+use crate::fs::{exclusive_file_lock_interruptible, hold_now, is_absent, lock_is_held, read_text, write_atomic_shared, FsError, DEFAULT_LOCK_MODE};
 use crate::paths::session_file;
 use crate::pool_store::{edit_records, read_records};
 use crate::process::InterruptGuard;
@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 
 const WAIT_MARK: &str = "wait";
 const WAIT_LOCK: &str = "wait.lock";
+/// 하네스를 직접 깨우는 동안 쥔다.
+const WAKE_LOCK: &str = "wake.lock";
 
 /// 무엇이 오면 끝나는가.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,10 +265,12 @@ pub fn reach(ctx: &Ctx, id: u64, timing: &ReachTiming) -> Result<Result<Reach, M
     reach_with(ctx, id, timing, &|name| harness_for(ctx, name))
 }
 
-/// `reach` 와 같되 하네스를 고르는 방법을 받는다.
+/// `reach` 와 같되 하네스를 고르는 방법을 받는다. 하네스를 직접 깨우는 일은 한 세션에 한 번에 하나다. 이어 열고 있는 대화는 아직 닫힌 것으로 보여,
+/// 나란히 온 편지마다 한 번씩 열게 된다.
 pub(crate) fn reach_with(ctx: &Ctx, id: u64, timing: &ReachTiming, make: &MakeHarness) -> Result<Result<Reach, Missed>, PmError> {
     let guard = InterruptGuard::install().map_err(|error| EngineError::new("OS 오류", error.to_string()))?;
     let mut waited = false;
+    let mut alone = None;
     // 기다린 뒤에는 행과 상태를 처음부터 다시 본다. 그 사이에 턴을 시작한 세션을 멈추거나, 끝낸 세션을 다시 열지 않는다.
     let (row, harness) = loop {
         let records = read_records(&ctx.home).map_err(EngineError::from)?;
@@ -294,6 +298,17 @@ pub(crate) fn reach_with(ctx: &Ctx, id: u64, timing: &ReachTiming, make: &MakeHa
         }
         if waiter_present(&ctx.home, id)? {
             return Ok(Ok(Reach::Waiting));
+        }
+        if alone.is_none() {
+            // 쥔 쪽은 하네스 명령의 시간 제한 안에 놓고, 죽으면 바로 풀린다.
+            alone = hold_now(&session_file(&ctx.home, id, WAKE_LOCK), false).map_err(EngineError::from)?;
+            if alone.is_none() {
+                if guard.interrupted() {
+                    return Ok(Err(Missed::Interrupted));
+                }
+                std::thread::sleep(timing.poll);
+            }
+            continue;
         }
         if delivery == Delivery::AnyTime {
             return deliver(ctx, &row, harness.as_ref());

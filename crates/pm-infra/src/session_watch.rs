@@ -16,7 +16,7 @@ use crate::session_board::shown;
 use crate::session_harness::{
     harness_for, read_turn, watch_env, write_turn, Delivery, Launch, SessionError, SessionHarness, SessionState, Turn, STOP_FILE, TURN_LOCK,
 };
-use crate::session_previous::{asker_of, settled, unanswered};
+use crate::session_previous::{asker_notice, asker_of, left_on, settled, unanswered};
 use crate::session_store::{caller, drop_row, mail, post, read_seen, remove_session_files, write_fill, NewMail};
 use crate::shell_run::run_env;
 use crate::session_wake::{dead_end, forget_ended_turn, missed_text, reach_with, take_wake, Missed, ReachTiming};
@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 
 const WATCH_LOCK: &str = "watch.lock";
 pub(crate) const WATCH_LOG: &str = "log";
+/// 답한 앞 대화를 확인 간격마다 다시 끄는 횟수. 그래도 켜져 있으면 물은 세션에 알린다.
+const STOP_TRIES: u32 = 3;
 
 /// 하네스를 고르는 방법. 되풀이마다 새로 만들어 목록을 다시 묻는다.
 pub type MakeHarness<'a> = dyn Fn(&str) -> Result<Box<dyn SessionHarness + 'a>, SessionError> + 'a;
@@ -46,6 +48,8 @@ struct Memory {
     undelivered: Option<(u64, SeenState)>,
     /// 마지막으로 본 실패의 까닭.
     failure: Option<String>,
+    /// 물음이 끝난 앞 대화를 잇따라 끄지 못한 수.
+    unstopped: u32,
 }
 
 /// 등록 번호 `id` 의 세션을 지켜본다. 이미 지켜보는 프로세스가 있거나, 행이 없거나, 맡은 일도 깨울 편지도 없으면 0 으로 끝난다.
@@ -77,7 +81,7 @@ fn watch(
     turn: &mut Option<RunningTurn>,
 ) -> Result<Exit, PmError> {
     let started = Instant::now();
-    let mut memory = Memory { turn: Default::default(), started, state: SeenState::Unknown, since: started, undelivered: None, failure: None };
+    let mut memory = Memory { turn: Default::default(), started, state: SeenState::Unknown, since: started, undelivered: None, failure: None, unstopped: 0 };
     let mut looked: Option<Instant> = None;
     loop {
         let records = read_records(&ctx.home).map_err(EngineError::from)?;
@@ -123,7 +127,7 @@ fn watch(
                     if !by_watcher {
                         deliver_again(ctx, row, &seen, timing, harness, &mut memory)?;
                     }
-                    question_step(ctx, row, &seen, memory.failure.as_deref(), turn.is_some(), timing, harness)?;
+                    question_step(ctx, row, &seen, &mut memory, turn.is_some(), timing, harness)?;
                 } else if by_watcher || deliver_step(ctx, row, &seen, timing, harness, &mut memory)? {
                     let previous = row.work.first().and_then(|work| work.notice.as_deref());
                     notify_step(ctx, row, watch_act(previous, &seen, timing), memory.failure.as_deref(), timing, harness)?;
@@ -147,7 +151,7 @@ fn ends_when_done(row: &SessionRow) -> bool {
 
 /// 쉬고 있는 세션을 하네스에서 끄고 등록을 지운다. 아직 턴이 돌면 거짓이다. 끄지 못하면 까닭을 기록 파일에 적고 등록만 지운다.
 fn end_finished(ctx: &Ctx, row: &SessionRow, harness: &MakeHarness) -> Result<bool, PmError> {
-    if !stop_ended(ctx, row, false, harness)? {
+    if stop_ended(ctx, row, false, harness)? == Ok(false) {
         return Ok(false);
     }
     let dropped = edit_records(&ctx.home, |records| {
@@ -164,34 +168,44 @@ fn end_finished(ctx: &Ctx, row: &SessionRow, harness: &MakeHarness) -> Result<bo
     Ok(true)
 }
 
-/// 끝난 세션을 하네스에서 끈다. 턴이 돌면 `working` 일 때만 끄고 아니면 거짓이다. 끄지 못한 까닭은 기록 파일에 적고 끈 것으로 본다.
-fn stop_ended(ctx: &Ctx, row: &SessionRow, working: bool, harness: &MakeHarness) -> Result<bool, PmError> {
+/// 끝난 세션을 하네스에서 끈다. 턴이 돌면 `working` 일 때만 끄고 아니면 거짓이다. 끄지 못하면 까닭을 기록 파일에 적고 돌려준다.
+fn stop_ended(ctx: &Ctx, row: &SessionRow, working: bool, harness: &MakeHarness) -> Result<Result<bool, String>, PmError> {
     let ended = harness(&row.harness).and_then(|harness| match harness.state(row)? {
         SessionState::Working if !working => Ok(false),
         SessionState::Closed => Ok(true),
         _ => harness.stop(row).map(|()| true),
     });
     match ended {
-        Ok(ended) => Ok(ended),
+        Ok(ended) => Ok(Ok(ended)),
         Err(SessionError::Engine(error)) => Err(error.into()),
         Err(error) => {
             append_atomic(&session_file(&ctx.home, row.id, WATCH_LOG), &format!("끝난 세션을 끄지 못했다. {error}\n")).map_err(EngineError::from)?;
-            Ok(true)
+            Ok(Err(error.to_string()))
         }
     }
 }
 
-/// 앞 대화의 물음을 끝낼 때면 끄고 행을 지운다. 답하지 못했으면 물은 세션에 까닭을 한 번 알린다. 끄는 사이에 새 물음이 왔으면 행을 두고 그 물음으로 다시
+/// 앞 대화의 물음을 끝낼 때면 끄고 행을 지운다. 답하지 못했거나 `STOP_TRIES` 번 끄지 못했으면 물은 세션에 한 번 알린다. 끄는 사이에 새 물음이 왔으면 행을 두고 그 물음으로 다시
 /// 깨우게 한다. `holds_turn` 이면 이 프로세스가 쥔 턴이라 여기서 끊지 않는다. 행이 없어진 다음 되풀이가 끊는다.
-fn question_step(ctx: &Ctx, row: &SessionRow, seen: &Observation, failure: Option<&str>, holds_turn: bool, timing: &WatchTiming, harness: &MakeHarness) -> Result<(), PmError> {
+fn question_step(ctx: &Ctx, row: &SessionRow, seen: &Observation, memory: &mut Memory, holds_turn: bool, timing: &WatchTiming, harness: &MakeHarness) -> Result<(), PmError> {
     let home = &ctx.home;
     let answered = settled(home, &read_records(home).map_err(EngineError::from)?, row)?;
     // 아직 깨우는 데 쓰지 않은 물음이 있으면 지금 보이는 실패는 그 물음의 것이 아니다.
     let old_failure = seen.state == SeenState::Failed && row.mail_to > row.read_to.max(row.woke_to) && seen.state_for < timing.ask_again;
     let Some(end) = question_end(answered, seen, timing).filter(|_| answered || !old_failure) else { return Ok(()) };
-    if !holds_turn && !stop_ended(ctx, row, seen.state == SeenState::Working, harness)? {
+    let stopped = if holds_turn { Ok(true) } else { stop_ended(ctx, row, seen.state == SeenState::Working, harness)? };
+    memory.unstopped = if stopped.is_err() { memory.unstopped + 1 } else { 0 };
+    if stopped == Ok(false) || (1..STOP_TRIES).contains(&memory.unstopped) {
         return Ok(());
     }
+    memory.unstopped = 0;
+    let why = match end {
+        QuestionEnd::NoAnswer(NoticeReason::Failed) => Some(memory.failure.as_deref().unwrap_or("까닭을 읽지 못했다")),
+        QuestionEnd::NoAnswer(NoticeReason::Idle) => Some("답하지 않고 쉰다"),
+        QuestionEnd::NoAnswer(reason) => Some(reason.describe()),
+        QuestionEnd::Settled => None,
+    };
+    let left = stopped.err().map(|reason| left_on(&reason, open_command(row, harness).as_deref()));
     let told = edit_records(home, |records| {
         let Some(now) = records.by_id(row.id).cloned() else { return Ok(None) };
         if now.session != row.session || now.mail_to != row.mail_to || (!answered && settled(home, records, &now)?) {
@@ -202,15 +216,10 @@ fn question_step(ctx: &Ctx, row: &SessionRow, seen: &Observation, failure: Optio
         }
         let asker = asker_of(home, records, &now)?.cloned();
         drop_row(records, row.id);
-        if let (QuestionEnd::NoAnswer(reason), Some(asker)) = (end, &asker) {
-            let why = match reason {
-                NoticeReason::Failed => failure.unwrap_or("까닭을 읽지 못했다"),
-                NoticeReason::Idle => "답하지 않고 쉰다",
-                reason => reason.describe(),
-            };
-            post(home, ctx.clock, records, unanswered(asker, &now, why))?;
-        }
-        Ok(Some(asker.filter(|_| end != QuestionEnd::Settled).map(|asker| asker.id)))
+        let told: Vec<String> = why.map(|why| unanswered(&now, why)).into_iter().chain(left).collect();
+        let Some(asker) = asker.filter(|_| !told.is_empty()) else { return Ok(Some(None)) };
+        post(home, ctx.clock, records, asker_notice(&asker, told.join(". ")))?;
+        Ok(Some(Some(asker.id)))
     })?;
     let Some(told) = told else { return Ok(()) };
     remove_session_files(home, row)?;

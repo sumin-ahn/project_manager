@@ -30,6 +30,7 @@ struct Script {
     /// 상태를 답하기 전에 하는 일.
     on_state: Option<Box<dyn Fn()>>,
     stops: Cell<usize>,
+    stop_fails: bool,
     /// 끄는 동안 일어나는 일.
     on_stop: Option<Box<dyn Fn()>>,
 }
@@ -71,7 +72,7 @@ impl SessionHarness for Scripted<'_> {
         if let Some(act) = &self.0.on_stop {
             act();
         }
-        Ok(())
+        if self.0.stop_fails { Err(SessionError::TimedOut(30)) } else { Ok(()) }
     }
     fn open_command(&self, _row: &SessionRow) -> Option<String> {
         Some("연다".into())
@@ -88,7 +89,7 @@ impl Watched {
     fn new(tag: &str, states: &[SessionState]) -> Watched {
         let rig = SessionRig::new(tag);
         rig.change("developer", |row| row.work.push(work("T-0001", "developer", "work/code_1")));
-        Watched { rig, script: Script { delivery: Delivery::WhenIdle, states: states.to_vec(), after_wake: Vec::new(), asked: Cell::new(0), wakes: RefCell::new(Vec::new()), wake_fails: false, on_state: None, stops: Cell::new(0), on_stop: None } }
+        Watched { rig, script: Script { delivery: Delivery::WhenIdle, states: states.to_vec(), after_wake: Vec::new(), asked: Cell::new(0), wakes: RefCell::new(Vec::new()), wake_fails: false, on_state: None, stops: Cell::new(0), stop_fails: false, on_stop: None } }
     }
 
     /// 되풀이를 `rounds` 번 하고 끊는다.
@@ -464,6 +465,74 @@ fn a_question_leaves_nothing_behind() {
     .unwrap();
     assert_eq!(watched.run_for(PREVIOUS, &WatchTiming { ask_again: NEVER, ..QUICK }, &no_end), Exit::Success);
     assert!(watched.to(PM).is_empty() && !is_open(&watched.rig));
+}
+
+/// 끝내 끄지 못하면 답하지 못한 것과 함께 한 통으로 알린다. 물은 세션이 없으면 행만 지운다.
+#[test]
+fn an_unstoppable_conversation_is_reported_once() {
+    for (tag, asker) in [("prev-unstopped", true), ("prev-unstopped-alone", false)] {
+        let mut watched = Watched::new(tag, &[SessionState::Idle]);
+        watched.script.stop_fails = true;
+        ask(&watched.rig, "claude");
+        if !asker {
+            edit_records(&watched.rig.home, |records| {
+                records.sessions.retain(|row| row.id != PM);
+                Ok(())
+            })
+            .unwrap();
+        }
+        let end = watched.run_for(PREVIOUS, &QUICK, &|round| {
+            assert!(round < 2_000, "끝나지 않는다");
+            false
+        });
+        assert_eq!((end, watched.script.stops.get(), is_open(&watched.rig)), (Exit::Success, 3, false));
+        let told: Vec<String> = watched.to(PM).into_iter().map(|mail| mail.text).collect();
+        let expected = "앞 대화가 메시지 1 에 답하지 못했다. 답하지 않고 쉰다. 기록과 코드로 이어 간다. 앞 대화를 끄지 못해 켜진 채 남았다. 하네스가 30초 안에 답하지 않았다. 사용자가 `연다` 로 열어 끝낸다";
+        assert_eq!(told, if asker { vec![expected] } else { vec![] });
+    }
+}
+
+/// 물음을 적는 순간에 물은 세션이나 답할 대화가 바뀌었으면 아무 행에도 적지 않는다. 끄는 사이에 새 번호로 다시 열린 대화의 행은 지우지 않는다.
+#[test]
+fn a_changed_conversation_is_not_touched() {
+    let changes: [(&str, fn(&mut pm_infra::pool_store::Records)); 3] = [
+        ("prev-asker-changed", |records| records.by_id_mut(PM).unwrap().session = "s-other".into()),
+        ("prev-answers-other", |records| records.by_id_mut(PREVIOUS).unwrap().session = "s-older".into()),
+        ("prev-at-work", |records| records.by_id_mut(PREVIOUS).unwrap().name = "qa".into()),
+    ];
+    for (tag, change) in changes {
+        let watched = Watched::new(tag, &[SessionState::Idle]);
+        ask(&watched.rig, "claude");
+        let asker = watched.rig.row("pm");
+        edit_records(&watched.rig.home, |records| {
+            change(records);
+            Ok(())
+        })
+        .unwrap();
+        let before = watched.rig.records();
+        let refused = watched.rig.with_ctx(|ctx| post_question(ctx, &asker, Vec::new(), "둘째 물음").unwrap_err());
+        assert!(format!("{refused:?}").contains("그 사이에 앞 대화가 바뀌었다"), "{tag}: {refused:?}");
+        assert!(watched.rig.records() == before && watched.to(PREVIOUS).len() == 1, "{tag}");
+    }
+
+    let mut watched = Watched::new("prev-renewed", &[SessionState::Idle]);
+    ask(&watched.rig, "claude");
+    answer(&watched.rig.home);
+    let (home, renewed) = (watched.rig.home.clone(), Cell::new(false));
+    watched.script.on_stop = Some(Box::new(move || {
+        if !renewed.replace(true) {
+            edit_records(&home, |records| {
+                records.renew_session(PREVIOUS, "s-copy");
+                Ok(())
+            })
+            .unwrap();
+        }
+    }));
+    let end = watched.run_for(PREVIOUS, &QUICK, &|round| {
+        assert!(round < 2_000, "끝나지 않는다");
+        false
+    });
+    assert_eq!((end, watched.script.stops.get(), is_open(&watched.rig)), (Exit::Success, 2, false), "새 번호의 대화도 끈다");
 }
 
 /// 끄는 동안 온 물음은 잃지 않는다. 그 사이의 훅이 깨우는 데 써 버렸어도 대화를 다시 열어 답하게 한다.

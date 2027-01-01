@@ -43,7 +43,7 @@ use pm_infra::session_delivery::{deliver_mails, ensure_delivery};
 use pm_infra::session_harness::{harness_for, unreachable_problem, Delivery, SessionError, SessionState};
 use pm_infra::record_push::Recorded;
 use pm_infra::session_next::{next_lines, other_lines, LABEL_WIDTH};
-use pm_infra::session_previous::{asker_of, asking, post_question, settled, unanswered, Asking};
+use pm_infra::session_previous::{asker_notice, asker_of, asking, post_question, settled, unanswered, Asking};
 use pm_infra::session_store::{caller, drop_row, is_tool_env, mail, mails_after, mark_read, post, remove_session_files, sessions_in_env, take_claim, NewMail};
 use pm_infra::session_watch::{ensure_watchers, run_watch};
 use pm_infra::session_wake::{failed_before_joining, missed_text, Missed, reach, wait_for_mail, HarnessWatch, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
@@ -1074,20 +1074,22 @@ fn ask_previous(ctx: &Ctx, guard: &InterruptGuard, sender: &SessionRow, of: &str
     };
     // 지켜보는 프로세스가 바로 끝냈으면 그 까닭이나 답이 이미 메시지로 와 있다.
     let Some(row) = records_of(ctx)?.by_id(to.id).cloned() else { return sent("") };
+    // 그 사이에 더 온 물음이 있으면 행을 지우지 않는다. 그 물음을 보낸 쪽이 이어서 깨운다.
+    let only = made && row.mail_to == n;
     let failed = match reached {
         Ok(Ok(reached)) => return sent(reach_note(reached)),
         Ok(Err(Unreached::Interrupted)) => {
             ctx.out.line(&format!("저장: 메시지 {n} → {}", to.name));
             return Ok(Exit::Interrupted);
         }
-        Ok(Err(Unreached::Reason(reason))) if made => refused(format!("{reason}. 기록으로 이어 간다")),
+        Ok(Err(Unreached::Reason(reason))) if only => refused(format!("{reason}. 기록으로 이어 간다")),
         Ok(Err(Unreached::Reason(reason))) => {
             ctx.out.line(&format!("저장: 메시지 {n} → {}", to.name));
             return Err(stop(reason));
         }
         Err(error) => error,
     };
-    if made {
+    if only {
         if let Err(error) = end_session(ctx, &row, None, true) {
             ctx.out.err_line(&format!("이어 열려던 앞 대화를 정리하지 못했다. 정리한다: `pm session end {} --force`. {}", to.name, problem_text(&error)));
         }
@@ -1414,7 +1416,7 @@ fn end_session(ctx: &Ctx, row: &SessionRow, task: Option<&str>, force: bool) -> 
         let waits = if now.is_previous() && !settled(&ctx.home, records, &now)? { asker_of(&ctx.home, records, &now)?.cloned() } else { None };
         drop_row(records, row.id);
         if let Some(asker) = waits.filter(|asker| asker.id != asked_by) {
-            post(&ctx.home, ctx.clock, records, unanswered(&asker, &now, "물음을 거뒀다"))?;
+            post(&ctx.home, ctx.clock, records, asker_notice(&asker, unanswered(&now, "물음을 거뒀다")))?;
         }
         passed = passed_copies(records, &before);
         for (pm, own) in told.into_iter().filter(|(_, own)| !own.work.is_empty()) {

@@ -132,6 +132,31 @@ impl<'a> Claude<'a> {
         let found = BACKGROUNDED.captures(output).and_then(|captures| captures.get(1)).map(|id| id.as_str().to_string());
         found.ok_or_else(|| SessionError::Unreadable(format!("`claude --bg` 의 출력에서 세션 번호를 읽지 못했다: {}", output.trim())))
     }
+
+    /// 이어 열며 바뀐 번호(앞 8자가 `id`)를 그 행에 적는다.
+    fn renew(&self, row: &SessionRow, id: &str) -> Result<(), SessionError> {
+        let renewed = self.ask_agents()?.into_iter().map(|agent| agent.session).find(|session| session.starts_with(id));
+        let renewed = renewed.ok_or_else(|| SessionError::Unreadable(format!("이어 연 세션 {id} 를 `claude agents` 목록에서 찾지 못했다")))?;
+        edit_records(&self.ctx.home, |records| {
+            if records.by_id(row.id).is_none() {
+                return Err(PmError::Reject(format!("이어 여는 사이에 {} 의 등록이 지워졌다", row.name)));
+            }
+            records.renew_session(row.id, &renewed);
+            Ok(())
+        })
+        .map_err(|error| match error {
+            PmError::Engine(error) => SessionError::Engine(error),
+            PmError::Reject(text) => SessionError::Launch(text),
+        })
+    }
+
+    /// 번호를 적지 못한 세션을 끈다. 두면 아무 행도 가리키지 않는 대화가 켜진 채 남는다. 돌려주는 것은 처음 오류이고, 끄지 못했으면 그 번호를 덧붙인다.
+    fn stop_unrecorded(&self, id: &str, error: SessionError) -> SessionError {
+        match self.call().cleanup([NAME, "stop", id].map(str::to_string).to_vec(), QUERY_TIMEOUT) {
+            Ok(()) => error,
+            Err(left) => SessionError::Launch(format!("{error}. 이어 연 세션 {id} 를 끄지도 못했다({left}). 끈다: `{NAME} stop {id}`")),
+        }
+    }
 }
 
 impl SessionHarness for Claude<'_> {
@@ -172,16 +197,7 @@ impl SessionHarness for Claude<'_> {
         let argv = [NAME, "--resume", &row.session].into_iter().chain(fork).chain(["--bg", line]).map(str::to_string).collect();
         let id = self.backgrounded(&self.call().until_exit(argv, LAUNCH_TIMEOUT)?)?;
         if !row.session.starts_with(&id) {
-            let renewed = self.ask_agents()?.into_iter().map(|agent| agent.session).find(|session| session.starts_with(&id));
-            let renewed = renewed.ok_or_else(|| SessionError::Unreadable(format!("이어 연 세션 {id} 를 `claude agents` 목록에서 찾지 못했다")))?;
-            edit_records(&self.ctx.home, |records| {
-                records.renew_session(row.id, &renewed);
-                Ok(())
-            })
-            .map_err(|error| match error {
-                PmError::Engine(error) => SessionError::Engine(error),
-                PmError::Reject(text) => SessionError::Launch(text),
-            })?;
+            self.renew(row, &id).map_err(|error| self.stop_unrecorded(&id, error))?;
         }
         Ok(Turn::ByHarness)
     }

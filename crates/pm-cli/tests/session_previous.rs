@@ -387,7 +387,7 @@ fn the_question_follows_its_asker() {
     lab.shell(PM_SESSION, "pm session rename 'developer#2' 'developer#refund'").ok();
     let read = lab.shell(&before, "pm session inbox").ok();
     assert!(read.contains("`pm session send developer#refund '<답>'`"), "{read}");
-    lab.shell(PM_SESSION, "pm session end prev:developer#2").ok();
+    lab.shell(PM_SESSION, "pm session end prev:developer#refund").ok();
     assert_eq!(lab.mails().last().map(|mail| (mail.to_name.as_str().to_string(), mail.text.clone())), Some(("developer#refund".into(), "앞 대화가 메시지 2 에 답하지 못했다. 물음을 거뒀다. 기록과 코드로 이어 간다".into())));
 
     lab.set_status(&before, None);
@@ -419,7 +419,8 @@ fn a_question_survives_a_killed_engine() {
     lab.until("물음의 끝", || open_question(&lab).is_none());
     let told = lab.mails().pop().unwrap();
     assert!(told.to_name == "pm" && told.text.contains("턴이 끝나기 전에 지켜보는 프로세스가 사라졌다"), "{told:?}");
-    assert_eq!((lab.launches().iter().filter(|launch| launch.how != "queue").count(), running(&lab)), (1, 0));
+    assert_eq!(lab.launches().iter().filter(|launch| launch.how != "queue").count(), 1);
+    lab.until("알림을 받은 창", || running(&lab) == 0);
 }
 
 /// 묻다가 끊으면 130 이고 물음은 남는다. 지켜보는 프로세스가 마저 이어 연다.
@@ -441,4 +442,228 @@ fn an_interrupted_question_ends_130() {
     lab.shell(PM_SESSION, "pm session send pm '답'").exits(1);
     lab.set_status(PM_SESSION, Some("idle"));
     lab.until("물음의 끝", || open_question(&lab).is_none());
+}
+
+/// 등록하지 않은 채 켜진 대화. `known` 은 사용자의 창과 물은 세션이다.
+fn left_on(lab: &SessionLab, known: &[&str]) -> Vec<String> {
+    let files = std::fs::read_dir(lab.state.join("sessions")).unwrap().map(|entry| entry.unwrap());
+    let on = files.filter(|entry| std::fs::read_to_string(entry.path()).unwrap().contains("status\t")).map(|entry| entry.file_name().into_string().unwrap());
+    on.filter(|session| !known.contains(&session.as_str())).collect()
+}
+
+/// 이어 연 대화가 물음을 모두 읽고 답한 뒤 쉰다. 읽은 글이다.
+fn answer_all(lab: &SessionLab, session: &str) -> String {
+    let read = lab.shell(session, "pm session inbox").ok();
+    lab.shell(session, "pm session send pm '답'").ok();
+    lab.set_status(session, Some("idle"));
+    read
+}
+
+/// 나란히 보낸 물음은 대화를 하나만 연다. 먼저 온 물음이 이어 여는 동안 뒤의 물음은 기다린다.
+#[test]
+fn questions_at_once_open_one_conversation() {
+    for window in [false, true] {
+        let (mut lab, next) = SessionLab::handed("claude", &format!("prev-at-once-{window}"));
+        lab.allow_watchers();
+        lab.set_status(&next, Some("busy"));
+        if window {
+            lab.open_claude_window(PM_SESSION);
+        }
+        lab.hold_harness("bg");
+        let first = lab.spawn_pm(&next, &["session", "send", "prev:pm", "첫째 물음"]);
+        lab.until("첫 이어 열기", || lab.harness_calls("began", "bg") == 1);
+        let second = lab.spawn_pm(&next, &["session", "send", "prev:pm", "둘째 물음"]);
+        lab.until("둘째 물음", || lab.mails().len() == 2);
+        // 막지 못하면 이 사이에 한 번 더 연다.
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        lab.release_harness("bg");
+        for asked in [first, second] {
+            let output = asked.wait_with_output().unwrap();
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        }
+        assert_eq!(lab.harness_calls("began", "bg"), 1);
+        let opened = lab.launches().pop().unwrap();
+        assert_eq!((opened.how.as_str(), open_question(&lab).unwrap().session), (if window { "copy" } else { "resume" }, opened.session.clone()));
+        let read = answer_all(&lab, &opened.session);
+        assert!(read.contains("첫째 물음") && read.contains("둘째 물음"), "{read}");
+        lab.until("물음의 끝", || open_question(&lab).is_none());
+        let known: &[&str] = if window { &[&next, PM_SESSION] } else { &[&next] };
+        assert_eq!(left_on(&lab, known), [""; 0]);
+    }
+}
+
+/// 앞의 물음이 이어 열지 못해도 기다리던 물음은 남아 마저 연다.
+#[test]
+fn a_failed_opening_keeps_the_waiting_question() {
+    let (lab, next) = SessionLab::handed("claude", "prev-first-failed");
+    lab.hold_harness("bg");
+    write(&lab.state.join("fail-next-bg"), "한도 초과\n");
+    let first = lab.spawn_pm(&next, &["session", "send", "prev:pm", "첫째 물음"]);
+    lab.until("첫 이어 열기", || lab.harness_calls("began", "bg") == 1);
+    let second = lab.spawn_pm(&next, &["session", "send", "prev:pm", "둘째 물음"]);
+    lab.until("둘째 물음", || lab.mails().len() == 2);
+    lab.release_harness("bg");
+    let (first, second) = (first.wait_with_output().unwrap(), second.wait_with_output().unwrap());
+    let refused = String::from_utf8_lossy(&first.stderr);
+    assert!(first.status.code() == Some(1) && refused.contains("한도 초과") && String::from_utf8_lossy(&first.stdout).contains("저장: 메시지 1 → prev:pm"), "{refused}");
+    assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
+    assert_eq!(lab.launches().pop().unwrap().session, PM_SESSION);
+    let read = lab.shell(PM_SESSION, "pm session inbox").ok();
+    assert!(read.contains("첫째 물음") && read.contains("둘째 물음"), "{read}");
+}
+
+/// 깨우던 명령이 죽으면 기다리던 물음이 바로 이어받는다. 기다리다 끊으면 130 이고 물음은 남는다.
+#[cfg(unix)]
+#[test]
+fn a_dead_sender_does_not_block_the_next() {
+    let (lab, next) = SessionLab::handed("claude", "prev-dead-sender");
+    lab.hold_harness("agents");
+    let ask = |text: &str, known: usize| {
+        let child = lab.spawn_pm(&next, &["session", "send", "prev:pm", text]);
+        lab.until("물음", || lab.mails().len() > known);
+        child
+    };
+    let mut first = ask("첫째 물음", 0);
+    lab.until("목록 묻기", || lab.harness_calls("began", "agents") == 1);
+    let second = ask("둘째 물음", 1);
+    assert!(std::process::Command::new("kill").args(["-INT", &second.id().to_string()]).status().unwrap().success());
+    let output = second.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("저장: 메시지 2 → prev:pm"));
+    assert!(first.try_wait().unwrap().is_none(), "쥔 쪽이 끝나기 전에 멈춘다");
+    let third = ask("셋째 물음", 2);
+    assert_eq!(lab.harness_calls("began", "agents"), 1, "앞의 명령이 깨우는 동안에는 묻지 않는다");
+    first.kill().unwrap();
+    first.wait().unwrap();
+    lab.until("이어받기", || lab.harness_calls("began", "agents") == 2);
+    lab.release_harness("agents");
+    let output = third.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(lab.harness_calls("began", "bg"), 1);
+    let read = lab.shell(PM_SESSION, "pm session inbox").ok();
+    assert!(["첫째 물음", "둘째 물음", "셋째 물음"].iter().all(|text| read.contains(text)), "{read}");
+}
+
+/// 복사본을 띄운 뒤 그 번호를 적지 못하면 복사본을 끈다. 사용자의 창은 그대로다.
+#[test]
+fn a_copy_without_a_number_is_stopped() {
+    let opened = |tag: &str| {
+        let (lab, next) = SessionLab::handed("claude", tag);
+        lab.open_claude_window(PM_SESSION);
+        lab.hold_harness("bg");
+        let asked = lab.spawn_pm(&next, &["session", "send", "prev:pm", "물음"]);
+        lab.until("이어 열기", || lab.harness_calls("began", "bg") == 1);
+        (lab, asked)
+    };
+    for stops in [true, false] {
+        let (lab, asked) = opened(&format!("prev-unrecorded-{stops}"));
+        write(&lab.state.join("fail-next-agents"), "목록 없음\n");
+        if !stops {
+            lab.fail_harness("stop", Some("연결 끊김\n"));
+        }
+        lab.release_harness("bg");
+        let output = asked.wait_with_output().unwrap();
+        let refused = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.code() == Some(1) && refused.contains("목록 없음") && open_question(&lab).is_none(), "{refused}");
+        let copy = lab.launches().pop().unwrap().session;
+        assert_eq!(refused.contains(&format!("끈다: `claude stop {}`", &copy[..8])), !stops, "{refused}");
+        assert_eq!(left_on(&lab, &[PM_SESSION]), if stops { vec![] } else { vec![copy] });
+        assert!(std::fs::read_to_string(lab.state.join("sessions").join(PM_SESSION)).unwrap().contains("status\tidle"));
+    }
+    #[cfg(unix)]
+    {
+        let (lab, asked) = opened("prev-unrecorded-cut");
+        let known = lab.harness_calls("began", "agents");
+        lab.hold_harness("agents");
+        lab.release_harness("bg");
+        lab.until("번호 찾기", || lab.harness_calls("began", "agents") > known);
+        assert!(std::process::Command::new("kill").args(["-INT", &asked.id().to_string()]).status().unwrap().success());
+        let output = asked.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(130), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!((left_on(&lab, &[PM_SESSION]), open_question(&lab).unwrap().session.as_str()), (vec![], PM_SESSION));
+    }
+}
+
+/// 한 번 끄지 못하면 다시 꺼서 아무 말도 없고, 끝내 끄지 못하면 물은 세션에 켜진 채 남았다고 알린다.
+#[test]
+fn a_conversation_left_on_is_told() {
+    let asked = |tag: &str| {
+        let (mut lab, next) = SessionLab::handed("claude", tag);
+        lab.allow_watchers();
+        lab.set_status(&next, Some("busy"));
+        lab.shell(&next, ASK).ok();
+        (lab, next)
+    };
+    let ((once, once_asker), (always, always_asker)) = (asked("prev-stop-once"), asked("prev-stop-never"));
+    write(&once.state.join("fail-next-stop"), "연결 끊김\n");
+    always.fail_harness("stop", Some("연결 끊김\n"));
+    for lab in [&once, &always] {
+        answer_all(lab, PM_SESSION);
+    }
+    for lab in [&once, &always] {
+        lab.until("물음의 끝", || open_question(lab).is_none());
+    }
+    assert_eq!((left_on(&once, &[&once_asker]), once.mails().len(), once.harness_calls("began", "stop")), (vec![], 2, 2));
+    assert_eq!((left_on(&always, &[&always_asker]), always.mails().len(), always.harness_calls("began", "stop")), (vec![PM_SESSION.to_string()], 3, 3));
+    let told = always.shell(&always_asker, "pm session inbox").ok();
+    assert!(told.contains("앞 대화를 끄지 못해 켜진 채 남았다. ") && told.contains("연결 끊김") && told.contains(&format!(". 사용자가 `claude attach {}` 로 열어 끝낸다", &PM_SESSION[..8])), "{told}");
+}
+
+/// 물은 뒤 이름을 바꿔도 같은 대화에 더 묻고 답을 받는다. 앞 대화가 보는 글도 새 이름이다.
+#[test]
+fn a_renamed_asker_keeps_asking() {
+    let (lab, before) = SessionLab::developing("claude", "prev-renamed");
+    edit_records(&lab.engine_home(), |records| {
+        records.named_mut(TASK, "developer").unwrap().work.clear();
+        Ok(())
+    })
+    .unwrap();
+    lab.set_status(&before, Some("idle"));
+    lab.shell(PM_SESSION, "pm session assign developer T-0002 '둘째' --new").ok();
+    let asker = lab.launched();
+    lab.join(&asker);
+    lab.set_status(&before, None);
+    lab.shell(&asker, "pm session send prev:developer '첫째 물음'").ok();
+    let asked = open_question(&lab).unwrap();
+    lab.shell(PM_SESSION, "pm session rename developer 'developer#refund'").ok();
+    let shown = lab.shell(&asker, "pm").ok();
+    assert!(offer(&shown).unwrap().contains("메시지 3 에 답하는 중이다. 더 물을 것은 지금 함께 보낸다: `pm session send prev:developer#refund '<물음>'`"), "{shown}");
+    lab.shell(&asker, "pm session send prev:developer#refund '둘째 물음'").ok();
+    let now = open_question(&lab).unwrap();
+    assert_eq!((now.id, now.name.as_str(), now.session), (asked.id, "prev:developer#refund", before.clone()));
+    let refused = lab.edit(&before, &lab.slot().join("a/x.txt"), "x\n").denial();
+    assert!(refused.contains("`pm session send developer#refund '<답>'`"), "{refused}");
+    let read = lab.shell(&before, "pm session inbox").ok();
+    assert!(read.contains("첫째 물음") && read.contains("둘째 물음"), "{read}");
+    lab.shell(&before, "pm session send developer#refund '답'").ok();
+    assert!(lab.shell(&asker, "pm session inbox").ok().contains("답"));
+}
+
+/// 사용자가 연 창이 닫힌 역할의 이름을 이어받으면 그 대화가 앞 대화다. 물은 뒤에도 찬 정도를 안다.
+#[test]
+fn a_role_taken_over_by_a_window_asks() {
+    const WINDOWS: [&str; 2] = ["cccccccc-0000-4000-8000-000000000001", "cccccccc-0000-4000-8000-000000000002"];
+    let mut lab = SessionLab::opened("claude", "prev-window-role");
+    lab.allow_watchers();
+    let join = format!("pm session join developer --task {TASK}");
+    let [before, next] = WINDOWS;
+    lab.set_status(before, Some("idle"));
+    lab.shell(before, &join).ok();
+    let fill = |pct| write_seen(&lab.engine_home(), before, Some(pct), None, None).unwrap();
+    fill(80);
+    lab.set_status(before, None);
+    lab.set_status(next, Some("busy"));
+    lab.shell(next, &join).ok();
+    let full = |pct| {
+        let shown = lab.shell(next, "pm").ok();
+        assert!(offer(&shown).is_some_and(|line| line.contains(&format!("(claude, {pct}% 참"))), "{shown}");
+    };
+    full(80);
+    lab.shell(next, "pm session send prev:developer '물음'").ok();
+    lab.shell(before, "pm session inbox").ok();
+    lab.shell(before, "pm session send developer '답'").ok();
+    fill(83);
+    lab.set_status(before, Some("idle"));
+    lab.until("물음의 끝", || open_question(&lab).is_none());
+    full(83);
 }
