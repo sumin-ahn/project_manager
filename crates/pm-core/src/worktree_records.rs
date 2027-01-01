@@ -7,7 +7,7 @@
 use crate::exit::EngineError;
 use crate::identity_args::row_slot_numbers;
 use crate::rename_rules::FORMERLY;
-use crate::session_rules::{read_tests, row_task, write_tests, PM_NAME};
+use crate::session_rules::{asker_name, read_tests, row_task, write_tests, PM_NAME};
 use pm_pycompat::pyfmt::{py_repr_str, py_repr_str_list};
 use pm_pycompat::pyjson::{py_truthy, JValue};
 use std::collections::BTreeSet;
@@ -264,9 +264,9 @@ impl Task {
 
 // ── 세션 행 (4.2절) ───────────────────────────────────────────────────────
 
-const SESSION_KEYS: [&str; 16] = [
+const SESSION_KEYS: [&str; 17] = [
     "id", "name", "formerly", "task", "harness", "session", "opened_by", "model", "reasoning", "permission", "work", "forked_from", "mail_to",
-    "read_to", "woke_to", "joined",
+    "read_to", "woke_to", "joined", "previous",
 ];
 const WORK_KEYS: [&str; 13] = [
     "message", "ticket", "cluster", "doc", "role", "module", "covers", "slot", "round", "approved", "commits", "since", "notice",
@@ -322,6 +322,48 @@ pub struct Work {
     pub extra: Vec<(String, JValue)>,
 }
 
+/// 이 이름을 바로 앞에 가졌던 대화. 물을 때만 이어 연다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Previous {
+    pub harness: String,
+    pub session: String,
+    /// 띄울 때의 값. Codex 와 agy 는 턴마다 다시 준다. 사용자가 연 대화면 None 이고 하네스가 정한다.
+    pub model: Option<String>,
+    pub reasoning: Option<String>,
+    /// 이 대화가 적은 인계의 차수. 인계하지 않았거나 역할 세션이면 None 이다.
+    pub handoff: Option<u64>,
+}
+
+impl Previous {
+    fn from_value(value: &JValue) -> Option<Previous> {
+        let text = |key: &str| value.get(key).and_then(JValue::as_str).filter(|text| !text.is_empty()).map(str::to_string);
+        let optional = |key: &str| match value.get(key) {
+            Some(JValue::Null) => Some(None),
+            _ => text(key).map(Some),
+        };
+        Some(Previous {
+            harness: text("harness")?,
+            session: text("session")?,
+            model: optional("model")?,
+            reasoning: optional("reasoning")?,
+            handoff: match value.get("handoff")? {
+                JValue::Null => None,
+                number => Some(unsigned(number)?),
+            },
+        })
+    }
+
+    fn to_value(&self) -> JValue {
+        JValue::Obj(vec![
+            ("harness".to_string(), JValue::Str(self.harness.clone())),
+            ("session".to_string(), JValue::Str(self.session.clone())),
+            ("model".to_string(), optional_text_value(&self.model)),
+            ("reasoning".to_string(), optional_text_value(&self.reasoning)),
+            ("handoff".to_string(), self.handoff.map_or(JValue::Null, |number| JValue::Int(number.into()))),
+        ])
+    }
+}
+
 /// 대여 기록 `sessions` 한 행. 편지함, 파일 목록, 잠금 파일은 `id` 로 세션을 가리킨다.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionRow {
@@ -343,6 +385,7 @@ pub struct SessionRow {
     pub read_to: u64,
     pub woke_to: u64,
     pub joined: String,
+    pub previous: Option<Previous>,
     pub extra: Vec<(String, JValue)>,
 }
 
@@ -476,6 +519,7 @@ impl SessionRow {
             read_to: 0,
             woke_to: 0,
             joined,
+            previous: None,
             extra: Vec::new(),
         }
     }
@@ -492,6 +536,23 @@ impl SessionRow {
 
     pub fn is_pm(&self) -> bool {
         self.name == PM_NAME
+    }
+
+    /// 대화가 이 이름을 놓는다. 번호가 있었으면 앞 대화로 남기고 번호를 비운다. `handoff` 는 그 대화가 방금 적은 인계의 차수다.
+    /// 새 대화의 하네스와 모델을 적기 전에 부른다.
+    pub fn leave(&mut self, handoff: Option<u64>) {
+        if !self.session.is_empty() {
+            let session = std::mem::take(&mut self.session);
+            // 어느 하네스의 것인지 모르는 번호는 이어 열 수 없다.
+            self.previous = (!self.harness.is_empty()).then(|| Previous { harness: self.harness.clone(), session, model: self.model.clone(), reasoning: self.reasoning.clone(), handoff });
+        } else if let Some(previous) = self.previous.as_mut().filter(|_| handoff.is_some()) {
+            previous.handoff = handoff;
+        }
+    }
+
+    /// 물음에 답하려고 잠깐 이어 연 앞 대화의 행인가. 일을 맡는 세션으로 세지 않는다.
+    pub fn is_previous(&self) -> bool {
+        asker_name(&self.name).is_some()
     }
 
     /// 어느 task 에도 속하지 않는 프로젝트의 세션인가.
@@ -538,6 +599,7 @@ impl SessionRow {
             read_to: fields.number("read_to")?,
             woke_to: fields.number("woke_to")?,
             joined: fields.required_text("joined")?,
+            previous: row.get("previous").map(|value| Previous::from_value(value).ok_or_else(|| within("previous 를 읽을 수 없다".into()))).transpose()?,
             extra: extra_pairs(pairs, &SESSION_KEYS),
         })
     }
@@ -562,6 +624,7 @@ impl SessionRow {
             ("woke_to".to_string(), JValue::Int(self.woke_to.into())),
             ("joined".to_string(), text(&self.joined)),
         ];
+        pairs.extend(self.previous.as_ref().map(|previous| ("previous".to_string(), previous.to_value())));
         pairs.extend(self.extra.iter().cloned());
         JValue::Obj(pairs)
     }
@@ -1365,6 +1428,34 @@ mod tests {
             assert!(SessionRow::from_row(3, &json(&broken)).unwrap_err().contains("[3]") , "{to}");
         }
         assert!(SessionRow::from_row(0, &json("[]")).is_err());
+    }
+
+    /// 이름을 놓은 대화는 앞 대화로 남는다. 번호가 없으면 있던 것을 두고 인계의 차수만 바꾼다. 적었다 읽어도 같고, 없으면 칸도 없다.
+    #[test]
+    fn a_left_conversation_is_remembered() {
+        let mut row = SessionRow { session: "s-1".into(), model: Some("sonnet".into()), ..SessionRow::new("main", "developer", "codex", OpenedBy::Pm, "t".into()) };
+        assert!(!one_line(&row.to_row()).contains("previous"));
+        row.leave(None);
+        let first = Previous { harness: "codex".into(), session: "s-1".into(), model: Some("sonnet".into()), reasoning: None, handoff: None };
+        assert_eq!((row.session.as_str(), row.previous.as_ref()), ("", Some(&first)));
+        row.leave(None);
+        assert_eq!(row.previous.as_ref(), Some(&first));
+        row.leave(Some(52));
+        assert_eq!(row.previous, Some(Previous { handoff: Some(52), ..first }));
+        let text = one_line(&row.to_row());
+        assert!(text.ends_with(r#""joined": "t", "previous": {"harness": "codex", "session": "s-1", "model": "sonnet", "reasoning": null, "handoff": 52}}"#), "{text}");
+        assert_eq!(SessionRow::from_row(0, &row.to_row()).unwrap(), row);
+        for (from, to) in [(r#""s-1""#, r#""""#), (r#""s-1""#, "1"), ("52", "-1"), (r#""reasoning": null, "handoff""#, r#""handoff""#)] {
+            let broken = text.replace(from, to);
+            assert_ne!(broken, text, "{from}");
+            assert!(SessionRow::from_row(3, &json(&broken)).unwrap_err().contains("sessions[3].previous"), "{broken}");
+        }
+        // 하네스를 모르는 번호는 남기지 않는다. 남기면 다음에 기록을 읽지 못한다.
+        let mut unknown = SessionRow { harness: String::new(), session: "s-2".into(), ..row.clone() };
+        unknown.leave(None);
+        assert_eq!((unknown.session.as_str(), unknown.previous), ("", None));
+        let asked = SessionRow::new("main", "prev:code-reviewer", "codex", OpenedBy::Pm, "t".into());
+        assert!(asked.is_previous() && asked.project_wide() && !row.is_previous());
     }
 
     /// 기다리는 리뷰들은 적었다 읽어도 같다. 칸이 빠지면 그 칸을 알린다.

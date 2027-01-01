@@ -9,7 +9,6 @@ use crate::session_cmd::{interrupt_guard, is_target, not_shared, problem_text, r
 use crate::session_submit::lesson_counts;
 use crate::text_arg::read_text_arg;
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::harness_ctx_rules::ctx_value;
 use pm_core::round_form::lessons;
 use pm_core::regression_rules::{last_seconds, Verdict};
 use pm_core::session_rules::{commit_pairs_value, first_line, message_text_problem, parse_session_name, submit_records, with_handover_line, read_lesson_checks, MailKind, NoticeReason, SessionRole, PM_NAME, UNSUBMITTED_KEY};
@@ -36,7 +35,7 @@ use pm_infra::rename::follow_modules;
 use pm_infra::session_harness::{harness_for, session_title, Delivery, Launch, SessionError, SessionState};
 use pm_infra::session_store::{lessons_handed, fork_name, give_back, move_work, post, read_seen, Moved, NewMail};
 use pm_infra::session_wake::forget_ended_turn;
-use pm_infra::stores::local_config;
+use pm_infra::stores::{ctx_pct, local_config};
 use pm_infra::test_copy::prepare;
 use pm_infra::ticket_store::{load_cluster, read_ticket};
 use pm_pycompat::pyjson::JValue;
@@ -57,6 +56,7 @@ pub struct AssignArgs {
 
 /// 앞의 맡기기가 끝났는지 다시 보는 간격.
 const ASSIGN_LOCK_POLL: Duration = Duration::from_millis(100);
+/// 새 대화로 바꾸는 기준(찬 정도 %).
 const CHECKPOINT_KEY: &str = "ctx.checkpoint_at_pct";
 
 /// 맡을 세션.
@@ -336,16 +336,9 @@ fn choose_session(ctx: &Ctx, request: &Request, plan: &Plan) -> Result<Chosen, P
     if plan.tickets.iter().any(|ticket| ticket.submitted_by.iter().any(|by| by == name || row.formerly.contains(by))) {
         return Ok(Chosen::Continue(row));
     }
-    let limit = checkpoint_at(ctx)?;
+    let limit = ctx_pct(&ctx.home, CHECKPOINT_KEY)?;
     let pct = read_seen(&ctx.home, &row.session)?.and_then(|seen| seen.pct);
     Ok(if pct.is_some_and(|pct| pct >= limit) { Chosen::Start(Some(row)) } else { Chosen::Continue(row) })
-}
-
-/// 새 대화로 바꾸는 기준(찬 정도 %).
-fn checkpoint_at(ctx: &Ctx) -> Result<i64, PmError> {
-    let conf = local_config(&ctx.home).map_err(EngineError::from)?;
-    let value = ctx_value(&conf, CHECKPOINT_KEY);
-    value.parse().map_err(|_| stop(format!("설정 {CHECKPOINT_KEY} 의 값 {value:?} 가 정수가 아니다. local.conf 에서 고친 뒤 다시 부른다")))
 }
 
 // ── 단계 3 ───────────────────────────────────────────────────────────────
@@ -494,7 +487,7 @@ fn record_work(ctx: &Ctx, plan: &Plan, chosen: &Chosen, rounds: &[String], waite
         });
         if let Some(launch) = &launch {
             let row = records.by_id_mut(id).expect("방금 찾거나 만든 행");
-            row.session.clear();
+            row.leave(None);
             row.harness = plan.values.harness.clone();
             row.forked_from = plan.fork.as_ref().map(|from| from.id);
             (row.model, row.reasoning, row.permission) = (launch.model.clone(), launch.reasoning.clone(), launch.permission.clone());

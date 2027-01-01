@@ -398,7 +398,7 @@ fn deliver(ctx: &Ctx, row: &SessionRow, harness: &dyn SessionHarness) -> Result<
         SessionError::Queued(reason) => Missed::Unknown(reason),
         SessionError::Closed(_) if row.is_pm() => Missed::PmClosed,
         SessionError::Closed(_) if row.opened_by == OpenedBy::User => Missed::UserClosed,
-        SessionError::Closed(reason) => Missed::Failed(format!("{reason}. {}", assign_again(row))),
+        SessionError::Closed(reason) => Missed::Failed(dead_end(row, Delivery::AnyTime, true).map_or(reason.clone(), |then| format!("{reason}. {then}"))),
         error => return unless_stopped(Err(error), Missed::Failed),
     }))
 }
@@ -417,8 +417,11 @@ fn assign_again(row: &SessionRow) -> String {
     format!("메시지로는 이어지지 않는다. 거둔 뒤 다시 맡긴다\n  `pm session end {name} --force`\n  `pm session assign {name} {targets} '<글>'{new}`")
 }
 
-/// 턴이 실패했거나(`closed` 거짓) 닫힌 역할 세션이 메시지를 보내도 이어지지 않으면 할 일. 이어지면 None 이다.
+/// 턴이 실패했거나(`closed` 거짓) 닫힌 역할 세션이 메시지를 보내도 이어지지 않으면 할 일. 이어지면 None 이다. 앞 대화에는 맡긴 일이 없어 할 일도 없다.
 pub fn dead_end(row: &SessionRow, delivery: Delivery, closed: bool) -> Option<String> {
+    if row.is_previous() {
+        return None;
+    }
     if row.opened_by == OpenedBy::User {
         return closed.then(|| missed_text(&Missed::UserClosed, row, None));
     }

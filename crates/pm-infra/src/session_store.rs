@@ -28,10 +28,10 @@ pub fn drop_row(records: &mut Records, id: u64) {
     records.clear_home_marks(id);
 }
 
-/// 끝난 세션의 상태 파일을 지운다. 턴의 기록(`.log`)은 남긴다.
+/// 끝난 세션의 상태 파일을 지운다. 턴의 기록(`.log`)은 남긴다. 앞 대화의 찬 정도는 다시 물을 때 보므로 남긴다.
 pub fn remove_session_files(home: &Home, row: &SessionRow) -> Result<(), PmError> {
     let mut files: Vec<PathBuf> = [TURN_FILE, STOP_FILE].map(|tail| session_file(home, row.id, tail)).to_vec();
-    if !row.session.is_empty() {
+    if !row.session.is_empty() && !row.is_previous() {
         files.extend([session_notes_file, session_seen_file, session_fill_file].map(|file| file(home, &row.session)));
     }
     for file in files {
@@ -382,6 +382,20 @@ pub fn read_seen(home: &Home, session: &str) -> Result<Option<Seen>, EngineError
     let field = |key: &str| row.get(key).and_then(JValue::as_str).map(str::to_string);
     let pct = row.get("pct").and_then(JValue::as_int).and_then(|pct| i64::try_from(pct).ok());
     Ok(Some(Seen { pct, model: field("model"), permission: field("permission"), at }))
+}
+
+/// 마지막 움직임이 얼마나 지났는지.
+pub fn moved_text(at: std::time::SystemTime) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    // PC 의 시계가 뒤로 갔으면 방금이다.
+    match at.elapsed().unwrap_or_default().as_secs() {
+        seconds if seconds < MINUTE => "방금".into(),
+        seconds if seconds < HOUR => format!("{}분 전", seconds / MINUTE),
+        seconds if seconds < DAY => format!("{}시간 전", seconds / HOUR),
+        seconds => format!("{}일 전", seconds / DAY),
+    }
 }
 
 // ── 나누기와 넘기기 (ADR-0117) ────────────────────────────────────────────

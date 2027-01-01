@@ -123,7 +123,7 @@ fn close_other_tasks_of_session(records: &mut Records, name: &str, session: &str
     for row in records.sessions.iter_mut() {
         if row.is_pm() && row.task != name && !row.session.is_empty() && py_strip(&row.session) == py_strip(session) {
             closed.push(row.task.clone());
-            row.session = String::new();
+            row.leave(None);
         }
     }
     closed.sort();
@@ -166,7 +166,10 @@ pub fn bind_task(
         };
         let switched = close_other_tasks_of_session(records, name, session);
         let row = pm_row(ctx, records, name)?;
-        row.session = session.to_string();
+        if row.session != session {
+            row.leave(None);
+            row.session = session.to_string();
+        }
         row.harness = claim.harness.clone();
         row.permission = claim.permission.clone();
         Ok(Ok(BindOutcome { task, action, forced, switched }))
@@ -194,7 +197,7 @@ pub fn close_task_session(ctx: &Ctx, name: &str) -> Result<Option<Task>, SlotOpE
     edit(ctx, |records| {
         let Some(task) = records.tasks.iter().find(|task| task.name == name).cloned() else { return Ok(None) };
         if let Some(row) = records.named_mut(name, PM_NAME) {
-            row.session = String::new();
+            row.leave(None);
         }
         Ok(Some(task))
     })
@@ -1010,6 +1013,24 @@ mod tests {
         set_task_prefix(&home.ctx(&git), "job", Some("JB")).unwrap();
         let outcome = bound(&home, &git, "job", "s-test", false).unwrap();
         assert_eq!((outcome.action, session_of(&home, "job").as_str(), outcome.task.prefix.as_deref()), (TaskAction::Resumed, "s-test", Some("JB")));
+    }
+
+    /// 이름의 대화가 바뀌는 길마다 앞 번호가 남는다. 같은 세션이 다시 열면 자기를 앞 대화로 적지 않는다.
+    #[test]
+    fn the_conversation_before_is_remembered() {
+        let home = PoolHome::new();
+        let git = FakeGit::new();
+        let before = |task: &str| read_records(&home.home).unwrap().named(task, PM_NAME).unwrap().previous.as_ref().map(|previous| previous.session.clone());
+        bound(&home, &git, "job", "s-A", false).unwrap();
+        bound(&home, &git, "job", "s-A", false).unwrap();
+        assert_eq!(before("job"), None);
+        bound(&home, &git, "job", "s-B", true).unwrap();
+        assert_eq!(before("job").as_deref(), Some("s-A"));
+        // 같은 세션이 다른 task 를 열며 이 task 를 닫는다.
+        bound(&home, &git, "other", "s-B", false).unwrap();
+        assert_eq!((before("job").as_deref(), before("other")), (Some("s-B"), None));
+        close_task_session(&home.ctx(&git), "other").unwrap().unwrap();
+        assert_eq!(before("other").as_deref(), Some("s-B"));
     }
 
     /// `test_close_task_session_then_bind_resumes_clean` — 종료 기록 뒤 다른 세션도 거절 없이 재개한다.

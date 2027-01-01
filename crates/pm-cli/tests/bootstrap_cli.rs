@@ -45,6 +45,11 @@ impl Boot {
         pm_infra::paths::home_at(&self.s.home, None, None).unwrap()
     }
 
+    /// 연 task 마다의 (task, 하네스 세션).
+    fn open_tasks(&self) -> Vec<(String, String)> {
+        pm_infra::pool_store::read_records(&self.engine_home()).unwrap().sessions.into_iter().filter(|row| !row.session.is_empty()).map(|row| (row.task, row.session)).collect()
+    }
+
     fn local(&self, rel: &str) -> PathBuf {
         join_rel(&self.s.home, &format!(".project_manager/.local/{rel}"))
     }
@@ -363,8 +368,7 @@ fn bootstrap_of_another_task_moves_the_same_session() {
     boot.ok("t1", SESSION, &[]);
     let run = boot.ok("t2", SESSION, &[]);
     assert!(run.err.contains("[task 전환] 이 세션이 열어 둔 task t1 의 열림 기록을 닫았다."), "{}", run.err);
-    let leases = boot.s.leases();
-    assert_eq!(leases.matches("\"sess-A\"").count(), 1, "{leases}");
+    assert_eq!(boot.open_tasks(), [("t2".to_string(), SESSION.to_string())]);
 }
 
 /// `test_task_resume_not_forced_to_task_first_branch` — 재개는 슬롯 브랜치를 바꾸지 않는다.
@@ -399,7 +403,7 @@ fn bootstrap_task_force_closes_the_record_and_hands_over() {
     boot.ok("t1", SESSION, &[]);
     let run = boot.ok("t1", OTHER_SESSION, &["--force"]);
     assert!(run.err.starts_with("[강제 인계] task 't1' 의 열린 기록"), "{}", run.err);
-    assert!(boot.s.leases().contains("\"sess-B\"") && !boot.s.leases().contains("\"sess-A\""));
+    assert_eq!(boot.open_tasks(), [("t1".to_string(), OTHER_SESSION.to_string())]);
 }
 
 /// 다른 창 재료가 든 홈 — 보유 슬롯 `work/code_1`(브랜치 task/x-7), claim 티켓 T-0777, log 마지막 항목. 앞 세션 A 가 연 채다.

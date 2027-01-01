@@ -15,14 +15,14 @@ use pm_infra::pool_store::Records;
 use pm_infra::record_push::{changed_paths, Place};
 use pm_infra::session_board::records_of;
 use pm_infra::session_harness::{harness_for, SessionError, SessionHarness, SessionState};
-use pm_infra::session_store::{caller, mails_after, read_seen, Seen};
+use pm_infra::session_store::{caller, mails_after, moved_text, read_seen, Seen};
 use pm_infra::session_wake::{dead_end, waiter_present};
 use pm_infra::stores::local_config;
 use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use pm_pycompat::width::{display_width, pad_display};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCHEMA: i128 = 1;
 const HOME_FILES: &str = "PM 홈";
@@ -126,6 +126,10 @@ fn observe<'r>(ctx: &Ctx, records: &Records, rows: &[&'r SessionRow]) -> Result<
 
 /// 확인이 필요한 까닭과 할 일. 없으면 None 이다. `lost` 는 메시지로 이어지지 않는 세션의 할 일이다.
 fn attention(row: &SessionRow, state: &SessionState, unread: usize, waits: bool, lost: Option<&str>) -> Option<String> {
+    // 답하지 않는 앞 대화는 지켜보는 프로세스가 끝내고 알린다.
+    if row.is_previous() {
+        return None;
+    }
     let notice = row.work.iter().filter_map(|work| work.notice.as_deref()).find(|notice| *notice != NOTICE_ASKED).and_then(NoticeReason::from_notice);
     match state {
         SessionState::WaitingForUser(_) => Some("허용을 기다린다. 여는 명령으로 창을 열어 정한다".into()),
@@ -205,7 +209,7 @@ fn table(ctx: &Ctx, records: &Records, rows: &[&Shown]) -> Result<Vec<String>, P
             running_text(ctx, row)?,
             state_text(&shown.state).to_string(),
             shown.seen.as_ref().and_then(|seen| seen.pct).map_or("모름".into(), |pct| format!("{pct}%")),
-            if works.is_empty() { "없음".into() } else { works.join(", ") },
+            if row.is_previous() { "물음에 답하는 앞 대화".into() } else if works.is_empty() { "없음".into() } else { works.join(", ") },
             shown.seen.as_ref().map_or("모름".into(), |seen| moved_text(seen.at)),
         ]);
     }
@@ -244,20 +248,6 @@ fn editing_lines(rows: &[&Shown]) -> Vec<String> {
         }
     }
     lines
-}
-
-/// 마지막 움직임이 얼마나 지났는지.
-fn moved_text(at: SystemTime) -> String {
-    const MINUTE: u64 = 60;
-    const HOUR: u64 = 60 * MINUTE;
-    const DAY: u64 = 24 * HOUR;
-    // PC 의 시계가 뒤로 갔으면 방금이다.
-    match at.elapsed().unwrap_or(Duration::ZERO).as_secs() {
-        seconds if seconds < MINUTE => "방금".into(),
-        seconds if seconds < HOUR => format!("{}분 전", seconds / MINUTE),
-        seconds if seconds < DAY => format!("{}시간 전", seconds / HOUR),
-        seconds => format!("{}일 전", seconds / DAY),
-    }
 }
 
 // ── JSON ─────────────────────────────────────────────────────────────────

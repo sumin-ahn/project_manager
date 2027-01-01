@@ -1230,7 +1230,7 @@ fn mark(records: &mut Records, task: &str, old: &str, new: &str) -> Result<Summa
             }
             Some(row) => Err(refused(format!("{old} 은 {} 로 바뀌었다. 다시 부른다: `pm session rename '{}' '{new}'`", row.name, row.name))),
             None => {
-                let known: Vec<&str> = records.sessions_of(task).map(|row| row.name.as_str()).collect();
+                let known: Vec<&str> = records.sessions_of(task).filter(|row| !row.is_previous()).map(|row| row.name.as_str()).collect();
                 Err(refused(format!("{place} 에 {old} 세션이 없다. 있는 세션: {}", list_or_none(&known))))
             }
         };

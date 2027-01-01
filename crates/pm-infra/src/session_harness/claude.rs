@@ -3,7 +3,8 @@
 //! - 상태는 `claude agents --json --all` 의 `status` 만 본다. 기다리는 훅이 도는 동안 `state` 는 쉬어도 `working` 이다. 멈춘 세션은
 //!   목록에 `status` 없이 남으므로 `status` 가 없으면 닫힘이다.
 //! - 이어 하기는 옵션을 하나도 주지 않고, 멈춘 뒤 1초가 넘어야 같은 번호로 이어진다. 옵션을 주면 같은 값이어도 새 번호의 복사본이 된다.
-//!   그래도 새 번호가 나오면(앞 대화는 그대로 들어 있다) 행의 번호를 새 번호로 바꾼다.
+//!   앞 대화를 사용자의 창이 아직 쥐고 있으면 일부러 복사본(`--fork-session`)으로 이어, 창은 그대로 둔다. 새 번호가 나오면(앞 대화는
+//!   그대로 들어 있다) 행의 번호를 새 번호로 바꾼다.
 
 use super::{is_home, session_env, Call, Delivery, HarnessCan, Launch, SessionError, SessionHarness, SessionState, Turn};
 use crate::ctx::Ctx;
@@ -30,6 +31,8 @@ const QUIET_ENV: (&str, &str) = ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"
 const DEFAULT_PERMISSION: &str = "acceptEdits";
 /// 계획만 세우는 방식. 물려주면 일을 할 수 없다.
 const PLAN_PERMISSION: &str = "plan";
+/// 창 없이 뒤에서 도는 세션의 `kind`.
+const BACKGROUND: &str = "background";
 const SHORT_ID_CHARS: usize = 8;
 
 static BACKGROUNDED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"backgrounded\s+\S\s+([0-9a-fA-F]{8})").expect("상수 정규식"));
@@ -46,6 +49,8 @@ struct Agent {
     status: Option<String>,
     waiting_for: Option<String>,
     cwd: Option<String>,
+    /// 사용자가 터미널에서 연 창이다.
+    window: bool,
 }
 
 /// 목록 출력을 읽는다 — 배열이거나 `agents` 칸에 배열을 가진 객체다.
@@ -68,6 +73,7 @@ fn read_agents(text: &str) -> Result<Vec<Agent>, SessionError> {
                 status: field("status"),
                 waiting_for: field("waitingFor"),
                 cwd: field("cwd"),
+                window: field("kind").is_some_and(|kind| kind != BACKGROUND),
             })
         })
         .collect()
@@ -96,15 +102,20 @@ impl<'a> Claude<'a> {
         read_agents(&call.finished([NAME, "agents", "--json", "--all"].map(str::to_string).to_vec(), QUERY_TIMEOUT)?)
     }
 
-    /// 이 행의 목록 항목. 등록 전이라 번호가 없으면 띄울 때 준 이름으로 도는 것을 찾는다.
-    fn agent(&self, row: &SessionRow) -> Result<Option<&Agent>, SessionError> {
+    /// 한 번 묻고 기억하는 목록.
+    fn agents(&self) -> Result<&[Agent], SessionError> {
         if self.agents.get().is_none() {
             // 방금 비어 있음을 보았으므로 넣기는 실패하지 않는다.
             let _ = self.agents.set(self.ask_agents()?);
         }
-        let agents = self.agents.get().expect("방금 채운 목록");
+        Ok(self.agents.get().expect("방금 채운 목록"))
+    }
+
+    /// 이 행의 목록 항목. 등록 전이라 번호가 없으면 띄울 때 준 이름으로 도는 것을 찾는다. 앞 대화를 쥔 창은 `pm` 이 이어 연 것이 아니라 보지 않는다.
+    fn agent(&self, row: &SessionRow) -> Result<Option<&Agent>, SessionError> {
+        let agents = self.agents()?;
         if !row.session.is_empty() {
-            return Ok(agents.iter().find(|agent| agent.session == row.session));
+            return Ok(agents.iter().find(|agent| agent.session == row.session && !(agent.window && row.is_previous())));
         }
         // 이름은 task 와 역할뿐이라 다른 PM 홈의 세션과 겹친다. 이 홈에서 도는 것만 본다.
         let Some(title) = row.title() else { return Ok(None) };
@@ -156,15 +167,15 @@ impl SessionHarness for Claude<'_> {
             self.stop(row)?;
             std::thread::sleep(AFTER_STOP);
         }
-        let argv = [NAME, "--resume", &row.session, "--bg", line].map(str::to_string).to_vec();
+        let held = row.is_previous() && self.agents()?.iter().any(|agent| agent.window && agent.status.is_some() && agent.session == row.session);
+        let fork = held.then_some("--fork-session");
+        let argv = [NAME, "--resume", &row.session].into_iter().chain(fork).chain(["--bg", line]).map(str::to_string).collect();
         let id = self.backgrounded(&self.call().until_exit(argv, LAUNCH_TIMEOUT)?)?;
         if !row.session.starts_with(&id) {
             let renewed = self.ask_agents()?.into_iter().map(|agent| agent.session).find(|session| session.starts_with(&id));
             let renewed = renewed.ok_or_else(|| SessionError::Unreadable(format!("이어 연 세션 {id} 를 `claude agents` 목록에서 찾지 못했다")))?;
             edit_records(&self.ctx.home, |records| {
-                if let Some(target) = records.by_id_mut(row.id) {
-                    target.session = renewed;
-                }
+                records.renew_session(row.id, &renewed);
                 Ok(())
             })
             .map_err(|error| match error {

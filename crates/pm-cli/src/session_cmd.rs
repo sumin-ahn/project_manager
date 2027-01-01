@@ -18,7 +18,7 @@ use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::finish_rules::is_changed_test_path;
 use pm_core::regression_rules::{short, TestRow, Verdict};
 use pm_core::review_state::{rejected_findings, review_engine_error};
-use pm_core::session_rules::{commit_pairs, copula, join_command, mail_head, message_text_problem, named_in, notice_cleared_by_mail, parse_session_name, pm_of, project_wide_name, session_label, split_task, quoted_command, submit_records, Mail, MailKind, SessionRole, WatchTiming, CONTENT_LIMIT_CHARS, PM_NAME, UNSUBMITTED_KEY};
+use pm_core::session_rules::{asker_name, commit_pairs, copula, join_command, mail_head, message_text_problem, named_in, notice_cleared_by_mail, parse_session_name, pm_of, previous_name, project_wide_name, session_label, split_task, quoted_command, submit_records, Mail, MailKind, SessionRole, WatchTiming, CONTENT_LIMIT_CHARS, PM_NAME, UNSUBMITTED_KEY};
 use pm_core::shell_render::shlex_quote;
 use pm_core::worktree_records::{Lease, OpenedBy, SessionRow, Work};
 use pm_infra::clock::now_local;
@@ -43,6 +43,7 @@ use pm_infra::session_delivery::{deliver_mails, ensure_delivery};
 use pm_infra::session_harness::{harness_for, unreachable_problem, Delivery, SessionError, SessionState};
 use pm_infra::record_push::Recorded;
 use pm_infra::session_next::{next_lines, other_lines, LABEL_WIDTH};
+use pm_infra::session_previous::{asker_of, asking, post_question, settled, unanswered, Asking};
 use pm_infra::session_store::{caller, drop_row, is_tool_env, mail, mails_after, mark_read, post, remove_session_files, sessions_in_env, take_claim, NewMail};
 use pm_infra::session_watch::{ensure_watchers, run_watch};
 use pm_infra::session_wake::{failed_before_joining, missed_text, Missed, reach, wait_for_mail, HarnessWatch, Reach, ReachTiming, WaitEnd, WaitFor, WaitTiming};
@@ -112,7 +113,7 @@ pub fn session_command() -> Command {
         .after_help("다른 하네스의 둘째 의견: `pm session assign code-reviewer#2 <묶음> '<글>' --harness <하네스> --model <모델>`");
     let send = Command::new("send")
         .about("다른 세션에 글을 보낸다. 글 자리의 `-` 는 표준 입력이다.")
-        .arg(name().help("받는 세션. 예: pm, developer. 이 PM 홈의 다른 task 의 PM 이면 `pm@<task>` 이고, PM 과 code-reviewer 만 보낸다. code-reviewer 는 다른 세션에도 `developer@<task>` 처럼 보내고, task 를 적지 않으면 `--ticket` 의 리뷰나 지금 리뷰를 맡긴 task 다"))
+        .arg(name().help("받는 세션. 예: pm, developer. 이 PM 홈의 다른 task 의 PM 이면 `pm@<task>` 이고, PM 과 code-reviewer 만 보낸다. code-reviewer 는 다른 세션에도 `developer@<task>` 처럼 보내고, task 를 적지 않으면 `--ticket` 의 리뷰나 지금 리뷰를 맡긴 task 다. `prev:<내 이름>` 이면 이 이름을 바로 앞에 쓰던 대화에 묻는다"))
         .arg(value("text").value_name("글").required(true).help("보낼 글"))
         .arg(value("ticket").long("ticket").value_name("T-NNNN").help("무엇에 대한 글인지 적을 티켓"));
     let inbox = Command::new("inbox").about("안 읽은 메시지를 보인다.").arg(flag("wait", "wait").help("메시지가 올 때까지 기다린다"));
@@ -196,7 +197,7 @@ pub fn run(ctx: &Ctx, command: &SessionCommand) -> Result<Exit, PmError> {
         return Ok(kept);
     }
     show_next(ctx, row.as_ref())?;
-    if matches!(command, SessionCommand::Next) {
+    if joins || matches!(command, SessionCommand::Next) {
         show_other(ctx, row.as_ref())?;
     }
     // 메시지를 받지 못하는 등록은 끝나지 않은 것이다. 다른 명령은 제 일을 마쳤다.
@@ -225,7 +226,7 @@ pub(crate) fn show_next(ctx: &Ctx, row: Option<&SessionRow>) -> Result<(), PmErr
     Ok(())
 }
 
-/// 상태와 관계없이 쓰는 명령을 낸다. `pm`, `pm session`, `pm bootstrap` 의 끝이다.
+/// 상태와 관계없이 쓰는 명령을 낸다. `pm`, `pm session`, `pm session join`, `pm bootstrap` 의 끝이다.
 pub(crate) fn show_other(ctx: &Ctx, row: Option<&SessionRow>) -> Result<(), PmError> {
     other_lines(ctx, row)?.iter().for_each(|line| ctx.out.line(line));
     Ok(())
@@ -818,6 +819,7 @@ fn cmd_join(ctx: &Ctx, name: &str, task: Option<&str>) -> Result<Exit, PmError> 
             }
             if !row.session.is_empty() {
                 // 닫힌 대화를 사용자가 연 새 세션이 이어받았다.
+                row.leave(None);
                 (row.opened_by, row.model, row.reasoning) = (OpenedBy::User, None, None);
             }
             if row.opened_by == OpenedBy::User {
@@ -939,17 +941,26 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
     let guard = interrupt_guard()?;
     let sender = registered(ctx)?;
     let text = read_text_arg(text)?;
+    if let Some(of) = asker_name(name).filter(|_| !sender.is_previous()) {
+        return ask_previous(ctx, &guard, &sender, of, &text, ticket);
+    }
     let mut problems: Vec<String> = message_text_problem(&text).into_iter().collect();
     let records = records_of(ctx)?;
     let (role, task) = split_task(name);
+    if sender.is_previous() {
+        let asker = asker_of(&ctx.home, &records, &sender)?.ok_or_else(|| stop("물은 세션이 끝났다. 더 할 일이 없다"))?;
+        if role != asker.name || task.is_some_and(|task| task != asker.task) {
+            return Err(stop(format!("앞 대화는 물은 세션에만 답한다: `pm session send {} '<답>'`", asker.name)));
+        }
+    }
     let project_wide = sender.project_wide();
     let about = || sender.work.iter().find(|work| ticket.is_some() && work.ticket.as_deref() == ticket).or(sender.work.first());
     let task = task.or_else(|| if project_wide { records.work_task(&sender, about()?) } else { Some(&sender.task) });
     let reachable = || {
         let rows: Vec<String> = if project_wide {
-            records.sessions.iter().filter(|row| row.id != sender.id).map(|row| if row.project_wide() { row.name.clone() } else { named_in(&row.name, &row.task) }).collect()
+            records.sessions.iter().filter(|row| row.id != sender.id && !row.is_previous()).map(|row| if row.project_wide() { row.name.clone() } else { named_in(&row.name, &row.task) }).collect()
         } else {
-            records.sessions_of(&sender.task).filter(|row| row.id != sender.id).map(|row| row.name.clone()).collect()
+            records.sessions_of(&sender.task).filter(|row| row.id != sender.id && !row.is_previous()).map(|row| row.name.clone()).collect()
         };
         if rows.is_empty() { "없음".to_string() } else { rows.join(", ") }
     };
@@ -994,6 +1005,12 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
         return Ok(Exit::Interrupted);
     }
     let sent = edit_records(&ctx.home, |records| {
+        // 답은 온 물음을 모두 읽고 쓴 것이어야 한다. 쓰는 사이에 물음이 더 왔거나 끝났을 수 있어 여기서 본다.
+        match records.by_id(sender.id).filter(|_| sender.is_previous()) {
+            None if sender.is_previous() => return Err(stop("그 사이에 물음이 끝났다. 더 할 일이 없다")),
+            Some(now) if now.mail_to > now.read_to => return Err(stop("읽지 않은 물음이 있다. `pm session inbox` 로 읽고 함께 답한다")),
+            _ => {}
+        }
         post(&ctx.home, ctx.clock, records, NewMail {
             kind: MailKind::Message,
             from: Some(&sender),
@@ -1004,7 +1021,7 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
         })
     })?;
     watch_over(ctx, &to.task)?;
-    let hint = (!to.is_pm() && to.work.is_empty()).then_some("받는 세션에 맡은 일이 없다. 코드 변경이 필요하면 PM 에게 맡겨 달라고 한다.");
+    let hint = (!sender.is_previous() && !to.is_pm() && to.work.is_empty()).then_some("받는 세션에 맡은 일이 없다. 코드 변경이 필요하면 PM 에게 맡겨 달라고 한다.");
     let exit = match wake_or_reason(ctx, to.id)? {
         Ok(reached) => {
             ctx.out.line(&format!("보냄: 메시지 {} → {name}{}", sent.n, reach_note(reached)));
@@ -1027,6 +1044,55 @@ fn cmd_send(ctx: &Ctx, name: &str, text: &str, ticket: Option<&str>) -> Result<E
         ctx.out.line(hint);
     }
     Ok(exit)
+}
+
+/// 앞 대화에 묻는다. 물을 수 없거나 이어 열지 못하면 까닭과 종료 1 이고 이번에 만든 행이 남지 않는다.
+fn ask_previous(ctx: &Ctx, guard: &InterruptGuard, sender: &SessionRow, of: &str, text: &str, ticket: Option<&str>) -> Result<Exit, PmError> {
+    let refused = |reason: String| stop(format!("앞 대화에 물을 수 없다. {reason}"));
+    let mut problems: Vec<String> = message_text_problem(text).into_iter().collect();
+    if of != sender.name {
+        problems.push(format!("앞 대화에는 그 이름을 지금 쓰는 세션만 묻는다. 이 세션은 `pm session send {} '<물음>'` 로 묻는다", previous_name(&sender.name)));
+    }
+    if let Some(ticket) = ticket {
+        problems.extend(TicketFacts::load(ctx, ticket)?.err());
+    }
+    stop_if_any(&problems)?;
+    match asking(ctx, &records_of(ctx)?, sender)? {
+        Asking::Nothing => return Err(refused(format!("이 PC 에 {of} 의 앞 대화가 없다. 기록으로 이어 간다"))),
+        Asking::Refused(reason) => return Err(refused(reason)),
+        Asking::Ready(..) | Asking::Open(_) => {}
+    }
+    if guard.interrupted() {
+        return Ok(Exit::Interrupted);
+    }
+    let (to, n, made) = post_question(ctx, sender, ticket.map(str::to_string).into_iter().collect(), text)?;
+    let reached = watch_over(ctx, &to.task).and_then(|()| wake_or_reason(ctx, to.id));
+    let sent = |note: &str| {
+        ctx.out.line(&format!("보냄: 메시지 {n} → {}{note}", to.name));
+        ctx.out.line("답은 메시지로 온다. 기다리지 않고 일한다. 더 물을 것은 답이 오기 전에 보낸다");
+        Ok(Exit::Success)
+    };
+    // 지켜보는 프로세스가 바로 끝냈으면 그 까닭이나 답이 이미 메시지로 와 있다.
+    let Some(row) = records_of(ctx)?.by_id(to.id).cloned() else { return sent("") };
+    let failed = match reached {
+        Ok(Ok(reached)) => return sent(reach_note(reached)),
+        Ok(Err(Unreached::Interrupted)) => {
+            ctx.out.line(&format!("저장: 메시지 {n} → {}", to.name));
+            return Ok(Exit::Interrupted);
+        }
+        Ok(Err(Unreached::Reason(reason))) if made => refused(format!("{reason}. 기록으로 이어 간다")),
+        Ok(Err(Unreached::Reason(reason))) => {
+            ctx.out.line(&format!("저장: 메시지 {n} → {}", to.name));
+            return Err(stop(reason));
+        }
+        Err(error) => error,
+    };
+    if made {
+        if let Err(error) = end_session(ctx, &row, None, true) {
+            ctx.out.err_line(&format!("이어 열려던 앞 대화를 정리하지 못했다. 정리한다: `pm session end {} --force`. {}", to.name, problem_text(&error)));
+        }
+    }
+    Err(failed)
 }
 
 fn cmd_inbox(ctx: &Ctx, wait: bool) -> Result<Exit, PmError> {
@@ -1345,7 +1411,11 @@ fn end_session(ctx: &Ctx, row: &SessionRow, task: Option<&str>, force: bool) -> 
             return Err(refuse_open(&now));
         }
         let (told, before) = (records.by_pm(&now), copy_users(records));
+        let waits = if now.is_previous() && !settled(&ctx.home, records, &now)? { asker_of(&ctx.home, records, &now)?.cloned() } else { None };
         drop_row(records, row.id);
+        if let Some(asker) = waits.filter(|asker| asker.id != asked_by) {
+            post(&ctx.home, ctx.clock, records, unanswered(&asker, &now, "물음을 거뒀다"))?;
+        }
         passed = passed_copies(records, &before);
         for (pm, own) in told.into_iter().filter(|(_, own)| !own.work.is_empty()) {
             let text = format!("{name} 를 끝내며 맡은 일을 취소했다: {}. 라운드와 고치던 변경은 남아 있다", open(&own));

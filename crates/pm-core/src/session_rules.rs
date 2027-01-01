@@ -200,9 +200,22 @@ pub fn name_for_tickets(name: &SessionName, tickets: &[(String, Option<String>)]
     Ok(harder)
 }
 
-/// 프로젝트의 세션을 가리키는 이름인가. 역할로 정하므로 `#` 뒤가 붙은 이름도 같다.
+/// 바로 앞 대화를 부르는 이름의 머리. 역할 이름이 아니어서 맡기기, 등록, 이름 바꾸기는 받지 않는다.
+const PREVIOUS_MARK: &str = "prev:";
+
+/// 이 이름을 바로 앞에 가졌던 대화의 이름. `pm` 이면 `prev:pm`.
+pub fn previous_name(name: &str) -> String {
+    format!("{PREVIOUS_MARK}{name}")
+}
+
+/// 앞 대화의 이름이면 그 대화에 묻는 세션의 이름. `prev:pm` 이면 `pm`. 머리가 없거나 그 뒤가 비면 None 이다.
+pub fn asker_name(name: &str) -> Option<&str> {
+    name.strip_prefix(PREVIOUS_MARK).filter(|name| !name.is_empty())
+}
+
+/// 프로젝트의 세션을 가리키는 이름인가. 역할로 정하므로 `#` 뒤가 붙은 이름도 같다. 앞 대화는 묻는 세션을 따른다.
 pub fn project_wide_name(name: &str) -> bool {
-    parse_session_name(name).is_ok_and(|name| name.role.project_wide())
+    parse_session_name(asker_name(name).unwrap_or(name)).is_ok_and(|name| name.role.project_wide())
 }
 
 /// 이 이름의 세션을 기록에 적고 찾을 때의 task. 프로젝트의 세션이면 빈 글이다. 읽을 수 없는 이름이면 받은 값 그대로다.
@@ -970,12 +983,72 @@ pub fn watch_act(previous: Option<&str>, seen: &Observation, timing: &WatchTimin
     }
 }
 
+/// 앞 대화의 물음을 끝내는 까닭.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuestionEnd {
+    Settled,
+    NoAnswer(NoticeReason),
+}
+
+/// 물음을 끝낼 때인가. 아직이면 None 이다. `settled` 는 온 물음을 모두 읽고 답했는가다.
+pub fn question_end(settled: bool, seen: &Observation, timing: &WatchTiming) -> Option<QuestionEnd> {
+    let (waited, limit, reason) = match seen.state {
+        SeenState::Idle => (seen.state_for, timing.ask_again, NoticeReason::Idle),
+        SeenState::Approval => (seen.state_for, timing.ask_again, NoticeReason::Approval),
+        SeenState::Closed => (seen.state_for, timing.ask_again, NoticeReason::Closed),
+        // 깨운 직후에는 하네스가 앞 턴의 실패를 답할 수 있다. 다음 확인까지 이어질 때 실패로 본다.
+        SeenState::Failed => (seen.state_for, timing.poll, NoticeReason::Failed),
+        SeenState::Working | SeenState::Unknown => (seen.quiet_for, timing.stalled, NoticeReason::Stalled),
+    };
+    let (limit, end) = match seen.state {
+        _ if !settled => (limit, QuestionEnd::NoAnswer(reason)),
+        SeenState::Working => (timing.stalled, QuestionEnd::Settled),
+        // 사용자의 창이 답을 나눠 보내는 중일 수 있다.
+        SeenState::Unknown => (timing.ask_again, QuestionEnd::Settled),
+        _ => (Duration::ZERO, QuestionEnd::Settled),
+    };
+    (waited >= limit).then_some(end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn name(text: &str) -> SessionName {
         parse_session_name(text).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// 앞 대화의 이름은 역할의 이름이 아니고, 어느 task 의 것인지는 묻는 세션을 따른다.
+    #[test]
+    fn previous_names_follow_the_asker() {
+        assert_eq!((previous_name("pm").as_str(), asker_name("prev:developer#2")), ("prev:pm", Some("developer#2")));
+        assert_eq!((asker_name("pm"), asker_name("prev:"), asker_name("x-prev:pm")), (None, None, None));
+        assert!(parse_session_name("prev:pm").is_err());
+        assert_eq!((row_task("prev:code-reviewer", "main"), row_task("prev:pm", "main")), ("", "main"));
+        assert_eq!(session_label("main", "prev:code-reviewer"), "이 프로젝트의 prev:code-reviewer");
+    }
+
+    /// 답하고 쉬면 바로 끝나고, 일하는 중이면 기다린다. 답이 없으면 상태마다의 시간이 지나야 까닭과 함께 끝난다.
+    #[test]
+    fn a_question_ends_when_it_is_answered_or_given_up() {
+        use NoticeReason as N;
+        let secs = Duration::from_secs;
+        let timing = WatchTiming::standard(secs(900));
+        let end = |settled: bool, state: SeenState, state_for: u64, quiet_for: u64| {
+            question_end(settled, &Observation { registered: true, state, state_for: secs(state_for), quiet_for: secs(quiet_for), turn_over: false }, &timing)
+        };
+        for state in [SeenState::Idle, SeenState::Approval, SeenState::Closed, SeenState::Failed] {
+            assert_eq!(end(true, state, 0, 0), Some(QuestionEnd::Settled), "{state:?}");
+        }
+        for (state, reason) in [(SeenState::Idle, N::Idle), (SeenState::Approval, N::Approval), (SeenState::Closed, N::Closed)] {
+            assert_eq!((end(false, state, 119, 9_999), end(false, state, 120, 0)), (None, Some(QuestionEnd::NoAnswer(reason))));
+        }
+        assert_eq!((end(false, SeenState::Failed, 4, 0), end(false, SeenState::Failed, 5, 0)), (None, Some(QuestionEnd::NoAnswer(N::Failed))));
+        for state in [SeenState::Working, SeenState::Unknown] {
+            assert_eq!((end(false, state, 9_999, 899), end(false, state, 0, 900)), (None, Some(QuestionEnd::NoAnswer(N::Stalled))));
+        }
+        assert_eq!((end(true, SeenState::Working, 0, 899), end(true, SeenState::Working, 0, 900)), (None, Some(QuestionEnd::Settled)));
+        assert_eq!((end(true, SeenState::Unknown, 0, 119), end(true, SeenState::Unknown, 0, 120)), (None, Some(QuestionEnd::Settled)));
     }
 
     /// 4.6절의 표 — 역할, 모듈, 난이도, 나눈 번호. 읽은 칸으로 다시 지은 이름은 원래 글이다.

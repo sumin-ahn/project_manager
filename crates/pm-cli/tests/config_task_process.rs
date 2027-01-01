@@ -89,6 +89,10 @@ fn open_task(home: &SlotHome, name: &str) {
     pm_infra::task_lifecycle::bind_task(&ctx, name, &common::pm_claim(name, "s-test"), &[], false).unwrap().unwrap();
 }
 
+fn records(home: &SlotHome) -> pm_infra::pool_store::Records {
+    pm_infra::pool_store::read_records(&pm_infra::paths::home_at(&home.home, None, None).unwrap()).unwrap()
+}
+
 fn todo_file(home: &SlotHome, name: &str) -> std::path::PathBuf {
     home.home.join(format!(".project_manager/.local/tasks/{name}/todo.json"))
 }
@@ -121,9 +125,9 @@ fn close_flips_the_open_record_of_a_real_session() {
     let home = SlotHome::new("close-flip", Layout::N);
     home.ok(&["config", "task", "new", "sibling"]);
     open_task(&home, "job");
-    assert!(home.leases().contains("\"s-test\""));
+    assert!(records(&home).task_open("job"));
     home.ok(&["config", "task", "close", "job"]);
-    assert!(!home.leases().contains("\"s-test\""), "{}", home.leases());
+    assert!(!records(&home).task_open("job"), "{}", home.leases());
 }
 
 /// `test_close_does_not_report_what_the_session_was_doing` — 닫기는 복원 정보를 내지 않는다.
@@ -145,10 +149,12 @@ fn close_touches_nothing_but_that_row() {
     let state = home.home.join(".project_manager/.local/tasks/job/note.md");
     std::fs::write(&state, "서술\n").unwrap();
     let before = std::fs::read(&state).unwrap();
-    let leases_before = home.leases().replace("\"s-test\"", "\"\"");
+    let mut expected = records(&home);
+    expected.sessions[0].leave(None);
     home.ok(&["config", "task", "close", "job"]);
     assert_eq!(std::fs::read(&state).unwrap(), before);
-    assert_eq!(home.leases(), leases_before);
+    let after = records(&home);
+    assert_eq!((after.leases, after.tasks, after.sessions), (expected.leases, expected.tasks, expected.sessions));
 }
 
 /// `test_task_new_open_task_record_is_not_touched_by_duplicate_refusal` — 열린 행이 있는 이름도 1 이고 그 행을 만지지 않는다.

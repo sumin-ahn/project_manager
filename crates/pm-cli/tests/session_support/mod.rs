@@ -40,6 +40,8 @@ delegate.architect.harness=claude\ndelegate.architect.model=opus\ndelegate.resea
 pub const CODEX_PM: &str = "019c0de0-9999-7000-8000-000000000001";
 pub const OPENCODE_PM: &str = "ses_pm0000000000000000000001";
 pub const AGY_PM: &str = "a9100000-9999-4000-8000-000000000001";
+/// 인계 뒤에 여는 둘째 PM 의 번호. 하네스의 차례는 `harness_at` 이다.
+const NEXT_PMS: [&str; 4] = ["99990000-0000-4000-8000-000000000002", "019c0de0-9999-7000-8000-000000000002", "ses_pm0000000000000000000002", "a9100000-9999-4000-8000-000000000002"];
 /// 시험이 연 agy 역할 세션과 agy 서브에이전트의 번호.
 pub const AGY_ROLE: &str = "a9100000-bbbb-4000-8000-000000000001";
 pub const AGY_CHILD: &str = "a9100000-cccc-4000-8000-000000000001";
@@ -1142,6 +1144,30 @@ impl SessionLab {
         };
         let waiting = if status == "waiting" { "waiting\tpermission prompt\n" } else { "" };
         write(&path, &format!("name\t{session}\nstatus\t{status}\n{waiting}cwd\t{}\n", self.home.display()));
+    }
+
+    /// 사용자가 터미널에서 연 Claude 창. 쉬고 있다.
+    pub fn open_claude_window(&self, session: &str) {
+        write(&self.state.join("sessions").join(session), &format!("name\t{session}\nkind\tinteractive\nstatus\tidle\ncwd\t{}\n", self.home.display()));
+    }
+
+    /// 이 하네스의 둘째 PM 이 쓸 번호.
+    pub fn next_pm(&self) -> String {
+        NEXT_PMS.iter().find(|session| harness_of(session).0 == harness_of(self.pm_session).0).unwrap().to_string()
+    }
+
+    /// PM 이 인계하고 창을 닫은 뒤 둘째 PM 이 이어받은 홈. 둘째 PM 의 번호도 준다.
+    pub fn handed(harness: &str, tag: &str) -> (SessionLab, String) {
+        static STAGES: [Stage<String>; 4] = [const { Stage::new() }; 4];
+        SessionLab::staged(&STAGES[harness_at(harness)], harness, tag, || {
+            let lab = SessionLab::opened(harness, tag);
+            lab.shell(lab.pm_session, &format!("pm handoff --task {TASK} --user-ack {TASK} '다음: T-0001 을 맡긴다.'")).ok();
+            // 닫은 대화다. OpenCode 는 서비스에 남는다.
+            lab.set_status(lab.pm_session, (harness == "opencode").then_some("idle"));
+            let next = lab.next_pm();
+            lab.shell(&next, &format!("pm bootstrap --task {TASK}")).ok();
+            (lab, next)
+        })
     }
 
     /// 다음 `claude <명령>` 을 실패하게 한다(`bg`, `agents`, `stop`). None 이면 되돌린다.
