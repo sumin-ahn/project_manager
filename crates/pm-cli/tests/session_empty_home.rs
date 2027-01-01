@@ -117,7 +117,7 @@ fn a_pm_alone_finishes_a_ticket_from_printed_commands() {
     pm.follow(PM_SESSION, &shown, "pm board cluster new");
     let shown = lab.shell(PM_SESSION, "pm session").ok();
     if shown.contains("난이도 정하기") {
-        pm.run(PM_SESSION, &shown, "pm board tier", &[("<normal|hard>", "normal")]).ok();
+        pm.run(PM_SESSION, &shown, "pm board edit", &[("<normal|hard>", "normal")]).ok();
     }
     let shown = lab.shell(PM_SESSION, "pm session").ok();
     let line = shown.lines().find(|line| line.trim_start().starts_with("직접 고치기")).unwrap_or_else(|| panic!("{shown}")).to_string();
@@ -243,7 +243,7 @@ fn handover_and_fork_refusals_name_the_next_command() {
     lab.edit(&session, &lab.slot().join("a/x.txt"), "더 고침\n").ok();
 
     lab.set_status(&session, Some("idle"));
-    lab.shell(PM_SESSION, "pm board tier T-0001 hard").ok();
+    lab.shell(PM_SESSION, "pm board edit T-0001 --tier hard").ok();
     lab.shell(PM_SESSION, "pm session assign developer T-0001 '이어서'").ok();
     let launched = lab.launches().pop().unwrap();
     let shown = pm.follow(&launched.session, launched.line(), "pm session join developer-hard");

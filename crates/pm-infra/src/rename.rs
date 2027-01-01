@@ -595,6 +595,7 @@ impl Summary {
             ("changes", JValue::Arr(self.changes.iter().map(pair).collect())),
             ("lines", JValue::Arr(self.lines(false, command).into_iter().map(JValue::Str).collect())),
             ("command", JValue::Str(self.run_command(command))),
+            ("blocked", JValue::Arr(Vec::new())),
         ];
         JValue::Obj(fields.into_iter().map(|(key, value)| (key.to_string(), value)).collect())
     }
@@ -610,12 +611,12 @@ const KEPT_SCREEN: &str = "하네스의 대화 기록과 화면에 보이는 이
 
 // ── 고칠 파일 ───────────────────────────────────────────────────────────────
 
-fn has_markdown_name(path: &Path) -> bool {
+pub(crate) fn has_markdown_name(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
 }
 
 /// 폴더 아래의 파일. 폴더 링크는 따라가지 않는다. 폴더가 없으면 비었다.
-fn files_under(folder: &Path) -> Result<Vec<PathBuf>, PmError> {
+pub(crate) fn files_under(folder: &Path) -> Result<Vec<PathBuf>, PmError> {
     let mut found = Vec::new();
     let mut folders = vec![folder.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -630,7 +631,7 @@ fn files_under(folder: &Path) -> Result<Vec<PathBuf>, PmError> {
 }
 
 /// 출하 문서의 자리(파일이나 폴더, 홈 기준). 고치면 갱신이 사용자가 고친 파일로 본다.
-fn shipped(home: &Home) -> Result<Vec<PathBuf>, PmError> {
+pub(crate) fn shipped(home: &Home) -> Result<Vec<PathBuf>, PmError> {
     let manifest = home.root.join(".project_manager").join("engine.manifest");
     if !crate::fs::is_file(&manifest).map_err(fs_error)? {
         return Ok(Vec::new());
@@ -640,7 +641,7 @@ fn shipped(home: &Home) -> Result<Vec<PathBuf>, PmError> {
 }
 
 /// 글을 고치는 PM 홈 문서 — `wiki/` 와 `log/` 의 md, 홈 뿌리의 추적하는 md. board 의 파일, 출하 문서, 쓸 때마다 다시 그리는 현황 파일은 뺀다.
-fn home_documents(ctx: &Ctx) -> Result<Vec<PathBuf>, PmError> {
+pub(crate) fn home_documents(ctx: &Ctx) -> Result<Vec<PathBuf>, PmError> {
     let home = &ctx.home;
     let (shipped, tickets, dashboard) = (shipped(home)?, tickets_dir(home), wiki_dir(home).join(BOARD_FILE_NAME));
     let mut found = files_under(&wiki_dir(home))?;
@@ -673,14 +674,14 @@ fn home_documents(ctx: &Ctx) -> Result<Vec<PathBuf>, PmError> {
 }
 
 /// 고칠 문서의 글. 링크는 바뀔 때만 멈춘다.
-fn document_text(edits: &mut Edits, path: &Path) -> Result<String, PmError> {
+pub(crate) fn document_text(edits: &mut Edits, path: &Path) -> Result<String, PmError> {
     let linked = std::fs::symlink_metadata(path).map_err(|error| io_error(error, path))?.file_type().is_symlink();
     let bytes = if linked { std::fs::read(path).map_err(|error| io_error(error, path))? } else { edits.read(path)?.unwrap_or_default() };
     String::from_utf8(bytes).map_err(|_| refused(format!("{} 는 UTF-8 이 아니라 고칠 수 없다", display(path))))
 }
 
 /// 두 저장소에서 쓰던 글이 있는 파일 가운데 고치는 것.
-fn being_edited(ctx: &Ctx, place: Place, edits: &Edits) -> Result<Vec<String>, PmError> {
+pub(crate) fn being_edited(ctx: &Ctx, place: Place, edits: &Edits) -> Result<Vec<String>, PmError> {
     let changed = edits.changed_files();
     if changed.is_empty() {
         return Ok(Vec::new());
@@ -695,7 +696,7 @@ fn sessions_with(records: &Records, pick: impl Fn(&SessionRow, &Work) -> bool) -
     rows.filter(|(_, work)| !work.is_empty()).map(|(row, work)| Affected { name: row.name.clone(), work }).collect()
 }
 
-fn records_now(ctx: &Ctx) -> Result<Records, PmError> {
+pub(crate) fn records_now(ctx: &Ctx) -> Result<Records, PmError> {
     Ok(read_records(&ctx.home).map_err(EngineError::from)?)
 }
 
@@ -759,7 +760,7 @@ fn refuse_taken_numbers(ids: &IdMap, scanned: &[ScannedTicket]) -> Result<(), Pm
 }
 
 /// 새 이름의 자리에 계획 밖의 무엇이 있으면 거절한다. 대소문자만 바꾼 이름은 옛 파일 자신이라 걸리지 않는다.
-fn refuse_occupied(home: &Home, moves: &[(PathBuf, PathBuf)]) -> Result<(), PmError> {
+pub(crate) fn refuse_occupied(home: &Home, moves: &[(PathBuf, PathBuf)]) -> Result<(), PmError> {
     let planned: BTreeSet<&PathBuf> = moves.iter().map(|(from, _)| from).collect();
     let identity = |path: &Path| file_identity_nofollow(path).map_err(|error| io_error(error, path));
     for (from, to) in moves.iter().filter(|(_, to)| !planned.contains(to)) {
@@ -1302,14 +1303,14 @@ pub fn preview(ctx: &Ctx, request: &Request) -> Result<Result<Summary, Exit>, Pm
     let mut home = Edits::in_repo(&ctx.home.root);
     Ok(Ok(match &change {
         Change::Tickets(_) if board_git::enabled(&ctx.home, ctx.env)? => {
-            let board = plan_board(ctx, &change, &mut Edits::in_repo(&ctx.home.board_root))?;
+            let board = plan_board(ctx, &change, &mut Edits::in_place(ctx, Place::Board)?)?;
             if board.already.is_some() { board } else { finish_preview(ctx, &change, board, &mut home)? }
         }
         Change::Tickets(_) => {
             let board = plan_board(ctx, &change, &mut home)?;
             if board.already.is_some() { board } else { finish_preview(ctx, &change, board, &mut home)? }
         }
-        Change::Task { .. } => plan_board(ctx, &change, &mut Edits::in_repo(&board_repository(ctx)?))?,
+        Change::Task { .. } => plan_board(ctx, &change, &mut Edits::in_place(ctx, Place::Board)?)?,
         Change::Module { .. } => plan_home(ctx, &change, &Summary::default(), &mut home)?,
         Change::Mark { task, old, new } => mark(&mut records_now(ctx)?, task, old, new)?,
     }))
@@ -1318,10 +1319,6 @@ pub fn preview(ctx: &Ctx, request: &Request) -> Result<Result<Summary, Exit>, Pm
 fn finish_preview(ctx: &Ctx, change: &Change, board: Summary, edits: &mut Edits) -> Result<Summary, PmError> {
     let home = plan_home(ctx, change, &board, edits)?;
     Ok(joined(board, home))
-}
-
-fn board_repository(ctx: &Ctx) -> Result<PathBuf, PmError> {
-    Ok(if board_git::enabled(&ctx.home, ctx.env)? { ctx.home.board_root.clone() } else { ctx.home.root.clone() })
 }
 
 /// 정하고, 쓰고, 올린다. 거절은 아무것도 바꾸지 않는다. 제출, 종결, 인계가 돌고 있으면 끝나기를 기다리고, 그동안 `interrupted` 면 종료 130 이다.

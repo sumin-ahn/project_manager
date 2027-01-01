@@ -8,7 +8,7 @@
 
 | crate | 내용 | 빌드 대상 |
 |---|---|---|
-| `crates/pm-manager-model` | 뒤쪽 호출 이름·인자·응답 자료형, 상태 판정, 기록 줄, 행 동작 문구(비활성 사유, 강제 닫기 설명, todo 줄), 구성 탭 글 줄(슬롯 브랜치 줄, 검증 칸, 보존 브랜치 사유), 설정 탭 행 만들기와 판정(접기, 스위치, 값 칸 꼴, 압축 한도 글), 질문형 순서, 설정 두 조회 합치기, 갱신 탭 출력 줄 강조와 진행 중 세션 수, 어댑터 파일 상태 이름과 칸 글, 전체 보기 행과 칸, 등록·해제 뒤 조회 대상과 고른 프로젝트, 새 프로젝트 대화의 폴더명과 prefix 확인 여부, 입력 글 앞뒤 공백 빼기, 모듈 줄이 물려받는 값의 글, 세션 표의 차례와 색, 끝내기 전의 판정, 이름 바꾸기 창의 명령 | 네이티브, wasm |
+| `crates/pm-manager-model` | 뒤쪽 호출 이름·인자·응답 자료형, 상태 판정, 기록 줄, 행 동작 문구(비활성 사유, 강제 닫기 설명, todo 줄), 구성 탭 글 줄(슬롯 브랜치 줄, 검증 칸, 보존 브랜치 사유), 설정 탭 행 만들기와 판정(접기, 스위치, 값 칸 꼴, 압축 한도 글), 질문형 순서, 설정 두 조회 합치기, 갱신 탭 출력 줄 강조와 진행 중 세션 수, 어댑터 파일 상태 이름과 칸 글, 전체 보기 행과 칸, 등록·해제 뒤 조회 대상과 고른 프로젝트, 새 프로젝트 대화의 폴더명과 prefix 확인 여부, 입력 글 앞뒤 공백 빼기, 모듈 줄이 물려받는 값의 글, 세션 표의 차례와 색, 끝내기 전의 판정, 이름 바꾸기 창의 명령, 티켓의 거르기와 task 마다의 묶음, 고치는 명령과 그 답 | 네이티브, wasm |
 | `crates/pm-manager-ui` | 화면 컴포넌트, 뒤쪽 호출, 서버 알림·창 보임·경로 입력 창 감싸개, wasm 진입 | wasm (컴포넌트는 네이티브 시험에서도 빌드) |
 | `crates/pm-manager` | 관리자 창 실행 파일 `pm-desktop`: 인자(`--registry`, `--port`, `--smoke`, `--version`), 렌더러·화면 판정(Linux GTK, Windows WebView2), 웹뷰 자료 폴더(`<사용자 자료 폴더>/project_manager/desktop/webview`), 뒤쪽 서버 시작과 주소 줄, tao·wry 창과 웹뷰, rfd 폴더 대화(뒤쪽 요청 스레드에서 연다), 창 확인 실행(`--smoke`), Linux 독 아이콘 등록. 화면 산출물(`target/ui-dist`)을 빌드 때 실행 파일에 넣는다(`build.rs`) | 네이티브(Linux, Windows) |
 | `crates/pm-manager-backend` | 뒤쪽: 127.0.0.1 HTTP 서버(표준 라이브러리, Host 확인, 손님 표시, 본문 상한), 화면 호출 처리, 프로젝트 키별 쓰기 줄 세우기와 알림 스트림, 등록부, 관리자 옆 pm 하나로 모든 홈 부르기, 화면 산출물 표, 개발용 서버 `pm-manager-serve`, 시험 전용 가짜 pm | 네이티브 |
@@ -18,11 +18,11 @@
 엔진 crate 둘(저장소 뿌리 `crates/` 의 `pm-core`, `pm-infra`)을 path 로 쓰고 화면 crate 는 쓰지 않는다. `Cargo.lock` 을 추적하고 모든 명령에
 `--locked` 를 준다. 상태 점 판정표(`crates/pm-manager-model/src/status-dots.json`)와 설정 행 규칙표
 (`crates/pm-manager-model/src/settings-rows.json`)는 모델 crate 가 `include_str!` 로 읽고, Python 시험(`tests/`)이 같은
-파일을 읽는다. 시험 자료(`crates/pm-manager-model/tests/fixtures/status.sample.json`, `conf-keys.sample.json`, `session-list.sample.json`)는 모델·화면
+파일을 읽는다. 시험 자료(`crates/pm-manager-model/tests/fixtures/status.sample.json`, `conf-keys.sample.json`, `session-list.sample.json`, `ticket-list.sample.json`, `ticket.sample.json`)는 모델·화면
 시험이 읽고, 실제 엔진 산출과의 대조는 뒤쪽의 실제 pm 맞대기 시험(`crates/pm-manager-backend/tests/real_pm.rs`, `#[ignore]`,
 시험 전용 환경 변수 `PM_BIN` 에 뿌리 작업공간이 빌드한 `pm` 을 준다)이 한다. 키 표 시험 자료는 모듈 문서 `coupon`, `order` 가 든 홈에서 그 `pm` 의
 `local-conf --keys --json` 산출을 두 칸 들여쓰기로 저장한 것이고, 엔진 시험(`crates/pm-cli/tests/local_conf_process.rs`)도 통째로 견준다.
-세션 목록 시험 자료는 `session list --json` 의 꼴로 쓴 것이고, 칸의 이름과 차례를 엔진 시험(`crates/pm-cli/tests/session_state.rs`)이 견준다. Tailwind 설정(`crates/pm-manager-ui/tailwind.config.js`, 대상은 그 crate 의 `src/**/*.rs`)과
+세션 목록 시험 자료는 `session list --json` 의 꼴로 쓴 것이고, 칸의 이름과 차례를 엔진 시험(`crates/pm-cli/tests/session_state.rs`)이 견준다. 티켓의 시험 자료 둘은 `ticket_links.rs` 가 견준다. Tailwind 설정(`crates/pm-manager-ui/tailwind.config.js`, 대상은 그 crate 의 `src/**/*.rs`)과
 전역 CSS(`crates/pm-manager-ui/global.css`)는 화면 crate 에 있고, 아이콘은 창 crate 의 `crates/pm-manager/assets/` 에 있다(화면은 `icon.svg`,
 창 crate 는 `icon-256.png`·`icon.ico`). 창 아이콘은 `icon.ico` 의 64×64 그림을 푼 RGBA 바이트(`crates/pm-manager/assets/icon-64.rgba`)다.
 
@@ -50,7 +50,7 @@
 ```bash
 cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- build          # 화면 산출물 manager-rs/target/ui-dist/ (매번 지우고 다시 만든다)
 cargo test --manifest-path manager-rs/Cargo.toml --workspace --locked   # 판정 단위 시험, 문자열 그리기 시험, 뒤쪽 시험, 창 crate 시험
-cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- browser-test   # 화면 없는 Firefox 에서 앱·새 프로젝트 대화·탭·행 동작·세션 표·이름 바꾸기 창·구성 탭·설정 탭·질문형·갱신 탭·어댑터 절·전체 보기 누름 시험 (tests/browser.rs)
+cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- browser-test   # 화면 없는 Firefox 에서 앱·새 프로젝트 대화·탭·행 동작·티켓·세션 표·이름 바꾸기 창·구성 탭·설정 탭·질문형·갱신 탭·어댑터 절·전체 보기 누름 시험 (tests/browser.rs)
 cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- window-smoke   # 관리자 창 dist 빌드의 창 확인을 가상 화면(xvfb-run -a)과 처음부터 만든 환경에서 (Linux, `--out <폴더>` 면 그 폴더의 릴리즈 자산)
 cargo run --manifest-path manager-rs/Cargo.toml --locked -p pm-manager-dev -- dist --out <폴더>   # 이 호스트의 릴리즈 자산 pm-desktop-<대상>(경로 바꿔 넣기)과 <자산>.sha256 한 줄
 ```

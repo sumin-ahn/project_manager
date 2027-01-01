@@ -14,7 +14,7 @@ use common::*;
 use pm_core::release_rules::DEFAULT_RELEASE_BASE;
 use pm_manager_backend::{Limits, Server, ServerOptions};
 use pm_manager_model::{build_sections, foldable, marked_keys, row_dot, value_names, ConfKeysDocument, ConfValuesDocument, Dot,
-                       Edits, SessionsDocument, StatusDocument};
+                       Edits, SessionsDocument, StatusDocument, TicketsDocument};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -352,9 +352,11 @@ fn every_command_of_the_screen_runs_through_the_bridge() {
                     "task prefix", "task reopen", "task todo", "verify", "worktree add", "worktree prune-stale", "worktree remove"];
     assert_eq!(families, commands.map(|command| format!("config {command}")).into());
     let words = json!(["config", "task", "rename", "t1", "t2"]);
-    let preview = real.post("rename_preview", json!([path, words]));
+    let preview = real.post("preview", json!([path, words]));
     assert_eq!((&preview["argv"], &preview["changes"]), (&words, &json!([["t1", "t2"]])), "{preview}");
     assert_eq!(real.post("run", json!([path, preview["argv"]]))["rc"], json!(0));
+    let tickets: TicketsDocument = serde_json::from_value(real.post("ticket_list", json!([path, true]))).expect("화면 모형이 읽는다");
+    assert!(tickets.tickets.is_empty());
     let sessions: SessionsDocument = serde_json::from_value(real.post("session_list", json!([path]))).expect("화면 모형이 읽는다");
     // 그 task 의 PM 의 줄 하나다. 바꾼 이름으로 보인다.
     let rows: Vec<(&str, bool)> = sessions.sessions.iter().map(|row| (row.task.as_str(), row.is_pm)).collect();

@@ -109,6 +109,11 @@ pub fn ticket_is_mine(
         }
     }
     if matches!(status, "draft" | "open") {
+        // task 하나의 목록은 만든 task 로 가른다. task 가 적히지 않은 옛 티켓은 어느 것인지 몰라 사용자만 본다.
+        let maker = str_or_empty(fm, "created_by")?;
+        if slot_scoped && maker.contains('/') && !matches_slot(&maker) {
+            return Ok(false);
+        }
         let owner = ticket_owner(inputs, fm);
         if let (Some(me), Some(owner)) = (inputs.my_user.filter(|u| !u.is_empty()), owner.as_deref()) {
             return Ok(owner == me);

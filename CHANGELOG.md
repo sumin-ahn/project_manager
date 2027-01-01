@@ -34,12 +34,27 @@
 - 터미널에서 연 agy 세션은 `pm session join`(PM 은 `pm bootstrap`) 한 번으로 그 뒤의 메시지를 계속 받는다. 창을 닫았다가 다시 열었으면 `pm session` 을 한 번 부른다.
 - 인계받은 PM 과 새 대화로 바뀐 역할 세션이 기록에 없는 것을 앞 대화에 물을 수 있다. 물을 수 있으면 `pm bootstrap`, `pm session join`, `pm session` 의 `다른 일` 에 `pm session send prev:<이름> '<물음>'` 이 나온다. 사용자가 닫은 대화도 물을 때만 뒤에서 이어 열고, 답하면 끈다. 답하는 동안 앞 대화의 파일 쓰기 도구와 PM 의 명령은 막힌다. 답이 없거나 그 대화를 끄지 못하면 까닭을 메시지로 알린다. 물을 때마다 앞 대화를 다시 읽는 만큼 사용량이 든다. 다른 PC 에서 인계했거나 거의 찬 대화에는 묻지 않는다.
 - `pm handoff` 가 끝에 이 창을 닫아도 되는지 알린다.
+- 만든 티켓을 명령 하나로 고친다. `pm board edit <티켓…>` 이 제목, task, 선행 티켓, 고칠 파일, 태그, 난이도, 설계, 크기, 묶음을 바꾸고, 제목을 바꾸면 파일 이름과 그 이름을 적은 글도 바뀐다. 여럿 가운데 못 고치는 것이 있으면 아무것도 바꾸지 않고 까닭과 할 수 있는 것만의 명령을 보인다. `--dry-run` 으로 먼저 볼 수 있다.
+- 관리자 앱의 현황 탭에서 티켓을 찾아 고치고, 여럿을 골라 옮기고 버리고 다시 연다. 누르기 전에 바뀔 것과 못 하는 까닭이 보이고, 한 뒤에는 그 자리에서 되돌린다. 티켓을 열면 이어진 티켓과 적은 곳이 보인다.
+- `pm undo` 가 `edit`, `discard`, `reopen` 을 되돌린다. 그 명령이 바꾼 칸과 줄만 되돌려, 그 뒤에 티켓을 잡았거나 본문을 고쳤어도 된다. 같은 곳이 또 바뀌었으면 아무것도 바꾸지 않고 앞의 값과 지금 값을 보인다. 미션 범위 결정의 상태와 관계는 세션이 되돌리지 못하고 사용자가 터미널에서 되돌린다.
+- 올린 결정 기록과 log 를 명령으로 바로잡는다. `pm adr edit` 가 글, 제목, 상태, 다른 결정과의 관계, 태그를 고치고 색인과 앞 결정의 상태를 함께 맞춘다. `pm adr discard` 는 잘못 만든 기록을 물린다. 파일과 번호는 남는다. `pm log edit`, `pm log discard` 는 적힌 글의 한 조각으로 항목을 찾아 고치거나 지운다. 모두 `--dry-run` 과 `pm undo` 를 받는다.
+- `pm adr new --supersedes` 가 이미 한 번 바뀐 결정도 대신하고, 색인에 Superseded 표가 없으면 만든다.
+- `pm undo` 가 그 뒤에 같은 표나 문서에 줄이 더해졌어도 그 명령이 바꾼 줄을 되돌린다.
+- `pm board discard` 가 티켓 여럿을 받고, 이어받은 티켓은 `--into <티켓>` 으로 적는다. 버리는 티켓을 기다리던 티켓의 선행도 함께 고친다. `merged`, `dropped` 를 적던 자리와 `--task` 는 없어졌고, 옛 꼴로 부르면 새로 칠 줄이 나온다.
+- `pm board show` 가 먼저 끝낼 티켓, 기다리는 티켓, 같은 묶음, 버린 까닭을 첫머리에 보인다. `--links` 는 그 티켓을 적은 글의 자리까지 보인다.
+- `pm board list --task <task>` 가 다른 task 에서 만든 열린 티켓을 보이지 않는다.
+- `pm board list`, `pm board show` 가 `--json` 을 받는다.
+- `pm board cluster new` 가 다른 묶음에 든 티켓을 옮겨 담는다. 잡았거나 일하는 중인 티켓은 거절하고 먼저 할 명령을 보인다.
+- `pm board new --depends` 가 없는 티켓과 버린 티켓을 거절한다.
+- `pm board lint` 가 번호를 바꾼 티켓의 지난 번호 링크를 끊긴 것으로 보지 않고, 끊긴 선행과 링크를 고치는 명령을 함께 보인다.
 
 ### Removed
 
+- `pm adr contradiction-lint`. 바뀐 결정을 적은 문서의 목록은 `pm adr new` 와 `pm adr edit` 의 결과에 나온다.
+- `pm board tier`, `pm board tier-signals`. 난이도는 `pm board edit <티켓> --tier <난이도>` 로 바꾼다. 쓰지 않던 티켓의 `blocks` 칸도 없어졌다.
 - `pm delegate`, `pm additional-reviewer` 와 거기에만 쓰이던 라운드 사본, 원문 기록, 티켓 없는 리뷰.
 - 역할 정의 파일 15개(`.claude/agents/`, `.codex/agents/`, `.opencode/agents/` 의 architect, code-reviewer, developer, developer-hard, researcher). OpenCode 의 `pm.md` 는 남는다.
-- 설정 키 `delegate.enabled`, `delegate.timeout`, `delegate.<역할>.fallback.*`, `additional_reviewer.*`. 대체 하네스, 위임 끄기, 세션의 전체 시간 제한, 라운드 수와 세션 수의 상한이 함께 없어졌다. 직접 고칠 티켓은 `pm board tier <티켓> pm-direct` 로 표시한다.
+- 설정 키 `delegate.enabled`, `delegate.timeout`, `delegate.<역할>.fallback.*`, `additional_reviewer.*`. 대체 하네스, 위임 끄기, 세션의 전체 시간 제한, 라운드 수와 세션 수의 상한이 함께 없어졌다. 직접 고칠 티켓은 `pm board edit <티켓> --tier pm-direct` 로 표시한다.
 - `pm import --weight` 와 짧은 진입 문서.
 - `pm log checkpoint`, `pm log snapshot`, `pm log ctx-guidance`, `pm handoff --ack-dirty`, `pm handoff --auto-trigger`, `pm domain capture-draft`.
 - 환경 변수 `PM_ALLOW_PROTECTED_PUSH`, `PM_SKIP_SELF_TEST`, `PM_SELF_TEST_BYPASS_REASON`. 보호 브랜치는 `pm release` 가 사용자의 확인을 받아 올린다.

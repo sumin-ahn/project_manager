@@ -11,8 +11,7 @@ use crate::paths::display;
 use crate::record_push::Edits;
 use crate::ticket_store::sorted_glob;
 use pm_core::adr_rules::{
-    adr_filename, adr_id, apply_lifecycle_backref, build_adr_file, insert_accepted_row,
-    move_or_append_backref_row, AdrMeta, LifecycleVerb, ReadmeRuleError,
+    adr_filename, adr_id, build_adr_file, change_relation, insert_accepted_row, AdrMeta, LifecycleVerb, ReadmeRuleError, Relation,
 };
 use pm_core::exit::{EngineError, PmError};
 use pm_core::log_entries::build_log_entry;
@@ -78,14 +77,7 @@ pub fn find_target_file(decisions_dir: &Path, num: u64) -> Result<Option<PathBuf
     Ok(sorted_glob(decisions_dir, &format!("{num:04}-*.md"))?.into_iter().next())
 }
 
-fn verb_name(verb: LifecycleVerb) -> &'static str {
-    match verb {
-        LifecycleVerb::Amends => "amends",
-        LifecycleVerb::Supersedes => "supersedes",
-    }
-}
-
-fn readme_rule(error: ReadmeRuleError) -> EngineError {
+pub(crate) fn readme_rule(error: ReadmeRuleError) -> EngineError {
     EngineError::new("값 오류", error.0)
 }
 
@@ -123,30 +115,27 @@ pub fn plan_adr(
         tags: &input.tags,
     };
     let adr_text = build_adr_file(number, &meta);
+    if !is_file(readme).map_err(EngineError::from)? {
+        return Err(EngineError::new("OS 오류", format!("README({}) 부재 — 바뀐 것 없음", display(readme))).into());
+    }
+    let mut readme_text = insert_accepted_row(&edits.read_text(readme)?.unwrap_or_default(), number, &input.slug, &input.title, date, &input.tags).map_err(readme_rule)?;
     let mut targets = Vec::new();
     for (verb, target) in lifecycle_targets(input) {
         let Some(path) = find_target_file(decisions_dir, target)? else {
             return Err(EngineError::new(
                 "OS 오류",
-                format!("{} 대상 {} 파일을 decisions/ 에서 못 찾음 — 발행 중단", verb_name(verb), adr_id(target)),
+                format!("{} 대상 {} 파일을 decisions/ 에서 못 찾음 — 바뀐 것 없음", verb.name(), adr_id(target)),
             )
             .into());
         };
         let original = edits.read_text(&path)?.unwrap_or_default();
-        let Some(edited) = apply_lifecycle_backref(&original, &new_id, verb) else {
-            return Err(EngineError::new("값 오류", format!("{} frontmatter 파싱 실패 — 발행 중단", adr_id(target))).into());
-        };
+        let relation = Relation { verb, add: true, id: &new_id, summary: &input.summary };
+        let (edited, index, _) = change_relation(&original, &readme_text, target, &relation).map_err(readme_rule)?;
+        readme_text = index;
         edits.write_text(&path, &edited)?;
         if !targets.contains(&path) {
             targets.push(path);
         }
-    }
-    if !is_file(readme).map_err(EngineError::from)? {
-        return Err(EngineError::new("OS 오류", format!("README({}) 부재 — 발행 중단", display(readme))).into());
-    }
-    let mut readme_text = insert_accepted_row(&edits.read_text(readme)?.unwrap_or_default(), number, &input.slug, &input.title, date, &input.tags).map_err(readme_rule)?;
-    for (verb, target) in lifecycle_targets(input) {
-        readme_text = move_or_append_backref_row(&readme_text, target, &new_id, verb, &input.summary).map_err(readme_rule)?;
     }
     edits.write_text(readme, &readme_text)?;
     let adr_path = decisions_dir.join(adr_filename(number, &input.slug));
@@ -311,15 +300,15 @@ mod tests {
         let wiki = Wiki::new();
         let before = wiki.snapshot();
         let missing = wiki.plan("x", &[99]).unwrap_err();
-        assert_eq!((missing.kind.as_str(), missing.detail.as_str()), ("OS 오류", "amends 대상 ADR-0099 파일을 decisions/ 에서 못 찾음 — 발행 중단"));
+        assert_eq!((missing.kind.as_str(), missing.detail.as_str()), ("OS 오류", "amends 대상 ADR-0099 파일을 decisions/ 에서 못 찾음 — 바뀐 것 없음"));
         std::fs::write(wiki.decisions.join("0050-nofm.md"), "# 머리말 없음\n").unwrap();
         let nofm = wiki.plan("x", &[50]).unwrap_err();
-        assert_eq!((nofm.kind.as_str(), nofm.detail.as_str()), ("값 오류", "ADR-0050 frontmatter 파싱 실패 — 발행 중단"));
+        assert_eq!((nofm.kind.as_str(), nofm.detail.as_str()), ("값 오류", "ADR-0050 frontmatter 파싱 실패 — 바뀐 것 없음"));
         let norow = wiki.plan("x", &[7]).unwrap_err();
-        assert_eq!(norow.detail, "README Accepted 표에서 ADR-0007 행을 못 찾음 — 발행 중단");
+        assert_eq!(norow.detail, "README 의 표에서 ADR-0007 행을 못 찾음 — 바뀐 것 없음");
         std::fs::remove_file(wiki.readme()).unwrap();
         let noreadme = wiki.plan("x", &[]).unwrap_err();
-        assert_eq!(noreadme.detail, format!("README({}) 부재 — 발행 중단", display(&wiki.readme())));
+        assert_eq!(noreadme.detail, format!("README({}) 부재 — 바뀐 것 없음", display(&wiki.readme())));
         let (names, ..) = before;
         let mut now = wiki.names();
         now.retain(|name| name != "0050-nofm.md");

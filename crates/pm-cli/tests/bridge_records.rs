@@ -645,10 +645,12 @@ fn a_moved_draft_joins_the_cluster_it_was_taken_from() {
                 std::fs::remove_file(first.path(&format!("{TICKETS}/clusters/C-first.md"))).unwrap();
                 send_board(&first);
                 product_slot(&first);
+                let two = first.read(&record);
                 let run = first.pm(&["board", "cluster", "new", "next", "--tickets", "T-0005", "--task", "main"]);
                 assert_eq!(run.code, 0, "{}\n{}", run.out, run.err);
-                assert!(!first.read(&record).contains("T-0005"), "{}", first.read(&record));
-                write(&first.path(&record), first.read(&record).replace("branch: null", "branch: main").as_bytes());
+                // 멤버가 없어진 기록은 지워진다. 1.x 가 남긴 빈 기록이 있는 board 로 만든다.
+                assert!(!first.path(&record).exists() && two.contains("tickets:\n- T-0005\n"), "{two}");
+                write(&first.path(&record), two.replace("tickets:\n- T-0005\n", "tickets: []\n").replace("branch: null", "branch: main").as_bytes());
             }
         }
         send_board(&first);

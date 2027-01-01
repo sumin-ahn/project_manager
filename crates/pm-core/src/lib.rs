@@ -40,6 +40,7 @@ pub mod engine_place_rules;
 pub mod exit;
 pub mod fill_rules;
 pub mod finish_rules;
+pub mod fix_rules;
 pub mod git_freshness;
 pub mod git_history;
 pub mod git_pathspec;

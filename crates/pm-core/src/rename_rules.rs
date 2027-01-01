@@ -63,6 +63,15 @@ impl Words {
         words
     }
 
+    /// 번호는 그대로이고 파일 이름만 바뀐 티켓들. (번호, 확장자를 뺀 옛 이름, 새 이름)이다.
+    pub fn stems(files: &[(String, String, String)]) -> Words {
+        let mut words = Words { ids: HashMap::new(), files: HashMap::new() };
+        for (id, old, new) in files {
+            words.files.entry(id.clone()).or_default().push((old.clone(), new.clone()));
+        }
+        words
+    }
+
     pub fn id(&self, old: &str) -> Option<&str> {
         self.ids.get(old).map(String::as_str)
     }
@@ -170,6 +179,33 @@ impl Words {
     }
 }
 
+/// 글이 가리키는 티켓마다의 (자리, 지금 번호). `known` 은 지금 번호와 지난 번호마다의 지금 번호다. 티켓 파일의 이름도 그 티켓을 가리킨다.
+pub fn named_tickets(text: &str, known: &HashMap<String, String>) -> Vec<(usize, String)> {
+    let bytes = text.as_bytes();
+    let (mut found, mut at) = (Vec::new(), 0);
+    while at < bytes.len() {
+        let start = at;
+        while at < bytes.len() && is_word(bytes[at]) {
+            at += 1;
+        }
+        let word = &text[start..at];
+        if word.contains(TICKET_HEAD) && names_a_ticket(text, start) {
+            let bare = word.strip_prefix(CLUSTER_ID_PREFIX).unwrap_or(word);
+            let in_file_name = || {
+                let name = text[start..].split(|character: char| character.is_whitespace() || "()[]|`'\"<>,".contains(character)).next().unwrap_or_default();
+                let named = name.contains(MARKDOWN).then(|| word.match_indices('-').find_map(|(dash, _)| known.get(&word[..dash])));
+                named.flatten()
+            };
+            found.extend(known.get(bare).or_else(in_file_name).map(|now| (start, now.clone())));
+        }
+        at = at.max(start + 1);
+        while !text.is_char_boundary(at) {
+            at += 1;
+        }
+    }
+    found
+}
+
 /// 이 자리의 번호가 티켓을 가리키는가. 바로 앞이 `/` 이면 앞 마디로 가른다. 다른 폴더의 경로와 브랜치는 그 이름의 것이다.
 fn names_a_ticket(text: &str, start: usize) -> bool {
     let Some(before) = text[..start].strip_suffix('/') else { return true };
@@ -213,7 +249,7 @@ fn front_lines(text: &str) -> Option<Vec<(usize, usize)>> {
 }
 
 /// 그 칸의 (처음, 끝) 바이트. 이어지는 줄까지다.
-fn front_block(text: &str, key: &str) -> Option<(usize, usize)> {
+pub(crate) fn front_block(text: &str, key: &str) -> Option<(usize, usize)> {
     let lines = front_lines(text)?;
     let from = lines.iter().position(|(start, end)| front_key(&text[*start..*end]) == Some(key))?;
     let to = lines[from + 1..].iter().position(|(start, end)| front_key(&text[*start..*end]).is_some()).map_or(lines.len(), |next| from + 1 + next);
@@ -236,28 +272,32 @@ pub fn with_former(names: &[String], old: &str, now: &str) -> Vec<String> {
 }
 
 /// YAML 목록 안의 글 하나. 글로 읽히지 않는 이름(`2026`, `true`)은 따옴표로 싼다.
-fn yaml_text(name: &str) -> String {
+pub(crate) fn yaml_text(name: &str) -> String {
     match safe_load(name) {
         Ok(Value::Str(read)) if read == name => name.to_string(),
         _ => format!("'{name}'"),
     }
 }
 
-/// 머리말의 `formerly` 칸을 그 목록으로 바꾼다. 비면 지우고, 없으면 `id` 칸(없으면 `type` 칸) 뒤에 넣는다. 머리말이 없으면 그대로다.
-pub fn set_former(text: &str, names: &[String]) -> String {
+/// 머리말의 칸 하나를 그 글(YAML)로 바꾼다. None 이면 뺀다. 여러 줄 목록도 한 칸이다. 없던 칸은 `after` 가운데 먼저 있는 칸 뒤에, 그것도 없으면 머리말의
+/// 끝에 넣는다. 머리말이 없으면 그대로다.
+pub fn set_front(text: &str, key: &str, value: Option<&str>, after: &[&str]) -> String {
+    let Some(lines) = front_lines(text) else { return text.to_string() };
     // 문서의 많은 쪽 줄 끝을 쓴다.
     let end_of_line = if text.matches("\r\n").count() * 2 > text.matches('\n').count() { "\r\n" } else { "\n" };
-    let line = if names.is_empty() {
-        String::new()
-    } else {
-        format!("{FORMERLY}: [{}]{end_of_line}", names.iter().map(|name| yaml_text(name)).collect::<Vec<_>>().join(", "))
-    };
-    let place = front_block(text, FORMERLY).or_else(|| {
-        let (_, after) = front_block(text, "id").or_else(|| front_block(text, "type"))?;
-        Some((after, after))
+    let line = value.map_or(String::new(), |value| format!("{key}: {value}{end_of_line}"));
+    let (from, to) = front_block(text, key).unwrap_or_else(|| {
+        let end = after.iter().find_map(|known| front_block(text, known)).map(|(_, end)| end);
+        let end = end.or(lines.last().map(|(_, end)| *end)).unwrap_or_else(|| text.find('\n').map_or(text.len(), |at| at + 1));
+        (end, end)
     });
-    let Some((from, to)) = place else { return text.to_string() };
     format!("{}{line}{}", &text[..from], &text[to..])
+}
+
+/// 머리말의 `formerly` 칸을 그 목록으로 바꾼다. 비면 지우고, 없으면 `id` 칸(없으면 `type` 칸) 뒤에 넣는다.
+pub fn set_former(text: &str, names: &[String]) -> String {
+    let list = format!("[{}]", names.iter().map(|name| yaml_text(name)).collect::<Vec<_>>().join(", "));
+    set_front(text, FORMERLY, (!names.is_empty()).then_some(&list), &["id", "type"])
 }
 
 /// 잡은 사람과 만든 사람(`<사용자>/<task>`)의 task 부분을 고친다. 다른 사용자의 것은 둔다. `created_by` 는 `/` 가 없으면 사용자의 이름이라 이
@@ -383,7 +423,7 @@ pub fn name_change(old: &str, new: &str) -> Result<NameChange, String> {
     }
     let developer = |module: &str| format!("{}-{module}", SessionRole::Developer.as_str());
     match (from.module, to.module) {
-        (Some(one), Some(two)) if one == two => Err("난이도는 이름으로 바꾸지 않는다. `pm board tier <티켓> hard` 로 정하면 맡길 때 이름이 따라온다".to_string()),
+        (Some(one), Some(two)) if one == two => Err("난이도는 이름으로 바꾸지 않는다. `pm board edit <티켓> --tier hard` 로 정하면 맡길 때 이름이 따라온다".to_string()),
         (Some(one), Some(two)) if from.hard || to.hard || from.fork.is_some() || to.fork.is_some() => {
             Err(format!("모듈 이름은 그 모듈의 세션 모두에 함께 바뀐다: `pm session rename {} {}`", developer(&one), developer(&two)))
         }

@@ -1,17 +1,16 @@
-//! 티켓 상태를 바꾸는 명령 — claim·complete·block·unclaim·unblock·discard·reopen (Python `cli/board_ticket.py` 1~570행).
+//! 티켓 상태를 바꾸는 명령 — claim·complete·block·unclaim·unblock (Python `cli/board_ticket.py` 1~570행).
 //!
 //! 확인과 편집은 `record` 의 plan 안에서 한다(board 잠금을 쥐고 부른다). 원격이 받아들인 뒤에만 이 PC 의 파일이 바뀐다. 원격이
 //! 앞서 있으면 받은 뒤 plan 이 다시 불려 새 상태로 확인한다. 거절은 Python 과 같은 순서로 확인해 같은 첫 거절 글을 낸다.
 
-use crate::cli::{BlockArgs, ClaimArgs, CompleteArgs, DiscardArgs, ReopenArgs, UnblockArgs, UnclaimArgs};
+use crate::cli::{BlockArgs, ClaimArgs, CompleteArgs, UnblockArgs, UnclaimArgs};
 use crate::record::record;
 use crate::task_args::{actor_session_override, claim_head_rev, execution_actor, frontmatter_with_claimed_rev, task_required};
-use pm_core::cluster_rules::{new_cluster_fm, CLUSTER_ID_PREFIX};
 use pm_core::completion_rules::{dod_open_items, log_mentions};
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::review_state::{review_completion_problem, review_engine_error};
 use pm_core::round_rules::{PROBLEM_DUPLICATE, PROBLEM_GAP};
-use pm_core::ticket_rules::{ownership_rejection, ACTIVE_STATUS_DIRS, TERMINAL_STATUS_DIRS};
+use pm_core::ticket_rules::ownership_rejection;
 use pm_infra::clock::{now_utc, today_local};
 use pm_infra::cluster_binding::cluster_complete_binding_problem;
 use pm_infra::ctx::Ctx;
@@ -19,12 +18,10 @@ use pm_infra::fs::{read_text, read_text_keep_newlines, FsError};
 use pm_infra::lease_store::identity_tag;
 use pm_infra::paths::{rel_to_repo, tickets_dir, wiki_dir};
 use pm_infra::record_push::{shared_tickets, Edits, Place, Planned, SharedTickets};
-use pm_infra::round_maintenance::discard_round_pending_notice;
 use pm_infra::stores::{load_rounds, verify_rounds, RoundsLoadError};
 use pm_infra::ticket_access::ticket_ownership;
 use pm_infra::ticket_store::{
-    cluster_of_record, find_ticket_exact, find_ticket_for_mutation, move_ticket_edit, read_ticket, write_cluster, write_ticket,
-    FindTicketError,
+    find_ticket_exact, find_ticket_for_mutation, move_ticket_edit, pop_key, read_ticket, set_key, write_ticket, FindTicketError,
 };
 use pm_pycompat::pyfmt::{py_str, py_strip};
 use pm_pycompat::pyyaml::Value;
@@ -32,24 +29,8 @@ use std::path::{Path, PathBuf};
 
 /// unclaim 이 받는 출발 상태.
 const UNCLAIM_SOURCE_STATUSES: [&str; 2] = ["claimed", "blocked"];
-const DRAFT_STATUS: &str = "draft";
 
 // ── 공용 ────────────────────────────────────────────────────────────────
-
-/// 머리말 키 하나를 바꾸거나 끝에 더한다(Python `fm[key] = value`, 있던 키는 제자리).
-fn set_key(fm: &mut Value, key: &str, value: Value) {
-    let Value::Map(entries) = fm else { unreachable!("매핑 확인을 지난 머리말") };
-    match entries.iter_mut().find(|(name, _)| matches!(name, Value::Str(text) if text == key)) {
-        Some((_, slot)) => *slot = value,
-        None => entries.push((Value::Str(key.to_string()), value)),
-    }
-}
-
-/// `fm.pop(key, None)`.
-fn pop_key(fm: &mut Value, key: &str) {
-    let Value::Map(entries) = fm else { unreachable!("매핑 확인을 지난 머리말") };
-    entries.retain(|(name, _)| !matches!(name, Value::Str(text) if text == key));
-}
 
 fn text(value: &str) -> Value {
     Value::Str(value.to_string())
@@ -136,8 +117,9 @@ pub(crate) fn claim_problems(ctx: &Ctx, shared: &SharedTickets, id: &str, fm: &V
         // 의존 티켓도 정확 일치만 — 다른 티켓의 done 으로 통과 조건이 열리면 안 된다.
         match find_ticket_for_mutation(&ctx.home, &dep) {
             Ok((status, _)) if status == "done" => {}
+            Ok((status, _)) if status == "discarded" => problems.push(format!("{dep} 는 버린 티켓이다. 빼기: `pm board edit {id} --depends -{dep}`")),
             Ok((status, _)) => problems.push(format!("dependency {dep} is {status}/, not done")),
-            Err(FindTicketError::NotFound(_)) => problems.push(format!("dependency {dep} not found")),
+            Err(FindTicketError::NotFound(_)) => problems.push(format!("{dep} 티켓이 없다. 빼기: `pm board edit {id} --depends -{dep}`")),
             Err(FindTicketError::Duplicate(message)) => problems.push(message),
             Err(FindTicketError::Engine(error)) => return Err(error.into()),
         }
@@ -372,107 +354,6 @@ pub(crate) fn cmd_unblock(ctx: &Ctx, args: &UnblockArgs) -> Result<Exit, PmError
         set_key(&mut fm, "status", text(dest));
         move_ticket_edit(edits, &path, dest, &fm, &body)?;
         Ok(Planned::Go { message: format!("unblock {id}"), done: format!("unblocked {id} → {dest}/") })
-    })
-}
-
-// ── discard · reopen ───────────────────────────────────────────────────
-
-/// `cmd_discard` — 처분 종결(merged·dropped).
-pub(crate) fn cmd_discard(ctx: &Ctx, args: &DiscardArgs) -> Result<Exit, PmError> {
-    let id = args.id.as_str();
-    let reason = py_strip(&args.reason).to_string();
-    if reason.is_empty() {
-        return Ok(reject_line(
-            ctx,
-            &format!("[중단] discard {id}: `--reason <사유>` 가 필수다 — 처분 근거 없이 티켓을 닫지 않는다."),
-        ));
-    }
-    let disposition = args.disposition.as_str();
-    record(ctx, Place::Board, &mut |ctx, edits| {
-        let (status, path) = match find(ctx, id)? {
-            Ok(found) => found,
-            Err(exit) => return Ok(Planned::Stop(exit)),
-        };
-        if !ACTIVE_STATUS_DIRS.contains(&status.as_str()) {
-            return Ok(Planned::Stop(reject_line(
-                ctx,
-                &format!(
-                    "cannot discard {id}: in {status}/, must be {} (이미 종결된 티켓은 `reopen` 후 다시 처분하라)",
-                    ACTIVE_STATUS_DIRS.join("/")
-                ),
-            )));
-        }
-        let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
-        if let Some(exit) = ownership_problem(ctx, "discard", id, &fm, args.task.as_deref())? {
-            return Ok(Planned::Stop(exit));
-        }
-        discard_round_pending_notice(&ctx.home, ctx.out, id)?;
-        set_key(&mut fm, "status", text("discarded"));
-        set_key(&mut fm, "disposition", text(disposition));
-        set_key(&mut fm, "disposition_reason", text(&reason));
-        set_key(&mut fm, "discarded_from", text(&status));
-        let note = format!("\n## Discarded\n{disposition} — {reason} — {}\n", now_utc(ctx.clock));
-        move_ticket_edit(edits, &path, "discarded", &fm, &format!("{body}{note}"))?;
-        Ok(Planned::Go { message: format!("discard {id} ({disposition}: {reason})"), done: format!("discarded {id} as {disposition}: {reason}") })
-    })
-}
-
-/// `_cluster_auto_attach(home, tid)` 의 reopen 갈래 — 크기 1 묶음 기록 `C-<티켓>`(기준 브랜치 없음)을 쓴다.
-fn cluster_auto_attach(ctx: &Ctx, edits: &mut Edits, tid: &str) -> Result<String, PmError> {
-    let fm = new_cluster_fm(&format!("{CLUSTER_ID_PREFIX}{tid}"), &[tid.to_string()], None, None, None);
-    let id = fm.get("id").map(py_str).expect("새 묶음 기록은 id 를 가진다");
-    write_cluster(edits, &ctx.home, &fm)?;
-    Ok(id)
-}
-
-/// `cmd_reopen` — 종결(done·discarded)을 open(또는 draft)으로 되돌린다. 소유 대조는 하지 않는다.
-pub(crate) fn cmd_reopen(ctx: &Ctx, args: &ReopenArgs) -> Result<Exit, PmError> {
-    let id = args.id.as_str();
-    let reason = py_strip(&args.reason).to_string();
-    if reason.is_empty() {
-        return Ok(reject_line(
-            ctx,
-            &format!("[중단] reopen {id}: `--reason <사유>` 가 필수다 — 종결을 되돌린 근거가 남아야 한다."),
-        ));
-    }
-    record(ctx, Place::Board, &mut |ctx, edits| {
-        let (status, path) = match find(ctx, id)? {
-            Ok(found) => found,
-            Err(exit) => return Ok(Planned::Stop(exit)),
-        };
-        if !TERMINAL_STATUS_DIRS.contains(&status.as_str()) {
-            return Ok(Planned::Stop(reject_line(
-                ctx,
-                &format!("cannot reopen {id}: in {status}/, must be {}", TERMINAL_STATUS_DIRS.join("/")),
-            )));
-        }
-        let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
-        let to_draft = fm.get("discarded_from") == Some(&text(DRAFT_STATUS));
-        let dest = if to_draft { DRAFT_STATUS } else { "open" };
-        set_key(&mut fm, "status", text(dest));
-        for field in ["completed_at", "claimed_by", "claimed_at"] {
-            set_key(&mut fm, field, Value::Null);
-        }
-        for field in ["claimed_rev", "disposition", "disposition_reason", "discarded_from"] {
-            pop_key(&mut fm, field);
-        }
-        // open 복귀는 묶음에 귀속한다 — 그 티켓을 담은 묶음 기록이 있으면 그 id, 없으면 새 크기 1 기록.
-        let declared = match fm.get("cluster") {
-            Some(value) if value.truthy() => py_strip(&py_str(value)).to_string(),
-            _ => String::new(),
-        };
-        if dest == "open" && declared.is_empty() {
-            match cluster_of_record(&ctx.home, id, ctx.out)? {
-                Some(owner) => set_key(&mut fm, "cluster", text(&owner)),
-                None => {
-                    let cluster = cluster_auto_attach(ctx, edits, id)?;
-                    set_key(&mut fm, "cluster", text(&cluster));
-                }
-            }
-        }
-        let note = format!("\n## Reopened\n{reason} — {} (이전 상태 {status}/)\n", now_utc(ctx.clock));
-        move_ticket_edit(edits, &path, dest, &fm, &format!("{body}{note}"))?;
-        Ok(Planned::Go { message: format!("reopen {id} (from {status}: {reason})"), done: format!("reopened {id} (was {status}/): {reason}") })
     })
 }
 

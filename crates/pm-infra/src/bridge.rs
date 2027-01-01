@@ -1159,7 +1159,7 @@ fn clone_conf(ctx: &Ctx, values: &[(String, String)], updates: &[(String, Option
     let backup = backups.into_iter().next().map(|(_, target)| target).unwrap_or_default();
     report.changed.insert(0, format!("  [클론] local.conf {} (백업: {backup})", parts.join(", ")));
     if let Some(value) = v1_delegate_off(values) {
-        report.notices.push(format!("  [알림] 1.x 에서 위임을 꺼 두었다({value}). 2.x 는 티켓마다 정한다. PM 이 직접 고칠 티켓은 `pm board tier <티켓> pm-direct` 로 적는다"));
+        report.notices.push(format!("  [알림] 1.x 에서 위임을 꺼 두었다({value}). 2.x 는 티켓마다 정한다. PM 이 직접 고칠 티켓은 `pm board edit <티켓> --tier pm-direct` 로 적는다"));
     }
     Ok(())
 }

@@ -1,18 +1,6 @@
-//! 이름 바꾸기 창: 창의 칸으로 만드는 명령과 미리보기의 자료형. 실행은 언제나 미리보기에서 엔진이 준 낱말(`argv`)이다.
+//! 이름 바꾸기 창: 창의 칸으로 만드는 명령. 실행은 언제나 미리보기에서 엔진이 준 낱말(`argv`)이다.
 
 use crate::app::trim_input;
-use serde::Deserialize;
-
-/// 이름 바꾸기 미리보기. 바꿀 것이 없으면 `changes` 가 비고 까닭은 `lines` 에 있다.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct RenamePreview {
-    /// (옛것, 새것).
-    pub changes: Vec<(String, String)>,
-    /// 사람에게 보일 글.
-    pub lines: Vec<String>,
-    /// 실행할 `pm` 뒤의 낱말.
-    pub argv: Vec<String>,
-}
 
 /// 창이 바꾸는 것.
 #[derive(Clone, Debug, PartialEq)]

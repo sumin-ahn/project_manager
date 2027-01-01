@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "id": "T-0421",
+  "title": "쿠폰 만료 문구",
+  "status": "open",
+  "task": "demo",
+  "user": "kim",
+  "cluster": "",
+  "depends_on": [
+    "T-0419"
+  ],
+  "touches": [
+    "crates",
+    "docs"
+  ],
+  "tags": [
+    "ui"
+  ],
+  "tier": "normal",
+  "design": "n/a",
+  "estimate": "small",
+  "created": "2027-01-01",
+  "formerly": [
+    "T-0042"
+  ],
+  "ended": "",
+  "path": ".project_manager/board/tickets/open/T-0421-쿠폰-만료-문구.md",
+  "body": "\n# T-0421 — 쿠폰 만료 문구\n\n## 목표\n만료된 쿠폰에 까닭을 적는다.\n",
+  "waits_for": [
+    {
+      "id": "T-0419",
+      "title": "결제 API",
+      "status": "done"
+    }
+  ],
+  "waited_by": [
+    {
+      "id": "T-0430",
+      "title": "환불 안내",
+      "status": "claimed"
+    }
+  ],
+  "taken_by": [
+    {
+      "id": "T-0419",
+      "title": "결제 API",
+      "status": "done"
+    }
+  ],
+  "cluster_members": [
+    "T-0421",
+    "T-0422"
+  ],
+  "links_to": [
+    {
+      "id": "T-0419",
+      "title": "결제 API",
+      "status": "done"
+    }
+  ],
+  "links_from": [
+    {
+      "path": ".project_manager/board/tickets/claimed/T-0430-환불-안내.md",
+      "line": 12,
+      "text": "T-0421 의 글을 따른다",
+      "count": 2,
+      "ticket": "T-0430"
+    },
+    {
+      "path": ".project_manager/wiki/decisions/0007-coupon.md",
+      "line": 20,
+      "text": "[[T-0421]]",
+      "count": 1,
+      "ticket": null
+    }
+  ]
+}

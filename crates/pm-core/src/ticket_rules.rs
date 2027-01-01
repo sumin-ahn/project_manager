@@ -406,69 +406,6 @@ pub fn table_cell(value: &Value) -> String {
     if joined.is_empty() { "—".to_string() } else { joined.replace('|', "\\|") }
 }
 
-/// `TouchFileExpansion` — 폴더 touches 를 파일로 편 결과와 정하지 못한 선언.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TouchFileExpansion {
-    pub paths: Vec<String>,
-    pub unresolved_directories: Vec<String>,
-}
-
-/// `_canonical_tier_touch` — 저장소 기준 POSIX 표기.
-pub fn canonical_tier_touch(value: &str) -> String {
-    let mut value = py_strip(value).replace('\\', "/");
-    while let Some(rest) = value.strip_prefix("./") {
-        value = rest.to_string();
-    }
-    value.trim_end_matches('/').to_string()
-}
-
-/// `PurePosixPath(path).parts` — 빈 마디와 `.` 마디를 버리고, 맨 앞 `/` 는 `/`(정확히 둘이면 `//`) 마디다.
-fn posix_parts(path: &str) -> Vec<&str> {
-    let leading = path.len() - path.trim_start_matches('/').len();
-    let mut parts = Vec::new();
-    match leading {
-        0 => {}
-        2 => parts.push("//"),
-        _ => parts.push("/"),
-    }
-    parts.extend(path.split('/').filter(|part| !part.is_empty() && *part != "."));
-    parts
-}
-
-/// `PurePath.suffix` (Python 3.12) — 마지막 마디의 마지막 `.` 부터. 맨 앞 점과 끝 점은 확장자가 아니다.
-fn posix_suffix(name: &str) -> &str {
-    match name.rfind('.') {
-        Some(index) if index > 0 && index < name.len() - 1 => &name[index..],
-        _ => "",
-    }
-}
-
-/// `_is_tier_document` — tier 판정에서 문서로 보는 경로. 정리한 경로에 마디가 없으면(`.`, `./.`) 문서가 아니다.
-pub fn is_tier_document(path: &str) -> bool {
-    let path = canonical_tier_touch(path);
-    if path.is_empty() {
-        return false;
-    }
-    let parts = posix_parts(&path);
-    let Some(&last) = parts.last() else {
-        return false;
-    };
-    let name = last.to_uppercase();
-    if ["README", "README.MD", "CHANGELOG", "CHANGELOG.MD"].contains(&name.as_str()) {
-        return true;
-    }
-    if path == ".project_manager/wiki" || path.starts_with(".project_manager/wiki/") {
-        return true;
-    }
-    if parts.contains(&"skills") && last == "SKILL.md" {
-        return true;
-    }
-    if name == "AGENTS.MD" {
-        return true;
-    }
-    parts.contains(&"agents") && [".md", ".toml"].contains(&posix_suffix(last).to_lowercase().as_str())
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -541,16 +478,5 @@ mod tests {
         assert_eq!(tag_values(&fm).unwrap(), vec!["2026", "cleanup"]);
         let (fm, _) = parse_ticket_text("---\ntags: ab\n---\n", "p").unwrap();
         assert_eq!(tag_values(&fm).unwrap(), vec!["a", "b"]);
-    }
-
-    /// 마디 없는 경로(`.`, `./.`)는 패닉 없이 문서가 아니다. 문서 경로 판정은 그대로다.
-    #[test]
-    fn is_tier_document_without_parts_is_not_document() {
-        for path in [".", "./.", "./", " . "] {
-            assert!(!is_tier_document(path), "{path:?}");
-        }
-        assert!(is_tier_document("README.md"));
-        assert!(is_tier_document(".project_manager/wiki/x.md"));
-        assert!(!is_tier_document("crates/pm-cli/src/main.rs"));
     }
 }

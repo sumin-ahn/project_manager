@@ -48,6 +48,8 @@ pub(crate) const GIT_SETTINGS: [&str; 6] = ["-c", "core.longpaths=true", "-c", "
 /// 표식의 조건: 원격이 그 커밋을 받았을 때, board 에 그 커밋이 있을 때(뒤에 번호가 붙는다). 빈 글이면 언제나다.
 const NEEDS_REMOTE: &str = "remote";
 const NEEDS_BOARD: &str = "board:";
+/// 명령의 커밋 앞에 따로 둔 쓰던 글의 커밋 제목.
+const DRAFTS_MESSAGE: &str = "쓰던 글";
 
 /// 기록을 두는 저장소. board 를 따로 떼지 않은 홈은 둘 다 PM 홈 저장소다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,6 +243,7 @@ pub struct Edits {
     files: BTreeMap<String, Edit>,
     include: BTreeSet<String>,
     mark: bool,
+    apart: bool,
     renaming: Option<Renaming>,
     /// 함께 올리는 board 의 새 커밋. PM 홈의 board 번호가 이것을 가리킨다.
     board_tip: Option<String>,
@@ -248,7 +251,13 @@ pub struct Edits {
 
 impl Edits {
     pub fn in_repo(root: &Path) -> Edits {
-        Edits { root: root.to_path_buf(), files: BTreeMap::new(), include: BTreeSet::new(), mark: false, renaming: None, board_tip: None }
+        Edits { root: root.to_path_buf(), files: BTreeMap::new(), include: BTreeSet::new(), mark: false, apart: false, renaming: None, board_tip: None }
+    }
+
+    /// 그 자리의 저장소의 편집. 올리지 않는 미리보기가 쓴다.
+    pub fn in_place(ctx: &Ctx, place: Place) -> Result<Edits, PmError> {
+        let split = place == Place::Board && board_git::enabled(&ctx.home, ctx.env)?;
+        Ok(Edits::in_repo(if split { &ctx.home.board_root } else { &ctx.home.root }))
     }
 
     fn at(&self, rel: &str) -> PathBuf {
@@ -349,6 +358,11 @@ impl Edits {
         self.mark = true;
     }
 
+    /// 작업 폴더에서 쓰던 글을 이 명령의 커밋 앞에 따로 커밋한다. 되돌릴 커밋에는 명령이 바꾼 것만 든다.
+    pub fn keep_drafts_apart(&mut self) {
+        self.apart = true;
+    }
+
     /// 이 커밋이 정해지면 이 PC 의 기록에서도 바꿀 것. 커밋할 것이 없으면 바로 바꾼다.
     pub(crate) fn rename_here(&mut self, said: String, here: Here) {
         self.renaming = Some(Renaming { said, here: Some(here) });
@@ -420,7 +434,7 @@ fn raw(path: &Path) -> Result<Raw, PmError> {
 
 // ── 커밋 만들기 ─────────────────────────────────────────────────────────────
 
-/// 만든 커밋. `base` 는 작업 폴더에 고치던 글까지 담은 바탕 트리(맞출 때 세 판 합침의 바탕)다.
+/// 만든 커밋. `parent` 는 만들 때의 HEAD 다(쓰던 글의 커밋이 그 사이에 있을 수 있다). `base` 는 작업 폴더에 고치던 글까지 담은 바탕 트리(맞출 때 세 판 합침의 바탕)다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewCommit {
     pub commit: String,
@@ -498,17 +512,22 @@ pub fn make_commit(git: &dyn GitRunner, tmp: &Path, message: &str, edits: &Edits
     let after: Vec<_> = edits.changes().map(|(rel, _, after)| (rel, after.as_ref())).collect();
     lay(git, index, &tmp.join("after"), &after)?;
     let tree = git.text(Some(index), &["write-tree"])?;
-    if tree == head_tree {
+    if tree == head_tree || (edits.apart && tree == base) {
         return Ok(None);
     }
-    let mut args = vec!["commit-tree", tree.as_str()];
-    args.extend(head.iter().flat_map(|head| ["-p", head.as_str()]));
-    args.extend(["-m", message]);
-    let output = git.run(None, &args)?;
-    if output.code != 0 {
-        return Err(stopped(format!("커밋을 만들지 못했다 ({})", refusal_lines(&output.stderr))));
-    }
-    Ok(Some(NewCommit { commit: output.stdout.trim().to_string(), tree, base, parent: head }))
+    let commit_tree = |tree: &str, parent: Option<&str>, message: &str| {
+        let mut args = vec!["commit-tree", tree];
+        args.extend(parent.iter().flat_map(|parent| ["-p", parent]));
+        args.extend(["-m", message]);
+        let output = git.run(None, &args)?;
+        if output.code != 0 {
+            return Err(stopped(format!("커밋을 만들지 못했다 ({})", refusal_lines(&output.stderr))));
+        }
+        Ok(output.stdout.trim().to_string())
+    };
+    let drafts = if edits.apart && base != head_tree { Some(commit_tree(&base, head.as_deref(), DRAFTS_MESSAGE)?) } else { None };
+    let commit = commit_tree(&tree, drafts.as_deref().or(head.as_deref()), message)?;
+    Ok(Some(NewCommit { commit, tree, base, parent: head }))
 }
 
 // ── 저장소 하나 ─────────────────────────────────────────────────────────────
@@ -1202,7 +1221,11 @@ impl<'a> Repo<'a> {
         if git.contains("HEAD", &left.commit)? {
             return self.settled(renaming);
         }
-        let target = if git.rev("HEAD")? == git.rev(&format!("{}^", left.commit))? {
+        let untouched = match git.rev("HEAD")? {
+            Some(head) => git.contains(&left.commit, &head)?,
+            None => git.rev(&format!("{}^", left.commit))?.is_none(),
+        };
+        let target = if untouched {
             left.commit.clone()
         } else if left.needs == NEEDS_REMOTE {
             // 그 뒤 사람이 커밋했다. 보통의 기록은 받기가 가져온다. 이름 바꾸기는 저장소를 맞춘 뒤에 이 PC 의 기록을 바꾼다.
@@ -1753,6 +1776,20 @@ pub fn push_record_saying<T>(ctx: &Ctx, place: Place, plan: &mut dyn FnMut(&Ctx,
     result
 }
 
+/// `push_board_and_home` 과 같되 plan 이 출력까지 한다. 마지막 부름의 줄만 끝난 뒤에 낸다.
+pub fn push_board_and_home_saying<T>(ctx: &Ctx, board_plan: &mut dyn FnMut(&Ctx, &mut Edits) -> Result<Planned<T>, PmError>,
+    home_plan: &mut dyn FnMut(&Ctx, &T, &mut Edits) -> Result<(), PmError>) -> Result<Result<Recorded<T>, Exit>, PmError> {
+    let (mut said, mut home_said) = (Vec::new(), Vec::new());
+    let result = push_board_and_home(
+        ctx,
+        &mut |edits| hold_lines(ctx, &mut said, |ctx| board_plan(ctx, edits)),
+        &mut |done, edits| hold_lines(ctx, &mut home_said, |ctx| home_plan(ctx, done, edits)),
+    );
+    said.extend(home_said);
+    say_lines(ctx, said);
+    result
+}
+
 /// 출력기에 낼 줄. 앞이 참이면 표준 오류다.
 pub(crate) type Lines = Vec<(bool, String)>;
 
@@ -1800,13 +1837,20 @@ pub fn push_board_and_home<T>(ctx: &Ctx, board_plan: &mut dyn FnMut(&mut Edits) 
     })
 }
 
+/// PM 홈의 커밋 글에 적는 짝 board 커밋의 줄. 되돌릴 때 찾는다.
+pub(crate) fn pair_line(board: &str) -> String {
+    format!("{PAIR_HEAD}{board}")
+}
+
+pub(crate) const PAIR_HEAD: &str = "board ";
+
 fn both<T>(board: &Repo, home: &Repo, board_plan: &mut dyn FnMut(&mut Edits) -> Result<Planned<T>, PmError>,
     home_plan: &mut dyn FnMut(&T, &mut Edits) -> Result<(), PmError>) -> Result<Result<Recorded<T>, Exit>, PmError> {
     let mut prepare_home = |done: &T, message: &str, tip: &str| {
         home.prepare(&mut |edits| {
             edits.board_tip = Some(tip.to_string());
             home_plan(done, edits)?;
-            Ok(Planned::Go { message: message.to_string(), done: () })
+            Ok(Planned::Go { message: format!("{message}\n\n{}", pair_line(tip)), done: () })
         })
     };
     for _ in 0..TRIES {
@@ -1914,6 +1958,41 @@ pub fn changed_paths(ctx: &Ctx, place: Place, among: Option<&[PathBuf]>) -> Resu
 /// HEAD 에 커밋된 그 파일의 글. 없으면(첫 커밋 앞 포함) None.
 pub fn committed_text(ctx: &Ctx, place: Place, path: &Path) -> Result<Option<String>, PmError> {
     text_at(ctx, place, "HEAD", path)
+}
+
+/// 그 자리의 저장소의 폴더. PM 홈이 git 저장소의 뿌리인지도 본다.
+pub(crate) fn git_at(ctx: &Ctx, place: Place) -> Result<PathBuf, PmError> {
+    Ok(Repo::open(ctx, place)?.root)
+}
+
+/// 커밋 하나가 바꾼 파일의 앞뒤 글. 없던 파일의 앞과 지운 파일의 뒤는 None 이다.
+pub(crate) struct FileChange {
+    pub path: PathBuf,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+/// git 은 `diff-tree` 한 번과 글마다 `cat-file` 한 번이다. board 포인터는 뺀다.
+pub(crate) fn commit_changes(ctx: &Ctx, place: Place, commit: &str) -> Result<Vec<FileChange>, PmError> {
+    let repo = Repo::open(ctx, place)?;
+    let git = repo.git();
+    let out = git.accept(None, &["diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--ignore-submodules=all", commit], &[0])?.stdout;
+    let text = |blob: &str| git.accept(None, &["cat-file", "blob", blob], &[0]).map(|output| output.stdout);
+    let mut found = Vec::new();
+    let mut tokens = out.split('\0');
+    while let (Some(meta), Some(rel)) = (tokens.next().filter(|meta| !meta.is_empty()), tokens.next()) {
+        let fields: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+        let [old_mode, new_mode, old, new, status] = fields.as_slice() else {
+            return Err(EngineError::new("값 오류", format!("diff-tree 출력을 읽지 못했다: {meta}")).into());
+        };
+        if [old_mode, new_mode].contains(&&POINTER_MODE) {
+            continue;
+        }
+        let before = if *status == "A" { None } else { Some(text(old)?) };
+        let after = if *status == "D" { None } else { Some(text(new)?) };
+        found.push(FileChange { path: repo.at(rel), before, after });
+    }
+    Ok(found)
 }
 
 fn text_at(ctx: &Ctx, place: Place, commit: &str, path: &Path) -> Result<Option<String>, PmError> {

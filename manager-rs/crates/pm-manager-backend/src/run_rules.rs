@@ -1,4 +1,4 @@
-//! `run` 이 부를 수 있는 `pm` 명령: 앞 낱말 묶음의 정확 일치와 파괴적 제거의 `--force` 거절, 그리고 이름 바꾸기 미리보기의 인자.
+//! `run` 이 부를 수 있는 `pm` 명령: 앞 낱말 묶음의 정확 일치와 파괴적 제거의 `--force` 거절, 그리고 미리보기의 인자.
 //!
 //! 앞 토큰 하나(`repo`, `task`)만 보면 그 무리 전체(`repo remove` 등)가 열리므로 묶음 전체를 맞춘다. `--force` 는 `config worktree
 //! remove` 에서만 막는다(값 꼴 `--force=…` 포함). 열린 기록을 닫는 강제(`config release … --force`, `config task close`)와 맡은 일이 있는
@@ -6,7 +6,7 @@
 //! 미리보기에서 엔진이 준 낱말이 argv 에 실려 올 뿐이다.
 
 use crate::failure::Failure;
-use pm_manager_model::ErrorKind;
+use pm_manager_model::{ErrorKind, FIX_COMMANDS};
 
 /// 화면이 부르는 명령의 앞 낱말(`pm` 뒤. 목록 차례가 거절 글의 차례다).
 const ALLOWED_COMMANDS: [&[&str]; 18] = [
@@ -29,7 +29,7 @@ const ALLOWED_COMMANDS: [&[&str]; 18] = [
     &["config", "verify"],
     &["session", "end"],
 ];
-/// 이름 바꾸기 넷. `run` 도 받고, 미리보기는 이것만 받는다.
+/// 이름 바꾸기 넷. 미리보기는 이것과 고치는 명령 넷(`FIX_COMMANDS`)만 받고, `run` 도 둘 다 받는다.
 const RENAME_COMMANDS: [&[&str]; 4] = [
     &["config", "task", "rename"],
     &["session", "rename"],
@@ -54,7 +54,7 @@ fn matched_in(commands: &[&'static [&'static str]], argv: &[String]) -> Option<&
 }
 
 pub(crate) fn matched_command(argv: &[String]) -> Option<&'static [&'static str]> {
-    matched_in(&ALLOWED_COMMANDS, argv).or_else(|| matched_in(&RENAME_COMMANDS, argv))
+    [&ALLOWED_COMMANDS[..], &RENAME_COMMANDS, &FIX_COMMANDS].into_iter().find_map(|commands| matched_in(commands, argv))
 }
 
 /// `--force` 를 막는 명령에서만 그 토큰 — 값 꼴(`--force=…`)과 엔진이 같은 옵션으로 읽는 줄임 꼴(`--forc`, `--fo`, `--f`,
@@ -81,8 +81,8 @@ fn not_called(argv: &[String], commands: &[&[&[&str]]]) -> Failure {
 
 /// 미리보기의 인자: 명령의 낱말 바로 뒤에 `--dry-run --json` 을 넣는다. 사람이 친 글이 무엇이든 그 앞에 있어 바꾸는 명령이 되지 않는다.
 pub(crate) fn preview_args(argv: &[String]) -> Result<Vec<&str>, Failure> {
-    let Some(command) = matched_in(&RENAME_COMMANDS, argv) else {
-        return Err(not_called(argv, &[&RENAME_COMMANDS]));
+    let Some(command) = matched_in(&RENAME_COMMANDS, argv).or_else(|| matched_in(&FIX_COMMANDS, argv)) else {
+        return Err(not_called(argv, &[&RENAME_COMMANDS, &FIX_COMMANDS]));
     };
     let typed = argv[command.len()..].iter().map(String::as_str);
     Ok(command.iter().copied().chain(PREVIEW_FLAGS).chain(typed).collect())
@@ -91,7 +91,7 @@ pub(crate) fn preview_args(argv: &[String]) -> Result<Vec<&str>, Failure> {
 /// 띄우기 전 확인 — 허용 밖은 F10, `config worktree remove` 의 `--force` 는 F11.
 pub(crate) fn checked_argv(argv: &[String]) -> Result<(), Failure> {
     if matched_command(argv).is_none() {
-        return Err(not_called(argv, &[&ALLOWED_COMMANDS, &RENAME_COMMANDS]));
+        return Err(not_called(argv, &[&ALLOWED_COMMANDS, &RENAME_COMMANDS, &FIX_COMMANDS]));
     }
     if let Some(flag) = forbidden_flag(argv) {
         return Err(Failure::refused(
@@ -113,7 +113,7 @@ mod tests {
     }
 
     /// 화면이 실제로 보내는 argv 꼴 — 명령마다 하나.
-    const SCREEN_ARGV: [&[&str]; 22] = [
+    const SCREEN_ARGV: [&[&str]; 26] = [
         &["config", "status", "--json"],
         &["config", "repo", "list"],
         &["config", "repo", "add", "app", "--git", "/tmp/app.git", "--protected", "main"],
@@ -136,6 +136,10 @@ mod tests {
         &["session", "rename", "developer-order", "developer-cart", "--task", "main"],
         &["board", "reid", "T-0012=T-0112"],
         &["board", "prefix", "rename", "ACME", "SHOP", "--user-ack", "SHOP"],
+        &["board", "edit", "--json", "T-0421", "--move-to=coupon"],
+        &["board", "discard", "--json", "T-0421", "--reason=--force"],
+        &["board", "reopen", "--json", "T-0421", "--reason=필요하다"],
+        &["undo", "--json", "1a2b3c4"],
     ];
 
     #[test]
@@ -144,7 +148,7 @@ mod tests {
             assert_eq!(checked_argv(&argv(tokens)), Ok(()), "{tokens:?}");
         }
         let matched: Vec<_> = SCREEN_ARGV.iter().map(|tokens| matched_command(&argv(tokens)).expect("허용")).collect();
-        assert_eq!(matched, [&ALLOWED_COMMANDS[..], &RENAME_COMMANDS[..]].concat());
+        assert_eq!(matched, [&ALLOWED_COMMANDS[..], &RENAME_COMMANDS[..], &FIX_COMMANDS[..]].concat());
     }
 
     #[test]
@@ -153,12 +157,13 @@ mod tests {
                        &["config", "task", "archive", "t1"], &["config", "worktree"], &["config", "worktree", "list"], &["config", "statusx"],
                        &["--home", "/x", "config", "status"], &["repo", "list"], &["task", "end", "t1"], &["session"],
                        &["session", "assign", "developer", "T-0001"], &["session", "send", "developer", "글"], &["board", "new", "글"],
+                       &["board", "claim", "T-0001"], &["board", "complete", "T-0001"], &["board", "unclaim", "T-0001"], &["board", "cluster", "new", "x"],
                        &["board", "prefix"], &["board", "prefix", "merge", "a", "b"]] {
             assert_eq!(matched_command(&argv(tokens)), None, "{tokens:?}");
         }
     }
 
-    /// 미리보기는 이름 바꾸기만 받고, 깃발이 사람이 친 글보다 앞에 있다.
+    /// 미리보기는 이름 바꾸기와 고치는 명령만 받고, 깃발이 사람이 친 글보다 앞에 있다.
     #[test]
     fn the_preview_flags_come_before_what_a_person_typed() {
         for (tokens, want) in [
@@ -166,10 +171,12 @@ mod tests {
             (&["board", "prefix", "rename", "--", "x"], &["board", "prefix", "rename", "--dry-run", "--json", "--", "x"]),
             (&["config", "task", "rename", "a", "b c"], &["config", "task", "rename", "--dry-run", "--json", "a", "b c"]),
             (&["session", "rename", "a", "b", "--task", "t"], &["session", "rename", "--dry-run", "--json", "a", "b", "--task", "t"]),
+            (&["board", "discard", "T-1", "--reason=--json"], &["board", "discard", "--dry-run", "--json", "T-1", "--reason=--json"]),
+            (&["undo", "1a2b3c4"], &["undo", "--dry-run", "--json", "1a2b3c4"]),
         ] {
             assert_eq!(preview_args(&argv(tokens)).expect("미리보기"), want, "{tokens:?}");
         }
-        for tokens in [&["session", "end", "developer"][..], &["config", "task", "end", "t1"], &["board", "prefix", "merge", "a", "b"], &[]] {
+        for tokens in [&["session", "end", "developer"][..], &["config", "task", "end", "t1"], &["board", "prefix", "merge", "a", "b"], &["board", "claim", "T-1"], &[]] {
             assert_eq!(preview_args(&argv(tokens)).unwrap_err().kind, ErrorKind::NotAllowed, "{tokens:?}");
         }
     }
@@ -199,7 +206,7 @@ mod tests {
             r#"config repo list · config repo add · config repo protected · config worktree add · config worktree remove · "#,
             r#"config worktree prune-stale · config add-harness · config alloc · config release · config task new · config task close · "#,
             r#"config task prefix · config task end · config task reopen · config task todo · config verify · session end · "#,
-            r#"config task rename · session rename · board reid · board prefix rename)","stderr":"","rc":2}}"#));
+            r#"config task rename · session rename · board reid · board prefix rename · board edit · board discard · board reopen · undo)","stderr":"","rc":2}}"#));
         let empty = checked_argv(&[]).unwrap_err();
         assert!(empty.message.starts_with("화면이 부르는 pm 명령이 아니다: (빈 인자) (허용: config status · "), "{}", empty.message);
         let force = checked_argv(&argv(&["config", "worktree", "remove", "s", "--force=1"])).unwrap_err();

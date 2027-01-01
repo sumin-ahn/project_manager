@@ -2,8 +2,7 @@
 //!
 //! 상태의 말, 확인할 까닭, 설정과 다른지는 엔진이 준 칸 그대로다. 화면은 차례와 색만 정하고, 끝내기 앞에서 사람이 본 줄과 지금 줄을 견준다.
 
-use crate::api::BridgeError;
-use crate::error_kind::ErrorKind;
+use crate::entry::Listed;
 use crate::status::Dot;
 use serde::Deserialize;
 
@@ -87,20 +86,7 @@ pub struct SessionsDocument {
 }
 
 /// 고른 프로젝트의 마지막 목록.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SessionsEntry {
-    pub document: Option<SessionsDocument>,
-    pub error: Option<BridgeError>,
-}
-
-/// 실패하면 마지막 목록을 두고 까닭을 붙인다. `not-allowed` 는 그 프로젝트에 쓰기가 도는 중이라 마지막 값 그대로다(끝나면 다시 읽는다).
-pub fn merged_sessions(previous: &SessionsEntry, reply: Result<SessionsDocument, BridgeError>) -> SessionsEntry {
-    match reply {
-        Ok(document) => SessionsEntry { document: Some(document), error: None },
-        Err(error) if error.kind == ErrorKind::NotAllowed.as_str() => previous.clone(),
-        Err(error) => SessionsEntry { document: previous.document.clone(), error: Some(error) },
-    }
-}
+pub type SessionsEntry = Listed<SessionsDocument>;
 
 /// 그 task 의 세션(빈 글이면 프로젝트의 세션). 확인이 필요한 것이 앞이고 나머지 차례는 그대로다.
 pub fn sessions_of(document: &SessionsDocument, task: &str) -> Vec<SessionRow> {

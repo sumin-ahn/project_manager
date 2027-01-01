@@ -544,7 +544,7 @@ fn retired_settings_leave_with_their_values() {
     for shown in ["delegate.enabled=false", "delegate.timeout=900", "delegate.developer.fallback.harness=codex", "additional_reviewer.mode=auto", "시험 역할에 developer 의 값을 넣음 delegate.qa.harness=claude, delegate.qa.model=sonnet"] {
         assert!(run.out.contains(shown), "{shown}\n{}", run.out);
     }
-    assert!(run.out.contains("  [알림] 1.x 에서 위임을 꺼 두었다(false).") && run.out.contains("`pm board tier <티켓> pm-direct`"), "{}", run.out);
+    assert!(run.out.contains("  [알림] 1.x 에서 위임을 꺼 두었다(false).") && run.out.contains("`pm board edit <티켓> --tier pm-direct`"), "{}", run.out);
     let status = ran(&home, &["config", "status", "--json"]);
     let conf = loads(&status.out).unwrap().get("conf").cloned().unwrap();
     assert_eq!(conf.get("unknown"), Some(&JValue::Arr(Vec::new())), "{}", status.out);

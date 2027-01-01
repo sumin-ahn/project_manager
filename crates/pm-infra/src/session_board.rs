@@ -14,7 +14,7 @@ use crate::stores::{load_rounds, rounds_dir, RoundsLoadError};
 use crate::ticket_access::ticket_ownership;
 use crate::ticket_store::{find_ticket_exact, load_error, load_ticket};
 use pm_core::cluster_rules::ticket_cluster;
-use pm_core::design_rules::{design_gap, design_state, is_design_review, DesignGap, DESIGN_INVALID, DESIGN_REQUIRED, DESIGN_VALUE_FORMS};
+use pm_core::design_rules::{design_gap, design_state, is_design_review, DesignGap, DESIGN_INVALID, DESIGN_REQUIRED};
 use pm_core::exit::{EngineError, PmError};
 use pm_core::review::refused_marker_present;
 use pm_core::review_state::{last_reviews, parse_pm_review_accepted, repeated_findings, review_engine_error, review_resolution_input_problem, ReviewAccepted};
@@ -132,7 +132,7 @@ impl TicketFacts {
         let design = self.front.get("design").unwrap_or(&Value::Null);
         let state = design_state(design);
         if state == DESIGN_INVALID {
-            return Ok(Err(format!("{} 의 design 값 {:?} 를 읽을 수 없다. 머리말을 {DESIGN_VALUE_FORMS} 중 하나로 고친다", self.id, py_str(design))));
+            return Ok(Err(format!("{} 의 design 값 {:?} 를 읽을 수 없다. 고치기: `pm board edit {} --design required`(설계가 필요 없으면 n/a)", self.id, py_str(design), self.id)));
         }
         let design_of = |found: ReviewAccepted| -> Vec<(u64, bool)> {
             found.accepted.iter().zip(&found.seen).map(|((finding, _), seen)| (*seen, finding.design_change || finding.classification == DESIGN_FINDING)).collect()

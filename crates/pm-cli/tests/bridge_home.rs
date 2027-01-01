@@ -480,7 +480,7 @@ fn every_command_shown_instead_is_accepted() {
     ran(&home, &["update", "--finish"]);
     let map = command_map();
     let shown: BTreeSet<&str> = map.marks.iter().chain(&map.gone_tools).filter_map(|(_, instead)| instead.as_deref()).chain(map.skills.iter().map(|(_, new)| new.as_str())).flat_map(|cell| cell.split(", ")).collect();
-    let samples = [("<task>", "main"), ("<티켓>", "T-0001"), ("<세션>", "developer"), ("<묶음>", "group"), ("<판>", "v9.9.9"), ("<제목>", "x"), ("<한 줄>", "x"), ("<이름>", "x"), ("<글>", "x"), ("<주제>", "topic"), ("<까닭>", "x")];
+    let samples = [("<task>", "main"), ("<티켓>", "T-0001"), ("<세션>", "developer"), ("<묶음>", "group"), ("<판>", "v9.9.9"), ("<제목>", "x"), ("<한 줄>", "x"), ("<이름>", "x"), ("<글>", "x"), ("<주제>", "topic"), ("<까닭>", "x"), ("<번호>", "1"), ("<영문 이름>", "x")];
     let mut called = 0;
     for command in shown {
         if command == ".project_manager/wiki/pm_role.md" {

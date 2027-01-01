@@ -6,7 +6,7 @@
 use dioxus::prelude::*;
 use pm_manager_model::{BridgeError, CheckEntry, ConfKeysDocument, Project, ConfSection, ConfValues, Edits, Entry, RenameTarget, SessionsEntry, SettingsEntry, SlotParent,
                        SlotRemote as SlotRemoteValue, SlotUpstream, StatusDocument, VerifyEffective, VerifySource};
-use pm_manager_ui::{AppBridge, AppCalls, AreaState, ConfigTab, ConfirmDialog, Header, NewProjectDialog, ProjectList, RefreshBar, ProjectRun, ProjectRunProvider, QuestionMode, ReceivedOutput, Runner, SessionBridge, SessionCalls,
+use pm_manager_ui::{AppBridge, AppCalls, AreaState, ConfigTab, ConfirmDialog, Header, NewProjectDialog, ProjectList, RefreshBar, ProjectRun, ProjectRunProvider, QuestionMode, ReceivedOutput, Runner, HomeBridge, HomeCalls,
                     SessionTable, SettingsBridge, SettingsCalls,
                     SettingsTab, SlotLine, SlotRowActions, SlotTableAllocate, StatusTab, TaskRowActions, UpdateBridge,
                     UpdateCalls, UpdateTab};
@@ -21,15 +21,17 @@ fn WithRun(document: StatusDocument, children: Element) -> Element {
     let on_changed = use_callback(|_: String| panic!("문자열 그리기 시험은 다시 읽기를 부르지 않는다"));
     let runner = use_hook(|| Runner::new(|_, _| panic!("문자열 그리기 시험은 뒤쪽을 부르지 않는다")));
     let run = ProjectRun { runner, path: DEMO.to_string(), status: Some(document), on_changed, now: NOW_MS,
-                           sessions: still_sessions(), visible: true };
+                           home: still_sessions(), visible: true };
     rsx! { ProjectRunProvider { run: Some(run), {children} } }
 }
 
 /// 문자열 그리기 시험의 세션 바깥: 효과가 돌지 않으므로 불리면 멈춘다.
-fn still_sessions() -> SessionBridge {
-    SessionBridge::new(SessionCalls {
-        list: Box::new(|_| panic!("문자열 그리기 시험은 세션 목록을 읽지 않는다")),
-        rename_preview: Box::new(|_, _| panic!("문자열 그리기 시험은 미리보기를 부르지 않는다")),
+fn still_sessions() -> HomeBridge {
+    HomeBridge::new(HomeCalls {
+        sessions: Box::new(|_| panic!("문자열 그리기 시험은 세션 목록을 읽지 않는다")),
+        tickets: Box::new(|_, _| panic!("문자열 그리기 시험은 티켓을 읽지 않는다")),
+        ticket: Box::new(|_, _, _| panic!("문자열 그리기 시험은 티켓을 읽지 않는다")),
+        preview: Box::new(|_, _| panic!("문자열 그리기 시험은 미리보기를 부르지 않는다")),
         copy: Box::new(|_| panic!("문자열 그리기 시험은 복사하지 않는다")),
     })
 }
@@ -997,4 +999,17 @@ fn session_table_folds_files_and_tells_missing_from_empty() {
     let failed = session_table("demo", entry);
     assert!(text(&element(&failed, "sessions-error-demo").expect("까닭")).contains("종료 코드 1"), "{failed}");
     assert!(element(&failed, "session-3").is_some(), "마지막 목록은 남는다");
+}
+
+// ── 티켓 ──
+
+/// 차례는 보드, 티켓, task 탭이다. 읽기 전에는 읽는 중이라고 하고, 버튼은 고른 것이 있어야 나온다.
+#[test]
+fn tickets_stand_between_the_board_and_the_tasks() {
+    let html = in_run(rsx! { StatusTab { light: entry(fixture()), heavy: entry(fixture()), remote: None } });
+    let at = |testid: &str| html.find(&format!(r#"data-testid="{testid}""#)).unwrap_or_else(|| panic!("{testid}: {html}"));
+    let first_task = html.find(r#"data-testid="task-tab-"#).expect("task 탭");
+    assert!(html.find("보드").expect("보드") < at("tickets") && at("tickets") < first_task);
+    let section = text(&element(&html, "tickets").expect("티켓 절"));
+    assert!(section.contains("읽는 중") && !section.contains("없다") && element(&html, "tickets-move").is_none() && element(&html, "ticket-detail").is_none(), "{section}");
 }

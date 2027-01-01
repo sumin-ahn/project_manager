@@ -8,6 +8,7 @@ use crate::board::read_home;
 use crate::cli::LintArgs;
 use pm_core::exit::{Exit, PmError};
 use pm_core::lint_report::{refresh_count_line, render_lint_report};
+use pm_core::ticket_lint::fix_lines;
 use pm_infra::board_dashboard::{refresh_board, BOARD_FILE_NAME};
 use pm_infra::ctx::Ctx;
 use pm_infra::paths::{rel_to_repo, wiki_dir};
@@ -20,9 +21,7 @@ pub fn cmd_lint(ctx: &Ctx, args: &LintArgs) -> Result<Exit, PmError> {
     let mut findings = lint_tickets(&lint)?;
     findings.extend(removed_lint_hook_findings(&home)?);
     let report = render_lint_report(&findings, args.blocking);
-    for line in &report.stdout {
-        ctx.out.line(line);
-    }
+    report.stdout.iter().chain(&fix_lines(&findings)).for_each(|line| ctx.out.line(line));
     Ok(if report.exit == 0 { Exit::Success } else { Exit::Rejected })
 }
 

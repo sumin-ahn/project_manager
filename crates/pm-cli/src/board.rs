@@ -22,7 +22,7 @@ use pm_infra::fnmatch::glob_names;
 use pm_infra::git::GitRunner;
 use pm_infra::out::Out;
 use pm_infra::paths::{
-    board_root_at, display, has_area_registry, home_at, resolve_read_board, tickets_dir,
+    board_root_at, display, has_area_registry, home_at, rel_to_repo, resolve_read_board, tickets_dir,
 };
 use pm_infra::lease_store::{session_name, user_name};
 use pm_infra::pool_store::read_records;
@@ -30,10 +30,14 @@ use pm_infra::session_board::{hidden_line, hidden_rounds};
 use pm_infra::session_store::caller;
 use pm_infra::stores::{areas_rows, load_rounds, RoundsLoadError};
 use pm_infra::ticket_access::{distinct_ticket_users, validate_actor_task};
-use pm_infra::ticket_store::{find_ticket, load_ticket_soft, name_order, FindTicketError};
+use pm_infra::ticket_links::{counted, links_to, mentions, relations, row, Mention, Row};
+use pm_infra::ticket_store::{find_ticket, load_ticket_mapping, load_ticket_soft, name_order, FindTicketError};
 use pm_pycompat::pyfmt::py_str;
+use pm_pycompat::pyjson::{dumps, JValue, JsonLayout};
 use pm_pycompat::pyyaml::Value;
 use std::path::{Path, PathBuf};
+
+const DISCARDED: &str = "discarded";
 
 /// Python 이 잡지 않는 `TypeError` — traceback 대신 엔진 오류 한 줄.
 fn type_error(error: PyTypeError) -> PmError {
@@ -42,6 +46,11 @@ fn type_error(error: PyTypeError) -> PmError {
 
 /// `_read_home` — 읽기 명령의 Home 과 첫 줄 대상 저장소 안내.
 pub(crate) fn read_home(base: &Home, subcommand: &str, out: &Out) -> Result<Home, PmError> {
+    home_to_read(base, subcommand, Some(out))
+}
+
+/// 읽기 명령의 Home. 대상 저장소의 줄은 `out` 이 있을 때만 낸다(JSON 에는 섞지 않는다).
+fn home_to_read(base: &Home, subcommand: &str, out: Option<&Out>) -> Result<Home, PmError> {
     let (root, data_home) = resolve_read_board(base).map_err(path_failure)?;
     let role = if data_home.is_some() {
         "worktree"
@@ -55,8 +64,10 @@ pub(crate) fn read_home(base: &Home, subcommand: &str, out: &Out) -> Result<Home
         let inputs = read_pm_inputs(subcommand).expect("읽기 명령의 입력 표");
         text.push_str(&format!(" → PM 입력 대상 저장소: {} (PM 홈 대체 입력: {inputs})", display(pm_home)));
     }
-    out.line(&text);
-    out.flush();
+    if let Some(out) = out {
+        out.line(&text);
+        out.flush();
+    }
     if let Some(pm_home) = data_home {
         return Ok(home_at(&base.root, Some(&pm_home), Some(&root))?);
     }
@@ -80,12 +91,12 @@ fn ticket_paths_in(os: Os, dir: &Path) -> Result<Vec<PathBuf>, PmError> {
 
 /// `cmd_list`.
 pub fn cmd_list(ctx: &Ctx, args: &ListArgs) -> Result<Exit, PmError> {
-    list_tickets(ctx, args, true)
+    list_tickets(ctx, args, !args.json)
 }
 
 /// 티켓 목록. `freshness` 가 거짓이면 board 를 원격과 견준 줄을 만들지 않는다.
 pub(crate) fn list_tickets(ctx: &Ctx, args: &ListArgs, freshness: bool) -> Result<Exit, PmError> {
-    let home = &read_home(&ctx.home, "list", ctx.out)?;
+    let home = &home_to_read(&ctx.home, "list", (!args.json).then_some(ctx.out))?;
     let (out, env, git) = (ctx.out, ctx.env, ctx.git);
     let explicit_mine = args.mine;
     let task_lens = args.task.as_deref();
@@ -191,6 +202,13 @@ pub(crate) fn list_tickets(ctx: &Ctx, args: &ListArgs, freshness: bool) -> Resul
     if freshness {
         print_board_freshness(home, env, git, out)?;
     }
+    if args.json {
+        let ctx = &Ctx { home: home.clone(), ..*ctx };
+        let records = read_records(home).map_err(EngineError::from)?;
+        let tickets = rows.iter().map(|(status, fm, path)| Ok(JValue::Obj(row(ctx, &records, status, fm, path)?.fields()))).collect::<Result<Vec<_>, PmError>>()?;
+        print_json(out, vec![("tickets".to_string(), JValue::Arr(tickets))]);
+        return Ok(Exit::Success);
+    }
     if rows.is_empty() {
         out.line("(no tickets)");
         return Ok(Exit::Success);
@@ -227,7 +245,7 @@ fn print_board_freshness(home: &Home, env: &Env, git: &dyn GitRunner, out: &Out)
 
 /// `cmd_show`. 티켓이 없으면 `ticket not found: <ID>` 와 인자 오류(2).
 pub fn cmd_show(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
-    let home = &read_home(&ctx.home, "show", ctx.out)?;
+    let home = &home_to_read(&ctx.home, "show", (!args.json).then_some(ctx.out))?;
     let (out, env, git, id) = (ctx.out, ctx.env, ctx.git, args.id.as_str());
     let (status, path) = match find_ticket(home, id, out) {
         Ok(found) => found,
@@ -237,11 +255,17 @@ pub fn cmd_show(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
         }
         Err(FindTicketError::Engine(error)) => return Err(error.into()),
     };
+    let read = &Ctx { home: home.clone(), ..*ctx };
+    if args.json {
+        return show_json(read, args, &status, &path);
+    }
     if board_git::enabled(home, env)? && board_git::upstream(git, home)?.is_some() {
         let verified = print_board_freshness(home, env, git, out)?;
         print_ticket_remote_mismatch(home, env, git, out, id, &status, verified)?;
     }
-    out.line(&format!("-- {id} ({status}/) --\n"));
+    out.line(&format!("-- {id} ({status}/) --"));
+    relation_lines(read, args, &status, &path)?.iter().for_each(|line| out.line(line));
+    out.line("");
     let body = pm_infra::fs::read_text(&path).map_err(EngineError::from)?;
     out.line(&body);
     // 판정을 내지 않은 리뷰 세션에는 그 티켓의 구현 라운드를 보이지 않는다.
@@ -274,6 +298,69 @@ pub fn cmd_show(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
             out.line(&format!("-- 돌려받지 않은 라운드 {}건: {} --", pending.len(), pending.join(", ")));
         }
     }
+    Ok(Exit::Success)
+}
+
+/// 앱이 읽는 JSON 의 판.
+const JSON_SCHEMA: i128 = 1;
+
+fn print_json(out: &Out, mut fields: Vec<(String, JValue)>) {
+    fields.insert(0, ("schema".to_string(), JValue::Int(JSON_SCHEMA)));
+    out.machine_line(&dumps(&JValue::Obj(fields), JsonLayout::OneLine));
+}
+
+/// `show` 의 첫머리. 버린 까닭과 이어진 티켓이고, 있는 것만 적는다. `--links` 면 적은 티켓과 적은 곳을 더한다.
+fn relation_lines(ctx: &Ctx, args: &ShowArgs, status: &str, path: &Path) -> Result<Vec<String>, PmError> {
+    let id = args.id.as_str();
+    // 머리말을 읽을 수 없는 티켓도 글은 보인다.
+    let Some((fm, _)) = load_ticket_soft(&ctx.home, path, ctx.out) else { return Ok(Vec::new()) };
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    let (this, found) = (row(ctx, &records, status, &fm, path)?, relations(ctx, &records, id)?);
+    let mut lines = Vec::new();
+    lines.extend((status == DISCARDED).then(|| format!("버린 티켓이다. {}", this.ended)));
+    let mut part = |head: &str, rows: &[Row]| lines.extend((!rows.is_empty()).then(|| format!("{head}: {}", rows.iter().map(Row::line).collect::<Vec<_>>().join(", "))));
+    part("까닭에 적힌 티켓", &found.taken_by);
+    part("먼저 끝낼 티켓", &found.waits_for);
+    part("이 티켓을 기다리는 티켓", &found.waited_by);
+    if !found.cluster_members.is_empty() {
+        lines.push(format!("묶음 {}: {}", this.cluster, found.cluster_members.join(", ")));
+    }
+    if args.links {
+        let to = links_to(ctx, &records, id)?;
+        lines.push(format!("이 티켓이 적은 티켓 {}", to.len()));
+        lines.extend(to.iter().map(|row| format!("  {}", row.line())));
+        let from = mentions(ctx, &[id.to_string()])?.remove(id).unwrap_or_default();
+        lines.push(format!("이 티켓을 적은 파일 {}{}", from.len(), if from.is_empty() { String::new() } else { format!(" ({})", counted(ctx, &from)) }));
+        let more = |count: usize| if count > 1 { format!(" (모두 {count}곳)") } else { String::new() };
+        lines.extend(from.iter().map(|found| format!("  {}:{}{}  {}", found.path, found.line, more(found.count), found.text)));
+    }
+    Ok(lines)
+}
+
+fn show_json(ctx: &Ctx, args: &ShowArgs, status: &str, path: &Path) -> Result<Exit, PmError> {
+    let id = args.id.as_str();
+    let (fm, body) = load_ticket_mapping(&ctx.home, path)?;
+    let records = read_records(&ctx.home).map_err(EngineError::from)?;
+    let (mut fields, found) = (row(ctx, &records, status, &fm, path)?.fields(), relations(ctx, &records, id)?);
+    let links = |rows: &[Row]| JValue::Arr(rows.iter().map(Row::link).collect());
+    let (to, from) = if args.links {
+        let from = mentions(ctx, &[id.to_string()])?.remove(id).unwrap_or_default();
+        (links(&links_to(ctx, &records, id)?), JValue::Arr(from.iter().map(Mention::json).collect()))
+    } else {
+        (JValue::Null, JValue::Null)
+    };
+    let more = [
+        ("path", JValue::Str(rel_to_repo(&ctx.home, path).replace('\\', "/"))),
+        ("body", JValue::Str(body)),
+        ("waits_for", links(&found.waits_for)),
+        ("waited_by", links(&found.waited_by)),
+        ("taken_by", links(&found.taken_by)),
+        ("cluster_members", JValue::Arr(found.cluster_members.into_iter().map(JValue::Str).collect())),
+        ("links_to", to),
+        ("links_from", from),
+    ];
+    fields.extend(more.into_iter().map(|(key, value)| (key.to_string(), value)));
+    print_json(ctx.out, fields);
     Ok(Exit::Success)
 }
 

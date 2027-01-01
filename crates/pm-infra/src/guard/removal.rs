@@ -19,7 +19,7 @@ const GIT_MARKER: &str = ".git";
 /// 정적으로 풀 수 없는 경로 글자 — 셸 펼침과 glob.
 const SPECIAL_CHARS: [char; 5] = ['$', '`', '*', '?', '['];
 /// 티켓과 라운드 파일을 옮기거나 지우려는 셸 명령에 보이는 글.
-const TICKET_COMMANDS: &str = "티켓과 라운드 파일은 손으로 지우거나 옮기지 않는다. 대신:\n  잡기: pm board claim <티켓>\n  끝내기: pm finish --cluster <묶음> --task <task> --why '<까닭>'\n  그만두기: pm board discard <티켓> dropped --reason '<까닭>'";
+const TICKET_COMMANDS: &str = "티켓과 라운드 파일은 손으로 지우거나 옮기지 않는다. 대신:\n  잡기: pm board claim <티켓>\n  끝내기: pm finish --cluster <묶음> --task <task> --why '<까닭>'\n  그만두기: pm board discard <티켓> --reason '<까닭>'";
 
 /// `_protected_removal_entries(pm_home)` — `work/` 아래 linked worktree(`.git` 파일이 있는 폴더)와 그 `.git`, 그리고 `.repos/`.
 fn protected_removal_entries(pm_home: &Path) -> Result<Vec<(PathBuf, ProtectedKind)>, EngineError> {

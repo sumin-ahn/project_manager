@@ -173,7 +173,7 @@ fn submit_finish_and_handoff_wait_for_a_rename() {
 #[test]
 fn board_writes_called_during_a_rename_do_not_run() {
     for (tag, rename, other) in [
-        ("swap-tier", &["board", "reid", "T-0001=T-0002", "T-0002=T-0001"][..], &["board", "tier", "T-0001", "hard"][..]),
+        ("swap-tier", &["board", "reid", "T-0001=T-0002", "T-0002=T-0001"][..], &["board", "edit", "T-0001", "--tier", "hard"][..]),
         ("task-claim", &["config", "task", "rename", TASK, "coupon"], &["board", "claim", "T-0003", "--task", TASK]),
         ("task-todo", &["config", "task", "rename", TASK, "coupon"], &["config", "task", "todo", "add", TASK, "할 일"]),
     ] {
@@ -211,7 +211,7 @@ fn board_writes_share_the_name_lock() {
     let lab = SessionLab::opened("claude", "rename-shared");
     let lock = pm_infra::paths::names_lock_file(&lab.engine_home(), None);
     let held = pm_infra::fs::hold_now(&lock, true).unwrap().unwrap();
-    lab.pm(Some(PM_SESSION), &["board", "tier", "T-0001", "hard"]).ok();
+    lab.pm(Some(PM_SESSION), &["board", "edit", "T-0001", "--tier", "hard"]).ok();
     lab.pm(Some(PM_SESSION), &["config", "task", "todo", "add", TASK, "할 일"]).ok();
     drop(held);
     let held = std::cell::RefCell::new(None);

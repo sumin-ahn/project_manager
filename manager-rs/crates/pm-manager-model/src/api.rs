@@ -771,12 +771,16 @@ impl TryFrom<UpdateCheckWire> for UpdateCheckDocument {
 pub enum Call {
     ListProjects,
     Status { path: String, with_board: bool, with_adapters: bool, with_remote: bool },
-    /// 그 사본의 `pm <argv…>` 한 번 (현황 탭 행 동작과 세션 표, 구성 탭, 이름 바꾸기 창).
+    /// 그 사본의 `pm <argv…>` 한 번 (현황 탭 행 동작, 티켓, 세션 표, 구성 탭, 이름 바꾸기 창).
     Run { path: String, argv: Vec<String> },
     /// 그 홈의 세션 목록 (`pm session list --json`).
     SessionList { path: String },
-    /// 이름 바꾸기의 미리보기 (`argv` 의 명령에 `--dry-run --json`). 이름과 번호를 바꾸지 않는다.
-    RenamePreview { path: String, argv: Vec<String> },
+    /// 그 홈의 티켓 목록 (`pm board list --all --json`). `ended` 면 끝나고 버린 것까지다.
+    TicketList { path: String, ended: bool },
+    /// 티켓 하나 (`pm board show <번호> --json`). `links` 면 적은 곳도 읽는다.
+    TicketShow { path: String, id: String, links: bool },
+    /// 고치는 명령과 이름 바꾸기의 미리보기 (`argv` 의 명령에 `--dry-run --json`). 아무것도 바꾸지 않는다.
+    Preview { path: String, argv: Vec<String> },
     /// 그 사본의 키 레지스트리 (`pm local-conf --keys --json`).
     ConfKeys { path: String },
     /// 그 사본의 local.conf 값.
@@ -820,7 +824,9 @@ impl Call {
             Call::Status { .. } => "status",
             Call::Run { .. } => "run",
             Call::SessionList { .. } => "session_list",
-            Call::RenamePreview { .. } => "rename_preview",
+            Call::TicketList { .. } => "ticket_list",
+            Call::TicketShow { .. } => "ticket_show",
+            Call::Preview { .. } => "preview",
             Call::ConfKeys { .. } => "conf_keys",
             Call::ConfValues { .. } => "conf_values",
             Call::ConfSave { .. } => "conf_save",
@@ -841,7 +847,7 @@ impl Call {
         }
     }
 
-    /// `status` 의 인자 순서는 `[path, with_board, with_adapters, with_remote]`, `run` 과 `rename_preview` 는 `[path, argv]`, `conf_save` 는
+    /// `status` 의 인자 순서는 `[path, with_board, with_adapters, with_remote]`, `run` 과 `preview` 는 `[path, argv]`, `ticket_list` 는 `[path, ended]`, `ticket_show` 는 `[path, id, links]`, `conf_save` 는
     /// `[path, {키: 값 또는 null}]`(키 순서는 고친 순서), 나머지 설정 호출은 `[path, 글 하나]` 또는 `[path]` 다.
     pub fn args(&self) -> Value {
         match self {
@@ -854,7 +860,9 @@ impl Call {
             Call::Status { path, with_board, with_adapters, with_remote } => {
                 serde_json::json!([path, with_board, with_adapters, with_remote])
             }
-            Call::Run { path, argv } | Call::RenamePreview { path, argv } => serde_json::json!([path, argv]),
+            Call::Run { path, argv } | Call::Preview { path, argv } => serde_json::json!([path, argv]),
+            Call::TicketList { path, ended } => serde_json::json!([path, ended]),
+            Call::TicketShow { path, id, links } => serde_json::json!([path, id, links]),
             Call::SessionList { path } | Call::ConfKeys { path } | Call::ConfValues { path } | Call::UpdatePreview { path } | Call::UpdateApply { path }
             | Call::UpdateCheck { path } | Call::Adapters { path } => serde_json::json!([path]),
             Call::ConfSave { path, updates } => serde_json::json!([path, updates.to_json()]),

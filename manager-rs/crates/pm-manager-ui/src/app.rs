@@ -15,13 +15,13 @@
 //! 배경 조회(주기·창 복귀·서버 알림)는 실패해도 경고를 띄우지 않고 마지막 값을 둔다. 주기 조회는 창이 보이고 프로젝트가 있을
 //! 때만 앞 조회가 끝난 뒤 `LIGHT_INTERVAL_MS` 를 기다려 가벼운 절을 부른다. 창이 다시 보이면 곧바로 가벼운 절을 한 번 읽는다.
 //! 서버 알림(다른 손님의 저장·적용)은 내용을 읽지 않고 가벼운 절 전부와 고른 프로젝트의 무거운 절·설정 두 조회를 다시 읽는다.
-//! 다시 읽는 동안 온 알림은 끝난 뒤 한 번으로 합친다. 현황 탭이 열려 있으면 가벼운 절을 읽을 때마다 고른 프로젝트의 세션 목록도 한 번
-//! 읽는다(`session_table.rs`).
+//! 다시 읽는 동안 온 알림은 끝난 뒤 한 번으로 합친다. 현황 탭이 열려 있으면 가벼운 절을 읽을 때마다 고른 프로젝트의 세션과 끝나지 않은
+//! 티켓의 목록도 한 번 읽는다(`session_table.rs`, `ticket_table.rs`). 끝난 티켓까지의 목록은 사람이 고른 뒤 무거운 절을 읽을 때마다다.
 //!
 //! `AppView` 는 바깥(뒤쪽 호출, 서버 알림, 창 보임, 기다림)을 주입 묶음으로 받는다. `App` 은 진짜 묶음을 만들어 넘긴다.
 
 use crate::{api, browser_env, AdapterMatrix, AppBridge, AppCalls, AreaState, Header, MainTabs, NewProjectDialog, ProjectList,
-            ProjectRun, RefreshBar, Runner, SessionBridge, SessionCalls, SettingsBridge, SettingsCalls, UpdateBridge, UpdateCalls};
+            HomeBridge, HomeCalls, ProjectRun, RefreshBar, Runner, SettingsBridge, SettingsCalls, UpdateBridge, UpdateCalls};
 use dioxus::prelude::*;
 use futures::channel::{mpsc, oneshot};
 use futures::future::join_all;
@@ -312,9 +312,9 @@ fn LightTimer(calls: AppBridge, on_tick: Callback<(), oneshot::Receiver<()>>) ->
     rsx! {}
 }
 
-/// 화면 전체. `calls` 는 앱과 새 프로젝트 대화가 바깥을 쓰는 자리, 나머지 넷은 행 동작·설정 탭·갱신 탭·세션 표의 자리다.
+/// 화면 전체. `calls` 는 앱과 새 프로젝트 대화가 바깥을 쓰는 자리, 나머지 넷은 행 동작·설정 탭·갱신 탭·현황 탭의 자리다.
 #[component]
-pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, update: UpdateBridge, sessions: SessionBridge) -> Element {
+pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, update: UpdateBridge, home: HomeBridge) -> Element {
     let state = State::use_state(calls.clone(), settings.clone());
     let mut new_open = use_signal(|| false);
     // 갓 적용한 프로젝트 — 이 값이 서 있는 동안만 설정 탭이 질문형으로 열린다(목록에서 무엇이든 고르면 풀린다).
@@ -490,7 +490,7 @@ pub fn AppView(calls: AppBridge, runner: Runner, settings: SettingsBridge, updat
         status: light.as_ref().and_then(|last| last.status.clone()),
         on_changed: on_changed.into(),
         now: now_ms(),
-        sessions: sessions.clone(),
+        home: home.clone(),
         visible: visible(),
     });
     let start_asking = selected.is_some() && selected == applied_path();
@@ -580,10 +580,12 @@ pub fn App() -> Element {
         adapter_accept: Box::new(|path, relpath| Box::pin(api::adapter_accept(path, relpath))),
         adapter_matrix: Box::new(|| Box::pin(api::adapter_matrix())),
     }));
-    let sessions = use_hook(|| SessionBridge::new(SessionCalls {
-        list: Box::new(|path| Box::pin(api::session_list(path))),
-        rename_preview: Box::new(|path, argv| Box::pin(api::rename_preview(path, argv))),
+    let home = use_hook(|| HomeBridge::new(HomeCalls {
+        sessions: Box::new(|path| Box::pin(api::session_list(path))),
+        tickets: Box::new(|path, ended| Box::pin(api::ticket_list(path, ended))),
+        ticket: Box::new(|path, id, links| Box::pin(api::ticket_show(path, id, links))),
+        preview: Box::new(|path, argv| Box::pin(api::preview(path, argv))),
         copy: Box::new(browser_env::copy_text),
     }));
-    rsx! { AppView { calls, runner, settings, update, sessions } }
+    rsx! { AppView { calls, runner, settings, update, home } }
 }

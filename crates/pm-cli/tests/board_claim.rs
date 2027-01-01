@@ -969,7 +969,7 @@ fn claim_normal_rejections_unaffected() {
     conc_seed(&h, "T-0012", "open", &["T-9999"]);
     let run = h.pm(&["claim", "T-0012", "--task", CONC_TASK]);
     assert_eq!(run.code, 1);
-    assert!(run.err.contains("dependency T-9999 not found"), "{}", run.err);
+    assert!(run.err.contains("T-9999 티켓이 없다. 빼기: `pm board edit T-0012 --depends -T-9999`"), "{}", run.err);
     conc_seed(&h, "T-0013", "open", &[]);
     assert_eq!(h.pm(&["claim", "T-0013", "--task", CONC_TASK]).code, 0);
     assert!(h.find("T-0013", "claimed").is_some());

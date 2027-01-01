@@ -102,7 +102,15 @@ impl Call {
                 })
             }
             "run" => text_and_argv(args).map(|(path, argv)| Call::Run { path, argv }),
-            "rename_preview" => text_and_argv(args).map(|(path, argv)| Call::RenamePreview { path, argv }),
+            "preview" => text_and_argv(args).map(|(path, argv)| Call::Preview { path, argv }),
+            "ticket_list" => {
+                let args = exactly(args, 2)?;
+                Ok(Call::TicketList { path: text(&args[0])?, ended: flag(&args[1])? })
+            }
+            "ticket_show" => {
+                let args = exactly(args, 3)?;
+                Ok(Call::TicketShow { path: text(&args[0])?, id: text(&args[1])?, links: flag(&args[2])? })
+            }
             "conf_save" => {
                 let args = exactly(args, 2)?;
                 Ok(Call::ConfSave { path: text(&args[0])?, updates: edits(&args[1])? })

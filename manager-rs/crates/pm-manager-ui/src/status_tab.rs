@@ -1,4 +1,4 @@
-//! 현황 탭 (`StatusTab.tsx`) — 보드 counts · 회귀/라이브 시험 · lint 수 · task 별 탭 · 세션 표 · 슬롯 표와 행 동작.
+//! 현황 탭 (`StatusTab.tsx`) — 보드 counts · 회귀/라이브 시험 · 티켓 · task 별 탭 · 세션 표 · 슬롯 표와 행 동작.
 
 use crate::rename_dialog::RenameDialog;
 use crate::row_actions::{SlotRowActions, SlotTableAllocate, TaskRowActions, TaskSlotAllocate, TaskTodoList};
@@ -6,6 +6,8 @@ use crate::session_table::{use_sessions, SessionTable};
 use crate::slot_remote::SlotRemote;
 use crate::status_dot::StatusDot;
 use crate::tabs::TabTrigger;
+use crate::ticket_detail::TicketDetail;
+use crate::ticket_table::TicketSection;
 use dioxus::prelude::*;
 use pm_manager_model::{attention_count, board_counts_line, live_test_line, regression_line, row_dot, slot_holder_line, Entry, RenameTarget,
                        SessionsEntry, SlotRow, TaskRow};
@@ -29,7 +31,10 @@ fn MachineRecord(name: &'static str, label: &'static str, line: String, record: 
 
 #[component]
 pub fn StatusTab(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entry>) -> Element {
+    // 창으로 연 티켓. 여기에 번호를 넣으면 그 티켓이 열린다.
+    let mut opened = use_signal(|| None::<String>);
     let at = light.as_ref().and_then(|last| last.at);
+    let heavy_at = heavy.as_ref().and_then(|last| last.at);
     let Some(document) = light.as_ref().and_then(|last| last.status.clone()) else {
         let message = match light.and_then(|last| last.error) {
             Some(error) => format!("현황을 읽지 못했습니다 — {}", error.message),
@@ -37,6 +42,7 @@ pub fn StatusTab(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entr
         };
         return rsx! { p { class: "px-4 py-3 text-slate-500", "{message}" } };
     };
+    let names: Vec<String> = document.tasks.iter().map(|task| task.name.clone()).collect();
     let board = heavy.as_ref().and_then(|last| last.status.as_ref()).and_then(|document| document.board.clone());
     let board_message = match heavy.and_then(|last| last.error) {
         Some(error) => format!("보드를 읽지 못했습니다 — {}", error.message),
@@ -59,6 +65,10 @@ pub fn StatusTab(light: Option<Entry>, heavy: Option<Entry>, remote: Option<Entr
                 if let Some(record) = live_test {
                     MachineRecord { name: "live-test", label: "라이브 시험", line: live_test_line(&record), record }
                 }
+            }
+            TicketSection { tasks: names.clone(), light_at: at, heavy_at, opened }
+            if let Some(id) = opened() {
+                TicketDetail { id, tasks: names, on_open: move |id| opened.set(Some(id)), on_close: move |_| opened.set(None) }
             }
             TaskTabs { tasks: document.tasks, slots: document.slots, remote, at }
         }

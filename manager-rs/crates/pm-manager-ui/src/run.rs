@@ -3,10 +3,10 @@
 //! 현황 탭의 읽기 구조(행 그리기)를 고치지 않고 행 동작에 바깥을 주려고 컨텍스트로 내린다. 행 동작 부품은 표가 넘겨 주는
 //! 행 하나만 받는다.
 
-use crate::session_table::SessionBridge;
 use dioxus::prelude::*;
 use futures::future::LocalBoxFuture;
-use pm_manager_model::{BridgeError, CommandResult, StatusDocument};
+use futures::StreamExt;
+use pm_manager_model::{merged_list, BridgeError, CommandResult, Listed, Preview, SessionsDocument, StatusDocument, TicketDocument, TicketsDocument};
 use std::rc::Rc;
 
 /// `run` 한 번의 결과 — 사본 명령의 산출 또는 뒤쪽 오류(부르기를 거절한 자리·서버에 닿지 못한 호출 포함).
@@ -33,6 +33,36 @@ impl PartialEq for Runner {
     }
 }
 
+type Reply<T> = LocalBoxFuture<'static, Result<T, BridgeError>>;
+
+/// 현황 탭이 고른 프로젝트를 읽고 미리 보는 자리.
+pub struct HomeCalls {
+    pub sessions: Box<dyn Fn(String) -> Reply<SessionsDocument>>,
+    /// (경로, 끝난 것까지인가).
+    pub tickets: Box<dyn Fn(String, bool) -> Reply<TicketsDocument>>,
+    /// (경로, 번호, 적은 곳까지인가).
+    pub ticket: Box<dyn Fn(String, String, bool) -> Reply<TicketDocument>>,
+    pub preview: Box<dyn Fn(String, Vec<String>) -> Reply<Preview>>,
+    /// 클립보드에 넣고, 됐는지를 돌려준다. 부르는 즉시 브라우저에 넘긴다(미루면 사람이 누른 것으로 치지 않는다).
+    pub copy: Box<dyn Fn(String) -> LocalBoxFuture<'static, bool>>,
+}
+
+#[derive(Clone)]
+pub struct HomeBridge(pub(crate) Rc<HomeCalls>);
+
+impl HomeBridge {
+    pub fn new(calls: HomeCalls) -> Self {
+        Self(Rc::new(calls))
+    }
+}
+
+/// 같은 할당일 때만 같다.
+impl PartialEq for HomeBridge {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// 고른 프로젝트를 부르는 데 필요한 전부 (`ProjectRun`).
 #[derive(Clone, PartialEq)]
 pub struct ProjectRun {
@@ -44,9 +74,9 @@ pub struct ProjectRun {
     pub on_changed: EventHandler<String>,
     /// 이 값을 만든 때의 시각(밀리초) — todo 나이. 화면은 그릴 때마다 브라우저 시계를 읽어 넣는다.
     pub now: f64,
-    /// 세션 목록, 이름 바꾸기 미리보기, 명령 복사.
-    pub sessions: SessionBridge,
-    /// 창이 보이는가. 보이지 않으면 세션 목록을 읽지 않는다.
+    /// 세션과 티켓의 목록, 미리보기, 명령 복사.
+    pub home: HomeBridge,
+    /// 창이 보이는가. 보이지 않으면 세션과 티켓의 목록을 읽지 않는다.
     pub visible: bool,
 }
 
@@ -80,6 +110,38 @@ pub(crate) fn use_optional_project_run() -> Option<ProjectRun> {
 /// 고른 프로젝트의 실행 값 (`useProjectRun`). 없으면 멈춘다 — 빈 값으로 내려가면 단추가 조용히 아무것도 안 하는 화면이 된다.
 pub fn use_project_run() -> ProjectRun {
     use_optional_project_run().expect("프로젝트 실행 값이 없다 — ProjectRunProvider 안에서 고른 프로젝트가 있을 때 그린다")
+}
+
+/// `key` 가 바뀔 때마다 한 번 읽는다(창이 보일 때만). 읽는 동안 바뀐 것은 끝난 뒤 마지막 것 한 번으로 합친다. 답이 앞의 것과 같으면 다시 그리지
+/// 않는다.
+pub(crate) fn use_listed<K, T>(key: Option<K>, read: Callback<K, Reply<T>>) -> Signal<Listed<T>>
+where
+    K: Clone + PartialEq + 'static,
+    T: Clone + PartialEq + 'static,
+{
+    let run = use_project_run();
+    let mut entry = use_signal(Listed::default);
+    // 효과는 처음 그릴 때의 닫힌 값을 계속 쓴다. 그릴 때마다 새 값을 적어 두고, 신호가 아니어서 창이 보이게 된 것만으로는 읽지 않는다(그때는
+    // 앱이 가벼운 절을 읽어 `key` 가 바뀐다).
+    let mut visible = use_hook(|| CopyValue::new(false));
+    visible.set(run.visible);
+    let reader = use_coroutine(move |mut asked: UnboundedReceiver<K>| async move {
+        while let Some(mut key) = asked.next().await {
+            while let Ok(later) = asked.try_recv() {
+                key = later;
+            }
+            let next = merged_list(&entry.peek(), read.call(key).await);
+            if *entry.peek() != next {
+                entry.set(next);
+            }
+        }
+    });
+    use_effect(use_reactive!(|key| {
+        if let Some(key) = key.filter(|_| visible()) {
+            reader.send(key);
+        }
+    }));
+    entry
 }
 
 /// `pm config` 명령 한 번의 상태 (`useCommand`): 마지막 산출 하나만 들고, 부른 뒤에는 언제나 그 프로젝트를 다시 읽는다.

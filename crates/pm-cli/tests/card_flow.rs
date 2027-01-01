@@ -117,7 +117,7 @@ impl Adopter {
     /// 승격, 난이도, 잡기.
     fn promote_and_claim(&self, tid: &str, pick: &[&str]) {
         self.ok(&["board", "promote", tid]);
-        self.ok(&["board", "tier", tid, "pm-direct"]);
+        self.ok(&["board", "edit", tid, "--tier", "pm-direct"]);
         self.ok(&[&["board", "claim", tid, "--task", TASK][..], pick].concat());
     }
 

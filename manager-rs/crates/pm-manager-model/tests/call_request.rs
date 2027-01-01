@@ -13,7 +13,9 @@ fn every_call() -> Vec<Call> {
         Call::Status { path: "/p".into(), with_board: true, with_adapters: false, with_remote: true },
         Call::Run { path: "/p".into(), argv: vec!["repo".into(), "list".into()] },
         Call::SessionList { path: "/p".into() },
-        Call::RenamePreview { path: "/p".into(), argv: vec!["board".into(), "reid".into(), "T-0012=T-0112".into()] },
+        Call::TicketList { path: "/p".into(), ended: true },
+        Call::TicketShow { path: "/p".into(), id: "T-0421".into(), links: false },
+        Call::Preview { path: "/p".into(), argv: vec!["board".into(), "reid".into(), "T-0012=T-0112".into()] },
         Call::ConfKeys { path: "/p".into() },
         Call::ConfValues { path: "/p".into() },
         Call::ConfSave { path: "/p".into(), updates },
@@ -59,12 +61,12 @@ fn the_names_are_all_different() {
     let calls = every_call();
     let names: HashSet<&str> = calls.iter().map(Call::name).collect();
     assert_eq!(names.len(), calls.len());
-    assert!(names.contains("session_list") && names.contains("rename_preview"), "{names:?}");
+    assert!(["session_list", "ticket_list", "ticket_show", "preview"].iter().all(|name| names.contains(name)), "{names:?}");
 }
 
 #[test]
 fn a_name_the_screen_does_not_call_is_unknown() {
-    for name in ["upstream_show", "latest_tags", "nope", "_projects", "", "a/b", "LIST_PROJECTS", "ctx_capacity"] {
+    for name in ["rename_preview", "upstream_show", "latest_tags", "nope", "_projects", "", "a/b", "LIST_PROJECTS", "ctx_capacity"] {
         assert_eq!(Call::from_request(name, &[]), Err(RequestShape::UnknownName), "{name:?}");
     }
 }
@@ -95,9 +97,14 @@ fn args_of_the_wrong_count_or_type_are_refused() {
         ("run", json!(["/p"])),
         ("session_list", json!([])),
         ("session_list", json!(["/p", "/q"])),
-        ("rename_preview", json!(["/p"])),
-        ("rename_preview", json!(["/p", "board reid"])),
-        ("rename_preview", json!(["/p", ["board", 1]])),
+        ("ticket_list", json!(["/p"])),
+        ("ticket_list", json!(["/p", "true"])),
+        ("ticket_show", json!(["/p", "T-0421"])),
+        ("ticket_show", json!(["/p", 421, false])),
+        ("ticket_show", json!(["/p", "T-0421", false, 1])),
+        ("preview", json!(["/p"])),
+        ("preview", json!(["/p", "board reid"])),
+        ("preview", json!(["/p", ["board", 1]])),
         ("conf_save", json!(["/p", {"k": 1}])),
         ("conf_save", json!(["/p", ["k"]])),
         ("conf_reset", json!(["/p"])),

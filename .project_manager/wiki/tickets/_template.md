@@ -8,7 +8,6 @@ claimed_by:
 claimed_at:
 completed_at:
 depends_on: []
-blocks: []
 touches: []
 estimate: small
 design: n/a

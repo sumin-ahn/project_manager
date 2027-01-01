@@ -1553,6 +1553,54 @@ fn a_temporary_folder_of_an_earlier_run_is_removed_and_its_name_is_not_reused() 
 const DOC: &str = "wiki/state.md";
 const HOME_LOG: &str = "wiki/log.md";
 
+/// 쓰던 글을 앞 커밋으로 따로 두는 고침.
+fn fixing() -> Box<PlanFn> {
+    Box::new(|edits| {
+        edits.keep_drafts_apart();
+        swapping("edit", OPEN1, "body 1", "fixed")(edits)
+    })
+}
+
+/// 고침의 커밋에는 고친 줄만 들고 쓰던 글은 그 앞 커밋에 든다. 쓰던 글이 없으면 커밋은 하나다.
+#[test]
+fn a_fix_keeps_the_draft_in_its_own_commit() {
+    let w = World::new();
+    w.a.edit(OPEN1, "body 2", "draft");
+    w.a.put(ROUND, "round\n\nediting\n");
+    let fixed = w.a.push(&mut *fixing()).0.unwrap().unwrap();
+    assert_eq!((w.remote_subjects(), w.a.head().trim()), (vec!["edit".to_string(), DRAFTS_MESSAGE.into(), "init".into()], fixed.as_str()));
+    assert_eq!(w.a.status(), [ROUND_EDITING], "다른 파일의 쓰던 글은 올리지 않는다");
+    let changes = w.a.real(|ctx| commit_changes(ctx, Place::Board, &fixed)).0.unwrap();
+    let [change] = changes.as_slice() else { panic!("파일 하나다") };
+    let (before, after) = (change.before.as_deref().unwrap(), change.after.as_deref().unwrap());
+    assert!(before.contains("body 1\n\ndraft") && after == before.replace("body 1", "fixed"), "{before}{after}");
+    // 바뀔 것이 없는 고침은 쓰던 글도 올리지 않는다.
+    w.a.edit(OPEN1, "draft", "draft 2");
+    assert_eq!(w.a.push(&mut *fixing()).0.unwrap(), None);
+    assert_eq!(w.a.status().len(), 2);
+    let plain = World::new();
+    plain.a.done(&mut *fixing());
+    assert_eq!(plain.remote_subjects(), ["edit", "init"]);
+}
+
+#[test]
+fn an_interrupted_fix_with_a_draft_is_continued() {
+    for remote in [true, false] {
+        for point in points(remote) {
+            let w = World::with(remote, &[]);
+            w.a.edit(OPEN1, "body 2", "draft");
+            w.a.crashed(point, &mut *fixing());
+            w.a.done(&mut *new("next"));
+            let done = !remote || !matches!(point, "pending" | "before-push");
+            let text = w.a.text(OPEN1).unwrap();
+            assert!(text.contains("draft") && text.contains("fixed") == done, "{point} 원격={remote}: {text}");
+            assert_eq!(w.a.status().is_empty(), done, "{point} 원격={remote}");
+            assert!(w.a.marker().is_none());
+            assert_eq!(w.a.subjects().len(), if done { 4 } else { 2 }, "{point} 원격={remote}");
+        }
+    }
+}
+
 /// board 와 PM 홈이 저마다 저장소이고 원격도 저마다인 배치.
 struct Homes {
     w: World,
@@ -1690,6 +1738,8 @@ fn a_rename_changes_both_repositories_and_keeps_edits() {
     assert!(a.all_new() && a.home_text(DOC).contains("other, editing"), "{}", a.docs());
     assert!(a.marker().is_none() && a.home_marker().is_none());
     assert_eq!((a.head(), a.home_git(&["rev-parse", "HEAD"])), (h.w.remote_head(), h.remote_head()));
+    // PM 홈의 커밋에는 짝인 board 의 커밋이 적힌다.
+    assert_eq!(a.home_git(&["log", "-1", "--format=%B"]).trim(), format!("rename\n\n{}", pair_line(a.head().trim())));
 }
 
 #[test]

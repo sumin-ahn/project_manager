@@ -41,11 +41,18 @@ pub const ARCHIVE_DIR_NAME: &str = "archive";
 /// 이 task(지금 이름과 지난 이름들)의 다음 차수 — `current` 와 보관 조각에 있는 인계 머리 가운데 가장 큰 차수 + 1. 없으면 1.
 pub fn next_task_session(home: &Home, names: &[String], current: &str) -> Result<u64, PmError> {
     let mut highest = task_log_highest_session(current, names)?;
-    let archive = log_file(home).with_file_name(ARCHIVE_DIR_NAME);
-    for name in glob_names(&archive, ARCHIVE_SLICE_PATTERN)? {
-        highest = highest.max(task_log_highest_session(&read_text(&archive.join(name)).map_err(EngineError::from)?, names)?);
+    for slice in archive_slices(home)? {
+        highest = highest.max(task_log_highest_session(&read_text(&slice).map_err(EngineError::from)?, names)?);
     }
     Ok(highest.unwrap_or(0) + 1)
+}
+
+/// 보관한 log 파일들(이름 차례).
+pub fn archive_slices(home: &Home) -> Result<Vec<PathBuf>, EngineError> {
+    let archive = log_file(home).with_file_name(ARCHIVE_DIR_NAME);
+    let mut names = glob_names(&archive, ARCHIVE_SLICE_PATTERN)?;
+    names.sort();
+    Ok(names.into_iter().map(|name| archive.join(name)).collect())
 }
 
 /// 같은 폴더의 교체 임시 파일 `.<이름>.tmp`(K10, D11).

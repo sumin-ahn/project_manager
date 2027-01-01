@@ -40,6 +40,7 @@ fn wrong_repo_text(command: &PmCommand) -> Option<(String, &'static str, &'stati
             "board 상태는 PM 홈이 소유합니다",
             "이 worktree 에 stray 티켓/log 를 잘못 만듭니다",
         )),
+        PmCommand::Undo(_) => Some(("[중단] `pm undo` 를".to_string(), "기록(board, log, 문서)은 PM 홈이 소유합니다", "이 worktree 의 커밋을 기록으로 잘못 봅니다")),
         PmCommand::Finish(_) => {
             Some(("[중단] `pm finish` 를".to_string(), "완료 기록(log·board·git)는 PM 홈이 소유합니다", "이 worktree 에 stray log/티켓을 잘못 만듭니다"))
         }

@@ -254,6 +254,21 @@ pub fn ticket_document(fm: &Value, body: &str, newline: &str) -> String {
     if newline == "\n" { doc } else { doc.replace('\n', newline) }
 }
 
+/// 머리말 키 하나를 바꾸거나 끝에 더한다(있던 키는 제자리). 매핑 확인을 지난 머리말만 받는다.
+pub fn set_key(fm: &mut Value, key: &str, value: Value) {
+    let Value::Map(entries) = fm else { unreachable!("매핑 확인을 지난 머리말") };
+    match entries.iter_mut().find(|(name, _)| matches!(name, Value::Str(text) if text == key)) {
+        Some((_, slot)) => *slot = value,
+        None => entries.push((Value::Str(key.to_string()), value)),
+    }
+}
+
+/// 머리말 키 하나를 뺀다.
+pub fn pop_key(fm: &mut Value, key: &str) {
+    let Value::Map(entries) = fm else { unreachable!("매핑 확인을 지난 머리말") };
+    entries.retain(|(name, _)| !matches!(name, Value::Str(text) if text == key));
+}
+
 /// 편집이 보는 글로 티켓을 읽는다. (머리말 매핑, 본문). 파싱한 글과 커밋의 바탕이 같은 바이트다.
 pub fn read_ticket(edits: &mut Edits, home: &Home, path: &Path) -> Result<(Value, String), PmError> {
     let absent = || EngineError::from(FsError::io(std::io::ErrorKind::NotFound.into(), path));
@@ -475,7 +490,7 @@ pub fn all_clusters(home: &Home, out: &Out) -> Result<Vec<Value>, EngineError> {
     Ok(found)
 }
 
-/// 머리말이 매핑인지 — 아니면 변경 없이 엔진 오류(다른 동작 2). 쓰는 명령과 `tier-signals` 가 `load_ticket` 바로 뒤에 부른다.
+/// 머리말이 매핑인지 — 아니면 변경 없이 엔진 오류(다른 동작 2). 쓰는 명령이 `load_ticket` 바로 뒤에 부른다.
 pub fn require_mapping(home: &Home, path: &Path, fm: &Value) -> Result<(), EngineError> {
     if matches!(fm, Value::Map(_)) {
         return Ok(());
@@ -494,7 +509,7 @@ pub fn load_error(error: LoadError) -> EngineError {
     }
 }
 
-/// `load_ticket` 뒤 매핑 확인까지 — 쓰는 명령과 `tier-signals` 의 엄격 읽기.
+/// `load_ticket` 뒤 매핑 확인까지 — 쓰는 명령의 엄격 읽기.
 pub fn load_ticket_mapping(home: &Home, path: &Path) -> Result<(Value, String), EngineError> {
     let (fm, body) = load_ticket(path).map_err(load_error)?;
     require_mapping(home, path, &fm)?;

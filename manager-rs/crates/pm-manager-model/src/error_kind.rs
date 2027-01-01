@@ -63,3 +63,7 @@ pub const CONF_KEYS_SCHEMA: i64 = 8;
 pub const SESSION_LIST_SCHEMA: i64 = 1;
 /// 화면 모형이 읽는 새 판 확인 문서 판(`update --check --json` 의 `schema`). 이보다 낮은 문서는 먼저 갱신이다.
 pub const UPDATE_CHECK_SCHEMA: i64 = 1;
+/// 화면 모형이 읽는 티켓 목록 판(`board list --json` 의 `schema`). 이보다 낮은 문서는 먼저 갱신이다.
+pub const TICKET_LIST_SCHEMA: i64 = 1;
+/// 화면 모형이 읽는 티켓 상세 판(`board show --json` 의 `schema`). 이보다 낮은 문서는 먼저 갱신이다.
+pub const TICKET_SCHEMA: i64 = 1;

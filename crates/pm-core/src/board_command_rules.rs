@@ -1,14 +1,14 @@
 //! 보드 명령 분류 (Python `domain/board_command_rules.py`).
 
 pub const MUTATION_SUBCOMMANDS: &[&str] = &[
-    "new", "promote", "claim", "complete", "discard", "reopen", "block", "unclaim", "unblock", "section-add", "tier",
+    "new", "promote", "claim", "complete", "discard", "reopen", "block", "unclaim", "unblock", "section-add", "edit",
     "init", "promote-scope", "reid", "refresh", "verified-at-repin", "idea new",
     "idea promote", "idea kill", "prefix rename", "prefix strip", "prefix merge", "prefix delete", "cluster new",
     "review resolve",
 ];
 
 pub const READ_SUBCOMMANDS: &[&str] = &[
-    "list", "show", "lint", "tier-signals", "idea list", "prefix list", "cluster show",
+    "list", "show", "lint", "idea list", "prefix list", "cluster show",
     "review disposition-template", "review accepted", "review verify-template",
 ];
 
@@ -19,7 +19,6 @@ const READ_PM_INPUTS_BY_SUBCOMMAND: &[(&str, &str)] = &[
     ("list", "board·areas·local.conf·lease"),
     ("show", "board"),
     ("lint", "board·areas·wiki(decisions·ideas·specs·domain·current-truth)·hooks·local.conf"),
-    ("tier-signals", "board"),
     ("idea list", "ideas"),
     ("prefix list", "board"),
     ("cluster show", "board"),
@@ -57,6 +56,8 @@ mod tests {
     fn mutation_key_handles_two_word_groups() {
         assert_eq!(board_mutation_subcommand(&[]), "");
         assert_eq!(board_mutation_subcommand(&["claim", "T-1"]), "claim");
+        assert_eq!(board_mutation_subcommand(&["edit", "T-1", "--tier", "hard"]), "edit");
+        assert_eq!(board_mutation_subcommand(&["tier", "T-1", "hard"]), "");
         assert_eq!(board_mutation_subcommand(&["idea", "new", "x"]), "idea new");
         assert_eq!(board_mutation_subcommand(&["prefix", "rename"]), "prefix rename");
         assert_eq!(board_mutation_subcommand(&["idea", "list"]), "");
@@ -70,6 +71,6 @@ mod tests {
         assert_eq!(read_pm_inputs("list"), Some("board·areas·local.conf·lease"));
         assert_eq!(read_pm_inputs("show"), Some("board"));
         assert_eq!(read_pm_inputs("claim"), None);
-        assert_eq!((MUTATION_SUBCOMMANDS.len(), READ_SUBCOMMANDS.len(), SIDECAR_SUBCOMMANDS.len()), (25, 10, 2));
+        assert_eq!((MUTATION_SUBCOMMANDS.len(), READ_SUBCOMMANDS.len(), SIDECAR_SUBCOMMANDS.len()), (25, 9, 2));
     }
 }

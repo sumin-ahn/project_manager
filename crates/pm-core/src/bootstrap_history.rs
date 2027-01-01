@@ -25,6 +25,11 @@ fn entry_header_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?m)^## \[(\d{4}-\d{2}-\d{2})\]\s+(\S+)\s+\|\s+(.+)$").expect("상수 정규식"))
 }
 
+/// 항목의 머리로 읽히는 한 줄인가.
+pub fn is_entry_header(line: &str) -> bool {
+    !line.contains('\n') && entry_header_re().is_match(line)
+}
+
 /// `parse_log_last_entry(log_text)` — 마지막 머리의 날짜·종류·제목(앞뒤 공백을 뗌). 머리가 없으면 None.
 pub fn parse_log_last_entry(log: &str) -> Option<LogEntry<'_>> {
     let caps = entry_header_re().captures_iter(log).last()?;

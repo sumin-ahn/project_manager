@@ -156,7 +156,7 @@ fn check_broken_ticket_home() {
     let rendered = std::fs::read_to_string(home.board_root.join("board.md")).unwrap();
     assert!(rendered.contains("T-0001") && !rendered.contains("T-0002"), "{rendered}");
     let broken = home.root.join(format!("{tickets}/open/T-0002-seed.md"));
-    for argv in [&["block", "T-0002", "--reason", "사유"][..], &["discard", "T-0002", "merged", "--reason", "사유"], &["promote", "T-0002"]] {
+    for argv in [&["block", "T-0002", "--reason", "사유"][..], &["discard", "T-0002", "--reason", "사유"], &["promote", "T-0002"]] {
         let run = pm_in(&home.tmp, &home.root, &home.root, argv, &[]);
         assert_ne!(run.code, 0, "{argv:?}: {run:?}");
         assert_eq!(std::fs::read_to_string(&broken).unwrap(), BROKEN_FRONTMATTER, "{argv:?}");

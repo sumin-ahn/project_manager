@@ -38,22 +38,6 @@ fn seed_ticket(home: &Home, tid: &str, status: &str, tier: Option<&str>) -> Path
     path
 }
 
-fn head(home: &Home) -> String {
-    home.git(&home.board_root, &["rev-parse", "HEAD"])
-}
-
-fn commit_count(home: &Home) -> u32 {
-    home.git(&home.board_root, &["rev-list", "--count", "HEAD"]).trim().parse().unwrap()
-}
-
-fn custom_kept(fm: &Value) -> bool {
-    fm.get("custom").and_then(|c| c.get("nested")) == Some(&common::seq(&["keep"]))
-}
-
-fn remote_text(home: &Home, relpath: &str) -> String {
-    home.git(&home.remote(), &["show", &format!("main:{relpath}")])
-}
-
 fn rounds_dir(home: &Home, tid: &str) -> PathBuf {
     home.tickets().join("rounds").join(tid)
 }
@@ -62,83 +46,6 @@ fn write_round(home: &Home, tid: &str, name: &str, text: &str) {
     let path = rounds_dir(home, tid).join(name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
-}
-
-// ── tier ────────────────────────────────────────────────────────────────
-
-#[test]
-fn tier_cli_records_updates_and_preserves_unrelated_frontmatter() {
-    let home = board_env();
-    let path = seed_ticket(&home, "T-1002", "claimed", Some("legacy-value"));
-    let before = commit_count(&home);
-    assert_eq!(home.pm(&["tier", "T-1002", "normal"]).code, 0);
-    let (fm, _) = load(&path);
-    assert_eq!(fm.get("tier").and_then(Value::as_str), Some("normal"));
-    assert!(custom_kept(&fm));
-    assert_eq!(home.pm(&["tier", "T-1002", "hard"]).code, 0);
-    let (fm, _) = load(&path);
-    assert_eq!(fm.get("tier").and_then(Value::as_str), Some("hard"));
-    assert!(custom_kept(&fm));
-    assert_eq!(commit_count(&home), before + 2);
-    assert!(remote_text(&home, "tickets/claimed/T-1002-growth.md").contains("\ntier: hard\n"));
-}
-
-/// tier 절반(section-add 절반은 4단계로 넘김).
-#[test]
-fn growth_commands_allow_each_active_state() {
-    for status in ["open", "claimed"] {
-        let home = board_env();
-        let path = seed_ticket(&home, "T-1003", status, None);
-        assert_eq!(home.pm(&["tier", "T-1003", "pm-direct"]).code, 0, "{status}");
-        assert_eq!(load(&path).0.get("tier").and_then(Value::as_str), Some("pm-direct"));
-    }
-}
-
-#[test]
-fn growth_commands_reject_non_active_states_without_writes() {
-    for status in ["blocked", "done"] {
-        let home = board_env();
-        let path = seed_ticket(&home, "T-1004", status, None);
-        let before = std::fs::read_to_string(&path).unwrap();
-        let before_head = head(&home);
-        let run = home.pm(&["tier", "T-1004", "normal"]);
-        assert_eq!(run.code, 1, "{status}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-        assert_eq!(head(&home), before_head);
-        assert!(run.err.contains("open/claimed 티켓") && !run.err.contains("draft×architect"), "{}", run.err);
-    }
-}
-
-#[test]
-fn draft_tier_remains_rejected() {
-    let home = board_env();
-    let path = write_ticket(&home, "T-1013", "draft", None);
-    let before = std::fs::read(&path).unwrap();
-    let run = home.pm(&["tier", "T-1013", "hard"]);
-    assert_eq!(run.code, 1);
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert!(run.err.contains("open/claimed 티켓만 허용"), "{}", run.err);
-}
-
-#[test]
-fn tier_unknown_value_is_rc1_before_lookup_or_write() {
-    let home = board_env();
-    let path = seed_ticket(&home, "T-1005", "open", None);
-    let before = std::fs::read(&path).unwrap();
-    let before_head = head(&home);
-    let run = home.pm(&["tier", "T-1005", "extreme"]);
-    assert_eq!(run.code, 1);
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert_eq!(head(&home), before_head);
-    assert!(run.err.contains("허용값"), "{}", run.err);
-}
-
-#[test]
-fn growth_commands_missing_ticket_are_rc2() {
-    let home = board_env();
-    let run = home.pm(&["tier", "T-9999", "normal"]);
-    assert_eq!(run.code, 2);
-    assert!(run.err.contains("ticket not found"), "{}", run.err);
 }
 
 // ── 해석기 ──────────────────────────────────────────────────────────────
@@ -153,10 +60,10 @@ fn parser_dispatch_keeps_existing_commands_and_classifies_growth_mutations() {
             _ => panic!("board 명령이 아니다"),
         }
     };
-    for (argv, name) in [(&["claim", "T-1"][..], "claim"), (&["promote", "T-1"], "promote"), (&["complete", "T-1"], "complete"), (&["tier", "T-1", "hard"], "tier")] {
+    for (argv, name) in [(&["claim", "T-1"][..], "claim"), (&["promote", "T-1"], "promote"), (&["complete", "T-1"], "complete"), (&["edit", "T-1", "--tier", "hard"], "edit")] {
         assert_eq!(parse(argv), name);
     }
-    for name in ["tier", "promote", "new"] {
+    for name in ["edit", "promote", "new"] {
         assert!(pm_core::board_command_rules::MUTATION_SUBCOMMANDS.contains(&name));
     }
 }
@@ -209,7 +116,7 @@ impl Drop for Spawned {
     }
 }
 
-/// 제자리 쓰기(tier)와 상태 이동은 같은 board 잠금을 쓴다 — 시험이 잠금을 쥔 동안 tier 는 쓰지 못하고, 놓은 뒤 쓴다.
+/// 제자리 쓰기(edit)와 상태 이동은 같은 board 잠금을 쓴다 — 시험이 잠금을 쥔 동안 edit 는 쓰지 못하고, 놓은 뒤 쓴다.
 #[test]
 fn inplace_write_and_lifecycle_transition_share_one_ticket_lock() {
     let home = board_env();
@@ -217,7 +124,7 @@ fn inplace_write_and_lifecycle_transition_share_one_ticket_lock() {
     let mut child = None;
     pm_infra::fs::board_lock(&home.engine_home(), || {
         let mut cmd = common::hermetic(env!("CARGO_BIN_EXE_pm"), &home.tmp);
-        cmd.arg("--home").arg(&home.root).args(["board", "tier", "T-1030", "hard"]).current_dir(&home.root).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.arg("--home").arg(&home.root).args(["board", "edit", "T-1030", "--tier", "hard"]).current_dir(&home.root).stdout(Stdio::null()).stderr(Stdio::null());
         child = Some(Spawned(cmd.spawn().unwrap()));
         std::thread::sleep(LOCK_HOLD);
         assert!(child.as_mut().unwrap().0.try_wait().unwrap().is_none());

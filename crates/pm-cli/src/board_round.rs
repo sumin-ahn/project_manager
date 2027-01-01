@@ -1,10 +1,8 @@
-//! section-add·tier·tier-signals (Python `cli/board_round.py`).
+//! section-add (Python `cli/board_round.py`).
 
-use crate::board::read_home;
 use crate::record::record;
-use crate::cli::{SectionAddArgs, ShowArgs, TierArgs};
+use crate::cli::SectionAddArgs;
 use pm_core::exit::{EngineError, Exit, PmError};
-use pm_core::ticket_rules::TICKET_TIERS;
 use pm_core::round_form::{render_round_form, RoundFormError};
 use pm_core::review_state::reviews_to_confirm;
 use pm_core::round_rules::{round_form_header_override, section_label};
@@ -16,69 +14,7 @@ use pm_infra::record_push::{Edits, Place, Planned};
 use pm_infra::round_maintenance::active_ticket_path;
 use pm_infra::round_store::next_round_path;
 use pm_infra::stores::{load_rounds, RoundsLoadError};
-use pm_infra::ticket_store::{find_ticket_exact, load_error, load_ticket, load_ticket_mapping, read_ticket, write_ticket};
-use pm_infra::tier_signals::docs_only;
-use pm_pycompat::pyfmt::{py_repr_str, py_strip};
-use pm_pycompat::pyyaml::Value;
-
-/// 머리말 키 하나를 바꾸거나 끝에 더한다.
-fn set_key(fm: &mut Value, key: &str, value: &str) {
-    let Value::Map(entries) = fm else { unreachable!("매핑 확인을 지난 머리말") };
-    match entries.iter_mut().find(|(name, _)| matches!(name, Value::Str(text) if text == key)) {
-        Some((_, slot)) => *slot = Value::Str(value.to_string()),
-        None => entries.push((Value::Str(key.to_string()), Value::Str(value.to_string()))),
-    }
-}
-
-/// 활성 티켓의 머리말 값 하나를 바꿔 올린다.
-fn write_key(ctx: &Ctx, id: &str, key: &str, value: &str) -> Result<Exit, PmError> {
-    record(ctx, Place::Board, &mut |ctx, edits| {
-        let path = match active_ticket_path(&ctx.home, id, key, None, ctx.out)? {
-            Ok((_, path)) => path,
-            Err(exit) => return Ok(Planned::Stop(exit)),
-        };
-        let (mut fm, body) = read_ticket(edits, &ctx.home, &path)?;
-        set_key(&mut fm, key, value);
-        write_ticket(edits, &path, &fm, &body)?;
-        Ok(Planned::Go { message: format!("{key} {id} {value}"), done: format!("{key} set {id}: {value}") })
-    })
-}
-
-/// `cmd_tier` — 허용값 밖은 파일을 읽기 전에 종료 코드 1.
-pub(crate) fn cmd_tier(ctx: &Ctx, args: &TierArgs) -> Result<Exit, PmError> {
-    if !TICKET_TIERS.contains(&args.tier.as_str()) {
-        let mut allowed = TICKET_TIERS.to_vec();
-        allowed.sort_unstable();
-        ctx.out.err_line(&format!("cannot tier: {} — 허용값: {}", py_repr_str(&args.tier), allowed.join(", ")));
-        return Ok(Exit::Rejected);
-    }
-    write_key(ctx, &args.id, "tier", &args.tier)
-}
-
-/// `cmd_tier_signals` — touches 의 문서 전용 신호(참고용). 없는 티켓은 종료 코드 1(`show` 의 2 와 다르다).
-pub(crate) fn cmd_tier_signals(ctx: &Ctx, args: &ShowArgs) -> Result<Exit, PmError> {
-    let home = &read_home(&ctx.home, "tier-signals", ctx.out)?;
-    let id = args.id.as_str();
-    let Some((_, path)) = find_ticket_exact(home, id)? else {
-        ctx.out.err_line(&format!("ticket not found: {id}"));
-        return Ok(Exit::Rejected);
-    };
-    let (fm, _) = load_ticket_mapping(home, &path)?;
-    let touches: Vec<String> = match fm.get("touches") {
-        Some(Value::Seq(items)) => items
-            .iter()
-            .filter_map(|item| match item {
-                Value::Str(text) if !py_strip(text).is_empty() => Some(py_strip(text).to_string()),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    let documents_only = docs_only(ctx.git, ctx.out, &home.root, &touches)?;
-    ctx.out.line(&format!("tier signals {id} (advisory; PM confirms tier)"));
-    ctx.out.line(&format!("  docs-only: {}", if documents_only { "yes" } else { "no" }));
-    Ok(Exit::Success)
-}
+use pm_infra::ticket_store::{load_error, load_ticket};
 
 fn cannot_section_add(ctx: &Ctx, error: impl std::fmt::Display) -> Exit {
     ctx.out.err_line(&format!("cannot section-add: {error}"));

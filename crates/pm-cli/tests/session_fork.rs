@@ -253,7 +253,7 @@ fn a_codex_session_about_to_retry_is_not_forked() {
     lab.shell(&pm, "pm session send developer '이어서'").ok();
     let before = (lab.slots.leases(), lab.mails().len());
     let fork = "pm session assign developer T-0002 '둘째' --fork";
-    lab.pm(None, &["board", "tier", "T-0001", "hard"]).ok();
+    lab.pm(None, &["board", "edit", "T-0001", "--tier", "hard"]).ok();
     for command in [fork, "pm session assign developer T-0001 '글'"] {
         let text = lab.shell(&pm, command).exits(1);
         assert!(text.contains("곧 턴이 시작된다"), "{command}\n{text}");
