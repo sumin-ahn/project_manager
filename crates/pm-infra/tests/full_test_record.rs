@@ -1,9 +1,10 @@
 //! 전체 시험의 대상, 기록, 판정. 실제 git, 두 프로세스, 묶음 기록(AT-002).
 
 use crate::session_rig::{write, SessionRig};
+use pm_core::exit::PmError;
 use pm_core::regression_rules::{TestRow, Verdict, KEPT_ROWS};
 use pm_infra::paths::test_records_file;
-use pm_infra::regression::{full_tests, judged, record_submit_tests, subject, NoSubject, Ran, Shown, Subject};
+use pm_infra::regression::{full_tests, judged, record_submit_tests, subject, tree_subject, uncommitted, NoSubject, Ran, Shown, Subject};
 use pm_infra::regression_store::{add_row, read_rows};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -22,10 +23,14 @@ fn made(rig: &SessionRig, folder: &Path) -> Subject {
     rig.with_ctx(|ctx| subject(ctx, folder, "HEAD").unwrap().unwrap())
 }
 
+fn dirty(rig: &SessionRig, subject: &Subject) -> Vec<String> {
+    rig.with_ctx(|ctx| uncommitted(ctx, subject).unwrap())
+}
+
 fn run_tests(rig: &SessionRig, subject: &Subject, reason: Option<&str>) -> Ran {
     let log = rig.root.join("log/tests.log");
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
-    rig.with_ctx(|ctx| full_tests(ctx, subject, reason, Shown::Log(&log), &|| false).unwrap())
+    rig.with_ctx(|ctx| full_tests(ctx, subject, &uncommitted(ctx, subject).unwrap(), reason, Shown::Log(&log), &|| false).unwrap())
 }
 
 fn rows(rig: &SessionRig) -> Vec<TestRow> {
@@ -58,7 +63,11 @@ fn the_key_is_the_committed_content() {
     let rig = SessionRig::new("ft-key");
     let first = made(&rig, &rig.slot());
     assert_eq!(first.key, rig.git(&rig.slot(), &["rev-parse", "HEAD^{tree}"]).trim());
-    assert_eq!((first.place.as_str(), first.command.as_deref(), first.dirty.len()), ("work/code_1", Some("git --version"), 0));
+    assert_eq!((first.place.as_str(), first.command.as_deref(), dirty(&rig, &first).len()), ("work/code_1", Some("git --version"), 0));
+    // 커밋하기 전의 트리로 만든 것도 열쇠가 같다.
+    let mut uncommitted_tree = rig.with_ctx(|ctx| tree_subject(ctx, &rig.slot(), &first.key).unwrap().unwrap());
+    assert_eq!(std::mem::replace(&mut uncommitted_tree.head, first.head.clone()), "");
+    assert_eq!(uncommitted_tree, first);
     let Ran::Judged(Verdict::Passed(kept)) = run_tests(&rig, &first, None) else { panic!() };
     commit(&rig, &rig.slot(), "빈 커밋");
     let second = made(&rig, &rig.slot());
@@ -83,11 +92,14 @@ fn a_home_with_its_own_code_ignores_the_records() {
     }
     write(&root.join(".project_manager/areas.md"), &format!("{AREAS_HEAD}| own |  | {} | command: git --version |  |  |  |  |\n", root.display()));
     let first = made(&rig, &root);
-    assert_eq!((first.place.as_str(), first.key.len(), first.dirty.len()), (".", 64, 0), "{first:?}");
+    assert_eq!((first.place.as_str(), first.key.len(), dirty(&rig, &first).len()), (".", 64, 0), "{first:?}");
     commit(&rig, &root, "기록만");
     assert_eq!(made(&rig, &root).key, first.key);
+    let tree = rig.git(&root, &["rev-parse", "HEAD^{tree}"]).trim().to_string();
+    assert_eq!(rig.with_ctx(|ctx| tree_subject(ctx, &root, &tree).unwrap().unwrap()).key, first.key);
+    write(&root.join(".project_manager/note.md"), "기록\n");
     write(&root.join("src/a.txt"), "b\n");
-    assert_eq!(made(&rig, &root).dirty, ["src/a.txt"]);
+    assert_eq!(dirty(&rig, &made(&rig, &root)), ["src/a.txt"]);
     commit(&rig, &root, "코드");
     assert_ne!(made(&rig, &root).key, first.key);
 }
@@ -98,8 +110,8 @@ fn an_unclean_run_leaves_no_row() {
     let rig = SessionRig::new("ft-unclean");
     let slot = rig.slot();
     write(&slot.join("draft.txt"), "x");
-    let dirty = made(&rig, &slot);
-    assert_eq!((dirty.dirty.as_slice(), run_tests(&rig, &dirty, None)), (&["draft.txt".to_string()][..], Ran::Unrecorded(0)));
+    let unclean = made(&rig, &slot);
+    assert_eq!((dirty(&rig, &unclean), run_tests(&rig, &unclean, None)), (vec!["draft.txt".to_string()], Ran::Unrecorded(0)));
     std::fs::remove_file(slot.join("draft.txt")).unwrap();
     verify(&rig, "git mv a.txt moved.txt");
     let Ran::Changed(changed) = run_tests(&rig, &made(&rig, &slot), None) else { panic!() };
@@ -118,9 +130,30 @@ fn an_unclean_run_leaves_no_row() {
 fn a_stopped_run_leaves_no_row() {
     let rig = SessionRig::new("ft-stopped");
     let log = rig.root.join("tests.log");
-    let ran = rig.with_ctx(|ctx| full_tests(ctx, &made(&rig, &rig.slot()), None, Shown::Log(&log), &|| true).unwrap());
+    let ran = rig.with_ctx(|ctx| full_tests(ctx, &made(&rig, &rig.slot()), &[], None, Shown::Log(&log), &|| true).unwrap());
     assert_eq!(ran, Ran::Stopped);
     assert!(rows(&rig).is_empty());
+}
+
+/// 없는 커밋, 커밋이 아닌 것, 첫 커밋 앞은 까닭마다의 실패 글로 멈춘다.
+#[test]
+fn unreadable_commits_say_which_read_failed() {
+    let rig = SessionRig::new("ft-nowhere");
+    let slot = rig.slot();
+    let failed = |commit: &str| {
+        let error = rig.with_ctx(|ctx| subject(ctx, &slot, commit).unwrap_err());
+        let PmError::Engine(error) = error else { panic!("엔진 오류여야 한다") };
+        error.lines().join("\n")
+    };
+    let nowhere = "1".repeat(40);
+    let text = failed(&nowhere);
+    assert!(text.contains(&format!("'cat-file', '-t', '{nowhere}']' returned non-zero exit status 128")), "{text}");
+    let blob = rig.git(&slot, &["rev-parse", "HEAD:a.txt"]).trim().to_string();
+    let text = failed(&blob);
+    assert!(text.contains(&format!("'rev-parse', '--verify', '{blob}^{{commit}}']' returned non-zero exit status 128")), "{text}");
+    rig.git(&slot, &["symbolic-ref", "HEAD", "refs/heads/none"]);
+    let text = failed("HEAD");
+    assert!(text.contains("'cat-file', '-t', 'HEAD']' returned non-zero exit status 128"), "{text}");
 }
 
 /// 검증하지 않기로 한 저장소, 정하지 않은 저장소, 빌리지 않은 폴더, 등록한 코드가 없는 홈.

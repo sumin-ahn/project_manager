@@ -691,6 +691,27 @@ fn task_verify_red_record_does_not_block_bootstrap() {
     assert!(run.out.contains("- work/code_1: 실패: `exit 1` 종료 1 (커밋 "), "{}", run.out);
 }
 
+/// 읽을 수 없는 묶음 기록이 있으면 실패가 적혔는지 모른다. 검증 명령이 있는 작업 폴더면 멈추고, 검증하지 않기로 했거나 정하지 않았으면 알 수 없다고 적고 이어 간다.
+#[test]
+fn a_broken_cluster_record_stops_a_tested_slot() {
+    let boot = Boot::new("boot-bad-cluster");
+    boot.code(1);
+    boot.s.ok(&["config", "task", "new", "t1"]);
+    boot.hold("t1", "feat1");
+    let set = |value: &str| drop(boot.s.ok(&["config", "verify", "code", value]));
+    set("none");
+    let record = boot.s.areas().with_file_name("tickets").join("clusters/C-bad.md");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "머리말이 없다\n").unwrap();
+    let run = boot.ok("t1", SESSION, &[]);
+    assert!(run.out.contains("\n- work/code_1: 알 수 없음. 묶음 기록 파일을 읽지 못했다: "), "{}", run.out);
+    set("command: git --version");
+    let run = boot.run("t1", SESSION, &[]);
+    assert_eq!(run.code, 1, "{}{}", run.out, run.err);
+    assert!(run.err.contains("멈춤: 묶음 기록 파일을 읽지 못했다: ") && run.err.contains("C-bad.md"), "{}", run.err);
+    assert!(run.out.is_empty(), "{}", run.out);
+}
+
 /// `test_bootstrap_stored_repo_notation_error_stops` — 저장된 검증 값 표기가 틀리면 `[중단]` 과 1(계획 단계, 세션 기록만 없어짐).
 #[test]
 fn bootstrap_stored_repo_notation_error_stops() {

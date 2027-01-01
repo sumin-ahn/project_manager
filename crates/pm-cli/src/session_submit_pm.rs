@@ -6,7 +6,7 @@
 use crate::assign_plan::slot_error;
 use crate::cluster_close::{commit_lines, split_text, PUBLISH_TRIES};
 use crate::session_cmd::{is_target, not_shared, stop, stop_if_any, watch_ci_of};
-use crate::session_submit::{clear_marks, commit_tested, confirm_asked_files, doc_problems, leased, short_sha, shell_word, tell_unmarked_docs, tested, Desk, SubmitArgs};
+use crate::session_submit::{clear_marks, commit_tested, confirm_asked_files, doc_problems, leased, short_sha, shell_word, tell_unmarked_docs, tested, Desk, SubmitArgs, Tested};
 use crate::text_arg::read_text_arg;
 use pm_core::exit::{EngineError, Exit, PmError};
 use pm_core::module_rules::TestPlan;
@@ -265,7 +265,7 @@ fn submit_code(ctx: &Ctx, request: &Request, slot: &str, mut problems: Vec<Strin
         let seen: Vec<String> = files.iter().chain(solved.iter().flat_map(|solved| &solved.files).filter(|path| !files.contains(path))).cloned().collect();
         confirm_asked_files(ctx, request.row, &repo, &seen, &request.ids())?;
         let content = content_of(ctx, slot, &tree, &files)?;
-        let Some((ran, notice)) = tested(ctx, &desk, &TestPlan::Whole, &seen, &content, changes.len() - files.len(), guard)? else { return Ok(None) };
+        let Some(Tested { ran, notice, now }) = tested(ctx, &desk, &TestPlan::Whole, &seen, &content, changes.len() - files.len(), guard)? else { return Ok(None) };
         let rebased = solved.as_ref().map(|solved| solved.files.clone()).unwrap_or_default();
         if !files.is_empty() {
             let record = |commit: WorkCommit| {
@@ -273,7 +273,8 @@ fn submit_code(ctx: &Ctx, request: &Request, slot: &str, mut problems: Vec<Strin
                 clear_marks(ctx, &desk)
             };
             let message = request.title().expect("글이 없으면 위에서 멈췄다");
-            if commit_tested(ctx, &desk, &branch, &files, &content, &message, &ran, &record, guard)?.is_none() {
+            let now = now.filter(|_| seen == files);
+            if commit_tested(ctx, &desk, &branch, &files, &content, now, &message, &ran, &record, guard)?.is_none() {
                 return Ok(None);
             }
         }

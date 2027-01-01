@@ -30,6 +30,7 @@
 - `pm bootstrap` 이 마지막 인계 뒤에 쌓인 이 task 의 기록 수와 마지막 기록을 보인다.
 - `pm domain lint` 와 `pm board lint` 가 저장소를 찾지 못한 문서의 이름과 할 일을 보인다.
 - 제출한 설계 라운드가 있는 티켓에는 `pm board lint` 가 설계 판정을 묻지 않는다.
+- 명령 하나가 같은 git 읽기를 되풀이하지 않는다. git 한 번이 느린 Windows 에서 `pm bootstrap`, `pm finish`, 일을 맡기고 내는 명령이 빨라진다.
 
 ### Removed
 

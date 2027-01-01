@@ -26,7 +26,7 @@ use pm_infra::lease_store::read_lease_rows_once;
 use pm_infra::paths::{assign_lock_file, domain_dir, slot_path, ticket_tmp_dir};
 use pm_infra::pool_store::{edit_records, read_records, Records};
 use pm_infra::process::InterruptGuard;
-use pm_infra::record_push::{push_record, Edits, Place, Planned};
+use pm_infra::record_push::{push_record, shared_tickets, Edits, Place, Planned, SharedTickets};
 use pm_infra::regression::Subject;
 use pm_infra::regression_store::read_rows;
 use pm_infra::repo_coordinates::RepoPath;
@@ -359,11 +359,12 @@ fn share_plan(ctx: &Ctx, plan: &Plan) -> Result<Vec<String>, PmError> {
         if load_cluster(&ctx.home, &plan.cluster, ctx.out)? != plan.cluster_record {
             return Err(stop(format!("그 사이 묶음 기록 {} 이 바뀌었다", plan.cluster)));
         }
+        let mut shared = None;
         for ticket in &plan.tickets {
             if !TicketFacts::load(ctx, &ticket.id)?.is_ok_and(|now| now.same(&ticket.facts)) {
                 return Err(stop(format!("그 사이 {} 이 바뀌었다", ticket.id)));
             }
-            take_ticket(ctx, plan, ticket, edits)?;
+            take_ticket(ctx, plan, ticket, &mut shared, edits)?;
             if let PlannedRound::Open { round, form } = &ticket.round {
                 edits.write(&round_path(ctx, round), form.clone().into_bytes())?;
             }
@@ -376,8 +377,8 @@ fn share_plan(ctx: &Ctx, plan: &Plan) -> Result<Vec<String>, PmError> {
 }
 
 /// 초안은 올려서 잡고, 열린 티켓은 잡고, 이미 잡은 티켓은 고친 글을 함께 올린다. 선행 티켓과 묶음은 원격을 받은 뒤의 것으로 다시 본다. 조사는 티켓을
-/// 건드리지 않는다.
-fn take_ticket(ctx: &Ctx, plan: &Plan, ticket: &PlannedTicket, edits: &mut Edits) -> Result<(), PmError> {
+/// 건드리지 않는다. `shared` 는 처음 잡는 티켓에서 읽는다.
+fn take_ticket(ctx: &Ctx, plan: &Plan, ticket: &PlannedTicket, shared: &mut Option<SharedTickets>, edits: &mut Edits) -> Result<(), PmError> {
     let (facts, id) = (&ticket.facts, ticket.id.as_str());
     let Some(claim) = plan.claim.as_ref().filter(|_| facts.status != CLAIMED) else {
         if facts.status == CLAIMED && plan.slot.is_some() {
@@ -386,7 +387,11 @@ fn take_ticket(ctx: &Ctx, plan: &Plan, ticket: &PlannedTicket, edits: &mut Edits
         return Ok(());
     };
     let mut path = facts.path.clone();
-    let mut problems = claim_problems(ctx, id, facts.front())?;
+    let shared = match shared {
+        Some(shared) => shared,
+        None => shared.insert(shared_tickets(ctx)?),
+    };
+    let mut problems = claim_problems(ctx, shared, id, facts.front())?;
     if facts.status == DRAFT {
         let leases = read_lease_rows_once(&ctx.home).map_err(EngineError::from)?;
         let (fm, body) = read_ticket(edits, &ctx.home, &path)?;

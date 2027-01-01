@@ -38,9 +38,9 @@ use pm_infra::log_store::append_entry;
 use pm_infra::out::{Encoding, Out, Sink};
 use pm_infra::paths::{display, log_file, slot_path, status_file, ticket_tmp_dir};
 use pm_infra::pool_store::{read_records, Records};
-use pm_infra::record_push::{push_board_and_home, receive, require_shared_ticket, Place, Planned, Pushed};
+use pm_infra::record_push::{push_board_and_home, receive, shared_tickets, Place, Planned, Pushed};
 use pm_infra::rename::{share_names, Slots};
-use pm_infra::regression::{full_tests, judged, subject, NoSubject, Ran, Shown, Subject};
+use pm_infra::regression::{full_tests, judged, subject, uncommitted, NoSubject, Ran, Shown, Subject};
 use pm_infra::session_board::{records_of, TicketFacts};
 use pm_infra::session_commit::{slot_changes, with_slot_lock};
 use pm_infra::session_next::{cluster_next, NextItem};
@@ -435,7 +435,7 @@ impl<'a> Closer<'a> {
 
     /// 완료 기록의 읽기 전용 막는 사유. 이미 done 인 멤버는 보지 않는다.
     fn completion_reasons(&self) -> Result<Vec<String>, PmError> {
-        let mut reasons = Vec::new();
+        let (mut reasons, mut shared) = (Vec::new(), None);
         for ticket in &self.live {
             let status = ticket_status(self.ctx, ticket)?;
             if status.as_deref() == Some(TICKET_STATUS_DONE) {
@@ -451,7 +451,11 @@ impl<'a> Closer<'a> {
             }
             reasons.extend(self.ownership_reasons(ticket)?);
             reasons.extend(round_completion_problems(self.ctx, ticket)?.into_iter().map(|problem| format!("{ticket}: {problem}")));
-            reasons.extend(require_shared_ticket(self.ctx, ticket)?.err());
+            let shared = match &mut shared {
+                Some(shared) => shared,
+                shared => shared.insert(shared_tickets(self.ctx)?),
+            };
+            reasons.extend(shared.require(self.ctx, ticket)?.err());
         }
         Ok(reasons)
     }
@@ -593,18 +597,19 @@ impl<'a> Closer<'a> {
             }
             let tip = self.step_receive(code)?;
             let local = open.local()?;
-            if let Some(merged) = open.merged(&self.tip(code)?)? {
+            let mine = self.tip(code)?;
+            if let Some(merged) = open.merged(&mine)? {
                 self.line(format!("올리기: {} 는 이미 {} 에 있다 ({})", code.branch, open.shown(), short(&merged)));
                 watch_ci_of(self.ctx, self.request.task, &code.repo, &merged, &open.branch)?;
                 return Ok(Some(merged));
             }
             // 앞 종결이 이 PC 에만 합쳐 두었다(보호 브랜치의 확인을 기다린다).
             let waiting = match &tip {
-                Some(tip) => open.contains(tip, &self.tip(code)?)? && open.same_tree(tip, &self.tip(code)?)?,
+                Some(tip) => open.contains(tip, &mine)? && open.same_tree(tip, &mine)?,
                 None => false,
             };
             if let Some(tip) = tip.as_deref().filter(|_| !waiting) {
-                if !self.step_rebase(code, tip)? {
+                if !self.step_rebase(code, tip, &mine)? {
                     return Ok(None);
                 }
             }
@@ -688,11 +693,10 @@ impl<'a> Closer<'a> {
         }
     }
 
-    /// 묶음 브랜치를 `tip` 위로 옮긴다. 이미 그 위면 할 것이 없다. 끊겼으면 되돌리고 거짓이다.
-    fn step_rebase(&self, code: &Code, tip: &str) -> Result<bool, PmError> {
+    /// 끝이 `mine` 인 묶음 브랜치를 `tip` 위로 옮긴다. 이미 그 위면 할 것이 없다. 끊겼으면 되돌리고 거짓이다.
+    fn step_rebase(&self, code: &Code, tip: &str, mine: &str) -> Result<bool, PmError> {
         let open = &code.integration;
-        let mine = self.tip(code)?;
-        if open.contains(&mine, tip)? {
+        if open.contains(mine, tip)? {
             return Ok(true);
         }
         let git = SlotGit::new(self.ctx.git, self.ctx.env, &code.tree)?;
@@ -716,10 +720,11 @@ impl<'a> Closer<'a> {
     /// 합칠 내용의 전체 시험. 통과한 기록이 있으면 돌리지 않는다. 시험한 커밋을 돌려준다. 끊기면 None 이다.
     fn step_test(&self, code: &Code) -> Result<Option<String>, PmError> {
         let subject = self.test_subject(code)?.map_err(stop)?;
-        if !subject.dirty.is_empty() {
-            return Err(stop(format!("{} 에 커밋하지 않은 변경이 있다: {}", code.slot, subject.dirty.join(", "))));
+        let dirty = uncommitted(self.ctx, &subject)?;
+        if !dirty.is_empty() {
+            return Err(stop(format!("{} 에 커밋하지 않은 변경이 있다: {}", code.slot, dirty.join(", "))));
         }
-        match full_tests(self.ctx, &subject, None, Shown::Screen, self.interrupted)? {
+        match full_tests(self.ctx, &subject, &dirty, None, Shown::Screen, self.interrupted)? {
             Ran::Stopped => Ok(None),
             Ran::Changed(files) => Err(stop(changed_text(&files))),
             Ran::Unrecorded(_) => unreachable!("커밋하지 않은 변경이 있으면 돌리지 않는다"),

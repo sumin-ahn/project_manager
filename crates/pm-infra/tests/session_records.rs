@@ -17,7 +17,7 @@ fn message(to: u64, text: &str) -> NewMail<'static> {
 fn commit(rig: &SessionRig, files: &[String], message: &str) -> CommitOutcome {
     rig.with_ctx(|ctx| {
         let content = content_of(ctx, "work/code_1", &rig.slot(), files).unwrap();
-        commit_content(ctx, "work/code_1", &rig.slot(), "task/x", files, &content, message).unwrap()
+        commit_content(ctx, "work/code_1", &rig.slot(), "task/x", files, &content, None, message).unwrap()
     })
 }
 

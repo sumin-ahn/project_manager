@@ -16,7 +16,7 @@ use pm_infra::paths::{slot_path, tests_lock_file, tests_log_file};
 use pm_infra::pool_store::{edit_records, read_records, with_lease_lock, Records};
 use pm_infra::process::InterruptGuard;
 use pm_infra::record_push::{receive, Place};
-use pm_infra::regression::{full_tests, subject, NoSubject, Ran, Shown};
+use pm_infra::regression::{full_tests, subject, uncommitted, NoSubject, Ran, Shown};
 use pm_infra::session_board::{records_of, shown};
 use pm_infra::session_commit::with_slot_lock;
 use pm_infra::session_store::{post, NewMail};
@@ -93,13 +93,14 @@ fn attempt(ctx: &Ctx, slot: &str, guard: &InterruptGuard) -> Result<Tried, PmErr
             Err(NoSubject::NotATarget) => return Ok(Err(format!("{slot} 의 저장소가 등록되어 있지 않다"))),
             Err(NoSubject::Refused(reason)) => return Ok(Err(reason)),
         };
-        if !subject.dirty.is_empty() {
-            return Ok(Err(format!("{slot} 에 커밋하지 않은 변경이 있다: {}", subject.dirty.join(", "))));
+        let dirty = uncommitted(ctx, &subject)?;
+        if !dirty.is_empty() {
+            return Ok(Err(format!("{slot} 에 커밋하지 않은 변경이 있다: {}", dirty.join(", "))));
         }
         let at_log = |error| EngineError::from(FsError::io(error, &log));
         std::fs::create_dir_all(log.parent().expect("잠금 폴더 안의 파일이다")).map_err(at_log)?;
         std::fs::write(&log, "").map_err(at_log)?;
-        full_tests(ctx, &subject, None, Shown::Log(&log), &stop).map(|ran| Ok((subject, ran)))
+        full_tests(ctx, &subject, &dirty, None, Shown::Log(&log), &stop).map(|ran| Ok((subject, ran)))
     })?;
     if let Some(error) = unread.take() {
         return Err(error);

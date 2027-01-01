@@ -13,7 +13,7 @@ use crate::lease_store::user_name;
 use crate::paths::{display, log_file, slot_path};
 use crate::pool_store::lease_owned_by_task;
 use crate::record_push::{receive, Place};
-use crate::regression::{applied_command, slot_state_text, slot_verdict, tree_verification, TreeVerificationError};
+use crate::regression::{applied_command, slot_state, tree_verification, TreeVerificationError};
 use crate::stores::areas_rows;
 use crate::submodule_git::upstream_status;
 use crate::worktree_git::{current_branch_at, SlotGit};
@@ -51,19 +51,18 @@ fn checked(git: &SlotGit, args: &[&str]) -> Result<String, PmError> {
     Ok(git.run_checked(args)?.stdout)
 }
 
-/// 브랜치(없으면 분리 HEAD)와 그 브랜치의 ahead/behind(upstream 이 풀리지 않으면 None).
-fn branch_and_divergence(git: &SlotGit) -> Result<(Option<String>, Option<(i64, i64)>), PmError> {
-    let Some(branch) = current_branch_at(git)? else { return Ok((None, None)) };
+/// 지금 브랜치의 ahead/behind(upstream 이 풀리지 않으면 None).
+fn divergence(git: &SlotGit) -> Result<Option<(i64, i64)>, PmError> {
     let (_, resolved) = upstream_status(git)?;
     if !resolved {
-        return Ok((Some(branch), None));
+        return Ok(None);
     }
     let args = ["rev-list", "--left-right", "--count", "HEAD...@{u}"];
     let counted = checked(git, &args)?;
     let parsed = parse_git_ahead_behind(&counted).ok_or_else(|| {
         EngineError::new("실행 오류", format!("git {} 출력을 읽지 못했다: {}", args.join(" "), py_repr_str(&counted)))
     })?;
-    Ok((Some(branch), Some(parsed)))
+    Ok(Some(parsed))
 }
 
 /// PM 홈과 따로 뗀 board 를 원격에서 받는다. 받지 못한 까닭은 보이고 이어 간다. 원격에 닿지 못해도 PM 은 열려야 한다.
@@ -125,7 +124,7 @@ pub fn sync_scope(ctx: &Ctx, slot: &str, task: &str, dir: &Path) -> Result<Fresh
     let branch = current_branch_at(&git)?;
     let dirty = !py_strip(&checked(&git, &["status", "-s"])?).is_empty();
     let divergence = match branch {
-        Some(_) => branch_and_divergence(&git)?.1,
+        Some(_) => divergence(&git)?,
         None => None,
     };
     let mut scope = FreshnessScope {
@@ -162,21 +161,26 @@ pub fn collect_freshness(ctx: &Ctx, task: &str, slots: &[(Lease, PathBuf)]) -> R
     slots.iter().filter(|(_, path)| *path != ctx.home.root).map(|(lease, path)| sync_scope(ctx, &lease.slot, task, path)).collect()
 }
 
+/// `--abbrev-ref` 가 답하지 않은 저장소의 브랜치와, 커밋이 있는가. 커밋이 없는 것이 아니면 그 까닭으로 멈춘다.
+fn branch_without_name(git: &SlotGit, branch_args: &[&str]) -> Result<(String, bool), PmError> {
+    let probe_args = ["rev-parse", "-q", "--verify", "HEAD"];
+    let probe = git.run(&probe_args).map_err(EngineError::from)?;
+    match probe.code {
+        0 => Ok((checked(git, branch_args)?, true)),
+        NO_COMMIT_RC => Ok((checked(git, &["symbolic-ref", "--short", "HEAD"])?, false)),
+        _ => Err(crate::git::called_process_error(&git.cwd, &probe_args, &probe).into()),
+    }
+}
+
 /// `_collect_git` — cwd 의 브랜치·최근 커밋(다섯)·작업 트리. 커밋 없는 저장소는 `symbolic-ref --short HEAD` 와 빈 목록이다.
 pub fn collect_git(ctx: &Ctx, cwd: &Path) -> Result<(String, Vec<(String, String)>, bool, String), PmError> {
     let git = SlotGit::new(ctx.git, ctx.env, cwd)?;
-    let probe_args = ["rev-parse", "-q", "--verify", "HEAD"];
-    let probe = git.run(&probe_args).map_err(EngineError::from)?;
-    let (branch, commits) = match probe.code {
-        0 => {
-            let branch = parse_git_branch(&checked(&git, &["rev-parse", "--abbrev-ref", "HEAD"])?).to_string();
-            let log = checked(&git, &["log", "--oneline", "-5"])?;
-            let commits = parse_git_log(&log).into_iter().map(|(sha, subject)| (sha.to_string(), subject.to_string())).collect();
-            (branch, commits)
-        }
-        NO_COMMIT_RC => (parse_git_branch(&checked(&git, &["symbolic-ref", "--short", "HEAD"])?).to_string(), Vec::new()),
-        _ => return Err(crate::git::called_process_error(&git.cwd, &probe_args, &probe).into()),
-    };
+    let branch_args = ["rev-parse", "--abbrev-ref", "HEAD"];
+    let named = git.run(&branch_args).map_err(EngineError::from)?;
+    let (branch, committed) = if named.code == 0 { (named.stdout, true) } else { branch_without_name(&git, &branch_args)? };
+    let branch = parse_git_branch(&branch).to_string();
+    let log = if committed { checked(&git, &["log", "--oneline", "-5"])? } else { String::new() };
+    let commits: Vec<(String, String)> = parse_git_log(&log).into_iter().map(|(sha, subject)| (sha.to_string(), subject.to_string())).collect();
     let no_commits = commits.is_empty();
     let working_tree = parse_git_status(&checked(&git, &["status", "--short"])?);
     Ok((branch, commits, no_commits, working_tree))
@@ -188,7 +192,10 @@ pub fn collect_board_git(ctx: &Ctx) -> Result<Option<BoardGit>, PmError> {
     let git = SlotGit::new(ctx.git, ctx.env, &board)?;
     let head = py_strip(&checked(&git, &["rev-parse", "--short", "HEAD"])?).to_string();
     let dirty = !py_strip(&checked(&git, &["status", "-s"])?).is_empty();
-    let divergence = branch_and_divergence(&git)?.1;
+    let divergence = match current_branch_at(&git)? {
+        Some(_) => divergence(&git)?,
+        None => None,
+    };
     Ok(Some(BoardGit { head, dirty, ahead: divergence.map(|(ahead, _)| ahead), behind: divergence.map(|(_, behind)| behind) }))
 }
 
@@ -292,14 +299,15 @@ pub fn collect_verify(ctx: &Ctx, leases: &[Lease]) -> Result<VerifySummary, Veri
     let mut slots = Vec::new();
     for lease in leases {
         let (repo, resolved) = slot_verification(ctx, &lease.slot)?;
-        let record = applied_command(Some(&resolved)).map(|_| slot_verdict(ctx, &slot_path(&ctx.home, &lease.slot))).transpose()?;
+        let state = slot_state(ctx, &slot_path(&ctx.home, &lease.slot))?;
+        let record = applied_command(Some(&resolved)).map(|_| state.verdict.map_err(PmError::Reject)).transpose()?;
         slots.push(VerifySlot {
             slot: lease.slot.clone(),
             repo,
             value: resolved.value.as_ref().map(render),
             source: resolved.source.map(Layer::name),
             record: record.as_ref().map(record_view),
-            text: slot_state_text(ctx, &slot_path(&ctx.home, &lease.slot))?,
+            text: state.text,
         });
     }
     Ok(VerifySummary { unset_repos, slots })
@@ -617,6 +625,31 @@ mod tests {
         assert!(calls.iter().filter(|(_, args, _)| args[0] != "fetch").all(|(_, _, timeout)| *timeout != Some(GIT_NETWORK_TIMEOUT)));
         let missing = DirGit::new(&home).on(|_, args| (args == ["fetch", "origin"]).then(|| Err(GitError::Missing)));
         assert!(matches!(slot_scope(&home, &missing, "t1"), Err(PmError::Engine(_))));
+    }
+
+    /// 커밋이 있는 저장소의 브랜치는 한 번에 읽는다. 첫 커밋 앞이면 `symbolic-ref` 의 이름이고, 읽지 못하는 저장소는 `HEAD` 확인의 실패 글로 멈춘다.
+    #[test]
+    fn the_branch_is_asked_once_and_an_unborn_one_still_has_a_name() {
+        let home = PoolHome::new();
+        let answered = |named: i32, probe: i32| {
+            DirGit::new(&home).on(move |_, args| match args {
+                ["rev-parse", "--abbrev-ref", "HEAD"] => out(named, if named == 0 { "main\n" } else { "HEAD\n" }),
+                ["rev-parse", "-q", "--verify", "HEAD"] => out(probe, ""),
+                ["symbolic-ref", "--short", "HEAD"] => out(0, "fresh\n"),
+                ["log", "--oneline", "-5"] => out(0, "abc1234 first\n"),
+                ["status", "--short"] => out(0, ""),
+                _ => None,
+            })
+        };
+        let git = answered(0, 0);
+        let (branch, commits, no_commits, _) = collect_git(&home.ctx(&git), home.root()).unwrap();
+        assert_eq!((branch.as_str(), commits.len(), no_commits, git.calls.borrow().len()), ("main", 1, false, 3));
+        let (branch, commits, no_commits, _) = collect_git(&home.ctx(&answered(128, 1)), home.root()).unwrap();
+        assert_eq!((branch.as_str(), commits.len(), no_commits), ("fresh", 0, true));
+        for (probe, argv) in [(128, "'rev-parse', '-q', '--verify', 'HEAD'"), (0, "'rev-parse', '--abbrev-ref', 'HEAD'")] {
+            let PmError::Engine(error) = collect_git(&home.ctx(&answered(128, probe)), home.root()).unwrap_err() else { panic!("엔진 오류여야 한다") };
+            assert!(error.detail.contains(argv), "{}", error.detail);
+        }
     }
 
     /// N11 — git 표준 오류의 경고 줄(Windows `core.autocrlf` 경고 꼴)은 `status`·`log` 해석에 들지 않는다(D9).

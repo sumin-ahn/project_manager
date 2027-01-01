@@ -315,17 +315,24 @@ fn a_broken_row_stops_before_the_tests() {
 #[test]
 fn the_slot_verdict_reads_the_same_record() {
     let (v, counted) = counting("reg-verdict");
-    let verdict = || {
+    let state = || {
         let env = common::engine_env(&v.home.tmp);
         let git = pm_infra::git::RealGit::new(&env).unwrap();
         let out = common::null_out();
         let ctx = pm_infra::ctx::Ctx { home: v.home.engine_home(), cwd: &v.home.root, env: &env, git: &git, out: &out, clock: &pm_infra::clock::SystemClock };
-        pm_infra::regression::slot_verdict(&ctx, &v.slot).unwrap()
+        pm_infra::regression::slot_state(&ctx, &v.slot).unwrap()
     };
-    assert_eq!(verdict(), Verdict::Missing);
+    assert_eq!(state().verdict, Ok(Verdict::Missing));
     counted.fail(true);
     code(&v.pm(&["regression", "run", "--task", TASK]), 1);
-    assert!(matches!(verdict(), Verdict::Failed(row) if row.rc == 3));
+    let failed = state();
+    assert!(matches!(failed.verdict, Ok(Verdict::Failed(row)) if row.rc == 3));
+    assert!(failed.text.starts_with("실패: "), "{}", failed.text);
+    // 검증 방법을 정하지 않았으면 판정하지 않는다.
+    v.areas(None, None);
+    let unset = state();
+    assert!(unset.text.starts_with("알 수 없음. 저장소 app 의 검증 방법을 정하지 않았다"), "{}", unset.text);
+    assert!(unset.verdict.unwrap_err().starts_with("멈춤: 저장소 app 의 검증 방법을 정하지 않았다"));
 }
 
 /// 귀속 쓰기 명령은 저장소와 슬롯의 번호로 정체성을 받지 않는다.

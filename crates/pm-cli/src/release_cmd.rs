@@ -29,7 +29,7 @@ use pm_infra::log_store::append_entry;
 use pm_infra::paths::{bare_repo_path, display, log_file, rel_to_repo, resolve_lenient, slot_path};
 use pm_infra::process::{resolve_executable, ExecSearch};
 use pm_infra::record_push::{Place, Planned};
-use pm_infra::regression::{full_tests, judged, subject, NoSubject, Ran, Shown};
+use pm_infra::regression::{full_tests, judged, subject, uncommitted, NoSubject, Ran, Shown};
 use pm_infra::release_run::{
     can_advance, catch_up, copy_at, delete_tag_lines, evidence, find_site, is_tag_name, land, look, on_remote, prepare_commit, push_branch, push_tag, read_confirmation,
     release_repo, release_repos, remote_tag, remove_copy, stops, was_shown, write_confirmation, write_shown, Site, Want,
@@ -552,10 +552,11 @@ impl Release<'_, '_> {
         if judged(self.ctx, &subject)? != Verdict::Missing {
             return Ok(());
         }
-        match full_tests(self.ctx, &subject, None, Shown::Screen, self.stop)? {
+        let dirty = uncommitted(self.ctx, &subject)?;
+        match full_tests(self.ctx, &subject, &dirty, None, Shown::Screen, self.stop)? {
             Ran::Kept(_) | Ran::Judged(_) => Ok(()),
             Ran::Changed(files) => Err(Stop::new(changed_text(&files), &[]).into()),
-            Ran::Unrecorded(_) => Err(Stop::new(format!("{} 에 커밋하지 않은 변경이 있어 전체 시험을 적지 않았다: {}", self.site.slot, subject.dirty.join(", ")), &[]).into()),
+            Ran::Unrecorded(_) => Err(Stop::new(format!("{} 에 커밋하지 않은 변경이 있어 전체 시험을 적지 않았다: {}", self.site.slot, dirty.join(", ")), &[]).into()),
             Ran::Stopped => Err(Halt::Interrupted),
         }
     }

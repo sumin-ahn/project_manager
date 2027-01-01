@@ -75,6 +75,7 @@ mod finish_conflict;
 mod finish_publish;
 mod finish_shared_failure;
 mod fixture_isolation;
+mod git_calls;
 mod hand_git_lines;
 mod handoff_cli;
 mod harness_ctx_cmd;

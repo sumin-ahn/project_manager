@@ -6,10 +6,9 @@
 use crate::finish_git::{worktree_list, FinishGitError};
 use crate::fs::{is_absent, read_text, FsError};
 use crate::git::GitRunner;
-use crate::halted::{HEAD_NAME, REBASES};
+use crate::halted::{git_files, HEAD_NAME, REBASES};
 use crate::lease_store::read_lease_rows_status;
 use crate::out::Out;
-use crate::session_commit::git_ok;
 use crate::paths::{display, leases_file, local_owner_root, resolve_from_process, slot_folder};
 use crate::ticket_store::{cluster_tickets, find_ticket_exact, load_cluster};
 use pm_core::exit::EngineError;
@@ -69,9 +68,9 @@ pub fn cluster_field(home: &Home, cluster: &str, key: &str, out: &Out) -> Result
 
 /// 그 폴더에서 멈춘 재배치가 끝나면 돌아갈 브랜치 ref. 멈춘 재배치가 없으면 None 이다.
 fn halted_head(runner: &dyn GitRunner, folder: &Path) -> Result<Option<String>, EngineError> {
-    for (rebase, _) in REBASES {
-        let place = git_ok(runner, folder, &["rev-parse", "--git-path", &format!("{rebase}/{HEAD_NAME}")])?;
-        match read_text(&folder.join(place.trim_end_matches(['\r', '\n']))) {
+    let names = REBASES.map(|(rebase, _)| format!("{rebase}/{HEAD_NAME}"));
+    for place in git_files(runner, folder, &names.each_ref().map(String::as_str))? {
+        match read_text(&place) {
             Ok(text) => return Ok(Some(text.trim().to_string())),
             Err(FsError::Io { error, .. }) if is_absent(&error) => {}
             Err(error) => return Err(error.into()),

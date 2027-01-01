@@ -243,6 +243,15 @@ fn empty_scratch(home: &Home, slot: &str) -> Result<PathBuf, EngineError> {
     Ok(scratch)
 }
 
+/// 커밋과 그 트리의 번호. 언제나 새로 읽는다. 읽지 못하면 None 이고, 까닭은 부르는 쪽이 하나씩 다시 물어 낸다.
+pub(crate) fn commit_and_tree(git: &dyn GitRunner, folder: &Path, name: &str) -> Result<Option<(String, String)>, EngineError> {
+    let output = git.run_fresh(folder, &["rev-parse", &format!("{name}^{{commit}}"), &format!("{name}^{{tree}}")], &[], Some(BOARD_GIT_TIMEOUT))?;
+    Ok(match output.stdout.lines().collect::<Vec<_>>()[..] {
+        [commit, tree] if output.code == 0 => Some((commit.trim().to_string(), tree.trim().to_string())),
+        _ => None,
+    })
+}
+
 /// `files`(슬롯 뿌리 기준)만 바꾼 내용. 슬롯의 파일, index, 브랜치는 그대로다. 파일이 없으면 HEAD 의 내용이다. 슬롯 잠금 안에서 부른다.
 pub fn content_of(ctx: &Ctx, slot: &str, tree: &Path, files: &[String]) -> Result<Content, PmError> {
     let scratch = empty_scratch(&ctx.home, slot)?;
@@ -250,6 +259,11 @@ pub fn content_of(ctx: &Ctx, slot: &str, tree: &Path, files: &[String]) -> Resul
     let groups = by_repo(ctx.git, tree, files)?;
     for (index, (path, inside)) in groups.into_iter().filter(|(path, inside)| path.is_empty() || !inside.is_empty()).enumerate() {
         let root = tree.join(&path);
+        // 바꾼 파일이 없는 바깥 저장소는 HEAD 그대로다. 읽지 못하면 아래가 그 까닭을 낸다.
+        if let Some((commit, tree)) = if inside.is_empty() { commit_and_tree(ctx.git, &root, "HEAD")? } else { None } {
+            force_rmtree(&scratch).map_err(EngineError::from)?;
+            return Ok(Content { commit, tree, inner });
+        }
         let mut edits = Edits::in_repo(&root);
         for file in &without_replaced(&root, &inside)?.0 {
             edits.include(&root.join(file))?;
@@ -369,10 +383,11 @@ pub enum CommitOutcome {
     Differs { sha: String, patch: String, paths: Vec<String> },
 }
 
-/// 시험한 내용을 커밋한다. 내용을 다시 만들어 달라졌으면 커밋하지 않는다. 안쪽 저장소는 깊은 것부터 `branch` 에 커밋하고, 바깥 커밋이 그것을
+/// 시험한 내용을 커밋한다. 시험이 끝난 뒤의 내용 `now`(None 이면 여기서 만든다)가 시험한 것과 다르면 커밋하지 않는다. 안쪽 저장소는 깊은 것부터 `branch` 에 커밋하고, 바깥 커밋이 그것을
 /// 가리킨다. 슬롯 잠금 안에서 부른다.
-pub fn commit_content(ctx: &Ctx, slot: &str, tree: &Path, branch: &str, files: &[String], tested: &Content, message: &str) -> Result<CommitOutcome, PmError> {
-    let now = content_of(ctx, slot, tree, files)?;
+#[allow(clippy::too_many_arguments)]
+pub fn commit_content(ctx: &Ctx, slot: &str, tree: &Path, branch: &str, files: &[String], tested: &Content, now: Option<Content>, message: &str) -> Result<CommitOutcome, PmError> {
+    let now = now.map_or_else(|| content_of(ctx, slot, tree, files), Ok)?;
     let mut changed = Vec::new();
     for (before, after) in tested.inner.iter().zip(&now.inner) {
         changed.extend(different_paths(ctx.git, tree, &before.path, &before.tree, &after.tree)?);
@@ -436,6 +451,9 @@ fn commit_repos(ctx: &Ctx, tree: &Path, branch: &str, files: &[String], now: &Co
 
 /// 저장소 하나(슬롯 뿌리에서의 경로)의 두 트리에서 다른 파일들. 슬롯 뿌리 기준이다.
 fn different_paths(git: &dyn GitRunner, tree: &Path, repo: &str, before: &str, after: &str) -> Result<Vec<String>, EngineError> {
+    if before == after {
+        return Ok(Vec::new());
+    }
     let out = git_ok(git, &tree.join(repo), &["diff-tree", "-r", "-z", "--name-only", "--no-renames", before, after])?;
     Ok(out.split('\0').filter(|name| !name.is_empty()).map(|name| if repo.is_empty() { name.to_string() } else { format!("{repo}/{name}") }).collect())
 }

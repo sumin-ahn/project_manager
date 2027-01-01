@@ -13,7 +13,7 @@ use pm_core::session_rules::{parse_session_name, SessionRole};
 use pm_infra::clock::now_local;
 use pm_infra::ctx::Ctx;
 use pm_infra::git::git_head_at;
-use pm_infra::regression::{changed_since, judged, platform_test_commands_at, run_platform_cell, start_line, NoSubject, Subject};
+use pm_infra::regression::{changed_since, judged, platform_test_commands_at, run_platform_cell, start_line, uncommitted, NoSubject, Subject};
 use pm_infra::regression_store::{add_row, read_rows};
 use pm_infra::release::{live_state, live_test_command, LIVE_TEST_COMMAND_UNSET};
 use pm_infra::session_board::records_of;
@@ -72,8 +72,9 @@ fn record(ctx: &Ctx, args: &LiveTestArgs) -> Result<Exit, PmError> {
         Err(NoSubject::Refused(reason)) => return Err(stop(reason)),
         Err(NoSubject::NotATarget) => return Err(stop("시험할 폴더를 정하지 못했다. PM 홈에 등록한 코드가 없다. `--task <task>` 나 `--cwd <폴더>` 를 준다")),
     };
-    if !subject.dirty.is_empty() {
-        return Err(stop(format!("커밋하지 않은 변경이 있다: {}. 커밋하거나 되돌린 뒤 다시 부른다", subject.dirty.join(", "))));
+    let dirty = uncommitted(ctx, &subject)?;
+    if !dirty.is_empty() {
+        return Err(stop(format!("커밋하지 않은 변경이 있다: {}. 커밋하거나 되돌린 뒤 다시 부른다", dirty.join(", "))));
     }
     let verdict = judged(ctx, &subject)?;
     if !matches!(verdict, Verdict::Passed(_) | Verdict::NoTests) {

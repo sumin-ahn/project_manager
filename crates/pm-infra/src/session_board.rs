@@ -424,14 +424,19 @@ pub fn role_card(ctx: &Ctx, name: &str) -> PathBuf {
 const SHOWN_FILES: usize = 20;
 const SHORT_SHA_CHARS: usize = 7;
 
+/// 이 일들의 `work_summary` 가 함께 쓸 감춘 구현 라운드. 티켓의 리뷰가 없으면 읽지 않는다.
+pub fn hidden_for(ctx: &Ctx, row: &SessionRow, works: &[Work]) -> Result<Vec<(String, String)>, PmError> {
+    if works.iter().any(|work| work.ticket.is_some() && work.role == SessionRole::CodeReviewer.as_str()) { hidden_rounds(ctx, row) } else { Ok(Vec::new()) }
+}
+
 /// 맡은 일 하나의 요약 — 대상과 슬롯, 티켓 파일, 앞 라운드, 고치던 파일, 이미 한 커밋. 파일의 내용은 싣지 않는다. 판정을 내지 않은 리뷰면 구현 라운드는 수만
-/// 적는다.
-pub fn work_summary(ctx: &Ctx, records: &Records, row: &SessionRow, work: &Work) -> Result<Vec<String>, PmError> {
+/// 적는다. `hidden` 은 `hidden_for` 다.
+pub fn work_summary(ctx: &Ctx, records: &Records, row: &SessionRow, work: &Work, hidden: &[(String, String)]) -> Result<Vec<String>, PmError> {
     let slot = work.slot.as_deref().map(|slot| format!(", 슬롯 {slot}")).unwrap_or_default();
     let task = records.work_task(row, work).filter(|_| row.project_wide()).map(|task| format!(", task {task}")).unwrap_or_default();
     let mut lines = vec![format!("  {} {}{slot}{task}", work.target(), SessionRole::work_label(&work.role))];
     if let Some(ticket) = &work.ticket {
-        let hidden = if work.role == SessionRole::CodeReviewer.as_str() { hidden_rounds(ctx, row)? } else { Vec::new() };
+        let hidden = if work.role == SessionRole::CodeReviewer.as_str() { hidden } else { &[] };
         match TicketFacts::load(ctx, ticket)? {
             Ok(facts) => {
                 lines.push(format!("  티켓 {}", shown(ctx, &facts.path)));

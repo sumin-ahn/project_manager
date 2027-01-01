@@ -33,7 +33,7 @@ use pm_infra::git::{called_process_error, BOARD_GIT_TIMEOUT};
 use pm_infra::lease_store::{identity_tag, read_lease_rows_once, LeaseRows};
 use pm_infra::paths::{resolve_lenient, slot_lock_file, slot_path, tickets_dir};
 use pm_infra::pool_store::Records;
-use pm_infra::record_push::require_shared_ticket;
+use pm_infra::record_push::{shared_tickets, SharedTickets};
 use pm_infra::regression::{judged, subject, NoSubject, Subject};
 use pm_infra::repo_files::{list_repo_owned_files, RepoFileMode};
 use pm_infra::round_store::next_round_path;
@@ -212,8 +212,11 @@ pub(crate) fn plan_assign(ctx: &Ctx, pm: &SessionRow, request: &Request, waited:
     let task = pm.task.as_str();
     let (tickets, cluster) = target_tickets(ctx, task, kind, &name, &request.targets, &mut problems)?;
     let leases = read_lease_rows_once(&ctx.home).map_err(EngineError::from)?;
-    for ticket in &tickets {
-        problems.extend(ticket_problems(ctx, &leases, task, kind, ticket)?);
+    if !tickets.is_empty() {
+        let shared = shared_tickets(ctx)?;
+        for ticket in &tickets {
+            problems.extend(ticket_problems(ctx, &shared, &leases, task, kind, ticket)?);
+        }
     }
     let mut chosen = name.clone();
     if name.role == SessionRole::Developer {
@@ -339,12 +342,12 @@ pub(crate) fn plan_assign(ctx: &Ctx, pm: &SessionRow, request: &Request, waited:
 }
 
 /// 이 티켓을 맡길 수 없는 까닭들. 초안은 승격의, 초안과 열린 티켓은 잡기의 확인을 함께 본다.
-fn ticket_problems(ctx: &Ctx, leases: &LeaseRows, task: &str, kind: Kind, ticket: &TicketFacts) -> Result<Vec<String>, PmError> {
+fn ticket_problems(ctx: &Ctx, tickets: &SharedTickets, leases: &LeaseRows, task: &str, kind: Kind, ticket: &TicketFacts) -> Result<Vec<String>, PmError> {
     let named = |problem: &str| {
         let problem = problem.strip_prefix("멈춤: ").unwrap_or(problem);
         if problem.contains(&ticket.id) { problem.to_string() } else { format!("{}: {problem}", ticket.id) }
     };
-    let shared = require_shared_ticket(ctx, &ticket.id)?.err().map(|problem| named(&problem));
+    let shared = tickets.require(ctx, &ticket.id)?.err().map(|problem| named(&problem));
     if kind == Kind::Research {
         return Ok(shared.into_iter().collect());
     }
@@ -376,7 +379,7 @@ fn ticket_problems(ctx: &Ctx, leases: &LeaseRows, task: &str, kind: Kind, ticket
         }
         problems.extend(found.binding.as_deref().map(named));
     }
-    problems.extend(claim_problems(ctx, &ticket.id, ticket.front())?.iter().map(|problem| named(problem)));
+    problems.extend(claim_problems(ctx, tickets, &ticket.id, ticket.front())?.iter().map(|problem| named(problem)));
     Ok(problems)
 }
 

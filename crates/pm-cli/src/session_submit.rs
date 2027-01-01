@@ -30,7 +30,6 @@ use pm_infra::cluster_store::{cluster_field, BRANCH_KEY};
 use pm_infra::ctx::Ctx;
 use pm_infra::doc_lint::page_submit_problems;
 use pm_infra::fs::{is_absent, read_text, read_text_keep_newlines, FsError};
-use pm_infra::git::{called_process_error, BOARD_GIT_TIMEOUT};
 use pm_infra::halted::{halted, resume, set_solving, solved_commits, solving, Halted, Resumed, Solver, Solving};
 use pm_infra::home_docs;
 use pm_infra::guard::{grant_text, is_home_doc, take_grant, GrantUse, may_edit_doc, write_refusal, Place as GuardPlace};
@@ -39,7 +38,7 @@ use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::process::InterruptGuard;
 use pm_infra::record_push::{changed_paths, committed_text, push_record, Place as RecordPlace, Planned};
 use pm_infra::rename::{share_names, Slots};
-use pm_infra::regression::{judged, record_submit_tests, share_or_say, subject, Subject};
+use pm_infra::regression::{head_of, judged, record_submit_tests, share_or_say, subject, tree_subject, Subject};
 use pm_infra::regression_store::read_rows;
 use pm_infra::session_board::{committed_review_stage, copy_users, records_of, round_file, round_path, round_shown, shown, TicketFacts};
 use pm_infra::session_commit::{
@@ -408,7 +407,7 @@ fn commit_changes(ctx: &Ctx, args: &SubmitArgs, plan: &Plan, guard: &InterruptGu
         let desk = Desk { row: &plan.row, slot, tree: &tree };
         let repo = leased(&records_of(ctx)?, slot)?.repo.clone();
         confirm_asked_files(ctx, &plan.row, &repo, &seen, &plan.targets())?;
-        let Some((ran, notice)) = tested(ctx, &desk, &test_plan(ctx, &repo, &seen)?, &seen, &content, others, guard)? else { return Ok(None) };
+        let Some(Tested { ran, notice, now }) = tested(ctx, &desk, &test_plan(ctx, &repo, &seen)?, &seen, &content, others, guard)? else { return Ok(None) };
         let title = plan.text.as_deref().map(str::to_string).unwrap_or_else(|| plan.works[0].ticket.title.clone());
         let message = format!("{} {}", plan.tickets().join(", "), title);
         let record = |commit: WorkCommit| {
@@ -422,7 +421,8 @@ fn commit_changes(ctx: &Ctx, args: &SubmitArgs, plan: &Plan, guard: &InterruptGu
             })?;
             clear_marks(ctx, &desk)
         };
-        if commit_tested(ctx, &desk, branch, &files, &content, &message, &ran, &record, guard)?.is_none() {
+        let now = now.filter(|_| seen == files);
+        if commit_tested(ctx, &desk, branch, &files, &content, now, &message, &ran, &record, guard)?.is_none() {
             return Ok(None);
         }
         let mut summary = earlier_summary(&records_of(ctx)?, plan);
@@ -442,14 +442,14 @@ pub(crate) struct Desk<'a> {
     pub tree: &'a Path,
 }
 
-/// 시험한 내용을 커밋하고 `record` 로 적은 뒤 한 줄을 낸다. 커밋의 번호이고, 끊기면 None 이다.
+/// 시험한 내용을 커밋하고 `record` 로 적은 뒤 한 줄을 낸다. `now` 는 같은 `files` 로 시험이 끝난 뒤에 만든 내용이다(`commit_content`). 커밋의 번호이고, 끊기면 None 이다.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn commit_tested(
-    ctx: &Ctx, desk: &Desk, branch: &str, files: &[String], content: &Content, message: &str, ran: &TestsRun,
+    ctx: &Ctx, desk: &Desk, branch: &str, files: &[String], content: &Content, now: Option<Content>, message: &str, ran: &TestsRun,
     record: &dyn Fn(WorkCommit) -> Result<(), PmError>, guard: &InterruptGuard,
 ) -> Result<Option<String>, PmError> {
     let made = |sha: &str, patch: String, tests: &[(String, i64)]| WorkCommit { sha: sha.to_string(), patch, tests: tests.to_vec(), no_tests: ran.no_tests.clone() };
-    let sha = match commit_content(ctx, desk.slot, desk.tree, branch, files, content, message)? {
+    let sha = match commit_content(ctx, desk.slot, desk.tree, branch, files, content, now, message)? {
         CommitOutcome::Made { sha, patch } => {
             record(made(&sha, patch, &ran.tests))?;
             sha
@@ -518,7 +518,7 @@ fn test_solved(ctx: &Ctx, plan: &Plan, tree: &Path, solved: &Solving, others: us
     let desk = Desk { row: &plan.row, slot: &plan.site().slot, tree };
     let repo = leased(&records_of(ctx)?, desk.slot)?.repo.clone();
     let content = content_of(ctx, desk.slot, tree, &[])?;
-    let Some((ran, notice)) = tested(ctx, &desk, &test_plan(ctx, &repo, &solved.files)?, &solved.files, &content, others, guard)? else { return Ok(None) };
+    let Some(Tested { ran, notice, .. }) = tested(ctx, &desk, &test_plan(ctx, &repo, &solved.files)?, &solved.files, &content, others, guard)? else { return Ok(None) };
     edit_records(&ctx.home, |records| {
         let works = records.by_id_mut(plan.row.id).into_iter().flat_map(|row| &mut row.work);
         for commit in works.filter(|work| work.ticket.is_some() && plan.is_mine(work)).filter_map(|work| work.commits.last_mut()) {
@@ -691,11 +691,20 @@ fn whole_subject(ctx: &Ctx, tree: &Path, tests: &TestPlan, content: &Content) ->
         return Ok(None);
     }
     // 검증 방법을 정하지 않은 저장소는 `run_submit_tests` 가 거절한다.
-    Ok(subject(ctx, tree, &content.tree)?.ok().filter(|subject| subject.command.is_some()))
+    Ok(tree_subject(ctx, tree, &content.tree)?.ok().filter(|subject| subject.command.is_some()))
 }
 
-/// 시험을 돌린다. 둘째 값은 커밋한 뒤 낼 알림이다. 실패하면 거절이고 끊기면 None 이다.
-pub(crate) fn tested(ctx: &Ctx, desk: &Desk, tests: &TestPlan, files: &[String], content: &Content, others: usize, guard: &InterruptGuard) -> Result<Option<(TestsRun, Option<&'static str>)>, PmError> {
+/// 통과한 시험.
+pub(crate) struct Tested {
+    pub ran: TestsRun,
+    /// 커밋한 뒤 낼 알림.
+    pub notice: Option<&'static str>,
+    /// 시험이 끝난 뒤 다시 만든 내용. 만들지 않았거나 그 뒤에 원격을 오갔으면 None 이다.
+    pub now: Option<Content>,
+}
+
+/// 시험을 돌린다. 실패하면 거절이고 끊기면 None 이다.
+pub(crate) fn tested(ctx: &Ctx, desk: &Desk, tests: &TestPlan, files: &[String], content: &Content, others: usize, guard: &InterruptGuard) -> Result<Option<Tested>, PmError> {
     let Desk { row, slot, tree } = *desk;
     let log = session_file(&ctx.home, row.id, "log");
     let turns_end_commands = harness_for(ctx, &row.harness).is_ok_and(|harness| harness.can(row).delivery == Delivery::ByWatcher);
@@ -706,7 +715,8 @@ pub(crate) fn tested(ctx: &Ctx, desk: &Desk, tests: &TestPlan, files: &[String],
     if let verdict @ Verdict::Passed(row) = &whole.as_ref().map_or(Ok(Verdict::Missing), |whole| judged(ctx, whole))? {
         // 커밋 훅이 거절한 내용을 그대로 다시 내는 때다.
         ctx.out.line(&format!("시험: 전체 {}", verdict_text(verdict, &row.command)));
-        return Ok(Some((TestsRun { tests: vec![(row.command.clone(), row.rc)], log, names: Vec::new(), no_tests: Vec::new(), whole: true }, None)));
+        let ran = TestsRun { tests: vec![(row.command.clone(), row.rc)], log, names: Vec::new(), no_tests: Vec::new(), whole: true };
+        return Ok(Some(Tested { ran, notice: None, now: None }));
     }
     let started = Instant::now();
     let ran = run_submit_tests(ctx, slot, tree, tests, content, others, &log)?;
@@ -714,10 +724,10 @@ pub(crate) fn tested(ctx: &Ctx, desk: &Desk, tests: &TestPlan, files: &[String],
         return Ok(None);
     }
     let leaned = if others == 0 && !ran.tests.is_empty() { leaned_on_others(ctx, desk)? } else { None };
-    let mut verdict = Verdict::Missing;
+    let (mut verdict, mut now) = (Verdict::Missing, None);
     if let (Some(whole), Some((_, code)), None) = (&whole, ran.tests.first(), &leaned) {
         // 시험하는 동안 바뀐 내용이면 이 트리의 결과가 아니다.
-        if content_of(ctx, slot, tree, files)?.tree == content.tree {
+        if now.insert(content_of(ctx, slot, tree, files)?).tree == content.tree {
             verdict = record_submit_tests(ctx, whole, *code, started.elapsed().as_secs())?;
         }
     }
@@ -748,8 +758,9 @@ pub(crate) fn tested(ctx: &Ctx, desk: &Desk, tests: &TestPlan, files: &[String],
     let failed_before = whole.filter(|_| matches!(verdict, Verdict::Failed(_)));
     if let Some(whole) = &failed_before {
         share_or_say(ctx, whole)?;
+        now = None;
     }
-    Ok(Some((ran, failed_before.map(|_| FAILED_BEFORE))))
+    Ok(Some(Tested { ran, notice: failed_before.map(|_| FAILED_BEFORE), now }))
 }
 
 /// 그 명령을 시험으로 적은 모듈들. 저장소의 검증 명령이면 `전체` 다.
@@ -1029,19 +1040,16 @@ fn submit_record(ctx: &Ctx, plan: &Plan) -> Result<SubmitRecord, PmError> {
     };
     let tree = plan.tree(ctx);
     let code = !plan.works.iter().any(|item| item.ticket.reviewed_design(round_file(item.work.round.as_deref().unwrap_or_default())).is_some());
-    let mut record = record;
+    let (mut record, mut head) = (record, None);
     if let (true, Ok(subject)) = (code, subject(ctx, &tree, "HEAD")?) {
         if let Verdict::Passed(row) = judged(ctx, &subject)? {
             record.tests.push((row.command, row.rc));
         }
+        head = Some(subject.head);
     }
     let record = record.with_extra(UNSUBMITTED_KEY, plan.works[0].work.extra(UNSUBMITTED_KEY));
-    let args = ["rev-parse", "HEAD"];
-    let head = ctx.git.run(&tree, &args, &[], Some(BOARD_GIT_TIMEOUT)).map_err(EngineError::from)?;
-    if head.code != 0 {
-        return Err(called_process_error(&tree, &args, &head).into());
-    }
-    Ok(record.with_review(stage, head.stdout.trim()))
+    let head = head.map_or_else(|| head_of(ctx, &tree), Ok)?;
+    Ok(record.with_review(stage, &head))
 }
 
 /// 라운드 끝에 제출 기록을 적고 올린다. 판정이면 대조할 칸도 더한다. 올리지 못하면 라운드는 그대로다. 돌려주는 것은 올린 커밋이다.

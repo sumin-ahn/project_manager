@@ -37,7 +37,7 @@ use pm_infra::paths::{display, domain_dir, resolve_lenient, slot_path, ticket_tm
 use pm_infra::pool_store::{edit_records, Records};
 use pm_infra::process::InterruptGuard;
 use pm_infra::regression::{judged, shared_rows, subject, NoSubject};
-use pm_infra::session_board::{copy_users, records_of, role_card, round_file, round_path, round_shown, shown, ticket_files, work_summary, TicketFacts};
+use pm_infra::session_board::{copy_users, hidden_for, records_of, role_card, round_file, round_path, round_shown, shown, ticket_files, work_summary, TicketFacts};
 use pm_infra::session_commit::remove_files;
 use pm_infra::session_harness::{harness_for, unreachable_problem, Delivery, SessionError, SessionState};
 use pm_infra::record_push::Recorded;
@@ -503,9 +503,9 @@ pub(crate) fn tmp_folder_line<'t>(ctx: &Ctx, tickets: impl Iterator<Item = &'t s
 
 /// 한 번에 맡은 일들의 요약 줄. 리뷰와 시험이면 볼 범위가, 리뷰면 사본과 볼 곳이 이어진다.
 fn work_lines(ctx: &Ctx, records: &Records, row: &SessionRow, works: &[Work]) -> Result<Vec<String>, PmError> {
-    let mut lines = Vec::new();
+    let (mut lines, hidden) = (Vec::new(), hidden_for(ctx, row, works)?);
     for work in works {
-        lines.extend(work_summary(ctx, records, row, work)?);
+        lines.extend(work_summary(ctx, records, row, work, &hidden)?);
     }
     lines.extend(tmp_folder_line(ctx, works.iter().filter_map(|work| work.ticket.as_deref())));
     let Some(work) = works.first().filter(|work| [SessionRole::CodeReviewer, SessionRole::Qa].iter().any(|role| role.as_str() == work.role)) else { return Ok(lines) };

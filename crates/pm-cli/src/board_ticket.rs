@@ -18,7 +18,7 @@ use pm_infra::ctx::Ctx;
 use pm_infra::fs::{read_text, read_text_keep_newlines, FsError};
 use pm_infra::lease_store::identity_tag;
 use pm_infra::paths::{rel_to_repo, tickets_dir, wiki_dir};
-use pm_infra::record_push::{require_shared_ticket, Edits, Place, Planned};
+use pm_infra::record_push::{shared_tickets, Edits, Place, Planned, SharedTickets};
 use pm_infra::round_maintenance::discard_round_pending_notice;
 use pm_infra::stores::{load_rounds, verify_rounds, RoundsLoadError};
 use pm_infra::ticket_access::ticket_ownership;
@@ -121,7 +121,7 @@ fn claim_plan(ctx: &Ctx, edits: &mut Edits, id: &str, assignee: &str, claimed_re
         return Ok(Planned::Stop(reject_line(ctx, &format!("cannot claim {id}: currently in {status}/"))));
     }
     let (fm, _) = read_ticket(edits, &ctx.home, &path)?;
-    let problems = claim_problems(ctx, id, &fm)?;
+    let problems = claim_problems(ctx, &shared_tickets(ctx)?, id, &fm)?;
     if !problems.is_empty() {
         return Ok(Planned::Stop(reject_line(ctx, &problems.join("\n"))));
     }
@@ -130,7 +130,7 @@ fn claim_plan(ctx: &Ctx, edits: &mut Edits, id: &str, assignee: &str, claimed_re
 }
 
 /// 잡을 수 없는 까닭들. 끝나지 않은 선행 티켓, 원격에 없는 티켓. `pm session assign` 도 쓴다.
-pub(crate) fn claim_problems(ctx: &Ctx, id: &str, fm: &Value) -> Result<Vec<String>, PmError> {
+pub(crate) fn claim_problems(ctx: &Ctx, shared: &SharedTickets, id: &str, fm: &Value) -> Result<Vec<String>, PmError> {
     let mut problems = Vec::new();
     for dep in dependency_ids(fm)? {
         // 의존 티켓도 정확 일치만 — 다른 티켓의 done 으로 통과 조건이 열리면 안 된다.
@@ -142,7 +142,7 @@ pub(crate) fn claim_problems(ctx: &Ctx, id: &str, fm: &Value) -> Result<Vec<Stri
             Err(FindTicketError::Engine(error)) => return Err(error.into()),
         }
     }
-    problems.extend(require_shared_ticket(ctx, id)?.err());
+    problems.extend(shared.require(ctx, id)?.err());
     Ok(problems)
 }
 

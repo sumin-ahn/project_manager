@@ -1938,7 +1938,9 @@ fn a_home_outside_git_or_off_its_branch_stops() {
 #[test]
 fn a_ticket_must_be_on_the_remote_exactly_once() {
     let w = World::new();
-    let check = |id: &str| w.a.real(|ctx| require_shared_ticket(ctx, id)).0.unwrap();
+    // 목록은 한 번 읽고 번호마다 본다.
+    let shared = w.a.real(shared_tickets).0.unwrap();
+    let check = |id: &str| w.a.real(|ctx| shared.require(ctx, id)).0.unwrap();
     check("T-0001").unwrap();
     w.a.put("tickets/open/T-0009-hand.md", "---\nid: T-0009\n---\n");
     let why = check("T-0009").unwrap_err();
@@ -1947,7 +1949,7 @@ fn a_ticket_must_be_on_the_remote_exactly_once() {
     let why = check("T-0001").unwrap_err();
     assert!(why.contains("T-0001-a.md") && why.contains("T-0001-copy.md"), "{why}");
     let local = World::local();
-    assert!(local.a.real(|ctx| require_shared_ticket(ctx, "T-0009")).0.unwrap().unwrap_err().contains("커밋에 없다"));
+    assert!(local.a.real(|ctx| shared_tickets(ctx)?.require(ctx, "T-0009")).0.unwrap().unwrap_err().contains("커밋에 없다"));
 }
 
 /// 커밋한 적이 없는 파일을 옮기면 옛 파일이 남지 않는다. 끊겨도 다음 명령이 지운다.
@@ -2270,4 +2272,66 @@ fn a_swap_without_home_documents_is_finished_and_told_once() {
         assert!(files_under(a.board(), "tickets").iter().any(|rel| rel.contains("early")), "{point}");
         assert_eq!(a.resume(true), None, "{point}");
     }
+}
+
+/// 커밋이 들어 있는지는 한 번에 묻고 번호가 같으면 묻지 않는다. 없는 커밋은 거짓이고, 읽지 못하는 저장소와 `merge-base` 의 실패는 실패다.
+#[test]
+fn one_commit_inside_another_is_asked_once() {
+    let w = World::new();
+    let old = w.a.head().trim().to_string();
+    w.a.put("notes.md", "n\n");
+    w.a.hand_commit();
+    let new = w.a.head().trim().to_string();
+    let real = RealGit::new(&w.env).unwrap();
+    let asked = |root: &Path, newer: &str, older: &str| {
+        let git = Intercept::new(&real);
+        let found = Git { runner: &git, root }.contains(newer, older).map_err(told);
+        let calls = git.calls.borrow().len();
+        (found, calls)
+    };
+    let board = w.a.board();
+    assert_eq!(asked(board, &new, &new), (Ok(true), 0));
+    assert_eq!(asked(board, "HEAD", &new), (Ok(true), 1));
+    assert_eq!(asked(board, &new, &old), (Ok(true), 1));
+    assert_eq!(asked(board, &old, &new), (Ok(false), 1));
+    let nowhere = "1".repeat(40);
+    for (newer, older) in [("refs/heads/none", old.as_str()), (&new, &nowhere), (&nowhere, &new)] {
+        assert_eq!(asked(board, newer, older).0, Ok(false), "{newer} {older}");
+    }
+    // 첫 커밋 앞의 HEAD 도 없는 커밋이다.
+    let empty = w.dir.path().join("empty");
+    init(&w.env, &empty);
+    assert_eq!(asked(&empty, "HEAD", &old).0, Ok(false));
+
+    let outside = w.dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let why = asked(&outside, "HEAD", &old).0.unwrap_err();
+    assert!(why.contains("'rev-parse', '-q', '--verify', 'HEAD^{commit}'") && why.contains("status 128"), "{why}");
+    let prefix: Vec<&str> = GIT_SETTINGS.iter().copied().chain(["merge-base"]).collect();
+    let git = Intercept::new(&real).on(&prefix, |_, _, _| crate::git::scripted::ok(128, "", "fatal: 깨진 객체\n"));
+    let why = told(Git { runner: &git, root: board }.contains(&new, &old).unwrap_err());
+    assert!(why.contains(&format!("'merge-base', '--is-ancestor', '{old}', '{new}'")) && why.contains("깨진 객체"), "{why}");
+}
+
+/// 커밋된 글은 한 번에 읽는다. 그 커밋에 없는 파일과 첫 커밋 앞은 글 없음이고, 있는데 읽지 못하면 실패다.
+#[test]
+fn committed_text_is_read_in_one_call() {
+    let w = World::new();
+    let real = RealGit::new(&w.env).unwrap();
+    let blob: Vec<&str> = GIT_SETTINGS.iter().copied().chain(["cat-file", "blob"]).collect();
+    let name = [GIT_SETTINGS.as_slice(), &["rev-parse", "-q", "--verify"]].concat();
+    let read = |git: &Intercept, pc: &Pc, rel: &str| pc.ctx(git, |ctx| committed_text(ctx, Place::Board, &pc.board().join(rel))).0;
+    let git = Intercept::new(&real);
+    w.a.put(ROUND, "고치는 중\n");
+    assert_eq!(read(&git, &w.a, ROUND).unwrap().as_deref(), Some("round\n\nempty\n"));
+    assert_eq!((git.count_prefix(&blob), git.count_prefix(&name)), (1, 0));
+    assert_eq!(read(&git, &w.a, "none.md").unwrap(), None);
+    let fresh = pc_at(w.dir.path(), &w.env, "fresh");
+    init(&w.env, fresh.board());
+    assert_eq!(read(&git, &fresh, ROUND).unwrap(), None);
+
+    let id = w.a.git(&["rev-parse", &format!("HEAD:{ROUND}")]).trim().to_string();
+    let git = Intercept::new(&real).on(&blob, |_, _, _| crate::git::scripted::ok(128, "", "fatal: 깨진 객체\n"));
+    let why = read(&git, &w.a, ROUND).unwrap_err();
+    assert!(why.contains(&format!("'cat-file', 'blob', '{id}'")) && why.contains("깨진 객체"), "{why}");
 }

@@ -6,7 +6,7 @@
 use crate::ctx::Ctx;
 use crate::finish_git::current_branch;
 use crate::fs::{exists, is_absent, read_text, FsError};
-use crate::git::{GitOutput, RealGit};
+use crate::git::{GitOutput, GitRunner, RealGit, BOARD_GIT_TIMEOUT};
 use crate::record_push::Git;
 use crate::session_board::{open_work, records_of, TicketFacts};
 use crate::pool_store::{edit_records, Records};
@@ -23,7 +23,7 @@ use pm_core::session_rules::{submit_records, PM_NAME, REBASED_KEY};
 use pm_core::worktree_records::SessionRow;
 use pm_pycompat::pyjson::JValue;
 use pm_pycompat::pyyaml::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 편집기를 열지 않는다. 사용자의 환경 변수보다 먼저 쓰인다.
 const NO_EDITOR: [(&str, &str); 1] = [("GIT_EDITOR", "true")];
@@ -35,6 +35,8 @@ const CONFLICT_MARKS: [&[u8]; 2] = [b"<<<<<<< ", b">>>>>>> "];
 pub(crate) const REBASES: [(&str, &str); 2] = [("rebase-merge", "stopped-sha"), ("rebase-apply", "original-commit")];
 /// 재배치가 끝나면 돌아갈 브랜치 ref.
 pub(crate) const HEAD_NAME: &str = "head-name";
+/// 합치는 중인 커밋.
+const MERGE_HEAD: &str = "MERGE_HEAD";
 
 /// 이어 끝낼 수 있는 하다 만 상태. 재배치(`REBASES`)와 합침(`MERGE_HEAD`)뿐이다.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,13 +64,28 @@ impl Halted {
     }
 }
 
-fn git_file(git: &SlotGit, name: &str) -> Result<PathBuf, EngineError> {
-    Ok(git.cwd.join(git_ok(git.runner, &git.cwd, &["rev-parse", "--git-path", name])?.trim_end_matches(['\r', '\n'])))
+fn git_file(git: &dyn GitRunner, tree: &Path, name: &str) -> Result<PathBuf, EngineError> {
+    Ok(tree.join(git_ok(git, tree, &["rev-parse", "--git-path", name])?.trim_end_matches(['\r', '\n'])))
+}
+
+/// git 폴더 안의 여러 자리를 한 번에 묻는다. 실패하거나 줄 수가 이름 수와 다르면 하나씩 다시 묻는다.
+pub(crate) fn git_files(git: &dyn GitRunner, tree: &Path, names: &[&str]) -> Result<Vec<PathBuf>, EngineError> {
+    let args: Vec<&str> = std::iter::once("rev-parse").chain(names.iter().flat_map(|name| ["--git-path", name])).collect();
+    let output = git.run(tree, &args, &[], Some(BOARD_GIT_TIMEOUT))?;
+    let places: Vec<PathBuf> = output.stdout.lines().map(|line| tree.join(line)).collect();
+    if output.code == 0 && places.len() == names.len() {
+        return Ok(places);
+    }
+    names.iter().map(|name| git_file(git, tree, name)).collect()
 }
 
 /// git 폴더의 파일 한 줄. 없거나 비었으면 None 이다.
 fn line_of(git: &SlotGit, name: &str) -> Result<Option<String>, EngineError> {
-    match read_text(&git_file(git, name)?) {
+    line_in(&git_file(git.runner, &git.cwd, name)?)
+}
+
+fn line_in(path: &Path) -> Result<Option<String>, EngineError> {
+    match read_text(path) {
         Ok(text) => Ok(Some(text.trim().to_string()).filter(|text| !text.is_empty())),
         Err(FsError::Io { error, .. }) if is_absent(&error) => Ok(None),
         Err(error) => Err(error.into()),
@@ -81,10 +98,12 @@ pub fn halted(git: &SlotGit) -> Result<Option<Halted>, PmError> {
         let out = git_ok(git.runner, &git.cwd, &["diff", "--name-only", "--diff-filter=U", "-z"])?;
         Ok(out.split('\0').filter(|path| !path.is_empty()).map(str::to_string).collect())
     };
-    for (folder, stopped) in REBASES {
-        let head = line_of(git, &format!("{folder}/{HEAD_NAME}"))?;
+    let heads = REBASES.map(|(folder, _)| format!("{folder}/{HEAD_NAME}"));
+    let places = git_files(git.runner, &git.cwd, &[&heads[0], &heads[1], REBASES[0].0, MERGE_HEAD])?;
+    for (at, (folder, stopped)) in REBASES.into_iter().enumerate() {
+        let head = line_in(&places[at])?;
         // 강제로 끊긴 재배치는 `rebase-merge` 만 남기기도 한다.
-        if head.is_none() && !(folder == REBASES[0].0 && exists(&git_file(git, folder)?).map_err(EngineError::from)?) {
+        if head.is_none() && !(at == 0 && exists(&places[2]).map_err(EngineError::from)?) {
             continue;
         }
         // git 2.25 는 멈춘 커밋을 줄여 적는다.
@@ -98,7 +117,7 @@ pub fn halted(git: &SlotGit) -> Result<Option<Halted>, PmError> {
             unmerged: unmerged()?,
         }));
     }
-    let Some(commit) = line_of(git, "MERGE_HEAD")? else { return Ok(None) };
+    let Some(commit) = line_in(&places[3])? else { return Ok(None) };
     Ok(Some(Halted { merge: true, branch: current_branch(git.runner, &git.cwd).map_err(EngineError::from)?, commit: Some(commit.clone()), onto: Some(commit), from: Some(git_ok(git.runner, &git.cwd, &["rev-parse", "HEAD"])?.trim().to_string()), unmerged: unmerged()? }))
 }
 
@@ -182,7 +201,7 @@ pub enum CalledOff {
 
 pub fn call_off(ctx: &Ctx, git: &SlotGit) -> Result<CalledOff, PmError> {
     let Some(found) = halted(git)? else { return Ok(CalledOff::Nothing) };
-    let lock = git_file(git, "index.lock")?;
+    let lock = git_file(git.runner, &git.cwd, "index.lock")?;
     if exists(&lock).map_err(EngineError::from)? {
         return Ok(CalledOff::Locked(lock));
     }
@@ -466,4 +485,40 @@ pub fn solved_commits(ctx: &Ctx, git: &SlotGit, slot: &str, state: &Solving) -> 
     let mut found = loose_commits(ctx, &git.cwd, &state.onto, "HEAD", &known_commits(ctx, slot, cluster.as_deref())?)?;
     found.retain(|commit| !state.loose.contains(&same_after_rebase(commit)));
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::called_process_error;
+    use crate::git::scripted::{ok, ScriptedGit};
+    use crate::tempdir::TempDir;
+    use std::time::Duration;
+
+    const TOGETHER: [&str; 9] = ["rev-parse", "--git-path", "rebase-merge/head-name", "--git-path", "rebase-apply/head-name", "--git-path", "rebase-merge", "--git-path", "MERGE_HEAD"];
+    const FIRST: [&str; 3] = ["rev-parse", "--git-path", "rebase-merge/head-name"];
+
+    /// 네 자리를 한 번에 묻는다. 그 답이 실패거나 모자라면 하나씩 다시 묻고, 그래도 실패하면 첫 자리의 실패 글이다.
+    #[test]
+    fn places_are_asked_once_and_fail_with_the_old_text() {
+        let dir = TempDir::new();
+        let found = |git: &ScriptedGit| halted(&SlotGit { runner: git, cwd: dir.path().to_path_buf(), timeout: Duration::from_secs(1) });
+        let git = ScriptedGit::new().answer(&TOGETHER, || ok(0, "g/a\r\ng/b\r\ng/c\r\ng/d\r\n", ""));
+        assert_eq!(found(&git).unwrap(), None);
+        assert_eq!(git.calls.borrow().len(), 1);
+
+        for (code, listed) in [(128, ""), (0, "g/a\ng/b\ng/c\n")] {
+            let mut git = ScriptedGit::new().answer(&TOGETHER, move || ok(code, listed, ""));
+            for name in ["rebase-merge/head-name", "rebase-apply/head-name", "rebase-merge", "MERGE_HEAD"] {
+                git = git.answer(&["rev-parse", "--git-path", name], move || ok(0, &format!("g/{name}\n"), ""));
+            }
+            assert_eq!(found(&git).unwrap(), None, "{code}");
+            assert_eq!(git.calls.borrow().len(), 5, "{code}");
+        }
+
+        let broken = || ok(128, "", "fatal: not a git repository\n");
+        let git = ScriptedGit::new().answer(&TOGETHER, broken).answer(&FIRST, broken);
+        let PmError::Engine(error) = found(&git).unwrap_err() else { panic!("엔진 오류여야 한다") };
+        assert_eq!(error.lines(), called_process_error(dir.path(), &FIRST, &broken().unwrap()).lines());
+    }
 }

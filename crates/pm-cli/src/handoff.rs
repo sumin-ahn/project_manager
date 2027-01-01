@@ -25,7 +25,7 @@ use pm_infra::paths::log_file;
 use pm_infra::pool_store::{edit_records, slots_for_task_strict, Records};
 use pm_infra::record_push::{changed_paths, push_record, Place, Planned};
 use pm_infra::rename::{share_names, Slots};
-use pm_infra::regression::{slot_check_error, slot_state_text};
+use pm_infra::regression::{slot_check_error, slot_state};
 use pm_infra::session_board::{open_work, records_of};
 use pm_infra::session_commit::{slot_changes, split_changes, ChangeSplit};
 use pm_infra::slot_snapshot::snapshot_slot_git;
@@ -265,7 +265,7 @@ fn read_state(ctx: &Ctx, records: Records, task: &str) -> Result<Found, PmError>
         };
         let changes = slot_changes(ctx.git, &tree)?;
         slots.push(Slot {
-            state: format!("{}, {}", place_of(ctx, &tree)?, slot_state_text(ctx, &tree)?),
+            state: format!("{}, {}", place_of(ctx, &tree)?, slot_state(ctx, &tree)?.text),
             git: snapshot_slot_git(ctx, &lease.slot).map_err(|error| slot_check_error(SlotOpError::from(error)))?,
             split: split_changes(&changes, &lease.editing, pm.unwrap_or(NO_ROW), false, &[], &[]).expect("경로를 주지 않았다"),
             name: lease.slot,

@@ -158,7 +158,8 @@ pub fn cluster_binding_problem(
             format!("{cluster}의 branch {branch} 또는 base_branch {base}를 제품 트리 {}에서 확인하지 못했다", display(tree))
         }));
     }
-    let mut repositories: BTreeSet<String> = BTreeSet::new();
+    // 한 저장소의 작업 폴더는 브랜치를 함께 쓰므로 저장소마다 한 번 본다.
+    let (mut repositories, mut seen) = (BTreeSet::new(), BTreeSet::new());
     for row in leases.dict_rows() {
         let slot = py_strip(&py_str_or_empty(row.get("slot"))).to_string();
         if slot.is_empty() {
@@ -168,17 +169,20 @@ pub fn cluster_binding_problem(
         if !exists(&folder.join(".git"))? {
             continue;
         }
+        let output = git.run(&folder, &["rev-parse", "--git-common-dir"], &[], Some(BOARD_GIT_TIMEOUT))?;
+        let common = (output.code == 0).then(|| resolve_lenient(&folder.join(py_strip(&output.stdout)))).transpose()?;
+        if common.as_ref().is_some_and(|common| !seen.insert(common.clone())) {
+            continue;
+        }
         let (Some(branch_state), Some(base_state)) =
             (cluster_branch_state(git, &folder, &branch)?, cluster_branch_state(git, &folder, &base)?)
         else {
             return Ok(Some(format!("{cluster}의 제품 브랜치를 관측하지 못했다: {}", display(&folder))));
         };
         if branch_state && base_state {
-            let output = git.run(&folder, &["rev-parse", "--git-common-dir"], &[], Some(BOARD_GIT_TIMEOUT))?;
-            if output.code != 0 {
+            let Some(common) = common else {
                 return Ok(Some(format!("{cluster} 제품 저장소 근거를 읽지 못했다: {}", display(&folder))));
-            }
-            let common = resolve_lenient(&folder.join(py_strip(&output.stdout)))?;
+            };
             repositories.insert(display(&common));
         }
     }
@@ -525,5 +529,48 @@ mod tests {
         let refusal = cluster_ensure_branch(&home.ctx(&failing), &tree, "task/x", "main").unwrap().unwrap_err();
         assert!(refusal.starts_with("통합 브랜치 task/x 를 만들지 못했다(기점 main · "), "{refusal}");
         assert!(refusal.ends_with("): fatal: cannot lock ref. 아무것도 쓰지 않았다."), "{refusal}");
+    }
+
+    /// 한 저장소의 작업 폴더가 여럿이어도 브랜치는 한 번 본다. 저장소를 답하지 못한 폴더는 그 폴더에서 브랜치를 보고 까닭에 이름을 적는다.
+    #[test]
+    fn slots_of_one_repository_are_asked_once() {
+        let home = PoolHome::new();
+        home.seed(&[lease("work/R_1", "R", "t1", "leased"), lease("work/R_2", "R", "t1", "leased")]);
+        for slot in ["work/R_1", "work/R_2"] {
+            home.make_slot(slot);
+        }
+        let record = crate::ticket_store::cluster_record_path(&home.home, "C-x");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(&record, "---\nid: C-x\ntickets: []\nbranch: task/x\nbase_branch: main\nstatus: open\n---\n").unwrap();
+        // 폴더마다 (`--git-common-dir`, `show-ref`)의 종료 코드다. 저장소는 `same` 이면 하나다.
+        let asked = |same: bool, second: (i32, i32)| {
+            let (common, shown) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+            let git = FakeGit::new()
+                .on(move |args| {
+                    (args == ["rev-parse", "--git-common-dir"]).then(|| {
+                        common.set(common.get() + 1);
+                        let code = if common.get() == 2 { second.0 } else { 0 };
+                        ok(code, &format!("/repos/{}\n", if same { 1 } else { common.get() }))
+                    })
+                })
+                .on(move |args| {
+                    args.starts_with(&["show-ref"]).then(|| {
+                        shown.set(shown.get() + 1);
+                        ok(if shown.get() > 2 { second.1 } else { 0 }, "")
+                    })
+                });
+            let leases = crate::lease_store::read_lease_rows_once(&home.home).unwrap();
+            let problem = cluster_binding_problem(&git, &home.home, &home.out, &leases, "C-x", None).unwrap();
+            let count = git.calls.borrow().iter().filter(|call| call.args[0] == "show-ref").count();
+            (problem, count)
+        };
+        assert_eq!(asked(true, (0, 0)), (None, 2));
+        let (problem, count) = asked(false, (0, 0));
+        assert!(problem.unwrap().contains("정확히 하나가 아니다 (2개)") && count == 4);
+        // 둘째 폴더가 저장소를 답하지 못했다. 브랜치를 판정하지 못함, 둘 다 있음, 없음의 차례다.
+        let second = display(&home.root().join("work/R_2"));
+        assert_eq!(asked(true, (128, 128)).0, Some(format!("C-x의 제품 브랜치를 관측하지 못했다: {second}")));
+        assert_eq!(asked(true, (128, 0)).0, Some(format!("C-x 제품 저장소 근거를 읽지 못했다: {second}")));
+        assert_eq!(asked(true, (128, 1)).0, None);
     }
 }
