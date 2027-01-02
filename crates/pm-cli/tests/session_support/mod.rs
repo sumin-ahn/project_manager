@@ -908,6 +908,7 @@ impl SessionLab {
         }
         let context = specific(told, "additionalContext").unwrap_or_default();
         let checked = self.hook("git-check", &payload);
+        assert_eq!(checked.code, 0, "검사 훅이 판정하지 못했다. 하네스는 이 호출을 막는다\n{}{}", checked.out, checked.err);
         let denied = checked.out.contains("\"permissionDecision\": \"deny\"").then(|| specific(checked, "permissionDecisionReason").unwrap());
         (context, denied)
     }

@@ -188,7 +188,8 @@ impl Records {
             Some((_, slot)) => *slot = value,
             None => top.push((key.to_string(), value)),
         };
-        if self.leases != before.leases {
+        // 작업 폴더가 없는 홈의 첫 기록에도 빈 목록을 적는다. 검사 훅은 `leases` 가 없는 기록을 깨진 것으로 본다.
+        if self.leases != before.leases || !self.top.iter().any(|(name, _)| name == LEASES_KEY) {
             set(LEASES_KEY, JValue::Arr(self.leases.iter().map(Lease::to_row).collect()));
         }
         if self.tasks != before.tasks {

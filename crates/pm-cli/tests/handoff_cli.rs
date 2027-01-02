@@ -59,6 +59,16 @@ fn every_reason_is_listed_and_nothing_changes() {
     assert!(lab.slot().join("api/order.py").exists());
 }
 
+/// 작업 폴더를 하나도 만들지 않은 새 프로젝트에서도 PM 이 문서를 고친다. `pm` 이 처음 쓴 대여 기록을 검사 훅이 읽는다.
+#[test]
+fn a_home_without_a_slot_lets_the_pm_edit() {
+    let lab = SessionLab::new("handoff-noslot");
+    std::fs::remove_file(lab.leases_path()).unwrap();
+    lab.open_pm();
+    lab.edit(PM_SESSION, &lab.home.join(ROADMAP), "첫 일\n").ok();
+    lab.shell(PM_SESSION, "pm session").ok();
+}
+
 /// 잘못 친 옵션을 글로 읽어 인계하거나 기록하거나 묶음을 끝내지 않는다. `- ` 로 시작하는 글과 표준 입력은 받는다.
 #[test]
 fn a_mistyped_option_is_not_read_as_the_text() {
