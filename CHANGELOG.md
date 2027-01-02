@@ -17,7 +17,7 @@
 
 ### BREAKING
 
-- 엔진이 실행 파일 `pm` 하나가 됐다. Python 3.11 과 PyYAML 이 필요 없고, 홈마다 있던 엔진 폴더 `.project_manager/tools/` 가 없어졌다. `pm` 은 PC 에 한 판만 있다(Linux `~/.local/bin/pm`, Windows `%LOCALAPPDATA%\project_manager\bin\pm.exe`). Windows 는 사용자 PATH 에 그 폴더를 더한다. 릴리즈의 파일을 받아 `pm import` 를 한 번 부르면 설치된다. PATH 앞쪽에 다른 `pm` 이 있으면 설치가 멈추고 그 자리를 알린다.
+- 엔진이 실행 파일 `pm` 하나가 됐다. Python 3.11 과 PyYAML 이 필요 없고, 홈마다 있던 엔진 폴더 `.project_manager/tools/` 가 없어졌다. `pm` 은 PC 에 한 판만 있다(Linux `~/.local/bin/pm`, Windows `%LOCALAPPDATA%\project_manager\bin\pm.exe`). Windows 는 사용자 PATH 에 그 폴더를 더한다. Linux 는 PATH 를 바꾸지 않고, 그 폴더가 PATH 에 없으면 알린다. 릴리즈의 파일을 받아 `pm import` 를 한 번 부르면 설치된다. PATH 앞쪽에 다른 `pm` 이 있으면 설치가 멈추고 그 자리를 알린다.
 - 홈에 깔던 진입 스크립트(`pm-config.sh`, `pm-update.sh`, `.cmd` 둘)와 공개 저장소의 `pm-import.sh`, `pm-import.cmd`, `pm-manager.sh` 가 없어졌다. 모두 `pm` 을 바로 부른다. 스크립트나 CI 에 적은 옛 명령은 다음 표로 바꾼다.
 
   | 1.x | 2.0 |
@@ -29,17 +29,18 @@
   | `pm-update.sh`, `pm_update.py` | `pm update` |
   | `pm_bootstrap.py`, `pm_handoff.py` | `pm bootstrap`, `pm handoff` |
   | `ticket_finish.py` | `pm finish` |
-  | `pm_delegate.py` | `pm session`, 리뷰의 지적은 `pm board review`, 릴리즈 노트의 자료는 `pm log material` |
+  | `pm_delegate.py` | `pm session`, 리뷰의 지적은 `pm board review`, 릴리즈 노트의 자료는 `pm log material`(이 프레임워크를 함께 고치는 홈만) |
   | `additional_reviewer.py` | `pm session assign code-reviewer#2` |
   | `worktree_pool.py` | `pm worktree` |
   | `domain.py`, `pm_log.py`, `pm_adr.py` | `pm domain`, `pm log`, `pm adr` |
   | `local_conf.py` | `pm local-conf` |
+  | `contradiction_lint.py` | 따로 부르지 않는다. `pm adr new`, `pm adr edit` 의 결과에 보인다 |
   | `pm_principles.py`, `delegate_channel_guard.py` | 훅 안에서 돌고 따로 부르는 명령은 없다 |
 
 - macOS 는 엔진도 관리자 앱도 내지 않는다. 엔진은 git 2.25.1 이상이 필요하고, 작업 폴더에 일부 폴더만 꺼내는 `--folders` 는 git 2.36 이상이 필요하다. OpenCode 는 1.10 과 같이 2.3.0 이상, agy 는 1.5.30 이상이어야 한다.
 - 일을 맡기는 길이 `pm session` 하나가 됐다. PM 이 `pm session assign <역할> <티켓이나 묶음> '<글>'` 로 맡기면 역할마다 정한 하네스로 세션이 뜨고, 맡은 세션이 `pm session submit` 으로 낸다. 하네스 자체의 서브에이전트 기능은 막지 않는다. 1.x 의 위임(`pm_delegate.py`)과 추가 리뷰(`additional_reviewer.py`)는 없어졌다.
-- 세션이 손으로 부른 커밋, push, 합치기를 막고 대신 부를 `pm` 명령을 보인다. 되돌릴 수 없는 명령(`push --force`, 브랜치 지우기 등)은 어느 폴더인지 몰라도 막고, 꼭 필요하면 사용자가 그 명령 하나를 한 번 허용한다. 사용자가 자기 터미널에서 하는 git 은 막지 않는다.
-- 보호 브랜치에 손으로 하는 push 는 언제나 막힌다. 태그와 보호 브랜치는 `pm release <판>` 이나 `pm release push` 가 사용자의 확인을 받아 올린다. 환경 변수 `PM_ALLOW_PROTECTED_PUSH`, `PM_SKIP_SELF_TEST`, `PM_SELF_TEST_BYPASS_REASON` 으로 지나가던 길은 없어졌다.
+- 세션이 손으로 부른 커밋, push, 합치기를 막고 대신 부를 `pm` 명령을 보인다. 되돌릴 수 없는 명령(`push --force`, 브랜치 지우기 등)은 어느 폴더인지 몰라도 막고, 꼭 필요하면 사용자가 그 명령 하나를 한 번 허용한다. 사용자가 자기 터미널에서 하는 git 은 막지 않는다. 다만 등록한 저장소의 작업 폴더에서는 보호 브랜치의 커밋과 push, 브랜치 없는 자리의 커밋이 터미널에서도 막힌다. 사용자가 터미널에서 커밋해야 하면 `PM_ALLOW_PROTECTED_COMMIT=1 git commit …` 으로 지나간다. push 는 지나가는 길이 없다.
+- 보호 브랜치에 손으로 하는 push 는 세션에서도 터미널에서도 막힌다. 태그와 보호 브랜치는 `pm release <판>` 이나 `pm release push` 가 사용자의 확인을 받아 올린다. 환경 변수 `PM_ALLOW_PROTECTED_PUSH`, `PM_SKIP_SELF_TEST`, `PM_SELF_TEST_BYPASS_REASON` 으로 지나가던 길은 없어졌다. `PM_SKIP_LIVE_TEST=1` 은 사용자의 터미널에서 `pm release` 에 `--user-ack <저장소>` 와 함께 줄 때만 듣고, 실제 환경 시험의 기록 없이 낸다.
 - 티켓, 묶음, 라운드, 결정 기록, log 를 바꾸는 명령이 원격에 올린 뒤에 성공으로 끝난다. 원격에 닿지 못하면 아무것도 바꾸지 않고 종료 1 이다. 1.x 처럼 이 PC 에만 두었다가 나중에 올리는 길은 없다. 초안 티켓도 만들 때부터 원격에 있어 두 PC 의 번호가 겹치지 않는다. 원격이 없는 홈과 PM 홈이 곧 코드 저장소인 홈은 커밋까지만 하고 그렇게 알린다.
 - PM 홈은 git 저장소의 맨 위 폴더여야 한다. 1.x 는 git 이 아닌 폴더나 저장소의 하위 폴더에도 설치되고 돌았다. 원격은 없어도 된다.
 - `pm finish` 는 무엇을 왜 바꿨는지 적는 `--why` 를 꼭 받는다. `--task` 도 꼭 받는다.
@@ -51,7 +52,7 @@
 
 - 세션의 명령은 `pm session` 아래에 있다. `assign` 은 세션을 띄우거나 깨워 일을 맡기고, `join` 은 터미널에서 연 창을 역할로 등록하고, `send` 와 `inbox` 는 메시지를 주고받고, `submit` 은 일을 내고, `remove` 는 파일을 지우고, `list` 는 세션의 상태와 고치는 중인 파일을 보이고, `end` 는 끝낸다. 일하는 중인 세션은 도구를 부르는 사이에 메시지를 읽는다. 멈춤, 허용을 기다림, 등록 실패는 PM 에게 알림으로 온다.
 - `pm session submit` 이 시험하고, 그 세션이 고친 파일만 커밋하고, 라운드를 낸다. 두 세션이 한 작업 폴더에서 다른 파일을 고쳐도 커밋이 섞이지 않는다. 시험이 실패하면 커밋하지 않는다.
-- Developer 에게 모듈 하나를 맡긴다(`pm session assign developer-<모듈> …`). 모듈은 `.project_manager/wiki/domain/<모듈>.md` 에 맡은 경로(`covers`), 커밋할 때 도는 시험(`test`), 기대는 모듈(`needs`)을 적는다. 맡지 않은 모듈의 파일은 고치지 못하고, 그 모듈과 거기에 기댄 모듈의 시험만 돈다. 모델은 모듈마다, 난이도마다 따로 정할 수 있다.
+- Developer 에게 모듈 하나를 맡긴다(`pm session assign developer-<모듈> …`). 모듈은 `.project_manager/wiki/domain/<모듈>.md` 의 머리말에 적는다. `type: module`, 등록한 저장소의 이름(`repo`), 맡은 경로(`covers`)는 꼭 적고, 커밋할 때 도는 시험(`test`)과 기대는 모듈(`needs`)은 있을 때 적는다. `type: module` 이 없으면 모듈로 읽지 않는다. 맡지 않은 모듈의 파일은 고치지 못하고, 그 모듈과 거기에 기댄 모듈의 시험만 돈다. 모델은 모듈마다, 난이도마다 따로 정할 수 있다.
 - 설계를 거칠 티켓은 `--design required` 로 만든다. 설계, 설계의 리뷰, 구현의 차례를 `pm` 이 지킨다. 설계는 Architect 나 Developer(`--design`)가 하고, 설계의 리뷰는 `pm session assign code-reviewer <티켓> --design` 으로 맡긴다.
 - 일이 겹치면 `--fork` 로 쉬는 Developer 의 대화를 나눠 새 세션에 맡긴다. 하던 일은 다른 세션에 넘길 수 있고, 같은 라운드 파일과 고치던 변경을 이어받는다.
 - 다른 하네스의 둘째 의견은 둘째 Reviewer 가 맡는다. `pm session assign code-reviewer#2 <묶음> '<글>' --harness <하네스> --model <모델>`. 전체 시험은 한 번 돌고, 두 리뷰의 지적이 모두 풀려야 묶음이 끝난다. 고친 뒤에 처음 맡은 Reviewer 도 변경 전체를 본다.
@@ -63,7 +64,7 @@
 #### 티켓과 기록 고치기
 
 - 만든 티켓을 명령 하나로 고친다. `pm board edit <티켓…>` 이 제목, task, 선행 티켓, 고칠 파일, 태그, 난이도, 설계, 크기, 묶음을 바꾸고, 제목을 바꾸면 파일 이름과 그 이름을 적은 글도 바뀐다. 여럿 가운데 못 고치는 것이 있으면 아무것도 바꾸지 않고 까닭과 할 수 있는 것만의 명령을 보인다. `--dry-run` 으로 먼저 볼 수 있다.
-- 티켓, 프리픽스, 결정 기록, log 를 고친 명령은 `pm undo` 로 되돌린다. `pm undo` 가 `edit`, `discard`, `reopen` 을 되돌린다. 그 명령이 바꾼 칸과 줄만 되돌려, 그 뒤에 티켓을 잡았거나 본문을 고쳤어도 된다. 같은 곳이 또 바뀌었으면 아무것도 바꾸지 않고 앞의 값과 지금 값을 보인다. 미션 범위 결정의 상태와 관계는 세션이 되돌리지 못하고 사용자가 터미널에서 되돌린다. `pm undo` 가 티켓 번호를 바꾼 것도 되돌린다. 그 뒤에 티켓을 잡았거나 고쳤어도 번호만 돌아간다. `pm undo` 가 그 뒤에 같은 표나 문서에 줄이 더해졌어도 그 명령이 바꾼 줄을 되돌린다.
+- `pm undo` 가 티켓, 결정 기록, log 를 고치거나 버린 것, 티켓을 다시 연 것, 번호와 프리픽스를 바꾼 것을 되돌린다. 그 명령이 바꾼 칸과 줄만 되돌리므로, 그 뒤에 티켓을 잡았거나 본문을 고쳤거나 같은 표나 문서에 줄이 더해졌어도 된다. 같은 곳이 또 바뀌었으면 아무것도 바꾸지 않고 앞의 값과 지금 값을 보인다. 미션 범위 결정의 상태와 관계는 세션이 되돌리지 못하고 사용자가 터미널에서 되돌린다.
 - 올린 결정 기록과 log 를 명령으로 바로잡는다. `pm adr edit` 가 글, 제목, 상태, 다른 결정과의 관계, 태그를 고치고 색인과 앞 결정의 상태를 함께 맞춘다. `pm adr discard` 는 잘못 만든 기록을 물린다. 파일과 번호는 남는다. `pm log edit`, `pm log discard` 는 적힌 글의 한 조각으로 항목을 찾아 고치거나 지운다. 모두 `--dry-run` 과 `pm undo` 를 받는다. 세션이 미션 범위의 결정의 상태나 관계를 바꾸면 사용자의 확인을 받고, 내부 범위의 기록을 쓰거나 고쳐 따라 바뀌는 것도 같다.
 - 티켓에 프리픽스를 명령 하나로 붙이고 뗀다. `pm board prefix set <프리픽스|none> <티켓…>` 이 그 프리픽스의 다음 번호를 주고, 전에 쓰던 번호가 있으면 그 번호로 돌린다. 번호가 겹친다고 멈추지 않는다. 못 바꾸는 티켓이 섞였으면 아무것도 바꾸지 않고 까닭과 할 수 있는 것만의 명령을 보인다. 관리자 앱에서도 티켓을 골라 붙이고 뗀다.
 - 일하는 도중에 이름과 번호를 바꾼다. `pm config task rename`, `pm session rename`, `pm board reid <지금 번호=새 번호>`. 도는 세션과 맡은 일, 메시지는 이어지고, 그 이름이나 번호를 적은 글도 함께 바뀐다. 옛 이름으로 부르면 지금 이름의 명령을 보인다. `--dry-run` 으로 먼저 볼 수 있다.
@@ -80,7 +81,7 @@
 #### 설치와 작업 폴더
 
 - `pm update --check` 가 새 판이 있는지만 본다. 관리자 앱도 새 판을 배지로 알린다.
-- 한 PC 에서 `pm update` 를 한 번 하면 된다. 다른 프로젝트의 파일은 거기서 `pm` 을 처음 부를 때 새 판에 맞춰지고, 바뀐 파일의 수를 표준 오류에 알린다. 다른 명령을 부를 때 프로젝트 파일이 자동으로 맞춰져도, 남겨 둔 고친 파일과 출하본이 바뀐 진입 문서의 이름을 표준 오류에 보인다. `pm update` 와 자동 맞추기가 board 의 원격을 먼저 받고 견준다. 다른 PC 가 이미 맞춘 문서를 사용자가 고친 파일로 보지 않는다. 받지 못하면 알림 한 줄을 내고 계속한다.
+- 한 PC 에서 `pm update` 는 한 번이면 된다. 다른 프로젝트의 파일은 거기서 `pm` 을 처음 부를 때 새 판에 맞춰진다. 그때 바뀐 파일의 수, 사용자가 고쳐서 남겨 둔 파일, 출하본이 바뀐 진입 문서의 이름을 표준 오류에 보인다. 어느 쪽이든 board 의 원격을 먼저 받고 견주므로, 다른 PC 가 이미 맞춘 문서를 사용자가 고친 파일로 보지 않는다. 받지 못하면 알림 한 줄을 내고 계속한다.
 - `pm clean-tmp <경로>` 가 PM 홈과 작업 폴더의 `.project_manager/.local/tmp/` 아래만 지운다. 에이전트가 셸로 하는 삭제는 그대로 막히므로 임시 파일을 여기에 둔다.
 - `pm config alloc` 과 `pm config worktree add` 가 `--branch`, `--from` 을 받아 작업 폴더를 빌리면서 브랜치까지 만든다. `pm worktree sync --add-folders` 는 일부만 꺼낸 작업 폴더에 폴더를 더 꺼낸다.
 
@@ -100,22 +101,22 @@
 
 #### 티켓
 
-- `pm board new --tier` 로 난이도를 만들 때 정한다. 난이도(`pm-direct`, `normal`, `hard`)가 맡을 모델을 정한다. `pm board new --depends` 가 없는 티켓과 버린 티켓을 거절한다.
+- `pm board new` 가 `--tier` 를 받아 난이도를 만들 때 정한다. 난이도(`pm-direct`, `normal`, `hard`)가 맡을 모델을 정한다. `--depends` 에 없는 티켓이나 버린 티켓을 적으면 거절한다.
 - `pm board prefix rename` 이 받는 프리픽스를 이미 쓰고 있어도 그 다음 번호로 합치고, `none` 이면 모두 뗀다. 티켓이 없는 프리픽스는 등록만 바꾸거나 지우고, 대소문자만 바꿀 수도 있다.
 - 새 프리픽스의 번호가 네 자리로 시작한다(`T-pay-0001`). 있던 번호와 그 다음 번호의 자릿수는 그대로다.
 - 프리픽스를 등록한 저장소가 둘 이상이어도 `pm board new` 가 프리픽스를 요구하지 않는다. `--prefix none` 은 그 티켓만 프리픽스 없이 만든다. 처음 쓰는 프리픽스는 1.x 와 같이 사용자의 확인(`--user-ack <프리픽스>`)을 받는다.
 - 다른 PC 가 task 의 프리픽스를 바꿨으면 `pm board new` 가 이 PC 를 맞추는 명령을 보이고 멈춘다.
-- `pm board show` 가 먼저 끝낼 티켓, 기다리는 티켓, 같은 묶음, 버린 까닭을 첫머리에 보인다. `--links` 는 그 티켓을 적은 글의 자리까지 보인다. `pm board show <숫자>` 가 프리픽스를 가리지 않고 그 번호를 쓰거나 전에 쓴 티켓을 찾는다. 여럿이면 모두 보인다.
-- `pm board list`, `pm board show` 가 `--json` 을 받는다. `pm board list --task <task>` 가 다른 task 에서 만든 열린 티켓을 보이지 않는다.
+- `pm board show` 가 먼저 끝낼 티켓, 기다리는 티켓, 같은 묶음, 버린 까닭을 첫머리에 보인다. `--links` 는 그 티켓을 적은 글의 자리까지 보인다. 숫자만 적으면 프리픽스를 가리지 않고 그 번호를 쓰거나 전에 쓴 티켓을 찾고, 여럿이면 모두 보인다.
+- `pm board list` 와 `pm board show` 가 `--json` 을 받는다. `list --task <task>` 는 다른 task 에서 만든 열린 티켓을 보이지 않는다.
 - `pm board discard` 가 티켓 여럿을 받고, 이어받은 티켓은 `--into <티켓>` 으로 적는다. 버리는 티켓을 기다리던 티켓의 선행도 함께 고친다. `merged`, `dropped` 를 적던 자리와 `--task` 는 없어졌고, 옛 꼴로 부르면 새로 칠 줄이 나온다.
 - `pm board cluster new` 가 다른 묶음에 든 티켓을 옮겨 담는다. 잡았거나 일하는 중인 티켓은 거절하고 먼저 할 명령을 보인다.
-- `pm board lint` 가 번호를 바꾼 티켓의 지난 번호 링크를 끊긴 것으로 보지 않고, 끊긴 선행과 링크를 고치는 명령을 함께 보인다. 제출한 설계 라운드가 있는 티켓에는 `pm board lint` 가 설계 판정을 묻지 않는다.
+- `pm board lint` 가 끊긴 선행과 링크를 고치는 명령을 함께 보인다. 번호를 바꾼 티켓의 지난 번호 링크는 끊긴 것으로 보지 않고, 제출한 설계 라운드가 있는 티켓에는 설계 판정을 묻지 않는다.
 - 원격이 없는 board 에서도 티켓을 잡을 수 있다. 1.x 는 추적 브랜치가 없다고 거절했다.
 
 #### 리뷰와 묶음 끝내기
 
 - `pm finish` 한 번이 통합 브랜치를 받고, 재배치하고, 전체 시험을 돌리고, 합쳐서 원격에 올린 뒤 티켓과 log 를 적는다. 충돌하면 상태를 그대로 두고 맡은 세션이 고쳐 내면 이어 간다. 되돌리려면 `pm worktree rebase <작업 폴더> --abort` 다. 멈춘 뒤에는 같은 명령을 다시 부른다. 1.x 의 복구용 옵션은 필요 없어졌다.
-- 리뷰의 지적을 정하고 확인하는 명령이 `pm board review` 의 `disposition-template`, `accepted`, `verify-template`, `resolve` 로 옮겨졌다. 끝난 티켓의 자료는 `pm log material --since <커밋>` 이 낸다.
+- 리뷰의 지적을 정하고 확인하는 명령이 `pm board review` 의 `disposition-template`, `accepted`, `verify-template`, `resolve` 로 옮겨졌다. 끝난 티켓의 자료를 내는 `pm log material --since <커밋>` 은 이 프레임워크를 함께 고쳐 `upstream.path` 를 적은 홈에서만 쓴다.
 - 지적이 없는 리뷰는 판정을 적지 않아도 다음으로 이어진다. 받아들인 지적이 고치고 다시 고쳐도 풀리지 않으면 새 설계와 그 리뷰를 거친 뒤에 다시 구현한다.
 - 받아들인 지적은 뒤에 낸 리뷰나 종결의 확인 명령이 풀렸다고 해야 `pm finish` 가 묶음을 끝낸다. 그 지적을 적지 않은 통과만으로는 끝나지 않고, 다시 리뷰를 맡기는 명령이 나온다. 앞 지적이 풀렸고 새 지적을 PM 이 모두 물리쳤으면 끝난다.
 - 구현이나 리뷰의 라운드에 글을 적고 내지 않은 티켓이 있으면 `pm finish` 가 묶음을 끝내지 않는다. 할 일과 `pm finish` 가 그 라운드를 이어 맡기는 명령을 보인다.
@@ -125,10 +126,10 @@
 
 #### 인계, 결정 기록, 문서
 
-- `pm handoff --task <이름> '<글>'` 한 줄이 인계를 끝낸다. 글과 log, 이 세션이 고친 문서를 한 번에 올리고 task 를 닫는다. 채워 넣던 빈칸 양식과 상태 문서 `pm_state.md` 는 없어졌고, 남은 일은 `pm config task todo` 에 적는다.
+- `pm handoff --task <이름> --user-ack <이름> '<글>'` 한 줄이 인계를 끝낸다. `--user-ack` 는 사용자가 끝내자고 했을 때만 붙인다. 글과 log, 이 세션이 고친 문서를 한 번에 올리고 task 를 닫는다. 채워 넣던 빈칸 양식과 상태 문서 `pm_state.md` 는 없어졌고, 남은 일은 `pm config task todo` 에 적는다.
 - `pm bootstrap` 이 마지막 인계 뒤에 쌓인 이 task 의 기록 수와 마지막 기록을 보인다.
-- `pm adr new` 가 `--summary` 를 받아 요약과 색인과 log 까지 적는다. `pm adr new --supersedes` 가 이미 한 번 바뀐 결정도 대신하고, 색인에 Superseded 표가 없으면 만든다.
-- `pm domain lint` 와 `pm board lint` 가 저장소를 찾지 못한 문서의 이름과 할 일을 보인다. `pm domain lint` 는 모듈 문서에 문제가 있으면 종료 1 이다.
+- `pm adr new` 는 `--summary` 를 꼭 받고, 요약과 색인과 log 까지 적는다. `--supersedes` 는 이미 한 번 바뀐 결정도 대신하고, 색인에 Superseded 표가 없으면 만든다.
+- `pm domain lint` 와 `pm board lint` 가 저장소를 찾지 못한 문서의 이름과 할 일을 보인다. 모듈 문서에 문제가 있으면 `pm domain lint` 는 종료 1 이다.
 - 문서를 `covers` 로 견주는 판정이 Windows 와 Linux 에서 같아졌다. 대괄호나 `\` 가 든 경로는 글자 그대로 읽는다.
 - `pm bootstrap` 의 출력과 JSON 에서 Python 해석기의 줄과 칸(`python`, `python_argv`, `python_source`)이 없어졌다.
 
@@ -141,12 +142,12 @@
 - `pm update` 가 쓸 파일을 모두 확인한 뒤에 쓴다. 고친 엔진 파일은 백업한 뒤 바꾸고, 출하에서 빠진 파일은 고치지 않았을 때만 지운다. `--changes` 는 출하본과 이 프로젝트 파일의 차이를 보인다.
 - `pm import --new` 가 도착한 파일을 `PM 홈 시작` 커밋으로 남긴다. `--into` 는 막히는 까닭(git 저장소가 아님, 하위 폴더, 링크, 읽지 못하는 설정)을 파일을 쓰기 전에 알린다. 새 홈의 뿌리에 `.gitignore` 를 깔지 않는다.
 - `pm import --fill auto` 가 모델의 답을 얻지 못하면 채울 자리에 TODO 를 남기고 종료 1 로 끝난다. 1.x 는 `--fill manual` 로 바꿔 종료 0 으로 끝났다.
-- `pm worktree` 와 `pm config` 가 `.git` 이 없거나 폴더가 없어진 작업 폴더에서 멈춘다. 폴더가 빈 submodule 에는 `pm worktree dev` 도 멈추고 `pm worktree sync` 를 알린다. 폴더만 지웠으면 `pm config worktree prune-stale` 로 기록을 지운다.
+- `pm worktree` 와 `pm config` 가 `.git` 이 없는 작업 폴더에서 멈춘다. 폴더가 빈 submodule 에는 `pm worktree dev` 도 멈추고 `pm worktree sync` 를 알린다. 작업 폴더가 통째로 없어졌으면 `pm config status` 가 알리고, `pm config worktree prune-stale` 로 기록을 지운다.
 - 옛 꼴의 `local.conf` 키(`ctx_window_tokens_opencode` 등)는 읽지 않는다. 명령이 멈추지는 않고 `pm board lint` 가 모르는 키로 알린다. 1.x 에서 옮길 때 새 키로 바뀐다.
 
 #### 훅과 하네스 설정
 
-- 하네스의 훅, 상태줄, 허용 목록이 PATH 의 `pm` 을 부른다. PATH 에 `pm` 이 없는 PC 에서는 도구 호출과 push 가 막히거나 경고가 나온다. 그 PC 에서 릴리즈의 `pm` 으로 `pm import` 를 한 번 부르고 하네스를 다시 연다. Claude Code 의 출하 허용 목록에서 Python 과 `git add`, `git commit`, `git push` 등이 빠지고 `Bash(pm *)` 가 들어갔다.
+- 하네스의 훅, 상태줄, 허용 목록이 PATH 의 `pm` 을 부른다. PATH 에 `pm` 이 없는 PC 에서는 도구 호출과 push 가 막히거나 경고가 나온다. 그 PC 에서 릴리즈의 `pm` 으로 `pm import` 를 한 번 부르고 하네스를 다시 연다. PATH 에 없다는 알림이 나오면 다시 로그인한 뒤에 연다. Claude Code 의 출하 허용 목록에서 Python 과 `git add`, `git commit`, `git push` 등이 빠지고 `Bash(pm *)` 가 들어갔다.
 - 프로젝트가 이 PC 의 `pm` 보다 새 판에 맞춰져 있으면 명령은 멈추고 `pm update` 를 안내한다. 훅은 경고하고 계속하므로 그 세션에서 갱신할 수 있다.
 - OpenCode 플러그인은 `.opencode/plugins/pm.js` 하나가 됐고 판단은 `pm` 이 한다. `--standalone` 으로 띄운 창은 등록하지 못한다.
 - git 명령 검사가 읽는 범위가 넓어졌다. 괄호 묶음, 명령 치환, PowerShell 의 묶음 속에 든 git 과 삭제도 본다. `git.exe` 처럼 대소문자나 확장자가 다른 이름, `del` 과 `Remove-Item` 같은 삭제 명령도 안다.
@@ -164,7 +165,7 @@
 
 ### Removed
 
-없어진 명령도 `pm` 꼴로 적는다. 1.x 의 이름은 BREAKING 의 표에 있다.
+없어진 명령과 옵션은 `pm board` 처럼 지금의 묶음 이름을 붙여 적는다. 1.x 의 파일 이름은 BREAKING 의 표에서 찾는다.
 
 - 엔진 폴더 `.project_manager/tools/` 와 어댑터의 Python 파일. 안에 둔 사람의 파일은 1.x 에서 올릴 때 백업으로 옮긴다.
 - `pm delegate`, `pm additional-reviewer` 와 거기에만 쓰이던 라운드 사본, 원문 기록, 티켓 없는 리뷰.
@@ -173,10 +174,10 @@
 - 스킬 15개(`pm-adr`, `pm-bootstrap`, `pm-cluster-claim`, `pm-cluster-finish`, `pm-dev-delegate`, `pm-env`, `pm-handoff`, `pm-manager`, `pm-regression`, `pm-release`, `pm-review`, `pm-ticket`, `pm-update`, `pm-worktree`, `spike-new`). 남은 스킬은 `pm`, `pm-qa` 둘이다.
 - 운영 문서 `pm_playbook.md`, `pm_playbook.local.md`(새 홈), `status_done.md`(새 홈), OpenCode 의 `pm-instructions.md`. 있는 홈의 `pm_playbook.local.md`, `status_done.md` 는 지우지 않는다. 1.x 에서 올릴 때 사용자가 고친 스킬은 백업한 뒤 지운다. 공개 저장소의 `docs/manual-import.md` 도 없어졌다.
 - 설정 키 `delegate.enabled`, `delegate.timeout`, `delegate.<역할>.fallback.*`, `additional_reviewer.*`. 대체 하네스, 위임 끄기, 세션의 전체 시간 제한, 라운드 수와 세션 수의 상한이 함께 없어졌다. 직접 고칠 티켓은 `pm board edit <티켓> --tier pm-direct` 로 표시한다. `runtime.py`, `upstream.rev`, `upstream.seen_rev` 도 없어졌다.
-- `pm board tier`, `pm board tier-signals`. 난이도는 `pm board edit <티켓> --tier <난이도>` 로 바꾼다. 쓰지 않던 티켓의 `blocks` 칸도 없어졌다. `board.py design` 은 `pm board edit <티켓> --design <값>`, `board.py reid --task` 는 `--task` 없이 부른다. 1.x 이전의 기록을 옮기던 `board.py migrate-identity` 도 없어졌다.
+- `pm board tier`, `pm board tier-signals`. 난이도는 `pm board edit <티켓> --tier <난이도>` 로 바꾼다. 쓰지 않던 티켓의 `blocks` 칸도 없어졌다. `pm board design` 은 `pm board edit <티켓> --design <값>` 으로 바꾼다. 번호를 바꾸던 `reid <지금 번호> <새 번호> --task <task>` 는 `pm board reid <지금 번호>=<새 번호>` 로 부른다. 1.x 이전의 기록을 옮기던 `pm board migrate-identity` 도 없어졌다.
 - `pm board prefix strip`, `merge`, `delete`. `pm board prefix rename` 이 셋을 모두 하고, 옛 꼴로 부르면 새로 칠 줄이 나온다.
 - `pm adr contradiction-lint`. 바뀐 결정을 적은 문서의 목록은 `pm adr new` 와 `pm adr edit` 의 결과에 나온다.
-- `pm log checkpoint`, `pm log snapshot`, `pm log ctx-guidance`, `pm handoff --ack-dirty`, `pm handoff --auto-trigger`, `pm domain capture-draft`. `pm domain coverage` 와 `pm_log.py migrate` 도 없어졌다. 맡은 문서가 없는 경로는 `pm domain capture --all-gaps` 로 본다.
+- `pm log checkpoint`, `pm log snapshot`, `pm log ctx-guidance`, `pm handoff --ack-dirty`, `pm handoff --auto-trigger`, `pm domain capture-draft`. `pm domain coverage` 와 `pm log migrate` 도 없어졌다. 맡은 문서가 없는 경로는 `pm domain capture --touches <경로> --all-gaps` 로 본다.
 - `pm import --weight` 와 짧은 진입 문서. `pm import --from`, `--upstream` 도 없어졌다. 출하 파일은 `pm` 안에 있고, 받는 곳은 설치한 뒤 `pm config upstream set` 으로 바꾼다. `pm config status`, `add-harness`, `sync-adapter-config` 의 `--from` 도 같다.
 - `pm update` 의 `--into`, `--target`, `--all-targets`, `--paths`, `--count-only`, `--log`. 다른 홈을 맞추려면 `pm --home <홈> update` 로 부른다.
 - `pm finish` 의 `--section`, `--reconcile-integrated`, `--integrated-rev`, `--legacy-base-rev`, `--repo`, `--slot`.
@@ -233,10 +234,12 @@
 
 1. 모든 PC 에서 1.11 로 올리고, 맡긴 위임을 돌려받거나 버린다. 돌려받지 않은 위임이 있으면(초안의 것도 같다) 옮기기가 원격을 받은 것 말고는 아무것도 바꾸지 않고 멈추고, 건마다 부를 명령을 보인다.
 2. 한 PC 의 PM 홈에서 1.11 의 갱신 명령을 부른다. 옮기기는 board 와 PM 홈의 원격을 먼저 받고, 바뀐 것을 커밋하고 올린다. 올리지 않고 쌓아 둔 커밋도 함께 올라가며, 그 수와 올릴 곳을 먼저 보이고 끝에 올린 수를 적는다. 커밋하지 않은 변경 때문에 멈추면 화면에 나온 파일을 모두 커밋한다. 1.11 의 갱신이 바꾼 파일은 나오지 않지만, `pm` 을 받다가 끊긴 뒤에는 나올 수 있고 그때는 함께 커밋한다. 받지 못하면 바뀌는 것이 없고, 올리지 못하면 종료 1 로 끝나며 다음 `pm update` 가 이어서 올린다. 도중에 멈추면 `pm update` 를 다시 부른다. 남은 것부터 한다.
-3. 하네스 세션을 모두 새로 연다.
-4. 나머지 PC 는 PM 홈을 pull 한 뒤 `pm update --finish` 를 한 번 부른다. 1.11 로 남은 PC 와 섞어 쓰지 않는다. 두 PC 의 초안이 같은 번호를 썼으면 나중 PC 의 것을 안 쓴 번호로 바꿔 올리고, 바꾼 번호를 보인다. 어느 PC 의 번호인지 정할 수 없는 글은 그대로 두고 그 이름을 보인다. 1.11 은 `draft/` 에 있는 티켓의 번호를 세지 않아 같은 번호가 두 번 나올 수 있다. `pm` 이 없는 PC 는 릴리즈에서 받은 파일로 같은 명령을 부른다.
+3. Linux 에서 `… 이 PATH 에 없다` 는 알림이 나왔으면 다시 로그인한다. 그 셸에서만 이어 가려면 `export PATH="$HOME/.local/bin:$PATH"` 를 부르고 하네스도 그 셸에서 연다. 그러지 않으면 훅이 `pm` 을 찾지 못해 하네스의 도구 호출이 막힌다. Windows 는 터미널을 새로 연다.
+4. 1.10 에서 `upstream.path` 로 다른 곳에서 받던 홈은 받는 곳을 다시 적는다. 옮기기가 그 키를 지우고 이 저장소의 GitHub 릴리즈에서 받게 정한다. 사본 저장소는 `pm config upstream set <릴리즈 주소>` 를 한 PC 에서 한 번 부른다. 그 주소에 지금 판의 `SHA256SUMS` 가 있어야 한다. 이 프레임워크를 함께 고치는 사람은 PC 마다 `pm config upstream set <checkout 폴더>` 를 부른다. GitHub 에서 받던 홈은 할 것이 없다.
+5. 하네스 세션을 모두 새로 연다.
+6. 나머지 PC 는 PM 홈을 pull 한 뒤 `pm update --finish` 를 한 번 부른다. 1.11 로 남은 PC 와 섞어 쓰지 않는다. 두 PC 의 초안이 같은 번호를 썼으면 나중 PC 의 것을 안 쓴 번호로 바꿔 올리고, 바꾼 번호를 보인다. 어느 PC 의 번호인지 정할 수 없는 글은 그대로 두고 그 이름을 보인다. 1.11 은 `draft/` 에 있는 티켓의 번호를 세지 않아 같은 번호가 두 번 나올 수 있다. `pm` 이 없는 PC 는 릴리즈에서 받은 파일로 같은 명령을 부른다. 그 뒤 PATH 의 알림과 세션은 3번과 5번처럼 한다.
 
-1.8 부터 1.10 까지의 홈은 평소의 갱신 명령이 아무것도 바꾸지 않고 멈추면서 다음 두 줄을 보인다. PM 홈의 뿌리에서 차례로 부른다. Windows PowerShell 은 둘째 줄이 `./pm-update.cmd` 다.
+1.8 부터 1.10 까지의 홈은 평소의 갱신 명령이 아무것도 바꾸지 않고 멈춘다. 화면에는 `[중단] retired-path` 로 시작하는 긴 오류 한 줄이 나온다. 홈이 깨진 것이 아니고, 그 줄의 뒤쪽에 다음 두 명령이 들어 있다. PM 홈의 뿌리에서 차례로 부른다. Windows PowerShell 은 둘째 줄이 `./pm-update.cmd` 다.
 
 ```bash
 git clone -q --single-branch -b v1.11.0 https://github.com/sumin-ahn/project_manager.git .project_manager/.local/pm-v1.11.0
@@ -250,7 +253,7 @@ git clone -q --single-branch -b v1.11.0 https://github.com/sumin-ahn/project_man
 옮기기가 하는 일이다.
 
 - 열린 티켓, 묶음, 돌려받은 라운드를 2.x 의 꼴로 이어서 멈춘 자리부터 계속한다. 상태 문서(`pm_state.md`)의 결정 표는 그 task 의 할 일이 된다.
-- 쓰지 않는 파일과 설정 키를 지운다. 고친 글은 git 에 있어도 `.pm_import_backups/<날짜>/` 에 먼저 두고 이름과 자리를 보인다. 엔진 폴더(`.project_manager/tools/`)에 사람이 둔 파일도 같다. 링크는 따라가지 않는다.
+- 쓰지 않는 파일과 설정 키를 지운다. 고친 글은 git 에 있어도 `.pm_import_backups/<날짜>/` 에 먼저 두고 이름과 자리를 보인다. 엔진 폴더(`.project_manager/tools/`)에 사람이 둔 파일도 같다. 링크는 따라가지 않는다. `upstream.path` 도 지우고 받는 곳을 이 저장소의 GitHub 릴리즈로 적는다.
 - 고친 `.claude/settings.json` 은 옛 훅의 줄을 바꾸고, 메시지를 기다리는 `Stop` 훅을 더하고, git 명령 검사의 도구 묶음에 `SendMessage` 를 더하고, `Bash(./pm-config.sh manager)` 허용을 `Bash(pm *)` 로 바꾼다. 다른 줄은 그대로다. 그 허용이 없던 설정에는 `Bash(pm *)` 를 넣지 않고 끝 안내에 알린다.
 - `pm_role.local.md` 의 보호 영역을 `areas.md` 의 `ask` 칸에 적는다. 어느 저장소의 것인지 알 수 없어 등록한 저장소 모두에 적는다. 백틱 안의 글도 경로일 때만 적는다.
 - 1.x 의 틀에서 온 진입 문서(`CLAUDE.md`, `AGENTS.md`)를 2.x 의 짧은 문서로 바꾸고 직접 쓴 글을 모두 옮긴다. 1.x 의 그 자리에 있던 그대로인 줄은 옮기지 않는다. 1.x 가 주석에 예로 둔 제약을 꺼내 쓴 줄은 옮긴다. 처음부터 손으로 쓴 진입 문서는 옛 명령의 줄만 새 명령으로 바꾼다. 원본은 모두 백업에 있다.
@@ -264,6 +267,7 @@ git clone -q --single-branch -b v1.11.0 https://github.com/sumin-ahn/project_man
 - 저장소를 정하지 못했다고 나온 문서의 `repo: upstream` 을 등록한 저장소의 이름으로 고친다.
 - 역할 정의 파일에 고쳐 쓴 글과 `review_context.local.md` 를 백업에서 `wiki/roles/<역할>.local.md` 로 옮겨 적는다.
 - 고쳐 쓴 OpenCode 플러그인을 백업에서 새 플러그인 파일로 옮긴다.
+- `pm_principles.local.md` 의 `[delegate: …]` 기준이 없어졌다. 옮기기가 바꾸지 못했다고 보인 줄을 `[shell: …]` 로 고쳐 적는다. 그대로 두면 그 원칙은 되새김에서 빠진다.
 - Codex 를 쓰면 다시 연 세션의 `/hooks` 에서 바뀐 훅을 다시 신뢰한다.
 - CI 와 자기 스크립트에 적은 옛 명령을 BREAKING 의 표로 바꾼다. 옮기기는 진입 문서와 설정 파일만 고친다.
 
