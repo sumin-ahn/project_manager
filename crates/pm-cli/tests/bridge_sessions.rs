@@ -240,7 +240,7 @@ fn moved_rounds_lead_to_one_next_work() {
     lab.commit_board("1.x 의 수정 라운드");
     move_over(&lab);
     lab.open_pm();
-    let line = next_line(&lab, "구현 맡기기");
+    let line = next_line(&lab, "수정 맡기기");
     assert!(line.contains("T-0001 (03-developer.md 를 내지 않음): `pm session assign developer T-0001 "), "{line}");
     Follower::new(&lab).follow(PM_SESSION, &line, "pm session assign developer");
     let developer = lab.launched();

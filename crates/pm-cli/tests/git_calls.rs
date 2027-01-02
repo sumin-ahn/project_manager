@@ -5,16 +5,18 @@ use crate::session_review::shown_command;
 use crate::session_support::{object, shell_words, shipped, text, write, SessionLab, CLUSTER, PM_SESSION};
 
 /// 명령과 git 수의 상한. 지금 나오는 수이고 여유가 없다. OS 나 git 의 판마다 다르면 큰 쪽을 적고 까닭을 옆에 둔다. git 을 더 부르게 되면 까닭을 확인한 뒤에 올린다.
-const LIMITS: [(&str, usize); 9] = [
-    ("bootstrap", 71),
+const LIMITS: [(&str, usize); 11] = [
+    ("bootstrap", 64),
     ("board new", 29),
-    ("session assign developer", 51),
-    ("session list", 15),
+    ("session assign developer", 44),
+    ("session list", 8),
+    ("session list --json", 8),
+    ("session list --json, 아무도 하지 않는 묶음 여섯을 더함", 8),
     ("session submit (구현)", 71),
-    ("session assign code-reviewer", 64),
+    ("session assign code-reviewer", 57),
     ("session submit (리뷰)", 52),
-    ("finish --dry-run", 40),
-    ("finish", 153),
+    ("finish --dry-run", 35),
+    ("finish", 143),
 ];
 
 /// 묶음의 티켓들. 둘이라 티켓마다 되풀이하는 읽기도 센다.
@@ -88,6 +90,19 @@ fn commands_stay_under_their_git_calls() {
     let developer = counted.lab.launched();
     counted.lab.join(&developer);
     counted.pm("session list", PM_SESSION, &["session", "list"]);
+    counted.pm("session list --json", PM_SESSION, &["session", "list", "--json"]);
+    let added: Vec<_> = (1..=6)
+        .flat_map(|number| {
+            let (id, cluster) = (format!("T-010{number}"), format!("C-more{number}"));
+            let ticket = counted.lab.board().join(format!("tickets/claimed/{id}-x.md"));
+            let record = counted.lab.board().join(format!("tickets/clusters/{cluster}.md"));
+            write(&ticket, &std::fs::read_to_string(counted.lab.board().join("tickets/claimed/T-0001-x.md")).unwrap().replace("T-0001", &id).replace(CLUSTER, &cluster));
+            write(&record, &format!("---\nid: {cluster}\ntickets:\n- {id}\nbranch: task/more{number}\n---\n"));
+            [ticket, record]
+        })
+        .collect();
+    counted.pm(LIMITS[5].0, PM_SESSION, &["session", "list", "--json"]);
+    added.iter().for_each(|path| std::fs::remove_file(path).unwrap());
     counted.lab.edit(&developer, &counted.lab.slot().join("a/x.txt"), "쿠폰\n").ok();
     for id in TICKETS {
         counted.lab.fill_round(&developer, &format!("{id}/01-developer.md"), "한 일");
@@ -118,6 +133,7 @@ fn commands_stay_under_their_git_calls() {
         assert!(counted.lab.board().join(format!("tickets/done/{id}-x.md")).exists(), "{id}");
     }
 
+    assert_eq!(counted.calls[4].1, counted.calls[5].1, "아무도 하지 않는 묶음이 늘어도 git 을 더 부르지 않는다");
     assert_eq!(counted.calls.iter().map(|(name, _)| *name).collect::<Vec<_>>(), LIMITS.map(|(name, _)| name));
     let over: Vec<String> = counted.calls.iter().zip(LIMITS).filter(|((_, calls), (_, limit))| calls.len() > *limit).map(|((name, calls), (_, limit))| over_limit(name, limit, calls)).collect();
     assert!(over.is_empty(), "\n{}", over.join("\n"));

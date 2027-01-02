@@ -206,7 +206,7 @@ fn both_reviews_must_be_settled() {
         assert!(shown.contains(&format!("지적 정하기      T-0001 의 0{rejects}-code-reviewer.md: `{command}`")) && shown.matches("지적 정하기").count() == 1 && !shown.contains("pm finish"), "{shown}");
         pair.accept(rejects);
         pair.not_closed();
-        assert!(pair.pm("pm session").contains("구현 맡기기"));
+        assert!(pair.pm("pm session").contains("수정 맡기기"));
         pair.fix(4);
         // 고친 뒤의 확인은 어느 쪽이 해도 된다.
         pair.lab.assigned_review(CLUSTER);
@@ -257,7 +257,7 @@ fn the_next_review_confirms_both() {
     pair.lab.submit_review(&pair.first);
     pair.review(&pair.second, 6, &[], &["F-001", "F-002"]);
     let refused = pair.not_closed();
-    assert!(refused.contains("- 구현 맡기기: T-0001 (받아들인 지적 1건): `pm session assign developer T-0001 "), "{refused}");
+    assert!(refused.contains("- 수정 맡기기: T-0001 (받아들인 지적 1건): `pm session assign developer T-0001 "), "{refused}");
     assert!(!pair.lab.mails().iter().any(|mail| mail.text.contains("두 번 이어 풀리지 않았다")), "한 번 고친 것이다");
     let form = pair.fix(7);
     assert!(form.contains("F-001") && !form.contains("F-002"), "{form}");
@@ -312,9 +312,9 @@ fn a_review_after_the_recorded_check_is_read() {
         } else {
             unresolved(&pair.lab, &pair.first, &review_of(next), "F-001");
             pair.lab.submit_review(&pair.first);
-            assert!(pair.not_closed().contains("- 구현 맡기기: T-0001 (받아들인 지적 1건): `"));
+            assert!(pair.not_closed().contains("- 수정 맡기기: T-0001 (받아들인 지적 1건): `"));
             let shown = pair.pm("pm session");
-            assert!(shown.contains("구현 맡기기") && !shown.contains("판정을 읽을 수 없다"), "{shown}");
+            assert!(shown.contains("수정 맡기기") && !shown.contains("판정을 읽을 수 없다"), "{shown}");
             assert!(pair.fix(6).contains("F-001"), "한 번 고친 것이라 설계로 되돌리지 않는다");
         }
     }
@@ -335,7 +335,7 @@ fn continue_left(pair: &Pair, name: &str, ordinal: u32) {
     }
 }
 
-/// 거둔 리뷰는 다른 쪽을 건드리지 않고, 빈 라운드든 쓰다 만 라운드든 판정과 구현 맡기기를 막지 않는다. 글을 적은 것은 고쳐 낸 뒤에도 종결을 막고, 이어 낸
+/// 거둔 리뷰는 다른 쪽을 건드리지 않고, 빈 라운드든 쓰다 만 라운드든 판정과 수정 맡기기를 막지 않는다. 글을 적은 것은 고쳐 낸 뒤에도 종결을 막고, 이어 낸
 /// 지적을 정하고 확인해야 닫힌다.
 #[test]
 fn a_withdrawn_review_does_not_stop_the_fix() {

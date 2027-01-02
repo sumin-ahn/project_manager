@@ -251,6 +251,11 @@ pub fn shared_rows(ctx: &Ctx, cluster: &str) -> Result<Vec<TestRow>, PmError> {
     Ok(rows.collect::<Result<_, _>>().map_err(broken)?)
 }
 
+/// 이 묶음이나 이 PC 의 시험 기록에 실패한 줄이 있는가. 없으면 어느 내용도 실패로 판정되지 않는다.
+pub fn any_failed(ctx: &Ctx, cluster: &str) -> Result<bool, PmError> {
+    Ok(shared_rows(ctx, cluster)?.iter().any(|row| !row.passed) || read_rows(&ctx.home)?.iter().any(|row| !row.passed))
+}
+
 /// 이 내용과 명령의 판정. 묶음 기록의 줄이 먼저이고, 이 PC 의 줄 가운데 거기에 없는 것이 뒤다.
 pub fn judged(ctx: &Ctx, subject: &Subject) -> Result<Verdict, PmError> {
     let Some(command) = &subject.command else { return Ok(Verdict::NoTests) };

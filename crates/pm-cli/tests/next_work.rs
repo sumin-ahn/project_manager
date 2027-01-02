@@ -4,6 +4,7 @@ use crate::common::saved::Stage;
 use crate::common::Tmp;
 use crate::bridge_sessions::{v1_form, v1_written};
 use crate::finish_conflict::someone_changes;
+use crate::session_progress::{progress, works};
 use crate::session_review::{decide_as, fixed};
 use crate::session_support::{write, SessionLab, CLUSTER, PM_SESSION, TASK};
 use crate::shipped_docs::command_problems;
@@ -215,7 +216,7 @@ fn outside_a_home_there_is_still_a_next_step() {
 // ── 묶음의 상태마다의 다음 일 (T-1204 의 상태 표) ─────────────────────────────
 
 /// 티켓과 묶음의 일을 말하는 이름표.
-const WORK_LABELS: [&str; 9] = ["기다림", "난이도 정하기", "설계 맡기기", "설계 리뷰 맡기기", "구현 맡기기", "리뷰 맡기기", "지적 정하기", "직접 고치기", "종결"];
+const WORK_LABELS: [&str; 10] = ["기다림", "난이도 정하기", "설계 맡기기", "설계 리뷰 맡기기", "구현 맡기기", "수정 맡기기", "리뷰 맡기기", "지적 정하기", "직접 고치기", "종결"];
 const STUCK: &str = "멈춘 일";
 
 /// 할 일 목록에서 티켓과 묶음의 (이름표, 글). 멈춘 일의 이름표는 `멈춘 일` 이다.
@@ -484,7 +485,7 @@ fn to_v1(lab: &SessionLab) {
 
 const REVIEW: &str = "`pm session assign code-reviewer C-coupon '<글>'`";
 const CLOSE_TEXT: &str = "C-coupon. 리뷰가 끝났고 남은 지적이 없음: `pm finish --cluster C-coupon --task main --why '<까닭>'`";
-const UNSENT_FIX: &[(&str, &str)] = &[("구현 맡기기", "T-0001 (03-developer.md 를 내지 않음): `pm session assign developer T-0001 '<글>'`")];
+const UNSENT_FIX: &[(&str, &str)] = &[("수정 맡기기", "T-0001 (03-developer.md 를 내지 않음): `pm session assign developer T-0001 '<글>'`")];
 const UNSENT_FIRST: &[(&str, &str)] = &[("구현 맡기기", "T-0001 (01-developer.md 를 내지 않음): `pm session assign developer T-0001 '<글>'`")];
 const TO_REVIEW: &[(&str, &str)] = &[("리뷰 맡기기", "C-coupon. 구현 1건이 모두 제출됨: `pm session assign code-reviewer C-coupon '<글>'`")];
 const LOOSE: &[(&str, &str)] = &[("리뷰 맡기기", "가 있음: `pm session assign code-reviewer C-coupon '<글>'`")];
@@ -530,7 +531,7 @@ fn states() -> Vec<State> {
             lab.commit_board("티켓 둘");
             develop(lab);
         }, &[("구현 맡기기", "T-0002 (tier: normal): "), ("직접 고치기", "T-0002. ")], Refuses(&[]), Some("T-0002 에 제출한 구현 라운드가 없다. `pm session assign developer T-0002 '<글>'`")),
-        state("12", accepted, |lab| { change(lab, PM_SESSION, "PM 이 고침\n"); lab.shell(PM_SESSION, "pm session submit T-0001 'PM 이 고침'").ok(); }, &[("구현 맡기기", "T-0001 (받아들인 지적 1건): ")], Refuses(&[]), None),
+        state("12", accepted, |lab| { change(lab, PM_SESSION, "PM 이 고침\n"); lab.shell(PM_SESSION, "pm session submit T-0001 'PM 이 고침'").ok(); }, &[("수정 맡기기", "T-0001 (받아들인 지적 1건): ")], Refuses(&[]), None),
         state("13", developed, |_| {}, TO_REVIEW, Refuses(&[]), None),
         state("14", fix_filled, |lab| { let developer = lab.row("developer").session; change(lab, &developer, "고침\n"); lab.shell(&developer, "pm session submit").ok(); }, CLOSE_OR_REVIEW, Closes, None),
         state("14 더", more_work, |lab| {
@@ -552,8 +553,8 @@ fn states() -> Vec<State> {
         state("19 지적", beside, |lab| verdict_only(lab, &["F-001"]), &[("리뷰 맡기기", "C-coupon. code-reviewer#2 가 판정까지만 냄: ")], Refuses(&[]), None),
         state("20", rejected, |_| {}, &[("지적 정하기", "T-0001: `pm board review disposition-template --ticket T-0001`")], Refuses(&[]), None),
         state("20 (1.x)", rejected, to_v1, &[("지적 정하기", "T-0001: ")], Refuses(&[]), None),
-        state("21", accepted, |_| {}, &[("구현 맡기기", "T-0001 (받아들인 지적 1건): ")], Refuses(&[]), None),
-        state("21 (1.x)", accepted, to_v1, &[("구현 맡기기", "T-0001 (받아들인 지적 1건): ")], Refuses(&[]), None),
+        state("21", accepted, |_| {}, &[("수정 맡기기", "T-0001 (받아들인 지적 1건): ")], Refuses(&[]), None),
+        state("21 (1.x)", accepted, to_v1, &[("수정 맡기기", "T-0001 (받아들인 지적 1건): ")], Refuses(&[]), None),
         state("22 통과", passed, |_| {}, TO_CLOSE, Closes, None),
         state("22 거절", rejected, |lab| decided(lab, "rejected"), TO_CLOSE, Closes, None),
         state("22 둘째", beside, |_| {}, &[], Refuses(&["code-reviewer#2 의 일이 끝나지 않았다: C-coupon"]), None),
@@ -623,6 +624,49 @@ fn states() -> Vec<State> {
 
 const DEVELOP_CONFLICT: &str = "맡기기: `pm session assign developer T-0001 '재배치 충돌을 푼다.'`";
 
+/// 상태마다 화면에 보이는 지금 단계와 차례(설계의 표). 분은 뺀 글이다.
+fn shown_step(name: &str) -> (&'static str, &'static str) {
+    const DEVELOP: &str = "PM 차례: 구현 맡기기";
+    const ASK_REVIEW: &str = "PM 차례: 리뷰 맡기기";
+    match name {
+        "1" | "1 빈 양식" | "1 (1.x)" | "2" | "2 (1.x)" | "28" => ("구현 차례", DEVELOP),
+        "11" => ("구현 차례 (1/2 끝)", DEVELOP),
+        "3" => ("구현 중", "developer 가 하는 중"),
+        "4" => ("고치는 중", "developer 가 하는 중"),
+        "5" | "5 (1.x)" | "6" | "6 (1.x)" | "7" | "8" | "9" | "9 커밋" | "12" | "21" | "21 (1.x)" => ("고칠 차례", "PM 차례: 수정 맡기기"),
+        "13" | "18" | "18 (1.x)" | "19" | "19 지적" | "22 앞의 리뷰가 남음" | "23" | "23 (1.x)" | "29" => ("리뷰 차례", ASK_REVIEW),
+        "15" => ("시험 중", "리뷰 앞의 전체 시험이 도는 중"),
+        "16" => ("리뷰 멈춤", "멈춤: 전체 시험 실패"),
+        "17" => ("리뷰 중", "code-reviewer 가 하는 중"),
+        "22 둘째" => ("리뷰 중", "code-reviewer#2 가 하는 중"),
+        "20" | "20 (1.x)" => ("지적 정할 차례", "PM 차례: 지적 정하기"),
+        "22 깨진 판정" => ("리뷰 멈춤", "멈춤: PM 이 기록을 확인해야 함"),
+        "26" => ("합치기 멈춤", "멈춤: 전체 시험 실패"),
+        "27" => ("합치기 멈춤", "멈춤: 다른 변경과 겹침"),
+        "30" => ("설계 차례", "PM 차례: 설계 맡기기"),
+        "31" | "31 (1.x)" | "31 앞의 리뷰가 남음" => ("설계 확인 차례", "PM 차례: 설계 리뷰 맡기기"),
+        "32" => ("구현 차례 (1/2 끝)", "PM 차례: 직접 고치기"),
+        "10" | "14" | "14 더" | "22 통과" | "22 거절" | "22 둘째의 빈 라운드" | "24" | "25" | "설계 리뷰 없이 통과" => ("합칠 차례", "PM 차례: 종결"),
+        other => panic!("표에 없는 상태 {other}"),
+    }
+}
+
+/// 화면의 단계와 차례가 표와 같고, `PM 차례` 의 이름표는 할 일 목록과 시작할 때의 목록이 그 묶음에 낸 줄에 있다.
+fn check_progress(lab: &SessionLab, name: &str, lines: &[(String, String)]) {
+    lab.set_status(PM_SESSION, Some("busy"));
+    let work = works(&progress(lab, Some(PM_SESSION))).into_iter().find(|work| work.id == CLUSTER).unwrap();
+    assert_eq!((work.step.as_str(), work.now.as_str()), shown_step(name), "[{name}]");
+    let has = |lines: &[(String, String)], label: &str| lines.iter().any(|(own, _)| own == label);
+    if let Some(label) = work.now.strip_prefix("PM 차례: ") {
+        assert!(has(lines, label), "[{name}] {label} {lines:?}");
+        if matches!(name, "1" | "13" | "30") {
+            assert!(has(&work_lines(&lab.shell(PM_SESSION, &format!("pm bootstrap --task {TASK}")).ok()), label), "[{name}]");
+        }
+    }
+    assert!(!has(lines, STUCK) || work.now.starts_with("멈춤: "), "[{name}] {}", work.now);
+    lab.set_status(PM_SESSION, None);
+}
+
 /// 상태 하나를 만들어 네 자리를 견준다.
 fn check(index: usize, state: &State) {
     let lab = (state.start)(&format!("next-state-{index}"));
@@ -632,6 +676,7 @@ fn check(index: usize, state: &State) {
     let lines = work_lines(&shown);
     let matches = lines.len() == state.next.len() && lines.iter().zip(state.next).all(|((label, text), (wanted, part))| label == wanted && text.contains(part));
     assert!(matches, "[{name}] 할 일 목록 {lines:#?}\n바란 것 {:#?}", state.next);
+    check_progress(&lab, name, &lines);
 
     // 다음 일이 아닌 것을 맡기라고 하지 않는다.
     let only_shown = |told: &str| commands_of(told).into_iter().filter(|command| command.starts_with("pm session assign")).all(|command| shown.contains(command));

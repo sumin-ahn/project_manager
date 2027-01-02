@@ -4,9 +4,11 @@ use crate::areas_store::repo_ci;
 use crate::ctx::Ctx;
 use crate::detached::spawn_detached;
 use crate::fs::{is_dir, lock_is_held, try_hold, FsError};
-use crate::paths::{bare_repo_path, ci_lock_file, ci_log_file, display, rel_to_repo};
+use crate::paths::{bare_repo_path, ci_lock_file, ci_lock_repo, ci_log_file, display, rel_to_repo};
 use crate::shell_run::{run_env, run_logged_until};
+use crate::ticket_store::sorted_glob;
 use pm_core::exit::{EngineError, PmError};
+use pm_core::home::Home;
 use pm_core::release_flow_rules::CiState;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -62,6 +64,17 @@ pub fn run_ci(ctx: &Ctx, repo: &str, commit: &str, branch: &str, limit: Duration
         Some(rc) => CiEnd::Failed(rc),
     };
     Ok((end, log))
+}
+
+/// 지금 CI 를 지켜보는 프로세스가 있는 저장소들.
+pub fn watched_repos(home: &Home) -> Result<Vec<String>, EngineError> {
+    let mut found = Vec::new();
+    for lock in sorted_glob(&home.local_dir.join("ci"), "*.lock")? {
+        if lock_is_held(&lock)? {
+            found.extend(ci_lock_repo(&lock).map(str::to_string));
+        }
+    }
+    Ok(found)
 }
 
 /// 그 커밋의 CI. 지켜보는 프로세스가 있으면 도는 중이다. 없으면 적은 명령에게 잠깐 물어본다. 실패는 적어 두지 않으므로 부를 때마다 다시 묻는다. 도는 중이면

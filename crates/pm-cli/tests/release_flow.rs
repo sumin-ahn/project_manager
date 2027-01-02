@@ -1,7 +1,9 @@
 //! `pm release <판>` 을 되풀이해 부르는 릴리즈 하나 (ADR-0117, AT-005). 원격은 임시 폴더의 맨 저장소, 릴리즈 명령과 CI 와 `gh` 는 가짜다.
 
 use crate::release_lab::{ReleaseLab, GO, V};
-use crate::session_support::write;
+use crate::session_progress::{progress, works};
+use crate::session_support::{write, PM_SESSION, TASK};
+use pm_pycompat::pyjson::JValue;
 
 const CHECK: &str = "publish v1.0.0 --check";
 const PUBLISH: &str = "publish v1.0.0";
@@ -43,6 +45,9 @@ fn the_same_line_finishes_a_release() {
     assert!(first.contains("멈춤: 실제 환경 시험의 기록이 없다") && first.contains("기록이 없는 명령: `fake-release live`"), "{first}");
     assert!(first.contains(&format!("--onto {}", &commit[..8])) && first.contains("`pm session assign qa <티켓> 'v1.0.0 의 실제 환경 시험' --user-ack shop`"), "{first}");
     assert!(rig.next().contains("진행 중인 릴리즈 `pm release v1.0.0`"));
+    let release = || works(&progress(&rig.lab, Some(PM_SESSION))).into_iter().find(|work| work.id == "release-shop-v1.0.0").map(|work| (work.title, work.now));
+    // 릴리즈 커밋의 CI 가 이미 끝났는지에 따라 앞의 글은 다르다.
+    assert!(release().is_some_and(|(title, now)| title == "릴리즈 v1.0.0" && now.ends_with(" (PM 창이 닫혀 있음)")));
 
     assert_eq!(rig.live().code, 0);
     let ask = rig.settled(&again(&first), 1);
@@ -62,7 +67,23 @@ fn the_same_line_finishes_a_release() {
     let tagged = rig.pm(&again(&ask)).exits(1);
     assert!(tagged.contains("4 사용자의 확인  받음 (") && tagged.contains("5 태그           올렸다") && tagged.contains("태그의 CI 가 끝나야 공개한다"), "{tagged}");
     assert_eq!((rig.tag(), rig.count(PUBLISH)), (Some(commit.clone()), 0));
+    // 태그의 CI 가 끝나면 알림이 오므로 쉬는 PM 은 내가 할 것이 아니다. 끝난 것을 읽고도 쉬면 내가 할 것이다.
+    rig.lab.set_status(PM_SESSION, Some("idle"));
+    rig.lab.shell(PM_SESSION, "pm session inbox").ok();
+    // 앞 커밋의 CI 를 지켜보던 프로세스가 늦게 끝나기도 해, 줄과 할 것은 한 번에 읽은 것을 견준다.
+    let seen = |now: &str, todo: usize| {
+        let found = progress(&rig.lab, Some(PM_SESSION));
+        let mine = if let Some(JValue::Arr(todo)) = found.get("todo") { Some(todo.len()) } else { None };
+        works(&found).iter().any(|work| work.id == "release-shop-v1.0.0" && work.now == now) && mine == Some(todo)
+    };
+    rig.lab.until("지켜보는 CI", || seen("CI 가 끝나기를 기다림", 0));
     rig.ends("ci-v1.0.0", Some("0"));
+    rig.lab.until("끝난 CI", || rig.lab.shell(PM_SESSION, "pm session inbox").ok().contains("CI 통과: shop v1.0.0"));
+    rig.lab.until("쉬는 PM", || {
+        rig.lab.shell(PM_SESSION, "pm session inbox").ok();
+        seen("PM 이 하던 중", 1)
+    });
+    rig.lab.set_status(PM_SESSION, None);
     let done = rig.settled(&again(&tagged), 0);
     for line in ["5 태그           이미 올라가 있다", "6 공개           공개했다", "7 보호 브랜치    main 을 올렸다", "8 마무리         마쳤다"] {
         assert!(done.contains(line), "{line}\n{done}");
@@ -70,8 +91,25 @@ fn the_same_line_finishes_a_release() {
     assert_eq!((rig.count(PUBLISH), rig.count(AFTER), rig.count(PREPARE)), (1, 1, 1));
     assert_eq!(std::fs::read_to_string(rig.state.join("published-version")).unwrap().trim(), V);
     assert!(rig.log_text().contains(&format!("커밋 {commit} 의 태그, 공개, main 을 올렸다. 사용자의 확인 ")), "{}", rig.log_text());
-    assert!(!rig.next().contains("진행 중인 릴리즈"));
+    assert!(!rig.next().contains("진행 중인 릴리즈") && release().is_none());
     assert_done(&rig, &commit);
+}
+
+/// 한 저장소의 통합 브랜치 둘에서 나란히 하는 릴리즈는 줄도 번호도 둘이다.
+#[test]
+fn releases_side_by_side_are_two_lines() {
+    let rig = ReleaseLab::new("flow-two");
+    rig.git(&rig.origin, &["branch", "release/2.0", "main"]);
+    write(&rig.lab.board().join("tickets/clusters/C-next.md"), "---\nid: C-next\ntickets: []\nbase_branch: release/2.0\nbranch: task/next\nstatus: open\n---\n");
+    rig.lab.commit_board("둘째 통합 브랜치");
+    for args in [&["config", "worktree", "add", "shop", "--user-ack", "shop"][..], &["config", "alloc", "shop", "--task", TASK], &["config", "task", "branch", TASK, "shop_3", "release/2.0", "--from", "main"]] {
+        rig.lab.pm(None, args).ok();
+    }
+    for (slot, version) in [(rig.slot(), "v1.0.0"), (rig.lab.home.join("work/shop_3"), "v2.0.0")] {
+        rig.git(&slot, &["commit", "-q", "--allow-empty", "-m", &format!("release: {version}")]);
+    }
+    let ids: Vec<String> = works(&progress(&rig.lab, Some(PM_SESSION))).into_iter().map(|work| work.id).filter(|id| id.starts_with("release-")).collect();
+    assert_eq!(ids, ["release-shop-v1.0.0", "release-shop-v2.0.0"]);
 }
 
 /// 릴리즈 커밋이나 릴리즈 명령이 바뀌면 앞의 확인은 쓰지 않는다. 다른 판이나 다른 커밋의 줄, 다른 세션이 받은 줄도 쓰지 않는다. 확인을 낸 뒤에 붙은 줄은 한 번이다.

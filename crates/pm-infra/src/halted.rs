@@ -9,6 +9,7 @@ use crate::fs::{exists, is_absent, read_text, FsError};
 use crate::git::{GitOutput, GitRunner, RealGit, BOARD_GIT_TIMEOUT};
 use crate::record_push::Git;
 use crate::session_board::{open_work, records_of, TicketFacts};
+use crate::paths::git_dir_from_files;
 use crate::pool_store::{edit_records, Records};
 use crate::session_commit::{git_ok, slot_changes, split_changes, SlotChange, UNTRACKED};
 use crate::submitted_commits::{adds_own_content, cluster_submitted, loose_commits, LooseCommit, Submitted};
@@ -90,6 +91,17 @@ fn line_in(path: &Path) -> Result<Option<String>, EngineError> {
         Err(FsError::Io { error, .. }) if is_absent(&error) => Ok(None),
         Err(error) => Err(error.into()),
     }
+}
+
+/// 하다 만 재배치나 합침의 표시가 하나도 없는가. git 을 부르지 않는다. git 폴더를 풀지 못하면 거짓이라, 부르는 쪽이 `halted` 로 본다.
+pub fn no_marks(tree: &Path) -> Result<bool, EngineError> {
+    let Some(git_dir) = git_dir_from_files(tree)? else { return Ok(false) };
+    for mark in [REBASES[0].0, REBASES[1].0, MERGE_HEAD] {
+        if exists(&git_dir.join(mark))? {
+            return Ok(false);
+        }
+    }
+    exists(&git_dir).map_err(EngineError::from)
 }
 
 pub fn halted(git: &SlotGit) -> Result<Option<Halted>, PmError> {
@@ -497,6 +509,31 @@ mod tests {
 
     const TOGETHER: [&str; 9] = ["rev-parse", "--git-path", "rebase-merge/head-name", "--git-path", "rebase-apply/head-name", "--git-path", "rebase-merge", "--git-path", "MERGE_HEAD"];
     const FIRST: [&str; 3] = ["rev-parse", "--git-path", "rebase-merge/head-name"];
+
+    /// 표시 파일만 보고 git 없이 가른다. git 폴더를 풀지 못하면 깨끗하다고 하지 않는다.
+    #[test]
+    fn marks_are_seen_without_git() {
+        let dir = TempDir::new();
+        let (own, linked, git_dir) = (dir.path().join("own"), dir.path().join("linked"), dir.path().join("shared/worktrees/linked"));
+        for folder in [&own.join(".git"), &linked, &git_dir] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(linked.join(".git"), format!("gitdir: {}\n", git_dir.display())).unwrap();
+        for (tree, place) in [(&own, own.join(".git")), (&linked, git_dir.clone())] {
+            assert!(no_marks(tree).unwrap());
+            for mark in ["rebase-merge", "rebase-apply"] {
+                std::fs::create_dir(place.join(mark)).unwrap();
+                assert!(!no_marks(tree).unwrap(), "{mark}");
+                std::fs::remove_dir(place.join(mark)).unwrap();
+            }
+            std::fs::write(place.join("MERGE_HEAD"), "1\n").unwrap();
+            assert!(!no_marks(tree).unwrap());
+        }
+        std::fs::remove_dir_all(&git_dir).unwrap();
+        assert!(!no_marks(&linked).unwrap() && !no_marks(dir.path()).unwrap());
+        std::fs::write(linked.join(".git"), "모르는 글\n").unwrap();
+        assert!(!no_marks(&linked).unwrap());
+    }
 
     /// 네 자리를 한 번에 묻는다. 그 답이 실패거나 모자라면 하나씩 다시 묻고, 그래도 실패하면 첫 자리의 실패 글이다.
     #[test]

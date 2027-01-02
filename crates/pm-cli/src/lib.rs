@@ -60,6 +60,7 @@ mod session_assign;
 mod session_cmd;
 mod session_full_test;
 mod session_list;
+mod session_progress;
 mod session_submit;
 mod session_submit_pm;
 mod task_args;

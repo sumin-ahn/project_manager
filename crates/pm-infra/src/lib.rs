@@ -127,6 +127,7 @@ pub mod session_snapshot;
 pub mod session_next;
 pub mod session_notes;
 pub mod session_previous;
+pub mod session_steps;
 pub mod session_store;
 pub mod session_wake;
 pub mod session_watch;

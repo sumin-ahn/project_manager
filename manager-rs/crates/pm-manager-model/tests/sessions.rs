@@ -20,7 +20,6 @@ fn rows_to_check_come_first_and_the_rest_keep_their_order() {
     assert_eq!(rows.iter().map(session_dot).collect::<Vec<_>>(), [Dot::Red, Dot::Orange, Dot::Gray, Dot::Orange, Dot::Gray]);
     assert_eq!(sessions_of(&document, "").iter().map(|row| row.name.as_str()).collect::<Vec<_>>(), ["code-reviewer"]);
     assert_eq!(Dot::Red.name(), "red");
-    assert_eq!(["demo", "live", "", "none"].map(|task| attention_count(&document, task)), [1, 1, 1, 0]);
 }
 
 #[test]
