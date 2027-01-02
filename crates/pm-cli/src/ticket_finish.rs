@@ -7,7 +7,7 @@
 //! 먼저이고 글은 clap 꼴(D14), 도움말은 clap 꼴(D15), `C-` 꼴이 아닌 묶음 ID 는 종료 2(D8), 빈 `--task ""` 는 task 이름 판정에서
 //! `[중단] 부적합 task 명 ''` 로 종료 1(D16, Python 은 빈 값을 옮기지 않은 복구 문 갈래로 보낸다).
 
-use crate::cli::{flag, value};
+use crate::cli::{flag, prose, value};
 use crate::cluster_close::{run_close, settle, CloseRequest};
 use crate::text_arg::read_text_arg;
 use clap::error::ErrorKind;
@@ -57,7 +57,7 @@ pub fn finish_command() -> Command {
         .arg(value("ticket_id").value_name("T-NNNN").help("이 티켓이 든 묶음을 끝낸다. `--cluster` 와 함께 주지 않는다"))
         .arg(value("cluster").long("cluster").value_name("C-<ticket-group>").help("끝낼 묶음. 멈춘 뒤 다시 부르면 남은 단계부터 한다"))
         .arg(value("task").long("task").value_name("이름").help("끝내는 task. 꼭 준다"))
-        .arg(value("why").long("why").value_name("글").allow_hyphen_values(true).help("무엇을 왜 바꿨는지. log 에 적힌다. `-` 면 표준 입력에서 읽는다"))
+        .arg(prose("why").long("why").help("무엇을 왜 바꿨는지. log 에 적힌다. `-` 면 표준 입력에서 읽는다"))
         .arg(value("user_ack").long("user-ack").value_name("묶음").help("뺀 완료 조건이 있는 묶음을 닫아도 된다고 사용자가 확인했다. 값은 묶음의 이름이다"))
         .arg(flag("dry_run", "dry-run").help("바꾸지 않고 무엇을 할지만 보인다. 시험은 돌리지 않는다"))
 }

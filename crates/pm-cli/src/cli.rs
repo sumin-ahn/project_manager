@@ -357,6 +357,15 @@ pub(crate) fn value(id: &'static str) -> Arg {
     Arg::new(id).allow_negative_numbers(true)
 }
 
+/// 기록에 적을 글 하나. `- 항목` 처럼 `-` 로 시작하는 글을 받지만, 옵션을 잘못 친 것은 글로 읽지 않는다.
+pub(crate) fn prose(id: &'static str) -> Arg {
+    let read = |text: &str| {
+        let word = text.strip_prefix("--").filter(|rest| rest.starts_with(|first: char| first.is_ascii_alphabetic()) && !rest.contains(char::is_whitespace));
+        if word.is_some() { Err("이런 옵션은 없다. 글이면 `-` 를 적고 표준 입력으로 준다") } else { Ok(text.to_string()) }
+    };
+    value(id).value_name("글").allow_hyphen_values(true).value_parser(read)
+}
+
 fn ticket_id() -> Arg {
     value("id").value_name(TICKET_VALUE_NAME).required(true).help("티켓 번호. 예: T-0012, T-pay-0012")
 }
@@ -686,7 +695,7 @@ fn r210_subcommands() -> Vec<Command> {
             Command::new("new")
                 .about("아이디어를 적는다.")
                 .arg(value("title").required(true).help("제목 한 줄"))
-                .arg(value("text").value_name("글").allow_hyphen_values(true).help("무엇을 하려는가, 왜 끌리는가, 정하지 못한 것. `-` 면 표준 입력에서 읽는다"))
+                .arg(prose("text").help("무엇을 하려는가, 왜 끌리는가, 정하지 못한 것. `-` 면 표준 입력에서 읽는다"))
                 .arg(value("tag").long("tag").help("태그. 여럿이면 쉼표로 나눈다")),
             Command::new("promote").about("하기로 한 아이디어를 옮긴다. 티켓은 따로 만든다.").arg(value("id").required(true).help("아이디어 번호. 예: 0003")),
             Command::new("kill").about("하지 않기로 한 아이디어를 옮긴다.").arg(value("id").required(true).help("아이디어 번호. 예: 0003")),

@@ -59,6 +59,29 @@ fn every_reason_is_listed_and_nothing_changes() {
     assert!(lab.slot().join("api/order.py").exists());
 }
 
+/// 잘못 친 옵션을 글로 읽어 인계하거나 기록하거나 묶음을 끝내지 않는다. `- ` 로 시작하는 글과 표준 입력은 받는다.
+#[test]
+fn a_mistyped_option_is_not_read_as_the_text() {
+    let lab = SessionLab::opened("claude", "handoff-option");
+    let before = (lab.read(LOG), lab.slots.leases());
+    for command in [HANDOFF, "pm log add note '제목'", "pm board idea new '제목'", "pm finish --cluster C-work --task main --why"] {
+        for option in ["--dryrun", "--auto-trigger=1"] {
+            let shown = lab.shell(PM_SESSION, &format!("{command} {option}")).exits(2);
+            assert!(shown.contains(option) && shown.contains("옵션"), "{command} {option}\n{shown}");
+        }
+    }
+    assert_eq!((lab.read(LOG), lab.slots.leases()), before);
+    assert!(is_open(&lab) && !lab.board().join("ideas").exists());
+    lab.shell_with(PM_SESSION, "pm log add note '옵션' -", "--dryrun\n").ok();
+    assert!(lab.read(LOG).ends_with("\n--dryrun\n"), "{}", lab.read(LOG));
+    for text in ["- 다음: T-0002 를 맡긴다.", "--dryrun 을 쓰면 안 바뀐다"] {
+        lab.shell(PM_SESSION, &format!("pm log add note '글' '{text}'")).ok();
+        assert!(lab.read(LOG).ends_with(&format!("\n{text}\n")), "{}", lab.read(LOG));
+    }
+    handoff(&lab, "- 다음: T-0002 를 맡긴다.").ok();
+    assert!(!is_open(&lab));
+}
+
 /// 한 줄로 인계 항목과 이 세션이 고친 문서가 원격에 있고 task 가 닫힌다. 다른 세션의 것은 이름만 보인다.
 #[test]
 fn one_line_shares_the_records_and_closes_the_task() {

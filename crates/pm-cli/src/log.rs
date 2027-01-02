@@ -4,7 +4,7 @@
 //! 10장): `current.md` 가 없으면 rc 2 `(… — migrate 먼저)` 가 아니라 엔진 오류 `기록 파일 없음`(다른 동작 9), 틀린 항목 날짜는
 //! traceback 대신 날짜를 적은 엔진 오류(11)다. `migrate` 는 옮기지 않는다.
 
-use crate::cli::{fix_reason, flag, value, PmCommand};
+use crate::cli::{fix_reason, flag, prose, value, PmCommand};
 use crate::fix_cmd::{fix_json_flag, given, run_at_home};
 use crate::record::record;
 use crate::session_cmd::refuse_in_sandbox;
@@ -103,7 +103,7 @@ pub fn log_command() -> Command {
                 .about("항목 하나를 적고 원격까지 올린다. 예: pm log add fix '쿠폰 만료 오류' --task main '만료일을 하루 늦게 읽었다.'")
                 .arg(value("kind").value_name("종류").required(true).value_parser(entry_kind).help("영어 소문자 한 낱말(decide, fix, release)"))
                 .arg(value("title").value_name("제목").required(true).help("한 줄"))
-                .arg(value("text").value_name("글").allow_hyphen_values(true).help("본문. `-` 면 표준 입력에서 읽는다"))
+                .arg(prose("text").help("본문. `-` 면 표준 입력에서 읽는다"))
                 .arg(value("task").long("task").value_name("이름").help("머리에 적을 task 이름")),
         )
         .subcommand(

@@ -1,6 +1,6 @@
 //! `pm handoff` — 인계 글을 log 에 남기고 이 세션이 고친 문서와 함께 올린 뒤 task 를 닫는다(스킬 설계 3.5절).
 
-use crate::cli::{flag, value};
+use crate::cli::{flag, prose, value};
 use crate::log::{missing_log, read_log};
 use crate::session_cmd::{interrupt_guard, labeled, not_shared, problem_text, refuse_in_sandbox, stop};
 use crate::text_arg::read_text_arg;
@@ -57,7 +57,7 @@ pub struct HandoffArgs {
 pub fn handoff_command() -> Command {
     Command::new(HANDOFF_COMMAND)
         .about("인계 글과 이 세션이 고친 문서를 올리고 task 를 닫는다.")
-        .arg(value("text").value_name("글").allow_hyphen_values(true).help("다음에 할 일, 사용자가 정할 것, 티켓에 없는 배운 점. `-` 면 표준 입력에서 읽는다"))
+        .arg(prose("text").help("다음에 할 일, 사용자가 정할 것, 티켓에 없는 배운 점. `-` 면 표준 입력에서 읽는다"))
         .arg(value("task").long("task").value_name("이름").required(true).help("닫을 task"))
         .arg(value("user_ack").long("user-ack").value_name("task").help("사용자가 끝내자고 했다. 값은 task 이름이다"))
         .arg(flag("force_handoff", "force-handoff").help("누가 고쳤는지 모르는 슬롯의 변경을 그대로 두고 끝낸다"))
